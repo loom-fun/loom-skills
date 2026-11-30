@@ -1,33 +1,14 @@
 name: Single-model SDK uplift
 
 on:
-  workflow_dispatch:
-    inputs:
-      repo:
-        description: Production model repository (loom-fun/NAME)
-        required: true
-        type: string
-      baseline_revision:
-        description: Published baseline commit (full Git SHA)
-        required: true
-        type: string
-      candidate_sdk:
-        description: Candidate hrx-loom PyPI version (X.Y.Z)
-        required: true
-        type: string
-      gufo_bundle_run:
-        description: Run ID with gufo-bundle artifact for published logits evidence
-        type: string
-      publish:
-        description: Publish a passing candidate or stage and file an issue on failure
-        default: true
-        type: boolean
+  push:
+    branches: [codex/qwen06-uplift-trial]
 
 permissions:
   contents: read
 
 concurrency:
-  group: sdk-uplift-${{ inputs.repo }}
+  group: sdk-uplift-loom-fun/unsloth-Qwen3-0.6B-loom
   cancel-in-progress: false
 
 jobs:
@@ -42,10 +23,10 @@ jobs:
           persist-credentials: false
       - id: plan
         env:
-          MODEL_REPO: ${{ inputs.repo }}
-          BASELINE_REVISION: ${{ inputs.baseline_revision }}
-          CANDIDATE_SDK: ${{ inputs.candidate_sdk }}
-          GUFO_RUN: ${{ inputs.gufo_bundle_run }}
+          MODEL_REPO: loom-fun/unsloth-Qwen3-0.6B-loom
+          BASELINE_REVISION: 564d578f4e487c6fbabd84915439f873651b5953
+          CANDIDATE_SDK: 0.3.0
+          GUFO_RUN: '45680828602'
           HF_TOKEN: ${{ secrets.HF_LOOM_FACTORY }}
         run: |
           python3 fleet/uplift_qualify.py plan --repo "$MODEL_REPO" --revision "$BASELINE_REVISION" \
@@ -98,7 +79,7 @@ jobs:
         if: matrix.needs_bundle
         with:
           name: gufo-bundle
-          run-id: ${{ inputs.gufo_bundle_run }}
+          run-id: '45680828602'
           github-token: ${{ github.token }}
           path: ${{ env.WORK }}/bundle-download
       - name: Prepare the pinned logits bundle
@@ -160,7 +141,7 @@ jobs:
 
   publish:
     needs: combine
-    if: always() && !cancelled() && inputs.publish && needs.combine.result == 'success'
+    if: always() && !cancelled() && needs.combine.result == 'success'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
