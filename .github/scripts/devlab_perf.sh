@@ -149,6 +149,7 @@ qv() { python3 -c "import json,sys; e=json.load(open('$exp')); j=next(j for j in
 repo_ref=$(q "print(j.get('card') or e['card'])"); repo=${repo_ref%@*}; mem=$(q "print(j.get('memory_bytes') or e['memory_bytes'])")
 kit=$(q "print((j['kit'] if 'kit' in j else e.get('kit')) or '-')"); tag=$(q "print(j.get('llamacpp') or e.get('llamacpp') or '-')"); variants=$(q "print(' '.join(v['name'] for v in j['variants']))")
 steps=$(q "print(' '.join(j['steps']))")
+uplift=$(q "print(int(j.get('uplift') is True))")
 vtag=$(q "print(j.get('llamacpp_vulkan') or e.get('llamacpp_vulkan') or '-')")
 vkv=$(q "print(j.get('vulkan_kv') or e.get('vulkan_kv') or 'auto')")
 lkv=$(q "print(j.get('llama_kv_rocm') or '')")   # ROCm llama.cpp KV pool tokens when 65536 does not fit the GPU (r9700_jobs.py sets it)
@@ -496,6 +497,21 @@ done
 pkg_preset() {   # pkg_preset MODEL_JSON -> the preset this runner serves ("" for a card with one preset): the R9700's <first><suffix> when it has one, else the first
   "$T" -c "import json,sys; p=list(json.load(open(sys.argv[1]))['presets']); r=p[0] + sys.argv[3]; print((r if sys.argv[2] and r in p else p[0]) if len(p) > 1 else '')" "$1" "$RDEV" "$RSUF"
 }
+check_registration() {
+  local variant=$1 log=$out/serve_$1.out
+  if ! grep -q "^FAILED perf-$variant$" "$log"; then
+    return 0
+  fi
+  echo "REGISTRATION FAILED on $RUNNER for variant $variant (see serve_$variant.out):"
+  grep -m6 -E 'AMDGPU|error|ERROR' "$log" | cut -c1-300
+  if [ "$uplift" = 1 ]; then
+    # This is loom-serve's terminal registration status. Further starts repeat the
+    # same compile and cannot supply a paired qualification.
+    printf '%s\t%s\n' "$variant" "${s:-}" > "$out/uplift_registration_failure.tsv"
+    exit 2
+  fi
+  return 1
+}
 serve_alone() { # serve_alone VARIANT
   vllm_down; gufo_down
   for f in "$LOOM_SERVE_STATE"/*.pid; do [ -f "$f" ] && "$SV/stop.sh" "$(basename "$f" .pid)" >/dev/null 2>&1; done
@@ -543,7 +559,7 @@ serve_alone() { # serve_alone VARIANT
   fi
   mem_guard "serve $1" || return 1
   step "serve $1 (SDK root $vroot)"; LOOM_MEMNEED=$memneed LOOM_ACTIVE_WAIT=$aw "$SV/serve.sh" "perf-$1" "$PORT" amdgpu "$vmem" "$D/$1/pkg/model.json" ${sa:+-- $sa} > "$out/serve_$1.out" 2>&1; tail -2 "$out/serve_$1.out"
-  grep -q '^FAILED' "$out/serve_$1.out" && { echo "REGISTRATION FAILED on $RUNNER for variant $1 (fast fail, see serve_$1.out):"; grep -m6 -E 'AMDGPU|error|ERROR' "$out/serve_$1.out" | cut -c1-300; return 1; }
+  check_registration "$1" || return 1
   curl -sf "$url/v1/models" >/dev/null || return 1
   # "ready" is the compiled registration; the weights load on the FIRST request, and until then every request is refused. Wait for that
   # first answer before any step sends its own (a cold runner lost the first server of a job to it: func, gates, consistency failed

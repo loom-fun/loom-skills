@@ -50,6 +50,14 @@ The result includes per-device gate outcomes and paired metric values. The publi
 records the destination commit and issue when applicable.
 An unsuccessful build can leave only failure evidence on staging because there is no usable candidate package.
 
+Configure the Actions secret `HF_UPLIFT_PUBLISH` with permission to update and tag production
+models and create and update staging models. Only the publication job uses this credential.
+The fallback `HF_LOOM_FACTORY` credential may have narrower organization access. If a Hub
+permission error interrupts publication, download the combined `uplift-result` artifact and
+run `python fleet/uplift_publish.py result/qualification.json result/package --report receipt.json --execute`
+with authorized Hub and GitHub credentials. This reuses the measured result and checks the pinned
+parent before writing.
+
 ## The procedure (any adjacent pair)
 
 The end-to-end checklist for a whole release, including the repos and pages outside loom-skills and the promotion order:

@@ -1,5 +1,8 @@
 import json
 from pathlib import Path
+import re
+import shutil
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -170,6 +173,58 @@ class QualificationTests(unittest.TestCase):
             self.assertFalse((args.output / "package").exists())
         self.assertEqual(record["summary"], "DevLab bundle setup failed")
         self.assertEqual(record["gates"]["build"]["status"], "regression")
+
+    def test_collection_preserves_terminal_registration_diagnostics_without_later_evidence(self):
+        for variant, step, before, after in (
+            ("fun", "perf:fun:1", "fail", None),
+            ("stagingnd", "c4:stagingnd", "pass", "fail"),
+        ):
+            with self.subTest(variant=variant), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                args = SimpleNamespace(plan=root / "plan", job_dir=root / "job", output=root / "result",
+                                       failure_summary=None)
+                uplift.write(args.plan / "request.json", {"baseline_repo": "loom-fun/Example", "staging_parent": None})
+                out = args.job_dir / "out"
+                out.mkdir(parents=True)
+                (out / "runner.txt").write_text("devlab-test\n", encoding="utf-8")
+                (out / "serve_fun.out").write_text("READY perf-fun on :8161 (ready)\n", encoding="utf-8")
+                diagnostic = 'example {"code":"LINK/MATERIALIZE","message":"missing reachable symbol"}'
+                (out / f"serve_{variant}.out").write_text(f"FAILED perf-{variant}\n{diagnostic}\n", encoding="utf-8")
+                (out / "uplift_registration_failure.tsv").write_text(f"{variant}\t{step}\n", encoding="utf-8")
+                self.assertEqual(uplift.cmd_collect(args), 1)
+                record = uplift.load(args.output / "qualification.json")
+                self.assertIn(diagnostic, record["summary"])
+                self.assertEqual(record["runner"], "devlab-test")
+                self.assertEqual(record["registration_failure"]["variant"], variant)
+                self.assertEqual(record["registration_failure"]["step"], step)
+                self.assertEqual(record["gates"]["compile"]["old"], before)
+                self.assertEqual(record["gates"]["compile"]["new"], after)
+                self.assertIsNone(record["candidate_package_sha256"])
+
+    @unittest.skipUnless(shutil.which("bash") and sys.platform != "win32", "requires a Linux-compatible Bash")
+    def test_registration_fail_fast_is_uplift_only_and_requires_terminal_status(self):
+        source = (ROOT / ".github/scripts/devlab_perf.sh").read_text(encoding="utf-8")
+        check_registration = re.search(r"^check_registration\(\) \{.*?^\}", source, re.M | re.S).group()
+        program = check_registration + """
+out=$1; uplift=$2; RUNNER=strix; s=perf:staging:1
+check_registration staging || echo retry
+echo later
+"""
+        for uplift_mode, status, exit_code, later in (
+            ("1", "FAILED perf-staging", 2, False),
+            ("0", "FAILED perf-staging", 0, True),
+            ("1", "DIED perf-staging", 0, True),
+        ):
+            with self.subTest(uplift=uplift_mode, status=status), tempfile.TemporaryDirectory() as folder:
+                out = Path(folder)
+                (out / "serve_staging.out").write_text(status + "\nerror from compiler\n", encoding="utf-8")
+                result = subprocess.run(["bash", "-c", program, "--", folder, uplift_mode], capture_output=True, text=True)
+                self.assertEqual(result.returncode, exit_code, result.stderr)
+                self.assertEqual("later" in result.stdout, later)
+                marker = out / "uplift_registration_failure.tsv"
+                self.assertEqual(marker.is_file(), not later)
+                if marker.is_file():
+                    self.assertEqual(marker.read_text(encoding="utf-8"), "staging\tperf:staging:1\n")
 
     def test_shared_plan_attempts_both_devices_when_one_cannot_run(self):
         args = SimpleNamespace(repo="loom-fun/Example", revision="b" * 40, candidate_sdk="0.3.0",

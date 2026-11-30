@@ -63,7 +63,7 @@ jobs:
       actions: read
     env:
       GH_TOKEN: ${{ github.token }}
-      DEVICE: ${{ matrix.device }}
+      UPLIFT_DEVICE: ${{ matrix.device }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -74,7 +74,7 @@ jobs:
           path: plan
       - name: Prepare work directory
         run: |
-          work="$GITHUB_WORKSPACE/../devlab-uplift-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$DEVICE"
+          work="$GITHUB_WORKSPACE/../devlab-uplift-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$UPLIFT_DEVICE"
           mkdir -p "$work"
           echo "WORK=$(realpath "$work")" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
@@ -91,12 +91,12 @@ jobs:
           tar -xzf "$WORK"/bundle-download/*.tar.gz -C "$WORK/bundle" --strip-components=1
           echo "GUFO_BUNDLE=$WORK/bundle" >> "$GITHUB_ENV"
       - name: Run paired correctness and performance qualification
-        run: bash .github/scripts/devlab_uplift.sh "plan/$DEVICE" result
+        run: bash .github/scripts/devlab_uplift.sh "plan/$UPLIFT_DEVICE" result
       - name: Record a failed runner setup
         if: failure()
         run: |
-          if [ ! -s result/qualification.json ] && [ -s "plan/$DEVICE/request.json" ]; then
-            python3 fleet/uplift_qualify.py collect --plan "plan/$DEVICE" --job-dir "${WORK:-result}/sdk-uplift" --output result \
+          if [ ! -s result/qualification.json ] && [ -s "plan/$UPLIFT_DEVICE/request.json" ]; then
+            python3 fleet/uplift_qualify.py collect --plan "plan/$UPLIFT_DEVICE" --job-dir "${WORK:-result}/sdk-uplift" --output result \
               --failure-summary "DevLab stopped before it could record the qualification. See the failed step in this run." || test -s result/qualification.json
           fi
       - uses: actions/upload-artifact@v4
@@ -158,7 +158,7 @@ jobs:
           path: result
       - name: Publish the qualified candidate or record its failure
         env:
-          HF_TOKEN: ${{ secrets.HF_LOOM_FACTORY }}
+          HF_TOKEN: ${{ secrets.HF_UPLIFT_PUBLISH || secrets.HF_LOOM_FACTORY }}
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 -m pip install huggingface_hub

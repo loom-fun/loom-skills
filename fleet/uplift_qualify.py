@@ -240,15 +240,40 @@ def pass_value(value):
     return {True: "pass", False: "fail"}.get(value) if type(value) is bool else None
 
 
+def serve_lines(out, variant):
+    path = out / f"serve_{variant}.out"
+    return path.read_text(encoding="utf-8", errors="replace").splitlines() if path.exists() else []
+
+
+def compile_status(out, variant):
+    lines = serve_lines(out, variant)
+    if f"FAILED perf-{variant}" in lines:
+        return "fail"
+    if any(line.startswith(f"READY perf-{variant} ") for line in lines):
+        return "pass"
+    return None
+
+
+def registration_failure(out):
+    marker = out / "uplift_registration_failure.tsv"
+    if not marker.is_file():
+        return None
+    variant, step = marker.read_text(encoding="utf-8").rstrip("\r\n").split("\t", 1)
+    if variant not in ("fun", "funnd", "staging", "stagingnd"):
+        raise ValueError("invalid variant in the DevLab registration failure marker")
+    lines = serve_lines(out, variant)
+    failed = f"FAILED perf-{variant}"
+    if failed not in lines:
+        raise ValueError("DevLab registration failure marker has no matching terminal status")
+    diagnostic = " ".join(line.strip() for line in lines[lines.index(failed) + 1:] if line.strip())
+    return {"variant": variant, "step": step, "diagnostic": diagnostic[:4096], "log": f"serve_{variant}.out"}
+
+
 def read_gates(out, variant, results):
     found = {}
-    path = out / f"serve_{variant}.out"
-    if path.exists():
-        serving = path.read_text(encoding="utf-8")
-        if re.search(r"^FAILED\b", serving, re.M):
-            found["compile"] = "fail"
-        elif re.search(r"^READY\b", serving, re.M):
-            found["compile"] = "pass"
+    compile_gate = compile_status(out, variant)
+    if compile_gate is not None:
+        found["compile"] = compile_gate
     path = out / f"gates_{variant}/gates.json"
     if path.exists():
         data = load(path)
@@ -514,6 +539,21 @@ def cmd_collect(args):
     try:
         host = out / "runner.txt"
         runner = host.read_text(encoding="utf-8").strip() if host.exists() else None
+        failure = registration_failure(out)
+        if failure:
+            old, new = (compile_status(out, variant) for variant in ("fun", "staging"))
+            if failure["variant"].startswith("fun"):
+                role, old = "Baseline", "fail"
+            else:
+                role, new = "Candidate", "fail"
+            where = f" during {failure['step']}" if failure["step"] else ""
+            detail = failure["diagnostic"] or f"See {failure['log']} in the DevLab artifact."
+            result = report(request, runner=runner, gates={"compile": gate_row(old, new)},
+                            error=f"{role} registration failed{where}. {detail}")
+            result["registration_failure"] = failure
+            write(args.output / "qualification.json", result)
+            print(result["summary"])
+            return 1
         pinned = f"{request['baseline_repo']}@{request['baseline_revision']}"
         if (out / "card_revision.txt").read_text(encoding="utf-8").strip() != pinned:
             raise ValueError("DevLab did not fetch the requested baseline commit")

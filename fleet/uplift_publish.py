@@ -388,6 +388,14 @@ def staging_issue(record, commit, endpoint):
     checks = [f"`{name}` ({row['status']})" for group in ("gates", "metrics")
               for name, row in sorted(record[group].items()) if row["status"] in ("regression", "missing")]
     details = f"\nChecks needing follow-up ({len(checks)})\n\n" + ", ".join(checks[:30]) + "\n" if checks else ""
+    diagnostics = []
+    for gpu, evidence in record["device_results"].items():
+        if evidence["verdict"] == "fail" and evidence.get("summary"):
+            diagnostics.append(f"- {gpu}: {evidence['summary']}")
+    if diagnostics:
+        details = "\nDevice failures\n\n" + "\n".join(diagnostics) + "\n" + details
+    if record.get("run_url"):
+        details += f"\n[DevLab logs and artifacts]({record['run_url']})\n"
     body = (
         f"SDK v{record['candidate_sdk']} qualification failed for `{record['baseline_repo']}`.\n\n"
         f"- [Production baseline on SDK v{record['baseline_sdk']}]"
