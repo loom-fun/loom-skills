@@ -1,152 +1,14 @@
-name: SDK uplift unsloth-Qwen3.5-0.8B-loom
-
+name: Single-model SDK uplift
 on:
   push:
-    branches: [codex/uplift-qwen35-0p8b-sdk030]
-
-permissions:
-  contents: read
-
-concurrency:
-  group: sdk-uplift-loom-fun/unsloth-Qwen3.5-0.8B-loom
-  cancel-in-progress: false
-
+    branches: [codex/verify-unattended-uplift]
+permissions: {}
 jobs:
-  plan:
+  publish:
     runs-on: ubuntu-24.04
-    outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
-      count: ${{ steps.plan.outputs.count }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - id: plan
-        env:
-          MODEL_REPO: loom-fun/unsloth-Qwen3.5-0.8B-loom
-          BASELINE_REVISION: 9131414f6d7c0e37a890bb23fb7a1693e82b4db3
-          CANDIDATE_SDK: 0.3.0
-          GUFO_RUN: '45680828602'
-          HF_TOKEN: ${{ secrets.HF_LOOM_FACTORY }}
-        run: |
-          bash -n .github/scripts/devlab_uplift.sh
-          bash -n .github/scripts/devlab_perf.sh
-          python3 fleet/uplift_qualify.py plan --repo "$MODEL_REPO" --revision "$BASELINE_REVISION" \
-            --candidate-sdk "$CANDIDATE_SDK" --generator-revision "$GITHUB_SHA" \
-            --gufo-bundle-run "$GUFO_RUN" --output plan
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json
-          with open("plan/matrix.json", encoding="utf-8") as f:
-              matrix = json.load(f)
-          print("matrix=" + json.dumps(matrix))
-          print("count=" + str(len(matrix["include"])))
-          PY
-      - uses: actions/upload-artifact@v4
-        with:
-          name: uplift-plan
-          path: plan/
-          overwrite: true
-          if-no-files-found: error
-          retention-days: 14
-
-  qualify:
-    needs: plan
-    if: needs.plan.outputs.count != '0'
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    name: Qualify on ${{ matrix.device }}
-    runs-on: ${{ fromJSON(matrix.labels) }}
-    timeout-minutes: 240
     permissions:
       contents: read
       actions: read
-    env:
-      GH_TOKEN: ${{ github.token }}
-      UPLIFT_DEVICE: ${{ matrix.device }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: uplift-plan
-          path: plan
-      - name: Prepare work directory
-        run: |
-          work="$GITHUB_WORKSPACE/../devlab-uplift-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$UPLIFT_DEVICE"
-          mkdir -p "$work"
-          echo "WORK=$(realpath "$work")" >> "$GITHUB_ENV"
-      - uses: actions/download-artifact@v4
-        if: matrix.needs_bundle
-        with:
-          name: gufo-bundle
-          run-id: '45680828602'
-          github-token: ${{ github.token }}
-          path: ${{ env.WORK }}/bundle-download
-      - name: Prepare the pinned logits bundle
-        if: matrix.needs_bundle
-        run: |
-          mkdir -p "$WORK/bundle"
-          tar -xzf "$WORK"/bundle-download/*.tar.gz -C "$WORK/bundle" --strip-components=1
-          echo "GUFO_BUNDLE=$WORK/bundle" >> "$GITHUB_ENV"
-      - name: Run paired correctness and performance qualification
-        run: bash .github/scripts/devlab_uplift.sh "plan/$UPLIFT_DEVICE" result
-      - name: Record a failed runner setup
-        if: failure()
-        run: |
-          if [ ! -s result/qualification.json ] && [ -s "plan/$UPLIFT_DEVICE/request.json" ]; then
-            python3 fleet/uplift_qualify.py collect --plan "plan/$UPLIFT_DEVICE" --job-dir "${WORK:-result}/sdk-uplift" --output result \
-              --failure-summary "DevLab stopped before it could record the qualification. See the failed step in this run." || test -s result/qualification.json
-          fi
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: uplift-device-${{ matrix.device }}
-          path: result/
-          overwrite: true
-          if-no-files-found: ignore
-          retention-days: 14
-      - name: Clean up DevLab work directory
-        if: always() && env.WORK != ''
-        run: rm -rf -- "$WORK"
-
-  combine:
-    needs: [plan, qualify]
-    if: always() && !cancelled() && needs.plan.result == 'success'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: uplift-plan
-          path: plan
-      - uses: actions/download-artifact@v4
-        if: needs.plan.outputs.count != '0'
-        continue-on-error: true
-        with:
-          pattern: uplift-device-*
-          path: artifacts
-      - name: Combine the two device qualifications
-        run: |
-          python3 fleet/uplift_qualify.py prepare-results --plan plan --artifacts artifacts --output per-device
-          python3 fleet/uplift_combine.py per-device result
-      - uses: actions/upload-artifact@v4
-        with:
-          name: uplift-result
-          path: result/
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 14
-
-  publish:
-    needs: combine
-    if: always() && !cancelled() && needs.combine.result == 'success'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
       issues: write
     steps:
       - uses: actions/checkout@v4
@@ -155,6 +17,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: uplift-result
+          run-id: 46502944835
+          github-token: ${{ github.token }}
           path: result
       - name: Publish the qualified candidate or record its failure
         env:
@@ -171,3 +35,19 @@ jobs:
           overwrite: true
           if-no-files-found: ignore
           retention-days: 30
+
+  refresh-dashboard:
+    needs: publish
+    if: always() && !cancelled() && needs.publish.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Refresh the uplift dashboard
+        env:
+          GH_TOKEN: ${{ secrets.LOOM_DEV_ACTIONS_TOKEN }}
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::error::Set LOOM_DEV_ACTIONS_TOKEN to a token with Actions write access to loom-fun/loom-dev."
+            exit 1
+          fi
+          gh workflow run summaries.yml --repo loom-fun/loom-dev --ref main
