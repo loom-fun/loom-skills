@@ -408,6 +408,12 @@ for v in $variants; do
     extra=$(qv "$v" "print(' '.join(v.get('build_args') or []) + (f\" --context {v['context']}\" + (f\" --pool {v['context']}\" if '$POOLFLAG' == '1' else '') if v.get('context') else ''))")   # "context": N = the served context of a reduced-context model (later flags win)
     extra=$(hf_sub "$extra") || exit 1   # a build_args {hf:OWNER/REPO/FILE} (a Hub drafter the card does not ship)
     envs=$(qv "$v" "print(' '.join(f'{k}={x}' for k, x in (v.get('build') or {}).items()))")
+    # Older Gemma packages write the f32 norm output. Preserve that tested path on SDK uplift.
+    if [ "$uplift" = 1 ] && [ "$(qv "$v" "print(v.get('sdk', ''))")" = 0.3.0 ] &&
+       [ "$kit" = gemma4 ] && grep -Fq 'kernel.launch @g_post_add_norm_rs_live_lv[' "$card/program/llm.loom" &&
+       ! grep -Fq 'export("g_post_add_norm_rs_live_noh_lv")' "$card/program/llm.loom"; then
+      envs="$envs POST_NORM_NOH=0"
+    fi
     # the card's slug (its repo name): the knowledge base's model node of the package (exec.*, the kernel choices of its format) applies to a rebuild only with it
     slugarg=$(slug_arg "${KIT[$v]}/build.py" "$repo")
     step "build $v: env $envs; build.py $slugarg $cardargs $extra"
