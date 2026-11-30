@@ -1,14 +1,14 @@
-name: SDK uplift unsloth-Qwen3.5-0.8B-loom
+name: SDK uplift unsloth-Qwen3.5-35B-A3B-loom
 
 on:
   push:
-    branches: [codex/uplift-qwen35-0p8b-sdk030]
+    branches: [codex/qwen35-35b-production-r9700]
 
 permissions:
   contents: read
 
 concurrency:
-  group: sdk-uplift-loom-fun/unsloth-Qwen3.5-0.8B-loom
+  group: sdk-uplift-loom-fun/unsloth-Qwen3.5-35B-A3B-loom
   cancel-in-progress: false
 
 jobs:
@@ -23,8 +23,8 @@ jobs:
           persist-credentials: false
       - id: plan
         env:
-          MODEL_REPO: loom-fun/unsloth-Qwen3.5-0.8B-loom
-          BASELINE_REVISION: 9131414f6d7c0e37a890bb23fb7a1693e82b4db3
+          MODEL_REPO: loom-fun/unsloth-Qwen3.5-35B-A3B-loom
+          BASELINE_REVISION: 89e9db91429a851ccf55e5f31f3c81d1c3b7bea4
           CANDIDATE_SDK: 0.3.0
           GUFO_RUN: '45680828602'
           HF_TOKEN: ${{ secrets.HF_LOOM_FACTORY }}
@@ -34,6 +34,7 @@ jobs:
           python3 fleet/uplift_qualify.py plan --repo "$MODEL_REPO" --revision "$BASELINE_REVISION" \
             --candidate-sdk "$CANDIDATE_SDK" --generator-revision "$GITHUB_SHA" \
             --gufo-bundle-run "$GUFO_RUN" --output plan
+          python3 fleet/qualify_published_35b.py prepare
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json
           with open("plan/matrix.json", encoding="utf-8") as f:
@@ -91,14 +92,13 @@ jobs:
           tar -xzf "$WORK"/bundle-download/*.tar.gz -C "$WORK/bundle" --strip-components=1
           echo "GUFO_BUNDLE=$WORK/bundle" >> "$GITHUB_ENV"
       - name: Run paired correctness and performance qualification
-        run: bash .github/scripts/devlab_uplift.sh "plan/$UPLIFT_DEVICE" result
-      - name: Record a failed runner setup
-        if: failure()
         run: |
-          if [ ! -s result/qualification.json ] && [ -s "plan/$UPLIFT_DEVICE/request.json" ]; then
-            python3 fleet/uplift_qualify.py collect --plan "plan/$UPLIFT_DEVICE" --job-dir "${WORK:-result}/sdk-uplift" --output result \
-              --failure-summary "DevLab stopped before it could record the qualification. See the failed step in this run." || test -s result/qualification.json
-          fi
+          mkdir -p result
+          rc=0
+          bash .github/scripts/devlab_perf.sh "plan/$UPLIFT_DEVICE/experiment.json" sdk-uplift || rc=$?
+          cp -a "$WORK/sdk-uplift/out" result/out
+          python3 fleet/qualify_published_35b.py result/out
+          exit "$rc"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -110,64 +110,3 @@ jobs:
       - name: Clean up DevLab work directory
         if: always() && env.WORK != ''
         run: rm -rf -- "$WORK"
-
-  combine:
-    needs: [plan, qualify]
-    if: always() && !cancelled() && needs.plan.result == 'success'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: uplift-plan
-          path: plan
-      - uses: actions/download-artifact@v4
-        if: needs.plan.outputs.count != '0'
-        continue-on-error: true
-        with:
-          pattern: uplift-device-*
-          path: artifacts
-      - name: Combine the two device qualifications
-        run: |
-          python3 fleet/uplift_qualify.py prepare-results --plan plan --artifacts artifacts --output per-device
-          python3 fleet/uplift_combine.py per-device result
-      - uses: actions/upload-artifact@v4
-        with:
-          name: uplift-result
-          path: result/
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 14
-
-  publish:
-    needs: combine
-    if: always() && !cancelled() && needs.combine.result == 'success'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      issues: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: uplift-result
-          path: result
-      - name: Publish the qualified candidate or record its failure
-        env:
-          HF_TOKEN: ${{ secrets.HF_UPLIFT_PUBLISH || secrets.HF_LOOM_FACTORY }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 -m pip install huggingface_hub gguf jinja2
-          python3 fleet/uplift_publish.py result/qualification.json result/package --report publication.json --execute
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: uplift-publication
-          path: publication.json
-          overwrite: true
-          if-no-files-found: ignore
-          retention-days: 30
