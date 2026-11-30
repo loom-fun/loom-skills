@@ -424,6 +424,9 @@ EOF2
     ( cd "${KIT[$v]}" && env $envs ${KBV[$v]:+LOOM_KB_ROOT=${KBV[$v]}} "$T" build.py "$D/$v/cfg.json" "$pkg" $slugarg --tokenizer "$card/tokenizer.json" --model-id "$cardid" $cardargs $extra ) > "$out/build_$v.log" 2>&1 \
       || { tail -30 "$out/build_$v.log"; echo "FAIL: build $v"; exit 1; }
     tail -3 "$out/build_$v.log"
+    if [ "$uplift" = 1 ] && [ "$(qv "$v" "print(v.get('sdk', ''))")" = "0.3.0" ]; then
+      "$T" "$here/skills/loom-migrate/scripts/sdk030_proposal_counts.py" "$pkg" || exit 1
+    fi
   else
     kit_for "$v" "" || exit 1
     vcard=$card; vrepo=$(qv "$v" "print(v.get('card') or '')")   # variant "card": ORG/REPO = that card's published programs (e.g. loom-fun's, next to the staging card's)
