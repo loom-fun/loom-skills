@@ -324,10 +324,10 @@ def write_device_preset(pkg_dir, gpu, doc, entry):
     return gpu_preset_name(new, gpu)
 
 
-def device_meta(gpu, doc, entry, feats, weight_bytes=None):
+def device_meta(gpu, doc, entry, feats, weight_bytes=None, sdk=None):
     """The devices entry fields a fleet/devices entry gives its GPU on a card: how it is served and the context it admits."""
     # a file entry's own flags as they are; else the GPU's registry flags plus --parameter_mode=preload where the device's preload rule says so
-    args = list(entry["serve_args"]) if "serve_args" in entry else card_serve_args(gpu, weight_bytes)
+    args = list(entry["serve_args"]) if "serve_args" in entry else card_serve_args(gpu, weight_bytes, sdk)
     m = {"serve_args": args}
     mem = next((int(x.split("=", 1)[1]) for x in args if x.startswith("--memory_bytes=") and x.split("=", 1)[1].isdigit()), None)
     if mem:
@@ -668,7 +668,7 @@ def cmd_build(a):
         m = gpu_state(gpu)["meta"]
         for k in ("state", "required_bytes", "memory_bytes", "served_context"):
             m.pop(k, None)
-        m.update(device_meta(gpu, doc, entry, facts["features"], facts.get("weight_bytes")))
+        m.update(device_meta(gpu, doc, entry, facts["features"], facts.get("weight_bytes"), facts.get("sdk")))
         write_device_preset(a.pkg, gpu, doc, entry)
     for gpu, (doc, entry) in dev_serve.items():   # a GPU that shares another's performance section: that GPU is on the card
         share = doc.get("share_section_with")

@@ -208,7 +208,7 @@ def check_xsj_configuration(out, info, programs):
         if model["presets"].get(name) != expected:
             sys.exit(f"{out}/model.json: {name} differs from the qualified XSJ preset")
 
-        meta = device_meta(gpu, doc, entry, facts["features"], facts.get("weight_bytes"))
+        meta = device_meta(gpu, doc, entry, facts["features"], facts.get("weight_bytes"), facts.get("sdk"))
         device = (doc.get("serve") or {}).get("device", card_lib.QUICK_START_DEVICE)
         quick = {"preset": name, "device": device, "args": meta["serve_args"]}
         dev = info["devices"][gpu]

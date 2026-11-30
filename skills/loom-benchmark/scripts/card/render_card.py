@@ -29,6 +29,7 @@ from card_lib import (DEFAULT_GPU, FEATURES, GATE_NAMES, GATES, GPUS, HF, LOOM_U
                       gpu_view, has_results, has_runner, load_info, load_json, load_package, metric_applies, native_context, over_context,
                       package_facts, programs_sha256, require_valid, stale_metrics, with_gate_features, historical_xsj_gate, xsj_enabled)
 from matched_spec import TIE_BAND, classification  # noqa: E402
+from sdk_pin import sdk_at_least  # noqa: E402
 
 YES, NO, NA, MISSING = "✅", "❌", "—", "—"
 FIT = "doesn't fit"   # a row or gate that needs more context than the GPU's memory serves: accepted, not a failure
@@ -153,8 +154,7 @@ def release(pin):
 
 def sdk02(pin):
     """True for a pin of hrx-loom 0.2 or later (a release candidate or PyPI): loom-fetch takes `huggingface:REPO[:PRESET]`, loom-serve the package directory."""
-    m = re.match(r"(\d+)\.(\d+)", (pin or {}).get("hrx_loom") or "") if isinstance(pin, dict) else None
-    return bool(m) and (int(m.group(1)), int(m.group(2))) >= (0, 2)
+    return sdk_at_least(pin, (0, 2))
 
 
 def release_wheel(pin):
@@ -832,13 +832,18 @@ def render(d):
           f"[loom-skills]({SKILLS_URL}) workflow. {LEARN_MORE}", ""]
 
     pin = required_sdk(facts, versions, sources)
+    facts = {**facts, "sdk": pin}
+    # The released PyPI SDK uses auto materialization for a normal installation.
+    # Keep explicit copy for legacy pins and builds from other sources.
+    fetch_materialization = [] if sdk_at_least(pin, (0, 3)) and pin.get("source", "pypi") == "pypi" else ["--materialize=copy"]
 
     def fetch_for(g):   # the fetch command of a GPU: its preset (the R9700's own when the package has one)
         pr = recorded_quick_start(info, facts, g)["preset"]   # always named: a preset added later must not break a published command
         if sdk02(pin):   # SDK 0.2: SOURCE is PROVIDER:OWNER/REPO[:PRESET]; the revision is resolved and pinned by loom-fetch
-            return " ".join(["loom-fetch", f"huggingface:{info['repo']}" + (f":{pr}" if pr else ""), "--materialize=copy", f"--output={output}"])
-        return " ".join(["loom-fetch", f"{HF}/{info['repo']}/resolve/main/model.json"] + ([f"--preset={pr}"] if pr else [])
-                        + ["--materialize=copy", f"--output={output}"])
+            source = [f"huggingface:{info['repo']}" + (f":{pr}" if pr else "")]
+        else:
+            source = [f"{HF}/{info['repo']}/resolve/main/model.json"] + ([f"--preset={pr}"] if pr else [])
+        return " ".join(["loom-fetch", *source, *fetch_materialization, f"--output={output}"])
     api = ("answers OpenAI-style `/v1/chat/completions` requests" if kind == "chat"
            else f"answers SystemOne decision requests at `{feats['api']['value']['endpoint']}`")
     if release(pin):   # a GitHub release is not on PyPI: install the wheel by URL, checked against its sha256
@@ -888,7 +893,7 @@ def render(d):
                 + ", ".join(f"`{k}` {v:,}" if isinstance(v, int) and not isinstance(v, bool) else f"`{k}` {v}" for k, v in sorted(diff.items()))
                 + f" for its {GPUS[g]['memory'] or 'memory'}. The programs, weights and tokenizer are the same.")
     def stock_line(g):   # a GPU whose host copy of the weights does not fit beside its memory keeps the default parameter mode (device.json card.preload_max_weight_bytes)
-        if (preload_mode(g, facts.get("weight_bytes")) is None or "serve_args" in (info["devices"].get(g) or {})
+        if (preload_mode(g, facts.get("weight_bytes"), pin) is None or "serve_args" in (info["devices"].get(g) or {})
                 or PRELOAD_FLAG in recorded_quick_start(info, facts, g)["args"]):   # the recorded Quick start preloads: no memlock limit to work around
             return None
         return ("On a stock host (8 MiB memlock) start loom-serve as `systemd-run --user --pty --same-dir -p SystemCallFilter=~io_uring_setup "

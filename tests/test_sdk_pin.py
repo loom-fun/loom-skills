@@ -13,7 +13,7 @@ PIN = {"hrx_loom": "0.2.0.dev0", "source": "ci", "artifact_id": 13628412621, "wh
 
 
 def run(*args, **env):
-    return subprocess.run(["python3", str(SCRIPTS / "sdk_pin.py"), *args], capture_output=True, text=True,
+    return subprocess.run([sys.executable, str(SCRIPTS / "sdk_pin.py"), *args], capture_output=True, text=True,
                           env={**os.environ, **env})
 
 
@@ -27,6 +27,19 @@ class SdkPinTests(unittest.TestCase):
 
     def install(self, **have):
         (self.root / "loom-install.json").write_text(json.dumps(have))
+
+    def test_serve_args_uses_installed_sdk_and_preserves_other_flags(self):
+        flags = ["--pool_backing=fixed", "--parameter_mode=preload", "--state_slab_bytes=4mib",
+                 "--parameter_mode", "preload", "--preset=chat"]
+        for version, expected in (
+            ("0.2.0", flags),
+            ("0.3.0", ["--pool_backing=fixed", "--state_slab_bytes=4mib", "--preset=chat"]),
+        ):
+            with self.subTest(sdk=version):
+                self.install(hrx_loom=version, source="pypi")
+                result = run("serve-args", str(self.root / "loom-install.json"), *flags)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), expected)
 
     def test_show(self):
         self.cfg.write_text(json.dumps({"sdk": PIN}))

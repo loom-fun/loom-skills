@@ -14,9 +14,11 @@ v0.1.0 cards keep running on 0.1.0 while the installer default is 0.2.0.
                                 artifact id, else the version and source)
   sdk_pin.py stamp ROOT FILE    refresh the pin: FILE["sdk"] = ROOT/loom-install.json (+ a CI artifact's expiry, when
                                 gh can tell). CI artifacts expire after ~90 days: see loom-setup/SKILL.md
+  sdk_pin.py serve-args FILE ARG...  print each compatible launch argument on its own line using loom-install.json
 """
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -27,6 +29,30 @@ def load(path):
 
 
 DEFAULT_PIN = {"hrx_loom": "0.1.0", "source": "pypi"}   # a package without a pin
+PRELOAD_FLAG = "--parameter_mode=preload"
+
+
+def sdk_at_least(sdk, minimum):
+    """Compare SDK release lines, allowing development and release-candidate version suffixes."""
+    version = (sdk or {}).get("hrx_loom") if isinstance(sdk, dict) else sdk
+    match = re.match(r"(\d+)\.(\d+)(?:\.|$)", version or "")
+    return bool(match) and tuple(map(int, match.groups())) >= minimum
+
+
+def uses_legacy_preload(sdk):
+    """The host-preload workaround applies to SDKs before 0.3 and legacy unversioned cards."""
+    return not sdk_at_least(sdk, (0, 3))
+
+
+def compatible_serve_args(args, sdk):
+    """Drop the retired preload flag for SDKs that no longer accept it."""
+    args = list(args)
+    if uses_legacy_preload(sdk):
+        return args
+    return [arg for index, arg in enumerate(args)
+            if arg != PRELOAD_FLAG
+            and args[index:index + 2] != ["--parameter_mode", "preload"]
+            and args[max(0, index - 1):index + 1] != ["--parameter_mode", "preload"]]
 
 
 def pin(path):
@@ -76,6 +102,9 @@ def main(argv):
         return 0 if matches(argv[1], sdk) else 1
     elif cmd == "stamp" and len(argv) == 3:
         stamp(argv[1], argv[2])
+    elif cmd == "serve-args" and len(argv) >= 2:
+        for arg in compatible_serve_args(argv[2:], load(argv[1])):
+            print(arg)
     else:
         sys.exit(__doc__)
     return 0

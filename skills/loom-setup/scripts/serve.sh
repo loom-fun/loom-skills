@@ -44,6 +44,14 @@ if [ ${#models[@]} -gt 0 ] && [ -f "$(dirname "${models[0]#--model=}")/llm_confi
     case " $pkgargs " in *" --pool_backing=fixed "*) echo "serve.sh: the package serves with $pkgargs (no --memory_bytes); committed ${pkgbytes:-unknown} bytes" >&2; mem=none; memneed=${pkgbytes:-};; esac
   fi
 fi
+# A 0.3+ SDK no longer accepts the older host-preload flag. The installation of
+# the binary being started wins over stale settings in the package or caller.
+sdk_info=$(dirname "$venv")/loom-install.json
+if [ -f "$sdk_info" ] && [[ " ${extra[*]} " == *" --parameter_mode=preload "* || " ${extra[*]} " == *" --parameter_mode preload "* ]]; then
+  filtered=$("$py" "$(dirname "$0")/sdk_pin.py" serve-args "$sdk_info" "${extra[@]}") || exit 1
+  extra=()
+  [ -z "$filtered" ] || mapfile -t extra <<< "$filtered"
+fi
 [ "$mem" = none ] && [ -z "${memneed:-}" ] && [ -n "${LOOM_MEMNEED:-}" ] && [ "${LOOM_MEMNEED}" != none ] && memneed=$LOOM_MEMNEED   # caller's bound on what fixed backing commits (memcheck)
 memflag=(--memory_bytes=$mem); [ "$mem" != none ] || memflag=()   # MEMORY_BYTES=none: no cap (--pool_backing=fixed takes none)
 case "$dev" in

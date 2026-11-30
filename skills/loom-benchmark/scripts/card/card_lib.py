@@ -23,6 +23,8 @@ from datetime import datetime
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "loom-kb"))   # skills/loom-kb: devices, quants, methodology as data
 import registry  # noqa: E402
+sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "loom-setup", "scripts"))
+from sdk_pin import PRELOAD_FLAG, compatible_serve_args, uses_legacy_preload  # noqa: E402
 SCHEMA_ID = "loom-card/3"
 LEGACY_SCHEMA_IDS = ("loom-card/2",)   # one GPU (Strix Halo): normalize() reads it as devices["strix-halo"]
 EVIDENCE_ID = "loom-card-evidence/2"
@@ -801,11 +803,11 @@ def serves(info, gpu):
     return dev is not None and dev.get("state") not in ("unsupported", "not_a_target") and (has_results(dev) or has_runner(gpu) or "serve_args" in dev)
 
 
-def info_serve_args(info, gpu, weight_bytes=None):
+def info_serve_args(info, gpu, weight_bytes=None, sdk=None):
     """The loom-serve flags of a GPU on this card: the ones its devices entry records (a data file's, per model: used as they are), else the
     GPU's own for a package of weight_bytes (card_serve_args)."""
     dev = (info.get("devices") or {}).get(gpu) or {}
-    return list(dev["serve_args"]) if "serve_args" in dev else card_serve_args(gpu, weight_bytes)
+    return compatible_serve_args(dev["serve_args"], sdk) if "serve_args" in dev else card_serve_args(gpu, weight_bytes, sdk)
 
 
 def gpu_serve_args(gpu):
@@ -813,15 +815,12 @@ def gpu_serve_args(gpu):
     return list(GPUS[gpu].get("serve_args") or [])
 
 
-PRELOAD_FLAG = "--parameter_mode=preload"
-
-
-def preload_mode(gpu, weight_bytes):
+def preload_mode(gpu, weight_bytes, sdk=None):
     """How a GPU loads a package's weights on the host (device.json card.preload_max_weight_bytes): "preload" (--parameter_mode=preload: the stock-host
     fix for ROCm/hrx-system#3332, the host copy of the weights must fit beside the GPU's memory), "default" (the GPU has a limit and the package is
     above it: the card says how to start on a stock host), or None (the GPU has no such field, or the weights are unknown: unchanged)."""
     row = GPUS[gpu]
-    if "preload_max_weight_bytes" not in row:
+    if not uses_legacy_preload(sdk) or "preload_max_weight_bytes" not in row:
         return None
     limit = row["preload_max_weight_bytes"]
     if limit is None:
@@ -831,10 +830,13 @@ def preload_mode(gpu, weight_bytes):
     return "preload" if weight_bytes <= limit else "default"
 
 
-def card_serve_args(gpu, weight_bytes=None):
+def card_serve_args(gpu, weight_bytes=None, sdk=None):
     """The loom-serve flags a package of weight_bytes (the parameter files' sizes: package_weight_bytes) is served with on a GPU, as its card's Quick
     start prints them: the GPU's own flags plus --parameter_mode=preload where preload_mode says so."""
-    return gpu_serve_args(gpu) + ([PRELOAD_FLAG] if preload_mode(gpu, weight_bytes) == "preload" else [])
+    args = gpu_serve_args(gpu)
+    if preload_mode(gpu, weight_bytes, sdk) == "preload":
+        args.append(PRELOAD_FLAG)
+    return compatible_serve_args(args, sdk)
 
 
 QUICK_START_DEVICE = "amdgpu://?completion_spin_ns=4294967295"   # the active wait the card's performance rows are measured with
@@ -845,8 +847,9 @@ def quick_start(info, facts, gpu):
     loom-serve flag after --model. make_info.py build records it as the GPU's devices entry quick_start, which the README renders and other
     launchers read (a launcher that picks its own device keeps the URI's query)."""
     args = []
-    pkg_serve = (facts.get("serve") or {}).get("args")   # llm_config.json "serve": flags the package must be served with
-    gpu_serve = info_serve_args(info, gpu, facts.get("weight_bytes"))
+    sdk = facts.get("sdk")
+    pkg_serve = compatible_serve_args((facts.get("serve") or {}).get("args") or [], sdk)
+    gpu_serve = info_serve_args(info, gpu, facts.get("weight_bytes"), sdk)
     memory = gpu_memory(info, facts["memory_bytes"], gpu)
     if gpu_serve or pkg_serve:
         args += gpu_serve + [a for a in (pkg_serve or []) if a not in gpu_serve]   # e.g. --pool_backing=fixed, which takes no --memory_bytes
@@ -857,7 +860,10 @@ def quick_start(info, facts, gpu):
 
 def recorded_quick_start(info, facts, gpu):
     """The GPU's recorded quick_start, else quick_start (a card built before the field existed)."""
-    return ((info.get("devices") or {}).get(gpu) or {}).get("quick_start") or quick_start(info, facts, gpu)
+    recorded = ((info.get("devices") or {}).get(gpu) or {}).get("quick_start")
+    if recorded:
+        return {**recorded, "args": compatible_serve_args(recorded["args"], facts.get("sdk"))}
+    return quick_start(info, facts, gpu)
 
 
 def package_weight_bytes(model, lock):
@@ -878,11 +884,13 @@ def package_weight_bytes(model, lock):
     return total or None
 
 
-def package_serve_args(gpu, pkg_dir):
+def package_serve_args(gpu, pkg_dir, sdk=None):
     """card_serve_args for the package in a directory (model.json + model.json.lock): what its card's Quick start serves it with on the GPU
     (devlab_perf.sh serve_alone serves with the same flags). A package whose lock sizes are unknown has unknown weights: only a GPU with no weight limit preloads."""
     pf = load_package(pkg_dir)
-    return card_serve_args(gpu, package_weight_bytes(pf["model"], pf["lock"]))
+    if sdk is None:
+        sdk = pf["cfg"].get("sdk")
+    return card_serve_args(gpu, package_weight_bytes(pf["model"], pf["lock"]), sdk)
 
 
 def has_runner(gpu):

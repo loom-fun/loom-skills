@@ -25,7 +25,7 @@ def _line(prefix):
     return next(ln for ln in open(SCRIPT) if ln.startswith(prefix)).rstrip("\n")
 
 
-def serve_line(variant, rdev="", rsuf="-", mem="17000000000", weights=None):
+def serve_line(variant, rdev="", rsuf="-", mem="17000000000", weights=None, installed_sdk="0.2.0"):
     """The serve.sh arguments serve_alone passes for a variant of a one-preset package on the runner of `rdev` ("" = Strix Halo)."""
     with tempfile.TemporaryDirectory() as w:
         os.makedirs(f"{w}/D/v/pkg"); os.makedirs(f"{w}/state")
@@ -34,6 +34,9 @@ def serve_line(variant, rdev="", rsuf="-", mem="17000000000", weights=None):
             model["variants"] = {"v": {"services": {"s": {"parameters": {"model": {"files": [{"origin": "@m/x.gguf"}]}}}}}}
             json.dump({"files": [{"origin": "@m/x.gguf", "size": weights}]}, open(f"{w}/D/v/pkg/model.json.lock", "w"))
         json.dump(model, open(f"{w}/D/v/pkg/model.json", "w"))
+        json.dump({"sdk": {"hrx_loom": "0.2.0"}}, open(f"{w}/D/v/pkg/llm_config.json", "w"))
+        os.makedirs(f"{w}/sdk")
+        json.dump({"hrx_loom": installed_sdk}, open(f"{w}/sdk/loom-install.json", "w"))
         open(f"{w}/sv_serve.sh", "w").write('#!/bin/bash\necho "serve.sh $*" > "$REC"\n')
         os.chmod(f"{w}/sv_serve.sh", 0o755)
         json.dump({"jobs": [{"name": "j", "variants": [variant]}]}, open(f"{w}/exp.json", "w"))
@@ -44,7 +47,7 @@ export REC
 mkdir -p {w}/SV; cp {w}/sv_serve.sh {w}/SV/serve.sh; printf '#!/bin/bash\\n' > {w}/SV/stop.sh; chmod +x {w}/SV/stop.sh; SV={w}/SV
 exp={w}/exp.json; job=j
 {_line("qv()")}
-sdk_root() {{ SDKR=/sdk; }}
+sdk_root() {{ SDKR={w}/sdk; }}
 step() {{ :; }}
 gufo_down() {{ :; }}; mem_guard() {{ :; }}
 echo '{{}}' > {w}/serve_v.out
@@ -70,6 +73,13 @@ class ServeAlone(unittest.TestCase):
     def test_strix_preloads_up_to_40_gb_of_weights(self):
         self.assertTrue(serve_line({"name": "v"}, weights=40_000_000_000).endswith("-- --pool_backing=fixed --parameter_mode=preload"))
         self.assertTrue(serve_line({"name": "v"}, weights=40_000_000_001).endswith("-- --pool_backing=fixed"))
+
+    def test_sdk_03_disables_preload_even_when_candidate_config_is_pinned_to_02(self):
+        for rdev in ("", "radeon-r9700"):
+            with self.subTest(device=rdev or "strix-halo"):
+                got = serve_line({"name": "v"}, rdev=rdev, weights=30_000_000_000, installed_sdk="0.3.0")
+                self.assertIn(" none ", got)
+                self.assertTrue(got.endswith("-- --pool_backing=fixed"), got)
 
     def test_elastic_variant_is_not_preloaded(self):
         self.assertNotIn("preload", serve_line({"name": "v", "elastic": True}, rdev="radeon-r9700", rsuf="-r9700"))
