@@ -29,6 +29,8 @@ jobs:
           GUFO_RUN: '45680828602'
           HF_TOKEN: ${{ secrets.HF_LOOM_FACTORY }}
         run: |
+          bash -n .github/scripts/devlab_uplift.sh
+          bash -n .github/scripts/devlab_perf.sh
           python3 fleet/uplift_qualify.py plan --repo "$MODEL_REPO" --revision "$BASELINE_REVISION" \
             --candidate-sdk "$CANDIDATE_SDK" --generator-revision "$GITHUB_SHA" \
             --gufo-bundle-run "$GUFO_RUN" --output plan

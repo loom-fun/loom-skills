@@ -5,7 +5,7 @@ here=$(cd "$(dirname "$0")/../.." && pwd)
 plan=$(cd "${1:?plan directory}" && pwd)
 mkdir -p "${2:?artifact directory}"
 result=$(cd "$2" && pwd)
-: "${WORK:?work directory on the runner's disk}"
+: "${WORK:?set the runner work directory}"
 unset LOOM_VERSION
 export LOOM_SKILLS_COMMIT
 export PYTHONHASHSEED=0
