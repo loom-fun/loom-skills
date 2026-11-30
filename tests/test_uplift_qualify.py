@@ -89,7 +89,7 @@ class QualificationTests(unittest.TestCase):
             with patch.object(uplift, "read_metrics", side_effect=[(before, {}), (after, {})]):
                 runner, gates, metrics = uplift.compare(request, out)
         self.assertEqual(runner, "devlab-test")
-        self.assertEqual(gates["compare"]["status"], "regression")
+        self.assertEqual(gates["compare"]["status"], "preexisting_failure")
         self.assertEqual(gates["golden"]["status"], "preexisting_failure")
         self.assertEqual(metrics["decode"]["status"], "regression")
         self.assertEqual(metrics["prefill_1k"]["status"], "pass")

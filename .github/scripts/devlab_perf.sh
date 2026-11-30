@@ -992,6 +992,11 @@ print("SMOKE", "PASS" if t else "FAIL", repr(t[:80]))
 sys.exit(0 if t else 1)
 PY
       res[$s]=$(tail -1 "$out/smoke_$p1.log" | cut -c1-200); [ -n "${res[$s]}" ] || res[$s]=ERROR;;
+    overcapacity)
+      serve_alone "$p1" || { res[$s]=ERROR; continue; }
+      "$T" "$B/ctx_admit.py" "$D/$p1/pkg" "$url" --preset "$(pkg_preset "$D/$p1/pkg/model.json")" \
+        --over-capacity --out "$out/overcapacity_$p1.json" > "$out/overcapacity_$p1.log" 2>&1
+      res[$s]=$([ $? = 0 ] && echo PASS || echo FAIL);;
     func)
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "functional checks $p1"
