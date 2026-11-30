@@ -136,7 +136,7 @@ def spec_rows_case(save, rng):
     return c.text()
 
 
-def spec_accept_case(save, rng, mrope, mixed):
+def spec_accept_case(save, rng, mrope, mixed, proposal_counts):
     S, T, eos = 6, 24, 9
     lengths = np.array([4, 2, 3, 4, 1, 3])
     flags = np.array([4 | (8 << 8), 1, 4 | (2 << 8), 4 | (8 << 8), 0, 1 | 4 | (8 << 8)], np.int32)
@@ -173,6 +173,8 @@ def spec_accept_case(save, rng, mrope, mixed):
                 emitted, used = 0, 0
             consumed = length
         res[s, 0], res[s, 1] = consumed, emitted
+        if proposal_counts and emitted < 8 and f & 4:
+            res[s, 9] = max(0, min(length, credit) - 1)
         cr[s] = rec[s]; cr[s, 0] = consumed; cr[s, 6] = f & 1
         if f & 4:
             rp[k] = rec[s]; rp[k, 0] = consumed; rp[k, 6] = 0; k += 1
@@ -309,7 +311,7 @@ def mtp_rows_cases(save, rng, lib):
     return out
 
 
-def cases(lib, save, rng, ks=""):
+def cases(lib, save, rng, ks="", proposal_counts=False):
     """The cases of the bookkeeping kernels LIB defines; widths and eps are read off each kernel."""
     global KS
     KS = ks
@@ -322,8 +324,9 @@ def cases(lib, save, rng, ks=""):
     if has("g_spec_rows"):
         out.append(spec_rows_case(save, rng))
     if has("g_spec_accept"):
-        mrope = "%m_tv" in _def(lib, "g_spec_accept")   # the M-RoPE offset table is copied
-        out += [spec_accept_case(save, rng, mrope, False), spec_accept_case(save, rng, mrope, True)]
+        verifier = _def(lib, "g_spec_accept")
+        mrope = "%m_tv" in verifier
+        out += [spec_accept_case(save, rng, mrope, mixed, proposal_counts) for mixed in (False, True)]
     if has("g_mtp_prepare"):
         mrope = "%m_tv" in _def(lib, "g_mtp_prepare")
         out += [mtp_prepare_case(save, rng, mrope, False), mtp_prepare_case(save, rng, mrope, True)]

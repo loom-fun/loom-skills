@@ -30,6 +30,7 @@ def main():
     ap.add_argument("--out", default=None)
     ap.add_argument("--preset", default=os.environ.get("LOOM_PRESET") or None, help="the preset the server serves (default: LOOM_PRESET, else the first)")
     ap.add_argument("--tokens", type=int, default=None, help="prompt tokens (default: the native context minus the answer)")
+    ap.add_argument("--over-capacity", action="store_true", help="check rejection above capacity and a healthy follow-up")
     ap.add_argument("--wait", type=float, default=120, help="seconds to wait for an admission or a refusal")
     ap.add_argument("--complete", type=float, nargs="?", const=1800, default=None, help="wait this long (default 1800 s) for the request to finish instead of cancelling it")
     a = ap.parse_args()
@@ -40,11 +41,26 @@ def main():
     thinking = False if P.chat.get("thinking") == "toggle" else None
     extra = {"chat_template_kwargs": {"enable_thinking": False}} if thinking is False else {}
     overhead = len(P.ids(P.render_messages([{"role": "user", "content": "x"}], None, thinking)))
-    n = a.tokens or context - 1 - overhead - 64   # one answer token
+    n = context + 1000 if a.over_capacity else a.tokens or context - 1 - overhead - 64
     ids = P.ids(doc(32000))
     while len(ids) < n:
         ids = ids + ids
     prompt = P.tok.decode(ids[:n])
+    if a.over_capacity:
+        if len(P.ids(prompt)) <= context:
+            raise ValueError("over-capacity probe did not exceed the served context")
+        def completion(content):
+            return requests.post(a.url + "/v1/chat/completions", timeout=600, json={
+                "model": P.model_id, "messages": [{"role": "user", "content": content}], "max_tokens": 16, **extra})
+        refused = completion(prompt)
+        healthy = completion("Say OK.").status_code == 200
+        result = {"pass": refused.status_code == 400 and healthy, "status": refused.status_code,
+                  "healthy": healthy, "context": context}
+        print(json.dumps(result))
+        if a.out:
+            with open(a.out, "w") as output:
+                json.dump(result, output)
+        sys.exit(0 if result["pass"] else 1)
     got = {}
 
     def post():

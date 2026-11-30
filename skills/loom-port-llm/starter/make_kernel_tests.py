@@ -578,10 +578,12 @@ t = 3
 head_name = "output.weight" if "output.weight" in T else "token_embd.weight"
 Wh = deq(head_name).astype(np.float64)
 _PKG_TEXT = []
+_PKG_PROPOSAL_COUNTS = False
 
 
 def _pkg_llm_text():
     """The generated llm.loom of the package under test (next to the config, or in a build dir beside it), or None."""
+    global _PKG_PROPOSAL_COUNTS
     if _PKG_TEXT:
         return _PKG_TEXT[0]
     import glob
@@ -594,6 +596,13 @@ def _pkg_llm_text():
             if text is None:   # a split library (split_library.py): the program file and its kernel files
                 import split_library
                 text = split_library.library_text(os.path.dirname(f), os.path.basename(f))
+                service = os.path.join(os.path.dirname(f), "service.loom")
+                if os.path.isfile(service):
+                    with open(service, encoding="utf-8") as roles:
+                        _PKG_PROPOSAL_COUNTS = any(
+                            "func.def public @text_publish_epoch_v1(" in line and "%proposal_counts: buffer" in line
+                            for line in roles
+                        )
     _PKG_TEXT.append(text)
     return text
 
@@ -3777,7 +3786,7 @@ if True:   # coverage: a case for every kernel the package launches
         else:
             print(f"coverage: no {_m['fmt']} tensor with K={_m['K']} maps to {_k}")
     import ktest_spec  # noqa: E402  speculative-decoding bookkeeping (token info, spec rows / acceptance, the MTP drafter's kernels)
-    cases += ktest_spec.cases(_pkg_llm_text(), save, np.random.default_rng(13), KS)
+    cases += ktest_spec.cases(_pkg_llm_text(), save, np.random.default_rng(13), KS, _PKG_PROPOSAL_COUNTS)
     _todo = pkg_launched() - cases_launched()
     _brng = np.random.default_rng(17)
     import ktest_more  # noqa: E402  norms, MoE router / combine / inputs, the Gemma 4 assistant's kernels, read off the package's kernels

@@ -28,7 +28,7 @@ for directory in (
 import ab_jobs
 import card_lib
 from build_fleet import normalize as normalize_program
-from make_info import loom_sessions, read_rows
+from make_info import acceptance as gate_acceptance, loom_sessions, read_rows
 from publish_package import portable_config
 import sdk_package
 import sdk_pin
@@ -165,6 +165,7 @@ def job_document(request, model, cfg, info, lock, bundle_run=None):
     request["expected_acceptance"] = [
         key for key, (measurement, _) in metrics.items() if measurement.get("acceptance") is not None
     ]
+    request["expected_spec_acceptance"] = metrics.get("spec_acceptance", ({}, None))[0].get("loom") is not None
     request["expected_gates"] = sorted(CORE_GATES | previous | {
         key for key in ("vision", "spec", "agent", "agent_think_off")
         if card_lib.gate_applies(key, facts.get("kind", "llm"), facts["features"])
@@ -182,6 +183,8 @@ def job_document(request, model, cfg, info, lock, bundle_run=None):
             variant["preset_execution"] = presets
     job["steps"] = [step for step in job["steps"] if not step.startswith("textmatch:")]
     job["steps"] += ["func:fun", "ktest:fun", "gates:fun:full"]
+    if "over_capacity" in previous:
+        job["steps"] += ["overcapacity:fun", "overcapacity:staging"]
     if test_logits:
         job["steps"] += ["logits:fun", "logits:staging"]
     request["metric_sessions"] = sum(step == "perf:fun:1" for step in job["steps"])
@@ -293,6 +296,9 @@ def read_gates(out, variant, results):
                 for case, name in re.findall(r"^(PASS|FAIL|SKIP|COMPILE) ([\w.\-]+)", path.read_text(encoding="utf-8"), re.M):
                     found[f"kernel:{name}"] = {"PASS": "pass", "FAIL": "fail", "SKIP": "skip", "COMPILE": "fail"}[case]
             break
+    over_capacity = out / f"overcapacity_{variant}.json"
+    if over_capacity.exists():
+        found["over_capacity"] = pass_value(load(over_capacity).get("pass"))
     path = out / f"logits_{variant}.json"
     if path.exists():
         found["logits"] = {"PASS": "pass", "FAIL": "fail"}.get(load(path).get("verdict"))
@@ -322,7 +328,7 @@ def compare(request, out):
         if old.get(key) in {None, "skip"} or new.get(key) is None:
             gates[key]["status"] = "missing"
     for key in request["historical_passing_gates"]:
-        if new.get(key) in {"fail", "skip"}:
+        if old.get(key) != "fail" and new.get(key) in {"fail", "skip"}:
             gates[key]["status"] = "regression"
     for key in list(gates):
         if key.startswith("kernel:") and old.get(key) in {"skip", "fail"} and key not in new:
@@ -344,6 +350,10 @@ def compare(request, out):
                 sessions = request["streams4_sessions"] if key == "streams4" else request["metric_sessions"]
                 if min(len(before or ()), len(after or ())) < sessions:
                     metrics[key]["status"] = "missing"
+    spec = [gate_acceptance([out / f"gates_{variant}/gates_spec.log", out / f"gates_{variant}.out"])
+            for variant in ("fun", "staging")]
+    if request.get("expected_spec_acceptance") or any(value is not None for value in spec):
+        metrics["spec_acceptance"] = metric_row(*spec, acceptance=True)
     return summary["runner"], gates, metrics
 
 

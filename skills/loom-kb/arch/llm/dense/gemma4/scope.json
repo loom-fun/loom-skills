@@ -13,6 +13,15 @@
  "choices": [
   {
    "when": {
+    "slug": ["unsloth-gemma-4-E2B-it-loom", "unsloth-gemma-4-E4B-it-loom"]
+   },
+   "set": {
+    "prefill.fuse.post_norm_noh": false
+   },
+   "evidence": "Both SDK 0.2 cards use g_post_add_norm_rs_live_lv (35 E2B launches and 42 E4B launches) and its f32 norm result. Preserve that path and its kernel checks on uplift."
+  },
+  {
+   "when": {
     "has": [
      "kv_shared_from"
     ],
