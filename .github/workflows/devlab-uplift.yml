@@ -1,14 +1,14 @@
-name: SDK uplift unsloth-Qwen3.5-0.8B-loom
+name: SDK uplift ggml-org-LFM3-Omni-2B-loom
 
 on:
   push:
-    branches: [codex/uplift-qwen35-0p8b-sdk030]
+    branches: [codex/uplift-ggml-org-lfm3-omni-2b-loom-sdk030]
 
 permissions:
   contents: read
 
 concurrency:
-  group: sdk-uplift-loom-fun/unsloth-Qwen3.5-0.8B-loom
+  group: sdk-uplift-loom-fun/ggml-org-LFM3-Omni-2B-loom
   cancel-in-progress: false
 
 jobs:
@@ -23,8 +23,8 @@ jobs:
           persist-credentials: false
       - id: plan
         env:
-          MODEL_REPO: loom-fun/unsloth-Qwen3.5-0.8B-loom
-          BASELINE_REVISION: 9131414f6d7c0e37a890bb23fb7a1693e82b4db3
+          MODEL_REPO: loom-fun/ggml-org-LFM3-Omni-2B-loom
+          BASELINE_REVISION: 82e3ff40dd639c936f2909111d73191b2d6d0da6
           CANDIDATE_SDK: 0.3.0
           GUFO_RUN: '45680828602'
           HF_TOKEN: ${{ secrets.HF_LOOM_FACTORY }}
