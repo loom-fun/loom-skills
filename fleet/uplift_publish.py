@@ -156,13 +156,66 @@ def candidate_evidence(record):
         evidence["performance"] = {"session": {"date": timestamp[:10] if timestamp else None,
                                                 "source": source, "programs_sha256": digest,
                                                 "aggregate": "median", "metrics": metrics,
-                                                "runs": {"decode_prefill": None, "streams4": None}}}
+                                                "runs": {"decode_prefill": record.get("metric_sessions"),
+                                                         "streams4": record.get("streams4_sessions")}}}
     return evidence
+
+
+class CardEvidenceError(ValueError):
+    def __init__(self, gpu, detail):
+        self.gpu = gpu
+        super().__init__(f"{gpu}: {detail}")
+
+
+def restore_comparisons(old, info, record):
+    """Keep independent engine measurements under the original run and date."""
+    for gpu, report in record["device_results"].items():
+        dev = info["devices"].get(gpu, {})
+        prior = old["devices"].get(gpu, {})
+        perf = dev.get("performance")
+        if not perf:
+            if record["verdict"] == "pass":
+                raise CardEvidenceError(gpu, "missing card performance session")
+            continue
+        before = prior.get("performance") or {}
+        metrics = card_lib.card_metrics(card_lib.gpu_view(old, gpu))
+        current = card_lib.card_metrics(card_lib.gpu_view(info, gpu))
+        for key, result in report["metrics"].items():
+            if key not in card_lib.METRIC_KEYS or result["new"] is None:
+                continue
+            row = current.get(key, ({}, None))[0]
+            if row.get("loom") != result["new"]:
+                if record["verdict"] == "pass":
+                    raise CardEvidenceError(gpu, f"{key}: card differs from the qualified throughput")
+                continue
+            previous, index = metrics.get(key, ({}, None))
+            if previous.get("baseline") is None:
+                continue
+            session = before["sessions"][index]
+            row["baseline"] = previous["baseline"]
+            row["baseline_from"] = previous.get("baseline_from") or {
+                "source": session["source"], "date": session["date"]}
+            if "baseline_runs" in previous:
+                row["baseline_runs"] = previous["baseline_runs"]
+        for key in ("baseline", "baselines"):
+            if key in before:
+                perf[key] = before[key]
+        roof = prior.get("roofline")
+        if roof:
+            if roof.get("drafting"):
+                if record["verdict"] == "pass":
+                    raise CardEvidenceError(gpu, "recompute drafted roofline using candidate acceptance")
+            else:
+                dev["roofline"] = roof
+    for source, metadata in old["sources"].items():
+        if info["sources"].setdefault(source, metadata) != metadata:
+            raise ValueError(f"conflicting provenance for {source}")
 
 
 def generate_info(api, out, record):
     old = card_lib.normalize(read_remote(api, record["baseline_repo"], "info.json", record["baseline_revision"]))
     # Keep device entries without attributing the baseline SDK's measurements to the new package.
+    references = dict(old)
     old["devices"] = {gpu: {"state": "not_measured"} for gpu in old["devices"].keys() | set(QUALIFICATION_DEVICES)}
     old["sources"] = {}
     old["versions"].pop("package", None)
@@ -186,6 +239,9 @@ def generate_info(api, out, record):
         args.extend(["--memory-bytes", max(memory)])
     args.extend(["--evidence", *evidence_files])
     run_card("make_info.py", *args)
+    info = card_lib.load_json(out / "info.json")
+    restore_comparisons(references, info, record)
+    card_lib.write_json(out / "info.json", info)
 
 
 def generated_path(name):
@@ -510,7 +566,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     report = {"schema": 1, "status": "failed"}
     try:
-        record = qualification_record(card_lib.load_json(args.qualification))
+        qualification = card_lib.load_json(args.qualification)
+        record = qualification_record(qualification)
         report.update({key: record[key] for key in ("baseline_repo", "baseline_revision", "baseline_sdk",
                                                     "candidate_sdk", "target_repo", "verdict", "qualification_sha256",
                                                     "candidate_available")})
@@ -523,7 +580,20 @@ def main(argv=None):
             api = HfApi()
         with tempfile.TemporaryDirectory(prefix="loom-uplift-publish-") as directory:
             out = Path(directory) / "card"
-            compose(api, args.package, out, record)
+            try:
+                compose(api, args.package, out, record)
+            except CardEvidenceError as error:
+                device = qualification["device_results"][error.gpu]
+                device.update(verdict="fail", summary=str(error))
+                gate = {"old": "pass", "new": "fail", "status": "regression"}
+                device["gates"]["card_benchmarks"] = gate
+                qualification["gates"][f"{error.gpu}/card_benchmarks"] = gate
+                qualification.update(verdict="fail", summary=str(error))
+                record = qualification_record(qualification)
+                report.update({key: record[key] for key in ("target_repo", "verdict", "qualification_sha256",
+                                                             "staging_parent")})
+                out = Path(directory) / "staged-card"
+                compose(api, args.package, out, record)
             if args.execute:
                 publish(api, out, record, report)
                 report["status"] = "published" if record["verdict"] == "pass" else "staged"

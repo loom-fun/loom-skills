@@ -52,6 +52,31 @@ def qualification(passed=True, available=True, **overrides):
     return {**common, **flat, "verdict": "pass" if passed else "fail", "device_results": reports}
 
 
+class BenchmarkCardTests(unittest.TestCase):
+    def test_compare_candidate_to_original_engine_sessions(self):
+        source = {"kind": "devlab"}
+        old_session = {"date": "2026-11-13", "source": "prior",
+                       "metrics": {"decode": {"loom": 95, "baseline": 80}}}
+        before = {"performance": {"sessions": [old_session], "baseline": {"name": "llama.cpp"},
+                                  "baselines": {"vulkan": {"session": old_session}}},
+                  "roofline": {"metrics": {"decode": {"ceiling": 120}}}}
+        session = {"metrics": {"decode": {"loom": 100}}}
+        dev = {"performance": {"sessions": [session]}}
+        gpu = "strix-halo"
+        record = {"verdict": "pass", "device_results": {gpu: {"metrics": {"decode": {"new": 100}}}}}
+        old = {"devices": {gpu: before}, "sources": {"prior": source}}
+        info = {"devices": {gpu: dev}, "sources": {}}
+        publish.restore_comparisons(old, info, record)
+        self.assertEqual(session["metrics"]["decode"], {"loom": 100, "baseline": 80,
+                         "baseline_from": {"date": "2026-11-13", "source": "prior"}})
+        self.assertEqual(dev["roofline"], before["roofline"])
+        self.assertEqual(dev["performance"]["baselines"], before["performance"]["baselines"])
+        self.assertEqual(info["sources"]["prior"], source)
+        session["metrics"].clear()
+        with self.assertRaises(publish.CardEvidenceError):
+            publish.restore_comparisons(old, info, record)
+
+
 class PublishTests(unittest.TestCase):
     def setUp(self):
         self.temp = Path(self.enterContext(tempfile.TemporaryDirectory()))
