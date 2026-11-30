@@ -161,7 +161,7 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_UPLIFT_PUBLISH || secrets.HF_LOOM_FACTORY }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 -m pip install huggingface_hub
+          python3 -m pip install huggingface_hub gguf jinja2
           python3 fleet/uplift_publish.py result/qualification.json result/package --report publication.json --execute
       - uses: actions/upload-artifact@v4
         if: always()

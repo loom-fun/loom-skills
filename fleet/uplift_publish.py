@@ -13,6 +13,7 @@ import tempfile
 CARD = Path(__file__).resolve().parents[1] / "skills/loom-benchmark/scripts/card"
 sys.path.insert(0, str(CARD))
 sys.path.insert(0, str(CARD.parents[2] / "loom-setup/scripts"))
+sys.path.insert(0, str(CARD.parents[2] / "loom-port-llm/starter"))
 import card_lib  # noqa: E402
 from sdk_package import PROGRAM_FILES  # noqa: E402
 import sdk_pin  # noqa: E402
@@ -203,7 +204,7 @@ def restore_comparisons(old, info, record):
         roof = prior.get("roofline")
         if roof:
             if roof.get("drafting"):
-                if record["verdict"] == "pass":
+                if not dev.get("roofline") and record["verdict"] == "pass":
                     raise CardEvidenceError(gpu, "recompute drafted roofline using candidate acceptance")
             else:
                 dev["roofline"] = roof
@@ -238,10 +239,49 @@ def generate_info(api, out, record):
     if memory:
         args.extend(["--memory-bytes", max(memory)])
     args.extend(["--evidence", *evidence_files])
+    for gpu in QUALIFICATION_DEVICES:
+        roof = references["devices"].get(gpu, {}).get("roofline") or {}
+        evidence = out.parent / f"evidence-{gpu}.json"
+        if roof.get("drafting") and evidence in evidence_files:
+            try:
+                roof_path = candidate_roofline(out, record, gpu, evidence)
+            except (KeyError, ValueError, RuntimeError, OSError) as error:
+                if record["verdict"] == "pass":
+                    raise CardEvidenceError(gpu, f"candidate roofline: {error}") from error
+            else:
+                args.append(roof_path)
     run_card("make_info.py", *args)
     info = card_lib.load_json(out / "info.json")
     restore_comparisons(references, info, record)
     card_lib.write_json(out / "info.json", info)
+
+
+def candidate_roofline(out, record, gpu, evidence):
+    """Calculate drafted ceilings from the locked checkpoint headers and candidate session acceptance."""
+    import gguf_stub
+    from formats import split_parts
+
+    files = card_lib.load_package(out)
+    ck = card_lib.package_facts(files)["checkpoint"]
+    dest = out.parent / f"roofline-{gpu}.json"
+    args = ["roofline", "--package", out, "--gpu", gpu, "--evidence", evidence, "-o", dest]
+    context = record["device_results"][gpu]["baseline_execution"]["context_capacity"]
+    args.extend(["--served-context", context])
+    if (files["cfg"].get("source") or {}).get("kind") != "safetensors":
+        fleet = Path(__file__).parent
+        slug = record["baseline_repo"].split("/")[1]
+        manifest = card_lib.load_json(fleet / "manifest.json")["models"][slug]["files"]
+        for part in split_parts(ck["file"]):
+            name = PurePosixPath(part).name
+            entry = manifest[name]
+            if (entry["repo"], entry["revision"], entry["path"]) != (ck["repo"], ck["revision"], part):
+                raise ValueError(f"checkpoint header differs from the qualified revision: {name}")
+            header = out.parent / name
+            if not header.exists():
+                gguf_stub.write_stub(gguf_stub.load(fleet / entry["dump"]), header)
+        args.extend(["--gguf", out.parent / PurePosixPath(ck["file"]).name])
+    run_card("make_info.py", *args)
+    return dest
 
 
 def generated_path(name):
