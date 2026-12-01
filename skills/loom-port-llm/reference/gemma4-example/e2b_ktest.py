@@ -1,4 +1,5 @@
-"""Kernel unit test cases for e2b_opt and gen_assist fused head kernels (100% ktest coverage)."""
+"""Kernel unit test cases for e2b_opt and gen_assist fused head kernels (100% ktest coverage); fix_cases resizes the gd512
+partial buffers of the generic attention cases to the program's split stride (GD512_SMAX)."""
 import os
 import re
 import numpy as np
@@ -238,6 +239,7 @@ def cases(llm_text, cfg, save, rng, KS, cover_sources, q8_ref):
     # kernel on copies of the same inputs and requires identical outputs (atol 0 / equal), with serving shapes (several tokens, partial
     # token groups). E2B_KTEST_NEG=1 adds one negative control per fused kernel: the unfused reference run on a perturbed input (must FAIL).
     out += _l5_cases(llm_text, cfg, save, rng, KS, cover_sources)
+    out = fix_cases(out, llm_text) + gd512_cases(llm_text, save, KS)
     return out
 
 
@@ -545,4 +547,178 @@ def gd_short_cases(llm_text, save, KS):
         d = getattr(__main__, "out", None)
         if isinstance(d, str) and os.path.isdir(d):
             open(os.path.join(d, "gs_negative.loom-test"), "w").write(neg)
+    return out
+
+
+# ======================================================================================================================
+# head_dim-512 decode attention (GD512_SMAX / GD512_WMMA): partial-buffer stride of the older cases + serving-shaped cases
+# ======================================================================================================================
+def _gd512_stride(llm_text):
+    m = re.search(r'export\("gd512_attention_combine"\)[\s\S]*?%cSc = index\.constant (\d+) : index', llm_text or "")
+    return int(m.group(1)) if m else 64
+
+
+def fix_cases(cases, llm_text):
+    """Cases that launch the gd512 kernels size their partial buffers for 64 splits per head: resize them to the
+    program's stride (GD512_SMAX). Unchanged at 64."""
+    n = _gd512_stride(llm_text)
+    if n == 64:
+        return cases
+    out = []
+    for c in cases:
+        if re.search(r"kernel\.launch @gd512w?_attention_(split|combine)\[", c):
+            t = int(re.search(r"%t = check\.literal value\((\d+)\) : index", c).group(1))
+            c = c.replace(f"tensor<{t * 8 * 64 * 512}xf32>", f"tensor<{t * 8 * n * 512}xf32>").replace(
+                f"tensor<{t * 8 * 64 * 2}xf32>", f"tensor<{t * 8 * n * 2}xf32>")
+        out.append(c)
+    return out
+
+
+def gd512_cases(llm_text, save, KS):
+    """Serving-shaped cases for the head_dim-512 decode attention when GD512_WMMA or GD512_SMAX changed it: 18
+    configured tokens (dead slots, verify spans of 2-4 tokens that break at a token index multiple of 4, a span whose
+    tokens have different split plans, a span across the WMMA threshold, contexts 1, 17, 511, 4094-4098, 20004, 32767
+    (partial last page) and 32768), K/V pages aliased in a small paged arena. vs float64 NumPy; the same epoch with
+    every span broken up (rows with identical page maps) and different stale K/V past each row's last position must
+    give the same bits; a negative control expects a stale key to be attended."""
+    if "func.def inline @gd512w_plan(" not in (llm_text or "") and _gd512_stride(llm_text) == 64:
+        return []
+    S = _gd512_stride(llm_text)
+    wsplit = 'export("gd512w_attention_split")' in llm_text
+    mf = re.search(r"func\.def inline @gd512w_split_count\([\s\S]*?%cfrom = index\.constant (\d+) : index", llm_text)
+    wfrom = int(mf.group(1)) if mf else 1 << 30
+    ms = re.search(r'export\("gd512_attention_split"\)[\s\S]*?%(?:w_)?scale = scalar\.constant (\S+) : f32', llm_text)
+    scale = float(ms.group(1)) if ms else 1.0
+    rng = np.random.default_rng(512)
+    D, QH, NPH = 512, 8, 128
+    POOL = NPH * 16
+    CTX = 32784
+    B = -(-CTX // 16)
+    # (row, position) per token slot; None = dead
+    toks = [(0, 32766), None, (1, 4095), (1, 4096), (1, 4097), (2, 20000), (2, 20001), (2, 20002), (2, 20003),
+            (3, 15), (3, 16), (4, 0), (5, 510), (6, 4093), (6, 4094), (6, 4095), (11, 32767), None]
+    # the same epoch with each span broken up: rows 7-10 have the page maps of rows 1, 2, 6, 3
+    alias = {7: 1, 8: 2, 9: 6, 10: 3}
+    toks_b = list(toks)
+    for i, r in ((3, 7), (6, 8), (8, 8), (10, 10), (14, 9)):
+        toks_b[i] = (r, toks[i][1])
+    T, R = len(toks), 12
+    pmax = {}
+    for tk in toks:
+        if tk:
+            pmax[tk[0]] = max(pmax.get(tk[0], -1), tk[1])
+    maps = np.zeros((R, B), np.int32)
+    uniq = iter(range(96, NPH))
+    for r in range(R):
+        if r in alias:
+            continue
+        maps[r] = (np.arange(B) * 13 + 7 * r) % 96
+        if r in pmax:
+            lo = min(p for tk in toks if tk and tk[0] == r for p in [tk[1]]) // 16
+            for blk in range(lo, (pmax[r] + 1) // 16 + 1):
+                maps[r, blk] = next(uniq)
+    for r, s in alias.items():
+        maps[r] = maps[s]
+    orig = np.zeros(10 * R + R * B, np.int32)
+    for r in range(R):
+        orig[10 * r + 8] = (10 * R + r * B) * 4
+        orig[10 * R + r * B: 10 * R + (r + 1) * B] = maps[r]
+    kv = rng.standard_normal((2, POOL, D)).astype(np.float16)
+    q = (rng.standard_normal((T, QH, D)) * 0.15).astype(np.float32)
+    # stale keys right after each row's last position: K aligned with the last token's head 0 query, V = 50
+    stale = []
+    for r, p in pmax.items():
+        if (p + 1) % 16:
+            last = max(i for i, tk in enumerate(toks) if tk and tk[0] == r and tk[1] == p)
+            slot = maps[r, (p + 1) // 16] * 16 + (p + 1) % 16
+            kv[0, slot] = (2.0 * q[last, 0]).astype(np.float16)
+            kv[1, slot] = 50.0
+            stale.append((r, p))
+    kv_b = kv.copy()   # other stale values past every row's last position (the rest of its last page)
+    for r, p in pmax.items():
+        for k in range(p + 1, (p // 16 + 1) * 16):
+            slot = maps[r, k // 16] * 16 + k % 16
+            kv_b[:, slot] = (rng.standard_normal((2, D)) * 1000).astype(np.float16)
+
+    def ref(spike):
+        out = np.zeros((T, QH * D), np.float32)
+        for i, tk in enumerate(toks):
+            if not tk:
+                continue
+            r, p = tk
+            n = p + 1 + (1 if spike and (r, p) in stale else 0)
+            keys = np.arange(n)
+            slots = maps[r, keys // 16] * 16 + keys % 16
+            Kf, Vf = kv[0, slots].astype(np.float64), kv[1, slots].astype(np.float64)
+            sc = q[i].astype(np.float64) @ Kf.T * scale
+            pr = np.exp(sc - sc.max(-1, keepdims=True))
+            pr /= pr.sum(-1, keepdims=True)
+            out[i] = (pr @ Vf).reshape(-1)
+        return out
+
+    def info(tl):
+        a = np.zeros((T, 4), np.int32)
+        for i, tk in enumerate(tl):
+            if tk:
+                a[i, 0], a[i, 1], a[i, 2] = tk[0], tk[1], 1
+            else:
+                a[i, 0], a[i, 1], a[i, 2] = 0, 7, 0
+        return a
+
+    for nm, a in (("e2b_g5_q", q.reshape(T, -1)), ("e2b_g5_info", info(toks)), ("e2b_g5_infob", info(toks_b)), ("e2b_g5_orig", orig),
+                  ("e2b_g5_arena", kv.reshape(-1)), ("e2b_g5_arenab", kv_b.reshape(-1)), ("e2b_g5_o", ref(False)), ("e2b_g5_on", ref(True)),
+                  ("e2b_g5_q1", q[:1].reshape(1, -1)), ("e2b_g5_info1", info(toks)[:1]), ("e2b_g5_o1", ref(False)[:1])):
+        save(nm, a)
+    QD = QH * D
+    TO, TA = f"tensor<{orig.size}xi32>", f"tensor<{kv.size}xf16>"
+
+    def run(tag, t, qf, infof, arenaf, out):
+        TQ, TI = f"tensor<{t}x{QD}xf32>", f"tensor<{t}x4xi32>"
+        TP, TM = f"tensor<{t * QH * S * D}xf32>", f"tensor<{t * QH * S * 2}xf32>"
+        args = f"(%t{tag}, %layer, %sliding, %ctx, %pool, %q{tag}, %info{tag}, %orig, %arena{tag}, %pacc{tag}, %pml{tag}) : [index](index, index, i32, index, index, {TQ}, {TI}, {TO}, {TA}, {TP}, {TM})"
+        txt = f"""  %t{tag} = check.literal value({t}) : index
+  %q{tag} = check.file.read.npy path("{qf}{KS}.npy") : {TQ}
+  %info{tag} = check.file.read.npy path("{infof}{KS}.npy") : {TI}
+  %arena{tag} = check.file.read.npy path("{arenaf}{KS}.npy") : {TA}
+  %pacc{tag} = check.generate.fill value(0.0) : {TP}
+  %pml{tag} = check.generate.fill value(0.0) : {TM}
+  %{out} = check.generate.fill value(0.0) : {TQ}
+  kernel.launch @gd512_attention_split[%t{tag}]{args}
+"""
+        if wsplit:
+            txt += f"  kernel.launch @gd512w_attention_split[%t{tag}]{args}\n"
+        txt += f"  kernel.launch @gd512_attention_combine[%t{tag}](%t{tag}, %sliding, %info{tag}, %pacc{tag}, %pml{tag}, %q{tag}, %{out}) : [index](index, i32, {TI}, {TP}, {TM}, {TQ}, {TQ})\n"
+        return txt
+
+    head = f"""  %layer = check.literal value(0) : index
+  %sliding = check.literal value(0) : i32
+  %ctx = check.literal value({CTX}) : index
+  %pool = check.literal value({POOL}) : index
+  %orig = check.file.read.npy path("e2b_g5_orig{KS}.npy") : {TO}
+"""
+    TQ, TQ1 = f"tensor<{T}x{QD}xf32>", f"tensor<1x{QD}xf32>"
+    out = []
+    out.append(f"""check.case public @e2b_gd512_serving {{
+{head}{run("", T, "e2b_g5_q", "e2b_g5_info", "e2b_g5_arena", "o")}  %eo = check.file.read.npy path("e2b_g5_o{KS}.npy") : {TQ}
+  check.expect.close actual(%o) expected(%eo) atol(3.0e-3) rtol(3.0e-3) nan(different) : {TQ}
+  check.return
+}}
+""")
+    out.append(f"""check.case public @e2b_gd512_span_invariance {{
+{head}{run("", T, "e2b_g5_q", "e2b_g5_info", "e2b_g5_arena", "o")}{run("b", T, "e2b_g5_q", "e2b_g5_infob", "e2b_g5_arenab", "ob")}  check.expect.close actual(%ob) expected(%o) atol(0.0) rtol(0.0) nan(different) : {TQ}
+  check.return
+}}
+""")
+    out.append(f"""check.case public @e2b_gd512_single {{
+{head}{run("", 1, "e2b_g5_q1", "e2b_g5_info1", "e2b_g5_arena", "o")}  %eo = check.file.read.npy path("e2b_g5_o1{KS}.npy") : {TQ1}
+  check.expect.close actual(%o) expected(%eo) atol(3.0e-3) rtol(3.0e-3) nan(different) : {TQ1}
+  check.return
+}}
+""")
+    out.append(f"""check.case public @e2b_gd512_negcontrol {{
+{head}{run("", T, "e2b_g5_q", "e2b_g5_info", "e2b_g5_arena", "o")}  %eo = check.file.read.npy path("e2b_g5_on{KS}.npy") : {TQ}
+  check.expect.close actual(%o) expected(%eo) atol(3.0e-3) rtol(3.0e-3) nan(different) : {TQ}
+  check.return
+}}
+""")
     return out

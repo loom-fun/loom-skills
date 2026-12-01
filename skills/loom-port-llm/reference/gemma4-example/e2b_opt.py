@@ -19,6 +19,13 @@ Decode/verify launch fusions (bit-exact; only the int8-matvec decode branches ch
                         kernel's previous body. Reordered sums (not bit-exact), within the ktest tolerance.
   GD_SHORT_FUSE=1       gd256: the combine runs in the last-arriving split workgroup (device-scope atomic counter per
                         token, zeroed once per command by gd_ctr_zero): one launch per d256 layer instead of two.
+  GD512_SMAX=N          at most N (default 64) split-K partials per token for the head_dim-512 decode attention (more
+                        workgroups at long context; partial buffers sized to match). Reorders the softmax sums vs 64.
+  GD512_WMMA=1          gfx11: WMMA flash-decode split for visible >= GD512_WMMA_FROM (4096) on global layers: one
+                        workgroup per (aligned group of <= 4 same-row consecutive tokens, split) reads each K/V byte
+                        once (b128 loads, staged in LDS), S^T = K Q^T and O^T += V^T P^T on 16x16x16 f16 WMMA for all
+                        8 heads x tokens. 16-key page-aligned splits; a token's result does not depend on its span.
+                        gfx12 keeps the scalar kernels (`_rdna4` twins). GD512_WMMA_BMIN: min 16-key blocks per split (2).
 """
 import os
 import re
@@ -2311,6 +2318,636 @@ def gd_short_split(text, cfg):
     return text
 
 
+# ======================================================================================================================
+# 8. More split-K partials for the head_dim-512 decode attention (GD512_SMAX=N)
+# ======================================================================================================================
+_GD512_KERNELS = ("gd512_attention_split", "gd512_attention_combine")
+
+
+def _smax():
+    n = int(os.environ.get("GD512_SMAX") or 64)
+    assert 1 <= n <= 1024, "GD512_SMAX: 1..1024"
+    return n
+
+
+def gd512_smax(text):
+    """GD512_SMAX=N: gd512_split_count caps at N, the gd512 split / combine kernels (GD_SHORT's paths included) index
+    partials with stride N, and the decode workspaces (llm programs' %pacc_dec/%pml_dec, the assistant's
+    %pacc_bytes/%pml_bytes) hold N partials per head."""
+    n = _smax()
+    if n == 64 or 'export("gd512_attention_split")' not in text:
+        return text
+    fa = text.index("func.def inline @gd512_split_count(")
+    fb = text.index("\n}\n", fa) + 3
+    f = text[fa:fb]
+    f2 = f.replace("%cmax = index.constant 64 : index", f"%cmax = index.constant {n} : index").replace(
+        "[range(%count_value, 1, 64)]", f"[range(%count_value, 1, {n})]")
+    assert f2.count(str(n)) >= 2 and f2 != f
+    text = text[:fa] + f2 + text[fb:]
+    for k in ("gd512_attention_split", "gd512_attention_combine"):
+        a, b = _kernel_span(text, k)
+        body = text[a:b]
+        nb = body.replace("x8x64x", f"x8x{n}x").replace("%cS = index.constant 64 : index", f"%cS = index.constant {n} : index")
+        nb = nb.replace("%cSc = index.constant 64 : index", f"%cSc = index.constant {n} : index")
+        nb = re.sub(r"\[range\((%\w+), 0, 63\)\]", lambda m: f"[range({m.group(1)}, 0, {n - 1})]", nb)
+        assert "x8x64x" not in nb and ", 0, 63)]" not in nb, k
+        text = text[:a] + nb + text[b:]
+    D, QH = 512, 8
+    old_acc, old_ml = QH * 64 * D * 4, QH * 64 * 2 * 4
+    reps = [(f"%pacc_dec = index.constant {old_acc} : offset", f"%pacc_dec = index.constant {QH * n * D * 4} : offset"),
+            (f"%pml_dec = index.constant {old_ml} : offset", f"%pml_dec = index.constant {QH * n * 2 * 4} : offset"),
+            (f"%pacc_bytes = index.constant {old_acc} : offset", f"%pacc_bytes = index.constant {QH * n * D * 4} : offset"),
+            (f"%pml_bytes = index.constant {old_ml} : offset", f"%pml_bytes = index.constant {QH * n * 2 * 4} : offset")]
+    counts = []
+    for o, r in reps:
+        counts.append(text.count(o))
+        text = text.replace(o, r)
+    assert counts[0] >= 1 and counts[0] == counts[1] and counts[2] == counts[3], counts
+    print(f"e2b_opt gd512_smax: {n} split-K partials per head (workspaces: {counts[0]} decode + {counts[2]} assistant)")
+    return text
+
+
+# ======================================================================================================================
+# 9. WMMA flash-decode split for the head_dim-512 global layers on gfx11 (GD512_WMMA=1)
+# ======================================================================================================================
+# gd512w: workgroup (token, query block qb, split) of 256 threads = 8 waves. A token's aligned group (the token and up to
+# 3 next tokens of the same row at consecutive positions, never across a token index multiple of 4) is served by the
+# group's first token; qb 0 takes its token slots 0-1, qb 1 slots 2-3 (16 MMA columns = 2 tokens x 8 heads); the other
+# workgroups exit. Each token keeps its own 16-key (one KV page) aligned split plan (@gd512w_plan: nb blocks, bps blocks
+# per split, cnt splits), so its m/l/acc partials are a function of its own position only. Per 16-key block: all 256
+# threads stage K (row-major, 16-byte pieces rotated by key & 7) and V^T in 32 KiB of LDS from b128 global loads that
+# were issued one block ahead (page index two blocks ahead); wave w owns dims 64w..64w+63: S^T partial on 4 WMMAs (Q^T
+# rhs fragments kept in registers), the 8 partials summed in wave order through LDS (over the K tile), softmax per lane
+# column, P^T from one xor-16 exchange, O^T[own dims] += V^T P^T on 4 WMMAs. A column whose token does not own the block
+# keeps m/l/acc (alpha 1, select); the block holding a token's last key runs once per token slot with V^T zeroed past
+# that token's position (a weight of exactly 0 does not hide a key's V in the WMMA sum, see gen_flash2s.py).
+def _gd512w_funcs(smax, wfrom, bmin):
+    return f"""func.def inline @gd512w_plan(%visible: index) -> (index, index, index) {{
+  %c1 = index.constant 1 : index
+  %c15 = index.constant 15 : index
+  %c16 = index.constant 16 : index
+  %cbl = index.constant {bmin - 1} : index
+  %cb = index.constant {bmin} : index
+  %cmax = index.constant {smax} : index
+  %vp = index.add %visible, %c15 : index
+  %nb_v = index.div %vp, %c16 : index
+  %nb = index.assume %nb_v [range(%nb_v, 1, 16384)] : index
+  %t0 = index.add %nb, %cbl : index
+  %t1 = index.div %t0, %cb : index
+  %t2 = index.min %t1, %cmax : index
+  %t3 = index.max %t2, %c1 : index
+  %s0 = index.assume %t3 [range(%t3, 1, {smax})] : index
+  %s0l = index.sub %s0, %c1 : index
+  %bp = index.add %nb, %s0l : index
+  %bps_v = index.div %bp, %s0 : index
+  %bps = index.assume %bps_v [range(%bps_v, 1, 16384)] : index
+  %bl = index.sub %bps, %c1 : index
+  %cp = index.add %nb, %bl : index
+  %cnt_v = index.div %cp, %bps : index
+  %cnt = index.assume %cnt_v [range(%cnt_v, 1, {smax})] : index
+  func.return %nb, %bps, %cnt : index, index, index
+}}
+
+func.def inline @gd512w_split_count(%visible: index, %is_sliding: i1) -> (index) {{
+  %orig = func.call @gd512_split_count(%visible) : (index) -> (index)
+  %nb, %bps, %cnt = func.call @gd512w_plan(%visible) : (index) -> (index, index, index)
+  %cfrom = index.constant {wfrom} : index
+  %far = index.cmp uge, %visible, %cfrom : index
+  %t = scalar.constant true : i1
+  %ns = scalar.xori %is_sliding, %t : i1
+  %use = scalar.andi %far, %ns : i1
+  %r = scf.select %use, %cnt, %orig : index
+  %ra = index.assume %r [range(%r, 1, {smax})] : index
+  func.return %ra : index
+}}
+
+"""
+
+
+def _gd512w_region(smax, wfrom, kvfn, pb_v, scale):
+    """The WMMA body (inside `scf.if %w_elig`) of a kernel whose prelude is gd512_attention_split's (token, split, wave,
+    lane, info loads) and whose grid y is the query block (0: token slots 0-1, 1: slots 2-3 of the group)."""
+    L = []
+    A = L.append
+    NF = 4   # 16-dim fragments per wave (64 dims)
+    VT = ", ".join(["vector<8xf32>"] * NF)
+    A("""  scf.if %w_elig {
+    %wc3 = index.constant 3 : index
+    %wc4 = index.constant 4 : index
+    %wc8 = index.constant 8 : index
+    %wc32 = index.constant 32 : index
+    %wc64 = index.constant 64 : index
+    %w_big = index.constant 262144 : index
+    %w_one_i32 = scalar.constant 1 : i32
+    %w_rb = scalar.assume %row32 [range(%row32, 0, 2147483646)] : i32
+    %w_row = index.cast %w_rb : i32 to index
+    // group: aligned (token % 4 == 0) or not continuing the previous token -> this token leads
+    %w_t4 = index.rem %token, %wc4 : index
+    %w_al = index.cmp eq, %w_t4, %c0 : index
+    %w_hp = index.cmp uge, %token, %c1 : index
+    %w_ps = index.sub %token, %c1 : index
+    %w_pc = scf.select %w_hp, %w_ps, %c0 : index
+    %w_pi = index.assume %w_pc [lt(%w_pc, %tokens)] : index
+    %w_prow = view.load %info_view[%w_pi, 0] : view<[%tokens]x4xi32> -> i32
+    %w_ppos = view.load %info_view[%w_pi, 1] : view<[%tokens]x4xi32> -> i32
+    %w_plv = view.load %info_view[%w_pi, 2] : view<[%tokens]x4xi32> -> i32
+    %w_plvb = scalar.cmpi ne, %w_plv, %c0_i32 : i32
+    %w_prq = scalar.cmpi eq, %w_prow, %row32 : i32
+    %w_pnext = scalar.addi %w_ppos, %w_one_i32 : i32
+    %w_ppq = scalar.cmpi eq, %w_pnext, %position32 : i32
+    %w_pfar = scalar.cmpi sge, %w_ppos, %w_fromi : i32
+    %w_pl0 = scalar.andi %w_hp, %w_plvb : i1
+    %w_pl1 = scalar.andi %w_pl0, %w_prq : i1
+    %w_pl2 = scalar.andi %w_pl1, %w_ppq : i1
+    %w_plink = scalar.andi %w_pl2, %w_pfar : i1
+    %w_nal = scalar.xori %w_al, %w_true : i1
+    %w_member = scalar.andi %w_plink, %w_nal : i1
+    %w_lead = scalar.xori %w_member, %w_true : i1""")
+    for k in range(1, 4):
+        prev = "%w_true" if k == 1 else f"%w_lnk{k - 1}"
+        A(f"""    %w_n{k}k = index.constant {k} : index
+    %w_n{k}r = index.add %token, %w_n{k}k : index
+    %w_n{k}in = index.cmp ult, %w_n{k}r, %tokens : index
+    %w_n{k}c = scf.select %w_n{k}in, %w_n{k}r, %token : index
+    %w_t{k} = index.assume %w_n{k}c [lt(%w_n{k}c, %tokens)] : index
+    %w_n{k}row = view.load %info_view[%w_t{k}, 0] : view<[%tokens]x4xi32> -> i32
+    %w_n{k}pos = view.load %info_view[%w_t{k}, 1] : view<[%tokens]x4xi32> -> i32
+    %w_n{k}lv = view.load %info_view[%w_t{k}, 2] : view<[%tokens]x4xi32> -> i32
+    %w_n{k}lvb = scalar.cmpi ne, %w_n{k}lv, %c0_i32 : i32
+    %w_n{k}rq = scalar.cmpi eq, %w_n{k}row, %row32 : i32
+    %w_n{k}dc = scalar.constant {k} : i32
+    %w_n{k}ep = scalar.addi %position32, %w_n{k}dc : i32
+    %w_n{k}pq = scalar.cmpi eq, %w_n{k}pos, %w_n{k}ep : i32
+    %w_n{k}m4 = index.rem %w_n{k}r, %wc4 : index
+    %w_n{k}na = index.cmp ne, %w_n{k}m4, %c0 : index
+    %w_n{k}a = scalar.andi %w_n{k}in, %w_n{k}lvb : i1
+    %w_n{k}b = scalar.andi %w_n{k}a, %w_n{k}rq : i1
+    %w_n{k}cc = scalar.andi %w_n{k}b, %w_n{k}pq : i1
+    %w_n{k}d = scalar.andi %w_n{k}cc, %w_n{k}na : i1
+    %w_lnk{k} = scalar.andi {prev}, %w_n{k}d : i1""")
+    A("""    %w_t0 = index.assume %token [lt(%token, %tokens)] : index
+    %w_lnk0 = scalar.constant true : i1
+    %w_n0pos = scalar.addi %position32, %c0_i32 : i32""")
+    # each token of the group: its own split plan (16-key blocks [blo, bhi) of split `split`)
+    for k in range(4):
+        A(f"""    %w_n{k}ps = scf.select %w_lnk{k}, %w_n{k}pos, %position32 : i32
+    %w_pb{k} = scalar.assume %w_n{k}ps [range(%w_n{k}ps, 0, 262143)] : i32
+    %w_p{k} = index.cast %w_pb{k} : i32 to index
+    %w_vis{k} = index.add %w_p{k}, %c1 : index
+    %w_nb{k}, %w_bps{k}, %w_cnt{k} = func.call @gd512w_plan(%w_vis{k}) : (index) -> (index, index, index)
+    %w_sok{k} = index.cmp ult, %split, %w_cnt{k} : index
+    %w_act{k} = scalar.andi %w_lnk{k}, %w_sok{k} : i1
+    %w_blo{k} = index.mul %split, %w_bps{k} : index
+    %w_bhr{k} = index.add %w_blo{k}, %w_bps{k} : index
+    %w_bhi{k} = index.min %w_bhr{k}, %w_nb{k} : index""")
+    # this workgroup's query block: token slots 2 qb, 2 qb + 1
+    A("""    %w_qb_id = kernel.workgroup.id<y> : index
+    %w_qb = index.assume %w_qb_id [range(%w_qb_id, 0, 1)] : index
+    %w_q1 = index.cmp ne, %w_qb, %c0 : index
+    %w_sa_act = scf.select %w_q1, %w_act2, %w_act0 : i1
+    %w_sb_act = scf.select %w_q1, %w_act3, %w_act1 : i1
+    %w_sa_t = scf.select %w_q1, %w_t2, %w_t0 : index
+    %w_sb_t = scf.select %w_q1, %w_t3, %w_t1 : index
+    %w_sa_p = scf.select %w_q1, %w_pb2, %w_pb0 : i32
+    %w_sb_p = scf.select %w_q1, %w_pb3, %w_pb1 : i32
+    %w_sa_lo = scf.select %w_q1, %w_blo2, %w_blo0 : index
+    %w_sb_lo = scf.select %w_q1, %w_blo3, %w_blo1 : index
+    %w_sa_hi = scf.select %w_q1, %w_bhi2, %w_bhi0 : index
+    %w_sb_hi = scf.select %w_q1, %w_bhi3, %w_bhi1 : index
+    %w_lo_a = scf.select %w_sa_act, %w_sa_lo, %w_big : index
+    %w_lo_b = scf.select %w_sb_act, %w_sb_lo, %w_big : index
+    %w_ulo = index.min %w_lo_a, %w_lo_b : index
+    %w_hi_a = scf.select %w_sa_act, %w_sa_hi, %c0 : index
+    %w_hi_b = scf.select %w_sb_act, %w_sb_hi, %c0 : index
+    %w_uhi = index.max %w_hi_a, %w_hi_b : index
+    %w_any = scalar.ori %w_sa_act, %w_sb_act : i1
+    %w_go = scalar.andi %w_any, %w_lead : i1
+    scf.if %w_go {""")
+    A(f"""    %w_tid_id = kernel.workitem.id<x> : index
+    %w_tid = index.assume %w_tid_id [range(%w_tid_id, 0, 255)] : index
+    %w_col = index.rem %lane, %c16 : index
+    %w_half = index.div %lane, %c16 : index
+    %w_hi = index.cmp ne, %w_half, %c0 : index
+    // lane column c: token slot 2 qb + c / 8 (a or b), head c % 8
+    %w_cb_v = index.div %w_col, %wc8 : index
+    %w_cisb = index.cmp ne, %w_cb_v, %c0 : index
+    %w_hd_v = index.rem %w_col, %wc8 : index
+    %w_hd = index.assume %w_hd_v [range(%w_hd_v, 0, 7)] : index
+    %w_cact = scf.select %w_cisb, %w_sb_act, %w_sa_act : i1
+    %w_ct_v = scf.select %w_cisb, %w_sb_t, %w_sa_t : index
+    %w_ctok = index.assume %w_ct_v [lt(%w_ct_v, %tokens)] : index
+    %w_cpos = scf.select %w_cisb, %w_sb_p, %w_sa_p : i32
+    %w_cblo = scf.select %w_cisb, %w_sb_lo, %w_sa_lo : index
+    %w_cbhi = scf.select %w_cisb, %w_sb_hi, %w_sa_hi : index
+    %w_padded = index.add %context, %c15 : index
+    %w_blocks = index.div %w_padded, %c16 : index
+    %w_kplane = index.mul %layer, %c2 : index
+    %w_pbv = index.constant {pb_v} : offset
+    %w_pstride = index.scale %pool, %w_pbv : index, offset -> offset
+    %w_dbase = index.mul %wave, %wc64 : index
+    // LDS (32 KiB): K block [16 keys x 512] (16-byte pieces rotated by key & 7; reused for the S^T partials) and
+    // V^T [512 x 16]; before the key loop the first 16 KiB hold this block's Q^T in f16 [16 columns x 512]
+    %w_ldsb = index.constant 32768 : offset
+    %w_lds = buffer.alloca<workgroup> align(16) %w_ldsb : buffer
+    %w_kview = buffer.view %w_lds[%zero] : buffer -> view<16x512xf16>
+    %w_sview = buffer.view %w_lds[%zero] : buffer -> view<128x16xf32>
+    %w_vto = index.constant 16384 : offset
+    %w_vtview = buffer.view %w_lds[%w_vto] : buffer -> view<512x16xf16>
+    %w_qtv = buffer.view %w_lds[%zero] : buffer -> view<16x512xf16>
+    // Q^T staging: column c = tid / 16, dims 32 (tid % 16) .. + 31
+    %w_qview = buffer.view %q[%zero] : buffer -> view<[%tokens]x8x512xf32>
+    %w_qc_v = index.div %w_tid, %c16 : index
+    %w_qc = index.assume %w_qc_v [range(%w_qc_v, 0, 15)] : index
+    %w_qcs = index.div %w_qc, %wc8 : index
+    %w_qcb = index.cmp ne, %w_qcs, %c0 : index
+    %w_qch_v = index.rem %w_qc, %wc8 : index
+    %w_qch = index.assume %w_qch_v [range(%w_qch_v, 0, 7)] : index
+    %w_qt_v = scf.select %w_qcb, %w_sb_t, %w_sa_t : index
+    %w_qtok = index.assume %w_qt_v [lt(%w_qt_v, %tokens)] : index
+    %w_qsg = index.rem %w_tid, %c16 : index
+    %w_qdb = index.mul %w_qsg, %wc32 : index""")
+    for c in range(2):
+        A(f"""    %w_qo{c} = index.constant {16 * c} : index
+    %w_qe{c}_v = index.add %w_qdb, %w_qo{c} : index
+    %w_qe{c} = index.assume %w_qe{c}_v [range(%w_qe{c}_v, 0, 496)] : index
+    %w_qr{c} = vector.load %w_qview[%w_qtok, %w_qch, %w_qe{c}] : view<[%tokens]x8x512xf32> -> vector<16xf32>
+    %w_qh{c} = vector.fptrunc %w_qr{c} : vector<16xf32> to vector<16xf16>
+    vector.store %w_qh{c}, %w_qtv[%w_qc, %w_qe{c}] : vector<16xf16>, view<16x512xf16>""")
+    A("""    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)""")
+    for f in range(NF):
+        A(f"""    %w_qfo{f} = index.constant {f * 16} : index
+    %w_qd{f}_v = index.add %w_dbase, %w_qfo{f} : index
+    %w_qd{f} = index.assume %w_qd{f}_v [range(%w_qd{f}_v, 0, 496)] : index
+    %w_qhf{f} = vector.load %w_qtv[%w_col, %w_qd{f}] : view<16x512xf16> -> vector<16xf16>
+    %w_qf{f} = vector.fragment<rhs> %w_qhf{f} shape [%c16, %c16] : vector<16xf16>""")
+    A(f"""    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    %w_zero8 = vector.splatf 0.0 : vector<8xf32>
+    %w_init = vector.fragment<init> %w_zero8 shape [%c16, %c16] : vector<8xf32>
+    %w_zero16h = vector.splatf 0.0 : vector<16xf16>
+    %w_scale = scalar.constant {scale} : f32
+    %w_scale_v = vector.splat %w_scale : vector<8xf32>
+    %w_neg_v = vector.splat %neg_big : vector<8xf32>
+    %w_xch = scalar.constant 16 : i32
+    %w_wid = scalar.constant 32 : i32
+    %w_two_i32 = scalar.constant 2 : i32
+    %w_half32 = index.cast %w_half : index to i32
+    %w_rowoff = vector.iota %w_half32 step %w_two_i32 : vector<8xi32>
+    %w_c1_i32 = scalar.constant 1 : i32
+    %w_c15_i32 = scalar.constant 15 : i32
+    %w_iota16 = vector.iota %c0_i32 step %w_c1_i32 : vector<16xi32>
+    %w_one_f = scalar.constant 1.0 : f32
+    // staging slot: key r = tid % 16, dims 32 g .. 32 g + 31 (g = tid / 16): 64 bytes of K and of V per thread
+    %w_sr_v = index.rem %w_tid, %c16 : index
+    %w_sr = index.assume %w_sr_v [range(%w_sr_v, 0, 15)] : index
+    %w_sg_v = index.div %w_tid, %c16 : index
+    %w_sg = index.assume %w_sg_v [range(%w_sg_v, 0, 15)] : index
+    %w_d0_v = index.mul %w_sg, %wc32 : index
+    %w_d0 = index.assume %w_d0_v [range(%w_d0_v, 0, 480)] : index
+    // K: 16-byte pieces 4g .. 4g+3 of row r, rotated within their aligned 8-piece group by r & 7
+    %w_sr7 = index.rem %w_sr, %wc8 : index
+    %w_pg = index.div %w_sg, %c2 : index
+    %w_pgb = index.mul %w_pg, %wc8 : index
+    %w_pl = index.rem %w_sg, %c2 : index
+    %w_pl4 = index.mul %w_pl, %wc4 : index""")
+    for h in range(4):
+        A(f"""    %w_kq{h}a = index.constant {h} : index
+    %w_kq{h}b = index.add %w_pl4, %w_kq{h}a : index
+    %w_kq{h}c = index.add %w_kq{h}b, %w_sr7 : index
+    %w_kq{h}d = index.rem %w_kq{h}c, %wc8 : index
+    %w_kq{h}e = index.add %w_pgb, %w_kq{h}d : index
+    %w_kc{h}_v = index.mul %w_kq{h}e, %wc8 : index
+    %w_kc{h} = index.assume %w_kc{h}_v [range(%w_kc{h}_v, 0, 504)] : index""")
+    for j in range(8):
+        A(f"""    %w_e{j} = index.constant {j} : index""")
+    # K fragment f of this wave (lane row = lane % 16): pieces 8 wave + 2f + h, rotated by row & 7
+    A("""    %w_lr7 = index.rem %w_col, %wc8 : index""")
+    for f in range(NF):
+        for h in (0, 1):
+            A(f"""    %w_fc{f}{h}a = index.constant {2 * f + h} : index
+    %w_fc{f}{h}b = index.add %w_fc{f}{h}a, %w_lr7 : index
+    %w_fc{f}{h}c = index.rem %w_fc{f}{h}b, %wc8 : index
+    %w_fc{f}{h}d = index.mul %w_fc{f}{h}c, %wc8 : index
+    %w_fcol{f}{h}_v = index.add %w_dbase, %w_fc{f}{h}d : index
+    %w_fcol{f}{h} = index.assume %w_fcol{f}{h}_v [range(%w_fcol{f}{h}_v, 0, 504)] : index""")
+        A(f"""    %w_vrow{f}_v = index.add %w_dbase, %w_qfo{f} : index
+    %w_vrow{f} = index.assume %w_vrow{f}_v [range(%w_vrow{f}_v, 0, 496)] : index""")
+    A("""    %w_mys = index.mul %wave, %c16 : index""")
+    for j in range(8):
+        A(f"""    %w_ps{j} = index.constant {16 * j} : index""")
+    # paged KV: the row's page map is looked up once; the page index of block b + 2 and the K/V of block b + 1 are
+    # loaded while block b is computed
+    A(f"""    %w_rec_stride = index.constant 40 : offset
+    %w_rec_off = index.scale %w_row, %w_rec_stride : index, offset -> offset
+    %w_recs = buffer.view %origins[%w_rec_off] : buffer -> view<5xi64>
+    %w_map64 = view.load %w_recs[4] : view<5xi64> -> i64
+    %w_mapb = scalar.assume %w_map64 [range(%w_map64, 0, 9223372036854775807)] : i64
+    %w_mapo = index.cast %w_mapb : i64 to offset
+    %w_map = buffer.view %origins[%w_mapo] : buffer -> view<[%w_blocks]xi32>
+    %w_blast = index.sub %w_blocks, %c1 : index
+    %w_plane_k = index.mul %w_kplane, %pool : index
+    %w_uhl = index.sub %w_uhi, %c1 : index
+    %w_pg0_c = index.min %w_ulo, %w_blast : index
+    %w_pg0 = index.assume %w_pg0_c [range(%w_pg0_c, 0, %w_blast), lt(%w_pg0_c, %w_blocks)] : index
+    %w_ph0 = view.load %w_map[%w_pg0] : view<[%w_blocks]xi32> -> i32
+    %w_u1 = index.add %w_ulo, %c1 : index
+    %w_u1c = index.min %w_u1, %w_uhl : index
+    %w_pg1_c = index.min %w_u1c, %w_blast : index
+    %w_pg1 = index.assume %w_pg1_c [range(%w_pg1_c, 0, %w_blast), lt(%w_pg1_c, %w_blocks)] : index
+    %w_ph1 = view.load %w_map[%w_pg1] : view<[%w_blocks]xi32> -> i32""")
+    def page_view(tag, ph, ind):
+        return f"""{ind}%w_phb{tag} = scalar.assume {ph} [range({ph}, 0, 134217727)] : i32
+{ind}%w_phi{tag} = index.cast %w_phb{tag} : i32 to index
+{ind}%w_pgs{tag} = index.mul %w_phi{tag}, %c16 : index
+{ind}%w_psl{tag} = index.add %w_plane_k, %w_pgs{tag} : index
+{ind}%w_kbo{tag} = index.scale %w_psl{tag}, %w_pbv : index, offset -> offset
+{ind}%w_vbo{tag} = index.add %w_kbo{tag}, %w_pstride : offset
+{ind}%w_kpg{tag} = buffer.view %arena[%w_kbo{tag}] : buffer -> view<16x512xf16>
+{ind}%w_vpg{tag} = buffer.view %arena[%w_vbo{tag}] : buffer -> view<16x512xf16>
+{ind}%w_kr{tag} = vector.load %w_kpg{tag}[%w_sr, %w_d0] : view<16x512xf16> -> vector<32xf16>
+{ind}%w_vv{tag} = vector.load %w_vpg{tag}[%w_sr, %w_d0] : view<16x512xf16> -> vector<32xf16>"""
+    accs = ", ".join(f"%w_a{f} = %w_init : vector<8xf32>" for f in range(NF))
+    A(page_view("i", "%w_ph0", "    "))
+    A(f"""    %w_mf, %w_lf, {", ".join(f"%w_of{f}" for f in range(NF))}, %w_phx, %w_krx, %w_vvx = scf.for %w_b = [%w_ulo to %w_uhi step %c1](%w_m = %neg_big : f32, %w_l = %zero_f : f32, {accs}, %w_phn = %w_ph1 : i32, %w_kr = %w_kri : vector<32xf16>, %w_vv = %w_vvi : vector<32xf16>) -> (f32, f32, {VT}, i32, vector<32xf16>, vector<32xf16>) {{
+      %w_bpos = index.mul %w_b, %c16 : index""")
+    # stage block b, then start block b+1's loads and block b+2's page lookup
+    for h in range(4):
+        A(f"""      %w_ks{h} = vector.slice %w_kr[{8 * h}] : vector<32xf16> -> vector<8xf16>
+      vector.store %w_ks{h}, %w_kview[%w_sr, %w_kc{h}] : vector<8xf16>, view<16x512xf16>""")
+    A("""      scf.for %w_j = [%c0 to %wc32 step %c1] unroll {
+        %w_vj = vector.extract %w_vv[%w_j] : vector<32xf16> -> f16
+        %w_vtr_v = index.add %w_d0, %w_j : index
+        %w_vtr = index.assume %w_vtr_v [range(%w_vtr_v, 0, 511)] : index
+        view.store %w_vj, %w_vtview[%w_vtr, %w_sr] : f16, view<512x16xf16>
+      }
+      %w_b2 = index.add %w_b, %c2 : index
+      %w_b2c = index.min %w_b2, %w_uhl : index
+      %w_pg2_c = index.min %w_b2c, %w_blast : index
+      %w_pg2 = index.assume %w_pg2_c [range(%w_pg2_c, 0, %w_blast), lt(%w_pg2_c, %w_blocks)] : index
+      %w_ph2 = view.load %w_map[%w_pg2] : view<[%w_blocks]xi32> -> i32""")
+    A(page_view("n", "%w_phn", "      "))
+    A("""      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+      // S^T partial over this wave's 64 dims""")
+
+    acc = "%w_init"
+    for f in range(NF):
+        A(f"""      %w_kl{f}a = vector.load %w_kview[%w_col, %w_fcol{f}0] : view<16x512xf16> -> vector<8xf16>
+      %w_kl{f}b = vector.load %w_kview[%w_col, %w_fcol{f}1] : view<16x512xf16> -> vector<8xf16>
+      %w_kl{f}v = vector.concat<0> %w_kl{f}a, %w_kl{f}b : vector<8xf16>, vector<8xf16> -> vector<16xf16>
+      %w_kf{f} = vector.fragment<lhs> %w_kl{f}v shape [%c16, %c16] : vector<16xf16>
+      %w_s{f} = vector.mma %w_kf{f}, %w_qf{f}, {acc} : vector<16xf16>, vector<16xf16>, vector<8xf32>""")
+        acc = f"%w_s{f}"
+    A(f"""      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+      vector.fragment.store<result> {acc}, %w_sview[%w_mys, %c0] shape [%c16, %c16] : vector<8xf32>, view<128x16xf32>
+      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+      // S^T = the 8 partials in wave order (every wave gets the same bits)""")
+    A("\n".join(f"      %w_sp{j} = vector.fragment.load<result> %w_sview[%w_ps{j}, %c0] shape [%c16, %c16] : view<128x16xf32> -> vector<8xf32>" for j in range(8)))
+    A("""      %w_st1 = vector.addf %w_sp0, %w_sp1 : vector<8xf32>""")
+    for j in range(2, 8):
+        A(f"""      %w_st{j} = vector.addf %w_st{j - 1}, %w_sp{j} : vector<8xf32>""")
+    A("""      %w_sc = vector.mulf %w_st7, %w_scale_v : vector<8xf32>
+      %w_bge = index.cmp uge, %w_b, %w_cblo : index
+      %w_blt = index.cmp ult, %w_b, %w_cbhi : index
+      %w_bin = scalar.andi %w_bge, %w_blt : i1
+      %w_on = scalar.andi %w_bin, %w_cact : i1
+      %w_bpos32 = index.cast %w_bpos : index to i32
+      %w_thr = scalar.subi %w_cpos, %w_bpos32 : i32
+      %w_thr_v = vector.splat %w_thr : vector<8xi32>
+      %w_vis_k = vector.cmpi sle, %w_rowoff, %w_thr_v : vector<8xi32> -> vector<8xi1>
+      %w_on_v = vector.splat %w_on : vector<8xi1>
+      %w_valid = vector.andi %w_vis_k, %w_on_v : vector<8xi1>
+      %w_msk = vector.select %w_valid, %w_sc, %w_neg_v : vector<8xf32>
+      %w_lmax = vector.reduce<maxnumf> %w_msk, %neg_big : vector<8xf32>, f32
+      %w_omax, %w_omax_u = kernel.subgroup.shuffle<xor> %w_lmax, %w_xch, %w_wid : f32, i32, i32
+      %w_tmax = scalar.maxnumf %w_lmax, %w_omax : f32
+      %w_mnew = scalar.maxnumf %w_m, %w_tmax : f32
+      %w_msh = scalar.subf %w_m, %w_mnew : f32
+      %w_alpha = scalar.expf<afn> %w_msh : f32
+      %w_mnew_v = vector.splat %w_mnew : vector<8xf32>
+      %w_sh = vector.subf %w_msk, %w_mnew_v : vector<8xf32>
+      %w_pe = vector.expf<afn> %w_sh : vector<8xf32>
+      %w_p = vector.select %w_valid, %w_pe, %w_zero8 : vector<8xf32>
+      %w_ls = vector.reduce<addf> %w_p, %zero_f : vector<8xf32>, f32
+      %w_osum, %w_osum_u = kernel.subgroup.shuffle<xor> %w_ls, %w_xch, %w_wid : f32, i32, i32
+      %w_tsum = scalar.addf %w_ls, %w_osum : f32
+      %w_lsc = scalar.mulf %w_l, %w_alpha : f32
+      %w_lnew = scalar.addf %w_lsc, %w_tsum : f32""")
+    for i in range(8):
+        A(f"""      %w_pi{i} = vector.extract %w_p[%w_e{i}] : vector<8xf32> -> f32
+      %w_po{i}, %w_pu{i} = kernel.subgroup.shuffle<xor> %w_pi{i}, %w_xch, %w_wid : f32, i32, i32""")
+    A(f"""      %w_pp = vector.from_elements {", ".join(f"%w_po{i}" for i in range(8))} : vector<8xf32>
+      %w_even = scf.select %w_hi, %w_pp, %w_p : vector<8xf32>
+      %w_odd = scf.select %w_hi, %w_p, %w_pp : vector<8xf32>
+      %w_ptf = vector.interleave<0> %w_even, %w_odd : vector<8xf32>, vector<8xf32> -> vector<16xf32>
+      %w_pth = vector.fptrunc %w_ptf : vector<16xf32> to vector<16xf16>
+      %w_pt = vector.fragment<rhs> %w_pth shape [%c16, %c16] : vector<16xf16>
+      // a column whose token does not own this block keeps m, l (alpha 1) and its acc (select)
+      %w_alpha_on = scf.select %w_on, %w_alpha, %w_one_f : f32
+      %w_alpha_v = vector.splat %w_alpha_on : vector<8xf32>""")
+    for f in range(NF):
+        A(f"""      %w_os{f} = vector.mulf %w_a{f}, %w_alpha_v : vector<8xf32>""")
+    # tokens of this block (a, b) whose last key lies inside it: that token's columns take V^T zeroed past its position
+    for k, nm in ((0, "a"), (1, "b")):
+        A(f"""      %w_g{nm}0 = index.cmp uge, %w_b, %w_s{nm}_lo : index
+      %w_g{nm}1 = index.cmp ult, %w_b, %w_s{nm}_hi : index
+      %w_g{nm}2 = scalar.andi %w_g{nm}0, %w_g{nm}1 : i1
+      %w_on{nm} = scalar.andi %w_g{nm}2, %w_s{nm}_act : i1
+      %w_thr{nm} = scalar.subi %w_s{nm}_p, %w_bpos32 : i32
+      %w_part{nm}0 = scalar.cmpi slt, %w_thr{nm}, %w_c15_i32 : i32
+      %w_part{nm} = scalar.andi %w_part{nm}0, %w_on{nm} : i1""")
+    A(f"""      %w_need = scalar.ori %w_parta, %w_partb : i1
+      {", ".join(f"%w_ar{f}" for f in range(NF))} = scf.if %w_need -> ({VT}) {{""")
+    cur = [f"%w_os{f}" for f in range(NF)]
+    for nm, isb in (("a", "false"), ("b", "true")):
+        nxt = [f"%w_x{nm}{f}" for f in range(NF)]
+        A(f"""        %w_mk{nm}_v = vector.splat %w_thr{nm} : vector<16xi32>
+        %w_mk{nm} = vector.cmpi sle, %w_iota16, %w_mk{nm}_v : vector<16xi32> -> vector<16xi1>
+        %w_ck{nm}d = {"scalar.andi" if isb == "true" else "scalar.xori"} %w_cisb, %w_true : i1
+        %w_ck{nm} = scalar.andi %w_ck{nm}d, %w_on : i1
+        {", ".join(nxt)} = scf.if %w_on{nm} -> ({VT}) {{""")
+        for f in range(NF):
+            A(f"""          %w_vl{nm}{f} = vector.fragment.load<lhs> %w_vtview[%w_vrow{f}, %c0] shape [%c16, %c16] : view<512x16xf16> -> vector<16xf16>
+          %w_vs{nm}{f} = vector.select %w_mk{nm}, %w_vl{nm}{f}, %w_zero16h : vector<16xf16>
+          %w_vm{nm}{f} = vector.fragment<lhs> %w_vs{nm}{f} shape [%c16, %c16] : vector<16xf16>
+          %w_rm{nm}{f} = vector.mma %w_vm{nm}{f}, %w_pt, {cur[f]} : vector<16xf16>, vector<16xf16>, vector<8xf32>
+          %w_sel{nm}{f} = scf.select %w_ck{nm}, %w_rm{nm}{f}, {cur[f]} : vector<8xf32>""")
+        A(f"""          scf.yield {", ".join(f"%w_sel{nm}{f}" for f in range(NF))} : {VT}
+        }} else {{
+          scf.yield {", ".join(cur)} : {VT}
+        }}""")
+        cur = nxt
+    A(f"""        scf.yield {", ".join(cur)} : {VT}
+      }} else {{""")
+    for f in range(NF):
+        A(f"""        %w_vl{f} = vector.fragment.load<lhs> %w_vtview[%w_vrow{f}, %c0] shape [%c16, %c16] : view<512x16xf16> -> vector<16xf16>
+        %w_rp{f} = vector.mma %w_vl{f}, %w_pt, %w_os{f} : vector<16xf16>, vector<16xf16>, vector<8xf32>
+        %w_rs{f} = scf.select %w_on, %w_rp{f}, %w_os{f} : vector<8xf32>""")
+    A(f"""        scf.yield {", ".join(f"%w_rs{f}" for f in range(NF))} : {VT}
+      }}
+      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+      scf.yield %w_mnew, %w_lnew, {", ".join(f"%w_ar{f}" for f in range(NF))}, %w_ph2, %w_krn, %w_vvn : f32, f32, {VT}, i32, vector<32xf16>, vector<32xf16>
+    }}
+    // partials of the lane's column for this split: O^T row 2i + half of fragment f is dim 64 wave + 16 f + 2i + half
+    scf.if %w_cact {{
+      %w_av = buffer.view %part_acc[%zero] : buffer -> view<[%tokens]x8x{smax}x512xf32>
+      %w_mlv = buffer.view %part_ml[%zero] : buffer -> view<[%tokens]x8x{smax}x2xf32>""")
+    for f in range(NF):
+        for i in range(8):
+            A(f"""      %w_x{f}_{i} = vector.extract %w_of{f}[%w_e{i}] : vector<8xf32> -> f32
+      %w_dt{f}_{i} = index.constant {16 * f + 2 * i} : index
+      %w_du{f}_{i} = index.add %w_dt{f}_{i}, %w_half : index
+      %w_dy{f}_{i} = index.add %w_dbase, %w_du{f}_{i} : index
+      %w_dd{f}_{i} = index.assume %w_dy{f}_{i} [range(%w_dy{f}_{i}, 0, 511)] : index
+      view.store %w_x{f}_{i}, %w_av[%w_ctok, %w_hd, %split, %w_dd{f}_{i}] : f32, view<[%tokens]x8x{smax}x512xf32>""")
+    A(f"""      %w_lead_lane = index.cmp eq, %w_half, %c0 : index
+      %w_w0 = index.cmp eq, %wave, %c0 : index
+      %w_mlw = scalar.andi %w_lead_lane, %w_w0 : i1
+      scf.if %w_mlw {{
+        view.store %w_mf, %w_mlv[%w_ctok, %w_hd, %split, 0] : f32, view<[%tokens]x8x{smax}x2xf32>
+        view.store %w_lf, %w_mlv[%w_ctok, %w_hd, %split, 1] : f32, view<[%tokens]x8x{smax}x2xf32>
+      }}
+    }}
+    }}
+  }}
+""")
+    return "\n".join(L)
+
+
+def _launch_lines(text, kernel):
+    return re.compile(r"^(?P<ind>[ \t]*)kernel\.launch @" + kernel + r"\[(?P<rest>.*)$", re.M)
+
+
+def _gd512w_kernel(split, name, smax, wfrom, kvfn, pb_v, scale, rdna3_tag):
+    """A standalone WMMA kernel with gd512_attention_split's launch signature; grid (tokens, 2 query blocks, smax)."""
+    i = split.index("} launch(")
+    j = split.index(") {\n", i)
+    sig = split[i + len("} launch("):j]
+    asm = {}
+    for nm in ("tokens", "layer", "context", "pool"):
+        asm[nm] = re.search(rf"(?m)^ *(%{nm} = index\.assume %{nm}_arg \[[^\]]*\] : index)$", split).group(1)
+    tag = "target(@rdna3) " if rdna3_tag else ""
+    head = f"""// gd512w (e2b_opt.py GD512_WMMA): WMMA flash-decode split for global-layer tokens with visible >= {wfrom}.
+kernel.def {tag}export("{name}") @{name}(%tokens: index) {{
+  %c1 = index.constant 1 : index
+  %cqb = index.constant 2 : index
+  %cS = index.constant {smax} : index
+  %clanes = index.constant 256 : index
+  kernel.launch.config workgroups(%tokens, %cqb, %cS) workgroup_size(%clanes, %c1, %c1) : index
+}} launch({sig}) {{
+  {asm["tokens"]}
+  {asm["layer"]}
+  {asm["context"]}
+  {asm["pool"]}
+  %token_id = kernel.workgroup.id<x> : index
+  %token = index.assume %token_id [lt(%token_id, %tokens)] : index
+  %split_id = kernel.workgroup.id<z> : index
+  %split = index.assume %split_id [range(%split_id, 0, {smax - 1})] : index
+  %wave_id = kernel.subgroup.id : index
+  %wave = index.assume %wave_id [range(%wave_id, 0, 7)] : index
+  %lane_id = kernel.subgroup.lane.id : index
+  %lane = index.assume %lane_id [range(%lane_id, 0, 31)] : index
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c15 = index.constant 15 : index
+  %c16 = index.constant 16 : index
+  %c0_i32 = scalar.constant 0 : i32
+  %zero_f = scalar.constant 0.0 : f32
+  %neg_big = scalar.constant -3.0e38 : f32
+  %info_view = buffer.view %info[%zero] : buffer -> view<[%tokens]x4xi32>
+  %row32 = view.load %info_view[%token, 0] : view<[%tokens]x4xi32> -> i32
+  %position32 = view.load %info_view[%token, 1] : view<[%tokens]x4xi32> -> i32
+  %live32 = view.load %info_view[%token, 2] : view<[%tokens]x4xi32> -> i32
+  %live_token = scalar.cmpi ne, %live32, %c0_i32 : i32
+  %needed = scalar.constant true : i1
+"""
+    return head + _gd512w_elig("  ", wfrom) + _gd512w_region(smax, wfrom, kvfn, pb_v, scale) + "  kernel.return\n}\n"
+
+
+def _gd512w_elig(ind, wfrom):
+    return "".join(ind + l + "\n" for l in f"""%w_live0 = scalar.andi %live_token, %needed : i1
+%w_true = scalar.constant true : i1
+%w_fromi = scalar.constant {wfrom - 1} : i32
+%w_is_sl = scalar.cmpi ne, %sliding, %c0_i32 : i32
+%w_not_sl = scalar.xori %w_is_sl, %w_true : i1
+%w_far = scalar.cmpi sge, %position32, %w_fromi : i32
+%w_e0 = scalar.andi %w_live0, %w_not_sl : i1
+%w_elig = scalar.andi %w_e0, %w_far : i1""".split("\n"))
+
+
+def gd512_wmma(text, pos_bytes):
+    """GD512_WMMA=1 (after GD512_MT, GD_SHORT and GD512_SMAX). gfx11 only; the `_rdna4` twins keep the kernels as they
+    were. GD512_WMMA_FROM=1: the WMMA kernel is gd512_attention_split itself (one launch). FROM > 1: the scalar
+    gd512_attention_split leaves tokens with visible >= FROM to gd512w_attention_split (a second launch per layer, in a
+    dual-group: gfx12 launches only the scalar twin). The combine's split count follows (@gd512w_split_count)."""
+    if not _on("GD512_WMMA"):
+        return text
+    if 'export("gd512_attention_split")' not in text:
+        return text
+    smax = _smax()
+    wfrom = int(os.environ.get("GD512_WMMA_FROM") or 4096)
+    bmin = int(os.environ.get("GD512_WMMA_BMIN") or 2)
+    assert wfrom >= 1 and bmin >= 1
+    if _on("GD512_MT") and wfrom > 1:   # the scalar multi-token path must never claim a token the WMMA path serves
+        assert wfrom <= int(os.environ.get("GD512_MT_FROM", "4096")) + 1, "GD512_WMMA_FROM must be <= GD512_MT_FROM + 1"
+    if _on("GD_SHORT") and wfrom > 1:   # GD_SHORT's short path runs before the scalar body: it must not take WMMA tokens
+        assert wfrom > int(os.environ.get("GD_SHORT_D512_MAX", "512")), "GD512_WMMA_FROM must exceed GD_SHORT_D512_MAX"
+    sa, sb = _kernel_span(text, "gd512_attention_split")
+    split = text[sa:sb]
+    ca, cb = _kernel_span(text, "gd512_attention_combine")
+    comb = text[ca:cb]
+    assert sb <= ca, "split precedes combine"
+    assert "%cg = index.constant 8 : index" in split and "view<[%tokens]x8x" in split, "gd512_wmma expects D=512, QH=8"
+    assert re.search(r"%ckvh = index\.constant 1 : index", split) and "%clanes = index.constant 256 : index" in split, "gd512_wmma expects 1 KV head"
+    scale_m = re.search(r"%scale = scalar\.constant (\S+) : f32", split)
+    scale = scale_m.group(1) if scale_m else "1.0"
+    kvfn = re.search(r"func\.call @(g_kv_offset\w*)\(", split).group(1)
+    fk = text[text.index(f"func.def inline @{kvfn}("):]
+    fk = fk[:fk.index("\n}\n")]
+    assert kvfn == "g_kv_offset" and "%record_stride = index.constant 40 : offset" in fk and "view<5xi64>" in fk, \
+        "gd512_wmma reads the page map itself: expects g_kv_offset's 40-byte records and plain 16-position pages"
+    pb_m = re.search(r"%position_bytes_v = index\.constant (\d+) : offset", split)
+    pb_v = int(pb_m.group(1)) if pb_m else pos_bytes
+    assert f"%position_bytes = index.constant {pb_v} : offset" in fk and pb_v == 1024, "gd512_wmma: 1 KV head x 512 f16 per position"
+    call = "%s_eff = func.call @gd512_split_count(%visible) : (index) -> (index)"
+    assert comb.count(call) == 1 and "%is_sliding = scalar.cmpi ne, %sliding, %c0_i32 : i32" in comb
+    new_comb = comb.replace(call, "%s_eff = func.call @gd512w_split_count(%visible, %is_sliding) : (index, i1) -> (index)")
+    # gfx12 keeps the kernels as they were, as the `_rdna4` twins (dual_target.py routes every launch)
+    tw_split = split.replace('export("gd512_attention_split") @gd512_attention_split(', 'export("gd512_attention_split_rdna4") @gd512_attention_split_rdna4(', 1)
+    tw_comb = comb.replace('export("gd512_attention_combine") @gd512_attention_combine(', 'export("gd512_attention_combine_rdna4") @gd512_attention_combine_rdna4(', 1)
+    assert tw_split != split and tw_comb != comb
+    launches = 0
+    if wfrom <= 1:
+        # every gd512 launch is a global (non-sliding) layer: the WMMA kernel serves all of them
+        for m in _launch_lines(text, "gd512_attention_split").finditer(text):
+            sl = m.group("rest").split("(", 1)[1].split(",")[2].strip()
+            assert re.search(r"^\s*" + re.escape(sl) + r" = scalar\.constant 0 : i32$", text, re.M), f"gd512_wmma FROM=1 needs non-sliding gd512 layers ({sl})"
+        new_split = _gd512w_kernel(split, "gd512_attention_split", smax, wfrom, kvfn, pb_v, scale, False)
+    else:
+        # the scalar kernel skips the WMMA tokens: its `%live` (the token's liveness in the per-token body) excludes them
+        am = list(re.finditer(r"(?m)^( *)%live = scalar\.andi %live_token, %needed : i1\n", split))
+        assert len(am) == 1, "gd512_wmma: one %live definition in gd512_attention_split"
+        ind = am[0].group(1)
+        excl = _gd512w_elig(ind, wfrom) + f"{ind}%w_nel = scalar.xori %w_elig, %w_true : i1\n{ind}%live = scalar.andi %w_live0, %w_nel : i1\n"
+        new_split = split[:am[0].start()] + excl + split[am[0].end():]
+        new_split += "\n" + _gd512w_kernel(split, "gd512w_attention_split", smax, wfrom, kvfn, pb_v, scale, True)
+        pat = _launch_lines(text, "gd512_attention_split")
+        launches = len(pat.findall(text))
+        text = pat.sub(lambda m: (f"{m.group('ind')}// dual-group: rdna4 kernel.launch @gd512_attention_split_rdna4[{m.group('rest')}\n"
+                                  f"{m.group('ind')}kernel.launch @gd512_attention_split[{m.group('rest')}\n"
+                                  f"{m.group('ind')}kernel.launch @gd512w_attention_split[{m.group('rest')}\n"
+                                  f"{m.group('ind')}// dual-group: end"), text)
+        sa, sb = _kernel_span(text, "gd512_attention_split")
+        ca, cb = _kernel_span(text, "gd512_attention_combine")
+    text = text[:sa] + new_split + "\n" + tw_split + text[sb:ca] + new_comb + "\n" + tw_comb + text[cb:]
+    fa = text.index("func.def inline @gd512_split_count(")
+    fb = text.index("\n}\n", fa) + 3
+    text = text[:fb] + "\n" + _gd512w_funcs(smax, wfrom, bmin) + text[fb:]
+    print(f"e2b_opt gd512_wmma: WMMA split from visible {wfrom} (splits <= {smax}, >= {bmin} blocks each)"
+          + (f"; {launches} launches add gd512w_attention_split" if launches else "; one launch") + "; gfx12 twins keep the previous kernels")
+    return text
+
+
 def apply_all(text, cfg, pos_bytes):
     text = fast_quant_q8(text)
     text = remove_dead_post_ffn_norm(text, cfg)
@@ -2322,4 +2959,6 @@ def apply_all(text, cfg, pos_bytes):
     text = fuse_as_norm(text)
     text = fuse_ple_gate(text)
     text = gd_short_split(text, cfg)
+    text = gd512_smax(text)
+    text = gd512_wmma(text, pos_bytes)
     return text

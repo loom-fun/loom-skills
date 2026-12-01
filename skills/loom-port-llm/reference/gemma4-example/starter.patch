@@ -2238,7 +2238,7 @@
      import ktest_more  # noqa: E402  norms, MoE router / combine / inputs, the Gemma 4 assistant's kernels, read off the package's kernels
      cases += ktest_more.cases(_pkg_llm_text(), save, np.random.default_rng(19), KS)
 +    import e2b_ktest  # noqa: E402
-+    cases += e2b_ktest.cases(_pkg_llm_text(), cfg, save, np.random.default_rng(23), KS, cover_sources, q8_ref)
++    cases = e2b_ktest.fix_cases(cases, _pkg_llm_text()) + e2b_ktest.cases(_pkg_llm_text(), cfg, save, np.random.default_rng(23), KS, cover_sources, q8_ref)
      if "g_row_scale_f16_live" in _todo or "g_row_scale_f16_live_lv" in _todo:
          # g_row_scale_f16_live: g_row_scale_f16 (the GEMM A operand) whose padding rows (info word 2 = 0) get scale 0 and a zero f16 row
          _rk = cfg["ffn"] if isinstance(cfg.get("ffn"), int) else H
