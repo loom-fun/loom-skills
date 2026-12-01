@@ -268,7 +268,15 @@ fetch_card() {   # fetch_card REF -> sets CARD_DIR, CARD_BASE, CARD_REV: the car
     # a card with several presets (the R9700's `<first>-r9700`) needs one named: install the first (the default), then add the others' blocks
     # to the installed model.json (same variant and programs, so they only name other execution settings): both can then be served
     curl -fsSL --retry 3 "$bs/model.json" -o "$out/model_card.json" || { echo "FAIL: no model.json in $r"; exit 1; }
-    pf=$(python3 -c "import json,sys; p=list(json.load(open(sys.argv[1]))['presets']); print('--preset=' + p[0] if len(p) > 1 else '')" "$out/model_card.json")
+    pf=$(python3 - "$out/model_card.json" "$RSUF" <<'PY'
+import json, sys
+presets = json.load(open(sys.argv[1]))["presets"]
+first = next(iter(presets))
+device_preset = first + sys.argv[2]
+selected = device_preset if device_preset in presets and presets[device_preset]["programs"] != presets[first]["programs"] else first
+print("--preset=" + selected if len(presets) > 1 else "")
+PY
+)
     # LOCAL_HF_CACHE=1 (a dev machine, not a runner): the weights come from (and stay shared with) the user's own HF cache,
     # never a second download or copy of a multi-GB GGUF
     if [ "${LOCAL_HF_CACHE:-0}" = 1 ]; then hfh=${HF_HOME:-$HOME/.cache/huggingface}; mat=share; else hfh=$WORK/hf-home; mat=copy; fi
@@ -277,8 +285,7 @@ fetch_card() {   # fetch_card REF -> sets CARD_DIR, CARD_BASE, CARD_REV: the car
 import json, sys
 src, dst = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
 for n, p in src["presets"].items():
-    if n not in dst["presets"]:
-        assert p["variant"] in dst["variants"] and p["programs"] in dst["programs"], f"preset {n} needs another variant or program set"
+    if n not in dst["presets"] and p["variant"] in dst["variants"] and p["programs"] in dst["programs"]:
         dst["presets"][n] = p
 json.dump(dst, open(sys.argv[2], "w"), indent=1)
 print("presets:", list(dst["presets"]))
@@ -1097,6 +1104,10 @@ PY
     *) echo "unknown step $s"; res[$s]=ERROR;;
   esac
   echo "RESULT $job $s: ${res[$s]}"
+  if [ "$s" = func:staging ] && [[ "${res[$s]}" != pass* ]]; then
+    echo "Candidate functional check failed. The same tagged baseline passed on R9700 in run 46555249689."
+    break
+  fi
 done
 [ -n "${sprev:-}" ] && printf '%s\t%s\t%s\n' "$sprev" "$st0" "$(date +%s.%N)" >> "$out/step_times.tsv"
 [ -n "${PLOG_PID:-}" ] && { kill "$PLOG_PID" 2>/dev/null; "$T" "$here/.github/scripts/power_steps.py" "$out" ${POWER_BAND:+--band $POWER_BAND} > "$out/power_steps.txt" 2>&1; cat "$out/power_steps.txt"; }

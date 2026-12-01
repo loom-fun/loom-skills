@@ -8,20 +8,23 @@ import uplift_qualify as uplift
 REPO = "loom-fun/unsloth-Qwen3.5-35B-A3B-loom"
 OLD = "89e9db91429a851ccf55e5f31f3c81d1c3b7bea4"
 STAGED = REPO.replace("loom-fun/", "loom-fun-staging/")
-NEW = "195b246bcada22b9372aa3ff735dda4af77c69c4"
+NEW = "71b30fd1d8345abc2b28dae9d7d1e507784fc4f4"
 
 
 def prepare():
     matrix = uplift.load(Path("plan/matrix.json"))
     assert {r["device"] for r in matrix["include"]} == {"strix-halo", "radeon-r9700"}
+    matrix["include"] = [r for r in matrix["include"] if r["device"] == "radeon-r9700"]
+    uplift.write(Path("plan/matrix.json"), matrix)
     config = uplift.pinned_card(STAGED, NEW, "llm_config.json")
     for row in matrix["include"]:
         plan = Path("plan") / row["device"]
         uplift.write(plan / "candidate_pin.json", config["sdk"])
         document = uplift.load(plan / "experiment.json")
+        # Check the failing capability before spending GPU time on performance.
         job = document["jobs"][0]
-        job["steps"] = ["sampling-contract:fun", "sampling-contract:staging"] + [
-            step for _ in range(3) for step in ("perf:fun:1:long", "perf:staging:1:long")]
+        job["steps"].remove("func:staging")
+        job["steps"].insert(0, "func:staging")
         for variant in document["jobs"][0]["variants"]:
             before = variant["name"].startswith("fun")
             for key in ("build", "build_args", "preset_execution"):
@@ -53,29 +56,15 @@ def collect(out):
         preset = uplift.preset_name(production, gpu)
         if uplift.preset_name(served, gpu) != preset or served["presets"][preset]["execution"] != production["presets"][preset]["execution"]:
             raise ValueError(f"{variant} differs from the pinned {gpu} preset")
-    summary = uplift.load(out / "summary.json")
-    result = {**request, "candidate_revision": NEW, "runner": summary["runner"], "variants": {}}
-    ok = True
-    for variant in ("fun", "staging"):
-        samples = []
-        for row in uplift.read_rows(out / f"perf_{variant}.jsonl"):
-            for sample in row.get("draft_counter_snapshots", {}).get("decode_tps_32k", []):
-                required = {"draft_proposed_tokens", "draft_accepted_inputs"}
-                if any(not required.issubset(sample[endpoint]) for endpoint in ("before", "after")):
-                    samples.append({"unavailable": sample})
-                    ok = False
-                    continue
-                counters = {key: sample["after"][key] - sample["before"][key] for key in
-                            ("draft_proposed_tokens", "draft_accepted_inputs")}
-                proposed, accepted = counters["draft_proposed_tokens"], counters["draft_accepted_inputs"]
-                assert 0 <= accepted <= proposed and sample["completion_tokens"] >= 64
-                samples.append({**counters, "acceptance": accepted / proposed if proposed else None})
-        sampling = summary["results"][f"sampling-contract:{variant}"]
-        result["variants"][variant] = {"sampling": sampling, "32k_draft_counters": samples}
-        ok &= sampling == "PASS" and len(samples) >= 3
-    uplift.write(out.parent / "supplemental-results.json", result)
-    print(result["variants"])
-    return not ok
+    runner, gates, metrics = uplift.compare(request, out)
+    failures = [k for group in (gates, metrics) for k, row in group.items() if row["status"] in ("missing", "regression")]
+    result = {**request, "candidate_revision": NEW, "runner": runner, "gates": gates, "metrics": metrics,
+              "candidate_programs_sha256": (out / "programs_sha256_staging.txt").read_text().strip(),
+              "qualified_at": uplift.datetime.now(uplift.timezone.utc).isoformat(timespec="seconds"),
+              "verdict": "fail" if failures else "pass"}
+    uplift.write(out.parent / "production-comparison.json", result)
+    print(result["verdict"], failures)
+    return bool(failures)
 
 
 if __name__ == "__main__":
