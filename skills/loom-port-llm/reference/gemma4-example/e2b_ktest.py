@@ -137,4 +137,43 @@ def cases(llm_text, cfg, save, rng, KS, cover_sources, q8_ref):
   check.return
 }}
 """)
+
+    # 4. PLE f32 matvecs (g_mv_f32_k256 / k1536, r1 and t4): token counts 1..5 (partial / multiple token groups),
+    # accumulate on/off, vs NumPy float64 (tolerance of the generic f32 matvec cases: atol 2e-3, rtol 2e-3).
+    # E2B_KTEST_NEG=1 adds a negative control per kernel whose expected output is perturbed (must FAIL).
+    import os
+    for K, n, kb in ((256, H, "k256"), (1536, PLE["dim"] if PLE else 0, "k1536")):
+        if not n:
+            continue
+        w = (rng.standard_normal((n, K)) / np.sqrt(K)).astype(np.float32)
+        save(f"e2b_mvf32_{kb}_w", w)
+        for tg, kern in ((1, f"g_mv_f32_{kb}_r1"), (2, f"g_mv_f32_{kb}_t4_r1"), (3, f"g_mv_f32_{kb}_t4_r1"),
+                         (4, f"g_mv_f32_{kb}_t4_r1"), (5, f"g_mv_f32_{kb}_t4_r1")):
+            if f'export("{kern}")' not in llm_text:
+                continue
+            for acc in (0, 1):
+                xs = rng.standard_normal((tg, K)).astype(np.float32)
+                y0 = rng.standard_normal((tg, n)).astype(np.float32) if acc else np.zeros((tg, n), np.float32)
+                ye = (xs.astype(np.float64) @ w.T.astype(np.float64) + y0).astype(np.float32)
+                tag = f"e2b_mvf32_{kb}_t{tg}_a{acc}"
+                save(f"{tag}_x", xs); save(f"{tag}_y0", y0); save(f"{tag}_e", ye)
+                negs = [("", ye, False)]
+                if os.environ.get("E2B_KTEST_NEG") == "1" and acc == 0:
+                    bad = ye.copy(); bad[-1, -1] += 0.5
+                    save(f"{tag}_bad", bad); negs.append(("_negctl", bad, True))
+                for suffix, _, neg in negs:
+                    efile = f"{tag}_bad" if neg else f"{tag}_e"
+                    out.append(f"""check.case public @{tag}{suffix} {{
+  %n = check.literal value({n}) : index
+  %t = check.literal value({tg}) : index
+  %acc = check.literal value({acc}) : i32
+  %w = check.file.read.npy path("e2b_mvf32_{kb}_w{KS}.npy") : tensor<{n}x{K}xf32>
+  %x = check.file.read.npy path("{tag}_x{KS}.npy") : tensor<{tg}x{K}xf32>
+  %y = check.file.read.npy path("{tag}_y0{KS}.npy") : tensor<{tg}x{n}xf32>
+  %e = check.file.read.npy path("{efile}{KS}.npy") : tensor<{tg}x{n}xf32>
+  kernel.launch @{kern}[%n, %t](%n, %t, %acc, %x, %w, %y) : [index, index](index, index, i32, tensor<{tg}x{K}xf32>, tensor<{n}x{K}xf32>, tensor<{tg}x{n}xf32>)
+  check.expect.close actual(%y) expected(%e) atol(2.0e-3) rtol(2.0e-3) nan(different) : tensor<{tg}x{n}xf32>
+  check.return
+}}
+""")
     return out
