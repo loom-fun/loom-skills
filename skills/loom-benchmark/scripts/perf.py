@@ -134,7 +134,9 @@ def decode(key, content, max_tokens):
         prompt = content if attempt == 0 else f"[retry {time.time()}] " + content
         before = server_draft_counters(U) if a.kind == "loom" else {}
         prompt_tokens, _, dtps, n = run(prompt, max_tokens)
-        after = server_draft_counters(U) if before else {}
+        after = server_draft_counters(U) if a.kind == "loom" else {}
+        if a.kind == "loom":
+            out.setdefault("draft_counters", {}).setdefault(key, []).append({"before": before, "after": after})
         out.setdefault("completion_tokens", {}).setdefault(key, []).append(n)
         if a.decode_ctx:
             out.setdefault("decode_ctx_prompt_tokens", {}).setdefault(key, []).append(prompt_tokens)
