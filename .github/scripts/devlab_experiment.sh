@@ -179,9 +179,12 @@ for s in $steps; do
   IFS=: read -r kind p1 p2 <<< "$s"
   case $kind in
     ktest)
-      if [ -f "${LOOM_KIT:-/nonexistent}/catalog_tests.tar.gz" ]; then   # a catalog package: its own loom_test targets, translated from Bazel (kernel_tests.py), on the GPU
+      ttar=${LOOM_KIT:-/nonexistent}/catalog_tests.tar.gz
+      fam=$("$T" -c "import json; print((json.load(open('$pkg/llm_config.json')).get('family') or {}).get('name') or '')")
+      [ -f "$ttar" ] || [ -z "$fam" ] || ttar=${LOOM_KIT:-$ST}/$fam/kernel_tests.tar.gz   # a family generator's templates: their library's tests
+      if [ -f "$ttar" ]; then   # a catalog package: its own loom_test targets, translated from Bazel (kernel_tests.py), on the GPU
         step "catalog kernel tests (kernel_tests.py, --device amdgpu)"
-        kt=$D/catalog_tests; rm -rf "$kt"; mkdir -p "$kt"; tar xzf "$LOOM_KIT/catalog_tests.tar.gz" -C "$kt"
+        kt=$D/catalog_tests; rm -rf "$kt"; mkdir -p "$kt"; tar xzf "$ttar" -C "$kt"
         tdir=$(cd "$kt" && ls -d model/*/*/test | head -1)
         "$T" "$B/kernel_tests.py" "$kt" "$tdir" --loom-test "$root/.venv/bin/loom-test" --loom-link "$root/.venv/bin/loom-link" --device amdgpu \
           -o "$out/ktest.json" > "$out/ktest.log" 2>&1; rc=$?

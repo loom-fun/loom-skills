@@ -10,7 +10,7 @@
    "build": {},
    "memory_bytes": "none",
    "serve_args": ["--pool_backing=fixed"],
-   "steps": ["probe"]
+   "steps": ["ktest", "probe"]
   },
   {
    "name": "gen030-gates",

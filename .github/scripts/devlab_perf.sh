@@ -952,6 +952,16 @@ print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
         > "$out/determinism_${p1}_c$p2.log" 2>&1
       tail -3 "$out/determinism_${p1}_c$p2.log"; res[$s]=$(tail -1 "$out/determinism_${p1}_c$p2.log" | cut -c1-120);;
     ktest)
+      fam=$("$T" -c "import json, sys; print((json.load(open(sys.argv[1])).get('family') or {}).get('name') or '')" "$D/$p1/pkg/llm_config.json" 2>/dev/null)
+      if [ -n "$fam" ]; then   # a family generator's templates: their library's loom_test targets (kernel_tests.py), on the GPU
+        for f in "$LOOM_SERVE_STATE"/*.pid; do [ -f "$f" ] && "$SV/stop.sh" "$(basename "$f" .pid)" >/dev/null 2>&1; done
+        step "kernel tests $p1 ($fam templates)"; kt=$D/$p1/ktest; rm -rf "$kt"; mkdir -p "$kt"
+        tar xzf "${KIT[$p1]:-$SK/loom-port-llm/starter}/$fam/kernel_tests.tar.gz" -C "$kt" || { res[$s]=ERROR; continue; }
+        sdk_root "$p1" || { res[$s]=ERROR; continue; }   # the SDK the variant is served with (its templates' ABI)
+        "$T" "$B/kernel_tests.py" "$kt" "$(cd "$kt" && ls -d model/*/*/test | head -1)" --loom-test "$SDKR/.venv/bin/loom-test" --loom-link "$SDKR/.venv/bin/loom-link" \
+          --device amdgpu -o "$out/ktest_$p1.json" > "$out/ktest_$p1.log" 2>&1
+        tail -5 "$out/ktest_$p1.log" | cut -c1-240; res[$s]=$(tail -1 "$out/ktest_$p1.log"); continue
+      fi
       grep -q '"catalog"' "$card/llm_config.json" && { res[$s]="SKIP (catalog package: no generated kernel tests)"; continue; }
       serve_alone "$p1" >/dev/null 2>&1; for f in "$LOOM_SERVE_STATE"/*.pid; do [ -f "$f" ] && "$SV/stop.sh" "$(basename "$f" .pid)" >/dev/null 2>&1; done
       step "kernel tests $p1"; kt=$D/$p1/ktest; rm -rf "$kt"

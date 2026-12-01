@@ -164,7 +164,7 @@ class Build:
         def test(name, srcs=(), deps=(), configs=None, variants=None, execution_profiles=(), **kw):
             if variants:
                 variants = {target_name(variant): spec for variant, spec in variants.items()}
-            rules["test"][target_name(name)] = {"srcs": list(srcs), "deps": list(deps), "configs": dict(configs or {}),
+            rules["test"][target_name(name)] = {"srcs": list(srcs), "deps": list(deps), "configs": {**dict(kw.get("config") or {}), **dict(configs or {})},
                                                "variants": variants, "profiles": [str(p) for p in execution_profiles], "tags": kw.get("tags", [])}
         def fg(name, srcs=(), **kw): rules["fg"][name] = list(srcs)
         def bounded_range(*args):
