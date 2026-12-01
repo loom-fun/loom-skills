@@ -68,6 +68,12 @@ import catalog  # noqa: E402  (a kit with a catalog package: hand-written progra
 if (_cdir := catalog.find(HERE)):
     catalog.build(a, cfg, _cdir, a.tokenizer)
     sys.exit(0)
+from qwen4exp import gen_qwen4exp  # noqa: E402  (family generator: template programs + checkpoint-derived config)
+if gen_qwen4exp.applies(cfg):
+    if os.environ.get("SPEC", "").lower() in ("0", "off", "no", "false", "none"):
+        a.draft = "none"
+    gen_qwen4exp.build(a, cfg, a.tokenizer)
+    sys.exit(0)
 chat = cfg.get("chat")
 if not chat:
     sys.exit("config has no 'chat' block: fill it from the model's chat template first (chat_probe.py)")

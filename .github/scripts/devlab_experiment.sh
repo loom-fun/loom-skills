@@ -136,6 +136,9 @@ print(' '.join(a))")
   ( cd "$K" && env $envs "$T" build.py "$D/cfg.json" "$pkg" --tokenizer "$card/tokenizer.json" $args $extra ) > "$out/build.log" 2>&1 \
     || { tail -30 "$out/build.log"; echo "FAIL: build"; exit 1; }
   tail -5 "$out/build.log"
+  # a rebuild can pin another SDK than the card (a family generator's templates, e.g. qwen4exp on hrx-loom 0.3.0): serve and gate with it
+  root=$("$SV/ensure_sdk.sh" "$WORK/loom" "$pkg/llm_config.json") || exit 1
+  export LOOM_ROOT=$root VENV=$root/.venv; T=$root/.tools/bin/python; echo "SDK for the rebuilt package: $root"
   for f in "$card"/program/*.loom; do cmp -s <(tail -n +2 "$f") <(tail -n +2 "$pkg/program/$(basename "$f")") && echo "same as the card: $(basename "$f")" || echo "differs from the card: $(basename "$f")"; done
 else
   mkdir -p "$pkg"; cp -r "$card/program" "$card/model.json" "$card/tokenizer.json" "$card"/*.loom "$pkg/" 2>/dev/null

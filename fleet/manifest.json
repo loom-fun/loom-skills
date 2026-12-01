@@ -1617,7 +1617,7 @@
     "revision": "0ecd0cf1ec7c048d9dbd1d2e70b760e0528fd663"
    },
    "model_id": "unsloth-Qwen3.8-Flash-Next-loom",
-   "kit": "qwen4exp",
+   "kit": null,
    "arch": "qwen4exp",
    "build": {
     "preset": "vision-mtp",

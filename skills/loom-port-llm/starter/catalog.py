@@ -60,9 +60,14 @@ def parameter_files(variant):
             for e in par.get("files", [])]
 
 
-def build(a, cfg, cdir, tokenizer):
-    """Writes the package a.package from the catalog package in cdir; a: build.py's parsed arguments."""
-    cat, mem = meta(cdir), meta(cdir)["memory"]
+def build(a, cfg, cdir, tokenizer, cat=None, port_files=None, key="catalog", post=None):
+    """Writes the package a.package from the catalog package in cdir; a: build.py's parsed arguments.
+    A family generator (qwen4exp/gen_qwen4exp.py) passes its templates as cdir and the description it derived from the
+    checkpoint as cat (catalog.json's shape), port_files {parameter: [file names next to the GGUF]} to bind the port's own files,
+    key None (llm_config.json gets no `catalog` block: the package is generated) and post(pkg, card, llm_config) to write
+    its generated files and llm_config fields."""
+    cat = cat or meta(cdir)
+    mem = cat["memory"]
     if not os.path.isfile(os.path.join(cdir, "model.json")):
         sys.exit(f"{cdir}/model.json missing: copy the catalog package (model.json, program/, ...) next to catalog.json")
     src = json.load(open(os.path.join(cdir, "model.json"), encoding="utf-8"))
@@ -100,6 +105,11 @@ def build(a, cfg, cdir, tokenizer):
         for _, _, entry in parameter_files(card["variants"][variant]):   # the port's files, under their own names
             name = os.path.basename(entry["origin"].split("@", 1)[-1]) if entry.get("origin") else os.path.basename(entry["path"])
             entry["path"] = f"parameter/{name}"
+        for svc in card["variants"][variant]["services"].values():   # a generator binds the port's files (other names drop the origin)
+            for pname_, par in svc.get("parameters", {}).items():
+                if port_files is not None and pname_ in port_files:
+                    old = {os.path.basename(e["path"]): e for e in par.get("files", [])}
+                    par["files"] = [old.get(n) or {"path": f"parameter/{n}", "format": "gguf"} for n in port_files[pname_]]
         return card
 
     card = card_for(variant, pname, depth)
@@ -193,17 +203,22 @@ def build(a, cfg, cdir, tokenizer):
         bench["serve"] = cat["serve"]
     if "loom_thinking_default" in cat:   # the catalog chat program's own default (see Package.default_request)
         bench["loom_thinking_default"] = cat["loom_thinking_default"]
-    bench.update(model_id=model_id, draft={"kind": "mtp", "depth": depth} if kind == "mtp" else None,
-                 catalog={"variant": variant, "preset": pname, "draft_kinds": ["mtp"] if cat.get("mtp_variant") else [],
-                          "memory": {k: v for k, v in mem.items()}},
-                 sdk=cat.get("sdk"))
+    bench.update(model_id=model_id, draft={"kind": "mtp", "depth": depth} if kind == "mtp" else None, sdk=cat.get("sdk"))
+    if key:
+        bench[key] = {"variant": variant, "preset": pname, "draft_kinds": ["mtp"] if cat.get("mtp_variant") else [],
+                      "memory": {k: v for k, v in mem.items()}}
+    else:
+        bench.update(_variant=variant, _preset=pname)
     from kit_source import generator_stamp  # noqa: E402
     bench["generator"] = generator_stamp()
     from kb_choices import exempt_block  # noqa: E402
-    bench["resolved"] = exempt_block("catalog package: hand-written programs, no generator runs")
+    bench["resolved"] = exempt_block("catalog package: hand-written programs, no generator runs" if key else
+                                     f"family generator {cfg.get('arch')}: template programs, no starter generator choices")
+    if post:
+        post(pkg, card, bench)
     json.dump({k: v for k, v in bench.items() if v is not None}, open(os.path.join(pkg, "llm_config.json"), "w"), indent=1)
 
-    print("package:", os.path.join(pkg, "model.json"), f"(model id {model_id!r}; catalog variant {variant}, preset {pname})")
+    print("package:", os.path.join(pkg, "model.json"), f"(model id {model_id!r}; {'catalog' if key else 'generated'} variant {variant}, preset {pname})")
     print("speculative decoding:", f"mtp, depth {depth}" if kind == "mtp" else "off")
     print(f"context {context} tokens (native {native}), KV pool {pool} positions = {pool * kv_pos / 2**30:.1f} GiB, "
           f"resident weights {resident / 2**30:.1f} GiB, {rows} rows")

@@ -1,0 +1,196 @@
+"""The qwen4exp family generator (Qwen3.8-Flash-Next and its siblings): cfg.json -> a loom-serve package.
+
+qwen4exp is a Qwen3.5-style hybrid (gated delta-net + gated attention, 512-expert MoE with a shared expert) with
+hyper-connections (hc residual streams, low-rank mixers before every sublayer and the head, no output norm), a PLE
+n-gram hash module (a 26.8 GiB table read on demand into a bounded row cache), QSA sparse attention (an indexer
+scores 4-cell key blocks, the top blocks plus the open tail are attended), a sigmoid GDN output gate, and an MTP
+block with its own mixers. Spec: llama.cpp src/models/qwen4exp.cpp.
+
+The programs are the templates in template/ (owned here; translated from the SDK-0.3.0-qualified hand-written
+hrx-loom-library package, SOURCE names the commit, refresh.py re-flattens a newer one). This module generates
+what depends on the checkpoint:
+  * program/config.loom: the PLE hash constants (multipliers, head primes and row offsets, the window's EOS id);
+  * model.json: the variant and preset for the requested drafting and image input, the port's parameter files
+    (GGUF parts, MTP head, projector), execution (context, rows, prefill, draft depth, max tokens), sampling;
+  * llm_config.json: the cfg plus `family` (name, template source, variant, preset, memory figures) and the SDK pin
+    (the templates use the text-service v2 ABI of hrx-loom 0.3.0);
+  * memory figures from the tensor table (resident = every tensor but per_layer_token_embd; KV and recurrent bytes
+    from the template's declared state geometry, valid because the geometry guard below holds).
+Geometry the templates are specialised to and the generator does not parameterise yet is checked (GEOMETRY): a
+sibling with other dimensions stops with the list of fields instead of producing a wrong package.
+"""
+import json
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TEMPLATE = os.path.join(HERE, "template")
+sys.path.insert(0, os.path.dirname(HERE))
+
+ARCH = "qwen4exp"
+# The template package's variants and presets per (drafting, image input).
+VARIANTS = {(False, False): ("ud-q4-k-xl", "chat"), (True, False): ("ud-q4-k-xl-mtp", "mtp"),
+            (False, True): ("ud-q4-k-xl-vision", "vision"), (True, True): ("ud-q4-k-xl-vision-mtp", "vision-mtp")}
+# hrx-loom 0.3.0 from PyPI (text service v2, the ABI the templates are written for)
+SDK = {"hrx_loom": "0.3.0", "source": "pypi", "hrx_system_sha": "e2c41a720363911c04606ce0f4417e2d55630352",
+       "wheel_sha256": "6252bb0df262351175bdb2c4aaca22ffa63d80d791659aa4d2fa5c92a0af426f"}
+# Geometry the templates are written for: cfg field (or qwen4exp metadata key under cfg["arch_meta"]) -> value.
+GEOMETRY = {
+    "hidden": 2560, "layers": 48, "heads": 24, "kv_heads": 2, "head_dim": 256, "vocab": 248320, "rope_dims": 64,
+    "meta:hyper_connection.count": 4, "meta:hyper_connection.low_rank": 320,
+    "meta:expert_count": 512, "meta:expert_used_count": 10, "meta:expert_feed_forward_length": 640,
+    "meta:expert_shared_feed_forward_length": 640, "meta:full_attention_interval": 4,
+    "meta:ssm.conv_kernel": 4, "meta:ssm.state_size": 128, "meta:ssm.group_count": 16, "meta:ssm.time_step_rank": 48,
+    "meta:ssm.inner_size": 6144, "meta:rope.dimension_sections": [11, 11, 10, 0], "meta:rope.freq_base": 10000000.0,
+    "meta:attention.indexer.head_count": 4, "meta:attention.indexer.key_length": 128, "meta:attention.indexer.top_k": 2048,
+    "meta:ple.layers": [1], "meta:ple.ngram_size": 3, "meta:ple.heads_per_ngram": 8, "meta:ple.conv_kernel": 4,
+    "meta:embedding_length_per_layer_input": 160,
+}
+# Tensor formats the template kernels decode, per tensor role (blk.N.<role> or a global name).
+FORMATS = {
+    "ffn_down_exps.weight": {"q5_1", "q8_0"}, "ffn_gate_exps.weight": {"q4_k", "q5_k"}, "ffn_up_exps.weight": {"q4_k", "q5_k"},
+    "per_layer_token_embd.weight": {"iq4_nl"}, "token_embd.weight": {"q8_0"}, "output.weight": {"q8_0"},
+    "indexer.k_proj.weight": {"bf16"}, "indexer.q_proj.weight": {"bf16"},
+}
+FORMATS_DEFAULT = {"q8_0", "f32"}   # every other matrix and vector
+PLE_TABLE = "per_layer_token_embd.weight"
+SOURCE = json.load(open(os.path.join(HERE, "SOURCE.json"), encoding="utf-8"))
+
+
+def applies(cfg):
+    return cfg.get("arch") == ARCH
+
+
+def arch_meta(cfg):
+    """cfg["arch_meta"] (inspect_gguf.py writes it), else read from the GGUF header: an llm_config.json written before the
+    generator existed (a published catalog card being regenerated) has none."""
+    if not cfg.get("arch_meta"):
+        import gguf
+        r = gguf.GGUFReader(cfg["gguf"])
+        cfg["arch_meta"] = {k[len(ARCH) + 1:]: (lambda v: list(v) if isinstance(v, (list, tuple)) else v)(f.contents())
+                            for k, f in r.fields.items() if k.startswith(ARCH + ".")}
+    return cfg["arch_meta"]
+
+
+def check(cfg):
+    """Exit with every geometry field and tensor format the templates do not cover."""
+    meta = arch_meta(cfg)
+    bad = []
+    for k, want in GEOMETRY.items():
+        have = meta.get(k[5:]) if k.startswith("meta:") else cfg.get(k)
+        if isinstance(want, float) and isinstance(have, (int, float)):
+            ok = abs(have - want) <= 1e-6 * abs(want)
+        else:
+            ok = have == want
+        if not ok:
+            bad.append(f"{k}: {have!r} (templates: {want!r})")
+    ratios = {r for r in meta.get("attention.compress_ratios") or [] if r}
+    if ratios != {4}:
+        bad.append(f"meta:attention.compress_ratios: {sorted(ratios)} (templates: 4)")
+    for name, t in (cfg.get("tensors") or {}).items():
+        role = re.sub(r"^blk\.\d+\.", "", name)
+        allowed = FORMATS.get(role, FORMATS_DEFAULT)
+        if t["type"] not in allowed:
+            bad.append(f"{name}: {t['type']} (templates decode {sorted(allowed)})")
+    if bad:
+        sys.exit("qwen4exp generator: the templates are specialised to the Flash-Next geometry; parameterise them for:\n  "
+                 + "\n  ".join(bad[:40]) + ("\n  ..." if len(bad) > 40 else ""))
+
+
+def config_loom(cfg):
+    """program/config.loom with the checkpoint's PLE hash constants (the rest of the file is the template's)."""
+    meta = cfg["arch_meta"]
+    text = open(os.path.join(TEMPLATE, "program", "config.loom"), encoding="utf-8").read()
+    lines = [f"config.def @flash_next.ple.eos = {int(meta['ple.eos_token_id'])} : i32\n"]
+    for i, m in enumerate(meta["ple.layer_multipliers"]):
+        lines.append(f"config.def @flash_next.ple.multiplier_{i} = {int(m)} : i64\n")
+    for i, (p, o) in enumerate(zip(meta["ple.head_vocab_sizes"], meta["ple.head_offsets"])):
+        lines.append(f"config.def @flash_next.ple.prime_{i} = {int(p)} : i64\n")
+        lines.append(f"config.def @flash_next.ple.offset_{i} = {int(o)} : i32\n")
+    block = "\n".join(lines)
+    start = text.index("config.def @flash_next.ple.eos")
+    end = text.index("\n// ", start)   # the next commented definition after the PLE block
+    return text[:start] + block + text[end:]
+
+
+def tensor_bytes(t):
+    import gguf
+    block, size = gguf.GGML_QUANT_SIZES[gguf.GGMLQuantizationType[t["type"].upper()]]
+    n = 1
+    for d in t["shape"]:
+        n *= d
+    return n // block * size
+
+
+def gguf_tensors(path):
+    import gguf
+    return {t.name: {"type": t.tensor_type.name.lower(), "shape": [int(x) for x in t.shape]} for t in gguf.GGUFReader(path).tensors}
+
+
+def memory(cfg, mtp_gguf=None, mmproj=None):
+    """The package's memory figures (catalog.build's `memory` block): resident weights, KV and recurrent state."""
+    T = cfg["tensors"]
+    template = json.load(open(os.path.join(TEMPLATE, "model.json"), encoding="utf-8"))
+    state = template["services"]["chat"]["constraints"]["state_storage"]
+    mem = {"resident_weights_bytes": sum(tensor_bytes(t) for n, t in T.items() if n != PLE_TABLE),
+           "kv_bytes_per_position": state["kv_bytes_per_pooled_token"],
+           "recurrent_bytes_per_row": state["recurrent_endpoint_bytes"],
+           "workspace_gib": 4, "over_cap": True,
+           "note": f"the {tensor_bytes(T[PLE_TABLE]) / 2**30:.1f} GiB {PLE_TABLE} table is read on demand into a bounded row cache, not resident"}
+    if mtp_gguf:   # the head's own tensors; token_embd/output share the target's storage (same parameter identities)
+        M = gguf_tensors(mtp_gguf)
+        mem["mtp_weights_bytes"] = sum(tensor_bytes(t) for n, t in M.items() if n not in ("token_embd.weight", "output.weight"))
+        mem["mtp_kv_bytes_per_position"] = state["mtp_cache_bytes_per_pooled_token"]
+    if mmproj:
+        mem["vision_weights_bytes"] = sum(tensor_bytes(t) for t in gguf_tensors(mmproj).values())
+    return mem
+
+
+def meta_for(cfg, gguf_dir):
+    """The catalog.json-shaped description catalog.build consumes, derived from the checkpoint."""
+    import glob
+
+    def sibling(pattern):   # the repo's MTP head / projector, linked next to the GGUF by port.sh (one candidate only)
+        found = sorted(glob.glob(os.path.join(gguf_dir, pattern)))
+        return found[0] if len(found) == 1 else None
+    mtp = (cfg.get("mtp") or {}).get("gguf") or sibling("mtp-*.gguf")
+    mtp = mtp if mtp and os.path.exists(mtp) else (os.path.join(gguf_dir, os.path.basename(mtp)) if mtp else None)
+    vis = cfg.get("vision") or {}
+    mmproj = vis.get("mmproj") or sibling("mmproj-*.gguf")
+    mmproj = mmproj if mmproj and os.path.exists(mmproj) else (os.path.join(gguf_dir, os.path.basename(mmproj)) if mmproj else None)
+    have_mtp, have_vis = bool(mtp and os.path.exists(mtp)), bool(mmproj and os.path.exists(mmproj))
+    m = {"variant": VARIANTS[False, False][0], "preset": VARIANTS[False, False][1],
+         "memory": memory(cfg, mtp if have_mtp else None, mmproj if have_vis else None),
+         "sdk": SDK, "prefill_capacity": cfg.get("prefill_capacity") or 4096,
+         "serve": {"args": ["--pool_backing=fixed"], "committed_bytes": 97000000000}}
+    if have_mtp:
+        m["mtp_variant"], m["mtp_preset"] = VARIANTS[True, False]
+    if have_vis:
+        v, p = VARIANTS[False, True]
+        m["vision"] = {"variant": v, "preset": p,
+                       "block": {"family": "qwen3vl_merger", "img_begin": "<|vision_start|>", "img_end": "<|vision_end|>", "mrope": True}}
+        if have_mtp:
+            m["vision"]["mtp_variant"], m["vision"]["mtp_preset"] = VARIANTS[True, True]
+    return m, mtp if have_mtp else None, mmproj if have_vis else None
+
+
+def build(a, cfg, tokenizer):
+    """build.py's entry for arch qwen4exp: writes a.package (catalog.build does the package plumbing)."""
+    import catalog
+    check(cfg)
+    gguf_dir = os.path.dirname(os.path.abspath(cfg["gguf"]))
+    meta, mtp, mmproj = meta_for(cfg, gguf_dir)
+    files = {"model": [os.path.basename(p) for p in catalog.split_parts(os.path.abspath(cfg["gguf"]))],
+             "draft": [os.path.basename(mtp)] if mtp else [], "vision": [os.path.basename(mmproj)] if mmproj else []}
+
+    def post(pkg, card, bench):
+        with open(os.path.join(pkg, "program", "config.loom"), "w", encoding="utf-8", newline="\n") as f:
+            f.write(config_loom(cfg))
+        bench.pop("catalog", None)   # regenerated from a catalog card's config: the package is generated now
+        bench["family"] = {"name": ARCH, "source": SOURCE, "variant": bench.pop("_variant"), "preset": bench.pop("_preset"),
+                           "draft_kinds": ["mtp"] if mtp else [], "memory": meta["memory"]}
+        if mtp:
+            bench["mtp"] = {"gguf": mtp, "layers": (cfg.get("mtp") or {}).get("layers", [])}
+
+    catalog.build(a, cfg, TEMPLATE, tokenizer, cat=meta, port_files=files, key=None, post=post)

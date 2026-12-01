@@ -395,8 +395,11 @@ if head_dim not in (64, 128, 256):
     print("WARNING: head_dim", head_dim, "is not 64, 128 or 256: the attention kernels support only those")
 if cfg["chat"] is None:
     print("WARNING: no chat block; fill it by hand from tokenizer.chat_template (fields: see chat_probe.py)")
-if arch == "qwen4exp":   # hyper-connections, per-layer-embedding hash table, sparse indexed attention: no starter kernels
-    print("NOTE: arch qwen4exp is ported from a catalog package (reference/qwen4exp-example, port.sh CATALOG=qwen4exp): the "
+if arch == "qwen4exp":   # hyper-connections, PLE hash table, sparse indexed attention: the family generator (qwen4exp/)
+    # every qwen4exp.* metadata key: the generator's geometry check and PLE hash constants read them
+    cfg["arch_meta"] = {k[len(arch) + 1:]: (v if not isinstance(v, (list, tuple)) else list(v)) for k, v in
+                        ((k, field(k)) for k in r.fields if k.startswith(arch + "."))}
+    print("NOTE: arch qwen4exp is built by the family generator (starter/qwen4exp/gen_qwen4exp.py): the "
           "starter-coverage warnings above (arch unknown, head_dim, no kernels for q5_1, 12 query heads per KV head) do not apply")
 json.dump(cfg, open(out, "w"), indent=1)
 print("wrote", out)
