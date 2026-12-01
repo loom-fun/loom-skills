@@ -1,47 +1,123 @@
 {
- "_comment": "R9700 per-model measurement (r9700_jobs.py): one job per model on one R9700 runner; loom-fun-staging card, llama.cpp ROCm b1375 + Vulkan b12211 with the matched drafting, reduced-context models served at served_context. Does not fit: none",
- "runner": "r9700",
- "memory_bytes": 34000000000,
+ "_comment": "Qwen3.8-Flash-Next (qwen4exp generator, SDK 0.3.0) optimization lane round 1: drafting depth sweep (3, 5, 7, 15 with continuation epochs 2), ABBA perf on Strix Halo.",
+ "runner": "strix",
+ "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom@d847c21bc93c0c6bc45752a9edaf91d80ac74490",
+ "kit": null,
+ "llamacpp": "b1371",
+ "memory_bytes": 100000000000,
  "llama_spec": "matched",
  "jobs": [
   {
-   "name": "unsloth-qwen3-0-6b-loom",
-   "card": "loom-fun/unsloth-Qwen3-0.6B-loom",
+   "name": "qfn-depth",
+   "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom@d847c21bc93c0c6bc45752a9edaf91d80ac74490",
    "kit": null,
-   "llamacpp": "b1375",
-   "llamacpp_vulkan": "b12211",
-   "memory_bytes_r9700": 17000000000,
+   "llamacpp": "b1371",
+   "memory_bytes": 100000000000,
+   "runner": "strix",
+   "sdk": "0.3.0",
    "variants": [
     {
-     "name": "card",
-     "build": {}
+     "name": "d3",
+     "build": {},
+     "build_args": [
+      "--memory-gib",
+      "4096"
+     ],
+     "execution": {},
+     "preset_execution": {
+      "vision-mtp": {
+       "checkpoint_capacity": 4,
+       "context_capacity": 262144,
+       "continuation_epochs": 1,
+       "draft_depth": 3,
+       "max_tokens": 4096,
+       "prefill_capacity": 4096,
+       "rows": 4
+      }
+     },
+     "sdk": "0.3.0"
     },
     {
-     "name": "nodraft",
+     "name": "d5",
      "build": {},
+     "build_args": [
+      "--memory-gib",
+      "4096"
+     ],
      "execution": {
-      "draft_depth": 0
-     }
+      "draft_depth": 5
+     },
+     "preset_execution": {
+      "vision-mtp": {
+       "checkpoint_capacity": 4,
+       "context_capacity": 262144,
+       "continuation_epochs": 1,
+       "draft_depth": 3,
+       "max_tokens": 4096,
+       "prefill_capacity": 4096,
+       "rows": 4
+      }
+     },
+     "sdk": "0.3.0"
+    },
+    {
+     "name": "d7",
+     "build": {},
+     "build_args": [
+      "--memory-gib",
+      "4096"
+     ],
+     "execution": {
+      "draft_depth": 7
+     },
+     "preset_execution": {
+      "vision-mtp": {
+       "checkpoint_capacity": 4,
+       "context_capacity": 262144,
+       "continuation_epochs": 1,
+       "draft_depth": 3,
+       "max_tokens": 4096,
+       "prefill_capacity": 4096,
+       "rows": 4
+      }
+     },
+     "sdk": "0.3.0"
+    },
+    {
+     "name": "d15c2",
+     "build": {},
+     "build_args": [
+      "--memory-gib",
+      "4096"
+     ],
+     "execution": {
+      "draft_depth": 15,
+      "continuation_epochs": 2
+     },
+     "preset_execution": {
+      "vision-mtp": {
+       "checkpoint_capacity": 4,
+       "context_capacity": 262144,
+       "continuation_epochs": 1,
+       "draft_depth": 3,
+       "max_tokens": 4096,
+       "prefill_capacity": 4096,
+       "rows": 4
+      }
+     },
+     "sdk": "0.3.0"
     }
    ],
    "steps": [
-    "func:card",
-    "ktest:card",
-    "gates:card:dev",
-    "perf:card:3",
-    "perf:card:3:long",
-    "c4:nodraft",
-    "llama@rocm.np1:3",
-    "llama@rocm.np1:3:long",
-    "llamac4@rocm.nodraft",
-    "llama@vulkan.np1:3",
-    "llama@vulkan.np1:3:long",
-    "llamac4@vulkan.perslot.nodraft"
+    "perf:d3:1",
+    "perf:d5:1",
+    "perf:d7:1",
+    "perf:d15c2:1",
+    "perf:d15c2:1",
+    "perf:d7:1",
+    "perf:d5:1",
+    "perf:d3:1"
    ]
   }
- ],
- "card": "loom-fun/unsloth-Qwen3-0.6B-loom",
- "kit": null,
- "llamacpp": "b1375",
- "llamacpp_vulkan": "b12211"
+ ]
 }
