@@ -72,6 +72,41 @@ def target_attention(program, L, swa_layer, full_layer):
     return out
 
 
+HEAD_SUFFIX = {"q4_0": "q4", "q5_0": "q5"}
+
+
+def head_fmt(A):
+    """Format the assistant's head kernel reads: the published Q8_0, or the load-time Q4_0 copy (ASSIST_HEAD_Q4=1 / ASSIST_HEAD_Q5=1: gen_llm.py
+    swaps the tensor's type and writes the weight policy; the key "source" marks a prepared tensor). A natively Q4_0 / Q5_0
+    assistant has the same layout and takes the same kernel."""
+    t = A["tensors"]["token_embd.weight"]
+    return t["type"]
+
+
+def head_q4_text(text, fmt="q4_0"):
+    """g_as_head_mv_q8 -> g_as_head_mv_q4: the same chunked matvec + argmax over a Q4_0 head copy (18-byte blocks, 144-byte rows;
+    codes 0..15 with minimum 8 d, so the int8 dot subtracts minimum x (activation code sum), as @g_q4_0_icodes' users do)."""
+    def sub(t, a, b):
+        assert t.count(a) == 1, (a, t.count(a))
+        return t.replace(a, b)
+    q5 = fmt == "q5_0"
+    blk, row = (22, 176) if q5 else (18, 144)
+    text = text.replace("g_as_head_mv_q8", "g_as_head_mv_q5" if q5 else "g_as_head_mv_q4")
+    text = sub(text, "Q8_0, 4 rows/wave", f"load-time {fmt.upper()} copy, 4 rows/wave")
+    text = sub(text, "  %xd = view.load %m_view[%token, %grp, %c0] : view<[%tokens]x8x2xf32> -> f32\n",
+               "  %xd = view.load %m_view[%token, %grp, %c0] : view<[%tokens]x8x2xf32> -> f32\n"
+               "  %xs = view.load %m_view[%token, %grp, %c1] : view<[%tokens]x8x2xf32> -> f32\n")
+    text = sub(text, "  %c272_o = index.constant 272 : offset\n  %c34_o = index.constant 34 : offset\n  %grp_off = index.scale %grp, %c34_o",
+               f"  %c144_o = index.constant {row} : offset\n  %c18_o = index.constant {blk} : offset\n  %grp_off = index.scale %grp, %c18_o")
+    text = sub(text, "index.scale %row, %c272_o", "index.scale %row, %c144_o")
+    text = sub(text, "%wc, %wd = func.call @g_q8_0_icodes(%w, %orig, %c0) : (buffer, offset, index) -> (vector<32xi8>, f32)",
+               f"%wc, %wd, %wm = func.call @g_{fmt}_icodes(%w, %orig, %c0) : (buffer, offset, index) -> (vector<32xi8>, f32, f32)")
+    text = sub(text, "    %part = scalar.mulf %dotf, %wxd : f32\n",
+               "    %main = scalar.mulf %dotf, %wxd : f32\n    %wmx = scalar.mulf %wm, %xd : f32\n"
+               "    %mins = scalar.mulf %wmx, %xs : f32\n    %part = scalar.subf %main, %mins : f32\n")
+    return text
+
+
 def _slot(a, GA, GT):
     return (a // GA) * GT + (a % GA)
 
@@ -342,7 +377,158 @@ kernel.def export("g_as_gather_d{D}") @g_as_gather_d{D}(%tokens: index) {{
 }}
 """)
     V = A["vocab"]
-    T.append(f"""
+    import os
+    as_head_argmax = (os.environ.get("ASSIST_HEAD_ARGMAX", "0") == "1"
+                      and head_fmt(A) in ("q8_0", "q4_0", "q5_0") and E == 256 and V % 128 == 0)
+    if as_head_argmax:
+        CH = V // 128
+        T.append(f"""
+// Fused chunked argmax head for the assistant (K={E}, V={V}, Q8_0, 4 rows/wave x 4 waves = 128 rows/WG):
+// writes only {CH} (max, argmax) pairs per token (no {V}-wide f32 logits tensor).
+kernel.def export("g_as_head_mv_q8") @g_as_head_mv_q8(%tokens: index) {{
+  %c1 = index.constant 1 : index
+  %c128 = index.constant 128 : index
+  %chunks = index.constant {CH} : index
+  kernel.launch.config workgroups(%chunks, %tokens, %c1) workgroup_size(%c128, %c1, %c1) : index
+}} launch(%tokens_arg: index, %xq: buffer, %w: buffer, %partials: buffer) {{
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
+  %chunk_id = kernel.workgroup.id<x> : index
+  %chunk = index.assume %chunk_id [range(%chunk_id, 0, {CH - 1})] : index
+  %token_id = kernel.workgroup.id<y> : index
+  %token = index.assume %token_id [range(%token_id, 0, 2147483646), lt(%token_id, %tokens)] : index
+  %wi_id = kernel.workitem.id<x> : index
+  %wi = index.assume %wi_id [range(%wi_id, 0, 127)] : index
+  %wave_id = kernel.subgroup.id : index
+  %wave = index.assume %wave_id [range(%wave_id, 0, 3)] : index
+  %lane_id = kernel.subgroup.lane.id : index
+  %lane = index.assume %lane_id [range(%lane_id, 0, 31)] : index
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c4 = index.constant 4 : index
+  %c8 = index.constant 8 : index
+  %c32 = index.constant 32 : index
+  %c128 = index.constant 128 : index
+  %sub_row = index.div %lane, %c8 : index
+  %grp_raw = index.rem %lane, %c8 : index
+  %grp = index.assume %grp_raw [range(%grp_raw, 0, 7)] : index
+  %c256_o = index.constant 256 : offset
+  %m_off = index.scale %tokens, %c256_o : index, offset -> offset
+  %q_view = buffer.view %xq[%zero] : buffer -> view<[%tokens]x8x8xi32>
+  %m_view = buffer.view %xq[%m_off] : buffer -> view<[%tokens]x8x2xf32>
+  %xc = vector.load %q_view[%token, %grp, %c0] : view<[%tokens]x8x8xi32> -> vector<8xi32>
+  %xb = vector.bitcast %xc : vector<8xi32> to vector<32xi8>
+  %xd = view.load %m_view[%token, %grp, %c0] : view<[%tokens]x8x2xf32> -> f32
+  %c272_o = index.constant 272 : offset
+  %c34_o = index.constant 34 : offset
+  %grp_off = index.scale %grp, %c34_o : index, offset -> offset
+  %zero8i = vector.splati 0 : vector<8xi32>
+  %zero_i = scalar.constant 0 : i32
+  %c4_i32 = scalar.constant 4 : i32
+  %c2_i32 = scalar.constant 2 : i32
+  %c1_i32 = scalar.constant 1 : i32
+  %c32_i32 = scalar.constant 32 : i32
+  %ninf = scalar.constant -3.0e38 : f32
+  %big_i32 = scalar.constant {V} : i32
+  %base0 = index.mul %chunk, %c128 : index
+  %base1 = index.mul %wave, %c32 : index
+  %base2 = index.add %base0, %base1 : index
+  %base = index.add %base2, %sub_row : index
+  %bv_f, %bi_f = scf.for %ri = [%c0 to %c8 step %c1](%bv = %ninf : f32, %bi = %big_i32 : i32) -> (f32, i32) {{
+    %roff = index.mul %ri, %c4 : index
+    %row_raw = index.add %base, %roff : index
+    %row = index.assume %row_raw [range(%row_raw, 0, {V - 1})] : index
+    %row_off = index.scale %row, %c272_o : index, offset -> offset
+    %orig = index.add %row_off, %grp_off : offset
+    %wc, %wd = func.call @g_q8_0_icodes(%w, %orig, %c0) : (buffer, offset, index) -> (vector<32xi8>, f32)
+    %dot8 = vector.dot4i<s8s8> %wc, %xb, %zero8i : vector<32xi8>, vector<32xi8>, vector<8xi32>
+    %doti = vector.reduce<addi> %dot8, %zero_i : vector<8xi32>, i32
+    %dotf = scalar.sitofp %doti : i32 to f32
+    %wxd = scalar.mulf %wd, %xd : f32
+    %part = scalar.mulf %dotf, %wxd : f32
+    %p4, %u4 = kernel.subgroup.shuffle<xor> %part, %c4_i32, %c32_i32 : f32, i32, i32
+    %s4 = scalar.addf %part, %p4 : f32
+    %p2, %u2 = kernel.subgroup.shuffle<xor> %s4, %c2_i32, %c32_i32 : f32, i32, i32
+    %s2 = scalar.addf %s4, %p2 : f32
+    %p1, %u1 = kernel.subgroup.shuffle<xor> %s2, %c1_i32, %c32_i32 : f32, i32, i32
+    %score = scalar.addf %s2, %p1 : f32
+    %row32 = index.cast %row : index to i32
+    %better = scalar.cmpf ogt, %score, %bv : f32
+    %eq = scalar.cmpf oeq, %score, %bv : f32
+    %lower = scalar.cmpi ult, %row32, %bi : i32
+    %tie = scalar.andi %eq, %lower : i1
+    %take = scalar.ori %better, %tie : i1
+    %nbv = scf.select %take, %score, %bv : f32
+    %nbi = scf.select %take, %row32, %bi : i32
+    scf.yield %nbv, %nbi : f32, i32
+  }}
+  %is_g0 = index.cmp eq, %grp, %c0 : index
+  %mv = scf.select %is_g0, %bv_f, %ninf : f32
+  %mi = scf.select %is_g0, %bi_f, %big_i32 : i32
+  %top = kernel.workgroup.reduce<maxnumf> %mv : f32
+  %eq_top = scalar.cmpf oeq, %mv, %top : f32
+  %cand = scf.select %eq_top, %mi, %big_i32 : i32
+  %pick = kernel.workgroup.reduce<minui> %cand : i32
+  %lead = index.cmp eq, %wi, %c0 : index
+  scf.if %lead {{
+    %pv_v = buffer.view %partials[%zero] : buffer -> view<[%tokens]x{CH}x2xf32>
+    %pi_v = buffer.view %partials[%zero] : buffer -> view<[%tokens]x{CH}x2xi32>
+    view.store %top, %pv_v[%token, %chunk, 0] : f32, view<[%tokens]x{CH}x2xf32>
+    view.store %pick, %pi_v[%token, %chunk, 1] : i32, view<[%tokens]x{CH}x2xi32>
+  }}
+  kernel.return
+}}
+
+// Reduce {CH} chunk (max, argmax) pairs to the greedy proposal token per span.
+kernel.def export("g_as_head_select") @g_as_head_select(%tokens: index) {{
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%tokens, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+}} launch(%tokens_arg: index, %partials: buffer, %out: buffer) {{
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
+  %token_id = kernel.workgroup.id<x> : index
+  %token = index.assume %token_id [range(%token_id, 0, 2147483646), lt(%token_id, %tokens)] : index
+  %lane_id = kernel.workitem.id<x> : index
+  %lane = index.assume %lane_id [range(%lane_id, 0, 255)] : index
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c256i = index.constant 256 : index
+  %ch = index.constant {CH} : index
+  %pv_v = buffer.view %partials[%zero] : buffer -> view<[%tokens]x{CH}x2xf32>
+  %pi_v = buffer.view %partials[%zero] : buffer -> view<[%tokens]x{CH}x2xi32>
+  %ninf = scalar.constant -3.0e38 : f32
+  %big = scalar.constant {V} : i32
+  %bv_f, %bi_f = scf.for %i0 = [%lane to %ch step %c256i](%bv = %ninf : f32, %bi = %big : i32) -> (f32, i32) {{
+    %i = index.assume %i0 [range(%i0, 0, {CH - 1})] : index
+    %v = view.load %pv_v[%token, %i, 0] : view<[%tokens]x{CH}x2xf32> -> f32
+    %k = view.load %pi_v[%token, %i, 1] : view<[%tokens]x{CH}x2xi32> -> i32
+    %better = scalar.cmpf ogt, %v, %bv : f32
+    %eq = scalar.cmpf oeq, %v, %bv : f32
+    %lower = scalar.cmpi ult, %k, %bi : i32
+    %tie = scalar.andi %eq, %lower : i1
+    %take = scalar.ori %better, %tie : i1
+    %nbv = scf.select %take, %v, %bv : f32
+    %nbi = scf.select %take, %k, %bi : i32
+    scf.yield %nbv, %nbi : f32, i32
+  }}
+  %top = kernel.workgroup.reduce<maxnumf> %bv_f : f32
+  %eq_top = scalar.cmpf oeq, %bv_f, %top : f32
+  %cand = scf.select %eq_top, %bi_f, %big : i32
+  %pick = kernel.workgroup.reduce<minui> %cand : i32
+  %last = scalar.constant {V - 1} : i32
+  %safe = scalar.minui %pick, %last : i32
+  %ov = buffer.view %out[%zero] : buffer -> view<[%tokens]xi32>
+  %lead = index.cmp eq, %lane, %c0 : index
+  scf.if %lead {{
+    view.store %safe, %ov[%token] : i32, view<[%tokens]xi32>
+  }}
+  kernel.return
+}}
+""")
+        if head_fmt(A) in ("q4_0", "q5_0"):
+            T[-1] = head_q4_text(T[-1], head_fmt(A))
+    else:
+        T.append(f"""
 // proposals[t] = argmax over the {V} logits of row t (lowest index among equal maxima).
 kernel.def export("g_as_argmax") @g_as_argmax(%tokens: index) {{
   %c1 = index.constant 1 : index
@@ -460,6 +646,11 @@ command.def public @llm_as_warm() launch(%target: buffer, %metadata: buffer, %or
 }}
 """
     Dmax = max(A["D"], A["D_swa"])
+    import os
+    as_head_argmax = (os.environ.get("ASSIST_HEAD_ARGMAX", "0") == "1"
+                      and head_fmt(A) in ("q8_0", "q4_0", "q5_0") and E == 256 and V % 128 == 0)
+    CH = V // 128
+    logits_buf = buf("as_partials", CH * 2) if as_head_argmax else buf("logits", V)
     P = [f"""
 // Assistant proposals: draft_depth autoregressive rounds for the PROPOSE spans (one token per span per round),
 // attending the target's K/V; each greedy token goes into the verifier's input slot and feeds the next round.
@@ -482,7 +673,7 @@ command.def public @llm_as_propose() launch(%w_embed: buffer, %w_as: buffer, %ep
   %slots = buffer.alloca<global> align(256) %word_size : buffer
   %proposals = buffer.alloca<global> align(256) %word_size : buffer
   %vis = buffer.alloca<global> align(256) %info_size : buffer
-{buf("hidden", H)}{buf("x", H)}{buf("xh", 2 * H, True)}{buf("cur", E)}{buf("nrm", E, True)}{buf("y", E)}{buf("qa", QA * Dmax)}{buf("oa", QA * Dmax, True)}{buf("f", F, True)}{buf("logits", V)}{buf("qt", QT * Dmax)}{buf("ot", QT * Dmax)}  %pacc_bytes = index.constant {QT * 64 * Dmax * 4} : offset
+{buf("hidden", H)}{buf("x", H)}{buf("xh", 2 * H, True)}{buf("cur", E)}{buf("nrm", E, True)}{buf("y", E)}{buf("qa", QA * Dmax)}{buf("oa", QA * Dmax, True)}{buf("f", F, True)}{logits_buf}{buf("qt", QT * Dmax)}{buf("ot", QT * Dmax)}  %pacc_bytes = index.constant {QT * 64 * Dmax * 4} : offset
   %pml_bytes = index.constant {QT * 64 * 2 * 4} : offset
   %pacc_size = index.scale %t, %pacc_bytes : index, offset -> offset
   %pml_size = index.scale %t, %pml_bytes : index, offset -> offset
@@ -536,7 +727,21 @@ command.def public @llm_as_propose() launch(%w_embed: buffer, %w_as: buffer, %ep
   kernel.launch @g_as_norm[%t](%t, %zero_i32, %zero_i32, %cur, %fn_{l}, %cur, %no_scale, %nrm) : [index](index, i32, i32, buffer, view<{E}xf32>, buffer, buffer, buffer)
 {scaled("nrm", "%nE")}{L(b + "ffn_gate.weight", "nrm", f"%fg_{l}", "f", "%nE", "%nF", E, "swiglu", f"%fu_{l}")}{scaled("f", "%nF")}{L(b + "ffn_down.weight", "f", f"%fd_{l}", "y", "%nF", "%nE", F)}  kernel.launch @g_as_norm[%t](%t, %one_i32, %one_i32, %y, %fpn_{l}, %cur, %los_{l}, %cur) : [index](index, i32, i32, buffer, view<{E}xf32>, buffer, view<1xf32>, buffer)
 """)
-    P.append(f"""  kernel.launch @g_as_norm[%t](%t, %zero_i32, %zero_i32, %cur, %w_onorm, %cur, %no_scale, %nrm) : [index](index, i32, i32, buffer, view<{E}xf32>, buffer, buffer, buffer)
+    if as_head_argmax:
+        P.append(f"""  kernel.launch @g_as_norm[%t](%t, %zero_i32, %zero_i32, %cur, %w_onorm, %cur, %no_scale, %nrm) : [index](index, i32, i32, buffer, view<{E}xf32>, buffer, buffer, buffer)
+{scaled("nrm", "%nE")}  kernel.launch @g_as_head_mv_{HEAD_SUFFIX.get(head_fmt(A), "q8")}[%t](%t, %nrm16q, %w_head, %as_partials) : [index](index, buffer, view<{dsize("token_embd.weight")}xi8>, buffer)
+  kernel.launch @g_as_head_select[%t](%t, %as_partials, %proposals) : [index](index, buffer, buffer)
+  %next_r_as = index.add %round, %c1 : index
+  %need_post_as = index.cmp ult, %next_r_as, %depth : index
+  scf.if %need_post_as {{
+{L("nextn.post_projection.weight", "nrm", "%w_post", "hidden", "%nE", "%nH", E)}  }}
+  kernel.launch @g_mtp_advance(%round, %t, %epoch_tokens, %epoch, %metadata, %slots, %proposals, %tokens, %target_tokens) : (index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+  }}
+  command.return
+}}
+""")
+    else:
+        P.append(f"""  kernel.launch @g_as_norm[%t](%t, %zero_i32, %zero_i32, %cur, %w_onorm, %cur, %no_scale, %nrm) : [index](index, i32, i32, buffer, view<{E}xf32>, buffer, buffer, buffer)
 {scaled("nrm", "%nE")}{L("token_embd.weight", "nrm", "%w_head", "logits", "%nE", "%nV", E)}  kernel.launch @g_as_argmax[%t](%t, %logits, %proposals) : [index](index, buffer, buffer)
 {L("nextn.post_projection.weight", "nrm", "%w_post", "hidden", "%nE", "%nH", E)}  kernel.launch @g_mtp_advance(%round, %t, %epoch_tokens, %epoch, %metadata, %slots, %proposals, %tokens, %target_tokens) : (index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   }}

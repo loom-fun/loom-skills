@@ -120,7 +120,7 @@ def geometry(meta, cfg):
     mla_qk = int(mcfg.get("kq_dims") or g("attention.key_length_mla", 0) or 0)
     mla_vd = int(mcfg.get("v_dims") or g("attention.value_length_mla", 0) or 0)
     return dict(arch=arch, mla_v=int(mla), mla_qk=mla_qk, mla_vd=mla_vd, L=L, hidden=hidden, heads=heads, kvh=kvh, kvh_l=kvh_l, hd=hd, hd_swa=hd_swa,
-                window=window, sliding=sliding, kv_layers=kv_layers, n_exp=n_exp, n_used=n_used,
+                window=window, sliding=sliding, kv_layers=kv_layers, kv_shared_from=int(cfg.get("kv_shared_from") or 0), n_exp=n_exp, n_used=n_used,
                 top_k=int(g("attention.indexer.top_k", 0) or 0), idx_heads=int(g("attention.indexer.head_count", 0) or 0),
                 idx_dim=int(g("attention.indexer.key_length", 0) or 0), ratios=list(ratios) if len(ratios) == L else [],
                 gather_rows=len(g("ple.head_vocab_sizes", []) or []))
@@ -191,9 +191,13 @@ def kv_read_bytes(geo, ctx):
 
 
 def attn_flops_per_token(geo, P):
-    """Prefill attention flops per prompt token, causal, prompt length P."""
+    """Prefill attention flops per prompt token, causal, prompt length P. KV-shared layers (Gemma-4 E2B/E4B, kv_shared_from)
+    run on each prompt chunk's last row only (llama.cpp's gemma4 graph and Loom's prefill.prune_shared both prune them), so
+    they attend no prompt token."""
     tot = 0
     for i in sorted(geo["attn"]):
+        if geo.get("kv_shared_from") and i >= geo["kv_shared_from"]:
+            continue
         sl = i in geo["sliding"]
         hd = geo["hd_swa"] if sl else geo["hd"]
         avg = min(P / 2, geo["window"]) if (sl and geo["window"]) else P / 2
@@ -252,7 +256,10 @@ def shape_of(meta, tensors, cfg=None):
     geo["attn"] = attn_layers(tensors, geo["L"])
     wb, params, head, detail = weight_bytes(tensors, geo)
     hb = tensors.get("output.weight", tensors.get("token_embd.weight"))[1]
-    return dict(geo=geo, wb=wb, params=params, head=head, detail=detail, head_params=hb[0] * hb[1])
+    ks = geo.get("kv_shared_from") or 0   # matmul params of the KV-shared layers (pruned to a chunk's last row in prefill)
+    shared = sum(math.prod(sh) for n, (_, sh) in tensors.items()
+                 if ks and len(sh) > 1 and (mm := re.match(r"blk\.(\d+)\.", n)) and int(mm.group(1)) >= ks and not EXPERT.search(n))
+    return dict(geo=geo, wb=wb, params=params, head=head, detail=detail, head_params=hb[0] * hb[1], shared_params=shared)
 
 
 def model_shape(gguf_path, cfg=None):
@@ -298,7 +305,8 @@ def ceilings(m, bw=BW, flops=FLOPS, ctxs=(1000, 2000, 16000, 32000), gain=1.0):
     for c in ctxs:
         out[f"decode_tps_{c // 1000}k"] = bw / pass_bytes(m, ctx=c) * gain
     for P in ctxs:   # 2 flops per matmul param per token, the head on the last token only, causal attention
-        out[f"prefill_{P}"] = flops / (2 * (m["params"] - m["head_params"]) + attn_flops_per_token(m["geo"], P))
+        # KV-shared layers (kv_shared_from) are pruned to the chunk's last row: their matmuls cost nothing per prompt token
+        out[f"prefill_{P}"] = flops / (2 * (m["params"] - m["head_params"] - m.get("shared_params", 0)) + attn_flops_per_token(m["geo"], P))
     out["c4_steady"] = 4 * bw / pass_bytes(m, tokens=4, ctx=C4_CTX, streams=4) * gain
     if m["geo"]["n_exp"]:   # MoE: streams of similar text share experts; the hard bound (all 4 tokens on the same experts) is what a measurement may not exceed
         out["c4_steady_shared"] = 4 * bw / (pass_bytes(m, ctx=C4_CTX) + 3 * kv_read_bytes(m["geo"], C4_CTX)) * gain

@@ -6422,6 +6422,18 @@ if __name__ == "__main__":
             acfg = gen_assist.config(gen_draft.DRAFT["gguf"])
             assert acfg["H"] == H and acfg["vocab"] == V, f"assistant out {acfg['H']} / vocab {acfg['vocab']} != target {H} / {V}"
             AT = acfg["tensors"]
+            # ASSIST_HEAD_Q4=1 / ASSIST_HEAD_Q5=1 (with ASSIST_HEAD_ARGMAX): the assistant's Q8_0 head (token_embd.weight, V x 256) is converted to Q4_0 / Q5_0 at
+            # load (draft_weights.loom on the assistant's root, prep_weights.py) and the proposals' head kernel reads that copy.
+            # Proposals only feed verification, so the rounding changes which drafts are accepted, never the output.
+            _apf = "q4_0" if os.environ.get("ASSIST_HEAD_Q4", "0") == "1" else "q5_0" if os.environ.get("ASSIST_HEAD_Q5", "0") == "1" else None
+            assert not (os.environ.get("ASSIST_HEAD_Q4", "0") == "1" and os.environ.get("ASSIST_HEAD_Q5", "0") == "1"), "ASSIST_HEAD_Q4 and ASSIST_HEAD_Q5 are exclusive"
+            if (_apf and os.environ.get("ASSIST_HEAD_ARGMAX", "0") == "1" and ACT_Q8
+                    and AT["token_embd.weight"]["type"] == "q8_0" and acfg["E"] == 256 and V % 128 == 0):
+                import prep_weights
+                _ape = {"token_embd.weight": ("q8_0", _apf, V * 256 // 32)}
+                open(os.path.join(out_dir, "draft_weights.loom"), "w", newline="\n").write(prep_weights.policy(_ape, "the assistant's head"))
+                AT["token_embd.weight"] = dict(AT["token_embd.weight"], type=_apf, source="q8_0")
+                gfacts["assist_prep"] = _ape
             def asize(name):
                 t = AT[name]
                 n = 1
@@ -6468,7 +6480,10 @@ if __name__ == "__main__":
             spec_kernels += gen_ngram.kernels(gfacts)
         if gen_draft.DRAFT["kind"] == "assist":
             spec_kernels += gen_draft.mtp_kernels(gfacts) + gen_assist.kernels(gfacts)
-    if any(t["type"] == "q5_0" for t in TENS.values()):
+            if "assist_prep" in gfacts:
+                spec_kernels += prep_weights.library({e[:2] for e in gfacts["assist_prep"].values()})
+    if any(t["type"] == "q5_0" for t in TENS.values()) or (gen_draft.enabled() and "assist_prep" in gfacts
+                                                          and any(e[1] == "q5_0" for e in gfacts["assist_prep"].values())):
         COMMON += Q5_0
     if any(t["type"] == "mxfp4" for t in TENS.values()):
         COMMON += MXFP4
