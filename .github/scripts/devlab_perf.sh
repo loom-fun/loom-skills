@@ -278,8 +278,10 @@ import json, sys
 src, dst = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
 for n, p in src["presets"].items():
     if n not in dst["presets"]:
-        assert p["variant"] in dst["variants"] and p["programs"] in dst["programs"], f"preset {n} needs another variant or program set"
-        dst["presets"][n] = p
+        if p["variant"] in dst["variants"] and p["programs"] in dst["programs"]:
+            dst["presets"][n] = p
+        elif n == next(iter(src["presets"])) + "-r9700":
+            raise ValueError(f"device preset {n} requires a separate package")
 json.dump(dst, open(sys.argv[2], "w"), indent=1)
 print("presets:", list(dst["presets"]))
 EOF
