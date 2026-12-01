@@ -12,6 +12,13 @@ Decode/verify launch fusions (bit-exact; only the int8-matvec decode branches ch
   NORM_Q8_FUSE=1        g_post_add_norm[_s] + the g_quant_q8 of its %h row in one kernel (*_q8): -69 (-68 in @llm_advance)
   PLE_GATE_FUSE=1       PLE inp_gate f32 matvec + g_ple_gate in one kernel (*_pg): -35
   AS_NORM_FUSE=1        assistant g_as_norm chains + g_quant_q8 in one kernel (g_as_norm[2]_q8): -17 per proposal round
+  GD_SHORT=1            short-context decode attention (gd256/gd512_attention_split): each wave scores 4-8 keys for all
+                        8 query heads (K/V read and converted once per workgroup, no key loop, no 16-way serial loads),
+                        in-workgroup LDS merge -> the same split partials, so the combine is unchanged. Taken per token
+                        when visible <= GD_SHORT_D256_MAX (2048) / GD_SHORT_D512_MAX (512); longer tokens run the
+                        kernel's previous body. Reordered sums (not bit-exact), within the ktest tolerance.
+  GD_SHORT_FUSE=1       gd256: the combine runs in the last-arriving split workgroup (device-scope atomic counter per
+                        token, zeroed once per command by gd_ctr_zero): one launch per d256 layer instead of two.
 """
 import os
 import re
@@ -1626,6 +1633,684 @@ def fuse_ple_gate(text):
     return text
 
 
+# 7. Short-context decode attention (GD_SHORT=1) and the fused d256 combine (GD_SHORT_FUSE=1)
+# ======================================================================================================================
+# Each split workgroup (token, split) of gd{256,512}_attention_split keeps its 8 waves and its key range, but the waves
+# split the KEYS instead of the query heads: wave w = (key group kg, dim slice hf) scores KPW consecutive keys of the
+# range for all 8 query heads over 256 dims (lane l holds dims 8l..8l+7 of the slice, all 8 heads in registers), so each
+# K/V element is loaded and converted once per workgroup and every load of the wave is issued before the first use (no
+# 16-key loop with serial waits). d512: two dim slices exchange their half-dot partials through LDS. Per-wave online
+# softmax, then an LDS merge across the key groups (common max first, then a 3/2-round add tree) writes the SAME
+# (m, l, acc) partial of the split, so the combine kernel is unchanged. Tokens above the threshold (and dead tokens) run
+# the kernel's previous body verbatim.
+GS_KPW = {256: 4, 512: 8}   # keys per wave: 8 waves x KPW / (D / 256) = 32 keys per workgroup chunk
+
+
+class _GsEmit:
+    def __init__(self):
+        self.lines = []
+        self.n = 0
+        self.depth = 1
+        self.ci_set, self.cl_set = set(), set()
+
+    def __call__(self, s):
+        self.lines.append("  " * self.depth + s)
+
+    def v(self, tag):
+        self.n += 1
+        return f"%gs_{tag}_{self.n}"
+
+    def ci(self, v):   # index constant
+        self.ci_set.add(v)
+        return f"%gs_i{v}"
+
+    def cl(self, v):   # i32 constant (lanes, shuffle distances)
+        self.cl_set.add(v)
+        return f"%gs_l{v}"
+
+    def open(self, s):
+        self(s)
+        self.depth += 1
+
+    def close(self, s="}"):
+        self.depth -= 1
+        self(s)
+
+
+def _gs_parse(orig, text):
+    def one(pat, default=None):
+        m = re.search(pat, orig)
+        if m:
+            return m.group(1)
+        assert default is not None, pat
+        return default
+    D = 512 if "gd512_attention_split" in orig[:200] else 256
+    cnt = one(r"func\.call @(g\w*split_count)\(")
+    kvfn = one(r"func\.call @(g_kv_offset\w*)\(")
+    a = text.index(f"func.def inline @{kvfn}(")
+    kvdef = text[a:text.index("func.return", a)]
+    rec = int(re.search(r"%record_stride = index\.constant (\d+) : offset", kvdef).group(1))
+    posb = int(re.search(r"%position_bytes = index\.constant (\d+) : offset", kvdef).group(1))
+    assert "view<5xi64>" in kvdef and "view.load %records[4]" in kvdef and "%page_base = index.mul %physical, %c16" in kvdef, kvfn
+    pbv = int(one(r"%position_bytes_v = index\.constant (\d+) : offset"))
+    assert pbv == posb, (pbv, posb)
+    p = dict(D=D, cnt=cnt, kvfn=kvfn, rec=rec, posb=posb,
+             window=int(one(r"%window = index\.constant (\d+) : index")),
+             wless=int(one(r"%window_less = index\.constant (\d+) : index")),
+             scale=one(r"%scale = scalar\.constant (\S+) : f32", "1.0"))
+    assert f"view<[%tokens]x8x32x{D // 32}xf32>" in orig, "GD_SHORT expects 8 query heads, 32 lanes x D/32"
+    assert "%kv_head = index.assume %kv_id [range(%kv_id, 0, 0)]" in orig, "GD_SHORT expects one KV head"
+    assert "workgroups(%tokens, %ckvh, %cS) workgroup_size(%clanes, %c1, %c1)" in orig and "%clanes = index.constant 256" in orig
+    assert "%cS = index.constant 64 : index" in orig and f"view<[%tokens]x8x64x32x{D // 32}xf32>" in orig
+    return p
+
+
+def _gs_bfly(E, vals, tag):
+    """Transposed butterfly over xor 1, 2, 4, 8, 16: 32 per-lane values -> lane l holds the 32-lane sum of value
+    j(l) = 16*b0 + 8*b1 + 4*b2 + 2*b3 + b4 (b_i = bit i of l). Only the last stage crosses half-waves."""
+    n = len(vals)
+    assert n == 32
+    for m in (1, 2, 4, 8, 16):
+        half = n // 2
+        new = []
+        for i in range(half):
+            sd, kp, r, u, o = (E.v(f"{tag}{x}") for x in ("sd", "kp", "r", "u", "o"))
+            E(f"{sd} = scf.select %gs_ab{m}, {vals[i]}, {vals[i + half]} : f32")
+            E(f"{kp} = scf.select %gs_ab{m}, {vals[i + half]}, {vals[i]} : f32")
+            E(f"{r}, {u} = kernel.subgroup.shuffle<xor> {sd}, {E.cl(m)}, %gs_l32 : f32, i32, i32")
+            E(f"{o} = scalar.addf {kp}, {r} : f32")
+            new.append(o)
+        vals, n = new, half
+    return vals[0]
+
+
+def _gs_xor(E, x, m, op, tag):
+    r, u, o = E.v(tag + "r"), E.v(tag + "u"), E.v(tag)
+    E(f"{r}, {u} = kernel.subgroup.shuffle<xor> {x}, {E.cl(m)}, %gs_l32 : f32, i32, i32")
+    E(f"{o} = scalar.{op} {x}, {r} : f32")
+    return o
+
+
+def _gs_short_split(E, p):
+    """The short path for one (token, split) workgroup; runs inside `scf.if %gs_short`. Writes the split's partial.
+    Lane l after a butterfly holds key kq = b1 + 2*b0 of its 4-key group and head hd = b4 + 2*b3 + 4*b2, so per-head
+    reductions over keys are xor 1 / xor 2 (DPP). Values every lane needs (alpha, p, m, l per head) go through LDS
+    (one store, vector loads) instead of per-value cross-lane broadcasts."""
+    D = p["D"]
+    NS = D // 256
+    KG = 8 // NS
+    KPW = GS_KPW[D]
+    NG = KPW // 4
+    assert KG * KPW == 32 and NG * 4 == KPW
+    SLOTS = (KG // 2) * NS
+    V8 = "vector<8xf32>"
+    V4 = "vector<4xf32>"
+    BAR = "kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)"
+    E(f"%gs_seff = func.call @{p['cnt']}(%gs_visb) : (index) -> (index)")
+    E("%gs_act = index.cmp ult, %gs_split, %gs_seff : index")
+    E.open("scf.if %gs_act {")
+    E("%gs_rb = scalar.assume %gs_row32 [range(%gs_row32, 0, 2147483646)] : i32")
+    E("%gs_row = index.cast %gs_rb : i32 to index")
+    E(f"%gs_padded = index.add %gs_context, {E.ci(15)} : index")
+    E(f"%gs_blocks = index.div %gs_padded, {E.ci(16)} : index")
+    E(f"%gs_last = index.sub %gs_blocks, {E.ci(1)} : index")
+    E(f"%gs_kplane = index.mul %gs_layer, {E.ci(2)} : index")
+    E(f"%gs_posb = index.constant {p['posb']} : offset")
+    E("%gs_pstride = index.scale %gs_pool, %gs_posb : index, offset -> offset")
+    # the split's key range (exactly the previous body's)
+    E(f"%gs_sless = index.sub %gs_seff, {E.ci(1)} : index")
+    E("%gs_perp = index.add %gs_visb, %gs_sless : index")
+    E("%gs_per = index.div %gs_perp, %gs_seff : index")
+    E("%gs_str = index.mul %gs_split, %gs_per : index")
+    E("%gs_start = index.min %gs_str, %gs_visb : index")
+    E("%gs_spr = index.add %gs_str, %gs_per : index")
+    E("%gs_stop = index.min %gs_spr, %gs_visb : index")
+    E("%gs_lo = index.add %gs_wlowb, %gs_start : index")
+    E("%gs_hi = index.add %gs_wlowb, %gs_stop : index")
+    E(f"%gs_hi1v = index.max %gs_hi, {E.ci(1)} : index")
+    E(f"%gs_hi1 = index.sub %gs_hi1v, {E.ci(1)} : index")
+    # wave roles
+    if NS == 1:
+        E("%gs_kg = index.assume %gs_wave [range(%gs_wave, 0, 7)] : index")
+        E("%gs_hf = index.constant 0 : index")
+    else:
+        E(f"%gs_kgv = index.div %gs_wave, {E.ci(NS)} : index")
+        E(f"%gs_kg = index.assume %gs_kgv [range(%gs_kgv, 0, {KG - 1})] : index")
+        E(f"%gs_hfv = index.rem %gs_wave, {E.ci(NS)} : index")
+        E(f"%gs_hf = index.assume %gs_hfv [range(%gs_hfv, 0, {NS - 1})] : index")
+        E("%gs_hfb = index.constant 512 : offset")
+        E("%gs_hfoff = index.scale %gs_hf, %gs_hfb : index, offset -> offset")
+    E(f"%gs_kgoff = index.mul %gs_kg, {E.ci(KPW)} : index")
+    E(f"%gs_slw = index.madd %gs_hf, {E.ci(32)}, %gs_lane : index")
+    E(f"%gs_sl = index.assume %gs_slw [range(%gs_slw, 0, {NS * 32 - 1})] : index")
+    # this lane's (key, head) after a butterfly
+    E(f"%gs_kqv = index.madd %gs_ar1, {E.ci(2)}, %gs_ar2 : index")
+    E("%gs_kq = index.assume %gs_kqv [range(%gs_kqv, 0, 3)] : index")
+    E(f"%gs_hd0 = index.madd %gs_ar4, {E.ci(2)}, %gs_ar8 : index")
+    E(f"%gs_hdv = index.madd %gs_hd0, {E.ci(2)}, %gs_ar16 : index")
+    E("%gs_hd = index.assume %gs_hdv [range(%gs_hdv, 0, 7)] : index")
+    E(f"%gs_hkv = index.madd %gs_hd, {E.ci(4)}, %gs_kq : index")
+    E("%gs_hk = index.assume %gs_hkv [range(%gs_hkv, 0, 31)] : index")
+    E(f"%gs_kq0 = index.cmp eq, %gs_kq, {E.ci(0)} : index")
+    # q of the 8 heads (this lane's 8 dims of the slice), scaled
+    E(f"%gs_qview = buffer.view %q[%gs_zero] : buffer -> view<[%gs_tokens]x8x{NS * 32}x8xf32>")
+    E(f"%gs_sc = scalar.constant {p['scale']} : f32")
+    E(f"%gs_scv = vector.splat %gs_sc : {V8}")
+    for h in range(8):
+        E(f"%gs_qr{h} = vector.load %gs_qview[%gs_token, {E.ci(h)}, %gs_sl, {E.ci(0)}] : view<[%gs_tokens]x8x{NS * 32}x8xf32> -> {V8}")
+        E(f"%gs_q{h} = vector.mulf %gs_qr{h}, %gs_scv : {V8}")
+    # the row's page map
+    E(f"%gs_recb = index.constant {p['rec']} : offset")
+    E("%gs_recoff = index.scale %gs_row, %gs_recb : index, offset -> offset")
+    E("%gs_recs = buffer.view %origins[%gs_recoff] : buffer -> view<5xi64>")
+    E("%gs_map64 = view.load %gs_recs[4] : view<5xi64> -> i64")
+    E("%gs_mapb = scalar.assume %gs_map64 [range(%gs_map64, 0, 9223372036854775807)] : i64")
+    E("%gs_mapo = index.cast %gs_mapb : i64 to offset")
+    E("%gs_map = buffer.view %origins[%gs_mapo] : buffer -> view<[%gs_blocks]xi32>")
+    # per-wave LDS rows: p of each 4-key group and alpha, [head*4 + key]
+    E(f"%gs_pv = buffer.view %gs_lds[%gs_po] : buffer -> view<8x{NG + 1}x32xf32>")
+    # key loop over 32-key chunks of the split (one trip for every split of <= 32 keys)
+    accs = [f"%gs_acc{h}" for h in range(8)]
+    ia = ", ".join(["%gs_mr = %gs_nbig : f32", "%gs_lr = %gs_zf : f32"] + [f"{a} = %gs_zv4 : {V8}" for a in accs])
+    rt = ", ".join(["f32", "f32"] + [V8] * 8)
+    res = ", ".join(["%gs_mf", "%gs_lf"] + [f"%gs_af{h}" for h in range(8)])
+    E.open(f"{res} = scf.for %gs_c = [%gs_lo to %gs_hi step {E.ci(32)}]({ia}) -> ({rt}) {{")
+    E("%gs_base = index.add %gs_c, %gs_kgoff : index")
+    kcs = []
+    for kk in range(KPW):
+        key, kc = E.v(f"key{kk}_"), E.v(f"kc{kk}_")
+        E(f"{key} = index.add %gs_base, {E.ci(kk)} : index")
+        E(f"{kc}v = index.min {key}, %gs_hi1 : index")
+        E(f"{kc} = index.assume {kc}v [range({kc}v, 0, 262143)] : index")
+        kcs.append(kc)
+    for nm, kc in (("a", kcs[0]), ("b", kcs[-1])):
+        E(f"%gs_pg{nm}v = index.div {kc}, {E.ci(16)} : index")
+        E(f"%gs_pg{nm} = index.assume %gs_pg{nm}v [range(%gs_pg{nm}v, 0, %gs_last), lt(%gs_pg{nm}v, %gs_blocks)] : index")
+        E(f"%gs_ph{nm}32 = view.load %gs_map[%gs_pg{nm}] : view<[%gs_blocks]xi32> -> i32")
+        E(f"%gs_ph{nm}b = scalar.assume %gs_ph{nm}32 [range(%gs_ph{nm}32, 0, 134217727)] : i32")
+        E(f"%gs_ph{nm} = index.cast %gs_ph{nm}b : i32 to index")
+    kh, vh = [], []
+    for kk, kc in enumerate(kcs):
+        pg, same, ph, pb, wi, slot, ps, kb = (E.v(f"{x}{kk}_") for x in ("pg", "same", "ph", "pb", "wi", "slot", "ps", "kb"))
+        E(f"{pg} = index.div {kc}, {E.ci(16)} : index")
+        E(f"{same} = index.cmp eq, {pg}, %gs_pgav : index")
+        E(f"{ph} = scf.select {same}, %gs_pha, %gs_phb : index")
+        E(f"{pb} = index.mul {ph}, {E.ci(16)} : index")
+        E(f"{wi} = index.rem {kc}, {E.ci(16)} : index")
+        E(f"{slot} = index.add {pb}, {wi} : index")
+        E(f"{ps} = index.madd %gs_kplane, %gs_pool, {slot} : index")
+        E(f"{kb} = index.scale {ps}, %gs_posb : index, offset -> offset")
+        if NS > 1:
+            kb2 = E.v(f"kbh{kk}_")
+            E(f"{kb2} = index.add {kb}, %gs_hfoff : offset")
+            kb = kb2
+        kv, vo, vv, k_, v_ = (E.v(f"{x}{kk}_") for x in ("kvw", "vo", "vvw", "kh", "vh"))
+        E(f"{kv} = buffer.view %arena[{kb}] : buffer -> view<32x8xf16>")
+        E(f"{k_} = vector.load {kv}[%gs_lane, {E.ci(0)}] : view<32x8xf16> -> vector<8xf16>")
+        E(f"{vo} = index.add {kb}, %gs_pstride : offset")
+        E(f"{vv} = buffer.view %arena[{vo}] : buffer -> view<32x8xf16>")
+        E(f"{v_} = vector.load {vv}[%gs_lane, {E.ci(0)}] : view<32x8xf16> -> vector<8xf16>")
+        kh.append(k_)
+        vh.append(v_)
+    # scores: group g = keys 4g..4g+3 x 8 heads, value index j = 8*key + head
+    sraw = []
+    for g in range(NG):
+        vals = []
+        for kq in range(4):
+            kf = E.v(f"kf{g}{kq}_")
+            E(f"{kf} = vector.extf {kh[4 * g + kq]} : vector<8xf16> to {V8}")
+            for h in range(8):
+                pr, d = E.v("pr"), E.v("d")
+                E(f"{pr} = vector.mulf %gs_q{h}, {kf} : {V8}")
+                E(f"{d} = vector.reduce<addf> {pr}, %gs_zf : {V8}, f32")
+                vals.append(d)
+        sraw.append(_gs_bfly(E, vals, f"b{g}"))
+    if NS > 1:   # the two dim slices exchange half-dot partials; both add slice 0's first (identical scores)
+        E(f"%gs_exv = buffer.view %gs_lds[%gs_exo] : buffer -> view<8x{NG}x32xf32>")
+        for g in range(NG):
+            E(f"view.store {sraw[g]}, %gs_exv[%gs_wave, {E.ci(g)}, %gs_lane] : f32, view<8x{NG}x32xf32>")
+        E(BAR)
+        E(f"%gs_pw0v = index.mul %gs_kg, {E.ci(NS)} : index")
+        E("%gs_pw0 = index.assume %gs_pw0v [range(%gs_pw0v, 0, 7)] : index")
+        E(f"%gs_pw1v = index.add %gs_pw0, {E.ci(1)} : index")
+        E("%gs_pw1 = index.assume %gs_pw1v [range(%gs_pw1v, 0, 7)] : index")
+        full = []
+        for g in range(NG):
+            a_, b_, f = E.v("sa"), E.v("sb"), E.v("sfull")
+            E(f"{a_} = view.load %gs_exv[%gs_pw0, {E.ci(g)}, %gs_lane] : view<8x{NG}x32xf32> -> f32")
+            E(f"{b_} = view.load %gs_exv[%gs_pw1, {E.ci(g)}, %gs_lane] : view<8x{NG}x32xf32> -> f32")
+            E(f"{f} = scalar.addf {a_}, {b_} : f32")
+            full.append(f)
+        sraw = full
+    # masks (lane's key), online softmax per head (reductions over the 4 lanes of a head: xor 1, xor 2)
+    s, oks = [], []
+    for g in range(NG):
+        kl0, kl, ok, sm = E.v("klb"), E.v("kl"), E.v("ok"), E.v("s")
+        E(f"{kl0} = index.add %gs_base, %gs_kq : index")
+        E(f"{kl} = index.add {kl0}, {E.ci(4 * g)} : index")
+        E(f"{ok} = index.cmp ult, {kl}, %gs_hi : index")
+        E(f"{sm} = scf.select {ok}, {sraw[g]}, %gs_nbig : f32")
+        s.append(sm)
+        oks.append(ok)
+    mx = s[0]
+    for g in range(1, NG):
+        o = E.v("mx")
+        E(f"{o} = scalar.maxnumf {mx}, {s[g]} : f32")
+        mx = o
+    mx = _gs_xor(E, mx, 1, "maxnumf", "mx1")
+    mx = _gs_xor(E, mx, 2, "maxnumf", "mx2")
+    E(f"%gs_mn = scalar.maxnumf %gs_mr, {mx} : f32")
+    E("%gs_msh = scalar.subf %gs_mr, %gs_mn : f32")
+    E("%gs_al = scalar.expf<afn> %gs_msh : f32")
+    ps = []
+    for g in range(NG):
+        dd, pe, pp = E.v("dd"), E.v("pe"), E.v("p")
+        E(f"{dd} = scalar.subf {s[g]}, %gs_mn : f32")
+        E(f"{pe} = scalar.expf<afn> {dd} : f32")
+        E(f"{pp} = scf.select {oks[g]}, {pe}, %gs_zf : f32")
+        ps.append(pp)
+    sm = ps[0]
+    for g in range(1, NG):
+        o = E.v("ps")
+        E(f"{o} = scalar.addf {sm}, {ps[g]} : f32")
+        sm = o
+    sm = _gs_xor(E, sm, 1, "addf", "ps1")
+    sm = _gs_xor(E, sm, 2, "addf", "ps2")
+    E("%gs_lsc = scalar.mulf %gs_lr, %gs_al : f32")
+    E(f"%gs_ln = scalar.addf %gs_lsc, {sm} : f32")
+    # p of every (key, head) and alpha of every head to all lanes through this wave's LDS rows
+    for g in range(NG):
+        E(f"view.store {ps[g]}, %gs_pv[%gs_wave, {E.ci(g)}, %gs_hk] : f32, view<8x{NG + 1}x32xf32>")
+    E(f"view.store %gs_al, %gs_pv[%gs_wave, {E.ci(NG)}, %gs_hk] : f32, view<8x{NG + 1}x32xf32>")
+    E(BAR)
+    cur = []
+    for h in range(8):
+        av4, ah, av, ac = E.v(f"alq{h}_"), E.v(f"al{h}_"), E.v(f"alv{h}_"), E.v(f"acs{h}_")
+        E(f"{av4} = vector.load %gs_pv[%gs_wave, {E.ci(NG)}, {E.ci(4 * h)}] : view<8x{NG + 1}x32xf32> -> {V4}")
+        E(f"{ah} = vector.extract {av4}[0] : {V4} -> f32")
+        E(f"{av} = vector.splat {ah} : {V8}")
+        E(f"{ac} = vector.mulf {accs[h]}, {av} : {V8}")
+        cur.append(ac)
+    pq = {}
+    for g in range(NG):
+        for h in range(8):
+            pq[g, h] = E.v(f"pq{g}{h}_")
+            E(f"{pq[g, h]} = vector.load %gs_pv[%gs_wave, {E.ci(g)}, {E.ci(4 * h)}] : view<8x{NG + 1}x32xf32> -> {V4}")
+    for kk in range(KPW):
+        vf = E.v(f"vf{kk}_")
+        E(f"{vf} = vector.extf {vh[kk]} : vector<8xf16> to {V8}")
+        for h in range(8):
+            pk, pv, na = E.v("pk"), E.v("pv"), E.v(f"ac{h}_")
+            E(f"{pk} = vector.extract {pq[kk // 4, h]}[{kk % 4}] : {V4} -> f32")
+            E(f"{pv} = vector.splat {pk} : {V8}")
+            E(f"{na} = vector.fmaf {pv}, {vf}, {cur[h]} : {V8}")
+            cur[h] = na
+    E(BAR)   # the LDS rows are rewritten by the next chunk / read by nobody after the last
+    E(f"scf.yield %gs_mn, %gs_ln, {', '.join(cur)} : {rt}")
+    E.close()
+    # merge across the key groups of the slice: common max, scale, then an add tree in LDS
+    E("%gs_mv = buffer.view %gs_lds[%gs_mo] : buffer -> view<8x8xf32>")
+    E("%gs_lwv = buffer.view %gs_lds[%gs_lwo] : buffer -> view<8x8xf32>")
+    E.open("scf.if %gs_kq0 {")
+    E("view.store %gs_mf, %gs_mv[%gs_wave, %gs_hd] : f32, view<8x8xf32>")
+    E("view.store %gs_lf, %gs_lwv[%gs_wave, %gs_hd] : f32, view<8x8xf32>")
+    E.close()
+    E(BAR)
+    mrows = []
+    for k in range(KG):
+        w, wb, x, y = E.v(f"wv{k}_"), E.v(f"wb{k}_"), E.v(f"mrow{k}_"), E.v(f"lrow{k}_")
+        E(f"{w} = index.madd {E.ci(k)}, {E.ci(NS)}, %gs_hf : index")
+        E(f"{wb} = index.assume {w} [range({w}, 0, 7)] : index")
+        E(f"{x} = vector.load %gs_mv[{wb}, {E.ci(0)}] : view<8x8xf32> -> {V8}")
+        mrows.append(x)
+    E(f"%gs_mown = vector.load %gs_mv[%gs_wave, {E.ci(0)}] : view<8x8xf32> -> {V8}")
+    E(f"%gs_lown = vector.load %gs_lwv[%gs_wave, {E.ci(0)}] : view<8x8xf32> -> {V8}")
+    acc, lw = [], []
+    for h in range(8):
+        M = None
+        for k in range(KG):
+            x = E.v(f"mg{h}_{k}_")
+            E(f"{x} = vector.extract {mrows[k]}[{h}] : {V8} -> f32")
+            if M is None:
+                M = x
+            else:
+                o = E.v(f"M{h}_")
+                E(f"{o} = scalar.maxnumf {M}, {x} : f32")
+                M = o
+        E(f"%gs_M{h} = scalar.addf {M}, %gs_zf : f32")
+        E(f"%gs_mo{h} = vector.extract %gs_mown[{h}] : {V8} -> f32")
+        E(f"%gs_lo{h}x = vector.extract %gs_lown[{h}] : {V8} -> f32")
+        E(f"%gs_wd{h} = scalar.subf %gs_mo{h}, %gs_M{h} : f32")
+        E(f"%gs_ws{h} = scalar.expf<afn> %gs_wd{h} : f32")
+        E(f"%gs_wsv{h} = vector.splat %gs_ws{h} : {V8}")
+        E(f"%gs_t0a{h} = vector.mulf %gs_af{h}, %gs_wsv{h} : {V8}")
+        E(f"%gs_t0l{h} = scalar.mulf %gs_lo{h}x, %gs_ws{h} : f32")
+        acc.append(f"%gs_t0a{h}")
+        lw.append(f"%gs_t0l{h}")
+    E(f"%gs_av = buffer.view %gs_lds[%gs_ao] : buffer -> view<{SLOTS}x8x32x8xf32>")
+    E(f"%gs_lv = buffer.view %gs_lds[%gs_lo2] : buffer -> view<{SLOTS}x8xf32>")
+    E(f"%gs_lane0 = index.cmp eq, %gs_lane, {E.ci(0)} : index")
+    r = KG // 2
+    rnd = 0
+    while r >= 1:
+        rnd += 1
+        E(f"%gs_wr{rnd}a = index.cmp uge, %gs_kg, {E.ci(r)} : index")
+        E(f"%gs_wr{rnd}b = index.cmp ult, %gs_kg, {E.ci(2 * r)} : index")
+        E(f"%gs_wr{rnd} = scalar.andi %gs_wr{rnd}a, %gs_wr{rnd}b : i1")
+        E.open(f"scf.if %gs_wr{rnd} {{")
+        E(f"%gs_ws{rnd}k = index.sub %gs_kg, {E.ci(r)} : index")
+        E(f"%gs_ws{rnd}v = index.madd %gs_ws{rnd}k, {E.ci(NS)}, %gs_hf : index")
+        E(f"%gs_ws{rnd}s = index.assume %gs_ws{rnd}v [range(%gs_ws{rnd}v, 0, {SLOTS - 1})] : index")
+        for h in range(8):
+            E(f"vector.store {acc[h]}, %gs_av[%gs_ws{rnd}s, {E.ci(h)}, %gs_lane, {E.ci(0)}] : {V8}, view<{SLOTS}x8x32x8xf32>")
+        E.open("scf.if %gs_lane0 {")
+        for h in range(8):
+            E(f"view.store {lw[h]}, %gs_lv[%gs_ws{rnd}s, {E.ci(h)}] : f32, view<{SLOTS}x8xf32>")
+        E.close()
+        E.close()
+        E(BAR)
+        E(f"%gs_rd{rnd} = index.cmp ult, %gs_kg, {E.ci(r)} : index")
+        rts = ", ".join([V8] * 8 + ["f32"] * 8)
+        nacc = [f"%gs_r{rnd}a{h}" for h in range(8)]
+        nlw = [f"%gs_r{rnd}l{h}" for h in range(8)]
+        E.open(f"{', '.join(nacc + nlw)} = scf.if %gs_rd{rnd} -> ({rts}) {{")
+        E(f"%gs_rs{rnd}v = index.madd %gs_kg, {E.ci(NS)}, %gs_hf : index")
+        E(f"%gs_rs{rnd}s = index.assume %gs_rs{rnd}v [range(%gs_rs{rnd}v, 0, {SLOTS - 1})] : index")
+        E(f"%gs_rl{rnd} = vector.load %gs_lv[%gs_rs{rnd}s, {E.ci(0)}] : view<{SLOTS}x8xf32> -> {V8}")
+        ya, yl = [], []
+        for h in range(8):
+            oa, sa, ol, sl = E.v("oa"), E.v("sa"), E.v("ol"), E.v("sl")
+            E(f"{oa} = vector.load %gs_av[%gs_rs{rnd}s, {E.ci(h)}, %gs_lane, {E.ci(0)}] : view<{SLOTS}x8x32x8xf32> -> {V8}")
+            E(f"{sa} = vector.addf {acc[h]}, {oa} : {V8}")
+            E(f"{ol} = vector.extract %gs_rl{rnd}[{h}] : {V8} -> f32")
+            E(f"{sl} = scalar.addf {lw[h]}, {ol} : f32")
+            ya.append(sa)
+            yl.append(sl)
+        E(f"scf.yield {', '.join(ya + yl)} : {rts}")
+        E.close("} else {")
+        E.depth += 1
+        E(f"scf.yield {', '.join(acc + lw)} : {rts}")
+        E.close()
+        acc, lw = nacc, nlw
+        r //= 2
+        if r >= 1:
+            E(BAR)
+    # key group 0 of each slice writes the split partial (the previous layout: dims 8*(32*hf + lane) .. +7)
+    E(f"%gs_kg0 = index.cmp eq, %gs_kg, {E.ci(0)} : index")
+    E.open("scf.if %gs_kg0 {")
+    E(f"%gs_pav = buffer.view %part_acc[%gs_zero] : buffer -> view<[%gs_tokens]x8x64x{NS * 32}x8xf32>")
+    for h in range(8):
+        E(f"vector.store {acc[h]}, %gs_pav[%gs_token, {E.ci(h)}, %gs_split, %gs_sl, {E.ci(0)}] : {V8}, view<[%gs_tokens]x8x64x{NS * 32}x8xf32>")
+    E(f"%gs_hf0 = index.cmp eq, %gs_hf, {E.ci(0)} : index")
+    E("%gs_mlw = scalar.andi %gs_hf0, %gs_lane0 : i1")
+    E.open("scf.if %gs_mlw {")
+    E("%gs_pmv = buffer.view %part_ml[%gs_zero] : buffer -> view<[%gs_tokens]x8x64x2xf32>")
+    for h in range(8):
+        E(f"view.store %gs_M{h}, %gs_pmv[%gs_token, {E.ci(h)}, %gs_split, 0] : f32, view<[%gs_tokens]x8x64x2xf32>")
+        E(f"view.store {lw[h]}, %gs_pmv[%gs_token, {E.ci(h)}, %gs_split, 1] : f32, view<[%gs_tokens]x8x64x2xf32>")
+    E.close()
+    E.close()
+    E.close()   # scf.if %gs_act
+    return dict(ex=8 * NG * 32 * 4 if NS > 1 else 0, p=8 * (NG + 1) * 32 * 4, m=8 * 8 * 4, lw=8 * 8 * 4,
+                l=SLOTS * 8 * 4, a=SLOTS * 8 * 32 * 8 * 4)
+
+
+def _gs_fused_tail(E, p):
+    """GD_SHORT_FUSE (d256): the last split workgroup of a live token to arrive combines the token's partials into out
+    (the combine kernel's arithmetic, in its order); dead tokens get zeros from their split-0 workgroup."""
+    V8 = "vector<8xf32>"
+    E(f"%gs_seff0 = func.call @{p['cnt']}(%gs_visb) : (index) -> (index)")
+    E("%gs_spok = index.cmp ult, %gs_split, %gs_seff0 : index")
+    E("%gs_arr = scalar.andi %gs_live, %gs_spok : i1")
+    E("%gs_head = index.assume %gs_wave [range(%gs_wave, 0, 7)] : index")
+    E("%gs_ov = buffer.view %out[%gs_zero] : buffer -> view<[%gs_tokens]x8x32x8xf32>")
+    E(f"%gs_lead0 = index.cmp eq, %gs_wave, {E.ci(0)} : index")
+    E(f"%gs_lead1 = index.cmp eq, %gs_lane, {E.ci(0)} : index")
+    E("%gs_lead = scalar.andi %gs_lead0, %gs_lead1 : i1")
+    E("%gs_ctrv = buffer.view %ctr[%gs_zero] : buffer -> view<[%gs_tokens]xi32>")
+    E("%gs_flv = buffer.view %gs_lds[%gs_fo] : buffer -> view<4xi32>")
+    E.open("scf.if %gs_arr {")
+    E("buffer.fence scope(device) ordering(release)")
+    E("kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
+    E.open("scf.if %gs_lead {")
+    E("%gs_one = scalar.constant 1 : i32")
+    E("%gs_old = view.atomic.rmw<addi> %gs_one, %gs_ctrv[%gs_token] {ordering = acq_rel, scope = device} : i32, view<[%gs_tokens]xi32> -> i32")
+    E("%gs_new = scalar.addi %gs_old, %gs_one : i32")
+    E("%gs_se32 = index.cast %gs_seff0 : index to i32")
+    E("%gs_islast = scalar.cmpi eq, %gs_new, %gs_se32 : i32")
+    E("%gs_flag = scf.select %gs_islast, %gs_one, %gs_c0i : i32")
+    E("view.store %gs_flag, %gs_flv[0] : i32, view<4xi32>")
+    E.close()
+    E("kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
+    E("%gs_fl = view.load %gs_flv[0] : view<4xi32> -> i32")
+    E("%gs_last_wg = scalar.cmpi ne, %gs_fl, %gs_c0i : i32")
+    E.open("scf.if %gs_last_wg {")
+    E("buffer.fence scope(device) ordering(acquire)")
+    E("%gs_cml = buffer.view %part_ml[%gs_zero] : buffer -> view<[%gs_tokens]x8x64x2xf32>")
+    E("%gs_cacc = buffer.view %part_acc[%gs_zero] : buffer -> view<[%gs_tokens]x8x64x32x8xf32>")
+    E(f"%gs_cmx = scf.for %gs_s = [{E.ci(0)} to %gs_seff0 step {E.ci(1)}](%gs_x = %gs_nbig : f32) -> (f32) {{")
+    E("  %gs_bs = index.assume %gs_s [range(%gs_s, 0, 63)] : index")
+    E("  %gs_ms = view.load %gs_cml[%gs_token, %gs_head, %gs_bs, 0] : view<[%gs_tokens]x8x64x2xf32> -> f32")
+    E("  %gs_nx = scalar.maxnumf %gs_x, %gs_ms : f32")
+    E("  scf.yield %gs_nx : f32")
+    E("}")
+    E(f"%gs_cden, %gs_ctot = scf.for %gs_s2 = [{E.ci(0)} to %gs_seff0 step {E.ci(1)}](%gs_d = %gs_zf : f32, %gs_ca = %gs_zv4 : {V8}) -> (f32, {V8}) {{")
+    E("  %gs_bs2 = index.assume %gs_s2 [range(%gs_s2, 0, 63)] : index")
+    E("  %gs_ms2 = view.load %gs_cml[%gs_token, %gs_head, %gs_bs2, 0] : view<[%gs_tokens]x8x64x2xf32> -> f32")
+    E("  %gs_ls2 = view.load %gs_cml[%gs_token, %gs_head, %gs_bs2, 1] : view<[%gs_tokens]x8x64x2xf32> -> f32")
+    E("  %gs_sh2 = scalar.subf %gs_ms2, %gs_cmx : f32")
+    E("  %gs_w2 = scalar.expf<afn> %gs_sh2 : f32")
+    E("  %gs_wl2 = scalar.mulf %gs_w2, %gs_ls2 : f32")
+    E("  %gs_dn2 = scalar.addf %gs_d, %gs_wl2 : f32")
+    E(f"  %gs_pt2 = vector.load %gs_cacc[%gs_token, %gs_head, %gs_bs2, %gs_lane, {E.ci(0)}] : view<[%gs_tokens]x8x64x32x8xf32> -> {V8}")
+    E(f"  %gs_wv2 = vector.splat %gs_w2 : {V8}")
+    E(f"  %gs_an2 = vector.fmaf %gs_wv2, %gs_pt2, %gs_ca : {V8}")
+    E(f"  scf.yield %gs_dn2, %gs_an2 : f32, {V8}")
+    E("}")
+    E("%gs_one_f = scalar.constant 1.0 : f32")
+    E("%gs_inv = scalar.divf %gs_one_f, %gs_cden : f32")
+    E(f"%gs_invv = vector.splat %gs_inv : {V8}")
+    E(f"%gs_att = vector.mulf %gs_ctot, %gs_invv : {V8}")
+    E(f"%gs_res = vector.addf %gs_att, %gs_zv4 : {V8}")
+    E(f"vector.store %gs_res, %gs_ov[%gs_token, %gs_head, %gs_lane, {E.ci(0)}] : {V8}, view<[%gs_tokens]x8x32x8xf32>")
+    E.open("scf.if %gs_lead {")
+    E("view.store %gs_c0i, %gs_ctrv[%gs_token] : i32, view<[%gs_tokens]xi32>")
+    E.close()
+    E.close()
+    E.close()
+    E("%gs_dead = scalar.xori %gs_live, %gs_true : i1")
+    E(f"%gs_sp0 = index.cmp eq, %gs_split, {E.ci(0)} : index")
+    E("%gs_zo = scalar.andi %gs_dead, %gs_sp0 : i1")
+    E.open("scf.if %gs_zo {")
+    E(f"vector.store %gs_zv4, %gs_ov[%gs_token, %gs_head, %gs_lane, {E.ci(0)}] : {V8}, view<[%gs_tokens]x8x32x8xf32>")
+    E.close()
+
+
+def _gs_kernel(orig, text, cmax, fused=False, name=None):
+    """orig split kernel -> the same kernel with the GD_SHORT path in front (or, fused, the d256 fused kernel)."""
+    p = _gs_parse(orig, text)
+    D = p["D"]
+    i = orig.index("} launch(")
+    j = orig.index(") {\n", i)
+    cfg_part = orig[:i] + "} launch("
+    launch_args = orig[i + len("} launch("):j]
+    rest = orig[j + 4:]
+    assert rest.endswith("  kernel.return\n}\n") and rest.count("kernel.return") == 1
+    body = rest[:-len("  kernel.return\n}\n")]
+    assumes = {}
+    for nm in ("tokens", "layer", "context", "pool"):
+        m = re.search(rf"  %{nm} = index\.assume %{nm}_arg (\[[^\]]*\]) : index\n", body)
+        assumes[nm] = m.group(1)
+    E = _GsEmit()
+    pro = _GsEmit()
+    if fused:
+        assert D == 256
+        launch_args = launch_args.replace("%part_ml: buffer", "%part_ml: buffer, %out: buffer, %ctr: buffer", 1)
+    for nm in ("tokens", "layer", "context", "pool"):
+        pro(f"%gs_{nm} = index.assume %{nm}_arg {assumes[nm].replace(f'%{nm}_arg', f'%{nm}_arg')} : index")
+    pro("%gs_token_id = kernel.workgroup.id<x> : index")
+    pro("%gs_token = index.assume %gs_token_id [lt(%gs_token_id, %gs_tokens)] : index")
+    pro("%gs_split_id = kernel.workgroup.id<z> : index")
+    pro("%gs_split = index.assume %gs_split_id [range(%gs_split_id, 0, 63)] : index")
+    pro("%gs_wave_id = kernel.subgroup.id : index")
+    pro("%gs_wave = index.assume %gs_wave_id [range(%gs_wave_id, 0, 7)] : index")
+    pro("%gs_lane_id = kernel.subgroup.lane.id : index")
+    pro("%gs_lane = index.assume %gs_lane_id [range(%gs_lane_id, 0, 31)] : index")
+    pro("%gs_zero = index.constant 0 : offset")
+    pro("%gs_c0i = scalar.constant 0 : i32")
+    pro("%gs_zf = scalar.constant 0.0 : f32")
+    pro("%gs_nbig = scalar.constant -3.0e38 : f32")
+    pro("%gs_true = scalar.constant true : i1")
+    pro("%gs_false = scalar.constant false : i1")
+    pro("%gs_zv4 = vector.splat %gs_zf : vector<8xf32>")
+    pro(f"%gs_cmax = index.constant {cmax} : index")
+    # lane bits for the butterflies
+    for m in (16, 8, 4, 2, 1):
+        pro(f"%gs_aq{m} = index.div %gs_lane, %gs_i{m} : index")
+        pro(f"%gs_ar{m} = index.rem %gs_aq{m}, %gs_i2 : index")
+        pro(f"%gs_ab{m} = index.cmp ne, %gs_ar{m}, %gs_i0 : index")
+    for m in (16, 8, 4, 2, 1):
+        pro.ci(m)
+    pro.ci(2)
+    pro.ci(0)
+    pro.ci(1)
+    pro.cl(32)
+    # token info and the visible key count (only for live tokens: dead tokens carry garbage positions)
+    pro("%gs_info_view = buffer.view %info[%gs_zero] : buffer -> view<[%gs_tokens]x4xi32>")
+    pro("%gs_row32 = view.load %gs_info_view[%gs_token, 0] : view<[%gs_tokens]x4xi32> -> i32")
+    pro("%gs_pos32 = view.load %gs_info_view[%gs_token, 1] : view<[%gs_tokens]x4xi32> -> i32")
+    pro("%gs_live32 = view.load %gs_info_view[%gs_token, 2] : view<[%gs_tokens]x4xi32> -> i32")
+    pro("%gs_live = scalar.cmpi ne, %gs_live32, %gs_c0i : i32")
+    pro.open("%gs_short, %gs_vis, %gs_wlow = scf.if %gs_live -> (i1, index, index) {")
+    pro("%gs_pb = scalar.assume %gs_pos32 [range(%gs_pos32, 0, 262143)] : i32")
+    pro("%gs_pos = index.cast %gs_pb : i32 to index")
+    pro(f"%gs_window = index.constant {p['window']} : index")
+    pro(f"%gs_wless = index.constant {p['wless']} : index")
+    pro("%gs_issl = scalar.cmpi ne, %sliding, %gs_c0i : i32")
+    pro("%gs_far = index.cmp uge, %gs_pos, %gs_window : index")
+    pro("%gs_usew = scalar.andi %gs_issl, %gs_far : i1")
+    pro("%gs_wst = index.sub %gs_pos, %gs_wless : index")
+    pro("%gs_wl = scf.select %gs_usew, %gs_wst, %gs_i0 : index")
+    pro("%gs_end = index.add %gs_pos, %gs_i1 : index")
+    pro("%gs_visv = index.sub %gs_end, %gs_wl : index")
+    pro("%gs_sm = index.cmp ule, %gs_visv, %gs_cmax : index")
+    pro("scf.yield %gs_sm, %gs_visv, %gs_wl : i1, index, index")
+    pro.close("} else {")
+    pro.depth += 1
+    pro("scf.yield %gs_false, %gs_i1, %gs_i0 : i1, index, index")
+    pro.close()
+    pro("%gs_visb = index.assume %gs_vis [range(%gs_vis, 1, 262144)] : index")
+    pro("%gs_wlowb = index.assume %gs_wlow [range(%gs_wlow, 0, 262143)] : index")
+    E.depth = 2
+    lds = _gs_short_split(E, p)
+    offs, o = {}, 0
+    for nm in ("ex", "p", "m", "lw", "l", "a", "f"):
+        offs[nm] = o
+        o = (o + lds.get(nm, 16) + 15) // 16 * 16
+    pro(f"%gs_ldsb = index.constant {o} : offset")
+    pro("%gs_lds = buffer.alloca<workgroup> align(16) %gs_ldsb : buffer")
+    for nm, key in (("exo", "ex"), ("po", "p"), ("mo", "m"), ("lwo", "lw"), ("lo2", "l"), ("ao", "a"), ("fo", "f")):
+        pro(f"%gs_{nm} = index.constant {offs[key]} : offset")
+    T = _GsEmit()
+    T.ci_set, T.cl_set = E.ci_set, E.cl_set
+    if fused:
+        _gs_fused_tail(T, p)
+    consts = sorted(E.ci_set | pro.ci_set | T.ci_set)
+    lconsts = sorted(E.cl_set | pro.cl_set | T.cl_set)
+    cdecl = [f"  %gs_i{v} = index.constant {v} : index" for v in consts] + [f"  %gs_l{v} = scalar.constant {v} : i32" for v in lconsts]
+    orig_body = "".join("  " + ln + "\n" if ln.strip() else "\n" for ln in body.split("\n")[:-1])
+    nm = name or re.search(r'export\("(\w+)"\)', orig).group(1)
+    cfg_part = cfg_part.replace(re.search(r'export\("(\w+)"\) @\w+\(', cfg_part).group(0), f'export("{nm}") @{nm}(', 1)
+    out = (f"// GD_SHORT (e2b_opt.py): tokens with visible <= {cmax} take the key-split path, others the previous body.\n"
+           + cfg_part + launch_args + ") {\n" + "\n".join(cdecl) + "\n" + "\n".join(pro.lines) + "\n"
+           + "  scf.if %gs_short {\n" + "\n".join(E.lines) + "\n  } else {\n" + orig_body + "  }\n"
+           + ("\n".join(T.lines) + "\n" if fused else "") + "  kernel.return\n}\n")
+    return out
+
+
+GS_CTR_ZERO = """// GD_SHORT_FUSE: zero the per-token arrival counters (once per command, before the first fused attention).
+kernel.def export("gd_ctr_zero") @gd_ctr_zero(%tokens: index) {
+  %c1 = index.constant 1 : index
+  %c63 = index.constant 63 : index
+  %c64 = index.constant 64 : index
+  %tp = index.add %tokens, %c63 : index
+  %wgs = index.div %tp, %c64 : index
+  kernel.launch.config workgroups(%wgs, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch(%tokens_arg: index, %ctr: buffer) {
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
+  %zero = index.constant 0 : offset
+  %c64 = index.constant 64 : index
+  %z = scalar.constant 0 : i32
+  %wg = kernel.workgroup.id<x> : index
+  %lane_id = kernel.workitem.id<x> : index
+  %lane = index.assume %lane_id [range(%lane_id, 0, 63)] : index
+  %i = index.madd %wg, %c64, %lane : index
+  %ok = index.cmp ult, %i, %tokens : index
+  scf.if %ok {
+    %ib = index.assume %i [lt(%i, %tokens)] : index
+    %cv = buffer.view %ctr[%zero] : buffer -> view<[%tokens]xi32>
+    view.store %z, %cv[%ib] : i32, view<[%tokens]xi32>
+  }
+  kernel.return
+}
+"""
+
+
+def _kernel_span(text, name):
+    a = text.find(f'kernel.def export("{name}")')
+    if a < 0:
+        return None
+    b = text.index("  kernel.return\n}\n", a) + len("  kernel.return\n}\n")
+    return a, b
+
+
+def gd_short_split(text, cfg):
+    fuse = _on("GD_SHORT_FUSE")
+    if not _on("GD_SHORT") and not fuse:
+        return text
+    lims = {256: int(os.environ.get("GD_SHORT_D256_MAX", "2048")), 512: int(os.environ.get("GD_SHORT_D512_MAX", "512"))}
+    if not _on("GD_SHORT"):
+        lims = {256: 0, 512: 0}
+    sp256 = _kernel_span(text, "gd256_attention_split")
+    orig256 = text[sp256[0]:sp256[1]] if sp256 else None
+    for D in (512, 256):
+        name = f"gd{D}_attention_split"
+        sp = _kernel_span(text, name)
+        if sp is None or lims[D] <= 0:
+            continue
+        assert lims[D] <= 2048, "GD_SHORT_D*_MAX above 2048 would need more than 64 splits of <= 32 keys"
+        new = _gs_kernel(text[sp[0]:sp[1]], text, lims[D])
+        text = text[:sp[0]] + new + text[sp[1]:]
+        print(f"e2b_opt gd_short_split: {name} short path for visible <= {lims[D]}")
+    if fuse and orig256:
+        assert 'vector.addf %attended, %zero4' in text[_kernel_span(text, "gd256_attention_combine")[0]:], "fused combine expects no gate"
+        fk = _gs_kernel(orig256, text, lims[256], fused=True, name="gd256_attention_fused")
+        pat = re.compile(r"(?m)^( *)kernel\.launch @gd256_attention_split\[(%\w+)\]\((%\w+), (%\w+), (%\w+), (%\w+), (%\w+), (%\w+), (%\w+), (%\w+), (%\w+), (%\w+), (%\w+)\) : \[index\]\(index, index, i32, index, index, buffer, buffer, buffer, buffer, buffer, buffer\)\n"
+                         r" *kernel\.launch @gd256_attention_combine\[\2\]\(\3, \5, \9, \12, \13, (%\w+), (%\w+)\) : \[index\]\(index, i32, buffer, buffer, buffer, buffer, buffer\)\n")
+        n = [0]
+
+        def rep(m):
+            n[0] += 1
+            ind = m.group(1)
+            args = ", ".join(m.group(i) for i in range(3, 14))
+            return (f"{ind}kernel.launch @gd256_attention_fused[{m.group(2)}]({args}, {m.group(15)}, %gs_ctr) : [index](index, index, i32, index, index, "
+                    "buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)\n")
+        parts = re.split(r"(?m)^(?=command\.def )", text)
+        for i in range(1, len(parts)):
+            before = n[0]
+            parts[i] = pat.sub(rep, parts[i])
+            if n[0] > before:   # this command launches fused attention: its counters, zeroed at the start
+                anchor = re.search(r"(?m)^  %info = buffer\.alloca<global> align\(256\) %info_size : buffer\n", parts[i])
+                assert anchor, "GD_SHORT_FUSE: command without %info alloca"
+                parts[i] = (parts[i][:anchor.end()] + "  %gs_ctr = buffer.alloca<global> align(256) %info_size : buffer\n"
+                            "  kernel.launch @gd_ctr_zero[%t](%t, %gs_ctr) : [index](index, buffer)\n" + parts[i][anchor.end():])
+        text = "".join(parts)
+        sp = _kernel_span(text, "gd256_attention_combine")
+        text = text[:sp[1]] + "\n" + fk + "\n" + GS_CTR_ZERO + text[sp[1]:]
+        print(f"e2b_opt gd_short_split: fused d256 combine at {n[0]} launch sites")
+    return text
+
+
 def apply_all(text, cfg, pos_bytes):
     text = fast_quant_q8(text)
     text = remove_dead_post_ffn_norm(text, cfg)
@@ -1636,4 +2321,5 @@ def apply_all(text, cfg, pos_bytes):
     text = fuse_norm_q8(text, cfg)
     text = fuse_as_norm(text)
     text = fuse_ple_gate(text)
+    text = gd_short_split(text, cfg)
     return text

@@ -1,4 +1,5 @@
 """Kernel unit test cases for e2b_opt and gen_assist fused head kernels (100% ktest coverage)."""
+import os
 import re
 import numpy as np
 
@@ -419,4 +420,122 @@ def _l5_cases(llm_text, cfg, save, rng, KS, cover_sources):
             out.append(f"check.case public @{tag} {{\n{body}" + _exact("%g2", "%g1", F) + "  check.return\n}\n")
             if neg:
                 out.append(f"check.case public @{tag}_negctl {{\n{body}" + _exact("%g2", "%gb", F) + "  check.return\n}\n")
+    out += gd_short_cases(llm_text, save, KS)
+    return out
+
+
+# ======================================================================================================================
+# 4. GD_SHORT / GD_SHORT_FUSE decode attention (serving-shaped: 4 rows, 3-token verify spans, a dead row in the
+#    middle, more configured tokens than live ones, shuffled KV pages, visible 1 / 17 / 255 / 511 / 512 / 513 / 2046-2048,
+#    tokens on both sides of the short-path threshold in one launch; the output starts at 99 so dead rows must be zeroed)
+# ======================================================================================================================
+GS_CTX = 2064   # context arg: 129 KV pages per row
+
+
+def _gs_world():
+    rng = np.random.default_rng(4501)   # this section's own stream
+    R, blocks = 4, (GS_CTX + 15) // 16
+    pages = R * blocks
+    pool = pages * 16
+    perm = rng.permutation(pages)
+    orig = np.zeros(R * 10 + R * blocks, np.int32)
+    for r in range(R):
+        orig[r * 10 + 8] = (R * 10 + r * blocks) * 4   # record[4] (i64, little-endian low word): byte origin of the row's map
+        orig[R * 10 + r * blocks: R * 10 + (r + 1) * blocks] = perm[r * blocks:(r + 1) * blocks]
+    # arena: plane 0 = K, plane 1 = V (layer 0), 512 f16 per position slot. Unwritten slots hold finite noise.
+    arena = (rng.standard_normal((2, pool, 512)) * 4.0).astype(np.float16)
+    kv = rng.standard_normal((2, R, blocks * 16, 512)).astype(np.float16)
+    for r in range(R):
+        for pos in range(blocks * 16):
+            slot = perm[r * blocks + pos // 16] * 16 + pos % 16
+            arena[:, slot] = kv[:, r, pos]
+    return rng, R, pool, orig, arena.reshape(-1), kv
+
+
+def _gs_ref(kv, info, q, D, sliding):
+    t = info.shape[0]
+    o = np.zeros((t, 8, D))
+    for i in range(t):
+        r, pos, live = info[i, :3]
+        if not live:
+            continue
+        lo = pos - 511 if (sliding and pos >= 512) else 0
+        K = kv[0, r, lo:pos + 1, :D].astype(np.float64)
+        V = kv[1, r, lo:pos + 1, :D].astype(np.float64)
+        for h in range(8):
+            sc = K @ q[i, h].astype(np.float64)
+            pr = np.exp(sc - sc.max())
+            o[i, h] = (pr / pr.sum()) @ V
+    return o.reshape(t, 8 * D).astype(np.float32)
+
+
+def gd_short_cases(llm_text, save, KS):
+    if "// GD_SHORT (e2b_opt.py)" not in llm_text:
+        return []
+    rng, R, pool, orig, arena, kv = _gs_world()
+    save("gs_orig", orig); save("gs_arena", arena)
+    # (row, pos, live): verify spans (row 0 long, row 1 across 511/512/513), single tokens, a dead row with a garbage
+    # position in the middle, and two configured-but-dead tokens at the end
+    serve = [(0, 2045, 1), (0, 2046, 1), (0, 2047, 1), (1, 510, 1), (1, 511, 1), (1, 512, 1), (2, 0, 1), (3, 7, 0),
+             (2, 16, 1), (3, 254, 1), (0, 0, 0), (0, 0, 0)]
+    c4 = [(0, 1500, 1), (1, 3, 1), (2, 511, 1), (3, 200, 1)]
+    out, neg = [], None
+    for tag, toks in (("serve", serve), ("c4", c4)):
+        info = np.zeros((len(toks), 4), np.int32)
+        for i, (r, pos, live) in enumerate(toks):
+            info[i] = (r, pos if live else 123456789, live, r)
+        save(f"gs_info_{tag}", info)
+        t = len(toks)
+        for D, sliding in ((256, 1), (512, 0), (256, 0), (512, 1)):
+            if f'export("gd{D}_attention_split")' not in llm_text:
+                continue
+            m = re.search(rf'export\("gd{D}_attention_split"\)[\s\S]*?%gs_sc = scalar\.constant (\S+) : f32', llm_text)
+            if not m:
+                continue
+            scale = float(m.group(1))
+            q = (rng.standard_normal((t, 8, D)) * (1.9 / np.sqrt(D))).astype(np.float32)
+            e = _gs_ref(kv, info, q * np.float32(scale), D, sliding)
+            nm = f"gs_{tag}_d{D}_s{sliding}"
+            save(nm + "_q", q.reshape(t, -1)); save(nm + "_e", e)
+            pa, pm = t * 8 * 64 * D, t * 8 * 64 * 2
+            ins = f"""  %t = check.literal value({t}) : index
+  %layer = check.literal value(0) : index
+  %sliding = check.literal value({sliding}) : i32
+  %ctx = check.literal value({GS_CTX}) : index
+  %pool = check.literal value({pool}) : index
+  %q = check.file.read.npy path("{nm}_q{KS}.npy") : tensor<{t}x{8 * D}xf32>
+  %info = check.file.read.npy path("gs_info_{tag}{KS}.npy") : tensor<{t}x4xi32>
+  %orig = check.file.read.npy path("gs_orig{KS}.npy") : tensor<{orig.size}xi32>
+  %arena = check.file.read.npy path("gs_arena{KS}.npy") : tensor<{arena.size}xf16>
+  %e = check.file.read.npy path("{nm}_e{KS}.npy") : tensor<{t}x{8 * D}xf32>
+  %pacc = check.generate.fill value(7.0) : tensor<{pa}xf32>
+  %pml = check.generate.fill value(7.0) : tensor<{pm}xf32>
+  %o = check.generate.fill value(99.0) : tensor<{t}x{8 * D}xf32>
+"""
+            split = (f"  kernel.launch @gd{D}_attention_split[%t](%t, %layer, %sliding, %ctx, %pool, %q, %info, %orig, %arena, %pacc, %pml) : "
+                     f"[index](index, index, i32, index, index, tensor<{t}x{8 * D}xf32>, tensor<{t}x4xi32>, tensor<{orig.size}xi32>, "
+                     f"tensor<{arena.size}xf16>, tensor<{pa}xf32>, tensor<{pm}xf32>)\n"
+                     f"  kernel.launch @gd{D}_attention_combine[%t](%t, %sliding, %info, %pacc, %pml, %q, %o) : [index](index, i32, "
+                     f"tensor<{t}x4xi32>, tensor<{pa}xf32>, tensor<{pm}xf32>, tensor<{t}x{8 * D}xf32>, tensor<{t}x{8 * D}xf32>)\n")
+            chk = f"  check.expect.approximate actual(%o) expected(%e) atol(3.0e-3) rtol(3.0e-3) nan(different) : tensor<{t}x{8 * D}xf32>, tensor<{t}x{8 * D}xf32>\n"
+            out.append(f"check.case public @e2b_{nm} {{\n{ins}{split}{chk}  check.return\n}}\n")
+            if neg is None and D == 256:   # negative control: the same launch, compared with its 99-fill (must FAIL)
+                fill = f"  %f = check.generate.fill value(99.0) : tensor<{t}x{8 * D}xf32>\n"
+                nchk = chk.replace("expected(%e)", "expected(%f)").replace("atol(3.0e-3) rtol(3.0e-3)", "atol(0.0) rtol(0.0)")
+                neg = f"check.case public @e2b_gs_negative_control {{\n{ins}{fill}{split}{nchk}  check.return\n}}\n"
+            if D == 256 and 'export("gd256_attention_fused")' in llm_text:
+                fused = "".join(
+                    f"  kernel.launch @gd256_attention_fused[%t](%t, %layer, %sliding, %ctx, %pool, %q, %info, %orig, %arena, %pacc, %pml, {o}, %ctr) : "
+                    f"[index](index, index, i32, index, index, tensor<{t}x{8 * D}xf32>, tensor<{t}x4xi32>, tensor<{orig.size}xi32>, "
+                    f"tensor<{arena.size}xf16>, tensor<{pa}xf32>, tensor<{pm}xf32>, tensor<{t}x{8 * D}xf32>, tensor<{t}xi32>)\n"
+                    for o in ("%o", "%o2"))   # twice: the second launch needs the counters the first one reset
+                fchk = chk + chk.replace("actual(%o)", "actual(%o2)")
+                out.append(f"check.case public @e2b_{nm}_fused {{\n{ins}  %o2 = check.generate.fill value(99.0) : tensor<{t}x{8 * D}xf32>\n"
+                           f"  %ctr = check.generate.fill value(77) : tensor<{t}xi32>\n"
+                           f"  kernel.launch @gd_ctr_zero[%t](%t, %ctr) : [index](index, tensor<{t}xi32>)\n{fused}{fchk}  check.return\n}}\n")
+    if neg is not None:   # run apart: loom-test <llm.loom + this file> --device=amdgpu --xfail=@e2b_gs_negative_control=EXPECT/003
+        import __main__
+        d = getattr(__main__, "out", None)
+        if isinstance(d, str) and os.path.isdir(d):
+            open(os.path.join(d, "gs_negative.loom-test"), "w").write(neg)
     return out
