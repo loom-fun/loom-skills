@@ -1,6 +1,5 @@
 """Run the outstanding R9700 check on the two published revisions of Qwen3.5 35B."""
 import os
-import re
 from pathlib import Path
 import sys
 
@@ -15,22 +14,29 @@ NEW = "e0c5da71da9a585c98829f15bba0616d9ad42d67"
 def prepare():
     matrix = uplift.load(Path("plan/matrix.json"))
     assert {r["device"] for r in matrix["include"]} == {"strix-halo", "radeon-r9700"}
-    matrix["include"] = [row for row in matrix["include"] if row["device"] == "strix-halo"]
     uplift.write(Path("plan/matrix.json"), matrix)
     config = uplift.pinned_card(STAGED, NEW, "llm_config.json")
     for row in matrix["include"]:
         plan = Path("plan") / row["device"]
         uplift.write(plan / "candidate_pin.json", config["sdk"])
         document = uplift.load(plan / "experiment.json")
+        # Check the failing capability before spending GPU time on performance.
         job = document["jobs"][0]
-        job["steps"] = ["ktest:fun", "ktest:staging"]
-        job["variants"] = [v for v in job["variants"] if v["name"] in ("fun", "staging")]
+        job["steps"].remove("func:staging")
+        job["steps"].insert(0, "func:staging")
         for variant in document["jobs"][0]["variants"]:
             before = variant["name"].startswith("fun")
             for key in ("build", "build_args", "preset_execution"):
                 variant.pop(key, None)
             variant["card"] = f"{REPO}@{OLD}" if before else f"{STAGED}@{NEW}"
             variant["sdk"] = "card" if before else "0.3.0"
+        if row["device"] == "radeon-r9700":
+            for original in ("fun", "staging"):
+                oracle = next(v.copy() for v in job["variants"] if v["name"] == original)
+                oracle["name"] = original + "oracle"
+                oracle["execution"] = {"context_capacity": 8192, "prefill_capacity": 512, "max_tokens": 256}
+                job["variants"].append(oracle)
+                job["steps"] = ["logits:" + oracle["name"] if s == "logits:" + original else s for s in job["steps"]]
         uplift.write(plan / "experiment.json", document)
 
 
@@ -44,23 +50,53 @@ def collect(out):
         uplift.write(out.parent / "production-comparison.json", result)
         print(failure)
         return True
-    result = {"device": gpu, "candidate_revision": NEW, "baseline_revision": OLD, "variants": {},
-              "fixture": "Historical kernel test kit dc0c41f0d9891c22906116c497dacb9616095def"}
-    for variant, revision in (("fun", OLD), ("staging", NEW)):
+    for variant, revision in (("fun", OLD), ("funnd", OLD), ("staging", NEW), ("stagingnd", NEW)):
         repo = REPO if revision == OLD else STAGED
         if (out / f"card_revision_{variant}.txt").read_text().strip() != f"{repo}@{revision}":
             raise ValueError(f"{variant} did not use its pinned production revision")
+        pin = "baseline_pin" if revision == OLD else "candidate_pin"
+        uplift.validate_install(uplift.load(out / f"sdk_{variant}.json"), uplift.load(plan / f"{pin}.json"))
+    for variant, revision in (("fun", OLD), ("staging", NEW)):
         served = uplift.load(out / f"model_{variant}.json")
         production = uplift.pinned_card(REPO if revision == OLD else STAGED, revision, "model.json")
         preset = uplift.preset_name(production, gpu)
-        if served["presets"][preset] != production["presets"][preset]:
-            raise ValueError(f"{variant} differs from its pinned preset")
-        path = out / f"ktest_{variant}.log"
-        logs = path.read_text() if path.is_file() else ""
-        totals = re.findall(r"^(\d+)/(\d+) passed", logs, re.M)
-        result["variants"][variant] = {"counts": totals, "preset": preset}
-    uplift.write(out.parent / "kernel-fixture.json", result)
-    return any(not v["counts"] or any(int(a) != int(b) or int(a) < 1 for a, b in v["counts"]) for v in result["variants"].values())
+        if uplift.preset_name(served, gpu) != preset or served["presets"][preset]["execution"] != production["presets"][preset]["execution"]:
+            raise ValueError(f"{variant} differs from the pinned {gpu} preset")
+    runner, gates, metrics = uplift.compare(request, out)
+    acceptance = metrics.get("acceptance:decode_32k", {})
+    if acceptance.get("status") == "missing" and acceptance.get("old") == 0 and acceptance.get("new") is None:
+        long_rows = [row for row in uplift.read_rows(out / "perf_staging.jsonl") if row.get("decode_tps_32k", 0) > 0]
+        measured = []
+        for row in long_rows:
+            snaps = row.get("draft_counter_snapshots", {}).get("decode_tps_32k", [])
+            measured.append(bool(snaps) and all(sample["completion_tokens"] >= 64 and all(
+                field in sample["before"] and field in sample["after"]
+                and sample["before"][field] == sample["after"][field]
+                for field in ("draft_proposed_tokens", "draft_accepted_inputs")) for sample in snaps))
+        if len(measured) >= request["metric_sessions"] and all(measured):
+            acceptance.update(status="no_proposals", note="Verified zero candidate proposals in every measured long decode.")
+    if gpu == "radeon-r9700":
+        checks = []
+        for original, revision, repo in (("fun", OLD, REPO), ("staging", NEW, STAGED)):
+            oracle = original + "oracle"
+            path = out / f"logits_{oracle}.json"
+            observed = uplift.load(path).get("verdict") if path.is_file() else None
+            if (out / f"card_revision_{oracle}.txt").read_text().strip() != f"{repo}@{revision}":
+                raise ValueError("Logits fixture used the wrong card")
+            actual = uplift.load(out / f"model_{oracle}.json")["presets"][request["preset"]]["execution"]
+            cardinal = uplift.pinned_card(repo, revision, "model.json")["presets"][request["preset"]]["execution"]
+            if actual != {**cardinal, "context_capacity": 8192, "prefill_capacity": 512, "max_tokens": 256}:
+                raise ValueError("Invalid logits fixture")
+            checks.append({"PASS":"pass","FAIL":"fail"}.get(observed))
+        gates["logits"] = {**uplift.gate_row(*checks), "fixture_context":8192, "native_context":56320}
+    failures = [k for group in (gates, metrics) for k, row in group.items() if row["status"] in ("missing", "regression")]
+    result = {**request, "candidate_revision": NEW, "runner": runner, "gates": gates, "metrics": metrics,
+              "candidate_programs_sha256": (out / "programs_sha256_staging.txt").read_text().strip(),
+              "qualified_at": uplift.datetime.now(uplift.timezone.utc).isoformat(timespec="seconds"),
+              "verdict": "fail" if failures else "pass"}
+    uplift.write(out.parent / "production-comparison.json", result)
+    print(result["verdict"], failures)
+    return bool(failures)
 
 
 if __name__ == "__main__":
