@@ -83,7 +83,8 @@ A change whose output is not bitwise identical to the exact build passes all of 
 | Identity | How to check |
 |---|---|
 | drafted == undrafted, seed for seed, for packages whose drafting is exact by design | `spec_check.py compare --strict` (`gates.sh` `SPEC_STRICT=1`): any difference fails, and the drafting run must have proposed tokens. Other packages keep the near-tie rule documented in `spec_check.py` |
-| fresh == after unrelated traffic == prefix cache off == perturbed timing | `history_check.py`: `fresh`, `dirty` (no pause after the traffic), `nocache` and `gaps` arms, then `compare`. A follow-up turn must hit the prefix cache, otherwise the arm is CANNOT |
+| fresh == after unrelated traffic == prefix cache off == perturbed timing | `history_check.py`: `fresh`, `dirty` (no pause after the traffic), `nocache` and `gaps` arms, then `compare`. Arms that keep the cache on must show prefix-cache hits on repeated prompts, and the `nocache` arm must show none; otherwise the arm is CANNOT. Turning the prefix cache off moves epoch timing even on a fresh server, and is the cheapest trigger for a race |
+| batch invariance (a request's output does not depend on what shares its batch) | not promised by default. `history_check.py`'s `batch` arm measures it; `compare --batch-invariant` makes it a failure for a package that promises it. Measured on one hybrid MoE package: greedy output changed under concurrency, while every history arm matched |
 | alone == repeated | `determinism.py`, and the consistency gate |
 | knob off == previous build | program text or hash equality of the default build |
 | masked garbage == masked zero; run == re-run after re-poisoning | kernel tests (§5) |
@@ -110,7 +111,7 @@ Extend the A/B case from `loom-optimize/ab_kernel.py` as follows:
 | When | Run | Cost |
 |---|---|---|
 | every build | `conc_lint.py`; the compile report and budgets | CPU, seconds |
-| every kept change | kernel tests for the kernels that changed; `gates.sh LEVEL=dev`; one quick history check: `fresh` and `dirty` on one long prompt, on the same server | a few GPU-minutes |
+| every kept change | kernel tests for the kernels that changed; `gates.sh LEVEL=dev`; a quick history check (`fresh` and `nocache` arms) | a few GPU-minutes (all five `history_check.py` arms took about 9 minutes for a 35B-class MoE at 32k on one Strix Halo) |
 | before publishing, or once per session of kept changes | `gates.sh LEVEL=full`; every `history_check.py` arm; the §3 bar if any kept change is non-exact | the long run; once, not per change |
 
 ## 7. One GPU, Windows or Linux, a limited token budget
