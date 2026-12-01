@@ -15,6 +15,23 @@ import uplift_qualify as uplift
 
 
 class QualificationTests(unittest.TestCase):
+    def test_gated_long_decode_requires_counts_for_every_sample(self):
+        request = {"draft_context_limit": 3500, "metric_sessions": 2}
+        count = {"prompt_tokens": 32000, "accepted": 0, "proposed": 0}
+        row = {"decode_tps_32k": 70, "samples": {"decode_32k": [70, 70]},
+               "draft_counts": {"decode_tps_32k": [count, count]}}
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            path = out / "perf_staging.jsonl"
+            for samples, expected in (([count, count], True), ([count], False),
+                                      ([count, dict(count, proposed=1)], False),
+                                      ([count, dict(count, prompt_tokens=3000)], False)):
+                row["draft_counts"]["decode_tps_32k"] = samples
+                path.write_text((json.dumps(row) + "\n") * 2, encoding="utf-8")
+                self.assertEqual(uplift.gated_long_decode(request, out), expected)
+            path.write_text(json.dumps(row), encoding="utf-8")
+            self.assertFalse(uplift.gated_long_decode(request, out))
+
     def test_each_metric_is_checked_at_the_inclusive_threshold(self):
         cases = [(100, 90, "regression"), (10.2, 9.18, "regression"),
                  (100, 90.01, "pass"), (100, 130, "pass"),
