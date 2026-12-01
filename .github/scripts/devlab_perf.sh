@@ -435,7 +435,7 @@ EOF2
       "$T" "$here/skills/loom-migrate/scripts/sdk030_proposal_counts.py" "$pkg" || exit 1
     fi
   else
-    kit_for "$v" "" || exit 1
+    kit_for "$v" "dc0c41f0d9891c22906116c497dacb9616095def" || exit 1
     vcard=$card; vrepo=$(qv "$v" "print(v.get('card') or '')")   # variant "card": ORG/REPO = that card's published programs (e.g. loom-fun's, next to the staging card's)
     if [ -n "$vrepo" ]; then fetch_card "$vrepo"; vcard=$CARD_DIR; echo "${vrepo%@*}@$CARD_REV" > "$out/card_revision_$v.txt"; fi
     mkdir -p "$pkg"; cp -r "$vcard/program" "$vcard/model.json" "$vcard/tokenizer.json" "$vcard"/*.loom "$pkg/" 2>/dev/null
@@ -947,9 +947,26 @@ print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
       renv=$("$T" -c "import json, sys; print(' '.join(f'{k}={x}' for k, x in ((json.load(open(sys.argv[1])).get('resolved') or {}).get('env') or {}).items() if x is not None))" "$D/$p1/pkg/llm_config.json" 2>/dev/null)
       # Test discovery resolves pkg/program relative to the config. Keep it within this variant.
       if [ ! -f "$D/$p1/cfg.json" ]; then cp "$D/cfg.json" "$D/$p1/cfg.json" || exit 1; fi
+      fixture="$D/$p1/kt-fixture"
+      mkdir -p "$fixture/pkg"
+      cp "$D/$p1/cfg.json" "$fixture/cfg.json" || exit 1
+      "$T" - "$D/$p1/pkg" "$fixture/pkg" <<'PYFIX'
+import json, os, sys
+from pathlib import Path
+src, dest = map(Path, sys.argv[1:])
+card = json.loads((src / "model.json").read_text())
+preset = "chat-r9700" if os.environ["UPLIFT_DEVICE"] == "radeon-r9700" else "chat"
+provider = card["presets"][preset]["programs"]
+libraries = [Path(p) for p in card["programs"][provider]["libraries"] if Path(p).name == "llm.loom"]
+assert len(libraries) == 1 and (src / libraries[0]).is_file(), (preset, provider, libraries)
+for file in src.iterdir():
+    target = (src / libraries[0]).parent if file.name == "program" else file
+    (dest / file.name).symlink_to(target, target_is_directory=target.is_dir())
+PYFIX
+      [ "$?" = 0 ] || exit 1
       ( cd "${KIT[$p1]}" && env $renv $kenv LLM_DRAFT="$("$T" -c "import json, sys; print(json.dumps(json.load(open(sys.argv[1])).get('draft')))" "$D/$p1/pkg/llm_config.json")" \
-          "$T" make_kernel_tests.py "$D/$p1/cfg.json" "$kt" ) > "$out/ktest_make_$p1.log" 2>&1 || { tail "$out/ktest_make_$p1.log"; res[$s]=ERROR; continue; }
-      "${KIT[$p1]}/run_kernel_tests.sh" "$D/$p1/pkg" "$kt" > "$out/ktest_$p1.log" 2>&1; rc=$?
+          "$T" make_kernel_tests.py "$fixture/cfg.json" "$kt" ) > "$out/ktest_make_$p1.log" 2>&1 || { tail "$out/ktest_make_$p1.log"; res[$s]=ERROR; continue; }
+      "${KIT[$p1]}/run_kernel_tests.sh" "$fixture/pkg" "$kt" > "$out/ktest_$p1.log" 2>&1; rc=$?
       grep -v "^PASS" "$out/ktest_$p1.log" | tail -15
       tot=$(grep -oE "^[0-9]+/[0-9]+ passed" "$out/ktest_$p1.log" | tail -1)
       res[$s]="$([ $rc = 0 ] && [ -n "$tot" ] && [ "${tot%%/*}" = "$(echo "${tot#*/}" | cut -d' ' -f1)" ] && echo PASS || echo FAIL) ($tot; $(grep -c '^SKIP' "$out/ktest_$p1.log") skipped)";;

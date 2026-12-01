@@ -2,13 +2,13 @@ name: SDK uplift unsloth-Qwen3.5-35B-A3B-loom
 
 on:
   push:
-    branches: [codex/qualify-35b-r9700-logits]
+    branches: [codex/qualify-35b-paired-kernels]
 
 permissions:
   contents: read
 
 concurrency:
-  group: sdk-uplift-35b-r9700-logits
+  group: sdk-uplift-35b-paired-kernels
   cancel-in-progress: false
 
 jobs:
