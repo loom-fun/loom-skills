@@ -32,7 +32,7 @@ names=$(q "print(' '.join(v['name'] for v in e['variants']))"); base=${names%% *
 ctx=$(q "print(e.get('context') or '')")
 gguf=$(ls "$W"/gguf/*.gguf | grep -v -i mmproj | head -1)
 mmproj=$("$T" -c "import json; print((json.load(open('$W/pkg/llm_config.json')).get('vision') or {}).get('mmproj', ''))" 2>/dev/null)
-"$SV/stop.sh" port >/dev/null 2>&1   # port.sh's server (PORT_AB_ONLY) or finalize's
+for f in "${LOOM_SERVE_STATE:-$HOME/.cache/loom-serve}"/*.pid; do [ -f "$f" ] && "$SV/stop.sh" "$(basename "$f" .pid)" >/dev/null 2>&1; done   # port.sh's server (PORT_AB_ONLY) or finalize's
 
 declare -A MEM
 for v in $names; do
