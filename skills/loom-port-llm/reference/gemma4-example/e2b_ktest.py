@@ -176,4 +176,54 @@ def cases(llm_text, cfg, save, rng, KS, cover_sources, q8_ref):
   check.return
 }}
 """)
+
+    # 5. ASSIST_HEAD_Q4=1: g_prep_q8_0_q4_0 converts the assistant's Q8_0 head at load, g_as_head_mv_q4 + g_as_head_select read the copy.
+    # x is a scaled large-norm row of the head itself, so the argmax is that row with a margin (a code at a rounding boundary moves a logit
+    # by ~d x |x|, never the winner); the generator checks the case separates a nibble-order error (negative control).
+    if 'export("g_as_head_mv_q4")' in llm_text and 'export("g_prep_q8_0_q4_0")' in llm_text:
+        m_ch = re.search(r'export\("g_as_head_mv_q4"\)[\s\S]*?%chunks = index\.constant (\d+) : index', llm_text)
+        CH = int(m_ch.group(1))
+        srcs = cover_sources()
+        as_src = next((s for s, _ in srcs[1:] if "token_embd.weight" in s["T"]), None)
+        if as_src is not None:
+            w_raw = as_src["raw"]("token_embd.weight")
+            w_deq = as_src["deq"]("token_embd.weight").astype(np.float32)  # [V, 256]
+            V, E = w_deq.shape
+            nb = V * E // 32
+            T_tok = 2
+            blk = w_deq.reshape(-1, 32)
+            m = blk[np.arange(nb), np.abs(blk).argmax(1)]
+            d4 = m / np.float32(-8)
+            id4 = np.divide(np.float32(1), d4, out=np.zeros_like(d4), where=d4 != 0)
+            c4 = np.minimum(np.float32(15), np.floor(blk * id4[:, None] + np.float32(8.5)))
+            d16 = d4.astype(np.float16).astype(np.float32)[:, None]
+            W4 = ((c4 - 8) * d16).reshape(V, E)
+            Wswap = (((np.roll(c4.reshape(-1, 2, 16), 1, axis=1).reshape(-1, 32)) - 8) * d16).reshape(V, E)   # negative control: low/high nibbles swapped
+            rows = np.argsort(-np.linalg.norm(w_deq, axis=1))[:T_tok].astype(np.int32)   # the largest-norm rows: no other row's logit beats x . x
+            x = (2.0 * w_deq[rows]).astype(np.float32)
+            xa = q8_ref(x).astype(np.float64)
+            ids = np.argmax(xa @ W4.astype(np.float64).T, axis=1).astype(np.int32)
+            bad = np.argmax(xa @ Wswap.astype(np.float64).T, axis=1).astype(np.int32)
+            assert (ids == rows).all() and not (bad == rows).any(), (ids, bad, rows)
+            save("e2b_ash4_x", x); save("e2b_ash4_w", w_raw); save("e2b_ash4_e", ids)
+            out.append(f"""check.case public @e2b_as_head_argmax_q4 {{
+  %t = check.literal value({T_tok}) : index
+  %k = check.literal value({E}) : index
+  %b = check.literal value({nb}) : index
+  %o = check.literal value(0) : i64
+  %x = check.file.read.npy path("e2b_ash4_x{KS}.npy") : tensor<{T_tok}x{E}xf32>
+  %w = check.file.read.npy path("e2b_ash4_w{KS}.npy") : tensor<{len(w_raw)}xi8>
+  %w4 = check.generate.fill value(0) : tensor<{nb * 18}xi8>
+  %xq = check.generate.fill value(0) : tensor<{T_tok}x{2 * E}xi8>
+  %partials = check.generate.fill value(0.0) : tensor<{T_tok}x{CH}x2xf32>
+  %out = check.generate.fill value(-1) : tensor<{T_tok}xi32>
+  %exp = check.file.read.npy path("e2b_ash4_e{KS}.npy") : tensor<{T_tok}xi32>
+  kernel.launch @g_prep_q8_0_q4_0[%b](%b, %o, %w4, %w) : [index](index, i64, tensor<{nb * 18}xi8>, tensor<{len(w_raw)}xi8>)
+  kernel.launch @g_quant_q8[%t, %k](%t, %k, %x, %xq) : [index, index](index, index, tensor<{T_tok}x{E}xf32>, tensor<{T_tok}x{2 * E}xi8>)
+  kernel.launch @g_as_head_mv_q4[%t](%t, %xq, %w4, %partials) : [index](index, tensor<{T_tok}x{2 * E}xi8>, tensor<{nb * 18}xi8>, tensor<{T_tok}x{CH}x2xf32>)
+  kernel.launch @g_as_head_select[%t](%t, %partials, %out) : [index](index, tensor<{T_tok}x{CH}x2xf32>, tensor<{T_tok}xi32>)
+  check.expect.equal actual(%out) expected(%exp) : tensor<{T_tok}xi32>
+  check.return
+}}
+""")
     return out
