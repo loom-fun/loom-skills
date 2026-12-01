@@ -1,10 +1,14 @@
 {
- "_comment": "SCRATCH (PR #1711 review): vision gate (vision_golden vs llama.cpp) on three vision families rebuilt from #1711's starter.",
+ "_comment": "SCRATCH (PR #1711 review): Qwen2.5-VL text-case vision failure: PR starter again vs main starter vs the published card.",
  "memory_bytes": 40000000000,
  "llamacpp": "b1375",
+ "card": "loom-fun/ggml-org-Qwen2.5-VL-7B-Instruct-loom",
+ "kit": null,
+ "env": {"VISION_ONLY": "1"},
+ "steps": ["gates:quick"],
  "variants": [
-  {"name": "qwen35-vision", "card": "loom-fun/unsloth-Qwen3.5-9B-loom", "kit": null, "build": {}, "env": {"VISION_ONLY": "1"}, "steps": ["gates:quick"]},
-  {"name": "qwen25vl-vision", "card": "loom-fun/ggml-org-Qwen2.5-VL-7B-Instruct-loom", "kit": null, "build": {}, "env": {"VISION_ONLY": "1"}, "steps": ["gates:quick"]},
-  {"name": "gemma4-vision", "card": "loom-fun/unsloth-gemma-4-E4B-it-loom", "kit": "gemma4", "build": {}, "env": {"VISION_ONLY": "1"}, "steps": ["gates:quick"]}
+  {"name": "qwen25vl-pr-again", "build": {}},
+  {"name": "qwen25vl-main-starter", "build": {}, "ref": "d14816b43d11c2be7c11da797b82d418d51f52f2"},
+  {"name": "qwen25vl-published-card"}
  ]
 }
