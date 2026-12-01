@@ -1,21 +1,10 @@
 {
- "_comment": "Qwen3.8-Flash-Next published card (vision + MTP draft depth 3, on-demand PLE K=0, native 262144 context, --pool_backing=fixed): kernel tests on the GPU with a probe (one request, GTT, dmesg), and the full gate set (quick gates incl. spec + vision + full-context admission) against llama.cpp b1371; Loom and llama.cpp take turns (the GGUF is 104 GiB).",
- "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom",
- "memory_bytes": 100000000000,
- "kit": "qwen4exp",
- "llamacpp": "b1371",
+ "_comment": "SCRATCH (PR #1711 review): vision gate (vision_golden vs llama.cpp) on three vision families rebuilt from #1711's starter.",
+ "memory_bytes": 40000000000,
+ "llamacpp": "b1375",
  "variants": [
-  {
-   "name": "fn-mtp-ktest-probe",
-   "memory_bytes": "none",
-   "serve_args": ["--pool_backing=fixed"],
-   "steps": ["ktest", "probe"]
-  },
-  {
-   "name": "fn-mtp-full",
-   "memory_bytes": "none",
-   "serve_args": ["--pool_backing=fixed"],
-   "steps": ["gates:full"]
-  }
+  {"name": "qwen35-vision", "card": "loom-fun/unsloth-Qwen3.5-9B-loom", "kit": null, "build": {}, "env": {"VISION_ONLY": "1"}, "steps": ["gates:quick"]},
+  {"name": "qwen25vl-vision", "card": "loom-fun/ggml-org-Qwen2.5-VL-7B-Instruct-loom", "kit": null, "build": {}, "env": {"VISION_ONLY": "1"}, "steps": ["gates:quick"]},
+  {"name": "gemma4-vision", "card": "loom-fun/unsloth-gemma-4-E4B-it-loom", "kit": "gemma4", "build": {}, "env": {"VISION_ONLY": "1"}, "steps": ["gates:quick"]}
  ]
 }
