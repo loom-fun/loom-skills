@@ -1,14 +1,48 @@
 {
- "_comment": "SCRATCH (PR #1711 review): Qwen2.5-VL text-case vision failure: PR starter again vs main starter vs the published card.",
+ "_comment": "SCRATCH (PR #1711 review): bisect the Qwen2.5-VL text-case vision failure with the four VISION_* switches.",
  "memory_bytes": 40000000000,
  "llamacpp": "b1375",
  "card": "loom-fun/ggml-org-Qwen2.5-VL-7B-Instruct-loom",
  "kit": null,
- "env": {"VISION_ONLY": "1"},
- "steps": ["gates:quick"],
+ "env": {
+  "VISION_ONLY": "1"
+ },
+ "steps": [
+  "gates:quick"
+ ],
  "variants": [
-  {"name": "qwen25vl-pr-again", "build": {}},
-  {"name": "qwen25vl-main-starter", "build": {}, "ref": "d14816b43d11c2be7c11da797b82d418d51f52f2"},
-  {"name": "qwen25vl-published-card"}
+  {
+   "name": "q25-all-off",
+   "build": {
+    "VISION_GEMM_EDGE": "0",
+    "VISION_PATCH_GEMM": "0",
+    "VISION_SCALE_REUSE": "0",
+    "VISION_ATTN_WMMA": "0"
+   }
+  },
+  {
+   "name": "q25-off-gemm-edge",
+   "build": {
+    "VISION_GEMM_EDGE": "0"
+   }
+  },
+  {
+   "name": "q25-off-patch-gemm",
+   "build": {
+    "VISION_PATCH_GEMM": "0"
+   }
+  },
+  {
+   "name": "q25-off-scale-reuse",
+   "build": {
+    "VISION_SCALE_REUSE": "0"
+   }
+  },
+  {
+   "name": "q25-off-attn-wmma",
+   "build": {
+    "VISION_ATTN_WMMA": "0"
+   }
+  }
  ]
 }
