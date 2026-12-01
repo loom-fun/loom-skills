@@ -4,6 +4,7 @@ Env switches:
   QUANT_Q8_FAST=1       wave-coalesced 100%-bit-exact g_quant_q8 + prune dead g_quant_q8 launches (70 PLE calls/step)
   POST_ADD_DEAD_NORM=1  post-FFN g_post_add[_lv] when PLE overwrites %h right after (saves 35 dead RMSNorms/step)
   MV_F32_PACK=1         coalesced full-wave F32 matvecs for K=256 (4 rows/wave) and K=1536 (1 row/wave)
+  MV_F32_PACK_T=1       fully unrolled K-loop (all weight loads in flight) for the multi-token _t4 f32 matvecs (bit-exact); _U1=1 same for single-token
   PRUNE_SHARED_GATHER=1 gather <=16 span-tail rows at kv_shared_from in @llm_advance prefill, run shared layers on them
   GD512_MT=1            multi-token span-sharing in gd512_attention_split for pos >= 4096 (bit-exact, 2..4 tokens)
 """
@@ -238,7 +239,28 @@ def remove_dead_post_ffn_norm(text, cfg):
 # ======================================================================================================================
 # 3. Coalesced full-wave F32 matvecs for K=256 (4 rows/wave) and K=1536 (1 row/wave)
 # ======================================================================================================================
-def _mv_f32_k256_packed(TG):
+def _unrolled_mv_loop(TG, nb, w_idx, x_idx, wv_view, xv_view):
+    """Fully unrolled K-loop: every weight and activation load is issued before the first FMA so the wave keeps all
+    nb weight loads in flight (the scf.for form serializes one DRAM round trip per iteration). Same per-lane FMA
+    order as the loop -> bit-exact. Defines %af0..%af{TG-1}."""
+    L = []
+    for b in range(nb):
+        L.append(f"  %cb{b} = index.constant {b} : index")
+    for b in range(nb):
+        L.append(f"  %wv{b} = vector.load %wv_all[{w_idx(b)}] : {wv_view} -> vector<4xf32>")
+    for b in range(nb):
+        for j in range(TG):
+            L.append(f"  %x{j}_{b} = vector.load %xv[{x_idx(b, j)}] : {xv_view} -> vector<4xf32>")
+    for j in range(TG):
+        L.append(f"  %a{j}_0 = vector.splat %zero_f : vector<4xf32>")
+    for b in range(nb):
+        for j in range(TG):
+            dst = f"%af{j}" if b == nb - 1 else f"%a{j}_{b + 1}"
+            L.append(f"  {dst} = vector.fmaf %wv{b}, %x{j}_{b}, %a{j}_{b} : vector<4xf32>")
+    return "\n".join(L)
+
+
+def _mv_f32_k256_packed(TG, unroll=False):
     name = f"g_mv_f32_k256{'_t' + str(TG) if TG > 1 else ''}_r1"
     # 1 wave (32 lanes) = 4 rows x 8 lanes/row. Each lane loads vector<4xf32> at b*32 + grp*4 (b=0..7) -> 100% coalesced!
     x_loads = []
@@ -271,6 +293,15 @@ def _mv_f32_k256_packed(TG):
   %tok{j} = index.assume %tc{j} [lt(%tc{j}, %tokens)] : index""")
     res_names = ", ".join(f"%af{j}" for j in range(TG))
     yield_names = ", ".join(f"%na{j}" for j in range(TG))
+    if unroll:
+        loop = _unrolled_mv_loop(TG, 8, lambda b: f"%row, %cb{b}, %grp, %c0", lambda b, j: f"%tok{j}, %cb{b}, %grp, %c0",
+                                 "view<[%n]x8x8x4xf32>", "view<[%tokens]x8x8x4xf32>")
+    else:
+        loop = f"""  {res_names} = scf.for %b = [%c0 to %c8 step %c1]({", ".join(accs_init)}) -> ({", ".join(accs_types)}) {{
+    %wv = vector.load %wv_all[%row, %b, %grp, %c0] : view<[%n]x8x8x4xf32> -> vector<4xf32>
+{chr(10).join(fma_body)}
+    scf.yield {yield_names} : {", ".join(accs_types)}
+  }}"""
     return f"""// Coalesced 4-rows-per-wave F32 matvec (K=256, TG={TG}): 100% lane utilization, 128B coalesced loads, zero barriers.
 kernel.def export("{name}") @{name}(%n: index, %tokens: index) {{
   %c1 = index.constant 1 : index
@@ -307,11 +338,7 @@ kernel.def export("{name}") @{name}(%n: index, %tokens: index) {{
   %wv_all = buffer.view %w[%zero] : buffer -> view<[%n]x8x8x4xf32>
   %zero_f = scalar.constant 0.0 : f32
   %z4 = vector.splat %zero_f : vector<4xf32>
-  {res_names} = scf.for %b = [%c0 to %c8 step %c1]({", ".join(accs_init)}) -> ({", ".join(accs_types)}) {{
-    %wv = vector.load %wv_all[%row, %b, %grp, %c0] : view<[%n]x8x8x4xf32> -> vector<4xf32>
-{chr(10).join(fma_body)}
-    scf.yield {yield_names} : {", ".join(accs_types)}
-  }}
+{loop}
   %c4_i32 = scalar.constant 4 : i32
   %c2_i32 = scalar.constant 2 : i32
   %c1_i32 = scalar.constant 1 : i32
@@ -323,7 +350,7 @@ kernel.def export("{name}") @{name}(%n: index, %tokens: index) {{
 """
 
 
-def _mv_f32_k1536_packed(TG):
+def _mv_f32_k1536_packed(TG, unroll=False):
     name = f"g_mv_f32_k1536{'_t' + str(TG) if TG > 1 else ''}_r1"
     # 1 wave (32 lanes) = 1 row. K=1536 = 12 chunks of 128 floats (32 lanes x vector<4xf32>) -> 100% coalesced!
     accs_init = []
@@ -350,6 +377,15 @@ def _mv_f32_k1536_packed(TG):
   %tok{j} = index.assume %tc{j} [lt(%tc{j}, %tokens)] : index""")
     res_names = ", ".join(f"%af{j}" for j in range(TG))
     yield_names = ", ".join(f"%na{j}" for j in range(TG))
+    if unroll:
+        loop = _unrolled_mv_loop(TG, 12, lambda b: f"%row, %cb{b}, %lane, %c0", lambda b, j: f"%tok{j}, %cb{b}, %lane, %c0",
+                                 "view<[%n]x12x32x4xf32>", "view<[%tokens]x12x32x4xf32>")
+    else:
+        loop = f"""  {res_names} = scf.for %b = [%c0 to %c12 step %c1]({", ".join(accs_init)}) -> ({", ".join(accs_types)}) {{
+    %wv = vector.load %wv_all[%row, %b, %lane, %c0] : view<[%n]x12x32x4xf32> -> vector<4xf32>
+{chr(10).join(fma_body)}
+    scf.yield {yield_names} : {", ".join(accs_types)}
+  }}"""
     return f"""// Coalesced 1-row-per-wave F32 matvec (K=1536, TG={TG}): 100% lane utilization, 512B coalesced loads, zero barriers.
 kernel.def export("{name}") @{name}(%n: index, %tokens: index) {{
   %c1 = index.constant 1 : index
@@ -378,11 +414,7 @@ kernel.def export("{name}") @{name}(%n: index, %tokens: index) {{
   %wv_all = buffer.view %w[%zero] : buffer -> view<[%n]x12x32x4xf32>
   %zero_f = scalar.constant 0.0 : f32
   %z4 = vector.splat %zero_f : vector<4xf32>
-  {res_names} = scf.for %b = [%c0 to %c12 step %c1]({", ".join(accs_init)}) -> ({", ".join(accs_types)}) {{
-    %wv = vector.load %wv_all[%row, %b, %lane, %c0] : view<[%n]x12x32x4xf32> -> vector<4xf32>
-{chr(10).join(fma_body)}
-    scf.yield {yield_names} : {", ".join(accs_types)}
-  }}
+{loop}
   %is_l0 = index.cmp eq, %lane, %c0 : index
 {chr(10).join(reduces)}
   kernel.return
@@ -391,17 +423,20 @@ kernel.def export("{name}") @{name}(%n: index, %tokens: index) {{
 
 
 def pack_f32_mv(text):
-    if not _on("MV_F32_PACK"):
+    # MV_F32_PACK_T=1: fully unrolled (all loads in flight) multi-token t4 kernels (bit-exact with MV_F32_PACK).
+    # MV_F32_PACK_U1=1: same unrolling for the single-token r1 kernels.
+    pack, ut, u1 = _on("MV_F32_PACK"), _on("MV_F32_PACK_T"), _on("MV_F32_PACK_U1")
+    if not (pack or ut or u1):
         return text
     replaced = []
-    for name, gen in (
-        ("g_mv_f32_k256_r1", lambda: _mv_f32_k256_packed(1)),
-        ("g_mv_f32_k256_t4_r1", lambda: _mv_f32_k256_packed(4)),
-        ("g_mv_f32_k1536_r1", lambda: _mv_f32_k1536_packed(1)),
-        ("g_mv_f32_k1536_t4_r1", lambda: _mv_f32_k1536_packed(4)),
+    for name, gen, enabled in (
+        ("g_mv_f32_k256_r1", lambda: _mv_f32_k256_packed(1, u1), pack or u1),
+        ("g_mv_f32_k256_t4_r1", lambda: _mv_f32_k256_packed(4, ut), pack or ut),
+        ("g_mv_f32_k1536_r1", lambda: _mv_f32_k1536_packed(1, u1), pack or u1),
+        ("g_mv_f32_k1536_t4_r1", lambda: _mv_f32_k1536_packed(4, ut), pack or ut),
     ):
         a = text.find(f'kernel.def export("{name}")')
-        if a >= 0:
+        if enabled and a >= 0:
             b = text.index("  kernel.return\n}\n", a) + len("  kernel.return\n}\n")
             text = text[:a] + gen() + text[b:]
             replaced.append(name)
