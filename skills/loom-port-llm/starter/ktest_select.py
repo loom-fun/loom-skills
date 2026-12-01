@@ -31,7 +31,9 @@ def select(lib, cases, arch=None, rdna4=None):
     defined = set(EXPORT.findall(lib)) | set(SYMBOL.findall(lib))
     defined |= set(EXPORT.findall(cases)) | set(SYMBOL.findall(cases))   # test helper kernels
     gfx11_only = set(RDNA3_ONLY.findall(lib)) - {k[:-len(dual_target.SUFFIX)] for k in defined if k.endswith(dual_target.SUFFIX)}
-    gfx12_only = {k for k in RDNA4_ONLY.findall(lib) if k.endswith(dual_target.SUFFIX) and k[:-len(dual_target.SUFFIX)] not in defined}   # K_rdna4 with no K (f16o fusions)
+    # every target(@rdna4) kernel: K_rdna4 with no K (f16o fusions), and a K_rdna4 twin a case launches by name while its gfx11 K
+    # also exists (GEMM_M256_F16O: the gfx11 swiglu f16o beside its gfx12 twin) -- neither compiles for gfx11
+    gfx12_only = {k for k in RDNA4_ONLY.findall(lib) if k.endswith(dual_target.SUFFIX)}
     keep, skipped = [], []
     for b in re.split(r'(?m)^(?=check\.case )', cases):
         if not b.startswith("check.case"):
