@@ -52,6 +52,22 @@ def qualification(passed=True, available=True, **overrides):
     return {**common, **flat, "verdict": "pass" if passed else "fail", "device_results": reports}
 
 
+class MissingBaselineTests(unittest.TestCase):
+    def test_stage_only_failure_when_pinned_repository_lacks_sdk_metadata(self):
+        record = publish.qualification_record(qualification(False, False, baseline_sdk=None))
+        self.assertEqual(record["target_repo"], STAGE)
+        api = Mock()
+        api.list_repo_files.return_value = ["model.gguf"]
+        publish.check_baseline(api, record, BASELINE)
+        api.list_repo_files.assert_called_once_with(PROD, revision=BASELINE)
+        api.list_repo_files.return_value = ["catalog.json"]
+        with self.assertRaisesRegex(ValueError, "contains SDK metadata"):
+            publish.check_baseline(api, record, BASELINE)
+        for passed in (False, True):
+            with self.assertRaisesRegex(ValueError, "baseline_sdk"):
+                publish.qualification_record(qualification(passed, True, baseline_sdk=None))
+
+
 class BenchmarkCardTests(unittest.TestCase):
     def test_compare_candidate_to_original_engine_sessions(self):
         source = {"kind": "devlab"}

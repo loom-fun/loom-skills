@@ -47,13 +47,8 @@ def qualification_record(qualification):
             raise ValueError(f"{name}: expected an immutable Git commit")
     version = r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
     baseline, candidate = (qualification.get(name) for name in ("baseline_sdk", "candidate_sdk"))
-    if not matches(version + r"(?:(?:a|b|rc|\.dev)\d+)?", baseline):
-        raise ValueError("baseline_sdk: expected an exact SDK version")
     if not matches(version, candidate):
         raise ValueError("candidate_sdk: expected a released SDK version X.Y.Z")
-    base_release = re.match(version, baseline)[0]
-    if tuple(map(int, candidate.split("."))) < tuple(map(int, base_release.split("."))) or candidate == baseline:
-        raise ValueError("candidate SDK must be newer than the baseline SDK")
     verdict = qualification.get("verdict")
     if verdict not in ("pass", "fail"):
         raise ValueError("qualification needs a conclusive pass or fail")
@@ -64,6 +59,15 @@ def qualification_record(qualification):
     candidate_available = all(matches(r"[0-9a-f]{64}", digest) for digest in digests)
     if not candidate_available and (verdict != "fail" or digests != [None, None]):
         raise ValueError("qualification requires both candidate digests, or neither for a failed build")
+    if baseline is None and verdict == "fail" and not candidate_available:
+        if qualification.get("baseline_sdk_selector") is not None:
+            raise ValueError("missing baseline SDK for a known SDK selector")
+    else:
+        if not matches(version + r"(?:(?:a|b|rc|\.dev)\d+)?", baseline):
+            raise ValueError("baseline_sdk: expected an exact SDK version")
+        base_release = re.match(version, baseline)[0]
+        if tuple(map(int, candidate.split("."))) < tuple(map(int, base_release.split("."))) or candidate == baseline:
+            raise ValueError("candidate SDK must be newer than the baseline SDK")
     if verdict == "fail" and "staging_parent" not in qualification:
         raise ValueError("staging requires the reviewed staging parent or null for an absent repository")
     staging_parent = qualification.get("staging_parent")
@@ -368,6 +372,11 @@ def check_baseline(api, record, current):
     repo, expected = record["baseline_repo"], record["baseline_revision"]
     if current != expected:
         raise ValueError(f"{repo} moved from qualified baseline {expected} to {current}; rerun qualification")
+    if record["baseline_sdk"] is None:
+        files = api.list_repo_files(repo, revision=expected)
+        if {"llm_config.json", "catalog.json"}.intersection(files):
+            raise ValueError(f"{repo}@{expected} contains SDK metadata; rerun qualification")
+        return
     try:
         config = read_remote(api, repo, "llm_config.json", expected)
     except EntryNotFoundError:
@@ -492,9 +501,10 @@ def staging_issue(record, commit, endpoint):
         details = "\nDevice failures\n\n" + "\n".join(diagnostics) + "\n" + details
     if record.get("run_url"):
         details += f"\n[DevLab logs and artifacts]({record['run_url']})\n"
+    baseline_label = "Production baseline" if record["baseline_sdk"] is None else f"Production baseline on SDK v{record['baseline_sdk']}"
     body = (
         f"SDK v{record['candidate_sdk']} qualification failed for `{record['baseline_repo']}`.\n\n"
-        f"- [Production baseline on SDK v{record['baseline_sdk']}]"
+        f"- [{baseline_label}]"
         f"({endpoint}/{record['baseline_repo']}/tree/{record['baseline_revision']})\n"
         f"{candidate}"
         f"- [Gate and performance evidence]({endpoint}/{record['target_repo']}/blob/{commit}/{RECORD})\n"
