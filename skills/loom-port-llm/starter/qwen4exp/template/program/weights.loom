@@ -1,6 +1,9 @@
-// Parameter preparation policy for the model's GDN Q8 projections. Original
-// scales and codes are permuted in place, without conversion or size changes.
-// The loader reloads checkpoint bytes before each reactivation.
+// Parameter preparation policy. The GDN Q8 projections' original scales and
+// codes are permuted in place, without conversion or size changes. The
+// BF16-exact F32 coefficient tensors (router, shared-expert gate, GDN
+// alpha/beta) are packed to BF16 in place, row by row, keeping the original
+// extent. The loader reloads checkpoint bytes before each reactivation, so each
+// stage always starts from the checkpoint representation.
 func.decl import("prepare") @stage(%root: buffer, %tag: i64) -> (i32)
 
 func.decl import("prepare") @config_i64(%stage: i32, %key: buffer, %value: i64)
@@ -45,6 +48,18 @@ func.def public @prepare_weight(%key: buffer) -> (i64) {
     %input_projection = scalar.ori %is_qkv, %is_gate : i1
     %gdn_projection = scalar.ori %input_projection, %is_output : i1
     %selected = scalar.andi %is_block, %gdn_projection : i1
+    %router_suffix = buffer.constant utf8(".ffn_gate_inp.weight") : buffer
+    %shared_suffix = buffer.constant utf8(".ffn_gate_inp_shexp.weight") : buffer
+    %alpha_suffix = buffer.constant utf8(".ssm_alpha.weight") : buffer
+    %beta_suffix = buffer.constant utf8(".ssm_beta.weight") : buffer
+    %is_router = func.call @has_tensor_suffix(%key, %prefix_length, %router_suffix) : (buffer, offset, buffer) -> (i1)
+    %is_shared = func.call @has_tensor_suffix(%key, %prefix_length, %shared_suffix) : (buffer, offset, buffer) -> (i1)
+    %is_alpha = func.call @has_tensor_suffix(%key, %prefix_length, %alpha_suffix) : (buffer, offset, buffer) -> (i1)
+    %is_beta = func.call @has_tensor_suffix(%key, %prefix_length, %beta_suffix) : (buffer, offset, buffer) -> (i1)
+    %gate_vector = scalar.ori %is_router, %is_shared : i1
+    %gdn_coefficient = scalar.ori %is_alpha, %is_beta : i1
+    %coefficient = scalar.ori %gate_vector, %gdn_coefficient : i1
+    %packed = scalar.andi %is_block, %coefficient : i1
     %size = scf.if %selected -> (i64) {
       %hidden = scalar.constant 2560 : i64
       %value = scalar.constant 6144 : i64
@@ -66,8 +81,26 @@ func.def public @prepare_weight(%key: buffer) -> (i64) {
       %total = scalar.muli %row_bytes, %outputs : i64
       scf.yield %total : i64
     } else {
-      %empty = scalar.constant 0 : i64
-      scf.yield %empty : i64
+      %coefficient_size = scf.if %packed -> (i64) {
+        // 512 router rows, one shared-gate row, or 48 alpha/beta rows of 2560.
+        %router_rows = scalar.constant 512 : i64
+        %shared_rows = scalar.constant 1 : i64
+        %gdn_rows = scalar.constant 48 : i64
+        %gate_rows = scf.select %is_router, %router_rows, %shared_rows : i64
+        %rows = scf.select %gate_vector, %gate_rows, %gdn_rows : i64
+        %root = buffer.constant utf8("flash_next_prepare_bf16") : buffer
+        %tag = scalar.constant 0 : i64
+        %stage = func.call @stage(%root, %tag) : (buffer, i64) -> (i32)
+        %rows_key = buffer.constant utf8("flash_next.prepare_rows") : buffer
+        func.call @config_i64(%stage, %rows_key, %rows) : (i32, buffer, i64)
+        %row_bytes = scalar.constant 10240 : i64
+        %total = scalar.muli %rows, %row_bytes : i64
+        scf.yield %total : i64
+      } else {
+        %empty = scalar.constant 0 : i64
+        scf.yield %empty : i64
+      }
+      scf.yield %coefficient_size : i64
     }
     scf.yield %size : i64
   } else {
