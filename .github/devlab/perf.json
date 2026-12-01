@@ -1,20 +1,11 @@
 {
- "_comment": "Vision encoder levers of the Granite Vision lane (PR #1711) on the other vision families, pass 3: old = VISION_GEMM_EDGE=0 VISION_PATCH_GEMM=0 VISION_SCALE_REUSE=0 VISION_ATTN_WMMA=0 (the encoder before), new = the defaults (gemm_edge, im2col patch GEMM, shared row scale, WMMA attention incl. full-image layers). vtest: encoder kernel cases + the whole new encoder vs ref_vit.py at a size each family's grid divides; image: image TTFT, old and new in one loom-serve. Pass 1 (run 46564075674, before the WMMA attention): Qwen3.5-9B -8..-19 %, Qwen2.5-VL-7B -15..-18 %, gemma4v tie.",
- "memory_bytes": 30000000000,
- "kit": null,
+ "_comment": "Lane O (#1711) check: Muse-Glimmer-30B rebuilt with the knowledge base's resolved choices (its model node keeps the scalar encoder attention; gemm_edge / patch GEMM / scale reuse on): the encoder test at 448x336 and image TTFT vs the encoder before (every lane-O vision choice off).",
+ "memory_bytes": 90000000000,
+ "kit": "glimmer",
  "llamacpp": "b1393",
  "jobs": [
-  {"name": "qwen3vl-9b", "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
+  {"name": "glimmer-30b", "card": "loom-fun/ggml-org-Muse-Glimmer-30B-loom",
    "variants": [{"name": "old", "build": {"VISION_GEMM_EDGE": "0", "VISION_PATCH_GEMM": "0", "VISION_SCALE_REUSE": "0", "VISION_ATTN_WMMA": "0"}}, {"name": "new", "build": {}}],
-   "steps": ["vtest:new", "image:4"]},
-  {"name": "qwen25vl-7b", "card": "loom-fun/ggml-org-Qwen2.5-VL-7B-Instruct-loom",
-   "variants": [{"name": "old", "build": {"VISION_GEMM_EDGE": "0", "VISION_PATCH_GEMM": "0", "VISION_SCALE_REUSE": "0", "VISION_ATTN_WMMA": "0"}}, {"name": "new", "build": {}}],
-   "steps": ["vtest:new:448x336", "image:4"]},
-  {"name": "gemma4v-e4b", "card": "loom-fun/unsloth-gemma-4-E4B-it-loom", "kit": "gemma4",
-   "variants": [{"name": "old", "build": {"VISION_GEMM_EDGE": "0", "VISION_PATCH_GEMM": "0", "VISION_SCALE_REUSE": "0", "VISION_ATTN_WMMA": "0"}}, {"name": "new", "build": {}}],
-   "steps": ["vtest:new:336x240", "image:4"]},
-  {"name": "glimmer-30b", "card": "loom-fun/ggml-org-Muse-Glimmer-30B-loom", "kit": "glimmer", "memory_bytes": 90000000000,
-   "variants": [{"name": "old", "build": {"VISION_GEMM_EDGE": "0", "VISION_PATCH_GEMM": "0", "VISION_SCALE_REUSE": "0", "VISION_ATTN_WMMA": "0"}}, {"name": "new", "build": {}}],
-   "steps": ["vtest:new:448x336", "image:3"]}
+   "steps": ["vtest:new:448x336", "vtest:old:448x336", "image:3"]}
  ]
 }
