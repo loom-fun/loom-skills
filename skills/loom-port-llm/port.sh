@@ -406,7 +406,7 @@ if [ $rc = 7 ]; then   # the model never thinks: thinking never (verified agains
   VENV=$venv "$S/serve.sh" port "$port" amdgpu "$mem" pkg/model.json || exit 4
   smoke; rc=$?
 fi
-[ $rc = 0 ] || exit 6
+[ $rc = 0 ] || { [ "${SMOKE_SOFT:-0}" = 1 ] && echo "smoke failed (SMOKE_SOFT=1: continuing so the gates show why)"; } || exit 6
 # Speculative decoding must not change a single token: the same package with drafting off is the reference
 # (loom-benchmark/scripts/spec_check.py). One model is loaded at a time.
 draft=$("$T" -c "import json; print(json.load(open('pkg/llm_config.json')).get('draft') or {})" 2>/dev/null)
