@@ -286,7 +286,7 @@ def build(a, sampling_decode=None, extra_models=None, published_memory=None):
                 raise ValueError(f"{slug}: no {a.device} fit row or published serving budget within its {pool}-byte pool")
             # Uplift serves both immutable presets unchanged. The actual paired run
             # verifies admission at the published budget when there is no sizing row.
-            got = ({f"memory_bytes_{dev['runner']}": budget}, {}, {}, None)
+            got = ({f"memory_bytes_{dev['runner']}": budget}, {}, {"execution": {}}, None)
         if not got:
             skipped.append(slug)   # the weights do not fit: no run (the card says "doesn't fit")
             continue

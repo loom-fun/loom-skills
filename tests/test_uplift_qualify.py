@@ -73,6 +73,20 @@ class QualificationTests(unittest.TestCase):
         r9700_built = [v for v in job["variants"] if "build" in v]
         self.assertEqual(strix_built, r9700_built)
 
+    def test_missing_fit_row_uses_only_a_published_budget_within_the_device(self):
+        fixture = ROOT / "skills/loom-benchmark/scripts/card/test/r9700/pkg"
+        model, cfg, lock = [uplift.load(fixture / f) for f in ("model.json", "llm_config.json", "model.json.lock")]
+        request = {"device": "radeon-r9700", "baseline_repo": "loom-fun/unlisted", "baseline_revision": "a" * 40,
+                   "candidate_sdk_selector": "0.3.0"}
+        view = {"memory_bytes": 23_000_000_000}
+        info = {"devices": {"radeon-r9700": view}}
+        [job] = uplift.job_document(request, model, cfg, info, lock)["jobs"]
+        self.assertEqual(job["memory_bytes_r9700"], view["memory_bytes"])
+        self.assertEqual(request["baseline_execution"], model["presets"][request["preset"]]["execution"])
+        view["memory_bytes"] = 50_000_000_000
+        with self.assertRaisesRegex(ValueError, "no radeon-r9700 fit row"):
+            uplift.job_document(request, model, cfg, info, lock)
+
     def test_comparison_requires_complete_same_runner_measurements(self):
         request = {"expected_gates": ["compare", "golden"], "historical_passing_gates": ["compare"],
                    "expected_metrics": ["decode", "prefill_1k", "prefill_2k"], "expected_acceptance": [],
