@@ -391,6 +391,14 @@ if card_lib.tool_calling(chat):
         m = r["choices"][0]["message"]
         print("  instead:", r["choices"][0].get("finish_reason"), repr(m.get("content"))[:600], repr(m.get("reasoning_content"))[:600])
         print("  message:", json.dumps(m)[:1500], "usage:", r.get("usage"))
+        import collections
+        first = collections.Counter()   # Loom's first-token distribution at temperature 1 (an empty content is a hidden call marker)
+        for seed in range(40):
+            r4 = post({"messages": [{"role": "user", "content": "What's the weather in Paris right now? Use the tool."}], "tools": tools, "max_tokens": 1, "temperature": 1.0, "seed": seed, **off})
+            first[r4["choices"][0]["message"].get("content")] += 1
+        print("  first token at temperature 1 (40 draws):", dict(first))
+        r5 = post({"messages": [{"role": "system", "content": "You are an agent."}, {"role": "user", "content": "What's the weather in Paris right now? Use the tool."}], "tools": tools, "max_tokens": 40, "temperature": 0, **off})
+        print("  with a system message:", r5["choices"][0].get("finish_reason"), repr(r5["choices"][0]["message"].get("content")), json.dumps(r5["choices"][0]["message"].get("tool_calls")))
         for n_tok in (1, 2, 3, 4, 6, 10, 18):   # the reply cut after n tokens: a model that skips the call tags from a parse that drops them
             r3 = post({"messages": [{"role": "user", "content": "What's the weather in Paris right now? Use the tool."}], "tools": tools, "max_tokens": n_tok, "temperature": 0, **off})
             m3 = r3["choices"][0]["message"]

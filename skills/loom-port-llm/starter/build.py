@@ -474,6 +474,25 @@ def patch_call_lead(text):
     return text
 
 
+def patch_parts_prefix(text):
+    """control.loom for templates that print text-part list content without the indentation string content gets
+    (chat.user_prefix_parts / assistant_prefix_parts, Granite): a message with parts takes the shorter prefix. Without
+    the fields control.loom is unchanged."""
+    text = sub(text, 'global.rodata.def @call_separator = bytes("@@HEX_CALL_SEPARATOR@@")\n',
+               'global.rodata.def @user_prefix_parts = bytes("@@HEX_USER_PREFIX_PARTS@@")\n\n'
+               'global.rodata.def @assistant_prefix_parts = bytes("@@HEX_ASSISTANT_PREFIX_PARTS@@")\n\n'
+               'global.rodata.def @call_separator = bytes("@@HEX_CALL_SEPARATOR@@")\n')
+    text = sub(text, "        %prefix = global.load @assistant_prefix : buffer\n        %thought = func.call @trim(%reasoning)",
+               "        %assistant_prefix_full = global.load @assistant_prefix : buffer\n"
+               "        %assistant_prefix_short = global.load @assistant_prefix_parts : buffer\n"
+               "        %prefix = scf.select %has_parts, %assistant_prefix_short, %assistant_prefix_full : buffer\n"
+               "        %thought = func.call @trim(%reasoning)")
+    return sub(text, "        %user_prefix = global.load @user_prefix : buffer\n",
+               "        %user_prefix_full = global.load @user_prefix : buffer\n"
+               "        %user_prefix_short = global.load @user_prefix_parts : buffer\n"
+               "        %user_prefix = scf.select %has_parts, %user_prefix_short, %user_prefix_full : buffer\n")
+
+
 def patch_history_think_off(text):
     """control.loom for templates that show reasoning in history only with thinking on and render every assistant turn
     as think_close alone with it off (chat.history_think_off "close", Laguna: '<assistant></think>answer'). Without
@@ -805,7 +824,7 @@ subs = {
     "@@HEX_TOOLS_SYSTEM_SEPARATOR@@": hx(chat["tools_system_separator"]),
     "@@HEX_TOOL_TURN_PREFIX@@": hx(chat["tool_turn_prefix"]), "@@HEX_TOOL_ITEM_PREFIX@@": hx(chat["tool_item_prefix"]),
     "@@HEX_TOOL_ITEM_SUFFIX@@": hx(chat["tool_item_suffix"]), "@@HEX_TOOL_TURN_SUFFIX@@": hx(chat["tool_turn_suffix"]),
-    "@@HEX_CONTENT_CALL_SEPARATOR@@": hx(chat["content_call_separator"]), "@@HEX_CALL_LEAD@@": hx(chat.get("call_lead", "")), "@@HEX_CALL_SEPARATOR@@": hx(chat["call_separator"]),
+    "@@HEX_CONTENT_CALL_SEPARATOR@@": hx(chat["content_call_separator"]), "@@HEX_CALL_LEAD@@": hx(chat.get("call_lead", "")), "@@HEX_USER_PREFIX_PARTS@@": hx(chat.get("user_prefix_parts", "")), "@@HEX_ASSISTANT_PREFIX_PARTS@@": hx(chat.get("assistant_prefix_parts", chat.get("assistant_prefix", ""))), "@@HEX_CALL_SEPARATOR@@": hx(chat["call_separator"]),
     "@@HEX_CALL_MARKER@@": hx(chat.get("call_marker", "<tool_call>")),
     "@@DEFAULT_TEMPERATURE@@": repr(float(a.temperature)), "@@DEFAULT_TOP_P@@": repr(float(a.top_p)), "@@DEFAULT_TOP_K@@": str(a.top_k),
     "@@CALL_FORMAT@@": str(CALL_FORMATS[chat.get("base_call_format", "hermes") if custom_chat else chat["call_format"]]),
@@ -841,6 +860,8 @@ for name in ("prepare", "control", "storage", "service"):
         text = patch_no_tools(text)
     if name == "control" and ("system_suffix" in chat or "assistant_suffix" in chat):
         text = patch_role_suffixes(text)
+    if name == "control" and chat.get("user_prefix_parts") is not None:
+        text = patch_parts_prefix(text)
     if name == "control" and chat.get("call_lead"):
         text = patch_call_lead(text)
     if name == "control" and chat.get("history_think_off") == "close":
