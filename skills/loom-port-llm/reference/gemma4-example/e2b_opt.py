@@ -19,6 +19,11 @@ Decode/verify launch fusions (bit-exact; only the int8-matvec decode branches ch
                         kernel's previous body. Reordered sums (not bit-exact), within the ktest tolerance.
   GD_SHORT_FUSE=1       gd256: the combine runs in the last-arriving split workgroup (device-scope atomic counter per
                         token, zeroed once per command by gd_ctr_zero): one launch per d256 layer instead of two.
+Prefill producer fusions (lane L6; GEMM epochs of @llm_advance; bit-exact; see section 8):
+  NORM_S_RS=1           layer-end g_post_add_norm_s_lv writes the next layer's h16 + row scales (no f32 h, no row-scale pass)
+  POST_ADD_RS=1         post-FFN g_post_add_lv writes the PLE inp_gate GEMM's h16 + row scales (no row-scale re-read of x)
+  PLE_GATE_RS=1         g_ple_gate_lv writes the PLE proj GEMM's o16 + row scales (no gated f32 pg, no row-scale pass)
+  ATTN_O16=1            prefill attention stores o as f16 into %o16 + g_unit_scales_lv (no f32 o, no row-scale pass)
 """
 import os
 import re
@@ -2656,6 +2661,9 @@ def _skip_comments(lines, j):
 
 def prefill_rs_fuse(text, cfg):
     on = {s: _on(s) for s in ("ATTN_O16", "NORM_S_RS", "POST_ADD_RS", "PLE_GATE_RS")}
+    if on["ATTN_O16"] and (not cfg.get("v_norm") or cfg.get("attn_gate") or cfg.get("attn_sinks")):
+        print("e2b_opt prefill_rs_fuse: ATTN_O16 needs RMS-normed V and no output gate (|o| < 8192), skipped")
+        on["ATTN_O16"] = False
     if not any(on.values()):
         return text
     H = cfg["hidden"]
