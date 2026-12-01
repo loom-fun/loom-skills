@@ -1,0 +1,46 @@
+name: Prepare budget-aware logits probe
+on:
+  push:
+    branches: [codex/qwen36-27b-logits-budget]
+    paths: [.github/workflows/verify-27b-probe.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: loom-fun/loom-gufo-extension
+          ref: 2bca7f0d441c62c40e69db54b1cd51d0f410a5ec
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: 15054537756
+          run-id: 45680828602
+          github-token: ${{ github.token }}
+          path: original
+      - name: Compile the direct probe against the pinned bundle
+        run: |
+          set -euo pipefail
+          mkdir bundle
+          mapfile -t archives < <(find original -name '*.tar.gz')
+          test "${#archives[@]}" = 1
+          tar -xzf "${archives[0]}" -C bundle --strip-components=1
+          gcc -Wall -Wextra -O1 -o bundle/bin/embed_probe.real validation/devlab/embed_probe.c \
+            -Iloom-embed bundle/lib/libloom_text_embed.so -Wl,--allow-shlib-undefined -lm
+          set +e
+          output=$(bundle/run-embed-probe.sh unused 1 1 chat invalid 2>&1)
+          status=$?
+          set -e
+          test "$status" = 2 && grep -F 'invalid memory budget' <<< "$output"
+          test "$status" = 2
+          printf '%s\n' "$output" | grep -F 'invalid memory budget'
+          touch bundle/embed_probe_memory_bytes
+          tar -czf budget-probe.tar.gz bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gufo-bundle
+          path: budget-probe.tar.gz
+          retention-days: 30

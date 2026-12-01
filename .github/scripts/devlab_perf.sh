@@ -964,8 +964,13 @@ print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
       LLAMACPP_DIR=${LLAMACPP_DIR:-$("$B/fetch_llamacpp.sh" "$WORK/llamacpp" "$tag" | tail -1)}; export LLAMACPP_DIR
       ( unset LLAMA_SPEC; "$B/llamacpp_server.sh" "$gguf" "$LLAMA_PORT" 1 8192 | tail -1 ) || { res[$s]=ERROR; continue; }
       step "logits $p1 (bundle $GUFO_BUNDLE)"
+      budget_args=()
+      if [ -n "$RDEV" ] && [ -f "$GUFO_BUNDLE/embed_probe_memory_bytes" ]; then
+        vmem=$(qv "$p1" "print(v.get('memory_bytes') or '$mem')")
+        if [[ "$vmem" =~ ^[1-9][0-9]*$ ]]; then budget_args=(--memory-bytes "$vmem"); fi
+      fi
       "$T" "$here/.github/scripts/logits_check.py" "$D/$p1/pkg" "$out/logits_$p1.json" --bundle "$GUFO_BUNDLE" --llama "$lurl" --llama-stop "$B/llamacpp_server.sh --stop $LLAMA_PORT" --prompts "${p2:-6}" --preset "$(pkg_preset "$D/$p1/pkg/model.json")" \
-        > "$out/logits_$p1.log" 2>&1; rc=$?
+        "${budget_args[@]}" > "$out/logits_$p1.log" 2>&1; rc=$?
       tail -3 "$out/logits_$p1.log" | cut -c1-300
       "$B/llamacpp_server.sh" --stop "$LLAMA_PORT" >/dev/null 2>&1
       res[$s]=$(grep -h "^LOGITS" "$out/logits_$p1.log" | tail -1 | cut -c1-300); [ -n "${res[$s]}" ] || res[$s]="ERROR rc=$rc";;

@@ -379,8 +379,12 @@ def run(a):
         subprocess.run(shlex.split(a.llama_stop), check=False, timeout=300)
 
     preset_args = ["--loom-preset", a.preset] if a.preset else []   # a card with several presets needs one named
+    probe_args = [a.package, str(a.steps), "3", a.preset]
+    if a.memory_bytes:
+        preset_args += ["--loom-memory-bytes", str(a.memory_bytes)]
+        probe_args.append(str(a.memory_bytes))
     # (a) the embed layer alone
-    r = subprocess.run([os.path.join(bundle, "run-embed-probe.sh"), a.package, str(a.steps), "3", a.preset], capture_output=True, text=True, timeout=1800)
+    r = subprocess.run([os.path.join(bundle, "run-embed-probe.sh"), *probe_args], capture_output=True, text=True, timeout=1800)
     checks.append(probe_entry(r.stdout, r.stderr, r.returncode, eog_ids(pkg.cfg, pkg.tok)))
     with open(work + ".embed_probe.json", "w") as f:
         f.write(r.stdout)
@@ -435,6 +439,7 @@ def main(argv=None):
     ap.add_argument("--steps", type=int, default=32)
     ap.add_argument("--prompts", type=int, default=6)
     ap.add_argument("--port", type=int, default=8181)
+    ap.add_argument("--memory-bytes", type=int, help="memory budget for both logits probes (requires the memory-aware embed probe)")
     ap.add_argument("--preset", default="", help="the preset to open (required by a card with several: Strix = the first, the R9700 = <first>-r9700)")
     return run(ap.parse_args(argv))
 
