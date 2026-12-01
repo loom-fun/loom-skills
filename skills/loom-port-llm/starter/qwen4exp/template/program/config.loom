@@ -83,6 +83,11 @@ config.def @qsa.query_tile = 32768 : index
 // slices with an ordered second-stage sum (deterministic per row, different bits).
 config.def @flash_next.hc_down_schedule = 0 : index
 
+// Prefill HC down GEMM on the 65..2048-row routes: 1 uses wide workgroups
+// (BF16 hi/lo route: 64x160 from 512 rows; int8 route: 128x160) that re-read
+// the input 2x instead of 5x, bit-identical to 0 (64-output tiles).
+config.def @flash_next.hc_down_wide = 1 : index
+
 // Zero removes speculative publication and capture from ordinary target stages.
 config.def @flash_next.verification_width = 0 : index
 

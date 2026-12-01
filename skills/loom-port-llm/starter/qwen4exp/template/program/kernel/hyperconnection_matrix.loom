@@ -4,6 +4,8 @@
 
 config.decl @flash_next.token_count : %value: index where [range(%value, 1, 32768)]
 
+config.decl @flash_next.hc_down_wide : %value: index where [range(%value, 0, 1)]
+
 amdgpu.target<gfx11-generic> @flash_next_hc_matrix_wave32 {subgroup_size = 32}
 
 func.decl @flash_next_token_count(%epoch: buffer, %capacity: index) -> (index)
@@ -255,16 +257,7 @@ func.def inline @hc_matrix_up_body(%span_arg: buffer, %normalized_arg: buffer, %
 // each keeps an F32 accumulator until the final sum and quarter-scaled SiLU.
 // Eight waves divide reconstruction evenly, and the next packed input/weight
 // reads overlap the current matrix work without a global prepared-weight copy.
-kernel.def target(@flash_next_hc_matrix_wave32) @hc_matrix_down(%active_rows: index) {
-  %c1 = index.constant 1 : index
-  %rounding = index.constant 63 : index
-  %tile = index.constant 64 : index
-  %groups = index.constant 5 : index
-  %threads = index.constant 256 : index
-  %padded = index.add %active_rows, %rounding : index
-  %rows = index.div %padded, %tile : index
-  kernel.launch.config workgroups(%groups, %rows, %c1) workgroup_size(%threads, %c1, %c1) : index
-} launch(%epoch_arg: buffer, %input_arg: buffer, %weight_arg: buffer, %output_arg: buffer) {
+func.def inline @hc_matrix_down_narrow_body(%epoch_arg: buffer, %input_arg: buffer, %weight_arg: buffer, %output_arg: buffer) {
   %epoch, %input, %weight, %output = buffer.assume.noalias %epoch_arg, %input_arg, %weight_arg, %output_arg : buffer, buffer, buffer, buffer
   %capacity = config.get @flash_next.token_count : index
   %end = func.call @flash_next_token_count(%epoch, %capacity) : (buffer, index) -> (index)
@@ -403,6 +396,35 @@ kernel.def target(@flash_next_hc_matrix_wave32) @hc_matrix_down(%active_rows: in
       %column = index.add %channel_base, %local_column : index
       template.apply<@tensor.matrix.store_bf16_wave32>(%remaining, %outputs, %wave_token, %column, %result, %output_view) : (index, index, index, index, vector<8xf32>, view<[%remaining]x[%outputs]xbf16>)
     }
+  }
+  func.return
+}
+
+kernel.def target(@flash_next_hc_matrix_wave32) @hc_matrix_down(%active_rows: index) {
+  %c1 = index.constant 1 : index
+  %rounding = index.constant 63 : index
+  %tile = index.constant 64 : index
+  %narrow_groups = index.constant 5 : index
+  %wide_groups = index.constant 2 : index
+  %wide_minimum = index.constant 512 : index
+  %wide_enabled = config.get @flash_next.hc_down_wide : index
+  %wide_config = index.cmp eq, %wide_enabled, %c1 : index
+  %wide_rows = index.cmp uge, %active_rows, %wide_minimum : index
+  %wide = scalar.andi %wide_config, %wide_rows : i1
+  %groups = scf.select %wide, %wide_groups, %narrow_groups : index
+  %threads = index.constant 256 : index
+  %padded = index.add %active_rows, %rounding : index
+  %rows = index.div %padded, %tile : index
+  kernel.launch.config workgroups(%groups, %rows, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%epoch_arg: buffer, %input_arg: buffer, %weight_arg: buffer, %output_arg: buffer) {
+  // Two workgroup columns select the wide tiling (bit-identical outputs).
+  %column_count = kernel.workgroup.count<x> : index
+  %two = index.constant 2 : index
+  %use_wide = index.cmp eq, %column_count, %two : index
+  scf.if %use_wide {
+    func.call @hc_matrix_down_wide_body(%epoch_arg, %input_arg, %weight_arg, %output_arg) : (buffer, buffer, buffer, buffer)
+  } else {
+    func.call @hc_matrix_down_narrow_body(%epoch_arg, %input_arg, %weight_arg, %output_arg) : (buffer, buffer, buffer, buffer)
   }
   kernel.return
 }
@@ -704,4 +726,158 @@ kernel.def target(@flash_next_hc_matrix_wave32) @hc_matrix_down_reduce(%active_r
     vector.store %packed, %output_view[%token, %column] : vector<4xbf16>, view<[%capacity]x320xbf16>
   }
   kernel.return
+}
+
+// 65..1024-row route with wide tiles: 64 tokens x 160 outputs per workgroup,
+// so each input row is read twice instead of five times. High and residual
+// BF16 weight planes, their two F32 accumulators per output, the ascending
+// K16 order and the epilogue are those of hc_matrix_down, so each output is
+// bit-identical to it. Waves form 4 token rows x 2 channel columns of 16x80.
+func.def inline @hc_matrix_down_wide_body(%epoch_arg: buffer, %input_arg: buffer, %weight_arg: buffer, %output_arg: buffer) {
+  %epoch, %input, %weight, %output = buffer.assume.noalias %epoch_arg, %input_arg, %weight_arg, %output_arg : buffer, buffer, buffer, buffer
+  %capacity = config.get @flash_next.token_count : index
+  %end = func.call @flash_next_token_count(%epoch, %capacity) : (buffer, index) -> (index)
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c3 = index.constant 3 : index
+  %c4 = index.constant 4 : index
+  %c5 = index.constant 5 : index
+  %c8 = index.constant 8 : index
+  %c16 = index.constant 16 : index
+  %c32 = index.constant 32 : index
+  %c80 = index.constant 80 : index
+  %c128 = index.constant 128 : index
+  %c160 = index.constant 160 : index
+  %tile = index.constant 64 : index
+  %pitch = index.constant 72 : index
+  %stages = index.constant 160 : index
+  %threads = index.constant 256 : index
+  %outputs = index.constant 320 : index
+  %origin = index.constant 0 : offset
+  %input_stage_bytes = index.constant 9216 : offset
+  %weight_stage_bytes = index.constant 27648 : offset
+  %row_bytes = index.constant 10880 : offset
+  %pair_bytes = index.constant 68 : offset
+  %block_bytes = index.constant 34 : offset
+  %scale_bytes = index.constant 2 : offset
+  %segment_bytes = index.constant 16 : offset
+  %group = kernel.workgroup.id<x> : index
+  %batch = kernel.workgroup.id<y> : index
+  %first = index.mul %batch, %tile : index
+  %active = index.cmp ult, %first, %end : index
+  scf.if %active {
+    %channel_base = index.mul %group, %c160 : index
+    %workitem = kernel.workitem.id<x> : index
+    %wave = kernel.subgroup.id : index
+    %wave_columns = index.rem %wave, %c2 : index
+    %wave_rows = index.div %wave, %c2 : index
+    %wave_channel = index.mul %wave_columns, %c80 : index
+    %wave_token = index.mul %wave_rows, %c16 : index
+    %input_view = buffer.view %input[%origin] : buffer -> view<[%capacity]x10240xbf16>
+    %input_stage = buffer.alloca<workgroup> align(16) %input_stage_bytes : buffer
+    %high_stage = buffer.alloca<workgroup> align(16) %weight_stage_bytes : buffer
+    %low_stage = buffer.alloca<workgroup> align(16) %weight_stage_bytes : buffer
+    %input_view_stage = buffer.view %input_stage[%origin] : buffer -> view<64x72xbf16>
+    %high_view = buffer.view %high_stage[%origin] : buffer -> view<192x72xbf16>
+    %low_view = buffer.view %low_stage[%origin] : buffer -> view<192x72xbf16>
+    %layout = encoding.layout.strided [1, %pitch] : encoding<layout>
+    %high_fragment = buffer.view %high_stage[%origin] : buffer -> view<64x160xbf16, %layout>
+    %low_fragment = buffer.view %low_stage[%origin] : buffer -> view<64x160xbf16, %layout>
+    %inactive = vector.splatf 0.0 : vector<8xbf16>
+    %initial = vector.splatf 0.0 : vector<5x8xf32>
+    // Three rounds of 64 weight rows fill a 192-row stage. Rows 160..191 are
+    // never read; their producers load a clamped in-bounds row so the stage
+    // has no conditional stores.
+    %row_group = index.div %workitem, %c32 : index
+    %within_group = index.rem %workitem, %c8 : index
+    %local_channel = index.madd %row_group, %c8, %within_group : index
+    %segment_group = index.div %workitem, %c8 : index
+    %segment = index.rem %segment_group, %c4 : index
+    %block = index.div %segment, %c2 : index
+    %within_block = index.rem %segment, %c2 : index
+    %local_weight_k = index.mul %segment, %c16 : index
+    %last_row = index.constant 319 : index
+    %block_delta = index.scale %block, %block_bytes : index, offset -> offset
+    %segment_delta = index.scale %within_block, %segment_bytes : index, offset -> offset
+    %code_delta = index.add %segment_delta, %scale_bytes : offset
+    %high_result, %low_result = scf.for %stage = [%c0 to %stages step %c1](%high_accumulators = %initial : vector<5x8xf32>, %low_accumulators = %initial : vector<5x8xf32>) -> (vector<5x8xf32>, vector<5x8xf32>) pipeline(%c2) {
+      %input_k = index.mul %stage, %tile : index
+      %pair_delta = index.scale %stage, %pair_bytes : index, offset -> offset
+      %block_in_row = index.add %pair_delta, %block_delta : offset
+      scf.for %round = [%c0 to %c3 step %c1] unroll schedule(linear) {
+        %round_channel = index.mul %round, %tile : index
+        %stage_channel = index.add %round_channel, %local_channel : index
+        %unclamped = index.add %channel_base, %stage_channel : index
+        %channel = index.min %unclamped, %last_row : index
+        %row_origin = index.scale %channel, %row_bytes : index, offset -> offset
+        %round_block = index.add %row_origin, %block_in_row : offset
+        %round_code = index.add %round_block, %code_delta : offset
+        %scale_view = buffer.view %weight[%round_block] : buffer -> view<1xf16>
+        %code_view = buffer.view %weight[%round_code] : buffer -> view<16xi8>
+        %half_scale = view.load %scale_view[%c0] : view<1xf16> -> f16
+        %codes = vector.load %code_view[%c0] : view<16xi8> -> vector<16xi8>
+        %scale_value = scalar.extf %half_scale : f16 to f32
+        %scale = vector.splat %scale_value : vector<16xf32>
+        %integer_values = vector.sitofp %codes : vector<16xi8> to vector<16xf32>
+        %values = vector.mulf %integer_values, %scale : vector<16xf32>
+        %high = vector.fptrunc %values : vector<16xf32> to vector<16xbf16>
+        %high_wide = vector.extf %high : vector<16xbf16> to vector<16xf32>
+        %residual = vector.subf %values, %high_wide : vector<16xf32>
+        %low = vector.fptrunc %residual : vector<16xf32> to vector<16xbf16>
+        vector.store %high, %high_view[%stage_channel, %local_weight_k] : vector<16xbf16>, view<192x72xbf16>
+        vector.store %low, %low_view[%stage_channel, %local_weight_k] : vector<16xbf16>, view<192x72xbf16>
+      }
+      scf.for %round = [%c0 to %c2 step %c1] unroll schedule(linear) {
+        %packet = index.madd %round, %threads, %workitem : index
+        %local_row = index.div %packet, %c8 : index
+        %within_row = index.rem %packet, %c8 : index
+        %local_k = index.mul %within_row, %c8 : index
+        %token = index.add %first, %local_row : index
+        %k = index.add %input_k, %local_k : index
+        %live = index.cmp ult, %token, %end : index
+        %safe_token = scf.select %live, %token, %c0 : index
+        %loaded = vector.load %input_view[%safe_token, %k] : view<[%capacity]x10240xbf16> -> vector<8xbf16>
+        %mask = vector.splat %live : vector<8xi1>
+        %values = vector.select %mask, %loaded, %inactive : vector<8xbf16>
+        vector.store %values, %input_view_stage[%local_row, %local_k] : vector<8xbf16>, view<64x72xbf16>
+      }
+      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+      %next_high, %next_low = scf.for %part = [%c0 to %c4 step %c1](%high_partial = %high_accumulators : vector<5x8xf32>, %low_partial = %low_accumulators : vector<5x8xf32>) -> (vector<5x8xf32>, vector<5x8xf32>) unroll schedule(linear) {
+        %fragment_k = index.mul %part, %c16 : index
+        %lhs = vector.fragment.load<lhs> %input_view_stage[%wave_token, %fragment_k] shape [%c16, %c16] : view<64x72xbf16> -> vector<16xbf16>
+        %high_tile, %low_tile = scf.for %ordinal = [%c0 to %c5 step %c1](%high_current = %high_partial : vector<5x8xf32>, %low_current = %low_partial : vector<5x8xf32>) -> (vector<5x8xf32>, vector<5x8xf32>) unroll schedule(linear) {
+          %column = index.madd %ordinal, %c16, %wave_channel : index
+          %rhs_high = vector.fragment.load<rhs> %high_fragment[%fragment_k, %column] shape [%c16, %c16] : view<64x160xbf16, %layout> -> vector<16xbf16>
+          %rhs_low = vector.fragment.load<rhs> %low_fragment[%fragment_k, %column] shape [%c16, %c16] : view<64x160xbf16, %layout> -> vector<16xbf16>
+          %high_values = vector.extract %high_current[%ordinal] : vector<5x8xf32> -> vector<8xf32>
+          %low_values = vector.extract %low_current[%ordinal] : vector<5x8xf32> -> vector<8xf32>
+          %high_accumulator = vector.fragment<result> %high_values shape [%c16, %c16] : vector<8xf32>
+          %low_accumulator = vector.fragment<result> %low_values shape [%c16, %c16] : vector<8xf32>
+          %high_contracted = vector.mma %lhs, %rhs_high, %high_accumulator : vector<16xbf16>, vector<16xbf16>, vector<8xf32>
+          %low_contracted = vector.mma %lhs, %rhs_low, %low_accumulator : vector<16xbf16>, vector<16xbf16>, vector<8xf32>
+          %high_updated = vector.insert %high_contracted into %high_current[%ordinal] : vector<8xf32>, vector<5x8xf32>
+          %low_updated = vector.insert %low_contracted into %low_current[%ordinal] : vector<8xf32>, vector<5x8xf32>
+          scf.yield %high_updated, %low_updated : vector<5x8xf32>, vector<5x8xf32>
+        }
+        scf.yield %high_tile, %low_tile : vector<5x8xf32>, vector<5x8xf32>
+      }
+      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+      scf.yield %next_high, %next_low : vector<5x8xf32>, vector<5x8xf32>
+    }
+    %remaining = index.sub %end, %first : index
+    %output_row_bytes = index.constant 640 : offset
+    %output_origin = index.scale %first, %output_row_bytes : index, offset -> offset
+    %output_view = buffer.view %output[%output_origin] : buffer -> view<[%remaining]x[%outputs]xbf16>
+    scf.for %ordinal = [%c0 to %c5 step %c1] unroll schedule(linear) {
+      %high = vector.extract %high_result[%ordinal] : vector<5x8xf32> -> vector<8xf32>
+      %low = vector.extract %low_result[%ordinal] : vector<5x8xf32> -> vector<8xf32>
+      %dot = vector.addf %high, %low : vector<8xf32>
+      %result = func.call @hc_down_silu(%dot) : (vector<8xf32>) -> (vector<8xf32>)
+      %local_column = index.madd %ordinal, %c16, %wave_channel : index
+      %column = index.add %channel_base, %local_column : index
+      template.apply<@tensor.matrix.store_bf16_wave32>(%remaining, %outputs, %wave_token, %column, %result, %output_view) : (index, index, index, index, vector<8xf32>, view<[%remaining]x[%outputs]xbf16>)
+    }
+  }
+  func.return
 }
