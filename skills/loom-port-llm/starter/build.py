@@ -493,6 +493,24 @@ def patch_parts_prefix(text):
                "        %user_prefix = scf.select %has_parts, %user_prefix_short, %user_prefix_full : buffer\n")
 
 
+def patch_calls_close_optional(text):
+    """control.loom for models that end a Hermes call without its closing tag (chat.calls_close_optional, Granite Vision:
+    `<tool_call>{"name": ..., "arguments": {...}}` then end-of-turn): a call frame the generation FINISHED (not cut off by
+    max_tokens) is complete when its JSON object closes, as the scanner already requires. Without the field control.loom is
+    unchanged."""
+    text = sub(text, "func.def @hermes_calls(%response: buffer) -> (buffer) {", "func.def @hermes_calls(%response: buffer, %truncated: i64) -> (buffer) {")
+    text = sub(text, "  %brace = scalar.constant 125 : i32\n  %false = scalar.constant false : i1\n  %true = scalar.constant true : i1\n  %length = buffer.length %response\n  %twice = index.add %length, %length : offset\n  %scaled = index.add %twice, %twice : offset\n  %capacity = index.add %scaled, %c64 : offset\n  %output = buffer.alloca<private> align(1) %capacity : buffer\n  %open_bracket",
+               "  %brace = scalar.constant 125 : i32\n  %false = scalar.constant false : i1\n  %true = scalar.constant true : i1\n  %zero64 = scalar.constant 0 : i64\n  %finished = scalar.cmpi eq, %truncated, %zero64 : i64\n"
+               "  %length = buffer.length %response\n  %twice = index.add %length, %length : offset\n  %scaled = index.add %twice, %twice : offset\n  %capacity = index.add %scaled, %c64 : offset\n  %output = buffer.alloca<private> align(1) %capacity : buffer\n  %open_bracket")
+    text = sub(text, "    %complete = scalar.andi %has_start, %has_stop : i1\n    scf.condition %complete, %position, %out, %first : i1, offset, offset, i1",
+               "    %closed_or_finished = scalar.ori %has_stop, %finished : i1\n    %complete = scalar.andi %has_start, %closed_or_finished : i1\n"
+               "    scf.condition %complete, %position, %out, %first : i1, offset, offset, i1")
+    text = sub(text, "    %next_position = index.add %stop, %close_length : offset\n    scf.yield %next_position, %written, %next_first",
+               "    %after_close = index.add %stop, %close_length : offset\n    %beyond = index.cmp ugt, %after_close, %length : offset\n"
+               "    %next_position = scf.select %beyond, %length, %after_close : offset\n    scf.yield %next_position, %written, %next_first")
+    return sub(text, "func.call @hermes_calls(%response) : (buffer) -> (buffer)", "func.call @hermes_calls(%response, %truncated) : (buffer, i64) -> (buffer)")
+
+
 def patch_history_think_off(text):
     """control.loom for templates that show reasoning in history only with thinking on and render every assistant turn
     as think_close alone with it off (chat.history_think_off "close", Laguna: '<assistant></think>answer'). Without
@@ -862,6 +880,8 @@ for name in ("prepare", "control", "storage", "service"):
         text = patch_role_suffixes(text)
     if name == "control" and chat.get("user_prefix_parts") is not None:
         text = patch_parts_prefix(text)
+    if name == "control" and chat.get("calls_close_optional") and chat["call_format"] == "hermes":
+        text = patch_calls_close_optional(text)
     if name == "control" and chat.get("call_lead"):
         text = patch_call_lead(text)
     if name == "control" and chat.get("history_think_off") == "close":

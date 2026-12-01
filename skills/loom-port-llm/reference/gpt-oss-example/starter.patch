@@ -1,6 +1,6 @@
 --- a/chat_probe.py
 +++ b/chat_probe.py
-@@ -982,5 +982,309 @@
+@@ -1018,5 +1018,309 @@
          json.dump(chat, open(sys.argv[2], "w"), indent=1, ensure_ascii=False)
  
  
@@ -313,10 +313,10 @@
      main()
 --- a/inspect_gguf.py
 +++ b/inspect_gguf.py
-@@ -365,6 +365,9 @@
-         for name, ok, detail in results:
-             print("chat", "OK  " if ok else "SKIP" if ok is None else "FAIL", name, "-", detail)
-         cfg["chat"] = chat
+@@ -369,6 +369,9 @@
+             # Granite Vision (greedy, Q4_K_M) writes `<tool_call>{...}` and ends the turn without `</tool_call>`: the call is complete
+             # when its object closes (build.py patch_calls_close_optional)
+             chat["calls_close_optional"] = True
 +        if chat["call_format"] == "harmony":   # generation also ends at <|call|> (llama.cpp's harmony EOG ids)
 +            cfg["extra_eos_ids"] = sorted(set(cfg["extra_eos_ids"]) | {tokens.index(s) for s in ("<|call|>", "<|return|>")
 +                                                                       if s in tokens and tokens.index(s) != eos})

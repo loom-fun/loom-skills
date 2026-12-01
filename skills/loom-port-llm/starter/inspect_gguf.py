@@ -365,6 +365,10 @@ if template:
         for name, ok, detail in results:
             print("chat", "OK  " if ok else "SKIP" if ok is None else "FAIL", name, "-", detail)
         cfg["chat"] = chat
+        if arch == "granite" and chat["call_format"] == "hermes":
+            # Granite Vision (greedy, Q4_K_M) writes `<tool_call>{...}` and ends the turn without `</tool_call>`: the call is complete
+            # when its object closes (build.py patch_calls_close_optional)
+            chat["calls_close_optional"] = True
         if chat["call_format"] == "json" and "<|python_tag|>" in tokens:
             # Llama 3.1 opens a call with <|python_tag|> (the template never prints it). Kept in the decoded text
             # (nonspecial) so complete_text stores the turn as generated: the KV row then matches the canonical
