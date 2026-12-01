@@ -19,7 +19,7 @@ one: one lane per 32-value block, llama.cpp's quantize_row_q8_0 / quantize_row_q
 #   vocabulary (FR-Spec / EAGLE-3 style). The converter dequantizes Q6_K (llama.cpp's dequantize_row_q6_K) and re-encodes
 #   Q4_0; the output block g reads input block g (g < split) or g + skip (the tail), so one pass copies both segments.
 SRC = {"bf16": 64, "f16": 64, "q8_0": 34, "bf16e": 2}     # bytes per 32 values of a source the converter reads (bf16e: per element)
-DST = {"q8_0": 34, "q4_0": 18, "q6_k": 210, "f32_copy": 4, "f32_add1": 4, "f32_negexp": 4}   # ... of a prepared format (f32_*: per element)
+DST = {"q8_0": 34, "q4_0": 18, "q5_0": 22, "q6_k": 210, "f32_copy": 4, "f32_add1": 4, "f32_negexp": 4}   # ... of a prepared format (f32_*: per element)
 SRC_SUPER = {"q6_k": 210, "bf16r": 512}       # bytes per 256 values of a source with a row subset (see subset_entry); bf16r: a BF16 head (32-value units)
 
 # Elementwise bf16 -> f32 conversions of a safetensors checkpoint's small tensors (one lane per element; safetensors.py's name map
@@ -131,6 +131,69 @@ def _encode(dst):
     %qo = index.add %oo, %two_o : offset
     %q_view = buffer.view %output[%qo] : buffer -> view<32xi8>
     vector.store %q, %q_view[0] : vector<32xi8>, view<32xi8>
+"""
+    if dst == "q5_0":   # d = m / -16, q = min(31, floor(x / d + 16.5)); byte j of qs: values j (low nibble), j + 16 (high); qh bit j: bit 4 of value j
+        return """    %zero_f = scalar.constant 0.0 : f32
+    %ninf = scalar.constant -3.0e38 : f32
+    %pinf = scalar.constant 3.0e38 : f32
+    %cm16 = scalar.constant -16.0 : f32
+    %one_f = scalar.constant 1.0 : f32
+    %zero_i = scalar.constant 0 : i32
+    %four_i = scalar.constant 4 : i32
+    %hi = vector.reduce<maxnumf> %v, %ninf : vector<32xf32>, f32
+    %lo = vector.reduce<minnumf> %v, %pinf : vector<32xf32>, f32
+    %nlo = scalar.negf %lo : f32
+    %pos = scalar.cmpf oge, %hi, %nlo : f32
+    %m = scf.select %pos, %hi, %lo : f32
+    %d = scalar.divf %m, %cm16 : f32
+    %nz = scalar.cmpf one, %d, %zero_f : f32
+    %inv = scalar.divf %one_f, %d : f32
+    %id = scf.select %nz, %inv, %zero_f : f32
+    %idv = vector.splat %id : vector<32xf32>
+    %off = vector.splatf 16.5 : vector<32xf32>
+    %top = vector.splatf 31.0 : vector<32xf32>
+    %sv = vector.fmaf %v, %idv, %off : vector<32xf32>
+    %cl = vector.minnumf %sv, %top : vector<32xf32>
+    %q = vector.fptosi %cl : vector<32xf32> to vector<32xi8>
+    %m15 = vector.splati 15 : vector<32xi8>
+    %q4 = vector.andi %q, %m15 : vector<32xi8>
+    %ql = vector.slice %q4[0] : vector<32xi8> -> vector<16xi8>
+    %qh = vector.slice %q4[16] : vector<32xi8> -> vector<16xi8>
+    %four = vector.splati 4 : vector<16xi8>
+    %qhs = vector.shli %qh, %four : vector<16xi8>
+    %packed = vector.ori %ql, %qhs : vector<16xi8>
+    %four32 = vector.splati 4 : vector<32xi8>
+    %hb = vector.shrui %q, %four32 : vector<32xi8>
+    %hw = vector.bitcast %hb : vector<32xi8> to vector<8xi32>
+    %s7 = vector.splati 7 : vector<8xi32>
+    %s14 = vector.splati 14 : vector<8xi32>
+    %s21 = vector.splati 21 : vector<8xi32>
+    %t1 = vector.shrui %hw, %s7 : vector<8xi32>
+    %t2 = vector.shrui %hw, %s14 : vector<8xi32>
+    %t3 = vector.shrui %hw, %s21 : vector<8xi32>
+    %u0 = vector.ori %hw, %t1 : vector<8xi32>
+    %u1 = vector.ori %t2, %t3 : vector<8xi32>
+    %u2 = vector.ori %u0, %u1 : vector<8xi32>
+    %m15w = vector.splati 15 : vector<8xi32>
+    %nib = vector.andi %u2, %m15w : vector<8xi32>
+    %sh = vector.iota %zero_i step %four_i : vector<8xi32>
+    %nsh = vector.shli %nib, %sh : vector<8xi32>
+    %qhw = vector.reduce<addi> %nsh, %zero_i : vector<8xi32>, i32
+    %qhv = vector.from_elements %qhw : vector<1xi32>
+    %qhb = vector.bitcast %qhv : vector<1xi32> to vector<4xi8>
+    %dh = scalar.fptrunc %d : f32 to f16
+    %ob = index.constant 22 : offset
+    %two_o = index.constant 2 : offset
+    %six_o = index.constant 6 : offset
+    %oo = index.scale %g, %ob : index, offset -> offset
+    %d_view = buffer.view %output[%oo] : buffer -> view<1xf16>
+    view.store %dh, %d_view[0] : f16, view<1xf16>
+    %ho = index.add %oo, %two_o : offset
+    %h_view = buffer.view %output[%ho] : buffer -> view<4xi8>
+    vector.store %qhb, %h_view[0] : vector<4xi8>, view<4xi8>
+    %qo = index.add %oo, %six_o : offset
+    %q_view = buffer.view %output[%qo] : buffer -> view<16xi8>
+    vector.store %packed, %q_view[0] : vector<16xi8>, view<16xi8>
 """
     # Q4_0: m = the value of largest magnitude, d = m / -8, q = min(15, floor(x / d + 8.5)); byte j holds values
     # j (low nibble) and j + 16 (high nibble)
