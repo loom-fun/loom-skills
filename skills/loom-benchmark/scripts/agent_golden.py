@@ -379,7 +379,8 @@ def main():
             if not m.get("tool_calls"):
                 break
             for c in m["tool_calls"]:
-                msgs.append({"role": "tool", "tool_call_id": c["id"], "content": run_tool(c)})
+                msgs.append({"role": "tool", "tool_call_id": c["id"], "name": c["function"]["name"],
+                             "content": run_tool(c)})
     print(f"{len(turns)} turns, {failures} failing; final answer: {(msgs[-1].get('content') or '')[:200]!r}")
     if a.out:
         json.dump({"turns": turns, "messages": msgs}, open(a.out, "w"), indent=1)

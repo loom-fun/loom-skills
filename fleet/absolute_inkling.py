@@ -30,7 +30,7 @@ def plan():
         runner = "r9700" if gpu == "radeon-r9700" else "strix"
         mem = card.gpu_memory(info, facts["memory_bytes"], gpu)
         assert mem and mem > 0
-        steps = ["sampling-contract:fun"]
+        steps = ["gates:fun:full"]
         job = {"name": uplift.JOB, "card": pin, "runner": runner, "memory_bytes": mem, "sdk": "0.3.0",
                "steps": steps, "variants": [{"name": "fun", "card": pin, "sdk": "card"},
                                             {"name": "funnd", "card": pin, "sdk": "card", "execution": {"draft_depth": 0}}]}
@@ -47,12 +47,12 @@ def collect(out):
     gpu = os.environ["UPLIFT_DEVICE"]
     assert (out / "card_revision.txt").read_text().strip() == f"{REPO}@{REV}"
     summary = uplift.load(out / "summary.json")
+    data = uplift.load(out / "gates_fun/gates.json")
     report = {"device": gpu, "repo": REPO, "revision": REV, "runner": summary["runner"],
-              "sdk": "0.3.0", "explicit_sampling_contract": summary["results"]["sampling-contract:fun"],
-              "checks": (out / "sampling_contract_fun.log").read_text().splitlines()}
-    uplift.write(out.parent / "sampling-contract.json", report)
+              "sdk": "0.3.0", "gates": data, "comparison_available": False}
+    uplift.write(out.parent / "corrected-gates.json", report)
     print(json.dumps(report))
-    return report["explicit_sampling_contract"] != "PASS"
+    return data["verdict"] != "PASS"
 
 
 if __name__ == "__main__":
