@@ -163,7 +163,10 @@ def meta_for(cfg, gguf_dir):
     m = {"variant": VARIANTS[False, False][0], "preset": VARIANTS[False, False][1],
          "memory": memory(cfg, mtp if have_mtp else None, mmproj if have_vis else None),
          "sdk": SDK, "prefill_capacity": cfg.get("prefill_capacity") or 4096,
-         "serve": {"args": ["--pool_backing=fixed"], "committed_bytes": 97000000000}}
+         "serve": {"args": ["--pool_backing=fixed"], "committed_bytes": 97000000000},
+         # the templates' chat program (shared/program/text/qwen3_8/chat.loom) starts with thinking off unless the request
+         # sets enable_thinking, while the Jinja template (llama.cpp, the goldens) starts on: the gates request it explicitly
+         "loom_thinking_default": False}
     if have_mtp:
         m["mtp_variant"], m["mtp_preset"] = VARIANTS[True, False]
     if have_vis:
