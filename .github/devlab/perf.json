@@ -1,47 +1,17 @@
 {
- "_comment": "R9700 per-model measurement (r9700_jobs.py): one job per model on one R9700 runner; loom-fun-staging card, llama.cpp ROCm b1375 + Vulkan b12211 with the matched drafting, reduced-context models served at served_context. Does not fit: none",
- "runner": "r9700",
- "memory_bytes": 34000000000,
+ "_comment": "Granite Vision 5.0 4B card performance (loom-fleet publish.md step 3.3): Loom with the card's programs and llama.cpp ROCm b1393 with the matched drafting (none: the card does not draft), same Strix Halo runner; plus the Vulkan b12211 baseline job.",
  "llama_spec": "matched",
- "jobs": [
-  {
-   "name": "unsloth-qwen3-0-6b-loom",
-   "card": "loom-fun/unsloth-Qwen3-0.6B-loom",
-   "kit": null,
-   "llamacpp": "b1375",
-   "llamacpp_vulkan": "b12211",
-   "memory_bytes_r9700": 17000000000,
-   "variants": [
-    {
-     "name": "card",
-     "build": {}
-    },
-    {
-     "name": "nodraft",
-     "build": {},
-     "execution": {
-      "draft_depth": 0
-     }
-    }
-   ],
-   "steps": [
-    "func:card",
-    "ktest:card",
-    "gates:card:dev",
-    "perf:card:3",
-    "perf:card:3:long",
-    "c4:nodraft",
-    "llama@rocm.np1:3",
-    "llama@rocm.np1:3:long",
-    "llamac4@rocm.nodraft",
-    "llama@vulkan.np1:3",
-    "llama@vulkan.np1:3:long",
-    "llamac4@vulkan.perslot.nodraft"
-   ]
-  }
- ],
- "card": "loom-fun/unsloth-Qwen3-0.6B-loom",
+ "card": "loom-fun/ibm-granite-granite-vision-5.0-4b-loom",
+ "memory_bytes": 23000000000,
  "kit": null,
- "llamacpp": "b1375",
- "llamacpp_vulkan": "b12211"
+ "llamacpp": "b1393",
+ "jobs": [
+  {"name": "granite-vision-5-card", "card": "loom-fun/ibm-granite-granite-vision-5.0-4b-loom", "kit": null, "llamacpp": "b1393", "memory_bytes": 23000000000,
+   "variants": [{"name": "card", "build": {}}],
+   "steps": ["perf:card:1", "perf:card:1", "perf:card:1", "perf:card:1:long", "perf:card:1:long", "perf:card:1:long", "c4:card",
+             "llama@rocm.np1:3", "llama@rocm.np1:3:long", "llamac4@rocm.nodraft"]},
+  {"name": "granite-vision-5-vulkan", "card": "loom-fun/ibm-granite-granite-vision-5.0-4b-loom", "kit": null, "llamacpp": "b1393", "llamacpp_vulkan": "b12211", "memory_bytes": 23000000000,
+   "variants": [{"name": "card", "build": {}}],
+   "steps": ["llama@vulkan.np1:2", "llama@vulkan.np1:2:long", "llamac4@vulkan.perslot.nodraft"]}
+ ]
 }
