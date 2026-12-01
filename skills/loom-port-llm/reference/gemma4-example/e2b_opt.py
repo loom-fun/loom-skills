@@ -26,6 +26,11 @@ Decode/verify launch fusions (bit-exact; only the int8-matvec decode branches ch
                         once (b128 loads, staged in LDS), S^T = K Q^T and O^T += V^T P^T on 16x16x16 f16 WMMA for all
                         8 heads x tokens. 16-key page-aligned splits; a token's result does not depend on its span.
                         gfx12 keeps the scalar kernels (`_rdna4` twins). GD512_WMMA_BMIN: min 16-key blocks per split (2).
+Prefill producer fusions (lane L6; GEMM epochs of @llm_advance; bit-exact; see section 8):
+  NORM_S_RS=1           layer-end g_post_add_norm_s_lv writes the next layer's h16 + row scales (no f32 h, no row-scale pass)
+  POST_ADD_RS=1         post-FFN g_post_add_lv writes the PLE inp_gate GEMM's h16 + row scales (no row-scale re-read of x)
+  PLE_GATE_RS=1         g_ple_gate_lv writes the PLE proj GEMM's o16 + row scales (no gated f32 pg, no row-scale pass)
+  ATTN_O16=1            prefill attention stores o as f16 into %o16 + g_unit_scales_lv (no f32 o, no row-scale pass)
 """
 import os
 import re
@@ -2961,4 +2966,434 @@ def apply_all(text, cfg, pos_bytes):
     text = gd_short_split(text, cfg)
     text = gd512_smax(text)
     text = gd512_wmma(text, pos_bytes)
+    text = prefill_rs_fuse(text, cfg)
     return text
+
+
+# ======================================================================================================================
+# 8. Prefill producer fusions (lane L6; GEMM epochs of @llm_advance only, bit-exact): the f16 copy + row scale the next
+#    GEMM reads is written by the kernel that produces the row, instead of a separate g_row_scale_f16_live_lv pass.
+# ======================================================================================================================
+#   NORM_S_RS=1    layer-end g_post_add_norm_s_lv + the next layer's row scale of %h -> g_post_add_norm_s_rs_noh_lv (x, h16, scales;
+#                  the f32 %h row is not stored: no GEMM-epoch launch reads it before the next norm rewrites it)
+#   POST_ADD_RS=1  post-FFN g_post_add_lv + the PLE inp_gate GEMM's row scale of %x -> g_post_add_rs_lv (x, h16, scales)
+#   PLE_GATE_RS=1  g_ple_gate_lv + the PLE proj GEMM's row scale of %pg -> g_ple_gate_rs_lv (o16, scales; gated f32 %pg not stored)
+#   ATTN_O16=1     prefill attention (flash2, flash2 partial, listed combine; d256 + d512) stores o as f16 into %o16 and
+#                  g_unit_scales_lv writes the o-proj GEMM's scales (1, 1) live / (0, 0) padding instead of f32 %o + the row scale.
+#                  Exact: o is a softmax average of RMS-normed V rows (no weight), |o| <= sqrt(head_dim) <= 22.7 < 8192, so
+#                  g_row_scale_f16 would compute scale 1 and f16(o) for every live row.
+def _adv_span(text):
+    a = re.search(r"(?m)^command\.def public (?:target\(@\w+\) )?@llm_advance\(", text).start()
+    b = text.find("\ncommand.def ", a + 10)
+    return a, (len(text) if b < 0 else b + 1)
+
+
+def _ctx_safe(lines):
+    """Per line: True when it only runs in non-GEMM (decode / < 64-row) epochs: under `scf.if %single` then or
+    the else branch of `scf.if %mm` / `scf.if %gemm`."""
+    stack, out = [], []
+    for line in lines:
+        s = line.strip()
+        mi = re.match(r"scf\.if (%\w+) \{$", s)
+        if mi:
+            stack.append([mi.group(1), "then"])
+        elif s == "} else {" and stack:
+            stack[-1][1] = "else"
+        elif s == "}" and stack:
+            stack.pop()
+        out.append(any((c == "%single" and br == "then") or (c in ("%mm", "%gemm") and br == "else") for c, br in stack))
+    return out
+
+
+def _dead_after(lines, start, buf, writes):
+    """True when no GEMM-epoch launch reads `buf` from lines[start:] before one that rewrites it (`writes(line)`:
+    True = rewrites it, None = neither reads nor writes it, False = reads it)."""
+    safe = _ctx_safe(lines)
+    use = re.compile(re.escape(buf) + r"(?![\w])")
+    for k in range(start, len(lines)):
+        s = lines[k].strip()
+        if safe[k] or not s.startswith(("kernel.launch", "template.apply")) or not use.search(s.split(" : ")[0]):
+            continue
+        w = writes(s)
+        if w is None:
+            continue
+        return bool(w)
+    return True
+
+
+def _expo(text):
+    """Exponent code of g_row_scale_f16_live_lv (max |x| -> %scale, %inverse) for a live row."""
+    k = _kernel_text(text, "g_row_scale_f16_live_lv")
+    e = k[k.index("  %bits = scalar.bitcast %maximum : f32 to i32\n"):k.index("  %scale4 = vector.splat")]
+    sel = "  %scale = scf.select %row_live, %scale_l, %zero_f : f32\n  %inverse = scf.select %row_live, %inverse_l, %zero_f : f32\n"
+    assert sel in e, e
+    return e.replace(sel, "").replace("%scale_l", "%scale").replace("%inverse_l", "%inverse")
+
+
+_DEAD_SCALES = """  }} else {{
+    %rz_lane = kernel.workitem.id<x> : index
+    %rz_c0 = index.constant 0 : index
+    %rz_c1 = index.constant 1 : index
+    %rz_first = index.cmp eq, %rz_lane, %rz_c0 : index
+    scf.if %rz_first {{
+      %rz_o = index.constant 0 : offset
+      %rz_zf = scalar.constant 0.0 : f32
+      %rz_s = buffer.view %scales[%rz_o] : buffer -> view<[%tokens]x2xf32>
+      view.store %rz_zf, %rz_s[{tok}, %rz_c0] : f32, view<[%tokens]x2xf32>
+      view.store %rz_zf, %rz_s[{tok}, %rz_c1] : f32, view<[%tokens]x2xf32>
+    }}
+  }}
+  kernel.return
+}}
+"""
+
+_SCALE_STORE = """  %rs_c0 = index.constant 0 : index
+  %rs_c1 = index.constant 1 : index
+  %rs_first = index.cmp eq, %lane, %rs_c0 : index
+  scf.if %rs_first {{
+    %rs_o = index.constant 0 : offset
+    %rs_s = buffer.view %scales[%rs_o] : buffer -> view<[%tokens]x2xf32>
+    view.store %scale, %rs_s[{tok}, %rs_c0] : f32, view<[%tokens]x2xf32>
+    view.store %inverse, %rs_s[{tok}, %rs_c1] : f32, view<[%tokens]x2xf32>
+  }}
+"""
+
+
+def _norm_s_rs_kernel(text, H):
+    k = _kernel_text(text, "g_post_add_norm_s_lv")
+    G = H // 32
+    k = k.replace('export("g_post_add_norm_s_lv") @g_post_add_norm_s_lv(', 'export("g_post_add_norm_s_rs_noh_lv") @g_post_add_norm_s_rs_noh_lv(', 1)
+    sig = "%w_next: buffer, %h: buffer, %lscale: buffer, %lv_info: buffer) {"
+    assert sig in k
+    k = k.replace(sig, "%w_next: buffer, %lscale: buffer, %lv_info: buffer, %scales: buffer, %h16: buffer) {", 1)
+    tail = k[k.rindex("  scf.if %active {"):]
+    old_body = f"""  scf.if %active {{
+    %bl = index.assume %lane [range(%lane, 0, {G - 1})] : index
+    %wn = vector.load %w_next_view[%bl, %c0] : view<{G}x32xf32> -> vector<32xf32>
+    %xnn = vector.mulf %xn, %xinvs : vector<32xf32>
+    %hv = vector.mulf %xnn, %wn : vector<32xf32>
+    %h_view = buffer.view %h[%zero] : buffer -> view<[%tokens]x{G}x32xf32>
+    vector.store %hv, %h_view[%token, %bl, %c0] : vector<32xf32>, view<[%tokens]x{G}x32xf32>
+  }}
+  }}
+  kernel.return
+}}
+"""
+    assert tail == old_body, tail
+    new = f"""  %hfin = scf.if %active -> (vector<32xf32>) {{
+    %bl = index.assume %lane [range(%lane, 0, {G - 1})] : index
+    %wn = vector.load %w_next_view[%bl, %c0] : view<{G}x32xf32> -> vector<32xf32>
+    %xnn = vector.mulf %xn, %xinvs : vector<32xf32>
+    %hv = vector.mulf %xnn, %wn : vector<32xf32>
+    scf.yield %hv : vector<32xf32>
+  }} else {{
+    scf.yield %zero32 : vector<32xf32>
+  }}
+  %habs = vector.absf %hfin : vector<32xf32>
+  %hlocal = vector.reduce<maxnumf> %habs, %zero_f : vector<32xf32>, f32
+  %maximum = kernel.workgroup.reduce<maxnumf> %hlocal : f32
+{_expo(text)}  %scale32 = vector.splat %scale : vector<32xf32>
+  scf.if %active {{
+    %bl16 = index.assume %lane [range(%lane, 0, {G - 1})] : index
+    %hsv = vector.mulf %hfin, %scale32 : vector<32xf32>
+    %h16v = vector.fptrunc %hsv : vector<32xf32> to vector<32xf16>
+    %h16_view = buffer.view %h16[%zero] : buffer -> view<[%tokens]x{G}x32xf16>
+    vector.store %h16v, %h16_view[%token, %bl16, %c0] : vector<32xf16>, view<[%tokens]x{G}x32xf16>
+  }}
+{_SCALE_STORE.format(tok="%token")}{_DEAD_SCALES.format(tok="%token")}"""
+    return ("// NORM_S_RS (e2b_opt.py): g_post_add_norm_s_lv + g_row_scale_f16_live_lv of its h row, no f32 h store (bit-exact).\n"
+            + k[:k.rindex("  scf.if %active {")] + new)
+
+
+def _post_add_rs_kernel(text, H, post_eps):
+    assert H % 256 == 0
+    n = H // 256
+    L = []
+    for i in range(n):
+        L.append(f"""    %ci{i} = index.constant {256 * i} : index
+    %cv{i} = index.add %lane, %ci{i} : index
+    %c{i} = index.assume %cv{i} [range(%cv{i}, {256 * i}, {256 * i + 255})] : index
+    %y{i} = view.load %y_view[%token, %c{i}] : view<[%tokens]x{H}xf32> -> f32""")
+    acc = "%zero_f"
+    for i in range(n):
+        L.append(f"    %acc{i} = scalar.fmaf %y{i}, %y{i}, {acc} : f32")
+        acc = f"%acc{i}"
+    L.append(f"""    %py_sum = kernel.workgroup.reduce<addf> {acc} : f32
+    %count = scalar.constant {float(H)!r} : f32
+    %py_mean = scalar.divf %py_sum, %count : f32
+    %peps = scalar.constant {post_eps!r} : f32
+    %py_st = scalar.addf %py_mean, %peps : f32
+    %py_inv = scalar.rsqrtf %py_st : f32""")
+    mx = "%zero_f"
+    for i in range(n):
+        L.append(f"""    %pw{i} = view.load %pw_view[%c{i}] : view<{H}xf32> -> f32
+    %x{i} = view.load %x_view[%token, %c{i}] : view<[%tokens]x{H}xf32> -> f32
+    %yn{i} = scalar.mulf %y{i}, %py_inv : f32
+    %ys{i} = scalar.mulf %yn{i}, %pw{i} : f32
+    %res{i} = scalar.addf %x{i}, %ys{i} : f32
+    view.store %res{i}, %x_view[%token, %c{i}] : f32, view<[%tokens]x{H}xf32>
+    %ab{i} = scalar.absf %res{i} : f32
+    %mx{i} = scalar.maxnumf %ab{i}, {mx} : f32""")
+        mx = f"%mx{i}"
+    L.append(f"    %maximum = kernel.workgroup.reduce<maxnumf> {mx} : f32")
+    L.append("".join("  " + ln + "\n" for ln in _expo(text).rstrip("\n").split("\n")).rstrip("\n"))
+    for i in range(n):
+        L.append(f"""    %hs{i} = scalar.mulf %res{i}, %scale : f32
+    %hh{i} = scalar.fptrunc %hs{i} : f32 to f16
+    view.store %hh{i}, %h16_view[%token, %c{i}] : f16, view<[%tokens]x{H}xf16>""")
+    body = "\n".join(L)
+    return f"""// POST_ADD_RS (e2b_opt.py): g_post_add_lv + g_row_scale_f16_live_lv of the updated x row (bit-exact: the same per-lane fma order).
+kernel.def export("g_post_add_rs_lv") @g_post_add_rs_lv(%tokens: index) {{
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%tokens, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+}} launch(%tokens_arg: index, %y: buffer, %pw: buffer, %x: buffer, %info: buffer, %scales: buffer, %h16: buffer) {{
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
+  %token_id = kernel.workgroup.id<x> : index
+  %token = index.assume %token_id [range(%token_id, 0, 2147483646), lt(%token_id, %tokens)] : index
+  %lane_id = kernel.workitem.id<x> : index
+  %lane = index.assume %lane_id [range(%lane_id, 0, 255)] : index
+  %zero = index.constant 0 : offset
+  %zero_f = scalar.constant 0.0 : f32
+  %lv_c0 = scalar.constant 0 : i32
+  %lv_iv = buffer.view %info[%zero] : buffer -> view<[%tokens]x4xi32>
+  %lv_l = view.load %lv_iv[%token, 2] : view<[%tokens]x4xi32> -> i32
+  %lv_ok = scalar.cmpi ne, %lv_l, %lv_c0 : i32
+  scf.if %lv_ok {{
+    %y_view = buffer.view %y[%zero] : buffer -> view<[%tokens]x{H}xf32>
+    %pw_view = buffer.view %pw[%zero] : buffer -> view<{H}xf32>
+    %x_view = buffer.view %x[%zero] : buffer -> view<[%tokens]x{H}xf32>
+    %h16_view = buffer.view %h16[%zero] : buffer -> view<[%tokens]x{H}xf16>
+{body}
+{_SCALE_STORE.format(tok="%token")}{_DEAD_SCALES.format(tok="%token")}"""
+
+
+def _ple_gate_rs_kernel(text):
+    k = _kernel_text(text, "g_ple_gate_lv")
+    k = k.replace('export("g_ple_gate_lv") @g_ple_gate_lv(', 'export("g_ple_gate_rs_lv") @g_ple_gate_rs_lv(', 1)
+    sig = "%pg: buffer, %ple: buffer, %lv_info: buffer) {"
+    assert sig in k
+    k = k.replace(sig, "%pg: buffer, %ple: buffer, %lv_info: buffer, %scales: buffer, %o16: buffer) {", 1)
+    m = re.search(r"%pg_view = buffer\.view %pg\[%zero\] : buffer -> view<\[%tokens\]x(\d+)xf32>", k)
+    P = int(m.group(1))
+    assert P == 256 and "workgroup_size(%c256, %c1, %c1)" in k, "g_ple_gate_rs_lv: one lane per PLE column"
+    old = f"  view.store %r, %pg_view[%token, %lane] : f32, view<[%tokens]x{P}xf32>\n  }}\n  kernel.return\n}}\n"
+    assert k.endswith(old), k[-200:]
+    new = f"""  %rg_zf = scalar.constant 0.0 : f32
+  %rg_a = scalar.absf %r : f32
+  %rg_l = scalar.maxnumf %rg_a, %rg_zf : f32
+  %maximum = kernel.workgroup.reduce<maxnumf> %rg_l : f32
+{_expo(text)}  %rg_s = scalar.mulf %r, %scale : f32
+  %rg_h = scalar.fptrunc %rg_s : f32 to f16
+  %o16_view = buffer.view %o16[%zero] : buffer -> view<[%tokens]x{P}xf16>
+  view.store %rg_h, %o16_view[%token, %lane] : f16, view<[%tokens]x{P}xf16>
+{_SCALE_STORE.format(tok="%token")}{_DEAD_SCALES.format(tok="%token")}"""
+    return ("// PLE_GATE_RS (e2b_opt.py): g_ple_gate_lv + g_row_scale_f16_live_lv of the gated row; the f32 row is not stored (bit-exact).\n"
+            + k[:-len(old)] + new)
+
+
+UNIT_SCALES = """// ATTN_O16 (e2b_opt.py): row scales (1, 1) per live row, (0, 0) per padding row, for an f16 operand stored unscaled.
+kernel.def export("g_unit_scales_lv") @g_unit_scales_lv(%tokens: index) {
+  %c1 = index.constant 1 : index
+  %c255 = index.constant 255 : index
+  %c256 = index.constant 256 : index
+  %tpad = index.add %tokens, %c255 : index
+  %wgs = index.div %tpad, %c256 : index
+  kernel.launch.config workgroups(%wgs, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+} launch(%tokens_arg: index, %info: buffer, %scales: buffer) {
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
+  %wg = kernel.workgroup.id<x> : index
+  %lane_id = kernel.workitem.id<x> : index
+  %lane = index.assume %lane_id [range(%lane_id, 0, 255)] : index
+  %c256 = index.constant 256 : index
+  %base = index.mul %wg, %c256 : index
+  %row_v = index.add %base, %lane : index
+  %ok = index.cmp ult, %row_v, %tokens : index
+  scf.if %ok {
+    %row = index.assume %row_v [lt(%row_v, %tokens)] : index
+    %zero = index.constant 0 : offset
+    %c0 = index.constant 0 : index
+    %c1i = index.constant 1 : index
+    %iv = buffer.view %info[%zero] : buffer -> view<[%tokens]x4xi32>
+    %lw = view.load %iv[%row, 2] : view<[%tokens]x4xi32> -> i32
+    %dz = scalar.constant 0 : i32
+    %live = scalar.cmpi ne, %lw, %dz : i32
+    %one = scalar.constant 1.0 : f32
+    %zf = scalar.constant 0.0 : f32
+    %s = scf.select %live, %one, %zf : f32
+    %sv = buffer.view %scales[%zero] : buffer -> view<[%tokens]x2xf32>
+    view.store %s, %sv[%row, %c0] : f32, view<[%tokens]x2xf32>
+    view.store %s, %sv[%row, %c1i] : f32, view<[%tokens]x2xf32>
+  }
+  kernel.return
+}
+"""
+
+
+def _o16_kernel(ktext):
+    """<attention kernel>_o16: every store into %out goes to an f16 view (f32 fragments narrow on store; scalar / vector
+    stores fptrunc first, round to nearest even like g_row_scale_f16's vector.fptrunc)."""
+    m = re.match(r'kernel\.def (?:target\(@\w+\) )?export\("(\w+)"\) @(\w+)\(', ktext)
+    name = m.group(1)
+    nn = name[:-len("_rdna4")] + "_o16_rdna4" if name.endswith("_rdna4") else name + "_o16"
+    k = ktext.replace(f'export("{name}") @{name}(', f'export("{nn}") @{nn}(', 1)
+    views = re.findall(r"(?m)^\s*(%\w+) = buffer\.view %out\[(%\w+)\] : buffer -> view<([^>]*?)xf32((?:, %\w+)?)>$", k)
+    assert views and len(re.findall(r"buffer\.view %out\[", k)) == len(views), name
+    n = [0]
+    for v, off, shape, lay in views:
+        vt, nt = f"view<{shape}xf32{lay}>", f"view<{shape}xf16{lay}>"
+        k = k.replace(f"{v} = buffer.view %out[{off}] : buffer -> {vt}", f"{v} = buffer.view %out[{off}] : buffer -> {nt}", 1)
+        if off not in ("%origin", "%zero"):   # byte offset = element index * 4 -> * 2
+            mm = re.search(rf"(?m)^(\s*){re.escape(off)} = index\.scale (%\w+), (%\w+) : index, offset -> offset$", k)
+            assert mm and re.search(rf"(?m)^\s*{re.escape(mm.group(3))} = index\.constant 4 : offset$", k), (name, off)
+            two = f"%o16_two{v[1:]}"
+            k = k[:mm.start()] + f"{mm.group(1)}{two} = index.constant 2 : offset\n{mm.group(1)}{off} = index.scale {mm.group(2)}, {two} : index, offset -> offset" + k[mm.end():]
+        vre = re.escape(v)
+        k, nf = re.subn(rf"(?m)^(\s*vector\.fragment\.store<result> %\w+, {vre}\[[^\]]*\] shape \[[^\]]*\] : vector<8xf32>, ){re.escape(vt)}$", rf"\g<1>{nt}", k)
+
+        def sst(mm):
+            n[0] += 1
+            h = f"%o16_h{n[0]}"
+            return f"{mm.group(1)}{h} = scalar.fptrunc {mm.group(2)} : f32 to f16\n{mm.group(1)}view.store {h}, {v}[{mm.group(3)}] : f16, {nt}"
+        k, ns = re.subn(rf"(?m)^(\s*)view\.store (%\w+), {vre}\[([^\]]*)\] : f32, {re.escape(vt)}$", sst, k)
+
+        def vst(mm):
+            n[0] += 1
+            h = f"%o16_h{n[0]}"
+            return (f"{mm.group(1)}{h} = vector.fptrunc {mm.group(2)} : vector<{mm.group(4)}xf32> to vector<{mm.group(4)}xf16>\n"
+                    f"{mm.group(1)}vector.store {h}, {v}[{mm.group(3)}] : vector<{mm.group(4)}xf16>, {nt}")
+        k, nv = re.subn(rf"(?m)^(\s*)vector\.store (%\w+), {vre}\[([^\]]*)\] : vector<(\d+)xf32>, {re.escape(vt)}$", vst, k)
+        assert nf + ns + nv > 0, (name, v)
+        assert not [ln for ln in k.split("\n") if f"{v}[" in ln and (vt in ln or "view.load" in ln or "vector.load" in ln)], (name, v)
+    return f"// ATTN_O16 (e2b_opt.py): {name} storing o as f16 (unit row scale; see g_unit_scales_lv).\n" + k
+
+
+_RS_LAUNCH = r"kernel\.launch @g_row_scale_f16_live_lv\[%t\]\(%t, %info, (%\w+), {buf}, {s}, {h16}\) : \[index\]\(index, buffer, index, buffer, buffer, buffer\)$"
+
+
+def _rs_block(lines, j, buf, s, h16):
+    """lines[j] opens `scf.if %mm {{ g_row_scale_f16_live_lv(buf -> s, h16) }} [else {{ ... }}]`: (width var, end) or None."""
+    if j >= len(lines) or lines[j].strip() != "scf.if %mm {":
+        return None
+    m = re.match(_RS_LAUNCH.format(buf=re.escape(buf), s=re.escape(s), h16=re.escape(h16)), lines[j + 1].strip())
+    if not m:
+        return None
+    els, end = _if_block(lines, j)
+    if (els if els is not None else end) != j + 2:
+        return None
+    return m.group(1), end
+
+
+def _gemm_skip(lines, j, end, launch=None):
+    """Replace the row-scale block lines[j..end] by `scf.if %gemm { [launch] } else { <block> }`."""
+    ind = re.match(r"\s*", lines[j]).group(0)
+    new = [f"{ind}scf.if %gemm {{"] + ([f"{ind}  {launch}"] if launch else []) + [f"{ind}}} else {{"]
+    new += ["  " + ln for ln in lines[j:end + 1]] + [f"{ind}}}"]
+    lines[j:end + 1] = new
+
+
+def _skip_comments(lines, j):
+    while j < len(lines) and lines[j].strip().startswith("//"):
+        j += 1
+    return j
+
+
+def prefill_rs_fuse(text, cfg):
+    on = {s: _on(s) for s in ("ATTN_O16", "NORM_S_RS", "POST_ADD_RS", "PLE_GATE_RS")}
+    if on["ATTN_O16"] and (not cfg.get("v_norm") or cfg.get("attn_gate") or cfg.get("attn_sinks")):
+        print("e2b_opt prefill_rs_fuse: ATTN_O16 needs RMS-normed V and no output gate (|o| < 8192), skipped")
+        on["ATTN_O16"] = False
+    if not any(on.values()):
+        return text
+    H = cfg["hidden"]
+    post_eps = cfg.get("post_norm_eps", cfg.get("rms_eps", 1e-6))
+    a, b = _adv_span(text)
+    lines = text[a:b].split("\n")
+    cnt = {s: 0 for s in on}
+    o16k = set()
+    i = 0
+    while i < len(lines):
+        s = lines[i].strip()
+        if s != "scf.if %gemm {":
+            i += 1
+            continue
+        els, end = _if_block(lines, i)
+        then = [ln.strip() for ln in lines[i + 1:(els if els is not None else end)]]
+        j = _skip_comments(lines, end + 1)
+        # ATTN_O16: `scf.if %gemm { flash2 / partial / listed split + combine -> %o } else { ... }` then row_scale(%o)
+        if on["ATTN_O16"] and then and all(re.match(r"kernel\.launch @(g_attention_flash2\w*|g16d\d+_attention_(split|combine)_listed)\[", t) for t in then):
+            rs = _rs_block(lines, j, "%o", "%s_o", "%o16")
+            writers = [k for k in range(i + 1, els) if re.search(r", %o\) : ", lines[k])]
+            if rs and writers and _dead_after(lines, rs[1] + 1, "%o", lambda t: bool(re.search(r"attention\w*\[.*, %o\) : ", t))):
+                for k in writers:
+                    mk = re.search(r"kernel\.launch @(\w+)\[", lines[k])
+                    assert mk.group(1).startswith("g_attention_flash2") or mk.group(1).endswith("_combine_listed"), lines[k]
+                    o16k.add(mk.group(1))
+                    lines[k] = lines[k].replace(f"@{mk.group(1)}[", f"@{mk.group(1)}_o16[", 1).replace(", %o) : ", ", %o16) : ", 1)
+                _gemm_skip(lines, j, rs[1], "kernel.launch @g_unit_scales_lv[%t](%t, %info, %s_o) : [index](index, buffer, buffer)")
+                cnt["ATTN_O16"] += 1
+            i = end + 1
+            continue
+        if len(then) != 1:
+            i += 1
+            continue
+        # NORM_S_RS: layer-end norm writing %h, then the next layer's row scale of %h
+        m = re.match(r"kernel\.launch @g_post_add_norm_s_lv\[%t\]\(%t, %y, (%\w+), %x, (%\w+), %h, (%\w+), %info\) : ", then[0])
+        if on["NORM_S_RS"] and m:
+            rs = _rs_block(lines, j, "%h", "%s_h", "%h16")
+            if rs and rs[0] == "%nH" and _dead_after(lines, rs[1] + 1, "%h", lambda t: None if "_noh" in t else (True if re.match(r"kernel\.launch @g_post_add_norm", t) else False)):
+                ind = re.match(r"\s*", lines[i + 1]).group(0)
+                lines[i + 1] = (f"{ind}kernel.launch @g_post_add_norm_s_rs_noh_lv[%t](%t, %y, {m.group(1)}, %x, {m.group(2)}, {m.group(3)}, %info, %s_h, %h16) : "
+                                f"[index](index, buffer, view<{H}xf32>, buffer, view<{H}xf32>, view<1xf32>, buffer, buffer, buffer)")
+                _gemm_skip(lines, j, rs[1])
+                cnt["NORM_S_RS"] += 1
+        # POST_ADD_RS: post-FFN residual add, then the PLE inp_gate GEMM's row scale of %x
+        m = re.match(r"kernel\.launch @g_post_add_lv\[%t\]\(%t, %y, (%\w+), %x, %info\) : ", then[0])
+        if on["POST_ADD_RS"] and m:
+            rs = _rs_block(lines, j, "%x", "%s_h", "%h16")
+            if rs and rs[0] == "%nH":
+                ind = re.match(r"\s*", lines[i + 1]).group(0)
+                lines[i + 1] = (f"{ind}kernel.launch @g_post_add_rs_lv[%t](%t, %y, {m.group(1)}, %x, %info, %s_h, %h16) : "
+                                f"[index](index, buffer, view<{H}xf32>, buffer, buffer, buffer, buffer)")
+                _gemm_skip(lines, j, rs[1])
+                cnt["POST_ADD_RS"] += 1
+        # PLE_GATE_RS: gelu gate of the inp_gate GEMM output, then the proj GEMM's row scale of %pg
+        m = re.match(r"kernel\.launch @g_ple_gate_lv\[%t\]\(%t, (%\w+), %pg, %ple, %info\) : ", then[0])
+        if on["PLE_GATE_RS"] and m:
+            rs = _rs_block(lines, j, "%pg", "%s_o", "%o16")
+            if rs and _dead_after(lines, rs[1] + 1, "%pg", lambda t: bool(re.match(r"kernel\.launch @g_gemm_f32_store\w*\[.*, %pg\)$", t.split(" : ")[0]))):
+                ind = re.match(r"\s*", lines[i + 1]).group(0)
+                lines[i + 1] = (f"{ind}kernel.launch @g_ple_gate_rs_lv[%t](%t, {m.group(1)}, %pg, %ple, %info, %s_o, %o16) : "
+                                f"[index](index, index, buffer, buffer, buffer, buffer, buffer)")
+                _gemm_skip(lines, j, rs[1])
+                cnt["PLE_GATE_RS"] += 1
+        i += 1
+    text = text[:a] + "\n".join(lines) + text[b:]
+    ks = []
+    if cnt["ATTN_O16"]:
+        for kn in sorted(o16k):   # the gfx12 twin K_rdna4 (dual_target.py) becomes K_o16_rdna4
+            ks.append(_o16_kernel(_kernel_text_any(text, kn)))
+            if _kernel_exists(text, kn + "_rdna4"):
+                ks.append(_o16_kernel(_kernel_text_any(text, kn + "_rdna4")))
+        ks.append(UNIT_SCALES)
+    if cnt["NORM_S_RS"]:
+        ks.append(_norm_s_rs_kernel(text, H))
+    if cnt["POST_ADD_RS"]:
+        ks.append(_post_add_rs_kernel(text, H, post_eps))
+    if cnt["PLE_GATE_RS"]:
+        ks.append(_ple_gate_rs_kernel(text))
+    if ks:
+        text = _insert_kernels(text, [k + "\n" for k in ks])
+    print(f"e2b_opt prefill_rs_fuse: {cnt}, o16 kernels {sorted(o16k)}")
+    return text
+
+
+def _kernel_exists(text, name):
+    return re.search(r'(?m)^kernel\.def (?:target\(@\w+\) )?export\("' + name + r'"\)', text) is not None
+
+
+def _kernel_text_any(text, name):
+    m = re.search(r'(?m)^kernel\.def (?:target\(@\w+\) )?export\("' + name + r'"\)', text)
+    assert m, name
+    b = text.index("\n  kernel.return\n}\n", m.start()) + len("\n  kernel.return\n}\n")
+    return text[m.start():b]
