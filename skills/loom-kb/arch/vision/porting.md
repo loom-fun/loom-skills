@@ -29,10 +29,13 @@ What happens (all generated, nothing per model):
   attention on WMMA (`attention_seg_wmma`, VISION_ATTN_WMMA) 3.1 -> 1.2 ms per layer. Whole Granite encoder
   1.06-1.5 s -> 0.20 s (kbench 46565556630); image TTFT, same runner, shapes / chart / photo: 1248 / 1907 / 1932 ms
   -> 488 / 653 / 648 ms before the WMMA attention, llama.cpp ROCm b1393 654 / 955 / 963 ms (run 46564220298).
-  Same switches on other families' cards (run 46564075674): Qwen3.5-9B image TTFT -19 / -17 / -8 %, Qwen2.5-VL-7B
-  -18 / -18 / -15 %, gemma4v tie (its patch embedding is a small share). Open: the generic full-image attention
-  (`gen_vision.attention`, scalar) still dominates large images on qwen3vl / gemma4v (Qwen3.5-9B photo 10.8 s,
-  gemma-4-E4B photo 8.1 s TTFT): `attention_seg_wmma` extended to one runtime-sized segment is the next lever there.
+  The same kernel in full mode (`qseg = 0`: one runtime-sized segment, masked key tail, fused-qkv offsets) takes the
+  non-windowed layers of the other families: a 3072-token Qwen3.5 layer 285 -> 5.5 ms (kbench 46568664757). These are
+  choices (`vision.gemm.edge`, `vision.patch_gemm`, `vision.scale_reuse`, `vision.attn.wmma`), on for facet/vision.
+  Old vs new on the families' cards, one server (run 46568665675), image TTFT shapes / chart / photo: Qwen3.5-9B
+  918 / 1481 / 8970 -> 405 / 500 / 1122 ms, Qwen2.5-VL-7B 1151 / 2080 / 8062 -> 724 / 1348 / 3195, gemma-4-E4B
+  466 / 779 / 6641 -> 134 / 156 / 330; encoder tests PASS. Muse-Glimmer keeps the scalar attention (its model node):
+  with f16 attention its encoder missed vtest's 0.25 / 2 % level (activations to |78|).
 - Speculative decoding stays on for image models: `spec_check.py` adds image questions when `/v1/models` lists
   image input (M-RoPE positions flow through the verify and draft stages), so port.sh and the `spec` gate check it.
 - Stage 5 runs `vision/tests/run_tests.sh`: every encoder kernel vs NumPy, then the whole encoder on the

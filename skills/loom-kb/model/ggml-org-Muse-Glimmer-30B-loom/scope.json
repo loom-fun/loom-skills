@@ -18,6 +18,13 @@
     "exec.cache_target_bytes": 536870912
    },
    "evidence": "migrated from the R9700 fit table (.github/devlab/r9700_fit.json r9700_execution / ctx_cap, measured on the R9700 DevLab runner; #609 #613 #615 #617 #618 #619 #628 #630); values unchanged; cache_target_bytes: hrx-loom 0.2.0 sizes automatic prefix/session caches at 2 GiB by default and --pool_backing=fixed allocates them eagerly; on the 32 GB R9700 that left too little beside the weights, the KV of the served context and the drafter/image components (DevLab 0.2.0 sweep: RESOURCE_EXHAUSTED at the first request). 512 MiB: func and dev gates pass (triage experiment, DevLab R9700, Flint cache_target_bytes 0 and 536870912 both PASS; the default fails)."
+  },
+  {
+   "when": {},
+   "set": {
+    "vision.attn.wmma": false
+   },
+   "evidence": "loom-skills#1711 family A/B (DevLab run 46568665675): with the WMMA encoder attention (f16 Q/K/V/P) the whole Muse-Glimmer encoder at 448x336 misses vtest's 0.25 / 2 % level (one element -5.43 vs -5.88; activations to |78|), so this card keeps the scalar attention; its other encoder choices stay on (image TTFT shapes/chart/photo 6330/11638/43158 -> 3676/5775/12399 ms with all four on)."
   }
  ]
 }
