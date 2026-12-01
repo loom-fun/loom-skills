@@ -421,6 +421,7 @@ def _l5_cases(llm_text, cfg, save, rng, KS, cover_sources):
             if neg:
                 out.append(f"check.case public @{tag}_negctl {{\n{body}" + _exact("%g2", "%gb", F) + "  check.return\n}\n")
     out += gd_short_cases(llm_text, save, KS)
+    out += l6_cases(llm_text, cfg, save, rng, KS)
     return out
 
 
@@ -538,4 +539,236 @@ def gd_short_cases(llm_text, save, KS):
         d = getattr(__main__, "out", None)
         if isinstance(d, str) and os.path.isdir(d):
             open(os.path.join(d, "gs_negative.loom-test"), "w").write(neg)
+    return out
+
+
+# ======================================================================================================================
+# 5. Lane L6 prefill producer fusions (NORM_S_RS, POST_ADD_RS, PLE_GATE_RS, ATTN_O16): each fused kernel vs the unfused
+#    launches + g_row_scale_f16_live_lv on the same inputs, bit-for-bit (x, f16 rows, scales); a padding row, a row whose
+#    max |value| >= 8192 (the row-scale path), several workgroups. E2B_KTEST_NEG=1 adds a negative control per case.
+# ======================================================================================================================
+def _ex(a, ref, ty):
+    return f"  check.expect.approximate actual({a}) expected({ref}) atol(0.0) rtol(0.0) nan(different) : {ty}, {ty}\n"
+
+
+def l6_cases(llm_text, cfg, save, rng, KS):
+    exports = set(re.findall(r'kernel\.def (?:target\(@\w+\) )?export\("(\w+)"\)', llm_text))
+    if "g_row_scale_f16_live_lv" not in exports:
+        return []
+    out = []
+    H = cfg["hidden"]
+    neg = os.environ.get("E2B_KTEST_NEG") == "1"
+
+    def rd(name, arr, var):
+        save(name, arr)
+        dt = {np.float32: "f32", np.float16: "f16", np.int32: "i32"}[arr.dtype.type]
+        return f'  {var} = check.file.read.npy path("{name}{KS}.npy") : tensor<{"x".join(map(str, arr.shape))}x{dt}>\n'
+
+    def live_info(t, dead):
+        info = np.zeros((t, 4), np.int32); info[:, 1] = np.arange(t); info[:, 2] = 1
+        info[list(dead), 2] = 0
+        return info
+
+    def rs(t, k, src, s, h, FT):
+        return (f"  kernel.launch @g_row_scale_f16_live_lv[%t](%t, %info, {k}, {src}, {s}, {h}) : "
+                f"[index](index, tensor<{t}x4xi32>, index, {FT}, tensor<{t}x2xf32>, tensor<{t}x{k_of[k]}xf16>)\n")
+    k_of = {}
+
+    # 5a. NORM_S_RS: g_post_add_norm_s_rs_noh_lv vs g_post_add_norm_s_lv + row scale of h
+    if "g_post_add_norm_s_rs_noh_lv" in exports:
+        t = 5
+        tag = "l6_nsrs"
+        y = rng.standard_normal((t, H)).astype(np.float32) * 3
+        x = rng.standard_normal((t, H)).astype(np.float32)
+        x[3, 5] = 1000.0   # row 3's normalized x is ~sqrt(H) at column 5: h = 39 * 500 >= 8192 (scale 2^-1)
+        wp = (1.0 + 0.2 * rng.standard_normal(H)).astype(np.float32)
+        wn = (1.0 + 0.2 * rng.standard_normal(H)).astype(np.float32); wn[5] = 500.0
+        F, F16, ST = f"tensor<{t}x{H}xf32>", f"tensor<{t}x{H}xf16>", f"tensor<{t}x2xf32>"
+        k_of["%hw"] = H
+        body = f"  %t = check.literal value({t}) : index\n  %hw = check.literal value({H}) : index\n"
+        body += rd(f"{tag}_y", y, "%y") + rd(f"{tag}_wp", wp, "%wp") + rd(f"{tag}_wn", wn, "%wn") + rd(f"{tag}_ls", np.array([0.73], np.float32), "%ls")
+        body += rd(f"{tag}_info", live_info(t, [1]), "%info")
+        body += f'  %x1 = check.file.read.npy path("{tag}_x{KS}.npy") : {F}\n' + rd(f"{tag}_x", x, "%x2")
+        xb = x.copy(); xb[0, 9] += 1.0
+        body += rd(f"{tag}_xb", xb, "%xb")
+        for v in ("1", "2", "b"):
+            body += f"  %h{v} = check.generate.fill value(7.0) : {F}\n  %s{v} = check.generate.fill value(5.0) : {ST}\n  %g{v} = check.generate.fill value(0.0) : {F16}\n"
+        for v, xv in (("1", "%x1"),) + ((("b", "%xb"),) if neg else ()):
+            body += (f"  kernel.launch @g_post_add_norm_s_lv[%t](%t, %y, %wp, {xv}, %wn, %h{v}, %ls, %info) : [index](index, {F}, tensor<{H}xf32>, {F}, tensor<{H}xf32>, {F}, tensor<1xf32>, tensor<{t}x4xi32>)\n"
+                     + rs(t, "%hw", f"%h{v}", f"%s{v}", f"%g{v}", F))
+        body += (f"  kernel.launch @g_post_add_norm_s_rs_noh_lv[%t](%t, %y, %wp, %x2, %wn, %ls, %info, %s2, %g2) : "
+                 f"[index](index, {F}, tensor<{H}xf32>, {F}, tensor<{H}xf32>, tensor<1xf32>, tensor<{t}x4xi32>, {ST}, {F16})\n")
+        out.append(f"check.case public @{tag} {{\n{body}" + _ex("%x2", "%x1", F) + _ex("%s2", "%s1", ST) + _ex("%g2", "%g1", F16) + "  check.return\n}\n")
+        if neg:
+            out.append(f"check.case public @{tag}_negctl {{\n{body}" + _ex("%g2", "%gb", F16) + "  check.return\n}\n")
+
+    # 5b. POST_ADD_RS: g_post_add_rs_lv vs g_post_add_lv + row scale of x
+    if "g_post_add_rs_lv" in exports:
+        t = 5
+        tag = "l6_pars"
+        y = rng.standard_normal((t, H)).astype(np.float32) * 3
+        x = rng.standard_normal((t, H)).astype(np.float32)
+        x[3] *= 9000.0   # max |x| >= 8192 on row 3
+        wp = (1.0 + 0.2 * rng.standard_normal(H)).astype(np.float32)
+        F, F16, ST = f"tensor<{t}x{H}xf32>", f"tensor<{t}x{H}xf16>", f"tensor<{t}x2xf32>"
+        k_of["%hw"] = H
+        body = f"  %t = check.literal value({t}) : index\n  %hw = check.literal value({H}) : index\n"
+        body += rd(f"{tag}_y", y, "%y") + rd(f"{tag}_wp", wp, "%wp") + rd(f"{tag}_info", live_info(t, [1]), "%info")
+        body += f'  %x1 = check.file.read.npy path("{tag}_x{KS}.npy") : {F}\n' + rd(f"{tag}_x", x, "%x2")
+        xb = x.copy(); xb[2, 9] += 1.0
+        body += rd(f"{tag}_xb", xb, "%xb")
+        for v in ("1", "2", "b"):
+            body += f"  %s{v} = check.generate.fill value(5.0) : {ST}\n  %g{v} = check.generate.fill value(0.0) : {F16}\n"
+        for v, xv in (("1", "%x1"),) + ((("b", "%xb"),) if neg else ()):
+            body += (f"  kernel.launch @g_post_add_lv[%t](%t, %y, %wp, {xv}, %info) : [index](index, {F}, tensor<{H}xf32>, {F}, tensor<{t}x4xi32>)\n"
+                     + rs(t, "%hw", xv, f"%s{v}", f"%g{v}", F))
+        body += (f"  kernel.launch @g_post_add_rs_lv[%t](%t, %y, %wp, %x2, %info, %s2, %g2) : "
+                 f"[index](index, {F}, tensor<{H}xf32>, {F}, tensor<{t}x4xi32>, {ST}, {F16})\n")
+        out.append(f"check.case public @{tag} {{\n{body}" + _ex("%x2", "%x1", F) + _ex("%s2", "%s1", ST) + _ex("%g2", "%g1", F16) + "  check.return\n}\n")
+        if neg:
+            out.append(f"check.case public @{tag}_negctl {{\n{body}" + _ex("%g2", "%gb", F16) + "  check.return\n}\n")
+
+    # 5c. PLE_GATE_RS: g_ple_gate_rs_lv vs g_ple_gate_lv + row scale of pg (layer 7 of the table)
+    PLE = cfg.get("ple")
+    if "g_ple_gate_rs_lv" in exports and PLE:
+        P, L, t = PLE["dim"], cfg["layers"], 5
+        tag = "l6_pgrs"
+        pg = rng.standard_normal((t, P)).astype(np.float32) * 2
+        ple = rng.standard_normal((t, L, P)).astype(np.float32)
+        ple[3, 7] *= 20000.0   # gelu(pg) * ple >= 8192 on row 3
+        F, F16, ST = f"tensor<{t}x{P}xf32>", f"tensor<{t}x{P}xf16>", f"tensor<{t}x2xf32>"
+        PT = f"tensor<{t}x{L}x{P}xf32>"
+        k_of["%pw"] = P
+        body = f"  %t = check.literal value({t}) : index\n  %pw = check.literal value({P}) : index\n  %layer = check.literal value(7) : index\n  %lb = check.literal value(8) : index\n"
+        body += rd(f"{tag}_ple", ple, "%ple") + rd(f"{tag}_info", live_info(t, [1]), "%info")
+        body += f'  %p1 = check.file.read.npy path("{tag}_pg{KS}.npy") : {F}\n' + rd(f"{tag}_pg", pg, "%p2")
+        body += f'  %pb = check.file.read.npy path("{tag}_pg{KS}.npy") : {F}\n'
+        for v in ("1", "2", "b"):
+            body += f"  %s{v} = check.generate.fill value(5.0) : {ST}\n  %g{v} = check.generate.fill value(0.0) : {F16}\n"
+        for v, lay in (("1", "%layer"),) + ((("b", "%lb"),) if neg else ()):
+            body += (f"  kernel.launch @g_ple_gate_lv[%t](%t, {lay}, %p{v}, %ple, %info) : [index](index, index, {F}, {PT}, tensor<{t}x4xi32>)\n"
+                     + rs(t, "%pw", f"%p{v}", f"%s{v}", f"%g{v}", F))
+        body += (f"  kernel.launch @g_ple_gate_rs_lv[%t](%t, %layer, %p2, %ple, %info, %s2, %g2) : "
+                 f"[index](index, index, {F}, {PT}, tensor<{t}x4xi32>, {ST}, {F16})\n")
+        out.append(f"check.case public @{tag} {{\n{body}" + _ex("%s2", "%s1", ST) + _ex("%g2", "%g1", F16) + "  check.return\n}\n")
+        if neg:
+            out.append(f"check.case public @{tag}_negctl {{\n{body}" + _ex("%g2", "%gb", F16) + "  check.return\n}\n")
+
+    # 5d. ATTN_O16: g_unit_scales_lv vs the row scale of rows below 8192 (300 rows: two workgroups, padding rows in both)
+    if "g_unit_scales_lv" in exports:
+        t, K = 300, 256
+        tag = "l6_unit"
+        xs = (rng.standard_normal((t, K)) * 100).astype(np.float32)
+        F, ST = f"tensor<{t}x{K}xf32>", f"tensor<{t}x2xf32>"
+        k_of["%kw"] = K
+        body = f"  %t = check.literal value({t}) : index\n  %kw = check.literal value({K}) : index\n"
+        body += rd(f"{tag}_x", xs, "%x") + rd(f"{tag}_info", live_info(t, [0, 7, 255, 256, 299]), "%info")
+        body += rd(f"{tag}_infob", live_info(t, [0, 7, 255, 299]), "%infob")
+        body += f"  %s1 = check.generate.fill value(5.0) : {ST}\n  %s2 = check.generate.fill value(5.0) : {ST}\n  %sb = check.generate.fill value(5.0) : {ST}\n"
+        body += f"  %g1 = check.generate.fill value(0.0) : tensor<{t}x{K}xf16>\n"
+        body += rs(t, "%kw", "%x", "%s1", "%g1", F)
+        body += f"  kernel.launch @g_unit_scales_lv[%t](%t, %info, %s2) : [index](index, tensor<{t}x4xi32>, {ST})\n"
+        if neg:
+            body += f"  kernel.launch @g_unit_scales_lv[%t](%t, %infob, %sb) : [index](index, tensor<{t}x4xi32>, {ST})\n"
+        out.append(f"check.case public @{tag} {{\n{body}" + _ex("%s2", "%s1", ST) + "  check.return\n}\n")
+        if neg:
+            out.append(f"check.case public @{tag}_negctl {{\n{body}" + _ex("%sb", "%s1", ST) + "  check.return\n}\n")
+    out += _l6_attn_cases(llm_text, cfg, save, rng, KS, exports, neg, rd, live_info)
+    return out
+
+
+def _l6_listed_copy(llm_text, name):
+    m = re.search(r'(?ms)^kernel\.def[^\n]*export\("' + re.escape(name) + r'"\).*?^\} launch\(.*?^  kernel\.return\n\}\n', llm_text)
+    t = m.group(0)
+    t2 = re.sub(r"\(%count_buffer: buffer\) \{\n  %origin_c = .*?\n  %count = index\.cast %bounded : i32 to index\n", "(%count: index) {\n", t, count=1, flags=re.S)
+    assert t2 != t, name
+    return t2.replace(f'export("{name}") @{name}(', f'export("l6_{name}") @l6_{name}(', 1)
+
+
+def _l6_attn_cases(llm_text, cfg, save, rng, KS, exports, neg, rd, live_info):
+    """ATTN_O16: each prefill attention kernel K_o16 (f16 o) + g_unit_scales_lv vs K (f32 o) + g_row_scale_f16_live_lv: same f16 rows
+    and scales. Flash: 64 tokens of two KV rows (a 37-token run, so the tile 32..47 holds a 5- and an 11-token run: flash2 takes the
+    uniform tiles, flash2_partial the 11-run). Listed: rope + store, split, then the combine of 6 tokens with a padding token."""
+    out = []
+    QH = cfg["heads"]
+    KVW = max(cfg["kv_heads"] * cfg["head_dim"], cfg["kv_heads"] * cfg.get("head_dim_swa", cfg["head_dim"]))
+    kinds = [(cfg.get("head_dim_swa", cfg["head_dim"]), "", 1), (cfg["head_dim"], "_d512", 0)]
+    for D, sfx, sliding in kinds:
+        QD = QH * D
+        fk, pk = f"g_attention_flash2{sfx}", f"g_attention_flash2{sfx}_partial"
+        if f"{fk}_o16" in exports and f"{pk}_o16" in exports and "g_attention_fallback_list" in exports:
+            tag = f"l6_fo16_d{D}"
+            t, ctx = 64, 1024
+            blocks = ctx // 16
+            pool = 2 * ctx
+            arena = (rng.standard_normal(2 * pool * KVW)).astype(np.float16)
+            orig = np.zeros(20 + 2 * blocks, np.int32); orig[8] = 80; orig[18] = 80 + 4 * blocks; orig[20:] = np.arange(2 * blocks)
+            row = (np.arange(t) < 37).astype(np.int32)
+            pos = np.where(row == 1, ctx - 37, ctx - t) + np.arange(t)
+            info = np.zeros((t, 4), np.int32); info[:, 0] = row; info[:, 1] = pos; info[:, 2] = 1
+            q = (rng.standard_normal((t, QD)) * 2.5).astype(np.float32)
+            qb = q.copy(); qb[50, 3] += 4.0
+            FQ, F16, ST = f"tensor<{t}x{QD}xf32>", f"tensor<{t}x{QD}xf16>", f"tensor<{t}x2xf32>"
+            OT, AT = f"tensor<{len(orig)}xi32>", f"tensor<{arena.size}xf16>"
+            body = (f"  %t = check.literal value({t}) : index\n  %qd = check.literal value({QD}) : index\n  %layer = check.literal value(0) : index\n"
+                    f"  %sliding = check.literal value({sliding}) : i32\n  %ctx = check.literal value({ctx}) : index\n  %pool = check.literal value({pool}) : index\n")
+            body += rd(f"{tag}_q", q, "%q") + rd(f"{tag}_qb", qb, "%qb") + rd(f"{tag}_info", info, "%info") + rd(f"{tag}_orig", orig, "%orig") + rd(f"{tag}_arena", arena, "%arena")
+            body += (f"  %tiles = check.generate.fill value(1073741823) : tensor<{t}xi32>\n  %flist = check.generate.fill value(0) : tensor<{t}xi32>\n"
+                     f"  %fcount = check.generate.fill value(0) : tensor<64xi32>\n"
+                     f"  kernel.launch @g_attention_fallback_list[%t](%t, %info, %tiles, %flist, %fcount) : [index](index, tensor<{t}x4xi32>, tensor<{t}xi32>, tensor<{t}xi32>, tensor<64xi32>)\n")
+            for v in ("1", "2", "b"):
+                body += f"  %o{v} = check.generate.fill value(0.0) : {FQ}\n  %s{v} = check.generate.fill value(5.0) : {ST}\n  %g{v} = check.generate.fill value(0.0) : {F16}\n"
+            FT = f"[index](index, index, i32, index, index, {FQ}, {FQ}, tensor<{t}x4xi32>, tensor<{t}xi32>, {OT}, {AT}, {{}})"
+            for v, qv in (("1", "%q"),) + ((("b", "%qb"),) if neg else ()):
+                for k in (fk, pk):
+                    body += f"  kernel.launch @{k}[%t](%t, %layer, %sliding, %ctx, %pool, {qv}, {qv}, %info, %tiles, %orig, %arena, %o{v}) : " + FT.format(FQ) + "\n"
+                body += (f"  kernel.launch @g_row_scale_f16_live_lv[%t](%t, %info, %qd, %o{v}, %s{v}, %g{v}) : "
+                         f"[index](index, tensor<{t}x4xi32>, index, {FQ}, {ST}, {F16})\n")
+            for k in (fk, pk):
+                body += f"  kernel.launch @{k}_o16[%t](%t, %layer, %sliding, %ctx, %pool, %q, %q, %info, %tiles, %orig, %arena, %g2) : " + FT.format(F16) + "\n"
+            body += f"  kernel.launch @g_unit_scales_lv[%t](%t, %info, %s2) : [index](index, tensor<{t}x4xi32>, {ST})\n"
+            out.append(f"check.case public @{tag} {{\n{body}" + _ex("%s2", "%s1", ST) + _ex("%g2", "%g1", F16) + "  check.return\n}\n")
+            if neg:
+                out.append(f"check.case public @{tag}_negctl {{\n{body}" + _ex("%g2", "%gb", F16) + "  check.return\n}\n")
+        sk, ck = f"g16d{D}_attention_split_listed", f"g16d{D}_attention_combine_listed"
+        rk = f"g_qk_rope_store_d{D}"
+        if f"{ck}_o16" in exports and sk in exports and rk in exports:
+            kdefs = "".join("\n" + _l6_listed_copy(llm_text, k) for k in (sk, ck, f"{ck}_o16"))   # in this case's block (ktest_select)
+            tag = f"l6_lo16_d{D}"
+            t, ctx = 6, 64
+            blocks = ctx // 16
+            orig = np.zeros(10 + blocks, np.int32); orig[8] = 40; orig[10:] = np.arange(blocks)
+            info = live_info(t, [4])
+            q = (rng.standard_normal((t, QD)) * 2.5).astype(np.float32)
+            kk = rng.standard_normal((t, cfg["kv_heads"] * D)).astype(np.float32)
+            vv = rng.standard_normal((t, cfg["kv_heads"] * D)).astype(np.float32)
+            qn = (1.0 + 0.1 * rng.standard_normal(D)).astype(np.float32)
+            kn = (1.0 + 0.1 * rng.standard_normal(D)).astype(np.float32)
+            FQ, F16, ST, KV = f"tensor<{t}x{QD}xf32>", f"tensor<{t}x{QD}xf16>", f"tensor<{t}x2xf32>", f"tensor<{t}x{cfg['kv_heads'] * D}xf32>"
+            OT, AT = f"tensor<{len(orig)}xi32>", f"tensor<{2 * ctx * KVW}xf16>"
+            PA, PM = f"tensor<{t * 8 * 64 * D}xf32>", f"tensor<{t * 8 * 64 * 2}xf32>"
+            body = (f"  %t = check.literal value({t}) : index\n  %qd = check.literal value({QD}) : index\n  %layer = check.literal value(0) : index\n"
+                    f"  %rope = check.literal value(1) : i32\n  %store = check.literal value(1) : i32\n  %sliding = check.literal value({sliding}) : i32\n"
+                    f"  %ctx = check.literal value({ctx}) : index\n  %pool = check.literal value({ctx}) : index\n")
+            body += rd(f"{tag}_klist", np.arange(t, dtype=np.int32), "%klist")
+            body += rd(f"{tag}_q", q, "%q") + rd(f"{tag}_k", kk, "%k") + rd(f"{tag}_v", vv, "%v") + rd(f"{tag}_qn", qn, "%qn") + rd(f"{tag}_kn", kn, "%kn")
+            body += rd(f"{tag}_info", info, "%info") + rd(f"{tag}_orig", orig, "%orig")
+            body += (f"  %arena = check.generate.fill value(0.0) : {AT}\n  %pacc = check.generate.fill value(0.0) : {PA}\n  %pml = check.generate.fill value(0.0) : {PM}\n"
+                     f"  %pmlb = check.generate.fill value(0.0) : {PM}\n")
+            for v in ("1", "2", "b"):
+                body += f"  %o{v} = check.generate.fill value(3.0) : {FQ}\n  %s{v} = check.generate.fill value(5.0) : {ST}\n  %g{v} = check.generate.fill value(0.0) : {F16}\n"
+            body += (f"  kernel.launch @{rk}[%t](%t, %layer, %rope, %store, %ctx, %pool, %q, %k, %v, %qn, %kn, %info, %orig, %arena) : "
+                     f"[index](index, index, i32, i32, index, index, {FQ}, {KV}, {KV}, tensor<{D}xf32>, tensor<{D}xf32>, tensor<{t}x4xi32>, {OT}, {AT})\n")
+            body += (f"  kernel.launch @l6_{sk}[%t](%t, %klist, %layer, %sliding, %ctx, %pool, %q, %info, %orig, %arena, %pacc, %pml) : "
+                     f"[index](index, tensor<{t}xi32>, index, i32, index, index, {FQ}, tensor<{t}x4xi32>, {OT}, {AT}, {PA}, {PM})\n")
+            CT = f"[index](index, tensor<{t}xi32>, i32, tensor<{t}x4xi32>, {PA}, {PM}, {FQ}, {{}})"
+            for v, ml in (("1", "%pml"),) + ((("b", "%pmlb"),) if neg else ()):
+                body += f"  kernel.launch @l6_{ck}[%t](%t, %klist, %sliding, %info, %pacc, {ml}, %q, %o{v}) : " + CT.format(FQ) + "\n"
+                body += (f"  kernel.launch @g_row_scale_f16_live_lv[%t](%t, %info, %qd, %o{v}, %s{v}, %g{v}) : "
+                         f"[index](index, tensor<{t}x4xi32>, index, {FQ}, {ST}, {F16})\n")
+            body += f"  kernel.launch @l6_{ck}_o16[%t](%t, %klist, %sliding, %info, %pacc, %pml, %q, %g2) : " + CT.format(F16) + "\n"
+            body += f"  kernel.launch @g_unit_scales_lv[%t](%t, %info, %s2) : [index](index, tensor<{t}x4xi32>, {ST})\n"
+            out.append(f"check.case public @{tag} {{\n{body}" + _ex("%s2", "%s1", ST) + _ex("%g2", "%g1", F16) + "  check.return\n}\n" + kdefs)
+            if neg:
+                out.append(f"check.case public @{tag}_negctl {{\n{body}" + _ex("%g2", "%gb", F16) + "  check.return\n}\n")
     return out
