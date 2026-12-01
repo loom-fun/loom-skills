@@ -1,5 +1,5 @@
 {
- "_comment": "SCRATCH (PR #1711 review): bisect the Qwen2.5-VL text-case vision failure with the four VISION_* switches.",
+ "_comment": "SCRATCH (PR #1711 review): Qwen2.5-VL text-case failure, one VISION_* switch on at a time.",
  "memory_bytes": 40000000000,
  "llamacpp": "b1375",
  "card": "loom-fun/ggml-org-Qwen2.5-VL-7B-Instruct-loom",
@@ -12,36 +12,39 @@
  ],
  "variants": [
   {
-   "name": "q25-all-off",
+   "name": "q25-only-gemm-edge",
    "build": {
-    "VISION_GEMM_EDGE": "0",
+    "VISION_GEMM_EDGE": "1",
     "VISION_PATCH_GEMM": "0",
     "VISION_SCALE_REUSE": "0",
     "VISION_ATTN_WMMA": "0"
    }
   },
   {
-   "name": "q25-off-gemm-edge",
+   "name": "q25-only-patch-gemm",
    "build": {
-    "VISION_GEMM_EDGE": "0"
-   }
-  },
-  {
-   "name": "q25-off-patch-gemm",
-   "build": {
-    "VISION_PATCH_GEMM": "0"
-   }
-  },
-  {
-   "name": "q25-off-scale-reuse",
-   "build": {
-    "VISION_SCALE_REUSE": "0"
-   }
-  },
-  {
-   "name": "q25-off-attn-wmma",
-   "build": {
+    "VISION_GEMM_EDGE": "0",
+    "VISION_PATCH_GEMM": "1",
+    "VISION_SCALE_REUSE": "0",
     "VISION_ATTN_WMMA": "0"
+   }
+  },
+  {
+   "name": "q25-only-scale-reuse",
+   "build": {
+    "VISION_GEMM_EDGE": "0",
+    "VISION_PATCH_GEMM": "0",
+    "VISION_SCALE_REUSE": "1",
+    "VISION_ATTN_WMMA": "0"
+   }
+  },
+  {
+   "name": "q25-only-attn-wmma",
+   "build": {
+    "VISION_GEMM_EDGE": "0",
+    "VISION_PATCH_GEMM": "0",
+    "VISION_SCALE_REUSE": "0",
+    "VISION_ATTN_WMMA": "1"
    }
   }
  ]
