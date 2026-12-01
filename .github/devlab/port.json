@@ -1,7 +1,7 @@
 {
- "_comment": "End-to-end ports on DevLab (.github/scripts/port_e2e.sh). Granite Vision 5.0 4B with image input (granite4_vision projector) from our own GGUF + F16 mmproj converted from ibm-granite/granite-vision-5.0-4b, from scratch (REFERENCE=off); the vision gate compares with llama.cpp on the same files.",
+ "_comment": "DevLab scratch config of the Granite Vision optimization lane (draft PR, never merged). PORT_AB = port_ab.sh's same-runner A/B of generator switches (.github/devlab/port_ab.json); PORT_AB_ONLY=1 right after the port, 0 after the full qualify / gates / finalize pipeline.",
  "jobs": [
-  {"name": "granite-vision-5-image", "spec": "loom-fun/granite-vision-5.0-4b-GGUF:granite-vision-5.0-4b-Q4_K_M.gguf", "reference": "off", "model_id": "ibm-granite/granite-vision-5.0-4b",
-   "env": {"TOKENIZER_REPO": "ibm-granite/granite-vision-5.0-4b"}}
+  {"name": "granite-vision-5-ab", "spec": "loom-fun/granite-vision-5.0-4b-GGUF:granite-vision-5.0-4b-Q4_K_M.gguf", "reference": "off", "model_id": "ibm-granite/granite-vision-5.0-4b",
+   "env": {"TOKENIZER_REPO": "ibm-granite/granite-vision-5.0-4b", "PORT_AB": ".github/devlab/port_ab.json", "PORT_AB_ONLY": "1"}}
  ]
 }
