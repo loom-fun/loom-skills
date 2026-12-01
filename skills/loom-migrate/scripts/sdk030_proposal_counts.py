@@ -29,6 +29,8 @@ def migrate(package):
     cfg = json.loads((package / "llm_config.json").read_text(encoding="utf-8"))
     if (cfg.get("draft") or {}).get("kind") not in ("assist", "dflash", "mtp"):
         return
+    if cfg.get("family"):   # a family generator's templates (starter/<family>/) are written for their SDK pin: no generated controller to patch
+        return
     root = package / "program"
     llm, control, service = (root / name for name in ("llm.loom", "control.loom", "service.loom"))
     with_utf8 = {"encoding": "utf-8"}
