@@ -8,12 +8,13 @@ import uplift_qualify as uplift
 REPO = "loom-fun/unsloth-Qwen3.5-35B-A3B-loom"
 OLD = "89e9db91429a851ccf55e5f31f3c81d1c3b7bea4"
 STAGED = REPO.replace("loom-fun/", "loom-fun-staging/")
-NEW = "e0c5da71da9a585c98829f15bba0616d9ad42d67"
+NEW = "8850e12e8441e965d265b6977ad36ce67ff58cc9"
 
 
 def prepare():
     matrix = uplift.load(Path("plan/matrix.json"))
     assert {r["device"] for r in matrix["include"]} == {"strix-halo", "radeon-r9700"}
+    matrix["include"] = [row for row in matrix["include"] if row["device"] == "strix-halo"]
     uplift.write(Path("plan/matrix.json"), matrix)
     config = uplift.pinned_card(STAGED, NEW, "llm_config.json")
     for row in matrix["include"]:
@@ -23,7 +24,8 @@ def prepare():
         # Check the failing capability before spending GPU time on performance.
         job = document["jobs"][0]
         job["steps"].remove("func:staging")
-        job["steps"].insert(0, "func:staging")
+        job["steps"] = [s for s in job["steps"] if s not in ("ktest:fun", "ktest:staging")]
+        job["steps"] = ["func:staging", "ktest:fun", "ktest:staging", *job["steps"]]
         for variant in document["jobs"][0]["variants"]:
             before = variant["name"].startswith("fun")
             for key in ("build", "build_args", "preset_execution"):
