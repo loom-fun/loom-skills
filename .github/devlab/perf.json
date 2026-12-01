@@ -1,47 +1,20 @@
 {
- "_comment": "R9700 per-model measurement (r9700_jobs.py): one job per model on one R9700 runner; loom-fun-staging card, llama.cpp ROCm b1375 + Vulkan b12211 with the matched drafting, reduced-context models served at served_context. Does not fit: none",
- "runner": "r9700",
- "memory_bytes": 34000000000,
- "llama_spec": "matched",
- "jobs": [
-  {
-   "name": "unsloth-qwen3-0-6b-loom",
-   "card": "loom-fun/unsloth-Qwen3-0.6B-loom",
-   "kit": null,
-   "llamacpp": "b1375",
-   "llamacpp_vulkan": "b12211",
-   "memory_bytes_r9700": 17000000000,
-   "variants": [
-    {
-     "name": "card",
-     "build": {}
-    },
-    {
-     "name": "nodraft",
-     "build": {},
-     "execution": {
-      "draft_depth": 0
-     }
-    }
-   ],
-   "steps": [
-    "func:card",
-    "ktest:card",
-    "gates:card:dev",
-    "perf:card:3",
-    "perf:card:3:long",
-    "c4:nodraft",
-    "llama@rocm.np1:3",
-    "llama@rocm.np1:3:long",
-    "llamac4@rocm.nodraft",
-    "llama@vulkan.np1:3",
-    "llama@vulkan.np1:3:long",
-    "llamac4@vulkan.perslot.nodraft"
-   ]
-  }
- ],
- "card": "loom-fun/unsloth-Qwen3-0.6B-loom",
+ "_comment": "Vision encoder levers of the Granite Vision lane (PR #1711) on the other vision families, pass 3: old = VISION_GEMM_EDGE=0 VISION_PATCH_GEMM=0 VISION_SCALE_REUSE=0 VISION_ATTN_WMMA=0 (the encoder before), new = the defaults (gemm_edge, im2col patch GEMM, shared row scale, WMMA attention incl. full-image layers). vtest: encoder kernel cases + the whole new encoder vs ref_vit.py at a size each family's grid divides; image: image TTFT, old and new in one loom-serve. Pass 1 (run 46564075674, before the WMMA attention): Qwen3.5-9B -8..-19 %, Qwen2.5-VL-7B -15..-18 %, gemma4v tie.",
+ "memory_bytes": 30000000000,
  "kit": null,
- "llamacpp": "b1375",
- "llamacpp_vulkan": "b12211"
+ "llamacpp": "b1393",
+ "jobs": [
+  {"name": "qwen3vl-9b", "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
+   "variants": [{"name": "old", "build": {"VISION_GEMM_EDGE": "0", "VISION_PATCH_GEMM": "0", "VISION_SCALE_REUSE": "0", "VISION_ATTN_WMMA": "0"}}, {"name": "new", "build": {}}],
+   "steps": ["vtest:new", "image:4"]},
+  {"name": "qwen25vl-7b", "card": "loom-fun/ggml-org-Qwen2.5-VL-7B-Instruct-loom",
+   "variants": [{"name": "old", "build": {"VISION_GEMM_EDGE": "0", "VISION_PATCH_GEMM": "0", "VISION_SCALE_REUSE": "0", "VISION_ATTN_WMMA": "0"}}, {"name": "new", "build": {}}],
+   "steps": ["vtest:new:448x336", "image:4"]},
+  {"name": "gemma4v-e4b", "card": "loom-fun/unsloth-gemma-4-E4B-it-loom", "kit": "gemma4",
+   "variants": [{"name": "old", "build": {"VISION_GEMM_EDGE": "0", "VISION_PATCH_GEMM": "0", "VISION_SCALE_REUSE": "0", "VISION_ATTN_WMMA": "0"}}, {"name": "new", "build": {}}],
+   "steps": ["vtest:new:336x240", "image:4"]},
+  {"name": "glimmer-30b", "card": "loom-fun/ggml-org-Muse-Glimmer-30B-loom", "kit": "glimmer", "memory_bytes": 90000000000,
+   "variants": [{"name": "old", "build": {"VISION_GEMM_EDGE": "0", "VISION_PATCH_GEMM": "0", "VISION_SCALE_REUSE": "0", "VISION_ATTN_WMMA": "0"}}, {"name": "new", "build": {}}],
+   "steps": ["vtest:new:448x336", "image:3"]}
+ ]
 }

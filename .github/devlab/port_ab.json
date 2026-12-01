@@ -1,0 +1,11 @@
+{
+ "_comment": "Granite Vision 5.0 optimization lane, round 2 (port_ab.sh, PORT_AB in port.json): enc = this branch's encoder (gemm_edge, im2col patch GEMM, shared row scale, WMMA tile attention); noattn = enc with the scalar tile attention (VISION_ATTN_WMMA=0); gqa = enc + the K/V-once decode attention at head_dim 64; gqamt = gqa keeping the multi-token split path (ATTN_GQA_MT=1). Profiles: the image request (encoder + image prefill) and short / 32k decode.",
+ "context": 40960,
+ "variants": [
+  {"name": "enc", "build": {}},
+  {"name": "noattn", "build": {"VISION_ATTN_WMMA": "0"}},
+  {"name": "gqa", "build": {"ATTN_GQA_D64": "1"}},
+  {"name": "gqamt", "build": {"ATTN_GQA_D64": "1", "ATTN_GQA_MT": "1"}}
+ ],
+ "steps": ["image:4", "ab:decode,decode_2k,decode_32k,c4:5", "profile:enc:img,dec", "profile:gqa:dec,dec32k", "profile:gqamt:dec,dec32k", "llama_image:4"]
+}
