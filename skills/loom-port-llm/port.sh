@@ -109,6 +109,20 @@ for xf in ${cextra:-}; do
   fi
   "$T" -I "$here/checkpoint_path.py" link "$px" "gguf/$(basename "$xf")" || exit 2
 done
+# A family generator (starter/qwen4exp: arch qwen4exp) builds from its templates: its sidecar weights (Q8_0 MTP head,
+# projector) come from the repo root next to the GGUF (SPEC=off / VISION=0 leave them out).
+family=$("$T" -I "$K/qwen4exp/gen_qwen4exp.py" arch "$gguf" 2>/dev/null)
+if [ -n "$family" ] && [ "${DRY_RUN:-0}" != 1 ]; then
+  kinds=""; case "${SPEC:-on}" in off|OFF|0) ;; *) kinds=draft;; esac; [ "${VISION:-1}" = 0 ] || kinds="$kinds vision"
+  for xf in $([ -n "$kinds" ] && "$T" -I "$K/qwen4exp/gen_qwen4exp.py" sidecars "$repo" $kinds); do
+    px=${cached%"$file"}$xf
+    if [ ! -f "$px" ]; then
+      "$hf" download "$repo" "$xf" ${crev:+--revision "$crev"} >> download.log 2>&1
+      px=$("$T" -I "$here/checkpoint_path.py" from-log download.log "$(basename "$xf")") || exit 2
+    fi
+    "$T" -I "$here/checkpoint_path.py" link "$px" "gguf/$(basename "$xf")" || exit 2
+  done
+fi
 # Prefer the checkpoint's declared base or its publisher. TOKENIZER_REPO selects another reviewed source.
 tokrepos=$("$T" - "$gguf" "$repo" <<'EOF'
 import re, sys
@@ -181,7 +195,7 @@ fi
 
 # A published, gate-passing port of the same architecture (or one sharing building blocks) is the starting point:
 # its kit (reference example), its reviewed config, its chat block and its measured drafting choice. Category A only.
-ref=$(echo "${REFERENCE:-auto}" | tr 'A-Z' 'a-z'); refpick=""; [ -z "$catalog" ] || ref=off
+ref=$(echo "${REFERENCE:-auto}" | tr 'A-Z' 'a-z'); refpick=""; [ -z "$catalog$family" ] || ref=off
 case "$ref" in off|0|no|none) ref=off;; auto|on|1|yes) ;; *) refpick=${REFERENCE};; esac
 if [ "$ref" != off ]; then
   step "1b reference (category A loom-fun packages)"
@@ -204,7 +218,7 @@ step "2/6 inspect (chat block derived from the template and verified)"
 irc=${PIPESTATUS[0]}
 # The starter's coverage checks (formats, head_dim) don't apply to an example kit (gemma4: bf16, head_dim 512): its own
 # build and kernel tests decide, as after apply_example.sh + FROM=build.
-hd="\\|WARNING: no kernels\\|WARNING: head_dim"; [ "$K" = "$here/starter" ] || hd=""
+hd="\\|WARNING: no kernels\\|WARNING: head_dim"; [ "$K" = "$here/starter" ] && [ -z "$family" ] || hd=""
 # The template's chat block could not be derived: a same-architecture reference's block, verified against THIS
 # model's template (chat_probe.py --verify), replaces the hand-written block when every probe matches.
 if [ "$irc" = 0 ] && [ "$ref" != off ] && [ -s reference.json ] && [ -f cfg.json ] && grep -q "^chat FAIL\|not derivable\|WARNING: no chat block" inspect.log \
@@ -263,12 +277,19 @@ EOF
 fi
 
 fi  # FROM=build
+# A family generator's package runs on the SDK its templates are written for (gen_qwen4exp.SDK)
+[ -n "${family:-}" ] || family=$("$T" -I "$K/qwen4exp/gen_qwen4exp.py" arch "$gguf" 2>/dev/null)
+if [ -n "$family" ]; then
+  "$T" -I "$K/qwen4exp/gen_qwen4exp.py" pin family_sdk.json && use_root "$("$S/ensure_sdk.sh" "$root" family_sdk.json)" \
+    || { echo "STOP: the $family templates' SDK is not installed"; exit 4; }
+  echo "$root" > loom_root
+fi
 
 # Image input: when the repo ships a vision projector (mmproj GGUF) of a family starter/vision has an
 # encoder plan for, cfg.json gets a "vision" block and the package an image component. VISION=0 skips it;
 # MMPROJ=file picks a projector; VISION_REPO=org/name takes it from another repo (a GGUF repo that ships none). An unsupported family prints the reason and the port stays text-only
 # (the loom-kb vision node (`kb.py route --facets vision`): adding a family).
-if [ -z "$catalog" ] && [ "${VISION:-1}" != 0 ] && ! "$T" -c "import json,sys; sys.exit(0 if json.load(open('cfg.json')).get('vision') else 1)"; then
+if [ -z "$catalog$family" ] && [ "${VISION:-1}" != 0 ] && ! "$T" -c "import json,sys; sys.exit(0 if json.load(open('cfg.json')).get('vision') else 1)"; then
   step "2b vision"
   HF=$hf "$T" "$K/vision/add_vision.py" cfg.json "${VISION_REPO:-$repo}" ${MMPROJ:-} | tee vision.log | grep -v "^$"
 fi
@@ -277,7 +298,7 @@ fi
 # drafter published for the base model (found and validated here) is used; draft/tune.py later keeps whichever
 # decodes fastest, or none. SPEC=off disables it; DRAFTER_REPO=org/name[:file] picks a drafter.
 spec_off=$(echo "${SPEC:-on}" | tr 'A-Z' 'a-z')
-if [ -z "$catalog" ] && [ "$spec_off" != off ] && [ "$spec_off" != 0 ] && ! "$T" -c "import json,sys; sys.exit(0 if json.load(open('cfg.json')).get('drafter') else 1)"; then
+if [ -z "$catalog$family" ] && [ "$spec_off" != off ] && [ "$spec_off" != 0 ] && ! "$T" -c "import json,sys; sys.exit(0 if json.load(open('cfg.json')).get('drafter') else 1)"; then
   step "2c drafter"
   "$T" "$K/draft/find_drafter.py" cfg.json "$repo" --download ${DRAFTER_REPO:+--repo "$DRAFTER_REPO"} > drafter.log 2>&1 || true
   grep "^DRAFTER_RESULT" drafter.log
@@ -323,9 +344,10 @@ step "4/6 serve"
 VENV=$venv "$S/serve.sh" port "$port" amdgpu "$mem" pkg/model.json || exit 4
 
 step "5/6 kernel unit tests"
-if [ -n "$catalog" ]; then
-  # No ktest.log: the card shows the kernel_tests gate as having no evidence here (the catalog's tests run in its own CI)
-  echo "skipped: a catalog package's kernel tests are the catalog's own (Bazel); there are none to generate"
+if [ -n "$catalog$family" ]; then
+  # No ktest.log: the card shows the kernel_tests gate as having no evidence here (the catalog's tests run in its own CI;
+  # a family generator's templates carry no generated kernel tests)
+  echo "skipped: ${catalog:+a catalog package's kernel tests are the catalog's own (Bazel)}${family:+the $family templates have no generated kernel tests}"
 else
 # the built package's config: its "resolved" block is the environment the kernels were generated with (cfg.json can carry the
 # reference package's block, find_reference.py "took resolved": tests generated with another model's choices miss kernels)
@@ -334,7 +356,8 @@ VENV=$venv "$K/run_kernel_tests.sh" pkg ktest | tee ktest.log | tail -3
 grep -q "^FAIL\|Traceback" ktest.log && { echo "STOP: kernel tests failed (ktest.log); see the bring-up debugging order in SKILL.md"; exit 5; }
 fi
 vmm=$("$T" -c "import json; print((json.load(open('cfg.json')).get('vision') or {}).get('mmproj', ''))")
-if [ -n "$vmm" ]; then   # vision kernels vs NumPy, then the whole encoder vs ref_vit.py at a small size
+[ -z "$family" ] || vmm=$("$T" -c "import json; print((json.load(open('pkg/llm_config.json')).get('vision') or {}).get('mmproj', ''))")
+if [ -n "$vmm" ] && [ -z "$family" ]; then   # vision kernels (the starter's encoder; a family generator's templates carry their own) vs NumPy, then the whole encoder vs ref_vit.py at a small size
   # H W: a square of 4 x 4 merged patches; anyres (granite4_vision): a 4:3 source image (an overview + 2 x 2 tiles, unpadded rows)
   hw=$("$T" -c "import sys; sys.path.insert(0, '$K/vision'); import encoder, preprocess as P; c = encoder.config('$vmm'); s = 4 * c['patch'] * P.FAMILY[c['family']]['merge'] if c['family'] in P.FAMILY else 0; print(f'{s} {s}' if s else '480 640')")
   # the encoder test plans the package's encoder: its resolved vision choices (facet/vision scope rules) as the generator saw them

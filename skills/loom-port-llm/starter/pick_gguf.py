@@ -174,9 +174,9 @@ def main():
     gtt = a.gtt_gib * 2**30 if a.gtt_gib else gtt_bytes()
     tree = json.load(urllib.request.urlopen(f"https://huggingface.co/api/models/{a.repo}/tree/main?recursive=true", timeout=60))
     files = {f["path"]: f.get("size", 0) for f in tree if f["path"].lower().endswith(".gguf")
-             and not re.search(r"mmproj|dflash|imatrix|-of-\d", f["path"], re.I)}
+             and not re.search(r"mmproj|dflash|imatrix|-of-\d|(^|/)mtp-", f["path"], re.I)}
     for f, p in cached.items():   # cached files of older revisions count too
-        if not re.search(r"mmproj|dflash|imatrix|-of-\d", f, re.I):
+        if not re.search(r"mmproj|dflash|imatrix|-of-\d|(^|/)mtp-", f, re.I):
             files.setdefault(f, os.path.getsize(p))
     cands = [(p, s) for p, s in files.items() if quant_of(p) in TIERS[tier]]
     if not cands:
