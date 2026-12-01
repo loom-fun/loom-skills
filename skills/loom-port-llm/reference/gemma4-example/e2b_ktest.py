@@ -91,7 +91,7 @@ def cases(llm_text, cfg, save, rng, KS, cover_sources, q8_ref):
   %ehs = check.file.read.npy path("e2b_sg_eh{KS}.npy") : tensor<{TS}x{H}xf32>
   %eps = check.file.read.npy path("e2b_sg_eple{KS}.npy") : tensor<{TS}x{PW}xf32>
   kernel.launch @g_shared_gather[%ts](%ts, %tok, %meta, %info, %x, %h, %ple, %is, %xs, %hs, %ps) : [index](index, index, tensor<{len(meta)}xi32>, tensor<{T_tok}x4xi32>, tensor<{T_tok}x{H}xf32>, tensor<{T_tok}x{H}xf32>, tensor<{T_tok}x{PW}xf32>, tensor<{TS}x4xi32>, tensor<{TS}x{H}xf32>, tensor<{TS}x{H}xf32>, tensor<{TS}x{PW}xf32>)
-  check.expect.close actual(%is) expected(%eis) atol(0) rtol(0) : tensor<{TS}x4xi32>
+  check.expect.equal actual(%is) expected(%eis) : tensor<{TS}x4xi32>
   check.expect.close actual(%xs) expected(%exs) atol(0.0) rtol(0.0) nan(different) : tensor<{TS}x{H}xf32>
   check.expect.close actual(%hs) expected(%ehs) atol(0.0) rtol(0.0) nan(different) : tensor<{TS}x{H}xf32>
   check.expect.close actual(%ps) expected(%eps) atol(0.0) rtol(0.0) nan(different) : tensor<{TS}x{PW}xf32>
@@ -133,7 +133,7 @@ def cases(llm_text, cfg, save, rng, KS, cover_sources, q8_ref):
   kernel.launch @g_quant_q8[%t, %k](%t, %k, %x, %xq) : [index, index](index, index, tensor<{T_tok}x{E}xf32>, tensor<{T_tok}x{2 * E}xi8>)
   kernel.launch @g_as_head_mv_q8[%t](%t, %xq, %w, %partials) : [index](index, tensor<{T_tok}x{2 * E}xi8>, tensor<{len(w_raw)}xi8>, tensor<{T_tok}x{CH}x2xf32>)
   kernel.launch @g_as_head_select[%t](%t, %partials, %out) : [index](index, tensor<{T_tok}x{CH}x2xf32>, tensor<{T_tok}xi32>)
-  check.expect.close actual(%out) expected(%exp) atol(0) rtol(0) : tensor<{T_tok}xi32>
+  check.expect.equal actual(%out) expected(%exp) : tensor<{T_tok}xi32>
   check.return
 }}
 """)
