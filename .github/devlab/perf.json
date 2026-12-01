@@ -1,47 +1,31 @@
 {
- "_comment": "R9700 per-model measurement (r9700_jobs.py): one job per model on one R9700 runner; loom-fun-staging card, llama.cpp ROCm b1375 + Vulkan b12211 with the matched drafting, reduced-context models served at served_context. Does not fit: none",
- "runner": "r9700",
- "memory_bytes": 34000000000,
- "llama_spec": "matched",
- "jobs": [
-  {
-   "name": "unsloth-qwen3-0-6b-loom",
-   "card": "loom-fun/unsloth-Qwen3-0.6B-loom",
-   "kit": null,
-   "llamacpp": "b1375",
-   "llamacpp_vulkan": "b12211",
-   "memory_bytes_r9700": 17000000000,
-   "variants": [
-    {
-     "name": "card",
-     "build": {}
-    },
-    {
-     "name": "nodraft",
-     "build": {},
-     "execution": {
-      "draft_depth": 0
-     }
-    }
-   ],
-   "steps": [
-    "func:card",
-    "ktest:card",
-    "gates:card:dev",
-    "perf:card:3",
-    "perf:card:3:long",
-    "c4:nodraft",
-    "llama@rocm.np1:3",
-    "llama@rocm.np1:3:long",
-    "llamac4@rocm.nodraft",
-    "llama@vulkan.np1:3",
-    "llama@vulkan.np1:3:long",
-    "llamac4@vulkan.perslot.nodraft"
-   ]
-  }
- ],
- "card": "loom-fun/unsloth-Qwen3-0.6B-loom",
+ "_comment": "EXPERIMENT (not for merge): Strix flash kernel checks. gran-order: the intermittent flash_batch_invariant_order on SDK 0.3.0 vs 0.2.0 (15 repeats each, plus npy-initialized and direct-reference variants). qwen-vt: the published SDK 0.3.0 Strix program with kernel-test arenas in its paged V^T layout.",
+ "card": "loom-fun/ibm-granite-granite-vision-5.0-4b-loom@bcbb565be4d1f721b793ed73c11c1f857ac5c4ca",
+ "memory_bytes": 23000000000,
  "kit": null,
  "llamacpp": "b1375",
- "llamacpp_vulkan": "b12211"
+ "jobs": [
+  {
+   "name": "gran-order",
+   "card": "loom-fun/ibm-granite-granite-vision-5.0-4b-loom@bcbb565be4d1f721b793ed73c11c1f857ac5c4ca",
+   "sdk": "0.3.0",
+   "memory_bytes": 23000000000,
+   "env": {"KTEST_ONLY": "^flash_batch_invariant_order", "KTEST_REPEAT": "15", "KTEST_ORDER_DIAG": "1"},
+   "variants": [
+    {"name": "g3", "card": "loom-fun/ibm-granite-granite-vision-5.0-4b-loom@bcbb565be4d1f721b793ed73c11c1f857ac5c4ca", "sdk": "0.3.0"},
+    {"name": "g2", "card": "loom-fun/ibm-granite-granite-vision-5.0-4b-loom@bcbb565be4d1f721b793ed73c11c1f857ac5c4ca", "sdk": "card"}
+   ],
+   "steps": ["ktest:g3", "ktest:g2"]
+  },
+  {
+   "name": "qwen-vt",
+   "card": "loom-fun/unsloth-Qwen3.5-35B-A3B-loom@d1f494e68e4326195cecde338a03cb30f621618b",
+   "sdk": "0.3.0",
+   "memory_bytes": 49000000000,
+   "variants": [
+    {"name": "p", "card": "loom-fun/unsloth-Qwen3.5-35B-A3B-loom@d1f494e68e4326195cecde338a03cb30f621618b", "sdk": "0.3.0"}
+   ],
+   "steps": ["ktest:p"]
+  }
+ ]
 }

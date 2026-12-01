@@ -133,6 +133,14 @@ if __name__ == "__main__":
     lib_dir, lib_name = os.path.split(os.path.abspath(sys.argv[1]))
     lib = split_library.library_text(lib_dir, lib_name)   # a split library: the program file and its kernel files
     text, skipped = select(lib, open(sys.argv[2]).read(), arch)
+    if os.environ.get("KTEST_ONLY") or os.environ.get("KTEST_REPEAT"):   # EXPERIMENT: only matching cases, each N times
+        rx, n = re.compile(os.environ.get("KTEST_ONLY") or "."), int(os.environ.get("KTEST_REPEAT") or 1)
+        parts = re.split(r'(?m)^(?=check\.case )', text)
+        keep = [b for b in parts if not b.startswith("check.case")]
+        for b in parts:
+            if b.startswith("check.case") and rx.search(re.search(r'@([\w.]+)', b).group(1)):
+                keep += [re.sub(r'^(check\.case public @[\w.]+)', rf'\g<1>_r{i}', b) for i in range(n)]
+        text = "".join(keep)
     open(sys.argv[3], "w", newline="\n").write(text)
     import glob
     for old in glob.glob(f"{sys.argv[3][:-len('.loom-test')]}.*.loom-test"):   # a previous run's groups

@@ -3177,6 +3177,32 @@ kernel.def export("test_copy_rows") @test_copy_rows(%rows: index) {
                             ("g_attention_flash2", "g_attention_flash2_partial")).replace("f_arena_a.npy", "f_arena_nan.npy"))
     cases += [invariance_case(s, st) for s in ((0, 1) if WIN else (0,)) for st in (5, 0, 'zero')]
     cases += [order_case(s) for s in ((0, 1) if WIN else (0,))]
+    if os.environ.get("KTEST_ORDER_DIAG"):   # EXPERIMENT: where an order-case mismatch comes from
+        base = cases[-1]
+        shapes = {}
+
+        def npy_zero(m):
+            dims = [int(x) for x in m.group(1).split("x")]
+            nm = "zeros_" + "x".join(map(str, dims))
+            shapes[nm] = dims
+            return f'check.file.read.npy path("{nm}.npy") : tensor<{m.group(1)}xf32>'
+        import re
+        npy = re.sub(r"check\.generate\.fill value\(0\.0\) : tensor<(\d+x\d+)xf32>", npy_zero, base)   # o and x: not the 1-D partials
+        for nm, dims in shapes.items():
+            save(nm, np.zeros(dims, np.float32))
+        cases.append(npy.replace("@flash_batch_invariant_order {", "@flash_batch_invariant_order_npyinit {"))
+        direct = base
+        for k in range(6):
+            info_k = np.load(os.path.join(out, f"fo_info0_{k}{KS}.npy")); q_k = np.load(os.path.join(out, f"fo_q0_{k}{KS}.npy"))
+            g_k = np.load(os.path.join(out, f"fo_g0_{k}{KS}.npy")); t_k = len(info_k)
+            r_k = aliased_ref(q_k.reshape(t_k, QH, D).astype(np.float16).astype(np.float64), info_k)
+            if cfg.get("attn_gate"):
+                r_k = r_k * gate_mul(g_k.reshape(t_k, QH, D))
+            save(f"fo_ref0_{k}", r_k.reshape(t_k, QH * D).astype(np.float32))
+            OT = f"tensor<{t_k}x{QH * D}xf32>"
+            direct = direct.replace("  check.return\n}", f'  %oref{k} = check.file.read.npy path("fo_ref0_{k}.npy") : {OT}\n'
+                                    f"  check.expect.close actual(%o{k}) expected(%oref{k}) atol(4.0e-3) rtol(4.0e-3) nan(different) : {OT}\n  check.return\n}}", 1)
+        cases.append(direct.replace("@flash_batch_invariant_order {", "@flash_batch_invariant_order_direct {"))
 
 # 6. MoE (gen_moe.py) on real tensors, one layer per expert-down format: the decode chain (router -> top-k ->
 # gate/up -> down -> combine, plus the prefill router with padding tokens) and the prefill chain (prefill router ->
