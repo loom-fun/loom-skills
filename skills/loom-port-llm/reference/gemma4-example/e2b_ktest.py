@@ -226,4 +226,197 @@ def cases(llm_text, cfg, save, rng, KS, cover_sources, q8_ref):
   check.return
 }}
 """)
+    # 6. Lane L5 decode fusions (QKV_FUSE, NORM_Q8_FUSE, AS_NORM_FUSE, PLE_GATE_FUSE): each case runs the unfused launches and the fused
+    # kernel on copies of the same inputs and requires identical outputs (atol 0 / equal), with serving shapes (several tokens, partial
+    # token groups). E2B_KTEST_NEG=1 adds one negative control per fused kernel: the unfused reference run on a perturbed input (must FAIL).
+    out += _l5_cases(llm_text, cfg, save, rng, KS, cover_sources)
+    return out
+
+
+def _exact(a, ref, ty):
+    """f32 tensors: bit-for-bit (atol 0, rtol 0); int tensors: equal."""
+    if "xf32>" in ty:
+        return f"  check.expect.close actual({a}) expected({ref}) atol(0.0) rtol(0.0) nan(different) : {ty}\n"
+    return f"  check.expect.equal actual({a}) expected({ref}) : {ty}\n"
+
+
+def _l5_cases(llm_text, cfg, save, rng, KS, cover_sources):
+    import os
+    out = []
+    H = cfg["hidden"]
+    neg = os.environ.get("E2B_KTEST_NEG") == "1"
+    G = H // 32
+    QB = H + G * 8   # planar q8 row: H codes, then (d, sum) f32 pairs per group; the buffers hold H * 2 bytes per row
+    exports = set(re.findall(r'kernel\.def export\("(\w+)"\)', llm_text))
+
+    def rd(name, arr, var):
+        save(name, arr)
+        dt = {np.float32: "f32", np.int8: "i8", np.int32: "i32"}[arr.dtype.type]
+        return f'  {var} = check.file.read.npy path("{name}{KS}.npy") : tensor<{"x".join(map(str, arr.shape))}x{dt}>\n'
+
+    # 6a. QKV_FUSE: g_mv3_<fq>_<fk>_<fv>_<rest> vs g_mv_<fq>_<rest>, g_mv_<fk>_<rest>, g_mv_<fv>_<rest> (the model's own q/k/v rows)
+    srcs = cover_sources()
+    TT, raw = srcs[0][0]["T"], srcs[0][0]["raw"]
+    for kn in sorted(e for e in exports if e.startswith("g_mv3_")):
+        m = re.match(r"g_mv3_(q\d_k|q\d_0|q8_0)_(q\d_k|q\d_0|q8_0)_(q\d_k|q\d_0|q8_0)_(k(\d+)_\w+)$", kn)
+        if not m:
+            continue
+        fq, fk, fv, rest, K = m.group(1), m.group(2), m.group(3), m.group(4), int(m.group(5))
+        tg = int((re.search(r"_t(\d+)", rest) or [None, 1])[1])
+        layer = next((li for li in range(cfg["layers"]) if all(
+            f"blk.{li}.attn_{p}.weight" in TT and TT[f"blk.{li}.attn_{p}.weight"].tensor_type.name.lower() == f
+            for p, f in (("q", fq), ("k", fk), ("v", fv)))), None)
+        if layer is None:
+            continue
+        W = {p: raw(f"blk.{layer}.attn_{p}.weight") for p in "qkv"}
+        N = {p: int(TT[f"blk.{layer}.attn_{p}.weight"].shape[1]) for p in "qkv"}
+        for t in sorted({1, 3, 5} if tg == 1 else {tg - 1, tg + 1} if tg > 4 else {3, 5}):
+            tag = f"e2b_qkv_{fq}{fk}{fv}_{rest}_t{t}"
+            xs = rng.standard_normal((t, K)).astype(np.float32)
+            body = f"  %t = check.literal value({t}) : index\n  %k = check.literal value({K}) : index\n  %acc = check.literal value(0) : i32\n"
+            body += "".join(f"  %n{p} = check.literal value({N[p]}) : index\n" for p in "qkv")
+            body += rd(f"{tag}_x", xs, "%xf")
+            if neg:
+                bad = xs.copy(); bad[-1, 7] += 1.0
+                body += rd(f"{tag}_xbad", bad, "%xbad")
+            body += "".join(rd(f"e2b_qkv_L{layer}_{p}", W[p], f"%w{p}") for p in "qkv")
+            XQ = f"tensor<{t}x{2 * K}xi8>"
+            body += f"  %xq = check.generate.fill value(0) : {XQ}\n"
+            body += f"  kernel.launch @g_quant_q8[%t, %k](%t, %k, %xf, %xq) : [index, index](index, index, tensor<{t}x{K}xf32>, {XQ})\n"
+            if neg:
+                body += f"  %xqb = check.generate.fill value(0) : {XQ}\n"
+                body += f"  kernel.launch @g_quant_q8[%t, %k](%t, %k, %xbad, %xqb) : [index, index](index, index, tensor<{t}x{K}xf32>, {XQ})\n"
+            for p in "qkv":
+                for v in ("r", "f") + (("b",) if neg else ()):
+                    body += f"  %{v}{p} = check.generate.fill value(7.0) : tensor<{t}x{N[p]}xf32>\n"
+            WT = {p: f"tensor<{len(W[p])}xi8>" for p in "qkv"}
+            for p, f in (("q", fq), ("k", fk), ("v", fv)):
+                body += (f"  kernel.launch @g_mv_{f}_{rest}[%n{p}, %t](%n{p}, %t, %acc, %xq, %w{p}, %r{p}) : [index, index](index, index, i32, {XQ}, {WT[p]}, "
+                         f"tensor<{t}x{N[p]}xf32>)\n")
+                if neg:
+                    body += (f"  kernel.launch @g_mv_{f}_{rest}[%n{p}, %t](%n{p}, %t, %acc, %xqb, %w{p}, %b{p}) : [index, index](index, index, i32, {XQ}, "
+                             f"{WT[p]}, tensor<{t}x{N[p]}xf32>)\n")
+            body += (f"  kernel.launch @{kn}[%nq, %nk, %nv, %t](%nq, %nk, %nv, %t, %acc, %xq, %wq, %wk, %wv, %fq, %fk, %fv) : "
+                     f"[index, index, index, index](index, index, index, index, i32, {XQ}, {WT['q']}, {WT['k']}, {WT['v']}, "
+                     + ", ".join(f"tensor<{t}x{N[p]}xf32>" for p in "qkv") + ")\n")
+            cmp = "".join(_exact(f"%f{p}", f"%r{p}", f"tensor<{t}x{N[p]}xf32>") for p in "qkv")
+            out.append(f"check.case public @{tag} {{\n{body}{cmp}  check.return\n}}\n")
+            if neg:   # the fused q/k/v must differ from a reference computed on a perturbed activation (last token)
+                out.append(f"check.case public @{tag}_negctl {{\n{body}" + _exact("%fv", "%bv", f"tensor<{t}x{N['v']}xf32>") + "  check.return\n}\n")
+
+    # 6b. NORM_Q8_FUSE: g_post_add_norm[_s]_q8 vs g_post_add_norm[_s] + g_quant_q8 (row 1 all zero: the amax = 0 branch)
+    for kn in ("g_post_add_norm_q8", "g_post_add_norm_s_q8"):
+        if kn not in exports:
+            continue
+        base = kn[:-3]
+        scaled = base.endswith("_s")
+        for t in (1, 4):
+            tag = f"e2b_nq8_{base}_t{t}"
+            y = rng.standard_normal((t, H)).astype(np.float32) * 3
+            x = rng.standard_normal((t, H)).astype(np.float32)
+            if t > 1:
+                y[1] = 0; x[1] = 0
+            wp = (1.0 + 0.2 * rng.standard_normal(H)).astype(np.float32)
+            wn = (1.0 + 0.2 * rng.standard_normal(H)).astype(np.float32)
+            F = f"tensor<{t}x{H}xf32>"
+            QT = f"tensor<{t}x{2 * H}xi8>"
+            body = f"  %t = check.literal value({t}) : index\n  %hw = check.literal value({H}) : index\n"
+            body += rd(f"{tag}_y", y, "%y") + rd(f"{tag}_wp", wp, "%wp") + rd(f"{tag}_wn", wn, "%wn")
+            body += f'  %x1 = check.file.read.npy path("{tag}_x{KS}.npy") : {F}\n' + rd(f"{tag}_x", x, "%x2")
+            if neg:
+                xb = x.copy(); xb[0, 5] += 1.0
+                body += rd(f"{tag}_xb", xb, "%xb")
+            ls_t = ""
+            if scaled:
+                body += rd(f"{tag}_ls", np.array([0.73], np.float32), "%ls")
+                ls_t = ", tensor<1xf32>"
+            for v in ("1", "2") + (("b",) if neg else ()):
+                body += f"  %h{v} = check.generate.fill value(7.0) : {F}\n  %q{v} = check.generate.fill value(0) : {QT}\n"
+            ls_a = ", %ls" if scaled else ""
+            for v in ("1",) + (("b",) if neg else ()):
+                xv = "%x1" if v == "1" else "%xb"
+                body += (f"  kernel.launch @{base}[%t](%t, %y, %wp, {xv}, %wn, %h{v}{ls_a}) : [index](index, {F}, tensor<{H}xf32>, {F}, tensor<{H}xf32>, {F}{ls_t})\n"
+                         f"  kernel.launch @g_quant_q8[%t, %hw](%t, %hw, %h{v}, %q{v}) : [index, index](index, index, {F}, {QT})\n")
+            body += (f"  kernel.launch @{kn}[%t](%t, %y, %wp, %x2, %wn, %h2{ls_a}, %q2) : [index](index, {F}, tensor<{H}xf32>, {F}, tensor<{H}xf32>, {F}{ls_t}, {QT})\n")
+            cmp = _exact("%x2", "%x1", F) + _exact("%h2", "%h1", F) + _exact("%q2", "%q1", QT)
+            out.append(f"check.case public @{tag} {{\n{body}{cmp}  check.return\n}}\n")
+            if neg:
+                out.append(f"check.case public @{tag}_negctl {{\n{body}" + _exact("%q2", "%qb", QT) + "  check.return\n}\n")
+
+    # 6c. AS_NORM_FUSE: g_as_norm2_q8 vs 2 x g_as_norm + g_quant_q8 (add+scale and add-only first stages), g_as_norm_q8 vs 1 + quant
+    if "g_as_norm" in exports and ("g_as_norm_q8" in exports or "g_as_norm2_q8" in exports):
+        E = int(re.search(r'export\("g_as_norm"\)[\s\S]*?%width = index\.constant (\d+) : index', llm_text).group(1))
+        F1 = f"tensor<{E}xf32>"
+        for kn, add, sc in (("g_as_norm2_q8", 1, 1), ("g_as_norm2_q8", 1, 0), ("g_as_norm_q8", 0, 0)):
+            if kn not in exports:
+                continue
+            t = 3
+            tag = f"e2b_asq8_{kn}_a{add}s{sc}"
+            F = f"tensor<{t}x{E}xf32>"
+            QT = f"tensor<{t}x{2 * E}xi8>"
+            ST = "tensor<1xf32>"
+            y = rng.standard_normal((t, E)).astype(np.float32) * 2
+            cur = rng.standard_normal((t, E)).astype(np.float32)
+            y[2] = 0; cur[2] = 0
+            w1 = (1.0 + 0.2 * rng.standard_normal(E)).astype(np.float32)
+            w2 = (1.0 + 0.2 * rng.standard_normal(E)).astype(np.float32)
+            body = f"  %t = check.literal value({t}) : index\n  %ew = check.literal value({E}) : index\n"
+            body += f"  %one = check.literal value(1) : i32\n  %zero = check.literal value(0) : i32\n  %fa = check.literal value({add}) : i32\n  %fs = check.literal value({sc}) : i32\n"
+            body += rd(f"{tag}_y", y, "%y") + rd(f"{tag}_w1", w1, "%w1") + rd(f"{tag}_w2", w2, "%w2")
+            body += rd(f"{tag}_s", np.array([0.61], np.float32), "%s") + f'  %ns = check.generate.fill value(1.0) : {ST}\n'
+            body += f'  %c1 = check.file.read.npy path("{tag}_c{KS}.npy") : {F}\n' + rd(f"{tag}_c", cur, "%c2")
+            if neg:
+                cb = cur.copy(); cb[0, 3] += 1.0
+                body += rd(f"{tag}_cb", cb, "%cb")
+            for v in ("1", "2") + (("b",) if neg else ()):
+                body += f"  %n{v} = check.generate.fill value(7.0) : {F}\n  %q{v} = check.generate.fill value(0) : {QT}\n"
+            for v in ("1",) + (("b",) if neg else ()):
+                cv = "%c1" if v == "1" else "%cb"
+                if kn == "g_as_norm2_q8":
+                    body += (f"  kernel.launch @g_as_norm[%t](%t, %fa, %fs, %y, %w1, {cv}, %s, {cv}) : [index](index, i32, i32, {F}, {F1}, {F}, {ST}, {F})\n"
+                             f"  kernel.launch @g_as_norm[%t](%t, %zero, %zero, {cv}, %w2, {cv}, %ns, %n{v}) : [index](index, i32, i32, {F}, {F1}, {F}, {ST}, {F})\n")
+                else:
+                    body += f"  kernel.launch @g_as_norm[%t](%t, %zero, %zero, {cv}, %w2, {cv}, %ns, %n{v}) : [index](index, i32, i32, {F}, {F1}, {F}, {ST}, {F})\n"
+                body += f"  kernel.launch @g_quant_q8[%t, %ew](%t, %ew, %n{v}, %q{v}) : [index, index](index, index, {F}, {QT})\n"
+            if kn == "g_as_norm2_q8":
+                body += (f"  kernel.launch @{kn}[%t](%t, %fa, %fs, %y, %w1, %c2, %s, %c2, %zero, %zero, %w2, %c2, %ns, %n2, %q2) : "
+                         f"[index](index, i32, i32, {F}, {F1}, {F}, {ST}, {F}, i32, i32, {F1}, {F}, {ST}, {F}, {QT})\n")
+            else:
+                body += (f"  kernel.launch @{kn}[%t](%t, %zero, %zero, %c2, %w2, %c2, %ns, %n2, %q2) : "
+                         f"[index](index, i32, i32, {F}, {F1}, {F}, {ST}, {F}, {QT})\n")
+            cmp = _exact("%c2", "%c1", F) + _exact("%n2", "%n1", F) + _exact("%q2", "%q1", QT)
+            out.append(f"check.case public @{tag} {{\n{body}{cmp}  check.return\n}}\n")
+            if neg:
+                out.append(f"check.case public @{tag}_negctl {{\n{body}" + _exact("%q2", "%qb", QT) + "  check.return\n}\n")
+
+    # 6d. PLE_GATE_FUSE: <f32 inp_gate matvec>_pg vs the matvec + g_ple_gate (layer 7 of the PLE table)
+    PLE = cfg.get("ple")
+    for kn in sorted(e for e in exports if e.startswith("g_mv_f32_") and e.endswith("_pg")):
+        if not PLE or "g_ple_gate" not in exports:
+            continue
+        base = kn[:-3]
+        K = int(re.search(r"_k(\d+)_", base).group(1))
+        P, L = PLE["dim"], cfg["layers"]
+        w = (rng.standard_normal((P, K)) / np.sqrt(K)).astype(np.float32) * 2
+        for t in ((1, 2) if "_t" not in base else (3, 5)):
+            tag = f"e2b_pg_{base}_t{t}"
+            F = f"tensor<{t}x{P}xf32>"
+            xs = rng.standard_normal((t, K)).astype(np.float32)
+            ple = rng.standard_normal((t, L, P)).astype(np.float32)
+            body = (f"  %t = check.literal value({t}) : index\n  %n = check.literal value({P}) : index\n  %acc = check.literal value(0) : i32\n"
+                    f"  %layer = check.literal value(7) : index\n")
+            body += rd(f"{tag}_w", w, "%w") + rd(f"{tag}_x", xs, "%x") + rd(f"{tag}_ple", ple, "%ple")
+            if neg:
+                lb = 8
+                body += f"  %lb = check.literal value({lb}) : index\n"
+            for v in ("1", "2") + (("b",) if neg else ()):
+                body += f"  %g{v} = check.generate.fill value(7.0) : {F}\n"
+            MV = f"[index, index](index, index, i32, tensor<{t}x{K}xf32>, tensor<{P}x{K}xf32>, {F}"
+            for v, lay in (("1", "%layer"),) + ((("b", "%lb"),) if neg else ()):
+                body += (f"  kernel.launch @{base}[%n, %t](%n, %t, %acc, %x, %w, %g{v}) : {MV})\n"
+                         f"  kernel.launch @g_ple_gate[%t](%t, {lay}, %g{v}, %ple) : [index](index, index, {F}, tensor<{t}x{L}x{P}xf32>)\n")
+            body += f"  kernel.launch @{kn}[%n, %t](%n, %t, %acc, %x, %w, %g2, %layer, %ple) : {MV}, index, tensor<{t}x{L}x{P}xf32>)\n"
+            out.append(f"check.case public @{tag} {{\n{body}" + _exact("%g2", "%g1", F) + "  check.return\n}\n")
+            if neg:
+                out.append(f"check.case public @{tag}_negctl {{\n{body}" + _exact("%g2", "%gb", F) + "  check.return\n}\n")
     return out
