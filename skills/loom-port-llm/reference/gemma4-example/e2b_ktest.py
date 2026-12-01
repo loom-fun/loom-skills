@@ -556,7 +556,11 @@ def gd_short_cases(llm_text, save, KS):
 # head_dim-512 decode attention (GD512_SMAX / GD512_WMMA): partial-buffer stride of the older cases + serving-shaped cases
 # ======================================================================================================================
 def _gd512_stride(llm_text):
-    m = re.search(r'export\("gd512_attention_combine"\)[\s\S]*?%cSc = index\.constant (\d+) : index', llm_text or "")
+    t = llm_text or ""
+    a = t.find('export("gd512_attention_combine")')
+    if a < 0:
+        return 64
+    m = re.search(r"%cSc = index\.constant (\d+) : index", t[a:t.find("kernel.return", a)])
     return int(m.group(1)) if m else 64
 
 
@@ -577,13 +581,14 @@ def fix_cases(cases, llm_text):
 
 
 def gd512_cases(llm_text, save, KS):
-    """Serving-shaped cases for the head_dim-512 decode attention when GD512_WMMA or GD512_SMAX changed it: 18
+    """Serving-shaped cases for the head_dim-512 decode attention when GD512_WMMA, GD512_SMAX or GD512_PCOMB changed it: 18
     configured tokens (dead slots, verify spans of 2-4 tokens that break at a token index multiple of 4, a span whose
     tokens have different split plans, a span across the WMMA threshold, contexts 1, 17, 511, 4094-4098, 20004, 32767
     (partial last page) and 32768), K/V pages aliased in a small paged arena. vs float64 NumPy; the same epoch with
     every span broken up (rows with identical page maps) and different stale K/V past each row's last position must
     give the same bits; a negative control expects a stale key to be attended."""
-    if "func.def inline @gd512w_plan(" not in (llm_text or "") and _gd512_stride(llm_text) == 64:
+    if ("func.def inline @gd512w_plan(" not in (llm_text or "") and "// GD512_PCOMB (e2b_opt.py)" not in (llm_text or "")
+            and _gd512_stride(llm_text) == 64):
         return []
     S = _gd512_stride(llm_text)
     wsplit = 'export("gd512w_attention_split")' in llm_text

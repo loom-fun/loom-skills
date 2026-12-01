@@ -3192,6 +3192,7 @@ kernel.def export("gd512_attention_combine") @gd512_attention_combine(%tokens: i
   %c1 = index.constant 1 : index
   %c8 = index.constant 8 : index
   %c64 = index.constant 64 : index
+  %cSc = index.constant {S} : index
   %c0_i32 = scalar.constant 0 : i32
   %zero_f = scalar.constant 0.0 : f32
   %neg_big = scalar.constant -3.0e38 : f32
