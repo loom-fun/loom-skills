@@ -9,7 +9,7 @@ TEST_DIR         the test directory (BUILD.bazel + *.loom), absolute or relative
 
 How a target is translated (the Bazel rule's semantics, without Bazel):
   * BUILD.bazel declarations are read with a limited Starlark syntax parser; every loom_library / loom_motif_library /
-    loom_kernel_library records name, srcs and deps, loom_test records srcs, deps, configs, variants, execution_profiles.
+    loom_kernel_library records name, srcs and deps, loom_test records srcs, deps, configs, variants, workloads, execution_profiles.
   * each library is compiled to a relocatable .loombc (`loom-link --allow-unresolved`, its srcs merged), cached per label.
   * the target's own srcs (labels like //pkg:file.loom and filegroups are resolved under the root) are merged the same way.
   * `loom-test test.loombc --library=<dep libs, dependencies first> --config=k=v ...`; `variants` run as target:variant.
@@ -165,7 +165,7 @@ class Build:
             if variants:
                 variants = {target_name(variant): spec for variant, spec in variants.items()}
             rules["test"][target_name(name)] = {"srcs": list(srcs), "deps": list(deps), "configs": {**dict(kw.get("config") or {}), **dict(configs or {})},
-                                               "variants": variants, "profiles": [str(p) for p in execution_profiles], "tags": kw.get("tags", [])}
+                                               "variants": variants, "workloads": dict(kw.get("workloads") or {}), "profiles": [str(p) for p in execution_profiles], "tags": kw.get("tags", [])}
         def fg(name, srcs=(), **kw): rules["fg"][name] = list(srcs)
         def bounded_range(*args):
             result = range(*args)
@@ -281,6 +281,9 @@ def main():
     for name, t in tests.items():
         runs = [(name, {})] if not t["variants"] else \
                [(f"{name}:{v}", (spec or {}).get("configs", {})) for v, spec in t["variants"].items()]
+        if t.get("workloads"):   # workloads = {NAME: {"config": {...}}}: one run per workload (e.g. a config each test needs bound exactly)
+            runs = [(f"{rn}@{w}", {**extra, **dict((spec or {}).get("config") or (spec or {}).get("configs") or {})})
+                    for rn, extra in runs for w, spec in t["workloads"].items()]
         for rname, extra in runs:
             if only and name not in only and rname not in only: continue
             gpu = "AMD_GPU_HARDWARE_PROFILE" in t["profiles"]
