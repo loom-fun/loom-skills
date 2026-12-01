@@ -72,6 +72,35 @@ def target_attention(program, L, swa_layer, full_layer):
     return out
 
 
+def head_fmt(A):
+    """Format the assistant's head kernel reads: the published Q8_0, or the load-time Q4_0 copy (ASSIST_HEAD_Q4=1: gen_llm.py
+    swaps the tensor's type and writes the weight policy; the key "source" marks a prepared tensor)."""
+    t = A["tensors"]["token_embd.weight"]
+    return "q4_0" if t["type"] == "q4_0" and t.get("source") == "q8_0" else t["type"]
+
+
+def head_q4_text(text):
+    """g_as_head_mv_q8 -> g_as_head_mv_q4: the same chunked matvec + argmax over a Q4_0 head copy (18-byte blocks, 144-byte rows;
+    codes 0..15 with minimum 8 d, so the int8 dot subtracts minimum x (activation code sum), as @g_q4_0_icodes' users do)."""
+    def sub(t, a, b):
+        assert t.count(a) == 1, (a, t.count(a))
+        return t.replace(a, b)
+    text = text.replace("g_as_head_mv_q8", "g_as_head_mv_q4")
+    text = sub(text, "Q8_0, 4 rows/wave", "load-time Q4_0 copy, 4 rows/wave")
+    text = sub(text, "  %xd = view.load %m_view[%token, %grp, %c0] : view<[%tokens]x8x2xf32> -> f32\n",
+               "  %xd = view.load %m_view[%token, %grp, %c0] : view<[%tokens]x8x2xf32> -> f32\n"
+               "  %xs = view.load %m_view[%token, %grp, %c1] : view<[%tokens]x8x2xf32> -> f32\n")
+    text = sub(text, "  %c272_o = index.constant 272 : offset\n  %c34_o = index.constant 34 : offset\n  %grp_off = index.scale %grp, %c34_o",
+               "  %c144_o = index.constant 144 : offset\n  %c18_o = index.constant 18 : offset\n  %grp_off = index.scale %grp, %c18_o")
+    text = sub(text, "index.scale %row, %c272_o", "index.scale %row, %c144_o")
+    text = sub(text, "%wc, %wd = func.call @g_q8_0_icodes(%w, %orig, %c0) : (buffer, offset, index) -> (vector<32xi8>, f32)",
+               "%wc, %wd, %wm = func.call @g_q4_0_icodes(%w, %orig, %c0) : (buffer, offset, index) -> (vector<32xi8>, f32, f32)")
+    text = sub(text, "    %part = scalar.mulf %dotf, %wxd : f32\n",
+               "    %main = scalar.mulf %dotf, %wxd : f32\n    %wmx = scalar.mulf %wm, %xd : f32\n"
+               "    %mins = scalar.mulf %wmx, %xs : f32\n    %part = scalar.subf %main, %mins : f32\n")
+    return text
+
+
 def _slot(a, GA, GT):
     return (a // GA) * GT + (a % GA)
 
@@ -344,7 +373,7 @@ kernel.def export("g_as_gather_d{D}") @g_as_gather_d{D}(%tokens: index) {{
     V = A["vocab"]
     import os
     as_head_argmax = (os.environ.get("ASSIST_HEAD_ARGMAX", "0") == "1"
-                      and A["tensors"]["token_embd.weight"]["type"] == "q8_0" and E == 256 and V % 128 == 0)
+                      and head_fmt(A) in ("q8_0", "q4_0") and E == 256 and V % 128 == 0)
     if as_head_argmax:
         CH = V // 128
         T.append(f"""
@@ -490,6 +519,8 @@ kernel.def export("g_as_head_select") @g_as_head_select(%tokens: index) {{
   kernel.return
 }}
 """)
+        if head_fmt(A) == "q4_0":
+            T[-1] = head_q4_text(T[-1])
     else:
         T.append(f"""
 // proposals[t] = argmax over the {V} logits of row t (lowest index among equal maxima).
@@ -611,7 +642,7 @@ command.def public @llm_as_warm() launch(%target: buffer, %metadata: buffer, %or
     Dmax = max(A["D"], A["D_swa"])
     import os
     as_head_argmax = (os.environ.get("ASSIST_HEAD_ARGMAX", "0") == "1"
-                      and A["tensors"]["token_embd.weight"]["type"] == "q8_0" and E == 256 and V % 128 == 0)
+                      and head_fmt(A) in ("q8_0", "q4_0") and E == 256 and V % 128 == 0)
     CH = V // 128
     logits_buf = buf("as_partials", CH * 2) if as_head_argmax else buf("logits", V)
     P = [f"""
@@ -692,7 +723,7 @@ command.def public @llm_as_propose() launch(%w_embed: buffer, %w_as: buffer, %ep
 """)
     if as_head_argmax:
         P.append(f"""  kernel.launch @g_as_norm[%t](%t, %zero_i32, %zero_i32, %cur, %w_onorm, %cur, %no_scale, %nrm) : [index](index, i32, i32, buffer, view<{E}xf32>, buffer, buffer, buffer)
-{scaled("nrm", "%nE")}  kernel.launch @g_as_head_mv_q8[%t](%t, %nrm16q, %w_head, %as_partials) : [index](index, buffer, view<{dsize("token_embd.weight")}xi8>, buffer)
+{scaled("nrm", "%nE")}  kernel.launch @g_as_head_mv_{"q4" if head_fmt(A) == "q4_0" else "q8"}[%t](%t, %nrm16q, %w_head, %as_partials) : [index](index, buffer, view<{dsize("token_embd.weight")}xi8>, buffer)
   kernel.launch @g_as_head_select[%t](%t, %as_partials, %proposals) : [index](index, buffer, buffer)
   %next_r_as = index.add %round, %c1 : index
   %need_post_as = index.cmp ult, %next_r_as, %depth : index
