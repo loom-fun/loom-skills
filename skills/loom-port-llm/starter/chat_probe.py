@@ -687,7 +687,7 @@ def derive(template_text, bos="", eos=""):
         listed = [{k: v for k, v in m.items() if k != "probe"} for m in listed]
         try:
             s_, l_ = T.render(plain), T.render(listed)
-        except ProbeError:
+        except Exception:   # a template that does not take part lists (ProbeError, or a Jinja TypeError on its string concatenation)
             return None
         i, j = s_.find(probe), l_.find(probe)
         if i < 0 or j < 0 or i <= j or s_[i:] != l_[j:]:
@@ -700,7 +700,7 @@ def derive(template_text, bos="", eos=""):
         up = parts_prefix([{"role": "user", "content": "LISTPROBE", "probe": True}], chat["user_prefix"], "LISTPROBE")
         ap = parts_prefix([{"role": "user", "content": "USERPROBE1"}, {"role": "assistant", "content": "LISTPROBE", "probe": True},
                            {"role": "user", "content": "USERPROBE2"}], chat["assistant_prefix"], "LISTPROBE")
-    except (ProbeError, ValueError):
+    except Exception:
         up = ap = None
     if up is not None and up != chat["user_prefix"]:
         chat["user_prefix_parts"] = up
