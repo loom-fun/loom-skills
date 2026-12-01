@@ -8,7 +8,7 @@ import uplift_qualify as uplift
 REPO = "loom-fun/unsloth-Qwen3.5-35B-A3B-loom"
 OLD = "89e9db91429a851ccf55e5f31f3c81d1c3b7bea4"
 STAGED = REPO.replace("loom-fun/", "loom-fun-staging/")
-NEW = "71b30fd1d8345abc2b28dae9d7d1e507784fc4f4"
+NEW = "f3f683ce9ca2edbbe65477ab388cbaf69f7cb000"
 
 
 def prepare():
