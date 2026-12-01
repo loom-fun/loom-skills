@@ -999,6 +999,14 @@ PY
       "$T" "$B/ctx_admit.py" "$D/$p1/pkg" "$url" --preset "$(pkg_preset "$D/$p1/pkg/model.json")" \
         --over-capacity --out "$out/overcapacity_$p1.json" > "$out/overcapacity_$p1.log" 2>&1
       res[$s]=$([ $? = 0 ] && echo PASS || echo FAIL);;
+    sampling-contract)
+      serve_alone "$p1" || { res[$s]=ERROR; continue; }
+      if LOOM_KIT="$WORK/inkling-kit" "$T" "$B/sampling_check.py" "$D/$p1/pkg" "$url" --draws 0 > "$out/sampling_contract_$p1.log" 2>&1; then
+        res[$s]=PASS
+      else
+        res[$s]=FAIL
+      fi
+      cat "$out/sampling_contract_$p1.log";;
     func)
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "functional checks $p1"

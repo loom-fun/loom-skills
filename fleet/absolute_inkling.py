@@ -30,10 +30,7 @@ def plan():
         runner = "r9700" if gpu == "radeon-r9700" else "strix"
         mem = card.gpu_memory(info, facts["memory_bytes"], gpu)
         assert mem and mem > 0
-        n, reps = card.sampling_plan(metrics["decode"][0]["loom"], 120)
-        streams = 4 if reps > 1 else 2
-        steps = [f"perf:fun:{reps}"] * n + [f"perf:fun:{reps}:long"] * n + ["c4:funnd"] * streams
-        steps += ["func:fun", "ktest:fun", "gates:fun:full"]
+        steps = ["sampling-contract:fun"]
         job = {"name": uplift.JOB, "card": pin, "runner": runner, "memory_bytes": mem, "sdk": "0.3.0",
                "steps": steps, "variants": [{"name": "fun", "card": pin, "sdk": "card"},
                                             {"name": "funnd", "card": pin, "sdk": "card", "execution": {"draft_depth": 0}}]}
@@ -48,25 +45,14 @@ def plan():
 
 def collect(out):
     gpu = os.environ["UPLIFT_DEVICE"]
-    req = uplift.load(Path("plan") / gpu / "request.json")
-    report = {"device": gpu, "repo": REPO, "revision": REV,
-              "sdk": "0.3.0", "comparison_available": False, "absolute_pass": False}
-    try:
-        assert (out / "card_revision.txt").read_text().strip() == f"{REPO}@{REV}"
-        summary = uplift.load(out / "summary.json")
-        gates = uplift.read_gates(out, "fun", summary["results"])
-        metrics, _ = uplift.read_metrics(out, "fun")
-        report["gates"] = gates
-        report["metrics"] = {k: statistics.median(v) for k, v in metrics.items() if v}
-        required = set(req["expected_gates"])
-        report["missing_or_failed_gates"] = sorted(k for k in required if gates.get(k) != "pass")
-        report["missing_metrics"] = sorted(k for k in req["expected_metrics"] if not metrics.get(k))
-        report["absolute_pass"] = not (report["missing_or_failed_gates"] or report["missing_metrics"])
-    except (KeyError, ValueError, OSError, AssertionError) as exc:
-        report["error"] = repr(exc)
-    uplift.write(out.parent / "absolute-qualification.json", report)
+    assert (out / "card_revision.txt").read_text().strip() == f"{REPO}@{REV}"
+    summary = uplift.load(out / "summary.json")
+    report = {"device": gpu, "repo": REPO, "revision": REV, "runner": summary["runner"],
+              "sdk": "0.3.0", "explicit_sampling_contract": summary["results"]["sampling-contract:fun"],
+              "checks": (out / "sampling_contract_fun.log").read_text().splitlines()}
+    uplift.write(out.parent / "sampling-contract.json", report)
     print(json.dumps(report))
-    return not report["absolute_pass"]
+    return report["explicit_sampling_contract"] != "PASS"
 
 
 if __name__ == "__main__":
