@@ -239,7 +239,7 @@ def cases(llm_text, cfg, save, rng, KS, cover_sources, q8_ref):
     # kernel on copies of the same inputs and requires identical outputs (atol 0 / equal), with serving shapes (several tokens, partial
     # token groups). E2B_KTEST_NEG=1 adds one negative control per fused kernel: the unfused reference run on a perturbed input (must FAIL).
     out += _l5_cases(llm_text, cfg, save, rng, KS, cover_sources)
-    out = fix_cases(out, llm_text) + gd512_cases(llm_text, save, KS)
+    out = fix_cases(out, llm_text) + gd512_cases(llm_text, save, KS) + gd512_pcomb_cases(llm_text, save, KS)
     return out
 
 
@@ -954,4 +954,68 @@ def _l6_attn_cases(llm_text, cfg, save, rng, KS, exports, neg, rd, live_info):
             out.append(f"check.case public @{tag} {{\n{body}" + _ex("%s2", "%s1", ST) + _ex("%g2", "%g1", F16) + "  check.return\n}\n" + kdefs)
             if neg:
                 out.append(f"check.case public @{tag}_negctl {{\n{body}" + _ex("%g2", "%gb", F16) + "  check.return\n}\n")
+    return out
+
+
+def gd512_pcomb_cases(llm_text, save, KS):
+    """GD512_PCOMB: the parallel gd512_attention_combine vs the serial combine's formula (float64) on random partials:
+    live tokens whose split counts are 1, 2, 17, 63/64 and the maximum, dead tokens in between (zero rows); a negative
+    control expects one split fewer for every token."""
+    if "// GD512_PCOMB (e2b_opt.py)" not in (llm_text or ""):
+        return []
+    S = _gd512_stride(llm_text)
+    mf = re.search(r"func\.def inline @gd512w_split_count\([\s\S]*?%cfrom = index\.constant (\d+) : index", llm_text)
+    wfrom = int(mf.group(1)) if mf else None
+    mb = re.search(r"func\.def inline @gd512w_plan\([\s\S]*?%cb = index\.constant (\d+) : index", llm_text)
+    bmin = int(mb.group(1)) if mb else 2
+
+    def count(vis):
+        if wfrom is not None and vis >= wfrom:
+            nb = (vis + 15) // 16
+            s0 = max(1, min(S, (nb + bmin - 1) // bmin))
+            bps = (nb + s0 - 1) // s0
+            return (nb + bps - 1) // bps
+        return max(1, min(S, (vis + 31) // 32))
+    rng = np.random.default_rng(5120)
+    poss = [0, 40, None, 543, 2015, 2047, None, 4095, 4100, 32766, 131071, None]
+    T = len(poss)
+    info = np.zeros((T, 4), np.int32)
+    for i, p in enumerate(poss):
+        info[i] = (i, p if p is not None else 123456789, 1 if p is not None else 0, 0)
+    m = (rng.standard_normal((T, 8, S)) * 3).astype(np.float32)
+    lsum = rng.uniform(0.5, 5.0, (T, 8, S)).astype(np.float32)
+    acc = rng.standard_normal((T, 8, S, 512)).astype(np.float32)
+    ml = np.stack([m, lsum], -1)
+
+    def ref(drop):
+        out = np.zeros((T, 8 * 512), np.float32)
+        for i, p in enumerate(poss):
+            if p is None:
+                continue
+            n = max(1, count(p + 1) - drop)
+            mm = m[i, :, :n].astype(np.float64)
+            w = np.exp(mm - mm.max(-1, keepdims=True))
+            o = (w[..., None] * acc[i, :, :n]).sum(1) / (w * lsum[i, :, :n]).sum(-1)[:, None]
+            out[i] = o.reshape(-1)
+        return out
+    for nm, a in (("e2b_pc_info", info), ("e2b_pc_ml", ml.reshape(-1)), ("e2b_pc_acc", acc.reshape(-1)),
+                  ("e2b_pc_e", ref(0)), ("e2b_pc_en", ref(1))):
+        save(nm, a)
+    TI, TM, TA, TO = f"tensor<{T}x4xi32>", f"tensor<{ml.size}xf32>", f"tensor<{acc.size}xf32>", f"tensor<{T}x4096xf32>"
+    out = []
+    for case, ef in (("e2b_gd512_pcomb", "e2b_pc_e"), ("e2b_gd512_pcomb_negcontrol", "e2b_pc_en")):
+        out.append(f"""check.case public @{case} {{
+  %t = check.literal value({T}) : index
+  %sliding = check.literal value(0) : i32
+  %info = check.file.read.npy path("e2b_pc_info{KS}.npy") : {TI}
+  %ml = check.file.read.npy path("e2b_pc_ml{KS}.npy") : {TM}
+  %acc = check.file.read.npy path("e2b_pc_acc{KS}.npy") : {TA}
+  %g = check.generate.fill value(0.0) : {TO}
+  %o = check.generate.fill value(99.0) : {TO}
+  %e = check.file.read.npy path("{ef}{KS}.npy") : {TO}
+  kernel.launch @gd512_attention_combine[%t](%t, %sliding, %info, %acc, %ml, %g, %o) : [index](index, i32, {TI}, {TA}, {TM}, {TO}, {TO})
+  check.expect.close actual(%o) expected(%e) atol(1.0e-4) rtol(1.0e-3) nan(different) : {TO}
+  check.return
+}}
+""")
     return out

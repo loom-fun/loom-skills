@@ -28,6 +28,8 @@ Decode/verify launch fusions (bit-exact; only the int8-matvec decode branches ch
                         once (b128 loads, staged in LDS), S^T = K Q^T and O^T += V^T P^T on 16x16x16 f16 WMMA for all
                         8 heads x tokens. 16-key page-aligned splits; a token's result does not depend on its span.
                         gfx12 keeps the scalar kernels (`_rdna4` twins). GD512_WMMA_BMIN: min 16-key blocks per split (2).
+  GD512_PCOMB=1         gd512_attention_combine with all partial loads in flight (8 waves per token-head, subgroup
+                        max/denominator, wave sums in fixed order through LDS). Reordered sums.
 Prefill producer fusions (lane L6; GEMM epochs of @llm_advance; bit-exact; see section 8):
   NORM_S_RS=1           layer-end g_post_add_norm_s_lv writes the next layer's h16 + row scales (no f32 h, no row-scale pass)
   POST_ADD_RS=1         post-FFN g_post_add_lv writes the PLE inp_gate GEMM's h16 + row scales (no row-scale re-read of x)
@@ -3151,6 +3153,165 @@ def gd512_wmma(text, pos_bytes):
     return text
 
 
+# ======================================================================================================================
+# 10. Parallel combine for the head_dim-512 decode attention (GD512_PCOMB=1)
+# ======================================================================================================================
+def _gd512_pcomb_kernel(comb, S):
+    """gd512_attention_combine with every partial load issued at once: workgroup (token, head) of 8 waves; lane j reads
+    m/l of splits j, j + 32, ... (max and denominator by subgroup reductions), wave w sums the acc of splits w, w + 8,
+    ... (64 per round, all loads of a round in flight), the 8 wave sums are added in wave order through LDS. Any split
+    count up to the stride S; the split count is the original combine's (@gd512_split_count or @gd512w_split_count)."""
+    i = comb.index("} launch(")
+    j = comb.index(") {\n", i)
+    sig = comb[i + len("} launch("):j]
+    assert sig == "%tokens_arg: index, %sliding: i32, %info: buffer, %part_acc: buffer, %part_ml: buffer, %gate: buffer, %out: buffer", sig
+    assert "%result = vector.addf %attended, %zero4 : vector<16xf32>" in comb, "GD512_PCOMB: no attention gate expected"
+    win = int(re.search(r"%window = index\.constant (\d+) : index", comb).group(1))
+    wl = int(re.search(r"%window_less = index\.constant (\d+) : index", comb).group(1))
+    cnt = re.search(r"(?m)^ *(%s_eff = func\.call @\w+\(%visible(?:, %is_sliding)?\) : \([^)]*\) -> \(index\))$", comb).group(1)
+    ML, AC = f"view<[%tokens]x8x{S}x2xf32>", f"view<[%tokens]x8x{S}x32x16xf32>"
+    NR = -(-S // 32)
+    L = [f"""// GD512_PCOMB (e2b_opt.py): o[t, head] = sum_s e^(m_s - M) acc_s / sum_s e^(m_s - M) l_s, all partial loads in flight.
+kernel.def export("gd512_attention_combine") @gd512_attention_combine(%tokens: index) {{
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  %cqh = index.constant 8 : index
+  kernel.launch.config workgroups(%tokens, %cqh, %c1) workgroup_size(%c256, %c1, %c1) : index
+}} launch({sig}) {{
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
+  %token_id = kernel.workgroup.id<x> : index
+  %token = index.assume %token_id [lt(%token_id, %tokens)] : index
+  %head_id = kernel.workgroup.id<y> : index
+  %head = index.assume %head_id [range(%head_id, 0, 7)] : index
+  %wave_id = kernel.subgroup.id : index
+  %wave = index.assume %wave_id [range(%wave_id, 0, 7)] : index
+  %lane_id = kernel.subgroup.lane.id : index
+  %lane = index.assume %lane_id [range(%lane_id, 0, 31)] : index
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c8 = index.constant 8 : index
+  %c64 = index.constant 64 : index
+  %c0_i32 = scalar.constant 0 : i32
+  %zero_f = scalar.constant 0.0 : f32
+  %neg_big = scalar.constant -3.0e38 : f32
+  %zero16 = vector.splat %zero_f : vector<16xf32>
+  %lds_b = index.constant 16384 : offset
+  %lds = buffer.alloca<workgroup> align(16) %lds_b : buffer
+  %lv = buffer.view %lds[%zero] : buffer -> view<8x32x16xf32>
+  %info_view = buffer.view %info[%zero] : buffer -> view<[%tokens]x4xi32>
+  %live32 = view.load %info_view[%token, 2] : view<[%tokens]x4xi32> -> i32
+  %live = scalar.cmpi ne, %live32, %c0_i32 : i32
+  %out_view = buffer.view %out[%zero] : buffer -> view<[%tokens]x8x32x16xf32>
+  %w0 = index.cmp eq, %wave, %c0 : index
+  scf.if %live {{
+    %position32 = view.load %info_view[%token, 1] : view<[%tokens]x4xi32> -> i32
+    %position_bound = scalar.assume %position32 [range(%position32, 0, 262143)] : i32
+    %position = index.cast %position_bound : i32 to index
+    %window = index.constant {win} : index
+    %window_less = index.constant {wl} : index
+    %is_sliding = scalar.cmpi ne, %sliding, %c0_i32 : i32
+    %far = index.cmp uge, %position, %window : index
+    %use_window = scalar.andi %is_sliding, %far : i1
+    %window_start = index.sub %position, %window_less : index
+    %window_low = scf.select %use_window, %window_start, %c0 : index
+    %end = index.add %position, %c1 : index
+    %visible_value = index.sub %end, %window_low : index
+    %visible = index.assume %visible_value [range(%visible_value, 1, 262144)] : index
+    {cnt}
+    %ml_view = buffer.view %part_ml[%zero] : buffer -> {ML}
+    %acc_view = buffer.view %part_acc[%zero] : buffer -> {AC}"""]
+    for k in range(NR):
+        L.append(f"""    %s{k}_c = index.constant {32 * k} : index
+    %s{k}_r = index.add %lane, %s{k}_c : index
+    %s{k}_ok = index.cmp ult, %s{k}_r, %s_eff : index
+    %s{k}_s = scf.select %s{k}_ok, %s{k}_r, %c0 : index
+    %s{k} = index.assume %s{k}_s [range(%s{k}_s, 0, {S - 1})] : index
+    %m{k}_r = view.load %ml_view[%token, %head, %s{k}, 0] : {ML} -> f32
+    %l{k} = view.load %ml_view[%token, %head, %s{k}, 1] : {ML} -> f32
+    %m{k} = scf.select %s{k}_ok, %m{k}_r, %neg_big : f32""")
+    prev = "%m0"
+    for k in range(1, NR):
+        L.append(f"    %mx{k} = scalar.maxnumf {prev}, %m{k} : f32")
+        prev = f"%mx{k}"
+    L.append(f"    %maximum = kernel.subgroup.reduce<maxnumf> {prev} : f32")
+    prev = "%zero_f"
+    for k in range(NR):
+        L.append(f"""    %d{k} = scalar.subf %m{k}, %maximum : f32
+    %e{k} = scalar.expf<afn> %d{k} : f32
+    %w{k}s = scf.select %s{k}_ok, %e{k}, %zero_f : f32
+    %wl{k} = scalar.fmaf %w{k}s, %l{k}, {prev} : f32""")
+        prev = f"%wl{k}"
+    L.append(f"""    %den = kernel.subgroup.reduce<addf> {prev} : f32
+    %rounds_p = index.add %s_eff, %c64 : index
+    %rounds_m = index.sub %rounds_p, %c1 : index
+    %rounds = index.div %rounds_m, %c64 : index
+    %wsum = scf.for %rd = [%c0 to %rounds step %c1](%acc = %zero16 : vector<16xf32>) -> (vector<16xf32>) {{
+      %rbase = index.mul %rd, %c64 : index
+      %rw = index.add %rbase, %wave : index""")
+    prev = "%acc"
+    for i in range(8):
+        L.append(f"""      %a{i}_c = index.constant {8 * i} : index
+      %a{i}_r = index.add %rw, %a{i}_c : index
+      %a{i}_ok = index.cmp ult, %a{i}_r, %s_eff : index
+      %a{i}_s = scf.select %a{i}_ok, %a{i}_r, %c0 : index
+      %a{i} = index.assume %a{i}_s [range(%a{i}_s, 0, {S - 1})] : index
+      %am{i} = view.load %ml_view[%token, %head, %a{i}, 0] : {ML} -> f32
+      %av{i} = vector.load %acc_view[%token, %head, %a{i}, %lane, %c0] : {AC} -> vector<16xf32>""")
+    for i in range(8):
+        L.append(f"""      %ad{i} = scalar.subf %am{i}, %maximum : f32
+      %ae{i} = scalar.expf<afn> %ad{i} : f32
+      %aw{i} = scf.select %a{i}_ok, %ae{i}, %zero_f : f32
+      %awv{i} = vector.splat %aw{i} : vector<16xf32>
+      %acn{i} = vector.fmaf %awv{i}, %av{i}, {prev} : vector<16xf32>""")
+        prev = f"%acn{i}"
+    L.append(f"""      scf.yield {prev} : vector<16xf32>
+    }}
+    vector.store %wsum, %lv[%wave, %lane, %c0] : vector<16xf32>, view<8x32x16xf32>
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    scf.if %w0 {{""")
+    prev = None
+    for w in range(8):
+        L.append(f"""      %wc{w} = index.constant {w} : index
+      %ws{w} = vector.load %lv[%wc{w}, %lane, %c0] : view<8x32x16xf32> -> vector<16xf32>""")
+        if prev is None:
+            prev = f"%ws{w}"
+        else:
+            L.append(f"      %wt{w} = vector.addf {prev}, %ws{w} : vector<16xf32>")
+            prev = f"%wt{w}"
+    L.append(f"""      %one = scalar.constant 1.0 : f32
+      %inv = scalar.divf %one, %den : f32
+      %inv_v = vector.splat %inv : vector<16xf32>
+      %res = vector.mulf {prev}, %inv_v : vector<16xf32>
+      vector.store %res, %out_view[%token, %head, %lane, %c0] : vector<16xf32>, view<[%tokens]x8x32x16xf32>
+    }}
+  }} else {{
+    scf.if %w0 {{
+      vector.store %zero16, %out_view[%token, %head, %lane, %c0] : vector<16xf32>, view<[%tokens]x8x32x16xf32>
+    }}
+  }}
+  kernel.return
+}}
+""")
+    return "\n".join(L)
+
+
+def gd512_pcomb(text):
+    """GD512_PCOMB=1: gd512_attention_combine (after GD512_SMAX / GD512_WMMA: on gfx11 when the `_rdna4` twin exists,
+    everywhere otherwise) loads all of a token-head's partials at once. Reordered sums vs the serial combine."""
+    if not _on("GD512_PCOMB"):
+        return text
+    sp = _kernel_span(text, "gd512_attention_combine")
+    if sp is None:
+        return text
+    comb = text[sp[0]:sp[1]]
+    S = int(re.search(r"%cSc = index\.constant (\d+) : index", comb).group(1))
+    text = text[:sp[0]] + _gd512_pcomb_kernel(comb, S) + text[sp[1]:]
+    print(f"e2b_opt gd512_pcomb: parallel gd512 combine ({S} partials per head max)")
+    return text
+
+
+
 def apply_all(text, cfg, pos_bytes):
     text = fast_quant_q8(text)
     text = remove_dead_post_ffn_norm(text, cfg)
@@ -3165,6 +3326,7 @@ def apply_all(text, cfg, pos_bytes):
     text = gd_short_split(text, cfg)
     text = gd512_smax(text)
     text = gd512_wmma(text, pos_bytes)
+    text = gd512_pcomb(text)
     text = prefill_rs_fuse(text, cfg)
     return text
 
