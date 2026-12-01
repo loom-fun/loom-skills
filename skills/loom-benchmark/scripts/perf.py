@@ -140,6 +140,9 @@ def decode(key, content, max_tokens):
             out.setdefault("decode_ctx_prompt_tokens", {}).setdefault(key, []).append(prompt_tokens)
         print(f"{key}: {n}/{max_tokens} completion tokens, {dtps if dtps is None else round(dtps, 2)} tok/s", flush=True)
         if dtps and n >= max_tokens // 2:
+            if a.kind == "loom":
+                out.setdefault("draft_counter_snapshots", {}).setdefault(key, []).append(
+                    {"before": before, "after": after, "completion_tokens": n})
             acc = acceptance_between(before, after) if before else None
             if acc is not None:
                 out.setdefault("acceptance", {})[key] = acc
