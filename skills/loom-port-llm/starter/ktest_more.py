@@ -43,7 +43,8 @@ def post_add_norm_case(save, rng, k, scaled):
     wn = (1 + 0.1 * rng.standard_normal(H)).astype(np.float32)
     ls = np.array([0.37], np.float32)
     post = "vector.mulf %yv, %yinvs" in k   # gen_llm POST_NORM: the branch output is normalized before the add, else added as it is
-    xe = x + (_rms(y, peps) * wp if post else y)
+    rsc = _const(k, "res_scale") or 1.0   # granite residual_scale: the branch is scaled before it joins x
+    xe = x + (_rms(y, peps) * wp if post else y) * rsc
     if scaled:
         xe = xe * ls[0]
     he = _rms(xe, eps) * wn
