@@ -137,9 +137,14 @@ if __name__ == "__main__":
         rx, n = re.compile(os.environ.get("KTEST_ONLY") or "."), int(os.environ.get("KTEST_REPEAT") or 1)
         parts = re.split(r'(?m)^(?=check\.case )', text)
         keep = [b for b in parts if not b.startswith("check.case")]
+        bodies = []
         for b in parts:
-            if b.startswith("check.case") and rx.search(re.search(r'@([\w.]+)', b).group(1)):
-                keep += [re.sub(r'^(check\.case public @[\w.]+)', rf'\g<1>_r{i}', b) for i in range(n)]
+            if b.startswith("check.case"):
+                end = b.index("\n}\n") + 3
+                keep.append(b[end:])   # helper kernels that follow a case
+                if rx.search(re.search(r'@([\w.]+)', b).group(1)):
+                    bodies += [re.sub(r'^(check\.case public @[\w.]+)', rf'\g<1>_r{i}', b[:end]) for i in range(n)]
+        keep += bodies
         text = "".join(keep)
     open(sys.argv[3], "w", newline="\n").write(text)
     import glob

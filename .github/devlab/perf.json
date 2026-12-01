@@ -10,22 +10,27 @@
    "card": "loom-fun/ibm-granite-granite-vision-5.0-4b-loom@bcbb565be4d1f721b793ed73c11c1f857ac5c4ca",
    "sdk": "0.3.0",
    "memory_bytes": 23000000000,
-   "env": {"KTEST_ONLY": "^flash_batch_invariant_order", "KTEST_REPEAT": "15", "KTEST_ORDER_DIAG": "1"},
+   "env": {
+    "KTEST_ONLY": "^flash_batch_invariant_order",
+    "KTEST_REPEAT": "15",
+    "KTEST_ORDER_DIAG": "1"
+   },
    "variants": [
-    {"name": "g3", "card": "loom-fun/ibm-granite-granite-vision-5.0-4b-loom@bcbb565be4d1f721b793ed73c11c1f857ac5c4ca", "sdk": "0.3.0"},
-    {"name": "g2", "card": "loom-fun/ibm-granite-granite-vision-5.0-4b-loom@bcbb565be4d1f721b793ed73c11c1f857ac5c4ca", "sdk": "card"}
+    {
+     "name": "g3",
+     "card": "loom-fun/ibm-granite-granite-vision-5.0-4b-loom@bcbb565be4d1f721b793ed73c11c1f857ac5c4ca",
+     "sdk": "0.3.0"
+    },
+    {
+     "name": "g2",
+     "card": "loom-fun/ibm-granite-granite-vision-5.0-4b-loom@bcbb565be4d1f721b793ed73c11c1f857ac5c4ca",
+     "sdk": "card"
+    }
    ],
-   "steps": ["ktest:g3", "ktest:g2"]
-  },
-  {
-   "name": "qwen-vt",
-   "card": "loom-fun/unsloth-Qwen3.5-35B-A3B-loom@d1f494e68e4326195cecde338a03cb30f621618b",
-   "sdk": "0.3.0",
-   "memory_bytes": 49000000000,
-   "variants": [
-    {"name": "p", "card": "loom-fun/unsloth-Qwen3.5-35B-A3B-loom@d1f494e68e4326195cecde338a03cb30f621618b", "sdk": "0.3.0"}
-   ],
-   "steps": ["ktest:p"]
+   "steps": [
+    "ktest:g3",
+    "ktest:g2"
+   ]
   }
  ]
 }
