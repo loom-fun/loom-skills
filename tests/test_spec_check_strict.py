@@ -5,7 +5,9 @@ import json
 import os
 import sys
 import tempfile
+import types
 import unittest
+from unittest.mock import patch
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(ROOT, "skills", "loom-benchmark", "scripts"))
@@ -44,7 +46,12 @@ class SpecStrictTest(unittest.TestCase):
         return p
 
     def run_compare(self, target, draft, metrics, **kw):
-        with contextlib.redirect_stdout(io.StringIO()) as out:
+        # compare() imports bench_common only for draft_counters; bench_common pulls requests and jinja2, which the CI
+        # runners lack, so a stand-in parses the same `field="..."` lines.
+        bench = types.ModuleType("bench_common")
+        bench.draft_counters = lambda text: {ln.split('field="')[1].split('"')[0]: float(ln.split()[-1])
+                                             for ln in text.splitlines() if 'field="' in ln}
+        with patch.dict(sys.modules, bench_common=bench), contextlib.redirect_stdout(io.StringIO()) as out:
             code = spec_check.compare(target, draft, metrics, **kw)
         return code, out.getvalue()
 
