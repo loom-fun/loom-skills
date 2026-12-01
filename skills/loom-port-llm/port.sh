@@ -390,6 +390,12 @@ if card_lib.tool_calling(chat):
     if not good:   # what the model said instead (the parse or the prompt is wrong when the model meant to call)
         m = r["choices"][0]["message"]
         print("  instead:", r["choices"][0].get("finish_reason"), repr(m.get("content"))[:600], repr(m.get("reasoning_content"))[:600])
+        print("  message:", json.dumps(m)[:1500], "usage:", r.get("usage"))
+        try:   # the first generated tokens, to tell a model that skips the call tags from a parse that drops them
+            r3 = requests.post(url + "/v1/chat/completions", json={"model": model, "messages": [{"role": "user", "content": "What's the weather in Paris right now? Use the tool."}], "tools": tools, "max_tokens": 12, "temperature": 0, "logprobs": True, "top_logprobs": 4, **off}, timeout=600).json()
+            print("  first tokens:", json.dumps((r3["choices"][0].get("logprobs") or {}).get("content"))[:1500])
+        except Exception as e:
+            print("  first tokens: unavailable", e)
 else:
     print("tool call: skipped (chat-only block: the template ignores tools)")
 n = requests.post(url + "/v1/chat/completions/input_tokens", json={"model": model, "messages": [{"role": "user", "content": "hi"}]}).json()
