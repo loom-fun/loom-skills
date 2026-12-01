@@ -957,7 +957,8 @@ src, dest = map(Path, sys.argv[1:])
 card = json.loads((src / "model.json").read_text())
 preset = "chat-r9700" if os.environ["UPLIFT_DEVICE"] == "radeon-r9700" else "chat"
 provider = card["presets"][preset]["programs"]
-libraries = [Path(p) for p in card["programs"][provider]["libraries"] if Path(p).name == "llm.loom"]
+paths = [Path(item["path"] if isinstance(item, dict) else item) for item in card["programs"][provider]["libraries"]]
+libraries = [path for path in paths if path.name == "llm.loom"]
 assert len(libraries) == 1 and (src / libraries[0]).is_file(), (preset, provider, libraries)
 for file in src.iterdir():
     target = (src / libraries[0]).parent if file.name == "program" else file
