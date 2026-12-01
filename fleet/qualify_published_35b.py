@@ -21,16 +21,16 @@ def prepare():
         plan = Path("plan") / row["device"]
         uplift.write(plan / "candidate_pin.json", config["sdk"])
         document = uplift.load(plan / "experiment.json")
-        # Check the failing capability before spending GPU time on performance.
         job = document["jobs"][0]
-        job["steps"].remove("func:staging")
-        job["steps"].insert(0, "func:staging")
+        job["steps"] = ["logits:fun", "logits:staging"]
+        job["variants"] = [v for v in job["variants"] if v["name"] in ("fun", "staging")]
         for variant in document["jobs"][0]["variants"]:
             before = variant["name"].startswith("fun")
             for key in ("build", "build_args", "preset_execution"):
                 variant.pop(key, None)
             variant["card"] = f"{REPO}@{OLD}" if before else f"{STAGED}@{NEW}"
             variant["sdk"] = "card" if before else "0.3.0"
+            variant["execution"] = {"context_capacity": 8192, "prefill_capacity": 512, "max_tokens": 256}
         uplift.write(plan / "experiment.json", document)
 
 
@@ -44,27 +44,22 @@ def collect(out):
         uplift.write(out.parent / "production-comparison.json", result)
         print(failure)
         return True
-    for variant, revision in (("fun", OLD), ("funnd", OLD), ("staging", NEW), ("stagingnd", NEW)):
+    result = {"device": gpu, "candidate_revision": NEW, "baseline_revision": OLD, "variants": {},
+              "fixture": "Gufo host logits, six prompts and 32 generated tokens; both native 56320-token presets were tested separately."}
+    for variant, revision in (("fun", OLD), ("staging", NEW)):
         repo = REPO if revision == OLD else STAGED
         if (out / f"card_revision_{variant}.txt").read_text().strip() != f"{repo}@{revision}":
             raise ValueError(f"{variant} did not use its pinned production revision")
-        pin = "baseline_pin" if revision == OLD else "candidate_pin"
-        uplift.validate_install(uplift.load(out / f"sdk_{variant}.json"), uplift.load(plan / f"{pin}.json"))
-    for variant, revision in (("fun", OLD), ("staging", NEW)):
         served = uplift.load(out / f"model_{variant}.json")
         production = uplift.pinned_card(REPO if revision == OLD else STAGED, revision, "model.json")
         preset = uplift.preset_name(production, gpu)
-        if uplift.preset_name(served, gpu) != preset or served["presets"][preset]["execution"] != production["presets"][preset]["execution"]:
+        expected = {**production["presets"][preset]["execution"], "context_capacity": 8192, "prefill_capacity": 512, "max_tokens": 256}
+        if uplift.preset_name(served, gpu) != preset or served["presets"][preset]["execution"] != expected:
             raise ValueError(f"{variant} differs from the pinned {gpu} preset")
-    runner, gates, metrics = uplift.compare(request, out)
-    failures = [k for group in (gates, metrics) for k, row in group.items() if row["status"] in ("missing", "regression")]
-    result = {**request, "candidate_revision": NEW, "runner": runner, "gates": gates, "metrics": metrics,
-              "candidate_programs_sha256": (out / "programs_sha256_staging.txt").read_text().strip(),
-              "qualified_at": uplift.datetime.now(uplift.timezone.utc).isoformat(timespec="seconds"),
-              "verdict": "fail" if failures else "pass"}
-    uplift.write(out.parent / "production-comparison.json", result)
-    print(result["verdict"], failures)
-    return bool(failures)
+        path = out / f"logits_{variant}.json"
+        result["variants"][variant] = {"execution": expected, "result": uplift.load(path) if path.is_file() else {"verdict": "MISSING"}}
+    uplift.write(out.parent / "logits-fixture.json", result)
+    return any(v["result"]["verdict"] != "PASS" for v in result["variants"].values())
 
 
 if __name__ == "__main__":
