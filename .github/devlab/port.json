@@ -1,7 +1,7 @@
 {
- "_comment": "End-to-end ports on DevLab (.github/scripts/port_e2e.sh): from scratch (REFERENCE=off: the pipeline without the lookup) and derived from a loom-fun reference (REFERENCE=auto: find_reference.py picks the best category A package).",
+ "_comment": "Scratch: regenerate the Granite Vision 5.0 4B package from main (after #1711) for its loom-fun card; our validated GGUF.",
  "jobs": [
-  {"name": "q35-9b-derived-v", "spec": "unsloth/Qwen3.5-9B-GGUF:Qwen3.5-9B-Q4_K_M.gguf", "reference": "auto"},
-  {"name": "ornith-9b-scratch-v", "spec": "bartowski/Ornith-1.5-9B-GGUF:Ornith-1.5-9B-Q4_K_M.gguf", "reference": "off", "model_id": "ornith-ai/Ornith-1.5-9B"}
+  {"name": "granite-vision-5-main", "spec": "loom-fun/granite-vision-5.0-4b-GGUF:granite-vision-5.0-4b-Q4_K_M.gguf", "reference": "off", "skills_ref": "17865abe6f122db1ab63872c8da1d4aab6aeda57", "model_id": "ibm-granite/granite-vision-5.0-4b",
+   "env": {"TOKENIZER_REPO": "ibm-granite/granite-vision-5.0-4b"}}
  ]
 }
