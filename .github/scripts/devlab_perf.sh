@@ -1052,7 +1052,7 @@ PY
       else
         LLAMACPP_DIR=${LLAMACPP_DIR:-$("$B/fetch_llamacpp.sh" "$WORK/llamacpp" "$tag" | tail -1)}; export LLAMACPP_DIR LLAMA_CACHE_BUILD=$tag
       fi
-      export LOOM_KIT=${KIT[$p1]}
+      export LOOM_KIT="$WORK/inkling-kit"
       # The reference outputs are invariant inputs: they are restored before gates.sh runs, so a run whose requests are all cached never loads the
       # reference engine (vLLM was 72 % of a typical job). The committed store .github/devlab/reference_cache/<org>__<repo>__<ENGINE>.tgz
       # (skills/loom-benchmark/scripts/reference_cache.py), automatically: ENGINE = vllm-<VERSION> for a safetensors package (its checkpoint's repo),

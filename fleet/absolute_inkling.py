@@ -38,7 +38,7 @@ def plan():
                "steps": steps, "variants": [{"name": "fun", "card": pin, "sdk": "card"},
                                             {"name": "funnd", "card": pin, "sdk": "card", "execution": {"draft_depth": 0}}]}
         d = {"runner": runner, "memory_bytes": mem, "card": pin, "kit": None,
-             "llamacpp": "b1374", "llama_spec": "matched", "jobs": [job]}
+             "llamacpp": "b1384", "llama_spec": "--jinja", "jobs": [job]}
         root = Path("plan") / gpu
         uplift.write(root / "experiment.json", d)
         uplift.write(root / "request.json", req)

@@ -87,6 +87,9 @@ jobs:
       - name: Run paired correctness and performance qualification
         run: |
           mkdir -p result
+          mkdir -p "$WORK/inkling-kit"
+          curl --fail --location --retry 3 'https://huggingface.co/loom-fun/unsloth-Inkling-2-Mini-loom-r9700/resolve/6213fd3ce3a15ea2bab98d4adf09ec783c5ad5dc/dev/kit/chat_probe.py' -o "$WORK/inkling-kit/chat_probe.py"
+          echo "f4bc81c51aa0d79e99612d19736c016d977ab32dab787345ffe59a904fd91e10  $WORK/inkling-kit/chat_probe.py" | sha256sum -c
           rc=0
           bash .github/scripts/devlab_perf.sh "plan/$UPLIFT_DEVICE/experiment.json" sdk-uplift || rc=$?
           cp -a "$WORK/sdk-uplift/out" result/out
