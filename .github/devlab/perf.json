@@ -6,13 +6,11 @@
  "llamacpp": "b1375",
  "jobs": [
   {
-   "name": "gran-order",
+   "name": "gran-full",
    "card": "loom-fun/ibm-granite-granite-vision-5.0-4b-loom@bcbb565be4d1f721b793ed73c11c1f857ac5c4ca",
    "sdk": "0.3.0",
    "memory_bytes": 23000000000,
    "env": {
-    "KTEST_ONLY": "^flash_batch_invariant_order",
-    "KTEST_REPEAT": "15",
     "KTEST_ORDER_DIAG": "1"
    },
    "variants": [
@@ -29,6 +27,15 @@
    ],
    "steps": [
     "ktest:g3",
+    "ktest:g3",
+    "ktest:g3",
+    "ktest:g3",
+    "ktest:g3",
+    "ktest:g3",
+    "ktest:g3",
+    "ktest:g3",
+    "ktest:g2",
+    "ktest:g2",
     "ktest:g2"
    ]
   }
