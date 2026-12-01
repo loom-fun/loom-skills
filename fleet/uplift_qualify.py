@@ -166,6 +166,8 @@ def job_document(request, model, cfg, info, lock, bundle_run=None):
         key for key, (measurement, _) in metrics.items() if measurement.get("acceptance") is not None
     ]
     request["expected_spec_acceptance"] = metrics.get("spec_acceptance", ({}, None))[0].get("loom") is not None
+    request["draft_context_limit"] = int((cfg.get("resolved") or {}).get("env", {}).get(
+        "SPEC_CTX_MAX", (cfg.get("drafter") or {}).get("ctx_max", 0)) or 0)
     request["expected_gates"] = sorted(CORE_GATES | previous | {
         key for key in ("vision", "spec", "agent", "agent_think_off")
         if card_lib.gate_applies(key, facts.get("kind", "llm"), facts["features"])
@@ -312,6 +314,25 @@ def read_metrics(out, variant):
     return throughput, acceptance
 
 
+def gated_long_decode(request, out):
+    """Confirm the published context gate excluded every measured long decode from drafting."""
+    limit = request.get("draft_context_limit", 0)
+    path = out / "perf_staging.jsonl"
+    if limit <= 0 or not path.exists():
+        return False
+    rows = [row for row in read_rows(path) if row.get("decode_tps_32k")]
+    if len(rows) != request["metric_sessions"]:
+        return False
+    for row in rows:
+        counts = row.get("draft_counts", {}).get("decode_tps_32k", [])
+        samples = row.get("samples", {}).get("decode_32k", [row["decode_tps_32k"]])
+        if not counts or len(samples) != len(counts):
+            return False
+        if any(c["prompt_tokens"] < limit or c["proposed"] != 0 or c["accepted"] != 0 for c in counts):
+            return False
+    return True
+
+
 def compare(request, out):
     summary = load(out / "summary.json")
     if summary["job"] != JOB or not summary.get("runner"):
@@ -350,6 +371,9 @@ def compare(request, out):
                 sessions = request["streams4_sessions"] if key == "streams4" else request["metric_sessions"]
                 if min(len(before or ()), len(after or ())) < sessions:
                     metrics[key]["status"] = "missing"
+    long_acceptance = metrics.get("acceptance:decode_32k", {})
+    if long_acceptance.get("old") == 0 and long_acceptance.get("new") is None and gated_long_decode(request, out):
+        long_acceptance.update(status="skip", reason="No proposals above the published draft context limit")
     spec = [gate_acceptance([out / f"gates_{variant}/gates_spec.log", out / f"gates_{variant}.out"])
             for variant in ("fun", "staging")]
     if request.get("expected_spec_acceptance") or any(value is not None for value in spec):
