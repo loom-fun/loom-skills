@@ -13,12 +13,20 @@
  "choices": [
   {
    "when": {
-    "slug": ["unsloth-gemma-4-E2B-it-loom", "unsloth-gemma-4-E4B-it-loom"]
+    "slug": [
+     "unsloth-gemma-4-E2B-it-loom",
+     "unsloth-gemma-4-E4B-it-loom",
+     "unsloth-gemma-4-12B-it-loom",
+     "lmstudio-community-gemma-4-26B-A4B-it-loom",
+     "unsloth-gemma-4-26B-A4B-it-qat-loom",
+     "unsloth-gemma-4-31B-it-loom",
+     "unsloth-gemma-4-31B-it-qat-loom"
+    ]
    },
    "set": {
     "prefill.fuse.post_norm_noh": false
    },
-   "evidence": "Both SDK 0.2 cards use g_post_add_norm_rs_live_lv (35 E2B launches and 42 E4B launches) and its f32 norm result. Preserve that path and its kernel checks on uplift."
+   "evidence": "The SDK 0.2 packages launch g_post_add_norm_rs_live_lv and consume its f32 norm result (E2B: 35, E4B: 42, 12B: 48, both 26B variants: 30, both 31B variants: 60). Preserve the published normalization path on uplift."
   },
   {
    "when": {
