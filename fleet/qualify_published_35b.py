@@ -14,7 +14,7 @@ NEW = "8850e12e8441e965d265b6977ad36ce67ff58cc9"
 def prepare():
     matrix = uplift.load(Path("plan/matrix.json"))
     assert {r["device"] for r in matrix["include"]} == {"strix-halo", "radeon-r9700"}
-    matrix["include"] = [row for row in matrix["include"] if row["device"] == "strix-halo"]
+    matrix["include"] = [row for row in matrix["include"] if row["device"] == "radeon-r9700"]
     uplift.write(Path("plan/matrix.json"), matrix)
     config = uplift.pinned_card(STAGED, NEW, "llm_config.json")
     for row in matrix["include"]:
