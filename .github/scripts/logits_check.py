@@ -28,11 +28,13 @@ import datetime
 import json
 import math
 import os
+from pathlib import Path
 import re
 import shlex
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -436,7 +438,25 @@ def main(argv=None):
     ap.add_argument("--prompts", type=int, default=6)
     ap.add_argument("--port", type=int, default=8181)
     ap.add_argument("--preset", default="", help="the preset to open (required by a card with several: Strix = the first, the R9700 = <first>-r9700)")
-    return run(ap.parse_args(argv))
+    ap.add_argument("--bounded-fixture", action="store_true", help="bound only the Gufo reference process for a memory-limited runner")
+    args = ap.parse_args(argv)
+    if not args.bounded_fixture:
+        return run(args)
+    source = Path(args.package)
+    model = json.loads((source / "model.json").read_text())
+    name = args.preset or next(iter(model["presets"]))
+    execution = model["presets"][name]["execution"]
+    for key, limit in (("context_capacity", 8192), ("prefill_capacity", 512), ("max_tokens", 256)):
+        execution[key] = min(execution.get(key, limit), limit)
+    Path(args.out).with_suffix(".fixture.json").write_text(json.dumps({"preset": name, "execution": execution}, indent=2))
+    with tempfile.TemporaryDirectory(dir=source.parent) as directory:
+        fixture = Path(directory)
+        for item in source.iterdir():
+            if item.name != "model.json":
+                (fixture / item.name).symlink_to(item.resolve(), target_is_directory=item.is_dir())
+        (fixture / "model.json").write_text(json.dumps(model, indent=2))
+        args.package = str(fixture)
+        return run(args)
 
 
 if __name__ == "__main__":
