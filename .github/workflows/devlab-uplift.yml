@@ -17,7 +17,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: uplift-result
-          run-id: 46502944835
+          run-id: 46510173442
           github-token: ${{ github.token }}
           path: result
       - name: Publish the qualified candidate or record its failure
