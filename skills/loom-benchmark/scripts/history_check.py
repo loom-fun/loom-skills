@@ -20,19 +20,23 @@ usage:
       reuse the `fresh` server right after it (that is the point). Arms:
         fresh    the probes once;
         dirty    unrelated traffic (a long unrelated prompt, a request cancelled mid-prefill, a burst of 4 mixed
-                 requests), then the probes with no pause, then the probes again interleaved with an unrelated request;
+                 requests), then the probes with no pause, then one more unrelated request and the probes again;
         nocache  the probes once (serve model_nocache.json);
-        gaps     --gap-rounds rounds of the probes with seeded random pauses (0-2 s) while a background thread keeps
-                 sending unrelated requests.
+        gaps     --gap-rounds rounds of the probes with seeded random pauses (0-2 s) and nothing else in flight;
+        batch    --gap-rounds rounds while a background thread keeps sending unrelated requests, so probes share
+                 batches with them. This tests batch invariance, which not every package promises: compare reports it
+                 separately and fails on it only with --batch-invariant.
   history_check.py compare FRESH.jsonl OTHER.jsonl [OTHER.jsonl ...] [--json OUT.json]
-      every probe of every arm and round must equal the fresh arm's output for the same probe, temperature and seed.
+      every probe of every arm and round must equal the fresh arm's output for the same probe, temperature and seed
+      (the batch arm only with --batch-invariant).
       PASS (exit 0) / FAIL (exit 1, the first divergence per probe) / CANNOT (exit 2: a request failed, a probe is
-      missing, a non-nocache arm never hit the prefix cache on the follow-up turn, or the nocache arm did).
+      missing, a non-nocache arm never hit the prefix cache, or the nocache arm did).
 
 Probes (model-agnostic, built from loom-benchmark/data): a short prompt; a prompt longer than a typical prefill chunk
 (~8k tokens); a long prompt (--long-tokens, the longest context you guard); a ~2k-token question and a follow-up turn
-on its own answer (an exact extension of the history, so outside the nocache arm the follow-up must be a prefix-cache
-hit). Each at T=0 and at T=1 with --seed, the package's own sampler defaults otherwise. Assistant turns are sent back
+on its own answer (multi-turn; whether it is a prefix-cache hit depends on the package: a thinking model's reasoning is
+not part of the next turn's history). Each at T=0, then at T=1 with --seed (a repeat of the same prompt, which
+the prefix cache serves in part), the package's own sampler defaults otherwise. Assistant turns are sent back
 as content only (a thinking model's reasoning is not part of the history).
 A typical run (one server at a time; Windows, Linux):
   serve PKG/model.json -> record fresh; record dirty; (gaps) -> stop
@@ -52,7 +56,8 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "..", "data")
-ARMS = ("fresh", "dirty", "nocache", "gaps")
+ARMS = ("fresh", "dirty", "nocache", "gaps", "batch")
+BATCH_ARMS = ("batch",)  # probes share batches with other requests: batch invariance, not history
 
 
 def _doc(n_chars):
@@ -97,6 +102,8 @@ def chat(url, model, content, max_tokens, temp, seed, timeout=3600):
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             d = json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        return {"error": f"HTTP {e.code}: {e.read().decode(errors='replace')[:300]}"}
     except (urllib.error.URLError, OSError, ValueError) as e:
         return {"error": str(e)[:300]}
     c = d["choices"][0]
@@ -139,7 +146,15 @@ def run_probes(url, model, ps, max_tokens, seed, arm, rnd, out, pause=None):
             out.append(r)
 
 
+def served_model(url):
+    """The first model id the server lists (loom-serve requires `model` in every request)."""
+    with urllib.request.urlopen(url.rstrip("/") + "/v1/models", timeout=60) as r:
+        return json.loads(r.read().decode())["data"][0]["id"]
+
+
 def record(a):
+    if not a.model:
+        a.model = served_model(a.url)
     ps = probes(a.long_tokens)
     out = []
     if a.arm in ("fresh", "nocache"):
@@ -153,11 +168,13 @@ def record(a):
         for t in burst:
             t.join()
         run_probes(a.url, a.model, ps, a.max_tokens, a.seed, a.arm, 0, out)  # no pause after the traffic
-        bg = threading.Thread(target=chat, args=(a.url, a.model, unrelated(3), 48, 0.0, None))
-        bg.start()
+        chat(a.url, a.model, unrelated(3), 48, 0.0, None)
         run_probes(a.url, a.model, ps, a.max_tokens, a.seed, a.arm, 1, out)
-        bg.join()
-    else:  # gaps
+    elif a.arm == "gaps":  # timing only: seeded pauses, nothing else in flight while a probe runs
+        rng = random.Random(a.gap_seed)
+        for rnd in range(a.gap_rounds):
+            run_probes(a.url, a.model, ps, a.max_tokens, a.seed, a.arm, rnd, out, pause=lambda: time.sleep(rng.uniform(0, 2)))
+    else:  # batch: probes share batches with unrelated requests
         rng = random.Random(a.gap_seed)
         stop = threading.Event()
 
@@ -170,7 +187,7 @@ def record(a):
         bg = threading.Thread(target=background, daemon=True)
         bg.start()
         for rnd in range(a.gap_rounds):
-            run_probes(a.url, a.model, ps, a.max_tokens, a.seed, a.arm, rnd, out, pause=lambda: time.sleep(rng.uniform(0, 2)))
+            run_probes(a.url, a.model, ps, a.max_tokens, a.seed, a.arm, rnd, out, pause=lambda: time.sleep(rng.uniform(0, 0.5)))
         stop.set()
         bg.join(timeout=600)
     with open(a.out, "w", encoding="utf-8") as f:
@@ -191,10 +208,10 @@ def first_diff(x, y):
     return next((i for i in range(n) if x[i] != y[i]), n)
 
 
-def compare(paths):
+def compare(paths, batch_invariant=False):
     rows = [r for p in paths for r in load(p)]
     ref = {(r["probe"], r["temp"], r["seed"]): r for r in rows if r.get("arm") == "fresh"}
-    fails, cannot = [], []
+    fails, cannot, batch_div = [], [], []
     if not ref:
         cannot.append("no fresh arm to compare against")
     for r in rows:
@@ -208,18 +225,20 @@ def compare(paths):
         if f is None or "error" in f:
             cannot.append(f"{r['arm']}: no fresh reference for {k}")
         elif r["text"] != f["text"]:
-            fails.append({"arm": r["arm"], "round": r["round"], "probe": r["probe"], "temp": r["temp"], "seed": r["seed"],
+            (fails if (r["arm"] not in BATCH_ARMS or batch_invariant) else batch_div).append({"arm": r["arm"], "round": r["round"], "probe": r["probe"], "temp": r["temp"], "seed": r["seed"],
                           "at_char": first_diff(r["text"], f["text"]),
                           "fresh": f["text"][:120], "got": r["text"][:120]})
     arms = {r.get("arm") for r in rows}
     for arm in arms:
-        hits = [r.get("cached") or 0 for r in rows if r.get("arm") == arm and r.get("probe") == "turn2" and "error" not in r]
+        hits = [r.get("cached") or 0 for r in rows if r.get("arm") == arm and "error" not in r]
         if not hits:
             continue
+        # Each probe runs at T=0 then at T=1: the second is a repeat of the same prompt, which a working prefix cache
+        # serves in part. (A follow-up turn of a thinking model may not hit: reasoning is not part of the history.)
         if arm == "nocache" and max(hits) > 0:
             cannot.append("nocache arm: the server still reported prefix-cache hits (prefix_cache_capacity not applied)")
         if arm != "nocache" and max(hits) == 0:
-            cannot.append(f"{arm} arm: the follow-up turn never hit the prefix cache, so the cache path was not exercised")
+            cannot.append(f"{arm} arm: no request hit the prefix cache, so the cached path was not exercised")
     seen, first = set(), []
     for f in fails:
         key = (f["arm"], f["probe"])
@@ -228,13 +247,14 @@ def compare(paths):
             first.append(f)
     verdict = "FAIL" if fails else ("CANNOT" if cannot else "PASS")
     return {"verdict": verdict, "arms": sorted(a for a in arms if a), "divergences": first, "n_divergent": len(fails),
+            "batch_variant": sorted({(d["probe"], d["temp"]) for d in batch_div}),
             "cannot": sorted(set(cannot)),
             "repro": (f"{first[0]['arm']} round {first[0]['round']} probe {first[0]['probe']} T={first[0]['temp']} "
                       f"seed={first[0]['seed']} differs from fresh at char {first[0]['at_char']}") if first else None}
 
 
 def card(pkg):
-    with open(os.path.join(pkg, "model.json"), encoding="utf-8") as f:
+    with open(os.path.join(pkg, "model.json"), encoding="utf-8-sig") as f:  # PowerShell 5 writes a BOM
         m = json.load(f)
     for p in m.get("presets", {}).values():
         p.setdefault("execution", {})["prefix_cache_capacity"] = 0
@@ -254,7 +274,7 @@ def main(argv=None):
     r.add_argument("url")
     r.add_argument("out")
     r.add_argument("--arm", choices=ARMS, required=True)
-    r.add_argument("--model")
+    r.add_argument("--model", help="model id (default: the first one /v1/models lists)")
     r.add_argument("--long-tokens", type=int, default=32000)
     r.add_argument("--max-tokens", type=int, default=64)
     r.add_argument("--seed", type=int, default=42)
@@ -263,17 +283,22 @@ def main(argv=None):
     k = sub.add_parser("compare")
     k.add_argument("files", nargs="+")
     k.add_argument("--json")
+    k.add_argument("--batch-invariant", action="store_true",
+                   help="also fail when the batch arm differs (only for packages that promise batch invariance)")
     a = ap.parse_args(argv)
     if a.cmd == "card":
         return card(a.pkg)
     if a.cmd == "record":
         return record(a)
-    rep = compare(a.files)
+    rep = compare(a.files, a.batch_invariant)
     if a.json:
         with open(a.json, "w", encoding="utf-8") as f:
             json.dump(rep, f, indent=1)
     for d in rep["divergences"]:
         print(f"DIVERGE {d['arm']} round {d['round']} {d['probe']} T={d['temp']} seed={d['seed']} at char {d['at_char']}")
+    if rep["batch_variant"]:
+        print(f"NOTE batch arm differs from fresh on {len(rep['batch_variant'])} probe(s) (not batch invariant; "
+              f"a failure only with --batch-invariant): " + ", ".join(f"{p} T={t}" for p, t in rep["batch_variant"]))
     for x in rep["cannot"]:
         print(f"CANNOT {x}")
     print(f"history_check: arms {', '.join(rep['arms'])}: {rep['n_divergent']} divergent -> {rep['verdict']}"

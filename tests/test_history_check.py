@@ -17,12 +17,13 @@ import history_check  # noqa: E402
 
 class Fake(ThreadingHTTPServer):
     """mode: clean | history_bug (the long probe changes once the server has served the unrelated translation prompt) |
-    cache_ignored (reports prefix hits even when built with the cache off) | error (every probe fails)."""
+    cache_ignored (reports prefix hits even when built
+    with the cache off) | error (every probe fails)."""
     daemon_threads = True
 
     def __init__(self, mode, cache=True):
         super().__init__(("127.0.0.1", 0), Handler)
-        self.mode, self.cache, self.seen, self.lock = mode, cache, [], threading.Lock()
+        self.mode, self.cache, self.seen, self.lock, self.inflight = mode, cache, [], threading.Lock(), 0
 
     @property
     def url(self):
@@ -33,9 +34,22 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def do_GET(self):
+        data = json.dumps({"data": [{"id": "fake-model"}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_POST(self):
         s = self.server
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if body.get("model") != "fake-model":  # like loom-serve: the model id is required
+            self.send_response(400)
+            self.send_header("Content-Length", "13")
+            self.end_headers()
+            self.wfile.write(b"unknown model")
+            return
         content = "\n".join(m["content"] for m in body["messages"])
         if body.get("stream"):
             self.send_response(200)
@@ -44,10 +58,14 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b"data: {}\n\n")
             return
         with s.lock:
+            s.inflight += 1
+            busy = s.inflight > 1
             dirty = any(p.startswith("Translate") for p in s.seen)
             cached = max((len(os.path.commonprefix([p, content])) // 4 for p in s.seen), default=0)
             s.seen.append(content)
         if s.mode == "error" and not content.startswith(("Translate", "Write", "Count", "Explain")):
+            with s.lock:
+                s.inflight -= 1
             self.send_response(500)
             self.end_headers()
             return
@@ -59,6 +77,8 @@ class Handler(BaseHTTPRequestHandler):
         out = {"choices": [{"message": {"content": text}, "finish_reason": "length"}],
                "usage": {"prompt_tokens": len(content) // 4, "completion_tokens": 8,
                          "prompt_tokens_details": {"cached_tokens": cached if use_cache else 0}}}
+        with s.lock:
+            s.inflight -= 1
         data = json.dumps(out).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -112,19 +132,37 @@ class HistoryCheckTest(unittest.TestCase):
             fresh = self.arm(mode, "fresh", srv=s)
             dirty = self.arm(mode, "dirty", srv=s)
             gaps = self.arm(mode, "gaps", srv=s)
+            batch = self.arm(mode, "batch", srv=s)
         nocache = self.arm(mode, "nocache", cache=False)
-        return history_check.compare([fresh, dirty, gaps, nocache])
+        self.files = [fresh, dirty, gaps, batch, nocache]
+        return history_check.compare(self.files)
 
     def test_clean_server_passes(self):
         rep = self.run_all("clean")
         self.assertEqual(rep["verdict"], "PASS", rep)
-        self.assertEqual(rep["arms"], ["dirty", "fresh", "gaps", "nocache"])
+        self.assertEqual(rep["arms"], ["batch", "dirty", "fresh", "gaps", "nocache"])
+        self.assertEqual(rep["batch_variant"], [])
 
     def test_history_dependent_output_fails_with_a_repro(self):
         rep = self.run_all("history_bug")
         self.assertEqual(rep["verdict"], "FAIL")
         self.assertEqual({d["probe"] for d in rep["divergences"]}, {"long"})
         self.assertIn("probe long", rep["repro"])
+
+    def test_batch_variance_is_reported_not_failed_unless_promised(self):
+        # Fixed records (no live timing): the batch arm differs from fresh on one probe, every other arm matches.
+        def rows(arm, text_long):
+            return [{"arm": arm, "round": 0, "probe": p, "temp": 0.0, "seed": None, "cached": 5 if p == "long" else 0,
+                     "text": text_long if p == "long" else "same"} for p in ("short", "long")]
+        paths = []
+        for arm, t in (("fresh", "A"), ("dirty", "A"), ("batch", "B")):
+            path = os.path.join(self.d, f"{arm}.jsonl")
+            with open(path, "w") as f:
+                f.writelines(json.dumps(r) + "\n" for r in rows(arm, t))
+            paths.append(path)
+        rep = history_check.compare(paths)
+        self.assertEqual((rep["verdict"], rep["batch_variant"]), ("PASS", [("long", 0.0)]))
+        self.assertEqual(history_check.compare(paths, batch_invariant=True)["verdict"], "FAIL")
 
     def test_nocache_arm_that_still_hits_the_cache_is_inconclusive(self):
         with server("clean") as s:
@@ -155,6 +193,14 @@ class HistoryCheckTest(unittest.TestCase):
             m = json.load(f)
         self.assertEqual([p["execution"]["prefix_cache_capacity"] for p in m["presets"].values()], [0, 0])
         self.assertEqual(m["presets"]["chat"]["execution"]["draft_depth"], 3)
+
+    def test_card_reads_a_model_json_with_a_bom(self):
+        # Windows PowerShell 5 `Set-Content -Encoding utf8` writes a UTF-8 BOM.
+        with open(os.path.join(self.d, "model.json"), "w", encoding="utf-8-sig") as f:
+            json.dump({"presets": {"chat": {"execution": {}}}}, f)
+        quiet(history_check.main, ["card", self.d])
+        with open(os.path.join(self.d, "model_nocache.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["presets"]["chat"]["execution"]["prefix_cache_capacity"], 0)
 
     def test_cli_exit_codes(self):
         with server("history_bug") as s:
