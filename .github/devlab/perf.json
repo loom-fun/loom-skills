@@ -1,5 +1,5 @@
 {
-  "_comment": "Round 0 baseline HAL profile of loom-fun/unsloth-gemma-4-E2B-it-loom on Strix Halo and R9700",
+  "_comment": "Round 1 ABBA iterate + profile: card vs opt1 (ASSIST_HEAD_ARGMAX + QUANT_Q8_FAST + POST_ADD_DEAD_NORM + MV_F32_PACK + PRUNE_SHARED_GATHER + GD512_MT + FLASH2_SWA_SPLIT + GEMM_M256_F16O/G32/A32 + POST_NORM_NOH) on Strix Halo and R9700",
   "card": "loom-fun/unsloth-gemma-4-E2B-it-loom",
   "kit": "gemma4",
   "memory_bytes": 16000000000,
@@ -8,24 +8,136 @@
   "llama_spec": "matched",
   "jobs": [
     {
-      "name": "prof-e2b-strix",
+      "name": "r1-e2b-strix",
       "runner": "strix",
+      "uplift": true,
+      "repeat_rows": 3,
       "variants": [
-        {"name": "card"}
+        {"name": "card"},
+        {"name": "cardnd", "execution": {"draft_depth": 0}},
+        {
+          "name": "opt1",
+          "sdk": "0.3.0",
+          "build": {
+            "ASSIST_HEAD_ARGMAX": "1",
+            "QUANT_Q8_FAST": "1",
+            "POST_ADD_DEAD_NORM": "1",
+            "MV_F32_PACK": "1",
+            "PRUNE_SHARED_GATHER": "1",
+            "GD512_MT": "1",
+            "FLASH2_SWA_SPLIT": "1",
+            "GEMM_M256_F16O": "1",
+            "GEMM_M256_G32": "1",
+            "GEMM_M256_A32": "1",
+            "POST_NORM_NOH": "1"
+          },
+          "build_args": ["--memory-gib", "4096"]
+        },
+        {
+          "name": "opt1nd",
+          "sdk": "0.3.0",
+          "execution": {"draft_depth": 0},
+          "build": {
+            "ASSIST_HEAD_ARGMAX": "1",
+            "QUANT_Q8_FAST": "1",
+            "POST_ADD_DEAD_NORM": "1",
+            "MV_F32_PACK": "1",
+            "PRUNE_SHARED_GATHER": "1",
+            "GD512_MT": "1",
+            "FLASH2_SWA_SPLIT": "1",
+            "GEMM_M256_F16O": "1",
+            "GEMM_M256_G32": "1",
+            "GEMM_M256_A32": "1",
+            "POST_NORM_NOH": "1"
+          },
+          "build_args": ["--memory-gib", "4096"]
+        }
       ],
       "steps": [
-        "profile:card:pf2k,pf8k,dec,dec32k"
+        "ktest:opt1",
+        "textmatch:card",
+        "textmatch:opt1",
+        "perf:card:1",
+        "perf:opt1:1",
+        "perf:opt1:1",
+        "perf:card:1",
+        "perf:opt1:1:long",
+        "perf:card:1:long",
+        "perf:card:1:long",
+        "perf:opt1:1:long",
+        "c4:cardnd",
+        "c4:opt1nd",
+        "c4:opt1nd",
+        "c4:cardnd",
+        "profile:opt1:pf2k,pf8k,dec,dec32k"
       ]
     },
     {
-      "name": "prof-e2b-r9700",
+      "name": "r1-e2b-r9700",
       "runner": "r9700",
+      "uplift": true,
+      "repeat_rows": 3,
       "memory_bytes_r9700": 34000000000,
+      "llamacpp": "b1375",
       "variants": [
-        {"name": "card"}
+        {"name": "card"},
+        {"name": "cardnd", "execution": {"draft_depth": 0}},
+        {
+          "name": "opt1",
+          "sdk": "0.3.0",
+          "execution": {"prefill_capacity": 4096},
+          "build": {
+            "ASSIST_HEAD_ARGMAX": "1",
+            "QUANT_Q8_FAST": "1",
+            "POST_ADD_DEAD_NORM": "1",
+            "MV_F32_PACK": "1",
+            "PRUNE_SHARED_GATHER": "1",
+            "GD512_MT": "1",
+            "FLASH2_SWA_SPLIT": "1",
+            "GEMM_M256_F16O": "1",
+            "GEMM_M256_G32": "1",
+            "GEMM_M256_A32": "1",
+            "POST_NORM_NOH": "1"
+          },
+          "build_args": ["--memory-gib", "4096"]
+        },
+        {
+          "name": "opt1nd",
+          "sdk": "0.3.0",
+          "execution": {"prefill_capacity": 4096, "draft_depth": 0},
+          "build": {
+            "ASSIST_HEAD_ARGMAX": "1",
+            "QUANT_Q8_FAST": "1",
+            "POST_ADD_DEAD_NORM": "1",
+            "MV_F32_PACK": "1",
+            "PRUNE_SHARED_GATHER": "1",
+            "GD512_MT": "1",
+            "FLASH2_SWA_SPLIT": "1",
+            "GEMM_M256_F16O": "1",
+            "GEMM_M256_G32": "1",
+            "GEMM_M256_A32": "1",
+            "POST_NORM_NOH": "1"
+          },
+          "build_args": ["--memory-gib", "4096"]
+        }
       ],
       "steps": [
-        "profile:card:pf2k,pf8k,dec,dec32k"
+        "ktest:opt1",
+        "textmatch:card",
+        "textmatch:opt1",
+        "perf:card:1",
+        "perf:opt1:1",
+        "perf:opt1:1",
+        "perf:card:1",
+        "perf:opt1:1:long",
+        "perf:card:1:long",
+        "perf:card:1:long",
+        "perf:opt1:1:long",
+        "c4:cardnd",
+        "c4:opt1nd",
+        "c4:opt1nd",
+        "c4:cardnd",
+        "profile:opt1:pf2k,pf8k,dec,dec32k"
       ]
     }
   ]

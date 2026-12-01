@@ -2254,7 +2254,8 @@ if __name__ == "__main__":
                         _g11 = base256 if var256 is None else post(var256)
                         out.append(qg_split(_g11, _D) + "\n" + (qg_split(_rdna4.with_twins(base256)[len(base256):].lstrip("\n"), _D) if _rdna4.enabled() else ""))
                     if mode == "swiglu" and (os.environ.get("GEMM_M256_F16O", "0").strip().lower() not in ("", "0", "false", "no", "off")):   # f16-output swiglu (f16o_fuse.fuse_gfx11) + its gfx12 twin
-                        out.append(_with_twin(f16out_m256(base256 if var256 is None else post(var256)), f16out_m256(base256)))
+                        _f16_11 = f16out_m256(base256 if var256 is None else post(var256))
+                        out.append(_f16_11 if os.environ.get("GEMM_F16O_ON") == "swiglu" else _with_twin(_f16_11, f16out_m256(base256)))
     for pair in filter(None, os.environ.get("GEMM_M256_MIXED", "").split(",")):   # gen_llm sets it (choice prefill.gemm.m256_mixed)
         f1, f2 = pair.split(":")
         out.append(_with_twin(f16out_m256(post(gemm_big256(f1, "swiglu", f2))), f16out_m256(post(gemm_big256(f1, "swiglu", f2, g32=False, bal=False, a32_=False)))))

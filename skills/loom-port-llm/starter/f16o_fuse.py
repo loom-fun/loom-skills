@@ -37,9 +37,28 @@ def _split(s):
 
 def fuse(text, gfx11=False):
     """gfx11=True (GEMM_M256_F16O, gen_gemm.f16out_m256): no dual groups; the _m256 swiglu leaf becomes its `<K>_f16o` kernel
-    (the leaf for 1024-row prefill chunks) and every other leaf is followed by the row-scale launch."""
+    (the leaf for 1024-row prefill chunks) and every other leaf is followed by the row-scale launch. When gfx12 f16o_fuse
+    already wrapped the _m256 leaf in a dual-group (rdna4_f16_ffn + GEMM_M256_F16O), collapse that dual-group to the plain
+    `<K>_f16o` launch so dual_target dispatches `_f16o` on gfx11 and `_f16o_rdna4` on gfx12."""
     lines = text.split("\n")
     done = 0
+    if gfx11:
+        r = 0
+        while r + 3 < len(lines):
+            l0 = (lines[r] or "").strip()
+            if l0.startswith("// dual-group: rdna4 kernel.launch @") and "_m256_f16o_rdna4[" in l0 and (lines[r + 3] or "").strip() == "// dual-group: end":
+                lm = LEAF.match(lines[r + 1] or "")
+                rm = RS.match(lines[r + 2] or "")
+                if lm and rm and lm.group("k").endswith("_m256"):
+                    ind = lm.group("ind")
+                    lines[r] = ind + l0[len("// dual-group: rdna4 "):].replace("_f16o_rdna4[", "_f16o[", 1)
+                    lines[r + 1] = lines[r + 2] = lines[r + 3] = None
+                    done += 1
+                    r += 4
+                    continue
+            r += 1
+        if done:
+            return "\n".join(ln for ln in lines if ln is not None), done
     r = 0
     while r < len(lines):
         m = RS.match(lines[r] or "")
