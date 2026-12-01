@@ -189,9 +189,97 @@ def job_document(request, model, cfg, info, lock, bundle_run=None):
         job["steps"] += ["overcapacity:fun", "overcapacity:staging"]
     if test_logits:
         job["steps"] += ["logits:fun", "logits:staging"]
+    add_historical_stress(job, previous, slug, gpu)
     request["metric_sessions"] = sum(step == "perf:fun:1" for step in job["steps"])
     request["streams4_sessions"] = sum(step == "c4:funnd" for step in job["steps"])
     return document
+
+
+COLD_GATES = {"cold_capacity", "cold_fixed_storage", "cold_gpu_samples", "cold_host_samples"}
+STRESS_GATES = COLD_GATES | {"feature_smoke", "final_strict_consistency", "final_cross_mode_determinism"}
+# Upper-limit runs 44208046899, 44211022674 and 44214639897 used these
+# undrafted geometries independently of each package's normal serving preset.
+STRESS_GEOMETRIES = {
+    "unsloth-gemma-4-26B-A4B-it-qat-loom": {"strix-halo": (262144, 4096), "radeon-r9700": (36864, 4096)},
+    "unsloth-gemma-4-31B-it-qat-loom": {"strix-halo": (65536, 1024), "radeon-r9700": (10240, 1024)},
+}
+
+
+def add_historical_stress(job, previous, slug, gpu):
+    if not STRESS_GATES.intersection(previous):
+        return
+    context, prefill = STRESS_GEOMETRIES[slug][gpu]
+    for base in ("fun", "staging"):
+        name = base + "stress"
+        source = next(v for v in job["variants"] if v["name"] == base)
+        job["variants"].append({**source, "name": name, "execution": {
+            "draft_depth": 0, "context_capacity": context, "prefill_capacity": prefill}})
+        if COLD_GATES.intersection(previous):
+            job["steps"].append(f"coldcapacity:{name}")
+        if "feature_smoke" in previous:
+            job["steps"].append(f"func:{name}")
+        if "final_strict_consistency" in previous:
+            job["steps"].append(f"consistency:{name}:5")
+        if "final_cross_mode_determinism" in previous:
+            job["steps"].extend(f"determinism:{name}:{conc}:5" for conc in (1, 4))
+
+
+def historical_stress_gates(out, variant):
+    name = variant + "stress"
+    found = {}
+    path = out / f"func_{name}.json"
+    if path.exists():
+        checks = load(path)["checks"]
+        values = [checks.get(key, {}).get("ok") for key in ("chat", "tool_calling")]
+        if all(type(value) is bool for value in values):
+            found["feature_smoke"] = pass_value(all(values))
+    directory = out / f"coldcapacity_{name}"
+    path = directory / "summary.json"
+    if path.exists():
+        probe = load(path)
+        found["cold_capacity"] = pass_value(probe.get("passed"))
+        states = [probe.get(key) for key in ("active", "active_after")]
+        if all(isinstance(state, dict) for state in states):
+            found["cold_fixed_storage"] = pass_value(all(
+                0 < state.get("workspace_subset_bytes", 0) <= state.get("fixed_storage_total_bytes", 0)
+                for state in states))
+    path = directory / "memory_summary.json"
+    if path.exists():
+        sample = load(path)
+        valid = sample.get("samples", 0) > 1 and sample.get("identity_ok") and sample.get("stopped_by_marker")
+        peaks = sample.get("maxima_by_phase", {}).get("full_context", {})
+        minima = sample.get("minima_by_phase", {}).get("full_context", {})
+        found["cold_gpu_samples"] = pass_value(bool(valid and sample.get("amd_cards_observed")
+            and sample.get("driver_used_counters_observed") and any(
+                k.endswith((".mem_info_vram_used", ".mem_info_gtt_used")) and value > 0 for k, value in peaks.items())))
+        found["cold_host_samples"] = pass_value(bool(valid and minima.get("host.MemAvailable", 0) > 0
+            and any(k.endswith(".VmHWM") and value > 0 for k, value in peaks.items())))
+    trials = [out / f"consistency_{name}_{i}.log" for i in range(1, 6)]
+    if all(path.exists() for path in trials):
+        logs = [path.read_text(encoding="utf-8", errors="replace") for path in trials]
+        found["final_strict_consistency"] = pass_value(all(
+            "PASS" in log.splitlines() and "identical when concurrent: [True, True, True, True]" in log
+            and "identical when repeated alone (same path): [True, True, True, True]" in log
+            and "determinism unchecked" not in log and "near-tie divergences only" not in log for log in logs))
+    modes = [out / f"determinism_{name}_c{concurrency}.jsonl" for concurrency in (1, 4)]
+    if all(path.exists() for path in modes):
+        expected = {(rep, prompt) for rep in range(5) for prompt in range(4)}
+        outputs = {}
+        exact = True
+        for path in modes:
+            rows = read_rows(path)
+            exact &= len(rows) == len(expected) and {(r["rep"], r["prompt"]) for r in rows} == expected
+            for row in rows:
+                value = row["text"]
+                exact &= bool(value.strip("|")) and outputs.setdefault(row["prompt"], value) == value
+        found["final_cross_mode_determinism"] = pass_value(exact)
+    if found:
+        for field in ("programs_sha256", "sdk"):
+            suffix = "txt" if field == "programs_sha256" else "json"
+            original, stress = [out / f"{field}_{v}.{suffix}" for v in (variant, name)]
+            if not (original.exists() and stress.exists()) or original.read_bytes() != stress.read_bytes():
+                raise ValueError(f"{name}: {field} identity differs from {variant}")
+    return found
 
 
 def gate_row(old, new):
@@ -264,7 +352,7 @@ def registration_failure(out):
     if not marker.is_file():
         return None
     variant, step = marker.read_text(encoding="utf-8").rstrip("\r\n").split("\t", 1)
-    if variant not in ("fun", "funnd", "staging", "stagingnd"):
+    if variant not in ("fun", "funnd", "staging", "stagingnd", "funstress", "stagingstress"):
         raise ValueError("invalid variant in the DevLab registration failure marker")
     lines = serve_lines(out, variant)
     failed = f"FAILED perf-{variant}"
@@ -275,7 +363,7 @@ def registration_failure(out):
 
 
 def read_gates(out, variant, results):
-    found = {}
+    found = historical_stress_gates(out, variant)
     compile_gate = compile_status(out, variant)
     if compile_gate is not None:
         found["compile"] = compile_gate

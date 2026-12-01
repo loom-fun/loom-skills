@@ -15,6 +15,43 @@ import uplift_qualify as uplift
 
 
 class QualificationTests(unittest.TestCase):
+    def test_historical_stress_reproduces_device_geometry_and_keeps_normal_variants(self):
+        for gpu, geometry, stress in (
+            ("strix-halo", (262144, 4096), "final_cross_mode_determinism"),
+            ("radeon-r9700", (36864, 4096), "final_strict_consistency"),
+        ):
+            job = {"steps": [], "variants": [{"name": "fun", "card": "org/ref"},
+                                              {"name": "staging", "build": {}}]}
+            uplift.add_historical_stress(job, {"cold_capacity", "feature_smoke", stress},
+                                        "unsloth-gemma-4-26B-A4B-it-qat-loom", gpu)
+            for base in ("fun", "staging"):
+                name = base + "stress"
+                entries = {v["name"]: v for v in job["variants"]}
+                self.assertNotIn("execution", entries[base])
+                self.assertEqual(entries[name]["execution"], {
+                    "draft_depth": 0, "context_capacity": geometry[0], "prefill_capacity": geometry[1]})
+                steps = [f"coldcapacity:{name}", f"func:{name}"]
+                steps += ([f"determinism:{name}:1:5", f"determinism:{name}:4:5"] if gpu == "strix-halo"
+                          else [f"consistency:{name}:5"])
+                self.assertTrue(set(steps) <= set(job["steps"]))
+
+    def test_stress_requires_every_prompt_and_same_program(self):
+        rows = [{"rep": r, "prompt": p, "text": f"answer{p}"} for r in range(5) for p in range(4)]
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            for variant in ("fun", "funstress"):
+                (out / f"programs_sha256_{variant}.txt").write_text("a" * 64)
+                (out / f"sdk_{variant}.json").write_text('{"hrx_loom":"0.2.0"}')
+            paths = [out / f"determinism_funstress_c{n}.jsonl" for n in (1, 4)]
+            for path in paths:
+                path.write_text("\n".join(map(json.dumps, rows)))
+            self.assertEqual(uplift.historical_stress_gates(out, "fun")["final_cross_mode_determinism"], "pass")
+            paths[0].write_text("\n".join(map(json.dumps, rows[:-1])))
+            self.assertEqual(uplift.historical_stress_gates(out, "fun")["final_cross_mode_determinism"], "fail")
+            (out / "programs_sha256_funstress.txt").write_text("b" * 64)
+            with self.assertRaisesRegex(ValueError, "identity differs"):
+                uplift.historical_stress_gates(out, "fun")
+
     def test_gated_long_decode_requires_counts_for_every_sample(self):
         request = {"draft_context_limit": 3500, "metric_sessions": 2}
         count = {"prompt_tokens": 32000, "accepted": 0, "proposed": 0}

@@ -76,7 +76,7 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     name: Qualify on ${{ matrix.device }}
     runs-on: ${{ fromJSON(matrix.labels) }}
-    timeout-minutes: 240
+    timeout-minutes: 360
     permissions:
       contents: read
       actions: read
