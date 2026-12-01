@@ -144,6 +144,10 @@ def compare(a_path, b_path, metrics=None, pkg=None, llama=None, strict=False):
         b = [json.loads(l) for l in f]
     if strict:
         pkg = llama = None   # no near-tie acceptance between two paths of the same package
+    if not a or not b:
+        # A recording that crashed leaves an empty file: zero completions compared proves nothing (was PASS 0/0).
+        print(f"SPEC_CHECK CANNOT: {len(a)} target and {len(b)} drafting completions recorded; nothing to compare")
+        return 2
     bad = ties = 0
     greedy_ok = {}
     for x, y in zip(a, b):

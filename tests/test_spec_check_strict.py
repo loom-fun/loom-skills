@@ -77,6 +77,13 @@ class SpecStrictTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("no drafting metrics", out)
 
+    def test_empty_recordings_are_cannot_in_any_mode(self):
+        # A crashed recording leaves an empty file; the default mode used to print PASS 0/0.
+        t = self.write("t.jsonl", [])
+        d = self.write("d.jsonl", [])
+        self.assertEqual(self.run_compare(t, d, None)[0], 2)
+        self.assertEqual(self.run_compare(t, d, self.metrics(40, 31), strict=True)[0], 2)
+
     def test_default_mode_unchanged(self):
         t = self.write("t.jsonl", [rec(0, "Paris.")])
         d = self.write("d.jsonl", [rec(0, "Paris.")])
