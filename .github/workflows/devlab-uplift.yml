@@ -2,13 +2,13 @@ name: SDK uplift unsloth-Qwen3.5-35B-A3B-loom
 
 on:
   push:
-    branches: [codex/qualify-35b-paired-kernels]
+    branches: [codex/qualify-35b-strix-flash-repair]
 
 permissions:
   contents: read
 
 concurrency:
-  group: sdk-uplift-35b-paired-kernels
+  group: sdk-uplift-35b-strix-flash-repair
   cancel-in-progress: false
 
 jobs:

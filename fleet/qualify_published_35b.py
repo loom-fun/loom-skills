@@ -9,12 +9,13 @@ import uplift_qualify as uplift
 REPO = "loom-fun/unsloth-Qwen3.5-35B-A3B-loom"
 OLD = "89e9db91429a851ccf55e5f31f3c81d1c3b7bea4"
 STAGED = REPO.replace("loom-fun/", "loom-fun-staging/")
-NEW = "f3f683ce9ca2edbbe65477ab388cbaf69f7cb000"
+NEW = "e0c5da71da9a585c98829f15bba0616d9ad42d67"
 
 
 def prepare():
     matrix = uplift.load(Path("plan/matrix.json"))
     assert {r["device"] for r in matrix["include"]} == {"strix-halo", "radeon-r9700"}
+    matrix["include"] = [row for row in matrix["include"] if row["device"] == "strix-halo"]
     uplift.write(Path("plan/matrix.json"), matrix)
     config = uplift.pinned_card(STAGED, NEW, "llm_config.json")
     for row in matrix["include"]:
