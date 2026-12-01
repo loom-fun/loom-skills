@@ -2,13 +2,13 @@ name: SDK uplift unsloth-Qwen3.5-35B-A3B-loom
 
 on:
   push:
-    branches: [codex/qualify-35b-r9700-reference]
+    branches: [codex/qualify-35b-reference-strix]
 
 permissions:
   contents: read
 
 concurrency:
-  group: sdk-uplift-loom-fun/unsloth-Qwen3.5-35B-A3B-loom
+  group: sdk-uplift-35b-alternate-program-strix
   cancel-in-progress: false
 
 jobs:

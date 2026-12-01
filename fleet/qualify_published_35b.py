@@ -14,7 +14,7 @@ NEW = "f3f683ce9ca2edbbe65477ab388cbaf69f7cb000"
 def prepare():
     matrix = uplift.load(Path("plan/matrix.json"))
     assert {r["device"] for r in matrix["include"]} == {"strix-halo", "radeon-r9700"}
-    matrix["include"] = [r for r in matrix["include"] if r["device"] == "radeon-r9700"]
+    matrix["include"] = [r for r in matrix["include"] if r["device"] == "strix-halo"]
     uplift.write(Path("plan/matrix.json"), matrix)
     config = uplift.pinned_card(STAGED, NEW, "llm_config.json")
     for row in matrix["include"]:
@@ -57,6 +57,18 @@ def collect(out):
         if uplift.preset_name(served, gpu) != preset or served["presets"][preset]["execution"] != production["presets"][preset]["execution"]:
             raise ValueError(f"{variant} differs from the pinned {gpu} preset")
     runner, gates, metrics = uplift.compare(request, out)
+    acceptance = metrics.get("acceptance:decode_32k", {})
+    if acceptance.get("status") == "missing" and acceptance.get("old") == 0 and acceptance.get("new") is None:
+        long_rows = [row for row in uplift.read_rows(out / "perf_staging.jsonl") if row.get("decode_tps_32k", 0) > 0]
+        measured = []
+        for row in long_rows:
+            snaps = row.get("draft_counter_snapshots", {}).get("decode_tps_32k", [])
+            measured.append(bool(snaps) and all(sample["completion_tokens"] >= 64 and all(
+                field in sample["before"] and field in sample["after"]
+                and sample["before"][field] == sample["after"][field]
+                for field in ("draft_proposed_tokens", "draft_accepted_inputs")) for sample in snaps))
+        if len(measured) >= request["metric_sessions"] and all(measured):
+            acceptance.update(status="no_proposals", note="Verified zero candidate proposals in every measured long decode.")
     failures = [k for group in (gates, metrics) for k, row in group.items() if row["status"] in ("missing", "regression")]
     result = {**request, "candidate_revision": NEW, "runner": runner, "gates": gates, "metrics": metrics,
               "candidate_programs_sha256": (out / "programs_sha256_staging.txt").read_text().strip(),
