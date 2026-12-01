@@ -1,5 +1,5 @@
 {
-  "_comment": "Round 2b (Strix): base b = opt1 + L2 (MV_F32_PACK_T/U1) + prefill 2048; lanes L3 (GD_SHORT/_FUSE), L4 (ASSIST_HEAD_Q4), L5 (QKV/NORM_Q8/PLE_GATE/AS_NORM fusions), all",
+  "_comment": "Round 2c (Strix): b = opt1+L2+p2k; c = b + L3 GD_SHORT/_FUSE + L5 QKV/PLE_GATE/AS_NORM (no NORM_Q8) + L4b ASSIST_HEAD_Q5 + L1 GD512_WMMA + L6 prefill fusions; variants cnw (no WMMA), c1 (WMMA_FROM=1), cq8 (Q8 head); gates on c",
   "card": "loom-fun/unsloth-gemma-4-E2B-it-loom",
   "kit": "gemma4",
   "memory_bytes": 16000000000,
@@ -8,7 +8,7 @@
   "llama_spec": "matched",
   "jobs": [
     {
-      "name": "r2b-e2b-a",
+      "name": "r2c-e2b-a",
       "runner": "strix",
       "uplift": true,
       "repeat_rows": 3,
@@ -39,7 +39,7 @@
           ]
         },
         {
-          "name": "l3",
+          "name": "c",
           "sdk": "0.3.0",
           "build": {
             "ASSIST_HEAD_ARGMAX": "1",
@@ -55,69 +55,52 @@
             "POST_NORM_NOH": "1",
             "MV_F32_PACK_T": "1",
             "MV_F32_PACK_U1": "1",
-            "GD_SHORT": "1",
-            "GD_SHORT_FUSE": "1"
-          },
-          "build_args": [
-            "--memory-gib",
-            "4096",
-            "--prefill",
-            "2048"
-          ]
-        },
-        {
-          "name": "l5",
-          "sdk": "0.3.0",
-          "build": {
-            "ASSIST_HEAD_ARGMAX": "1",
-            "QUANT_Q8_FAST": "1",
-            "POST_ADD_DEAD_NORM": "1",
-            "MV_F32_PACK": "1",
-            "PRUNE_SHARED_GATHER": "1",
-            "GD512_MT": "1",
-            "FLASH2_SWA_SPLIT": "1",
-            "GEMM_M256_F16O": "1",
-            "GEMM_M256_G32": "1",
-            "GEMM_M256_A32": "1",
-            "POST_NORM_NOH": "1",
-            "MV_F32_PACK_T": "1",
-            "MV_F32_PACK_U1": "1",
+            "ASSIST_HEAD_Q5": "1",
             "QKV_FUSE": "1",
-            "NORM_Q8_FUSE": "1",
             "PLE_GATE_FUSE": "1",
-            "AS_NORM_FUSE": "1"
-          },
-          "build_args": [
-            "--memory-gib",
-            "4096",
-            "--prefill",
-            "2048"
-          ]
-        },
-        {
-          "name": "all",
-          "sdk": "0.3.0",
-          "build": {
-            "ASSIST_HEAD_ARGMAX": "1",
-            "QUANT_Q8_FAST": "1",
-            "POST_ADD_DEAD_NORM": "1",
-            "MV_F32_PACK": "1",
-            "PRUNE_SHARED_GATHER": "1",
-            "GD512_MT": "1",
-            "FLASH2_SWA_SPLIT": "1",
-            "GEMM_M256_F16O": "1",
-            "GEMM_M256_G32": "1",
-            "GEMM_M256_A32": "1",
-            "POST_NORM_NOH": "1",
-            "MV_F32_PACK_T": "1",
-            "MV_F32_PACK_U1": "1",
+            "AS_NORM_FUSE": "1",
             "GD_SHORT": "1",
             "GD_SHORT_FUSE": "1",
-            "ASSIST_HEAD_Q4": "1",
+            "GD512_WMMA": "1",
+            "ATTN_O16": "1",
+            "NORM_S_RS": "1",
+            "POST_ADD_RS": "1",
+            "PLE_GATE_RS": "1"
+          },
+          "build_args": [
+            "--memory-gib",
+            "4096",
+            "--prefill",
+            "2048"
+          ]
+        },
+        {
+          "name": "cnw",
+          "sdk": "0.3.0",
+          "build": {
+            "ASSIST_HEAD_ARGMAX": "1",
+            "QUANT_Q8_FAST": "1",
+            "POST_ADD_DEAD_NORM": "1",
+            "MV_F32_PACK": "1",
+            "PRUNE_SHARED_GATHER": "1",
+            "GD512_MT": "1",
+            "FLASH2_SWA_SPLIT": "1",
+            "GEMM_M256_F16O": "1",
+            "GEMM_M256_G32": "1",
+            "GEMM_M256_A32": "1",
+            "POST_NORM_NOH": "1",
+            "MV_F32_PACK_T": "1",
+            "MV_F32_PACK_U1": "1",
+            "ASSIST_HEAD_Q5": "1",
             "QKV_FUSE": "1",
-            "NORM_Q8_FUSE": "1",
             "PLE_GATE_FUSE": "1",
-            "AS_NORM_FUSE": "1"
+            "AS_NORM_FUSE": "1",
+            "GD_SHORT": "1",
+            "GD_SHORT_FUSE": "1",
+            "ATTN_O16": "1",
+            "NORM_S_RS": "1",
+            "POST_ADD_RS": "1",
+            "PLE_GATE_RS": "1"
           },
           "build_args": [
             "--memory-gib",
@@ -155,7 +138,7 @@
           }
         },
         {
-          "name": "allnd",
+          "name": "cnd",
           "sdk": "0.3.0",
           "build": {
             "ASSIST_HEAD_ARGMAX": "1",
@@ -171,45 +154,17 @@
             "POST_NORM_NOH": "1",
             "MV_F32_PACK_T": "1",
             "MV_F32_PACK_U1": "1",
+            "ASSIST_HEAD_Q5": "1",
+            "QKV_FUSE": "1",
+            "PLE_GATE_FUSE": "1",
+            "AS_NORM_FUSE": "1",
             "GD_SHORT": "1",
             "GD_SHORT_FUSE": "1",
-            "ASSIST_HEAD_Q4": "1",
-            "QKV_FUSE": "1",
-            "NORM_Q8_FUSE": "1",
-            "PLE_GATE_FUSE": "1",
-            "AS_NORM_FUSE": "1"
-          },
-          "build_args": [
-            "--memory-gib",
-            "4096",
-            "--prefill",
-            "2048"
-          ],
-          "execution": {
-            "draft_depth": 0
-          }
-        },
-        {
-          "name": "l5nd",
-          "sdk": "0.3.0",
-          "build": {
-            "ASSIST_HEAD_ARGMAX": "1",
-            "QUANT_Q8_FAST": "1",
-            "POST_ADD_DEAD_NORM": "1",
-            "MV_F32_PACK": "1",
-            "PRUNE_SHARED_GATHER": "1",
-            "GD512_MT": "1",
-            "FLASH2_SWA_SPLIT": "1",
-            "GEMM_M256_F16O": "1",
-            "GEMM_M256_G32": "1",
-            "GEMM_M256_A32": "1",
-            "POST_NORM_NOH": "1",
-            "MV_F32_PACK_T": "1",
-            "MV_F32_PACK_U1": "1",
-            "QKV_FUSE": "1",
-            "NORM_Q8_FUSE": "1",
-            "PLE_GATE_FUSE": "1",
-            "AS_NORM_FUSE": "1"
+            "GD512_WMMA": "1",
+            "ATTN_O16": "1",
+            "NORM_S_RS": "1",
+            "POST_ADD_RS": "1",
+            "PLE_GATE_RS": "1"
           },
           "build_args": [
             "--memory-gib",
@@ -223,62 +178,33 @@
         }
       ],
       "steps": [
-        "ktest:all",
-        "textmatch:all",
         "perf:b:1",
-        "perf:l3:1",
-        "perf:l5:1",
-        "perf:all:1",
-        "perf:all:1",
-        "perf:l5:1",
-        "perf:l3:1",
+        "perf:c:1",
+        "perf:cnw:1",
+        "perf:cnw:1",
+        "perf:c:1",
         "perf:b:1",
         "perf:b:1:long",
-        "perf:all:1:long",
-        "perf:all:1:long",
+        "perf:c:1:long",
+        "perf:cnw:1:long",
+        "perf:cnw:1:long",
+        "perf:c:1:long",
         "perf:b:1:long",
         "c4:bnd",
-        "c4:allnd",
-        "c4:l5nd",
-        "c4:l5nd",
-        "c4:allnd",
+        "c4:cnd",
+        "c4:cnd",
         "c4:bnd",
-        "profile:all:dec,dec32k,pf2k"
+        "profile:c:dec,dec32k,pf2k,pf8k"
       ]
     },
     {
-      "name": "r2b-e2b-b",
+      "name": "r2c-e2b-b",
       "runner": "strix",
       "uplift": true,
       "repeat_rows": 3,
       "variants": [
         {
-          "name": "b",
-          "sdk": "0.3.0",
-          "build": {
-            "ASSIST_HEAD_ARGMAX": "1",
-            "QUANT_Q8_FAST": "1",
-            "POST_ADD_DEAD_NORM": "1",
-            "MV_F32_PACK": "1",
-            "PRUNE_SHARED_GATHER": "1",
-            "GD512_MT": "1",
-            "FLASH2_SWA_SPLIT": "1",
-            "GEMM_M256_F16O": "1",
-            "GEMM_M256_G32": "1",
-            "GEMM_M256_A32": "1",
-            "POST_NORM_NOH": "1",
-            "MV_F32_PACK_T": "1",
-            "MV_F32_PACK_U1": "1"
-          },
-          "build_args": [
-            "--memory-gib",
-            "4096",
-            "--prefill",
-            "2048"
-          ]
-        },
-        {
-          "name": "l4",
+          "name": "c",
           "sdk": "0.3.0",
           "build": {
             "ASSIST_HEAD_ARGMAX": "1",
@@ -294,72 +220,89 @@
             "POST_NORM_NOH": "1",
             "MV_F32_PACK_T": "1",
             "MV_F32_PACK_U1": "1",
-            "ASSIST_HEAD_Q4": "1"
-          },
-          "build_args": [
-            "--memory-gib",
-            "4096",
-            "--prefill",
-            "2048"
-          ]
-        },
-        {
-          "name": "all",
-          "sdk": "0.3.0",
-          "build": {
-            "ASSIST_HEAD_ARGMAX": "1",
-            "QUANT_Q8_FAST": "1",
-            "POST_ADD_DEAD_NORM": "1",
-            "MV_F32_PACK": "1",
-            "PRUNE_SHARED_GATHER": "1",
-            "GD512_MT": "1",
-            "FLASH2_SWA_SPLIT": "1",
-            "GEMM_M256_F16O": "1",
-            "GEMM_M256_G32": "1",
-            "GEMM_M256_A32": "1",
-            "POST_NORM_NOH": "1",
-            "MV_F32_PACK_T": "1",
-            "MV_F32_PACK_U1": "1",
-            "GD_SHORT": "1",
-            "GD_SHORT_FUSE": "1",
-            "ASSIST_HEAD_Q4": "1",
+            "ASSIST_HEAD_Q5": "1",
             "QKV_FUSE": "1",
-            "NORM_Q8_FUSE": "1",
-            "PLE_GATE_FUSE": "1",
-            "AS_NORM_FUSE": "1"
-          },
-          "build_args": [
-            "--memory-gib",
-            "4096",
-            "--prefill",
-            "2048"
-          ]
-        },
-        {
-          "name": "all2k",
-          "sdk": "0.3.0",
-          "build": {
-            "ASSIST_HEAD_ARGMAX": "1",
-            "QUANT_Q8_FAST": "1",
-            "POST_ADD_DEAD_NORM": "1",
-            "MV_F32_PACK": "1",
-            "PRUNE_SHARED_GATHER": "1",
-            "GD512_MT": "1",
-            "FLASH2_SWA_SPLIT": "1",
-            "GEMM_M256_F16O": "1",
-            "GEMM_M256_G32": "1",
-            "GEMM_M256_A32": "1",
-            "POST_NORM_NOH": "1",
-            "MV_F32_PACK_T": "1",
-            "MV_F32_PACK_U1": "1",
-            "GD_SHORT": "1",
-            "GD_SHORT_FUSE": "1",
-            "ASSIST_HEAD_Q4": "1",
-            "QKV_FUSE": "1",
-            "NORM_Q8_FUSE": "1",
             "PLE_GATE_FUSE": "1",
             "AS_NORM_FUSE": "1",
-            "GD_SHORT_D512_MAX": "2048"
+            "GD_SHORT": "1",
+            "GD_SHORT_FUSE": "1",
+            "GD512_WMMA": "1",
+            "ATTN_O16": "1",
+            "NORM_S_RS": "1",
+            "POST_ADD_RS": "1",
+            "PLE_GATE_RS": "1"
+          },
+          "build_args": [
+            "--memory-gib",
+            "4096",
+            "--prefill",
+            "2048"
+          ]
+        },
+        {
+          "name": "c1",
+          "sdk": "0.3.0",
+          "build": {
+            "ASSIST_HEAD_ARGMAX": "1",
+            "QUANT_Q8_FAST": "1",
+            "POST_ADD_DEAD_NORM": "1",
+            "MV_F32_PACK": "1",
+            "PRUNE_SHARED_GATHER": "1",
+            "GD512_MT": "1",
+            "FLASH2_SWA_SPLIT": "1",
+            "GEMM_M256_F16O": "1",
+            "GEMM_M256_G32": "1",
+            "GEMM_M256_A32": "1",
+            "POST_NORM_NOH": "1",
+            "MV_F32_PACK_T": "1",
+            "MV_F32_PACK_U1": "1",
+            "ASSIST_HEAD_Q5": "1",
+            "QKV_FUSE": "1",
+            "PLE_GATE_FUSE": "1",
+            "AS_NORM_FUSE": "1",
+            "GD_SHORT": "1",
+            "GD_SHORT_FUSE": "1",
+            "GD512_WMMA": "1",
+            "ATTN_O16": "1",
+            "NORM_S_RS": "1",
+            "POST_ADD_RS": "1",
+            "PLE_GATE_RS": "1",
+            "GD512_WMMA_FROM": "1"
+          },
+          "build_args": [
+            "--memory-gib",
+            "4096",
+            "--prefill",
+            "2048"
+          ]
+        },
+        {
+          "name": "cq8",
+          "sdk": "0.3.0",
+          "build": {
+            "ASSIST_HEAD_ARGMAX": "1",
+            "QUANT_Q8_FAST": "1",
+            "POST_ADD_DEAD_NORM": "1",
+            "MV_F32_PACK": "1",
+            "PRUNE_SHARED_GATHER": "1",
+            "GD512_MT": "1",
+            "FLASH2_SWA_SPLIT": "1",
+            "GEMM_M256_F16O": "1",
+            "GEMM_M256_G32": "1",
+            "GEMM_M256_A32": "1",
+            "POST_NORM_NOH": "1",
+            "MV_F32_PACK_T": "1",
+            "MV_F32_PACK_U1": "1",
+            "QKV_FUSE": "1",
+            "PLE_GATE_FUSE": "1",
+            "AS_NORM_FUSE": "1",
+            "GD_SHORT": "1",
+            "GD_SHORT_FUSE": "1",
+            "GD512_WMMA": "1",
+            "ATTN_O16": "1",
+            "NORM_S_RS": "1",
+            "POST_ADD_RS": "1",
+            "PLE_GATE_RS": "1"
           },
           "build_args": [
             "--memory-gib",
@@ -370,19 +313,64 @@
         }
       ],
       "steps": [
-        "perf:b:1",
-        "perf:l4:1",
-        "perf:all:1",
-        "perf:all2k:1",
-        "perf:all2k:1",
-        "perf:all:1",
-        "perf:l4:1",
-        "perf:b:1",
-        "perf:all:1:long",
-        "perf:all2k:1:long",
-        "perf:all2k:1:long",
-        "perf:all:1:long",
-        "profile:b:dec"
+        "perf:c:1",
+        "perf:c1:1",
+        "perf:cq8:1",
+        "perf:cq8:1",
+        "perf:c1:1",
+        "perf:c:1",
+        "perf:c:1:long",
+        "perf:c1:1:long",
+        "perf:c1:1:long",
+        "perf:c:1:long"
+      ]
+    },
+    {
+      "name": "r2c-e2b-gates",
+      "runner": "strix",
+      "uplift": true,
+      "variants": [
+        {
+          "name": "c",
+          "sdk": "0.3.0",
+          "build": {
+            "ASSIST_HEAD_ARGMAX": "1",
+            "QUANT_Q8_FAST": "1",
+            "POST_ADD_DEAD_NORM": "1",
+            "MV_F32_PACK": "1",
+            "PRUNE_SHARED_GATHER": "1",
+            "GD512_MT": "1",
+            "FLASH2_SWA_SPLIT": "1",
+            "GEMM_M256_F16O": "1",
+            "GEMM_M256_G32": "1",
+            "GEMM_M256_A32": "1",
+            "POST_NORM_NOH": "1",
+            "MV_F32_PACK_T": "1",
+            "MV_F32_PACK_U1": "1",
+            "ASSIST_HEAD_Q5": "1",
+            "QKV_FUSE": "1",
+            "PLE_GATE_FUSE": "1",
+            "AS_NORM_FUSE": "1",
+            "GD_SHORT": "1",
+            "GD_SHORT_FUSE": "1",
+            "GD512_WMMA": "1",
+            "ATTN_O16": "1",
+            "NORM_S_RS": "1",
+            "POST_ADD_RS": "1",
+            "PLE_GATE_RS": "1"
+          },
+          "build_args": [
+            "--memory-gib",
+            "4096",
+            "--prefill",
+            "2048"
+          ]
+        }
+      ],
+      "steps": [
+        "ktest:c",
+        "func:c",
+        "gates:c:dev"
       ]
     }
   ]
