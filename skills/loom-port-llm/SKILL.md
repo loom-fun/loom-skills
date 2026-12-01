@@ -75,7 +75,8 @@ LEVEL=dev LLAMACPP_DIR=<llama.cpp ROCm dir> "${LOOM_SKILL_DIR}/../loom-benchmark
 and the kernel tests read them all, and the package lists each as a parameter file. A model whose weights need more
 than 60 % of RAM: `LOOM_MEMORY_CAP_GIB=N` sets the memory cap (build.py, pick_gguf.py) (a DevLab port job: `"env": {"LOOM_MEMORY_CAP_GIB": N}`);
 a load above the cap must also pass `loom-setup/scripts/memcheck.sh` (MemAvailable ≥ budget + 16 GiB) when it is served.
-Programs hand-written in the hrx-loom catalog: loom-kb topic `catalog-ports`.
+Qwen3.8-Flash-Next (arch qwen4exp) is built by the starter's family generator `starter/qwen4exp` (loom-kb family node
+`arch/llm/moe/qwen4exp`). Programs hand-written in the hrx-loom catalog: loom-kb topic `catalog-ports`.
 
 `DRY_RUN=1 port.sh ...` plans a port on the CPU in under a minute: stages 1-2 only, an uncached GGUF read as a
 header-only sparse stub (nothing downloaded), then `DRY_RUN_RESULT {...}` (architecture, kit, reference, inspect).

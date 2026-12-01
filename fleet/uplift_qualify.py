@@ -45,6 +45,8 @@ THRESHOLD = 10
 # gate's own acceptance has no throughput row behind it and keeps the plain relative threshold.
 ACCEPTANCE_FLOOR = Decimal("0.03")
 JOB = "sdk-uplift"
+# Architectures a starter family generator builds (skills/loom-port-llm/starter/qwen4exp/gen_qwen4exp.py): their catalog cards regenerate.
+FAMILY_GENERATORS = frozenset({"qwen4exp"})
 DEVICES = ("strix-halo", "radeon-r9700")
 CARD_FILES = {"README.md", "info.json", "REPORT.md", ".gitattributes", "uplift.json"}
 CORE_GATES = {"compile", "golden", "compare", "sampling", "consistency", "context_admit", "functional:chat", "kernel_tests"}
@@ -547,7 +549,9 @@ def read_baseline(request):
     pin = cfg.get("sdk") or dict(sdk_pin.DEFAULT_PIN)
     request.update(baseline_sdk=pin["hrx_loom"], baseline_sdk_selector=sdk_pin.which(pin))
     model = pinned_card(repo, revision, "model.json")
-    if cfg.get("catalog") or not model.get("presets"):
+    # A catalog card regenerates only when a starter family generator builds its architecture (qwen4exp): the candidate is then
+    # build.py's package from this config, as for any generated card.
+    if (cfg.get("catalog") and cfg.get("arch") not in FAMILY_GENERATORS) or not model.get("presets"):
         raise ValueError("the pinned catalog package has no compatible LLM regeneration path")
     info = pinned_card(repo, revision, "info.json")
     lock = pinned_card(repo, revision, "model.json.lock")

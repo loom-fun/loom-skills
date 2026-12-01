@@ -1,8 +1,9 @@
 # Topic: catalog-ports (port from a hand-written hrx-loom-library package: `CATALOG=`)
 
-When ROCm/hrx-loom-library already has a package for an architecture the starter cannot generate (qwen4exp:
-hyper-connections, per-layer-embedding hash table, sparse indexed attention), port it from that package instead of
-writing a kit. `reference/qwen4exp-example` is one: `catalog/catalog.json` + the (adapted) package files.
+When ROCm/hrx-loom-library already has a package for an architecture the starter cannot generate, port it from that
+package instead of writing a kit. qwen4exp (Flash-Next) no longer goes this way: the starter's family generator builds it
+(`starter/qwen4exp`, family node `arch/llm/moe/qwen4exp`); `reference/qwen4exp-example` stays as the worked example of a
+catalog kit (`CATALOG=qwen4exp`): `catalog/catalog.json` + the (adapted) package files.
 ```bash
 CATALOG=qwen4exp "${LOOM_SKILL_DIR}/../loom-port-llm/port.sh" catalog ~/work/fn 8160 auto <MODEL_ID>   # or CATALOG=DIR (catalog.json + the package)
 export LOOM_ROOT=$(cat ~/work/fn/loom_root)   # the pinned SDK's root, for qualify.sh / gates.sh / finalize.sh

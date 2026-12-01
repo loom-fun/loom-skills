@@ -526,7 +526,7 @@
    "repo": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom",
    "slug": "qwen3.8-flash-next",
    "memory_bytes": 100000000000,
-   "kit": "qwen4exp",
+   "kit": null,
    "llamacpp": "b1371",
    "features": [
     "vision",
