@@ -2,7 +2,7 @@ name: SDK uplift unsloth-Qwen3.5-35B-A3B-loom
 
 on:
   push:
-    branches: [codex/qwen35-35b-production-r9700]
+    branches: [codex/qualify-35b-rdna4-selectors]
 
 permissions:
   contents: read

@@ -183,6 +183,8 @@ def job_document(request, model, cfg, info, lock, bundle_run=None):
             variant["preset_execution"] = presets
     job["steps"] = [step for step in job["steps"] if not step.startswith("textmatch:")]
     job["steps"] += ["func:fun", "ktest:fun", "gates:fun:full"]
+    if "over_capacity" in previous:
+        job["steps"] += ["overcapacity:fun", "overcapacity:staging"]
     if test_logits:
         job["steps"] += ["logits:fun", "logits:staging"]
     request["metric_sessions"] = sum(step == "perf:fun:1" for step in job["steps"])
@@ -294,6 +296,9 @@ def read_gates(out, variant, results):
                 for case, name in re.findall(r"^(PASS|FAIL|SKIP|COMPILE) ([\w.\-]+)", path.read_text(encoding="utf-8"), re.M):
                     found[f"kernel:{name}"] = {"PASS": "pass", "FAIL": "fail", "SKIP": "skip", "COMPILE": "fail"}[case]
             break
+    over_capacity = out / f"overcapacity_{variant}.json"
+    if over_capacity.exists():
+        found["over_capacity"] = pass_value(load(over_capacity).get("pass"))
     path = out / f"logits_{variant}.json"
     if path.exists():
         found["logits"] = {"PASS": "pass", "FAIL": "fail"}.get(load(path).get("verdict"))
@@ -323,7 +328,7 @@ def compare(request, out):
         if old.get(key) in {None, "skip"} or new.get(key) is None:
             gates[key]["status"] = "missing"
     for key in request["historical_passing_gates"]:
-        if new.get(key) in {"fail", "skip"}:
+        if old.get(key) != "fail" and new.get(key) in {"fail", "skip"}:
             gates[key]["status"] = "regression"
     for key in list(gates):
         if key.startswith("kernel:") and old.get(key) in {"skip", "fail"} and key not in new:
