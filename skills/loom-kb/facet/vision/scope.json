@@ -6,7 +6,18 @@
   ]
  },
  "owner": "kb",
- "choices": [],
+ "choices": [
+  {
+   "when": {},
+   "set": {
+    "vision.gemm.edge": true,
+    "vision.patch_gemm": true,
+    "vision.scale_reuse": true,
+    "vision.attn.wmma": true
+   },
+   "evidence": "Lane O of Granite Vision 5.0 (loom-skills#1711), DevLab Strix Halo: Granite encoder (640x480, 5 tiles) 1.06-1.5 s -> 0.20 s (kbench 46565556630, every kernel and the whole encoder vs NumPy / ref_vit PASS); image TTFT same runner shapes/chart/photo 1248/1907/1932 -> 439/592/583 ms, llama.cpp ROCm 667/980/985 (port A/B runs 46564220298, 46567993336); vision gate PASS. Other families, old vs new in one server (run 46564075674, before the WMMA attention): Qwen3.5-9B image TTFT -19/-17/-8 %, Qwen2.5-VL-7B -18/-18/-15 %, gemma4v tie; encoder tests PASS (qwen3vl, qwen2.5vl)."
+  }
+ ],
  "also": [
   "arch/vision/porting.md"
  ]

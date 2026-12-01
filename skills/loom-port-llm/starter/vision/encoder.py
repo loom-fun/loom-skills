@@ -114,8 +114,8 @@ def build(c):
     B = lambda n: ("B", n)          # activation buffer
     S = lambda n: ("S", n)          # runtime scalar
     rs = p.k(G.row_scale()); scaled = {}
-    def attn_full(D_, NH_, S_, oq, ok, ov, sc):   # full-image attention: the WMMA kernel (VISION_ATTN_WMMA=0: the scalar one)
-        if os.environ.get("VISION_ATTN_WMMA", "1") != "0":
+    def attn_full(D_, NH_, S_, oq, ok, ov, sc):   # full-image attention: the WMMA kernel (choice vision.attn.wmma)
+        if os.environ.get("VISION_ATTN_WMMA", "0") == "1":
             return G.attention_seg_wmma(D_, NH_, S_, sc, 0, 0, OQ=oq, OK=ok, OV=ov)
         return G.attention(D_, NH_, S_, oq, ok, ov, sc)
     def lin(xbuf, K, N, wname, ybuf, rows, act="none", bias=None, clamp_pref=None):
@@ -123,9 +123,9 @@ def build(c):
         if clamp_pref and (clamp_pref + ".input_min") in c["tensors"]:
             cl = p.k(G.clamp()); p.launch(cl, [S(f"{rows}*{K}")], [S(f"{rows}*{K}"), B(xbuf), W(clamp_pref + ".input_min"), W(clamp_pref + ".input_max"), B("xs")]); src = "xs"
         # x16 / sc already hold this input when the last row scale was of (src, rows, K) and nothing since wrote src, x16 or sc
-        # (the q / k / v projections of one normed input; VISION_SCALE_REUSE=0: one row scale per projection)
+        # (the q / k / v projections of one normed input; choice vision.scale_reuse, VISION_SCALE_REUSE=1)
         key = (src, rows, K); last = scaled.get("key")
-        reuse = last == key and os.environ.get("VISION_SCALE_REUSE", "1") != "0" and all(
+        reuse = last == key and os.environ.get("VISION_SCALE_REUSE", "0") == "1" and all(
             op[2][-1] not in (B(src), B("x16"), B("sc")) for op in p.ops[scaled["at"]:])
         if not reuse:
             p.launch(rs if K % 8 == 0 else p.k(G.row_scale(K)), [S(rows + "p")], [S(rows + "p"), S(str(K)), B(src), B("sc"), B("x16")])
@@ -154,7 +154,7 @@ def build(c):
     hf3d = c.get("patch_layout") == "hf3d"   # the checkpoint's conv3d weight [E, 3, 2, P, P]: both temporal taps in one tensor
     dual = hf3d or "v.patch_embd.weight.1" in c["tensors"]; bias = "v.patch_embd.bias" in c["tensors"]
     pfmt = fmt_of(c, "v.patch_embd.weight"); KP = 3 * P * P
-    if not dual and KP % 64 == 0 and E % 64 == 0 and pfmt in ("f16", "bf16", "f32") and os.environ.get("VISION_PATCH_GEMM", "1") != "0":
+    if not dual and KP % 64 == 0 and E % 64 == 0 and pfmt in ("f16", "bf16", "f32") and os.environ.get("VISION_PATCH_GEMM", "0") == "1":
         # im2col into the f16 GEMM operand + the WMMA GEMM (the weight [E, 3, P, P] is the GEMM's [N, K] as stored)
         ik = p.k(G.patch_im2col(P, order)); p.launch(ik, [S("Tp")], [S("Tp"), S("T"), S("gw"), S("img_w"), B("pixf"), B("x16"), B("sc")])
         gm = p.k(G.gemm(pfmt, KP, E)); p.launch(gm, [S("Tp"), S(str(E))], [S("Tp"), S(str(KP)), S(str(E)), B("x16"), B("sc"), W("v.patch_embd.weight"), B("h")])
@@ -290,7 +290,7 @@ def _granite(p, c, lin, norm, add):
         norm("h", "x", "T", E, "ln", b + "ln1.weight", b + "ln1.bias")
         for nm, buf in (("attn_q", "q"), ("attn_k", "k"), ("attn_v", "v")):
             lin("x", E, E, b + nm + ".weight", buf, "T", bias=b + nm + ".bias")
-        wm = n % 64 == 0 and os.environ.get("VISION_ATTN_WMMA", "1") != "0"   # the WMMA segment attention (VISION_ATTN_WMMA=0: the scalar one)
+        wm = n % 64 == 0 and os.environ.get("VISION_ATTN_WMMA", "0") == "1"   # the WMMA segment attention (choice vision.attn.wmma, VISION_ATTN_WMMA=1)
         ak = p.k(G.attention_seg_wmma(D, NH, E, D ** -0.5, n, n) if wm else G.attention_seg_lds(D, NH, E, D ** -0.5, n, n) if n % 64 == 0
                  else G.attention(D, NH, E, 0, 0, 0, D ** -0.5, qseg=n, kseg=n))
         p.launch(ak, [S("T")], [S("T"), S("gw"), B("q"), B("k"), B("v"), B("o")])

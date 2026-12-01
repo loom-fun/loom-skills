@@ -438,9 +438,9 @@ def gemm_tile(fmt, K, N, rows_tile):
 def gemm(fmt, K, N, mode="store"):
     """Shape-specialized GEMM: Y[rows, N] (+)= X16[rows, K] . W[N, K]^T; rows a multiple of 64.
     Shapes the 64-aligned WMMA tiles cannot cover (K or N not a multiple of 64): gemm_edge when K is a multiple of 16
-    (VISION_GEMM_EDGE=0: gemm_any), else gemm_any (same launch signature)."""
+    and VISION_GEMM_EDGE=1 (choice vision.gemm.edge), else gemm_any (same launch signature)."""
     if (K % 64 or N % 64) and mode == "store":
-        if K % 16 == 0 and fmt in _DEQ and _os.environ.get("VISION_GEMM_EDGE", "1") != "0":
+        if K % 16 == 0 and fmt in _DEQ and _os.environ.get("VISION_GEMM_EDGE", "0") == "1":
             return gemm_edge(fmt, K, N)
         return gemm_any(fmt, K, N)
     assert K % 64 == 0 and N % 64 == 0, (K, N)

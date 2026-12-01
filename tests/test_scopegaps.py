@@ -68,8 +68,10 @@ class ModelNodes(unittest.TestCase):
         kb = self.kb({f"model/{SLUG}": {"match": {"slug": [SLUG]}, "choices": [rule([R9], **{"exec.prefill_capacity": 4096})]}})
         self.assertEqual(resolve.device_execution(CFG, STRIX, kb, slug=SLUG), {})
         self.assertEqual(resolve.device_execution(CFG, "rdna4", kb, slug=SLUG), {})   # the rule names the device, not the family
-        r = resolve.resolve(CFG, ("rdna3", "rdna4"), kb, slug=SLUG)   # a dual-target build: no exec key, nothing exported
-        self.assertEqual((r["choices"], r["env"]), ({}, {}))
+        r = resolve.resolve(CFG, ("rdna3", "rdna4"), kb, slug=SLUG)   # a dual-target build: no exec key, nothing exported for it
+        # (the real knowledge base's other rules for this config, e.g. facet/vision's encoder choices, are not this test's subject)
+        self.assertEqual([k for k in r["choices"] if k.startswith("exec.")], [])
+        self.assertEqual(r["env"], resolve.resolve(CFG, ("rdna3", "rdna4"), self.kb({}), slug=SLUG)["env"])
         self.assertEqual(resolve.effective(CFG, ("rdna3", "rdna4"), kb, slug=SLUG)["all"]["exec.prefill_capacity"]["value"], None)
 
     def test_precedence_model_above_family_and_facet_below_the_package_override(self):

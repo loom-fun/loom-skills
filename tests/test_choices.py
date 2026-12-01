@@ -149,8 +149,11 @@ class Resolution(unittest.TestCase):
                 self.assertEqual(r["env"], {"ATTN_GQA_D256": "0"}, (dev, kind))
                 self.assertEqual(r["choices"]["decode.attn.kv_once.d256"]["from"], "arch/llm/moe/qwen35moe")
         for other, draft in ((moe35(drafter=None), None), (moe35(arch="qwen35", moe=None), "dflash"), (cfg(), "dflash"),
-                             (cfg(arch="qwen3moe", moe={"experts": 8}), "dflash"), (cfg(vision={"mmproj": "x"}), None)):
+                             (cfg(arch="qwen3moe", moe={"experts": 8}), "dflash")):
             self.assertEqual(resolve.resolve(other, ("rdna3", "rdna4"), KB, draft=draft)["env"], {}, other["arch"])
+        # facet/vision turns the encoder levers on for every package with image input (loom-skills#1711), nothing else
+        self.assertEqual(resolve.resolve(cfg(vision={"mmproj": "x"}), ("rdna3", "rdna4"), KB)["env"],
+                         {"VISION_GEMM_EDGE": "1", "VISION_PATCH_GEMM": "1", "VISION_SCALE_REUSE": "1", "VISION_ATTN_WMMA": "1"})
 
     def test_no_scope_sets_anything_by_default_means_no_exports(self):
         """Every program is as before: nothing is exported for any model shape, with the real knowledge base as of this change."""

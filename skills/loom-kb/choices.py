@@ -213,6 +213,13 @@ CHOICE("decode.attn.kv_once.drafted", "bool", True, "ATTN_GQA_DRAFT", rows=["dec
            "False: non-drafting packages only. Not with the segment path.")
 CHOICE("decode.attn.kv_once.d256", "bool", True, "ATTN_GQA_D256", per_target=True, rows=["decode_32k"], kernels=["g_attention_split"],
        doc="head_dim 256 (qwen35 hybrids, 252 VGPRs) carries the K/V-once body in drafting packages too.")
+CHOICE("decode.attn.kv_once.d64", "bool", False, "ATTN_GQA_D64", rows=["decode_32k", "decode_2k"], kernels=["g_attention_split"],
+       from_pr="loom-skills#1711",
+       doc="head_dim 64 (Granite 40/8 heads) carries the K/V-once body too. Granite Vision 5.0 4B decode_32k +11-12 % (split "
+           "402 -> 320 us per layer), short-context device time unchanged (DevLab port A/B runs 46564220298, 46567993336).")
+CHOICE("decode.attn.kv_once.keep_span", "bool", False, "ATTN_GQA_MT", rows=["decode_32k", "decode_2k"], kernels=["g_attention_split"],
+       from_pr="loom-skills#1711", experiment=True,
+       doc="Non-drafting packages with the K/V-once body keep the multi-token span path too (Granite: no gain, run 46567993336).")
 CHOICE("decode.attn.kv_once.block_keys", "int", 8, "ATTN_GQA_U", rows=["decode_32k"], kernels=["g_attention_split"],
        doc="Keys per block of the K/V-once body (Qwen3-30B-A3B kv4 35.2 -> 36.5 tok/s vs 16).")
 CHOICE("decode.attn.span.tokens", "int", 4, "ATTN_MT", rows=["decode_32k", "decode_2k"], kernels=["g_attention_split"],
@@ -771,6 +778,18 @@ CHOICE("sampling.final_softcap", "bool", False, "FINAL_SOFTCAP", kernels=["g_hea
 CHOICE("feature.logits_export", "bool", True, "LLM_LOGITS", kernels=["g_logits_export"], rows=[], from_pr="loom-skills#736",
        doc="The package carries the opt-in logits readback (g_logits_export, a card-config-guarded tail of @llm_advance, a guarded larger "
            "outputs allocation). Off by default at load (card config llm.logits); False drops the code from the package.")
+
+_VK = dict(kernels=["vision"], rows=[], from_pr="loom-skills#1711")
+CHOICE("vision.gemm.edge", "bool", False, "VISION_GEMM_EDGE", **_VK,
+       doc="Encoder linears with K % 16 == 0 but K or N not a multiple of 64 (the 1152 x 4304 SigLIP FFN) on the WMMA gemm_edge "
+           "instead of the scalar gemm_any: 6.6 + 16-22 -> 1.4 + 1.8 ms per layer (granite4_vision, 5 tiles).")
+CHOICE("vision.patch_gemm", "bool", False, "VISION_PATCH_GEMM", **_VK,
+       doc="Patch embedding as im2col + the WMMA GEMM (3 P^2 % 64 == 0, one weight): 64 -> 0.22 ms (5 tiles).")
+CHOICE("vision.scale_reuse", "bool", False, "VISION_SCALE_REUSE", **_VK,
+       doc="One row scale per encoder input, shared by its q / k / v projections.")
+CHOICE("vision.attn.wmma", "bool", False, "VISION_ATTN_WMMA", **_VK,
+       doc="Encoder attention on WMMA (attention_seg_wmma): granite4_vision tiles 3.1 -> 1.2 ms per layer; full-image layers of "
+           "the other families (non-windowed).")
 
 # ======================================================================================================================
 # Not choices: everything else the generators and their tools read from the environment

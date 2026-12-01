@@ -6,7 +6,7 @@ rs, s = G.row_scale(); src.append(s)
 # gemm_edge (K % 64 != 0 or N % 64 != 0): the SigLIP FFN shapes, a small partial tile both ways, bf16
 for fmt, (M, K, N) in [("f16", (128, 768, 2304)), ("bf16", (64, 1536, 8960)), ("f32", (64, 64, 128)),
                        ("f16", (128, 1152, 4304)), ("f16", (128, 4304, 1152)), ("f16", (64, 80, 100)), ("bf16", (64, 1040, 72))]:
-    nm, s = G.gemm(fmt, K, N); src.append(s)
+    nm, s = (G.gemm_edge(fmt, K, N) if (K % 64 or N % 64) else G.gemm(fmt, K, N)); src.append(s)
     x = (rng.standard_normal((M, K)) * (100 if fmt == "bf16" else 1)).astype(np.float32); x[M - 7:] = 0   # padded rows
     w = rng.standard_normal((N, K)).astype(np.float32) * 0.05
     if fmt == "f16": wb = w.astype(np.float16); wf = wb.astype(np.float32); raw = wb.view(np.int8)

@@ -12,7 +12,7 @@ import glob, os, shutil, subprocess, sys, urllib.request
 ROOT = os.path.abspath(sys.argv[1]); OUT = os.path.abspath(sys.argv[2])
 V = os.path.join(ROOT, "skills", "loom-port-llm", "starter", "vision")
 URL = "https://huggingface.co/loom-fun/granite-vision-5.0-4b-GGUF/resolve/main/mmproj-granite-vision-5.0-4b-F16.gguf"
-env = dict(os.environ, VISION_TEST_DIR=OUT)
+env = dict(os.environ, VISION_TEST_DIR=OUT, VISION_GEMM_EDGE="1", VISION_PATCH_GEMM="1", VISION_SCALE_REUSE="1", VISION_ATTN_WMMA="1")
 for t in ("test_granite", "test_basic", "test_attn", "test_gemm"):
     subprocess.run([sys.executable, os.path.join(V, "tests", t + ".py")], env=dict(env, VISION_TEST_EMIT=t), check=True, cwd=os.path.join(V, "tests"))
 mm = os.environ.get("GRANITE_MMPROJ")
@@ -23,10 +23,12 @@ if not mm:
         print("download", URL, flush=True)
         urllib.request.urlretrieve(URL, mm + ".part"); os.replace(mm + ".part", mm)
 w, h = os.environ.get("GRANITE_SIZE", "640x480").split("x")
-OLD = dict(VISION_GEMM_EDGE="0", VISION_PATCH_GEMM="0", VISION_SCALE_REUSE="0", VISION_ATTN_WMMA="0")
+NEW = dict(VISION_GEMM_EDGE="1", VISION_PATCH_GEMM="1", VISION_SCALE_REUSE="1", VISION_ATTN_WMMA="1")   # the choices facet/vision turns on
+OLD = {k: "0" for k in NEW}
+os.environ.update(NEW)
 for v in ["base"] + [v for v in sys.argv[3:] if v == "old"]:
     subprocess.run([sys.executable, os.path.join(V, "test_encoder.py"), "--nowrite", mm, h, w],
-                   env=dict(env, VISION_TEST_EMIT="test_encoder", **(OLD if v == "old" else {})), check=True, cwd=V)
+                   env=dict(env, VISION_TEST_EMIT="test_encoder", **(OLD if v == "old" else NEW)), check=True, cwd=V)
     enc = os.path.join(OUT, "encoder")
     pre = "" if v == "base" else v + "_"   # each variant's inputs under its own names (the plans number their arrays differently)
     for f in glob.glob(os.path.join(enc, "*.npy")):
