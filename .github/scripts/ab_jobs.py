@@ -203,7 +203,7 @@ def build_refs(a, dev, models, refs, steps_of):
     return jobs, skipped, NAME
 
 
-def build(a, sampling_decode=None, extra_models=None):
+def build(a, sampling_decode=None, extra_models=None, published_memory=None):
     dev = DEVICES[a.device]
     refs = json.load(open(a.refs)) if a.refs else {}
     models = {m["repo"].split("/")[-1]: m for m in json.load(open(os.path.join(ROOT, ".github", "nightly-models.json")))["models"]}
@@ -278,7 +278,15 @@ def build(a, sampling_decode=None, extra_models=None):
                 # session's value is the median of its samples), 6 sessions of each kind
                 "steps": steps})
             continue
-        got = r9700_fields(slug, fit[slug], m, pool, a.device)
+        if slug in fit:
+            got = r9700_fields(slug, fit[slug], m, pool, a.device)
+        else:
+            budget = (published_memory or {}).get(slug)
+            if type(budget) is not int or not 0 < budget <= pool:
+                raise ValueError(f"{slug}: no {a.device} fit row or published serving budget within its {pool}-byte pool")
+            # Uplift serves both immutable presets unchanged. The actual paired run
+            # verifies admission at the published budget when there is no sizing row.
+            got = ({f"memory_bytes_{dev['runner']}": budget}, {}, {}, None)
         if not got:
             skipped.append(slug)   # the weights do not fit: no run (the card says "doesn't fit")
             continue

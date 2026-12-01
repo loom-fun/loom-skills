@@ -143,7 +143,10 @@ def job_document(request, model, cfg, info, lock, bundle_run=None):
         if type(mem) is not int or mem < 1:
             raise ValueError(f"{slug}: the pinned card does not record its serving memory on {gpu}")
         extra[slug] = {"memory_bytes": mem, "kit": manifest.get("kit")}
-    document = ab_jobs.build(args, sampling_decode=lambda *_args, **_kw: decode, extra_models=extra)
+    published_budget = ((info.get("devices") or {}).get(gpu) or {}).get("memory_bytes")
+    published_budget = published_budget or facts["memory_bytes"] or (info.get("card") or {}).get("memory_bytes")
+    document = ab_jobs.build(args, sampling_decode=lambda *_args, **_kw: decode, extra_models=extra,
+                             published_memory={slug: published_budget})
     document = ab_jobs.sdk_ab(document, "card", request["candidate_sdk_selector"], document["runner"])
     job = document["jobs"][0]
     job["name"] = JOB
