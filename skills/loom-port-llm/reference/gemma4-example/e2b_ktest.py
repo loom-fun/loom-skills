@@ -1014,7 +1014,10 @@ def gd512_pcomb_cases(llm_text, save, KS):
     TI, TM, TA, TO = f"tensor<{T}x4xi32>", f"tensor<{ml.size}xf32>", f"tensor<{acc.size}xf32>", f"tensor<{T}x4096xf32>"
     out = []
     for case, ef in (("e2b_gd512_pcomb", "e2b_pc_e"), ("e2b_gd512_pcomb_negcontrol", "e2b_pc_en")):
+        # the expectation uses this build's gfx11 split plan (gd512w_split_count past GD512_WMMA_FROM); the gfx12 twin of the
+        # combine keeps the serial kernel and its own plan, so the case runs on gfx11 only
         out.append(f"""check.case public @{case} {{
+  // ktest: gfx11-only
   %t = check.literal value({T}) : index
   %sliding = check.literal value(0) : i32
   %info = check.file.read.npy path("e2b_pc_info{KS}.npy") : {TI}
