@@ -102,8 +102,9 @@ command.def public @flash_next_gdn_state(%workload_count: index, %span_count: in
     %chain_spans = scf.select %fused, %c0, %direct_spans : index
     %chain_rows = scf.select %fused, %c0, %workload_count : index
     %finish_spans = scf.select %fused, %c0, %span_count : index
-    %counter_stride = index.constant 16 : index
-    %counter_words = index.mul %decode_spans, %counter_stride : index
+    // A launch argument must not depend on device-read packet counts (only
+    // grids may), so the QKV projection clears the whole counter plane.
+    %counter_words = index.constant 512 : index
     %counter_bytes = index.constant 2048 : offset
     %counters = buffer.alloca<global> align(256) %counter_bytes : buffer
     %alpha_weight = command.parameter %parameters, "blk.{}.ssm_alpha.weight"[%layer] : view<48x2560xf32>
