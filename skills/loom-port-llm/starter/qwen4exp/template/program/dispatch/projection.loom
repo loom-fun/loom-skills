@@ -6,6 +6,8 @@ template.decl @flash_next.project_dense_q8(%split_scales: i1, %workload_count: i
 
 config.decl @flash_next.token_count : %value: index where [range(%value, 1, 32768)]
 
+config.decl @flash_next.dense_prefill : %value: index where [range(%value, 0, 2)]
+
 command.decl @flash_next_gdn_state(%workload_count: index, %span_count: index, %layer: index, %state_origin: offset) launch(%parameters: buffer, %span: buffer, %rows: buffer, %input: buffer, %z: buffer, %alpha: buffer, %beta: buffer, %arena: buffer, %output: buffer, %capture: buffer)
 
 kernel.decl @gdn_alpha_beta_dot(%active_rows: index) launch(%span_arg: buffer, %input_arg: buffer, %alpha_weight_arg: buffer, %beta_weight_arg: buffer, %alpha_arg: buffer, %beta_arg: buffer)
@@ -61,8 +63,21 @@ command.def public @flash_next_gdn_attention(%workload_count: index, %span_count
   %z_weight_block_size = index.constant 32 : index
   %z_weight_blocks = index.div %hidden, %z_weight_block_size : index
   %z_weight_shaped = view.refine %z_weight : view<6144x80x34xi8> -> view<[%value_width]x[%z_weight_blocks]x34xi8>
+  // dense_prefill 2: the fused GDN input projection (wide capacity, 128 rows
+  // or more; flash_next_gdn_state's threshold) publishes z instead.
+  %design = config.get @flash_next.dense_prefill : index
+  %z_design = index.constant 2 : index
+  %wide_capacity = index.constant 4096 : index
+  %fused_rows = index.constant 128 : index
+  %fuse_design = index.cmp uge, %design, %z_design : index
+  %wide = index.cmp uge, %tokens, %wide_capacity : index
+  %fused = index.cmp uge, %workload_count, %fused_rows : index
+  %fuse_static = scalar.andi %fuse_design, %wide : i1
+  %fuse_z = scalar.andi %fuse_static, %fused : i1
+  %no_rows = index.constant 0 : index
+  %z_count = scf.select %fuse_z, %no_rows, %workload_count : index
   %dense_weight_layout0 = scalar.constant true : i1
-  template.apply<@flash_next.project_dense_q8>(%dense_weight_layout0, %workload_count, %hidden, %value_width, %z_weight_blocks, %span, %input, %z_weight_shaped, %z) : (i1, index, index, index, index, buffer, buffer, view<[%value_width]x[%z_weight_blocks]x34xi8>, buffer)
+  template.apply<@flash_next.project_dense_q8>(%dense_weight_layout0, %z_count, %hidden, %value_width, %z_weight_blocks, %span, %input, %z_weight_shaped, %z) : (i1, index, index, index, index, buffer, buffer, view<[%value_width]x[%z_weight_blocks]x34xi8>, buffer)
   command.launch @gdn_project_alpha_beta[%workload_count](%span, %input, %alpha_weight, %beta_weight, %alpha, %beta) : [index](buffer, buffer, view<48x2560xf32>, view<48x2560xf32>, buffer, buffer)
   command.launch @flash_next_gdn_state[%workload_count, %span_count, %layer, %state_origin](%parameters, %span, %rows, %input, %z, %alpha, %beta, %arena, %gated, %capture) : [index, index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   %output_weight_block_size = index.constant 32 : index

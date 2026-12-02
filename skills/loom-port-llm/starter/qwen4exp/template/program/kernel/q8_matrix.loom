@@ -165,6 +165,18 @@ template.def<@flash_next.q8_schedule> device @flash_next_q8_128x128_read_ahead(%
   template.return
 }
 
+// Wide raw-layout projections (config flash_next.dense_prefill >= 1): one
+// 128x256 panel per workgroup, eight waves of 64x64. Each staged activation
+// K64 slice feeds 256 channels and each LDS fragment four MMAs, halving the
+// BF16->F16 conversion, fragment reads and barriers per MMA of the 128x128
+// panel. The F16 K64 contraction and its K order are the long-reduction
+// schedule's, so every output keeps its bits. 55 KiB LDS, two per WGP.
+template.def<@flash_next.q8_schedule> device priority(30) @flash_next_q8_128x256_wide(%split_scales: i1, %capacity: index, %input_width: index, %output_width: index, %tile_rows: index, %tile_columns: index, %wave_rows: index, %wave_columns: index, %pipeline_depth: index, %span: buffer, %input: buffer, %weight: buffer, %output: buffer) where [ge(%capacity, 4096), eq(%tile_rows, 128), eq(%tile_columns, 256), eq(%wave_rows, 2), eq(%wave_columns, 4), eq(%pipeline_depth, 2)] {
+  %use_stage64 = scalar.constant true : i1
+  template.apply<@flash_next.q8_tile_stage>(%split_scales, %capacity, %input_width, %output_width, %tile_rows, %tile_columns, %wave_rows, %wave_columns, %pipeline_depth, %use_stage64, %span, %input, %weight, %output) : (i1, index, index, index, index, index, index, index, index, i1, buffer, buffer, buffer, buffer)
+  template.return
+}
+
 // Long reductions amortize whole-block Q8 producers across 128-token panels.
 // Paired K32 blocks share one K64 stage, halving publication barriers while
 // retaining next-stage operand loads in registers. Coefficients and inputs
