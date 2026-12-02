@@ -78,6 +78,11 @@ config.def @flash_next.ple.offset_15 = 300001275 : i32
 // with scores, so its size and the context length determine the default tile.
 config.def @qsa.query_tile = 32768 : index
 
+// Prefill HC down GEMM (rows above 2048): 0 contracts all of K per 64x320
+// workgroup, bit-identical to the 64x64 tiling; 1 splits K into four fixed
+// slices with an ordered second-stage sum (deterministic per row, different bits).
+config.def @flash_next.hc_down_schedule = 0 : index
+
 // Zero removes speculative publication and capture from ordinary target stages.
 config.def @flash_next.verification_width = 0 : index
 
