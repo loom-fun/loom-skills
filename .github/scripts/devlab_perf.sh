@@ -218,6 +218,7 @@ cleanup() {
   gufo_down
   [ -n "${PLOG_PID:-}" ] && kill "$PLOG_PID" 2>/dev/null
   [ -n "${HLOG_PID:-}" ] && kill "$HLOG_PID" 2>/dev/null
+  for p in ${NOISY_PID:-} ${WARM_PID:-}; do pkill -P "$p" 2>/dev/null; kill "$p" 2>/dev/null; done
   for f in "$LOOM_SERVE_STATE"/*.pid; do [ -f "$f" ] && "$SV/stop.sh" "$(basename "$f" .pid)" >/dev/null 2>&1; done
   "$B/llamacpp_server.sh" --stop "$LLAMA_PORT" >/dev/null 2>&1; VLLM_STATE=$D/vllm-state "$B/vllm_server.sh" --stop "$LLAMA_PORT" >/dev/null 2>&1
   cp "$D"/vllm-state/vllm-*.{log,mem} "$out/" 2>/dev/null
@@ -796,6 +797,14 @@ while [ "$qi" -lt "${#queue[@]}" ]; do
   [ "$BK" = rocm ] || [ "$vtag" != - ] || { echo "$s: set llamacpp_vulkan"; res[$s]=ERROR; continue; }
   [ "${p2:-}" = - ] && p2=""
   case $kind in
+    bg)   # experiment: bg:noisy (page-cache churn: re-read the card's other GGUF shards in a loop), bg:warm (read the PLE table's
+          # byte range of shard 2 now and every 60 s), bg:stop (end both). Decode stall diagnosis only.
+      shard2=$(ls "$card"/parameter/*00002-of-00004.gguf | head -1)
+      case $p1 in
+        noisy) ( while :; do for f in "$card"/parameter/*.gguf; do [ "$f" = "$shard2" ] || cat "$f" > /dev/null; done; done ) & NOISY_PID=$!; res[$s]="noisy pid $NOISY_PID";;
+        warm) ( while :; do t=$(date +%s.%N); dd if="$shard2" of=/dev/null bs=64M iflag=skip_bytes,count_bytes skip=682453280 count=28800138240 2>/dev/null; echo "warm $t $(date +%s.%N)"; sleep 60; done ) > "$out/warm.log" & WARM_PID=$!; sleep 20; res[$s]="warm pid $WARM_PID";;
+        stop) for p in ${NOISY_PID:-} ${WARM_PID:-}; do pkill -P "$p" 2>/dev/null; kill "$p" 2>/dev/null; done; NOISY_PID=; WARM_PID=; res[$s]=stopped;;
+      esac;;
     ab)
       abr=(); for v in $variants; do sdk_root "$v" >/dev/null 2>&1; abr+=("${SDKR:-?}"); done
       abroots=$(printf '%s\n' "${abr[@]}" | sort -u | wc -l)
