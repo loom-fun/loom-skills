@@ -4,6 +4,8 @@
 
 config.decl @flash_next.token_count : %value: index where [range(%value, 1, 32768)]
 
+config.decl @flash_next.dense_prefill : %value: index where [range(%value, 0, 2)]
+
 func.decl pure @flash_next_token_workers(%capacity: index, %groups_per_token: index, %units: index) -> (index)
 
 amdgpu.target<gfx11-generic> @flash_next_q8_wave32 {subgroup_size = 32}
@@ -121,7 +123,31 @@ template.decl @flash_next.project_dense_q8(%split_scales: i1, %workload_count: i
 
 template.def<@flash_next.project_dense_q8> @flash_next_project_dense_q8(%split_scales: i1, %workload_count: index, %inputs: index, %outputs: index, %blocks: index, %span: buffer, %input: buffer, %weight: view<[%outputs]x[%blocks]x34xi8>, %output: buffer) {
   %capacity = config.get @flash_next.token_count : index
-  %matrix, %rows, %columns, %wave_rows, %wave_columns = func.call pure @flash_next_q8_geometry(%capacity, %outputs) : (index, index) -> (i1, index, index, index, index)
+  %matrix, %rows, %base_columns, %base_wave_rows, %base_wave_columns = func.call pure @flash_next_q8_geometry(%capacity, %outputs) : (index, index) -> (i1, index, index, index, index)
+  // dense_prefill >= 1: wide raw-layout projections take 128x256 panels with
+  // 2x4 waves of 64x64 at the F16 capacity; same contraction, same bits.
+  %design = config.get @flash_next.dense_prefill : index
+  %one = index.constant 1 : index
+  %wide_capacity = index.constant 4096 : index
+  %wide_outputs = index.constant 6144 : index
+  %panel_columns = index.constant 256 : index
+  %two_waves = index.constant 2 : index
+  %four_waves_wide = index.constant 4 : index
+  %zero_index = index.constant 0 : index
+  %wide_design = index.cmp uge, %design, %one : index
+  %large_cohort = index.cmp uge, %capacity, %wide_capacity : index
+  %broad = index.cmp uge, %outputs, %wide_outputs : index
+  %column_remainder = index.rem %outputs, %panel_columns : index
+  %aligned = index.cmp eq, %column_remainder, %zero_index : index
+  %raw_true = scalar.constant true : i1
+  %raw_layout = scalar.xori %split_scales, %raw_true : i1
+  %wide0 = scalar.andi %wide_design, %large_cohort : i1
+  %wide1 = scalar.andi %wide0, %broad : i1
+  %wide2 = scalar.andi %wide1, %aligned : i1
+  %wide = scalar.andi %wide2, %raw_layout : i1
+  %columns = scf.select %wide, %panel_columns, %base_columns : index
+  %wave_rows = scf.select %wide, %two_waves, %base_wave_rows : index
+  %wave_columns = scf.select %wide, %four_waves_wide, %base_wave_columns : index
   scf.if %matrix {
     %live_matrix = func.call pure @flash_next_q8_uses_matrix(%workload_count, %outputs) : (index, index) -> (i1)
     %c0 = index.constant 0 : index

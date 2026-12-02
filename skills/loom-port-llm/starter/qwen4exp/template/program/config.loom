@@ -88,6 +88,16 @@ config.def @flash_next.hc_down_schedule = 0 : index
 // replicated operand halves, 2 the same with the gfx1151 single-reading-lane exchange.
 config.def @flash_next.expert_prefill = 2 : %value: index where [range(%value, 0, 2)]
 
+// Dense Q8_0 prefill GEMMs at a 4096-row capacity (kernel/q8_projection.loom,
+// kernel/gdn_fusion.loom). All designs keep every output's F16 coefficients,
+// F16 activations and K order (bit-identical). 0 128x128 tiles for every shape;
+// 1 raw-layout projections with >= 6144 outputs (attention q|gate, PLE key) use
+// 128x256 tiles of 64x64-wave quadrants (half the activation conversion, LDS
+// fragment reads and barriers per WMMA); 2 also computes the GDN z projection
+// (attn_gate) inside the fused GDN input projection, on its register-weight
+// 128x256 tiles, when that kernel runs (128 rows or more).
+config.def @flash_next.dense_prefill = 2 : %value: index where [range(%value, 0, 2)]
+
 // Zero removes speculative publication and capture from ordinary target stages.
 config.def @flash_next.verification_width = 0 : index
 

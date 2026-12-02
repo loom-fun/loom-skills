@@ -139,6 +139,11 @@ def config_loom(cfg):
         if design not in (0, 1, 2):
             sys.exit(f"qwen4exp: expert_prefill must be 0, 1 or 2, not {design}")
         text = re.sub(r"(config\.def @flash_next\.expert_prefill = )\d+", rf"\g<1>{design}", text)
+    if "dense_prefill" in cfg:    # dense Q8_0 prefill GEMM design (kernel/q8_projection.loom, gdn_fusion.loom): 0/1/2
+        design = int(cfg["dense_prefill"])
+        if design not in (0, 1, 2):
+            sys.exit(f"qwen4exp: dense_prefill must be 0, 1 or 2, not {design}")
+        text = re.sub(r"(config\.def @flash_next\.dense_prefill = )\d+", rf"\g<1>{design}", text)
     return text
 
 

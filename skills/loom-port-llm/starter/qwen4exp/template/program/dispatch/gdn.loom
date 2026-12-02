@@ -4,7 +4,7 @@
 
 config.decl @flash_next.token_count : %value: index where [range(%value, 1, 32768)]
 
-command.decl @flash_next_gdn_fused_convolve(%active_rows: index, %active_spans: index, %history_origin: offset, %capture_origin: offset) launch(%epoch: buffer, %rows: buffer, %input: buffer, %weight: buffer, %conv_weight: buffer, %arena: buffer, %convolved: buffer, %inverse_norm: buffer, %capture: buffer)
+command.decl @flash_next_gdn_fused_convolve(%active_rows: index, %active_spans: index, %history_origin: offset, %capture_origin: offset) launch(%epoch: buffer, %rows: buffer, %input: buffer, %weight: buffer, %conv_weight: buffer, %arena: buffer, %convolved: buffer, %inverse_norm: buffer, %capture: buffer, %z_weight: buffer, %z: buffer)
 
 kernel.decl @flash_next_project_qkv(%active_rows: index, %output_width: index) launch(%row_capacity: index, %width: index, %span: buffer, %input: buffer, %weight: buffer, %output: buffer)
 
@@ -68,6 +68,7 @@ command.def public @flash_next_gdn_state(%workload_count: index, %span_count: in
   %inverse_norm = buffer.alloca<global> align(256) %norm_bytes : buffer
   %conv_weight = command.parameter %parameters, "blk.{}.ssm_conv1d.weight"[%layer] : view<10240x4xf32>
   %weight = command.parameter %parameters, "blk.{}.attn_qkv.weight"[%layer] : view<10240x80x34xi8>
+  %z_weight = command.parameter %parameters, "blk.{}.attn_gate.weight"[%layer] : view<6144x80x34xi8>
   %capture_origin = index.scale %tokens, %prefix : index, offset -> offset
   %threshold = index.constant 128 : index
   %c0 = index.constant 0 : index
@@ -90,7 +91,7 @@ command.def public @flash_next_gdn_state(%workload_count: index, %span_count: in
       command.launch @flash_next_capture_inputs[%direct, %prefix, %qkv_extent](%epoch, %qkv, %capture) : [i1, offset, offset](buffer, buffer, buffer)
       kernel.launch @gdn_convolve[%direct_spans](%direct_capacity, %epoch, %rows, %history_origin, %qkv, %conv_weight, %arena, %convolved, %inverse_norm) : [index](index, buffer, buffer, offset, buffer, view<10240x4xf32>, buffer, buffer, buffer)
     }
-    command.launch @flash_next_gdn_fused_convolve[%fused_rows, %fused_spans, %history_origin, %capture_origin](%epoch, %rows, %input, %weight, %conv_weight, %arena, %convolved, %inverse_norm, %capture) : [index, index, offset, offset](buffer, buffer, buffer, view<10240x80x34xi8>, view<10240x4xf32>, buffer, buffer, buffer, buffer)
+    command.launch @flash_next_gdn_fused_convolve[%fused_rows, %fused_spans, %history_origin, %capture_origin](%epoch, %rows, %input, %weight, %conv_weight, %arena, %convolved, %inverse_norm, %capture, %z_weight, %z) : [index, index, offset, offset](buffer, buffer, buffer, view<10240x80x34xi8>, view<10240x4xf32>, buffer, buffer, buffer, buffer, view<6144x80x34xi8>, buffer)
   }
   command.launch @flash_next_gdn_finish[%workload_count, %span_count, %layer, %state_origin](%parameters, %epoch, %rows, %convolved, %inverse_norm, %z, %alpha, %beta, %arena, %output) : [index, index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return

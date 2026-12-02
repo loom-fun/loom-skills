@@ -8,6 +8,10 @@ config.decl @flash_next.span_capacity : %value: index where [range(%value, 1, 21
 
 config.decl @flash_next.token_count : %value: index where [range(%value, 1, 32768)]
 
+config.decl @flash_next.dense_prefill : %value: index where [range(%value, 0, 2)]
+
+template.decl @tensor.matrix.store_bf16_wave32(%remaining_rows: index, %outputs: index, %fragment_row: index, %result_column: index, %result: vector<8xf32>, %output_view: view<[%remaining_rows]x[%outputs]xbf16>)
+
 func.decl @flash_next_span_publishes(%verification: index, %epoch: buffer, %span: index) -> (i1)
 
 func.decl @flash_next_token_count(%epoch: buffer, %capacity: index) -> (index)
@@ -325,17 +329,23 @@ kernel.def target(@gdn_fused_wave32) @gdn_fused_projection(%active_rows: index) 
   %padded = index.add %active_rows, %rounding : index
   %tiles = index.div %padded, %tile : index
   %narrow_heads = index.constant 80 : index
-  %wide_heads = index.constant 40 : index
+  %qkv_pairs = index.constant 40 : index
+  %qkv_z_pairs = index.constant 64 : index
   %wide_minimum = index.constant 4096 : index
   %wide = index.cmp uge, %capacity, %wide_minimum : index
+  // dense_prefill 2 appends 24 z (attn_gate) channel pairs to the wide grid.
+  %design = config.get @flash_next.dense_prefill : index
+  %z_design = index.constant 2 : index
+  %fuse_z = index.cmp uge, %design, %z_design : index
+  %wide_heads = scf.select %fuse_z, %qkv_z_pairs, %qkv_pairs : index
   %heads = scf.select %wide, %wide_heads, %narrow_heads : index
   %threads = index.constant 256 : index
   %c1 = index.constant 1 : index
   %units = target.execution.unit.count : index
   %workers = func.call pure @flash_next_token_workers(%tiles, %heads, %units) : (index, index, index) -> (index)
   kernel.launch.config workgroups(%heads, %workers, %c1) workgroup_size(%threads, %c1, %c1) : index
-} launch(%epoch_arg: buffer, %input_arg: buffer, %weight_arg: buffer, %conv_arg: buffer, %halo_arg: buffer, %output_arg: buffer, %norm_arg: buffer, %capture_arg: buffer, %capture_origin: offset) {
-  %epoch, %input, %weight, %conv, %halo, %output, %norm, %capture = buffer.assume.noalias %epoch_arg, %input_arg, %weight_arg, %conv_arg, %halo_arg, %output_arg, %norm_arg, %capture_arg : buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer
+} launch(%epoch_arg: buffer, %input_arg: buffer, %weight_arg: buffer, %conv_arg: buffer, %halo_arg: buffer, %output_arg: buffer, %norm_arg: buffer, %capture_arg: buffer, %capture_origin: offset, %z_weight_arg: buffer, %z_arg: buffer) {
+  %epoch, %input, %weight, %conv, %halo, %output, %norm, %capture, %z_weight, %z_output = buffer.assume.noalias %epoch_arg, %input_arg, %weight_arg, %conv_arg, %halo_arg, %output_arg, %norm_arg, %capture_arg, %z_weight_arg, %z_arg : buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer
   %capacity = config.get @flash_next.token_count : index
   %verification = config.get @flash_next.verification_width : index
   %span_capacity = config.get @flash_next.span_capacity : index
@@ -369,36 +379,67 @@ kernel.def target(@gdn_fused_wave32) @gdn_fused_projection(%active_rows: index) 
     %first = index.mul %tile_index, %tile : index
     scf.if %wide {
       %pair_width = index.constant 256 : index
-      %pair_channel = index.mul %head, %pair_width : index
-      %result = func.call @gdn_register_contract(%capacity, %first, %end, %pair_channel, %input, %weight) : (index, index, index, index, buffer, buffer) -> (vector<16x8xf32>)
-      %stage_bytes = index.constant 33792 : offset
-      %stage = buffer.alloca<workgroup> align(16) %stage_bytes : buffer
-      %stage_view = buffer.view %stage[%origin] : buffer -> view<128x132xbf16>
-      %wave_head = index.div %wave, %c4 : index
-      %wave_within = index.rem %wave, %c4 : index
-      %column_base = index.mul %wave_within, %c32 : index
-      %pair_head = index.mul %head, %c2 : index
-      // Publish one 128-channel head at a time through the same 33 KiB
-      // scratch. All eight waves consume its halos and convolution before
-      // either four-wave producer group can overwrite it with the next head.
-      scf.for %phase = [%c0 to %c2 step %c1] unroll schedule(linear) {
-        %phase_head = index.add %pair_head, %phase : index
-        %channel_base = index.mul %phase_head, %tile : index
-        %publishes = index.cmp eq, %wave_head, %phase : index
-        scf.if %publishes {
-          scf.for %ordinal = [%c0 to %c16 step %c1] unroll schedule(linear) {
-            %row_fragment = index.div %ordinal, %c2 : index
-            %column_fragment = index.rem %ordinal, %c2 : index
-            %row = index.mul %row_fragment, %c16 : index
-            %column = index.madd %column_fragment, %c16, %column_base : index
-            %values = vector.extract %result[%ordinal] : vector<16x8xf32> -> vector<8xf32>
-            %fragment = vector.fragment<result> %values shape [%c16, %c16] : vector<8xf32>
-            vector.fragment.store<result> %fragment, %stage_view[%row, %column] shape [%c16, %c16] : vector<8xf32>, view<128x132xbf16>
-          }
+      // Pairs 40..63 (dense_prefill 2) contract the z projection: the same
+      // prepared K=2560 code/scale planes, F16 operands and K order as its
+      // standalone 128x128 long-reduction schedule, published as BF16.
+      %design = config.get @flash_next.dense_prefill : index
+      %z_design = index.constant 2 : index
+      %fuse_z = index.cmp uge, %design, %z_design : index
+      %qkv_pairs = index.constant 40 : index
+      %beyond_qkv = index.cmp uge, %head, %qkv_pairs : index
+      %z_pair = scalar.andi %fuse_z, %beyond_qkv : i1
+      %z_head = scf.select %z_pair, %head, %qkv_pairs : index
+      %z_index = index.sub %z_head, %qkv_pairs : index
+      %qkv_channel = index.mul %head, %pair_width : index
+      %z_channel = index.mul %z_index, %pair_width : index
+      %pair_channel = scf.select %z_pair, %z_channel, %qkv_channel : index
+      %contract_weight = scf.select %z_pair, %z_weight, %weight : buffer
+      %result = func.call @gdn_register_contract(%capacity, %first, %end, %pair_channel, %input, %contract_weight) : (index, index, index, index, buffer, buffer) -> (vector<16x8xf32>)
+      scf.if %z_pair {
+        %z_width = index.constant 6144 : index
+        %z_row_bytes = index.constant 12288 : offset
+        %z_rows = index.sub %end, %first : index
+        %z_origin = index.scale %first, %z_row_bytes : index, offset -> offset
+        %z_view = buffer.view %z_output[%z_origin] : buffer -> view<[%z_rows]x[%z_width]xbf16>
+        %wave_channel = index.madd %wave, %c32, %pair_channel : index
+        scf.for %ordinal = [%c0 to %c16 step %c1] unroll schedule(linear) {
+          %row_fragment = index.div %ordinal, %c2 : index
+          %column_fragment = index.rem %ordinal, %c2 : index
+          %row = index.mul %row_fragment, %c16 : index
+          %column = index.madd %column_fragment, %c16, %wave_channel : index
+          %values = vector.extract %result[%ordinal] : vector<16x8xf32> -> vector<8xf32>
+          template.apply<@tensor.matrix.store_bf16_wave32>(%z_rows, %z_width, %row, %column, %values, %z_view) : (index, index, index, index, vector<8xf32>, view<[%z_rows]x[%z_width]xbf16>)
         }
-        kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
-        func.call @gdn_fused_convolve_head(%capacity, %span_capacity, %verification, %first, %tile_index, %phase_head, %stage, %epoch, %conv, %halo, %output, %norm, %capture, %capture_origin) : (index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, offset)
-        kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+      } else {
+        %stage_bytes = index.constant 33792 : offset
+        %stage = buffer.alloca<workgroup> align(16) %stage_bytes : buffer
+        %stage_view = buffer.view %stage[%origin] : buffer -> view<128x132xbf16>
+        %wave_head = index.div %wave, %c4 : index
+        %wave_within = index.rem %wave, %c4 : index
+        %column_base = index.mul %wave_within, %c32 : index
+        %pair_head = index.mul %head, %c2 : index
+        // Publish one 128-channel head at a time through the same 33 KiB
+        // scratch. All eight waves consume its halos and convolution before
+        // either four-wave producer group can overwrite it with the next head.
+        scf.for %phase = [%c0 to %c2 step %c1] unroll schedule(linear) {
+          %phase_head = index.add %pair_head, %phase : index
+          %channel_base = index.mul %phase_head, %tile : index
+          %publishes = index.cmp eq, %wave_head, %phase : index
+          scf.if %publishes {
+            scf.for %ordinal = [%c0 to %c16 step %c1] unroll schedule(linear) {
+              %row_fragment = index.div %ordinal, %c2 : index
+              %column_fragment = index.rem %ordinal, %c2 : index
+              %row = index.mul %row_fragment, %c16 : index
+              %column = index.madd %column_fragment, %c16, %column_base : index
+              %values = vector.extract %result[%ordinal] : vector<16x8xf32> -> vector<8xf32>
+              %fragment = vector.fragment<result> %values shape [%c16, %c16] : vector<8xf32>
+              vector.fragment.store<result> %fragment, %stage_view[%row, %column] shape [%c16, %c16] : vector<8xf32>, view<128x132xbf16>
+            }
+          }
+          kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+          func.call @gdn_fused_convolve_head(%capacity, %span_capacity, %verification, %first, %tile_index, %phase_head, %stage, %epoch, %conv, %halo, %output, %norm, %capture, %capture_origin) : (index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, offset)
+          kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+        }
       }
     } else {
       %channel_base = index.mul %head, %tile : index

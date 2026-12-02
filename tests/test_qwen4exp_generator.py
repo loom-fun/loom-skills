@@ -88,6 +88,18 @@ class Qwen4expGenerator(unittest.TestCase):
         with self.assertRaises(SystemExit):
             gen_qwen4exp.config_loom(cfg)
 
+    def test_dense_prefill_design(self):
+        from qwen4exp import gen_qwen4exp
+        cfg = json.load(open(self.cfg_path))
+        gen_qwen4exp.check(cfg)
+        self.assertIn("config.def @flash_next.dense_prefill = 2 :", gen_qwen4exp.config_loom(cfg))
+        for design in (0, 1):
+            cfg["dense_prefill"] = design
+            self.assertIn(f"config.def @flash_next.dense_prefill = {design} :", gen_qwen4exp.config_loom(cfg))
+        cfg["dense_prefill"] = 3
+        with self.assertRaises(SystemExit):
+            gen_qwen4exp.config_loom(cfg)
+
     def test_geometry_guard(self):
         from qwen4exp import gen_qwen4exp
         cfg = json.load(open(self.cfg_path))
