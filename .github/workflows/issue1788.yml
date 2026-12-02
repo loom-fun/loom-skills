@@ -18,10 +18,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {sdk: "0.2.0", rev: "v0.2.0"}
-          - {sdk: "0.3.0", rev: "main"}
-    name: hrx-loom ${{ matrix.sdk }} / package ${{ matrix.rev }}
+        job: [a, b]
+    name: round2 ${{ matrix.job }} (0.2.0 then 0.3.0, same runner)
     runs-on: [windows, strix-halo, devlab-dispatch]
     timeout-minutes: 300
     env:
@@ -39,13 +37,15 @@ jobs:
       - name: repro
         run: |
           python --version
-          python .github/issue1788/issue1788.py "${{ matrix.sdk }}" "${{ matrix.rev }}" "$env:RUNNER_TEMP\i1788-out"
+          python .github/issue1788/issue1788.py 0.2.0 v0.2.0 "$env:RUNNER_TEMP\i1788-out\sdk020" --only round2
+          Remove-Item -Recurse -Force "$env:RUNNER_TEMP\i1788-work" -ErrorAction SilentlyContinue
+          python .github/issue1788/issue1788.py 0.3.0 main "$env:RUNNER_TEMP\i1788-out\sdk030" --only round2
           if ($LASTEXITCODE -ne 0) { throw "issue1788 exited $LASTEXITCODE" }
       - name: upload
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: issue1788-sdk${{ matrix.sdk }}
+          name: issue1788-round2-${{ matrix.job }}
           path: ${{ runner.temp }}/i1788-out
           retention-days: 30
       - name: clean up

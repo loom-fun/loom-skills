@@ -192,10 +192,10 @@ NOTHINK = {"chat_template_kwargs": {"enable_thinking": False}}
 THINK = {"chat_template_kwargs": {"enable_thinking": True}}
 
 
-def stream_chat(body, timeout=900):
+def stream_chat(body, timeout=900, seps=None):
     """Streamed chat completion -> dict(ttft, total, completion_tokens, usage, content, reasoning, tool_calls, last)."""
     body = dict(body, stream=True, stream_options={"include_usage": True})
-    req = urllib.request.Request(URL + "/v1/chat/completions", data=json.dumps(body).encode(),
+    req = urllib.request.Request(URL + "/v1/chat/completions", data=json.dumps(body, separators=seps).encode(),
                                  headers={"Content-Type": "application/json"})
     t0 = time.time()
     first = None
@@ -548,12 +548,65 @@ def start_llama(name):
     return mid, round(time.time() - t0, 1), cmd, lp
 
 
+def compact(model, engine):
+    """Same tools request serialized compactly (httpx >= 0.28, the OpenAI SDK) and with spaces: served prompt tokens,
+    count endpoint and greedy output."""
+    body = {"model": model, "messages": [{"role": "system", "content": SYSTEMS["S1"]},
+                                         {"role": "user", "content": "Question: which tool lists files? Call it."}],
+            "tools": TOOLS, "max_tokens": 64, "temperature": 0, **NOTHINK}
+    out = {}
+    for name, seps in (("spaced", (", ", ": ")), ("compact", (",", ":"))):
+        r = stream_chat(body, seps=seps)
+        out[name] = {"prompt_tokens": (r["usage"] or {}).get("prompt_tokens"), "cached": cached_of(r),
+                     "content": r["content"][:200], "tool_calls": r["tool_calls"]}
+        if engine == "loom":
+            try:
+                cb = dict(body); cb.pop("max_tokens"); cb.pop("temperature")
+                out[name]["input_tokens"] = http("/v1/chat/completions/input_tokens",
+                                                 json.dumps(cb, separators=seps).encode()).get("input_tokens")
+            except Exception as e:
+                out[name]["input_tokens"] = str(e)[:200]
+    out["same_output"] = out["spaced"]["content"] == out["compact"]["content"] and \
+        out["spaced"]["tool_calls"] == out["compact"]["tool_calls"]
+    return out
+
+
+def exhaust(model, engine):
+    """12 distinct system prompts (as GAIA's per-task folder), 2 steps each, thinking on."""
+    rows = []
+    for i in range(12):
+        sysmsg = f"Role: agent working in folder C:/tasks/task_{i:02d}.\n" + BASE_SYSTEM
+        msgs = [{"role": "system", "content": sysmsg}, {"role": "user", "content": f"Task {i}: " + text_words(20, i)}]
+        for s in range(2):
+            r = stream_chat({"model": model, "messages": msgs, "tools": TOOLS, "max_tokens": 400, "temperature": 0, **THINK})
+            rows.append({"chat": i, "step": s, "prompt_tokens": (r["usage"] or {}).get("prompt_tokens"),
+                         "cached": cached_of(r), "ttft": r["ttft"]})
+            am = {"role": "assistant", "content": r["content"]}
+            if r["tool_calls"]:
+                am["tool_calls"] = r["tool_calls"]
+            msgs.append(am)
+            if r["tool_calls"]:
+                for k, tc in enumerate(r["tool_calls"]):
+                    msgs.append({"role": "tool", "tool_call_id": tc.get("id") or f"call_{k}", "content": "ok"})
+            else:
+                msgs.append({"role": "user", "content": "Continue."})
+    return rows
+
+
 PROBES = {"perf": lambda m, e: perf(m), "decode": lambda m, e: decode_probe(m, {"temperature": 0}, 5),
           "scenario_off": lambda m, e: scenario(m, False), "scenario_think": lambda m, e: scenario(m, True),
           "sampling": lambda m, e: sampling_sweep(m), "json": lambda m, e: json_mode(m),
           "timings": lambda m, e: timings_probe(m), "penalties": lambda m, e: penalties(m),
-          "tokens": lambda m, e: token_count(m, e)}
+          "tokens": lambda m, e: token_count(m, e), "compact": compact, "exhaust": exhaust,
+          "prefill": lambda m, e: prefill_probe(m, 7500, 5)}
 ALL = ["scenario_off", "scenario_think", "perf", "sampling", "json", "timings", "penalties", "tokens"]
+RUNS2 = [
+    ("loom_262k_fixed_r2", "loom", {}, "fixed", ["prefill", "decode", "compact"]),
+    ("loom_262k_fixed_prefix8_r2", "loom", {"prefix_cache_capacity": 8}, "fixed", ["exhaust"]),
+    ("loom_262k_elastic_prefix8_r2", "loom", {"prefix_cache_capacity": 8}, "elastic", ["exhaust"]),
+    ("loom_262k_fixed_prefix32_r2", "loom", {"prefix_cache_capacity": 32}, "fixed", ["exhaust"]),
+    ("llama_r2", "llama", None, None, ["prefill", "compact"]),
+]
 RUNS = [
     ("loom_262k_fixed", "loom", {}, "fixed", ALL),
     ("llama_vulkan_64k_np3", "llama", None, None, ALL),
@@ -570,6 +623,8 @@ RUNS = [
     ("loom_64k_r3_fixed_b", "loom", {"context_capacity": 65536, "rows": 3}, "fixed", ["perf"]),
 ]
 only = [x for x in a.only.split(",") if x]
+if a.only == "round2":
+    RUNS, only = RUNS2, []
 for name, engine, patch, backing, probes in RUNS:
     if only and name not in only:
         continue
