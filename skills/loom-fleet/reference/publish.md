@@ -147,3 +147,7 @@ with `make_info.py perf --source-kind local --power-mode 123w --power-evidence O
 OWNER/REPO/FILE --baseline-model-sha256 SHA --baseline-label "Gufo (UD-Q4_K_XL)"` and `--differs` lines for its drafting), the
 roofline with `make_info.py roofline --power 123w`. Gates still come from DevLab (final preset), and the other GPUs' rows keep their
 DevLab sources (labelled so on the card).
+
+Card validation checks the assembled table, including ROCm rows from `--baseline-from-info` and carried Vulkan or reference-engine
+columns. If any displayed timing comes from a named local power mode, all displayed timings for that GPU must come from the same
+local job and power mode. When switching back to DevLab, replace the local baselines with DevLab measurements or remove their columns.

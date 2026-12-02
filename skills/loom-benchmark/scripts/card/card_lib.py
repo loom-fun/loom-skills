@@ -1248,6 +1248,40 @@ def xsj_vulkan_comparison_errors(sessions, vulkan, at):
     return errs
 
 
+def local_power_comparison_errors(performance, sources, at):
+    """Every timing in a local power-mode table must come from the same job."""
+    timings = {}
+    sessions = performance.get("sessions", [])
+    for key, (metric, i) in card_metrics({"performance": performance}).items():
+        if key not in TIMED:
+            continue
+        session = sessions[i]
+        loc = f"{at}.sessions[{i}]"
+        baseline_from = metric.get("baseline_from")
+        if metric.get("loom") is not None or (metric.get("baseline") is not None and not baseline_from):
+            timings.setdefault(session["source"], f"{loc}.source")
+        if metric.get("baseline") is not None and baseline_from:
+            timings.setdefault(baseline_from["source"], f"{loc}.metrics.{key}.baseline_from.source")
+    for backend, entry in (performance.get("baselines") or {}).items():
+        session = entry["session"]
+        if any(key in TIMED and metric.get("baseline") is not None for key, metric in session["metrics"].items()):
+            timings.setdefault(session["source"], f"{at}.baselines.{backend}.session.source")
+
+    def local_job(sid):
+        src = sources.get(sid) or {}
+        if src.get("kind") == LOCAL_POWER_SOURCE and src.get("power_mode"):
+            return src.get("run"), src["power_mode"]
+        return None
+
+    job = next((job for sid in timings if (job := local_job(sid))), None)
+    if job is None:
+        return []
+    run, mode = job
+    return [f"{loc}: cannot mix source {sid!r} with local performance from {run!r} at {mode}. "
+            "Use timing results from one local job, or replace the local results with DevLab measurements."
+            for sid, loc in timings.items() if not run or local_job(sid) != job]
+
+
 def validate(info, programs=None):
     """Errors of info (loom-card/3, or loom-card/2 read as one GPU) against info_schema.json, plus the
     cross-references the schema can't express (empty: valid). Supply the package's program digest to verify XSJ
@@ -1292,7 +1326,9 @@ def validate(info, programs=None):
             errs += measurement(s, gpu, loc, programs)
             for k, m in s["metrics"].items():
                 ref = m.get("baseline_from")
-                if ref and (xsj_enabled(gpu) or sources.get(ref["source"], {}).get("kind") == "xsj"):
+                if ref and ref["source"] not in sources:
+                    errs.append(f"{loc}.metrics.{k}.baseline_from.source: no source {ref['source']!r}")
+                elif ref and (xsj_enabled(gpu) or sources[ref["source"]]["kind"] == "xsj"):
                     errs.append(f"{loc}.metrics.{k}.baseline_from: XSJ measurements cannot travel through baseline reuse")
         for b, x in (p.get("baselines") or {}).items():
             session = x["session"]
@@ -1300,6 +1336,7 @@ def validate(info, programs=None):
             errs += measurement(session, gpu, loc, programs)
             if b == "vulkan" and xsj_enabled(gpu) and p["baseline"]["name"] == "llama.cpp":
                 errs += xsj_vulkan_comparison_errors(p["sessions"], session, loc)
+        errs += local_power_comparison_errors(p, sources, f"{at}.performance")
         rm = dev.get("remeasure")
         if rm and xsj_enabled(gpu):
             errs.append(f"{at}.remeasure: XSJ performance requires measurements of the package's programs")
