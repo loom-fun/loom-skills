@@ -1,47 +1,106 @@
 {
- "_comment": "R9700 per-model measurement (r9700_jobs.py): one job per model on one R9700 runner; loom-fun-staging card, llama.cpp ROCm b1375 + Vulkan b12211 with the matched drafting, reduced-context models served at served_context. Does not fit: none",
- "runner": "r9700",
- "memory_bytes": 34000000000,
- "llama_spec": "matched",
+ "_comment": "85 W DevLab llama.cpp ROCm b1374 + Vulkan b12211 baselines (and the matching Loom session) for the two Qwen3.8-27B cards, replacing local 123 W rows (#1786).",
+ "card": "loom-fun/bartowski-Qwen3.8-27B-loom",
+ "memory_bytes": 52000000000,
+ "kit": null,
+ "llamacpp": "b1374",
+ "llamacpp_vulkan": "b12211",
  "jobs": [
   {
-   "name": "unsloth-qwen3-0-6b-loom",
-   "card": "loom-fun/unsloth-Qwen3-0.6B-loom",
+   "name": "bartowski-qwen3-8-27b-rocm",
+   "card": "loom-fun/bartowski-Qwen3.8-27B-loom",
+   "memory_bytes": 52000000000,
    "kit": null,
-   "llamacpp": "b1375",
-   "llamacpp_vulkan": "b12211",
-   "memory_bytes_r9700": 17000000000,
+   "llamacpp": "b1374",
    "variants": [
     {
-     "name": "card",
-     "build": {}
+     "name": "card"
     },
     {
      "name": "nodraft",
-     "build": {},
      "execution": {
       "draft_depth": 0
      }
     }
    ],
    "steps": [
-    "func:card",
-    "ktest:card",
-    "gates:card:dev",
-    "perf:card:3",
-    "perf:card:3:long",
+    "perf:card:1",
+    "perf:card:1",
+    "perf:card:1",
+    "perf:card:1:long",
+    "perf:card:1:long",
+    "perf:card:1:long",
     "c4:nodraft",
     "llama@rocm.np1:3",
     "llama@rocm.np1:3:long",
-    "llamac4@rocm.nodraft",
-    "llama@vulkan.np1:3",
-    "llama@vulkan.np1:3:long",
+    "llamac4@rocm.nodraft"
+   ]
+  },
+  {
+   "name": "bartowski-qwen3-8-27b-vulkan",
+   "card": "loom-fun/bartowski-Qwen3.8-27B-loom",
+   "memory_bytes": 52000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "card"
+    }
+   ],
+   "steps": [
+    "llama@vulkan.np1:2",
+    "llama@vulkan.np1:2:long",
+    "llamac4@vulkan.perslot.nodraft"
+   ]
+  },
+  {
+   "name": "unsloth-qwen3-8-27b-udxl-rocm",
+   "card": "loom-fun/unsloth-Qwen3.8-27B-UD-Q4_K_XL",
+   "memory_bytes": 49000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "variants": [
+    {
+     "name": "card"
+    },
+    {
+     "name": "nodraft",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:card:1",
+    "perf:card:1",
+    "perf:card:1",
+    "perf:card:1:long",
+    "perf:card:1:long",
+    "perf:card:1:long",
+    "c4:nodraft",
+    "llama@rocm.np1:3",
+    "llama@rocm.np1:3:long",
+    "llamac4@rocm.nodraft"
+   ]
+  },
+  {
+   "name": "unsloth-qwen3-8-27b-udxl-vulkan",
+   "card": "loom-fun/unsloth-Qwen3.8-27B-UD-Q4_K_XL",
+   "memory_bytes": 49000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "card"
+    }
+   ],
+   "steps": [
+    "llama@vulkan.np1:2",
+    "llama@vulkan.np1:2:long",
     "llamac4@vulkan.perslot.nodraft"
    ]
   }
- ],
- "card": "loom-fun/unsloth-Qwen3-0.6B-loom",
- "kit": null,
- "llamacpp": "b1375",
- "llamacpp_vulkan": "b12211"
+ ]
 }
