@@ -981,10 +981,26 @@ CONVERSATIONS = [
 ]
 
 
+def client_json_results(chat):
+    """verify() entries: every tool prints like the template's tojson whatever JSON text the client sent."""
+    results = []
+    if chat["call_format"] != "none":
+        seps = (",", ":") if chat.get("tools_compact") else None
+        for tool in AWKWARD_TOOLS + TOOLS:
+            want = json.dumps(tool["function"] if chat.get("tools_function_only") else tool, ensure_ascii=False, separators=seps,
+                              indent=chat.get("tools_indent"))
+            bad = [i for i, ser in enumerate(client_serializations(tool["function"] if chat.get("tools_function_only") else tool))
+                   if print_tool_text(ser, seps, chat.get("tools_indent")) != want]
+            if chat.get("tools_format") != "xml":
+                results.append((f"tool JSON from every client serialization ({tool['function']['name']})", not bad,
+                                "exact" if not bad else f"serializations {bad} print differently"))
+    return results
+
+
 def verify(template_text, chat, bos="", eos=""):
     """Returns [(name, ok, detail)]: template render vs simulate() for each conversation."""
     T = Template(template_text, bos, eos)
-    results = []
+    results = client_json_results(chat)
     extra = [("typed arguments", [{"role": "user", "content": "Typed"}, calls_msg("", [TYPED_CALL, CALL2], reasoning="R"),
                                    {"role": "tool", "tool_call_id": "call_0", "content": "ok"}], TOOLS)] \
         if chat["call_format"] == "pythonic" else \
@@ -997,16 +1013,6 @@ def verify(template_text, chat, bos="", eos=""):
                                             {"role": "user", "content": [{"type": "text", "text": "And?"}]}], None))
     if chat.get("tools_format") == "xml":
         extra.append(("typed tool declarations", [{"role": "user", "content": "Edit it"}], TYPED_TOOLS))
-    if chat["call_format"] != "none":
-        seps = (",", ":") if chat.get("tools_compact") else None
-        for tool in AWKWARD_TOOLS + TOOLS:
-            want = json.dumps(tool["function"] if chat.get("tools_function_only") else tool, ensure_ascii=False, separators=seps,
-                              indent=chat.get("tools_indent"))
-            bad = [i for i, ser in enumerate(client_serializations(tool["function"] if chat.get("tools_function_only") else tool))
-                   if print_tool_text(ser, seps, chat.get("tools_indent")) != want]
-            if chat.get("tools_format") != "xml":
-                results.append((f"tool JSON from every client serialization ({tool['function']['name']})", not bad,
-                                "exact" if not bad else f"serializations {bad} print differently"))
     for name, msgs, tools in CONVERSATIONS + extra:
         for kw in ({},) if chat["thinking"] != "toggle" else ({"enable_thinking": True}, {"enable_thinking": False}):
             label = name + (f" (enable_thinking={kw['enable_thinking']})" if kw else "")
