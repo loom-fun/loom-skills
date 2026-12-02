@@ -92,7 +92,7 @@ config.def @flash_next.hc_prefill_scaled = 1 : index
 // hc_matrix_up raster: 0 channel-group-major (each token tile's 40 weight
 // groups dispatch together, weights re-streamed per token tile), 1
 // token-tile-major (each weight panel's token tiles dispatch together). Same bits.
-config.def @flash_next.hc_up_raster = 0 : index
+config.def @flash_next.hc_up_raster = 1 : index
 
 // Largest prefill packet on the int8 (W8A8) HC down route, which starts above
 // 1024 rows. 2048 keeps larger packets on the F16 full-K route; 32768 sends
