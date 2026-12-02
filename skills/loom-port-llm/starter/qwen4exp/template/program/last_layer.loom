@@ -4,7 +4,7 @@
 
 config.decl @runner.qwen38.mixed_inputs : %value: index where [range(%value, 0, 1)]
 
-config.decl @flash_next.dot_packet : %value: index where [range(%value, 0, 1)]
+config.decl @flash_next.dot_packet : %value: index where [range(%value, 0, 2)]
 
 func.decl readonly @flash_next_token_count(%epoch: buffer, %capacity: index) -> (index)
 
@@ -64,20 +64,35 @@ command.def public @flash_next_finish_output(%workload_count: index, %layer: ind
   // indirect grid then selects the arithmetic and its live row extent.
   %mode = config.get @flash_next.dot_packet : index
   %c0 = index.constant 0 : index
+  %single_mode = index.constant 2 : index
   %short_packet = index.cmp ne, %mode, %c0 : index
+  // A single-row recording (mode 2) has one packet row and at most one output.
+  %single_packet = index.cmp eq, %mode, %single_mode : index
   %live_packet_count = func.call readonly @flash_next_token_count(%epoch, %source_capacity) : (buffer, index) -> (index)
-  %packet_count = scf.if %short_packet -> (index) {
-    %short_packet_count = index.assume %live_packet_count [range(%live_packet_count, 1, 15)] : index
-    scf.yield %short_packet_count : index
+  %packet_count = scf.if %single_packet -> (index) {
+    %one = index.constant 1 : index
+    scf.yield %one : index
   } else {
-    scf.yield %live_packet_count : index
+    %bounded_packet_count = scf.if %short_packet -> (index) {
+      %short_packet_count = index.assume %live_packet_count [range(%live_packet_count, 1, 15)] : index
+      scf.yield %short_packet_count : index
+    } else {
+      scf.yield %live_packet_count : index
+    }
+    scf.yield %bounded_packet_count : index
   }
   %live_compact_count = func.call readonly @flash_next_token_count(%compact, %capacity) : (buffer, index) -> (index)
-  %compact_count = scf.if %short_packet -> (index) {
-    %short_compact_count = index.assume %live_compact_count [range(%live_compact_count, 0, 15)] : index
-    scf.yield %short_compact_count : index
+  %compact_count = scf.if %single_packet -> (index) {
+    %single_compact_count = index.assume %live_compact_count [range(%live_compact_count, 0, 1)] : index
+    scf.yield %single_compact_count : index
   } else {
-    scf.yield %live_compact_count : index
+    %bounded_compact_count = scf.if %short_packet -> (index) {
+      %short_compact_count = index.assume %live_compact_count [range(%live_compact_count, 0, 15)] : index
+      scf.yield %short_compact_count : index
+    } else {
+      scf.yield %live_compact_count : index
+    }
+    scf.yield %bounded_compact_count : index
   }
   kernel.launch @flash_next_finish_gather[%compact_count](%compact, %origins, %residual, %mixed, %injection, %staging) : [index](buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @flash_next_finish_publish[%compact_count](%compact, %origins, %residual, %mixed, %injection, %staging) : [index](buffer, buffer, buffer, buffer, buffer, buffer)

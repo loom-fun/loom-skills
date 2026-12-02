@@ -123,7 +123,19 @@ config.def @flash_next.expert_prefill = 2 : %value: index where [range(%value, 0
 config.def @flash_next.verification_width = 0 : index
 
 // A short suffix is selected only for a submission smaller than one matrix tile.
+// Recordings set it per stage: 0 any row count, 1 packets of 1..15 rows, 2 one row.
 config.def @flash_next.dot_packet = 0 : index
+
+// Direct (non-speculative) text: 1 also records a one-row target suffix and
+// layer-zero prefix (dot_packet 2) and runs them for one-token packets, so AR
+// decode drops the multi-row routes' zero-workgroup launches. 0 keeps the
+// 1..15-row recording for every short packet.
+config.def @flash_next.single_row_stage = 1 : %value: index where [range(%value, 0, 1)]
+
+// One-row recordings only: 1 runs the shared expert's gate/up and down as an
+// eleventh slot of the routed-expert launches (same per-row arithmetic, two
+// launches fewer per layer); 0 keeps the separate shared-expert launches.
+config.def @flash_next.single_row_shared_slot = 1 : %value: index where [range(%value, 0, 1)]
 
 // Text-only composition supplies ordinary token records to shared sequence helpers.
 config.def @runner.qwen38.mixed_inputs = 0 : %value: index where [range(%value, 0, 1)]

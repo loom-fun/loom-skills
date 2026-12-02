@@ -13,7 +13,7 @@ func.decl @flash_next_token_count(%epoch: buffer, %capacity: index) -> (index)
 func.decl @flash_next_q8_projection_partial(%prepared: i1, %width: index, %group_size: index, %batch_size: index, %first: index, %end: index, %row: index, %lane: index, %stride: index, %input: buffer, %weight: buffer) -> (vector<[%group_size]xf32>)
 
 // Larger reserved cohorts reuse each decoded block across eight tokens.
-func.def pure inline @flash_next_q8_dot_batch_size(%capacity: index) -> (index) {
+func.def public pure inline @flash_next_q8_dot_batch_size(%capacity: index) -> (index) {
   %c4 = index.constant 4 : index
   %c8 = index.constant 8 : index
   %large = index.cmp ugt, %capacity, %c8 : index

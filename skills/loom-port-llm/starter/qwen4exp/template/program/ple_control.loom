@@ -36,20 +36,32 @@ template.decl @qwen38.epoch.target(%control_state: buffer, %verify: i1, %mixed: 
 
 template.def<@qwen38.epoch.target> @flash_next_ple_dispatch(%control_state: buffer, %verify: i1, %mixed: i1, %target_stage: i32, %verify_stage: i32, %residual: ptr<@HalBuffer>, %metadata: ptr<@HalBuffer>, %origins: ptr<@HalBuffer>, %state: ptr<@HalBuffer>, %tokens: ptr<@HalBuffer>, %outputs: ptr<@HalBuffer>, %committed: ptr<@HalBuffer>, %results: ptr<@HalBuffer>) -> (i64) {
   %packet_word, %provider_origin = func.call @qwen38.control_context(%control_state) : (buffer) -> (i64, offset)
+  %c0_i32_prefix = scalar.constant 0 : i32
   %packet_bounded = scalar.assume %packet_word [range(%packet_word, 2, 32768)] : i64
   %packet = index.cast %packet_bounded : i64 to index
   // Request/prefix handles for ordinary and mixed inputs, parameter source,
   // retained request root ordinal, and one-time cache initialization state.
-  %provider = buffer.view %control_state[%provider_origin] : buffer -> view<7xi32>
-  %ordinary_requests = view.load %provider[0] : view<7xi32> -> i32
-  %ordinary_prefix = view.load %provider[1] : view<7xi32> -> i32
-  %mixed_requests = view.load %provider[2] : view<7xi32> -> i32
-  %mixed_prefix = view.load %provider[3] : view<7xi32> -> i32
-  %source = view.load %provider[4] : view<7xi32> -> i32
-  %ordinal = view.load %provider[5] : view<7xi32> -> i32
-  %initialized = view.load %provider[6] : view<7xi32> -> i32
+  // Word 7 is the one-row layer-zero prefix; provider byte 80 holds the one-row
+  // target suffix it pairs with (prepare.loom). Both are zero when absent.
+  %provider = buffer.view %control_state[%provider_origin] : buffer -> view<8xi32>
+  %ordinary_requests = view.load %provider[0] : view<8xi32> -> i32
+  %ordinary_prefix = view.load %provider[1] : view<8xi32> -> i32
+  %mixed_requests = view.load %provider[2] : view<8xi32> -> i32
+  %mixed_prefix = view.load %provider[3] : view<8xi32> -> i32
+  %source = view.load %provider[4] : view<8xi32> -> i32
+  %ordinal = view.load %provider[5] : view<8xi32> -> i32
+  %initialized = view.load %provider[6] : view<8xi32> -> i32
+  %single_prefix = view.load %provider[7] : view<8xi32> -> i32
+  %single_offset = index.constant 80 : offset
+  %single_origin = index.add %provider_origin, %single_offset : offset
+  %single_words = buffer.view %control_state[%single_origin] : buffer -> view<1xi32>
+  %single_target = view.load %single_words[0] : view<1xi32> -> i32
   %request_stage = scf.select %mixed, %mixed_requests, %ordinary_requests : i32
-  %prefix_stage = scf.select %mixed, %mixed_prefix, %ordinary_prefix : i32
+  %layout_prefix = scf.select %mixed, %mixed_prefix, %ordinary_prefix : i32
+  %single_recorded = scalar.cmpi ne, %single_target, %c0_i32_prefix : i32
+  %single_selected = scalar.cmpi eq, %target_stage, %single_target : i32
+  %one_row = scalar.andi %single_recorded, %single_selected : i1
+  %prefix_stage = scf.select %one_row, %single_prefix, %layout_prefix : i32
   %c0_i32 = scalar.constant 0 : i32
   %c1_i32 = scalar.constant 1 : i32
   %c0_i64 = scalar.constant 0 : i64
@@ -65,7 +77,7 @@ template.def<@qwen38.epoch.target> @flash_next_ple_dispatch(%control_state: buff
     %clear_extent = index.sub %payload, %header : offset
     %clear_length = index.cast %clear_extent : offset to i64
     %cleared = func.call @fill_storage(%residual, %clear_origin, %clear_length, %c0_i32) : (ptr<@HalBuffer>, i64, i64, i32) -> (i64)
-    view.store %c1_i32, %provider[6] : i32, view<7xi32>
+    view.store %c1_i32, %provider[6] : i32, view<8xi32>
   }
   %requests = func.call @request_storage(%ordinal) : (i32) -> (ref<@HalBuffer>)
   %request_pointer = ref.borrow %requests : ref<@HalBuffer> -> ptr<@HalBuffer>
