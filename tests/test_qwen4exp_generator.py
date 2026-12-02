@@ -88,6 +88,16 @@ class Qwen4expGenerator(unittest.TestCase):
         with self.assertRaises(SystemExit):
             gen_qwen4exp.config_loom(cfg)
 
+    def test_template_kernels_registered(self):
+        # Every template kernel file is a library of every program (a missing entry is an unresolved symbol on the GPU).
+        tpl = STARTER / "qwen4exp/template"
+        programs = json.load(open(tpl / "model.json"))["programs"]
+        kernels = {f"program/kernel/{p.name}" for p in (tpl / "program/kernel").glob("*.loom")}
+        for name, program in programs.items():
+            libraries = {x if isinstance(x, str) else x["path"] for x in program["libraries"]}
+            self.assertEqual(kernels - libraries, set(), name)
+        self.assertIn("config.def @flash_next.gdn_decode_rows = 4 :", (tpl / "program/config.loom").read_text())
+
     def test_geometry_guard(self):
         from qwen4exp import gen_qwen4exp
         cfg = json.load(open(self.cfg_path))
