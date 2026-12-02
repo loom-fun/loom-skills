@@ -4400,43 +4400,62 @@ def penalty_kernel(name, update, penalize):
                     "      %pn_ids = index.mul %tokens, %pstride : index\n")
         ids_view += (f"      %pids = buffer.view %ids[%zero] : buffer -> view<[%tokens]xi32>\n" if not VISION else
                      f"      %pids = buffer.view %ids[%zero] : buffer -> view<[%pn_ids]xi32>\n")
-    upd = f"""    // The ring: a span at the fork continues the reader's (copied once), position 0 starts afresh, then the span's
-    // inputs at positions [max(start, end - {RING}), end).
+    mirror = ""
+    if update and penalize:   # the window below reads this kernel's ring through workgroup memory, never another lane's global store
+        mirror = f"""    %mirror_bytes = index.constant {RING * 4} : offset
+    %mirror_buffer = buffer.alloca<workgroup> align(16) %mirror_bytes : buffer
+    %mirror = buffer.view %mirror_buffer[%zero] : buffer -> view<{RING}xi32>
+    view.store %now, %mirror[%slot] : i32, view<{RING}xi32>
+"""
+    upd = f"""    // The ring: lane L owns position x = end - {RING} + L (slot x mod {RING}): the span's input when x >= start, else at
+    // the fork of a span that continues another slot's state the reader's entry, else the entry as it is. One lane per slot,
+    // so no lane depends on another lane's global store.
     %nonempty = scalar.cmpi sgt, %length32, %c0_i32 : i32
-    scf.if %nonempty {{
+    %lane32 = index.cast %lane : index to i32
+    %ring_back = scalar.constant {RING} : i32
+    %end_back = scalar.subi %end32, %ring_back : i32
+    %x = scalar.addi %end_back, %lane32 : i32
+    %slot32 = scalar.andi %x, %ring_mask : i32
+    %slot_bound = scalar.assume %slot32 [range(%slot32, 0, {RING - 1})] : i32
+    %slot = index.cast %slot_bound : i32 to index
+    %old = view.load %ring[%slot] : view<{RING}xi32> -> i32
+    %now = scf.if %nonempty -> (i32) {{
 {ids_view}      %start64 = scalar.extui %start32 : i32 to i64
       %at_fork = scalar.cmpi eq, %start64, %fork64 : i64
       %continues = scalar.cmpi ne, %start32, %c0_i32 : i32
       %forked = scalar.cmpi ne, %read64, %write64 : i64
       %fork_continues = scalar.andi %at_fork, %continues : i1
       %copy = scalar.andi %fork_continues, %forked : i1
-      scf.if %copy {{
-        %reader_bound = scalar.assume %read64 [range(%read64, 0, 9223372036854775807)] : i64
-        %reader_base = index.cast %reader_bound : i64 to offset
-        %source_at = index.add %reader_base, %ring_offset : offset
-        %source = buffer.view %arena[%source_at] : buffer -> view<{RING}xi32>
-        %copied = view.load %source[%lane] : view<{RING}xi32> -> i32
-        view.store %copied, %ring[%lane] : i32, view<{RING}xi32>
-      }}
-      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
-      %lane32 = index.cast %lane : index to i32
-      %ring_back = scalar.constant {RING} : i32
-      %end_back = scalar.subi %end32, %ring_back : i32
-      %x = scalar.addi %end_back, %lane32 : i32
       %in_span = scalar.cmpi sge, %x, %start32 : i32
-      scf.if %in_span {{
+      %value = scf.if %in_span -> (i32) {{
         %offset32 = scalar.subi %x, %start32 : i32
         %input32 = scalar.addi %first32, %offset32 : i32
         %input_bound = scalar.assume %input32 [range(%input32, 0, 65535)] : i32
         %pin_raw = index.cast %input_bound : i32 to index
         %pin = index.assume %pin_raw [lt(%pin_raw, %tokens)] : index
-{pen_ids("        ")}        %slot32 = scalar.andi %x, %ring_mask : i32
-        %slot_bound = scalar.assume %slot32 [range(%slot32, 0, {RING - 1})] : i32
-        %slot = index.cast %slot_bound : i32 to index
-        view.store %pid, %ring[%slot] : i32, view<{RING}xi32>
+{pen_ids("        ")}        scf.yield %pid : i32
+      }} else {{
+        %kept = scf.if %copy -> (i32) {{
+          %reader_bound = scalar.assume %read64 [range(%read64, 0, 9223372036854775807)] : i64
+          %reader_base = index.cast %reader_bound : i64 to offset
+          %source_at = index.add %reader_base, %ring_offset : offset
+          %source = buffer.view %arena[%source_at] : buffer -> view<{RING}xi32>
+          %copied = view.load %source[%slot] : view<{RING}xi32> -> i32
+          scf.yield %copied : i32
+        }} else {{
+          scf.yield %old : i32
+        }}
+        scf.yield %kept : i32
       }}
+      %changes = scalar.ori %in_span, %copy : i1
+      scf.if %changes {{
+        view.store %value, %ring[%slot] : i32, view<{RING}xi32>
+      }}
+      scf.yield %value : i32
+    }} else {{
+      scf.yield %old : i32
     }}
-    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+{mirror}    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
 """ if update else ""
     pnl = f"""    // Penalties of the token drawn at position end: counts over positions [end - {PEN_WINDOW}, end), each distinct token
     // changed once (by its first lane): llama.cpp's repeat (divide a positive logit, multiply a negative one), then
@@ -4471,7 +4490,7 @@ def penalty_kernel(name, update, penalize):
         %wslot32 = scalar.andi %wx, %ring_mask : i32
         %wslot_bound = scalar.assume %wslot32 [range(%wslot32, 0, {RING - 1})] : i32
         %wslot = index.cast %wslot_bound : i32 to index
-        %ring_token = view.load %ring[%wslot] : view<{RING}xi32> -> i32
+        %ring_token = view.load {"%mirror" if update else "%ring"}[%wslot] : view<{RING}xi32> -> i32
         %window_token = scf.select %positive_position, %ring_token, %minus_one : i32
         scf.if %in_window {{
           %wl = index.assume %lane [range(%lane, 0, {PEN_WINDOW - 1})] : index
