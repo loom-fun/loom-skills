@@ -39,18 +39,18 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 
 ## Performance vs llama.cpp
 
-| metric | llama.cpp | Loom | margin vs best llama.cpp | roofline | Loom % of roofline |
-|---|---|---|---|---|---|
-| decode tok/s, short prompt | 70.6 | 92.4 ¹ † | +31 % | 177.8 | 52 % |
-| decode tok/s, 2k context | 54.7 | 76.3 | +39 % | 173.4 | 44 % |
-| decode tok/s, 32k context | 49.5 | 47.8 | -3 % | 141.3 | 34 % |
-| prefill tok/s, 1k document | 1038.0 | 956.9 ¹ † | -8 % | 12248.4 | 8 % |
-| prefill tok/s, 2k document | 1079.0 | 1316.4 | +22 % | 11945.5 | 11 % |
-| prefill tok/s, 8k document | 1094.1 | 1471.0 | +34 % | 10484.7 | 14 % |
-| prefill tok/s, 16k document | 929.3 | 1359.0 | +46 % | 9014.9 | 15 % |
-| prefill tok/s, 32k document | 667.6 | 1193.9 | +79 % | 7040.8 | 17 % |
-| 4 streams, aggregate decode tok/s | 124.2 | 134.2 | +8 % | 301.8 | 44 % |
-| speculative decoding, drafted tokens accepted | — | 68 % ² | — | n/a | n/a |
+| metric | Loom | margin vs best llama.cpp | Loom % of roofline |
+|---|---|---|---|
+| decode tok/s, short prompt | 92.4 ¹ † | +31 % | 52 % |
+| decode tok/s, 2k context | 76.3 | +39 % | 44 % |
+| decode tok/s, 32k context | 47.8 | -3 % | 34 % |
+| prefill tok/s, 1k document | 956.9 ¹ † | -8 % | 8 % |
+| prefill tok/s, 2k document | 1316.4 | +22 % | 11 % |
+| prefill tok/s, 8k document | 1471.0 | +34 % | 14 % |
+| prefill tok/s, 16k document | 1359.0 | +46 % | 15 % |
+| prefill tok/s, 32k document | 1193.9 | +79 % | 17 % |
+| 4 streams, aggregate decode tok/s | 134.2 | +8 % | 44 % |
+| speculative decoding, drafted tokens accepted | 68 % ² | n/a | n/a |
 
 **Methodology**
 
@@ -61,7 +61,8 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 - Rows: decode = short-context decode; decode_2k / decode_32k = decode after a ~2k / ~32k-token context; prefill_Nk = prompt processing of an N k-token prompt; streams4 = 4-stream aggregate decode. A margin within +-3 % (the measured same-runner noise) is a tie.
 - llama.cpp ROCm server arguments: `-ngl 99 -cram 0 --spec-type draft-dflash --spec-draft-model ~/drafter.gguf --spec-draft-n-max 3 -ngld 99 -c 65536 -kvu -np 4`.
 - Measured on AMD DevLab Dispatch Strix Halo runners (`devlab-perf` jobs); runners differ between sessions.
-- Margin vs best llama.cpp: (Loom / max(ROCm, Vulkan) - 1) × 100 %, using the available measured tokens/s for each row on this GPU. With only one valid backend, that backend is used; with neither, the margin is not measured. Raw backend values and their measurement sources are retained below and in the table.
+- Margin vs best llama.cpp: (Loom / max(ROCm, Vulkan) - 1) × 100 %, using the available measured tokens/s for each row on this GPU. With only one valid backend, that backend is used.
+- Raw throughput, roofline ceilings and measurement sources are in [info.json](info.json).
 - Measured 2026-11-06; device AMD RYZEN AI MAX+ 395 w/ Radeon 8060S, AMD Radeon 8060S Graphics, Ubuntu 26.04; hrx-loom `0.1.0` (hrx-system `d01d1c1`); source: DevLab Dispatch run 3001.
 - ¹ Measured 2026-11-07; device AMD RYZEN AI MAX+ 395 w/ Radeon 8060S, AMD Radeon 8060S Graphics, Ubuntu 26.04; hrx-loom `0.1.0` (hrx-system `d01d1c1`); source: DevLab Dispatch run 3002.
 - ² Measured 2026-11-06; device AMD RYZEN AI MAX+ 395 w/ Radeon 8060S, AMD Radeon 8060S Graphics, Ubuntu 26.04; hrx-loom `0.1.0` (hrx-system `d01d1c1`); source: DevLab Dispatch run 3003.

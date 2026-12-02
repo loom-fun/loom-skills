@@ -35,15 +35,15 @@ class CardMargins(unittest.TestCase):
                             "radeon-r9700": {"performance": performance({"decode": 200}, {"decode": 100})}}}
         before = copy.deepcopy(info)
         text = section(info, "strix-halo")
-        self.assertIn("| decode tok/s, short prompt | 293.4 | 319.6 | -1 % |", text)
-        self.assertIn("| prefill tok/s, 1k document | 400.0 | 319.6 | -20 % |", text)
-        self.assertIn("| 324.1 |", text)
-        self.assertIn("margin vs best llama.cpp", text)
+        self.assertIn("| metric | Loom | margin vs best llama.cpp | Loom % of roofline |", text)
+        self.assertIn("| decode tok/s, short prompt | 319.6 | -1 % |", text)
+        self.assertIn("| prefill tok/s, 1k document | 319.6 | -20 % |", text)
+        self.assertNotIn("| 324.1 |", text)
         self.assertIn("max(ROCm, Vulkan)", text)
         self.assertIn("each row on this GPU", text)
         self.assertIn("DevLab Dispatch run rocm", text)
         self.assertIn("measured 2026-11-16; source: DevLab Dispatch run vulkan", text)
-        self.assertIn("| decode tok/s, short prompt | 200.0 | 319.6 | +60 % |", section(info, "radeon-r9700"))
+        self.assertIn("| decode tok/s, short prompt | 319.6 | +60 % |", section(info, "radeon-r9700"))
         self.assertEqual(info, before)
 
     def test_missing_or_invalid_backends_use_valid_measurement(self):
@@ -63,16 +63,16 @@ class CardMargins(unittest.TestCase):
         info = {"sources": {"rocm": {"kind": "devlab", "device": None, "hrx_loom": None},
                             "vulkan": {"kind": "devlab"}}, "devices": {"strix-halo": {"performance": perf}}}
         text = section(info, "strix-halo")
-        self.assertIn("| decode tok/s, short prompt | — | 319.6 | -1 % |", text)
-        self.assertIn("| decode tok/s, 2k context | — | 319.6 | — |", text)
+        self.assertIn("| decode tok/s, short prompt | 319.6 | -1 % |", text)
+        self.assertIn("| decode tok/s, 2k context | 319.6 | — |", text)
 
     def test_safetensors_retains_vllm_margin(self):
         perf = performance({"decode": 293.4}, {"decode": 324.1}, engine="vLLM")
         info = {"sources": {"rocm": {"kind": "devlab", "device": None, "hrx_loom": None},
                             "vulkan": {"kind": "devlab"}}, "devices": {"radeon-r9700": {"performance": perf}}}
         text = section(info, "radeon-r9700")
-        self.assertIn("| metric | vLLM | Loom | margin |", text)
-        self.assertIn("| decode tok/s, short prompt | 293.4 | 319.6 | +9 % |", text)
+        self.assertIn("| metric | Loom | Loom % of roofline | margin vs vLLM |", text)
+        self.assertIn("| decode tok/s, short prompt | 319.6 | — | +9 % |", text)
         self.assertNotIn("margin vs best llama.cpp", text)
 
 

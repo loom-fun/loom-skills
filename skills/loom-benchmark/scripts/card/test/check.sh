@@ -143,12 +143,12 @@ py "$C/make_info.py" build "$tmp/dlonly" --repo loom-fun/ggml-org-Flint-loom --g
   --evidence "$tmp/gates.json" "$tmp/perf_dl2.json" -o "$tmp/dlonly/info.json" 2>/dev/null
 py "$C/render_card.py" "$tmp/dlonly" 2>/dev/null
 py -c "import sys; r = open(sys.argv[1] + '/README.md').read()
-assert '| metric | llama.cpp | Loom | margin vs best llama.cpp | roofline | Loom % of roofline |\n' in r, 'header'
+assert '| metric | Loom | margin vs best llama.cpp | Loom % of roofline |\n' in r, 'header'
 assert 'local ÷ DevLab' not in r and 'DevLab Loom' not in r, 'local columns'
 row = [l for l in r.splitlines() if l.startswith('| decode tok/s')][0]
-assert row.count('|') == 7 and '—' not in row.split('|')[2] and '—' not in row.split('|')[3] and '—' not in row.split('|')[4], row
+assert row.count('|') == 5 and '—' not in row.split('|')[2] and '—' not in row.split('|')[3], row
 rows = [l for l in r.split('## Performance')[1].split('\\n- ')[0].splitlines() if l.startswith('|')]
-assert len(rows) > 5 and all(l.count('|') == 7 for l in rows), rows
+assert len(rows) > 5 and all(l.count('|') == 5 for l in rows), rows
 assert 'Measured on AMD DevLab Dispatch Strix Halo runners' in r and 'Values are the median of' in r and '**Methodology**' in r
 assert 'device not recorded' not in r and 'hrx-loom unknown' not in r, 'footnote'
 assert 'X2-LA03-S03-D01' in r and '0.2.0.dev0' in r, 'device/sdk'" "$tmp/dlonly" \
@@ -303,7 +303,7 @@ from org_status import assess
 long = {'metric:prefill_32k', 'metric:decode_32k'}
 miss = assess('loom-fun/ggml-org-Flint-loom', sys.argv[3])['missing']
 assert not long & set(miss) and 'metric:prefill_16k' not in miss and 'metric:prefill_1k' in miss, miss
-rows = [l for l in open(sys.argv[3] + '/README.md') if l.startswith('| prefill tok/s, 32k document |' + ' n/a |' * 5)]
+rows = [l for l in open(sys.argv[3] + '/README.md') if l.startswith('| prefill tok/s, 32k document |' + ' n/a |' * 3)]
 assert rows and \"longer than the model's native 32768-token context\" in open(sys.argv[3] + '/README.md').read()
 assert long <= set(assess('loom-fun/ggml-org-Flint-loom', sys.argv[4])['missing']), 'native context unknown'
 facts = c.package_facts(c.load_package(sys.argv[3]))
@@ -349,9 +349,9 @@ assert c.perf_flags(vk, programs=p) == c.perf_flags(base, programs=p) and \
     {k: v[0]['loom'] for k, v in c.card_metrics(vk).items()} == {k: v[0]['loom'] for k, v in c.card_metrics(base).items()}" \
   "$C" "$tmp/flint/info.json" "$tmp/vk/info.json" "$tmp/vk_new.json" "$F/pkg" \
   && cmp -s "$tmp/vk_new.json" "$tmp/vk_same.json" \
-  && grep -q '| llama.cpp Vulkan |' "$tmp/vk/README.md" && grep -q 'Not supported / not measured: llama.cpp Vulkan: vision projector' "$tmp/vk/README.md" \
+  && ! grep -q '| llama.cpp Vulkan |' "$tmp/vk/README.md" && grep -q 'Not supported / not measured: llama.cpp Vulkan: vision projector' "$tmp/vk/README.md" \
   && grep -q '^## llama.cpp Vulkan: DevLab Dispatch run 5005' "$tmp/vk/REPORT.md" \
-  && echo "OK   vulkan: a baseline-only session renders as one more column and changes no card value or flag" \
+  && echo "OK   vulkan: the backend has provenance in the report without a raw throughput column on the card" \
   || { echo "FAIL vulkan: the second backend's session does not validate, render or leave the card's values alone"; bad=1; }
 py "$C/make_info.py" perf --llama-jsonl "$tmp/vk_llama.jsonl" "${VK[@]}" --fetched-programs 0000 -o "$tmp/vk_bad.json" 2>/dev/null \
   && { echo "FAIL vulkan: a run that fetched other programs than the package was accepted"; bad=1; } \

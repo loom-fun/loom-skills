@@ -48,19 +48,19 @@ class LocalPowerCard(unittest.TestCase):
         feats = {"context": {"value": {"native": 262144}}, "speculative_decoding": {"status": "no"}}
         render_card.perf_section(lines, info(), {"kind": "chat", "drafter": None, "spec": None}, feats, None, "strix-halo", "a" * 64, 262144)
         text = "\n".join(lines)
-        self.assertIn("| Gufo (UD-Q4_K_XL) |", text)
-        self.assertIn("| 900.0 |", text)
-        self.assertIn("+120 %", text)   # 660 / 300: the margin is against llama.cpp, never Gufo's own model
+        self.assertIn("| metric | Loom | margin vs best llama.cpp | Loom % of roofline | margin vs Gufo (UD-Q4_K_XL) |", text)
+        self.assertIn("| prefill tok/s, 8k document | 660.0 | +120 % | — | -27 % |", text)
+        self.assertNotIn("| 900.0 |", text)
+        self.assertIn("[info.json](info.json)", text)
         self.assertIn("a local machine (not an AMD DevLab Dispatch runner), in its 123 W power mode", text)
         self.assertIn("Loom 123 W / 2.55 GHz", text)
         self.assertIn("Gufo 122 W / 2.50 GHz", text)
         self.assertIn("same machine, power mode and job", text)
         self.assertIn("running its OWN model file `unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-Q4_K_XL.gguf`", text)
-        self.assertIn("not in the margin or the win / tie / loss counts", text)
         self.assertIn("drafting: DFlash2, not MTP", text)
         self.assertEqual(render_card.local_power_gpus(info(), ["strix-halo"]), ["strix-halo"])
 
-    def test_render_same_gguf(self):   # Gufo on the card's own file: said so, and still outside the margin (its drafting differs)
+    def test_render_same_gguf(self):
         lines = []
         feats = {"context": {"value": {"native": 262144}}, "speculative_decoding": {"status": "no"}}
         facts = {"kind": "chat", "drafter": None, "spec": None, "checkpoint": {"sha256": "2a5f" + "0" * 60}}
@@ -68,8 +68,7 @@ class LocalPowerCard(unittest.TestCase):
         text = "\n".join(lines)
         self.assertIn("running this card's GGUF, the same file `unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-Q4_K_XL.gguf`", text)
         self.assertNotIn("OWN model file", text)
-        self.assertIn("not in the margin or the win / tie / loss counts", text)
-        self.assertIn("+120 %", text)
+        self.assertIn("| prefill tok/s, 8k document | 660.0 | +120 % | — | -27 % |", text)
 
     def test_perf_local_requires_power(self):
         with tempfile.TemporaryDirectory() as t:

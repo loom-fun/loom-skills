@@ -41,18 +41,18 @@ AMD Radeon AI PRO R9700 (gfx1201, 32 GB): this package does not fit its 32 GB (i
 
 ## Performance vs llama.cpp
 
-| metric | llama.cpp | Loom | margin vs best llama.cpp | roofline | Loom % of roofline | llama.cpp Vulkan |
-|---|---|---|---|---|---|---|
-| decode tok/s, short prompt | 266.4 | 330.3 | +5 % | 552.8 | 60 % | 313.2 |
-| decode tok/s, 2k context | 201.8 | 221.3 | -3 % | 348.3 | 64 % | 229.1 |
-| decode tok/s, 32k context | 50.1 | 50.3 | +0 % | 53.2 | 95 % | 47.2 |
-| prefill tok/s, 1k document | 11911.2 | 15193.5 | +28 % | 59267.2 | 26 % | 10027.6 |
-| prefill tok/s, 2k document | 11778.6 | 15420.9 | +31 % | 53144.5 | 29 % | 9227.8 |
-| prefill tok/s, 8k document | 8287.9 | 9466.5 | +14 % | 32808.6 | 29 % | 4885.3 |
-| prefill tok/s, 16k document | 4979.2 | 6763.8 | +36 % | 21724.6 | 31 % | 2855.5 |
-| prefill tok/s, 32k document | 2716.6 | 4024.9 | +48 % | 12964.7 | 31 % | 1625.5 |
-| 4 streams, aggregate decode tok/s | 734.4 | 963.3 | +15 % | 1297.3 | 74 % | 838.1 |
-| speculative decoding, drafted tokens accepted | n/a | n/a | n/a | n/a | n/a | n/a |
+| metric | Loom | margin vs best llama.cpp | Loom % of roofline |
+|---|---|---|---|
+| decode tok/s, short prompt | 330.3 | +5 % | 60 % |
+| decode tok/s, 2k context | 221.3 | -3 % | 64 % |
+| decode tok/s, 32k context | 50.3 | +0 % | 95 % |
+| prefill tok/s, 1k document | 15193.5 | +28 % | 26 % |
+| prefill tok/s, 2k document | 15420.9 | +31 % | 29 % |
+| prefill tok/s, 8k document | 9466.5 | +14 % | 29 % |
+| prefill tok/s, 16k document | 6763.8 | +36 % | 31 % |
+| prefill tok/s, 32k document | 4024.9 | +48 % | 31 % |
+| 4 streams, aggregate decode tok/s | 963.3 | +15 % | 74 % |
+| speculative decoding, drafted tokens accepted | n/a | n/a | n/a |
 
 **Methodology**
 
@@ -64,7 +64,8 @@ AMD Radeon AI PRO R9700 (gfx1201, 32 GB): this package does not fit its 32 GB (i
 - llama.cpp ROCm server arguments: `1-stream rows: -ngl 99 -cram 0 -c 65536 -np 1; 4 streams: -ngl 99 -cram 0 -c 65536 -kvu -np 4`.
 - llama.cpp Vulkan server arguments: `1-stream rows: -ngl 99 -cram 0 -c 36864 -np 1; 4 streams: -ngl 99 -cram 0 -c 147456 -np 4`.
 - Measured on AMD DevLab Dispatch Strix Halo runners (`devlab-perf` jobs); runners differ between sessions.
-- Margin vs best llama.cpp: (Loom / max(ROCm, Vulkan) - 1) × 100 %, using the available measured tokens/s for each row on this GPU. With only one valid backend, that backend is used; with neither, the margin is not measured. Raw backend values and their measurement sources are retained below and in the table.
+- Margin vs best llama.cpp: (Loom / max(ROCm, Vulkan) - 1) × 100 %, using the available measured tokens/s for each row on this GPU. With only one valid backend, that backend is used.
+- Raw throughput, roofline ceilings and measurement sources are in [info.json](info.json).
 - Measured 2026-11-13; device AMD Strix Halo (DevLab Dispatch runner X2-LA03-S03-D03), Linux; hrx-loom `0.1.0` (hrx-system `d01d1c1`, recovered); source: [DevLab Dispatch run 43392598780](https://github.com/loom-fun/loom-skills/actions/runs/43392598780/job/131775918531).
 - llama.cpp Vulkan: measured 2026-11-13; source: [DevLab Dispatch run 43392598780](https://github.com/loom-fun/loom-skills/actions/runs/43392598780/job/131775918531). Archive sha256 `9759acd`.
 - Roofline: the hardware ceiling for this GGUF on AMD Ryzen AI Max+ 395 "Strix Halo" (gfx1151) at 216 GB/s and 59 TFLOP/s, from loom-roofline `roofline.py` (loom-skills `acd9ac7`).

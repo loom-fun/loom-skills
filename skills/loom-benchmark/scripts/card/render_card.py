@@ -164,8 +164,12 @@ def release_wheel(pin):
     return tag, whl, f"{RELEASE_URL}/{tag}/{whl}#sha256={pin['wheel_sha256']}"
 
 
+def valid_rate(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0
+
+
 def margin(loom, base):
-    if loom is None or base is None or not base:
+    if loom is None or not valid_rate(base):
         return MISSING
     return f"{round((loom / base - 1) * 100):+d} %"
 
@@ -177,8 +181,7 @@ def margin_baseline(key, metric, base, extra):
         return value   # safetensors cards retain their vLLM baseline
     vulkan = extra.get("vulkan") or {}
     vk = ((vulkan.get("session") or {}).get("metrics") or {}).get(key, {}).get("baseline")
-    values = [v for v in (value, vk) if isinstance(v, (int, float)) and not isinstance(v, bool)
-              and math.isfinite(v) and v > 0]
+    values = [v for v in (value, vk) if valid_rate(v)]
     return max(values, default=None)
 
 
@@ -272,7 +275,7 @@ def no_draft_reason(repo):
 
 
 def column_name(b, x):
-    """The column header of a further baseline engine: a llama.cpp backend by its backend, another engine by its label (its own model)."""
+    """Name a further baseline by backend or engine label."""
     bl = x["baseline"]
     if bl["name"] == "llama.cpp":
         return f"llama.cpp {b.capitalize()}"
@@ -641,13 +644,20 @@ def perf_section(L, info, facts, feats, d, g, here, ctx):
     notes = []
     roof = (view.get("roofline") or {}).get("metrics") or {}
     stale = stale_metrics(view, here, kind, feats)
-    # further llama.cpp backends (performance.baselines): one column each, after the roofline
+    # Additional llama.cpp backends contribute to the best llama.cpp margin. Other engines have their own margins.
     extra = dict(sorted((perf.get("baselines") or {}).items(), key=lambda kv: kv[1]["baseline"]["name"] != "llama.cpp"))   # llama.cpp backends first
     xnames = {b: column_name(b, x) for b, x in extra.items()}
-    margin_label = "margin vs best llama.cpp" if bname == "llama.cpp" else "margin"
-    L += [f"| metric | {bname} | Loom | {margin_label} | roofline | Loom % of roofline "
-          + "".join(f"| {n} " for n in xnames.values()) + "|",
-          "|---|---|---|---|---|---|" + "---|" * len(extra)]
+    others = {b: x["session"]["metrics"] for b, x in extra.items() if x["baseline"]["name"] != "llama.cpp"
+              and any(k != "spec_acceptance" and m.get("loom") is not None
+                      and valid_rate(x["session"]["metrics"].get(k, {}).get("baseline")) for k, (m, _) in rows.items())}
+    headers = ["metric", "Loom"]
+    if bname == "llama.cpp":
+        headers.append("margin vs best llama.cpp")
+    headers.append("Loom % of roofline")
+    if bname != "llama.cpp":
+        headers.append(f"margin vs {bname}")
+    headers.extend(f"margin vs {xnames[b]}" for b in others)
+    L += ["| " + " | ".join(headers) + " |", "|" + "---|" * len(headers)]
 
     def marked(key, v, i, stale_keys):
         """A value with its session's footnote mark (sessions other than the primary one) and the stale mark."""
@@ -662,21 +672,22 @@ def perf_section(L, info, facts, feats, d, g, here, ctx):
     for key, label in METRICS:
         if not metric_applies(key, kind, feats, view, ctx):
             cell = FIT if beyond_context(view, key, ctx, native_context(feats)) else "n/a"
-            L.append(f"| {label} |" + f" {cell} |" * (5 + len(extra)))
+            L.append(f"| {label} |" + f" {cell} |" * (len(headers) - 1))
             continue
         m, i = shown.get(key, ({"loom": None, "baseline": None}, None))
         loom = marked(key, m.get("loom"), i, stale)
         ceiling = (roof.get(key) or {}).get("ceiling")
         if key == "spec_acceptance":
-            cells = " | ".join(["n/a"] * (2 + len(extra)))
+            cells = ["n/a"] * (len(headers) - 2)
         else:
             over100 = m.get("loom") is not None and ceiling and m["loom"] > ceiling
             if over100 and ABOVE not in above:
                 above.append(ABOVE)
-            cells = " | ".join([num(key, ceiling), pct(m.get('loom'), ceiling) + (f" {ABOVE}" if over100 else "")]
-                               + [num(key, x['session']['metrics'].get(key, {}).get('baseline')) for x in extra.values()])
-        L.append(f"| {label} | {num(key, m.get('baseline'))} | {loom} | "
-                 f"{MISSING if key == 'spec_acceptance' else margin(m.get('loom'), margin_baseline(key, m, base, extra))} | {cells} |")
+            ratio = pct(m.get("loom"), ceiling) + (f" {ABOVE}" if over100 else "")
+            comparison = margin(m.get("loom"), margin_baseline(key, m, base, extra))
+            cells = [comparison, ratio] if bname == "llama.cpp" else [ratio, comparison]
+            cells.extend(margin(m.get("loom"), metrics.get(key, {}).get("baseline")) for metrics in others.values())
+        L.append("| " + " | ".join([label, loom, *cells]) + " |")
 
     def runs_of(keys, med):
         vals = set()
@@ -737,8 +748,10 @@ def perf_section(L, info, facts, feats, d, g, here, ctx):
            if machine else f"- Measured on AMD DevLab Dispatch {GPUS[g]['runner']} runners (`devlab-perf` jobs); runners differ between sessions.")]
     if bname == "llama.cpp":
         L.append("- Margin vs best llama.cpp: (Loom / max(ROCm, Vulkan) - 1) × 100 %, using the available measured "
-                 "tokens/s for each row on this GPU. With only one valid backend, that backend is used; with neither, "
-                 "the margin is not measured. Raw backend values and their measurement sources are retained below and in the table.")
+                 "tokens/s for each row on this GPU. With only one valid backend, that backend is used.")
+    if others or bname != "llama.cpp":
+        L.append("- Other engine margins use (Loom / engine - 1) × 100 % for each row.")
+    L.append("- Raw throughput, roofline ceilings and measurement sources are in [info.json](info.json).")
     if psrc:
         L.append(f"- Measured {text(sessions[primary]['date'])}; device {source_device_text(psrc)}; "
                  f"hrx-loom {sdk_text(psrc['hrx_loom'])}; source: {src_text(psrc)}.")
@@ -768,8 +781,7 @@ def perf_section(L, info, facts, feats, d, g, here, ctx):
                          f" running its OWN model file `{mdl['file']}`" + (f" (sha256 {short(mdl['sha256'])})" if mdl.get("sha256") else "")
                          + ", not this card's GGUF") if mdl.get("file") else "")
                      + "; timed by the client like Loom" + (f"; server arguments `{xb['args']}`" if xb.get("args") else "")
-                     + f"; measured {text(xs['date'])}; source: {src_text(src)}{provenance}. Shown for reference: not in the margin "
-                     "or the win / tie / loss counts.")
+                     + f"; measured {text(xs['date'])}; source: {src_text(src)}{provenance}.")
             for u in xb.get("differs") or []:
                 L.append(f"  - {u}")
             continue
