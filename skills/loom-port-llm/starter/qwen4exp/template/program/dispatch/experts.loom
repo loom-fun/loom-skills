@@ -18,11 +18,11 @@ kernel.decl @expert_down_q8(%workload_count: index) launch(%span_arg: buffer, %i
 
 func.decl pure @expert_gate_input_is_prepacked() -> (i1)
 
-kernel.decl @expert_gate_up_q4k(%workload_count: index) launch(%span_arg: buffer, %input_arg: buffer, %ids_arg: buffer, %gate_weight_arg: buffer, %up_weight_arg: buffer, %output_arg: buffer)
+kernel.decl @expert_gate_up_q4k(%workload_count: index) launch(%span_arg: buffer, %input_arg: buffer, %ids_arg: buffer, %gate_weight_arg: buffer, %up_weight_arg: buffer, %output_arg: buffer, %shared_gate_arg: buffer, %shared_up_arg: buffer, %shared_output_arg: buffer)
 
-kernel.decl @expert_gate_up_q5k(%workload_count: index) launch(%span_arg: buffer, %input_arg: buffer, %ids_arg: buffer, %gate_weight_arg: buffer, %up_weight_arg: buffer, %output_arg: buffer)
+kernel.decl @expert_gate_up_q5k(%workload_count: index) launch(%span_arg: buffer, %input_arg: buffer, %ids_arg: buffer, %gate_weight_arg: buffer, %up_weight_arg: buffer, %output_arg: buffer, %shared_gate_arg: buffer, %shared_up_arg: buffer, %shared_output_arg: buffer)
 
-kernel.decl @expert_gate_up_q8(%workload_count: index) launch(%span_arg: buffer, %input_arg: buffer, %ids_arg: buffer, %gate_weight_arg: buffer, %up_weight_arg: buffer, %output_arg: buffer)
+kernel.decl @expert_gate_up_q8(%workload_count: index) launch(%span_arg: buffer, %input_arg: buffer, %ids_arg: buffer, %gate_weight_arg: buffer, %up_weight_arg: buffer, %output_arg: buffer, %shared_gate_arg: buffer, %shared_up_arg: buffer, %shared_output_arg: buffer)
 
 kernel.decl @expert_input_half(%neural_enabled: i1) launch(%input_arg: buffer, %epoch_arg: buffer, %output_arg: buffer)
 
@@ -47,7 +47,7 @@ kernel.decl @shared_matrix(%workload_count: index) launch(%span: buffer, %input:
 // Each recorded path uses one physical route format for its producer and both
 // contractions. The caller gives exactly one path work for this epoch. All
 // three can therefore share the hidden, down, rank, and route storage.
-command.def @flash_next_routed_experts(%record_rows: index, %active_tokens: index, %layer: index) launch(%parameters: buffer, %span: buffer, %input: buffer, %ids: buffer, %ranks: buffer, %tasks: buffer, %hidden: buffer, %down: buffer) {
+command.def @flash_next_routed_experts(%record_rows: index, %active_tokens: index, %layer: index) launch(%parameters: buffer, %span: buffer, %input: buffer, %ids: buffer, %ranks: buffer, %tasks: buffer, %hidden: buffer, %down: buffer, %shared_hidden: buffer) {
   %tokens = config.get @flash_next.token_count : index
   %c2 = index.constant 2 : index
 
@@ -61,6 +61,8 @@ command.def @flash_next_routed_experts(%record_rows: index, %active_tokens: inde
   %matrix = index.cmp eq, %record_rows, %matrix_rows : index
   %bucketed = index.cmp ne, %record_rows, %c1 : index
   %neural_enabled = index.cmp ne, %active_tokens, %c0 : index
+  %shared_gate_weight = command.parameter %parameters, "blk.{}.ffn_gate_shexp.weight"[%layer] : view<640x80x34xi8>
+  %shared_up_weight = command.parameter %parameters, "blk.{}.ffn_up_shexp.weight"[%layer] : view<640x80x34xi8>
   %routing = scf.if %bucketed -> (buffer) {
     kernel.launch @expert_routes[%neural_enabled](%record_rows, %span, %ids, %ranks, %tasks) : [i1](index, buffer, buffer, buffer, buffer)
     scf.yield %tasks : buffer
@@ -86,7 +88,7 @@ command.def @flash_next_routed_experts(%record_rows: index, %active_tokens: inde
         kernel.launch @expert_bucket_gate_up_q8[%neural_enabled](%input, %routing, %gate_weight, %up_weight, %hidden) : [i1](buffer, buffer, view<512x640x80x34xi8>, view<512x640x80x34xi8>, buffer)
       }
     } else {
-      kernel.launch @expert_gate_up_q8[%active_tokens](%span, %input, %routing, %gate_weight, %up_weight, %hidden) : [index](buffer, buffer, buffer, view<512x640x80x34xi8>, view<512x640x80x34xi8>, buffer)
+      kernel.launch @expert_gate_up_q8[%active_tokens](%span, %input, %routing, %gate_weight, %up_weight, %hidden, %shared_gate_weight, %shared_up_weight, %shared_hidden) : [index](buffer, buffer, buffer, view<512x640x80x34xi8>, view<512x640x80x34xi8>, buffer, view<640x80x34xi8>, view<640x80x34xi8>, buffer)
     }
   } else {
     scf.if %q5_encoding {
@@ -109,7 +111,7 @@ command.def @flash_next_routed_experts(%record_rows: index, %active_tokens: inde
           kernel.launch @expert_bucket_gate_up_q5k[%neural_enabled](%input, %routing, %gate_weight, %up_weight, %hidden) : [i1](buffer, buffer, view<512x640x10x176xi8>, view<512x640x10x176xi8>, buffer)
         }
       } else {
-        kernel.launch @expert_gate_up_q5k[%active_tokens](%span, %input, %routing, %gate_weight, %up_weight, %hidden) : [index](buffer, buffer, buffer, view<512x640x10x176xi8>, view<512x640x10x176xi8>, buffer)
+        kernel.launch @expert_gate_up_q5k[%active_tokens](%span, %input, %routing, %gate_weight, %up_weight, %hidden, %shared_gate_weight, %shared_up_weight, %shared_hidden) : [index](buffer, buffer, buffer, view<512x640x10x176xi8>, view<512x640x10x176xi8>, buffer, view<640x80x34xi8>, view<640x80x34xi8>, buffer)
       }
     } else {
       %gate_weight = command.parameter %parameters, "blk.{}.ffn_gate_exps.weight"[%layer] : view<512x640x10x144xi8>
@@ -131,7 +133,7 @@ command.def @flash_next_routed_experts(%record_rows: index, %active_tokens: inde
           kernel.launch @expert_bucket_gate_up_q4k[%neural_enabled](%input, %routing, %gate_weight, %up_weight, %hidden) : [i1](buffer, buffer, view<512x640x10x144xi8>, view<512x640x10x144xi8>, buffer)
         }
       } else {
-        kernel.launch @expert_gate_up_q4k[%active_tokens](%span, %input, %routing, %gate_weight, %up_weight, %hidden) : [index](buffer, buffer, buffer, view<512x640x10x144xi8>, view<512x640x10x144xi8>, buffer)
+        kernel.launch @expert_gate_up_q4k[%active_tokens](%span, %input, %routing, %gate_weight, %up_weight, %hidden, %shared_gate_weight, %shared_up_weight, %shared_hidden) : [index](buffer, buffer, buffer, view<512x640x10x144xi8>, view<512x640x10x144xi8>, buffer, view<640x80x34xi8>, view<640x80x34xi8>, buffer)
       }
     }
   }
@@ -201,9 +203,9 @@ command.def public @flash_next_experts(%workload_count: index, %layer: index) la
   %ranks = buffer.alloca<global> align(16) %rank_bytes : buffer
   %tasks = buffer.alloca<global> align(16) %task_bytes : buffer
   command.concurrent {
-    command.launch @flash_next_routed_experts[%direct_rows, %direct_count, %layer](%parameters, %span, %input, %ids, %ranks, %tasks, %hidden, %down) : [index, index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
-    command.launch @flash_next_routed_experts[%grouped_rows, %grouped_count, %layer](%parameters, %span, %input, %ids, %ranks, %tasks, %hidden, %down) : [index, index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
-    command.launch @flash_next_routed_experts[%matrix_rows, %matrix_count, %layer](%parameters, %span, %input, %ids, %ranks, %tasks, %hidden, %down) : [index, index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    command.launch @flash_next_routed_experts[%direct_rows, %direct_count, %layer](%parameters, %span, %input, %ids, %ranks, %tasks, %hidden, %down, %shared_hidden) : [index, index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    command.launch @flash_next_routed_experts[%grouped_rows, %grouped_count, %layer](%parameters, %span, %input, %ids, %ranks, %tasks, %hidden, %down, %shared_hidden) : [index, index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    command.launch @flash_next_routed_experts[%matrix_rows, %matrix_count, %layer](%parameters, %span, %input, %ids, %ranks, %tasks, %hidden, %down, %shared_hidden) : [index, index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   %shared_gate_weight = command.parameter %parameters, "blk.{}.ffn_gate_shexp.weight"[%layer] : view<640x80x34xi8>
   %shared_up_weight = command.parameter %parameters, "blk.{}.ffn_up_shexp.weight"[%layer] : view<640x80x34xi8>
@@ -214,9 +216,13 @@ command.def public @flash_next_experts(%workload_count: index, %layer: index) la
   %shared_matrix = index.cmp uge, %workload_count, %shared_threshold : index
   %shared_matrix_count = scf.select %shared_matrix, %workload_count, %none : index
   %shared_dot_count = scf.select %shared_matrix, %none, %workload_count : index
+  // The direct routed gate/up launch also computes the shared gate/up (its
+  // eleventh slot), so the standalone shared launch has no work then.
+  %standalone = index.cmp eq, %direct_count, %none : index
+  %standalone_dot_count = scf.select %standalone, %shared_dot_count, %none : index
   command.concurrent {
     kernel.launch @shared_matrix[%shared_matrix_count](%span, %input, %shared_gate_weight, %shared_up_weight, %shared_hidden) : [index](buffer, buffer, view<640x80x34xi8>, view<640x80x34xi8>, buffer)
-    kernel.launch @shared_gate_up[%shared_dot_count](%span, %input, %shared_gate_weight, %shared_up_weight, %shared_hidden) : [index](buffer, buffer, view<640x80x34xi8>, view<640x80x34xi8>, buffer)
+    kernel.launch @shared_gate_up[%standalone_dot_count](%span, %input, %shared_gate_weight, %shared_up_weight, %shared_hidden) : [index](buffer, buffer, view<640x80x34xi8>, view<640x80x34xi8>, buffer)
   }
   %shared_down_weight_block_size = index.constant 32 : index
   %shared_down_weight_blocks = index.div %hidden_width, %shared_down_weight_block_size : index
