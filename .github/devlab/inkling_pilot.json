@@ -1,0 +1,33 @@
+{
+  "_comment": "Inkling-2-Mini DevLab pilot: (1) idle GPU power/busy/sclk repro for ROCm/hrx-system#3589 across Inkling-2-Mini and Qwen2.5-0.5B-Instruct, (2) 16.5k-token greedy/seeded determinism across 8 fresh server starts, (3) multi-session determinism (c4x5, c8x3, pairs x3).",
+  "card": "loom-fun/unsloth-Inkling-2-Mini-loom",
+  "memory_bytes": "none",
+  "serve_args": ["--pool_backing=fixed"],
+  "variants": [
+    {
+      "name": "idle-inkling",
+      "memory_bytes": "none",
+      "serve_args": ["--pool_backing=fixed"],
+      "steps": ["idle:20:baseline", "idle:30:bare", "idle:30:spin", "idle:30:blocking"]
+    },
+    {
+      "name": "idle-qwen25-05b",
+      "card": "loom-fun/bartowski-Qwen2.5-0.5B-Instruct-loom",
+      "memory_bytes": "none",
+      "serve_args": ["--pool_backing=fixed"],
+      "steps": ["idle:20:baseline", "idle:30:bare", "idle:30:spin", "idle:30:blocking"]
+    },
+    {
+      "name": "det16k-inkling",
+      "memory_bytes": "none",
+      "serve_args": ["--pool_backing=fixed"],
+      "steps": ["det16k:8:16501"]
+    },
+    {
+      "name": "det-multi-inkling",
+      "memory_bytes": "none",
+      "serve_args": ["--pool_backing=fixed"],
+      "steps": ["determinism:4:5", "determinism:8:3", "pairs:3"]
+    }
+  ]
+}
