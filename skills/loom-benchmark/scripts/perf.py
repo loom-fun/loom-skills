@@ -52,6 +52,7 @@ nothing (each engine's default: the behaviour before this flag). The setting is 
 """
 import argparse
 import json
+import os
 import random
 import time
 
@@ -111,7 +112,15 @@ def run(content, max_tokens):
     """-> (prompt_tokens, prefill_tps, decode_tps, completion_tokens); raises OverContext on HTTP 400"""
     msgs = [{"role": "user", "content": content}]
     if a.kind in CLIENT_TIMED:
-        s = stream(U, M, msgs, max_tokens, extra=TH)
+        ts = []; e0 = time.time()
+        s = stream(U, M, msgs, max_tokens, extra=TH, on_token=ts.append)
+        if os.environ.get("PERF_TIMELINE") and len(ts) > 1:   # experiment: stall diagnosis (per-chunk arrival gaps)
+            g = [ts[i + 1] - ts[i] for i in range(len(ts) - 1)]
+            big = [(i, round(x * 1000, 1)) for i, x in enumerate(g) if x > 0.1]
+            with open("timeline.jsonl", "a") as tf:
+                tf.write(json.dumps({"label": a.label, "epoch": e0, "prompt": content[:60], "max_tokens": max_tokens, "ttft": s.get("ttft"),
+                                     "total": s.get("total"), "chunks": len(ts), "max_gap_ms": round(max(g) * 1000, 1),
+                                     "sum_big_gaps_ms": round(sum(x for _, x in big), 1), "big_gaps": big[:200]}) + "\n")
         status, error = s["status"], s.get("error")
     else:
         r = requests.post(U + "/v1/chat/completions", headers=H, json={"messages": msgs, "max_tokens": max_tokens, "temperature": 0, "cache_prompt": False, **TH})

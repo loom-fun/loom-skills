@@ -217,6 +217,7 @@ cleanup() {
   vllm_down
   gufo_down
   [ -n "${PLOG_PID:-}" ] && kill "$PLOG_PID" 2>/dev/null
+  [ -n "${HLOG_PID:-}" ] && kill "$HLOG_PID" 2>/dev/null
   for f in "$LOOM_SERVE_STATE"/*.pid; do [ -f "$f" ] && "$SV/stop.sh" "$(basename "$f" .pid)" >/dev/null 2>&1; done
   "$B/llamacpp_server.sh" --stop "$LLAMA_PORT" >/dev/null 2>&1; VLLM_STATE=$D/vllm-state "$B/vllm_server.sh" --stop "$LLAMA_PORT" >/dev/null 2>&1
   cp "$D"/vllm-state/vllm-*.{log,mem} "$out/" 2>/dev/null
@@ -777,6 +778,14 @@ if [ "${POWER_LOG:-0}" = 1 ]; then   # local evidence of the power mode: package
     ( while :; do p=$(cat "$hw/power1_input" 2>/dev/null || cat "$hw/power1_average" 2>/dev/null); f=$(cat "$hw/freq1_input" 2>/dev/null)
         echo "$(date +%s.%N) ${p:-0} ${f:-0}"; sleep 0.2; done > "$out/power.tsv" ) & PLOG_PID=$!
   else echo "POWER_LOG=1: no amdgpu hwmon with freq1_input" | tee "$out/power_source.txt"; fi
+fi
+if [ "${HOST_LOG:-0}" = 1 ]; then   # experiment: host memory / IO / PSI every 0.5 s (decode stall diagnosis)
+  ( while :; do
+      m=$(awk '/^MemAvailable|^Cached|^Dirty|^AnonPages|^Shmem:/{printf "%s=%s ", $1, $2}' /proc/meminfo)
+      v=$(awk '/^pgmajfault|^pswpin|^pswpout|^pgscan_kswapd|^pgscan_direct|^pgsteal_kswapd|^workingset_refault_file/{printf "%s=%s ", $1, $2}' /proc/vmstat)
+      pi=$(awk '/some/{print $2}' /proc/pressure/io 2>/dev/null); pm=$(awk '/some/{print $2}' /proc/pressure/memory 2>/dev/null)
+      d=$(awk '$3 ~ /^nvme[0-9]+n[0-9]+$/ {r+=$6; w+=$10; io+=$12} END {printf "rd_sect=%d wr_sect=%d io_ms=%d", r, w, io}' /proc/diskstats)
+      echo "$(date +%s.%N) $m$v io_$pi mem_$pm $d"; sleep 0.5; done > "$out/host.tsv" ) & HLOG_PID=$!
 fi
 queue=($steps); qi=0   # a queue, not a fixed list: the step extend:TO:HAVE:ROT appends sessions (ab_extend.py)
 while [ "$qi" -lt "${#queue[@]}" ]; do
