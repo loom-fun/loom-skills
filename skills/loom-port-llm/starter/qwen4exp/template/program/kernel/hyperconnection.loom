@@ -4,6 +4,11 @@
 
 config.decl @flash_next.token_count : %value: index where [range(%value, 1, 32768)]
 
+// Largest packet that takes the int8 (W8A8) prefill HC down route (from 1025
+// rows). Larger packets take the F16 full-K route. Raising it changes which
+// numerics those packets use (each row stays independent of chunking).
+config.decl @flash_next.hc_int8_rows_max : %value: index where [range(%value, 2048, 32768)]
+
 amdgpu.target<gfx11-generic> @flash_next_hc_wave32 {subgroup_size = 32}
 
 func.decl @flash_next_token_count(%epoch: buffer, %capacity: index) -> (index)
@@ -1108,14 +1113,10 @@ func.def inline @hc_injection_publish(%token: index, %stream: index, %lane: inde
   func.return
 }
 
-kernel.def target(@flash_next_hc_wave32) @hc_normalize_inject(%live_rows: index) {
-  %c1 = index.constant 1 : index
-  %units = target.execution.unit.count : index
-  %workers = func.call pure @flash_next_token_workers(%live_rows, %c1, %units) : (index, index, index) -> (index)
-  %threads = index.constant 128 : index
-  kernel.launch.config workgroups(%workers, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
-} launch(%span_arg: buffer, %residual_arg: buffer, %gamma_arg: buffer, %normalized_arg: buffer, %next_weight_arg: buffer, %next_injection_arg: buffer) {
+func.def inline @hc_normalize_inject_body(%scaled: i1, %span_arg: buffer, %residual_arg: buffer, %gamma_arg: buffer, %normalized_arg: buffer, %next_weight_arg: buffer, %next_injection_arg: buffer) {
   %span, %residual, %gamma, %normalized, %next_weight, %next_injection = buffer.assume.noalias %span_arg, %residual_arg, %gamma_arg, %normalized_arg, %next_weight_arg, %next_injection_arg : buffer, buffer, buffer, buffer, buffer, buffer
+  %true = scalar.constant true : i1
+  %materialize = scalar.xori %scaled, %true : i1
   %tokens = config.get @flash_next.token_count : index
   %worker = kernel.workgroup.id<x> : index
   %workers = kernel.workgroup.count<x> : index
@@ -1157,23 +1158,55 @@ kernel.def target(@flash_next_hc_wave32) @hc_normalize_inject(%live_rows: index)
       %unit = vector.mulf %values, %inverse_vector : vector<8xf32>
       %scaled = vector.mulf %unit, %scales : vector<8xf32>
       %packed = vector.fptrunc %scaled : vector<8xf32> to vector<8xbf16>
-      vector.store %packed, %output_view[%token, %stream, %channel] : vector<8xbf16>, view<[%tokens]x4x2560xbf16>
+      scf.if %materialize {
+        vector.store %packed, %output_view[%token, %stream, %channel] : vector<8xbf16>, view<[%tokens]x4x2560xbf16>
+      }
       %next_dots = func.call @hc_injection_chunk(%stream, %channel, %packed, %next_weight, %current_dots) : (index, index, vector<8xbf16>, buffer, vector<4x8xf32>) -> (vector<4x8xf32>)
       scf.yield %next_dots : vector<4x8xf32>
     }
+    // The scaled route publishes this inverse instead of normalized rows;
+    // its consumers rebuild each BF16 value as (residual * inverse) * gamma.
+    scf.if %scaled {
+      %scale_leader = index.constant 0 : index
+      %writes_scale = index.cmp eq, %lane, %scale_leader : index
+      scf.if %writes_scale {
+        %scale_view = buffer.view %normalized[%origin] : buffer -> view<[%tokens]x4xf32>
+        view.store %inverse, %scale_view[%token, %stream] : f32, view<[%tokens]x4xf32>
+      }
+    }
     func.call @hc_injection_publish(%token, %stream, %lane, %dots, %exchange, %next_injection) : (index, index, index, vector<4x8xf32>, buffer, buffer)
   }
-  kernel.return
+  func.return
 }
 
-kernel.def target(@flash_next_hc_wave32) @hc_combine_normalize_inject(%live_rows: index) {
+kernel.def target(@flash_next_hc_wave32) @hc_normalize_inject(%live_rows: index) {
   %c1 = index.constant 1 : index
   %units = target.execution.unit.count : index
   %workers = func.call pure @flash_next_token_workers(%live_rows, %c1, %units) : (index, index, index) -> (index)
   %threads = index.constant 128 : index
   kernel.launch.config workgroups(%workers, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
-} launch(%span_arg: buffer, %residual_arg: buffer, %projected_arg: buffer, %injection_arg: buffer, %gamma_arg: buffer, %output_arg: buffer, %normalized_arg: buffer, %next_weight_arg: buffer, %next_injection_arg: buffer) {
+} launch(%span_arg: buffer, %residual_arg: buffer, %gamma_arg: buffer, %normalized_arg: buffer, %next_weight_arg: buffer, %next_injection_arg: buffer) {
+  %scaled = scalar.constant false : i1
+  func.call @hc_normalize_inject_body(%scaled, %span_arg, %residual_arg, %gamma_arg, %normalized_arg, %next_weight_arg, %next_injection_arg) : (i1, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@flash_next_hc_wave32) @hc_normalize_inject_scaled(%live_rows: index) {
+  %c1 = index.constant 1 : index
+  %units = target.execution.unit.count : index
+  %workers = func.call pure @flash_next_token_workers(%live_rows, %c1, %units) : (index, index, index) -> (index)
+  %threads = index.constant 128 : index
+  kernel.launch.config workgroups(%workers, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%span_arg: buffer, %residual_arg: buffer, %gamma_arg: buffer, %normalized_arg: buffer, %next_weight_arg: buffer, %next_injection_arg: buffer) {
+  %scaled = scalar.constant true : i1
+  func.call @hc_normalize_inject_body(%scaled, %span_arg, %residual_arg, %gamma_arg, %normalized_arg, %next_weight_arg, %next_injection_arg) : (i1, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+func.def inline @hc_combine_normalize_inject_body(%scaled: i1, %span_arg: buffer, %residual_arg: buffer, %projected_arg: buffer, %injection_arg: buffer, %gamma_arg: buffer, %output_arg: buffer, %normalized_arg: buffer, %next_weight_arg: buffer, %next_injection_arg: buffer) {
   %span, %residual, %projected, %injection, %gamma, %output, %normalized, %next_weight, %next_injection = buffer.assume.noalias %span_arg, %residual_arg, %projected_arg, %injection_arg, %gamma_arg, %output_arg, %normalized_arg, %next_weight_arg, %next_injection_arg : buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer
+  %true = scalar.constant true : i1
+  %materialize = scalar.xori %scaled, %true : i1
   %tokens = config.get @flash_next.token_count : index
   %worker = kernel.workgroup.id<x> : index
   %workers = kernel.workgroup.count<x> : index
@@ -1234,12 +1267,48 @@ kernel.def target(@flash_next_hc_wave32) @hc_combine_normalize_inject(%live_rows
       %unit = vector.mulf %values, %inverse_vector : vector<8xf32>
       %scaled = vector.mulf %unit, %scales : vector<8xf32>
       %packed = vector.fptrunc %scaled : vector<8xf32> to vector<8xbf16>
-      vector.store %packed, %output_view[%token, %stream, %channel] : vector<8xbf16>, view<[%tokens]x4x2560xbf16>
+      scf.if %materialize {
+        vector.store %packed, %output_view[%token, %stream, %channel] : vector<8xbf16>, view<[%tokens]x4x2560xbf16>
+      }
       %next_dots = func.call @hc_injection_chunk(%stream, %channel, %packed, %next_weight, %current_dots) : (index, index, vector<8xbf16>, buffer, vector<4x8xf32>) -> (vector<4x8xf32>)
       scf.yield %next_dots : vector<4x8xf32>
     }
+    // The scaled route publishes this inverse instead of normalized rows;
+    // its consumers rebuild each BF16 value as (residual * inverse) * gamma.
+    scf.if %scaled {
+      %scale_leader = index.constant 0 : index
+      %writes_scale = index.cmp eq, %lane, %scale_leader : index
+      scf.if %writes_scale {
+        %scale_view = buffer.view %normalized[%origin] : buffer -> view<[%tokens]x4xf32>
+        view.store %inverse, %scale_view[%token, %stream] : f32, view<[%tokens]x4xf32>
+      }
+    }
     func.call @hc_injection_publish(%token, %stream, %lane, %dots, %exchange, %next_injection) : (index, index, index, vector<4x8xf32>, buffer, buffer)
   }
+  func.return
+}
+
+kernel.def target(@flash_next_hc_wave32) @hc_combine_normalize_inject(%live_rows: index) {
+  %c1 = index.constant 1 : index
+  %units = target.execution.unit.count : index
+  %workers = func.call pure @flash_next_token_workers(%live_rows, %c1, %units) : (index, index, index) -> (index)
+  %threads = index.constant 128 : index
+  kernel.launch.config workgroups(%workers, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%span_arg: buffer, %residual_arg: buffer, %projected_arg: buffer, %injection_arg: buffer, %gamma_arg: buffer, %output_arg: buffer, %normalized_arg: buffer, %next_weight_arg: buffer, %next_injection_arg: buffer) {
+  %scaled = scalar.constant false : i1
+  func.call @hc_combine_normalize_inject_body(%scaled, %span_arg, %residual_arg, %projected_arg, %injection_arg, %gamma_arg, %output_arg, %normalized_arg, %next_weight_arg, %next_injection_arg) : (i1, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@flash_next_hc_wave32) @hc_combine_normalize_inject_scaled(%live_rows: index) {
+  %c1 = index.constant 1 : index
+  %units = target.execution.unit.count : index
+  %workers = func.call pure @flash_next_token_workers(%live_rows, %c1, %units) : (index, index, index) -> (index)
+  %threads = index.constant 128 : index
+  kernel.launch.config workgroups(%workers, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%span_arg: buffer, %residual_arg: buffer, %projected_arg: buffer, %injection_arg: buffer, %gamma_arg: buffer, %output_arg: buffer, %normalized_arg: buffer, %next_weight_arg: buffer, %next_injection_arg: buffer) {
+  %scaled = scalar.constant true : i1
+  func.call @hc_combine_normalize_inject_body(%scaled, %span_arg, %residual_arg, %projected_arg, %injection_arg, %gamma_arg, %output_arg, %normalized_arg, %next_weight_arg, %next_injection_arg) : (i1, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }
 
@@ -1264,7 +1333,7 @@ func.def public pure inline @flash_next_hc_projection_rows(%packet: index, %acti
 
 func.def pure inline @hc_quantized_range() -> (index, index) {
   %lower_exclusive = index.constant 1024 : index
-  %upper_inclusive = index.constant 2048 : index
+  %upper_inclusive = config.get @flash_next.hc_int8_rows_max : index
   func.return %lower_exclusive, %upper_inclusive : index, index
 }
 
@@ -1563,14 +1632,10 @@ kernel.def target(@hc_int8_wave32) @hc_matrix_down_int8(%active_rows: index) {
   kernel.return
 }
 
-kernel.def target(@flash_next_hc_wave32) @hc_normalize_inject_int8(%live_rows: index) {
-  %c1 = index.constant 1 : index
-  %units = target.execution.unit.count : index
-  %workers = func.call pure @flash_next_token_workers(%live_rows, %c1, %units) : (index, index, index) -> (index)
-  %threads = index.constant 128 : index
-  kernel.launch.config workgroups(%workers, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
-} launch(%span_arg: buffer, %residual_arg: buffer, %gamma_arg: buffer, %normalized_arg: buffer, %next_weight_arg: buffer, %next_injection_arg: buffer, %quantized_arg: buffer) {
+func.def inline @hc_normalize_inject_int8_body(%scaled: i1, %span_arg: buffer, %residual_arg: buffer, %gamma_arg: buffer, %normalized_arg: buffer, %next_weight_arg: buffer, %next_injection_arg: buffer, %quantized_arg: buffer) {
   %span, %residual, %gamma, %normalized, %next_weight, %next_injection, %quantized = buffer.assume.noalias %span_arg, %residual_arg, %gamma_arg, %normalized_arg, %next_weight_arg, %next_injection_arg, %quantized_arg : buffer, buffer, buffer, buffer, buffer, buffer, buffer
+  %true = scalar.constant true : i1
+  %materialize = scalar.xori %scaled, %true : i1
   %tokens = config.get @flash_next.token_count : index
   %worker = kernel.workgroup.id<x> : index
   %workers = kernel.workgroup.count<x> : index
@@ -1612,24 +1677,56 @@ kernel.def target(@flash_next_hc_wave32) @hc_normalize_inject_int8(%live_rows: i
       %unit = vector.mulf %values, %inverse_vector : vector<8xf32>
       %scaled = vector.mulf %unit, %scales : vector<8xf32>
       %packed = vector.fptrunc %scaled : vector<8xf32> to vector<8xbf16>
-      vector.store %packed, %output_view[%token, %stream, %channel] : vector<8xbf16>, view<[%end]x4x2560xbf16>
+      scf.if %materialize {
+        vector.store %packed, %output_view[%token, %stream, %channel] : vector<8xbf16>, view<[%end]x4x2560xbf16>
+      }
       func.call @hc_quantize_chunk(%token, %stream, %channel, %packed, %quantized) : (index, index, index, vector<8xbf16>, buffer)
       %next_dots = func.call @hc_injection_chunk(%stream, %channel, %packed, %next_weight, %current_dots) : (index, index, vector<8xbf16>, buffer, vector<4x8xf32>) -> (vector<4x8xf32>)
       scf.yield %next_dots : vector<4x8xf32>
     }
+    // The scaled route publishes this inverse instead of normalized rows;
+    // its consumers rebuild each BF16 value as (residual * inverse) * gamma.
+    scf.if %scaled {
+      %scale_leader = index.constant 0 : index
+      %writes_scale = index.cmp eq, %lane, %scale_leader : index
+      scf.if %writes_scale {
+        %scale_view = buffer.view %normalized[%origin] : buffer -> view<[%tokens]x4xf32>
+        view.store %inverse, %scale_view[%token, %stream] : f32, view<[%tokens]x4xf32>
+      }
+    }
     func.call @hc_injection_publish(%token, %stream, %lane, %dots, %exchange, %next_injection) : (index, index, index, vector<4x8xf32>, buffer, buffer)
   }
-  kernel.return
+  func.return
 }
 
-kernel.def target(@flash_next_hc_wave32) @hc_combine_normalize_inject_int8(%live_rows: index) {
+kernel.def target(@flash_next_hc_wave32) @hc_normalize_inject_int8(%live_rows: index) {
   %c1 = index.constant 1 : index
   %units = target.execution.unit.count : index
   %workers = func.call pure @flash_next_token_workers(%live_rows, %c1, %units) : (index, index, index) -> (index)
   %threads = index.constant 128 : index
   kernel.launch.config workgroups(%workers, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
-} launch(%span_arg: buffer, %residual_arg: buffer, %projected_arg: buffer, %injection_arg: buffer, %gamma_arg: buffer, %output_arg: buffer, %normalized_arg: buffer, %next_weight_arg: buffer, %next_injection_arg: buffer, %quantized_arg: buffer) {
+} launch(%span_arg: buffer, %residual_arg: buffer, %gamma_arg: buffer, %normalized_arg: buffer, %next_weight_arg: buffer, %next_injection_arg: buffer, %quantized_arg: buffer) {
+  %scaled = scalar.constant false : i1
+  func.call @hc_normalize_inject_int8_body(%scaled, %span_arg, %residual_arg, %gamma_arg, %normalized_arg, %next_weight_arg, %next_injection_arg, %quantized_arg) : (i1, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@flash_next_hc_wave32) @hc_normalize_inject_int8_scaled(%live_rows: index) {
+  %c1 = index.constant 1 : index
+  %units = target.execution.unit.count : index
+  %workers = func.call pure @flash_next_token_workers(%live_rows, %c1, %units) : (index, index, index) -> (index)
+  %threads = index.constant 128 : index
+  kernel.launch.config workgroups(%workers, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%span_arg: buffer, %residual_arg: buffer, %gamma_arg: buffer, %normalized_arg: buffer, %next_weight_arg: buffer, %next_injection_arg: buffer, %quantized_arg: buffer) {
+  %scaled = scalar.constant true : i1
+  func.call @hc_normalize_inject_int8_body(%scaled, %span_arg, %residual_arg, %gamma_arg, %normalized_arg, %next_weight_arg, %next_injection_arg, %quantized_arg) : (i1, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+func.def inline @hc_combine_normalize_inject_int8_body(%scaled: i1, %span_arg: buffer, %residual_arg: buffer, %projected_arg: buffer, %injection_arg: buffer, %gamma_arg: buffer, %output_arg: buffer, %normalized_arg: buffer, %next_weight_arg: buffer, %next_injection_arg: buffer, %quantized_arg: buffer) {
   %span, %residual, %projected, %injection, %gamma, %output, %normalized, %next_weight, %next_injection, %quantized = buffer.assume.noalias %span_arg, %residual_arg, %projected_arg, %injection_arg, %gamma_arg, %output_arg, %normalized_arg, %next_weight_arg, %next_injection_arg, %quantized_arg : buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer
+  %true = scalar.constant true : i1
+  %materialize = scalar.xori %scaled, %true : i1
   %tokens = config.get @flash_next.token_count : index
   %worker = kernel.workgroup.id<x> : index
   %workers = kernel.workgroup.count<x> : index
@@ -1690,12 +1787,48 @@ kernel.def target(@flash_next_hc_wave32) @hc_combine_normalize_inject_int8(%live
       %unit = vector.mulf %values, %inverse_vector : vector<8xf32>
       %scaled = vector.mulf %unit, %scales : vector<8xf32>
       %packed = vector.fptrunc %scaled : vector<8xf32> to vector<8xbf16>
-      vector.store %packed, %output_view[%token, %stream, %channel] : vector<8xbf16>, view<[%end]x4x2560xbf16>
+      scf.if %materialize {
+        vector.store %packed, %output_view[%token, %stream, %channel] : vector<8xbf16>, view<[%end]x4x2560xbf16>
+      }
       func.call @hc_quantize_chunk(%token, %stream, %channel, %packed, %quantized) : (index, index, index, vector<8xbf16>, buffer)
       %next_dots = func.call @hc_injection_chunk(%stream, %channel, %packed, %next_weight, %current_dots) : (index, index, vector<8xbf16>, buffer, vector<4x8xf32>) -> (vector<4x8xf32>)
       scf.yield %next_dots : vector<4x8xf32>
     }
+    // The scaled route publishes this inverse instead of normalized rows;
+    // its consumers rebuild each BF16 value as (residual * inverse) * gamma.
+    scf.if %scaled {
+      %scale_leader = index.constant 0 : index
+      %writes_scale = index.cmp eq, %lane, %scale_leader : index
+      scf.if %writes_scale {
+        %scale_view = buffer.view %normalized[%origin] : buffer -> view<[%tokens]x4xf32>
+        view.store %inverse, %scale_view[%token, %stream] : f32, view<[%tokens]x4xf32>
+      }
+    }
     func.call @hc_injection_publish(%token, %stream, %lane, %dots, %exchange, %next_injection) : (index, index, index, vector<4x8xf32>, buffer, buffer)
   }
+  func.return
+}
+
+kernel.def target(@flash_next_hc_wave32) @hc_combine_normalize_inject_int8(%live_rows: index) {
+  %c1 = index.constant 1 : index
+  %units = target.execution.unit.count : index
+  %workers = func.call pure @flash_next_token_workers(%live_rows, %c1, %units) : (index, index, index) -> (index)
+  %threads = index.constant 128 : index
+  kernel.launch.config workgroups(%workers, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%span_arg: buffer, %residual_arg: buffer, %projected_arg: buffer, %injection_arg: buffer, %gamma_arg: buffer, %output_arg: buffer, %normalized_arg: buffer, %next_weight_arg: buffer, %next_injection_arg: buffer, %quantized_arg: buffer) {
+  %scaled = scalar.constant false : i1
+  func.call @hc_combine_normalize_inject_int8_body(%scaled, %span_arg, %residual_arg, %projected_arg, %injection_arg, %gamma_arg, %output_arg, %normalized_arg, %next_weight_arg, %next_injection_arg, %quantized_arg) : (i1, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@flash_next_hc_wave32) @hc_combine_normalize_inject_int8_scaled(%live_rows: index) {
+  %c1 = index.constant 1 : index
+  %units = target.execution.unit.count : index
+  %workers = func.call pure @flash_next_token_workers(%live_rows, %c1, %units) : (index, index, index) -> (index)
+  %threads = index.constant 128 : index
+  kernel.launch.config workgroups(%workers, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%span_arg: buffer, %residual_arg: buffer, %projected_arg: buffer, %injection_arg: buffer, %gamma_arg: buffer, %output_arg: buffer, %normalized_arg: buffer, %next_weight_arg: buffer, %next_injection_arg: buffer, %quantized_arg: buffer) {
+  %scaled = scalar.constant true : i1
+  func.call @hc_combine_normalize_inject_int8_body(%scaled, %span_arg, %residual_arg, %projected_arg, %injection_arg, %gamma_arg, %output_arg, %normalized_arg, %next_weight_arg, %next_injection_arg, %quantized_arg) : (i1, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }
