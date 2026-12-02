@@ -84,6 +84,10 @@ config.def @flash_next.verification_width = 0 : index
 // A short suffix is selected only for a submission smaller than one matrix tile.
 config.def @flash_next.dot_packet = 0 : index
 
+// Decode routed gate/up: chunks per lane kept in flight (1-5; 5 = whole row,
+// 116-120 VGPRs, 12 waves/SIMD; 3 is the deepest that keeps 16 waves/SIMD).
+config.def @flash_next.gate_up_unroll = 3 : %value: index where [range(%value, 1, 5)]
+
 // Text-only composition supplies ordinary token records to shared sequence helpers.
 config.def @runner.qwen38.mixed_inputs = 0 : %value: index where [range(%value, 0, 1)]
 

@@ -2,6 +2,8 @@
 // an activation quantization boundary. Integer codes are exact in BF16; block
 // scale and minimum corrections remain F32 through the subgroup reduction.
 
+config.decl @flash_next.gate_up_unroll : %value: index where [range(%value, 1, 5)]
+
 func.decl @ggml_q4_k_load_chunk16(%weight: buffer, %row_byte_base: offset, %block: index, %group: index, %half: index) -> (vector<16xi8>, f32, f32)
 
 func.decl @ggml_q5_k_load_chunk16(%weight: buffer, %row_byte_base: offset, %block: index, %group: index, %half: index) -> (vector<16xi8>, f32, f32)
@@ -84,6 +86,78 @@ func.def public inline @flash_next_qk_pair_partial(%q5_encoding: i1, %width: ind
       scf.yield %next : vector<2xf32>
     }
     scf.yield %next_sums : vector<2xf32>
+  }
+  %gate = vector.extract %result[0] : vector<2xf32> -> f32
+  %up = vector.extract %result[1] : vector<2xf32> -> f32
+  func.return %gate, %up : f32, f32
+}
+
+// Decode form of the paired gate/up partial with the lane's chunk loop
+// unrolled in groups of @flash_next.gate_up_unroll chunks: a group's weight and
+// activation loads issue before its first dot retires, so one wave keeps that
+// many chunks in flight instead of one memory round trip per chunk (depth 5
+// covers the whole 2560-wide row; smaller depths keep fewer VGPRs live for
+// occupancy). Each lane still visits the same chunks in the same ascending
+// order and adds each contribution to the same accumulator, so the result is
+// bit-identical to flash_next_qk_pair_partial at every depth.
+func.def public inline @flash_next_qk_pair_partial_unrolled(%q5_encoding: i1, %width: index, %token: index, %row: index, %lane_value: index, %stride: index, %input: buffer, %gate_weight: buffer, %up_weight: buffer) -> (f32, f32) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c8 = index.constant 8 : index
+  %c16 = index.constant 16 : index
+  %c256 = index.constant 256 : index
+  %lane = index.assume %lane_value [range(%lane_value, 0, 31)] : index
+  %q4_bytes = index.constant 144 : offset
+  %q5_bytes = index.constant 176 : offset
+  %element_bytes = index.constant 2 : offset
+  %block_bytes = scf.select %q5_encoding, %q5_bytes, %q4_bytes : offset
+  %block_count = index.div %width, %c256 : index
+  %chunks = index.div %width, %c16 : index
+  %rounding = index.sub %stride, %c1 : index
+  %padded = index.add %chunks, %rounding : index
+  %trips = index.div %padded, %stride : index
+  %row_bytes = index.scale %block_count, %block_bytes : index, offset -> offset
+  %weight_origin = index.scale %row, %row_bytes : index, offset -> offset
+  %input_row_bytes = index.scale %width, %element_bytes : index, offset -> offset
+  %input_origin = index.scale %token, %input_row_bytes : index, offset -> offset
+  %input_view = buffer.view %input[%input_origin] : buffer -> view<[%chunks]x16xbf16>
+  %initial_sums = vector.splatf 0.0 : vector<2xf32>
+  %depth = config.get @flash_next.gate_up_unroll : index
+  %group_rounding = index.sub %depth, %c1 : index
+  %group_padded = index.add %trips, %group_rounding : index
+  %groups = index.div %group_padded, %depth : index
+  %result = scf.for %group_index = [%c0 to %groups step %c1](%group_sums = %initial_sums : vector<2xf32>) -> (vector<2xf32>) {
+  %group_result = scf.for %step = [%c0 to %depth step %c1](%sums = %group_sums : vector<2xf32>) -> (vector<2xf32>) unroll schedule(linear) {
+    %trip = index.madd %group_index, %depth, %step : index
+    %chunk_value = index.madd %trip, %stride, %lane : index
+    %in_trips = index.cmp ult, %trip, %trips : index
+    %in_chunks = index.cmp ult, %chunk_value, %chunks : index
+    %live = scalar.andi %in_trips, %in_chunks : i1
+    %next_sums = scf.if %live -> (vector<2xf32>) {
+      %chunk = index.assume %chunk_value [lt(%chunk_value, %chunks)] : index
+      %block = index.div %chunk, %c16 : index
+      %group_index = index.div %chunk, %c2 : index
+      %group = index.rem %group_index, %c8 : index
+      %half = index.rem %chunk, %c2 : index
+      %values = vector.load %input_view[%chunk, 0] : view<[%chunks]x16xbf16> -> vector<16xbf16>
+      %updated = scf.for %projection = [%c0 to %c2 step %c1](%current = %sums : vector<2xf32>) -> (vector<2xf32>) unroll schedule(linear) {
+        %is_gate = index.cmp eq, %projection, %c0 : index
+        %weight = scf.select %is_gate, %gate_weight, %up_weight : buffer
+        %codes, %scale, %minimum = func.call @flash_next_qk_codes(%q5_encoding, %weight, %weight_origin, %block, %group, %half) : (i1, buffer, offset, index, index, index) -> (vector<16xbf16>, f32, f32)
+        %contribution = func.call @flash_next_affine_dot16(%codes, %values, %scale, %minimum) : (vector<16xbf16>, vector<16xbf16>, f32, f32) -> (f32)
+        %prior = vector.extract %current[%projection] : vector<2xf32> -> f32
+        %sum = scalar.addf %prior, %contribution : f32
+        %next = vector.insert %sum into %current[%projection] : f32, vector<2xf32>
+        scf.yield %next : vector<2xf32>
+      }
+      scf.yield %updated : vector<2xf32>
+    } else {
+      scf.yield %sums : vector<2xf32>
+    }
+    scf.yield %next_sums : vector<2xf32>
+  }
+  scf.yield %group_result : vector<2xf32>
   }
   %gate = vector.extract %result[0] : vector<2xf32> -> f32
   %up = vector.extract %result[1] : vector<2xf32> -> f32

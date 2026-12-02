@@ -52,6 +52,52 @@ func.def inline @flash_next_q8_row_dot(%width: index, %input_origin: offset, %sc
   func.return %result : f32
 }
 
+// flash_next_q8_partial with the lane's block loop unrolled (trip count from
+// the constant width and stride; lanes past the last block skip a trip). The
+// lane visits the same blocks in the same order with the same block dot,
+// scale product and F32 accumulation, so the result is bit-identical; all of
+// the lane's block loads can be in flight together.
+func.def public inline @flash_next_q8_partial_unrolled(%width: index, %token: index, %row: index, %lane_value: index, %stride: index, %input: buffer, %weight: buffer) -> (f32) {
+  %c0_index = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %lane = index.assume %lane_value [range(%lane_value, 0, 31)] : index
+  %block_size = index.constant 32 : index
+  %block_bytes = index.constant 34 : offset
+  %scale_bytes = index.constant 2 : offset
+  %element_bytes = index.constant 2 : offset
+  %input_block_bytes = index.constant 64 : offset
+  %blocks = index.div %width, %block_size : index
+  %rounding = index.sub %stride, %c1 : index
+  %padded = index.add %blocks, %rounding : index
+  %trips = index.div %padded, %stride : index
+  %row_bytes = index.scale %blocks, %block_bytes : index, offset -> offset
+  %weight_origin = index.scale %row, %row_bytes : index, offset -> offset
+  %input_row_bytes = index.scale %width, %element_bytes : index, offset -> offset
+  %input_origin = index.scale %token, %input_row_bytes : index, offset -> offset
+  %c0 = scalar.constant 0.0 : f32
+  %result = scf.for %trip = [%c0_index to %trips step %c1](%accumulator = %c0 : f32) -> (f32) unroll schedule(linear) {
+    %block_value = index.madd %trip, %stride, %lane : index
+    %live = index.cmp ult, %block_value, %blocks : index
+    %next = scf.if %live -> (f32) {
+      %block = index.assume %block_value [lt(%block_value, %blocks)] : index
+      %block_delta = index.scale %block, %block_bytes : index, offset -> offset
+      %block_scale = index.add %weight_origin, %block_delta : offset
+      %block_codes = index.add %block_scale, %scale_bytes : offset
+      %codes, %scale = func.call @flash_next_q8_load_block(%block_scale, %block_codes, %weight) : (offset, offset, buffer) -> (vector<32xbf16>, f32)
+      %input_delta = index.scale %block, %input_block_bytes : index, offset -> offset
+      %input_block_origin = index.add %input_origin, %input_delta : offset
+      %dot = func.call @flash_next_q8_block_dot(%input_block_origin, %codes, %input) : (offset, vector<32xbf16>, buffer) -> (f32)
+      %scaled = scalar.mulf %dot, %scale : f32
+      %sum = scalar.addf %accumulator, %scaled : f32
+      scf.yield %sum : f32
+    } else {
+      scf.yield %accumulator : f32
+    }
+    scf.yield %next : f32
+  }
+  func.return %result : f32
+}
+
 func.def public inline @flash_next_q8_dot(%width: index, %input_origin: offset, %weight_origin: offset, %lane: index, %stride: index, %input: buffer, %weight: buffer) -> (f32) {
   %block_bytes = index.constant 34 : offset
   %scale_bytes = index.constant 2 : offset
