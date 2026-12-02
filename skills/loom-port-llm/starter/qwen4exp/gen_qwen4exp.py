@@ -134,11 +134,14 @@ def config_loom(cfg):
     start = text.index("config.def @flash_next.ple.eos")
     end = text.index("\n// ", start)   # the next commented definition after the PLE block
     text = text[:start] + block + text[end:]
-    if "expert_prefill" in cfg:   # routed-expert prefill design (kernel/expert_matrix.loom): 0 original, 1/2 lane-resident
-        design = int(cfg["expert_prefill"])
-        if design not in (0, 1, 2):
-            sys.exit(f"qwen4exp: expert_prefill must be 0, 1 or 2, not {design}")
-        text = re.sub(r"(config\.def @flash_next\.expert_prefill = )\d+", rf"\g<1>{design}", text)
+    # routed-expert prefill (kernel/expert_matrix.loom): expert_prefill 0 original, 1/2 lane-resident, 3 lane-resident
+    # with half the window barriers; expert_prefill_ablate 1 drops those barriers (TIMING ONLY: wrong results)
+    for key, allowed in (("expert_prefill", (0, 1, 2, 3)), ("expert_prefill_ablate", (0, 1))):
+        if key in cfg:
+            value = int(cfg[key])
+            if value not in allowed:
+                sys.exit(f"qwen4exp: {key} must be one of {allowed}, not {value}")
+            text = re.sub(rf"(config\.def @flash_next\.{key} = )\d+", rf"\g<1>{value}", text)
     return text
 
 

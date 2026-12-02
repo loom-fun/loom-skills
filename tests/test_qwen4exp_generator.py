@@ -84,7 +84,11 @@ class Qwen4expGenerator(unittest.TestCase):
         self.assertIn("config.def @flash_next.expert_prefill = 2 :", gen_qwen4exp.config_loom(cfg))
         cfg["expert_prefill"] = 0
         self.assertIn("config.def @flash_next.expert_prefill = 0 :", gen_qwen4exp.config_loom(cfg))
-        cfg["expert_prefill"] = 3
+        cfg["expert_prefill"], cfg["expert_prefill_ablate"] = 3, 1
+        text = gen_qwen4exp.config_loom(cfg)
+        self.assertIn("config.def @flash_next.expert_prefill = 3 :", text)
+        self.assertIn("config.def @flash_next.expert_prefill_ablate = 1 :", text)
+        cfg["expert_prefill"] = 4
         with self.assertRaises(SystemExit):
             gen_qwen4exp.config_loom(cfg)
 

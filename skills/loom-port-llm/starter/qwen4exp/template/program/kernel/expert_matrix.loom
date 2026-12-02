@@ -68,41 +68,70 @@ func.decl @expert_block_gate(%q8: i1, %q5: i1, %input: buffer, %tasks: buffer, %
 
 func.decl @expert_down_stream(%q8: i1, %input: buffer, %tasks: buffer, %weight: buffer, %output: buffer)
 
-func.decl @expert_lane_gate(%q8: i1, %q5: i1, %one_lane: i1, %input: buffer, %tasks: buffer, %weight: buffer, %up_weight: buffer, %output: buffer)
+func.decl @expert_lane_gate(%q8: i1, %q5: i1, %one_lane: i1, %ablate: i1, %input: buffer, %tasks: buffer, %weight: buffer, %up_weight: buffer, %output: buffer)
 
-func.decl @expert_lane_down(%q8: i1, %one_lane: i1, %input: buffer, %tasks: buffer, %weight: buffer, %output: buffer)
+func.decl @expert_lane_gate_wide(%q8: i1, %q5: i1, %ablate: i1, %input: buffer, %tasks: buffer, %weight: buffer, %up_weight: buffer, %output: buffer)
+
+func.decl @expert_lane_down(%q8: i1, %one_lane: i1, %ablate: i1, %input: buffer, %tasks: buffer, %weight: buffer, %output: buffer)
+
+func.decl @expert_lane_down_double(%q8: i1, %ablate: i1, %input: buffer, %tasks: buffer, %weight: buffer, %output: buffer)
 
 // Routed-expert prefill design for 128-row records: 0 keeps the BF16 hidden
 // rows and LDS-staged down weights (@expert_block_gate, @expert_down_stream);
 // 1 and 2 use the lane-resident pair (@expert_lane_gate, @expert_lane_down)
-// with F16 hidden rows, 2 with the gfx1151 single-reading-lane exchange.
+// with F16 hidden rows, 2 with the gfx1151 single-reading-lane exchange;
+// 3 is design 2 with K128 gate windows and double-buffered down windows
+// (@expert_lane_gate_wide, @expert_lane_down_double), half the barriers.
 // Gate and down of one record table always use the same design.
-config.decl @flash_next.expert_prefill : %value: index where [range(%value, 0, 2)]
+config.decl @flash_next.expert_prefill : %value: index where [range(%value, 0, 3)]
+
+// TIMING ONLY, WRONG RESULTS: 1 removes the K-window barriers of designs 1-3,
+// so waves race on the shared activation stage. It prices the barriers in a
+// profile; never serve or gate a package built with it.
+config.decl @flash_next.expert_prefill_ablate : %value: index where [range(%value, 0, 1)]
 
 func.def inline @expert_prefill_gate(%q8: i1, %q5: i1, %input: buffer, %tasks: buffer, %weight: buffer, %up_weight: buffer, %output: buffer) {
   %design = config.get @flash_next.expert_prefill : index
+  %ablation = config.get @flash_next.expert_prefill_ablate : index
   %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
   %c2 = index.constant 2 : index
+  %c3 = index.constant 3 : index
+  %ablate = index.cmp eq, %ablation, %c1 : index
   %original = index.cmp eq, %design, %c0 : index
+  %wide = index.cmp eq, %design, %c3 : index
   scf.if %original {
     func.call @expert_block_gate(%q8, %q5, %input, %tasks, %weight, %up_weight, %output) : (i1, i1, buffer, buffer, buffer, buffer, buffer)
   } else {
-    %one_lane = index.cmp eq, %design, %c2 : index
-    func.call @expert_lane_gate(%q8, %q5, %one_lane, %input, %tasks, %weight, %up_weight, %output) : (i1, i1, i1, buffer, buffer, buffer, buffer, buffer)
+    scf.if %wide {
+      func.call @expert_lane_gate_wide(%q8, %q5, %ablate, %input, %tasks, %weight, %up_weight, %output) : (i1, i1, i1, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      %one_lane = index.cmp eq, %design, %c2 : index
+      func.call @expert_lane_gate(%q8, %q5, %one_lane, %ablate, %input, %tasks, %weight, %up_weight, %output) : (i1, i1, i1, i1, buffer, buffer, buffer, buffer, buffer)
+    }
   }
   func.return
 }
 
 func.def inline @expert_prefill_down(%q8: i1, %input: buffer, %tasks: buffer, %weight: buffer, %output: buffer) {
   %design = config.get @flash_next.expert_prefill : index
+  %ablation = config.get @flash_next.expert_prefill_ablate : index
   %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
   %c2 = index.constant 2 : index
+  %c3 = index.constant 3 : index
+  %ablate = index.cmp eq, %ablation, %c1 : index
   %original = index.cmp eq, %design, %c0 : index
+  %double = index.cmp eq, %design, %c3 : index
   scf.if %original {
     func.call @expert_down_stream(%q8, %input, %tasks, %weight, %output) : (i1, buffer, buffer, buffer, buffer)
   } else {
-    %one_lane = index.cmp eq, %design, %c2 : index
-    func.call @expert_lane_down(%q8, %one_lane, %input, %tasks, %weight, %output) : (i1, i1, buffer, buffer, buffer, buffer)
+    scf.if %double {
+      func.call @expert_lane_down_double(%q8, %ablate, %input, %tasks, %weight, %output) : (i1, i1, buffer, buffer, buffer, buffer)
+    } else {
+      %one_lane = index.cmp eq, %design, %c2 : index
+      func.call @expert_lane_down(%q8, %one_lane, %ablate, %input, %tasks, %weight, %output) : (i1, i1, i1, buffer, buffer, buffer, buffer)
+    }
   }
   func.return
 }
