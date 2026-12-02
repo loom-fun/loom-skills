@@ -235,16 +235,16 @@ if start("stock"):
     start("stock2")
     filter_verdict("A_pull_loom_stock", LOOM)
 
-stop()
-phase_d("D_fixed", ["--pool_backing=fixed"])
-phase_d("D_default", [])
-
 # ---- C. filtering off: pull, load, chat
 if start("nofilter"):
     rec("C_config_set", **cli(["config", "set", "disable_model_filtering=true"], timeout=60))
     start("nofilter2")
     r = cli(["pull", LOOM], timeout=4 * 3600)
     rec("C_pull_loom", **r)
+    stop()
+    phase_d("D_fixed", ["--pool_backing=fixed"])
+    phase_d("D_default", [])
+    start("nofilter3")
     samples = []
     done = threading.Event()
 
