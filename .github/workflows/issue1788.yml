@@ -1,0 +1,55 @@
+name: issue1788
+# Reproduce loom-skills issue #1788 (Qwen3.5-2B on Loom via Lemonade, Windows) on AMD DevLab Dispatch Windows Strix
+# Halo runners: hrx-loom 0.2.0 with the package's v0.2.0 tag (what Lemonade 2026.49.0 fetches) and hrx-loom 0.3.0
+# with main, each beside llama.cpp Vulkan b12633 on the same runner. Runs on a push to an issue1788/** branch.
+on:
+  push:
+    branches: ["issue1788/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue1788-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  repro:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {sdk: "0.2.0", rev: "v0.2.0"}
+          - {sdk: "0.3.0", rev: "main"}
+    name: hrx-loom ${{ matrix.sdk }} / package ${{ matrix.rev }}
+    runs-on: [windows, strix-halo, devlab-dispatch]
+    timeout-minutes: 300
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      HF_HUB_DOWNLOAD_TIMEOUT: "120"
+      HF_HUB_ETAG_TIMEOUT: "60"
+      PYTHONUTF8: "1"
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/issue1788
+      - name: repro
+        run: |
+          python --version
+          python .github/issue1788/issue1788.py "${{ matrix.sdk }}" "${{ matrix.rev }}" "$env:RUNNER_TEMP\i1788-out"
+          if ($LASTEXITCODE -ne 0) { throw "issue1788 exited $LASTEXITCODE" }
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue1788-sdk${{ matrix.sdk }}
+          path: ${{ runner.temp }}/i1788-out
+          retention-days: 30
+      - name: clean up
+        if: always()
+        run: |
+          Stop-Process -Name loom-serve,llama-server -Force -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force "$env:RUNNER_TEMP\i1788-work","$env:RUNNER_TEMP\i1788-out" -ErrorAction SilentlyContinue
