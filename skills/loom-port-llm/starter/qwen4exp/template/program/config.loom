@@ -88,7 +88,7 @@ config.def @flash_next.hc_down_schedule = 0 : index
 // (hc_matrix_down_half), 1 64x160 split tiles (four workgroups per WGP instead
 // of two), 2 128x320 tall tiles (half the weight dequantization per MMA).
 // All three produce the same bits.
-config.def @flash_next.hc_prefill_down = 1 : index
+config.def @flash_next.hc_prefill_down = 2 : index
 
 // Decode HC mixers (packets of at most four rows); every design is bit-identical
 // to the per-block base kernels. hc_decode_down: 0 is the base down/inject,
