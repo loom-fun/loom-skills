@@ -2615,7 +2615,11 @@ func.def public @encode_epoch(%control_state: buffer, %plan: buffer, %inputs: bu
         view.store %min_p, %penalty_view[3] : f32, view<4xf32>
       }
     } else {
+      // No record for this row (cannot happen once prepare / resize_state size the table): greedy, no top_p / top_k.
       view.store %c0, %packet[2] : i32, view<9xi32>
+      view.store %c0, %packet[5] : i32, view<9xi32>
+      view.store %c0, %packet[7] : i32, view<9xi32>
+      view.store %c0, %packet[8] : i32, view<9xi32>
     }
   }
   %media_count = scalar.addi %first_media_count, %next_media_count : i32
