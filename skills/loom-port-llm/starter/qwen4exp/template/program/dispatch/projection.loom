@@ -20,6 +20,8 @@ kernel.decl @flash_next_alpha_beta_matrix(%active_rows: index) launch(%span_arg:
 
 func.decl pure @flash_next_coefficient_rows(%rows: index) -> (index, index)
 
+func.decl pure @flash_next_gdn_decode_fused(%workload_count: index) -> (i1)
+
 func.def public pure inline @gdn_projection_rows(%workload_count: index) -> (index, index, index) {
   %c0 = index.constant 0 : index
   %dot_limit = index.constant 64 : index
@@ -67,6 +69,10 @@ command.def public @flash_next_gdn_attention(%workload_count: index, %span_count
   %z_weight_shaped = view.refine %z_weight : view<6144x80x34xi8> -> view<[%value_width]x[%z_weight_blocks]x34xi8>
   %dense_weight_layout0 = scalar.constant true : i1
   template.apply<@flash_next.project_dense_q8>(%dense_weight_layout0, %workload_count, %hidden, %value_width, %z_weight_blocks, %span, %input, %z_weight_shaped, %z) : (i1, index, index, index, index, buffer, buffer, view<[%value_width]x[%z_weight_blocks]x34xi8>, buffer)
+  // The fused GDN decode (kernel/gdn_decode.loom) projects alpha/beta itself.
+  %decode_fused = func.call pure @flash_next_gdn_decode_fused(%workload_count) : (index) -> (i1)
+  %no_rows = index.constant 0 : index
+  %coefficient_rows = scf.select %decode_fused, %no_rows, %workload_count : index
   // The latency-bound alpha/beta dot warms the head of the QKV weight read next.
   %qkv_weight = command.parameter %parameters, "blk.{}.attn_qkv.weight"[%layer] : view<10240x80x34xi8>
   %qkv_head = index.constant 16 : index
@@ -76,7 +82,7 @@ command.def public @flash_next_gdn_attention(%workload_count: index, %span_count
   %sink = buffer.alloca<global> align(16) %sink_bytes : buffer
   command.concurrent {
     kernel.launch @flash_next_prefetch[%qkv_chunks](%first_chunk, %qkv_weight, %sink) : [index](index, view<10240x80x34xi8>, buffer)
-    command.launch @gdn_project_alpha_beta[%workload_count](%span, %input, %alpha_weight, %beta_weight, %alpha, %beta) : [index](buffer, buffer, view<48x2560xf32>, view<48x2560xf32>, buffer, buffer)
+    command.launch @gdn_project_alpha_beta[%coefficient_rows](%span, %input, %alpha_weight, %beta_weight, %alpha, %beta) : [index](buffer, buffer, view<48x2560xf32>, view<48x2560xf32>, buffer, buffer)
   }
   command.launch @flash_next_gdn_state[%workload_count, %span_count, %layer, %state_origin](%parameters, %span, %rows, %input, %z, %alpha, %beta, %arena, %gated, %capture) : [index, index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   %output_weight_block_size = index.constant 32 : index

@@ -4,6 +4,8 @@
 
 config.decl @flash_next.token_count : %value: index where [range(%value, 1, 32768)]
 
+func.decl @flash_next_gdn_decode_clear(%counter_words: index, %thread: index, %counters: buffer)
+
 func.decl @flash_next_q8_projection_partial(%prepared: i1, %width: index, %group_size: index, %batch_size: index, %first: index, %end: index, %row: index, %lane: index, %stride: index, %input: buffer, %weight: buffer) -> (vector<[%group_size]xf32>)
 
 // GDN QKV consumes four-channel Q8 scale/code planes. Each workgroup shares
@@ -26,8 +28,8 @@ kernel.def target(@flash_next_qkv_wave32) @flash_next_project_qkv(%active_rows: 
   %padded = index.add %active_rows, %c31 : index
   %batches = index.div %padded, %c32 : index
   kernel.launch.config workgroups(%channels, %batches, %c1) workgroup_size(%threads, %c1, %c1) : index
-} launch(%row_capacity: index, %output_width: index, %span_arg: buffer, %input_arg: buffer, %weight_arg: buffer, %output_arg: buffer) {
-  %span, %input, %weight, %output = buffer.assume.noalias %span_arg, %input_arg, %weight_arg, %output_arg : buffer, buffer, buffer, buffer
+} launch(%row_capacity: index, %output_width: index, %counter_words: index, %span_arg: buffer, %input_arg: buffer, %weight_arg: buffer, %output_arg: buffer, %counter_arg: buffer) {
+  %span, %input, %weight, %output, %counters = buffer.assume.noalias %span_arg, %input_arg, %weight_arg, %output_arg, %counter_arg : buffer, buffer, buffer, buffer, buffer
   %inputs = index.constant 2560 : index
   %outputs = index.assume %output_width [range(%output_width, 4, 262144), multiple_of(%output_width, 4)] : index
   %tokens = index.assume %row_capacity [range(%row_capacity, 1, 32768)] : index
@@ -40,7 +42,16 @@ kernel.def target(@flash_next_qkv_wave32) @flash_next_project_qkv(%active_rows: 
   %end = index.assume %count_value [range(%count_value, 0, %tokens)] : index
   %group = kernel.workgroup.id<x> : index
   %batch = kernel.workgroup.id<y> : index
+  %c0_clear = index.constant 0 : index
   %workitem = kernel.workitem.id<x> : index
+  // Workgroup zero clears the fused GDN decode's arrival counters (none when
+  // the chain kernels run). The fused launch follows this one in the stream.
+  %first_group = index.cmp eq, %group, %c0_clear : index
+  %first_batch = index.cmp eq, %batch, %c0_clear : index
+  %clears = scalar.andi %first_group, %first_batch : i1
+  scf.if %clears {
+    func.call @flash_next_gdn_decode_clear(%counter_words, %workitem, %counters) : (index, index, buffer)
+  }
   %wave = kernel.subgroup.id : index
   %lane = kernel.subgroup.lane.id : index
   %c0 = index.constant 0 : index

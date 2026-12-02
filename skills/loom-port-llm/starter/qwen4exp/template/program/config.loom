@@ -137,6 +137,11 @@ config.def @flash_next.hc_int8_rows_max = 2048 : index
 // replicated operand halves, 2 the same with the gfx1151 single-reading-lane exchange.
 config.def @flash_next.expert_prefill = 2 : %value: index where [range(%value, 0, 2)]
 
+// GDN decode (kernel/gdn_decode.loom): packets of at most this many rows run the
+// convolution, alpha/beta projection, recurrence and gated norm of a layer as one
+// launch, bit-identical to the four-kernel chain it replaces. 0 keeps the chain.
+config.def @flash_next.gdn_decode_rows = 4 : %value: index where [range(%value, 0, 31)]
+
 // Zero removes speculative publication and capture from ordinary target stages.
 config.def @flash_next.verification_width = 0 : index
 
