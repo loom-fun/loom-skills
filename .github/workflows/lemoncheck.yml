@@ -1,0 +1,50 @@
+name: lemoncheck
+# Does Lemonade (embeddable Windows build of lemonade-sdk/lemonade PR #4312) list, pull, load and chat with
+# Qwen3.8-Flash-Next-Loom on a Windows Strix Halo DevLab runner? (.github/lemoncheck/lemoncheck.py)
+on:
+  push:
+    branches: ["lemoncheck/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lemoncheck-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: [windows, strix-halo, devlab-dispatch]
+    timeout-minutes: 360
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      HF_HUB_DOWNLOAD_TIMEOUT: "120"
+      PYTHONUTF8: "1"
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/lemoncheck
+      - name: lemoncheck
+        run: |
+          python .github/lemoncheck/lemoncheck.py "$env:RUNNER_TEMP\lemoncheck-out"
+          if ($LASTEXITCODE -ne 0) { throw "lemoncheck exited $LASTEXITCODE" }
+      - name: summary
+        if: always()
+        run: |
+          $f = "$env:RUNNER_TEMP\lemoncheck-out\result.json"
+          if (Test-Path $f) { '```json' >> $env:GITHUB_STEP_SUMMARY; (Get-Content $f -Raw) >> $env:GITHUB_STEP_SUMMARY; '```' >> $env:GITHUB_STEP_SUMMARY }
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lemoncheck
+          path: ${{ runner.temp }}/lemoncheck-out
+          retention-days: 30
+      - name: clean up
+        if: always()
+        run: |
+          Get-Process lemond,loom-serve -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force "$env:RUNNER_TEMP\lemoncheck-work" -ErrorAction SilentlyContinue
