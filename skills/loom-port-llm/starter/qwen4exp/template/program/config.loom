@@ -107,14 +107,14 @@ config.def @flash_next.hc_prefetch_bytes = 1048576 : %value: index where [range(
 // ffn_shared_overlap: 1 runs the shared expert's gate/up beside the router
 // projection and its down beside the top-10 selection (same kernels, same
 // operands, independent outputs); 0 runs both after the routed experts.
-config.def @flash_next.decode_prefetch = 1 : %value: index where [range(%value, 0, 1)]
+config.def @flash_next.decode_prefetch = 0 : %value: index where [range(%value, 0, 1)]
 
 config.def @flash_next.ffn_shared_overlap = 1 : %value: index where [range(%value, 0, 1)]
 
 // route_prefetch: 64 KiB chunks of each selected expert's gate and up matrix
 // read beside route_top10 in one-token packets by workgroups that repeat the
 // selection (expert_route_prefetch); 0 is off.
-config.def @flash_next.route_prefetch = 1 : %value: index where [range(%value, 0, 4)]
+config.def @flash_next.route_prefetch = 0 : %value: index where [range(%value, 0, 4)]
 
 // Prefill (matrix-route, above 64 rows) HC mixers: 1 publishes the residual and
 // one F32 inverse RMS per token and stream, and the down/up GEMMs rebuild the
