@@ -497,7 +497,9 @@ func.def @tool_printed(%tool: buffer) -> (buffer) {
   } else {
     scf.yield %tool : buffer
   }
-  func.return %result : buffer
+  %compacted = func.call @compact(%result) : (buffer) -> (buffer)
+  %spaced = func.call @json_spaced(%compacted) : (buffer) -> (buffer)
+  func.return %spaced : buffer
 }
 
 func.def @tools_body(%tools: buffer, %tool_fields: buffer, %tool_count: i64) -> (buffer) {

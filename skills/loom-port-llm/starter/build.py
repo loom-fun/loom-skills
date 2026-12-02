@@ -430,15 +430,6 @@ def patch_history_close(text):
                "          %open_value = global.load @think_open : buffer\n          %open = scf.select %has_thought, %open_value, %empty : buffer\n")
 
 
-def patch_tools_compact(text):
-    """control.loom for templates that print each tool definition as compact JSON (tojson with separators ',' ':';
-    chat.tools_compact, Spark-X2.6): the host json codec compacts the request's tool JSON. Other packages unchanged."""
-    old = "    %printed = func.call @tool_printed(%value) : (buffer) -> (buffer)\n"
-    assert text.count(old) == 1
-    return text.replace(old, "    %printed_raw = func.call @tool_printed(%value) : (buffer) -> (buffer)\n"
-                              "    %printed = func.call @compact(%printed_raw) : (buffer) -> (buffer)\n")
-
-
 def patch_role_suffixes(text):
     """control.loom for templates that close each role with its own tag (chat.system_suffix / chat.assistant_suffix,
     Laguna: '</system>\n', '</assistant>\n'; chat.suffix closes user messages): system blocks (chat_begin and later
@@ -577,11 +568,8 @@ def patch_tools_compact(text):
     """control.loom for templates that print each tool definition as compact JSON (tojson with separators ',' ':';
     chat.tools_compact): tool_printed compacts it with the host json codec. Without the field control.loom is unchanged."""
     assert not chat.get("tools_indent"), "tools_compact with tools_indent"
-    return sub(text, "  func.return %result : buffer\n}\n\nfunc.def @tools_body(", """  %compacted = func.call @compact(%result) : (buffer) -> (buffer)
-  func.return %compacted : buffer
-}
-
-func.def @tools_body(""")
+    return sub(text, "  %spaced = func.call @json_spaced(%compacted) : (buffer) -> (buffer)\n  func.return %spaced : buffer\n",
+               "  func.return %compacted : buffer\n")
 
 
 def patch_default_system_tools(text):
@@ -691,12 +679,9 @@ def patch_json_chat(text):
   %kept = scalar.andi %state, %mask : i64
 """)
     if chat.get("tools_indent"):   # tools printed like tojson(indent=N): compacted, then re-indented
-        text = sub(text, "  func.return %result : buffer\n}\n\nfunc.def @tools_body(", """  %compacted = func.call @compact(%result) : (buffer) -> (buffer)
-  %indented = func.call @json_indent(%compacted) : (buffer) -> (buffer)
+        text = sub(text, "  %spaced = func.call @json_spaced(%compacted) : (buffer) -> (buffer)\n  func.return %spaced : buffer\n", """  %indented = func.call @json_indent(%compacted) : (buffer) -> (buffer)
   func.return %indented : buffer
-}
-
-func.def @tools_body(""")
+""")
     if chat.get("tool_content_json"):   # tool results printed as JSON strings (tojson), untrimmed
         text = sub(text, "      %value = func.call @join4(%open, %item_prefix, %text, %item_suffix) : (buffer, buffer, buffer, buffer) -> (buffer)\n",
                    """      %tool_json = func.call @json_quote(%raw_text) : (buffer) -> (buffer)

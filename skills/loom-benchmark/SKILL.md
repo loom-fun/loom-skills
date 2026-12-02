@@ -175,6 +175,10 @@ $T "$S/sampling_check.py" $P http://127.0.0.1:8160 --llama http://127.0.0.1:8130
   - `render_ok`: Loom's `/v1/chat/completions/input_tokens` equals the token count
     of the template-exact rendering (`chat_probe.simulate`, verified against the
     Jinja template). A mismatch is a control-program bug.
+  - `serialization_ok`: the same request with compact JSON (`","` `":"`, as httpx 0.28+ and so the OpenAI
+    Python SDK send it) counts the same `input_tokens` (also through the SDK when `openai` is installed)
+    and gives the same greedy reply. A chat program that prints tool definitions with the client's
+    whitespace fails it (#1795).
   - `reuse_ok`: inside a tool loop, `cached_tokens` covers ≥ 80 % of the previous
     prompt + completion (history reuse works, including recurrent state). Required when the template
     keeps that history: it is a prefix of this prompt, or (output not verified by the golden) agrees with

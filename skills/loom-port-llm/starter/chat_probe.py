@@ -710,6 +710,36 @@ def derive(template_text, bos="", eos=""):
     return chat, notes
 
 
+def json_spaced(text):
+    """Python twin of control.loom's @json_spaced: compact JSON -> json.dumps spacing (", " and ": " outside strings)."""
+    out, inside, escape = [], False, False
+    for ch in text:
+        out.append(ch)
+        if inside:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                inside = False
+        elif ch == '"':
+            inside = True
+        elif ch in ",:":
+            out.append(" ")
+    return "".join(out)
+
+
+def print_tool(tool, seps, indent):
+    """One tool definition as control.loom prints it: the request's JSON is compacted (the host json codec) and then re-spaced
+    like tojson, kept compact (tools_compact) or re-indented (tools_indent), so the prompt does not depend on the whitespace
+    the client sent (the OpenAI SDK sends compact JSON, requests/json.dumps spaced). Equals json.dumps(tool, ensure_ascii=False,
+    separators=seps, indent=indent), which verify() checks against the template."""
+    compact = json.dumps(tool, ensure_ascii=False, separators=(",", ":"))
+    if indent:
+        return json.dumps(json.loads(compact), ensure_ascii=False, indent=indent)
+    return compact if seps else json_spaced(compact)
+
+
 def simulate(chat, messages, tools=None, gen=False, enable_thinking=None, reasoning_effort=None):
     """Python model of control.loom's rendering (chat_begin + chat_message + chat_end)."""
     tools = None if chat.get("call_format") == "none" else tools   # a chat-only block ignores tools, as its template does
@@ -736,8 +766,8 @@ def simulate(chat, messages, tools=None, gen=False, enable_thinking=None, reason
     system_lead = chat.get("system_lead", "")   # the default prompt that always opens the first system block
     if tools:
         seps = (",", ":") if chat.get("tools_compact") else None
-        declare = xml_tool if chat.get("tools_format") == "xml" else lambda t: json.dumps(
-            t["function"] if chat["tools_function_only"] else t, ensure_ascii=False, separators=seps, indent=chat.get("tools_indent"))
+        declare = xml_tool if chat.get("tools_format") == "xml" else lambda t: print_tool(
+            t["function"] if chat["tools_function_only"] else t, seps, chat.get("tools_indent"))
         printed = chat.get("tool_separator", "").join(chat["tool_line_prefix"] + declare(t) for t in tools)
         tb = chat["tools_prefix"] + printed + chat["tools_suffix"]
         sep = chat["tools_system_separator"] if body else ""
@@ -885,11 +915,21 @@ def py_value(v):
 TYPED_CALL = {"name": "get_weather", "arguments": {"city": "O'Hare \\ \"x\"\nline", "days": 3, "ratio": 0.5, "flag": True,
                                                    "off": False, "none": None, "tags": ["a", 1], "opts": {"k": "v", "n": [1, 2]}}}
 
+# Strings holding the JSON separators, quotes, backslashes and non-ASCII text: the client's whitespace must not leak into
+# them and the re-spacing must not touch them (tojson prints them as is, ensure_ascii off).
+AWKWARD_TOOLS = [
+    {"type": "function", "function": {"name": "lookup", "description": 'Find "a, b: c" in \\ paths, caf\u00e9 \u4e2d\u6587 \U0001f600, \\" end',
+     "parameters": {"type": "object", "properties": {"z,key": {"type": "string", "description": "x:y, z"},
+                                                    "a": {"type": "array", "items": {"enum": ["p,q", "r:s", ""]}}},
+                    "required": ["z,key"]}}},
+]
+
 CONVERSATIONS = [
     ("chat", [{"role": "user", "content": "Hi there"}], None),
     ("system + multi-turn", [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "One"},
                              {"role": "assistant", "content": "Two"}, {"role": "user", "content": "Three"}], None),
     ("tools", [{"role": "user", "content": "Weather in Paris?"}], TOOLS),
+    ("tools with awkward strings", [{"role": "user", "content": "Find it"}], AWKWARD_TOOLS),
     ("system + tools", [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Weather?"}], TOOLS),
     ("agent loop", [{"role": "system", "content": "You are an agent."}, {"role": "user", "content": "Weather in Paris?"},
                     calls_msg("", [{"name": "get_weather", "arguments": {"city": "Paris"}}], reasoning="Need the tool."),

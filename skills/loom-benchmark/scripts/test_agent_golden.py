@@ -175,4 +175,29 @@ for name, raw, alts, gold, tops, want, passes in rebuild_cases:
     ok = chosen == want and ids == CharP.ids(want) and accepted == passes
     bad += not ok
     print(("ok  " if ok else "FAIL"), name, "->", chosen, accepted)
+# Serialization check (#1795): a server that prints tool definitions with the client's whitespace fails it, one that does not passes.
+import agent_golden as ag  # noqa: E402
+
+
+def fake_server(respace):
+    """post() of a server whose prompt is 12,143 tokens for compact JSON and 13,100 for spaced JSON unless RESPACE (the fix)."""
+    def post(url, body, path="/v1/chat/completions", compact=False):
+        short = compact and not respace
+        if path.endswith("input_tokens"):
+            return {"input_tokens": 12143 if short else 13100}
+        return {"choices": [{"message": {"content": "other" if short else "calling", "tool_calls": []}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 13100, "completion_tokens": 3}}
+    return post
+
+
+reply = {"choices": [{"message": {"content": "calling", "tool_calls": []}, "finish_reason": "stop"}],
+         "usage": {"prompt_tokens": 13100, "completion_tokens": 3}}
+for fixed in (False, True):
+    ag.post, ag.sdk_input_tokens = fake_server(fixed), lambda url, body: None
+    got = ag.check_serialization("", {}, reply, 16, 13100)
+    ok = got["serialization_ok"] == fixed
+    print("ok  " if ok else "FAIL", "serialization check, chat program", "with" if fixed else "without", "the respacing ->", got["serialization_ok"])
+    bad += not ok
+
 sys.exit(1 if bad else 0)
+

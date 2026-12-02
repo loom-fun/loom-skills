@@ -8,7 +8,12 @@ For every assistant turn of a deterministic tool-using conversation it checks
   2. reuse: prompt_tokens_details.cached_tokens (the previous turn's history is retained);
   3. golden: Loom's greedy output vs llama.cpp's on the *same prompt ids* (log-prob gap at
      the first divergence; a near-tie by the compare rule, bench_common.near_tie), when --llama is given;
-  4. tool calls: parsed name/arguments are valid JSON for the declared function.
+  4. tool calls: parsed name/arguments are valid JSON for the declared function;
+  5. serialization: the same request with compact JSON (separators "," ":", as httpx >= 0.28 and so the OpenAI Python SDK
+     send it; the requests above use json.dumps spacing) must count the same input_tokens and give the same greedy reply
+     (content, reasoning, tool calls, finish, completion tokens). With the openai package installed the token count is also taken
+     through the SDK's own serializer. A chat program that prints tool definitions with the client's whitespace fails here
+     (Qwen3.5-2B, 29 tools: 12,143 prompt tokens compact vs 13,100 spaced, #1795).
 
 usage: agent_golden.py PKG LOOM_URL [--llama URL] [--thinking on|off|default] [--out FILE]
 Exit status 1 if a rendering, reuse or tool-call check fails or a divergence is not a near-tie.
@@ -50,10 +55,41 @@ def run_tool(call):
     return json.dumps({"error": "unknown tool"})
 
 
-def post(url, body, path="/v1/chat/completions"):
-    # Serialized like the template's `tojson` so tool definitions print identically.
-    data = json.dumps(body, ensure_ascii=False).encode()
+def post(url, body, path="/v1/chat/completions", compact=False):
+    # Spaced (json.dumps defaults, the template's `tojson` spacing) unless COMPACT (what httpx >= 0.28 sends).
+    data = json.dumps(body, ensure_ascii=False, separators=(",", ":") if compact else None).encode()
     return requests.post(url + path, data=data, timeout=1800, headers={"Content-Type": "application/json"}).json()
+
+
+def sdk_input_tokens(url, body):
+    """input_tokens of BODY sent through the OpenAI Python SDK's own serializer (httpx); None when openai is not installed."""
+    try:
+        import openai
+    except ImportError:
+        return None
+    client = openai.OpenAI(base_url=url + "/v1", api_key="none", timeout=1800, max_retries=0)
+    return client.post("/chat/completions/input_tokens", body=body, cast_to=dict).get("input_tokens")
+
+
+def check_serialization(url, body, reply, max_tokens, prompt):
+    """The compact-JSON (and, with openai installed, SDK) twin of the spaced request BODY whose reply is REPLY and whose input_tokens are PROMPT: fields for the
+    turn record; serialization_ok when input_tokens and the greedy reply are the same."""
+    rec = {"compact_tokens": post(url, body, "/v1/chat/completions/input_tokens", compact=True).get("input_tokens")}
+    sdk_tokens = sdk_input_tokens(url, body)
+    if sdk_tokens is not None:
+        rec["sdk_tokens"] = sdk_tokens
+    rc = post(url, dict(body, max_tokens=max_tokens, temperature=0), compact=True)
+    rec["compact_same_reply"] = "error" not in rc and reply_key(rc) == reply_key(reply)
+    rec["serialization_ok"] = rec["compact_tokens"] == prompt and rec["compact_same_reply"] and sdk_tokens in (None, prompt)
+    return rec
+
+
+def reply_key(r):
+    """What a reply must share between two serializations of one request: greedy output and its accounting."""
+    ch, m, u = r["choices"][0], r["choices"][0]["message"], r["usage"]
+    calls = [(c["function"]["name"], c["function"]["arguments"]) for c in m.get("tool_calls") or []]
+    return {"content": m.get("content"), "reasoning": m.get("reasoning_content"), "calls": calls,
+            "finish": ch["finish_reason"], "completion_tokens": u["completion_tokens"]}
 
 
 def near_at(ids, tops, loom_id, k, llama=None, prompt=(), pkg=None):
@@ -233,6 +269,8 @@ def main():
                    "cached": u.get("prompt_tokens_details", {}).get("cached_tokens", 0), "completion": u["completion_tokens"],
                    "finish": ch["finish_reason"], "calls": [c["function"]["name"] for c in m.get("tool_calls") or []]}
             rec["render_ok"] = rec["prompt_tokens"] == rec["rendered_tokens"]
+            # Serialization: the same request with compact JSON must give the same prompt and the same greedy reply.
+            rec.update(check_serialization(a.url, dict(model=P.model_id, messages=msgs, tools=TOOLS, **extra), r, a.max_tokens, rec["prompt_tokens"]))
             # Inside a tool loop the previous turn's prompt + output is retained and must be reused.
             # (A new user query may legitimately re-render earlier turns: Qwen templates drop old reasoning.)
             # A template that rewrites the retained history (e.g. drops the previous turn's reasoning when
@@ -358,7 +396,7 @@ def main():
                     # short reply is a prefix of any golden, so it is not a match.
                     rec["golden_match"], rec["near_tie"], rec["unpublished"] = False, False, [len(loom_ids), u["completion_tokens"]]
             golden_ok = rec.get("golden_match", True) or rec.get("near_tie", False)
-            ok = rec["render_ok"] and rec["reuse_ok"] and rec["calls_ok"] and golden_ok
+            ok = rec["render_ok"] and rec["reuse_ok"] and rec["calls_ok"] and golden_ok and rec["serialization_ok"]
             failures += not ok
             print(("OK  " if ok else "FAIL"), json.dumps(rec), flush=True)
             if ch["finish_reason"] == "stop" and not (m.get("content") or m.get("tool_calls")):
