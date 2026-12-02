@@ -1,36 +1,294 @@
 {
-  "_comment": "R9700 kernel tests of #1764 after the gfx11-only marker on the GD512_PCOMB case",
-  "memory_bytes": 16000000000,
-  "llama_spec": "matched",
-  "card": "loom-fun/unsloth-gemma-4-E2B-it-loom",
+  "card": "loom-fun/unsloth-gemma-4-E2B-it-loom@b240d45fe8024ac3d075283fab45ad872cec859c",
   "kit": null,
+  "llama_spec": "matched",
   "llamacpp": "b1374",
+  "memory_bytes": 16000000000,
   "jobs": [
     {
-      "name": "rktest-e2b",
-      "runner": "r9700",
+      "card": "loom-fun/unsloth-gemma-4-E2B-it-loom@b240d45fe8024ac3d075283fab45ad872cec859c",
+      "kit": "gemma4",
+      "llamacpp": "b1374",
+      "llamacpp_vulkan": "b12211",
+      "memory_bytes": 16000000000,
+      "name": "fin-strix",
       "repeat_rows": 3,
-      "card": "loom-fun/unsloth-gemma-4-E2B-it-loom",
-      "memory_bytes_r9700": 16000000000,
+      "runner": "strix",
+      "sdk": "0.3.0",
+      "steps": [
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:staging:1",
+        "perf:fun:1",
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:staging:1",
+        "perf:fun:1",
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:staging:1",
+        "perf:fun:1",
+        "perf:staging:1:long",
+        "perf:fun:1:long",
+        "perf:fun:1:long",
+        "perf:staging:1:long",
+        "perf:staging:1:long",
+        "perf:fun:1:long",
+        "perf:fun:1:long",
+        "perf:staging:1:long",
+        "perf:staging:1:long",
+        "perf:fun:1:long",
+        "perf:fun:1:long",
+        "perf:staging:1:long",
+        "c4:funnd",
+        "c4:stagingnd",
+        "c4:stagingnd",
+        "c4:funnd",
+        "c4:funnd",
+        "c4:stagingnd",
+        "c4:stagingnd",
+        "c4:funnd",
+        "func:staging",
+        "ktest:staging",
+        "gates:staging:full",
+        "func:fun",
+        "ktest:fun",
+        "gates:fun:full",
+        "logits:fun",
+        "logits:staging"
+      ],
+      "uplift": true,
+      "variants": [
+        {
+          "card": "loom-fun/unsloth-gemma-4-E2B-it-loom@b240d45fe8024ac3d075283fab45ad872cec859c",
+          "execution": {},
+          "name": "fun",
+          "sdk": "card"
+        },
+        {
+          "build": {},
+          "build_args": [
+            "--memory-gib",
+            "4096"
+          ],
+          "execution": {},
+          "name": "staging",
+          "preset_execution": {
+            "chat": {
+              "context_capacity": 131072,
+              "draft_depth": 2,
+              "max_tokens": 4096,
+              "prefill_capacity": 2048,
+              "rows": 4
+            },
+            "chat-16gb": {
+              "context_capacity": 131072,
+              "draft_depth": 2,
+              "max_tokens": 4096,
+              "prefill_capacity": 4096,
+              "rows": 4
+            },
+            "chat-r9700": {
+              "context_capacity": 131072,
+              "draft_depth": 2,
+              "max_tokens": 4096,
+              "prefill_capacity": 4096,
+              "rows": 4
+            }
+          },
+          "sdk": "0.3.0"
+        },
+        {
+          "card": "loom-fun/unsloth-gemma-4-E2B-it-loom@b240d45fe8024ac3d075283fab45ad872cec859c",
+          "execution": {
+            "draft_depth": 0
+          },
+          "name": "funnd",
+          "sdk": "card"
+        },
+        {
+          "build": {},
+          "build_args": [
+            "--memory-gib",
+            "4096"
+          ],
+          "execution": {
+            "draft_depth": 0
+          },
+          "name": "stagingnd",
+          "preset_execution": {
+            "chat": {
+              "context_capacity": 131072,
+              "draft_depth": 2,
+              "max_tokens": 4096,
+              "prefill_capacity": 2048,
+              "rows": 4
+            },
+            "chat-16gb": {
+              "context_capacity": 131072,
+              "draft_depth": 2,
+              "max_tokens": 4096,
+              "prefill_capacity": 4096,
+              "rows": 4
+            },
+            "chat-r9700": {
+              "context_capacity": 131072,
+              "draft_depth": 2,
+              "max_tokens": 4096,
+              "prefill_capacity": 4096,
+              "rows": 4
+            }
+          },
+          "sdk": "0.3.0"
+        }
+      ],
+      "bundle": {
+        "run": "46554793632"
+      },
+      "llama_spec": "matched"
+    },
+    {
+      "card": "loom-fun/unsloth-gemma-4-E2B-it-loom@b240d45fe8024ac3d075283fab45ad872cec859c",
       "kit": "gemma4",
       "llamacpp": "b1375",
       "llamacpp_vulkan": "b12211",
+      "memory_bytes_r9700": 16000000000,
+      "name": "fin-r9700",
+      "repeat_rows": 3,
+      "runner": "r9700",
+      "sdk": "0.3.0",
+      "steps": [
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:staging:1",
+        "perf:fun:1",
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:staging:1",
+        "perf:fun:1",
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:staging:1",
+        "perf:fun:1",
+        "perf:staging:1:long",
+        "perf:fun:1:long",
+        "perf:fun:1:long",
+        "perf:staging:1:long",
+        "perf:staging:1:long",
+        "perf:fun:1:long",
+        "perf:fun:1:long",
+        "perf:staging:1:long",
+        "perf:staging:1:long",
+        "perf:fun:1:long",
+        "perf:fun:1:long",
+        "perf:staging:1:long",
+        "c4:funnd",
+        "c4:stagingnd",
+        "c4:stagingnd",
+        "c4:funnd",
+        "c4:funnd",
+        "c4:stagingnd",
+        "c4:stagingnd",
+        "c4:funnd",
+        "func:staging",
+        "ktest:staging",
+        "gates:staging:full",
+        "func:fun",
+        "ktest:fun",
+        "gates:fun:full",
+        "logits:fun",
+        "logits:staging"
+      ],
+      "uplift": true,
       "variants": [
         {
-          "name": "staging",
+          "card": "loom-fun/unsloth-gemma-4-E2B-it-loom@b240d45fe8024ac3d075283fab45ad872cec859c",
+          "execution": {},
+          "name": "fun",
+          "sdk": "card"
+        },
+        {
           "build": {},
-          "ref": "origin/e2b-strix-opt-pr",
-          "cap_pool": 588800,
+          "build_args": [
+            "--memory-gib",
+            "4096"
+          ],
+          "execution": {},
+          "name": "staging",
+          "preset_execution": {
+            "chat": {
+              "context_capacity": 131072,
+              "draft_depth": 2,
+              "max_tokens": 4096,
+              "prefill_capacity": 1024,
+              "rows": 4
+            },
+            "chat-16gb": {
+              "context_capacity": 131072,
+              "draft_depth": 2,
+              "max_tokens": 4096,
+              "prefill_capacity": 4096,
+              "rows": 4
+            },
+            "chat-r9700": {
+              "context_capacity": 131072,
+              "draft_depth": 2,
+              "max_tokens": 4096,
+              "prefill_capacity": 4096,
+              "rows": 4
+            }
+          },
+          "sdk": "0.3.0"
+        },
+        {
+          "card": "loom-fun/unsloth-gemma-4-E2B-it-loom@b240d45fe8024ac3d075283fab45ad872cec859c",
           "execution": {
-            "prefill_capacity": 4096
-          }
+            "draft_depth": 0
+          },
+          "name": "funnd",
+          "sdk": "card"
+        },
+        {
+          "build": {},
+          "build_args": [
+            "--memory-gib",
+            "4096"
+          ],
+          "execution": {
+            "draft_depth": 0
+          },
+          "name": "stagingnd",
+          "preset_execution": {
+            "chat": {
+              "context_capacity": 131072,
+              "draft_depth": 2,
+              "max_tokens": 4096,
+              "prefill_capacity": 1024,
+              "rows": 4
+            },
+            "chat-16gb": {
+              "context_capacity": 131072,
+              "draft_depth": 2,
+              "max_tokens": 4096,
+              "prefill_capacity": 4096,
+              "rows": 4
+            },
+            "chat-r9700": {
+              "context_capacity": 131072,
+              "draft_depth": 2,
+              "max_tokens": 4096,
+              "prefill_capacity": 4096,
+              "rows": 4
+            }
+          },
+          "sdk": "0.3.0"
         }
       ],
-      "steps": [
-        "ktest:staging"
-      ],
-      "memory_bytes": 34000000000,
+      "bundle": {
+        "run": "46554793632"
+      },
       "llama_spec": "matched"
     }
-  ]
+  ],
+  "_comment": "Final qualification of #1764 as an SDK-0.3.0 uplift-shaped package (pin + proposal-count patch): published card (fun) vs the package built from this branch (staging), full gates + logits on both, Strix Halo (chat prefill 2048) and R9700"
 }
