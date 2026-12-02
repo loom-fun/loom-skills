@@ -7,7 +7,7 @@ func.decl readonly @flash_next_span_count(%epoch: buffer) -> (index)
 
 config.decl @runner.qwen38.mixed_inputs : %value: index where [range(%value, 0, 1)]
 
-config.decl @flash_next.dot_packet : %value: index where [range(%value, 0, 1)]
+config.decl @flash_next.dot_packet : %value: index where [range(%value, 0, 2)]
 
 command.decl @flash_next_finish_output(%workload_count: index, %layer: index, %key_origin: offset, %value_origin: offset, %index_origin: offset, %tail_origin: offset) launch(%parameters: buffer, %epoch: buffer, %mapping: buffer, %rows: buffer, %arena: buffer, %residual: buffer, %mixed: buffer, %injection: buffer, %output: buffer, %capture: buffer, %inputs: buffer)
 
@@ -67,20 +67,30 @@ command.def public @flash_next_body_range(%outputs_only: i1, %begin_layer: index
   %tokens = config.get @flash_next.token_count : index
   %mode = config.get @flash_next.dot_packet : index
   %c0 = index.constant 0 : index
+  %single_mode = index.constant 2 : index
   %short_packet = index.cmp ne, %mode, %c0 : index
-  %live_workload_count = func.call readonly @flash_next_token_count(%epoch, %tokens) : (buffer, index) -> (index)
-  %workload_count = scf.if %short_packet -> (index) {
-    %short_workload_count = index.assume %live_workload_count [range(%live_workload_count, 1, 15)] : index
-    scf.yield %short_workload_count : index
+  // Mode 2 recordings serve only one-token packets (one span): every count is a
+  // constant, so the multi-row routes and their zero-workgroup launches vanish.
+  %single_packet = index.cmp eq, %mode, %single_mode : index
+  %workload_count, %span_count = scf.if %single_packet -> (index, index) {
+    %one = index.constant 1 : index
+    scf.yield %one, %one : index, index
   } else {
-    scf.yield %live_workload_count : index
-  }
-  %live_span_count = func.call readonly @flash_next_span_count(%epoch) : (buffer) -> (index)
-  %span_count = scf.if %short_packet -> (index) {
-    %short_span_count = index.assume %live_span_count [range(%live_span_count, 1, 15)] : index
-    scf.yield %short_span_count : index
-  } else {
-    scf.yield %live_span_count : index
+    %live_workload_count = func.call readonly @flash_next_token_count(%epoch, %tokens) : (buffer, index) -> (index)
+    %bounded_workload_count = scf.if %short_packet -> (index) {
+      %short_workload_count = index.assume %live_workload_count [range(%live_workload_count, 1, 15)] : index
+      scf.yield %short_workload_count : index
+    } else {
+      scf.yield %live_workload_count : index
+    }
+    %live_span_count = func.call readonly @flash_next_span_count(%epoch) : (buffer) -> (index)
+    %bounded_span_count = scf.if %short_packet -> (index) {
+      %short_span_count = index.assume %live_span_count [range(%live_span_count, 1, 15)] : index
+      scf.yield %short_span_count : index
+    } else {
+      scf.yield %live_span_count : index
+    }
+    scf.yield %bounded_workload_count, %bounded_span_count : index, index
   }
   %pool = config.get @flash_next.pool_capacity : index
   %row_bytes = index.constant 20480 : offset

@@ -3,6 +3,8 @@
 // compositions add a second input layout for mixed token/feature records.
 config.def @flash_next.image_inputs = false : i1
 
+config.decl @flash_next.single_row_stage : %value: index where [range(%value, 0, 1)]
+
 func.decl @qwen38_feedback_bytes(%capacity: index) -> (offset)
 
 func.decl @qwen38_feedback_bank_bytes(%capacity: index) -> (offset)
@@ -344,6 +346,16 @@ func.def @phase_handles_origin(%state: buffer, %mixed: i1) -> (offset) {
   func.return %origin : offset
 }
 
+// The one-row ordinary target handle follows both layouts' handles (provider
+// byte 80; zero when absent). The PLE controller compares the selected target
+// against it to pick the matching one-row layer-zero prefix.
+func.def @single_row_handle_origin(%state: buffer) -> (offset) {
+  %packet_capacity, %provider = func.call @qwen38.control_context(%state) : (buffer) -> (i64, offset)
+  %single = index.constant 80 : offset
+  %origin = index.add %provider, %single : offset
+  func.return %origin : offset
+}
+
 // Speculative installations use one target recording for known and proposed
 // spans. The verifier handle is shared by every text cohort after preparation.
 template.decl @qwen38.epoch.feedback_bank(%state: buffer, %requested: i32) -> (i1)
@@ -356,13 +368,26 @@ template.def<@qwen38.epoch.feedback_bank> @flash_next_feedback_bank(%state: buff
 template.decl @qwen38.epoch.stages(%state: buffer, %mixed: i1, %token_count: i32, %span_count: i32) -> (i32, i32, i32, i32, i32)
 
 template.def<@qwen38.epoch.stages> @flash_next_phase_stages(%state: buffer, %mixed: i1, %token_count: i32, %span_count: i32) -> (i32, i32, i32, i32, i32) {
+  %true_bit = scalar.constant true : i1
   %origin = func.call @phase_handles_origin(%state, %mixed) : (buffer, i1) -> (offset)
   %stages = buffer.view %state[%origin] : buffer -> view<6xi32>
   %general = view.load %stages[0] : view<6xi32> -> i32
   %short = view.load %stages[5] : view<6xi32> -> i32
   %tile = scalar.constant 16 : i32
   %below_tile = scalar.cmpi ult, %token_count, %tile : i32
-  %target = scf.select %below_tile, %short, %general : i32
+  %bounded = scf.select %below_tile, %short, %general : i32
+  // Ordinary one-token packets use the one-row recording when it exists.
+  %single_origin = func.call @single_row_handle_origin(%state) : (buffer) -> (offset)
+  %single_words = buffer.view %state[%single_origin] : buffer -> view<1xi32>
+  %single = view.load %single_words[0] : view<1xi32> -> i32
+  %c0_i32 = scalar.constant 0 : i32
+  %c1_i32 = scalar.constant 1 : i32
+  %one_token = scalar.cmpi eq, %token_count, %c1_i32 : i32
+  %recorded = scalar.cmpi ne, %single, %c0_i32 : i32
+  %ordinary = scalar.xori %mixed, %true_bit : i1
+  %one_row = scalar.andi %one_token, %recorded : i1
+  %use_single = scalar.andi %one_row, %ordinary : i1
+  %target = scf.select %use_single, %single, %bounded : i32
   %proposal = view.load %stages[1] : view<6xi32> -> i32
   %warm = view.load %stages[2] : view<6xi32> -> i32
   %verifier = view.load %stages[3] : view<6xi32> -> i32
@@ -437,6 +462,23 @@ func.def @declare_packed_stages(%state: buffer, %mixed_layout: i1, %tokens: i64,
       scf.yield %dot : i32
     }
     view.store %short, %stages[5] : i32, view<6xi32>
+    // One-token ordinary packets get their own recording: every row count in
+    // it is the constant one (dot_packet 2).
+    %single_enabled = config.get @flash_next.single_row_stage : index
+    %c0_index = index.constant 0 : index
+    %single_requested = index.cmp ne, %single_enabled, %c0_index : index
+    %true_bit = scalar.constant true : i1
+    %ordinary_layout = scalar.xori %mixed_layout, %true_bit : i1
+    %record_single = scalar.andi %ordinary_layout, %single_requested : i1
+    scf.if %record_single {
+      %single = func.call @declare_stage(%root, %tokens, %spans, %context, %pool, %model_source, %draft_source, %c0_i32, %one_root, %c0_i64, %packet_capacity, %mixed) : (buffer, i64, i64, i64, i64, i32, i32, i32, i32, i64, i64, i64) -> (i32)
+      %single_key = buffer.constant utf8("flash_next.dot_packet") : buffer
+      %c2_i64 = scalar.constant 2 : i64
+      func.call @config_i64(%single, %single_key, %c2_i64) : (i32, buffer, i64)
+      %single_origin = func.call @single_row_handle_origin(%state) : (buffer) -> (offset)
+      %single_words = buffer.view %state[%single_origin] : buffer -> view<1xi32>
+      view.store %single, %single_words[0] : i32, view<1xi32>
+    }
   }
   func.return
 }
@@ -506,7 +548,8 @@ func.def public @text_prepare_v2(%prefill: i64, %context: i64, %pool: i64, %rows
   %bounded = scalar.minui %fitting, %span_budget : i64
   %proposal_capacity = scalar.maxui %bounded, %c1_i64 : i64
   %false = scalar.constant false : i1
-  %provider_bytes = index.constant 80 : offset
+  // PLE words, two layouts' six handles, the one-row target handle, padding.
+  %provider_bytes = index.constant 88 : offset
   %state = func.call @qwen38.control_create(%packet_capacity, %span_budget, %context, %pool, %rows, %pins, %packed, %enabled, %false, %provider_bytes) : (i64, i64, i64, i64, i64, i64, i1, i1, i1, offset) -> (buffer)
   func.call @declare_packed_stages(%state, %false, %prefill, %span_budget, %context, %pool, %model_source, %draft_source, %enabled, %depth, %proposal_capacity, %packet_capacity) : (buffer, i1, i64, i64, i64, i64, i32, i32, i1, i64, i64, i64)
   %images = config.get @flash_next.image_inputs : i1

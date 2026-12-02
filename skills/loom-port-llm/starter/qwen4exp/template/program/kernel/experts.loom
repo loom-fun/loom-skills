@@ -16,6 +16,10 @@ func.decl @flash_next_q51_partial(%width: index, %token: index, %row: index, %la
 
 func.decl @flash_next_q8_partial(%width: index, %token: index, %row: index, %lane: index, %stride: index, %input: buffer, %weight: buffer) -> (f32)
 
+func.decl @flash_next_q8_projection_partial(%prepared: i1, %width: index, %group_size: index, %batch_size: index, %first: index, %end: index, %row: index, %lane: index, %stride: index, %input: buffer, %weight: buffer) -> (vector<[%group_size]xf32>)
+
+func.decl pure @flash_next_q8_dot_batch_size(%capacity: index) -> (index)
+
 func.def public inline @expert_swiglu(%gate: f32, %up: f32) -> (bf16) {
   %c1 = scalar.constant 1.0 : f32
   %negative = scalar.negf %gate : f32
@@ -191,14 +195,9 @@ kernel.def target(@flash_next_expert_wave32) @expert_down_q8(%workload_count: in
   kernel.return
 }
 
-kernel.def target(@flash_next_expert_wave32) @shared_gate_up(%workload_count: index) {
-  %groups = index.constant 160 : index
-  %units = target.execution.unit.count : index
-  %workers = func.call pure @flash_next_token_workers(%workload_count, %groups, %units) : (index, index, index) -> (index)
-  %threads = index.constant 128 : index
-  %c1 = index.constant 1 : index
-  kernel.launch.config workgroups(%groups, %workers, %c1) workgroup_size(%threads, %c1, %c1) : index
-} launch(%span_arg: buffer, %input_arg: buffer, %gate_weight_arg: buffer, %up_weight_arg: buffer, %output_arg: buffer) {
+// The shared expert's gate/up rows: one wave per feature, the same per-row
+// arithmetic as a routed Q8_0 slot.
+func.def inline @shared_gate_up_body(%span_arg: buffer, %input_arg: buffer, %gate_weight_arg: buffer, %up_weight_arg: buffer, %output_arg: buffer) {
   %span, %input, %gate_weight, %up_weight, %output = buffer.assume.noalias %span_arg, %input_arg, %gate_weight_arg, %up_weight_arg, %output_arg : buffer, buffer, buffer, buffer, buffer
   %tokens = config.get @flash_next.token_count : index
   %end = func.call @flash_next_token_count(%span, %tokens) : (buffer, index) -> (index)
@@ -224,6 +223,170 @@ kernel.def target(@flash_next_expert_wave32) @shared_gate_up(%workload_count: in
       %view = buffer.view %output[%origin] : buffer -> view<[%tokens]x640xbf16>
       view.store %packed, %view[%token, %row] : bf16, view<[%tokens]x640xbf16>
     }
+  }
+  func.return
+}
+
+kernel.def target(@flash_next_expert_wave32) @shared_gate_up(%workload_count: index) {
+  %groups = index.constant 160 : index
+  %units = target.execution.unit.count : index
+  %workers = func.call pure @flash_next_token_workers(%workload_count, %groups, %units) : (index, index, index) -> (index)
+  %threads = index.constant 128 : index
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%groups, %workers, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%span_arg: buffer, %input_arg: buffer, %gate_weight_arg: buffer, %up_weight_arg: buffer, %output_arg: buffer) {
+  func.call @shared_gate_up_body(%span_arg, %input_arg, %gate_weight_arg, %up_weight_arg, %output_arg) : (buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+// The shared expert's down rows as the dense Q8_0 projection computes them for
+// a one-row packet (flash_next_linear_q8 over [tokens]x640 -> [tokens]x2560):
+// the same single-row block contraction and the same vector subgroup sum.
+func.def inline @shared_down_body(%span_arg: buffer, %input_arg: buffer, %weight_arg: buffer, %output_arg: buffer) {
+  %span, %input, %weight, %output = buffer.assume.noalias %span_arg, %input_arg, %weight_arg, %output_arg : buffer, buffer, buffer, buffer
+  %tokens = config.get @flash_next.token_count : index
+  %end = func.call @flash_next_token_count(%span, %tokens) : (buffer, index) -> (index)
+  %first = kernel.workgroup.id<y> : index
+  %workers = kernel.workgroup.count<y> : index
+  %batch_size = func.call pure @flash_next_q8_dot_batch_size(%tokens) : (index) -> (index)
+  scf.for %token = [%first to %end step %workers] {
+    %group = kernel.workgroup.id<x> : index
+    %wave = kernel.subgroup.id : index
+    %lane = kernel.subgroup.lane.id : index
+    %c0 = index.constant 0 : index
+    %c1 = index.constant 1 : index
+    %c4 = index.constant 4 : index
+    %stride = index.constant 32 : index
+    %inputs = index.constant 640 : index
+    %origin = index.constant 0 : offset
+    %prepared = scalar.constant false : i1
+    %row = index.madd %group, %c4, %wave : index
+    %next = index.add %token, %c1 : index
+    %partial = func.call @flash_next_q8_projection_partial(%prepared, %inputs, %batch_size, %batch_size, %token, %next, %row, %lane, %stride, %input, %weight) : (i1, index, index, index, index, index, index, index, index, buffer, buffer) -> (vector<[%batch_size]xf32>)
+    %sums = kernel.subgroup.reduce<addf> %partial : vector<[%batch_size]xf32>
+    %leader = index.cmp eq, %lane, %c0 : index
+    scf.if %leader {
+      %sum = vector.extract %sums[%c0] : vector<[%batch_size]xf32> -> f32
+      %packed = scalar.fptrunc %sum : f32 to bf16
+      %view = buffer.view %output[%origin] : buffer -> view<[%tokens]x2560xbf16>
+      view.store %packed, %view[%token, %row] : bf16, view<[%tokens]x2560xbf16>
+    }
+  }
+  func.return
+}
+
+// One-row recordings (dot_packet 2) run the shared expert as an eleventh slot
+// of the routed launches: slot z = 10 computes the shared rows with exactly
+// the separate shared kernels' per-row code, slots 0..9 the routed rows.
+kernel.def target(@flash_next_expert_wave32) @expert_gate_up_q4k_shared(%workload_count: index) {
+  %groups = index.constant 160 : index
+  %slots = index.constant 11 : index
+  %groups_per_token = index.mul %groups, %slots : index
+  %units = target.execution.unit.count : index
+  %workers = func.call pure @flash_next_token_workers(%workload_count, %groups_per_token, %units) : (index, index, index) -> (index)
+  %threads = index.constant 128 : index
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%groups, %workers, %slots) workgroup_size(%threads, %c1, %c1) : index
+} launch(%span_arg: buffer, %input_arg: buffer, %ids_arg: buffer, %gate_weight_arg: buffer, %up_weight_arg: buffer, %output_arg: buffer, %shared_gate_arg: buffer, %shared_up_arg: buffer, %shared_output_arg: buffer) {
+  %slot = kernel.workgroup.id<z> : index
+  %shared_slot = index.constant 10 : index
+  %is_shared = index.cmp eq, %slot, %shared_slot : index
+  scf.if %is_shared {
+    func.call @shared_gate_up_body(%span_arg, %input_arg, %shared_gate_arg, %shared_up_arg, %shared_output_arg) : (buffer, buffer, buffer, buffer, buffer)
+  } else {
+    %q5_encoding = scalar.constant false : i1
+    %q8_encoding = scalar.constant false : i1
+    func.call @expert_gate_up_body(%q8_encoding, %q5_encoding, %span_arg, %input_arg, %ids_arg, %gate_weight_arg, %up_weight_arg, %output_arg) : (i1, i1, buffer, buffer, buffer, buffer, buffer, buffer)
+  }
+  kernel.return
+}
+
+kernel.def target(@flash_next_expert_wave32) @expert_gate_up_q5k_shared(%workload_count: index) {
+  %groups = index.constant 160 : index
+  %slots = index.constant 11 : index
+  %groups_per_token = index.mul %groups, %slots : index
+  %units = target.execution.unit.count : index
+  %workers = func.call pure @flash_next_token_workers(%workload_count, %groups_per_token, %units) : (index, index, index) -> (index)
+  %threads = index.constant 128 : index
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%groups, %workers, %slots) workgroup_size(%threads, %c1, %c1) : index
+} launch(%span_arg: buffer, %input_arg: buffer, %ids_arg: buffer, %gate_weight_arg: buffer, %up_weight_arg: buffer, %output_arg: buffer, %shared_gate_arg: buffer, %shared_up_arg: buffer, %shared_output_arg: buffer) {
+  %slot = kernel.workgroup.id<z> : index
+  %shared_slot = index.constant 10 : index
+  %is_shared = index.cmp eq, %slot, %shared_slot : index
+  scf.if %is_shared {
+    func.call @shared_gate_up_body(%span_arg, %input_arg, %shared_gate_arg, %shared_up_arg, %shared_output_arg) : (buffer, buffer, buffer, buffer, buffer)
+  } else {
+    %q5_encoding = scalar.constant true : i1
+    %q8_encoding = scalar.constant false : i1
+    func.call @expert_gate_up_body(%q8_encoding, %q5_encoding, %span_arg, %input_arg, %ids_arg, %gate_weight_arg, %up_weight_arg, %output_arg) : (i1, i1, buffer, buffer, buffer, buffer, buffer, buffer)
+  }
+  kernel.return
+}
+
+kernel.def target(@flash_next_expert_wave32) @expert_gate_up_q8_shared(%workload_count: index) {
+  %groups = index.constant 160 : index
+  %slots = index.constant 11 : index
+  %groups_per_token = index.mul %groups, %slots : index
+  %units = target.execution.unit.count : index
+  %workers = func.call pure @flash_next_token_workers(%workload_count, %groups_per_token, %units) : (index, index, index) -> (index)
+  %threads = index.constant 128 : index
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%groups, %workers, %slots) workgroup_size(%threads, %c1, %c1) : index
+} launch(%span_arg: buffer, %input_arg: buffer, %ids_arg: buffer, %gate_weight_arg: buffer, %up_weight_arg: buffer, %output_arg: buffer, %shared_gate_arg: buffer, %shared_up_arg: buffer, %shared_output_arg: buffer) {
+  %slot = kernel.workgroup.id<z> : index
+  %shared_slot = index.constant 10 : index
+  %is_shared = index.cmp eq, %slot, %shared_slot : index
+  scf.if %is_shared {
+    func.call @shared_gate_up_body(%span_arg, %input_arg, %shared_gate_arg, %shared_up_arg, %shared_output_arg) : (buffer, buffer, buffer, buffer, buffer)
+  } else {
+    %q5_encoding = scalar.constant false : i1
+    %q8_encoding = scalar.constant true : i1
+    func.call @expert_gate_up_body(%q8_encoding, %q5_encoding, %span_arg, %input_arg, %ids_arg, %gate_weight_arg, %up_weight_arg, %output_arg) : (i1, i1, buffer, buffer, buffer, buffer, buffer, buffer)
+  }
+  kernel.return
+}
+
+kernel.def target(@flash_next_expert_wave32) @expert_down_q51_shared(%workload_count: index) {
+  %groups = index.constant 640 : index
+  %slots = index.constant 11 : index
+  %groups_per_token = index.mul %groups, %slots : index
+  %units = target.execution.unit.count : index
+  %workers = func.call pure @flash_next_token_workers(%workload_count, %groups_per_token, %units) : (index, index, index) -> (index)
+  %threads = index.constant 128 : index
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%groups, %workers, %slots) workgroup_size(%threads, %c1, %c1) : index
+} launch(%span_arg: buffer, %input_arg: buffer, %ids_arg: buffer, %weight_arg: buffer, %output_arg: buffer, %shared_input_arg: buffer, %shared_weight_arg: buffer, %shared_output_arg: buffer) {
+  %slot = kernel.workgroup.id<z> : index
+  %shared_slot = index.constant 10 : index
+  %is_shared = index.cmp eq, %slot, %shared_slot : index
+  scf.if %is_shared {
+    func.call @shared_down_body(%span_arg, %shared_input_arg, %shared_weight_arg, %shared_output_arg) : (buffer, buffer, buffer, buffer)
+  } else {
+    %q8_weights = scalar.constant false : i1
+    func.call @expert_down_body(%q8_weights, %span_arg, %input_arg, %ids_arg, %weight_arg, %output_arg) : (i1, buffer, buffer, buffer, buffer, buffer)
+  }
+  kernel.return
+}
+
+kernel.def target(@flash_next_expert_wave32) @expert_down_q8_shared(%workload_count: index) {
+  %groups = index.constant 640 : index
+  %slots = index.constant 11 : index
+  %groups_per_token = index.mul %groups, %slots : index
+  %units = target.execution.unit.count : index
+  %workers = func.call pure @flash_next_token_workers(%workload_count, %groups_per_token, %units) : (index, index, index) -> (index)
+  %threads = index.constant 128 : index
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%groups, %workers, %slots) workgroup_size(%threads, %c1, %c1) : index
+} launch(%span_arg: buffer, %input_arg: buffer, %ids_arg: buffer, %weight_arg: buffer, %output_arg: buffer, %shared_input_arg: buffer, %shared_weight_arg: buffer, %shared_output_arg: buffer) {
+  %slot = kernel.workgroup.id<z> : index
+  %shared_slot = index.constant 10 : index
+  %is_shared = index.cmp eq, %slot, %shared_slot : index
+  scf.if %is_shared {
+    func.call @shared_down_body(%span_arg, %shared_input_arg, %shared_weight_arg, %shared_output_arg) : (buffer, buffer, buffer, buffer)
+  } else {
+    %q8_weights = scalar.constant true : i1
+    func.call @expert_down_body(%q8_weights, %span_arg, %input_arg, %ids_arg, %weight_arg, %output_arg) : (i1, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.return
 }
