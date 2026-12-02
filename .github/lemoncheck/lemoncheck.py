@@ -159,6 +159,72 @@ def filter_verdict(tag, model):
     return r["filtered"]
 
 
+# ---- D. loom-serve alone (hrx-loom 0.3.0 from PyPI, as the card's Quick start), on the HF snapshot lemond pulled
+def phase_d(tag, extra):
+    snaps = os.path.join(os.environ.get("HF_HUB_CACHE", r"C:\devlab-cache\huggingface\hub"),
+                         "models--loom-fun--unsloth-Qwen3.8-Flash-Next-loom", "snapshots")
+    if not os.path.isdir(snaps):
+        rec(tag, ok=False, err="no snapshot at " + snaps)
+        return
+    snap = os.path.join(snaps, sorted(os.listdir(snaps), key=lambda d: os.path.getmtime(os.path.join(snaps, d)))[-1])
+    venv = os.path.join(WORK, "venv")
+    if not os.path.isdir(venv):
+        subprocess.run([sys.executable, "-m", "venv", venv], check=True)
+        p = subprocess.run([os.path.join(venv, "Scripts", "python.exe"), "-m", "pip", "install", "-q", "hrx-loom==0.3.0"],
+                           capture_output=True, text=True)
+        rec("D_pip", rc=p.returncode, out=(p.stdout + p.stderr)[-1500:])
+    exe = os.path.join(venv, "Scripts", "loom-serve.exe")
+    argv = [exe, "--model=" + os.path.join(snap, "model.json"), "--listen=127.0.0.1:8090", "--preset=vision-mtp",
+            "--device=amdgpu://?completion_spin_ns=4294967295", *extra]
+    base = gpu_mem()
+    log = open(os.path.join(OUT, f"{tag}_loom_serve.log"), "w", encoding="utf-8", errors="replace")
+    t0 = time.time()
+    proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT)
+    samples, state, err = [], "timeout", ""
+    while time.time() - t0 < 1800:
+        samples.append((round(time.time() - t0), free_gb(), gpu_mem()))
+        if proc.poll() is not None:
+            state = f"exited {proc.returncode}"
+            break
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:8090/v1/models", timeout=5) as r:
+                models = json.loads(r.read())
+            if models.get("data"):
+                state = "ready"
+                break
+            with urllib.request.urlopen("http://127.0.0.1:8090/v1/status", timeout=5) as r:
+                st = json.loads(r.read())
+            bad = [e for e in st.get("data", []) if e.get("loom", {}).get("registration") == "failed"]
+            if bad:
+                state, err = "failed", json.dumps(bad)[-1500:]
+                break
+        except Exception:
+            pass
+        time.sleep(5)
+    R[tag + "_samples"] = samples
+    rec(tag + "_load", argv=argv[1:], state=state, s=round(time.time() - t0), err=err, baseline=base,
+        loaded=gpu_mem())
+    if state == "ready":
+        try:
+            body = json.dumps({"model": models["data"][0]["id"], "max_tokens": 200, "messages": [{"role": "user", "content":
+                               "What is the capital of France? One word."}]}).encode()
+            req = urllib.request.Request("http://127.0.0.1:8090/v1/chat/completions", data=body,
+                                         headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=900) as r:
+                out = r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            out = f"HTTP {e.code} " + e.read().decode("utf-8", "replace")
+        except Exception as e:
+            out = repr(e)
+        rec(tag + "_chat", body=out[-1500:], after=gpu_mem(), free_gb=free_gb())
+    proc.terminate()
+    try:
+        proc.wait(30)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+    time.sleep(10)
+
+
 # ---- A. stock catalog
 catalog({})
 if start("stock"):
@@ -168,6 +234,10 @@ if start("stock"):
     filter_verdict("A_pull_gufo_stock", GUFO)
     start("stock2")
     filter_verdict("A_pull_loom_stock", LOOM)
+
+stop()
+phase_d("D_fixed", ["--pool_backing=fixed"])
+phase_d("D_default", [])
 
 # ---- C. filtering off: pull, load, chat
 if start("nofilter"):
