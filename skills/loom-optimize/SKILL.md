@@ -17,6 +17,8 @@ or change into the installed skill tree. Install the complete Loom suite: siblin
 This skill is the process. Every fact (a lever, its numbers, what did not help, tool recipes, SDK limits) is in the knowledge base
 at the most specific node; route before you design and write what you learn back there.
 
+For a working video diffusion preset, use [Video optimization](../loom-kb/topic/video-optimization.md) for profiling, candidate selection and end-to-end gates. Its workload is a fixed render request with video and optional audio.
+
 ## Contents
 - Before you start
 - Cost model and who does the work
