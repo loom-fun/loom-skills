@@ -65,7 +65,8 @@
 #            (LOOM_ACTIVE_WAIT=0 in serve.sh) instead of the active wait every other variant gets.
 # Job/experiment "env": {"NAME": "value"}: environment for every step.
 # Job "thinking": off (default) | on: chat_template_kwargs.enable_thinking sent to BOTH engines in every step.
-# Steps S: ab:R[:on|off]        every variant in ONE loom-serve (small context), ab_decode.py R interleaved rounds
+# Steps S: ab:R[:on|off][:SAMP]  every variant in ONE loom-serve (small context), ab_decode.py R interleaved rounds; SAMP: ab_decode.py
+#                               --sampling list (t0,t0.7,t0.7_k20,...: the rounds once per seeded sampling setting)
 #          image:R              image TTFT (image_ttft.py) of every variant in ONE loom-serve (small context), R interleaved rounds
 #          perf:V:N:ctx         perf.py --decode-ctx 16000,124000 (decode_tps_16k / decode_tps_128k rows)
 #          perf:V:N[:long]      V served alone with its own settings: perf.py N times (+ --long); N runs = one session (its value: the median of
@@ -815,7 +816,7 @@ while [ "$qi" -lt "${#queue[@]}" ]; do
       "$B/wait_vram.sh" "ab serve" 1024 180 "$out/vram_log.txt"
       step "ab: one loom-serve with $nv packages ($abmem bytes)"
       "$SV/serve.sh" abserve "$PORT" amdgpu "$abmem" "${ms[@]}" | tail -2
-      "$T" "$here/.github/scripts/ab_decode.py" "$url" "${ids[@]}" --rounds "$p1" --think "${p2:-$TH}" --log "$out/ab.jsonl" 2>&1 | tee "$out/ab.log"
+      "$T" "$here/.github/scripts/ab_decode.py" "$url" "${ids[@]}" --rounds "$p1" --think "${p2:-$TH}" ${p3:+--sampling "$p3"} --log "$out/ab.jsonl" 2>&1 | tee "$out/ab.log"
       res[$s]=$(grep -c SUMMARY "$out/ab.log")" variants measured"
       "$SV/stop.sh" abserve >/dev/null 2>&1;;
     image)   # image:R  image time-to-first-token (image_ttft.py: the vision gate's images, a fresh pixel nonce per request), every variant in ONE loom-serve, R interleaved rounds

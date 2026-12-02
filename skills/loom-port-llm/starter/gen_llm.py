@@ -12,7 +12,7 @@
 #     embedding RMSNorm, tied or separate output head.
 # The head keeps the top-64 candidates for sampling; an optional final logit softcap/scale
 # (cfg logit_softcap / logit_scale) is applied to the sampling logits (argmax unaffected).
-import json, math, os, subprocess, sys
+import json, math, os, re, subprocess, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gen_gdn import gdn_geometry, gdn_kernels, recurrence_pf, split_qgate, chunk_mode, chunk11_mode, chunk11_fuse, chunk11_gate, fused_mode, fused11_mode, skip_long_whole  # noqa: E402
@@ -4293,10 +4293,276 @@ def eos_text():
     return "\n".join(t)
 
 
+# Parallel top-k for sampled spans (loom-skills#1794). g_head_topk: workgroup (span, slice) takes the k (<= 64) largest logits of
+# its slice of the vocabulary, in (value desc, index asc) order, into `partials` (entry slice x 64 + r of the span's row: value
+# bits, token id; the greedy branch's per-chunk partials of that span are not read). g_head_select merges the slices' lists. The
+# set and order equal the old k whole-row scans (the top k of a union is the merge of each part's top k), so seeded draws are
+# unchanged. A slice is about 8192 logits: S x 64 entries fit the CHUNKS-entry partials row, and each lane holds its N logits
+# in registers across the k rounds (only the round's winning lane rescans). An allowed-token mask (#1796) or a penalty
+# belongs in topk_logit(): each slice then selects from the adjusted values and the merge is unchanged.
+def topk_shape():
+    """(slices S, slice length L, logits per lane N) of the current V / CHUNKS; S = 0: the vocabulary is under 64 chunks and
+    the old scan path is used."""
+    S = min(CHUNKS // 64, 64)
+    if S == 0:
+        return 0, 0, 0
+    Ls = -(-V // S)
+    return S, Ls, -(-Ls // 256)
+
+
+def topk_parallel():
+    return topk_shape()[0] > 0
+
+
+TOPK_K = """        %c64_i32 = scalar.constant 64 : i32
+        %k_set = scalar.cmpi sgt, %top_k_raw, %c0_i32 : i32
+        %k_small = scalar.minsi %top_k_raw, %c64_i32 : i32
+        %k32 = scf.select %k_set, %k_small, %c64_i32 : i32
+        %k_bound = scalar.assume %k32 [range(%k32, 1, 64)] : i32
+        %k = index.cast %k_bound : i32 to index
+"""
+
+
+def topk_logit(ind, j):
+    """The value lane-slot j's candidate is ranked by (%x{j}, from %raw{j}); the place for a mask or penalties."""
+    return f"{ind}%x{j} = scf.select %in{j}, %raw{j}, %neg_inf : f32\n"
+
+
+def topk_lane_best(ind, pv, pi, out):
+    """%{out}_v / %{out}_i: this lane's largest logit strictly after (pv, pi) in (value desc, index asc) order (the old scan's
+    test per element; the lane's slots are in ascending index order, so a strictly greater value keeps the earliest)."""
+    _, _, N = topk_shape()
+    t, bv, bi = [], "%neg_inf", "%big"
+    for j in range(N):
+        t.append(f"{ind}%{out}_b{j} = scalar.cmpf olt, %x{j}, {pv} : f32\n"
+                 f"{ind}%{out}_t{j} = scalar.cmpf oeq, %x{j}, {pv} : f32\n"
+                 f"{ind}%{out}_a{j} = scalar.cmpi sgt, %id{j}, {pi} : i32\n"
+                 f"{ind}%{out}_ta{j} = scalar.andi %{out}_t{j}, %{out}_a{j} : i1\n"
+                 f"{ind}%{out}_e{j} = scalar.ori %{out}_b{j}, %{out}_ta{j} : i1\n"
+                 f"{ind}%{out}_g{j} = scalar.cmpf ogt, %x{j}, {bv} : f32\n"
+                 f"{ind}%{out}_k{j} = scalar.andi %{out}_e{j}, %{out}_g{j} : i1\n"
+                 f"{ind}%{out}_v{j} = scf.select %{out}_k{j}, %x{j}, {bv} : f32\n"
+                 f"{ind}%{out}_i{j} = scf.select %{out}_k{j}, %id{j}, {bi} : i32\n")
+        bv, bi = f"%{out}_v{j}", f"%{out}_i{j}"
+    t.append(f"{ind}%{out}_v = scalar.addf {bv}, %zero_f : f32\n{ind}%{out}_i = scalar.addi {bi}, %c0_i32 : i32\n")
+    return "".join(t)
+
+
+def head_topk():
+    """g_head_topk[spans, S]: each workgroup's slice top-k into `partials` for the selected sampled spans; greedy and
+    unselected spans exit at once."""
+    S, Ls, N = topk_shape()
+    ind = "        "
+    loads = []
+    for j in range(N):
+        loads.append(f"{ind}%off{j} = index.constant {j * 256} : index\n{ind}%p{j} = index.add %lo_lane, %off{j} : index\n"
+                     f"{ind}%in{j} = index.cmp ult, %p{j}, %hi : index\n{ind}%q{j} = scf.select %in{j}, %p{j}, %c0 : index\n"
+                     f"{ind}%v{j} = index.assume %q{j} [range(%q{j}, 0, {V - 1})] : index\n"
+                     f"{ind}%raw{j} = view.load %logit_view[%span, %v{j}] : view<[%spans]x{CHUNKS * 128}xf32> -> f32\n"
+                     f"{ind}%id{j} = index.cast %v{j} : index to i32\n" + topk_logit(ind, j))
+    return f"""
+kernel.def export("g_head_topk") @g_head_topk(%spans: index) {{
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  %slices = index.constant {S} : index
+  kernel.launch.config workgroups(%spans, %slices, %c1) workgroup_size(%c256, %c1, %c1) : index
+}} launch(%spans_arg: index, %metadata: buffer, %logits: buffer, %partials: buffer) {{
+  %spans = index.assume %spans_arg [range(%spans_arg, 1, 8192)] : index
+  %span_id = kernel.workgroup.id<x> : index
+  %span = index.assume %span_id [lt(%span_id, %spans)] : index
+  %slice_id = kernel.workgroup.id<y> : index
+  %slice = index.assume %slice_id [range(%slice_id, 0, {S - 1})] : index
+  %lane_id = kernel.workitem.id<x> : index
+  %lane = index.assume %lane_id [range(%lane_id, 0, 255)] : index
+  %zero = index.constant 0 : offset
+  %c16 = index.constant 16 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  %c0_i32 = scalar.constant 0 : i32
+  %c1_i32 = scalar.constant 1 : i32
+  %minus_one = scalar.constant -1 : i32
+  %zero_f = scalar.constant 0.0 : f32
+  %neg_inf = scalar.constant -3.0e38 : f32
+  %pos_inf = scalar.constant 3.0e38 : f32
+  %big = scalar.constant 2147483647 : i32
+  %true = scalar.constant true : i1
+  %header = buffer.view %metadata[%zero] : buffer -> view<4xi32>
+  %count32 = view.load %header[0] : view<4xi32> -> i32
+  %count_bound = scalar.assume %count32 [range(%count32, 0, 8192)] : i32
+  %count = index.cast %count_bound : i32 to index
+  %live_span = index.cmp ult, %span, %count : index
+  scf.if %live_span {{
+    %packets = buffer.view %metadata[%c16] : buffer -> view<[%spans]x9xi32>
+    %flags = view.load %packets[%span, 6] : view<[%spans]x9xi32> -> i32
+    %bits = scalar.andi %flags, %c1_i32 : i32
+    %selected = scalar.cmpi ne, %bits, %c0_i32 : i32
+    scf.if %selected {{
+      %temperature_bits = view.load %packets[%span, 2] : view<[%spans]x9xi32> -> i32
+      %temperature = scalar.bitcast %temperature_bits : i32 to f32
+      %greedy = scalar.cmpf ole, %temperature, %zero_f : f32
+      %sampled = scalar.xori %greedy, %true : i1
+      scf.if %sampled {{
+        %top_k_raw = view.load %packets[%span, 7] : view<[%spans]x9xi32> -> i32
+{TOPK_K}        %logit_view = buffer.view %logits[%zero] : buffer -> view<[%spans]x{CHUNKS * 128}xf32>
+        %list_view = buffer.view %partials[%zero] : buffer -> view<[%spans]x{CHUNKS}x2xi32>
+        %slice_len = index.constant {Ls} : index
+        %vocab = index.constant {V} : index
+        %lo = index.mul %slice, %slice_len : index
+        %hi_raw = index.add %lo, %slice_len : index
+        %hi = index.min %hi_raw, %vocab : index
+        %lo_lane = index.add %lo, %lane : index
+        %list0 = index.mul %slice, %c64 : index
+        %first = index.cmp eq, %lane, %c0 : index
+{"".join(loads)}{topk_lane_best(ind, "%pos_inf", "%minus_one", "s0")}        // k rounds: the slice's largest logit after the previous pick; only the winning lane looks for its next one.
+        %last_v, %last_i = scf.for %r = [%c0 to %k step %c1](%cv = %s0_v : f32, %ci = %s0_i : i32) -> (f32, i32) {{
+          %best = kernel.workgroup.reduce<maxnumf> %cv : f32
+          %is_best = scalar.cmpf oeq, %cv, %best : f32
+          %cand_id = scf.select %is_best, %ci, %big : i32
+          %winner = kernel.workgroup.reduce<minsi> %cand_id : i32
+          scf.if %first {{
+            %entry_raw = index.add %list0, %r : index
+            %entry = index.assume %entry_raw [range(%entry_raw, 0, {S * 64 - 1})] : index
+            %best_bits = scalar.bitcast %best : f32 to i32
+            view.store %best_bits, %list_view[%span, %entry, %c0] : i32, view<[%spans]x{CHUNKS}x2xi32>
+            view.store %winner, %list_view[%span, %entry, %c1] : i32, view<[%spans]x{CHUNKS}x2xi32>
+          }}
+          %won = scalar.cmpi eq, %ci, %winner : i32
+          %nv, %ni = scf.if %won -> (f32, i32) {{
+{topk_lane_best("            ", "%best", "%winner", "s1")}            scf.yield %s1_v, %s1_i : f32, i32
+          }} else {{
+            scf.yield %cv, %ci : f32, i32
+          }}
+          scf.yield %nv, %ni : f32, i32
+        }}
+      }}
+    }}
+  }}
+  kernel.return
+}}
+"""
+
+
+TOPK_LAUNCH = re.compile(r"^( *)kernel\.launch @g_head_select\[(%\w+)\]\((%\w+), (%\w+), (%\w+), (%\w+), (%\w+)\) :", re.M)
+
+
+def topk_wiring(program):
+    """Every g_head_select launch (target, verify, drafter programs) is preceded by g_head_topk on the same spans,
+    metadata, logits and partials."""
+    return TOPK_LAUNCH.sub(lambda m: f"{m.group(1)}kernel.launch @g_head_topk[{m.group(2)}]({m.group(3)}, {m.group(4)}, {m.group(6)}, "
+                                     f"{m.group(5)}) : [index](index, buffer, buffer, buffer)\n" + m.group(0), program)
+
+
+def topk_merge():
+    """g_head_select's sampled candidates from g_head_topk's S sorted lists: copied to workgroup memory, lane s < S holds the
+    head of list s, and each of the k rounds takes the largest head (lowest token id on a tie), the lists' own order."""
+    S, _, _ = topk_shape()
+    return f"""        %list_view = buffer.view %partials[%zero] : buffer -> view<[%spans]x{CHUNKS}x2xi32>
+        %list_bytes = index.constant {S * 64 * 8} : offset
+        %lists = buffer.alloca<workgroup> align(16) %list_bytes : buffer
+        %list_v = buffer.view %lists[%zero] : buffer -> view<{S * 64}xf32>
+        %list_i_at = index.constant {S * 64 * 4} : offset
+        %list_i = buffer.view %lists[%list_i_at] : buffer -> view<{S * 64}xi32>
+        %entries = index.constant {S * 64} : index
+        scf.for %e = [%lane to %entries step %c256] {{
+          %be = index.assume %e [range(%e, 0, {S * 64 - 1})] : index
+          %vb = view.load %list_view[%span, %be, %c0] : view<[%spans]x{CHUNKS}x2xi32> -> i32
+          %ib = view.load %list_view[%span, %be, %c1] : view<[%spans]x{CHUNKS}x2xi32> -> i32
+          %vf = scalar.bitcast %vb : i32 to f32
+          view.store %vf, %list_v[%be] : f32, view<{S * 64}xf32>
+          view.store %ib, %list_i[%be] : i32, view<{S * 64}xi32>
+        }}
+        kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+        %slices = index.constant {S} : index
+        %c64 = index.constant 64 : index
+        %own = index.cmp ult, %lane, %slices : index
+        %own_lane = scf.select %own, %lane, %c0 : index
+        %list0_raw = index.mul %own_lane, %c64 : index
+        %list0 = index.assume %list0_raw [range(%list0_raw, 0, {S * 64 - 64})] : index
+        %h0v_raw = view.load %list_v[%list0] : view<{S * 64}xf32> -> f32
+        %h0i_raw = view.load %list_i[%list0] : view<{S * 64}xi32> -> i32
+        %h0v = scf.select %own, %h0v_raw, %neg_inf : f32
+        %h0i = scf.select %own, %h0i_raw, %big : i32
+        // k rounds: the largest list head; the winning list advances.
+        %last_v, %last_i, %last_h = scf.for %r = [%c0 to %k step %c1](%hv = %h0v : f32, %hi = %h0i : i32, %h = %c0 : index) -> (f32, i32, index) {{
+          %best = kernel.workgroup.reduce<maxnumf> %hv : f32
+          %is_best = scalar.cmpf oeq, %hv, %best : f32
+          %cand_id = scf.select %is_best, %hi, %big : i32
+          %winner = kernel.workgroup.reduce<minsi> %cand_id : i32
+          scf.if %first {{
+            %rr = index.assume %r [range(%r, 0, 63)] : index
+{SOFTCAP_STORE}
+            view.store %winner, %cand_i[%rr] : i32, view<64xi32>
+          }}
+          %won = scalar.cmpi eq, %hi, %winner : i32
+          %nh = index.add %h, %c1 : index
+          %more = index.cmp ult, %nh, %k : index
+          %won_more = scalar.andi %won, %more : i1
+          %go = scalar.andi %won_more, %own : i1
+          %nv, %ni = scf.if %go -> (f32, i32) {{
+            %at_raw = index.add %list0, %nh : index
+            %at = index.assume %at_raw [range(%at_raw, 0, {S * 64 - 1})] : index
+            %lv = view.load %list_v[%at] : view<{S * 64}xf32> -> f32
+            %li = view.load %list_i[%at] : view<{S * 64}xi32> -> i32
+            scf.yield %lv, %li : f32, i32
+          }} else {{
+            %sv = scf.select %won, %neg_inf, %hv : f32
+            %si = scf.select %won, %big, %hi : i32
+            scf.yield %sv, %si : f32, i32
+          }}
+          %next_h = scf.select %won, %nh, %h : index
+          scf.yield %nv, %ni, %next_h : f32, i32, index
+        }}
+"""
+
+def topk_candidates():
+    """The sampled branch of g_head_select: the k (<= 64) candidates in (value desc, index asc) order into the workgroup's
+    cand_v (value, softcapped / divided as llama.cpp's logits) and cand_i (token id), lane 0 storing. With topk_parallel()
+    they are the merge of g_head_topk's per-slice lists; otherwise (a vocabulary under 64 chunks) k scans of the whole row
+    by this one workgroup, the old path."""
+    if topk_parallel():
+        return topk_merge()
+    return f"""        %logit_view = buffer.view %logits[%zero] : buffer -> view<[%spans]x{CHUNKS * 128}xf32>
+        // k rounds: the largest logit strictly after the previous pick in (value desc, index asc) order.
+        %last_v, %last_i = scf.for %r = [%c0 to %k step %c1](%pv = %pos_inf : f32, %pi = %c0_i32 : i32) -> (f32, i32) {{
+          %minus_one = scalar.constant -1 : i32
+          %prev_i = scalar.addi %pi, %c0_i32 : i32
+          %first_round = index.cmp eq, %r, %c0 : index
+          %floor_i = scf.select %first_round, %minus_one, %prev_i : i32
+          %lv, %li = scf.for %v = [%lane to %vocab step %c256](%bv = %neg_inf : f32, %bi = %big : i32) -> (f32, i32) {{
+            %bounded_v = index.assume %v [range(%v, 0, {V - 1})] : index
+            %x = view.load %logit_view[%span, %bounded_v] : view<[%spans]x{CHUNKS * 128}xf32> -> f32
+            %v32 = index.cast %bounded_v : index to i32
+            %below = scalar.cmpf olt, %x, %pv : f32
+            %tie = scalar.cmpf oeq, %x, %pv : f32
+            %after = scalar.cmpi sgt, %v32, %floor_i : i32
+            %tie_after = scalar.andi %tie, %after : i1
+            %eligible = scalar.ori %below, %tie_after : i1
+            %greater = scalar.cmpf ogt, %x, %bv : f32
+            %take = scalar.andi %eligible, %greater : i1
+            %nv = scf.select %take, %x, %bv : f32
+            %ni = scf.select %take, %v32, %bi : i32
+            scf.yield %nv, %ni : f32, i32
+          }}
+          %best = kernel.workgroup.reduce<maxnumf> %lv : f32
+          %is_best = scalar.cmpf oeq, %lv, %best : f32
+          %cand_id = scf.select %is_best, %li, %big : i32
+          %winner = kernel.workgroup.reduce<minsi> %cand_id : i32
+          scf.if %first {{
+            %rr = index.assume %r [range(%r, 0, 63)] : index
+{SOFTCAP_STORE}
+            view.store %winner, %cand_i[%rr] : i32, view<64xi32>
+          }}
+          scf.yield %best, %winner : f32, i32
+        }}
+"""
+
+
 def head():
     """Token selection per selected span: greedy argmax over the per-chunk
     (max logit, argmax) partials when the span's temperature is 0; otherwise
-    top-k (k <= 64) candidates from the logits, temperature softmax, top-p,
+    top-k (k <= 64) candidates from the logits (topk_candidates: the merge of
+    g_head_topk's slice lists, launched just before), temperature softmax, top-p,
     and a counter-based draw keyed by (seed, position). Extra end-of-turn ids
     map to the service terminal. Sampling parameters ride in span fields
     2 (temperature f32), 5 (top_p f32), 7 (top_k), 8 (seed) of the metadata."""
@@ -4372,40 +4638,7 @@ kernel.def export("g_head_select") @g_head_select(%spans: index) {{
         %k32 = scf.select %k_set, %k_small, %c64_i32 : i32
         %k_bound = scalar.assume %k32 [range(%k32, 1, 64)] : i32
         %k = index.cast %k_bound : i32 to index
-        %logit_view = buffer.view %logits[%zero] : buffer -> view<[%spans]x{CHUNKS * 128}xf32>
-        // k rounds: the largest logit strictly after the previous pick in (value desc, index asc) order.
-        %last_v, %last_i = scf.for %r = [%c0 to %k step %c1](%pv = %pos_inf : f32, %pi = %c0_i32 : i32) -> (f32, i32) {{
-          %minus_one = scalar.constant -1 : i32
-          %prev_i = scalar.addi %pi, %c0_i32 : i32
-          %first_round = index.cmp eq, %r, %c0 : index
-          %floor_i = scf.select %first_round, %minus_one, %prev_i : i32
-          %lv, %li = scf.for %v = [%lane to %vocab step %c256](%bv = %neg_inf : f32, %bi = %big : i32) -> (f32, i32) {{
-            %bounded_v = index.assume %v [range(%v, 0, {V - 1})] : index
-            %x = view.load %logit_view[%span, %bounded_v] : view<[%spans]x{CHUNKS * 128}xf32> -> f32
-            %v32 = index.cast %bounded_v : index to i32
-            %below = scalar.cmpf olt, %x, %pv : f32
-            %tie = scalar.cmpf oeq, %x, %pv : f32
-            %after = scalar.cmpi sgt, %v32, %floor_i : i32
-            %tie_after = scalar.andi %tie, %after : i1
-            %eligible = scalar.ori %below, %tie_after : i1
-            %greater = scalar.cmpf ogt, %x, %bv : f32
-            %take = scalar.andi %eligible, %greater : i1
-            %nv = scf.select %take, %x, %bv : f32
-            %ni = scf.select %take, %v32, %bi : i32
-            scf.yield %nv, %ni : f32, i32
-          }}
-          %best = kernel.workgroup.reduce<maxnumf> %lv : f32
-          %is_best = scalar.cmpf oeq, %lv, %best : f32
-          %cand_id = scf.select %is_best, %li, %big : i32
-          %winner = kernel.workgroup.reduce<minsi> %cand_id : i32
-          scf.if %first {{
-            %rr = index.assume %r [range(%r, 0, 63)] : index
-{SOFTCAP_STORE}
-            view.store %winner, %cand_i[%rr] : i32, view<64xi32>
-          }}
-          scf.yield %best, %winner : f32, i32
-        }}
-        kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+{topk_candidates()}        kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
         // One lane: softmax(l / T) over the k candidates, keep the top-p prefix, draw.
         %one_f = scalar.constant 1.0 : f32
         %p_ok = scalar.cmpf ogt, %top_p_raw, %zero_f : f32
@@ -6558,7 +6791,7 @@ if __name__ == "__main__":
     for fmt, K, sw, R, TG in sorted(USED_MV_R):
         parts.append(mv(fmt, K, R=R, TG=TG, swiglu=sw, suffix=f"_r{R}"))
     parts += [NORMS, ROW_SCALE, qk_rope(), attention().replace("%not_uniform = scalar.xori %uniform, %true : i1", "%not_uniform = scalar.ori %uniform, %true : i1") if NO_FLASH else attention(),
-              head(), head_mv(1, head_fmt), head_mv(4, head_fmt)]
+              head(), head_mv(1, head_fmt), head_mv(4, head_fmt)] + ([head_topk()] if topk_parallel() else [])
     if FUSED_Q:
         parts.append(split_qgate(QH, D))
     if SWA_ROPE:
@@ -6619,6 +6852,8 @@ if __name__ == "__main__":
                            env=dict(os.environ, FLASH2_TARGET="llm", FLASH2_OUT=hout, LLM_CONFIG=hcfg))
             parts.append(with_heads(h, lambda: open(hout).read()))
             os.remove(hcfg)
+    if topk_parallel():
+        program = topk_wiring(program)
     parts.append(program)
     text = "\n".join(parts)
     if "_attention_flash2_partial\")" in text:   # the blocks a run covers in part: their kernel after each launch

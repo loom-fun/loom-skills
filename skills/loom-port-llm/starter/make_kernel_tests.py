@@ -726,6 +726,84 @@ cases.append(f"""check.case public @logits_export {{
   check.return
 }}
 """)
+# 3a''' sampled token selection (loom-skills#1794): g_head_topk's per-slice lists merged by g_head_select must pick the k
+# candidates of the old whole-row scans, (value desc, index asc) with heavy ties and both zero signs, then temperature, top_p
+# and the seeded draw; a greedy span reads its partials, an unselected span writes nothing. A seed whose draw lands near a
+# cumulative-weight boundary (the kernel's expf is approximate) is replaced by the next one.
+def draw_u(seed, position):
+    M = 0xFFFFFFFF
+    h = ((seed * 0x9E3779B9) & M) ^ ((position * (-2048144789 & M)) & M)
+    h ^= h >> 16
+    h = (h * 2146121005) & M
+    h ^= h >> 15
+    h = (h * (-2073254261 & M)) & M
+    h ^= h >> 16
+    return (h >> 8) * 2.0 ** -24
+
+
+def sample_ref(row, temperature, top_p, top_k, seed, position):
+    """(token, margin): the old sampler on one logits row; margin = the draw's distance to the nearest boundary / total."""
+    V_ = cfg["vocab"]
+    x = row[:V_].astype(np.float64)
+    order = np.lexsort((np.arange(V_), -x))
+    k = min(top_k, 64) if top_k > 0 else 64
+    cand = order[:k]
+    lv = x[cand]
+    if _sc:
+        lv = _sc * np.tanh(lv * ((cfg.get("logit_scale") or 1.0) / _sc))
+    elif cfg.get("logit_divisor"):
+        lv = lv / cfg["logit_divisor"]
+    w = np.exp((lv - lv[0]) / temperature)
+    cum = np.cumsum(w)
+    p = min(top_p, 1.0) if top_p > 0 else 1.0
+    kept = cum[np.argmax(cum >= p * cum[-1])]
+    target = draw_u(seed, position) * kept
+    pick = int(np.argmax(cum > target))
+    return int(cand[pick]), float(np.min(np.abs(cum - target)) / cum[-1])
+
+
+hs_SS = 6
+hs_sl = np.random.default_rng(1794)
+hs_lg = (np.round(hs_sl.standard_normal((hs_SS, CH * 128)) * 3) / 2).astype(np.float32)   # steps of 0.5: ties everywhere, -0.0 and 0.0
+hs_lg[:, cfg["vocab"]:] = -3.0e38
+hs_sm = np.zeros(4 + 9 * hs_SS, np.int32); hs_sm[0] = hs_SS; hs_sm[1] = cfg["eos_id"]
+#        temperature, top_p, top_k,             selected
+hs_spec = [(50.0, 1.0, 0, 1), (50.0, 0.9, 20, 1), (0.0, 1.0, 0, 1), (1.0, 1.0, 1, 1), (1.0, 1.0, 40, 0), (1.0e4, 1.0, (1 << 30) | 40, 1)]
+hs_part = hs_sl.integers(-1000, 1000, (hs_SS, CH, 2)).astype(np.int32)   # junk where g_head_topk writes its lists
+hs_want = np.full(hs_SS, -5, np.int32)
+for j, (hs_tt, hs_tp, hs_tk, hs_sel) in enumerate(hs_spec):
+    b = 4 + 9 * j
+    hs_sm[b + 0], hs_sm[b + 1], hs_sm[b + 3], hs_sm[b + 6] = 1, 100 + 7 * j, j, hs_sel
+    hs_sm[b + 2] = np.float32(hs_tt).view(np.int32); hs_sm[b + 5] = np.float32(hs_tp).view(np.int32); hs_sm[b + 7] = hs_tk
+    hs_seed = 11 + j
+    if hs_tt == 0.0:   # greedy: the per-chunk (max, first argmax) partials g_head_mv writes
+        hs_ch = hs_lg[j].reshape(CH, 128)
+        hs_part[j, :, 0] = hs_ch.max(1).view(np.int32); hs_part[j, :, 1] = np.arange(CH) * 128 + hs_ch.argmax(1)
+        hs_tok = int(np.lexsort((np.arange(cfg["vocab"]), -hs_lg[j, :cfg["vocab"]].astype(np.float64)))[0])
+    elif hs_sel:
+        while True:
+            hs_tok, hs_margin = sample_ref(hs_lg[j], hs_tt, hs_tp, hs_tk, hs_seed, 100 + 7 * j + 1)
+            if hs_margin > 1e-3:
+                break
+            hs_seed += 1
+    hs_sm[b + 8] = hs_seed
+    if hs_sel:
+        hs_want[j] = cfg["eos_id"] if hs_tok in eos else hs_tok
+for n, a in [("hs_meta", hs_sm), ("hs_logits", hs_lg), ("hs_part", hs_part.reshape(-1)), ("hs_out", hs_want)]:
+    save(n, a)
+cases.append(f"""check.case public @head_sampled {{
+  %spans = check.literal value({hs_SS}) : index
+  %meta = check.file.read.npy path("hs_meta.npy") : tensor<{hs_sm.size}xi32>
+  %logits = check.file.read.npy path("hs_logits.npy") : tensor<{hs_SS}x{CH * 128}xf32>
+  %partials = check.file.read.npy path("hs_part.npy") : tensor<{hs_SS * CH * 2}xi32>
+  %expect = check.file.read.npy path("hs_out.npy") : tensor<{hs_SS}xi32>
+  %out = check.generate.fill value(-5) : tensor<{hs_SS}xi32>
+  kernel.launch @g_head_topk[%spans](%spans, %meta, %logits, %partials) : [index](index, tensor<{hs_sm.size}xi32>, tensor<{hs_SS}x{CH * 128}xf32>, tensor<{hs_SS * CH * 2}xi32>)
+  kernel.launch @g_head_select[%spans](%spans, %meta, %partials, %logits, %out) : [index](index, tensor<{hs_sm.size}xi32>, tensor<{hs_SS * CH * 2}xi32>, tensor<{hs_SS}x{CH * 128}xf32>, tensor<{hs_SS}xi32>)
+  check.expect.equal actual(%out) expected(%expect) : tensor<{hs_SS}xi32>
+  check.return
+}}
+""")
 # 3a'. multi-span int8 head: the 4/8/16-span kernels must give every span's logits and argmax partials bit-identical to
 # the 1-span kernel (verification rounds like decode); 16 and 12 live spans (a partial span group)
 if HEAD_Q8 or VHEAD:   # VHEAD: over the load-time Q8_0 copy (g_prep_bf16r_q8_0) of the BF16 head
