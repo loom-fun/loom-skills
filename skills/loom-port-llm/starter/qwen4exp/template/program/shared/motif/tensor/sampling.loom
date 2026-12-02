@@ -15,6 +15,8 @@ template.decl @sampling.categorical_excluding_f32(%columns: index, %logits: buff
 
 template.decl @sampling.categorical_excluding(%bf16_storage: i1, %columns: index, %logits: buffer, %logits_origin: offset, %excluded_id: i32, %temperature: f32, %top_p: f32, %top_k: i32, %seed: i64, %position: i64) -> (i32)
 
+template.decl @sampling.categorical_excluding_bounded(%bf16_storage: i1, %columns: index, %logits: buffer, %logits_origin: offset, %excluded_id: i32, %minimum: i64, %maximum: i64, %maximum_logit: f32, %temperature: f32, %top_p: f32, %top_k: i32, %seed: i64, %position: i64) -> (i32)
+
 template.decl @sampling.reduce_key(%key: i64, %minimum: i1) -> (i64)
 
 // Each categorical entry specializes the score storage at its call site.
@@ -234,11 +236,6 @@ template.def<@sampling.categorical_excluding> device @sampling_categorical_exclu
   %threads = index.constant 256 : index
   %zero64 = scalar.constant 0 : i64
   %ones64 = scalar.constant -1 : i64
-  %zero32 = scalar.constant 0 : i32
-  %one32 = scalar.constant 1 : i32
-  %largest = scalar.constant 2147483647 : i32
-  %c0 = scalar.constant 0.0 : f32
-  %c1 = scalar.constant 1.0 : f32
   %negative = scalar.constant -inf : f32
   %local_min, %local_max, %local_logit = scf.for %base = [%begin to %columns step %threads](%minimum = %ones64 : i64, %maximum = %zero64 : i64, %greatest = %negative : f32) -> (i64, i64, f32) {
     %candidate = index.add %base, %thread : index
@@ -263,6 +260,31 @@ template.def<@sampling.categorical_excluding> device @sampling_categorical_exclu
   %minimum = template.apply<@sampling.reduce_key>(%local_min, %true) : (i64, i1) -> (i64)
   %maximum = template.apply<@sampling.reduce_key>(%local_max, %false) : (i64, i1) -> (i64)
   %maximum_logit = kernel.workgroup.reduce<maxnumf> %local_logit : f32
+  %selected = template.apply<@sampling.categorical_excluding_bounded>(%bf16_storage, %columns, %logits, %logits_origin, %excluded_id, %minimum, %maximum, %maximum_logit, %temperature, %top_p, %top_k, %seed, %position) : (i1, index, buffer, offset, i32, i64, i64, f32, f32, f32, i32, i64, i64) -> (i32)
+  template.return %selected : i32
+}
+
+// Selection after the eligible-key extrema are known: minimum and maximum are
+// the smallest and largest sampling keys of the permitted columns, and
+// maximum_logit is the largest permitted F32 logit. Callers may compute them
+// with any partition of the columns (min, max and maxnum are order-free), then
+// share this tail with categorical_excluding. Every thread in the owning
+// 256-thread workgroup participates with identical policy and extrema.
+template.def<@sampling.categorical_excluding_bounded> device @sampling_categorical_excluding_bounded(%bf16_storage: i1, %columns_value: index, %logits: buffer, %logits_origin: offset, %excluded_id: i32, %minimum: i64, %maximum: i64, %maximum_logit: f32, %temperature: f32, %top_p: f32, %top_k: i32, %seed: i64, %position: i64) -> (i32) {
+  %columns = index.assume %columns_value [range(%columns_value, 1, 16777216)] : index
+  %begin = index.constant 0 : index
+  %c1_index = index.constant 1 : index
+  %last = index.sub %columns, %c1_index : index
+  %thread = kernel.workitem.id<x> : index
+  %threads = index.constant 256 : index
+  %zero32 = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %largest = scalar.constant 2147483647 : i32
+  %c0 = scalar.constant 0.0 : f32
+  %c1 = scalar.constant 1.0 : f32
+  %negative = scalar.constant -inf : f32
+  %true = scalar.constant true : i1
+  %false = scalar.constant false : i1
   %greedy = scalar.cmpf oeq, %temperature, %c0 : f32
   %single = scalar.cmpi eq, %top_k, %one32 : i32
   %deterministic = scalar.ori %greedy, %single : i1
