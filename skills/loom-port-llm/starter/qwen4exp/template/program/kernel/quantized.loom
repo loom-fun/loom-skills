@@ -186,6 +186,67 @@ func.def public inline @flash_next_qk_pair_rows_partial(%q5: i1, %width: index, 
   func.return %gate, %up : vector<4xf32>, vector<4xf32>
 }
 
+// Decode down projection: one wave owns four consecutive weight rows of one
+// activation row. The lane keeps the original Q5_1 block ownership (block =
+// lane + trip * stride) for every row, loads its activation block once and
+// issues all four rows' block loads before the first dot. Each row still adds
+// half 0 and then half 1 of each block, blocks in ascending order, to its own
+// F32 accumulator, so each result is bit-identical to flash_next_q51_partial.
+func.def public inline @flash_next_q51_rows4_partial(%width: index, %token: index, %row: index, %lane_value: index, %stride: index, %input: buffer, %weight: buffer) -> (vector<4xf32>) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %c16 = index.constant 16 : index
+  %c32 = index.constant 32 : index
+  %lane = index.assume %lane_value [range(%lane_value, 0, 31)] : index
+  %block_bytes = index.constant 24 : offset
+  %element_bytes = index.constant 2 : offset
+  %block_count = index.div %width, %c32 : index
+  %rounding = index.sub %stride, %c1 : index
+  %padded = index.add %block_count, %rounding : index
+  %trips = index.div %padded, %stride : index
+  %row_bytes = index.scale %block_count, %block_bytes : index, offset -> offset
+  %weight_origin = index.scale %row, %row_bytes : index, offset -> offset
+  %input_row_bytes = index.scale %width, %element_bytes : index, offset -> offset
+  %input_origin = index.scale %token, %input_row_bytes : index, offset -> offset
+  %input_view = buffer.view %input[%input_origin] : buffer -> view<[%block_count]x32xbf16>
+  %initial = vector.splatf 0.0 : vector<4xf32>
+  %result = scf.for %trip = [%c0 to %trips step %c1](%sums = %initial : vector<4xf32>) -> (vector<4xf32>) unroll schedule(linear) {
+    %block_value = index.madd %trip, %stride, %lane : index
+    %live = index.cmp ult, %block_value, %block_count : index
+    %next_sums = scf.if %live -> (vector<4xf32>) {
+      %block = index.assume %block_value [lt(%block_value, %block_count)] : index
+      %block_add = index.scale %block, %block_bytes : index, offset -> offset
+      %low_values = vector.load %input_view[%block, %c0] : view<[%block_count]x32xbf16> -> vector<16xbf16>
+      %high_values = vector.load %input_view[%block, %c16] : view<[%block_count]x32xbf16> -> vector<16xbf16>
+      %updated = scf.for %ordinal = [%c0 to %c4 step %c1](%current = %sums : vector<4xf32>) -> (vector<4xf32>) unroll schedule(linear) {
+        %row_add = index.scale %ordinal, %row_bytes : index, offset -> offset
+        %row_origin = index.add %weight_origin, %row_add : offset
+        %block_origin = index.add %row_origin, %block_add : offset
+        %packed, %high_word, %scale, %minimum = func.call @ggml_q5_1_load_block(%weight, %block_origin) : (buffer, offset) -> (vector<16xi8>, i32, f32, f32)
+        %prior = vector.extract %current[%ordinal] : vector<4xf32> -> f32
+        %row_sum = scf.for %half = [%c0 to %c2 step %c1](%partial = %prior : f32) -> (f32) unroll schedule(linear) {
+          %codes = func.call @ggml_q5_1_unpack_codes16(%packed, %high_word, %half) : (vector<16xi8>, i32, index) -> (vector<16xi8>)
+          %first_half = index.cmp eq, %half, %c0 : index
+          %values = scf.select %first_half, %low_values, %high_values : vector<16xbf16>
+          %exact_codes = func.call @flash_next_affine_codes(%codes) : (vector<16xi8>) -> (vector<16xbf16>)
+          %contribution = func.call @flash_next_affine_dot16(%exact_codes, %values, %scale, %minimum) : (vector<16xbf16>, vector<16xbf16>, f32, f32) -> (f32)
+          %sum = scalar.addf %partial, %contribution : f32
+          scf.yield %sum : f32
+        }
+        %next = vector.insert %row_sum into %current[%ordinal] : f32, vector<4xf32>
+        scf.yield %next : vector<4xf32>
+      }
+      scf.yield %updated : vector<4xf32>
+    } else {
+      scf.yield %sums : vector<4xf32>
+    }
+    scf.yield %next_sums : vector<4xf32>
+  }
+  func.return %result : vector<4xf32>
+}
+
 // Four routed input rows share each decoded Q5_1 weight block. Two adjacent
 // output features share activation chunks and their affine input sums. Each
 // output accumulates the two K16 halves in order before the caller's wave sum.

@@ -12,7 +12,9 @@ func.decl pure @flash_next_token_workers(%capacity: index, %groups_per_token: in
 
 func.decl @flash_next_qk_pair_partial(%q5_encoding: i1, %width: index, %token: index, %row: index, %lane: index, %stride: index, %input: buffer, %gate_weight: buffer, %up_weight: buffer) -> (f32, f32)
 
-func.decl @flash_next_q51_partial(%width: index, %token: index, %row: index, %lane: index, %stride: index, %input: buffer, %weight: buffer) -> (f32)
+func.decl @flash_next_q51_rows4_partial(%width: index, %token: index, %row: index, %lane: index, %stride: index, %input: buffer, %weight: buffer) -> (vector<4xf32>)
+
+func.decl @flash_next_q8_rows4_partial(%width: index, %token: index, %row: index, %lane: index, %stride: index, %input: buffer, %weight: buffer) -> (vector<4xf32>)
 
 func.decl @flash_next_q8_partial(%width: index, %token: index, %row: index, %lane: index, %stride: index, %input: buffer, %weight: buffer) -> (f32)
 
@@ -118,6 +120,10 @@ kernel.def target(@flash_next_expert_wave32) @expert_gate_up_q5k(%workload_count
   kernel.return
 }
 
+// Each wave owns four consecutive output features of one routed slot, so a
+// workgroup covers sixteen features and one wave keeps four rows' weight
+// blocks in flight. Every feature keeps its single-row lane partial and its
+// own subgroup reduction, so the published BF16 values are unchanged.
 func.def inline @expert_down_body(%q8_weights: i1, %span_arg: buffer, %input_arg: buffer, %ids_arg: buffer, %weight_arg: buffer, %output_arg: buffer) {
   %span, %input, %ids, %weight, %output = buffer.assume.noalias %span_arg, %input_arg, %ids_arg, %weight_arg, %output_arg : buffer, buffer, buffer, buffer, buffer
   %tokens = config.get @flash_next.token_count : index
@@ -130,39 +136,47 @@ func.def inline @expert_down_body(%q8_weights: i1, %span_arg: buffer, %input_arg
     %wave = kernel.subgroup.id : index
     %lane = kernel.subgroup.lane.id : index
     %c0 = index.constant 0 : index
+    %c1 = index.constant 1 : index
     %input_width = index.constant 640 : index
     %stride = index.constant 32 : index
     %c4 = index.constant 4 : index
     %c10 = index.constant 10 : index
     %width = index.constant 2560 : index
     %origin = index.constant 0 : offset
-    %feature = index.madd %group, %c4, %wave : index
+    %quad = index.madd %group, %c4, %wave : index
+    %feature = index.mul %quad, %c4 : index
     %ids_view = buffer.view %ids[%origin] : buffer -> view<[%tokens]x10xi32>
     %expert_i32 = view.load %ids_view[%token, %slot] : view<[%tokens]x10xi32> -> i32
     %expert_index = index.cast %expert_i32 : i32 to index
     %expert = index.assume %expert_index [range(%expert_index, 0, 511)] : index
     %row = index.madd %expert, %width, %feature : index
     %input_row = index.madd %token, %c10, %slot : index
-    %partial = scf.if %q8_weights -> (f32) {
-      %value = func.call @flash_next_q8_partial(%input_width, %input_row, %row, %lane, %stride, %input, %weight) : (index, index, index, index, index, buffer, buffer) -> (f32)
-      scf.yield %value : f32
+    %partials = scf.if %q8_weights -> (vector<4xf32>) {
+      %value = func.call @flash_next_q8_rows4_partial(%input_width, %input_row, %row, %lane, %stride, %input, %weight) : (index, index, index, index, index, buffer, buffer) -> (vector<4xf32>)
+      scf.yield %value : vector<4xf32>
     } else {
-      %value = func.call @flash_next_q51_partial(%input_width, %input_row, %row, %lane, %stride, %input, %weight) : (index, index, index, index, index, buffer, buffer) -> (f32)
-      scf.yield %value : f32
+      %value = func.call @flash_next_q51_rows4_partial(%input_width, %input_row, %row, %lane, %stride, %input, %weight) : (index, index, index, index, index, buffer, buffer) -> (vector<4xf32>)
+      scf.yield %value : vector<4xf32>
     }
-    %sum = kernel.subgroup.reduce<addf> %partial : f32
+    %seed = vector.splatf 0.0 : vector<4xbf16>
+    %packed = scf.for %ordinal = [%c0 to %c4 step %c1](%bank = %seed : vector<4xbf16>) -> (vector<4xbf16>) unroll schedule(linear) {
+      %partial = vector.extract %partials[%ordinal] : vector<4xf32> -> f32
+      %sum = kernel.subgroup.reduce<addf> %partial : f32
+      %narrow = scalar.fptrunc %sum : f32 to bf16
+      %next = vector.insert %narrow into %bank[%ordinal] : bf16, vector<4xbf16>
+      scf.yield %next : vector<4xbf16>
+    }
     %leader = index.cmp eq, %lane, %c0 : index
     scf.if %leader {
-      %packed = scalar.fptrunc %sum : f32 to bf16
       %view = buffer.view %output[%origin] : buffer -> view<[%tokens]x10x2560xbf16>
-      view.store %packed, %view[%token, %slot, %feature] : bf16, view<[%tokens]x10x2560xbf16>
+      vector.store %packed, %view[%token, %slot, %feature] : vector<4xbf16>, view<[%tokens]x10x2560xbf16>
     }
   }
   func.return
 }
 
 kernel.def target(@flash_next_expert_wave32) @expert_down_q51(%workload_count: index) {
-  %groups = index.constant 640 : index
+  %groups = index.constant 160 : index
   %selected = index.constant 10 : index
   %groups_per_token = index.mul %groups, %selected : index
   %units = target.execution.unit.count : index
@@ -177,7 +191,7 @@ kernel.def target(@flash_next_expert_wave32) @expert_down_q51(%workload_count: i
 }
 
 kernel.def target(@flash_next_expert_wave32) @expert_down_q8(%workload_count: index) {
-  %groups = index.constant 640 : index
+  %groups = index.constant 160 : index
   %selected = index.constant 10 : index
   %groups_per_token = index.mul %groups, %selected : index
   %units = target.execution.unit.count : index
