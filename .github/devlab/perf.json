@@ -1,47 +1,67 @@
 {
- "_comment": "R9700 per-model measurement (r9700_jobs.py): one job per model on one R9700 runner; loom-fun-staging card, llama.cpp ROCm b1375 + Vulkan b12211 with the matched drafting, reduced-context models served at served_context. Does not fit: none",
- "runner": "r9700",
- "memory_bytes": 34000000000,
+ "_comment": "loom-skills#1794/#1797 sampler: base (fun) vs head (staging) built in the job; seeded sampled decode ab, kernel tests, full gates",
+ "runner": "strix",
+ "memory_bytes": 10000000000,
  "llama_spec": "matched",
+ "card": "loom-fun-staging/unsloth-Qwen3.5-2B-loom",
+ "kit": null,
+ "llamacpp": "b1374",
  "jobs": [
   {
-   "name": "unsloth-qwen3-0-6b-loom",
-   "card": "loom-fun/unsloth-Qwen3-0.6B-loom",
+   "name": "sab-unsloth-qwen3-5-2b-loom",
+   "runner": "strix",
+   "repeat_rows": 3,
+   "card": "loom-fun-staging/unsloth-Qwen3.5-2B-loom",
+   "memory_bytes": 10000000000,
    "kit": null,
-   "llamacpp": "b1375",
+   "llamacpp": "b1374",
    "llamacpp_vulkan": "b12211",
-   "memory_bytes_r9700": 17000000000,
    "variants": [
     {
-     "name": "card",
-     "build": {}
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
     },
     {
-     "name": "nodraft",
+     "name": "staging",
      "build": {},
-     "execution": {
-      "draft_depth": 0
-     }
+     "ref": "25daf8b6fd3300afc635d8b85a822a531a069e94"
     }
    ],
    "steps": [
-    "func:card",
-    "ktest:card",
-    "gates:card:dev",
-    "perf:card:3",
-    "perf:card:3:long",
-    "c4:nodraft",
-    "llama@rocm.np1:3",
-    "llama@rocm.np1:3:long",
-    "llamac4@rocm.nodraft",
-    "llama@vulkan.np1:3",
-    "llama@vulkan.np1:3:long",
-    "llamac4@vulkan.perslot.nodraft"
+    "ktest:staging",
+    "ab:3:off:t0,t0.7,t0.7_p0.95,t0.7_p0.8_k20,t0.7_k40,t1.0",
+    "gates:staging:full"
+   ]
+  },
+  {
+   "name": "rab-unsloth-qwen3-5-2b-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun-staging/unsloth-Qwen3.5-2B-loom",
+   "memory_bytes_r9700": 10000000000,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 2368512
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "25daf8b6fd3300afc635d8b85a822a531a069e94",
+     "cap_pool": 2368512
+    }
+   ],
+   "steps": [
+    "ktest:staging",
+    "ab:3:off:t0,t0.7,t0.7_p0.95,t0.7_p0.8_k20,t0.7_k40,t1.0",
+    "gates:staging:full"
    ]
   }
- ],
- "card": "loom-fun/unsloth-Qwen3-0.6B-loom",
- "kit": null,
- "llamacpp": "b1375",
- "llamacpp_vulkan": "b12211"
+ ]
 }
