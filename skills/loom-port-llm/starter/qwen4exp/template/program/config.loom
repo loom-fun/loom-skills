@@ -116,8 +116,11 @@ config.def @flash_next.hc_int8_rows_max = 2048 : index
 
 // Routed-expert prefill design for 128-row records (kernel/expert_matrix.loom):
 // 0 BF16 hidden rows with LDS-staged down weights, 1 lane-resident F16 pair with
-// replicated operand halves, 2 the same with the gfx1151 single-reading-lane exchange.
-config.def @flash_next.expert_prefill = 2 : %value: index where [range(%value, 0, 2)]
+// replicated operand halves, 2 the same with the gfx1151 single-reading-lane exchange,
+// 5 design 2 as a per-workgroup item stream (weights a block ahead, the next
+// item's first block during the current one's last, live activation rows only;
+// bit-identical to 2), 6 the same with items claimed from a counter.
+config.def @flash_next.expert_prefill = 5 : %value: index where [range(%value, 0, 6)]
 
 // Zero removes speculative publication and capture from ordinary target stages.
 config.def @flash_next.verification_width = 0 : index

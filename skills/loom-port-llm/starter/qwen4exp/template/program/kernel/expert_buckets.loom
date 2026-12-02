@@ -40,6 +40,21 @@ func.def public pure inline @expert_record_extent(%capacity: index, %record_rows
   func.return %records, %fields, %bytes : index, index, offset
 }
 
+// 128-row record tables carry two claim counters after the table: the
+// streamed prefill design (@flash_next.expert_prefill 5) hands its gate/up
+// and down work items out in claim order. @expert_routes zeroes them with the
+// table it publishes; allocations add @expert_claim_bytes.
+func.def public pure inline @expert_claim_origin(%capacity: index) -> (offset) {
+  %record_rows = index.constant 128 : index
+  %records, %fields, %bytes = func.call pure @expert_record_extent(%capacity, %record_rows) : (index, index) -> (index, index, offset)
+  func.return %bytes : offset
+}
+
+func.def public pure inline @expert_claim_bytes() -> (offset) {
+  %bytes = index.constant 16 : offset
+  func.return %bytes : offset
+}
+
 kernel.def target(@flash_next_expert_bucket_wave32) @expert_routes(%neural_enabled: i1) {
   %c1_index = index.constant 1 : index
   %threads = index.constant 512 : index
@@ -101,6 +116,16 @@ kernel.def target(@flash_next_expert_bucket_wave32) @expert_routes(%neural_enabl
   scf.if %last {
     %total = scalar.addi %first_word, %tile_word : i32
     view.store %total, %header[0] : i32, view<1xi32>
+  }
+  %matrix_rows = index.constant 128 : index
+  %matrix_table = index.cmp eq, %record_rows, %matrix_rows : index
+  %first_thread = index.cmp eq, %thread, %c0 : index
+  %resets_claims = scalar.andi %matrix_table, %first_thread : i1
+  scf.if %resets_claims {
+    %claim_origin = func.call pure @expert_claim_origin(%capacity) : (index) -> (offset)
+    %claims = buffer.view %tasks[%claim_origin] : buffer -> view<2xi32>
+    view.store %c0_word, %claims[0] : i32, view<2xi32>
+    view.store %c0_word, %claims[1] : i32, view<2xi32>
   }
   %tiles = index.cast %tile_word : i32 to index
   %first = index.cast %first_word : i32 to index

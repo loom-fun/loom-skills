@@ -734,3 +734,423 @@ func.def public inline @expert_lane_gate(%q8: i1, %q5: i1, %one_lane: i1, %input
   }
   func.return
 }
+
+// Designs 5 and 6 (config @flash_next.expert_prefill): a workgroup runs its
+// items as one stream, knowing each next item one item ahead. Design 5 takes
+// them in the static grid stride (worker, worker + workers, ...). Design 6
+// claims them from a device counter after the 128-row record table
+// (@expert_claim_origin; @expert_routes zeroes it): items go out in record
+// order and a launch ends on single items instead of grid-stride shares.
+// Callers pass the task allocation a second time as the claim buffer; the
+// counter words never overlap the records.
+func.decl pure @expert_claim_origin(%capacity: index) -> (offset)
+
+// The next work item of a workgroup. Claimed (%claimed): wave 0 takes it from
+// the counter (lane 0 adds one, the others zero, so the branch is
+// wave-uniform). Otherwise the static grid stride: %stride_item, no atomic.
+// The compiler fences device atomics (every outstanding load and store drains
+// before one, and the next load waits for it), so a claim exposes one L2
+// round trip per item; the static stride has none.
+func.def public inline @expert_stream_claim(%claimed: i1, %claims: view<2xi32>, %which: index, %first_wave: i1, %lane: index, %stride_item: index) -> (i32) {
+  %c0 = index.constant 0 : index
+  %one = scalar.constant 1 : i32
+  %zero = scalar.constant 0 : i32
+  %claimer = index.cmp eq, %lane, %c0 : index
+  %increment = scf.select %claimer, %one, %zero : i32
+  %static_word = index.cast %stride_item : index to i32
+  %value = scf.if %claimed -> (i32) {
+    %taken = scf.if %first_wave -> (i32) {
+      %old = view.atomic.rmw<addi> %increment, %claims[%which] {ordering = relaxed, scope = device} : i32, view<2xi32> -> i32
+      scf.yield %old : i32
+    } else {
+      scf.yield %zero : i32
+    }
+    scf.yield %taken : i32
+  } else {
+    scf.yield %static_word : i32
+  }
+  func.return %value : i32
+}
+
+// An item's expert (records[item / per_record, 0]) for a published item.
+func.def public inline @expert_stream_expert(%tasks: buffer, %item: index, %per_record: index) -> (index) {
+  %capacity = config.get @flash_next.token_count : index
+  %c128 = index.constant 128 : index
+  %records_origin = index.constant 4 : offset
+  %record_capacity, %record_fields, %record_bytes = func.call pure @expert_record_extent(%capacity, %c128) : (index, index) -> (index, index, offset)
+  %records = buffer.view %tasks[%records_origin] : buffer -> view<[%record_capacity]x130xi32>
+  %task_value = index.div %item, %per_record : index
+  %task = index.assume %task_value [ge(%task_value, 0), lt(%task_value, %record_capacity)] : index
+  %expert_word = view.load %records[%task, 0] : view<[%record_capacity]x130xi32> -> i32
+  %expert_value = index.cast %expert_word : i32 to index
+  %expert = index.assume %expert_value [range(%expert_value, 0, 511)] : index
+  func.return %expert : index
+}
+
+// The record words of a thread's four rows (round * 32 + thread / 8) and the
+// live count word of an item; @expert_stream_row_masks interprets them. The
+// split lets the loads of the next item stay in flight across an epilogue.
+func.def public inline @expert_stream_row_words(%tasks: buffer, %item: index, %per_record: index, %row_base: index) -> (vector<4xi32>, i32) {
+  %capacity = config.get @flash_next.token_count : index
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %c32 = index.constant 32 : index
+  %c128 = index.constant 128 : index
+  %records_origin = index.constant 4 : offset
+  %record_capacity, %record_fields, %record_bytes = func.call pure @expert_record_extent(%capacity, %c128) : (index, index) -> (index, index, offset)
+  %records = buffer.view %tasks[%records_origin] : buffer -> view<[%record_capacity]x130xi32>
+  %task_value = index.div %item, %per_record : index
+  %task = index.assume %task_value [ge(%task_value, 0), lt(%task_value, %record_capacity)] : index
+  %live_word = view.load %records[%task, 1] : view<[%record_capacity]x130xi32> -> i32
+  %words_seed = vector.splati 0 : vector<4xi32>
+  %words = scf.for %round = [%c0 to %c4 step %c1](%values = %words_seed : vector<4xi32>) -> (vector<4xi32>) unroll schedule(linear) {
+    %row = index.madd %round, %c32, %row_base : index
+    %field = index.add %row, %c2 : index
+    %route_word = view.load %records[%task, %field] : view<[%record_capacity]x130xi32> -> i32
+    %next = vector.insert %route_word into %values[%round] : i32, vector<4xi32>
+    scf.yield %next : vector<4xi32>
+  }
+  func.return %words, %live_word : vector<4xi32>, i32
+}
+
+// An item's live count and the route words of a thread's four rows; rows
+// past the live count carry route zero and a clear mask. The same rows stage
+// activations and publish results.
+func.def public inline @expert_stream_row_masks(%words: vector<4xi32>, %live_word: i32, %row_base: index) -> (vector<4xi32>, vector<4xi1>, index) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c4 = index.constant 4 : index
+  %c32 = index.constant 32 : index
+  %zero = scalar.constant 0 : i32
+  %live_value = index.cast %live_word : i32 to index
+  %live = index.assume %live_value [range(%live_value, 1, 128)] : index
+  %routes_seed = vector.splati 0 : vector<4xi32>
+  %masks_seed = vector.splati 0 : vector<4xi1>
+  %routes, %masks = scf.for %round = [%c0 to %c4 step %c1](%route_values = %routes_seed : vector<4xi32>, %mask_values = %masks_seed : vector<4xi1>) -> (vector<4xi32>, vector<4xi1>) unroll schedule(linear) {
+    %row = index.madd %round, %c32, %row_base : index
+    %active = index.cmp ult, %row, %live : index
+    %word = vector.extract %words[%round] : vector<4xi32> -> i32
+    %safe = scf.select %active, %word, %zero : i32
+    %next_routes = vector.insert %safe into %route_values[%round] : i32, vector<4xi32>
+    %next_masks = vector.insert %active into %mask_values[%round] : i1, vector<4xi1>
+    scf.yield %next_routes, %next_masks : vector<4xi32>, vector<4xi1>
+  }
+  func.return %routes, %masks, %live : vector<4xi32>, vector<4xi1>, index
+}
+
+func.def public inline @expert_stream_rows(%tasks: buffer, %item: index, %per_record: index, %row_base: index) -> (vector<4xi32>, vector<4xi1>, index) {
+  %words, %live_word = func.call @expert_stream_row_words(%tasks, %item, %per_record, %row_base) : (buffer, index, index, index) -> (vector<4xi32>, i32)
+  %routes, %masks, %live = func.call @expert_stream_row_masks(%words, %live_word, %row_base) : (vector<4xi32>, i32, index) -> (vector<4xi32>, vector<4xi1>, index)
+  func.return %routes, %masks, %live : vector<4xi32>, vector<4xi1>, index
+}
+
+// The token rows of a gate/up item's route words.
+func.def inline @expert_stream_tokens(%routes: vector<4xi32>) -> (vector<4xi32>) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c4 = index.constant 4 : index
+  %ten = scalar.constant 10 : i32
+  %seed = vector.splati 0 : vector<4xi32>
+  %tokens = scf.for %round = [%c0 to %c4 step %c1](%values = %seed : vector<4xi32>) -> (vector<4xi32>) unroll schedule(linear) {
+    %route = vector.extract %routes[%round] : vector<4xi32> -> i32
+    %token = scalar.divui %route, %ten : i32
+    %next = vector.insert %token into %values[%round] : i32, vector<4xi32>
+    scf.yield %next : vector<4xi32>
+  }
+  func.return %tokens : vector<4xi32>
+}
+
+// A lane's gate/up weight row origin.
+func.def inline @expert_stream_gate_origin(%expert: index, %item: index, %wave_column: index, %row_bytes: offset) -> (offset) {
+  %c10 = index.constant 10 : index
+  %c64 = index.constant 64 : index
+  %outputs = index.constant 640 : index
+  %group = index.rem %item, %c10 : index
+  %column_base = index.mul %group, %c64 : index
+  %channel = index.add %column_base, %wave_column : index
+  %weight_row = index.madd %expert, %outputs, %channel : index
+  %weight_origin = index.scale %weight_row, %row_bytes : index, offset -> offset
+  func.return %weight_origin : offset
+}
+
+// Designs 5/6 gate/up: @expert_lane_gate (single-reading-lane exchange) as a
+// per-workgroup item stream.
+// - Weights: every block is fetched one whole block (four K64 windows; Q8
+//   two) ahead of its use instead of one window, and the last block fetches
+//   the next item's first.
+// - Item boundary: an item's route words stay in registers from staging to
+//   publication (no record load per published packet), and the next item's
+//   rows, the expert of the item after it and the next item's first
+//   activation window are loaded during this item's epilogue.
+// - Only live activation rows are loaded (zero operands otherwise): padding
+//   rows reach only their own, never-published, result columns.
+// Addresses come only from published records (item < count * 10); without a
+// next item the last block re-reads its own final block. Coefficients,
+// operands, the K order of the matrix steps and the published F16 values are
+// those of @expert_lane_gate.
+func.def public inline @expert_stream_gate(%claimed: i1, %q8: i1, %q5: i1, %input_arg: buffer, %tasks_arg: buffer, %claims_arg: buffer, %gate_arg: buffer, %up_arg: buffer, %output_arg: buffer) {
+  %input, %tasks, %claim_words, %gate, %up, %output = buffer.assume.noalias %input_arg, %tasks_arg, %claims_arg, %gate_arg, %up_arg, %output_arg : buffer, buffer, buffer, buffer, buffer, buffer
+  %capacity = config.get @flash_next.token_count : index
+  %packed_shape = func.call pure @expert_gate_input_is_prepacked() : () -> (i1)
+  %false = scalar.constant false : i1
+  %true = scalar.constant true : i1
+  %prepacked = scf.select %q8, %false, %packed_shape : i1
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %c8 = index.constant 8 : index
+  %c10 = index.constant 10 : index
+  %c16 = index.constant 16 : index
+  %c20 = index.constant 20 : index
+  %c32 = index.constant 32 : index
+  %c40 = index.constant 40 : index
+  %c64 = index.constant 64 : index
+  %c128_rows = index.constant 128 : index
+  %origin = index.constant 0 : offset
+  %slot_bytes = index.constant 16 : offset
+  %q4_row_bytes = index.constant 1440 : offset
+  %q5_row_bytes = index.constant 1760 : offset
+  %q8_row_bytes = index.constant 2720 : offset
+  %qk_row_bytes = scf.select %q5, %q5_row_bytes, %q4_row_bytes : offset
+  %row_bytes = scf.select %q8, %q8_row_bytes, %qk_row_bytes : offset
+  %outer_blocks = scf.select %q8, %c20, %c10 : index
+  %stages = scf.select %q8, %c2, %c4 : index
+  %arena_bytes = index.constant 16896 : offset
+  %arena = buffer.alloca<workgroup> align(16) %arena_bytes : buffer
+  %slot_storage = buffer.alloca<workgroup> align(16) %slot_bytes : buffer
+  %slots = buffer.view %slot_storage[%origin] : buffer -> view<4xi32>
+  %route_capacity = index.mul %capacity, %c10 : index
+  %record_capacity, %record_fields, %record_bytes = func.call pure @expert_record_extent(%capacity, %c128_rows) : (index, index) -> (index, index, offset)
+  %header = buffer.view %tasks[%origin] : buffer -> view<1xi32>
+  %claim_origin = func.call pure @expert_claim_origin(%capacity) : (index) -> (offset)
+  %claims = buffer.view %claim_words[%claim_origin] : buffer -> view<2xi32>
+  %count_word = view.load %header[0] : view<1xi32> -> i32
+  %count_value = index.cast %count_word : i32 to index
+  %count = index.assume %count_value [ge(%count_value, 0), le(%count_value, %record_capacity)] : index
+  %work_count = index.mul %count, %c10 : index
+  %worker = kernel.workgroup.id<x> : index
+  %workers = kernel.workgroup.count<x> : index
+  %thread = kernel.workitem.id<x> : index
+  %wave = kernel.subgroup.id : index
+  %lane = kernel.subgroup.lane.id : index
+  %leader = index.cmp eq, %thread, %c0 : index
+  %first_wave = index.cmp eq, %wave, %c0 : index
+  %lane_row = index.rem %lane, %c16 : index
+  %half = index.div %lane, %c16 : index
+  %parity = index.rem %lane_row, %c2 : index
+  %decoded_half = index.xori %half, %parity : index
+  %channel_in_wave = index.rem %lane_row, %c8 : index
+  %gate_lane = index.cmp ult, %lane_row, %c8 : index
+  %selected_weight = scf.select %gate_lane, %gate, %up : buffer
+  %row_base = index.div %thread, %c8 : index
+  %column_packet = index.rem %thread, %c8 : index
+  %publish_column = index.mul %column_packet, %c8 : index
+  %accumulator_seed = vector.splatf 0.0 : vector<8x8xf32>
+  %empty_header = vector.splati 0 : vector<4xi32>
+  %empty_codes = vector.splati 0 : vector<4x4xi32>
+  %empty_routes = vector.splati 0 : vector<4xi32>
+  %empty_masks = vector.splati 0 : vector<4xi1>
+  %empty_queue = vector.splati 0 : vector<4x8xi16>
+  %operand_view = buffer.view %arena[%origin] : buffer -> view<8x129x8xf16>
+  %result_view = buffer.view %arena[%origin] : buffer -> view<128x66xf16>
+  %output_view = buffer.view %output[%origin] : buffer -> view<[%route_capacity]x640xf16>
+  %c1_f32 = scalar.constant 1.0 : f32
+  %xor_half = scalar.constant 16 : i32
+  %shuffle_width = scalar.constant 32 : i32
+  %wave_channel = index.mul %wave, %c8 : index
+  %wave_column = index.add %wave_channel, %channel_in_wave : index
+  %gate_claims = index.constant 0 : index
+  // The first two items of this workgroup.
+  %stride_second = index.add %worker, %workers : index
+  %claim_first = func.call @expert_stream_claim(%claimed, %claims, %gate_claims, %first_wave, %lane, %worker) : (i1, view<2xi32>, index, i1, index, index) -> (i32)
+  %claim_second = func.call @expert_stream_claim(%claimed, %claims, %gate_claims, %first_wave, %lane, %stride_second) : (i1, view<2xi32>, index, i1, index, index) -> (i32)
+  scf.if %leader {
+    view.store %claim_first, %slots[0] : i32, view<4xi32>
+    view.store %claim_second, %slots[1] : i32, view<4xi32>
+  }
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %first_word = view.load %slots[0] : view<4xi32> -> i32
+  %second_word = view.load %slots[1] : view<4xi32> -> i32
+  %first_item = index.cast %first_word : i32 to index
+  %second_item = index.cast %second_word : i32 to index
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %first_valid = index.cmp ult, %first_item, %work_count : index
+  %second_valid = index.cmp ult, %second_item, %work_count : index
+  %second_expert = scf.if %second_valid -> (index) {
+    %expert = func.call @expert_stream_expert(%tasks, %second_item, %c10) : (buffer, index, index) -> (index)
+    scf.yield %expert : index
+  } else {
+    scf.yield %c0 : index
+  }
+  %first_expert, %first_routes, %first_masks, %first_live, %first_queue, %first_metadata, %first_high, %first_cache = scf.if %first_valid -> (index, vector<4xi32>, vector<4xi1>, index, vector<4x8xi16>, vector<4xi32>, vector<4xi32>, vector<4x4xi32>) {
+    %expert = func.call @expert_stream_expert(%tasks, %first_item, %c10) : (buffer, index, index) -> (index)
+    %routes, %masks, %live = func.call @expert_stream_rows(%tasks, %first_item, %c10, %row_base) : (buffer, index, index, index) -> (vector<4xi32>, vector<4xi1>, index)
+    %first_origin = func.call @expert_stream_gate_origin(%expert, %first_item, %wave_column, %row_bytes) : (index, index, index, offset) -> (offset)
+    %loaded_metadata, %loaded_high, %loaded_cache = func.call @expert_block_load(%q8, %q5, %selected_weight, %first_origin, %c0, %decoded_half) : (i1, i1, buffer, offset, index, index) -> (vector<4xi32>, vector<4xi32>, vector<4x4xi32>)
+    %tokens = func.call @expert_stream_tokens(%routes) : (vector<4xi32>) -> (vector<4xi32>)
+    %queue = func.call @expert_block_input(%input, %tokens, %masks, %c0, %thread, %true) : (buffer, vector<4xi32>, vector<4xi1>, index, index, i1) -> (vector<4x8xi16>)
+    scf.yield %expert, %routes, %masks, %live, %queue, %loaded_metadata, %loaded_high, %loaded_cache : index, vector<4xi32>, vector<4xi1>, index, vector<4x8xi16>, vector<4xi32>, vector<4xi32>, vector<4x4xi32>
+  } else {
+    scf.yield %c0, %empty_routes, %empty_masks, %c1, %empty_queue, %empty_header, %empty_header, %empty_codes : index, vector<4xi32>, vector<4xi1>, index, vector<4x8xi16>, vector<4xi32>, vector<4xi32>, vector<4x4xi32>
+  }
+  %last_item, %u_next, %u_expert, %u_next_expert, %u_routes, %u_masks, %u_live, %u_queue, %u_metadata, %u_high, %u_cache = scf.while(%item_before = %first_item : index, %next_before = %second_item : index, %expert_before = %first_expert : index, %next_expert_before = %second_expert : index, %routes_before = %first_routes : vector<4xi32>, %masks_before = %first_masks : vector<4xi1>, %live_before = %first_live : index, %queue_before = %first_queue : vector<4x8xi16>, %metadata_before = %first_metadata : vector<4xi32>, %high_before = %first_high : vector<4xi32>, %cache_before = %first_cache : vector<4x4xi32>) -> (index, index, index, index, vector<4xi32>, vector<4xi1>, index, vector<4x8xi16>, vector<4xi32>, vector<4xi32>, vector<4x4xi32>) {
+    %more = index.cmp ult, %item_before, %work_count : index
+    scf.condition %more, %item_before, %next_before, %expert_before, %next_expert_before, %routes_before, %masks_before, %live_before, %queue_before, %metadata_before, %high_before, %cache_before : i1, index, index, index, index, vector<4xi32>, vector<4xi1>, index, vector<4x8xi16>, vector<4xi32>, vector<4xi32>, vector<4x4xi32>
+  } do(%item_value: index, %next_item: index, %item_expert: index, %next_expert: index, %routes: vector<4xi32>, %masks: vector<4xi1>, %live_value: index, %first_input: vector<4x8xi16>, %item_metadata: vector<4xi32>, %item_high: vector<4xi32>, %item_cache: vector<4x4xi32>) {
+    // The item after next; published to the workgroup at the end of this one.
+    %stride_after = index.add %next_item, %workers : index
+    %claim_after = func.call @expert_stream_claim(%claimed, %claims, %gate_claims, %first_wave, %lane, %stride_after) : (i1, view<2xi32>, index, i1, index, index) -> (i32)
+    %item = index.assume %item_value [ge(%item_value, 0), lt(%item_value, %work_count)] : index
+    %output_group = index.rem %item, %c10 : index
+    %column_base = index.mul %output_group, %c64 : index
+    %live = index.assume %live_value [range(%live_value, 1, 128)] : index
+    %weight_origin = func.call @expert_stream_gate_origin(%item_expert, %item, %wave_column, %row_bytes) : (index, index, index, offset) -> (offset)
+    %next_valid = index.cmp ult, %next_item, %work_count : index
+    // Only a published next item addresses its own weights.
+    %safe_next_value = scf.select %next_valid, %next_item, %item : index
+    %safe_next = index.assume %safe_next_value [ge(%safe_next_value, 0), lt(%safe_next_value, %work_count)] : index
+    %next_origin = func.call @expert_stream_gate_origin(%next_expert, %safe_next, %wave_column, %row_bytes) : (index, index, index, offset) -> (offset)
+    %last_block = index.sub %outer_blocks, %c1 : index
+    %final_origin = scf.select %next_valid, %next_origin, %weight_origin : offset
+    %final_block = scf.select %next_valid, %c0, %last_block : index
+    %tokens = func.call @expert_stream_tokens(%routes) : (vector<4xi32>) -> (vector<4xi32>)
+    %result, %unused_queue, %carried_metadata, %carried_high, %carried_cache = scf.for %block = [%c0 to %outer_blocks step %c1](%accumulators = %accumulator_seed : vector<8x8xf32>, %pending = %first_input : vector<4x8xi16>, %metadata = %item_metadata : vector<4xi32>, %high = %item_high : vector<4xi32>, %cache = %item_cache : vector<4x4xi32>) -> (vector<8x8xf32>, vector<4x8xi16>, vector<4xi32>, vector<4xi32>, vector<4x4xi32>) {
+      // The first window of a block fetches the following block (the next
+      // item's first in the last block), a whole block of math ahead.
+      %following_block = index.add %block, %c1 : index
+      %has_following = index.cmp ult, %following_block, %outer_blocks : index
+      %fetch_origin = scf.select %has_following, %weight_origin, %final_origin : offset
+      %fetch_block = scf.select %has_following, %following_block, %final_block : index
+      %next, %next_queue, %next_metadata, %next_high, %next_cache = scf.for %stage = [%c0 to %stages step %c1](%stage_accumulator = %accumulators : vector<8x8xf32>, %queued = %pending : vector<4x8xi16>, %ahead_metadata = %empty_header : vector<4xi32>, %ahead_high = %empty_header : vector<4xi32>, %ahead_cache = %empty_codes : vector<4x4xi32>) -> (vector<8x8xf32>, vector<4x8xi16>, vector<4xi32>, vector<4xi32>, vector<4x4xi32>) unroll schedule(linear) {
+        func.call @expert_block_publish_input(%prepacked, %arena, %thread, %queued) : (i1, buffer, index, vector<4x8xi16>)
+        kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+        %current = index.madd %block, %stages, %stage : index
+        %following = index.add %current, %c1 : index
+        %has_next = index.cmp ult, %following, %c40 : index
+        %safe_group = scf.select %has_next, %following, %c0 : index
+        %refill = func.call @expert_block_input(%input, %tokens, %masks, %safe_group, %thread, %has_next) : (buffer, vector<4xi32>, vector<4xi1>, index, index, i1) -> (vector<4x8xi16>)
+        // Weight loads issue after the activation refill: waiting for the
+        // refill leaves them in flight.
+        scf.schedule.fence
+        %fetch_now = index.cmp eq, %stage, %c0 : index
+        %fetched_metadata, %fetched_high, %fetched_cache = scf.if %fetch_now -> (vector<4xi32>, vector<4xi32>, vector<4x4xi32>) {
+          %loaded_metadata, %loaded_high, %loaded_cache = func.call @expert_block_load(%q8, %q5, %selected_weight, %fetch_origin, %fetch_block, %decoded_half) : (i1, i1, buffer, offset, index, index) -> (vector<4xi32>, vector<4xi32>, vector<4x4xi32>)
+          scf.yield %loaded_metadata, %loaded_high, %loaded_cache : vector<4xi32>, vector<4xi32>, vector<4x4xi32>
+        } else {
+          scf.yield %ahead_metadata, %ahead_high, %ahead_cache : vector<4xi32>, vector<4xi32>, vector<4x4xi32>
+        }
+        %computed = scf.for %block32 = [%c0 to %c2 step %c1](%window = %stage_accumulator : vector<8x8xf32>) -> (vector<8x8xf32>) unroll schedule(linear) {
+          %narrow = func.call @expert_block_coefficients(%q8, %q5, %metadata, %high, %cache, %stage, %block32) : (i1, i1, vector<4xi32>, vector<4xi32>, vector<4x4xi32>, index, index) -> (vector<16xf16>)
+          %own = vector.bitcast %narrow : vector<16xf16> to vector<8xi32>
+          %seed = vector.splati 0 : vector<8xi32>
+          %peer = scf.for %element = [%c0 to %c8 step %c1](%values = %seed : vector<8xi32>) -> (vector<8xi32>) unroll schedule(linear) {
+            %word = vector.extract %own[%element] : vector<8xi32> -> i32
+            %exchanged, %valid = kernel.subgroup.shuffle<xor> %word, %xor_half, %shuffle_width : i32, i32, i32
+            %updated = vector.insert %exchanged into %values[%element] : i32, vector<8xi32>
+            scf.yield %updated : vector<8xi32>
+          }
+          %codes0 = vector.bitcast %own : vector<8xi32> to vector<16xf16>
+          %codes1 = vector.bitcast %peer : vector<8xi32> to vector<16xf16>
+          %lhs0 = vector.fragment<lhs> %codes0 shape [%c16, %c16] : vector<16xf16>
+          %lhs1 = vector.fragment<lhs> %codes1 shape [%c16, %c16] : vector<16xf16>
+          %first_chunk = index.mul %block32, %c4 : index
+          %chunk1 = index.add %first_chunk, %c1 : index
+          %chunk2 = index.add %first_chunk, %c2 : index
+          %chunk3 = index.add %chunk2, %c1 : index
+          %tile = scf.for %fragment = [%c0 to %c8 step %c1](%partial = %window : vector<8x8xf32>) -> (vector<8x8xf32>) unroll schedule(linear) {
+            scf.schedule.fence
+            %fragment_base = index.mul %fragment, %c16 : index
+            %active = index.cmp ult, %fragment_base, %live : index
+            %old = vector.extract %partial[%fragment] : vector<8x8xf32> -> vector<8xf32>
+            %new = scf.if %active -> (vector<8xf32>) {
+              %row = index.add %fragment_base, %lane_row : index
+              %q0 = vector.load %operand_view[%first_chunk, %row, 0] : view<8x129x8xf16> -> vector<8xf16>
+              %q1 = vector.load %operand_view[%chunk1, %row, 0] : view<8x129x8xf16> -> vector<8xf16>
+              %q2 = vector.load %operand_view[%chunk2, %row, 0] : view<8x129x8xf16> -> vector<8xf16>
+              %q3 = vector.load %operand_view[%chunk3, %row, 0] : view<8x129x8xf16> -> vector<8xf16>
+              %input0 = vector.concat<0> %q0, %q1 : vector<8xf16>, vector<8xf16> -> vector<16xf16>
+              %input1 = vector.concat<0> %q2, %q3 : vector<8xf16>, vector<8xf16> -> vector<16xf16>
+              %rhs0 = vector.fragment<rhs> %input0 shape [%c16, %c16] : vector<16xf16>
+              %rhs1 = vector.fragment<rhs> %input1 shape [%c16, %c16] : vector<16xf16>
+              %previous = vector.fragment<init> %old shape [%c16, %c16] : vector<8xf32>
+              %dot0 = vector.mma %lhs0, %rhs0, %previous : vector<16xf16>, vector<16xf16>, vector<8xf32>
+              %dot = vector.mma %lhs1, %rhs1, %dot0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+              scf.yield %dot : vector<8xf32>
+            } else {
+              scf.yield %old : vector<8xf32>
+            }
+            %updated = vector.insert %new into %partial[%fragment] : vector<8xf32>, vector<8x8xf32>
+            scf.yield %updated : vector<8x8xf32>
+          }
+          scf.yield %tile : vector<8x8xf32>
+        }
+        kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+        scf.yield %computed, %refill, %fetched_metadata, %fetched_high, %fetched_cache : vector<8x8xf32>, vector<4x8xi16>, vector<4xi32>, vector<4xi32>, vector<4x4xi32>
+      }
+      scf.yield %next, %next_queue, %next_metadata, %next_high, %next_cache : vector<8x8xf32>, vector<4x8xi16>, vector<4xi32>, vector<4xi32>, vector<4x4xi32>
+    }
+    // The item after next is published now; the next item's row words and
+    // the following item's expert load during this epilogue (from this item
+    // when there is none: always a published record).
+    scf.if %leader {
+      view.store %claim_after, %slots[0] : i32, view<4xi32>
+    }
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    %after_word = view.load %slots[0] : view<4xi32> -> i32
+    %after_item = index.cast %after_word : i32 to index
+    %after_valid = index.cmp ult, %after_item, %work_count : index
+    %safe_after_value = scf.select %after_valid, %after_item, %item : index
+    %safe_after = index.assume %safe_after_value [ge(%safe_after_value, 0), lt(%safe_after_value, %work_count)] : index
+    %next_words, %next_live_word = func.call @expert_stream_row_words(%tasks, %safe_next, %c10, %row_base) : (buffer, index, index, index) -> (vector<4xi32>, i32)
+    %after_expert = func.call @expert_stream_expert(%tasks, %safe_after, %c10) : (buffer, index, index) -> (index)
+    scf.for %fragment = [%c0 to %c8 step %c1] unroll schedule(linear) {
+      %fragment_row = index.mul %fragment, %c16 : index
+      %fragment_live = index.cmp ult, %fragment_row, %live : index
+      scf.if %fragment_live {
+        %projection = vector.extract %result[%fragment] : vector<8x8xf32> -> vector<8xf32>
+        %token_row = index.add %fragment_row, %lane_row : index
+        scf.for %element = [%c0 to %c4 step %c1] unroll schedule(linear) {
+          %gate_value = vector.extract %projection[%element] : vector<8xf32> -> f32
+          %up_element = index.add %element, %c4 : index
+          %up_value = vector.extract %projection[%up_element] : vector<8xf32> -> f32
+          %negative = scalar.negf %gate_value : f32
+          %exponential = scalar.expf<afn> %negative : f32
+          %denominator = scalar.addf %c1_f32, %exponential : f32
+          %silu = scalar.divf %gate_value, %denominator : f32
+          %product = scalar.mulf %silu, %up_value : f32
+          %narrow = scalar.fptrunc %product : f32 to bf16
+          %wide = scalar.extf %narrow : bf16 to f32
+          %operand = scalar.fptrunc %wide : f32 to f16
+          %channel_part = index.madd %element, %c2, %half : index
+          %result_column = index.add %wave_channel, %channel_part : index
+          view.store %operand, %result_view[%token_row, %result_column] : f16, view<128x66xf16>
+        }
+      }
+    }
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    // Packet (row round * 32 + thread / 8, columns 8 * (thread % 8)): the rows
+    // whose route words this thread already holds.
+    %output_column = index.add %column_base, %publish_column : index
+    scf.for %round = [%c0 to %c4 step %c1] unroll schedule(linear) {
+      %row = index.madd %round, %c32, %row_base : index
+      %active = vector.extract %masks[%round] : vector<4xi1> -> i1
+      scf.if %active {
+        %route_word = vector.extract %routes[%round] : vector<4xi32> -> i32
+        %route_value = index.cast %route_word : i32 to index
+        %route = index.assume %route_value [ge(%route_value, 0), lt(%route_value, %route_capacity)] : index
+        %values = vector.load %result_view[%row, %publish_column] : view<128x66xf16> -> vector<8xf16>
+        vector.store %values, %output_view[%route, %output_column] : vector<8xf16>, view<[%route_capacity]x640xf16>
+      }
+    }
+    // The next item's first window reuses the arena.
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    %next_routes, %next_masks, %next_live = func.call @expert_stream_row_masks(%next_words, %next_live_word, %row_base) : (vector<4xi32>, i32, index) -> (vector<4xi32>, vector<4xi1>, index)
+    %next_tokens = func.call @expert_stream_tokens(%next_routes) : (vector<4xi32>) -> (vector<4xi32>)
+    %next_first_input = func.call @expert_block_input(%input, %next_tokens, %next_masks, %c0, %thread, %next_valid) : (buffer, vector<4xi32>, vector<4xi1>, index, index, i1) -> (vector<4x8xi16>)
+    scf.yield %next_item, %after_item, %next_expert, %after_expert, %next_routes, %next_masks, %next_live, %next_first_input, %carried_metadata, %carried_high, %carried_cache : index, index, index, index, vector<4xi32>, vector<4xi1>, index, vector<4x8xi16>, vector<4xi32>, vector<4xi32>, vector<4x4xi32>
+  }
+  func.return
+}

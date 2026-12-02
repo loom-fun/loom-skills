@@ -81,6 +81,8 @@ class Qwen4expGenerator(unittest.TestCase):
         from qwen4exp import gen_qwen4exp
         cfg = json.load(open(self.cfg_path))
         gen_qwen4exp.check(cfg)   # fills arch_meta from the GGUF
+        self.assertIn("config.def @flash_next.expert_prefill = 5 :", gen_qwen4exp.config_loom(cfg))
+        cfg["expert_prefill"] = 2
         self.assertIn("config.def @flash_next.expert_prefill = 2 :", gen_qwen4exp.config_loom(cfg))
         cfg["expert_prefill"] = 0
         self.assertIn("config.def @flash_next.expert_prefill = 0 :", gen_qwen4exp.config_loom(cfg))

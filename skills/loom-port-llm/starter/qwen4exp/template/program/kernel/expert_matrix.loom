@@ -72,23 +72,57 @@ func.decl @expert_lane_gate(%q8: i1, %q5: i1, %one_lane: i1, %input: buffer, %ta
 
 func.decl @expert_lane_down(%q8: i1, %one_lane: i1, %input: buffer, %tasks: buffer, %weight: buffer, %output: buffer)
 
+func.decl @expert_stream_gate(%claimed: i1, %q8: i1, %q5: i1, %input: buffer, %tasks: buffer, %claims: buffer, %weight: buffer, %up_weight: buffer, %output: buffer)
+
+func.decl @expert_stream_down(%claimed: i1, %q8: i1, %input: buffer, %tasks: buffer, %claims: buffer, %weight: buffer, %output: buffer)
+
 // Routed-expert prefill design for 128-row records: 0 keeps the BF16 hidden
 // rows and LDS-staged down weights (@expert_block_gate, @expert_down_stream);
 // 1 and 2 use the lane-resident pair (@expert_lane_gate, @expert_lane_down)
-// with F16 hidden rows, 2 with the gfx1151 single-reading-lane exchange.
-// Gate and down of one record table always use the same design.
-config.decl @flash_next.expert_prefill : %value: index where [range(%value, 0, 2)]
+// with F16 hidden rows, 2 with the gfx1151 single-reading-lane exchange;
+// 5 and 6 stream design 2 (@expert_stream_gate, @expert_stream_down): each
+// workgroup knows its next item one item ahead, weights are fetched a block
+// ahead and the next item's first block during the current one's last, and
+// only live activation rows are loaded. 5 walks the static grid stride over
+// 1280 workgroups; 6 claims items from a counter with a 160-workgroup pool
+// (two per CU are resident). 3 and 4 are not carried. Gate and down of one
+// record table always use the same design.
+config.decl @flash_next.expert_prefill : %value: index where [range(%value, 0, 6)]
+
+func.def pure inline @expert_prefill_workers() -> (index) {
+  %design = config.get @flash_next.expert_prefill : index
+  %c6 = index.constant 6 : index
+  %pool = index.constant 160 : index
+  %grid = index.constant 1280 : index
+  %claimed = index.cmp eq, %design, %c6 : index
+  %workers = scf.select %claimed, %pool, %grid : index
+  func.return %workers : index
+}
 
 func.def inline @expert_prefill_gate(%q8: i1, %q5: i1, %input: buffer, %tasks: buffer, %weight: buffer, %up_weight: buffer, %output: buffer) {
   %design = config.get @flash_next.expert_prefill : index
   %c0 = index.constant 0 : index
   %c2 = index.constant 2 : index
+  %c5 = index.constant 5 : index
+  %c6 = index.constant 6 : index
   %original = index.cmp eq, %design, %c0 : index
+  %claimed = index.cmp eq, %design, %c6 : index
+  %streamed = index.cmp uge, %design, %c5 : index
+  // The streamed Q5_K gate (layer 2) needs 208 VGPRs, one workgroup per CU:
+  // that layer keeps the design 2 gate (the same values; its down streams).
+  %true = scalar.constant true : i1
+  %q4_or_q8 = scalar.xori %q5, %true : i1
+  %streamed_gate = scalar.andi %streamed, %q4_or_q8 : i1
   scf.if %original {
     func.call @expert_block_gate(%q8, %q5, %input, %tasks, %weight, %up_weight, %output) : (i1, i1, buffer, buffer, buffer, buffer, buffer)
   } else {
-    %one_lane = index.cmp eq, %design, %c2 : index
-    func.call @expert_lane_gate(%q8, %q5, %one_lane, %input, %tasks, %weight, %up_weight, %output) : (i1, i1, i1, buffer, buffer, buffer, buffer, buffer)
+    scf.if %streamed_gate {
+      func.call @expert_stream_gate(%claimed, %q8, %q5, %input, %tasks, %tasks, %weight, %up_weight, %output) : (i1, i1, i1, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      %design_two = index.cmp eq, %design, %c2 : index
+      %one_lane = scalar.ori %design_two, %streamed : i1
+      func.call @expert_lane_gate(%q8, %q5, %one_lane, %input, %tasks, %weight, %up_weight, %output) : (i1, i1, i1, buffer, buffer, buffer, buffer, buffer)
+    }
   }
   func.return
 }
@@ -97,12 +131,20 @@ func.def inline @expert_prefill_down(%q8: i1, %input: buffer, %tasks: buffer, %w
   %design = config.get @flash_next.expert_prefill : index
   %c0 = index.constant 0 : index
   %c2 = index.constant 2 : index
+  %c5 = index.constant 5 : index
+  %c6 = index.constant 6 : index
   %original = index.cmp eq, %design, %c0 : index
+  %claimed = index.cmp eq, %design, %c6 : index
+  %streamed = index.cmp uge, %design, %c5 : index
   scf.if %original {
     func.call @expert_down_stream(%q8, %input, %tasks, %weight, %output) : (i1, buffer, buffer, buffer, buffer)
   } else {
-    %one_lane = index.cmp eq, %design, %c2 : index
-    func.call @expert_lane_down(%q8, %one_lane, %input, %tasks, %weight, %output) : (i1, i1, buffer, buffer, buffer, buffer)
+    scf.if %streamed {
+      func.call @expert_stream_down(%claimed, %q8, %input, %tasks, %tasks, %weight, %output) : (i1, i1, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      %one_lane = index.cmp eq, %design, %c2 : index
+      func.call @expert_lane_down(%q8, %one_lane, %input, %tasks, %weight, %output) : (i1, i1, buffer, buffer, buffer, buffer)
+    }
   }
   func.return
 }
@@ -162,7 +204,9 @@ template.def<@flash_next.expert_tile> device @flash_next_expert_tiled(%routed: i
   %c40 = index.constant 40 : index
   %c640 = index.constant 640 : index
   %c2560 = index.constant 2560 : index
-  %workers = index.constant 1280 : index
+  // The grid stride is the launched pool (1280 routed workers, or fewer for a
+  // contiguous launch whose whole capacity fits).
+  %workers = kernel.workgroup.count<x> : index
   %origin = index.constant 0 : offset
   %record_origin = index.constant 4 : offset
   %row_pitch_bytes = index.constant 80 : offset
@@ -572,7 +616,7 @@ template.def<@flash_next.expert_schedule> device @expert_schedule_down_q8_128(%c
 
 // The physical launch size is independent of the selected contraction.
 kernel.def target(@flash_next_expert_matrix_wave32) @expert_matrix(%neural_enabled: i1) {
-  %workers = index.constant 1280 : index
+  %workers = func.call pure @expert_prefill_workers() : () -> (index)
   %threads = index.constant 256 : index
   %c1 = index.constant 1 : index
   %c0_index = index.constant 0 : index
