@@ -43,6 +43,7 @@ done
 # ---- models of this shard
 mapfile -t models < <(q "d=e['devices']['$dev']; m=d['models']; print('\n'.join(m[$shard::d['shards']]))")
 args=$(q "print(e.get('serve_args',''))"); reps=$(q "print(e.get('bench_reps',2))")
+confv=" $(q "print(' '.join(e.get('conformance_variants',['cand'])))") "
 doc=$repo_root/skills/loom-benchmark/data/doc_2000.txt; port=18741
 echo "shard $shard of $dev: ${#models[@]} models"
 for m in "${models[@]}"; do
@@ -66,7 +67,7 @@ for m in "${models[@]}"; do
       if [ $up = 0 ]; then status=serve_failed; tail -15 "$d/serve.log"; else
         id=$(curl -fsS "http://127.0.0.1:$port/v1/models" | python3 -c "import json,sys; print(json.load(sys.stdin)['data'][0]['id'])")
         lg=""; grep -q "loom: logits on" "$d/serve.log" && lg=--logits
-        if [ $v = cand ]; then
+        if [[ $confv == *" $v "* ]]; then
           timeout 3600 python3 "$W/src/cand/src/models/loom/tools/validation/conformance.py" "http://127.0.0.1:$port" "$d/conformance.json" $lg > "$d/conformance.log" 2>&1 || true
         fi
         timeout 3600 python3 "$W/src/cand/src/models/loom/tools/validation/bench.py" "http://127.0.0.1:$port" "$id" "$d/bench.json" --doc "$doc" --reps "$reps" > "$d/bench.log" 2>&1 || status=bench_failed

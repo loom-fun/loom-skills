@@ -1,8 +1,8 @@
 {
- "_comment": "Gufo Loom SDK bump check (devlab-gufo-sdk.yml): every production loom-fun LLM qualified on Strix Halo (the only GPU Gufo supports), served by Gufo main (base: its Loom SDK, the package's matching v<sdk> tag) and by the candidate (cand), each through `gufo model install` + `gufo serve llm`. Both: bench.py (decode, prefill, 4 streams); cand: conformance.py (--logits when the package loads with logits). Rerun of run 46944654682's 18 serve failures (a fixed pool of 4 native contexts did not fit) at --context 32768.",
+ "_comment": "Gufo Loom SDK bump check (devlab-gufo-sdk.yml): every production loom-fun LLM qualified on Strix Halo (the only GPU Gufo supports), served by Gufo main (base: its Loom SDK, the package's matching v<sdk> tag) and by the candidate (cand), each through `gufo model install` + `gufo serve llm`. Both: bench.py (decode, prefill, 4 streams); cand: conformance.py (--logits when the package loads with logits). Final check at 9faa2363: Flash-Next (C++ program sources), Bolt (conformance on both variants), and the three models whose fixed pool did not fit 4 x 32k, at one session.",
  "variants": {
   "base": "gufo-org/gufo@e172a00f08e41547da9bcdaecf5134c56cbd0eaa",
-  "cand": "jeremyfowers/gufo@88f8dcc70688583f2873ca9fd44d3e7b6f6eefbd"
+  "cand": "jeremyfowers/gufo@9faa236331de44747614434b7c43ca0cfad074d6"
  },
  "devices": {
   "strix-halo": {
@@ -12,29 +12,20 @@
     "Linux",
     "self-hosted"
    ],
-   "shards": 4,
+   "shards": 2,
    "models": [
-    "loom-fun/XHToken-Spark-X2.5-4B-loom",
-    "loom-fun/bartowski-Nanbeige4.3-33B-loom",
-    "loom-fun/bartowski-Ornith-1.5-122B-loom",
-    "loom-fun/bartowski-Spark-X2.6-4B-loom",
-    "loom-fun/ggml-org-Flint-loom",
-    "loom-fun/ggml-org-Laguna-XS-2.1-loom",
-    "loom-fun/ggml-org-Qwen3-Coder-30B-A3B-Instruct-loom",
-    "loom-fun/ggml-org-Qwen3.6-27B-loom",
-    "loom-fun/lmstudio-community-gemma-4-26B-A4B-it-loom",
-    "loom-fun/unsloth-Qwen3-30B-A3B-Instruct-2507-loom",
-    "loom-fun/unsloth-Qwen3-4B-Instruct-2507-loom",
-    "loom-fun/unsloth-Qwen3-VL-4B-Instruct-loom",
-    "loom-fun/unsloth-Qwen3-VL-8B-Instruct-loom",
     "loom-fun/unsloth-Qwen3.8-Flash-Next-loom",
-    "loom-fun/unsloth-gemma-4-12B-it-loom",
-    "loom-fun/unsloth-gemma-4-26B-A4B-it-qat-loom",
+    "loom-fun/nvidia-NVIDIA-Nemotron-3.5-Bolt-E4B-4GB-loom",
+    "loom-fun/bartowski-Ornith-1.5-122B-loom",
     "loom-fun/unsloth-gemma-4-31B-it-loom",
     "loom-fun/unsloth-gemma-4-31B-it-qat-loom"
    ]
   }
  },
- "serve_args": "--sessions 4 --context 32768",
- "bench_reps": 2
+ "serve_args": "--sessions 1 --context 32768",
+ "bench_reps": 2,
+ "conformance_variants": [
+  "base",
+  "cand"
+ ]
 }
