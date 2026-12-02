@@ -22,7 +22,7 @@
         {
           "name": "staging",
           "build": {},
-          "ref": "e2b-strix-opt-pr",
+          "ref": "origin/e2b-strix-opt-pr",
           "execution": {
             "prefill_capacity": 2048
           }
@@ -36,7 +36,7 @@
         {
           "name": "stagingnd",
           "build": {},
-          "ref": "e2b-strix-opt-pr",
+          "ref": "origin/e2b-strix-opt-pr",
           "execution": {
             "prefill_capacity": 2048,
             "draft_depth": 0
@@ -101,7 +101,7 @@
         {
           "name": "staging",
           "build": {},
-          "ref": "e2b-strix-opt-pr",
+          "ref": "origin/e2b-strix-opt-pr",
           "execution": {
             "prefill_capacity": 2048
           }
@@ -115,7 +115,7 @@
         {
           "name": "stagingnd",
           "build": {},
-          "ref": "e2b-strix-opt-pr",
+          "ref": "origin/e2b-strix-opt-pr",
           "execution": {
             "prefill_capacity": 2048,
             "draft_depth": 0
@@ -179,7 +179,7 @@
         {
           "name": "staging",
           "build": {},
-          "ref": "e2b-strix-opt-pr",
+          "ref": "origin/e2b-strix-opt-pr",
           "cap_pool": 588800,
           "execution": {
             "prefill_capacity": 4096
@@ -194,7 +194,7 @@
         {
           "name": "stagingnd",
           "build": {},
-          "ref": "e2b-strix-opt-pr",
+          "ref": "origin/e2b-strix-opt-pr",
           "cap_pool": 588800,
           "execution": {
             "prefill_capacity": 4096,
@@ -261,7 +261,7 @@
         {
           "name": "staging",
           "build": {},
-          "ref": "e2b-strix-opt-pr",
+          "ref": "origin/e2b-strix-opt-pr",
           "cap_pool": 588800,
           "execution": {
             "prefill_capacity": 4096
@@ -276,7 +276,7 @@
         {
           "name": "stagingnd",
           "build": {},
-          "ref": "e2b-strix-opt-pr",
+          "ref": "origin/e2b-strix-opt-pr",
           "cap_pool": 588800,
           "execution": {
             "prefill_capacity": 4096,
