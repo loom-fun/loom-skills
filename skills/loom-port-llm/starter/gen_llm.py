@@ -7199,7 +7199,7 @@ if __name__ == "__main__":
             os.remove(hcfg)
     if topk_parallel():
         program = topk_wiring(program)
-    program = penalty_wiring(program)
+    pass  # bisect: no g_hist launches
     parts.append(program)
     text = "\n".join(parts)
     if "_attention_flash2_partial\")" in text:   # the blocks a run covers in part: their kernel after each launch
