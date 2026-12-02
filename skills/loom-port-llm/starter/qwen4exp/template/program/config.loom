@@ -132,10 +132,11 @@ config.def @flash_next.dot_packet = 0 : index
 // 1..15-row recording for every short packet.
 config.def @flash_next.single_row_stage = 1 : %value: index where [range(%value, 0, 1)]
 
-// One-row recordings only: 1 runs the shared expert's gate/up and down as an
-// eleventh slot of the routed-expert launches (same per-row arithmetic, two
-// launches fewer per layer); 0 keeps the separate shared-expert launches.
-config.def @flash_next.single_row_shared_slot = 1 : %value: index where [range(%value, 0, 1)]
+// One-row recordings only, opt-in: 1 runs the shared expert's gate/up and down
+// as an eleventh slot of the routed-expert launches (same per-row arithmetic,
+// two launches fewer per layer); 0 keeps the separate shared-expert launches,
+// which an overlap of the shared expert with routing can then hide.
+config.def @flash_next.single_row_shared_slot = 0 : %value: index where [range(%value, 0, 1)]
 
 // Text-only composition supplies ordinary token records to shared sequence helpers.
 config.def @runner.qwen38.mixed_inputs = 0 : %value: index where [range(%value, 0, 1)]

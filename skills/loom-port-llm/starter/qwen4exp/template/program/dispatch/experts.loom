@@ -177,7 +177,9 @@ command.def @flash_next_routed_experts(%record_rows: index, %active_tokens: inde
 
 // One-row recordings: the direct routed path with the shared expert as slot
 // ten of both routed launches (kernel/experts.loom *_shared). Formats follow
-// flash_next_routed_experts' direct branches.
+// flash_next_routed_experts' direct branches. Every recording of a target root
+// shares one parameter placement, which follows binding order: routed gate, up,
+// down, then the shared gate, up, down, exactly as flash_next_experts binds them.
 command.def @flash_next_routed_experts_shared(%active_tokens: index, %layer: index) launch(%parameters: buffer, %span: buffer, %input: buffer, %ids: buffer, %hidden: buffer, %down: buffer, %shared_hidden: buffer, %shared: buffer) {
   %c2 = index.constant 2 : index
   %c4 = index.constant 4 : index
@@ -192,30 +194,46 @@ command.def @flash_next_routed_experts_shared(%active_tokens: index, %layer: ind
   %q8_down = scalar.ori %q8_early, %q8_late : i1
   %mtp_layer = index.constant 48 : index
   %q8_gate_up = index.cmp eq, %layer, %mtp_layer : index
-  %shared_gate_weight = command.parameter %parameters, "blk.{}.ffn_gate_shexp.weight"[%layer] : view<640x80x34xi8>
-  %shared_up_weight = command.parameter %parameters, "blk.{}.ffn_up_shexp.weight"[%layer] : view<640x80x34xi8>
-  %shared_down_weight = command.parameter %parameters, "blk.{}.ffn_down_shexp.weight"[%layer] : view<2560x20x34xi8>
   scf.if %q8_gate_up {
     %gate_weight = command.parameter %parameters, "blk.{}.ffn_gate_exps.weight"[%layer] : view<512x640x80x34xi8>
     %up_weight = command.parameter %parameters, "blk.{}.ffn_up_exps.weight"[%layer] : view<512x640x80x34xi8>
+    %down_weight = command.parameter %parameters, "blk.{}.ffn_down_exps.weight"[%layer] : view<512x2560x20x34xi8>
+    %shared_gate_weight = command.parameter %parameters, "blk.{}.ffn_gate_shexp.weight"[%layer] : view<640x80x34xi8>
+    %shared_up_weight = command.parameter %parameters, "blk.{}.ffn_up_shexp.weight"[%layer] : view<640x80x34xi8>
+    %shared_down_weight = command.parameter %parameters, "blk.{}.ffn_down_shexp.weight"[%layer] : view<2560x20x34xi8>
     kernel.launch @expert_gate_up_q8_shared[%active_tokens](%span, %input, %ids, %gate_weight, %up_weight, %hidden, %shared_gate_weight, %shared_up_weight, %shared_hidden) : [index](buffer, buffer, buffer, view<512x640x80x34xi8>, view<512x640x80x34xi8>, buffer, view<640x80x34xi8>, view<640x80x34xi8>, buffer)
+    kernel.launch @expert_down_q8_shared[%active_tokens](%span, %hidden, %ids, %down_weight, %down, %shared_hidden, %shared_down_weight, %shared) : [index](buffer, buffer, buffer, view<512x2560x20x34xi8>, buffer, buffer, view<2560x20x34xi8>, buffer)
   } else {
     scf.if %q5_encoding {
       %gate_weight = command.parameter %parameters, "blk.{}.ffn_gate_exps.weight"[%layer] : view<512x640x10x176xi8>
       %up_weight = command.parameter %parameters, "blk.{}.ffn_up_exps.weight"[%layer] : view<512x640x10x176xi8>
+      %down_weight = command.parameter %parameters, "blk.{}.ffn_down_exps.weight"[%layer] : view<512x2560x20x34xi8>
+      %shared_gate_weight = command.parameter %parameters, "blk.{}.ffn_gate_shexp.weight"[%layer] : view<640x80x34xi8>
+      %shared_up_weight = command.parameter %parameters, "blk.{}.ffn_up_shexp.weight"[%layer] : view<640x80x34xi8>
+      %shared_down_weight = command.parameter %parameters, "blk.{}.ffn_down_shexp.weight"[%layer] : view<2560x20x34xi8>
       kernel.launch @expert_gate_up_q5k_shared[%active_tokens](%span, %input, %ids, %gate_weight, %up_weight, %hidden, %shared_gate_weight, %shared_up_weight, %shared_hidden) : [index](buffer, buffer, buffer, view<512x640x10x176xi8>, view<512x640x10x176xi8>, buffer, view<640x80x34xi8>, view<640x80x34xi8>, buffer)
+      kernel.launch @expert_down_q8_shared[%active_tokens](%span, %hidden, %ids, %down_weight, %down, %shared_hidden, %shared_down_weight, %shared) : [index](buffer, buffer, buffer, view<512x2560x20x34xi8>, buffer, buffer, view<2560x20x34xi8>, buffer)
     } else {
-      %gate_weight = command.parameter %parameters, "blk.{}.ffn_gate_exps.weight"[%layer] : view<512x640x10x144xi8>
-      %up_weight = command.parameter %parameters, "blk.{}.ffn_up_exps.weight"[%layer] : view<512x640x10x144xi8>
-      kernel.launch @expert_gate_up_q4k_shared[%active_tokens](%span, %input, %ids, %gate_weight, %up_weight, %hidden, %shared_gate_weight, %shared_up_weight, %shared_hidden) : [index](buffer, buffer, buffer, view<512x640x10x144xi8>, view<512x640x10x144xi8>, buffer, view<640x80x34xi8>, view<640x80x34xi8>, buffer)
+      scf.if %q8_down {
+        %gate_weight = command.parameter %parameters, "blk.{}.ffn_gate_exps.weight"[%layer] : view<512x640x10x144xi8>
+        %up_weight = command.parameter %parameters, "blk.{}.ffn_up_exps.weight"[%layer] : view<512x640x10x144xi8>
+        %down_weight = command.parameter %parameters, "blk.{}.ffn_down_exps.weight"[%layer] : view<512x2560x20x34xi8>
+        %shared_gate_weight = command.parameter %parameters, "blk.{}.ffn_gate_shexp.weight"[%layer] : view<640x80x34xi8>
+        %shared_up_weight = command.parameter %parameters, "blk.{}.ffn_up_shexp.weight"[%layer] : view<640x80x34xi8>
+        %shared_down_weight = command.parameter %parameters, "blk.{}.ffn_down_shexp.weight"[%layer] : view<2560x20x34xi8>
+        kernel.launch @expert_gate_up_q4k_shared[%active_tokens](%span, %input, %ids, %gate_weight, %up_weight, %hidden, %shared_gate_weight, %shared_up_weight, %shared_hidden) : [index](buffer, buffer, buffer, view<512x640x10x144xi8>, view<512x640x10x144xi8>, buffer, view<640x80x34xi8>, view<640x80x34xi8>, buffer)
+        kernel.launch @expert_down_q8_shared[%active_tokens](%span, %hidden, %ids, %down_weight, %down, %shared_hidden, %shared_down_weight, %shared) : [index](buffer, buffer, buffer, view<512x2560x20x34xi8>, buffer, buffer, view<2560x20x34xi8>, buffer)
+      } else {
+        %gate_weight = command.parameter %parameters, "blk.{}.ffn_gate_exps.weight"[%layer] : view<512x640x10x144xi8>
+        %up_weight = command.parameter %parameters, "blk.{}.ffn_up_exps.weight"[%layer] : view<512x640x10x144xi8>
+        %down_weight = command.parameter %parameters, "blk.{}.ffn_down_exps.weight"[%layer] : view<512x2560x20x24xi8>
+        %shared_gate_weight = command.parameter %parameters, "blk.{}.ffn_gate_shexp.weight"[%layer] : view<640x80x34xi8>
+        %shared_up_weight = command.parameter %parameters, "blk.{}.ffn_up_shexp.weight"[%layer] : view<640x80x34xi8>
+        %shared_down_weight = command.parameter %parameters, "blk.{}.ffn_down_shexp.weight"[%layer] : view<2560x20x34xi8>
+        kernel.launch @expert_gate_up_q4k_shared[%active_tokens](%span, %input, %ids, %gate_weight, %up_weight, %hidden, %shared_gate_weight, %shared_up_weight, %shared_hidden) : [index](buffer, buffer, buffer, view<512x640x10x144xi8>, view<512x640x10x144xi8>, buffer, view<640x80x34xi8>, view<640x80x34xi8>, buffer)
+        kernel.launch @expert_down_q51_shared[%active_tokens](%span, %hidden, %ids, %down_weight, %down, %shared_hidden, %shared_down_weight, %shared) : [index](buffer, buffer, buffer, view<512x2560x20x24xi8>, buffer, buffer, view<2560x20x34xi8>, buffer)
+      }
     }
-  }
-  scf.if %q8_down {
-    %down_weight = command.parameter %parameters, "blk.{}.ffn_down_exps.weight"[%layer] : view<512x2560x20x34xi8>
-    kernel.launch @expert_down_q8_shared[%active_tokens](%span, %hidden, %ids, %down_weight, %down, %shared_hidden, %shared_down_weight, %shared) : [index](buffer, buffer, buffer, view<512x2560x20x34xi8>, buffer, buffer, view<2560x20x34xi8>, buffer)
-  } else {
-    %down_weight = command.parameter %parameters, "blk.{}.ffn_down_exps.weight"[%layer] : view<512x2560x20x24xi8>
-    kernel.launch @expert_down_q51_shared[%active_tokens](%span, %hidden, %ids, %down_weight, %down, %shared_hidden, %shared_down_weight, %shared) : [index](buffer, buffer, buffer, view<512x2560x20x24xi8>, buffer, buffer, view<2560x20x34xi8>, buffer)
   }
   command.return
 }
