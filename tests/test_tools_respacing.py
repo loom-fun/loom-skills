@@ -8,7 +8,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 STARTER = ROOT / "skills/loom-port-llm/starter"
 sys.path.insert(0, str(STARTER))
-import chat_probe as cp
+try:
+    import chat_probe as cp
+except ModuleNotFoundError as e:   # jinja2 is not installed on the plain CI image
+    raise unittest.SkipTest(f"chat_probe needs {e.name}")
 
 
 class ToolRespacing(unittest.TestCase):
