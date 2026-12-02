@@ -114,6 +114,7 @@ class PublishTests(unittest.TestCase):
 
     def test_moved_production_does_not_tag_or_upload(self):
         self.head.return_value = UPLOADED, {}
+        self.api.list_repo_refs.return_value.tags = []   # no prior-SDK tag on the baseline: not a promoted card's fix
         record = publish.qualification_record(qualification())
         with self.assertRaisesRegex(ValueError, "moved from reviewed parent"):
             publish.publish(self.api, self.temp, record, {})
@@ -319,6 +320,32 @@ class PriorTagTests(unittest.TestCase):
             self.run_tag(self.api("c" * 40, ["b" * 40, "a" * 40], "0.2.0"), "0.2.0")
         with self.assertRaisesRegex(ValueError, "points to"):
             self.run_tag(self.api("a" * 40, ["b" * 40, "a" * 40], "0.1.0"), "0.1.0")
+
+
+
+@unittest.skipUnless(huggingface_hub, "huggingface_hub not installed (the publish job installs it)")
+class PromotedFixTests(unittest.TestCase):
+    """A card already promoted to the candidate SDK is replaced by a package qualified against the tagged prior card."""
+
+    record = {"baseline_repo": "loom-fun/m", "baseline_revision": "a" * 40, "baseline_sdk": "0.2.0", "candidate_sdk": "0.3.0"}
+
+    def api(self, tag_sha="a" * 40, history=("c" * 40, "a" * 40)):
+        return SimpleNamespace(
+            list_repo_refs=lambda repo: SimpleNamespace(tags=[SimpleNamespace(name="v0.2.0")]),
+            model_info=lambda repo, revision: SimpleNamespace(sha=tag_sha),
+            list_repo_commits=lambda repo, revision: [SimpleNamespace(commit_id=c) for c in history])
+
+    def check(self, api, current_sdk):
+        with patch.object(publish, "read_remote", lambda api, repo, name, rev: {"sdk": {"hrx_loom": current_sdk}}):
+            return publish.promoted_fix(api, self.record, "c" * 40)
+
+    def test_promoted_card_on_the_candidate_sdk_is_replaced(self):
+        self.assertTrue(self.check(self.api(), "0.3.0"))
+
+    def test_anything_else_is_not_a_promoted_fix(self):
+        self.assertFalse(self.check(self.api(), "0.2.0"))                      # production still on the old SDK
+        self.assertFalse(self.check(self.api(tag_sha="b" * 40), "0.3.0"))      # baseline is not the tagged card
+        self.assertFalse(self.check(self.api(history=("c" * 40,)), "0.3.0"))   # baseline not in production's history
 
 
 if __name__ == "__main__":

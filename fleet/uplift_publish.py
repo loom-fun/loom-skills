@@ -436,6 +436,24 @@ def same_sdk_ancestor(api, repo, tagged, revision, sdk):
         return False   # no package config at the tagged commit: not a card on that SDK
 
 
+def promoted_fix(api, record, current):
+    """True when production's head CURRENT is already a card on the candidate SDK, promoted after the qualified baseline:
+    the baseline is the commit the prior-SDK tag marks, it is in CURRENT's history, and CURRENT pins the candidate SDK.
+    The qualified package (compared with that tagged prior-SDK card) then replaces CURRENT, e.g. to ship a fix."""
+    repo, baseline = record["baseline_repo"], record["baseline_revision"]
+    tag = f"v{record['baseline_sdk']}"
+    if tag not in {ref.name for ref in api.list_repo_refs(repo).tags} or api.model_info(repo, revision=tag).sha != baseline:
+        return False
+    if baseline not in {c.commit_id for c in api.list_repo_commits(repo, revision=current)}:
+        return False
+    from huggingface_hub.errors import EntryNotFoundError
+
+    try:
+        return sdk_version(package_config(api, repo, current)) == record["candidate_sdk"]
+    except EntryNotFoundError:
+        return False
+
+
 def ensure_tag(api, record, create):
     repo, revision = record["baseline_repo"], record["baseline_revision"]
     tag = f"v{record['baseline_sdk']}"
@@ -603,7 +621,12 @@ def publish(api, out, record, report):
     parent = record["baseline_revision"] if passed else record["staging_parent"]
     endpoint = api.endpoint.rstrip("/")
     current, files = head(api, repo, allow_missing=parent is None)
-    if not passed or current == parent:
+    fix = passed and current != parent and promoted_fix(api, record, current)
+    if fix:
+        # Production already moved to the candidate SDK (an earlier promotion); the qualified package replaces it.
+        parent = current
+        report["promoted_fix"] = {"replaces": current, "qualified_against": record["baseline_revision"]}
+    elif not passed or current == parent:
         check_baseline(api, record, current if passed else head(api, prod)[0])
     if same_upload(api, repo, current, files, out, record):
         commit = current
