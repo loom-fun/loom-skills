@@ -912,6 +912,7 @@ NOT("checkpoint selection (the quantization is never a knob: plain Q4_K_M as on 
 NOT("credential of the Hugging Face range reads (inspect_safetensors.py), never part of a build", "HF_TOKEN")
 NOT("catalog build switch: hand-written catalog packages are exempt from resolution (build.py hands over before it)", "VISION")
 NOT("provenance of a snapshot build (the stamp records it), not a model choice", "LOOM_SKILLS_COMMIT")
+NOT("derived by build.py (token ring offset = the recurrent state bytes aligned to 256, loom-skills#1797), never set by hand", "LLM_RING_OFFSET")
 NOT("negative control of e2b_ktest.py (kernel tests that must fail), never part of a build", "E2B_KTEST_NEG")
 NOT("profiling ablation or debug switch, never part of a published build", "FLASH2_ABL", "DBG_NO_FLASH", "DBG_NO_GEMM")
 NOT("deepseek2 kernel benchmarks that omit computation or write debug data", "MLA_DEC_ABL", "MLA_XE_DBG", "MLA_XF_ABL", "MOE_CW_NODQ", "MOE_ROUTE_NOTOPK")
