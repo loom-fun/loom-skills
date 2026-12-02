@@ -257,3 +257,88 @@ kernel.def target(@flash_next_route_wave32) @route_top10(%active_rows: index) {
   }
   kernel.return
 }
+
+// Decode warm-up of the routed experts' gate/up heads (config route_prefetch).
+// Launched beside route_top10 for a one-token packet: workgroup (c, 2s+m)
+// repeats route_top10's selection for token 0 (same scores, same max and
+// lowest-id tie order, so it names the expert that route_top10 publishes in
+// slot s) and then reads the 64 KiB chunk c of that expert's gate (m = 0) or
+// up (m = 1) matrix (experts %expert_words 16-byte words apart), so the routed gate/up GEMV
+// finds those bytes in the MALL. Nothing it reads reaches a published value:
+// the folded words reach only the private %sink word, and only on an
+// impossible-to-rely-on match (the hc_prefetch_weight idiom).
+kernel.def target(@flash_next_route_wave32) @expert_route_prefetch(%chunks: index) {
+  %threads = index.constant 256 : index
+  %c1 = index.constant 1 : index
+  %slots = index.constant 20 : index
+  kernel.launch.config workgroups(%chunks, %slots, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%expert_words: index, %logits_arg: buffer, %gate_arg: buffer, %up_arg: buffer, %sink_arg: buffer) {
+  %logits, %gate, %up, %sink = buffer.assume.noalias %logits_arg, %gate_arg, %up_arg, %sink_arg : buffer, buffer, buffer, buffer
+  %tokens = config.get @flash_next.token_count : index
+  %thread = kernel.workitem.id<x> : index
+  %chunk = kernel.workgroup.id<x> : index
+  %pair = kernel.workgroup.id<y> : index
+  %c0_index = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c10 = index.constant 10 : index
+  %threads = index.constant 256 : index
+  %origin = index.constant 0 : offset
+  %slot = index.div %pair, %c2 : index
+  %matrix = index.rem %pair, %c2 : index
+  %second = index.add %thread, %threads : index
+  %first_id = index.cast %thread : index to i32
+  %second_id = index.cast %second : index to i32
+  %largest_id = scalar.constant 2147483647 : i32
+  %negative_infinity = scalar.constant -inf : f32
+  %logits_view = buffer.view %logits[%origin] : buffer -> view<[%tokens]x512xf32>
+  %first_score = view.load %logits_view[%c0_index, %thread] : view<[%tokens]x512xf32> -> f32
+  %second_score = view.load %logits_view[%c0_index, %second] : view<[%tokens]x512xf32> -> f32
+  %unused_first, %unused_second, %chosen = scf.for %selection = [%c0_index to %c10 step %c1](%first = %first_score : f32, %other = %second_score : f32, %current_id = %largest_id : i32) -> (f32, f32, i32) {
+    %second_precedes = scalar.cmpf ogt, %other, %first : f32
+    %local_score = scf.select %second_precedes, %other, %first : f32
+    %local_id = scf.select %second_precedes, %second_id, %first_id : i32
+    %score = kernel.workgroup.reduce<maxnumf> %local_score : f32
+    %has_score = scalar.cmpf oeq, %local_score, %score : f32
+    %candidate_id = scf.select %has_score, %local_id, %largest_id : i32
+    %selected_id = kernel.workgroup.reduce<minui> %candidate_id : i32
+    %mine = index.cmp eq, %selection, %slot : index
+    %next_id = scf.select %mine, %selected_id, %current_id : i32
+    %selected_first = scalar.cmpi eq, %selected_id, %first_id : i32
+    %selected_second = scalar.cmpi eq, %selected_id, %second_id : i32
+    %next_first = scf.select %selected_first, %negative_infinity, %first : f32
+    %next_second = scf.select %selected_second, %negative_infinity, %other : f32
+    scf.yield %next_first, %next_second, %next_id : f32, f32, i32
+  }
+  %expert_value = index.cast %chosen : i32 to index
+  %expert = index.assume %expert_value [range(%expert_value, 0, 511)] : index
+  %is_up = index.cmp eq, %matrix, %c1 : index
+  %weight = scf.select %is_up, %up, %gate : buffer
+  %words = buffer.view %weight[%origin] : buffer -> view<512x[%expert_words]x4xi32>
+  %group_words = index.constant 4096 : index
+  %base = index.madd %chunk, %group_words, %thread : index
+  %c16 = index.constant 16 : index
+  %initial = vector.splati 0 : vector<4xi32>
+  %folded = scf.for %i = [%c0_index to %c16 step %c1](%accumulator = %initial : vector<4xi32>) -> (vector<4xi32>) unroll schedule(linear) {
+    %raw_word = index.madd %i, %threads, %base : index
+    %word = index.assume %raw_word [lt(%raw_word, %expert_words)] : index
+    %value = vector.load %words[%expert, %word, %c0_index] : view<512x[%expert_words]x4xi32> -> vector<4xi32>
+    %next = vector.xori %accumulator, %value : vector<4xi32>
+    scf.yield %next : vector<4xi32>
+  }
+  %c3 = index.constant 3 : index
+  %w0 = vector.extract %folded[%c0_index] : vector<4xi32> -> i32
+  %w1 = vector.extract %folded[%c1] : vector<4xi32> -> i32
+  %w2 = vector.extract %folded[%c2] : vector<4xi32> -> i32
+  %w3 = vector.extract %folded[%c3] : vector<4xi32> -> i32
+  %x01 = scalar.xori %w0, %w1 : i32
+  %x23 = scalar.xori %w2, %w3 : i32
+  %x = scalar.xori %x01, %x23 : i32
+  %magic = scalar.constant -1640531527 : i32
+  %hit = scalar.cmpi eq, %x, %magic : i32
+  scf.if %hit {
+    %sink_view = buffer.view %sink[%origin] : buffer -> view<4xi32>
+    view.store %x, %sink_view[%c0_index] : i32, view<4xi32>
+  }
+  kernel.return
+}

@@ -98,6 +98,24 @@ config.def @flash_next.hc_decode_combine = 1 : %value: index where [range(%value
 
 config.def @flash_next.hc_prefetch_bytes = 1048576 : %value: index where [range(%value, 0, 3481600), multiple_of(%value, 65536)]
 
+// Decode latency hiding (packets of at most four rows); both are bit-identical.
+// decode_prefetch: 1 launches 64 KiB MALL warm-up workgroups (flash_next_prefetch)
+// beside latency-bound decode launches for the head of the weight read next:
+// GDN alpha/beta -> QKV, convolve and gate -> ssm_out, QSA append -> indexer
+// query, query prepare -> attn_q, query prepare/score/select/attention ->
+// attn_output (sizes in @flash_next_decode_prefetch_chunks); 0 is off.
+// ffn_shared_overlap: 1 runs the shared expert's gate/up beside the router
+// projection and its down beside the top-10 selection (same kernels, same
+// operands, independent outputs); 0 runs both after the routed experts.
+config.def @flash_next.decode_prefetch = 1 : %value: index where [range(%value, 0, 1)]
+
+config.def @flash_next.ffn_shared_overlap = 1 : %value: index where [range(%value, 0, 1)]
+
+// route_prefetch: 64 KiB chunks of each selected expert's gate and up matrix
+// read beside route_top10 in one-token packets by workgroups that repeat the
+// selection (expert_route_prefetch); 0 is off.
+config.def @flash_next.route_prefetch = 1 : %value: index where [range(%value, 0, 4)]
+
 // Prefill (matrix-route, above 64 rows) HC mixers: 1 publishes the residual and
 // one F32 inverse RMS per token and stream, and the down/up GEMMs rebuild the
 // normalized BF16 operands from them (bit-identical, 20 KB less traffic per row

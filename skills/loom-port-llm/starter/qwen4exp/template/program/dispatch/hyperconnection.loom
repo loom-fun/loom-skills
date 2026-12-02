@@ -24,6 +24,23 @@ kernel.decl @hc_combine_normalize_wide(%live_rows: index) launch(%span: buffer, 
 
 kernel.decl @hc_prefetch_weight(%enabled: i1) launch(%weight: buffer, %sink: buffer)
 
+config.decl @flash_next.decode_prefetch : %value: index where [range(%value, 0, 1)]
+
+// Warm-up chunk count for one decode prefetch site: %chunks 64 KiB chunks when
+// decode_prefetch is on and the packet has one to four rows, else none.
+func.def public pure inline @flash_next_decode_prefetch(%workload_count: index, %chunks: index) -> (index) {
+  %c0 = index.constant 0 : index
+  %c4 = index.constant 4 : index
+  %enabled = config.get @flash_next.decode_prefetch : index
+  %on = index.cmp ne, %enabled, %c0 : index
+  %live = index.cmp ne, %workload_count, %c0 : index
+  %small = index.cmp ule, %workload_count, %c4 : index
+  %decode = scalar.andi %live, %small : i1
+  %use = scalar.andi %on, %decode : i1
+  %count = scf.select %use, %chunks, %c0 : index
+  func.return %count : index
+}
+
 // Which decode designs this capacity uses: the staged down/inject replaces the
 // base kernel where its token batch is one (capacities up to four), the wide
 // up/mix serves single-token capacities, and the prefetch accompanies a

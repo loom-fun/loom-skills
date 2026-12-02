@@ -40,6 +40,17 @@ config.decl @flash_next.token_count : %value: index where [range(%value, 1, 3276
 
 config.decl @flash_next.verification_width : %value: index where [range(%value, 0, 16)]
 
+config.decl @flash_next.ffn_shared_overlap : %value: index where [range(%value, 0, 1)]
+
+// Whether the shared expert runs beside the routing launches (flash_next_route)
+// instead of after the routed experts (config.loom, ffn_shared_overlap).
+func.def public pure inline @flash_next_shared_overlap() -> (i1) {
+  %c0 = index.constant 0 : index
+  %overlap = config.get @flash_next.ffn_shared_overlap : index
+  %on = index.cmp ne, %overlap, %c0 : index
+  func.return %on : i1
+}
+
 kernel.decl @shared_gate_up(%workload_count: index) launch(%span_arg: buffer, %input_arg: buffer, %gate_weight_arg: buffer, %up_weight_arg: buffer, %output_arg: buffer)
 
 kernel.decl @shared_matrix(%workload_count: index) launch(%span: buffer, %input: buffer, %weight: buffer, %up_weight: buffer, %output: buffer)
@@ -161,20 +172,47 @@ command.def @flash_next_routed_experts(%record_rows: index, %active_tokens: inde
   command.return
 }
 
-command.def public @flash_next_experts(%workload_count: index, %layer: index) launch(%parameters: buffer, %span: buffer, %input: buffer, %ids: buffer, %weights: buffer, %shared_gate: buffer, %output: buffer) {
+// Shared expert gate/up (SwiGLU hidden, BF16 [tokens x 640]) and down (BF16
+// [tokens x 2560]). The caller owns both publications so the gate/up can run
+// beside the router projection and the down beside the top-10 selection.
+command.def public @flash_next_shared_expert_gate_up(%workload_count: index, %layer: index) launch(%parameters: buffer, %span: buffer, %input: buffer, %shared_hidden: buffer) {
+  %none = index.constant 0 : index
+  %shared_gate_weight = command.parameter %parameters, "blk.{}.ffn_gate_shexp.weight"[%layer] : view<640x80x34xi8>
+  %shared_up_weight = command.parameter %parameters, "blk.{}.ffn_up_shexp.weight"[%layer] : view<640x80x34xi8>
+  %shared_threshold = index.constant 64 : index
+  %shared_matrix = index.cmp uge, %workload_count, %shared_threshold : index
+  %shared_matrix_count = scf.select %shared_matrix, %workload_count, %none : index
+  %shared_dot_count = scf.select %shared_matrix, %none, %workload_count : index
+  command.concurrent {
+    kernel.launch @shared_matrix[%shared_matrix_count](%span, %input, %shared_gate_weight, %shared_up_weight, %shared_hidden) : [index](buffer, buffer, view<640x80x34xi8>, view<640x80x34xi8>, buffer)
+    kernel.launch @shared_gate_up[%shared_dot_count](%span, %input, %shared_gate_weight, %shared_up_weight, %shared_hidden) : [index](buffer, buffer, view<640x80x34xi8>, view<640x80x34xi8>, buffer)
+  }
+  command.return
+}
+
+command.def public @flash_next_shared_expert_down(%workload_count: index, %layer: index) launch(%parameters: buffer, %span: buffer, %shared_hidden: buffer, %shared: buffer) {
+  %shared_down_weight = command.parameter %parameters, "blk.{}.ffn_down_shexp.weight"[%layer] : view<2560x20x34xi8>
+  %hidden_width = index.constant 640 : index
+  %output_width = index.constant 2560 : index
+  %shared_down_weight_block_size = index.constant 32 : index
+  %shared_down_weight_blocks = index.div %hidden_width, %shared_down_weight_block_size : index
+  %shared_down_weight_shaped = view.refine %shared_down_weight : view<2560x20x34xi8> -> view<[%output_width]x[%shared_down_weight_blocks]x34xi8>
+  %dense_weight_layout0 = scalar.constant false : i1
+  template.apply<@flash_next.project_dense_q8>(%dense_weight_layout0, %workload_count, %hidden_width, %output_width, %shared_down_weight_blocks, %span, %shared_hidden, %shared_down_weight_shaped, %shared) : (i1, index, index, index, index, buffer, buffer, view<[%output_width]x[%shared_down_weight_blocks]x34xi8>, buffer)
+  command.return
+}
+
+// %shared_hidden and %shared come from the caller: with ffn_shared_overlap the
+// route command has already published them, else this command computes them
+// after the routed experts exactly as before.
+command.def public @flash_next_experts(%workload_count: index, %layer: index) launch(%parameters: buffer, %span: buffer, %input: buffer, %ids: buffer, %weights: buffer, %shared_gate: buffer, %shared_hidden: buffer, %shared: buffer, %output: buffer) {
   %tokens = config.get @flash_next.token_count : index
   %expert_hidden_row_bytes = index.constant 12800 : offset
   %expert_output_row_bytes = index.constant 51200 : offset
-  %shared_hidden_row_bytes = index.constant 1280 : offset
-  %shared_output_row_bytes = index.constant 5120 : offset
   %expert_hidden_bytes = index.scale %tokens, %expert_hidden_row_bytes : index, offset -> offset
   %expert_output_bytes = index.scale %tokens, %expert_output_row_bytes : index, offset -> offset
-  %shared_hidden_bytes = index.scale %tokens, %shared_hidden_row_bytes : index, offset -> offset
-  %shared_output_bytes = index.scale %tokens, %shared_output_row_bytes : index, offset -> offset
   %hidden = buffer.alloca<global> align(256) %expert_hidden_bytes : buffer
   %down = buffer.alloca<global> align(256) %expert_output_bytes : buffer
-  %shared_hidden = buffer.alloca<global> align(256) %shared_hidden_bytes : buffer
-  %shared = buffer.alloca<global> align(256) %shared_output_bytes : buffer
   %none = index.constant 0 : index
   %direct_rows = index.constant 1 : index
   %grouped_rows = index.constant 4 : index
@@ -205,24 +243,12 @@ command.def public @flash_next_experts(%workload_count: index, %layer: index) la
     command.launch @flash_next_routed_experts[%grouped_rows, %grouped_count, %layer](%parameters, %span, %input, %ids, %ranks, %tasks, %hidden, %down) : [index, index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
     command.launch @flash_next_routed_experts[%matrix_rows, %matrix_count, %layer](%parameters, %span, %input, %ids, %ranks, %tasks, %hidden, %down) : [index, index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   }
-  %shared_gate_weight = command.parameter %parameters, "blk.{}.ffn_gate_shexp.weight"[%layer] : view<640x80x34xi8>
-  %shared_up_weight = command.parameter %parameters, "blk.{}.ffn_up_shexp.weight"[%layer] : view<640x80x34xi8>
-  %shared_down_weight = command.parameter %parameters, "blk.{}.ffn_down_shexp.weight"[%layer] : view<2560x20x34xi8>
-  %hidden_width = index.constant 640 : index
-  %output_width = index.constant 2560 : index
-  %shared_threshold = index.constant 64 : index
-  %shared_matrix = index.cmp uge, %workload_count, %shared_threshold : index
-  %shared_matrix_count = scf.select %shared_matrix, %workload_count, %none : index
-  %shared_dot_count = scf.select %shared_matrix, %none, %workload_count : index
-  command.concurrent {
-    kernel.launch @shared_matrix[%shared_matrix_count](%span, %input, %shared_gate_weight, %shared_up_weight, %shared_hidden) : [index](buffer, buffer, view<640x80x34xi8>, view<640x80x34xi8>, buffer)
-    kernel.launch @shared_gate_up[%shared_dot_count](%span, %input, %shared_gate_weight, %shared_up_weight, %shared_hidden) : [index](buffer, buffer, view<640x80x34xi8>, view<640x80x34xi8>, buffer)
+  %overlap = config.get @flash_next.ffn_shared_overlap : index
+  %serial = index.cmp eq, %overlap, %none : index
+  scf.if %serial {
+    command.launch @flash_next_shared_expert_gate_up[%workload_count, %layer](%parameters, %span, %input, %shared_hidden) : [index, index](buffer, buffer, buffer, buffer)
+    command.launch @flash_next_shared_expert_down[%workload_count, %layer](%parameters, %span, %shared_hidden, %shared) : [index, index](buffer, buffer, buffer, buffer)
   }
-  %shared_down_weight_block_size = index.constant 32 : index
-  %shared_down_weight_blocks = index.div %hidden_width, %shared_down_weight_block_size : index
-  %shared_down_weight_shaped = view.refine %shared_down_weight : view<2560x20x34xi8> -> view<[%output_width]x[%shared_down_weight_blocks]x34xi8>
-  %dense_weight_layout0 = scalar.constant false : i1
-  template.apply<@flash_next.project_dense_q8>(%dense_weight_layout0, %workload_count, %hidden_width, %output_width, %shared_down_weight_blocks, %span, %shared_hidden, %shared_down_weight_shaped, %shared) : (i1, index, index, index, index, buffer, buffer, view<[%output_width]x[%shared_down_weight_blocks]x34xi8>, buffer)
   kernel.launch @experts_combine[%workload_count](%span, %down, %weights, %shared, %shared_gate, %output) : [index](buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }

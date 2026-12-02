@@ -1040,6 +1040,59 @@ kernel.def target(@flash_next_hc_wave32) @hc_prefetch_weight(%enabled: i1) {
   kernel.return
 }
 
+// The same MALL warm-up for any weight: workgroup g reads the 64 KiB chunk
+// %first + g of %weight beside a latency-bound decode launch, so the GEMV that
+// follows finds those bytes in the cache. The caller keeps %first + %chunks
+// within the weight. Reads are folded into a private scratch word exactly as in
+// hc_prefetch_weight: they cannot be removed and change no published value.
+kernel.def target(@flash_next_hc_wave32) @flash_next_prefetch(%chunks: index) {
+  %c1 = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%chunks, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%first: index, %weight_arg: buffer, %sink_arg: buffer) {
+  %weight, %sink = buffer.assume.noalias %weight_arg, %sink_arg : buffer, buffer
+  %group_id = kernel.workgroup.id<x> : index
+  %chunks_launched = kernel.workgroup.count<x> : index
+  %chunk = index.add %first, %group_id : index
+  %end = index.add %first, %chunks_launched : index
+  %group_words = index.constant 4096 : index
+  %words_count = index.mul %end, %group_words : index
+  %item = kernel.workitem.id<x> : index
+  %origin = index.constant 0 : offset
+  %words = buffer.view %weight[%origin] : buffer -> view<[%words_count]x4xi32>
+  %one_word = index.constant 1 : index
+  %last_word = index.sub %words_count, %one_word : index
+  %threads = index.constant 256 : index
+  %base = index.madd %chunk, %group_words, %item : index
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c16 = index.constant 16 : index
+  %initial = vector.splati 0 : vector<4xi32>
+  %folded = scf.for %i = [%c0 to %c16 step %c1](%accumulator = %initial : vector<4xi32>) -> (vector<4xi32>) unroll schedule(linear) {
+    %raw_word = index.madd %i, %threads, %base : index
+    %word = index.assume %raw_word [range(%raw_word, 0, %last_word)] : index
+    %value = vector.load %words[%word, %c0] : view<[%words_count]x4xi32> -> vector<4xi32>
+    %next = vector.xori %accumulator, %value : vector<4xi32>
+    scf.yield %next : vector<4xi32>
+  }
+  %c2 = index.constant 2 : index
+  %c3 = index.constant 3 : index
+  %w0 = vector.extract %folded[%c0] : vector<4xi32> -> i32
+  %w1 = vector.extract %folded[%c1] : vector<4xi32> -> i32
+  %w2 = vector.extract %folded[%c2] : vector<4xi32> -> i32
+  %w3 = vector.extract %folded[%c3] : vector<4xi32> -> i32
+  %x01 = scalar.xori %w0, %w1 : i32
+  %x23 = scalar.xori %w2, %w3 : i32
+  %x = scalar.xori %x01, %x23 : i32
+  %magic = scalar.constant -1640531527 : i32
+  %hit = scalar.cmpi eq, %x, %magic : i32
+  scf.if %hit {
+    %sink_view = buffer.view %sink[%origin] : buffer -> view<4xi32>
+    view.store %x, %sink_view[%c0] : i32, view<4xi32>
+  }
+  kernel.return
+}
+
 // One wave owns each input stream. Keep four independent vector dots on the
 // published BF16 values; only sixteen F32 partials cross the wave boundary.
 func.def inline @hc_injection_chunk(%stream: index, %channel: index, %packed: vector<8xbf16>, %weight: buffer, %partial: vector<4x8xf32>) -> (vector<4x8xf32>) {
