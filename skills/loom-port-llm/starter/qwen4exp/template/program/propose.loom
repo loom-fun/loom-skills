@@ -12,7 +12,7 @@ kernel.decl @flash_next_lookup_select(%round_owners: index) launch(%maps: buffer
 
 kernel.decl @flash_next_lookup_parameters(%round_owners: index) launch(%round_value: index, %epoch: buffer, %draft: buffer, %origins: buffer, %target_tokens: buffer, %parameters: buffer)
 
-kernel.decl @flash_next_lookup_publish(%round: index) launch(%round_value: index, %epoch: buffer, %rows: buffer, %cache: buffer, %parameters: buffer, %selected: buffer, %draft: buffer, %origins: buffer, %ids: buffer, %plan: buffer, %target_tokens: buffer, %moves: buffer, %count_buffer: buffer)
+kernel.decl @flash_next_lookup_publish(%round: index) launch(%round_value: index, %epoch: buffer, %rows: buffer, %cache: buffer, %parameters: buffer, %selected: buffer, %draft: buffer, %origins: buffer, %ids: buffer, %plan: buffer, %target_tokens: buffer, %moves: buffer, %count_buffer: buffer, %confidence: buffer)
 
 kernel.decl @flash_next_lookup_hidden(%count_buffer: buffer) launch(%moves: buffer, %hidden: buffer, %compacted: buffer)
 
@@ -41,6 +41,12 @@ func.decl pure @qwen38_proposal_origin_bytes(%capacity: index) -> (offset)
 kernel.decl @qwen38_mtp_proposal_prepare() launch(%mixed_inputs: index, %target_capacity: index, %draft_capacity: index, %epoch: buffer, %target_tokens: buffer, %draft: buffer, %origins: buffer, %draft_tokens: buffer)
 
 kernel.decl @qwen38_mtp_proposal_advance_confident(%round: index) launch(%mixed_inputs: index, %round_value: index, %maximum_proposals: index, %minimum_probability: f32, %target_capacity: index, %draft_capacity: index, %draft: buffer, %origins: buffer, %predictions: buffer, %draft_tokens: buffer, %target_tokens: buffer, %results: buffer, %epoch: buffer)
+
+kernel.decl @flash_next_proposal_gate(%round: index) launch(%mixed_inputs: index, %round_value: index, %maximum_proposals: index, %target_capacity: index, %draft_capacity: index, %draft: buffer, %origins: buffer, %predictions: buffer, %confidence: buffer, %draft_tokens: buffer, %target_tokens: buffer, %results: buffer, %epoch: buffer)
+
+config.decl @flash_next.mtp_gate : %value: index where [range(%value, 0, 3)]
+
+config.decl @flash_next.mtp_neural_depth : %value: index where [range(%value, 1, 7)]
 
 kernel.decl @flash_next_map_tokens(%neural_enabled: i1) launch(%epoch: buffer, %mapping: buffer)
 
@@ -90,6 +96,9 @@ command.def public @flash_next_mtp_propose() launch(%parameters: buffer, %embedd
   %prediction_stride = index.constant 8 : offset
   %prediction_bytes = index.scale %tokens, %prediction_stride : index, offset -> offset
   %predictions = buffer.alloca<global> align(16) %prediction_bytes : buffer
+  // Cumulative chain confidence per draft slot (F32), written by every gate
+  // round and moved with the slot by history publication.
+  %confidence = buffer.alloca<global> align(16) %token_bytes : buffer
   %mapping = buffer.alloca<global> align(16) %mapping_bytes : buffer
   %hidden = buffer.alloca<global> align(256) %hidden_bytes : buffer
   %residual = buffer.alloca<global> align(256) %hidden_bytes : buffer
@@ -132,14 +141,18 @@ command.def public @flash_next_mtp_propose() launch(%parameters: buffer, %embedd
   %index_origin = index.scale %pool, %main_stride : index, offset -> offset
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
-  %depth = config.get @flash_next.draft_depth : index
+  %configured_depth = config.get @flash_next.draft_depth : index
+  %neural_cap = config.get @flash_next.mtp_neural_depth : index
+  %depth = index.min %configured_depth, %neural_cap : index
+  %gate = config.get @flash_next.mtp_gate : index
+  %base_gate = index.cmp eq, %gate, %c0 : index
   scf.for %round = [%c0 to %depth step %c1] unroll {
     %round_owners = func.call readonly @flash_next_span_count(%draft) : (buffer) -> (index)
     kernel.launch @flash_next_lookup_parameters[%round_owners](%round, %epoch, %draft, %origins, %target_tokens, %lookup_parameters) : [index](index, buffer, buffer, buffer, buffer, buffer)
     kernel.launch @flash_next_lookup_query[%round_owners](%rows, %cache, %lookup_parameters, %lookup_query) : [index](buffer, buffer, buffer, buffer)
     kernel.launch @flash_next_lookup_scan[%round_owners](%rows, %cache, %lookup_parameters, %lookup_query, %lookup_bits, %lookup_summaries) : [index](buffer, buffer, buffer, buffer, buffer, buffer)
     kernel.launch @flash_next_lookup_select[%round_owners](%rows, %cache, %lookup_parameters, %lookup_query, %lookup_bits, %lookup_summaries, %lookup_selected) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
-    kernel.launch @flash_next_lookup_publish[%round](%round, %epoch, %rows, %cache, %lookup_parameters, %lookup_selected, %draft, %origins, %ids, %plan, %target_tokens, %lookup_moves, %lookup_gate) : [index](index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    kernel.launch @flash_next_lookup_publish[%round](%round, %epoch, %rows, %cache, %lookup_parameters, %lookup_selected, %draft, %origins, %ids, %plan, %target_tokens, %lookup_moves, %lookup_gate, %confidence) : [index](index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
     // One GPU observation controls every neural launch in this round.
     %lookup_origin = index.constant 0 : offset
     %lookup_counts = buffer.view %lookup_gate[%lookup_origin] : buffer -> view<1xi32>
@@ -156,8 +169,12 @@ command.def public @flash_next_mtp_propose() launch(%parameters: buffer, %embedd
     %expanded = scalar.constant false : i1
     command.launch @flash_next_project_draft_logits[%workload_count, %expanded](%parameters, %vocabulary_parameters, %draft, %plan, %carry, %hidden, %logits) : [index, i1](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
     kernel.launch @flash_next_draft_sample[%workload_count](%draft, %plan, %carry, %logits, %predictions) : [index](buffer, buffer, buffer, buffer, buffer)
-    %minimum_probability = scalar.constant 0.84999999999999998 : f32
-    kernel.launch @qwen38_mtp_proposal_advance_confident[%round](%mixed_inputs, %round, %depth, %minimum_probability, %target_capacity, %tokens, %draft, %origins, %predictions, %ids, %target_tokens, %results, %epoch) : [index](index, index, index, f32, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %base_gate {
+      %minimum_probability = scalar.constant 0.84999999999999998 : f32
+      kernel.launch @qwen38_mtp_proposal_advance_confident[%round](%mixed_inputs, %round, %depth, %minimum_probability, %target_capacity, %tokens, %draft, %origins, %predictions, %ids, %target_tokens, %results, %epoch) : [index](index, index, index, f32, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @flash_next_proposal_gate[%round](%mixed_inputs, %round, %depth, %target_capacity, %tokens, %draft, %origins, %predictions, %confidence, %ids, %target_tokens, %results, %epoch) : [index](index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    }
   }
   command.return
 }

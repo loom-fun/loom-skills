@@ -139,7 +139,18 @@ def config_loom(cfg):
         if design not in (0, 1, 2):
             sys.exit(f"qwen4exp: expert_prefill must be 0, 1 or 2, not {design}")
         text = re.sub(r"(config\.def @flash_next\.expert_prefill = )\d+", rf"\g<1>{design}", text)
+    for key, (low, high) in MTP_SWEEP.items():   # MTP proposal gate and history copies (config.loom documents each)
+        if key in cfg:
+            value = int(cfg[key])
+            if not low <= value <= high:
+                sys.exit(f"qwen4exp: {key} must be in [{low}, {high}], not {value}")
+            text = re.sub(rf"(config\.def @flash_next\.{key} = )\d+", rf"\g<1>{value}", text)
     return text
+
+
+# Build-config keys that override the template's MTP proposal settings (program/config.loom), with their ranges.
+MTP_SWEEP = {"mtp_gate": (0, 3), "mtp_confidence_floor": (0, 1000), "mtp_neural_depth": (1, 7),
+             "mtp_lookup_min_match": (1, 65), "mtp_lookup_copy_max": (0, 64)}
 
 
 def tensor_bytes(t):
