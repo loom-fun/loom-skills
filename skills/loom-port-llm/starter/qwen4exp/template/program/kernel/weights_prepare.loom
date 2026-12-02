@@ -64,3 +64,47 @@ kernel.def @flash_next_prepare_q8_channels(%input_width: index, %output_width: i
   }
   kernel.return
 }
+
+// BF16-exact F32 coefficient rows (router, shared-expert gate, GDN alpha/beta:
+// every value has zero low 16 bits; the generator checks this at build) keep
+// their F32 row pitch. Each row's BF16 values (the high halves of its F32
+// words) are packed into the first half of that row's own byte extent:
+//   row r: bytes [r*4K, r*4K + 2K) = K BF16 values; the second half is unused.
+// One workgroup owns one row: it reads the whole row into LDS before any
+// write, and no other workgroup reads or writes that extent.
+// The loader orders consumers after preparation and reloads before reactivation.
+kernel.def @flash_next_prepare_bf16_rows(%configured_rows: index) {
+  %rows = index.assume %configured_rows [range(%configured_rows, 1, 512)] : index
+  %threads = index.constant 256 : index
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%weight: buffer) {
+  %row = kernel.workgroup.id<x> : index
+  %workitem = kernel.workitem.id<x> : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c8 = index.constant 8 : index
+  %c256 = index.constant 256 : index
+  %width = index.constant 2560 : index
+  %packets = index.constant 320 : index
+  %origin = index.constant 0 : offset
+  %row_bytes = index.constant 10240 : offset
+  %packed_bytes = index.constant 5120 : offset
+  %row_origin = index.scale %row, %row_bytes : index, offset -> offset
+  %words = buffer.view %weight[%row_origin] : buffer -> view<5120xi16>
+  %stage = buffer.alloca<workgroup> align(16) %packed_bytes : buffer
+  %staged = buffer.view %stage[%origin] : buffer -> view<2560xi16>
+  scf.for %channel = [%workitem to %width step %c256] {
+    // Little-endian F32: the high 16 bits (the BF16 value) are the odd word.
+    %high = index.madd %channel, %c2, %c1 : index
+    %value = view.load %words[%high] : view<5120xi16> -> i16
+    view.store %value, %staged[%channel] : i16, view<2560xi16>
+  }
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  scf.for %packet = [%workitem to %packets step %c256] {
+    %word = index.mul %packet, %c8 : index
+    %values = vector.load %staged[%word] : view<2560xi16> -> vector<8xi16>
+    vector.store %values, %words[%word] : vector<8xi16>, view<5120xi16>
+  }
+  kernel.return
+}

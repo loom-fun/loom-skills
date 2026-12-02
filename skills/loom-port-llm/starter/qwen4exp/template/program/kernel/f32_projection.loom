@@ -1,14 +1,16 @@
-// Cooperative coefficient panels round F32 weights to BF16 once per K64 panel
-// and share them across 128 tokens. Native matrix instructions accumulate in
+// Cooperative coefficient panels stage the load-time BF16 coefficients
+// (weights_prepare.loom: BF16-exact F32 rows packed in place at the F32 row
+// pitch) once per K64 panel and share them across 128 tokens. Native matrix instructions accumulate in
 // F32; the coefficient projections publish F32 without an output truncation.
 
 config.decl @flash_next.token_count : %value: index where [range(%value, 1, 32768)]
 
 amdgpu.target<gfx11-generic> @flash_next_coefficient_wave32 {subgroup_size = 32}
 
-// The router and recurrent coefficients share a precision policy. Through
-// 1,024 live rows their narrow kernels consume full F32 weights. With more
-// rows, a K64 coefficient panel rounded to BF16 serves up to 128 input rows.
+// The router and recurrent coefficients share a precision policy. Their values
+// are BF16-exact, so every path reads the packed BF16 rows. Through 1,024 live
+// rows narrow kernels contract them in F32; with more rows, a K64 coefficient
+// panel serves up to 128 input rows.
 func.def public pure inline @flash_next_coefficient_rows(%rows: index) -> (index, index) {
   %panel_limit = index.constant 1024 : index
   %c0 = index.constant 0 : index
@@ -53,11 +55,12 @@ template.def<@flash_next.coefficient_contract> device @flash_next_coefficient_co
   %blocks = index.div %inputs, %c32 : index
   %padded_blocks = index.add %blocks, %c1 : index
   %stages = index.div %padded_blocks, %c2 : index
+  // Packed BF16 rows keep the checkpoint F32 row pitch.
   %weight_element_bytes = index.constant 4 : offset
   %input_element_bytes = index.constant 2 : offset
   %weight_row_bytes = index.scale %inputs, %weight_element_bytes : index, offset -> offset
   %input_row_bytes = index.scale %inputs, %input_element_bytes : index, offset -> offset
-  %weight_block_bytes = index.constant 128 : offset
+  %weight_block_bytes = index.constant 64 : offset
   %input_block_bytes = index.constant 64 : offset
   %stage_row_bytes = index.constant 144 : offset
   %weight_stage_bytes = index.scale %tile_columns, %stage_row_bytes : index, offset -> offset
@@ -96,9 +99,8 @@ template.def<@flash_next.coefficient_contract> device @flash_next_coefficient_co
         %row_origin = index.scale %weight_row, %weight_row_bytes : index, offset -> offset
         %block_origin = index.scale %block, %weight_block_bytes : index, offset -> offset
         %position = index.add %row_origin, %block_origin : offset
-        %source = buffer.view %weight_buffer[%position] : buffer -> view<32xf32>
-        %loaded = vector.load %source[%c0] : view<32xf32> -> vector<32xf32>
-        %narrow = vector.fptrunc %loaded : vector<32xf32> to vector<32xbf16>
+        %source = buffer.view %weight_buffer[%position] : buffer -> view<32xbf16>
+        %narrow = vector.load %source[%c0] : view<32xbf16> -> vector<32xbf16>
         %mask = vector.splat %live : vector<32xi1>
         %selected = vector.select %mask, %narrow, %inactive : vector<32xbf16>
         vector.store %selected, %weight_view[%local_channel, %local_k] : vector<32xbf16>, view<[%tile_columns]x72xbf16>
