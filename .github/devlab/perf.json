@@ -1,5 +1,5 @@
 {
- "_comment": "Qwen3.8-Flash-Next round 2c A/B vs main e89c55a5: streamed routed-expert prefill (expert_prefill 5/6).",
+ "_comment": "Qwen3.8-Flash-Next round 2e A/B vs main e89c55a5: one-row AR decode recording (single_row_stage).",
  "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom@bcd22d0a4195f942765ae6c87c09a4563c572599",
  "jobs": [
   {
@@ -10,7 +10,7 @@
    "memory_bytes": 100000000000,
    "runner": "strix",
    "sdk": "0.3.0",
-   "name": "qfn2-exp",
+   "name": "qfn2-dsp",
    "variants": [
     {
      "name": "mainnd",
@@ -37,8 +37,8 @@
      "sdk": "0.3.0"
     },
     {
-     "name": "e5nd",
-     "ref": "faacb6ae",
+     "name": "dspnd",
+     "ref": "3601e51f",
      "build": {},
      "build_args": [
       "--memory-gib",
@@ -59,46 +59,16 @@
       }
      },
      "sdk": "0.3.0"
-    },
-    {
-     "name": "e6nd",
-     "ref": "faacb6ae",
-     "build": {},
-     "build_args": [
-      "--memory-gib",
-      "4096"
-     ],
-     "execution": {
-      "draft_depth": 0
-     },
-     "preset_execution": {
-      "vision-mtp": {
-       "checkpoint_capacity": 4,
-       "context_capacity": 262144,
-       "continuation_epochs": 1,
-       "draft_depth": 3,
-       "max_tokens": 4096,
-       "prefill_capacity": 4096,
-       "rows": 4
-      }
-     },
-     "sdk": "0.3.0",
-     "config": {
-      "expert_prefill": 6
-     }
     }
    ],
    "steps": [
-    "ktest:e5nd",
+    "ab:3",
     "perf:mainnd:1",
-    "perf:e5nd:1",
-    "perf:e6nd:1",
-    "perf:e6nd:1",
-    "perf:e5nd:1",
+    "perf:dspnd:1",
+    "perf:dspnd:1",
     "perf:mainnd:1",
     "perf:mainnd:1",
-    "perf:e5nd:1",
-    "profile:e5nd:pf2k"
+    "perf:dspnd:1"
    ]
   }
  ],
