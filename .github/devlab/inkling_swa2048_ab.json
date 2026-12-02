@@ -1,0 +1,96 @@
+{
+  "_comment": "Paired same-runner Strix Halo A/B (strix_ab_jobs.py / devlab_perf.sh schema) of sawansri/inkling2-loom-candidates@exp-main-swa2048 (INK_SWA_V2_MIN_POS=2048, staging) vs published loom-fun/unsloth-Inkling-2-Mini-loom@main (fun), both forced onto hrx-loom 0.3.0; plus full gates, determinism:4:5, and pairs:3 on the candidate.",
+  "runner": "strix",
+  "card": "loom-fun/unsloth-Inkling-2-Mini-loom",
+  "sdk": "0.3.0",
+  "memory_bytes": 55000000000,
+  "kit": null,
+  "carried": true,
+  "llamacpp": "b1394",
+  "llama_spec": "--spec-type draft-dspark --spec-draft-model {drafter} --spec-draft-n-max 3 -ngld 99",
+  "jobs": [
+    {
+      "name": "sab-inkling2-swa2048-ab",
+      "runner": "strix",
+      "card": "loom-fun/unsloth-Inkling-2-Mini-loom",
+      "sdk": "0.3.0",
+      "memory_bytes": 55000000000,
+      "kit": null,
+      "carried": true,
+      "llamacpp": "b1394",
+      "llama_spec": "--spec-type draft-dspark --spec-draft-model {drafter} --spec-draft-n-max 3 -ngld 99",
+      "variants": [
+        {
+          "name": "fun",
+          "card": "loom-fun/unsloth-Inkling-2-Mini-loom@main",
+          "sdk": "0.3.0"
+        },
+        {
+          "name": "staging",
+          "card": "sawansri/inkling2-loom-candidates@exp-main-swa2048",
+          "sdk": "0.3.0"
+        },
+        {
+          "name": "funnd",
+          "card": "loom-fun/unsloth-Inkling-2-Mini-loom@main",
+          "sdk": "0.3.0",
+          "execution": {
+            "draft_depth": 0
+          }
+        },
+        {
+          "name": "stagingnd",
+          "card": "sawansri/inkling2-loom-candidates@exp-main-swa2048",
+          "sdk": "0.3.0",
+          "execution": {
+            "draft_depth": 0
+          }
+        }
+      ],
+      "steps": [
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:staging:1",
+        "perf:fun:1",
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:staging:1:long",
+        "perf:fun:1:long",
+        "perf:fun:1:long",
+        "perf:staging:1:long",
+        "perf:staging:1:long",
+        "perf:fun:1:long",
+        "c4:funnd",
+        "c4:stagingnd",
+        "c4:stagingnd",
+        "c4:funnd",
+        "textmatch:fun",
+        "textmatch:staging"
+      ]
+    },
+    {
+      "name": "sab-inkling2-swa2048-gates",
+      "runner": "strix",
+      "card": "loom-fun/unsloth-Inkling-2-Mini-loom",
+      "sdk": "0.3.0",
+      "memory_bytes": 55000000000,
+      "kit": null,
+      "carried": true,
+      "llamacpp": "b1394",
+      "llama_spec": "--spec-type draft-dspark --spec-draft-model {drafter} --spec-draft-n-max 3 -ngld 99",
+      "variants": [
+        {
+          "name": "staging",
+          "card": "sawansri/inkling2-loom-candidates@exp-main-swa2048",
+          "sdk": "0.3.0"
+        }
+      ],
+      "steps": [
+        "func:staging",
+        "gates:staging:full",
+        "determinism:staging:4:5",
+        "pairs:staging:3"
+      ]
+    }
+  ]
+}
