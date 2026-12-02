@@ -1,47 +1,330 @@
 {
- "_comment": "R9700 per-model measurement (r9700_jobs.py): one job per model on one R9700 runner; loom-fun-staging card, llama.cpp ROCm b1375 + Vulkan b12211 with the matched drafting, reduced-context models served at served_context. Does not fit: none",
- "runner": "r9700",
- "memory_bytes": 34000000000,
- "llama_spec": "matched",
- "jobs": [
-  {
-   "name": "unsloth-qwen3-0-6b-loom",
-   "card": "loom-fun/unsloth-Qwen3-0.6B-loom",
-   "kit": null,
-   "llamacpp": "b1375",
-   "llamacpp_vulkan": "b12211",
-   "memory_bytes_r9700": 17000000000,
-   "variants": [
+  "_comment": "Final A/B of PR #1764 (gemma-4-E2B Strix Halo stack): fun = the published loom-fun card as served, staging = built from e2b-strix-opt-pr with its model rule; Strix Halo + R9700, 2 replicas each, func/ktest/gates:dev on staging",
+  "memory_bytes": 16000000000,
+  "llama_spec": "matched",
+  "card": "loom-fun/unsloth-gemma-4-E2B-it-loom",
+  "kit": null,
+  "llamacpp": "b1374",
+  "jobs": [
     {
-     "name": "card",
-     "build": {}
+      "name": "sab-unsloth-gemma-4-e2b-it-loom",
+      "runner": "strix",
+      "repeat_rows": 3,
+      "card": "loom-fun/unsloth-gemma-4-E2B-it-loom",
+      "memory_bytes": 16000000000,
+      "kit": "gemma4",
+      "llamacpp": "b1374",
+      "llamacpp_vulkan": "b12211",
+      "variants": [
+        {
+          "name": "fun"
+        },
+        {
+          "name": "staging",
+          "build": {},
+          "ref": "e2b-strix-opt-pr",
+          "execution": {
+            "prefill_capacity": 2048
+          }
+        },
+        {
+          "name": "funnd",
+          "execution": {
+            "draft_depth": 0
+          }
+        },
+        {
+          "name": "stagingnd",
+          "build": {},
+          "ref": "e2b-strix-opt-pr",
+          "execution": {
+            "prefill_capacity": 2048,
+            "draft_depth": 0
+          }
+        }
+      ],
+      "steps": [
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:staging:1",
+        "perf:fun:1",
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:staging:1",
+        "perf:fun:1",
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:staging:1",
+        "perf:fun:1",
+        "perf:staging:1:long",
+        "perf:fun:1:long",
+        "perf:fun:1:long",
+        "perf:staging:1:long",
+        "perf:staging:1:long",
+        "perf:fun:1:long",
+        "perf:fun:1:long",
+        "perf:staging:1:long",
+        "perf:staging:1:long",
+        "perf:fun:1:long",
+        "perf:fun:1:long",
+        "perf:staging:1:long",
+        "c4:funnd",
+        "c4:stagingnd",
+        "c4:stagingnd",
+        "c4:funnd",
+        "c4:funnd",
+        "c4:stagingnd",
+        "c4:stagingnd",
+        "c4:funnd",
+        "textmatch:fun",
+        "textmatch:staging",
+        "func:staging",
+        "ktest:staging",
+        "gates:staging:dev"
+      ],
+      "llama_spec": "matched"
     },
     {
-     "name": "nodraft",
-     "build": {},
-     "execution": {
-      "draft_depth": 0
-     }
+      "name": "sab-unsloth-gemma-4-e2b-it-loom-r2",
+      "runner": "strix",
+      "replica": 2,
+      "repeat_rows": 3,
+      "card": "loom-fun/unsloth-gemma-4-E2B-it-loom",
+      "memory_bytes": 16000000000,
+      "kit": "gemma4",
+      "llamacpp": "b1374",
+      "llamacpp_vulkan": "b12211",
+      "variants": [
+        {
+          "name": "fun"
+        },
+        {
+          "name": "staging",
+          "build": {},
+          "ref": "e2b-strix-opt-pr",
+          "execution": {
+            "prefill_capacity": 2048
+          }
+        },
+        {
+          "name": "funnd",
+          "execution": {
+            "draft_depth": 0
+          }
+        },
+        {
+          "name": "stagingnd",
+          "build": {},
+          "ref": "e2b-strix-opt-pr",
+          "execution": {
+            "prefill_capacity": 2048,
+            "draft_depth": 0
+          }
+        }
+      ],
+      "steps": [
+        "perf:staging:1",
+        "perf:fun:1",
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:staging:1",
+        "perf:fun:1",
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:staging:1",
+        "perf:fun:1",
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:fun:1:long",
+        "perf:staging:1:long",
+        "perf:staging:1:long",
+        "perf:fun:1:long",
+        "perf:fun:1:long",
+        "perf:staging:1:long",
+        "perf:staging:1:long",
+        "perf:fun:1:long",
+        "perf:fun:1:long",
+        "perf:staging:1:long",
+        "perf:staging:1:long",
+        "perf:fun:1:long",
+        "c4:stagingnd",
+        "c4:funnd",
+        "c4:funnd",
+        "c4:stagingnd",
+        "c4:stagingnd",
+        "c4:funnd",
+        "c4:funnd",
+        "c4:stagingnd",
+        "textmatch:fun",
+        "textmatch:staging",
+        "func:staging",
+        "ktest:staging",
+        "gates:staging:dev"
+      ],
+      "llama_spec": "matched"
+    },
+    {
+      "name": "rab-unsloth-gemma-4-e2b-it-loom",
+      "runner": "r9700",
+      "repeat_rows": 3,
+      "card": "loom-fun/unsloth-gemma-4-E2B-it-loom",
+      "memory_bytes_r9700": 16000000000,
+      "kit": "gemma4",
+      "llamacpp": "b1375",
+      "llamacpp_vulkan": "b12211",
+      "variants": [
+        {
+          "name": "fun"
+        },
+        {
+          "name": "staging",
+          "build": {},
+          "ref": "e2b-strix-opt-pr",
+          "cap_pool": 588800,
+          "execution": {
+            "prefill_capacity": 4096
+          }
+        },
+        {
+          "name": "funnd",
+          "execution": {
+            "draft_depth": 0
+          }
+        },
+        {
+          "name": "stagingnd",
+          "build": {},
+          "ref": "e2b-strix-opt-pr",
+          "cap_pool": 588800,
+          "execution": {
+            "prefill_capacity": 4096,
+            "draft_depth": 0
+          }
+        }
+      ],
+      "steps": [
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:staging:1",
+        "perf:fun:1",
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:staging:1",
+        "perf:fun:1",
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:staging:1",
+        "perf:fun:1",
+        "perf:staging:1:long",
+        "perf:fun:1:long",
+        "perf:fun:1:long",
+        "perf:staging:1:long",
+        "perf:staging:1:long",
+        "perf:fun:1:long",
+        "perf:fun:1:long",
+        "perf:staging:1:long",
+        "perf:staging:1:long",
+        "perf:fun:1:long",
+        "perf:fun:1:long",
+        "perf:staging:1:long",
+        "c4:funnd",
+        "c4:stagingnd",
+        "c4:stagingnd",
+        "c4:funnd",
+        "c4:funnd",
+        "c4:stagingnd",
+        "c4:stagingnd",
+        "c4:funnd",
+        "textmatch:fun",
+        "textmatch:staging",
+        "func:staging",
+        "ktest:staging",
+        "gates:staging:dev"
+      ],
+      "memory_bytes": 34000000000,
+      "llama_spec": "matched"
+    },
+    {
+      "name": "rab-unsloth-gemma-4-e2b-it-loom-r2",
+      "runner": "r9700",
+      "replica": 2,
+      "repeat_rows": 3,
+      "card": "loom-fun/unsloth-gemma-4-E2B-it-loom",
+      "memory_bytes_r9700": 16000000000,
+      "kit": "gemma4",
+      "llamacpp": "b1375",
+      "llamacpp_vulkan": "b12211",
+      "variants": [
+        {
+          "name": "fun"
+        },
+        {
+          "name": "staging",
+          "build": {},
+          "ref": "e2b-strix-opt-pr",
+          "cap_pool": 588800,
+          "execution": {
+            "prefill_capacity": 4096
+          }
+        },
+        {
+          "name": "funnd",
+          "execution": {
+            "draft_depth": 0
+          }
+        },
+        {
+          "name": "stagingnd",
+          "build": {},
+          "ref": "e2b-strix-opt-pr",
+          "cap_pool": 588800,
+          "execution": {
+            "prefill_capacity": 4096,
+            "draft_depth": 0
+          }
+        }
+      ],
+      "steps": [
+        "perf:staging:1",
+        "perf:fun:1",
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:staging:1",
+        "perf:fun:1",
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:staging:1",
+        "perf:fun:1",
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:fun:1:long",
+        "perf:staging:1:long",
+        "perf:staging:1:long",
+        "perf:fun:1:long",
+        "perf:fun:1:long",
+        "perf:staging:1:long",
+        "perf:staging:1:long",
+        "perf:fun:1:long",
+        "perf:fun:1:long",
+        "perf:staging:1:long",
+        "perf:staging:1:long",
+        "perf:fun:1:long",
+        "c4:stagingnd",
+        "c4:funnd",
+        "c4:funnd",
+        "c4:stagingnd",
+        "c4:stagingnd",
+        "c4:funnd",
+        "c4:funnd",
+        "c4:stagingnd",
+        "textmatch:fun",
+        "textmatch:staging",
+        "func:staging",
+        "ktest:staging",
+        "gates:staging:dev"
+      ],
+      "memory_bytes": 34000000000,
+      "llama_spec": "matched"
     }
-   ],
-   "steps": [
-    "func:card",
-    "ktest:card",
-    "gates:card:dev",
-    "perf:card:3",
-    "perf:card:3:long",
-    "c4:nodraft",
-    "llama@rocm.np1:3",
-    "llama@rocm.np1:3:long",
-    "llamac4@rocm.nodraft",
-    "llama@vulkan.np1:3",
-    "llama@vulkan.np1:3:long",
-    "llamac4@vulkan.perslot.nodraft"
-   ]
-  }
- ],
- "card": "loom-fun/unsloth-Qwen3-0.6B-loom",
- "kit": null,
- "llamacpp": "b1375",
- "llamacpp_vulkan": "b12211"
+  ]
 }
