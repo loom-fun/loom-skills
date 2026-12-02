@@ -83,6 +83,22 @@ config.def @qsa.query_tile = 32768 : index
 // slices with an ordered second-stage sum (deterministic per row, different bits).
 config.def @flash_next.hc_down_schedule = 0 : index
 
+// Prefill (matrix-route, above 64 rows) HC mixers: 1 publishes the residual and
+// one F32 inverse RMS per token and stream, and the down/up GEMMs rebuild the
+// normalized BF16 operands from them (bit-identical, 20 KB less traffic per row
+// and mixer); 0 materializes the normalized rows as before.
+config.def @flash_next.hc_prefill_scaled = 1 : index
+
+// hc_matrix_up raster: 0 channel-group-major (each token tile's 40 weight
+// groups dispatch together, weights re-streamed per token tile), 1
+// token-tile-major (each weight panel's token tiles dispatch together). Same bits.
+config.def @flash_next.hc_up_raster = 0 : index
+
+// Largest prefill packet on the int8 (W8A8) HC down route, which starts above
+// 1024 rows. 2048 keeps larger packets on the F16 full-K route; 32768 sends
+// every packet above 1024 rows to int8 (different bits for those packets).
+config.def @flash_next.hc_int8_rows_max = 2048 : index
+
 // Routed-expert prefill design for 128-row records (kernel/expert_matrix.loom):
 // 0 BF16 hidden rows with LDS-staged down weights, 1 lane-resident F16 pair with
 // replicated operand halves, 2 the same with the gfx1151 single-reading-lane exchange.
