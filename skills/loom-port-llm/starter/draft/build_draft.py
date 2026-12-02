@@ -488,7 +488,12 @@ func.def public @encode_epoch(%control_state: buffer, %plan: buffer, %inputs: bu
 {mark_ir}    %credit_bits = scalar.shli %credit, %c8_i32 : i32
     %spec_bits = scalar.ori %credit_bits, %c4_i32 : i32
     %marked = scalar.ori %flags, %spec_bits : i32
-    %device_flags = scf.select %mark_spec, %marked, %flags : i32
+    %spec_flags = scf.select %mark_spec, %marked, %flags : i32
+    // plain_encode_epoch's penalty bit (5) rides along (loom-skills#1797)
+    %plain_flags = view.load %device[%s, 6] : view<[%spans]x9xi32> -> i32
+    %c32_i32 = scalar.constant 32 : i32
+    %penalty_bit = scalar.andi %plain_flags, %c32_i32 : i32
+    %device_flags = scalar.ori %spec_flags, %penalty_bit : i32
     view.store %cursor, %device[%s, 4] : i32, view<[%spans]x9xi32>
     view.store %device_flags, %device[%s, 6] : i32, view<[%spans]x9xi32>
     %next = scalar.addi %cursor, %length : i32

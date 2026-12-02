@@ -207,7 +207,10 @@ $T "$S/sampling_check.py" $P http://127.0.0.1:8160 --llama http://127.0.0.1:8130
 - **sampling_check.py**: temperature 0 and `top_k` 1 equal greedy, a fixed seed
   reproduces, different seeds vary, and 200 temperature-1 draws of the first token
   match llama.cpp's probabilities on the same ids (total-variation distance within
-  sampling noise; Qwen3-0.6B: 0.011).
+  sampling noise; Qwen3-0.6B: 0.011). Packages with penalties (loom-skills#1797): neutral values and
+  `min_p` 1 equal greedy, out-of-range values are an HTTP 400, presence / frequency / repeat change a
+  repetitive greedy completion, the penalized greedy completion follows llama.cpp's up to a near tie of
+  the penalized logits, and 200 penalized first-token draws match llama.cpp's post-sampling probabilities.
 - **ctx_admit.py** (the native-context admission check, not a gate): sends one streaming request whose prompt is about
   `context_capacity` tokens of real text (`max_tokens` 1; thinking off when the template allows) and watches
   `/v1/status`: admitted when the server answers 200 or shows an active request; refused on a 4xx/503. It then closes the

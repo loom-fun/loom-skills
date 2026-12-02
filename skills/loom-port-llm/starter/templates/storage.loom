@@ -1,5 +1,6 @@
 // KV geometry: @@PLANES@@ planes (K and V per attention layer) of pool x @@POS_BYTES@@ bytes (F16 KV heads x head_dim).
-// Recurrent slots: @@RECURRENT_BYTES@@ bytes each (gated delta-net state of every recurrent layer; 4 = none).
+// Recurrent slots: @@RECURRENT_BYTES@@ bytes each (gated delta-net / short-conv state of every recurrent layer, then the
+// 512-byte token ring of the penalty window: gen_llm.py RING_OFFSET).
 // logits:begin
 // A declaration: the one definition (default false) is in llm.loom; a second config.def of the key links ambiguously (LINK/MATERIALIZE).
 config.decl @llm.logits : i1
@@ -72,7 +73,8 @@ func.def public @llm_storage(%maximum: i64, %span_capacity: i64, %context: i64, 
   }
   %residual_bytes = scalar.muli %span_capacity, %c4_i64 : i64
   %header_bytes = scalar.constant 16 : i64
-  %record_bytes = scalar.constant 36 : i64
+  // per span: the 36-byte plan record, a 4-byte table entry (M-RoPE offsets) and a 16-byte penalty record
+  %record_bytes = scalar.constant 56 : i64
   %plan_bytes = scalar.muli %span_capacity, %record_bytes : i64
   %metadata_bytes = scalar.addi %header_bytes, %plan_bytes : i64
   %c2 = index.constant 2 : index
