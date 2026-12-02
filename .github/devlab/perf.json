@@ -1,5 +1,5 @@
 {
- "_comment": "Qwen3.8-Flash-Next decode stall diagnosis 3: page-cache churn did NOT reproduce the stall (run 46786608550). Ten back-to-back drafted perf sessions with host/GPU telemetry (load, CPU MHz, GPU busy/temp/sclk/mclk/fclk, IO, PSI) and per-chunk timelines, to catch a stall phase.",
+ "_comment": "Qwen3.8-Flash-Next decode stall diagnosis 4: stalls reproduced in run 46793125944 (s04-d03: 11.5-27 tok/s) with loadavg 13-20 and IO pressure 55-80 while NVMe was idle, no swap, no page-cache activity. Ten drafted sessions again with the busiest processes and every R/D thread (pid, comm, wchan) every 2 s.",
  "runner": "strix",
  "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom@d847c21bc93c0c6bc45752a9edaf91d80ac74490",
  "kit": null,
@@ -14,7 +14,7 @@
    "memory_bytes": 100000000000,
    "runner": "strix",
    "sdk": "0.3.0",
-   "name": "qfn-stall3",
+   "name": "qfn-stall4",
    "variants": [
     {
      "name": "base",

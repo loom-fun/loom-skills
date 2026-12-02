@@ -789,6 +789,9 @@ if [ "${HOST_LOG:-0}" = 1 ]; then   # experiment: host memory / IO / PSI every 0
       la=$(cut -d' ' -f1 /proc/loadavg); cf=$(awk '/cpu MHz/{s+=$4; n++} END {printf "%d", s/n}' /proc/cpuinfo)
       gd=$(ls -d /sys/class/drm/card*/device 2>/dev/null | head -1); gb=$(cat $gd/gpu_busy_percent 2>/dev/null); gt=$(cat $gd/hwmon/hwmon*/temp1_input 2>/dev/null | head -1)
       gs=$(grep '\*' $gd/pp_dpm_sclk 2>/dev/null | awk '{print $2}'); gm=$(grep '\*' $gd/pp_dpm_mclk 2>/dev/null | awk '{print $2}'); gf=$(grep '\*' $gd/pp_dpm_fclk 2>/dev/null | awk '{print $2}')
+      if [ $(( ${hl_i:-0} % 4 )) = 0 ]; then   # every 2 s: the busiest processes and the R/D threads of the host (who loads it?)
+        { echo "T $(date +%s.%N)"; ps -eo pid,user,comm,pcpu,stat --sort=-pcpu | head -8; ps -eLo pid,tid,comm,stat,wchan:24 | awk '$4 ~ /^[RD]/' | head -40; } >> "$out/procs.txt"
+      fi; hl_i=$(( ${hl_i:-0} + 1 ))
       echo "$(date +%s.%N) $m$v io_$pi mem_$pm $d load=$la cpumhz=$cf gpubusy=$gb gputemp=$gt sclk=$gs mclk=$gm fclk=$gf"; sleep 0.5; done > "$out/host.tsv" ) & HLOG_PID=$!
 fi
 queue=($steps); qi=0   # a queue, not a fixed list: the step extend:TO:HAVE:ROT appends sessions (ab_extend.py)
