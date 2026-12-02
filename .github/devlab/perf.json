@@ -1,47 +1,159 @@
 {
- "_comment": "R9700 per-model measurement (r9700_jobs.py): one job per model on one R9700 runner; loom-fun-staging card, llama.cpp ROCm b1375 + Vulkan b12211 with the matched drafting, reduced-context models served at served_context. Does not fit: none",
- "runner": "r9700",
- "memory_bytes": 34000000000,
+ "_comment": "Qwen3.8-Flash-Next optimization round 5b (round 5 was corrupted by decode stalls) vs combo3 2fe413f61848: bw = decode HC bandwidth (qfn-opt/hcbw), p3b = prefill HC scaled route without raster (qfn-opt/hcprefill3~1). Two soak sessions first; three AR rounds; per-chunk timelines to discard stalled sessions.",
+ "runner": "strix",
+ "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom@d847c21bc93c0c6bc45752a9edaf91d80ac74490",
+ "kit": null,
+ "llamacpp": "b1371",
+ "memory_bytes": 100000000000,
  "llama_spec": "matched",
  "jobs": [
   {
-   "name": "unsloth-qwen3-0-6b-loom",
-   "card": "loom-fun/unsloth-Qwen3-0.6B-loom",
+   "name": "qfn-ab5b",
+   "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom@d847c21bc93c0c6bc45752a9edaf91d80ac74490",
    "kit": null,
-   "llamacpp": "b1375",
-   "llamacpp_vulkan": "b12211",
-   "memory_bytes_r9700": 17000000000,
+   "llamacpp": "b1371",
+   "memory_bytes": 100000000000,
+   "runner": "strix",
+   "sdk": "0.3.0",
    "variants": [
     {
-     "name": "card",
-     "build": {}
-    },
-    {
-     "name": "nodraft",
+     "name": "c3nd",
+     "ref": "2fe413f61848",
      "build": {},
+     "build_args": [
+      "--memory-gib",
+      "4096"
+     ],
      "execution": {
       "draft_depth": 0
-     }
+     },
+     "preset_execution": {
+      "vision-mtp": {
+       "checkpoint_capacity": 4,
+       "context_capacity": 262144,
+       "continuation_epochs": 1,
+       "draft_depth": 3,
+       "max_tokens": 4096,
+       "prefill_capacity": 4096,
+       "rows": 4
+      }
+     },
+     "sdk": "0.3.0"
+    },
+    {
+     "name": "bwnd",
+     "ref": "188c313efe40",
+     "build": {},
+     "build_args": [
+      "--memory-gib",
+      "4096"
+     ],
+     "execution": {
+      "draft_depth": 0
+     },
+     "preset_execution": {
+      "vision-mtp": {
+       "checkpoint_capacity": 4,
+       "context_capacity": 262144,
+       "continuation_epochs": 1,
+       "draft_depth": 3,
+       "max_tokens": 4096,
+       "prefill_capacity": 4096,
+       "rows": 4
+      }
+     },
+     "sdk": "0.3.0"
+    },
+    {
+     "name": "p3bnd",
+     "ref": "b29267c40857",
+     "build": {},
+     "build_args": [
+      "--memory-gib",
+      "4096"
+     ],
+     "execution": {
+      "draft_depth": 0
+     },
+     "preset_execution": {
+      "vision-mtp": {
+       "checkpoint_capacity": 4,
+       "context_capacity": 262144,
+       "continuation_epochs": 1,
+       "draft_depth": 3,
+       "max_tokens": 4096,
+       "prefill_capacity": 4096,
+       "rows": 4
+      }
+     },
+     "sdk": "0.3.0"
+    },
+    {
+     "name": "c3",
+     "ref": "2fe413f61848",
+     "build": {},
+     "build_args": [
+      "--memory-gib",
+      "4096"
+     ],
+     "execution": {},
+     "preset_execution": {
+      "vision-mtp": {
+       "checkpoint_capacity": 4,
+       "context_capacity": 262144,
+       "continuation_epochs": 1,
+       "draft_depth": 3,
+       "max_tokens": 4096,
+       "prefill_capacity": 4096,
+       "rows": 4
+      }
+     },
+     "sdk": "0.3.0"
+    },
+    {
+     "name": "bw",
+     "ref": "188c313efe40",
+     "build": {},
+     "build_args": [
+      "--memory-gib",
+      "4096"
+     ],
+     "execution": {},
+     "preset_execution": {
+      "vision-mtp": {
+       "checkpoint_capacity": 4,
+       "context_capacity": 262144,
+       "continuation_epochs": 1,
+       "draft_depth": 3,
+       "max_tokens": 4096,
+       "prefill_capacity": 4096,
+       "rows": 4
+      }
+     },
+     "sdk": "0.3.0"
     }
    ],
    "steps": [
-    "func:card",
-    "ktest:card",
-    "gates:card:dev",
-    "perf:card:3",
-    "perf:card:3:long",
-    "c4:nodraft",
-    "llama@rocm.np1:3",
-    "llama@rocm.np1:3:long",
-    "llamac4@rocm.nodraft",
-    "llama@vulkan.np1:3",
-    "llama@vulkan.np1:3:long",
-    "llamac4@vulkan.perslot.nodraft"
-   ]
+    "ktest:p3bnd",
+    "perf:c3nd:1",
+    "perf:c3nd:1",
+    "perf:c3nd:1",
+    "perf:bwnd:1",
+    "perf:p3bnd:1",
+    "perf:p3bnd:1",
+    "perf:bwnd:1",
+    "perf:c3nd:1",
+    "perf:c3nd:1",
+    "perf:bwnd:1",
+    "perf:p3bnd:1",
+    "perf:c3:1",
+    "perf:bw:1",
+    "perf:bw:1",
+    "perf:c3:1"
+   ],
+   "env": {
+    "PERF_TIMELINE": "1"
+   }
   }
- ],
- "card": "loom-fun/unsloth-Qwen3-0.6B-loom",
- "kit": null,
- "llamacpp": "b1375",
- "llamacpp_vulkan": "b12211"
+ ]
 }
