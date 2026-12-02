@@ -133,7 +133,13 @@ def config_loom(cfg):
     block = "\n".join(lines)
     start = text.index("config.def @flash_next.ple.eos")
     end = text.index("\n// ", start)   # the next commented definition after the PLE block
-    return text[:start] + block + text[end:]
+    text = text[:start] + block + text[end:]
+    if "expert_prefill" in cfg:   # routed-expert prefill design (kernel/expert_matrix.loom): 0 original, 1/2 lane-resident
+        design = int(cfg["expert_prefill"])
+        if design not in (0, 1, 2):
+            sys.exit(f"qwen4exp: expert_prefill must be 0, 1 or 2, not {design}")
+        text = re.sub(r"(config\.def @flash_next\.expert_prefill = )\d+", rf"\g<1>{design}", text)
+    return text
 
 
 def tensor_bytes(t):
