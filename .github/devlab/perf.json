@@ -20,17 +20,17 @@
     {
      "name": "fun",
      "build": {},
-     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+     "ref": "df4b22c4ece6d912c0cdbed6b724691cebcb3875"
     },
     {
      "name": "staging",
      "build": {},
-     "ref": "df4b22c4ece6d912c0cdbed6b724691cebcb3875"
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
     }
    ],
    "steps": [
     "ktest:staging",
-    "ab:3:off:t0,t0.7,t0.7_p0.95,t0.7_p0.8_k20,t0.7_k40,t1.0",
+    "ab:3:off:t0,t0.7,t0.7_k20,t0_pp1.5,t0_rp1.3,t0.7_pp1.5_fp0.5,t0.7_m0.05",
     "gates:staging:full"
    ]
   },
@@ -47,19 +47,19 @@
     {
      "name": "fun",
      "build": {},
-     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "ref": "df4b22c4ece6d912c0cdbed6b724691cebcb3875",
      "cap_pool": 2368512
     },
     {
      "name": "staging",
      "build": {},
-     "ref": "df4b22c4ece6d912c0cdbed6b724691cebcb3875",
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
      "cap_pool": 2368512
     }
    ],
    "steps": [
     "ktest:staging",
-    "ab:3:off:t0,t0.7,t0.7_p0.95,t0.7_p0.8_k20,t0.7_k40,t1.0",
+    "ab:3:off:t0,t0.7,t0.7_k20,t0_pp1.5,t0_rp1.3,t0.7_pp1.5_fp0.5,t0.7_m0.05",
     "gates:staging:full"
    ]
   }
