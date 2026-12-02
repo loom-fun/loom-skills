@@ -7,6 +7,9 @@ config.decl @flash_next.token_count : %value: index where [range(%value, 1, 3276
 // 0: one-launch full-K wide down GEMM; 1: four fixed K slices plus an ordered reduction.
 config.decl @flash_next.hc_down_schedule : %value: index where [range(%value, 0, 1)]
 
+// Prefill down design above 2048 rows (config.loom): 0 wide, 1 split, 2 tall.
+config.decl @flash_next.hc_prefill_down : %value: index where [range(%value, 0, 2)]
+
 // Decode mixer designs (config.loom); every alternative is bit-identical.
 config.decl @flash_next.hc_decode_down : %value: index where [range(%value, 0, 10)]
 
@@ -65,6 +68,10 @@ kernel.decl @hc_matrix_down(%active_rows: index) launch(%span: buffer, %input: b
 
 kernel.decl @hc_matrix_down_half(%active_rows: index) launch(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer, %partial: buffer)
 
+kernel.decl @hc_matrix_down_split(%active_rows: index) launch(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer)
+
+kernel.decl @hc_matrix_down_tall(%active_rows: index) launch(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer)
+
 kernel.decl @hc_matrix_down_reduce(%active_rows: index) launch(%epoch: buffer, %partial: buffer, %output: buffer)
 
 kernel.decl @hc_matrix_down_int8(%active_rows: index) launch(%epoch_arg: buffer, %input_arg: buffer, %weight_arg: buffer, %output_arg: buffer)
@@ -77,11 +84,35 @@ kernel.decl @hc_matrix_down_scaled(%active_rows: index) launch(%span: buffer, %i
 
 kernel.decl @hc_matrix_down_half_scaled(%active_rows: index) launch(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer, %partial: buffer, %scales: buffer, %gamma: buffer)
 
+kernel.decl @hc_matrix_down_split_scaled(%active_rows: index) launch(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer, %scales: buffer, %gamma: buffer)
+
+kernel.decl @hc_matrix_down_tall_scaled(%active_rows: index) launch(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer, %scales: buffer, %gamma: buffer)
+
 kernel.decl @hc_matrix_up_scaled(%active_rows: index) launch(%span: buffer, %residual: buffer, %input: buffer, %weight: buffer, %output: buffer, %scales: buffer, %gamma: buffer)
 
 kernel.decl @hc_normalize(%neural_enabled: i1, %row_capacity: index) launch(%capacity_argument: index, %span: buffer, %residual: buffer, %gamma: buffer, %normalized: buffer)
 
 kernel.decl @hc_up_mix(%neural_enabled: i1, %row_capacity: index) launch(%capacity_argument: index, %span: buffer, %normalized: buffer, %lowrank: buffer, %weight: buffer, %mixed: buffer)
+
+// Which kernel runs a full-K down packet (above 2048 rows): the wide kernel
+// (design 0 or the split-K schedule), the 64x160 split tiles or the 128x320
+// tall tiles. Compile-time constants: the other launches fold away.
+func.def pure inline @flash_next_hc_down_designs() -> (i1, i1, i1) {
+  %schedule = config.get @flash_next.hc_down_schedule : index
+  %design = config.get @flash_next.hc_prefill_down : index
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %full_k = index.cmp eq, %schedule, %c0 : index
+  %is_split = index.cmp eq, %design, %c1 : index
+  %is_tall = index.cmp eq, %design, %c2 : index
+  %split = scalar.andi %full_k, %is_split : i1
+  %tall = scalar.andi %full_k, %is_tall : i1
+  %tiled = scalar.ori %split, %tall : i1
+  %true = scalar.constant true : i1
+  %wide = scalar.xori %tiled, %true : i1
+  func.return %wide, %split, %tall : i1, i1, i1
+}
 
 // K-slice partial workspace for the split down schedule: 64-row tiles of four
 // 320-wide F32 slices. Other schedules and routes bind a minimal buffer.
@@ -126,7 +157,16 @@ command.def @flash_next_hc(%neural_enabled: i1, %injection_bytes: index, %q8_inj
     scf.if %use_half {
       %partial_bytes = func.call pure @flash_next_hc_down_partial_bytes(%tokens, %active_rows) : (index, index) -> (offset)
       %partial = buffer.alloca<global> align(256) %partial_bytes : buffer
-      kernel.launch @hc_matrix_down_half[%active_rows](%span, %normalized, %down_weight, %lowrank, %partial) : [index](buffer, buffer, view<3481600xi8>, buffer, buffer)
+      %wide, %split_tiles, %tall = func.call pure @flash_next_hc_down_designs() : () -> (i1, i1, i1)
+      scf.if %wide {
+        kernel.launch @hc_matrix_down_half[%active_rows](%span, %normalized, %down_weight, %lowrank, %partial) : [index](buffer, buffer, view<3481600xi8>, buffer, buffer)
+      }
+      scf.if %split_tiles {
+        kernel.launch @hc_matrix_down_split[%active_rows](%span, %normalized, %down_weight, %lowrank) : [index](buffer, buffer, view<3481600xi8>, buffer)
+      }
+      scf.if %tall {
+        kernel.launch @hc_matrix_down_tall[%active_rows](%span, %normalized, %down_weight, %lowrank) : [index](buffer, buffer, view<3481600xi8>, buffer)
+      }
       %schedule = config.get @flash_next.hc_down_schedule : index
       %c1 = index.constant 1 : index
       %split = index.cmp eq, %schedule, %c1 : index
@@ -242,6 +282,7 @@ command.def @flash_next_hc_mix_normalized(%dot_rows: index, %full_rows: index, %
   %matrix_rows = index.add %floating_rows, %integer_rows : index
   %partial_bytes = func.call pure @flash_next_hc_down_partial_bytes(%tokens, %half_rows) : (index, index) -> (offset)
   %partial = buffer.alloca<global> align(256) %partial_bytes : buffer
+  %wide, %split_tiles, %tall = func.call pure @flash_next_hc_down_designs() : () -> (i1, i1, i1)
   %staged, %wide_up, %wide_combine, %prefetch = func.call pure @flash_next_hc_decode_designs() : () -> (i1, i1, i1, i1)
   %staged_rows = scf.select %staged, %dot_rows, %c0 : index
   %base_dot_rows = scf.select %staged, %c0, %dot_rows : index
@@ -255,7 +296,17 @@ command.def @flash_next_hc_mix_normalized(%dot_rows: index, %full_rows: index, %
       kernel.launch @hc_down_inject[%base_dot_rows](%span, %normalized, %down_weight, %injection_weight, %lowrank, %injection) : [index](buffer, buffer, view<3481600xi8>, view<4x10240xf32>, buffer, buffer)
       kernel.launch @hc_matrix_down_scaled[%full_rows](%span, %residual, %down_weight, %lowrank, %scales, %gamma) : [index](buffer, buffer, view<3481600xi8>, buffer, buffer, view<4x2560xf32>)
       kernel.launch @hc_matrix_down_int8[%integer_rows](%span, %quantized, %down_weight, %lowrank) : [index](buffer, buffer, view<3481600xi8>, buffer)
-      kernel.launch @hc_matrix_down_half_scaled[%half_rows](%span, %residual, %down_weight, %lowrank, %partial, %scales, %gamma) : [index](buffer, buffer, view<3481600xi8>, buffer, buffer, buffer, view<4x2560xf32>)
+      command.serial {
+        scf.if %wide {
+          kernel.launch @hc_matrix_down_half_scaled[%half_rows](%span, %residual, %down_weight, %lowrank, %partial, %scales, %gamma) : [index](buffer, buffer, view<3481600xi8>, buffer, buffer, buffer, view<4x2560xf32>)
+        }
+        scf.if %split_tiles {
+          kernel.launch @hc_matrix_down_split_scaled[%half_rows](%span, %residual, %down_weight, %lowrank, %scales, %gamma) : [index](buffer, buffer, view<3481600xi8>, buffer, buffer, view<4x2560xf32>)
+        }
+        scf.if %tall {
+          kernel.launch @hc_matrix_down_tall_scaled[%half_rows](%span, %residual, %down_weight, %lowrank, %scales, %gamma) : [index](buffer, buffer, view<3481600xi8>, buffer, buffer, view<4x2560xf32>)
+        }
+      }
     }
   } else {
     command.concurrent {
@@ -263,7 +314,17 @@ command.def @flash_next_hc_mix_normalized(%dot_rows: index, %full_rows: index, %
       kernel.launch @hc_down_inject[%base_dot_rows](%span, %normalized, %down_weight, %injection_weight, %lowrank, %injection) : [index](buffer, buffer, view<3481600xi8>, view<4x10240xf32>, buffer, buffer)
       kernel.launch @hc_matrix_down[%full_rows](%span, %normalized, %down_weight, %lowrank) : [index](buffer, buffer, view<3481600xi8>, buffer)
       kernel.launch @hc_matrix_down_int8[%integer_rows](%span, %quantized, %down_weight, %lowrank) : [index](buffer, buffer, view<3481600xi8>, buffer)
-      kernel.launch @hc_matrix_down_half[%half_rows](%span, %normalized, %down_weight, %lowrank, %partial) : [index](buffer, buffer, view<3481600xi8>, buffer, buffer)
+      command.serial {
+        scf.if %wide {
+          kernel.launch @hc_matrix_down_half[%half_rows](%span, %normalized, %down_weight, %lowrank, %partial) : [index](buffer, buffer, view<3481600xi8>, buffer, buffer)
+        }
+        scf.if %split_tiles {
+          kernel.launch @hc_matrix_down_split[%half_rows](%span, %normalized, %down_weight, %lowrank) : [index](buffer, buffer, view<3481600xi8>, buffer)
+        }
+        scf.if %tall {
+          kernel.launch @hc_matrix_down_tall[%half_rows](%span, %normalized, %down_weight, %lowrank) : [index](buffer, buffer, view<3481600xi8>, buffer)
+        }
+      }
     }
   }
   %schedule = config.get @flash_next.hc_down_schedule : index

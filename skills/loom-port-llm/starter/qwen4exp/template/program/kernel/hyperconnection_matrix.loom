@@ -866,3 +866,268 @@ kernel.def target(@flash_next_hc_matrix_wave32) @hc_matrix_down_reduce(%active_r
   }
   kernel.return
 }
+
+// Prefill HC down designs for packets above 2048 rows (config hc_prefill_down;
+// 0 keeps hc_matrix_down_half). Each workgroup owns a tile_rows x columns
+// output tile and contracts all of K: waves form (tile_rows / 32) rows x
+// (columns / 80) columns of 32x80 outputs, the wide kernel's wave tile. Every
+// output keeps one F32 accumulator over the K16 steps in ascending K with the
+// same F16 operands (Q8 code * F16 scale, the rebuilt or stored BF16 input
+// narrowed to F16), so each design is bit-identical to hc_matrix_down_half.
+//   1 (split): 64 x 160, 128 threads, 32,256 B LDS. The two column halves of a
+//     token tile are adjacent on x, so four workgroups share a WGP (two with
+//     the 55 KB wide tile) and the second half's input reads hit the cache.
+//   2 (tall): 128 x 320, 512 threads, 64,512 B LDS. Each reconstructed weight
+//     panel feeds 128 tokens: half the dequantization per MMA.
+config.decl @flash_next.hc_prefill_down : %value: index where [range(%value, 0, 2)]
+
+func.def inline @hc_down_tile_contract(%scaled: i1, %capacity: index, %first: index, %end: index, %channel_base: index, %tile_rows: index, %columns: index, %threads: index, %input: buffer, %weight: buffer, %scales: buffer, %gamma: buffer, %input_stage: buffer, %weight_stage: buffer) -> (vector<10x8xf32>) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %c5 = index.constant 5 : index
+  %c8 = index.constant 8 : index
+  %c16 = index.constant 16 : index
+  %c32 = index.constant 32 : index
+  %c64 = index.constant 64 : index
+  %c80 = index.constant 80 : index
+  %pitch = index.constant 72 : index
+  %stages = index.constant 160 : index
+  %origin = index.constant 0 : offset
+  %row_bytes = index.constant 10880 : offset
+  %pair_bytes = index.constant 68 : offset
+  %block_bytes = index.constant 34 : offset
+  %scale_bytes = index.constant 2 : offset
+  %segment_bytes = index.constant 16 : offset
+  %workitem = kernel.workitem.id<x> : index
+  %wave = kernel.subgroup.id : index
+  %lane = index.rem %workitem, %c32 : index
+  %wave_count = index.div %columns, %c80 : index
+  %wave_columns = index.rem %wave, %wave_count : index
+  %wave_rows = index.div %wave, %wave_count : index
+  %wave_channel = index.mul %wave_columns, %c80 : index
+  %wave_token = index.mul %wave_rows, %c32 : index
+  %second_token = index.add %wave_token, %c16 : index
+  %input_view = buffer.view %input[%origin] : buffer -> view<[%capacity]x10240xbf16>
+  %input_view_stage = buffer.view %input_stage[%origin] : buffer -> view<[%tile_rows]x72xf16>
+  %weight_view_stage = buffer.view %weight_stage[%origin] : buffer -> view<[%columns]x72xf16>
+  %layout = encoding.layout.strided [1, %pitch] : encoding<layout>
+  %weight_fragment = buffer.view %weight_stage[%origin] : buffer -> view<64x[%columns]xf16, %layout>
+  %inactive = vector.splatf 0.0 : vector<16xbf16>
+  %initial = vector.splatf 0.0 : vector<10x8xf32>
+  // A staging chunk is 16 consecutive K values of one row. Chunk q goes to row
+  // (q / 32) * 8 + q % 8 and segment (q / 8) % 4, the wide kernel's mapping:
+  // eight consecutive lanes publish distinct bank groups. A chunk round covers
+  // %threads chunks. The tall tile's last weight round has 64 rows for 128 row
+  // slots: rows past the panel fold back onto the round's live rows, so waves
+  // 8-15 store the same values as waves 0-7 (no conditional store in the
+  // pipelined loop).
+  %within_group = index.rem %lane, %c8 : index
+  %segment = index.div %lane, %c8 : index
+  %block = index.div %segment, %c2 : index
+  %within_block = index.rem %segment, %c2 : index
+  %local_k = index.mul %segment, %c16 : index
+  %block_delta = index.scale %block, %block_bytes : index, offset -> offset
+  %segment_delta = index.scale %within_block, %segment_bytes : index, offset -> offset
+  %code_delta = index.add %segment_delta, %scale_bytes : offset
+  %rows_per_round = index.div %threads, %c4 : index
+  %wave_row_origin = index.mul %wave, %c8 : index
+  %round_row_origin = index.add %wave_row_origin, %within_group : index
+  %weight_chunks = index.mul %columns, %c4 : index
+  %padded_chunks = index.add %weight_chunks, %threads : index
+  %padded_less = index.sub %padded_chunks, %c1 : index
+  %weight_rounds = index.div %padded_less, %threads : index
+  %input_chunks = index.mul %tile_rows, %c4 : index
+  %input_rounds = index.div %input_chunks, %threads : index
+  %contracted = scf.for %stage = [%c0 to %stages step %c1](%accumulators = %initial : vector<10x8xf32>) -> (vector<10x8xf32>) pipeline(%c2) {
+    %input_k = index.mul %stage, %c64 : index
+    %pair_delta = index.scale %stage, %pair_bytes : index, offset -> offset
+    scf.for %round = [%c0 to %weight_rounds step %c1] unroll schedule(linear) {
+      %round_first = index.mul %round, %rows_per_round : index
+      %round_row = index.add %round_first, %round_row_origin : index
+      %round_end = index.add %round_first, %rows_per_round : index
+      %overhang = index.sub %round_end, %columns : index
+      %live_row = index.cmp ult, %round_row, %columns : index
+      %folded_row = index.sub %round_row, %overhang : index
+      %local_channel = scf.select %live_row, %round_row, %folded_row : index
+      %channel = index.add %channel_base, %local_channel : index
+      %row_origin = index.scale %channel, %row_bytes : index, offset -> offset
+      %pair_origin = index.add %row_origin, %pair_delta : offset
+      %block_origin = index.add %pair_origin, %block_delta : offset
+      %code_origin = index.add %block_origin, %code_delta : offset
+      %scale_view = buffer.view %weight[%block_origin] : buffer -> view<1xf16>
+      %code_view = buffer.view %weight[%code_origin] : buffer -> view<16xi8>
+      %half_scale = view.load %scale_view[%c0] : view<1xf16> -> f16
+      %codes = vector.load %code_view[%c0] : view<16xi8> -> vector<16xi8>
+      %half_codes = vector.sitofp %codes : vector<16xi8> to vector<16xf16>
+      %scale_vector = vector.splat %half_scale : vector<16xf16>
+      %values = vector.mulf %half_codes, %scale_vector : vector<16xf16>
+      vector.store %values, %weight_view_stage[%local_channel, %local_k] : vector<16xf16>, view<[%columns]x72xf16>
+    }
+    scf.for %round = [%c0 to %input_rounds step %c1] unroll schedule(linear) {
+      %round_first = index.mul %round, %rows_per_round : index
+      %local_row = index.add %round_first, %round_row_origin : index
+      %token = index.add %first, %local_row : index
+      %live = index.cmp ult, %token, %end : index
+      %safe_token = scf.select %live, %token, %c0 : index
+      %k = index.add %input_k, %local_k : index
+      %stored = vector.load %input_view[%safe_token, %k] : view<[%capacity]x10240xbf16> -> vector<16xbf16>
+      %loaded = scf.if %scaled -> (vector<16xbf16>) {
+        %rebuilt = func.call @hc_rebuild_normalized16(%capacity, %safe_token, %k, %stored, %scales, %gamma) : (index, index, index, vector<16xbf16>, buffer, buffer) -> (vector<16xbf16>)
+        scf.yield %rebuilt : vector<16xbf16>
+      } else {
+        scf.yield %stored : vector<16xbf16>
+      }
+      %mask = vector.splat %live : vector<16xi1>
+      %selected = vector.select %mask, %loaded, %inactive : vector<16xbf16>
+      %wide = vector.extf %selected : vector<16xbf16> to vector<16xf32>
+      %half_input = vector.fptrunc %wide : vector<16xf32> to vector<16xf16>
+      vector.store %half_input, %input_view_stage[%local_row, %local_k] : vector<16xf16>, view<[%tile_rows]x72xf16>
+    }
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    %next = scf.for %part = [%c0 to %c4 step %c1](%partial = %accumulators : vector<10x8xf32>) -> (vector<10x8xf32>) unroll schedule(linear) {
+      %fragment_k = index.mul %part, %c16 : index
+      %lhs0 = vector.fragment.load<lhs> %input_view_stage[%wave_token, %fragment_k] shape [%c16, %c16] : view<[%tile_rows]x72xf16> -> vector<16xf16>
+      %lhs1 = vector.fragment.load<lhs> %input_view_stage[%second_token, %fragment_k] shape [%c16, %c16] : view<[%tile_rows]x72xf16> -> vector<16xf16>
+      %tile = scf.for %column_fragment = [%c0 to %c5 step %c1](%current = %partial : vector<10x8xf32>) -> (vector<10x8xf32>) unroll schedule(linear) {
+        %column = index.madd %column_fragment, %c16, %wave_channel : index
+        %rhs = vector.fragment.load<rhs> %weight_fragment[%fragment_k, %column] shape [%c16, %c16] : view<64x[%columns]xf16, %layout> -> vector<16xf16>
+        %ordinal1 = index.add %column_fragment, %c5 : index
+        %values0 = vector.extract %current[%column_fragment] : vector<10x8xf32> -> vector<8xf32>
+        %values1 = vector.extract %current[%ordinal1] : vector<10x8xf32> -> vector<8xf32>
+        %accumulator0 = vector.fragment<result> %values0 shape [%c16, %c16] : vector<8xf32>
+        %accumulator1 = vector.fragment<result> %values1 shape [%c16, %c16] : vector<8xf32>
+        %result0 = vector.mma %lhs0, %rhs, %accumulator0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+        %result1 = vector.mma %lhs1, %rhs, %accumulator1 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+        %updated0 = vector.insert %result0 into %current[%column_fragment] : vector<8xf32>, vector<10x8xf32>
+        %updated1 = vector.insert %result1 into %updated0[%ordinal1] : vector<8xf32>, vector<10x8xf32>
+        scf.yield %updated1 : vector<10x8xf32>
+      }
+      scf.yield %tile : vector<10x8xf32>
+    }
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    scf.yield %next : vector<10x8xf32>
+  }
+  func.return %contracted : vector<10x8xf32>
+}
+
+// x selects the column block (tile_columns wide), y the token tile.
+func.def inline @hc_matrix_down_tile_body(%scaled: i1, %tile_rows: index, %columns: index, %threads: index, %epoch_arg: buffer, %input_arg: buffer, %weight_arg: buffer, %output_arg: buffer, %scales: buffer, %gamma: buffer) {
+  %epoch, %input, %weight, %output = buffer.assume.noalias %epoch_arg, %input_arg, %weight_arg, %output_arg : buffer, buffer, buffer, buffer
+  %capacity = config.get @flash_next.token_count : index
+  %end = func.call @flash_next_token_count(%epoch, %capacity) : (buffer, index) -> (index)
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c5 = index.constant 5 : index
+  %c16 = index.constant 16 : index
+  %c32 = index.constant 32 : index
+  %c80 = index.constant 80 : index
+  %outputs = index.constant 320 : index
+  %stage_row_bytes = index.constant 144 : offset
+  %column_block = kernel.workgroup.id<x> : index
+  %batch = kernel.workgroup.id<y> : index
+  %first = index.mul %batch, %tile_rows : index
+  %active = index.cmp ult, %first, %end : index
+  scf.if %active {
+    %channel_base = index.mul %column_block, %columns : index
+    %input_stage_bytes = index.scale %tile_rows, %stage_row_bytes : index, offset -> offset
+    %weight_stage_bytes = index.scale %columns, %stage_row_bytes : index, offset -> offset
+    %input_stage = buffer.alloca<workgroup> align(16) %input_stage_bytes : buffer
+    %weight_stage = buffer.alloca<workgroup> align(16) %weight_stage_bytes : buffer
+    %contracted = func.call @hc_down_tile_contract(%scaled, %capacity, %first, %end, %channel_base, %tile_rows, %columns, %threads, %input, %weight, %scales, %gamma, %input_stage, %weight_stage) : (i1, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer) -> (vector<10x8xf32>)
+    %wave = kernel.subgroup.id : index
+    %wave_count = index.div %columns, %c80 : index
+    %wave_columns = index.rem %wave, %wave_count : index
+    %wave_rows = index.div %wave, %wave_count : index
+    %wave_channel = index.mul %wave_columns, %c80 : index
+    %wave_token = index.mul %wave_rows, %c32 : index
+    %second_row = index.add %wave_token, %c16 : index
+    %remaining = index.sub %end, %first : index
+    %output_row_bytes = index.constant 640 : offset
+    %output_origin = index.scale %first, %output_row_bytes : index, offset -> offset
+    %output_view = buffer.view %output[%output_origin] : buffer -> view<[%remaining]x[%outputs]xbf16>
+    scf.for %ordinal = [%c0 to %c5 step %c1] unroll schedule(linear) {
+      %local_column = index.madd %ordinal, %c16, %wave_channel : index
+      %column = index.add %channel_base, %local_column : index
+      %second = index.add %ordinal, %c5 : index
+      %dot0 = vector.extract %contracted[%ordinal] : vector<10x8xf32> -> vector<8xf32>
+      %dot1 = vector.extract %contracted[%second] : vector<10x8xf32> -> vector<8xf32>
+      %result0 = func.call @hc_down_silu(%dot0) : (vector<8xf32>) -> (vector<8xf32>)
+      %result1 = func.call @hc_down_silu(%dot1) : (vector<8xf32>) -> (vector<8xf32>)
+      template.apply<@tensor.matrix.store_bf16_wave32>(%remaining, %outputs, %wave_token, %column, %result0, %output_view) : (index, index, index, index, vector<8xf32>, view<[%remaining]x[%outputs]xbf16>)
+      template.apply<@tensor.matrix.store_bf16_wave32>(%remaining, %outputs, %second_row, %column, %result1, %output_view) : (index, index, index, index, vector<8xf32>, view<[%remaining]x[%outputs]xbf16>)
+    }
+  }
+  func.return
+}
+
+kernel.def target(@flash_next_hc_matrix_wave32) @hc_matrix_down_split(%active_rows: index) {
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %rounding = index.constant 63 : index
+  %tile_rows = index.constant 64 : index
+  %threads = index.constant 128 : index
+  %padded = index.add %active_rows, %rounding : index
+  %rows = index.div %padded, %tile_rows : index
+  kernel.launch.config workgroups(%c2, %rows, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%epoch_arg: buffer, %input_arg: buffer, %weight_arg: buffer, %output_arg: buffer) {
+  %scaled = scalar.constant false : i1
+  %tile_rows = index.constant 64 : index
+  %columns = index.constant 160 : index
+  %threads = index.constant 128 : index
+  func.call @hc_matrix_down_tile_body(%scaled, %tile_rows, %columns, %threads, %epoch_arg, %input_arg, %weight_arg, %output_arg, %input_arg, %input_arg) : (i1, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@flash_next_hc_matrix_wave32) @hc_matrix_down_split_scaled(%active_rows: index) {
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %rounding = index.constant 63 : index
+  %tile_rows = index.constant 64 : index
+  %threads = index.constant 128 : index
+  %padded = index.add %active_rows, %rounding : index
+  %rows = index.div %padded, %tile_rows : index
+  kernel.launch.config workgroups(%c2, %rows, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%epoch_arg: buffer, %input_arg: buffer, %weight_arg: buffer, %output_arg: buffer, %scales_arg: buffer, %gamma_arg: buffer) {
+  %scaled = scalar.constant true : i1
+  %tile_rows = index.constant 64 : index
+  %columns = index.constant 160 : index
+  %threads = index.constant 128 : index
+  func.call @hc_matrix_down_tile_body(%scaled, %tile_rows, %columns, %threads, %epoch_arg, %input_arg, %weight_arg, %output_arg, %scales_arg, %gamma_arg) : (i1, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@flash_next_hc_matrix_wave32) @hc_matrix_down_tall(%active_rows: index) {
+  %c1 = index.constant 1 : index
+  %rounding = index.constant 127 : index
+  %tile_rows = index.constant 128 : index
+  %threads = index.constant 512 : index
+  %padded = index.add %active_rows, %rounding : index
+  %rows = index.div %padded, %tile_rows : index
+  kernel.launch.config workgroups(%c1, %rows, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%epoch_arg: buffer, %input_arg: buffer, %weight_arg: buffer, %output_arg: buffer) {
+  %scaled = scalar.constant false : i1
+  %tile_rows = index.constant 128 : index
+  %columns = index.constant 320 : index
+  %threads = index.constant 512 : index
+  func.call @hc_matrix_down_tile_body(%scaled, %tile_rows, %columns, %threads, %epoch_arg, %input_arg, %weight_arg, %output_arg, %input_arg, %input_arg) : (i1, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@flash_next_hc_matrix_wave32) @hc_matrix_down_tall_scaled(%active_rows: index) {
+  %c1 = index.constant 1 : index
+  %rounding = index.constant 127 : index
+  %tile_rows = index.constant 128 : index
+  %threads = index.constant 512 : index
+  %padded = index.add %active_rows, %rounding : index
+  %rows = index.div %padded, %tile_rows : index
+  kernel.launch.config workgroups(%c1, %rows, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%epoch_arg: buffer, %input_arg: buffer, %weight_arg: buffer, %output_arg: buffer, %scales_arg: buffer, %gamma_arg: buffer) {
+  %scaled = scalar.constant true : i1
+  %tile_rows = index.constant 128 : index
+  %columns = index.constant 320 : index
+  %threads = index.constant 512 : index
+  func.call @hc_matrix_down_tile_body(%scaled, %tile_rows, %columns, %threads, %epoch_arg, %input_arg, %weight_arg, %output_arg, %scales_arg, %gamma_arg) : (i1, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
