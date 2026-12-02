@@ -1,7 +1,7 @@
 name: devlab-gufo-sdk
 # Gufo Loom SDK bump check (.github/scripts/devlab_gufo_sdk.sh, experiment .github/devlab/gufo-sdk.json): every production loom-fun
 # LLM qualified on each GPU, through Gufo base and candidate builds (`gufo model install` + `gufo serve llm`), sharded across the
-# DevLab Strix Halo and Radeon R9700 runners. Runs on a pull request labeled `devlab-gufo-sdk` (every push re-runs it).
+# DevLab Strix Halo runners (the only GPU Gufo supports). Runs on a pull request labeled `devlab-gufo-sdk` (every push re-runs it).
 on:
   pull_request:
     types: [labeled, synchronize]
