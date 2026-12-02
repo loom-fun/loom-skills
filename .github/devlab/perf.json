@@ -3,7 +3,7 @@
  "runner": "strix",
  "memory_bytes": 10000000000,
  "llama_spec": "matched",
- "card": "loom-fun-staging/unsloth-Qwen3.5-2B-loom",
+ "card": "loom-fun/unsloth-Qwen3.5-2B-loom",
  "kit": null,
  "llamacpp": "b1374",
  "jobs": [
@@ -11,7 +11,7 @@
    "name": "sab-unsloth-qwen3-5-2b-loom",
    "runner": "strix",
    "repeat_rows": 3,
-   "card": "loom-fun-staging/unsloth-Qwen3.5-2B-loom",
+   "card": "loom-fun/unsloth-Qwen3.5-2B-loom",
    "memory_bytes": 10000000000,
    "kit": null,
    "llamacpp": "b1374",
@@ -25,7 +25,7 @@
     {
      "name": "staging",
      "build": {},
-     "ref": "25daf8b6fd3300afc635d8b85a822a531a069e94"
+     "ref": "df4b22c4ae54b4a0e5b6ff5e2c1e9a4a6b0d5f3e"
     }
    ],
    "steps": [
@@ -38,7 +38,7 @@
    "name": "rab-unsloth-qwen3-5-2b-loom",
    "runner": "r9700",
    "repeat_rows": 3,
-   "card": "loom-fun-staging/unsloth-Qwen3.5-2B-loom",
+   "card": "loom-fun/unsloth-Qwen3.5-2B-loom",
    "memory_bytes_r9700": 10000000000,
    "kit": null,
    "llamacpp": "b1375",
@@ -53,7 +53,7 @@
     {
      "name": "staging",
      "build": {},
-     "ref": "25daf8b6fd3300afc635d8b85a822a531a069e94",
+     "ref": "df4b22c4ae54b4a0e5b6ff5e2c1e9a4a6b0d5f3e",
      "cap_pool": 2368512
     }
    ],
