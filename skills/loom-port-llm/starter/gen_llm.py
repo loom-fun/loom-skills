@@ -4374,9 +4374,12 @@ def pen_ids(ind):
         return f"{ind}%pid = view.load %pids[%pin] : view<[%tokens]xi32> -> i32\n"
     return (f"{ind}%pe0 = index.mul %pin, %pstride : index\n{ind}%pe = index.assume %pe0 [lt(%pe0, %pn_ids)] : index\n"
             f"{ind}%pid_raw = view.load %pids[%pe] : view<[%pn_ids]xi32> -> i32\n"
-            f"{ind}%pf0 = index.add %pe0, %c1 : index\n{ind}%pf = index.assume %pf0 [lt(%pf0, %pn_ids)] : index\n"
-            f"{ind}%pfeat_raw = view.load %pids[%pf] : view<[%pn_ids]xi32> -> i32\n"
-            f"{ind}%pfeat = scf.select %pmixed, %pfeat_raw, %c0_i32 : i32\n"
+            # the feature word exists only in 8-word (mixed) records: a text epoch's last input has nothing after it
+            f"{ind}%pfeat = scf.if %pmixed -> (i32) {{\n"
+            f"{ind}  %pf0 = index.add %pe0, %c1 : index\n{ind}  %pf = index.assume %pf0 [lt(%pf0, %pn_ids)] : index\n"
+            f"{ind}  %pfeat_raw = view.load %pids[%pf] : view<[%pn_ids]xi32> -> i32\n"
+            f"{ind}  scf.yield %pfeat_raw : i32\n"
+            f"{ind}}} else {{\n{ind}  scf.yield %c0_i32 : i32\n{ind}}}\n"
             f"{ind}%pis_feat = scalar.cmpi ne, %pfeat, %c0_i32 : i32\n"
             f"{ind}%pid = scf.select %pis_feat, %minus_one, %pid_raw : i32\n")
 
