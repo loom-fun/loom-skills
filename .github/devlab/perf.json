@@ -1,5 +1,5 @@
 {
- "_comment": "Qwen3.8-Flash-Next round 2 A/B vs main e89c55a5: decode prefetch/shared-overlap and one-row recording (AR), prefill HC down tiles, MTP proposal gate + depth sweep. Perf only; gates once on the winner.",
+ "_comment": "Qwen3.8-Flash-Next round 2d A/B vs main e89c55a5: fused GDN decode (fixed command schedule) and shared-expert overlap (prefetch-ov), AR + MTP ABBA.",
  "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom@bcd22d0a4195f942765ae6c87c09a4563c572599",
  "jobs": [
   {
@@ -10,7 +10,7 @@
    "memory_bytes": 100000000000,
    "runner": "strix",
    "sdk": "0.3.0",
-   "name": "qfn2-ar",
+   "name": "qfn2-gdn2",
    "variants": [
     {
      "name": "mainnd",
@@ -37,8 +37,8 @@
      "sdk": "0.3.0"
     },
     {
-     "name": "pfnd",
-     "ref": "9cce8224",
+     "name": "gdnnd",
+     "ref": "3b2ff813",
      "build": {},
      "build_args": [
       "--memory-gib",
@@ -85,30 +85,6 @@
      "sdk": "0.3.0"
     },
     {
-     "name": "dspnd",
-     "ref": "54f8b79e",
-     "build": {},
-     "build_args": [
-      "--memory-gib",
-      "4096"
-     ],
-     "execution": {
-      "draft_depth": 0
-     },
-     "preset_execution": {
-      "vision-mtp": {
-       "checkpoint_capacity": 4,
-       "context_capacity": 262144,
-       "continuation_epochs": 1,
-       "draft_depth": 3,
-       "max_tokens": 4096,
-       "prefill_capacity": 4096,
-       "rows": 4
-      }
-     },
-     "sdk": "0.3.0"
-    },
-    {
      "name": "main",
      "ref": "e89c55a5",
      "build": {},
@@ -131,8 +107,30 @@
      "sdk": "0.3.0"
     },
     {
-     "name": "pf",
-     "ref": "9cce8224",
+     "name": "gdn",
+     "ref": "3b2ff813",
+     "build": {},
+     "build_args": [
+      "--memory-gib",
+      "4096"
+     ],
+     "execution": {},
+     "preset_execution": {
+      "vision-mtp": {
+       "checkpoint_capacity": 4,
+       "context_capacity": 262144,
+       "continuation_epochs": 1,
+       "draft_depth": 3,
+       "max_tokens": 4096,
+       "prefill_capacity": 4096,
+       "rows": 4
+      }
+     },
+     "sdk": "0.3.0"
+    },
+    {
+     "name": "pfov",
+     "ref": "de451e9c",
      "build": {},
      "build_args": [
       "--memory-gib",
@@ -154,308 +152,20 @@
     }
    ],
    "steps": [
-    "ktest:dspnd",
     "perf:mainnd:1",
-    "perf:pfnd:1",
-    "perf:dspnd:1",
+    "perf:gdnnd:1",
     "perf:pfovnd:1",
     "perf:pfovnd:1",
-    "perf:dspnd:1",
-    "perf:pfnd:1",
+    "perf:gdnnd:1",
     "perf:mainnd:1",
-    "ab:3",
     "perf:main:1",
-    "perf:pf:1",
-    "perf:pf:1",
-    "perf:main:1"
-   ]
-  },
-  {
-   "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom@bcd22d0a4195f942765ae6c87c09a4563c572599",
-   "kit": null,
-   "llamacpp": "b1371",
-   "llamacpp_vulkan": "b12211",
-   "memory_bytes": 100000000000,
-   "runner": "strix",
-   "sdk": "0.3.0",
-   "name": "qfn2-pf",
-   "variants": [
-    {
-     "name": "mainnd",
-     "ref": "e89c55a5",
-     "build": {},
-     "build_args": [
-      "--memory-gib",
-      "4096"
-     ],
-     "execution": {
-      "draft_depth": 0
-     },
-     "preset_execution": {
-      "vision-mtp": {
-       "checkpoint_capacity": 4,
-       "context_capacity": 262144,
-       "continuation_epochs": 1,
-       "draft_depth": 3,
-       "max_tokens": 4096,
-       "prefill_capacity": 4096,
-       "rows": 4
-      }
-     },
-     "sdk": "0.3.0"
-    },
-    {
-     "name": "hcd1nd",
-     "ref": "03708e1d",
-     "build": {},
-     "build_args": [
-      "--memory-gib",
-      "4096"
-     ],
-     "execution": {
-      "draft_depth": 0
-     },
-     "preset_execution": {
-      "vision-mtp": {
-       "checkpoint_capacity": 4,
-       "context_capacity": 262144,
-       "continuation_epochs": 1,
-       "draft_depth": 3,
-       "max_tokens": 4096,
-       "prefill_capacity": 4096,
-       "rows": 4
-      }
-     },
-     "sdk": "0.3.0"
-    },
-    {
-     "name": "hcd2nd",
-     "ref": "50ed0412",
-     "build": {},
-     "build_args": [
-      "--memory-gib",
-      "4096"
-     ],
-     "execution": {
-      "draft_depth": 0
-     },
-     "preset_execution": {
-      "vision-mtp": {
-       "checkpoint_capacity": 4,
-       "context_capacity": 262144,
-       "continuation_epochs": 1,
-       "draft_depth": 3,
-       "max_tokens": 4096,
-       "prefill_capacity": 4096,
-       "rows": 4
-      }
-     },
-     "sdk": "0.3.0"
-    }
-   ],
-   "steps": [
-    "ktest:hcd1nd",
-    "perf:mainnd:1",
-    "perf:hcd1nd:1",
-    "perf:hcd2nd:1",
-    "perf:hcd2nd:1",
-    "perf:hcd1nd:1",
-    "perf:mainnd:1",
-    "perf:mainnd:1",
-    "perf:hcd1nd:1",
-    "perf:hcd2nd:1"
-   ]
-  },
-  {
-   "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom@bcd22d0a4195f942765ae6c87c09a4563c572599",
-   "kit": null,
-   "llamacpp": "b1371",
-   "llamacpp_vulkan": "b12211",
-   "memory_bytes": 100000000000,
-   "runner": "strix",
-   "sdk": "0.3.0",
-   "name": "qfn2-draft",
-   "variants": [
-    {
-     "name": "main",
-     "ref": "e89c55a5",
-     "build": {},
-     "build_args": [
-      "--memory-gib",
-      "4096"
-     ],
-     "execution": {},
-     "preset_execution": {
-      "vision-mtp": {
-       "checkpoint_capacity": 4,
-       "context_capacity": 262144,
-       "continuation_epochs": 1,
-       "draft_depth": 3,
-       "max_tokens": 4096,
-       "prefill_capacity": 4096,
-       "rows": 4
-      }
-     },
-     "sdk": "0.3.0"
-    },
-    {
-     "name": "g0d3",
-     "ref": "7aa0c886",
-     "build": {},
-     "build_args": [
-      "--memory-gib",
-      "4096"
-     ],
-     "execution": {},
-     "preset_execution": {
-      "vision-mtp": {
-       "checkpoint_capacity": 4,
-       "context_capacity": 262144,
-       "continuation_epochs": 1,
-       "draft_depth": 3,
-       "max_tokens": 4096,
-       "prefill_capacity": 4096,
-       "rows": 4
-      }
-     },
-     "sdk": "0.3.0",
-     "config": {
-      "mtp_gate": 0
-     }
-    },
-    {
-     "name": "g3d3",
-     "ref": "7aa0c886",
-     "build": {},
-     "build_args": [
-      "--memory-gib",
-      "4096"
-     ],
-     "execution": {},
-     "preset_execution": {
-      "vision-mtp": {
-       "checkpoint_capacity": 4,
-       "context_capacity": 262144,
-       "continuation_epochs": 1,
-       "draft_depth": 3,
-       "max_tokens": 4096,
-       "prefill_capacity": 4096,
-       "rows": 4
-      }
-     },
-     "sdk": "0.3.0"
-    },
-    {
-     "name": "g3d5",
-     "ref": "7aa0c886",
-     "build": {},
-     "build_args": [
-      "--memory-gib",
-      "4096"
-     ],
-     "execution": {
-      "draft_depth": 5
-     },
-     "preset_execution": {
-      "vision-mtp": {
-       "checkpoint_capacity": 4,
-       "context_capacity": 262144,
-       "continuation_epochs": 1,
-       "draft_depth": 3,
-       "max_tokens": 4096,
-       "prefill_capacity": 4096,
-       "rows": 4
-      }
-     },
-     "sdk": "0.3.0"
-    },
-    {
-     "name": "g3d5f65",
-     "ref": "7aa0c886",
-     "build": {},
-     "build_args": [
-      "--memory-gib",
-      "4096"
-     ],
-     "execution": {
-      "draft_depth": 5
-     },
-     "preset_execution": {
-      "vision-mtp": {
-       "checkpoint_capacity": 4,
-       "context_capacity": 262144,
-       "continuation_epochs": 1,
-       "draft_depth": 3,
-       "max_tokens": 4096,
-       "prefill_capacity": 4096,
-       "rows": 4
-      }
-     },
-     "sdk": "0.3.0",
-     "config": {
-      "mtp_confidence_floor": 650
-     }
-    },
-    {
-     "name": "g3d5f85",
-     "ref": "7aa0c886",
-     "build": {},
-     "build_args": [
-      "--memory-gib",
-      "4096"
-     ],
-     "execution": {
-      "draft_depth": 5
-     },
-     "preset_execution": {
-      "vision-mtp": {
-       "checkpoint_capacity": 4,
-       "context_capacity": 262144,
-       "continuation_epochs": 1,
-       "draft_depth": 3,
-       "max_tokens": 4096,
-       "prefill_capacity": 4096,
-       "rows": 4
-      }
-     },
-     "sdk": "0.3.0",
-     "config": {
-      "mtp_confidence_floor": 850
-     }
-    },
-    {
-     "name": "g3d7",
-     "ref": "7aa0c886",
-     "build": {},
-     "build_args": [
-      "--memory-gib",
-      "4096"
-     ],
-     "execution": {
-      "draft_depth": 7
-     },
-     "preset_execution": {
-      "vision-mtp": {
-       "checkpoint_capacity": 4,
-       "context_capacity": 262144,
-       "continuation_epochs": 1,
-       "draft_depth": 3,
-       "max_tokens": 4096,
-       "prefill_capacity": 4096,
-       "rows": 4
-      }
-     },
-     "sdk": "0.3.0"
-    }
-   ],
-   "steps": [
-    "ab:3",
+    "perf:gdn:1",
+    "perf:pfov:1",
+    "perf:pfov:1",
+    "perf:gdn:1",
     "perf:main:1",
-    "perf:g3d5:1",
-    "perf:g3d3:1",
-    "perf:g3d3:1",
-    "perf:g3d5:1",
-    "perf:main:1"
+    "c4:gdnnd",
+    "c4:mainnd"
    ]
   }
  ],
