@@ -42,8 +42,13 @@ def has_penalties(pkg):
 
 def penalized_divergence(pkg, prompt_ids, loom_text, llama_gen, llama_cp, presence, frequency):
     """(agreeing tokens, None) when Loom's text is llama.cpp's completion, else (index of the first llama.cpp token Loom's
-    text leaves, penalized top-2 gap there in nats or None when llama.cpp's top list cannot tell)."""
+    text leaves, penalized top-2 gap there in nats or None when llama.cpp's top list cannot tell). A special token in llama.cpp's
+    completion (its end of turn) matches when Loom's text ends there too: the chat reply carries no special tokens."""
     for i in range(len(llama_gen)):
+        if pkg.tok.decode([llama_gen[i]], skip_special_tokens=True) == "" and pkg.tok.decode([llama_gen[i]], skip_special_tokens=False):
+            if loom_text == pkg.tok.decode(llama_gen[:i], skip_special_tokens=False):
+                return len(llama_gen), None
+            break
         if not loom_text.startswith(pkg.tok.decode(llama_gen[:i + 1], skip_special_tokens=False)):
             break
     else:
