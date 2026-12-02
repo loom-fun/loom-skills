@@ -1270,7 +1270,7 @@ def local_power_comparison_errors(performance, sources, at):
     def local_job(sid):
         src = sources.get(sid) or {}
         if src.get("kind") == LOCAL_POWER_SOURCE and src.get("power_mode"):
-            return src.get("run"), src["power_mode"]
+            return src.get("run") or sid, src["power_mode"]   # a source without a run id is its own job
         return None
 
     job = next((job for sid in timings if (job := local_job(sid))), None)
@@ -1279,7 +1279,7 @@ def local_power_comparison_errors(performance, sources, at):
     run, mode = job
     return [f"{loc}: cannot mix source {sid!r} with local performance from {run!r} at {mode}. "
             "Use timing results from one local job, or replace the local results with DevLab measurements."
-            for sid, loc in timings.items() if not run or local_job(sid) != job]
+            for sid, loc in timings.items() if local_job(sid) != job]
 
 
 def validate(info, programs=None):

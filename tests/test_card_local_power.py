@@ -71,6 +71,20 @@ class LocalPowerCard(unittest.TestCase):
         card["sources"][gufo["source"]]["run"] = "other-123w-job"
         self.assertTrue(any("baselines.vulkan.session.source: cannot mix" in error for error in card_lib.validate(card)))
 
+    def test_runless_local_source_is_one_job(self):
+        card = card_lib.load_info(CARD / "test/flint/expected/info.json")
+        local = info()
+        perf = local["devices"]["strix-halo"]["performance"]
+        card["devices"]["strix-halo"]["performance"] = perf
+        card["sources"].update(local["sources"])
+        for sid in ("local-q38-123w", "local-q38-123w-2"):
+            card["sources"][sid]["run"] = None
+        perf["sessions"][0]["source"] = "local-q38-123w-2"
+        perf["baselines"]["gufo"]["session"]["source"] = "local-q38-123w-2"
+        self.assertEqual(card_lib.validate(card), [])
+        perf["baselines"]["gufo"]["session"]["source"] = "local-q38-123w"
+        self.assertTrue(any("cannot mix" in error for error in card_lib.validate(card)))
+
     def test_render(self):
         lines = []
         feats = {"context": {"value": {"native": 262144}}, "speculative_decoding": {"status": "no"}}
