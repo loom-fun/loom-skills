@@ -78,6 +78,11 @@ config.def @flash_next.ple.offset_15 = 300001275 : i32
 // with scores, so its size and the context length determine the default tile.
 config.def @qsa.query_tile = 32768 : index
 
+// Routed-expert prefill design for 128-row records (kernel/expert_matrix.loom):
+// 0 BF16 hidden rows with LDS-staged down weights, 1 lane-resident F16 pair with
+// replicated operand halves, 2 the same with the gfx1151 single-reading-lane exchange.
+config.def @flash_next.expert_prefill = 2 : %value: index where [range(%value, 0, 2)]
+
 // Zero removes speculative publication and capture from ordinary target stages.
 config.def @flash_next.verification_width = 0 : index
 
