@@ -1,12 +1,2323 @@
 {
- "_comment": "loom-skills#1794/#1797 sampler: base (fun) vs head (staging) built in the job; seeded sampled decode ab, kernel tests, full gates",
+ "_comment": "loom-skills#1794+#1797 sampled fleet A/B: main (fun) vs #1797 head (staging), programs built in the job; greedy text + speed",
  "runner": "strix",
- "memory_bytes": 10000000000,
+ "memory_bytes": 41000000000,
  "llama_spec": "matched",
- "card": "loom-fun/unsloth-Qwen3.5-2B-loom",
+ "card": "loom-fun/InternScience-Sage-A1.5-loom",
  "kit": null,
  "llamacpp": "b1374",
  "jobs": [
+  {
+   "name": "sab-internscience-sage-a1-5-loom",
+   "runner": "strix",
+   "card": "loom-fun/InternScience-Sage-A1.5-loom",
+   "memory_bytes": 41000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-xhtoken-spark-x2-5-4b-loom",
+   "runner": "strix",
+   "card": "loom-fun/XHToken-Spark-X2.5-4B-loom",
+   "memory_bytes": 55000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-amd-qwen3-8-27b-quark-awq-mxfp4-loom",
+   "runner": "strix",
+   "card": "loom-fun/amd-Qwen3.8-27B-Quark-AWQ-MXFP4-loom",
+   "memory_bytes": 51000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-bartowski-lfm3-1-7b-loom",
+   "runner": "strix",
+   "repeat_rows": 3,
+   "card": "loom-fun/bartowski-LFM3-1.7B-loom",
+   "memory_bytes": 13000000000,
+   "kit": "lfm2moe",
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-bartowski-mellum2-1-12b-a2-5b-thinki",
+   "runner": "strix",
+   "repeat_rows": 3,
+   "card": "loom-fun/bartowski-Mellum2.1-12B-A2.5B-Thinking-loom",
+   "memory_bytes": 27000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-bartowski-minicpm-v-4-7-35b-a3b-loom",
+   "runner": "strix",
+   "card": "loom-fun/bartowski-MiniCPM-V-4.7-35B-A3B-loom",
+   "memory_bytes": 36000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-bartowski-nanbeige4-3-33b-loom",
+   "runner": "strix",
+   "card": "loom-fun/bartowski-Nanbeige4.3-33B-loom",
+   "memory_bytes": 81000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-bartowski-ornith-1-5-122b-loom",
+   "runner": "strix",
+   "card": "loom-fun/bartowski-Ornith-1.5-122B-loom",
+   "memory_bytes": 106000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-bartowski-ornith-1-5-35b-a3b-loom",
+   "runner": "strix",
+   "card": "loom-fun/bartowski-Ornith-1.5-35B-A3B-loom",
+   "memory_bytes": 49000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-bartowski-ornith-1-5-9b-loom",
+   "runner": "strix",
+   "card": "loom-fun/bartowski-Ornith-1.5-9B-loom",
+   "memory_bytes": 32000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-bartowski-qwen2-5-0-5b-instruct-loom",
+   "runner": "strix",
+   "repeat_rows": 3,
+   "card": "loom-fun/bartowski-Qwen2.5-0.5B-Instruct-loom",
+   "memory_bytes": 5000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-bartowski-qwen2-5-1-5b-instruct-loom",
+   "runner": "strix",
+   "repeat_rows": 3,
+   "card": "loom-fun/bartowski-Qwen2.5-1.5B-Instruct-loom",
+   "memory_bytes": 8000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-bartowski-qwen2-5-32b-instruct-loom",
+   "runner": "strix",
+   "card": "loom-fun/bartowski-Qwen2.5-32B-Instruct-loom",
+   "memory_bytes": 50000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-bartowski-qwen2-5-7b-instruct-loom",
+   "runner": "strix",
+   "card": "loom-fun/bartowski-Qwen2.5-7B-Instruct-loom",
+   "memory_bytes": 15000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-ggml-org-flint-loom",
+   "runner": "strix",
+   "repeat_rows": 3,
+   "card": "loom-fun/ggml-org-Flint-loom",
+   "memory_bytes": 69000000000,
+   "kit": "flint",
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-ggml-org-lfm2-5-24b-a2b-loom",
+   "runner": "strix",
+   "repeat_rows": 3,
+   "card": "loom-fun/ggml-org-LFM2.5-24B-A2B-loom",
+   "memory_bytes": 24000000000,
+   "kit": "lfm2moe",
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-ggml-org-laguna-xs-2-1-loom",
+   "runner": "strix",
+   "card": "loom-fun/ggml-org-Laguna-XS-2.1-loom",
+   "memory_bytes": 81000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-ggml-org-muse-glimmer-30b-loom",
+   "runner": "strix",
+   "card": "loom-fun/ggml-org-Muse-Glimmer-30B-loom",
+   "memory_bytes": 44000000000,
+   "kit": "glimmer",
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-ggml-org-qwen2-5-vl-7b-instruct-loom",
+   "runner": "strix",
+   "card": "loom-fun/ggml-org-Qwen2.5-VL-7B-Instruct-loom",
+   "memory_bytes": 21000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-ggml-org-qwen3-1-7b-loom",
+   "runner": "strix",
+   "repeat_rows": 3,
+   "card": "loom-fun/ggml-org-Qwen3-1.7B-loom",
+   "memory_bytes": 17000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-ggml-org-qwen3-14b-loom",
+   "runner": "strix",
+   "card": "loom-fun/ggml-org-Qwen3-14B-loom",
+   "memory_bytes": 31000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-ggml-org-qwen3-coder-30b-a3b-instruc",
+   "runner": "strix",
+   "card": "loom-fun/ggml-org-Qwen3-Coder-30B-A3B-Instruct-loom",
+   "memory_bytes": 62000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-ggml-org-qwen3-6-27b-loom",
+   "runner": "strix",
+   "card": "loom-fun/ggml-org-Qwen3.6-27B-loom",
+   "memory_bytes": 57000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-ggml-org-gemma-3-1b-it-loom",
+   "runner": "strix",
+   "repeat_rows": 3,
+   "card": "loom-fun/ggml-org-gemma-3-1b-it-loom",
+   "memory_bytes": 7000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-jdopensource-joyai-llm-flash-loom",
+   "runner": "strix",
+   "card": "loom-fun/jdopensource-JoyAI-LLM-Flash-loom",
+   "memory_bytes": 47000000000,
+   "kit": "deepseek2",
+   "llamacpp": "b1386",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-lmstudio-community-gemma-4-26b-a4b-i",
+   "runner": "strix",
+   "card": "loom-fun/lmstudio-community-gemma-4-26B-A4B-it-loom",
+   "memory_bytes": 81000000000,
+   "kit": "gemma4",
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-nvidia-nvidia-nemotron-3-5-bolt-e4b-",
+   "runner": "strix",
+   "card": "loom-fun/nvidia-NVIDIA-Nemotron-3.5-Bolt-E4B-4GB-loom",
+   "memory_bytes": 36000000000,
+   "kit": "gemma4",
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-rippertnt-hyperclovax-seed-text-inst",
+   "runner": "strix",
+   "repeat_rows": 3,
+   "card": "loom-fun/rippertnt-HyperCLOVAX-SEED-Text-Instruct-1.5B-loom",
+   "memory_bytes": 24000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-unsloth-llama-3-2-3b-instruct-loom",
+   "runner": "strix",
+   "card": "loom-fun/unsloth-Llama-3.2-3B-Instruct-loom",
+   "memory_bytes": 29000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-unsloth-ornith-1-0-9b-loom",
+   "runner": "strix",
+   "card": "loom-fun/unsloth-Ornith-1.0-9B-loom",
+   "memory_bytes": 22000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-unsloth-qwen3-0-6b-loom",
+   "runner": "strix",
+   "repeat_rows": 3,
+   "card": "loom-fun/unsloth-Qwen3-0.6B-loom",
+   "memory_bytes": 17000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-unsloth-qwen3-30b-a3b-instruct-2507-",
+   "runner": "strix",
+   "card": "loom-fun/unsloth-Qwen3-30B-A3B-Instruct-2507-loom",
+   "memory_bytes": 63000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-unsloth-qwen3-4b-instruct-2507-loom",
+   "runner": "strix",
+   "card": "loom-fun/unsloth-Qwen3-4B-Instruct-2507-loom",
+   "memory_bytes": 55000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-unsloth-qwen3-8b-loom",
+   "runner": "strix",
+   "card": "loom-fun/unsloth-Qwen3-8B-loom",
+   "memory_bytes": 29000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-unsloth-qwen3-vl-8b-instruct-loom",
+   "runner": "strix",
+   "card": "loom-fun/unsloth-Qwen3-VL-8B-Instruct-loom",
+   "memory_bytes": 59000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-unsloth-qwen3-5-0-8b-loom",
+   "runner": "strix",
+   "repeat_rows": 3,
+   "card": "loom-fun/unsloth-Qwen3.5-0.8B-loom",
+   "memory_bytes": 9000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
   {
    "name": "sab-unsloth-qwen3-5-2b-loom",
    "runner": "strix",
@@ -25,14 +2336,3574 @@
     {
      "name": "staging",
      "build": {},
-     "ref": "df4b22c4ece6d912c0cdbed6b724691cebcb3875"
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
     }
    ],
    "steps": [
-    "ktest:staging",
-    "ab:3:off:t0,t0.7,t0.7_p0.95,t0.7_p0.8_k20,t0.7_k40,t1.0",
-    "gates:staging:full"
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
    ]
+  },
+  {
+   "name": "sab-unsloth-gemma-4-12b-it-loom",
+   "runner": "strix",
+   "card": "loom-fun/unsloth-gemma-4-12B-it-loom",
+   "memory_bytes": 81000000000,
+   "kit": "gemma4",
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-unsloth-gemma-4-26b-a4b-it-qat-loom",
+   "runner": "strix",
+   "repeat_rows": 3,
+   "card": "loom-fun/unsloth-gemma-4-26B-A4B-it-qat-loom",
+   "memory_bytes": 110000000000,
+   "kit": "gemma4",
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-unsloth-gemma-4-31b-it-loom",
+   "runner": "strix",
+   "card": "loom-fun/unsloth-gemma-4-31B-it-loom",
+   "memory_bytes": 80000000000,
+   "kit": "gemma4",
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-unsloth-gemma-4-31b-it-qat-loom",
+   "runner": "strix",
+   "card": "loom-fun/unsloth-gemma-4-31B-it-qat-loom",
+   "memory_bytes": 110000000000,
+   "kit": "gemma4",
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-unsloth-gemma-4-e2b-it-loom",
+   "runner": "strix",
+   "repeat_rows": 3,
+   "card": "loom-fun/unsloth-gemma-4-E2B-it-loom",
+   "memory_bytes": 16000000000,
+   "kit": "gemma4",
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "prefill_capacity": 2048
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "prefill_capacity": 2048
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "prefill_capacity": 2048,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "prefill_capacity": 2048,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-unsloth-gemma-4-e4b-it-loom",
+   "runner": "strix",
+   "card": "loom-fun/unsloth-gemma-4-E4B-it-loom",
+   "memory_bytes": 31000000000,
+   "kit": "gemma4",
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "sab-unsloth-gpt-oss-20b-loom",
+   "runner": "strix",
+   "card": "loom-fun/unsloth-gpt-oss-20b-loom",
+   "memory_bytes": 28000000000,
+   "kit": "gpt-oss",
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ]
+  },
+  {
+   "name": "rab-internscience-sage-a1-5-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/InternScience-Sage-A1.5-loom",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 138240,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 138240,
+     "cap_pool": 204800,
+     "execution": {
+      "context_capacity": 138240,
+      "prefill_capacity": 2048
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 138240,
+     "cap_pool": 204800,
+     "execution": {
+      "context_capacity": 138240,
+      "prefill_capacity": 2048
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 138240,
+     "cap_pool": 204800,
+     "execution": {
+      "context_capacity": 138240,
+      "prefill_capacity": 2048,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 138240,
+     "cap_pool": 204800,
+     "execution": {
+      "context_capacity": 138240,
+      "prefill_capacity": 2048,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "name": "rab-xhtoken-spark-x2-5-4b-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/XHToken-Spark-X2.5-4B-loom",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 195584,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 195584,
+     "cap_pool": 195584,
+     "execution": {
+      "context_capacity": 195584,
+      "pool_capacity": 195584
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 195584,
+     "cap_pool": 195584,
+     "execution": {
+      "context_capacity": 195584,
+      "pool_capacity": 195584
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 195584,
+     "cap_pool": 195584,
+     "execution": {
+      "context_capacity": 195584,
+      "pool_capacity": 195584,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 195584,
+     "cap_pool": 195584,
+     "execution": {
+      "context_capacity": 195584,
+      "pool_capacity": 195584,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "name": "rab-amd-qwen3-8-27b-quark-awq-mxfp4-loom",
+   "runner": "r9700",
+   "card": "loom-fun/amd-Qwen3.8-27B-Quark-AWQ-MXFP4-loom",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 110592,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 110592,
+     "cap_pool": 113664,
+     "execution": {
+      "context_capacity": 110592,
+      "prefill_capacity": 1024
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 110592,
+     "cap_pool": 113664,
+     "execution": {
+      "context_capacity": 110592,
+      "prefill_capacity": 1024
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 110592,
+     "cap_pool": 113664,
+     "execution": {
+      "context_capacity": 110592,
+      "prefill_capacity": 1024,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 110592,
+     "cap_pool": 113664,
+     "execution": {
+      "context_capacity": 110592,
+      "prefill_capacity": 1024,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "name": "rab-bartowski-lfm3-1-7b-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/bartowski-LFM3-1.7B-loom",
+   "memory_bytes_r9700": 13000000000,
+   "kit": "lfm2moe",
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 1311744,
+     "execution": {
+      "prefill_capacity": 4096
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 1311744,
+     "execution": {
+      "prefill_capacity": 4096
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 1311744,
+     "execution": {
+      "prefill_capacity": 4096,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 1311744,
+     "execution": {
+      "prefill_capacity": 4096,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "name": "rab-bartowski-mellum2-1-12b-a2-5b-thinki",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/bartowski-Mellum2.1-12B-A2.5B-Thinking-loom",
+   "memory_bytes_r9700": 27000000000,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 356352
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 356352
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 356352,
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 356352,
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "name": "rab-bartowski-minicpm-v-4-7-35b-a3b-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/bartowski-MiniCPM-V-4.7-35B-A3B-loom",
+   "memory_bytes_r9700": 34000000000,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 367616,
+     "execution": {
+      "prefill_capacity": 2048,
+      "context_capacity": 262144
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 367616,
+     "execution": {
+      "prefill_capacity": 2048,
+      "context_capacity": 262144
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 367616,
+     "execution": {
+      "prefill_capacity": 2048,
+      "context_capacity": 262144,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 367616,
+     "execution": {
+      "prefill_capacity": 2048,
+      "context_capacity": 262144,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "llama_kv_rocm": 36864,
+   "name": "rab-bartowski-nanbeige4-3-33b-loom",
+   "runner": "r9700",
+   "card": "loom-fun/bartowski-Nanbeige4.3-33B-loom",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 37888,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 37888,
+     "cap_pool": 37888,
+     "execution": {
+      "context_capacity": 37888,
+      "pool_capacity": 37888
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 37888,
+     "cap_pool": 37888,
+     "execution": {
+      "context_capacity": 37888,
+      "pool_capacity": 37888
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 37888,
+     "cap_pool": 37888,
+     "execution": {
+      "context_capacity": 37888,
+      "pool_capacity": 37888,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 37888,
+     "cap_pool": 37888,
+     "execution": {
+      "context_capacity": 37888,
+      "pool_capacity": 37888,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "name": "rab-bartowski-ornith-1-5-35b-a3b-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/bartowski-Ornith-1.5-35B-A3B-loom",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 55296,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 55296,
+     "cap_pool": 89088,
+     "execution": {
+      "context_capacity": 55296,
+      "prefill_capacity": 2048
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 55296,
+     "cap_pool": 89088,
+     "execution": {
+      "context_capacity": 55296,
+      "prefill_capacity": 2048
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 55296,
+     "cap_pool": 89088,
+     "execution": {
+      "context_capacity": 55296,
+      "prefill_capacity": 2048,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 55296,
+     "cap_pool": 89088,
+     "execution": {
+      "context_capacity": 55296,
+      "prefill_capacity": 2048,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "name": "rab-bartowski-ornith-1-5-9b-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/bartowski-Ornith-1.5-9B-loom",
+   "memory_bytes_r9700": 32000000000,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 380928
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 380928
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 380928,
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 380928,
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "name": "rab-bartowski-qwen2-5-0-5b-instruct-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/bartowski-Qwen2.5-0.5B-Instruct-loom",
+   "memory_bytes_r9700": 5000000000,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 2529280,
+     "execution": {
+      "prefill_capacity": 4096
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 2529280,
+     "execution": {
+      "prefill_capacity": 4096
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 2529280,
+     "execution": {
+      "prefill_capacity": 4096,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 2529280,
+     "execution": {
+      "prefill_capacity": 4096,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "name": "rab-bartowski-qwen2-5-1-5b-instruct-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/bartowski-Qwen2.5-1.5B-Instruct-loom",
+   "memory_bytes_r9700": 8000000000,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 1049600,
+     "execution": {
+      "prefill_capacity": 4096
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 1049600,
+     "execution": {
+      "prefill_capacity": 4096
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 1049600,
+     "execution": {
+      "prefill_capacity": 4096,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 1049600,
+     "execution": {
+      "prefill_capacity": 4096,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "llama_kv_rocm": 40960,
+   "name": "rab-bartowski-qwen2-5-32b-instruct-loom",
+   "runner": "r9700",
+   "card": "loom-fun/bartowski-Qwen2.5-32B-Instruct-loom",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 24576,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 24576,
+     "cap_pool": 43008,
+     "execution": {
+      "context_capacity": 24576,
+      "pool_capacity": 24576
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 24576,
+     "cap_pool": 43008,
+     "execution": {
+      "context_capacity": 24576,
+      "pool_capacity": 24576
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 24576,
+     "cap_pool": 43008,
+     "execution": {
+      "context_capacity": 24576,
+      "pool_capacity": 24576,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 24576,
+     "cap_pool": 43008,
+     "execution": {
+      "context_capacity": 24576,
+      "pool_capacity": 24576,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "name": "rab-bartowski-qwen2-5-7b-instruct-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/bartowski-Qwen2.5-7B-Instruct-loom",
+   "memory_bytes_r9700": 15000000000,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 466944
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 466944
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 466944,
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 466944,
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "llama_kv_rocm": 40960,
+   "name": "rab-ggml-org-flint-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/ggml-org-Flint-loom",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 36864,
+   "kit": "flint",
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 36864,
+     "cap_pool": 48128,
+     "execution": {
+      "context_capacity": 36864,
+      "cache_target_bytes": 536870912
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 36864,
+     "cap_pool": 48128,
+     "execution": {
+      "context_capacity": 36864,
+      "cache_target_bytes": 536870912
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 36864,
+     "cap_pool": 48128,
+     "execution": {
+      "context_capacity": 36864,
+      "cache_target_bytes": 536870912,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 36864,
+     "cap_pool": 48128,
+     "execution": {
+      "context_capacity": 36864,
+      "cache_target_bytes": 536870912,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "name": "rab-ggml-org-lfm2-5-24b-a2b-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/ggml-org-LFM2.5-24B-A2B-loom",
+   "memory_bytes_r9700": 24000000000,
+   "kit": "lfm2moe",
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 759808
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 759808
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 759808,
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 759808,
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "llama_kv_rocm": 36864,
+   "name": "rab-ggml-org-laguna-xs-2-1-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/ggml-org-Laguna-XS-2.1-loom",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 24576,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 24576,
+     "cap_pool": 24576,
+     "execution": {
+      "context_capacity": 24576,
+      "pool_capacity": 24576
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 24576,
+     "cap_pool": 24576,
+     "execution": {
+      "context_capacity": 24576,
+      "pool_capacity": 24576
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 24576,
+     "cap_pool": 24576,
+     "execution": {
+      "context_capacity": 24576,
+      "pool_capacity": 24576,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 24576,
+     "cap_pool": 24576,
+     "execution": {
+      "context_capacity": 24576,
+      "pool_capacity": 24576,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "llama_kv_rocm": 45056,
+   "name": "rab-ggml-org-muse-glimmer-30b-loom",
+   "runner": "r9700",
+   "card": "loom-fun/ggml-org-Muse-Glimmer-30B-loom",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 32768,
+   "kit": "glimmer",
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 32768,
+     "cap_pool": 55296,
+     "execution": {
+      "context_capacity": 32768,
+      "cache_target_bytes": 536870912
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 32768,
+     "cap_pool": 55296,
+     "execution": {
+      "context_capacity": 32768,
+      "cache_target_bytes": 536870912
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 32768,
+     "cap_pool": 55296,
+     "execution": {
+      "context_capacity": 32768,
+      "cache_target_bytes": 536870912,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 32768,
+     "cap_pool": 55296,
+     "execution": {
+      "context_capacity": 32768,
+      "cache_target_bytes": 536870912,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "name": "rab-ggml-org-qwen2-5-vl-7b-instruct-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/ggml-org-Qwen2.5-VL-7B-Instruct-loom",
+   "memory_bytes_r9700": 21000000000,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 428032
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 428032
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 428032,
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 428032,
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "name": "rab-ggml-org-qwen3-1-7b-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/ggml-org-Qwen3-1.7B-loom",
+   "memory_bytes_r9700": 17000000000,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 258048,
+     "execution": {
+      "prefill_capacity": 4096
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 258048,
+     "execution": {
+      "prefill_capacity": 4096
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 258048,
+     "execution": {
+      "prefill_capacity": 4096,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 258048,
+     "execution": {
+      "prefill_capacity": 4096,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "name": "rab-ggml-org-qwen3-14b-loom",
+   "runner": "r9700",
+   "card": "loom-fun/ggml-org-Qwen3-14B-loom",
+   "memory_bytes_r9700": 31000000000,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 136192
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 136192
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 136192,
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 136192,
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "name": "rab-ggml-org-qwen3-coder-30b-a3b-instruc",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/ggml-org-Qwen3-Coder-30B-A3B-Instruct-loom",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 94208,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 94208,
+     "cap_pool": 106496,
+     "execution": {
+      "context_capacity": 94208,
+      "prefill_capacity": 2048
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 94208,
+     "cap_pool": 106496,
+     "execution": {
+      "context_capacity": 94208,
+      "prefill_capacity": 2048
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 94208,
+     "cap_pool": 106496,
+     "execution": {
+      "context_capacity": 94208,
+      "prefill_capacity": 2048,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 94208,
+     "cap_pool": 106496,
+     "execution": {
+      "context_capacity": 94208,
+      "prefill_capacity": 2048,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "llama_kv_rocm": 61440,
+   "name": "rab-ggml-org-qwen3-6-27b-loom",
+   "runner": "r9700",
+   "card": "loom-fun/ggml-org-Qwen3.6-27B-loom",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 69632,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 69632,
+     "cap_pool": 69632,
+     "execution": {
+      "context_capacity": 69632,
+      "prefill_capacity": 1024
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 69632,
+     "cap_pool": 69632,
+     "execution": {
+      "context_capacity": 69632,
+      "prefill_capacity": 1024
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 69632,
+     "cap_pool": 69632,
+     "execution": {
+      "context_capacity": 69632,
+      "prefill_capacity": 1024,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 69632,
+     "cap_pool": 69632,
+     "execution": {
+      "context_capacity": 69632,
+      "prefill_capacity": 1024,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "name": "rab-ggml-org-gemma-3-1b-it-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/ggml-org-gemma-3-1b-it-loom",
+   "memory_bytes_r9700": 7000000000,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 1146880,
+     "execution": {
+      "prefill_capacity": 4096
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 1146880,
+     "execution": {
+      "prefill_capacity": 4096
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 1146880,
+     "execution": {
+      "prefill_capacity": 4096,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 1146880,
+     "execution": {
+      "prefill_capacity": 4096,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "llama_kv_rocm": 36864,
+   "name": "rab-jdopensource-joyai-llm-flash-loom",
+   "runner": "r9700",
+   "card": "loom-fun/jdopensource-JoyAI-LLM-Flash-loom",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 17408,
+   "kit": "deepseek2",
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 17408,
+     "cap_pool": 17408,
+     "execution": {
+      "context_capacity": 17408,
+      "pool_capacity": 17408
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 17408,
+     "cap_pool": 17408,
+     "execution": {
+      "context_capacity": 17408,
+      "pool_capacity": 17408
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 17408,
+     "cap_pool": 17408,
+     "execution": {
+      "context_capacity": 17408,
+      "pool_capacity": 17408,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 17408,
+     "cap_pool": 17408,
+     "execution": {
+      "context_capacity": 17408,
+      "pool_capacity": 17408,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "llama_kv_rocm": 36864,
+   "name": "rab-lmstudio-community-gemma-4-26b-a4b-i",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/lmstudio-community-gemma-4-26B-A4B-it-loom",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 26624,
+   "kit": "gemma4",
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 26624,
+     "cap_pool": 31744,
+     "execution": {
+      "context_capacity": 26624
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 26624,
+     "cap_pool": 31744,
+     "execution": {
+      "context_capacity": 26624
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 26624,
+     "cap_pool": 31744,
+     "execution": {
+      "context_capacity": 26624,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 26624,
+     "cap_pool": 31744,
+     "execution": {
+      "context_capacity": 26624,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "name": "rab-nvidia-nvidia-nemotron-3-5-bolt-e4b-",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/nvidia-NVIDIA-Nemotron-3.5-Bolt-E4B-4GB-loom",
+   "memory_bytes_r9700": 34000000000,
+   "kit": "gemma4",
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 187392
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 187392
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 187392,
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 187392,
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "name": "rab-rippertnt-hyperclovax-seed-text-inst",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/rippertnt-HyperCLOVAX-SEED-Text-Instruct-1.5B-loom",
+   "memory_bytes_r9700": 24000000000,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 303104,
+     "execution": {
+      "prefill_capacity": 4096
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 303104,
+     "execution": {
+      "prefill_capacity": 4096
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 303104,
+     "execution": {
+      "prefill_capacity": 4096,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 303104,
+     "execution": {
+      "prefill_capacity": 4096,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "name": "rab-unsloth-llama-3-2-3b-instruct-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/unsloth-Llama-3.2-3B-Instruct-loom",
+   "memory_bytes_r9700": 29000000000,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 258048
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 258048
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 258048,
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 258048,
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "name": "rab-unsloth-ornith-1-0-9b-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/unsloth-Ornith-1.0-9B-loom",
+   "memory_bytes_r9700": 22000000000,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 722944
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 722944
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 722944,
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 722944,
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "name": "rab-unsloth-qwen3-0-6b-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/unsloth-Qwen3-0.6B-loom",
+   "memory_bytes_r9700": 17000000000,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 267264,
+     "execution": {
+      "prefill_capacity": 4096
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 267264,
+     "execution": {
+      "prefill_capacity": 4096
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 267264,
+     "execution": {
+      "prefill_capacity": 4096,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 267264,
+     "execution": {
+      "prefill_capacity": 4096,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "name": "rab-unsloth-qwen3-30b-a3b-instruct-2507-",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/unsloth-Qwen3-30B-A3B-Instruct-2507-loom",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 99328,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 99328,
+     "cap_pool": 109568,
+     "execution": {
+      "context_capacity": 99328
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 99328,
+     "cap_pool": 109568,
+     "execution": {
+      "context_capacity": 99328
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 99328,
+     "cap_pool": 109568,
+     "execution": {
+      "context_capacity": 99328,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 99328,
+     "cap_pool": 109568,
+     "execution": {
+      "context_capacity": 99328,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "name": "rab-unsloth-qwen3-4b-instruct-2507-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/unsloth-Qwen3-4B-Instruct-2507-loom",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 196608,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 196608,
+     "cap_pool": 196608,
+     "execution": {
+      "context_capacity": 196608,
+      "pool_capacity": 196608
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 196608,
+     "cap_pool": 196608,
+     "execution": {
+      "context_capacity": 196608,
+      "pool_capacity": 196608
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 196608,
+     "cap_pool": 196608,
+     "execution": {
+      "context_capacity": 196608,
+      "pool_capacity": 196608,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 196608,
+     "cap_pool": 196608,
+     "execution": {
+      "context_capacity": 196608,
+      "pool_capacity": 196608,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "name": "rab-unsloth-qwen3-8b-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/unsloth-Qwen3-8B-loom",
+   "memory_bytes_r9700": 29000000000,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 148480
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 148480
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 148480,
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 148480,
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "name": "rab-unsloth-qwen3-vl-8b-instruct-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/unsloth-Qwen3-VL-8B-Instruct-loom",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 165888,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 165888,
+     "cap_pool": 165888,
+     "execution": {
+      "context_capacity": 165888,
+      "pool_capacity": 165888
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 165888,
+     "cap_pool": 165888,
+     "execution": {
+      "context_capacity": 165888,
+      "pool_capacity": 165888
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 165888,
+     "cap_pool": 165888,
+     "execution": {
+      "context_capacity": 165888,
+      "pool_capacity": 165888,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 165888,
+     "cap_pool": 165888,
+     "execution": {
+      "context_capacity": 165888,
+      "pool_capacity": 165888,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "name": "rab-unsloth-qwen3-5-0-8b-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/unsloth-Qwen3.5-0.8B-loom",
+   "memory_bytes_r9700": 9000000000,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 2494464
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 2494464
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 2494464,
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 2494464,
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
   },
   {
    "name": "rab-unsloth-qwen3-5-2b-loom",
@@ -53,15 +5924,680 @@
     {
      "name": "staging",
      "build": {},
-     "ref": "df4b22c4ece6d912c0cdbed6b724691cebcb3875",
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
      "cap_pool": 2368512
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 2368512,
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 2368512,
+     "execution": {
+      "draft_depth": 0
+     }
     }
    ],
    "steps": [
-    "ktest:staging",
-    "ab:3:off:t0,t0.7,t0.7_p0.95,t0.7_p0.8_k20,t0.7_k40,t1.0",
-    "gates:staging:full"
-   ]
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "llama_kv_rocm": 49152,
+   "name": "rab-unsloth-gemma-4-12b-it-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/unsloth-gemma-4-12B-it-loom",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 51200,
+   "kit": "gemma4",
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 51200,
+     "cap_pool": 51200,
+     "execution": {
+      "context_capacity": 51200,
+      "pool_capacity": 51200
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 51200,
+     "cap_pool": 51200,
+     "execution": {
+      "context_capacity": 51200,
+      "pool_capacity": 51200
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 51200,
+     "cap_pool": 51200,
+     "execution": {
+      "context_capacity": 51200,
+      "pool_capacity": 51200,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 51200,
+     "cap_pool": 51200,
+     "execution": {
+      "context_capacity": 51200,
+      "pool_capacity": 51200,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "llama_kv_rocm": 53248,
+   "name": "rab-unsloth-gemma-4-26b-a4b-it-qat-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/unsloth-gemma-4-26B-A4B-it-qat-loom",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 36864,
+   "kit": "gemma4",
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 36864,
+     "cap_pool": 55296,
+     "execution": {
+      "context_capacity": 36864,
+      "prefill_capacity": 2048
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 36864,
+     "cap_pool": 55296,
+     "execution": {
+      "context_capacity": 36864,
+      "prefill_capacity": 2048
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 36864,
+     "cap_pool": 55296,
+     "execution": {
+      "context_capacity": 36864,
+      "prefill_capacity": 2048,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 36864,
+     "cap_pool": 55296,
+     "execution": {
+      "context_capacity": 36864,
+      "prefill_capacity": 2048,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "llama_kv_rocm": 36864,
+   "name": "rab-unsloth-gemma-4-31b-it-loom",
+   "runner": "r9700",
+   "card": "loom-fun/unsloth-gemma-4-31B-it-loom",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 8192,
+   "kit": "gemma4",
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 8192,
+     "cap_pool": 8192,
+     "execution": {
+      "context_capacity": 8192,
+      "pool_capacity": 8192
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 8192,
+     "cap_pool": 8192,
+     "execution": {
+      "context_capacity": 8192,
+      "pool_capacity": 8192
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 8192,
+     "cap_pool": 8192,
+     "execution": {
+      "context_capacity": 8192,
+      "pool_capacity": 8192,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 8192,
+     "cap_pool": 8192,
+     "execution": {
+      "context_capacity": 8192,
+      "pool_capacity": 8192,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "llama_kv_rocm": 36864,
+   "name": "rab-unsloth-gemma-4-31b-it-qat-loom",
+   "runner": "r9700",
+   "card": "loom-fun/unsloth-gemma-4-31B-it-qat-loom",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 10240,
+   "kit": "gemma4",
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 10240,
+     "cap_pool": 13312,
+     "execution": {
+      "context_capacity": 10240,
+      "prefill_capacity": 512
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 10240,
+     "cap_pool": 13312,
+     "execution": {
+      "context_capacity": 10240,
+      "prefill_capacity": 512
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "context": 10240,
+     "cap_pool": 13312,
+     "execution": {
+      "context_capacity": 10240,
+      "prefill_capacity": 512,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "context": 10240,
+     "cap_pool": 13312,
+     "execution": {
+      "context_capacity": 10240,
+      "prefill_capacity": 512,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "name": "rab-unsloth-gemma-4-e2b-it-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/unsloth-gemma-4-E2B-it-loom",
+   "memory_bytes_r9700": 16000000000,
+   "kit": "gemma4",
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 588800,
+     "execution": {
+      "prefill_capacity": 4096
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 588800,
+     "execution": {
+      "prefill_capacity": 4096
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 588800,
+     "execution": {
+      "prefill_capacity": 4096,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 588800,
+     "execution": {
+      "prefill_capacity": 4096,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "name": "rab-unsloth-gemma-4-e4b-it-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/unsloth-gemma-4-E4B-it-loom",
+   "memory_bytes_r9700": 31000000000,
+   "kit": "gemma4",
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 230400
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 230400
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 230400,
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 230400,
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "name": "rab-unsloth-gpt-oss-20b-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun/unsloth-gpt-oss-20b-loom",
+   "memory_bytes_r9700": 28000000000,
+   "kit": "gpt-oss",
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 358400
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 358400
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169",
+     "cap_pool": 358400,
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "d02bd4c7a56f4670c93c01591daf365b2115ddde",
+     "cap_pool": 358400,
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "smoke:staging",
+    "ktest:staging"
+   ],
+   "memory_bytes": 34000000000
   }
  ]
 }
