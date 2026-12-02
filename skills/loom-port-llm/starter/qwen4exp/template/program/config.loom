@@ -83,6 +83,21 @@ config.def @qsa.query_tile = 32768 : index
 // slices with an ordered second-stage sum (deterministic per row, different bits).
 config.def @flash_next.hc_down_schedule = 0 : index
 
+// Decode HC mixers (packets of at most four rows); every design is bit-identical
+// to the per-block base kernels. hc_decode_down: 0 is the base down/inject,
+// N > 0 reads each lane's ten down blocks N blocks ahead of their ordered sum.
+// hc_decode_up: 0 is the base up/mix, 2 or 4 mixes that many features per wave
+// in single-token packets. hc_decode_combine: 0 is one wave per stream, 1 ten.
+// hc_prefetch_bytes: head of the down weight read concurrently with the
+// combine/normalize launch so the down GEMV finds it in the cache (0 is off).
+config.def @flash_next.hc_decode_down = 3 : %value: index where [range(%value, 0, 10)]
+
+config.def @flash_next.hc_decode_up = 2 : %value: index where [range(%value, 0, 4)]
+
+config.def @flash_next.hc_decode_combine = 1 : %value: index where [range(%value, 0, 1)]
+
+config.def @flash_next.hc_prefetch_bytes = 1048576 : %value: index where [range(%value, 0, 3481600), multiple_of(%value, 65536)]
+
 // Routed-expert prefill design for 128-row records (kernel/expert_matrix.loom):
 // 0 BF16 hidden rows with LDS-staged down weights, 1 lane-resident F16 pair with
 // replicated operand halves, 2 the same with the gfx1151 single-reading-lane exchange.

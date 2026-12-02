@@ -174,6 +174,64 @@ func.def public inline @flash_next_q8_batch_partial(%width: index, %group_size: 
   func.return %result : vector<[%group_size]xf32>
 }
 
+// Split forms of one interleaved block's row_dot term for consumers that issue
+// several blocks' loads before any arithmetic: the raw codes and F16-widened
+// scale, the BF16 activation block, and the term itself. The term repeats
+// flash_next_q8_load_block's code conversion and flash_next_q8_block_dot's
+// contraction, then scales the block dot in F32.
+func.def public inline @flash_next_q8_raw_block(%block: index, %weight_origin: offset, %weight: buffer) -> (vector<32xi8>, f32) {
+  %block_bytes = index.constant 34 : offset
+  %scale_bytes = index.constant 2 : offset
+  %delta = index.scale %block, %block_bytes : index, offset -> offset
+  %scale_origin = index.add %weight_origin, %delta : offset
+  %code_origin = index.add %scale_origin, %scale_bytes : offset
+  %codes, %scale = func.call @ggml_q8_0_load_block(%weight, %scale_origin, %code_origin) : (buffer, offset, offset) -> (vector<32xi8>, f32)
+  func.return %codes, %scale : vector<32xi8>, f32
+}
+
+func.def public inline @flash_next_q8_input_block(%block: index, %input_origin: offset, %input: buffer) -> (vector<32xbf16>) {
+  %c0_index = index.constant 0 : index
+  %input_block_bytes = index.constant 64 : offset
+  %delta = index.scale %block, %input_block_bytes : index, offset -> offset
+  %block_origin = index.add %input_origin, %delta : offset
+  %view = buffer.view %input[%block_origin] : buffer -> view<32xbf16>
+  %values = vector.load %view[%c0_index] : view<32xbf16> -> vector<32xbf16>
+  func.return %values : vector<32xbf16>
+}
+
+func.def public pure inline @flash_next_q8_raw_term(%packed_codes: vector<32xi8>, %scale: f32, %values: vector<32xbf16>) -> (f32) {
+  %wide_codes = vector.sitofp %packed_codes : vector<32xi8> to vector<32xf32>
+  %codes = vector.fptrunc %wide_codes : vector<32xf32> to vector<32xbf16>
+  %c0 = scalar.constant 0.0 : f32
+  %c0_vector = vector.splatf 0.0 : vector<16xf32>
+  %pairs = vector.dot2f %codes, %values, %c0_vector : vector<32xbf16>, vector<32xbf16>, vector<16xf32>
+  %dot = vector.reduce<addf> %pairs, %c0 : vector<16xf32>, f32
+  %scaled = scalar.mulf %dot, %scale : f32
+  func.return %scaled : f32
+}
+
+// A single interleaved row whose lanes own the same number of blocks. The
+// loop reads %depth blocks (codes, scales and activations) ahead of the term
+// it adds, and adds every lane's terms in ascending block order to an
+// accumulator that starts at 0.0, the flash_next_q8_row_dot sequence.
+func.def public inline @flash_next_q8_row_dot_staged(%width: index, %depth: index, %input_origin: offset, %weight_origin: offset, %lane: index, %stride: index, %input: buffer, %weight: buffer) -> (f32) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %block_size = index.constant 32 : index
+  %blocks = index.div %width, %block_size : index
+  %per_lane = index.div %blocks, %stride : index
+  %zero = scalar.constant 0.0 : f32
+  %result = scf.for %ordinal = [%c0 to %per_lane step %c1](%accumulator = %zero : f32) -> (f32) pipeline(%depth) unroll {
+    %block = index.madd %ordinal, %stride, %lane : index
+    %raw, %scale = func.call @flash_next_q8_raw_block(%block, %weight_origin, %weight) : (index, offset, buffer) -> (vector<32xi8>, f32)
+    %input_values = func.call @flash_next_q8_input_block(%block, %input_origin, %input) : (index, offset, buffer) -> (vector<32xbf16>)
+    %scaled = func.call pure @flash_next_q8_raw_term(%raw, %scale, %input_values) : (vector<32xi8>, f32, vector<32xbf16>) -> (f32)
+    %sum = scalar.addf %accumulator, %scaled : f32
+    scf.yield %sum : f32
+  }
+  func.return %result : f32
+}
+
 // Arbitrary row identities reuse the same decoded Q8 block. Inactive record
 // fields never read an activation row, and original block arithmetic is shared
 // with the dense and consecutive-token consumers above.
