@@ -1,0 +1,85 @@
+name: devlab-gufo-sdk
+# Gufo Loom SDK bump check (.github/scripts/devlab_gufo_sdk.sh, experiment .github/devlab/gufo-sdk.json): every production loom-fun
+# LLM qualified on each GPU, through Gufo base and candidate builds (`gufo model install` + `gufo serve llm`), sharded across the
+# DevLab Strix Halo and Radeon R9700 runners. Runs on a pull request labeled `devlab-gufo-sdk` (every push re-runs it).
+on:
+  pull_request:
+    types: [labeled, synchronize]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: devlab-gufo-sdk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (contains(github.event.pull_request.labels.*.name, 'devlab-gufo-sdk') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'devlab-gufo-sdk'))
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - id: m
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          e = json.load(open(".github/devlab/gufo-sdk.json"))
+          inc = [{"device": d, "shard": s, "labels": json.dumps(v["labels"])} for d, v in e["devices"].items() for s in range(v["shards"])]
+          print("matrix=" + json.dumps({"include": inc}))
+          PY
+
+  run:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    name: ${{ matrix.device }} ${{ matrix.shard }}
+    runs-on: ${{ fromJSON(matrix.labels) }}
+    timeout-minutes: 720
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: work dir
+        run: mkdir -p "$GITHUB_WORKSPACE/../gufo-sdk" && echo "WORK=$(cd "$GITHUB_WORKSPACE/../gufo-sdk" && pwd)" >> "$GITHUB_ENV"
+      - name: build and test
+        run: bash .github/scripts/devlab_gufo_sdk.sh .github/devlab/gufo-sdk.json "${{ matrix.device }}" "${{ matrix.shard }}"
+      - name: summary
+        if: always()
+        run: cat "$WORK/out/summary.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+      - name: upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gufo-sdk-${{ matrix.device }}-${{ matrix.shard }}
+          path: ${{ env.WORK }}/out
+          retention-days: 14
+      - name: clean up
+        if: always()
+        run: |   # build trees and model dirs are root-owned from the containers; the Nix volume and HF cache stay
+          docker kill gufo-sdk-serve 2>/dev/null || true
+          docker run --rm -v "$WORK":"$WORK" nixos/nix:latest rm -rf "$WORK/out" "$WORK/src" "$WORK/models-base" "$WORK/models-cand" || true
+
+  summary:
+    needs: run
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: gufo-sdk-*
+          path: results
+      - run: python3 .github/scripts/gufo_sdk_summary.py results/*/results.jsonl >> "$GITHUB_STEP_SUMMARY" || true
