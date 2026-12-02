@@ -1,5 +1,5 @@
 {
- "_comment": "Qwen3.8-Flash-Next decode stall diagnosis 2: every decode request re-reads ~20 MB of PLE rows from NVMe (page-cache refaults, run 46780051019). Hypothesis: page-cache churn makes those reads miss and stalls decode. quiet -> noisy neighbour (re-read the other GGUF shards in a loop) -> noisy + keep the PLE range warm (dd every 60 s).",
+ "_comment": "Qwen3.8-Flash-Next decode stall diagnosis 3: page-cache churn did NOT reproduce the stall (run 46786608550). Ten back-to-back drafted perf sessions with host/GPU telemetry (load, CPU MHz, GPU busy/temp/sclk/mclk/fclk, IO, PSI) and per-chunk timelines, to catch a stall phase.",
  "runner": "strix",
  "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom@d847c21bc93c0c6bc45752a9edaf91d80ac74490",
  "kit": null,
@@ -14,7 +14,7 @@
    "memory_bytes": 100000000000,
    "runner": "strix",
    "sdk": "0.3.0",
-   "name": "qfn-stall2",
+   "name": "qfn-stall3",
    "variants": [
     {
      "name": "base",
@@ -45,15 +45,15 @@
    },
    "steps": [
     "perf:base:1",
-    "bg:noisy",
     "perf:base:1",
     "perf:base:1",
-    "bg:stop",
-    "bg:warm",
-    "bg:noisy",
     "perf:base:1",
     "perf:base:1",
-    "bg:stop"
+    "perf:base:1",
+    "perf:base:1",
+    "perf:base:1",
+    "perf:base:1",
+    "perf:base:1"
    ]
   }
  ]

@@ -786,7 +786,10 @@ if [ "${HOST_LOG:-0}" = 1 ]; then   # experiment: host memory / IO / PSI every 0
       v=$(awk '/^pgmajfault|^pswpin|^pswpout|^pgscan_kswapd|^pgscan_direct|^pgsteal_kswapd|^workingset_refault_file/{printf "%s=%s ", $1, $2}' /proc/vmstat)
       pi=$(awk '/some/{print $2}' /proc/pressure/io 2>/dev/null); pm=$(awk '/some/{print $2}' /proc/pressure/memory 2>/dev/null)
       d=$(awk '$3 ~ /^nvme[0-9]+n[0-9]+$/ {r+=$6; w+=$10; io+=$12} END {printf "rd_sect=%d wr_sect=%d io_ms=%d", r, w, io}' /proc/diskstats)
-      echo "$(date +%s.%N) $m$v io_$pi mem_$pm $d"; sleep 0.5; done > "$out/host.tsv" ) & HLOG_PID=$!
+      la=$(cut -d' ' -f1 /proc/loadavg); cf=$(awk '/cpu MHz/{s+=$4; n++} END {printf "%d", s/n}' /proc/cpuinfo)
+      gd=$(ls -d /sys/class/drm/card*/device 2>/dev/null | head -1); gb=$(cat $gd/gpu_busy_percent 2>/dev/null); gt=$(cat $gd/hwmon/hwmon*/temp1_input 2>/dev/null | head -1)
+      gs=$(grep '\*' $gd/pp_dpm_sclk 2>/dev/null | awk '{print $2}'); gm=$(grep '\*' $gd/pp_dpm_mclk 2>/dev/null | awk '{print $2}'); gf=$(grep '\*' $gd/pp_dpm_fclk 2>/dev/null | awk '{print $2}')
+      echo "$(date +%s.%N) $m$v io_$pi mem_$pm $d load=$la cpumhz=$cf gpubusy=$gb gputemp=$gt sclk=$gs mclk=$gm fclk=$gf"; sleep 0.5; done > "$out/host.tsv" ) & HLOG_PID=$!
 fi
 queue=($steps); qi=0   # a queue, not a fixed list: the step extend:TO:HAVE:ROT appends sessions (ab_extend.py)
 while [ "$qi" -lt "${#queue[@]}" ]; do
