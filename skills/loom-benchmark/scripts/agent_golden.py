@@ -9,18 +9,22 @@ For every assistant turn of a deterministic tool-using conversation it checks
   3. golden: Loom's greedy output vs llama.cpp's on the *same prompt ids* (log-prob gap at
      the first divergence; a near-tie by the compare rule, bench_common.near_tie), when --llama is given;
   4. tool calls: parsed name/arguments are valid JSON for the declared function;
-  5. serialization: the same request with compact JSON (separators "," ":", as httpx >= 0.28 and so the OpenAI Python SDK
-     send it; the requests above use json.dumps spacing) must count the same input_tokens and give the same greedy reply
-     (content, reasoning, tool calls, finish, completion tokens). With the openai package installed the token count is also taken
-     through the SDK's own serializer. A chat program that prints tool definitions with the client's whitespace fails here
-     (Qwen3.5-2B, 29 tools: 12,143 prompt tokens compact vs 13,100 spaced, #1795).
+  5. serialization: the same request serialized the other ways clients do must count the same input_tokens and give the same
+     greedy reply (content, reasoning, tool calls, finish, completion tokens): compact UTF-8 (separators "," ":", httpx >= 0.28
+     and so the OpenAI Python SDK), and ASCII-escaped ("\\u00e9" for "e-acute": requests json=, httpx < 0.28, .NET) spaced and compact. The
+     tool descriptions hold non-ASCII text (e-acute, em dash, CJK, multiplication sign) so the escapes matter. The token count is
+     also taken through the OpenAI SDK's own serializer (the gate installs `openai` when missing and says when that leg was
+     skipped: a note and sdk_tokens absent from the turn record). A chat program that prints tool definitions with the client's
+     whitespace or escapes fails here (Qwen3.5-2B, 29 tools: 12,143 prompt tokens compact vs 13,100 spaced, #1795).
 
 usage: agent_golden.py PKG LOOM_URL [--llama URL] [--thinking on|off|default] [--out FILE]
 Exit status 1 if a rendering, reuse or tool-call check fails or a divergence is not a near-tie.
 """
 import argparse
 import difflib
+import importlib
 import json
+import subprocess
 import sys
 
 import requests
@@ -28,10 +32,10 @@ import requests
 from bench_common import Package, llama_greedy, near_tie, near_tie_at, text_divergence, top_logprobs
 
 TOOLS = [
-    {"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city.",
+    {"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city (e.g. Z\u00fcrich, \u6771\u4eac) \u2014 in \u00b0C.",
      "parameters": {"type": "object", "properties": {"city": {"type": "string", "description": "City name"}},
                     "required": ["city"]}}},
-    {"type": "function", "function": {"name": "calculator", "description": "Evaluate an arithmetic expression.",
+    {"type": "function", "function": {"name": "calculator", "description": "Evaluate an arithmetic expression, e.g. (24 - 12) \u00d7 3.5 \u2014 use * for \u00d7.",
      "parameters": {"type": "object", "properties": {"expression": {"type": "string"}}, "required": ["expression"]}}},
 ]
 WEATHER = {"paris": {"temp_c": 18, "sky": "sunny"}, "tokyo": {"temp_c": 24, "sky": "cloudy"},
@@ -55,33 +59,57 @@ def run_tool(call):
     return json.dumps({"error": "unknown tool"})
 
 
-def post(url, body, path="/v1/chat/completions", compact=False):
-    # Spaced (json.dumps defaults, the template's `tojson` spacing) unless COMPACT (what httpx >= 0.28 sends).
-    data = json.dumps(body, ensure_ascii=False, separators=(",", ":") if compact else None).encode()
+def post(url, body, path="/v1/chat/completions", compact=False, ascii=False):
+    # Spaced UTF-8 (json.dumps spacing, the template's `tojson` print) unless COMPACT (what httpx >= 0.28 sends) and/or ASCII
+    # (non-ASCII escaped as \\uXXXX: what requests json=, httpx < 0.28 and .NET send).
+    data = json.dumps(body, ensure_ascii=ascii, separators=(",", ":") if compact else None).encode()
     return requests.post(url + path, data=data, timeout=1800, headers={"Content-Type": "application/json"}).json()
 
 
+_SDK = {"tried": False, "reason": None}
+
+
 def sdk_input_tokens(url, body):
-    """input_tokens of BODY sent through the OpenAI Python SDK's own serializer (httpx); None when openai is not installed."""
+    """input_tokens of BODY sent through the OpenAI Python SDK's own serializer (httpx); None when the SDK is not available
+    (_SDK["reason"] says why; one install attempt of `openai` per process)."""
     try:
         import openai
     except ImportError:
-        return None
+        if _SDK["tried"]:
+            return None
+        _SDK["tried"] = True
+        done = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "openai"], capture_output=True, text=True)
+        try:
+            importlib.invalidate_caches()
+            import openai
+        except ImportError:
+            _SDK["reason"] = f"openai is not installed and pip install failed (rc {done.returncode}): {done.stderr.strip()[-200:]}"
+            print("     note: SDK leg skipped:", _SDK["reason"], flush=True)
+            return None
     client = openai.OpenAI(base_url=url + "/v1", api_key="none", timeout=1800, max_retries=0)
     return client.post("/chat/completions/input_tokens", body=body, cast_to=dict).get("input_tokens")
 
 
 def check_serialization(url, body, reply, max_tokens, prompt):
-    """The compact-JSON (and, with openai installed, SDK) twin of the spaced request BODY whose reply is REPLY and whose input_tokens are PROMPT: fields for the
-    turn record; serialization_ok when input_tokens and the greedy reply are the same."""
-    rec = {"compact_tokens": post(url, body, "/v1/chat/completions/input_tokens", compact=True).get("input_tokens")}
+    """The other serializations of the spaced UTF-8 request BODY whose reply is REPLY and whose input_tokens are PROMPT: compact
+    UTF-8, ASCII-escaped spaced and compact (count and, for compact and ASCII spaced, the greedy reply), and the OpenAI SDK's
+    own (count). Fields for the turn record; serialization_ok when every count and reply equals the spaced UTF-8 one."""
+    counts = "/v1/chat/completions/input_tokens"
+    rec = {"compact_tokens": post(url, body, counts, compact=True).get("input_tokens"),
+           "ascii_tokens": post(url, body, counts, ascii=True).get("input_tokens"),
+           "ascii_compact_tokens": post(url, body, counts, compact=True, ascii=True).get("input_tokens")}
     sdk_tokens = sdk_input_tokens(url, body)
-    if sdk_tokens is not None:
-        rec["sdk_tokens"] = sdk_tokens
-    rc = post(url, dict(body, max_tokens=max_tokens, temperature=0), compact=True)
-    rec["compact_same_reply"] = "error" not in rc and reply_key(rc) == reply_key(reply)
-    rec["serialization_ok"] = rec["compact_tokens"] == prompt and rec["compact_same_reply"] and sdk_tokens in (None, prompt)
+    rec["sdk_tokens"] = sdk_tokens if sdk_tokens is not None else "skipped"
+    full = dict(body, max_tokens=max_tokens, temperature=0)
+    rec["compact_same_reply"] = same_reply(post(url, full, compact=True), reply)
+    rec["ascii_same_reply"] = same_reply(post(url, full, ascii=True), reply)
+    rec["serialization_ok"] = (all(rec[k] == prompt for k in ("compact_tokens", "ascii_tokens", "ascii_compact_tokens"))
+                               and rec["compact_same_reply"] and rec["ascii_same_reply"] and sdk_tokens in (None, prompt))
     return rec
+
+
+def same_reply(other, reply):
+    return "error" not in other and reply_key(other) == reply_key(reply)
 
 
 def reply_key(r):

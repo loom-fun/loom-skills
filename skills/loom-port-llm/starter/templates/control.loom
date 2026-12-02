@@ -498,7 +498,8 @@ func.def @tool_printed(%tool: buffer) -> (buffer) {
     scf.yield %tool : buffer
   }
   %compacted = func.call @compact(%result) : (buffer) -> (buffer)
-  %spaced = func.call @json_spaced(%compacted) : (buffer) -> (buffer)
+  %canonical = func.call @tool_canonical(%compacted) : (buffer) -> (buffer)
+  %spaced = func.call @json_spaced(%canonical) : (buffer) -> (buffer)
   func.return %spaced : buffer
 }
 
@@ -1633,6 +1634,210 @@ func.def @json_spaced(%text: buffer) -> (buffer) {
     scf.yield %next_in, %written, %next_inside, %starts_escape : offset, offset, i1, i1
   }
   %result = func.call @slice(%output, %c0, %final_out) : (buffer, offset, offset) -> (buffer)
+  func.return %result : buffer
+}
+
+// True when %text has a backslash followed by u or / (a client that escapes non-ASCII or "/": Python requests json=,
+// httpx < 0.28, .NET, Go). tojson prints them decoded.
+func.def @has_unicode_escape(%text: buffer) -> (i1) {
+  %c0 = index.constant 0 : offset
+  %c1 = index.constant 1 : offset
+  %backslash = scalar.constant 92 : i32
+  %letter_u = scalar.constant 117 : i32
+  %slash = scalar.constant 47 : i32
+  %false = scalar.constant false : i1
+  %length = buffer.length %text
+  %final_in, %found = scf.while(%in = %c0 : offset, %hit = %false : i1) -> (offset, i1) {
+    %next = index.add %in, %c1 : offset
+    %inside = index.cmp ult, %next, %length : offset
+    %searching = scalar.cmpi eq, %hit, %false : i1
+    %go = scalar.andi %inside, %searching : i1
+    scf.condition %go, %in, %hit : i1, offset, i1
+  } do(%in: offset, %hit: i1) {
+    %byte = buffer.load.i8.u %text[%in]
+    %next = index.add %in, %c1 : offset
+    %following = buffer.load.i8.u %text[%next]
+    %is_backslash = scalar.cmpi eq, %byte, %backslash : i32
+    %is_u = scalar.cmpi eq, %following, %letter_u : i32
+    %is_slash = scalar.cmpi eq, %following, %slash : i32
+    %escaped = scalar.ori %is_u, %is_slash : i1
+    %now = scalar.andi %is_backslash, %escaped : i1
+    scf.yield %next, %now : offset, i1
+  }
+  func.return %found : i1
+}
+
+// One decoded byte as json.dumps(ensure_ascii=False) prints it inside a string: \" \\ \b \t \n \f \r, other control
+// bytes as \u00xx (lower case), everything else as is. Returns the output position after it.
+func.def @put_escaped(%output: buffer, %position: offset, %byte: i32) -> (offset) {
+  %c1 = index.constant 1 : offset
+  %c2 = index.constant 2 : offset
+  %c3 = index.constant 3 : offset
+  %c4 = index.constant 4 : offset
+  %c5 = index.constant 5 : offset
+  %c6 = index.constant 6 : offset
+  %zero = scalar.constant 0 : i32
+  %quote = scalar.constant 34 : i32
+  %backslash = scalar.constant 92 : i32
+  %space = scalar.constant 32 : i32
+  %sixteen = scalar.constant 16 : i32
+  %fifteen = scalar.constant 15 : i32
+  %ten = scalar.constant 10 : i32
+  %digit_zero = scalar.constant 48 : i32
+  %letter_offset = scalar.constant 87 : i32
+  %letter_u = scalar.constant 117 : i32
+  %is_quote = scalar.cmpi eq, %byte, %quote : i32
+  %is_backslash = scalar.cmpi eq, %byte, %backslash : i32
+  %letter_0 = scalar.constant 0 : i32
+  %letter_b = scalar.constant 98 : i32
+  %letter_t = scalar.constant 116 : i32
+  %letter_n = scalar.constant 110 : i32
+  %letter_f = scalar.constant 102 : i32
+  %letter_r = scalar.constant 114 : i32
+  %eight = scalar.constant 8 : i32
+  %nine = scalar.constant 9 : i32
+  %twelve = scalar.constant 12 : i32
+  %thirteen = scalar.constant 13 : i32
+  %is_eight = scalar.cmpi eq, %byte, %eight : i32
+  %is_nine = scalar.cmpi eq, %byte, %nine : i32
+  %is_ten = scalar.cmpi eq, %byte, %ten : i32
+  %is_twelve = scalar.cmpi eq, %byte, %twelve : i32
+  %is_thirteen = scalar.cmpi eq, %byte, %thirteen : i32
+  %l1 = scf.select %is_quote, %quote, %letter_0 : i32
+  %l2 = scf.select %is_backslash, %backslash, %l1 : i32
+  %l3 = scf.select %is_eight, %letter_b, %l2 : i32
+  %l4 = scf.select %is_nine, %letter_t, %l3 : i32
+  %l5 = scf.select %is_ten, %letter_n, %l4 : i32
+  %l6 = scf.select %is_twelve, %letter_f, %l5 : i32
+  %letter = scf.select %is_thirteen, %letter_r, %l6 : i32
+  %has_letter = scalar.cmpi ne, %letter, %zero : i32
+  %result = scf.if %has_letter -> (offset) {
+    buffer.store.i8 %backslash, %output[%position]
+    %at = index.add %position, %c1 : offset
+    buffer.store.i8 %letter, %output[%at]
+    %after = index.add %position, %c2 : offset
+    scf.yield %after : offset
+  } else {
+    %is_control = scalar.cmpi ult, %byte, %space : i32
+    %written = scf.if %is_control -> (offset) {
+      buffer.store.i8 %backslash, %output[%position]
+      %at_u = index.add %position, %c1 : offset
+      buffer.store.i8 %letter_u, %output[%at_u]
+      %at_0 = index.add %position, %c2 : offset
+      buffer.store.i8 %digit_zero, %output[%at_0]
+      %at_1 = index.add %position, %c3 : offset
+      buffer.store.i8 %digit_zero, %output[%at_1]
+      %high_set = scalar.cmpi uge, %byte, %sixteen : i32
+      %high_bit = scalar.extui %high_set : i1 to i32
+      %high_one = scalar.addi %digit_zero, %high_bit : i32
+      %at_hi = index.add %position, %c4 : offset
+      buffer.store.i8 %high_one, %output[%at_hi]
+      %low = scalar.andi %byte, %fifteen : i32
+      %low_digit = scalar.addi %digit_zero, %low : i32
+      %low_is_letter = scalar.cmpi uge, %low, %ten : i32
+      %low_letter = scalar.addi %letter_offset, %low : i32
+      %low_char = scf.select %low_is_letter, %low_letter, %low_digit : i32
+      %at_lo = index.add %position, %c5 : offset
+      buffer.store.i8 %low_char, %output[%at_lo]
+      %after_escape = index.add %position, %c6 : offset
+      scf.yield %after_escape : offset
+    } else {
+      buffer.store.i8 %byte, %output[%position]
+      %after_byte = index.add %position, %c1 : offset
+      scf.yield %after_byte : offset
+    }
+    scf.yield %written : offset
+  }
+  func.return %result : offset
+}
+
+// Every string of the compact JSON %text decoded (\uXXXX, \/ and surrogate pairs included, by the host codec) and
+// printed again as json.dumps(ensure_ascii=False) prints it. Never longer than the input.
+func.def @json_reescaped(%text: buffer) -> (buffer) {
+  %c0 = index.constant 0 : offset
+  %c1 = index.constant 1 : offset
+  %margin = index.constant 16 : offset
+  %zero64 = scalar.constant 0 : i64
+  %quote = scalar.constant 34 : i32
+  %backslash = scalar.constant 92 : i32
+  %false = scalar.constant false : i1
+  %length = buffer.length %text
+  %twice = index.add %length, %length : offset
+  %capacity = index.add %twice, %margin : offset
+  %output = buffer.alloca<private> align(1) %capacity : buffer
+  %storage = buffer.alloca<private> align(1) %capacity : buffer
+  %final_in, %final_out = scf.while(%in = %c0 : offset, %out = %c0 : offset) -> (offset, offset) {
+    %more = index.cmp ult, %in, %length : offset
+    scf.condition %more, %in, %out : i1, offset, offset
+  } do(%in: offset, %out: offset) {
+    %byte = buffer.load.i8.u %text[%in]
+    %is_quote = scalar.cmpi eq, %byte, %quote : i32
+    %next_in, %next_out = scf.if %is_quote -> (offset, offset) {
+      %begin = index.add %in, %c1 : offset
+      %end, %end_skip = scf.while(%at = %begin : offset, %skip = %false : i1) -> (offset, i1) {
+        %inside = index.cmp ult, %at, %length : offset
+        %open = scf.if %inside -> (i1) {
+          %probe = buffer.load.i8.u %text[%at]
+          %is_close = scalar.cmpi eq, %probe, %quote : i32
+          %plain = scalar.cmpi eq, %skip, %false : i1
+          %closing = scalar.andi %is_close, %plain : i1
+          %not_closing = scalar.cmpi eq, %closing, %false : i1
+          scf.yield %not_closing : i1
+        } else {
+          scf.yield %false : i1
+        }
+        scf.condition %open, %at, %skip : i1, offset, i1
+      } do(%at: offset, %skip: i1) {
+        %probe = buffer.load.i8.u %text[%at]
+        %is_backslash = scalar.cmpi eq, %probe, %backslash : i32
+        %plain = scalar.cmpi eq, %skip, %false : i1
+        %next_skip = scalar.andi %is_backslash, %plain : i1
+        %next_at = index.add %at, %c1 : offset
+        scf.yield %next_at, %next_skip : offset, i1
+      }
+      %string_length = index.sub %end, %begin : offset
+      %begin64 = index.cast %begin : offset to i64
+      %length64 = index.cast %string_length : offset to i64
+      %decoded = func.call @unescape(%text, %begin64, %length64, %storage, %zero64) : (buffer, i64, i64, buffer, i64) -> (i64)
+      %bounded = scalar.assume %decoded [range(%decoded, 0, 9223372036854775807)] : i64
+      %decoded_length = index.cast %bounded : i64 to offset
+      buffer.store.i8 %quote, %output[%out]
+      %body = index.add %out, %c1 : offset
+      %last_k, %body_end = scf.while(%k = %c0 : offset, %o = %body : offset) -> (offset, offset) {
+        %more_bytes = index.cmp ult, %k, %decoded_length : offset
+        scf.condition %more_bytes, %k, %o : i1, offset, offset
+      } do(%k: offset, %o: offset) {
+        %decoded_byte = buffer.load.i8.u %storage[%k]
+        %written = func.call @put_escaped(%output, %o, %decoded_byte) : (buffer, offset, i32) -> (offset)
+        %next_k = index.add %k, %c1 : offset
+        scf.yield %next_k, %written : offset, offset
+      }
+      buffer.store.i8 %quote, %output[%body_end]
+      %closed = index.add %body_end, %c1 : offset
+      %after_string = index.add %end, %c1 : offset
+      scf.yield %after_string, %closed : offset, offset
+    } else {
+      buffer.store.i8 %byte, %output[%out]
+      %copied_in = index.add %in, %c1 : offset
+      %copied_out = index.add %out, %c1 : offset
+      scf.yield %copied_in, %copied_out : offset, offset
+    }
+    scf.yield %next_in, %next_out : offset, offset
+  }
+  %result = func.call @slice(%output, %c0, %final_out) : (buffer, offset, offset) -> (buffer)
+  func.return %result : buffer
+}
+
+// A client's compact tool JSON as the template's tojson would print its strings: only a text holding \u or \/ escapes
+// is rewritten.
+func.def @tool_canonical(%text: buffer) -> (buffer) {
+  %needed = func.call @has_unicode_escape(%text) : (buffer) -> (i1)
+  %result = scf.if %needed -> (buffer) {
+    %rewritten = func.call @json_reescaped(%text) : (buffer) -> (buffer)
+    scf.yield %rewritten : buffer
+  } else {
+    scf.yield %text : buffer
+  }
   func.return %result : buffer
 }
 

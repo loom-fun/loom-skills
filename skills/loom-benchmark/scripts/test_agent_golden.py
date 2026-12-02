@@ -180,9 +180,10 @@ import agent_golden as ag  # noqa: E402
 
 
 def fake_server(respace):
-    """post() of a server whose prompt is 12,143 tokens for compact JSON and 13,100 for spaced JSON unless RESPACE (the fix)."""
-    def post(url, body, path="/v1/chat/completions", compact=False):
-        short = compact and not respace
+    """post() of a server whose prompt is 12,143 tokens for compact or ASCII-escaped JSON and 13,100 for spaced UTF-8 JSON unless
+    RESPACE (the fix)."""
+    def post(url, body, path="/v1/chat/completions", compact=False, ascii=False):
+        short = (compact or ascii) and not respace
         if path.endswith("input_tokens"):
             return {"input_tokens": 12143 if short else 13100}
         return {"choices": [{"message": {"content": "other" if short else "calling", "tool_calls": []}, "finish_reason": "stop"}],

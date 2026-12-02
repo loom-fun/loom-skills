@@ -49,9 +49,10 @@ Kernel inventory:
 - text only (image content parts are rejected; text parts are joined).
 
 **Chat policy facts (control.loom):**
-- Tools follow the template exactly (verified by `chat_probe.py`). Tool definitions are compacted
-  and re-spaced like Jinja `tojson` (`json.dumps` defaults), so the prompt does not depend on the
-  client's JSON whitespace (the OpenAI SDK sends compact JSON); `agent_golden.py` sends both.
+- Tools follow the template exactly (verified by `chat_probe.py`). Tool definitions are compacted,
+  their string escapes decoded and re-spaced like Jinja `tojson` (`json.dumps(ensure_ascii=False)`), so the prompt
+  does not depend on the client's JSON whitespace or escapes (the OpenAI SDK sends compact JSON, `requests`
+  `\uXXXX`-escaped); `agent_golden.py` sends every serialization. Flash-Next's chat.loom does the same.
 - Hermes-JSON calls are parsed in source without a JSON parser, so a malformed call never fails
   the request: its arguments go back as generated for the harness to handle. Qwen-XML and GLM
   calls go through the host `tools.parse_xml` codec (a malformed XML frame fails the request; a

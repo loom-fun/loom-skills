@@ -568,8 +568,8 @@ def patch_tools_compact(text):
     """control.loom for templates that print each tool definition as compact JSON (tojson with separators ',' ':';
     chat.tools_compact): tool_printed compacts it with the host json codec. Without the field control.loom is unchanged."""
     assert not chat.get("tools_indent"), "tools_compact with tools_indent"
-    return sub(text, "  %spaced = func.call @json_spaced(%compacted) : (buffer) -> (buffer)\n  func.return %spaced : buffer\n",
-               "  func.return %compacted : buffer\n")
+    return sub(text, "  %spaced = func.call @json_spaced(%canonical) : (buffer) -> (buffer)\n  func.return %spaced : buffer\n",
+               "  func.return %canonical : buffer\n")
 
 
 def patch_default_system_tools(text):
@@ -679,7 +679,7 @@ def patch_json_chat(text):
   %kept = scalar.andi %state, %mask : i64
 """)
     if chat.get("tools_indent"):   # tools printed like tojson(indent=N): compacted, then re-indented
-        text = sub(text, "  %spaced = func.call @json_spaced(%compacted) : (buffer) -> (buffer)\n  func.return %spaced : buffer\n", """  %indented = func.call @json_indent(%compacted) : (buffer) -> (buffer)
+        text = sub(text, "  %spaced = func.call @json_spaced(%canonical) : (buffer) -> (buffer)\n  func.return %spaced : buffer\n", """  %indented = func.call @json_indent(%canonical) : (buffer) -> (buffer)
   func.return %indented : buffer
 """)
     if chat.get("tool_content_json"):   # tool results printed as JSON strings (tojson), untrimmed

@@ -18,6 +18,7 @@ usage: python chat_probe.py TEMPLATE_SOURCE [OUT.json]
 """
 import datetime
 import json
+import re
 import sys
 
 import jinja2
@@ -729,15 +730,54 @@ def json_spaced(text):
     return "".join(out)
 
 
-def print_tool(tool, seps, indent):
-    """One tool definition as control.loom prints it: the request's JSON is compacted (the host json codec) and then re-spaced
-    like tojson, kept compact (tools_compact) or re-indented (tools_indent), so the prompt does not depend on the whitespace
-    the client sent (the OpenAI SDK sends compact JSON, requests/json.dumps spaced). Equals json.dumps(tool, ensure_ascii=False,
-    separators=seps, indent=indent), which verify() checks against the template."""
-    compact = json.dumps(tool, ensure_ascii=False, separators=(",", ":"))
+def compact_text(text):
+    """Python twin of the host json codec's compact: whitespace outside strings dropped, string bytes (escapes included) kept."""
+    out, inside, escape = [], False, False
+    for ch in text:
+        if inside:
+            out.append(ch)
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                inside = False
+        elif ch == '"':
+            inside = True
+            out.append(ch)
+        elif ch not in " \t\r\n":
+            out.append(ch)
+    return "".join(out)
+
+
+def canonical_text(text):
+    """Python twin of control.loom's @tool_canonical: every string decoded (\\uXXXX, \\/, surrogate pairs) and printed again as
+    json.dumps(ensure_ascii=False) prints it, so a client that escapes non-ASCII (requests json=, httpx < 0.28, .NET) prompts like
+    one that does not."""
+    return re.sub(r'"(?:[^"\\]|\\.)*"', lambda m: json.dumps(json.loads(m.group(0)), ensure_ascii=False), text)
+
+
+def print_tool_text(text, seps, indent):
+    """One tool definition as control.loom prints it from the client's JSON TEXT, whatever its whitespace and escapes (the OpenAI SDK
+    sends compact UTF-8, requests/json.dumps spaced ASCII-escaped): compacted (host json codec), strings canonicalized, then re-spaced
+    like tojson, kept compact (tools_compact) or re-indented (tools_indent)."""
+    canonical = canonical_text(compact_text(text))
     if indent:
-        return json.dumps(json.loads(compact), ensure_ascii=False, indent=indent)
-    return compact if seps else json_spaced(compact)
+        return json.dumps(json.loads(canonical), ensure_ascii=False, indent=indent)
+    return canonical if seps else json_spaced(canonical)
+
+
+def print_tool(tool, seps, indent):
+    """print_tool_text of the tool as the OpenAI SDK sends it."""
+    return print_tool_text(json.dumps(tool, ensure_ascii=False, separators=(",", ":")), seps, indent)
+
+
+def client_serializations(tool):
+    """The tool as clients serialize it: json.dumps spaced + ASCII-escaped (requests json=, httpx < 0.28), spaced UTF-8, compact
+    ASCII-escaped (.NET), compact UTF-8 (httpx >= 0.28, the OpenAI SDK), and indented with escaped slashes."""
+    return [json.dumps(tool), json.dumps(tool, ensure_ascii=False), json.dumps(tool, separators=(",", ":")),
+            json.dumps(tool, ensure_ascii=False, separators=(",", ":")),
+            json.dumps(tool, indent=2).replace("/", "\\/")]
 
 
 def simulate(chat, messages, tools=None, gen=False, enable_thinking=None, reasoning_effort=None):
@@ -918,7 +958,7 @@ TYPED_CALL = {"name": "get_weather", "arguments": {"city": "O'Hare \\ \"x\"\nlin
 # Strings holding the JSON separators, quotes, backslashes and non-ASCII text: the client's whitespace must not leak into
 # them and the re-spacing must not touch them (tojson prints them as is, ensure_ascii off).
 AWKWARD_TOOLS = [
-    {"type": "function", "function": {"name": "lookup", "description": 'Find "a, b: c" in \\ paths, caf\u00e9 \u4e2d\u6587 \U0001f600, \\" end',
+    {"type": "function", "function": {"name": "lookup", "description": 'Find "a, b: c" in \\ paths, caf\u00e9 \u4e2d\u6587 \U0001f600 \u2014 end/path\ttab\n\x01 \\"',
      "parameters": {"type": "object", "properties": {"z,key": {"type": "string", "description": "x:y, z"},
                                                     "a": {"type": "array", "items": {"enum": ["p,q", "r:s", ""]}}},
                     "required": ["z,key"]}}},
@@ -957,6 +997,16 @@ def verify(template_text, chat, bos="", eos=""):
                                             {"role": "user", "content": [{"type": "text", "text": "And?"}]}], None))
     if chat.get("tools_format") == "xml":
         extra.append(("typed tool declarations", [{"role": "user", "content": "Edit it"}], TYPED_TOOLS))
+    if chat["call_format"] != "none":
+        seps = (",", ":") if chat.get("tools_compact") else None
+        for tool in AWKWARD_TOOLS + TOOLS:
+            want = json.dumps(tool["function"] if chat.get("tools_function_only") else tool, ensure_ascii=False, separators=seps,
+                              indent=chat.get("tools_indent"))
+            bad = [i for i, ser in enumerate(client_serializations(tool["function"] if chat.get("tools_function_only") else tool))
+                   if print_tool_text(ser, seps, chat.get("tools_indent")) != want]
+            if chat.get("tools_format") != "xml":
+                results.append((f"tool JSON from every client serialization ({tool['function']['name']})", not bad,
+                                "exact" if not bad else f"serializations {bad} print differently"))
     for name, msgs, tools in CONVERSATIONS + extra:
         for kw in ({},) if chat["thinking"] != "toggle" else ({"enable_thinking": True}, {"enable_thinking": False}):
             label = name + (f" (enable_thinking={kw['enable_thinking']})" if kw else "")
