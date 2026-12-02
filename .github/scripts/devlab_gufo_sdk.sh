@@ -95,4 +95,38 @@ PY
     rm -rf "$GUFO_MODELS_DIR"
   done
 done
+# ---- checkpoint images (cand, first model of the shard): --cache-disk, a long prompt, restart, the same prompt again
+m=${models[0]}; d=$O/${m#*/}/cand-cachedisk; mkdir -p "$d"; export GUFO_MODELS_DIR=$W/models-cand; rm -rf "$GUFO_MODELS_DIR" "$W/cachedisk"
+mkdir -p "$GUFO_MODELS_DIR" "$W/cachedisk"; status=ok
+nixrun 0 "$W/gufo-cand/bin/gufo model install $m" > "$d/install.log" 2>&1 || status=install_failed
+for pass in 1 2; do
+  [ $status = ok ] || break
+  NAME=gufo-sdk-serve nixrun 1 "$W/gufo-cand/bin/gufo serve llm --model $m --host 127.0.0.1 --port $port --cache-disk $W/cachedisk $args" > "$d/serve_$pass.log" 2>&1 &
+  spid=$!; up=0
+  for _ in $(seq 1 900); do curl -fsS "http://127.0.0.1:$port/health" >/dev/null 2>&1 && { up=1; break; }; kill -0 $spid 2>/dev/null || break; sleep 2; done
+  if [ $up = 1 ]; then
+    python3 - "http://127.0.0.1:$port" "$doc" "$d/pass_$pass.json" <<'PY' || status=request_failed
+import json, sys, time, urllib.request
+base, doc, out = sys.argv[1:]
+mid = json.load(urllib.request.urlopen(base + "/v1/models"))["data"][0]["id"]
+body = {"model": mid, "temperature": 0, "max_tokens": 32, "messages": [{"role": "user", "content": open(doc).read() + "\n\nSummarize the document in one sentence."}]}
+t = time.perf_counter()
+r = json.load(urllib.request.urlopen(urllib.request.Request(base + "/v1/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"}), timeout=1200))
+json.dump({"s": time.perf_counter() - t, "text": r["choices"][0]["message"].get("content"), "usage": r.get("usage")}, open(out, "w"))
+PY
+    sleep 5   # let the checkpoint reach the disk
+  else status=serve_failed; fi
+  docker kill gufo-sdk-serve >/dev/null 2>&1; wait $spid 2>/dev/null; sleep 3
+done
+python3 - "$d" "$m" "$dev" "$status" >> "$O/results.jsonl" <<'PY'
+import json, os, sys
+d, m, dev, status = sys.argv[1:]
+p = [json.load(open(os.path.join(d, f"pass_{i}.json"))) if os.path.exists(os.path.join(d, f"pass_{i}.json")) else None for i in (1, 2)]
+row = {"model": m, "variant": "cand-cachedisk", "device": dev, "status": status}
+if all(p):
+    row.update(same_text=p[0]["text"] == p[1]["text"], first_s=round(p[0]["s"], 2), restart_s=round(p[1]["s"], 2), usage=p[1]["usage"])
+print(json.dumps(row))
+PY
+tail -1 "$O/results.jsonl"; rm -rf "$GUFO_MODELS_DIR" "$W/cachedisk"
+
 python3 "$here/gufo_sdk_summary.py" "$O/results.jsonl" > "$O/summary.md"; cat "$O/summary.md"

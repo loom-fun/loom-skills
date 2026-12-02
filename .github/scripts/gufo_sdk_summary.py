@@ -6,6 +6,8 @@ import json
 import sys
 
 rows = [json.loads(line) for p in sys.argv[1:] for line in open(p) if line.strip()]
+cache = [r for r in rows if r["variant"] == "cand-cachedisk"]
+rows = [r for r in rows if r["variant"] != "cand-cachedisk"]
 by = {}
 for r in rows:
     by.setdefault((r["device"], r["model"]), {})[r["variant"]] = r
@@ -35,3 +37,8 @@ for (dev, m), v in sorted(by.items()):
     same = "-" if not (bt and ct) else f"{sum(x == y for x, y in zip(bt, ct))}/{len(ct)}"
     print(f"| {dev} | {m.split('/')[-1]} | {b.get('status', '-')} {b.get('rev', '')} | {c.get('status', '-')} {c.get('rev', '')} | {cs} | "
           f"{cell(b, c, 'decode')} | {cell(b, c, 'prefill')} | {cell(b, c, 'c4')} | {same} |")
+
+if cache:
+    print("\n| device | model | --cache-disk restart | same text | first request s | after restart s |\n|---|---|---|---|---|---|")
+    for r in sorted(cache, key=lambda r: (r["device"], r["model"])):
+        print(f"| {r['device']} | {r['model'].split('/')[-1]} | {r['status']} | {r.get('same_text', '-')} | {r.get('first_s', '-')} | {r.get('restart_s', '-')} |")

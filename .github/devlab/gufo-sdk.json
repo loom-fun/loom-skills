@@ -2,7 +2,7 @@
  "_comment": "Gufo Loom SDK bump check (devlab-gufo-sdk.yml): every production loom-fun LLM qualified on the GPU, served by Gufo main (base: its Loom SDK, the package's matching v<sdk> tag) and by the candidate (cand), each through `gufo model install` + `gufo serve llm`. Both: bench.py (decode, prefill, 4 streams); cand: conformance.py (--logits when the package loads with logits).",
  "variants": {
   "base": "gufo-org/gufo@e172a00f08e41547da9bcdaecf5134c56cbd0eaa",
-  "cand": "jeremyfowers/gufo@d660afc70c3785c44420fa1a6e36af91234bc8b3"
+  "cand": "jeremyfowers/gufo@88f8dcc70688583f2873ca9fd44d3e7b6f6eefbd"
  },
  "devices": {
   "strix-halo": {
