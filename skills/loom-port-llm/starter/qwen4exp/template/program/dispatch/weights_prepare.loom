@@ -12,3 +12,15 @@ command.def public @flash_next_prepare_q8() launch(%weight: buffer) {
   kernel.launch @flash_next_prepare_q8_channels[%inputs, %outputs](%inputs, %weight) : [index, index](index, buffer)
   command.return
 }
+
+// In-place BF16 packing of BF16-exact F32 coefficient rows (2560 wide). The
+// model policy supplies the row count; the binding keeps the checkpoint extent.
+config.decl @flash_next.prepare_rows : %value: index where [range(%value, 1, 512)]
+
+kernel.decl @flash_next_prepare_bf16_rows(%configured_rows: index) launch(%weight: buffer)
+
+command.def public @flash_next_prepare_bf16() launch(%weight: buffer) {
+  %rows = config.get @flash_next.prepare_rows : index
+  kernel.launch @flash_next_prepare_bf16_rows[%rows](%weight) : [index](buffer)
+  command.return
+}

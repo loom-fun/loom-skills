@@ -98,6 +98,28 @@ def check(cfg):
                  + "\n  ".join(bad[:40]) + ("\n  ..." if len(bad) > 40 else ""))
 
 
+# F32 tensors the templates pack to BF16 in place at load (program/weights.loom, flash_next_prepare_bf16): exact only
+# when every value is BF16-representable (the low 16 bits of each F32 are zero), which build() checks on the data.
+BF16_PACKED = re.compile(r"blk\.\d+\.(ffn_gate_inp|ffn_gate_inp_shexp|ssm_alpha|ssm_beta)\.weight")
+
+
+def check_bf16_packed(paths):
+    """Exit when a tensor program/weights.loom packs to BF16 has a value BF16 cannot hold (the packing truncates)."""
+    import gguf
+    import numpy as np
+    bad = []
+    for path in paths:
+        for t in gguf.GGUFReader(path).tensors:
+            if BF16_PACKED.fullmatch(t.name):
+                if t.tensor_type != gguf.GGMLQuantizationType.F32:
+                    bad.append(f"{t.name}: {t.tensor_type.name} (templates: F32)")
+                elif np.any(np.asarray(t.data).view(np.uint32) & 0xFFFF):
+                    bad.append(f"{t.name}: not BF16-exact")
+    if bad:
+        sys.exit("qwen4exp generator: weights.loom packs these F32 tensors to BF16 at load, which would round them:\n  "
+                 + "\n  ".join(bad[:40]))
+
+
 def config_loom(cfg):
     """program/config.loom with the checkpoint's PLE hash constants (the rest of the file is the template's)."""
     meta = cfg["arch_meta"]
@@ -111,7 +133,13 @@ def config_loom(cfg):
     block = "\n".join(lines)
     start = text.index("config.def @flash_next.ple.eos")
     end = text.index("\n// ", start)   # the next commented definition after the PLE block
-    return text[:start] + block + text[end:]
+    text = text[:start] + block + text[end:]
+    if "expert_prefill" in cfg:   # routed-expert prefill design (kernel/expert_matrix.loom): 0 original, 1/2 lane-resident
+        design = int(cfg["expert_prefill"])
+        if design not in (0, 1, 2):
+            sys.exit(f"qwen4exp: expert_prefill must be 0, 1 or 2, not {design}")
+        text = re.sub(r"(config\.def @flash_next\.expert_prefill = )\d+", rf"\g<1>{design}", text)
+    return text
 
 
 def tensor_bytes(t):
@@ -184,6 +212,7 @@ def build(a, cfg, tokenizer):
     check(cfg)
     gguf_dir = os.path.dirname(os.path.abspath(cfg["gguf"]))
     meta, mtp, mmproj = meta_for(cfg, gguf_dir)
+    check_bf16_packed(catalog.split_parts(os.path.abspath(cfg["gguf"])) + ([mtp] if mtp else []))
     files = {"model": [os.path.basename(p) for p in catalog.split_parts(os.path.abspath(cfg["gguf"]))],
              "draft": [os.path.basename(mtp)] if mtp else [], "vision": [os.path.basename(mmproj)] if mmproj else []}
 

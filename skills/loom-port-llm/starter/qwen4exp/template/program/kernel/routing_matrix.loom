@@ -33,9 +33,11 @@ func.def inline @route_matrix_publish(%capacity: index, %token: index, %column: 
   func.return
 }
 
-// Each 64x64 tile contracts original F32 router weights against BF16 inputs.
+// Each 64x64 tile contracts BF16-exact router weights (packed to BF16 at load,
+// F32 row pitch kept: weights_prepare.loom) against BF16 inputs.
 // A 256-thread group stages K32 panels in LDS; each thread accumulates four
-// rows by four columns in F32. The 33-element input pitch separates banks,
+// rows by four columns in F32; weights widen to F32 exactly when staged, so
+// products and sums match the original F32 parameters. The 33-element input pitch separates banks,
 // and transposed weight staging makes four-column reads contiguous. No
 // parameter transpose, activation quantization, or decoded weight bank is used.
 //
@@ -86,8 +88,8 @@ kernel.def target(@flash_next_route_tile_wave32) @route_project_tile(%active_row
     %staged_input = buffer.view %input_storage[%origin] : buffer -> view<64x33xf32>
     %staged_weight = buffer.view %weight_storage[%origin] : buffer -> view<32x64xf32>
     %inputs = buffer.view %input[%origin] : buffer -> view<[%capacity]x2560xbf16>
-    %weights = buffer.view %route_weight[%origin] : buffer -> view<512x2560xf32>
-    %shared = buffer.view %shared_weight[%origin] : buffer -> view<2560xf32>
+    %weights = buffer.view %route_weight[%origin] : buffer -> view<512x5120xbf16>
+    %shared = buffer.view %shared_weight[%origin] : buffer -> view<2560xbf16>
     %copy_row = index.div %thread, %c4 : index
     %copy_packet = index.rem %thread, %c4 : index
     %copy_k = index.mul %copy_packet, %c8 : index
@@ -114,11 +116,13 @@ kernel.def target(@flash_next_route_tile_wave32) @route_project_tile(%active_row
       vector.store %selected, %staged_input[%copy_row, %copy_k] : vector<8xf32>, view<64x33xf32>
       %loaded_weight = scf.if %weight_live -> (vector<8xf32>) {
         %bounded = index.assume %weight_row [range(%weight_row, 0, 511)] : index
-        %values = vector.load %weights[%bounded, %source_k] : view<512x2560xf32> -> vector<8xf32>
+        %packed_values = vector.load %weights[%bounded, %source_k] : view<512x5120xbf16> -> vector<8xbf16>
+        %values = vector.extf %packed_values : vector<8xbf16> to vector<8xf32>
         scf.yield %values : vector<8xf32>
       } else {
         %values = scf.if %shared_row -> (vector<8xf32>) {
-          %stored = vector.load %shared[%source_k] : view<2560xf32> -> vector<8xf32>
+          %packed_stored = vector.load %shared[%source_k] : view<2560xbf16> -> vector<8xbf16>
+          %stored = vector.extf %packed_stored : vector<8xbf16> to vector<8xf32>
           scf.yield %stored : vector<8xf32>
         } else {
           scf.yield %inactive_values : vector<8xf32>

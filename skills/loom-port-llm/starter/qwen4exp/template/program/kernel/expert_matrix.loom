@@ -68,6 +68,45 @@ func.decl @expert_block_gate(%q8: i1, %q5: i1, %input: buffer, %tasks: buffer, %
 
 func.decl @expert_down_stream(%q8: i1, %input: buffer, %tasks: buffer, %weight: buffer, %output: buffer)
 
+func.decl @expert_lane_gate(%q8: i1, %q5: i1, %one_lane: i1, %input: buffer, %tasks: buffer, %weight: buffer, %up_weight: buffer, %output: buffer)
+
+func.decl @expert_lane_down(%q8: i1, %one_lane: i1, %input: buffer, %tasks: buffer, %weight: buffer, %output: buffer)
+
+// Routed-expert prefill design for 128-row records: 0 keeps the BF16 hidden
+// rows and LDS-staged down weights (@expert_block_gate, @expert_down_stream);
+// 1 and 2 use the lane-resident pair (@expert_lane_gate, @expert_lane_down)
+// with F16 hidden rows, 2 with the gfx1151 single-reading-lane exchange.
+// Gate and down of one record table always use the same design.
+config.decl @flash_next.expert_prefill : %value: index where [range(%value, 0, 2)]
+
+func.def inline @expert_prefill_gate(%q8: i1, %q5: i1, %input: buffer, %tasks: buffer, %weight: buffer, %up_weight: buffer, %output: buffer) {
+  %design = config.get @flash_next.expert_prefill : index
+  %c0 = index.constant 0 : index
+  %c2 = index.constant 2 : index
+  %original = index.cmp eq, %design, %c0 : index
+  scf.if %original {
+    func.call @expert_block_gate(%q8, %q5, %input, %tasks, %weight, %up_weight, %output) : (i1, i1, buffer, buffer, buffer, buffer, buffer)
+  } else {
+    %one_lane = index.cmp eq, %design, %c2 : index
+    func.call @expert_lane_gate(%q8, %q5, %one_lane, %input, %tasks, %weight, %up_weight, %output) : (i1, i1, i1, buffer, buffer, buffer, buffer, buffer)
+  }
+  func.return
+}
+
+func.def inline @expert_prefill_down(%q8: i1, %input: buffer, %tasks: buffer, %weight: buffer, %output: buffer) {
+  %design = config.get @flash_next.expert_prefill : index
+  %c0 = index.constant 0 : index
+  %c2 = index.constant 2 : index
+  %original = index.cmp eq, %design, %c0 : index
+  scf.if %original {
+    func.call @expert_down_stream(%q8, %input, %tasks, %weight, %output) : (i1, buffer, buffer, buffer, buffer)
+  } else {
+    %one_lane = index.cmp eq, %design, %c2 : index
+    func.call @expert_lane_down(%q8, %one_lane, %input, %tasks, %weight, %output) : (i1, i1, buffer, buffer, buffer, buffer)
+  }
+  func.return
+}
+
 // Exchange half-wave register payloads to replicate both halves of a native
 // wave32 RHS fragment. The packed gate/up and down schedules share this map.
 func.def public inline @expert_fragment_pair(%own: vector<8xi32>, %second_half: i1) -> (vector<8xi32>, vector<8xi32>) {
@@ -501,33 +540,33 @@ template.def<@flash_next.expert_schedule> device @expert_schedule_down_q8_64(%co
 template.def<@flash_next.expert_schedule> device @expert_schedule_gate_q4k_128(%contraction: index, %format: index, %rows: index, %input: buffer, %tasks: buffer, %weight: buffer, %up_weight: buffer, %output: buffer) where [eq(%contraction, 0), eq(%format, 2), eq(%rows, 128)] {
   %q8 = scalar.constant false : i1
   %q5 = scalar.constant false : i1
-  func.call @expert_block_gate(%q8, %q5, %input, %tasks, %weight, %up_weight, %output) : (i1, i1, buffer, buffer, buffer, buffer, buffer)
+  func.call @expert_prefill_gate(%q8, %q5, %input, %tasks, %weight, %up_weight, %output) : (i1, i1, buffer, buffer, buffer, buffer, buffer)
   template.return
 }
 
 template.def<@flash_next.expert_schedule> device @expert_schedule_gate_q5k_128(%contraction: index, %format: index, %rows: index, %input: buffer, %tasks: buffer, %weight: buffer, %up_weight: buffer, %output: buffer) where [eq(%contraction, 0), eq(%format, 3), eq(%rows, 128)] {
   %q8 = scalar.constant false : i1
   %q5 = scalar.constant true : i1
-  func.call @expert_block_gate(%q8, %q5, %input, %tasks, %weight, %up_weight, %output) : (i1, i1, buffer, buffer, buffer, buffer, buffer)
+  func.call @expert_prefill_gate(%q8, %q5, %input, %tasks, %weight, %up_weight, %output) : (i1, i1, buffer, buffer, buffer, buffer, buffer)
   template.return
 }
 
 template.def<@flash_next.expert_schedule> device @expert_schedule_gate_q8_128(%contraction: index, %format: index, %rows: index, %input: buffer, %tasks: buffer, %weight: buffer, %up_weight: buffer, %output: buffer) where [eq(%contraction, 0), eq(%format, 0), eq(%rows, 128)] {
   %q8 = scalar.constant true : i1
   %q5 = scalar.constant false : i1
-  func.call @expert_block_gate(%q8, %q5, %input, %tasks, %weight, %up_weight, %output) : (i1, i1, buffer, buffer, buffer, buffer, buffer)
+  func.call @expert_prefill_gate(%q8, %q5, %input, %tasks, %weight, %up_weight, %output) : (i1, i1, buffer, buffer, buffer, buffer, buffer)
   template.return
 }
 
 template.def<@flash_next.expert_schedule> device @expert_schedule_down_q51_128(%contraction: index, %format: index, %rows: index, %input: buffer, %tasks: buffer, %weight: buffer, %up_weight: buffer, %output: buffer) where [eq(%contraction, 1), eq(%format, 1), eq(%rows, 128)] {
   %q8 = scalar.constant false : i1
-  func.call @expert_down_stream(%q8, %input, %tasks, %weight, %output) : (i1, buffer, buffer, buffer, buffer)
+  func.call @expert_prefill_down(%q8, %input, %tasks, %weight, %output) : (i1, buffer, buffer, buffer, buffer)
   template.return
 }
 
 template.def<@flash_next.expert_schedule> device @expert_schedule_down_q8_128(%contraction: index, %format: index, %rows: index, %input: buffer, %tasks: buffer, %weight: buffer, %up_weight: buffer, %output: buffer) where [eq(%contraction, 1), eq(%format, 0), eq(%rows, 128)] {
   %q8 = scalar.constant true : i1
-  func.call @expert_down_stream(%q8, %input, %tasks, %weight, %output) : (i1, buffer, buffer, buffer, buffer)
+  func.call @expert_prefill_down(%q8, %input, %tasks, %weight, %output) : (i1, buffer, buffer, buffer, buffer)
   template.return
 }
 
