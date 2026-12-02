@@ -3,8 +3,8 @@
 usage: python lemoncheck.py OUTDIR
 Phases (all recorded in OUTDIR/result.json, logs next to it):
   A. stock catalog, filtering on: system-info, `lemonade pull` of the Gufo and Loom rows (does the filter reject?)
-  B. catalog variants, filtering on: Loom row + min_resident_gb 33; Loom row with size 100 (filter verdict only)
-  C. filtering off: pull, load and chat with Qwen3.8-Flash-Next-Loom; sample free RAM during the load
+  C. filtering off: pull, load and chat with Qwen3.8-Flash-Next-Loom; sample free RAM and GPU memory (adapter totals and
+     loom-serve's own dedicated/shared GPU memory, Windows GPU perf counters) during load and after chat -> min_resident_gb
 """
 import json
 import os
@@ -50,6 +50,25 @@ def http(path, body=None, timeout=60, method=None):
 def ps(cmd):
     return subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", cmd],
                           capture_output=True, text=True, timeout=120).stdout.strip()
+
+
+GPU_PS = r"""
+$o = @{}
+foreach ($c in (Get-Counter '\GPU Adapter Memory(*)\Dedicated Usage','\GPU Adapter Memory(*)\Shared Usage' -ErrorAction SilentlyContinue).CounterSamples) { $o['adapter ' + $c.Path.Split('\')[-2] + ' ' + $c.Path.Split('\')[-1]] = [math]::Round($c.CookedValue / 1GB, 2) }
+$p = Get-Process loom-serve -ErrorAction SilentlyContinue | Select -First 1
+if ($p) {
+  $o['loom_serve_private_gb'] = [math]::Round($p.PrivateMemorySize64 / 1GB, 2); $o['loom_serve_ws_gb'] = [math]::Round($p.WorkingSet64 / 1GB, 2)
+  foreach ($c in (Get-Counter "\GPU Process Memory(pid_$($p.Id)*)\Dedicated Usage","\GPU Process Memory(pid_$($p.Id)*)\Shared Usage","\GPU Process Memory(pid_$($p.Id)*)\Total Committed" -ErrorAction SilentlyContinue).CounterSamples) { $k = 'loom_serve ' + $c.Path.Split('\')[-1]; $o[$k] = [math]::Round(($o[$k] + $c.CookedValue / 1GB), 2) }
+}
+$o | ConvertTo-Json -Compress
+"""
+
+
+def gpu_mem():
+    try:
+        return json.loads(ps(GPU_PS) or "{}")
+    except Exception as e:
+        return {"err": repr(e)}
 
 
 def free_gb():
@@ -150,13 +169,6 @@ if start("stock"):
     start("stock2")
     filter_verdict("A_pull_loom_stock", LOOM)
 
-# ---- B. catalog variants (filter verdict only)
-for tag, patch in [("B_loom_min_resident_33", {"min_resident_gb": 33.0}), ("B_loom_size_100", {"size": 100.0})]:
-    catalog({LOOM: patch})
-    if start(tag):
-        filter_verdict(tag, LOOM)
-catalog({})
-
 # ---- C. filtering off: pull, load, chat
 if start("nofilter"):
     rec("C_config_set", **cli(["config", "set", "disable_model_filtering=true"], timeout=60))
@@ -168,7 +180,7 @@ if start("nofilter"):
 
     def sampler():
         while not done.is_set():
-            samples.append((round(time.time() - t0), free_gb()))
+            samples.append((round(time.time() - t0), free_gb(), gpu_mem()))
             done.wait(10)
 
     t0 = time.time()
@@ -177,6 +189,7 @@ if start("nofilter"):
         st, body = http("/api/v1/load", {"model_name": LOOM}, timeout=3600)
     except Exception as e:
         st, body = "exc", repr(e)
+    rec("C_gpu_mem_after_load", **gpu_mem())
     rec("C_load_loom", status=st, s=round(time.time() - t0), body=body[-3000:])
     if st == 200:
         t1 = time.time()
@@ -187,6 +200,7 @@ if start("nofilter"):
         except Exception as e:
             st2, body2 = "exc", repr(e)
         rec("C_chat_loom", status=st2, s=round(time.time() - t1), body=body2[-3000:])
+        rec("C_gpu_mem_after_chat", **gpu_mem())
         rec("C_health_loaded", body=http("/api/v1/health", timeout=30)[1][-2000:])
     done.set()
     R["C_free_ram_gb_samples"] = samples
