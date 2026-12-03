@@ -163,6 +163,47 @@ class RepeatReference(unittest.TestCase):
         self.assertEqual(list(c.values()), [True, True])
 
 
+class PieceTok:
+    """Pieces 10 'a', 11 ' a', 12 ' ', 13 'b'; encode takes the longest piece."""
+    PIECES = {10: "a", 11: " a", 12: " ", 13: "b"}
+
+    def decode(self, ids, skip_special_tokens=False):
+        return "".join(self.PIECES[i] for i in ids)
+
+    def encode(self, text):
+        out = []
+        while text:
+            i = max((k for k, v in self.PIECES.items() if text.startswith(v)), key=lambda k: len(self.PIECES[k]))
+            out.append(i)
+            text = text[len(self.PIECES[i]):]
+        return out
+
+
+class PiecePkg:
+    tok = PieceTok()
+    cfg = {}
+    ids = staticmethod(PieceTok().encode)
+
+
+@unittest.skipIf(sc is None, "sampling_check needs requests")
+class SplitToken(unittest.TestCase):
+    def test_a_token_that_only_starts_looms_goes_one_back(self):
+        # the reference writes "a", " ", then "b"; Loom writes "a a": its second token is ' a', not the reference's ' '
+        bodies = []
+
+        def fake(url, body, pkg=None, salt=""):
+            bodies.append(body)
+            return {"completion_probabilities": [{"top_probs": [{"id": 12, "prob": 0.5}, {"id": 11, "prob": 0.3}]}]}
+        old, sc.llama_completion = sc.llama_completion, fake
+        try:
+            gap, pending = sc.penalized_tie(Args(), PiecePkg(), [7], "a a", [10, 12, 13], 2, 2.0)
+        finally:
+            sc.llama_completion = old
+        self.assertEqual(bodies[0]["prompt"], [7, 10])
+        self.assertFalse(pending)
+        self.assertAlmostEqual(gap, 0.5108, places=3)
+
+
 class ByteTok:
     """Byte-fallback tokens: 1 = ' apple', 2 and 3 = the first two and last two bytes of an emoji, 9 = end of turn."""
     BYTES = {1: b" apple", 2: "🍎".encode()[:2], 3: "🍎".encode()[2:], 4: b" ok"}
