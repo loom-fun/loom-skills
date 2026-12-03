@@ -224,22 +224,25 @@ ESC = ag2.ascii_escaped_calls(RAW, "")
 fp = FakeP()
 for name, completion, want in (("the reply wrote the decoded character (as many tokens as the raw rebuild)", len(RAW), []),
                                ("the reply wrote the escape (as many tokens as the escaped spelling)", len(ESC), [ESC])):
-    got = ag2.escaped_alternatives(fp, RAW, completion)
+    got = ag2.escaped_alternatives(fp, RAW, completion, (0, 1))
     ok = got == want
     print("ok  " if ok else "FAIL", "escaped alternative:", name, "->", bool(got))
     bad += not ok
 # End to end: llama.cpp's golden (cut at Loom's completion_tokens) wrote the escape; Loom wrote the decoded character.
 golden = fp.ids(ESC)[:len(RAW)]
-alts = ag2.escaped_alternatives(fp, RAW, len(RAW))
+alts = ag2.escaped_alternatives(fp, RAW, len(RAW), (0, 1))
 _, _, d = ag2.choose_rebuild(fp, RAW, alts, golden, [])
 ok = d is not None
 print("ok  " if ok else "FAIL", "a raw reply against an escaped golden still diverges ->", d and d[0])
 bad += not ok
 golden = fp.ids(ESC)
-alts = ag2.escaped_alternatives(fp, RAW, len(ESC))
+alts = ag2.escaped_alternatives(fp, RAW, len(ESC), (0, 1))
 _, _, d = ag2.choose_rebuild(fp, RAW, alts, golden, [])
 ok = d is None
 print("ok  " if ok else "FAIL", "an escaped reply against an escaped golden matches ->", d)
+bad += not ok
+ok = ag2.escaped_alternatives(fp, RAW, len(ESC) + 2, (2,)) == [ESC] and not ag2.escaped_alternatives(fp, RAW, len(RAW) + 2, (2,))
+print("ok  " if ok else "FAIL", "escaped alternative with the structural overhead of the plain ASCII turns")
 bad += not ok
 
 sys.exit(1 if bad else 0)

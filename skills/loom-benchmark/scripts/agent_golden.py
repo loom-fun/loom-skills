@@ -171,16 +171,16 @@ def ascii_escaped_calls(raw, marker):
     return raw[:start] + tail
 
 
-def escaped_alternatives(P, raw, completion_tokens):
-    """The ASCII-escaped spelling of RAW's tool calls, as a list for choose_rebuild, only when it can be what Loom generated: its token
-    count equals the completion_tokens Loom reports (one less when the stop token is not counted in the text). The golden is cut at
-    Loom's completion_tokens and text_divergence compares only the overlap, so a longer spelling would hide a divergence of a reply
-    that really wrote the decoded characters (it is shorter in tokens)."""
+def escaped_alternatives(P, raw, completion_tokens, overheads=(0, 1)):
+    """The ASCII-escaped spelling of RAW's tool calls, as a list for choose_rebuild, only when it can be what Loom generated: the
+    tokens Loom generated beyond that spelling must be the structural ones (special tokens the rebuild omits: a stop token, a
+    call tag), as many as OVERHEADS says for turns that matched the golden with plain ASCII text. The golden is cut at Loom's
+    completion_tokens and text_divergence compares only the overlap, so a longer spelling would hide a divergence of a reply that
+    really wrote the decoded characters (which is shorter in tokens)."""
     escaped = ascii_escaped_calls(raw, P.chat.get("call_marker") or "")
     if escaped == raw:
         return []
-    n = len(P.ids(escaped))
-    return [escaped] if n in (completion_tokens, completion_tokens - 1) else []
+    return [escaped] if completion_tokens - len(P.ids(escaped)) in overheads else []
 
 
 def history_edits(hist, prompt):
@@ -306,6 +306,7 @@ def main():
     extra = {} if thinking is None else {"chat_template_kwargs": {"enable_thinking": thinking}}
     msgs = [{"role": "system", "content": "You are a helpful assistant. Use the tools when they help."}]
     turns, failures, prev_total, prev_text = [], 0, 0, ""
+    overheads = set()   # completion_tokens minus the rebuilt reply's tokens, on turns that matched the golden in plain ASCII
     prev_prompt, prev_verified = "", 0   # the previous turn's prompt, and how much of its output the golden verified
     prev_ids = []
     for task in TASKS:
@@ -395,7 +396,7 @@ def main():
                     # can't tell, so the unclosed rebuild is an alternative too.
                     alts.append(P.raw_from_chat(m, False, thinking, prompt))
                 if m.get("tool_calls"):
-                    alts += escaped_alternatives(P, raw, u["completion_tokens"])   # the model may have written \\uXXXX in its arguments
+                    alts += escaped_alternatives(P, raw, u["completion_tokens"], overheads or (0, 1))   # the model may have written \\uXXXX in its arguments
                 gp, plain = P.chat.get("generation_prompt", ""), P.chat.get("generation_prompt_plain", "")
                 on = P.chat.get("thinking_default") if thinking is None else thinking
                 block = plain[len(gp):] if plain.startswith(gp) else ""
@@ -410,6 +411,8 @@ def main():
                 raw, d = call_whitespace(P, raw, gids, d)
                 loom_ids = P.ids(raw)
                 rec["golden_match"] = d is None
+                if d is None and raw.isascii():
+                    overheads.add(u["completion_tokens"] - len(loom_ids))
                 loom_rest = ""   # set below on a divergence; the unpublished-output rule can fail a matching turn
                 if d is not None:
                     k, loom_id, loom_rest = d
