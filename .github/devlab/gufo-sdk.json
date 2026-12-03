@@ -1,8 +1,8 @@
 {
- "_comment": "Gufo Loom SDK bump check (devlab-gufo-sdk.yml): every production loom-fun LLM qualified on Strix Halo (the only GPU Gufo supports), served by Gufo main (base: its Loom SDK, the package's matching v<sdk> tag) and by the candidate (cand), each through `gufo model install` + `gufo serve llm`. Both: bench.py (decode, prefill, 4 streams); cand: conformance.py (--logits when the package loads with logits). Final check at 9faa2363: Flash-Next (C++ program sources), Bolt (conformance on both variants), and the three models whose fixed pool did not fit 4 x 32k, at one session.",
+ "_comment": "Gufo PR #1606 (keep the whole sampling record when exporting logits): packages that reproduce the failure, base = gufo main, cand = PR head. window = Qwen3.5-2B main with control.loom as built at loom-skills 45da20cb (after #1808, before #1906: 32-byte record, a 16-byte record is ignored); preset = Qwen3.5-2B main with presets.*.options.sampling.repeat_penalty 2.0. gufo_sampling_probe.py per variant.",
  "variants": {
-  "base": "gufo-org/gufo@e172a00f08e41547da9bcdaecf5134c56cbd0eaa",
-  "cand": "jeremyfowers/gufo@9faa236331de44747614434b7c43ca0cfad074d6"
+  "base": "gufo-org/gufo@78c3a465c0035ab14388a1a28056fcc5842148c5",
+  "cand": "jeremyfowers/gufo@e00185960f1ed79207e4d45c936312b2e566f44f"
  },
  "devices": {
   "strix-halo": {
@@ -14,18 +14,14 @@
    ],
    "shards": 2,
    "models": [
-    "loom-fun/unsloth-Qwen3.8-Flash-Next-loom",
-    "loom-fun/nvidia-NVIDIA-Nemotron-3.5-Bolt-E4B-4GB-loom",
-    "loom-fun/bartowski-Ornith-1.5-122B-loom",
-    "loom-fun/unsloth-gemma-4-31B-it-loom",
-    "loom-fun/unsloth-gemma-4-31B-it-qat-loom"
+    "loom-fun/gufo1606-window-unsloth-Qwen3.5-2B-loom",
+    "loom-fun/gufo1606-preset-unsloth-Qwen3.5-2B-loom"
    ]
   }
  },
  "serve_args": "--sessions 1 --context 32768",
  "bench_reps": 2,
  "conformance_variants": [
-  "base",
   "cand"
  ]
 }

@@ -27,13 +27,18 @@ def cell(b, c, k):
     return f"{y:.1f}" + (f" ({100 * (y / x - 1):+.0f} %)" if x else "")
 
 
-print("| device | model | serve args | base | cand | base conformance | cand conformance | decode tok/s (vs base) | prefill tok/s | 4 streams tok/s | same greedy text |")
-print("|---|---|---|---|---|---|---|---|---|---|---|")
+print("| device | model | serve args | base | cand | base conformance | cand conformance | decode tok/s (vs base) | prefill tok/s | 4 streams tok/s | same greedy text | penalties+logits probe |")
+print("|---|---|---|---|---|---|---|---|---|---|---|---|")
 
 
 def conf(r):
     c = r.get("conformance")
     return "-" if not c else f"{c['pass']}/{sum(c.values())}" + (f" ({', '.join(r['conformance_bad'][:3])})" if r.get("conformance_bad") else "")
+
+
+def probe(r):
+    p = r.get("probe")
+    return "-" if not p else ("BUG (penalties dropped)" if p["bug"] else "ok" if p["fixed"] else "unclear") + ("" if p["logits_exported"] else ", no logits")
 
 
 for (dev, m), v in sorted(by.items()):
@@ -44,7 +49,7 @@ for (dev, m), v in sorted(by.items()):
     bt, ct = (b.get("bench") or {}).get("correctness"), (c.get("bench") or {}).get("correctness")
     same = "-" if not (bt and ct) else f"{sum(x == y for x, y in zip(bt, ct))}/{len(ct)}"
     print(f"| {dev} | {m.split('/')[-1]} | {args} | {b.get('status', '-')} {b.get('rev', '')} | {c.get('status', '-')} {c.get('rev', '')} | {conf(b)} | {conf(c)} | "
-          f"{cell(b, c, 'decode')} | {cell(b, c, 'prefill')} | {cell(b, c, 'c4')} | {same} |")
+          f"{cell(b, c, 'decode')} | {cell(b, c, 'prefill')} | {cell(b, c, 'c4')} | {same} | base {probe(b)}; cand {probe(c)} |")
 
 if cache:
     print("\n| device | model | --cache-disk restart | same text | first request s | after restart s |\n|---|---|---|---|---|---|")

@@ -70,6 +70,7 @@ for m in "${models[@]}"; do
         if [[ $confv == *" $v "* ]]; then
           timeout 3600 python3 "$W/src/cand/src/models/loom/tools/validation/conformance.py" "http://127.0.0.1:$port" "$d/conformance.json" $lg > "$d/conformance.log" 2>&1 || true
         fi
+        python3 "$repo_root/.github/scripts/gufo_sampling_probe.py" "http://127.0.0.1:$port" "$d/probe.json" > "$d/probe.log" 2>&1 || true
         timeout 3600 python3 "$W/src/cand/src/models/loom/tools/validation/bench.py" "http://127.0.0.1:$port" "$id" "$d/bench.json" --doc "$doc" --reps "$reps" > "$d/bench.log" 2>&1 || status=bench_failed
       fi
       docker kill gufo-sdk-serve >/dev/null 2>&1; wait $spid 2>/dev/null; sleep 3
@@ -85,6 +86,8 @@ def load(p):
 row = {"model": m, "variant": v, "device": dev, "status": status, "load_s": int(load_s), "wall_s": int(wall), "rev": rev, "logits": bool(lg)}
 b = load("bench.json")
 if b: row["bench"] = {k: b.get(k) for k in ("decode", "prefill", "c4", "correctness") if k in b}
+pr = load("probe.json")
+if pr: row["probe"] = {"logits_exported": pr["logits_exported"], "fixed": pr["fixed"], "bug": pr["bug"]}
 c = load("conformance.json")
 if c:
     res = c.get("results", [])
