@@ -465,18 +465,18 @@ class GpuCoverageTests(unittest.TestCase):
 
     def test_new_pool_gpu_measures_the_candidate_alone_on_its_device_preset(self):
         model, cfg, lock = self.fixture()
-        self.assertNotIn("chat-r9700", model["presets"])
+        self.assertEqual(list(model["presets"]), ["chat"])
         request = {"device": "radeon-r9700", "mode": "new", "baseline_repo": "loom-fun/unsloth-Qwen3-0.6B-loom",
                    "baseline_revision": "b" * 40, "candidate_sdk_selector": "0.3.0"}
         info = {"devices": {"strix-halo": {"gates": {"compare": {"status": "pass"}}}}}
         [job] = uplift.job_document(request, model, cfg, info, lock)["jobs"]
-        self.assertEqual(request["preset"], "chat-r9700")
+        self.assertEqual(request["preset"], "chat-gfx1201-32gb")
         self.assertEqual({v["name"] for v in job["variants"]}, {"staging", "stagingnd"})
         self.assertFalse([step for step in job["steps"] if step.split(":")[1] in ("fun", "funnd")])
         self.assertEqual(request["historical_passing_gates"], [])
         self.assertGreater(request["metric_sessions"], 0)
         built = next(v for v in job["variants"] if v["name"] == "staging")
-        self.assertEqual(built["preset_execution"]["chat-r9700"], request["baseline_execution"])
+        self.assertEqual(built["preset_execution"]["chat-gfx1201-32gb"], request["baseline_execution"])
 
     def test_every_gpu_builds_the_preset_a_newly_covered_gpu_adds(self):
         model, cfg, lock = self.fixture()

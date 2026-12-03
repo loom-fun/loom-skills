@@ -763,14 +763,10 @@ def single(info):
 
 
 def gpu_preset(facts, gpu):
-    """The preset a GPU's Quick start fetches: `<first preset>-r9700` on the R9700 when the package has one (build.py
-    --prefill-r9700: a larger prefill chunk, same programs), else the default preset (None when the package has one)."""
-    first = (facts.get("presets") or [None])[0]
-    suffix = (GPUS.get(gpu) or {}).get("preset_suffix", "")
-    alt = f"{first}{suffix}"
-    if suffix and first and alt in facts["presets"]:
-        return alt
-    return facts.get("preset")
+    """The preset a GPU's Quick start fetches: the GPU's own preset when the package has one (`<first preset>-gfx1201-32gb` on the R9700,
+    or the name a card published before the `<gfx>[-<memory>]` rule carries, `<first>-r9700`: registry.device_preset), else the default
+    preset (None when the package has one)."""
+    return (registry.device_preset(facts.get("presets") or [], gpu) if gpu in GPUS else None) or facts.get("preset")
 
 
 def gpu_memory(info, facts_memory, gpu):
@@ -975,10 +971,12 @@ def fit_rows(path, gpu, root=None):
 
 
 def gpu_preset_name(model_or_presets, gpu="radeon-r9700"):
-    """`<first preset><device preset suffix>` (`<first>-r9700`): the preset a package carries for a GPU when its serving settings differ
-    from model.json's default preset (Strix Halo's). The suffix is the device's "preset_suffix" (device.json)."""
+    """The preset a package carries for a GPU when its serving settings differ from model.json's default preset (Strix Halo's): the one it
+    already has (under the current suffix, else under a legacy one), else `<base><device preset suffix>` (`chat-gfx1201-32gb`; the base is
+    the first preset's name, registry.base_preset, and the suffix is registry.preset_suffix: the device's gfx id and memory class). An
+    existing preset keeps its name, so a card published with `<first>-r9700` is updated in place."""
     presets = model_or_presets.get("presets", model_or_presets) if isinstance(model_or_presets, dict) else model_or_presets
-    return f"{next(iter(presets))}{GPUS[gpu]['preset_suffix']}"
+    return registry.device_preset(presets, gpu) or f"{registry.base_preset(presets)}{GPUS[gpu]['preset_suffix']}"
 
 
 def gpu_preset_execution(row, served_ctx=None, gpu="radeon-r9700"):
@@ -996,7 +994,7 @@ def gpu_preset_execution(row, served_ctx=None, gpu="radeon-r9700"):
 
 
 def with_gpu_preset(model, execution, gpu="radeon-r9700"):
-    """model.json's document with the GPU's `<first>-r9700` preset: a copy of the first preset (or of the preset a build already
+    """model.json's document with the GPU's preset (gpu_preset_name): a copy of the first preset (or of the preset a build already
     made, e.g. build.py --prefill-r9700) with `execution` over its execution. The programs, weights and the default preset
     (Strix Halo) are untouched."""
     doc = json.loads(json.dumps(model))
@@ -1440,7 +1438,7 @@ def load_device_results(directory=None):
 
 
 def with_device_preset(model, gpu, execution, base=None):
-    """model.json's document with the GPU's `<first><suffix>` preset: a copy of preset BASE (a name: the R9700's for an RDNA4 GPU of the
+    """model.json's document with the GPU's preset (gpu_preset_name): a copy of preset BASE (a name: the R9700's for an RDNA4 GPU of the
     same programs; default the first preset) with EXECUTION over its execution. Programs, weights, tokenizer and the other presets are untouched."""
     doc = json.loads(json.dumps(model))
     name = gpu_preset_name(doc, gpu)

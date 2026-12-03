@@ -6,6 +6,10 @@
 
   devices()            {key: device dict}            device/<family>/<device>/device.json, plus "family"
   device(name)         one device by key, alias, gfx id or roofline preset name (KeyError when unknown)
+  preset_suffix(dev)   the suffix of the device's own preset: "-<gfx>" plus "-<N>gb" for a device with a memory class ("-gfx1201-32gb")
+  preset_suffixes(name)    that suffix, then the device's "legacy_preset_suffixes" (names of presets published before the rule)
+  base_preset(presets)     the base name of a package's presets: the first one without the device suffix it may carry
+  device_preset(presets, name)  the name of the device's preset among a package's preset names, or None
   families()           {name: family dict}           device/<family>/family.json, in "order"
   family_of(name)      the family dict of a device
   dual_target()        the rows dual_target.py needs: base + twin families, header text, twin suffix
@@ -51,8 +55,16 @@ def families():
     return dict(sorted(out.items(), key=lambda kv: (kv[1].get("order", 99), kv[0])))
 
 
+def preset_suffix(dev):
+    """The suffix of a device's own preset, `<base>-<gfx>[-<N>gb]`: its gfx id, plus its memory class (device.json "memory": "32 GB" -> `-32gb`)
+    when it has one (an APU shares system memory and has none)."""
+    memory = re.fullmatch(r"(\d+) GB", dev.get("memory") or "")
+    return f"-{dev['gfx']}" + (f"-{memory.group(1)}gb" if memory else "")
+
+
 def devices():
-    """{key: device dict}, in family order, then the device's "order" (default 0), then its name; each dict has "family" and "path" (relative to the KB root)."""
+    """{key: device dict}, in family order, then the device's "order" (default 0), then its name; each dict has "family" and "path" (relative to the KB root),
+    "preset_suffix" (preset_suffix) and "legacy_preset_suffixes" (default [])."""
     out = {}
     for fam in families():
         rows = []
@@ -61,6 +73,8 @@ def devices():
             if os.path.exists(os.path.join(ROOT, p)):
                 dev = dict(_load(*p.split(os.sep)))
                 dev["path"] = os.path.dirname(p)
+                dev["preset_suffix"] = preset_suffix(dev)
+                dev.setdefault("legacy_preset_suffixes", [])
                 rows.append(dev)
         for dev in sorted(rows, key=lambda x: (x.get("order", 0), x["device"])):
             out[dev["device"]] = dev
@@ -79,6 +93,30 @@ def device(name):
 
 def family_of(name):
     return families()[device(name)["family"]]
+
+
+def preset_suffixes(name):
+    """The suffixes a package may carry the device's preset under, the current one first: preset_suffix, then "legacy_preset_suffixes"
+    (names of presets published before the `<gfx>[-<N>gb]` rule, which stay valid). Empty for the device served by the default preset."""
+    dev = device(name)
+    return [s for s in [dev["preset_suffix"], *dev["legacy_preset_suffixes"]] if s]
+
+
+def base_preset(presets):
+    """The base name of a package's presets (a model.json "presets" dict or a list of names): the first preset's name, less the device suffix it
+    carries when the package names its default preset after a device (`chat` for `chat-gfx1151`, `chat-q8` for `chat-q8-gfx1201-32gb`)."""
+    first = next(iter(presets), None)
+    for dev in devices().values():
+        if first and first.endswith(dev["preset_suffix"]) and len(first) > len(dev["preset_suffix"]):
+            return first[:-len(dev["preset_suffix"])]
+    return first
+
+
+def device_preset(presets, name):
+    """The name of the device's own preset among PRESETS (a model.json "presets" dict or a list of names, the first being the package's default):
+    `<base><suffix>` for the current suffix, else for a legacy one; None when the package has none (the device then serves the default preset)."""
+    base = base_preset(presets)
+    return next((base + s for s in preset_suffixes(name) if base and base + s in presets), None)
 
 
 def detect(text):

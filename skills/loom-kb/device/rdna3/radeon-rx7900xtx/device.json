@@ -39,7 +39,9 @@
     "labels": [],
     "note": "no DevLab runner known: no measurement is possible until one is registered; fill labels with its runner labels (and always include Linux)"
   },
-  "preset_suffix": "-rx7900xtx",
+  "legacy_preset_suffixes": [
+    "-rx7900xtx"
+  ],
   "fit_table": null,
   "prefill_flag": null,
   "devlab_device_block": {

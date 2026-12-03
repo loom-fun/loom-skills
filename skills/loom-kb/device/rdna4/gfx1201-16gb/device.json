@@ -48,7 +48,9 @@
     "labels": [],
     "note": "no DevLab runner: results come from a named machine (fleet/devices/gfx1201-16gb.json, provenance per session)"
   },
-  "preset_suffix": "-16gb",
+  "legacy_preset_suffixes": [
+    "-16gb"
+  ],
   "fit_table": null,
   "prefill_flag": null,
   "devlab_device_block": {

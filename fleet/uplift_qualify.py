@@ -128,11 +128,8 @@ def model_request(args):
 
 
 def preset_name(model, device):
-    default = next(iter(model["presets"]))
-    suffix = card_lib.registry.device(device).get("preset_suffix")
-    # The perf runner uses the device's registered alternate when the card carries one.
-    alternate = f"{default}{suffix}" if suffix else default
-    return alternate if alternate in model["presets"] else default
+    # The perf runner uses the device's registered alternate (under its current or a legacy name) when the card carries one.
+    return card_lib.registry.device_preset(model["presets"], device) or next(iter(model["presets"]))
 
 
 BASELINE_VARIANTS = {"fun", "funnd"}
@@ -236,8 +233,7 @@ def job_document(request, model, cfg, info, lock, bundle_run=None, shared_preset
     # Preserve the package's actual published execution on this runner. The migration
     # removes only legacy pool_capacity when the rebuild uses the new execution ABI.
     presets = {name: p["execution"] for name, p in model["presets"].items()}
-    suffix = card_lib.registry.device(gpu).get("preset_suffix")
-    alternate = f"{next(iter(presets))}{suffix}" if suffix else None
+    alternate = card_lib.gpu_preset_name(presets, gpu) if gpu != card_lib.DEFAULT_GPU else None
     if new_gpu and alternate and alternate not in presets:
         # A GPU with its own memory pool serves the package from a device preset: the default preset's execution
         # with the fit table's settings and served context (what device_jobs.py measures and make_info.py publishes).

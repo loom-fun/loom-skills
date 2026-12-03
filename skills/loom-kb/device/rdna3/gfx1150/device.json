@@ -41,7 +41,6 @@
     "labels": [],
     "note": "no DevLab runner: results come from a named machine (fleet/devices/gfx1150.json, provenance per session)"
   },
-  "preset_suffix": "-gfx1150",
   "fit_table": null,
   "prefill_flag": null,
   "devlab_device_block": {

@@ -51,8 +51,8 @@ def _rows():
         return r["base"], r["twins"][0], r["suffix"], r["header"], suffixes[twin], suffixes
     except (ImportError, OSError, KeyError):
         return ("rdna3", "rdna4", "_rdna4",
-                "target.decl @device\namdgpu.target<gfx11-generic> @rdna3\namdgpu.target<gfx12-generic> @rdna4\n\n", "-r9700",
-                {"radeon-rx7900xtx": "-rx7900xtx", "radeon-r9700": "-r9700"})
+                "target.decl @device\namdgpu.target<gfx11-generic> @rdna3\namdgpu.target<gfx12-generic> @rdna4\n\n", "-gfx1201-32gb",
+                {"radeon-rx7900xtx": "-gfx1100-24gb", "radeon-r9700": "-gfx1201-32gb"})
 
 
 BASE, TWIN, SUFFIX, HEADER, R9700_PRESET_SUFFIX, PRESET_SUFFIXES = _rows()

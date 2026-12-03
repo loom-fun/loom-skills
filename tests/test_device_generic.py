@@ -97,8 +97,8 @@ class DeviceJobs(unittest.TestCase):
         self.assertNotIn("memory_bytes_r9700", job)
         row.pop("rx7900xtx_execution")
         self.assertIsNone(card_lib.gpu_preset_execution(row, 1000, RX))
-        self.assertEqual(card_lib.gpu_preset_name(["chat"], RX), "chat-rx7900xtx")
-        self.assertEqual(card_lib.gpu_preset_name(["chat"]), "chat-r9700")
+        self.assertEqual(card_lib.gpu_preset_name(["chat"], RX), "chat-gfx1100-24gb")
+        self.assertEqual(card_lib.gpu_preset_name(["chat"]), "chat-gfx1201-32gb")
 
     def test_ab_devices_are_the_registry_devices_with_a_runner(self):
         import ab_jobs
@@ -139,9 +139,9 @@ class MakeInfoFit(unittest.TestCase):
 class Presets(unittest.TestCase):
     def test_dual_target_suffixes(self):
         import dual_target
-        self.assertEqual(dual_target.R9700_PRESET_SUFFIX, "-r9700")
+        self.assertEqual(dual_target.R9700_PRESET_SUFFIX, "-gfx1201-32gb")
         self.assertEqual(dual_target.PRESET_SUFFIXES, {k: d["preset_suffix"] for k, d in registry.devices().items() if d.get("preset_suffix")})
-        self.assertEqual(dual_target.PRESET_SUFFIXES[RX], "-rx7900xtx")
+        self.assertEqual(dual_target.PRESET_SUFFIXES[RX], "-gfx1100-24gb")
 
 
 class UnmeasuredDevice(unittest.TestCase):
