@@ -1219,6 +1219,18 @@ PY
 done
 [ -n "${sprev:-}" ] && printf '%s\t%s\t%s\n' "$sprev" "$st0" "$(date +%s.%N)" >> "$out/step_times.tsv"
 [ -n "${PLOG_PID:-}" ] && { kill "$PLOG_PID" 2>/dev/null; "$T" "$here/.github/scripts/power_steps.py" "$out" ${POWER_BAND:+--band $POWER_BAND} > "$out/power_steps.txt" 2>&1; cat "$out/power_steps.txt"; }
+# E3 tier override: apply context_capacity to workspace model.json for 512k/1m gate validation
+if [[ "$job" == sab-e3-* ]]; then
+  python3 - "$job" "$D/staging/pkg/model.json" <<'PYE3' 2>/dev/null || true
+import json, sys
+job, mp = sys.argv[1], sys.argv[2]
+ctx = 524288 if "512k" in job else (1048576 if "1m" in job else 262144)
+d = json.load(open(mp))
+d["presets"]["chat"]["execution"]["context_capacity"] = ctx
+open(mp, "w").write(json.dumps(d, indent=2) + "\n")
+print(f"E3_TIER_PATCH: {job} -> context_capacity={ctx}")
+PYE3
+fi
 for s in "${queue[@]}"; do echo "$s	${res[$s]:-}"; done > "$out/results.tsv"
 "$T" - "$job" "$out" <<'EOF'
 import json, os, sys
