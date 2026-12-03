@@ -118,6 +118,7 @@ jobs:
 
   fnllama:   # issue #1901 experiment only: upstream llama.cpp CPU build with the FN_BF16 rounding hooks
     needs: jobs
+    if: false
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -137,7 +138,7 @@ jobs:
           retention-days: 7
 
   run:
-    needs: [jobs, bundle, fnllama]
+    needs: [jobs, bundle]
     if: always() && needs.jobs.result == 'success' && needs.bundle.result != 'cancelled'
     strategy:
       fail-fast: false
@@ -179,7 +180,7 @@ jobs:
           rm -rf "$WORK/_gufo-bundle-dl"
           echo "GUFO_BUNDLE=$d" >> "$GITHUB_ENV"
       - name: fn1901 llama.cpp CPU build
-        if: needs.fnllama.result == 'success'
+        if: false
         uses: actions/download-artifact@v4
         with:
           name: fn-llama
