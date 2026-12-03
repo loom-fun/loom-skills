@@ -48,7 +48,7 @@ def check(P):
 def loom(P, url, out):
     model = json.loads(urllib.request.urlopen(url + "/v1/models").read())["data"][0]["id"]
     res = {"model": model, "input_tokens": post(url, dict(model=model, messages=TASK2, tools=TOOLS), "/v1/chat/completions/input_tokens"), "runs": []}
-    def ask(label, msgs, n=40):
+    def ask(label, msgs, n=1024):
         t = time.time(); r = post(url, dict(model=model, messages=msgs, tools=TOOLS, max_tokens=n, temperature=0))
         m = r["choices"][0]["message"]; txt = (m.get("reasoning_content") or "") + "|" + (m.get("content") or "")
         row = {"label": label, "text": txt, "usage": r["usage"], "s": round(time.time() - t, 2),
@@ -56,8 +56,38 @@ def loom(P, url, out):
         print(json.dumps(row), flush=True); res["runs"].append(row)
     ask("cold", TASK2)              # a fresh server: the whole prompt prefilled (or as the server's caches allow)
     ask("repeat", TASK2)            # the same prompt again: retained-row reuse
-    ask("step1-history", STEP1, 8)  # the gate's previous turn ...
+    ask("step1-history", STEP1, 64)  # the gate's previous turn ...
     ask("after-step1", TASK2)       # ... then task 2 extending it (partial reuse)
+    json.dump(res, open(out, "w"), indent=1)
+
+
+def sample(P, url, out, temperature=0.5, n=96):
+    """Loom's own preference at token 14 without logprobs: seeded samples at temperature T with top_k 2; among the replies
+    whose first 14 tokens are llama.cpp's, P(both) = 1 / (1 + exp((l_them - l_both) / T))."""
+    from concurrent.futures import ThreadPoolExecutor
+    import math
+    model = json.loads(urllib.request.urlopen(url + "/v1/models").read())["data"][0]["id"]
+    prefix = P.tok.decode(GEN14)
+    def one(seed):
+        r = post(url, dict(model=model, messages=TASK2, tools=TOOLS, max_tokens=20, temperature=temperature, top_k=2, top_p=1.0, seed=seed))
+        m = r["choices"][0]["message"]
+        return (m.get("reasoning_content") or "") + (m.get("content") or "")
+    with ThreadPoolExecutor(4) as ex:
+        texts = list(ex.map(one, range(1, n + 1)))
+    cnt = {"both": 0, "them": 0, "other": 0, "prefix_miss": 0}
+    for t in texts:
+        if not t.startswith(prefix):
+            cnt["prefix_miss"] += 1
+        elif t[len(prefix):].startswith(BOTH):
+            cnt["both"] += 1
+        elif t[len(prefix):].startswith(THEM):
+            cnt["them"] += 1
+        else:
+            cnt["other"] += 1
+    b, th = cnt["both"], cnt["them"]
+    est = temperature * math.log((b + 0.5) / (th + 0.5))   # l_both - l_them, add-half smoothing
+    res = {"temperature": temperature, "n": n, "counts": cnt, "gap_both_minus_them": round(est, 3), "texts": texts[:12]}
+    print(json.dumps({k: v for k, v in res.items() if k != "texts"}), flush=True)
     json.dump(res, open(out, "w"), indent=1)
 
 
@@ -109,5 +139,7 @@ if __name__ == "__main__":
         loom(P, sys.argv[3], sys.argv[4])
     elif cmd == "llama":
         llama(P, sys.argv[3], sys.argv[4], sys.argv[5])
+    elif cmd == "sample":
+        sample(P, sys.argv[3], sys.argv[4], float(sys.argv[5]) if len(sys.argv) > 5 else 0.5)
     elif cmd == "gufo":
         gufo(P, sys.argv[3], sys.argv[4])

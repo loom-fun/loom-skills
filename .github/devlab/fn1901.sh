@@ -3,13 +3,13 @@
 #   llama : llama.cpp ROCm (default, -ub 128, -ub 2048, -fa off), Vulkan and CPU, top-10 at prompt + 14 tokens
 #   gufo  : Gufo serving the same GGUF, the same messages greedy (+ log-probs)
 X=$here/.github/devlab/fn1901.py; export BENCH=$B LLAMA_CACHE=$D/fn_llcache; mkdir -p "$LLAMA_CACHE"
-P0=$D/card/pkg
+P0=$D/${variants%% *}/pkg
 case "$p2" in
   loom)
-    for v in card nodraft; do
-      [ -d "$D/$v/pkg" ] || continue
+    for v in $variants; do
       serve_alone "$v" || { echo "serve $v failed"; continue; }
       "$T" "$X" loom "$D/$v/pkg" "$url" "$out/fn_loom_$v.json" 2>&1 | tail -8
+      for t in 0.5 1.0; do "$T" "$X" sample "$D/$v/pkg" "$url" "$out/fn_sample_${v}_$t.json" "$t" 2>&1 | tail -2; done
     done
     free_gpu;;
   llama)
