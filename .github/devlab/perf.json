@@ -1,5 +1,5 @@
 {
- "_comment": "Strix Halo A/B of 0d4b46eb1ec91477be25438f0aa30f3ba0910169 (fun) against 54295a545287cf8a35897addbbac84ff09126668 (staging) (ab_jobs.py --base-ref/--head-ref): each variant carries its ref's serving settings",
+ "_comment": "Strix Halo A/B of 0d4b46eb1ec91477be25438f0aa30f3ba0910169 (fun) against 723fab861485f5c8f4731a3069306ae6e45d13cb (staging) (ab_jobs.py --base-ref/--head-ref): each variant carries its ref's serving settings",
  "runner": "strix",
  "memory_bytes": 10000000000,
  "llama_spec": "matched",
@@ -22,7 +22,7 @@
     {
      "name": "staging",
      "build": {},
-     "ref": "54295a545287cf8a35897addbbac84ff09126668"
+     "ref": "723fab861485f5c8f4731a3069306ae6e45d13cb"
     },
     {
      "name": "funnd",
@@ -35,7 +35,7 @@
     {
      "name": "stagingnd",
      "build": {},
-     "ref": "54295a545287cf8a35897addbbac84ff09126668",
+     "ref": "723fab861485f5c8f4731a3069306ae6e45d13cb",
      "execution": {
       "draft_depth": 0
      }
@@ -73,7 +73,7 @@
     {
      "name": "staging",
      "build": {},
-     "ref": "54295a545287cf8a35897addbbac84ff09126668"
+     "ref": "723fab861485f5c8f4731a3069306ae6e45d13cb"
     }
    ],
    "steps": [
@@ -94,7 +94,7 @@
     {
      "name": "staging",
      "build": {},
-     "ref": "54295a545287cf8a35897addbbac84ff09126668"
+     "ref": "723fab861485f5c8f4731a3069306ae6e45d13cb"
     }
    ],
    "steps": [
@@ -115,7 +115,7 @@
     {
      "name": "staging",
      "build": {},
-     "ref": "54295a545287cf8a35897addbbac84ff09126668"
+     "ref": "723fab861485f5c8f4731a3069306ae6e45d13cb"
     }
    ],
    "steps": [
@@ -136,7 +136,7 @@
     {
      "name": "staging",
      "build": {},
-     "ref": "54295a545287cf8a35897addbbac84ff09126668"
+     "ref": "723fab861485f5c8f4731a3069306ae6e45d13cb"
     }
    ],
    "steps": [
@@ -157,7 +157,7 @@
     {
      "name": "staging",
      "build": {},
-     "ref": "54295a545287cf8a35897addbbac84ff09126668"
+     "ref": "723fab861485f5c8f4731a3069306ae6e45d13cb"
     }
    ],
    "steps": [
@@ -178,7 +178,7 @@
     {
      "name": "staging",
      "build": {},
-     "ref": "54295a545287cf8a35897addbbac84ff09126668"
+     "ref": "723fab861485f5c8f4731a3069306ae6e45d13cb"
     }
    ],
    "steps": [
@@ -200,7 +200,7 @@
     {
      "name": "staging",
      "build": {},
-     "ref": "54295a545287cf8a35897addbbac84ff09126668"
+     "ref": "723fab861485f5c8f4731a3069306ae6e45d13cb"
     }
    ],
    "steps": [
@@ -221,7 +221,7 @@
     {
      "name": "staging",
      "build": {},
-     "ref": "54295a545287cf8a35897addbbac84ff09126668"
+     "ref": "723fab861485f5c8f4731a3069306ae6e45d13cb"
     }
    ],
    "steps": [
@@ -242,7 +242,7 @@
     {
      "name": "staging",
      "build": {},
-     "ref": "54295a545287cf8a35897addbbac84ff09126668"
+     "ref": "723fab861485f5c8f4731a3069306ae6e45d13cb"
     }
    ],
    "steps": [
@@ -306,7 +306,7 @@
     {
      "name": "staging",
      "build": {},
-     "ref": "54295a545287cf8a35897addbbac84ff09126668"
+     "ref": "723fab861485f5c8f4731a3069306ae6e45d13cb"
     }
    ],
    "steps": [
