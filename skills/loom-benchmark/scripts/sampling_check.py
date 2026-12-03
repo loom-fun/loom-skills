@@ -168,7 +168,7 @@ def penalized_tie(a, P, rids, loom_text, llama_gen, at, value):
     if probs.get(llama_gen[at], 0) <= 0 or probs.get(loom, 0) <= 0:
         top = sorted(probs.items(), key=lambda kv: -kv[1])[:5]
         print(f"     note: penalized log-probs at token {at}: reference token {llama_gen[at]} p={probs.get(llama_gen[at])}, "
-              f"loom token {loom} p={probs.get(loom)}, {len(probs)} listed, top {top}, error {r.get('error', '')!r}")
+              f"loom token {loom} p={probs.get(loom)} (reference tokens {list(llama_gen[:at + 1])}, loom's rest {loom_text[len(P.tok.decode(llama_gen[:at], skip_special_tokens=False)):][:40]!r} -> {P.ids(loom_text[len(P.tok.decode(llama_gen[:at], skip_special_tokens=False)):])[:4]}), {len(probs)} listed, top {top}, error {r.get('error', '')!r}")
         return None, False
     return math.log(probs[llama_gen[at]]) - math.log(probs[loom]), False
 
