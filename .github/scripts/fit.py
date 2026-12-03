@@ -21,7 +21,7 @@ The table holds data only. The serving settings a package needs on the device be
 prefill chunk does not fit beside the weights and the drafter, say; a measured limit on the served context) are scope rules, not table
 columns: exec.prefill_capacity, exec.context_capacity, exec.pool_capacity, exec.rows, exec.draft_depth, exec.context_cap set on a model node
 (skills/loom-kb/model/<slug>/scope.json, `when: {"devices": ["radeon-r9700"]}`) or a family node. The package then carries a second preset
-`<first><preset suffix>` (`<first>-r9700`) in model.json (make_info.py build --fit writes it, the card's Quick start for the device fetches it,
+`<first><preset suffix>` (`<first>-gfx1201-32gb`) in model.json (make_info.py build --fit writes it, the card's Quick start for the device fetches it,
 device_jobs.py measures it); this script sizes the package at that preset's prefill_capacity and rows. card_lib.fit_rows() puts the rules back
 on the row as "ctx_cap" and "<runner key>_execution" for the readers. A row of an older table that still has those keys keeps them while no rule
 sets one.

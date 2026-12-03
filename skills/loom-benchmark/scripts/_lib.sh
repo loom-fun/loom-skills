@@ -27,7 +27,7 @@ fi
 loom_port=${url##*:}; loom_port=${loom_port%%/*}
 # The preset the server on $url serves: LOOM_PRESET, else the --preset of the loom-serve listening on its port (Linux), else the
 # package's first preset. $ctx is THAT preset's context: the long golden prompts, the reference's slot and the context admission
-# probe must fit the served context (a device preset such as <first>-r9700 serves less than the first preset's).
+# probe must fit the served context (a device preset such as <first>-gfx1201-16gb serves less than the first preset's).
 served_preset() {
   [ -n "${LOOM_PRESET:-}" ] && { echo "$LOOM_PRESET"; return 0; }
   local pid; pid=$(ss -ltnpH "sport = :$loom_port" 2>/dev/null | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2)

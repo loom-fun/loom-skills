@@ -19,7 +19,7 @@ One job per model, on ONE runner of the device, exactly as skills/loom-benchmark
     prefill 1k/2k/8k/16k/32k), c4:nodraft (4 streams), then llama.cpp ROCm and Vulkan (the device's pinned builds, methodology.json "baselines")
     with the package's matched drafting on the same runner: llama@rocm.np1:3 / :3:long, llamac4@rocm.nodraft, llama@vulkan.np1:3 /
     :3:long, llamac4@vulkan.perslot.nodraft.
-  * a package whose fit row has "<runner key>_execution" (r9700: "r9700_execution") is served from its `<first><preset suffix>` preset
+  * a package whose fit row has "<runner key>_execution" (r9700: "r9700_execution") is served from its `<first><preset suffix>` preset (`<first>-gfx1201-32gb`; `<first>-r9700` on a card published before that name)
     (model.json, written by make_info.py build --fit); the job carries "require_preset_<runner key>": devlab_perf.sh fails unless the fetched
     card has that preset, so func, gates, perf and c4 measure exactly what the card's Quick start for the device serves.
   * serving: the device is served as the card's Quick start serves it (card_lib.GPUS serve_args: --pool_backing=fixed on the R9700 and Strix Halo, which
