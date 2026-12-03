@@ -172,15 +172,19 @@ def ascii_escaped_calls(raw, marker):
 
 
 def escaped_alternatives(P, raw, completion_tokens, overheads=(0, 1)):
-    """The ASCII-escaped spelling of RAW's tool calls, as a list for choose_rebuild, only when it can be what Loom generated: the
-    tokens Loom generated beyond that spelling must be the structural ones (special tokens the rebuild omits: a stop token, a
-    call tag), as many as OVERHEADS says for turns that matched the golden with plain ASCII text. The golden is cut at Loom's
-    completion_tokens and text_divergence compares only the overlap, so a longer spelling would hide a divergence of a reply that
-    really wrote the decoded characters (which is shorter in tokens)."""
+    """The ASCII-escaped spelling of RAW's tool calls, as a list for choose_rebuild, only when Loom's generated length says it wrote it:
+    the tokens Loom generated beyond the reply text are the structural ones the rebuild omits (a call tag, a stop token), as many
+    as OVERHEADS says for tool-call turns that matched the golden in plain ASCII, and the length left must be nearer to the
+    escaped spelling's token count than to the decoded rebuild's, for every such overhead. The golden is cut at Loom's
+    completion_tokens and text_divergence compares only the overlap, so a longer spelling offered for a reply that really wrote
+    the decoded characters would hide its divergence. (Loom does not return its generated ids; re-tokenizing the escaped text can
+    differ from the model's own split by a token, an escape adds three or more.)"""
     escaped = ascii_escaped_calls(raw, P.chat.get("call_marker") or "")
     if escaped == raw:
         return []
-    return [escaped] if completion_tokens - len(P.ids(escaped)) in overheads else []
+    decoded, escaped_n = len(P.ids(raw)), len(P.ids(escaped))
+    near = lambda o: abs(completion_tokens - o - escaped_n) < abs(completion_tokens - o - decoded)
+    return [escaped] if overheads and all(near(o) for o in overheads) else []
 
 
 def history_edits(hist, prompt):
@@ -306,7 +310,7 @@ def main():
     extra = {} if thinking is None else {"chat_template_kwargs": {"enable_thinking": thinking}}
     msgs = [{"role": "system", "content": "You are a helpful assistant. Use the tools when they help."}]
     turns, failures, prev_total, prev_text = [], 0, 0, ""
-    overheads = set()   # completion_tokens minus the rebuilt reply's tokens, on turns that matched the golden in plain ASCII
+    overheads = set()   # completion_tokens minus the rebuilt reply's tokens, on tool-call turns that matched the golden in plain ASCII
     prev_prompt, prev_verified = "", 0   # the previous turn's prompt, and how much of its output the golden verified
     prev_ids = []
     for task in TASKS:
@@ -396,7 +400,7 @@ def main():
                     # can't tell, so the unclosed rebuild is an alternative too.
                     alts.append(P.raw_from_chat(m, False, thinking, prompt))
                 if m.get("tool_calls"):
-                    alts += escaped_alternatives(P, raw, u["completion_tokens"], overheads or (0, 1))
+                    alts += escaped_alternatives(P, raw, u["completion_tokens"], overheads or (1, 2))
                     esc_text = ascii_escaped_calls(raw, P.chat.get("call_marker") or "")
                     if esc_text != raw:   # the numbers behind the choice, for a turn whose arguments hold non-ASCII text
                         rec["escaped_spelling"] = {"completion_tokens": u["completion_tokens"], "raw_tokens": len(P.ids(raw)),
@@ -416,7 +420,7 @@ def main():
                 raw, d = call_whitespace(P, raw, gids, d)
                 loom_ids = P.ids(raw)
                 rec["golden_match"] = d is None
-                if d is None and raw.isascii():
+                if d is None and raw.isascii() and m.get("tool_calls"):
                     overheads.add(u["completion_tokens"] - len(loom_ids))
                 loom_rest = ""   # set below on a divergence; the unpublished-output rule can fail a matching turn
                 if d is not None:
