@@ -57,10 +57,10 @@ def penalized_divergence(pkg, prompt_ids, loom_text, llama_gen, llama_cp, presen
     character's last byte arrives, so the prefix is compared without that trailing replacement character."""
     for i in range(len(llama_gen)):
         if pkg.tok.decode([llama_gen[i]], skip_special_tokens=True) == "" and pkg.tok.decode([llama_gen[i]], skip_special_tokens=False):
-            if loom_text == pkg.tok.decode(llama_gen[:i], skip_special_tokens=False).rstrip("�"):
+            if loom_text == pkg.tok.decode(llama_gen[:i], skip_special_tokens=False).rstrip("\ufffd"):
                 return len(llama_gen), None
             break
-        if not loom_text.startswith(pkg.tok.decode(llama_gen[:i + 1], skip_special_tokens=False).rstrip("�")):
+        if not loom_text.startswith(pkg.tok.decode(llama_gen[:i + 1], skip_special_tokens=False).rstrip("\ufffd")):
             break
     else:
         return len(llama_gen), None
