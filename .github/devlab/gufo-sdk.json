@@ -12,9 +12,8 @@
     "Linux",
     "self-hosted"
    ],
-   "shards": 2,
+   "shards": 1,
    "models": [
-    "loom-fun/gufo1606-window-unsloth-Qwen3.5-2B-loom",
     "loom-fun/gufo1606-preset-unsloth-Qwen3.5-2B-loom"
    ]
   }
