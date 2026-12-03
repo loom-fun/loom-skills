@@ -49,6 +49,20 @@ Kernel inventory:
   The candidates come from a parallel top-k (`g_head_topk`: up to 64 slices of the row each keep their
   top 64, `g_head_select` merges them; same candidates and tie order, value desc then index asc, as one
   scan of the row), so sampling costs about what greedy does.
+- **penalties and min_p** (llama.cpp's semantics, `penalty_last_n` 64): `presence_penalty` and
+  `frequency_penalty` (-2..2), `repeat_penalty` (above 0, 1 = off; `repetition_penalty` is the same
+  field) and `min_p` (0..1, on the logits before the temperature); out-of-range values are an HTTP 400.
+  A preset's `options.sampling` (model.json) sets package defaults for any sampling field, validated the same way
+  (`request_defaults`); a request's own fields override them.
+  Every recurrent slot ends with a 128-entry token ring (`gen_llm.RING_OFFSET`, after any recurrent
+  state): `g_hist` writes each span's inputs and copies the reader's ring at the fork, so the window is
+  right after a resumed history, a prefix-cache hit, a checkpoint and a verification (rejected drafts are
+  rewritten before they are read). A row that sets any of them gets flags bit 5 and a 16-byte record
+  after the plan (`encode_epoch`); `g_penalize` changes at most 64 logits in llama.cpp's space (after the
+  softcap / logit divisor; a softcapped value pushed past the cap stays exact through an out-of-range raw
+  encoding the candidate store decodes), and a penalized greedy span takes its argmax from `g_head_topk` (k = 1).
+  Other rows keep the old path. The ring costs every model 512 bytes per slot and one small kernel per
+  advance (`g_hist_penalize`); the memory budget leaves the ring out.
 - text only (image content parts are rejected; text parts are joined).
 
 **Chat policy facts (control.loom):**

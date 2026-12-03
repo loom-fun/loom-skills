@@ -241,11 +241,7 @@ def mrope_control(text, merge_px):
   }}
   %transfer_offset = index.constant 8 : offset
   %transfers = buffer.view %control_state[%transfer_offset] : buffer -> view<2x5xi64>''')
-    text = _sub(text, '''  %metadata_length = scalar.addi %header_length, %plan_length : i64''', '''  %mr_table_length = scalar.muli %count64, %mr_four64 : i64
-  %metadata_plan_length = scalar.addi %header_length, %plan_length : i64
-  %metadata_length = scalar.addi %metadata_plan_length, %mr_table_length : i64''')
-    text = _sub(text, '''  %header_length = scalar.constant 16 : i64''', '''  %header_length = scalar.constant 16 : i64
-  %mr_four64 = scalar.constant 4 : i64''')
+    # the table's 4 bytes per span are in the metadata allocation and transfer of every port (storage.loom, encode_epoch)
     # publish: source advance = consumed minus image rows that do not extend their grid's frontier
     text = _sub(text, '''    %source_advance = scalar.muli %consumed, %c2_i32 : i32
     %next_source_position = scalar.addi %source_position, %source_advance : i32
@@ -400,6 +396,3 @@ func.def @vision_mrope_records(%plan: buffer, %media_plan: buffer, %media_count:
     return text
 
 
-def mrope_storage(text):
-    """Metadata: the device plan copy (36 bytes per span) plus the span offset table (4 bytes per span)."""
-    return _sub(text, "  %record_bytes = scalar.constant 36 : i64", "  %record_bytes = scalar.constant 40 : i64")

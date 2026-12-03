@@ -415,7 +415,7 @@ def feature_detail(key, f):
     if key == "image_input":
         return f"OpenAI-style `image_url` parts; projector `{v.get('projector')}`"
     if key == "sampling":
-        return "`temperature`, `top_p`, `top_k`, `seed`"
+        return ", ".join(f"`{o}`" for o in (v.get("options") or ["temperature", "top_p", "top_k", "seed"]))
     if key == "context":
         return f"{count(v['tokens'])} tokens per request"
     if key == "concurrency":

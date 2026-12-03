@@ -741,8 +741,18 @@ def draw_u(seed, position):
     return (h >> 8) * 2.0 ** -24
 
 
-def sample_ref(row, temperature, top_p, top_k, seed, position):
-    """(token, margin): the old sampler on one logits row; margin = the draw's distance to the nearest boundary / total."""
+PEN_FAR = 1000.0   # gen_llm.py's: |scale * z / cap| beyond it encodes a penalized logit at or past the softcap
+
+
+def sc_value(x):
+    """The softcapped logit a candidate's raw value stands for (gen_llm.py SOFTCAP_STORE), penalized values past the cap included."""
+    s = np.asarray(x, np.float64) * ((cfg.get("logit_scale") or 1.0) / _sc)
+    return np.where(np.abs(s) > PEN_FAR, np.sign(s) * (np.abs(s) - PEN_FAR), _sc * np.tanh(s))
+
+
+def sample_ref(row, temperature, top_p, top_k, seed, position, min_p=0.0):
+    """(token, margin): the old sampler on one logits row; margin = the draw's distance to the nearest boundary / total.
+    min_p (loom-skills#1797): the kept prefix also stops before the first candidate below max + log(min_p)."""
     V_ = cfg["vocab"]
     x = row[:V_].astype(np.float64)
     order = np.lexsort((np.arange(V_), -x))
@@ -750,13 +760,16 @@ def sample_ref(row, temperature, top_p, top_k, seed, position):
     cand = order[:k]
     lv = x[cand]
     if _sc:
-        lv = _sc * np.tanh(lv * ((cfg.get("logit_scale") or 1.0) / _sc))
+        lv = sc_value(lv)
     elif cfg.get("logit_divisor"):
         lv = lv / cfg["logit_divisor"]
     w = np.exp((lv - lv[0]) / temperature)
     cum = np.cumsum(w)
     p = min(top_p, 1.0) if top_p > 0 else 1.0
-    kept = cum[np.argmax(cum >= p * cum[-1])]
+    last = int(np.argmax(cum >= p * cum[-1]))
+    if min_p > 0:
+        last = min(last, int(np.sum(lv - lv[0] >= np.log(min_p))) - 1)
+    kept = cum[last]
     target = draw_u(seed, position) * kept
     pick = int(np.argmax(cum > target))
     return int(cand[pick]), float(np.min(np.abs(cum - target)) / cum[-1])
@@ -802,6 +815,153 @@ if CH >= 64:   # g_head_topk exists only with 64+ chunks (gen_llm.topk_parallel)
   kernel.launch @g_head_topk[%spans](%spans, %meta, %logits, %partials) : [index](index, tensor<{hs_sm.size}xi32>, tensor<{hs_SS}x{CH * 128}xf32>, tensor<{hs_SS * CH * 2}xi32>)
   kernel.launch @g_head_select[%spans](%spans, %meta, %partials, %logits, %out) : [index](index, tensor<{hs_sm.size}xi32>, tensor<{hs_SS * CH * 2}xi32>, tensor<{hs_SS}x{CH * 128}xf32>, tensor<{hs_SS}xi32>)
   check.expect.equal actual(%out) expected(%expect) : tensor<{hs_SS}xi32>
+  check.return
+}}
+""")
+# 3a* penalties and min_p (loom-skills#1797): g_hist writes each span's inputs into its row's token ring (after the
+# recurrent state of the slot), copying the reader's ring for a span at the fork; g_hist_penalize then changes the logits of
+# the penalized spans (flags bit 5, record after the plan) by llama.cpp's repeat / frequency / presence rules over the last 64
+# positions, and g_head_select applies min_p. Phase 1 fills two rings (rows 1 and 2 through slots 4 and 2); phase 2: row 0
+# fresh, greedy, all three penalties; row 1 at its fork (reader slot 4 -> writer slot 1), sampled with penalties and min_p;
+# row 2 continuing its own slot, sampled, unpenalized (today's path); row 3 greedy with min_p only; row 4 at the same fork
+# as row 1 (writer slot 5), greedy, repeat only. Window tokens come from each row's top logits, so the penalties move the pick.
+def ring_off():
+    v = os.environ.get("LLM_RING_OFFSET")
+    if v:
+        return int(v)
+    b = 0
+    if cfg.get("recurrent_layers"):
+        from gen_gdn import gdn_geometry as _rg
+        b += _rg(cfg)["slot_bytes"]
+    if cfg.get("shortconv_layers"):
+        from gen_sconv import sconv_geometry as _rs
+        b += _rs(cfg)["slot_bytes"]
+    return (b + 255) // 256 * 256
+
+
+def pen_space(x):
+    if _sc:
+        return _sc * np.tanh(x * ((cfg.get("logit_scale") or 1.0) / _sc))
+    if cfg.get("logit_divisor"):
+        return x / cfg["logit_divisor"]
+    return x
+
+
+def pen_back(y):
+    if _sc:   # gen_llm.py pen_back: atanh inside the cap, else the PEN_FAR encoding
+        u = y / _sc
+        if abs(u) >= 0.99999988:
+            return np.sign(y) * (PEN_FAR + abs(y)) * _sc / (cfg.get("logit_scale") or 1.0)
+        return np.arctanh(u) * _sc / (cfg.get("logit_scale") or 1.0)
+    if cfg.get("logit_divisor"):
+        return y * cfg["logit_divisor"]
+    return y
+
+
+def penalize_ref(row, window, presence, frequency, repeat):
+    """llama.cpp's penalties sampler on one raw logits row (float64): window = the last <= 64 token ids."""
+    out = row.astype(np.float64).copy()
+    ids, counts = np.unique(np.asarray(window, np.int64), return_counts=True)
+    for t, c in zip(ids, counts):
+        y = pen_space(out[t])
+        y = y * repeat if y <= 0 else y / repeat
+        y -= c * frequency + presence
+        out[t] = pen_back(y)
+    return out
+
+
+if CH >= 64:
+    pn_V = cfg["vocab"]
+    pn_rng = np.random.default_rng(1797)
+    pn_S = 5
+    pn_lg = (np.round(pn_rng.standard_normal((pn_S, CH * 128)) * 3) / 2).astype(np.float32)
+    pn_lg[:, pn_V:] = -3.0e38
+    pn_top = [np.lexsort((np.arange(pn_V), -pn_lg[j, :pn_V].astype(np.float64)))[:12] for j in range(pn_S)]
+    RO = ring_off()
+    slot = lambda k: 512 * k   # slot base byte offsets; the ring is at base + RO
+    # phase 1: row 1 -> slot 4 (positions 0..199), row 2 -> slot 2 (positions 0..299)
+    pn_h1 = pn_rng.choice(np.concatenate([pn_top[1][:6], pn_top[4][:6]]), 200).astype(np.int32)   # rows 1 and 4 fork from it
+    pn_h2 = pn_rng.choice(pn_top[2], 300).astype(np.int32)
+    m1 = np.zeros(4 + 9 * 2 + 2 + 8, np.int32); m1[0] = 2
+    m1[4:13] = [200, 0, 0, 1, 0, 0, 0, 0, 0]
+    m1[13:22] = [300, 0, 0, 2, 200, 0, 0, 0, 0]
+    o1 = np.zeros((5, 5), np.int64)
+    o1[1, :2] = slot(4); o1[2, :2] = slot(2)
+    # phase 2 spans: (row, start, length, reader slot, writer slot, fork, temperature, top_p, top_k, penalties or None)
+    spec = [(0, 0, 70, 0, 0, 0, 0.0, 1.0, 0, (0.7, 0.3, 1.3, 0.0)),
+            (1, 200, 5, 4, 1, 200, 1.0, 0.95, 0, (0.5, 0.5, 1.1, 0.05)),
+            (2, 300, 3, 2, 2, 0, 0.8, 1.0, 40, None),
+            (3, 0, 1, 3, 3, 0, 0.0, 1.0, 0, (0.0, 0.0, 1.0, 0.3)),
+            (4, 200, 2, 4, 5, 200, 0.0, 1.0, 0, (0.0, 0.0, 2.0, 0.0))]
+    if _sc:   # a repeat penalty under 1 lifts positive logits past the softcap (llama.cpp keeps them unclamped)
+        spec[1] = spec[1][:9] + ((0.5, 0.5, 0.1, 0.05),)
+        spec[4] = spec[4][:9] + ((0.0, 0.0, 0.1, 0.0),)
+    ids2, hist = [], {}
+    m2 = np.zeros(4 + 9 * pn_S + pn_S + 4 * pn_S, np.int32); m2[0] = pn_S; m2[1] = cfg["eos_id"]
+    o2 = np.zeros((5, 5), np.int64)
+    want = np.zeros(pn_S, np.int32)
+    tail = m2[4 + 9 * pn_S + pn_S:].view(np.float32)
+    for j, (r, st, ln, rd, wr, fk, tt, tp, tk, pen) in enumerate(spec):
+        b = 4 + 9 * j
+        m2[b:b + 9] = [ln, st, np.float32(tt).view(np.int32), r, len(ids2), np.float32(tp).view(np.int32), 1 | (32 if pen else 0), tk, 0]
+        o2[r, 0], o2[r, 1], o2[r, 3] = slot(rd), slot(wr), fk
+        prior = {1: pn_h1, 4: pn_h1, 2: pn_h2}.get(r, np.zeros(0, np.int32))[:st]
+        end = st + ln
+        active = bool(pen) and pen[:3] != (0.0, 0.0, 1.0)
+        for _ in range(200):   # inputs whose greedy pick is clear of float rounding (penalized values never tie an unpenalized one)
+            inp = pn_rng.choice(pn_top[r], ln).astype(np.int32)
+            seq = np.concatenate([prior, inp])   # the row's tokens at positions 0 .. start + length - 1
+            window = seq[max(0, end - 64):end]
+            row = penalize_ref(pn_lg[j], window, *pen[:3]) if active else pn_lg[j]
+            if tt != 0.0:
+                break
+            o = np.lexsort((np.arange(pn_V), -np.asarray(row[:pn_V], np.float64)))
+            changed = set(window.tolist()) if active else set()
+            if row[o[0]] - row[o[1]] > 1e-3 or (int(o[0]) not in changed and int(o[1]) not in changed):
+                break
+        else:
+            raise SystemExit("penalties case: no clear greedy pick")
+        ids2 += list(inp)
+        if pen:
+            tail[4 * j:4 * j + 4] = pen
+        seed = 31 + j
+        if tt == 0.0:
+            tok = int(o[0])
+        else:
+            while True:
+                tok, margin = sample_ref(np.asarray(row, np.float64), tt, tp, tk, seed, end, pen[3] if pen else 0.0)
+                if margin > 1e-3:
+                    break
+                seed += 1
+        m2[b + 8] = seed
+        want[j] = cfg["eos_id"] if tok in eos else tok
+    pn_ids1 = np.concatenate([pn_h1, pn_h2])
+    pn_ids2 = np.asarray(ids2, np.int32)
+    arena_words = (RO + 6 * 512) // 4
+    for n, a in [("pn_m1", m1), ("pn_o1", o1.reshape(-1)), ("pn_i1", pn_ids1), ("pn_m2", m2), ("pn_o2", o2.reshape(-1)),
+                 ("pn_i2", pn_ids2), ("pn_logits", pn_lg), ("pn_out", want)]:
+        save(n, a)
+    cases.append(f"""check.case public @penalties {{
+  %two = check.literal value(2) : index
+  %spans = check.literal value({pn_S}) : index
+  %t1 = check.literal value({pn_ids1.size}) : index
+  %t2 = check.literal value({pn_ids2.size}) : index
+  %m1 = check.file.read.npy path("pn_m1.npy") : tensor<{m1.size}xi32>
+  %o1 = check.file.read.npy path("pn_o1.npy") : tensor<25xi64>
+  %i1 = check.file.read.npy path("pn_i1.npy") : tensor<{pn_ids1.size}xi32>
+  %m2 = check.file.read.npy path("pn_m2.npy") : tensor<{m2.size}xi32>
+  %o2 = check.file.read.npy path("pn_o2.npy") : tensor<25xi64>
+  %i2 = check.file.read.npy path("pn_i2.npy") : tensor<{pn_ids2.size}xi32>
+  %logits = check.file.read.npy path("pn_logits.npy") : tensor<{pn_S}x{CH * 128}xf32>
+  %expect = check.file.read.npy path("pn_out.npy") : tensor<{pn_S}xi32>
+  %arena = check.generate.fill value(-9) : tensor<{arena_words}xi32>
+  %partials = check.generate.fill value(0) : tensor<{pn_S * CH * 2}xi32>
+  %out = check.generate.fill value(-5) : tensor<{pn_S}xi32>
+  kernel.launch @g_hist[%two](%two, %t1, %m1, %i1, %o1, %arena) : [index](index, index, tensor<{m1.size}xi32>, tensor<{pn_ids1.size}xi32>, tensor<25xi64>, tensor<{arena_words}xi32>)
+  kernel.launch @g_hist_penalize[%spans](%spans, %t2, %m2, %i2, %o2, %arena, %logits) : [index](index, index, tensor<{m2.size}xi32>, tensor<{pn_ids2.size}xi32>, tensor<25xi64>, tensor<{arena_words}xi32>, tensor<{pn_S}x{CH * 128}xf32>)
+  kernel.launch @g_head_topk[%spans](%spans, %m2, %logits, %partials) : [index](index, tensor<{m2.size}xi32>, tensor<{pn_S}x{CH * 128}xf32>, tensor<{pn_S * CH * 2}xi32>)
+  kernel.launch @g_head_select[%spans](%spans, %m2, %partials, %logits, %out) : [index](index, tensor<{m2.size}xi32>, tensor<{pn_S * CH * 2}xi32>, tensor<{pn_S}x{CH * 128}xf32>, tensor<{pn_S}xi32>)
+  check.expect.equal actual(%out) expected(%expect) : tensor<{pn_S}xi32>
   check.return
 }}
 """)

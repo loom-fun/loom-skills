@@ -767,7 +767,7 @@
  WINDOW = CFG.get("sliding_window") or 0   # keys kept by sliding layers (0: none)
  GATE = CFG.get("attn_gate", False)       # True: separate attn_gate tensor; "fused_q": attn_q packs [q | gate] per head
  FUSED_Q = GATE == "fused_q"
-@@ -497,6 +517,23 @@
+@@ -504,6 +524,23 @@
            .replace("// Paged KV: 104 planes (layer-major, K then V); one position holds 2 KV heads\n// x 128 F16 values (512 bytes)",
                     f"// Paged KV: {2 * L} planes (layer-major, K then V); one position holds {KVH} KV heads\n// x 128 F16 values ({POS_BYTES} bytes)"))
  
@@ -791,7 +791,7 @@
  COMMON += r"""
  // Q8_0 block (34 bytes): F16 scale d, 32 int8 codes; value = d * q.
  func.def inline @g_q8_0_values(%w: buffer, %origin: offset, %group: index) -> (vector<32xf32>) {
-@@ -1851,6 +1888,21 @@
+@@ -1858,6 +1895,21 @@
  """
  
  
@@ -813,7 +813,7 @@
  ROW_SCALE = r"""
  
  // Per-row power-of-two scale (as g_row_scale) plus the scaled row as F16, the
-@@ -2865,11 +2917,11 @@
+@@ -2872,11 +2924,11 @@
      yt = ", ".join(["f32"] * n)
      xs = ", ".join(f"%x{i}" for i in range(n))
      t = [f"""
@@ -827,7 +827,7 @@
    %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
    %layer = index.assume %layer_arg [range(%layer_arg, 0, {L - 1})] : index
    %context = index.assume %context_arg [range(%context_arg, 16, 262144)] : index
-@@ -2889,8 +2941,10 @@
+@@ -2896,8 +2948,10 @@
    %c15 = index.constant 15 : index
    %c16 = index.constant 16 : index
    %cqh = index.constant {QH} : index
@@ -839,7 +839,7 @@
    %info_view = buffer.view %info[%zero] : buffer -> view<[%tokens]x4xi32>
    %row32 = view.load %info_view[%token, 0] : view<[%tokens]x4xi32> -> i32
    %position32 = view.load %info_view[%token, 1] : view<[%tokens]x4xi32> -> i32
-@@ -2908,8 +2962,10 @@
+@@ -2915,8 +2969,10 @@
    %zero_f = scalar.constant 0.0 : f32
  """]
      for j, idx in enumerate(freq_idx):
@@ -852,7 +852,7 @@
          t.append(f"""  // angle = position * theta^(-2i/RD) = position * exp(-i * 2 ln(theta) / RD)
    %li{j} = index.cast {idx} : index to i32
    %lf{j} = scalar.sitofp %li{j} : i32 to f32
-@@ -3008,7 +3064,7 @@
+@@ -3015,7 +3071,7 @@
          %padded = index.add %context, %c15 : index
          %blocks = index.div %padded, %c16 : index
          %k_plane = index.mul %layer, %c2 : index
@@ -861,7 +861,7 @@
          %position_bytes_v = index.constant {POS_BYTES} : offset
          %plane_stride = index.scale %pool, %position_bytes_v : index, offset -> offset
          %v_offset = index.add %k_offset, %plane_stride : offset
-@@ -3017,8 +3073,22 @@
+@@ -3024,8 +3080,22 @@
      for i in range(n):
          t.append(f"""        %h{i} = scalar.fptrunc %r{i} : f32 to f16
          view.store %h{i}, %k_cache[%kh, {dims[i]}] : f16, view<{KVH}x{D}xf16>
@@ -886,7 +886,7 @@
          view.store %vh{i}, %v_cache[%kh, {dims[i]}] : f16, view<{KVH}x{D}xf16>""")
      t.append("""      }
      }
-@@ -3029,6 +3099,31 @@
+@@ -3036,6 +3106,31 @@
      return "\n".join(t)
  
  
@@ -918,7 +918,7 @@
  def listed(text, name, grid_rest):
      """Variant of a per-token kernel dispatched over the tokens in `list`
      (count read from a device buffer for indirect dispatch)."""
-@@ -3235,11 +3330,11 @@
+@@ -3242,11 +3337,11 @@
      m.append(f"""    %mt_lo_q = index.div %mt_lou{T - 1}, %cU : index
      %mt_lo_al = index.mul %mt_lo_q, %cU : index
      {outs} = scf.for %mj = [%mt_lo_al to %mt_hiu{T - 1} step %cU]({iters}) -> ({rtypes}) {{
@@ -932,7 +932,7 @@
        %mko{i} = index.add %mkb, %mkd{i} : offset
        %mkc{i} = buffer.view %arena[%mko{i}] : buffer -> view<{KVH}x32x4xf16>
        %mkh{i} = vector.load %mkc{i}[%kv_head, %lane, %c0] : view<{KVH}x32x4xf16> -> {ht}
-@@ -3349,13 +3444,13 @@
+@@ -3356,13 +3451,13 @@
      args = ", ".join(f"%m_{h} = %neg_big : f32, %l_{h} = %zero_f : f32, %acc_{h} = %zero4 : vector<4xf32>" for h in range(G))
      types = ", ".join(["f32, f32, vector<4xf32>"] * G)
      t.append(f"    {fin} = scf.for %j = [%lo_al to %hi_abs step %cUg]({args}) -> ({types}) {{")
@@ -948,7 +948,7 @@
        %ko{i} = index.add %kb_off, %kd{i} : offset
        %kc{i} = buffer.view %arena[%ko{i}] : buffer -> view<{KVH}x32x4xf16>
        %kh{i} = vector.load %kc{i}[%kv_head, %lane, %c0] : view<{KVH}x32x4xf16> -> vector<4xf16>
-@@ -3430,18 +3525,18 @@
+@@ -3437,18 +3532,18 @@
      body = []
      pa = attn_rules.paged(U)
      if pa:   # absolute U-aligned key blocks lie in one 16-position KV page: one page lookup per block
@@ -970,7 +970,7 @@
        %kc{i} = buffer.view %arena[%ko{i}] : buffer -> view<{KVH}x32x4xf16>
        %kh{i} = vector.load %kc{i}[%kv_head, %lane, %c0] : view<{KVH}x32x4xf16> -> vector<4xf16>
        %k{i} = vector.extf %kh{i} : vector<4xf16> to vector<4xf32>
-@@ -3617,7 +3712,7 @@
+@@ -3624,7 +3719,7 @@
      %stop = index.min %stop_raw, %visible : index
      %q_view = buffer.view %q[%zero] : buffer -> view<[%tokens]x{QH}x32x4xf32>
      %q_raw = vector.load %q_view[%token, %bounded_head, %lane, %c0] : view<[%tokens]x{QH}x32x4xf32> -> vector<4xf32>
@@ -979,7 +979,7 @@
      %scale_v = vector.splat %scale : vector<4xf32>
      %q4 = vector.mulf %q_raw, %scale_v : vector<4xf32>
      %zero4 = vector.splat %zero_f : vector<4xf32>
-@@ -3779,7 +3874,7 @@
+@@ -3786,7 +3881,7 @@
  
  def attention_seg(split_text):
      """The span body, from the decode split kernel's text (attention_text(64, "g")): same partials."""
@@ -988,7 +988,7 @@
      V = f"vector<{DL}xf32>"
      # values: VW dims per lane, so each key's V row spans LPK lanes and one load step covers KS keys
      VW = 4 if D == 64 else DL   # head_dim 64: two keys per load step (2 dims per lane lost on DevLab: -21 %)
-@@ -3872,8 +3967,8 @@
+@@ -3879,8 +3974,8 @@
        %anc_lo = index.min %alo_a, %hi_u_less : index
        %ahi_a = index.max %j16, %lo_u : index
        %anc_hi = index.min %ahi_a, %hi_u_less : index
@@ -999,7 +999,7 @@
        %key = index.add %j, %lane : index
        %oku_l = index.cmp uge, %key, %lo_u : index
        %oku_h = index.cmp ult, %key, %hi_u : index
-@@ -4115,12 +4210,140 @@
+@@ -4122,12 +4217,140 @@
  
  
  def attention():
@@ -1146,7 +1146,52 @@
  
  
  FALLBACK = r"""
-@@ -4489,9 +4712,22 @@
+@@ -4353,13 +4576,18 @@
+ """
+ 
+ 
++# gemma4: the candidates carry the final softcap (cfg final_softcap, scale 1; the code that replaces SOFTCAP_STORE), so the
++# penalties work in that space.
++_PEN_SC, _PEN_LS = (SOFTCAP, 1.0) if SOFTCAP else (_SC, _LS)
++
++
+ def pen_space(ind):
+     """%py = the logit llama.cpp sees for raw %px (SOFTCAP_STORE's transform)."""
+-    if _SC:
+-        return (f"{ind}%pk = scalar.constant {float(_LS) / float(_SC)} : f32\n{ind}%pa = scalar.mulf %px, %pk : f32\n"
++    if _PEN_SC:
++        return (f"{ind}%pk = scalar.constant {float(_PEN_LS) / float(_PEN_SC)} : f32\n{ind}%pa = scalar.mulf %px, %pk : f32\n"
+                 f"{ind}%pa2 = scalar.addf %pa, %pa : f32\n{ind}%pe = scalar.expf<afn> %pa2 : f32\n"
+                 f"{ind}%pd = scalar.addf %pe, %one_f : f32\n{ind}%pq = scalar.divf %two_f, %pd : f32\n"
+-                f"{ind}%pt = scalar.subf %one_f, %pq : f32\n{ind}%pcap = scalar.constant {float(_SC)} : f32\n"
++                f"{ind}%pt = scalar.subf %one_f, %pq : f32\n{ind}%pcap = scalar.constant {float(_PEN_SC)} : f32\n"
+                 f"{ind}%py = scalar.mulf %pt, %pcap : f32\n")
+     if CFG.get("logit_divisor"):
+         return (f"{ind}%pk = scalar.constant {1.0 / float(CFG['logit_divisor'])!r} : f32\n"
+@@ -4371,18 +4599,18 @@
+     """%pz = the raw logit whose pen_space is the penalized %py2. A softcap: atanh inside (-1, 1); a value at or past the cap
+     has no raw preimage, so it is stored as scale * z / cap = +-(PEN_FAR + |y|), which ranks above (below) every real logit
+     and SOFTCAP_STORE decodes back to y exactly (llama.cpp applies penalties after the softcap, unclamped)."""
+-    if _SC:
+-        return (f"{ind}%pcap_inv = scalar.constant {1.0 / float(_SC)!r} : f32\n{ind}%pu_raw = scalar.mulf %py2, %pcap_inv : f32\n"
++    if _PEN_SC:
++        return (f"{ind}%pcap_inv = scalar.constant {1.0 / float(_PEN_SC)!r} : f32\n{ind}%pu_raw = scalar.mulf %py2, %pcap_inv : f32\n"
+                 f"{ind}%plim = scalar.constant 0.99999988 : f32\n{ind}%pnlim = scalar.constant -0.99999988 : f32\n"
+                 f"{ind}%pu_hi = scalar.minnumf %pu_raw, %plim : f32\n{ind}%pu = scalar.maxnumf %pu_hi, %pnlim : f32\n"
+                 f"{ind}%pn = scalar.addf %one_f, %pu : f32\n{ind}%pm = scalar.subf %one_f, %pu : f32\n"
+                 f"{ind}%pr = scalar.divf %pn, %pm : f32\n{ind}%pl = scalar.logf<afn> %pr : f32\n"
+-                f"{ind}%pscale = scalar.constant {0.5 * float(_SC) / float(_LS)!r} : f32\n{ind}%pz_t = scalar.mulf %pl, %pscale : f32\n"
++                f"{ind}%pscale = scalar.constant {0.5 * float(_PEN_SC) / float(_PEN_LS)!r} : f32\n{ind}%pz_t = scalar.mulf %pl, %pscale : f32\n"
+                 f"{ind}%pover = scalar.cmpf oge, %pu_raw, %plim : f32\n{ind}%punder = scalar.cmpf ole, %pu_raw, %pnlim : f32\n"
+                 f"{ind}%pfar = scalar.ori %pover, %punder : i1\n{ind}%pyabs = scalar.absf %py2 : f32\n"
+                 f"{ind}%pfar_at = scalar.constant {PEN_FAR} : f32\n{ind}%pfar_s = scalar.addf %pyabs, %pfar_at : f32\n"
+                 f"{ind}%pfar_n = scalar.subf %zero_f, %pfar_s : f32\n{ind}%pfar_signed = scf.select %punder, %pfar_n, %pfar_s : f32\n"
+-                f"{ind}%pfar_k = scalar.constant {float(_SC) / float(_LS)!r} : f32\n{ind}%pfar_z = scalar.mulf %pfar_signed, %pfar_k : f32\n"
++                f"{ind}%pfar_k = scalar.constant {float(_PEN_SC) / float(_PEN_LS)!r} : f32\n{ind}%pfar_z = scalar.mulf %pfar_signed, %pfar_k : f32\n"
+                 f"{ind}%pz = scf.select %pfar, %pfar_z, %pz_t : f32\n")
+     if CFG.get("logit_divisor"):
+         return (f"{ind}%pkd = scalar.constant {float(CFG['logit_divisor'])!r} : f32\n"
+@@ -4853,9 +5081,30 @@
            %is_best = scalar.cmpf oeq, %hv, %best : f32
            %cand_id = scf.select %is_best, %hi, %big : i32
            %winner = kernel.workgroup.reduce<minsi> %cand_id : i32
@@ -1162,7 +1207,15 @@
 +          %cap_q = scalar.divf %cap_p2, %cap_d : f32
 +          %cap_y = scalar.subf %cap_q, %cap_one : f32
 +          %capped_s = scalar.mulf %cap_y, %cap : f32
-+          %capped = {"scalar.addf %capped_s, %zero_f : f32" if SOFTCAP else "scalar.addf %best, %zero_f : f32"}
++          %cap_abs = scalar.absf %cap_x : f32
++          %cap_far_at = scalar.constant {PEN_FAR} : f32
++          %cap_far = scalar.cmpf ogt, %cap_abs, %cap_far_at : f32
++          %cap_mag = scalar.subf %cap_abs, %cap_far_at : f32
++          %cap_nmag = scalar.subf %zero_f, %cap_mag : f32
++          %cap_neg = scalar.cmpf olt, %cap_x, %zero_f : f32
++          %cap_lin = scf.select %cap_neg, %cap_nmag, %cap_mag : f32
++          %capped_p = scf.select %cap_far, %cap_lin, %capped_s : f32
++          %capped = {"scalar.addf %capped_p, %zero_f : f32" if SOFTCAP else "scalar.addf %best, %zero_f : f32"}
            scf.if %first {{
              %rr = index.assume %r [range(%r, 0, 63)] : index
 -{SOFTCAP_STORE}
@@ -1170,7 +1223,7 @@
              view.store %winner, %cand_i[%rr] : i32, view<64xi32>
            }}
            %won = scalar.cmpi eq, %hi, %winner : i32
-@@ -4548,9 +4784,22 @@
+@@ -4912,9 +5161,30 @@
            %is_best = scalar.cmpf oeq, %lv, %best : f32
            %cand_id = scf.select %is_best, %li, %big : i32
            %winner = kernel.workgroup.reduce<minsi> %cand_id : i32
@@ -1186,7 +1239,15 @@
 +          %cap_q = scalar.divf %cap_p2, %cap_d : f32
 +          %cap_y = scalar.subf %cap_q, %cap_one : f32
 +          %capped_s = scalar.mulf %cap_y, %cap : f32
-+          %capped = {"scalar.addf %capped_s, %zero_f : f32" if SOFTCAP else "scalar.addf %best, %zero_f : f32"}
++          %cap_abs = scalar.absf %cap_x : f32
++          %cap_far_at = scalar.constant {PEN_FAR} : f32
++          %cap_far = scalar.cmpf ogt, %cap_abs, %cap_far_at : f32
++          %cap_mag = scalar.subf %cap_abs, %cap_far_at : f32
++          %cap_nmag = scalar.subf %zero_f, %cap_mag : f32
++          %cap_neg = scalar.cmpf olt, %cap_x, %zero_f : f32
++          %cap_lin = scf.select %cap_neg, %cap_nmag, %cap_mag : f32
++          %capped_p = scf.select %cap_far, %cap_lin, %capped_s : f32
++          %capped = {"scalar.addf %capped_p, %zero_f : f32" if SOFTCAP else "scalar.addf %best, %zero_f : f32"}
            scf.if %first {{
              %rr = index.assume %r [range(%r, 0, 63)] : index
 -{SOFTCAP_STORE}
@@ -1194,7 +1255,7 @@
              view.store %winner, %cand_i[%rr] : i32, view<64xi32>
            }}
            scf.yield %best, %winner : f32, i32
-@@ -4841,7 +5090,13 @@
+@@ -5236,7 +5506,13 @@
          args = f"%t, {k}, {n}, {x}, {s}, {w}, {y}"
          types = f"index, index, index, buffer, buffer, view<{wsize}xi8>, buffer"
          mv_args = f"({n}, %t, %zero_i32, {x}, {w}, {y}) : [index, index](index, index, i32, buffer, view<{wsize}xi8>, buffer)"
@@ -1209,7 +1270,7 @@
      args = args.replace(f", {x}, {s},", f", {x16}, {s},")
      iq = ACT_Q8 and fmt in IQ_FMTS and kval // 32 <= 1024   # wider K (mv_wide: DFlash feature projections) stays f32
      if iq:   # int8 copy (g_quant_q8, launched beside the g_row_scale_f16 that makes x16): see quant_wiring()
-@@ -5347,8 +5602,9 @@
+@@ -5748,8 +6024,9 @@
  
  USED_MV = set()      # (fmt, K, swiglu, TG) default-row (R=16) decode matrix-vector kernels the model launches
  USED_MV_R = set()    # (fmt, K, swiglu, R, TG) adaptive-row variants
@@ -1221,7 +1282,7 @@
  if GDN:
      NVAL.update({"%nC": GDN["C"], "%nVD": GDN["VD"], "%nHV": GDN["HV"]})
  from mv_rows import pick_r, iq_r  # noqa: E402  (shared with make_kernel_tests.py)
-@@ -5717,9 +5973,101 @@
+@@ -6118,9 +6395,101 @@
          gg = GM.grouped_gemm(fmt, "swiglu" if mode == "gu" else "store", N, K, MOE["experts"], MOE["used"], gemm_fn,
                               fused=bool(MOE.get("gate_up_fused")) and mode == "gu", **xb)
          parts.append(gelu_vectors(gg) if GELU else gg)
@@ -1323,7 +1384,7 @@
  def gdn_layer(i, b, nm, sz, par):
      """Gated delta-net token mixer of layer i: h -> o (VD wide), then o16 for the output GEMM."""
      g = GDN
-@@ -6236,6 +6584,93 @@
+@@ -6637,6 +7006,93 @@
      return (head + sizes + "  scf.if %outsel {\n" + gather + comp + scatter + "  } else {\n" + tail + "  }\n")
  
  
@@ -1417,7 +1478,7 @@
  MODEL_PARTS = {}   # model() records its pieces here for the speculative-decoding programs (draft/gen_draft.py)
  
  
-@@ -6289,7 +6724,7 @@
+@@ -6690,7 +7146,7 @@
  def model():
      """Command program: embed, then a statically unrolled layer loop (each
      layer's tensor formats come from the GGUF), then the argmax head."""
@@ -1426,7 +1487,7 @@
      sliding = set(CFG.get("sliding_layers", []))
      global NARROW_ROPE
      NARROW_ROPE = {(LH[i], i in sliding) for i in range(L) if LH[i] != QH and i not in RECUR}
-@@ -6319,7 +6754,7 @@
+@@ -6720,7 +7176,7 @@
  """ + ("" if FF_UNIFORM else "".join(f"  %nFF{w} = index.constant {w} : index\n" for w in sorted(set(FFL)))) + "".join(
          f"  %nQ{h} = index.constant {h * D} : index\n" + (f"  %nQH{h} = index.constant {h} : index\n" if HEAD_GATE else "")
          for h in NARROW) + f"""  %nQ = index.constant {QD} : index
@@ -1435,7 +1496,7 @@
    %zero_i32 = scalar.constant 0 : i32
    %one_i32 = scalar.constant 1 : i32
    %row_bytes = index.constant {H * 4} : offset
-@@ -6386,7 +6821,23 @@
+@@ -6787,7 +7243,23 @@
    %h16 = buffer.alloca<global> align(256) %h16_size : buffer
    %o16 = buffer.alloca<global> align(256) %o16_size : buffer
    %f16 = buffer.alloca<global> align(256) %f16_size : buffer
@@ -1459,7 +1520,7 @@
      if GATE:
          L_.append("  %gate = buffer.alloca<global> align(256) %q_size : buffer\n")
      if HEAD_GATE:
-@@ -6433,135 +6884,106 @@
+@@ -6834,135 +7306,106 @@
    kernel.launch @g_embed[%t](%t, %tokens{", %metadata, %info" if VISION else ""}, %embedding, %first_norm, %x, %h) : [index](index, buffer{", buffer, buffer" if VISION else ""}, view<{esize}xi8>, view<{H}xf32>, buffer, buffer)
    %output_norm = command.parameter %weights, "output_norm.weight" : view<{H}xf32>
  """)
@@ -1679,7 +1740,7 @@
      L_.append(f"""
    %head = command.parameter %weights, "{head_name}" : view<{hsize}xi8>
    %one_span = index.cmp eq, %spans, %c1 : index
-@@ -6589,7 +7011,7 @@
+@@ -6990,7 +7433,7 @@
      MTP_ONLY_Q8 = False
      if gen_draft.enabled():   # before the kernel list is emitted: these programs record mv / GEMM variants too
          head_name = "output.weight" if "output.weight" in TENS else "token_embd.weight"
@@ -1688,19 +1749,19 @@
                        GDN=GDN, NG=len(RECUR), gdn_layers=[(i, n) for n, i in enumerate(sorted(RECUR))],
                        head_name=head_name, head_size=tensor_bytes(head_name), esize=tensor_bytes("token_embd.weight"),
                        prologue=MODEL_PARTS.get("prologue"), layer_text=MODEL_PARTS.get("layer_text"), lin=lin, lin2=lin2, pair_kv=PAIR_PROJ in ("1", "kv"),
-@@ -6790,8 +7212,9 @@
+@@ -7191,8 +7634,9 @@
              parts.append(mv(fmt, K, TG=TG, swiglu=sw))
      for fmt, K, sw, R, TG in sorted(USED_MV_R):
          parts.append(mv(fmt, K, R=R, TG=TG, swiglu=sw, suffix=f"_r{R}"))
 -    parts += [NORMS, ROW_SCALE, qk_rope(), attention().replace("%not_uniform = scalar.xori %uniform, %true : i1", "%not_uniform = scalar.ori %uniform, %true : i1") if NO_FLASH else attention(),
--              head(), head_mv(1, head_fmt), head_mv(4, head_fmt)] + ([head_topk()] if topk_parallel() else [])
-+    parts += [NORMS, post_add_norm_scaled(), ROW_SCALE] + [at_dim(d, qk_rope) for d in DIMS] + [attention(), head(), head_mv(1, head_fmt), head_mv(4, head_fmt)] + ([head_topk()] if topk_parallel() else [])
+-              head(), head_mv(1, head_fmt), head_mv(4, head_fmt)] + ([head_topk()] if topk_parallel() else []) + [penalty_kernels()]
++    parts += [NORMS, post_add_norm_scaled(), ROW_SCALE] + [at_dim(d, qk_rope) for d in DIMS] + [attention(), head(), head_mv(1, head_fmt), head_mv(4, head_fmt)] + ([head_topk()] if topk_parallel() else []) + [penalty_kernels()]
 +    if PLE:
 +        parts.append(ple_kernels())
      if FUSED_Q:
          parts.append(split_qgate(QH, D))
      if SWA_ROPE:
-@@ -6840,18 +7263,35 @@
+@@ -7241,18 +7685,35 @@
      gemm_text = subprocess.run([sys.executable, os.path.join(here, "gen_gemm.py")], capture_output=True, text=True, check=True, env=env).stdout
      parts.append(gelu_vectors(gemm_text) if GELU else gemm_text)
      parts.append(open(os.path.join(here, "tile_uniform.loom")).read())
@@ -1746,8 +1807,8 @@
 +        parts.append(t5[a:])
      if topk_parallel():
          program = topk_wiring(program)
-     parts.append(program)
-@@ -6950,6 +7390,9 @@
+     program = penalty_wiring(program)
+@@ -7352,6 +7813,9 @@
              V, CHUNKS = _V, _CH
              _pk.append(f"// head pieces: {_prefix} rows={_rows} piece={_sizes[0]} n={len(_sizes)} fmt={_pfmt} suffix={_suf} on {_root}\n")
          text += "\n" + "".join(_pk)
@@ -1998,7 +2059,7 @@
  # 3a. output head (argmax over the vocabulary) for one selected span of 3 tokens
  t = 3
  head_name = "output.weight" if "output.weight" in T else "token_embd.weight"
-@@ -830,76 +800,90 @@
+@@ -991,76 +961,90 @@
  """ + (VQ_PREP.replace("{hwt}", hwt) if VHEAD else "") + hl("g_head_mv_q8", "1") + "".join(hl(k, tag) for k, tag in variants) + "".join(
              f"  check.expect.close actual(%l{tag}) expected(%l1) atol(0.0) rtol(0.0) nan(different) : tensor<{S * CH * 128}xf32>\n"
              f"  check.expect.equal actual(%p{tag}) expected(%p1) : tensor<{S * CH * 2}xi32>\n" for _, tag in variants) + "  check.return\n}\n")
@@ -2159,7 +2220,7 @@
    check.return
  }}
  """)
-@@ -2866,7 +2850,15 @@
+@@ -3027,7 +3011,15 @@
      t, ctx = 64, 1024
      P0 = ctx - t; blocks = ctx // 16; pool = ctx
      kk = rng.standard_normal((ctx, KVH, D)).astype(np.float16); vv = rng.standard_normal((ctx, KVH, D)).astype(np.float16)
@@ -2176,7 +2237,7 @@
      qq = (rng.standard_normal((t, QH, D)) * 2.5).astype(np.float32); gg = rng.standard_normal((t, QH, D)).astype(np.float32)
      orig = np.zeros(10 + blocks, np.int32); orig[8] = 40; orig[10:] = np.arange(blocks)
      info = np.zeros((t, 4), np.int32); info[:, 1] = P0 + np.arange(t); info[:, 2] = 1
-@@ -2885,7 +2877,10 @@
+@@ -3046,7 +3038,10 @@
      # 960-1008 of row 0 (tokens 48-111), whichever tiles share its workgroups (gen_flash2.py TS), and leave the
      # heads (tokens 0-7, 40-47: the listed fallback's) untouched.
      tm = 112; k2 = rng.standard_normal((2, ctx, KVH, D)).astype(np.float16)
@@ -2188,7 +2249,7 @@
      orig_m = np.zeros(20 + 2 * blocks, np.int32); orig_m[8] = 80; orig_m[18] = 80 + 4 * blocks
      orig_m[20:] = np.arange(2 * blocks)
      row = (np.arange(tm) < 40).astype(np.int32)
-@@ -2904,6 +2899,11 @@
+@@ -3065,6 +3060,11 @@
      if ow is not None:
          cases.append(cases[-1].replace(f"@flash_prefill{tag} {{", f"@flash_prefill_window{tag} {{").replace("%sliding = check.literal value(0)", "%sliding = check.literal value(1)")
                       .replace(f'path("f_o{tag}.npy")', f'path("f_ow{tag}.npy")'))
@@ -2200,7 +2261,7 @@
  
  
  DEEP_CASES = []
-@@ -3255,6 +3255,12 @@
+@@ -3416,6 +3416,12 @@
                              ("g_attention_flash2", "g_attention_flash2_partial")).replace("f_arena_a.npy", "f_arena_nan.npy"))
      cases += [invariance_case(s, st) for s in ((0, 1) if WIN else (0,)) for st in (5, 0, 'zero')]
      cases += [order_case(s) for s in ((0, 1) if WIN else (0,))]
@@ -2213,7 +2274,7 @@
  
  # 6. MoE (gen_moe.py) on real tensors, one layer per expert-down format: the decode chain (router -> top-k ->
  # gate/up -> down -> combine, plus the prefill router with padding tokens) and the prefill chain (prefill router ->
-@@ -3526,6 +3532,43 @@
+@@ -3687,6 +3693,43 @@
    check.return
  }}
  """)
@@ -2257,7 +2318,7 @@
  import re
  def add_partial(c):   # gen_llm.py launches the partial tiles' kernel after every flash launch (the flash_prefill* cases pick their kernels)
      if re.match(r"\s*check\.case public @flash_prefill", c):
-@@ -3894,6 +3937,8 @@
+@@ -4055,6 +4098,8 @@
      _brng = np.random.default_rng(17)
      import ktest_more  # noqa: E402  norms, MoE router / combine / inputs, the Gemma 4 assistant's kernels, read off the package's kernels
      cases += ktest_more.cases(_pkg_llm_text(), save, np.random.default_rng(19), KS)

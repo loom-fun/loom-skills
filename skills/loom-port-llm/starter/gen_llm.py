@@ -119,6 +119,7 @@ POST_NORM = CFG.get("post_norms", False)
 POST_EPS = CFG.get("post_norm_eps", 1e-8)
 EMBED_NORM = CFG.get("embed_norm", False)
 _LS = CFG.get("logit_scale") or 1.0; _SC = CFG.get("logit_softcap") or 0.0
+PEN_FAR = 1000.0   # softcap models: |scale * z / cap| beyond this encodes a penalized logit at or past the cap (pen_back)
 if not _SC and os.environ.get("FINAL_SOFTCAP", "0") not in ("", "0"):   # choice sampling.final_softcap: gemma4 configs name the cap final_softcap
     _SC = CFG.get("final_softcap") or 0.0
 if _SC:  # sampling sees llama.cpp's logits: softcap * tanh(scale * z / softcap) (argmax unaffected)
@@ -126,7 +127,13 @@ if _SC:  # sampling sees llama.cpp's logits: softcap * tanh(scale * z / softcap)
                      f"            %sc_e = scalar.expf<afn> %sc_y2 : f32\n            %sc_one = scalar.constant 1.0 : f32\n            %sc_two = scalar.constant 2.0 : f32\n"
                      f"            %sc_d = scalar.addf %sc_e, %sc_one : f32\n            %sc_q = scalar.divf %sc_two, %sc_d : f32\n            %sc_t = scalar.subf %sc_one, %sc_q : f32\n"
                      f"            %sc_cap = scalar.constant {float(_SC)} : f32\n            %sc_v = scalar.mulf %sc_t, %sc_cap : f32\n"
-                     f"            view.store %sc_v, %cand_v[%rr] : f32, view<64xf32>")
+                     # a penalized logit at or beyond the cap (g_penalize, pen_back) is stored as scale*z/cap = +-(PEN_FAR + |y|)
+                     f"            %sc_abs = scalar.absf %sc_y : f32\n            %sc_far_at = scalar.constant {PEN_FAR} : f32\n"
+                     f"            %sc_far = scalar.cmpf ogt, %sc_abs, %sc_far_at : f32\n            %sc_mag = scalar.subf %sc_abs, %sc_far_at : f32\n"
+                     f"            %sc_zero = scalar.constant 0.0 : f32\n            %sc_nmag = scalar.subf %sc_zero, %sc_mag : f32\n"
+                     f"            %sc_neg = scalar.cmpf olt, %sc_y, %sc_zero : f32\n            %sc_lin = scf.select %sc_neg, %sc_nmag, %sc_mag : f32\n"
+                     f"            %sc_out = scf.select %sc_far, %sc_lin, %sc_v : f32\n"
+                     f"            view.store %sc_out, %cand_v[%rr] : f32, view<64xf32>")
     SOFTCAP_STORE = f"            %sc_k = scalar.constant {float(_LS) / float(_SC)} : f32\n" + SOFTCAP_STORE
 elif CFG.get("logit_divisor"):   # granite: llama.cpp divides the logits by granite.logit_scale (argmax unaffected)
     SOFTCAP_STORE = (f"            %ld_k = scalar.constant {1.0 / float(CFG['logit_divisor'])!r} : f32\n            %ld_v = scalar.mulf %best, %ld_k : f32\n"
@@ -4298,8 +4305,353 @@ def eos_text():
 # bits, token id; the greedy branch's per-chunk partials of that span are not read). g_head_select merges the slices' lists. The
 # set and order equal the old k whole-row scans (the top k of a union is the merge of each part's top k), so seeded draws are
 # unchanged. A slice is about 8192 logits: S x 64 entries fit the CHUNKS-entry partials row, and each lane holds its N logits
-# in registers across the k rounds (only the round's winning lane rescans). An allowed-token mask (#1796) or a penalty
-# belongs in topk_logit(): each slice then selects from the adjusted values and the merge is unchanged.
+# in registers across the k rounds (only the round's winning lane rescans). An allowed-token mask (#1796) belongs in
+# topk_logit(): each slice then selects from the masked values and the merge is unchanged (penalties are already in the
+# logits: g_penalize).
+# ---- Penalties (loom-skills#1797): presence / frequency / repeat over llama.cpp's penalty_last_n = 64 window, min_p.
+# Every row keeps the token at position x in slot x % RING of a ring after the recurrent state of its recurrent slot
+# (storage.loom; build.py passes the offset as LLM_RING_OFFSET). The runtime forks, snapshots and restores the slot with the
+# rest of the row's state, so the window is right after a resumed history, a prefix-cache hit or a checkpoint. g_hist
+# writes each span's inputs (the last RING positions of it; a span at the fork first copies the reader's ring) for every
+# span, penalized or not. A speculative verification span writes its drafts too: a rejected draft sits at a position the
+# next span writes again before any window reads it, and a span of at most RING - 64 tokens never overwrites the committed
+# window, so accepted drafts count and rejected ones do not. g_penalize changes at most 64 logits of a row whose span
+# carries flags bit 5 (encode_epoch: the row set a penalty or min_p), in the space llama.cpp samples in (after the softcap
+# or the logit divisor; pen_space / pen_back); g_head_topk / g_head_select then select from the changed row. An
+# allowed-token mask (#1796) belongs in topk_logit(), after these.
+RING = 128
+PEN_WINDOW = 64
+
+
+def ring_offset():
+    """Byte offset of the token ring in a recurrent slot: after the recurrent state (gated delta-net, short-conv), 256-aligned."""
+    v = os.environ.get("LLM_RING_OFFSET")
+    if v:
+        return int(v)
+    b = GDN["slot_bytes"] if GDN else 0
+    if CFG.get("shortconv_layers"):   # the same sum as build.py: the short-conv history is in the slot too
+        try:
+            from gen_sconv import sconv_geometry
+        except ImportError:
+            raise SystemExit("gen_llm.py: a short-conv model needs LLM_RING_OFFSET (build.py sets it) or gen_sconv.py on the path")
+        b += sconv_geometry(CFG)["slot_bytes"]
+    return (b + 255) // 256 * 256
+
+
+PENALTY_RECORD = """
+// The 16-byte penalty record {presence, frequency, repeat, min_p} of span `span` of a `count`-span packet: after the
+// 36-byte plan records and their 4-byte table (control.loom encode_epoch, draft g_spec_rows).
+func.def inline @g_penalty_record(%count: index, %span: index) -> (offset) {
+  %c16 = index.constant 16 : offset
+  %c40 = index.constant 40 : offset
+  %plans = index.scale %count, %c40 : index, offset -> offset
+  %base = index.add %c16, %plans : offset
+  %record = index.scale %span, %c16 : index, offset -> offset
+  %at = index.add %base, %record : offset
+  func.return %at : offset
+}
+"""
+
+
+def pen_space(ind):
+    """%py = the logit llama.cpp sees for raw %px (SOFTCAP_STORE's transform)."""
+    if _SC:
+        return (f"{ind}%pk = scalar.constant {float(_LS) / float(_SC)} : f32\n{ind}%pa = scalar.mulf %px, %pk : f32\n"
+                f"{ind}%pa2 = scalar.addf %pa, %pa : f32\n{ind}%pe = scalar.expf<afn> %pa2 : f32\n"
+                f"{ind}%pd = scalar.addf %pe, %one_f : f32\n{ind}%pq = scalar.divf %two_f, %pd : f32\n"
+                f"{ind}%pt = scalar.subf %one_f, %pq : f32\n{ind}%pcap = scalar.constant {float(_SC)} : f32\n"
+                f"{ind}%py = scalar.mulf %pt, %pcap : f32\n")
+    if CFG.get("logit_divisor"):
+        return (f"{ind}%pk = scalar.constant {1.0 / float(CFG['logit_divisor'])!r} : f32\n"
+                f"{ind}%py = scalar.mulf %px, %pk : f32\n")
+    return f"{ind}%py = scalar.addf %px, %zero_f : f32\n"
+
+
+def pen_back(ind):
+    """%pz = the raw logit whose pen_space is the penalized %py2. A softcap: atanh inside (-1, 1); a value at or past the cap
+    has no raw preimage, so it is stored as scale * z / cap = +-(PEN_FAR + |y|), which ranks above (below) every real logit
+    and SOFTCAP_STORE decodes back to y exactly (llama.cpp applies penalties after the softcap, unclamped)."""
+    if _SC:
+        return (f"{ind}%pcap_inv = scalar.constant {1.0 / float(_SC)!r} : f32\n{ind}%pu_raw = scalar.mulf %py2, %pcap_inv : f32\n"
+                f"{ind}%plim = scalar.constant 0.99999988 : f32\n{ind}%pnlim = scalar.constant -0.99999988 : f32\n"
+                f"{ind}%pu_hi = scalar.minnumf %pu_raw, %plim : f32\n{ind}%pu = scalar.maxnumf %pu_hi, %pnlim : f32\n"
+                f"{ind}%pn = scalar.addf %one_f, %pu : f32\n{ind}%pm = scalar.subf %one_f, %pu : f32\n"
+                f"{ind}%pr = scalar.divf %pn, %pm : f32\n{ind}%pl = scalar.logf<afn> %pr : f32\n"
+                f"{ind}%pscale = scalar.constant {0.5 * float(_SC) / float(_LS)!r} : f32\n{ind}%pz_t = scalar.mulf %pl, %pscale : f32\n"
+                f"{ind}%pover = scalar.cmpf oge, %pu_raw, %plim : f32\n{ind}%punder = scalar.cmpf ole, %pu_raw, %pnlim : f32\n"
+                f"{ind}%pfar = scalar.ori %pover, %punder : i1\n{ind}%pyabs = scalar.absf %py2 : f32\n"
+                f"{ind}%pfar_at = scalar.constant {PEN_FAR} : f32\n{ind}%pfar_s = scalar.addf %pyabs, %pfar_at : f32\n"
+                f"{ind}%pfar_n = scalar.subf %zero_f, %pfar_s : f32\n{ind}%pfar_signed = scf.select %punder, %pfar_n, %pfar_s : f32\n"
+                f"{ind}%pfar_k = scalar.constant {float(_SC) / float(_LS)!r} : f32\n{ind}%pfar_z = scalar.mulf %pfar_signed, %pfar_k : f32\n"
+                f"{ind}%pz = scf.select %pfar, %pfar_z, %pz_t : f32\n")
+    if CFG.get("logit_divisor"):
+        return (f"{ind}%pkd = scalar.constant {float(CFG['logit_divisor'])!r} : f32\n"
+                f"{ind}%pz = scalar.mulf %py2, %pkd : f32\n")
+    return f"{ind}%pz = scalar.addf %py2, %zero_f : f32\n"
+
+
+def pen_ids(ind):
+    """%pid = the token id of input %pin (-1: an image feature row, which llama.cpp does not count)."""
+    if not VISION:
+        return f"{ind}%pid = view.load %pids[%pin] : view<[%tokens]xi32> -> i32\n"
+    return (f"{ind}%pe0 = index.mul %pin, %pstride : index\n{ind}%pe = index.assume %pe0 [lt(%pe0, %pn_ids)] : index\n"
+            f"{ind}%pid_raw = view.load %pids[%pe] : view<[%pn_ids]xi32> -> i32\n"
+            # the feature word exists only in 8-word (mixed) records: a text epoch's last input has nothing after it
+            f"{ind}%pfeat = scf.if %pmixed -> (i32) {{\n"
+            f"{ind}  %pf0 = index.add %pe0, %c1 : index\n{ind}  %pf = index.assume %pf0 [lt(%pf0, %pn_ids)] : index\n"
+            f"{ind}  %pfeat_raw = view.load %pids[%pf] : view<[%pn_ids]xi32> -> i32\n"
+            f"{ind}  scf.yield %pfeat_raw : i32\n"
+            f"{ind}}} else {{\n{ind}  scf.yield %c0_i32 : i32\n{ind}}}\n"
+            f"{ind}%pis_feat = scalar.cmpi ne, %pfeat, %c0_i32 : i32\n"
+            f"{ind}%pid = scf.select %pis_feat, %minus_one, %pid_raw : i32\n")
+
+
+def penalty_kernel(name, update, penalize):
+    """g_hist (update): the ring of each span's row; g_penalize (penalize): the changed logits of each row of a head packet
+    (the epoch metadata, or the verifier's per-prediction records); g_hist_penalize: both, for an advance (one row per span)."""
+    args = ["%spans_arg: index"] + (["%tokens_arg: index"] if update else []) + ["%metadata: buffer"] + \
+        (["%ids: buffer"] if update else []) + ["%origins: buffer", "%arena: buffer"] + (["%logits: buffer"] if penalize else [])
+    ids_view = ""
+    if update:
+        ids_view = ("      %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 65536)] : index\n" if not VISION else
+                    "      %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 65536)] : index\n"
+                    "      %pmixed_word = view.load %header[2] : view<4xi32> -> i32\n"
+                    "      %pmixed = scalar.cmpi ne, %pmixed_word, %c0_i32 : i32\n"
+                    "      %pone = index.constant 1 : index\n      %peight = index.constant 8 : index\n"
+                    "      %pstride = scf.select %pmixed, %peight, %pone : index\n"
+                    "      %pn_ids = index.mul %tokens, %pstride : index\n")
+        ids_view += (f"      %pids = buffer.view %ids[%zero] : buffer -> view<[%tokens]xi32>\n" if not VISION else
+                     f"      %pids = buffer.view %ids[%zero] : buffer -> view<[%pn_ids]xi32>\n")
+    mirror = ""
+    if update and penalize:   # the window below reads this kernel's ring through workgroup memory, never another lane's global store
+        mirror = f"""    %mirror_bytes = index.constant {RING * 4} : offset
+    %mirror_buffer = buffer.alloca<workgroup> align(16) %mirror_bytes : buffer
+    %mirror = buffer.view %mirror_buffer[%zero] : buffer -> view<{RING}xi32>
+    view.store %now, %mirror[%slot] : i32, view<{RING}xi32>
+"""
+    upd = f"""    // The ring: lane L owns position x = end - {RING} + L (slot x mod {RING}): the span's input when x >= start, else at
+    // the fork of a span that continues another slot's state the reader's entry, else the entry as it is. One lane per slot,
+    // so no lane depends on another lane's global store.
+    %nonempty = scalar.cmpi sgt, %length32, %c0_i32 : i32
+    %lane32 = index.cast %lane : index to i32
+    %ring_back = scalar.constant {RING} : i32
+    %end_back = scalar.subi %end32, %ring_back : i32
+    %x = scalar.addi %end_back, %lane32 : i32
+    %slot32 = scalar.andi %x, %ring_mask : i32
+    %slot_bound = scalar.assume %slot32 [range(%slot32, 0, {RING - 1})] : i32
+    %slot = index.cast %slot_bound : i32 to index
+    %old = view.load %ring[%slot] : view<{RING}xi32> -> i32
+    %now = scf.if %nonempty -> (i32) {{
+{ids_view}      %start64 = scalar.extui %start32 : i32 to i64
+      %at_fork = scalar.cmpi eq, %start64, %fork64 : i64
+      %continues = scalar.cmpi ne, %start32, %c0_i32 : i32
+      %forked = scalar.cmpi ne, %read64, %write64 : i64
+      %fork_continues = scalar.andi %at_fork, %continues : i1
+      %copy = scalar.andi %fork_continues, %forked : i1
+      %in_span = scalar.cmpi sge, %x, %start32 : i32
+      %value = scf.if %in_span -> (i32) {{
+        %offset32 = scalar.subi %x, %start32 : i32
+        %input32 = scalar.addi %first32, %offset32 : i32
+        %input_bound = scalar.assume %input32 [range(%input32, 0, 65535)] : i32
+        %pin_raw = index.cast %input_bound : i32 to index
+        %pin = index.assume %pin_raw [lt(%pin_raw, %tokens)] : index
+{pen_ids("        ")}        scf.yield %pid : i32
+      }} else {{
+        %kept = scf.if %copy -> (i32) {{
+          %reader_bound = scalar.assume %read64 [range(%read64, 0, 9223372036854775807)] : i64
+          %reader_base = index.cast %reader_bound : i64 to offset
+          %source_at = index.add %reader_base, %ring_offset : offset
+          %source = buffer.view %arena[%source_at] : buffer -> view<{RING}xi32>
+          %copied = view.load %source[%slot] : view<{RING}xi32> -> i32
+          scf.yield %copied : i32
+        }} else {{
+          scf.yield %old : i32
+        }}
+        scf.yield %kept : i32
+      }}
+      %changes = scalar.ori %in_span, %copy : i1
+      scf.if %changes {{
+        view.store %value, %ring[%slot] : i32, view<{RING}xi32>
+      }}
+      scf.yield %value : i32
+    }} else {{
+      scf.yield %old : i32
+    }}
+{mirror}    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+""" if update else ""
+    pnl = f"""    // Penalties of the token drawn at position end: counts over positions [end - {PEN_WINDOW}, end), each distinct token
+    // changed once (by its first lane): llama.cpp's repeat (divide a positive logit, multiply a negative one), then
+    // minus count * frequency + presence.
+    %c32_i32 = scalar.constant 32 : i32
+    %selected_bits = scalar.andi %flags, %c1_i32 : i32
+    %penalty_bits = scalar.andi %flags, %c32_i32 : i32
+    %selected = scalar.cmpi ne, %selected_bits, %c0_i32 : i32
+    %penalized = scalar.cmpi ne, %penalty_bits, %c0_i32 : i32
+    %marked = scalar.andi %selected, %penalized : i1
+    scf.if %marked {{
+      %penalty_at = func.call @g_penalty_record(%count, %span) : (index, index) -> (offset)
+      %penalty_view = buffer.view %metadata[%penalty_at] : buffer -> view<4xf32>
+      %presence = view.load %penalty_view[0] : view<4xf32> -> f32
+      %frequency = view.load %penalty_view[1] : view<4xf32> -> f32
+      %repeat = view.load %penalty_view[2] : view<4xf32> -> f32
+      %has_presence = scalar.cmpf one, %presence, %zero_f : f32
+      %has_frequency = scalar.cmpf one, %frequency, %zero_f : f32
+      %has_repeat = scalar.cmpf one, %repeat, %one_f : f32
+      %has_additive = scalar.ori %has_presence, %has_frequency : i1
+      %active = scalar.ori %has_additive, %has_repeat : i1
+      scf.if %active {{
+        %window_bytes = index.constant {PEN_WINDOW * 4} : offset
+        %window_buffer = buffer.alloca<workgroup> align(16) %window_bytes : buffer
+        %window = buffer.view %window_buffer[%zero] : buffer -> view<{PEN_WINDOW}xi32>
+        %wlane32 = index.cast %lane : index to i32
+        %in_window = index.cmp ult, %lane, %c_window : index
+        %window_back = scalar.constant {PEN_WINDOW} : i32
+        %window_begin = scalar.subi %end32, %window_back : i32
+        %wx = scalar.addi %window_begin, %wlane32 : i32
+        %positive_position = scalar.cmpi sge, %wx, %c0_i32 : i32
+        %wslot32 = scalar.andi %wx, %ring_mask : i32
+        %wslot_bound = scalar.assume %wslot32 [range(%wslot32, 0, {RING - 1})] : i32
+        %wslot = index.cast %wslot_bound : i32 to index
+        %ring_token = view.load {"%mirror" if update else "%ring"}[%wslot] : view<{RING}xi32> -> i32
+        %window_token = scf.select %positive_position, %ring_token, %minus_one : i32
+        scf.if %in_window {{
+          %wl = index.assume %lane [range(%lane, 0, {PEN_WINDOW - 1})] : index
+          view.store %window_token, %window[%wl] : i32, view<{PEN_WINDOW}xi32>
+        }}
+        kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+        %vocab32 = scalar.constant {V} : i32
+        %known = scalar.cmpi sge, %window_token, %c0_i32 : i32
+        %in_vocab = scalar.cmpi slt, %window_token, %vocab32 : i32
+        %token_ok = scalar.andi %known, %in_vocab : i1
+        %lane_ok = scalar.andi %in_window, %token_ok : i1
+        scf.if %lane_ok {{
+          %times, %earlier = scf.for %q = [%c0 to %c_window step %c1](%n = %c0_i32 : i32, %e = %c0_i32 : i32) -> (i32, i32) {{
+            %qb = index.assume %q [range(%q, 0, {PEN_WINDOW - 1})] : index
+            %other = view.load %window[%qb] : view<{PEN_WINDOW}xi32> -> i32
+            %same = scalar.cmpi eq, %other, %window_token : i32
+            %same32 = scalar.extui %same : i1 to i32
+            %before = index.cmp ult, %q, %lane : index
+            %same_before = scalar.andi %same, %before : i1
+            %before32 = scalar.extui %same_before : i1 to i32
+            %n_next = scalar.addi %n, %same32 : i32
+            %e_next = scalar.addi %e, %before32 : i32
+            scf.yield %n_next, %e_next : i32, i32
+          }}
+          %first_of_token = scalar.cmpi eq, %earlier, %c0_i32 : i32
+          scf.if %first_of_token {{
+            %token_bound = scalar.assume %window_token [range(%window_token, 0, {V - 1})] : i32
+            %token_index = index.cast %token_bound : i32 to index
+            %logit_view = buffer.view %logits[%zero] : buffer -> view<[%spans]x{CHUNKS * 128}xf32>
+            %px = view.load %logit_view[%span, %token_index] : view<[%spans]x{CHUNKS * 128}xf32> -> f32
+{pen_space("            ")}            %nonpositive = scalar.cmpf ole, %py, %zero_f : f32
+            %py_scaled = scalar.mulf %py, %repeat : f32
+            %py_divided = scalar.divf %py, %repeat : f32
+            %py1 = scf.select %nonpositive, %py_scaled, %py_divided : f32
+            %times_f = scalar.sitofp %times : i32 to f32
+            %by_frequency = scalar.mulf %times_f, %frequency : f32
+            %additive = scalar.addf %by_frequency, %presence : f32
+            %py2 = scalar.subf %py1, %additive : f32
+{pen_back("            ")}            view.store %pz, %logit_view[%span, %token_index] : f32, view<[%spans]x{CHUNKS * 128}xf32>
+          }}
+        }}
+      }}
+    }}
+""" if penalize else ""
+    return f"""
+kernel.def export("{name}") @{name}(%spans: index) {{
+  %c1 = index.constant 1 : index
+  %c_lanes = index.constant {RING} : index
+  kernel.launch.config workgroups(%spans, %c1, %c1) workgroup_size(%c_lanes, %c1, %c1) : index
+}} launch({", ".join(args)}) {{
+  %spans = index.assume %spans_arg [range(%spans_arg, 1, 65536)] : index
+  %span_id = kernel.workgroup.id<x> : index
+  %span = index.assume %span_id [lt(%span_id, %spans)] : index
+  %lane_id = kernel.workitem.id<x> : index
+  %lane = index.assume %lane_id [range(%lane_id, 0, {RING - 1})] : index
+  %zero = index.constant 0 : offset
+  %c16 = index.constant 16 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c_window = index.constant {PEN_WINDOW} : index
+  %c0_i32 = scalar.constant 0 : i32
+  %c1_i32 = scalar.constant 1 : i32
+  %minus_one = scalar.constant -1 : i32
+  %ring_mask = scalar.constant {RING - 1} : i32
+  %zero_f = scalar.constant 0.0 : f32
+  %one_f = scalar.constant 1.0 : f32
+  %two_f = scalar.constant 2.0 : f32
+  %header = buffer.view %metadata[%zero] : buffer -> view<4xi32>
+  %count32 = view.load %header[0] : view<4xi32> -> i32
+  %count_bound = scalar.assume %count32 [range(%count32, 0, 65536)] : i32
+  %count = index.cast %count_bound : i32 to index
+  %live_span = index.cmp ult, %span, %count : index
+  scf.if %live_span {{
+    %packets = buffer.view %metadata[%c16] : buffer -> view<[%spans]x9xi32>
+    %length32 = view.load %packets[%span, 0] : view<[%spans]x9xi32> -> i32
+    %start32 = view.load %packets[%span, 1] : view<[%spans]x9xi32> -> i32
+    %row32 = view.load %packets[%span, 3] : view<[%spans]x9xi32> -> i32
+    %first32 = view.load %packets[%span, 4] : view<[%spans]x9xi32> -> i32
+    %flags = view.load %packets[%span, 6] : view<[%spans]x9xi32> -> i32
+    %end32 = scalar.addi %start32, %length32 : i32
+    %row_bound = scalar.assume %row32 [range(%row32, 0, 2147483646)] : i32
+    %row = index.cast %row_bound : i32 to index
+    %origin_stride = index.constant 40 : offset
+    %origin_at = index.scale %row, %origin_stride : index, offset -> offset
+    %origin_record = buffer.view %origins[%origin_at] : buffer -> view<5xi64>
+    %read64 = view.load %origin_record[0] : view<5xi64> -> i64
+    %write64 = view.load %origin_record[1] : view<5xi64> -> i64
+    %fork64 = view.load %origin_record[3] : view<5xi64> -> i64
+    %writer_bound = scalar.assume %write64 [range(%write64, 0, 9223372036854775807)] : i64
+    %writer_base = index.cast %writer_bound : i64 to offset
+    %ring_offset = index.constant {ring_offset()} : offset
+    %ring_at = index.add %writer_base, %ring_offset : offset
+    %ring = buffer.view %arena[%ring_at] : buffer -> view<{RING}xi32>
+{upd}{pnl}  }}
+  kernel.return
+}}
+"""
+
+
+def penalty_kernels():
+    return PENALTY_RECORD.replace("@g_penalty_record", "@g_penalty_record_p") + "".join(
+        penalty_kernel(n, u, q) for n, u, q in (("g_hist", True, False), ("g_penalize", False, True), ("g_hist_penalize", True, True))
+    ).replace("@g_penalty_record(", "@g_penalty_record_p(")
+
+
+PROGRAM_HEAD = re.compile(r"^(command\.def|template\.def)\b[^\n]*?@(\w+)\(", re.M)
+TOPK_FIRST = re.compile(r"^( *)kernel\.launch @g_head_(?:topk|select)\[(%\w+)\]\((%\w+), (%\w+), (%\w+), (%\w+)", re.M)
+
+
+def penalty_wiring(program):
+    """Before the first head selection of each target program: the advance's g_hist_penalize over its spans (one row each),
+    the verifier's g_hist over its spans then g_penalize over its per-prediction records. Drafter programs are untouched
+    (their records never carry flags bit 5)."""
+    heads = list(PROGRAM_HEAD.finditer(program))
+    out, last = [], 0
+    for n, h in enumerate(heads):
+        end = heads[n + 1].start() if n + 1 < len(heads) else len(program)
+        body = program[h.start():end]
+        name = h.group(2)
+        m = TOPK_FIRST.search(body)
+        if m and (name == "llm_advance" or name.startswith("llm_advance_body") or name == "llm_verify"):
+            ind, rows, meta = m.group(1), m.group(3), m.group(4)
+            logits = m.group(5) if "g_head_topk" in m.group(0) else m.group(6)
+            if meta == "%metadata":
+                launch = (f"{ind}kernel.launch @g_hist_penalize[{rows}]({rows}, %t, %metadata, %tokens, %origins, %arena, {logits}) : "
+                          "[index](index, index, buffer, buffer, buffer, buffer, buffer)\n")
+            else:
+                launch = (f"{ind}kernel.launch @g_hist[%spans](%spans, %t, %metadata, %tokens, %origins, %arena) : "
+                          "[index](index, index, buffer, buffer, buffer, buffer)\n"
+                          f"{ind}kernel.launch @g_penalize[{rows}]({rows}, {meta}, %origins, %arena, {logits}) : "
+                          "[index](index, buffer, buffer, buffer, buffer)\n")
+            body = body[:m.start()] + launch + body[m.start():]
+            assert body.count("@g_hist") == 1, name
+        out.append(program[last:h.start()] + body)
+        last = end
+    out.append(program[last:])
+    return "".join(out)
+
+
 def topk_shape():
     """(slices S, slice length L, logits per lane N) of the current V / CHUNKS; S = 0: the vocabulary is under 64 chunks and
     the old scan path is used."""
@@ -4317,7 +4669,8 @@ def topk_parallel():
 TOPK_K = """        %c64_i32 = scalar.constant 64 : i32
         %k_set = scalar.cmpi sgt, %top_k_raw, %c0_i32 : i32
         %k_small = scalar.minsi %top_k_raw, %c64_i32 : i32
-        %k32 = scf.select %k_set, %k_small, %c64_i32 : i32
+        %k_sampled = scf.select %k_set, %k_small, %c64_i32 : i32
+        %k32 = scf.select %greedy, %c1_i32, %k_sampled : i32
         %k_bound = scalar.assume %k32 [range(%k32, 1, 64)] : i32
         %k = index.cast %k_bound : i32 to index
 """
@@ -4402,7 +4755,12 @@ kernel.def export("g_head_topk") @g_head_topk(%spans: index) {{
       %temperature = scalar.bitcast %temperature_bits : i32 to f32
       %greedy = scalar.cmpf ole, %temperature, %zero_f : f32
       %sampled = scalar.xori %greedy, %true : i1
-      scf.if %sampled {{
+      // A penalized greedy span (flags bit 5, g_penalize changed its logits) takes its argmax from here too (k = 1).
+      %c32_i32 = scalar.constant 32 : i32
+      %penalty_bits = scalar.andi %flags, %c32_i32 : i32
+      %penalized = scalar.cmpi ne, %penalty_bits, %c0_i32 : i32
+      %selects = scalar.ori %sampled, %penalized : i1
+      scf.if %selects {{
         %top_k_raw = view.load %packets[%span, 7] : view<[%spans]x9xi32> -> i32
 {TOPK_K}        %logit_view = buffer.view %logits[%zero] : buffer -> view<[%spans]x{CHUNKS * 128}xf32>
         %list_view = buffer.view %partials[%zero] : buffer -> view<[%spans]x{CHUNKS}x2xi32>
@@ -4571,8 +4929,10 @@ def head():
     g_head_topk's slice lists, launched just before), temperature softmax, top-p,
     and a counter-based draw keyed by (seed, position). Extra end-of-turn ids
     map to the service terminal. Sampling parameters ride in span fields
-    2 (temperature f32), 5 (top_p f32), 7 (top_k), 8 (seed) of the metadata."""
-    return f"""
+    2 (temperature f32), 5 (top_p f32), 7 (top_k), 8 (seed) of the metadata; flags
+    bit 5 adds the penalty record (g_penalize already changed the logits; min_p
+    here), and a penalized greedy span takes the top candidate (k = 1)."""
+    return f"""{PENALTY_RECORD}
 kernel.def export("g_head_select") @g_head_select(%spans: index) {{
   %c1 = index.constant 1 : index
   %c256 = index.constant 256 : index
@@ -4616,7 +4976,15 @@ kernel.def export("g_head_select") @g_head_select(%spans: index) {{
       %temperature = scalar.bitcast %temperature_bits : i32 to f32
       %greedy = scalar.cmpf ole, %temperature, %zero_f : f32
       %first = index.cmp eq, %lane, %c0 : index
-      %chosen_token = scf.if %greedy -> (i32) {{
+      // flags bit 5: the row set penalties or min_p (their record follows the plan, see penalty_kernels); a penalized
+      // greedy span takes the top candidate of its changed logits (k = 1) instead of the head's argmax partials.
+      %c32_i32 = scalar.constant 32 : i32
+      %penalty_bits = scalar.andi %flags, %c32_i32 : i32
+      %penalized = scalar.cmpi ne, %penalty_bits, %c0_i32 : i32
+      %true_head = scalar.constant true : i1
+      %unpenalized = scalar.xori %penalized, %true_head : i1
+      %plain_greedy = scalar.andi %greedy, %unpenalized : i1
+      %chosen_token = scf.if %plain_greedy -> (i32) {{
         %partial_view = buffer.view %partials[%zero] : buffer -> view<[%spans]x{CHUNKS}x2xi32>
         %bv, %bi = scf.for %c = [%lane to %chunks step %c256](%v = %neg_inf : f32, %i = %big : i32) -> (f32, i32) {{
           %bounded_c = index.assume %c [range(%c, 0, {CHUNKS - 1})] : index
@@ -4641,10 +5009,27 @@ kernel.def export("g_head_select") @g_head_select(%spans: index) {{
         %c64_i32 = scalar.constant 64 : i32
         %k_set = scalar.cmpi sgt, %top_k_raw, %c0_i32 : i32
         %k_small = scalar.minsi %top_k_raw, %c64_i32 : i32
-        %k32 = scf.select %k_set, %k_small, %c64_i32 : i32
+        %k_sampled = scf.select %k_set, %k_small, %c64_i32 : i32
+        %k32 = scf.select %greedy, %c1_i32, %k_sampled : i32
         %k_bound = scalar.assume %k32 [range(%k32, 1, 64)] : i32
         %k = index.cast %k_bound : i32 to index
 {topk_candidates()}        kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+        %drawn = scf.if %greedy -> (i32) {{
+          %top_candidate = view.load %cand_i[0] : view<64xi32> -> i32
+          scf.yield %top_candidate : i32
+        }} else {{
+        // min_p (llama.cpp: after top-k / top-p, on the logits before the temperature): keep l >= max + log(min_p).
+        %min_p = scf.if %penalized -> (f32) {{
+          %penalty_at = func.call @g_penalty_record(%count, %span) : (index, index) -> (offset)
+          %penalty_view = buffer.view %metadata[%penalty_at] : buffer -> view<4xf32>
+          %min_p_value = view.load %penalty_view[3] : view<4xf32> -> f32
+          scf.yield %min_p_value : f32
+        }} else {{
+          scf.yield %zero_f : f32
+        }}
+        %min_p_on = scalar.cmpf ogt, %min_p, %zero_f : f32
+        %log_min_p_value = scalar.logf<afn> %min_p : f32
+        %log_min_p = scf.select %min_p_on, %log_min_p_value, %neg_inf : f32
         // One lane: softmax(l / T) over the k candidates, keep the top-p prefix, draw.
         %one_f = scalar.constant 1.0 : f32
         %p_ok = scalar.cmpf ogt, %top_p_raw, %zero_f : f32
@@ -4670,9 +5055,11 @@ kernel.def export("g_head_select") @g_head_select(%spans: index) {{
           %ds = scalar.mulf %d, %inv_t : f32
           %w = scalar.expf<afn> %ds : f32
           %added = scalar.addf %acc, %w : f32
-          %next = scf.select %done, %acc, %added : f32
+          %below_min_p = scalar.cmpf olt, %d, %log_min_p : f32
+          %skip = scalar.ori %done, %below_min_p : i1
+          %next = scf.select %skip, %acc, %added : f32
           %reached = scalar.cmpf oge, %next, %mass : f32
-          %now_done = scalar.ori %done, %reached : i1
+          %now_done = scalar.ori %skip, %reached : i1
           scf.yield %next, %now_done : f32, i1
         }}
         // Counter-based uniform in [0, 1) from (seed, position of the drawn token).
@@ -4720,6 +5107,8 @@ kernel.def export("g_head_select") @g_head_select(%spans: index) {{
         %unset_final = scalar.cmpi eq, %picked, %big : i32
         %sampled = scf.select %unset_final, %fallback, %picked : i32
         scf.yield %sampled : i32
+        }}
+        scf.yield %drawn : i32
       }}
       scf.if %first {{
         // Other end-of-turn ids also end the turn: report the service terminal.
@@ -4923,7 +5312,13 @@ def logits_export():
         sc = (f"      %sc_k = scalar.constant {float(_LS) / float(_SC)} : f32\n      %sc_y = scalar.mulf %x, %sc_k : f32\n      %sc_y2 = scalar.addf %sc_y, %sc_y : f32\n"
               f"      %sc_e = scalar.expf<afn> %sc_y2 : f32\n      %sc_one = scalar.constant 1.0 : f32\n      %sc_two = scalar.constant 2.0 : f32\n"
               f"      %sc_d = scalar.addf %sc_e, %sc_one : f32\n      %sc_q = scalar.divf %sc_two, %sc_d : f32\n      %sc_t = scalar.subf %sc_one, %sc_q : f32\n"
-              f"      %sc_cap = scalar.constant {float(_SC)} : f32\n      %sc_v = scalar.mulf %sc_t, %sc_cap : f32\n"
+              f"      %sc_cap = scalar.constant {float(_SC)} : f32\n      %sc_v0 = scalar.mulf %sc_t, %sc_cap : f32\n"
+              # a penalized logit at or past the cap (pen_back's encoding), as SOFTCAP_STORE decodes it
+              f"      %sc_abs = scalar.absf %sc_y : f32\n      %sc_far_at = scalar.constant {PEN_FAR} : f32\n"
+              f"      %sc_far = scalar.cmpf ogt, %sc_abs, %sc_far_at : f32\n      %sc_mag = scalar.subf %sc_abs, %sc_far_at : f32\n"
+              f"      %sc_zero = scalar.constant 0.0 : f32\n      %sc_nmag = scalar.subf %sc_zero, %sc_mag : f32\n"
+              f"      %sc_neg = scalar.cmpf olt, %sc_y, %sc_zero : f32\n      %sc_lin = scf.select %sc_neg, %sc_nmag, %sc_mag : f32\n"
+              f"      %sc_v = scf.select %sc_far, %sc_lin, %sc_v0 : f32\n"
               f"      %in_vocab = index.cmp ult, %column, %vocab : index\n      %value = scf.select %in_vocab, %sc_v, %x : f32\n")
     if not _SC and CFG.get("logit_divisor"):   # granite: the exported row is the divided logits the sampler's candidates see
         sc = (f"      %ld_k = scalar.constant {1.0 / float(CFG['logit_divisor'])!r} : f32\n      %ld_v = scalar.mulf %x, %ld_k : f32\n"
@@ -6797,7 +7192,7 @@ if __name__ == "__main__":
     for fmt, K, sw, R, TG in sorted(USED_MV_R):
         parts.append(mv(fmt, K, R=R, TG=TG, swiglu=sw, suffix=f"_r{R}"))
     parts += [NORMS, ROW_SCALE, qk_rope(), attention().replace("%not_uniform = scalar.xori %uniform, %true : i1", "%not_uniform = scalar.ori %uniform, %true : i1") if NO_FLASH else attention(),
-              head(), head_mv(1, head_fmt), head_mv(4, head_fmt)] + ([head_topk()] if topk_parallel() else [])
+              head(), head_mv(1, head_fmt), head_mv(4, head_fmt)] + ([head_topk()] if topk_parallel() else []) + [penalty_kernels()]
     if FUSED_Q:
         parts.append(split_qgate(QH, D))
     if SWA_ROPE:
@@ -6860,6 +7255,7 @@ if __name__ == "__main__":
             os.remove(hcfg)
     if topk_parallel():
         program = topk_wiring(program)
+    program = penalty_wiring(program)
     parts.append(program)
     text = "\n".join(parts)
     if "_attention_flash2_partial\")" in text:   # the blocks a run covers in part: their kernel after each launch

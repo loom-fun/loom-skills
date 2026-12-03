@@ -151,6 +151,15 @@ recurrent_bytes = gdn_geometry(cfg)["slot_bytes"] if cfg.get("recurrent_layers")
 if cfg.get("shortconv_layers"):  # LFM2 short-conv history lives in the recurrent slots too (reference/lfm2moe-example)
     from gen_sconv import sconv_geometry  # noqa: E402
     recurrent_bytes += sconv_geometry(cfg)["slot_bytes"]
+# The penalty window's token ring (loom-skills#1797) follows the recurrent state in every slot (gen_llm.py RING_OFFSET; the
+# memory budget below leaves its 512 bytes per slot out, so pool sizes are unchanged).
+RING_BYTES = 512
+
+
+def ring_offset(state_bytes):
+    return (state_bytes + 255) // 256 * 256
+
+
 def program_scratch(path, tokens, spans):
     """Bytes of scratch (buffer.alloca<global>) of the largest command program in an llm.loom, for an invocation of
     `tokens` tokens in `spans` spans. loom-serve charges the largest program's workspace against --memory_bytes at
@@ -197,7 +206,7 @@ os.makedirs(os.path.join(pkg, "parameter"), exist_ok=True)
 # 1. Kernel library + command program (first: its scratch counts in the memory budget below).
 gen = os.path.join(pkg, "gen")
 env = dict(os.environ, LLM_CONFIG=os.path.abspath(a.config), LLM_OUT=gen, LLM_TOKENIZER=os.path.abspath(a.tokenizer),
-           LLM_DRAFT=json.dumps(DRAFT))
+           LLM_DRAFT=json.dumps(DRAFT), LLM_RING_OFFSET=str(ring_offset(recurrent_bytes)))
 sys.path.insert(0, os.path.join(HERE, "draft"))
 import build_draft  # noqa: E402
 if DRAFT and cfg.get("recurrent_layers") and env.get("GDN_FOLD", "").strip().lower() not in ("", "0", "false", "no", "off"):
@@ -827,7 +836,7 @@ if call_format not in CALL_FORMATS:
         sys.exit(f"chat format {call_format!r} has no local kit controller")
 subs = {
     "@@POS_BYTES@@": str(pos_bytes), "@@PLANES@@": str(2 * kv_layers), "@@BLOCK_BYTES@@": str(16 * pos_bytes),
-    "@@RECURRENT_BYTES@@": str(recurrent_bytes or 4),
+    "@@RECURRENT_BYTES@@": str(ring_offset(recurrent_bytes) + RING_BYTES),   # recurrent state, then the penalty window's token ring
     "@@LOGIT_REGION@@": "32768", "@@LOGIT_ROW_BYTES@@": str(((cfg["vocab"] + 127) // 128) * 512),   # gen_llm.LOGITS_OFFSET / CHUNKS * 512
     "@@MAX_CONTEXT@@": str(a.context), "@@TERMINAL@@": chat["terminal"], "@@HEX_TERMINAL@@": hx(chat["terminal"]),
     "@@HEX_UNSUPPORTED@@": hx(f"llm requires pooled epochs without MTP, at most 128 shapes and a context of at most {a.context}"),
@@ -931,10 +940,6 @@ for name in ("prepare", "control", "storage", "service"):
             text += "\n" + open(os.path.join(HERE, "templates", "control_channels.loom"), encoding="utf-8").read()
         text += "\n" + chat_variants(kit_chat)
         text = re.sub(r"@@HEX_CHAT:(\w+)@@", lambda m: hx(chat.get(m.group(1), "")), text)
-    if name == "storage" and (cfg.get("vision") or {}).get("mrope"):   # M-RoPE span offsets after the plan
-        sys.path.insert(0, os.path.join(HERE, "vision"))
-        import build_vision
-        text = build_vision.mrope_storage(text)
     if name == "control" and cfg.get("vision"):   # image input (vision/README.md)
         sys.path.insert(0, os.path.join(HERE, "vision"))
         import build_vision, encoder as vision_encoder
@@ -1094,6 +1099,8 @@ json.dump(card, open(os.path.join(pkg, "model.json"), "w"), indent=1)
 bench = {k: v for k, v in cfg.items() if k != "tensors"}
 bench["model_id"] = card["model"]["id"]
 bench["draft"] = DRAFT
+# The request sampling fields the controller implements (the card's sampling row lists them; loom-skills#1797 added the last four).
+bench["sampling_options"] = ["temperature", "top_p", "top_k", "seed", "min_p", "presence_penalty", "frequency_penalty", "repeat_penalty"]
 # What generated the programs (kit_source.py): the loom-skills commit of this kit and the Loom SDK. The model card
 # shows them; a kit made by apply_example.sh carries the commit in KIT_SOURCE.
 from kit_source import SDK_PIN, generator_stamp  # noqa: E402

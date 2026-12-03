@@ -99,7 +99,7 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 | `spec` | Speculative decoding on gives exactly the output of speculative decoding off | ✅ pass ¹ |
 | `agent` | Multi-turn tool-calling loop: exact prompt rendering, history reuse, valid tool calls, output vs llama.cpp | ✅ pass ¹ |
 | `agent_think_off` | The tool-calling loop with thinking off | — not applicable |
-| `sampling` | temperature, top_k and seed behave as specified; first-token distribution matches llama.cpp | ✅ pass ¹ |
+| `sampling` | temperature, top_k and seed behave as specified (and min_p and the presence / frequency / repeat penalties, in packages that have them); first-token distribution matches llama.cpp | ✅ pass ¹ |
 | `logits` | Host logits readback (llm.logits on): at T=0 every returned row's argmax is the device's token, the top-k matches llama.cpp, greedy text is unchanged | ✅ pass (128/128 steps, top-5 within 0.05) ¹ |
 | `decision` | Decision answers (choice, score, noul probabilities) vs llama.cpp on the same prompts | — not applicable |
 

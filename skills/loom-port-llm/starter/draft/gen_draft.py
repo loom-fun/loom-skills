@@ -66,6 +66,7 @@ kernel.def export("g_spec_rows") @g_spec_rows() {
   %c0_i32 = scalar.constant 0 : i32
   %c1_i32 = scalar.constant 1 : i32
   %c4_i32 = scalar.constant 4 : i32
+  %c32_i32 = scalar.constant 32 : i32
   %header = buffer.view %metadata[%zero] : buffer -> view<4xi32>
   %count32 = view.load %header[0] : view<4xi32> -> i32
   %eos = view.load %header[1] : view<4xi32> -> i32
@@ -83,6 +84,7 @@ kernel.def export("g_spec_rows") @g_spec_rows() {
     %selected = scalar.cmpi ne, %sel_bits, %c0_i32 : i32
     %spec_bits = scalar.andi %flags, %c4_i32 : i32
     %spec = scalar.cmpi ne, %spec_bits, %c0_i32 : i32
+    %pen_bit = scalar.andi %flags, %c32_i32 : i32
     %length_b = scalar.assume %length32 [range(%length32, 0, 8)] : i32
     %spec_rows32 = scf.select %spec, %length_b, %c1_i32 : i32
     %n32 = scf.select %selected, %spec_rows32, %c0_i32 : i32
@@ -101,7 +103,8 @@ kernel.def export("g_spec_rows") @g_spec_rows() {
         %len_j = scalar.addi %j32, %c1_i32 : i32
         %len_row = scf.select %spec, %len_j, %length32 : i32
         view.store %len_row, %out[%rb, 0] : i32, view<[%rows]x9xi32>
-        view.store %c1_i32, %out[%rb, 6] : i32, view<[%rows]x9xi32>
+        %row_flags = scalar.ori %c1_i32, %pen_bit : i32
+        view.store %row_flags, %out[%rb, 6] : i32, view<[%rows]x9xi32>
       }
       %rn = index.add %rr, %c1 : index
       scf.yield %rn : index
@@ -109,6 +112,42 @@ kernel.def export("g_spec_rows") @g_spec_rows() {
     scf.yield %next : index
   }
   %bounded_total = index.min %total, %rows : index
+  // A penalized span's record (flags bit 5, loom-skills#1797) for each of its rows, after the rows' plan records.
+  %c4_w = index.constant 4 : index
+  %copied = scf.for %s = [%c0 to %count step %c1](%r = %c0 : index) -> (index) {
+    %sb = index.assume %s [range(%s, 0, 2147483646), lt(%s, %spans)] : index
+    %length32 = view.load %records[%sb, 0] : view<[%spans]x9xi32> -> i32
+    %flags = view.load %records[%sb, 6] : view<[%spans]x9xi32> -> i32
+    %sel_bits = scalar.andi %flags, %c1_i32 : i32
+    %selected = scalar.cmpi ne, %sel_bits, %c0_i32 : i32
+    %spec_bits = scalar.andi %flags, %c4_i32 : i32
+    %spec = scalar.cmpi ne, %spec_bits, %c0_i32 : i32
+    %pen_bits = scalar.andi %flags, %c32_i32 : i32
+    %penalized = scalar.cmpi ne, %pen_bits, %c0_i32 : i32
+    %length_b = scalar.assume %length32 [range(%length32, 0, 8)] : i32
+    %spec_rows32 = scf.select %spec, %length_b, %c1_i32 : i32
+    %n32 = scf.select %selected, %spec_rows32, %c0_i32 : i32
+    %n_b = scalar.assume %n32 [range(%n32, 0, 8)] : i32
+    %n = index.cast %n_b : i32 to index
+    %source_at = func.call @g_penalty_record(%count, %sb) : (index, index) -> (offset)
+    %source = buffer.view %metadata[%source_at] : buffer -> view<4xi32>
+    %next = scf.for %j = [%c0 to %n step %c1](%rr = %r : index) -> (index) {
+      %fits = index.cmp ult, %rr, %bounded_total : index
+      %copy = scalar.andi %fits, %penalized : i1
+      scf.if %copy {
+        %target_at = func.call @g_penalty_record(%bounded_total, %rr) : (index, index) -> (offset)
+        %target = buffer.view %rows_meta[%target_at] : buffer -> view<4xi32>
+        scf.for %w = [%c0 to %c4_w step %c1] {
+          %wb = index.assume %w [range(%w, 0, 3)] : index
+          %v = view.load %source[%wb] : view<4xi32> -> i32
+          view.store %v, %target[%wb] : i32, view<4xi32>
+        }
+      }
+      %rn = index.add %rr, %c1 : index
+      scf.yield %rn : index
+    }
+    scf.yield %next : index
+  }
   %total32 = index.cast %bounded_total : index to i32
   %out_header = buffer.view %rows_meta[%zero] : buffer -> view<4xi32>
   view.store %total32, %out_header[0] : i32, view<4xi32>
@@ -1000,7 +1039,8 @@ def verify_program(program, g):
   %rows = index.min %span_rows, %t : index
   %c36_o = index.constant 36 : offset
   %c16_o = index.constant 16 : offset
-  %rows_records = index.scale %rows, %c36_o : index, offset -> offset
+  %c56_o = index.constant 56 : offset
+  %rows_records = index.scale %rows, %c56_o : index, offset -> offset
   %rows_meta_size = index.add %rows_records, %c16_o : offset
   %rows_meta = buffer.alloca<global> align(256) %rows_meta_size : buffer
   %c4_o = index.constant 4 : offset

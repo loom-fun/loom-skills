@@ -249,9 +249,26 @@ func.decl import("json") @parse_i64(%source: buffer, %offset: i64, %length: i64)
 
 func.decl import("json") @parse_f64(%source: buffer, %offset: i64, %length: i64) -> (f64)
 
-// Sampling record (16 bytes): temperature f32, top_p f32, top_k i32, seed i32.
+// Sampling record (32 bytes): temperature f32, top_p f32, top_k i32, seed i32, then presence_penalty f32,
+// frequency_penalty f32, repeat_penalty f32, min_p f32 (loom-skills#1797; 0, 0, 1, 0 are off).
 // temperature 0 is greedy (the default); top_k 0 means "up to 64 candidates".
 global.rodata.def @temperature_key = bytes("74656d7065726174757265")
+
+global.rodata.def @presence_key = bytes("70726573656e63655f70656e616c7479")
+
+global.rodata.def @frequency_key = bytes("6672657175656e63795f70656e616c7479")
+
+global.rodata.def @repeat_key = bytes("7265706561745f70656e616c7479")
+
+global.rodata.def @repetition_key = bytes("72657065746974696f6e5f70656e616c7479")
+
+global.rodata.def @min_p_key = bytes("6d696e5f70")
+
+// "sampling": the preset options object that carries package defaults (model.json presets.<name>.options.sampling)
+global.rodata.def @sampling_key = bytes("73616d706c696e67")
+
+// "invalid sampling options: presence_penalty and frequency_penalty must be in [-2, 2], repeat_penalty above 0, min_p in [0, 1]"
+global.rodata.def @invalid_sampling = bytes("696e76616c69642073616d706c696e67206f7074696f6e733a2070726573656e63655f70656e616c747920616e64206672657175656e63795f70656e616c7479206d75737420626520696e205b2d322c20325d2c207265706561745f70656e616c74792061626f766520302c206d696e5f7020696e205b302c20315d")
 
 global.rodata.def @top_p_key = bytes("746f705f70")
 
@@ -266,35 +283,66 @@ global.rodata.def @logits_key = bytes("6c6f67697473")
 
 func.def public @request_defaults(%options: buffer) -> (buffer) {
   %origin = index.constant 0 : offset
-  %bytes = index.constant 16 : offset
+  %bytes = index.constant 32 : offset
   %record = buffer.alloca<private> align(4) %bytes : buffer
-  %view = buffer.view %record[%origin] : buffer -> view<4xi32>
+  %view = buffer.view %record[%origin] : buffer -> view<8xi32>
   %c0_i32 = scalar.constant 0 : i32
   %temperature = scalar.constant @@DEFAULT_TEMPERATURE@@ : f32
   %top_p = scalar.constant @@DEFAULT_TOP_P@@ : f32
   %top_k = scalar.constant @@DEFAULT_TOP_K@@ : i32
   %temperature_bits = scalar.bitcast %temperature : f32 to i32
   %top_p_bits = scalar.bitcast %top_p : f32 to i32
-  view.store %temperature_bits, %view[0] : i32, view<4xi32>
-  view.store %top_p_bits, %view[1] : i32, view<4xi32>
-  view.store %top_k, %view[2] : i32, view<4xi32>
-  view.store %c0_i32, %view[3] : i32, view<4xi32>
+  view.store %temperature_bits, %view[0] : i32, view<8xi32>
+  view.store %top_p_bits, %view[1] : i32, view<8xi32>
+  view.store %top_k, %view[2] : i32, view<8xi32>
+  view.store %c0_i32, %view[3] : i32, view<8xi32>
+  %repeat_off = scalar.constant 1.0 : f32
+  %repeat_bits = scalar.bitcast %repeat_off : f32 to i32
+  view.store %c0_i32, %view[4] : i32, view<8xi32>
+  view.store %c0_i32, %view[5] : i32, view<8xi32>
+  view.store %repeat_bits, %view[6] : i32, view<8xi32>
+  view.store %c0_i32, %view[7] : i32, view<8xi32>
+  // The preset's options.sampling (any of the request fields below) overrides these, validated like a request's.
+  %options_length = buffer.length %options
+  %has_options = index.cmp ugt, %options_length, %origin : offset
+  scf.if %has_options {
+    %options_bytes = index.cast %options_length : offset to i64
+    %zero64 = scalar.constant 0 : i64
+    %sampling_key = global.load @sampling_key : buffer
+    %found, %sampling_begin, %sampling_length, %sampling_type = func.call @json_lookup(%options, %zero64, %options_bytes, %sampling_key) : (buffer, i64, i64, buffer) -> (i1, i64, i64, i64)
+    %object_type = scalar.constant 2 : i64
+    %is_object = scalar.cmpi eq, %sampling_type, %object_type : i64
+    %usable = scalar.andi %found, %is_object : i1
+    scf.if %usable {
+      %fields, %type, %count = func.call @members_range(%options, %sampling_begin, %sampling_length) : (buffer, i64, i64) -> (buffer, i32, i64)
+      func.call @apply_sampling(%record, %options, %fields, %count) : (buffer, buffer, buffer, i64)
+    }
+  }
   func.return %record : buffer
 }
 
-// OpenAI-style temperature / top_p / top_k / seed (numbers; null keeps the default).
+// OpenAI-style temperature / top_p / top_k / seed and llama.cpp's presence_penalty / frequency_penalty /
+// repeat_penalty (or repetition_penalty) / min_p (numbers; null keeps the default; out of range is a request error).
 // Without a seed each request draws from its own nonce.
 func.def public @request_options(%defaults: buffer, %request: buffer, %nonce: i64) -> (buffer) {
   %origin = index.constant 0 : offset
-  %c0 = index.constant 0 : index
-  %c1 = index.constant 1 : index
-  %bytes = index.constant 16 : offset
+  %bytes = index.constant 32 : offset
   %record = buffer.alloca<private> align(4) %bytes : buffer
   buffer.copy %defaults[%origin], %record[%origin], %bytes
-  %view = buffer.view %record[%origin] : buffer -> view<4xi32>
+  %view = buffer.view %record[%origin] : buffer -> view<8xi32>
   %nonce32 = scalar.trunci %nonce : i64 to i32
-  view.store %nonce32, %view[3] : i32, view<4xi32>
+  view.store %nonce32, %view[3] : i32, view<8xi32>
   %fields, %type, %count = func.call @members(%request) : (buffer) -> (buffer, i32, i64)
+  func.call @apply_sampling(%record, %request, %fields, %count) : (buffer, buffer, buffer, i64)
+  func.return %record : buffer
+}
+
+// The sampling fields among the members %fields (%count of them) of an object in %request, written into the 32-byte %record.
+func.def @apply_sampling(%record: buffer, %request: buffer, %fields: buffer, %count: i64) {
+  %origin = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %view = buffer.view %record[%origin] : buffer -> view<8xi32>
   %bounded_count = scalar.assume %count [range(%count, 0, 2147483647)] : i64
   %extent = index.cast %bounded_count : i64 to index
   %records = buffer.view %fields[%origin] : buffer -> view<[%extent]x5xi64>
@@ -303,6 +351,16 @@ func.def public @request_options(%defaults: buffer, %request: buffer, %nonce: i6
   %top_p_key = global.load @top_p_key : buffer
   %top_k_key = global.load @top_k_key : buffer
   %seed_key = global.load @seed_key : buffer
+  %presence_key = global.load @presence_key : buffer
+  %frequency_key = global.load @frequency_key : buffer
+  %repeat_key = global.load @repeat_key : buffer
+  %repetition_key = global.load @repetition_key : buffer
+  %min_p_key = global.load @min_p_key : buffer
+  %invalid_sampling = global.load @invalid_sampling : buffer
+  %two64 = scalar.constant 2.0 : f64
+  %minus_two64 = scalar.constant -2.0 : f64
+  %zero64 = scalar.constant 0.0 : f64
+  %one64 = scalar.constant 1.0 : f64
   // logits:begin
   %logits_key = global.load @logits_key : buffer
   %logits_flag = scalar.constant 1073741824 : i32
@@ -328,10 +386,45 @@ func.def public @request_options(%defaults: buffer, %request: buffer, %nonce: i6
         %value = scalar.fptrunc %value64 : f64 to f32
         %bits = scalar.bitcast %value : f32 to i32
         scf.if %is_temperature {
-          view.store %bits, %view[0] : i32, view<4xi32>
+          view.store %bits, %view[0] : i32, view<8xi32>
         } else {
-          view.store %bits, %view[1] : i32, view<4xi32>
+          view.store %bits, %view[1] : i32, view<8xi32>
         }
+      }
+      // Penalties and min_p (loom-skills#1797): words 4..7.
+      %is_presence = func.call @equal(%key, %presence_key) : (buffer, buffer) -> (i1)
+      %is_frequency = func.call @equal(%key, %frequency_key) : (buffer, buffer) -> (i1)
+      %is_repeat_name = func.call @equal(%key, %repeat_key) : (buffer, buffer) -> (i1)
+      %is_repetition = func.call @equal(%key, %repetition_key) : (buffer, buffer) -> (i1)
+      %is_min_p = func.call @equal(%key, %min_p_key) : (buffer, buffer) -> (i1)
+      %is_repeat = scalar.ori %is_repeat_name, %is_repetition : i1
+      %is_additive = scalar.ori %is_presence, %is_frequency : i1
+      %is_scaling = scalar.ori %is_repeat, %is_min_p : i1
+      %is_penalty = scalar.ori %is_additive, %is_scaling : i1
+      scf.if %is_penalty {
+        %pvalue64 = func.call @parse_f64(%request, %value_begin, %value_length) : (buffer, i64, i64) -> (f64)
+        %at_least_minus_two = scalar.cmpf oge, %pvalue64, %minus_two64 : f64
+        %at_most_two = scalar.cmpf ole, %pvalue64, %two64 : f64
+        %additive_ok = scalar.andi %at_least_minus_two, %at_most_two : i1
+        %positive = scalar.cmpf ogt, %pvalue64, %zero64 : f64
+        %non_negative = scalar.cmpf oge, %pvalue64, %zero64 : f64
+        %at_most_one = scalar.cmpf ole, %pvalue64, %one64 : f64
+        %probability_ok = scalar.andi %non_negative, %at_most_one : i1
+        %scaling_ok = scf.select %is_repeat, %positive, %probability_ok : i1
+        %valid = scf.select %is_additive, %additive_ok, %scaling_ok : i1
+        %valid32 = scalar.extui %valid : i1 to i32
+        func.call @require(%valid32, %invalid_sampling) : (i32, buffer)
+        %pvalue = scalar.fptrunc %pvalue64 : f64 to f32
+        %pbits = scalar.bitcast %pvalue : f32 to i32
+        %c4_word = index.constant 4 : index
+        %c5_word = index.constant 5 : index
+        %c6_word = index.constant 6 : index
+        %c7_word = index.constant 7 : index
+        %additive_word = scf.select %is_presence, %c4_word, %c5_word : index
+        %scaling_word = scf.select %is_repeat, %c6_word, %c7_word : index
+        %word = scf.select %is_additive, %additive_word, %scaling_word : index
+        %bounded_word = index.assume %word [range(%word, 4, 7)] : index
+        view.store %pbits, %view[%bounded_word] : i32, view<8xi32>
       }
       %is_integer = scalar.ori %is_top_k, %is_seed : i1
       scf.if %is_integer {
@@ -339,14 +432,14 @@ func.def public @request_options(%defaults: buffer, %request: buffer, %nonce: i6
         %value = scalar.trunci %value64 : i64 to i32
         scf.if %is_top_k {
           // logits:begin
-          %old_top_k = view.load %view[2] : view<4xi32> -> i32
+          %old_top_k = view.load %view[2] : view<8xi32> -> i32
           %kept_flag = scalar.andi %old_top_k, %logits_flag : i32
           %k_bits = scalar.andi %value, %logits_mask : i32
           %merged_k = scalar.ori %k_bits, %kept_flag : i32
-          view.store %merged_k, %view[2] : i32, view<4xi32>
+          view.store %merged_k, %view[2] : i32, view<8xi32>
           // logits:end
         } else {
-          view.store %value, %view[3] : i32, view<4xi32>
+          view.store %value, %view[3] : i32, view<8xi32>
         }
       }
     }
@@ -356,21 +449,21 @@ func.def public @request_options(%defaults: buffer, %request: buffer, %nonce: i6
       %flag_key = func.call @json_key(%request, %key_begin, %key_length) : (buffer, i64, i64) -> (buffer)
       %is_logits = func.call @equal(%flag_key, %logits_key) : (buffer, buffer) -> (i1)
       scf.if %is_logits {
-        %current_top_k = view.load %view[2] : view<4xi32> -> i32
+        %current_top_k = view.load %view[2] : view<8xi32> -> i32
         %flagged_top_k = scalar.ori %current_top_k, %logits_flag : i32
-        view.store %flagged_top_k, %view[2] : i32, view<4xi32>
+        view.store %flagged_top_k, %view[2] : i32, view<8xi32>
       }
     }
     // logits:end
   }
-  func.return %record : buffer
+  func.return
 }
 
-// Sampling records follow the 640-byte control header, one per resident row.
+// Sampling records (32 bytes) follow the 640-byte control header, one per resident row.
 func.def public @bind_request(%state: buffer, %row: i32, %options: buffer) {
   %origin = index.constant 0 : offset
   %header = index.constant 640 : offset
-  %record_bytes = index.constant 16 : offset
+  %record_bytes = index.constant 32 : offset
   %bounded_row = scalar.assume %row [range(%row, 0, 1048575)] : i32
   %row_index = index.cast %bounded_row : i32 to index
   %relative = index.scale %row_index, %record_bytes : index, offset -> offset
@@ -2480,9 +2573,21 @@ func.def public @encode_epoch(%control_state: buffer, %plan: buffer, %inputs: bu
   buffer.copy %plan[%origin], %metadata[%header_bytes], %plan_bytes
   // Device copy only: span fields 2, 5, 7, 8 carry the row's sampling record
   // (temperature, top_p, top_k, seed); the kernels never read the originals.
+  // Penalties and min_p (loom-skills#1797): a span whose row sets any of them gets flags bit 5 and a 16-byte
+  // record {presence, frequency, repeat, min_p} at 16 + 40 * count + 16 * span (after the plan and its
+  // 4-byte-per-span table, which M-RoPE ports fill); other spans keep today's path and leave it unread.
   %state_length = buffer.length %control_state
   %sampling_header = index.constant 640 : offset
-  %sampling_stride = index.constant 16 : offset
+  %sampling_stride = index.constant 32 : offset
+  %penalty_bytes = index.constant 16 : offset
+  %table_bytes = index.constant 4 : offset
+  %count_index = index.cast %count64 : i64 to index
+  %table_length = index.scale %count_index, %table_bytes : index, offset -> offset
+  %plan_end = index.add %header_bytes, %plan_bytes : offset
+  %penalty_base = index.add %plan_end, %table_length : offset
+  %repeat_off = scalar.constant 1.0 : f32
+  %zero_pf = scalar.constant 0.0 : f32
+  %penalty_flag = scalar.constant 32 : i32
   %span_stride = index.constant 36 : offset
   %c0_span = index.constant 0 : index
   %c1_span = index.constant 1 : index
@@ -2503,17 +2608,45 @@ func.def public @encode_epoch(%control_state: buffer, %plan: buffer, %inputs: bu
     %packet_at = index.add %header_bytes, %span_at : offset
     %packet = buffer.view %metadata[%packet_at] : buffer -> view<9xi32>
     scf.if %has_record {
-      %record = buffer.view %control_state[%record_at] : buffer -> view<4xi32>
-      %temperature = view.load %record[0] : view<4xi32> -> i32
-      %top_p = view.load %record[1] : view<4xi32> -> i32
-      %top_k = view.load %record[2] : view<4xi32> -> i32
-      %seed = view.load %record[3] : view<4xi32> -> i32
+      %record = buffer.view %control_state[%record_at] : buffer -> view<8xi32>
+      %temperature = view.load %record[0] : view<8xi32> -> i32
+      %top_p = view.load %record[1] : view<8xi32> -> i32
+      %top_k = view.load %record[2] : view<8xi32> -> i32
+      %seed = view.load %record[3] : view<8xi32> -> i32
       view.store %temperature, %packet[2] : i32, view<9xi32>
       view.store %top_p, %packet[5] : i32, view<9xi32>
       view.store %top_k, %packet[7] : i32, view<9xi32>
       view.store %seed, %packet[8] : i32, view<9xi32>
+      %penalty_words = buffer.view %control_state[%record_at] : buffer -> view<8xf32>
+      %presence = view.load %penalty_words[4] : view<8xf32> -> f32
+      %frequency = view.load %penalty_words[5] : view<8xf32> -> f32
+      %repeat = view.load %penalty_words[6] : view<8xf32> -> f32
+      %min_p = view.load %penalty_words[7] : view<8xf32> -> f32
+      %has_presence = scalar.cmpf one, %presence, %zero_pf : f32
+      %has_frequency = scalar.cmpf one, %frequency, %zero_pf : f32
+      %has_repeat = scalar.cmpf one, %repeat, %repeat_off : f32
+      %has_min_p = scalar.cmpf ogt, %min_p, %zero_pf : f32
+      %has_additive = scalar.ori %has_presence, %has_frequency : i1
+      %has_scaling = scalar.ori %has_repeat, %has_min_p : i1
+      %penalized = scalar.ori %has_additive, %has_scaling : i1
+      scf.if %penalized {
+        %flags_now = view.load %packet[6] : view<9xi32> -> i32
+        %flags_marked = scalar.ori %flags_now, %penalty_flag : i32
+        view.store %flags_marked, %packet[6] : i32, view<9xi32>
+        %penalty_rel = index.scale %s, %penalty_bytes : index, offset -> offset
+        %penalty_at = index.add %penalty_base, %penalty_rel : offset
+        %penalty_view = buffer.view %metadata[%penalty_at] : buffer -> view<4xf32>
+        view.store %presence, %penalty_view[0] : f32, view<4xf32>
+        view.store %frequency, %penalty_view[1] : f32, view<4xf32>
+        view.store %repeat, %penalty_view[2] : f32, view<4xf32>
+        view.store %min_p, %penalty_view[3] : f32, view<4xf32>
+      }
     } else {
+      // No record for this row (cannot happen once prepare / resize_state size the table): greedy, no top_p / top_k.
       view.store %c0, %packet[2] : i32, view<9xi32>
+      view.store %c0, %packet[5] : i32, view<9xi32>
+      view.store %c0, %packet[7] : i32, view<9xi32>
+      view.store %c0, %packet[8] : i32, view<9xi32>
     }
   }
   %media_count = scalar.addi %first_media_count, %next_media_count : i32
@@ -2546,11 +2679,14 @@ func.def public @encode_epoch(%control_state: buffer, %plan: buffer, %inputs: bu
   %one64 = scalar.constant 1 : i64
   %header_length = scalar.constant 16 : i64
   %metadata_length = scalar.addi %header_length, %plan_length : i64
+  %tail_stride = scalar.constant 20 : i64
+  %tail_length = scalar.muli %count64, %tail_stride : i64
+  %metadata_transfer = scalar.addi %metadata_length, %tail_length : i64
   view.store %zero64, %transfers[0, 0] : i64, view<2x5xi64>
   view.store %zero64, %transfers[0, 1] : i64, view<2x5xi64>
   view.store %zero64, %transfers[0, 2] : i64, view<2x5xi64>
   view.store %zero64, %transfers[0, 3] : i64, view<2x5xi64>
-  view.store %metadata_length, %transfers[0, 4] : i64, view<2x5xi64>
+  view.store %metadata_transfer, %transfers[0, 4] : i64, view<2x5xi64>
   view.store %one64, %transfers[1, 0] : i64, view<2x5xi64>
   view.store %zero64, %transfers[1, 1] : i64, view<2x5xi64>
   view.store %one64, %transfers[1, 2] : i64, view<2x5xi64>
@@ -2632,7 +2768,7 @@ func.def public @resize_state(%old_state: buffer, %rows: i64) -> (buffer, buffer
   %origin = index.constant 0 : offset
   %c0_fill = scalar.constant 0 : i32
   %header = index.constant 640 : offset
-  %record_bytes = index.constant 16 : offset
+  %record_bytes = index.constant 32 : offset
   %bounded_rows = scalar.assume %rows [range(%rows, 1, 1048576)] : i64
   %row_count = index.cast %bounded_rows : i64 to index
   %table = index.scale %row_count, %record_bytes : index, offset -> offset
