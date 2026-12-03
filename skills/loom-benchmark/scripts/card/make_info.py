@@ -1308,6 +1308,50 @@ def cached_gguf(ck):
     return p if ck.get("revision") and os.path.exists(p) else None
 
 
+def gguf_header_stub(url, path, fetch=None):
+    """Write PATH: the GGUF at URL with only its header (metadata and tensor table) read, as a sparse file of the full
+    size, so GGUFReader sees every tensor's offset and size without the weights. Range reads grow from 16 MiB until the
+    parsed data offset lies inside the bytes read (parsing is sequential, so every byte it consumed was real)."""
+    import gguf
+    import urllib.request
+
+    def http(start, n):
+        req = urllib.request.Request(url, headers={"User-Agent": "loom-skills-roofline", "Range": f"bytes={start}-{start + n - 1}"})
+        if os.environ.get("HF_TOKEN"):
+            req.add_header("Authorization", "Bearer " + os.environ["HF_TOKEN"])
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return r.read(), int(r.headers["Content-Range"].rpartition("/")[2])
+    fetch = fetch or http
+    n = 16 << 20
+    while True:
+        data, size = fetch(0, n)
+        with open(path, "wb") as f:
+            f.write(data)
+            f.truncate(size)
+        try:
+            if gguf.GGUFReader(path).data_offset <= len(data):
+                return path
+        except Exception:   # a header cut short parses zeros: read more
+            pass
+        if len(data) >= size or n >= 1 << 30:
+            sys.exit(f"{url}: no complete GGUF header in the first {len(data)} bytes")
+        n *= 4
+
+
+def remote_gguf(ck, workdir):
+    """The checkpoint model.json.lock pins, as header-only sparse copies (every split part) under WORKDIR with their real
+    file names: the roofline reads only metadata and tensor sizes, so the weights are never downloaded."""
+    from formats import split_parts   # on the path once roofline.py is imported
+    if not ck.get("repo") or not ck.get("revision"):
+        return None
+    first = os.path.join(workdir, ck["file"])
+    for part in split_parts(first):
+        os.makedirs(os.path.dirname(part), exist_ok=True)
+        rel = os.path.relpath(part, workdir).replace(os.sep, "/")
+        gguf_header_stub(f"https://huggingface.co/{ck['repo']}/resolve/{ck['revision']}/{rel}", part)
+    return first
+
+
 def roofline_block(facts, m, acceptance, R, bw, flops, tool, checkpoint, row_acceptance=None, skip=(), compute=None):
     """info.json "roofline" from roofline.py's model shape m (R: the roofline module). A drafted row's ceiling counts
     row_acceptance[metric] (measured in the row's own session) when given, else `acceptance` (the spec gate's)."""
@@ -1376,9 +1420,14 @@ def cmd_roofline(a):
     cfg_p = a.cfg or os.path.join(a.package, "llm_config.json")
     cfg = load_json(cfg_p) if os.path.exists(cfg_p) else {}
     st = (cfg.get("source") or {}).get("kind") == "safetensors"   # an HF safetensors checkpoint: the shape comes from llm_config.json, not a GGUF header
+    stub = None
     gguf = None if st else (a.gguf or cached_gguf(facts["checkpoint"]))
-    if not gguf and not st:
-        sys.exit(f"{facts['checkpoint']['file']} is not in the Hugging Face cache at the locked revision; pass --gguf")
+    if not gguf and not st:   # not cached: read the pinned revision's header over HTTP (no weights)
+        import tempfile
+        stub = tempfile.mkdtemp(prefix="roofline-gguf-")
+        gguf = remote_gguf(facts["checkpoint"], stub)
+        if not gguf:
+            sys.exit(f"{facts['checkpoint']['file']}: no pinned repo and revision in model.json.lock and not in the Hugging Face cache; pass --gguf")
     info_p = os.path.join(a.package, "info.json")
     gpu = a.gpu or gpu_from_device({"name": dev["name"]}) or DEFAULT_GPU
     sessions = list(((gpu_view(load_info(info_p), gpu).get("performance") or {}).get("sessions") or [])
@@ -1407,7 +1456,12 @@ def cmd_roofline(a):
         import inspect_safetensors
         src = inspect_safetensors.load_hf(cfg["source"]["repo"], cfg["source"]["revision"])
         cfg = dict(cfg, tensors=inspect_safetensors.build_config(src, drop_chat=True)["tensors"])
-    shape = R.model_shape_from_config(cfg) if st else R.model_shape(gguf, cfg)
+    try:
+        shape = R.model_shape_from_config(cfg) if st else R.model_shape(gguf, cfg)
+    finally:
+        if stub:
+            import shutil
+            shutil.rmtree(stub, ignore_errors=True)
     block = roofline_block(facts, shape, acc, R, a.bw, a.flops, tool, facts["checkpoint"]["file"] if st else os.path.basename(gguf), row_acc, skip, comp)
     write_json(a.o, {"evidence": EVIDENCE_ID, "gpu": gpu, "roofline": block})
     print(f"wrote {a.o}: " + ", ".join(f"{k} {r['ceiling']}" for k, r in block["metrics"].items())
@@ -1510,7 +1564,7 @@ def main(argv=None):
     g.add_argument("-o", required=True)
     r = sub.add_parser("roofline")
     r.add_argument("--package", required=True, help="the package (model.json, model.json.lock, llm_config.json)")
-    r.add_argument("--gguf", help="the checkpoint (default: model.json.lock's, in the Hugging Face cache)")
+    r.add_argument("--gguf", help="the checkpoint (default: model.json.lock's, from the Hugging Face cache, else its header read over HTTP)")
     r.add_argument("--cfg", help="the port's cfg.json (default: PKG/llm_config.json)")
     r.add_argument("--acceptance", type=float, help="the spec gate's acceptance, the fallback for drafted rows whose "
                    "session recorded none (default: the card's spec_acceptance, from the --evidence files or PKG/info.json)")

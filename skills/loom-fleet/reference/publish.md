@@ -81,7 +81,7 @@ For DevLab-backed devices, use the elastic pool to sweep cards' gates and perfor
      runner (skips jobs that measured an older revision of the package: it ingests only jobs whose `programs_sha256` equals the package's), and the spec gate's acceptance stamped with
      the job's programs: acceptance depends on the model, drafter and text, not the machine, so a sweep on the
      published programs replaces a stale `spec_acceptance` (speed stays local-only);
-   - `card/make_info.py roofline --package DIR -o ev_roofline.json` (tools venv, CPU only: reads the GGUF), once
+   - `card/make_info.py roofline --package DIR -o ev_roofline.json` (tools venv, CPU only: reads the GGUF header, from the HF cache or over HTTP, never the weights), once
      per card or after a session changed its acceptance (a first card, with no info.json yet: add
      `--evidence ev_perf.json ev_gates.json`). A drafted row's ceiling counts the acceptance measured in the row's own
      session (perf.py, c4_steady.py), else the spec gate's, and the card says which;
