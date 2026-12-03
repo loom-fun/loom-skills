@@ -1,0 +1,35 @@
+{
+  "_comment": "Auto-dispatched qwen38 P1 profile (decshort-w1-pref-ovl-prof). HF_TOKEN stripped & asserted unset.",
+  "runner": "strix",
+  "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom",
+  "sdk": "0.3.0",
+  "memory_bytes": 118000000000,
+  "kit": null,
+  "carried": true,
+  "llamacpp": "b1371",
+  "jobs": [
+    {
+      "name": "sab-qwen38-decshort-w1-pref-ovl-prof",
+      "runner": "strix",
+      "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom",
+      "sdk": "0.3.0",
+      "memory_bytes": 118000000000,
+      "kit": null,
+      "carried": true,
+      "llamacpp": "b1371",
+      "variants": [
+        {
+          "name": "staging",
+          "card": "sawansri/inkling2-loom-candidates@ba1cf92334133339bf99fdd65aef998a76099dc4",
+          "sdk": "0.3.0"
+        }
+      ],
+      "steps": [
+        "profile:staging:dec",
+        "profile:staging:dec2k",
+        "profile:staging:dec32k",
+        "trace:staging:dec"
+      ]
+    }
+  ]
+}
