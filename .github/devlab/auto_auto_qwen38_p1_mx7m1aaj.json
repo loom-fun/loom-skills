@@ -1,0 +1,83 @@
+{
+  "_comment": "Overnight Stage-1 DevLab perf screen (3-pair ABBA short+long+c4, relative deltas only) vs loom-fun/unsloth-Qwen3.8-Flash-Next-loom@93d2bc98bcb2d770c241d26bbed4f7a355b8af38. HF_TOKEN stripped & asserted unset.",
+  "runner": "strix",
+  "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom",
+  "sdk": "0.3.0",
+  "memory_bytes": 55000000000,
+  "kit": null,
+  "carried": true,
+  "llamacpp": "b1394",
+  "llama_spec": "--spec-type draft-dspark --spec-draft-model {drafter} --spec-draft-n-max 3 -ngld 99",
+  "jobs": [
+    {
+      "name": "sab-screen-pfshort-stack-c122972",
+      "runner": "strix",
+      "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom",
+      "sdk": "0.3.0",
+      "memory_bytes": 55000000000,
+      "kit": null,
+      "carried": true,
+      "paired_seeds": true,
+      "pool_backing": "fixed",
+      "serve_args": [
+        "--pool_backing=fixed"
+      ],
+      "llamacpp": "b1394",
+      "llama_spec": "--spec-type draft-dspark --spec-draft-model {drafter} --spec-draft-n-max 3 -ngld 99",
+      "variants": [
+        {
+          "name": "fun",
+          "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom@93d2bc98bcb2d770c241d26bbed4f7a355b8af38",
+          "sdk": "0.3.0"
+        },
+        {
+          "name": "staging",
+          "card": "sawansri/inkling2-loom-candidates@005a3a1050a473f4b938358d14db62d75d3a76d0",
+          "sdk": "0.3.0"
+        },
+        {
+          "name": "funnd",
+          "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom@93d2bc98bcb2d770c241d26bbed4f7a355b8af38",
+          "sdk": "0.3.0",
+          "execution": {
+            "draft_depth": 0
+          }
+        },
+        {
+          "name": "stagingnd",
+          "card": "sawansri/inkling2-loom-candidates@005a3a1050a473f4b938358d14db62d75d3a76d0",
+          "sdk": "0.3.0",
+          "execution": {
+            "draft_depth": 0
+          }
+        }
+      ],
+      "steps": [
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:staging:1",
+        "perf:fun:1",
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:staging:1",
+        "perf:fun:1",
+        "perf:staging:1:long",
+        "perf:fun:1:long",
+        "perf:fun:1:long",
+        "perf:staging:1:long",
+        "perf:staging:1:long",
+        "perf:fun:1:long",
+        "c4:funnd",
+        "c4:stagingnd",
+        "c4:stagingnd",
+        "c4:funnd"
+      ],
+      "quarantined_runners": [
+        "X2-LA03-S01-D01",
+        "X2-LA03-S01-D03",
+        "X2-LA03-S04-D02",
+        "X2-LA03-S04-D03"
+      ]
+    }
+  ]
+}
