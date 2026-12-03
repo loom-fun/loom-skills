@@ -400,12 +400,14 @@ def main():
                     # can't tell, so the unclosed rebuild is an alternative too.
                     alts.append(P.raw_from_chat(m, False, thinking, prompt))
                 if m.get("tool_calls"):
-                    alts += escaped_alternatives(P, raw, u["completion_tokens"], overheads or (1, 2))
+                    # Every spelling the kit lists (Llama 3.2: with and without the python tag) also in its escaped form.
+                    for candidate in [raw] + alts:
+                        alts += [e for e in escaped_alternatives(P, candidate, u["completion_tokens"], overheads or (1, 2)) if e not in alts]
                     esc_text = ascii_escaped_calls(raw, P.chat.get("call_marker") or "")
                     if esc_text != raw:   # the numbers behind the choice, for a turn whose arguments hold non-ASCII text
                         rec["escaped_spelling"] = {"completion_tokens": u["completion_tokens"], "raw_tokens": len(P.ids(raw)),
                                                    "escaped_tokens": len(P.ids(esc_text)), "overheads": sorted(overheads),
-                                                   "offered": bool(alts and alts[-1] == esc_text)}   # the model may have written \\uXXXX in its arguments
+                                                   "offered": esc_text in alts}   # the model may have written \\uXXXX in its arguments
                 gp, plain = P.chat.get("generation_prompt", ""), P.chat.get("generation_prompt_plain", "")
                 on = P.chat.get("thinking_default") if thinking is None else thinking
                 block = plain[len(gp):] if plain.startswith(gp) else ""
@@ -416,7 +418,15 @@ def main():
                     # write that block itself, which the parsed reply can't show; only when Loom generated enough
                     # tokens to hold it (as output_dropped counts), so it can't hide a divergence at token 0.
                     alts += [block + r for r in [raw] + alts]
+                raw0 = raw
                 raw, loom_ids, d = choose_rebuild(P, raw, alts, gids, gtops)
+                if "escaped_spelling" in rec:
+                    alt_d = text_divergence(P.tok, P.ids(esc_text), gids)
+                    rec["escaped_spelling"].update(chosen=raw != raw0, alt_diverges=alt_d and [alt_d[0], alt_d[2][:20]],
+                                                   golden_text=P.tok.decode(gids, skip_special_tokens=False)[-60:], alt_ids=len(P.ids(esc_text)),
+                                                   golden_ids=len(gids), golden_head=gids[:3], raw_head=P.ids(raw0)[:3], alt_head=P.ids(esc_text)[:3],
+                                                   raw_diverges=(lambda x: x and [x[0], x[2][:20]])(text_divergence(P.tok, P.ids(raw0), gids)),
+                                                   final_head=P.ids(raw)[:3])
                 raw, d = call_whitespace(P, raw, gids, d)
                 loom_ids = P.ids(raw)
                 rec["golden_match"] = d is None
