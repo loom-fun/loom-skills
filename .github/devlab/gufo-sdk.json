@@ -1,8 +1,8 @@
 {
- "_comment": "Gufo PR #1606 (keep the whole sampling record when exporting logits): packages that reproduce the failure, base = gufo main, cand = PR head. window = Qwen3.5-2B main with control.loom as built at loom-skills 45da20cb (after #1808, before #1906: 32-byte record, a 16-byte record is ignored); preset = Qwen3.5-2B main with presets.*.options.sampling.repeat_penalty 2.0. gufo_sampling_probe.py per variant.",
+ "_comment": "Gufo PR #1606 at adf9da8d: loom-fun/unsloth-Inkling-2-Mini-loom main (d46af658, 20-byte sampling record) on Strix Halo; base = gufo main's merge-base with the PR (78c3a465; main's loom_text_embed.c is unchanged).",
  "variants": {
   "base": "gufo-org/gufo@78c3a465c0035ab14388a1a28056fcc5842148c5",
-  "cand": "jeremyfowers/gufo@e00185960f1ed79207e4d45c936312b2e566f44f"
+  "cand": "jeremyfowers/gufo@adf9da8d981e627e2c73adf552f3e1431084c79c"
  },
  "devices": {
   "strix-halo": {
@@ -14,13 +14,14 @@
    ],
    "shards": 1,
    "models": [
-    "loom-fun/gufo1606-preset-unsloth-Qwen3.5-2B-loom"
+    "loom-fun/unsloth-Inkling-2-Mini-loom"
    ]
   }
  },
  "serve_args": "--sessions 1 --context 32768",
  "bench_reps": 2,
  "conformance_variants": [
+  "base",
   "cand"
  ]
 }
