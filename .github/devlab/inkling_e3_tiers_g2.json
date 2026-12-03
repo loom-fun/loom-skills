@@ -1,0 +1,57 @@
+{
+  "_comment": "E3 presets tier validation (sab-e3-optin-512k, sab-e3-optin-1m) pinned to immutable HF dev loom-fun/unsloth-Inkling-2-Mini-loom@2cc3427c939484c912608fcfe880d1a88bf85834, llamacpp=b1394. HF_TOKEN stripped & asserted unset.",
+  "runner": "strix",
+  "card": "loom-fun/unsloth-Inkling-2-Mini-loom",
+  "sdk": "0.3.0",
+  "memory_bytes": 0,
+  "kit": null,
+  "carried": true,
+  "llamacpp": "b1394",
+  "llama_spec": "--spec-type draft-dspark --spec-draft-model {drafter} --spec-draft-n-max 3 -ngld 99",
+  "jobs": [
+    {
+      "name": "sab-e3-optin-512k",
+      "runner": "strix",
+      "card": "loom-fun/unsloth-Inkling-2-Mini-loom",
+      "sdk": "0.3.0",
+      "memory_bytes": 98000000000,
+      "kit": null,
+      "carried": true,
+      "llamacpp": "b1394",
+      "llama_spec": "--spec-type draft-dspark --spec-draft-model {drafter} --spec-draft-n-max 3 -ngld 99",
+      "variants": [
+        {
+          "name": "staging",
+          "card": "loom-fun/unsloth-Inkling-2-Mini-loom@2cc3427c939484c912608fcfe880d1a88bf85834",
+          "sdk": "0.3.0"
+        }
+      ],
+      "steps": [
+        "func:staging",
+        "gates:staging:full"
+      ]
+    },
+    {
+      "name": "sab-e3-optin-1m",
+      "runner": "strix",
+      "card": "loom-fun/unsloth-Inkling-2-Mini-loom",
+      "sdk": "0.3.0",
+      "memory_bytes": 98000000000,
+      "kit": null,
+      "carried": true,
+      "llamacpp": "b1394",
+      "llama_spec": "--spec-type draft-dspark --spec-draft-model {drafter} --spec-draft-n-max 3 -ngld 99",
+      "variants": [
+        {
+          "name": "staging",
+          "card": "loom-fun/unsloth-Inkling-2-Mini-loom@2cc3427c939484c912608fcfe880d1a88bf85834",
+          "sdk": "0.3.0"
+        }
+      ],
+      "steps": [
+        "func:staging",
+        "gates:staging:full"
+      ]
+    }
+  ]
+}
