@@ -200,5 +200,47 @@ for fixed in (False, True):
     print("ok  " if ok else "FAIL", "serialization check, chat program", "with" if fixed else "without", "the respacing ->", got["serialization_ok"])
     bad += not ok
 
+# The escaped spelling of the call arguments is an alternative for the rebuild only when it is as long as what Loom generated:
+# the golden is cut at Loom's completion_tokens, so a longer spelling would hide a reply that really wrote the decoded characters.
+class CharTok:   # one token per character
+    def decode(self, ids, skip_special_tokens=False):
+        return "".join(map(chr, ids))
+
+    def encode(self, text, add_special_tokens=False):
+        return type("E", (), {"ids": [ord(c) for c in text]})()
+
+
+class FakeP:
+    chat = {"call_marker": ""}
+    tok = CharTok()
+
+    def ids(self, text):
+        return [ord(c) for c in text]
+
+
+import agent_golden as ag2  # noqa: E402
+RAW = '{"name": "calculator", "parameters": {"expression": "(24 - 12) \u00d7 3.5"}}'
+ESC = ag2.ascii_escaped_calls(RAW, "")
+fp = FakeP()
+for name, completion, want in (("the reply wrote the decoded character (as many tokens as the raw rebuild)", len(RAW), []),
+                               ("the reply wrote the escape (as many tokens as the escaped spelling)", len(ESC), [ESC])):
+    got = ag2.escaped_alternatives(fp, RAW, completion)
+    ok = got == want
+    print("ok  " if ok else "FAIL", "escaped alternative:", name, "->", bool(got))
+    bad += not ok
+# End to end: llama.cpp's golden (cut at Loom's completion_tokens) wrote the escape; Loom wrote the decoded character.
+golden = fp.ids(ESC)[:len(RAW)]
+alts = ag2.escaped_alternatives(fp, RAW, len(RAW))
+_, _, d = ag2.choose_rebuild(fp, RAW, alts, golden, [])
+ok = d is not None
+print("ok  " if ok else "FAIL", "a raw reply against an escaped golden still diverges ->", d and d[0])
+bad += not ok
+golden = fp.ids(ESC)
+alts = ag2.escaped_alternatives(fp, RAW, len(ESC))
+_, _, d = ag2.choose_rebuild(fp, RAW, alts, golden, [])
+ok = d is None
+print("ok  " if ok else "FAIL", "an escaped reply against an escaped golden matches ->", d)
+bad += not ok
+
 sys.exit(1 if bad else 0)
 
