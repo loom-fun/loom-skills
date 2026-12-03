@@ -27,15 +27,23 @@ def cell(b, c, k):
     return f"{y:.1f}" + (f" ({100 * (y / x - 1):+.0f} %)" if x else "")
 
 
-print("| device | model | base | cand | cand conformance | decode tok/s (vs base) | prefill tok/s | 4 streams tok/s | same greedy text |")
-print("|---|---|---|---|---|---|---|---|---|")
+print("| device | model | serve args | base | cand | base conformance | cand conformance | decode tok/s (vs base) | prefill tok/s | 4 streams tok/s | same greedy text |")
+print("|---|---|---|---|---|---|---|---|---|---|---|")
+
+
+def conf(r):
+    c = r.get("conformance")
+    return "-" if not c else f"{c['pass']}/{sum(c.values())}" + (f" ({', '.join(r['conformance_bad'][:3])})" if r.get("conformance_bad") else "")
+
+
 for (dev, m), v in sorted(by.items()):
     b, c = v.get("base", {}), v.get("cand", {})
-    conf = c.get("conformance")
-    cs = "-" if not conf else f"{conf['pass']}/{sum(conf.values())}" + (f" ({', '.join(c['conformance_bad'][:3])})" if c.get("conformance_bad") else "")
+    args = c.get("args") or b.get("args") or ""
+    if c.get("status_note"):
+        args += f" (cand: {c['status_note']})"
     bt, ct = (b.get("bench") or {}).get("correctness"), (c.get("bench") or {}).get("correctness")
     same = "-" if not (bt and ct) else f"{sum(x == y for x, y in zip(bt, ct))}/{len(ct)}"
-    print(f"| {dev} | {m.split('/')[-1]} | {b.get('status', '-')} {b.get('rev', '')} | {c.get('status', '-')} {c.get('rev', '')} | {cs} | "
+    print(f"| {dev} | {m.split('/')[-1]} | {args} | {b.get('status', '-')} {b.get('rev', '')} | {c.get('status', '-')} {c.get('rev', '')} | {conf(b)} | {conf(c)} | "
           f"{cell(b, c, 'decode')} | {cell(b, c, 'prefill')} | {cell(b, c, 'c4')} | {same} |")
 
 if cache:
