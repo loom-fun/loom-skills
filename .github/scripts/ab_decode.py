@@ -15,7 +15,7 @@ import sys
 import urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "skills", "loom-benchmark", "scripts"))
-from bench_common import stream  # noqa: E402
+from bench_common import SAMPLING_PROFILES, sampling_extra, stream  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("url")
@@ -23,8 +23,14 @@ ap.add_argument("models", nargs="+")
 ap.add_argument("--rounds", type=int, default=3)
 ap.add_argument("--think", choices=["on", "off"])
 ap.add_argument("--max-tokens", type=int, default=300)
+ap.add_argument("--temperature", type=float, default=None)
+ap.add_argument("--top-p", type=float, default=None)
+ap.add_argument("--top-k", type=int, default=None)
+ap.add_argument("--seed", type=int, default=None)
+ap.add_argument("--sampling-profile", choices=sorted(SAMPLING_PROFILES), default=None)
 ap.add_argument("--log")
 a = ap.parse_args()
+SAMP = sampling_extra(a.temperature, a.top_p, a.top_k, a.seed, a.sampling_profile)
 P = "Write a detailed 300-word essay about the history of the printing press."
 
 
@@ -43,9 +49,11 @@ def counters():
 
 def one(m):
     ev = []
-    ex = {"chat_template_kwargs": {"enable_thinking": a.think == "on"}} if a.think else None
+    ex = dict(SAMP)
+    if a.think:
+        ex["chat_template_kwargs"] = {"enable_thinking": a.think == "on"}
     c0 = counters()
-    s = stream(a.url, m, [{"role": "user", "content": P}], a.max_tokens, extra=ex, on_token=ev.append)
+    s = stream(a.url, m, [{"role": "user", "content": P}], a.max_tokens, extra=ex or None, on_token=ev.append)
     c1 = counters()
     n, e = s["tokens"], len(ev)
     d = {k: c1.get(k, 0) - c0.get(k, 0) for k in c1}
@@ -55,7 +63,7 @@ def one(m):
 
 
 for m in a.models:   # warm-up: weights load lazily on the first request
-    stream(a.url, m, [{"role": "user", "content": "Say hi."}], 8)
+    stream(a.url, m, [{"role": "user", "content": "Say hi."}], 8, extra=SAMP or None)
 res = {m: [] for m in a.models}
 for r in range(a.rounds):
     for m in (a.models if r % 2 == 0 else a.models[::-1]):
@@ -73,4 +81,4 @@ for m in a.models:
     print(f"SUMMARY {m}: {t:.1f} tok/s ({t / base:.3f}x)  {ms:.2f} ms/ev  {p:.2f} tok/ev  text {','.join(hs)}", flush=True)
     if a.log:
         with open(a.log, "a") as f:
-            f.write(json.dumps({"model": m, "think": a.think, "tps": t, "ms": ms, "tpe": p, "texts": hs, "raw": res[m]}) + "\n")
+            f.write(json.dumps({"model": m, "think": a.think, "sampling": SAMP or {"temperature": 0}, "tps": t, "ms": ms, "tpe": p, "texts": hs, "raw": res[m]}) + "\n")
