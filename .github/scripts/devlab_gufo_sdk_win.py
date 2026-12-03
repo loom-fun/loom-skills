@@ -112,7 +112,7 @@ def models_dir(v):
 
 
 env = dict(os.environ)
-models = list(exp["models"].items())[shard::exp["shards"]]
+models = (list(exp["models"].items()) * exp.get("repeat", 1))[shard::exp["shards"]]   # repeat: the same models on more runners
 reps = str(exp.get("bench_reps", 2))
 fallback = exp.get("fallback_args", "--sessions 1 --context 32768")
 results = open(out / "results.jsonl", "a", encoding="utf-8")
