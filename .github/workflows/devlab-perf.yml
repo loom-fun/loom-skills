@@ -116,8 +116,28 @@ jobs:
           path: bundle-out/*.tar.gz
           retention-days: 30   # other runs reuse it by run id (a bundle build takes hours)
 
+  fnllama:   # issue #1901 experiment only: upstream llama.cpp CPU build with the FN_BF16 rounding hooks
+    needs: jobs
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq cmake g++ libssl-dev >/dev/null
+          git clone -q https://github.com/ggml-org/llama.cpp ll && cd ll && git checkout -q b9fcf77a499205b15bed35b7b2f3495571bca8cf
+          git apply ../.github/devlab/fn1901_llama.patch
+          cmake -B build -DGGML_NATIVE=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DCMAKE_BUILD_TYPE=Release >/dev/null
+          cmake --build build -j 4 --target llama-server >/dev/null
+          tar -czf ../fn-llama.tar.gz -C build bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fn-llama
+          path: fn-llama.tar.gz
+          retention-days: 7
+
   run:
-    needs: [jobs, bundle]
+    needs: [jobs, bundle, fnllama]
     if: always() && needs.jobs.result == 'success' && needs.bundle.result != 'cancelled'
     strategy:
       fail-fast: false
@@ -158,6 +178,12 @@ jobs:
           tar -xzf "$WORK"/_gufo-bundle-dl/*.tar.gz -C "$d" --strip-components=1
           rm -rf "$WORK/_gufo-bundle-dl"
           echo "GUFO_BUNDLE=$d" >> "$GITHUB_ENV"
+      - name: fn1901 llama.cpp CPU build
+        if: needs.fnllama.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: fn-llama
+          path: ${{ env.WORK }}/_fnllama
       - name: "experiment: ${{ matrix.job }}"
         run: bash .github/scripts/devlab_perf.sh .github/devlab/perf.json "${{ matrix.job }}"
       - name: upload results

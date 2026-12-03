@@ -1,0 +1,82 @@
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index e88a12e..ffb8769 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -342,6 +342,18 @@ std::unique_ptr<llm_graph_context> llama_model_qwen4exp::build_arch_graph(const
+ }
+ 
+ // DFlash drafters read the layer inputs as [n_embd, T] rows, so collapse the streams
++
++// issue #1901 experiment (not for upstream): FN_BF16 bitmask rounds chosen tensors through BF16 to emulate a BF16 engine
++//   1 residual streams (hc_init, after PLE, after every combine)   2 normalized mixer input (hc_norm)
++//   4 block outputs (attention / ffn out)   8 mixed sublayer input (hc_mixed)   16 logits   32 hc low-rank / gate
++static int fn_bf16_mask() { static int m = getenv("FN_BF16") ? atoi(getenv("FN_BF16")) : 0; return m; }
++static ggml_tensor * fn_round(ggml_context * ctx, ggml_tensor * t, int bit) {
++    if (!(fn_bf16_mask() & bit) || t->type != GGML_TYPE_F32) { return t; }
++    ggml_tensor * c = ggml_cont(ctx, t);
++    c = ggml_cast(ctx, ggml_cast(ctx, c, GGML_TYPE_BF16), GGML_TYPE_F32);
++    return ggml_reshape(ctx, c, t);
++}
++
+ static ggml_tensor * hc_stream_mean(ggml_context * ctx, ggml_tensor * x) {
+     const int64_t n_embd = x->ne[0];
+     const int64_t hc     = x->ne[1];
+@@ -374,6 +386,7 @@ llama_model_qwen4exp::graph::build_hc_mix(
+     // the converter folded each gamma to (1 + w)
+     ggml_tensor * xn = ggml_mul(ctx0, ggml_rms_norm(ctx0, x, hparams.f_norm_rms_eps), w_norm);
+     xn = ggml_reshape_2d(ctx0, xn, hc_dim, nt);
++    xn = fn_round(ctx0, xn, 2);
+     cb(xn, "hc_norm", il);
+ 
+     ggml_tensor * lo = nullptr;
+@@ -417,6 +430,7 @@ llama_model_qwen4exp::graph::build_hc_mix(
+         }
+         mixed = ggml_scale(ctx0, mixed, 1.0f / (float) hc);
+     }
++    mixed = fn_round(ctx0, mixed, 8);
+     cb(mixed, "hc_mixed", il);
+ 
+     if (!w_down_inject && w_inject) {
+@@ -500,6 +514,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+     ggml_tensor * res_hc = ggml_repeat_4d(ctx0,
+             ggml_reshape_3d(ctx0, inpL, n_embd, 1, n_tokens),
+             n_embd, hc, n_tokens, 1);
++    res_hc = fn_round(ctx0, res_hc, 1);
+     cb(res_hc, "hc_init", -1);
+     // make sure hc_init is in the same graph split as the first layer (-sm tensor)
+     ggml_build_forward_expand(gf, res_hc);
+@@ -512,7 +527,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+         }
+ 
+         if (hparams.is_ple(il)) {
+-            res_hc = build_ple(inp->get_recr(), ple_emb, res_hc, il);
++            res_hc = fn_round(ctx0, build_ple(inp->get_recr(), ple_emb, res_hc, il), 1);
+         }
+ 
+         hc_mix attn_mix = build_hc_mix(res_hc,
+@@ -542,7 +557,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+             res_hc = ggml_reshape_3d(ctx0, res_hc, n_embd, hc, res_hc->ne[1]);
+         }
+ 
+-        res_hc = build_hc_combine(res_hc, cur, attn_mix.inject, il);
++        res_hc = fn_round(ctx0, build_hc_combine(res_hc, fn_round(ctx0, cur, 4), attn_mix.inject, il), 1);
+ 
+         hc_mix ffn_mix = build_hc_mix(res_hc,
+                 model.layers[il].hc_ffn_norm,
+@@ -556,7 +571,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+         cur = build_layer_ffn(cur, il);
+         cb(cur, "ffn_out", il);
+ 
+-        res_hc = build_hc_combine(res_hc, cur, ffn_mix.inject, il);
++        res_hc = fn_round(ctx0, build_hc_combine(res_hc, fn_round(ctx0, cur, 4), ffn_mix.inject, il), 1);
+ 
+         // "l_last" is the layer output name that build_cvec and imatrix look for
+         cb(res_hc, "l_last", il);
+@@ -583,6 +598,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+     res->t_embd = cur;
+ 
+     cur = build_lora_mm(model.output, cur);
++    cur = fn_round(ctx0, cur, 16);
+     cb(cur, "result_output", -1);
+     res->t_logits = cur;
+ }
