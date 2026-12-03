@@ -1,0 +1,30 @@
+{
+  "card": "loom-fun/unsloth-Inkling-2-Mini-loom@84c3873ab8925db3d429cf587c58688e1f9aab39",
+  "memory_bytes": "64G",
+  "llamacpp": "b1394",
+  "llama_spec": "--draft-max 3",
+  "jobs": [
+    {
+      "name": "a2r5-p0-gates",
+      "runner": "strix",
+      "card": "loom-fun/unsloth-Inkling-2-Mini-loom@84c3873ab8925db3d429cf587c58688e1f9aab39",
+      "kit": null,
+      "carried": true,
+      "llamacpp": "b1394",
+      "llama_spec": "--draft-max 3",
+      "variants": [
+        {
+          "name": "staging",
+          "sdk": "0.3.0",
+          "card": "sawansri/inkling2-loom-candidates@28fcc12bef7ffd9ae63c259b0988c1519e278373"
+        }
+      ],
+      "steps": [
+        "func:staging",
+        "gates:staging:full",
+        "determinism:staging:4:5",
+        "pairs:staging:3"
+      ]
+    }
+  ]
+}
