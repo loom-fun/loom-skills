@@ -23,13 +23,11 @@ REPO = "loom-fun/unsloth-Qwen3.8-Flash-Next-loom"
 R = {"started": time.strftime("%Y-%m-%d %H:%M:%S"), "steps": {}, "variants": {}}
 SPIN = "--device=amdgpu://?completion_spin_ns=4294967295"
 VARIANTS = [  # tag, preset execution overrides, extra serve flags
-    ("fixed", {}, ["--pool_backing=fixed"]),
-    ("fixed_ckpt1", {"checkpoint_capacity": 1}, ["--pool_backing=fixed"]),
-    ("fixed_ctx131k", {"context_capacity": 131072}, ["--pool_backing=fixed"]),
-    ("fixed_prefill2k", {"prefill_capacity": 2048}, ["--pool_backing=fixed"]),
-    ("fixed_rows2", {"rows": 2}, ["--pool_backing=fixed"]),
-    ("elastic_92e9", {}, ["--memory_bytes=92000000000"]),
-    ("elastic_86e9", {}, ["--memory_bytes=86000000000"]),
+    ("ctx196k", {"context_capacity": 196608}, ["--pool_backing=fixed"]),
+    ("ctx160k", {"context_capacity": 163840}, ["--pool_backing=fixed"]),
+    ("ctx96k", {"context_capacity": 98304}, ["--pool_backing=fixed"]),
+    ("ctx64k", {"context_capacity": 65536}, ["--pool_backing=fixed"]),
+    ("ctx32k", {"context_capacity": 32768}, ["--pool_backing=fixed"]),
 ]
 
 
@@ -179,10 +177,10 @@ for tag, execution, flags in VARIANTS:
             V["status"] = get("http://127.0.0.1:8090/v1/status", 30)
         except Exception as e:
             V["status"] = repr(e)
-    peaks = [s[1].get("Total_Committed_gib", 0) or 0 for s in V["samples"]]
+    peaks = [s[1].get("total_committed_gib", 0) or 0 for s in V["samples"]]
     for k in ("loaded_mem", "after_chat_mem", "after_long_mem"):
         if isinstance(V.get(k), dict):
-            peaks.append(V[k].get("Total_Committed_gib", 0) or 0)
+            peaks.append(V[k].get("total_committed_gib", 0) or 0)
     V["peak_committed_gib"] = max(peaks or [0])
     print(f"== {tag}: {state} peak {V['peak_committed_gib']} GiB chat={V.get('chat', {}).get('ok')} "
           f"long={V.get('long', {}).get('ok')} {V.get('error', '')[:300]}", flush=True)
