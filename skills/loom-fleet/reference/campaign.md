@@ -252,7 +252,8 @@ first measurement wave; `roofline.py --device DEVICE` gives ceilings. The device
 the runner labels from the registry (`registry.runner_labels()`), `devlab_perf.sh` finds the device of a runner key (`runner_device.py`),
 `ab_jobs.py` / `device_jobs.py --device DEVICE` write the measurement jobs (`r9700_jobs.py`, `strix_ab_jobs.py` are wrappers), `fit.py --device DEVICE` writes the
 fit table (path: `fit_table`, default `.github/devlab/<device>_fit.json`), `make_info.py build --fit auto` and `build.py --prefill-device DEVICE=N` use the device's
-preset suffix. Once a runner exists: fill `runner.labels` (include Linux) and `runner.key` in `device.json`, add its llama.cpp builds under the device in
+preset suffix, `-<gfx>[-<N>gb]` derived from its `gfx` and `memory` (`registry.preset_suffix`; `device.json` has no `preset_suffix` key).
+A device whose presets were published under another name lists it in `legacy_preset_suffixes`; see publish.md, "Device preset names". Once a runner exists: fill `runner.labels` (include Linux) and `runner.key` in `device.json`, add its llama.cpp builds under the device in
 `method/methodology.json` `baselines` (replacing the explicit `"none"`), then measure. A device with no runner gets no Quick start on a card: it reads "not measured".
 
 ## Working style

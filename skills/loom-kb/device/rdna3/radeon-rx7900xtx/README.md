@@ -6,7 +6,7 @@ no DevLab runner is known for this device, so `runner.labels` is empty and no nu
 - Family: `rdna3` (gfx11-generic): the programs are the base target's, byte-identical to the Strix Halo ones. This row adds no kernels.
 - Pool: `memory_bytes` 24e9 is a conservative stand-in for what loom-serve would get; the fit table (`fit_table`) is not written yet:
   the fit tooling is still R9700-specific (see `loom-fleet/reference/campaign.md`, "Velocity").
-- Preset: `<first>-rx7900xtx` (`preset_suffix`), only created when a package needs serving settings that differ from the default.
+- Preset: `<first>-gfx1100-24gb` (derived from `gfx` and `memory`; `legacy_preset_suffixes` keeps the earlier `-rx7900xtx`), only created when a package needs serving settings that differ from the default.
 - Roofline: `roofline.py --device radeon-rx7900xtx` (spec preset; replace the bandwidth with a measured value once a runner exists).
 
 Data: `device.json`.
