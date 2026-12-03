@@ -1,0 +1,184 @@
+{
+  "_comment": "Overnight Stage-1 DevLab perf screen (3-pair ABBA short+long+c4, relative deltas only) vs sawansri/inkling2-loom-candidates@1158850f7858ab6b89b90909a9523835adc8aadd. HF_TOKEN stripped & asserted unset.",
+  "runner": "strix",
+  "card": "loom-fun/unsloth-Inkling-2-Mini-loom",
+  "sdk": "0.3.0",
+  "memory_bytes": 55000000000,
+  "kit": null,
+  "carried": true,
+  "llamacpp": "b1394",
+  "llama_spec": "--spec-type draft-dspark --spec-draft-model {drafter} --spec-draft-n-max 3 -ngld 99",
+  "jobs": [
+    {
+      "name": "sab-screen-a3_ldec2_q4long128k_q2opt_sync16k_st4",
+      "runner": "strix",
+      "card": "loom-fun/unsloth-Inkling-2-Mini-loom",
+      "sdk": "0.3.0",
+      "memory_bytes": 55000000000,
+      "kit": null,
+      "carried": true,
+      "llamacpp": "b1394",
+      "llama_spec": "--spec-type draft-dspark --spec-draft-model {drafter} --spec-draft-n-max 3 -ngld 99",
+      "variants": [
+        {
+          "name": "fun",
+          "card": "sawansri/inkling2-loom-candidates@1158850f7858ab6b89b90909a9523835adc8aadd",
+          "sdk": "0.3.0"
+        },
+        {
+          "name": "staging",
+          "card": "sawansri/inkling2-loom-candidates@d9b4a0fbd3201b84a9a08e9709e3bc5f24b9f811",
+          "sdk": "0.3.0"
+        },
+        {
+          "name": "funnd",
+          "card": "sawansri/inkling2-loom-candidates@1158850f7858ab6b89b90909a9523835adc8aadd",
+          "sdk": "0.3.0",
+          "execution": {
+            "draft_depth": 0
+          }
+        },
+        {
+          "name": "stagingnd",
+          "card": "sawansri/inkling2-loom-candidates@d9b4a0fbd3201b84a9a08e9709e3bc5f24b9f811",
+          "sdk": "0.3.0",
+          "execution": {
+            "draft_depth": 0
+          }
+        }
+      ],
+      "steps": [
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:staging:1",
+        "perf:fun:1",
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:fun:1:long",
+        "perf:staging:1:long",
+        "perf:staging:1:long",
+        "perf:fun:1:long",
+        "perf:fun:1:long",
+        "perf:staging:1:long",
+        "c4:funnd",
+        "c4:stagingnd",
+        "c4:stagingnd",
+        "c4:funnd"
+      ]
+    },
+    {
+      "name": "sab-screen-s05_dfl2_only_w3_49k",
+      "runner": "strix",
+      "card": "loom-fun/unsloth-Inkling-2-Mini-loom",
+      "sdk": "0.3.0",
+      "memory_bytes": 55000000000,
+      "kit": null,
+      "carried": true,
+      "llamacpp": "b1394",
+      "llama_spec": "--spec-type draft-dspark --spec-draft-model {drafter} --spec-draft-n-max 3 -ngld 99",
+      "variants": [
+        {
+          "name": "fun",
+          "card": "sawansri/inkling2-loom-candidates@1158850f7858ab6b89b90909a9523835adc8aadd",
+          "sdk": "0.3.0"
+        },
+        {
+          "name": "staging",
+          "card": "sawansri/inkling2-loom-candidates@22232d54f10232f78f577bd350b703b1559a13c0",
+          "sdk": "0.3.0"
+        },
+        {
+          "name": "funnd",
+          "card": "sawansri/inkling2-loom-candidates@1158850f7858ab6b89b90909a9523835adc8aadd",
+          "sdk": "0.3.0",
+          "execution": {
+            "draft_depth": 0
+          }
+        },
+        {
+          "name": "stagingnd",
+          "card": "sawansri/inkling2-loom-candidates@22232d54f10232f78f577bd350b703b1559a13c0",
+          "sdk": "0.3.0",
+          "execution": {
+            "draft_depth": 0
+          }
+        }
+      ],
+      "steps": [
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:staging:1",
+        "perf:fun:1",
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:fun:1:long",
+        "perf:staging:1:long",
+        "perf:staging:1:long",
+        "perf:fun:1:long",
+        "perf:fun:1:long",
+        "perf:staging:1:long",
+        "c4:funnd",
+        "c4:stagingnd",
+        "c4:stagingnd",
+        "c4:funnd"
+      ]
+    },
+    {
+      "name": "sab-screen-a3_ldec2_q4long196k_q2pp_sync16k_st16",
+      "runner": "strix",
+      "card": "loom-fun/unsloth-Inkling-2-Mini-loom",
+      "sdk": "0.3.0",
+      "memory_bytes": 55000000000,
+      "kit": null,
+      "carried": true,
+      "llamacpp": "b1394",
+      "llama_spec": "--spec-type draft-dspark --spec-draft-model {drafter} --spec-draft-n-max 3 -ngld 99",
+      "variants": [
+        {
+          "name": "fun",
+          "card": "sawansri/inkling2-loom-candidates@1158850f7858ab6b89b90909a9523835adc8aadd",
+          "sdk": "0.3.0"
+        },
+        {
+          "name": "staging",
+          "card": "sawansri/inkling2-loom-candidates@f8ed0b2bfa89dd7121ccb591a7e0f2fdfb35059f",
+          "sdk": "0.3.0"
+        },
+        {
+          "name": "funnd",
+          "card": "sawansri/inkling2-loom-candidates@1158850f7858ab6b89b90909a9523835adc8aadd",
+          "sdk": "0.3.0",
+          "execution": {
+            "draft_depth": 0
+          }
+        },
+        {
+          "name": "stagingnd",
+          "card": "sawansri/inkling2-loom-candidates@f8ed0b2bfa89dd7121ccb591a7e0f2fdfb35059f",
+          "sdk": "0.3.0",
+          "execution": {
+            "draft_depth": 0
+          }
+        }
+      ],
+      "steps": [
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:staging:1",
+        "perf:fun:1",
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:fun:1:long",
+        "perf:staging:1:long",
+        "perf:staging:1:long",
+        "perf:fun:1:long",
+        "perf:fun:1:long",
+        "perf:staging:1:long",
+        "c4:funnd",
+        "c4:stagingnd",
+        "c4:stagingnd",
+        "c4:funnd"
+      ]
+    }
+  ]
+}
