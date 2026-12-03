@@ -1,0 +1,73 @@
+{
+  "_comment": "Overnight Stage-1 DevLab perf screen (3-pair ABBA short+long+c4, relative deltas only) vs loom-fun/unsloth-Inkling-2-Mini-loom@84c3873ab8925db3d429cf587c58688e1f9aab39. HF_TOKEN stripped & asserted unset.",
+  "runner": "strix",
+  "card": "loom-fun/unsloth-Inkling-2-Mini-loom",
+  "sdk": "0.3.0",
+  "memory_bytes": 55000000000,
+  "kit": null,
+  "carried": true,
+  "llamacpp": "b1394",
+  "llama_spec": "--spec-type draft-dspark --spec-draft-model {drafter} --spec-draft-n-max 3 -ngld 99",
+  "jobs": [
+    {
+      "name": "sab-screen-a2_dfl2_temp092_noevict",
+      "runner": "strix",
+      "card": "loom-fun/unsloth-Inkling-2-Mini-loom",
+      "sdk": "0.3.0",
+      "memory_bytes": 55000000000,
+      "kit": null,
+      "carried": true,
+      "paired_seeds": true,
+      "llamacpp": "b1394",
+      "llama_spec": "--spec-type draft-dspark --spec-draft-model {drafter} --spec-draft-n-max 3 -ngld 99",
+      "variants": [
+        {
+          "name": "fun",
+          "card": "loom-fun/unsloth-Inkling-2-Mini-loom@84c3873ab8925db3d429cf587c58688e1f9aab39",
+          "sdk": "0.3.0"
+        },
+        {
+          "name": "staging",
+          "card": "sawansri/inkling2-loom-candidates@5012144cd145ae662979a40c855e042aea8c9d6b",
+          "sdk": "0.3.0"
+        },
+        {
+          "name": "funnd",
+          "card": "loom-fun/unsloth-Inkling-2-Mini-loom@84c3873ab8925db3d429cf587c58688e1f9aab39",
+          "sdk": "0.3.0",
+          "execution": {
+            "draft_depth": 0
+          }
+        },
+        {
+          "name": "stagingnd",
+          "card": "sawansri/inkling2-loom-candidates@5012144cd145ae662979a40c855e042aea8c9d6b",
+          "sdk": "0.3.0",
+          "execution": {
+            "draft_depth": 0
+          }
+        }
+      ],
+      "steps": [
+        "perf:staging:1",
+        "perf:fun:1",
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:staging:1",
+        "perf:fun:1",
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:fun:1:long",
+        "perf:staging:1:long",
+        "perf:staging:1:long",
+        "perf:fun:1:long",
+        "perf:fun:1:long",
+        "perf:staging:1:long",
+        "c4:stagingnd",
+        "c4:funnd",
+        "c4:funnd",
+        "c4:stagingnd"
+      ]
+    }
+  ]
+}

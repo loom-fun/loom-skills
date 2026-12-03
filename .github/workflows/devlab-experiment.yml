@@ -12,7 +12,7 @@ on:
       experiment:
         description: "Experiment file"
         required: false
-        default: .github/devlab/inkling_swav2off_ab.json
+        default: .github/devlab/auto_auto_inkling2_p1_mx7c41nz.json
 
 permissions:
   contents: read
@@ -37,7 +37,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}   # the job list the run step reads
       - id: pick
         env:
-          EXP: ${{ inputs.experiment || '.github/devlab/inkling_swav2off_ab.json' }}
+          EXP: ${{ inputs.experiment || '.github/devlab/auto_auto_inkling2_p1_mx7c41nz.json' }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os

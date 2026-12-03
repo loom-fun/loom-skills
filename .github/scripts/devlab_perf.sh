@@ -155,6 +155,7 @@ repo_ref=$(q "print(j.get('card') or e['card'])"); repo=${repo_ref%@*}; mem=$(q 
 kit=$(q "print((j['kit'] if 'kit' in j else e.get('kit')) or '-')"); tag=$(q "print(j.get('llamacpp') or e.get('llamacpp') or '-')"); variants=$(q "print(' '.join(v['name'] for v in j['variants']))")
 steps=$(q "print(' '.join(j['steps']))")
 uplift=$(q "print(int(j.get('uplift') is True))")
+paired_seeds=$(q "print(int(j.get('paired_seeds') is True))")
 carried=$(q "print(int(j.get('carried') is True))")   # an uplift of a package from a kit not in this repo (fleet/carried.json)
 vtag=$(q "print(j.get('llamacpp_vulkan') or e.get('llamacpp_vulkan') or '-')")
 vkv=$(q "print(j.get('vulkan_kv') or e.get('vulkan_kv') or 'auto')")
@@ -551,7 +552,7 @@ check_registration() {
   fi
   echo "REGISTRATION FAILED on $RUNNER for variant $variant (see serve_$variant.out):"
   grep -m6 -E 'AMDGPU|error|ERROR' "$log" | cut -c1-300
-  if [ "$uplift" = 1 ]; then
+  if [ "$uplift" = 1 ] || [ "$paired_seeds" = 1 ]; then
     # This is loom-serve's terminal registration status. Further starts repeat the
     # same compile and cannot supply a paired qualification.
     printf '%s\t%s\n' "$variant" "${s:-}" > "$out/uplift_registration_failure.tsv"
