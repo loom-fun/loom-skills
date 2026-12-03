@@ -17,7 +17,7 @@ import os
 from pathlib import Path
 import time
 
-from bench_common import doc, server_draft_counters, stream, thinking_extra
+from bench_common import SAMPLING_PROFILES, doc, sampling_extra, server_draft_counters, stream, thinking_extra
 
 ap = argparse.ArgumentParser()
 ap.add_argument("url")
@@ -25,6 +25,12 @@ ap.add_argument("model")
 ap.add_argument("scenario", choices=["probe", "pf2k", "pf8k", "dec", "dec2k", "dec32k", "img"])
 ap.add_argument("--reps", type=int, default=3)
 ap.add_argument("--tokens", type=int, default=int(os.environ.get("LOOM_PROFILE_TOKENS", "400")))
+ap.add_argument("--thinking", default=os.environ.get("LOOM_PROFILE_THINKING", "off"), choices=["off", "on", "template"])
+ap.add_argument("--temperature", type=float, default=None)
+ap.add_argument("--top-p", type=float, default=None)
+ap.add_argument("--top-k", type=int, default=None)
+ap.add_argument("--seed", type=int, default=None)
+ap.add_argument("--sampling-profile", choices=sorted(SAMPLING_PROFILES), default=None)
 ap.add_argument("--literal-decode", action="store_true", default=os.environ.get("LOOM_PROFILE_LITERAL_DECODE") == "1",
                 help="profile perf.py's exact short-decode prompt without a nonce (diagnostic only)")
 ap.add_argument("--perf-warmup", action="store_true", default=os.environ.get("LOOM_PROFILE_PERF_WARMUP") == "1",
@@ -36,7 +42,9 @@ ap.add_argument("--timeout", type=float, default=float(os.environ.get("LOOM_PROF
 a = ap.parse_args()
 if a.perf_warmup and a.scenario != "dec":
     ap.error("--perf-warmup is a decode-only diagnostic")
-TH = thinking_extra("off")
+SAMP = sampling_extra(a.temperature, a.top_p, a.top_k, a.seed, a.sampling_profile, env_prefix="LOOM_PROFILE_") or \
+       sampling_extra(a.temperature, a.top_p, a.top_k, a.seed, a.sampling_profile, env_prefix="LOOM_PERF_")
+TH = {**thinking_extra(a.thinking), **SAMP}
 nonce = str(time.time())
 
 
@@ -89,7 +97,8 @@ def go(content, n):
 ESSAY = "Write a detailed 300-word essay about the history of the printing press."
 warmup = f"[warm-up {nonce}] " + (ESSAY if a.perf_warmup else "Say hi.")
 before_warmup = server_draft_counters(a.url) if a.perf_warmup else {}
-out = {"scenario": a.scenario, "warmup_mode": "perf-essay" if a.perf_warmup else "tiny",
+out = {"scenario": a.scenario, "thinking": a.thinking, "sampling": SAMP or {"temperature": 0},
+       "warmup_mode": "perf-essay" if a.perf_warmup else "tiny",
        "warmup": go(warmup, 300 if a.perf_warmup else 2)}
 if a.scenario != "probe":
     before = server_draft_counters(a.url)
