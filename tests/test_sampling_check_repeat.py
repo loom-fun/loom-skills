@@ -20,6 +20,10 @@ class Pkg:
     tok = Tok()
     cfg = {}
 
+    @staticmethod
+    def ids(text):
+        return [int(w[1:]) for w in text.split()]
+
 
 class Args:
     llama = "http://reference"
@@ -69,6 +73,15 @@ class RepeatReference(unittest.TestCase):
     def test_penalized_token_gets_no_allowance(self):
         # Loom's token 5 is in the window (a prompt token): its penalized logit is unknown
         c = self.run_with([1, 50, 2], [1, 1, 1], "w1 w5 w2 ", "w1 w1 w1 ", top={1: [(50, -3.3), (5, -3.31)]})
+        self.assertIn(False, c.values())
+
+    def test_listed_prefix_is_not_looms_token(self):
+        # Loom's token 512 is not listed; listed 51 decodes to a prefix of it ("w51" of "w512"): no allowance
+        c = self.run_with([1, 50, 2], [1, 1, 1], "w1 w512 w2 ", "w1 w1 w1 ", top={1: [(50, -3.3), (51, -3.4)]})
+        self.assertIn(False, c.values())
+
+    def test_truncated_lists_get_no_allowance(self):
+        c = self.run_with([1, 50, 2], [1, 1, 1], "w1 w51 w2 ", "w1 w1 w1 ", top={})
         self.assertIn(False, c.values())
 
     def test_long_prompt_falls_back_to_the_property(self):
