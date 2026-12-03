@@ -1313,14 +1313,24 @@ def gguf_header_stub(url, path, fetch=None):
     size, so GGUFReader sees every tensor's offset and size without the weights. Range reads grow from 16 MiB until the
     parsed data offset lies inside the bytes read (parsing is sequential, so every byte it consumed was real)."""
     import gguf
+    import urllib.error
     import urllib.request
 
     def http(start, n):
         req = urllib.request.Request(url, headers={"User-Agent": "loom-skills-roofline", "Range": f"bytes={start}-{start + n - 1}"})
-        if os.environ.get("HF_TOKEN"):
-            req.add_header("Authorization", "Bearer " + os.environ["HF_TOKEN"])
-        with urllib.request.urlopen(req, timeout=120) as r:
-            return r.read(), int(r.headers["Content-Range"].rpartition("/")[2])
+        tok = os.environ.get("HF_TOKEN")
+        tf = os.path.join(os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface")), "token")
+        if not tok and os.path.isfile(tf):
+            tok = open(tf).read().strip()
+        if tok:   # urllib drops Authorization on the cross-host redirect to the CDN (unredirected header)
+            req.add_unredirected_header("Authorization", "Bearer " + tok)
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                if r.status != 206:   # Range ignored: never read the whole file
+                    sys.exit(f"{url}: the server ignored the range request (HTTP {r.status}); pass --gguf")
+                return r.read(n), int(r.headers["Content-Range"].rpartition("/")[2])
+        except urllib.error.HTTPError as e:
+            sys.exit(f"{url}: HTTP {e.code} reading the GGUF header (gated repo: set HF_TOKEN); pass --gguf")
     fetch = fetch or http
     n = 16 << 20
     while True:
@@ -1420,14 +1430,19 @@ def cmd_roofline(a):
     cfg_p = a.cfg or os.path.join(a.package, "llm_config.json")
     cfg = load_json(cfg_p) if os.path.exists(cfg_p) else {}
     st = (cfg.get("source") or {}).get("kind") == "safetensors"   # an HF safetensors checkpoint: the shape comes from llm_config.json, not a GGUF header
-    stub = None
+    shape = None
     gguf = None if st else (a.gguf or cached_gguf(facts["checkpoint"]))
-    if not gguf and not st:   # not cached: read the pinned revision's header over HTTP (no weights)
+    if not gguf and not st:   # not cached: read the pinned revision's header over HTTP (no weights); the stubs never outlive the shape
+        import shutil
         import tempfile
         stub = tempfile.mkdtemp(prefix="roofline-gguf-")
-        gguf = remote_gguf(facts["checkpoint"], stub)
-        if not gguf:
-            sys.exit(f"{facts['checkpoint']['file']}: no pinned repo and revision in model.json.lock and not in the Hugging Face cache; pass --gguf")
+        try:
+            gguf = remote_gguf(facts["checkpoint"], stub)
+            if not gguf:
+                sys.exit(f"{facts['checkpoint']['file']}: no pinned repo and revision in model.json.lock and not in the Hugging Face cache; pass --gguf")
+            shape = R.model_shape(gguf, cfg)
+        finally:
+            shutil.rmtree(stub, ignore_errors=True)
     info_p = os.path.join(a.package, "info.json")
     gpu = a.gpu or gpu_from_device({"name": dev["name"]}) or DEFAULT_GPU
     sessions = list(((gpu_view(load_info(info_p), gpu).get("performance") or {}).get("sessions") or [])
@@ -1456,12 +1471,10 @@ def cmd_roofline(a):
         import inspect_safetensors
         src = inspect_safetensors.load_hf(cfg["source"]["repo"], cfg["source"]["revision"])
         cfg = dict(cfg, tensors=inspect_safetensors.build_config(src, drop_chat=True)["tensors"])
-    try:
-        shape = R.model_shape_from_config(cfg) if st else R.model_shape(gguf, cfg)
-    finally:
-        if stub:
-            import shutil
-            shutil.rmtree(stub, ignore_errors=True)
+    if st:
+        shape = R.model_shape_from_config(cfg)
+    elif shape is None:
+        shape = R.model_shape(gguf, cfg)
     block = roofline_block(facts, shape, acc, R, a.bw, a.flops, tool, facts["checkpoint"]["file"] if st else os.path.basename(gguf), row_acc, skip, comp)
     write_json(a.o, {"evidence": EVIDENCE_ID, "gpu": gpu, "roofline": block})
     print(f"wrote {a.o}: " + ", ".join(f"{k} {r['ceiling']}" for k, r in block["metrics"].items())
