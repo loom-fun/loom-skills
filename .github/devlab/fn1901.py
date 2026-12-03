@@ -23,6 +23,7 @@ T1 = {"role": "tool", "tool_call_id": "call_0_0", "content": "{\"temp_c\": 18, \
 A2 = {"role": "assistant", "content": "It's currently **18°C and sunny** in Paris. \U0001f324️", "reasoning_content": "The tool returned 18°C, sunny. Just report it."}
 U2 = {"role": "user", "content": "Now check Tokyo and London too, then tell me which of the three cities is warmest."}
 TASK2 = [SYS, U1, A1, T1, A2, U2]
+ON = {"chat_template_kwargs": {"enable_thinking": True}}   # the agent gate runs --thinking on
 STEP1 = [SYS, U1, A1, T1]          # task 1 step 1 (the 512-token prompt): a partial-reuse history like the gate's
 GEN14 = [40, 1144, 25358, 321, 6924, 8831, 13, 4081, 513, 9209, 6526, 11, 748, 1236]   # llama.cpp's greedy ids before the divergence
 BOTH, THEM = " both", " them"
@@ -47,11 +48,11 @@ def check(P):
 
 def loom(P, url, out):
     model = json.loads(urllib.request.urlopen(url + "/v1/models").read())["data"][0]["id"]
-    res = {"model": model, "input_tokens": post(url, dict(model=model, messages=TASK2, tools=TOOLS), "/v1/chat/completions/input_tokens"), "runs": []}
+    res = {"model": model, "input_tokens": post(url, dict(model=model, messages=TASK2, tools=TOOLS, **ON), "/v1/chat/completions/input_tokens"), "runs": []}
     def ask(label, msgs, n=1024):
-        t = time.time(); r = post(url, dict(model=model, messages=msgs, tools=TOOLS, max_tokens=n, temperature=0))
+        t = time.time(); r = post(url, dict(model=model, messages=msgs, tools=TOOLS, max_tokens=n, temperature=0, **ON))
         m = r["choices"][0]["message"]; txt = (m.get("reasoning_content") or "") + "|" + (m.get("content") or "")
-        row = {"label": label, "text": txt, "usage": r["usage"], "s": round(time.time() - t, 2),
+        row = {"label": label, "text": txt, "usage": r["usage"], "s": round(time.time() - t, 2), "calls": m.get("tool_calls"),
                "pick": "both" if "make both" in txt else "them" if "make them" in txt else "other"}
         print(json.dumps(row), flush=True); res["runs"].append(row)
     ask("cold", TASK2)              # a fresh server: the whole prompt prefilled (or as the server's caches allow)
@@ -69,7 +70,7 @@ def sample(P, url, out, temperature=0.5, n=96):
     model = json.loads(urllib.request.urlopen(url + "/v1/models").read())["data"][0]["id"]
     prefix = P.tok.decode(GEN14)
     def one(seed):
-        r = post(url, dict(model=model, messages=TASK2, tools=TOOLS, max_tokens=20, temperature=temperature, top_k=2, top_p=1.0, seed=seed))
+        r = post(url, dict(model=model, messages=TASK2, tools=TOOLS, max_tokens=20, temperature=temperature, top_k=2, top_p=1.0, seed=seed, **ON))
         m = r["choices"][0]["message"]
         return (m.get("reasoning_content") or "") + (m.get("content") or "")
     with ThreadPoolExecutor(4) as ex:
@@ -116,7 +117,7 @@ def gufo(P, url, out):
     res = {"model": model, "runs": []}
     for label, extra in (("plain", {}), ("logprobs", {"logprobs": True, "top_logprobs": 10})):
         try:
-            r = post(url, dict(model=model, messages=TASK2, tools=TOOLS, max_tokens=40, temperature=0, **extra))
+            r = post(url, dict(model=model, messages=TASK2, tools=TOOLS, max_tokens=40, temperature=0, **ON, **extra))
         except Exception as e:   # noqa: BLE001
             res["runs"].append({"label": label, "error": str(e)[:300]}); continue
         m = r["choices"][0]["message"]; txt = (m.get("reasoning_content") or "") + "|" + (m.get("content") or "")
