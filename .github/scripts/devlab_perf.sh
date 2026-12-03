@@ -805,6 +805,9 @@ while [ "$qi" -lt "${#queue[@]}" ]; do
   [ "$BK" = rocm ] || [ "$vtag" != - ] || { echo "$s: set llamacpp_vulkan"; res[$s]=ERROR; continue; }
   [ "${p2:-}" = - ] && p2=""
   case $kind in
+    script)   # script:NAME[:MODE]  (experiment only) sources .github/devlab/NAME.sh with this job's functions and variables
+      ( source "$here/.github/devlab/$p1.sh" ) > "$out/script_${p1}_${p2}.log" 2>&1; rc=$?
+      tail -40 "$out/script_${p1}_${p2}.log"; res[$s]="rc=$rc";;
     ab)
       abr=(); for v in $variants; do sdk_root "$v" >/dev/null 2>&1; abr+=("${SDKR:-?}"); done
       abroots=$(printf '%s\n' "${abr[@]}" | sort -u | wc -l)
