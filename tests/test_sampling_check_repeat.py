@@ -20,6 +20,10 @@ class Pkg:
     tok = Tok()
     cfg = {}
 
+    @staticmethod
+    def ids(text):
+        return [int(w[1:]) for w in text.split()]
+
 
 class Args:
     llama = "http://reference"
@@ -27,13 +31,15 @@ class Args:
 
 @unittest.skipIf(sc is None, "sampling_check needs requests")
 class RepeatReference(unittest.TestCase):
-    def run_with(self, by_value, plain, loom_by_value, loom_plain, prompt=20):
+    def run_with(self, by_value, plain, loom_by_value, loom_plain, prompt=20, top=None):
         """by_value: the reference's tokens per repeat_penalty; loom_by_value: Loom's text per value."""
         asked = []
 
         def fake(url, ids, n, pkg, n_probs=5, **extra):
             self.assertEqual(n, 64 - prompt)
-            return {}, list(by_value.get(extra.get("repeat_penalty"), plain)), []
+            toks = list(by_value.get(extra.get("repeat_penalty"), plain))
+            cp = [{"top_logprobs": [{"id": t, "logprob": lp} for t, lp in (top or {}).get(i, [])]} for i in range(len(toks))]
+            return {}, toks, cp
 
         def ask(value):
             asked.append(value)
@@ -68,6 +74,29 @@ class RepeatReference(unittest.TestCase):
     def test_matching_the_unpenalized_text_fails(self):
         c = self.run_with({2.0: [1, 1, 1, 2]}, [1, 1, 1, 1], {2.0: "w1 w1 w1 w2 "}, "w1 w1 w1 w2 ")
         self.assertEqual(list(c.values()), [True, False])
+
+    def test_near_tie_outside_the_window_passes(self):
+        # step 1: the reference takes 50, Loom 51; neither is in the window (prompt 0..19 and token 1), 0.1 nats apart
+        c = self.run_with({2.0: [1, 50, 2]}, [1, 1, 1], {2.0: "w1 w51 w2 "}, "w1 w1 w1 ", top={1: [(50, -3.3), (51, -3.4), (1, -1.0)]})
+        self.assertTrue(all(c.values()))
+        self.assertFalse([k for k in c if "== reference" in k])
+
+    def test_wide_gap_outside_the_window_fails(self):
+        c = self.run_with({2.0: [1, 50, 2]}, [1, 1, 1], {2.0: "w1 w51 w2 "}, "w1 w1 w1 ", top={1: [(50, -1.0), (51, -3.4)]})
+        self.assertIn(False, c.values())
+
+    def test_penalized_token_gets_no_allowance(self):
+        c = self.run_with({2.0: [1, 50, 2]}, [1, 1, 1], {2.0: "w1 w5 w2 "}, "w1 w1 w1 ", top={1: [(50, -3.3), (5, -3.31)]})
+        self.assertIn(False, c.values())
+
+    def test_listed_prefix_is_not_looms_token(self):
+        # Loom's token 512 is not listed; listed 51 decodes to a prefix of it ("w51" of "w512"): no allowance
+        c = self.run_with({2.0: [1, 50, 2]}, [1, 1, 1], {2.0: "w1 w512 w2 "}, "w1 w1 w1 ", top={1: [(50, -3.3), (51, -3.4)]})
+        self.assertIn(False, c.values())
+
+    def test_truncated_lists_get_no_allowance(self):
+        c = self.run_with({2.0: [1, 50, 2]}, [1, 1, 1], {2.0: "w1 w51 w2 "}, "w1 w1 w1 ", top={})
+        self.assertIn(False, c.values())
 
     def test_long_prompt_skips(self):
         self.assertEqual(sc.repeat_reference(Args(), Pkg(), list(range(60)), None, "b"), [])
