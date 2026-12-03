@@ -187,6 +187,28 @@ def repeat_reference(a, P, rids, ask_loom, plain_repeat):
     repeat = ask_loom(value)
     at, _ = penalized_divergence(P, rids, repeat, rgen, [], 0.0, 0.0)
     gap = None if at == len(rgen) or reference_identity(P.cfg) is not None else unpenalized_tie(P, rids, repeat, rgen, rcp, at)
+    if at < len(rgen):
+        lids = P.ids(repeat)
+        print(f"DIAG repeat {value}: diverges at {at}; prompt {len(rids)} tokens; llama ids {rgen[max(0, at - 3):at + 4]} "
+              f"{[P.tok.decode([t]) for t in rgen[max(0, at - 3):at + 4]]}; loom ids {lids[max(0, at - 3):at + 4]} "
+              f"{[P.tok.decode([t]) for t in lids[max(0, at - 3):at + 4]]}")
+        print(f"DIAG loom text {repeat!r}")
+        print(f"DIAG llama text {P.tok.decode(rgen)!r}")
+        window = set((list(rids) + list(rgen[:at]))[-PENALTY_WINDOW:])
+        for name, extra in (("penalized T=1 post-sampling", dict(temperature=1.0, top_k=0, top_p=1.0, min_p=0.0, repeat_penalty=value,
+                                                                 post_sampling_probs=True)),
+                            ("raw T=1 post-sampling", dict(temperature=1.0, top_k=0, top_p=1.0, min_p=0.0, post_sampling_probs=True)),
+                            ("raw greedy logprobs", dict(temperature=0))):
+            body = dict(prompt=list(rids) + list(rgen[:at]), n_predict=1, n_probs=12, cache_prompt=False, return_tokens=True,
+                        presence_penalty=0.0, frequency_penalty=0.0, **({"repeat_penalty": 1.0} | extra))
+            r = llama_completion(a.llama, body, P)
+            cp = r.get("completion_probabilities") or []
+            if not cp:
+                print(f"DIAG {name}: none ({r.get('_suspect') or r.get('error') or ''})")
+                continue
+            top = cp[0].get("top_probs") or cp[0].get("top_logprobs") or []
+            print(f"DIAG {name}: " + ", ".join(
+                f"{t['id']}:{t['token']!r}:{t.get('prob', t.get('logprob')):.4f}{'*' if t['id'] in window else ''}" for t in top))
     if gap is not None and gap < NEAR_TIE:
         print(f"OK   repeat_penalty {value} greedy == reference for {at} tokens, then a near tie of two tokens outside the window "
               f"({gap:.2f} nats)")

@@ -1,5 +1,5 @@
 {
- "_comment": "loom-skills#1902: sampling gate with the repeat ladder, ornith-9b / gemma-e2b / Qwen3-8B on both GPUs",
+ "_comment": "repeat_penalty divergence on ornith-9b (#1902 gate): llama.cpp view at the divergence, drafted vs draft_depth 0",
  "runner": "strix",
  "memory_bytes": 41000000000,
  "llama_spec": "matched",
@@ -19,46 +19,18 @@
     {
      "name": "card",
      "build": {}
-    }
-   ],
-   "steps": [
-    "gates:card:quick"
-   ]
-  },
-  {
-   "name": "sab-unsloth-gemma-4-e2b-it-loom",
-   "runner": "strix",
-   "card": "loom-fun/unsloth-gemma-4-E2B-it-loom",
-   "memory_bytes": 16000000000,
-   "kit": "gemma4",
-   "llamacpp": "b1374",
-   "llamacpp_vulkan": "b12211",
-   "variants": [
+    },
     {
-     "name": "card",
-     "build": {}
+     "name": "nodraft",
+     "build": {},
+     "execution": {
+      "draft_depth": 0
+     }
     }
    ],
    "steps": [
-    "gates:card:quick"
-   ]
-  },
-  {
-   "name": "sab-unsloth-qwen3-8b-loom",
-   "runner": "strix",
-   "card": "loom-fun/unsloth-Qwen3-8B-loom",
-   "memory_bytes": 32000000000,
-   "kit": null,
-   "llamacpp": "b1374",
-   "llamacpp_vulkan": "b12211",
-   "variants": [
-    {
-     "name": "card",
-     "build": {}
-    }
-   ],
-   "steps": [
-    "gates:card:quick"
+    "gates:card:quick",
+    "gates:nodraft:quick"
    ]
   },
   {
@@ -73,46 +45,18 @@
     {
      "name": "card",
      "build": {}
-    }
-   ],
-   "steps": [
-    "gates:card:quick"
-   ]
-  },
-  {
-   "name": "rab-unsloth-gemma-4-e2b-it-loom",
-   "runner": "r9700",
-   "card": "loom-fun/unsloth-gemma-4-E2B-it-loom",
-   "memory_bytes": 18000000000,
-   "kit": "gemma4",
-   "llamacpp": "b1375",
-   "llamacpp_vulkan": "b12211",
-   "variants": [
+    },
     {
-     "name": "card",
-     "build": {}
+     "name": "nodraft",
+     "build": {},
+     "execution": {
+      "draft_depth": 0
+     }
     }
    ],
    "steps": [
-    "gates:card:quick"
-   ]
-  },
-  {
-   "name": "rab-unsloth-qwen3-8b-loom",
-   "runner": "r9700",
-   "card": "loom-fun/unsloth-Qwen3-8B-loom",
-   "memory_bytes": 34000000000,
-   "kit": null,
-   "llamacpp": "b1375",
-   "llamacpp_vulkan": "b12211",
-   "variants": [
-    {
-     "name": "card",
-     "build": {}
-    }
-   ],
-   "steps": [
-    "gates:card:quick"
+    "gates:card:quick",
+    "gates:nodraft:quick"
    ]
   }
  ]
