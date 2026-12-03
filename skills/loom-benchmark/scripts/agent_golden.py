@@ -407,7 +407,7 @@ def main():
                     if esc_text != raw:   # the numbers behind the choice, for a turn whose arguments hold non-ASCII text
                         rec["escaped_spelling"] = {"completion_tokens": u["completion_tokens"], "raw_tokens": len(P.ids(raw)),
                                                    "escaped_tokens": len(P.ids(esc_text)), "overheads": sorted(overheads),
-                                                   "offered": esc_text in alts}   # the model may have written \\uXXXX in its arguments
+                                                   "offered": esc_text in alts}
                 gp, plain = P.chat.get("generation_prompt", ""), P.chat.get("generation_prompt_plain", "")
                 on = P.chat.get("thinking_default") if thinking is None else thinking
                 block = plain[len(gp):] if plain.startswith(gp) else ""
@@ -421,12 +421,7 @@ def main():
                 raw0 = raw
                 raw, loom_ids, d = choose_rebuild(P, raw, alts, gids, gtops)
                 if "escaped_spelling" in rec:
-                    alt_d = text_divergence(P.tok, P.ids(esc_text), gids)
-                    rec["escaped_spelling"].update(chosen=raw != raw0, alt_diverges=alt_d and [alt_d[0], alt_d[2][:20]],
-                                                   golden_text=P.tok.decode(gids, skip_special_tokens=False)[-60:], alt_ids=len(P.ids(esc_text)),
-                                                   golden_ids=len(gids), golden_head=gids[:3], raw_head=P.ids(raw0)[:3], alt_head=P.ids(esc_text)[:3],
-                                                   raw_diverges=(lambda x: x and [x[0], x[2][:20]])(text_divergence(P.tok, P.ids(raw0), gids)),
-                                                   final_head=P.ids(raw)[:3])
+                    rec["escaped_spelling"]["chosen"] = raw != raw0
                 raw, d = call_whitespace(P, raw, gids, d)
                 loom_ids = P.ids(raw)
                 rec["golden_match"] = d is None
