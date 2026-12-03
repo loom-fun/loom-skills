@@ -1,0 +1,60 @@
+{
+  "_comment": "Auto-dispatched qwen38 P1 profile (decshort-rc2c-pfa-dflash2-v2-prof, decshort-dflash2-q8-v2-prof-r2). HF_TOKEN stripped & asserted unset.",
+  "runner": "strix",
+  "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom",
+  "sdk": "0.3.0",
+  "memory_bytes": 118000000000,
+  "kit": null,
+  "carried": true,
+  "llamacpp": "b1371",
+  "jobs": [
+    {
+      "name": "sab-qwen38-decshort-rc2c-pfa-dflash2-v2-prof",
+      "runner": "strix",
+      "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom",
+      "sdk": "0.3.0",
+      "memory_bytes": 118000000000,
+      "kit": null,
+      "carried": true,
+      "llamacpp": "b1371",
+      "variants": [
+        {
+          "name": "staging",
+          "card": "sawansri/inkling2-loom-candidates@40d7d0422baa1aca10f1df7d035ebad08eea3c6b",
+          "sdk": "0.3.0"
+        }
+      ],
+      "steps": [
+        "profile:staging:dec",
+        "profile:staging:dec2k",
+        "profile:staging:dec32k",
+        "profile:staging:pf2k",
+        "trace:staging:dec"
+      ]
+    },
+    {
+      "name": "sab-qwen38-decshort-dflash2-q8-v2-prof-r2",
+      "runner": "strix",
+      "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom",
+      "sdk": "0.3.0",
+      "memory_bytes": 118000000000,
+      "kit": null,
+      "carried": true,
+      "llamacpp": "b1371",
+      "variants": [
+        {
+          "name": "staging",
+          "card": "sawansri/inkling2-loom-candidates@dc1828deee52a7dc163d7a15d22ef671e1429de8",
+          "sdk": "0.3.0"
+        }
+      ],
+      "steps": [
+        "profile:staging:dec",
+        "profile:staging:dec2k",
+        "profile:staging:dec32k",
+        "profile:staging:pf2k",
+        "trace:staging:dec"
+      ]
+    }
+  ]
+}
