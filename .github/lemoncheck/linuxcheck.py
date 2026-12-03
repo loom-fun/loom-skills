@@ -86,14 +86,30 @@ for p in (LEMOND, LEMONADE, os.path.join(BIN, "lemonade-hip-probe")):
         os.chmod(p, 0o755)
 HOME = os.path.join(WORK, "home")
 env = dict(os.environ, LEMONADE_PORT=str(PORT))
-srv = subprocess.Popen([LEMOND, HOME, "--port", str(PORT)], cwd=BIN, stdout=open(os.path.join(OUT, "lemond.log"), "w"),
-                       stderr=subprocess.STDOUT)
-for _ in range(120):
-    try:
-        urllib.request.urlopen(URL + "/health", timeout=5)
-        break
-    except Exception:
-        time.sleep(1)
+srv = None
+n_start = 0
+
+
+def restart():
+    global srv, n_start
+    if srv:
+        srv.terminate()
+        try:
+            srv.wait(60)
+        except subprocess.TimeoutExpired:
+            srv.kill()
+    n_start += 1
+    srv = subprocess.Popen([LEMOND, HOME, "--port", str(PORT)], cwd=BIN,
+                           stdout=open(os.path.join(OUT, f"lemond_{n_start}.log"), "w"), stderr=subprocess.STDOUT)
+    for _ in range(120):
+        try:
+            urllib.request.urlopen(URL + "/health", timeout=5)
+            return
+        except Exception:
+            time.sleep(1)
+
+
+restart()
 
 
 def cli(*args, timeout=600):
@@ -126,6 +142,7 @@ for name in MODELS:
     save()
     if M["filtered"]:  # still measure what it needs: pull and load with filtering off, then turn it back on
         M["config_off"] = cli("config", "set", "disable_model_filtering=true")
+        restart()
         r = cli("pull", name, timeout=5 * 3600)
         r["out"] = r["out"][-500:]
         M["pull_unfiltered"] = r
@@ -163,6 +180,7 @@ for name in MODELS:
     post("/unload", {"model_name": name}, 300)
     if M["filtered"]:
         cli("config", "set", "disable_model_filtering=false")
+        restart()
     time.sleep(20)
 srv.terminate()
 try:
