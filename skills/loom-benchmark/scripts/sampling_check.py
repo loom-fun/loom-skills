@@ -52,13 +52,15 @@ def has_penalties(pkg, url, model_id):
 def penalized_divergence(pkg, prompt_ids, loom_text, llama_gen, llama_cp, presence, frequency):
     """(agreeing tokens, None) when Loom's text is llama.cpp's completion, else (index of the first llama.cpp token Loom's
     text leaves, penalized top-2 gap there in nats or None when llama.cpp's top list cannot tell). A special token in llama.cpp's
-    completion (its end of turn) matches when Loom's text ends there too: the chat reply carries no special tokens."""
+    completion (its end of turn) matches when Loom's text ends there too: the chat reply carries no special tokens. A
+    byte-fallback token that ends inside a UTF-8 character (an emoji's first bytes) decodes to U+FFFD until the
+    character's last byte arrives, so the prefix is compared without that trailing replacement character."""
     for i in range(len(llama_gen)):
         if pkg.tok.decode([llama_gen[i]], skip_special_tokens=True) == "" and pkg.tok.decode([llama_gen[i]], skip_special_tokens=False):
-            if loom_text == pkg.tok.decode(llama_gen[:i], skip_special_tokens=False):
+            if loom_text == pkg.tok.decode(llama_gen[:i], skip_special_tokens=False).rstrip("�"):
                 return len(llama_gen), None
             break
-        if not loom_text.startswith(pkg.tok.decode(llama_gen[:i + 1], skip_special_tokens=False)):
+        if not loom_text.startswith(pkg.tok.decode(llama_gen[:i + 1], skip_special_tokens=False).rstrip("�")):
             break
     else:
         return len(llama_gen), None
