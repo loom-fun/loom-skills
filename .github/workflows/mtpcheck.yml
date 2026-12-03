@@ -1,0 +1,49 @@
+name: mtpcheck
+# Qwen3.8-27B Q4_K_M short decode with MTP on a Windows Strix Halo DevLab runner (.github/mtpcheck/mtpcheck.py)
+on:
+  push:
+    branches: ["mtpcheck/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mtpcheck-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: [windows, strix-halo, devlab-dispatch]
+    timeout-minutes: 360
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      HF_HUB_DOWNLOAD_TIMEOUT: "120"
+      PYTHONUTF8: "1"
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/mtpcheck
+      - name: mtpcheck
+        run: |
+          python .github/mtpcheck/mtpcheck.py "$env:RUNNER_TEMP\mtpcheck-out"
+          if ($LASTEXITCODE -ne 0) { throw "mtpcheck exited $LASTEXITCODE" }
+      - name: summary
+        if: always()
+        run: |
+          $f = "$env:RUNNER_TEMP\mtpcheck-out\result.json"
+          if (Test-Path $f) { '```json' >> $env:GITHUB_STEP_SUMMARY; (Get-Content $f -Raw) >> $env:GITHUB_STEP_SUMMARY; '```' >> $env:GITHUB_STEP_SUMMARY }
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mtpcheck
+          path: ${{ runner.temp }}/mtpcheck-out
+          retention-days: 30
+      - name: clean up
+        if: always()
+        run: |
+          Get-Process llama-server,loom-serve -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force "$env:RUNNER_TEMP\mtpcheck-work" -ErrorAction SilentlyContinue
