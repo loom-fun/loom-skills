@@ -1,0 +1,59 @@
+{
+  "_comment": "Qwen3.8 base-profile-hal + default-sampling-gates carrying af0f7dd6 + 37b6c9a7 + 72e75eec, llamacpp=b1371.",
+  "runner": "strix",
+  "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom",
+  "sdk": "0.3.0",
+  "memory_bytes": 118000000000,
+  "kit": null,
+  "carried": true,
+  "llamacpp": "b1371",
+  "jobs": [
+    {
+      "name": "sab-qwen38-base-profile-hal",
+      "runner": "strix",
+      "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom",
+      "sdk": "0.3.0",
+      "memory_bytes": 118000000000,
+      "kit": null,
+      "carried": true,
+      "llamacpp": "b1371",
+      "variants": [
+        {
+          "name": "staging",
+          "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom@93d2bc98bcb2d770c241d26bbed4f7a355b8af38",
+          "sdk": "0.3.0"
+        }
+      ],
+      "steps": [
+        "profile:staging:pf2k",
+        "profile:staging:pf8k",
+        "profile:staging:dec",
+        "profile:staging:dec2k",
+        "profile:staging:dec32k",
+        "trace:staging:dec"
+      ]
+    },
+    {
+      "name": "sab-qwen38-default-sampling-gates",
+      "runner": "strix",
+      "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom",
+      "sdk": "0.3.0",
+      "memory_bytes": 118000000000,
+      "kit": null,
+      "carried": true,
+      "llamacpp": "b1371",
+      "variants": [
+        {
+          "name": "staging",
+          "card": "sawansri/inkling2-loom-candidates@4f15f5bb82c526d1b951c18c70f0025344847858",
+          "sdk": "0.3.0"
+        }
+      ],
+      "steps": [
+        "func:staging",
+        "gates:staging:full",
+        "determinism:staging:4:5"
+      ]
+    }
+  ]
+}
