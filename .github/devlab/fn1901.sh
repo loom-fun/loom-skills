@@ -41,11 +41,12 @@ case "$p2" in
     ED=$WORK/_fnllama/x; rm -rf "$ED"; mkdir -p "$ED"; tar -xzf "$WORK"/_fnllama/fn-llama.tar.gz -C "$ED" || exit 1; ED=$ED/bin
     for mask in ${FN_MASKS:-0 1 2 4 8 16 3 15 31}; do
       step "fn1901 emul FN_BF16=$mask"
-      ( cd "$ED" && FN_BF16=$mask LD_LIBRARY_PATH=$ED nohup ./llama-server -m "$gguf" -ngl 0 --no-op-offload -nkvo -fa off -nr -lm mmap -c 8192 -np 1 -cram 0 \
-          -t 16 --port "$LLAMA_PORT" --host 127.0.0.1 > "$out/fn_emul_$mask.log" 2>&1 & echo $! > "$D/fnemul.pid" )
+      FN_BF16=$mask LD_LIBRARY_PATH=$ED nohup "$ED/llama-server" -m "$gguf" -ngl 0 --no-op-offload -nkvo -fa off -nr -lm mmap -c 8192 -np 1 -cram 0 \
+          -t 16 --port "$LLAMA_PORT" --host 127.0.0.1 > "$out/fn_emul_$mask.log" 2>&1 &
+      echo $! > "$D/fnemul.pid"
       for _ in $(seq 600); do curl -s "$lurl/health" | grep -q ok && break; kill -0 "$(cat "$D/fnemul.pid")" 2>/dev/null || break; sleep 1; done
       LLAMACPP_DIR=$ED LLAMA_CACHE_BUILD=emul$mask timeout 3600 "$T" "$X" llama "$P0" "$lurl" "$out/fn_emul_$mask.json" "emul$mask" 2>&1 | tail -2
       kill "$(cat "$D/fnemul.pid")" 2>/dev/null; for _ in $(seq 60); do kill -0 "$(cat "$D/fnemul.pid")" 2>/dev/null || break; sleep 1; done
-      kill -9 "$(cat "$D/fnemul.pid")" 2>/dev/null
+      kill -9 "$(cat "$D/fnemul.pid")" 2>/dev/null; pkill -f "$ED/llama-server" 2>/dev/null; sleep 2
     done;;
 esac

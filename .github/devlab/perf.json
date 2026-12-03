@@ -41,6 +41,17 @@
    "steps": [
     "script:fn1901:gufo"
    ]
+  },
+  {
+   "name": "fn1901-emul",
+   "variants": [
+    {
+     "name": "card"
+    }
+   ],
+   "steps": [
+    "script:fn1901:emul"
+   ]
   }
  ]
 }
