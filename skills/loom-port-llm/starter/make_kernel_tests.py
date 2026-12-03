@@ -762,36 +762,37 @@ def sample_ref(row, temperature, top_p, top_k, seed, position):
     return int(cand[pick]), float(np.min(np.abs(cum - target)) / cum[-1])
 
 
-hs_SS = 6
-hs_sl = np.random.default_rng(1794)
-hs_lg = (np.round(hs_sl.standard_normal((hs_SS, CH * 128)) * 3) / 2).astype(np.float32)   # steps of 0.5: ties everywhere, -0.0 and 0.0
-hs_lg[:, cfg["vocab"]:] = -3.0e38
-hs_sm = np.zeros(4 + 9 * hs_SS, np.int32); hs_sm[0] = hs_SS; hs_sm[1] = cfg["eos_id"]
-#        temperature, top_p, top_k,             selected
-hs_spec = [(50.0, 1.0, 0, 1), (50.0, 0.9, 20, 1), (0.0, 1.0, 0, 1), (1.0, 1.0, 1, 1), (1.0, 1.0, 40, 0), (1.0e4, 1.0, (1 << 30) | 40, 1)]
-hs_part = hs_sl.integers(-1000, 1000, (hs_SS, CH, 2)).astype(np.int32)   # junk where g_head_topk writes its lists
-hs_want = np.full(hs_SS, -5, np.int32)
-for j, (hs_tt, hs_tp, hs_tk, hs_sel) in enumerate(hs_spec):
-    b = 4 + 9 * j
-    hs_sm[b + 0], hs_sm[b + 1], hs_sm[b + 3], hs_sm[b + 6] = 1, 100 + 7 * j, j, hs_sel
-    hs_sm[b + 2] = np.float32(hs_tt).view(np.int32); hs_sm[b + 5] = np.float32(hs_tp).view(np.int32); hs_sm[b + 7] = hs_tk
-    hs_seed = 11 + j
-    if hs_tt == 0.0:   # greedy: the per-chunk (max, first argmax) partials g_head_mv writes
-        hs_ch = hs_lg[j].reshape(CH, 128)
-        hs_part[j, :, 0] = hs_ch.max(1).view(np.int32); hs_part[j, :, 1] = np.arange(CH) * 128 + hs_ch.argmax(1)
-        hs_tok = int(np.lexsort((np.arange(cfg["vocab"]), -hs_lg[j, :cfg["vocab"]].astype(np.float64)))[0])
-    elif hs_sel:
-        while True:
-            hs_tok, hs_margin = sample_ref(hs_lg[j], hs_tt, hs_tp, hs_tk, hs_seed, 100 + 7 * j + 1)
-            if hs_margin > 1e-3:
-                break
-            hs_seed += 1
-    hs_sm[b + 8] = hs_seed
-    if hs_sel:
-        hs_want[j] = cfg["eos_id"] if hs_tok in eos else hs_tok
-for n, a in [("hs_meta", hs_sm), ("hs_logits", hs_lg), ("hs_part", hs_part.reshape(-1)), ("hs_out", hs_want)]:
-    save(n, a)
-cases.append(f"""check.case public @head_sampled {{
+if CH >= 64:   # g_head_topk exists only with 64+ chunks (gen_llm.topk_parallel); smaller vocabularies keep the scan
+    hs_SS = 6
+    hs_sl = np.random.default_rng(1794)
+    hs_lg = (np.round(hs_sl.standard_normal((hs_SS, CH * 128)) * 3) / 2).astype(np.float32)   # steps of 0.5: ties everywhere, -0.0 and 0.0
+    hs_lg[:, cfg["vocab"]:] = -3.0e38
+    hs_sm = np.zeros(4 + 9 * hs_SS, np.int32); hs_sm[0] = hs_SS; hs_sm[1] = cfg["eos_id"]
+    #        temperature, top_p, top_k,             selected
+    hs_spec = [(50.0, 1.0, 0, 1), (50.0, 0.9, 20, 1), (0.0, 1.0, 0, 1), (1.0, 1.0, 1, 1), (1.0, 1.0, 40, 0), (1.0e4, 1.0, (1 << 30) | 40, 1)]
+    hs_part = hs_sl.integers(-1000, 1000, (hs_SS, CH, 2)).astype(np.int32)   # junk where g_head_topk writes its lists
+    hs_want = np.full(hs_SS, -5, np.int32)
+    for j, (hs_tt, hs_tp, hs_tk, hs_sel) in enumerate(hs_spec):
+        b = 4 + 9 * j
+        hs_sm[b + 0], hs_sm[b + 1], hs_sm[b + 3], hs_sm[b + 6] = 1, 100 + 7 * j, j, hs_sel
+        hs_sm[b + 2] = np.float32(hs_tt).view(np.int32); hs_sm[b + 5] = np.float32(hs_tp).view(np.int32); hs_sm[b + 7] = hs_tk
+        hs_seed = 11 + j
+        if hs_tt == 0.0:   # greedy: the per-chunk (max, first argmax) partials g_head_mv writes
+            hs_ch = hs_lg[j].reshape(CH, 128)
+            hs_part[j, :, 0] = hs_ch.max(1).view(np.int32); hs_part[j, :, 1] = np.arange(CH) * 128 + hs_ch.argmax(1)
+            hs_tok = int(np.lexsort((np.arange(cfg["vocab"]), -hs_lg[j, :cfg["vocab"]].astype(np.float64)))[0])
+        elif hs_sel:
+            while True:
+                hs_tok, hs_margin = sample_ref(hs_lg[j], hs_tt, hs_tp, hs_tk, hs_seed, 100 + 7 * j + 1)
+                if hs_margin > 1e-3:
+                    break
+                hs_seed += 1
+        hs_sm[b + 8] = hs_seed
+        if hs_sel:
+            hs_want[j] = cfg["eos_id"] if hs_tok in eos else hs_tok
+    for n, a in [("hs_meta", hs_sm), ("hs_logits", hs_lg), ("hs_part", hs_part.reshape(-1)), ("hs_out", hs_want)]:
+        save(n, a)
+    cases.append(f"""check.case public @head_sampled {{
   %spans = check.literal value({hs_SS}) : index
   %meta = check.file.read.npy path("hs_meta.npy") : tensor<{hs_sm.size}xi32>
   %logits = check.file.read.npy path("hs_logits.npy") : tensor<{hs_SS}x{CH * 128}xf32>

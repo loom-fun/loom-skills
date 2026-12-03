@@ -4449,8 +4449,14 @@ TOPK_LAUNCH = re.compile(r"^( *)kernel\.launch @g_head_select\[(%\w+)\]\((%\w+),
 def topk_wiring(program):
     """Every g_head_select launch (target, verify, drafter programs) is preceded by g_head_topk on the same spans,
     metadata, logits and partials."""
-    return TOPK_LAUNCH.sub(lambda m: f"{m.group(1)}kernel.launch @g_head_topk[{m.group(2)}]({m.group(3)}, {m.group(4)}, {m.group(6)}, "
-                                     f"{m.group(5)}) : [index](index, buffer, buffer, buffer)\n" + m.group(0), program)
+    out = TOPK_LAUNCH.sub(lambda m: f"{m.group(1)}kernel.launch @g_head_topk[{m.group(2)}]({m.group(3)}, {m.group(4)}, {m.group(6)}, "
+                                    f"{m.group(5)}) : [index](index, buffer, buffer, buffer)\n" + m.group(0), program)
+    # a launch the pattern missed (another layout, a patch) would merge stale partials into wrong sampled tokens: refuse it
+    for part in re.split(r"^(?=command\.def|template\.def)", out, flags=re.M):
+        name = re.match(r"\S+[^\n]*?@(\w+)\(", part)
+        assert part.count("@g_head_select[") == part.count("@g_head_topk["), \
+            f"topk_wiring: {name.group(1) if name else 'program'} has a g_head_select launch without its g_head_topk"
+    return out
 
 
 def topk_merge():

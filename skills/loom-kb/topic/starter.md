@@ -46,6 +46,9 @@ Kernel inventory:
   request without one draws from its own nonce. Thinking models want sampling (Qwen: temperature
   0.6, top_p 0.95, top_k 20 for thinking; 0.7/0.8/20 without); greedy can end reasoning with EOS or
   loop, which `agent_golden.py` flags. Gates and goldens always send temperature 0.
+  The candidates come from a parallel top-k (`g_head_topk`: up to 64 slices of the row each keep their
+  top 64, `g_head_select` merges them; same candidates and tie order, value desc then index asc, as one
+  scan of the row), so sampling costs about what greedy does.
 - text only (image content parts are rejected; text parts are joined).
 
 **Chat policy facts (control.loom):**
