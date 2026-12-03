@@ -1,47 +1,111 @@
 {
- "_comment": "R9700 per-model measurement (r9700_jobs.py): one job per model on one R9700 runner; loom-fun-staging card, llama.cpp ROCm b1375 + Vulkan b12211 with the matched drafting, reduced-context models served at served_context. Does not fit: none",
- "runner": "r9700",
- "memory_bytes": 34000000000,
+ "_comment": "loom-skills#1794/#1797 probe: MTP draft determinism on the quark mxfp4 representative, main vs #1807 and #1807 vs #1808",
+ "runner": "strix",
+ "memory_bytes": 41000000000,
  "llama_spec": "matched",
+ "card": "loom-fun/amd-Qwen3.8-27B-Quark-AWQ-MXFP4-loom",
+ "kit": null,
+ "llamacpp": "b1374",
  "jobs": [
   {
-   "name": "unsloth-qwen3-0-6b-loom",
-   "card": "loom-fun/unsloth-Qwen3-0.6B-loom",
+   "name": "sabm1-quark",
+   "runner": "strix",
+   "card": "loom-fun/amd-Qwen3.8-27B-Quark-AWQ-MXFP4-loom",
+   "memory_bytes": 51000000000,
    "kit": null,
-   "llamacpp": "b1375",
+   "llamacpp": "b1374",
    "llamacpp_vulkan": "b12211",
-   "memory_bytes_r9700": 17000000000,
    "variants": [
     {
-     "name": "card",
-     "build": {}
+     "name": "main",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
     },
     {
-     "name": "nodraft",
+     "name": "pr1",
      "build": {},
-     "execution": {
-      "draft_depth": 0
-     }
+     "ref": "de816556d2856e8f933da304c1eb8b815cf27080"
     }
    ],
    "steps": [
-    "func:card",
-    "ktest:card",
-    "gates:card:dev",
-    "perf:card:3",
-    "perf:card:3:long",
-    "c4:nodraft",
-    "llama@rocm.np1:3",
-    "llama@rocm.np1:3:long",
-    "llamac4@rocm.nodraft",
-    "llama@vulkan.np1:3",
-    "llama@vulkan.np1:3:long",
-    "llamac4@vulkan.perslot.nodraft"
+    "ab:5:off:t0,t0.7,t0_rp1.3"
    ]
+  },
+  {
+   "name": "sab12-quark",
+   "runner": "strix",
+   "card": "loom-fun/amd-Qwen3.8-27B-Quark-AWQ-MXFP4-loom",
+   "memory_bytes": 51000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "pr1",
+     "build": {},
+     "ref": "de816556d2856e8f933da304c1eb8b815cf27080"
+    },
+    {
+     "name": "pr2",
+     "build": {},
+     "ref": "37763b6f862b51e98f828d8c003a581598d63cfb"
+    }
+   ],
+   "steps": [
+    "ab:5:off:t0,t0.7,t0_rp1.3"
+   ]
+  },
+  {
+   "name": "rabm1-quark",
+   "runner": "r9700",
+   "card": "loom-fun/amd-Qwen3.8-27B-Quark-AWQ-MXFP4-loom",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 110592,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "main",
+     "build": {},
+     "ref": "0d4b46eb1ec91477be25438f0aa30f3ba0910169"
+    },
+    {
+     "name": "pr1",
+     "build": {},
+     "ref": "de816556d2856e8f933da304c1eb8b815cf27080"
+    }
+   ],
+   "steps": [
+    "ab:5:off:t0,t0.7,t0_rp1.3"
+   ],
+   "memory_bytes": 34000000000
+  },
+  {
+   "name": "rab12-quark",
+   "runner": "r9700",
+   "card": "loom-fun/amd-Qwen3.8-27B-Quark-AWQ-MXFP4-loom",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 110592,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "pr1",
+     "build": {},
+     "ref": "de816556d2856e8f933da304c1eb8b815cf27080"
+    },
+    {
+     "name": "pr2",
+     "build": {},
+     "ref": "37763b6f862b51e98f828d8c003a581598d63cfb"
+    }
+   ],
+   "steps": [
+    "ab:5:off:t0,t0.7,t0_rp1.3"
+   ],
+   "memory_bytes": 34000000000
   }
- ],
- "card": "loom-fun/unsloth-Qwen3-0.6B-loom",
- "kit": null,
- "llamacpp": "b1375",
- "llamacpp_vulkan": "b12211"
+ ]
 }
