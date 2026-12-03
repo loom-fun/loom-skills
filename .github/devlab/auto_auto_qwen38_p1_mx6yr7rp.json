@@ -1,0 +1,32 @@
+{
+  "_comment": "Auto-dispatched qwen38 P1 gates (ref-control-gates). HF_TOKEN stripped & asserted unset.",
+  "runner": "strix",
+  "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom",
+  "sdk": "0.3.0",
+  "memory_bytes": 118000000000,
+  "kit": null,
+  "carried": true,
+  "jobs": [
+    {
+      "name": "sab-qwen38-ref-control-gates",
+      "runner": "strix",
+      "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom",
+      "sdk": "0.3.0",
+      "memory_bytes": 118000000000,
+      "kit": null,
+      "carried": true,
+      "variants": [
+        {
+          "name": "staging",
+          "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom@93d2bc98bcb2d770c241d26bbed4f7a355b8af38",
+          "sdk": "0.3.0"
+        }
+      ],
+      "steps": [
+        "func:staging",
+        "gates:staging:full",
+        "determinism:staging:4:5"
+      ]
+    }
+  ]
+}
