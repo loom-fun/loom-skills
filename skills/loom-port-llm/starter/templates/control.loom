@@ -476,6 +476,24 @@ func.def public @bind_request(%state: buffer, %row: i32, %options: buffer) {
   %store = scalar.andi %fits, %complete : i1
   scf.if %store {
     buffer.copy %options[%origin], %state[%at], %record_bytes
+  } else {
+    // A 16-byte record (temperature, top_p, top_k, seed): the layout before the penalties (loom-skills#1797), which a host that
+    // patches the record still passes (the Gufo embed layer sets the logits flag in a 16-byte copy). Its penalty words are neutral.
+    %legacy_bytes = index.constant 16 : offset
+    %legacy = index.cmp uge, %options_length, %legacy_bytes : offset
+    %store_legacy = scalar.andi %fits, %legacy : i1
+    scf.if %store_legacy {
+      buffer.copy %options[%origin], %state[%at], %legacy_bytes
+      %tail_at = index.add %at, %legacy_bytes : offset
+      %tail = buffer.view %state[%tail_at] : buffer -> view<4xi32>
+      %c0_i32 = scalar.constant 0 : i32
+      %repeat_off = scalar.constant 1.0 : f32
+      %repeat_bits = scalar.bitcast %repeat_off : f32 to i32
+      view.store %c0_i32, %tail[0] : i32, view<4xi32>
+      view.store %c0_i32, %tail[1] : i32, view<4xi32>
+      view.store %repeat_bits, %tail[2] : i32, view<4xi32>
+      view.store %c0_i32, %tail[3] : i32, view<4xi32>
+    }
   }
   func.return
 }

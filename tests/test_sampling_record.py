@@ -36,6 +36,19 @@ class SamplingRecord(unittest.TestCase):
             self.assertIn(f"%bytes = index.constant {RECORD} : offset\n", b, name)
             self.assertIn("%record = buffer.alloca<private> align(4) %bytes : buffer", b, name)
 
+    def test_bind_request_takes_a_16_byte_record_with_neutral_penalties(self):
+        """A host that patches the record (the Gufo embed layer's logits flag) passes the 16-byte layout from before #1797: it is
+        bound with request_defaults' neutral penalty words, not dropped (a dropped record left the row's old one: no logits row)."""
+        b = body(read("control.loom"), "bind_request")
+        self.assertIn("%legacy_bytes = index.constant 16 : offset", b)
+        self.assertIn("buffer.copy %options[%origin], %state[%at], %legacy_bytes", b)
+        stores = re.findall(r"view\.store (%\w+), %tail\[(\d)\]", b)
+        self.assertEqual(stores, [("%c0_i32", "0"), ("%c0_i32", "1"), ("%repeat_bits", "2"), ("%c0_i32", "3")])
+        defaults = body(read("control.loom"), "request_defaults")
+        for word, value in ((4, "%c0_i32"), (5, "%c0_i32"), (6, "%repeat_bits"), (7, "%c0_i32")):
+            self.assertIn(f"view.store {value}, %view[{word}] : i32, view<8xi32>", defaults)
+        self.assertIn("%repeat_off = scalar.constant 1.0 : f32", b)
+
 
 if __name__ == "__main__":
     unittest.main()
