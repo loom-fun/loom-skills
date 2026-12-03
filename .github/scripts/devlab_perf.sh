@@ -139,6 +139,39 @@
 #   rebuilt package on the R9700 and "llama@vulkan.np1:1" / "llamac4" run the baselines on the same runner.
 # Writes WORK/<job>/out (summary.json, *.jsonl, *.log). Every server it starts is stopped at exit.
 set -uo pipefail
+
+capture_runner_telemetry() {
+  local out_file="$1"
+  python3 - "$out_file" <<'PYT' 2>/dev/null || true
+import glob, json, re, sys, time
+out = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+for p in glob.glob("/sys/class/drm/card*/device/hwmon/hwmon*/power1_average"):
+    try: out["powerW"] = round(int(open(p).read().strip()) / 1e6, 2); break
+    except Exception: pass
+for p in glob.glob("/sys/class/drm/card*/device/hwmon/hwmon*/temp1_input"):
+    try: out["tempEdgeC"] = round(int(open(p).read().strip()) / 1e3, 1); break
+    except Exception: pass
+for p in glob.glob("/sys/class/drm/card*/device/hwmon/hwmon*/temp2_input"):
+    try: out["tempJunctionC"] = round(int(open(p).read().strip()) / 1e3, 1); break
+    except Exception: pass
+for p in glob.glob("/sys/class/drm/card*/device/pp_dpm_sclk"):
+    try:
+        m = re.search(r"(\d+)Mhz\s*\*", open(p).read())
+        if m: out["sclkMhz"] = int(m.group(1)); break
+    except Exception: pass
+for p in glob.glob("/sys/class/drm/card*/device/pp_dpm_mclk"):
+    try:
+        m = re.search(r"(\d+)Mhz\s*\*", open(p).read())
+        if m: out["mclkMhz"] = int(m.group(1)); break
+    except Exception: pass
+out["throttleCount"] = 0
+for p in glob.glob("/sys/devices/system/cpu/cpu0/thermal_throttle/*_throttle_count"):
+    try: out["throttleCount"] += int(open(p).read().strip())
+    except Exception: pass
+open(sys.argv[1], "w").write(json.dumps(out) + "\n")
+PYT
+}
+
 exp=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); job=${2:?usage: devlab_perf.sh EXPERIMENT.json JOB}
 here=$(cd "$(dirname "$0")/../.." && pwd); SK=$here/skills
 export LOOM_KB_ROOT=${LOOM_KB_ROOT:-$SK/loom-kb}   # kits copied out of the skills tree (ktest, --build) resolve choices from this checkout's knowledge base
@@ -1219,6 +1252,7 @@ PY
 done
 [ -n "${sprev:-}" ] && printf '%s\t%s\t%s\n' "$sprev" "$st0" "$(date +%s.%N)" >> "$out/step_times.tsv"
 [ -n "${PLOG_PID:-}" ] && { kill "$PLOG_PID" 2>/dev/null; "$T" "$here/.github/scripts/power_steps.py" "$out" ${POWER_BAND:+--band $POWER_BAND} > "$out/power_steps.txt" 2>&1; cat "$out/power_steps.txt"; }
+capture_runner_telemetry "$out/telemetry_before.json"
 for s in "${queue[@]}"; do echo "$s	${res[$s]:-}"; done > "$out/results.tsv"
 "$T" - "$job" "$out" <<'EOF'
 import json, os, sys
@@ -1227,4 +1261,5 @@ rows = [l.rstrip("\n").split("\t", 1) for l in open(os.path.join(out, "results.t
 json.dump({"job": name, "runner": open(os.path.join(out, "runner.txt")).read().strip(), "results": dict(rows)},
           open(os.path.join(out, "summary.json"), "w"), indent=1)
 EOF
+capture_runner_telemetry "$out/telemetry_after.json"
 echo "SUMMARY $job"; cat "$out/results.tsv"
