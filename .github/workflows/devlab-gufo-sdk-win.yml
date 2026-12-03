@@ -110,7 +110,9 @@ jobs:
           Remove-Item -Recurse -Force "$env:RUNNER_TEMP\bundles"
       - name: models
         run: |
-          python .github/scripts/devlab_gufo_sdk_win.py .github/devlab/gufo-sdk-win.json ${{ matrix.shard }} $env:WORK "$env:RUNNER_TEMP\tools" skills/loom-benchmark/data/doc_2000.txt
+          $script = (Get-Content .github/devlab/gufo-sdk-win.json -Raw | ConvertFrom-Json).script
+          if (-not $script) { $script = 'devlab_gufo_sdk_win.py' }
+          python ".github/scripts/$script" .github/devlab/gufo-sdk-win.json ${{ matrix.shard }} $env:WORK "$env:RUNNER_TEMP\tools" skills/loom-benchmark/data/doc_2000.txt
           if ($LASTEXITCODE -ne 0) { throw "harness exited $LASTEXITCODE" }
       - name: summary
         if: always()

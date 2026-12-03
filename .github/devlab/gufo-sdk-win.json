@@ -1,5 +1,5 @@
 {
- "_comment": "Windows Gufo Loom SDK bump check (devlab-gufo-sdk-win.yml): the production loom-fun LLMs except Qwen3.8-Flash-Next, on DevLab Windows Strix Halo, served by Gufo main's Windows bundle (base) and the PR's (cand), both from Gufo CI's windows-gufo artifacts. Serve args per model are the ones the Linux sweep loaded with; a model that does not load on base is retried at fallback_args. Conformance and bench.py on both variants; --cache-disk restart on each shard's first model. Re-run: JoyAI-LLM-Flash x3 (cand failed concurrency greedy consistency 3/4 in run 47182953011; base 4/4).",
+ "_comment": "Windows Gufo Loom SDK bump check (devlab-gufo-sdk-win.yml): the production loom-fun LLMs except Qwen3.8-Flash-Next, on DevLab Windows Strix Halo, served by Gufo main's Windows bundle (base) and the PR's (cand), both from Gufo CI's windows-gufo artifacts. Serve args per model are the ones the Linux sweep loaded with; a model that does not load on base is retried at fallback_args. Conformance and bench.py on both variants; --cache-disk restart on each shard's first model. Re-run: JoyAI-LLM-Flash x3 (cand failed concurrency greedy consistency 3/4 in run 47182953011; base 4/4). Dig: JoyAI serial vs parallel greedy texts through Gufo base, Gufo cand and loom-serve 0.3.0 (card Quick start), 5 reps each, on 2 runners.",
  "bundles": {
   "base": {
    "repo": "gufo-org/gufo",
@@ -20,7 +20,7 @@
   "strix-halo",
   "devlab-dispatch"
  ],
- "shards": 3,
+ "shards": 2,
  "bench_reps": 2,
  "conformance_variants": [
   "base",
@@ -30,5 +30,16 @@
  "models": {
   "loom-fun/jdopensource-JoyAI-LLM-Flash-loom": "--sessions 4"
  },
- "repeat": 3
+ "script": "gufo_concurrency_dig.py",
+ "dig": {
+  "model": "loom-fun/jdopensource-JoyAI-LLM-Flash-loom",
+  "gufo_args": "--sessions 4",
+  "reps": 5,
+  "loom_pip": "hrx-loom[hf]==0.3.0",
+  "loom_preset": "chat",
+  "loom_args": [
+   "--device=amdgpu://?completion_spin_ns=4294967295",
+   "--pool_backing=fixed"
+  ]
+ }
 }
