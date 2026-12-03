@@ -35,8 +35,8 @@ res = {"model": mid, "requests": {"none": post({}), "logprobs": post(LP), "pen":
 q = res["requests"]
 t = lambda k: q[k].get("text")
 res["logits_exported"] = q["logprobs"]["status"] == 200 and q["logprobs"]["logprob_tokens"] > 0 and not q["logprobs"]["uniform_row"]
-res["penalty_changes_output"] = t("pen") is not None and t("pen") != t("neutral")
-res["preset_default_changes_output"] = t("none") is not None and t("none") != t("neutral")
+res["penalty_changes_output"] = t("pen") is not None and set(t("pen").split()) != {"apple"}
+res["preset_default_changes_output"] = t("none") is not None and set(t("none").split()) != {"apple"}   # the unpenalized answer is only "apple"s; Gufo never forwards a request penalty, so the preset default is the only one the device path sees
 res["logprobs_keeps_preset"] = t("logprobs") == t("none")
 res["fixed"] = res["logits_exported"] and (not res["preset_default_changes_output"] or res["logprobs_keeps_preset"]) and t("pen_lp") == t("pen")
 res["bug"] = not res["logits_exported"] or (res["preset_default_changes_output"] and not res["logprobs_keeps_preset"])
