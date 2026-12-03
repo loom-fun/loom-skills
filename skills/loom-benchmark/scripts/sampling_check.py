@@ -145,10 +145,13 @@ def unpenalized_tie(P, rids, loom_text, llama_gen, llama_cp, at):
     top = {t["id"]: t["logprob"] for t in llama_cp[at]["top_logprobs"]}
     ref = llama_gen[at]
     head = P.tok.decode(llama_gen[:at], skip_special_tokens=False)
-    loom = [t for t in top if t != ref and loom_text.startswith(head + P.tok.decode([t], skip_special_tokens=False))]
-    if ref in window or ref not in top or len(loom) != 1 or loom[0] in window:
+    rest = loom_text[len(head):] if loom_text.startswith(head) else ""
+    ids = P.ids(rest) if rest else []
+    # Loom's token: the first token of its remaining text, re-encoded (a listed token whose piece only prefixes it is not Loom's)
+    loom = ids[0] if ids else None
+    if ref in window or ref not in top or loom is None or loom == ref or loom not in top or loom in window:
         return None
-    return top[ref] - top[loom[0]]
+    return top[ref] - top[loom]
 
 
 def repeat_reference(a, P, rids, repeat, plain_repeat):
@@ -161,7 +164,8 @@ def repeat_reference(a, P, rids, repeat, plain_repeat):
     if n < 8:
         print(f"SKIP repeat_penalty greedy == reference: the prompt has {len(rids)} tokens (window {PENALTY_WINDOW})")
         return [("repeat_penalty changes a repetitive greedy completion", repeat != plain_repeat)]
-    rr, rgen, rcp = llama_greedy(a.llama, rids, n, P, n_probs=20, repeat_penalty=1.5)
+    probs = 20 if reference_identity(P.cfg) is None else 0   # the near-tie rule reads llama.cpp's lists only
+    rr, rgen, rcp = llama_greedy(a.llama, rids, n, P, n_probs=probs, repeat_penalty=1.5)
     pr, pgen, _ = llama_greedy(a.llama, rids, n, P, n_probs=0)
     if rr.get("_pending") or pr.get("_pending"):
         print("SKIP repeat_penalty greedy == reference: the reference's answer is pending")
