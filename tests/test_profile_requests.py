@@ -81,7 +81,8 @@ class ProfileRequests(unittest.TestCase):
                 patch.dict(os.environ, {k: '' for k in ('LOOM_PROFILE_LITERAL_DECODE',
                     'LOOM_PROFILE_TRACE_GAPS', 'LOOM_PROFILE_PROCESS_IO', 'LOOM_PROFILE_PERF_WARMUP',
                     'LOOM_PROFILE_TIMEOUT', 'LOOM_PROFILE_TEMPERATURE', 'LOOM_PROFILE_TOP_P',
-                    'LOOM_PROFILE_TOP_K', 'LOOM_PROFILE_SEED', 'LOOM_PROFILE_THINKING')}, clear=False), \
+                    'LOOM_PROFILE_TOP_K', 'LOOM_PROFILE_SEED', 'LOOM_PROFILE_THINKING',
+                    'LOOM_PROFILE_SAMPLING_PRESET')}, clear=False), \
                 contextlib.redirect_stdout(output):
             runpy.run_path(str(SCRIPT), run_name='__main__')
         return calls, json.loads(output.getvalue())
@@ -133,6 +134,25 @@ class ProfileRequests(unittest.TestCase):
         self.assertAlmostEqual(result['window_s'], 3.02)
         self.assertIsNotNone(result['agg_tps'])
         self.assertGreater(result['agg_tps'], 0)
+
+    def test_unsloth_sampling_presets(self):
+        calls, res_t = self.run_profile_scenario('dec32k', '--sampling-preset', 'unsloth-think')
+        self.assertEqual(calls[1][3]['temperature'], 1.0)
+        self.assertEqual(calls[1][3]['top_p'], 0.95)
+        self.assertEqual(calls[1][3]['top_k'], 20)
+        self.assertEqual(calls[1][3]['seed'], 42)
+        self.assertEqual(calls[1][3]['chat_template_kwargs'], {'enable_thinking': True})
+        self.assertEqual(res_t['sampling']['preset'], 'unsloth-think')
+        self.assertEqual(res_t['sampling']['unsupported_params'], ['min_p=0'])
+
+        calls, res_nt = self.run_profile_scenario('dec32k', '--sampling-preset', 'unsloth-nothink', '--seed', '123')
+        self.assertEqual(calls[1][3]['temperature'], 0.7)
+        self.assertEqual(calls[1][3]['top_p'], 0.80)
+        self.assertEqual(calls[1][3]['top_k'], 20)
+        self.assertEqual(calls[1][3]['seed'], 123)
+        self.assertEqual(calls[1][3]['chat_template_kwargs'], {'enable_thinking': False})
+        self.assertEqual(res_nt['sampling']['preset'], 'unsloth-nothink')
+        self.assertEqual(res_nt['sampling']['unsupported_params'], ['presence_penalty=1.5'])
 
 
 @unittest.skipIf(os.name == 'nt', 'DevLab Bash runs on Linux')

@@ -62,6 +62,15 @@ SCENARIOS = [
     "img",
 ]
 
+SAMPLING_PRESETS = {
+    "unsloth-think": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "thinking": "on",
+                      "unsupported": ["min_p=0"]},
+    "unsloth-nothink": {"temperature": 0.7, "top_p": 0.80, "top_k": 20, "thinking": "off",
+                        "unsupported": ["presence_penalty=1.5"]},
+    "greedy": {"temperature": 0.0, "top_p": 1.0, "top_k": 0, "thinking": "off",
+               "unsupported": []},
+}
+
 ap = argparse.ArgumentParser()
 ap.add_argument("url")
 ap.add_argument("model")
@@ -71,11 +80,18 @@ ap.add_argument("--reps", type=int, default=None,
 ap.add_argument("--tokens", type=int, default=int(os.environ.get("LOOM_PROFILE_TOKENS") or "400"))
 ap.add_argument("--streams", type=int, default=int(os.environ.get("LOOM_PROFILE_STREAMS") or "4"),
                 help="number of concurrent streams for streams4_32k (default 4)")
-ap.add_argument("--temperature", type=float, default=float(os.environ.get("LOOM_PROFILE_TEMPERATURE") or "0.0"))
-ap.add_argument("--top-p", type=float, default=float(os.environ.get("LOOM_PROFILE_TOP_P") or "1.0"))
-ap.add_argument("--top-k", type=int, default=int(os.environ.get("LOOM_PROFILE_TOP_K") or "0"))
-ap.add_argument("--seed", type=int, default=(int(os.environ["LOOM_PROFILE_SEED"]) if os.environ.get("LOOM_PROFILE_SEED") else None))
-ap.add_argument("--thinking", default=(os.environ.get("LOOM_PROFILE_THINKING") or "off"), choices=["off", "on", "template"])
+ap.add_argument("--sampling-preset", default=(os.environ.get("LOOM_PROFILE_SAMPLING_PRESET") or None),
+                choices=sorted(SAMPLING_PRESETS),
+                help="explicit sampling preset (e.g. unsloth-think, unsloth-nothink, greedy); explicit flags override")
+ap.add_argument("--temperature", type=float,
+                default=(float(os.environ["LOOM_PROFILE_TEMPERATURE"]) if os.environ.get("LOOM_PROFILE_TEMPERATURE") else None))
+ap.add_argument("--top-p", type=float,
+                default=(float(os.environ["LOOM_PROFILE_TOP_P"]) if os.environ.get("LOOM_PROFILE_TOP_P") else None))
+ap.add_argument("--top-k", type=int,
+                default=(int(os.environ["LOOM_PROFILE_TOP_K"]) if os.environ.get("LOOM_PROFILE_TOP_K") else None))
+ap.add_argument("--seed", type=int,
+                default=(int(os.environ["LOOM_PROFILE_SEED"]) if os.environ.get("LOOM_PROFILE_SEED") else None))
+ap.add_argument("--thinking", default=(os.environ.get("LOOM_PROFILE_THINKING") or None), choices=["off", "on", "template"])
 ap.add_argument("--literal-decode", action="store_true", default=os.environ.get("LOOM_PROFILE_LITERAL_DECODE") == "1",
                 help="profile perf.py's exact short-decode prompt without a nonce (diagnostic only)")
 ap.add_argument("--perf-warmup", action="store_true", default=os.environ.get("LOOM_PROFILE_PERF_WARMUP") == "1",
@@ -93,12 +109,25 @@ if a.reps is None:
 if a.timeout is None:
     a.timeout = DEFAULT_TIMEOUT.get(a.scenario, 300.0)
 
-SAMPLING = {"temperature": a.temperature, "top_p": a.top_p, "top_k": a.top_k, "thinking": a.thinking}
-if a.seed is not None:
-    SAMPLING["seed"] = a.seed
-EXTRA = {**thinking_extra(a.thinking), "temperature": a.temperature, "top_p": a.top_p, "top_k": a.top_k}
-if a.seed is not None:
-    EXTRA["seed"] = a.seed
+preset = SAMPLING_PRESETS[a.sampling_preset] if a.sampling_preset else SAMPLING_PRESETS["greedy"]
+temp = preset["temperature"] if a.temperature is None else a.temperature
+top_p = preset["top_p"] if a.top_p is None else a.top_p
+top_k = preset["top_k"] if a.top_k is None else a.top_k
+thinking = preset["thinking"] if a.thinking is None else a.thinking
+seed = a.seed
+if a.sampling_preset in ("unsloth-think", "unsloth-nothink") and seed is None:
+    seed = 42
+
+SAMPLING = {"temperature": temp, "top_p": top_p, "top_k": top_k, "thinking": thinking}
+if seed is not None:
+    SAMPLING["seed"] = seed
+if a.sampling_preset:
+    SAMPLING["preset"] = a.sampling_preset
+    if preset["unsupported"]:
+        SAMPLING["unsupported_params"] = list(preset["unsupported"])
+EXTRA = {**thinking_extra(thinking), "temperature": temp, "top_p": top_p, "top_k": top_k}
+if seed is not None:
+    EXTRA["seed"] = seed
 nonce = str(time.time())
 
 
