@@ -1004,7 +1004,8 @@ func.def public @render_tool(%name: buffer, %arguments: buffer, %ordinal: i64) -
     // complete_text close it (CALLS_CLOSE).
     %list_open = global.load @calls_open : buffer
     %opener = scf.select %has_prior, %separator_value, %list_open : buffer
-    %py_compacted = func.call @compact(%arguments) : (buffer) -> (buffer)
+    %py_raw = func.call @compact(%arguments) : (buffer) -> (buffer)
+    %py_compacted = func.call @tool_canonical(%py_raw) : (buffer) -> (buffer)
     %py_members, %py_type, %py_count = func.call @members(%py_compacted) : (buffer) -> (buffer, i32, i64)
     %py_object = scalar.constant 2 : i32
     %py_is_object = scalar.cmpi eq, %py_type, %py_object : i32
@@ -1055,7 +1056,8 @@ func.def public @render_tool(%name: buffer, %arguments: buffer, %ordinal: i64) -
     scf.yield %py_call_text : buffer
    } else {
     // Clients may reserialize arguments; compact keeps the history key stable.
-    %compacted = func.call @compact(%arguments) : (buffer) -> (buffer)
+    %compact_raw = func.call @compact(%arguments) : (buffer) -> (buffer)
+    %compacted = func.call @tool_canonical(%compact_raw) : (buffer) -> (buffer)
     %members, %type, %count = func.call @members(%compacted) : (buffer) -> (buffer, i32, i64)
     %object = scalar.constant 2 : i32
     %is_object = scalar.cmpi eq, %type, %object : i32
