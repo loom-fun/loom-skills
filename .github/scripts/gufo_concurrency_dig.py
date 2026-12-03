@@ -89,7 +89,8 @@ def run_server(name, cmd, cwd):
 
 
 model = exp["model"]
-for v in ("base", "cand"):
+servers = exp.get("servers", ["gufo-base", "gufo-cand", "loom-serve"])
+for v in [x[5:] for x in servers if x.startswith("gufo-")]:
     mdir = work / f"models-{v}"
     shutil.rmtree(mdir, ignore_errors=True)
     mdir.mkdir(parents=True)
@@ -101,6 +102,8 @@ for v in ("base", "cand"):
     shutil.rmtree(mdir, ignore_errors=True)
 
 # loom-serve from PyPI, the card's Quick start
+if "loom-serve" not in servers:
+    sys.exit(0)
 venv = work / "loomvenv"
 subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
 scripts = venv / "Scripts"
@@ -108,7 +111,7 @@ env["PATH"] = str(scripts) + os.pathsep + env["PATH"]
 subprocess.run([str(scripts / "python.exe"), "-m", "pip", "install", "-q", exp["loom_pip"]], env=env, check=True)
 pkg = work / "loom-pkg"
 subprocess.run([str(scripts / "loom-fetch.exe"), f"huggingface:{model}:{exp['loom_preset']}", f"--output={pkg}"], env=env, check=True)
-run_server("loom-serve", [str(scripts / "loom-serve.exe"), f"--model={pkg}", f"--port={PORT}", *exp.get("loom_args", [])], work)
+run_server("loom-serve", [str(scripts / "loom-serve.exe"), f"--model={pkg}", f"--listen=127.0.0.1:{PORT}", *exp.get("loom_args", [])], work)
 shutil.rmtree(pkg, ignore_errors=True)
 
 lines = [f"# serial vs parallel greedy consistency: {model}", "", "| server | reps 4/4 identical | per rep |", "|---|---|---|"]

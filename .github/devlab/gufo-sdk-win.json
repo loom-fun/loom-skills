@@ -40,6 +40,9 @@
   "loom_args": [
    "--device=amdgpu://?completion_spin_ns=4294967295",
    "--pool_backing=fixed"
+  ],
+  "servers": [
+   "loom-serve"
   ]
  }
 }
