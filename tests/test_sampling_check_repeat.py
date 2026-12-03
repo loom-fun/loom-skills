@@ -27,35 +27,50 @@ class Args:
 
 @unittest.skipIf(sc is None, "sampling_check needs requests")
 class RepeatReference(unittest.TestCase):
-    def run_with(self, repeated, plain, loom_repeat, loom_plain, prompt=20):
-        seen = []
+    def run_with(self, by_value, plain, loom_by_value, loom_plain, prompt=20):
+        """by_value: the reference's tokens per repeat_penalty; loom_by_value: Loom's text per value."""
+        asked = []
 
         def fake(url, ids, n, pkg, n_probs=5, **extra):
-            seen.append((n, extra))
-            return {}, list(repeated if extra.get("repeat_penalty") else plain), []
+            self.assertEqual(n, 64 - prompt)
+            return {}, list(by_value.get(extra.get("repeat_penalty"), plain)), []
+
+        def ask(value):
+            asked.append(value)
+            return loom_by_value[value]
         old, sc.llama_greedy = sc.llama_greedy, fake
         try:
-            checks = sc.repeat_reference(Args(), Pkg(), list(range(prompt)), loom_repeat, loom_plain)
+            checks = sc.repeat_reference(Args(), Pkg(), list(range(prompt)), ask, loom_plain)
         finally:
             sc.llama_greedy = old
-        self.assertEqual({n for n, _ in seen}, {64 - prompt})
+        self.asked = asked
         return dict(checks)
 
     def test_agrees_and_changes(self):
-        c = self.run_with([1, 2, 9], [1, 1, 1], "w1 w2 ", "w1 w1 w1 ")
+        c = self.run_with({1.5: [1, 2, 9]}, [1, 1, 1], {1.5: "w1 w2 "}, "w1 w1 w1 ")
         self.assertEqual(list(c.values()), [True, True])
+        self.assertEqual(self.asked, [1.5])
 
-    def test_reference_unchanged_skips_the_change_check(self):
-        c = self.run_with([1, 1, 1], [1, 1, 1], "w1 w1 w1 w1 ", "w1 w1 w1 w1 ")
-        self.assertEqual(list(c.values()), [True])
+    def test_steps_up_until_the_reference_changes(self):
+        c = self.run_with({3.0: [1, 2, 9]}, [1, 1, 1], {3.0: "w1 w2 "}, "w1 w1 w1 ")
+        self.assertEqual(list(c.values()), [True, True])
+        self.assertEqual(self.asked, [3.0])
+
+    def test_robust_reference_skips(self):
+        c = self.run_with({}, [1, 1, 1], {}, "w1 w1 w1 w1 ")
+        self.assertEqual(c, {})
+        self.assertEqual(self.asked, [])
 
     def test_divergence_fails(self):
-        c = self.run_with([1, 2, 3], [1, 1, 1], "w1 w3 w3 ", "w1 w1 w1 ")
+        c = self.run_with({2.0: [1, 2, 3]}, [1, 1, 1], {2.0: "w1 w3 w3 "}, "w1 w1 w1 ")
         self.assertIn(False, c.values())
 
-    def test_long_prompt_falls_back_to_the_property(self):
-        c = sc.repeat_reference(Args(), Pkg(), list(range(60)), "a", "b")
-        self.assertEqual([ok for _, ok in c], [True])
+    def test_matching_the_unpenalized_text_fails(self):
+        c = self.run_with({2.0: [1, 1, 1, 2]}, [1, 1, 1, 1], {2.0: "w1 w1 w1 w2 "}, "w1 w1 w1 w2 ")
+        self.assertEqual(list(c.values()), [True, False])
+
+    def test_long_prompt_skips(self):
+        self.assertEqual(sc.repeat_reference(Args(), Pkg(), list(range(60)), None, "b"), [])
 
 
 if __name__ == "__main__":
