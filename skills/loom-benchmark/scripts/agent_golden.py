@@ -416,7 +416,13 @@ def main():
                     # write that block itself, which the parsed reply can't show; only when Loom generated enough
                     # tokens to hold it (as output_dropped counts), so it can't hide a divergence at token 0.
                     alts += [block + r for r in [raw] + alts]
+                raw0 = raw
                 raw, loom_ids, d = choose_rebuild(P, raw, alts, gids, gtops)
+                if "escaped_spelling" in rec:
+                    alt_d = text_divergence(P.tok, P.ids(esc_text), gids)
+                    rec["escaped_spelling"].update(chosen=raw != raw0, alt_diverges=alt_d and [alt_d[0], alt_d[2][:20]],
+                                                   golden_text=P.tok.decode(gids, skip_special_tokens=False)[-60:], alt_ids=len(P.ids(esc_text)),
+                                                   golden_ids=len(gids))
                 raw, d = call_whitespace(P, raw, gids, d)
                 loom_ids = P.ids(raw)
                 rec["golden_match"] = d is None
