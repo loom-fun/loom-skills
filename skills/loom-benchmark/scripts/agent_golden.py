@@ -33,10 +33,10 @@ import requests
 from bench_common import Package, llama_greedy, near_tie, near_tie_at, text_divergence, top_logprobs
 
 TOOLS = [
-    {"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city (e.g. Z\u00fcrich, \u6771\u4eac) \u2014 in \u00b0C.",
+    {"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city (m\u00e9t\u00e9o \u5929\u6c17) \u2014 in \u00b0C.",
      "parameters": {"type": "object", "properties": {"city": {"type": "string", "description": "City name"}},
                     "required": ["city"]}}},
-    {"type": "function", "function": {"name": "calculator", "description": "Evaluate an arithmetic expression, e.g. (24 - 12) \u00d7 3.5 \u2014 use * for \u00d7.",
+    {"type": "function", "function": {"name": "calculator", "description": "Evaluate an arithmetic expression (calcul \u2014 ASCII operators only).",
      "parameters": {"type": "object", "properties": {"expression": {"type": "string"}}, "required": ["expression"]}}},
 ]
 WEATHER = {"paris": {"temp_c": 18, "sky": "sunny"}, "tokyo": {"temp_c": 24, "sky": "cloudy"},
@@ -462,6 +462,25 @@ def main():
                 break
             for c in m["tool_calls"]:
                 msgs.append({"role": "tool", "tool_call_id": c["id"], "content": run_tool(c)})
+    # Non-ASCII call arguments in history, whatever the model writes: a scripted assistant turn whose arguments a client sent with
+    # \\uXXXX escapes must print like the template's tojson of the parsed object (raw), under every request serialization.
+    scripted = [{"role": "system", "content": "You are a helpful assistant. Use the tools when they help."},
+                {"role": "user", "content": "Weather in Z\u00fcrich, then (24 - 12) \u00d7 3.5?"},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "call_0", "type": "function", "function": {"name": "get_weather", "arguments": json.dumps({"city": "Z\u00fcrich"})}},
+                    {"id": "call_1", "type": "function", "function": {
+                        "name": "calculator", "arguments": json.dumps({"expression": "(24 - 12) \u00d7 3.5 \u2014 \u6771\u4eac \U0001f600"})}}]},
+                {"role": "tool", "tool_call_id": "call_0", "content": "18 \u00b0C"},
+                {"role": "tool", "tool_call_id": "call_1", "content": "42.0"}]
+    body = dict(model=P.model_id, messages=scripted, tools=TOOLS, **extra)
+    counts = "/v1/chat/completions/input_tokens"
+    want = len(P.ids(P.render_messages(scripted, TOOLS, thinking)))
+    got = {"spaced": post(a.url, body, counts).get("input_tokens"), "compact": post(a.url, body, counts, compact=True).get("input_tokens"),
+           "ascii": post(a.url, body, counts, ascii=True).get("input_tokens"),
+           "ascii_compact": post(a.url, body, counts, compact=True, ascii=True).get("input_tokens")}
+    ok = all(v == want for v in got.values())
+    print(("OK   " if ok else "FAIL ") + json.dumps({"task": "scripted history, non-ASCII call arguments", "rendered_tokens": want, **got}), flush=True)
+    failures += not ok
     print(f"{len(turns)} turns, {failures} failing; final answer: {(msgs[-1].get('content') or '')[:200]!r}")
     if a.out:
         json.dump({"turns": turns, "messages": msgs}, open(a.out, "w"), indent=1)
