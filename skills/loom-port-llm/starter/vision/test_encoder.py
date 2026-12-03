@@ -31,7 +31,7 @@ def ev(expr):
     return int(eval(expr.replace("Tp", str(vals["Tp"])).replace("Mp", str(vals["Mp"])), {}, {k: v for k, v in vals.items()}))
 raw = st_load.raw_weights([path], vis) if ST else {t.name: np.array(t.data).reshape(-1).view(np.int8) for t in gguf.GGUFReader(path).tensors}
 cs = V.Case("t_encoder_" + c["family"].replace("-", "_"), d)
-bufs = {n: cs.out((sz,), "f16" if n == "x16" else "f32") for n, sz in EN.buffers(c, T, M).items()}
+bufs = {n: cs.out((sz,), "f16" if n in ("x16", "k16", "v16") else "f32") for n, sz in EN.buffers(c, T, M).items()}
 bufs["pix"] = cs.arr(img.reshape(-1)); bufs["pixf"] = cs.out((H * Wd * 3,))
 if ANY:
     bufs["final"] = cs.out((ROWS * c["out_row"],))

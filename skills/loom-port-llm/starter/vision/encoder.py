@@ -97,10 +97,15 @@ def config_st(vision):
 def fmt_of(c, name):
     return GGML_FMT[c["tensors"][name]["type"]]
 
+def flash64(c):
+    """Choice vision.attn.flash64 (VISION_ATTN_FLASH64=1): the full-image attention of a head_dim 64 encoder (not granite4_vision's
+    tiles) as attention_pack_kv_f16 + attention_flash64 on gfx11."""
+    return os.environ.get("VISION_ATTN_FLASH64", "0") == "1" and c["family"] != GRANITE and c["D"] == 64 and c["E"] % 128 == 0
+
 class Plan:
     """Ordered launches over named buffers. Buffers: dict name -> (rows_expr, width, dtype). Weights by tensor name."""
     def __init__(s, c):
-        s.c = c; s.kernels = {}; s.ops = []
+        s.c = c; s.kernels = {}; s.ops = []; s.rdna4_fallbacks = {}
     def k(s, made):
         name, src = made; s.kernels[name] = src; return name
     def launch(s, kern, grid, args):
@@ -118,6 +123,18 @@ def build(c):
         if os.environ.get("VISION_ATTN_WMMA", "0") == "1":
             return G.attention_seg_wmma(D_, NH_, S_, sc, 0, 0, OQ=oq, OK=ok, OV=ov)
         return G.attention(D_, NH_, S_, oq, ok, ov, sc)
+    def attend(D_, NH_, S_, oq, ok, ov, sc, qb, kb, vb):   # one full-image attention launch q/k/v -> o
+        args = lambda k_, v_: [S("T"), S("gw"), B(qb), B(k_), B(v_), B("o")]
+        ak = p.k(attn_full(D_, NH_, S_, oq, ok, ov, sc))
+        if not flash64(c):
+            p.launch(ak, [S("T")], args(kb, vb)); return
+        # choice vision.attn.flash64: K/V packed to f16 once, then the 64 x 64 flash tile (gfx11). gfx12 (a dual group, gen_component)
+        # launches attn_full instead: its WMMA twin when it has one, else the wave kernel.
+        alt = ak + "_rdna4" if f'@{ak}_rdna4(' in p.kernels[ak] else ak
+        start = len(p.ops)
+        pk = p.k(G.attention_pack_kv_f16(D_ * NH_, S_, ok, ov)); p.launch(pk, [S("T")], [S("T"), B(kb), B(vb), B("k16"), B("v16")])
+        fk = p.k(G.attention_flash64(NH_, S_, sc, oq)); p.launch(fk, [S("T")], args("k16", "v16"))
+        p.rdna4_fallbacks[start] = (len(p.ops), (alt, [S("T")], args(kb, vb)))
     def lin(xbuf, K, N, wname, ybuf, rows, act="none", bias=None, clamp_pref=None):
         src = xbuf
         if clamp_pref and (clamp_pref + ".input_min") in c["tensors"]:
@@ -184,7 +201,7 @@ def build(c):
             norm("v", "v", "T*NH", D, "rms")
             for buf in ("q", "k"):
                 rk = p.k(G.rope("gemma_halves", D, NH, E, 0, order)); p.launch(rk, [S("T")], [S("T"), S("gw"), B(buf)])
-            ak = p.k(attn_full(D, NH, E, 0, 0, 0, scale)); p.launch(ak, [S("T")], [S("T"), S("gw"), B("q"), B("k"), B("v"), B("o")])
+            attend(D, NH, E, 0, 0, 0, scale, "q", "k", "v")
             lin("o", E, E, b + "attn_out.weight", "a", "T", clamp_pref=b + "attn_out")
             norm("a", "a", "T", E, "rmsw", b + "attn_post_norm.weight"); add("h", "a", "T", E)
             norm("h", "x", "T", E, "rmsw", b + "ln2.weight")
@@ -199,15 +216,18 @@ def build(c):
                 lin("x", E, 3 * E, b + "attn_qkv.weight", "q", "T", bias=b + "attn_qkv.bias")
                 for off in (0, E):
                     rk = p.k(G.rope("qwen_vision", D, NH, 3 * E, off, order)); p.launch(rk, [S("T")], [S("T"), S("gw"), B("q")])
-                ak = p.k(attn_full(D, NH, 3 * E, 0, E, 2 * E, scale)); p.launch(ak, [S("T")], [S("T"), S("gw"), B("q"), B("q"), B("q"), B("o")])
+                attend(D, NH, 3 * E, 0, E, 2 * E, scale, "q", "q", "q")
             else:
                 for nm, buf in (("attn_q", "q"), ("attn_k", "k"), ("attn_v", "v")):
                     lin("x", E, E, b + nm + ".weight", buf, "T", bias=b + nm + ".bias")
                 for buf in ("q", "k"):
                     rk = p.k(G.rope("qwen_vision" if fam in QWEN_VL else "normal_halves", D, NH, E, 0, order)); p.launch(rk, [S("T")], [S("T"), S("gw"), B(buf)])
                 glob = "window" not in c or (i + 1) % c["wa_pattern"] == 0 or (fam == "muse-glimmer" and i == c["layers"] - 1)
-                ak = p.k(attn_full(D, NH, E, 0, 0, 0, scale) if glob else G.attention(D, NH, E, 0, 0, 0, scale, window=c["window"], order=order))
-                p.launch(ak, [S("T")], [S("T"), S("gw"), B("q"), B("k"), B("v"), B("o")])
+                if glob:
+                    attend(D, NH, E, 0, 0, 0, scale, "q", "k", "v")
+                else:
+                    ak = p.k(G.attention(D, NH, E, 0, 0, 0, scale, window=c["window"], order=order))
+                    p.launch(ak, [S("T")], [S("T"), S("gw"), B("q"), B("k"), B("v"), B("o")])
             lin("o", E, E, b + "attn_out.weight", "a", "T", bias=b + "attn_out.bias"); add("h", "a", "T", E)
             norm("h", "x", "T", E, *nmode(b + "ln2"))
             if b + "ffn_gate.weight" in c["tensors"]:   # gated FFN (Qwen2.5-VL: SiLU): act(gate) * up
@@ -263,6 +283,8 @@ def buffer_exprs(c):
     b = dict(h=("Tp", E, 4), x=("Tp", xw, 4), q=("Tp", 3 * E, 4), k=("Tp", E, 4), v=("Tp", E, 4), o=("Tp", E, 4), a=("Tp", E, 4),
              f=("Tp", FF, 4), g=("Tp", FF, 4), xs=("Tp", wide, 4), x16=("Tp", wide, 2), sc=("Tp", 2, 4),
              m_in=("Mp", E * c["merge"] ** 2, 4), m1=("Mp", hid, 4), m2=("Mp", hid, 4), out=("Mp", c.get("out_row", c["out"]), 4))
+    if flash64(c):   # the f16 K/V of attention_flash64
+        b.update(k16=("Tp", E, 2), v16=("Tp", E, 2))
     if c.get("deepstack"):   # one projection's rows before they are placed in the wide output row
         b["dso"] = ("Mp", c["out"], 4)
     if c["family"] == GRANITE:   # the kept feature layers and the QFormer keys (T rows), the QFormer query side (M rows)

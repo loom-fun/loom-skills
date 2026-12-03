@@ -63,6 +63,16 @@ parts = [("attn_tile", G.attention(72, 16, E, 0, 0, 0, 72 ** -0.5, qseg=576, kse
          ("gemm_ffn_up", G.gemm("f16", E, FF), T, [("T", None), ("K", E), ("N", FF), ((T, E), "f16"), ((T, 2), "f32"), ((E * FF * 2,), "i8"), ((T, FF), "f32")]),
          ("gemm_ffn_down", G.gemm("f16", FF, E), T, [("T", None), ("K", FF), ("N", E), ((T, FF), "f16"), ((T, 2), "f32"), ((E * FF * 2,), "i8"), ((T, E), "f32")]),
          ("patch", G.patch_embed(16, E, "f16", "raster", False, True), T, [("T", None), ("gw", None), ("W", 384), ((5 * 384 * 384 * 3,), "f32"), ((E * 768 * 2,), "i8"), ((E,), "f32"), ((T, E), "f32")])]
+# head_dim 64 full-image attention (gemma4v 768 x 12, Qwen3.5 fused 1024 x 16) at 4096 tokens: attention_seg_wmma vs the f16 K/V pack +
+# attention_flash64 (choice vision.attn.flash64, loom-skills#1687; the flash parts read already packed K/V)
+F = 4096
+for nm, NH, S, offs in (("g768", 12, 768, (0, 0, 0)), ("q1024_fused", 16, 3072, (0, 1024, 2048))):
+    E6 = 64 * NH; sc = 64 ** -0.5; io = [("R", F), ("gw", None)]
+    parts += [(f"attn64_{nm}_wmma", G.attention_seg_wmma(64, NH, S, sc, 0, 0, OQ=offs[0], OK=offs[1], OV=offs[2]), F,
+               io + [((F, S), "f32")] * 3 + [((F, E6), "f32")]),
+              (f"attn64_{nm}_flash", G.attention_flash64(NH, S, sc, offs[0]), F, io + [((F, S), "f32")] + [((F, E6), "f16")] * 2 + [((F, E6), "f32")]),
+              (f"attn64_{nm}_pack", G.attention_pack_kv_f16(E6, S, offs[1], offs[2]), F,
+               [("R", F)] + [((F, S), "f32")] * 2 + [((F, E6), "f16")] * 2)]
 srcs = {}; cases = []
 for name, (kn, ks), rows, args in parts:
     srcs[kn] = ks; L = [f"check.case public @{name} {{"]; av, at = [], []

@@ -240,7 +240,14 @@ command.def public @vision_encode() launch(%weights: buffer, %input: buffer, %ou
             consts[key] = f"%p_{a}_{b}"
             L.append(f"  %p_{a}_{b} = index.mul {scalar(a)}, {scalar(b)} : index")
         return consts[key]
-    for kern, grid, args in p.ops:
+    groups = p.rdna4_fallbacks if G._rdna4.enabled() else {}
+    for name in {p.ops[end - 1][0] for end, _ in groups.values()}:   # a group's gfx11 kernel (one per name, however many layers)
+        old_def = f'kernel.def export("{name}") @{name}('
+        assert old_def in kernels[name]
+        kernels[name] = kernels[name].replace(old_def, f'kernel.def target(@rdna3) export("{name}") @{name}(', 1)
+    group_ends = {end for end, _ in groups.values()}
+    def launch_text(op):
+        kern, grid, args = op
         g = [scalar(n) for _, n in grid]
         av, at = [], []
         for kind, n in args:
@@ -250,7 +257,14 @@ command.def public @vision_encode() launch(%weights: buffer, %input: buffer, %ou
                 av.append("%output" if n == "final" else "%" + n); at.append("buffer")
             else:
                 av.append(wdecl[n]); at.append(f'view<{c["tensors"][n]["bytes"]}xi8>')
-        L.append(f"  kernel.launch @{kern}[{', '.join(g)}]({', '.join(av)}) : [{', '.join('index' for _ in g)}]({', '.join(at)})")
+        return f"  kernel.launch @{kern}[{', '.join(g)}]({', '.join(av)}) : [{', '.join('index' for _ in g)}]({', '.join(at)})"
+    for i, op in enumerate(p.ops):
+        if i in groups:
+            _, fallback = groups[i]
+            L.append("  // dual-group: rdna4 " + launch_text(fallback).strip())
+        L.append(launch_text(op))
+        if i + 1 in group_ends:
+            L.append("  // dual-group: end")
     L.append(("  command.return\n}" if anyres else f'''  %out_rows = index.constant {c["out_row"]} : index
   %final_n = index.mul %M, %out_rows : index
   kernel.launch @v_copy[%final_n](%final_n, %out, %output) : [index](index, buffer, buffer)

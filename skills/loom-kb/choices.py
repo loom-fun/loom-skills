@@ -875,6 +875,11 @@ CHOICE("vision.scale_reuse", "bool", False, "VISION_SCALE_REUSE", **_VK,
 CHOICE("vision.attn.wmma", "bool", False, "VISION_ATTN_WMMA", **_VK,
        doc="Encoder attention on WMMA (attention_seg_wmma): granite4_vision tiles 3.1 -> 1.2 ms per layer; full-image layers of "
            "the other families (non-windowed).")
+CHOICE("vision.attn.flash64", "bool", False, "VISION_ATTN_FLASH64", kernels=["vision"], rows=[], from_pr="loom-skills#1687",
+       doc="Full-image encoder attention of a head_dim 64 encoder (gemma4v 768 x 12, qwen3vl 1024 x 16, ...) as the K/V packed to f16 "
+           "once per layer (attention_pack_kv_f16) + a 64-query x 64-key flash tile (attention_flash64) on gfx11; gfx12 keeps the "
+           "vision.attn.wmma / wave kernel. 1024 x 16 heads, Strix Halo: 16384 tokens 179.9 ms per layer (pack + attention); "
+           "not yet measured against attention_seg_wmma.")
 
 _AS = dict(kernels=["g_as_head*"], rows=ROWS_DECODE, from_pr="exp-e2b-opt")
 CHOICE("draft.assist.head_argmax", "bool", False, "ASSIST_HEAD_ARGMAX", **_AS,
