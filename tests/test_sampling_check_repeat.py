@@ -98,8 +98,56 @@ class RepeatReference(unittest.TestCase):
         c = self.run_with({2.0: [1, 50, 2]}, [1, 1, 1], {2.0: "w1 w51 w2 "}, "w1 w1 w1 ", top={})
         self.assertIn(False, c.values())
 
-    def test_long_prompt_skips(self):
-        self.assertEqual(sc.repeat_reference(Args(), Pkg(), list(range(60)), None, "b"), [])
+    def test_long_prompt_keeps_the_change_check(self):
+        c = sc.repeat_reference(Args(), Pkg(), list(range(60)), lambda v: "a", "b")
+        self.assertEqual([ok for _, ok in c], [True])
+        c = sc.repeat_reference(Args(), Pkg(), list(range(60)), lambda v: "b", "b")
+        self.assertEqual([ok for _, ok in c], [False])
+
+    def test_pending_asks_every_value_once_then_returns(self):
+        calls = []
+
+        def fake(url, ids, n, pkg, n_probs=5, **extra):
+            calls.append(extra.get("repeat_penalty"))
+            return {"_pending": True}, [], []
+        old, sc.llama_greedy = sc.llama_greedy, fake
+        try:
+            c = sc.repeat_reference(Args(), Pkg(), list(range(20)), lambda v: self.fail("no Loom ask"), "b")
+        finally:
+            sc.llama_greedy = old
+        self.assertEqual(c, [])
+        self.assertEqual(calls, [None] + list(sc.REPEAT_LADDER))
+
+    def test_empty_reference_fails(self):
+        c = self.run_with({v: [] for v in sc.REPEAT_LADDER}, [1, 1, 1], {}, "w1 ")
+        self.assertEqual(list(c.values()), [False])
+
+    def test_late_value_found_in_one_pass(self):
+        c = self.run_with({5.0: [1, 2, 9]}, [1, 1, 1], {5.0: "w1 w2 "}, "w1 w1 w1 ")
+        self.assertEqual(list(c.values()), [True, True])
+
+
+class ByteTok:
+    """Byte-fallback tokens: 1 = ' apple', 2 and 3 = the first two and last two bytes of an emoji, 9 = end of turn."""
+    BYTES = {1: b" apple", 2: "🍎".encode()[:2], 3: "🍎".encode()[2:], 4: b" ok"}
+
+    def decode(self, ids, skip_special_tokens=False):
+        text = b"".join(self.BYTES.get(i, b"") for i in ids).decode("utf-8", errors="replace")
+        return text + ("" if skip_special_tokens else "<e>" * ids.count(9))
+
+
+class BytePkg:
+    tok = ByteTok()
+
+
+@unittest.skipIf(sc is None, "sampling_check needs requests")
+class PartialCharacter(unittest.TestCase):
+    def test_a_split_emoji_matches(self):   # the reference's prefix ends inside the emoji after token 2
+        self.assertEqual(sc.penalized_divergence(BytePkg(), [], " apple🍎 ok", [1, 2, 3, 4], [], 0.0, 0.0), (4, None))
+        self.assertEqual(sc.penalized_divergence(BytePkg(), [], " apple🍎", [1, 2, 3, 9], [], 0.0, 0.0), (4, None))
+
+    def test_another_character_still_diverges(self):
+        self.assertEqual(sc.penalized_divergence(BytePkg(), [], " apple🍐 ok", [1, 2, 3, 4], [], 0.0, 0.0)[0], 2)
 
 
 if __name__ == "__main__":

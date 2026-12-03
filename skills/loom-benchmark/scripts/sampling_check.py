@@ -52,13 +52,15 @@ def has_penalties(pkg, url, model_id):
 def penalized_divergence(pkg, prompt_ids, loom_text, llama_gen, llama_cp, presence, frequency):
     """(agreeing tokens, None) when Loom's text is llama.cpp's completion, else (index of the first llama.cpp token Loom's
     text leaves, penalized top-2 gap there in nats or None when llama.cpp's top list cannot tell). A special token in llama.cpp's
-    completion (its end of turn) matches when Loom's text ends there too: the chat reply carries no special tokens."""
+    completion (its end of turn) matches when Loom's text ends there too: the chat reply carries no special tokens. A
+    byte-fallback token that ends inside a UTF-8 character (an emoji's first bytes) decodes to U+FFFD until the
+    character's last byte arrives, so the prefix is compared without that trailing replacement character."""
     for i in range(len(llama_gen)):
         if pkg.tok.decode([llama_gen[i]], skip_special_tokens=True) == "" and pkg.tok.decode([llama_gen[i]], skip_special_tokens=False):
-            if loom_text == pkg.tok.decode(llama_gen[:i], skip_special_tokens=False):
+            if loom_text == pkg.tok.decode(llama_gen[:i], skip_special_tokens=False).rstrip("\ufffd"):
                 return len(llama_gen), None
             break
-        if not loom_text.startswith(pkg.tok.decode(llama_gen[:i + 1], skip_special_tokens=False)):
+        if not loom_text.startswith(pkg.tok.decode(llama_gen[:i + 1], skip_special_tokens=False).rstrip("\ufffd")):
             break
     else:
         return len(llama_gen), None
@@ -110,9 +112,11 @@ def penalty_checks(a, P, ask, msgs, extra, thinking, greedy):
     pen_repeat = ask_repeat(**pen)
     checks.append(("penalties change a repetitive greedy completion", pen_repeat != plain_repeat))
     checks.append(("penalized greedy reproduces", ask_repeat(**pen) == pen_repeat))
-    if not a.llama:   # without a reference there is nothing to compare: whether a value breaks the repetition is the model's property
-        repeat = ask_repeat(repeat_penalty=1.5)
-        checks.append(("repeat_penalty reproduces", ask_repeat(repeat_penalty=1.5) == repeat))
+    if not a.llama:   # no reference to compare: the penalty must act (some ladder value changes Loom's own text) and reproduce
+        changed = next((v for v in REPEAT_LADDER if ask_repeat(repeat_penalty=v) != plain_repeat), None)
+        checks.append((f"repeat_penalty changes a repetitive greedy completion (ladder {REPEAT_LADDER})", changed is not None))
+        if changed is not None:
+            checks.append((f"repeat_penalty {changed} reproduces", ask_repeat(repeat_penalty=changed) == ask_repeat(repeat_penalty=changed)))
         return checks
     rids = P.ids(P.render_messages(rmsgs, None, thinking))
     checks += repeat_reference(a, P, rids, lambda r: ask_repeat(repeat_penalty=r), plain_repeat)
@@ -162,23 +166,23 @@ def repeat_reference(a, P, rids, ask_loom, plain_repeat):
     until the reference's text differs from its unpenalized text; Loom (ask_loom(value) -> text) must then match the
     reference token for token (the one near-tie allowance is a divergence between two tokens outside the penalty window,
     ranked exactly by the reference's top log-probs) and differ from
-    its own unpenalized text. When no value on the ladder changes the reference, the check is skipped, not failed."""
+    its own unpenalized text. When no value on the ladder changes the reference, the check is skipped, not failed; when the reference returns no tokens,
+    it fails. All the reference's requests go out before any pending answer is read (one deferred fill round)."""
     n = PENALTY_WINDOW - len(rids)
     if n < 8:
         print(f"SKIP repeat_penalty greedy == reference: the prompt has {len(rids)} tokens (window {PENALTY_WINDOW})")
-        return []
+        return [("repeat_penalty changes a repetitive greedy completion", ask_loom(REPEAT_LADDER[0]) != plain_repeat)]
+    probs = 20 if reference_identity(P.cfg) is None else 0   # the near-tie rule reads llama.cpp's lists only
+    # every request goes out before any _pending is read: under LLAMA_DEFER one fill round answers the whole ladder
     pr, pgen, _ = llama_greedy(a.llama, rids, n, P, n_probs=0)
-    if pr.get("_pending"):
+    answers = [(v,) + llama_greedy(a.llama, rids, n, P, n_probs=probs, repeat_penalty=v) for v in REPEAT_LADDER]
+    if pr.get("_pending") or any(r.get("_pending") for _, r, _, _ in answers):
         print("SKIP repeat_penalty greedy == reference: the reference's answer is pending")
         return []
-    if not pgen:
-        return [(f"repeat_penalty greedy == reference (the reference returned no tokens: {pr.get('error') or ''})", False)]
-    probs = 20 if reference_identity(P.cfg) is None else 0   # the near-tie rule reads llama.cpp's lists only
-    for value in REPEAT_LADDER:
-        rr, rgen, rcp = llama_greedy(a.llama, rids, n, P, n_probs=probs, repeat_penalty=value)
-        if rr.get("_pending"):
-            print("SKIP repeat_penalty greedy == reference: the reference's answer is pending")
-            return []
+    if not pgen or not any(g for _, _, g, _ in answers):
+        why = pr.get("error") or next((r.get("error") for _, r, _, _ in answers if r.get("error")), "") or ""
+        return [(f"repeat_penalty greedy == reference (the reference returned no tokens: {why})", False)]
+    for value, _, rgen, rcp in answers:
         if rgen and rgen != pgen:
             break
     else:
