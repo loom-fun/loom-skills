@@ -293,7 +293,8 @@ func.def @tool_append(%output: buffer, %position: offset, %text: buffer) -> (off
 func.def public @text_render_tool_v2(%name: buffer, %raw_arguments: buffer, %ordinal: i64) -> (buffer, i64) {
   // Clients may reserialize decoded arguments. Insignificant nested spacing
   // must not change the history key; original generated IDs stay in the row.
-  %arguments = func.call @compact(%raw_arguments) : (buffer) -> (buffer)
+  %compact_arguments = func.call @compact(%raw_arguments) : (buffer) -> (buffer)
+  %arguments = func.call @tool_canonical(%compact_arguments) : (buffer) -> (buffer)
   %zero64 = scalar.constant 0 : i64
   %name_bytes = buffer.length %name
   %name_length = index.cast %name_bytes : offset to i64

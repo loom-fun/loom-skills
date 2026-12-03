@@ -371,7 +371,8 @@ func.def public @render_tool(%name: buffer, %arguments: buffer, %ordinal: i64) -
   %open = global.load @json_call_open : buffer
   %middle = global.load @json_call_middle : buffer
   %close = global.load @json_call_close : buffer
-  %compacted = func.call @compact(%arguments) : (buffer) -> (buffer)
+  %compact_raw = func.call @compact(%arguments) : (buffer) -> (buffer)
+  %compacted = func.call @tool_canonical(%compact_raw) : (buffer) -> (buffer)
   %spaced = func.call @json_spaced(%compacted) : (buffer) -> (buffer)
   %head = func.call @join4(%separator, %open, %name, %middle) : (buffer, buffer, buffer, buffer) -> (buffer)
   %result = func.call @join4(%head, %spaced, %close, %empty) : (buffer, buffer, buffer, buffer) -> (buffer)
