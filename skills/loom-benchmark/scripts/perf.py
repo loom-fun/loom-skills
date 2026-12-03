@@ -57,7 +57,7 @@ import time
 
 import requests
 
-from bench_common import acceptance_between, doc, long_prompt, perf_metrics, server_draft_counters, stream, thinking_extra
+from bench_common import SAMPLING_PROFILES, acceptance_between, doc, long_prompt, perf_metrics, sampling_extra, server_draft_counters, stream, thinking_extra
 
 
 def decode_context_sizes(value):
@@ -92,9 +92,15 @@ ap.add_argument("--repeat-rows", type=int, default=1,
 ap.add_argument("--thinking", default="off", choices=["off", "on", "template"],
                 help="chat_template_kwargs.enable_thinking sent to BOTH engines (template: send nothing)")
 ap.add_argument("--seed", default=None, help="fixed prompt nonces (default: the clock): same seed, same prompts")
+ap.add_argument("--temperature", type=float, default=None, help="explicit sampling temperature (overrides greedy default; also LOOM_PERF_TEMPERATURE)")
+ap.add_argument("--top-p", type=float, default=None, help="explicit top_p (also LOOM_PERF_TOP_P)")
+ap.add_argument("--top-k", type=int, default=None, help="explicit top_k (also LOOM_PERF_TOP_K)")
+ap.add_argument("--sampling-seed", type=int, default=None, help="explicit sampler RNG seed (also LOOM_PERF_SEED)")
+ap.add_argument("--sampling-profile", choices=sorted(SAMPLING_PROFILES), default=None, help="named sampling profile (also LOOM_PERF_SAMPLING_PROFILE)")
 ap.add_argument("--decode-32k-tokens", type=int, default=128, help="tokens generated after the 32k document (default 128)")
 a = ap.parse_args()
-TH = thinking_extra(a.thinking)
+SAMP = sampling_extra(a.temperature, a.top_p, a.top_k, a.sampling_seed, a.sampling_profile)
+TH = {**thinking_extra(a.thinking), **SAMP}
 U, M = a.url, a.model
 if not a.no_campaign:  # required steps fail loudly instead of warning (warnings get ignored)
     from campaign import require
@@ -128,7 +134,7 @@ def run(content, max_tokens):
 
 
 ESSAY = "Write a detailed 300-word essay about the history of the printing press."
-out = {"label": a.label, "kind": a.kind, "time": time.strftime("%Y-%m-%d %H:%M:%S"), "thinking": a.thinking}
+out = {"label": a.label, "kind": a.kind, "time": time.strftime("%Y-%m-%d %H:%M:%S"), "thinking": a.thinking, "sampling": SAMP or {"temperature": 0}}
 nonce = f"seed {a.seed}" if a.seed is not None else str(time.time())
 # warm-up (untimed): the first timed request's own shape, another nonce (no prefix-cache hit on the timed prompt)
 out["warmup_decode_tps"] = round(run(f"[warm-up {nonce}] " + ESSAY, 300)[2], 2)
