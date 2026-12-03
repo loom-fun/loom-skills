@@ -1,5 +1,5 @@
 {
- "_comment": "R9700 A/B of 0d4b46eb1ec91477be25438f0aa30f3ba0910169 (fun) against 49c867eaf06ddae1887fc2555167e6e371cc0eba (staging) (ab_jobs.py --base-ref/--head-ref): each variant carries its ref's serving settings. Does not fit: none",
+ "_comment": "R9700 A/B of 0d4b46eb1ec91477be25438f0aa30f3ba0910169 (fun) against 1adb8bf9b5cdb0a1adbc552cd24a7691a058ec22 (staging) (ab_jobs.py --base-ref/--head-ref): each variant carries its ref's serving settings. Does not fit: none",
  "runner": "r9700",
  "memory_bytes": 34000000000,
  "llama_spec": "matched",
@@ -23,7 +23,7 @@
     {
      "name": "staging",
      "build": {},
-     "ref": "49c867eaf06ddae1887fc2555167e6e371cc0eba",
+     "ref": "1adb8bf9b5cdb0a1adbc552cd24a7691a058ec22",
      "cap_pool": 2368512
     },
     {
@@ -38,7 +38,7 @@
     {
      "name": "stagingnd",
      "build": {},
-     "ref": "49c867eaf06ddae1887fc2555167e6e371cc0eba",
+     "ref": "1adb8bf9b5cdb0a1adbc552cd24a7691a058ec22",
      "cap_pool": 2368512,
      "execution": {
       "draft_depth": 0
@@ -79,7 +79,7 @@
     {
      "name": "staging",
      "build": {},
-     "ref": "49c867eaf06ddae1887fc2555167e6e371cc0eba",
+     "ref": "1adb8bf9b5cdb0a1adbc552cd24a7691a058ec22",
      "context": 196608,
      "cap_pool": 196608,
      "execution": {
@@ -108,7 +108,7 @@
     {
      "name": "staging",
      "build": {},
-     "ref": "49c867eaf06ddae1887fc2555167e6e371cc0eba",
+     "ref": "1adb8bf9b5cdb0a1adbc552cd24a7691a058ec22",
      "context": 195584,
      "cap_pool": 195584,
      "execution": {
@@ -136,7 +136,7 @@
     {
      "name": "staging",
      "build": {},
-     "ref": "49c867eaf06ddae1887fc2555167e6e371cc0eba",
+     "ref": "1adb8bf9b5cdb0a1adbc552cd24a7691a058ec22",
      "cap_pool": 230400
     }
    ],
@@ -159,7 +159,7 @@
     {
      "name": "staging",
      "build": {},
-     "ref": "49c867eaf06ddae1887fc2555167e6e371cc0eba",
+     "ref": "1adb8bf9b5cdb0a1adbc552cd24a7691a058ec22",
      "cap_pool": 445440
     }
    ],
@@ -183,7 +183,7 @@
     {
      "name": "staging",
      "build": {},
-     "ref": "49c867eaf06ddae1887fc2555167e6e371cc0eba",
+     "ref": "1adb8bf9b5cdb0a1adbc552cd24a7691a058ec22",
      "context": 94208,
      "cap_pool": 106496,
      "execution": {
@@ -211,7 +211,7 @@
     {
      "name": "staging",
      "build": {},
-     "ref": "49c867eaf06ddae1887fc2555167e6e371cc0eba",
+     "ref": "1adb8bf9b5cdb0a1adbc552cd24a7691a058ec22",
      "cap_pool": 358400
     }
    ],
@@ -234,7 +234,7 @@
     {
      "name": "staging",
      "build": {},
-     "ref": "49c867eaf06ddae1887fc2555167e6e371cc0eba",
+     "ref": "1adb8bf9b5cdb0a1adbc552cd24a7691a058ec22",
      "cap_pool": 759808
     }
    ],
@@ -257,7 +257,7 @@
     {
      "name": "staging",
      "build": {},
-     "ref": "49c867eaf06ddae1887fc2555167e6e371cc0eba",
+     "ref": "1adb8bf9b5cdb0a1adbc552cd24a7691a058ec22",
      "cap_pool": 258048
     }
    ],
@@ -281,7 +281,7 @@
     {
      "name": "staging",
      "build": {},
-     "ref": "49c867eaf06ddae1887fc2555167e6e371cc0eba",
+     "ref": "1adb8bf9b5cdb0a1adbc552cd24a7691a058ec22",
      "context": 194560,
      "cap_pool": 194560,
      "execution": {
