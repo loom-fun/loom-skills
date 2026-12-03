@@ -1,0 +1,52 @@
+{
+  "_comment": "P1 Inkling long-context HAL profile carrying q38-longctx-scenarios (37b6c9a7): pf64k,pf128k,pf256k + dec64k,dec128k on immutable HF dev 2cc3427c9394.",
+  "runner": "strix",
+  "card": "loom-fun/unsloth-Inkling-2-Mini-loom",
+  "sdk": "0.3.0",
+  "memory_bytes": 98000000000,
+  "kit": null,
+  "carried": true,
+  "jobs": [
+    {
+      "name": "sab-prof-inkling-pf64-256k",
+      "runner": "strix",
+      "card": "loom-fun/unsloth-Inkling-2-Mini-loom",
+      "sdk": "0.3.0",
+      "memory_bytes": 98000000000,
+      "kit": null,
+      "carried": true,
+      "variants": [
+        {
+          "name": "staging",
+          "card": "loom-fun/unsloth-Inkling-2-Mini-loom@2cc3427c939484c912608fcfe880d1a88bf85834",
+          "sdk": "0.3.0"
+        }
+      ],
+      "steps": [
+        "profile:staging:pf64k",
+        "profile:staging:pf128k",
+        "profile:staging:pf256k"
+      ]
+    },
+    {
+      "name": "sab-prof-inkling-dec64-128k",
+      "runner": "strix",
+      "card": "loom-fun/unsloth-Inkling-2-Mini-loom",
+      "sdk": "0.3.0",
+      "memory_bytes": 98000000000,
+      "kit": null,
+      "carried": true,
+      "variants": [
+        {
+          "name": "staging",
+          "card": "loom-fun/unsloth-Inkling-2-Mini-loom@2cc3427c939484c912608fcfe880d1a88bf85834",
+          "sdk": "0.3.0"
+        }
+      ],
+      "steps": [
+        "profile:staging:dec64k",
+        "profile:staging:dec128k"
+      ]
+    }
+  ]
+}
