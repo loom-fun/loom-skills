@@ -422,7 +422,9 @@ def main():
                     alt_d = text_divergence(P.tok, P.ids(esc_text), gids)
                     rec["escaped_spelling"].update(chosen=raw != raw0, alt_diverges=alt_d and [alt_d[0], alt_d[2][:20]],
                                                    golden_text=P.tok.decode(gids, skip_special_tokens=False)[-60:], alt_ids=len(P.ids(esc_text)),
-                                                   golden_ids=len(gids))
+                                                   golden_ids=len(gids), golden_head=gids[:3], raw_head=P.ids(raw0)[:3], alt_head=P.ids(esc_text)[:3],
+                                                   raw_diverges=(lambda x: x and [x[0], x[2][:20]])(text_divergence(P.tok, P.ids(raw0), gids)),
+                                                   final_head=P.ids(raw)[:3])
                 raw, d = call_whitespace(P, raw, gids, d)
                 loom_ids = P.ids(raw)
                 rec["golden_match"] = d is None
