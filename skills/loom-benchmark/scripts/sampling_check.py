@@ -27,7 +27,7 @@ import requests
 
 from bench_common import Package, llama_completion, llama_greedy, reference_identity
 
-REPEAT_LADDER = (3.0, 5.0)   # experiment: force the late ladder values
+REPEAT_LADDER = (1.5, 2.0, 3.0, 5.0)
 PROMPT = "Pick a random fruit: apple, banana, cherry or grape. Answer with just the fruit name in lowercase."
 REPEAT_PROMPT = "Write the word apple twenty times, separated by spaces, and nothing else."
 PENALTY_WINDOW = 64   # llama.cpp's penalty_last_n default
