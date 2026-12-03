@@ -8,7 +8,7 @@
    "name": "rab-unsloth-qwen3-5-2b-loom",
    "runner": "r9700",
    "repeat_rows": 3,
-   "card": "loom-fun-staging/unsloth-Qwen3.5-2B-loom",
+   "card": "loom-fun/unsloth-Qwen3.5-2B-loom",
    "memory_bytes_r9700": 10000000000,
    "kit": null,
    "llamacpp": "b1375",
@@ -23,7 +23,7 @@
     {
      "name": "staging",
      "build": {},
-     "ref": "897a2c0b1ffa078066115f0974c68843c57a7ddf"
+     "ref": "28a98204b4317287330670a79bb404c85b83b5fb"
     },
     {
      "name": "funnd",
@@ -39,7 +39,7 @@
       "draft_depth": 0
      },
      "build": {},
-     "ref": "897a2c0b1ffa078066115f0974c68843c57a7ddf"
+     "ref": "28a98204b4317287330670a79bb404c85b83b5fb"
     }
    ],
    "steps": [
@@ -56,7 +56,7 @@
    "name": "sab-unsloth-qwen3-5-2b-loom",
    "runner": "strix",
    "repeat_rows": 3,
-   "card": "loom-fun-staging/unsloth-Qwen3.5-2B-loom",
+   "card": "loom-fun/unsloth-Qwen3.5-2B-loom",
    "memory_bytes": 10000000000,
    "kit": null,
    "llamacpp": "b1374",
@@ -69,7 +69,7 @@
     {
      "name": "staging",
      "build": {},
-     "ref": "897a2c0b1ffa078066115f0974c68843c57a7ddf"
+     "ref": "28a98204b4317287330670a79bb404c85b83b5fb"
     },
     {
      "name": "funnd",
@@ -84,7 +84,7 @@
       "draft_depth": 0
      },
      "build": {},
-     "ref": "897a2c0b1ffa078066115f0974c68843c57a7ddf"
+     "ref": "28a98204b4317287330670a79bb404c85b83b5fb"
     }
    ],
    "steps": [
@@ -98,7 +98,7 @@
    }
   }
  ],
- "card": "loom-fun-staging/unsloth-Qwen3.5-2B-loom",
+ "card": "loom-fun/unsloth-Qwen3.5-2B-loom",
  "kit": null,
  "llamacpp": "b1375",
  "llamacpp_vulkan": "b12211"
