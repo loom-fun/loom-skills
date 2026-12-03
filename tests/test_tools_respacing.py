@@ -32,6 +32,17 @@ def function(text, name):
 
 
 class ProgramText(unittest.TestCase):
+    def test_every_compacted_argument_text_is_canonicalized(self):
+        """History call arguments print like the template's tojson of the parsed object (ensure_ascii off): each program that
+        compacts arguments decodes their escapes right after (control.loom pythonic and XML/GLM paths, control_json.loom
+        render_tool, Flash-Next text_render_tool_v2)."""
+        for path in (CONTROL, STARTER / "templates/control_json.loom", FLASH):
+            lines = path.read_text(encoding="utf-8").splitlines()
+            for i, line in enumerate(lines):
+                if "func.call @compact(%" in line and "func.decl" not in line:
+                    name = line.split("=")[0].strip()
+                    self.assertTrue(any(f"@tool_canonical({name})" in later for later in lines[i + 1:i + 4]), (path.name, i + 1, line))
+
     def test_tool_printed_compacts_canonicalizes_then_respaces(self):
         body = function(CONTROL.read_text(), "tool_printed")
         order = [body.index(f"@{name}(") for name in ("compact", "tool_canonical", "json_spaced")]

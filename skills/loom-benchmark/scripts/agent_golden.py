@@ -24,6 +24,7 @@ import argparse
 import difflib
 import importlib
 import json
+import struct
 import subprocess
 import sys
 
@@ -32,10 +33,10 @@ import requests
 from bench_common import Package, llama_greedy, near_tie, near_tie_at, text_divergence, top_logprobs
 
 TOOLS = [
-    {"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city (m\u00e9t\u00e9o \u5929\u6c17) \u2014 in \u00b0C.",
+    {"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city (e.g. Z\u00fcrich, \u6771\u4eac) \u2014 in \u00b0C.",
      "parameters": {"type": "object", "properties": {"city": {"type": "string", "description": "City name"}},
                     "required": ["city"]}}},
-    {"type": "function", "function": {"name": "calculator", "description": "Evaluate an arithmetic expression (calcul \u2014 ASCII operators only).",
+    {"type": "function", "function": {"name": "calculator", "description": "Evaluate an arithmetic expression, e.g. (24 - 12) \u00d7 3.5 \u2014 use * for \u00d7.",
      "parameters": {"type": "object", "properties": {"expression": {"type": "string"}}, "required": ["expression"]}}},
 ]
 WEATHER = {"paris": {"temp_c": 18, "sky": "sunny"}, "tokyo": {"temp_c": 24, "sky": "cloudy"},
@@ -78,6 +79,7 @@ def sdk_input_tokens(url, body):
         if _SDK["tried"]:
             return None
         _SDK["tried"] = True
+        print("     note: openai is not installed; installing it with pip for the SDK serialization leg", flush=True)
         done = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "openai"], capture_output=True, text=True)
         try:
             importlib.invalidate_caches()
@@ -156,6 +158,17 @@ def choose_rebuild(P, raw, alternatives, gids, gtops):
                 and not near_at(gids, gtops, d[1], d[0])):
             raw, ids, d = alt, aids, da
     return raw, ids, d
+
+
+def ascii_escaped_calls(raw, marker):
+    """RAW with the non-ASCII characters of its tool calls spelled as \\uXXXX (JSON's ensure_ascii spelling): a model may write
+    its call arguments that way, and the parsed reply (decoded) can't tell. The rebuild prints them raw, as the template does,
+    so this spelling is an alternative the golden comparison may choose. -> RAW itself when nothing changes."""
+    start = raw.find(marker) if marker else 0
+    start = max(start, 0)
+    tail = "".join(c if ord(c) < 128 else "".join("\\u%04x" % u for u in
+                   (struct.unpack("<%dH" % (len(c.encode("utf-16-le")) // 2), c.encode("utf-16-le")))) for c in raw[start:])
+    return raw[:start] + tail
 
 
 def history_edits(hist, prompt):
@@ -369,6 +382,9 @@ def main():
                     # (EOS before the think close; small thinking models do under greedy). The parsed message
                     # can't tell, so the unclosed rebuild is an alternative too.
                     alts.append(P.raw_from_chat(m, False, thinking, prompt))
+                escaped = ascii_escaped_calls(raw, P.chat.get("call_marker") or "")
+                if escaped != raw and m.get("tool_calls"):
+                    alts += [escaped]   # the model may have written \\uXXXX in its call arguments
                 gp, plain = P.chat.get("generation_prompt", ""), P.chat.get("generation_prompt_plain", "")
                 on = P.chat.get("thinking_default") if thinking is None else thinking
                 block = plain[len(gp):] if plain.startswith(gp) else ""
