@@ -1,0 +1,37 @@
+{
+  "_comment": "Early dispatch Fix 1 (work/inkling2@87e6891 on dev champion t247, INK_SWA_V2 disabled by default, draft_depth=7): packed critical-priority timing-free gates job (func + gates:full + determinism:4:5 + pairs:3). HF_TOKEN stripped + asserted unset.",
+  "runner": "strix",
+  "card": "loom-fun/unsloth-Inkling-2-Mini-loom",
+  "sdk": "0.3.0",
+  "memory_bytes": 55000000000,
+  "kit": null,
+  "carried": true,
+  "llamacpp": "b1394",
+  "llama_spec": "--spec-type draft-dspark --spec-draft-model {drafter} --spec-draft-n-max 3 -ngld 99",
+  "jobs": [
+    {
+      "name": "sab-inkling2-dev-fix1-gates",
+      "runner": "strix",
+      "card": "loom-fun/unsloth-Inkling-2-Mini-loom",
+      "sdk": "0.3.0",
+      "memory_bytes": 55000000000,
+      "kit": null,
+      "carried": true,
+      "llamacpp": "b1394",
+      "llama_spec": "--spec-type draft-dspark --spec-draft-model {drafter} --spec-draft-n-max 3 -ngld 99",
+      "variants": [
+        {
+          "name": "staging",
+          "card": "sawansri/inkling2-loom-candidates@5ef1940af761f29ff38df441e7e7eb81bb4b1d32",
+          "sdk": "0.3.0"
+        }
+      ],
+      "steps": [
+        "func:staging",
+        "gates:staging:full",
+        "determinism:staging:4:5",
+        "pairs:staging:3"
+      ]
+    }
+  ]
+}
