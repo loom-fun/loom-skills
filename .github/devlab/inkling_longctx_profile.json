@@ -1,0 +1,49 @@
+{
+  "_comment": "P1 Long-context HAL dispatch-timestamp profile (64k, 128k, 200k, 256k prefill+decode) pinned to immutable HF dev loom-fun/unsloth-Inkling-2-Mini-loom@2cc3427c939484c912608fcfe880d1a88bf85834. HF_TOKEN stripped & asserted unset.",
+  "runner": "strix",
+  "card": "loom-fun/unsloth-Inkling-2-Mini-loom",
+  "sdk": "0.3.0",
+  "memory_bytes": 98000000000,
+  "kit": null,
+  "carried": true,
+  "jobs": [
+    {
+      "name": "sab-prof-longctx-64k-128k",
+      "runner": "strix",
+      "card": "loom-fun/unsloth-Inkling-2-Mini-loom",
+      "sdk": "0.3.0",
+      "memory_bytes": 98000000000,
+      "kit": null,
+      "carried": true,
+      "variants": [
+        {
+          "name": "staging",
+          "card": "loom-fun/unsloth-Inkling-2-Mini-loom@2cc3427c939484c912608fcfe880d1a88bf85834",
+          "sdk": "0.3.0"
+        }
+      ],
+      "steps": [
+        "profile:staging:64000,128000"
+      ]
+    },
+    {
+      "name": "sab-prof-longctx-200k-256k",
+      "runner": "strix",
+      "card": "loom-fun/unsloth-Inkling-2-Mini-loom",
+      "sdk": "0.3.0",
+      "memory_bytes": 98000000000,
+      "kit": null,
+      "carried": true,
+      "variants": [
+        {
+          "name": "staging",
+          "card": "loom-fun/unsloth-Inkling-2-Mini-loom@2cc3427c939484c912608fcfe880d1a88bf85834",
+          "sdk": "0.3.0"
+        }
+      ],
+      "steps": [
+        "profile:staging:200000,256000"
+      ]
+    }
+  ]
+}

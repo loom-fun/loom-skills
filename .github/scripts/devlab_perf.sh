@@ -1213,6 +1213,14 @@ PY
       echo "references: $nref0 cached before gates, $(( nref1 - nref0 )) recorded in this job, vLLM loaded: $vl" | tee "$out/gates_$p1/reference_cache.txt"
       res[$s]=$(grep -h "^GATES" "$out/gates_$p1.out" | tail -1 | cut -c1-300); [ -n "${res[$s]}" ] || res[$s]="rc=$rc"
       [ -f "$out/gates_$p1/reference_cache.txt" ] && res[$s]="${res[$s]} [$(cat "$out/gates_$p1/reference_cache.txt")]";;
+    profile)
+      stop_servers 2>/dev/null || true
+      step "profile $p1 contexts=$p2"
+      VROOT_P="${VROOT[$p1]:-$LOOM_ROOT}"
+      "$T" "$here/.github/scripts/profile/longctx_profile_runner.py" --pkg "$D/$p1/pkg" --loom-serve "$VROOT_P/.venv/bin/loom-serve" --contexts "$p2" --out-dir "$out/hal_profile" > "$out/hal_profile_run.log" 2>&1; rc=$?
+      res[$s]=$(grep -E "PF:|PF\+DEC:|LONGCTX_PROFILE_DONE" "$out/hal_profile_run.log" | tail -6 | tr "\n" ";" | cut -c1-280)
+      [ -n "${res[$s]}" ] || res[$s]="rc=$rc"
+      ;;
     *) echo "unknown step $s"; res[$s]=ERROR;;
   esac
   echo "RESULT $job $s: ${res[$s]}"
