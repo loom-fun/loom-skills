@@ -1,0 +1,32 @@
+name: linuxcheck
+# Lemonade PR #4346 (embeddable Linux build) x Qwen3.8-Flash-Next Loom and Gufo on a Linux Strix Halo DevLab runner.
+on:
+  push:
+    branches: ["lemoncheck/linux"]
+permissions:
+  contents: read
+concurrency:
+  group: linuxcheck-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: [strix-halo, devlab-dispatch, Linux, self-hosted]
+    timeout-minutes: 360
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/lemoncheck
+      - name: linuxcheck
+        run: python3 .github/lemoncheck/linuxcheck.py .github/lemoncheck/lemonade-embeddable-linux.tar.gz "$RUNNER_TEMP/linuxcheck-out"
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linuxcheck
+          path: ${{ runner.temp }}/linuxcheck-out
+          retention-days: 30
+      - name: clean up
+        if: always()
+        run: pkill -f linuxcheck-work/ || true; rm -rf "$RUNNER_TEMP/linuxcheck-work"
