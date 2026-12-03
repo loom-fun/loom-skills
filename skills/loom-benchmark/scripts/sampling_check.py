@@ -173,8 +173,9 @@ def repeat_reference(a, P, rids, ask_loom, plain_repeat):
         return []
     if not pgen:
         return [(f"repeat_penalty greedy == reference (the reference returned no tokens: {pr.get('error') or ''})", False)]
+    probs = 20 if reference_identity(P.cfg) is None else 0   # the near-tie rule reads llama.cpp's lists only
     for value in REPEAT_LADDER:
-        rr, rgen, rcp = llama_greedy(a.llama, rids, n, P, n_probs=20, repeat_penalty=value)
+        rr, rgen, rcp = llama_greedy(a.llama, rids, n, P, n_probs=probs, repeat_penalty=value)
         if rr.get("_pending"):
             print("SKIP repeat_penalty greedy == reference: the reference's answer is pending")
             return []
