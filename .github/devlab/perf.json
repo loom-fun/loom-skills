@@ -1,5 +1,5 @@
 {
- "_comment": "loom-skills logits-record16: host logits readback + full gates of Qwen3.5-2B built at the fix (16-byte sampling record), R9700 and Strix Halo. logits campaign (logits_jobs.py): new side built from 954bd257f25a01a2f54001d19019be2f89168983; R9700 A/B (ab_jobs.py): per model one job on one R9700 runner, old package (fun) vs new package (staging), served as the new card's R9700 Quick start, same prompts and settings; compare with strix_ab_compare.py. Does not fit: none",
+ "_comment": "loom-skills logits-record16: host logits readback + full gates of Qwen3.5-2B built at the fix (16-byte sampling record), R9700 and Strix Halo. logits campaign (logits_jobs.py): new side built from 897a2c0b1ffa078066115f0974c68843c57a7ddf; R9700 A/B (ab_jobs.py): per model one job on one R9700 runner, old package (fun) vs new package (staging), served as the new card's R9700 Quick start, same prompts and settings; compare with strix_ab_compare.py. Does not fit: none",
  "runner": "r9700",
  "memory_bytes": 34000000000,
  "llama_spec": "matched",
@@ -23,7 +23,7 @@
     {
      "name": "staging",
      "build": {},
-     "ref": "954bd257f25a01a2f54001d19019be2f89168983"
+     "ref": "897a2c0b1ffa078066115f0974c68843c57a7ddf"
     },
     {
      "name": "funnd",
@@ -39,7 +39,7 @@
       "draft_depth": 0
      },
      "build": {},
-     "ref": "954bd257f25a01a2f54001d19019be2f89168983"
+     "ref": "897a2c0b1ffa078066115f0974c68843c57a7ddf"
     }
    ],
    "steps": [
@@ -69,7 +69,7 @@
     {
      "name": "staging",
      "build": {},
-     "ref": "954bd257f25a01a2f54001d19019be2f89168983"
+     "ref": "897a2c0b1ffa078066115f0974c68843c57a7ddf"
     },
     {
      "name": "funnd",
@@ -84,7 +84,7 @@
       "draft_depth": 0
      },
      "build": {},
-     "ref": "954bd257f25a01a2f54001d19019be2f89168983"
+     "ref": "897a2c0b1ffa078066115f0974c68843c57a7ddf"
     }
    ],
    "steps": [
