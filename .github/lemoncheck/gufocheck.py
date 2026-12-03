@@ -119,42 +119,71 @@ srv.terminate(); srv.wait(30)
 srv = subprocess.Popen([os.path.join(BIN, "lemond.exe"), home, "--port", "13399"], cwd=BIN,
                        stdout=open(os.path.join(OUT, "lemond2.log"), "w"), stderr=subprocess.STDOUT)
 time.sleep(15)
-r = cli("pull", "Qwen3.8-Flash-Next-Gufo", timeout=4 * 3600)
-r["out"] = r["out"][-400:]
-rec("pull", **r)
-rec("baseline_mem", **mem())
+# The Loom package hosts the same Unsloth d96201 GGUF files Gufo's row names; reuse them (the HF mirror stalls on the
+# unsloth repo's shards).
+r = cli("pull", "Qwen3.8-Flash-Next-Loom", timeout=4 * 3600)
+r["out"] = r["out"][-300:]
+rec("pull_loom_package", **r)
+srv.terminate(); srv.wait(30)
+snaps = os.path.join(os.environ.get("HF_HUB_CACHE", r"C:\devlab-cache\huggingface\hub"),
+                     "models--loom-fun--unsloth-Qwen3.8-Flash-Next-loom", "snapshots")
+SNAP = os.path.join(snaps, max(os.listdir(snaps), key=lambda d: os.path.getmtime(os.path.join(snaps, d))))
+PARAM = os.path.join(SNAP, "parameter")
+GUFO = next(os.path.join(r_, f) for r_, _, fs in os.walk(os.path.join(home, "bin")) for f in fs if f.lower() == "gufo.exe")
+rec("files", gufo=GUFO, param=sorted(os.listdir(PARAM)))
+p = subprocess.run([GUFO, "serve", "llm", "--help"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+open(os.path.join(OUT, "gufo_help.txt"), "w", encoding="utf-8").write(p.stdout + p.stderr)
 LONG = ("The history of the printing press shows how a single technology can reshape science, religion, politics "
         "and everyday life across centuries. ") * 240
-samples = []
 import threading
-done = threading.Event()
-t0 = time.time()
+for tag, ctx in (("native262k", ["--context", "262144"]), ("default", [])):
+    argv = [GUFO, "serve", "llm", "--model", os.path.join(PARAM, "Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf"),
+            "--served-model-name", "qfn", *ctx, "--host", "127.0.0.1", "--port", "8091",
+            "--mmproj", os.path.join(PARAM, "mmproj-BF16.gguf"),
+            "--speculative", "mtp", "--mtp-model", os.path.join(PARAM, "mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf")]
+    log = open(os.path.join(OUT, f"gufo_{tag}.log"), "w", encoding="utf-8", errors="replace")
+    t0 = time.time()
+    proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, cwd=os.path.dirname(GUFO))
+    V = {"argv": argv[1:], "samples": []}
+    R["variants"][tag] = V
+    done = threading.Event()
 
+    def sampler():
+        while not done.is_set():
+            V["samples"].append((round(time.time() - t0), mem()))
+            done.wait(3)
 
-def sampler():
-    while not done.is_set():
-        samples.append((round(time.time() - t0), mem()))
-        done.wait(3)
-
-
-threading.Thread(target=sampler, daemon=True).start()
-URL = "http://127.0.0.1:13399/api/v1"
-load = post(URL + "/load", {"model_name": "Qwen3.8-Flash-Next-Gufo"}, 3600)
-rec("load", **load, mem=mem())
-if load["ok"]:
-    rec("chat", **post(URL + "/chat/completions", {"model": "Qwen3.8-Flash-Next-Gufo", "max_tokens": 64,
-        "messages": [{"role": "user", "content": "What is the capital of France? One word."}]}, 900), mem=mem())
-    rec("long", **post(URL + "/chat/completions", {"model": "Qwen3.8-Flash-Next-Gufo", "max_tokens": 64,
-        "messages": [{"role": "user", "content": LONG + "\nSummarize the text above in one sentence."}]}, 900), mem=mem())
-done.set()
-R["samples"] = samples
-R["peak_committed_gib"] = max([s[1].get("Total_Committed_gib", 0) or 0 for s in samples] or [0])
-try:
-    R["gufo_cmdline"] = ps("(Get-CimInstance Win32_Process -Filter \"Name='gufo.exe'\").CommandLine")
-except Exception as e:
-    R["gufo_cmdline"] = repr(e)
-save()
-srv.terminate()
-subprocess.run(["taskkill", "/F", "/IM", "gufo.exe"], capture_output=True)
+    threading.Thread(target=sampler, daemon=True).start()
+    state = "timeout"
+    while time.time() - t0 < 1800:
+        if proc.poll() is not None:
+            state = f"exited {proc.returncode}"
+            break
+        try:
+            if get("http://127.0.0.1:8091/v1/models").get("data"):
+                state = "ready"
+                break
+        except Exception:
+            pass
+        time.sleep(3)
+    V["state"], V["load_s"], V["loaded_mem"] = state, round(time.time() - t0), mem()
+    if state == "ready":
+        V["chat"] = post("http://127.0.0.1:8091/v1/chat/completions", {"model": "qfn", "max_tokens": 64,
+                         "messages": [{"role": "user", "content": "What is the capital of France? One word."}]}, 900)
+        V["after_chat_mem"] = mem()
+        V["long"] = post("http://127.0.0.1:8091/v1/chat/completions", {"model": "qfn", "max_tokens": 64,
+                         "messages": [{"role": "user", "content": LONG + "\nSummarize the text above in one sentence."}]}, 900)
+        V["after_long_mem"] = mem()
+    done.set()
+    V["peak_committed_gib"] = max([x[1].get("total_committed_gib", 0) or 0 for x in V["samples"]] or [0])
+    print(f"== {tag}: {state} peak {V['peak_committed_gib']} chat={V.get('chat', {}).get('ok')} long={V.get('long', {}).get('ok')}", flush=True)
+    save()
+    proc.terminate()
+    try:
+        proc.wait(30)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+    subprocess.run(["taskkill", "/F", "/IM", "gufo.exe"], capture_output=True)
+    time.sleep(15)
 R["finished"] = time.strftime("%Y-%m-%d %H:%M:%S")
 save()
