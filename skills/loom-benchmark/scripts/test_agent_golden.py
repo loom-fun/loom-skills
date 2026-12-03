@@ -242,6 +242,8 @@ ok = d is None
 print("ok  " if ok else "FAIL", "an escaped reply against an escaped golden matches ->", d)
 bad += not ok
 ok = ag2.escaped_alternatives(fp, RAW, len(ESC) + 2, (2,)) == [ESC] and not ag2.escaped_alternatives(fp, RAW, len(RAW) + 2, (2,))
+# the model's own split of the escaped text may be a token shorter than the re-tokenization: still nearer to the escaped length
+ok = ok and ag2.escaped_alternatives(fp, RAW, len(ESC) + 2 - 1, (2,)) == [ESC] and not ag2.escaped_alternatives(fp, RAW, len(RAW) + 2 + 1, (2,))
 print("ok  " if ok else "FAIL", "escaped alternative with the structural overhead of the plain ASCII turns")
 bad += not ok
 
