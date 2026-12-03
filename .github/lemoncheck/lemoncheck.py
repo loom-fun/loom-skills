@@ -167,13 +167,13 @@ def phase_d(tag, extra):
         rec(tag, ok=False, err="no snapshot at " + snaps)
         return
     snap = os.path.join(snaps, sorted(os.listdir(snaps), key=lambda d: os.path.getmtime(os.path.join(snaps, d)))[-1])
-    venv = os.path.join(WORK, "venv")
-    if not os.path.isdir(venv):
-        subprocess.run([sys.executable, "-m", "venv", venv], check=True)
-        p = subprocess.run([os.path.join(venv, "Scripts", "python.exe"), "-m", "pip", "install", "-q", "hrx-loom==0.3.0"],
-                           capture_output=True, text=True)
-        rec("D_pip", rc=p.returncode, out=(p.stdout + p.stderr)[-1500:])
-    exe = os.path.join(venv, "Scripts", "loom-serve.exe")
+    sdir = os.path.join(WORK, "loom-serve-0.3.0")
+    if not os.path.isdir(sdir):
+        zp = os.path.join(WORK, "loom-serve.zip")
+        urllib.request.urlretrieve("https://github.com/ROCm/hrx-system/releases/download/v0.3.0/loom-serve-0.3.0-win_amd64.zip", zp)
+        zipfile.ZipFile(zp).extractall(sdir)
+    exe = next(os.path.join(r, f) for r, _, fs in os.walk(sdir) for f in fs if f.lower() == "loom-serve.exe")
+    rec("D_exe", exe=exe)
     argv = [exe, "--model=" + os.path.join(snap, "model.json"), "--listen=127.0.0.1:8090", "--preset=vision-mtp",
             "--device=amdgpu://?completion_spin_ns=4294967295", *extra]
     base = gpu_mem()
@@ -242,8 +242,11 @@ if start("nofilter"):
     r = cli(["pull", LOOM], timeout=4 * 3600)
     rec("C_pull_loom", **r)
     stop()
-    phase_d("D_fixed", ["--pool_backing=fixed"])
-    phase_d("D_default", [])
+    for tag, extra in (("D_fixed", ["--pool_backing=fixed"]), ("D_default", [])):
+        try:
+            phase_d(tag, extra)
+        except Exception as e:
+            rec(tag, ok=False, err=repr(e))
     start("nofilter3")
     samples = []
     done = threading.Event()
