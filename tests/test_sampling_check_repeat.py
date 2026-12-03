@@ -89,5 +89,28 @@ class RepeatReference(unittest.TestCase):
         self.assertEqual([ok for _, ok in c], [True])
 
 
+class ByteTok:
+    """Byte-fallback tokens: 1 = ' apple', 2 and 3 = the first two and last two bytes of an emoji, 9 = end of turn."""
+    BYTES = {1: b" apple", 2: "🍎".encode()[:2], 3: "🍎".encode()[2:], 4: b" ok"}
+
+    def decode(self, ids, skip_special_tokens=False):
+        text = b"".join(self.BYTES.get(i, b"") for i in ids).decode("utf-8", errors="replace")
+        return text + ("" if skip_special_tokens else "<e>" * ids.count(9))
+
+
+class BytePkg:
+    tok = ByteTok()
+
+
+@unittest.skipIf(sc is None, "sampling_check needs requests")
+class PartialCharacter(unittest.TestCase):
+    def test_a_split_emoji_matches(self):   # the reference's prefix ends inside the emoji after token 2
+        self.assertEqual(sc.penalized_divergence(BytePkg(), [], " apple🍎 ok", [1, 2, 3, 4], [], 0.0, 0.0), (4, None))
+        self.assertEqual(sc.penalized_divergence(BytePkg(), [], " apple🍎", [1, 2, 3, 9], [], 0.0, 0.0), (4, None))
+
+    def test_another_character_still_diverges(self):
+        self.assertEqual(sc.penalized_divergence(BytePkg(), [], " apple🍐 ok", [1, 2, 3, 4], [], 0.0, 0.0)[0], 2)
+
+
 if __name__ == "__main__":
     unittest.main()
