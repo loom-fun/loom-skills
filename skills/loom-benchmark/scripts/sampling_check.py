@@ -152,8 +152,14 @@ def loom_token(P, loom_text, llama_gen, at):
 def penalized_tie(a, P, rids, loom_text, llama_gen, at, value):
     """(gap, pending): logp(llama.cpp's token) - logp(Loom's token) in nats under llama.cpp's penalties at `value`, from one more
     request (prompt + its first `at` tokens, penalties then temperature 1, post-sampling log-probs), where
-    repeat_penalty's multiplicative effect on either token's logit (inside the window) shows. gap None when Loom's token
-    is not in the list or the reference gave none; pending True when the answer is deferred (LLAMA_DEFER: the re-run reads it)."""
+    repeat_penalty's multiplicative effect on either token's logit (inside the window) shows. Loom's token is the first of its
+    text re-encoded at the divergence, one token back when the reference's last agreeing token is only the start of it. gap
+    None when Loom's token is not in the list or the reference gave none; pending True when the answer is deferred
+    (LLAMA_DEFER: the re-run reads it)."""
+    if at > 0:   # a reference token that is only the start of Loom's next token (" " then "apple" against " apple"): the split is one back
+        back = loom_token(P, loom_text, llama_gen, at - 1)
+        if back is not None and back != llama_gen[at - 1]:
+            at = at - 1
     loom = loom_token(P, loom_text, llama_gen, at)
     if loom is None or loom == llama_gen[at]:
         return None, False
@@ -166,6 +172,9 @@ def penalized_tie(a, P, rids, loom_text, llama_gen, at, value):
     cp = r.get("completion_probabilities") or []
     probs = {t["id"]: t["prob"] for t in (cp[0].get("top_probs") or [])} if cp else {}
     if probs.get(llama_gen[at], 0) <= 0 or probs.get(loom, 0) <= 0:
+        top = sorted(probs.items(), key=lambda kv: -kv[1])[:5]
+        print(f"     note: penalized log-probs at token {at}: reference token {llama_gen[at]} p={probs.get(llama_gen[at])}, "
+              f"loom token {loom} p={probs.get(loom)}, {len(probs)} listed, top {top}, error {r.get('error', '')!r}")
         return None, False
     return math.log(probs[llama_gen[at]]) - math.log(probs[loom]), False
 
