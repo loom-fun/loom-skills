@@ -1099,6 +1099,8 @@ json.dump(card, open(os.path.join(pkg, "model.json"), "w"), indent=1)
 bench = {k: v for k, v in cfg.items() if k != "tensors"}
 bench["model_id"] = card["model"]["id"]
 bench["draft"] = DRAFT
+# The request sampling fields the controller implements (the card's sampling row lists them; loom-skills#1797 added the last four).
+bench["sampling_options"] = ["temperature", "top_p", "top_k", "seed", "min_p", "presence_penalty", "frequency_penalty", "repeat_penalty"]
 # What generated the programs (kit_source.py): the loom-skills commit of this kit and the Loom SDK. The model card
 # shows them; a kit made by apply_example.sh carries the commit in KIT_SOURCE.
 from kit_source import SDK_PIN, generator_stamp  # noqa: E402

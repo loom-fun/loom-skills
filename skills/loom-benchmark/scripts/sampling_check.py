@@ -31,13 +31,19 @@ PENALTY_WINDOW = 64   # llama.cpp's penalty_last_n default
 NEAR_TIE = 1.0        # nats: a penalized top-2 gap below this may flip on numerics alone (golden.py's near-tie rule)
 
 
-def has_penalties(pkg):
-    """Whether the package's controller parses presence_penalty (loom-skills#1797; packages built before it ignore it)."""
+def has_penalties(pkg, url, model_id):
+    """Whether the package implements presence_penalty (loom-skills#1797; packages built before it ignore the field). Any of:
+    its controller names the field, its programs carry the token ring kernels, or the server refuses an out-of-range value.
+    A package that has any marker runs the checks, so a renamed constant cannot turn them into a SKIP."""
     import glob
     import os
     key = "presence_penalty".encode().hex()
-    return any(key in open(path, encoding="utf-8").read()
-               for path in glob.glob(os.path.join(pkg, "program", "**", "control.loom"), recursive=True))
+    texts = [open(path, encoding="utf-8").read() for path in glob.glob(os.path.join(pkg, "program", "**", "*.loom"), recursive=True)]
+    if any(key in t for t in texts) or any("@g_hist_penalize" in t for t in texts):
+        return True
+    r = requests.post(url + "/v1/chat/completions", timeout=600,
+                      json={"model": model_id, "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1, "presence_penalty": 2.5})
+    return r.status_code == 400
 
 
 def penalized_divergence(pkg, prompt_ids, loom_text, llama_gen, llama_cp, presence, frequency):
@@ -104,9 +110,14 @@ def penalty_checks(a, P, ask, msgs, extra, thinking, greedy):
     checks.append(("repeat_penalty changes a repetitive greedy completion", ask_repeat(repeat_penalty=1.5) != plain_repeat))
     if a.llama:
         rids = P.ids(P.render_messages(rmsgs, None, thinking))
-        _, lgen, lcp = llama_greedy(a.llama, rids, 48, P, n_probs=20, **pen)
+        lr, lgen, lcp = llama_greedy(a.llama, rids, 48, P, n_probs=20, **pen)
+        if lr.get("_pending"):   # deferred (LLAMA_DEFER): the re-run compares from the cache
+            print("SKIP penalized greedy == llama.cpp: llama.cpp's answer is pending")
+            return checks
         at, gap = penalized_divergence(P, rids, pen_repeat, lgen, lcp, pen["presence_penalty"], pen["frequency_penalty"])
-        if at == len(lgen):
+        if not lgen:
+            checks.append(("penalized greedy == llama.cpp (llama.cpp returned no tokens)", False))
+        elif at == len(lgen):
             checks.append((f"penalized greedy == llama.cpp ({at} tokens)", True))
         elif gap is not None and gap < NEAR_TIE:
             print(f"OK   penalized greedy == llama.cpp for {at} tokens, then a near tie of the penalized logits ({gap:.2f} nats)")
@@ -142,6 +153,7 @@ def penalized_first_token(a, P, ask, msgs, thinking):
         print(("OK  " if ok else "FAIL"), f"penalized first-token distribution (presence 1.5, repeat 1.3): total variation {tv:.3f} "
               f"(bound {bound:.3f})")
         return 0 if ok else 1
+    print("SKIP penalized first-token distribution: no draw produced a text token (a structural first token)")
     return 0
 
 
@@ -192,7 +204,7 @@ def main():
     else:
         print(f"SKIP different seeds vary ({len(varied)} distinct of 12): llama.cpp's top first token has p={top_p1:.3f}")
     # 4. penalties and min_p
-    penalties = has_penalties(a.pkg)
+    penalties = has_penalties(a.pkg, a.url, P.model_id)
     if penalties:
         checks += penalty_checks(a, P, ask, msgs, extra, thinking, greedy)
     else:

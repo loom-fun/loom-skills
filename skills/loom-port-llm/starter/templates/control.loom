@@ -264,6 +264,9 @@ global.rodata.def @repetition_key = bytes("72657065746974696f6e5f70656e616c7479"
 
 global.rodata.def @min_p_key = bytes("6d696e5f70")
 
+// "sampling": the preset options object that carries package defaults (model.json presets.<name>.options.sampling)
+global.rodata.def @sampling_key = bytes("73616d706c696e67")
+
 // "invalid sampling options: presence_penalty and frequency_penalty must be in [-2, 2], repeat_penalty above 0, min_p in [0, 1]"
 global.rodata.def @invalid_sampling = bytes("696e76616c69642073616d706c696e67206f7074696f6e733a2070726573656e63655f70656e616c747920616e64206672657175656e63795f70656e616c7479206d75737420626520696e205b2d322c20325d2c207265706561745f70656e616c74792061626f766520302c206d696e5f7020696e205b302c20315d")
 
@@ -299,6 +302,22 @@ func.def public @request_defaults(%options: buffer) -> (buffer) {
   view.store %c0_i32, %view[5] : i32, view<8xi32>
   view.store %repeat_bits, %view[6] : i32, view<8xi32>
   view.store %c0_i32, %view[7] : i32, view<8xi32>
+  // The preset's options.sampling (any of the request fields below) overrides these, validated like a request's.
+  %options_length = buffer.length %options
+  %has_options = index.cmp ugt, %options_length, %origin : offset
+  scf.if %has_options {
+    %options_bytes = index.cast %options_length : offset to i64
+    %zero64 = scalar.constant 0 : i64
+    %sampling_key = global.load @sampling_key : buffer
+    %found, %sampling_begin, %sampling_length, %sampling_type = func.call @json_lookup(%options, %zero64, %options_bytes, %sampling_key) : (buffer, i64, i64, buffer) -> (i1, i64, i64, i64)
+    %object_type = scalar.constant 2 : i64
+    %is_object = scalar.cmpi eq, %sampling_type, %object_type : i64
+    %usable = scalar.andi %found, %is_object : i1
+    scf.if %usable {
+      %fields, %type, %count = func.call @members_range(%options, %sampling_begin, %sampling_length) : (buffer, i64, i64) -> (buffer, i32, i64)
+      func.call @apply_sampling(%record, %options, %fields, %count) : (buffer, buffer, buffer, i64)
+    }
+  }
   func.return %record : buffer
 }
 
@@ -307,8 +326,6 @@ func.def public @request_defaults(%options: buffer) -> (buffer) {
 // Without a seed each request draws from its own nonce.
 func.def public @request_options(%defaults: buffer, %request: buffer, %nonce: i64) -> (buffer) {
   %origin = index.constant 0 : offset
-  %c0 = index.constant 0 : index
-  %c1 = index.constant 1 : index
   %bytes = index.constant 32 : offset
   %record = buffer.alloca<private> align(4) %bytes : buffer
   buffer.copy %defaults[%origin], %record[%origin], %bytes
@@ -316,6 +333,16 @@ func.def public @request_options(%defaults: buffer, %request: buffer, %nonce: i6
   %nonce32 = scalar.trunci %nonce : i64 to i32
   view.store %nonce32, %view[3] : i32, view<8xi32>
   %fields, %type, %count = func.call @members(%request) : (buffer) -> (buffer, i32, i64)
+  func.call @apply_sampling(%record, %request, %fields, %count) : (buffer, buffer, buffer, i64)
+  func.return %record : buffer
+}
+
+// The sampling fields among the members %fields (%count of them) of an object in %request, written into the 32-byte %record.
+func.def @apply_sampling(%record: buffer, %request: buffer, %fields: buffer, %count: i64) {
+  %origin = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %view = buffer.view %record[%origin] : buffer -> view<8xi32>
   %bounded_count = scalar.assume %count [range(%count, 0, 2147483647)] : i64
   %extent = index.cast %bounded_count : i64 to index
   %records = buffer.view %fields[%origin] : buffer -> view<[%extent]x5xi64>
@@ -429,7 +456,7 @@ func.def public @request_options(%defaults: buffer, %request: buffer, %nonce: i6
     }
     // logits:end
   }
-  func.return %record : buffer
+  func.return
 }
 
 // Sampling records (32 bytes) follow the 640-byte control header, one per resident row.

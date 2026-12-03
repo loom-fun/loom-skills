@@ -119,6 +119,7 @@ POST_NORM = CFG.get("post_norms", False)
 POST_EPS = CFG.get("post_norm_eps", 1e-8)
 EMBED_NORM = CFG.get("embed_norm", False)
 _LS = CFG.get("logit_scale") or 1.0; _SC = CFG.get("logit_softcap") or 0.0
+PEN_FAR = 1000.0   # softcap models: |scale * z / cap| beyond this encodes a penalized logit at or past the cap (pen_back)
 if not _SC and os.environ.get("FINAL_SOFTCAP", "0") not in ("", "0"):   # choice sampling.final_softcap: gemma4 configs name the cap final_softcap
     _SC = CFG.get("final_softcap") or 0.0
 if _SC:  # sampling sees llama.cpp's logits: softcap * tanh(scale * z / softcap) (argmax unaffected)
@@ -126,7 +127,13 @@ if _SC:  # sampling sees llama.cpp's logits: softcap * tanh(scale * z / softcap)
                      f"            %sc_e = scalar.expf<afn> %sc_y2 : f32\n            %sc_one = scalar.constant 1.0 : f32\n            %sc_two = scalar.constant 2.0 : f32\n"
                      f"            %sc_d = scalar.addf %sc_e, %sc_one : f32\n            %sc_q = scalar.divf %sc_two, %sc_d : f32\n            %sc_t = scalar.subf %sc_one, %sc_q : f32\n"
                      f"            %sc_cap = scalar.constant {float(_SC)} : f32\n            %sc_v = scalar.mulf %sc_t, %sc_cap : f32\n"
-                     f"            view.store %sc_v, %cand_v[%rr] : f32, view<64xf32>")
+                     # a penalized logit at or beyond the cap (g_penalize, pen_back) is stored as scale*z/cap = +-(PEN_FAR + |y|)
+                     f"            %sc_abs = scalar.absf %sc_y : f32\n            %sc_far_at = scalar.constant {PEN_FAR} : f32\n"
+                     f"            %sc_far = scalar.cmpf ogt, %sc_abs, %sc_far_at : f32\n            %sc_mag = scalar.subf %sc_abs, %sc_far_at : f32\n"
+                     f"            %sc_zero = scalar.constant 0.0 : f32\n            %sc_nmag = scalar.subf %sc_zero, %sc_mag : f32\n"
+                     f"            %sc_neg = scalar.cmpf olt, %sc_y, %sc_zero : f32\n            %sc_lin = scf.select %sc_neg, %sc_nmag, %sc_mag : f32\n"
+                     f"            %sc_out = scf.select %sc_far, %sc_lin, %sc_v : f32\n"
+                     f"            view.store %sc_out, %cand_v[%rr] : f32, view<64xf32>")
     SOFTCAP_STORE = f"            %sc_k = scalar.constant {float(_LS) / float(_SC)} : f32\n" + SOFTCAP_STORE
 elif CFG.get("logit_divisor"):   # granite: llama.cpp divides the logits by granite.logit_scale (argmax unaffected)
     SOFTCAP_STORE = (f"            %ld_k = scalar.constant {1.0 / float(CFG['logit_divisor'])!r} : f32\n            %ld_v = scalar.mulf %best, %ld_k : f32\n"
@@ -4321,7 +4328,14 @@ def ring_offset():
     v = os.environ.get("LLM_RING_OFFSET")
     if v:
         return int(v)
-    return ((GDN["slot_bytes"] if GDN else 0) + 255) // 256 * 256
+    b = GDN["slot_bytes"] if GDN else 0
+    if CFG.get("shortconv_layers"):   # the same sum as build.py: the short-conv history is in the slot too
+        try:
+            from gen_sconv import sconv_geometry
+        except ImportError:
+            raise SystemExit("gen_llm.py: a short-conv model needs LLM_RING_OFFSET (build.py sets it) or gen_sconv.py on the path")
+        b += sconv_geometry(CFG)["slot_bytes"]
+    return (b + 255) // 256 * 256
 
 
 PENALTY_RECORD = """
@@ -4354,14 +4368,22 @@ def pen_space(ind):
 
 
 def pen_back(ind):
-    """%pz = the raw logit whose pen_space is the penalized %py2 (a softcap: atanh, the argument clamped inside (-1, 1))."""
+    """%pz = the raw logit whose pen_space is the penalized %py2. A softcap: atanh inside (-1, 1); a value at or past the cap
+    has no raw preimage, so it is stored as scale * z / cap = +-(PEN_FAR + |y|), which ranks above (below) every real logit
+    and SOFTCAP_STORE decodes back to y exactly (llama.cpp applies penalties after the softcap, unclamped)."""
     if _SC:
         return (f"{ind}%pcap_inv = scalar.constant {1.0 / float(_SC)!r} : f32\n{ind}%pu_raw = scalar.mulf %py2, %pcap_inv : f32\n"
                 f"{ind}%plim = scalar.constant 0.99999988 : f32\n{ind}%pnlim = scalar.constant -0.99999988 : f32\n"
                 f"{ind}%pu_hi = scalar.minnumf %pu_raw, %plim : f32\n{ind}%pu = scalar.maxnumf %pu_hi, %pnlim : f32\n"
                 f"{ind}%pn = scalar.addf %one_f, %pu : f32\n{ind}%pm = scalar.subf %one_f, %pu : f32\n"
                 f"{ind}%pr = scalar.divf %pn, %pm : f32\n{ind}%pl = scalar.logf<afn> %pr : f32\n"
-                f"{ind}%pscale = scalar.constant {0.5 * float(_SC) / float(_LS)!r} : f32\n{ind}%pz = scalar.mulf %pl, %pscale : f32\n")
+                f"{ind}%pscale = scalar.constant {0.5 * float(_SC) / float(_LS)!r} : f32\n{ind}%pz_t = scalar.mulf %pl, %pscale : f32\n"
+                f"{ind}%pover = scalar.cmpf oge, %pu_raw, %plim : f32\n{ind}%punder = scalar.cmpf ole, %pu_raw, %pnlim : f32\n"
+                f"{ind}%pfar = scalar.ori %pover, %punder : i1\n{ind}%pyabs = scalar.absf %py2 : f32\n"
+                f"{ind}%pfar_at = scalar.constant {PEN_FAR} : f32\n{ind}%pfar_s = scalar.addf %pyabs, %pfar_at : f32\n"
+                f"{ind}%pfar_n = scalar.subf %zero_f, %pfar_s : f32\n{ind}%pfar_signed = scf.select %punder, %pfar_n, %pfar_s : f32\n"
+                f"{ind}%pfar_k = scalar.constant {float(_SC) / float(_LS)!r} : f32\n{ind}%pfar_z = scalar.mulf %pfar_signed, %pfar_k : f32\n"
+                f"{ind}%pz = scf.select %pfar, %pfar_z, %pz_t : f32\n")
     if CFG.get("logit_divisor"):
         return (f"{ind}%pkd = scalar.constant {float(CFG['logit_divisor'])!r} : f32\n"
                 f"{ind}%pz = scalar.mulf %py2, %pkd : f32\n")
@@ -4785,8 +4807,14 @@ TOPK_LAUNCH = re.compile(r"^( *)kernel\.launch @g_head_select\[(%\w+)\]\((%\w+),
 def topk_wiring(program):
     """Every g_head_select launch (target, verify, drafter programs) is preceded by g_head_topk on the same spans,
     metadata, logits and partials."""
-    return TOPK_LAUNCH.sub(lambda m: f"{m.group(1)}kernel.launch @g_head_topk[{m.group(2)}]({m.group(3)}, {m.group(4)}, {m.group(6)}, "
-                                     f"{m.group(5)}) : [index](index, buffer, buffer, buffer)\n" + m.group(0), program)
+    out = TOPK_LAUNCH.sub(lambda m: f"{m.group(1)}kernel.launch @g_head_topk[{m.group(2)}]({m.group(3)}, {m.group(4)}, {m.group(6)}, "
+                                    f"{m.group(5)}) : [index](index, buffer, buffer, buffer)\n" + m.group(0), program)
+    # a launch the pattern missed (another layout, a patch) would merge stale partials into wrong sampled tokens: refuse it
+    for part in re.split(r"^(?=command\.def|template\.def)", out, flags=re.M):
+        name = re.match(r"\S+[^\n]*?@(\w+)\(", part)
+        assert part.count("@g_head_select[") == part.count("@g_head_topk["), \
+            f"topk_wiring: {name.group(1) if name else 'program'} has a g_head_select launch without its g_head_topk"
+    return out
 
 
 def topk_merge():
@@ -5284,7 +5312,13 @@ def logits_export():
         sc = (f"      %sc_k = scalar.constant {float(_LS) / float(_SC)} : f32\n      %sc_y = scalar.mulf %x, %sc_k : f32\n      %sc_y2 = scalar.addf %sc_y, %sc_y : f32\n"
               f"      %sc_e = scalar.expf<afn> %sc_y2 : f32\n      %sc_one = scalar.constant 1.0 : f32\n      %sc_two = scalar.constant 2.0 : f32\n"
               f"      %sc_d = scalar.addf %sc_e, %sc_one : f32\n      %sc_q = scalar.divf %sc_two, %sc_d : f32\n      %sc_t = scalar.subf %sc_one, %sc_q : f32\n"
-              f"      %sc_cap = scalar.constant {float(_SC)} : f32\n      %sc_v = scalar.mulf %sc_t, %sc_cap : f32\n"
+              f"      %sc_cap = scalar.constant {float(_SC)} : f32\n      %sc_v0 = scalar.mulf %sc_t, %sc_cap : f32\n"
+              # a penalized logit at or past the cap (pen_back's encoding), as SOFTCAP_STORE decodes it
+              f"      %sc_abs = scalar.absf %sc_y : f32\n      %sc_far_at = scalar.constant {PEN_FAR} : f32\n"
+              f"      %sc_far = scalar.cmpf ogt, %sc_abs, %sc_far_at : f32\n      %sc_mag = scalar.subf %sc_abs, %sc_far_at : f32\n"
+              f"      %sc_zero = scalar.constant 0.0 : f32\n      %sc_nmag = scalar.subf %sc_zero, %sc_mag : f32\n"
+              f"      %sc_neg = scalar.cmpf olt, %sc_y, %sc_zero : f32\n      %sc_lin = scf.select %sc_neg, %sc_nmag, %sc_mag : f32\n"
+              f"      %sc_v = scf.select %sc_far, %sc_lin, %sc_v0 : f32\n"
               f"      %in_vocab = index.cmp ult, %column, %vocab : index\n      %value = scf.select %in_vocab, %sc_v, %x : f32\n")
     if not _SC and CFG.get("logit_divisor"):   # granite: the exported row is the divided logits the sampler's candidates see
         sc = (f"      %ld_k = scalar.constant {1.0 / float(CFG['logit_divisor'])!r} : f32\n      %ld_v = scalar.mulf %x, %ld_k : f32\n"

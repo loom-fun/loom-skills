@@ -97,7 +97,7 @@ AMD Radeon AI PRO R9700 (gfx1201, 32 GB): this package does not fit its 32 GB (i
 | `spec` | Speculative decoding on gives exactly the output of speculative decoding off | — not applicable |
 | `agent` | Multi-turn tool-calling loop: exact prompt rendering, history reuse, valid tool calls, output vs llama.cpp | ✅ pass ² |
 | `agent_think_off` | The tool-calling loop with thinking off | ✅ pass ² |
-| `sampling` | temperature, top_k and seed behave as specified; first-token distribution matches llama.cpp | ✅ pass ² |
+| `sampling` | temperature, top_k and seed behave as specified (and min_p and the presence / frequency / repeat penalties, in packages that have them); first-token distribution matches llama.cpp | ✅ pass ² |
 | `logits` | Host logits readback (llm.logits on): at T=0 every returned row's argmax is the device's token, the top-k matches llama.cpp, greedy text is unchanged | — not applicable |
 | `decision` | Decision answers (choice, score, noul probabilities) vs llama.cpp on the same prompts | — not applicable |
 

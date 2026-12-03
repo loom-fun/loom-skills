@@ -161,7 +161,7 @@ GATES = [
     ("spec", "Speculative decoding on gives exactly the output of speculative decoding off"),
     ("agent", "Multi-turn tool-calling loop: exact prompt rendering, history reuse, valid tool calls, output vs llama.cpp"),
     ("agent_think_off", "The tool-calling loop with thinking off"),
-    ("sampling", "temperature, top_k and seed behave as specified; first-token distribution matches llama.cpp"),
+    ("sampling", "temperature, top_k and seed behave as specified (and min_p and the presence / frequency / repeat penalties, in packages that have them); first-token distribution matches llama.cpp"),
     ("logits", "Host logits readback (llm.logits on): at T=0 every returned row's argmax is the device's token, the top-k matches llama.cpp, greedy text is unchanged"),
     ("decision", "Decision answers (choice, score, noul probabilities) vs llama.cpp on the same prompts"),
 ]
@@ -519,7 +519,9 @@ def derive_features(model, cfg, kind, execution, srcs, spec, upstream=None):
         v = srcs.get("vision")
         f["image_input"] = ({"status": "yes", "value": {"projector": v["file"]}} if v and cfg.get("vision")
                             else lacks(upstream.get("vision")))
-        f["sampling"] = dict(unknown)   # proven by the sampling gate (evidence)
+        f["sampling"] = dict(unknown)   # proven by the sampling gate (evidence); the fields the controller implements, when the build records them
+        if cfg.get("sampling_options"):
+            f["sampling"]["value"] = {"options": list(cfg["sampling_options"])}
         mt = execution.get("max_tokens")
         f["max_output_tokens"] = {"status": "yes", "value": {"max_tokens": mt}} if mt else dict(unknown)
     audio = any(s.get("kind") in ("asr", "tts", "audio", "speech") for s in model.get("services", {}).values())
@@ -538,7 +540,8 @@ def with_gate_features(feats, kind, gates):
     feats = {k: dict(v) for k, v in feats.items()}
     sg = gates.get("sampling")
     if kind == "chat" and sg:
-        feats["sampling"] = {"status": "yes" if sg["status"] == "pass" else "no", "value": None}
+        v = (feats.get("sampling") or {}).get("value")
+        feats["sampling"] = {"status": "yes" if sg["status"] == "pass" else "no", "value": v if sg["status"] == "pass" else None}
     return feats
 
 
