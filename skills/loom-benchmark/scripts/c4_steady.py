@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 
-from bench_common import acceptance_between, server_draft_counters, stream, thinking_extra
+from bench_common import SAMPLING_PROFILES, acceptance_between, sampling_extra, server_draft_counters, stream, thinking_extra
 
 ap = argparse.ArgumentParser()
 ap.add_argument("url")
@@ -28,11 +28,18 @@ ap.add_argument("--log", default="perf_log.jsonl")
 ap.add_argument("--reverted", action="store_true")
 ap.add_argument("--thinking", default="off", choices=["off", "on", "template"],
                 help="chat_template_kwargs.enable_thinking sent to the server (perf.py's flag; template: send nothing)")
+ap.add_argument("--temperature", type=float, default=None)
+ap.add_argument("--top-p", type=float, default=None)
+ap.add_argument("--top-k", type=int, default=None)
+ap.add_argument("--seed", type=int, default=None)
+ap.add_argument("--sampling-profile", choices=sorted(SAMPLING_PROFILES), default=None)
 ap.add_argument("--warmup-passes", type=int, default=6,
                 help="at most this many untimed warm-up passes (0: none); stops after --warmup-min passes once two successive passes agree within --warmup-tol")
 ap.add_argument("--warmup-min", type=int, default=3, help="a cold server can read the same slow rate twice before it speeds up")
 ap.add_argument("--warmup-tol", type=float, default=0.10)
 a = ap.parse_args()
+SAMP = sampling_extra(a.temperature, a.top_p, a.top_k, a.seed, a.sampling_profile)
+EXTRA = {**thinking_extra(a.thinking), **SAMP}
 def one_pass():
     """N concurrent streams; (agg_tps, window_s, tokens per stream, events per stream, acceptance), or exits 1 with the reason."""
     events = [[] for _ in range(a.n)]
@@ -42,7 +49,7 @@ def one_pass():
     def run(i):
         try:
             r = stream(a.url, a.model, [{"role": "user", "content": f"[{time.time()} {i}] Write a very long, detailed essay about the history of lighthouses."}],
-                       a.max_tokens, extra=thinking_extra(a.thinking), on_token=events[i].append)
+                       a.max_tokens, extra=EXTRA, on_token=events[i].append)
         except Exception as e:  # noqa: BLE001  (e.g. requests' ChunkedEncodingError: the stream broke)
             errors[i] = f"{type(e).__name__}: {e}"[:300]
             return
@@ -74,7 +81,7 @@ def one_pass():
 # model that reads weights on demand such as a per-layer-embedding table, a cold page cache on a slow disk: DevLab
 # 4-stream decode read 4 tok/s for two passes, then 65); a median of three timed runs without it reported the cold number.
 # Every warm-up pass's rate is logged ("warmup_agg_tps"): a server that stays slow shows it, nothing is dropped.
-stream(a.url, a.model, [{"role": "user", "content": "Say hi."}], 8)
+stream(a.url, a.model, [{"role": "user", "content": "Say hi."}], 8, extra=EXTRA)
 warm = []
 for _ in range(a.warmup_passes):
     warm.append(round(one_pass()[0], 1))

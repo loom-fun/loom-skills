@@ -787,6 +787,15 @@ gufo_up() {   # gufo_up on|off: Gufo's OpenAI server (gufo serve llm) in its rel
 }
 TH=$(q "print(j.get('thinking') or 'off')")   # chat_template_kwargs.enable_thinking sent to both engines
 echo "thinking: $TH (sent to both engines)"
+# Optional explicit sampling from job/experiment "sampling": {"temperature", "top_p", "top_k", "seed", "profile"}
+# Exported as LOOM_PERF_* so ab_decode.py, perf.py, c4_steady.py and profile_requests.py all send identical explicit sampling.
+eval "$(q "
+s = j.get('sampling') or e.get('sampling') or {}
+for k, ev in (('temperature', 'LOOM_PERF_TEMPERATURE'), ('top_p', 'LOOM_PERF_TOP_P'), ('top_k', 'LOOM_PERF_TOP_K'), ('seed', 'LOOM_PERF_SEED'), ('profile', 'LOOM_PERF_SAMPLING_PROFILE')):
+    if s.get(k) is not None:
+        print(f'export {ev}={s[k]!r}')
+")"
+[ -n "${LOOM_PERF_TEMPERATURE:-}${LOOM_PERF_SAMPLING_PROFILE:-}" ] && echo "sampling: profile=${LOOM_PERF_SAMPLING_PROFILE:-custom} temp=${LOOM_PERF_TEMPERATURE:-} top_p=${LOOM_PERF_TOP_P:-} top_k=${LOOM_PERF_TOP_K:-} seed=${LOOM_PERF_SEED:-}"
 declare -A res
 if [ "${POWER_LOG:-0}" = 1 ]; then   # local evidence of the power mode: package W and GPU clock through every step
   hw=$(ls -d /sys/class/drm/card*/device/hwmon/hwmon* 2>/dev/null | while read -r h; do [ "$(cat "$h/name" 2>/dev/null)" = amdgpu ] && [ -e "$h/freq1_input" ] && echo "$h"; done | head -1)
