@@ -396,7 +396,12 @@ def main():
                     # can't tell, so the unclosed rebuild is an alternative too.
                     alts.append(P.raw_from_chat(m, False, thinking, prompt))
                 if m.get("tool_calls"):
-                    alts += escaped_alternatives(P, raw, u["completion_tokens"], overheads or (0, 1))   # the model may have written \\uXXXX in its arguments
+                    alts += escaped_alternatives(P, raw, u["completion_tokens"], overheads or (0, 1))
+                    esc_text = ascii_escaped_calls(raw, P.chat.get("call_marker") or "")
+                    if esc_text != raw:   # the numbers behind the choice, for a turn whose arguments hold non-ASCII text
+                        rec["escaped_spelling"] = {"completion_tokens": u["completion_tokens"], "raw_tokens": len(P.ids(raw)),
+                                                   "escaped_tokens": len(P.ids(esc_text)), "overheads": sorted(overheads),
+                                                   "offered": bool(alts and alts[-1] == esc_text)}   # the model may have written \\uXXXX in its arguments
                 gp, plain = P.chat.get("generation_prompt", ""), P.chat.get("generation_prompt_plain", "")
                 on = P.chat.get("thinking_default") if thinking is None else thinking
                 block = plain[len(gp):] if plain.startswith(gp) else ""
