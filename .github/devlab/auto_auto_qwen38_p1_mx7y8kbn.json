@@ -1,0 +1,141 @@
+{
+  "_comment": "Overnight Stage-1 DevLab perf screen (3-pair ABBA short+long+c4, relative deltas only) vs loom-fun/unsloth-Qwen3.8-Flash-Next-loom@93d2bc98bcb2d770c241d26bbed4f7a355b8af38. HF_TOKEN stripped & asserted unset.",
+  "runner": "strix",
+  "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom",
+  "sdk": "0.3.0",
+  "memory_bytes": 55000000000,
+  "kit": null,
+  "carried": true,
+  "llamacpp": "b1394",
+  "llama_spec": "--spec-type draft-dspark --spec-draft-model {drafter} --spec-draft-n-max 3 -ngld 99",
+  "jobs": [
+    {
+      "name": "sab-screen-decshort-rc2c-pfa-dflash2-v2-abba",
+      "runner": "strix",
+      "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom",
+      "sdk": "0.3.0",
+      "memory_bytes": 55000000000,
+      "kit": null,
+      "carried": true,
+      "paired_seeds": true,
+      "pool_backing": "fixed",
+      "serve_args": [
+        "--pool_backing=fixed"
+      ],
+      "llamacpp": "b1394",
+      "llama_spec": "--spec-type draft-dspark --spec-draft-model {drafter} --spec-draft-n-max 3 -ngld 99",
+      "variants": [
+        {
+          "name": "fun",
+          "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom@93d2bc98bcb2d770c241d26bbed4f7a355b8af38",
+          "sdk": "0.3.0"
+        },
+        {
+          "name": "staging",
+          "card": "sawansri/inkling2-loom-candidates@40d7d0422baa1aca10f1df7d035ebad08eea3c6b",
+          "sdk": "0.3.0"
+        },
+        {
+          "name": "funnd",
+          "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom@93d2bc98bcb2d770c241d26bbed4f7a355b8af38",
+          "sdk": "0.3.0",
+          "execution": {
+            "draft_depth": 0
+          }
+        },
+        {
+          "name": "stagingnd",
+          "card": "sawansri/inkling2-loom-candidates@40d7d0422baa1aca10f1df7d035ebad08eea3c6b",
+          "sdk": "0.3.0",
+          "execution": {
+            "draft_depth": 0
+          }
+        }
+      ],
+      "steps": [
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:staging:1",
+        "perf:fun:1",
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:staging:1",
+        "perf:fun:1",
+        "perf:staging:1:long",
+        "perf:fun:1:long",
+        "perf:fun:1:long",
+        "perf:staging:1:long",
+        "perf:staging:1:long",
+        "perf:fun:1:long",
+        "c4:funnd",
+        "c4:stagingnd",
+        "c4:stagingnd",
+        "c4:funnd"
+      ]
+    },
+    {
+      "name": "sab-screen-decshort-dflash2-q8-r2",
+      "runner": "strix",
+      "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom",
+      "sdk": "0.3.0",
+      "memory_bytes": 55000000000,
+      "kit": null,
+      "carried": true,
+      "paired_seeds": true,
+      "pool_backing": "fixed",
+      "serve_args": [
+        "--pool_backing=fixed"
+      ],
+      "llamacpp": "b1394",
+      "llama_spec": "--spec-type draft-dspark --spec-draft-model {drafter} --spec-draft-n-max 3 -ngld 99",
+      "variants": [
+        {
+          "name": "fun",
+          "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom@93d2bc98bcb2d770c241d26bbed4f7a355b8af38",
+          "sdk": "0.3.0"
+        },
+        {
+          "name": "staging",
+          "card": "sawansri/inkling2-loom-candidates@fd26902c3c3e0482116999c21a72b8a9d99ebec8",
+          "sdk": "0.3.0"
+        },
+        {
+          "name": "funnd",
+          "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom@93d2bc98bcb2d770c241d26bbed4f7a355b8af38",
+          "sdk": "0.3.0",
+          "execution": {
+            "draft_depth": 0
+          }
+        },
+        {
+          "name": "stagingnd",
+          "card": "sawansri/inkling2-loom-candidates@fd26902c3c3e0482116999c21a72b8a9d99ebec8",
+          "sdk": "0.3.0",
+          "execution": {
+            "draft_depth": 0
+          }
+        }
+      ],
+      "steps": [
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:staging:1",
+        "perf:fun:1",
+        "perf:fun:1",
+        "perf:staging:1",
+        "perf:staging:1",
+        "perf:fun:1",
+        "perf:staging:1:long",
+        "perf:fun:1:long",
+        "perf:fun:1:long",
+        "perf:staging:1:long",
+        "perf:staging:1:long",
+        "perf:fun:1:long",
+        "c4:funnd",
+        "c4:stagingnd",
+        "c4:stagingnd",
+        "c4:funnd"
+      ]
+    }
+  ]
+}
