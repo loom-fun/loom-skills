@@ -40,6 +40,35 @@ class ProfileStats(unittest.TestCase):
             self.assertEqual(out['wall_ms'], 15000)
             self.assertTrue(out['includes_warmup'])
 
+    def test_long_prefill_and_streams4_32k_stats(self):
+        with tempfile.TemporaryDirectory() as work:
+            log = os.path.join(work, 'serve.log')
+            with open(log, 'w') as stream:
+                stream.write(LOG)
+            for sc, data, exp_toks, exp_wall in (
+                ('pf256k', {'scenario': 'pf256k', 'sampling': {'temperature': 0.0},
+                            'requests': [{'prompt_tokens': 256178, 'completion_tokens': 2, 'ttft_s': 200.0, 'total_s': 200.1}]},
+                 256178, 200000.0),
+                ('dec256k', {'scenario': 'dec256k',
+                             'requests': [{'prompt_tokens': 256178, 'completion_tokens': 400, 'ttft_s': 200.0, 'total_s': 212.0}]},
+                 400, 212000.0),
+                ('streams4_32k', {'scenario': 'streams4_32k', 'wall_s': 95.0, 'agg_tps': 64.2, 'window_s': 24.5,
+                                  'requests': [{'prompt_tokens': 33372, 'completion_tokens': 400, 'ttft_s': 70.0, 'total_s': 95.0}] * 4},
+                 1600, 95000.0),
+            ):
+                req = os.path.join(work, f'{sc}.req.json')
+                res = os.path.join(work, f'{sc}.out.json')
+                with open(req, 'w') as stream:
+                    json.dump(data, stream)
+                with patch.object(sys, 'argv', ['profile_stats.py', log, req, '--json', res]), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    P.main()
+                out = json.load(open(res))
+                self.assertEqual(out['tokens'], exp_toks, sc)
+                self.assertAlmostEqual(out['wall_ms'], exp_wall, places=1, msg=sc)
+                if sc == 'streams4_32k':
+                    self.assertEqual(out['agg_tps'], 64.2)
+
     def test_families_shipped(self):
         fams = json.load(open(os.path.join(HERE, "..", "skills", "loom-benchmark", "scripts", "profile_families.json")))
         self.assertEqual(P.family("g_gemm_mxfp4s_store_f8_m256_rdna4", fams), "GEMM store (fp8)")
