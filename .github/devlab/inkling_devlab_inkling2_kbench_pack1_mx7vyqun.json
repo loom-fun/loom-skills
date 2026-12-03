@@ -1,0 +1,40 @@
+{
+  "card": "loom-fun/unsloth-Inkling-2-Mini-loom",
+  "memory_bytes": "64G",
+  "jobs": [
+    {
+      "name": "kbench-pack1-j1",
+      "runner": "strix",
+      "card": "loom-fun/unsloth-Inkling-2-Mini-loom",
+      "kit": null,
+      "carried": true,
+      "variants": [
+        {
+          "name": "base",
+          "sdk": "0.3.0",
+          "card": "loom-fun/unsloth-Inkling-2-Mini-loom@2cc79ed41e8e71578d543967a56356b977fe3274"
+        }
+      ],
+      "steps": [
+        "kbench:base:batch_1.json"
+      ]
+    },
+    {
+      "name": "kbench-pack1-j2",
+      "runner": "strix",
+      "card": "loom-fun/unsloth-Inkling-2-Mini-loom",
+      "kit": null,
+      "carried": true,
+      "variants": [
+        {
+          "name": "base",
+          "sdk": "0.3.0",
+          "card": "loom-fun/unsloth-Inkling-2-Mini-loom@2cc79ed41e8e71578d543967a56356b977fe3274"
+        }
+      ],
+      "steps": [
+        "kbench:base:batch_2.json"
+      ]
+    }
+  ]
+}

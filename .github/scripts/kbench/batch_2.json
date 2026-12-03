@@ -1,0 +1,61 @@
+[
+  {
+    "label": "kb-a8r4-dense-kvg",
+    "card": "sawansri/inkling2-loom-candidates@90dbcf07803cf6440429db03bcaa25ebc30c60b0",
+    "kernelName": "g_gemm_q8_0_store_m256_kvg_p64",
+    "shapes": [
+      "t4096_k2304",
+      "t8192_k2304"
+    ],
+    "owner": "lead"
+  },
+  {
+    "label": "kb-a8r3-f16-ctl-msgs",
+    "card": "sawansri/inkling2-loom-candidates@4ef64be6425071ff30d8dae70b1cd552c0336a01",
+    "kernelName": "g_ink_ctrl_apply_norm_f16_persist",
+    "shapes": [
+      "t4096",
+      "t8192"
+    ],
+    "owner": "lead"
+  },
+  {
+    "label": "kb-a8r1-swa-dec-nomod",
+    "card": "sawansri/inkling2-loom-candidates@2276c470ac12320a8d02f673e4667ec3700d0644",
+    "kernelName": "g_ink_attn_split_swa_span",
+    "shapes": [
+      "t4_w1024",
+      "t8_w1024"
+    ],
+    "owner": "lead"
+  },
+  {
+    "label": "kb-a2r18-swiglu-chk4",
+    "card": "sawansri/inkling2-loom-candidates@04d14430f64ef609ba3f4610eecc7f3297669315",
+    "kernelName": "g_dfl_add_norm_q8",
+    "shapes": [
+      "t8_k2304"
+    ],
+    "owner": "own"
+  },
+  {
+    "label": "kb-a4r18-q8-rowquad",
+    "card": "sawansri/inkling2-loom-candidates@249305d7af25ff636eb08c1b8da547fa84703f14",
+    "kernelName": "g_mv_q8_0_k2304_pair_t8_q8_r4",
+    "shapes": [
+      "t4_k2304",
+      "t8_k2304"
+    ],
+    "owner": "own"
+  },
+  {
+    "label": "kb-a4r19-swa-fused-s4",
+    "card": "sawansri/inkling2-loom-candidates@c31ba20e789533129514223ffdaa6a761f3e82a4",
+    "kernelName": "g_ink_attn_swa_fused",
+    "shapes": [
+      "t4_w1024",
+      "t8_w1024"
+    ],
+    "owner": "own"
+  }
+]
