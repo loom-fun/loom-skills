@@ -31,7 +31,7 @@ class Args:
 
 @unittest.skipIf(sc is None, "sampling_check needs requests")
 class RepeatReference(unittest.TestCase):
-    def run_with(self, by_value, plain, loom_by_value, loom_plain, prompt=20, top=None):
+    def run_with(self, by_value, plain, loom_by_value, loom_plain, prompt=20, top=None, pen=None):
         """by_value: the reference's tokens per repeat_penalty; loom_by_value: Loom's text per value."""
         asked = []
 
@@ -44,11 +44,19 @@ class RepeatReference(unittest.TestCase):
         def ask(value):
             asked.append(value)
             return loom_by_value[value]
+        self.pen_bodies = []
+
+        def fake_completion(url, body, pkg=None, salt=""):   # the penalized log-probs request: {id: prob} or pending
+            self.pen_bodies.append(body)
+            if pen == "pending":
+                return {"_pending": True}
+            return {"completion_probabilities": [{"top_probs": [{"id": t, "prob": p} for t, p in (pen or {}).items()]}]}
         old, sc.llama_greedy = sc.llama_greedy, fake
+        old_c, sc.llama_completion = sc.llama_completion, fake_completion
         try:
             checks = sc.repeat_reference(Args(), Pkg(), list(range(prompt)), ask, loom_plain)
         finally:
-            sc.llama_greedy = old
+            sc.llama_greedy, sc.llama_completion = old, old_c
         self.asked = asked
         return dict(checks)
 
@@ -93,6 +101,34 @@ class RepeatReference(unittest.TestCase):
         # Loom's token 512 is not listed; listed 51 decodes to a prefix of it ("w51" of "w512"): no allowance
         c = self.run_with({2.0: [1, 50, 2]}, [1, 1, 1], {2.0: "w1 w512 w2 "}, "w1 w1 w1 ", top={1: [(50, -3.3), (51, -3.4)]})
         self.assertIn(False, c.values())
+
+    PEN = {2.0: [1, 5, 2]}   # the reference takes 5 (in the window: a repeat), Loom 51
+
+    def test_penalized_near_tie_passes(self):
+        # probs 0.30 vs 0.20: gap ln(1.5) = 0.41 nats < NEAR_TIE
+        c = self.run_with(self.PEN, [1, 1, 1], {2.0: "w1 w51 w2 "}, "w1 w1 w1 ", pen={5: 0.30, 51: 0.20})
+        self.assertTrue(all(c.values()))
+        self.assertFalse([k for k in c if "== reference" in k])
+        (b,) = self.pen_bodies
+        self.assertEqual((b["prompt"], b["n_predict"], b["post_sampling_probs"], b["samplers"], b["temperature"], b["top_k"], b["repeat_penalty"]),
+                         (list(range(20)) + [1], 1, True, ["penalties", "temperature"], 1.0, 0, 2.0))
+
+    def test_penalized_large_gap_fails(self):
+        c = self.run_with(self.PEN, [1, 1, 1], {2.0: "w1 w51 w2 "}, "w1 w1 w1 ", pen={5: 0.60, 51: 0.05})
+        self.assertIn(False, c.values())
+
+    def test_penalized_token_not_listed_fails(self):
+        c = self.run_with(self.PEN, [1, 1, 1], {2.0: "w1 w51 w2 "}, "w1 w1 w1 ", pen={5: 0.30})
+        self.assertIn(False, c.values())
+
+    def test_penalized_pending_skips_after_one_request(self):
+        c = self.run_with(self.PEN, [1, 1, 1], {2.0: "w1 w51 w2 "}, "w1 w1 w1 ", pen="pending")
+        self.assertEqual(c, {})
+        self.assertEqual(len(self.pen_bodies), 1)
+
+    def test_agreement_asks_nothing_more(self):
+        self.run_with({2.0: [1, 2, 9]}, [1, 1, 1], {2.0: "w1 w2 "}, "w1 w1 w1 ")
+        self.assertEqual(self.pen_bodies, [])
 
     def test_truncated_lists_get_no_allowance(self):
         c = self.run_with({2.0: [1, 50, 2]}, [1, 1, 1], {2.0: "w1 w51 w2 "}, "w1 w1 w1 ", top={})
