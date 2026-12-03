@@ -1,5 +1,5 @@
 {
- "_comment": "R9700 A/B of 0d4b46eb1ec91477be25438f0aa30f3ba0910169 (fun) against 30547516fc0ebffb5ca6ec838b59d2f075102733 (staging) (ab_jobs.py --base-ref/--head-ref): each variant carries its ref's serving settings. Does not fit: none",
+ "_comment": "R9700 A/B of 0d4b46eb1ec91477be25438f0aa30f3ba0910169 (fun) against ada19edd46ec6bf28299eb9ae60a903613fd7c52 (staging) (ab_jobs.py --base-ref/--head-ref): each variant carries its ref's serving settings. Does not fit: none",
  "runner": "r9700",
  "memory_bytes": 34000000000,
  "llama_spec": "matched",
@@ -17,7 +17,7 @@
     {
      "name": "staging",
      "build": {},
-     "ref": "30547516fc0ebffb5ca6ec838b59d2f075102733",
+     "ref": "ada19edd46ec6bf28299eb9ae60a903613fd7c52",
      "cap_pool": 258048
     }
    ],
