@@ -33,10 +33,10 @@ import requests
 from bench_common import Package, llama_greedy, near_tie, near_tie_at, text_divergence, top_logprobs
 
 TOOLS = [
-    {"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city (m\u00e9t\u00e9o \u5929\u6c17) \u2014 in \u00b0C.",
+    {"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city (e.g. Z\u00fcrich, \u6771\u4eac) \u2014 in \u00b0C.",
      "parameters": {"type": "object", "properties": {"city": {"type": "string", "description": "City name"}},
                     "required": ["city"]}}},
-    {"type": "function", "function": {"name": "calculator", "description": "Evaluate an arithmetic expression (calcul \u2014 ASCII operators only).",
+    {"type": "function", "function": {"name": "calculator", "description": "Evaluate an arithmetic expression, e.g. (24 - 12) \u00d7 3.5 \u2014 use * for \u00d7.",
      "parameters": {"type": "object", "properties": {"expression": {"type": "string"}}, "required": ["expression"]}}},
 ]
 WEATHER = {"paris": {"temp_c": 18, "sky": "sunny"}, "tokyo": {"temp_c": 24, "sky": "cloudy"},
@@ -169,6 +169,18 @@ def ascii_escaped_calls(raw, marker):
     tail = "".join(c if ord(c) < 128 else "".join("\\u%04x" % u for u in
                    (struct.unpack("<%dH" % (len(c.encode("utf-16-le")) // 2), c.encode("utf-16-le")))) for c in raw[start:])
     return raw[:start] + tail
+
+
+def escaped_alternatives(P, raw, completion_tokens):
+    """The ASCII-escaped spelling of RAW's tool calls, as a list for choose_rebuild, only when it can be what Loom generated: its token
+    count equals the completion_tokens Loom reports (one less when the stop token is not counted in the text). The golden is cut at
+    Loom's completion_tokens and text_divergence compares only the overlap, so a longer spelling would hide a divergence of a reply
+    that really wrote the decoded characters (it is shorter in tokens)."""
+    escaped = ascii_escaped_calls(raw, P.chat.get("call_marker") or "")
+    if escaped == raw:
+        return []
+    n = len(P.ids(escaped))
+    return [escaped] if n in (completion_tokens, completion_tokens - 1) else []
 
 
 def history_edits(hist, prompt):
@@ -382,9 +394,8 @@ def main():
                     # (EOS before the think close; small thinking models do under greedy). The parsed message
                     # can't tell, so the unclosed rebuild is an alternative too.
                     alts.append(P.raw_from_chat(m, False, thinking, prompt))
-                escaped = ascii_escaped_calls(raw, P.chat.get("call_marker") or "")
-                if escaped != raw and m.get("tool_calls"):
-                    alts += [escaped]   # the model may have written \\uXXXX in its call arguments
+                if m.get("tool_calls"):
+                    alts += escaped_alternatives(P, raw, u["completion_tokens"])   # the model may have written \\uXXXX in its arguments
                 gp, plain = P.chat.get("generation_prompt", ""), P.chat.get("generation_prompt_plain", "")
                 on = P.chat.get("thinking_default") if thinking is None else thinking
                 block = plain[len(gp):] if plain.startswith(gp) else ""
@@ -467,7 +478,7 @@ def main():
     scripted = [{"role": "system", "content": "You are a helpful assistant. Use the tools when they help."},
                 {"role": "user", "content": "Weather in Z\u00fcrich, then (24 - 12) \u00d7 3.5?"},
                 {"role": "assistant", "content": "", "tool_calls": [
-                    {"id": "call_0", "type": "function", "function": {"name": "get_weather", "arguments": json.dumps({"city": "Z\u00fcrich"})}},
+                    {"id": "call_0", "type": "function", "function": {"name": "get_weather", "arguments": json.dumps({"city": "Z\u00fcrich", "tags": ["Z\u00fcrich", {"k": "\u6771\u4eac"}]})}},
                     {"id": "call_1", "type": "function", "function": {
                         "name": "calculator", "arguments": json.dumps({"expression": "(24 - 12) \u00d7 3.5 \u2014 \u6771\u4eac \U0001f600"})}}]},
                 {"role": "tool", "tool_call_id": "call_0", "content": "18 \u00b0C"},
