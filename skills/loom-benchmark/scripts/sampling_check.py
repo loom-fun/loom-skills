@@ -166,6 +166,9 @@ def penalized_tie(a, P, rids, loom_text, llama_gen, at, value):
     cp = r.get("completion_probabilities") or []
     probs = {t["id"]: t["prob"] for t in (cp[0].get("top_probs") or [])} if cp else {}
     if probs.get(llama_gen[at], 0) <= 0 or probs.get(loom, 0) <= 0:
+        top = sorted(probs.items(), key=lambda kv: -kv[1])[:5]
+        print(f"     note: penalized log-probs at token {at}: reference token {llama_gen[at]} p={probs.get(llama_gen[at])}, "
+              f"loom token {loom} p={probs.get(loom)}, {len(probs)} listed, top {top}, error {r.get('error', '')!r}")
         return None, False
     return math.log(probs[llama_gen[at]]) - math.log(probs[loom]), False
 
