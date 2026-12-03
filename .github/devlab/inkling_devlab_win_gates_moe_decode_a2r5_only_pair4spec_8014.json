@@ -1,0 +1,30 @@
+{
+  "card": "sawansri/inkling2-loom-candidates@18c27fb0aca2314821dddf25e639447c781a2eb1",
+  "memory_bytes": "64G",
+  "llamacpp": "b1394",
+  "llama_spec": "--draft-max 3",
+  "jobs": [
+    {
+      "name": "win-gates-moe-decode-a2r5-only-pair4spec",
+      "runner": "strix",
+      "card": "sawansri/inkling2-loom-candidates@18c27fb0aca2314821dddf25e639447c781a2eb1",
+      "kit": null,
+      "carried": true,
+      "llamacpp": "b1394",
+      "llama_spec": "--draft-max 3",
+      "variants": [
+        {
+          "name": "staging",
+          "sdk": "0.3.0",
+          "card": "sawansri/inkling2-loom-candidates@18c27fb0aca2314821dddf25e639447c781a2eb1"
+        }
+      ],
+      "steps": [
+        "func:staging",
+        "gates:staging:full",
+        "determinism:staging:4:5",
+        "pairs:staging:3"
+      ]
+    }
+  ]
+}
