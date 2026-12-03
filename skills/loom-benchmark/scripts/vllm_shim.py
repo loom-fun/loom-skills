@@ -10,7 +10,11 @@ shim covers every gate with no change to them. It serves the subset the gates us
   GET  /props             {"engine", "version", "checkpoint", "revision", "dtype", "quantization"}: what the card states
   POST /completion        prompt = list of token ids, or {"prompt_string", "multimodal_data": [base64 images]}
                           (vision_golden.py; "<__media__>" marks the image, replaced by IMAGE_PLACEHOLDER);
-                          n_predict, n_probs, temperature 0 (greedy: anything else is refused), return_tokens.
+                          n_predict, n_probs, temperature 0 (greedy: anything else is refused), return_tokens;
+                          repeat_penalty while the prompt ids and n_predict fit llama.cpp's 64-token window (vLLM's
+                          repetition_penalty, the same divide / multiply, covers the whole sequence). presence /
+                          frequency penalties and min_p are refused: vLLM counts only generated tokens, llama.cpp the
+                          prompt too, so an answer would be another engine's semantics.
                           Answer: {"content", "tokens", "completion_probabilities": [{"id","token","logprob",
                           "top_logprobs": [{"id","token","logprob"}]}], "tokens_evaluated", "timings": {"prompt_n"}}
   A `_micro_batch` request (llama.cpp's decode-kernel view through a slot cache) has no vLLM equivalent: answered with
@@ -31,6 +35,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 MARKER = "<__media__>"
 # Qwen-VL family: what vLLM's processor expands into the image tokens. A package of another family overrides it.
 IMAGE_PLACEHOLDER = "<|vision_start|><|image_pad|><|vision_end|>"
+PENALTY_LAST_N = 64   # llama.cpp's penalty window; vLLM's repetition_penalty covers the whole sequence
 
 
 def completion_response(token_ids, logprobs, text, n_probs, prompt_n, token_text=None):
@@ -53,6 +58,10 @@ def parse_request(body, placeholder=IMAGE_PLACEHOLDER):
     if body.get("temperature", 0) not in (0, 0.0, None):
         raise ValueError("references are greedy: temperature must be 0")
     n_predict, n_probs = int(body.get("n_predict", 64)), int(body.get("n_probs", 0))
+    for k in ("presence_penalty", "frequency_penalty", "min_p"):
+        if body.get(k) not in (0, 0.0, None):
+            raise ValueError(f"{k} is refused: vLLM counts only generated tokens, llama.cpp the prompt too")
+    repeat = float(body.get("repeat_penalty") or 1.0)
     prompt = body.get("prompt")
     images = []
     if isinstance(prompt, list):
@@ -67,6 +76,10 @@ def parse_request(body, placeholder=IMAGE_PLACEHOLDER):
         eng = {"prompt": prompt}
     else:
         raise ValueError("prompt must be token ids, a string or {prompt_string, multimodal_data}")
+    if repeat != 1.0:
+        if not isinstance(prompt, list) or len(prompt) + n_predict > PENALTY_LAST_N:
+            raise ValueError(f"repeat_penalty only when the prompt ids and n_predict fit llama.cpp's {PENALTY_LAST_N}-token window")
+        eng["_repetition_penalty"] = repeat
     return eng, images, n_predict, n_probs
 
 
@@ -103,7 +116,9 @@ class VllmEngine:
 
     def generate(self, eng_prompt, images, n_predict, n_probs):
         from vllm import SamplingParams
-        sp = SamplingParams(temperature=0, max_tokens=n_predict, logprobs=max(n_probs, 1), seed=0)
+        eng_prompt = dict(eng_prompt)
+        repeat = eng_prompt.pop("_repetition_penalty", 1.0)
+        sp = SamplingParams(temperature=0, max_tokens=n_predict, logprobs=max(n_probs, 1), seed=0, repetition_penalty=repeat)
         if images:
             from PIL import Image
             eng_prompt = dict(eng_prompt, multi_modal_data={"image": [Image.open(io.BytesIO(b)).convert("RGB") for b in images]})

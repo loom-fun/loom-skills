@@ -58,6 +58,17 @@ class Mapping(unittest.TestCase):
         with self.assertRaises(ValueError):
             vs.parse_request({"prompt": [1], "temperature": 0.7})
 
+    def test_penalties(self):
+        neutral = {"prompt": [1, 2], "n_predict": 4, "presence_penalty": 0.0, "frequency_penalty": 0.0, "repeat_penalty": 1.0, "min_p": 0.0}
+        self.assertEqual(vs.parse_request(neutral)[0], {"prompt_token_ids": [1, 2]})
+        for k, v in (("presence_penalty", 1.5), ("frequency_penalty", 0.5), ("min_p", 0.05)):
+            with self.assertRaises(ValueError):
+                vs.parse_request(dict(neutral, **{k: v}))
+        eng = vs.parse_request(dict(neutral, repeat_penalty=1.5, n_predict=62))[0]
+        self.assertEqual(eng["_repetition_penalty"], 1.5)
+        with self.assertRaises(ValueError):   # past llama.cpp's 64-token window the engines' windows differ
+            vs.parse_request(dict(neutral, repeat_penalty=1.5, n_predict=63))
+
 
 @need_bc
 class Server(unittest.TestCase):

@@ -6,11 +6,13 @@ Checks, on one short prompt with thinking off when the template allows it:
   3. the empirical first-token distribution at temperature 1 (N draws, distinct seeds) matches
      llama.cpp's probabilities for the same prompt ids (total-variation distance), when --llama is given;
   4. penalties and min_p (loom-skills#1797): neutral values (presence 0, frequency 0, repeat 1, min_p 0) == greedy;
-     min_p 1 at temperature 1 == greedy; out-of-range values are refused with HTTP 400; presence / frequency / repeat
-     change a repetitive greedy completion and reproduce; with --llama, the penalized greedy completion (presence +
-     frequency) follows llama.cpp's token for token up to a near tie of the penalized logits (computed from llama.cpp's
-     own top log-probs and the window counts), and with draws, the first-token distribution under presence + repeat
-     penalties matches llama.cpp's post-sampling probabilities.
+     min_p 1 at temperature 1 == greedy; out-of-range values are refused with HTTP 400; presence + frequency change a
+     repetitive greedy completion and reproduce; with --llama, the penalized greedy completion (presence + frequency)
+     follows llama.cpp's token for token up to a near tie of the penalized logits (computed from llama.cpp's own top
+     log-probs and the window counts), repeat 1.5 follows the reference exactly inside the 64-token window and changes
+     the completion when the reference's changes (without --llama: it must change it), and with draws, the first-token
+     distribution under presence + repeat penalties matches llama.cpp's post-sampling probabilities. A vLLM reference
+     (safetensors packages) has repeat only: its presence / frequency count generated tokens alone and it samples nothing.
 
 usage: sampling_check.py PKG LOOM_URL [--llama URL] [--draws 200]
   --draws 0: checks 1-2 only (gates.sh LEVEL=dev); --llama then only decides whether check 2's
@@ -23,7 +25,7 @@ import sys
 
 import requests
 
-from bench_common import Package, llama_completion, llama_greedy
+from bench_common import Package, llama_completion, llama_greedy, reference_identity
 
 PROMPT = "Pick a random fruit: apple, banana, cherry or grape. Answer with just the fruit name in lowercase."
 REPEAT_PROMPT = "Write the word apple twenty times, separated by spaces, and nothing else."
@@ -107,23 +109,56 @@ def penalty_checks(a, P, ask, msgs, extra, thinking, greedy):
     pen_repeat = ask_repeat(**pen)
     checks.append(("penalties change a repetitive greedy completion", pen_repeat != plain_repeat))
     checks.append(("penalized greedy reproduces", ask_repeat(**pen) == pen_repeat))
-    checks.append(("repeat_penalty changes a repetitive greedy completion", ask_repeat(repeat_penalty=1.5) != plain_repeat))
-    if a.llama:
-        rids = P.ids(P.render_messages(rmsgs, None, thinking))
-        lr, lgen, lcp = llama_greedy(a.llama, rids, 48, P, n_probs=20, **pen)
-        if lr.get("_pending"):   # deferred (LLAMA_DEFER): the re-run compares from the cache
-            print("SKIP penalized greedy == llama.cpp: llama.cpp's answer is pending")
-            return checks
-        at, gap = penalized_divergence(P, rids, pen_repeat, lgen, lcp, pen["presence_penalty"], pen["frequency_penalty"])
-        if not lgen:
-            checks.append(("penalized greedy == llama.cpp (llama.cpp returned no tokens)", False))
-        elif at == len(lgen):
-            checks.append((f"penalized greedy == llama.cpp ({at} tokens)", True))
-        elif gap is not None and gap < NEAR_TIE:
-            print(f"OK   penalized greedy == llama.cpp for {at} tokens, then a near tie of the penalized logits ({gap:.2f} nats)")
-        else:
-            checks.append((f"penalized greedy == llama.cpp (differs at token {at} of {len(lgen)}, penalized gap "
-                           f"{'unknown' if gap is None else f'{gap:.2f} nats'}): loom {pen_repeat[:80]!r}", False))
+    repeat = ask_repeat(repeat_penalty=1.5)
+    if not a.llama:
+        checks.append(("repeat_penalty changes a repetitive greedy completion", repeat != plain_repeat))
+        return checks
+    rids = P.ids(P.render_messages(rmsgs, None, thinking))
+    checks += repeat_reference(a, P, rids, repeat, plain_repeat)
+    if reference_identity(P.cfg) is not None:   # vLLM counts only generated tokens for presence / frequency: the shim refuses them
+        print("SKIP penalized greedy == reference: the vLLM reference has no llama.cpp presence / frequency penalties")
+        return checks
+    lr, lgen, lcp = llama_greedy(a.llama, rids, 48, P, n_probs=20, **pen)
+    if lr.get("_pending"):   # deferred (LLAMA_DEFER): the re-run compares from the cache
+        print("SKIP penalized greedy == llama.cpp: llama.cpp's answer is pending")
+        return checks
+    at, gap = penalized_divergence(P, rids, pen_repeat, lgen, lcp, pen["presence_penalty"], pen["frequency_penalty"])
+    if not lgen:
+        checks.append((f"penalized greedy == llama.cpp (llama.cpp returned no tokens: {lr.get('error', '')})", False))
+    elif at == len(lgen):
+        checks.append((f"penalized greedy == llama.cpp ({at} tokens)", True))
+    elif gap is not None and gap < NEAR_TIE:
+        print(f"OK   penalized greedy == llama.cpp for {at} tokens, then a near tie of the penalized logits ({gap:.2f} nats)")
+    else:
+        checks.append((f"penalized greedy == llama.cpp (differs at token {at} of {len(lgen)}, penalized gap "
+                       f"{'unknown' if gap is None else f'{gap:.2f} nats'}): loom {pen_repeat[:80]!r}", False))
+    return checks
+
+
+def repeat_reference(a, P, rids, repeat, plain_repeat):
+    """repeat_penalty 1.5 against the reference (llama.cpp, or vLLM's repetition_penalty: the same divide / multiply) -> checks.
+    The reference continues for as many tokens as keep the prompt and the completion inside llama.cpp's 64-token window,
+    where both engines penalize the whole sequence. Loom's text must start with the reference's (no near-tie allowance: the
+    top log-probs do not carry the divided logits). It must also differ from the unpenalized greedy text when the
+    reference's does: whether 1.5 breaks the repetition is the model's property, not the sampler's."""
+    n = PENALTY_WINDOW - len(rids)
+    if n < 8:
+        print(f"SKIP repeat_penalty greedy == reference: the prompt has {len(rids)} tokens (window {PENALTY_WINDOW})")
+        return [("repeat_penalty changes a repetitive greedy completion", repeat != plain_repeat)]
+    rr, rgen, _ = llama_greedy(a.llama, rids, n, P, n_probs=0, repeat_penalty=1.5)
+    pr, pgen, _ = llama_greedy(a.llama, rids, n, P, n_probs=0)
+    if rr.get("_pending") or pr.get("_pending"):
+        print("SKIP repeat_penalty greedy == reference: the reference's answer is pending")
+        return []
+    if not rgen or not pgen:
+        why = rr.get("error") or pr.get("error") or ""
+        return [(f"repeat_penalty greedy == reference (the reference returned no tokens: {why})", False)]
+    at, _ = penalized_divergence(P, rids, repeat, rgen, [], 0.0, 0.0)
+    checks = [(f"repeat_penalty greedy == reference ({at} of {len(rgen)} tokens): loom {repeat[:80]!r}", at == len(rgen))]
+    if rgen != pgen:
+        checks.append(("repeat_penalty changes a repetitive greedy completion (as the reference's does)", repeat != plain_repeat))
+    else:
+        print(f"SKIP repeat_penalty changes a repetitive greedy completion: the reference's {n} tokens do not change either")
     return checks
 
 
@@ -140,10 +175,17 @@ def penalized_first_token(a, P, ask, msgs, thinking):
         ids0 = P.ids(P.render_messages(msgs, None, thinking))
         body = dict(prompt=ids0, n_predict=1, n_probs=20, temperature=1.0, top_k=0, top_p=1.0, min_p=0.0, frequency_penalty=0.0,
                     post_sampling_probs=True, cache_prompt=False, return_tokens=True, **pdraw)
-        cp = llama_completion(a.llama, body, P).get("completion_probabilities") or []
-        if not cp:   # deferred (LLAMA_DEFER): the re-run reads it from the cache
+        if reference_identity(P.cfg) is not None:
+            print("SKIP penalized first-token distribution: the vLLM reference is greedy only")
+            return 0
+        r = llama_completion(a.llama, body, P)
+        cp = r.get("completion_probabilities") or []
+        if r.get("_pending"):   # deferred (LLAMA_DEFER): the re-run reads it from the cache
             print("SKIP penalized first-token distribution: llama.cpp's answer is pending")
             return 0
+        if not cp:
+            print(f"FAIL penalized first-token distribution: llama.cpp returned no probabilities ({r.get('error', '')})")
+            return 1
         pprobs = {t["id"]: t["prob"] for t in cp[0]["top_probs"]}
         n = sum(pfirst.values())
         support = set(pprobs) | set(pfirst)
