@@ -64,7 +64,7 @@ class Qwen4expGenerator(unittest.TestCase):
         self.assertEqual(m["presets"]["vision-mtp"]["execution"]["draft_depth"], 3)
         self.assertNotIn("catalog", c)
         self.assertEqual(c["family"]["name"], "qwen4exp")
-        self.assertEqual(c["sdk"]["hrx_loom"], "0.3.0")
+        self.assertEqual(c["sdk"], json.load(open(ROOT / "skills" / "loom-setup" / "sdk.json"))["sdk"])
         files = [e["path"] for s in m["variants"]["ud-q4-k-xl-vision-mtp"]["services"].values()
                  for p in s["parameters"].values() for e in p["files"]]
         self.assertEqual(len(files), 6)

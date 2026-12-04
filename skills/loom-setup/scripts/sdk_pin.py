@@ -6,8 +6,9 @@ A package carries
 in its llm_config.json (written by build/catalog.py from the kit's catalog.json, or by `stamp`). source is "pypi" (0.2.0 and 0.1.0), "release" (a
 ROCm/hrx-system GitHub release, for pre-releases such as 0.2.0rc1; no expiry), or "ci" (a development artifact; expires after ~90 days, "expires").
 A package WITHOUT a pin was built before pins existed and means hrx-loom 0.1.0 (PyPI), explicitly: the published
-v0.1.0 cards keep running on 0.1.0 while the installer default is 0.2.0.
+v0.1.0 cards keep running on 0.1.0 whatever the installer default (../sdk.json) is.
 
+  sdk_pin.py current [FIELD]    the SDK these skills target (../sdk.json): its install_loom.sh version argument, or one field
   sdk_pin.py show FILE          the install_loom.sh version argument: "release:VERSION", "ci:ARTIFACT_ID" or a PyPI version
                                 ("0.1.0" for a file without a pin)
   sdk_pin.py matches ROOT FILE  exit 0 when ROOT/loom-install.json is the pinned SDK (the wheel's sha256, else the
@@ -30,6 +31,12 @@ def load(path):
 
 DEFAULT_PIN = {"hrx_loom": "0.1.0", "source": "pypi"}   # a package without a pin
 PRELOAD_FLAG = "--parameter_mode=preload"
+CURRENT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sdk.json")
+
+
+def current(path=CURRENT):
+    """The SDK these skills target: the pin in loom-setup/sdk.json (the single source of truth)."""
+    return dict(load(path)["sdk"])
 
 
 def sdk_at_least(sdk, minimum):
@@ -70,7 +77,7 @@ def matches(root, sdk):
         have = load(os.path.join(root, "loom-install.json"))
     except (OSError, ValueError):
         return False
-    if sdk.get("wheel_sha256") and have.get("wheel_sha256"):
+    if sdk.get("wheel_sha256") and have.get("wheel_sha256") and os.name != "nt":   # pins record the Linux wheel; Windows: version + source
         return sdk["wheel_sha256"] == have["wheel_sha256"]
     if sdk.get("source") == "ci":
         return have.get("artifact_id") == sdk["artifact_id"]
@@ -95,7 +102,9 @@ def stamp(root, path):
 
 def main(argv):
     cmd = argv[0] if argv else ""
-    if cmd == "show" and len(argv) == 2:
+    if cmd == "current" and len(argv) <= 2:
+        print(current().get(argv[1], "") if len(argv) == 2 else which(current()))
+    elif cmd == "show" and len(argv) == 2:
         print(which(pin(argv[1])))
     elif cmd == "matches" and len(argv) == 3:
         sdk = pin(argv[2])

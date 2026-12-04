@@ -18,7 +18,8 @@ elif [ -n "$which" ]; then
   pinned=1
   python3 "$here/sdk_pin.py" matches "$root" "$cfg" || root=$root-${which##*:}
 fi
-if [ ! -x "$root/.venv/bin/loom-serve" ] || [ ! -x "$root/.tools/bin/python" ] || { [ $pinned = 1 ] && ! python3 "$here/sdk_pin.py" matches "$root" "$cfg"; }; then
+b=bin; case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) b=Scripts;; esac   # Windows venvs: Scripts/*.exe
+if ! ls "$root/.venv/$b"/loom-serve* >/dev/null 2>&1 || ! ls "$root/.tools/$b"/python* >/dev/null 2>&1 || { [ $pinned = 1 ] && ! python3 "$here/sdk_pin.py" matches "$root" "$cfg"; }; then
   echo "installing Loom ${which:-(default)} into $root" >&2
   "$here/install_loom.sh" "$root" ${which:+"$which"} >&2 || {
     if [ $pinned = 1 ]; then
