@@ -133,6 +133,7 @@ A new pair gets its own `rewrite_<from>_<to>.py` beside these and a row here; ke
 ## Rules that hold in every migration
 
 - Pin the exact SDK version everywhere (cards, CI, installers); a stable release comes from PyPI (record the wheel sha256); a pre-release comes from the GitHub release asset, checked against the release's `SHA256SUMS`, because it is not on PyPI. When the stable release lands after a candidate, diff `candidate..stable` and re-run the offline proofs (sweep, link check) before re-pinning.
+- The skills' own target is one file: edit `skills/loom-setup/sdk.json` (version, PyPI Linux wheel sha256, tag commit); nothing else restates it (`tests/test_sdk_ssot.py`).
 - Baselines for the perf delta are the *published old card's stored rows* (methodology rule 17); a same-runner ABBA job (old card on the old SDK vs new package) only confirms a row that moved beyond its band.
 - Do not change a model's programs beyond the migration. A speedup found along the way is an opportunity issue.
 - Old published cards keep working on the old SDK: a package with no pin means the old version, explicitly.

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Install the Loom SDK (hrx-loom) + the matching model library, from scratch.
 # usage: [VENV_NAME=.venv] [PYTHON=python3] install_loom.sh [ROOT=~/loom] [VERSION|release:VERSION|pypi:VERSION|latest|ci-latest|ci:ARTIFACT_ID]
-#   0.2.0 (default), 0.1.0, pypi:V: hrx-loom from PyPI (0.1.0 is what packages without an SDK pin were built with)
+#   (default: loom-setup/sdk.json), 0.1.0, pypi:V: hrx-loom from PyPI (0.1.0 is what packages without an SDK pin were built with)
 #   release:V, or a bare pre-release VERSION (0.2.0rc1, 0.3.0a1): hrx-loom from the ROCm/hrx-system GitHub release vV (a
 #                     pre-release, not on PyPI): the wheel asset, its sha256 verified against the release's SHA256SUMS;
 #                     no gh needed
@@ -19,7 +19,8 @@
 # stamps it into each package's llm_config.json; the card scripts record it with each measurement.
 # Needs: python >= 3.12 with venv, git (and gh + unzip for ci-*). Windows: run from Git Bash (venvs use Scripts/).
 set -euo pipefail
-root=${1:-$HOME/loom}; which=${2:-0.2.0}
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) win=1; bin=Scripts; py=${PYTHON:-py -3};; *) win=0; bin=bin; py=${PYTHON:-python3};; esac
+root=${1:-$HOME/loom}; which=${2:-$($py "$(dirname "$0")/sdk_pin.py" current | tr -d '\r')}
 # Which source a VERSION means: release:V and bare pre-release versions (0.2.0rc1) are GitHub releases; pypi:V and the rest PyPI.
 case "$which" in
   release:*) which=release:${which#release:};;
@@ -27,7 +28,6 @@ case "$which" in
   ci-latest|ci:*|latest) ;;
   *[0-9]rc[0-9]*|*[0-9]a[0-9]*|*[0-9]b[0-9]*) which=release:$which;;
 esac
-case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) win=1; bin=Scripts; py=${PYTHON:-py -3};; *) win=0; bin=bin; py=${PYTHON:-python3};; esac
 mkdir -p "$root"; cd "$root"
 venv=${VENV_NAME:-.venv}
 $py -m venv $venv
