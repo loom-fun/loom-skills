@@ -2305,6 +2305,72 @@ def gemm_order(text, spec):
     return text[:first] + "".join(extra) + "\n" + text[first:], sorted(copies)
 
 
+_CAT2_LAUNCH = re.compile(r"(?m)^(?P<ind> *)kernel\.launch @g_gemm_(?P<f>\w+?)_store_m256\[%tp, (?P<n>%\w+)\]\(%tp, (?P<k>%\w+), (?P=n), (?P<x>%\w+), "
+                          r"(?P<s>%\w+), (?P<w>%\w+), (?P<y>%\w+)\) : \[index, index\]\(index, index, index, buffer, buffer, (?P<wt>view<\d+xi8>), buffer\)\n")
+_CAT2_GUARD = ["scf.if %mm {", "scf.if %big {", "scf.if %huge {"]
+_CAT2_BETWEEN = re.compile(r"^\s*(?:\}|\} else \{|scf\.if %\w+ \{|%\w+ = index\.constant \d+ : index|kernel\.launch @g_(?:gemm|mv)_\w+\[.*)$")
+
+
+def gemm_cat2_on():
+    """GEMM_CAT2 (choice prefill.gemm.cat2): see gemm_cat2."""
+    return os.environ.get("GEMM_CAT2", "0").strip().lower() not in ("", "0", "false", "no", "off")
+
+
+def gemm_cat2(text):
+    """GEMM_CAT2 (choice prefill.gemm.cat2) program rewrite of @llm_advance: two consecutive 256-row store GEMMs of the same activations
+    (the GDN qkv | z, attention k | v), each the `scf.if %huge` leaf of its own `%mm / %big / %huge` block and only GEMM / matvec leaves of
+    the other epoch shapes between them, run as one `<K>_cat2` launch (gen_gemm.cat2) at the first; the second leaf is left empty. The
+    128/64-row leaves and the matvecs are unchanged. Returns (text, pairs)."""
+    import gen_gemm
+    a = text.index("command.def public @llm_advance(")
+    b = text.find("\ncommand.def ", a + 10)
+    b = len(text) if b < 0 else b + 1
+    body = text[a:b]
+
+    def guarded(m):
+        before = body[:m.start()].split("\n")[-4:-1]
+        return [l.strip() for l in before] == _CAT2_GUARD
+    ms = [m for m in _CAT2_LAUNCH.finditer(body) if guarded(m)]
+    out, pos, n, used, i = [], 0, 0, set(), 0
+    while i + 1 < len(ms):
+        p, q = ms[i], ms[i + 1]
+        mid = body[p.end():q.start()].split("\n")[:-1]
+        if (p.group("f") != q.group("f") or p.group("k") != q.group("k") or (p.group("x"), p.group("s")) != (q.group("x"), q.group("s"))
+                or "_m256" in body[p.end():q.start()] or not all(_CAT2_BETWEEN.match(l) for l in mid)):
+            i += 1
+            continue
+        n1, n2 = NVAL[p.group("n")], NVAL[q.group("n")]
+        assert n1 % 128 == 0 and n2 % 128 == 0, (n1, n2)
+        sym = f"%ncat2_{n}"
+        NVAL[sym] = n1 + n2   # gemm_order sees the combined width
+        ind = p.group("ind")
+        out.append(body[pos:p.start()]
+                   + f"{ind}{sym} = index.constant {n1 + n2} : index\n"
+                   + f"{ind}kernel.launch @g_gemm_{p.group('f')}_store_m256_cat2[%tp, {sym}](%tp, {p.group('k')}, {sym}, {p.group('x')}, {p.group('s')}, "
+                     f"{p.group('w')}, {p.group('y')}, {q.group('w')}, {q.group('y')}, {p.group('n')}) : [index, index](index, index, index, buffer, buffer, "
+                     f"{p.group('wt')}, buffer, {q.group('wt')}, buffer, index)\n"
+                   + body[p.end():q.start()])
+        pos = q.end()
+        used.add(p.group("f"))
+        n += 1
+        i += 2
+    if not n:
+        return text, 0
+    body = "".join(out) + body[pos:]
+    text = text[:a] + body + text[b:]
+    parts = re.split(r"(?m)^(?=kernel\.def |func\.def |template\.|command\.def )", text)
+    kern = []
+    for f in sorted(used):
+        for nm in (f"g_gemm_{f}_store_m256", f"g_gemm_{f}_store_m256_rdna4"):
+            src = [p for p in parts if re.match(r"kernel\.def (?:target\(@\w+\) )?export\(\"" + nm + r"\"\)", p)]
+            assert len(src) <= 1, nm
+            if src:
+                kern.append(gen_gemm.cat2(src[0].rstrip("\n") + "\n") + "\n")
+    first = text.index("command.def ")
+    first = text.rfind("\n", 0, first) + 1
+    return text[:first] + "".join(kern) + text[first:], n
+
+
 def qg_split_on():
     """QG_SPLIT (choice prefill.fuse.qg_split): fused query+gate projections (attn_gate fused_q) store q and gate straight from the 256-row GEMM's
     epilogue (gen_gemm.qg_split) in whole 256-row epochs; g_split_qgate runs only in the other GEMM epochs."""
@@ -7756,6 +7822,9 @@ if __name__ == "__main__":
             V, CHUNKS = _V, _CH
             _pk.append(f"// head pieces: {_prefix} rows={_rows} piece={_sizes[0]} n={len(_sizes)} fmt={_pfmt} suffix={_suf} on {_root}\n")
         text += "\n" + "".join(_pk)
+    if gemm_cat2_on():   # choice prefill.gemm.cat2
+        text, _ncat2 = gemm_cat2(text)
+        print("cat2 GEMM pairs:", _ncat2)
     if os.environ.get("GEMM_PRUNE", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice prefill.gemm.prune
         text, _pruned = prune_gemm(text)
         print("pruned unlaunched GEMM kernels:", _pruned)

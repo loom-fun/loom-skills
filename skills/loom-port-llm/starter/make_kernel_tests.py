@@ -2344,6 +2344,35 @@ if os.environ.get("GEMM_TESTS", "1") == "1":
                                       f"  check.expect.close actual(%y) expected(%e) atol({tol:.3e}) rtol(1.0e-2) nan(different) : tensor<{rows}x{_h}xf32>\n"
                                       f"  check.expect.close actual(%y2) expected(%e2) atol({tol:.3e}) rtol(1.0e-2) nan(different) : tensor<{rows}x{_h}xf32>", 1))
                 assert f"@{_qgk}[" in cases[-1] and "%e2" in cases[-1], tag
+            _c2k = kern.replace("_store_m256", "_store_m256_cat2")
+            _n1 = (n_use // 2) // 128 * 128
+            if (not swiglu and fmt not in SPLIT and kern.endswith("_store_m256") and f'export("{_c2k}")' in (_pkg_llm_text() or "")
+                    and n_use % 128 == 0 and _n1 >= 128):
+                # gen_llm GEMM_CAT2: two projections in one launch: rows [0, n1) of W -> %y (stride n1), rows [n1, n) -> %y2 (stride n - n1)
+                _n2 = n_use - _n1
+                _wr2 = Wr.reshape(n_use, -1)
+                save(tag + "_c2w1", _wr2[:_n1].reshape(-1)); save(tag + "_c2w2", _wr2[_n1:].reshape(-1))
+                save(tag + "_c2y1", yv[:, :_n1].astype(np.float32)); save(tag + "_c2y2", yv[:, _n1:].astype(np.float32))
+                _t1, _t2 = ty(_wr2[:_n1].reshape(-1)), ty(_wr2[_n1:].reshape(-1))
+                cases.append(f"""check.case public @{tag}_cat2 {{
+  %rows = check.literal value({rows}) : index
+  %k = check.literal value({K}) : index
+  %n = check.literal value({n_use}) : index
+  %n1 = check.literal value({_n1}) : index
+  %x = check.file.read.npy path("{tag}_x.npy") : tensor<{rows}x{K}xf16>
+  %s = check.file.read.npy path("{tag}_s.npy") : tensor<{rows}x2xf32>
+  %w = check.file.read.npy path("{tag}_c2w1.npy") : {_t1}
+  %w2 = check.file.read.npy path("{tag}_c2w2.npy") : {_t2}
+  %e = check.file.read.npy path("{tag}_c2y1.npy") : tensor<{rows}x{_n1}xf32>
+  %e2 = check.file.read.npy path("{tag}_c2y2.npy") : tensor<{rows}x{_n2}xf32>
+  %y = check.generate.fill value(7.0) : tensor<{rows}x{_n1}xf32>
+  %y2 = check.generate.fill value(7.0) : tensor<{rows}x{_n2}xf32>
+  kernel.launch @{_c2k}[%rows, %n](%rows, %k, %n, %x, %s, %w, %y, %w2, %y2, %n1) : [index, index](index, index, index, tensor<{rows}x{K}xf16>, tensor<{rows}x2xf32>, {_t1}, tensor<{rows}x{_n1}xf32>, {_t2}, tensor<{rows}x{_n2}xf32>, index)
+  check.expect.close actual(%y) expected(%e) atol({tol:.3e}) rtol(1.0e-2) nan(different) : tensor<{rows}x{_n1}xf32>
+  check.expect.close actual(%y2) expected(%e2) atol({tol:.3e}) rtol(1.0e-2) nan(different) : tensor<{rows}x{_n2}xf32>
+  check.return
+}}
+""")
             _f16o11 = swiglu and kern.endswith("_m256") and os.environ.get("GEMM_M256_F16O", "0").lower() not in ("", "0", "false", "no", "off")
             for _f16o_k in ([f"{kern}_f16o_rdna4"] if swiglu and _f16o_on(cfg) else []) + ([f"{kern}_f16o"] if _f16o11 else []):
                     # the gfx12 f16-output swiglu twin (f16o_fuse.py's group): f16 result, scales_out = (1, 1) per live row and (0, 0) per dead
