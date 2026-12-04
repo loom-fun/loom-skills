@@ -43,7 +43,9 @@ Where the time goes after these (DevLab profiles, run 47282714513): decode 7.49 
 1.0 GB) + 2.21 head + 0.71 small kernels; pf8k 0.070 ms/token at the 4096 chunk = 0.038 GEMMs (~26 TFLOP/s) + 0.011 GDN chunk +
 0.009 flash attention + 0.006 producers (the FFN activation's row scale was 0.003 before `m256_f16o` applied).
 
-With all of the above, full port on DevLab Strix Halo 85 W (run 47290837683; llama.cpp b1397 in the same job): decode 138.1 (97.6),
-decode_2k 134.1 (94.1), decode_32k 105.3 (85.7), prefill 1k/2k/8k/16k/32k 11699/12092/13301/11321/9249 (7586/8057/8158/5969/4533),
-4 streams 473.9 (256.6) tok/s; gates PASS (golden 24 prompts max gap 0.088, consistency, agent, sampling, context admission).
-Port baseline before (run 47276112459): decode 127.8, prefill 1k/32k 7529/6635, 4 streams 439.
+With all of the above, full port on DevLab Strix Halo 85 W at the 4096 chunk (run 47310448696; llama.cpp b1397 in the same job):
+decode 137.3 (97.6), decode_2k 134.5 (94.7), decode_32k 110.2 (86.3), prefill 1k/2k/8k/16k/32k 13436/15648/15383/13230/10439
+(7524/8005/8098/6257/4590), 4 streams 472.5 (255.8) tok/s; gates PASS (golden 24 prompts max gap 0.09, consistency, agent, sampling,
+native-context admission 262066 tokens); kernel tests 66/66. Chunk 2048 before the round-2 levers (run 47290837683): decode 138.1,
+decode_32k 105.3, prefill 1k/32k 11699/9249, 4 streams 473.9. Port baseline before (run 47276112459): decode 127.8, prefill 1k/32k
+7529/6635, 4 streams 439.
