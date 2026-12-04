@@ -578,7 +578,6 @@ kernel.def export("g_as_argmax") @g_as_argmax(%tokens: index) {{
 
 
 def programs(g):
-    import attn_rules   # the trunk's decode split kernel: its partial buffers hold attn_rules.DEC_SPLITS splits
     A = g["assist"]
     E, H, QA, F = A["E"], g["H"], A["heads"], A["ffn"]
     QT = g["QH"]
@@ -674,8 +673,8 @@ command.def public @llm_as_propose() launch(%w_embed: buffer, %w_as: buffer, %ep
   %slots = buffer.alloca<global> align(256) %word_size : buffer
   %proposals = buffer.alloca<global> align(256) %word_size : buffer
   %vis = buffer.alloca<global> align(256) %info_size : buffer
-{buf("hidden", H)}{buf("x", H)}{buf("xh", 2 * H, True)}{buf("cur", E)}{buf("nrm", E, True)}{buf("y", E)}{buf("qa", QA * Dmax)}{buf("oa", QA * Dmax, True)}{buf("f", F, True)}{logits_buf}{buf("qt", QT * Dmax)}{buf("ot", QT * Dmax)}  %pacc_bytes = index.constant {QT * attn_rules.DEC_SPLITS * Dmax * 4} : offset
-  %pml_bytes = index.constant {QT * attn_rules.DEC_SPLITS * 2 * 4} : offset
+{buf("hidden", H)}{buf("x", H)}{buf("xh", 2 * H, True)}{buf("cur", E)}{buf("nrm", E, True)}{buf("y", E)}{buf("qa", QA * Dmax)}{buf("oa", QA * Dmax, True)}{buf("f", F, True)}{logits_buf}{buf("qt", QT * Dmax)}{buf("ot", QT * Dmax)}  %pacc_bytes = index.constant {QT * 64 * Dmax * 4} : offset
+  %pml_bytes = index.constant {QT * 64 * 2 * 4} : offset
   %pacc_size = index.scale %t, %pacc_bytes : index, offset -> offset
   %pml_size = index.scale %t, %pml_bytes : index, offset -> offset
   %pacc = buffer.alloca<global> align(256) %pacc_size : buffer
