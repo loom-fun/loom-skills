@@ -767,7 +767,7 @@
  WINDOW = CFG.get("sliding_window") or 0   # keys kept by sliding layers (0: none)
  GATE = CFG.get("attn_gate", False)       # True: separate attn_gate tensor; "fused_q": attn_q packs [q | gate] per head
  FUSED_Q = GATE == "fused_q"
-@@ -525,6 +545,23 @@
+@@ -535,6 +555,23 @@
            .replace("// Paged KV: 104 planes (layer-major, K then V); one position holds 2 KV heads\n// x 128 F16 values (512 bytes)",
                     f"// Paged KV: {2 * L} planes (layer-major, K then V); one position holds {KVH} KV heads\n// x 128 F16 values ({POS_BYTES} bytes)"))
  
@@ -791,7 +791,7 @@
  COMMON += r"""
  // Q8_0 block (34 bytes): F16 scale d, 32 int8 codes; value = d * q.
  func.def inline @g_q8_0_values(%w: buffer, %origin: offset, %group: index) -> (vector<32xf32>) {
-@@ -1879,6 +1916,21 @@
+@@ -1889,6 +1926,21 @@
  """
  
  
@@ -813,7 +813,7 @@
  ROW_SCALE = r"""
  
  // Per-row power-of-two scale (as g_row_scale) plus the scaled row as F16, the
-@@ -2895,11 +2947,11 @@
+@@ -2917,11 +2969,11 @@
      yt = ", ".join(["f32"] * n)
      xs = ", ".join(f"%x{i}" for i in range(n))
      t = [f"""
@@ -827,7 +827,7 @@
    %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
    %layer = index.assume %layer_arg [range(%layer_arg, 0, {L - 1})] : index
    %context = index.assume %context_arg [range(%context_arg, 16, 262144)] : index
-@@ -2919,8 +2971,10 @@
+@@ -2941,8 +2993,10 @@
    %c15 = index.constant 15 : index
    %c16 = index.constant 16 : index
    %cqh = index.constant {QH} : index
@@ -839,7 +839,7 @@
    %info_view = buffer.view %info[%zero] : buffer -> view<[%tokens]x4xi32>
    %row32 = view.load %info_view[%token, 0] : view<[%tokens]x4xi32> -> i32
    %position32 = view.load %info_view[%token, 1] : view<[%tokens]x4xi32> -> i32
-@@ -2938,8 +2992,10 @@
+@@ -2960,8 +3014,10 @@
    %zero_f = scalar.constant 0.0 : f32
  """]
      for j, idx in enumerate(freq_idx):
@@ -852,7 +852,7 @@
          t.append(f"""  // angle = position * theta^(-2i/RD) = position * exp(-i * 2 ln(theta) / RD)
    %li{j} = index.cast {idx} : index to i32
    %lf{j} = scalar.sitofp %li{j} : i32 to f32
-@@ -3038,7 +3094,7 @@
+@@ -3060,7 +3116,7 @@
          %padded = index.add %context, %c15 : index
          %blocks = index.div %padded, %c16 : index
          %k_plane = index.mul %layer, %c2 : index
@@ -861,7 +861,7 @@
          %position_bytes_v = index.constant {POS_BYTES} : offset
          %plane_stride = index.scale %pool, %position_bytes_v : index, offset -> offset
          %v_offset = index.add %k_offset, %plane_stride : offset
-@@ -3047,8 +3103,22 @@
+@@ -3069,8 +3125,22 @@
      for i in range(n):
          t.append(f"""        %h{i} = scalar.fptrunc %r{i} : f32 to f16
          view.store %h{i}, %k_cache[%kh, {dims[i]}] : f16, view<{KVH}x{D}xf16>
@@ -886,7 +886,7 @@
          view.store %vh{i}, %v_cache[%kh, {dims[i]}] : f16, view<{KVH}x{D}xf16>""")
      t.append("""      }
      }
-@@ -3059,6 +3129,31 @@
+@@ -3081,6 +3151,31 @@
      return "\n".join(t)
  
  
@@ -918,7 +918,7 @@
  def listed(text, name, grid_rest):
      """Variant of a per-token kernel dispatched over the tokens in `list`
      (count read from a device buffer for indirect dispatch)."""
-@@ -3265,11 +3360,11 @@
+@@ -3287,11 +3382,11 @@
      m.append(f"""    %mt_lo_q = index.div %mt_lou{T - 1}, %cU : index
      %mt_lo_al = index.mul %mt_lo_q, %cU : index
      {outs} = scf.for %mj = [%mt_lo_al to %mt_hiu{T - 1} step %cU]({iters}) -> ({rtypes}) {{
@@ -932,7 +932,7 @@
        %mko{i} = index.add %mkb, %mkd{i} : offset
        %mkc{i} = buffer.view %arena[%mko{i}] : buffer -> view<{KVH}x32x4xf16>
        %mkh{i} = vector.load %mkc{i}[%kv_head, %lane, %c0] : view<{KVH}x32x4xf16> -> {ht}
-@@ -3379,13 +3474,13 @@
+@@ -3401,13 +3496,13 @@
      args = ", ".join(f"%m_{h} = %neg_big : f32, %l_{h} = %zero_f : f32, %acc_{h} = %zero4 : vector<4xf32>" for h in range(G))
      types = ", ".join(["f32, f32, vector<4xf32>"] * G)
      t.append(f"    {fin} = scf.for %j = [%lo_al to %hi_abs step %cUg]({args}) -> ({types}) {{")
@@ -948,7 +948,7 @@
        %ko{i} = index.add %kb_off, %kd{i} : offset
        %kc{i} = buffer.view %arena[%ko{i}] : buffer -> view<{KVH}x32x4xf16>
        %kh{i} = vector.load %kc{i}[%kv_head, %lane, %c0] : view<{KVH}x32x4xf16> -> vector<4xf16>
-@@ -3460,18 +3555,18 @@
+@@ -3482,18 +3577,18 @@
      body = []
      pa = attn_rules.paged(U)
      if pa:   # absolute U-aligned key blocks lie in one 16-position KV page: one page lookup per block
@@ -970,7 +970,7 @@
        %kc{i} = buffer.view %arena[%ko{i}] : buffer -> view<{KVH}x32x4xf16>
        %kh{i} = vector.load %kc{i}[%kv_head, %lane, %c0] : view<{KVH}x32x4xf16> -> vector<4xf16>
        %k{i} = vector.extf %kh{i} : vector<4xf16> to vector<4xf32>
-@@ -3647,7 +3742,7 @@
+@@ -3669,7 +3764,7 @@
      %stop = index.min %stop_raw, %visible : index
      %q_view = buffer.view %q[%zero] : buffer -> view<[%tokens]x{QH}x32x4xf32>
      %q_raw = vector.load %q_view[%token, %bounded_head, %lane, %c0] : view<[%tokens]x{QH}x32x4xf32> -> vector<4xf32>
@@ -979,7 +979,7 @@
      %scale_v = vector.splat %scale : vector<4xf32>
      %q4 = vector.mulf %q_raw, %scale_v : vector<4xf32>
      %zero4 = vector.splat %zero_f : vector<4xf32>
-@@ -3809,7 +3904,7 @@
+@@ -3831,7 +3926,7 @@
  
  def attention_seg(split_text):
      """The span body, from the decode split kernel's text (attention_text(64, "g")): same partials."""
@@ -988,7 +988,7 @@
      V = f"vector<{DL}xf32>"
      # values: VW dims per lane, so each key's V row spans LPK lanes and one load step covers KS keys
      VW = 4 if D == 64 else DL   # head_dim 64: two keys per load step (2 dims per lane lost on DevLab: -21 %)
-@@ -3902,8 +3997,8 @@
+@@ -3924,8 +4019,8 @@
        %anc_lo = index.min %alo_a, %hi_u_less : index
        %ahi_a = index.max %j16, %lo_u : index
        %anc_hi = index.min %ahi_a, %hi_u_less : index
@@ -999,7 +999,7 @@
        %key = index.add %j, %lane : index
        %oku_l = index.cmp uge, %key, %lo_u : index
        %oku_h = index.cmp ult, %key, %hi_u : index
-@@ -4145,12 +4240,140 @@
+@@ -4167,12 +4262,140 @@
  
  
  def attention():
@@ -1146,7 +1146,7 @@
  
  
  FALLBACK = r"""
-@@ -4376,13 +4599,18 @@
+@@ -4398,13 +4621,18 @@
  """
  
  
@@ -1168,7 +1168,7 @@
                  f"{ind}%py = scalar.mulf %pt, %pcap : f32\n")
      if CFG.get("logit_divisor"):
          return (f"{ind}%pk = scalar.constant {1.0 / float(CFG['logit_divisor'])!r} : f32\n"
-@@ -4394,18 +4622,18 @@
+@@ -4416,18 +4644,18 @@
      """%pz = the raw logit whose pen_space is the penalized %py2. A softcap: atanh inside (-1, 1); a value at or past the cap
      has no raw preimage, so it is stored as scale * z / cap = +-(PEN_FAR + |y|), which ranks above (below) every real logit
      and SOFTCAP_STORE decodes back to y exactly (llama.cpp applies penalties after the softcap, unclamped)."""
@@ -1191,7 +1191,7 @@
                  f"{ind}%pz = scf.select %pfar, %pfar_z, %pz_t : f32\n")
      if CFG.get("logit_divisor"):
          return (f"{ind}%pkd = scalar.constant {float(CFG['logit_divisor'])!r} : f32\n"
-@@ -4876,9 +5104,30 @@
+@@ -4898,9 +5126,30 @@
            %is_best = scalar.cmpf oeq, %hv, %best : f32
            %cand_id = scf.select %is_best, %hi, %big : i32
            %winner = kernel.workgroup.reduce<minsi> %cand_id : i32
@@ -1223,7 +1223,7 @@
              view.store %winner, %cand_i[%rr] : i32, view<64xi32>
            }}
            %won = scalar.cmpi eq, %hi, %winner : i32
-@@ -4938,9 +5187,30 @@
+@@ -4960,9 +5209,30 @@
            %is_best = scalar.cmpf oeq, %lv, %best : f32
            %cand_id = scf.select %is_best, %li, %big : i32
            %winner = kernel.workgroup.reduce<minsi> %cand_id : i32
@@ -1255,7 +1255,7 @@
              view.store %winner, %cand_i[%rr] : i32, view<64xi32>
            }}
            scf.yield %best, %winner : f32, i32
-@@ -5262,7 +5532,13 @@
+@@ -5284,7 +5554,13 @@
          args = f"%t, {k}, {n}, {x}, {s}, {w}, {y}"
          types = f"index, index, index, buffer, buffer, view<{wsize}xi8>, buffer"
          mv_args = f"({n}, %t, %zero_i32, {x}, {w}, {y}) : [index, index](index, index, i32, buffer, view<{wsize}xi8>, buffer)"
@@ -1270,7 +1270,7 @@
      args = args.replace(f", {x}, {s},", f", {x16}, {s},")
      iq = ACT_Q8 and fmt in IQ_FMTS and kval // 32 <= 1024   # wider K (mv_wide: DFlash feature projections) stays f32
      if iq:   # int8 copy (g_quant_q8, launched beside the g_row_scale_f16 that makes x16): see quant_wiring()
-@@ -5774,8 +6050,9 @@
+@@ -5796,8 +6072,9 @@
  
  USED_MV = set()      # (fmt, K, swiglu, TG) default-row (R=16) decode matrix-vector kernels the model launches
  USED_MV_R = set()    # (fmt, K, swiglu, R, TG) adaptive-row variants
@@ -1282,7 +1282,7 @@
  if GDN:
      NVAL.update({"%nC": GDN["C"], "%nVD": GDN["VD"], "%nHV": GDN["HV"]})
      if CFG["gdn"].get("qkv_gate"):
-@@ -6149,9 +6426,101 @@
+@@ -6171,9 +6448,101 @@
          gg = GM.grouped_gemm(fmt, "swiglu" if mode == "gu" else "store", N, K, MOE["experts"], MOE["used"], gemm_fn,
                               fused=bool(MOE.get("gate_up_fused")) and mode == "gu", **xb)
          parts.append(gelu_vectors(gg) if GELU else gg)
@@ -1384,7 +1384,7 @@
  def gdn_layer(i, b, nm, sz, par):
      """Gated delta-net token mixer of layer i: h -> o (VD wide), then o16 for the output GEMM."""
      g = GDN
-@@ -6671,6 +7040,93 @@
+@@ -6693,6 +7062,93 @@
      return (head + sizes + "  scf.if %outsel {\n" + gather + comp + scatter + "  } else {\n" + tail + "  }\n")
  
  
@@ -1478,7 +1478,7 @@
  MODEL_PARTS = {}   # model() records its pieces here for the speculative-decoding programs (draft/gen_draft.py)
  
  
-@@ -6724,7 +7180,7 @@
+@@ -6746,7 +7202,7 @@
  def model():
      """Command program: embed, then a statically unrolled layer loop (each
      layer's tensor formats come from the GGUF), then the argmax head."""
@@ -1487,7 +1487,7 @@
      sliding = set(CFG.get("sliding_layers", []))
      global NARROW_ROPE
      NARROW_ROPE = {(LH[i], i in sliding) for i in range(L) if LH[i] != QH and i not in RECUR}
-@@ -6754,7 +7210,7 @@
+@@ -6776,7 +7232,7 @@
  """ + ("" if FF_UNIFORM else "".join(f"  %nFF{w} = index.constant {w} : index\n" for w in sorted(set(FFL)))) + "".join(
          f"  %nQ{h} = index.constant {h * D} : index\n" + (f"  %nQH{h} = index.constant {h} : index\n" if HEAD_GATE else "")
          for h in NARROW) + f"""  %nQ = index.constant {QD} : index
@@ -1496,7 +1496,7 @@
    %zero_i32 = scalar.constant 0 : i32
    %one_i32 = scalar.constant 1 : i32
    %row_bytes = index.constant {H * 4} : offset
-@@ -6821,7 +7277,23 @@
+@@ -6843,7 +7299,23 @@
    %h16 = buffer.alloca<global> align(256) %h16_size : buffer
    %o16 = buffer.alloca<global> align(256) %o16_size : buffer
    %f16 = buffer.alloca<global> align(256) %f16_size : buffer
@@ -1520,7 +1520,7 @@
      if GATE:
          L_.append("  %gate = buffer.alloca<global> align(256) %q_size : buffer\n")
      if HEAD_GATE:
-@@ -6874,162 +7346,107 @@
+@@ -6898,187 +7370,107 @@
    kernel.launch @g_embed[%t](%t, %tokens{", %metadata, %info" if VISION else ""}, %embedding, %first_norm, %x, %h) : [index](index, buffer{", buffer, buffer" if VISION else ""}, view<{esize}xi8>, view<{H}xf32>, buffer, buffer)
    %output_norm = command.parameter %weights, "output_norm.weight" : view<{H}xf32>
  """))
@@ -1537,6 +1537,29 @@
 -        if PLE_NG and i in PLE_NG["layers"]:
 -            return HCW.ple(i, lin, fmt_of, tensor_bytes, stream=bool(PLE_NG.get("stream"))) + HCW.block(i, "attn", ("pp", None, "%injA"), lin)
 -        return HCW.block(i, "attn", ("post", "%injB", "%injA"), lin)
+-
+-    def qsa_layer(i, A, gate):
+-        """Layer i's attention text A with QSA (gen_qsa.py): the indexer before the K/V store, the dense kernels on qsa_info
+-        (positions below NSEL; the sparse tokens are not live there) and their own flash work lists, then the sparse tokens.
+-        The MTP block (i >= L): slot 0 of the draft region's indexer plane, its own plan (the drafter's passes)."""
+-        assert not SINKS and gate in ("%gate", "%q") and LH[i] == QH, "QSA: gated attention without sinks, uniform heads"
+-        b = f"blk.{i}."
+-        ty = lambda n: f"view<{tensor_bytes(b + n)}xi8>"
+-        nty = f"view<{QGEO.ID}xf32>"
+-        tys = (ty("indexer.k_proj.weight"), ty("indexer.q_proj.weight"), nty, nty)
+-        pars = "".join(f'  %qsa_{v}_{i} = command.parameter %weights, "{b}indexer.{n}.weight" : {t}\n'
+-                       for v, n, t in zip(("wk", "wq", "kn", "qn"), ("k_proj", "q_proj", "k_norm", "q_norm"), tys))
+-        pre = (qsa_epoch(2 * len(CFG["mtp"]["layers"])) if i >= L else "") + pars + gen_qsa.index_launches(
+-            QGEO, 0 if i >= L else QSA_SLOT[i], "%h", f"%qsa_wk_{i}", f"%qsa_wq_{i}", f"%qsa_kn_{i}", f"%qsa_qn_{i}", t="%t",
+-            info="%info", types=tys) + "\n"
+-        a = A.index("  kernel.launch @g_qk_rope_store")
+-        e = A.index("  scf.if %gemm {\n    kernel.launch @g_row_scale_f16[%t](%t, ", a)
+-        dense = A[A.index("\n", a) + 1:e]
+-        assert dense.count("%info") == 5 and "%flash_tiles" in dense, dense
+-        dense = (dense.replace("%info", "%qsa_info").replace("%flash_tiles", "%qsa_flash_tiles")
+-                 .replace("%fallback_list", "%qsa_fallback_list").replace("%fallback_count", "%qsa_fallback_count"))
+-        post = gen_qsa.attend_launches(f"%layer_{i}", q="%q", gate=gate, o="%o", t="%t", info="%info") + "\n"
+-        return A[:a] + pre + A[a:A.index("\n", a) + 1] + dense + post + A[e:]
 -
 -    def layer_text(i, ordinal=None, last_norm=None, kind_note=None):
 -        """Text of trunk layer i (tensors blk.i.*). ordinal overrides its attention KV-plane ordinal and
@@ -1677,6 +1700,8 @@
    }}
  """)
 -
+-        if i in QSA_SLOT or (i >= L and QSA_MTP):
+-            T[-1] = qsa_layer(i, T[-1], gate)
 -        if i not in RECUR:
 -          T.append("  " + lin(fmt_of(nm("attn_output")), "%o", "%s_o", f"%wo_{i}", sz("attn_output"), "%y", nq, "%nH", qd) + "\n")
 -          if OUT_BIAS:   # attention output projection bias (gpt-oss attn_output.bias)
@@ -1769,7 +1794,7 @@
    %head = command.parameter %weights, "{head_name}" : view<{hsize}xi8>
    %one_span = index.cmp eq, %spans, %c1 : index
    scf.if %one_span {{
-@@ -7056,7 +7473,7 @@
+@@ -7105,7 +7497,7 @@
      MTP_ONLY_Q8 = False
      if gen_draft.enabled():   # before the kernel list is emitted: these programs record mv / GEMM variants too
          head_name = "output.weight" if "output.weight" in TENS else "token_embd.weight"
@@ -1778,7 +1803,7 @@
                        GDN=GDN, NG=len(RECUR), gdn_layers=[(i, n) for n, i in enumerate(sorted(RECUR))],
                        head_name=head_name, head_size=tensor_bytes(head_name), esize=tensor_bytes("token_embd.weight"),
                        prologue=MODEL_PARTS.get("prologue"), layer_text=MODEL_PARTS.get("layer_text"), lin=lin, lin2=lin2, pair_kv=PAIR_PROJ in ("1", "kv"),
-@@ -7260,8 +7677,9 @@
+@@ -7309,8 +7701,9 @@
              parts.append(mv(fmt, K, TG=TG, swiglu=sw))
      for fmt, K, sw, R, TG in sorted(USED_MV_R):
          parts.append(mv(fmt, K, R=R, TG=TG, swiglu=sw, suffix=f"_r{R}"))
@@ -1790,7 +1815,7 @@
      if FUSED_Q:
          parts.append(split_qgate(QH, D))
      if SWA_ROPE:
-@@ -7323,18 +7741,35 @@
+@@ -7375,18 +7768,35 @@
      gemm_text = subprocess.run([sys.executable, os.path.join(here, "gen_gemm.py")], capture_output=True, text=True, check=True, env=env).stdout
      parts.append(gelu_vectors(gemm_text) if GELU else gemm_text)
      parts.append(open(os.path.join(here, "tile_uniform.loom")).read())
@@ -1837,7 +1862,7 @@
      if topk_parallel():
          program = topk_wiring(program)
      program = penalty_wiring(program)
-@@ -7436,6 +7871,9 @@
+@@ -7488,6 +7898,9 @@
              V, CHUNKS = _V, _CH
              _pk.append(f"// head pieces: {_prefix} rows={_rows} piece={_sizes[0]} n={len(_sizes)} fmt={_pfmt} suffix={_suf} on {_root}\n")
          text += "\n" + "".join(_pk)
