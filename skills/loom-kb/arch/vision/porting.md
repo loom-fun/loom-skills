@@ -150,3 +150,14 @@ chat request ──► control.loom (text)                       image component
     (`mcv_assemble`).
   - K = 3 x 14^2 = 588 is no multiple of 64. `vision.patch_gemm` pads K to 640: im2col plus a zero-padded f16 copy
     of the f32 patch weight, then the WMMA GEMM.
+  - Speed, DevLab Strix Halo, MiniCPM-V 4.7 1B:
+    - Whole encoder at 640x480 (an overview plus 2 slices, 3248 patches): 98 ms with all four levers on. Each lever
+      off alone: `gemm.edge` 454 ms, `attn.wmma` 378, `patch_gemm` 161, `scale_reuse` 99 (noise). All four off: 747 ms
+      (kbench 47287577100).
+    - Image TTFT, shapes / chart / photo: 157 / 148 / 235 ms. llama.cpp ROCm b1397 on the same runner:
+      209 / 198 / 293 ms (run 47286374041).
+    - The encoder is about 95 ms of a shapes request, mostly GEMM: FFN 38, q/k/v/o 19, tile attention 13, row scales 10.
+  - With `vision.attn.wmma` off, loom-serve's compile of the scalar tile attention (`mcv_attention`) stops in
+    hrx-loom 0.2.0's backend scheduler (BACKEND/044, a cycle through SCC; ROCm/hrx-system#3615). Image requests then
+    return 503. loom-test and loom-compile build the same kernel, and it passes there. Keep the WMMA tile attention on
+    for this family.
