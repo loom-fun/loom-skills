@@ -10,7 +10,8 @@ For every assistant turn of a deterministic tool-using conversation it checks
      the first divergence; a near-tie by the compare rule, bench_common.near_tie), when --llama is given. Two-sided
      (#1933): a divergence llama.cpp's rule rejects is still a near-tie when Loom's OWN exported logits row puts the two
      tokens under NEAR_TIE apart (bench_common.near_tie_two_sided; the row from loom_logits.py, for a package that declares
-     the logits readback on a runner with the Gufo bundle; otherwise the rule is llama.cpp's alone). The turn records loom_gap;
+     the logits readback on a runner with the Gufo bundle; a flat, stale or off-top row is no evidence; otherwise the rule is
+     llama.cpp's alone). The turn records loom_gap and loom_top2;
   4. tool calls: parsed name/arguments are valid JSON for the declared function;
   5. serialization: the same request serialized the other ways clients do must count the same input_tokens and give the same
      greedy reply (content, reasoning, tool calls, finish, completion tokens): compact UTF-8 (separators "," ":", httpx >= 0.28
@@ -34,7 +35,7 @@ import sys
 import requests
 
 import loom_logits
-from bench_common import Package, llama_greedy, near_tie, near_tie_at, near_tie_two_sided, text_divergence, top_logprobs
+from bench_common import Package, llama_greedy, loom_top2, near_tie, near_tie_at, near_tie_two_sided, text_divergence, top_logprobs
 
 TOOLS = [
     {"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city (e.g. Z\u00fcrich, \u6771\u4eac) \u2014 in \u00b0C.",
@@ -465,6 +466,7 @@ def main():
                             rec["near_tie"], lg = near_tie_two_sided(False, lt, P.tok.decode([gids[k]], skip_special_tokens=False),
                                                                      P.tok.decode([loom_id], skip_special_tokens=False))
                             rec["loom_gap"] = None if lg is None else round(lg, 3)
+                            rec["loom_top2"] = loom_top2(lt)   # Loom's row at the divergence, for audit
                     if not rec["near_tie"]:
                         agreed = P.tok.decode(gids[max(0, k - 8):k], skip_special_tokens=False)
                         print("     at the divergence: loom", repr(agreed + loom_rest[:24]),

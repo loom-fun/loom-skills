@@ -11,7 +11,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(ROOT, "skills", "loom-benchmark", "scripts"))
 import bench_common  # noqa: E402
 import loom_logits  # noqa: E402
-from bench_common import NEAR_TIE, loom_gap, near_tie, near_tie_two_sided  # noqa: E402
+from bench_common import LOOM_TOP_FLOOR, NEAR_TIE, loom_gap, loom_top2, near_tie, near_tie_two_sided  # noqa: E402
 
 GOLD, LOOM = " both", " them"   # Flash-Next, agent gate task 2 step 0, generated token 14 (#1901)
 
@@ -50,6 +50,22 @@ class TwoSidedRule(unittest.TestCase):
     def test_token_not_listed_falls_back(self):
         self.assertEqual(near_tie_two_sided(False, {LOOM: -0.1, " x": -0.2}, GOLD, LOOM), (False, None))
         self.assertIsNone(loom_gap({GOLD: -0.1}, GOLD, GOLD))   # the same text: no way to tell the tokens apart
+
+    def test_uniform_row_fails(self):
+        # a zero (unexported) row: every token at -ln(vocab), both listed, gap 0, yet no evidence
+        flat = -12.4224
+        row = {"!": flat, '"': flat, GOLD: flat, LOOM: flat}
+        self.assertEqual(near_tie_two_sided(False, row, GOLD, LOOM), (False, None))
+        self.assertLess(flat, LOOM_TOP_FLOOR)
+
+    def test_third_token_on_top_fails(self):
+        # a row whose top-1 is neither divergent token (a stale row of another position): no evidence, though the two are close
+        self.assertEqual(near_tie_two_sided(False, {" each": -0.2, GOLD: -2.0, LOOM: -2.1}, GOLD, LOOM), (False, None))
+        self.assertEqual(near_tie_two_sided(False, {" each": -0.69, GOLD: -0.69, LOOM: -0.9}, GOLD, LOOM), (False, None))   # tied top
+
+    def test_top2_recorded(self):
+        self.assertEqual(loom_top2({GOLD: -0.72, LOOM: -0.67, " each": -4.0}), [[LOOM, -0.67], [GOLD, -0.72]])
+        self.assertIsNone(loom_top2(None))
 
     def test_llama_near_still_passes(self):
         self.assertTrue(near_tie_two_sided(True, {LOOM: -0.01, GOLD: -9.0}, GOLD, LOOM)[0])
@@ -119,6 +135,29 @@ class LoomLogits(unittest.TestCase):
         with open(os.path.join(self.pkg, "program", "head.loom"), "w") as f:
             f.write("// changed\n")
         self.assertNotEqual(a, loom_logits.cache_key(self.pkg, [1]))
+
+    def fake(self, host_tops, device_text):
+        def post(url, body, timeout=1800):
+            if url.endswith("/tokenize"):
+                return {"tokens": [1, 2]}
+            if "logprobs" in body:
+                top = max(host_tops.items(), key=lambda kv: kv[1])[0]
+                return {"choices": [{"text": top, "logprobs": {"top_logprobs": [dict(host_tops)]}}]}
+            return {"choices": [{"text": device_text}]}
+        models = mock.MagicMock()
+        models.read.return_value = b'{"data": [{"id": "m"}]}'
+        return mock.patch.object(loom_logits, "_post", post), mock.patch.object(loom_logits.urllib.request, "urlopen", return_value=models)
+
+    def test_request_fails_closed(self):
+        loom_logits._last.clear()
+        good = {LOOM: -0.4, GOLD: -1.0}
+        p, u = self.fake(good, LOOM)
+        with p, u:
+            self.assertEqual(loom_logits.request("http://x", [1, 2], "t"), {"tops": good, "device": LOOM})
+            self.assertIn("stale", loom_logits.request("http://x", [1, 2], "t")["error"])   # the same row again
+        p, u = self.fake({"!": -12.42, '"': -12.42}, LOOM)   # a zero row: its top-1 is token 0, not the device's
+        with p, u:
+            self.assertIn("not the device", loom_logits.request("http://x", [1, 2], "t")["error"])
 
     def test_tops_of(self):
         resp = {"choices": [{"text": " them", "logprobs": {"tokens": [" them"], "token_logprobs": [-0.6],

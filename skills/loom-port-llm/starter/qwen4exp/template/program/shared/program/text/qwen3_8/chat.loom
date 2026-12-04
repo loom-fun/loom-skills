@@ -1076,6 +1076,8 @@ global.rodata.def @seed_key = bytes("73656564")
 
 global.rodata.def @tool_choice_key = bytes("746f6f6c5f63686f696365")
 
+config.decl @llm.logits : i1
+
 // "logits": true asks for this request's logits rows (loom-skills#736): bit 30 of the record's top_k (head.loom g_logits_export).
 global.rodata.def @logits_key = bytes("6c6f67697473")
 
@@ -1141,7 +1143,10 @@ func.def @sampling_overlay(%source: buffer, %strict: i1, %configuration: buffer)
     %matches_choice = func.call @chat_equal(%key, %choice_key) : (buffer, buffer) -> (i1)
     %is_choice = scalar.andi %matches_choice, %request : i1
     %matches_logits = func.call @chat_equal(%key, %logits_key) : (buffer, buffer) -> (i1)
-    %is_logits = scalar.andi %matches_logits, %request : i1
+    // Only a package loaded with the readback (card config llm.logits) takes the key; otherwise it is ignored (bit 30 stays clear).
+    %readback = config.get @llm.logits : i1
+    %logits_request = scalar.andi %matches_logits, %request : i1
+    %is_logits = scalar.andi %logits_request, %readback : i1
     %tbit = scalar.extui %is_temperature : i1 to i32
     %pbit = scf.select %is_p, %c2_i32, %zero32 : i32
     %c4_i32 = scalar.constant 4 : i32

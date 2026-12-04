@@ -5,8 +5,9 @@ two-sided near-tie rule (agent_golden.py, bench_common.near_tie_two_sided).
 A package that declares the logits readback (card config `llm.logits`, starter/LOGITS.md) is served by the Gufo bundle with
 `--loom-logits=on`: the same runtime path the `logits` gate checks (.github/scripts/logits_check.py). A raw completion of the
 prompt's text, one token at temperature 0 with logprobs=20, returns the top log-probs of the row the package exported after the
-prompt (Gufo samples that token on the host from the row). The prompt text must tokenize back to the same ids (/tokenize), else
-the answer is "unavailable", never a guess.
+prompt (Gufo samples that token on the host from the row). The prompt text must tokenize back to the same ids (/tokenize), the
+row's top-1 must be the token the device picks for the same prompt, and the row must differ from the previous answer, else the
+answer is "unavailable" (a zero, unexported or stale row fails closed), never a guess.
 
 Answers are cached in $LOOM_LOGITS_CACHE (default ./loom_logits_cache), keyed by the package (model.json and its program files),
 $LOOM_LOGITS_IDENTITY (the bundle) and the prompt ids. As for the llama.cpp references, a miss under $LLAMA_DEFER (gates.sh: one
@@ -89,16 +90,31 @@ def tops_of(resp):
     return {str(k): float(v) for k, v in first.items()} if isinstance(first, dict) and first else None
 
 
+_last = {}   # the previous answer of this process: a row identical to it is stale
+
+
 def request(url, ids, text):
-    """Ask the running server: the answer record ({"tops": {text: logprob}} or {"error": why}) for the token after `ids`."""
+    """Ask the running server: the answer record ({"tops": {text: logprob}, "device": text} or {"error": why}) for the token after
+    `ids`. Fails closed on a row that is not this request's: the host-sampled reply (logprobs: the exported row) must pick the
+    token the device picks for the same prompt (a second request without logprobs, sampled on the device), and its log-probs must
+    differ from the previous answer's (a zero, unexported or stale row repeats; Gufo gives no export generation to read)."""
     toks = _post(url + "/tokenize", {"content": text}).get("tokens")
     if [int(t) for t in toks or []] != list(ids):
         return {"error": f"the prompt text tokenizes to {len(toks or [])} ids, not the {len(ids)} ids of the prompt"}
     model = json.loads(urllib.request.urlopen(url + "/v1/models", timeout=30).read())["data"][0]["id"]
-    resp = _post(url + "/v1/completions", {"model": model, "prompt": text, "max_tokens": 1, "temperature": 0, "logprobs": TOP,
-                                           "cache_prompt": False})
+    body = {"model": model, "prompt": text, "max_tokens": 1, "temperature": 0, "cache_prompt": False}
+    resp = _post(url + "/v1/completions", dict(body, logprobs=TOP))
     tops = tops_of(resp)
-    return {"tops": tops} if tops else {"error": f"no top log-probs in the response: {json.dumps(resp)[:200]}"}
+    if not tops:
+        return {"error": f"no top log-probs in the response: {json.dumps(resp)[:200]}"}
+    device = _post(url + "/v1/completions", body)["choices"][0].get("text")
+    host = max(tops.items(), key=lambda kv: kv[1])[0]
+    if host != device:
+        return {"error": f"stale or missing row: the row's top-1 {host!r} is not the device's token {device!r}"}
+    if _last.get("tops") == tops:
+        return {"error": "stale row: the same log-probs as the previous request"}
+    _last["tops"] = tops
+    return {"tops": tops, "device": device}
 
 
 def store(key, rec):

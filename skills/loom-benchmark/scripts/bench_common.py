@@ -447,11 +447,29 @@ def near_tie_at(url, ids, top, gold_id, loom_id, pkg, max_gap=NEAR_TIE):
     return near_tie(top, gold_id, loom_id, max_gap) or bool(url) and near_tie(top, gold_id, loom_id, max_gap, llama_views(url, ids, pkg))
 
 
-def loom_gap(loom_top, gold_text, loom_text):
+LOOM_TOP_FLOOR = -3.0   # nats: the top-1 log-prob of Loom's exported row must be above this (p > 0.05); a flat row (a zero or
+                        # unexported one: every token at -ln(vocab), -12.4 for Flash-Next) is no evidence
+
+
+def loom_top2(loom_top):
+    """Loom's two most likely tokens [[text, logprob], [text, logprob]] in its exported row (for the turn record), or None."""
+    if not isinstance(loom_top, dict) or len(loom_top) < 2:
+        return None
+    return [[t, round(float(v), 4)] for t, v in sorted(loom_top.items(), key=lambda kv: -kv[1])[:2]]
+
+
+def loom_gap(loom_top, gold_text, loom_text, floor=LOOM_TOP_FLOOR):
     """|logp(Loom's token) - logp(llama.cpp's token)| in Loom's OWN exported logits row at a divergence (loom_logits.top: {token
-    text: logprob}), or None when it is not known: no row, either token not listed, or both tokens print as the same text."""
+    text: logprob}), or None when the row is no evidence: no row, either token not listed, both tokens print as the same text,
+    the row's top-1 is neither of the two tokens (a stale row of another position, or not Loom's choice here), or the row is flat
+    (top-1 log-prob at or below `floor`: a zero or unexported row lists every token at -ln(vocab))."""
     if not isinstance(loom_top, dict) or gold_text == loom_text or gold_text not in loom_top or loom_text not in loom_top:
         return None
+    top_text, top_lp = max(loom_top.items(), key=lambda kv: kv[1])
+    if top_lp <= floor or top_text not in (gold_text, loom_text):
+        return None
+    if any(v == top_lp and t not in (gold_text, loom_text) for t, v in loom_top.items()):
+        return None   # a third token tied at the top: the row does not single out the two
     return abs(loom_top[loom_text] - loom_top[gold_text])
 
 
@@ -459,8 +477,9 @@ def near_tie_two_sided(llama_near, loom_top, gold_text, loom_text, max_gap=NEAR_
     """The agent gate's two-sided near-tie rule: (near, Loom's gap). A divergence is a near-tie when llama.cpp's rule says so
     (llama_near: near_tie / near_tie_at, unchanged), or when Loom's own exported row puts the two tokens under max_gap apart:
     Loom itself was then unsure, so a flip on rounding (BF16 storage, another reduction order) is no defect (Qwen3.8 Flash-Next,
-    #1901: llama.cpp's gap 0.66-3.45 across its own backends, Loom's ~0). Without Loom's row (a package without the logits
-    readback, no Gufo bundle on the runner) the rule is llama.cpp's alone, as before."""
+    #1901: llama.cpp's gap 0.66-3.45 across its own backends, Loom's 0.6). The row must be evidence (loom_gap: top-1 is one of
+    the two tokens, not flat; loom_logits.py also checks it is this request's row). Without such a row (a package without the
+    logits readback, no Gufo bundle on the runner, a row that fails a check) the rule is llama.cpp's alone, as before."""
     gap = loom_gap(loom_top, gold_text, loom_text)
     return bool(llama_near) or (gap is not None and gap < max_gap), gap
 

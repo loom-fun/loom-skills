@@ -49,9 +49,15 @@ The hand-written qwen4exp template (`starter/qwen4exp`) carries the same switche
 slot = the span's policy index, only a span's first selected row, `@flash_next_output_head` of the advance epochs only (verify
 passes `false`). A drafted package (MTP) verifies every epoch and records no ordinary target, so under `llm.logits` preparation
 also records the ordinary target stages and an epoch that verifies nothing (the embed layer's undrafted logit rows) runs there
-(`prepare.loom` `flash_next_feedback_bank`; such an epoch skips the predictor's catch-up, so a logits load drafts from a colder
-predictor afterwards). Default packages record and run exactly what they did. Its request binding accepts the embed layer's 16-byte sampling record (the seed stays the row's) as well as the
-24-byte one. The agent gate's two-sided near-tie rule reads this row (loom-benchmark SKILL.md, `loom_logits.py`).
+(`prepare.loom` `flash_next_feedback_bank`). Such an epoch writes no verification capture, so the predictor's catch-up after it
+reads a stale capture: a logits load drafts from a stale predictor afterwards (acceptance only; the target stays authoritative).
+Default packages record and run exactly what they did. So the exported row is the ordinary (prefill/undrafted) path's numerics,
+not those of the drafted reply path that produced a served reply; a reply token and the row's top-1 can differ near a tie.
+The request key `"logits"` is honoured only under `llm.logits` (a default package ignores it, bit 30 stays clear). The request
+binding accepts the embed layer's 16-byte sampling record (the seed stays the row's) as well as the 24-byte one.
+
+The agent gate's two-sided near-tie rule reads the exported row of any package that declares `llm.logits` when the runner has a
+Gufo bundle (loom-benchmark SKILL.md, `loom_logits.py`), not only Flash-Next's.
 
 ## Exercise it without Gufo
 - Kernel: `make_kernel_tests.py` emits `@logits_export` (bit-exact copy, an unflagged and an unselected span export nothing);
