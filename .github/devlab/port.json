@@ -1,7 +1,8 @@
 {
- "_comment": "exp: text-model optimization lane, round 2: F16-native GEMM, catalog fusions, chunked GDN, prefill chunk (port_ab.sh).",
+ "_comment": "exp: text-model optimization lane, round 3: prefill chunk 4096/8192 with fusions + chunked GDN, wave-row head (port_ab.sh). The port's own build carries the candidate switches so its kernel tests cover them.",
  "jobs": [
   {"name": "mcv47-r1", "spec": "openbmb/MiniCPM-V-4.7-1B-gguf:MiniCPM-V-4_7-1B-F16.gguf", "reference": "auto", "model_id": "openbmb/MiniCPM-V-4.7-1B",
-   "env": {"PORT_AB": ".github/devlab/ab/mcv47_r2.json", "PORT_AB_ONLY": "1"}}
+   "env": {"PORT_AB": ".github/devlab/ab/mcv47_r3.json", "PORT_AB_ONLY": "1", "KTEST_GEMM_ALL": "1",
+           "GEMM_F16_NATIVE": "1", "GEMM_M256_F16O": "1", "POST_NORM_NOH_ALL": "1", "RESID_EPI": "1", "GDN_O16": "1", "QG_SPLIT": "1", "GDN_CHUNK11": "1", "HEAD_WAVE_ROWS": "8"}}
  ]
 }
