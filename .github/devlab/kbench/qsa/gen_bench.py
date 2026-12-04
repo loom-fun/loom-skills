@@ -11,7 +11,8 @@ test.loom (loom-test, every case must pass):
   proj     qsa_index_k (random x / BF16 weights, a dead token) into the indexer cache; qsa_index_q of a listed subset
   pool     qsa_index_pool at positions near 200000 (RoPE precision), random raw keys and norm weights
   chain    a three-pass sequence over one paged row: positions 0..2047 (cache only), 2048..2599 (a prefill run: whole path) and
-           2600..2603 (a decode run: split-K path); the selections exact (scores well separated by construction, a stretch of
+           2600..2603 (a decode run: split-K path; scores on the (token, chunk) grid); pass b's aligned 16-token groups
+           take the union / WMMA tile path, its last 8 tokens the whole path; the selections exact (scores well separated by construction, a stretch of
            exactly-zero ties broken by the lowest block index), outputs and the indexer cache close
 bench_<shape>.loom (loom-benchmark; kernels renamed k_*): per context 8k / 32k, a 4-token decode step and a 1024-token prefill
 chunk at the context's end, dense (published g_attention_split + combine / gen_flash2s.py whole-tile flash) vs QSA (every per-layer QSA kernel)."""
@@ -44,6 +45,8 @@ IOFF = IHALF * GEO.IROW // 2       # f16 offset of the indexer row within a posi
 HEADS = {"strix": "amdgpu.target<gfx11-generic> @w32 {subgroup_size = 32}\n\n",
          "r9700": "amdgpu.target<gfx12-generic> @rdna4 {subgroup_size = 32}\n\n"}
 OUT = None
+TWIN = {"strix": ("rdna3", "qsa_attend_tiles"), "r9700": ("rdna4", "qsa_attend_tiles_rdna4")}
+US = gq.ustride(GEO)
 
 
 def save(name, a):
@@ -164,7 +167,12 @@ def plan_ref(info):
     q = info.copy()
     sparse = (info[:, 2] != 0) & (info[:, 1] >= NSEL)
     q[sparse, 2] = 0
-    n_whole = 0
+    tiled = np.zeros(len(info), bool)
+    for k in range(len(info) // 16):
+        g = info[16 * k:16 * k + 16]
+        if sparse[16 * k:16 * k + 16].all() and (g[:, 0] == g[0, 0]).all() and (g[:, 1] == g[0, 1] + np.arange(16)).all():
+            tiled[16 * k:16 * k + 16] = True
+    n_whole = n_split = 0
     for t in np.nonzero(sparse)[0]:
         n = 0
         for d, rng_ in ((-1, range(1, 9)), (1, range(1, 9))):
@@ -173,9 +181,11 @@ def plan_ref(info):
                 if not (0 <= u < len(info)) or info[u, 0] != info[t, 0] or info[u, 1] != info[t, 1] + d * k or info[u, 2] == 0:
                     break
                 n += 1
-        n_whole += n >= 8
+        if not tiled[t]:
+            n_whole += n >= 8
+            n_split += n < 8
     ns = int(sparse.sum())
-    return q, np.array([ns, ns - n_whole, n_whole, 0], np.int32), sparse
+    return q, np.array([ns, n_split, n_whole, int(tiled.sum()) // 16], np.int32), sparse
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -224,6 +234,7 @@ def setup_pass(c, p, t, info, x=None):
     c.fill(f"{p}qinfo", 0, tt((t, 4), "i32"))
     c.fill(f"{p}lists", -1, tt((3, t), "i32"))
     c.fill(f"{p}counts", 0, tt((4,), "i32"))
+    c.fill(f"{p}tiles", 0, tt((t,), "i32"))
     if x is not None:
         c.npy(f"{p}x", x, tt((t, H), "f32"))
 
@@ -236,10 +247,10 @@ def common_lits(c, ctx, pool):
     c.lit("layer", 0)
 
 
-def qsa_pass(c, p, t, counts, q=None, gate=None):
-    """Every per-layer QSA kernel of pass P (counts: numpy [all, split, whole])."""
+def qsa_pass(c, p, t, counts, twin, q=None, gate=None, info=None):
+    """Every per-layer QSA kernel of pass P (counts: numpy [all, split, whole, tiles]); TWIN: the qsa_attend_tiles kernel."""
     T = f"{p}t"
-    c.launch("qsa_plan", T, [T, f"{p}info", f"{p}qinfo", f"{p}lists", f"{p}counts"])
+    c.launch("qsa_plan", T, [T, f"{p}info", f"{p}qinfo", f"{p}lists", f"{p}counts", f"{p}tiles"])
     c.launch("qsa_index_k", T, [T, "ctx", "pool", "iplane", "ihalf", f"{p}x", "wk", f"{p}info", "orig", "arena"])
     c.launch("qsa_index_pool", T, [T, "ctx", "pool", "iplane", "ihalf", "kn", f"{p}info", "orig", "arena"])
     if counts[0] == 0:
@@ -248,8 +259,11 @@ def qsa_pass(c, p, t, counts, q=None, gate=None):
     c.fill(f"{p}qraw", 0.0, tt((t, IH * ID), "f32"))
     c.fill(f"{p}sel", -1, tt((t, TOPB), "i32"))
     c.launch("qsa_index_q_kt", f"{p}n0", [T, f"{p}counts", f"{p}lists", f"{p}x", "wq", f"{p}qraw"])
-    c.launch("qsa_select_kt", f"{p}n0", [T, "ctx", "pool", "iplane", "ihalf", f"{p}counts", f"{p}lists", f"{p}qraw", "qn",
-                                          f"{p}info", "orig", "arena", "scores", f"{p}sel"])
+    c.launch("qsa_qprep_kt", f"{p}n0", [T, f"{p}counts", f"{p}lists", f"{p}info", "qn", f"{p}qraw"])
+    sc_args = [T, "ctx", "pool", "iplane", "ihalf", f"{p}counts", f"{p}lists", f"{p}qraw", f"{p}info", "orig", "arena", "scores"]
+    if counts[0] <= gq.CAPD:
+        c.launch("qsa_score_chunk", "ctx", sc_args)
+    c.launch("qsa_topk_kt", f"{p}n0", sc_args + [f"{p}sel"])
     c.npy(f"{p}q", q or f"{p}_q", tt((t, QD), "f32"))
     c.npy(f"{p}gate", gate or f"{p}_gate", tt((t, QD), "f32"))
     c.fill(f"{p}o", 0.0, tt((t, QD), "f32"))
@@ -264,6 +278,13 @@ def qsa_pass(c, p, t, counts, q=None, gate=None):
         c.lit(f"{p}n2", int(counts[2]))
         c.launch("qsa_attend_whole_kt", f"{p}n2", [T, "ctx", "pool", "layer", f"{p}counts", f"{p}lists", f"{p}sel", f"{p}q",
                                                     f"{p}info", "orig", "arena", f"{p}gate", f"{p}o"])
+    if counts[3]:
+        c.lit(f"{p}n3", int(counts[3]))
+        c.lit(f"{p}sliding", 0, "i32")
+        c.fill(f"{p}ulist", 0, tt((t // 16, US), "i32"))
+        c.launch("qsa_union_kt", f"{p}n3", [T, "ctx", f"{p}counts", f"{p}tiles", f"{p}info", f"{p}sel", "scores", f"{p}ulist"])
+        c.launch(twin, T, [T, "layer", f"{p}sliding", "ctx", "pool", f"{p}q", f"{p}gate", f"{p}info", f"{p}tiles", f"{p}ulist",
+                           "orig", "arena", f"{p}o"])
 
 
 def weights(c, wk_name="wk", wq_name="wq", kn="kn", qn="qn"):
@@ -277,17 +298,18 @@ def weights(c, wk_name="wk", wq_name="wq", kn="kn", qn="qn"):
 # tests
 
 def t_plan(rng):
-    spans = [(0, 2040, 20), (1, 3000, 4), (2, 5000, 1), (3, 100, 4), (4, 4000, 3), (5, 2049, 8), (6, 2051, 9)]
+    spans = [(0, 2040, 20), (1, 3000, 4), (2, 5000, 1), (3, 100, 4), (4, 4000, 3), (5, 2049, 8), (6, 2051, 9), (7, 3000, 40),
+             (8, 2040, 32)]
     info = info_of(spans, dead=[38])
     qinfo, counts, _ = plan_ref(info)
     save("pl_info", info); save("pl_qinfo", qinfo); save("pl_counts", counts)
     c = Case("t_plan")
     t = len(info)
     setup_pass(c, "a", t, "pl_info")
-    c.launch("qsa_plan", "at", ["at", "ainfo", "aqinfo", "alists", "acounts"])
+    c.launch("qsa_plan", "at", ["at", "ainfo", "aqinfo", "alists", "acounts", "atiles"])
     c.equal("aqinfo", "pl_qinfo")
     c.equal("acounts", "pl_counts")
-    assert counts[1] and counts[2], counts
+    assert counts[1] and counts[2] and counts[3] == 1, counts
     return c
 
 
@@ -361,7 +383,7 @@ def t_pool(rng):
     return c
 
 
-def t_chain(rng):
+def t_chain(rng, twin):
     """Three passes over one row (see the module doc). Indexer inputs are structured so that every score is exact up to f32
     rounding and the scores of distinct blocks differ by >= 0.07: Wk copies x[:, 0:ID] (raw key = those values, f16-exact),
     Wq copies x[:, 256:256 + ID] into every head; block b's raw key (all members alike): dims 0..63 small noise (RoPE'd),
@@ -409,7 +431,7 @@ def t_chain(rng):
     common_lits(c, ctx, ar.pool)
     c.npy("orig", "ch_orig", tt(ar.orig.shape, "i32"))
     c.npy("arena", "ch_arena", tt((ar.a.size,), "f16"))
-    c.fill("scores", 0, tt((gq.GMAX, ctx // KP + 1), "i32"))
+    c.fill("scores", 0, tt((gq.GSEL, ctx // KP + 1), "i32"))
     weights(c, "ch_wk", "ch_wq", "ch_ones", "ch_ones")
     ties = 0
     for i, (p, (a, b)) in enumerate(zip("abc", zip([0] + ends[:-1], ends))):
@@ -418,7 +440,7 @@ def t_chain(rng):
         _, counts, sparse = plan_ref(info)
         save(f"{p}_info", info); save(f"{p}_x", x_all[a:b])
         setup_pass(c, p, t, f"{p}_info", x=f"{p}_x")
-        qsa_pass(c, p, t, counts)
+        qsa_pass(c, p, t, counts, twin)
         if not counts[0]:
             continue
         q = rng.uniform(-1, 1, (t, QH, D)).astype(np.float32) * 4
@@ -436,7 +458,7 @@ def t_chain(rng):
             o[j] = attend(q[j], kk, vv, pos, s, gate[j])
         save(f"{p}_sel_e", sel); save(f"{p}_o_e", o.reshape(t, QD).astype(np.float32))
         c.equal(f"{p}sel", f"{p}_sel_e")
-        c.close(f"{p}o", f"{p}_o_e", 2e-3, 2e-3)
+        c.close(f"{p}o", f"{p}_o_e", 4e-3, 4e-3)   # the tile path's WMMA: F16 Q and P
         c.equal(f"{p}counts", f"{p}_counts_e"); save(f"{p}_counts_e", counts)
     c.close("arena", "ch_arena_e", 2e-3, 2e-3)
     assert ties > 50, ties
@@ -482,8 +504,9 @@ def bench_inputs(tag, ctx, t, rng):
     return info
 
 
-KERNELS = ["qsa_plan", "qsa_index_k", "qsa_index_pool", "qsa_index_q_kt", "qsa_select_kt", "qsa_attend_split_kt",
-           "qsa_attend_combine_kt", "qsa_attend_whole_kt", "d_attention_split", "d_attention_combine"]
+KERNELS = ["qsa_plan", "qsa_index_k", "qsa_index_pool", "qsa_index_q_kt", "qsa_qprep_kt", "qsa_score_chunk", "qsa_topk_kt",
+           "qsa_union_kt", "qsa_attend_tiles", "qsa_attend_tiles_rdna4", "qsa_attend_split_kt", "qsa_attend_combine_kt",
+           "qsa_attend_whole_kt", "d_attention_split", "d_attention_combine"]
 
 
 def prefixed(text):
@@ -495,7 +518,7 @@ def prefixed(text):
 
 def bench(variant, ctag, ctx, kind, t, rng):
     """bench_<kind><ctag>.loom: the dense case and the QSA case of one shape (separate files: per-kernel rows per shape)."""
-    out = [gq.kernels(GEO, tests=True), open(os.path.join(HERE, "dense_dec.loom")).read()]
+    out = [gq.kernels(GEO, tests=True, archs=(TWIN[variant][0],)), open(os.path.join(HERE, "dense_dec.loom")).read()]
     tag = f"{kind}{ctag}"
     info = bench_inputs(tag, ctx, t, rng)
     _, counts, _ = plan_ref(info)
@@ -519,15 +542,19 @@ def bench(variant, ctag, ctx, kind, t, rng):
         c.npy("tiles", f"b{tag}_tiles", tt((t,), "i32"))
         c.launch(name, "t", ["t", "layer", "sliding", "ctx", "pool", "q", "g", "info", "tiles", "orig", "arena", "o"])
     out.append(c.text(bench=True))
-    c = Case(f"{tag}_qsa")   # every per-layer QSA kernel (the plan is per pass: included)
-    common_lits(c, ctx, ctx)
-    c.npy("orig", f"b{tag}_orig", tt((10 + ctx // 16,), "i32"))
-    c.npy("arena", f"b{tag}_arena", ar_ty)
-    c.fill("scores", 0, tt((gq.GMAX, ctx // KP + 1), "i32"))
-    weights(c, "bw_wk", "bw_wq", "bw_kn", "bw_kn")
-    setup_pass(c, "a", t, f"b{tag}_info", x=f"b{tag}_x")
-    qsa_pass(c, "a", t, counts, q=f"b{tag}_q", gate=f"b{tag}_q")
-    out.append(c.text(bench=True))
+    # every per-layer QSA kernel (the plan is per pass: included). qsa: random indexer weights (16 consecutive tokens select
+    # unrelated blocks: the tile union is the worst case); qsa_coh (prefill): zero query weights (every token selects the
+    # same 512 blocks: the best case). Real selections of neighbouring tokens lie between.
+    for name, wq in (("qsa", "bw_wq"),) + ((("qsa_coh", "bw_wq0"),) if kind == "pf" else ()):
+        c = Case(f"{tag}_{name}")
+        common_lits(c, ctx, ctx)
+        c.npy("orig", f"b{tag}_orig", tt((10 + ctx // 16,), "i32"))
+        c.npy("arena", f"b{tag}_arena", ar_ty)
+        c.fill("scores", 0, tt((gq.GSEL, ctx // KP + 1), "i32"))
+        weights(c, "bw_wk", wq, "bw_kn", "bw_kn")
+        setup_pass(c, "a", t, f"b{tag}_info", x=f"b{tag}_x")
+        qsa_pass(c, "a", t, counts, TWIN[variant][1], q=f"b{tag}_q", gate=f"b{tag}_q")
+        out.append(c.text(bench=True))
     return prefixed("\n".join(out))
 
 
@@ -541,9 +568,10 @@ if __name__ == "__main__" and len(sys.argv) > 2:
         rng = np.random.default_rng(1)
         wk_b, _ = bf16_bits(rng.standard_normal((ID, H)) * 0.05)
         wq_b, _ = bf16_bits(rng.standard_normal((IH * ID, H)) * 0.05)
-        save("bw_wk", wk_b); save("bw_wq", wq_b); save("bw_kn", np.ones(ID, np.float32))
+        save("bw_wk", wk_b); save("bw_wq", wq_b); save("bw_kn", np.ones(ID, np.float32)); save("bw_wq0", np.zeros_like(wq_b))
         for ctag, ctx, kind, t in SHAPES:
             open(os.path.join(OUT, f"bench_{kind}{ctag}.loom"), "w").write(HEADS[v] + bench(v, ctag, ctx, kind, t, rng))
         rng = np.random.default_rng(7)
-        cases = [t_plan(rng), t_proj(rng), t_pool(rng), t_chain(rng)]
-        open(os.path.join(OUT, "test.loom"), "w").write(HEADS[v] + gq.kernels(GEO, tests=True) + "\n" + "\n".join(x.text() for x in cases))
+        cases = [t_plan(rng), t_proj(rng), t_pool(rng), t_chain(rng, TWIN[v][1])]
+        open(os.path.join(OUT, "test.loom"), "w").write(HEADS[v] + gq.kernels(GEO, tests=True, archs=(TWIN[v][0],)) + "\n" +
+                                                       "\n".join(x.text() for x in cases))
