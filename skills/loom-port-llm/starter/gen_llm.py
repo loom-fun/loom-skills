@@ -5464,6 +5464,10 @@ def head_mv_whole(TG, fmt, iq=False, suffix=""):
     waves = lanes // 32
     rb = row_bytes(fmt, H)
     name = "g_head_mv" + (f"_t{TG}" if TG > 1 else "") + ("_q8" if iq else "") + suffix
+    NW = head_wave_rows(TG, fmt, iq, waves)
+    if NW > 1:   # decode.head.wave_rows: NW one-wave row streams per workgroup (head_wave_body); the per-lane prologue is the same
+        lanes, waves = 32 * NW, NW
+    gl = "%lane" if NW > 1 else "%workitem"
     L = [f"""
 kernel.def export("{name}") @{name}(%spans: index) {{
   %c1 = index.constant 1 : index
@@ -5519,9 +5523,9 @@ kernel.def export("{name}") @{name}(%spans: index) {{
   %zero32i8 = vector.splati 0 : vector<32xi8>
   %zero1i = vector.splati 0 : vector<1xi32>""") + f"""
   %span0 = index.mul %sgroup, %tgc : index
-  %ok = index.cmp ult, %workitem, %groups : index
+  %ok = index.cmp ult, {gl}, %groups : index
   %g_last = index.constant {groups - 1} : index
-  %g_c = index.min %workitem, %g_last : index
+  %g_c = index.min {gl}, %g_last : index
   %g = index.assume %g_c [range(%g_c, 0, {groups - 1})] : index
   %cgpb = index.constant {SB[fmt] // 32} : index
   %blk = index.div %g, %cgpb : index
@@ -5596,6 +5600,9 @@ kernel.def export("{name}") @{name}(%spans: index) {{
     if iq:
         L.append(head_iq_body(TG, fmt, R, waves, rb, HP))
         return "\n".join(L)
+    if NW > 1:
+        L.append(head_wave_body(TG, fmt, R, NW))
+        return "\n".join(L)
     L.append(f"""  %part_bytes = index.constant {waves * R * TG * 4} : offset
   %parts = buffer.alloca<workgroup> align(16) %part_bytes : buffer
   %pv = buffer.view %parts[%zero] : buffer -> view<{waves}x{R}x{TG}xf32>
@@ -5659,6 +5666,112 @@ kernel.def export("{name}") @{name}(%spans: index) {{
     L.append("  kernel.return\n}\n")
     return "\n".join(L)
 
+
+
+def head_wave_rows(TG, fmt, iq, waves):
+    """decode.head.wave_rows (HEAD_WAVE_ROWS, default 0 = off): for a one-wave head row (hidden <= 1024) with f32 activations, a workgroup
+    of NW waves covers the 128-row chunk, wave w the rows w, w + NW, ... (head_wave_body) instead of one wave looping over all 128 rows:
+    the waves of a workgroup stream neighbouring rows and each keeps HEAD_WAVE_U row loads in flight."""
+    nw = int(os.environ.get("HEAD_WAVE_ROWS", "0") or 0)
+    return nw if nw > 1 and waves == 1 and not iq and 128 % nw == 0 else 1
+
+
+def head_wave_body(TG, fmt, R, NW):
+    """Row loop and argmax of the head with NW waves per 128-row chunk (head_wave_rows). Each row is computed exactly as the
+    one-wave kernel computes it (the lane dot, the subgroup sum, + 0 for the one-wave fold); a wave walks its rows ascending with a
+    strict max, and the waves' (max, row) pairs merge by value, ties to the lower row: the same argmax and logits as the one-wave
+    kernel."""
+    RPW = R // NW
+    U = max(1, min(int(os.environ.get("HEAD_WAVE_U", "4")), RPW))
+    while RPW % U:
+        U -= 1
+    NB = RPW // U
+    t = [f"""  %nwc = index.constant {NW} : index
+  %ub = index.constant {U} : index
+  %nb = index.constant {NB} : index
+  %neg_inf = scalar.constant -3.0e38 : f32
+  %last_row = index.constant {V - 1} : index
+  %lane_first = index.cmp eq, %lane, %c0 : index
+  %partial_view = buffer.view %partials[%zero] : buffer -> view<[%spans]x{CHUNKS}x2xi32>
+  %logit_view = buffer.view %logits[%zero] : buffer -> view<[%spans]x{CHUNKS * 128}xf32>
+  %pw_bytes = index.constant {NW * TG * 8} : offset
+  %pwb = buffer.alloca<workgroup> align(16) %pw_bytes : buffer
+  %pwv = buffer.view %pwb[%zero] : buffer -> view<{NW}x{TG}xf32>
+  %pw_ioff = index.constant {NW * TG * 4} : offset
+  %pwi = buffer.view %pwb[%pw_ioff] : buffer -> view<{NW}x{TG}xi32>"""]
+    carried = ", ".join(f"%bv{j} = %neg_inf : f32, %bi{j} = %c0_i32 : i32" for j in range(TG))
+    ctypes = ", ".join("f32, i32" for _ in range(TG))
+    outs = ", ".join(f"%wb{j}, %wi{j}" for j in range(TG))
+    t.append(f"""  {outs} = scf.for %b = [%c0 to %nb step %c1]({carried}) -> ({ctypes}) {{
+    %bu = index.mul %b, %ub : index""")
+    for u in range(U):
+        t.append(f"""    %iu{u}_c = index.constant {u} : index
+    %iu{u} = index.add %bu, %iu{u}_c : index
+    %rw{u}_m = index.mul %iu{u}, %nwc : index
+    %rw{u} = index.add %rw{u}_m, %wave : index
+    %row{u} = index.add %first_row, %rw{u} : index
+    %inv{u} = index.cmp ult, %row{u}, %vocab : index
+    %ld{u} = scalar.andi %inv{u}, %ok : i1
+    %rc{u} = index.min %row{u}, %last_row : index
+    %ro{u} = index.scale %rc{u}, %row_bytes : index, offset -> offset
+    %o{u} = index.add %ro{u}, %ba : offset
+    %wv{u} = scf.if %ld{u} -> (vector<32xf32>) {{
+      %v = func.call @g_{fmt}_values(%w, %o{u}, %within) : (buffer, offset, index) -> (vector<32xf32>)
+      scf.yield %v : vector<32xf32>
+    }} else {{
+      scf.yield %zero32 : vector<32xf32>
+    }}""")
+    cur = {j: (f"%bv{j}", f"%bi{j}") for j in range(TG)}
+    for u in range(U):
+        t.append(f"""    %r32_{u} = index.cast %row{u} : index to i32
+    %lr{u} = index.assume %row{u} [range(%row{u}, 0, {CHUNKS * 128 - 1})] : index""")
+        for j in range(TG):
+            bv, bi = cur[j]
+            t.append(f"""    %pa{u}_{j} = vector.dotf<reassoc|contract> %wv{u}, %x{j}, %zero_f : vector<32xf32>, vector<32xf32>, f32
+    %ps{u}_{j} = kernel.subgroup.reduce<addf> %pa{u}_{j} : f32
+    %tt{u}_{j} = scalar.addf %zero_f, %ps{u}_{j} : f32
+    %lst{u}_{j} = scalar.andi %lane_first, %live{j} : i1
+    scf.if %lst{u}_{j} {{
+      %ls = index.assume %span{j}_raw [lt(%span{j}_raw, %spans)] : index
+      %stored = scf.select %inv{u}, %tt{u}_{j}, %neg_inf : f32
+      view.store %stored, %logit_view[%ls, %lr{u}] : f32, view<[%spans]x{CHUNKS * 128}xf32>
+    }}
+    %gt{u}_{j} = scalar.cmpf ogt, %tt{u}_{j}, {bv} : f32
+    %bt{u}_{j} = scalar.andi %gt{u}_{j}, %inv{u} : i1
+    %nv{u}_{j} = scf.select %bt{u}_{j}, %tt{u}_{j}, {bv} : f32
+    %ni{u}_{j} = scf.select %bt{u}_{j}, %r32_{u}, {bi} : i32""")
+            cur[j] = (f"%nv{u}_{j}", f"%ni{u}_{j}")
+    t.append("    scf.yield " + ", ".join(f"{cur[j][0]}, {cur[j][1]}" for j in range(TG)) + " : " + ctypes + "\n  }")
+    for j in range(TG):
+        t.append(f"""  scf.if %lane_first {{
+    view.store %wb{j}, %pwv[%wave, {j}] : f32, view<{NW}x{TG}xf32>
+    view.store %wi{j}, %pwi[%wave, {j}] : i32, view<{NW}x{TG}xi32>
+  }}""")
+    t.append("  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
+    for j in range(TG):
+        t.append(f"""  %writer{j} = index.cmp eq, %workitem, %sj{j} : index
+  %store{j} = scalar.andi %writer{j}, %live{j} : i1
+  scf.if %store{j} {{
+    %best, %best_id = scf.for %ww = [%c0 to %nwc step %c1](%cv = %neg_inf : f32, %ci = %c0_i32 : i32) -> (f32, i32) {{
+      %bw = index.assume %ww [range(%ww, 0, {NW - 1})] : index
+      %v = view.load %pwv[%bw, {j}] : view<{NW}x{TG}xf32> -> f32
+      %i = view.load %pwi[%bw, {j}] : view<{NW}x{TG}xi32> -> i32
+      %gt = scalar.cmpf ogt, %v, %cv : f32
+      %eq = scalar.cmpf oeq, %v, %cv : f32
+      %lo = scalar.cmpi slt, %i, %ci : i32
+      %tie = scalar.andi %eq, %lo : i1
+      %take = scalar.ori %gt, %tie : i1
+      %nv = scf.select %take, %v, %cv : f32
+      %ni = scf.select %take, %i, %ci : i32
+      scf.yield %nv, %ni : f32, i32
+    }}
+    %ss = index.assume %span{j}_raw [lt(%span{j}_raw, %spans)] : index
+    %bits_value = scalar.bitcast %best : f32 to i32
+    view.store %bits_value, %partial_view[%ss, %chunk, %c0] : i32, view<[%spans]x{CHUNKS}x2xi32>
+    view.store %best_id, %partial_view[%ss, %chunk, %c1] : i32, view<[%spans]x{CHUNKS}x2xi32>
+  }}""")
+    t.append("  kernel.return\n}\n")
+    return "\n".join(t)
 
 
 def head_iq_body(TG, fmt, R, waves, rb, perm=False):
