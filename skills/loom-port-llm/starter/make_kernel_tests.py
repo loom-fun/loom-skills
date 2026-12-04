@@ -3983,6 +3983,8 @@ def mv_cover_case(kern, m, crng):
             if t_.tensor_type.name.lower() != fmt or len(t_.shape) != 2 or int(t_.shape[0]) != K:
                 continue
             n = int(t_.shape[1])
+            if n % R:   # the kernel assumes multiple_of(n, R): e.g. an untied F16 head of 248094 rows (MiniCPM-V 4.7) is g_head_mv's
+                continue
             if rule(n) == R:
                 pick = (src, an, bn, n)
                 break
