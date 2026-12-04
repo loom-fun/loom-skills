@@ -2,14 +2,14 @@
  "_comment": "Qwen4-35B-A3B R9700 image fit experiment: the generated package with the R9700 image tower (VISION_R9700_SET), vision gate only, at the served 32768 context and at 24576 / 16384 (preset context and pool), and at 32768 without drafting; server log kept (gates_V/serve.log).",
  "memory_bytes": 72000000000,
  "llama_spec": "matched",
- "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@901b99729ca0e5fbd6dd159ee041a2f23206e9af",
+ "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
  "kit": null,
  "llamacpp": "b1397",
  "llamacpp_vulkan": "b12973",
  "jobs": [
   {
    "name": "qwen4-35b-a3b-r9700-vision",
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@901b99729ca0e5fbd6dd159ee041a2f23206e9af",
+   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
    "require_preset_r9700": true,
    "kit": null,
    "llamacpp": "b1397",
