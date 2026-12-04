@@ -7469,6 +7469,10 @@ if __name__ == "__main__":
             from gen_mxfp4s import ab_f8 as _abf8
             text, _nab = _abf8(text, GDN["HV"], H)
             print("alpha/beta fp8 layers:", _nab)
+    if os.environ.get("MV_CAT", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice decode.mv.cat (mv_cat.py)
+        from mv_cat import fuse as _mv_cat
+        text, _ncat = _mv_cat(text)
+        print("mv_cat: launches merged:", _ncat)
     if seg_tokens():
         text = seg_attention(text)
     SRC_PREP = {n: t for n, t in TENS.items() if t.get("prep") and f'"{n}"' in text}   # safetensors: the small tensors the programs read, converted at load (hf_names/*.json "prep")
