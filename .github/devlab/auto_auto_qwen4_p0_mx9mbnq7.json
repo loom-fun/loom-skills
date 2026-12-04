@@ -1,0 +1,56 @@
+{
+  "_comment": "Auto-dispatched qwen4 (strix) P0 gates (q4-dev18-gates, q4-dev19-gates). HF_TOKEN stripped & asserted unset.",
+  "runner": "strix",
+  "card": "sawansri/Qwen4-35B-A3B-loom@4c2abc4bce8f90ae1d135593ee458298e925cb52",
+  "sdk": "0.3.0",
+  "memory_bytes": 55000000000,
+  "kit": null,
+  "carried": true,
+  "llamacpp": "b1397",
+  "jobs": [
+    {
+      "name": "sab-qwen4-q4-dev18-gates",
+      "runner": "strix",
+      "card": "sawansri/Qwen4-35B-A3B-loom@4c2abc4bce8f90ae1d135593ee458298e925cb52",
+      "sdk": "0.3.0",
+      "memory_bytes": 55000000000,
+      "kit": null,
+      "carried": true,
+      "llamacpp": "b1397",
+      "variants": [
+        {
+          "name": "staging",
+          "card": "sawansri/Qwen4-35B-A3B-loom@4c2abc4bce8f90ae1d135593ee458298e925cb52",
+          "sdk": "0.3.0"
+        }
+      ],
+      "steps": [
+        "func:staging",
+        "gates:staging:full",
+        "determinism:staging:4:5"
+      ]
+    },
+    {
+      "name": "sab-qwen4-q4-dev19-gates",
+      "runner": "strix",
+      "card": "sawansri/Qwen4-35B-A3B-loom@8279bd706b91004e09bbdb85e879bbd2e03583b9",
+      "sdk": "0.3.0",
+      "memory_bytes": 55000000000,
+      "kit": null,
+      "carried": true,
+      "llamacpp": "b1397",
+      "variants": [
+        {
+          "name": "staging",
+          "card": "sawansri/Qwen4-35B-A3B-loom@8279bd706b91004e09bbdb85e879bbd2e03583b9",
+          "sdk": "0.3.0"
+        }
+      ],
+      "steps": [
+        "func:staging",
+        "gates:staging:full",
+        "determinism:staging:4:5"
+      ]
+    }
+  ]
+}
