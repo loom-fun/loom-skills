@@ -26,9 +26,11 @@ if not mm:
         except Exception as e:  # the runners' HF mirror can time out on a first fetch
             print("download failed", e, flush=True)
 w, h = os.environ.get("MCV_SIZE", "640x480").split("x")
-for v in ["base"] + [v for v in sys.argv[3:] if v == "old"]:
+VAR = {"old": OLD, "nowmma": dict(NEW, VISION_ATTN_WMMA="0"), "noedge": dict(NEW, VISION_GEMM_EDGE="0"),
+       "nopatch": dict(NEW, VISION_PATCH_GEMM="0"), "noscale": dict(NEW, VISION_SCALE_REUSE="0")}
+for v in ["base"] + [v for v in sys.argv[3:] if v in VAR]:
     subprocess.run([sys.executable, os.path.join(V, "test_encoder.py"), "--nowrite", mm, h, w],
-                   env=dict(env, VISION_TEST_EMIT="test_encoder", **(OLD if v == "old" else NEW)), check=True, cwd=V)
+                   env=dict(env, VISION_TEST_EMIT="test_encoder", **VAR.get(v, NEW)), check=True, cwd=V)
     enc = os.path.join(OUT, "encoder")
     pre = "" if v == "base" else v + "_"
     for f in glob.glob(os.path.join(enc, "*.npy")):

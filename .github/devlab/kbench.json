@@ -7,11 +7,19 @@
       "gen": "minicpm_vision/gen_tests.py",
       "gen_variants": [
         "base",
-        "old"
+        "old",
+        "nowmma",
+        "noedge",
+        "nopatch",
+        "noscale"
       ],
       "files": [
         "bench.loom",
-        "bench_old.loom"
+        "bench_old.loom",
+        "bench_nowmma.loom",
+        "bench_noedge.loom",
+        "bench_nopatch.loom",
+        "bench_noscale.loom"
       ],
       "tests": [
         "test_minicpmv.loom",
@@ -19,7 +27,7 @@
         "test_attn.loom",
         "test_gemm.loom",
         "test_encoder.loom",
-        "test_encoder_old.loom"
+        "test_encoder_nowmma.loom"
       ],
       "config": [],
       "args": [
@@ -27,7 +35,7 @@
         "--batch-size=2",
         "--profile-final-batch=true"
       ],
-      "repeats": 2
+      "repeats": 3
     }
   ]
 }
