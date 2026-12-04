@@ -14,9 +14,9 @@
     ]
    },
    "set": {
-    "exec.prefill_capacity": 4096
+    "exec.prefill_capacity": 2048
    },
-   "evidence": "Prefill chunk 4096 (1 GB-class model: the 1024-row chunk gives the small GEMMs 16-32 workgroups on 40 CUs). F16-native base: chunk 4096 vs 1024 prefill 1k/2k/8k/16k/32k +42/+45/+35/+34/+31 %, decode tie (run 47279417892, p4k). 8192 measured another +10.3/+6.3/+4.4 % at 8k/16k/32k (run 47282714513, all vs all8k) but is refused at the memory_bytes build.py prints: 'model parameters and invocation working set exceed the serving memory limit' at 262144 context (12 GB, run 47287756665) and at 40960 (11 GB, run 47285394813); build.py's fixed 3 GiB workspace reserve is ~0.3 GiB short for this model. 4096 serves at its printed budget (run 47282714513)."
+   "evidence": "Prefill chunk 2048, the largest that serves the native 262144 context at the memory_bytes build.py prints (the 1024-row chunk gives the small GEMMs 16-32 workgroups on 40 CUs). F16-native base: 2048 vs 1024 prefill 1k/2k/8k/16k/32k +46/+22/+27/+25/+23 %, decode tie (run 47279417892, p2k). Full port with every rule of this node at 2048 (run 47290837683): gates PASS incl. context admission. 4096 (+42/+45/+35/+34/+31 % vs 1024, same run 47279417892, p4k; full port 47289043093: prefill 1k/2k/8k/16k/32k 11471/14117/14902/12950/10149 vs 11699/12092/13301/11321/9249 at 2048) is refused at native context (context admission 503, run 47289043093); 8192 already at load ('invocation working set exceed the serving memory limit', runs 47285394813, 47287756665): build.py's workspace estimate (program scratch + 3 GiB) runs short as the chunk grows."
   },
   {
    "when": {},

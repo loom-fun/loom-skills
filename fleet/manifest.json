@@ -1109,7 +1109,7 @@
    "build": {
     "preset": "chat",
     "context": 262144,
-    "prefill": 4096,
+    "prefill": 2048,
     "rows": 4,
     "max_tokens": 4096
    },
