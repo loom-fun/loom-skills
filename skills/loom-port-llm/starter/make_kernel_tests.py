@@ -4074,6 +4074,46 @@ if True:   # coverage: a case for every kernel the package launches
             cases.append(_c)
         else:
             print(f"coverage: no {_m['fmt']} tensor with K={_m['K']} maps to {_k}")
+    _catrng = np.random.default_rng(23)   # its own generator: the other cases keep their inputs
+    for _k in sorted(pkg_launched() - cases_launched()):
+        # mv_cat.py (decode.mv.cat): the row-concatenated twin <matvec>_c<n0>_<n1>... equals the matvec launched once per projection,
+        # bit for bit (the first rows of model tensors of the format and K as the projections' weights; 1 token, or 3 for _t4)
+        _cm = re.fullmatch(r"(g_mv_\w+?)_c(\d+(?:_\d+)+)", _k)
+        _m = _cm and MV_NAME.match(_cm.group(1))
+        if not _m or _m["q8"] or _m["kind"]:
+            continue
+        _base, _ns = _cm.group(1), [int(v) for v in _cm.group(2).split("_")]
+        _K, _tg = int(_m["K"]), (3 if _m["tg"] else 1)
+        _src = cover_sources()[0][0]
+        _cands = sorted((int(t_.shape[1]), nm) for nm, t_ in _src["T"].items() if nm.endswith(".weight") and len(t_.shape) == 2
+                        and t_.tensor_type.name.lower() == _m["fmt"] and int(t_.shape[0]) == _K)
+        _tag = f"cat_{_k}"
+        _x = _catrng.standard_normal((_tg, _K)).astype(np.float32)
+        save(_tag + "_x", _x)
+        _decl, _wa, _wt, _ea, _ya, _yt, _base_l = [], [], [], [], [], [], []
+        for _i, _n in enumerate(_ns):
+            _pick = next((nm for rows, nm in _cands if rows == _n), None) or next((nm for rows, nm in _cands if rows >= _n), None)
+            assert _pick, f"{_k}: no {_m['fmt']} K={_K} tensor with {_n} rows"
+            _rows = int(_src["T"][_pick].shape[1])
+            _w = _src["raw"](_pick).reshape(_rows, -1)[:_n].reshape(-1)
+            save(f"{_tag}_w{_i}", _w)
+            _yt_i = f"tensor<{_tg}x{_n}xf32>"
+            _decl.append(f'  %w{_i} = check.file.read.npy path("{_tag}_w{_i}{KS}.npy") : {ty(_w)}\n'
+                         f"  %n{_i} = check.literal value({_n}) : index\n"
+                         f"  %e{_i} = check.generate.fill value(0.0) : {_yt_i}\n  %y{_i} = check.generate.fill value(0.0) : {_yt_i}\n")
+            _base_l.append(f"  kernel.launch @{_base}[%n{_i}, %t](%n{_i}, %t, %acc, %x, %w{_i}, %e{_i}) : [index, index](index, index, i32, "
+                           f"tensor<{_tg}x{_K}xf32>, {ty(_w)}, {_yt_i})\n")
+            _wa.append(f"%w{_i}"); _wt.append(ty(_w)); _ya.append(f"%y{_i}"); _yt.append(_yt_i)
+        _chk = "".join(f"  check.expect.close actual(%y{_i}) expected(%e{_i}) atol(0.0) rtol(0.0) nan(different) : {_yt[_i]}\n" for _i in range(len(_ns)))
+        cases.append(f"""check.case public @{_tag} {{
+  %t = check.literal value({_tg}) : index
+  %nt = check.literal value({sum(_ns)}) : index
+  %acc = check.literal value(0) : i32
+  %x = check.file.read.npy path("{_tag}_x{KS}.npy") : tensor<{_tg}x{_K}xf32>
+{"".join(_decl)}{"".join(_base_l)}  kernel.launch @{_k}[%nt, %t](%nt, %t, %acc, %x, {", ".join(_wa)}, {", ".join(_ya)}) : [index, index](index, index, i32, tensor<{_tg}x{_K}xf32>, {", ".join(_wt)}, {", ".join(_yt)})
+{_chk}  check.return
+}}
+""")
     import ktest_spec  # noqa: E402  speculative-decoding bookkeeping (token info, spec rows / acceptance, the MTP drafter's kernels)
     cases += ktest_spec.cases(_pkg_llm_text(), save, np.random.default_rng(13), KS, _PKG_PROPOSAL_COUNTS)
     _todo = pkg_launched() - cases_launched()
