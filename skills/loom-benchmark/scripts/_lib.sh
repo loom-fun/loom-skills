@@ -6,7 +6,14 @@ gguf=$(cd "$(dirname "$3")" && native_pwd)/$(basename "$3")   # absolute: the sc
 S=$(cd "$(dirname "${BASH_SOURCE[0]}")" && native_pwd); root=${LOOM_ROOT:-$HOME/loom}
 bin=$root/.tools/bin; [ -d "$bin" ] || bin=$root/.tools/Scripts; T=$bin/python   # Windows venvs use Scripts/
 export PYTHONDONTWRITEBYTECODE=1 LLAMACPP_STATE=${LLAMACPP_STATE:-$bench/llamacpp-state}
-model=$("$T" -c "import json;print(json.load(open('$pkg/llm_config.json'))['model_id'])")
+echo "LIVE_V1_MODELS: $(curl -sS --max-time 5 "$url/v1/models" 2>&1 | head -c 400)"
+model=$("$T" -c "import json,urllib.request
+try:
+ d=json.loads(urllib.request.urlopen('$url/v1/models',timeout=5).read()).get('data') or []
+ if d and d[0].get('id'): print(d[0]['id']); raise SystemExit(0)
+except Exception: pass
+print((json.load(open('$pkg/model.json')).get('model') or {}).get('id') or json.load(open('$pkg/llm_config.json'))['model_id'])")
+echo "RESOLVED_GATES_MODEL_ID: $model"
 step() { echo "== $* ($(date +%T))"; }
 # The gates render prompts and raw replies with the chat_probe.py the package was built with. port.sh leaves an
 # example kit it applied (gemma4, glimmer: chat formats the starter can't model) at WORKDIR/kit next to PKG;
