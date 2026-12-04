@@ -1,5 +1,5 @@
 {
- "_comment": "exp: MiniCPM-V-4.7-1B F16 prefill lane round 2, A/B 1 (do not merge)",
+ "_comment": "exp: MiniCPM-V-4.7-1B F16 prefill lane round 2, A/B 2 (do not merge)",
  "runner": "strix",
  "card": "loom-fun/openbmb-MiniCPM-V-4.7-1B-F16-loom@5f4e8ff65ee5a869e69b56d6cb303036216d2d47",
  "memory_bytes": 21000000000,
@@ -7,11 +7,15 @@
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "mcv47pf-ab1",
+   "name": "mcv47pf-ab2",
    "repeat_rows": 3,
    "variants": [
     {
      "name": "card"
+    },
+    {
+     "name": "base",
+     "build": {}
     },
     {
      "name": "f16o",
@@ -20,98 +24,176 @@
      }
     },
     {
-     "name": "lo",
+     "name": "s1",
      "build": {
       "GEMM_M256_F16O_MM": "1",
-      "LAST_OUT": "1"
-     }
-    },
-    {
-     "name": "kt16",
-     "build": {
-      "GEMM_M256_F16O_MM": "1",
-      "FLASH2_KT256": "16"
-     }
-    },
-    {
-     "name": "xpf",
-     "build": {
-      "GEMM_M256_F16O_MM": "1",
+      "LAST_OUT": "1",
       "GDN_CHUNK11_OPT": "kbo,xpf"
      }
     },
     {
-     "name": "xall",
+     "name": "s1x",
      "build": {
       "GEMM_M256_F16O_MM": "1",
+      "LAST_OUT": "1",
       "GDN_CHUNK11_OPT": "kbo,xpf,scan,acc4"
      }
     },
     {
-     "name": "ll",
+     "name": "s1ab",
      "build": {
       "GEMM_M256_F16O_MM": "1",
-      "ATTN_LIST_LIVE": "1"
+      "LAST_OUT": "1",
+      "GDN_CHUNK11_OPT": "kbo,xpf",
+      "GDN_AB_WMMA": "1"
      }
     },
     {
-     "name": "anostage",
+     "name": "s1c2",
      "build": {
       "GEMM_M256_F16O_MM": "1",
-      "GDN_CHUNK11_ABL": "nostage"
+      "LAST_OUT": "1",
+      "GDN_CHUNK11_OPT": "kbo,xpf",
+      "GEMM_CAT2": "1",
+      "GEMM_M256_ORDER": "6144:s3,3584:s3,4096:s3,2048:s3,8192:s3"
      }
     },
     {
-     "name": "anosolve",
+     "name": "s1c2n",
      "build": {
       "GEMM_M256_F16O_MM": "1",
-      "GDN_CHUNK11_ABL": "nosolve"
+      "LAST_OUT": "1",
+      "GDN_CHUNK11_OPT": "kbo,xpf",
+      "GEMM_CAT2": "1"
      }
     },
     {
-     "name": "anoscan",
+     "name": "s1f11",
      "build": {
       "GEMM_M256_F16O_MM": "1",
-      "GDN_CHUNK11_ABL": "noscan"
+      "LAST_OUT": "1",
+      "GDN_CHUNK11_OPT": "kbo,xpf",
+      "GDN_FUSED11": "1"
+     }
+    },
+    {
+     "name": "s1f11r",
+     "build": {
+      "GEMM_M256_F16O_MM": "1",
+      "LAST_OUT": "1",
+      "GDN_CHUNK11_OPT": "kbo,xpf",
+      "GDN_FUSED11": "1",
+      "GDN_FUSED11_REGNORM": "1"
+     }
+    },
+    {
+     "name": "all",
+     "build": {
+      "GEMM_M256_F16O_MM": "1",
+      "LAST_OUT": "1",
+      "GDN_CHUNK11_OPT": "kbo,xpf",
+      "GDN_AB_WMMA": "1",
+      "GEMM_CAT2": "1",
+      "GEMM_M256_ORDER": "6144:s3,3584:s3,4096:s3,2048:s3,8192:s3"
      }
     }
    ],
    "steps": [
-    "profile:f16o:pf1k,pf16k",
-    "profile:anostage:pf2k",
-    "profile:anosolve:pf2k",
-    "profile:anoscan:pf2k",
-    "profile:xpf:pf2k",
-    "profile:f16o:pf2k",
+    "profile:s1:pf1k,pf16k",
+    "profile:all:pf1k,pf16k,pf2k",
+    "profile:s1f11:pf2k",
+    "profile:s1f11r:pf2k",
+    "profile:s1:pf2k",
+    "perf:card:1",
     "perf:card:1:long",
+    "perf:base:1",
+    "perf:base:1:long",
+    "perf:f16o:1",
     "perf:f16o:1:long",
-    "perf:lo:1:long",
-    "perf:kt16:1:long",
-    "perf:xpf:1:long",
-    "perf:xall:1:long",
-    "perf:ll:1:long",
-    "perf:ll:1:long",
-    "perf:xall:1:long",
-    "perf:xpf:1:long",
-    "perf:kt16:1:long",
-    "perf:lo:1:long",
+    "perf:s1:1",
+    "perf:s1:1:long",
+    "perf:s1x:1",
+    "perf:s1x:1:long",
+    "perf:s1ab:1",
+    "perf:s1ab:1:long",
+    "perf:s1c2:1",
+    "perf:s1c2:1:long",
+    "perf:s1c2n:1",
+    "perf:s1c2n:1:long",
+    "perf:s1f11:1",
+    "perf:s1f11:1:long",
+    "perf:s1f11r:1",
+    "perf:s1f11r:1:long",
+    "perf:all:1",
+    "perf:all:1:long",
+    "perf:all:1",
+    "perf:all:1:long",
+    "perf:s1f11r:1",
+    "perf:s1f11r:1:long",
+    "perf:s1f11:1",
+    "perf:s1f11:1:long",
+    "perf:s1c2n:1",
+    "perf:s1c2n:1:long",
+    "perf:s1c2:1",
+    "perf:s1c2:1:long",
+    "perf:s1ab:1",
+    "perf:s1ab:1:long",
+    "perf:s1x:1",
+    "perf:s1x:1:long",
+    "perf:s1:1",
+    "perf:s1:1:long",
+    "perf:f16o:1",
     "perf:f16o:1:long",
+    "perf:base:1",
+    "perf:base:1:long",
+    "perf:card:1",
     "perf:card:1:long",
+    "perf:card:1",
     "perf:card:1:long",
+    "perf:base:1",
+    "perf:base:1:long",
+    "perf:f16o:1",
     "perf:f16o:1:long",
-    "perf:lo:1:long",
-    "perf:kt16:1:long",
-    "perf:xpf:1:long",
-    "perf:xall:1:long",
-    "perf:ll:1:long",
-    "perf:ll:1:long",
-    "perf:xall:1:long",
-    "perf:xpf:1:long",
-    "perf:kt16:1:long",
-    "perf:lo:1:long",
+    "perf:s1:1",
+    "perf:s1:1:long",
+    "perf:s1x:1",
+    "perf:s1x:1:long",
+    "perf:s1ab:1",
+    "perf:s1ab:1:long",
+    "perf:s1c2:1",
+    "perf:s1c2:1:long",
+    "perf:s1c2n:1",
+    "perf:s1c2n:1:long",
+    "perf:s1f11:1",
+    "perf:s1f11:1:long",
+    "perf:s1f11r:1",
+    "perf:s1f11r:1:long",
+    "perf:all:1",
+    "perf:all:1:long",
+    "perf:all:1",
+    "perf:all:1:long",
+    "perf:s1f11r:1",
+    "perf:s1f11r:1:long",
+    "perf:s1f11:1",
+    "perf:s1f11:1:long",
+    "perf:s1c2n:1",
+    "perf:s1c2n:1:long",
+    "perf:s1c2:1",
+    "perf:s1c2:1:long",
+    "perf:s1ab:1",
+    "perf:s1ab:1:long",
+    "perf:s1x:1",
+    "perf:s1x:1:long",
+    "perf:s1:1",
+    "perf:s1:1:long",
+    "perf:f16o:1",
     "perf:f16o:1:long",
+    "perf:base:1",
+    "perf:base:1:long",
+    "perf:card:1",
     "perf:card:1:long",
-    "ktest:f16o"
+    "ktest:all",
+    "ktest:s1f11"
    ]
   }
  ]
