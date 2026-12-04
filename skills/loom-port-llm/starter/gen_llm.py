@@ -5455,10 +5455,6 @@ kernel.def export("g_head_select_p") @g_head_select_p(%spans: index) {{
 
 from gen_gemm import HELPER as GEMM_HELPER   # noqa: E402  formats without a 128/256-row kernel of their own
 GEMM_M256 = os.environ.get("GEMM_M256", "1") not in ("", "0", "false", "no")
-# Fewest epoch rows for the 128-row / 256-row GEMM tiles (choices prefill.gemm.m128_min_rows / m256_min_rows; legacy 128 / 256).
-# A short epoch (an image prompt of ~250 tokens) on 256-row tiles gives a 1024-wide projection 8 workgroups on 40 CUs.
-GEMM_M128_MIN = int(os.environ.get("GEMM_M128_MIN", "128") or 128)
-GEMM_M256_MIN = int(os.environ.get("GEMM_M256_MIN", "256") or 256)
 
 
 def linear(fmt, x, s, w, wsize, y, k, n, kval, mode="store", gemm_only=False, width=None):
@@ -6929,6 +6925,12 @@ if "gemm_n_fastest" in CFG:
     os.environ.setdefault("GEMM_N_FASTEST", "1" if CFG["gemm_n_fastest"] else "0")
 LAST_OUT_SAFE = r"g_row_scale_f16|g_gemm_\w+|g_mv_\w+|g_post_add_norm|g_silu_mul|g_bias_add"   # row-local post-attention kernels
 ANCHOR_POST_ATTN = "  scf.if %gemm {\n    kernel.launch @g_row_scale_f16[%t](%t, %nQ, %o, %s_o, %o16)"
+
+
+# Fewest epoch rows for the 128-row / 256-row GEMM tiles (choices prefill.gemm.m128_min_rows / m256_min_rows; legacy 128 / 256).
+# A short epoch (an image prompt of ~250 tokens) on 256-row tiles gives a 1024-wide projection 8 workgroups on 40 CUs.
+GEMM_M128_MIN = int(os.environ.get("GEMM_M128_MIN", "128") or 128)
+GEMM_M256_MIN = int(os.environ.get("GEMM_M256_MIN", "256") or 256)
 
 
 def last_out_select_program(program):

@@ -415,7 +415,8 @@ def _minicpm(p, c, lin, norm, add, fz=None):
     wm = os.environ.get("VISION_ATTN_WMMA", "0") == "1"   # the WMMA tile attention (choice vision.attn.wmma)
     EPI = {"gelu_tanh": "bias_gelu_tanh", "gelu_erf": "bias_gelu_erf", "none": "bias"}
     def attn_tiles(rows, tov, tsl):
-        ak = p.k(G.mcv_attention_wmma(D, NH, E, sc) if wm else G.mcv_attention(D, NH, E, sc))
+        kb = int(os.environ.get("VISION_ATTN_KB", "32") or 32)   # keys per block (choice vision.attn.kb)
+        ak = p.k(G.mcv_attention_wmma(D, NH, E, sc, KB=kb) if wm else G.mcv_attention(D, NH, E, sc))
         p.launch(ak, [S(rows), S(tov), S(tsl)] if wm else [S(rows)], [S(rows), S(tov), S(tsl), B("q"), B("k"), B("v"), B("o")])
     def layer_fused(b, rows, tov, tsl):   # choice vision.fuse: 7 launches + attention per layer
         nscale, flin = fz
