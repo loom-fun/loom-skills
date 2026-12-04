@@ -1,23 +1,11 @@
 {
- "_comment": "Qwen3.8-Flash-Next rebuilt by the qwen4exp family generator (starter/qwen4exp, hrx-loom 0.3.0) from the published card's config: a probe (one request, GTT, dmesg) and the full gate set against llama.cpp b1371 (Loom and llama.cpp take turns: the GGUF is 104 GiB).",
- "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom",
- "memory_bytes": 100000000000,
+ "_comment": "repeat_penalty probe: the card as published, drafted (depth 2) and undrafted (depth 0); Loom and llama.cpp b1397 side by side.",
+ "card": "loom-fun/openbmb-MiniCPM-V-4.7-1B-F16-loom",
+ "memory_bytes": "none",
  "kit": null,
- "llamacpp": "b1371",
+ "llamacpp": "b1397",
  "variants": [
-  {
-   "name": "gen030-probe",
-   "build": {},
-   "memory_bytes": "none",
-   "serve_args": ["--pool_backing=fixed"],
-   "steps": ["ktest", "probe"]
-  },
-  {
-   "name": "gen030-gates",
-   "build": {},
-   "memory_bytes": "none",
-   "serve_args": ["--pool_backing=fixed"],
-   "steps": ["probe", "gates:full"]
-  }
+  {"name": "rp-drafted", "steps": ["probe_script:.github/devlab/repeat_probe.py", "sampling"]},
+  {"name": "rp-undrafted", "execution": {"draft_depth": 0}, "steps": ["probe_script:.github/devlab/repeat_probe.py", "sampling"]}
  ]
 }

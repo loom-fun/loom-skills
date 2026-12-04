@@ -286,6 +286,18 @@ for s in $steps; do
       curl -s "$url/v1/status" > "$out/probe_status.json"; head -c 600 "$out/probe_reply.json"; echo
       { echo "http $code"; echo "gtt_used $(cat /sys/class/drm/card*/device/mem_info_gtt_used 2>/dev/null | tr '\n' ' ')"; free -g | head -2; dmesg 2>/dev/null | tail -25; } >> "$out/probe.txt"; tail -12 "$out/probe.txt"
       res[$s]="http $code: $(head -c 160 "$out/probe_reply.json" | tr '\n' ' ')";;
+    probe_script)
+      curl -sf "$url/v1/models" >/dev/null || { step serve; serve || { res[$s]=ERROR; continue; }; }
+      llama_up || { res[$s]=ERROR; continue; }
+      step "script $p1"
+      "$T" "$here/$p1" "$B" "$pkg" "$url" "http://127.0.0.1:$LLAMA_PORT" "$out" > "$out/script.log" 2>&1; rc=$?
+      tail -80 "$out/script.log"; res[$s]="rc=$rc";;
+    sampling)
+      curl -sf "$url/v1/models" >/dev/null || { step serve; serve || { res[$s]=ERROR; continue; }; }
+      llama_up || { res[$s]=ERROR; continue; }
+      step "sampling_check"
+      LLAMA_CACHE=$out/llama_cache_gate "$T" "$B/sampling_check.py" "$pkg" "$url" --llama "http://127.0.0.1:$LLAMA_PORT" --draws "${p1:-0}" > "$out/sampling.log" 2>&1; rc=$?
+      cat "$out/sampling.log"; res[$s]="rc=$rc";;
     *) echo "unknown step $s"; res[$s]=ERROR;;
   esac
   echo "RESULT $name $s: ${res[$s]}"
