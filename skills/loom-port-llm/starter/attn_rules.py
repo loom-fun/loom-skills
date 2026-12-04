@@ -23,8 +23,9 @@ GQA_D256_ND = os.environ.get("ATTN_GQA_D256_ND", "0") == "1"   # ... and in non-
 # Decode split kernel: at most DEC_SPLITS splits per (token, KV head) of about SPLIT_KEYS keys each (partial buffers sized by DEC_SPLITS).
 DEC_SPLITS = int(os.environ.get("ATTN_SPLITS", "64"))
 SPLIT_KEYS = int(os.environ.get("ATTN_SPLIT_KEYS", "32"))
-# The decode split kernel loads the next key block's KV offset (page-table lookup) one block ahead (bit-identical; opt-in).
-KV_PF = os.environ.get("ATTN_KV_PF", "0") == "1"
+# The decode split kernel loads the next key block's KV offset (page-table lookup) one block ahead (1), and in the per-head body also
+# that block's K / V rows (2); bit-identical, opt-in.
+KV_PF = int(os.environ.get("ATTN_KV_PF", "0") or 0)
 # per-target (loom-kb per_target): the gfx12 twin g_attention_split_rdna4 reads ATTN_GQA_D256__RDNA4 (unset = the same as the gfx11 kernel)
 from flash2_rdna4 import twin_env  # noqa: E402
 GQA_D256_RDNA4 = twin_env(os.environ).get("ATTN_GQA_D256", "1") == "1"
