@@ -328,6 +328,8 @@ elif (c.get("arch") == "deepseek2" and sys.argv[2].lower() == "jdopensource/joya
         c["slug"] = "jdopensource-JoyAI-LLM-Flash-loom"
     if c["slug"] == "jdopensource-JoyAI-LLM-Flash-loom":
         c.setdefault("prefill_capacity", 8192)
+if os.environ.get("PREFILL_CAPACITY"):
+    c["prefill_capacity"] = int(os.environ["PREFILL_CAPACITY"])
 if c != previous:
     json.dump(c, open("cfg.json", "w", encoding="utf-8"), indent=1, ensure_ascii=False)
 if c.get("slug"):
