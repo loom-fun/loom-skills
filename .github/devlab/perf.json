@@ -1,5 +1,5 @@
 {
- "_comment": "exp (do not merge): DSpark drafter on the 1B F16 card, drafter catch-up skipped past the context gate (draft.warm.ctx_skip) vs legacy vs no drafting; ABBA sessions",
+ "_comment": "exp (do not merge): DSpark drafter on the 1B F16 card: drafter catch-up skipped past the context gate + per-program int8 activation wiring vs legacy drafting vs no drafting; ABBA sessions",
  "card": "loom-fun/openbmb-MiniCPM-V-4.7-1B-F16-loom",
  "memory_bytes": 15000000000,
  "kit": null,
@@ -21,7 +21,8 @@
      "name": "legacy2",
      "build": {
       "SPEC_CTX_MAX": "3500",
-      "DRAFT_WARM_CTX_SKIP": "0"
+      "DRAFT_WARM_CTX_SKIP": "0",
+      "ACT_Q8_PER_PROGRAM": "0"
      },
      "build_args": [
       "--draft",
@@ -33,10 +34,11 @@
      ]
     },
     {
-     "name": "skip2",
+     "name": "new2",
      "build": {
       "SPEC_CTX_MAX": "3500",
-      "DRAFT_WARM_CTX_SKIP": "1"
+      "DRAFT_WARM_CTX_SKIP": "1",
+      "ACT_Q8_PER_PROGRAM": "1"
      },
      "build_args": [
       "--draft",
@@ -48,10 +50,11 @@
      ]
     },
     {
-     "name": "skip3",
+     "name": "new3",
      "build": {
       "SPEC_CTX_MAX": "3500",
-      "DRAFT_WARM_CTX_SKIP": "1"
+      "DRAFT_WARM_CTX_SKIP": "1",
+      "ACT_Q8_PER_PROGRAM": "1"
      },
      "build_args": [
       "--draft",
@@ -61,28 +64,70 @@
       "--draft-depth",
       "3"
      ]
+    },
+    {
+     "name": "t64",
+     "build": {
+      "SPEC_CTX_MAX": "64",
+      "DRAFT_WARM_CTX_SKIP": "1",
+      "ACT_Q8_PER_PROGRAM": "1"
+     },
+     "build_args": [
+      "--draft",
+      "dflash",
+      "--drafter",
+      "{hf:openbmb/MiniCPM-V-4.7-1B-gguf/dspark-MiniCPM-V-4_7-1B-F16.gguf}",
+      "--draft-depth",
+      "2"
+     ]
     }
    ],
    "steps": [
-    "profile:nodraft:dec32k",
-    "profile:legacy2:dec32k",
-    "profile:skip2:dec32k",
+    "ktest:new2",
+    "gates:t64:quick",
     "perf:nodraft:1",
     "perf:legacy2:1",
-    "perf:skip2:1",
-    "perf:skip3:1",
-    "perf:skip3:1",
-    "perf:skip2:1",
+    "perf:new2:1",
+    "perf:new3:1",
+    "perf:new3:1:long",
+    "perf:new2:1:long",
+    "perf:legacy2:1:long",
+    "perf:nodraft:1:long",
+    "perf:new3:1",
+    "perf:new2:1",
     "perf:legacy2:1",
     "perf:nodraft:1",
+    "perf:nodraft:1:long",
+    "perf:legacy2:1:long",
+    "perf:new2:1:long",
+    "perf:new3:1:long",
     "perf:nodraft:1",
     "perf:legacy2:1",
-    "perf:skip2:1",
-    "perf:skip3:1",
-    "perf:skip3:1",
-    "perf:skip2:1",
+    "perf:new2:1",
+    "perf:new3:1",
+    "perf:new3:1:long",
+    "perf:new2:1:long",
+    "perf:legacy2:1:long",
+    "perf:nodraft:1:long",
+    "perf:new3:1",
+    "perf:new2:1",
     "perf:legacy2:1",
-    "perf:nodraft:1"
+    "perf:nodraft:1",
+    "perf:nodraft:1:long",
+    "perf:legacy2:1:long",
+    "perf:new2:1:long",
+    "perf:new3:1:long",
+    "c4:nodraft",
+    "c4:legacy2",
+    "c4:new2",
+    "c4:new3",
+    "c4:new3",
+    "c4:new2",
+    "c4:legacy2",
+    "c4:nodraft",
+    "profile:new2:dec32k",
+    "gates:new2:full",
+    "gates:new3:full"
    ]
   }
  ]
