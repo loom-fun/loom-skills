@@ -16,9 +16,15 @@ ENV = ("VISION_FUSE", "VISION_GEMM_M128", "VISION_ATTN_WMMA", "VISION_BF16", "VI
 
 
 class Kernels(unittest.TestCase):
-    def setUp(self):
+    def setUp(self):   # the gfx11 kernels alone (the twins: Twins below)
         import gen_vbf16
         self.B = gen_vbf16
+        self._r4 = os.environ.get("LOOM_RDNA4"); os.environ["LOOM_RDNA4"] = "0"
+
+    def tearDown(self):
+        os.environ.pop("LOOM_RDNA4")
+        if self._r4 is not None:
+            os.environ["LOOM_RDNA4"] = self._r4
 
     def test_bgemm_bf16_wmma(self):
         n, s = self.B.bgemm(1152, 1152, "bias_acc", 256)
@@ -63,6 +69,42 @@ class Kernels(unittest.TestCase):
         self.assertFalse(choices.CHOICES["vision.bf16"].legacy)
         self.assertEqual(choices.CHOICES["vision.bf16.bm"].legacy, "256,128,128,64")
         self.assertEqual(choices.CHOICES["vision.bf16.fa"].legacy, "128,64,64,32")
+
+
+class Twins(unittest.TestCase):
+    """The gfx12 twins K_rdna4: vector<8x...> operands (lane l holds k = 8 (l / 16) + j), the same launch signature; in fa the
+    S^T result is the P^T operand (no shuffles), and output element i is head dim 16 d + 8 (l / 16) + i."""
+    def setUp(self):
+        import gen_vbf16
+        self.B = gen_vbf16
+        self._r4 = os.environ.get("LOOM_RDNA4"); os.environ["LOOM_RDNA4"] = "1"
+
+    def tearDown(self):
+        os.environ.pop("LOOM_RDNA4")
+        if self._r4 is not None:
+            os.environ["LOOM_RDNA4"] = self._r4
+
+    def test_bgemm_twin(self):
+        n, s = self.B.bgemm(4352, 1152, "bias_acc", 128, KW=4304)
+        g11, g12 = s.split("kernel.def target(@rdna4) ")
+        self.assertIn(f'export("{n}_rdna4") @{n}_rdna4(%rows: index, %n: index)', g12)
+        self.assertEqual(g11.split("launch(", 1)[1].split(")", 1)[0], g12.split("launch(", 1)[1].split(")", 1)[0])
+        self.assertEqual(g12.count("vector.mma "), g11.count("vector.mma "))
+        self.assertIn(": vector<8xbf16>, vector<8xbf16>, vector<8xf32>", g12)
+        self.assertNotIn("vector<16xbf16>, vector<16xbf16>, vector<8xf32>", g12)
+        self.assertRegex(g12, r"%fh0_0 = index.add %fk0, %lane_h8 : index")
+
+    def test_fa_twin(self):
+        n, s = self.B.fa(72, 16, 3456, QW=128, KB=64)
+        g11, g12 = s.split("kernel.def target(@rdna4) ")
+        self.assertIn(f'export("{n}_rdna4")', g12)
+        self.assertIn("kernel.subgroup.shuffle<xor> %pi0_0", g11)
+        self.assertNotIn("%pi0_0", g12)                                    # P^T = the S^T result as it is
+        self.assertIn("%pt0_h = vector.fptrunc %p0 : vector<8xf32> to vector<8xf16>", g12)
+        self.assertIn("%row_off = vector.iota %lh32 step %one_i32", g12)   # key 8 (l / 16) + i
+        self.assertIn("%qm4 = scf.select %hi_half, %z8h, %qraw4 : vector<8xf16>", g12)   # dims 72..79 zero
+        self.assertIn("%oc4_7_c = index.constant 71 : index", g12)          # dims 64..71 in the lower lane half only
+        self.assertNotIn("vector<16xf16>, vector<16xf16>, vector<8xf32>", g12)
 
 
 @unittest.skipUnless(MMPROJ, "needs the MiniCPM-V-4.7-1B mmproj in the HF cache")

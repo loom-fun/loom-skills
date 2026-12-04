@@ -138,6 +138,29 @@ photo 61.9. Measured on hrx-loom 0.3.0 (run 47354689938, median of 7): origin/ma
 the floor); with the fused encoder (vision.fuse + vision.gemm.m128) 123 / 121 / 190 ms (32-34 %). What is left: the encoder at ~77 ms vs a 35 ms floor
 (SigLIP MLP GEMMs ~28 TFLOP/s on 128-row tiles, ~22 on the 64-row T/4 layers; tile attention ~8 TFLOP/s, flat over 16 / 32 /
 64 keys per block), the text prefill of the prompt ~36 ms (256-row tiles; the 64 x 64 tiles lose 10 ms), host ~7 ms.
+
+BF16-native encoder (choice vision.bf16, `gen_vbf16.py`; minicpmv4_7 with gelu_tanh on top of vision.fuse). The projector
+weights are BF16, so activations go to BF16 too and feed `v_wmma_f32_16x16x16_bf16` directly. That removes the row-scale
+pass and the f16 conversion.
+- LayerNorm stores BF16 rows.
+- One q|k|v GEMM stacks three weights (`scf.select` on the buffers) into f16 rows, with q scaled.
+- A transposed-form tile flash attention (S^T = K Q^T and O^T += V^T P^T in registers) reads the f16 q|k|v rows and
+  writes BF16 rows.
+- The FFN's GELU output is BF16. The down GEMM reads K = 4352 with weights KW = 4304 wide.
+- The merger's downsample MLP uses the same GEMM.
+
+Tiles are set by vision.bf16.bm and attention by vision.bf16.fa.
+
+Result on hrx-loom 0.3.0 (run 47374161035): 100 / 100 / 149 ms, 41 / 39 / 42 % of the floor; encoder 59 / 54 / 88 ms.
+
+What is left:
+- The encoder is at 59-61 % of its floor. BF16 GEMMs run at 30-33 TFLOP/s on 256-row tiles and 20-31 on the T/4 rows.
+  Flash attention runs at 18 TFLOP/s on T rows and 9 on T/4.
+- About 41 ms per request is not the encoder (text prefill of the prompt, first head, host). Even an encoder at its floor
+  would leave shapes at about 76 ms, 55 % of the floor.
+
+Pitfall: when the weight row is narrower than K (KW < K), clamp each 16-value half to KW - 16. A 32-value load clamped to
+KW - 32 shifts the last real columns.
 Profile an image request with `profile_requests.py --scenario img|img_chart|img_photo`; the vision kernel
 families are in `profile_families.json`.
 
