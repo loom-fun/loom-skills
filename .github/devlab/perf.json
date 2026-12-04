@@ -1,5 +1,5 @@
 {
- "_comment": "exp: MiniCPM-V-4.7-1B F16 prefill lane round 2, profile of the card (do not merge)",
+ "_comment": "exp: MiniCPM-V-4.7-1B F16 prefill lane round 2, A/B 1 (do not merge)",
  "runner": "strix",
  "card": "loom-fun/openbmb-MiniCPM-V-4.7-1B-F16-loom@5f4e8ff65ee5a869e69b56d6cb303036216d2d47",
  "memory_bytes": 21000000000,
@@ -7,16 +7,111 @@
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "mcv47pf-prof",
+   "name": "mcv47pf-ab1",
+   "repeat_rows": 3,
    "variants": [
-    {"name": "card"},
-    {"name": "nodraft", "execution": {"draft_depth": 0}}
+    {
+     "name": "card"
+    },
+    {
+     "name": "f16o",
+     "build": {
+      "GEMM_M256_F16O_MM": "1"
+     }
+    },
+    {
+     "name": "lo",
+     "build": {
+      "GEMM_M256_F16O_MM": "1",
+      "LAST_OUT": "1"
+     }
+    },
+    {
+     "name": "kt16",
+     "build": {
+      "GEMM_M256_F16O_MM": "1",
+      "FLASH2_KT256": "16"
+     }
+    },
+    {
+     "name": "xpf",
+     "build": {
+      "GEMM_M256_F16O_MM": "1",
+      "GDN_CHUNK11_OPT": "kbo,xpf"
+     }
+    },
+    {
+     "name": "xall",
+     "build": {
+      "GEMM_M256_F16O_MM": "1",
+      "GDN_CHUNK11_OPT": "kbo,xpf,scan,acc4"
+     }
+    },
+    {
+     "name": "ll",
+     "build": {
+      "GEMM_M256_F16O_MM": "1",
+      "ATTN_LIST_LIVE": "1"
+     }
+    },
+    {
+     "name": "anostage",
+     "build": {
+      "GEMM_M256_F16O_MM": "1",
+      "GDN_CHUNK11_ABL": "nostage"
+     }
+    },
+    {
+     "name": "anosolve",
+     "build": {
+      "GEMM_M256_F16O_MM": "1",
+      "GDN_CHUNK11_ABL": "nosolve"
+     }
+    },
+    {
+     "name": "anoscan",
+     "build": {
+      "GEMM_M256_F16O_MM": "1",
+      "GDN_CHUNK11_ABL": "noscan"
+     }
+    }
    ],
    "steps": [
-    "profile:card:pf1k,pf16k,pf2k",
-    "profile:nodraft:pf1k",
-    "perf:card:1",
-    "perf:nodraft:1"
+    "profile:f16o:pf1k,pf16k",
+    "profile:anostage:pf2k",
+    "profile:anosolve:pf2k",
+    "profile:anoscan:pf2k",
+    "profile:xpf:pf2k",
+    "profile:f16o:pf2k",
+    "perf:card:1:long",
+    "perf:f16o:1:long",
+    "perf:lo:1:long",
+    "perf:kt16:1:long",
+    "perf:xpf:1:long",
+    "perf:xall:1:long",
+    "perf:ll:1:long",
+    "perf:ll:1:long",
+    "perf:xall:1:long",
+    "perf:xpf:1:long",
+    "perf:kt16:1:long",
+    "perf:lo:1:long",
+    "perf:f16o:1:long",
+    "perf:card:1:long",
+    "perf:card:1:long",
+    "perf:f16o:1:long",
+    "perf:lo:1:long",
+    "perf:kt16:1:long",
+    "perf:xpf:1:long",
+    "perf:xall:1:long",
+    "perf:ll:1:long",
+    "perf:ll:1:long",
+    "perf:xall:1:long",
+    "perf:xpf:1:long",
+    "perf:kt16:1:long",
+    "perf:lo:1:long",
+    "perf:f16o:1:long",
+    "perf:card:1:long",
+    "ktest:f16o"
    ]
   }
  ]
