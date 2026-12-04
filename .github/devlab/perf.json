@@ -1,28 +1,16 @@
 {
- "_comment": "exp (do not merge): decode lane r2 round 2: exact Q8-screened head (HEAD_SCREEN) at depth 2 and 3 vs the card and a branch rebuild",
+ "_comment": "exp (do not merge): decode lane r2 round 3: screened head + reduced DSpark proposal vocabulary (98304 / 65536 rows) + depth 1 at occupancy (c4) vs the card",
  "card": "loom-fun/openbmb-MiniCPM-V-4.7-1B-F16-loom@5f4e8ff6",
  "memory_bytes": 21000000000,
  "kit": null,
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "mcv47dec-r2",
+   "name": "mcv47dec-r3",
    "repeat_rows": 3,
    "variants": [
     {
      "name": "card"
-    },
-    {
-     "name": "base",
-     "build": {},
-     "build_args": [
-      "--draft",
-      "dflash",
-      "--drafter",
-      "{hf:openbmb/MiniCPM-V-4.7-1B-gguf/dspark-MiniCPM-V-4_7-1B-F16.gguf}",
-      "--draft-depth",
-      "2"
-     ]
     },
     {
      "name": "hs",
@@ -39,9 +27,40 @@
      ]
     },
     {
-     "name": "hsd3",
+     "name": "pv",
      "build": {
-      "HEAD_SCREEN": "1"
+      "HEAD_SCREEN": "1",
+      "PROPOSE_HEAD_ROWS": "98304"
+     },
+     "build_args": [
+      "--draft",
+      "dflash",
+      "--drafter",
+      "{hf:openbmb/MiniCPM-V-4.7-1B-gguf/dspark-MiniCPM-V-4_7-1B-F16.gguf}",
+      "--draft-depth",
+      "2"
+     ]
+    },
+    {
+     "name": "pv64",
+     "build": {
+      "HEAD_SCREEN": "1",
+      "PROPOSE_HEAD_ROWS": "65536"
+     },
+     "build_args": [
+      "--draft",
+      "dflash",
+      "--drafter",
+      "{hf:openbmb/MiniCPM-V-4.7-1B-gguf/dspark-MiniCPM-V-4_7-1B-F16.gguf}",
+      "--draft-depth",
+      "2"
+     ]
+    },
+    {
+     "name": "pvd3",
+     "build": {
+      "HEAD_SCREEN": "1",
+      "PROPOSE_HEAD_ROWS": "98304"
      },
      "build_args": [
       "--draft",
@@ -51,32 +70,54 @@
       "--draft-depth",
       "3"
      ]
+    },
+    {
+     "name": "od",
+     "build": {
+      "HEAD_SCREEN": "1",
+      "PROPOSE_HEAD_ROWS": "98304",
+      "SPEC_OCC_DEPTH": "1"
+     },
+     "build_args": [
+      "--draft",
+      "dflash",
+      "--drafter",
+      "{hf:openbmb/MiniCPM-V-4.7-1B-gguf/dspark-MiniCPM-V-4_7-1B-F16.gguf}",
+      "--draft-depth",
+      "2"
+     ]
     }
    ],
    "steps": [
-    "profile:hs:dec,dec2k",
+    "profile:pv:dec,dec2k",
     "perf:card:1",
-    "perf:base:1",
     "perf:hs:1",
-    "perf:hsd3:1",
-    "perf:hsd3:1",
+    "perf:pv:1",
+    "perf:pv64:1",
+    "perf:pvd3:1",
+    "perf:pvd3:1",
+    "perf:pv64:1",
+    "perf:pv:1",
     "perf:hs:1",
-    "perf:base:1",
     "perf:card:1",
     "perf:card:1",
-    "perf:base:1",
     "perf:hs:1",
-    "perf:hsd3:1",
-    "perf:hsd3:1",
+    "perf:pv:1",
+    "perf:pv64:1",
+    "perf:pvd3:1",
+    "perf:pvd3:1",
+    "perf:pv64:1",
+    "perf:pv:1",
     "perf:hs:1",
-    "perf:base:1",
     "perf:card:1",
     "c4:card",
-    "c4:hs",
-    "c4:hs",
+    "c4:pv",
+    "c4:od",
+    "c4:od",
+    "c4:pv",
     "c4:card",
     "perf:card:1:long",
-    "perf:hs:1:long"
+    "perf:pv:1:long"
    ]
   }
  ]
