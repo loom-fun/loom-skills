@@ -351,6 +351,10 @@ CHOICE("prefill.gemm.q3_k_native", "bool", False, "GEMM_Q3_K_NATIVE", kernels=["
        doc="Dense Q3_K GEMMs stage their 16-value half-group inline (gen_gemm.q3_k_dequant16: the values of @g_q3_k_values + "
            "fptrunc, loads exposed) and get the 256-row kernels, and q3_k joins the mixed-format swiglu m256 "
            "(prefill.gemm.m256_mixed); off: the shared value helper and the 64/128-row tiles (unsloth UD: one ffn_up).")
+CHOICE("prefill.gemm.f16_native", "bool", False, "GEMM_F16_NATIVE", kernels=["g_gemm_f16_*"], rows=ROWS_PREFILL, from_pr="minicpmv47-opt",
+       doc="Dense F16 GEMMs stage their 16 values with one 32-byte load (gen_gemm.dequant16; the values of @g_f16_values + fptrunc, "
+           "which is exact) and get the 128/256-row kernels; off: the shared value helper and the 64-row tile at every size "
+           "(all-F16 GGUFs: quant/f16).")
 CHOICE("prefill.gemm.prune", "bool", False, "GEMM_PRUNE", kernels=["g_gemm_*"], rows=ROWS_PREFILL, from_pr="q38xl-port",
        doc="Drop g_gemm_* kernel definitions nothing launches (and their gfx12 twins) from llm.loom: kernels a program rewrite "
            "replaced (plain swiglu m256 under f16o). Keeps a library with many formats under hrx-loom's 16-bit encoding value ids "
