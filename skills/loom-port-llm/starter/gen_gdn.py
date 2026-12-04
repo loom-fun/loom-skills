@@ -522,7 +522,7 @@ kernel.def export("g_gdn_recurrence") @g_gdn_recurrence(%spans: index) {{
         PF = (8, 4)
         c11 = chunk11_mode(G)
         T[-1] = _recurrence_rows(G, NG, LB, *RL, guard_open, guard_close, "short" if recurrence_pf(G) or c11 else None)
-        if recurrence_pf(G):
+        if recurrence_pf(G) and c11 != "group":
             pf = _recurrence_rows(G, NG, LB, *PF, guard_open, guard_close, "long")
             if c11:   # gfx11 chunked prefill (gen_gdn_chunk.py, arch rdna3) in the pf kernel's place; gfx12 keeps its twin
                 from gen_gdn_chunk import chunk_kernel
@@ -547,7 +547,7 @@ kernel.def export("g_gdn_recurrence") @g_gdn_recurrence(%spans: index) {{
             elif rdna4_twins() and (fz or gt) and not chunk_mode(G):   # a fused launch has no sequential gfx12 counterpart: the gfx12 chunk kernel
                 T.append(chunk_kernel(G, NG, LB, guard_open, guard_close, fuse=fz, eps=eps, gate=gt))
             elif rdna4_twins() and not chunk_mode(G):   # gfx12 twin of g_gdn_chunk: the sequential kernel of the long spans
-                T.append(_as_rdna4(_recurrence_rows(G, NG, LB, *RL, guard_open, guard_close, "long").replace("g_gdn_recurrence", "g_gdn_chunk"),
+                T.append(_as_rdna4(_recurrence_rows(G, NG, LB, *(PF if recurrence_pf(G) else RL), guard_open, guard_close, "long").replace("g_gdn_recurrence", "g_gdn_chunk"),
                                    "g_gdn_chunk"))
     # ---- gated RMSNorm per value head: out = rmsnorm(o) * w * silu(z); padding tokens get zeros. One wave per head,
     # HPW heads per workgroup: 32-lane workgroups (tokens x HV of them) made this tiny kernel cost as much as the
@@ -667,7 +667,15 @@ def chunk11_mode(G):
         return None
     if G["DK"] != 128 or G["DV"] != 128 or G["HV"] % G["HK"] or not _row_lanes(G["DK"], G["DV"]):
         return None
-    return "pf" if recurrence_pf(G) else "group"
+    return "pf" if recurrence_pf(G) and not chunk11_group(G) else "group"
+
+
+def chunk11_group(G):
+    """hybrid.gdn.chunk11_group (GDN_CHUNK11_GROUP, with hybrid.gdn.chunk11): a two-form model (decode kernel g_gdn_recurrence beside the
+    8 x 4 g_gdn_recurrence_pf) runs the chunk kernel in group mode instead of in g_gdn_recurrence_pf's place, so the group-mode options
+    (chunk11_fuse / chunk11_gate / chunk11_cn / chunk11_opts, skip_long) apply; the decode kernel is unchanged and the gfx12 twin of
+    g_gdn_chunk is the 8 x 4 sequential kernel of the long spans (the old g_gdn_recurrence_pf_rdna4 text under the chunk's name)."""
+    return os.environ.get("GDN_CHUNK11_GROUP", "") not in ("", "0", "off", "no", "false")
 
 
 def chunk11_fuse(G):
