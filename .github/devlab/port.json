@@ -1,7 +1,7 @@
 {
- "_comment": "exp: text-model optimization lane, round 6: the winner through the full port (qualify + finalize: gates, perf vs llama.cpp), choices from the model node (SLUG), prefill chunk 8192.",
+ "_comment": "exp: text-model optimization lane, round 7: the winner through the full port (qualify + finalize: gates, perf vs llama.cpp), choices from the model node (SLUG), prefill chunk 4096.",
  "jobs": [
-  {"name": "mcv47-r6", "spec": "openbmb/MiniCPM-V-4.7-1B-gguf:MiniCPM-V-4_7-1B-F16.gguf", "reference": "auto", "model_id": "openbmb/MiniCPM-V-4.7-1B",
-   "env": {"SLUG": "openbmb-MiniCPM-V-4.7-1B-F16-loom", "PREFILL_CAPACITY": "8192", "KTEST_GEMM_ALL": "1"}}
+  {"name": "mcv47-r7", "spec": "openbmb/MiniCPM-V-4.7-1B-gguf:MiniCPM-V-4_7-1B-F16.gguf", "reference": "auto", "model_id": "openbmb/MiniCPM-V-4.7-1B",
+   "env": {"SLUG": "openbmb-MiniCPM-V-4.7-1B-F16-loom", "PREFILL_CAPACITY": "4096", "KTEST_GEMM_ALL": "1"}}
  ]
 }
