@@ -13,7 +13,7 @@ Flags: `_kt` = the HC*H-wide f16 operand (hcks: x, hcmx: hn) is in the K-tiled l
 g_hc_pp_*_kt_* writes) instead of row-major [rows][HC*H]; `_rdna4` = the gfx12 twin.
 
 geo keys: hidden (H), hc (HC streams; must be 4 = fragments per wave), rank (HC bottleneck width), optional prove_bounds
-(bool, default False = byte-identical to the fork; True = hcks gets the assumes hrx-loom 0.3.0 needs to compile it, see hcks()).
+(bool, default False = byte-identical to the fork; True = hcks gets the assumes the current hrx-loom (skills/loom-setup/sdk.json) needs to compile it, see hcks()).
 eps is not used here. The 65536 in the assumes is main's GEMM bound on k (gen_gemm: range(%k_arg, 64, 65536)).
 
 Public API: emit(name, geo) -> str, names(geo) -> list, template_items(kernel, sel, geo) -> {item key: text},
@@ -89,7 +89,7 @@ def _rename(text, new, fmt="q4_0"):
 
 def _kt_x(text, prove=False):
     """The GEMM activation x read from the K-tiled layout [k/KT][rows][KT] (f16) instead of [rows][k]. PROVE: the K-tile
-    index gets an `lt %kt_n` assume (hrx-loom 0.3.0 cannot prove it from the k-split arithmetic)."""
+    index gets an `lt %kt_n` assume (the current hrx-loom cannot prove it from the k-split arithmetic)."""
     text = _sub(text, "  %x_view = buffer.view %x[%origin] : buffer -> view<[%rows]x[%k]xf16>\n",
                 f"  %kt_n = index.div %k, %c{KT} : index\n"
                 f"  %x_view = buffer.view %x[%origin] : buffer -> view<[%kt_n]x[%rows]x{KT}xf16>\n")
@@ -113,7 +113,7 @@ def _kt_x(text, prove=False):
 
 def hcks(geo, kt, fmt="q4_0"):
     """gfx11 text of g_hcks_q4_0_m256_ks<KS>[_kt] (untagged). geo["prove_bounds"] (default False = the fork's text): add the
-    two assumes (split end <= 65536, K-tile index < k/KT) without which hrx-loom 0.3.0 rejects the kernel (SUBRANGE/011 on the
+    two assumes (split end <= 65536, K-tile index < k/KT) without which the current hrx-loom rejects the kernel (SUBRANGE/011 on the
     x loads, then TARGET/003 u32 address width on the weight prefetch). The fork's own items fail that verifier; only the
     _kt variant is made provable (the row-major one, unlaunched, still fails SUBRANGE/010)."""
     _check(geo)

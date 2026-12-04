@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.join(ROOT, "skills", "loom-benchmark", "scripts", "ca
 import card_lib  # noqa: E402
 
 SCRIPT = os.path.join(ROOT, ".github", "scripts", "devlab_perf.sh")
+SDK = json.load(open(os.path.join(ROOT, "skills", "loom-setup", "sdk.json")))["sdk"]["hrx_loom"]   # the current SDK (never restated)
 MODEL = {"programs": {"source": {"inputs": [{"path": "program/prepare.loom", "data": ["weights.loom"]}], "libraries": ["program/llm.loom"]},
                       "r9700": {"inputs": [{"path": "program/r9700/prepare.loom", "data": ["weights_r9700.loom"]}],
                                 "libraries": ["program/r9700/llm.loom"]}},
@@ -74,8 +75,8 @@ class ServeInstalledDevicePreset(unittest.TestCase):
         with tempfile.TemporaryDirectory() as w:
             os.makedirs(f"{w}/D/v/pkg"); os.makedirs(f"{w}/state"); os.makedirs(f"{w}/sdk")
             json.dump({"presets": {"chat-r9700": {"programs": "r9700"}}}, open(f"{w}/D/v/pkg/model.json", "w"))   # installed alone
-            json.dump({"sdk": {"hrx_loom": "0.3.0"}}, open(f"{w}/D/v/pkg/llm_config.json", "w"))
-            json.dump({"hrx_loom": "0.3.0"}, open(f"{w}/sdk/loom-install.json", "w"))
+            json.dump({"sdk": {"hrx_loom": SDK}}, open(f"{w}/D/v/pkg/llm_config.json", "w"))
+            json.dump({"hrx_loom": SDK}, open(f"{w}/sdk/loom-install.json", "w"))
             json.dump({"jobs": [{"name": "j", "require_preset_x": True, "variants": [{"name": "v"}]}]}, open(f"{w}/exp.json", "w"))
             script = f'''
 T=python3; here={ROOT}; D={w}/D; out={w}; REC={w}/rec; LOOM_SERVE_STATE={w}/state; B=/nonexistent; LLAMA_PORT=1; PORT=1; url=http://127.0.0.1:1
