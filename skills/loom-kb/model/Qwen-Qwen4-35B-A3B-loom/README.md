@@ -5,7 +5,7 @@ Qwen4-35B-A3B (GGUF arch qwen4exp, Q4_K_M from loom-fun/Qwen4-35B-A3B-GGUF (byte
 `hc_llm.py`, `gen_ple.py`). Family facts: `arch/llm/moe/qwen4exp`.
 
 Two program sets in one package:
-- `program/` (preset `chat`): Strix Halo, resident n-gram table, image input, context 131072, prefill 4096. Its choices resolve
+- `program/` (preset `chat`): Strix Halo, resident n-gram table, image input, prefill 4096, context 262144 (the native 1048576 is above the kernels' 262144; build.py caps it) with the default pool 327680 (a 1048576 context would also need a 1310720-position pool, ~35 GiB of KV beside 35.6 GiB of weights and 10.6 GiB of workspace: above the 74 GiB budget cap). Its choices resolve
   for strix-halo alone (build.py `OWN_R9700`): gfx11 kernels only, whatever LOOM_RDNA4 the caller exports.
 - `program/r9700/` (preset and service `chat-r9700`, `weights_r9700.loom`, `llm_config_r9700.json`): built by build.py with
   `--devices radeon-r9700`; the table is streamed each epoch through a device row cache in the residual allocation
