@@ -170,8 +170,8 @@ kernel's reduction, minus what the fused kernel takes on.
 bench/llama_cache/` (a trial staged 5 GB of ktest/ and llama.cpp builds and `git add` hung). If the user doesn't
    want commits, skip git and rely on `bench/decisions.jsonl` plus a copy of each kept
    generator (`starter_<label>/`); `perf.py` then logs commit `-`.
-   When you change the starter's generators, copy `starter/` into the work dir
-   first and edit the copy. Act on the verdict that `perf.py` prints:
+   When you change the starter's generators, make a kit in the work dir first
+   (`loom-port-llm/reference/apply_example.sh starter W/kit`: a plain copy cannot find the SDK pin) and edit it. Act on the verdict that `perf.py` prints:
    - CONTINUE: keep going on this path;
    - REVIEW: re-profile, then pivot or stop. Forking from an earlier decision is an
      option;

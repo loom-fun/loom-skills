@@ -48,7 +48,7 @@ if [ -n "${CATALOG:-}" ] && [ "${FROM:-}" != build ]; then
   if [ -d "$here/reference/${CATALOG%-example}-example" ]; then "$here/reference/apply_example.sh" "$CATALOG" "$work/kit" | tail -1
   else
     "$here/reference/apply_example.sh" starter "$work/kit" | tail -1 && mkdir -p kit/catalog && cp -r "$CATALOG/." kit/catalog/ \
-      && python3 kit/kit_source.py write kit --skills-dir "$here/.." 2>/dev/null
+      && python3 kit/kit_source.py write kit --skills-dir "$here"
   fi
   K=$work/kit; export LOOM_KIT=$K
 fi
