@@ -43,9 +43,11 @@ CF = WAVE_COLS // FRAG   # 16-column fragments per wave (4)
 QK = 32           # Q4_0 block values
 QB = 18           # Q4_0 block bytes
 
-BASE = "g_gemm_q4_0_store_m256"
-_ENV = dict(GEMM_FORMATS="q4_0:store", GEMM_Q4_0_NATIVE="1", GEMM_SKIP_PADDING="1", GEMM_N_FASTEST="1",
-            GEMM_M256="1", LOOM_RDNA4="1")
+FMTS = ("q4_0", "q8_0")   # weight formats of the mixer matrices (hc.weights): q4_0 (the fork's) or q8_0 (the generic default)
+BASE = "g_gemm_q4_0_store_m256"   # the q4_0 source kernel (dual_target tags: _dual.BASE, not this)
+_ENV = dict(GEMM_SKIP_PADDING="1", GEMM_N_FASTEST="1", GEMM_M256="1", LOOM_RDNA4="1")
+_ENV_FMT = {"q4_0": dict(GEMM_FORMATS="q4_0:store", GEMM_Q4_0_NATIVE="1"), "q8_0": dict(GEMM_FORMATS="q8_0:store")}
+_QB = {"q4_0": 18, "q8_0": 34}
 _ENV_OFF = ("GEMM_M256_DB", "GEMM_M256_G32", "GEMM_M256_A32", "GEMM_M256_XG", "GEMM_M256_WS", "GEMM_QGS_FMTS",
             "GEMM_M256_MIXED", "GEMM_F16O_ON", "GEMM_M256_F16O", "GEMM_M256_EDQ", "GEMM_M256_XCLAMP", "GEMM_M256_SWZ")
 
@@ -60,17 +62,19 @@ def _check(geo):
     return H, HC, R
 
 
-@functools.lru_cache(maxsize=1)
-def main_m256():
-    """main's g_gemm_q4_0_store_m256 gfx11 text (untagged), exactly as gen_llm's gen_gemm.py subprocess emits it."""
+@functools.lru_cache(maxsize=2)
+def main_m256(fmt="q4_0"):
+    """main's g_gemm_<fmt>_store_m256 gfx11 text (untagged), exactly as gen_llm's gen_gemm.py subprocess emits it."""
     env = {k: v for k, v in os.environ.items() if k not in _ENV_OFF and not k.startswith("GEMM_")}
     env.update(_ENV)
+    env.update(_ENV_FMT[fmt])
+    base = f"g_gemm_{fmt}_store_m256"
     out = subprocess.run([sys.executable, os.path.join(HERE, "gen_gemm.py")], capture_output=True, text=True,
                          check=True, env=env).stdout
     for part in re.split(r"(?m)^(?=kernel\.def )", out):
-        if part.startswith(f'kernel.def export("{BASE}") '):
+        if part.startswith(f'kernel.def export("{base}") '):
             return _rdna4.kernel_text(part)
-    raise RuntimeError(f"gen_gemm.py emitted no {BASE}")
+    raise RuntimeError(f"gen_gemm.py emitted no {base}")
 
 
 def _sub(text, old, new, count=1):
@@ -78,8 +82,9 @@ def _sub(text, old, new, count=1):
     return text.replace(old, new)
 
 
-def _rename(text, new):
-    return _sub(text, f'kernel.def export("{BASE}") @{BASE}(', f'kernel.def export("{new}") @{new}(')
+def _rename(text, new, fmt="q4_0"):
+    base = f"g_gemm_{fmt}_store_m256"
+    return _sub(text, f'kernel.def export("{base}") @{base}(', f'kernel.def export("{new}") @{new}(')
 
 
 def _kt_x(text, prove=False):
@@ -106,15 +111,15 @@ def _kt_x(text, prove=False):
     return "\n".join(out)
 
 
-def hcks(geo, kt):
+def hcks(geo, kt, fmt="q4_0"):
     """gfx11 text of g_hcks_q4_0_m256_ks<KS>[_kt] (untagged). geo["prove_bounds"] (default False = the fork's text): add the
     two assumes (split end <= 65536, K-tile index < k/KT) without which hrx-loom 0.3.0 rejects the kernel (SUBRANGE/011 on the
     x loads, then TARGET/003 u32 address width on the weight prefetch). The fork's own items fail that verifier; only the
     _kt variant is made provable (the row-major one, unlaunched, still fails SUBRANGE/010)."""
     _check(geo)
     prove = bool(geo.get("prove_bounds"))
-    name = f"g_hcks_q4_0_m256_ks{KS}" + ("_kt" if kt else "")
-    t = _rename(main_m256(), name)
+    name = f"g_hcks_{fmt}_m256_ks{KS}" + ("_kt" if kt else "")
+    t = _rename(main_m256(fmt), name, fmt)
     # grid: row tiles fastest (main's GEMM_N_FASTEST order undone) and z = the k split
     t = _sub(t, "  kernel.launch.config workgroups(%out_tiles, %row_tiles, %c1)",
              f"  %cks = index.constant {KS} : index\n  kernel.launch.config workgroups(%row_tiles, %out_tiles, %cks)")
@@ -154,13 +159,13 @@ def _row(r):
     return "%wave_row" if r == 0 else f"%wave_row{r}"
 
 
-def hcmx(geo, kt):
+def hcmx(geo, kt, fmt="q4_0"):
     """gfx11 text of g_hcmx_q4_0_m256[_kt] (untagged)."""
     H, HC, _ = _check(geo)
     W = HC * H
     CT = TN // HC   # hidden columns per output tile (32)
-    name = "g_hcmx_q4_0_m256" + ("_kt" if kt else "")
-    t = _rename(main_m256(), name)
+    name = f"g_hcmx_{fmt}_m256" + ("_kt" if kt else "")
+    t = _rename(main_m256(fmt), name, fmt)
     t = _sub(t, ", %w: buffer, %y: buffer) {", ", %w: buffer, %hn: buffer, %y: buffer) {")
     for c in (FRAG, WAVE_COLS, CT, HC):
         assert f"  %c{c} = index.constant {c} : index\n" in t, c
@@ -223,33 +228,33 @@ def hcmx(geo, kt):
     return t[:start] + "\n".join(L) + "\n" + t[end:]
 
 
-_NAME = re.compile(rf"^g_(hcks)_q4_0_m256_ks{KS}(_kt)?(_rdna4)?$|^g_(hcmx)_q4_0_m256(_kt)?(_rdna4)?$")
+_NAME = re.compile(rf"^g_(hcks)_(q4_0|q8_0)_m256_ks{KS}(_kt)?(_rdna4)?$|^g_(hcmx)_(q4_0|q8_0)_m256(_kt)?(_rdna4)?$")
 
 
 def _parse(name):
     m = _NAME.match(name)
     assert m, f"unknown kernel {name}"
     if m.group(1):
-        return "hcks", bool(m.group(2)), bool(m.group(3))
-    return "hcmx", bool(m.group(5)), bool(m.group(6))
+        return "hcks", m.group(2), bool(m.group(3)), bool(m.group(4))
+    return "hcmx", m.group(6), bool(m.group(7)), bool(m.group(8))
 
 
 def _kernel(name, geo):
-    fam, kt, r4 = _parse(name)
-    g11 = (hcks if fam == "hcks" else hcmx)(geo, kt)
+    fam, fmt, kt, r4 = _parse(name)
+    g11 = (hcks if fam == "hcks" else hcmx)(geo, kt, fmt)
     if r4:
         return _rdna4.twin(g11)
     return g11.replace("kernel.def export(", f"kernel.def target(@{_dual.BASE}) export(", 1)   # dual_target's tag
 
 
-def weight_bytes(geo):
-    """Bytes of one hc_*_down / hc_*_up Q4_0 matrix (rank x HC*H values)."""
-    return geo["rank"] * geo["hc"] * geo["hidden"] // QK * QB
+def weight_bytes(geo, fmt="q4_0"):
+    """Bytes of one hc_*_down / hc_*_up matrix in FMT (rank x HC*H values)."""
+    return geo["rank"] * geo["hc"] * geo["hidden"] // QK * _QB[fmt]
 
 
 def _launch(kernel, geo):
     hn = ", %hn" if kernel.startswith("g_hcmx") else ""
-    vt = f"view<{weight_bytes(geo)}xi8>"
+    vt = f"view<{weight_bytes(geo, _parse(kernel)[1])}xi8>"
     tys = "index, index, index, buffer, buffer, " + vt + ", buffer" + (", buffer" if hn else "")
     return (f"  kernel.launch @{kernel}[%tp, %n](%tp, %k, %n, %x, %s, %w{hn}, %y) : [index, index]({tys})", tys)
 
@@ -286,12 +291,13 @@ def emit(name, geo):
     return _kernel(name, geo)
 
 
-def names(geo):
+def names(geo, fmts=("q4_0",)):
     _check(geo)
     out = []
-    for kt in ("", "_kt"):
-        for r4 in ("", "_rdna4"):
-            out += [f"g_hcks_q4_0_m256_ks{KS}{kt}{r4}", f"g_hcmx_q4_0_m256{kt}{r4}"]
+    for f in fmts:
+        for kt in ("", "_kt"):
+            for r4 in ("", "_rdna4"):
+                out += [f"g_hcks_{f}_m256_ks{KS}{kt}{r4}", f"g_hcmx_{f}_m256{kt}{r4}"]
     return out
 
 
@@ -307,6 +313,17 @@ def dequant_q4_0(wbytes, n, k):
     return (codes * d[:, :, None]).astype(np.float16).reshape(n, k)
 
 
+def dequant_q8_0(wbytes, n, k):
+    """Q8_0 [n][k/32] blocks (f16 d, 32 int8 codes) -> f16 [n, k], each value q * d rounded to f16 (the GEMM's dequant)."""
+    b = np.frombuffer(bytes(wbytes), np.uint8).reshape(n, k // QK, 34)
+    d = b[:, :, :2].copy().view(np.float16)[:, :, 0]
+    q = b[:, :, 2:].copy().view(np.int8).astype(np.float16)
+    return (q * d[:, :, None]).astype(np.float16).reshape(n, k)
+
+
+_DEQ = {"q4_0": dequant_q4_0, "q8_0": dequant_q8_0}
+
+
 def _untiled(x16, rows, k, kt):
     x = np.asarray(x16, np.float16)
     if kt:
@@ -319,7 +336,7 @@ def _live_tiles(scales, rows):
     return [bool(np.any(s[r0:r0 + TILE_ROWS, 0] != 0)) for r0 in range(0, rows, TILE_ROWS)]
 
 
-def ref_g_hcks_q4_0_m256_ks4(x16, scales, w, rows, k, n, kt=True, y=None):
+def ref_g_hcks_q4_0_m256_ks4(x16, scales, w, rows, k, n, kt=True, y=None, fmt="q4_0"):
     """g_hcks_q4_0_m256_ks4[_kt] (launch: grid [rows, n]; args rows, k, n, x, scales, w, y). The HC down projection
     (blk.*.hc_{attn,ffn}_down, n = rank, k = HC*H) split into KS=4 equal K ranges, one grid-z workgroup each:
       x      f16 [rows][k] (_kt: [k/64][rows][64]), the normalized residual xn (g_hc_pp_*: unscaled, scales = (1,1) or (0,0))
@@ -332,7 +349,7 @@ def ref_g_hcks_q4_0_m256_ks4(x16, scales, w, rows, k, n, kt=True, y=None):
     assert rows % TILE_ROWS == 0 and k % (KS * KT) == 0, (rows, k)
     assert n % TN == 0, f"n = rank ({n}) must be a multiple of {TN} (the m256 output tile; rank 320 needs the weight padded to 384 rows)"
     X = _untiled(x16, rows, k, kt).astype(np.float32)
-    Wd = dequant_q4_0(w, n, k).astype(np.float32)
+    Wd = _DEQ[fmt](w, n, k).astype(np.float32)
     inv = np.asarray(scales, np.float32).reshape(rows, 2)[:, 1:2]
     out = np.full((rows, KS, n), np.nan, np.float32) if y is None else np.array(y, np.float32).reshape(rows, KS, n)
     ks = k // KS
@@ -345,7 +362,7 @@ def ref_g_hcks_q4_0_m256_ks4(x16, scales, w, rows, k, n, kt=True, y=None):
     return out
 
 
-def ref_g_hcmx_q4_0_m256(x16, scales, w, hn16, rows, k, n, hc=4, kt=True, y=None):
+def ref_g_hcmx_q4_0_m256(x16, scales, w, hn16, rows, k, n, hc=4, kt=True, y=None, fmt="q4_0"):
     """g_hcmx_q4_0_m256[_kt] (launch: grid [rows, n]; args rows, k, n, x, scales, w, hn, y). The HC up projection
     (blk.*.hc_{attn,ffn}_up: n = HC*H gate rows, stream-major: row s*H + c; k = rank) fused with build_hc_mix's mix:
       x      f16 [rows][k]  silu(lo) from g_hc_act_ks_f16 (row-scaled f16), scales f32 [rows][2] (col 0 liveness, col 1 multiplier)
@@ -356,7 +373,7 @@ def ref_g_hcmx_q4_0_m256(x16, scales, w, hn16, rows, k, n, hc=4, kt=True, y=None
     Requires HC == 4, rows % 256 == 0, H % 32 == 0. Dead 256-row tiles keep y's prior contents."""
     H = n // hc
     X = np.asarray(x16, np.float16).reshape(rows, k).astype(np.float64)
-    Wd = dequant_q4_0(w, n, k).astype(np.float64)
+    Wd = _DEQ[fmt](w, n, k).astype(np.float64)
     inv = np.asarray(scales, np.float32).reshape(rows, 2)[:, 1:2]
     gate = (X @ Wd.T).astype(np.float32) * inv
     hn = _untiled(hn16, rows, n, kt).astype(np.float32)
@@ -374,6 +391,8 @@ def ref_g_hcmx_q4_0_m256(x16, scales, w, hn16, rows, k, n, hc=4, kt=True, y=None
 
 ref_g_hcks_q4_0_m256_ks4_kt = ref_g_hcks_q4_0_m256_ks4
 ref_g_hcmx_q4_0_m256_kt = ref_g_hcmx_q4_0_m256
+ref_g_hcks_q8_0_m256_ks4_kt = functools.partial(ref_g_hcks_q4_0_m256_ks4, fmt="q8_0")
+ref_g_hcmx_q8_0_m256_kt = functools.partial(ref_g_hcmx_q4_0_m256, fmt="q8_0")
 
 QWEN4_35B = dict(hidden=2048, hc=4, rank=256, eps=9.999999974752427e-07)
 FLASH_NEXT = dict(hidden=2560, hc=4, rank=320, eps=9.999999974752427e-07)

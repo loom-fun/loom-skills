@@ -43,12 +43,12 @@ class HC:
         self.geo = dict(hidden=self.H, hc=self.HC, rank=self.R, eps=cfg["rms_eps"], ks=gen_hc_gemm.KS,
                         ssm_state=g.get("head_k", 128), ssm_groups=g.get("k_heads", 16), ssm_inner=g.get("inner", 4096))
         # choice hc.weights (HC_WEIGHTS): the format of the prepared mixer matrices (down / up, from the GGUF's BF16). q8_0 (default)
-        # or q4_0 (the hand-built package's; the fused prefill GEMMs, gen_hc_gemm.py, exist for q4_0 only)
+        # or q4_0 (the hand-built package's). The fused prefill GEMMs (gen_hc_gemm.py) exist for both; HC_FUSED_GEMM=0 turns them off
         self.fmt = os.environ.get("HC_WEIGHTS", "q8_0")
         assert self.fmt in ("q4_0", "q8_0"), f"HC_WEIGHTS={self.fmt}: q4_0 or q8_0"
         try:   # the fused prefill GEMMs need HC = 4 and whole tiles (gen_hc_gemm._check)
             gen_hc_gemm._check(self.geo)
-            self.fused = os.environ.get("HC_FUSED_GEMM", "1") != "0" and self.fmt == "q4_0"
+            self.fused = os.environ.get("HC_FUSED_GEMM", "1") != "0"
         except AssertionError:
             self.fused = False
         self.ggeo = dict(self.geo, prove_bounds=True)   # hrx-loom 0.3.0 compiles the k-split GEMM only with the extra assumes
@@ -175,14 +175,14 @@ class HC:
             act = ("    kernel.launch @g_hc_act_ks[%t](%t, %hdp, %hd) : [index](index, buffer, buffer)\n" if f32 else
                    "    kernel.launch @g_hc_act_ks_f16[%t](%t, %hdp, %s_hd, %hd16, %info) : [index](index, buffer, buffer, buffer, buffer)\n")
             T.append(f"  scf.if %huge {{\n"
-                     f"    kernel.launch @g_hcks_q4_0_m256_ks{gen_hc_gemm.KS}_kt[%t, %nRD](%t, %nW, %nRD, %hn16, %s_hn, %{tag}_down, %hdp) : [index, index](index, index, index, buffer, buffer, {wv}, buffer)\n"
+                     f"    kernel.launch @g_hcks_{self.fmt}_m256_ks{gen_hc_gemm.KS}_kt[%t, %nRD](%t, %nW, %nRD, %hn16, %s_hn, %{tag}_down, %hdp) : [index, index](index, index, index, buffer, buffer, {wv}, buffer)\n"
                      + act + f"  }} else {{\n{ind('  ' + dn)}\n  }}\n")
             if f32:
                 T.append(f"  scf.if %hc_mm {{\n    {rs}\n  }} else {{\n  }}\n")
             else:
                 T.append(f"  scf.if %hc_mm {{\n    scf.if %huge {{\n    }} else {{\n      {rs}\n    }}\n  }}\n")
             T.append(f"  scf.if %huge {{\n"
-                     f"    kernel.launch @g_hcmx_q4_0_m256_kt[%t, %nW](%t, %nRP, %nW, %hd16, %s_hd, %{tag}_up, %hn16, %h) : [index, index](index, index, index, buffer, buffer, {wv}, buffer, buffer)\n"
+                     f"    kernel.launch @g_hcmx_{self.fmt}_m256_kt[%t, %nW](%t, %nRP, %nW, %hd16, %s_hd, %{tag}_up, %hn16, %h) : [index, index](index, index, index, buffer, buffer, {wv}, buffer, buffer)\n"
                      f"  }} else {{\n{ind('  ' + upl)}\n  }}\n")
         else:
             T.append("  " + dn + "\n")
