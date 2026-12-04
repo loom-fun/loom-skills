@@ -14,9 +14,9 @@
     ]
    },
    "set": {
-    "exec.prefill_capacity": 8192
+    "exec.prefill_capacity": 4096
    },
-   "evidence": "Prefill chunk 8192 (1 GB-class model: the 1024-row chunk gives the small GEMMs 16-32 workgroups on 40 CUs). F16-native base: chunk 4096 vs 1024 prefill 1k/2k/8k/16k/32k +42/+45/+35/+34/+31 %, decode tie (run 47279417892, p4k); with every rule of this node, 8192 vs 4096: 8k/16k/32k +10.3/+6.3/+4.4 %, 1k/2k tie (run 47282714513, all vs all8k)."
+   "evidence": "Prefill chunk 4096 (1 GB-class model: the 1024-row chunk gives the small GEMMs 16-32 workgroups on 40 CUs). F16-native base: chunk 4096 vs 1024 prefill 1k/2k/8k/16k/32k +42/+45/+35/+34/+31 %, decode tie (run 47279417892, p4k). 8192 measured another +10.3/+6.3/+4.4 % at 8k/16k/32k (run 47282714513, all vs all8k) but is refused at the memory_bytes build.py prints: 'model parameters and invocation working set exceed the serving memory limit' at 262144 context (12 GB, run 47287756665) and at 40960 (11 GB, run 47285394813); build.py's fixed 3 GiB workspace reserve is ~0.3 GiB short for this model. 4096 serves at its printed budget (run 47282714513)."
   },
   {
    "when": {},
