@@ -34,6 +34,13 @@
    "evidence": "Text-model prefill lane (DevLab Strix Halo 85 W, port A/B, 3 rounds each). F16 GEMM weights staged natively (32-byte loads, 128/256-row tiles): prefill 1k/2k/8k/16k/32k +16.5/+10/+17/+15/+13 % at the 1024 chunk, decode tie (run 47279417892). The q38pf fusions (f16-output swiglu, no-h post norm, residual epilogue, f16 GDN output, q/gate split) +15/+14/+16/+18/+15 % at the 1024 chunk (same run); at the 8192 chunk the f16-output swiglu alone +1.0/+1.5/+2.0 % at 8k/16k/32k (run 47285394813, nof16o B LOSES at 32k). Kernel tests 58/58 and 59/59 (runs 47282714513, 47285394813). Build-wide (the program rewrite is shared; gfx12 runs the twins): measured on Strix Halo only."
   },
   {
+   "when": {},
+   "set": {
+    "prefill.gemm.m256_swz": 3
+   },
+   "evidence": "256-row GEMM workgroups in groups of 3 output tiles, each group walking every row tile (the workgroups in flight share weight and activation tiles; with output tiles fastest each weight tile was re-streamed once per row tile). At the 2048 chunk vs launch order: prefill 1k/2k/8k/16k/32k +14.5/+11.6/+11.4/+10.0/+7.9 % (run 47299546852, swz3), +16/+10.4/+10.5/+8.5/+7.3 % (run 47301679771, swz3 vs b2; 1k inside its 20 % noise), decode/c4 tie. Groups of 2 and 4 tie 3, groups of 5 and 8 gain less, rows fastest +7..+10 %. Per shape at pf8k (shape_prof, run 47301679771 vs 47295802237): gate+up 21.6 -> 35.4, qkv 19.2 -> 24.4, down 30.8 -> 30.4, z 14.3 -> 17.5, ssm_out 17.8 -> 19.7 TFLOP/s; all 256-row GEMMs 20.8 -> 27.0 TFLOP/s (0.0478 -> 0.0368 ms/token). At the 4096 chunk +16/+11/tie/tie/tie (run 47299546852). Kernel tests 59/59 with groups of 3 at both chunks (run 47301679771). Build-wide (the gfx12 twins take the same order): measured on Strix Halo only."
+  },
+  {
    "when": {
     "devices": [
      "rdna3"
