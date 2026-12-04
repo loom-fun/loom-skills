@@ -1,7 +1,33 @@
 {
- "_comment": "End-to-end ports on DevLab (.github/scripts/port_e2e.sh): from scratch (REFERENCE=off: the pipeline without the lookup) and derived from a loom-fun reference (REFERENCE=auto: find_reference.py picks the best category A package).",
+ "_comment": "exp: prefill GEMM lane, round r6 (do not merge)",
  "jobs": [
-  {"name": "q35-9b-derived-v", "spec": "unsloth/Qwen3.5-9B-GGUF:Qwen3.5-9B-Q4_K_M.gguf", "reference": "auto"},
-  {"name": "ornith-9b-scratch-v", "spec": "bartowski/Ornith-1.5-9B-GGUF:Ornith-1.5-9B-Q4_K_M.gguf", "reference": "off", "model_id": "ornith-ai/Ornith-1.5-9B"}
+  {
+   "name": "mcv47g-r6-4k",
+   "spec": "openbmb/MiniCPM-V-4.7-1B-gguf:MiniCPM-V-4_7-1B-F16.gguf",
+   "reference": "auto",
+   "model_id": "openbmb/MiniCPM-V-4.7-1B",
+   "env": {
+    "PORT_AB": ".github/devlab/ab/mcv47g_r6-4k.json",
+    "PORT_AB_ONLY": "1",
+    "KTEST_GEMM_ALL": "1",
+    "SLUG": "openbmb-MiniCPM-V-4.7-1B-F16-loom",
+    "GEMM_M256_ORDER": "6144:s3,3584:s3,4096:s3,2048:s3",
+    "GEMM_M256_SWZ": "0"
+   }
+  },
+  {
+   "name": "mcv47g-r6-2k",
+   "spec": "openbmb/MiniCPM-V-4.7-1B-gguf:MiniCPM-V-4_7-1B-F16.gguf",
+   "reference": "auto",
+   "model_id": "openbmb/MiniCPM-V-4.7-1B",
+   "env": {
+    "PORT_AB": ".github/devlab/ab/mcv47g_r6-2k.json",
+    "PORT_AB_ONLY": "1",
+    "KTEST_GEMM_ALL": "1",
+    "SLUG": "openbmb-MiniCPM-V-4.7-1B-F16-loom",
+    "GEMM_M256_ORDER": "6144:s3,3584:s3,4096:s3,2048:s3",
+    "GEMM_M256_SWZ": "0"
+   }
+  }
  ]
 }

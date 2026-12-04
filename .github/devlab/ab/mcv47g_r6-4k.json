@@ -1,0 +1,38 @@
+{
+ "context": 40960,
+ "variants": [
+  {
+   "name": "base4",
+   "build": {
+    "GEMM_M256_SWZ": "0",
+    "GEMM_M256_ORDER": ""
+   },
+   "build_args": [
+    "--prefill",
+    "4096",
+    "--pool",
+    "262144",
+    "--slug",
+    "openbmb-MiniCPM-V-4.7-1B-F16-loom"
+   ]
+  },
+  {
+   "name": "node4",
+   "build": {
+    "GEMM_M256_SWZ": "0",
+    "GEMM_M256_ORDER": "6144:s3,3584:s3,4096:s3,2048:s3"
+   },
+   "build_args": [
+    "--prefill",
+    "4096",
+    "--pool",
+    "262144",
+    "--slug",
+    "openbmb-MiniCPM-V-4.7-1B-F16-loom"
+   ]
+  }
+ ],
+ "steps": [
+  "ab:decode,c4,prefill_1k,prefill_2k,prefill_8k,prefill_16k,prefill_32k:3"
+ ]
+}
