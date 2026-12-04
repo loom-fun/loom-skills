@@ -1278,3 +1278,406 @@ kernel.def export("g_moe_combine_sorted") @g_moe_combine_sorted(%tokens: index) 
   kernel.return
 }}
 """
+
+
+
+# ---- qwen4exp fork routing path for GEMM-shape epochs (cfg moe.route_gemm, opt-in; gen_llm wires it): the router as a WMMA GEMM
+# over the f16 row-scaled hidden rows (h16 + s_h: the operand the expert GEMMs already read) into f32 logits, then a per-token
+# top-k kernel on those logits, instead of g_moe_route_tr(_live) recomputing the dot products from the f32 rows; and the shared
+# expert gate from the same f16 rows (g_moe_shared_gate_f16_lv). Softmax / top-k / normalization as g_moe_route (gating 1, norm):
+# only the logits' operand rounding differs (h as f16 x row scale, the router rounded to f16).
+# LIVENESS: these kernels (as the fork wrote them) read the token info as [tokens] x 2 i32 and test word 0 >= 0. The record is
+# [tokens] x 4 (row, position, live, span), so token t tests word 2 t (the row of token t / 2, or the live flag of token
+# (t - 1) / 2). Padding is the tail of an epoch, so this only ever skips padding, never a live token: fewer skips, same results.
+# info_fix=True reads the record as the _lv kernels do (word 2 of token t, != 0).
+RG_M, RG_N, RG_K, RG_WG = 128, 64, 64, 256   # route GEMM tile: tokens x experts per workgroup, k step, lanes (8 waves: 4 M x 2 N)
+RG_PAD = 8                                     # LDS row padding (f16 elements) of the A / B tiles
+TK_WAVES = 8                                   # g_moe_topk_live / g_moe_shared_gate_f16_lv: one token per wave, 8 waves per workgroup
+
+
+def _info_words(info_fix):
+    return (4, 2, "ne") if info_fix else (2, 0, "sge")
+
+
+def _live_tag(tok, ind, info_fix, ok):
+    """The per-token liveness test of the fork's route kernels (see the LIVENESS note)."""
+    w, col, cmp_ = _info_words(info_fix)
+    return (f"{ind}%info_view = buffer.view %info[%zero] : buffer -> view<[%tokens]x{w}xi32>\n"
+            f"{ind}%tag = view.load %info_view[{tok}, {col}] : view<[%tokens]x{w}xi32> -> i32\n"
+            f"{ind}%c0_i32 = scalar.constant 0 : i32\n"
+            f"{ind}{ok} = scalar.cmpi {cmp_}, %tag, %c0_i32 : i32\n")
+
+
+def route_gemm_live(H, E, wty="bf16", arch="rdna3", info_fix=False):
+    """g_moe_route_gemm_live (arch rdna3, target(@rdna3)) / g_moe_route_gemm_live_rdna4: rt_lg[t, e] = h16[t, :] . W[e, :] (f32
+    accumulate of f16 x f16, unscaled: g_moe_topk_live applies the row's inverse scale). Workgroup (n, m) computes the 128-token x
+    64-expert tile (4 x 2 waves of 32 x 32, 16 x 16 WMMA fragments) over k steps of 64 through LDS (router rows rounded to f16); a
+    workgroup whose 128 tokens are all padding returns. %rt_lg must hold ceil(tokens / 128) * 128 rows of E f32 (unguarded stores).
+    Launch [tokens](tokens, h16 [tokens, H] f16, W [E, H] bf16|f32 (view<E*H x wty>), rt_lg [*, E] f32, info)."""
+    assert arch in ("rdna3", "rdna4") and wty in ("bf16", "f32")
+    assert E % RG_N == 0 and H % RG_K == 0, f"route GEMM: E {E} % {RG_N}, H {H} % {RG_K}"
+    W8 = RG_WG // 32
+    MW, NW = 4, 2                       # wave grid over the tile
+    assert MW * NW == W8 and RG_M == MW * 32 and RG_N == NW * 32
+    AT, BT = RG_WG // RG_M, RG_WG // RG_N   # lanes per A row (2 x 32 f16), per B row (4 x 16 values)
+    AV, BV = RG_K // AT, RG_K // BT
+    assert AV == 32 and BV == 16
+    LD = RG_K + RG_PAD
+    a_bytes, b_bytes = RG_M * LD * 2, RG_N * LD * 2
+    FH = "vector<16xf16>" if arch == "rdna3" else "vector<8xf16>"
+    name = "g_moe_route_gemm_live" + ("_rdna4" if arch == "rdna4" else "")
+    w4, col, cmp_ = _info_words(info_fix)
+    nl = "\n"
+    NB = BV // 4
+    bload = []
+    for j in range(NB):
+        bk = "%bk0_r = index.add %k0, %b_c : index" if j == 0 else f"%bk{j}_r = index.add %bk0, %c{4 * j} : index"
+        bload.append(f"      {bk}\n      %bk{j} = index.assume %bk{j}_r [range(%bk{j}_r, {4 * j}, {H - BV + 4 * j}), multiple_of(%bk{j}_r, {BV if j == 0 else 4})] : index")
+    if wty == "bf16":
+        wl = ([f"      %wb{j} = vector.load %w_view[%b_e, %bk{j}] : view<{E}x{H}xbf16> -> vector<4xbf16>" for j in range(NB)]
+              + [f"      %wf{j} = vector.extf %wb{j} : vector<4xbf16> to vector<4xf32>" for j in range(NB)])
+    else:
+        wl = [f"      %wf{j} = vector.load %w_view[%b_e, %bk{j}] : view<{E}x{H}xf32> -> vector<4xf32>" for j in range(NB)]
+    wl += [f"      %wh{j} = vector.fptrunc %wf{j} : vector<4xf32> to vector<4xf16>" for j in range(NB)]
+    bcol = ["%b_c"] + [f"%b_c_{4 * j}" for j in range(1, NB)]
+    wl += [f"      vector.store %wh{j}, %b_lds[%b_r, {bcol[j]}] : vector<4xf16>, view<{RG_N}x{LD}xf16>" for j in range(NB)]
+    mma = []
+    prev = {"00": "%p00", "01": "%p01", "10": "%p10", "11": "%p11"}
+    for s in range(RG_K // 16):
+        mma.append(f"""      %af0_{s} = vector.fragment.load<lhs> %a_lds[%mr0, %c{16 * s}] shape [%c16, %c16] : view<{RG_M}x{LD}xf16> -> {FH}
+      %af1_{s} = vector.fragment.load<lhs> %a_lds[%mr1, %c{16 * s}] shape [%c16, %c16] : view<{RG_M}x{LD}xf16> -> {FH}
+      %bf0_{s} = vector.fragment.load<rhs> %b_t[%c{16 * s}, %nc0] shape [%c16, %c16] : view<{LD}x{RG_N}xf16, %b_tl> -> {FH}
+      %bf1_{s} = vector.fragment.load<rhs> %b_t[%c{16 * s}, %nc1] shape [%c16, %c16] : view<{LD}x{RG_N}xf16, %b_tl> -> {FH}""")
+        for i in "01":
+            for j in "01":
+                mma.append(f"      %m{i}{j}_{s} = vector.mma %af{i}_{s}, %bf{j}_{s}, {prev[i + j]} : {FH}, {FH}, vector<8xf32>")
+                prev[i + j] = f"%m{i}{j}_{s}"
+    last = RG_K // 16 - 1
+    consts = sorted({1, AT, BT, 8, *(4 * j for j in range(1, NB)), 16, 32, *(16 * s for s in range(1, RG_K // 16)), RG_K, LD, RG_M})
+    return f"""kernel.def target(@{arch}) export("{name}") @{name}(%tokens: index) {{
+  %c1 = index.constant 1 : index
+  %c{RG_M - 1} = index.constant {RG_M - 1} : index
+  %c{RG_M} = index.constant {RG_M} : index
+  %c{RG_WG} = index.constant {RG_WG} : index
+  %n_tiles = index.constant {E // RG_N} : index
+  %tp = index.add %tokens, %c{RG_M - 1} : index
+  %m_tiles = index.div %tp, %c{RG_M} : index
+  kernel.launch.config workgroups(%n_tiles, %m_tiles, %c1) workgroup_size(%c{RG_WG}, %c1, %c1) : index
+}} launch(%tokens_arg: index, %h16: buffer, %w: buffer, %rt_lg: buffer, %info: buffer) {{
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
+  %n_wg = kernel.workgroup.id<x> : index
+  %m_wg = kernel.workgroup.id<y> : index
+  %c0 = index.constant 0 : index
+{nl.join(f"  %c{c} = index.constant {c} : index" for c in consts)}
+  %cH = index.constant {H} : index
+  %cE = index.constant {E} : index
+  %zero = index.constant 0 : offset
+  %tok0 = index.mul %m_wg, %c{RG_M} : index
+  %e0_raw = index.mul %n_wg, %c{RG_N} : index
+  %e0 = index.assume %e0_raw [range(%e0_raw, 0, {E - RG_N}), multiple_of(%e0_raw, {RG_N})] : index
+  %tid_raw = kernel.workitem.id<x> : index
+  %tid = index.assume %tid_raw [range(%tid_raw, 0, {RG_WG - 1})] : index
+  %wave_r = index.div %tid, %c32 : index
+  %wave = index.assume %wave_r [range(%wave_r, 0, {W8 - 1})] : index
+
+  // Live check: skip workgroup if all {RG_M} tokens are padding (info[t, 0] < 0)
+  %info_view = buffer.view %info[%zero] : buffer -> view<[%tokens]x{w4}xi32>
+  %chk_r = index.rem %tid, %c{RG_M} : index
+  %chk_t = index.add %tok0, %chk_r : index
+  %chk_in = index.cmp ult, %chk_t, %tokens : index
+  %chk_c = scf.select %chk_in, %chk_t, %c0 : index
+  %chk_b = index.assume %chk_c [lt(%chk_c, %tokens)] : index
+  %tag = view.load %info_view[%chk_b, {col}] : view<[%tokens]x{w4}xi32> -> i32
+  %c0_i32 = scalar.constant 0 : i32
+  %c1_i32 = scalar.constant 1 : i32
+  %tag_ok = scalar.cmpi {cmp_}, %tag, %c0_i32 : i32
+  %live_ok = scalar.andi %chk_in, %tag_ok : i1
+  %live_i = scf.select %live_ok, %c1_i32, %c0_i32 : i32
+  %any_live = kernel.workgroup.reduce<addi> %live_i : i32
+  %is_live = scalar.cmpi sgt, %any_live, %c0_i32 : i32
+  scf.if %is_live {{
+    // {(a_bytes + b_bytes) // 1024} KB LDS: A[{RG_M}, {LD}]xf16 ({a_bytes} B) + B[{RG_N}, {LD}]xf16 ({b_bytes} B)
+    %lds_bytes = index.constant {a_bytes + b_bytes} : offset
+    %lds = buffer.alloca<workgroup> align(16) %lds_bytes : buffer
+    %b_off = index.constant {a_bytes} : offset
+    %a_lds = buffer.view %lds[%zero] : buffer -> view<{RG_M}x{LD}xf16>
+    %b_lds = buffer.view %lds[%b_off] : buffer -> view<{RG_N}x{LD}xf16>
+    %b_tl = encoding.layout.strided [%c1, %c{LD}] : encoding<layout>
+    %b_t = buffer.view %lds[%b_off] : buffer -> view<{LD}x{RG_N}xf16, %b_tl>
+    %h16_view = buffer.view %h16[%zero] : buffer -> view<[%tokens]x{H}xf16>
+    %w_view = buffer.view %w[%zero] : buffer -> view<{E}x{H}x{wty}>
+
+    // Cooperative A[{RG_M}, {RG_K}]: {AT} threads/row x {AV} f16 ({AV // 16} x vector<16xf16>)
+    %a_r_raw = index.div %tid, %c{AT} : index
+    %a_r = index.assume %a_r_raw [range(%a_r_raw, 0, {RG_M - 1})] : index
+    %a_c2 = index.rem %tid, %c{AT} : index
+    %a_c_raw = index.mul %a_c2, %c32 : index
+    %a_c = index.assume %a_c_raw [range(%a_c_raw, 0, {RG_K - AV}), multiple_of(%a_c_raw, 32)] : index
+    %a_c16_raw = index.add %a_c, %c16 : index
+    %a_c16 = index.assume %a_c16_raw [range(%a_c16_raw, 16, {RG_K - 16}), multiple_of(%a_c16_raw, 16)] : index
+    %a_tok_raw = index.add %tok0, %a_r : index
+    %a_in = index.cmp ult, %a_tok_raw, %tokens : index
+    %a_tok_c = scf.select %a_in, %a_tok_raw, %c0 : index
+    %a_tok = index.assume %a_tok_c [lt(%a_tok_c, %tokens)] : index
+    %zero16h = vector.splatf 0.0 : vector<16xf16>
+
+    // Cooperative B[{RG_N}, {RG_K}]: {BT} threads/row x {BV} f32 ({NB} x vector<4xf32>) -> f16
+    %b_r_raw = index.div %tid, %c{BT} : index
+    %b_r = index.assume %b_r_raw [range(%b_r_raw, 0, {RG_N - 1})] : index
+    %b_c4 = index.rem %tid, %c{BT} : index
+    %b_c_raw = index.mul %b_c4, %c{BV} : index
+    %b_c = index.assume %b_c_raw [range(%b_c_raw, 0, {RG_K - BV}), multiple_of(%b_c_raw, {BV})] : index
+{nl.join(f"    %b_c_{4 * j} = index.add %b_c, %c{4 * j} : index" for j in range(1, NB))}
+    %b_e_raw = index.add %e0, %b_r : index
+    %b_e = index.assume %b_e_raw [range(%b_e_raw, 0, {E - 1})] : index
+
+    // Wave tile coordinates: {MW} M-waves (rows {",".join(str(32 * i) for i in range(MW))}) x {NW} N-waves (cols {",".join(str(32 * i) for i in range(NW))})
+    %mw_r = index.div %wave, %c{NW} : index
+    %mw = index.assume %mw_r [range(%mw_r, 0, {MW - 1})] : index
+    %nw_r = index.rem %wave, %c{NW} : index
+    %nw = index.assume %nw_r [range(%nw_r, 0, {NW - 1})] : index
+    %mr0_r = index.mul %mw, %c32 : index
+    %mr0 = index.assume %mr0_r [range(%mr0_r, 0, {RG_M - 32}), multiple_of(%mr0_r, 32)] : index
+    %mr1_r = index.add %mr0, %c16 : index
+    %mr1 = index.assume %mr1_r [range(%mr1_r, 16, {RG_M - 16}), multiple_of(%mr1_r, 16)] : index
+    %nc0_r = index.mul %nw, %c32 : index
+    %nc0 = index.assume %nc0_r [range(%nc0_r, 0, {RG_N - 32}), multiple_of(%nc0_r, 32)] : index
+    %nc1_r = index.add %nc0, %c16 : index
+    %nc1 = index.assume %nc1_r [range(%nc1_r, 16, {RG_N - 16}), multiple_of(%nc1_r, 16)] : index
+
+    %z8_raw = vector.splatf 0.0 : vector<8xf32>
+    %z8 = vector.fragment<result> %z8_raw shape [%c16, %c16] : vector<8xf32>
+
+    %acc00, %acc01, %acc10, %acc11 = scf.for %k0 = [%c0 to %cH step %c{RG_K}](
+        %p00 = %z8 : vector<8xf32>, %p01 = %z8 : vector<8xf32>,
+        %p10 = %z8 : vector<8xf32>, %p11 = %z8 : vector<8xf32>
+    ) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) {{
+      %ak0_r = index.add %k0, %a_c : index
+      %ak0 = index.assume %ak0_r [range(%ak0_r, 0, {H - 32}), multiple_of(%ak0_r, 16)] : index
+      %ak1_r = index.add %k0, %a_c16 : index
+      %ak1 = index.assume %ak1_r [range(%ak1_r, 16, {H - 16}), multiple_of(%ak1_r, 16)] : index
+      %av0_raw = vector.load %h16_view[%a_tok, %ak0] : view<[%tokens]x{H}xf16> -> vector<16xf16>
+      %av1_raw = vector.load %h16_view[%a_tok, %ak1] : view<[%tokens]x{H}xf16> -> vector<16xf16>
+      %av0 = scf.select %a_in, %av0_raw, %zero16h : vector<16xf16>
+      %av1 = scf.select %a_in, %av1_raw, %zero16h : vector<16xf16>
+      vector.store %av0, %a_lds[%a_r, %a_c] : vector<16xf16>, view<{RG_M}x{LD}xf16>
+      vector.store %av1, %a_lds[%a_r, %a_c16] : vector<16xf16>, view<{RG_M}x{LD}xf16>
+
+{nl.join(bload)}
+{nl.join(wl)}
+      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+{nl.join(mma)}
+      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+      scf.yield %m00_{last}, %m01_{last}, %m10_{last}, %m11_{last} : vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
+    }}
+
+    // Store [{RG_M}, {RG_N}]xf32 tile into %rt_lg (allocated rounded up to multiple of {RG_M} rows so no OOB!)
+    %y_layout = encoding.layout.strided [%cE, %c1] : encoding<layout>
+    %tile_first = index.madd %tok0, %cE, %e0 : index
+    %four = index.constant 4 : offset
+    %tile_off = index.scale %tile_first, %four : index, offset -> offset
+    %y_view = buffer.view %rt_lg[%tile_off] : buffer -> view<{RG_M}x{RG_N}xf32, %y_layout>
+""" + "".join(f"    vector.fragment.store<result> %acc{i}{j}, %y_view[%mr{i}, %nc{j}] shape [%c16, %c16] : vector<8xf32>, view<{RG_M}x{RG_N}xf32, %y_layout>\n"
+              for i in "01" for j in "01") + """  }
+  kernel.return
+}
+"""
+
+
+def _wave_kernel_head(name, args, consts, tid, info_fix):
+    """Config + prologue of the one-token-per-wave kernels (g_moe_topk_live, g_moe_shared_gate_f16_lv) up to the live token's body."""
+    nl = "\n"
+    return f"""kernel.def export("{name}") @{name}(%tokens: index) {{
+  %c1 = index.constant 1 : index
+  %c{TK_WAVES - 1} = index.constant {TK_WAVES - 1} : index
+  %c{TK_WAVES} = index.constant {TK_WAVES} : index
+  %c{32 * TK_WAVES} = index.constant {32 * TK_WAVES} : index
+  %tp = index.add %tokens, %c{TK_WAVES - 1} : index
+  %wg = index.div %tp, %c{TK_WAVES} : index
+  kernel.launch.config workgroups(%wg, %c1, %c1) workgroup_size(%c{32 * TK_WAVES}, %c1, %c1) : index
+}} launch(%tokens_arg: index, {args}) {{
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
+  %wg_id = kernel.workgroup.id<x> : index
+  {tid} = kernel.workitem.id<x> : index
+  %tid = index.assume {tid} [range({tid}, 0, {32 * TK_WAVES - 1})] : index
+{nl.join(consts)}
+  %zero = index.constant 0 : offset
+  %wave_r = index.div %tid, %c32 : index
+  %wave = index.assume %wave_r [range(%wave_r, 0, {TK_WAVES - 1})] : index
+  %lane_r = index.rem %tid, %c32 : index
+  %lane = index.assume %lane_r [range(%lane_r, 0, 31)] : index
+  %first = index.cmp eq, %lane, %c0 : index
+  %tok_v = index.madd %wg_id, %c{TK_WAVES}, %wave : index
+  %tok_in = index.cmp ult, %tok_v, %tokens : index
+  scf.if %tok_in {{
+    %tok = index.assume %tok_v [lt(%tok_v, %tokens)] : index
+{_live_tag("%tok", "    ", info_fix, "%is_live")}    scf.if %is_live {{
+"""
+
+
+def topk_live(E, KU, info_fix=False):
+    """g_moe_topk_live: per token (one wave), the logits rt_lg[t, :] (g_moe_route_gemm_live) times the row's inverse scale
+    s_h[t, 1] -> softmax over the E experts -> KU rounds of (max, lowest index among the maxima, remove it) -> ids[t, k] and
+    wts[t, k] = p_k / max(sum_k p_k, 2^-14) (llama.cpp softmax gating + norm_w with its clamp; g_moe_route gating 1, norm).
+    Lane l holds experts l + 32 j (j < E / 32). Padding tokens are skipped (see the LIVENESS note).
+    Launch [tokens](tokens, rt_lg [*, E] f32, s_h [tokens, 2] f32 (scale, inverse), ids [tokens, KU] i32, wts [tokens, KU] f32, info)."""
+    assert E % 32 == 0 and E // 32 >= 2 and KU >= 2, f"topk_live: E {E} a multiple of 32 (>= 64), KU {KU} >= 2"
+    NE = E // 32
+    L = []
+    for j in range(NE):
+        L.append(f"""      %ce{j} = index.constant {32 * j} : index
+      %be{j}_r = index.add %lane, %ce{j} : index
+      %be{j} = index.assume %be{j}_r [range(%be{j}_r, {32 * j}, {32 * j + 31})] : index
+      %id{j} = index.cast %be{j} : index to i32
+      %raw{j} = view.load %lg_view[%tok, %be{j}] : view<[%tokens]x{E}xf32> -> f32
+      %lgt{j} = scalar.mulf %raw{j}, %inv_s : f32""")
+    L += ["      %lm1 = scalar.maxnumf %lgt0, %lgt1 : f32"] + [f"      %lm{j} = scalar.maxnumf %lm{j - 1}, %lgt{j} : f32" for j in range(2, NE)]
+    L.append(f"      %rmax = kernel.subgroup.reduce<maxnumf> %lm{NE - 1} : f32")
+    for j in range(NE):
+        L.append(f"""      %sh{j} = scalar.subf %lgt{j}, %rmax : f32
+      %ex{j} = scalar.expf<afn> %sh{j} : f32
+      %es{j} = scalar.addf {"%zero_f" if j == 0 else f"%es{j - 1}"}, %ex{j} : f32""")
+    L.append(f"      %rsum = kernel.subgroup.reduce<addf> %es{NE - 1} : f32")
+    L += [f"      %pr{j} = scalar.divf %ex{j}, %rsum : f32" for j in range(NE)]
+    cur = [f"%pr{j}" for j in range(NE)]
+    for r in range(KU):
+        L.append(f"      %km{r}_1 = scalar.maxnumf {cur[0]}, {cur[1]} : f32")
+        L += [f"      %km{r}_{j} = scalar.maxnumf %km{r}_{j - 1}, {cur[j]} : f32" for j in range(2, NE)]
+        L.append(f"      %best{r} = kernel.subgroup.reduce<maxnumf> %km{r}_{NE - 1} : f32")
+        for j in range(NE):
+            L.append(f"""      %eq{r}_{j} = scalar.cmpf oeq, {cur[j]}, %best{r} : f32
+      %ci{r}_{j} = scf.select %eq{r}_{j}, %id{j}, %big_id : i32
+      %mi{r}_{j} = scalar.minsi {"%big_id" if j == 0 else f"%mi{r}_{j - 1}"}, %ci{r}_{j} : i32""")
+        L.append(f"      %win{r} = kernel.subgroup.reduce<minsi> %mi{r}_{NE - 1} : i32")
+        if r < KU - 1:   # the last pick removes nothing
+            for j in range(NE):
+                L.append(f"""      %rm{r}_{j} = scalar.cmpi eq, %id{j}, %win{r} : i32
+      %nv{r}_{j} = scf.select %rm{r}_{j}, %removed, {cur[j]} : f32""")
+            cur = [f"%nv{r}_{j}" for j in range(NE)]
+    L.append("      %ws1 = scalar.addf %best0, %best1 : f32")
+    L += [f"      %ws{k} = scalar.addf %ws{k - 1}, %best{k} : f32" for k in range(2, KU)]
+    L.append(f"      %wden = scalar.maxnumf %ws{KU - 1}, %min_sum : f32")
+    st = "\n".join(f"""        %nw{k} = scalar.divf %best{k}, %wden : f32
+        view.store %win{k}, %ids_view[%tok, {k}] : i32, view<[%tokens]x{KU}xi32>
+        view.store %nw{k}, %wts_view[%tok, {k}] : f32, view<[%tokens]x{KU}xf32>""" for k in range(KU))
+    consts = ["  %c0 = index.constant 0 : index", "  %c1 = index.constant 1 : index", f"  %c{TK_WAVES} = index.constant {TK_WAVES} : index",
+              "  %c32 = index.constant 32 : index"]
+    nl = "\n"
+    return _wave_kernel_head("g_moe_topk_live", "%rt_lg: buffer, %s_h: buffer, %ids: buffer, %wts: buffer, %info: buffer", consts, "%tid_raw", info_fix) + f"""      %lg_view = buffer.view %rt_lg[%zero] : buffer -> view<[%tokens]x{E}xf32>
+      %s_view = buffer.view %s_h[%zero] : buffer -> view<[%tokens]x2xf32>
+      %ids_view = buffer.view %ids[%zero] : buffer -> view<[%tokens]x{KU}xi32>
+      %wts_view = buffer.view %wts[%zero] : buffer -> view<[%tokens]x{KU}xf32>
+      %inv_s = view.load %s_view[%tok, %c1] : view<[%tokens]x2xf32> -> f32
+      %removed = scalar.constant -3.0e38 : f32
+      %big_id = scalar.constant 1000000 : i32
+      %zero_f = scalar.constant 0.0 : f32
+      %min_sum = scalar.constant 6.103515625e-05 : f32
+{nl.join(L)}
+      scf.if %first {{
+{st}
+      }}
+    }}
+  }}
+  kernel.return
+}}
+"""
+
+
+SG_VEC = 4   # g_moe_shared_gate_f16_lv: f16 vector width per load; each lane reads 2 x SG_VEC values per step
+
+
+def shared_gate_f16_lv(H, info_fix=False):
+    """g_moe_shared_gate_f16_lv: sg[t] = sigmoid((h16[t, :] . w) * s_h[t, 1]) from the f16 row-scaled hidden row (one wave per token,
+    each lane 8 values per 256-value step, f32 accumulate), for live tokens of GEMM epochs (padding skipped, see the LIVENESS note):
+    g_moe_shared_gate_f32(_lv) without the f32 row. Launch [tokens](tokens, h16 [tokens, H] f16, s_h [tokens, 2] f32, w [H] f32,
+    sg [tokens] f32, info)."""
+    LV = 2 * SG_VEC          # values per lane per step
+    STEP = 32 * LV           # values per wave step
+    assert H % STEP == 0, f"shared_gate_f16_lv: H {H} % {STEP}"
+    consts = ["  %c0 = index.constant 0 : index", "  %c1 = index.constant 1 : index", f"  %c{SG_VEC} = index.constant {SG_VEC} : index",
+              f"  %c{LV} = index.constant {LV} : index", "  %c32 = index.constant 32 : index", f"  %c{STEP} = index.constant {STEP} : index",
+              f"  %cH = index.constant {H} : index"]
+    V = f"vector<{SG_VEC}xf16>"
+    VF = f"vector<{SG_VEC}xf32>"
+    return _wave_kernel_head("g_moe_shared_gate_f16_lv", "%h16: buffer, %s_h: buffer, %w: buffer, %sg: buffer, %info: buffer", consts, "%tid_r", info_fix) + f"""      %h_view = buffer.view %h16[%zero] : buffer -> view<[%tokens]x{H}xf16>
+      %s_view = buffer.view %s_h[%zero] : buffer -> view<[%tokens]x2xf32>
+      %w_view = buffer.view %w[%zero] : buffer -> view<{H}xf32>
+      %sg_view = buffer.view %sg[%zero] : buffer -> view<[%tokens]xf32>
+      %zero_f = scalar.constant 0.0 : f32
+      %l8 = index.mul %lane, %c{LV} : index
+      %sum = scf.for %b = [%c0 to %cH step %c{STEP}](%acc = %zero_f : f32) -> (f32) {{
+        %c0_r = index.add %b, %l8 : index
+        %ch0 = index.assume %c0_r [range(%c0_r, 0, {H - LV}), multiple_of(%c0_r, {LV})] : index
+        %c4_r = index.add %ch0, %c{SG_VEC} : index
+        %ch4 = index.assume %c4_r [range(%c4_r, {SG_VEC}, {H - SG_VEC}), multiple_of(%c4_r, {SG_VEC})] : index
+        %xh0 = vector.load %h_view[%tok, %ch0] : view<[%tokens]x{H}xf16> -> {V}
+        %xh1 = vector.load %h_view[%tok, %ch4] : view<[%tokens]x{H}xf16> -> {V}
+        %xf0 = vector.extf %xh0 : {V} to {VF}
+        %xf1 = vector.extf %xh1 : {V} to {VF}
+        %wf0 = vector.load %w_view[%ch0] : view<{H}xf32> -> {VF}
+        %wf1 = vector.load %w_view[%ch4] : view<{H}xf32> -> {VF}
+        %d0 = vector.dotf<reassoc|contract> %xf0, %wf0, %acc : {VF}, {VF}, f32
+        %d1 = vector.dotf<reassoc|contract> %xf1, %wf1, %d0 : {VF}, {VF}, f32
+        scf.yield %d1 : f32
+      }}
+      %dot = kernel.subgroup.reduce<addf> %sum : f32
+      scf.if %first {{
+        %inv_s = view.load %s_view[%tok, %c1] : view<[%tokens]x2xf32> -> f32
+        %z = scalar.mulf %dot, %inv_s : f32
+        %g = scalar.logisticf<afn> %z : f32
+        view.store %g, %sg_view[%tok] : f32, view<[%tokens]xf32>
+      }}
+    }}
+  }}
+  kernel.return
+}}
+"""
+
+
+def route_gemm_group(router, rty, ind="    ", h16="%h16", logits="%rt_lg", info="%info"):
+    """gen_llm launch lines of the GEMM-epoch router: a dual_target.py launch group, so the pass turns it into
+    template.apply<@grpN_g_moe_route_gemm_live_rdna4> with an @rdna3 provider launching g_moe_route_gemm_live and an @rdna4 one
+    launching g_moe_route_gemm_live_rdna4 (the fork's grp2 / grp7 wrappers). rty: the router parameter's view type
+    (view<E*Hxbf16> on Strix with the f32e -> bf16_copy prep, view<E*Hxf32> without it)."""
+    sig = f"[index](index, buffer, {rty}, buffer, buffer)"
+    a = f"[%t](%t, {h16}, {router}, {logits}, {info}) : {sig}"
+    return (f"{ind}// dual-group: rdna4 kernel.launch @g_moe_route_gemm_live_rdna4{a}\n"
+            f"{ind}kernel.launch @g_moe_route_gemm_live{a}\n"
+            f"{ind}// dual-group: end\n")
+
+
+def moe_route_gemm_kernels(H, E, KU, wty, shared_f16=False, info_fix=False):
+    """Every kernel of the option (cfg moe.route_gemm): the router GEMM and its gfx12 twin, the top-k, and (shared_f16: Strix, where
+    the shared expert's gate reads the f16 rows) g_moe_shared_gate_f16_lv."""
+    return "\n".join([route_gemm_live(H, E, wty, "rdna3", info_fix), route_gemm_live(H, E, wty, "rdna4", info_fix), topk_live(E, KU, info_fix)]
+                     + ([shared_gate_f16_lv(H, info_fix)] if shared_f16 else []))
+
+
+
+# ---- numpy references of the route-GEMM path (numpy imported lazily)
+def ref_g_moe_route_gemm_live(h16, W):
+    """g_moe_route_gemm_live(_rdna4): logits [tokens, E] f32 = f16(h16) [tokens, H] @ f16(W)^T (W [E, H] bf16 or f32, rounded to f16
+    in LDS), f32 accumulate, unscaled (the row scale is applied by g_moe_topk_live). Padding tiles are left unwritten."""
+    import numpy as np
+    return (np.asarray(h16, np.float16).astype(np.float32) @ np.asarray(W, np.float32).astype(np.float16).astype(np.float32).T)
+
+
+def ref_g_moe_topk_live(logits, inv_s, KU):
+    """g_moe_topk_live: z = logits * inv_s (s_h[:, 1]), p = softmax(z) over the E experts, the KU largest p (ties: lowest index),
+    weights p_k / max(sum_k p_k, 2^-14) (llama.cpp LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX + norm_w, qwen4exp.cpp build_moe_ffn).
+    Returns (ids [tokens, KU] i32, wts [tokens, KU] f32)."""
+    import numpy as np
+    z = np.asarray(logits, np.float32) * np.asarray(inv_s, np.float32)[:, None]
+    p = np.exp(z - z.max(-1, keepdims=True))
+    p /= p.sum(-1, keepdims=True)
+    ids = np.argsort(-p, -1, kind="stable")[:, :KU].astype(np.int32)
+    top = np.take_along_axis(p, ids, -1)
+    return ids, (top / np.maximum(top.sum(-1, keepdims=True), np.float32(2.0 ** -14))).astype(np.float32)
+
+
+def ref_g_moe_shared_gate_f16_lv(h16, inv_s, w):
+    """g_moe_shared_gate_f16_lv: sg [tokens] = sigmoid((f16 h16 [tokens, H] . w [H] f32) * inv_s) (the shared expert's gate,
+    qwen4exp.cpp ffn_gate_inp_shexp + ggml_sigmoid), for live tokens."""
+    import numpy as np
+    zz = (np.asarray(h16, np.float16).astype(np.float32) @ np.asarray(w, np.float32)) * np.asarray(inv_s, np.float32)
+    return (1 / (1 + np.exp(-zz))).astype(np.float32)
