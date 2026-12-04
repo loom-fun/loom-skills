@@ -563,7 +563,10 @@ def k_proj(geo, kind, listed):
     %wf{i} = scalar.extf %wb{i} : bf16 to f32
     view.store %wf{i}, %ws[%e{i}, %ld_kk] : f32, view<32x33xf32>""")
     t.append(f"""{gemv()}
-  %big = index.cmp ugt, {small_rows}, %gt_b : index
+  %big_rows = index.cmp ugt, {small_rows}, %gt_b : index
+  %nct_c = index.constant {NCT} : index
+  %ct_in = index.cmp ult, %ct_id, %nct_c : index
+  %big = scalar.andi %big_rows, %ct_in : i1
   scf.if %big {{
   %ct = index.assume %ct_id [range(%ct_id, 0, {NCT - 1})] : index
   %ck = index.constant {H} : index

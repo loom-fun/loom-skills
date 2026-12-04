@@ -2061,7 +2061,7 @@ def qsa_epoch(iplane0):
             "[index](index, buffer, buffer, buffer, buffer)\n  }\n")
 
 
-def live_row_skip(text, prefill_conds=("%mm", "%gemm", "%big", "%huge"), skip_names=r"attention|token_info|embed|g_hc_pp"):
+def live_row_skip(text, prefill_conds=("%mm", "%gemm", "%big", "%huge"), skip_names=r"attention|qsa_attend|token_info|embed|g_hc_pp"):
     """`text`: the whole model.loom. Returns it with the per-row prefill launches of @llm_advance on `_lv` kernels."""
     defs = {}
     for d in re.split(r"(?m)^(?=kernel\.def )", text):
