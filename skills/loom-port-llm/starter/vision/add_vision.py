@@ -32,7 +32,8 @@ PREFERENCE = ("F16", "BF16", "F32", "Q8_0")
 def pick(files):
     mm = [f for f in files if re.search(r"mmproj", f, re.I) and f.endswith(".gguf")]
     for p in PREFERENCE:      # whole token: "F16" must not match "BF16"
-        for f in mm:
+        # the plain file before its variants (mmproj-model-f16.gguf before mmproj-model-f16-4x.gguf, a 4x-merge projector)
+        for f in sorted(mm, key=lambda f: (len(os.path.basename(f)), f)):
             if re.search(rf"(^|[-_.]){p}([-_.]|$)", os.path.basename(f), re.I):
                 return f
     return mm[0] if mm else None
