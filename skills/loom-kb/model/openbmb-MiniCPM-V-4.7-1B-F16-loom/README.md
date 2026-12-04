@@ -14,9 +14,22 @@ untied F16 head of 248094 rows = 0.51 GB of the 1.5 GB a decode step reads; visi
   both GDN recurrence forms; group mode lets the fused 16-token-chunk kernel replace conv + norms + recurrence + gate on 64+-token spans.
 - **Wave-row head** (`decode.head.wave_rows` 8, `_u` 2): 8 waves per 128-row chunk read the head at 230 GB/s (was 188).
 - **Decode attention 8 keys per block** (`decode.attn.unroll`): decode_32k +3.4 %.
+- **Decode lane** (one rule, run 47303967263: decode +3.7 %, decode_2k +0.9 %, decode_32k +6.2 %, c4 +1.5 %):
+  - K/V-once split body at head_dim 256 without drafting (`decode.attn.kv_once.d256_nodraft`, 4 keys per block): before it only
+    drafting packages got that body, which is why `decode.attn.kv_once.block_keys` / `from_keys` changed nothing here.
+  - Row-concatenated matvecs (`decode.mv.cat`): GDN qkv|z|alpha|beta and attention q|k|v in one launch each; the 16-row alpha / beta
+    grids stop being latency-bound.
+  - GDN decode fusion (`decode.gdn.fuse`): q / k norms inside the recurrence, one-token conv history written by the conv.
+  - Decode-only rope q|gate (`decode.attn.rope_qg`): combines with `prefill.fuse.qg_split`, which `prefill.attn.rope_qg` does not.
+  - Combine unrolled 4 splits per iteration (`decode.attn.combine_unroll`): 64 serial split loads per head halved in time.
 
 Measured and rejected: 16-key flash2s tiles at head_dim 256 (tie), 32 keys per decode block (-7 %), two softmax chains (tie),
-1-token matvec workgroup target 2048 (-8 % decode) or 8192 (same program).
+1-token matvec workgroup target 2048 (-8 % decode) or 8192 (same program); next-block KV offset / row prefetch with the 4-key K/V-once
+body (-3.7 % decode_32k), a 128-split cap (-1.5 %), the K/V-once body from 512..2048 keys (tie).
+
+Decode stop reasons (profiles of runs 47303967263, 47307563537): the matvecs and head read 1.50 GB per token at ~224 GB/s (the
+~228 GB/s measured ceiling), the GDN recurrence moves its 36 MB f32 state at ~226 GB/s, and decode_32k's split attention reads the
+403 MB KV at ~217 GB/s (310 us/launch); what remains is ~0.5 ms/token of 2-9 us norm / conv / rope / combine kernels.
 
 Where the time goes after these (DevLab profiles, run 47282714513): decode 7.49 ms/token device time = 4.57 matvecs (~220 GB/s,
 1.0 GB) + 2.21 head + 0.71 small kernels; pf8k 0.070 ms/token at the 4096 chunk = 0.038 GEMMs (~26 TFLOP/s) + 0.011 GDN chunk +
