@@ -448,13 +448,14 @@ def _rows_entry(dst, key, row0, rows, width):
     return ("bf16r", dst, n // 32, (n * 2, n // 32, 0, 0, 0, row0 * width * 2, key))
 
 
-def hc_prep_entries(geo):
+def hc_prep_entries(geo, fmt="q8_0"):
     """Load-time conversions of a hyper-connection hybrid (GGUF arch qwen4exp: Qwen4-35B-A3B, Qwen3.8-Flash-Next), the entries
     gen_llm writes to llm_config.json `ggml_prep` (dict order = that block's order) and the policy (weights.loom) takes:
       blk.L.hc_{attn,ffn}_down   <- rows [0, rank) of blk.L.hc_{attn,ffn}_down_inject (BF16 [rank + hc rows, hc * hidden]) as Q4_0
       blk.L.hc_{attn,ffn}_inject <- rows [rank, rank + hc) of the same tensor as F32 (f32_32)
       blk.L.hc_{attn,ffn}_up     <- blk.L.hc_{attn,ffn}_up (BF16 [rank rows, hc * hidden]) as Q4_0
-      blk.L.ssm_beta / ssm_alpha <- rows [0, v_heads) / [v_heads, 2 v_heads) of blk.L.ssm_beta_alpha (BF16, hidden wide) as Q8_0
+      blk.L.ssm_beta / ssm_alpha <- rows [0, v_heads) / [v_heads, 2 v_heads) of blk.L.ssm_beta_alpha (BF16, hidden wide) as F32 (exact)
+    fmt: the mixer matrices' format (choice hc.weights: q8_0 or q4_0; the descriptions say Q4_0).
     for L in range(layers + mtp_layers) (the MTP block's own hc), the recurrent layers for ssm_*; then hc_out_{down,up} <-
     output_hc_{down,up} and, per MTP layer L, blk.L.nextn.hc_out_{down,up} <- blk.L.nextn.hc_head_{down,up} (rank rows, Q4_0).
     geo keys: hidden, hc, rank, layers, recurrent_layers, v_heads, mtp_layers (default 0)."""
@@ -464,18 +465,18 @@ def hc_prep_entries(geo):
     for L in range(geo["layers"] + geo.get("mtp_layers", 0)):
         for part in ("attn", "ffn"):
             src = f"blk.{L}.hc_{part}_down_inject.weight"
-            E[f"blk.{L}.hc_{part}_down.weight"] = _rows_entry("q4_0", src, 0, R, W)
+            E[f"blk.{L}.hc_{part}_down.weight"] = _rows_entry(fmt, src, 0, R, W)
             E[f"blk.{L}.hc_{part}_inject.weight"] = _rows_entry("f32_32", src, R, HC, W)
-            E[f"blk.{L}.hc_{part}_up.weight"] = _rows_entry("q4_0", f"blk.{L}.hc_{part}_up.weight", 0, R, W)
+            E[f"blk.{L}.hc_{part}_up.weight"] = _rows_entry(fmt, f"blk.{L}.hc_{part}_up.weight", 0, R, W)
         if L in geo["recurrent_layers"]:
             src, HV = f"blk.{L}.ssm_beta_alpha.weight", geo["v_heads"]
-            E[f"blk.{L}.ssm_beta.weight"] = _rows_entry("q8_0", src, 0, HV, H)
-            E[f"blk.{L}.ssm_alpha.weight"] = _rows_entry("q8_0", src, HV, HV, H)
+            E[f"blk.{L}.ssm_beta.weight"] = _rows_entry("f32_32", src, 0, HV, H)
+            E[f"blk.{L}.ssm_alpha.weight"] = _rows_entry("f32_32", src, HV, HV, H)
     for io in ("down", "up"):
-        E[f"hc_out_{io}.weight"] = _rows_entry("q4_0", f"output_hc_{io}.weight", 0, R, W)
+        E[f"hc_out_{io}.weight"] = _rows_entry(fmt, f"output_hc_{io}.weight", 0, R, W)
     for L in range(geo["layers"], geo["layers"] + geo.get("mtp_layers", 0)):
         for io in ("down", "up"):
-            E[f"blk.{L}.nextn.hc_out_{io}.weight"] = _rows_entry("q4_0", f"blk.{L}.nextn.hc_head_{io}.weight", 0, R, W)
+            E[f"blk.{L}.nextn.hc_out_{io}.weight"] = _rows_entry(fmt, f"blk.{L}.nextn.hc_head_{io}.weight", 0, R, W)
     return E
 
 

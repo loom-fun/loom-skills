@@ -174,7 +174,7 @@ if CFG.get("hc"):
     _mtpl = list(CFG["mtp"]["layers"]) if MTP_LAYER is not None else []
     TENS.update(HCW.tensors(L, _mtpl, set(CFG.get("recurrent_layers", [])), CFG["gdn"]["v_heads"]))
     HC_PREP = _pw.hc_prep_entries(dict(hidden=H, hc=HCW.HC, rank=HCW.R, layers=L, recurrent_layers=CFG.get("recurrent_layers", []),
-                                       v_heads=CFG["gdn"]["v_heads"], mtp_layers=len(_mtpl)))
+                                       v_heads=CFG["gdn"]["v_heads"], mtp_layers=len(_mtpl)), fmt=HCW.fmt)
     for _n, _t in list(TENS.items()):   # small BF16 tensors read as F32 (the PLE conv1d)
         if _t["type"] == "bf16" and _n.endswith("ple_conv1d.weight"):
             HC_PREP.update(_pw.element_entries({_n: ("bf16e", "f32_copy", _t["shape"])}))
@@ -7402,7 +7402,7 @@ if __name__ == "__main__":
         text = seg_attention(text)
     SRC_PREP = {n: t for n, t in TENS.items() if t.get("prep") and f'"{n}"' in text}   # safetensors: the small tensors the programs read, converted at load (hf_names/*.json "prep")
     MB_USED = {n: e for n, e in MBLK_PREP.items() if f'"{n}"' in text}   # MTP_BLOCK_PREP: the NextN block's matrices the programs read
-    HC_USED = {n: e for n, e in HC_PREP.items() if f'"{n}"' in text}   # hc_llm: the mixers' Q4_0 / F32 copies, ssm_alpha / beta Q8_0, PLE conv F32
+    HC_USED = {n: e for n, e in HC_PREP.items() if f'"{n}"' in text}   # hc_llm: the mixers' copies (hc.weights), ssm_alpha / beta F32, PLE conv F32
     if SRC_PREP or MB_USED or VHEAD_PREP or PHEAD_MAIN or HC_USED:
         import prep_weights
         entries = {t["hf"]: ("bf16e", "f32_" + t["prep"]["op"], int(math.prod(t["shape"]))) for t in SRC_PREP.values()}
