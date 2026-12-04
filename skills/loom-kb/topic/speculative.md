@@ -74,6 +74,9 @@ proposal head) over every row and replaces `g_head_select` by one `g_dsp_markov`
 Q8_0 after load-time prep; the bias is large, std 1-3, max ~31, so a top-k shortlist of head logits would change the
 chain) and writes a partial argmax (ties: lowest id); `g_dsp_pick` reduces the partials. Kernel test `dsp_markov`.
 DSpark-only: DFlash drafters without `markov_w1` build the same programs as before.
+Two opt-in choices (set for the 1B F16 model by a facet/drafted rule; topic spec-tuning has the A/B): `draft.warm.ctx_skip` runs no catch-up
+stage for an epoch whose spans all start past the context gate (never read again), and `decode.act_q8.per_program` wires
+int8 activations per command program, so an F16/BF16 trunk no longer quantizes activations only the drafter reads.
 
 ## How a step runs (native contract: hrx-loom 0.1.0 text service, `draft_depth` 1-7)
 
