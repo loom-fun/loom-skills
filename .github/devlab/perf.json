@@ -46,7 +46,8 @@
     "perf:q4:1",
     "perf:q4:1",
     "perf:q8:1",
-    "perf:card:1"
+    "perf:card:1",
+    "profile:q8"
    ]
   },
   {
@@ -95,7 +96,8 @@
     "perf:r2:1",
     "perf:r2:1",
     "perf:q8:1",
-    "perf:card:1"
+    "perf:card:1",
+    "profile:q8"
    ]
   }
  ]
