@@ -1,0 +1,82 @@
+{
+ "context": 40960,
+ "variants": [
+  {
+   "name": "b2",
+   "build": {
+    "GEMM_F16_M256": ""
+   },
+   "build_args": [
+    "--prefill",
+    "2048",
+    "--pool",
+    "262144",
+    "--slug",
+    "openbmb-MiniCPM-V-4.7-1B-F16-loom"
+   ]
+  },
+  {
+   "name": "es",
+   "build": {
+    "GEMM_F16_M256": "es"
+   },
+   "build_args": [
+    "--prefill",
+    "2048",
+    "--pool",
+    "262144",
+    "--slug",
+    "openbmb-MiniCPM-V-4.7-1B-F16-loom"
+   ]
+  },
+  {
+   "name": "esswz5",
+   "build": {
+    "GEMM_F16_M256": "es",
+    "GEMM_M256_SWZ": "5"
+   },
+   "build_args": [
+    "--prefill",
+    "2048",
+    "--pool",
+    "262144",
+    "--slug",
+    "openbmb-MiniCPM-V-4.7-1B-F16-loom"
+   ]
+  },
+  {
+   "name": "esnf0",
+   "build": {
+    "GEMM_F16_M256": "es",
+    "GEMM_N_FASTEST": "0"
+   },
+   "build_args": [
+    "--prefill",
+    "2048",
+    "--pool",
+    "262144",
+    "--slug",
+    "openbmb-MiniCPM-V-4.7-1B-F16-loom"
+   ]
+  },
+  {
+   "name": "essp",
+   "build": {
+    "GEMM_F16_M256": "es",
+    "GEMM_SHAPE_PROF": "1"
+   },
+   "build_args": [
+    "--prefill",
+    "2048",
+    "--pool",
+    "262144",
+    "--slug",
+    "openbmb-MiniCPM-V-4.7-1B-F16-loom"
+   ]
+  }
+ ],
+ "steps": [
+  "ab:decode,c4,prefill_1k,prefill_2k,prefill_8k,prefill_16k,prefill_32k:3",
+  "profile:essp:pf2k,pf8k"
+ ]
+}
