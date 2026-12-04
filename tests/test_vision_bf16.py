@@ -40,7 +40,8 @@ class Kernels(unittest.TestCase):
         self.assertIn("%w_row_cl = index.min %w_row_raw, %w_nlast : index", s)
         self.assertIn("vector.select %elv0, %vr0c0_a, %zero8", s)   # columns past N exactly 0 after GELU
         n, s = self.B.bgemm(4352, 1152, "bias_acc", 64, KW=4304)
-        self.assertIn("%kw_last = index.constant 4272 : index", s)
+        self.assertIn("%kw_last = index.constant 4288 : index", s)
+        self.assertIn("%wcc1p = index.min %wcr1p, %kw_last : index", s)   # 16-value halves: a real column never moves
         self.assertIn("view<1152x4304xbf16>", s)
 
     def test_fa(self):
@@ -92,10 +93,14 @@ class Plan(unittest.TestCase):
         c, p, b, pre = self.plan(VISION_FUSE="1", VISION_GEMM_M128="1", VISION_ATTN_WMMA="1", VISION_BF16="1")
         names = [op[0] for op in p.ops]
         L = c["layers"]
-        self.assertEqual(sum(n.startswith("v_norm_ln_bf16_") for n in names), 2 * L)
+        self.assertEqual(sum(n.startswith("v_norm_ln_bf16_") for n in names), 2 * L + 1)   # + the merger's ds_ln
         self.assertEqual(sum(n.startswith("v_mcv_fa_") for n in names), L)
-        self.assertEqual(sum(n.startswith("v_bgemm_") for n in names), 4 * L)
-        self.assertEqual(sum(n.startswith("v_row_scale") for n in names), 3)   # the merger out / ds_down and the projector down only
+        self.assertEqual(sum(n.startswith("v_bgemm_") for n in names), 4 * L + 2)          # + the merger's ds_ffn up / down
+        self.assertEqual(sum(n.startswith("v_row_scale") for n in names), 2)   # the merger out and the projector down only
+        E, DF = c["E"], c["ds_ffn"]; DP = -(-DF // 128) * 128
+        self.assertIn(f"v_bgemm_bias_gelu_tanh_m128_{4 * E}x{DF}_n{DP}_bf16", names)
+        self.assertIn(f"v_bgemm_bias_m128_{DF}x{E}_k{DP}", names)
+        self.assertEqual(b["xm"], ("Tp", 2 * E, 2))
         self.assertIn("v_bgemm_bias_m256_1152x1152_w3_qs_f16", names)            # T rows on 256-row tiles
         self.assertIn("v_bgemm_bias_acc_m64_4304x1152_k4352", names)             # T1 rows, narrow output on 64-row tiles
         self.assertIn("v_mcv_fa_72x16_s3456_q64_k32", names)
