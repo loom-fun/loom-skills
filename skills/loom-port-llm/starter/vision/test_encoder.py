@@ -36,7 +36,7 @@ if MCV:
     (ow, oh), (gx, gy), (sw, sh) = plan["ov"], plan["grid"], plan["slice"]; ns = gx * gy
     tov, tsl = (ow // P) * (oh // P), (sw // P) * (sh // P); T = tov + ns * tsl; M = T // 16; T1 = T // 4
     OUT, ROWS = "final", PP.mcv_rows(plan, c["align"])
-    vals.update(T=T, Tp=-(-T // 256) * 256, M=M, Mp=-(-M // 64) * 64, T1=T1, T1p=-(-T1 // 64) * 64, tov=tov, tsl=tsl, tov1=tov // 4,
+    vals.update(T=T, Tp=-(-T // 256) * 256, M=M, Mp=-(-M // 64) * 64, T1=T1, T1p=-(-T1 // 64) * 64, T1q=-(-T1 // 128) * 128, tov=tov, tsl=tsl, tov1=tov // 4,
                 tsl1=tsl // 4, opw=ow // P, oph=oh // P, spw=sw // P, sph=sh // P, gx=gx, ns=ns, mov=tov // 16, msl=tsl // 16, R=ROWS, gw=1)
 elif ANY:
     OUT, ROWS = "final", geo["rows"]

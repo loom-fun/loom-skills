@@ -961,6 +961,16 @@ CHOICE("vision.attn.kb", "int", 32, "VISION_ATTN_KB", **_VF,
        doc="With vision.fuse and vision.attn.wmma: keys per block of the minicpmv4_7 tile attention (mcv_attention_wmma KB).")
 CHOICE("vision.gemm.m128", "bool", False, "VISION_GEMM_M128", **_VF,
        doc="With vision.fuse: the T-row encoder GEMMs (layers before the merger, the merger's q/k/v/o) on 128 x 128 tiles.")
+_VB = dict(_VK, from_pr="minicpmv47-r3-vision")
+CHOICE("vision.bf16", "bool", False, "VISION_BF16", **_VB,
+       doc="With vision.fuse (minicpmv4_7, BF16 projector weights, tanh GELU): the SigLIP layers on BF16 activations into BF16 WMMA "
+           "(gen_vbf16): LayerNorm into BF16 rows, one q|k|v GEMM into f16 rows (q scaled), a flash attention (transposed form, "
+           "softmax in registers) into BF16 rows, GELU output in BF16; no row-scale pass, no weight conversion. 7 launches per layer.")
+CHOICE("vision.bf16.bm", "str", "256,128,128,64", "VISION_BF16_BM", **_VB,
+       doc="With vision.bf16: GEMM rows per tile 'T wide, T narrow, T1 wide, T1 narrow' (narrow: the 1152-wide out/down outputs; "
+           "T1: the layers after the merger, rows padded to 128).")
+CHOICE("vision.bf16.fa", "str", "128,64,64,32", "VISION_BF16_FA", **_VB,
+       doc="With vision.bf16: the flash attention's queries per workgroup and keys per block, 'QW,KB' for the T rows then the T1 rows.")
 
 _AS = dict(kernels=["g_as_head*"], rows=ROWS_DECODE, from_pr="exp-e2b-opt")
 CHOICE("draft.assist.head_argmax", "bool", False, "ASSIST_HEAD_ARGMAX", **_AS,
