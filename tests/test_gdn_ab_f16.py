@@ -10,8 +10,10 @@ import gen_gdn_ab  # noqa: E402
 
 V = "view<32768xi8>"
 SIG = f"[index, index](index, index, i32, buffer, {V}, buffer)"
+SIZES = "".join(f"  %{n}_size = index.scale %t, %{n}_bytes : index, offset -> offset\n" for n in ("x", "scale", "h16", "galpha", "gbeta"))
 PROGRAM = f'''command.def public @llm_advance() launch() {{
-  %gemm = index.cmp uge, %t, %c64 : index
+  %t = config.get @llm.tokens : index
+{SIZES}  %gemm = index.cmp uge, %t, %c64 : index
   scf.if %gemm {{
     kernel.launch @g_mv_f16_k1024_t4[%nHV, %t](%nHV, %t, %zero_i32, %h, %walpha_0, %galpha) : {SIG}
   }} else {{
@@ -47,6 +49,26 @@ class GdnAbF16(unittest.TestCase):
                       f"[index](index, buffer, buffer, {V}, {V}, buffer, buffer)", out)
         self.assertIn("  scf.if %gemm {\n  } else {\n    kernel.launch @g_mv_f16_k1024_r1[%nHV, %t](%nHV, %t, %zero_i32, %h, %wbeta_0", out)
         self.assertNotIn("@g_mv_f16_k1024_t4", out)
+
+    def test_no_draft_program_gets_padded_rows(self):
+        # no drafter: gen_draft.small_gemm never defined %tp nor padded the scratch; the launch must not use an undefined %tp
+        out, _ = gen_gdn_ab.fuse(PROGRAM)
+        self.assertIn("  %t = config.get @llm.tokens : index\n  %c63_tp = index.constant 63 : index\n", out)
+        self.assertIn("  %tp = index.mul %tp_b, %c64_tp : index\n", out)
+        for n in ("scale", "h16", "galpha", "gbeta"):
+            self.assertIn(f"  %{n}_size = index.scale %tp, %{n}_bytes", out)
+        self.assertIn("  %x_size = index.scale %t, %x_bytes", out)          # other scratch keeps the unpadded count
+
+    def test_drafting_program_keeps_its_padding(self):
+        # small_gemm already defined %tp and padded every scale: fuse() adds nothing (drafting packages' programs unchanged)
+        tp = ("  %c63_tp = index.constant 63 : index\n  %c64_tp = index.constant 64 : index\n  %tp_a = index.add %t, %c63_tp : index\n"
+              "  %tp_b = index.div %tp_a, %c64_tp : index\n  %tp = index.mul %tp_b, %c64_tp : index\n")
+        drafted = PROGRAM.replace("  %t = config.get @llm.tokens : index\n", "  %t = config.get @llm.tokens : index\n" + tp)
+        drafted = drafted.replace("index.scale %t, ", "index.scale %tp, ")
+        out, n = gen_gdn_ab.fuse(drafted)
+        self.assertEqual(n, 1)
+        self.assertEqual(out.count("  %tp = "), 1)
+        self.assertEqual(out.count("index.scale %tp, "), 5)
 
 
 if __name__ == "__main__":
