@@ -1212,6 +1212,7 @@ PY
       ( unset LLAMA_SPEC; [ -n "$rref" ] && export REFERENCE_GGUF=$rref
         FORCE=1 LEVEL=$p2 PRESET=${SERVED_PRESET:-} "$B/gates.sh" "$D/$p1/pkg" "$url" "$rgguf" "$D/$p1/bench" "$LLAMA_PORT" ) > "$out/gates_$p1.out" 2>&1; rc=$?
       mkdir -p "$out/gates_$p1"; cp "$D/$p1"/bench/gates.json "$D/$p1"/bench/gates_*.log "$out/gates_$p1/" 2>/dev/null
+      cp "$LOOM_SERVE_STATE/perf-$p1.log" "$out/gates_$p1/serve.log" 2>/dev/null   # the server's own log: why a request was dropped
       if [ -n "$safetensors" ]; then   # the card's reference statement, install/load/memory logs of the vLLM reference
         cp "$D/$p1"/bench/reference.json "$D/vllm-state"/vllm-*.{log,mem,json} "$out/gates_$p1/" 2>/dev/null
       fi

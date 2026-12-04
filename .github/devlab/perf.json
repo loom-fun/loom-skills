@@ -1,5 +1,5 @@
 {
- "_comment": "Qwen4-35B-A3B: the qwen4exp generator's package (variant gen: this branch's starter + KB, rebuilt from the live card's config) vs the live card loom-fun 901b9972 (variant card), ABBA perf rows and 4 streams without drafting on both GPUs; func, kernel tests and full gates on gen. R9700 variants elastic --memory_bytes=33800000000 (fixed backing runs out of device memory with drafting, run 47332789738).",
+ "_comment": "Qwen4-35B-A3B R9700 image fit experiment: the generated package with the R9700 image tower (VISION_R9700_SET), vision gate only, at the served 32768 context and at 24576 / 16384 (preset context and pool), and at 32768 without drafting; server log kept (gates_V/serve.log).",
  "memory_bytes": 72000000000,
  "llama_spec": "matched",
  "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@901b99729ca0e5fbd6dd159ee041a2f23206e9af",
@@ -8,64 +8,7 @@
  "llamacpp_vulkan": "b12973",
  "jobs": [
   {
-   "name": "qwen4-35b-a3b-strix-ab",
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@901b99729ca0e5fbd6dd159ee041a2f23206e9af",
-   "kit": null,
-   "llamacpp": "b1397",
-   "llamacpp_vulkan": "b12973",
-   "variants": [
-    {
-     "name": "card"
-    },
-    {
-     "name": "nodraft",
-     "execution": {
-      "draft_depth": 0
-     }
-    },
-    {
-     "name": "gen",
-     "build": {},
-     "config": {
-      "arch": "qwen4exp"
-     }
-    },
-    {
-     "name": "gennd",
-     "build": {},
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "execution": {
-      "draft_depth": 0
-     }
-    }
-   ],
-   "steps": [
-    "func:gen",
-    "ktest:gen",
-    "perf:card:1",
-    "perf:gen:1",
-    "perf:gen:1",
-    "perf:card:1",
-    "perf:card:1",
-    "perf:gen:1",
-    "perf:gen:1",
-    "perf:card:1",
-    "perf:card:1:long",
-    "perf:gen:1:long",
-    "perf:gen:1:long",
-    "perf:card:1:long",
-    "c4:nodraft",
-    "c4:gennd",
-    "c4:gennd",
-    "c4:nodraft",
-    "gates:gen:full"
-   ],
-   "runner": "strix"
-  },
-  {
-   "name": "qwen4-35b-a3b-r9700-ab",
+   "name": "qwen4-35b-a3b-r9700-vision",
    "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@901b99729ca0e5fbd6dd159ee041a2f23206e9af",
    "require_preset_r9700": true,
    "kit": null,
@@ -75,22 +18,9 @@
    "served_context": 32768,
    "variants": [
     {
-     "name": "card",
-     "context": 32768,
-     "memory_bytes": 33800000000
-    },
-    {
-     "name": "nodraft",
-     "context": 32768,
-     "execution": {
-      "draft_depth": 0
-     },
-     "memory_bytes": 33800000000
-    },
-    {
-     "name": "gen",
      "build": {
-      "LOOM_MEMORY_CAP_GIB": "74"
+      "LOOM_MEMORY_CAP_GIB": "74",
+      "VISION_R9700_SET": "1"
      },
      "config": {
       "arch": "qwen4exp"
@@ -103,18 +33,16 @@
       "131072",
       "--prefill",
       "4096"
-     ]
+     ],
+     "name": "v32"
     },
     {
-     "name": "gennd",
      "build": {
-      "LOOM_MEMORY_CAP_GIB": "74"
+      "LOOM_MEMORY_CAP_GIB": "74",
+      "VISION_R9700_SET": "1"
      },
      "config": {
       "arch": "qwen4exp"
-     },
-     "execution": {
-      "draft_depth": 0
      },
      "memory_bytes": 33800000000,
      "build_args": [
@@ -124,32 +52,69 @@
       "131072",
       "--prefill",
       "4096"
-     ]
+     ],
+     "name": "v24",
+     "execution": {
+      "context_capacity": 24576,
+      "pool_capacity": 24576
+     }
+    },
+    {
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74",
+      "VISION_R9700_SET": "1"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "memory_bytes": 33800000000,
+     "build_args": [
+      "--context",
+      "131072",
+      "--pool",
+      "131072",
+      "--prefill",
+      "4096"
+     ],
+     "name": "v16",
+     "execution": {
+      "context_capacity": 16384,
+      "pool_capacity": 16384
+     }
+    },
+    {
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74",
+      "VISION_R9700_SET": "1"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "memory_bytes": 33800000000,
+     "build_args": [
+      "--context",
+      "131072",
+      "--pool",
+      "131072",
+      "--prefill",
+      "4096"
+     ],
+     "name": "v32nd",
+     "execution": {
+      "draft_depth": 0
+     }
     }
    ],
    "steps": [
-    "func:gen",
-    "ktest:gen",
-    "perf:card:1",
-    "perf:gen:1",
-    "perf:gen:1",
-    "perf:card:1",
-    "perf:card:1",
-    "perf:gen:1",
-    "perf:gen:1",
-    "perf:card:1",
-    "perf:card:1:long",
-    "perf:gen:1:long",
-    "perf:gen:1:long",
-    "perf:card:1:long",
-    "c4:nodraft",
-    "c4:gennd",
-    "c4:gennd",
-    "c4:nodraft",
-    "gates:gen:full"
+    "gates:v32:full",
+    "gates:v24:full",
+    "gates:v16:full",
+    "gates:v32nd:full"
    ],
    "runner": "r9700",
-   "repeat_rows": 3
+   "env": {
+    "VISION_ONLY": "1"
+   }
   }
  ]
 }
