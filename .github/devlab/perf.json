@@ -1,5 +1,5 @@
 {
- "_comment": "exp: MiniCPM-V-4.7-1B F16 prefill lane round 2, A/B 3 on hrx-loom 0.3.0 (do not merge)",
+ "_comment": "exp: MiniCPM-V-4.7-1B F16 prefill lane round 2, A/B 4 on hrx-loom 0.3.0 (job sdk 0.3.0) (do not merge)",
  "runner": "strix",
  "card": "loom-fun/openbmb-MiniCPM-V-4.7-1B-F16-loom@5f4e8ff65ee5a869e69b56d6cb303036216d2d47",
  "memory_bytes": 21000000000,
@@ -7,18 +7,13 @@
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "mcv47pf-ab3",
+   "name": "mcv47pf-ab4",
    "repeat_rows": 3,
+   "sdk": "0.3.0",
    "variants": [
     {
      "name": "base",
      "build": {}
-    },
-    {
-     "name": "f16o",
-     "build": {
-      "GEMM_M256_F16O_MM": "1"
-     }
     },
     {
      "name": "s1",
@@ -26,23 +21,6 @@
       "GEMM_M256_F16O_MM": "1",
       "LAST_OUT": "1",
       "GDN_CHUNK11_OPT": "kbo,xpf"
-     }
-    },
-    {
-     "name": "s1x",
-     "build": {
-      "GEMM_M256_F16O_MM": "1",
-      "LAST_OUT": "1",
-      "GDN_CHUNK11_OPT": "kbo,xpf,scan,acc4"
-     }
-    },
-    {
-     "name": "s1cn32",
-     "build": {
-      "GEMM_M256_F16O_MM": "1",
-      "LAST_OUT": "1",
-      "GDN_CHUNK11_OPT": "kbo,xpf",
-      "GDN_CHUNK11_CN": "32"
      }
     },
     {
@@ -65,15 +43,6 @@
      }
     },
     {
-     "name": "s1f11",
-     "build": {
-      "GEMM_M256_F16O_MM": "1",
-      "LAST_OUT": "1",
-      "GDN_CHUNK11_OPT": "kbo,xpf",
-      "GDN_FUSED11": "1"
-     }
-    },
-    {
      "name": "all",
      "build": {
       "GEMM_M256_F16O_MM": "1",
@@ -83,89 +52,64 @@
       "GEMM_CAT2": "1",
       "GEMM_M256_ORDER": "6144:s3,3584:s3,4096:s3,2048:s3,8192:s3"
      }
+    },
+    {
+     "name": "allk",
+     "build": {
+      "GEMM_M256_F16O_MM": "1",
+      "LAST_OUT": "1",
+      "GDN_CHUNK11_OPT": "kbo,xpf",
+      "GDN_AB_WMMA": "1",
+      "GEMM_CAT2": "1",
+      "GEMM_M256_ORDER": "6144:s3,3584:s3,4096:s3,2048:s3,8192:s3",
+      "KTEST_GEMM_ALL": "1"
+     }
     }
    ],
    "steps": [
     "profile:base:pf1k,pf16k",
-    "profile:all:pf1k,pf16k,pf2k",
-    "profile:s1:pf2k",
-    "profile:s1f11:pf2k",
-    "profile:s1cn32:pf2k",
+    "profile:all:pf1k,pf16k",
     "perf:base:1",
     "perf:base:1:long",
-    "perf:f16o:1",
-    "perf:f16o:1:long",
     "perf:s1:1",
     "perf:s1:1:long",
-    "perf:s1x:1",
-    "perf:s1x:1:long",
-    "perf:s1cn32:1",
-    "perf:s1cn32:1:long",
     "perf:s1ab:1",
     "perf:s1ab:1:long",
     "perf:s1c2:1",
     "perf:s1c2:1:long",
-    "perf:s1f11:1",
-    "perf:s1f11:1:long",
     "perf:all:1",
     "perf:all:1:long",
     "perf:all:1",
     "perf:all:1:long",
-    "perf:s1f11:1",
-    "perf:s1f11:1:long",
     "perf:s1c2:1",
     "perf:s1c2:1:long",
     "perf:s1ab:1",
     "perf:s1ab:1:long",
-    "perf:s1cn32:1",
-    "perf:s1cn32:1:long",
-    "perf:s1x:1",
-    "perf:s1x:1:long",
     "perf:s1:1",
     "perf:s1:1:long",
-    "perf:f16o:1",
-    "perf:f16o:1:long",
     "perf:base:1",
     "perf:base:1:long",
     "perf:base:1",
     "perf:base:1:long",
-    "perf:f16o:1",
-    "perf:f16o:1:long",
     "perf:s1:1",
     "perf:s1:1:long",
-    "perf:s1x:1",
-    "perf:s1x:1:long",
-    "perf:s1cn32:1",
-    "perf:s1cn32:1:long",
     "perf:s1ab:1",
     "perf:s1ab:1:long",
     "perf:s1c2:1",
     "perf:s1c2:1:long",
-    "perf:s1f11:1",
-    "perf:s1f11:1:long",
     "perf:all:1",
     "perf:all:1:long",
     "perf:all:1",
     "perf:all:1:long",
-    "perf:s1f11:1",
-    "perf:s1f11:1:long",
     "perf:s1c2:1",
     "perf:s1c2:1:long",
     "perf:s1ab:1",
     "perf:s1ab:1:long",
-    "perf:s1cn32:1",
-    "perf:s1cn32:1:long",
-    "perf:s1x:1",
-    "perf:s1x:1:long",
     "perf:s1:1",
     "perf:s1:1:long",
-    "perf:f16o:1",
-    "perf:f16o:1:long",
     "perf:base:1",
     "perf:base:1:long",
-    "ktest:all",
-    "ktest:s1f11",
-    "ktest:s1cn32"
+    "ktest:allk"
    ]
   }
  ]
