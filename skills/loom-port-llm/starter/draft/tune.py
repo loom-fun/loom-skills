@@ -38,7 +38,7 @@ SKILLS = os.environ.get("LOOM_SKILLS") or os.path.join(STARTER, "..", "..")
 SETUP = os.path.join(SKILLS, "loom-setup", "scripts")
 BENCH = os.path.join(SKILLS, "loom-benchmark", "scripts")
 sys.path.insert(0, BENCH)
-from bench_common import DOC_SIZES, doc, long_prompt, stream  # noqa: E402
+from bench_common import DOC_SIZES, doc, long_prompt, server_draft_counters, stream  # noqa: E402
 from shell_command import bash_script  # noqa: E402
 
 TOOLS = [{"type": "function", "function": {"name": "search", "description": "Search the web.",
@@ -375,14 +375,17 @@ def main():
                 rows = measure(f"http://127.0.0.1:{port}", model_id, chat,
                                card["presets"]["chat"]["execution"].get("context_capacity") or 0, rows_n)
                 tps = single_rate(rows)
+                dc = server_draft_counters(f"http://127.0.0.1:{port}") if depth else {}   # cumulative over every row measured
             except Exception as e:  # noqa: BLE001  a failing candidate is reported and skipped
                 print(f"tune: {kind} depth {depth}: {e}", file=sys.stderr)
-                tps, rows = 0.0, {}
+                tps, rows, dc = 0.0, {}, {}
             subprocess.run(bash_script(os.path.join(SETUP, "stop.sh"), "tune"), env=env, capture_output=True)
             row = {"kind": "none" if depth == 0 else kind, "depth": depth, "decode_tps": round(tps, 2),
                    "rows": {k: round(v, 2) for k, v in rows.items()}, "seconds": round(time.time() - t0)}
             if llama_refs:
                 row["margin_llama"] = round(llama_margin(rows, llama_refs), 3)   # worst row relative to llama.cpp
+            if dc.get("draft_proposed_tokens"):   # accepted proposals / proposals over the candidate's whole measurement
+                row["acceptance"] = round(dc.get("draft_accepted_inputs", 0.0) / dc["draft_proposed_tokens"], 3)
             if depth == 0:
                 base, base_rows = tps, rows
             else:
