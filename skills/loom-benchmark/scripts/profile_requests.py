@@ -22,7 +22,7 @@ from bench_common import doc, server_draft_counters, stream, thinking_extra
 ap = argparse.ArgumentParser()
 ap.add_argument("url")
 ap.add_argument("model")
-ap.add_argument("scenario", choices=["probe", "pf2k", "pf8k", "dec", "dec2k", "dec32k", "img"])
+ap.add_argument("scenario", choices=["probe", "pf2k", "pf8k", "dec", "dec2k", "dec32k", "img", "c4"])
 ap.add_argument("--reps", type=int, default=3)
 ap.add_argument("--tokens", type=int, default=int(os.environ.get("LOOM_PROFILE_TOKENS", "400")))
 ap.add_argument("--literal-decode", action="store_true", default=os.environ.get("LOOM_PROFILE_LITERAL_DECODE") == "1",
@@ -111,6 +111,10 @@ if a.scenario != "probe":
             reqs.append(go([{"type": "image_url", "image_url": {"url": durl}}, {"type": "text", "text": question}], 2))
     elif a.scenario in ("dec2k", "dec32k"):
         reqs.append(go(f"[{nonce}] Write a long, detailed essay discussing this documentation.\n\n" + doc(2000 if a.scenario == "dec2k" else 32000), a.tokens))
+    elif a.scenario == "c4":   # four concurrent decode streams (the c4 row's occupancy: a drafted package's occupancy-gated epochs)
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(4) as ex:
+            reqs += list(ex.map(lambda i: go(f"[{nonce} {i}] {ESSAY}", a.tokens), range(4)))
     else:
         content = ESSAY if a.literal_decode else f"[{nonce}] {ESSAY}"
         out["prompt_mode"] = "literal-perf" if a.literal_decode else "nonce"
