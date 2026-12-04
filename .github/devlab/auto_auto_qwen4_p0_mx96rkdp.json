@@ -1,0 +1,35 @@
+{
+  "_comment": "Auto-dispatched qwen4 (strix) P0 correctness (q4-dev15-correctness:all). Bundles gate_prefix_reuse.py + p01_client.py + gen_p01_hooks.py in .github/scripts/correctness/. HF_TOKEN stripped & asserted unset.",
+  "runner": "strix",
+  "card": "sawansri/Qwen4-35B-A3B-loom@ef24257b2c051ba28fa22698abe0df067eeb1ffc",
+  "sdk": "0.3.0",
+  "memory_bytes": 55000000000,
+  "kit": null,
+  "carried": true,
+  "llamacpp": "b1397",
+  "jobs": [
+    {
+      "name": "sab-corr-qwen4-q4-dev15-correctness",
+      "runner": "strix",
+      "card": "sawansri/Qwen4-35B-A3B-loom@ef24257b2c051ba28fa22698abe0df067eeb1ffc",
+      "sdk": "0.3.0",
+      "memory_bytes": 55000000000,
+      "kit": null,
+      "carried": true,
+      "llamacpp": "b1397",
+      "correctness_suite": "all",
+      "variants": [
+        {
+          "name": "staging",
+          "card": "sawansri/Qwen4-35B-A3B-loom@ef24257b2c051ba28fa22698abe0df067eeb1ffc",
+          "sdk": "0.3.0"
+        }
+      ],
+      "steps": [
+        "correctness:staging:prefix_reuse",
+        "determinism:staging:4:5",
+        "pairs:staging:3"
+      ]
+    }
+  ]
+}
