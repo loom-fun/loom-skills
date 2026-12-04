@@ -2493,7 +2493,9 @@ def gdn_o16(text):
     def rs_rep(m):
         blk = m.group(0)
         return "  scf.if %o16_ngemm {\n" + "\n".join("  " + l for l in blk.rstrip("\n").split("\n")) + "\n  }\n"
-    body, nr = re.subn(r"(?m)^  scf\.if %mm \{\n\s*kernel\.launch @g_row_scale_f16_live(?:_lv)?\[%t\]\(%t, %info, %nVD, %o, %s_o, %o16\) : [^\n]*\n  \} else \{\n[^\n]*\n  \}\n", rs_rep, body)
+    # the else branch is the decode path's g_quant_q8 of o (ACT_Q8); absent when no int8 matvec of this program reads it
+    # (choice decode.act_q8.per_program on an F16 trunk)
+    body, nr = re.subn(r"(?m)^  scf\.if %mm \{\n\s*kernel\.launch @g_row_scale_f16_live(?:_lv)?\[%t\]\(%t, %info, %nVD, %o, %s_o, %o16\) : [^\n]*\n  \}(?: else \{\n[^\n]*\n  \})?\n", rs_rep, body)
     if not nr:   # GEMM-only row scale (F16-weight models: the short epochs' matvec reads f32 o): the GEMM epochs' producers write o16 themselves
         body, nr = re.subn(r"(?m)^  scf\.if %gemm \{\n\s*kernel\.launch @g_row_scale_f16_live(?:_lv)?\[%t\]\(%t, %info, %nVD, %o, %s_o, %o16\) : [^\n]*\n  \}\n", "", body)
     assert nc == nn == nr, (nc, nn, nr)
