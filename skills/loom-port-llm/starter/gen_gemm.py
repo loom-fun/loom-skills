@@ -1154,12 +1154,12 @@ G32_CONSTS = """  %g32_ks = index.rem %workitem, %c2 : index
   %g32_d208 = index.constant 208 : offset"""
 
 
-def _swizzle_text():
+def _swizzle_text(g=None):
     """GEMM_M256_SWZ=G (choice prefill.gemm.m256_swz): workgroup order in groups of G output tiles, each group walking
     every row tile with the output tile fastest, so G weight tiles stay cached while the activations stream once per
     group (default order streams all activations once per ~1 output tile: at 8k rows they do not fit the cache).
     0/unset: launch order (row tile fastest)."""
-    g = int(os.environ.get("GEMM_M256_SWZ", "0") or 0)
+    g = int(os.environ.get("GEMM_M256_SWZ", "0") or 0) if g is None else g
     plain = """  %row_group_id = kernel.workgroup.id<x> : index
   %out_group_id = kernel.workgroup.id<y> : index"""
     if g > 0:
