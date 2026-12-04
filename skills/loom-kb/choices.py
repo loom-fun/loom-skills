@@ -277,6 +277,12 @@ CHOICE("decode.head.wave_rows", "int", 0, "HEAD_WAVE_ROWS", kernels=["g_head_mv*
            "(gen_llm.head_wave_body; same row arithmetic, argmax ties to the lower row as before); 0: one wave loops over the chunk.")
 CHOICE("decode.head.wave_rows_u", "int", 4, "HEAD_WAVE_U", kernels=["g_head_mv*"], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="minicpmv47-opt",
        doc="row loads each wave of decode.head.wave_rows keeps in flight.")
+CHOICE("decode.head.screen", "bool", False, "HEAD_SCREEN", kernels=["g_head_scr*", "g_head_thr", "g_head_ref", "g_prep_f16_q8_0"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="minicpmv47-r2-decode",
+       doc="F16 GGUF head (hidden <= 1024): greedy spans take the argmax through a load-time Q8_0 copy of the head (an approximation "
+           "and a rigorous error bound per row) and recompute exactly, from the F16 rows, only the rows whose upper bound reaches the "
+           "largest lower bound (starter/head_screen.py): the same token as the F16 head, about half the head bytes per step. "
+           "Sampled, penalized and logit-export spans read every F16 row as before. +0.27 GB resident for a 248k x 1024 head.")
 CHOICE("decode.mv.adapt", "bool", True, "MV_ADAPT", doc="Halve R while a matvec grid is under-filled (False: R=16).", **_MV)
 CHOICE("decode.mv.cat", "bool", False, "MV_CAT", from_pr="minicpmv47-opt",
        doc="A layer's 1-token and 2..63-token matvec launches with the same kernel and input (GDN in_proj qkv | z | alpha | beta, "
