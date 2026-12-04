@@ -7750,12 +7750,6 @@ if __name__ == "__main__":
             V, CHUNKS = _V, _CH
             _pk.append(f"// head pieces: {_prefix} rows={_rows} piece={_sizes[0]} n={len(_sizes)} fmt={_pfmt} suffix={_suf} on {_root}\n")
         text += "\n" + "".join(_pk)
-    if HSCREEN:   # choice decode.head.screen: every F16 head dispatch over %weights -> screen + threshold + refine
-        text, _nhs = head_screen.rewrite(text, HSCREEN[0], HSCREEN[1])
-        assert _nhs, "HEAD_SCREEN: no head dispatch rewritten"
-        _first = text.index("command.def ")
-        text = text[:_first] + head_screen.kernels(V, H, CHUNKS, NW=int(os.environ.get("HEAD_WAVE_ROWS", "8") or 8)) + "\n" + text[_first:]
-        print("head screen: dispatches", _nhs)
     if os.environ.get("GEMM_PRUNE", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice prefill.gemm.prune
         text, _pruned = prune_gemm(text)
         print("pruned unlaunched GEMM kernels:", _pruned)
@@ -7765,6 +7759,12 @@ if __name__ == "__main__":
     if os.environ.get("GEMM_SHAPE_PROF", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice prefill.gemm.shape_prof
         text, _sp = gemm_shape_prof(text)
         print("per-shape GEMM kernel copies:", _sp)
+    if HSCREEN:   # choice decode.head.screen: every F16 head dispatch over %weights -> screen + threshold + refine
+        text, _nhs = head_screen.rewrite(text, HSCREEN[0], HSCREEN[1])
+        assert _nhs, "HEAD_SCREEN: no head dispatch rewritten"
+        _first = text.index("command.def ")
+        text = text[:_first] + head_screen.kernels(V, H, CHUNKS, NW=int(os.environ.get("HEAD_WAVE_ROWS", "8") or 8)) + "\n" + text[_first:]
+        print("head screen: dispatches", _nhs)
     out =os.path.join(out_dir, "model.loom")
     open(out, "w", newline="\n").write(text)
     print("wrote", out)
