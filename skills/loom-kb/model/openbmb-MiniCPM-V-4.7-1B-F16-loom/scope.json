@@ -104,7 +104,7 @@
     "vision.fuse": true,
     "vision.gemm.m128": true
    },
-   "evidence": "Image input lane round 2 (DevLab Strix Halo 85 W, image TTFT median of 7, one server per variant, same job, run 47350629543): fused encoder (LayerNorm into the row-scaled operand, bias/GELU/residual in the GEMM epilogue, FFN zero-padded 4304 -> 4352, 8-wide row scales; 467 -> 205 encoder launches) with the T-row GEMMs on 128 x 128 tiles: shapes / chart / photo 148.5 / 139.0 / 226.4 -> 122.9 / 116.2 / 177.4 ms (-17 / -16 / -22 %); fused on 64 x 64 tiles only 135.8 / 125.0 / 199.1. Encoder kernel cases 108/108 and the whole encoder vs ref_vit at 480x640 pass for both (vtest, same run). Encoder device time per shapes request 101 -> ~80 ms (profile, same run). Build-wide (gfx12 runs the twins): measured on Strix Halo only."
+   "evidence": "Image input lane round 2, hrx-loom 0.3.0 (DevLab Strix Halo 85 W, image TTFT median of 7, one job, run 47354689938): origin/main + the 0.3.0 pin rebuilt (base) vs this rule: shapes / chart / photo 142.7 / 140.5 / 232.8 -> 122.7 / 120.7 / 189.9 ms (-14 / -14 / -18 %); encoder device time per request 100.5 / 91.7 / 170.7 -> 79.5 / 70.4 / 122.1 ms (profiles, same run). Fused encoder: LayerNorm into the row-scaled operand, bias/GELU/residual in the GEMM epilogue, FFN zero-padded 4304 -> 4352, 8-wide row scales (467 -> 205 encoder launches); the T-row GEMMs on 128 x 128 tiles. Encoder kernel cases 108/108 and the whole encoder vs ref_vit at 480x640 pass (vtest, same run). On 0.2.0 (directional, run 47350629543): 148.5 / 139.0 / 226.4 -> 122.9 / 116.2 / 177.4; fused on 64 x 64 tiles only 135.8 / 125.0 / 199.1. Build-wide (gfx12 runs the twins): measured on Strix Halo only."
   }
  ]
 }

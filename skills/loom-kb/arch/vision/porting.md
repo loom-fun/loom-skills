@@ -134,8 +134,8 @@ It is a standalone tool: the card's roofline section has no image row (it is sha
 minicpmv4_7 only; other families stop with a message and need their stages added.
 
 MiniCPM-V-4.7-1B F16 on Strix Halo at 85 W: shapes 41.6 ms (encoder 35.0, compute bound, 1.53 TFLOP), chart 38.4,
-photo 61.9. Measured (run 47351964364, median of 7): the card 144 / 135 / 219 ms (29 % of the floor); with the fused
-encoder (vision.fuse + vision.gemm.m128) 120 / 113 / 174 ms (35 %). What is left: the encoder at ~77 ms vs a 35 ms floor
+photo 61.9. Measured on hrx-loom 0.3.0 (run 47354689938, median of 7): origin/main rebuilt 143 / 141 / 233 ms (27-29 % of
+the floor); with the fused encoder (vision.fuse + vision.gemm.m128) 123 / 121 / 190 ms (32-34 %). What is left: the encoder at ~77 ms vs a 35 ms floor
 (SigLIP MLP GEMMs ~28 TFLOP/s on 128-row tiles, ~22 on the 64-row T/4 layers; tile attention ~8 TFLOP/s, flat over 16 / 32 /
 64 keys per block), the text prefill of the prompt ~36 ms (256-row tiles; the 64 x 64 tiles lose 10 ms), host ~7 ms.
 Profile an image request with `profile_requests.py --scenario img|img_chart|img_photo`; the vision kernel
