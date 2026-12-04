@@ -13,7 +13,7 @@ V = os.path.join(ROOT, "skills", "loom-port-llm", "starter", "vision")
 sys.path.insert(0, V)
 sys.path.insert(0, os.path.join(ROOT, "skills", "loom-kb"))
 MMPROJ = glob.glob(os.path.expanduser("~/.cache/huggingface/hub/models--openbmb--MiniCPM-V-4.7-1B-gguf/snapshots/*/mmproj-model-f16.gguf"))
-ENV = ("VISION_FUSE", "VISION_GEMM_M128")
+ENV = ("VISION_FUSE", "VISION_GEMM_M128", "VISION_ATTN_KB", "VISION_ATTN_WMMA")
 
 
 class Kernels(unittest.TestCase):
@@ -94,6 +94,12 @@ class Plan(unittest.TestCase):
         self.assertGreaterEqual(b["x16"][1], 4352)
         _, p0, _ = self.plan()
         self.assertLess(len(p.ops), len(p0.ops) // 2)
+
+    def test_attn_kb(self):
+        """vision.attn.kb: the fused encoder's tile attention takes 64 keys per block."""
+        _, p, _ = self.plan(VISION_FUSE="1", VISION_ATTN_WMMA="1", VISION_ATTN_KB="64")
+        names = {op[0] for op in p.ops if op[0].startswith("v_mcv_attn_")}
+        self.assertTrue(names and all(n.endswith("_wmma64") for n in names), names)
 
 
 if __name__ == "__main__":

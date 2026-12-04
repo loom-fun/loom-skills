@@ -957,6 +957,8 @@ _VF = dict(_VK, from_pr="minicpmv47-r2-vision")
 CHOICE("vision.fuse", "bool", False, "VISION_FUSE", **_VF,
        doc="minicpmv4_7 encoder: LayerNorm straight into the row-scaled GEMM operand (v_norm_ln_scale), the bias / GELU / residual "
            "add in the GEMM epilogue (v_gemm_*_bias*), the FFN padded to a 128 multiple with zero columns, 8-wide row scales.")
+CHOICE("vision.attn.kb", "int", 32, "VISION_ATTN_KB", **_VF,
+       doc="With vision.fuse and vision.attn.wmma: keys per block of the minicpmv4_7 tile attention (mcv_attention_wmma KB).")
 CHOICE("vision.gemm.m128", "bool", False, "VISION_GEMM_M128", **_VF,
        doc="With vision.fuse: the T-row encoder GEMMs (layers before the merger, the merger's q/k/v/o) on 128 x 128 tiles.")
 
