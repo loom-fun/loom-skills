@@ -52,9 +52,14 @@ def gdn_geometry(cfg):
     if _defer_env() and _row_lanes(DK, DV):   # decode.spec.gdn_fold_defer: the slot also holds each layer's pending fold
         pend_bytes = (PEND_HEAD + FOLD_W * (HK * DK + HV * DV + HV) * 4 + 255) // 256 * 256
         pend_base, pend_stride = layer_bytes * NG, pend_bytes   # after every layer's state: the layer stride is that of the slot without it
+    ple_base = (layer_bytes + pend_bytes) * NG
+    ple_bytes = 0
+    if cfg.get("ple_ngram"):   # qwen4exp n-gram per-layer embedding: its conv history and token context follow the layer states (gen_ple.py)
+        import gen_ple
+        ple_bytes = gen_ple.slot_bytes(gen_ple.geometry(cfg, arena_base=ple_base))
     return dict(HK=HK, HV=HV, DK=DK, DV=DV, K=K, C=C, VD=HV * DV, state_bytes=state_bytes, pend_base=pend_base, pend_stride=pend_stride,
-                pend_bytes=pend_bytes,
-                layer_bytes=layer_bytes, slot_bytes=(layer_bytes + pend_bytes) * NG)
+                pend_bytes=pend_bytes, ple_base=ple_base,
+                layer_bytes=layer_bytes, slot_bytes=ple_base + ple_bytes)
 
 
 SLOT = r"""
