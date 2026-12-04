@@ -19,9 +19,10 @@ partial_sort, GPU argsort; a block of exactly equal score is the only place the 
 Kernels (F32 math and F16 caches unless noted; the two WMMA kernels have a gfx12 twin K_rdna4, which dual_target.py picks):
   qsa_plan            per pass: qsa_info, the sparse token lists (all / short-run split-K / long-run whole), the aligned
                       16-token tiles of a row at consecutive sparse positions (their tokens leave the split / whole lists)
-  qsa_index_k         raw indexer keys of every live token into the indexer cache (BF16 Wk, F32 activations)
+  qsa_index_k         raw indexer keys of every live token into the indexer cache (BF16 Wk, F32 activations; at most GT
+                      rows: one output column per wave, else 32 x 32 tiles)
   qsa_index_pool      pooled keys of the blocks this pass completes (token with (r + 1) % KP == 0)
-  qsa_index_q         indexer queries of the sparse tokens (BF16 Wq), listed
+  qsa_index_q         indexer queries of the sparse tokens (BF16 Wq, same two paths), listed
   qsa_qprep           their per-head norm and RoPE, in place
   qsa_score_chunk     untiled tokens of a small pass (<= CAPD: decode, verify): scores on a (token, chunk of blocks) grid
   qsa_topk            untiled tokens: the scores (fused when the pass has more than CAPD of them), exact top-TOPB (radix
