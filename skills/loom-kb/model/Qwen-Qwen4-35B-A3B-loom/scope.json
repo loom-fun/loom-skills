@@ -31,10 +31,10 @@
     "exec.context_capacity": 32768,
     "exec.pool_capacity": 32768,
     "exec.prefill_capacity": 2048,
-    "exec.rows": 2,
+    "exec.rows": 4,
     "exec.draft_depth": 3
    },
-   "evidence": "The published card's chat-r9700 preset (32 GB): the n-gram embedding table (26.8 GiB) is streamed (build.py OWN_R9700, gen_ple.stream_package), so the weights, the 32768-token KV pool and two rows fit beside the row cache; the streamed layout stages at most 2048 tokens per epoch (gen_ple stage_tokens), so prefill_capacity is 2048."
+   "evidence": "The published card's chat-r9700 preset (32 GB): the n-gram embedding table (26.8 GiB) is streamed (build.py OWN_R9700, gen_ple.stream_package), so the weights, the 32768-token KV pool and two rows fit beside the row cache; the streamed layout stages at most 2048 tokens per epoch (gen_ple stage_tokens), so prefill_capacity is 2048. exec.rows 4 (was 2): with 2 rows a third identical request no longer finds its history (the agent gate's serialization re-sends ran cold and flipped near ties, qwen4-35b-gen lane Dec 4); 4 rows keep it, as on Strix Halo, and serve the 4-stream rows; the recurrent state is 63 MiB per row."
   },
   {
    "when": {},
