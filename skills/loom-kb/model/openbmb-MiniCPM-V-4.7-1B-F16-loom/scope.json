@@ -97,6 +97,14 @@
     "decode.attn.combine_unroll": 4
    },
    "evidence": "Decode lane (DevLab Strix Halo 85 W, port A/B, 5 rounds each). This rule as resolved from the knowledge base (without the combine unroll) vs every switch at its legacy value: decode 125.5 -> 130.2 (+3.7 %, B WINS), decode_2k 124.5 -> 125.7 (+0.9 %), decode_32k 99.0 -> 105.1 (+6.2 %, B WINS), c4 432 -> 439 (+1.5 %); dec profile 7.474 -> 7.313 ms/token busy, dec32k g_attention_split 359 -> 310 us/launch (run 47303967263; kernel tests 66/66). Combine unrolled 4 splits per iteration: g_attention_combine 13.9 -> 6.8 us/launch at dec2k, 16.3 -> 8.6 at dec32k (-0.04 ms/token), decode_2k / decode_32k +0.4 / +0.4 % (tie), kernel tests 66/66 with it (run 47307563537; 8 splits 4.6 us, +0.4 / +0.7 %). K/V-once split body at head_dim 256 without drafting, 4 keys per block: decode_32k +5.2 % (101.8 -> 107.1, run 47296087674, gqa4; 8 keys +3.2 %, gqa); g_attention_split at 32k 359 -> 317 us/launch at 8 keys. Row-concatenated GDN qkv|z|alpha|beta and attention q|k|v matvecs: 108 launches/token fewer, GDN projections 1.685 -> 1.318 + 0.277 ms/token, decode +1.1 % (run 47296087674, cat). GDN decode fusion (q/k norms in the recurrence, one-token history commit in the conv) and the decode-only rope q|gate: 42 launches/token fewer, qk_norm_s + conv_commit + split_qgate 0.080 ms/token -> recurrence/conv/rope +0.037 (runs 47297231466 catgf, 47300273880 all). Everything together vs base: decode +0.9 %, decode_2k +1.7 %, decode_32k +5.8 % (B WINS), c4 tie (run 47300273880, allnopf); dec profile busy 7.474 -> 7.371 ms/token (all). Next-block KV offset prefetch (decode.attn.kv_prefetch) not set: +2.3 % alone and with the 8-key body, but -3.7 % against the 4-key body (all vs allnopf, run 47300273880); a 128-split cap loses (-1.5 %, s128). Kernel tests 64/64, 65/65, 66/66. Build-wide (the matvec, split-attention, rope and GDN decode kernels are shared by both targets; the 4-key head_dim-256 body does not spill on gfx12): measured on Strix Halo only."
+  },
+  {
+   "when": {},
+   "set": {
+    "decode.head.screen": true,
+    "draft.propose.head_rows": 98304
+   },
+   "evidence": "Decode lane r2 on hrx-loom 0.3.0 (DevLab Strix Halo 85 W, run 47356065561, job mcv47dec-r4; 4 decode sessions ABBA, 3 c4 sessions; every package reports proposal counts). Exact Q8_0-screened F16 head + DSpark proposals over head rows [0, 98304) plus the added tokens vs base (origin/main + the 0.3.0 pin) / the card carried to 0.3.0: decode 207.2 vs 171.1 / 172.4 (+21 % / +20 %), decode_2k 216.5 vs 185.6 / 191.4 (+17 % / +13 %), c4 510.2 vs 448.4 / 466.3 (+14 % / +9 %), decode_32k 121.3 vs 109.4 (card, 1 sample); acceptance unchanged (decode 0.402 = base). Screened head alone: decode 184.5, c4 510.9. 65536 rows tie (207.0, acceptance 0.396)."
   }
  ]
 }
