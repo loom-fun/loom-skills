@@ -2984,6 +2984,84 @@ def dflash_attention_case():
 
 
 dflash_attention_case()
+
+
+def dspark_markov_case():
+    """DSpark Markov chain (draft/gen_dflash.py markov_kernels: g_dsp_markov + g_dsp_pick per step) over the whole
+    vocabulary: 3 block slots (2 live), depth 3, random head logits and random Markov matrices in the format the
+    proposals read (Q8_0 after the load-time preparation, else as stored). Step j of block b proposes
+    argmax_v logits[b*depth+j][v] + w2[v] . w1[prev] (+ bias), prev = the anchor, then the previous draft; the dead slot's
+    proposals keep the sentinel. Winners are kept clear of near-ties (an exact id comparison)."""
+    dg = (cfg.get("drafter") or {}).get("gguf")
+    if (cfg.get("drafter") or {}).get("kind") not in ("dflash", None) or not dg or not os.path.exists(dg):
+        return
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "draft"))
+    import gen_dflash
+    F = gen_dflash.config(dg)
+    if not F.get("markov"):
+        return
+    DTm = gen_dflash.apply_prep(F["tensors"], gen_dflash.prep_tensors(F["tensors"]))
+    R, Vv = F["markov"]["rank"], int(F["tensors"]["markov_w2.weight"]["shape"][1])
+    CHm = (Vv + 127) // 128
+    blocks, live, depth, bs = 3, 2, 3, 4
+    row_cap = blocks * depth
+
+    def mat(fmt):
+        """(raw int8 bytes, dequantized f64 [V, R]) of a random matrix in FMT."""
+        if fmt == "q8_0":
+            nb = Vv * R // 32
+            d = (rng.random(nb) * 0.004 + 0.001).astype(np.float16)
+            q = rng.integers(-127, 128, (nb, 32)).astype(np.int8)
+            blk = np.zeros((nb, 34), np.uint8)
+            blk[:, :2] = d.view(np.uint8).reshape(nb, 2); blk[:, 2:] = q.view(np.uint8)
+            return blk.view(np.int8).reshape(-1), (q.astype(np.float64) * d.astype(np.float64)[:, None]).reshape(Vv, R)
+        assert fmt in ("bf16", "f16"), fmt
+        v = (rng.standard_normal((Vv, R)) * 0.2).astype(np.float32)
+        b = (v.view(np.uint32) >> 16).astype(np.uint16) if fmt == "bf16" else v.astype(np.float16).view(np.uint16)
+        vals = (b.astype(np.uint32) << 16).view(np.float32) if fmt == "bf16" else b.view(np.float16).astype(np.float32)
+        return b.view(np.int8).reshape(-1), vals.astype(np.float64)
+    w1r, w1 = mat(DTm["markov_w1.weight"]["type"])
+    w2r, w2 = mat(DTm["markov_w2.weight"]["type"])
+    bias = (rng.standard_normal(Vv) * 0.5).astype(np.float32) if F["markov"]["bias"] else None
+    logits = (rng.standard_normal((row_cap, CHm * 128)) * 2.0).astype(np.float32)
+    dids = rng.integers(0, Vv, blocks * bs).astype(np.int32)
+    draft = np.zeros(4 + 9 * blocks, np.int32); draft[0] = live
+    prop = np.full(row_cap, -7, np.int32)
+    for b in range(live):
+        prev = int(dids[b * bs])
+        for j in range(depth):
+            r = b * depth + j
+            s = logits[r, :Vv].astype(np.float64) + w2 @ w1[prev] + (bias.astype(np.float64) if bias is not None else 0)
+            win = int(np.argmax(s)); second = np.partition(s, -2)[-2]
+            if s[win] - second < 0.05:   # keep the winner clear of float reassociation
+                logits[r, win] += np.float32(0.1)
+            prop[r] = win; prev = win
+    tag = "dsp_markov"
+    for nm, a in [("logits", logits), ("dids", dids), ("draft", draft), ("w1", w1r), ("w2", w2r), ("prop", prop)] + ([("bias", bias)] if bias is not None else []):
+        save(f"{tag}_{nm}", a)
+    LT, PT = f"tensor<{row_cap}x{CHm * 128}xf32>", f"tensor<{row_cap * CHm * 2}xi32>"
+    steps = ""
+    for j in range(depth):
+        steps += (f"  %s{j} = check.literal value({j}) : index\n"
+                  f"  kernel.launch @g_dsp_markov(%blocks, %depth, %s{j}, %bs, %draft, %dids, %logits, %w1, %w2{', %bias' if bias is not None else ''}, %prop, %parts) : "
+                  f"(index, index, index, index, {ty(draft)}, {ty(dids)}, {LT}, {ty(w1r)}, {ty(w2r)}{', ' + ty(bias) if bias is not None else ''}, {ty(prop)}, {PT})\n"
+                  f"  kernel.launch @g_dsp_pick[%blocks](%blocks, %depth, %s{j}, %draft, %parts, %prop) : [index](index, index, index, {ty(draft)}, {PT}, {ty(prop)})\n")
+    cases.append(f"""check.case public @{tag} {{
+  %blocks = check.literal value({blocks}) : index
+  %depth = check.literal value({depth}) : index
+  %bs = check.literal value({bs}) : index
+""" + "".join(f'  %{nm} = check.file.read.npy path("{tag}_{nm}.npy") : {tt}\n' for nm, tt in
+              [("logits", LT), ("dids", ty(dids)), ("draft", ty(draft)), ("w1", ty(w1r)), ("w2", ty(w2r))] + ([("bias", ty(bias))] if bias is not None else []))
+        + f"""  %eprop = check.file.read.npy path("{tag}_prop.npy") : {ty(prop)}
+  %prop = check.generate.fill value({-7}) : {ty(prop)}
+  %parts = check.generate.fill value(0) : {PT}
+{steps}  check.expect.equal actual(%prop) expected(%eprop) : {ty(prop)}
+  check.return
+}}
+""")
+
+
+dspark_markov_case()
 # Prefill flash attention (gen_flash2.py / gen_flash2s.py): 64 uniform tokens at the end of a 1024-key context,
 # paged arena filled directly (identity page map), layer 0, causal; q scaled so attention is sharp (a kernel that
 # drops part of the score sum fails). Reference in float64 from f16 Q/K/V, times sigmoid(gate) when gated.
