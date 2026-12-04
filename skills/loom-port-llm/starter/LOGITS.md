@@ -43,6 +43,13 @@ back through the forced-token path.
 Allocation size with the capability: `32768 + min(span_capacity, rows) * row_bytes` (slot 5 only; e.g. 4 rows x 151,936 vocab = +2.4 MB). A reader derives `row_bytes = (allocation_bytes - 32768) / slots`.
 Drafted packages: advance (undrafted) epochs export; verify, warm and propose stages are untouched.
 
+## qwen4exp (Qwen3.8 Flash-Next)
+The hand-written qwen4exp template (`starter/qwen4exp`) carries the same switches and layout with its own kernel
+(`head.loom` `@g_logits_export`): the BF16 head row widened to f32 (vocab 248,320 padded, ids >= 248,077 are `-3e38`),
+slot = the span's policy index, only a span's first selected row, `@flash_next_output_head` of the advance epochs only (verify
+passes `false`). Its request binding accepts the embed layer's 16-byte sampling record (the seed stays the row's) as well as the
+24-byte one. The agent gate's two-sided near-tie rule reads this row (loom-benchmark SKILL.md, `loom_logits.py`).
+
 ## Exercise it without Gufo
 - Kernel: `make_kernel_tests.py` emits `@logits_export` (bit-exact copy, an unflagged and an unselected span export nothing);
   `run_kernel_tests.sh` runs it with the other kernel tests on a GPU.

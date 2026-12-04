@@ -207,6 +207,12 @@ $T "$S/sampling_check.py" $P http://127.0.0.1:8160 --llama http://127.0.0.1:8130
     `call_separator`) follows the golden's. A turn that would fail is re-recorded on
     llama.cpp (up to twice) and scored against the recording Loom follows further (llama.cpp's
     run-to-run nondeterminism, above).
+    The near-tie is two-sided for a package with the logits readback (`llm.logits`, starter/LOGITS.md) when gates.sh
+    finds a Gufo bundle (`GUFO_BUNDLE`): a divergence whose llama.cpp gap is not under `bench_common.NEAR_TIE` still passes
+    when Loom's own exported row puts the two tokens under it (`loom_logits.py`: the package served by the bundle with
+    `--loom-logits=on`, one raw completion of the prompt + golden prefix; deferred to `llama_fill.py` like the llama.cpp
+    references; `loom_gap` in the record). Flash-Next, task 2 token 14 ' both' vs ' them': 3.45 nats in llama.cpp ROCm, a
+    near tie in BF16 (#1901, #1933). Without the readback or a bundle the rule is llama.cpp's alone.
   "The model ended inside its reasoning" notes are a greedy-decoding behavior of
   small thinking models, confirmed when llama.cpp's own distribution at that
   point prefers EOS; not a Loom bug by itself.
