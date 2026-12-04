@@ -5,7 +5,8 @@ g_split_qgate copied [query | gate] rows of the projection into q and gate; g_qk
 g_qk_rope_store_qg reads the query heads straight from the projection (qg[token, head, 0, dim]), stores the rotated query to q and copies
 the gate half (qg[token, head, 1, dim]) to gate: the same values, one kernel and one pass over q less. The kernel text is the plain
 kernel's with four edits, so every other behaviour (norm, partial RoPE, MRoPE, paged KV store) is the plain kernel's. The trunk layers'
-launches pair a g_split_qgate with the following g_qk_rope_store; the MTP layer's launches (%mtp_layer) keep the plain pair.
+launches pair a g_split_qgate (the else branch of `scf.if %c`) with the following g_qk_rope_store, which becomes
+`scf.if %c { g_qk_rope_store } else { g_qk_rope_store_qg }`; the MTP layer's launches (%mtp_layer) keep the plain pair.
 """
 import re
 
@@ -38,16 +39,24 @@ def fuse(text):
     lines, out, held, n = text.split("\n"), [], None, 0
     for ln in lines:
         if ln.strip() == SPLIT:
-            held = ln
+            # a split in the else branch of `scf.if %c { <the GEMM epochs' split> } else { ... }`: only those epochs fold;
+            # an unconditional one (every epoch's q|gate is in qg): all of them
+            ind = len(ln) - len(ln.lstrip())
+            cond = "" if ind == 2 else next((m.group(1) for o in reversed(out) for m in [re.match(r"^ {%d}scf\.if (%%\w+) \{$" % (ind - 2), o)] if m), None)
+            held = (ln, cond)
             continue
         if held is not None and "kernel.launch @g_qk_rope_store[" in ln:
-            if re.search(r"@g_qk_rope_store\[%t\]\(%t, %layer_\d+, %rope_\d+, %context, %pool, %q, ", ln):
-                ln = ln.replace("@g_qk_rope_store[", "@g_qk_rope_store_qg[", 1).replace("%context, %pool, %q, ", "%context, %pool, %qg, %q, %gate, ", 1)
-                ln = ln.replace("index, index, i32, index, index, buffer, buffer, buffer,", "index, index, i32, index, index, buffer, buffer, buffer, buffer, buffer,", 1)
+            if held[1] is not None and re.search(r"@g_qk_rope_store\[%t\]\(%t, %layer_\d+, %rope_\d+, %context, %pool, %q, ", ln):
+                qg = ln.replace("@g_qk_rope_store[", "@g_qk_rope_store_qg[", 1).replace("%context, %pool, %q, ", "%context, %pool, %qg, %q, %gate, ", 1)
+                qg = qg.replace("index, index, i32, index, index, buffer, buffer, buffer,", "index, index, i32, index, index, buffer, buffer, buffer, buffer, buffer,", 1)
+                # the other epochs keep the plain launch: their q / gate come from the GEMM-epoch split or a GEMM epilogue
+                # (QG_SPLIT's whole 256-row epochs store q and gate, not qg)
+                i = ln[:len(ln) - len(ln.lstrip())]
+                ln = f"{i}scf.if {held[1]} {{\n  {ln}\n{i}}} else {{\n  {qg}\n{i}}}" if held[1] else qg
                 n += 1
                 held = None
             else:
-                out.append(held)
+                out.append(held[0])
                 held = None
         out.append(ln)
     assert held is None
