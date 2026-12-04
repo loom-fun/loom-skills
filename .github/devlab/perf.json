@@ -1,5 +1,5 @@
 {
- "_comment": "Qwen4-35B-A3B card regeneration: one job per GPU (Strix Halo, R9700) on loom-fun-staging/Qwen-Qwen4-35B-A3B-loom; llama.cpp ROCm b1397 + Vulkan b12973 (first builds with upstream Qwen4 support, #33626), matched MTP drafting. Re-run of the Loom steps on the program/r9700/ layout; the llama.cpp rows of run 47272617823 are reused (methodology rule 17: same builds, same GGUF)",
+ "_comment": "Qwen4-35B-A3B card: one job per GPU on loom-fun-staging/Qwen-Qwen4-35B-A3B-loom. llama.cpp ROCm b1397 + Vulkan b12973 (first builds with upstream Qwen4 support, #33626) measured in run 47272617823 and reused (rule 17); Strix Loom perf from run 47283330303; this run: Strix gates, R9700 func + gates + Loom perf. No ktest step: the package was built outside loom-skills (no generated kernel tests)",
  "memory_bytes": 72000000000,
  "llama_spec": "matched",
  "jobs": [
@@ -23,18 +23,8 @@
     }
    ],
    "steps": [
-    "func:card",
-    "ktest:card",
-    "gates:card:full",
-    "perf:card:1",
-    "perf:card:1",
-    "perf:card:1",
-    "perf:card:1:long",
-    "perf:card:1:long",
-    "perf:card:1:long",
-    "c4:nodraft"
-   ],
-   "carried": true
+    "gates:card:full"
+   ]
   },
   {
    "name": "qwen4-35b-a3b-r9700",
@@ -60,7 +50,6 @@
    ],
    "steps": [
     "func:card",
-    "ktest:card",
     "gates:card:full",
     "perf:card:1",
     "perf:card:1",
@@ -77,8 +66,7 @@
     "c4:nodraft"
    ],
    "runner": "r9700",
-   "repeat_rows": 3,
-   "carried": true
+   "repeat_rows": 3
   }
  ],
  "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom",
