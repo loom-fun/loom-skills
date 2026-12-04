@@ -14,6 +14,14 @@ A [Loom](https://github.com/ROCm/hrx-system) package (`.loom` programs and a `mo
 
 ## Quick start
 
+With [Lemonade](https://lemonade-server.ai/docs/guide/install/):
+
+```bash
+lemonade pull loom-fun/unsloth-Qwen3-0.6B-loom
+```
+
+To run with `loom-serve` directly:
+
 ```bash
 pipx install 'hrx-loom[hf] @ https://github.com/ROCm/hrx-system/releases/download/v0.2.0rc1/hrx_loom-0.2.0rc1-py3-none-manylinux_2_39_x86_64.whl#sha256=869ba98dea2fef8355aa190f962241cf62b067b7f5788b5d59b55cebd30658cd'
 loom-fetch huggingface:loom-fun/unsloth-Qwen3-0.6B-loom:chat --materialize=copy --output=Qwen3-0.6B

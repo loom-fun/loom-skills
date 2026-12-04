@@ -11,7 +11,7 @@
   regen.py package S.json [--dry-run] [--slugs S...] [--ref REF]   sdk-ab: publish the v0.2 package (programs) to loom-fun-staging before `ingest`
   regen.py ingest  S.json                                  card from the job (perf / gates / roofline / build + render --check), per model
   regen.py publish S.json [--dry-run]                      card-only upload to loom-fun-staging (never loom-fun/*)
-  regen.py rerender [--slugs S... | --all] [--work DIR] [--dry-run]   re-render the PUBLISHED staging cards from their own info.json + package files (no state, no
+  regen.py rerender [--slugs S... | --all] [--work DIR] [--dry-run] [--org loom-fun]   re-render the PUBLISHED staging cards from their own info.json + package files (no state, no
                    measurement: a template or serve-rule change such as --parameter_mode=preload); uploads README.md / REPORT.md only (card-only), staging org only
   regen.py status  S.json [--status-json status.json]      table; with --status-json: models.<slug>.<gpu> = stage / verdict / run for the dashboard
   regen.py accept  S.json SLUG... --note TEXT              a person's call: greedy text differs only at a near-tie, decide again with that accepted
@@ -1187,11 +1187,13 @@ def cmd_rerender(a):
     bad = [s for s in slugs if s not in set(fleet_slugs())]
     if bad:
         die(f"rerender: not fleet models: {' '.join(bad)}")
+    if a.org != STAGING_ORG and not a.dry_run and os.environ.get("PROMOTE_CONFIRM") != a.org:
+        die(f"rerender --org {a.org} uploads to production: only on the owner's say-so, with PROMOTE_CONFIRM={a.org}")
     work = os.path.abspath(a.work)
     env = dict(os.environ, PATH=(LOOMBIN + os.pathsep if LOOMBIN else "") + os.environ["PATH"])
     changed = failed = 0
     for slug in slugs:
-        repo = f"{STAGING_ORG}/{slug}"
+        repo = f"{a.org}/{slug}"
         d = os.path.join(work, slug)
         if os.path.exists(d):
             die(f"{d} exists: rerender works in a fresh --work directory (it deletes each card's folder when done)")
@@ -1215,8 +1217,8 @@ def cmd_rerender(a):
                     for ln in difflib.unified_diff((before[f] or "").splitlines(), (now_[f] or "").splitlines(), f"{f} (published)", f"{f} (rerendered)", n=0, lineterm=""):
                         print("    " + ln[:220])
                 continue
-            r = sh([PY, f"{CARD}/publish_package.py", "upload", d, "--repo", slug, "--org", STAGING_ORG, "--card-only", "--parent-commit", head,
-                    "--message", "Card: serve line re-rendered (no re-measurement)"], check=False, env=env)
+            r = sh([PY, f"{CARD}/publish_package.py", "upload", d, "--repo", slug, "--org", a.org, "--card-only", "--parent-commit", head,
+                    "--message", a.message], check=False, env=env)
             if r.returncode:
                 raise RuntimeError("upload failed: " + (r.stdout + r.stderr)[-300:])
             print(f"{slug}: uploaded {', '.join(diff)}")
@@ -1464,6 +1466,9 @@ def main(argv=None):
     q.add_argument("--all", action="store_true", help="every model of the fleet manifest")
     q.add_argument("--work", required=True, help="scratch directory on disk (one card at a time, weights are never fetched)")
     q.add_argument("--dry-run", action="store_true", help="render and list the cards whose README/REPORT change; upload nothing")
+    q.add_argument("--org", default=STAGING_ORG, choices=[STAGING_ORG, "loom-fun"],
+                   help="the org whose published cards to re-render (loom-fun: a template-only change on the owner's say-so, PROMOTE_CONFIRM=loom-fun)")
+    q.add_argument("--message", default="Card: re-rendered with the current template (no re-measurement)", help="the upload's commit message")
     q.set_defaults(fn=cmd_rerender)
     a = ap.parse_args(argv)
     a.fn(a)
