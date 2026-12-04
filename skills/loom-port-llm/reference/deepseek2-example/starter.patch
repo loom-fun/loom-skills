@@ -1,22 +1,31 @@
 --- a/build.py
 +++ b/build.py
-@@ -137,7 +137,9 @@
- pos_bytes = 2 * max(cfg["kv_heads"] * (cfg.get("head_dim_swa") or cfg["head_dim"]),
-                     (cfg.get("kv_heads_global") or cfg["kv_heads"]) * cfg["head_dim"])
- kv_layers = cfg.get("kv_layers", cfg["layers"])
--kv_per_position = pos_bytes * 2 * kv_layers
+@@ -140,7 +140,7 @@
+ 
+ 
+ def qsa_planes(c):
+-    """QSA sparse attention (cfg qsa.mode "sparse", gen_qsa.py): the trunk's indexer planes after its 2 x kv_layers KV planes
++    """QSA sparse attention (cfg qsa.mode "sparse", gen_qsa.py): the trunk's indexer planes after its KV planes
+     (two QSA layers per plane); 0 otherwise."""
+     q = c.get("qsa") or {}
+     if q.get("mode") != "sparse":
+@@ -149,7 +149,9 @@
+     return (n + 1) // 2
+ 
+ 
+-kv_per_position = pos_bytes * (2 * kv_layers + qsa_planes(cfg))
 +# MLA (cfg["mla"], gen_mla.py): one plane per layer, the latent cache row (V is its first kv_lora values)
 +planes_per_layer = 1 if cfg.get("mla") else 2
-+kv_per_position = pos_bytes * planes_per_layer * kv_layers
++kv_per_position = pos_bytes * (planes_per_layer * kv_layers + qsa_planes(cfg))
  if DRAFT and DRAFT["kind"] == "mtp":   # the MTP block's K/V shares the pool's pages
      kv_per_position += pos_bytes * 2 * len(cfg["mtp"]["layers"])
- if DRAFT and DRAFT["kind"] == "dflash":   # so does the drafter's context K/V
-@@ -840,7 +842,7 @@
+     if qsa_planes(cfg) and any(f"blk.{m}.indexer.k_proj.weight" in cfg.get("tensors", {}) for m in cfg["mtp"]["layers"]):
+@@ -854,7 +856,7 @@
      if not os.path.isfile(custom_chat) or os.path.dirname(os.path.realpath(custom_chat)) != chat_dir:
          sys.exit(f"chat format {call_format!r} has no local kit controller")
  subs = {
--    "@@POS_BYTES@@": str(pos_bytes), "@@PLANES@@": str(2 * kv_layers), "@@BLOCK_BYTES@@": str(16 * pos_bytes),
-+    "@@POS_BYTES@@": str(pos_bytes), "@@PLANES@@": str(planes_per_layer * kv_layers), "@@BLOCK_BYTES@@": str(16 * pos_bytes),
+-    "@@POS_BYTES@@": str(pos_bytes), "@@PLANES@@": str(2 * kv_layers + qsa_planes(cfg)), "@@BLOCK_BYTES@@": str(16 * pos_bytes),
++    "@@POS_BYTES@@": str(pos_bytes), "@@PLANES@@": str(planes_per_layer * kv_layers + qsa_planes(cfg)), "@@BLOCK_BYTES@@": str(16 * pos_bytes),
      "@@RECURRENT_BYTES@@": str(ring_offset(recurrent_bytes) + RING_BYTES),   # recurrent state, then the penalty window's token ring
      "@@LOGIT_REGION@@": "32768", "@@LOGIT_ROW_BYTES@@": str(((cfg["vocab"] + 127) // 128) * 512),   # gen_llm.LOGITS_OFFSET / CHUNKS * 512
      "@@MAX_CONTEXT@@": str(a.context), "@@TERMINAL@@": chat["terminal"], "@@HEX_TERMINAL@@": hx(chat["terminal"]),
@@ -322,7 +331,7 @@
  import attn_rules  # noqa: E402  decode attention variants (ATTN_* env), shared with make_kernel_tests.py
  from attn_rules import UNROLL, ATTN_MT, ATTN_MT_FROM  # noqa: E402
  POS_BYTES = KVH * D * 2                   # F16 K (or V) bytes per position
-@@ -1087,8 +1105,48 @@
+@@ -1097,8 +1115,48 @@
      return "\n".join(t)
  
  
@@ -372,7 +381,7 @@
      return f"""  %q{j}, %da{j}, %xs{j} = scf.if {ok} -> (vector<32xi8>, f32, f32) {{
      %tk{j} = index.assume {tok} [lt({tok}, {tokens})] : index
      %cw = vector.load %xq_view[%tk{j}, %g, %c0] : view<[{tokens}]x{groups}x8xi32> -> vector<8xi32>
-@@ -1250,7 +1308,7 @@
+@@ -1260,7 +1318,7 @@
    %zero_f = scalar.constant 0.0 : f32
    %zero32 = vector.splatf 0.0 : vector<32xf32>
  """ + (f"""
@@ -381,7 +390,7 @@
    %xq_view = buffer.view %x[%zero] : buffer -> view<[%tokens]x{groups}x8xi32>
    %xm_k = index.constant {K} : offset
    %xm_off = index.scale %tokens, %xm_k : index, offset -> offset
-@@ -1294,7 +1352,10 @@
+@@ -1304,7 +1362,10 @@
    }} else {{
      scf.yield %zero32 : vector<32xf32>
    }}
@@ -393,7 +402,7 @@
    %live{j} = index.cmp ult, %tok{j}_raw, %tokens : index
    %use{j} = scalar.andi %live{j}, %ok : i1
    %q{j}, %da{j}, %xs{j} = scf.if %use{j} -> (vector<32xi8>, f32, f32) {{
-@@ -1307,7 +1368,7 @@
+@@ -1317,7 +1378,7 @@
      scf.yield %cb, %m0, %m1 : vector<32xi8>, f32, f32
    }} else {{
      scf.yield %zero32i8, %zero_f, %zero_f : vector<32xi8>, f32, f32
@@ -402,7 +411,7 @@
      L.append(("" if NCH > 1 else PV + "\n") + (f"""  %bt_sv = index.add %bt_idx, %chb : index
    %bt_store = index.assume %bt_sv [range(%bt_sv, 0, {TG - 1})] : index
  """ if iq else "") + f"""  scf.for %r = [%c0 to %rows_per step %c1] {{
-@@ -1425,6 +1486,81 @@
+@@ -1435,6 +1496,81 @@
      return text
  
  
@@ -484,7 +493,7 @@
  def mv_wide(fmt, K, R=16, TG=1, swiglu=False, suffix=""):
      """mv() for K > 32768 (more 32-value groups than a 1024-lane workgroup has lanes; e.g. a DFlash drafter's
      feature projection over 5 taps of a 6656-wide model). Same name, launch shape and arguments as mv(); each
-@@ -3059,6 +3195,21 @@
+@@ -3081,6 +3217,21 @@
      return "\n".join(t)
  
  
@@ -506,7 +515,7 @@
  def listed(text, name, grid_rest):
      """Variant of a per-token kernel dispatched over the tokens in `list`
      (count read from a device buffer for indirect dispatch)."""
-@@ -3081,12 +3232,16 @@
+@@ -3103,12 +3254,16 @@
    %zero_l = index.constant 0 : offset
    %list_view = buffer.view %list[%zero_l] : buffer -> view<[%tokens]xi32>
    %bounded_slot = index.assume %slot [lt(%slot, %tokens)] : index
@@ -526,7 +535,7 @@
  
  
  ALLRED_SETUP = "".join(f"""  %ad{d} = scalar.constant {d} : i32
-@@ -4150,9 +4305,63 @@
+@@ -4172,9 +4327,63 @@
      dec, _, _ = attention_text(64, "g")
      pre, split_l, combine_l = attention_text(16, "g16")
      count16 = pre[pre.index("// Splits for"):pre.index('kernel.def export("g16_attention_split")')]
@@ -590,7 +599,7 @@
  FALLBACK = r"""
  // Prefill attention work lists, built once per epoch from the token info. A token's path depends only on its own
  // run (a run of one row's consecutive positions), never on where the epoch packs it or where the scheduler cut the
-@@ -4266,13 +4475,13 @@
+@@ -4288,13 +4497,13 @@
      %long = func.call @g_run_qualifies(%info, %tokens, %token) : (buffer, index, index) -> (i1)
      %short = scalar.xori %long, %true : i1
      scf.if %short {
@@ -606,7 +615,7 @@
        %block_start = func.call @g_block_starts(%info, %tokens, %token) : (buffer, index, index) -> (i1)
        %whole = func.call @g_tile_starts(%info, %tokens, %token) : (buffer, index, index) -> (i1)
        %part = scalar.xori %whole, %true : i1
-@@ -4300,6 +4509,31 @@
+@@ -4322,6 +4531,31 @@
    kernel.return
  }
  """
@@ -638,7 +647,7 @@
  
  
  CHUNKS = (V + 127) // 128
-@@ -5240,6 +5474,9 @@
+@@ -5262,6 +5496,9 @@
  
  from gen_gemm import HELPER as GEMM_HELPER   # noqa: E402  formats without a 128/256-row kernel of their own
  GEMM_M256 = os.environ.get("GEMM_M256", "1") not in ("", "0", "false", "no")
@@ -648,7 +657,7 @@
  
  
  def linear(fmt, x, s, w, wsize, y, k, n, kval, mode="store", gemm_only=False, width=None):
-@@ -5265,10 +5502,11 @@
+@@ -5287,10 +5524,11 @@
      x16 = {"%h": "%h16", "%o": "%o16", "%f": "%f16"}.get(x, x + "16")   # f16 copy of the activation (GEMM input)
      args = args.replace(f", {x}, {s},", f", {x16}, {s},")
      iq = ACT_Q8 and fmt in IQ_FMTS and kval // 32 <= 1024   # wider K (mv_wide: DFlash feature projections) stays f32
@@ -662,7 +671,7 @@
          m128 = f"""scf.if %huge {{
            kernel.launch @g_gemm_{fmt}_{mode}_m256[%t, {n}]({args}) : [index, index]({types})
          }} else {{
-@@ -5615,7 +5853,7 @@
+@@ -5637,7 +5875,7 @@
      scf.yield %v : vector<32xf32>
    }} else {{
      scf.yield %zero32 : vector<32xf32>
@@ -671,7 +680,7 @@
      if iq:
          L.append(head_iq_body(TG, fmt, R, waves, rb, HP))
          return "\n".join(L)
-@@ -5774,6 +6012,12 @@
+@@ -5796,6 +6034,12 @@
  
  USED_MV = set()      # (fmt, K, swiglu, TG) default-row (R=16) decode matrix-vector kernels the model launches
  USED_MV_R = set()    # (fmt, K, swiglu, R, TG) adaptive-row variants
@@ -684,7 +693,7 @@
  NVAL = {"%nQH": QH, "%nQKV": (QH + 2 * KVH) * D, "%nH": H, "%nFF": FF, **({} if FF_UNIFORM else {f"%nFF{w}": w for w in set(FFL)}), "%nKV": KVH * D, "%nQ": QH * D, "%nQ2": 2 * QH * D, "%nFS": FS}
  NVAL.update({f"%nQ{h}": h * D for h in NARROW} | {f"%nQH{h}": h for h in NARROW})   # narrower layer_heads layers
  if GDN:
-@@ -5782,6 +6026,8 @@
+@@ -5804,6 +6048,8 @@
          NVAL["%nCZ"] = GDN["C"] + GDN["VD"]
  if HCW:
      NVAL.update({"%nW": HCW.W, "%nRP": HCW.R, "%nRD": HCW.R})
@@ -693,7 +702,7 @@
  from mv_rows import pick_r, iq_r  # noqa: E402  (shared with make_kernel_tests.py)
  
  
-@@ -5850,9 +6096,17 @@
+@@ -5872,9 +6118,17 @@
      import re as _re
      pat = _re.compile(r"(scf\.if (%\w+) \{\s*kernel\.launch @g_row_scale_f16\[[^\]]*\]\((%\w+), (%\w+), (%\w+), (%\w+), (%\w+)\) : \[index\]\(index, index, buffer, buffer, buffer\)\s*\})(?!\s*else\b)")
      read = set(_re.findall(r"kernel\.launch @(?:g_mv_\w*_q8\w*|g_moe_gu_\w*_q8_k\w*)\[[^\]]*\]\([^,]+, [^,]+, [^,]+, (%\w+),", program))
@@ -712,7 +721,7 @@
              return m.group(1)
          return (m.group(1) + f" else {{\n    kernel.launch @g_quant_q8[{rows}, {width}]({rows}, {width}, {x}, {x16}q) : [index, index](index, index, buffer, buffer)\n  }}")
      program = pat.sub(sub, program)
-@@ -5862,7 +6116,7 @@
+@@ -5884,7 +6138,7 @@
      read = set(_re.findall(r"kernel\.launch @(?:g_mv_\w*_q8\w*|g_moe_gu_\w*_q8_k\w*)\[[^\]]*\]\([^,]+, [^,]+, [^,]+, (%\w+),", program))
      made = set(_re.findall(r"kernel\.launch @g_quant_q8\[[^\]]*\]\([^,]+, [^,]+, [^,]+, (%\w+)\)", program))
      made |= set(_re.findall(r"kernel\.launch @g_hc_\w*q8\w*\[[^\]]*\]\([^)]*?(%\w+16q)\b", program))   # hc_llm: pre / act / mix kernels
@@ -721,7 +730,7 @@
      return program
  
  
-@@ -5978,10 +6232,27 @@
+@@ -6000,10 +6254,27 @@
  
  
  MOE_R = _moe_rows_per_workgroup()
@@ -749,7 +758,7 @@
  USED_MOEQ = set()   # (fmt, K, N, mode) of the int8 expert matvecs; USED_MOEF: the f32 ones (USED_MOE: the grouped GEMMs)
  USED_MOEF = set()
  
-@@ -5989,7 +6260,7 @@
+@@ -6011,7 +6282,7 @@
  def moe_iq(gu, fd, x):
      """Whether this layer's decode expert matvecs take int8 activations (needs the router input as %h: its h16q)."""
      return (ACT_Q8 and MOE_Q8 and x == "%h" and "+" not in gu and gu in IQ_FMTS and fd in IQ_FMTS
@@ -758,7 +767,7 @@
              and H // 32 <= 1024 and MOE["ffn"] // 32 <= 1024 and not MOE.get("expert_bias"))
  
  
-@@ -5998,6 +6269,13 @@
+@@ -6020,6 +6291,13 @@
      """Shared experts (dense swiglu FFN of width FS, stored into y; with SHGATE scaled per token by
      sigmoid(h . ffn_gate_inp_shexp) inside the combine), then the routed experts (moe_routed) added into y."""
      T = []
@@ -772,7 +781,7 @@
      if FS:
          T += [par("w_gsh", "ffn_gate_shexp"), par("w_ush", "ffn_up_shexp"), par("w_dsh", "ffn_down_shexp")]
          fsg = fmt_of(nm("ffn_gate_shexp"))
-@@ -6012,7 +6290,32 @@
+@@ -6034,7 +6312,32 @@
      return "".join(T) + moe_routed(i, b)
  
  
@@ -806,7 +815,7 @@
      """Layer i's routed experts on input buffer X (prefill: its f16 copy %h16/%s_h, made here when X is not %h), the
      router reading RX: router -> per-assignment gate/up (swiglu) and down -> weighted combine into OUT (added to it
      when the layer has shared experts, scaled by the shared gate with SHGATE). cfg.moe gate_up_fused: one
-@@ -6032,10 +6335,10 @@
+@@ -6054,10 +6357,10 @@
      for key, ok in (((gu, H, FE, "gu"), iq), ((fd, FE, H, "dn"), iq)):
          (USED_MOEQ if ok else USED_MOEF).add(key)
      q8 = "_q8" if iq else ""
@@ -820,7 +829,7 @@
      rty = TENS[b + "ffn_gate_inp.weight"]["type"]
      sgarg, sgty = ("%sg, ", "buffer, ") if SHGATE else ("", "")
      bias = f"%ebias_{i}" if MOE["probs_bias"] else "%wts"
-@@ -6061,18 +6364,48 @@
+@@ -6083,18 +6386,48 @@
  """ + ("" if fused else f"""  %wue_{i} = command.parameter %weights, "{un}" : view<{su}xi8>
  """) + f"""  %wde_{i} = command.parameter %weights, "{b}ffn_down_exps.weight" : view<{sd}xi8>
    scf.if %gemm {{
@@ -878,7 +887,7 @@
  """
  
  
-@@ -6087,11 +6420,23 @@
+@@ -6109,11 +6442,23 @@
    %ids_size = index.scale %t, %ids_bytes : index, offset -> offset
    %ids = buffer.alloca<global> align(256) %ids_size : buffer
    %wts = buffer.alloca<global> align(256) %ids_size : buffer
@@ -904,7 +913,7 @@
    %ys_size = index.scale %t, %ys_bytes : index, offset -> offset
    %ys = buffer.alloca<global> align(256) %ys_size : buffer
    %c64m = index.constant 64 : index
-@@ -6099,24 +6444,32 @@
+@@ -6121,24 +6466,32 @@
    %ta_tiles = index.div %ta, %c64m : index
    %max_tiles = index.add %ta_tiles, %cEm : index
    %max_rows = index.mul %max_tiles, %c64m : index
@@ -943,7 +952,7 @@
    %ys_sorted = buffer.alloca<global> align(256) %yss_size : buffer
  """ + ("""  %sg_size = index.scale %t, %b4 : index, offset -> offset
    %sg = buffer.alloca<global> align(256) %sg_size : buffer
-@@ -6129,26 +6482,43 @@
+@@ -6151,26 +6504,43 @@
      rty = TENS[f"blk.{MOE['leading_dense']}.ffn_gate_inp.weight"]["type"]
      a = (H, MOE["experts"], MOE["used"], MOE["gating"], MOE["norm_weights"], MOE["probs_bias"] or MOE.get("router_bias", False), rty)
      parts = [GM.route(*a, scale=MOE.get("scale", 1.0)), GM.route_prefill_live(*a, scale=MOE.get("scale", 1.0)), GM.row_scale_tiles(row_scale)]
@@ -988,7 +997,7 @@
      return "".join(parts)
  
  
-@@ -6671,6 +7041,146 @@
+@@ -6693,6 +7063,146 @@
      return (head + sizes + "  scf.if %outsel {\n" + gather + comp + scatter + "  } else {\n" + tail + "  }\n")
  
  
@@ -1135,7 +1144,7 @@
  MODEL_PARTS = {}   # model() records its pieces here for the speculative-decoding programs (draft/gen_draft.py)
  
  
-@@ -6788,14 +7298,18 @@
+@@ -6810,14 +7320,18 @@
    %c_never = index.constant 1000000 : index
    %c128 = index.constant 128 : index
    %prefill_shape = index.cmp uge, %t, {"%c_never" if os.environ.get("NO_GEMM") else "%c64"} : index
@@ -1158,7 +1167,7 @@
    %pacc = buffer.alloca<global> align(256) %pacc_size : buffer
    %pml = buffer.alloca<global> align(256) %pml_size : buffer
    %gemm = index.cmp uge, %t, {"%c_never" if os.environ.get("NO_GEMM") else "%c64"} : index
-@@ -6857,6 +7371,16 @@
+@@ -6879,6 +7393,16 @@
      if HCW:   # the residual streams: %x holds HC rows of H f32 per token (the head mixer's output, the MTP drafter's carried hidden)
          L_[0] = L_[0].replace("  %x = buffer.alloca<global> align(256) %x_size : buffer\n", "", 1)
          L_.append(HCW.prologue() + X_HC_ALLOCA)
@@ -1174,17 +1183,17 @@
 +                          f"  %s_{b} = buffer.alloca<global> align(256) %scale_size : buffer\n")
      if MOE:   # its own part: the MTP drafter programs reuse the prologue (all parts but the last), MoE layer included
          L_.append("\n" + moe_alloc())
-     L_.append(f"""{"" if MOE else chr(10)}  kernel.launch @g_token_info[%t](%t, %spans, %metadata, %info) : [index](index, index, buffer, buffer)
-@@ -6869,7 +7393,7 @@
+     if QSA:   # the QSA scratch (gen_qsa.buffers), in the prologue: the MTP programs allocate it too
+@@ -6893,7 +7417,7 @@
    scf.if %gemm {{
      kernel.launch @g_attention_fallback_list[%t](%t, %info, %flash_tiles, %fallback_list, %fallback_count) : [index](index, buffer, buffer, buffer, buffer)
    }}
--  %embedding = command.parameter %weights, "token_embd.weight" : view<{esize}xi8>
-+{mla_x_alloc()}  %embedding = command.parameter %weights, "token_embd.weight" : view<{esize}xi8>
+-{qsa_epoch(2 * CFG.get("kv_layers", L)) if QSA else ""}  %embedding = command.parameter %weights, "token_embd.weight" : view<{esize}xi8>
++{qsa_epoch(2 * CFG.get("kv_layers", L)) if QSA else ""}{mla_x_alloc()}  %embedding = command.parameter %weights, "token_embd.weight" : view<{esize}xi8>
  """ + (HCW.embed(esize, VISION) if HCW else f"""  %first_norm = command.parameter %weights, "blk.0.attn_norm.weight" : view<{H}xf32>
    kernel.launch @g_embed[%t](%t, %tokens{", %metadata, %info" if VISION else ""}, %embedding, %first_norm, %x, %h) : [index](index, buffer{", buffer, buffer" if VISION else ""}, view<{esize}xi8>, view<{H}xf32>, buffer, buffer)
    %output_norm = command.parameter %weights, "output_norm.weight" : view<{H}xf32>
-@@ -6909,11 +7433,13 @@
+@@ -6956,11 +7480,13 @@
              T.append(par("sinks", "attn_sinks", f"view<{QH}xf32>"))
          if i in RECUR:
              T.append(gdn_layer(i, b, nm, sz, par))
@@ -1199,7 +1208,7 @@
              pass
          elif GATE and not FUSED_Q:
              T.append(par("wg", "attn_gate"))
-@@ -6929,7 +7455,7 @@
+@@ -6976,7 +7502,7 @@
          # same format and size: one dual-weight launch at 8/16 tokens (PAIR_PROJ)
          same = lambda a, b: fmt_of(nm(a)) == fmt_of(nm(b)) and sz(a) == sz(b)
          qg = GATE and not FUSED_Q and not HEAD_GATE and not QKV_FUSED and i not in RECUR and same("attn_q", "attn_gate") and PAIR_PROJ in ("1", "qg")
@@ -1208,7 +1217,7 @@
              pass
          elif QKV_FUSED:
              T.append("  " + lin(fmt_of(nm("attn_qkv")), "%h", "%s_h", f"%wqkv_{i}", sz("attn_qkv"), "%qkv", "%nH", "%nQKV", H) + "\n")
-@@ -6938,7 +7464,7 @@
+@@ -6985,7 +7511,7 @@
              T.append("  " + lin2(fmt_of(nm("attn_q")), "%h", "%s_h", f"%wq_{i}", f"%wg_{i}", sz("attn_q"), "%q", "%gate", "%nH", "%nQ", H) + "\n")
          else:
              T.append("  " + lin(fmt_of(nm("attn_q")), "%h", "%s_h", f"%wq_{i}", sz("attn_q"), "%q", "%nH", nq, H) + "\n")
@@ -1217,7 +1226,7 @@
            pass
          elif same("attn_k", "attn_v") and PAIR_PROJ in ("1", "kv"):
            T.append("  " + lin2(fmt_of(nm("attn_k")), "%h", "%s_h", f"%wk_{i}", f"%wv_{i}", sz("attn_k"), "%k", "%v", "%nH", "%nKV", H) + "\n")
-@@ -6953,7 +7479,7 @@
+@@ -7000,7 +7526,7 @@
          qn, kn = (f"%q_norm_{i}", f"%k_norm_{i}") if QK_NORM else ("%no_norm", "%no_norm")
          gate, gty = (f"%sinks_{i}", f"view<{QH}xf32>") if SINKS else (gate0, "buffer")
          nty = f"view<{D}xf32>" if QK_NORM else "buffer"
@@ -1226,16 +1235,16 @@
            rope_k = "g_qk_rope_store_swa" if SWA_ROPE and i in sliding else "g_qk_rope_store"
            T.append(f"""  kernel.launch @{rope_k}[%t](%t, %layer_{i}, %rope_{i}, %context, %pool, %q, %k, %v, {qn}, {kn}, %info, %origins, %arena{", %metadata, %tokens" if MROPE else ""}{bias_args}) : [index](index, index, i32, index, index, buffer, buffer, buffer, {nty}, {nty}, buffer, buffer, buffer{", buffer, buffer" if MROPE else ""}{bias_types})
    scf.if %gemm {{
-@@ -6969,7 +7495,7 @@
-   }}
- """)
+@@ -7018,7 +7544,7 @@
  
+         if i in QSA_SLOT or (i >= L and QSA_MTP):
+             T[-1] = qsa_layer(i, T[-1], gate)
 -        if i not in RECUR:
 +        if i not in RECUR and not MLA:
            T.append("  " + lin(fmt_of(nm("attn_output")), "%o", "%s_o", f"%wo_{i}", sz("attn_output"), "%y", nq, "%nH", qd) + "\n")
            if OUT_BIAS:   # attention output projection bias (gpt-oss attn_output.bias)
              T.append(f'  %bo_{i} = command.parameter %weights, "{b}attn_output.bias" : view<{H}xf32>\n'
-@@ -7201,7 +7727,7 @@
+@@ -7250,7 +7776,7 @@
      if HCW:
          program = hc_llm.mm_cond(program)
      if USED_MVQ or USED_MOEQ or PH_ONLY:   # ACT_Q8: int8-activation matvecs, their weight-code helpers and g_quant_q8
@@ -1244,7 +1253,7 @@
              COMMON += IQ4_ICODES
          COMMON += ICODES + "".join(mv(fmt, K, R=R, TG=TG, swiglu=sw == 1, pair=sw == 2, suffix=f"_r{R}" if R != 16 else "", iq=True)
                                     for fmt, K, sw, R, TG in sorted(USED_MVQ))
-@@ -7260,8 +7786,21 @@
+@@ -7309,8 +7835,21 @@
              parts.append(mv(fmt, K, TG=TG, swiglu=sw))
      for fmt, K, sw, R, TG in sorted(USED_MV_R):
          parts.append(mv(fmt, K, R=R, TG=TG, swiglu=sw, suffix=f"_r{R}"))
@@ -1267,7 +1276,7 @@
      if FUSED_Q:
          parts.append(split_qgate(QH, D))
      if SWA_ROPE:
-@@ -7325,8 +7864,9 @@
+@@ -7377,8 +7916,9 @@
      parts.append(open(os.path.join(here, "tile_uniform.loom")).read())
      if not NO_FLASH:
          flash2 = os.path.join(out_dir, "flash2.loom")
