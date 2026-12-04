@@ -1,9 +1,13 @@
 {
- "_comment": "Experiment (do not merge): why the scalar tile attention (vision.attn.wmma off) leaves the image component unavailable.",
+ "_comment": "Experiment (do not merge): image TTFT of the minicpmv4_7 encoder, each vision lever off alone and all off vs the facet/vision defaults, llama.cpp ROCm on the same runner.",
  "variants": [
   {"name": "on", "build": {}},
-  {"name": "nowmma", "build": {"VISION_ATTN_WMMA": "0"}}
+  {"name": "off", "build": {"VISION_PATCH_GEMM": "0", "VISION_SCALE_REUSE": "0", "VISION_GEMM_EDGE": "0", "VISION_ATTN_WMMA": "0"}},
+  {"name": "nowmma", "build": {"VISION_ATTN_WMMA": "0"}},
+  {"name": "noedge", "build": {"VISION_GEMM_EDGE": "0"}},
+  {"name": "noscale", "build": {"VISION_SCALE_REUSE": "0"}},
+  {"name": "nopatch", "build": {"VISION_PATCH_GEMM": "0"}}
  ],
  "context": 32768,
- "steps": ["image:2"]
+ "steps": ["image:5", "llama_image:5"]
 }
