@@ -6,10 +6,11 @@ Checks, on one short prompt with thinking off when the template allows it:
   3. the empirical first-token distribution at temperature 1 (N draws, distinct seeds) matches
      llama.cpp's probabilities for the same prompt ids (total-variation distance), when --llama is given;
   4. penalties and min_p (loom-skills#1797): neutral values (presence 0, frequency 0, repeat 1, min_p 0) == greedy;
-     min_p 1 at temperature 1 == greedy; out-of-range values are refused with HTTP 400; presence + frequency change a
-     repetitive greedy completion and reproduce; with --llama, the penalized greedy completion (presence + frequency)
-     follows llama.cpp's token for token up to a near tie of the penalized logits (computed from llama.cpp's own top
-     log-probs and the window counts), a repeat value the reference reacts to (1.5, 2, 3, 5: the first that changes its
+     min_p 1 at temperature 1 == greedy; out-of-range values are refused with HTTP 400; presence + frequency (1.5 / 0.5) change a
+     repetitive greedy completion and reproduce; with --llama, presence + frequency step up (1.5 / 0.5, 1.5 / 1, 2 / 2) until
+     llama.cpp's repetitive text changes (none = failed) and the penalized greedy completion follows llama.cpp's token for
+     token at every step up to that one, up to a near tie of the penalized logits (computed from llama.cpp's own top
+     log-probs and the window counts), changing Loom's text there, a repeat value the reference reacts to (1.5, 2, 3, 5: the first that changes its
      text; none = skipped) follows it inside the 64-token window (one allowance: a near tie of two unpenalized tokens) and changes the completion (without --llama: only reproducibility), and with draws, the first-token
      distribution under presence + repeat penalties matches llama.cpp's post-sampling probabilities. A vLLM reference
      (safetensors packages) has repeat only: its presence / frequency count generated tokens alone and it samples nothing.
@@ -172,6 +173,7 @@ def penalty_reference(a, P, rids, ask_loom, plain_repeat):
             return checks + [(f"penalties change a repetitive greedy completion at {label} (as llama.cpp's do)", loom != plain_repeat),
                              (f"penalized greedy reproduces at {label}", ask_loom(**pen) == loom)]
     return checks + [(f"penalties change a repetitive greedy completion (no step of {PENALTY_LADDER} changes llama.cpp's text)", False)]
+
 
 def unpenalized_tie(P, rids, loom_text, llama_gen, llama_cp, at):
     """The gap in nats between llama.cpp's token at `at` and the one Loom's text continues with, when neither is in the
