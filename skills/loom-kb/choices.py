@@ -246,7 +246,14 @@ CHOICE("decode.attn.kv_prefetch", "int", 0, "ATTN_KV_PF", rows=["decode_32k", "d
        doc="Paged decode split kernel: 1 computes the next block's KV page offset one block ahead (a loop-carried value, the page "
            "lookup off the load chain); 2 also loads the per-head body's next K / V rows one block ahead (gen_llm.kv_prefetch). "
            "Same arithmetic. MiniCPM-V 4.7 1B decode_32k: 1 +2.3 % alone, +5.2 % vs +3.2 % with the K/V-once body (run "
-           "47296087674); 2 +2.4 % (run 47297231466), 176 VGPRs. (A 128-split cap instead of 64: decode_32k -1.5 %, with 1: -4.8 %, run 47296087674.)")
+           "47296087674); 2 +2.4 % (run 47297231466), 176 VGPRs; 1 with the 4-key K/V-once body -3.7 % vs without (run "
+           "47300273880). (A 128-split cap instead of 64: decode_32k -1.5 %, with 1: -4.8 %, run 47296087674.)")
+CHOICE("decode.attn.combine_unroll", "int", 1, "ATTN_COMBINE_U", rows=ROWS_DECODE + ROWS_STREAMS, kernels=["g_attention_combine"],
+       from_pr="minicpmv47-opt",
+       doc="The decode combine kernel's loops over the splits take this many splits per iteration (gen_llm.combine_unroll): their "
+           "loads and exponentials first, then the chained updates in split order (same arithmetic). The kernel runs one wave per "
+           "(token, query head), so at 64 splits its serial dependent loads dominate (MiniCPM-V 4.7 1B: 14-16 us at 2k / 32k vs 3 "
+           "us at 2 splits, run 47305279259).")
 CHOICE("decode.attn.rope_qg", "bool", False, "ROPE_QG_DEC", kernels=["g_qk_rope_store*", "g_split_qgate"], rows=ROWS_DECODE + ROWS_STREAMS,
        from_pr="minicpmv47-opt",
        doc="Gated attention with a fused q|gate projection: in the non-GEMM epochs only, the norm + RoPE kernel reads the query heads "
