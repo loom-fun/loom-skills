@@ -87,7 +87,7 @@ def generic(cfg):
       gdn         output_gate "sigmoid" (o = norm(raw) * w * sigmoid(z)); fused attn_qkv_gate / ssm_beta_alpha tensors
       moe         norm_weights True (build_moe_ffn norm_w)
       mtp         {layers, gguf}: the NextN block's sidecar GGUF (mtp-*.gguf next to the checkpoint), its tensors merged
-      qsa         the sparse-attention indexer's geometry (recorded; the attention stays dense until the indexer lands)
+      qsa         the sparse-attention indexer's geometry and mode (sparse: gen_qsa.py)
     Keys a hand-built package carried (ggml_prep, mtp_gguf, ple) are dropped: the generator derives its own."""
     import glob
     meta = arch_meta(cfg)
@@ -121,11 +121,12 @@ def generic(cfg):
     cfg["post_norms"] = False
     per_layer = [int(r or 0) for r in meta.get("attention.compress_ratios") or []]
     ratios = sorted({r for r in per_layer if r})
-    if ratios:   # mode: "dense" (default) or "sparse" (gen_qsa.py; a config that already chose it keeps it)
+    if ratios:   # mode: "sparse" (default: gen_qsa.py, the model's own attention; dense attends every key and diverges from it past
+        # the first selection window, ~2k tokens) or "dense" (a config that already chose a mode keeps it)
         cfg["qsa"] = {"compress_ratios": ratios, "heads": int(meta["attention.indexer.head_count"]),
                       "key_length": int(meta["attention.indexer.key_length"]), "top_k": int(meta["attention.indexer.top_k"]),
                       "layers": [i for i, r in enumerate(per_layer) if r and i < cfg["layers"]],
-                      "mode": (cfg.get("qsa") or {}).get("mode", "dense")}
+                      "mode": (cfg.get("qsa") or {}).get("mode", "sparse")}
     gguf_dir = os.path.dirname(os.path.abspath(cfg["gguf"]))
     mtp = (cfg.get("mtp") or {}).get("gguf")
     if not (mtp and os.path.exists(mtp)):
