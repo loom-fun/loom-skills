@@ -1,0 +1,33 @@
+{
+  "_comment": "Auto-dispatched qwen4 (r9700) P1 profile (r9700-le4-perf). HF_TOKEN stripped & asserted unset.",
+  "runner": "r9700",
+  "card": "sawansri/inkling2-loom-candidates@f4ecd05b37b0b34341695eee2274fc5c3c4f1d83",
+  "sdk": "0.3.0",
+  "memory_bytes": 30000000000,
+  "kit": null,
+  "carried": true,
+  "llamacpp": "b1397",
+  "jobs": [
+    {
+      "name": "sab-qwen4-r9700-r9700-le4-perf",
+      "runner": "r9700",
+      "card": "sawansri/inkling2-loom-candidates@f4ecd05b37b0b34341695eee2274fc5c3c4f1d83",
+      "sdk": "0.3.0",
+      "memory_bytes": 30000000000,
+      "kit": null,
+      "carried": true,
+      "llamacpp": "b1397",
+      "variants": [
+        {
+          "name": "staging",
+          "card": "sawansri/inkling2-loom-candidates@f4ecd05b37b0b34341695eee2274fc5c3c4f1d83",
+          "sdk": "0.3.0"
+        }
+      ],
+      "steps": [
+        "perf:staging:1",
+        "profile:staging"
+      ]
+    }
+  ]
+}
