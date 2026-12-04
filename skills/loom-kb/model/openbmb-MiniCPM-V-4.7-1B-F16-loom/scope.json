@@ -141,6 +141,13 @@
     "vision.bf16.bm": "256,256,128,128"
    },
    "evidence": "Image input lane round 3, hrx-loom 0.3.0 (DevLab Strix Halo 85 W, image TTFT median of 7, one job, run 47374161035): shapes / chart / photo origin/main + the 0.3.0 pin 151.0 / 139.5 / 227.7, the round-2 rule (vision.fuse + vision.gemm.m128) 122.0 / 118.3 / 185.2, with this rule 100.4 / 99.7 / 148.7 ms (-18 / -16 / -20 % vs round 2). Encoder device time per request (profiles, same run, default tiles) 78.4 / 70.4 / 121.1 -> 59.3 / 54.1 / 88.2 ms (floors 35.0 / 31.8 / 53.9). BF16 activations into BF16 WMMA (the projector's weights are BF16): no row-scale pass, one q|k|v GEMM into f16 with q scaled, tile flash attention 6.3 ms per request vs ~8 (17.7 TFLOP/s), the T-row GEMMs 30-33 TFLOP/s on 256-row tiles, the merger's downsample MLP on the same GEMM (6.9 -> 4.6 ms). Tiles 256,256,128,128 vs the default 256,128,128,64: 100.4 / 99.7 / 148.7 vs 101.5 / 101.2 / 151.4; attention 128 x 32 on the T1 rows ties (100.5 / 98.4 / 149.3); 128-row T tiles with 64 x 64 attention lose (104.4 / 103.1 / 158.3, run 47371712128). Kernel cases 121/121 and the whole encoder vs ref_vit at 480x640 pass with each configuration (vtest, run 47374161035). As the model node resolves it (run 47379188718, same job as base / round 2): 143.2 / 137.5 / 227.9 (base), 121.4 / 117.7 / 184.4 (round 2) -> 99.7 / 98.0 / 148.1 ms, encoder 56.5 / 50.3 / 83.9 ms per request; the final port on hrx-loom 0.3.0 passes the vision gate 6/6 and 122 vision kernel tests (run 47379245947). Build-wide: the new kernels carry generated gfx12 twins (K_rdna4); on the R9700 (run 47379188718, job mcv47-vision-r3-r9700) the kernel cases 121/121 and the whole encoder vs ref_vit pass, image TTFT 42 / 40 / 68 -> 34 / 33 / 55 ms (median of 5)."
+  },
+  {
+   "when": {},
+   "set": {
+    "draft.tune.pin": "dflash:2:3500"
+   },
+   "evidence": "DSpark DFlash depth 2 with the 3500-token context gate (the card's config, owner decision in round 2). ABBA on hrx-loom 0.3.0: depth 3 decode +1.9 % but decode_2k -4 % vs depth 2 (run 47356065561, hsd3); round 1 depth 3 decode_2k -3 %, depth 4 -10/-12 %; drafted vs drafter-less c4 tie, 508.7 vs 509.65 (run 47369416921, 4 sessions); the context gate keeps decode_32k at 121.3 (run 47356065561) against 67.2 ungated. The tuner's single-sample streams4 row spread 498-526 tok/s over identical programs against its 0.98 band: it shipped no drafter in port 47365205274 (512.8 vs 526.2) and depth 3 without the gate in port 47371043922 (decode_32k 67.2). Tuning only; programs unchanged."
   }
  ]
 }

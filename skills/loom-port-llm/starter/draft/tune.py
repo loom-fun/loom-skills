@@ -16,6 +16,7 @@ spec gate's equivalence check (loom-benchmark spec_check.py: the same requests a
 draft_depth 0 of the same package, identical); a candidate that fails either is recorded with the reason and the
 next one is checked. Prints TUNE_RESULT {...} with the full table (the report shows it).
 SPEC=off skips tuning and builds without drafting.
+A model whose knowledge-base node sets draft.tune.pin ("kind:depth[:ctx_max]") is tuned on that one candidate (drafter_pin).
 TUNE_BASELINE (a JSON file, or inline JSON) = {"decode": X, "decode_32k": Y, "c4": Z}: the fastest llama.cpp tok/s of the card's
 rows; by default read from the cfg["reference"] card's info.json (find_reference.py apply). With it a candidate's margin is its worst row relative to llama.cpp (work* rows -> decode, "long" -> decode_32k, streams4
 -> c4; a row without a reference is ignored), depth 0 is scored the same way, and a drafter is used when its margin beats
@@ -270,6 +271,30 @@ def prior_depths(prior, kind, allowed):
     return sorted({allowed[j] for j in (0, i - 1, i, i + 1) if 0 <= j < len(allowed)}), True
 
 
+def drafter_pin(cfg, environ=None):
+    """(kind, depth, ctx_max) of a drafting config the knowledge base pins for this model (choice draft.tune.pin,
+    "kind:depth[:ctx_max]", set by a model node), else None. A pinned model is tuned on that one candidate: it is still
+    measured (the table records it) and must pass the exact and concurrency checks, but no other depth or method is tried and
+    its margin does not decide (the 1B DSpark card: one noisy streams4 sample per candidate, 498-526 tok/s across identical
+    programs against a 0.98 band, shipped "none" once and depth 3 without the context gate once; decode_32k 67 vs 121).
+    The caller's DRAFT_TUNE_PIN wins, as for every registered choice (empty: no pin)."""
+    environ = os.environ if environ is None else environ
+    sys.path.insert(0, STARTER)
+    import kb_choices
+    env = {k: environ[k] for k in ("DRAFT_TUNE_PIN", "LOOM_RDNA4") if k in environ}
+    kind = (cfg.get("drafter") or {}).get("kind") or ("mtp" if cfg.get("mtp") else "dflash" if (cfg.get("drafter") or {}).get("gguf")
+                                                     else "assist" if (cfg.get("assistant") or {}).get("gguf") else None)
+    kb_choices.apply(cfg, kind if kind != "none" else None, environ=env, slug=cfg.get("slug"))
+    v = (env.get("DRAFT_TUNE_PIN") or "").strip()
+    if not v:
+        return None
+    parts = v.split(":")
+    if len(parts) not in (2, 3) or parts[0] not in ("mtp", "dflash", "assist", "ngram") or not all(p.isdigit() for p in parts[1:]) \
+            or int(parts[1]) < 1:
+        sys.exit(f"draft.tune.pin {v!r}: expected kind:depth[:ctx_max] (kind mtp|dflash|assist|ngram, depth >= 1)")
+    return parts[0], int(parts[1]), int(parts[2]) if len(parts) == 3 else 0
+
+
 def serve(name, port, mem, card, env):
     subprocess.run(bash_script(os.path.join(SETUP, "stop.sh"), name), env=env, capture_output=True)
     r = subprocess.run(bash_script(os.path.join(SETUP, "serve.sh"), name, port, "amdgpu", mem, card), env=env, capture_output=True, text=True)
@@ -303,6 +328,14 @@ def main():
     import catalog
     if catalog.find(STARTER):   # a catalog package drafts with its MTP head or not at all (catalog.py)
         kinds = [("mtp", [1, 2, 3, 4])] if spec not in ("off", "0", "no", "none") and catalog.meta(catalog.find(STARTER)).get("mtp_variant") else []
+        pin = None
+    else:
+        pin = drafter_pin(cfg) if kinds else None
+    if pin:   # the one pinned candidate (drafter_pin); its context gate is built in, not retried
+        if pin[0] not in [k for k, _ in kinds]:
+            sys.exit(f"draft.tune.pin {pin}: this port has no {pin[0]} candidate (cfg.json)")
+        kinds = [(pin[0], [pin[1]])]
+        print(f"tune: drafter pinned by the knowledge base (draft.tune.pin): {pin[0]} depth {pin[1]} ctx_max {pin[2]}", flush=True)
     llama_refs = load_llama_refs(cfg)
     table, best, cand_mem, chats = [], ("none", 0, 0.0), {}, {}
     # A category A reference (find_reference.py apply: cfg["reference"]) measured its own drafting table: start each
@@ -310,7 +343,7 @@ def main():
     # (a method the reference ruled out gets its best depth), and the search climbs past the neighbourhood when the
     # best depth sits on its edge. TUNE_PRIOR=0 measures every depth.
     prior = (((cfg.get("reference") or {}).get("prior") or {}).get("drafter") or {}).get("tuned") \
-        if os.environ.get("TUNE_PRIOR", "1") != "0" else None
+        if os.environ.get("TUNE_PRIOR", "1") != "0" and not pin else None
     skipped = {}
     build = [T, os.path.join(STARTER, "build.py"), cfg_path]
     # No --memory-gib by default: each candidate (and the final package) sizes its own budget for the full native context
@@ -352,8 +385,10 @@ def main():
         finally:
             shutil.rmtree(npkg, ignore_errors=True)
     for kind, depths in kinds:
-        pkg = os.path.join(work, f"pkg_tune_{kind}")
-        out = sh(*build, pkg, *common, "--draft", kind, env=dict(os.environ, SPEC_OCC_MIN="2")).stdout   # gated (default)
+        pin_ctx = pin[2] if pin else 0
+        pkg = os.path.join(work, f"pkg_tune_{kind}" + ("_ctx" if pin_ctx else ""))
+        out = sh(*build, pkg, *common, "--draft", kind, env=dict(os.environ, SPEC_OCC_MIN="2",   # gated (default)
+                                                                 **({"SPEC_CTX_MAX": str(pin_ctx)} if pin_ctx else {}))).stdout
         mem = [l for l in out.split() if l.startswith("--memory_bytes=")][-1].split("=")[1]
         cand_mem[kind] = mem
         card = json.load(open(os.path.join(pkg, "model.json")))
@@ -391,8 +426,10 @@ def main():
                 tps, rows = 0.0, {}
             acc = ACCEPTANCE.pop(f"http://127.0.0.1:{port}", None) if depth else None
             subprocess.run(bash_script(os.path.join(SETUP, "stop.sh"), "tune"), env=env, capture_output=True)
-            row = {"kind": "none" if depth == 0 else kind, "depth": depth, "decode_tps": round(tps, 2),
-                   "rows": {k: round(v, 2) for k, v in rows.items()}, "seconds": round(time.time() - t0)}
+            row = {"kind": "none" if depth == 0 else kind, "depth": depth, **({"ctx_max": pin_ctx} if depth and pin_ctx else {}),
+                   "decode_tps": round(tps, 2), "rows": {k: round(v, 2) for k, v in rows.items()}, "seconds": round(time.time() - t0)}
+            if depth and pin:
+                row["pinned"] = "draft.tune.pin"
             if llama_refs:
                 row["margin_llama"] = round(llama_margin(rows, llama_refs), 3)   # worst row relative to llama.cpp
             if acc is not None:   # accepted / proposed tokens on the single-stream WORK rows
@@ -449,7 +486,7 @@ def main():
                     best = (kind, row["depth"], sc)
         # context-gate retry for this kind's best depth when the long row is not ahead of depth 0 by more than the noise
         # band (long <= depth 0's / NO_LOSS: slower, tied or barely faster); the ranking keeps whichever scores better
-        if CTX_GATE and measured and base_rows.get("long"):
+        if CTX_GATE and measured and base_rows.get("long") and not pin:
             rest = {k: v for k, v in base_rows.items() if k != "long"}
             row_of = lambda d: next(x for x in table if x["kind"] == kind and x["depth"] == d)
             rest_rows = lambda d: {k: v for k, v in row_of(d)["rows"].items() if k != "long"}
@@ -532,7 +569,7 @@ def main():
     else:
         ok_margin = lambda r: r["margin"] >= NO_LOSS
     ranked = sorted([r for r in table if r["kind"] != "none" and (ok_margin(r) and r["decode_tps"] >= MIN_GAIN * base
-                                                                  or RULE and r["decode_tps"] > 0)],
+                                                                  or (RULE or pin) and r["decode_tps"] > 0)],
                     key=lambda r: -r["margin"])
     # Within NO_LOSS of the best margin (noise on these short requests; a wider band on a ratio near 1 would admit
     # every candidate), the higher geometric mean of the row ratios first: the context gate (ctx_max) now keeps the
@@ -574,7 +611,8 @@ def main():
         shutil.rmtree(os.path.join(work, f"pkg_tune_{kind}_u"), ignore_errors=True)
     print("TUNE_RESULT", json.dumps({"kind": choice[0], "depth": choice[1], "ctx_max": ctx_max, "occ_min": choice[3], "decode_tps": round(choice[2], 2),
                                      "baseline_tps": round(base, 2), "memory_bytes": int(final_mem), "table": table,
-                                     **({"prior": (cfg.get("reference") or {}).get("repo"), "not_measured": skipped} if prior else {})}))
+                                     **({"prior": (cfg.get("reference") or {}).get("repo"), "not_measured": skipped} if prior else {}),
+                                     **({"pinned": ":".join(map(str, pin))} if pin else {})}))
 
 
 if __name__ == "__main__":

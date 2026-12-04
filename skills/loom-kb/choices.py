@@ -909,6 +909,11 @@ CHOICE("draft.warm.ctx_skip", "bool", False, "DRAFT_WARM_CTX_SKIP", kernels=[], 
        doc="With a context gate (ctx_max): an epoch whose spans all start at or past ctx_max runs no drafter catch-up (warm) stage "
            "(draft/build_draft.py WARM_SKIP). Those positions are never drafted from again, so acceptance and output are unchanged; the "
            "gated long-context decode epoch and prefill chunks past ctx_max lose one stage execution. Control glue only (control.loom).")
+CHOICE("draft.tune.pin", "str", None, "DRAFT_TUNE_PIN", kernels=[], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="minicpmv47-r2-int",
+       doc="The drafting config the port's draft tuner ships, \"kind:depth[:ctx_max]\" (draft/tune.py drafter_pin): the tuner measures and "
+           "checks (exact, concurrency) only that candidate, built with that context gate, instead of ranking every method and depth on "
+           "one sample per row. For a model whose candidates tie within the tuner's noise and whose config was settled by an ABBA A/B. "
+           "None: the tuner chooses.")
 CHOICE("draft.gate.occ_depth", "int", 0, "SPEC_OCC_DEPTH", kernels=["g_dfl_prepare", "g_dfl_publish"], rows=ROWS_STREAMS,
        from_pr="minicpmv47-r2-decode",
        doc="With the occupancy gate: an epoch it would cut to the anchors verifies this many drafts per span instead (the packing shape "
