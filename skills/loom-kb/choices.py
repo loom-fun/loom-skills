@@ -869,7 +869,7 @@ CHOICE("memory.ple_stream", "bool", False, "PLE_STREAM", kernels=["g_ple_prep", 
            "slot, the controller reads the rows with parameters.file + experimental.hal.file read_indirect into a residual staging region "
            "and joins before the target stage. Saves the table's resident bytes (E2B 1.5, E4B 1.8, Bolt-E4B 2.8 GiB) for about 1-3 % "
            "decode and 1 % prefill. No effect on a config without ple.")
-CHOICE("memory.workspace_scratch_x", "int", 1, "WORKSPACE_SCRATCH_X", rows=[], from_pr="minicpmv47-opt",
+CHOICE("memory.workspace_scratch_x", "int", 1, "WORKSPACE_SCRATCH_X", rows=ROWS_PREFILL, from_pr="minicpmv47-opt",
        doc="build.py's workspace estimate (the memory_bytes it prints and the pool it fits): N x the largest program's scratch at "
            "the prefill chunk, plus the fixed 3 GiB. loom-serve charges more than one program scratch as the chunk grows: a 1B F16 "
            "hybrid at chunk 4096 was refused at native context (context admission 503) and at 8192 already at load ('invocation "
