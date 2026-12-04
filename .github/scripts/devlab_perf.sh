@@ -869,7 +869,7 @@ while [ "$qi" -lt "${#queue[@]}" ]; do
 import json,statistics as st; r=[json.loads(l) for l in open('$out/perf_$p1.jsonl')]
 k='decode_tps_124k' if '${p3:-}' == 'ctx' else 'decode_tps_32k' if '${p3:-}' else 'decode_tps'
 print('$p1', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v), 2) if (v := [x[k] for x in r if x.get(k)]) else 'n/a (no row served: beyond the served context)')");;
-    profile|trace|observe)   # profile:V[:SCENARIOS] (comma list of probe,pf2k,pf8k,dec; default all but probe): V served alone per scenario with --print_device_statistics (the HAL's
+    profile|trace|observe)   # profile:V[:SCENARIOS] (comma list of probe,pf1k,pf2k,pf8k,pf16k,pf32k,dec; default all but probe): V served alone per scenario with --print_device_statistics (the HAL's
                # per-function dispatch statistics, printed at shutdown); one session per scenario, so each table holds only that scenario's requests
       capture_kind=$kind   # trace uses the same requests without device profiling (observer-effect control)
       capture_failed=0
@@ -1071,7 +1071,8 @@ print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
       # the whole encoder: a safetensors package reads the checkpoint's tensors (CFG.json CHECKPOINT), a GGUF package its mmproj
       eargs=$("$T" -c "import json,sys; c=json.load(open(sys.argv[1])); v=c['vision']; print(sys.argv[1] + ' ' + c['weights']['files'][0] if v.get('source') == 'safetensors' else v['mmproj'])" "$D/$p1/pkg/llm_config.json")
       venv_env=$("$T" -c "import json,sys; print(' '.join(f'{k}={v}' for k, v in (json.load(open(sys.argv[1])).get('resolved') or {}).get('env', {}).items() if k.startswith('VISION_')))" "$D/$p1/pkg/llm_config.json")
-      ( cd "${KIT[$p1]}/vision" && env $venv_env "$T" test_encoder.py --nowrite $eargs "${vh%x*}" "${vh#*x}" ) > "$out/vtest_encoder_$p1.log" 2>&1   # the package's resolved vision choices
+      vbenv=$(qv "$p1" "print(' '.join(f'{k}={x}' for k, x in (v.get('build') or {}).items() if k.startswith('VISION_')))")   # and the variant's build env (an A/B of a vision choice)
+      ( cd "${KIT[$p1]}/vision" && env $venv_env $vbenv "$T" test_encoder.py --nowrite $eargs "${vh%x*}" "${vh#*x}" ) > "$out/vtest_encoder_$p1.log" 2>&1   # the package's resolved vision choices
       tail -3 "$out/vtest_encoder_$p1.log"
       grep -q "^ENCODER PASS" "$out/vtest_encoder_$p1.log" || rc=1
       res[$s]="$([ $rc = 0 ] && echo PASS || echo FAIL) ($(grep -c '^PASS' "$out/vtest_$p1.log") kernel cases passed, $(grep -c '^FAIL\|^COMPILE' "$out/vtest_$p1.log") failed; encoder $vh: $(grep -o '^ENCODER [A-Z]*' "$out/vtest_encoder_$p1.log" | tail -1))";;

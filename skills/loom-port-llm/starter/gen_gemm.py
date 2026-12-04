@@ -1658,6 +1658,39 @@ def qg_split(text, D):
     return t.replace(a, b, 1)
 
 
+def cat2(text):
+    """gen_llm GEMM_CAT2 (choice prefill.gemm.cat2): the `<K>_cat2` kernel of a store m256 kernel (or its gfx12 twin): two projections of
+    the same activations in one launch. Output tiles below %n1 (a multiple of 128) read %w and store %y (row stride n1); the others read %w2
+    and store %y2 (row stride n - n1) at column - n1. Same tile arithmetic."""
+    old = _re.search(r'kernel\.def (?:target\(@\w+\) )?export\("(\w+)"\)', text).group(1)
+    new = old.replace("_store_m256", "_store_m256_cat2")
+    assert new != old, old
+    t = text.replace(f'export("{old}") @{old}(', f'export("{new}") @{new}(', 1)
+    reps = [(", %w: buffer, %y: buffer) {", ", %w: buffer, %y: buffer, %w2: buffer, %y2: buffer, %n1_arg: index) {"),
+            ("  %out_origin = index.mul %out_group, %tn : index\n",
+             "  %n1 = index.assume %n1_arg [range(%n1_arg, 128, 262144), multiple_of(%n1_arg, 128)] : index\n"
+             "  %cat_oo = index.mul %out_group, %tn : index\n"
+             "  %cat_b = index.cmp uge, %cat_oo, %n1 : index\n"
+             "  %cat_ob = index.sub %cat_oo, %n1 : index\n"
+             "  %cat_o = scf.select %cat_b, %cat_ob, %cat_oo : index\n"
+             "  %out_origin = index.assume %cat_o [range(%cat_o, 0, 262016), multiple_of(%cat_o, 128)] : index\n"
+             "  %cat_n2 = index.sub %n, %n1 : index\n"
+             "  %cat_nv = scf.select %cat_b, %cat_n2, %n1 : index\n"
+             "  %cat_n = index.assume %cat_nv [range(%cat_nv, 128, 262144), multiple_of(%cat_nv, 128)] : index\n"
+             "  %cat_w = scf.select %cat_b, %w2, %w : buffer\n"
+             "  %cat_y = scf.select %cat_b, %y2, %y : buffer\n"),
+            ("[lt(%w_out_row_value, %n)]", "[lt(%w_out_row_value, %cat_n)]"),
+            ("  %y_layout = encoding.layout.strided [%n, %c1] : encoding<layout>\n  %tile_first = index.madd %row_origin, %n, %out_origin : index\n",
+             "  %y_layout = encoding.layout.strided [%cat_n, %c1] : encoding<layout>\n  %tile_first = index.madd %row_origin, %cat_n, %out_origin : index\n")]
+    for a, b in reps:
+        assert t.count(a) == 1, (old, a[:60])
+        t = t.replace(a, b, 1)
+    assert t.count(" = buffer.view %y[") == 1, old
+    t = t.replace(" = buffer.view %y[", " = buffer.view %cat_y[")
+    assert t.count(" = buffer.view %w[") >= 1, old
+    return t.replace(" = buffer.view %w[", " = buffer.view %cat_w[")
+
+
 def _with_twin(gfx11, base):
     """gfx11 kernel text + the gfx12 twin (gen_gemm_rdna4) of base (the default kernel of the same name): every kernel a dual-target
     program launches needs its K_rdna4, or gfx12 runs the gfx11 WMMA fragment layout."""

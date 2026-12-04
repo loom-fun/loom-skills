@@ -152,6 +152,8 @@ def mcv_prelude(c):
     """Command-program lines for minicpmv4_7: the tiles' token counts, the stacked image (overview over the slices,
     left-aligned), the merged counts and the image's rows (overview, slices, separators) from the stage config."""
     P = c["patch"]
+    t1q = ("  %c127 = index.constant 127 : index\n  %c128 = index.constant 128 : index\n  %T1q_up = index.add %T1, %c127 : index\n"
+           "  %T1q_t = index.div %T1q_up, %c128 : index\n  %T1q = index.mul %T1q_t, %c128 : index\n") if EN.bf16(c) else ""   # vision.bf16: T1 rows on 128-row tiles
     return "\n".join([f"  %{k} = config.get @vision.{k} : index" for k in MCV_KEYS] + [f'''  %ov_h = config.get @vision.height : index
   %ov_w = config.get @vision.width : index
   %cP = index.constant {P} : index
@@ -200,7 +202,7 @@ def mcv_prelude(c):
   %T1_up = index.add %T1, %c63 : index
   %T1_t = index.div %T1_up, %c64 : index
   %T1p = index.mul %T1_t, %c64 : index
-  %M_up = index.add %M, %c63 : index
+{t1q}  %M_up = index.add %M, %c63 : index
   %M_t = index.div %M_up, %c64 : index
   %Mp = index.mul %M_t, %c64 : index
   %NH = index.constant {c["NH"]} : index
@@ -331,7 +333,7 @@ command.def public @vision_encode() launch(%weights: buffer, %input: buffer, %ou
         if expr == "uw":
             return "%unpad_w"
         if expr in ("T", "Tp", "M", "Mp", "gw", "gh", "n_pix", "NH", "R", "gx", "uox", "uoy",
-                    "T1", "T1p", "tov", "tsl", "tov1", "tsl1", "opw", "oph", "spw", "sph", "ns", "mov", "msl"):
+                    "T1", "T1p", "T1q", "tov", "tsl", "tov1", "tsl1", "opw", "oph", "spw", "sph", "ns", "mov", "msl"):
             return "%" + expr
         if expr == "img_w":
             return "%img_w"

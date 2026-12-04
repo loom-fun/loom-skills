@@ -34,6 +34,12 @@ OCC_MIN, CTX_MAX = 2, 0
 # prefill chunk past ctx_max lose one stage execution. encode_epoch leaves 1 at WARM_SKIP when it applies.
 WARM_SKIP = 1680
 WARM_CTX_SKIP = False
+# Reduced depth at occupancy (SPEC_OCC_DEPTH=D, choice draft.gate.occ_depth; needs the occupancy gate): an epoch the occupancy gate
+# would cut to its anchors verifies D drafts per span instead (D + 1 tokens per span, the packing shape GATE2_TABLE[s] names: s spans
+# of D + 1 tokens) when that shape exists, else it stays anchor-only. The proposals still draft depth tokens per block but publish
+# only the first length - 1 into the verifier's slots (g_dfl_publish). The context gate still wins (anchors only past ctx_max).
+GATE2_TABLE = 1840
+OCC_DEPTH = 0
 
 
 def set_gates(cfg):
@@ -41,11 +47,13 @@ def set_gates(cfg):
     written by tune.py) and defaults to occupancy 2 / no context limit. 0 turns a gate off. Occupancy: epochs with >= occ_min
     streams verify anchors only. Context: an epoch with any span at causal position >= ctx_max does too (long-context
     verification costs depth + 1 attention passes per span, which low acceptance does not repay)."""
-    global OCC_MIN, CTX_MAX, WARM_CTX_SKIP
+    global OCC_MIN, CTX_MAX, WARM_CTX_SKIP, OCC_DEPTH
     d = cfg.get("drafter") or {}
     OCC_MIN = int(os.environ["SPEC_OCC_MIN"] or 0) if "SPEC_OCC_MIN" in os.environ else int(d.get("occ_min", 2) or 0)
     CTX_MAX = int(os.environ["SPEC_CTX_MAX"] or 0) if "SPEC_CTX_MAX" in os.environ else int(d.get("ctx_max", 0) or 0)
     WARM_CTX_SKIP = bool(CTX_MAX) and os.environ.get("DRAFT_WARM_CTX_SKIP", "0") == "1"
+    OCC_DEPTH = int(os.environ.get("SPEC_OCC_DEPTH", "0") or 0) if OCC_MIN else 0
+    assert 0 <= OCC_DEPTH <= 6, f"SPEC_OCC_DEPTH={OCC_DEPTH}: 0..6"
 
 
 def _sub(text, old, new, count=1):
@@ -117,6 +125,21 @@ def patch_prepare(text, draft, cfg):
         %gv_high = scalar.shli %gvstage, %gate_shift : i32
         %gate_tag = scalar.ori %gate_idx1, %gv_high : i32
         view.store %gate_tag, %gate_view[%gate_slot] : i32, view<{GATE_SLOTS}xi32>
+      }}
+"""
+        if OCC_DEPTH:
+            gate_fill += f"""      %d2_mul = scalar.constant {OCC_DEPTH + 1} : i64
+      %d2_tokens = scalar.muli %spans, %d2_mul : i64
+      %d2_shape = scalar.cmpi eq, %tokens, %d2_tokens : i64
+      %d2_ok = scalar.andi %d2_shape, %few_spans : i1
+      scf.if %d2_ok {{
+        %d2_at = index.constant {GATE2_TABLE} : offset
+        %d2_view = buffer.view %state[%d2_at] : buffer -> view<{GATE_SLOTS}xi32>
+        %d2_slot = index.cast %spans : i64 to index
+        %d2_i32 = index.cast %i : index to i32
+        %d2_one = scalar.constant 1 : i32
+        %d2_idx1 = scalar.addi %d2_i32, %d2_one : i32
+        view.store %d2_idx1, %d2_view[%d2_slot] : i32, view<{GATE_SLOTS}xi32>
       }}
 """
     kind = draft["kind"]
@@ -373,6 +396,28 @@ def patch_control(text, cfg, draft):
         # single stream skips the whole pre-pass (the 1-row path stays free)
         try_ir = (f"  %try_below = scalar.constant {OCC_MIN - 1} : i32\n  %try = scalar.cmpi ugt, %first_count, %try_below : i32\n"
                   if OCC_MIN and not CTX_MAX else "  %try = scalar.cmpi eq, %c0_i32, %c0_i32 : i32\n")
+        red_ir, red_flags = "  scf.yield %flag_sel : i32", ""
+        if OCC_DEPTH:
+            red_ir = f"""  // reduced depth: the (s x {OCC_DEPTH + 1} tokens, s spans) shape instead of the anchors, unless past ctx_max
+  %d2_at = index.constant {GATE2_TABLE} : offset
+  %d2_view = buffer.view %control_state[%d2_at] : buffer -> view<{GATE_SLOTS}xi32>
+  %d2_raw = view.load %d2_view[%gate_slot] : view<{GATE_SLOTS}xi32> -> i32
+  %d2_shape = scf.select %few_spans, %d2_raw, %c0_i32 : i32
+  %d2_nctx = scf.select %ctx_over, %c0_i32, %d2_shape : i32
+  %d2_occ = scalar.andi %all_spec, %occupied : i1
+  %d2_val = scf.select %d2_occ, %d2_nctx, %c0_i32 : i32
+  %d2_use = scalar.cmpi ne, %d2_val, %c0_i32 : i32
+  %flag_out = scf.select %d2_use, %d2_val, %flag_sel : i32
+  scf.yield %flag_out : i32"""
+            red_flags = f"""  // the flag's stage field: non-zero = anchors only (the gated verify stage), zero = a reduced epoch
+  %fv_stage = scalar.shrui %flag_value, %c8_i32 : i32
+  %fv_has_stage = scalar.cmpi ne, %fv_stage, %c0_i32 : i32
+  %anchors = scalar.andi %gate, %fv_has_stage : i1
+  %fv_no_stage = scalar.cmpi eq, %fv_stage, %c0_i32 : i32
+  %reduced = scalar.andi %gate, %fv_no_stage : i1
+  %red_width = scalar.constant {OCC_DEPTH + 1} : i32
+  %false_gate = scalar.constant false : i1
+"""
         gate_pre = f"""  // occupancy / context gate: all spans speculative and at least {OCC_MIN} of them -> verify the anchors only
   %c1_i32 = scalar.constant 1 : i32
 {try_ir}  %flag_value = scf.if %try -> (i32) {{
@@ -400,12 +445,12 @@ def patch_control(text, cfg, draft):
   %g1 = scalar.andi %all_spec, %g0 : i1
   %gate_in = scalar.andi %g1, %has_shape : i1
   %flag_sel = scf.select %gate_in, %gate_shape, %c0_i32 : i32
-  scf.yield %flag_sel : i32
+{red_ir}
   }} else {{
   scf.yield %c0_i32 : i32
   }}
   %gate = scalar.cmpi ne, %flag_value, %c0_i32 : i32
-  %flag_at = index.constant {GATE_FLAG} : offset
+{red_flags}  %flag_at = index.constant {GATE_FLAG} : offset
   %flag_view = buffer.view %control_state[%flag_at] : buffer -> view<1xi32>
   view.store %flag_value, %flag_view[0] : i32, view<1xi32>
 """
@@ -429,10 +474,24 @@ def patch_control(text, cfg, draft):
               "    scf.if %gate {\n      view.store %length, %device[%s, 0] : i32, view<[%spans]x9xi32>\n    }\n")
         L2 = ("    %length32_host = view.load %requests[%sr, 0] : view<[%plan_extent]x9xi32> -> i32\n"
               "    %length32 = scf.select %gate, %c1_i32, %length32_host : i32\n")
+        if OCC_DEPTH:   # a reduced epoch: speculative spans verify min(length, D + 1) tokens; anchor-only epochs 1
+            L1 = ("    %length_host = view.load %requests[%sr, 0] : view<[%plan_extent]x9xi32> -> i32\n"
+                  "    %length_red = scalar.minui %length_host, %red_width : i32\n"
+                  "    %length_g = scf.select %reduced, %length_red, %length_host : i32\n"
+                  "    %length = scf.select %anchors, %c1_i32, %length_g : i32\n"
+                  "    scf.if %gate {\n      view.store %length, %device[%s, 0] : i32, view<[%spans]x9xi32>\n    }\n")
+            L2 = ("    %length32_host = view.load %requests[%sr, 0] : view<[%plan_extent]x9xi32> -> i32\n"
+                  "    %length32_red = scalar.minui %length32_host, %red_width : i32\n"
+                  "    %length32_g = scf.select %reduced, %length32_red, %length32_host : i32\n"
+                  "    %length32 = scf.select %anchors, %c1_i32, %length32_g : i32\n")
         propose_flag, eff = "propose_on", "eff_index"
         vstage_pick = "scf.select %gated, %gated_stage, %vstage_table : i32"
+        if OCC_DEPTH:
+            vstage_pick = "scf.select %anchor_epoch, %gated_stage, %vstage_table : i32"
         # an anchor-only span is an ordinary known span for the verifier (no speculative flag bit, no credit, no replay)
         mark_ir = "    %not_gate = scalar.cmpi eq, %flag_value, %c0_i32 : i32\n    %mark_spec = scalar.andi %speculative, %not_gate : i1\n"
+        if OCC_DEPTH:   # a reduced span stays speculative (verified, replayed); only anchor-only spans become known spans
+            mark_ir = "    %mark_spec = scf.select %anchors, %false_gate, %speculative : i1\n"
         gate_epoch = f"""  %flag_at = index.constant {GATE_FLAG} : offset
   %flag_view = buffer.view %control_state[%flag_at] : buffer -> view<1xi32>
   %flag = view.load %flag_view[0] : view<1xi32> -> i32
@@ -447,8 +506,15 @@ def patch_control(text, cfg, draft):
   %flag_shape = index.cast %flag_b : i32 to index
   %eff_index = scf.select %gated, %flag_shape, %shape_index : index
   %ungated = scalar.cmpi eq, %flag, %c0 : i32
-  %propose_on = scalar.andi %propose, %ungated : i1
-"""
+""" + ("""  // a reduced epoch (stage field 0): the ordinary verify stage of its shape, with proposals
+  %reduced_e = scalar.cmpi eq, %gated_stage, %c0 : i32
+  %red_on = scalar.andi %gated, %reduced_e : i1
+  %stage_nz = scalar.cmpi ne, %gated_stage, %c0 : i32
+  %anchor_epoch = scalar.andi %gated, %stage_nz : i1
+  %drafts_on = scalar.ori %ungated, %red_on : i1
+  %propose_on = scalar.andi %propose, %drafts_on : i1
+""" if OCC_DEPTH else """  %propose_on = scalar.andi %propose, %ungated : i1
+""")
         if WARM_CTX_SKIP:
             gate_epoch += f"""  %skip_at = index.constant {WARM_SKIP} : offset
   %skip_view = buffer.view %control_state[%skip_at] : buffer -> view<1xi32>

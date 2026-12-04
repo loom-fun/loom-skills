@@ -81,6 +81,8 @@ prefilled 2k tokens at ~3,500 tok/s but a 261k prompt at ~400 tok/s before any
 optimization. Levers, cheapest first: a larger prefill chunk (`build.py --prefill 4096`),
 flash2 at head_dim 256 in two 128-wide passes instead of reloading Q, and a chunked
 parallel scan for gated delta-net layers.
+Image input (a vision port): `vision_roofline.py MMPROJ --text MODEL.gguf --cfg cfg.json` gives the image TTFT floor per
+vision-gate image (encoder + projector + the prompt's prefill); see the loom-kb `arch/vision/porting.md` note.
 The script prints the bytes read per decode token, broken down by kind, so you can
 see where decode time must go:
 - head;
