@@ -7706,7 +7706,15 @@ if __name__ == "__main__":
         text = seg_attention(text)
     SRC_PREP = {n: t for n, t in TENS.items() if t.get("prep") and f'"{n}"' in text}   # safetensors: the small tensors the programs read, converted at load (hf_names/*.json "prep")
     MB_USED = {n: e for n, e in MBLK_PREP.items() if f'"{n}"' in text}   # MTP_BLOCK_PREP: the NextN block's matrices the programs read
-    if SRC_PREP or MB_USED or VHEAD_PREP or PHEAD_MAIN:
+    # choice decode.head.screen (head_screen.py): an F16 GGUF head's greedy argmax through a load-time Q8_0 copy plus an exact
+    # refinement of the rows that can still win; the copy is a new key the main weight policy prepares from the head
+    HSCREEN = None
+    if os.environ.get("HEAD_SCREEN", "0") == "1":
+        _hn = "output.weight" if "output.weight" in TENS else "token_embd.weight"
+        assert src_fmt(_hn) == "f16" and not VHEAD_PREP and not _SC and H % 32 == 0 and H <= 1024 and _LS == 1.0, \
+            "HEAD_SCREEN: an F16 head of hidden <= 1024 without softcap / logit scale"
+        HSCREEN = (_hn, V * H // 32 * 34)
+    if SRC_PREP or MB_USED or VHEAD_PREP or PHEAD_MAIN or HSCREEN:
         import prep_weights
         entries = {t["hf"]: ("bf16e", "f32_" + t["prep"]["op"], int(math.prod(t["shape"]))) for t in SRC_PREP.values()}
         assert all(t["prep"]["src"] == "bf16" for t in SRC_PREP.values()), "prepared tensors are bf16 in the checkpoint"
@@ -7717,13 +7725,17 @@ if __name__ == "__main__":
             _ve, _vs = prep_weights.piece_entries(VHEAD_PREP, _hk, V, V, V, H, HEAD_PIECE_ROWS, _hk + "#v")
             entries.update(_ve)
             HEAD_PIECES.append(("%weights", _hk, _hk + "#v", _vs, VHEAD_PREP, "", V))
+        if HSCREEN:   # the screen's Q8_0 copy: every row of the F16 head, read through an explicit source key
+            import head_screen
+            entries[HSCREEN[0] + head_screen.SCREEN_KEY_SUFFIX] = ("f16", "q8_0", V * H // 32, (V * H * 2, V * H // 32, 0, 0, 0, 0, HSCREEN[0]))
         _lib = prep_weights.library({e[:2] for e in entries.values()}, have=text)   # the converters (their stage programs are roots of the weight policy)
         if "config.decl @llm.prep_blocks" in text and "config.decl @llm.prep_blocks" in _lib:   # the proposal head's converters (spec_kernels) declared the shared configs already
             _lib = _lib.replace("config.decl @llm.prep_blocks : i64\n\nconfig.decl @llm.prep_input : i64\n\n", "", 1)
         text += "\n" + _lib
         open(os.path.join(out_dir, "weights.loom"), "w", newline="\n").write(
             prep_weights.policy(entries, "the safetensors checkpoint's bf16 norms, A_log, dt_bias and conv1d" + (" and the MTP block's matrices" if MB_USED else "")
-                                + (" and the verified head's Q8_0 copy" if VHEAD_PREP else "") + (" and the proposal head's Q4_0 pieces" if PHEAD_MAIN else "")))
+                                + (" and the verified head's Q8_0 copy" if VHEAD_PREP else "") + (" and the proposal head's Q4_0 pieces" if PHEAD_MAIN else "")
+                                + (" and the head screen's Q8_0 copy" if HSCREEN else "")))
     text = hf_rename(text)
     if HEAD_PIECES:   # heads read as several prepared tensors (draft.propose.head_pieces, decode.head.verify): one launch per piece
         _pk = []
@@ -7738,6 +7750,12 @@ if __name__ == "__main__":
             V, CHUNKS = _V, _CH
             _pk.append(f"// head pieces: {_prefix} rows={_rows} piece={_sizes[0]} n={len(_sizes)} fmt={_pfmt} suffix={_suf} on {_root}\n")
         text += "\n" + "".join(_pk)
+    if HSCREEN:   # choice decode.head.screen: every F16 head dispatch over %weights -> screen + threshold + refine
+        text, _nhs = head_screen.rewrite(text, HSCREEN[0], HSCREEN[1])
+        assert _nhs, "HEAD_SCREEN: no head dispatch rewritten"
+        _first = text.index("command.def ")
+        text = text[:_first] + head_screen.kernels(V, H, CHUNKS, NW=int(os.environ.get("HEAD_WAVE_ROWS", "8") or 8)) + "\n" + text[_first:]
+        print("head screen: dispatches", _nhs)
     if os.environ.get("GEMM_PRUNE", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice prefill.gemm.prune
         text, _pruned = prune_gemm(text)
         print("pruned unlaunched GEMM kernels:", _pruned)

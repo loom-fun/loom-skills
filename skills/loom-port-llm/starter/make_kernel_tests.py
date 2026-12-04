@@ -749,6 +749,52 @@ if not (HEAD_Q8 or VHEAD) and 'export("g_head_mv_t4")' in (_pkg_llm_text() or ""
   check.return
 }}
 """)
+if not (HEAD_Q8 or VHEAD) and 'export("g_head_scr_t4")' in (_pkg_llm_text() or ""):
+    # decode.head.screen (head_screen.py): screen over g_prep_f16_q8_0's copy + threshold + exact refine, then g_head_select,
+    # against g_head_mv / g_head_mv_t4 + g_head_select over the same spans: the same tokens (greedy spans read the refined
+    # partials). In the mixed case span 2 is sampled ("full": its logits are the exact rows) and draws the same token; with
+    # every span sampled the logits equal the plain kernel's bit for bit.
+    S = 4
+    QB = cfg["vocab"] * H // 32
+    save("hsc_h", np.random.default_rng(4747).standard_normal((S, H)).astype(np.float32))
+    ht = f"tensor<{S}x{H}xf32>"
+    for case, sampled in (("head_screen", ()), ("head_screen_mixed", (2,)), ("head_screen_full", (0, 1, 2, 3))):
+        for spans in ((1, S) if not sampled else (S,)):
+            hm = np.zeros(4 + 9 * spans, np.int32); hm[0] = spans; hm[1] = cfg["eos_id"]
+            for j in range(spans):
+                b = 4 + 9 * j
+                hm[b + 0], hm[b + 1], hm[b + 3], hm[b + 4], hm[b + 6] = 1, 50 + j, j, j, 1
+                if j in sampled:
+                    hm[b + 2] = np.float32(1.0).view(np.int32); hm[b + 5] = np.float32(1.0).view(np.int32); hm[b + 7] = 40; hm[b + 8] = 7
+            tag = f"{case}_s{spans}"
+            save(tag + "_meta", hm)
+            mt, pt, lt = f"tensor<{hm.size}xi32>", f"tensor<{spans * CH * 2}xi32>", f"tensor<{spans * CH * 128}xf32>"
+            mvk = "g_head_mv" if spans == 1 else "g_head_mv_t4"
+            sck = "g_head_scr" if spans == 1 else "g_head_scr_t4"
+            run = lambda k, sfx, extra, ety: (f"  %p{sfx} = check.generate.fill value(0) : {pt}\n  %l{sfx} = check.generate.fill value(0.0) : {lt}\n"
+                                              f"  %o{sfx} = check.generate.fill value(0) : tensor<{spans}xi32>\n"
+                                              f"  kernel.launch @{k}[%spans](%spans, %t, %meta, %h, %w{extra}, %p{sfx}, %l{sfx}) : [index](index, index, {mt}, {ht}, {hwt}{ety}, {pt}, {lt})\n")
+            sel = lambda sfx: (f"  kernel.launch @g_head_topk[%spans](%spans, %meta, %l{sfx}, %p{sfx}) : [index](index, {mt}, {lt}, {pt})\n" if CH >= 64 else "") + \
+                f"  kernel.launch @g_head_select[%spans](%spans, %meta, %p{sfx}, %l{sfx}, %o{sfx}) : [index](index, {mt}, {pt}, {lt}, tensor<{spans}xi32>)\n"
+            same_row = (f"  check.expect.close actual(%l1) expected(%l0) atol(0.0) rtol(0.0) nan(different) : {lt}\n"
+                        if len(sampled) == spans else "")
+            cases.append(f"""check.case public @{tag} {{
+  %spans = check.literal value({spans}) : index
+  %t = check.literal value({S}) : index
+  %meta = check.file.read.npy path("{tag}_meta.npy") : {mt}
+  %h = check.file.read.npy path("hsc_h.npy") : {ht}
+  %w = check.file.read.npy path("hd_w.npy") : {hwt}
+  %qb = check.literal value({QB}) : index
+  %qo = check.literal value(0) : i64
+  %ws = check.generate.fill value(0) : tensor<{QB * 34}xi8>
+  kernel.launch @g_prep_f16_q8_0[%qb](%qb, %qo, %ws, %w) : [index](index, i64, tensor<{QB * 34}xi8>, {hwt})
+  %thr = check.generate.fill value(0) : tensor<32768xi8>
+""" + run(mvk, "0", "", "") + sel("0") + run(sck, "1", ", %ws", f", tensor<{QB * 34}xi8>") + f"""  kernel.launch @g_head_thr[%spans](%spans, %meta, %p1, %thr) : [index](index, {mt}, {pt}, tensor<32768xi8>)
+  kernel.launch @g_head_ref[%spans](%spans, %t, %meta, %h, %w, %thr, %p1, %l1) : [index](index, index, {mt}, {ht}, {hwt}, tensor<32768xi8>, {pt}, {lt})
+""" + same_row + sel("1") + f"""  check.expect.equal actual(%o1) expected(%o0) : tensor<{spans}xi32>
+  check.return
+}}
+""")
 # 3a''' sampled token selection (loom-skills#1794): g_head_topk's per-slice lists merged by g_head_select must pick the k
 # candidates of the old whole-row scans, (value desc, index asc) with heavy ties and both zero signs, then temperature, top_p
 # and the seeded draw; a greedy span reads its partials, an unselected span writes nothing. A seed whose draw lands near a

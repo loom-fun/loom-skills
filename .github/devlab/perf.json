@@ -1,19 +1,19 @@
 {
- "_comment": "exp (do not merge): decode lane r2 round 1: drafted-decode profile of the card, depth sweep, c4 occupancy gate off",
- "card": "loom-fun/openbmb-MiniCPM-V-4.7-1B-F16-loom@5f4e8ff65ee5a869e69b56d6cb303036216d2d47",
+ "_comment": "exp (do not merge): decode lane r2 round 2: exact Q8-screened head (HEAD_SCREEN) at depth 2 and 3 vs the card and a branch rebuild",
+ "card": "loom-fun/openbmb-MiniCPM-V-4.7-1B-F16-loom@5f4e8ff6",
  "memory_bytes": 21000000000,
  "kit": null,
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "mcv47dec-r1",
+   "name": "mcv47dec-r2",
    "repeat_rows": 3,
    "variants": [
     {
      "name": "card"
     },
     {
-     "name": "d3",
+     "name": "base",
      "build": {},
      "build_args": [
       "--draft",
@@ -21,25 +21,13 @@
       "--drafter",
       "{hf:openbmb/MiniCPM-V-4.7-1B-gguf/dspark-MiniCPM-V-4_7-1B-F16.gguf}",
       "--draft-depth",
-      "3"
+      "2"
      ]
     },
     {
-     "name": "d4",
-     "build": {},
-     "build_args": [
-      "--draft",
-      "dflash",
-      "--drafter",
-      "{hf:openbmb/MiniCPM-V-4.7-1B-gguf/dspark-MiniCPM-V-4_7-1B-F16.gguf}",
-      "--draft-depth",
-      "4"
-     ]
-    },
-    {
-     "name": "occ0",
+     "name": "hs",
      "build": {
-      "SPEC_OCC_MIN": "0"
+      "HEAD_SCREEN": "1"
      },
      "build_args": [
       "--draft",
@@ -51,9 +39,9 @@
      ]
     },
     {
-     "name": "occ0d1",
+     "name": "hsd3",
      "build": {
-      "SPEC_OCC_MIN": "0"
+      "HEAD_SCREEN": "1"
      },
      "build_args": [
       "--draft",
@@ -61,32 +49,34 @@
       "--drafter",
       "{hf:openbmb/MiniCPM-V-4.7-1B-gguf/dspark-MiniCPM-V-4_7-1B-F16.gguf}",
       "--draft-depth",
-      "1"
+      "3"
      ]
     }
    ],
    "steps": [
-    "profile:card:dec,dec2k",
+    "profile:hs:dec,dec2k",
     "perf:card:1",
-    "perf:d3:1",
-    "perf:d4:1",
-    "perf:d4:1",
-    "perf:d3:1",
+    "perf:base:1",
+    "perf:hs:1",
+    "perf:hsd3:1",
+    "perf:hsd3:1",
+    "perf:hs:1",
+    "perf:base:1",
     "perf:card:1",
     "perf:card:1",
-    "perf:d3:1",
-    "perf:d4:1",
-    "perf:d4:1",
-    "perf:d3:1",
+    "perf:base:1",
+    "perf:hs:1",
+    "perf:hsd3:1",
+    "perf:hsd3:1",
+    "perf:hs:1",
+    "perf:base:1",
     "perf:card:1",
     "c4:card",
-    "c4:occ0",
-    "c4:occ0d1",
-    "c4:occ0d1",
-    "c4:occ0",
+    "c4:hs",
+    "c4:hs",
     "c4:card",
     "perf:card:1:long",
-    "perf:d3:1:long"
+    "perf:hs:1:long"
    ]
   }
  ]
