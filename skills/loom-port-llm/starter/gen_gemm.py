@@ -1912,7 +1912,7 @@ def gemm_m256_variant(fmt, mode, fmt2=None):
     if fmt == "f16" and F16_NATIVE and fmt2 is None:   # choice prefill.gemm.f16_m256 (gfx11): the F16 staging / K-step designs
         import gen_gemm_f16 as _f16
         if _f16.spec():
-            return _f16.gemm_f16_m256(mode, *_f16.spec())
+            return _f16.variant(mode)
     import gen_gemm_xg as _xg
     if _xg.xg_mode() and fmt in _xg.xg_fmts():   # choice prefill.gemm.m256_xg (gfx11): activations straight into A fragments
         return _xg.gemm_xg(fmt, mode, fmt2)
