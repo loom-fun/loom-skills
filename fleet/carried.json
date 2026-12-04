@@ -1,7 +1,6 @@
 {
  "_comment": "Published packages an SDK uplift carries instead of rebuilding (fleet/uplift_qualify.py carried): their programs come from a kit that is not in this repo, so no checkout can regenerate them. The candidate is the published package on the new SDK with that version's mechanical program migration (skills/loom-migrate/versions); no variant has generated kernel tests, and the gates render with renderers/<call_format>. A package rebuilt from this repo never belongs here, whatever its generator stamp says.",
  "models": {
-  "unsloth-Inkling-2-Mini-loom": "Hand-written inkling2_loop kit (gen_inkling2.py, gen_ink_flash2.py, draft/gen_dspark.py; skills/loom-kb/arch/llm/moe/inkling2/README.md), not in loom-port-llm.",
-  "Qwen-Qwen4-35B-A3B-loom": "Built outside loom-skills by a forked starter (llm_config.json generator.skills_commit unknown; hc/ple/ggml_prep blocks on a qwen35moe base): the qwen4exp family generator (starter/qwen4exp) covers only the Qwen3.8-Flash-Next geometry, so no checkout can regenerate this 40-layer, 2048-wide, 256-expert sibling yet."
+  "unsloth-Inkling-2-Mini-loom": "Hand-written inkling2_loop kit (gen_inkling2.py, gen_ink_flash2.py, draft/gen_dspark.py; skills/loom-kb/arch/llm/moe/inkling2/README.md), not in loom-port-llm."
  }
 }
