@@ -1040,7 +1040,7 @@ if gate_kind:
 blocks = (ctx + 15) // 16
 orig = np.zeros(10 + blocks, np.int32); orig[8] = 40; orig[10:] = np.arange(blocks)  # record: map origin 40; identity page map
 info = np.zeros((t, 4), np.int32); info[:, 1] = pos; info[:, 2] = 1
-S = attn_rules.DEC_SPLITS
+S = 64
 for n, a in [("a_q", q.reshape(t, -1)), ("a_k", k.reshape(t, -1)), ("a_v", v.reshape(t, -1)), ("a_g", gate.reshape(t, -1)),
              ("a_qg", np.stack([q, gate], 2).reshape(t, -1)), ("a_gh", gh), ("a_qkv", np.concatenate([q, k, v], 1).reshape(t, -1)), ("a_info", info), ("a_orig", orig), ("a_sinks", sinks.astype(np.float32)), ("a_o", att.reshape(t, -1).astype(np.float32))]:
     save(n, a)
@@ -1160,7 +1160,7 @@ def prefill_cont_case(li, p0, t, pad, tag, qscale=1.0):
         save(f"{tag}_{nn}", a)
     print(f"{tag}: layer {li} sliding={sl} rope={rp} p0={p0} t={t} pad={pad} |o| max {np.abs(att).max():.4f} mean {np.abs(att).mean():.5f}")
     QD = QH * D; KD = KVH * D; AR = f"tensor<{2 * ctx * KD}xf16>"; OT = f"tensor<{t}x{QD}xf32>"
-    S = attn_rules.DEC_SPLITS; S16 = 16
+    S = 64; S16 = 16
     gt = f"tensor<{QH}xf32>" if cfg.get("attn_sinks") else OT
     # a gated model's flash2 and combine kernels scale the output by the gate: pass a saturated one so the numpy reference (ungated) holds
     # (the query used to stand in for it, which scaled every element by sigmoid(q): LFM3-1.7B pc_gqa, expected -0.038 vs -0.027)
@@ -1218,6 +1218,9 @@ _seg = bool(_draft.get("kind") and D in (64, 128) and KVH <= 2)   # gen_llm.seg_
 _gqa = attn_rules.gqa(bool(_draft.get("kind")), _seg, D) and attn_rules.paged(attn_rules.UNROLL) and attn_rules.butterfly(attn_rules.UNROLL)
 if _gqa and D in (64, 128) and os.environ.get("PREFILL_CONT", "1") != "0":
     prefill_cont_case(A0, attn_rules.ATTN_GQA_FROM + 200, 16, 0, "pc_gqa")
+# choice decode.attn.kv_once.d256_nodraft (gen_llm.gqa_d256_nodraft): the head_dim-256 K/V-once body of a non-drafting package
+_gqa_nd = (D == 256 and not _draft.get("kind") and attn_rules.ATTN_GQA and os.environ.get("ATTN_GQA_D256_ND", "0") == "1"
+           and attn_rules.paged(attn_rules.UNROLL) and attn_rules.butterfly(attn_rules.UNROLL))
 if cfg.get("attn_sinks") and os.environ.get("PREFILL_CONT", "1") != "0":
     _sl = cfg.get("sliding_layers") or []
     _ns = [i for i in range(cfg["layers"]) if i not in set(_sl) and i not in set(cfg.get("recurrent_layers", []))]
@@ -1264,7 +1267,7 @@ def seg_case(li):
     for nn, a in [("q", q.reshape(t, -1)), ("info", info), ("orig", orig), ("arena", kv_arena(arena)), ("o", att.reshape(t, -1).astype(np.float32))]:
         save(f"{tag}_{nn}", a)
     print(f"{tag}: {t} tokens in {R} rows (span {TS}), positions {SEG_MIN - 3}..{SEG_MIN + 100}")
-    QD, S = QH * D, attn_rules.DEC_SPLITS
+    QD, S = QH * D, 64
     OT, IT, RT, AR = f"tensor<{t}x{QD}xf32>", f"tensor<{t}x4xi32>", f"tensor<{len(orig)}xi32>", f"tensor<{2 * pool * KVH * D}xf16>"
     PA, PM = f"tensor<{t * QH * S * D}xf32>", f"tensor<{t * QH * S * 2}xf32>"
     cases.append(f"""check.case public @{tag} {{
@@ -2611,7 +2614,7 @@ def attention_span_case(tag, sliding, p0=None, t=None):
                  ("sinks", sinks if sinks is not None else np.zeros(QH, np.float32)),
                  ("arena", kv_arena(np.concatenate([kvk.reshape(-1), kvv.reshape(-1)]))), ("o", att.reshape(t, -1).astype(np.float32))]:
         save(f"{tag}_{n}", a)
-    S = attn_rules.DEC_SPLITS
+    S = 64
     gv, gt = ("%sinks", f"tensor<{QH}xf32>") if sinks is not None else ("%g" if gate_kind else "%q", f"tensor<{t}x{QD}xf32>")
     cases.append(f"""check.case public @{tag} {{
   %t = check.literal value({t}) : index
@@ -2639,6 +2642,10 @@ def attention_span_case(tag, sliding, p0=None, t=None):
 
 if _gqa:   # a run of 6 tokens that crosses ATTN_GQA_FROM (the first token's visible keys are below it): per-head body, then the K/V-once body
     attention_span_case("attention_gqa", False, attn_rules.ATTN_GQA_FROM - 2, 6)
+elif _gqa_nd:   # the same run for decode.attn.kv_once.d256_nodraft, from its own generator (the shared rng's sequence is unchanged)
+    _rng_shared, rng = rng, np.random.default_rng(31)
+    attention_span_case("attention_gqa", False, attn_rules.ATTN_GQA_FROM - 2, 6)
+    rng = _rng_shared
 if attn_rules.multi_token(attn_rules.UNROLL, KVH):   # the condition gen_llm.py emits the multi-token path on
     attention_span_case("attention_span", False)
     if cfg.get("sliding_layers") and cfg.get("sliding_window"):
@@ -3306,7 +3313,7 @@ kernel.def export("test_copy_rows") @test_copy_rows(%rows: index) {
                 save(f"fi_ref{sliding}_{start}", ref.reshape(n, QD).astype(np.float32))
             for nm, arr in (("info", info), ("q", q.reshape(t, QD)), ("g", g.reshape(t, QD))):
                 save(f"fi_{nm}{sliding}_{start}_{k}", arr)
-            OT = f"tensor<{t}x{QD}xf32>"; IT = f"tensor<{t}x4xi32>"; XT = f"tensor<{n}x{QD}xf32>"; PT = f"tensor<{t * QH * attn_rules.DEC_SPLITS * D}xf32>"; MT = f"tensor<{t * QH * attn_rules.DEC_SPLITS * 2}xf32>"
+            OT = f"tensor<{t}x{QD}xf32>"; IT = f"tensor<{t}x4xi32>"; XT = f"tensor<{n}x{QD}xf32>"; PT = f"tensor<{t * QH * 64 * D}xf32>"; MT = f"tensor<{t * QH * 64 * 2}xf32>"
             text += f"""  %t{k} = check.literal value({t}) : index
   %skip{k} = check.literal value({a}) : index
   %q{k} = check.file.read.npy path("fi_q{sliding}_{start}_{k}.npy") : {OT}
@@ -3354,7 +3361,7 @@ kernel.def export("test_copy_rows") @test_copy_rows(%rows: index) {
                 at[i] = off; q[off:off + lens[i]], g[off:off + lens[i]] = qs[i], gs[i]; off += lens[i]
             for nm, arr in (("info", info), ("q", q.reshape(t, QD)), ("g", g.reshape(t, QD))):
                 save(f"fo_{nm}{sliding}_{k}", arr)
-            OT = f"tensor<{t}x{QD}xf32>"; IT = f"tensor<{t}x4xi32>"; PT = f"tensor<{t * QH * attn_rules.DEC_SPLITS * D}xf32>"; MT = f"tensor<{t * QH * attn_rules.DEC_SPLITS * 2}xf32>"
+            OT = f"tensor<{t}x{QD}xf32>"; IT = f"tensor<{t}x4xi32>"; PT = f"tensor<{t * QH * 64 * D}xf32>"; MT = f"tensor<{t * QH * 64 * 2}xf32>"
             text += f"""  %t{k} = check.literal value({t}) : index
   %q{k} = check.file.read.npy path("fo_q{sliding}_{k}.npy") : {OT}
   %g{k} = check.file.read.npy path("fo_g{sliding}_{k}.npy") : {OT}
@@ -3414,7 +3421,7 @@ kernel.def export("test_copy_rows") @test_copy_rows(%rows: index) {
             q[:hi - lo], g[:hi - lo] = x_q[lo:hi], x_g[lo:hi]
             for nm, arr in (("info", info), ("q", q.reshape(t, QD)), ("g", g.reshape(t, QD))):
                 save(f"fc_{nm}{sliding}_{cut}_{k}", arr)
-            OT = f"tensor<{t}x{QD}xf32>"; IT = f"tensor<{t}x4xi32>"; PT = f"tensor<{t * QH * attn_rules.DEC_SPLITS * D}xf32>"; MT = f"tensor<{t * QH * attn_rules.DEC_SPLITS * 2}xf32>"
+            OT = f"tensor<{t}x{QD}xf32>"; IT = f"tensor<{t}x4xi32>"; PT = f"tensor<{t * QH * 64 * D}xf32>"; MT = f"tensor<{t * QH * 64 * 2}xf32>"
             text += f"""  %t{k} = check.literal value({t}) : index
   %q{k} = check.file.read.npy path("fc_q{sliding}_{cut}_{k}.npy") : {OT}
   %g{k} = check.file.read.npy path("fc_g{sliding}_{cut}_{k}.npy") : {OT}
@@ -3464,7 +3471,7 @@ kernel.def export("test_copy_rows") @test_copy_rows(%rows: index) {
         q[:n] = (rng.standard_normal((n, QH, D)) * 2.5).astype(np.float32); g[:n] = rng.standard_normal((n, QH, D)).astype(np.float32)
         for nm, arr in (("info", info), ("q", q.reshape(t, QD)), ("g", g.reshape(t, QD))):
             save(f"fm_{nm}_{tag}", arr)
-        OT = f"tensor<{t}x{QD}xf32>"; IT = f"tensor<{t}x4xi32>"; PT = f"tensor<{t * QH * attn_rules.DEC_SPLITS * D}xf32>"; MT = f"tensor<{t * QH * attn_rules.DEC_SPLITS * 2}xf32>"; XT = f"tensor<{cmp_n}x{QD}xf32>"
+        OT = f"tensor<{t}x{QD}xf32>"; IT = f"tensor<{t}x4xi32>"; PT = f"tensor<{t * QH * 64 * D}xf32>"; MT = f"tensor<{t * QH * 64 * 2}xf32>"; XT = f"tensor<{cmp_n}x{QD}xf32>"
         text = ""
         for k in (0, 1):
             text += f"""  %q{k} = check.file.read.npy path("fm_q_{tag}.npy") : {OT}
@@ -4149,7 +4156,7 @@ if True:   # coverage: a case for every kernel the package launches
             print(f"coverage: no {_m['fmt']} tensor with K={_m['K']} maps to {_k}")
     _catrng = np.random.default_rng(23)   # its own generator: the other cases keep their inputs
     for _k in sorted(pkg_launched() - cases_launched()):
-        # mv_cat.py (decode.mv.cat): the row-concatenated twin <matvec>_c<n0>_<n1>... equals the matvec launched once per projection,
+        # mv_rows.cat_fuse (decode.mv.cat): the row-concatenated twin <matvec>_c<n0>_<n1>... equals the matvec launched once per projection,
         # bit for bit (the first rows of model tensors of the format and K as the projections' weights; 1 token, or 3 for _t4)
         _cm = re.fullmatch(r"(g_mv_\w+?)_c(\d+(?:_\d+)+)", _k)
         _m = _cm and MV_NAME.match(_cm.group(1))

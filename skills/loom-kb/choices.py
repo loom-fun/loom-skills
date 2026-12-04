@@ -238,24 +238,19 @@ CHOICE("decode.attn.segment.max_tokens", "int", None, "SEG_TS_MAX", rows=["decod
        doc="Longest segment (tokens read together); unset: 3 at head_dim 128, else 64.")
 CHOICE("decode.attn.kv_once.d256_nodraft", "bool", False, "ATTN_GQA_D256_ND", rows=["decode_32k", "decode_2k"], kernels=["g_attention_split"],
        from_pr="minicpmv47-opt",
-       doc="head_dim 256 carries the K/V-once body in non-drafting packages too (attn_rules.gqa; before it only drafting packages did, "
+       doc="head_dim 256 carries the K/V-once body in non-drafting packages too (gen_llm.gqa_d256_nodraft; attn_rules.gqa gives it drafting packages only, "
            "so decode.attn.kv_once.block_keys / from_keys were no-ops there). MiniCPM-V 4.7 1B (2 KV heads, G=4) decode_32k "
            "+3.2 % at 8 keys per block, +5.2 % at 4 (run 47296087674).")
-CHOICE("decode.attn.splits", "int", 64, "ATTN_SPLITS", from_pr="minicpmv47-opt",
-       doc="Cap on the decode split kernel's key splits per query head (partials buffers sized to it). 128 on MiniCPM-V 4.7 1B: "
-           "decode_32k -1.5 % (run 47296087674).", **_DA)
-CHOICE("decode.attn.split_keys", "int", 32, "ATTN_SPLIT_KEYS", from_pr="minicpmv47-opt", experiment=True,
-       doc="Fewest keys per decode split (the split count is visible keys / this, capped by decode.attn.splits).", **_DA)
 CHOICE("decode.attn.kv_prefetch", "int", 0, "ATTN_KV_PF", rows=["decode_32k", "decode_2k"], kernels=["g_attention_split"],
        from_pr="minicpmv47-opt",
        doc="Paged decode split kernel: 1 computes the next block's KV page offset one block ahead (a loop-carried value, the page "
            "lookup off the load chain); 2 also loads the per-head body's next K / V rows one block ahead (gen_llm.kv_prefetch). "
            "Same arithmetic. MiniCPM-V 4.7 1B decode_32k: 1 +2.3 % alone, +5.2 % vs +3.2 % with the K/V-once body (run "
-           "47296087674); 2 +2.4 % (run 47297231466), 176 VGPRs.")
+           "47296087674); 2 +2.4 % (run 47297231466), 176 VGPRs. (A 128-split cap instead of 64: decode_32k -1.5 %, with 1: -4.8 %, run 47296087674.)")
 CHOICE("decode.attn.rope_qg", "bool", False, "ROPE_QG_DEC", kernels=["g_qk_rope_store*", "g_split_qgate"], rows=ROWS_DECODE + ROWS_STREAMS,
        from_pr="minicpmv47-opt",
        doc="Gated attention with a fused q|gate projection: in the non-GEMM epochs only, the norm + RoPE kernel reads the query heads "
-           "from the q|gate matvec rows and copies the gate half (g_qk_rope_store_qg, rope_qg.fuse_decode), so the decode "
+           "from the q|gate matvec rows and copies the gate half (g_qk_rope_store_qg: rope_qg.fuse as a post-pass), so the decode "
            "g_split_qgate disappears. Unlike prefill.attn.rope_qg it applies after the GEMM-epoch rewrites and so combines with "
            "prefill.fuse.qg_split.")
 
@@ -278,7 +273,7 @@ CHOICE("decode.head.wave_rows_u", "int", 4, "HEAD_WAVE_U", kernels=["g_head_mv*"
 CHOICE("decode.mv.adapt", "bool", True, "MV_ADAPT", doc="Halve R while a matvec grid is under-filled (False: R=16).", **_MV)
 CHOICE("decode.mv.cat", "bool", False, "MV_CAT", from_pr="minicpmv47-opt",
        doc="A layer's 1-token and 2..63-token matvec launches with the same kernel and input (GDN in_proj qkv | z | alpha | beta, "
-           "attention q | k | v) become one launch of a row-concatenated twin (mv_cat.py; same body per row, bit-identical). "
+           "attention q | k | v) become one launch of a row-concatenated twin (mv_rows.cat_fuse; same body per row, bit-identical). "
            "MiniCPM-V 4.7 1B: 108 launches / token fewer, GDN projections 1.685 -> 1.318 + 0.277 ms/token incl. attention "
            "(16-row alpha / beta grids no longer latency-bound), decode +1.1 % (run 47296087674).", **_MV)
 CHOICE("decode.gdn.fuse", "str", "0", "GDN_DEC_FUSE", kernels=["g_gdn_conv", "g_gdn_conv_commit", "g_gdn_qk_norm_s", "g_gdn_recurrence"],
