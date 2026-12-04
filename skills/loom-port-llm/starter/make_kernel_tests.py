@@ -576,8 +576,9 @@ cases.append(f"""check.case public @qk_rope {{
 """)
 # 3''. M-RoPE in a media epoch (metadata word 2 set): the input records carry each token's (t, h, w) in words 4..6 and pair i
 # rotates at llama.cpp's (i)mrope section of i (interleaved, qwen3vl: h if i % 3 == 1 and i < 3 s1, w if i % 3 == 2 and
-# i < 3 s2, else t; contiguous, qwen2vl: t | h | w) -- image tokens, whose three positions differ
-if MR:
+# i < 3 s2, else t; contiguous, qwen2vl: t | h | w) -- image tokens, whose three positions differ. qwen4exp only
+# (gen_qwen4exp.mrope_media_ktest): the other mrope models keep their kernel tests unchanged
+if MR and gen_qwen4exp.mrope_media_ktest(cfg):
     _sec = cfg["mrope"]["sections"]
     _i = np.arange(RD // 2) % sum(_sec)
     if cfg["mrope"].get("interleaved", True):

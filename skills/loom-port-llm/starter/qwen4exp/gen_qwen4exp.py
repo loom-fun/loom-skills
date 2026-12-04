@@ -77,6 +77,12 @@ def applies(cfg):
     return cfg.get("arch") == ARCH and not geometry_misses(cfg)
 
 
+def mrope_media_ktest(cfg):
+    """make_kernel_tests.py's qk_rope_mrope_media case (M-RoPE in a media epoch, image tokens' three positions): qwen4exp
+    only. It was validated on Qwen4-35B-A3B; the other mrope models keep the kernel tests they had."""
+    return cfg.get("arch") == ARCH and bool(cfg.get("mrope"))
+
+
 def generic(cfg):
     """Fills cfg (inspect_gguf.py's, or a published card's llm_config.json) with the qwen4exp keys the generic generator
     reads, all derived from the checkpoint (llama.cpp src/models/qwen4exp.cpp):

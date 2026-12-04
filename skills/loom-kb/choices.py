@@ -973,9 +973,9 @@ CHOICE("memory.ple_stream", "bool", False, "PLE_STREAM", kernels=["g_ple_prep", 
 CHOICE("hc.weights", "str", "q8_0", "HC_WEIGHTS", kits=None, kernels=["g_mv_*", "g_gemm_*"], rows=ROWS_ALL, from_pr="qwen4-35b-support",
        doc="Hyper-connection models (cfg hc, qwen4exp): the format of the prepared mixer matrices (blk.L.hc_*_down / up, the output "
            "and NextN head mixers), converted at load from the GGUF's BF16 (draft/prep_weights.hc_prep_entries). q8_0 or q4_0 (the "
-           "hand-built package's form; prefill.hc.fused_gemm needs it).")
+           "hand-built package's form). prefill.hc.fused_gemm runs in either format.")
 CHOICE("prefill.hc.fused_gemm", "bool", True, "HC_FUSED_GEMM", kernels=["g_hcks_*", "g_hcmx_*"], rows=ROWS_PREFILL, from_pr="qwen4-35b-support",
-       doc="Hyper-connection models with hc.weights q4_0, HC = 4 and whole tiles: the mixer's down projection and the stream "
+       doc="Hyper-connection models with HC = 4 and whole tiles (hc.weights q8_0 or q4_0): the mixer's down projection and the stream "
            "mixing run as fused m256 GEMMs (gen_hc_gemm.py) instead of the generic GEMM chain.")
 CHOICE("memory.workspace_scratch_x", "int", 1, "WORKSPACE_SCRATCH_X", rows=ROWS_PREFILL, from_pr="minicpmv47-opt",
        doc="build.py's workspace estimate (the memory_bytes it prints and the pool it fits): N x the largest program's scratch at "
@@ -1002,8 +1002,8 @@ CHOICE("vision.scale_reuse", "bool", False, "VISION_SCALE_REUSE", **_VK,
 CHOICE("vision.r9700_set", "bool", False, "VISION_R9700_SET", kernels=["vision"], rows=[], from_pr="qwen4-35b-gen",
        doc="A model with its own R9700 program set (build.py OWN_R9700: an n-gram PLE table streamed there, qwen4exp) keeps its image "
            "tower in that set (program/r9700/vision_*, the projector in the chat-r9700 preset) instead of a text-only R9700 preset. "
-           "Its memory must fit the device budget with drafting at the set's context. Qwen4-35B-A3B (DevLab R9700, memory_bytes 33.8e9, drafting): "
-           "images pass at context 4096 (run 47357328610) but the server dies on the third image at context 32768 (run 47366803233): off.")
+           "Its memory must fit the device budget with drafting at the set's context. Qwen4-35B-A3B: on, with vision.r9700_max_tokens 1024 "
+           "(DevLab R9700 run 47404774096: context 32768, drafting, elastic memory_bytes 33.8e9, 4 rows; every full gate passes, vision included).")
 CHOICE("vision.r9700_max_tokens", "int", 0, "VISION_R9700_MAX_TOKENS", kernels=["vision"], rows=[], from_pr="qwen4-35b-gen",
        doc="With vision.r9700_set: the R9700 program set's image token budget (0: the projector family's maximum, 4096 for "
            "qwen3vl_merger). A larger image is resized to the budget, as llama.cpp resizes at its own maximum, and the encoder "
