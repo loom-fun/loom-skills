@@ -151,13 +151,15 @@ pass and the f16 conversion.
 
 Tiles are set by vision.bf16.bm and attention by vision.bf16.fa.
 
-Result on hrx-loom 0.3.0 (run 47374161035): 100 / 100 / 149 ms, 41 / 39 / 42 % of the floor; encoder 59 / 54 / 88 ms.
+Result on hrx-loom 0.3.0 (run 47379188718, the model node's resolution): 100 / 98 / 148 ms, 42 / 39 / 42 % of the floor;
+encoder 57 / 50 / 84 ms. The gfx12 twins pass the kernel cases and the encoder test on the R9700 (34 / 33 / 55 ms there,
+from 42 / 40 / 68).
 
 What is left:
-- The encoder is at 59-61 % of its floor. BF16 GEMMs run at 30-33 TFLOP/s on 256-row tiles and 20-31 on the T/4 rows.
+- The encoder is at 62-64 % of its floor. BF16 GEMMs run at 30-33 TFLOP/s on 256-row tiles and 20-31 on the T/4 rows.
   Flash attention runs at 18 TFLOP/s on T rows and 9 on T/4.
-- About 41 ms per request is not the encoder (text prefill of the prompt, first head, host). Even an encoder at its floor
-  would leave shapes at about 76 ms, 55 % of the floor.
+- 43 / 48 / 64 ms per request is not the encoder (text prefill of the prompt, first head, host). Even an encoder at its
+  floor would leave shapes at about 78 ms, 53 % of the floor.
 
 Pitfall: when the weight row is narrower than K (KW < K), clamp each 16-value half to KW - 16. A 32-value load clamped to
 KW - 32 shifts the last real columns.
