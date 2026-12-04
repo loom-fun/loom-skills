@@ -10,7 +10,7 @@ Checks, on one short prompt with thinking off when the template allows it:
      repetitive greedy completion and reproduce; with --llama, the penalized greedy completion (presence + frequency)
      follows llama.cpp's token for token up to a near tie of the penalized logits (computed from llama.cpp's own top
      log-probs and the window counts), a repeat value the reference reacts to (1.5, 2, 3, 5: the first that changes its
-     text; none = skipped) follows it inside the 64-token window (allowances: a near tie of two unpenalized tokens, or of the penalized log-probs at the divergence) and changes the completion (without --llama: only reproducibility), and with draws, the first-token
+     text; none = skipped) follows it inside the 64-token window (one allowance: a near tie of two unpenalized tokens) and changes the completion (without --llama: only reproducibility), and with draws, the first-token
      distribution under presence + repeat penalties matches llama.cpp's post-sampling probabilities. A vLLM reference
      (safetensors packages) has repeat only: its presence / frequency count generated tokens alone and it samples nothing.
 
@@ -140,45 +140,6 @@ def penalty_checks(a, P, ask, msgs, extra, thinking, greedy):
     return checks
 
 
-def loom_token(P, loom_text, llama_gen, at):
-    """Loom's token at the divergence: the first token of its text after llama.cpp's first `at` tokens, re-encoded (a listed
-    token whose piece only prefixes it is not Loom's); None when Loom's text does not continue that prefix."""
-    head = P.tok.decode(llama_gen[:at], skip_special_tokens=False)
-    rest = loom_text[len(head):] if loom_text.startswith(head) else ""
-    ids = P.ids(rest) if rest else []
-    return ids[0] if ids else None
-
-
-def penalized_tie(a, P, rids, loom_text, llama_gen, at, value):
-    """(gap, pending): logp(llama.cpp's token) - logp(Loom's token) in nats under llama.cpp's penalties at `value`, from one more
-    request (prompt + its first `at` tokens, penalties then temperature 1, post-sampling log-probs), where
-    repeat_penalty's multiplicative effect on either token's logit (inside the window) shows. Loom's token is the first of its
-    text re-encoded at the divergence, one token back when the reference's last agreeing token is only the start of it. gap
-    None when Loom's token is not in the list or the reference gave none; pending True when the answer is deferred
-    (LLAMA_DEFER: the re-run reads it)."""
-    if at > 0:   # a reference token that is only the start of Loom's next token (" " then "apple" against " apple"): the split is one back
-        back = loom_token(P, loom_text, llama_gen, at - 1)
-        if back is not None and back != llama_gen[at - 1]:
-            at = at - 1
-    loom = loom_token(P, loom_text, llama_gen, at)
-    if loom is None or loom == llama_gen[at]:
-        return None, False
-    body = dict(prompt=list(rids) + list(llama_gen[:at]), n_predict=1, n_probs=20, post_sampling_probs=True,
-                samplers=["penalties", "temperature"], temperature=1.0, top_k=0, top_p=1.0, min_p=0.0, repeat_penalty=value,
-                presence_penalty=0.0, frequency_penalty=0.0, cache_prompt=False, return_tokens=True)
-    r = llama_completion(a.llama, body, P)
-    if r.get("_pending"):
-        return None, True
-    cp = r.get("completion_probabilities") or []
-    probs = {t["id"]: t["prob"] for t in (cp[0].get("top_probs") or [])} if cp else {}
-    if probs.get(llama_gen[at], 0) <= 0 or probs.get(loom, 0) <= 0:
-        top = sorted(probs.items(), key=lambda kv: -kv[1])[:5]
-        print(f"     note: penalized log-probs at token {at}: reference token {llama_gen[at]} p={probs.get(llama_gen[at])}, "
-              f"loom token {loom} p={probs.get(loom)}, {len(probs)} listed, top {top}, error {r.get('error', '')!r}")
-        return None, False
-    return math.log(probs[llama_gen[at]]) - math.log(probs[loom]), False
-
-
 def unpenalized_tie(P, rids, loom_text, llama_gen, llama_cp, at):
     """The gap in nats between llama.cpp's token at `at` and the one Loom's text continues with, when neither is in the
     penalty window (repeat_penalty leaves both logits as they are, so llama.cpp's top log-probs, taken before its samplers,
@@ -188,7 +149,11 @@ def unpenalized_tie(P, rids, loom_text, llama_gen, llama_cp, at):
     window = set((list(rids) + list(llama_gen[:at]))[-PENALTY_WINDOW:])
     top = {t["id"]: t["logprob"] for t in llama_cp[at]["top_logprobs"]}
     ref = llama_gen[at]
-    loom = loom_token(P, loom_text, llama_gen, at)
+    head = P.tok.decode(llama_gen[:at], skip_special_tokens=False)
+    rest = loom_text[len(head):] if loom_text.startswith(head) else ""
+    ids = P.ids(rest) if rest else []
+    # Loom's token: the first token of its remaining text, re-encoded (a listed token whose piece only prefixes it is not Loom's)
+    loom = ids[0] if ids else None
     if ref in window or ref not in top or loom is None or loom == ref or loom not in top or loom in window:
         return None
     return top[ref] - top[loom]
@@ -199,8 +164,8 @@ def repeat_reference(a, P, rids, ask_loom, plain_repeat):
     The reference continues for as many tokens as keep the prompt and the completion inside llama.cpp's 64-token window,
     where both engines penalize the whole sequence. A model can be robust to 1.5, so the value steps up REPEAT_LADDER
     until the reference's text differs from its unpenalized text; Loom (ask_loom(value) -> text) must then match the
-    reference token for token (the near-tie allowance: a divergence between two tokens outside the penalty window, ranked exactly by the
-    reference's top log-probs, or any divergence whose penalized log-probs, one more request, are within NEAR_TIE) and differ from
+    reference token for token (the one near-tie allowance is a divergence between two tokens outside the penalty window,
+    ranked exactly by the reference's top log-probs) and differ from
     its own unpenalized text. When no value on the ladder changes the reference, the check is skipped, not failed; when the reference returns no tokens,
     it fails. All the reference's requests go out before any pending answer is read (one deferred fill round)."""
     n = PENALTY_WINDOW - len(rids)
@@ -226,13 +191,8 @@ def repeat_reference(a, P, rids, ask_loom, plain_repeat):
     repeat = ask_loom(value)
     at, _ = penalized_divergence(P, rids, repeat, rgen, [], 0.0, 0.0)
     gap = None if at == len(rgen) or reference_identity(P.cfg) is not None else unpenalized_tie(P, rids, repeat, rgen, rcp, at)
-    if gap is None and at < len(rgen) and reference_identity(P.cfg) is None:   # a penalized token: ask llama.cpp's penalized log-probs
-        gap, pending = penalized_tie(a, P, rids, repeat, rgen, at, value)
-        if pending:
-            print(f"SKIP repeat_penalty {value} greedy == reference: the penalized log-probs at token {at} are pending")
-            return []
     if gap is not None and gap < NEAR_TIE:
-        print(f"OK   repeat_penalty {value} greedy == reference for {at} tokens, then a near tie of the penalized log-probs "
+        print(f"OK   repeat_penalty {value} greedy == reference for {at} tokens, then a near tie of two tokens outside the window "
               f"({gap:.2f} nats)")
         checks = []
     else:

@@ -10,6 +10,7 @@ hand-work when the projector family has an encoder plan in `starter/vision/`:
 | `qwen2.5vl_merger` | Qwen2.5-VL | the same Qwen-VL path, from the projector's tensors and metadata: separate q/k/v, RMSNorm, no position grid, gated SiLU FFN (`clip.use_silu`), window attention (8x8 patches, full every `n_wa_pattern`-th layer) | M-RoPE as above, with the text model's non-interleaved sections (`qwen2vl`) |
 | `muse-glimmer` | Muse-Glimmer-30B | 50 x 1536 ViT, pre/post LayerNorm, 2-D RoPE (1-indexed, adjacent pairs), 32x32-window attention in 3 of 4 layers, pixel shuffle, 3-layer erf-GELU adapter | rows go through the model's embedding RMSNorm like token rows |
 | `granite4_vision` | Granite Vision 5.0 4B | llava-next anyres: an overview tile + a grid of 384-px tiles (`image_grid_pinpoints`, PAD_CEIL canvas, unpadded grid + a newline row per grid row); 27 x 1152 SigLIP per tile (no RoPE, no pre/post norm); one WindowQFormer block per `feature_layer` (2x2 mean or strided pick by `spatial_offsets`, 4x4 query windows over 8x8 key windows, self + cross attention, erf FFN, eps 1e-12), each in its slice of the row | no begin marker, "\n" after the rows; token rows x `embedding_scale`, image rows unscaled; slice k is added to image rows before layer il where `granite.deepstack_mapping[il] = k` (`deepstack_map`, `g_deepstack`) |
+| `minicpmv4_7` | 16x projector (`clip.minicpmv.n_merge`-style `scale_factor` 4); the 4x file stops (`add_vision` exit 3) | llava-uhd: an overview plus up to `max_slice_nums` slices (align 56, half-even rounding, bicubic, no padding), stacked vertically in one image; 27 x 1152 SigLIP with learned 70 x 70 bucketed positions; layers 0..`insert_layer_id` full attention, then a ViT merger (2x2 window attention, 2x2 concat -> LN -> tanh-GELU MLP, + mean of the 4) and the rest at a quarter of the tokens; post-LN, 2x2 concat -> LN -> erf-GELU MLP to the text width. Token order "block4" per tile (two-level 2x2 Z order), so both merges are row reshapes and the windows are 4-token segments | `<image_id>N</image_id><image>` before the canvas (N = the image's 0-based index in the prompt); separator rows from `v.tok_embd_sep` (`</image>`, `<slice>`, `</slice>`, `\n`) inserted by the encoder; canvas M-RoPE (`cfg.vision.mrope = "canvas"`, section order zyxt, interleaved): a tile's rows (base, base+h, base+w), the overview stretched onto the canvas with half-even rounding, a separator at (p, p, p, p); each tile and separator advances 1 |
 
 What happens (all generated, nothing per model):
 - `port.sh` stage **2b** (`vision/add_vision.py`) picks the projector (F16 > BF16 > F32 > Q8_0), writes
@@ -134,3 +135,34 @@ chat request ──► control.loom (text)                       image component
 - **`F16` matches `BF16`**: pick projector files by whole token.
 - **Massive activations**: Glimmer's last layer reaches 5e6; F16 activations need the row-scaled GEMM.
 - Run llama.cpp and Loom one at a time; `vision_golden.py` records twice (llama.cpp flips near-ties).
+- **minicpmv4_7 (llava-uhd)**:
+  - The repo ships `mmproj-model-f16.gguf` (16x) and `mmproj-model-f16-4x.gguf`. The Hub lists the 4x file first,
+    so `add_vision.pick` takes the shortest name of a precision. The 4x merger stops the encoder plan (`scale_factor`
+    2), and the port stays text-only.
+  - Count the prompt with llama-server's `/tokenize` on a rendered request, not from the rows. Each image adds
+    `<image_id>N</image_id><image>` (4 tokens) before its canvas, and N is the image's index in the whole prompt
+    (`@vision_image_tag`).
+  - Canvas positions are not Qwen's grid frontier. Every tile and every separator advances the position by 1. A
+    tile's rows sit at (base, base+h, base+w) with base = the tile's position - 1. The overview's h / w are stretched
+    to the slice canvas (`round_half_even(linspace(0, canvas-1, n))`).
+  - llama.cpp's causal mask is t first, then (h, w) row-major within one t (`is_2d_gt`). A tile's rows share one t,
+    so this is raster order within the tile, which is the order the encoder writes them. It equals Loom's KV-order
+    mask exactly: the stretched overview coordinates never repeat (the canvas is never smaller than the overview
+    grid; 0 repeats over 2646 sizes from 64 to 2048 px).
+  - One encoder run covers the overview and all slices, stacked vertically, each tile in "block4" order. Attention
+    is segmented by runtime tile sizes (`tov`, `tsl`). The ViT merger's 2x2 windows are 4-row segments. Both
+    2x2 merges are row reshapes. The separator rows (`v.tok_embd_sep`) are written by the last kernel
+    (`mcv_assemble`).
+  - K = 3 x 14^2 = 588 is no multiple of 64. `vision.patch_gemm` pads K to 640: im2col plus a zero-padded f16 copy
+    of the f32 patch weight, then the WMMA GEMM.
+  - Speed, DevLab Strix Halo, MiniCPM-V 4.7 1B:
+    - Whole encoder at 640x480 (an overview plus 2 slices, 3248 patches): 98 ms with all four levers on. Each lever
+      off alone: `gemm.edge` 454 ms, `attn.wmma` 378, `patch_gemm` 161, `scale_reuse` 99 (noise). All four off: 747 ms
+      (kbench 47287577100).
+    - Image TTFT, shapes / chart / photo: 157 / 148 / 235 ms. llama.cpp ROCm b1397 on the same runner:
+      209 / 198 / 293 ms (run 47286374041).
+    - The encoder is about 95 ms of a shapes request, mostly GEMM: FFN 38, q/k/v/o 19, tile attention 13, row scales 10.
+  - With `vision.attn.wmma` off, loom-serve's compile of the scalar tile attention (`mcv_attention`) stops in
+    hrx-loom 0.2.0's backend scheduler (BACKEND/044, a cycle through SCC; ROCm/hrx-system#3615). Image requests then
+    return 503. loom-test and loom-compile build the same kernel, and it passes there. Keep the WMMA tile attention on
+    for this family.

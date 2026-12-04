@@ -265,7 +265,8 @@ if os.path.exists(os.path.join(gen, "phead_main")):   # draft.propose.head_piece
 # gated delta-net inputs for the replay: 7 GB for 30 such layers at a 4096-token prefill), plus 3 GiB for the state
 # storage, slab rounding and the workspace's own rounding. A fixed 3 GiB alone refused such a card's full-context
 # request (503) at the memory_bytes printed here, on a fresh server.
-workspace = program_scratch(os.path.join(pkg, "program", "llm.loom"), a.prefill, a.rows) + 3 * 2**30
+# memory.workspace_scratch_x (WORKSPACE_SCRATCH_X, default 1): N x that scratch, for packages whose serving charge outgrows one copy
+workspace = int(os.environ.get("WORKSPACE_SCRATCH_X", "1") or 1) * program_scratch(os.path.join(pkg, "program", "llm.loom"), a.prefill, a.rows) + 3 * 2**30
 
 native = cfg.get("context_length") or 32768
 if native > KERNEL_CONTEXT and not a.context:

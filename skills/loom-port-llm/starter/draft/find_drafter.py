@@ -9,7 +9,8 @@ DFlash authors, first; then by downloads). A candidate is accepted only when its
 large is downloaded until one passes) says: arch dflash, the target's hidden size, tap layers inside the target's
 trunk, the target's vocabulary size, a mask token, tensor formats the starter's kernels support (Q4_K/Q5_K/Q6_K/Q8_0,
 F32, and BF16/F16 as published: some vendors publish only a BF16 drafter), and no drafter feature the kernels lack
-(reduced draft vocabulary, shared K/V, ...). A BF16/F16 drafter is used as-is by default, so the package's model.json
+(reduced draft vocabulary, shared K/V, ...). DSpark drafters (a DFlash backbone plus a Markov head; dspark-*.gguf in the
+target's own GGUF repo is searched first) are accepted without the rnn head variant. A BF16/F16 drafter is used as-is by default, so the package's model.json
 references the vendor's own file (loom-fetch resolves it to the vendor repo; no converted weights to host).
 --requantize (or DRAFTER_REQUANT=1) instead writes a Q8_0 copy next to CFG.json (half the bytes per proposal, but a
 local file a published card cannot reference). A drafter already in the HF cache is used as is (any revision); otherwise the
@@ -85,7 +86,7 @@ def base_name(cfg, target_repo):
 def _norm(name):
     """Model name without org, drafter/format suffixes and separators: 'nvidia/X-4GB-DFlash' -> 'x4gb'."""
     n = name.split("/")[-1].lower()
-    n = re.sub(r"(dflash\d*|gguf|mtp)", "", n)
+    n = re.sub(r"(dflash\d*|dspark|gguf|mtp)", "", n)
     return re.sub(r"[^a-z0-9.]", "", n)
 
 
@@ -105,7 +106,7 @@ def candidates(base, names=()):
         except Exception:  # noqa: BLE001
             continue
         for m in found:
-            if m.id in seen or "dflash" not in m.id.lower():
+            if m.id in seen or not any(k in m.id.lower() for k in ("dflash", "dspark")):
                 continue
             seen.add(m.id)
             out.append(m)
@@ -153,7 +154,15 @@ def check(cfg, kv, tensors):
         ("its own token embedding / head", "token_embd.weight" in tensors or "output.weight" in tensors),
         ("shared K/V (no attn_v)", "blk.0.attn_k.weight" in tensors and "blk.0.attn_v.weight" not in tensors),
         ("attention sinks", "blk.0.attn_sinks.weight" in tensors),
-        ("markov / lilicorr scorers", any(n.startswith(("markov", "lilicorr")) for n in tensors)),
+        ("a lilicorr scorer", any(n.startswith("lilicorr") for n in tensors)),
+        # DSpark: the plain Markov head (markov_w1/w2, optional w2 bias and confidence head) is implemented; its rnn
+        # variant (joint_proj, markov_ctx_*: Inkling-2) and learned mask embeddings are not
+        ("a DSpark rnn Markov head", any(n.startswith(("joint_proj", "markov_ctx")) for n in tensors) or bool(a("has_markov_context"))),
+        ("DSpark mask embeddings", "mask_embd.weight" in tensors),
+        ("a Markov head of another vocabulary", "markov_w1.weight" in tensors
+         and (tensors["markov_w1.weight"][1][-1] != cfg["vocab"] or tensors.get("markov_w2.weight", ("", [0]))[1][-1] != cfg["vocab"])),
+        ("a Markov head on scaled or softcapped logits", "markov_w1.weight" in tensors
+         and bool(a("logit_scale") or a("final_logit_softcapping") or cfg.get("logit_scale") or cfg.get("logit_softcap") or cfg.get("logit_divisor"))),
         ("hyper-connections (DSpark)", bool(kv.get("dflash.hyper_connection_count") or kv.get("dflash.hc_mult"))),
         ("an attention value scale", bool(a("attention.value_scale"))),
         ("a causal draft block", a("attention.causal") is True),
@@ -315,6 +324,17 @@ def main():
         base = base_name(cfg, a.target_repo)
         names = [(cfg.get("name") or "").strip().replace(" ", "-")]
         repos = [(m.id, None) for m in candidates(base, names)][:8]
+        # A DSpark drafter the target's own GGUF repo ships next to the model (llama.cpp's layout, dspark-*.gguf from the
+        # model maker) comes first: it is made for exactly this model. (Own-repo dflash-*.gguf files are not searched here.)
+        try:
+            own = [s.rfilename for s in api.model_info(a.target_repo).siblings if re.match(r"(?i)dspark[-_].*\.gguf$", s.rfilename)]
+        except Exception as e:  # noqa: BLE001
+            own = []
+            tried.append(f"{a.target_repo}: {e}")
+        if own:
+            have = cached(a.target_repo)
+            own.sort(key=lambda f: (f not in have, next((i for i, q in enumerate(QUANT_ORDER) if q in f.upper()), len(QUANT_ORDER))))
+            repos.insert(0, (a.target_repo, own))
     for repo, files in repos:
         try:
             files = files or pick_file(api, repo)
@@ -329,7 +349,7 @@ def main():
             if why:
                 tried.append(f"{repo}/{f}: {why}"); continue
             result = {"gguf": None, "repo": repo, "file": f, "reason": "ok",
-                      "kind": "dflash2" if "blk.0.attn_conv_proj.weight" in tensors else "dflash",
+                      "kind": "dflash2" if "blk.0.attn_conv_proj.weight" in tensors else "dspark" if "markov_w1.weight" in tensors else "dflash",
                       "block_size": kv.get("dflash.block_size"),
                       "requantize": (sorted({t for t, _ in tensors.values()} & REQUANT) or None) if a.requantize else None}
             break

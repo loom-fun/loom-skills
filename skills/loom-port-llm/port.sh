@@ -332,6 +332,12 @@ if [ -n "${CONTEXT_LENGTH:-}" ] && [ -f cfg.json ]; then
   "$T" -c "import json; c = json.load(open('cfg.json')); c['context_length'] = int('$CONTEXT_LENGTH'); json.dump(c, open('cfg.json', 'w'), indent=1, ensure_ascii=False)"
   echo "context_length set to $CONTEXT_LENGTH (CONTEXT_LENGTH)"
 fi
+# PREFILL_CAPACITY=N: the prefill chunk the card's preset serves (a model node's exec.prefill_capacity for this device), so the gates and the
+# performance session measure the published preset. Applied to cfg.json before the build.
+if [ -n "${PREFILL_CAPACITY:-}" ] && [ -f cfg.json ]; then
+  "$T" -c "import json; c = json.load(open('cfg.json')); c['prefill_capacity'] = int('$PREFILL_CAPACITY'); json.dump(c, open('cfg.json', 'w'), indent=1, ensure_ascii=False)"
+  echo "prefill_capacity set to $PREFILL_CAPACITY (PREFILL_CAPACITY)"
+fi
 
 step "3/6 build"
 # Automatically select the measured JoyAI variant. For another port, preserve the existing slug or opt in with SLUG=.

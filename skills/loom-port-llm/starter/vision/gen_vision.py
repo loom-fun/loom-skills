@@ -2253,3 +2253,499 @@ def anyres_assemble(C, NL, OS):
   kernel.return
 }
 ''', NAME=name, C=C, NL=NL, OS=OS, OV=OS * OS, MAXROWS=MAXROWS, MAXROWSM1=MAXROWS - 1)
+
+# ---- minicpmv4_7 (MiniCPM-V 4.7): tiles of two sizes stacked along the token axis ----
+# The image is an overview tile (oph x opw patches) and ns slice tiles (sph x spw each); tokens are tile by tile (the
+# overview first) and, inside a tile, in "block4" order: 4x4 patch blocks in raster order, each as 2x2 sub-blocks of 2x2
+# patches (both Z order). Both 2x2 merges (the ViT merger's and the final one) are then reshapes of 4 consecutive rows,
+# and the ViT merger's 2x2 windows are 4 consecutive rows. Pixels: the tiles stacked top to bottom in one image
+# img_w = max(tile widths) wide, each left-aligned (the overview at patch row 0, slice k at row oph + k * sph).
+MCV_GEO = "%tov_arg: index, %opw_arg: index, %oph_arg: index, %tsl_arg: index, %spw_arg: index, %sph_arg: index"
+
+def mcv_geo_code():
+    return T('''  %tov = index.assume %tov_arg [range(%tov_arg, 16, $MAXROWS)] : index
+  %opw = index.assume %opw_arg [range(%opw_arg, 4, 4096)] : index
+  %oph = index.assume %oph_arg [range(%oph_arg, 4, 4096)] : index
+  %tsl0 = index.max %tsl_arg, %c1 : index
+  %tsl = index.assume %tsl0 [range(%tsl0, 1, $MAXROWS)] : index
+  %spw0 = index.max %spw_arg, %c1 : index
+  %spw = index.assume %spw0 [range(%spw0, 1, 4096)] : index
+  %sph = index.assume %sph_arg [range(%sph_arg, 0, 4096)] : index''', MAXROWS=MAXROWS)
+
+def mcv_order_code(t="%t"):
+    """Loom lines defining %py, %px (patch coordinates in the stacked image), %tr, %tc (inside the tile) and %tph, %tpw
+    (the tile's patch grid) for token t (mcv_geo_code first)."""
+    return f'''  %mo_c2 = index.constant 2 : index
+  %mo_c4 = index.constant 4 : index
+  %mo_c16 = index.constant 16 : index
+  %mo_ov = index.cmp ult, {t}, %tov : index
+  %mo_tt = index.max {t}, %tov : index
+  %mo_l1_raw = index.sub %mo_tt, %tov : index
+  %mo_l1 = index.assume %mo_l1_raw [range(%mo_l1_raw, 0, 65535)] : index
+  %mo_k = index.div %mo_l1, %tsl : index
+  %mo_l2 = index.rem %mo_l1, %tsl : index
+  %mo_loc0 = scf.select %mo_ov, {t}, %mo_l2 : index
+  %mo_loc = index.assume %mo_loc0 [range(%mo_loc0, 0, 65535)] : index
+  %tpw = scf.select %mo_ov, %opw, %spw : index
+  %tph = scf.select %mo_ov, %oph, %sph : index
+  %mo_r0s = index.madd %mo_k, %sph, %oph : index
+  %mo_r0 = scf.select %mo_ov, %c0, %mo_r0s : index
+  %mo_bw0 = index.div %tpw, %mo_c4 : index
+  %mo_bw1 = index.max %mo_bw0, %c1 : index
+  %mo_bw = index.assume %mo_bw1 [range(%mo_bw1, 1, 1024)] : index
+  %mo_b = index.div %mo_loc, %mo_c16 : index
+  %mo_sub = index.rem %mo_loc, %mo_c16 : index
+  %mo_br = index.div %mo_b, %mo_bw : index
+  %mo_bc = index.rem %mo_b, %mo_bw : index
+  %mo_s1 = index.div %mo_sub, %mo_c4 : index
+  %mo_s0 = index.rem %mo_sub, %mo_c4 : index
+  %mo_s1r = index.div %mo_s1, %mo_c2 : index
+  %mo_s1c = index.rem %mo_s1, %mo_c2 : index
+  %mo_s0r = index.div %mo_s0, %mo_c2 : index
+  %mo_s0c = index.rem %mo_s0, %mo_c2 : index
+  %mo_rr = index.madd %mo_s1r, %mo_c2, %mo_s0r : index
+  %mo_cc = index.madd %mo_s1c, %mo_c2, %mo_s0c : index
+  %mo_tr = index.madd %mo_br, %mo_c4, %mo_rr : index
+  %mo_tc = index.madd %mo_bc, %mo_c4, %mo_cc : index
+  %tr = index.assume %mo_tr [range(%mo_tr, 0, 4095)] : index
+  %tc = index.assume %mo_tc [range(%mo_tc, 0, 4095)] : index
+  %mo_py = index.add %mo_r0, %tr : index
+  %py = index.assume %mo_py [range(%mo_py, 0, 65535)] : index
+  %px = index.add %tc, %c0 : index'''
+
+_RASTER_ORDER = "  %py = index.div %t, %gw : index\n  %px = index.rem %t, %gw : index"
+
+def _mcv_geo_abi(src, name, old_name):
+    """A patch kernel's (tokens, gw, ...) ABI -> (tokens, tile geometry, ...) and the raster order -> mcv order."""
+    src = src.replace(old_name, name)
+    for a, b in (("%gw_arg: index, ", MCV_GEO + ", "), ("  %gw = index.assume %gw_arg [range(%gw_arg, 1, 1024)] : index\n", ""),
+                 (_RASTER_ORDER, "  %c1_g = index.constant 1 : index\n" + mcv_geo_code().replace("%c1", "%c1_g") + "\n" + mcv_order_code())):
+        assert src.count(a) == 1, a
+        src = src.replace(a, b)
+    return src
+
+def mcv_patch_embed(P, E, fmt, bias=True):
+    """patch_embed (scalar dot products) on the stacked tiles, tokens in mcv order."""
+    old, src = patch_embed(P, E, fmt, "raster", bias=bias)
+    name = old.replace("v_patch_", "v_mcv_patch_")
+    return name, _mcv_geo_abi(src, name, old)
+
+def mcv_pos(E, side=70):
+    """y[t] += tab[(side * r) / ph * side + (side * c) / pw]: SigLIP's bucketed learned positions (llama.cpp: floor(70 i / ph))
+    for the token's (r, c) in its tile's ph x pw patch grid."""
+    name = f"v_mcv_pos_{E}_{side}"
+    return name, T('''kernel.def export("$NAME") @$NAME(%tokens: index) {
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%tokens, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+} launch(%tokens_arg: index, $GEO, %tab: buffer, %y: buffer) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, $MAXROWS)] : index
+$GEOCODE
+  %t_id = kernel.workgroup.id<x> : index
+  %t = index.assume %t_id [lt(%t_id, %tokens)] : index
+  %lid = kernel.workitem.id<x> : index
+  %lane = index.assume %lid [range(%lid, 0, 255)] : index
+  %zero = index.constant 0 : offset
+  %c256 = index.constant 256 : index
+  %cE = index.constant $E : index
+  %cside = index.constant $SIDE : index
+  %cn = index.constant $N : index
+$ORDER
+  %ph1 = index.max %tph, %c1 : index
+  %pw1 = index.max %tpw, %c1 : index
+  %sr = index.mul %tr, %cside : index
+  %sc = index.mul %tc, %cside : index
+  %br = index.div %sr, %ph1 : index
+  %bc = index.div %sc, %pw1 : index
+  %p0 = index.madd %br, %cside, %bc : index
+  %cn1 = index.constant $NM1 : index
+  %p1 = index.min %p0, %cn1 : index
+  %p = index.assume %p1 [range(%p1, 0, $NM1)] : index
+  %tv = buffer.view %tab[%zero] : buffer -> view<$Nx$Exf32>
+  %yv = buffer.view %y[%zero] : buffer -> view<[%tokens]x$Exf32>
+  scf.for %e = [%lane to %cE step %c256] {
+    %be = index.assume %e [lt(%e, %cE)] : index
+    %a = view.load %yv[%t, %be] : view<[%tokens]x$Exf32> -> f32
+    %b = view.load %tv[%p, %be] : view<$Nx$Exf32> -> f32
+    %s = scalar.addf %a, %b : f32
+    view.store %s, %yv[%t, %be] : f32, view<[%tokens]x$Exf32>
+  }
+  kernel.return
+}
+''', NAME=name, E=E, SIDE=side, N=side * side, NM1=side * side - 1, MAXROWS=MAXROWS, GEO=MCV_GEO, GEOCODE=mcv_geo_code(), ORDER=mcv_order_code())
+
+def mcv_attention(D, NH, S, scale):
+    """attention (scalar) with block-diagonal tiles of two runtime sizes: token t < tov sees keys [0, tov), a later token
+    the keys of its tsl-token slice [tov + s tsl, tov + (s + 1) tsl). Launch (tokens, tov, tsl, q, k, v, o)."""
+    old, src = attention(D, NH, S, 0, 0, 0, scale)
+    name = old.replace("v_attn_", "v_mcv_attn_")
+    src = src.replace(old, name)
+    for a, b in (("launch(%tokens_arg: index, %gw_arg: index, ", "launch(%tokens_arg: index, %tov_arg: index, %tsl_arg: index, "),
+                 ("  %gw = index.assume %gw_arg [range(%gw_arg, 1, 4096)] : index\n", ""),
+                 ("  %qv = buffer.view %q[%zero]", '''  %tov = index.assume %tov_arg [range(%tov_arg, 1, $MAXROWS)] : index
+  %tsl0 = index.max %tsl_arg, %c1 : index
+  %tsl = index.assume %tsl0 [range(%tsl0, 1, $MAXROWS)] : index
+  %t_ov = index.cmp ult, %t, %tov : index
+  %t_tt = index.max %t, %tov : index
+  %t_l1_raw = index.sub %t_tt, %tov : index
+  %t_l1 = index.assume %t_l1_raw [range(%t_l1_raw, 0, 65535)] : index
+  %t_s = index.div %t_l1, %tsl : index
+  %kbeg_s = index.madd %t_s, %tsl, %tov : index
+  %kbeg = scf.select %t_ov, %c0, %kbeg_s : index
+  %klen = scf.select %t_ov, %tov, %tsl : index
+  %qv = buffer.view %q[%zero]'''.replace("$MAXROWS", str(MAXROWS))),
+                 ("[%lane to %tokens step %c32]", "[%lane to %klen step %c32]"),
+                 ("    %bj = index.assume %j [lt(%j, %tokens)] : index", "    %jk = index.add %kbeg, %j : index\n    %jc = index.min %jk, %tokens : index\n    %bj = index.assume %jc [lt(%jc, %tokens)] : index")):
+        assert src.count(a) == 1, a
+        src = src.replace(a, b)
+    return name, src
+
+def mcv_attention_wmma(D, NH, S, scale, KB=32):
+    """attention_seg_wmma's full mode over the tiles (mcv_attention's segments): workgroups take 64 queries of one tile
+    (ceil(tov / 64) blocks for the overview, ceil(tsl / 64) per slice), keys past the tile's end are masked.
+    Grid [tokens, tov, tsl]; launch (tokens, tov, tsl, q, k, v, o)."""
+    old, src = attention_seg_wmma(D, NH, S, scale, 0, 0, KB=KB)
+    name = old.replace("v_attn_", "v_mcv_attn_")
+    src = src.replace(old, name)
+    # (the header of every kernel in src: the gfx12 twin <name>_rdna4 too)
+    for a, b in (('''(%tokens: index) {
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  %c63 = index.constant 63 : index
+  %t_up = index.add %tokens, %c63 : index
+  %blocks = index.div %t_up, %c64 : index''', f'''(%tokens: index, %tov: index, %tsl: index) {{
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  %c63 = index.constant 63 : index
+  %ov_up = index.add %tov, %c63 : index
+  %ov_blocks = index.div %ov_up, %c64 : index
+  %tsl1 = index.max %tsl, %c1 : index
+  %sl_up = index.add %tsl1, %c63 : index
+  %sl_blocks = index.div %sl_up, %c64 : index
+  %rest_tt = index.max %tokens, %tov : index
+  %rest_raw = index.sub %rest_tt, %tov : index
+  %rest = index.assume %rest_raw [range(%rest_raw, 0, 65535)] : index
+  %nsl = index.div %rest, %tsl1 : index
+  %slb = index.mul %nsl, %sl_blocks : index
+  %blocks = index.add %ov_blocks, %slb : index'''),
+                 ("launch(%tokens_arg: index, %gw_arg: index, ", "launch(%tokens_arg: index, %tov_arg: index, %tsl_arg: index, "),
+                 ("  %qbase = index.mul %blk, %c64 : index\n", f'''  %tov = index.assume %tov_arg [range(%tov_arg, 1, {MAXROWS})] : index
+  %tsl0 = index.max %tsl_arg, %c1 : index
+  %tsl = index.assume %tsl0 [range(%tsl0, 1, {MAXROWS})] : index
+  %c63b = index.constant 63 : index
+  %ovb0 = index.add %tov, %c63b : index
+  %ovb = index.div %ovb0, %c64 : index
+  %slb0 = index.add %tsl, %c63b : index
+  %slb = index.div %slb0, %c64 : index
+  %b_ov = index.cmp ult, %blk, %ovb : index
+  %b_tt = index.max %blk, %ovb : index
+  %b2_raw = index.sub %b_tt, %ovb : index
+  %b2 = index.assume %b2_raw [range(%b2_raw, 0, 65535)] : index
+  %b_s = index.div %b2, %slb : index
+  %b_q = index.rem %b2, %slb : index
+  %qblk = scf.select %b_ov, %blk, %b_q : index
+  %qloc = index.mul %qblk, %c64 : index
+  %segs = index.madd %b_s, %tsl, %tov : index
+  %segbeg = scf.select %b_ov, %c0, %segs : index
+  %seglen = scf.select %b_ov, %tov, %tsl : index
+  %qbase = index.add %segbeg, %qloc : index
+'''),
+                 ('''  %kbeg = index.constant 0 : index
+  %kvn = index.add %tokens, %c0 : index''', '''  %kbeg = index.add %segbeg, %c0 : index
+  %kvn = index.add %tokens, %c0 : index'''),
+                 ("  %kend0 = index.add %tokens, %kb_m1 : index", "  %kend0 = index.add %seglen, %kb_m1 : index"),
+                 ("  %kvn32 = index.cast %tokens : index to i32", "  %kvn32 = index.cast %seglen : index to i32"),
+                 ("  %qlive = index.cmp ult, %qrow_g, %tokens : index", "  %qrow_s = index.add %qloc, %qrow_l : index\n  %qlive = index.cmp ult, %qrow_s, %seglen : index"),
+                 ("      %klive = index.cmp ult, %sr1, %kvn : index", "      %krel = index.add %kc, %bkey : index\n      %klive = index.cmp ult, %krel, %seglen : index"),
+                 ("  %olive = index.cmp ult, %orow_g, %tokens : index", "  %orow_s = index.add %qloc, %orow_w : index\n  %olive = index.cmp ult, %orow_s, %seglen : index")):
+        assert src.count(a) >= 1, a
+        src = src.replace(a, b)
+    return name, src
+
+def mcv_im2col(P, KP):
+    """patch_im2col on the stacked tiles in mcv order, K = 3 P^2 zero-padded to KP (a multiple of 64: the WMMA GEMM's K
+    step; MiniCPM-V's 588 -> 640). Launch (rows, tokens, tile geometry, img_w, pix, x16, scales)."""
+    K = 3 * P * P
+    old, src = patch_im2col(P, "raster")
+    name = f"v_mcv_im2col_{P}_{KP}"
+    src = _mcv_geo_abi(src, name, old)
+    for a, b in ((f"x{K}xf16>", f"x{KP}xf16>"),
+                 ("  %tc = index.min %r, %tlast : index\n  %t = index.assume %tc [lt(%tc, %tokens)] : index",   # %tc: the order's
+                  "  %t_c = index.min %r, %tlast : index\n  %t = index.assume %t_c [lt(%t_c, %tokens)] : index"),
+                 ('''  scf.for %i = [%lane to %cK step %c256] {
+    %bi = index.assume %i [lt(%i, %cK)] : index
+    %v = scf.if %live -> (f32) {''', f'''  %cKP = index.constant {KP} : index
+  scf.for %i = [%lane to %cKP step %c256] {{
+    %bi = index.assume %i [lt(%i, %cKP)] : index
+    %inside = index.cmp ult, %bi, %cK : index
+    %use = scalar.andi %live, %inside : i1
+    %v = scf.if %use -> (f32) {{''')):
+        assert src.count(a) >= 1, a
+        src = src.replace(a, b)
+    return name, src
+
+def mcv_pad_weight(E, K, KP):
+    """wp[e, k] = f16(w[e, k]) for k < K, else 0: the f32 patch weight [E, K] as the f16 [E, KP] GEMM weight (one launch
+    per encode; 1152 x 640 values)."""
+    name = f"v_mcv_padw_{E}_{K}_{KP}"
+    return name, T('''kernel.def export("$NAME") @$NAME(%rows: index) {
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+} launch(%rows_arg: index, %w: buffer, %wp: buffer) {
+  %rows = index.assume %rows_arg [range(%rows_arg, 1, $E)] : index
+  %e_id = kernel.workgroup.id<x> : index
+  %e = index.assume %e_id [lt(%e_id, %rows)] : index
+  %lid = kernel.workitem.id<x> : index
+  %lane = index.assume %lid [range(%lid, 0, 255)] : index
+  %zero = index.constant 0 : offset
+  %c256 = index.constant 256 : index
+  %cK = index.constant $K : index
+  %cKP = index.constant $KP : index
+  %zf = scalar.constant 0.0 : f32
+  %wv = buffer.view %w[%zero] : buffer -> view<$Ex$Kxf32>
+  %pv = buffer.view %wp[%zero] : buffer -> view<$Ex$KPxf16>
+  scf.for %k = [%lane to %cKP step %c256] {
+    %bk = index.assume %k [lt(%k, %cKP)] : index
+    %inside = index.cmp ult, %bk, %cK : index
+    %v = scf.if %inside -> (f32) {
+      %kk = index.assume %bk [lt(%bk, %cK)] : index
+      %a = view.load %wv[%e, %kk] : view<$Ex$Kxf32> -> f32
+      scf.yield %a : f32
+    } else {
+      scf.yield %zf : f32
+    }
+    %h = scalar.fptrunc %v : f32 to f16
+    view.store %h, %pv[%e, %bk] : f16, view<$Ex$KPxf16>
+  }
+  kernel.return
+}
+''', NAME=name, E=E, K=K, KP=KP)
+
+def mcv_mean4_add(E):
+    """y[r] += 0.25 * (((x[4r] + x[4r+1]) + x[4r+2]) + x[4r+3]) (the ViT merger's mean residual; x [4 rows, E] per y row)."""
+    name = f"v_mcv_mean4_add_{E}"
+    return name, T('''kernel.def export("$NAME") @$NAME(%rows: index) {
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+} launch(%rows_arg: index, %x: buffer, %y: buffer) {
+  %rows = index.assume %rows_arg [range(%rows_arg, 1, $MAXROWS)] : index
+  %row_id = kernel.workgroup.id<x> : index
+  %row = index.assume %row_id [lt(%row_id, %rows)] : index
+  %lid = kernel.workitem.id<x> : index
+  %lane = index.assume %lid [range(%lid, 0, 255)] : index
+  %zero = index.constant 0 : offset
+  %c256 = index.constant 256 : index
+  %cE = index.constant $E : index
+  %c4E = index.constant $E4 : index
+  %quarter = scalar.constant 0.25 : f32
+  %xv = buffer.view %x[%zero] : buffer -> view<[%rows]x$E4xf32>
+  %yv = buffer.view %y[%zero] : buffer -> view<[%rows]x$Exf32>
+  scf.for %e = [%lane to %cE step %c256] {
+    %be = index.assume %e [lt(%e, %cE)] : index
+    %e1a = index.add %be, %cE : index
+    %e1 = index.assume %e1a [lt(%e1a, %c4E)] : index
+    %e2a = index.add %e1, %cE : index
+    %e2 = index.assume %e2a [lt(%e2a, %c4E)] : index
+    %e3a = index.add %e2, %cE : index
+    %e3 = index.assume %e3a [lt(%e3a, %c4E)] : index
+    %a0 = view.load %xv[%row, %be] : view<[%rows]x$E4xf32> -> f32
+    %a1 = view.load %xv[%row, %e1] : view<[%rows]x$E4xf32> -> f32
+    %a2 = view.load %xv[%row, %e2] : view<[%rows]x$E4xf32> -> f32
+    %a3 = view.load %xv[%row, %e3] : view<[%rows]x$E4xf32> -> f32
+    %s1 = scalar.addf %a0, %a1 : f32
+    %s2 = scalar.addf %s1, %a2 : f32
+    %s3 = scalar.addf %s2, %a3 : f32
+    %m = scalar.mulf %s3, %quarter : f32
+    %y0 = view.load %yv[%row, %be] : view<[%rows]x$Exf32> -> f32
+    %r = scalar.addf %y0, %m : f32
+    view.store %r, %yv[%row, %be] : f32, view<[%rows]x$Exf32>
+  }
+  kernel.return
+}
+''', NAME=name, E=E, E4=4 * E, MAXROWS=MAXROWS)
+
+def mcv_stack():
+    """The stacked u8 tile image [oh + ns * sh, img_w, 3]: rows < oh hold the overview (ow wide), then slice k (row major
+    over the gx-wide grid) = that sw x sh block of the refined image [gy * sh, gx * sw]; pixels right of a tile are 0."""
+    name = "v_mcv_stack"
+    return name, '''kernel.def export("v_mcv_stack") @v_mcv_stack(%n: index) {
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  %c255 = index.constant 255 : index
+  %n_up = index.add %n, %c255 : index
+  %groups = index.div %n_up, %c256 : index
+  kernel.launch.config workgroups(%groups, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+} launch(%n_arg: index, %img_w_arg: index, %ow_arg: index, %oh_arg: index, %sw_arg: index, %sh_arg: index, %gx_arg: index, %ov: buffer, %rf: buffer, %pix: buffer) {
+  %n = index.assume %n_arg [range(%n_arg, 1, 268435456)] : index
+  %img_w = index.assume %img_w_arg [range(%img_w_arg, 1, 65536)] : index
+  %ow = index.assume %ow_arg [range(%ow_arg, 1, 65536)] : index
+  %oh = index.assume %oh_arg [range(%oh_arg, 1, 65536)] : index
+  %c1i = index.constant 1 : index
+  %sw0 = index.max %sw_arg, %c1i : index
+  %sw = index.assume %sw0 [range(%sw0, 1, 65536)] : index
+  %sh0 = index.max %sh_arg, %c1i : index
+  %sh = index.assume %sh0 [range(%sh0, 1, 65536)] : index
+  %gx0 = index.max %gx_arg, %c1i : index
+  %gx = index.assume %gx0 [range(%gx0, 1, 1024)] : index
+  %c256 = index.constant 256 : index
+  %gid = kernel.workgroup.id<x> : index
+  %lid = kernel.workitem.id<x> : index
+  %i = index.madd %gid, %c256, %lid : index
+  %live = index.cmp ult, %i, %n : index
+  scf.if %live {
+    %bi = index.assume %i [lt(%i, %n)] : index
+    %zero = index.constant 0 : offset
+    %c3 = index.constant 3 : index
+    %big = index.constant 268435456 : index
+    %p = index.div %bi, %c3 : index
+    %cc = index.rem %bi, %c3 : index
+    %yy = index.div %p, %img_w : index
+    %xx = index.rem %p, %img_w : index
+    %z8 = scalar.constant 0 : i8
+    %is_ov = index.cmp ult, %yy, %oh : index
+    %v = scf.if %is_ov -> (i8) {
+      %in = index.cmp ult, %xx, %ow : index
+      %a = scf.if %in -> (i8) {
+        %o0 = index.madd %yy, %ow, %xx : index
+        %o1 = index.madd %o0, %c3, %cc : index
+        %ob = index.assume %o1 [lt(%o1, %big)] : index
+        %ovv = buffer.view %ov[%zero] : buffer -> view<[%big]xi8>
+        %a0 = view.load %ovv[%ob] : view<[%big]xi8> -> i8
+        scf.yield %a0 : i8
+      } else {
+        scf.yield %z8 : i8
+      }
+      scf.yield %a : i8
+    } else {
+      %in = index.cmp ult, %xx, %sw : index
+      %b = scf.if %in -> (i8) {
+        %yy_tt = index.max %yy, %oh : index
+        %ys_raw = index.sub %yy_tt, %oh : index
+        %ys = index.assume %ys_raw [range(%ys_raw, 0, 65535)] : index
+        %k = index.div %ys, %sh : index
+        %ry = index.rem %ys, %sh : index
+        %ty = index.div %k, %gx : index
+        %tx = index.rem %k, %gx : index
+        %cy = index.madd %ty, %sh, %ry : index
+        %cx = index.madd %tx, %sw, %xx : index
+        %rw = index.mul %gx, %sw : index
+        %r0 = index.madd %cy, %rw, %cx : index
+        %r1 = index.madd %r0, %c3, %cc : index
+        %rb = index.assume %r1 [lt(%r1, %big)] : index
+        %rfv = buffer.view %rf[%zero] : buffer -> view<[%big]xi8>
+        %b0 = view.load %rfv[%rb] : view<[%big]xi8> -> i8
+        scf.yield %b0 : i8
+      } else {
+        scf.yield %z8 : i8
+      }
+      scf.yield %b : i8
+    }
+    %pv = buffer.view %pix[%zero] : buffer -> view<[%n]xi8>
+    view.store %v, %pv[%bi] : i8, view<[%n]xi8>
+  }
+  kernel.return
+}
+'''
+
+def mcv_assemble(C):
+    """The image's rows: the overview's mov rows, its separators (</image>, then <slice> when there are slices), then per
+    slice (row major, gx wide) its msl rows and </slice><slice>, </slice>\\n<slice> at a row end, </slice> after the last
+    (llama.cpp add_canvas_chunk / mtmd_suffix_rows). src: tile rows [mov + ns msl, C]; sep: v.tok_embd_sep [4, C] =
+    </image>, <slice>, </slice>, \\n."""
+    name = f"v_mcv_assemble_{C}"
+    return name, T('''kernel.def export("$NAME") @$NAME(%rows: index) {
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+} launch(%rows_arg: index, %mov_arg: index, %msl_arg: index, %gx_arg: index, %ns_arg: index, %src: buffer, %sep: buffer, %dst: buffer) {
+  %rows = index.assume %rows_arg [range(%rows_arg, 1, $MAXROWS)] : index
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c3 = index.constant 3 : index
+  %mov = index.assume %mov_arg [range(%mov_arg, 1, $MAXROWS)] : index
+  %msl0 = index.max %msl_arg, %c1 : index
+  %msl = index.assume %msl0 [range(%msl0, 1, $MAXROWS)] : index
+  %gx0 = index.max %gx_arg, %c1 : index
+  %gx = index.assume %gx0 [range(%gx0, 1, 1024)] : index
+  %ns = index.assume %ns_arg [range(%ns_arg, 0, 1024)] : index
+  %r_id = kernel.workgroup.id<x> : index
+  %r = index.assume %r_id [lt(%r_id, %rows)] : index
+  %lid = kernel.workitem.id<x> : index
+  %lane = index.assume %lid [range(%lid, 0, 255)] : index
+  %zero = index.constant 0 : offset
+  %c256 = index.constant 256 : index
+  %cC = index.constant $C : index
+  %srcn = index.constant $MAXROWS : index
+  %has_sl = index.cmp ugt, %ns, %c0 : index
+  %sov = scf.select %has_sl, %c2, %c1 : index
+  // overview: rows [0, mov), then sov separators (rows 0, 1 of sep)
+  %in_ov = index.cmp ult, %r, %mov : index
+  %r_tt = index.max %r, %mov : index
+  %r2_raw = index.sub %r_tt, %mov : index
+  %r2 = index.assume %r2_raw [range(%r2_raw, 0, 65535)] : index
+  %in_ovs = index.cmp ult, %r2, %sov : index
+  // slices: row y of the grid has gx * (msl + 2) + 1 rows (the last row 2 fewer)
+  %r2_tt = index.max %r2, %sov : index
+  %r3_raw = index.sub %r2_tt, %sov : index
+  %r3 = index.assume %r3_raw [range(%r3_raw, 0, 65535)] : index
+  %m2 = index.add %msl, %c2 : index
+  %rowsz0 = index.mul %gx, %m2 : index
+  %rowsz1 = index.add %rowsz0, %c1 : index
+  %rowsz = index.assume %rowsz1 [range(%rowsz1, 1, 65535)] : index
+  %y = index.div %r3, %rowsz : index
+  %off = index.rem %r3, %rowsz : index
+  %x0 = index.div %off, %m2 : index
+  %gxm1 = index.sub %gx, %c1 : index
+  %x = index.min %x0, %gxm1 : index
+  %xm2 = index.mul %x, %m2 : index
+  %off_tt = index.max %off, %xm2 : index
+  %within_raw = index.sub %off_tt, %xm2 : index
+  %within = index.assume %within_raw [range(%within_raw, 0, 65535)] : index
+  %tile_row = index.cmp ult, %within, %msl : index
+  %w_tt = index.max %within, %msl : index
+  %j_raw = index.sub %w_tt, %msl : index
+  %j = index.assume %j_raw [range(%j_raw, 0, 65535)] : index
+  %k = index.madd %y, %gx, %x : index
+  %srow_k = index.madd %k, %msl, %mov : index
+  %srow_sl = index.add %srow_k, %within : index
+  // separator id after a slice: j = 0 -> </slice> (2); j = 1 -> <slice> (1) mid row, \\n (3) at a row end; j = 2 -> <slice>
+  %row_end = index.cmp eq, %x, %gxm1 : index
+  %is_j1 = index.cmp eq, %j, %c1 : index
+  %is_j0 = index.cmp eq, %j, %c0 : index
+  %j1id = scf.select %row_end, %c3, %c1 : index
+  %jid0 = scf.select %is_j1, %j1id, %c1 : index
+  %jid = scf.select %is_j0, %c2, %jid0 : index
+  // a separator: the overview's (sid = r2) or a slice's (sid = jid); else a tile row (the overview's r or a slice's)
+  %sid0 = scf.select %in_ovs, %r2, %jid : index
+  %true = scalar.constant true : i1
+  %not_ov = scalar.xori %in_ov, %true : i1
+  %sl_sep = scalar.xori %tile_row, %true : i1
+  %sep_any = scalar.ori %in_ovs, %sl_sep : i1
+  %use_sep = scalar.andi %not_ov, %sep_any : i1
+  %srow0 = scf.select %tile_row, %srow_sl, %c0 : index
+  %srow1 = scf.select %in_ov, %r, %srow0 : index
+  %srow = index.assume %srow1 [range(%srow1, 0, $MAXROWSM1)] : index
+  %sid1 = index.min %sid0, %c3 : index
+  %sid = index.assume %sid1 [range(%sid1, 0, 3)] : index
+  %sv = buffer.view %src[%zero] : buffer -> view<[%srcn]x$Cxf32>
+  %pv = buffer.view %sep[%zero] : buffer -> view<4x$Cxf32>
+  %dv = buffer.view %dst[%zero] : buffer -> view<[%rows]x$Cxf32>
+  scf.for %c = [%lane to %cC step %c256] {
+    %bc = index.assume %c [lt(%c, %cC)] : index
+    %val = scf.if %use_sep -> (f32) {
+      %a = view.load %pv[%sid, %bc] : view<4x$Cxf32> -> f32
+      scf.yield %a : f32
+    } else {
+      %b = view.load %sv[%srow, %bc] : view<[%srcn]x$Cxf32> -> f32
+      scf.yield %b : f32
+    }
+    view.store %val, %dv[%r, %bc] : f32, view<[%rows]x$Cxf32>
+  }
+  kernel.return
+}
+''', NAME=name, C=C, MAXROWS=MAXROWS, MAXROWSM1=MAXROWS - 1)

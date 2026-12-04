@@ -51,6 +51,39 @@ attention (less since the multi-token split-K path, "Limits"), so a lower depth 
 
 Small models are launch-bound: drafting loses there and `tune.py` keeps ordinary decoding.
 
+**DSpark on a 1B F16 vision model (Dec 2026, DevLab runs 47279539038, 47283484635, 47287050765, PR #1968; 47291446912, 47295603963, 47297803329, PR #1976).** The maker's
+DSpark drafter (5 layers, block 15, Markov rank 256) on a 1B F16 target. Acceptance
+on tune.py's single-stream rows (accepted / proposed): depth 1 79 %, 2 68 %, 3 50 %, 5 36 %, 7 30 % (1.8 / 2.4 / 2.5 /
+2.8 / 3.1 tokens per step). Tune rows (tok/s, run 47287050765; none: work 132-135, long 102, streams4 447):
+
+| depth | work0 | work1-4 | long (32k) | streams4 (gated) |
+|---|---|---|---|---|
+| 1 / 2 / 3 / 7 | 136 / 155 / 155 / 134 | 154-173 / 196-242 / 190-292 / 197-391 | 54 / 65 / 56 / 47 | 420 / 416 / 419 / 415 |
+| 3 + ctx_max 3500 | 152 | 188-287 | 97 | 416 |
+
+Short rows gain 17-80 % (depth 7: 3x on the counting row), but the drafter's five full-context attention layers
+make undrafted 32k decode faster (102 vs 47-65). With the context gate the long row came back to 97 and the tuner's
+verdict flipped within noise (none in two runs, depth 2 + ctx_max 3500 in one). The gated epochs' remaining cost was
+not the warm stage (skipping it past the gate, `draft.warm.ctx_skip`, moved 32k decode by nothing and 8k-32k prefill
+by +1 %, run 47291446912) but ~96 dead `g_quant_q8` launches per token in the drafted trunk (profile 47295603963):
+`quant_wiring` read the whole file, so the Q8_0-prepared drafter's reads of `%h16q` / `%o16q` / `%f16q` made every F16
+trunk activation quantize too. `decode.act_q8.per_program` wires each command program on its own. With both choices
+(a facet/drafted rule on that model id, opt-in by scope), devlab-perf 47297803329, ABBA, 4 sessions per row (tok/s):
+
+| row | no drafting | legacy depth 2 + gate | new depth 2 + gate | new depth 3 + gate |
+|---|---|---|---|---|
+| decode | 126.5 | 154.5 | **159.5** | 167.1 |
+| decode_2k | 123.0 | 165.6 | **170.6** | 172.8 |
+| decode_32k | 100.0 | 97.2 | **102.2** | 99.7 |
+| 4 streams (drafted, occupancy gate) | 440.0 | 414.7 | **433.9** | 421.5 |
+
+Depth 2 + ctx_max 3500 wins every decode row and ties 4 streams (-1.4 %, inside the 2 % band; the card's 4-stream row
+is measured at draft_depth 0 anyway); prefill_1k/2k pay the drafter's catch-up over the prompt (7439 / 8095 vs 7719 /
+8528, -4 to -5 %). Spec gate
+and full gates pass at depths 2 and 3 and at ctx_max 64 (every epoch past 64 tokens skips the warm stage). llama.cpp
+(lemonade b1397, `draft-dspark`) on tune's requests: none 99.9, n-max 3/5/7/15 119.1 / 108.2 / 103.2 / 126.7; its perf.py
+essay decode with n-max 15 drops to 49-53 (32k 25.7).
+
 ## Drafting as an optimization lever
 
 **Speculative decoding** (on by default when the GGUF has an MTP block or a DFlash drafter exists;

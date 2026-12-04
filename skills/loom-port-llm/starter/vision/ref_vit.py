@@ -289,8 +289,92 @@ def granite4_vision(W, KV, img, normalized=False, grid=None, unpad=None):
     g = np.concatenate([g, np.broadcast_to(nl, (uh, 1, C))], 1).reshape(-1, C)
     return np.concatenate([out[0], g], 0)
 
-ENCODERS = {"muse-glimmer": lambda W, KV, img: muse_glimmer(W, KV, img, normalized=True), "gemma4v": gemma4v, "qwen3vl_merger": lambda W, KV, img: qwen_vl(W, KV, img, normalized=True)}
+MCV_SEPS = {"none": [], "ov": [0], "ov_slice": [0, 1], "slice": [2, 1], "row_end": [2, 3, 1], "last": [2]}   # v.tok_embd_sep rows
+
+def mcv_block4(ph, pw):
+    """The encoder's token order inside a tile (gen_vision.mcv_order_code): 4x4 blocks in raster order, each as 2x2
+    sub-blocks of 2x2 patches, both in Z order -> [(r, c)]."""
+    return [(4 * br + 2 * (s1 // 2) + s0 // 2, 4 * bc + 2 * (s1 % 2) + s0 % 2)
+            for br in range(ph // 4) for bc in range(pw // 4) for s1 in range(4) for s0 in range(4)]
+
+def mcv_suffixes(gx, gy):
+    """llama.cpp add_canvas_chunk: the separator rows after the overview and after each slice (row major)."""
+    if gx * gy == 0:
+        return ["ov"]
+    return ["ov_slice"] + ["last" if (y == gy - 1 and x == gx - 1) else "row_end" if x == gx - 1 else "slice"
+                           for y in range(gy) for x in range(gx)]
+
+def minicpmv4_7(W, KV, tiles, suffixes=None, normalized=False):
+    """MiniCPM-V 4.7 (llama.cpp models/minicpmv.cpp mtmd_graph_minicpmv4_6, PROJECTOR_TYPE_MINICPMV4_7), one tile at a time
+    in llama.cpp's raster order. tiles: list of float32 [h, w, 3] (h, w multiples of 56; the overview first, then the slices
+    row by row); suffixes: per tile a MCV_SEPS key (the separator rows appended after its rows, from v.tok_embd_sep).
+    SigLIP with bucketed learned positions (70 x 70), layers 0..insert_layer_id; the ViT merger (2x2 window attention + a
+    2x2 downsample MLP with a mean residual; 16x only); the remaining layers; post LayerNorm; the final 2x2 merger MLP."""
+    if isinstance(tiles, np.ndarray):
+        tiles = [tiles]
+    P = KV["clip.vision.patch_size"]; E = KV["clip.vision.embedding_length"]; NH = KV["clip.vision.attention.head_count"]
+    eps = KV.get("clip.vision.attention.layer_norm_epsilon", 1e-6); D = E // NH
+    four = KV.get("clip.vision.projector.scale_factor", 4) == 4   # 16x: the ViT merger runs (4x files skip it)
+    wa = KV.get("clip.vision.wa_layer_indexes", [6]); ins = wa[0] if isinstance(wa, list) else wa
+    nb = len({k.split(".")[2] for k in W if k.startswith("v.blk.")})
+    mean, std = np.array(KV["clip.vision.image_mean"], np.float32), np.array(KV["clip.vision.image_std"], np.float32)
+    def attn(q, k, v):
+        n = q.shape[0]; q, k, v = (t.reshape(n, NH, D).transpose(1, 0, 2) for t in (q, k, v))
+        sc = q @ k.transpose(0, 2, 1) / math.sqrt(D); sc -= sc.max(-1, keepdims=True); a = np.exp(sc); a /= a.sum(-1, keepdims=True)
+        return (a @ v).transpose(1, 0, 2).reshape(n, E)
+    def layers(h, lo, hi, t):
+        for i in range(lo, hi):
+            p = f"v.blk.{i}."
+            cur = ln(h, W[p + "ln1.weight"], W[p + "ln1.bias"], eps)
+            q, k, v = (Lin(W, p + nm)(cur) for nm in ("attn_q", "attn_k", "attn_v"))
+            h = tr(f"ffn_inp-{i}" + t, h + Lin(W, p + "attn_out")(attn(q, k, v)))
+            cur = ln(h, W[p + "ln2.weight"], W[p + "ln2.bias"], eps)
+            h = tr(f"layer_out-{i}" + t, h + Lin(W, p + "ffn_down")(gelu_tanh(Lin(W, p + "ffn_up")(cur))))
+        return h
+    def gather4(h, ph, pw):   # raster [ph, pw, C] -> [(ph/2)(pw/2), 4C]: concat of (0,0), (0,1), (1,0), (1,1)
+        C = h.shape[-1]
+        return h.reshape(ph // 2, 2, pw // 2, 2, C).transpose(0, 2, 1, 3, 4).reshape(-1, 4 * C)
+    outs = []
+    for ti, img in enumerate(tiles):
+        t = "" if ti == 0 else f"@{ti}"
+        x = img if normalized else (img - mean) / std
+        ph, pw = x.shape[0] // P, x.shape[1] // P
+        patches = x.reshape(ph, P, pw, P, 3).transpose(0, 2, 4, 1, 3).reshape(ph * pw, 3 * P * P)
+        h = patches @ W["v.patch_embd.weight"].reshape(E, -1).T + W["v.patch_embd.bias"]
+        bh = (70 * np.arange(ph)) // ph; bw = (70 * np.arange(pw)) // pw
+        h = tr("pos_embed" + t, h + W["v.position_embd.weight"][(bh[:, None] * 70 + bw[None, :]).reshape(-1)])
+        if four:
+            h = layers(h, 0, ins + 1, t)
+            cur = ln(h, W["v.vit_merger.ln1.weight"], W["v.vit_merger.ln1.bias"], eps)
+            win = np.arange(ph * pw).reshape(ph // 2, 2, pw // 2, 2).transpose(0, 2, 1, 3).reshape(-1)   # window-major order
+            cw = cur[win]
+            q, k, v = (Lin(W, "v.vit_merger.attn_" + nm)(cw) for nm in ("q", "k", "v"))
+            o = np.empty_like(q)
+            for s in range(0, len(win), 4):
+                o[s:s + 4] = attn(q[s:s + 4], k[s:s + 4], v[s:s + 4])
+            o = Lin(W, "v.vit_merger.attn_out")(o)
+            back = np.empty_like(o); back[win] = o
+            h = tr("vit_merger_attn_residual" + t, h + back)
+            cat = gather4(h.reshape(ph, pw, E), ph, pw)
+            mres = cat.reshape(-1, 4, E).sum(1) * 0.25
+            cur = ln(cat, W["v.vit_merger.ds_ln.weight"], W["v.vit_merger.ds_ln.bias"], eps)
+            cur = Lin(W, "v.vit_merger.ds_ffn_down")(gelu_tanh(Lin(W, "v.vit_merger.ds_ffn_up")(cur)))
+            h = tr("vit_merger_ds_out" + t, cur + mres)
+            ph, pw = ph // 2, pw // 2
+            h = layers(h, ins + 1, nb, t)
+        else:
+            h = layers(h, 0, nb, t)
+        h = tr("post_ln" + t, ln(h, W["v.post_ln.weight"], W["v.post_ln.bias"], eps))
+        cat = gather4(h.reshape(ph, pw, E), ph, pw)
+        cur = ln(cat, W["mm.input_norm.weight"], W["mm.input_norm.bias"], eps)
+        out = tr("merger_out" + t, Lin(W, "mm.down")(gelu_erf(Lin(W, "mm.up")(cur))))
+        sep = MCV_SEPS[(suffixes or ["none"] * len(tiles))[ti]]
+        outs.append(np.concatenate([out] + [W["v.tok_embd_sep"][j][None] for j in sep], 0) if sep else out)
+    return np.concatenate(outs, 0).astype(np.float32)
+
+ENCODERS = {"muse-glimmer":lambda W, KV, img: muse_glimmer(W, KV, img, normalized=True), "gemma4v": gemma4v, "qwen3vl_merger": lambda W, KV, img: qwen_vl(W, KV, img, normalized=True)}
 ENCODERS["qwen2.5vl_merger"] = ENCODERS["qwen3vl_merger"]
+ENCODERS["minicpmv4_7"] = lambda W, KV, img: minicpmv4_7(W, KV, [img], normalized=True)
 
 if __name__ == "__main__":
     W, KV = load(sys.argv[1]); pt = KV.get("clip.vision.projector_type") or KV.get("clip.projector_type")

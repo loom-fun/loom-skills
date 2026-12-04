@@ -1,6 +1,9 @@
 """VM (control program) code for image input: geometry, content rendering with markers, marker location,
 and marker-aware prepare_input. Appended to control.loom by build.py when the config has a vision block."""
 
+import math
+import numpy as np
+
 def hexs(s): return s.encode().hex()
 
 # llava-next anyres (granite4_vision): @vision_geometry returns these metadata words after (canvas w, canvas h, rows)
@@ -115,6 +118,135 @@ def geometry_anyres(pinpoints, tile, out_side):
   %ov_rows = scalar.constant {out_side * out_side} : i32
   %rows = scalar.addi %grid_rows, %ov_rows : i32
   func.return %W, %H, %rows, %cw, %ch, %uw, %uh : i32, i32, i32, i32, i32, i32, i32
+}}
+''')
+    return "\n".join(L)
+
+# llava-uhd slices (minicpmv4_7): @vision_geometry returns these metadata words after (overview w, overview h, rows)
+MCV_META = ("grid_x", "grid_y", "slice_w", "slice_h")
+
+def geometry_minicpm(S, align, max_slices):
+    """@vision_geometry(w, h) -> (overview w, overview h, rows, gx, gy, slice w, slice h): llama.cpp's
+    mtmd_image_preprocessor_minicpmv slice instructions (preprocess.mcv_plan): F32 area ratio, get_best_resize (F32
+    sqrt, truncation, half-even rounding to align), the grid with the smallest |log(w / h) - log(gx / gy)| among the
+    factorizations of multiple - 1, multiple, multiple + 1 (first wins a tie), the refined size and one slice's size."""
+    L = [f'''func.def @vision_mcv_round(%x: i32, %p: i32) -> (i32) {{
+  %q = scalar.divui %x, %p : i32
+  %r = scalar.remui %x, %p : i32
+  %one = scalar.constant 1 : i32
+  %r2 = scalar.addi %r, %r : i32
+  %gt = scalar.cmpi ugt, %r2, %p : i32
+  %eq = scalar.cmpi eq, %r2, %p : i32
+  %odd0 = scalar.andi %q, %one : i32
+  %tie_up0 = scalar.cmpi eq, %odd0, %one : i32
+  %tie_up = scalar.andi %eq, %tie_up0 : i1
+  %up = scalar.ori %gt, %tie_up : i1
+  %q1 = scalar.addi %q, %one : i32
+  %qr = scf.select %up, %q1, %q : i32
+  %v = scalar.muli %qr, %p : i32
+  %ok = scalar.cmpi ugt, %v, %p : i32
+  %out = scf.select %ok, %v, %p : i32
+  func.return %out : i32
+}}
+
+func.def @vision_mcv_resize(%w: i32, %h: i32, %upscale: i1) -> (i32, i32) {{
+  %ss = scalar.constant {S * S} : i32
+  %sf = scalar.constant {float(S)} : f32
+  %al = scalar.constant {align} : i32
+  %area = scalar.muli %w, %h : i32
+  %big = scalar.cmpi ugt, %area, %ss : i32
+  %go = scalar.ori %big, %upscale : i1
+  %wf = scalar.uitofp %w : i32 to f32
+  %hf = scalar.uitofp %h : i32 to f32
+  %r = scalar.divf %wf, %hf : f32
+  %sq = scalar.sqrtf %r : f32
+  %h1f = scalar.divf %sf, %sq : f32
+  %h1 = scalar.fptoui %h1f : f32 to i32
+  %h1b = scalar.uitofp %h1 : i32 to f32
+  %w1f = scalar.mulf %h1b, %r : f32
+  %w1 = scalar.fptoui %w1f : f32 to i32
+  %w2 = scf.select %go, %w1, %w : i32
+  %h2 = scf.select %go, %h1, %h : i32
+  %wo = func.call @vision_mcv_round(%w2, %al) : (i32, i32) -> (i32)
+  %ho = func.call @vision_mcv_round(%h2, %al) : (i32, i32) -> (i32)
+  func.return %wo, %ho : i32, i32
+}}
+
+func.def @vision_geometry(%w: i32, %h: i32) -> (i32, i32, i32, i32, i32, i32, i32) {{
+  %one = scalar.constant 1 : i32
+  %zero = scalar.constant 0 : i32
+  %true = scalar.constant true : i1
+  %false = scalar.constant false : i1
+  %al = scalar.constant {align} : i32
+  %wf = scalar.uitofp %w : i32 to f32
+  %hf = scalar.uitofp %h : i32 to f32
+  %af = scalar.mulf %wf, %hf : f32
+  %ssf = scalar.constant {float(S * S)} : f32
+  %ratio = scalar.divf %af, %ssf : f32
+  %onef = scalar.constant 1.0 : f32
+  %small = scalar.cmpf ole, %ratio, %onef : f32
+  %up = scalar.xori %small, %false : i1
+  %ow, %oh = func.call @vision_mcv_resize(%w, %h, %up) : (i32, i32, i1) -> (i32, i32)
+  %rwh = scalar.divf %wf, %hf : f32
+  %lr = scalar.logf %rwh : f32
+  %rc = scalar.ceilf %ratio : f32
+  %rci = scalar.fptoui %rc : f32 to i32
+  %mxs = scalar.constant {max_slices} : i32
+  %mlt = scalar.cmpi ult, %rci, %mxs : i32
+  %mult = scf.select %mlt, %rci, %mxs : i32
+  %b_x0 = scalar.constant 1 : i32
+  %b_y0 = scalar.constant 1 : i32
+  %b_e0 = scalar.constant 3.0e+38 : f32''']
+    k = 0
+    for i in range(2, max_slices + 1):
+        for m in range(1, i + 1):
+            if i % m:
+                continue
+            j = k + 1
+            L.append(f'''  %ci{j} = scalar.constant {i} : i32
+  %ci{j}p = scalar.addi %ci{j}, %one : i32
+  %lo{j} = scalar.cmpi uge, %ci{j}p, %mult : i32
+  %mp{j} = scalar.addi %mult, %one : i32
+  %hi{j} = scalar.cmpi ule, %ci{j}, %mp{j} : i32
+  %in{j} = scalar.andi %lo{j}, %hi{j} : i1
+  %lg{j} = scalar.constant {float(np.float32(math.log(m / (i // m))))} : f32
+  %d{j} = scalar.subf %lr, %lg{j} : f32
+  %e{j} = scalar.absf %d{j} : f32
+  %lt{j} = scalar.cmpf olt, %e{j}, %b_e{k} : f32
+  %take{j} = scalar.andi %in{j}, %lt{j} : i1
+  %cx{j} = scalar.constant {m} : i32
+  %cy{j} = scalar.constant {i // m} : i32
+  %b_x{j} = scf.select %take{j}, %cx{j}, %b_x{k} : i32
+  %b_y{j} = scf.select %take{j}, %cy{j}, %b_y{k} : i32
+  %b_e{j} = scf.select %take{j}, %e{j}, %b_e{k} : f32''')
+            k = j
+    L.append(f'''  %gx0 = scalar.addi %b_x{k}, %zero : i32
+  %gy0 = scalar.addi %b_y{k}, %zero : i32
+  %rw = func.call @vision_mcv_round(%w, %gx0) : (i32, i32) -> (i32)
+  %rh = func.call @vision_mcv_round(%h, %gy0) : (i32, i32) -> (i32)
+  %tw = scalar.divui %rw, %gx0 : i32
+  %th = scalar.divui %rh, %gy0 : i32
+  %sw0, %sh0 = func.call @vision_mcv_resize(%tw, %th, %true) : (i32, i32, i1) -> (i32, i32)
+  %gx = scf.select %small, %zero, %gx0 : i32
+  %gy = scf.select %small, %zero, %gy0 : i32
+  %sw = scf.select %small, %zero, %sw0 : i32
+  %sh = scf.select %small, %zero, %sh0 : i32
+  // rows: each tile's (w / align) (h / align) plus the separators (1 after a lone overview, else gy (2 gx + 1))
+  %owa = scalar.divui %ow, %al : i32
+  %oha = scalar.divui %oh, %al : i32
+  %ovr = scalar.muli %owa, %oha : i32
+  %swa = scalar.divui %sw, %al : i32
+  %sha = scalar.divui %sh, %al : i32
+  %slr = scalar.muli %swa, %sha : i32
+  %n = scalar.muli %gx, %gy : i32
+  %slt = scalar.muli %n, %slr : i32
+  %gx2 = scalar.addi %gx, %gx : i32
+  %gx21 = scalar.addi %gx2, %one : i32
+  %sepg = scalar.muli %gy, %gx21 : i32
+  %sep = scf.select %small, %one, %sepg : i32
+  %r0 = scalar.addi %ovr, %slt : i32
+  %rows = scalar.addi %r0, %sep : i32
+  func.return %ow, %oh, %rows, %gx, %gy, %sw, %sh : i32, i32, i32, i32, i32, i32, i32
 }}
 ''')
     return "\n".join(L)
@@ -538,10 +670,101 @@ func.def @vision_prepare_input(%text: buffer, %markers: buffer, %marker_count: i
 '''
 
 
-def chat_lib(img_beg, img_end, geometry_src, extra_meta=()):
+def image_tag(tag):
+    """@vision_image_tag(i) -> tag[0] + str(i) + tag[1] (llama.cpp mtmd: MiniCPM-V 4.6/4.7's "<image_id>N</image_id>"
+    before "<image>", N the image's 0-based index in the prompt; up to 4 digits)."""
+    return f'''
+global.rodata.def @vision_tag_a = bytes("{hexs(tag[0])}")
+global.rodata.def @vision_tag_b = bytes("{hexs(tag[1])}")
+func.def @vision_image_tag(%i: index) -> (buffer) {{
+  %origin = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c3 = index.constant 3 : index
+  %c10 = index.constant 10 : index
+  %c100 = index.constant 100 : index
+  %c1000 = index.constant 1000 : index
+  %c9999 = index.constant 9999 : index
+  %v = index.min %i, %c9999 : index
+  %g1 = index.cmp uge, %v, %c10 : index
+  %g2 = index.cmp uge, %v, %c100 : index
+  %g3 = index.cmp uge, %v, %c1000 : index
+  %n1 = scf.select %g1, %c1, %c0 : index
+  %n2 = scf.select %g2, %c1, %c0 : index
+  %n3 = scf.select %g3, %c1, %c0 : index
+  %n12 = index.add %n1, %n2 : index
+  %n123 = index.add %n12, %n3 : index
+  %nd = index.add %n123, %c1 : index
+  %a = global.load @vision_tag_a : buffer
+  %b = global.load @vision_tag_b : buffer
+  %la = buffer.length %a
+  %lb = buffer.length %b
+  %one_b = index.constant 1 : offset
+  %ld = index.scale %nd, %one_b : index, offset -> offset
+  %l0 = index.add %la, %ld : offset
+  %total = index.add %l0, %lb : offset
+  %out = buffer.alloca<private> align(1) %total : buffer
+  buffer.copy %a[%origin], %out[%origin], %la
+  %dv = buffer.view %out[%la] : buffer -> view<[%nd]xi8>
+  %c48 = scalar.constant 48 : i32
+  scf.for %k = [%c0 to %nd step %c1] {{
+    // digit k (most significant first): (v / 10^(nd - 1 - k)) % 10
+    %e = index.sub %nd, %k : index
+    %e1 = index.sub %e, %c1 : index
+    %p1 = index.cmp uge, %e1, %c1 : index
+    %p2 = index.cmp uge, %e1, %c2 : index
+    %p3 = index.cmp uge, %e1, %c3 : index
+    %d1 = scf.select %p1, %c10, %c1 : index
+    %d2 = scf.select %p2, %c100, %d1 : index
+    %d3 = scf.select %p3, %c1000, %d2 : index
+    %q = index.div %v, %d3 : index
+    %dig = index.rem %q, %c10 : index
+    %dig64 = index.cast %dig : index to i64
+    %dig32 = scalar.trunci %dig64 : i64 to i32
+    %ch32 = scalar.addi %dig32, %c48 : i32
+    %ch = scalar.trunci %ch32 : i32 to i8
+    view.store %ch, %dv[%k] : i8, view<[%nd]xi8>
+  }}
+  buffer.copy %b[%origin], %out[%l0], %lb
+  func.return %out : buffer
+}}
+'''
+
+
+def _with_tag(src):
+    """vision_prepare_input with @vision_image_tag(i)'s tokens between the text before image i and its rows."""
+    for a, b in (('''    %ids, %n = func.call @encode(%segment, %c0_i32, %probe) : (buffer, i32, i64) -> (buffer, i64)
+    %rows64 = scalar.extui %rows32 : i32 to i64
+    %s1 = scalar.addi %sum, %n : i64''', '''    %ids, %n0 = func.call @encode(%segment, %c0_i32, %probe) : (buffer, i32, i64) -> (buffer, i64)
+    %tag = func.call @vision_image_tag(%i) : (index) -> (buffer)
+    %tag_ids, %tag_n = func.call @encode(%tag, %c0_i32, %probe) : (buffer, i32, i64) -> (buffer, i64)
+    %n = scalar.addi %n0, %tag_n : i64
+    %rows64 = scalar.extui %rows32 : i32 to i64
+    %s1 = scalar.addi %sum, %n : i64'''),
+                 ('''    buffer.copy %ids[%origin], %tokens[%out], %id_bytes
+    %image_at = index.add %out, %id_bytes : offset''', '''    buffer.copy %ids[%origin], %tokens[%out], %id_bytes
+    %tag_at = index.add %out, %id_bytes : offset
+    %tag = func.call @vision_image_tag(%i) : (index) -> (buffer)
+    %tag_ids, %tag_n = func.call @encode(%tag, %c0_i32, %probe) : (buffer, i32, i64) -> (buffer, i64)
+    %tag_b = scalar.assume %tag_n [range(%tag_n, 0, 1073741823)] : i64
+    %tag_i = index.cast %tag_b : i64 to index
+    %tag_bytes = index.scale %tag_i, %four : index, offset -> offset
+    buffer.copy %tag_ids[%origin], %tokens[%tag_at], %tag_bytes
+    %image_at = index.add %tag_at, %tag_bytes : offset''')):
+        assert src.count(a) == 1, a
+        src = src.replace(a, b)
+    return src
+
+
+def chat_lib(img_beg, img_end, geometry_src, extra_meta=(), img_tag=None):
     """extra_meta: names of the metadata words @vision_geometry returns after (width, height, rows) (granite4_vision:
-    ANYRES_META); the request metadata is then [width, height, *extra] instead of [width, height]."""
+    ANYRES_META); the request metadata is then [width, height, *extra] instead of [width, height].
+    img_tag (minicpmv4_7): (before, after) the image's index in the prompt; prepare_input encodes the tag before each
+    image's rows (the index counts images over the whole conversation, which only the marker list sees)."""
     src = _chat_lib(img_beg, img_end, geometry_src)
+    if img_tag:
+        src = _with_tag(src) + image_tag(img_tag)
     if not img_beg:   # no begin marker (granite4_vision): no zero-length copy
         src = src.replace("      buffer.copy %begin[%origin], %scratch[%cursor], %begin_length\n", "", 1)
     if not extra_meta:
