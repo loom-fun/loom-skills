@@ -1,5 +1,5 @@
 {
- "_comment": "Qwen4-35B-A3B R9700 image fit experiment: the generated package with the R9700 image tower (VISION_R9700_SET), vision gate only, under --memory_bytes=33800000000 with drafting: at the served 32768 context with the family's 4096-token image budget (v32), with 1024 / 2048-token budgets (vision.r9700_max_tokens, b1k / b2k), and at context 24576 (v24); server log kept (gates_V/serve.log).",
+ "_comment": "Qwen4-35B-A3B R9700 image fit experiment: the generated package with the R9700 image tower (VISION_R9700_SET) under --memory_bytes=33800000000 with drafting at the served 32768 context, FULL gates (vision after the other gates' retained rows; the vision gate alone passes at 32768, run 47385968057): the family's 4096-token image budget (v32) and a 1024-token budget (vision.r9700_max_tokens, b1k); server log kept.",
  "memory_bytes": 72000000000,
  "llama_spec": "matched",
  "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
@@ -55,61 +55,13 @@
       "4096"
      ],
      "name": "b1k"
-    },
-    {
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74",
-      "VISION_R9700_SET": "1",
-      "VISION_R9700_MAX_TOKENS": "2048"
-     },
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "memory_bytes": 33800000000,
-     "build_args": [
-      "--context",
-      "131072",
-      "--pool",
-      "131072",
-      "--prefill",
-      "4096"
-     ],
-     "name": "b2k"
-    },
-    {
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74",
-      "VISION_R9700_SET": "1"
-     },
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "memory_bytes": 33800000000,
-     "build_args": [
-      "--context",
-      "131072",
-      "--pool",
-      "131072",
-      "--prefill",
-      "4096"
-     ],
-     "name": "v24",
-     "execution": {
-      "context_capacity": 24576,
-      "pool_capacity": 24576
-     }
     }
    ],
    "steps": [
     "gates:v32:full",
-    "gates:b1k:full",
-    "gates:b2k:full",
-    "gates:v24:full"
+    "gates:b1k:full"
    ],
-   "runner": "r9700",
-   "env": {
-    "VISION_ONLY": "1"
-   }
+   "runner": "r9700"
   }
  ]
 }
