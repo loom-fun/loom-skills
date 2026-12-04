@@ -1,7 +1,7 @@
 {
- "_comment": "End-to-end ports on DevLab (.github/scripts/port_e2e.sh): from scratch (REFERENCE=off: the pipeline without the lookup) and derived from a loom-fun reference (REFERENCE=auto: find_reference.py picks the best category A package).",
+ "_comment": "Experiment (do not merge): MiniCPM-V-4.7-1B F16 final port with the round-2 vision lane (vision.fuse + vision.gemm.m128 via the model node); the vision gate on the final package, served and gated on hrx-loom 0.3.0 (LOOM_VERSION).",
  "jobs": [
-  {"name": "q35-9b-derived-v", "spec": "unsloth/Qwen3.5-9B-GGUF:Qwen3.5-9B-Q4_K_M.gguf", "reference": "auto"},
-  {"name": "ornith-9b-scratch-v", "spec": "bartowski/Ornith-1.5-9B-GGUF:Ornith-1.5-9B-Q4_K_M.gguf", "reference": "off", "model_id": "ornith-ai/Ornith-1.5-9B"}
+  {"name": "minicpmv47-1b-f16", "spec": "openbmb/MiniCPM-V-4.7-1B-gguf:MiniCPM-V-4_7-1B-F16.gguf", "reference": "auto", "model_id": "openbmb/MiniCPM-V-4.7-1B",
+   "env": {"SLUG": "openbmb-MiniCPM-V-4.7-1B-F16-loom", "PREFILL_CAPACITY": "4096", "LOOM_VERSION": "0.3.0"}}
  ]
 }
