@@ -113,6 +113,16 @@ MOE = CFG.get("moe")                      # MoE FFN (gen_moe.py: router + top-k 
 MOE_LAYERS = set(range(MOE["leading_dense"], CFG["layers"])) | ({MTP_LAYER} if MTP_LAYER is not None else set()) if MOE else set()
 FS = (MOE or {}).get("shared_ffn", 0)     # shared-expert FFN width (0: none)
 SHGATE = (MOE or {}).get("shared_gate", False)   # Qwen-style sigmoid gate on the shared experts (ffn_gate_inp_shexp)
+# QSA sparse attention (llama.cpp qwen4exp; gen_qsa.py), opt-in: cfg qsa.mode "sparse". "dense" (the default) and every
+# other model leave the generated text unchanged. QSA_SLOT: QSA layer -> indexer slot (two per extra arena plane, after the
+# 2 x kv_layers KV planes); the MTP NextN block's indexer is slot 0 of one extra plane of the draft K/V region.
+QSA = CFG.get("qsa") if (CFG.get("qsa") or {}).get("mode") == "sparse" else None
+QGEO, QSA_SLOT, QSA_MTP = None, {}, False
+if QSA:
+    import gen_qsa  # noqa: E402
+    QGEO = gen_qsa.Geo(CFG)
+    QSA_SLOT = {i: n for n, i in enumerate(QSA.get("layers") or [j for j in range(L) if j not in set(CFG.get("recurrent_layers", []))])}
+    QSA_MTP = MTP_LAYER is not None and f"blk.{MTP_LAYER}.indexer.k_proj.weight" in CFG["tensors"]
 SINKS = CFG.get("attn_sinks", False)      # learned per-head softmax sink logits (attn_sinks)
 assert not (SINKS and GATE), "attention sinks ride in the output gate's argument of the attention kernels: not both"
 POST_NORM = CFG.get("post_norms", False)
@@ -2037,6 +2047,18 @@ def live_skip_kernel(text, name):
     head = head.replace(f'export("{name}") @{name}(', f'export("{name}_lv") @{name}_lv(')
     assert f"@{name}_lv(" in head, name
     return head + " launch(" + params + ") {\n" + body, has_info
+
+
+def qsa_epoch(iplane0):
+    """Once per pass of a program with QSA layers (after %info and the dense flash work lists exist): the first indexer plane,
+    qsa_plan (qsa_info, the sparse lists, the WMMA tile list) and the QSA layers' dense flash work lists over qsa_info."""
+    return (f"  %qsa_iplane0 = index.constant {iplane0} : index\n" + gen_qsa.epoch_launch(t="%t", info="%info") + "\n"
+            "  %qsa_flash_tiles = buffer.alloca<global> align(256) %list_size : buffer\n"
+            "  %qsa_fallback_list = buffer.alloca<global> align(256) %list_size : buffer\n"
+            "  %qsa_fallback_count = buffer.alloca<global> align(256) %count_size : buffer\n"
+            "  scf.if %gemm {\n"
+            "    kernel.launch @g_attention_fallback_list[%t](%t, %qsa_info, %qsa_flash_tiles, %qsa_fallback_list, %qsa_fallback_count) : "
+            "[index](index, buffer, buffer, buffer, buffer)\n  }\n")
 
 
 def live_row_skip(text, prefill_conds=("%mm", "%gemm", "%big", "%huge"), skip_names=r"attention|token_info|embed|g_hc_pp"):
@@ -6859,6 +6881,8 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
         L_.append(HCW.prologue() + X_HC_ALLOCA)
     if MOE:   # its own part: the MTP drafter programs reuse the prologue (all parts but the last), MoE layer included
         L_.append("\n" + moe_alloc())
+    if QSA:   # the QSA scratch (gen_qsa.buffers), in the prologue: the MTP programs allocate it too
+        L_.append("  // QSA sparse attention scratch (gen_qsa.py)\n" + gen_qsa.buffers(QGEO, tp="%t", context="%context") + "\n")
     L_.append(f"""{"" if MOE else chr(10)}  kernel.launch @g_token_info[%t](%t, %spans, %metadata, %info) : [index](index, index, buffer, buffer)
   %list_entry = index.constant 4 : offset
   %list_size = index.scale %t, %list_entry : index, offset -> offset
@@ -6869,7 +6893,7 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
   scf.if %gemm {{
     kernel.launch @g_attention_fallback_list[%t](%t, %info, %flash_tiles, %fallback_list, %fallback_count) : [index](index, buffer, buffer, buffer, buffer)
   }}
-  %embedding = command.parameter %weights, "token_embd.weight" : view<{esize}xi8>
+{qsa_epoch(2 * CFG.get("kv_layers", L)) if QSA else ""}  %embedding = command.parameter %weights, "token_embd.weight" : view<{esize}xi8>
 """ + (HCW.embed(esize, VISION) if HCW else f"""  %first_norm = command.parameter %weights, "blk.0.attn_norm.weight" : view<{H}xf32>
   kernel.launch @g_embed[%t](%t, %tokens{", %metadata, %info" if VISION else ""}, %embedding, %first_norm, %x, %h) : [index](index, buffer{", buffer, buffer" if VISION else ""}, view<{esize}xi8>, view<{H}xf32>, buffer, buffer)
   %output_norm = command.parameter %weights, "output_norm.weight" : view<{H}xf32>
@@ -6887,6 +6911,29 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
         if PLE_NG and i in PLE_NG["layers"]:
             return HCW.ple(i, lin, fmt_of, tensor_bytes) + HCW.block(i, "attn", ("pp", None, "%injA"), lin)
         return HCW.block(i, "attn", ("post", "%injB", "%injA"), lin)
+
+    def qsa_layer(i, A, gate):
+        """Layer i's attention text A with QSA (gen_qsa.py): the indexer before the K/V store, the dense kernels on qsa_info
+        (positions below NSEL; the sparse tokens are not live there) and their own flash work lists, then the sparse tokens.
+        The MTP block (i >= L): slot 0 of the draft region's indexer plane, its own plan (the drafter's passes)."""
+        assert not SINKS and gate in ("%gate", "%q") and LH[i] == QH, "QSA: gated attention without sinks, uniform heads"
+        b = f"blk.{i}."
+        ty = lambda n: f"view<{tensor_bytes(b + n)}xi8>"
+        nty = f"view<{QGEO.ID}xf32>"
+        tys = (ty("indexer.k_proj.weight"), ty("indexer.q_proj.weight"), nty, nty)
+        pars = "".join(f'  %qsa_{v}_{i} = command.parameter %weights, "{b}indexer.{n}.weight" : {t}\n'
+                       for v, n, t in zip(("wk", "wq", "kn", "qn"), ("k_proj", "q_proj", "k_norm", "q_norm"), tys))
+        pre = (qsa_epoch(2 * len(CFG["mtp"]["layers"])) if i >= L else "") + pars + gen_qsa.index_launches(
+            QGEO, 0 if i >= L else QSA_SLOT[i], "%h", f"%qsa_wk_{i}", f"%qsa_wq_{i}", f"%qsa_kn_{i}", f"%qsa_qn_{i}", t="%t",
+            info="%info", types=tys) + "\n"
+        a = A.index("  kernel.launch @g_qk_rope_store")
+        e = A.index("  scf.if %gemm {\n    kernel.launch @g_row_scale_f16[%t](%t, ", a)
+        dense = A[A.index("\n", a) + 1:e]
+        assert dense.count("%info") == 5 and "%flash_tiles" in dense, dense
+        dense = (dense.replace("%info", "%qsa_info").replace("%flash_tiles", "%qsa_flash_tiles")
+                 .replace("%fallback_list", "%qsa_fallback_list").replace("%fallback_count", "%qsa_fallback_count"))
+        post = gen_qsa.attend_launches(f"%layer_{i}", q="%q", gate=gate, o="%o", t="%t", info="%info") + "\n"
+        return A[:a] + pre + A[a:A.index("\n", a) + 1] + dense + post + A[e:]
 
     def layer_text(i, ordinal=None, last_norm=None, kind_note=None):
         """Text of trunk layer i (tensors blk.i.*). ordinal overrides its attention KV-plane ordinal and
@@ -6969,6 +7016,8 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
   }}
 """)
 
+        if i in QSA_SLOT or (i >= L and QSA_MTP):
+            T[-1] = qsa_layer(i, T[-1], gate)
         if i not in RECUR:
           T.append("  " + lin(fmt_of(nm("attn_output")), "%o", "%s_o", f"%wo_{i}", sz("attn_output"), "%y", nq, "%nH", qd) + "\n")
           if OUT_BIAS:   # attention output projection bias (gpt-oss attn_output.bias)
@@ -7061,7 +7110,7 @@ if __name__ == "__main__":
                       head_name=head_name, head_size=tensor_bytes(head_name), esize=tensor_bytes("token_embd.weight"),
                       prologue=MODEL_PARTS.get("prologue"), layer_text=MODEL_PARTS.get("layer_text"), lin=lin, lin2=lin2, pair_kv=PAIR_PROJ in ("1", "kv"),
                       fmt=fmt_of, size=tensor_bytes, mtp_layer=MTP_LAYER, replay=MODEL_PARTS.get("replay", []), rope_bias=rope_bias,
-                      hc=HCW, hc_x_alloca=X_HC_ALLOCA)
+                      hc=HCW, hc_x_alloca=X_HC_ALLOCA, qsa=(QGEO, gen_qsa, 2 * len(CFG["mtp"]["layers"])) if QSA_MTP else None)
         # PROPOSE_HEAD_ROWS=N (MTP and DFlash proposals, Q6_K head): the proposals' head pass reads a load-time Q4_0 copy of the head's
         # rows [0, N) plus the added tokens' rows (a reduced draft vocabulary, prep_weights.subset_entry); verification keeps the head
         PROWS = int(os.environ.get("PROPOSE_HEAD_ROWS", "0") or 0)
@@ -7275,6 +7324,9 @@ if __name__ == "__main__":
                                 + attention()[:-len(FALLBACK)] + (gate_heads() if HEAD_GATE else "")))
     if RECUR:
         parts.append(gdn_kernels(CFG, EPS))
+    if QSA:   # both qsa_attend_tiles twins where the program is dual-target (dual_target.py picks one per device)
+        from gen_gemm_rdna4 import enabled as _r4_q
+        parts.append(gen_qsa.kernels(QGEO, archs=("rdna3", "rdna4") if _r4_q() else ("rdna3",)))
     if HCW:   # hyper-connection mixers, the fused prefill GEMMs, the n-gram embedding (hc_llm.py, gen_hc*.py, gen_ple.py)
         from gen_gemm_rdna4 import enabled as _r4_on
         parts.append(HCW.kernels(program, _r4_on()))

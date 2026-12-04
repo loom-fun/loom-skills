@@ -1701,11 +1701,13 @@ def epoch_launch(t="%t", info="%info", ind="  "):
             f"[index](index, buffer, buffer, buffer, buffer, buffer)")
 
 
-def index_launches(geo, slot, x, wk, wq, kn, qn, t="%t", info="%info", ind="  "):
+def index_launches(geo, slot, x, wk, wq, kn, qn, t="%t", info="%info", ind="  ", types=("buffer",) * 4, keys_only=False):
     """A QSA layer's indexer (after its input X, F32 [T, hidden], exists; before its attention): raw keys of every live
     token, the blocks this pass completes, the sparse tokens' normed / RoPE'd queries and their selections. SLOT: the
     layer's QSA ordinal (0, 1, ... in layer order; the MTP block's layer gets its own). WK / WQ: index_k_proj /
-    index_q_proj parameter views (BF16); KN / QN: index_k_norm / index_q_norm (F32 [ID])."""
+    index_q_proj parameter views (BF16); KN / QN: index_k_norm / index_q_norm (F32 [ID]); TYPES: their launch types (wk, wq,
+    kn, qn). KEYS_ONLY: the cache side alone (raw and pooled keys; a pass whose queries nothing reads, e.g. the MTP catch-up)."""
+    twk, twq, tkn, tqn = types
     ip = f"%qsa_iplane_{slot}"
     ih = f"%qsa_ihalf_{slot}"
     sc = (f"({t}, %context, %pool, {ip}_abs, {ih}, %qsa_counts, %qsa_lists, %qsa_qraw, {info}, %origins, %arena, %qsa_scores")
@@ -1715,16 +1717,17 @@ def index_launches(geo, slot, x, wk, wq, kn, qn, t="%t", info="%info", ind="  ")
         f"{ind}{ih} = index.constant {slot % 2} : index",
         f"{ind}{ip}_abs = index.add %qsa_iplane0, {ip} : index",
         f"{ind}kernel.launch @qsa_index_k[{t}]({t}, %context, %pool, {ip}_abs, {ih}, {x}, {wk}, {info}, %origins, %arena) : "
-        f"[index](index, index, index, index, index, buffer, buffer, buffer, buffer, buffer)",
+        f"[index](index, index, index, index, index, buffer, {twk}, buffer, buffer, buffer)",
         f"{ind}kernel.launch @qsa_index_pool[{t}]({t}, %context, %pool, {ip}_abs, {ih}, {kn}, {info}, %origins, %arena) : "
-        f"[index](index, index, index, index, index, buffer, buffer, buffer, buffer)",
+        f"[index](index, index, index, index, index, {tkn}, buffer, buffer, buffer)",
+    ] + ([] if keys_only else [
         f"{ind}kernel.launch @qsa_index_q[%qsa_counts]({t}, %qsa_counts, %qsa_lists, {x}, {wq}, %qsa_qraw) : "
-        f"[buffer](index, buffer, buffer, buffer, buffer, buffer)",
+        f"[buffer](index, buffer, buffer, buffer, {twq}, buffer)",
         f"{ind}kernel.launch @qsa_qprep[%qsa_counts]({t}, %qsa_counts, %qsa_lists, {info}, {qn}, %qsa_qraw) : "
-        f"[buffer](index, buffer, buffer, buffer, buffer, buffer)",
+        f"[buffer](index, buffer, buffer, buffer, {tqn}, buffer)",
         f"{ind}kernel.launch @qsa_score_chunk[%context]{sc}) : [index]({sct})",
         f"{ind}kernel.launch @qsa_topk[%qsa_counts]{sc}, %qsa_sel) : [buffer]({sct}, buffer)",
-    ])
+    ]))
 
 
 def attend_launches(layer, q="%q", gate="%gate", o="%o", t="%t", info="%info", tiles_kernel="@qsa_attend_tiles", ind="  "):

@@ -121,9 +121,23 @@ if DRAFT and DRAFT["kind"] == "dflash":
 pos_bytes = 2 * max(cfg["kv_heads"] * (cfg.get("head_dim_swa") or cfg["head_dim"]),
                     (cfg.get("kv_heads_global") or cfg["kv_heads"]) * cfg["head_dim"])
 kv_layers = cfg.get("kv_layers", cfg["layers"])
-kv_per_position = pos_bytes * 2 * kv_layers
+
+
+def qsa_planes(c):
+    """QSA sparse attention (cfg qsa.mode "sparse", gen_qsa.py): the trunk's indexer planes after its 2 x kv_layers KV planes
+    (two QSA layers per plane); 0 otherwise."""
+    q = c.get("qsa") or {}
+    if q.get("mode") != "sparse":
+        return 0
+    n = len(q.get("layers") or [j for j in range(c["layers"]) if j not in set(c.get("recurrent_layers", []))])
+    return (n + 1) // 2
+
+
+kv_per_position = pos_bytes * (2 * kv_layers + qsa_planes(cfg))
 if DRAFT and DRAFT["kind"] == "mtp":   # the MTP block's K/V shares the pool's pages
     kv_per_position += pos_bytes * 2 * len(cfg["mtp"]["layers"])
+    if qsa_planes(cfg) and any(f"blk.{m}.indexer.k_proj.weight" in cfg.get("tensors", {}) for m in cfg["mtp"]["layers"]):
+        kv_per_position += pos_bytes   # and its QSA indexer plane (draft/build_draft.py)
 if DRAFT and DRAFT["kind"] == "dflash":   # so does the drafter's context K/V
     kv_per_position += DRAFT["kv_heads"] * DRAFT["head_dim"] * 2 * 2 * DRAFT["layers"]
 if DRAFT and DRAFT["kind"] == "ngram":    # and the n-gram drafter's token history (one i32 per position)
@@ -824,7 +838,7 @@ if call_format not in CALL_FORMATS:
     if not os.path.isfile(custom_chat) or os.path.dirname(os.path.realpath(custom_chat)) != chat_dir:
         sys.exit(f"chat format {call_format!r} has no local kit controller")
 subs = {
-    "@@POS_BYTES@@": str(pos_bytes), "@@PLANES@@": str(2 * kv_layers), "@@BLOCK_BYTES@@": str(16 * pos_bytes),
+    "@@POS_BYTES@@": str(pos_bytes), "@@PLANES@@": str(2 * kv_layers + qsa_planes(cfg)), "@@BLOCK_BYTES@@": str(16 * pos_bytes),
     "@@RECURRENT_BYTES@@": str(ring_offset(recurrent_bytes) + RING_BYTES),   # recurrent state, then the penalty window's token ring
     "@@LOGIT_REGION@@": "32768", "@@LOGIT_ROW_BYTES@@": str(((cfg["vocab"] + 127) // 128) * 512),   # gen_llm.LOGITS_OFFSET / CHUNKS * 512
     "@@MAX_CONTEXT@@": str(a.context), "@@TERMINAL@@": chat["terminal"], "@@HEX_TERMINAL@@": hx(chat["terminal"]),
