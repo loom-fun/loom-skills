@@ -1101,6 +1101,21 @@ def verify_program(program, g):
             "config.decl @llm.gated : %value: index where [range(%value, 0, 1)]\n\n" + body + tail)
 
 
+def _qsa_warm(g):
+    """QSA (gen_qsa.py, g["qsa"] = (geometry, module, first indexer plane)): the NextN block's raw and pooled indexer keys at
+    every consumed position (slot 0 of the draft region's indexer plane, after its K/V planes)."""
+    if not g.get("qsa"):
+        return ""
+    geo, gq, iplane0 = g["qsa"]
+    M, size = g["mtp_layer"], g["size"]
+    wk, kn = f"blk.{M}.indexer.k_proj.weight", f"blk.{M}.indexer.k_norm.weight"
+    return (f'  %qsa_wk_m = command.parameter %weights, "{wk}" : view<{size(wk)}xi8>\n'
+            f'  %qsa_kn_m = command.parameter %weights, "{kn}" : view<{geo.ID}xf32>\n'
+            f"  %qsa_iplane0 = index.constant {iplane0} : index\n" +
+            gq.index_launches(geo, 0, "%h", "%qsa_wk_m", None, "%qsa_kn_m", None, t="%t", info="%info",
+                              types=(f"view<{size(wk)}xi8>", None, f"view<{geo.ID}xf32>", None), keys_only=True) + "\n")
+
+
 def _prologue_allocs(prologue):
     """The trunk's scratch allocations (everything after the @llm_advance signature line)."""
     return prologue.split(ADVANCE_SIG, 1)[1]
@@ -1159,7 +1174,7 @@ def _mtp_input(g, prev_norm_src):
 def warm_root_count(g):
     """MTP warm's own-tensor roots: enorm, hnorm, eh_proj, attn_norm, attn_k, attn_v (+ q/k norms). Hyper-connections:
     the attention mixer's norm / down / up / inject replace attn_norm."""
-    return (6 + (3 if g.get("hc") else 0)) + (2 if g["QK_NORM"] else 0)
+    return (6 + (3 if g.get("hc") else 0)) + (2 if g["QK_NORM"] else 0) + (2 if g.get("qsa") else 0)
 
 
 def mtp_programs(g):
@@ -1204,7 +1219,7 @@ command.def public @llm_mtp_warm() launch(%w_embed: buffer, %weights: buffer, %t
   %mtp_layer = index.constant 0 : index
   %rope_on = scalar.constant 1 : i32
   kernel.launch @g_qk_rope_store[%t](%t, %mtp_layer, %rope_on, %context, %pool, %q, %k, %v, {qn}, {kn}, %info, %origins, %arena{mr}{ba}) : [index](index, index, i32, index, index, buffer, buffer, buffer, {nty}, {nty}, buffer, buffer, buffer{mrt}{bt})
-  command.return
+{_qsa_warm(g)}  command.return
 }}
 """)
     # Warm reads a subset of the block's tensors, which the proposal stages (declared first) already placed

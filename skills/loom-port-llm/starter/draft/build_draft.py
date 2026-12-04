@@ -54,7 +54,9 @@ def root_sources(cfg, draft):
     DFlash: propose = [embedding, (head), drafter, drafter context projections]; warm = [fc + norm, context]."""
     head = [] if cfg.get("tied_embeddings") else ["model"]
     if draft["kind"] == "mtp":
-        wsrc = ["model"] * (1 + 6 + (3 if cfg.get("hc") else 0) + (2 if cfg.get("qk_norm") else 0))   # gen_draft.warm_root_count
+        qsa_m = (cfg.get("qsa") or {}).get("mode") == "sparse" and any(f"blk.{m}.indexer.k_proj.weight" in cfg.get("tensors", {}) for m in cfg["mtp"]["layers"])
+        # gen_draft.warm_root_count: + the hyper-connection mixer's norm / down / up / inject (for attn_norm), QSA: the NextN indexer's k_proj, k_norm
+        wsrc = ["model"] * (1 + 6 + (3 if cfg.get("hc") else 0) + (2 if cfg.get("qk_norm") else 0) + (2 if qsa_m else 0))
         if draft.get("head_policy") or draft.get("phead") == "main":   # PROPOSE_HEAD_ROWS: propose = [embedding, NextN block, the head's Q4_0 copy]; no head root
             return ["model", "model", "phead"], wsrc
         return ["model"] + head + ["model"], wsrc
@@ -245,6 +247,8 @@ def patch_storage(text, cfg, draft):
     if draft["kind"] == "mtp":
         # hyper-connections (cfg["hc"]): the carried rows are the HC residual streams, HC * H per token
         pos_bytes, planes, rows_per_token, carry_stride = cfg["kv_heads"] * cfg["head_dim"] * 2, 2 * len(cfg["mtp"]["layers"]), 1, 4 * H * int((cfg.get("hc") or {}).get("count", 1))
+        if (cfg.get("qsa") or {}).get("mode") == "sparse" and any(f"blk.{m}.indexer.k_proj.weight" in cfg.get("tensors", {}) for m in cfg["mtp"]["layers"]):
+            planes += 1   # QSA: the NextN block's indexer rows (gen_qsa.py slot 0 of this extra plane)
     elif draft["kind"] == "ngram":   # token history: one i32 per position, no carry
         pos_bytes, planes, rows_per_token, carry_stride = 4, 1, 1, 0
     elif draft["kind"] == "assist":  # the target's hidden per row (carry); a 4-byte placeholder draft plane
