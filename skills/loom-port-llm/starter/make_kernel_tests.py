@@ -4407,7 +4407,7 @@ if True:   # coverage: a case for every kernel the package launches
   check.return
 }}
 """)
-    for _abk in [k for k in ("g_gemm_ab_f32w", "g_gemm_ab_q8_0w") if f'export("{k}")' in (_pkg_llm_text() or "")]:   # launched through a dual-target template (pkg_launched does not see those)
+    for _abk in [k for k in ("g_gemm_ab_f32w", "g_gemm_ab_q8_0w", "g_gemm_ab_f16w") if f'export("{k}")' in (_pkg_llm_text() or "")]:   # launched through a dual-target template (pkg_launched does not see those)
         # g_gemm_ab_f32w (gen_gdn_ab, GDN_AB_WMMA): the GDN alpha / beta projections of a GEMM epoch as one WMMA GEMM over the f16 norm row + its
         # row scales (%h16, %s_h), F32 weights rounded to F16 while staging; a dead row (scale 0) gives zeros. Real layer weights, 128 rows (2 tiles).
         from gen_gdn import gdn_geometry as _gg

@@ -13,7 +13,7 @@ fuse(text) -> (text, layers): @llm_advance's GEMM-epoch alpha matvec becomes the
 import re
 
 NAME = "g_gemm_ab_f32w"
-NAMES = {"f32": NAME, "q8_0": "g_gemm_ab_q8_0w"}   # Q8_0 alpha/beta (unsloth UD): 16 int8 codes + the block's F16 scale per staging slice
+NAMES = {"f32": NAME, "q8_0": "g_gemm_ab_q8_0w", "f16": "g_gemm_ab_f16w"}   # q8_0: unsloth UD (16 int8 codes + the block F16 scale per staging slice); f16: F16 GGUFs, staged as stored
 USED = set()   # weight formats fuse() rewrote (gen_llm emits one kernel per format)
 
 
@@ -34,16 +34,37 @@ def _q8_load(nm, view, row, col):
 
 
 def kernel(H, HV, fmt="f32"):
-    if fmt != "f32":
+    """fmt f32 (rounded to f16 while staging) or f16 (staged as stored). HV <= 32 (WR = 2 HV <= 64 stacked rows): one staging slot,
+    thread t stages stacked row (t / 4) % WR (the threads past 4 WR repeat rows: the same values to the same LDS address)."""
+    if fmt == "q8_0":
         return _kernel_q8(H, HV, fmt)
+    assert fmt in ("f32", "f16"), fmt
+    WT = fmt
     assert HV % 16 == 0 and H % 64 == 0, (H, HV)
     NC = 2 * HV            # stacked output columns (alpha | beta)
     FR = HV // 16          # 16-column fragments per wave (one weight per wave column group)
     WR = NC                # staged weight rows
     assert WR <= 128 and (WR * 4) <= 512, WR
     s1_rows = WR - 64      # rows staged by the second slot (threads t < s1_rows*4); threads above repeat a valid slot
-    assert 0 < s1_rows <= 64
-    L = [f'''kernel.def export("{NAME}") @{NAME}(%rows: index) {{
+    one = s1_rows <= 0
+    assert one or s1_rows <= 64
+    W0R = "%w0_sr" if one else "%stage_row"
+    SLOTDOC = f"weight slot = stacked row (t/4) % {WR}" if one else f"weight slot 0 = stacked row t/4, slot 1 = stacked row 64 + (t%{s1_rows * 4})/4"
+    W0SEL = (f"\n  %cwr = index.constant {WR} : index\n  %w0_sr_v = index.rem %stage_row, %cwr : index\n"
+             f"  %w0_sr = index.assume %w0_sr_v [range(%w0_sr_v, 0, {WR - 1})] : index") if one else ""
+    S1 = "" if one else f'''
+  %s1_span = index.constant {s1_rows * 4} : index
+  %s1_t = index.rem %workitem, %s1_span : index
+  %s1_r4 = index.div %s1_t, %c4 : index
+  %s1_rv = index.add %s1_r4, %c64 : index
+  %s1_row = index.assume %s1_rv [range(%s1_rv, 64, {WR - 1})] : index
+  %w1_r = index.sub %s1_row, %chv : index
+  %w1_row = index.assume %w1_r [range(%w1_r, 0, {HV - 1})] : index
+  %w1_view = buffer.view %wb[%origin] : buffer -> view<{HV}x{H}x{WT}>'''
+    W1F = "" if one else f"\n  %w1_first = vector.load %w1_view[%w1_row, %stage_col] : view<{HV}x{H}x{WT}> -> vector<16x{WT}>"
+    slots = ["w0"] if one else ["w0", "w1"]
+    WV = f"vector<16x{WT}>"
+    L = [f'''kernel.def export("{NAMES[fmt]}") @{NAMES[fmt]}(%rows: index) {{
   %c1 = index.constant 1 : index
   %c64 = index.constant 64 : index
   %c256 = index.constant 256 : index
@@ -85,50 +106,46 @@ def kernel(H, HV, fmt="f32"):
   %w_bytes = index.constant {WR * 144} : offset
   %w_stage = buffer.alloca<workgroup> align(16) %w_bytes : buffer
   %w_stage_view = buffer.view %w_stage[%origin] : buffer -> view<{WR}x72xf16>
-  // thread t stages x row t/4 (16 values at (t%4)*16); weight slot 0 = stacked row t/4, slot 1 = stacked row 64 + (t%{s1_rows * 4})/4
+  // thread t stages x row t/4 (16 values at (t%4)*16); {SLOTDOC}
   %stage_row_v = index.div %workitem, %c4 : index
   %stage_row = index.assume %stage_row_v [range(%stage_row_v, 0, 63)] : index
   %stage_q = index.rem %workitem, %c4 : index
   %stage_col = index.mul %stage_q, %c16 : index
   %x_row_value = index.add %row_origin, %stage_row : index
-  %x_row = index.assume %x_row_value [lt(%x_row_value, %rows)] : index
-  %w0_is_b = index.cmp uge, %stage_row, %chv : index
-  %w0_rb = index.sub %stage_row, %chv : index
-  %w0_r = scf.select %w0_is_b, %w0_rb, %stage_row : index
+  %x_row = index.assume %x_row_value [lt(%x_row_value, %rows)] : index{W0SEL}
+  %w0_is_b = index.cmp uge, {W0R}, %chv : index
+  %w0_rb = index.sub {W0R}, %chv : index
+  %w0_r = scf.select %w0_is_b, %w0_rb, {W0R} : index
   %w0_row = index.assume %w0_r [range(%w0_r, 0, {HV - 1})] : index
   %w0_buf = scf.select %w0_is_b, %wb, %wa : buffer
-  %w0_view = buffer.view %w0_buf[%origin] : buffer -> view<{HV}x{H}xf32>
-  %s1_span = index.constant {s1_rows * 4} : index
-  %s1_t = index.rem %workitem, %s1_span : index
-  %s1_r4 = index.div %s1_t, %c4 : index
-  %s1_rv = index.add %s1_r4, %c64 : index
-  %s1_row = index.assume %s1_rv [range(%s1_rv, 64, {WR - 1})] : index
-  %w1_r = index.sub %s1_row, %chv : index
-  %w1_row = index.assume %w1_r [range(%w1_r, 0, {HV - 1})] : index
-  %w1_view = buffer.view %wb[%origin] : buffer -> view<{HV}x{H}xf32>
+  %w0_view = buffer.view %w0_buf[%origin] : buffer -> view<{HV}x{H}x{WT}>{S1}
   %zero8 = vector.splatf 0.0 : vector<8xf32>
   %init = vector.fragment<init> %zero8 shape [%c16, %c16] : vector<8xf32>
   %x_first = vector.load %x_view[%x_row, %stage_col] : view<[%rows]x{H}xf16> -> vector<16xf16>
-  %w0_first = vector.load %w0_view[%w0_row, %stage_col] : view<{HV}x{H}xf32> -> vector<16xf32>
-  %w1_first = vector.load %w1_view[%w1_row, %stage_col] : view<{HV}x{H}xf32> -> vector<16xf32>''']
+  %w0_first = vector.load %w0_view[%w0_row, %stage_col] : view<{HV}x{H}x{WT}> -> vector<16x{WT}>{W1F}'''.replace("{W0SEL}", W0SEL).replace("{W0R}", W0R).replace("{S1}", S1).replace("{W1F}", W1F)]
     accs = [f"a{c}" for c in range(FR)]
-    L.append("  " + ", ".join(f"%{a}_raw" for a in accs) + ", %x_end, %w0_end, %w1_end = scf.for %step = [%c0 to %k_steps step %c1]("
-             + ", ".join(f"%{a}_acc = %init : vector<8xf32>" for a in accs)
-             + ", %x_cur = %x_first : vector<16xf16>, %w0_cur = %w0_first : vector<16xf32>, %w1_cur = %w1_first : vector<16xf32>) -> ("
-             + ", ".join("vector<8xf32>" for _ in accs) + ", vector<16xf16>, vector<16xf32>, vector<16xf32>) {")
-    L.append(f'''    vector.store %x_cur, %x_stage_view[%stage_row, %stage_col] : vector<16xf16>, view<64x72xf16>
-    %w0_h = vector.fptrunc %w0_cur : vector<16xf32> to vector<16xf16>
-    %w1_h = vector.fptrunc %w1_cur : vector<16xf32> to vector<16xf16>
-    vector.store %w0_h, %w_stage_view[%stage_row, %stage_col] : vector<16xf16>, view<{WR}x72xf16>
-    vector.store %w1_h, %w_stage_view[%s1_row, %stage_col] : vector<16xf16>, view<{WR}x72xf16>
-    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    # loop-carried values: (result, init, type, yield); f16 weights carry x first so no two f16 operand types are adjacent (the gfx12
+    # twin conversion rejects that pattern: it is how an MMA's operand types read)
+    carry = [(f"%{a}_raw", f"%{a}_acc = %init", "vector<8xf32>", a) for a in accs]
+    xw = [("%x_end", "%x_cur = %x_first", "vector<16xf16>", "%x_nx")] + [(f"%{w}_end", f"%{w}_cur = %{w}_first", WV, f"%{w}_nx") for w in slots]
+    carry = (xw[:1] + carry + xw[1:]) if WT == "f16" else (carry + xw)
+    L.append("  " + ", ".join(c[0] for c in carry) + " = scf.for %step = [%c0 to %k_steps step %c1]("
+             + ", ".join(f"{c[1]} : {c[2]}" for c in carry) + ") -> (" + ", ".join(c[2] for c in carry) + ") {")
+    srow = {"w0": W0R, "w1": "%s1_row"}
+    L.append("    vector.store %x_cur, %x_stage_view[%stage_row, %stage_col] : vector<16xf16>, view<64x72xf16>")
+    if WT == "f32":   # f32 weights round to f16 here; f16 weights are staged as loaded
+        for w in slots:
+            L.append(f"    %{w}_h = vector.fptrunc %{w}_cur : vector<16xf32> to vector<16xf16>")
+    for w in slots:
+        L.append(f"    vector.store {'%' + w + '_h' if WT == 'f32' else '%' + w + '_cur'}, %w_stage_view[{srow[w]}, %stage_col] : vector<16xf16>, view<{WR}x72xf16>")
+    L.append(f'''    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
     %k_origin = index.mul %step, %c64 : index
     %k_next_raw = index.add %k_origin, %c64 : index
     %k_next = index.min %k_next_raw, %k_last : index
     %n_col = index.add %k_next, %stage_col : index
-    %x_nx = vector.load %x_view[%x_row, %n_col] : view<[%rows]x{H}xf16> -> vector<16xf16>
-    %w0_nx = vector.load %w0_view[%w0_row, %n_col] : view<{HV}x{H}xf32> -> vector<16xf32>
-    %w1_nx = vector.load %w1_view[%w1_row, %n_col] : view<{HV}x{H}xf32> -> vector<16xf32>''')
+    %x_nx = vector.load %x_view[%x_row, %n_col] : view<[%rows]x{H}xf16> -> vector<16xf16>''')
+    for w in slots:
+        L.append(f"    %{w}_nx = vector.load %{w}_view[%{w}_row, %n_col] : view<{HV}x{H}x{WT}> -> {WV}")
     cur = {a: f"%{a}_acc" for a in accs}
     for c in range(FR):
         L.append(f"    %wr{c}_c = index.constant {c * 16} : index\n    %wr{c}_b = index.add %wave_col, %wr{c}_c : index\n    %wr{c} = index.add %wr{c}_b, %lane_row : index")
@@ -141,8 +158,7 @@ def kernel(H, HV, fmt="f32"):
     %m{c}_{kk} = vector.mma %l{kk}, %rf{c}_{kk}, {cur[f"a{c}"]} : vector<16xf16>, vector<16xf16>, vector<8xf32>''')
             cur[f"a{c}"] = f"%m{c}_{kk}"
     L.append("    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
-    L.append("    scf.yield " + ", ".join(cur[a] for a in accs) + ", %x_nx, %w0_nx, %w1_nx : " + ", ".join("vector<8xf32>" for _ in accs)
-             + ", vector<16xf16>, vector<16xf32>, vector<16xf32>\n  }")
+    L.append("    scf.yield " + ", ".join(cur[c[3]] if c[3] in cur else c[3] for c in carry) + " : " + ", ".join(c[2] for c in carry) + "\n  }")
     L.append(f'''  %inv_view = buffer.view %x_stage[%origin] : buffer -> view<64x16xf32>
   %writer = index.cmp ult, %workitem, %c64 : index
   scf.if %writer {{
@@ -215,7 +231,7 @@ def _kernel_q8(H, HV, fmt):
     return _r4.with_twins(g)
 
 
-_ALPHA = re.compile(r"(?m)^(?P<ind> *)kernel\.launch @g_mv_(?P<fmt>f32|q8_0)_k(?P<k>\d+)_t4\[%nHV, %t\]\(%nHV, %t, %zero_i32, %h, (?P<wa>%walpha_(?P<l>\d+)), %galpha\) : \[index, index\]\(index, index, i32, buffer, (?P<va>view<\d+xi8>), buffer\)\n")
+_ALPHA = re.compile(r"(?m)^(?P<ind> *)kernel\.launch @g_mv_(?P<fmt>f32|q8_0|f16)_k(?P<k>\d+)_t4\[%nHV, %t\]\(%nHV, %t, %zero_i32, %h, (?P<wa>%walpha_(?P<l>\d+)), %galpha\) : \[index, index\]\(index, index, i32, buffer, (?P<va>view<\d+xi8>), buffer\)\n")
 
 
 def fuse(text):
@@ -238,8 +254,14 @@ def fuse(text):
         USED.add(m.group("fmt"))
         launch = (f"{m.group('ind')}kernel.launch @{NAMES[m.group('fmt')]}[%tp](%tp, %h16, %s_h, {m.group('wa')}, %wbeta_{l}, %galpha, %gbeta) : "
                   f"[index](index, buffer, buffer, {m.group('va')}, {m.group('va')}, buffer, buffer)\n")
-        out.append(body[pos:m.start()] + launch + body[m.end():bm.start()] + f"{bm.group('ind')}scf.if %ab_ngemm {{\n")
-        # the beta block's else branch stays; its closing `}` now closes scf.if %ab_ngemm
+        if m.group("fmt") == "f16":
+            # F16 weights: the beta block keeps its `scf.if %gemm { } else { ... }` shape (an empty then-branch), so decode.mv.cat still
+            # recognises the decode-shaped beta matvec it folds into the row-concatenated launch
+            beta_open = f"{bm.group('ind')}scf.if %gemm {{\n{bm.group('ind')}}} else {{\n"
+        else:
+            beta_open = f"{bm.group('ind')}scf.if %ab_ngemm {{\n"
+        out.append(body[pos:m.start()] + launch + body[m.end():bm.start()] + beta_open)
+        # the beta block's else branch stays; its closing `}` now closes scf.if %ab_ngemm (or the kept else)
         pos = bm.end()
         n += 1
     if not n:
