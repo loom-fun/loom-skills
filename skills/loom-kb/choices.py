@@ -360,6 +360,14 @@ CHOICE("prefill.gemm.f16_native", "bool", False, "GEMM_F16_NATIVE", kernels=["g_
        doc="Dense F16 GEMMs stage their 16 values with one 32-byte load (gen_gemm.dequant16; the values of @g_f16_values + fptrunc, "
            "which is exact) and get the 128/256-row kernels; off: the shared value helper and the 64-row tile at every size "
            "(all-F16 GGUFs: quant/f16).")
+CHOICE("prefill.gemm.shape_prof", "bool", False, "GEMM_SHAPE_PROF", kernels=["g_gemm_*_m256*"], rows=ROWS_PREFILL, from_pr="minicpmv47-opt",
+       experiment=True,
+       doc="Profiling build: each 256-row GEMM launch gets a renamed copy of its kernel per output-width / K symbol pair "
+           "(`<K>_s<n>_<k>`, gen_llm.gemm_shape_prof), so the HAL profile reports GEMM time per projection shape. Same code.")
+CHOICE("prefill.gemm.m128_outs", "str", "", "GEMM_M128_OUTS", kernels=["g_gemm_*_m128", "g_gemm_*_m256*"], rows=ROWS_PREFILL,
+       from_pr="minicpmv47-opt",
+       doc="Comma list of output widths that keep the 128-row GEMM tiles at every token count (gen_llm.linear): twice the "
+           "workgroups of the 256-row tiles for projections too narrow to fill the GPU.")
 CHOICE("prefill.gemm.prune", "bool", False, "GEMM_PRUNE", kernels=["g_gemm_*"], rows=ROWS_PREFILL, from_pr="q38xl-port",
        doc="Drop g_gemm_* kernel definitions nothing launches (and their gfx12 twins) from llm.loom: kernels a program rewrite "
            "replaced (plain swiglu m256 under f16o). Keeps a library with many formats under hrx-loom's 16-bit encoding value ids "

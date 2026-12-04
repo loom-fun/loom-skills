@@ -2220,6 +2220,35 @@ def prune_gemm(text):
     return "".join(p for i, p in enumerate(parts) if i not in drop), pruned
 
 
+def gemm_shape_prof(text):
+    """GEMM_SHAPE_PROF (choice prefill.gemm.shape_prof, experiment): every 256-row GEMM launch gets a renamed copy of its kernel
+    (and of the gfx12 twin) per output-width / K symbol pair, `<K>_s<n>_<k>`, so a HAL profile reports the GEMM time per shape.
+    The code of every copy is the kernel's. Returns (text, copies)."""
+    parts = re.split(r"(?m)^(?=kernel\.def |func\.def |template\.|command\.def )", text)
+    defs = {}
+    for i, p in enumerate(parts):
+        m = re.match(r"kernel\.def (?:target\(@\w+\) )?(?:export\(\"[^\"]+\"\) )?@(g_gemm_\w+_m256\w*)\(", p)
+        if m:
+            defs[m.group(1)] = i
+    copies = {}
+    def sub(m):
+        name, args = m.group(1), [a.strip() for a in m.group(3).split(",")]
+        if name not in defs or len(args) < 3:
+            return m.group(0)
+        new = f"{name}_s{args[2].lstrip('%').lower()}_{args[1].lstrip('%').lower()}"
+        copies[new] = name
+        return f"kernel.launch @{new}[{m.group(2)}]({m.group(3)})"
+    text = re.sub(r"kernel\.launch @(g_gemm_\w+_m256\w*)\[([^\]]*)\]\(([^)]*)\)", sub, "".join(parts))
+    extra = []
+    for new, old in sorted(copies.items()):
+        for src, dst in ((old, new), (old + "_rdna4", new + "_rdna4")):
+            if src in defs:
+                extra.append(re.sub(re.escape(src) + r"(?![A-Za-z0-9_])", dst, parts[defs[src]]))
+    first = text.index("command.def ")
+    first = text.rfind("\n", 0, first) + 1
+    return text[:first] + "".join(extra) + "\n" + text[first:], sorted(copies)
+
+
 def qg_split_on():
     """QG_SPLIT (choice prefill.fuse.qg_split): fused query+gate projections (attn_gate fused_q) store q and gate straight from the 256-row GEMM's
     epilogue (gen_gemm.qg_split) in whole 256-row epochs; g_split_qgate runs only in the other GEMM epochs."""
@@ -5247,7 +5276,11 @@ def linear(fmt, x, s, w, wsize, y, k, n, kval, mode="store", gemm_only=False, wi
     if iq:   # int8 copy (g_quant_q8, launched beside the g_row_scale_f16 that makes x16): see quant_wiring()
         mv_args = mv_args.replace(f", %zero_i32, {x},", f", %zero_i32, {x16}q,")
     m128 = f"kernel.launch @g_gemm_{fmt}_{mode}_m128[%t, {n}]({args}) : [index, index]({types})"
-    if GEMM_M256 and fmt not in GEMM_HELPER:   # 256-row tiles: half the weight dequant per MMA (gen_gemm.gemm_big256)
+    nv0 = width if width is not None else int(n) if str(n).isdigit() else NVAL.get(n)
+    # GEMM_M128_OUTS (choice prefill.gemm.m128_outs): output widths that keep the 128-row tiles at every token count (twice the
+    # workgroups of the 256-row tiles for projections too narrow to fill the GPU)
+    m128_outs = {int(v) for v in os.environ.get("GEMM_M128_OUTS", "").split(",") if v.strip()}
+    if GEMM_M256 and fmt not in GEMM_HELPER and nv0 not in m128_outs:   # 256-row tiles: half the weight dequant per MMA (gen_gemm.gemm_big256)
         m128 = f"""scf.if %huge {{
           kernel.launch @g_gemm_{fmt}_{mode}_m256[%t, {n}]({args}) : [index, index]({types})
         }} else {{
@@ -7473,6 +7506,9 @@ if __name__ == "__main__":
     if os.environ.get("GEMM_PRUNE", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice prefill.gemm.prune
         text, _pruned = prune_gemm(text)
         print("pruned unlaunched GEMM kernels:", _pruned)
-    out = os.path.join(out_dir, "model.loom")
+    if os.environ.get("GEMM_SHAPE_PROF", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice prefill.gemm.shape_prof
+        text, _sp = gemm_shape_prof(text)
+        print("per-shape GEMM kernel copies:", _sp)
+    out =os.path.join(out_dir, "model.loom")
     open(out, "w", newline="\n").write(text)
     print("wrote", out)
