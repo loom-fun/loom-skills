@@ -36,9 +36,9 @@
   {
    "when": {},
    "set": {
-    "prefill.gemm.m256_order": "6144:s3,3584:s3,4096:s3,2048:s3"
+    "prefill.gemm.m256_order": "6144:s3,3584:s3,4096:s3,2048:s3,8192:s3"
    },
-   "evidence": "256-row GEMMs of output widths 6144/3584/4096/2048 in groups of 3 output tiles, each group walking every row tile (the workgroups in flight share weight and activation tiles; with output tiles fastest the wide projections re-streamed every weight tile once per row tile); the 1024/512-wide ones keep output tiles fastest. Validation at the 4096 chunk (run 47304268408, node4 vs base4): prefill 1k/2k/8k/16k/32k +18/+8.9/+2.6/+3.1/+2.0 % (1k and 8k inside their noise), decode/c4 tie; at the 2048 chunk +15/+9.1/+13.1/+8.2/+6.8 % (same run, node2 vs base2). At 4096 vs groups of 3 on every width: tie/tie/+4.5/+2.8/+2.2 % (run 47301679771; every width +16/+11/tie/tie/tie vs launch order, run 47299546852: the 1024-wide shapes lose under it there, down 32.2 -> 28.4 TFLOP/s); groups of 2 on the same widths tie 3, rows fastest LOSES 4-6 % at 8k-32k. Per shape at the 4096 chunk, pf8k (shape_prof, run 47301679771 vs 47295802237): gate+up 29.8 -> 35.9, qkv 24.3 -> 23.7, down 32.2 -> 33.1, k/v 14.7 -> 21.3 TFLOP/s, rest flat; all 256-row GEMMs 26.3 -> 27.9 TFLOP/s at pf8k, 22.5 -> 26.2 at pf2k. The launches of those widths take copies of the kernels byte-identical to the m256_swz 3 kernels but for the name; kernel tests 59/59 with this order (run 47304268408) and with groups of 3 on every width (run 47301679771). Build-wide (the gfx12 twins take the same order): measured on Strix Halo only."
+   "evidence": "256-row GEMMs of output widths 6144/3584/4096/2048 in groups of 3 output tiles, each group walking every row tile (the workgroups in flight share weight and activation tiles; with output tiles fastest the wide projections re-streamed every weight tile once per row tile); the 1024/512-wide ones keep output tiles fastest. Validation at the 4096 chunk (run 47304268408, node4 vs base4): prefill 1k/2k/8k/16k/32k +18/+8.9/+2.6/+3.1/+2.0 % (1k and 8k inside their noise), decode/c4 tie; at the 2048 chunk +15/+9.1/+13.1/+8.2/+6.8 % (same run, node2 vs base2). At 4096 vs groups of 3 on every width: tie/tie/+4.5/+2.8/+2.2 % (run 47301679771; every width +16/+11/tie/tie/tie vs launch order, run 47299546852: the 1024-wide shapes lose under it there, down 32.2 -> 28.4 TFLOP/s); groups of 2 on the same widths tie 3, rows fastest LOSES 4-6 % at 8k-32k. Per shape at the 4096 chunk, pf8k (shape_prof, run 47301679771 vs 47295802237): gate+up 29.8 -> 35.9, qkv 24.3 -> 23.7, down 32.2 -> 33.1, k/v 14.7 -> 21.3 TFLOP/s, rest flat; all 256-row GEMMs 26.3 -> 27.9 TFLOP/s at pf8k, 22.5 -> 26.2 at pf2k. The launches of those widths take copies of the kernels byte-identical to the m256_swz 3 kernels but for the name; kernel tests 59/59 with this order (run 47304268408) and with groups of 3 on every width (run 47301679771). Build-wide (the gfx12 twins take the same order): measured on Strix Halo only. The 8192 width (prefill.gemm.cat2's qkv|z launch) takes s3 too (prefill lane round 2 rule below)."
   },
   {
    "when": {
@@ -66,10 +66,24 @@
     "hybrid.gdn.chunk11_fuse": true,
     "hybrid.gdn.chunk11_gate": true,
     "hybrid.gdn.chunk11_cn": 16,
-    "hybrid.gdn.chunk11_opt": "kbo",
+    "hybrid.gdn.chunk11_opt": "kbo,xpf",
     "hybrid.gdn.skip_long": true
    },
-   "evidence": "Chunked WY GDN prefill in group mode (the fused 16-token-chunk kernel with gated epilogue on 64+-token spans; the decode recurrence unchanged). At the 4096 chunk vs the F16-native base: prefill 2k/8k/16k/32k +12.5/+13.2/+11.8/+9.6 %, decode/c4 tie (run 47282714513, c11g); the plain pf-mode chunk kernel +6.4/+7.3/+8.0/+6.7 % (c11pf, same run). pf8k profile: GDN 0.0124 (recurrence_pf) -> 0.0110 ms/token with the norms and gate folded in. Kernel tests gdn_chunkf_serve, gdn_chunkf_serve_o16 pass."
+   "evidence": "Chunked WY GDN prefill in group mode (the fused 16-token-chunk kernel with gated epilogue on 64+-token spans; the decode recurrence unchanged). At the 4096 chunk vs the F16-native base: prefill 2k/8k/16k/32k +12.5/+13.2/+11.8/+9.6 %, decode/c4 tie (run 47282714513, c11g); the plain pf-mode chunk kernel +6.4/+7.3/+8.0/+6.7 % (c11pf, same run). pf8k profile: GDN 0.0124 (recurrence_pf) -> 0.0110 ms/token with the norms and gate folded in. Kernel tests gdn_chunkf_serve, gdn_chunkf_serve_o16 pass. Opt xpf (the next chunk's qkv rows loaded during this chunk) on top: g_gdn_chunk_o16 10.81 -> 9.65 us/token at pf2k (run 47348068041); measured as part of the prefill lane round 2 stack (rule below). CN 32 loses ~6 % to CN 16 at every row with only 16 head workgroups (run 47357166454, s1cn32); scan + acc4 tie xpf (s1x, runs 47352387386 / 47357166454)."
+  },
+  {
+   "when": {
+    "devices": [
+     "rdna3"
+    ]
+   },
+   "set": {
+    "prefill.gemm.m256_f16o_mm": true,
+    "prefill.last_layer_rows": true,
+    "prefill.gdn.ab_wmma": true,
+    "prefill.gemm.cat2": true
+   },
+   "evidence": "Prefill lane round 2 (DevLab Strix Halo 85 W, hrx-loom 0.3.0, one job, 4 ABBA rounds, built base vs built candidates, run 47368997839): this rule + the xpf GDN option + the 8192:s3 order vs base: prefill 1k/2k/8k/16k/32k 12180/14088/15194/12944/10320 -> 13478/15619/16698/14137/11003 tok/s (+10.7/+10.9/+9.9/+9.2/+6.6 %), decode / decode_32k within noise (-1.3/-2.0 %; the same stack +0.2/+0.2 % in run 47357166454). Steps (same run): f16o_mm + last_layer_rows + xpf +7.9/+7.2/+7.9/+7.1/+5.2; + ab_wmma +8.3/+10.2/+9.4/+8.6/+6.4; + cat2 alone +9.2/+8.1/+7.7/+6.4/+5.1. m256_f16o_mm: the m256_f16o swiglu fusion was not applied in @llm_advance (row scale under `scf.if %mm` with no else): swiglu 12.85 -> 12.18 us/token and no FFN row-scale pass at pf1k (runs 47346139116 / 47348068041). ab_wmma: the F16 alpha/beta as one WMMA GEMM (g_gemm_ab_f16w) instead of two 4-token matvecs (2.2 us/token at 1k). cat2: GDN qkv|z and attention k|v as one 256-row launch each: those GEMMs 17.7 -> 14.6 us/token at pf1k (run 47352387386). Kernel tests 96/96 with every f16 GEMM case incl. gm_f16_st_512_cat2 and gemm_ab_f16w (run 47368997839, KTEST_GEMM_ALL=1). Keyed on rdna3: measured on Strix Halo only."
   },
   {
    "when": {},
