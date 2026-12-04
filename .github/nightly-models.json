@@ -596,6 +596,18 @@
    "features": [
     "vision"
    ]
+  },
+  {
+   "repo": "loom-fun/Qwen-Qwen4-35B-A3B-loom",
+   "slug": "qwen4-35b-a3b",
+   "memory_bytes": 72000000000,
+   "kit": null,
+   "llamacpp": "b1397",
+   "features": [
+    "vision",
+    "draft",
+    "thinking-always"
+   ]
   }
  ]
 }
