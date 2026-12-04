@@ -3507,6 +3507,67 @@ def gqa_d256_nodraft(d):
     return d == 256 and not gen_draft.enabled() and attn_rules.ATTN_GQA and os.environ.get("ATTN_GQA_D256_ND", "0") == "1"
 
 
+COMBINE_U = int(os.environ.get("ATTN_COMBINE_U", "1") or 1)   # choice decode.attn.combine_unroll
+
+
+def combine_unroll(text, P, U):
+    """COMBINE_U (choice decode.attn.combine_unroll): the decode combine kernel's two loops over the splits (max, then the weighted
+    sum) take U splits per iteration (a step-1 loop does the rest): every copy's loads and exponentials are issued first, then the
+    copies' chained updates in split order, so the arithmetic and its order are unchanged while U splits' loads are in flight."""
+    a = text.index(f'kernel.def export("{P}_attention_combine")')
+    b = text.index("  kernel.return\n}\n", a)
+    k = text[a:b]
+    head = re.compile(r"^(?P<ind> *)(?P<res>%\w+(?:, %\w+)*) = scf\.for %s = \[%c0 to %s_eff step %c1\]\((?P<args>[^)]*)\) -> \((?P<tys>[^)]*)\) \{\n", re.M)
+    n = 0
+    for m in list(head.finditer(k))[::-1]:
+        ind = m.group("ind")
+        end = k.index(f"\n{ind}}}\n", m.end())
+        body = k[m.end():end + 1].rstrip("\n").split("\n")
+        assert body[-1].strip().startswith("scf.yield "), body[-1]
+        yv = [x.strip() for x in body[-1].strip()[len("scf.yield "):].split(":")[0].split(",")]
+        body = body[:-1]
+        iters = [x.split("=")[0].strip() for x in m.group("args").split(",")]
+        inits = [x.split("=")[1].strip() for x in m.group("args").split(",")]
+        defs = [re.match(r"^\s*(%\w+(?:, %\w+)*) = ", ln) for ln in body]
+        dep = set(iters)
+        chained = []
+        for ln, d in zip(body, defs):
+            uses = set(re.findall(r"%\w+", ln.split(" = ", 1)[1] if d else ln))
+            c = bool(uses & dep)
+            chained.append(c)
+            if c and d:
+                dep |= {x.strip() for x in d.group(1).split(",")}
+        names = {x.strip() for d in defs if d for x in d.group(1).split(",")}
+        pre, post, cur = [], [], list(iters)
+        for j in range(U):
+            ren = {x: f"{x}_u{j}" for x in names}
+            ren.update({"%s": f"%cu_s{j}"})
+            ren.update(dict(zip(iters, cur)))
+            sub = lambda ln: re.sub(r"%\w+", lambda t: ren.get(t.group(0), t.group(0)), ln)
+            pre.append(f"{ind}  %cu_s{j} = index.add %cu_base, %cu_c{j} : index")
+            for ln, c in zip(body, chained):
+                (post if c else pre).append(sub(ln))
+            cur = [ren.get(y, y) for y in yv]
+        tys = m.group("tys")
+        main = [f"{ind}%cu_n{n} = index.div %s_eff, %cu_cU : index", f"{ind}%cu_main{n} = index.mul %cu_n{n}, %cu_cU : index",
+                f"{ind}%cu_r{n} = scf.for %cu_base = [%c0 to %cu_main{n} step %cu_cU]({', '.join(f'{i}_m = {v}' for i, v in zip(iters, inits))}) -> ({tys}) {{"]
+        main = [main[0], main[1], main[2].replace(f"%cu_r{n} =", ", ".join(f"%cu_r{n}_{i}" for i in range(len(iters))) + " =")]
+        # inside the main loop the chain starts from the loop's own iteration values
+        mren = {i: f"{i}_m" for i in iters}
+        fix = lambda ln: re.sub(r"%\w+", lambda t: mren.get(t.group(0), t.group(0)), ln)
+        main += [fix(x) for x in pre + post] + [f"{ind}  scf.yield {', '.join(fix(c) for c in cur)} : {tys}", f"{ind}}}"]
+        rest = m.group(0).replace("[%c0 to %s_eff", f"[%cu_main{n} to %s_eff", 1)
+        args2 = ", ".join(f"{i} = %cu_r{n}_{q} : {v.split(':', 1)[1].strip()}" for q, (i, v) in enumerate(zip(iters, inits)))
+        rest = rest.replace(f"({m.group('args')})", f"({args2})", 1)
+        k = k[:m.start()] + "\n".join(main) + "\n" + rest + k[m.end():]
+        n += 1
+    assert n == 2, n
+    consts = f"  %cu_cU = index.constant {U} : index\n" + "".join(f"  %cu_c{j} = index.constant {j} : index\n" for j in range(U))
+    first = k.index("  %c0 = index.constant 0 : index\n") + len("  %c0 = index.constant 0 : index\n")
+    k = k[:first] + consts + k[first:]
+    return text[:a] + k + text[b:]
+
+
 def kv_prefetch(text, P):
     """KV_PF (choice decode.attn.kv_prefetch): every key-block loop of the decode split kernel (per-head body and the
     K/V-once body) carries the next block's KV offset as a loop value, so a block's page-table lookup (two dependent loads) is
@@ -3888,6 +3949,8 @@ kernel.def export("{P}_attention_combine") @{P}_attention_combine(%tokens: index
         text = full_blocks(text, f"{P}_attention_split", U, twin=twin)
     if P == "g" and KV_PF and pa:
         text = kv_prefetch(text, P)
+    if P == "g" and COMBINE_U > 1:
+        text = combine_unroll(text, P, COMBINE_U)
     if D != 128:
         text = (text.replace("x32x4xf16", f"x32x{DL}xf16").replace("vector<4xf16>", f"vector<{DL}xf16>")
                 .replace("x32x4xf32", f"x32x{DL}xf32").replace("vector<4xf32>", f"vector<{DL}xf32>")
