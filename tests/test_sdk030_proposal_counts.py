@@ -61,3 +61,17 @@ class ProposalCountTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class KitGateTests(unittest.TestCase):
+    def test_build_applies_it_to_drafted_packages_on_a_03_pin(self):
+        sys.path[:0] = [str(ROOT / "skills/loom-port-llm/starter"), str(ROOT / "skills/loom-port-llm/starter/draft")]
+        import kit_source
+        import proposal_counts
+        at_least = kit_source.sdk_tools().sdk_at_least
+        for draft, sdk, want in [({"kind": "dflash"}, kit_source.sdk_pin(), True), ({"kind": "mtp"}, {"hrx_loom": "0.3.1"}, True),
+                                 ({"kind": "assist"}, {"hrx_loom": "0.4.0rc1"}, True), (None, {"hrx_loom": "0.3.1"}, False),
+                                 ({"kind": "ngram"}, {"hrx_loom": "0.3.1"}, False), ({"kind": "dflash"}, {"hrx_loom": "0.2.0"}, False)]:
+            self.assertEqual(proposal_counts.wanted(draft, sdk, at_least), want, (draft, sdk))
+        self.assertIn("proposal_counts.wanted(DRAFT, sdk_pin(), sdk_tools().sdk_at_least)",
+                      (ROOT / "skills/loom-port-llm/starter/build.py").read_text())
