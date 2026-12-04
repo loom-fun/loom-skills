@@ -2235,6 +2235,10 @@ if __name__ == "__main__":
         text = text.replace("workgroups(%row_tiles, %out_tiles, %c1)", "workgroups(%out_tiles, %row_tiles, %c1)")
         text = text.replace("  %row_group_id = kernel.workgroup.id<x> : index\n  %out_group_id = kernel.workgroup.id<y> : index",
                             "  %row_group_id = kernel.workgroup.id<y> : index\n  %out_group_id = kernel.workgroup.id<x> : index")
+        # GEMM_M256_SWZ: the launch-order index of the swapped grid (x now walks the output tiles); the swizzled tile order is
+        # unchanged. Without this the linear index assumed x = row tiles, mapping workgroups to wrong tiles (a GPU fault).
+        text = text.replace("  %swz_lin = index.madd %wg_y, %row_tile_count, %wg_x : index",
+                            "  %swz_lin = index.madd %wg_y, %out_tile_count, %wg_x : index")
         return text
     on = lambda k: os.environ.get(k, "0") not in ("", "0", "false", "no")  # GEMM_X=0 really means off
     skip = skip_padding if on("GEMM_SKIP_PADDING") else (lambda t: t)
