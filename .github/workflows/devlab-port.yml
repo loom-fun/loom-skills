@@ -71,7 +71,7 @@ jobs:
             echo "skills from $sref ($(git log -1 --format=%h "$sref"))"
           fi
           echo "branch $(git rev-parse --short HEAD), skills ${sref}, reference=$ref" | tee "$D/job.txt"
-          SK=$SK REFERENCE=$ref LOOM_ROOT=$WORK/loom bash .github/scripts/port_e2e.sh "$spec" "$D" 8160 8130 $mid
+          SK=$SK REFERENCE=$ref LOOM_ROOT=$WORK/loom${LOOM_VERSION:+-$LOOM_VERSION} bash .github/scripts/port_e2e.sh "$spec" "$D" 8160 8130 $mid
       - name: upload results
         if: always()
         uses: actions/upload-artifact@v4
