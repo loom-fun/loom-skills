@@ -7583,6 +7583,11 @@ if __name__ == "__main__":
             from gen_mxfp4s import ab_f8 as _abf8
             text, _nab = _abf8(text, GDN["HV"], H)
             print("alpha/beta fp8 layers:", _nab)
+    if (FUSED_Q and os.environ.get("ROPE_QG_DEC", "0").strip().lower() not in ("", "0", "false", "no", "off")
+            and "g_qk_rope_store_qg\")" not in text and "g_qk_rope_store_h" not in text and "g_qk_rope_store_swa" not in text):   # choice decode.attn.rope_qg
+        from rope_qg import fuse_decode as _rope_qg_dec
+        text, _nqgd = _rope_qg_dec(text)
+        print("rope_qg decode layers:", _nqgd)
     if os.environ.get("MV_CAT", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice decode.mv.cat (mv_cat.py)
         from mv_cat import fuse as _mv_cat
         text, _ncat = _mv_cat(text)
