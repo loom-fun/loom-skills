@@ -1,0 +1,43 @@
+{
+ "context": 40960,
+ "variants": [
+  {
+   "name": "base",
+   "build": {
+    "ATTN_KV_PF": "0",
+    "ATTN_GQA_D256_ND": "0",
+    "ATTN_GQA_U": "8",
+    "ATTN_SPLITS": "64",
+    "ATTN_SPLIT_KEYS": "32",
+    "ROPE_QG": "0",
+    "MV_CAT": "0",
+    "GDN_DEC_FUSE": "0",
+    "ROPE_QG_DEC": "0"
+   },
+   "build_args": [
+    "--prefill",
+    "2048",
+    "--pool",
+    "262144",
+    "--slug",
+    "openbmb-MiniCPM-V-4.7-1B-F16-loom"
+   ]
+  },
+  {
+   "name": "node",
+   "build": {},
+   "build_args": [
+    "--prefill",
+    "2048",
+    "--pool",
+    "262144",
+    "--slug",
+    "openbmb-MiniCPM-V-4.7-1B-F16-loom"
+   ]
+  }
+ ],
+ "steps": [
+  "ab:decode,decode_2k,decode_32k,c4:5",
+  "profile:node:dec,dec32k"
+ ]
+}
