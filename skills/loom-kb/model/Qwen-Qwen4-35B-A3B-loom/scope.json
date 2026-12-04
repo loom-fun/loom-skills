@@ -73,6 +73,14 @@
     "moe.route.bf16_copy": true
    },
    "evidence": "qwen4-35b-gen lane, local Strix Halo seed-7 perf.py, same day: the router read as a load-time BF16 copy (the hand-built package's form) on top of the s2 stack (w1): decode 67.4 -> 71.4, decode_2k 72.1 -> 74.8 (live card 69.9 / 71.6), prefill 1k/2k 2144/2400 -> 2147/2392 (tie). Decode profile: g_moe_route 826 -> 467 us per token (live 467)."
+  },
+  {
+   "when": {},
+   "set": {
+    "vision.r9700_set": true,
+    "vision.r9700_max_tokens": 1024
+   },
+   "evidence": "Image input on the R9700 program set. DevLab R9700 (memory_bytes 33.8e9 elastic, drafting, context 32768): the vision gate passes all 6 images on a fresh server (run 47385968057, also at 24576 / 16384 and without drafting). A 1024-token image budget (every gate image is at most 768 tokens) cuts the encoder scratch 2.08 -> 0.53 GiB. Under the full gate suite the elastic backing crashes the server (DATA_LOSS gpu.event_wait / memory_reservation_detach, run 47392126553, text-only too: ROCm/hrx-system#3624)."
   }
  ]
 }
