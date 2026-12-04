@@ -2175,8 +2175,11 @@ def buffers(geo, tp="%tp", context="%context", ind="  "):
         [f"{ind}%qsa_counts_size = index.constant 16 : offset",
          f"{ind}%qsa_counts = buffer.alloca<global> align(256) %qsa_counts_size : buffer"] +
         per("qsa_tiles", 4) + per("qsa_qraw", geo.IH * geo.ID * 4) + per("qsa_sel", geo.TOPB * 4) +
-        [f"{ind}%qsa_c16 = index.constant 16 : index",
-         f"{ind}%qsa_ntile = index.div {tp}, %qsa_c16 : index"] + per("qsa_ulist", ustride(geo) * 4, "%qsa_ntile") +
+        # whole 16-token tiles, rounded up: a drafting program's epochs (a few tokens) still get one, and its maximum stays positive
+        # (a zero-byte maximum fails registration: LOWERING/065 transient storage requires a finite positive byte-length maximum)
+        [f"{ind}%qsa_c15 = index.constant 15 : index", f"{ind}%qsa_c16 = index.constant 16 : index",
+         f"{ind}%qsa_tp15 = index.add {tp}, %qsa_c15 : index",
+         f"{ind}%qsa_ntile = index.div %qsa_tp15, %qsa_c16 : index"] + per("qsa_ulist", ustride(geo) * 4, "%qsa_ntile") +
         [f"{ind}%qsa_scores_b = index.constant {GSEL * 4 // geo.KP} : offset",
          f"{ind}%qsa_scores_pad = index.constant {GSEL * 4} : offset",
          f"{ind}%qsa_scores_raw = index.scale {context}, %qsa_scores_b : index, offset -> offset",
