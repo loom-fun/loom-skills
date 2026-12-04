@@ -28,10 +28,23 @@ import requests
 from bench_common import Package, llama_completion, llama_greedy, reference_identity
 
 REPEAT_LADDER = (1.5, 2.0, 3.0, 5.0)
+# (presence, frequency): a model can repeat through 1.5 / 0.5 (llama.cpp too), so the check steps up until Loom's text changes
+PENALTY_LADDER = ((1.5, 0.5), (1.5, 1.0), (2.0, 2.0))
 PROMPT = "Pick a random fruit: apple, banana, cherry or grape. Answer with just the fruit name in lowercase."
 REPEAT_PROMPT = "Write the word apple twenty times, separated by spaces, and nothing else."
 PENALTY_WINDOW = 64   # llama.cpp's penalty_last_n default
 NEAR_TIE = 1.0        # nats: a penalized top-2 gap below this may flip on numerics alone (golden.py's near-tie rule)
+
+
+def penalty_step(ask_repeat, plain):
+    """The first PENALTY_LADDER (presence, frequency) whose greedy completion differs from plain (else the last one) -> (penalties, text).
+    The llama.cpp comparison then uses the same penalties."""
+    for presence, frequency in PENALTY_LADDER:
+        pen = dict(presence_penalty=presence, frequency_penalty=frequency)
+        text = ask_repeat(**pen)
+        if text != plain:
+            break
+    return pen, text
 
 
 def has_penalties(pkg, url, model_id):
@@ -99,7 +112,6 @@ def penalty_checks(a, P, ask, msgs, extra, thinking, greedy):
         refused.append(r.status_code == 400)
     checks.append((f"out-of-range penalties refused with HTTP 400 ({sum(refused)} of {len(refused)})", all(refused)))
     rmsgs = [{"role": "user", "content": REPEAT_PROMPT}]
-    pen = dict(presence_penalty=1.5, frequency_penalty=0.5)
 
     def ask_repeat(**kw):
         r = requests.post(a.url + "/v1/chat/completions", timeout=600,
@@ -109,8 +121,9 @@ def penalty_checks(a, P, ask, msgs, extra, thinking, greedy):
         ch = r["choices"][0]
         return P.raw_from_chat(ch["message"], ch["finish_reason"] == "stop", thinking)   # the raw text, as llama.cpp's tokens decode
     plain_repeat = ask_repeat()
-    pen_repeat = ask_repeat(**pen)
-    checks.append(("penalties change a repetitive greedy completion", pen_repeat != plain_repeat))
+    pen, pen_repeat = penalty_step(ask_repeat, plain_repeat)
+    checks.append((f"penalties change a repetitive greedy completion (presence {pen['presence_penalty']}, frequency "
+                   f"{pen['frequency_penalty']}; ladder {PENALTY_LADDER})", pen_repeat != plain_repeat))
     checks.append(("penalized greedy reproduces", ask_repeat(**pen) == pen_repeat))
     if not a.llama:   # no reference to compare: the penalty must act (some ladder value changes Loom's own text) and reproduce
         changed = next((v for v in REPEAT_LADDER if ask_repeat(repeat_penalty=v) != plain_repeat), None)
