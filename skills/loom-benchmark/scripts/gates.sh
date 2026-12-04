@@ -61,6 +61,21 @@ ckpt=${REFERENCE_CHECKPOINT:-$3}   # the checkpoint as given: _lib.sh made $gguf
 if [ -n "$safetensors" ]; then   # vLLM reference: the projector is vLLM's own, so any package with a vision block gets the vision gate
   MMPROJ=$("$T" -c "import json; print(1 if json.load(open('$pkg/llm_config.json')).get('vision') else '')"); export MMPROJ
 fi
+# PRESET=NAME (the preset the server at LOOM_URL serves, e.g. chat-r9700): a preset whose program set has no image programs
+# (model.json presets[NAME].programs -> programs[SET].inputs, no vision_* program; the R9700 set of Qwen4-35B-A3B) serves text
+# only, so no projector for the reference and no vision gate.
+if [ -n "${PRESET:-}" ] && [ -n "$MMPROJ" ] && [ "$("$T" - "$pkg/model.json" "$PRESET" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1])); p = m.get("presets", {}).get(sys.argv[2])
+if p is None or "programs" not in p or not isinstance(m.get("programs"), dict) or p["programs"] not in m["programs"]:
+    print(1); sys.exit()
+ins = m["programs"][p["programs"]].get("inputs", [])
+paths = [i["path"] if isinstance(i, dict) else i for i in ins]
+print(1 if any("/vision_" in x or x.startswith("vision_") for x in paths) else 0)
+PY
+)" = 0 ]; then
+  echo "preset $PRESET has no image programs: text-only gates (no projector, no vision gate)"; MMPROJ=; export MMPROJ
+fi
 if [ "${NO_LLAMA:-0}" = 1 ]; then
   L=""   # Loom-only: no golden/compare; agent and sampling run their reference-free checks
 elif [ -n "${LLAMA_URL:-}" ]; then

@@ -577,6 +577,7 @@ serve_alone() { # serve_alone VARIANT
   # Multi-preset cards also require a name on runners without a dedicated preset.
   [ -z "$rp" ] && rp=$(pkg_preset "$D/$1/pkg/model.json")
   if [ -n "$rp" ] && [[ "$sa" != *--preset=* ]]; then sa="--preset=$rp $sa"; fi
+  SERVED_PRESET=$rp; [[ "$sa" =~ --preset=([^[:space:]]+) ]] && SERVED_PRESET=${BASH_REMATCH[1]}   # gates.sh PRESET: a text-only device preset gets no projector
   vmem=$(qv "$1" "print(v.get('memory_bytes') or '$mem')")   # variant "memory_bytes": "none" with --pool_backing=fixed
   sdk_root "$1" || { echo "FAIL: SDK of variant $1"; return 1; }; local vroot=$SDKR
   # every GPU is served as its card's Quick start serves it: the registry device's card.serve_args (card_lib.GPUS "serve_args": --pool_backing=fixed on the
@@ -1199,7 +1200,7 @@ PY
       fi
       step "gates $p1 LEVEL=$p2"
       ( unset LLAMA_SPEC; [ -n "$rref" ] && export REFERENCE_GGUF=$rref
-        FORCE=1 LEVEL=$p2 "$B/gates.sh" "$D/$p1/pkg" "$url" "$rgguf" "$D/$p1/bench" "$LLAMA_PORT" ) > "$out/gates_$p1.out" 2>&1; rc=$?
+        FORCE=1 LEVEL=$p2 PRESET=${SERVED_PRESET:-} "$B/gates.sh" "$D/$p1/pkg" "$url" "$rgguf" "$D/$p1/bench" "$LLAMA_PORT" ) > "$out/gates_$p1.out" 2>&1; rc=$?
       mkdir -p "$out/gates_$p1"; cp "$D/$p1"/bench/gates.json "$D/$p1"/bench/gates_*.log "$out/gates_$p1/" 2>/dev/null
       if [ -n "$safetensors" ]; then   # the card's reference statement, install/load/memory logs of the vLLM reference
         cp "$D/$p1"/bench/reference.json "$D/vllm-state"/vllm-*.{log,mem,json} "$out/gates_$p1/" 2>/dev/null
