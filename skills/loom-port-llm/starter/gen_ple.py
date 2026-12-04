@@ -23,7 +23,9 @@ Public API
   names(geo, target) -> list                           kernels this module supports for that target
   stream_layout(geo) -> dict                           R9700 residual-buffer layout (offsets in bytes)
   stream_commands(geo) -> dict                         R9700 program text pieces (llm.loom command, prepare, control, storage)
-  geometry(cfg) -> geo                                 geo from an llm_config.json dict (its "ple" block + GDN fields)
+  geometry(cfg, arena_base=None) -> geo                geo from an llm_config.json dict: the generic config (cfg["ple_ngram"], cfg["hc"],
+                                                       cfg["gdn"], cfg["recurrent_layers"], cfg["vision"]) or the fork's cfg["ple"]
+  slot_bytes(geo) -> int                               bytes the PLE history needs in one recurrent-arena slot (256-aligned)
   ref_<kernel>(...)                                    numpy references (see docstrings)
 
 geo keys
@@ -33,6 +35,19 @@ geo keys
   ple_table_rows       the table tensor's row count (GGUF shape[1]; R9700 file window)
   ple_arena_base       byte offset of the PLE history inside a recurrent-arena slot; default = gdn_arena_bytes(geo)
                        (needs layers, full_attention_interval, ssm_conv_kernel, ssm_k_heads, ssm_v_heads, ssm_head_k, ssm_head_v)
+  vision (False), ple_image_token (248056)
+                       vision=True: the program has a vision projector, so an epoch with media has a %tokens buffer of
+                       8-word records per token (metadata word 2 != 0 marks it; word 0 = token id, word 1 = feature byte
+                       offset, nonzero = image feature row). Every token-id read (g_ple_embed Strix / g_ple_req hash,
+                       g_ple_commit's stored ids) then reads word 0 at stride 8 (stride 1 when not mixed) and uses
+                       ple_image_token for image positions, as llama.cpp's tok_of does. No launch argument changes:
+                       all three kernels already take %metadata (g_ple_embed/g_ple_req: ..., %metadata, %info, %origins,
+                       %arena, %tok_ids, ...; g_ple_commit: ..., %metadata, %origins, %arena, %tok_ids, %gvn).
+  g_ple_commit skips spans that do not publish (flag bit 4, @g_gdn_publish), so speculative verify spans leave the slot alone;
+  all its span info comes from the %metadata argument (a draft replay passes its %replay packet there).
+  Context semantics (llama.cpp set_input): ctx0 = the token itself (its own EOS does NOT cut); t1 = its predecessor
+  (EOS when missing); t2 = EOS when t1 is EOS/missing, else the one before it (EOS when missing). Stored context ids
+  are raw ids (+1); the cut is applied on read.
   R9700 only: stage_tokens (largest epoch token count the residual is sized for, 2048), ple_smap_tokens (4096),
               ple_cache_slots_log2 (19), ple_file_head_offsets ([0]*n_heads)
 """
@@ -63,7 +78,7 @@ QWEN4_35B = {
                          100001412, 110001659, 120001912, 130002173, 140002444, 150002747],
     "ple_head_vocab": [10000019, 10000079, 10000103, 10000121, 10000139, 10000141, 10000169, 10000189, 10000223, 10000229,
                        10000247, 10000253, 10000261, 10000271, 10000303, 10000339],
-    "ple_table_rows": 160003584,
+    "ple_table_rows": 160003584, "ple_image_token": 248056, "vision": False,
     "stage_tokens": 2048, "ple_smap_tokens": 4096, "ple_cache_slots_log2": 19,
 }
 
@@ -89,17 +104,43 @@ LIBRARY = ["g_ple_gate_norm", "g_ple_conv_add"]
 def gdn_arena_bytes(geo):
     """Bytes of every gated-delta-net layer's state in one recurrent-arena slot (conv history f32 + recurrent state f32):
     the PLE history follows them (the fork's %ple_base)."""
-    n_gdn = sum(1 for l in range(geo["layers"]) if (l + 1) % geo["full_attention_interval"] != 0)
+    n_gdn = geo.get("n_gdn")
+    if n_gdn is None:
+        n_gdn = sum(1 for l in range(geo["layers"]) if (l + 1) % geo["full_attention_interval"] != 0)
     conv_dim = 2 * geo["ssm_k_heads"] * geo["ssm_head_k"] + geo["ssm_v_heads"] * geo["ssm_head_v"]
     per = (geo["ssm_conv_kernel"] - 1) * conv_dim * 4 + geo["ssm_v_heads"] * geo["ssm_head_k"] * geo["ssm_head_v"] * 4
     return n_gdn * per
 
 
-def geometry(cfg):
-    """geo from an llm_config.json dict whose "ple" block is the fork's (embed_dim, head_dim, ngram_size ...)."""
+def geometry(cfg, arena_base=None):
+    """geo from an llm_config.json dict. Reads the generic config (cfg["ple_ngram"], cfg["hc"], cfg["gdn"],
+    cfg["recurrent_layers"], cfg["vision"], cfg["layers"], cfg["hidden"], cfg["rms_eps"]) when "ple_ngram" is present,
+    else the fork's cfg["ple"] block (+ arch_meta). `arena_base` (byte offset of the PLE history inside a recurrent slot,
+    computed by the caller from the real GDN slot layout) sets geo["ple_arena_base"]; without it _d defaults to
+    gdn_arena_bytes(geo)."""
+    geo = dict(QWEN4_35B)
+    if "ple_ngram" in cfg:
+        p = cfg["ple_ngram"]
+        geo.update(hidden=cfg["hidden"], eps=cfg["rms_eps"], layers=cfg["layers"],
+                   ple_ngram=p["ngram_size"], ple_heads_per_ngram=p["heads_per_ngram"], ple_head_dim=p["head_dim"],
+                   ple_conv_kernel=p["conv_kernel"], ple_eos=p["eos_token_id"], ple_multipliers=list(p["multipliers"]),
+                   ple_head_vocab=list(p["head_vocab_sizes"]), ple_table_rows=p["rows"],
+                   ple_image_token=p.get("image_token_id", geo["ple_image_token"]), vision=bool(cfg.get("vision")))
+        geo["ple_head_offsets"] = (list(p["head_offsets"]) if "head_offsets" in p else
+                                   [int(x) for x in np.concatenate([[0], np.cumsum(p["head_vocab_sizes"][:-1])])])
+        if "hc" in cfg:
+            geo.update(hc=cfg["hc"]["count"], rank=cfg["hc"]["rank"])
+        if "gdn" in cfg:
+            q = cfg["gdn"]
+            geo.update(ssm_conv_kernel=q["conv_kernel"], ssm_k_heads=q["k_heads"], ssm_v_heads=q["v_heads"],
+                       ssm_head_k=q["head_k"], ssm_head_v=q["head_v"])
+        if "recurrent_layers" in cfg:
+            geo["n_gdn"] = len(cfg["recurrent_layers"])
+        if arena_base is not None:
+            geo["ple_arena_base"] = arena_base
+        return geo
     p = cfg["ple"]
     m = cfg.get("arch_meta", {})
-    geo = dict(QWEN4_35B)
     geo.update(hidden=cfg["hidden"], eps=cfg["rms_eps"], layers=cfg["layers"],
                ple_ngram=p["ngram_size"], ple_heads_per_ngram=p["heads_per_ngram"], ple_head_dim=p["head_dim"],
                ple_conv_kernel=p["conv_kernel"], ple_eos=p["eos_token_id"], ple_multipliers=list(p["multipliers"]),
@@ -112,7 +153,18 @@ def geometry(cfg):
                   ("full_attention_interval", "full_attention_interval"), ("ssm_conv_kernel", "ssm.conv_kernel")):
         if mk in m:
             geo[k] = m[mk]
+    if arena_base is not None:
+        geo["ple_arena_base"] = arena_base
     return geo
+
+
+def slot_bytes(geo):
+    """Bytes one recurrent-arena slot needs for the PLE state past ple_arena_base: the HIST_SKIP-byte header (the last
+    ngram-1 token ids, +1) then (conv_kernel-1)*ngram history rows of HC*H f32 (what g_ple_conv_add reads and
+    g_ple_commit writes), rounded up to 256."""
+    hist = (geo["ple_conv_kernel"] - 1) * geo["ple_ngram"]
+    n = HIST_SKIP + hist * geo["hc"] * geo["hidden"] * 4
+    return (n + 255) // 256 * 256
 
 
 def _d(geo):
@@ -126,6 +178,8 @@ def _d(geo):
     g["row_bytes"] = g["blocks"] * Q5_BLOCK
     g["hist"] = (g["ple_conv_kernel"] - 1) * g["ple_ngram"]
     g["used_rows"] = max(o + v for o, v in zip(g["ple_head_offsets"], g["ple_head_vocab"]))
+    g.setdefault("vision", False)
+    g.setdefault("ple_image_token", 248056)
     g.setdefault("ple_arena_base", gdn_arena_bytes(g))
     g.setdefault("ple_file_head_offsets", [0] * g["n_heads"])
     assert g["ple_ngram"] == 3, "PLE kernels hard-code the fork's 3-gram context (two predecessor ids t1, t2)"
@@ -173,6 +227,43 @@ def _hash_prologue(g):
     return s
 
 
+def _ids_prelude(g, ind):
+    """Defines what _ids_load reads from. Plain program: %tok_view over [%tokens] i32. With vision: %ids_flat over the
+    epoch's input, 8-word records per token when metadata word 2 marks a mixed epoch (gen_llm.ids_prelude), plus the
+    image token id. Needs %metadata, %tok_ids, %tokens, %zero in scope."""
+    if not g["vision"]:
+        return f"{ind}%tok_view = buffer.view %tok_ids[%zero] : buffer -> view<[%tokens]xi32>\n"
+    return (f"{ind}%meta_view = buffer.view %metadata[%zero] : buffer -> view<4xi32>\n"
+            f"{ind}%mixed_word = view.load %meta_view[2] : view<4xi32> -> i32\n"
+            f"{ind}%id_zero = scalar.constant 0 : i32\n"
+            f"{ind}%id_img = scalar.constant {g['ple_image_token']} : i32\n"
+            f"{ind}%ep_mixed = scalar.cmpi ne, %mixed_word, %id_zero : i32\n"
+            f"{ind}%id_one = index.constant 1 : index\n"
+            f"{ind}%id_eight = index.constant 8 : index\n"
+            f"{ind}%id_stride = scf.select %ep_mixed, %id_eight, %id_one : index\n"
+            f"{ind}%n_ids = index.mul %tokens, %id_stride : index\n"
+            f"{ind}%ids_flat = buffer.view %tok_ids[%zero] : buffer -> view<[%n_ids]xi32>\n")
+
+
+def _ids_load(g, dst, tok, ind):
+    """`dst` = the token id at input position `tok` (image positions read as the image token id under vision)."""
+    if not g["vision"]:
+        return f"{ind}{dst} = view.load %tok_view[{tok}] : view<[%tokens]xi32> -> i32\n"
+    return (f"{ind}{dst}_e0 = index.mul {tok}, %id_stride : index\n"
+            f"{ind}{dst}_e = index.assume {dst}_e0 [lt({dst}_e0, %n_ids)] : index\n"
+            f"{ind}{dst}_id = view.load %ids_flat[{dst}_e] : view<[%n_ids]xi32> -> i32\n"
+            f"{ind}{dst}_fw = scf.if %ep_mixed -> (i32) {{\n"
+            f"{ind}  {dst}_f0 = index.add {dst}_e0, %id_one : index\n"
+            f"{ind}  {dst}_f = index.assume {dst}_f0 [lt({dst}_f0, %n_ids)] : index\n"
+            f"{ind}  {dst}_w = view.load %ids_flat[{dst}_f] : view<[%n_ids]xi32> -> i32\n"
+            f"{ind}  scf.yield {dst}_w : i32\n"
+            f"{ind}}} else {{\n"
+            f"{ind}  scf.yield %id_zero : i32\n"
+            f"{ind}}}\n"
+            f"{ind}{dst}_img = scalar.cmpi ne, {dst}_fw, %id_zero : i32\n"
+            f"{ind}{dst} = scf.select {dst}_img, %id_img, {dst}_id : i32\n")
+
+
 def _hash_body(g):
     """Inside `scf.if %live`: the span's (t0, t1, t2) context with EOS cuts, the head's n-gram mix and the
     per-head prime / offset selects. Leaves %mixed, %p_<last>, %ho_<last>."""
@@ -197,8 +288,7 @@ def _hash_body(g):
          "      %v1 = scf.select %z1, %eos_i32, %d1 : i32\n"
          "      scf.yield %v0, %v1 : i32, i32\n"
          "    }\n"
-         "    %tok_view = buffer.view %tok_ids[%zero] : buffer -> view<[%tokens]xi32>\n"
-         "    %t0_32 = view.load %tok_view[%token] : view<[%tokens]xi32> -> i32\n"
+         + _ids_prelude(g, "    ") + _ids_load(g, "%t0_32", "%token", "    ") +
          "    %pos = index.sub %token, %first : index\n"
          "    %ge1 = index.cmp uge, %pos, %c1 : index\n"
          "    %ge2 = index.cmp uge, %pos, %c2 : index\n")
@@ -208,16 +298,14 @@ def _hash_body(g):
               f"      %tm{k}_r0 = index.sub %token, %c{k} : index\n"
               f"      %tm{k}_r = index.max %tm{k}_r0, %c0 : index\n"
               f"      %tm{k} = index.assume %tm{k}_r [range(%tm{k}_r, 0, {TOKENS_MAX - 1}), lt(%tm{k}_r, %tokens)] : index\n"
-              f"      %v = view.load %tok_view[%tm{k}] : view<[%tokens]xi32> -> i32\n"
+              + _ids_load(g, "%v", f"%tm{k}", "      ") +
               "      scf.yield %v : i32\n"
               "    } else {\n" + other + "    }\n")
-    s += ("    %e0 = scalar.cmpi eq, %t0_32, %eos_i32 : i32\n"
-          "    %e1 = scalar.cmpi eq, %t1_raw, %eos_i32 : i32\n"
-          "    %e01 = scalar.ori %e0, %e1 : i1\n"
-          "    %t1_32 = scf.select %e0, %eos_i32, %t1_raw : i32\n"
-          "    %t2_32 = scf.select %e01, %eos_i32, %t2_raw : i32\n")
-    for k in range(3):
-        s += f"    %t{k} = scalar.extui %t{k}_32 : i32 to i64\n"
+    # llama.cpp: the token's own EOS does not cut its context; an EOS (or missing, already EOS) t1 cuts t2
+    s += ("    %e1 = scalar.cmpi eq, %t1_raw, %eos_i32 : i32\n"
+          "    %t2_32 = scf.select %e1, %eos_i32, %t2_raw : i32\n")
+    for k, src in ((0, "%t0_32"), (1, "%t1_raw"), (2, "%t2_32")):
+        s += f"    %t{k} = scalar.extui {src} : i32 to i64\n"
     for k in range(3):
         s += f"    %m{k}_c = scalar.constant {m[k]} : i64\n"
     for k in range(3):
@@ -566,7 +654,9 @@ def _commit(g):
          "  %c1_i32 = scalar.constant 1 : i32\n"
          f"  %eos_p1 = scalar.constant {g['ple_eos'] + 1} : i32\n"
          "  %active, %length, %start32, %row, %first = func.call @g_gdn_span(%metadata, %spans, %span) : (buffer, index, index) -> (i1, index, i32, index, index)\n"
-         "  scf.if %active {\n"
+         "  %publish = func.call @g_gdn_publish(%metadata, %spans, %span) : (buffer, index, index) -> (i1)\n"
+         "  %commit = scalar.andi %active, %publish : i1\n"
+         "  scf.if %commit {\n"
          "    %reader, %writer, %fresh = func.call @g_gdn_slots(%origins, %row, %start32, %ple_base) : (buffer, index, i32, offset) -> (offset, offset, i1)\n"
          "    %old_at = index.add %reader, %hist_skip : offset\n"
          "    %new_at = index.add %writer, %hist_skip : offset\n"
@@ -601,17 +691,17 @@ def _commit(g):
           "    scf.if %is_ch0 {\n"
           "      %old_ctx = buffer.view %arena[%reader] : buffer -> view<2xi32>\n"
           "      %new_ctx = buffer.view %arena[%writer] : buffer -> view<2xi32>\n"
-          "      %tok_view = buffer.view %tok_ids[%zero] : buffer -> view<[%tokens]xi32>\n"
+          + _ids_prelude(g, "      ") +
           "      %last_r = index.add %first, %length : index\n"
           "      %t1_i = index.sub %last_r, %c1 : index\n"
           "      %t1_b = index.assume %t1_i [lt(%t1_i, %tokens)] : index\n"
-          "      %nt1_0 = view.load %tok_view[%t1_b] : view<[%tokens]xi32> -> i32\n"
+          + _ids_load(g, "%nt1_0", "%t1_b", "      ") +
           "      %nt1 = scalar.addi %nt1_0, %c1_i32 : i32\n"
           "      %ge2 = index.cmp uge, %length, %c2 : index\n"
           "      %nt0 = scf.if %ge2 -> (i32) {\n"
           "        %t0_i = index.sub %last_r, %c2 : index\n"
           "        %t0_b = index.assume %t0_i [lt(%t0_i, %tokens)] : index\n"
-          "        %v0 = view.load %tok_view[%t0_b] : view<[%tokens]xi32> -> i32\n"
+          + _ids_load(g, "%v0", "%t0_b", "        ") +
           "        %vp = scalar.addi %v0, %c1_i32 : i32\n"
           "        scf.yield %vp : i32\n"
           "      } else {\n"
@@ -1041,10 +1131,13 @@ def _f32(x):
     return np.asarray(x, np.float32)
 
 
-def ple_context(tokens, first, prev, fresh, eos):
-    """The fork's per-token (t0, t1, t2): t0 = the token; t1/t2 = the span's predecessors, from the span's previous
-    tokens inside this epoch or the stored context `prev` = (ctx0, ctx1) (older, newer; eos when fresh or empty);
-    t0 == eos forces t1 = t2 = eos; t1 == eos forces t2 = eos."""
+def ple_context(tokens, first, prev, fresh, eos, image=None, image_token=None):
+    """llama.cpp's per-token (t0, t1, t2) (llm_graph_input_qwen4exp_ple::set_input): t0 = the token (its own EOS does
+    not cut); t1/t2 = the span's predecessors, from the span's previous tokens inside this epoch or the stored context
+    `prev` = (ctx0, ctx1) (older, newer; raw ids, eos when fresh or empty); t1 == eos cuts t2 to eos.
+    image[t] (optional bool per token, vision epochs) replaces that position's id with image_token everywhere it is read."""
+    if image is not None:
+        tokens = np.where(np.asarray(image, bool), image_token, np.asarray(tokens))
     T = len(tokens)
     out = np.zeros((T, 3), np.int64)
     for t in range(T):
@@ -1053,9 +1146,7 @@ def ple_context(tokens, first, prev, fresh, eos):
         t1 = tokens[t - 1] if pos >= 1 else c1
         t2 = tokens[t - 2] if pos >= 2 else (c1 if pos >= 1 else c0)
         t0 = tokens[t]
-        if t0 == eos:
-            t1 = eos
-        if t0 == eos or t1 == eos:
+        if t1 == eos:
             t2 = eos
         out[t] = (t0, t1, t2)
     return out
@@ -1091,14 +1182,14 @@ def dequant_q5_0_row(raw):
     return (q.astype(np.float32) * d[:, None]).reshape(-1)
 
 
-def ref_g_ple_embed(tokens, first, prev, fresh, live, table, geo):
+def ref_g_ple_embed(tokens, first, prev, fresh, live, table, geo, image=None):
     """g_ple_embed (Strix, resident table). Inputs per token t of the epoch: tokens[t] (tok_ids), first[t] (the span's
     first token index: metadata packet word 4), prev[t] = (ctx0, ctx1) the span's stored predecessor ids (arena slot
     header at %ple_base, stored +1, 0 = none -> eos), fresh[t] (span start position 0), live[t] (info[t, 2]).
     table: uint8 [rows, row_bytes] Q5_0 rows of per_layer_token_embd. Output emb f32 [T, n_heads * head_dim]
     (head-major, as llama.cpp build_inp_ple's get_rows + reshape); dead tokens are zero."""
     g = _d(geo)
-    ctx = ple_context(tokens, first, prev, fresh, g["ple_eos"])
+    ctx = ple_context(tokens, first, prev, fresh, g["ple_eos"], image, g["ple_image_token"])
     rows = ple_rows(ctx, g)
     out = np.zeros((len(tokens), g["ple_dim"]), np.float32)
     for t in range(len(tokens)):
@@ -1218,12 +1309,14 @@ def ref_g_ple_conv_add(gv, gvn, cw, x, first, hist, fresh, live, geo, x16=True):
     return out
 
 
-def ref_g_ple_commit(gvn, tokens, first, length, hist_old, ctx_old, fresh, geo):
+def ref_g_ple_commit(gvn, tokens, first, length, hist_old, ctx_old, fresh, geo, image=None):
     """g_ple_commit, one span: new history [(K-1)*ngram, HC*H] = the last (K-1)*ngram gvn rows of the stream formed by
     the old history (zeros when fresh) followed by this span's `length` rows; new context = (id + 1) of the span's last
-    two tokens (older from the old context / eos + 1 when the span has one token)."""
+    two tokens (raw ids; the EOS cut is applied when they are read) (older from the old context / eos + 1 when the span has one token)."""
     g = _d(geo)
     hist = g["hist"]
+    if image is not None:       # vision epoch: image positions are stored as the image token id
+        tokens = np.where(np.asarray(image, bool), g["ple_image_token"], np.asarray(tokens))
     old = np.zeros((hist, gvn.shape[1]), np.float32) if fresh else _f32(hist_old)
     seq = np.concatenate([old, _f32(gvn[first:first + length])])
     new_hist = seq[-hist:]

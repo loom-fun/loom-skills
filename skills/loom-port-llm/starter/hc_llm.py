@@ -1,0 +1,213 @@
+"""Hyper-connection (mHC) wiring of gen_llm.py's trunk for GGUF arch qwen4exp (generic path: Qwen4-35B-A3B and any other geometry
+gen_qwen4exp.generic() configures; Qwen3.8-Flash-Next keeps its template package).
+
+Math (llama.cpp src/models/qwen4exp.cpp): the residual is HC streams of H values per token, kept in F16 (%x16, [t][HC*H]).
+Each attention / FFN block and the head reads them through a mixer:
+    hn_s  = rmsnorm(x_s) * norm_s                     (per stream s; g_hc_pp*: "pre")
+    lo    = down @ hn / HC,  inj = inject @ hn / HC   (down: rank x HC*H Q4_0, inject: HC x HC*H F32, folded into the pre kernel)
+    gate  = up @ silu(lo)                            (up: HC*H x rank Q4_0; g_hc_act* then a GEMM / matvec)
+    h     = 1/HC * sum_s sigmoid(gate_s) * hn_s       (g_hc_mix*, or the fused g_hcmx GEMM)
+and the block output y returns to every stream: x_s += y * 2 sigmoid(inj_s) (fused into the next mixer's pre kernel, "post").
+The head mixer has no inject ("ni") and writes the f32 streams (%x, the MTP drafter's carried hidden: x16o).
+
+Kernels: gen_hc.py (pointwise), gen_hc_gemm.py (fused prefill GEMMs, %huge epochs: rows a multiple of 256), gen_ple.py (n-gram
+per-layer embedding). Prepared weights (draft/prep_weights.hc_prep_entries): the BF16 down_inject / up / ssm_beta_alpha tensors
+become Q4_0 / F32 / Q8_0 copies at load.
+
+`%hc_mm` in the emitted text is the epoch-shape condition of the mixers' GEMM path: gen_llm replaces it with %mm when the drafting
+programs define it (gen_draft.small_gemm), else %gemm.
+"""
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, "draft"))
+import gen_hc  # noqa: E402
+import gen_hc_gemm  # noqa: E402
+
+QK, Q4B, Q8B = 32, 18, 34
+
+
+class HC:
+    """Geometry + text helpers. cfg: llm_config dict with "hc" (gen_qwen4exp.generic)."""
+
+    def __init__(self, cfg):
+        hc = cfg["hc"]
+        self.cfg = cfg
+        self.H, self.HC, self.R = cfg["hidden"], int(hc["count"]), int(hc["rank"])
+        self.W = self.HC * self.H
+        g = cfg.get("gdn") or {}
+        self.geo = dict(hidden=self.H, hc=self.HC, rank=self.R, eps=cfg["rms_eps"], ks=gen_hc_gemm.KS,
+                        ssm_state=g.get("head_k", 128), ssm_groups=g.get("k_heads", 16), ssm_inner=g.get("inner", 4096))
+        try:   # the fused prefill GEMMs need HC = 4 and whole tiles (gen_hc_gemm._check)
+            gen_hc_gemm._check(self.geo)
+            self.fused = os.environ.get("HC_FUSED_GEMM", "1") != "0"
+        except AssertionError:
+            self.fused = False
+        self.ggeo = dict(self.geo, prove_bounds=True)   # hrx-loom 0.3.0 compiles the k-split GEMM only with the extra assumes
+
+    # ------------------------------------------------------------------ tensors
+    def tensors(self, layers, mtp_layers, recurrent, hv):
+        """{name: {"type", "shape"}} of the prepared tensors the programs read (gen_llm adds them to TENS)."""
+        H, W, R, HC = self.H, self.W, self.R, self.HC
+        T = {}
+        for L in list(range(layers)) + list(mtp_layers):
+            for p in ("attn", "ffn"):
+                T[f"blk.{L}.hc_{p}_down.weight"] = {"type": "q4_0", "shape": [W, R]}
+                T[f"blk.{L}.hc_{p}_inject.weight"] = {"type": "f32", "shape": [W, HC]}
+                T[f"blk.{L}.hc_{p}_up.weight"] = {"type": "q4_0", "shape": [R, W]}
+            if L in recurrent:
+                T[f"blk.{L}.ssm_alpha.weight"] = {"type": "q8_0", "shape": [H, hv]}
+                T[f"blk.{L}.ssm_beta.weight"] = {"type": "q8_0", "shape": [H, hv]}
+        for io in ("down", "up"):
+            T[f"hc_out_{io}.weight"] = {"type": "q4_0", "shape": [W, R] if io == "down" else [R, W]}
+            for L in mtp_layers:
+                T[f"blk.{L}.nextn.hc_out_{io}.weight"] = {"type": "q4_0", "shape": [W, R] if io == "down" else [R, W]}
+        return T
+
+    def bytes_of(self, fmt, n):
+        return n * 4 if fmt == "f32" else n // QK * {"q4_0": Q4B, "q8_0": Q8B}[fmt]
+
+    # ------------------------------------------------------------------ prologue
+    def prologue(self):
+        """Scratch of the mixers (after gen_llm's own allocations; %x is allocated HC*H wide by gen_llm)."""
+        H, W, R, HC = self.H, self.W, self.R, self.HC
+        return (f"  %nW = index.constant {W} : index\n  %nRP = index.constant {R} : index\n  %nRD = index.constant {R} : index\n"
+                f"  %xw_bytes = index.constant {W * 4} : offset\n  %xw_size = index.scale %t, %xw_bytes : index, offset -> offset\n"
+                f"  %xw16_bytes = index.constant {W * 2} : offset\n  %xw16_size = index.scale %t, %xw16_bytes : index, offset -> offset\n"
+                f"  %rp_bytes = index.constant {R * 4} : offset\n  %rp_size = index.scale %t, %rp_bytes : index, offset -> offset\n"
+                f"  %rp16_bytes = index.constant {R * 2} : offset\n  %rp16_size = index.scale %t, %rp16_bytes : index, offset -> offset\n"
+                "  %hn = buffer.alloca<global> align(256) %xw_size : buffer\n"
+                "  %hm = buffer.alloca<global> align(256) %xw_size : buffer\n"
+                "  %hn16 = buffer.alloca<global> align(256) %xw16_size : buffer\n"
+                "  %x16 = buffer.alloca<global> align(256) %xw16_size : buffer\n"
+                "  %s_hn = buffer.alloca<global> align(256) %scale_size : buffer\n"
+                "  %hd = buffer.alloca<global> align(256) %rp_size : buffer\n"
+                f"  %hdp_bytes = index.constant {gen_hc_gemm.KS * R * 4} : offset\n"
+                "  %hdp_size = index.scale %t, %hdp_bytes : index, offset -> offset\n"
+                "  %hdp = buffer.alloca<global> align(256) %hdp_size : buffer\n"
+                "  %hdr = buffer.alloca<global> align(256) %rp_size : buffer\n"
+                "  %hd16 = buffer.alloca<global> align(256) %rp16_size : buffer\n"
+                "  %s_hd = buffer.alloca<global> align(256) %scale_size : buffer\n"
+                "  %xe = buffer.alloca<global> align(256) %x_size : buffer\n"
+                f"  %pp_bytes = index.constant {HC * HC * 4} : offset\n"
+                "  %pp_size = index.scale %t, %pp_bytes : index, offset -> offset\n"
+                "  %injA = buffer.alloca<global> align(256) %pp_size : buffer\n"
+                "  %injB = buffer.alloca<global> align(256) %pp_size : buffer\n")
+
+    def embed(self, esize, vision):
+        """g_embed into %xe (its h output is unused: no first norm, %y stands in for the weight), then the HC copies."""
+        vis, vty = (", %metadata, %info", ", buffer, buffer") if vision else ("", "")
+        return (f"  kernel.launch @g_embed[%t](%t, %tokens{vis}, %embedding, %y, %xe, %h) : [index](index, buffer{vty}, view<{esize}xi8>, buffer, buffer, buffer)\n"
+                "  kernel.launch @g_hc_spread_x16[%t](%t, %xe, %x16) : [index](index, buffer, buffer)\n")
+
+    # ------------------------------------------------------------------ mixers
+    def mixer(self, tag, names, pre, lin, head=False, comment=""):
+        """One mixer. tag: SSA prefix (hca_3, hcf_3, hco). names: (norm, down, up, inject or None). pre: ("pp", None, out_inj)
+        | ("post", in_inj, out_inj) | ("ni", in_inj, None) for the head (x16o: writes the f32 streams %x). lin: gen_llm.lin."""
+        H, W, R, HC = self.H, self.W, self.R, self.HC
+        norm, down, up, inj = names
+        wb = self.bytes_of("q4_0", W * R)
+        vn, vi = f"view<{W}xf32>", f"view<{W * HC}xf32>"
+        T = [f"  // ---- {comment}\n" if comment else "",
+             f'  %{tag}_norm = command.parameter %weights, "{norm}" : {vn}\n',
+             f'  %{tag}_down = command.parameter %weights, "{down}" : view<{wb}xi8>\n',
+             f'  %{tag}_up = command.parameter %weights, "{up}" : view<{wb}xi8>\n']
+        if inj:
+            T.append(f'  %{tag}_inj = command.parameter %weights, "{inj}" : {vi}\n')
+        kind, a, b = pre
+
+        def pp(var):   # var: "h16_live", "h16_live_kt", "q8"
+            q8 = var == "q8"
+            if kind == "pp":
+                nm, args, tys = "g_hc_pp", ["%x16", f"%{tag}_norm", f"%{tag}_inj"], ["buffer", vn, vi]
+            elif kind == "post":
+                nm, args, tys = "g_hc_pp_post", ["%y", a, "%x16", f"%{tag}_norm", f"%{tag}_inj"], ["buffer", "buffer", "buffer", vn, vi]
+            else:
+                nm, args, tys = "g_hc_pp_post_ni", ["%y", a, "%x16", "%x", f"%{tag}_norm"], ["buffer", "buffer", "buffer", "buffer", vn]
+            nm += "_" + var + ("_x16o" if kind == "ni" else "_x16")
+            if q8:
+                args += ["%hn", "%hn16q"]
+                tys += ["buffer", "buffer"]
+            else:
+                args += ["%hn16"]
+                tys += ["buffer"]
+            if kind != "ni":
+                args.append(b)
+                tys.append("buffer")
+            if not q8:
+                args += ["%s_hn", "%info"]
+                tys += ["buffer", "buffer"]
+            return f"kernel.launch @{nm}[%t](%t, {', '.join(args)}) : [index](index, {', '.join(tys)})"
+
+        if self.fused:
+            T.append(f"  scf.if %hc_mm {{\n    scf.if %huge {{\n      {pp('h16_live_kt')}\n    }} else {{\n      {pp('h16_live')}\n    }}\n"
+                     f"  }} else {{\n    {pp('q8')}\n  }}\n")
+        else:
+            T.append(f"  scf.if %hc_mm {{\n    {pp('h16_live')}\n  }} else {{\n    {pp('q8')}\n  }}\n")
+        dn = (lin("q4_0", "%hn", "%s_hn", f"%{tag}_down", wb, "%hdr", "%nW", "%nRD", W) + "\n"
+              "  scf.if %hc_mm {\n    kernel.launch @g_hc_act[%t](%t, %hdr, %hd) : [index](index, buffer, buffer)\n  } else {\n"
+              "    kernel.launch @g_hc_act_q8[%t](%t, %hdr, %hd, %hd16q) : [index](index, buffer, buffer, buffer)\n  }")
+        rs = "kernel.launch @g_row_scale_f16[%t](%t, %nRP, %hd, %s_hd, %hd16) : [index](index, index, buffer, buffer, buffer)"
+        mix_dec = ("kernel.launch @g_hc_mix[%t](%t, %hm, %hn, %h) : [index](index, buffer, buffer, buffer)" if head else
+                   "kernel.launch @g_hc_mix_q8[%t](%t, %hm, %hn, %h, %h16q) : [index](index, buffer, buffer, buffer, buffer)")
+        upl = (lin("q4_0", "%hd", "%s_hd", f"%{tag}_up", wb, "%hm", "%nRP", "%nW", R) + "\n"
+               "  scf.if %hc_mm {\n    kernel.launch @g_hc_mix_h16[%t](%t, %hm, %hn16, %h) : [index](index, buffer, buffer, buffer)\n"
+               f"  }} else {{\n    {mix_dec}\n  }}")
+        ind = lambda t: "\n".join(("  " + l) if l.strip() else l for l in t.split("\n"))
+        if self.fused:
+            wv = f"view<{wb}xi8>"
+            T.append(f"  scf.if %huge {{\n"
+                     f"    kernel.launch @g_hcks_q4_0_m256_ks{gen_hc_gemm.KS}_kt[%t, %nRD](%t, %nW, %nRD, %hn16, %s_hn, %{tag}_down, %hdp) : [index, index](index, index, index, buffer, buffer, {wv}, buffer)\n"
+                     "    kernel.launch @g_hc_act_ks_f16[%t](%t, %hdp, %s_hd, %hd16, %info) : [index](index, buffer, buffer, buffer, buffer)\n"
+                     f"  }} else {{\n{ind('  ' + dn)}\n  }}\n")
+            T.append(f"  scf.if %hc_mm {{\n    scf.if %huge {{\n    }} else {{\n      {rs}\n    }}\n  }}\n")
+            T.append(f"  scf.if %huge {{\n"
+                     f"    kernel.launch @g_hcmx_q4_0_m256_kt[%t, %nW](%t, %nRP, %nW, %hd16, %s_hd, %{tag}_up, %hn16, %h) : [index, index](index, index, index, buffer, buffer, {wv}, buffer, buffer)\n"
+                     f"  }} else {{\n{ind('  ' + upl)}\n  }}\n")
+        else:
+            T.append("  " + dn + "\n")
+            T.append(f"  scf.if %hc_mm {{\n    {rs}\n  }}\n")
+            T.append("  " + upl + "\n")
+        # the mixed row's f16 operand (the block's GEMMs); its int8 copy came from g_hc_mix_q8 (quant_wiring adds none: the else exists)
+        if not head:
+            T.append("  scf.if %hc_mm {\n    kernel.launch @g_row_scale_f16[%t](%t, %nH, %h, %s_h, %h16) : [index](index, index, buffer, buffer, buffer)\n"
+                     "  } else {\n  }\n")
+        return "".join(T)
+
+    def block(self, i, part, pre, lin):
+        p = "hca" if part == "attn" else "hcf"
+        b = f"blk.{i}.hc_{part}_"
+        return self.mixer(f"{p}_{i}", (b + "norm.weight", b + "down.weight", b + "up.weight", b + "inject.weight"), pre, lin,
+                          comment=f"layer {i} hyper-connection ({'attention' if part == 'attn' else 'FFN'})")
+
+    def head_mixer(self, lin, prefix="", in_inj="%injB"):
+        """The final mixer (no inject; writes the f32 streams %x): h = mix(rmsnorm(x_s) * output_hc_norm)."""
+        if prefix:
+            names = (prefix + "hc_head_norm.weight", prefix + "hc_out_down.weight", prefix + "hc_out_up.weight", None)
+        else:
+            names = ("output_hc_norm.weight", "hc_out_down.weight", "hc_out_up.weight", None)
+        return self.mixer("hco", names, ("ni", in_inj, None), lin, head=True, comment="final hyper-connection mixer")
+
+    # ------------------------------------------------------------------ kernels
+    def kernels(self, text, rdna4):
+        """Kernel defs of every g_hc_* / g_hcks / g_hcmx / g_split_qkv_gate / g_mtp_hc_* launch in TEXT (base names: live_row_skip
+        makes the _lv copies), the fused GEMMs with their gfx12 twins when RDNA4 twins are on."""
+        used = set(re.findall(r"@(g_hc_\w+|g_split_qkv_gate|g_mtp_hc_\w+|g_spec_rmsnorm_w)\[", text))
+        out = [gen_hc.emit(n, self.geo) for n in sorted(used)]
+        for n in sorted(set(re.findall(r"@(g_hc(?:ks|mx)_\w+)\[", text))):
+            k = gen_hc_gemm.emit(n, self.ggeo)
+            if rdna4:
+                out += [k, gen_hc_gemm.emit(n + "_rdna4", self.ggeo)]
+            else:
+                out.append(k.replace(f"kernel.def target(@{gen_hc_gemm._dual.BASE}) ", "kernel.def ", 1))
+        return "\n".join(out) + "\n"
+
+
+def mm_cond(text):
+    """%hc_mm -> %mm where small_gemm defined it, else %gemm (per command program)."""
+    parts = re.split(r"(?m)^(?=command\.def )", text)
+    return "".join(p.replace("%hc_mm", "%mm" if "  %mm = index.cmp uge, %t, %c5_mm : index\n" in p else "%gemm") for p in parts)
