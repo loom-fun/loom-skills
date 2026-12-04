@@ -6,16 +6,19 @@ or another refine comparison in the generator fails here."""
 import os
 import re
 import sys
+import importlib.util
 import unittest
 
-import numpy as np
+HAVE_NP = importlib.util.find_spec("numpy") is not None
+if HAVE_NP:
+    import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "skills", "loom-port-llm", "starter"))
 import head_screen as hs  # noqa: E402
 
 H, CHUNK = 256, 128
-CMP = {"oge": np.greater_equal, "ogt": np.greater, "olt": np.less, "ole": np.less_equal}
+CMP = {"oge": np.greater_equal, "ogt": np.greater, "olt": np.less, "ole": np.less_equal} if HAVE_NP else {}
 
 
 def generated():
@@ -88,6 +91,7 @@ def near_tie(seed=3):
     raise AssertionError("no near-tie found")
 
 
+@unittest.skipUnless(HAVE_NP, "needs numpy")
 class Semantics(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

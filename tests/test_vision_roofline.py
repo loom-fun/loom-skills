@@ -2,6 +2,7 @@
 projector + the text prefill of the prompt). Its cases are the vision gate's images; the minicpmv4_7 plan matches the
 port's slicing (overview + slices, patches and LLM rows per image); the floor is the sum of per-stage max(FLOPs/F, bytes/BW)."""
 import glob
+import importlib.util
 import os
 import sys
 import unittest
@@ -12,6 +13,7 @@ sys.path.insert(0, os.path.join(ROOT, "skills", "loom-benchmark", "scripts"))
 MMPROJ = glob.glob(os.path.expanduser("~/.cache/huggingface/hub/models--openbmb--MiniCPM-V-4.7-1B-gguf/snapshots/*/mmproj-model-f16.gguf"))
 
 
+@unittest.skipUnless(all(importlib.util.find_spec(m) for m in ("PIL", "numpy")), "needs PIL and numpy")
 class Cases(unittest.TestCase):
     def test_cases_are_the_gate_images(self):
         import vision_roofline as VR
