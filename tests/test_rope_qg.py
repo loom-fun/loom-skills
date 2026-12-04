@@ -48,6 +48,15 @@ class RopeQg(unittest.TestCase):
         self.assertIn(f"\n  {QG}", text)
         self.assertNotIn("@g_qk_rope_store[", text.split("command.def")[1])
 
+    def test_then_branch_split_is_not_folded(self):
+        """A split in a then branch: folding would put the qg kernel in the epochs that did not split (inverted)."""
+        src = (KERNEL + "command.def public @llm_advance() {\n  scf.if %qgs_nhuge {\n    scf.if %gemm {\n"
+               f"      {rope_qg.SPLIT}\n    }} else {{\n    }}\n  }}\n  {ROPE}\n}}\n")
+        text, n = rope_qg.fuse(src)
+        self.assertEqual(n, 0)
+        self.assertIn(rope_qg.SPLIT, text)
+        self.assertNotIn("@g_qk_rope_store_qg[", text)
+
 
 if __name__ == "__main__":
     unittest.main()

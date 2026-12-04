@@ -19,6 +19,22 @@ def _kernel(text):
     return a, b
 
 
+def _else_cond(out, ind):
+    """The condition %c of the `scf.if %c { ... } else {` whose else branch holds the line about to be appended at indent ind + 2;
+    None when that line sits in a then branch (folding there would run the qg kernel in exactly the epochs that did not split)."""
+    else_ = re.compile(r"^ {%d}\} else \{$" % ind)
+    if_ = re.compile(r"^ {%d}scf\.if (%%\w+) \{$" % ind)
+    in_else = False
+    for o in reversed(out):
+        if not in_else:
+            if if_.match(o):
+                return None   # reached the opener first: a then branch
+            in_else = bool(else_.match(o))
+        elif m := if_.match(o):
+            return m.group(1)
+    return None
+
+
 def fuse(text):
     a, b = _kernel(text)
     k = text[a:b]
@@ -42,7 +58,7 @@ def fuse(text):
             # a split in the else branch of `scf.if %c { <the GEMM epochs' split> } else { ... }`: only those epochs fold;
             # an unconditional one (every epoch's q|gate is in qg): all of them
             ind = len(ln) - len(ln.lstrip())
-            cond = "" if ind == 2 else next((m.group(1) for o in reversed(out) for m in [re.match(r"^ {%d}scf\.if (%%\w+) \{$" % (ind - 2), o)] if m), None)
+            cond = "" if ind == 2 else _else_cond(out, ind - 2)
             held = (ln, cond)
             continue
         if held is not None and "kernel.launch @g_qk_rope_store[" in ln:

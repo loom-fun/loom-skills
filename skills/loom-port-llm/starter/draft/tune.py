@@ -380,6 +380,7 @@ def main():
             path = os.path.join(pkg, f"model_d{depth}.json")
             json.dump(card, open(path, "w"), indent=1)
             t0 = time.time()
+            ACCEPTANCE.pop(f"http://127.0.0.1:{port}", None)   # an earlier candidate's value must not pass for this one's
             try:
                 serve("tune", port, mem, path, env)
                 rows = measure(f"http://127.0.0.1:{port}", model_id, chat,
