@@ -79,10 +79,13 @@ def copy_kernel():
 
 
 FILTER = {"gemma4v": "bicubic", "qwen3vl_merger": "bicubic", "qwen2.5vl_merger": "bicubic", "muse-glimmer": "lanczos",
-          "granite4_vision": "bicubic"}
+          "granite4_vision": "bicubic", "minicpmv4_7": "bicubic"}
 # granite4_vision (llava-next anyres): the stage's extra config beyond the canvas (grid) size, from the request metadata
 # [canvas w, canvas h, content w, content h, unpadded grid w, unpadded grid h] (gen_chat_vision.geometry)
 ANYRES_KEYS = ("content_w", "content_h", "unpad_w", "unpad_h")
+# minicpmv4_7 (llava-uhd): @vision.width / height = the overview's size, then the slice grid and one slice's size
+# (0 0 0 0 without slices), from the request metadata (gen_chat_vision.geometry_minicpm)
+MCV_KEYS = ("grid_x", "grid_y", "slice_w", "slice_h")
 
 
 def anyres_prelude(c):
@@ -145,6 +148,103 @@ def anyres_resize(rk, c):
 
 
 
+def mcv_prelude(c):
+    """Command-program lines for minicpmv4_7: the tiles' token counts, the stacked image (overview over the slices,
+    left-aligned), the merged counts and the image's rows (overview, slices, separators) from the stage config."""
+    P = c["patch"]
+    return "\n".join([f"  %{k} = config.get @vision.{k} : index" for k in MCV_KEYS] + [f'''  %ov_h = config.get @vision.height : index
+  %ov_w = config.get @vision.width : index
+  %cP = index.constant {P} : index
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c3 = index.constant 3 : index
+  %c4 = index.constant 4 : index
+  %c16 = index.constant 16 : index
+  %c56 = index.constant {c["align"]} : index
+  %c63 = index.constant 63 : index
+  %c64 = index.constant 64 : index
+  %c255 = index.constant 255 : index
+  %c256 = index.constant 256 : index
+  %opw = index.div %ov_w, %cP : index
+  %oph = index.div %ov_h, %cP : index
+  %spw = index.div %slice_w, %cP : index
+  %sph = index.div %slice_h, %cP : index
+  %tov = index.mul %opw, %oph : index
+  %tsl = index.mul %spw, %sph : index
+  %ns = index.mul %grid_x, %grid_y : index
+  %gx = index.add %grid_x, %c0 : index
+  %T_sl = index.mul %ns, %tsl : index
+  %T = index.add %tov, %T_sl : index
+  %T1 = index.div %T, %c4 : index
+  %tov1 = index.div %tov, %c4 : index
+  %tsl1 = index.div %tsl, %c4 : index
+  %M = index.div %T, %c16 : index
+  %mov = index.div %tov, %c16 : index
+  %msl = index.div %tsl, %c16 : index
+  %gw = index.constant 1 : index
+  %img_w = index.max %ov_w, %slice_w : index
+  %sl_h = index.mul %ns, %slice_h : index
+  %img_h = index.add %ov_h, %sl_h : index
+  %tiled = index.cmp ugt, %ns, %c0 : index
+  %gx2 = index.add %grid_x, %grid_x : index
+  %gx21 = index.add %gx2, %c1 : index
+  %sepg = index.mul %grid_y, %gx21 : index
+  %sep = scf.select %tiled, %sepg, %c1 : index
+  %R_sl = index.mul %ns, %msl : index
+  %R0 = index.add %mov, %R_sl : index
+  %R = index.add %R0, %sep : index
+  %T_up = index.add %T, %c255 : index
+  %T_t = index.div %T_up, %c256 : index
+  %Tp = index.mul %T_t, %c256 : index
+  %T1_up = index.add %T1, %c63 : index
+  %T1_t = index.div %T1_up, %c64 : index
+  %T1p = index.mul %T1_t, %c64 : index
+  %M_up = index.add %M, %c63 : index
+  %M_t = index.div %M_up, %c64 : index
+  %Mp = index.mul %M_t, %c64 : index
+  %NH = index.constant {c["NH"]} : index
+  %img_px = index.mul %img_h, %img_w : index
+  %n_pix = index.mul %img_px, %c3 : index
+  %max_rows = index.constant 4096 : index
+  %hdr_bytes = index.constant 64 : offset
+  %zero_o = index.constant 0 : offset'''])
+
+
+def mcv_resize(rk):
+    """The overview (ov_w x ov_h) and the refined image (gx slice_w x gy slice_h; a 56 x 56 dummy without slices) through
+    the header-driven passes, then the stacked tile image (gen_vision.mcv_stack)."""
+    st = G.mcv_stack()[0]
+    return f'''  %rf_w0 = index.mul %grid_x, %slice_w : index
+  %rf_h0 = index.mul %grid_y, %slice_h : index
+  %rf_w = index.max %rf_w0, %c56 : index
+  %rf_h = index.max %rf_h0, %c56 : index
+  %wide_w = index.max %ov_w, %rf_w : index
+  %wide_n = index.mul %max_rows, %wide_w : index
+  %wide_n3 = index.mul %wide_n, %c3 : index
+  %wide_bpe = index.constant 1 : offset
+  %wide_size = index.scale %wide_n3, %wide_bpe : index, offset -> offset
+  %wide = buffer.alloca<global> align(256) %wide_size : buffer
+  %pix_size = index.scale %n_pix, %wide_bpe : index, offset -> offset
+  %pix = buffer.alloca<global> align(256) %pix_size : buffer
+  %pixf_bpe = index.constant 4 : offset
+  %pixf_size = index.scale %n_pix, %pixf_bpe : index, offset -> offset
+  %pixf = buffer.alloca<global> align(256) %pixf_size : buffer
+  %ov_px = index.mul %ov_w, %ov_h : index
+  %ov_n = index.mul %ov_px, %c3 : index
+  %ov_size = index.scale %ov_n, %wide_bpe : index, offset -> offset
+  %ov = buffer.alloca<global> align(256) %ov_size : buffer
+  %rf_px = index.mul %rf_w, %rf_h : index
+  %rf_n = index.mul %rf_px, %c3 : index
+  %rf_size = index.scale %rf_n, %wide_bpe : index, offset -> offset
+  %rf = buffer.alloca<global> align(256) %rf_size : buffer
+  kernel.launch @{rk[0][0]}[%ov_w, %max_rows](%ov_w, %max_rows, %input, %wide) : [index, index](index, index, buffer, buffer)
+  kernel.launch @{rk[1][0]}[%ov_h, %ov_w](%ov_h, %ov_w, %input, %wide, %ov) : [index, index](index, index, buffer, buffer, buffer)
+  kernel.launch @{rk[0][0]}[%rf_w, %max_rows](%rf_w, %max_rows, %input, %wide) : [index, index](index, index, buffer, buffer)
+  kernel.launch @{rk[1][0]}[%rf_h, %rf_w](%rf_h, %rf_w, %input, %wide, %rf) : [index, index](index, index, buffer, buffer, buffer)
+  kernel.launch @{st}[%n_pix](%n_pix, %img_w, %ov_w, %ov_h, %slice_w, %slice_h, %grid_x, %ov, %rf, %pix) : [index](index, index, index, index, index, index, index, buffer, buffer, buffer)'''
+
+
 def encoder_program(c, max_side=4096):
     """vision_encode(weights, input, output): config @vision.height / @vision.width = processed size."""
     p = EN.build(c)
@@ -154,14 +254,17 @@ def encoder_program(c, max_side=4096):
         kernels[n] = s
     ck = copy_kernel(); kernels[ck[0]] = ck[1]
     anyres = c["family"] == EN.GRANITE
+    mcv = c["family"] == EN.MINICPM
     if anyres:
         sk = G.tile_stack(c["tile"]); kernels[sk[0]] = sk[1]
+    if mcv:
+        sk = G.mcv_stack(); kernels[sk[0]] = sk[1]
     P, m, E = c["patch"], c["merge"], c["E"]
     L = ['''config.decl @vision.height : %value: index where [range(%value, 1, 16384)]
 config.decl @vision.width : %value: index where [range(%value, 1, 16384)]
-''' + "".join(f"config.decl @vision.{k} : %value: index where [range(%value, 1, 16384)]\n" for k in (ANYRES_KEYS if anyres else ())) + '''
+''' + "".join(f"config.decl @vision.{k} : %value: index where [range(%value, {0 if mcv else 1}, 16384)]\n" for k in stage_keys(c)) + '''
 command.def public @vision_encode() launch(%weights: buffer, %input: buffer, %output: buffer) {''',
-         (anyres_prelude(c) if anyres else '''  %img_h = config.get @vision.height : index
+         (mcv_prelude(c) if mcv else (anyres_prelude(c) if anyres else '''  %img_h = config.get @vision.height : index
   %img_w = config.get @vision.width : index''') + f'''
   %cP = index.constant {P} : index
   %cm = index.constant {m} : index
@@ -188,7 +291,7 @@ command.def public @vision_encode() launch(%weights: buffer, %input: buffer, %ou
   %n_pix = index.mul %img_px, %c3 : index
   %max_rows = index.constant {max_side} : index
   %hdr_bytes = index.constant 64 : offset
-  %zero_o = index.constant 0 : offset''']
+  %zero_o = index.constant 0 : offset''')]
     sizes = EN.buffer_exprs(c)
     for name, (rows, width, bytes_per) in sizes.items():
         L.append(f"  %{name}_w = index.constant {width} : index")
@@ -199,6 +302,8 @@ command.def public @vision_encode() launch(%weights: buffer, %input: buffer, %ou
     # resize: input payload -> wide (src_h x dst_w x 3) -> pix (dst_h x dst_w x 3)
     if anyres:
         L.append(anyres_resize(rk, c))
+    elif mcv:
+        L.append(mcv_resize(rk))
     else:
         L.append(f'''  %wide_n = index.mul %max_rows, %img_w : index
   %wide_n3 = index.mul %wide_n, %c3 : index
@@ -225,7 +330,8 @@ command.def public @vision_encode() launch(%weights: buffer, %input: buffer, %ou
         """index SSA for a plan scalar expression."""
         if expr == "uw":
             return "%unpad_w"
-        if expr in ("T", "Tp", "M", "Mp", "gw", "gh", "n_pix", "NH", "R", "gx", "uox", "uoy"):
+        if expr in ("T", "Tp", "M", "Mp", "gw", "gh", "n_pix", "NH", "R", "gx", "uox", "uoy",
+                    "T1", "T1p", "tov", "tsl", "tov1", "tsl1", "opw", "oph", "spw", "sph", "ns", "mov", "msl"):
             return "%" + expr
         if expr == "img_w":
             return "%img_w"
@@ -251,7 +357,7 @@ command.def public @vision_encode() launch(%weights: buffer, %input: buffer, %ou
             else:
                 av.append(wdecl[n]); at.append(f'view<{c["tensors"][n]["bytes"]}xi8>')
         L.append(f"  kernel.launch @{kern}[{', '.join(g)}]({', '.join(av)}) : [{', '.join('index' for _ in g)}]({', '.join(at)})")
-    L.append(("  command.return\n}" if anyres else f'''  %out_rows = index.constant {c["out_row"]} : index
+    L.append(("  command.return\n}" if anyres or mcv else f'''  %out_rows = index.constant {c["out_row"]} : index
   %final_n = index.mul %M, %out_rows : index
   kernel.launch @v_copy[%final_n](%final_n, %out, %output) : [index](index, buffer, buffer)
   command.return
@@ -260,8 +366,8 @@ command.def public @vision_encode() launch(%weights: buffer, %input: buffer, %ou
 
 
 def stage_keys(c):
-    """@vision_stage's config keys after (height, width): granite4_vision's anyres sizes."""
-    return ANYRES_KEYS if c["family"] == EN.GRANITE else ()
+    """@vision_stage's config keys after (height, width): granite4_vision's anyres sizes, minicpmv4_7's slice grid."""
+    return ANYRES_KEYS if c["family"] == EN.GRANITE else MCV_KEYS if c["family"] == EN.MINICPM else ()
 
 
 def stage_decl(c):
@@ -313,6 +419,27 @@ func.def public @text_image_prepare_v1(%directory: buffer, %options: buffer) -> 
 '''
 
 
+# the request tag: requests with one tag share an encoder stage
+TAG_HW = """  %meta = buffer.view %request[%mo] : buffer -> view<2xi32>
+  %w = view.load %meta[0] : view<2xi32> -> i32
+  %h = view.load %meta[1] : view<2xi32> -> i32
+  %w64 = scalar.extui %w : i32 to i64
+  %h64 = scalar.extui %h : i32 to i64
+  %shift = scalar.constant 32 : i64
+  %wbits = scalar.shli %w64, %shift : i64
+  %tag = scalar.ori %wbits, %h64 : i64"""
+# minicpmv4_7: [ov w, ov h, gx, gy, slice w, slice h] -> 7 bits each (sizes / 56)
+def _mcv_tag():
+    L = ["  %meta = buffer.view %request[%mo] : buffer -> view<6xi32>", "  %t_al = scalar.constant 56 : i64",
+         "  %t_sh = scalar.constant 7 : i64", "  %t_acc0 = scalar.constant 0 : i64"]
+    for k in range(6):
+        L += [f"  %t_v{k} = view.load %meta[{k}] : view<6xi32> -> i32", f"  %t_x{k} = scalar.extui %t_v{k} : i32 to i64"]
+        L += [f"  %t_d{k} = scalar.divui %t_x{k}, %t_al : i64"] if k in (0, 1, 4, 5) else [f"  %t_d{k} = scalar.addi %t_x{k}, %t_acc0 : i64"]
+        L += [f"  %t_s{k} = scalar.shli %t_acc{k}, %t_sh : i64", f"  %t_acc{k + 1} = scalar.ori %t_s{k}, %t_d{k} : i64"]
+    return "\n".join(L + ["  %tag = scalar.addi %t_acc6, %t_acc0 : i64"])
+TAG_MCV = _mcv_tag()
+
+
 def control_program(c, out_dim, max_rows, scratch_bytes):
     """Request/batch/run callbacks plus the memory forecast."""
     keys = stage_keys(c); nm = 2 + len(keys)
@@ -320,7 +447,26 @@ def control_program(c, out_dim, max_rows, scratch_bytes):
                            f"  %dst_w = view.load %meta[0] : view<{nm}xi32> -> i32", f"  %dst_h = view.load %meta[1] : view<{nm}xi32> -> i32"]
                           + [f"  %{k} = view.load %meta[{i + 2}] : view<{nm}xi32> -> i32" for i, k in enumerate(keys)])
     extra64 = "".join(f"  %{k}64 = scalar.extui %{k} : i32 to i64\n" for k in keys)
-    if keys:   # anyres: the overview's rows plus the unpadded grid rows, each with its newline
+    if c["family"] == EN.MINICPM:   # the overview's rows, the slices' rows, the separators (gen_chat_vision.geometry_minicpm)
+        rows_rule = f'''  %al_r = scalar.constant {c["align"]} : i32
+  %one_r = scalar.constant 1 : i32
+  %zero_r = scalar.constant 0 : i32
+  %owa_r = scalar.divui %dst_w, %al_r : i32
+  %oha_r = scalar.divui %dst_h, %al_r : i32
+  %ovr_r = scalar.muli %owa_r, %oha_r : i32
+  %swa_r = scalar.divui %slice_w, %al_r : i32
+  %sha_r = scalar.divui %slice_h, %al_r : i32
+  %slr_r = scalar.muli %swa_r, %sha_r : i32
+  %n_r = scalar.muli %grid_x, %grid_y : i32
+  %slt_r = scalar.muli %n_r, %slr_r : i32
+  %gx2_r = scalar.addi %grid_x, %grid_x : i32
+  %gx21_r = scalar.addi %gx2_r, %one_r : i32
+  %sepg_r = scalar.muli %grid_y, %gx21_r : i32
+  %tiled_r = scalar.cmpi ne, %n_r, %zero_r : i32
+  %sep_r = scf.select %tiled_r, %sepg_r, %one_r : i32
+  %sum_r = scalar.addi %ovr_r, %slt_r : i32
+  %expect = scalar.addi %sum_r, %sep_r : i32'''
+    elif keys:   # anyres: the overview's rows plus the unpadded grid rows, each with its newline
         o = c["out_side"]
         rows_rule = f'''  %one_r = scalar.constant 1 : i32
   %up1_r = scalar.addi %unpad_w, %one_r : i32
@@ -332,6 +478,7 @@ def control_program(c, out_dim, max_rows, scratch_bytes):
   %gw = scalar.divui %dst_w, %pf : i32
   %gh = scalar.divui %dst_h, %pf : i32
   %expect = scalar.muli %gw, %gh : i32'''
+    TAG = TAG_HW if c["family"] != EN.MINICPM else TAG_MCV
     return f'''// Image component control (generated by gen_component.py).
 type.decl import("finite", "batch") @FiniteBatch
 func.decl import("finite", "batch_pack") @finite_batch_pack(%batch: ptr<@FiniteBatch>) -> (buffer, buffer)
@@ -383,14 +530,7 @@ func.def public @text_image_prepare_request_v1(%state: buffer, %request: buffer)
   %meta64 = scalar.extui %meta32 : i32 to i64
   %mb = scalar.assume %meta64 [range(%meta64, 0, 4294967295)] : i64
   %mo = index.cast %mb : i64 to offset
-  %meta = buffer.view %request[%mo] : buffer -> view<2xi32>
-  %w = view.load %meta[0] : view<2xi32> -> i32
-  %h = view.load %meta[1] : view<2xi32> -> i32
-  %w64 = scalar.extui %w : i32 to i64
-  %h64 = scalar.extui %h : i32 to i64
-  %shift = scalar.constant 32 : i64
-  %wbits = scalar.shli %w64, %shift : i64
-  %tag = scalar.ori %wbits, %h64 : i64
+{TAG}
   %units = scalar.constant 1 : i64
   func.return %request, %units, %tag : buffer, i64, i64
 }}

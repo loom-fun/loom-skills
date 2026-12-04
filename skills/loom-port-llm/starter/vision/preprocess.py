@@ -116,3 +116,86 @@ def anyres_preprocess(img_u8, pinpoints, tile, filt="bicubic"):
     canvas[(H - ch) // 2:(H - ch) // 2 + ch, (W - cw) // 2:(W - cw) // 2 + cw] = resize(img_u8, cw, ch, filt)
     tiles = [resize(img_u8, tile, tile, filt)] + [canvas[ty * tile:(ty + 1) * tile, tx * tile:(tx + 1) * tile] for ty in range(gy) for tx in range(gx)]
     return np.concatenate(tiles, 0)
+
+# ---- MiniCPM-V 4.7 (minicpmv4_7): llava-uhd slicing (llama.cpp mtmd_image_preprocessor_minicpmv) ----
+def _round_half_even_div(a, b):
+    """Python round(a / b) for positive ints (ties to even), exactly as llama.cpp's align_round on the double quotient."""
+    q, r = divmod(a, b)
+    return q + 1 if 2 * r > b or (2 * r == b and q % 2) else q
+
+def _mcv_divide(length, p):
+    return max(_round_half_even_div(length, p) * p, p)
+
+def _mcv_best_resize(w, h, S, p, upscale):
+    if w * h > S * S or upscale:
+        f = np.float32; r = f(f(w) / f(h))
+        h = int(f(f(S) / np.sqrt(r))); w = int(f(f(h) * r))
+    return _mcv_divide(w, p), _mcv_divide(h, p)
+
+def mcv_plan(w, h, S=448, align=56, max_slices=9):
+    """-> dict(ov=(w, h) overview size, grid=(gx, gy) ((0, 0) without slices), slice=(w, h) of one slice): llama.cpp's
+    get_slice_instructions (minicpmv: overview only when w * h <= S^2, else the llava-uhd grid search on the log aspect)."""
+    f = np.float32; ratio = f(f(f(w) * f(h)) / f(S * S))
+    if ratio <= 1.0:
+        return dict(ov=_mcv_best_resize(w, h, S, align, True), grid=(0, 0), slice=(0, 0))
+    ov = _mcv_best_resize(w, h, S, align, False)
+    log_ratio = f(math.log(f(f(w) / f(h))))
+    multiple = int(min(math.ceil(ratio), max_slices))
+    cands = [(m, i // m) for i in (multiple - 1, multiple, multiple + 1) if i != 1 and i <= max_slices
+             for m in range(1, i + 1) if i % m == 0]
+    best, err = (1, 1), float("inf")
+    for gx, gy in cands:
+        e = f(abs(float(log_ratio) - math.log(1.0 * gx / gy)))
+        if e < err:
+            best, err = (gx, gy), e
+    gx, gy = best
+    rw, rh = _mcv_divide(w, gx), _mcv_divide(h, gy)
+    sw, sh = _mcv_best_resize(rw // gx, rh // gy, S, align, True)
+    return dict(ov=ov, grid=(gx, gy), slice=(sw, sh))
+
+def mcv_rows(plan, align=56):
+    """Rows of one image: each tile's (w / align) * (h / align) tokens plus the separator rows (ref_vit.mcv_suffixes):
+    1 after a lone overview, else 2 after the overview and 2 per slice, 3 at a row end, 1 after the last."""
+    (ow, oh), (gx, gy), (sw, sh) = plan["ov"], plan["grid"], plan["slice"]
+    n = gx * gy
+    return (ow // align) * (oh // align) + n * (sw // align) * (sh // align) + (gy * (2 * gx + 1) if n else 1)
+
+def mcv_preprocess(img_u8, plan, filt="bicubic"):
+    """uint8 [H, W, 3] -> list of uint8 tiles: the overview (stretched to its size), then the slices of the refined image
+    (stretched to (gx * sw, gy * sh), cut row by row)."""
+    (ow, oh), (gx, gy), (sw, sh) = plan["ov"], plan["grid"], plan["slice"]
+    tiles = [resize(img_u8, ow, oh, filt)]
+    if gx * gy:
+        rf = resize(img_u8, gx * sw, gy * sh, filt)
+        tiles += [rf[y * sh:(y + 1) * sh, x * sw:(x + 1) * sw] for y in range(gy) for x in range(gx)]
+    return tiles
+
+def mcv_positions(plan, pos0, align=56):
+    """llama.cpp mtmd_canvas_decoder_pos for one image whose first row is at position pos0 (the <image> token at pos0 - 1):
+    per row (t, y, x, z, separator?) as mtmd sets them (the text model rotates z, y, x under rope.section_order zyxt), and the image's
+    position count (mtmd_image_tokens_get_n_pos)."""
+    (ow, oh), (gx, gy), (sw, sh) = plan["ov"], plan["grid"], plan["slice"]
+    n = gx * gy
+    grids = [(ow // align, oh // align)] + [(sw // align, sh // align)] * n
+    nx, ny = grids[-1]
+    cw, ch = (gx * nx, gy * ny) if n else (nx, ny)
+    def scale(c, g, cv):
+        if g <= 1 or cv <= 1:
+            return 0
+        return min(int(np.rint(c * (cv - 1) / (g - 1))), cv - 1)
+    seps = {"ov": 1, "ov_slice": 2, "slice": 2, "row_end": 3, "last": 1}
+    suf = ["ov"] if not n else ["ov_slice"] + ["last" if (y == gy - 1 and x == gx - 1) else "row_end" if x == gx - 1 else "slice"
+                                                 for y in range(gy) for x in range(gx)]
+    base = pos0 - 1; t = pos0; out = []
+    for k, (gw, gh) in enumerate(grids):
+        for i in range(gw * gh):
+            r, c = divmod(i, gw)
+            if k == 0:
+                h, w = scale(r, gh, ch), scale(c, gw, cw)
+            else:
+                s = k - 1; h, w = (s // gx) * ny + r, (s % gx) * nx + c
+            out.append((t, base + h, base + w, base, False))
+        for i in range(seps[suf[k]]):
+            p = t + 1 + i; out.append((p, p, p, p, True))
+        t += 1 + seps[suf[k]]
+    return out, t - pos0
