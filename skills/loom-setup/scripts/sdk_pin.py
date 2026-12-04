@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
-"""A package's Loom SDK pin: the hrx-loom wheel it needs.
+"""A package's Loom SDK pin: the hrx-loom wheel it needs, and the SDK these skills target (../sdk.json).
 
 A package carries
-  "sdk": {"hrx_loom": "0.2.0", "source": "pypi", "hrx_system_sha": "...", "wheel_sha256": "..."}
-in its llm_config.json (written by build/catalog.py from the kit's catalog.json, or by `stamp`). source is "pypi" (0.2.0 and 0.1.0), "release" (a
-ROCm/hrx-system GitHub release, for pre-releases such as 0.2.0rc1; no expiry), or "ci" (a development artifact; expires after ~90 days, "expires").
+  "sdk": {"hrx_loom": VERSION, "source": "pypi", "hrx_system_sha": "...", "wheel_sha256": "..."}
+in its llm_config.json (written by the starter's build.py from ../sdk.json, by build/catalog.py from the kit's catalog.json,
+or by `stamp`). source is "pypi" (a stable release), "release" (a ROCm/hrx-system GitHub release, for pre-releases such
+as 0.2.0rc1; no expiry), or "ci" (a development artifact; expires after ~90 days, "expires").
 A package WITHOUT a pin was built before pins existed and means hrx-loom 0.1.0 (PyPI), explicitly: the published
-v0.1.0 cards keep running on 0.1.0 while the installer default is 0.2.0.
+v0.1.0 cards keep running on 0.1.0 whatever the installer default is.
 
-  sdk_pin.py show FILE          the install_loom.sh version argument: "release:VERSION", "ci:ARTIFACT_ID" or a PyPI version
+The SDK these skills target (install_loom.sh's default, the starter's pin, the fleet's SDK A/B target) is ONE file,
+loom-setup/sdk.json ({"sdk": PIN}, the same schema): read it with `current`, never restate its version.
+
+  sdk_pin.py current [FIELD|--json]  the targeted SDK: its install_loom.sh version argument, one pin field (hrx_loom,
+                                source, wheel_sha256, hrx_system_sha) or the whole pin as JSON
+  sdk_pin.py show FILE         the install_loom.sh version argument: "release:VERSION", "ci:ARTIFACT_ID" or a PyPI version
                                 ("0.1.0" for a file without a pin)
   sdk_pin.py matches ROOT FILE  exit 0 when ROOT/loom-install.json is the pinned SDK (the wheel's sha256, else the
                                 artifact id, else the version and source)
@@ -30,6 +36,22 @@ def load(path):
 
 DEFAULT_PIN = {"hrx_loom": "0.1.0", "source": "pypi"}   # a package without a pin
 PRELOAD_FLAG = "--parameter_mode=preload"
+CURRENT_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sdk.json")   # the SSOT
+PIN_FIELDS = ("hrx_loom", "source", "wheel_sha256", "hrx_system_sha", "artifact_id", "branch", "expires")
+
+
+def current(path=None):
+    """The SDK these skills target: the pin in loom-setup/sdk.json (a fresh copy, so a caller may stamp it into a package)."""
+    path = path or CURRENT_FILE
+    sdk = load(path).get("sdk")
+    if not isinstance(sdk, dict) or not sdk.get("hrx_loom") or sdk.get("source") not in ("pypi", "release", "ci"):
+        raise ValueError(f'{path}: expected {{"sdk": {{"hrx_loom": VERSION, "source": "pypi" | "release" | "ci", ...}}}}')
+    unknown = sorted(set(sdk) - set(PIN_FIELDS))
+    if unknown:
+        raise ValueError(f"{path}: unknown pin fields {unknown}")
+    if sdk["source"] == "pypi" and not re.fullmatch(r"[0-9a-f]{64}", sdk.get("wheel_sha256") or ""):
+        raise ValueError(f"{path}: a PyPI pin records the wheel's sha256")
+    return dict(sdk)
 
 
 def sdk_at_least(sdk, minimum):
@@ -95,7 +117,17 @@ def stamp(root, path):
 
 def main(argv):
     cmd = argv[0] if argv else ""
-    if cmd == "show" and len(argv) == 2:
+    if cmd == "current" and len(argv) <= 2:
+        sdk = current()
+        if len(argv) == 1:
+            print(which(sdk))
+        elif argv[1] == "--json":
+            print(json.dumps(sdk, sort_keys=True))
+        elif argv[1] in PIN_FIELDS:
+            print(sdk.get(argv[1], ""))
+        else:
+            sys.exit(f"current: unknown field {argv[1]!r} (one of {', '.join(PIN_FIELDS)}, or --json)")
+    elif cmd == "show" and len(argv) == 2:
         print(which(pin(argv[1])))
     elif cmd == "matches" and len(argv) == 3:
         sdk = pin(argv[2])

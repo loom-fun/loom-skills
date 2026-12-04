@@ -1,0 +1,9 @@
+{
+ "_comment": "The single source of truth for the hrx-loom SDK these skills target: install_loom.sh's default, the pin the starter kit and the family generators stamp into every package they build (llm_config.json \"sdk\"), and the target of the fleet's SDK A/B and uplift tools. Same schema as a package's \"sdk\" pin (scripts/sdk_pin.py). Readers: sdk_pin.py current (shell), sdk_pin.current() (python). A pin recorded in a package, a card or a device registry is data (what that package was built or measured on) and does not follow this file. Moving it: loom-migrate (versions/<from>-to-<to>.md); wheel_sha256 = the PyPI Linux wheel's sha256, hrx_system_sha = the commit of the ROCm/hrx-system tag v<version>.",
+ "sdk": {
+  "hrx_loom": "0.3.0",
+  "source": "pypi",
+  "wheel_sha256": "6252bb0df262351175bdb2c4aaca22ffa63d80d791659aa4d2fa5c92a0af426f",
+  "hrx_system_sha": "e2c41a720363911c04606ce0f4417e2d55630352"
+ }
+}

@@ -2,6 +2,13 @@
 
 The upstream reference is hrx-system `loom/docs/src/serving/model-programs.md`; library examples live in `hrx-loom-library/program/text/qwen3_8/`.
 
+## Contents
+- hrx-loom 0.1.0 (PyPI) text ABI
+- hrx-loom 0.3: what the kit emits
+- Lifecycle
+- Decode vs prefill inside one program
+- Extending the starter
+
 ## hrx-loom 0.1.0 (PyPI) text ABI
 
 The service calls `text_*_v1` exports (service.loom maps them to the control
@@ -15,6 +22,18 @@ functions). New in 0.1.0 versus the earlier CI wheels:
   `[{"type":"function","function":{"name":…,"arguments":"<JSON string>"}}]`.
 - Model ids must be visible ASCII without spaces (`--model-id`).
 - `check.expect.close` for floats is now `check.expect.approximate … : T, T`.
+
+## hrx-loom 0.3: what the kit emits (loom-migrate `versions/v0.2.0-to-v0.3.0.md`)
+
+- The kit targets the SDK in `loom-setup/sdk.json` and stamps it into `llm_config.json` "sdk"; the card's Quick start and `serve.sh`
+  drop `--parameter_mode=preload` for a 0.3+ pin (`sdk_pin.compatible_serve_args`), since 0.3 rejects it.
+- Bare development controller exports (`text_step`, `text_epoch`, `text_publish_epoch`, no `_v1`) mean ABI 2 from 0.3. The kit's
+  model.json selects text service version 1, which binds the explicit `text_*_v1` / `sequence_*_v1` names, so the bare ones are
+  never selected; a package that wants ABI 2 migrates every controller role together.
+- Proposal counts: 0.3 reports the proposed-token counter of an ABI 1 publisher only when it writes the proposal-count output. A
+  drafted package (assist, DFlash, MTP) built on a 0.3+ pin records each span's presented candidates in slot 9 of the verifier's
+  result record and its `*_publish_epoch_v1` exports pass `%proposal_counts` to `publish_epoch_pc` (`starter/draft/proposal_counts.py`,
+  byte-identical to the uplift's `loom-migrate/scripts/sdk030_proposal_counts.py`). Without it the measured acceptance is missing.
 
 ## Lifecycle
 

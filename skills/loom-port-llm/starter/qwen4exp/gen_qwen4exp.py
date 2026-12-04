@@ -6,14 +6,14 @@ n-gram hash module (a 26.8 GiB table read on demand into a bounded row cache), Q
 scores 4-cell key blocks, the top blocks plus the open tail are attended), a sigmoid GDN output gate, and an MTP
 block with its own mixers. Spec: llama.cpp src/models/qwen4exp.cpp.
 
-The programs are the templates in template/ (owned here; translated from the SDK-0.3.0-qualified hand-written
-hrx-loom-library package, SOURCE names the commit, refresh.py re-flattens a newer one). This module generates
+The programs are the templates in template/ (owned here; translated from the SDK-qualified hand-written
+hrx-loom-library package, SOURCE.json names the commit and its SDK, refresh.py re-flattens a newer one). This module generates
 what depends on the checkpoint:
   * program/config.loom: the PLE hash constants (multipliers, head primes and row offsets, the window's EOS id);
   * model.json: the variant and preset for the requested drafting and image input, the port's parameter files
     (GGUF parts, MTP head, projector), execution (context, rows, prefill, draft depth, max tokens), sampling;
   * llm_config.json: the cfg plus `family` (name, template source, variant, preset, memory figures) and the SDK pin
-    (the templates use the text-service v2 ABI of hrx-loom 0.3.0);
+    (loom-setup/sdk.json; the templates use the text-service v2 ABI of hrx-loom 0.3 and newer);
   * memory figures from the tensor table (resident = every tensor but per_layer_token_embd; KV and recurrent bytes
     from the template's declared state geometry, valid because the geometry guard below holds).
 Geometry the templates are specialised to and the generator does not parameterise yet is checked (GEOMETRY): a
@@ -32,9 +32,19 @@ ARCH = "qwen4exp"
 # The template package's variants and presets per (drafting, image input).
 VARIANTS = {(False, False): ("ud-q4-k-xl", "chat"), (True, False): ("ud-q4-k-xl-mtp", "mtp"),
             (False, True): ("ud-q4-k-xl-vision", "vision"), (True, True): ("ud-q4-k-xl-vision-mtp", "vision-mtp")}
-# hrx-loom 0.3.0 from PyPI (text service v2, the ABI the templates are written for)
-SDK = {"hrx_loom": "0.3.0", "source": "pypi", "hrx_system_sha": "e2c41a720363911c04606ce0f4417e2d55630352",
-       "wheel_sha256": "6252bb0df262351175bdb2c4aaca22ffa63d80d791659aa4d2fa5c92a0af426f"}
+# The templates use text service v2, which hrx-loom 0.3 introduced: the package is pinned to the skills' SDK
+# (loom-setup/sdk.json, kit_source.sdk_pin), which must be that release line or newer.
+MIN_SDK = (0, 3)
+
+
+def sdk():
+    import kit_source
+    mod = kit_source.sdk_module()
+    pin = mod.current()
+    if not mod.sdk_at_least(pin, MIN_SDK):
+        sys.exit(f"qwen4exp: the templates need hrx-loom {'.'.join(map(str, MIN_SDK))} or newer (text service v2); "
+                 f"loom-setup/sdk.json pins {pin['hrx_loom']}")
+    return pin
 # Geometry the templates are written for: cfg field (or qwen4exp metadata key under cfg["arch_meta"]) -> value.
 GEOMETRY = {
     "hidden": 2560, "layers": 48, "heads": 24, "kv_heads": 2, "head_dim": 256, "vocab": 248320, "rope_dims": 64,
@@ -192,7 +202,7 @@ def meta_for(cfg, gguf_dir):
     have_mtp, have_vis = bool(mtp and os.path.exists(mtp)), bool(mmproj and os.path.exists(mmproj))
     m = {"variant": VARIANTS[False, False][0], "preset": VARIANTS[False, False][1],
          "memory": memory(cfg, mtp if have_mtp else None, mmproj if have_vis else None),
-         "sdk": SDK, "prefill_capacity": cfg.get("prefill_capacity") or 4096,
+         "sdk": sdk(), "prefill_capacity": cfg.get("prefill_capacity") or 4096,
          "serve": {"args": ["--pool_backing=fixed"], "committed_bytes": 97000000000},
          # the templates' chat program (shared/program/text/qwen3_8/chat.loom) starts with thinking off unless the request
          # sets enable_thinking, while the Jinja template (llama.cpp, the goldens) starts on: the gates request it explicitly
@@ -263,7 +273,7 @@ def main(argv):
             hit = sorted((n for n in names if re.fullmatch(SIDECARS[kind], n)), key=PREFER.get(kind, lambda n: n))
             print(*hit[:1])
     elif len(argv) == 2 and argv[0] == "pin":
-        json.dump({"sdk": SDK}, open(argv[1], "w"), indent=1)
+        json.dump({"sdk": sdk()}, open(argv[1], "w"), indent=1)
     else:
         sys.exit("usage: gen_qwen4exp.py arch GGUF | sidecars REPO [--revision REV] [draft] [vision] | pin OUT.json")
 

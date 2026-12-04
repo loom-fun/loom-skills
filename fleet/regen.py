@@ -8,7 +8,7 @@
   regen.py poll    S.json                                  ONE poll of the runs (exit 0: nothing pending, 10: jobs pending); loop it every >= 120 s
   regen.py collect S.json                                  download each finished job into a fresh dir, compare, per-row verdicts
   regen.py rerun   S.json [--dry-run]                      confirming -r2 jobs for models whose verdict needs one, new batch (then: submit)
-  regen.py package S.json [--dry-run] [--slugs S...] [--ref REF]   sdk-ab: publish the v0.2 package (programs) to loom-fun-staging before `ingest`
+  regen.py package S.json [--dry-run] [--slugs S...] [--ref REF]   sdk-ab: publish the new-SDK package (programs) to loom-fun-staging before `ingest`
   regen.py ingest  S.json                                  card from the job (perf / gates / roofline / build + render --check), per model
   regen.py publish S.json [--dry-run]                      card-only upload to loom-fun-staging (never loom-fun/*)
   regen.py rerender [--slugs S... | --all] [--work DIR] [--dry-run] [--org loom-fun]   re-render the PUBLISHED staging cards from their own info.json + package files (no state, no
@@ -19,10 +19,10 @@
   regen.py adopt   S.json --run RUN                        attach an already running / finished run to the state's jobs (by job name)
 
 Modes. sdk-ab: the SDK migration's A/B (ab_jobs.py --sdk-ab): per model and device ONE job, ABBA on one runner: variant "fun" = the published staging card
-  (the staging repo's head at plan time) on its own SDK pin (hrx-loom 0.1.0), variant "staging" = the package built in the job from the job's branch on
-  hrx-loom 0.2.0 (devlab_perf.sh per-variant SDK roots), plus the card job's gates and llama.cpp baselines. `collect` writes per model and device the
-  % delta new vs old per metric (state: perf = {decode, prefill, longctx, 4stream}, positive = v0.2 faster); a metric more than 3 % slower
-  triggers ONE confirming -r2 job, confirmed in both runs = needs_decision with the numbers; `ingest` builds the v0.2 card from the job (its own
+  (the staging repo's head at plan time) on its own SDK pin (pin-less = hrx-loom 0.1.0), variant "staging" = the package built in the job from the job's
+  branch on the SDK the skills target (SDK_NEW = loom-setup/sdk.json; devlab_perf.sh per-variant SDK roots), plus the card job's gates and llama.cpp baselines. `collect` writes per model and device the
+  % delta new vs old per metric (state: perf = {decode, prefill, longctx, 4stream}, positive = the new SDK faster); a metric more than 3 % slower
+  triggers ONE confirming -r2 job, confirmed in both runs = needs_decision with the numbers; `ingest` builds the new SDK's card from the job (its own
   measurement; the delta goes into the publish message); `status --status-json` also writes models.<slug>.perf.<gpu>.
   sdk-loom: the SDK migration's Loom-only sweep: per model and device ONE job that serves the package built in the job on the new SDK (variants staging +
   stagingnd; Loom perf short and long at the card job's session count, c4, func, ktest, gates; NO llama.cpp steps, NO old-card variant). `collect` compares the
@@ -60,13 +60,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, ".."))
 CARD = os.path.join(ROOT, "skills", "loom-benchmark", "scripts", "card")
 SCRIPTS = os.path.join(ROOT, ".github", "scripts")
-for p in (HERE, CARD, os.path.join(ROOT, "skills", "loom-kb")):
+for p in (HERE, CARD, os.path.join(ROOT, "skills", "loom-kb"), os.path.join(ROOT, "skills", "loom-setup", "scripts")):
     if p not in sys.path:
         sys.path.insert(0, p)
 import card_lib  # noqa: E402
 import promote_check  # noqa: E402
 import sample_lib  # noqa: E402
 import sdk_package  # noqa: E402
+import sdk_pin  # noqa: E402
 from publish_package import parse_upload_receipt  # noqa: E402
 
 try:
@@ -90,8 +91,8 @@ SDK_MODES = ("sdk-ab", "sdk-loom")   # sdk-loom: Loom only on the new SDK, delta
 # sdk-ab: the metric of each reported delta (card_lib.METRIC_KEYS rows) and the ratchet: slower than this fraction on a metric = a confirming run
 SDK_METRICS = {"decode": "decode", "prefill": "prefill_8k", "longctx": "decode_32k", "4stream": "streams4"}
 SDK_REGRESSION = 0.03
-# old side = "card": the pin of the published card (pin-less = 0.1.0; Flash-Next's card is pinned to a 0.2.0 dev build)
-SDK_OLD, SDK_NEW = "card", "0.2.0"
+# old side = "card": the pin of the published card (pin-less = 0.1.0); new side = the SDK the skills target (loom-setup/sdk.json, the SSOT)
+SDK_OLD, SDK_NEW = "card", sdk_pin.current()["hrx_loom"]
 
 
 def now():
@@ -128,8 +129,8 @@ def hf_head(repo):
 
 def new_sdk_pin(pin):
     """True for a package pinned to the SDK this migration moves TO (SDK_NEW or one of its release candidates): every other pin, or none, is an
-    old card (0.1.0; Flash-Next's 0.2.0.dev0 CI build is its "previous" SDK)"""
-    base = SDK_NEW.split("rc")[0]   # works for SDK_NEW = "0.2.0rc1" and, after the final release, "0.2.0" alike
+    old card (e.g. a .dev0 CI build of the new version is its "previous" SDK)"""
+    base = SDK_NEW.split("rc")[0]   # works for a release candidate (X.Y.Zrc1) and, after the final release, X.Y.Z alike
     return bool(pin) and (pin == base or str(pin).startswith(base + "rc"))
 
 
@@ -227,7 +228,7 @@ def generator_cmd(st, device, slugs, suffix=""):
     if st["mode"] in ("ab", "logits", *SDK_MODES):   # logits: ab_jobs.py's job of the pinned staging package, steps cut down in gen_jobs
         cmd = [PY, os.path.join(SCRIPTS, "ab_jobs.py"), "--device", device, "--gates", d["gates"], "--new-org", d["new_org"], "--old-org", d["old_org"]]
         if st["mode"] == "sdk-ab":
-            cmd += ["--sdk-ab", "--old-sdk", SDK_OLD, "--new-sdk", SDK_NEW, "--baselines"]   # the v0.2 card's own table needs the llama.cpp rows of the same job
+            cmd += ["--sdk-ab", "--old-sdk", SDK_OLD, "--new-sdk", SDK_NEW, "--baselines"]   # the new-SDK card's own table needs the llama.cpp rows of the same job
         elif st["mode"] == "sdk-loom":   # the new package alone; a confirming job (suffix -r2) is the sdk-ab ABBA of that model without baselines
             cmd += ["--sdk-ab", "--old-sdk", SDK_OLD, "--new-sdk", SDK_NEW] + ([] if suffix else ["--loom-only"])
         if d.get("refs"):
@@ -329,8 +330,8 @@ def cmd_plan(a):
         old_org = a.new_org   # one package, checked: old == new in the pinned refs
     if a.mode in SDK_MODES:
         # old = the newest staging revision whose package is still on the OLD SDK (no pin or a 0.1.x pin in llm_config.json: the card as published
-        # before the migration; fleet/manifest.json staging.revision can lag it, and once a v0.2 package is uploaded the head is not it any more);
-        # new = the head at plan time (the job's card files and the revision the v0.2 package is published on top of)
+        # before the migration; fleet/manifest.json staging.revision can lag it, and once a new-SDK package is uploaded the head is not it any more);
+        # new = the head at plan time (the job's card files and the revision the new-SDK package is published on top of)
         if a.old:
             die(f"--mode {a.mode} finds its old package in the staging repo's history (no --old)")
         refs = {}
@@ -612,7 +613,7 @@ def decide(st, name, e, cmp_paths):
 
 
 def sdk_deltas(cmp, cross=False):
-    """{decode, prefill, longctx, 4stream: % new vs old (positive = v0.2 faster)} of a compare, None where a row is missing; plus every row's %.
+    """{decode, prefill, longctx, 4stream: % new vs old (positive = new-SDK faster)} of a compare, None where a row is missing; plus every row's %.
     cross: the old side is the old card's published Loom value (another job), the compare's new_vs_card, not an ABBA ratio"""
     m = cmp.get("metrics") or {}
     key = "new_vs_card" if cross else "ratio"
@@ -624,7 +625,7 @@ def sdk_deltas(cmp, cross=False):
 def sdk_decide(st, name, e, cmp_path, use_prev=True):
     """The SDK A/B ratchet. Round 1: a gate failure holds; a metric more than 3 % slower (or missing) or a degraded runner asks for ONE confirming -r2 job;
     else promote. Round 2 (e["prev"]): a metric slower than 3 % in BOTH runs is a confirmed regression = hold with the numbers (needs_decision);
-    otherwise promote. The reported perf of a confirmed pair is the mean of the two runs. Greedy text differences are reported, not held (v0.2 is another SDK).
+    otherwise promote. The reported perf of a confirmed pair is the mean of the two runs. Greedy text differences are reported, not held (the new SDK is another SDK).
     Returns (decision, reasons, perf, rows)."""
     cmp = json.load(open(cmp_path))
     perf, rows = sdk_deltas(cmp)
@@ -633,7 +634,7 @@ def sdk_decide(st, name, e, cmp_path, use_prev=True):
         return "hold", ["gate failed: " + ", ".join(cmp["gate_failures"])], perf, rows
     if (cmp.get("text") or {}).get("status") == "DIFF":
         t = cmp["text"]
-        reasons.append(f"greedy text differs from v0.1 on {t['prompts'] - t['identical']}/{t['prompts']} prompts (reported)")
+        reasons.append(f"greedy text differs from old-SDK on {t['prompts'] - t['identical']}/{t['prompts']} prompts (reported)")
     if cmp.get("degraded_runner"):
         return ("hold" if e["round"] > 1 else "rerun"), [f"degraded runner (old side off the card value): {cmp['degraded_runner']}"] + reasons, perf, rows
     # decode, prefill and 4stream must be measured on both sides; only the long-context row may be absent on BOTH (beyond the context both serve
@@ -829,7 +830,7 @@ def job_facts(st, e):
 
 
 def sdk_line(e):
-    """the delta line of a sdk-ab job: 'decode +1.2 %, prefill -0.4 %, ...' (positive = v0.2 faster)"""
+    """the delta line of a sdk-ab job: 'decode +1.2 %, prefill -0.4 %, ...' (positive = new-SDK faster)"""
     return ", ".join(f"{k} {v:+.1f} %" if v is not None else f"{k} n/a" for k, v in (e.get("perf") or {}).items())
 
 
@@ -857,14 +858,14 @@ def ingest_full(st, name, e, W):
     sdk = st.d["mode"] in SDK_MODES
     loom_only = st.d["mode"] == "sdk-loom"
     # sdk-ab: the job measured a package BUILT from the branch; the card is made on the staging head, which must hold exactly those programs (the
-    # v0.2 package published before this card-only step): make_info.py refuses a different programs hash
+    # new-SDK package published before this card-only step): make_info.py refuses a different programs hash
     rev = hf_head(f"{st.d['opts']['new_org']}/{slug}") if sdk else e["card_revision"].split("@")[-1]
     out = os.path.join(W, "out")
     hf_snapshot(f"{st.d['opts']['new_org']}/{slug}", rev, out)
     if sdk:   # the package step's programs, whatever the head's revision is now (another device's card may have been published since)
         got = card_lib.programs_sha256(out)
         if got != e["package"]["programs_sha256"]:
-            raise RuntimeError(f"the staging head {rev[:10]} holds programs {str(got)[:12]}, not the published v0.2 package's {e['package']['programs_sha256'][:12]}: "
+            raise RuntimeError(f"the staging head {rev[:10]} holds programs {str(got)[:12]}, not the published new-SDK package's {e['package']['programs_sha256'][:12]}: "
                                f"another publish replaced them; run `regen.py package` again")
     shutil.copy(os.path.join(out, "info.json"), os.path.join(W, "info_prev.json"))
     prev = json.load(open(os.path.join(W, "info_prev.json")))
@@ -932,7 +933,7 @@ def ingest_full(st, name, e, W):
     keep = [f"{g}=info_prev.json" for g, x in (prev.get("devices") or {}).items() if g != dev and (x or {}).get("performance")]
     for spec in keep:
         build += ["--perf-from", spec]
-    # sdk-loom: the previous card's Loom sessions are the v0.1 rows this table replaces (its llama.cpp rows were copied into the new session above;
+    # sdk-loom: the previous card's Loom sessions are the old-SDK rows this table replaces (its llama.cpp rows were copied into the new session above;
     # the Vulkan baselines stay as published)
     run_tool(build + ["--memory-bytes", str(mem), "--from-info", "info_prev.json", *(["--reset-performance"] if loom_only else []), "--evidence", *ev,
                       "-o", "info_new.json"], W)
@@ -964,13 +965,13 @@ def job_programs(e):
 
 
 def sdk_ingest_ready(st, name, e):
-    """sdk-ab: the v0.2 package must be published (`package`) with the programs the job measured; else this model stops with the reason"""
+    """sdk-ab: the new-SDK package must be published (`package`) with the programs the job measured; else this model stops with the reason"""
     pkg, built = e.get("package"), job_programs(e)
     why = None
     if not pkg:
-        why = "the v0.2 package is not published yet: run `regen.py package` first"
+        why = "the new-SDK package is not published yet: run `regen.py package` first"
     elif built and built != pkg["programs_sha256"]:
-        why = f"the published v0.2 package's programs ({pkg['programs_sha256'][:12]}) are not the ones the job built and measured ({built[:12]})"
+        why = f"the published new-SDK package's programs ({pkg['programs_sha256'][:12]}) are not the ones the job built and measured ({built[:12]})"
     if why:
         e.update(stage="needs_decision", reason=f"ingest: {why}")
         st.log(f"{e['slug']} {e['device']}: ingest stopped: {why}")
@@ -1018,7 +1019,7 @@ def cmd_ingest(a):
         print("nothing to ingest")
 
 
-# ---------------------------------------------------------------- package (sdk-ab: the v0.2 programs to staging, before the card)
+# ---------------------------------------------------------------- package (sdk-ab: the new-SDK programs to staging, before the card)
 
 def resolve_ref(ref):
     r = sh(["git", "rev-parse", "--verify", "-q", ref], check=False, cwd=ROOT)
@@ -1043,7 +1044,7 @@ def canonical_build(st, slugs, ref):
 
 
 def package_one(st, slug, canon, sha, dry, env, prefill_changes=None):
-    """One model: snapshot the staging repo, assemble the v0.2 package, upload it. -> {revision, programs_sha256, base} (revision None in a dry run)"""
+    """One model: snapshot the staging repo, assemble the new-SDK package, upload it. -> {revision, programs_sha256, base} (revision None in a dry run)"""
     org = st.d["opts"]["new_org"]
     repo = f"{org}/{slug}"
     want = card_lib.programs_sha256(os.path.join(canon, slug))
@@ -1145,7 +1146,7 @@ def cmd_package(a):
                 e["package"] = {**res, "at": now()}
                 if str(e.get("reason", "")).startswith("package:"):
                     e.pop("reason")
-            st.log(f"{slug}: v0.2 package at {res['revision'][:10]} (programs {res['programs_sha256'][:12]})")
+            st.log(f"{slug}: new-SDK package at {res['revision'][:10]} (programs {res['programs_sha256'][:12]})")
             st.save()
 
 
@@ -1239,7 +1240,7 @@ def cmd_status(a):
     for n, e in sorted(st.jobs.items(), key=lambda kv: (kv[1]["device"], kv[1]["slug"])):
         print(f"  {e['slug'][:46]:46s} {e['device']:13s} r{e['round']} {e['stage']:14s} {e.get('decision') or '':16s} {(e.get('reason') or '')[:70]}")
         if e.get("perf"):
-            print(f"  {'':46s} {'':13s} {'':2s} perf v0.2 vs v0.1: {sdk_line(e)}"
+            print(f"  {'':46s} {'':13s} {'':2s} perf new-SDK vs old-SDK: {sdk_line(e)}"
                   + (f"  (ABBA-confirmed: {', '.join(sorted(e['confirmed']))})" if e.get("confirmed") else ""))
     if a.status_json:
         write_status(st, a.status_json)
@@ -1247,7 +1248,7 @@ def cmd_status(a):
 
 def write_status(st, path):
     """models.<slug>.<gpu> = {stage, verdict, run}: what the dashboard reads (a round-2 job's entry wins over its first run's); sdk-ab also
-    models.<slug>.perf.<gpu> = {decode, prefill, longctx, 4stream} in percent, positive = v0.2 faster."""
+    models.<slug>.perf.<gpu> = {decode, prefill, longctx, 4stream} in percent, positive = new-SDK faster."""
     with locked(path):
         d = json.load(open(path))
         for n, e in sorted(st.jobs.items(), key=lambda kv: kv[1]["round"]):
@@ -1256,7 +1257,7 @@ def write_status(st, path):
             if e["stage"] == "skipped":
                 verdict = "unsupported"
             m[GPU_KEY.get(e["device"], e["device"])] = {"stage": STATUS_STAGE.get(e["stage"], "queued"), "verdict": verdict, "run": e.get("run")}
-            if e.get("perf"):   # sdk-ab: % delta v0.2 vs v0.1 per metric (positive = v0.2 faster), mean of the two runs of a confirmed pair
+            if e.get("perf"):   # sdk-ab: % delta new-SDK vs old-SDK per metric (positive = new-SDK faster), mean of the two runs of a confirmed pair
                 m.setdefault("perf", {})[GPU_KEY.get(e["device"], e["device"])] = dict(e["perf"])
                 if e.get("confirmed"):   # sdk-loom: the rows whose delta is the ABBA job's (same job), the others are cross-job against the old card
                     m.setdefault("perf_confirmed", {})[GPU_KEY.get(e["device"], e["device"])] = sorted(e["confirmed"])

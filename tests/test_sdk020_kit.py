@@ -130,8 +130,8 @@ class PinTests(unittest.TestCase):
     def test_kit_pin_schema_matches_sdk_pin(self):
         sys.path.insert(0, str(ROOT / "skills" / "loom-setup" / "scripts"))
         import sdk_pin
-        pin = kit_source.SDK_PIN
-        self.assertEqual(pin["hrx_loom"], "0.2.0")
+        pin = kit_source.sdk_pin()
+        self.assertEqual(pin, sdk_pin.current())   # the kit's pin IS loom-setup/sdk.json (tests/test_sdk_ssot.py)
         self.assertEqual(pin["source"], "pypi")   # the stable release is on PyPI; sdk_pin.py still reads source "release" (pre-releases)
         self.assertRegex(pin["wheel_sha256"], r"^[0-9a-f]{64}$")
         self.assertRegex(pin["hrx_system_sha"], r"^[0-9a-f]{40}$")

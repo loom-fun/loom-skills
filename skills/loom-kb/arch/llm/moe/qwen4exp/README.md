@@ -1,9 +1,9 @@
 # Family: qwen4exp
 
 GGUF arch values: qwen4exp (Qwen3.8-Flash-Next). Built by the starter's family generator `starter/qwen4exp/gen_qwen4exp.py`
-(build.py and port.sh route the arch there): template programs owned in loom-skills (translated from the SDK-0.3.0-qualified
-hrx-loom-library package, `SOURCE.json`), checkpoint-derived `config.loom` (PLE hash constants), `model.json`, memory
-figures and an hrx-loom 0.3.0 pin. Port: `port.sh unsloth/Qwen3.8-Flash-Next-GGUF:UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf W`
+(build.py and port.sh route the arch there): template programs owned in loom-skills (translated from the SDK-qualified
+hrx-loom-library package, `SOURCE.json` names it and its SDK), checkpoint-derived `config.loom` (PLE hash constants), `model.json`, memory
+figures and the skills' SDK pin (`loom-setup/sdk.json`; the templates need text service v2, hrx-loom 0.3 or newer). Port: `port.sh unsloth/Qwen3.8-Flash-Next-GGUF:UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf W`
 (split GGUFs are never auto-picked; the Q8_0 MTP head and `mmproj-BF16.gguf` are fetched from the repo root).
 
 Math (llama.cpp `src/models/qwen4exp.cpp`; traps a reimplementation gets wrong):

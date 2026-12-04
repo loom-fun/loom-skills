@@ -209,6 +209,7 @@ env = dict(os.environ, LLM_CONFIG=os.path.abspath(a.config), LLM_OUT=gen, LLM_TO
            LLM_DRAFT=json.dumps(DRAFT), LLM_RING_OFFSET=str(ring_offset(recurrent_bytes)))
 sys.path.insert(0, os.path.join(HERE, "draft"))
 import build_draft  # noqa: E402
+import proposal_counts  # noqa: E402
 if DRAFT and cfg.get("recurrent_layers") and env.get("GDN_FOLD", "").strip().lower() not in ("", "0", "false", "no", "off"):
     from gen_gdn import FOLD_SPANS  # noqa: E402
     if a.rows > FOLD_SPANS:   # the fold banks hold FOLD_SPANS speculative spans (one per drafting row)
@@ -1059,9 +1060,16 @@ for dev, n in chunks.items():
         alt = copy.deepcopy(card["presets"][first])
         alt["execution"]["prefill_capacity"] = n
         card["presets"][f"{first}{dual_target.PRESET_SUFFIXES[dev]}"] = alt
+# The SDK these programs target: loom-setup/sdk.json, the skills' single source of truth (kit_source.sdk_pin). It decides the
+# SDK-dependent emission below (proposal counts from 0.3) and is stamped into llm_config.json "sdk".
+import kit_source  # noqa: E402
+SDK_PINS = kit_source.sdk_module()
+SDK = SDK_PINS.current()
 PLE_STREAMED = False
 if os.environ.get("PLE_STREAM") == "1" and cfg.get("ple"):   # choice memory.ple_stream: per-layer-embedding rows read from the checkpoint per epoch (ple_stream.py)
     import ple_stream  # noqa: E402
+    if not SDK_PINS.sdk_at_least(SDK, ple_stream.MIN_SDK):
+        sys.exit(f"PLE_STREAM=1 needs hrx-loom {'.'.join(map(str, ple_stream.MIN_SDK))} or newer; the kit's pin is {SDK['hrx_loom']}")
     if DRAFT:   # the transform patches the drafted controller (2048-byte header, @epoch with verify); a drafter-less build keeps the resident table
         ple_stream.main(pkg)
         PLE_STREAMED = True
@@ -1080,6 +1088,10 @@ for _pf in sorted(glob.glob(os.path.join(pkg, "program", "*.loom"))):   # every 
     _d = dual_target._enc_depth(open(_pf, encoding="utf-8").read())
     if _d > dual_target.ENC_LIMIT:
         raise SystemExit(f"{_pf}: encoding-typed lines lie {_d} SSA values deep (limit {dual_target.ENC_LIMIT}); only llm.loom is split")
+# SDK 0.3+: a drafted controller reports how many candidates each span presented (draft/proposal_counts.py), so the server's
+# proposed-token counter (and the measured acceptance) exists on the text-service ABI 1 exports (loom-migrate v0.2.0-to-v0.3.0, section 6).
+if DRAFT and DRAFT["kind"] in proposal_counts.DRAFT_KINDS and SDK_PINS.sdk_at_least(SDK, (0, 3)):
+    proposal_counts.apply(os.path.join(pkg, "program"))
 json.dump(card, open(os.path.join(pkg, "model.json"), "w"), indent=1)
 # The benchmark scripts read the chat format and model id from here.
 bench = {k: v for k, v in cfg.items() if k != "tensors"}
@@ -1089,9 +1101,8 @@ bench["draft"] = DRAFT
 bench["sampling_options"] = ["temperature", "top_p", "top_k", "seed", "min_p", "presence_penalty", "frequency_penalty", "repeat_penalty"]
 # What generated the programs (kit_source.py): the loom-skills commit of this kit and the Loom SDK. The model card
 # shows them; a kit made by apply_example.sh carries the commit in KIT_SOURCE.
-from kit_source import SDK_PIN, generator_stamp  # noqa: E402
-bench["generator"] = generator_stamp()
-bench["sdk"] = dict(ple_stream.SDK_PIN if PLE_STREAMED else SDK_PIN)   # the SDK these programs need (loom-setup/scripts/sdk_pin.py reads it; a pin-less package means 0.1.0)
+bench["generator"] = kit_source.generator_stamp()
+bench["sdk"] = dict(SDK)   # the SDK these programs need (loom-setup/scripts/sdk_pin.py reads it; a pin-less package means 0.1.0)
 if RESOLVED["dirty"]:   # registered choices the caller set in the environment: not reproducible from the knowledge base
     bench["generator"]["dirty_choices"] = RESOLVED["dirty"]
 bench["resolved"] = {k: v for k, v in RESOLVED.items() if k != "dirty"}

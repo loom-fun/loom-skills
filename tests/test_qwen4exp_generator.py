@@ -12,6 +12,8 @@ STARTER = ROOT / "skills/loom-port-llm/starter"
 SLUG = "unsloth-Qwen3.8-Flash-Next-loom"
 sys.path.insert(0, str(ROOT / "fleet"))
 sys.path.insert(0, str(STARTER))
+sys.path.insert(0, str(ROOT / "skills/loom-setup/scripts"))
+import sdk_pin  # noqa: E402
 
 try:
     import gguf  # noqa: F401
@@ -64,7 +66,8 @@ class Qwen4expGenerator(unittest.TestCase):
         self.assertEqual(m["presets"]["vision-mtp"]["execution"]["draft_depth"], 3)
         self.assertNotIn("catalog", c)
         self.assertEqual(c["family"]["name"], "qwen4exp")
-        self.assertEqual(c["sdk"]["hrx_loom"], "0.3.0")
+        self.assertEqual(c["sdk"], sdk_pin.current())   # the skills' SDK (loom-setup/sdk.json): text service v2 needs 0.3 or newer
+        self.assertTrue(sdk_pin.sdk_at_least(c["sdk"], (0, 3)))
         files = [e["path"] for s in m["variants"]["ud-q4-k-xl-vision-mtp"]["services"].values()
                  for p in s["parameters"].values() for e in p["files"]]
         self.assertEqual(len(files), 6)

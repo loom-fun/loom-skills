@@ -1,6 +1,6 @@
 ---
 name: loom-setup
-description: Install AMD Loom (hrx-loom 0.2.0 from PyPI, 0.1.0 for pin-less packages, a GitHub pre-release, or a ROCm/hrx-system CI wheel) and the hrx-loom-library catalog from a cold start, fetch catalog models with loom-fetch, and start/stop/inspect loom-serve on the GPU or NPU. Use for "install loom", "loom-fetch a model", "start loom-serve for X", "is the server ready", NPU serving.
+description: Install AMD Loom (the hrx-loom release the skills pin in loom-setup/sdk.json, from PyPI; 0.1.0 for pin-less packages; a GitHub pre-release, or a ROCm/hrx-system CI wheel) and the hrx-loom-library catalog from a cold start, fetch catalog models with loom-fetch, and start/stop/inspect loom-serve on the GPU or NPU. Use for "install loom", "loom-fetch a model", "start loom-serve for X", "is the server ready", NPU serving.
 ---
 
 # Loom setup: install → fetch → serve
@@ -20,14 +20,15 @@ binary approval).
 ## 1. Install (≈30 s with a warm pip cache, a few minutes cold)
 
 ```bash
-bash "${LOOM_SKILL_DIR}/scripts/install_loom.sh" ~/loom            # hrx-loom 0.2.0 from PyPI (wheel sha256 recorded)
+bash "${LOOM_SKILL_DIR}/scripts/install_loom.sh" ~/loom            # the pinned SDK (sdk.json) from PyPI, wheel sha256 checked
 bash "${LOOM_SKILL_DIR}/scripts/install_loom.sh" ~/loom 0.1.0      # hrx-loom 0.1.0 from PyPI (packages without an SDK pin)
 bash "${LOOM_SKILL_DIR}/scripts/install_loom.sh" ~/loom 0.2.0rc1    # a GitHub pre-release (sha256-verified against its SHA256SUMS)
 bash "${LOOM_SKILL_DIR}/scripts/install_loom.sh" ~/loom latest     # newest PyPI release
 bash "${LOOM_SKILL_DIR}/scripts/install_loom.sh" ~/loom ci-latest  # newest main CI wheel (needs gh)
 ```
 The script:
-- creates `~/loom/.venv` with the pinned wheel (`hrx-loom[hf]` 0.2.0 from PyPI; the wheel's sha256 is recorded, and with `gh` the
+- creates `~/loom/.venv` with the pinned wheel (`hrx-loom[hf]` from PyPI at the version `sdk.json` names; the wheel's sha256 is checked against
+  `sdk.json` and recorded, and with `gh` the
   release commit; a pre-release comes from its GitHub release asset, checked against `SHA256SUMS`, no gh or token needed), which provides loom-serve,
   loom-fetch, loom-test, loom-run, loom-compile, loom-benchmark, loom-opt, loom-format, etc.
   (Linux x86-64 glibc ≥ 2.39 and Windows 11 x86-64 wheels; no ROCm SDK needed);
@@ -51,11 +52,20 @@ Facts:
   2259's CI (artifact 12623044407 at the time): `VENV_NAME=.venv-npu install_loom.sh ~/loom
   ci:12623044407`. If that artifact has expired, look for a newer build whose NPU path compiles.
 
+### The SDK these skills target: `sdk.json` (single source of truth)
+
+`skills/loom-setup/sdk.json` holds the one pin the skills target (`{"sdk": {hrx_loom, source, wheel_sha256, hrx_system_sha}}`, the
+package pin's schema): `install_loom.sh`'s default, the pin the starter and family generators stamp into every package they build, and
+the target of the fleet's SDK A/B and uplift tools. Read it, never restate it: `python3 scripts/sdk_pin.py current` (the install
+argument), `current hrx_loom` / `current wheel_sha256` (one field) or `current --json`; Python imports `sdk_pin.current()`. A pin
+recorded in a package, card or device registry is data (what it was built or measured on) and does not follow it.
+`tests/test_sdk_ssot.py` fails when another file hardcodes the current version. Moving it is an SDK migration (`loom-migrate`).
+
 ### SDK pins (a package that needs another hrx-loom than the default)
 
 A package carries `"sdk": {hrx_loom, source (release|pypi|ci), branch, artifact_id, hrx_system_sha,
 wheel_sha256, expires}` in its `llm_config.json`; a package **without** a pin means hrx-loom 0.1.0 (PyPI), explicitly, so
-the published v0.1.0 cards keep running on it while the installer default is 0.2.0. (A catalog package takes it from its `catalog.json`.) Every script that installs
+the published v0.1.0 cards keep running on it whatever the installer default is. (A catalog package takes it from its `catalog.json`.) Every script that installs
 Loom for a package calls `scripts/ensure_sdk.sh ROOT llm_config.json`, which prints the root to use: ROOT when it already is
 that wheel, else `ROOT-<artifact id | version>` (installed from the pinned wheel), so pinned and default SDKs coexist.
 `LOOM_VERSION` set explicitly overrides the pin. A `pypi` or `release` pin never expires; **CI artifacts expire (~90 days; `sdk.expires`)**, and an expired CI pin makes

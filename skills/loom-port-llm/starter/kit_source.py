@@ -6,6 +6,8 @@ build.py stamps generator_stamp() into llm_config.json["generator"]; the loom-fu
       loom-skills commit the kit was copied from, whether that checkout had local changes under
       skills/loom-port-llm, and a hash of the kit's files, so a build can tell whether the kit was edited since.
 
+sdk_pin(): the SDK the kit's programs target, read from loom-setup/sdk.json of the skills tree the kit belongs to (skills_dir()).
+
 generator_stamp():
   {"skills_commit": full sha or "unknown", "dirty": bool or null,
    "kit": {"example": NAME or null, "modified": bool} (a kit made by apply_example.sh),
@@ -22,14 +24,43 @@ import os
 import subprocess
 import sys
 
-# The SDK the kit's programs need: written to llm_config.json "sdk" (the schema of loom-setup/scripts/sdk_pin.py). 0.2.0 is on PyPI
-# (a pre-release such as 0.2.0rc1 was a GitHub release instead): the wheel is pinned by sha256 and the commit is the v0.2.0 tag of ROCm/hrx-system.
-SDK_PIN = {"hrx_loom": "0.2.0", "source": "pypi",
-           "wheel_sha256": "5148f9e3a264af400ec4bae38bd7b06bf551d28cc33b7a61d67f7bcefa590438",
-           "hrx_system_sha": "0cd370f2baaa0cfef47cc23007f1a109906f8a52"}
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKILL_REL = os.path.join("skills", "loom-port-llm")
+SDK_FILE = os.path.join("loom-setup", "sdk.json")   # the single source of truth of the SDK the kit's programs target
+
+
+def skills_dir(kit=HERE):
+    """The loom-skills skills tree this kit belongs to (the one holding loom-setup/sdk.json): $LOOM_SKILLS, else the tree the
+    starter sits in (used in place), else the parent of $LOOM_KB_ROOT (fleet/build_fleet.py, devlab_perf.sh and port.sh export
+    it for a copied kit), else the skills_root (or the parent of the kb_root) a copied kit's KIT_SOURCE recorded."""
+    cands = [os.environ.get("LOOM_SKILLS"), os.path.join(kit, "..", ".."),
+             os.path.join(os.environ["LOOM_KB_ROOT"], "..") if os.environ.get("LOOM_KB_ROOT") else None]
+    src = os.path.join(kit, "KIT_SOURCE")
+    if os.path.isfile(src):
+        with open(src, encoding="utf-8") as f:
+            ks = json.load(f)
+        cands += [ks.get("skills_root"), os.path.join(ks["kb_root"], "..") if ks.get("kb_root") else None]
+    for c in cands:
+        if c and os.path.isfile(os.path.join(c, SDK_FILE)):
+            return os.path.abspath(c)
+    raise SystemExit(f"kit_source: no skills tree with {SDK_FILE} for the kit at {kit}: set LOOM_SKILLS (or LOOM_KB_ROOT) "
+                     "to the loom-skills skills directory")
+
+
+def sdk_module(kit=HERE):
+    """loom-setup/scripts/sdk_pin.py of the kit's skills tree (the SDK pin reader: current(), sdk_at_least())."""
+    import importlib.util
+    path = os.path.join(skills_dir(kit), "loom-setup", "scripts", "sdk_pin.py")
+    spec = importlib.util.spec_from_file_location("loom_sdk_pin", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def sdk_pin(kit=HERE):
+    """The SDK the kit's programs need, written to llm_config.json "sdk" (the schema of loom-setup/scripts/sdk_pin.py):
+    loom-setup/sdk.json, never a copy of it here."""
+    return sdk_module(kit).current()
 
 
 def kit_sha256(kit):
@@ -108,8 +139,9 @@ def main(argv=None):
         return
     commit, dirty = git_commit(a.skills_dir)
     kb = os.path.abspath(os.path.join(a.skills_dir, "..", "loom-kb"))   # the knowledge base beside the skill the kit came from
+    root = os.path.abspath(os.path.join(a.skills_dir, ".."))   # the skills tree: loom-setup/sdk.json, the SDK the kit targets
     ks = {"skills_commit": commit or "unknown", "dirty": dirty, "example": a.example, "kit_sha256": kit_sha256(a.kit),
-          "kb_root": kb if os.path.isdir(kb) else None}
+          "kb_root": kb if os.path.isdir(kb) else None, "skills_root": root if os.path.isfile(os.path.join(root, SDK_FILE)) else None}
     with open(os.path.join(a.kit, "KIT_SOURCE"), "w", encoding="utf-8", newline="\n") as f:
         f.write(json.dumps(ks, indent=1, sort_keys=True) + "\n")
     print(f"KIT_SOURCE: loom-skills {ks['skills_commit'][:12]}{' (local changes)' if dirty else ''}", file=sys.stderr)

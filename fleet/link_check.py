@@ -7,7 +7,7 @@ The runtime links model.json's program (the `inputs` files jointly, the `librari
 key defined in two of those files, or any other link rule broken by a change of the programs, fails only at load time on a GPU
 (`LINK/MATERIALIZE: exact link selection missed reachable source symbol`): no per-file tool (loom-opt, loom-compile) sees it. This tool
 runs `loom-link --mode=link` with every public function of the program as a root, the card config bound as the runtime binds it, and
-(for packages that declare llm.logits) once more with the capability on. Exit 1 on any failure. Needs loom-link of hrx-loom 0.2.0 (LOOM_LINK, else PATH).
+(for packages that declare llm.logits) once more with the capability on. Exit 1 on any failure. Needs loom-link of the SDK the skills target (skills/loom-setup/sdk.json; LOOM_LINK, else PATH).
 """
 import argparse
 import concurrent.futures as cf
@@ -29,7 +29,7 @@ def tool():
     for c in (os.environ.get("LOOM_LINK"), shutil.which("loom-link")):
         if c and os.path.exists(c):
             return c
-    sys.exit("loom-link not found (set LOOM_LINK or put the hrx-loom 0.2.0 venv on PATH)")
+    sys.exit("loom-link not found (set LOOM_LINK or put the venv of the SDK in skills/loom-setup/sdk.json on PATH)")
 
 
 def link(exe, pkg, prog, extra):

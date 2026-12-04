@@ -48,9 +48,9 @@ CATALOG_CARD="$CATALOG/model/Tongyi-MAI/Z-Image-Turbo"
 
 ## Prerequisites
 
-- Install the pinned `hrx-loom` 0.3.0 wheel with `loom-setup`. Keep the installer record
-  `loom-install.json` with the test evidence. On Linux x86-64 (glibc ≥ 2.39) the release wheel
-  SHA-256 is `6252bb0df262351175bdb2c4aaca22ffa63d80d791659aa4d2fa5c92a0af426f`.
+- Install the SDK the skills pin (`loom-setup/sdk.json`, hrx-loom 0.3 or newer: the catalog revisions above need it)
+  with `loom-setup`'s default, which checks the wheel's SHA-256 against `sdk.json`. Keep the installer record
+  `loom-install.json` with the test evidence.
 - A reference Python with PyTorch ROCm, `diffusers`, `transformers`, `open_clip_torch` and `lpips`
   for the oracle and quality metrics. Keep it separate from the SDK venv. The Z-Image check uses
   PyTorch `2.14.0+rocm10.1.0rc2`, Diffusers `0.43.0`, Transformers `5.24.0`, NumPy `2.5.5`,
@@ -59,8 +59,8 @@ CATALOG_CARD="$CATALOG/model/Tongyi-MAI/Z-Image-Turbo"
   stable-diffusion.cpp (ROCm and Vulkan) and [thenoise](https://github.com/lemonade-sdk/thenoise) backends.
 
 ```bash
-LOOM_IMAGE_SDK="$PWD/loom-image-sdk-0.3.0"
-bash "${LOOM_SKILL_DIR}/../loom-setup/scripts/install_loom.sh" "$LOOM_IMAGE_SDK" 0.3.0
+LOOM_IMAGE_SDK="$PWD/loom-image-sdk"
+bash "${LOOM_SKILL_DIR}/../loom-setup/scripts/install_loom.sh" "$LOOM_IMAGE_SDK"   # the pinned SDK (loom-setup/sdk.json)
 source "$LOOM_IMAGE_SDK/.venv/bin/activate"
 loom-serve --version
 ```

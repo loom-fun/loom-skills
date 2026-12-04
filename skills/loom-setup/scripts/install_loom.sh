@@ -1,7 +1,8 @@
 #!/bin/bash
 # Install the Loom SDK (hrx-loom) + the matching model library, from scratch.
 # usage: [VENV_NAME=.venv] [PYTHON=python3] install_loom.sh [ROOT=~/loom] [VERSION|release:VERSION|pypi:VERSION|latest|ci-latest|ci:ARTIFACT_ID]
-#   0.2.0 (default), 0.1.0, pypi:V: hrx-loom from PyPI (0.1.0 is what packages without an SDK pin were built with)
+#   (none):           the SDK these skills target, loom-setup/sdk.json (`sdk_pin.py current`); its wheel sha256 is checked on Linux
+#   VERSION, pypi:V:  hrx-loom VERSION from PyPI (0.1.0 is what packages without an SDK pin were built with)
 #   release:V, or a bare pre-release VERSION (0.2.0rc1, 0.3.0a1): hrx-loom from the ROCm/hrx-system GitHub release vV (a
 #                     pre-release, not on PyPI): the wheel asset, its sha256 verified against the release's SHA256SUMS;
 #                     no gh needed
@@ -19,7 +20,13 @@
 # stamps it into each package's llm_config.json; the card scripts record it with each measurement.
 # Needs: python >= 3.12 with venv, git (and gh + unzip for ci-*). Windows: run from Git Bash (venvs use Scripts/).
 set -euo pipefail
-root=${1:-$HOME/loom}; which=${2:-0.2.0}
+here=$(cd "$(dirname "$0")" && pwd)
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) win=1; bin=Scripts; py=${PYTHON:-py -3};; *) win=0; bin=bin; py=${PYTHON:-python3};; esac
+root=${1:-$HOME/loom}; which=${2:-}; want_sha=
+if [ -z "$which" ]; then   # the default: the SDK these skills target (loom-setup/sdk.json, the single source of truth)
+  which=$($py "$here/sdk_pin.py" current | tr -d '\r')
+  [ "$win" = 1 ] || want_sha=$($py "$here/sdk_pin.py" current wheel_sha256 | tr -d '\r')   # sdk.json records the Linux wheel
+fi
 # Which source a VERSION means: release:V and bare pre-release versions (0.2.0rc1) are GitHub releases; pypi:V and the rest PyPI.
 case "$which" in
   release:*) which=release:${which#release:};;
@@ -27,7 +34,6 @@ case "$which" in
   ci-latest|ci:*|latest) ;;
   *[0-9]rc[0-9]*|*[0-9]a[0-9]*|*[0-9]b[0-9]*) which=release:$which;;
 esac
-case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) win=1; bin=Scripts; py=${PYTHON:-py -3};; *) win=0; bin=bin; py=${PYTHON:-python3};; esac
 mkdir -p "$root"; cd "$root"
 venv=${VENV_NAME:-.venv}
 $py -m venv $venv
@@ -117,6 +123,9 @@ PY
 esac
 $venv/$bin/pip install -q --force-reinstall --no-deps "$whl" && $venv/$bin/pip install -q "$whl[hf]"
 wheel_sha=$($venv/$bin/python -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$whl")
+if [ -n "$want_sha" ] && [ "$wheel_sha" != "$want_sha" ]; then
+  echo "sha256 mismatch for $(basename "$whl"): loom-setup/sdk.json pins $want_sha, downloaded $wheel_sha" >&2; exit 1
+fi
 version=$($venv/$bin/python -c 'import importlib.metadata as m;print(m.version("hrx-loom"))')
 if [ $source = pypi ] && command -v gh >/dev/null; then
   # The PyPI wheel is the hrx-system release asset with the same sha256: record the release tag's commit.
@@ -146,7 +155,7 @@ if [ -n "$catalog" ]; then
   if [[ $catalog =~ ^[0-9a-f]{40}$ ]]; then
     git -C library fetch -q origin "$catalog" 2>/dev/null || git -C library fetch -q origin
     git -C library checkout -q "$catalog"
-  else   # a tag (release SDKs: loom.json names @v0.2.0)
+  else   # a tag (release SDKs: loom.json names @vX.Y.Z)
     git -C library fetch -q --force origin tag "$catalog" && git -C library checkout -q FETCH_HEAD
   fi
   echo "library at catalog revision ${catalog:0:12}"
