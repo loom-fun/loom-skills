@@ -143,7 +143,7 @@ def bgemm(K, N, epi, BM=256, out="f32", NP=None, KW=None, nw=1, qscale=None):
   %w_nlast = index.constant {N - 1} : index
   %w_row_cl = index.min %w_row_raw, %w_nlast : index
   %w_row = index.assume %w_row_cl [lt(%w_row_cl, %cn)] : index
-  %kw_last = index.constant {KW - 32} : index
+  %kw_last = index.constant {KW - 16} : index
   %zero8 = vector.splatf 0.0 : vector<8xf32>
   %init = vector.fragment<init> %zero8 shape [%c16, %c16] : vector<8xf32>
   %k_steps = index.constant {K // 64} : index
@@ -155,21 +155,35 @@ def bgemm(K, N, epi, BM=256, out="f32", NP=None, KW=None, nw=1, qscale=None):
             t.append(f'''    %xc{p}{sfx} = index.add {kvar}, %xa_col : index
     %xcb{p}{sfx} = index.assume %xc{p}{sfx} [range(%xc{p}{sfx}, 0, {K - CS}), multiple_of(%xc{p}{sfx}, {CS})] : index
     %xr{p}{sfx} = vector.load %x_view[%xa_rg{p}, %xcb{p}{sfx}] : view<[%rows]x{K}xbf16> -> vector<{CS}xbf16>''')
-        t.append(f'''    %wcr{sfx} = index.add {kvar}, %w_scol : index
-    %wcc{sfx} = index.min %wcr{sfx}, %kw_last : index
-    %wcb{sfx} = index.assume %wcc{sfx} [range(%wcc{sfx}, 0, {KW - 32})] : index
+        if KW == K:   # every column real: one 32-value load
+            t.append(f'''    %wcr{sfx} = index.add {kvar}, %w_scol : index
+    %wcb{sfx} = index.assume %wcr{sfx} [range(%wcr{sfx}, 0, {KW - 32})] : index
     %wr{sfx} = vector.load %w_view[%w_row, %wcb{sfx}] : view<{N}x{KW}xbf16> -> vector<32xbf16>''')
+        else:   # columns past KW (zero activations): two 16-value loads, each clamped to the row's last 16 (real columns keep their place)
+            for hh in range(2):
+                t.append(f'''    %wcr{hh}{sfx}_o = index.constant {16 * hh} : index
+    %wcr{hh}{sfx}_a = index.add {kvar}, %w_scol : index
+    %wcr{hh}{sfx} = index.add %wcr{hh}{sfx}_a, %wcr{hh}{sfx}_o : index
+    %wcc{hh}{sfx} = index.min %wcr{hh}{sfx}, %kw_last : index
+    %wcb{hh}{sfx} = index.assume %wcc{hh}{sfx} [range(%wcc{hh}{sfx}, 0, {KW - 16})] : index
+    %wr{hh}{sfx} = vector.load %w_view[%w_row, %wcb{hh}{sfx}] : view<{N}x{KW}xbf16> -> vector<16xbf16>''')
         return "\n".join(t)
     L.append(loads("p", "%c0").replace("\n    ", "\n  ").replace("    ", "  ", 1))
     accs = [f"r{r}c{c}" for r in range(RF) for c in range(4)]
-    carried = [(f"%cx{p}", f"%xr{p}p", f"%xr{p}n", f"vector<{CS}xbf16>") for p in range(PASSES)] + [("%cw", "%wrp", "%wrn", "vector<32xbf16>")]
+    carried = [(f"%cx{p}", f"%xr{p}p", f"%xr{p}n", f"vector<{CS}xbf16>") for p in range(PASSES)] + ([("%cw", "%wrp", "%wrn", "vector<32xbf16>")] if KW == K else
+        [(f"%cw{hh}", f"%wr{hh}p", f"%wr{hh}n", "vector<16xbf16>") for hh in range(2)])
     L.append("  " + ", ".join(f"%o{a}" for a in accs) + ", " + ", ".join(f"%u{i}" for i in range(len(carried)))
              + " = scf.for %step = [%c0 to %k_steps step %c1](" + ", ".join(f"%i{a} = %init : vector<8xf32>" for a in accs) + ", "
              + ", ".join(f"{c[0]} = {c[1]} : {c[3]}" for c in carried) + ") -> (" + ", ".join("vector<8xf32>" for _ in accs) + ", "
              + ", ".join(c[3] for c in carried) + ") {")
     for p in range(PASSES):
         L.append(f"    vector.store %cx{p}, %xs_view[%xa_rl{p}, %xa_col] : vector<{CS}xbf16>, view<{BM}x72xbf16>")
-    L.append("    vector.store %cw, %ws_view[%w_srow, %w_scol] : vector<32xbf16>, view<128x72xbf16>")
+    if KW == K:
+        L.append("    vector.store %cw, %ws_view[%w_srow, %w_scol] : vector<32xbf16>, view<128x72xbf16>")
+    else:
+        L.append("    %w_scol16 = index.add %w_scol, %c16 : index")
+        L.append("    vector.store %cw0, %ws_view[%w_srow, %w_scol] : vector<16xbf16>, view<128x72xbf16>")
+        L.append("    vector.store %cw1, %ws_view[%w_srow, %w_scol16] : vector<16xbf16>, view<128x72xbf16>")
     L.append("    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
     L.append('''    %k_cur = index.mul %step, %c64 : index
     %k_nr = index.add %k_cur, %c64 : index

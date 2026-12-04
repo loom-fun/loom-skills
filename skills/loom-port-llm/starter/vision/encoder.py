@@ -320,7 +320,8 @@ def fused(c):
 def bf16(c):
     """VISION_BF16=1 (choice vision.bf16, on top of vision.fuse): the SigLIP layers on BF16 activations into BF16 WMMA
     (gen_vbf16: LayerNorm into BF16 rows, one q|k|v GEMM into f16 rows with q scaled, the flash attention into BF16 rows,
-    the FFN's GELU output in BF16), no row-scale pass. The ViT merger and the projector stay on the fused path."""
+    the FFN's GELU output in BF16), no row-scale pass. The ViT merger's downsample MLP too; its
+    window attention projections and the projector stay on the fused path."""
     return fused(c) and c["act"] == "gelu_tanh" and os.environ.get("VISION_BF16", "0") == "1"
 
 def bf16_tiles():
@@ -339,6 +340,9 @@ def bf16_attn():
 
 def ffn_padded(c):
     return -(-c["ffn"] // 128) * 128
+
+def ds_padded(c):
+    return -(-c["ds_ffn"] // 128) * 128
 
 def rows_of(r, Tp, Mp):
     """A buffer's rows: 'Tp' / 'Mp' (padded tokens / merged rows) or 'c1' (one fixed-size row)."""
@@ -363,6 +367,8 @@ def buffer_exprs(c):
             b["f"] = ("Tp", max(FF, ffn_padded(c)), 4); b["x16"] = ("Tp", max(wide, ffn_padded(c)), 2)
         if bf16(c):   # BF16 GEMM operands, the f16 q|k|v rows, the attention's BF16 output (vision.bf16)
             b.update(xb=("Tp", E, 2), qkvh=("Tp", 3 * E, 2), ob=("Tp", E, 2), fb=("Tp", ffn_padded(c), 2))
+            # the merger's downsample MLP on [T1q, 4E] / [T1q, ds_ffn padded] BF16 rows (Tp >= 2 * T1q)
+            b.update(xm=("Tp", 2 * E, 2), fm=("Tp", -(-ds_padded(c) // 2), 2))
     if c["family"] == GRANITE:   # the kept feature layers and the QFormer keys (T rows), the QFormer query side (M rows)
         for l in sorted({l for l in c["feature_layers"] if l != c["layers"] - 1}):
             b[f"l{l}"] = ("Tp", E, 4)
@@ -495,9 +501,17 @@ def _minicpm(p, c, lin, norm, add, fz=None, bf=False):
             flin(None, E, E, m + nm + ".weight", buf, "T", "bias", m + nm + ".bias")
         win()
         flin("o", E, E, m + "attn_out.weight", "h", "T", "bias_acc", m + "attn_out.bias")
-        nscale("h", "T1", 4 * E, m + "ds_ln.weight", m + "ds_ln.bias")
-        flin(None, 4 * E, c["ds_ffn"], m + "ds_ffn_up.weight", "f", "T1", "bias_gelu_tanh", m + "ds_ffn_up.bias")
-        flin("f", c["ds_ffn"], E, m + "ds_ffn_down.weight", "a", "T1", "bias", m + "ds_ffn_down.bias")
+        if bf:   # vision.bf16: the downsample MLP on BF16 WMMA too (T1 rows on 128-row tiles; the norm writes rows < T1)
+            DF, DP_ = c["ds_ffn"], ds_padded(c); bm = bf16_tiles()[2]
+            p.launch(p.k(BV.norm_bf16(4 * E, c["eps"])), [S("T1")], [S("T1"), B("h"), W(m + "ds_ln.weight"), W(m + "ds_ln.bias"), B("xm")])
+            p.launch(p.k(BV.bgemm(4 * E, DF, "bias_gelu_tanh", bm, "bf16", NP=DP_ if DP_ != DF else None)), [S("T1q"), S(str(DP_))],
+                     [S("T1q"), B("xm"), W(m + "ds_ffn_up.weight"), W(m + "ds_ffn_up.bias"), B("fm")])
+            p.launch(p.k(BV.bgemm(DP_, E, "bias", bm, KW=DF if DP_ != DF else None)), [S("T1q"), S(str(E))],
+                     [S("T1q"), B("fm"), W(m + "ds_ffn_down.weight"), W(m + "ds_ffn_down.bias"), B("a")])
+        else:
+            nscale("h", "T1", 4 * E, m + "ds_ln.weight", m + "ds_ln.bias")
+            flin(None, 4 * E, c["ds_ffn"], m + "ds_ffn_up.weight", "f", "T1", "bias_gelu_tanh", m + "ds_ffn_up.bias")
+            flin("f", c["ds_ffn"], E, m + "ds_ffn_down.weight", "a", "T1", "bias", m + "ds_ffn_down.bias")
     else:
         norm("h", "x", "T", E, "ln", m + "ln1.weight", m + "ln1.bias")
         for nm, buf in (("attn_q", "q"), ("attn_k", "k"), ("attn_v", "v")):

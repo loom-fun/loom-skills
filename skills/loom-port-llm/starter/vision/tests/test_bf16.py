@@ -65,6 +65,23 @@ for BMu, BMd, M in ((256, 128, 256), (128, 64, 128), (256, 256, 256)):
     c.launch(uk, [m, nu], [m, c.arr(raw(x)), c.arr(raw(Wu)), c.arr(bu), fb]); c.launch(dk, [m, ne], [m, fb, c.arr(raw(Wd)), c.arr(bd), h])
     c.expect(h, ref, tol(ref - h0, 2e-2), 1e-2); cases.append(c)
 
+# 3b. the ViT merger's downsample MLP: LayerNorm over 4E into BF16, up 4E -> 17216 (padded 17280), down into f32 (no add)
+E4, DF, DP = 4608, 17216, 17280; M = 128
+x = (rng.standard_normal((M, E4)) * 2).astype(np.float32)
+w = (rng.standard_normal(E4) * 0.5 + 1).astype(np.float32); b = (rng.standard_normal(E4) * 0.1).astype(np.float32)
+mu = x.mean(1, keepdims=True); var = ((x - mu) ** 2).mean(1, keepdims=True)
+xn = R.bf16((x - mu) / np.sqrt(var + 1e-6) * w + b)
+Wu = (rng.standard_normal((DF, E4)) * 0.015).astype(np.float32); bu = (rng.standard_normal(DF) * 0.3).astype(np.float32)
+Wd = (rng.standard_normal((1152, DF)) * 0.01).astype(np.float32); bd = (rng.standard_normal(1152) * 0.3).astype(np.float32)
+f = R.bf16(gelu_tanh(xn @ R.bf16(Wu).T + bu))
+ref = f @ R.bf16(Wd).T + bd
+nk = k(B.norm_bf16(E4, 1e-6)); uk = k(B.bgemm(E4, DF, "bias_gelu_tanh", 128, "bf16", NP=DP)); dk = k(B.bgemm(DP, 1152, "bias", 128, KW=DF))
+c = V.Case(f"t_ds_{uk}_{dk}", d); m = c.lit(M); nu = c.lit(DP); ne = c.lit(1152)
+xb = c.out((M, E4), "f16"); fb = c.out((M, DP), "f16"); y = c.out((M, 1152))
+c.launch(nk, [m], [m, c.arr(x), c.arr(w), c.arr(b), xb])
+c.launch(uk, [m, nu], [m, xb, c.arr(raw(Wu)), c.arr(bu), fb]); c.launch(dk, [m, ne], [m, fb, c.arr(raw(Wd)), c.arr(bd), y])
+c.expect(y, ref, tol(ref, 2e-2), 1e-2); cases.append(c)
+
 # 4. tile flash attention: overview tov tokens + ns slices of tsl, q pre-scaled; o read back through an identity bgemm
 D, NH = 72, 16; E = D * NH; S = 3 * E
 def fa_ref(qkv, tov, tsl, T):
