@@ -1413,6 +1413,19 @@ def drafted_acceptance(facts, sessions, override=None):
     return gate, {k: card[k][0]["acceptance"] for k in DRAFTED_ROWS if card.get(k, ({}, 0))[0].get("acceptance") is not None}
 
 
+SCREEN_REFINE_ROWS = 128   # rows the exact refine re-reads per token: a handful whose upper bound reaches the threshold (head_screen.py)
+
+
+def screened_head(m, cfg):
+    """The model shape a package with decode.head.screen reads (starter/head_screen.py): per decoded token a Q8_0 copy of the head
+    (34 bytes per 32 values) plus the few F16 rows the exact refine re-reads, instead of the whole head. Unchanged otherwise."""
+    if not (((cfg.get("resolved") or {}).get("choices") or {}).get("decode.head.screen") or {}).get("value") or not m["head_params"]:
+        return m
+    rows = m["head_params"] // m["geo"]["hidden"]
+    screen = m["head_params"] * 34 / 32 + SCREEN_REFINE_ROWS * m["head"] / rows
+    return dict(m, wb=m["wb"] - m["head"] + screen, head=screen) if screen < m["head"] else m
+
+
 def cmd_roofline(a):
     import hashlib
     rdir = os.path.join(HERE, "..", "..", "..", "loom-roofline")
@@ -1475,6 +1488,7 @@ def cmd_roofline(a):
         shape = R.model_shape_from_config(cfg)
     elif shape is None:
         shape = R.model_shape(gguf, cfg)
+    shape = screened_head(shape, cfg)
     block = roofline_block(facts, shape, acc, R, a.bw, a.flops, tool, facts["checkpoint"]["file"] if st else os.path.basename(gguf), row_acc, skip, comp)
     write_json(a.o, {"evidence": EVIDENCE_ID, "gpu": gpu, "roofline": block})
     print(f"wrote {a.o}: " + ", ".join(f"{k} {r['ceiling']}" for k, r in block["metrics"].items())
