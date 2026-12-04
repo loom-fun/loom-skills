@@ -19,6 +19,12 @@ ATTN_GQA_DRAFT = os.environ.get("ATTN_GQA_DRAFT", "1") == "1"
 GQA_D64 = os.environ.get("ATTN_GQA_D64", "0") == "1"   # head_dim 64 (Granite 40/8 heads): the K/V-once body too (A/B switch)
 GQA_MT = os.environ.get("ATTN_GQA_MT", "0") == "1"   # nodraft packages with the K/V-once body keep the multi-token split path too (A/B switch)
 GQA_D256 = os.environ.get("ATTN_GQA_D256", "1") == "1"   # head_dim 256 (qwen35 hybrids, 252 VGPRs) carries the body in drafting packages too
+GQA_D256_ND = os.environ.get("ATTN_GQA_D256_ND", "0") == "1"   # ... and in non-drafting packages (gfx11 kernel and its gfx12 twin; opt-in)
+# Decode split kernel: at most DEC_SPLITS splits per (token, KV head) of about SPLIT_KEYS keys each (partial buffers sized by DEC_SPLITS).
+DEC_SPLITS = int(os.environ.get("ATTN_SPLITS", "64"))
+SPLIT_KEYS = int(os.environ.get("ATTN_SPLIT_KEYS", "32"))
+# The decode split kernel loads the next key block's KV offset (page-table lookup) one block ahead (bit-identical; opt-in).
+KV_PF = os.environ.get("ATTN_KV_PF", "0") == "1"
 # per-target (loom-kb per_target): the gfx12 twin g_attention_split_rdna4 reads ATTN_GQA_D256__RDNA4 (unset = the same as the gfx11 kernel)
 from flash2_rdna4 import twin_env  # noqa: E402
 GQA_D256_RDNA4 = twin_env(os.environ).get("ATTN_GQA_D256", "1") == "1"
@@ -56,6 +62,8 @@ def gqa(draft_on, seg, d=128, twin=False):
     """Does the decode split kernel carry the K/V-once body? Head_dim 128 nodraft packages, and drafting ones without the
     segment path (head_dim 256 too: GQA_D256)."""
     if d == 256:
+        if not draft_on:
+            return ATTN_GQA and GQA_D256_ND
         return ATTN_GQA and draft_on and ATTN_GQA_DRAFT and (GQA_D256_RDNA4 if twin else GQA_D256) and not seg
     return (d == 128 or (d == 64 and GQA_D64)) and ATTN_GQA and (not draft_on or (ATTN_GQA_DRAFT and not seg))
 

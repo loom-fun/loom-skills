@@ -3498,6 +3498,38 @@ def gqa_split(text, P, S, twin=False):
     return text[:a] + k + text[b:]
 
 
+def kv_prefetch(text, P):
+    """attn_rules.KV_PF (choice decode.attn.kv_prefetch): every key-block loop of the decode split kernel (per-head body and the
+    K/V-once body) carries the next block's KV offset as a loop value, so a block's page-table lookup (two dependent loads) is
+    issued one block ahead instead of in front of that block's K/V loads. The offsets, keys and arithmetic are unchanged."""
+    a = text.index(f'kernel.def export("{P}_attention_split")')
+    b = text.index(f'kernel.def export("{P}_attention_combine")', a)
+    k = text[a:b]
+    call = ("%kb_off = func.call @g_kv_offset(%origins, %row, %j, %blocks, %k_plane, %pool) : "
+            "(buffer, index, index, index, index, index) -> (offset)")
+    loop = re.compile(r"^( *)(.+?) = scf\.for %j = \[%lo_al to %hi_abs step (%cU\w*)\]\((.*)\) -> \((.*)\) \{\n( *)"
+                      + re.escape(call) + r"\n", re.M)
+    ofs = lambda j: (f"func.call @g_kv_offset(%origins, %row, {j}, %blocks, %k_plane, %pool) : "
+                     "(buffer, index, index, index, index, index) -> (offset)")
+    out, pos, n = [], 0, 0
+    for m in loop.finditer(k):
+        ind, fin, step, args, types, bind = m.groups()
+        n += 1
+        pre = f"{ind}%kbf_lo{n} = index.min %lo_al, %position : index\n{ind}%kbf_first{n} = {ofs(f'%kbf_lo{n}')}\n"
+        head = (f"{ind}{fin}, %kbf_unused{n} = scf.for %j = [%lo_al to %hi_abs step {step}]({args}, %kb_off = %kbf_first{n} : offset)"
+                f" -> ({types}, offset) {{\n")
+        nxt = (f"{bind}%kbf_jr = index.add %j, {step} : index\n{bind}%kbf_ok = index.cmp ult, %kbf_jr, %hi_abs : index\n"
+               f"{bind}%kbf_j = scf.select %kbf_ok, %kbf_jr, %j : index\n{bind}%kbf_nx = {ofs('%kbf_j')}\n")
+        y = k.index(f"\n{bind}scf.yield ", m.end()) + 1
+        ye = k.index("\n", y)
+        vals, tys = k[y:ye].split(" : ", 1)
+        out.append(k[pos:m.start()] + pre + head + nxt + k[m.end():y] + f"{vals}, %kbf_nx : {tys}, offset")
+        pos = ye
+    assert n >= 1, "kv_prefetch: no paged key-block loop"
+    k = "".join(out) + k[pos:]
+    return text[:a] + k + text[b:]
+
+
 def attention_twin(dec, S):
     """g_attention_split_rdna4: the gfx12 twin of the decode split kernel, emitted only where a per-target choice (loom-kb
     per_target: ATTN_GQA_D256__RDNA4 or ATTN_FULL_BLOCKS__RDNA4) makes its body differ from the gfx11 kernel `dec`; dual_target.py selects it on gfx12."""
@@ -3521,6 +3553,7 @@ def attention_text(S, P, twin=False):
     layers see the last 2048 positions (including the current one). The
     combine kernel folds the splits and applies the sigmoid output gate."""
     U = UNROLL
+    SK = attn_rules.SPLIT_KEYS if P == "g" else 32   # keys per split (decode kernel only; the prefill fallback keeps 32)
     body = []
     pa = attn_rules.paged(U)
     if pa:   # absolute U-aligned key blocks lie in one 16-position KV page: one page lookup per block
@@ -3622,11 +3655,11 @@ def attention_text(S, P, twin=False):
         SINK_LOAD = SINK_W = ""
         M_INIT, D_INIT = "%neg_big", "%zero_f"
     text = f"""
-// Splits for `visible` keys: about 32 keys each, at most {S}.
+// Splits for `visible` keys: about {SK} keys each, at most {S}.
 func.def inline @{P}_split_count(%visible: index) -> (index) {{
   %c1 = index.constant 1 : index
-  %c127 = index.constant 31 : index
-  %c128 = index.constant 32 : index
+  %c127 = index.constant {SK - 1} : index
+  %c128 = index.constant {SK} : index
   %cmax = index.constant {S} : index
   %padded = index.add %visible, %c127 : index
   %target = index.div %padded, %c128 : index
@@ -3820,6 +3853,8 @@ kernel.def export("{P}_attention_combine") @{P}_attention_combine(%tokens: index
         text = multi_token_split(text, P, U, ATTN_MT, attn_rules.ATTN_GQA_FROM - 1 if gqa_on else None)   # gqa body from visible = ATTN_GQA_FROM, i.e. position FROM - 1
     if P == "g" and D == 64 and pa and ILP == 1 and not gqa_on and not attn_rules.multi_token(U, KVH):
         text = full_blocks(text, f"{P}_attention_split", U, twin=twin)
+    if P == "g" and attn_rules.KV_PF and pa:
+        text = kv_prefetch(text, P)
     if D != 128:
         text = (text.replace("x32x4xf16", f"x32x{DL}xf16").replace("vector<4xf16>", f"vector<{DL}xf16>")
                 .replace("x32x4xf32", f"x32x{DL}xf32").replace("vector<4xf32>", f"vector<{DL}xf32>")
@@ -4211,7 +4246,7 @@ def seg_attention(text):
 def attention():
     """Decode attention with up to 64 splits; the prefill fallback (listed,
     indexed by token over up to 1024 rows) keeps 16 splits."""
-    dec, _, _ = attention_text(64, "g")
+    dec, _, _ = attention_text(attn_rules.DEC_SPLITS, "g")
     pre, split_l, combine_l = attention_text(16, "g16")
     count16 = pre[pre.index("// Splits for"):pre.index('kernel.def export("g16_attention_split")')]
     return dec + "\n" + count16 + split_l + "\n" + combine_l + FALLBACK
@@ -6957,9 +6992,9 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
   %c_never = index.constant 1000000 : index
   %c128 = index.constant 128 : index
   %prefill_shape = index.cmp uge, %t, {"%c_never" if os.environ.get("NO_GEMM") else "%c64"} : index
-  %pacc_dec = index.constant {QH * 64 * D * 4} : offset
+  %pacc_dec = index.constant {QH * attn_rules.DEC_SPLITS * D * 4} : offset
   %pacc_pre = index.constant {QH * 16 * D * 4} : offset
-  %pml_dec = index.constant {QH * 64 * 2 * 4} : offset
+  %pml_dec = index.constant {QH * attn_rules.DEC_SPLITS * 2 * 4} : offset
   %pml_pre = index.constant {QH * 16 * 2 * 4} : offset
   %pacc_bytes = scf.select %prefill_shape, %pacc_pre, %pacc_dec : offset
   %pml_bytes = scf.select %prefill_shape, %pml_pre, %pml_dec : offset
