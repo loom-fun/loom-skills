@@ -972,7 +972,8 @@ CHOICE("vision.scale_reuse", "bool", False, "VISION_SCALE_REUSE", **_VK,
 CHOICE("vision.r9700_set", "bool", False, "VISION_R9700_SET", kernels=["vision"], rows=[], from_pr="qwen4-35b-gen",
        doc="A model with its own R9700 program set (build.py OWN_R9700: an n-gram PLE table streamed there, qwen4exp) keeps its image "
            "tower in that set (program/r9700/vision_*, the projector in the chat-r9700 preset) instead of a text-only R9700 preset. "
-           "Its memory must fit the device budget with drafting at the set's context.")
+           "Its memory must fit the device budget with drafting at the set's context. Qwen4-35B-A3B (DevLab R9700, memory_bytes 33.8e9, drafting): "
+           "images pass at context 4096 (run 47357328610) but the server dies on the third image at context 32768 (run 47366803233): off.")
 CHOICE("vision.attn.wmma", "bool", False, "VISION_ATTN_WMMA", **_VK,
        doc="Encoder attention on WMMA (attention_seg_wmma): granite4_vision tiles 3.1 -> 1.2 ms per layer; full-image layers of "
            "the other families (non-windowed).")

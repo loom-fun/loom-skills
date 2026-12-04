@@ -73,13 +73,6 @@
     "moe.route.bf16_copy": true
    },
    "evidence": "qwen4-35b-gen lane, local Strix Halo seed-7 perf.py, same day: the router read as a load-time BF16 copy (the hand-built package's form) on top of the s2 stack (w1): decode 67.4 -> 71.4, decode_2k 72.1 -> 74.8 (live card 69.9 / 71.6), prefill 1k/2k 2144/2400 -> 2147/2392 (tie). Decode profile: g_moe_route 826 -> 467 us per token (live 467)."
-  },
-  {
-   "when": {},
-   "set": {
-    "vision.r9700_set": true
-   },
-   "evidence": "The published card's feature table lists image input on both GPUs, but its chat-r9700 preset had no image programs. The R9700 set keeps the image tower (program/r9700/vision_*); the DevLab R9700 job measures it under the chat-r9700 budget (memory_bytes 33800000000, drafting, context 32768)."
   }
  ]
 }
