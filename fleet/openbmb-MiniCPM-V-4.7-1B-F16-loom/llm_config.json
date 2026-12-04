@@ -98,114 +98,170 @@
  "kv_layers": 6,
  "ffn_norm_tensor": "post_attention_norm",
  "attn_sinks": false,
+ "mrope": {
+  "sections": [
+   11,
+   11,
+   10,
+   0
+  ],
+  "interleaved": true
+ },
+ "vision": {
+  "mmproj": "mmproj-model-f16.gguf",
+  "family": "minicpmv4_7",
+  "img_begin": "",
+  "img_end": "",
+  "img_tag": [
+   "<image_id>",
+   "</image_id><image>"
+  ],
+  "mrope": "canvas"
+ },
+ "drafter": {
+  "gguf": "dspark-MiniCPM-V-4_7-1B-F16.gguf",
+  "repo": "openbmb/MiniCPM-V-4.7-1B-gguf",
+  "file": "dspark-MiniCPM-V-4_7-1B-F16.gguf",
+  "kind": "dflash",
+  "depth": 2,
+  "ctx_max": 3500,
+  "occ_min": 2,
+  "tuned": [
+   {
+    "kind": "none",
+    "depth": 0,
+    "decode_tps": 124.94,
+    "rows": {
+     "work0": 129.13,
+     "work1": 129.38,
+     "work2": 131.52,
+     "work3": 129.48,
+     "work4": 129.24,
+     "long": 105.45,
+     "streams4": 447.16
+    },
+    "seconds": 29,
+    "baseline": "no-draft package",
+    "margin_llama": 1.272
+   },
+   {
+    "kind": "dflash",
+    "depth": 1,
+    "decode_tps": 138.43,
+    "rows": {
+     "work0": 156.79,
+     "work1": 178.5,
+     "work2": 198.89,
+     "work3": 194.79,
+     "work4": 195.18,
+     "long": 62.2,
+     "streams4": 466.86
+    },
+    "seconds": 28,
+    "margin_llama": 0.75,
+    "acceptance": 0.792,
+    "margin": 0.75
+   },
+   {
+    "kind": "dflash",
+    "depth": 2,
+    "decode_tps": 163.72,
+    "rows": {
+     "work0": 171.4,
+     "work1": 215.38,
+     "work2": 260.72,
+     "work3": 265.52,
+     "work4": 261.84,
+     "long": 67.8,
+     "streams4": 466.66
+    },
+    "seconds": 27,
+    "margin_llama": 0.818,
+    "acceptance": 0.676,
+    "margin": 0.818
+   },
+   {
+    "kind": "dflash",
+    "depth": 3,
+    "decode_tps": 147.46,
+    "rows": {
+     "work0": 165.0,
+     "work1": 203.31,
+     "work2": 206.23,
+     "work3": 313.6,
+     "work4": 284.54,
+     "long": 55.07,
+     "streams4": 446.69
+    },
+    "seconds": 28,
+    "margin_llama": 0.664,
+    "acceptance": 0.508,
+    "margin": 0.664
+   },
+   {
+    "kind": "dflash",
+    "depth": 5,
+    "decode_tps": 138.05,
+    "rows": {
+     "work0": 143.06,
+     "work1": 191.4,
+     "work2": 209.27,
+     "work3": 348.32,
+     "work4": 293.04,
+     "long": 49.54,
+     "streams4": 449.48
+    },
+    "seconds": 28,
+    "margin_llama": 0.598,
+    "acceptance": 0.366,
+    "margin": 0.598
+   },
+   {
+    "kind": "dflash",
+    "depth": 7,
+    "decode_tps": 141.21,
+    "rows": {
+     "work0": 143.91,
+     "work1": 204.28,
+     "work2": 274.11,
+     "work3": 393.72,
+     "work4": 322.88,
+     "long": 46.82,
+     "streams4": 466.42
+    },
+    "seconds": 28,
+    "margin_llama": 0.565,
+    "acceptance": 0.302,
+    "margin": 0.565
+   },
+   {
+    "kind": "dflash",
+    "depth": 2,
+    "ctx_max": 3500,
+    "decode_tps": 194.01,
+    "rows": {
+     "work0": 172.33,
+     "work1": 216.94,
+     "work2": 262.2,
+     "work3": 267.53,
+     "work4": 263.29,
+     "long": 109.11,
+     "streams4": 470.31
+    },
+    "seconds": 26,
+    "margin": 1.316,
+    "margin_llama": 1.316,
+    "geomean": 1.623,
+    "checked": "ok (exact, concurrent)"
+   }
+  ]
+ },
  "sdk": {
   "hrx_loom": "0.2.0",
   "source": "pypi",
   "wheel_sha256": "5148f9e3a264af400ec4bae38bd7b06bf551d28cc33b7a61d67f7bcefa590438",
   "hrx_system_sha": "0cd370f2baaa0cfef47cc23007f1a109906f8a52"
  },
- "reference": {
-  "repo": "loom-fun/unsloth-Qwen3.5-0.8B-loom",
-  "revision": "0fef868e6282f6857da2478498a7999412795d5e",
-  "category": "A",
-  "score": 130.0,
-  "reasons": [
-   "same architecture (qwen35)",
-   "recurrent hybrid layers",
-   "tool-call format qwen_xml",
-   "vision tower (qwen3vl_merger)",
-   "head_dim 256"
-  ],
-  "generator": {
-   "skills_commit": "cfe8b50202cac310d8d1e01471db9a6c8d09c3ef",
-   "kit": null,
-   "hrx_loom": "0.3.0"
-  },
-  "kit_example": null,
-  "taken": [
-   "resolved",
-   "sdk"
-  ],
-  "differs": [
-   "tied_embeddings",
-   "chat"
-  ],
-  "prior": {
-   "drafter": {
-    "kind": "none",
-    "depth": 0,
-    "tuned": [
-     {
-      "decode_tps": 220.98,
-      "depth": 0,
-      "kind": "none",
-      "rows": {
-       "long": 182.88,
-       "streams4": 736.15,
-       "work0": 233.44,
-       "work1": 233.43,
-       "work3": 233.4,
-       "work4": 232.25
-      },
-      "seconds": 11
-     },
-     {
-      "decode_tps": 274.97,
-      "depth": 2,
-      "kind": "ngram",
-      "margin": 0.68,
-      "rows": {
-       "long": 214.03,
-       "streams4": 500.71,
-       "work0": 225.42,
-       "work1": 266.56,
-       "work3": 282.33,
-       "work4": 561.27
-      },
-      "seconds": 11
-     },
-     {
-      "decode_tps": 274.69,
-      "depth": 3,
-      "kind": "ngram",
-      "margin": 0.659,
-      "rows": {
-       "long": 209.41,
-       "streams4": 485.14,
-       "work0": 220.0,
-       "work1": 263.94,
-       "work3": 280.94,
-       "work4": 652.25
-      },
-      "seconds": 11
-     },
-     {
-      "decode_tps": 229.76,
-      "depth": 5,
-      "kind": "ngram",
-      "margin": 0.546,
-      "rows": {
-       "long": 169.37,
-       "streams4": 402.12,
-       "work0": 179.05,
-       "work1": 216.14,
-       "work3": 237.36,
-       "work4": 697.53
-      },
-      "seconds": 13
-     }
-    ]
-   }
-  }
- },
- "drafter": {
-  "kind": "none",
-  "depth": 0,
-  "ctx_max": 0,
-  "occ_min": 2,
-  "tuned": []
- },
- "model_id": "openbmb/MiniCPM-V-4.7-1B",
  "sampling_options": [
   "temperature",
   "top_p",
@@ -215,5 +271,40 @@
   "presence_penalty",
   "frequency_penalty",
   "repeat_penalty"
- ]
+ ],
+ "reference": {
+  "repo": "loom-fun/openbmb-MiniCPM-V-4.7-1B-F16-loom",
+  "revision": "5cf3e76b07a18f9045c30351a4b3f7fc1085c705",
+  "category": "A",
+  "score": 175.0,
+  "reasons": [
+   "same architecture (qwen35)",
+   "same family (hf-v47)",
+   "recurrent hybrid layers",
+   "tool-call format qwen_xml",
+   "head_dim 256"
+  ],
+  "generator": {
+   "skills_commit": "91783417a73b9ce58c040f0ac108bef7e1225369",
+   "kit": null,
+   "hrx_loom": "0.2.0"
+  },
+  "kit_example": null,
+  "taken": [
+   "resolved",
+   "sdk",
+   "sampling_options"
+  ],
+  "differs": [],
+  "prior": {
+   "drafter": {
+    "kind": "none",
+    "depth": 0,
+    "tuned": []
+   }
+  }
+ },
+ "prefill_capacity": 4096,
+ "slug": "openbmb-MiniCPM-V-4.7-1B-F16-loom",
+ "model_id": "openbmb/MiniCPM-V-4.7-1B"
 }
