@@ -6034,6 +6034,16 @@ def moe_layer(i, b, nm, sz, par):
     return "".join(T) + moe_routed(i, b)
 
 
+def moe_route_gemm():
+    """choice moe.route.prefill_gemm (MOE_ROUTE_GEMM, opt-in): in GEMM epochs the router runs as a WMMA GEMM over the f16 row-scaled
+    hidden rows (gen_moe.route_gemm_live, the fork's qwen4exp routing path) into f32 logits, then g_moe_topk_live picks and normalizes
+    the top-k per token, instead of g_moe_route_tr_live's f32 dot products. Numerics: the router operands are rounded to f16.
+    Softmax gating with normalized weights and no router / probability bias only."""
+    on = os.environ.get("MOE_ROUTE_GEMM", "0").lower() not in ("", "0", "false", "no", "off")
+    return on and bool(MOE) and MOE["gating"] == 1 and MOE["norm_weights"] and not MOE["probs_bias"] and not MOE.get("router_bias") \
+        and not MOE.get("down_scale") and MOE.get("scale", 1.0) == 1.0 and MOE["experts"] % 64 == 0 and H % 64 == 0
+
+
 def moe_routed(i, b, x="%h", rx="%h", out="%y"):
     """Layer i's routed experts on input buffer X (prefill: its f16 copy %h16/%s_h, made here when X is not %h), the
     router reading RX: router -> per-assignment gate/up (swiglu) and down -> weighted combine into OUT (added to it
@@ -6076,6 +6086,20 @@ def moe_routed(i, b, x="%h", rx="%h", out="%y"):
     wsc = (f"    kernel.launch @g_moe_wscale[%t](%t, %ids, %wts, %dsc_{i}) : [index](index, buffer, buffer, view<{E}xf32>)\n"
            if MOE.get("down_scale") else "")
     x16 = "" if x == "%h" else f"    kernel.launch @g_row_scale_f16[%t](%t, %nH, {x}, %s_h, %h16) : [index](index, index, buffer, buffer, buffer)\n"
+    import gen_moe as _GMc
+    chain = _GMc.f16_chain() and not eb and not MOE.get("act")   # choice moe.prefill.f16_chain (gen_moe.f16_chain)
+    f16o, c16 = ("_f16o", "16") if chain else ("", "")
+    gu_out = "%act16" if chain else "%act_sorted"
+    rs_tiles = "" if chain else "    kernel.launch @g_row_scale_f16_tiles[%max_rows](%max_rows, %nFE, %act_sorted, %s_rows, %act16, %tile_info) : [index](index, index, buffer, buffer, buffer, buffer)\n"
+    route_pf = f"    kernel.launch @g_moe_route_tr_live[%t](%t, {rx}, %router_{i}, {bias}, %ids, %wts, %info) : [index](index, buffer, view<{E * H}x{rty}>, {bias_ty}, buffer, buffer, buffer)\n"
+    if moe_route_gemm() and rx == "%h" and x == "%h":   # choice moe.route.prefill_gemm: router GEMM on the f16 rows + per-token top-k
+        import gen_moe as _GM
+        import gen_gemm_rdna4 as _r4
+        grp = _GM.route_gemm_group(f"%router_{i}", f"view<{E * H}x{rty}>")
+        if not _r4.enabled():   # no gfx12 twin in this program set: the gfx11 launch alone
+            grp = "".join(ln + "\n" for ln in grp.splitlines() if "dual-group" not in ln)
+        route_pf = (grp
+                    + "    kernel.launch @g_moe_topk_live[%t](%t, %rt_lg, %s_h, %ids, %wts, %info) : [index](index, buffer, buffer, buffer, buffer, buffer)\n")
     return f"""  %router_{i} = command.parameter %weights, "{b}ffn_gate_inp.weight" : view<{E * H}x{rty}>
 """ + (f"""  %ebias_{i} = command.parameter %weights, "{b}exp_probs_b.bias" : view<{E}xf32>
 """ if MOE["probs_bias"] else "") + rbias + "".join(eb.values()) + (f"""  %dsc_{i} = command.parameter %weights, "{b}ffn_down_exps.scale" : view<{E}xf32>
@@ -6083,12 +6107,10 @@ def moe_routed(i, b, x="%h", rx="%h", out="%y"):
 """ + ("" if fused else f"""  %wue_{i} = command.parameter %weights, "{un}" : view<{su}xi8>
 """) + f"""  %wde_{i} = command.parameter %weights, "{b}ffn_down_exps.weight" : view<{sd}xi8>
   scf.if %gemm {{
-    kernel.launch @g_moe_route_tr_live[%t](%t, {rx}, %router_{i}, {bias}, %ids, %wts, %info) : [index](index, buffer, view<{E * H}x{rty}>, {bias_ty}, buffer, buffer, buffer)
-{wsc}    kernel.launch @g_moe_bucket[%t](%t, %max_tiles, %info, %ids, %tile_info, %rowmap, %pos) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
-{x16}    kernel.launch @g_moe_ggu_{gun}_k{H}[%max_rows, %nFE](%max_rows, %nH, %nFE, %t, %tile_info, %rowmap, %h16, %s_h, %wge_{i}, {wu}{gu_b}, %act_sorted) : [index, index](index, index, index, index, buffer, buffer, buffer, buffer, view<{sg}xi8>, view<{su}xi8>{gu_bt}, buffer)
-    kernel.launch @g_row_scale_f16_tiles[%max_rows](%max_rows, %nFE, %act_sorted, %s_rows, %act16, %tile_info) : [index](index, index, buffer, buffer, buffer, buffer)
-    kernel.launch @g_moe_gdn_{fd}_k{FE}[%max_rows, %nH](%max_rows, %nFE, %nH, %max_rows, %tile_info, %rowmap, %act16, %s_rows, %wde_{i}{dn_b}, %ys_sorted) : [index, index](index, index, index, index, buffer, buffer, buffer, buffer, view<{sd}xi8>{dn_bt}, buffer)
-    kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, {sgarg}{out}) : [index](index, index, buffer, buffer, buffer, {sgty}buffer)
+{route_pf}{wsc}    kernel.launch @g_moe_bucket[%t](%t, %max_tiles, %info, %ids, %tile_info, %rowmap, %pos) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+{x16}    kernel.launch @g_moe_ggu_{gun}_k{H}{f16o}[%max_rows, %nFE](%max_rows, %nH, %nFE, %t, %tile_info, %rowmap, %h16, %s_h, %wge_{i}, {wu}{gu_b}, {gu_out}) : [index, index](index, index, index, index, buffer, buffer, buffer, buffer, view<{sg}xi8>, view<{su}xi8>{gu_bt}, buffer)
+{rs_tiles}    kernel.launch @g_moe_gdn_{fd}_k{FE}{f16o}[%max_rows, %nH](%max_rows, %nFE, %nH, %max_rows, %tile_info, %rowmap, %act16, %s_rows, %wde_{i}{dn_b}, %ys_sorted) : [index, index](index, index, index, index, buffer, buffer, buffer, buffer, view<{sd}xi8>{dn_bt}, buffer)
+    kernel.launch @g_moe_combine_sorted{c16}[%t](%t, %max_rows, %ys_sorted, %pos, %wts, {sgarg}{out}) : [index](index, index, buffer, buffer, buffer, {sgty}buffer)
   }} else {{
     kernel.launch @g_moe_route[%t](%t, {rx}, %router_{i}, {bias}, %ids, %wts) : [index](index, buffer, view<{E * H}x{rty}>, {bias_ty}, buffer, buffer)
 {wsc}{hq}    kernel.launch @g_moe_gu_{gun}{q8}_k{H}_r{R}[%nFE, %ta](%nFE, %ta, %ids, {xa}, %wge_{i}, {wu}{gu_b}, %act) : [index, index](index, index, buffer, buffer, view<{sg}xi8>, view<{su}xi8>{gu_bt}, buffer)
@@ -6108,7 +6130,15 @@ def moe_alloc():
   %ids_bytes = index.constant {KU * 4} : offset
   %ids_size = index.scale %t, %ids_bytes : index, offset -> offset
   %ids = buffer.alloca<global> align(256) %ids_size : buffer
-  %wts = buffer.alloca<global> align(256) %ids_size : buffer
+""" + (f"""  %rt_c127 = index.constant 127 : index
+  %rt_c128 = index.constant 128 : index
+  %rt_t127 = index.add %t, %rt_c127 : index
+  %rt_tiles = index.div %rt_t127, %rt_c128 : index
+  %rt_rows = index.mul %rt_tiles, %rt_c128 : index
+  %rt_row_bytes = index.constant {MOE["experts"] * 4} : offset
+  %rt_size = index.scale %rt_rows, %rt_row_bytes : index, offset -> offset
+  %rt_lg = buffer.alloca<global> align(256) %rt_size : buffer
+""" if moe_route_gemm() else "") + f"""  %wts = buffer.alloca<global> align(256) %ids_size : buffer
   %act_bytes = index.constant {KU * FE * 4} : offset
   %act_size = index.scale %t, %act_bytes : index, offset -> offset
   %act = buffer.alloca<global> align(256) %act_size : buffer
@@ -6151,6 +6181,13 @@ def moe_kernels(row_scale, gemm_fn):
     rty = TENS[f"blk.{MOE['leading_dense']}.ffn_gate_inp.weight"]["type"]
     a = (H, MOE["experts"], MOE["used"], MOE["gating"], MOE["norm_weights"], MOE["probs_bias"] or MOE.get("router_bias", False), rty)
     parts = [GM.route(*a, scale=MOE.get("scale", 1.0)), GM.route_prefill_live(*a, scale=MOE.get("scale", 1.0)), GM.row_scale_tiles(row_scale)]
+    if moe_route_gemm():
+        import gen_gemm_rdna4 as _r4
+        if _r4.enabled():
+            parts.append(GM.moe_route_gemm_kernels(H, MOE["experts"], MOE["used"], rty, info_fix=True))
+        else:   # gfx11-only program set: the gfx11 router GEMM without its target attribute, no twin
+            parts.append(GM.route_gemm_live(H, MOE["experts"], rty, "rdna3", True).replace(" target(@rdna3)", "", 1) + "\n"
+                         + GM.topk_live(MOE["experts"], MOE["used"], True))
     # gate/up activation: silu (default) or gpt-oss's clamped swiglu (cfg moe.act, alpha and limit from llama.cpp)
     act = ("swiglu_oai", MOE.get("swiglu_alpha", 1.702), MOE.get("swiglu_limit", 7.0)) if MOE.get("act") == "swiglu_oai" else None
     xb = dict(bias=True, act=act) if MOE.get("expert_bias") else dict(act=act) if act else {}
@@ -6166,6 +6203,8 @@ def moe_kernels(row_scale, gemm_fn):
         for sty in sorted({t["type"] for n, t in TENS.items() if n.endswith("ffn_gate_inp_shexp.weight")}):
             parts.append(GM.shared_gate(H, sty).replace("@g_moe_shared_gate(", f"@g_moe_shared_gate_{sty}(")
                          .replace('export("g_moe_shared_gate")', f'export("g_moe_shared_gate_{sty}")'))
+    if GM.f16_chain() and not MOE.get("expert_bias") and not MOE.get("act"):
+        parts.append(GM.combine_sorted16(H, MOE["used"], acc=bool(FS), gated=SHGATE))
     parts += [comb, GM.bucket(MOE["experts"], MOE["used"]), comb_s] + ([GM.wscale(MOE["experts"], MOE["used"])] if MOE.get("down_scale") else [])
     for fmt, K, N, mode in sorted(USED_MOE):
         gg = GM.grouped_gemm(fmt, "swiglu" if mode == "gu" else "store", N, K, MOE["experts"], MOE["used"], gemm_fn,
@@ -6256,6 +6295,89 @@ def gdn_layer(i, b, nm, sz, par):
 """,
         "  " + lin(fmt_of(nm("ssm_out")), "%o", "%s_o", f"%wout_{i}", sz("ssm_out"), "%y", "%nVD", "%nH", VD) + "\n"]
     return "".join(T)
+
+
+def qkvz_split_on():
+    """choice prefill.gdn.qkvz_split (QKVZ_SPLIT, opt-in; qwen4exp's one attn_qkv_gate projection): in m256 GEMM epochs the projection
+    GEMM stores its first C columns into %gq and the rest into %gz itself (g_gemm_<fmt>_store_m256_qz), so g_split_qkv_gate (a copy of
+    the whole [t, C + Z] f32 row) runs only in the other epochs. Same values."""
+    return bool(GDN) and bool(CFG["gdn"].get("qkv_gate")) and os.environ.get("QKVZ_SPLIT", "0").lower() not in ("", "0", "false", "no", "off")
+
+
+def _kernel_def(text, name):
+    """The full kernel.def text of export `name` in `text` (up to the next top-level def), or None."""
+    m = re.search(r'(?ms)^kernel\.def (?:target\(@\w+\) )?export\("%s"\) .*?(?=^(?:kernel\.def|func\.def|command\.def|template\.|global\.)|\Z)' % re.escape(name), text)
+    return m.group(0) if m else None
+
+
+def qz_kernel(k, name, new, C, Z):
+    """g_gemm_<fmt>_store_m256 text `k` (kernel `name`) -> `new`: an extra output %y2; a 128-column tile at or beyond column C stores
+    into %y2 [rows, Z] at column - C, the others into %y [rows, C] (row strides C and Z instead of n = C + Z)."""
+    assert C % 128 == 0 and Z % 128 == 0, (C, Z)
+    def rep(a, b):
+        nonlocal k
+        assert k.count(a) == 1, (name, a, k.count(a))
+        k = k.replace(a, b)
+    rep(f'export("{name}") @{name}(', f'export("{new}") @{new}(')
+    rep("%w: buffer, %y: buffer) {", "%w: buffer, %y: buffer, %y2: buffer) {")
+    lines = k.split("\n")
+    a = next(i for i, ln in enumerate(lines) if ln.startswith("  %y_layout = encoding.layout.strided [%n, %c1]"))
+    hdr = lines[a:a + 4]
+    assert hdr[1].startswith("  %tile_first = index.madd %row_origin, %n, %out_origin") and hdr[2].startswith("  %tile_offset = ") \
+        and hdr[3].startswith("  %y_view = buffer.view %y[%tile_offset]"), (name, hdr)
+    b = max(i for i, ln in enumerate(lines) if "vector.fragment.store<result>" in ln and "%y_view[" in ln)
+    body = lines[a + 4:b + 1]
+    stores = [ln for ln in body if "vector.fragment.store<result>" in ln]
+    rest = [ln for ln in body if "vector.fragment.store<result>" not in ln]
+    assert len(stores) == 16 and not any("%y_view" in ln or "%y_layout" in ln for ln in rest), name
+    def branch(buf, stride, col, pfx):
+        h = [f"    %{pfx}_layout = encoding.layout.strided [{stride}, %c1] : encoding<layout>",
+             f"    %{pfx}_first = index.madd %row_origin, {stride}, {col} : index",
+             f"    %{pfx}_offset = index.scale %{pfx}_first, %four : index, offset -> offset",
+             f"    %y_view = buffer.view {buf}[%{pfx}_offset] : buffer -> view<256x128xf32, %{pfx}_layout>"]
+        return h + ["  " + ln.replace("%y_layout", f"%{pfx}_layout") for ln in stores]
+    out = rest + [f"  %qz_c = index.constant {C} : index", f"  %qz_z = index.constant {Z} : index",
+                  "  %qz_is_z = index.cmp uge, %out_origin, %qz_c : index", "  scf.if %qz_is_z {",
+                  "    %qz_col_raw = index.sub %out_origin, %qz_c : index",
+                  f"    %qz_col = index.assume %qz_col_raw [range(%qz_col_raw, 0, {Z - 128}), multiple_of(%qz_col_raw, 128)] : index"] \
+        + branch("%y2", "%qz_z", "%qz_col", "qzz") + ["  } else {"] + branch("%y", "%qz_c", "%out_origin", "qzq") + ["  }"]
+    return "\n".join(lines[:a] + out + lines[b + 1:])
+
+
+def qkvz_split(text):
+    """QKVZ_SPLIT (qkvz_split_on): the m256 launches of the attn_qkv_gate GEMM (output %gqz) become g_gemm_<fmt>_store_m256_qz into
+    %gq / %gz, g_split_qkv_gate runs only when that launch did not, and the _qz kernels (and gfx12 twins) join the library."""
+    G = GDN
+    C, Z = G["C"], G["VD"]
+    fmts = set()
+    def launch(m):
+        fmts.add(m.group("f"))
+        return (f"{m.group('ind')}kernel.launch @g_gemm_{m.group('f')}_store_m256_qz[{m.group('g')}]({m.group('a')}, %gq, %gz) : "
+                f"[{m.group('gt')}]({m.group('at')}, buffer)")
+    text, n = re.subn(r"(?m)^(?P<ind>\s*)kernel\.launch @g_gemm_(?P<f>\w+?)_store_m256\[(?P<g>[^\]]*)\]\((?P<a>[^)]*), %gqz\) : \[(?P<gt>[^\]]*)\]\((?P<at>[^)]*)\)$", launch, text)
+    blk = re.compile(r"(?m)^(?P<ind>\s*)scf\.if %gemm \{\n\s*kernel\.launch @g_split_qkv_gate_lv\[[^\n]*\n\s*\} else \{\n\s*kernel\.launch @g_split_qkv_gate\[[^\n]*\n\s*\}\n")
+    def wrap(m):
+        i = m.group("ind")
+        b = "".join("  " + ln + "\n" for ln in m.group(0).rstrip("\n").split("\n"))
+        bb = "".join("  " + ln + "\n" for ln in b.rstrip("\n").split("\n"))
+        bbb = "".join("  " + ln + "\n" for ln in bb.rstrip("\n").split("\n"))
+        return (f"{i}scf.if %mm {{\n{i}  scf.if %big {{\n{i}    scf.if %huge {{\n{i}    }} else {{\n{bbb}{i}    }}\n"
+                f"{i}  }} else {{\n{bb}{i}  }}\n{i}}} else {{\n{b}{i}}}\n")
+    text, nb = blk.subn(lambda m: wrap(m).replace("@g_split_qkv_gate", "@QZ_DONE_split"), text)
+    plain = re.compile(r"(?m)^(?P<ind>\s*)kernel\.launch @g_split_qkv_gate\[[^\n]*\n")   # programs without the _lv form
+    text, np_ = plain.subn(lambda m: wrap(m).replace("@g_split_qkv_gate", "@QZ_DONE_split"), text)
+    text = text.replace("@QZ_DONE_split", "@g_split_qkv_gate")
+    assert n == nb + np_, (n, nb, np_)
+    first = text.index("command.def ")
+    first = text.rfind("\n", 0, first) + 1
+    defs = []
+    for f in sorted(fmts):
+        for sfx in ("", "_rdna4"):
+            k = _kernel_def(text, f"g_gemm_{f}_store_m256{sfx}")
+            if k is not None:
+                defs.append(qz_kernel(k, f"g_gemm_{f}_store_m256{sfx}", f"g_gemm_{f}_store_m256_qz{sfx}", C, Z))
+    text = text[:first] + "\n".join(defs) + "\n" + text[first:]
+    return text, n
 
 
 def ab_q8(text, first):
@@ -7406,6 +7528,9 @@ if __name__ == "__main__":
         print("rope_qg launches:", _nqg)
     if os.environ.get("LIVE_ROW_SKIP", "1") != "0":   # =0 A/B it off
         text = live_row_skip(text)
+    if qkvz_split_on():   # choice prefill.gdn.qkvz_split
+        text, _nqz = qkvz_split(text)
+        print("qkvz split launches:", _nqz)
     if GDN and os.environ.get("GDN_AB_WMMA", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice prefill.gdn.ab_wmma (gen_gdn_ab.py)
         import gen_gdn_ab
         text, _nab = gen_gdn_ab.fuse(text)

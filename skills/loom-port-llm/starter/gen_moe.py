@@ -1123,6 +1123,44 @@ def _prefetch_stages(text):
     return "\n".join(lines[:head] + pre + [hdr] + kept + [lines[bar]] + nxt + lines[bar + 1:end] + [yld] + lines[end + 1:])
 
 
+def f16_chain():
+    """choice moe.prefill.f16_chain (MOE_F16_CHAIN, opt-in): the grouped expert GEMMs pass f16 rows instead of f32 + a row-scale pass:
+    the gate/up GEMM stores silu(g) * u as f16 (no g_row_scale_f16_tiles), the down GEMM reads it unscaled and stores the expert rows
+    as f16, and g_moe_combine_sorted16 sums them (4 channels per lane). Numerics: the activation and the expert rows are rounded to
+    f16 (no rescale: a value above 65504 becomes inf). Kernel names get the _f16o suffix."""
+    return os.environ.get("MOE_F16_CHAIN", "0").lower() not in ("", "0", "false", "no", "off")
+
+
+def _f16o_out(text, name, mode):
+    """grouped_gemm's f16-output form (f16_chain): the 64 x 64 result tile is stored as f16 (fptrunc before each fragment store);
+    the down GEMM ('store') also drops its unscale by the rows' inverse scales (the f16 activations carry none)."""
+    def rep(a, b, cnt=1):
+        nonlocal text
+        assert text.count(a) == cnt, (name, a, text.count(a))
+        text = text.replace(a, b)
+    rep("  %four = index.constant 4 : offset\n  %tile_offset", "  %four = index.constant 2 : offset\n  %tile_offset")
+    n = text.count("view<64x64xf32, %y_layout>")
+    assert n >= 2, name
+    stores = re.findall(r"(?m)^(\s*)vector\.fragment\.store<result> (%\w+), %y_view\[([^\]]*)\] shape \[([^\]]*)\] : vector<8xf32>, view<64x64xf32, %y_layout>$", text)
+    assert len(stores) == n - 1, (name, len(stores), n)
+    for ind, v, idx, shp in stores:
+        rep(f"{ind}vector.fragment.store<result> {v}, %y_view[{idx}] shape [{shp}] : vector<8xf32>, view<64x64xf32, %y_layout>",
+            f"{ind}{v}_h = vector.fptrunc {v} : vector<8xf32> to vector<8xf16>\n"
+            f"{ind}vector.fragment.store<result> {v}_h, %y_view[{idx}] shape [{shp}] : vector<8xf16>, view<64x64xf16, %y_layout>")
+    rep("view<64x64xf32, %y_layout>", "view<64x64xf16, %y_layout>")
+    if mode == "store":
+        m = re.search(r"(?ms)^  %inv_bytes = index\.constant \d+ : offset\n.*?^  %inv_frag = [^\n]*\n", text)
+        assert m, name
+        text = text[:m.start()] + text[m.end():]
+        outs = re.findall(r"(?m)^  (%\w+) = vector\.mulf (%\w+)_raw, %inv_frag : vector<8xf32>\n", text)
+        assert outs and all(a == b for a, b in outs), (name, outs)
+        text = re.sub(r"(?m)^  %\w+ = vector\.mulf %\w+_raw, %inv_frag : vector<8xf32>\n", "", text)
+        for a, _ in outs:
+            text = re.sub(re.escape(a + "_raw") + r"\b", a, text)
+        assert "%inv_frag" not in text, name
+    return text
+
+
 def grouped_gemm(fmt, mode, N, K, E, KU, gemm_fn, fused=False, bias=False, act=None):
     """64x64-tile WMMA GEMM over the bucketed rows of one expert per row tile (rows = max_tiles*64).
     mode 'swiglu' (gate/up): A rows gathered from x16[token = rowmap/KU]; 'store' (down): A = sorted rows.
@@ -1224,6 +1262,8 @@ def grouped_gemm(fmt, mode, N, K, E, KU, gemm_fn, fused=False, bias=False, act=N
             "  %row_group_id = kernel.workgroup.id<y> : index\n  %out_group_id = kernel.workgroup.id<x> : index")
     if bias or (act and act != "silu"):
         text = _gemm_bias_act(text, mode, N, E, bias, act)
+    if f16_chain() and not bias and not act:
+        text = _f16o_out(text, name, mode).replace(f'export("{name}") @{name}(', f'export("{name}_f16o") @{name}_f16o(', 1)
     import gen_gemm_rdna4
     return text + "\n" + gen_gemm_rdna4.twin(text) if gen_gemm_rdna4.enabled() else text   # the gfx12 twin K_rdna4 beside K
 
@@ -1279,6 +1319,65 @@ kernel.def export("g_moe_combine_sorted") @g_moe_combine_sorted(%tokens: index) 
 }}
 """
 
+
+
+def combine_sorted16(H, KU, acc=False, gated=False):
+    """g_moe_combine_sorted16 (f16_chain): combine_sorted over f16 expert rows, 4 channels per lane (vector loads), one workgroup per
+    token. gated: the shared_gated form (y = sg[t] * y + sum_k w_k ys_k; needs acc)."""
+    assert H % 1024 == 0, H
+    assert acc or not gated
+    nb = H // 1024
+    sig = "%wts: buffer, %sg: buffer, %y: buffer" if gated else "%wts: buffer, %y: buffer"
+    L = [f"""
+kernel.def export("g_moe_combine_sorted16") @g_moe_combine_sorted16(%tokens: index) {{
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%tokens, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+}} launch(%tokens_arg: index, %rows_arg: index, %ys: buffer, %pos: buffer, {sig}) {{
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
+  %rows = index.assume %rows_arg [range(%rows_arg, 1, 1048576)] : index
+  %token_id = kernel.workgroup.id<x> : index
+  %token = index.assume %token_id [lt(%token_id, %tokens)] : index
+  %thread_id = kernel.workitem.id<x> : index
+  %c4 = index.constant 4 : index
+  %zero = index.constant 0 : offset
+  %c0_i32 = scalar.constant 0 : i32
+  %zero4 = vector.splatf 0.0 : vector<4xf32>
+  %ys_view = buffer.view %ys[%zero] : buffer -> view<[%rows]x{H}xf16>
+  %pos_view = buffer.view %pos[%zero] : buffer -> view<[%tokens]x{KU}xi32>
+  %w_view = buffer.view %wts[%zero] : buffer -> view<[%tokens]x{KU}xf32>
+  %y_view = buffer.view %y[%zero] : buffer -> view<[%tokens]x{H}xf32>
+  %lane4 = index.mul %thread_id, %c4 : index"""]
+    if gated:
+        L.append("""  %sg_view = buffer.view %sg[%zero] : buffer -> view<[%tokens]xf32>
+  %sg_t = view.load %sg_view[%token] : view<[%tokens]xf32> -> f32
+  %sg_v = vector.splat %sg_t : vector<4xf32>""")
+    for k in range(KU):
+        L.append(f"""  %w{k} = view.load %w_view[%token, {k}] : view<[%tokens]x{KU}xf32> -> f32
+  %p{k} = view.load %pos_view[%token, {k}] : view<[%tokens]x{KU}xi32> -> i32
+  %ok{k} = scalar.cmpi sge, %p{k}, %c0_i32 : i32
+  %wv{k} = vector.splat %w{k} : vector<4xf32>
+  %pc{k} = scalar.maxsi %p{k}, %c0_i32 : i32
+  %pb{k} = scalar.assume %pc{k} [range(%pc{k}, 0, 1048575)] : i32
+  %pi{k} = index.cast %pb{k} : i32 to index
+  %pr{k} = index.assume %pi{k} [lt(%pi{k}, %rows)] : index""")
+    for blk in range(nb):
+        L.append(f"""  %bo{blk} = index.constant {blk * 1024} : index
+  %cr{blk} = index.add %lane4, %bo{blk} : index
+  %ch{blk} = index.assume %cr{blk} [range(%cr{blk}, 0, {H - 4}), multiple_of(%cr{blk}, 4)] : index""")
+        if acc:
+            L.append(f"  %yo{blk} = vector.load %y_view[%token, %ch{blk}] : view<[%tokens]x{H}xf32> -> vector<4xf32>")
+            if gated:
+                L.append(f"  %ys{blk} = vector.mulf %yo{blk}, %sg_v : vector<4xf32>")
+        start = (f"%ys{blk}" if gated else f"%yo{blk}") if acc else "%zero4"
+        for k in range(KU):
+            L.append(f"""  %vh{blk}_{k} = vector.load %ys_view[%pr{k}, %ch{blk}] : view<[%rows]x{H}xf16> -> vector<4xf16>
+  %vx{blk}_{k} = vector.extf %vh{blk}_{k} : vector<4xf16> to vector<4xf32>
+  %vf{blk}_{k} = scf.select %ok{k}, %vx{blk}_{k}, %zero4 : vector<4xf32>
+  %a{blk}_{k} = vector.fmaf %wv{k}, %vf{blk}_{k}, {start if k == 0 else f"%a{blk}_{k - 1}"} : vector<4xf32>""")
+        L.append(f"  vector.store %a{blk}_{KU - 1}, %y_view[%token, %ch{blk}] : vector<4xf32>, view<[%tokens]x{H}xf32>")
+    L.append("  kernel.return\n}\n")
+    return "\n".join(L)
 
 
 # ---- qwen4exp fork routing path for GEMM-shape epochs (cfg moe.route_gemm, opt-in; gen_llm wires it): the router as a WMMA GEMM
