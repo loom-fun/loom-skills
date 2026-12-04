@@ -13,11 +13,18 @@ untied F16 head of 248094 rows = 0.51 GB of the 1.5 GB a decode step reads; visi
   (`gdn_o16`, `f16o_fuse` on the `scf.if %gemm`-only row scale).
 - **Chunked GDN prefill in group mode** (`hybrid.gdn.chunk11_group` with chunk11 / fuse / gate / CN16 / kbo / skip_long): the model has
   both GDN recurrence forms; group mode lets the fused 16-token-chunk kernel replace conv + norms + recurrence + gate on 64+-token spans.
+- **256-row GEMM order per output width** (`prefill.gemm.m256_order`): the wide projections (qkv 6144, gate+up 3584, q+gate 4096,
+  z 2048) in groups of 3 output tiles walking every row tile; the 1024/512-wide ones keep output tiles fastest (groups of 3 cost
+  them ~10 % at the 4096 chunk). Prefill +2..9 % at 4096, +7..13 % at 2048; gate+up 29.8 -> 35.9 TFLOP/s.
 - **Wave-row head** (`decode.head.wave_rows` 8, `_u` 2): 8 waves per 128-row chunk read the head at 230 GB/s (was 188).
 - **Decode attention 8 keys per block** (`decode.attn.unroll`): decode_32k +3.4 %.
 
 Measured and rejected: 16-key flash2s tiles at head_dim 256 (tie), 32 keys per decode block (-7 %), two softmax chains (tie),
-1-token matvec workgroup target 2048 (-8 % decode) or 8192 (same program).
+1-token matvec workgroup target 2048 (-8 % decode) or 8192 (same program). 256-row F16 GEMM designs (runs 47295802237,
+47296257491, 47299795714): 32-K LDS stages / three workgroups per WGP (-14..-23 %), a 64-K rewrite with clamped next-step loads
+(-2..-5 %), 64-column store tiles (-6..-22 %), the tile stored through LDS (-1..-4 %: the f32 store is not the limit), LDS double
+buffering (-3..-5 %), activations straight into A fragments (-6..-9 %), 128-row tiles on the narrow widths (tie / -4 % at 1k),
+rows fastest (-4..-6 % at 8k-32k at the 4096 chunk).
 
 Where the time goes after these (DevLab profiles, run 47282714513): decode 7.49 ms/token device time = 4.57 matvecs (~220 GB/s,
 1.0 GB) + 2.21 head + 0.71 small kernels; pf8k 0.070 ms/token at the 4096 chunk = 0.038 GEMMs (~26 TFLOP/s) + 0.011 GDN chunk +

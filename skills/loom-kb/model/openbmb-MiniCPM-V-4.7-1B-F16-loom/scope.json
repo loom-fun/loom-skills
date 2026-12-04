@@ -38,7 +38,7 @@
    "set": {
     "prefill.gemm.m256_order": "6144:s3,3584:s3,4096:s3,2048:s3"
    },
-   "evidence": "EVIDENCE_TBD"
+   "evidence": "256-row GEMMs of output widths 6144/3584/4096/2048 in groups of 3 output tiles, each group walking every row tile (the workgroups in flight share weight and activation tiles; with output tiles fastest the wide projections re-streamed every weight tile once per row tile); the 1024/512-wide ones keep output tiles fastest. Validation at the 4096 chunk (run 47304268408, node4 vs base4): prefill 1k/2k/8k/16k/32k +18/+8.9/+2.6/+3.1/+2.0 % (1k and 8k inside their noise), decode/c4 tie; at the 2048 chunk +15/+9.1/+13.1/+8.2/+6.8 % (same run, node2 vs base2). At 4096 vs groups of 3 on every width: tie/tie/+4.5/+2.8/+2.2 % (run 47301679771; every width +16/+11/tie/tie/tie vs launch order, run 47299546852: the 1024-wide shapes lose under it there, down 32.2 -> 28.4 TFLOP/s); groups of 2 on the same widths tie 3, rows fastest LOSES 4-6 % at 8k-32k. Per shape at the 4096 chunk, pf8k (shape_prof, run 47301679771 vs 47295802237): gate+up 29.8 -> 35.9, qkv 24.3 -> 23.7, down 32.2 -> 33.1, k/v 14.7 -> 21.3 TFLOP/s, rest flat; all 256-row GEMMs 26.3 -> 27.9 TFLOP/s at pf8k, 22.5 -> 26.2 at pf2k. The launches of those widths take copies of the kernels byte-identical to the m256_swz 3 kernels but for the name; kernel tests 59/59 with this order (run 47304268408) and with groups of 3 on every width (run 47301679771). Build-wide (the gfx12 twins take the same order): measured on Strix Halo only."
   },
   {
    "when": {
