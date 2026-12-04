@@ -1,18 +1,18 @@
 {
- "_comment": "exp: decode optimization lane, round 5: the model node's decode settings with the K/V-once body from fewer visible keys (the job env takes it from 1024 so the kernel tests cover that; every variant sets it).",
+ "_comment": "exp: decode optimization lane, round 6: the model node's decode settings with the decode combine unrolled over the splits (the job env takes 4 so the kernel tests cover it; every variant sets it).",
  "jobs": [
   {
-   "name": "mcv47dec-r5",
+   "name": "mcv47dec-r6",
    "spec": "openbmb/MiniCPM-V-4.7-1B-gguf:MiniCPM-V-4_7-1B-F16.gguf",
    "reference": "auto",
    "model_id": "openbmb/MiniCPM-V-4.7-1B",
    "env": {
-    "PORT_AB": ".github/devlab/ab/mcv47dec_r5.json",
+    "PORT_AB": ".github/devlab/ab/mcv47dec_r6.json",
     "PORT_AB_ONLY": "1",
     "KTEST_GEMM_ALL": "1",
     "SLUG": "openbmb-MiniCPM-V-4.7-1B-F16-loom",
     "PREFILL_CAPACITY": "2048",
-    "ATTN_GQA_FROM": "1024"
+    "ATTN_COMBINE_U": "4"
    }
   }
  ]

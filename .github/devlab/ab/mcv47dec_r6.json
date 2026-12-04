@@ -4,7 +4,7 @@
   {
    "name": "node",
    "build": {
-    "ATTN_GQA_FROM": "4096"
+    "ATTN_COMBINE_U": "1"
    },
    "build_args": [
     "--prefill",
@@ -16,9 +16,9 @@
    ]
   },
   {
-   "name": "f2k",
+   "name": "cu4",
    "build": {
-    "ATTN_GQA_FROM": "2048"
+    "ATTN_COMBINE_U": "4"
    },
    "build_args": [
     "--prefill",
@@ -30,23 +30,9 @@
    ]
   },
   {
-   "name": "f1k",
+   "name": "cu8",
    "build": {
-    "ATTN_GQA_FROM": "1024"
-   },
-   "build_args": [
-    "--prefill",
-    "2048",
-    "--pool",
-    "262144",
-    "--slug",
-    "openbmb-MiniCPM-V-4.7-1B-F16-loom"
-   ]
-  },
-  {
-   "name": "f512",
-   "build": {
-    "ATTN_GQA_FROM": "512"
+    "ATTN_COMBINE_U": "8"
    },
    "build_args": [
     "--prefill",
@@ -60,7 +46,7 @@
  ],
  "steps": [
   "ab:decode,decode_2k,decode_32k,c4:5",
-  "profile:f1k:dec2k",
-  "profile:node:dec2k"
+  "profile:cu4:dec2k,dec32k",
+  "profile:cu8:dec2k"
  ]
 }
