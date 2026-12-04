@@ -592,8 +592,20 @@ CHOICE("prefill.gdn.o16", "bool", False, "GDN_O16", from_pr="q38pf-fuse2", devic
 CHOICE("prefill.fuse.qg_split", "bool", False, "QG_SPLIT", from_pr="q38pf-fuse2", devices=["rdna3"], kernels=["g_gemm_*_store_m256_qgs", "g_split_qgate*"],
        rows=ROWS_PREFILL, doc="Whole 256-row epochs: the fused query+gate projection's m256 GEMM stores q and gate directly (gen_gemm.qg_split); "
        "g_split_qgate only in other GEMM epochs.")
+CHOICE("prefill.gdn.qkvz_split", "bool", False, "QKVZ_SPLIT", from_pr="qwen4-35b-gen", kernels=["g_gemm_*_store_m256_qz", "g_split_qkv_gate*"],
+       rows=ROWS_PREFILL, doc="qwen4exp (one attn_qkv_gate projection): whole 256-row epochs store the projection's q/k/v columns and gate "
+       "columns into their own buffers from the m256 GEMM (gen_llm.qkvz_split); g_split_qkv_gate only in the other epochs. Same values.")
 
 _MO = dict(kernels=["g_moe_*"], rows=ROWS_DECODE + ROWS_PREFILL + ROWS_STREAMS)
+CHOICE("moe.route.prefill_gemm", "bool", False, "MOE_ROUTE_GEMM", from_pr="qwen4-35b-gen",
+       kernels=["g_moe_route_gemm_live*", "g_moe_topk_live", "g_moe_route_tr_live"], rows=ROWS_PREFILL,
+       doc="Numerics-moving: GEMM-epoch router as a WMMA GEMM over the f16 row-scaled hidden rows (gen_moe.route_gemm_live, the router "
+           "rounded to f16) + a per-token top-k (g_moe_topk_live), instead of g_moe_route_tr_live's f32 dot products. Softmax gating "
+           "with normalized weights, no router or probability bias (gen_llm.moe_route_gemm).")
+CHOICE("moe.prefill.f16_chain", "bool", False, "MOE_F16_CHAIN", from_pr="qwen4-35b-gen",
+       kernels=["g_moe_ggu_*", "g_moe_gdn_*", "g_moe_combine_sorted*", "g_row_scale_f16_tiles"], rows=ROWS_PREFILL,
+       doc="Numerics-moving: the grouped expert GEMMs pass f16 rows: gate/up stores silu(g)*u as f16 (no g_row_scale_f16_tiles), down "
+           "reads it unscaled and stores the expert rows as f16, g_moe_combine_sorted16 sums them 4 channels per lane (gen_moe.f16_chain).")
 CHOICE("moe.decode.rows_per_wg", "int", None, "MOE_R", dynamic=True, kit_legacy={"lfm2moe": 8},
        doc="Rows of one expert matvec per workgroup; default aims at ~3000 workgroups within 2..8 (Qwen3-30B-A3B decodes "
            "10 % faster at R=2 than R=8).", **_MO)

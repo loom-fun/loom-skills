@@ -35,6 +35,37 @@
     "exec.draft_depth": 3
    },
    "evidence": "The published card's chat-r9700 preset (32 GB): the n-gram embedding table (26.8 GiB) is streamed (build.py OWN_R9700, gen_ple.stream_package), so the weights, the 32768-token KV pool and two rows fit beside the row cache; the streamed layout stages at most 2048 tokens per epoch (gen_ple stage_tokens), so prefill_capacity is 2048."
+  },
+  {
+   "when": {},
+   "set": {
+    "moe.route.prefill_gemm": true,
+    "moe.prefill.f16_chain": true,
+    "prefill.gdn.qkvz_split": true
+   },
+   "evidence": "qwen4-35b-gen lane, local Strix Halo, seed-7 perf.py, same day, vs the generated baseline g2 (pf 1k/2k 1889/2112, 8k/16k/32k 2274/2152/1965): MOE_ROUTE_GEMM 1960/2161; + MOE_F16_CHAIN 2057/2286 (8k/16k/32k 2384/2319/2156); + QKVZ_SPLIT 2101/2342. pf2k profile: route 21.8 -> 11.4 + 1.7 us/token, expert down 54.5 -> 45.2, combine 21.5 -> 10.8, row_scale_tiles 7.1 -> 0, split_qkv_gate 14.4 -> 0 (m256 epochs)."
+  },
+  {
+   "when": {},
+   "set": {
+    "prefill.gemm.m256_f16o": true
+   },
+   "evidence": "Shared-expert swiglu m256 stores f16 (Qwen3.8-27B's PR 1321 rule); part of the s2 stack below."
+  },
+  {
+   "when": {
+    "devices": [
+     "rdna3"
+    ]
+   },
+   "set": {
+    "prefill.gemm.m256_g32": true,
+    "hybrid.gdn.chunk11": true,
+    "hybrid.gdn.chunk11_cn": 16,
+    "hybrid.gdn.chunk11_opt": "kbo",
+    "prefill.attn.flash2_kt256": 16
+   },
+   "evidence": "qwen4-35b-gen lane, local Strix Halo seed-7 perf.py: the qz build + these + m256_f16o (s2): prefill 1k/2k/8k/16k/32k 2101/2342/-/-/- -> 2143/2407/2631/2455/2275, decode 67.4, decode_32k 61.7 (live card same day 2050/2224/2630/2399/2100). Not set: hybrid.gdn.chunk11_fuse/_gate + skip_long + prefill.gdn.o16 (prefill 2182/2475/2685/2437/2190 but decode_2k 54 and decode_32k 36: decode after a long prompt collapses with the fused GDN path on this model); prefill.gdn.ab_wmma (gen_gdn_ab asserts on 32 value heads)."
   }
  ]
 }
