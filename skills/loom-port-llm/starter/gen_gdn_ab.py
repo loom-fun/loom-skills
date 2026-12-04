@@ -270,4 +270,26 @@ def fuse(text):
     anchor = re.search(r"(?m)^  %gemm = index\.cmp uge, %t, %c64 : index\n", body)
     assert anchor, "ab: %gemm"
     body = body[:anchor.end()] + "  %ab_ngemm = index.cmp ult, %t, %c64 : index\n" + body[anchor.end():]
+    body = _pad_rows(body)
     return text[:a] + body + text[b:], n
+
+
+_TP_SIZED = ("scale_size", "h16_size", "galpha_size", "gbeta_size")   # the buffers the kernel reads / writes: %s_h, %h16, %galpha, %gbeta
+
+
+def _pad_rows(body):
+    """The kernel runs whole 64-row tiles (rows = %tp, the token count padded to 64). A drafting program has %tp and padded scratch
+    (gen_draft.small_gemm); a no-draft @llm_advance has neither: define %tp after %t and size the kernel's four buffers for %tp rows
+    (the padded rows are never read; the largest epoch, the prefill chunk, is already a multiple of 64)."""
+    if re.search(r"(?m)^  %tp = ", body):
+        return body
+    t_def = "  %t = config.get @llm.tokens : index\n"
+    assert t_def in body, "ab: %t"
+    body = body.replace(t_def, t_def + "  %c63_tp = index.constant 63 : index\n  %c64_tp = index.constant 64 : index\n"
+                        "  %tp_a = index.add %t, %c63_tp : index\n  %tp_b = index.div %tp_a, %c64_tp : index\n"
+                        "  %tp = index.mul %tp_b, %c64_tp : index\n", 1)
+    for s in _TP_SIZED:
+        old = re.compile(r"(?m)^(  %" + s + r" = index\.scale )%t, ")
+        assert old.search(body), f"ab: %{s}"
+        body = old.sub(r"\g<1>%tp, ", body, count=1)
+    return body
