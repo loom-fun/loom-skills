@@ -47,7 +47,10 @@ Drafted packages: advance (undrafted) epochs export; verify, warm and propose st
 The hand-written qwen4exp template (`starter/qwen4exp`) carries the same switches and layout with its own kernel
 (`head.loom` `@g_logits_export`): the BF16 head row widened to f32 (vocab 248,320 padded, ids >= 248,077 are `-3e38`),
 slot = the span's policy index, only a span's first selected row, `@flash_next_output_head` of the advance epochs only (verify
-passes `false`). Its request binding accepts the embed layer's 16-byte sampling record (the seed stays the row's) as well as the
+passes `false`). A drafted package (MTP) verifies every epoch and records no ordinary target, so under `llm.logits` preparation
+also records the ordinary target stages and an epoch that verifies nothing (the embed layer's undrafted logit rows) runs there
+(`prepare.loom` `flash_next_feedback_bank`; such an epoch skips the predictor's catch-up, so a logits load drafts from a colder
+predictor afterwards). Default packages record and run exactly what they did. Its request binding accepts the embed layer's 16-byte sampling record (the seed stays the row's) as well as the
 24-byte one. The agent gate's two-sided near-tie rule reads this row (loom-benchmark SKILL.md, `loom_logits.py`).
 
 ## Exercise it without Gufo
