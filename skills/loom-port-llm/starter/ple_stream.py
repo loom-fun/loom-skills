@@ -1,5 +1,5 @@
 """Experimental (PLE_STREAM=1): read Gemma-3n/4 per-layer-embedding rows from the checkpoint file each epoch
-instead of binding the resident per_layer_token_embd table (hrx-loom >= 0.3.0: parameters.file +
+instead of binding the resident per_layer_token_embd table (hrx-loom >= 0.3: parameters.file +
 experimental.hal.file read_indirect).
 
 Per epoch the controller runs a small request stage (one 64-byte linear HAL file record per token slot: the
@@ -19,9 +19,7 @@ import re
 import sys
 from pathlib import Path
 
-# parameters.file, experimental.hal.file, prepare.host_storage, runner.fence/join and ptr<@HalBuffer>: hrx-loom 0.3.0 (build.py stamps this pin).
-SDK_PIN = {"hrx_loom": "0.3.0", "source": "pypi", "hrx_system_sha": "e2c41a720363911c04606ce0f4417e2d55630352",
-           "wheel_sha256": "6252bb0df262351175bdb2c4aaca22ffa63d80d791659aa4d2fa5c92a0af426f"}
+# parameters.file, experimental.hal.file, prepare.host_storage, runner.fence/join and ptr<@HalBuffer>: hrx-loom >= 0.3.
 
 # Control state: the generated header is [0, 2048) (its layout differs by drafter: gated verify, DFlash ...), then 32-byte
 # sampling records per row. The header grows to HEADER bytes; [2048, HEADER) belongs to this transform only.

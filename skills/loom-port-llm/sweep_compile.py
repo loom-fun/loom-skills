@@ -193,6 +193,7 @@ def build(slug, pkgdir, work, extra=()):
             return False, "apply_example: " + out[-300:], None
     else:
         shutil.copytree(STARTER, kit)
+        sh([sys.executable, f"{kit}/kit_source.py", "write", kit, "--skills-dir", HERE], work)   # KIT_SOURCE: where loom-setup/sdk.json is
     py = sys.executable
     fresh = os.path.join(work, "fresh.json")
     if st:   # header and small files by HTTP range reads of the pinned revision (no weights); weights_bytes comes from the header sizes

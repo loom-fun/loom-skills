@@ -35,7 +35,8 @@ use_root() {   # the Loom install (SDK venv + tools venv) every later stage uses
   root=$1; bin=$root/.tools/bin; [ -d "$bin" ] || bin=$root/.tools/Scripts
   T=$bin/python; venv=$root/.venv; hf=$venv/bin/hf; [ -x "$hf" ] || hf=$venv/Scripts/hf
 }
-use_root "${LOOM_ROOT:-$HOME/loom}"
+r=$("$S/ensure_sdk.sh" "${LOOM_ROOT:-$HOME/loom}" "$S/../sdk.json") || { echo "STOP: the SDK in loom-setup/sdk.json is not installed"; exit 4; }
+use_root "$r"
 export LOOM_SERVE_STATE=$work/state PYTHONDONTWRITEBYTECODE=1
 repo=${spec%%:*}; file=""; [ "$spec" != "$repo" ] && file=${spec#*:}
 cd "$work"
@@ -47,7 +48,7 @@ if [ -n "${CATALOG:-}" ] && [ "${FROM:-}" != build ]; then
   if [ -d "$here/reference/${CATALOG%-example}-example" ]; then "$here/reference/apply_example.sh" "$CATALOG" "$work/kit" | tail -1
   else
     "$here/reference/apply_example.sh" starter "$work/kit" | tail -1 && mkdir -p kit/catalog && cp -r "$CATALOG/." kit/catalog/ \
-      && python3 kit/kit_source.py write kit --skills-dir "$here/.." 2>/dev/null
+      && python3 kit/kit_source.py write kit --skills-dir "$here"
   fi
   K=$work/kit; export LOOM_KIT=$K
 fi
@@ -57,7 +58,8 @@ if [ -n "$catalog" ]; then
   IFS='|' read -r crepo crev cfile ctok cextra < <(python3 -I "$K/catalog.py" source "$catalog")
   [ "$repo" != catalog ] || repo=$crepo
   [ -n "$file" ] || file=$cfile
-  use_root "$("$S/ensure_sdk.sh" "$root" "$catalog/catalog.json")" || { echo "STOP: the catalog package's SDK is not installed"; exit 4; }
+  r=$("$S/ensure_sdk.sh" "$root" "$catalog/catalog.json") || { echo "STOP: the catalog package's SDK is not installed"; exit 4; }
+  use_root "$r"
 fi
 echo "$root" > loom_root
 ref=off; refpick=""   # 1b sets them (FROM=build keeps the reference cfg.json already records)
@@ -277,11 +279,12 @@ EOF
 fi
 
 fi  # FROM=build
-# A family generator's package runs on the SDK its templates are written for (gen_qwen4exp.SDK)
+# A family generator's package runs on the SDK it pins (gen_qwen4exp.py pin: loom-setup/sdk.json)
 [ -n "${family:-}" ] || family=$("$T" -I "$K/qwen4exp/gen_qwen4exp.py" arch "$gguf" 2>/dev/null)
 if [ -n "$family" ]; then
-  "$T" -I "$K/qwen4exp/gen_qwen4exp.py" pin family_sdk.json && use_root "$("$S/ensure_sdk.sh" "$root" family_sdk.json)" \
+  "$T" -I "$K/qwen4exp/gen_qwen4exp.py" pin family_sdk.json && r=$("$S/ensure_sdk.sh" "$root" family_sdk.json) \
     || { echo "STOP: the $family templates' SDK is not installed"; exit 4; }
+  use_root "$r"
   echo "$root" > loom_root
 fi
 

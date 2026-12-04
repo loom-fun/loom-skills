@@ -58,7 +58,8 @@ class SdkPinTests(unittest.TestCase):
         self.install(hrx_loom="0.2.0", source="pypi", wheel_sha256="5f" * 32)
         self.assertEqual(run("matches", str(self.root), str(self.cfg)).returncode, 0)
         self.install(hrx_loom="0.2.0", source="pypi", wheel_sha256="cd" * 32)
-        self.assertNotEqual(run("matches", str(self.root), str(self.cfg)).returncode, 0)
+        if os.name != "nt":   # pins record the Linux wheel: Windows matches on version + source
+            self.assertNotEqual(run("matches", str(self.root), str(self.cfg)).returncode, 0)
         self.install(hrx_loom="0.2.0rc1", source="release", wheel_sha256="5f" * 32)   # a pre-release is not 0.2.0 (version+source compared when the pin has no hash)
         self.cfg.write_text(json.dumps({"sdk": {"hrx_loom": "0.2.0", "source": "pypi"}}))
         self.assertNotEqual(run("matches", str(self.root), str(self.cfg)).returncode, 0)
@@ -66,7 +67,8 @@ class SdkPinTests(unittest.TestCase):
     def test_release_pin_matches(self):
         self.cfg.write_text(json.dumps({"sdk": RELEASE}))
         self.install(hrx_loom="0.2.0rc1", source="release", wheel_sha256="cd" * 32)
-        self.assertNotEqual(run("matches", str(self.root), str(self.cfg)).returncode, 0)
+        if os.name != "nt":   # pins record the Linux wheel: Windows matches on version + source
+            self.assertNotEqual(run("matches", str(self.root), str(self.cfg)).returncode, 0)
         self.install(hrx_loom="0.2.0rc1", source="release", wheel_sha256="ef" * 32)
         self.assertEqual(run("matches", str(self.root), str(self.cfg)).returncode, 0)
         self.cfg.write_text(json.dumps({"sdk": {"hrx_loom": "0.2.0rc1", "source": "release"}}))   # no hash: version + source
