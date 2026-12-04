@@ -1,7 +1,7 @@
 {
- "_comment": "exp: text-model optimization lane, round 1: baseline per-kernel profile (port_ab.sh).",
+ "_comment": "exp: text-model optimization lane, round 2: F16-native GEMM, catalog fusions, chunked GDN, prefill chunk (port_ab.sh).",
  "jobs": [
   {"name": "mcv47-r1", "spec": "openbmb/MiniCPM-V-4.7-1B-gguf:MiniCPM-V-4_7-1B-F16.gguf", "reference": "auto", "model_id": "openbmb/MiniCPM-V-4.7-1B",
-   "env": {"PORT_AB": ".github/devlab/ab/mcv47_r1.json", "PORT_AB_ONLY": "1"}}
+   "env": {"PORT_AB": ".github/devlab/ab/mcv47_r2.json", "PORT_AB_ONLY": "1"}}
  ]
 }
