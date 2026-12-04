@@ -1,0 +1,2 @@
+{"variants": [{"name": "base", "build": {}}],
+ "steps": ["profile:base:pf2k,pf8k,dec,dec32k", "perf:base", "c4:base"]}
