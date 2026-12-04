@@ -1,47 +1,93 @@
 {
- "_comment": "R9700 per-model measurement (r9700_jobs.py): one job per model on one R9700 runner; loom-fun-staging card, llama.cpp ROCm b1375 + Vulkan b12211 with the matched drafting, reduced-context models served at served_context. Does not fit: none",
- "runner": "r9700",
- "memory_bytes": 34000000000,
- "llama_spec": "matched",
+ "_comment": "exp (do not merge): decode lane r2 round 1: drafted-decode profile of the card, depth sweep, c4 occupancy gate off",
+ "card": "loom-fun/openbmb-MiniCPM-V-4.7-1B-F16-loom@5f4e8ff65ee5a869e69b56d6cb303036216d2d47",
+ "memory_bytes": 21000000000,
+ "kit": null,
+ "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "unsloth-qwen3-0-6b-loom",
-   "card": "loom-fun/unsloth-Qwen3-0.6B-loom",
-   "kit": null,
-   "llamacpp": "b1375",
-   "llamacpp_vulkan": "b12211",
-   "memory_bytes_r9700": 17000000000,
+   "name": "mcv47dec-r1",
+   "repeat_rows": 3,
    "variants": [
     {
-     "name": "card",
-     "build": {}
+     "name": "card"
     },
     {
-     "name": "nodraft",
+     "name": "d3",
      "build": {},
-     "execution": {
-      "draft_depth": 0
-     }
+     "build_args": [
+      "--draft",
+      "dflash",
+      "--drafter",
+      "{hf:openbmb/MiniCPM-V-4.7-1B-gguf/dspark-MiniCPM-V-4_7-1B-F16.gguf}",
+      "--draft-depth",
+      "3"
+     ]
+    },
+    {
+     "name": "d4",
+     "build": {},
+     "build_args": [
+      "--draft",
+      "dflash",
+      "--drafter",
+      "{hf:openbmb/MiniCPM-V-4.7-1B-gguf/dspark-MiniCPM-V-4_7-1B-F16.gguf}",
+      "--draft-depth",
+      "4"
+     ]
+    },
+    {
+     "name": "occ0",
+     "build": {
+      "SPEC_OCC_MIN": "0"
+     },
+     "build_args": [
+      "--draft",
+      "dflash",
+      "--drafter",
+      "{hf:openbmb/MiniCPM-V-4.7-1B-gguf/dspark-MiniCPM-V-4_7-1B-F16.gguf}",
+      "--draft-depth",
+      "2"
+     ]
+    },
+    {
+     "name": "occ0d1",
+     "build": {
+      "SPEC_OCC_MIN": "0"
+     },
+     "build_args": [
+      "--draft",
+      "dflash",
+      "--drafter",
+      "{hf:openbmb/MiniCPM-V-4.7-1B-gguf/dspark-MiniCPM-V-4_7-1B-F16.gguf}",
+      "--draft-depth",
+      "1"
+     ]
     }
    ],
    "steps": [
-    "func:card",
-    "ktest:card",
-    "gates:card:dev",
-    "perf:card:3",
-    "perf:card:3:long",
-    "c4:nodraft",
-    "llama@rocm.np1:3",
-    "llama@rocm.np1:3:long",
-    "llamac4@rocm.nodraft",
-    "llama@vulkan.np1:3",
-    "llama@vulkan.np1:3:long",
-    "llamac4@vulkan.perslot.nodraft"
+    "profile:card:dec,dec2k",
+    "perf:card:1",
+    "perf:d3:1",
+    "perf:d4:1",
+    "perf:d4:1",
+    "perf:d3:1",
+    "perf:card:1",
+    "perf:card:1",
+    "perf:d3:1",
+    "perf:d4:1",
+    "perf:d4:1",
+    "perf:d3:1",
+    "perf:card:1",
+    "c4:card",
+    "c4:occ0",
+    "c4:occ0d1",
+    "c4:occ0d1",
+    "c4:occ0",
+    "c4:card",
+    "perf:card:1:long",
+    "perf:d3:1:long"
    ]
   }
- ],
- "card": "loom-fun/unsloth-Qwen3-0.6B-loom",
- "kit": null,
- "llamacpp": "b1375",
- "llamacpp_vulkan": "b12211"
+ ]
 }
