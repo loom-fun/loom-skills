@@ -2758,9 +2758,9 @@ def _phead_params():
 
 
 # a Q6_K head (GGUF) or a BF16 head (safetensors, prep_weights "bf16r"); the package's llm.loom says whether the copy exists
-_PH = _phead_params() if ((HEAD_Q8 and HEAD_FMT == "q6_k" and H % 256 == 0 or ACT_Q8 and HEAD_FMT == "bf16" and H % 32 == 0)
+_PH = _phead_params() if ((HEAD_Q8 and HEAD_FMT == "q6_k" and H % 256 == 0 or ACT_Q8 and HEAD_FMT in ("bf16", "f16") and H % 32 == 0)
                           and (cfg.get("mtp") or cfg.get("drafter"))) else None
-PSRC = "bf16r" if HEAD_FMT == "bf16" else "q6_k"
+PSRC = {"bf16": "bf16r", "f16": "f16r"}.get(HEAD_FMT, "q6_k")   # f16r: an F16 GGUF head's rows (the DSpark proposals)
 if _PH:
     split_rows, shift, SAME = _PH                        # SAME: the copy keeps the Q6_K rows (PROPOSE_HEAD=q6_k), else Q4_0
     PSUF = "_pq6" if SAME else "_p40"
@@ -2792,7 +2792,7 @@ if _PH:
     unit = 256 if SAME else 32
     mt, ht, w4t = f"tensor<{hm.size}xi32>", f"tensor<{S}x{H}xf32>", f"tensor<{nb * (210 if SAME else 18)}xi8>"
     tol = (2.0e-3 if SAME else 3.0e-2) * float(np.abs(lp).max())
-    skip_blocks = base_tok * H * 2 if PSRC == "bf16r" else (base_tok - split_rows) * H // unit   # bf16r: the tail range's byte origin in the one buffer
+    skip_blocks = base_tok * H * 2 if PSRC in ("bf16r", "f16r") else (base_tok - split_rows) * H // unit   # bf16r / f16r: the tail range's byte origin in the one buffer
     def prl(k, tag):
         return (f"  %p{tag} = check.generate.fill value(0) : tensor<{S * CHp * 2}xi32>\n  %l{tag} = check.generate.fill value(0.0) : tensor<{S * CHP}xf32>\n"
                 f"  kernel.launch @{k}[%spans](%spans, %t, %meta, %hq, %w4, %p{tag}, %l{tag}) : [index](index, index, {mt}, tensor<{S}x{2 * H}xi8>, {w4t}, tensor<{S * CHp * 2}xi32>, tensor<{S * CHP}xf32>)\n")
@@ -3140,7 +3140,9 @@ def dspark_markov_case():
     vocabulary: 3 block slots (2 live), depth 3, random head logits and random Markov matrices in the format the
     proposals read (Q8_0 after the load-time preparation, else as stored). Step j of block b proposes
     argmax_v logits[b*depth+j][v] + w2[v] . w1[prev] (+ bias), prev = the anchor, then the previous draft; the dead slot's
-    proposals keep the sentinel. Winners are kept clear of near-ties (an exact id comparison)."""
+    proposals keep the sentinel. Winners are kept clear of near-ties (an exact id comparison). With a reduced proposal
+    vocabulary (PROPOSE_HEAD_ROWS: the package's g_head_select_p split / shift, _PH) the logits are over the copy's rows and
+    row r scores token r (r < split) or r + shift."""
     dg = (cfg.get("drafter") or {}).get("gguf")
     if (cfg.get("drafter") or {}).get("kind") not in ("dflash", None) or not dg or not os.path.exists(dg):
         return
@@ -3173,6 +3175,12 @@ def dspark_markov_case():
     w2r, w2 = mat(DTm["markov_w2.weight"]["type"])
     bias = (rng.standard_normal(Vv) * 0.5).astype(np.float32) if F["markov"]["bias"] else None
     logits = (rng.standard_normal((row_cap, CHm * 128)) * 2.0).astype(np.float32)
+    rowtok = np.arange(Vv)
+    if _PH:   # the reduced rows: [0, split) + the added tokens [split + shift, V)
+        rowtok = np.concatenate([np.arange(_PH[0]), np.arange(_PH[0] + _PH[1], Vv)])
+        CHm = (len(rowtok) + 127) // 128
+        logits = np.ascontiguousarray(logits[:, :CHm * 128])   # the same draws: later cases keep their inputs
+    RVm = len(rowtok)
     dids = rng.integers(0, Vv, blocks * bs).astype(np.int32)
     draft = np.zeros(4 + 9 * blocks, np.int32); draft[0] = live
     prop = np.full(row_cap, -7, np.int32)
@@ -3180,11 +3188,11 @@ def dspark_markov_case():
         prev = int(dids[b * bs])
         for j in range(depth):
             r = b * depth + j
-            s = logits[r, :Vv].astype(np.float64) + w2 @ w1[prev] + (bias.astype(np.float64) if bias is not None else 0)
+            s = logits[r, :RVm].astype(np.float64) + w2[rowtok] @ w1[prev] + (bias[rowtok].astype(np.float64) if bias is not None else 0)
             win = int(np.argmax(s)); second = np.partition(s, -2)[-2]
             if s[win] - second < 0.05:   # keep the winner clear of float reassociation
                 logits[r, win] += np.float32(0.1)
-            prop[r] = win; prev = win
+            prop[r] = rowtok[win]; prev = int(rowtok[win])
     tag = "dsp_markov"
     for nm, a in [("logits", logits), ("dids", dids), ("draft", draft), ("w1", w1r), ("w2", w2r), ("prop", prop)] + ([("bias", bias)] if bias is not None else []):
         save(f"{tag}_{nm}", a)
