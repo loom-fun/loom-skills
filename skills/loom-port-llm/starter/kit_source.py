@@ -83,6 +83,16 @@ def sdk_pin(kit=HERE):
         return json.load(f)["sdk"]
 
 
+def sdk_tools(kit=HERE):
+    """loom-setup/scripts/sdk_pin.py of that same skills tree (sdk_at_least ...)."""
+    src = os.path.join(kit, "KIT_SOURCE")
+    ks = json.load(open(src, encoding="utf-8")) if os.path.isfile(src) else {"skills_root": os.path.join(kit, "..", "..")}
+    sdk_pin(kit)   # the same lookup; exits loudly when it fails
+    sys.path.insert(0, os.path.join(ks.get("skills_root") or os.path.dirname(ks["kb_root"]), "loom-setup", "scripts"))
+    import sdk_pin as tools
+    return tools
+
+
 def generator_stamp(kit=HERE):
     src = os.path.join(kit, "KIT_SOURCE")
     if os.path.isfile(src):
