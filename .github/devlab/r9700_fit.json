@@ -679,13 +679,6 @@
   "mem": 33800000000,
   "need": 38405580032,
   "verdict": "fits (reduced ctx)",
-  "n_exp": 256,
-  "ctx_cap": 32768,
-  "r9700_execution": {
-   "context_capacity": 32768,
-   "prefill_capacity": 2048,
-   "rows": 2,
-   "draft_depth": 3
-  }
+  "n_exp": 256
  }
 ]
