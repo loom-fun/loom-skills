@@ -15,13 +15,66 @@ import gen_gemm
 
 
 def spec():
-    """GEMM_F16_M256 = 'k32', 'k64', 'k32n64' ... ('' = off): (ks, tn_store) or None."""
+    """GEMM_F16_M256 = 'k32', 'k64', 'k32n64' ..., 'es' ('' = off): (ks, tn_store, es) or None. ks 0 = gemm_big256's own loop."""
     v = os.environ.get("GEMM_F16_M256", "").strip().lower()
     if v in ("", "0", "off", "false", "no"):
         return None
-    m = re.fullmatch(r"k(32|64)(?:n(64|128))?", v)
-    assert m, f"GEMM_F16_M256={v}: expected k32 | k64 [n64 | n128]"
-    return int(m.group(1)), int(m.group(2) or 128)
+    m = re.fullmatch(r"(?:k(32|64)(?:n(64|128))?)?(es)?", v)
+    assert m and v, f"GEMM_F16_M256={v}: expected [k32 | k64 [n64 | n128]] [es]"
+    return int(m.group(1) or 0), int(m.group(2) or 128), bool(m.group(3))
+
+
+def variant(mode):
+    """The gfx11 kernel text of GEMM_F16_M256 for MODE (None: the default kernel)."""
+    ks, tn, es = spec()
+    assert not (es and ks == 32), "es stages the output in the 64-K activation stage"
+    if ks:
+        t = gemm_f16_m256(mode, ks, tn)
+    elif es and mode == "store":
+        t = gen_gemm.gemm_big256("f16", mode, g32=False, a32_=False)
+    else:
+        return None
+    return staged_epilogue(t) if es and mode == "store" else t
+
+
+def staged_epilogue(t):
+    """es: the f32 store epilogue through LDS. Each wave writes one 16-row fragment row of its 64 x (16 cfr) block into its own
+    LDS slice (fragment layout), then reads it back as row segments and stores 16 bytes per lane (two whole 256-byte row
+    segments per wave instruction) instead of 4-byte fragment stores (128 per lane). Same values."""
+    m = re.search(r"%wave_cols = index\.constant (\d+) : index", t)
+    wc = int(m.group(1))
+    tn = int(re.search(r"view<256x(\d+)xf32, %y_layout>", t).group(1))
+    cfr = wc // 16
+    a = t.index("  %oc00_c = index.constant 0 : index\n")
+    b = t.rindex("  kernel.return\n}")
+    body = t[a:b]
+    assert "vector.fragment.store<result>" in body and "%old" not in body, "store epilogue expected"
+    keep = [l for l in body.split("\n") if "vector.fragment.store<result>" not in l]
+    W = wc + 4                          # padded LDS row (floats)
+    seg = wc // 16                      # floats per lane: 16 lanes cover a row of the wave block
+    L = ["\n".join(keep).rstrip("\n"),
+         "  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)",
+         f"""  %es_wbytes = index.constant {16 * W * 4} : offset
+  %es_woff = index.scale %bounded_subgroup, %es_wbytes : index, offset -> offset
+  %es_view = buffer.view %x_stage[%es_woff] : buffer -> view<16x{W}xf32>
+  %es_half = index.div %lane, %c16 : index
+  %es_seg = index.constant {seg} : index
+  %es_lc = index.mul %lane_row, %es_seg : index
+  %es_col = index.add %wave_col, %es_lc : index"""]
+    rowv = ["%wave_row", "%wave_row1", "%wave_row2", "%wave_row3"]
+    for r in range(4):
+        for c in range(cfr):
+            L.append(f"  vector.fragment.store<result> %v{r}{c}, %es_view[%c0, %oc{r}{c}_c] shape [%c16, %c16] : vector<8xf32>, view<16x{W}xf32>")
+        L.append("  kernel.barrier<workgroup> scope(subgroup) ordering(acq_rel)")
+        for j in range(8):
+            L.append(f"""  %es_r{r}{j}_c = index.constant {2 * j} : index
+  %es_r{r}{j} = index.add %es_half, %es_r{r}{j}_c : index
+  %es_v{r}{j} = vector.load %es_view[%es_r{r}{j}, %es_lc] : view<16x{W}xf32> -> vector<{seg}xf32>
+  %es_g{r}{j} = index.add {rowv[r]}, %es_r{r}{j} : index
+  vector.store %es_v{r}{j}, %y_view[%es_g{r}{j}, %es_col] : vector<{seg}xf32>, view<256x{tn}xf32, %y_layout>""")
+        L.append("  kernel.barrier<workgroup> scope(subgroup) ordering(acq_rel)")
+    assert 8 * 16 * W * 4 <= 36864
+    return t[:a] + "\n".join(L) + "\n" + t[b:]
 
 
 def gemm_f16_m256(mode, ks=32, tn=128):
