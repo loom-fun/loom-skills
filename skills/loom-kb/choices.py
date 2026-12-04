@@ -855,6 +855,13 @@ CHOICE("memory.ple_stream", "bool", False, "PLE_STREAM", kernels=["g_ple_prep", 
            "slot, the controller reads the rows with parameters.file + experimental.hal.file read_indirect into a residual staging region "
            "and joins before the target stage. Saves the table's resident bytes (E2B 1.5, E4B 1.8, Bolt-E4B 2.8 GiB) for about 1-3 % "
            "decode and 1 % prefill. No effect on a config without ple.")
+CHOICE("hc.weights", "str", "q8_0", "HC_WEIGHTS", kits=None, kernels=["g_mv_*", "g_gemm_*"], rows=ROWS_ALL, from_pr="qwen4-35b-support",
+       doc="Hyper-connection models (cfg hc, qwen4exp): the format of the prepared mixer matrices (blk.L.hc_*_down / up, the output "
+           "and NextN head mixers), converted at load from the GGUF's BF16 (draft/prep_weights.hc_prep_entries). q8_0 or q4_0 (the "
+           "hand-built package's form; prefill.hc.fused_gemm needs it).")
+CHOICE("prefill.hc.fused_gemm", "bool", True, "HC_FUSED_GEMM", kernels=["g_hcks_*", "g_hcmx_*"], rows=ROWS_PREFILL, from_pr="qwen4-35b-support",
+       doc="Hyper-connection models with hc.weights q4_0, HC = 4 and whole tiles: the mixer's down projection and the stream "
+           "mixing run as fused m256 GEMMs (gen_hc_gemm.py) instead of the generic GEMM chain.")
 CHOICE("sampling.final_softcap", "bool", False, "FINAL_SOFTCAP", kernels=["g_head_select", "g_logits_export"], rows=[], from_pr="gemma-qat-clean",
        doc="The final logit softcap of a config that names it final_softcap (gemma4: 30) is applied where logit_softcap is: the top-64 sampling "
            "candidates (g_head_select) and the exported logits rows (g_logits_export) see cap * tanh(z / cap), as llama.cpp's gemma4 graph. "

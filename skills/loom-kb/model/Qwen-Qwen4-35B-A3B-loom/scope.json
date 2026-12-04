@@ -1,0 +1,43 @@
+{
+ "scope": "model/Qwen-Qwen4-35B-A3B-loom",
+ "match": {
+  "slug": [
+   "Qwen-Qwen4-35B-A3B-loom"
+  ]
+ },
+ "owner": "kb",
+ "choices": [
+  {
+   "when": {},
+   "set": {
+    "draft.propose.head_rows": 65536
+   },
+   "evidence": "Carried from the hand-built package published as loom-fun-staging/Qwen-Qwen4-35B-A3B-loom (generator dirty_choices draft.propose.head_rows, PROPOSE_HEAD_ROWS=65536 on both GPUs): MTP proposals read a Q4_0 copy of head rows [0, 65536) plus the 276 added-token rows (65812 rows, 76 MB per proposal round instead of the 417 MB Q6_K head); verification keeps the head. That card measured decode 77.0 tok/s (Strix Halo) and 166.25 (R9700) with it. Same value as the bartowski-Qwen3.8-27B-loom sweep's knee region (64k-80k rows)."
+  },
+  {
+   "when": {
+    "devices": [
+     "rdna3"
+    ]
+   },
+   "set": {
+    "moe.decode.rows_per_wg": 4
+   },
+   "evidence": "Carried from the hand-built package published as loom-fun-staging/Qwen-Qwen4-35B-A3B-loom (generator dirty_choices moe.decode.rows_per_wg, MOE_R=4 in its Strix Halo programs; its R9700 programs used the generator default 2 for this geometry). The Strix Halo programs of this package serve that GPU alone (the R9700 has its own program set, build.py OWN_R9700), so the rule is keyed on the rdna3 family."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "exec.context_capacity": 32768,
+    "exec.pool_capacity": 32768,
+    "exec.prefill_capacity": 2048,
+    "exec.rows": 2
+   },
+   "evidence": "The published card's chat-r9700 preset (32 GB): the n-gram embedding table (26.8 GiB) is streamed (build.py OWN_R9700, gen_ple.stream_package), so the weights, the 32768-token KV pool and two rows fit beside the row cache; the streamed layout stages at most 2048 tokens per epoch (gen_ple stage_tokens), so prefill_capacity is 2048."
+  }
+ ]
+}

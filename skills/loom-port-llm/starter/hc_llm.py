@@ -12,7 +12,7 @@ The head mixer has no inject ("ni") and writes the f32 streams (%x, the MTP draf
 
 Kernels: gen_hc.py (pointwise), gen_hc_gemm.py (fused prefill GEMMs, %huge epochs: rows a multiple of 256), gen_ple.py (n-gram
 per-layer embedding). Prepared weights (draft/prep_weights.hc_prep_entries): the BF16 down_inject / up / ssm_beta_alpha tensors
-become Q4_0 / F32 / Q8_0 copies at load.
+become copies at load: the mixers in the hc.weights format (HC_WEIGHTS, q8_0 or q4_0), the inject vectors and ssm_beta / alpha F32.
 
 `%hc_mm` in the emitted text is the epoch-shape condition of the mixers' GEMM path: gen_llm replaces it with %mm when the drafting
 programs define it (gen_draft.small_gemm), else %gemm.
@@ -42,9 +42,13 @@ class HC:
         g = cfg.get("gdn") or {}
         self.geo = dict(hidden=self.H, hc=self.HC, rank=self.R, eps=cfg["rms_eps"], ks=gen_hc_gemm.KS,
                         ssm_state=g.get("head_k", 128), ssm_groups=g.get("k_heads", 16), ssm_inner=g.get("inner", 4096))
+        # choice hc.weights (HC_WEIGHTS): the format of the prepared mixer matrices (down / up, from the GGUF's BF16). q8_0 (default)
+        # or q4_0 (the hand-built package's; the fused prefill GEMMs, gen_hc_gemm.py, exist for q4_0 only)
+        self.fmt = os.environ.get("HC_WEIGHTS", "q8_0")
+        assert self.fmt in ("q4_0", "q8_0"), f"HC_WEIGHTS={self.fmt}: q4_0 or q8_0"
         try:   # the fused prefill GEMMs need HC = 4 and whole tiles (gen_hc_gemm._check)
             gen_hc_gemm._check(self.geo)
-            self.fused = os.environ.get("HC_FUSED_GEMM", "1") != "0"
+            self.fused = os.environ.get("HC_FUSED_GEMM", "1") != "0" and self.fmt == "q4_0"
         except AssertionError:
             self.fused = False
         self.ggeo = dict(self.geo, prove_bounds=True)   # hrx-loom 0.3.0 compiles the k-split GEMM only with the extra assumes
@@ -56,16 +60,16 @@ class HC:
         T = {}
         for L in list(range(layers)) + list(mtp_layers):
             for p in ("attn", "ffn"):
-                T[f"blk.{L}.hc_{p}_down.weight"] = {"type": "q4_0", "shape": [W, R]}
+                T[f"blk.{L}.hc_{p}_down.weight"] = {"type": self.fmt, "shape": [W, R]}
                 T[f"blk.{L}.hc_{p}_inject.weight"] = {"type": "f32", "shape": [W, HC]}
-                T[f"blk.{L}.hc_{p}_up.weight"] = {"type": "q4_0", "shape": [R, W]}
+                T[f"blk.{L}.hc_{p}_up.weight"] = {"type": self.fmt, "shape": [R, W]}
             if L in recurrent:
-                T[f"blk.{L}.ssm_alpha.weight"] = {"type": "q8_0", "shape": [H, hv]}
-                T[f"blk.{L}.ssm_beta.weight"] = {"type": "q8_0", "shape": [H, hv]}
+                T[f"blk.{L}.ssm_alpha.weight"] = {"type": "f32", "shape": [H, hv]}   # the GGUF's BF16 values, exact
+                T[f"blk.{L}.ssm_beta.weight"] = {"type": "f32", "shape": [H, hv]}
         for io in ("down", "up"):
-            T[f"hc_out_{io}.weight"] = {"type": "q4_0", "shape": [W, R] if io == "down" else [R, W]}
+            T[f"hc_out_{io}.weight"] = {"type": self.fmt, "shape": [W, R] if io == "down" else [R, W]}
             for L in mtp_layers:
-                T[f"blk.{L}.nextn.hc_out_{io}.weight"] = {"type": "q4_0", "shape": [W, R] if io == "down" else [R, W]}
+                T[f"blk.{L}.nextn.hc_out_{io}.weight"] = {"type": self.fmt, "shape": [W, R] if io == "down" else [R, W]}
         return T
 
     def bytes_of(self, fmt, n):
@@ -113,7 +117,7 @@ class HC:
         res = "%x" if f32 else "%x16"
         H, W, R, HC = self.H, self.W, self.R, self.HC
         norm, down, up, inj = names
-        wb = self.bytes_of("q4_0", W * R)
+        wb = self.bytes_of(self.fmt, W * R)
         vn, vi = f"view<{W}xf32>", f"view<{W * HC}xf32>"
         T = [f"  // ---- {comment}\n" if comment else "",
              f'  %{tag}_norm = command.parameter %weights, "{norm}" : {vn}\n',
@@ -156,13 +160,13 @@ class HC:
                      f"  }} else {{\n    {pp('q8')}\n  }}\n")
         else:
             T.append(f"  scf.if %hc_mm {{\n    {pp('h16_live')}\n  }} else {{\n    {pp('q8')}\n  }}\n")
-        dn = (lin("q4_0", "%hn", "%s_hn", f"%{tag}_down", wb, "%hdr", "%nW", "%nRD", W) + "\n"
+        dn = (lin(self.fmt, "%hn", "%s_hn", f"%{tag}_down", wb, "%hdr", "%nW", "%nRD", W) + "\n"
               "  scf.if %hc_mm {\n    kernel.launch @g_hc_act[%t](%t, %hdr, %hd) : [index](index, buffer, buffer)\n  } else {\n"
               "    kernel.launch @g_hc_act_q8[%t](%t, %hdr, %hd, %hd16q) : [index](index, buffer, buffer, buffer)\n  }")
         rs = "kernel.launch @g_row_scale_f16[%t](%t, %nRP, %hd, %s_hd, %hd16) : [index](index, index, buffer, buffer, buffer)"
         mix_dec = ("kernel.launch @g_hc_mix[%t](%t, %hm, %hn, %h) : [index](index, buffer, buffer, buffer)" if head else
                    "kernel.launch @g_hc_mix_q8[%t](%t, %hm, %hn, %h, %h16q) : [index](index, buffer, buffer, buffer, buffer)")
-        upl = (lin("q4_0", "%hd", "%s_hd", f"%{tag}_up", wb, "%hm", "%nRP", "%nW", R) + "\n"
+        upl = (lin(self.fmt, "%hd", "%s_hd", f"%{tag}_up", wb, "%hm", "%nRP", "%nW", R) + "\n"
                "  scf.if %hc_mm {\n    kernel.launch @g_hc_mix_h16[%t](%t, %hm, %hn16, %h) : [index](index, buffer, buffer, buffer)\n"
                f"  }} else {{\n    {mix_dec}\n  }}")
         ind = lambda t: "\n".join(("  " + l) if l.strip() else l for l in t.split("\n"))
@@ -196,9 +200,11 @@ class HC:
         return self.mixer(f"{p}_{i}", (b + "norm.weight", b + "down.weight", b + "up.weight", b + "inject.weight"), pre, lin,
                           comment=f"layer {i} hyper-connection ({'attention' if part == 'attn' else 'FFN'})", f32=f32)
 
-    def ple(self, i, lin, fmt, size):
+    def ple(self, i, lin, fmt, size, stream=False):
         """Layer i's n-gram per-layer embedding (after the previous block's output joined the streams, g_hc_post_pin_x16):
-        emb -> key (HC*H) / value (H) projections -> gate / norm -> x_s += gv + silu(conv(gvn)) -> history commit (gen_ple.py)."""
+        emb -> key (HC*H) / value (H) projections -> gate / norm -> x_s += gv + silu(conv(gvn)) -> history commit (gen_ple.py).
+        stream: the table is never bound; the epoch's rows were read into the residual allocation %x by the controller before
+        this stage (cfg ple_ngram.stream, gen_ple.stream_commands), and g_ple_embed reads them from there."""
         H, W = self.H, self.W
         b = f"blk.{i}."
         tb = size("per_layer_token_embd.weight")
@@ -207,8 +213,8 @@ class HC:
         cw = size(b + "ple_conv1d.weight") // 4
         return (f"  // ---- layer {i} PLE (n-gram per-layer embedding)\n"
                 "  kernel.launch @g_hc_post_pin_x16[%t](%t, %y, %injB, %x16) : [index](index, buffer, buffer, buffer)\n"
-                f'  %ple_tbl_{i} = command.parameter %weights, "per_layer_token_embd.weight" : view<{tb}xi8>\n'
-                f'  %ple_kp_{i} = command.parameter %weights, "{kn}" : view<{size(kn)}xi8>\n'
+                + ("" if stream else f'  %ple_tbl_{i} = command.parameter %weights, "per_layer_token_embd.weight" : view<{tb}xi8>\n')
+                + f'  %ple_kp_{i} = command.parameter %weights, "{kn}" : view<{size(kn)}xi8>\n'
                 f'  %ple_vp_{i} = command.parameter %weights, "{vn}" : view<{size(vn)}xi8>\n'
                 f'  %ple_nk_{i} = command.parameter %weights, "{b}ple_norm_key.weight" : {vw}\n'
                 f'  %ple_nq_{i} = command.parameter %weights, "{b}ple_norm_query.weight" : {vw}\n'
@@ -216,8 +222,9 @@ class HC:
                 f'  %ple_cw_{i} = command.parameter %weights, "{b}ple_conv1d.weight" : view<{cw}xf32>\n'
                 f"  %ple_gv_{i} = buffer.alloca<global> align(256) %xw_size : buffer\n"
                 f"  %ple_gvn_{i} = buffer.alloca<global> align(256) %xw_size : buffer\n"
-                f"  kernel.launch @g_ple_embed[%t](%t, %spans, %metadata, %info, %origins, %arena, %tokens, %ple_tbl_{i}, %h) : [index](index, index, buffer, buffer, buffer, buffer, buffer, view<{tb}xi8>, buffer)\n"
-                "  scf.if %gemm {\n    kernel.launch @g_row_scale_f16[%t](%t, %nH, %h, %s_h, %h16) : [index](index, index, buffer, buffer, buffer)\n  }\n"
+                + ("  kernel.launch @g_ple_embed[%t](%t, %info, %x, %h) : [index](index, buffer, buffer, buffer)\n" if stream else
+                 f"  kernel.launch @g_ple_embed[%t](%t, %spans, %metadata, %info, %origins, %arena, %tokens, %ple_tbl_{i}, %h) : [index](index, index, buffer, buffer, buffer, buffer, buffer, view<{tb}xi8>, buffer)\n")
+                + "  scf.if %gemm {\n    kernel.launch @g_row_scale_f16[%t](%t, %nH, %h, %s_h, %h16) : [index](index, index, buffer, buffer, buffer)\n  }\n"
                 "  " + lin(fmt(kn), "%h", "%s_h", f"%ple_kp_{i}", size(kn), "%hn", "%nH", "%nW", H) + "\n"
                 "  " + lin(fmt(vn), "%h", "%s_h", f"%ple_vp_{i}", size(vn), "%y", "%nH", "%nH", H) + "\n"
                 f"  kernel.launch @g_ple_gate_norm_x16[%t](%t, %hn, %y, %x16, %ple_nk_{i}, %ple_nq_{i}, %ple_nc_{i}, %ple_gv_{i}, %ple_gvn_{i}) : [index](index, buffer, buffer, buffer, {vw}, {vw}, {vw}, buffer, buffer)\n"
