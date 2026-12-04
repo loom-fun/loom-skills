@@ -38,7 +38,7 @@ SKILLS = os.environ.get("LOOM_SKILLS") or os.path.join(STARTER, "..", "..")
 SETUP = os.path.join(SKILLS, "loom-setup", "scripts")
 BENCH = os.path.join(SKILLS, "loom-benchmark", "scripts")
 sys.path.insert(0, BENCH)
-from bench_common import DOC_SIZES, doc, long_prompt, server_draft_counters, stream  # noqa: E402
+from bench_common import DOC_SIZES, acceptance_between, doc, long_prompt, server_draft_counters, stream  # noqa: E402
 from shell_command import bash_script  # noqa: E402
 
 TOOLS = [{"type": "function", "function": {"name": "search", "description": "Search the web.",
@@ -92,6 +92,12 @@ CTX_GATE = int(os.environ.get("TUNE_CTX_MAX", "3500"))   # runtime-adaptive, so 
 RULE = os.environ.get("TUNE_REQUIRE_DRAFT", "0") == "1"
 
 
+# Accepted / proposed drafted tokens of the last measure() per server URL, over the single-stream WORK rows only (the
+# acceptance of the drafter itself): counted over every row, streams4 under the occupancy gate dominated the proposals
+# (the 1B DSpark card: 2-11 % over every row while its short rows gained up to 3x).
+ACCEPTANCE = {}
+
+
 def measure(url, model, chat, context=0, rows=1):
     """{row: decode tok/s} of the candidate being served: the WORK requests (work0..), the decode after a long
     document ("long": the decode_32k document if the context holds it, else the largest that fits) and, with a
@@ -107,11 +113,15 @@ def measure(url, model, chat, context=0, rows=1):
         prompt = long_prompt("decode_tps_32k", f"tune{time.time()}") if n >= 32000 else (
             "Write a long, detailed essay discussing this documentation.\n\n" + doc(n))
         work.append(("long", [{"role": "user", "content": prompt}], {}))
-    res = {}
+    res, c0 = {}, server_draft_counters(url)
     for name, messages, extra in work:
+        if name == "long":
+            ACCEPTANCE[url] = acceptance_between(c0, server_draft_counters(url))
         r = stream(url, model, messages, 128 if name == "long" else 256, extra={**off, **extra}, timeout=900)
         if r.get("decode_tps"):
             res[name] = r["decode_tps"]
+    if all(w[0] != "long" for w in work):
+        ACCEPTANCE[url] = acceptance_between(c0, server_draft_counters(url))
     c4 = measure_c4(url, model, chat, rows)
     if c4:
         res["streams4"] = c4
@@ -375,17 +385,17 @@ def main():
                 rows = measure(f"http://127.0.0.1:{port}", model_id, chat,
                                card["presets"]["chat"]["execution"].get("context_capacity") or 0, rows_n)
                 tps = single_rate(rows)
-                dc = server_draft_counters(f"http://127.0.0.1:{port}") if depth else {}   # cumulative over every row measured
             except Exception as e:  # noqa: BLE001  a failing candidate is reported and skipped
                 print(f"tune: {kind} depth {depth}: {e}", file=sys.stderr)
-                tps, rows, dc = 0.0, {}, {}
+                tps, rows = 0.0, {}
+            acc = ACCEPTANCE.pop(f"http://127.0.0.1:{port}", None) if depth else None
             subprocess.run(bash_script(os.path.join(SETUP, "stop.sh"), "tune"), env=env, capture_output=True)
             row = {"kind": "none" if depth == 0 else kind, "depth": depth, "decode_tps": round(tps, 2),
                    "rows": {k: round(v, 2) for k, v in rows.items()}, "seconds": round(time.time() - t0)}
             if llama_refs:
                 row["margin_llama"] = round(llama_margin(rows, llama_refs), 3)   # worst row relative to llama.cpp
-            if dc.get("draft_proposed_tokens"):   # accepted proposals / proposals over the candidate's whole measurement
-                row["acceptance"] = round(dc.get("draft_accepted_inputs", 0.0) / dc["draft_proposed_tokens"], 3)
+            if acc is not None:   # accepted / proposed tokens on the single-stream WORK rows
+                row["acceptance"] = acc
             if depth == 0:
                 base, base_rows = tps, rows
             else:
