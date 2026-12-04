@@ -1,38 +1,8 @@
 {
- "_comment": "Qwen4-35B-A3B card on Krishna's loom-fun cfafebd7 package, re-laid out (program/r9700) with hrx-loom pinned to 0.3.0: loom-fun-staging/Qwen-Qwen4-35B-A3B-loom @ 70bde7f4. llama.cpp ROCm b1397 + Vulkan b12973 measured in run 47272617823 and reused (rule 17: same GGUF, same builds). R9700 serves with --parameter_mode=file (the package streams its 14 GB Q5_0 PLE table). No ktest step: the package was built outside loom-skills",
+ "_comment": "Qwen4-35B-A3B card on Krishna's loom-fun cfafebd7 package, re-laid out (program/r9700) with hrx-loom pinned to 0.3.0: loom-fun-staging/Qwen-Qwen4-35B-A3B-loom @ 70bde7f4. llama.cpp ROCm b1397 + Vulkan b12973 measured in run 47272617823 and reused (rule 17: same GGUF, same builds). R9700 serves with --parameter_mode=file (the package streams its 14 GB Q5_0 PLE table). No ktest step: the package was built outside loom-skills R9700 re-run: served as the package's own quick start does (elastic --memory_bytes=33800000000, hrx-loom 0.3.0's default file parameter mode): with --pool_backing=fixed the drafting preset ran out of device memory at load (run 47332789738). Strix from run 47332789738",
  "memory_bytes": 72000000000,
  "llama_spec": "matched",
  "jobs": [
-  {
-   "runner": "strix",
-   "name": "qwen4-35b-a3b-strix",
-   "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom",
-   "kit": null,
-   "llamacpp": "b1397",
-   "llamacpp_vulkan": "b12973",
-   "memory_bytes": 72000000000,
-   "variants": [
-    {
-     "name": "card"
-    },
-    {
-     "name": "nodraft",
-     "execution": {
-      "draft_depth": 0
-     }
-    }
-   ],
-   "steps": [
-    "gates:card:full",
-    "perf:card:1",
-    "perf:card:1",
-    "perf:card:1",
-    "perf:card:1:long",
-    "perf:card:1:long",
-    "perf:card:1:long",
-    "c4:nodraft"
-   ]
-  },
   {
    "name": "qwen4-35b-a3b-r9700",
    "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom",
@@ -46,9 +16,7 @@
     {
      "name": "card",
      "context": 32768,
-     "serve_args": [
-      "--parameter_mode=file"
-     ]
+     "memory_bytes": 33800000000
     },
     {
      "name": "nodraft",
@@ -56,9 +24,7 @@
      "execution": {
       "draft_depth": 0
      },
-     "serve_args": [
-      "--parameter_mode=file"
-     ]
+     "memory_bytes": 33800000000
     }
    ],
    "steps": [
