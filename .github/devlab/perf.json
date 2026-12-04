@@ -1,16 +1,18 @@
 {
- "_comment": "Qwen4-35B-A3B card: one job per GPU on loom-fun-staging/Qwen-Qwen4-35B-A3B-loom. llama.cpp ROCm b1397 + Vulkan b12973 (first builds with upstream Qwen4 support, #33626) measured in run 47272617823 and reused (rule 17); Strix Loom perf from run 47283330303; this run: Strix gates, R9700 func + gates + Loom perf. No ktest step: the package was built outside loom-skills (no generated kernel tests)",
+ "_comment": "Qwen4-35B-A3B: the qwen4exp generator's package (variant gen: this branch's starter + KB, rebuilt from the live card's config) vs the live card loom-fun 901b9972 (variant card), ABBA perf rows and 4 streams without drafting on both GPUs; func, kernel tests and full gates on gen. R9700 variants elastic --memory_bytes=33800000000 (fixed backing runs out of device memory with drafting, run 47332789738).",
  "memory_bytes": 72000000000,
  "llama_spec": "matched",
+ "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@901b99729ca0e5fbd6dd159ee041a2f23206e9af",
+ "kit": null,
+ "llamacpp": "b1397",
+ "llamacpp_vulkan": "b12973",
  "jobs": [
   {
-   "runner": "strix",
-   "name": "qwen4-35b-a3b-strix",
-   "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom",
+   "name": "qwen4-35b-a3b-strix-ab",
+   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@901b99729ca0e5fbd6dd159ee041a2f23206e9af",
    "kit": null,
    "llamacpp": "b1397",
    "llamacpp_vulkan": "b12973",
-   "memory_bytes": 72000000000,
    "variants": [
     {
      "name": "card"
@@ -20,15 +22,51 @@
      "execution": {
       "draft_depth": 0
      }
+    },
+    {
+     "name": "gen",
+     "build": {},
+     "config": {
+      "arch": "qwen4exp"
+     }
+    },
+    {
+     "name": "gennd",
+     "build": {},
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "execution": {
+      "draft_depth": 0
+     }
     }
    ],
    "steps": [
-    "gates:card:full"
-   ]
+    "func:gen",
+    "ktest:gen",
+    "perf:card:1",
+    "perf:gen:1",
+    "perf:gen:1",
+    "perf:card:1",
+    "perf:card:1",
+    "perf:gen:1",
+    "perf:gen:1",
+    "perf:card:1",
+    "perf:card:1:long",
+    "perf:gen:1:long",
+    "perf:gen:1:long",
+    "perf:card:1:long",
+    "c4:nodraft",
+    "c4:gennd",
+    "c4:gennd",
+    "c4:nodraft",
+    "gates:gen:full"
+   ],
+   "runner": "strix"
   },
   {
-   "name": "qwen4-35b-a3b-r9700",
-   "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom",
+   "name": "qwen4-35b-a3b-r9700-ab",
+   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@901b99729ca0e5fbd6dd159ee041a2f23206e9af",
    "require_preset_r9700": true,
    "kit": null,
    "llamacpp": "b1397",
@@ -38,39 +76,62 @@
    "variants": [
     {
      "name": "card",
-     "context": 32768
+     "context": 32768,
+     "memory_bytes": 33800000000
     },
     {
      "name": "nodraft",
      "context": 32768,
      "execution": {
       "draft_depth": 0
-     }
+     },
+     "memory_bytes": 33800000000
+    },
+    {
+     "name": "gen",
+     "build": {},
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "context": 32768,
+     "memory_bytes": 33800000000
+    },
+    {
+     "name": "gennd",
+     "build": {},
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "context": 32768,
+     "execution": {
+      "draft_depth": 0
+     },
+     "memory_bytes": 33800000000
     }
    ],
    "steps": [
-    "func:card",
-    "gates:card:full",
+    "func:gen",
+    "ktest:gen",
+    "perf:card:1",
+    "perf:gen:1",
+    "perf:gen:1",
     "perf:card:1",
     "perf:card:1",
+    "perf:gen:1",
+    "perf:gen:1",
     "perf:card:1",
-    "perf:card:1",
-    "perf:card:1",
-    "perf:card:1",
     "perf:card:1:long",
+    "perf:gen:1:long",
+    "perf:gen:1:long",
     "perf:card:1:long",
-    "perf:card:1:long",
-    "perf:card:1:long",
-    "perf:card:1:long",
-    "perf:card:1:long",
-    "c4:nodraft"
+    "c4:nodraft",
+    "c4:gennd",
+    "c4:gennd",
+    "c4:nodraft",
+    "gates:gen:full"
    ],
    "runner": "r9700",
    "repeat_rows": 3
   }
- ],
- "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom",
- "kit": null,
- "llamacpp": "b1397",
- "llamacpp_vulkan": "b12973"
+ ]
 }
