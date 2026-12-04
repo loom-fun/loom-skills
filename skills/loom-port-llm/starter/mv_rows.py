@@ -150,6 +150,10 @@ def cat_fuse(text):
         consts = _cat_consts(cmd)
         chunks = re.split(r"(?=^  // ---- layer )", cmd, flags=re.M)
         for ci, ch in enumerate(chunks):
+            if not ch.startswith("  // ---- layer "):
+                # Only inside one layer's block: outside it (a command's preamble, a DSpark/DFlash drafter command without layer
+                # markers) same-input launches can belong to different layers whose input is rewritten in between.
+                continue
             groups = {}
             for m in CAT_LAUNCH.finditer(ch):
                 prev = ch[:m.start()].rstrip("\n").rsplit("\n", 1)[-1].strip()
