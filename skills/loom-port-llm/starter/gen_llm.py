@@ -2376,31 +2376,49 @@ def resid_epi(text):
     gemm = re.compile(r"^(?P<ind>\s*)kernel\.launch @g_gemm_(?P<fmt>\w+?)_store_m256\[(?P<g>[^\]]*)\]\((?P<args>.*), %y\) : (?P<ty>.*)$")
     normre = re.compile(r"^\s*kernel\.launch @g_post_add_norm_rs_live(?P<noh>_noh)?_lv\[%t\]\((?P<args>%t, %info, %y, [^)]*)\) : (?P<ty>.*)$")
     n, fmts, i = 0, set(), 0
-    last_gemm = None
+
+    def block_end(k):   # the line closing the block opened at line K (by braces: a misindented "} else {" is still an else)
+        depth = 0
+        for e in range(k, len(lines)):
+            t = lines[e].strip()
+            if t.startswith("}") and not t.endswith("{"):
+                depth -= 1
+            elif t.endswith("{") and not t.startswith("}"):
+                depth += 1
+            if depth == 0:
+                return e
+        raise AssertionError(f"resid_epi: unclosed block at {lines[k]!r}")
+
     while i < len(lines):
-        if gemm.match(lines[i]):
-            last_gemm = i
-        if lines[i] == "  scf.if %mm {" and last_gemm is not None:
-            # the block up to its closing "  }" at the same indentation (with an optional "  } else {" ... "  }")
-            j = lines.index("  }", i + 1)   # "  } else {" is not "  }"
-            blk = lines[i:j + 1]
-            ms = [normre.match(l) for l in blk]
-            ms = [m for m in ms if m]
-            if ms:
-                gemm_ms = [m for m in ms if m.group("noh")] if len(ms) > 1 else ms   # the noh_dead_h form: GEMM epochs take the noh launch
-                m = gemm_ms[0]
-                noh = bool(m.group("noh"))
-                g = gemm.match(lines[last_gemm])
-                fmts.add(g.group("fmt"))
-                lines[last_gemm] = f"{g.group('ind')}kernel.launch @g_gemm_{g.group('fmt')}_acc_m256[{g.group('g')}]({g.group('args')}, %x) : {g.group('ty')}"
-                name = f"g_add_norm_rs_live{'_noh' if noh else ''}_lv"
-                new = ["  scf.if %huge {", f"    kernel.launch @{name}[%t]({m.group('args')}) : {m.group('ty')}", "  } else {"] + ["  " + l for l in blk] + ["  }"]
-                lines[i:j + 1] = new
-                i += len(new)
-                last_gemm = None
-                n += 1
-                continue
-        i += 1
+        g = gemm.match(lines[i])
+        if not g:
+            i += 1
+            continue
+        # the norm must be the next block after the GEMM's top-level block (only %y-free plain lines and comments between): a GEMM whose %y
+        # feeds anything else first (a drafter-tapped layer's g_post_add_norm_lv under %gemm) keeps its store
+        s0 = max(k for k in range(i + 1) if re.match(r"^  \S", lines[k]))
+        j = block_end(s0) + 1 if lines[s0].endswith("{") else s0 + 1
+        while j < len(lines) and re.match(r"^  \S", lines[j]) and not lines[j].endswith("{") and "%y" not in lines[j]:
+            j += 1
+        if j >= len(lines) or lines[j] != "  scf.if %mm {":
+            i = j
+            continue
+        e = block_end(j)
+        blk = lines[j:e + 1]
+        ms = [m for m in (normre.match(l) for l in blk) if m]
+        if not ms:
+            i = j
+            continue
+        gemm_ms = [m for m in ms if m.group("noh")] if len(ms) > 1 else ms   # the noh_dead_h form: GEMM epochs take the noh launch
+        m = gemm_ms[0]
+        noh = bool(m.group("noh"))
+        fmts.add(g.group("fmt"))
+        lines[i] = f"{g.group('ind')}kernel.launch @g_gemm_{g.group('fmt')}_acc_m256[{g.group('g')}]({g.group('args')}, %x) : {g.group('ty')}"
+        name = f"g_add_norm_rs_live{'_noh' if noh else ''}_lv"
+        new = ["  scf.if %huge {", f"    kernel.launch @{name}[%t]({m.group('args')}) : {m.group('ty')}", "  } else {"] + ["  " + l for l in blk] + ["  }"]
+        lines[j:e + 1] = new
+        i = j + len(new)
+        n += 1
     return text[:a] + "\n".join(lines) + text[b:], n, fmts
 
 
