@@ -7021,6 +7021,12 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
         return text
 
     MODEL_PARTS.update(layer_text=layer_text, prologue="".join(L_[:-1]), attn_ordinal=attn_ordinal)  # [-1]: token info + embed
+    if PLE_NG:   # the n-gram history commit skips speculative spans; after acceptance it re-runs over the accepted rows (%replay).
+        # Its inputs (%tokens, %ple_gvn_i) are the verify pass's own and nothing later overwrites them: no capture buffers.
+        MODEL_PARTS.setdefault("replay", []).append(
+            {"name": "ple", "match": "  kernel.launch @g_ple_commit[%spans]", "buffers": [],
+             "replay": lambda k: (f"  kernel.launch @g_ple_commit[%spans](%t, %spans, %replay, %origins, %arena, %tokens, %ple_gvn_{sorted(PLE_NG['layers'])[k]})"
+                                  " : [index](index, index, buffer, buffer, buffer, buffer, buffer)\n")})
     for i in range(L):
         L_.append(layer_text(i))
     L_.append((HCW.head_mixer(lin) if HCW else "") + f"""

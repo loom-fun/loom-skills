@@ -243,7 +243,8 @@ def patch_storage(text, cfg, draft):
     """Draft allocations 6..10, the draft cache region and the draft page table."""
     H = cfg["hidden"]
     if draft["kind"] == "mtp":
-        pos_bytes, planes, rows_per_token, carry_stride = cfg["kv_heads"] * cfg["head_dim"] * 2, 2 * len(cfg["mtp"]["layers"]), 1, 4 * H
+        # hyper-connections (cfg["hc"]): the carried rows are the HC residual streams, HC * H per token
+        pos_bytes, planes, rows_per_token, carry_stride = cfg["kv_heads"] * cfg["head_dim"] * 2, 2 * len(cfg["mtp"]["layers"]), 1, 4 * H * int((cfg.get("hc") or {}).get("count", 1))
     elif draft["kind"] == "ngram":   # token history: one i32 per position, no carry
         pos_bytes, planes, rows_per_token, carry_stride = 4, 1, 1, 0
     elif draft["kind"] == "assist":  # the target's hidden per row (carry); a 4-byte placeholder draft plane
@@ -256,7 +257,7 @@ def patch_storage(text, cfg, draft):
                 "  %zero_flag = scalar.constant 0 : i64\n  %on = scalar.cmpi ne, %drafting, %zero_flag : i64\n")
     text = _sub(text, "  %residual_bytes = scalar.muli %span_capacity, %c4_i64 : i64\n",
                 f"""  // Final normalized hidden rows (the drafter's catch-up input) live in the residual allocation.
-  %hidden_row = scalar.constant {4 * H * rows_per_token} : i64
+  %hidden_row = scalar.constant {4 * H * rows_per_token * (int((cfg.get("hc") or {}).get("count", 1)) if draft["kind"] == "mtp" else 1)} : i64
   %carry_stride = scalar.constant {carry_stride} : i64
   %residual_bytes = scalar.muli %maximum, %hidden_row : i64
   %span_floor = scalar.muli %span_capacity, %c4_i64 : i64
