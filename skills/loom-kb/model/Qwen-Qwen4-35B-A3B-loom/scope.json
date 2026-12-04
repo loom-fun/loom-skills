@@ -35,7 +35,8 @@
     "exec.context_capacity": 32768,
     "exec.pool_capacity": 32768,
     "exec.prefill_capacity": 2048,
-    "exec.rows": 2
+    "exec.rows": 2,
+    "exec.draft_depth": 3
    },
    "evidence": "The published card's chat-r9700 preset (32 GB): the n-gram embedding table (26.8 GiB) is streamed (build.py OWN_R9700, gen_ple.stream_package), so the weights, the 32768-token KV pool and two rows fit beside the row cache; the streamed layout stages at most 2048 tokens per epoch (gen_ple stage_tokens), so prefill_capacity is 2048."
   }
