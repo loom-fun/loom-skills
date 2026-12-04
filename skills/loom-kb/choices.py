@@ -821,6 +821,11 @@ CHOICE("draft.verify.mm_from", "int", None, "SPEC_MM_FROM", dynamic=True,
 CHOICE("draft.verify.exact", "bool", False, "SPEC_EXACT", enc=("1", "0"),
        doc="Verify with the 4-token matvec at every width (decode's rounding) instead of the GEMM from 5 tokens.", **_SP)
 CHOICE("draft.warm.mm_from", "int", 5, "DRAFT_MM_FROM", doc="The drafter's catch-up program takes the GEMM from this many tokens.", **_SP)
+CHOICE("draft.warm.ctx_skip", "bool", False, "DRAFT_WARM_CTX_SKIP", kernels=[], rows=["decode_32k", "prefill_8k", "prefill_16k", "prefill_32k"],
+       from_pr="minicpmv47-dspark",
+       doc="With a context gate (ctx_max): an epoch whose spans all start at or past ctx_max runs no drafter catch-up (warm) stage "
+           "(draft/build_draft.py WARM_SKIP). Those positions are never drafted from again, so acceptance and output are unchanged; the "
+           "gated long-context decode epoch and prefill chunks past ctx_max lose one stage execution. Control glue only (control.loom).")
 CHOICE("draft.propose.head", "str", "q4_0", "PROPOSE_HEAD", doc="q4_0: the proposals' head pass reads a load-time Q4_0 copy of the "
        "target's head (off: the head itself; q6_k: with PROPOSE_HEAD_ROWS the subset's rows stay Q6_K).", **_SP)
 CHOICE("draft.propose.head_rows", "int", 0, "PROPOSE_HEAD_ROWS", kernels=["g_prep_*", "g_head_mv*_p40", "g_head_select_p"], rows=ROWS_DECODE + ROWS_STREAMS,

@@ -1,0 +1,22 @@
+{
+ "scope": "model/openbmb-MiniCPM-V-4.7-1B-F16-loom",
+ "match": {
+  "model_id": [
+   "openbmb/MiniCPM-V-4.7-1B"
+  ]
+ },
+ "owner": "kb",
+ "choices": [
+  {
+   "when": {
+    "facets": [
+     "drafted"
+    ]
+   },
+   "set": {
+    "draft.warm.ctx_skip": true
+   },
+   "evidence": "PENDING"
+  }
+ ]
+}
