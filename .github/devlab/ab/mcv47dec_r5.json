@@ -1,0 +1,66 @@
+{
+ "context": 40960,
+ "variants": [
+  {
+   "name": "node",
+   "build": {
+    "ATTN_GQA_FROM": "4096"
+   },
+   "build_args": [
+    "--prefill",
+    "2048",
+    "--pool",
+    "262144",
+    "--slug",
+    "openbmb-MiniCPM-V-4.7-1B-F16-loom"
+   ]
+  },
+  {
+   "name": "f2k",
+   "build": {
+    "ATTN_GQA_FROM": "2048"
+   },
+   "build_args": [
+    "--prefill",
+    "2048",
+    "--pool",
+    "262144",
+    "--slug",
+    "openbmb-MiniCPM-V-4.7-1B-F16-loom"
+   ]
+  },
+  {
+   "name": "f1k",
+   "build": {
+    "ATTN_GQA_FROM": "1024"
+   },
+   "build_args": [
+    "--prefill",
+    "2048",
+    "--pool",
+    "262144",
+    "--slug",
+    "openbmb-MiniCPM-V-4.7-1B-F16-loom"
+   ]
+  },
+  {
+   "name": "f512",
+   "build": {
+    "ATTN_GQA_FROM": "512"
+   },
+   "build_args": [
+    "--prefill",
+    "2048",
+    "--pool",
+    "262144",
+    "--slug",
+    "openbmb-MiniCPM-V-4.7-1B-F16-loom"
+   ]
+  }
+ ],
+ "steps": [
+  "ab:decode,decode_2k,decode_32k,c4:5",
+  "profile:f1k:dec2k",
+  "profile:node:dec2k"
+ ]
+}

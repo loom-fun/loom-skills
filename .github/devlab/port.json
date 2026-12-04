@@ -1,17 +1,18 @@
 {
- "_comment": "exp: decode optimization lane, round 4: the model node's decode settings as resolved from the knowledge base (no switches in the job env, so the port build and its kernel tests use the node) vs every new switch at its legacy value.",
+ "_comment": "exp: decode optimization lane, round 5: the model node's decode settings with the K/V-once body from fewer visible keys (the job env takes it from 1024 so the kernel tests cover that; every variant sets it).",
  "jobs": [
   {
-   "name": "mcv47dec-r4",
+   "name": "mcv47dec-r5",
    "spec": "openbmb/MiniCPM-V-4.7-1B-gguf:MiniCPM-V-4_7-1B-F16.gguf",
    "reference": "auto",
    "model_id": "openbmb/MiniCPM-V-4.7-1B",
    "env": {
-    "PORT_AB": ".github/devlab/ab/mcv47dec_r4.json",
+    "PORT_AB": ".github/devlab/ab/mcv47dec_r5.json",
     "PORT_AB_ONLY": "1",
     "KTEST_GEMM_ALL": "1",
     "SLUG": "openbmb-MiniCPM-V-4.7-1B-F16-loom",
-    "PREFILL_CAPACITY": "2048"
+    "PREFILL_CAPACITY": "2048",
+    "ATTN_GQA_FROM": "1024"
    }
   }
  ]
