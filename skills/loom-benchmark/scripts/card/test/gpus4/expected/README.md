@@ -190,7 +190,7 @@ The AMD Radeon gfx1201 16 GB class (RX 9070 XT, RX 9070) shares this section: it
 | image input | ? | not determined |
 | audio input / output | ? | not determined |
 | sampling | ✅ | `temperature`, `top_p`, `top_k`, `seed` |
-| context size | ✅ | 40,960 tokens per request; Radeon AI PRO R9700 up to 20,480 (its memory); Radeon gfx1201 16 GB up to 18,432 (its memory); Radeon 890M up to 16,384 (its memory) |
+| context size | ✅ | Strix Halo: 40,960 tokens per request<br>Radeon AI PRO R9700: 20,480 tokens per request (limited by its 32 GB of memory)<br>Radeon gfx1201 16 GB: 18,432 tokens per request (limited by its 16 GB of memory)<br>Radeon 890M: 16,384 tokens per request (limited by its memory) |
 | concurrency | ✅ | 4 concurrent requests |
 | max output tokens | ✅ | 4,096 (preset `max_tokens`) |
 
