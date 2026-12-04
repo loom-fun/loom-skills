@@ -4,17 +4,35 @@
  "jobs": [
   {
    "name": "ssot-build-0p6b",
-   "card": "loom-fun-staging/unsloth-Qwen3-0.6B-loom@416fc147ec934f99e680bdae4c66f780c7137acc",
+   "card": "loom-fun/unsloth-Qwen3-0.6B-loom",
    "kit": null,
-   "variants": [{"name": "build", "build": {}}],
-   "steps": ["func:build", "ktest:build"]
+   "variants": [
+    {
+     "name": "build",
+     "build": {}
+    }
+   ],
+   "steps": [
+    "func:build",
+    "ktest:build"
+   ],
+   "memory_bytes": 21000000000
   },
   {
    "name": "ssot-build-dflash-4b",
-   "card": "loom-fun-staging/ggml-org-Qwen3-4B-loom@2f36cf09a2576a806f243ce7005189f6b4e0cc99",
+   "card": "loom-fun/ggml-org-Qwen3-4B-loom",
    "kit": null,
-   "variants": [{"name": "build", "build": {}}],
-   "steps": ["func:build", "ktest:build"]
+   "variants": [
+    {
+     "name": "build",
+     "build": {}
+    }
+   ],
+   "steps": [
+    "func:build",
+    "ktest:build"
+   ],
+   "memory_bytes": 21000000000
   }
  ]
 }
