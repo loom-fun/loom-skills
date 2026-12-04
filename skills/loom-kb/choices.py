@@ -974,6 +974,10 @@ CHOICE("vision.r9700_set", "bool", False, "VISION_R9700_SET", kernels=["vision"]
            "tower in that set (program/r9700/vision_*, the projector in the chat-r9700 preset) instead of a text-only R9700 preset. "
            "Its memory must fit the device budget with drafting at the set's context. Qwen4-35B-A3B (DevLab R9700, memory_bytes 33.8e9, drafting): "
            "images pass at context 4096 (run 47357328610) but the server dies on the third image at context 32768 (run 47366803233): off.")
+CHOICE("vision.r9700_max_tokens", "int", 0, "VISION_R9700_MAX_TOKENS", kernels=["vision"], rows=[], from_pr="qwen4-35b-gen",
+       doc="With vision.r9700_set: the R9700 program set's image token budget (0: the projector family's maximum, 4096 for "
+           "qwen3vl_merger). A larger image is resized to the budget, as llama.cpp resizes at its own maximum, and the encoder "
+           "scratch the memory forecast reserves is sized for it (Qwen4-35B-A3B: 2.08 GiB at 4096 tokens).")
 CHOICE("vision.attn.wmma", "bool", False, "VISION_ATTN_WMMA", **_VK,
        doc="Encoder attention on WMMA (attention_seg_wmma): granite4_vision tiles 3.1 -> 1.2 ms per layer; full-image layers of "
            "the other families (non-windowed).")
