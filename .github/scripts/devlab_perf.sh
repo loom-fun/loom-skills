@@ -1224,6 +1224,18 @@ PY
       echo "references: $nref0 cached before gates, $(( nref1 - nref0 )) recorded in this job, vLLM loaded: $vl" | tee "$out/gates_$p1/reference_cache.txt"
       res[$s]=$(grep -h "^GATES" "$out/gates_$p1.out" | tail -1 | cut -c1-300); [ -n "${res[$s]}" ] || res[$s]="rc=$rc"
       [ -f "$out/gates_$p1/reference_cache.txt" ] && res[$s]="${res[$s]} [$(cat "$out/gates_$p1/reference_cache.txt")]";;
+    correctness)
+      stop_servers 2>/dev/null || true
+      step "correctness $p1 suite=$p2"
+      CDIR="$here/.github/scripts/correctness"
+      VROOT_C="${VROOT[$p1]:-$LOOM_ROOT}"
+      if [ "$p2" = "prefix_reuse" ]; then
+        LOOM_VENV="$VROOT_C/.venv" PYTHONPATH="$CDIR:${PYTHONPATH:-}" "$T" "$CDIR/gate_prefix_reuse.py" "$D/$p1/pkg" --p01-pkg "$D/$p1/pkg" --checks logits --p-list 55 --s-list 16,128 --out-json "$out/correctness_${p1}_${p2}.json" > "$out/correctness_${p1}_${p2}.log" 2>&1; rc=$?
+        res[$s]=$(grep -E "\[(PASS|FAIL)\]|SUMMARY|verdict" "$out/correctness_${p1}_${p2}.log" | tail -4 | tr "\n" ";" | cut -c1-280)
+        [ -n "${res[$s]}" ] || res[$s]="rc=$rc"
+      else
+        res[$s]="ERROR: unsupported correctness suite $p2"
+      fi;;
     *) echo "unknown step $s"; res[$s]=ERROR;;
   esac
   echo "RESULT $job $s: ${res[$s]}"
