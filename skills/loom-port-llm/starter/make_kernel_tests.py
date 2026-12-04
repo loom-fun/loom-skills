@@ -137,7 +137,9 @@ VIS = bool(cfg.get("vision"))
 VMETA = (f"\n  %meta = check.generate.fill value(0) : tensor<4xi32>\n  %tinfo = check.generate.fill value(0) : tensor<{t}x4xi32>" if VIS else "")
 VARGS = ", %meta, %tinfo" if VIS else ""
 VTYPES = f", tensor<4xi32>, tensor<{t}x4xi32>" if VIS else ""
-E = deq("token_embd.weight"); w = deq("blk.0.attn_norm.weight")
+E = deq("token_embd.weight")
+# a hyper-connection model (cfg "hc", hc_llm.py) has no first norm weight: its g_embed's h output is unused, any weight tests the kernel
+w = deq("blk.0.attn_norm.weight") if "blk.0.attn_norm.weight" in T else np.ones(H, np.float32)
 x = E[ids]
 if cfg.get("embed_norm"): x = x / np.sqrt((x * x).mean(-1, keepdims=True) + 1e-5)  # weightless embedding RMSNorm
 if cfg.get("embed_scale"): x = x * cfg["embed_scale"]
