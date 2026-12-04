@@ -364,12 +364,6 @@ CHOICE("prefill.gemm.shape_prof", "bool", False, "GEMM_SHAPE_PROF", kernels=["g_
        experiment=True,
        doc="Profiling build: each 256-row GEMM launch gets a renamed copy of its kernel per output-width / K symbol pair "
            "(`<K>_s<n>_<k>`, gen_llm.gemm_shape_prof), so the HAL profile reports GEMM time per projection shape. Same code.")
-CHOICE("prefill.gemm.f16_m256", "str", "", "GEMM_F16_M256", kernels=["g_gemm_f16_*_m256*"], rows=ROWS_PREFILL, devices=["rdna3"],
-       from_pr="minicpmv47-opt",
-       doc="gfx11 F16-weight 256-row GEMM design (gen_gemm_f16; needs prefill.gemm.f16_native): k32 / k64 = K values per LDS "
-           "stage (k32: 30 KB of stages, three workgroups per WGP, half the prefetch registers), n64 = 64-column store tiles; "
-           "es = the f32 tile stored through an LDS slice per wave (32 global stores per lane instead of 128). '' = "
-           "gen_gemm.gemm_big256. All measured slower on Strix Halo F16 (k32 -14..-23 %, k64 -2..-5 %, es -1..-4 %).")
 CHOICE("prefill.gemm.m256_order", "str", "", "GEMM_M256_ORDER", kernels=["g_gemm_*_m256*"], rows=ROWS_PREFILL, from_pr="minicpmv47-opt",
        doc="Per output width workgroup order of the 256-row GEMMs, 'N:mode,...' (gen_llm.gemm_order): rf = row tiles fastest "
            "(the workgroups in flight share weight tiles), sG = groups of G output tiles each walking every row tile. The launches "
