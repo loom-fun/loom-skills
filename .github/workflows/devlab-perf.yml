@@ -14,7 +14,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: devlab-perf-${{ github.ref }}-${{ github.event.label.name }}   # a skipped event for another label must not cancel this label's run
+  # A push (synchronize, no label in the event) must land in the SAME group as the `devlab-perf` label run, so it
+  # supersedes it; before, its group ended in "-" and the push run and the label run both ran to the end.
+  # Another label's event keeps its own group, so it still never cancels this run.
+  group: devlab-perf-${{ github.ref }}-${{ github.event.action == 'labeled' && github.event.label.name || 'devlab-perf' }}
   cancel-in-progress: true
 
 jobs:
