@@ -1126,6 +1126,63 @@ def stream_commands(geo):
             "storage_residual": storage}
 
 
+
+def stream_package(prog_dir, geo, prefill):
+    """Applies stream_commands(geo) to a drafted package's program directory (build.py, cfg ple_ngram.stream): prepare.loom
+    (request stages, request root, control header 2688), control.loom (explicit HAL contract, the request stage + read before the
+    target stage of @epoch and of @plain_epoch, the undrafted epoch), storage.loom (the residual allocation = stream_layout) and
+    service.loom. llm.loom already holds @llm_ple_requests and the streamed g_ple_embed (gen_llm.py). Every file is patched in
+    memory first: a failed match leaves the directory untouched. prefill: the largest epoch (the residual rows the layout holds)."""
+    import os
+    import re
+    import ple_stream as ps
+    g = _d(geo)
+    if prefill > g["stage_tokens"]:
+        raise SystemExit(f"gen_ple.stream_package: prefill {prefill} > the stream layout's {g['stage_tokens']} staged tokens")
+    pc = stream_commands(g)
+    rd = lambda n: open(os.path.join(prog_dir, n), encoding="utf-8").read()
+    files = {n: rd(n) for n in ("prepare.loom", "control.loom", "storage.loom", "service.loom")}
+    prep = files["prepare.loom"]
+    prep = ps.sub1(prep, 'func.decl import("prepare") @source_scope(%scope: buffer) -> (i32)\n',
+                   'func.decl import("prepare") @source_scope(%scope: buffer) -> (i32)\n\n' + pc["prepare_decls"], "prepare imports")
+    prep = ps.sub1(prep, f"  %control_bytes = index.constant {ps.OLD_HEADER} : offset\n", f"  %control_bytes = index.constant {ps.HEADER} : offset\n",
+                   "control header size")
+    old = "  %smaller = scalar.cmpi ult, %maximum, %prefill : i64\n"
+    files["prepare.loom"] = ps.sub1(prep, old, pc["prepare_stages"] + old, "prepare request stages")
+    ctl = ps.explicit_hal(files["control.loom"])
+    for name in ("header", "sampling_header"):   # every function that addresses the control state (as ple_stream.patch_control)
+        old = f"  %{name} = index.constant {ps.OLD_HEADER} : offset\n"
+        if old not in ctl:
+            raise SystemExit(f"gen_ple.stream_package: no %{name} = {ps.OLD_HEADER} in control.loom")
+        ctl = ctl.replace(old, f"  %{name} = index.constant {ps.HEADER} : offset\n")
+    ctl = ps.sub1(ctl, 'func.decl import("runner") @execute_5(',
+                  'func.decl import("runner", "fence") @ple_fence(%work: i64) -> (ref<@HalFence>)\n\n'
+                  'func.decl import("runner", "join") @ple_join(%ready: ptr<@HalFence>)\n\n'
+                  'func.decl import("storage", "buffer") @ple_request_storage(%ordinal: i32) -> (ref<@HalBuffer>)\n\n'
+                  'func.decl import("parameters", "file") @ple_parameter_file(%source: i32, %key: buffer) -> (ref<@HalFile>, i64, i64)\n\n'
+                  'func.decl import("experimental.hal.file", "read_indirect") @ple_read_indirect(%files: view<1xptr<@HalFile>> {access = read}, %file_windows: view<2xi64> {access = read}, %buffers: view<1xptr<@HalBuffer>> {access = read}, %buffer_windows: view<2xi64> {access = read}, %wait: ptr<@HalFence>, %records: ptr<@HalBuffer>, %records_offset: i64, %records_length: i64, %count: ptr<@HalBuffer>, %count_offset: i64) -> (ref<@HalFence>)\n\n'
+                  'func.decl import("runner") @execute_5(', "control imports")
+    if 'func.decl import("runner") @execute_6(' not in ctl:
+        raise SystemExit("gen_ple.stream_package: control.loom declares no execute_6 (the request stage's launch)")
+    # @epoch: before the target dispatch (the proposals have written the draft ids), with the gated epoch's shape
+    m = re.search(r"func\.def public @epoch\(.*?\n  %target = scf\.if %verify -> \(i64\) \{\n", ctl, re.S)
+    if not m or "  %eff_index = " not in m.group(0):
+        raise SystemExit("gen_ple.stream_package: no @epoch target dispatch")
+    at = m.end() - len("  %target = scf.if %verify -> (i64) {\n")
+    ctl = ctl[:at] + pc["control_epoch"] + ctl[at:]
+    # @plain_epoch (draft depth 0): before its one stage
+    m = re.search(r"func\.def @plain_epoch\(.*?\n(  %completion = func\.call @execute_6\(%stage, )", ctl, re.S)
+    if not m:
+        raise SystemExit("gen_ple.stream_package: no @plain_epoch stage launch")
+    ctl = ctl[:m.start(1)] + pc["control_epoch"].replace("%ple_stages[%eff_index]", "%ple_stages[%shape_index]") + ctl[m.start(1):]
+    files["control.loom"] = ctl
+    files["storage.loom"] = ps.sub1(files["storage.loom"], "  %residual_bytes = scalar.muli %maximum, %hidden_row : i64\n",
+                                    pc["storage_residual"], "residual size")
+    files["service.loom"] = ps.explicit_hal(files["service.loom"])
+    for n, text in files.items():
+        open(os.path.join(prog_dir, n), "w", encoding="utf-8").write(text)
+
+
 # ================================================================ numpy references
 def _f32(x):
     return np.asarray(x, np.float32)

@@ -6885,7 +6885,7 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
         if i == 0:
             return HCW.block(i, "attn", ("pp", None, "%injA"), lin)
         if PLE_NG and i in PLE_NG["layers"]:
-            return HCW.ple(i, lin, fmt_of, tensor_bytes) + HCW.block(i, "attn", ("pp", None, "%injA"), lin)
+            return HCW.ple(i, lin, fmt_of, tensor_bytes, stream=bool(PLE_NG.get("stream"))) + HCW.block(i, "attn", ("pp", None, "%injA"), lin)
         return HCW.block(i, "attn", ("post", "%injB", "%injA"), lin)
 
     def layer_text(i, ordinal=None, last_norm=None, kind_note=None):
@@ -7281,7 +7281,10 @@ if __name__ == "__main__":
         if PLE_NG:
             import gen_ple
             _pgeo = gen_ple.geometry(CFG, arena_base=GDN["ple_base"])
-            parts += [gen_ple.emit(n, _pgeo, os.environ.get("PLE_TARGET", "strix")) for n in sorted(set(re.findall(r"@(g_ple_\w+)\[", program)))]
+            if PLE_NG.get("stream"):   # the per-epoch request stage the controller runs before the target stage (build.py patches the controller)
+                assert gen_draft.enabled(), "a streamed n-gram embedding table needs the drafted controller (the residual allocation holds the row cache)"
+                program += "\n" + gen_ple.stream_commands(_pgeo)["llm_ple_requests"].replace(" target(@device)", "", 1)   # dual_target.py adds the target
+            parts += [gen_ple.emit(n, _pgeo, "r9700" if PLE_NG.get("stream") else "strix") for n in sorted(set(re.findall(r"@(g_ple_\w+)\[", program)))]
             if "func.def inline @g_gdn_publish(" not in "".join(parts):
                 from gen_gdn import SLOT as _gslot
                 parts.append(_gslot[_gslot.index("// Whether span `span` publishes"):_gslot.index("// Span `span` of the epoch")])

@@ -196,9 +196,11 @@ class HC:
         return self.mixer(f"{p}_{i}", (b + "norm.weight", b + "down.weight", b + "up.weight", b + "inject.weight"), pre, lin,
                           comment=f"layer {i} hyper-connection ({'attention' if part == 'attn' else 'FFN'})", f32=f32)
 
-    def ple(self, i, lin, fmt, size):
+    def ple(self, i, lin, fmt, size, stream=False):
         """Layer i's n-gram per-layer embedding (after the previous block's output joined the streams, g_hc_post_pin_x16):
-        emb -> key (HC*H) / value (H) projections -> gate / norm -> x_s += gv + silu(conv(gvn)) -> history commit (gen_ple.py)."""
+        emb -> key (HC*H) / value (H) projections -> gate / norm -> x_s += gv + silu(conv(gvn)) -> history commit (gen_ple.py).
+        stream: the table is never bound; the epoch's rows were read into the residual allocation %x by the controller before
+        this stage (cfg ple_ngram.stream, gen_ple.stream_commands), and g_ple_embed reads them from there."""
         H, W = self.H, self.W
         b = f"blk.{i}."
         tb = size("per_layer_token_embd.weight")
@@ -207,8 +209,8 @@ class HC:
         cw = size(b + "ple_conv1d.weight") // 4
         return (f"  // ---- layer {i} PLE (n-gram per-layer embedding)\n"
                 "  kernel.launch @g_hc_post_pin_x16[%t](%t, %y, %injB, %x16) : [index](index, buffer, buffer, buffer)\n"
-                f'  %ple_tbl_{i} = command.parameter %weights, "per_layer_token_embd.weight" : view<{tb}xi8>\n'
-                f'  %ple_kp_{i} = command.parameter %weights, "{kn}" : view<{size(kn)}xi8>\n'
+                + ("" if stream else f'  %ple_tbl_{i} = command.parameter %weights, "per_layer_token_embd.weight" : view<{tb}xi8>\n')
+                + f'  %ple_kp_{i} = command.parameter %weights, "{kn}" : view<{size(kn)}xi8>\n'
                 f'  %ple_vp_{i} = command.parameter %weights, "{vn}" : view<{size(vn)}xi8>\n'
                 f'  %ple_nk_{i} = command.parameter %weights, "{b}ple_norm_key.weight" : {vw}\n'
                 f'  %ple_nq_{i} = command.parameter %weights, "{b}ple_norm_query.weight" : {vw}\n'
@@ -216,8 +218,9 @@ class HC:
                 f'  %ple_cw_{i} = command.parameter %weights, "{b}ple_conv1d.weight" : view<{cw}xf32>\n'
                 f"  %ple_gv_{i} = buffer.alloca<global> align(256) %xw_size : buffer\n"
                 f"  %ple_gvn_{i} = buffer.alloca<global> align(256) %xw_size : buffer\n"
-                f"  kernel.launch @g_ple_embed[%t](%t, %spans, %metadata, %info, %origins, %arena, %tokens, %ple_tbl_{i}, %h) : [index](index, index, buffer, buffer, buffer, buffer, buffer, view<{tb}xi8>, buffer)\n"
-                "  scf.if %gemm {\n    kernel.launch @g_row_scale_f16[%t](%t, %nH, %h, %s_h, %h16) : [index](index, index, buffer, buffer, buffer)\n  }\n"
+                + ("  kernel.launch @g_ple_embed[%t](%t, %info, %x, %h) : [index](index, buffer, buffer, buffer)\n" if stream else
+                 f"  kernel.launch @g_ple_embed[%t](%t, %spans, %metadata, %info, %origins, %arena, %tokens, %ple_tbl_{i}, %h) : [index](index, index, buffer, buffer, buffer, buffer, buffer, view<{tb}xi8>, buffer)\n")
+                + "  scf.if %gemm {\n    kernel.launch @g_row_scale_f16[%t](%t, %nH, %h, %s_h, %h16) : [index](index, index, buffer, buffer, buffer)\n  }\n"
                 "  " + lin(fmt(kn), "%h", "%s_h", f"%ple_kp_{i}", size(kn), "%hn", "%nH", "%nW", H) + "\n"
                 "  " + lin(fmt(vn), "%h", "%s_h", f"%ple_vp_{i}", size(vn), "%y", "%nH", "%nH", H) + "\n"
                 f"  kernel.launch @g_ple_gate_norm_x16[%t](%t, %hn, %y, %x16, %ple_nk_{i}, %ple_nq_{i}, %ple_nc_{i}, %ple_gv_{i}, %ple_gvn_{i}) : [index](index, buffer, buffer, buffer, {vw}, {vw}, {vw}, buffer, buffer)\n"

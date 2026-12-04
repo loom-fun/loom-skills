@@ -95,6 +95,7 @@ def generic(cfg):
     for k in ("ggml_prep", "mtp_gguf", "ple"):
         cfg.pop(k, None)
     cfg["hc"] = {"count": int(meta["hyper_connection.count"]), "rank": int(meta["hyper_connection.low_rank"])}
+    _stream = (cfg.get("ple_ngram") or {}).get("stream")
     if meta.get("ple.layers"):
         layers = [int(x) for x in meta["ple.layers"]]
         n = int(meta["ple.ngram_size"])
@@ -107,6 +108,8 @@ def generic(cfg):
             "head_offsets": [int(x) for x in meta["ple.head_offsets"]],
             "head_vocab_sizes": [int(x) for x in meta["ple.head_vocab_sizes"]],
             "table": PLE_TABLE, "quant": T[PLE_TABLE]["type"], "rows": T[PLE_TABLE]["shape"][1]}
+        if _stream:   # build.py's R9700 program set: the table read per epoch (gen_ple.stream_package)
+            cfg["ple_ngram"]["stream"] = True
     g = cfg["gdn"]
     g["output_gate"] = "sigmoid"
     i0 = cfg["recurrent_layers"][0]
