@@ -3413,8 +3413,17 @@ def gqa_split(text, P, S, twin=False):
     return text[:a] + k + text[b:]
 
 
+KV_PF = int(os.environ.get("ATTN_KV_PF", "0") or 0)   # choice decode.attn.kv_prefetch: 1 next block's KV offset, 2 also its K / V rows (per-head body)
+
+
+def gqa_d256_nodraft(d):
+    """Choice decode.attn.kv_once.d256_nodraft: head_dim 256 non-drafting packages carry the K/V-once body too (attn_rules.gqa gives
+    head_dim 256 to drafting packages only)."""
+    return d == 256 and not gen_draft.enabled() and attn_rules.ATTN_GQA and os.environ.get("ATTN_GQA_D256_ND", "0") == "1"
+
+
 def kv_prefetch(text, P):
-    """attn_rules.KV_PF (choice decode.attn.kv_prefetch): every key-block loop of the decode split kernel (per-head body and the
+    """KV_PF (choice decode.attn.kv_prefetch): every key-block loop of the decode split kernel (per-head body and the
     K/V-once body) carries the next block's KV offset as a loop value, so a block's page-table lookup (two dependent loads) is
     issued one block ahead instead of in front of that block's K/V loads. The offsets, keys and arithmetic are unchanged."""
     a = text.index(f'kernel.def export("{P}_attention_split")')
@@ -3439,7 +3448,7 @@ def kv_prefetch(text, P):
         ye = k.index("\n", y)
         vals, tys = k[y:ye].split(" : ", 1)
         body = k[m.end():y]
-        if attn_rules.KV_PF >= 2 and step == "%cU":   # the per-head body: the next block's K / V rows too (loop values)
+        if KV_PF >= 2 and step == "%cU":   # the per-head body: the next block's K / V rows too (loop values)
             kl = list(re.finditer(r"^ *%([kv])h(\d+) = vector\.load %\1c\2\[(.*)\] : (view<[^>]*>) -> (vector<\d+xf16>)\n", body, re.M))
             kd = dict(re.findall(r"^ *%kd(\d+) = index\.constant (\d+) : offset$", body, re.M))
             assert kl and len(kl) == 2 * len(kd), "kv_prefetch: K / V loads"
@@ -3785,14 +3794,14 @@ kernel.def export("{P}_attention_combine") @{P}_attention_combine(%tokens: index
   kernel.return
 }}
 """
-    gqa_on = P == "g" and attn_rules.gqa(gen_draft.enabled(), seg_tokens(), D, twin) and attn_rules.paged(U) and attn_rules.butterfly(U)
+    gqa_on = P == "g" and (attn_rules.gqa(gen_draft.enabled(), seg_tokens(), D, twin) or gqa_d256_nodraft(D)) and attn_rules.paged(U) and attn_rules.butterfly(U)
     if gqa_on:
         text = gqa_split(text, P, S, twin)
     if P == "g" and attn_rules.multi_token(U, KVH) and (not gqa_on or gen_draft.enabled() or attn_rules.GQA_MT):   # nodraft + K/V-once body: no spans (ATTN_GQA_MT=1: keep it)
         text = multi_token_split(text, P, U, ATTN_MT, attn_rules.ATTN_GQA_FROM - 1 if gqa_on else None)   # gqa body from visible = ATTN_GQA_FROM, i.e. position FROM - 1
     if P == "g" and D == 64 and pa and ILP == 1 and not gqa_on and not attn_rules.multi_token(U, KVH):
         text = full_blocks(text, f"{P}_attention_split", U, twin=twin)
-    if P == "g" and attn_rules.KV_PF and pa:
+    if P == "g" and KV_PF and pa:
         text = kv_prefetch(text, P)
     if D != 128:
         text = (text.replace("x32x4xf16", f"x32x{DL}xf16").replace("vector<4xf16>", f"vector<{DL}xf16>")
@@ -7499,11 +7508,15 @@ if __name__ == "__main__":
             print("alpha/beta fp8 layers:", _nab)
     if (FUSED_Q and os.environ.get("ROPE_QG_DEC", "0").strip().lower() not in ("", "0", "false", "no", "off")
             and "g_qk_rope_store_qg\")" not in text and "g_qk_rope_store_h" not in text and "g_qk_rope_store_swa" not in text):   # choice decode.attn.rope_qg
-        from rope_qg import fuse_decode as _rope_qg_dec
-        text, _nqgd = _rope_qg_dec(text)
+        # after the GEMM-epoch rewrites (live-row twins, QG_SPLIT's epilogue split) only the non-GEMM epochs still launch the plain
+        # g_split_qgate + g_qk_rope_store pair: rope_qg.fuse folds exactly those (GEMM epochs keep g_split_qgate_lv / the epilogue split)
+        from rope_qg import SPLIT as _QG_SPLIT, fuse as _rope_qg
+        _nsplit = sum(1 for _l in text.split("\n") if _l.strip() == _QG_SPLIT)
+        text, _nqgd = _rope_qg(text)
+        assert _nqgd == _nsplit, (_nqgd, _nsplit)
         print("rope_qg decode layers:", _nqgd)
-    if os.environ.get("MV_CAT", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice decode.mv.cat (mv_cat.py)
-        from mv_cat import fuse as _mv_cat
+    if os.environ.get("MV_CAT", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice decode.mv.cat (mv_rows.cat_fuse)
+        from mv_rows import cat_fuse as _mv_cat
         text, _ncat = _mv_cat(text)
         print("mv_cat: launches merged:", _ncat)
     if seg_tokens():

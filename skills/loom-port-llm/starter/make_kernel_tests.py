@@ -1218,6 +1218,9 @@ _seg = bool(_draft.get("kind") and D in (64, 128) and KVH <= 2)   # gen_llm.seg_
 _gqa = attn_rules.gqa(bool(_draft.get("kind")), _seg, D) and attn_rules.paged(attn_rules.UNROLL) and attn_rules.butterfly(attn_rules.UNROLL)
 if _gqa and D in (64, 128) and os.environ.get("PREFILL_CONT", "1") != "0":
     prefill_cont_case(A0, attn_rules.ATTN_GQA_FROM + 200, 16, 0, "pc_gqa")
+# choice decode.attn.kv_once.d256_nodraft (gen_llm.gqa_d256_nodraft): the head_dim-256 K/V-once body of a non-drafting package
+_gqa_nd = (D == 256 and not _draft.get("kind") and attn_rules.ATTN_GQA and os.environ.get("ATTN_GQA_D256_ND", "0") == "1"
+           and attn_rules.paged(attn_rules.UNROLL) and attn_rules.butterfly(attn_rules.UNROLL))
 if cfg.get("attn_sinks") and os.environ.get("PREFILL_CONT", "1") != "0":
     _sl = cfg.get("sliding_layers") or []
     _ns = [i for i in range(cfg["layers"]) if i not in set(_sl) and i not in set(cfg.get("recurrent_layers", []))]
@@ -2639,6 +2642,10 @@ def attention_span_case(tag, sliding, p0=None, t=None):
 
 if _gqa:   # a run of 6 tokens that crosses ATTN_GQA_FROM (the first token's visible keys are below it): per-head body, then the K/V-once body
     attention_span_case("attention_gqa", False, attn_rules.ATTN_GQA_FROM - 2, 6)
+elif _gqa_nd:   # the same run for decode.attn.kv_once.d256_nodraft, from its own generator (the shared rng's sequence is unchanged)
+    _rng_shared, rng = rng, np.random.default_rng(31)
+    attention_span_case("attention_gqa", False, attn_rules.ATTN_GQA_FROM - 2, 6)
+    rng = _rng_shared
 if attn_rules.multi_token(attn_rules.UNROLL, KVH):   # the condition gen_llm.py emits the multi-token path on
     attention_span_case("attention_span", False)
     if cfg.get("sliding_layers") and cfg.get("sliding_window"):
@@ -4149,7 +4156,7 @@ if True:   # coverage: a case for every kernel the package launches
             print(f"coverage: no {_m['fmt']} tensor with K={_m['K']} maps to {_k}")
     _catrng = np.random.default_rng(23)   # its own generator: the other cases keep their inputs
     for _k in sorted(pkg_launched() - cases_launched()):
-        # mv_cat.py (decode.mv.cat): the row-concatenated twin <matvec>_c<n0>_<n1>... equals the matvec launched once per projection,
+        # mv_rows.cat_fuse (decode.mv.cat): the row-concatenated twin <matvec>_c<n0>_<n1>... equals the matvec launched once per projection,
         # bit for bit (the first rows of model tensors of the format and K as the projections' weights; 1 token, or 3 for _t4)
         _cm = re.fullmatch(r"(g_mv_\w+?)_c(\d+(?:_\d+)+)", _k)
         _m = _cm and MV_NAME.match(_cm.group(1))
