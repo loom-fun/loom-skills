@@ -8,63 +8,6 @@
  "llamacpp_vulkan": "b12973",
  "jobs": [
   {
-   "name": "qwen4-35b-a3b-strix-ab",
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@901b99729ca0e5fbd6dd159ee041a2f23206e9af",
-   "kit": null,
-   "llamacpp": "b1397",
-   "llamacpp_vulkan": "b12973",
-   "variants": [
-    {
-     "name": "card"
-    },
-    {
-     "name": "nodraft",
-     "execution": {
-      "draft_depth": 0
-     }
-    },
-    {
-     "name": "gen",
-     "build": {},
-     "config": {
-      "arch": "qwen4exp"
-     }
-    },
-    {
-     "name": "gennd",
-     "build": {},
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "execution": {
-      "draft_depth": 0
-     }
-    }
-   ],
-   "steps": [
-    "func:gen",
-    "ktest:gen",
-    "perf:card:1",
-    "perf:gen:1",
-    "perf:gen:1",
-    "perf:card:1",
-    "perf:card:1",
-    "perf:gen:1",
-    "perf:gen:1",
-    "perf:card:1",
-    "perf:card:1:long",
-    "perf:gen:1:long",
-    "perf:gen:1:long",
-    "perf:card:1:long",
-    "c4:nodraft",
-    "c4:gennd",
-    "c4:gennd",
-    "c4:nodraft",
-    "gates:gen:full"
-   ],
-   "runner": "strix"
-  },
-  {
    "name": "qwen4-35b-a3b-r9700-ab",
    "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@901b99729ca0e5fbd6dd159ee041a2f23206e9af",
    "require_preset_r9700": true,
@@ -89,7 +32,9 @@
     },
     {
      "name": "gen",
-     "build": {},
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
      "config": {
       "arch": "qwen4exp"
      },
@@ -98,7 +43,9 @@
     },
     {
      "name": "gennd",
-     "build": {},
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
      "config": {
       "arch": "qwen4exp"
      },
@@ -128,7 +75,8 @@
     "c4:gennd",
     "c4:gennd",
     "c4:nodraft",
-    "gates:gen:full"
+    "gates:gen:full",
+    "gates:card:full"
    ],
    "runner": "r9700",
    "repeat_rows": 3
