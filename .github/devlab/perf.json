@@ -1,20 +1,41 @@
 {
- "_comment": "exp (do not merge): decode lane r2 round 3: screened head + reduced DSpark proposal vocabulary (98304 / 65536 rows) + depth 1 at occupancy (c4) vs the card",
+ "_comment": "exp (do not merge): decode lane r2 round 4 on hrx-loom 0.3.0: the card's programs carried to 0.3.0, base (origin/main + the 0.3.0 pin), screened head, reduced DSpark proposal vocabulary (98304 / 65536 rows), depth 1 at occupancy (c4); every package reports proposal counts",
  "card": "loom-fun/openbmb-MiniCPM-V-4.7-1B-F16-loom@5f4e8ff6",
+ "sdk": "0.3.0",
  "memory_bytes": 21000000000,
  "kit": null,
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "mcv47dec-r3",
+   "name": "mcv47dec-r4",
+   "sdk": "0.3.0",
    "repeat_rows": 3,
    "variants": [
     {
-     "name": "card"
+     "name": "card",
+     "carry": true,
+     "sdk": "0.3.0"
+    },
+    {
+     "name": "base",
+     "sdk": "0.3.0",
+     "build": {
+      "SPEC_PROPOSAL_COUNTS": "1"
+     },
+     "build_args": [
+      "--draft",
+      "dflash",
+      "--drafter",
+      "{hf:openbmb/MiniCPM-V-4.7-1B-gguf/dspark-MiniCPM-V-4_7-1B-F16.gguf}",
+      "--draft-depth",
+      "2"
+     ]
     },
     {
      "name": "hs",
+     "sdk": "0.3.0",
      "build": {
+      "SPEC_PROPOSAL_COUNTS": "1",
       "HEAD_SCREEN": "1"
      },
      "build_args": [
@@ -28,7 +49,9 @@
     },
     {
      "name": "pv",
+     "sdk": "0.3.0",
      "build": {
+      "SPEC_PROPOSAL_COUNTS": "1",
       "HEAD_SCREEN": "1",
       "PROPOSE_HEAD_ROWS": "98304"
      },
@@ -43,7 +66,9 @@
     },
     {
      "name": "pv64",
+     "sdk": "0.3.0",
      "build": {
+      "SPEC_PROPOSAL_COUNTS": "1",
       "HEAD_SCREEN": "1",
       "PROPOSE_HEAD_ROWS": "65536"
      },
@@ -57,23 +82,10 @@
      ]
     },
     {
-     "name": "pvd3",
-     "build": {
-      "HEAD_SCREEN": "1",
-      "PROPOSE_HEAD_ROWS": "98304"
-     },
-     "build_args": [
-      "--draft",
-      "dflash",
-      "--drafter",
-      "{hf:openbmb/MiniCPM-V-4.7-1B-gguf/dspark-MiniCPM-V-4_7-1B-F16.gguf}",
-      "--draft-depth",
-      "3"
-     ]
-    },
-    {
      "name": "od",
+     "sdk": "0.3.0",
      "build": {
+      "SPEC_PROPOSAL_COUNTS": "1",
       "HEAD_SCREEN": "1",
       "PROPOSE_HEAD_ROWS": "98304",
       "SPEC_OCC_DEPTH": "1"
@@ -91,31 +103,40 @@
    "steps": [
     "profile:pv:dec,dec2k",
     "perf:card:1",
+    "perf:base:1",
     "perf:hs:1",
     "perf:pv:1",
     "perf:pv64:1",
-    "perf:pvd3:1",
-    "perf:pvd3:1",
     "perf:pv64:1",
     "perf:pv:1",
     "perf:hs:1",
+    "perf:base:1",
     "perf:card:1",
     "perf:card:1",
+    "perf:base:1",
     "perf:hs:1",
     "perf:pv:1",
     "perf:pv64:1",
-    "perf:pvd3:1",
-    "perf:pvd3:1",
     "perf:pv64:1",
     "perf:pv:1",
     "perf:hs:1",
+    "perf:base:1",
     "perf:card:1",
     "c4:card",
+    "c4:base",
+    "c4:hs",
     "c4:pv",
     "c4:od",
     "c4:od",
     "c4:pv",
+    "c4:hs",
+    "c4:base",
     "c4:card",
+    "c4:card",
+    "c4:base",
+    "c4:hs",
+    "c4:pv",
+    "c4:od",
     "perf:card:1:long",
     "perf:pv:1:long"
    ]
