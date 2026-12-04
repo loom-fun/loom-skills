@@ -1162,7 +1162,10 @@ if OWN_R9700:
              "--temperature", str(a.temperature), "--top-p", str(a.top_p), "--top-k", str(a.top_k),
              "--draft", DRAFT["kind"], "--draft-depth", str(_ex.get("draft_depth") or DRAFT["depth"]), "--model-id", model_id] + (["--slug", a.slug] if a.slug else [])
     print("R9700 program set:", " ".join(_args[2:]))
-    _r = subprocess.run(_args, env=ENV0, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    _renv = dict(ENV0)
+    if os.environ.get("VISION_R9700_MAX_TOKENS"):   # choice vision.r9700_max_tokens: the R9700 set's image token budget
+        _renv["VISION_MAX_TOKENS"] = os.environ["VISION_R9700_MAX_TOKENS"]
+    _r = subprocess.run(_args, env=_renv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if _r.returncode:
         sys.exit(_r.stdout[-4000:] + "\nthe R9700 program set failed to build")
     print("\n".join("  r9700: " + _l for _l in _r.stdout.splitlines() if _l.startswith(("serve with", "context ", "memory budget", "speculative"))))

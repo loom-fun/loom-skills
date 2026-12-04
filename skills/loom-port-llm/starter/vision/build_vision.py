@@ -22,6 +22,14 @@ def _sub(text, old, new, count=1):
     return text.replace(old, new)
 
 
+def max_tokens(F):
+    """The image token budget: the family's maximum, or VISION_MAX_TOKENS (build.py sets it for an R9700 program set with
+    the choice vision.r9700_max_tokens): a larger image is resized to it (as llama.cpp does at its own maximum), and the
+    encoder's scratch is sized for it."""
+    cap = int(os.environ.get("VISION_MAX_TOKENS") or 0)
+    return min(F["tokens"][1], cap) if cap else F["tokens"][1]
+
+
 def patch_control(text, custom_chat, vcfg, vc):
     """vc: encoder config (encoder.config). Returns the patched control program."""
     fam = vc["family"]
@@ -31,7 +39,7 @@ def patch_control(text, custom_chat, vcfg, vc):
         geo = GCV.geometry_minicpm(vc["tile"], vc["align"], vc["max_slices"]); extra_meta = GCV.MCV_META
     else:
         F = PP.FAMILY[fam]; extra_meta = ()
-        geo = GCV.geometry(fam, vc["patch"], F["merge"], F["tokens"][0], F["tokens"][1], F["half_even"])
+        geo = GCV.geometry(fam, vc["patch"], F["merge"], F["tokens"][0], max_tokens(F), F["half_even"])
     fn = "generic_chat_message" if custom_chat else "chat_message"
     # 1. content: text parts + image markers (llama.cpp's join) instead of text-only parts
     text = _sub(text, '''  %raw_text = scf.if %has_parts -> (buffer) {
@@ -192,7 +200,7 @@ def write_component(pkg, card, vcfg, vc, max_rows=None):
         scratch = sum(EN.rows_of(r, Tp, Mp) * w * b for r, w, b in EN.buffer_exprs(vc).values()) + 4096 * wide * 3 + px * 3 * 5
     else:
         F = PP.FAMILY[fam]; f = vc["patch"] * F["merge"]
-        max_rows = max_rows or F["tokens"][1]
+        max_rows = max_rows or max_tokens(F)
         # default stage size (cold preparation compiles one): a square of the median token budget
         side = int(round((F["tokens"][1] ** 0.5) / 2)) * f
         open(os.path.join(prog, "vision_prepare.loom"), "w").write(GC.prepare_program(vc, (side, side), vc["out_row"], max_rows))
