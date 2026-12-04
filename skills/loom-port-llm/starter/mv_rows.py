@@ -139,6 +139,42 @@ def cat_kernel(base, name, ns):
     return head + sig + "\n".join(out) + "\n  kernel.return\n}\n"
 
 
+def _branch_path(text, pos):
+    """The enclosing scf.if branches of position POS in TEXT (a layer block): ((condition, "then" | "else"), ...)."""
+    stack = []
+    for line in text[:pos].split("\n"):
+        t = line.strip()
+        if t == "} else {":
+            if stack:
+                stack[-1] = (stack[-1][0], "else")
+        elif t.startswith("}"):
+            if stack:
+                stack.pop()
+        elif t.endswith("{"):
+            m = re.match(r"(?:%\S+ = )?scf\.if (%\w+)", t)
+            stack.append((m.group(1) if m else t.split()[0], "then"))
+    return tuple(stack)
+
+
+INF = 1 << 30
+
+
+def _t_range(path, mm_from):
+    """(lo, hi, other branches) of the epoch token counts %t a launch under PATH runs for: %single, %mm, %gemm and %big
+    are thresholds on %t; any other branch must match exactly."""
+    lo, hi, rest = 1, INF, []
+    th = {"%single": (1, 2), "%mm": (mm_from, None), "%gemm": (64, None), "%big": (128, None)}
+    for cond, br in path:
+        if cond == "%single":
+            lo, hi = (max(lo, 1), min(hi, 1)) if br == "then" else (max(lo, 2), hi)
+        elif cond in th and th[cond][0]:
+            t0 = th[cond][0]
+            lo, hi = (max(lo, t0), hi) if br == "then" else (lo, min(hi, t0 - 1))
+        else:
+            rest.append((cond, br))
+    return lo, hi, tuple(rest)
+
+
 def cat_fuse(text):
     """Merge the same-input matvec launches of every layer; returns (text, merged launch count)."""
     a = text.index("command.def ")
@@ -148,6 +184,8 @@ def cat_fuse(text):
     out = []
     for cmd in re.split(r"(?=^command\.def )", progs, flags=re.M):
         consts = _cat_consts(cmd)
+        mmd = re.search(r"^ *%mm = index\.cmp uge, %t, (%\w+) : index$", cmd, re.M)
+        mm_from = consts.get(mmd.group(1)) if mmd else None
         chunks = re.split(r"(?=^  // ---- layer )", cmd, flags=re.M)
         for ci, ch in enumerate(chunks):
             if not ch.startswith("  // ---- layer "):
@@ -160,9 +198,21 @@ def cat_fuse(text):
                 t4 = "_t4_" in m.group("k")
                 if prev != ("} else {" if t4 else "scf.if %single {") or m.group("n") not in consts:
                     continue
-                groups.setdefault((m.group("k"), m.group("x")), []).append(m)
+                # Launches merge by the epoch token counts they run for (_t_range): a launch whose range is wider than the first one's
+                # (a 2-63-token alpha / beta matvec under `!single & !gemm` next to the qkv one of `!mm & !single`, 2-4 tokens)
+                # keeps its own launch for the rest of its range; merging it outright left 5-63-token epochs without alpha / beta
+                # (and the stage's parameter set different from the other shapes': "stage parameter counts differ").
+                lo, hi, rest = _t_range(_branch_path(ch, m.start()), mm_from or INF)
+                groups.setdefault((m.group("k"), m.group("x"), rest), []).append((m, lo, hi))
             edits = []
-            for (kname, x), ms in groups.items():
+            for (kname, x, _), cands in groups.items():
+                (_, alo, ahi), ms, rests = cands[0], [cands[0][0]], []
+                for m, lo, hi in cands[1:]:
+                    if (lo, hi) == (alo, ahi):
+                        ms.append(m)
+                    elif lo <= alo and ahi <= hi and (lo == alo or hi == ahi):   # the rest of its range is one interval
+                        ms.append(m)
+                        rests.append((m, (ahi + 1, ">=") if lo == alo else (alo - 1, "<=")))
                 if len(ms) < 2:
                     continue
                 ns = [consts[m.group("n")] for m in ms]
@@ -179,7 +229,16 @@ def cat_fuse(text):
                         f"{ind}kernel.launch @{cname}[%ncat_{ci}_{len(edits)}, %t](%ncat_{ci}_{len(edits)}, %t, %zero_i32, {x}, {ws}, {ys}) : "
                         f"[index, index](index, index, i32, buffer, {wts}, {yts})")
                 edits.append((ms[0].start(), ms[0].end(), line))
-                edits += [(m.start(), m.end() + 1, None) for m in ms[1:]]
+                rest_of = {id(m): r for m, r in rests}
+                for m in ms[1:]:
+                    if id(m) not in rest_of:
+                        edits.append((m.start(), m.end() + 1, None))
+                        continue
+                    bound, op = rest_of[id(m)]
+                    g, mi = f"%catr_{ci}_{len(edits)}", m.group("ind")
+                    edits.append((m.start(), m.end(), f"{mi}{g}_b = index.constant {bound} : index\n"
+                                  f"{mi}{g} = index.cmp {'uge' if op == '>=' else 'ule'}, %t, {g}_b : index\n"
+                                  f"{mi}scf.if {g} {{\n{mi}  {m.group(0).strip()}\n{mi}}}"))
                 merged += len(ms) - 1
             for s, e, line in sorted(edits, reverse=True):
                 ch = ch[:s] + (line if line is not None else "") + ch[e:]

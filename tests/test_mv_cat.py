@@ -33,6 +33,27 @@ def command(layered):
     return body + "}\n"
 
 
+KERNEL_T4 = KERNEL.replace("g_mv_f16_k1024_r1", "g_mv_f16_t4_k1024_r1")
+
+
+def launch_t4(n, w, y):
+    return launch(n, w, y).replace("g_mv_f16_k1024_r1", "g_mv_f16_t4_k1024_r1")
+
+
+def ranged_command():
+    """Per layer: a 16-row launch for 2..4-token epochs (`!mm & !single`) and a 32-row launch with the same input for
+    2..63-token epochs (`!single & !gemm`)."""
+    body = ("command.def @step() {\n  %na = index.constant 16 : index\n  %nb = index.constant 32 : index\n"
+            "  %c5_mm = index.constant 5 : index\n  %mm = index.cmp uge, %t, %c5_mm : index\n")
+    for li in range(2):
+        body += f"  // ---- layer {li} (attention)\n"
+        body += ("    scf.if %mm {\n    } else {\n      scf.if %single {\n      } else {\n"
+                 + launch_t4("%na", f"%wa{li}", f"%ya{li}") + "      }\n    }\n")
+        body += ("    scf.if %single {\n    } else {\n      scf.if %gemm {\n      } else {\n"
+                 + launch_t4("%nb", f"%wb{li}", f"%yb{li}") + "      }\n    }\n")
+    return body + "}\n"
+
+
 class MvCat(unittest.TestCase):
     def setUp(self):   # the twin kernel's text is not under test here: which launches merge is
         self._ck = mv_rows.cat_kernel
@@ -51,6 +72,16 @@ class MvCat(unittest.TestCase):
         text, merged = mv_rows.cat_fuse(src)
         self.assertEqual(merged, 0)
         self.assertNotIn("%ncat", text)
+
+    def test_wider_range_keeps_its_rest(self):
+        """The 2..63-token launch merges into the 2..4-token one and keeps a guarded launch for 5..63 tokens: every
+        epoch shape still computes (and binds) its weights."""
+        text, merged = mv_rows.cat_fuse(KERNEL_T4 + ranged_command())
+        self.assertEqual(merged, 2)
+        self.assertEqual(text.count("index.constant 5 : index"), 3)   # %c5_mm + one guard per layer
+        self.assertEqual(text.count("index.cmp uge, %t, %catr_"), 2)
+        for li in range(2):
+            self.assertEqual(text.count(f"%wb{li}"), 2)   # in the merged launch and in its guarded rest
 
 
 if __name__ == "__main__":
