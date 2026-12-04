@@ -21,7 +21,7 @@
     {
      "name": "staging",
      "build": {},
-     "ref": "issue1933-fn-logits"
+     "ref": "c4d5c76934c132874ff03aa96342be71ec7828ba"
     },
     {
      "name": "funnd",
@@ -37,7 +37,7 @@
       "draft_depth": 0
      },
      "build": {},
-     "ref": "issue1933-fn-logits"
+     "ref": "c4d5c76934c132874ff03aa96342be71ec7828ba"
     }
    ],
    "steps": [
