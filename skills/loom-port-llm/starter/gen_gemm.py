@@ -1154,12 +1154,12 @@ G32_CONSTS = """  %g32_ks = index.rem %workitem, %c2 : index
   %g32_d208 = index.constant 208 : offset"""
 
 
-def _swizzle_text():
+def _swizzle_text(g=None):
     """GEMM_M256_SWZ=G (choice prefill.gemm.m256_swz): workgroup order in groups of G output tiles, each group walking
     every row tile with the output tile fastest, so G weight tiles stay cached while the activations stream once per
     group (default order streams all activations once per ~1 output tile: at 8k rows they do not fit the cache).
     0/unset: launch order (row tile fastest)."""
-    g = int(os.environ.get("GEMM_M256_SWZ", "0") or 0)
+    g = int(os.environ.get("GEMM_M256_SWZ", "0") or 0) if g is None else g
     plain = """  %row_group_id = kernel.workgroup.id<x> : index
   %out_group_id = kernel.workgroup.id<y> : index"""
     if g > 0:
@@ -2231,6 +2231,10 @@ if __name__ == "__main__":
         text = text.replace("workgroups(%row_tiles, %out_tiles, %c1)", "workgroups(%out_tiles, %row_tiles, %c1)")
         text = text.replace("  %row_group_id = kernel.workgroup.id<x> : index\n  %out_group_id = kernel.workgroup.id<y> : index",
                             "  %row_group_id = kernel.workgroup.id<y> : index\n  %out_group_id = kernel.workgroup.id<x> : index")
+        # GEMM_M256_SWZ: the launch-order index of the swapped grid (x now walks the output tiles); the swizzled tile order is
+        # unchanged. Without this the linear index assumed x = row tiles, mapping workgroups to wrong tiles (a GPU fault).
+        text = text.replace("  %swz_lin = index.madd %wg_y, %row_tile_count, %wg_x : index",
+                            "  %swz_lin = index.madd %wg_y, %out_tile_count, %wg_x : index")
         return text
     on = lambda k: os.environ.get(k, "0") not in ("", "0", "false", "no")  # GEMM_X=0 really means off
     skip = skip_padding if on("GEMM_SKIP_PADDING") else (lambda t: t)

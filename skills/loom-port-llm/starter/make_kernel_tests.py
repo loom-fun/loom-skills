@@ -1087,7 +1087,8 @@ cases.append(f"""check.case public @attention_chain {{
   check.return
 }}
 """)
-if gate_kind == "fused_q" and os.environ.get("ROPE_QG") == "1":   # choice prefill.attn.rope_qg: the fused q|gate RoPE kernel replaces g_split_qgate + g_qk_rope_store
+if gate_kind == "fused_q" and (os.environ.get("ROPE_QG") == "1" or os.environ.get("ROPE_QG_DEC", "0").strip().lower() not in ("", "0", "false", "no", "off")):
+    # choice prefill.attn.rope_qg / decode.attn.rope_qg: the fused q|gate RoPE kernel replaces g_split_qgate + g_qk_rope_store
     _c = cases[-1].replace("@attention_chain", "@attention_chain_qg", 1)
     _c = _c.replace(f"  kernel.launch @g_split_qgate[%t](%t, %qg, %q, %g) : [index](index, tensor<{t}x{2 * QD}xf32>, tensor<{t}x{QD}xf32>, tensor<{t}x{QD}xf32>)\n", "", 1)
     _c = _c.replace("kernel.launch @g_qk_rope_store[%t](%t, %layer, %rope, %ctx, %pool, %q, ", "kernel.launch @g_qk_rope_store_qg[%t](%t, %layer, %rope, %ctx, %pool, %qg, %q, %g, ", 1)
@@ -1217,6 +1218,9 @@ _seg = bool(_draft.get("kind") and D in (64, 128) and KVH <= 2)   # gen_llm.seg_
 _gqa = attn_rules.gqa(bool(_draft.get("kind")), _seg, D) and attn_rules.paged(attn_rules.UNROLL) and attn_rules.butterfly(attn_rules.UNROLL)
 if _gqa and D in (64, 128) and os.environ.get("PREFILL_CONT", "1") != "0":
     prefill_cont_case(A0, attn_rules.ATTN_GQA_FROM + 200, 16, 0, "pc_gqa")
+# choice decode.attn.kv_once.d256_nodraft (gen_llm.gqa_d256_nodraft): the head_dim-256 K/V-once body of a non-drafting package
+_gqa_nd = (D == 256 and not _draft.get("kind") and attn_rules.ATTN_GQA and os.environ.get("ATTN_GQA_D256_ND", "0") == "1"
+           and attn_rules.paged(attn_rules.UNROLL) and attn_rules.butterfly(attn_rules.UNROLL))
 if cfg.get("attn_sinks") and os.environ.get("PREFILL_CONT", "1") != "0":
     _sl = cfg.get("sliding_layers") or []
     _ns = [i for i in range(cfg["layers"]) if i not in set(_sl) and i not in set(cfg.get("recurrent_layers", []))]
@@ -1429,6 +1433,78 @@ if cfg.get("recurrent_layers"):
   check.return
 }}
 """)
+# 4b'. decode.gdn.fuse (gen_gdn.dec_fuse): a decode epoch of three one-token spans (a fresh row at position 0, two rows continuing
+# their reader slots) through g_gdn_conv (which then also writes their history), g_gdn_conv_commit (which skips them), the q/k norms
+# and g_gdn_recurrence (which then computes its own norms): conv output, raw output, the published states and histories vs numpy.
+if cfg.get("recurrent_layers"):
+    from gen_gdn import dec_fuse as _dec_fuse
+    if _dec_fuse(gdn_geometry(cfg)):
+        _r1 = np.random.default_rng(29)   # its own generator: the other cases keep their inputs
+        spans_ = [(0, False), (7, True), (20, True)]; t = ns = len(spans_)
+        qkv = _r1.standard_normal((t, C)).astype(np.float32)
+        alpha = _r1.standard_normal((t, HV)).astype(np.float32); beta = _r1.standard_normal((t, HV)).astype(np.float32)
+        arena = np.zeros(2 * ns * LB // 4, np.float32); meta = np.zeros(4 + 9 * ns, np.int32); meta[0] = ns
+        origins = np.zeros((ns, 5), np.int64); info = np.zeros((t, 4), np.int32)
+        silu = np.zeros((t, C), np.float32); raw_o = np.zeros((t, HV, DV)); expect_parts = []
+        for si, (p0, cont) in enumerate(spans_):
+            rd, wr = 2 * si * LB, (2 * si + 1) * LB
+            origins[si] = [rd, wr, 0, p0, 0]; meta[4 + 9 * si:4 + 9 * si + 5] = [1, p0, 0, si, si]; info[si] = [0, p0, 1, si]
+            S = np.zeros((HV, DV, DK)); h0 = np.zeros((K - 1, C), np.float32)
+            if cont:
+                S0 = (0.3 * _r1.standard_normal((HV, DV, DK))).astype(np.float32); h0 = _r1.standard_normal((K - 1, C)).astype(np.float32)
+                arena[rd // 4:rd // 4 + SB // 4] = S0.reshape(-1); arena[rd // 4 + SB // 4:rd // 4 + SB // 4 + (K - 1) * C] = h0.reshape(-1)
+                S = S0.astype(np.float64)
+            full = np.concatenate([h0, qkv[si:si + 1]], 0).astype(np.float64)
+            cv = (full[-K:] * conv_w.T.astype(np.float64)).sum(0); sv = cv / (1 + np.exp(-cv)); silu[si] = sv
+            qs, ks, vs = sv[:HK * DK].reshape(HK, DK), sv[HK * DK:2 * HK * DK].reshape(HK, DK), sv[2 * HK * DK:].reshape(HV, DV)
+            qinv = 1 / np.sqrt((qs ** 2).sum(-1) + eps); kinv = 1 / np.sqrt((ks ** 2).sum(-1) + eps)
+            for h in range(HV):
+                kh = (h // (HV // HK) if G_GROUPED else h % HK); q = qs[kh] * qinv[kh] / np.sqrt(DK); k = ks[kh] * kinv[kh]
+                St = S[h] * np.exp(np.log1p(np.exp(float(alpha[si, h]) + dt[h])) * a_log[h])
+                d = (vs[h] - St @ k) / (1 + np.exp(-float(beta[si, h])))
+                S[h] = St + np.outer(d, k); raw_o[si, h] = S[h] @ q
+            expect_parts.append((wr, S, full[-(K - 1):]))
+        expect = arena.copy()
+        for wr, S, hn in expect_parts:
+            expect[wr // 4:wr // 4 + SB // 4] = S.astype(np.float32).reshape(-1)
+            expect[wr // 4 + SB // 4:wr // 4 + SB // 4 + (K - 1) * C] = hn.astype(np.float32).reshape(-1)
+        for n, a in [("g1_meta", meta), ("g1_orig", origins.reshape(-1).view(np.int32)), ("g1_info", info), ("g1_arena", arena),
+                     ("g1_expect", expect), ("g1_qkv", qkv), ("g1_silu", silu), ("g1_alpha", alpha), ("g1_beta", beta),
+                     ("g1_raw", raw_o.reshape(t, VD).astype(np.float32))]:
+            save(n, a)
+        AT = f"tensor<{2 * ns * LB // 4}xf32>"; MT = f"tensor<{4 + 9 * ns}xi32>"; OT = f"tensor<{10 * ns}xi32>"; XT = f"tensor<{t}x{C}xf32>"
+        cases.append(f"""check.case public @gdn_dec_fuse {{
+  %t = check.literal value({t}) : index
+  %spans = check.literal value({ns}) : index
+  %layer = check.literal value(0) : index
+  %meta = check.file.read.npy path("g1_meta{KS}.npy") : {MT}
+  %orig = check.file.read.npy path("g1_orig{KS}.npy") : {OT}
+  %info = check.file.read.npy path("g1_info{KS}.npy") : tensor<{t}x4xi32>
+  %arena = check.file.read.npy path("g1_arena{KS}.npy") : {AT}
+  %expect = check.file.read.npy path("g1_expect{KS}.npy") : {AT}
+  %qkv = check.file.read.npy path("g1_qkv{KS}.npy") : {XT}
+  %w = check.file.read.npy path("g_conv_w{KS}.npy") : tensor<{C * K}xf32>
+  %esilu = check.file.read.npy path("g1_silu{KS}.npy") : {XT}
+  %alpha = check.file.read.npy path("g1_alpha{KS}.npy") : tensor<{t}x{HV}xf32>
+  %beta = check.file.read.npy path("g1_beta{KS}.npy") : tensor<{t}x{HV}xf32>
+  %a = check.file.read.npy path("g_a{KS}.npy") : tensor<{HV}xf32>
+  %dt = check.file.read.npy path("g_dt{KS}.npy") : tensor<{HV}xf32>
+  %eraw = check.file.read.npy path("g1_raw{KS}.npy") : tensor<{t}x{VD}xf32>
+  %silu = check.generate.fill value(0.0) : {XT}
+  %inv = check.generate.fill value(0.0) : tensor<{t}x{2 * HK}xf32>
+  %raw = check.generate.fill value(0.0) : tensor<{t}x{VD}xf32>
+  kernel.launch @g_gdn_conv[%t](%t, %spans, %layer, %meta, %info, %orig, %arena, %qkv, %w, %silu) : [index](index, index, index, {MT}, tensor<{t}x4xi32>, {OT}, {AT}, {XT}, tensor<{C * K}xf32>, {XT})
+  kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer, %meta, %orig, %arena, %qkv) : [index](index, index, index, {MT}, {OT}, {AT}, {XT})
+  kernel.launch @g_gdn_qk_norm[%t](%t, %silu, %inv) : [index](index, {XT}, tensor<{t}x{2 * HK}xf32>)
+  kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer, %meta, %orig, %arena, %silu, %inv, %alpha, %beta, %a, %dt, %raw) : [index](index, index, index, {MT}, {OT}, {AT}, {XT}, tensor<{t}x{2 * HK}xf32>, tensor<{t}x{HV}xf32>, tensor<{t}x{HV}xf32>, tensor<{HV}xf32>, tensor<{HV}xf32>, tensor<{t}x{VD}xf32>)
+  check.expect.close actual(%silu) expected(%esilu) atol(1.0e-4) rtol(1.0e-3) nan(different) : {XT}
+  check.expect.close actual(%raw) expected(%eraw) atol(1.0e-4) rtol(2.0e-3) nan(different) : tensor<{t}x{VD}xf32>
+  check.expect.close actual(%arena) expected(%expect) atol(1.0e-4) rtol(1.0e-3) nan(different) : {AT}
+  check.return
+}}
+""")
+
+
 def _pend_fix(arena, nslots):
     """decode.spec.gdn_fold_defer: test slots at the layer stride LB hold layer 0 only; its pending fold lives at the slot + pend_base
     (gen_gdn.gdn_geometry): the arena is extended to hold every slot's block and the blocks are zero (no pending fold)."""
@@ -2566,6 +2642,10 @@ def attention_span_case(tag, sliding, p0=None, t=None):
 
 if _gqa:   # a run of 6 tokens that crosses ATTN_GQA_FROM (the first token's visible keys are below it): per-head body, then the K/V-once body
     attention_span_case("attention_gqa", False, attn_rules.ATTN_GQA_FROM - 2, 6)
+elif _gqa_nd:   # the same run for decode.attn.kv_once.d256_nodraft, from its own generator (the shared rng's sequence is unchanged)
+    _rng_shared, rng = rng, np.random.default_rng(31)
+    attention_span_case("attention_gqa", False, attn_rules.ATTN_GQA_FROM - 2, 6)
+    rng = _rng_shared
 if attn_rules.multi_token(attn_rules.UNROLL, KVH):   # the condition gen_llm.py emits the multi-token path on
     attention_span_case("attention_span", False)
     if cfg.get("sliding_layers") and cfg.get("sliding_window"):
@@ -4152,6 +4232,46 @@ if True:   # coverage: a case for every kernel the package launches
             cases.append(_c)
         else:
             print(f"coverage: no {_m['fmt']} tensor with K={_m['K']} maps to {_k}")
+    _catrng = np.random.default_rng(23)   # its own generator: the other cases keep their inputs
+    for _k in sorted(pkg_launched() - cases_launched()):
+        # mv_rows.cat_fuse (decode.mv.cat): the row-concatenated twin <matvec>_c<n0>_<n1>... equals the matvec launched once per projection,
+        # bit for bit (the first rows of model tensors of the format and K as the projections' weights; 1 token, or 3 for _t4)
+        _cm = re.fullmatch(r"(g_mv_\w+?)_c(\d+(?:_\d+)+)", _k)
+        _m = _cm and MV_NAME.match(_cm.group(1))
+        if not _m or _m["q8"] or _m["kind"]:
+            continue
+        _base, _ns = _cm.group(1), [int(v) for v in _cm.group(2).split("_")]
+        _K, _tg = int(_m["K"]), (3 if _m["tg"] else 1)
+        _src = cover_sources()[0][0]
+        _cands = sorted((int(t_.shape[1]), nm) for nm, t_ in _src["T"].items() if nm.endswith(".weight") and len(t_.shape) == 2
+                        and t_.tensor_type.name.lower() == _m["fmt"] and int(t_.shape[0]) == _K)
+        _tag = f"cat_{_k}"
+        _x = _catrng.standard_normal((_tg, _K)).astype(np.float32)
+        save(_tag + "_x", _x)
+        _decl, _wa, _wt, _ea, _ya, _yt, _base_l = [], [], [], [], [], [], []
+        for _i, _n in enumerate(_ns):
+            _pick = next((nm for rows, nm in _cands if rows == _n), None) or next((nm for rows, nm in _cands if rows >= _n), None)
+            assert _pick, f"{_k}: no {_m['fmt']} K={_K} tensor with {_n} rows"
+            _rows = int(_src["T"][_pick].shape[1])
+            _w = _src["raw"](_pick).reshape(_rows, -1)[:_n].reshape(-1)
+            save(f"{_tag}_w{_i}", _w)
+            _yt_i = f"tensor<{_tg}x{_n}xf32>"
+            _decl.append(f'  %w{_i} = check.file.read.npy path("{_tag}_w{_i}{KS}.npy") : {ty(_w)}\n'
+                         f"  %n{_i} = check.literal value({_n}) : index\n"
+                         f"  %e{_i} = check.generate.fill value(0.0) : {_yt_i}\n  %y{_i} = check.generate.fill value(0.0) : {_yt_i}\n")
+            _base_l.append(f"  kernel.launch @{_base}[%n{_i}, %t](%n{_i}, %t, %acc, %x, %w{_i}, %e{_i}) : [index, index](index, index, i32, "
+                           f"tensor<{_tg}x{_K}xf32>, {ty(_w)}, {_yt_i})\n")
+            _wa.append(f"%w{_i}"); _wt.append(ty(_w)); _ya.append(f"%y{_i}"); _yt.append(_yt_i)
+        _chk = "".join(f"  check.expect.close actual(%y{_i}) expected(%e{_i}) atol(0.0) rtol(0.0) nan(different) : {_yt[_i]}\n" for _i in range(len(_ns)))
+        cases.append(f"""check.case public @{_tag} {{
+  %t = check.literal value({_tg}) : index
+  %nt = check.literal value({sum(_ns)}) : index
+  %acc = check.literal value(0) : i32
+  %x = check.file.read.npy path("{_tag}_x{KS}.npy") : tensor<{_tg}x{_K}xf32>
+{"".join(_decl)}{"".join(_base_l)}  kernel.launch @{_k}[%nt, %t](%nt, %t, %acc, %x, {", ".join(_wa)}, {", ".join(_ya)}) : [index, index](index, index, i32, tensor<{_tg}x{_K}xf32>, {", ".join(_wt)}, {", ".join(_yt)})
+{_chk}  check.return
+}}
+""")
     import ktest_spec  # noqa: E402  speculative-decoding bookkeeping (token info, spec rows / acceptance, the MTP drafter's kernels)
     cases += ktest_spec.cases(_pkg_llm_text(), save, np.random.default_rng(13), KS, _PKG_PROPOSAL_COUNTS)
     _todo = pkg_launched() - cases_launched()
