@@ -59,10 +59,6 @@ class ProposalCountTests(unittest.TestCase):
         self.assertIn("@publish_epoch_pc(", control)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class KitGateTests(unittest.TestCase):
     def test_build_applies_it_to_drafted_packages_on_a_03_pin(self):
         sys.path[:0] = [str(ROOT / "skills/loom-port-llm/starter"), str(ROOT / "skills/loom-port-llm/starter/draft")]
@@ -75,3 +71,6 @@ class KitGateTests(unittest.TestCase):
             self.assertEqual(proposal_counts.wanted(draft, sdk, at_least), want, (draft, sdk))
         self.assertIn("proposal_counts.wanted(DRAFT, sdk_pin(), sdk_tools().sdk_at_least)",
                       (ROOT / "skills/loom-port-llm/starter/build.py").read_text())
+
+if __name__ == "__main__":
+    unittest.main()
