@@ -118,7 +118,7 @@ AMD Ryzen AI Max+ 395 "Strix Halo" (gfx1151): the results for this package are n
 | image input | ? | not determined |
 | audio input / output | ? | not determined |
 | sampling | ✅ | `temperature`, `top_p`, `top_k`, `seed` |
-| context size | ✅ | 40,960 tokens per request; Radeon AI PRO R9700 up to 20,480 (its memory) |
+| context size | ✅ | Strix Halo: 40,960 tokens per request<br>Radeon AI PRO R9700: 20,480 tokens per request (limited by its 32 GB of memory) |
 | concurrency | ✅ | 4 concurrent requests |
 | max output tokens | ✅ | 4,096 (preset `max_tokens`) |
 

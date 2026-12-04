@@ -1022,11 +1022,15 @@ def render(d):
         f = feats[key]
         st = {"yes": YES, "no": NO, "unknown": UNKNOWN, "n/a": NA}[f["status"]]
         detail = feature_detail(key, f)
-        if key == "context" and not solo:
-            cut = [f"{GPUS[g]['short']} up to {info['devices'][g]['served_context']:,} (its memory)" for g in gpus
-                   if info["devices"][g].get("served_context")]
-            if cut:
-                detail += "; " + "; ".join(cut)
+        if key == "context" and not solo and f["status"] == "yes" and any(info["devices"][g].get("served_context") for g in gpus):
+            # the GPUs serve different contexts: one line per GPU, so no reader takes one GPU's number for another's
+            def ctx_line(g):
+                sc = info["devices"][g].get("served_context")
+                if not sc:
+                    return f"{GPUS[g]['short']}: {count(f['value']['tokens'])} tokens per request"
+                mem = GPUS[g]["memory"]
+                return f"{GPUS[g]['short']}: {count(sc)} tokens per request (limited by its {mem + ' of ' if mem else ''}memory)"
+            detail = "<br>".join(ctx_line(g) for g in gpus)
         L.append(f"| {label} | {st} | {detail} |")
     L.append("")
 
