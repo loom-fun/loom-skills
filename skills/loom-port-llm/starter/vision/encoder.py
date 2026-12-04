@@ -322,7 +322,14 @@ def bf16(c):
     (gen_vbf16: LayerNorm into BF16 rows, one q|k|v GEMM into f16 rows with q scaled, the flash attention into BF16 rows,
     the FFN's GELU output in BF16), no row-scale pass. The ViT merger's downsample MLP too; its
     window attention projections and the projector stay on the fused path."""
-    return fused(c) and c["act"] == "gelu_tanh" and os.environ.get("VISION_BF16", "0") == "1"
+    return fused(c) and c["act"] == "gelu_tanh" and os.environ.get("VISION_BF16", "0") == "1" and bf16_weights(c)
+
+def bf16_weights(c):
+    """The BF16 path reads its GEMM weights as BF16: every SigLIP layer matrix and the merger's downsample MLP must be stored
+    BF16. An F16 or quantized mmproj keeps the fused path (the choice does not apply) instead of misreading its weights."""
+    mats = [t for n, t in c["tensors"].items() if n.endswith(".weight") and len(t["shape"]) == 2
+            and (n.startswith("v.blk.") or n.startswith("v.vit_merger.ds_ffn"))]
+    return c.get("fmt") == "bf16" and bool(mats) and all(t["type"] == "BF16" for t in mats)
 
 def bf16_tiles():
     """VISION_BF16_BM (choice vision.bf16.bm): GEMM rows per tile as 'T wide, T narrow, T1 wide, T1 narrow' (narrow: the

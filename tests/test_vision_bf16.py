@@ -152,6 +152,37 @@ class Plan(unittest.TestCase):
         t1 = [op for op in p.ops if op[0] == "v_bgemm_bias_acc_m64_4304x1152_k4352"]
         self.assertTrue(all(op[1][0] == ("S", "T1q") for op in t1))
 
+    def test_non_bf16_weights_keep_the_fused_plan(self):
+        """vision.bf16 on an mmproj whose layer matrices are not BF16 (an F16 or quantized export): the BF16 GEMMs would misread
+        them, so the choice does not apply and the plan is the fused one."""
+        import encoder
+        env = dict(VISION_FUSE="1", VISION_GEMM_M128="1", VISION_ATTN_WMMA="1")
+        c, _, _, _ = self.plan(**env)
+        self.assertTrue(encoder.bf16_weights(c))
+        for fmt, typ in (("f16", "F16"), ("q8_0", "Q8_0")):
+            old = {k: os.environ.pop(k, None) for k in ENV}
+            try:
+                os.environ.update(env, VISION_BF16="1")
+                c2 = encoder.config(MMPROJ[0])
+                c2["fmt"] = fmt
+                for n, t in c2["tensors"].items():
+                    if t["type"] == "BF16":
+                        t["type"] = typ
+                self.assertFalse(encoder.bf16(c2), fmt)
+                if fmt == "f16":   # an F16 export builds the fused plan it builds without the choice
+                    with_bf16 = encoder.build(c2).ops
+                    os.environ.pop("VISION_BF16")
+                    self.assertEqual(with_bf16, encoder.build(c2).ops)
+                    os.environ["VISION_BF16"] = "1"
+                c3 = encoder.config(MMPROJ[0])   # only one layer matrix in another format is enough to fall back
+                c3["tensors"]["v.blk.3.attn_q.weight"]["type"] = typ
+                self.assertFalse(encoder.bf16(c3), fmt)
+            finally:
+                for k in ENV:
+                    os.environ.pop(k, None)
+                    if old[k] is not None:
+                        os.environ[k] = old[k]
+
     def test_tiles_and_fa(self):
         _, p, _, _ = self.plan(VISION_FUSE="1", VISION_BF16="1", VISION_BF16_BM="128,256,64,128", VISION_BF16_FA="64,32,128,64")
         names = set(op[0] for op in p.ops)
