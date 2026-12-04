@@ -373,10 +373,6 @@ CHOICE("prefill.gemm.m256_order", "str", "", "GEMM_M256_ORDER", kernels=["g_gemm
        doc="Per output width workgroup order of the 256-row GEMMs, 'N:mode,...' (gen_llm.gemm_order): rf = row tiles fastest "
            "(the workgroups in flight share weight tiles), sG = groups of G output tiles each walking every row tile. The launches "
            "of width N take a renamed copy of the kernel; same arithmetic per tile. '' = the build-wide order.")
-CHOICE("prefill.gemm.m128_outs", "str", "", "GEMM_M128_OUTS", kernels=["g_gemm_*_m128", "g_gemm_*_m256*"], rows=ROWS_PREFILL,
-       from_pr="minicpmv47-opt",
-       doc="Comma list of output widths that keep the 128-row GEMM tiles at every token count (gen_llm.linear): twice the "
-           "workgroups of the 256-row tiles for projections too narrow to fill the GPU.")
 CHOICE("prefill.gemm.prune", "bool", False, "GEMM_PRUNE", kernels=["g_gemm_*"], rows=ROWS_PREFILL, from_pr="q38xl-port",
        doc="Drop g_gemm_* kernel definitions nothing launches (and their gfx12 twins) from llm.loom: kernels a program rewrite "
            "replaced (plain swiglu m256 under f16o). Keeps a library with many formats under hrx-loom's 16-bit encoding value ids "
