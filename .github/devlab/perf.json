@@ -75,9 +75,9 @@
      "context": 32768
     },
     {
-     "name": "q4",
+     "name": "r2",
      "build": {
-      "HC_WEIGHTS": "q4_0"
+      "MOE_R": "2"
      },
      "config": {
       "arch": "qwen4exp",
@@ -90,11 +90,10 @@
     "func:q8",
     "ktest:q8",
     "gates:q8:dev",
-    "gates:q4:dev",
     "perf:card:1",
     "perf:q8:1",
-    "perf:q4:1",
-    "perf:q4:1",
+    "perf:r2:1",
+    "perf:r2:1",
     "perf:q8:1",
     "perf:card:1"
    ]
