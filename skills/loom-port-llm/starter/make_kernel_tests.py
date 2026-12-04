@@ -40,6 +40,11 @@ def q8_ref(xs):
 
 
 cfg = json.load(open(sys.argv[1])); out = sys.argv[2]; os.makedirs(out, exist_ok=True)
+from qwen4exp import gen_qwen4exp  # noqa: E402
+if cfg.get("arch") == gen_qwen4exp.ARCH and not gen_qwen4exp.applies(cfg):   # the generic generator's keys, as build.py fills them
+    gen_qwen4exp.generic(cfg)   # (gdn.output_gate "sigmoid", qkv_gate, hc, ...): the references follow the built kernels
+def gdn_gate(z):   # the gated delta-net output gate: silu(z), or sigmoid(z) (gdn.output_gate "sigmoid", qwen4exp; gen_gdn.sigmoid_gate)
+    return 1 / (1 + np.exp(-z)) if (cfg.get("gdn") or {}).get("output_gate") == "sigmoid" else z / (1 + np.exp(-z))
 def QS(c): return c.get("q_scale") or 1.0   # granite: the score scale folded into the stored queries (gen_llm.qk_rope)
 from formats import split_parts, SPLIT  # noqa: E402
 if (cfg.get("source") or {}).get("kind") == "safetensors":   # an HF checkpoint (inspect_safetensors.py): its own bytes, numpy references
@@ -1296,7 +1301,7 @@ if cfg.get("recurrent_layers"):
             St = S[h] * np.exp(g)                      # [b][a]
             d = (vs[i, h] - St @ k) / (1 + np.exp(-beta[i, h]))
             St = St + np.outer(d, k); S[h] = St; raw_o[i, h] = St @ q
-    o = raw_o / np.sqrt((raw_o ** 2).mean(-1, keepdims=True) + eps) * nw * (z.reshape(t, HV, DV) / (1 + np.exp(-z.reshape(t, HV, DV))))
+    o = raw_o / np.sqrt((raw_o ** 2).mean(-1, keepdims=True) + eps) * nw * gdn_gate(z.reshape(t, HV, DV))
     LB, SB = G["layer_bytes"], G["state_bytes"]
     arena = np.zeros(2 * LB // 4, np.float32)
     arena[:SB // 4] = S0.reshape(-1); arena[SB // 4:SB // 4 + (K - 1) * C] = hist0.reshape(-1)
@@ -1742,7 +1747,7 @@ if cfg.get("recurrent_layers") and _chunk and _c11 == "group" and (_fz or _gt):
                 S[h] = St + np.outer(d, ks[i, kh]); raw_o[first + i, h] = S[h] @ qs[i, kh]
         finals.append((wr, S, full[-(K - 1):])); first += L
     zz = z.reshape(t, HV, DV).astype(np.float64)
-    o = raw_o / np.sqrt((raw_o ** 2).mean(-1, keepdims=True) + eps) * nw * (zz / (1 + np.exp(-zz)))
+    o = raw_o / np.sqrt((raw_o ** 2).mean(-1, keepdims=True) + eps) * nw * gdn_gate(zz)
     expect = arena.copy()
     for wr, S, h1 in finals:
         expect[wr // 4:wr // 4 + SB // 4] = S.astype(np.float32).reshape(-1)
@@ -1862,7 +1867,7 @@ if cfg.get("recurrent_layers") and _fm(gdn_geometry(cfg)):
                     S[h] = St + np.outer(d, ks[i, kh]); raw_o[first + i, h] = S[h] @ qs[i, kh]
             finals.append((wr, S, full[-(K - 1):]))
         zz = z.reshape(t, HV, DV).astype(np.float64)
-        o = raw_o / np.sqrt((raw_o ** 2).mean(-1, keepdims=True) + eps) * nw * (zz / (1 + np.exp(-zz)))
+        o = raw_o / np.sqrt((raw_o ** 2).mean(-1, keepdims=True) + eps) * nw * gdn_gate(zz)
         o[~live] = 0.0   # rows of no live span (gaps, padding) are never written: the output buffer keeps its zero fill
         expect = arena.copy()
         for wr, S, h1 in finals:
@@ -4179,7 +4184,7 @@ if True:   # coverage: a case for every kernel the package launches
         _raw = (_brng.standard_normal((4, _VD)) * np.array([[1.0], [1.0], [3e3], [1e-2]])).astype(np.float32)
         _z = (2 * _brng.standard_normal((4, _VD))).astype(np.float32)
         _r3 = _raw.reshape(4, _HV, _DV).astype(np.float64); _z3 = _z.reshape(4, _HV, _DV).astype(np.float64)
-        _o = (_r3 / np.sqrt((_r3 ** 2).mean(-1, keepdims=True) + eps) * _nw * (_z3 / (1 + np.exp(-_z3)))).reshape(4, _VD)
+        _o = (_r3 / np.sqrt((_r3 ** 2).mean(-1, keepdims=True) + eps) * _nw * gdn_gate(_z3)).reshape(4, _VD)
         _e = np.clip(np.frexp(np.abs(_o).max(1))[1] - 1 - 13, 0, 100)
         for _sfx, _live in (("", np.array([1, 0, 1, 1], np.int32)), ("_all", np.ones(4, np.int32))):
             _gi = np.zeros((4, 4), np.int32); _gi[:, 2] = _live
