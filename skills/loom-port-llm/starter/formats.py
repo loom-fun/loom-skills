@@ -109,9 +109,19 @@ def lift_context_cap(text, cap=None):
     assert cap > KERNEL_CONTEXT_DEFAULT and cap % 16 == 0 and cap <= 2 ** 31 - 64, f"KERNEL_CONTEXT {cap}: above 262144, a multiple of 16, i32 positions"
     items = re.split(r"(?m)^(?=(?:kernel|func|command|config)\.(?:def|decl)\b)", text)   # the top-level definitions (kernel.def / func.def / command.def / config.*)
     for n, item in enumerate(items):
-        if re.match(r"(kernel\.def|func\.def)[^@\n]*@qsa_", item):
+        if re.match(r"\S+\.def\b[^\n]*?@qsa_", item):   # kernel.def [target(@rdna4)] ... @qsa_*, func.def ... @qsa_*
             continue   # gen_qsa.py's own kernels: generated at the cap already (its pooled-block bounds, cap / 4 - 1, would read as positions)
         for old, new in ((262144, cap), (262143, cap - 1), (262128, cap - 16)):
             item = re.sub(r"\[range\((%[A-Za-z0-9_.]+), (\d+), " + str(old) + r"\)\]", lambda m: f"[range({m.group(1)}, {m.group(2)}, {new})]", item)
         items[n] = item
     return "".join(items)
+
+
+def rope_inv_freq_f32(theta, rd):
+    """llama.cpp's RoPE frequencies (ggml-cuda rope: powf(powf(base, -2/n_dims), i)) as Python floats holding the f32 values, each
+    power taken in f64 and rounded once to f32 (correctly rounded, = glibc powf; numpy's f32 power differs by 1 ulp on some
+    hosts, e.g. AVX-512 for 7 of 32 pairs at base 1e7)."""
+    import struct
+    f32 = lambda x: struct.unpack("f", struct.pack("f", x))[0]
+    ts = f32(f32(float(theta)) ** f32(-2.0 / rd))
+    return [f32(ts ** i) for i in range(rd // 2)]

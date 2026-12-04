@@ -17,7 +17,7 @@ from gguf.quants import dequantize
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kb_choices  # noqa: E402  the choices the model's kernels were generated with (resolved.env of the package, else resolved here)
 kb_choices.apply_for_tests(json.load(open(sys.argv[1])))
-from formats import kernel_context as _kernel_context, KERNEL_CONTEXT_DEFAULT as _KC0  # noqa: E402  choice context.kernel_max
+from formats import kernel_context as _kernel_context, KERNEL_CONTEXT_DEFAULT as _KC0, rope_inv_freq_f32  # noqa: E402  choice context.kernel_max
 from mv_rows import pick_r, iq_r, flash2_deep_from  # noqa: E402
 from gen_gemm import HELPER as GEMM_HELPER, IQ4_NATIVE as _IQ4_NATIVE, Q3_K_NATIVE as _Q3_K_NATIVE  # noqa: E402
 _IQ4_NATIVE_FMTS = frozenset(({"iq4_xs", "iq4_nl"} if _IQ4_NATIVE else set()) | ({"q3_k"} if _Q3_K_NATIVE else set()))   # prefill.gemm.iq4_native / q3_k_native: their own 128/256-row GEMMs, tested like the K-quants'
@@ -599,7 +599,7 @@ if MR and gen_qwen4exp.mrope_media_ktest(cfg):
     cases.insert(-1, cases.pop())   # keep the plain qk_rope case last for the sliding-layer copy below
 # 3'''. the same RoPE at positions above 262144 when the kernels' position cap is lifted (choice context.kernel_max): the last
 # position below the default cap, the first above it, one in between and the new cap's last. Without the choice: no case.
-# The reference is llama.cpp's RoPE (ggml-cuda rope): angle = f32(pos) * powf(powf(base, -2/n_dims), i), the product rounded
+# The reference is llama.cpp's RoPE (ggml-cuda rope): angle = f32(pos) * powf(powf(base, -2/n_dims), i) (correctly rounded), the product rounded
 # to f32, then cos/sin of that angle. At these positions the f32 angle itself is up to ~0.03 rad off the exact rotation, so the
 # exact (f64) rotation is not the model's definition; its distance is printed for information.
 if _kernel_context() > _KC0 and not cfg.get("rope_freq_factors") and (cfg.get("rope_scaling") or {}).get("type") != "yarn":
@@ -607,8 +607,7 @@ if _kernel_context() > _KC0 and not cfg.get("rope_freq_factors") and (cfg.get("r
     _hp = np.array([_KC0 - 1, _KC0, (_KC0 + _KC) // 2 + 5, _KC - 1])
     _info = np.zeros((t, 4), np.int32); _info[:, 1] = _hp
     save("r_info_hp", _info)
-    _ts = np.float32(np.power(np.float32(cfg["rope_theta"]), np.float32(-2.0 / RD)))
-    _inv32 = np.array([np.power(_ts, np.float32(i_)) for i_ in range(RD // 2)], np.float32)
+    _inv32 = np.array(rope_inv_freq_f32(cfg["rope_theta"], RD), np.float32)   # correctly rounded, as glibc powf
     _ang32 = (_hp.astype(np.float32)[:, None] * _inv32[None]).astype(np.float32).astype(np.float64)   # (tokens, pairs): llama.cpp's f32 angle
     _x = norm(q + bq, qn) if cfg["qk_norm"] else q + bq
     _inv64 = cfg["rope_theta"] ** (-np.arange(0, RD // 2) * 2.0 / RD)   # rope()'s frequencies: a per-pair position AT gives angle AT * _inv64
@@ -1224,8 +1223,7 @@ if _kernel_context() > _KC0 and _cc and 2 * _kernel_context() * KVH * D < 2**31:
     _P = _kernel_context(); _hp = np.arange(_P - t, _P); _pb = _P // 16
     _at = _hp.astype(np.float64)
     if not cfg.get("rope_freq_factors") and (cfg.get("rope_scaling") or {}).get("type") != "yarn":   # llama.cpp's f32 angle (the qk_rope_highpos case)
-        _ts = np.float32(np.power(np.float32(cfg["rope_theta"]), np.float32(-2.0 / RD)))
-        _inv32 = np.array([np.power(_ts, np.float32(i_)) for i_ in range(RD // 2)], np.float32)
+        _inv32 = np.array(rope_inv_freq_f32(cfg["rope_theta"], RD), np.float32)
         _at = (_hp.astype(np.float32)[:, None] * _inv32[None]).astype(np.float32).astype(np.float64) / (cfg["rope_theta"] ** (-np.arange(0, RD // 2) * 2.0 / RD))[None]
     _qr = QS(cfg) * rope(norm(q + bq, qn) if cfg["qk_norm"] else q + bq, at=_at)
     _kr = rope(norm(k + bk, kn) if cfg["qk_norm"] else k + bk, at=_at).astype(np.float16).astype(np.float64)

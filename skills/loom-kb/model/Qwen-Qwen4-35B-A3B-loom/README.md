@@ -7,7 +7,8 @@ Qwen4-35B-A3B (GGUF arch qwen4exp, Q4_K_M from loom-fun/Qwen4-35B-A3B-GGUF (byte
 Two program sets in one package:
 - `program/` (preset `chat`): Strix Halo, resident n-gram table, image input, the native context 1048576 (choice
   `context.kernel_max` lifts the kernels' 262144 position cap on strix-halo; pool 1114112 = 29.8 GiB of KV, built with an 80 GiB
-  budget, served with --memory_bytes=83000000000), prefill 4096. Its choices resolve
+  budget), prefill 4096. Serve it with the elastic `--memory_bytes=83000000000` (the card's quick start): a fixed backing would
+  commit all ~76 GiB (weights, KV pool, workspace) up front. Its choices resolve
   for strix-halo alone (build.py `OWN_R9700`): gfx11 kernels only, whatever LOOM_RDNA4 the caller exports.
 - `program/r9700/` (preset and service `chat-r9700`, `weights_r9700.loom`, `llm_config_r9700.json`): built by build.py with
   `--devices radeon-r9700`; the table is streamed each epoch through a device row cache in the residual allocation
