@@ -900,6 +900,11 @@ CHOICE("draft.gate.occ_depth", "int", 0, "SPEC_OCC_DEPTH", kernels=["g_dfl_prepa
        doc="With the occupancy gate: an epoch it would cut to the anchors verifies this many drafts per span instead (the packing shape "
            "of s spans x (D + 1) tokens; anchors only when that shape is missing or past ctx_max). The proposals publish only the first "
            "length - 1 drafts of each block (draft/build_draft.py GATE2_TABLE, gen_dflash.py g_dfl_publish). 0: anchors only.")
+CHOICE("draft.proposal_counts", "bool", False, "SPEC_PROPOSAL_COUNTS", kernels=["g_spec_accept"], rows=ROWS_DECODE + ROWS_STREAMS,
+       from_pr="minicpmv47-r2-decode",
+       doc="SDK 0.3.0 proposal accounting at build time: g_spec_accept writes each span's verified draft count and the ABI 1 publishers "
+           "pass it to the SDK (skills/loom-migrate/scripts/sdk030_proposal_counts.py, the step DevLab uplifts apply), so loom-serve "
+           "reports proposed next to accepted tokens. Output unchanged; needs an hrx-loom 0.3.0 pin.")
 CHOICE("draft.propose.head", "str", "q4_0", "PROPOSE_HEAD", doc="q4_0: the proposals' head pass reads a load-time Q4_0 copy of the "
        "target's head (off: the head itself; q6_k: with PROPOSE_HEAD_ROWS the subset's rows stay Q6_K).", **_SP)
 CHOICE("draft.propose.head_rows", "int", 0, "PROPOSE_HEAD_ROWS", kernels=["g_prep_*", "g_head_mv*_p40", "g_head_select_p"], rows=ROWS_DECODE + ROWS_STREAMS,

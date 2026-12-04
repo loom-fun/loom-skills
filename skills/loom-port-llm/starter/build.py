@@ -1096,6 +1096,13 @@ if RESOLVED["dirty"]:   # registered choices the caller set in the environment: 
     bench["generator"]["dirty_choices"] = RESOLVED["dirty"]
 bench["resolved"] = {k: v for k, v in RESOLVED.items() if k != "dirty"}
 json.dump(bench, open(os.path.join(pkg, "llm_config.json"), "w"), indent=1)
+if DRAFT and os.environ.get("SPEC_PROPOSAL_COUNTS", "0") == "1":   # choice draft.proposal_counts: SDK 0.3.0 proposal accounting
+    if SDK_PIN.get("hrx_loom") != "0.3.0" or PLE_STREAMED:
+        sys.exit("SPEC_PROPOSAL_COUNTS: needs the hrx-loom 0.3.0 pin (kit_source.SDK_PIN) and a generated controller")
+    sys.path.insert(0, os.path.join(kb_choices.find_kb_root() or os.path.join(HERE, "..", "..", "loom-kb"), "..", "loom-migrate", "scripts"))   # beside loom-kb in the checkout
+    import pathlib  # noqa: E402
+    import sdk030_proposal_counts  # noqa: E402
+    sdk030_proposal_counts.migrate(pathlib.Path(pkg))
 kv = a.pool * kv_per_position
 need = weights_bytes + kv + workspace + 2 * a.rows * recurrent_bytes
 if a.sizing_json:
