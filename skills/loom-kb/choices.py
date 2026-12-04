@@ -367,12 +367,14 @@ CHOICE("prefill.gemm.shape_prof", "bool", False, "GEMM_SHAPE_PROF", kernels=["g_
 CHOICE("prefill.gemm.f16_m256", "str", "", "GEMM_F16_M256", kernels=["g_gemm_f16_*_m256*"], rows=ROWS_PREFILL, devices=["rdna3"],
        from_pr="minicpmv47-opt",
        doc="gfx11 F16-weight 256-row GEMM design (gen_gemm_f16; needs prefill.gemm.f16_native): k32 / k64 = K values per LDS "
-           "stage (k32: 30 KB of stages, three workgroups per WGP, half the prefetch registers), n64 = 64-column store tiles. "
-           "Same tile epilogue; '' = gen_gemm.gemm_big256.")
+           "stage (k32: 30 KB of stages, three workgroups per WGP, half the prefetch registers), n64 = 64-column store tiles; "
+           "es = the f32 tile stored through an LDS slice per wave (32 global stores per lane instead of 128). '' = "
+           "gen_gemm.gemm_big256. All measured slower on Strix Halo F16 (k32 -14..-23 %, k64 -2..-5 %, es -1..-4 %).")
 CHOICE("prefill.gemm.m256_order", "str", "", "GEMM_M256_ORDER", kernels=["g_gemm_*_m256*"], rows=ROWS_PREFILL, from_pr="minicpmv47-opt",
        doc="Per output width workgroup order of the 256-row GEMMs, 'N:mode,...' (gen_llm.gemm_order): rf = row tiles fastest "
            "(the workgroups in flight share weight tiles), sG = groups of G output tiles each walking every row tile. The launches "
-           "of width N take a renamed copy of the kernel; same arithmetic per tile. '' = the build-wide order.")
+           "of width N take a renamed copy of the kernel; same arithmetic per tile. '' = the build-wide order. Strix Halo F16 at the "
+           "4096 chunk: s3 on the widths >= 2048 only +2..+4.5 % at 8k-32k over m256_swz 3; at the 2048 chunk a 1k loss.")
 CHOICE("prefill.gemm.prune", "bool", False, "GEMM_PRUNE", kernels=["g_gemm_*"], rows=ROWS_PREFILL, from_pr="q38xl-port",
        doc="Drop g_gemm_* kernel definitions nothing launches (and their gfx12 twins) from llm.loom: kernels a program rewrite "
            "replaced (plain swiglu m256 under f16o). Keeps a library with many formats under hrx-loom's 16-bit encoding value ids "
