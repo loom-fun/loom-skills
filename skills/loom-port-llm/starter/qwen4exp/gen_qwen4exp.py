@@ -58,8 +58,99 @@ PLE_TABLE = "per_layer_token_embd.weight"
 SOURCE = json.load(open(os.path.join(HERE, "SOURCE.json"), encoding="utf-8"))
 
 
+def geometry_misses(cfg):
+    """The GEOMETRY fields where cfg differs from the templates' (empty: the Flash-Next geometry)."""
+    meta = arch_meta(cfg)
+    bad = []
+    for k, want in GEOMETRY.items():
+        have = meta.get(k[5:]) if k.startswith("meta:") else cfg.get(k)
+        if isinstance(want, float) and isinstance(have, (int, float)):
+            ok = abs(have - want) <= 1e-6 * abs(want)
+        else:
+            ok = have == want
+        if not ok:
+            bad.append(f"{k}: {have!r} (templates: {want!r})")
+    return bad
+
+
 def applies(cfg):
-    return cfg.get("arch") == ARCH
+    """The template path builds the Flash-Next geometry; any other qwen4exp checkpoint goes through the generic
+    generator (gen_llm.py) with the cfg generic() derives."""
+    return cfg.get("arch") == ARCH and not geometry_misses(cfg)
+
+
+def generic(cfg):
+    """Fills cfg (inspect_gguf.py's, or a published card's llm_config.json) with the qwen4exp keys the generic generator
+    reads, all derived from the checkpoint (llama.cpp src/models/qwen4exp.cpp):
+      hc          {count, rank}: hyper-connection streams and mixer rank (hyper_connection.*)
+      ple_ngram   the n-gram hash embedding module (ple.*: layer, hash constants, heads, head_dim, conv kernel, table format)
+      gdn         output_gate "sigmoid" (o = norm(raw) * w * sigmoid(z)); fused attn_qkv_gate / ssm_beta_alpha tensors
+      moe         norm_weights True (build_moe_ffn norm_w)
+      mtp         {layers, gguf}: the NextN block's sidecar GGUF (mtp-*.gguf next to the checkpoint), its tensors merged
+      qsa         the sparse-attention indexer's geometry (recorded; the attention stays dense until the indexer lands)
+    Keys a hand-built package carried (ggml_prep, mtp_gguf, ple) are dropped: the generator derives its own."""
+    import glob
+    meta = arch_meta(cfg)
+    T = cfg["tensors"]
+    for k in ("ggml_prep", "mtp_gguf", "ple"):
+        cfg.pop(k, None)
+    cfg["hc"] = {"count": int(meta["hyper_connection.count"]), "rank": int(meta["hyper_connection.low_rank"])}
+    if meta.get("ple.layers"):
+        layers = [int(x) for x in meta["ple.layers"]]
+        n = int(meta["ple.ngram_size"])
+        cfg["ple_ngram"] = {
+            "layers": layers, "ngram_size": n, "heads_per_ngram": int(meta["ple.heads_per_ngram"]),
+            "heads": (n - 1) * int(meta["ple.heads_per_ngram"]), "head_dim": int(meta["embedding_length_per_layer_input"]),
+            "conv_kernel": int(meta["ple.conv_kernel"]), "eos_token_id": int(meta["ple.eos_token_id"]),
+            "image_token_id": int(meta.get("ple.image_token_id") or 0),
+            "multipliers": [int(x) for x in meta["ple.layer_multipliers"]],
+            "head_offsets": [int(x) for x in meta["ple.head_offsets"]],
+            "head_vocab_sizes": [int(x) for x in meta["ple.head_vocab_sizes"]],
+            "table": PLE_TABLE, "quant": T[PLE_TABLE]["type"], "rows": T[PLE_TABLE]["shape"][1]}
+    g = cfg["gdn"]
+    g["output_gate"] = "sigmoid"
+    i0 = cfg["recurrent_layers"][0]
+    if f"blk.{i0}.attn_qkv_gate.weight" in T:
+        g["qkv_gate"] = True     # one [qkv | z] projection, split after the GEMM
+    if f"blk.{i0}.ssm_beta_alpha.weight" in T:
+        g["beta_alpha"] = True   # [beta | alpha] rows in one BF16 tensor (load-time split, prep policy)
+    cfg["moe"]["norm_weights"] = True
+    cfg["post_norms"] = False
+    ratios = sorted({int(r) for r in meta.get("attention.compress_ratios") or [] if r})
+    if ratios:
+        cfg["qsa"] = {"compress_ratios": ratios, "heads": int(meta["attention.indexer.head_count"]),
+                      "key_length": int(meta["attention.indexer.key_length"]), "top_k": int(meta["attention.indexer.top_k"]),
+                      "mode": "dense"}
+    gguf_dir = os.path.dirname(os.path.abspath(cfg["gguf"]))
+    mtp = (cfg.get("mtp") or {}).get("gguf")
+    if not (mtp and os.path.exists(mtp)):
+        found = sorted(glob.glob(os.path.join(gguf_dir, "mtp-*.gguf")))
+        mtp = found[0] if len(found) == 1 else None
+    if mtp:
+        import gguf
+        r = gguf.GGUFReader(mtp)
+        nextn = int(r.fields[f"{ARCH}.nextn_predict_layers"].contents())
+        blocks = int(r.fields[f"{ARCH}.block_count"].contents())
+        cfg["mtp"] = {"layers": list(range(blocks - nextn, blocks)), "gguf": mtp}
+        for t in r.tensors:   # the head's own tensors (token_embd / output: the target's)
+            if t.name not in T:
+                T[t.name] = {"type": t.tensor_type.name.lower(), "shape": [int(x) for x in t.shape]}
+    else:
+        cfg.pop("mtp", None)
+    return cfg
+
+
+def generic_from_gguf(path):
+    """The GEOMETRY fields of a qwen4exp GGUF (port.sh's `arch` helper decides template vs generic from them)."""
+    import gguf
+    r = gguf.GGUFReader(path)
+    f = lambda k, d=None: (lambda x: list(x) if isinstance(x, (list, tuple)) else x)(r.fields[k].contents()) if k in r.fields else d
+    cfg = {"arch": ARCH, "hidden": f(f"{ARCH}.embedding_length"), "layers": f(f"{ARCH}.block_count"),
+           "heads": f(f"{ARCH}.attention.head_count"), "kv_heads": f(f"{ARCH}.attention.head_count_kv"),
+           "head_dim": f(f"{ARCH}.attention.key_length"), "vocab": len(r.fields["tokenizer.ggml.tokens"].data),
+           "rope_dims": f(f"{ARCH}.rope.dimension_count"), "gguf": path}
+    arch_meta(cfg)
+    return cfg
 
 
 def arch_meta(cfg):
@@ -76,15 +167,7 @@ def arch_meta(cfg):
 def check(cfg):
     """Exit with every geometry field and tensor format the templates do not cover."""
     meta = arch_meta(cfg)
-    bad = []
-    for k, want in GEOMETRY.items():
-        have = meta.get(k[5:]) if k.startswith("meta:") else cfg.get(k)
-        if isinstance(want, float) and isinstance(have, (int, float)):
-            ok = abs(have - want) <= 1e-6 * abs(want)
-        else:
-            ok = have == want
-        if not ok:
-            bad.append(f"{k}: {have!r} (templates: {want!r})")
+    bad = geometry_misses(cfg)
     ratios = {r for r in meta.get("attention.compress_ratios") or [] if r}
     if ratios != {4}:
         bad.append(f"meta:attention.compress_ratios: {sorted(ratios)} (templates: 4)")
@@ -242,30 +325,44 @@ def build(a, cfg, tokenizer):
 # (repeats the target's token_embd/output). The templates read token_embd/output from the target either way, so the
 # shared file is preferred (1.35 GB less to fetch); the full file is used when a repo has only that.
 SIDECARS = {"draft": r"(MTP/)?mtp-[^/]*Q8_0\.gguf", "vision": r"mmproj-BF16\.gguf"}
+# The generic path (another geometry, e.g. a ggml-org repo): the MTP head quantised like the checkpoint (QUANT: the
+# checkpoint's file-name suffix, e.g. Q4_K_M); the projector is the standard vision step's (add_vision.py).
+SIDECARS_GENERIC = {"draft": r"mtp-[^/]*-{quant}\.gguf"}
 PREFER = {"draft": lambda n: ("-shared-" not in n, n)}
 
 
 def main(argv):
-    """port.sh's helpers: `arch GGUF` prints qwen4exp when this generator builds the GGUF; `sidecars REPO [draft] [vision]`
-    the repo files to fetch; `pin OUT.json` writes the SDK pin (ensure_sdk.sh reads it before anything is built)."""
+    """port.sh's helpers: `arch GGUF` prints qwen4exp when this generator's templates build the GGUF, qwen4exp-generic for
+    another qwen4exp geometry (the generic generator); `sidecars REPO [--generic QUANT] [draft] [vision]` the repo files to fetch; `pin OUT.json` writes the SDK pin (ensure_sdk.sh reads it before anything is built)."""
     if len(argv) == 2 and argv[0] == "arch":
         import gguf
         f = gguf.GGUFReader(argv[1]).fields.get("general.architecture")
-        print(ARCH if f is not None and f.contents() == ARCH else "")
+        if f is not None and f.contents() == ARCH:   # qwen4exp-generic: another geometry, built by the generic generator
+            print(ARCH if applies(generic_from_gguf(argv[1])) else ARCH + "-generic")
+        else:
+            print("")
     elif len(argv) >= 2 and argv[0] == "sidecars":
         import urllib.request
-        kinds, rev = argv[2:], "main"
+        kinds, rev, quant = argv[2:], "main", None
         if kinds[:1] == ["--revision"]:
             rev, kinds = kinds[1], kinds[2:]
+        if kinds[:1] == ["--generic"]:
+            quant, kinds = kinds[1], kinds[2:]
         tree = json.load(urllib.request.urlopen(f"https://huggingface.co/api/models/{argv[1]}/tree/{rev}?recursive=true", timeout=60))
         names = [f["path"] for f in tree if f.get("type") == "file"]
         for kind in kinds or list(SIDECARS):
-            hit = sorted((n for n in names if re.fullmatch(SIDECARS[kind], n)), key=PREFER.get(kind, lambda n: n))
+            if quant is not None:
+                if kind not in SIDECARS_GENERIC:
+                    continue
+                pat = SIDECARS_GENERIC[kind].format(quant=re.escape(quant))
+            else:
+                pat = SIDECARS[kind]
+            hit = sorted((n for n in names if re.fullmatch(pat, n)), key=PREFER.get(kind, lambda n: n))
             print(*hit[:1])
     elif len(argv) == 2 and argv[0] == "pin":
         json.dump({"sdk": SDK}, open(argv[1], "w"), indent=1)
     else:
-        sys.exit("usage: gen_qwen4exp.py arch GGUF | sidecars REPO [--revision REV] [draft] [vision] | pin OUT.json")
+        sys.exit("usage: gen_qwen4exp.py arch GGUF | sidecars REPO [--revision REV] [--generic QUANT] [draft] [vision] | pin OUT.json")
 
 
 if __name__ == "__main__":

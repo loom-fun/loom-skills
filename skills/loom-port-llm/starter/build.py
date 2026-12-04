@@ -74,6 +74,8 @@ if gen_qwen4exp.applies(cfg):
         a.draft = "none"
     gen_qwen4exp.build(a, cfg, a.tokenizer)
     sys.exit(0)
+if cfg.get("arch") == gen_qwen4exp.ARCH:   # another qwen4exp geometry: the generic generator, with the family's keys
+    gen_qwen4exp.generic(cfg)
 chat = cfg.get("chat")
 if not chat:
     sys.exit("config has no 'chat' block: fill it from the model's chat template first (chat_probe.py)")
@@ -139,6 +141,8 @@ if SAFETENSORS:   # an HF safetensors checkpoint (inspect_safetensors.py): the f
     weights_bytes = sum(os.path.getsize(p) for p in GGUF_PARTS) if GGUF_PARTS and all(os.path.exists(p) for p in GGUF_PARTS) else cfg["source"]["bytes"]
 else:
     GGUF_PARTS = split_parts(os.path.abspath(cfg["gguf"]))   # a split GGUF: every part is a parameter file
+    if (cfg.get("mtp") or {}).get("gguf"):   # an MTP head in its own GGUF (qwen4exp sidecar): one more parameter file of the model
+        GGUF_PARTS.append(os.path.abspath(cfg["mtp"]["gguf"]))
     weights_bytes = sum(os.path.getsize(p) for p in GGUF_PARTS)
 if DRAFT and DRAFT["kind"] in ("dflash", "assist"):
     weights_bytes += os.path.getsize(DRAFT["gguf"])
