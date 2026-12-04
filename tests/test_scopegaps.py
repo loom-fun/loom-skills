@@ -128,6 +128,9 @@ class Migration(unittest.TestCase):
             # added after the snapshot: fit.py-derived MTP row (R9700 func/ktest/gates:dev at this context)
             "unsloth-Qwen3.8-27B-UD-Q4_K_XL": {
                 "ctx_cap": 116736, "r9700_execution": {"context_capacity": 116736, "prefill_capacity": 1024}},
+            # added after the snapshot: no fit-table settings; its KB model node (skills/loom-kb/model/Qwen-Qwen4-35B-A3B-loom) gives them
+            "Qwen-Qwen4-35B-A3B-loom": {
+                "r9700_execution": {"prefill_capacity": 2048, "context_capacity": 32768, "rows": 2, "draft_depth": 3}},
         })
         before = {s: r for s, r in before.items() if r}
         self.assertEqual(got, before)
