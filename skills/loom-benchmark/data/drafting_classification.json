@@ -737,10 +737,10 @@
   "live_depth": 3,
   "choice": "mtp",
   "provenance": [
-   "https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF"
+   "https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF", "https://huggingface.co/loom-fun/Qwen4-35B-A3B-GGUF/tree/900d704785a9c33062361bf7d773655f99d30fe6"
   ],
   "evidence": "separate MTP GGUF (mtp-Qwen4-35B-A3B-Q4_K_M.gguf, the head the card ships) from the same ggml-org release",
-  "llama_spec": "--spec-type draft-mtp --spec-draft-model {hf:ggml-org/Qwen4-35B-A3B-GGUF/mtp-Qwen4-35B-A3B-Q4_K_M.gguf} -ngl 99",
+  "llama_spec": "--spec-type draft-mtp --spec-draft-model {hf:loom-fun/Qwen4-35B-A3B-GGUF/mtp-Qwen4-35B-A3B-Q4_K_M.gguf} -ngl 99",
   "llama_n_max": null,
   "nmax_src": "llama.cpp default"
  },
