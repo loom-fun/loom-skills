@@ -105,6 +105,14 @@
     "draft.propose.head_rows": 98304
    },
    "evidence": "Decode lane r2 on hrx-loom 0.3.0 (DevLab Strix Halo 85 W, run 47356065561, job mcv47dec-r4; 4 decode sessions ABBA, 3 c4 sessions; every package reports proposal counts). Exact Q8_0-screened F16 head + DSpark proposals over head rows [0, 98304) plus the added tokens vs base (origin/main + the 0.3.0 pin) / the card carried to 0.3.0: decode 207.2 vs 171.1 / 172.4 (+21 % / +20 %), decode_2k 216.5 vs 185.6 / 191.4 (+17 % / +13 %), c4 510.2 vs 448.4 / 466.3 (+14 % / +9 %), decode_32k 121.3 vs 109.4 (card, 1 sample); acceptance unchanged (decode 0.402 = base). Screened head alone: decode 184.5, c4 510.9. 65536 rows tie (207.0, acceptance 0.396)."
+  },
+  {
+   "when": {},
+   "set": {
+    "vision.fuse": true,
+    "vision.gemm.m128": true
+   },
+   "evidence": "Image input lane round 2 (DevLab Strix Halo 85 W, image TTFT median of 7, one server per variant, same job, run 47350629543): fused encoder (LayerNorm into the row-scaled operand, bias/GELU/residual in the GEMM epilogue, FFN zero-padded 4304 -> 4352, 8-wide row scales; 467 -> 205 encoder launches) with the T-row GEMMs on 128 x 128 tiles: shapes / chart / photo 148.5 / 139.0 / 226.4 -> 122.9 / 116.2 / 177.4 ms (-17 / -16 / -22 %); fused on 64 x 64 tiles only 135.8 / 125.0 / 199.1. Encoder kernel cases 108/108 and the whole encoder vs ref_vit at 480x640 pass for both (vtest, same run). Encoder device time per shapes request 101 -> ~80 ms (profile, same run). Build-wide (gfx12 runs the twins): measured on Strix Halo only."
   }
  ]
 }
