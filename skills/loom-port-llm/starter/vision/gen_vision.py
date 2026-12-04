@@ -2711,7 +2711,8 @@ def mcv_assemble(C):
   %j_raw = index.sub %w_tt, %msl : index
   %j = index.assume %j_raw [range(%j_raw, 0, 65535)] : index
   %k = index.madd %y, %gx, %x : index
-  %srow_sl = index.madd %k, %msl, %mov : index
+  %srow_k = index.madd %k, %msl, %mov : index
+  %srow_sl = index.add %srow_k, %within : index
   // separator id after a slice: j = 0 -> </slice> (2); j = 1 -> <slice> (1) mid row, \\n (3) at a row end; j = 2 -> <slice>
   %row_end = index.cmp eq, %x, %gxm1 : index
   %is_j1 = index.cmp eq, %j, %c1 : index
