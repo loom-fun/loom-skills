@@ -20,9 +20,6 @@ GQA_D64 = os.environ.get("ATTN_GQA_D64", "0") == "1"   # head_dim 64 (Granite 40
 GQA_MT = os.environ.get("ATTN_GQA_MT", "0") == "1"   # nodraft packages with the K/V-once body keep the multi-token split path too (A/B switch)
 GQA_D256 = os.environ.get("ATTN_GQA_D256", "1") == "1"   # head_dim 256 (qwen35 hybrids, 252 VGPRs) carries the body in drafting packages too
 GQA_D256_ND = os.environ.get("ATTN_GQA_D256_ND", "0") == "1"   # ... and in non-drafting packages (gfx11 kernel and its gfx12 twin; opt-in)
-# Decode split kernel: at most DEC_SPLITS splits per (token, KV head) of about SPLIT_KEYS keys each (partial buffers sized by DEC_SPLITS).
-DEC_SPLITS = int(os.environ.get("ATTN_SPLITS", "64"))
-SPLIT_KEYS = int(os.environ.get("ATTN_SPLIT_KEYS", "32"))
 # The decode split kernel loads the next key block's KV offset (page-table lookup) one block ahead (1), and in the per-head body also
 # that block's K / V rows (2); bit-identical, opt-in.
 KV_PF = int(os.environ.get("ATTN_KV_PF", "0") or 0)

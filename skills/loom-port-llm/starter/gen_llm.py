@@ -3578,7 +3578,6 @@ def attention_text(S, P, twin=False):
     layers see the last 2048 positions (including the current one). The
     combine kernel folds the splits and applies the sigmoid output gate."""
     U = UNROLL
-    SK = attn_rules.SPLIT_KEYS if P == "g" else 32   # keys per split (decode kernel only; the prefill fallback keeps 32)
     body = []
     pa = attn_rules.paged(U)
     if pa:   # absolute U-aligned key blocks lie in one 16-position KV page: one page lookup per block
@@ -3680,11 +3679,11 @@ def attention_text(S, P, twin=False):
         SINK_LOAD = SINK_W = ""
         M_INIT, D_INIT = "%neg_big", "%zero_f"
     text = f"""
-// Splits for `visible` keys: about {SK} keys each, at most {S}.
+// Splits for `visible` keys: about 32 keys each, at most {S}.
 func.def inline @{P}_split_count(%visible: index) -> (index) {{
   %c1 = index.constant 1 : index
-  %c127 = index.constant {SK - 1} : index
-  %c128 = index.constant {SK} : index
+  %c127 = index.constant 31 : index
+  %c128 = index.constant 32 : index
   %cmax = index.constant {S} : index
   %padded = index.add %visible, %c127 : index
   %target = index.div %padded, %c128 : index
@@ -4271,7 +4270,7 @@ def seg_attention(text):
 def attention():
     """Decode attention with up to 64 splits; the prefill fallback (listed,
     indexed by token over up to 1024 rows) keeps 16 splits."""
-    dec, _, _ = attention_text(attn_rules.DEC_SPLITS, "g")
+    dec, _, _ = attention_text(64, "g")
     pre, split_l, combine_l = attention_text(16, "g16")
     count16 = pre[pre.index("// Splits for"):pre.index('kernel.def export("g16_attention_split")')]
     return dec + "\n" + count16 + split_l + "\n" + combine_l + FALLBACK
@@ -7021,9 +7020,9 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
   %c_never = index.constant 1000000 : index
   %c128 = index.constant 128 : index
   %prefill_shape = index.cmp uge, %t, {"%c_never" if os.environ.get("NO_GEMM") else "%c64"} : index
-  %pacc_dec = index.constant {QH * attn_rules.DEC_SPLITS * D * 4} : offset
+  %pacc_dec = index.constant {QH * 64 * D * 4} : offset
   %pacc_pre = index.constant {QH * 16 * D * 4} : offset
-  %pml_dec = index.constant {QH * attn_rules.DEC_SPLITS * 2 * 4} : offset
+  %pml_dec = index.constant {QH * 64 * 2 * 4} : offset
   %pml_pre = index.constant {QH * 16 * 2 * 4} : offset
   %pacc_bytes = scf.select %prefill_shape, %pacc_pre, %pacc_dec : offset
   %pml_bytes = scf.select %prefill_shape, %pml_pre, %pml_dec : offset

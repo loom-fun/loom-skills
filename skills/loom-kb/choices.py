@@ -241,17 +241,12 @@ CHOICE("decode.attn.kv_once.d256_nodraft", "bool", False, "ATTN_GQA_D256_ND", ro
        doc="head_dim 256 carries the K/V-once body in non-drafting packages too (attn_rules.gqa; before it only drafting packages did, "
            "so decode.attn.kv_once.block_keys / from_keys were no-ops there). MiniCPM-V 4.7 1B (2 KV heads, G=4) decode_32k "
            "+3.2 % at 8 keys per block, +5.2 % at 4 (run 47296087674).")
-CHOICE("decode.attn.splits", "int", 64, "ATTN_SPLITS", from_pr="minicpmv47-opt",
-       doc="Cap on the decode split kernel's key splits per query head (partials buffers sized to it). 128 on MiniCPM-V 4.7 1B: "
-           "decode_32k -1.5 % (run 47296087674).", **_DA)
-CHOICE("decode.attn.split_keys", "int", 32, "ATTN_SPLIT_KEYS", from_pr="minicpmv47-opt", experiment=True,
-       doc="Fewest keys per decode split (the split count is visible keys / this, capped by decode.attn.splits).", **_DA)
 CHOICE("decode.attn.kv_prefetch", "int", 0, "ATTN_KV_PF", rows=["decode_32k", "decode_2k"], kernels=["g_attention_split"],
        from_pr="minicpmv47-opt",
        doc="Paged decode split kernel: 1 computes the next block's KV page offset one block ahead (a loop-carried value, the page "
            "lookup off the load chain); 2 also loads the per-head body's next K / V rows one block ahead (gen_llm.kv_prefetch). "
            "Same arithmetic. MiniCPM-V 4.7 1B decode_32k: 1 +2.3 % alone, +5.2 % vs +3.2 % with the K/V-once body (run "
-           "47296087674); 2 +2.4 % (run 47297231466), 176 VGPRs.")
+           "47296087674); 2 +2.4 % (run 47297231466), 176 VGPRs. (A 128-split cap instead of 64: decode_32k -1.5 %, with 1: -4.8 %, run 47296087674.)")
 CHOICE("decode.attn.rope_qg", "bool", False, "ROPE_QG_DEC", kernels=["g_qk_rope_store*", "g_split_qgate"], rows=ROWS_DECODE + ROWS_STREAMS,
        from_pr="minicpmv47-opt",
        doc="Gated attention with a fused q|gate projection: in the non-GEMM epochs only, the norm + RoPE kernel reads the query heads "
