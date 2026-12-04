@@ -2364,6 +2364,7 @@ def gemm_cat2(text):
         for nm in (f"g_gemm_{f}_store_m256", f"g_gemm_{f}_store_m256_rdna4"):
             src = [p for p in parts if re.match(r"kernel\.def (?:target\(@\w+\) )?export\(\"" + nm + r"\"\)", p)]
             assert len(src) <= 1, nm
+            assert src or nm.endswith("_rdna4"), f"gemm_cat2: no {nm} kernel"
             if src:
                 kern.append(gen_gemm.cat2(src[0].rstrip("\n") + "\n") + "\n")
     first = text.index("command.def ")
@@ -7822,12 +7823,12 @@ if __name__ == "__main__":
             V, CHUNKS = _V, _CH
             _pk.append(f"// head pieces: {_prefix} rows={_rows} piece={_sizes[0]} n={len(_sizes)} fmt={_pfmt} suffix={_suf} on {_root}\n")
         text += "\n" + "".join(_pk)
-    if gemm_cat2_on():   # choice prefill.gemm.cat2
-        text, _ncat2 = gemm_cat2(text)
-        print("cat2 GEMM pairs:", _ncat2)
     if os.environ.get("GEMM_PRUNE", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice prefill.gemm.prune
         text, _pruned = prune_gemm(text)
         print("pruned unlaunched GEMM kernels:", _pruned)
+    if gemm_cat2_on():   # choice prefill.gemm.cat2 (before m256_order: it orders the combined width)
+        text, _ncat2 = gemm_cat2(text)
+        print("cat2 GEMM pairs:", _ncat2)
     if os.environ.get("GEMM_M256_ORDER", "").strip():   # choice prefill.gemm.m256_order
         text, _ord = gemm_order(text, os.environ["GEMM_M256_ORDER"])
         print("per-width GEMM order copies:", _ord)
