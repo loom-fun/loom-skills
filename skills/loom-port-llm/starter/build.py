@@ -116,8 +116,8 @@ import kb_choices  # noqa: E402
 OWN_R9700 = bool(cfg.get("ple_ngram")) and DRAFT is not None and a.devices is None
 _devices = tuple(a.devices.split(",")) if a.devices else ("strix-halo",) if OWN_R9700 else None
 RESOLVED = kb_choices.apply(cfg, DRAFT["kind"] if DRAFT else None, slug=a.slug, devices=_devices)
-if _devices and "rdna4" not in RESOLVED["devices"] and "LOOM_RDNA4" not in ENV0:   # no gfx12 device among them: no twins (target.rdna4_twins derives off)
-    os.environ["LOOM_RDNA4"] = "0"
+if _devices and "rdna4" not in RESOLVED["devices"] and ("LOOM_RDNA4" not in ENV0 or OWN_R9700):   # no gfx12 device among them: no twins
+    os.environ["LOOM_RDNA4"] = "0"   # (target.rdna4_twins derives off; with OWN_R9700 always: the R9700 serves program/r9700/, whatever the caller's default)
 if a.prefill is None:
     _prune_shared = RESOLVED["choices"].get("prefill.prune_shared", {}).get("value", False)
     a.prefill = cfg.get("prefill_capacity") or (4096 if cfg.get("moe") else 2048 if cfg.get("arch") == "gemma4" and cfg.get("kv_shared_from") and _prune_shared else 1024)

@@ -1,6 +1,6 @@
 --- a/chat_probe.py
 +++ b/chat_probe.py
-@@ -1018,5 +1018,309 @@
+@@ -1150,5 +1150,309 @@
          json.dump(chat, open(sys.argv[2], "w"), indent=1, ensure_ascii=False)
  
  
@@ -313,7 +313,7 @@
      main()
 --- a/inspect_gguf.py
 +++ b/inspect_gguf.py
-@@ -371,6 +371,9 @@
+@@ -372,6 +372,9 @@
              # Granite Vision (greedy, Q4_K_M) writes `<tool_call>{...}` and ends the turn without `</tool_call>`: the call is complete
              # when its object closes (build.py patch_calls_close_optional)
              chat["calls_close_optional"] = True
