@@ -327,14 +327,14 @@ def bf16(c):
 def bf16_tiles():
     """VISION_BF16_BM (choice vision.bf16.bm): GEMM rows per tile as 'T wide, T narrow, T1 wide, T1 narrow' (narrow: the
     1152-wide outputs, the out and down projections; T1: the layers after the merger, rows padded to 128)."""
-    t = [int(x) for x in (os.environ.get("VISION_BF16_BM") or "256,128,128,64").split(",")]
+    t = [int(x) for x in (os.environ.get("VISION_BF16_BM", "256,128,128,64") or "256,128,128,64").split(",")]
     assert len(t) == 4 and all(x in (64, 128, 256) for x in t) and max(t[2:]) <= 128, t
     return t
 
 def bf16_attn():
     """VISION_BF16_FA (choice vision.bf16.fa): the flash attention's queries per workgroup and keys per block for the T rows
     and the T1 rows, 'QW,KB,QW1,KB1'."""
-    t = [int(x) for x in (os.environ.get("VISION_BF16_FA") or "128,64,64,32").split(",")]
+    t = [int(x) for x in (os.environ.get("VISION_BF16_FA", "128,64,64,32") or "128,64,64,32").split(",")]
     assert len(t) == 4 and t[0] in (64, 128) and t[2] in (64, 128) and t[1] in (32, 64) and t[3] in (32, 64), t
     return t
 

@@ -11,11 +11,17 @@ weights, so no row-scale pass and no weight conversion, and a flash attention ov
   A wave owns 16 queries, a workgroup QW queries of one tile and one head; K and V^T blocks of KB keys pass through workgroup
   memory once per workgroup, the next block's loads in registers. q (pre-scaled), k, v: f16 columns of one [rows, S] buffer;
   the output is BF16 [rows, NH * D].
+
+bgemm and fa append their gfx12 twins K_rdna4 (same launch signature, target(@rdna4)) unless LOOM_RDNA4=0, as gen_vision's
+WMMA kernels do (gen_gemm_rdna4.with_twins); the twin is generated, not rewritten: gfx12 operands are vector<8x...> whose
+lane l holds k = 8 * (l / 16) + j, and the result holds rows i + 8 * (l / 16), so in fa the S^T result IS the P^T operand
+(no shuffles) and an output element i is head dim 16 d + 8 * (l / 16) + i.
 """
 import os as _os, sys as _sys
 _HERE = _os.path.dirname(_os.path.abspath(__file__))
 _sys.path.insert(0, _HERE)
 import gen_vision as G   # noqa: E402
+import gen_gemm_rdna4 as _R4   # noqa: E402
 
 MAXROWS = G.MAXROWS
 TY = {"f32": ("f32", 4), "bf16": ("bf16", 2), "f16": ("f16", 2)}
@@ -40,6 +46,14 @@ EPIS = ("bias", "bias_gelu_tanh", "bias_acc")
 
 
 def bgemm(K, N, epi, BM=256, out="f32", NP=None, KW=None, nw=1, qscale=None):
+    """The kernel (+ its gfx12 twin unless LOOM_RDNA4=0); see _bgemm."""
+    name, src = _bgemm(K, N, epi, BM, out, NP, KW, nw, qscale, False)
+    if _R4.enabled():
+        src = src.rstrip("\n") + "\n\n" + _bgemm(K, N, epi, BM, out, NP, KW, nw, qscale, True)[1]
+    return name, src
+
+
+def _bgemm(K, N, epi, BM, out, NP, KW, nw, qscale, r4):
     """Y[rows, NW] (+)= epi(A[rows, K] . W[N, KW]^T + bias) with NW = nw * NP, A BF16 (row stride K, columns past KW are 0
     when KW < K), each W BF16 [N, KW] (its rows as stored), bias f32 [N]. epi: bias | bias_gelu_tanh | bias_acc (Y f32 +=).
     NP > N: output columns N..NP are exactly 0 (a zero-padded FFN width; weight rows clamped). qscale: the first weight's
@@ -59,7 +73,9 @@ def bgemm(K, N, epi, BM=256, out="f32", NP=None, KW=None, nw=1, qscale=None):
     name = (f"v_bgemm_{epi}_m{BM}_{KW}x{N}" + (f"_k{K}" if K != KW else "") + (f"_n{NP}" if NP != N else "")
             + (f"_w{nw}" if nw > 1 else "") + ("_qs" if qscale else "") + (f"_{out}" if out != "f32" else ""))
     ws = [f"%w{i}" for i in range(nw)]; bs = [f"%b{i}" for i in range(nw)]
-    L = [f'''kernel.def export("{name}") @{name}(%rows: index, %n: index) {{
+    kn = name + "_rdna4" if r4 else name
+    FT = "vector<8xbf16>" if r4 else "vector<16xbf16>"   # WMMA operand fragment
+    L = [f'''kernel.def {"target(@rdna4) " if r4 else ""}export("{kn}") @{kn}(%rows: index, %n: index) {{
   %c1 = index.constant 1 : index
   %cbm = index.constant {BM} : index
   %c128 = index.constant 128 : index
@@ -95,6 +111,9 @@ def bgemm(K, N, epi, BM=256, out="f32", NP=None, KW=None, nw=1, qscale=None):
   %wave = index.assume %subgroup [range(%subgroup, 0, 7)] : index
   %lane = kernel.subgroup.lane.id : index
   %lane_row = index.rem %lane, %c16 : index
+  %lane_half = index.div %lane, %c16 : index
+  %c8 = index.constant 8 : index
+  %lane_h8 = index.mul %lane_half, %c8 : index
   %wave_r = index.div %wave, %c2 : index
   %wave_c = index.rem %wave, %c2 : index
   %wave_row_value = index.mul %wave_r, %cwr : index
@@ -195,21 +214,26 @@ def bgemm(K, N, epi, BM=256, out="f32", NP=None, KW=None, nw=1, qscale=None):
         for r in range(RF):
             L.append(f'''    %ar{r}_{kk}_c = index.constant {r * 16} : index
     %ar{r}_{kk} = index.add %wave_row, %ar{r}_{kk}_c : index
-    %l{r}_{kk} = vector.fragment.load<lhs> %xs_view[%ar{r}_{kk}, %fk{kk}] shape [%c16, %c16] : view<{BM}x72xbf16> -> vector<16xbf16>''')
+    %l{r}_{kk} = vector.fragment.load<lhs> %xs_view[%ar{r}_{kk}, %fk{kk}] shape [%c16, %c16] : view<{BM}x72xbf16> -> {FT}''')
         for c in range(4):
             L.append(f'''    %bc{c}_{kk}_c = index.constant {c * 16} : index
     %bc{c}_{kk}_b = index.add %wave_col, %bc{c}_{kk}_c : index
-    %bc{c}_{kk} = index.add %bc{c}_{kk}_b, %lane_row : index
-    %rv{c}_{kk} = vector.load %ws_view[%bc{c}_{kk}, %fk{kk}] : view<128x72xbf16> -> vector<16xbf16>
-    %rf{c}_{kk} = vector.fragment<rhs> %rv{c}_{kk} shape [%c16, %c16] : vector<16xbf16>''')
+    %bc{c}_{kk} = index.add %bc{c}_{kk}_b, %lane_row : index''')
+            if r4:   # this lane's 8 of the 16 k
+                L.append(f'''    %fh{c}_{kk} = index.add %fk{kk}, %lane_h8 : index
+    %rv{c}_{kk} = vector.load %ws_view[%bc{c}_{kk}, %fh{c}_{kk}] : view<128x72xbf16> -> vector<8xbf16>''')
+            else:
+                L.append(f"    %rv{c}_{kk} = vector.load %ws_view[%bc{c}_{kk}, %fk{kk}] : view<128x72xbf16> -> vector<16xbf16>")
+            L.append(f'''    %rf{c}_{kk} = vector.fragment<rhs> %rv{c}_{kk} shape [%c16, %c16] : {FT}''')
             for r in range(RF):
                 a = f"r{r}c{c}"
-                L.append(f"    %m{a}_{kk} = vector.mma %l{r}_{kk}, %rf{c}_{kk}, {cur[a]} : vector<16xbf16>, vector<16xbf16>, vector<8xf32>")
+                L.append(f"    %m{a}_{kk} = vector.mma %l{r}_{kk}, %rf{c}_{kk}, {cur[a]} : {FT}, {FT}, vector<8xf32>")
                 cur[a] = f"%m{a}_{kk}"
     L.append("    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
     L.append("    scf.yield " + ", ".join(cur[a] for a in accs) + ", " + ", ".join(c[2] for c in carried) + " : "
              + ", ".join("vector<8xf32>" for _ in accs) + ", " + ", ".join(c[3] for c in carried) + "\n  }")
-    # epilogue: lane's column per 16-column fragment c; the bias of that column; rows 2i + lane/16 of the fragment
+    # epilogue: lane's column per 16-column fragment c (both targets); the bias of that column; the result fragments' rows
+    # are the target's (fragment.load / store<result>)
     L.append(f'''  %y_layout = encoding.layout.strided [%cnw, %c1] : encoding<layout>
   %tile_first = index.madd %row_origin, %cnw, %out_origin : index
   %ybytes = index.constant {ob} : offset
@@ -258,6 +282,14 @@ def bgemm(K, N, epi, BM=256, out="f32", NP=None, KW=None, nw=1, qscale=None):
 
 
 def fa(D, NH, S, scale_applied=True, QW=128, KB=64, OQ=0, OK=None, OV=None):
+    """The kernel (+ its gfx12 twin unless LOOM_RDNA4=0); see _fa."""
+    name, src = _fa(D, NH, S, QW, KB, OQ, OK, OV, False)
+    if _R4.enabled():
+        src = src.rstrip("\n") + "\n\n" + _fa(D, NH, S, QW, KB, OQ, OK, OV, True)[1]
+    return name, src
+
+
+def _fa(D, NH, S, QW, KB, OQ, OK, OV, r4):
     """Flash attention over minicpmv4_7's tiles (token t < tov sees the overview's keys [0, tov), a later token its
     tsl-token slice). q, k, v: f16 columns OQ / OK / OV (+ head * D) of rows S wide, q already scaled; o: BF16 [rows, NH*D].
     Grid [tokens, tov, tsl] (ceil(tov / QW) + slices * ceil(tsl / QW) blocks, NH heads); launch (tokens, tov, tsl, qkv, o)."""
@@ -268,7 +300,9 @@ def fa(D, NH, S, scale_applied=True, QW=128, KB=64, OQ=0, OK=None, OV=None):
     CH = D // 8                                  # 8-dim chunks of a key row
     SLOTS = KB * CH; NS = -(-SLOTS // NT)        # staging slots (key, chunk) per thread
     name = f"v_mcv_fa_{D}x{NH}_s{S}_q{QW}_k{KB}"
-    L = [f'''kernel.def export("{name}") @{name}(%tokens: index, %tov: index, %tsl: index) {{
+    kn = name + "_rdna4" if r4 else name
+    FT = "vector<8xf16>" if r4 else "vector<16xf16>"   # WMMA operand fragment
+    L = [f'''kernel.def {"target(@rdna4) " if r4 else ""}export("{kn}") @{kn}(%tokens: index, %tov: index, %tsl: index) {{
   %c1 = index.constant 1 : index
   %cqw = index.constant {QW} : index
   %cqm = index.constant {QW - 1} : index
@@ -307,6 +341,7 @@ def fa(D, NH, S, scale_applied=True, QW=128, KB=64, OQ=0, OK=None, OV=None):
   %lane = index.assume %lane_id [range(%lane_id, 0, 31)] : index
   %lane_col = index.rem %lane, %c16 : index
   %lane_half = index.div %lane, %c16 : index
+  %lane_h8 = index.mul %lane_half, %c8 : index
   %hi_half = index.cmp uge, %lane, %c16 : index
   %tov = index.assume %tov_arg [range(%tov_arg, 1, {MAXROWS})] : index
   %tsl0 = index.max %tsl_arg, %c1 : index
@@ -395,15 +430,26 @@ def fa(D, NH, S, scale_applied=True, QW=128, KB=64, OQ=0, OK=None, OV=None):
   %dmask = vector.cmpi slt, %iota16, %eight_v : vector<16xi32> -> vector<16xi1>
   %z16h = vector.splatf 0.0 : vector<16xf16>''')
     for d in range(ND):
-        L.append(f'''  %qd{d}_c = index.constant {16 * d} : index
+        if r4:   # this lane's 8 of the 16 dims; dims past D (D % 16 == 8: the upper lane half) zero
+            L.append(f'''  %qd{d}_c = index.constant {16 * d} : index
+  %qd{d}_b = index.add %qcol, %qd{d}_c : index
+  %qd{d}_a = index.add %qd{d}_b, %lane_h8 : index
+  %qd{d} = index.assume %qd{d}_a [range(%qd{d}_a, 0, {S - 8})] : index
+  %qraw{d} = vector.load %kv[%qrow, %qd{d}] : view<[%tokens]x{S}xf16> -> vector<8xf16>''')
+            if 16 * (d + 1) > D:
+                L.append(f"  %qm{d} = scf.select %hi_half, %z8h, %qraw{d} : vector<8xf16>")
+            else:
+                L.append(f"  %qm{d} = vector.addf %qraw{d}, %z8h : vector<8xf16>")
+        else:
+            L.append(f'''  %qd{d}_c = index.constant {16 * d} : index
   %qd{d}_a = index.add %qcol, %qd{d}_c : index
   %qd{d} = index.assume %qd{d}_a [range(%qd{d}_a, 0, {S - 16})] : index
   %qraw{d} = vector.load %kv[%qrow, %qd{d}] : view<[%tokens]x{S}xf16> -> vector<16xf16>''')
-        if 16 * (d + 1) > D:
-            L.append(f"  %qm{d} = vector.select %dmask, %qraw{d}, %z16h : vector<16xf16>")
-        else:
-            L.append(f"  %qm{d} = vector.addf %qraw{d}, %z16h : vector<16xf16>")
-        L.append(f"  %qf{d} = vector.fragment<rhs> %qm{d} shape [%c16, %c16] : vector<16xf16>")
+            if 16 * (d + 1) > D:
+                L.append(f"  %qm{d} = vector.select %dmask, %qraw{d}, %z16h : vector<16xf16>")
+            else:
+                L.append(f"  %qm{d} = vector.addf %qraw{d}, %z16h : vector<16xf16>")
+        L.append(f"  %qf{d} = vector.fragment<rhs> %qm{d} shape [%c16, %c16] : {FT}")
     # staging slots: slot s = workitem + j * NT -> key s / CH, chunk s % CH (8 dims)
     L.append(f'''  %cch = index.constant {CH} : index
   %cslots = index.constant {SLOTS} : index
@@ -413,8 +459,8 @@ def fa(D, NH, S, scale_applied=True, QW=128, KB=64, OQ=0, OK=None, OV=None):
   %kblast = index.sub %kblocks, %c1 : index
   %kvn32 = index.cast %seglen : index to i32
   %kvn_v = vector.splat %kvn32 : vector<8xi32>
-  %lh32 = index.cast %lane_half : index to i32
-  %row_off = vector.iota %lh32 step %two_i32 : vector<8xi32>''')
+  %lh32 = index.cast {"%lane_h8" if r4 else "%lane_half"} : index to i32
+  %row_off = vector.iota %lh32 step {"%one_i32" if r4 else "%two_i32"} : vector<8xi32>''')
     for j in range(NS):
         L.append(f'''  %sl{j}_c = index.constant {j * NT} : index
   %sl{j}_r = index.add %workitem, %sl{j}_c : index
@@ -473,8 +519,8 @@ def fa(D, NH, S, scale_applied=True, QW=128, KB=64, OQ=0, OK=None, OV=None):
         for d in range(ND):
             L.append(f'''    %kl{n}_{d}_r = index.constant {16 * n} : index
     %kl{n}_{d}_c = index.constant {16 * d} : index
-    %kl{n}_{d} = vector.fragment.load<lhs> %k_view[%kl{n}_{d}_r, %kl{n}_{d}_c] shape [%c16, %c16] : view<{KB}x{KP}xf16> -> vector<16xf16>
-    %s{n}_{d} = vector.mma %kl{n}_{d}, %qf{d}, {cur} : vector<16xf16>, vector<16xf16>, {V8}''')
+    %kl{n}_{d} = vector.fragment.load<lhs> %k_view[%kl{n}_{d}_r, %kl{n}_{d}_c] shape [%c16, %c16] : view<{KB}x{KP}xf16> -> {FT}
+    %s{n}_{d} = vector.mma %kl{n}_{d}, %qf{d}, {cur} : {FT}, {FT}, {V8}''')
             cur = f"%s{n}_{d}"
         L.append(f'''    %kfo{n} = scalar.constant {16 * n} : i32
     %kb{n}_0 = scalar.addi %kc32, %kfo{n} : i32
@@ -499,6 +545,10 @@ def fa(D, NH, S, scale_applied=True, QW=128, KB=64, OQ=0, OK=None, OV=None):
     %p{n} = vector.select %kok{n}, %pe{n}, %zero_v8 : {V8}
     %ls{n} = vector.reduce<addf> %p{n}, %zero_f : {V8}, f32''')
         L.append(f"    %lsa{n} = scalar.addf {lprev or '%zero_f'}, %ls{n} : f32"); lprev = f"%lsa{n}"
+        if r4:   # the S^T result layout is the P^T operand layout
+            L.append(f'''    %pt{n}_h = vector.fptrunc %p{n} : {V8} to vector<8xf16>
+    %pt{n} = vector.fragment<rhs> %pt{n}_h shape [%c16, %c16] : vector<8xf16>''')
+            continue
         for i in range(8):
             L.append(f'''    %pi{n}_{i}_c = index.constant {i} : index
     %pi{n}_{i} = vector.extract %p{n}[%pi{n}_{i}_c] : {V8} -> f32
@@ -519,8 +569,8 @@ def fa(D, NH, S, scale_applied=True, QW=128, KB=64, OQ=0, OK=None, OV=None):
         for n in range(NKF):
             L.append(f'''    %vl{d}_{n}_r = index.constant {16 * d} : index
     %vl{d}_{n}_c = index.constant {16 * n} : index
-    %vl{d}_{n} = vector.fragment.load<lhs> %vt_view[%vl{d}_{n}_r, %vl{d}_{n}_c] shape [%c16, %c16] : view<{DP}x{VP}xf16> -> vector<16xf16>
-    %oa{d}_{n} = vector.mma %vl{d}_{n}, %pt{n}, {cur} : vector<16xf16>, vector<16xf16>, {V8}''')
+    %vl{d}_{n} = vector.fragment.load<lhs> %vt_view[%vl{d}_{n}_r, %vl{d}_{n}_c] shape [%c16, %c16] : view<{DP}x{VP}xf16> -> {FT}
+    %oa{d}_{n} = vector.mma %vl{d}_{n}, %pt{n}, {cur} : {FT}, {FT}, {V8}''')
             cur = f"%oa{d}_{n}"
         outs.append(cur)
     L.append("    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
@@ -538,15 +588,22 @@ def fa(D, NH, S, scale_applied=True, QW=128, KB=64, OQ=0, OK=None, OV=None):
     for d in range(ND):
         L.append(f'''    %of{d} = vector.mulf %o{d}_f, %invv : {V8}
     %ofb{d} = vector.fptrunc %of{d} : {V8} to vector<8xbf16>''')
+        upper_dead = r4 and 16 * d + 8 >= D   # gfx12: the upper lane half holds dims 16 d + 8.. (past D)
+        if upper_dead:
+            L.append("    %lo_half = index.cmp ult, %lane, %c16 : index" if d == ND - 1 else "")
+            L.append("    scf.if %lo_half {")
         for i in range(8):
-            if 16 * d + 2 * i >= D:
+            if (16 * d + i if r4 else 16 * d + 2 * i) >= D:
                 continue
-            L.append(f'''    %oe{d}_{i}_c = index.constant {i} : index
-    %oe{d}_{i} = vector.extract %ofb{d}[%oe{d}_{i}_c] : vector<8xbf16> -> bf16
-    %oc{d}_{i}_c = index.constant {16 * d + 2 * i} : index
-    %oc{d}_{i}_d = index.add %oc{d}_{i}_c, %lane_half : index
-    %oc{d}_{i}_g = index.add %hcol, %oc{d}_{i}_d : index
-    %oc{d}_{i} = index.assume %oc{d}_{i}_g [range(%oc{d}_{i}_g, 0, {E - 1})] : index
-    view.store %oe{d}_{i}, %ov[%orow, %oc{d}_{i}] : bf16, view<[%tokens]x{E}xbf16>''')
+            ind = "      " if upper_dead else "    "
+            L.append(f'''{ind}%oe{d}_{i}_c = index.constant {i} : index
+{ind}%oe{d}_{i} = vector.extract %ofb{d}[%oe{d}_{i}_c] : vector<8xbf16> -> bf16
+{ind}%oc{d}_{i}_c = index.constant {16 * d + i if r4 else 16 * d + 2 * i} : index
+{ind}%oc{d}_{i}_d = index.add %oc{d}_{i}_c, {"%lane_h8" if r4 else "%lane_half"} : index
+{ind}%oc{d}_{i}_g = index.add %hcol, %oc{d}_{i}_d : index
+{ind}%oc{d}_{i} = index.assume %oc{d}_{i}_g [range(%oc{d}_{i}_g, 0, {E - 1})] : index
+{ind}view.store %oe{d}_{i}, %ov[%orow, %oc{d}_{i}] : bf16, view<[%tokens]x{E}xbf16>''')
+        if upper_dead:
+            L.append("    }")
     L.append("  }\n  kernel.return\n}\n")
     return name, "\n".join(L)
