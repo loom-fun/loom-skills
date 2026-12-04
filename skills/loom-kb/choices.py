@@ -821,6 +821,11 @@ CHOICE("draft.verify.mm_from", "int", None, "SPEC_MM_FROM", dynamic=True,
 CHOICE("draft.verify.exact", "bool", False, "SPEC_EXACT", enc=("1", "0"),
        doc="Verify with the 4-token matvec at every width (decode's rounding) instead of the GEMM from 5 tokens.", **_SP)
 CHOICE("draft.warm.mm_from", "int", 5, "DRAFT_MM_FROM", doc="The drafter's catch-up program takes the GEMM from this many tokens.", **_SP)
+CHOICE("decode.act_q8.per_program", "bool", False, "ACT_Q8_PER_PROGRAM", kernels=["g_quant_q8"], rows=ROWS_DECODE + ROWS_STREAMS,
+       from_pr="minicpmv47-dspark",
+       doc="ACT_Q8 wiring per command program (gen_llm.quant_wiring_per_program): a decode activation is quantized only in a program "
+           "whose int8 matvecs read it. On the whole file an F16/BF16 trunk drafted by a Q8_0-prepared drafter quantized every trunk "
+           "activation for the drafter's sake (dead g_quant_q8 launches in @llm_advance / @llm_verify).")
 CHOICE("draft.warm.ctx_skip", "bool", False, "DRAFT_WARM_CTX_SKIP", kernels=[], rows=["decode_32k", "prefill_8k", "prefill_16k", "prefill_32k"],
        from_pr="minicpmv47-dspark",
        doc="With a context gate (ctx_max): an epoch whose spans all start at or past ctx_max runs no drafter catch-up (warm) stage "
