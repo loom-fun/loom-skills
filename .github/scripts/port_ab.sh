@@ -87,7 +87,7 @@ for s in $(q "print(' '.join(e['steps']))"); do
       step "image TTFT: $names x${p1:-5}"
       curl -s "$url/v1/status" > "$OUT/status_ab.json"
       ok=""; for v in $names; do
-        if "$T" "$B/image_ttft.py" "$url" "ab-$v" --rounds 1 --cases shapes > "$OUT/probe_$v.log" 2>&1; then ok="$ok,ab-$v"; else echo "image probe $v FAILED: $(tail -1 "$OUT/probe_$v.log")" | tee -a "$OUT/summary.txt"; fi
+        if "$T" "$B/image_ttft.py" "$url" "ab-$v" --rounds 1 --cases shapes > "$OUT/probe_$v.log" 2>&1; then ok="$ok,ab-$v"; else echo "image probe $v FAILED: $(tail -1 "$OUT/probe_$v.log")" | tee -a "$OUT/summary.txt"; curl -s "$url/v1/status" > "$OUT/status_after_$v.json"; fi
       done
       [ -n "$ok" ] && "$T" "$B/image_ttft.py" "$url" "${ok#,}" --rounds "${p1:-5}" --json "$OUT/image_ttft_loom.json" 2>&1 | grep -v "^round" | tee -a "$OUT/summary.txt";;
     perf)
