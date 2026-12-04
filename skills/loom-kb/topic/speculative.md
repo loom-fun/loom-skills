@@ -1,4 +1,4 @@
-# Topic: speculative decoding (MTP, Gemma-4 assistant, DFlash, DFlash2, n-gram)
+# Topic: speculative decoding (MTP, Gemma-4 assistant, DFlash, DFlash2, DSpark, n-gram)
 
 ## Contents
 
@@ -42,6 +42,7 @@ Nothing to configure.
 | `mtp` | the GGUF carries NextN/MTP blocks (`blk.L.nextn.*`; Qwen3.5/3.6/3.8, unsloth `*-MTP-GGUF`; `inspect_gguf.py` records `cfg["mtp"]`) | the model's own NextN block, `draft_depth` autoregressive rounds |
 | `dflash` | a DFlash (v1) drafter GGUF exists for the base model (`find_drafter.py`) | a small non-causal block-diffusion transformer over the target's hidden features; one pass proposes a whole block |
 | `dflash` (v2 / DFlash2) | as above, drafter with `attn_conv_proj` / `selector_*` tensors | DFlash plus 2-tap conv modulation, a 2048-key context window and a low-rank candidate selector |
+| `dflash` (DSpark) | a DFlash drafter with a Markov head (`markov_w1/w2`; the maker's `dspark-*.gguf` in the target's own repo) | the DFlash backbone; proposals add a low-rank bigram bias to the head's logits, chained greedily (below) |
 | `assist` | a gemma4-family target and a Gemma-4 "assistant" GGUF (arch `gemma4-assistant`, e.g. `AtomicChat/gemma-4-E4B-it-assistant-GGUF`, or `mtp-*.gguf` in the target's own repo (Unsloth QAT); `find_drafter.py` records `cfg["assistant"]`) | Gemma 4's own MTP head as a separate ~100-300 MB model (`gen_assist.py`): `draft_depth` autoregressive rounds of 4 small layers that attend the target's own K/V (sliding layers: target layer L-2's cache, full: L-1's; KV heads per layer kind when `head_count_kv` is per layer), fed by the target's embedding and post-norm hidden like MTP |
 | `ngram` | opt-in experiments only (`gen_ngram.py`; `TUNE_NGRAM=1`; never on a card) | prompt lookup: the newest longest suffix match of the anchor in the row's own token history proposes what followed it. No weights; wins where output quotes context (code edits, tool arguments, JSON) |
 
@@ -49,7 +50,8 @@ Nothing to configure.
 without -Instruct; a bare-name search also finds vendor variants such as `nvidia/<base>-4GB-DFlash`), ranks exact
 name matches, then z-lab, then downloads, checks each candidate's header before downloading (arch `dflash`, hidden
 size, tap layers inside the trunk, vocabulary, mask token, tensor formats, and no drafter feature `gen_dflash.py`
-lacks: reduced draft vocabulary, own embedding/head, shared K/V, sinks, causal block, DSpark hyper-connections) and
+lacks: reduced draft vocabulary, own embedding/head, shared K/V, sinks, causal block, DSpark hyper-connections, rnn
+Markov heads or mask embeddings) and
 records `cfg["drafter"]`. A BF16/F16-only drafter (NVIDIA publishes Nemotron's that way) is used as published:
 the package's model.json references the vendor's file and a published card resolves it to the vendor repo (no
 converted weights to host). loom-serve converts its matrices to Q8_0 once at load (`prep_weights.py`: the drafter
@@ -61,6 +63,17 @@ kernel tests `mv_dr_*` / `dr_*_gm*`). `--requantize`
 bytes per proposal: Bolt-E4B depth 7 ~9 % faster, see below, but only for local use). `DRAFTER_REPO=org/name[:file]`
 forces one.
 Safetensors-only drafters are not converted.
+
+**DSpark (Markov head).** llama.cpp's `draft-dspark` (src/models/dspark.cpp, non-rnn head): draft i's logits are
+`head(h_i) + markov_w2 . markov_w1[prev_i]` (+ the optional w2 bias), prev_0 = the anchor, prev_{i+1} = argmax of draft
+i; with `sample_from_anchor` the block is [anchor, mask x (n-1)] and drafts are read from row 0 on (plain DFlash: row
+1). The confidence head only truncates drafts when `--spec-draft-p-min` > 0 (default 0), so Loom ignores it.
+`find_drafter.py` searches the target repo's own `dspark-*.gguf` first. `gen_dflash.py` keeps the head pass (Q4_0
+proposal head) over every row and replaces `g_head_select` by one `g_dsp_markov` + `g_dsp_pick` pair per draft step
+(unrolled, `scf.if step < depth`): each workgroup takes 128 vocabulary rows per block, adds the exact bias (w1/w2 as
+Q8_0 after load-time prep; the bias is large, std 1-3, max ~31, so a top-k shortlist of head logits would change the
+chain) and writes a partial argmax (ties: lowest id); `g_dsp_pick` reduces the partials. Kernel test `dsp_markov`.
+DSpark-only: DFlash drafters without `markov_w1` build the same programs as before.
 
 ## How a step runs (native contract: hrx-loom 0.1.0 text service, `draft_depth` 1-7)
 
@@ -92,7 +105,9 @@ When the head is Q8_0/BF16/F16 and int8 activations are on, `prep_weights.py` gi
 parameter root, the target checkpoint through `head_weights.loom`, which converts the head to Q4_0 once at load
 (llama.cpp's quantize_row_q4_0; +0.38 GB) for `g_head_mv*_q8_p40`. Verification still runs the target's own head, so
 the output does not change; only which drafts are proposed can (Bolt-E4B: acceptance 36 % -> 39 %, step 23.5 -> 22.1 ms
-on DevLab). `PROPOSE_HEAD=off` keeps the target's head. Kernel test `propose_head_q4`.
+on DevLab). `PROPOSE_HEAD=off` keeps the target's head. Kernel test `propose_head_q4`. An F16/BF16 GGUF head (a 1B
+F16 model) takes the same path (`g_quant_q8` + `g_head_mv*_q8_p40`); before Dec 2026 its proposals ran the F16 head
+kernel over the Q4_0 bytes (wrong drafts, near-zero acceptance, output still exact; no published card had that combination).
 
 **Reduced draft vocabulary (`PROPOSE_HEAD_ROWS=N`, choice `draft.propose.head_rows`, default 0 = off).** A Q6_K head
 (Qwen3.8-27B: 248320 x 5120, 1.04 GB) is read in full by every proposal round: depth 3 reads it 3 times per step on top

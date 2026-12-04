@@ -51,6 +51,28 @@ attention (less since the multi-token split-K path, "Limits"), so a lower depth 
 
 Small models are launch-bound: drafting loses there and `tune.py` keeps ordinary decoding.
 
+**DSpark on a 1B F16 vision model (Dec 2026, DevLab runs 47279539038, 47283484635, 47287050765; PR #1968).** The maker's
+DSpark drafter (5 layers, block 15, Markov rank 256) on a 1B F16 target. Acceptance
+on tune.py's single-stream rows (accepted / proposed): depth 1 79 %, 2 68 %, 3 50 %, 5 36 %, 7 30 % (1.8 / 2.4 / 2.5 /
+2.8 / 3.1 tokens per step). Tune rows (tok/s, run 47287050765; none: work 132-135, long 102, streams4 447):
+
+| depth | work0 | work1-4 | long (32k) | streams4 (gated) |
+|---|---|---|---|---|
+| 1 | 136 | 154-173 | 54 | 420 |
+| 2 | 155 | 196-242 | 65 | 416 |
+| 3 | 155 | 190-292 | 56 | 419 |
+| 7 | 134 | 197-391 | 47 | 415 |
+| 3 + ctx_max 3500 | 152 | 188-287 | 97 | 416 |
+
+Short rows gain 17-80 % (depth 7: 3x on the counting row), but the drafter's five full-context attention layers
+make undrafted 32k decode faster (102 vs 47-65), and with the context gate the gated epochs still pay the warm stage
+(one more stage execution, ~15-20 small launches: ~0.5 ms on a 10 ms 32k epoch): long 97 vs 102, streams4 416 vs
+447. The worst row sits at the noise band, so tune.py kept none in two runs and depth 2 + ctx_max 3500 in one
+(margin 1.175 vs the floor 1.194 x 0.98). Propose cost is not the binding term (the gated rows propose nothing); the
+lever is a cheaper gated/warm epoch (fused warm launches, shared by every DFlash drafter). llama.cpp (lemonade
+b1397, `draft-dspark`) on the same requests: none 99.9, n-max 3/5/7/15 119.1 / 108.2 / 103.2 / 126.7; its perf.py
+essay decode with n-max 15 drops to 49-53 (32k 25.7) where Loom's undrafted package decodes 120-128.
+
 ## Drafting as an optimization lever
 
 **Speculative decoding** (on by default when the GGUF has an MTP block or a DFlash drafter exists;
