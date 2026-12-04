@@ -287,11 +287,12 @@ for s in $steps; do
       { echo "http $code"; echo "gtt_used $(cat /sys/class/drm/card*/device/mem_info_gtt_used 2>/dev/null | tr '\n' ' ')"; free -g | head -2; dmesg 2>/dev/null | tail -25; } >> "$out/probe.txt"; tail -12 "$out/probe.txt"
       res[$s]="http $code: $(head -c 160 "$out/probe_reply.json" | tr '\n' ' ')";;
     probe_script)
+      [ "$p2" = fresh ] && [ -f "$LOOM_SERVE_STATE/exp-$name.pid" ] && "$SV/stop.sh" "exp-$name" >/dev/null 2>&1
       curl -sf "$url/v1/models" >/dev/null || { step serve; serve || { res[$s]=ERROR; continue; }; }
       llama_up || { res[$s]=ERROR; continue; }
       step "script $p1"
-      "$T" "$here/$p1" "$B" "$pkg" "$url" "http://127.0.0.1:$LLAMA_PORT" "$out" > "$out/script.log" 2>&1; rc=$?
-      tail -80 "$out/script.log"; res[$s]="rc=$rc";;
+      "$T" "$here/$p1" "$B" "$pkg" "$url" "http://127.0.0.1:$LLAMA_PORT" "$out" > "$out/$(basename "$p1" .py).log" 2>&1; rc=$?
+      tail -80 "$out/$(basename "$p1" .py).log"; res[$s]="rc=$rc";;
     sampling)
       curl -sf "$url/v1/models" >/dev/null || { step serve; serve || { res[$s]=ERROR; continue; }; }
       llama_up || { res[$s]=ERROR; continue; }
