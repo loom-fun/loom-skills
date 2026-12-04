@@ -10,6 +10,7 @@ usage: profile_requests.py URL MODEL SCENARIO [--reps K] [--depth D] [--tokens N
                 one prefill; decode kernels are told apart by family)
   img     K one-image chat requests (the vision gate's 640x480 shapes image, a fresh pixel nonce each), max_tokens 2: the image
                 encoder and the image prefill
+  img_chart / img_photo   the same with the vision gate's 800x500 chart / 1024x768 photo image (image_ttft.py's other cases)
 Prints one JSON line: scenario, requests (prompt/completion tokens, ttft, decode tok/s), draft counter deltas."""
 import argparse
 import json
@@ -22,7 +23,7 @@ from bench_common import doc, server_draft_counters, stream, thinking_extra
 ap = argparse.ArgumentParser()
 ap.add_argument("url")
 ap.add_argument("model")
-ap.add_argument("scenario", choices=["probe", "pf2k", "pf8k", "dec", "dec2k", "dec32k", "img"])
+ap.add_argument("scenario", choices=["probe", "pf2k", "pf8k", "dec", "dec2k", "dec32k", "img", "img_chart", "img_photo"])
 ap.add_argument("--reps", type=int, default=3)
 ap.add_argument("--tokens", type=int, default=int(os.environ.get("LOOM_PROFILE_TOKENS", "400")))
 ap.add_argument("--literal-decode", action="store_true", default=os.environ.get("LOOM_PROFILE_LITERAL_DECODE") == "1",
@@ -100,10 +101,10 @@ if a.scenario != "probe":
         n = 2000 if a.scenario == "pf2k" else 8000
         for i in range(a.reps):
             reqs.append(go(f"[{nonce} {i}] Summarize this documentation in one sentence.\n\n" + doc(n), 2))
-    elif a.scenario == "img":
+    elif a.scenario.startswith("img"):
         import base64, io, random
         from vision_golden import builtin_images
-        im0, question = builtin_images()["shapes"]
+        im0, question = builtin_images()[a.scenario[4:] or "shapes"]
         for i in range(a.reps):
             im = im0.copy(); im.putpixel((0, 0), (random.randrange(256), random.randrange(256), random.randrange(256)))
             buf = io.BytesIO(); im.save(buf, format="PNG")
