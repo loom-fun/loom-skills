@@ -36,9 +36,9 @@
   {
    "when": {},
    "set": {
-    "prefill.gemm.m256_swz": 3
+    "prefill.gemm.m256_order": "6144:s3,3584:s3,4096:s3,2048:s3"
    },
-   "evidence": "256-row GEMM workgroups in groups of 3 output tiles, each group walking every row tile (the workgroups in flight share weight and activation tiles; with output tiles fastest each weight tile was re-streamed once per row tile). At the 2048 chunk vs launch order: prefill 1k/2k/8k/16k/32k +14.5/+11.6/+11.4/+10.0/+7.9 % (run 47299546852, swz3), +16/+10.4/+10.5/+8.5/+7.3 % (run 47301679771, swz3 vs b2; 1k inside its 20 % noise), decode/c4 tie. Groups of 2 and 4 tie 3, groups of 5 and 8 gain less, rows fastest +7..+10 %. Per shape at pf8k (shape_prof, run 47301679771 vs 47295802237): gate+up 21.6 -> 35.4, qkv 19.2 -> 24.4, down 30.8 -> 30.4, z 14.3 -> 17.5, ssm_out 17.8 -> 19.7 TFLOP/s; all 256-row GEMMs 20.8 -> 27.0 TFLOP/s (0.0478 -> 0.0368 ms/token). At the 4096 chunk +16/+11/tie/tie/tie (run 47299546852). Kernel tests 59/59 with groups of 3 at both chunks (run 47301679771). Build-wide (the gfx12 twins take the same order): measured on Strix Halo only."
+   "evidence": "EVIDENCE_TBD"
   },
   {
    "when": {
