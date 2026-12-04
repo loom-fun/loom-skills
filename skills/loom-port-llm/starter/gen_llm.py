@@ -3261,7 +3261,40 @@ kernel.def export("{name}") @{name}(%tokens: index) {{
   kernel.return
 }
 """)
-    return "\n".join(t)
+    return precise_rope("\n".join(t), rd, theta) if not factors and not yarn else "\n".join(t)
+
+
+def precise_rope(text, rd, theta):
+    """A lifted position cap (choice context.kernel_max): qk_rope's angle exactly as llama.cpp's (ggml-cuda rope: the f32 position
+    times the f32 frequency powf(powf(base, -2/n_dims), i), a constant per pair; gen_qsa.Geo.inv_freq) and an FMA-pair reduction by
+    2 pi, in place of exp(-i 2 ln(theta) / RD) and a single-product reduction (~0.03 rad off llama.cpp's angle at position 1048575,
+    ~0.008 at 262143: kernel test qk_rope_highpos). The default cap returns TEXT unchanged."""
+    from formats import kernel_context, KERNEL_CONTEXT_DEFAULT
+    if kernel_context() <= KERNEL_CONTEXT_DEFAULT:
+        return text
+    import numpy as np   # f32 arithmetic as llama.cpp's
+    ts = np.float32(np.power(np.float32(theta), np.float32(-2.0 / rd)))
+    inv = [float(np.float32(np.power(ts, np.float32(i)))) for i in range(rd // 2)]
+    two_pi = np.float32(2 * math.pi)
+    consts = (f"  %two_pi_hi = scalar.constant {float(two_pi)!r} : f32\n"
+              f"  %two_pi_lo = scalar.constant {float(np.float32(2 * math.pi - float(two_pi)))!r} : f32\n")
+    anchor = "  %two_pi = scalar.constant 6.283185307179586 : f32\n"
+    assert text.count(anchor) == 1, "qk_rope: one 2 pi constant"
+    text = text.replace(anchor, anchor + consts)
+    js = re.findall(r"%if(\d+) = scalar.expf<afn> %ex\1b : f32\n", text)
+    assert js, "qk_rope: no exp-based frequency"
+    for j in js:
+        sel = [f"  %iv{j}_0 = scalar.constant {inv[0]!r} : f32"]
+        for i in range(1, len(inv)):
+            sel.append(f"  %ik{j}_{i} = scalar.constant {i} : i32\n  %ie{j}_{i} = scalar.cmpi eq, %li{j}, %ik{j}_{i} : i32\n"
+                       f"  %ic{j}_{i} = scalar.constant {inv[i]!r} : f32\n  %iv{j}_{i} = scf.select %ie{j}_{i}, %ic{j}_{i}, %iv{j}_{i - 1} : f32")
+        old_f = f"  %if{j} = scalar.expf<afn> %ex{j}b : f32\n"
+        text = text.replace(old_f, "\n".join(sel) + f"\n  %if{j} = scalar.addf %iv{j}_{len(inv) - 1}, %zero_f : f32\n", 1)
+        old_r = f"  %wr{j} = scalar.mulf %tf{j}, %two_pi : f32\n  %an{j} = scalar.subf %ra{j}, %wr{j} : f32\n"
+        assert text.count(old_r) == 1, f"qk_rope: pair {j}'s reduction"
+        text = text.replace(old_r, f"  %ntf{j} = scalar.negf %tf{j} : f32\n  %wr{j} = scalar.fmaf %ntf{j}, %two_pi_hi, %ra{j} : f32\n"
+                                   f"  %an{j} = scalar.fmaf %ntf{j}, %two_pi_lo, %wr{j} : f32\n")
+    return text
 
 
 def listed(text, name, grid_rest):

@@ -1008,7 +1008,10 @@ CHOICE("context.kernel_max", "int", 262144, "KERNEL_CONTEXT", kernels=["attentio
        from_pr="qwen4-1m-ctx",
        doc="The generated kernels' position cap (formats.kernel_context): the context / position bounds of the attention, flash2, "
            "QSA, RoPE-store and KV-offset kernels and of config @llm.context (formats.lift_context_cap; gen_qsa derives its "
-           "pooled-block bounds), and build.py's cap on --context. 262144 (the generators' text) keeps every program unchanged; "
+           "pooled-block bounds), and build.py's cap on --context. Above 262144 the RoPE-store kernels also compute llama.cpp's "
+           "angle exactly (f32 position x the f32 frequency powf(powf(base, -2/n_dims), i), FMA-pair reduction by 2 pi, as "
+           "gen_qsa does): the default exp-based frequency is ~0.03 rad off llama.cpp's angle at position 1048575 "
+           "(kernel test qk_rope_highpos). 262144 (the generators' text) keeps every program unchanged; "
            "a model whose native context is above it sets it (a multiple of 16) with --context / --pool in its fleet entry.")
 CHOICE("vision.r9700_max_tokens", "int", 0, "VISION_R9700_MAX_TOKENS", kernels=["vision"], rows=[], from_pr="qwen4-35b-gen",
        doc="With vision.r9700_set: the R9700 program set's image token budget (0: the projector family's maximum, 4096 for "
