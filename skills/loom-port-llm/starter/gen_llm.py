@@ -2249,6 +2249,62 @@ def gemm_shape_prof(text):
     return text[:first] + "".join(extra) + "\n" + text[first:], sorted(copies)
 
 
+def _order_text(t, mode):
+    """A 256-row GEMM kernel text with its workgroup order replaced: 'rf' = row tiles fastest (grid x = row tiles), 'sG' = groups of
+    G output tiles each walking every row tile (gen_gemm._swizzle_text), on either grid form (prefill.gemm.n_fastest on or off)."""
+    from gen_gemm import _swizzle_text
+    nf = "workgroups(%out_tiles, %row_tiles, %c1)" in t
+    ids_nf = "  %row_group_id = kernel.workgroup.id<y> : index\n  %out_group_id = kernel.workgroup.id<x> : index"
+    ids_rf = "  %row_group_id = kernel.workgroup.id<x> : index\n  %out_group_id = kernel.workgroup.id<y> : index"
+    ids = ids_nf if nf else ids_rf
+    assert t.count(ids) == 1, "plain workgroup ids expected (no prefill.gemm.m256_swz)"
+    if mode == "rf":
+        if nf:
+            t = t.replace("workgroups(%out_tiles, %row_tiles, %c1)", "workgroups(%row_tiles, %out_tiles, %c1)").replace(ids_nf, ids_rf)
+        return t
+    g = int(mode[1:])
+    a = t.index(ids)
+    b = t.index("\n", t.index("  %out_group = index.assume ", a)) + 1
+    sw = _swizzle_text(g)
+    if nf:
+        sw = sw.replace("  %swz_lin = index.madd %wg_y, %row_tile_count, %wg_x : index", "  %swz_lin = index.madd %wg_y, %out_tile_count, %wg_x : index")
+    return t[:a] + sw + "\n" + t[b:]
+
+
+def gemm_order(text, spec):
+    """GEMM_M256_ORDER (choice prefill.gemm.m256_order): 'N:mode,...' = the 256-row GEMM launches of output width N take a copy of
+    their kernel, `<K>_o<mode>`, with another workgroup order (_order_text). Same arithmetic per tile. Returns (text, copies)."""
+    want = {}
+    for item in filter(None, (s.strip() for s in spec.split(","))):
+        n, mode = item.split(":")
+        assert re.fullmatch(r"rf|s\d+", mode), item
+        want[int(n)] = mode
+    parts = re.split(r"(?m)^(?=kernel\.def |func\.def |template\.|command\.def )", text)
+    defs = {}
+    for i, p in enumerate(parts):
+        m = re.match(r"kernel\.def (?:target\(@\w+\) )?(?:export\(\"[^\"]+\"\) )?@(g_gemm_\w+_m256\w*)\(", p)
+        if m:
+            defs[m.group(1)] = i
+    copies = {}
+    def sub(m):
+        name, args = m.group(1), [a.strip() for a in m.group(3).split(",")]
+        nv = NVAL.get(args[2]) if len(args) > 2 else None
+        if name not in defs or nv not in want:
+            return m.group(0)
+        new = f"{name}_o{want[nv]}"
+        copies[new] = (name, want[nv])
+        return f"kernel.launch @{new}[{m.group(2)}]({m.group(3)})"
+    text = re.sub(r"kernel\.launch @(g_gemm_\w+_m256\w*)\[([^\]]*)\]\(([^)]*)\)", sub, "".join(parts))
+    extra = []
+    for new, (old, mode) in sorted(copies.items()):
+        for src, dst in ((old, new), (old + "_rdna4", new + "_rdna4")):
+            if src in defs:
+                extra.append(_order_text(re.sub(re.escape(src) + r"(?![A-Za-z0-9_])", dst, parts[defs[src]]), mode))
+    first = text.index("command.def ")
+    first = text.rfind("\n", 0, first) + 1
+    return text[:first] + "".join(extra) + "\n" + text[first:], sorted(copies)
+
+
 def qg_split_on():
     """QG_SPLIT (choice prefill.fuse.qg_split): fused query+gate projections (attn_gate fused_q) store q and gate straight from the 256-row GEMM's
     epilogue (gen_gemm.qg_split) in whole 256-row epochs; g_split_qgate runs only in the other GEMM epochs."""
@@ -7506,6 +7562,9 @@ if __name__ == "__main__":
     if os.environ.get("GEMM_PRUNE", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice prefill.gemm.prune
         text, _pruned = prune_gemm(text)
         print("pruned unlaunched GEMM kernels:", _pruned)
+    if os.environ.get("GEMM_M256_ORDER", "").strip():   # choice prefill.gemm.m256_order
+        text, _ord = gemm_order(text, os.environ["GEMM_M256_ORDER"])
+        print("per-width GEMM order copies:", _ord)
     if os.environ.get("GEMM_SHAPE_PROF", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice prefill.gemm.shape_prof
         text, _sp = gemm_shape_prof(text)
         print("per-shape GEMM kernel copies:", _sp)
