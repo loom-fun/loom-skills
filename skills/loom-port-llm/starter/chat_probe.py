@@ -438,6 +438,12 @@ def derive(template_text, bos="", eos=""):
     thinks = any(think_marker in g for g in (g_default, g_on)) or bool(chat["think_open"])
     plain = g_off if g_off != g_on else g_default
     think = g_on if g_on != g_off else g_default
+    closed = chat["think_open"] + chat["think_close"] if chat["think_open"] else None
+    if thinks and g_on == g_off and closed and g_default.endswith(closed):
+        # Thinking hard-disabled (MiniCPM-V 4.7's llama.cpp GGUFs): every generation prompt closes an empty think block
+        # and no switch reopens it, so the model answers directly. Keep the template's prompt; history keeps its blocks.
+        thinks = False
+        notes.append(f"generation prompt closes an empty think block ({closed!r}): thinking never")
     if thinks and chat["think_open"] and not think.endswith(chat["think_open"]):
         # The model emits <think> itself (Qwen3 hybrid); open the block in the prompt so
         # output starts in the reasoning channel. Deliberate deviation: +2 prompt tokens.
