@@ -6423,7 +6423,11 @@ def gdn_layer(i, b, nm, sz, par):
                f"  }} else {{\n  // gdn-chain: %layer_{i}\n{rest}\n  }}\n  // gdn-fused-end: %layer_{i}")
     elif chunk11_fuse(g):   # the history commit after the chunk kernel read the old history
         F = FRONT.split("\n")
-        MIX = "\n".join([F[0], F[2], REC, F[1], GATE])
+        from gen_gdn import dec_fuse   # decode.gdn.fuse: the recurrence computes the q / k norms; g_gdn_conv commits one-token spans
+        df = dec_fuse(g)
+        assert "@g_gdn_qk_norm_s[" in F[2] and "@g_gdn_conv_commit[" in F[1]
+        commit = f"  scf.if %single {{\n  }} else {{\n  {F[1]}\n  }}" if "commit" in df else F[1]
+        MIX = "\n".join([F[0]] + ([] if "qk" in df else [F[2]]) + [REC, commit, GATE])
     else:
         MIX = f"{FRONT}\n{REC}\n{GATE}"
     T = P + [

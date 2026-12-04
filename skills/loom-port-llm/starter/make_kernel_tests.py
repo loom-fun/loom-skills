@@ -1429,6 +1429,78 @@ if cfg.get("recurrent_layers"):
   check.return
 }}
 """)
+# 4b'. decode.gdn.fuse (gen_gdn.dec_fuse): a decode epoch of three one-token spans (a fresh row at position 0, two rows continuing
+# their reader slots) through g_gdn_conv (which then also writes their history), g_gdn_conv_commit (which skips them), the q/k norms
+# and g_gdn_recurrence (which then computes its own norms): conv output, raw output, the published states and histories vs numpy.
+if cfg.get("recurrent_layers"):
+    from gen_gdn import dec_fuse as _dec_fuse
+    if _dec_fuse(gdn_geometry(cfg)):
+        _r1 = np.random.default_rng(29)   # its own generator: the other cases keep their inputs
+        spans_ = [(0, False), (7, True), (20, True)]; t = ns = len(spans_)
+        qkv = _r1.standard_normal((t, C)).astype(np.float32)
+        alpha = _r1.standard_normal((t, HV)).astype(np.float32); beta = _r1.standard_normal((t, HV)).astype(np.float32)
+        arena = np.zeros(2 * ns * LB // 4, np.float32); meta = np.zeros(4 + 9 * ns, np.int32); meta[0] = ns
+        origins = np.zeros((ns, 5), np.int64); info = np.zeros((t, 4), np.int32)
+        silu = np.zeros((t, C), np.float32); raw_o = np.zeros((t, HV, DV)); expect_parts = []
+        for si, (p0, cont) in enumerate(spans_):
+            rd, wr = 2 * si * LB, (2 * si + 1) * LB
+            origins[si] = [rd, wr, 0, p0, 0]; meta[4 + 9 * si:4 + 9 * si + 5] = [1, p0, 0, si, si]; info[si] = [0, p0, 1, si]
+            S = np.zeros((HV, DV, DK)); h0 = np.zeros((K - 1, C), np.float32)
+            if cont:
+                S0 = (0.3 * _r1.standard_normal((HV, DV, DK))).astype(np.float32); h0 = _r1.standard_normal((K - 1, C)).astype(np.float32)
+                arena[rd // 4:rd // 4 + SB // 4] = S0.reshape(-1); arena[rd // 4 + SB // 4:rd // 4 + SB // 4 + (K - 1) * C] = h0.reshape(-1)
+                S = S0.astype(np.float64)
+            full = np.concatenate([h0, qkv[si:si + 1]], 0).astype(np.float64)
+            cv = (full[-K:] * conv_w.T.astype(np.float64)).sum(0); sv = cv / (1 + np.exp(-cv)); silu[si] = sv
+            qs, ks, vs = sv[:HK * DK].reshape(HK, DK), sv[HK * DK:2 * HK * DK].reshape(HK, DK), sv[2 * HK * DK:].reshape(HV, DV)
+            qinv = 1 / np.sqrt((qs ** 2).sum(-1) + eps); kinv = 1 / np.sqrt((ks ** 2).sum(-1) + eps)
+            for h in range(HV):
+                kh = (h // (HV // HK) if G_GROUPED else h % HK); q = qs[kh] * qinv[kh] / np.sqrt(DK); k = ks[kh] * kinv[kh]
+                St = S[h] * np.exp(np.log1p(np.exp(float(alpha[si, h]) + dt[h])) * a_log[h])
+                d = (vs[h] - St @ k) / (1 + np.exp(-float(beta[si, h])))
+                S[h] = St + np.outer(d, k); raw_o[si, h] = S[h] @ q
+            expect_parts.append((wr, S, full[-(K - 1):]))
+        expect = arena.copy()
+        for wr, S, hn in expect_parts:
+            expect[wr // 4:wr // 4 + SB // 4] = S.astype(np.float32).reshape(-1)
+            expect[wr // 4 + SB // 4:wr // 4 + SB // 4 + (K - 1) * C] = hn.astype(np.float32).reshape(-1)
+        for n, a in [("g1_meta", meta), ("g1_orig", origins.reshape(-1).view(np.int32)), ("g1_info", info), ("g1_arena", arena),
+                     ("g1_expect", expect), ("g1_qkv", qkv), ("g1_silu", silu), ("g1_alpha", alpha), ("g1_beta", beta),
+                     ("g1_raw", raw_o.reshape(t, VD).astype(np.float32))]:
+            save(n, a)
+        AT = f"tensor<{2 * ns * LB // 4}xf32>"; MT = f"tensor<{4 + 9 * ns}xi32>"; OT = f"tensor<{10 * ns}xi32>"; XT = f"tensor<{t}x{C}xf32>"
+        cases.append(f"""check.case public @gdn_dec_fuse {{
+  %t = check.literal value({t}) : index
+  %spans = check.literal value({ns}) : index
+  %layer = check.literal value(0) : index
+  %meta = check.file.read.npy path("g1_meta{KS}.npy") : {MT}
+  %orig = check.file.read.npy path("g1_orig{KS}.npy") : {OT}
+  %info = check.file.read.npy path("g1_info{KS}.npy") : tensor<{t}x4xi32>
+  %arena = check.file.read.npy path("g1_arena{KS}.npy") : {AT}
+  %expect = check.file.read.npy path("g1_expect{KS}.npy") : {AT}
+  %qkv = check.file.read.npy path("g1_qkv{KS}.npy") : {XT}
+  %w = check.file.read.npy path("g_conv_w{KS}.npy") : tensor<{C * K}xf32>
+  %esilu = check.file.read.npy path("g1_silu{KS}.npy") : {XT}
+  %alpha = check.file.read.npy path("g1_alpha{KS}.npy") : tensor<{t}x{HV}xf32>
+  %beta = check.file.read.npy path("g1_beta{KS}.npy") : tensor<{t}x{HV}xf32>
+  %a = check.file.read.npy path("g_a{KS}.npy") : tensor<{HV}xf32>
+  %dt = check.file.read.npy path("g_dt{KS}.npy") : tensor<{HV}xf32>
+  %eraw = check.file.read.npy path("g1_raw{KS}.npy") : tensor<{t}x{VD}xf32>
+  %silu = check.generate.fill value(0.0) : {XT}
+  %inv = check.generate.fill value(0.0) : tensor<{t}x{2 * HK}xf32>
+  %raw = check.generate.fill value(0.0) : tensor<{t}x{VD}xf32>
+  kernel.launch @g_gdn_conv[%t](%t, %spans, %layer, %meta, %info, %orig, %arena, %qkv, %w, %silu) : [index](index, index, index, {MT}, tensor<{t}x4xi32>, {OT}, {AT}, {XT}, tensor<{C * K}xf32>, {XT})
+  kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer, %meta, %orig, %arena, %qkv) : [index](index, index, index, {MT}, {OT}, {AT}, {XT})
+  kernel.launch @g_gdn_qk_norm[%t](%t, %silu, %inv) : [index](index, {XT}, tensor<{t}x{2 * HK}xf32>)
+  kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer, %meta, %orig, %arena, %silu, %inv, %alpha, %beta, %a, %dt, %raw) : [index](index, index, index, {MT}, {OT}, {AT}, {XT}, tensor<{t}x{2 * HK}xf32>, tensor<{t}x{HV}xf32>, tensor<{t}x{HV}xf32>, tensor<{HV}xf32>, tensor<{HV}xf32>, tensor<{t}x{VD}xf32>)
+  check.expect.close actual(%silu) expected(%esilu) atol(1.0e-4) rtol(1.0e-3) nan(different) : {XT}
+  check.expect.close actual(%raw) expected(%eraw) atol(1.0e-4) rtol(2.0e-3) nan(different) : tensor<{t}x{VD}xf32>
+  check.expect.close actual(%arena) expected(%expect) atol(1.0e-4) rtol(1.0e-3) nan(different) : {AT}
+  check.return
+}}
+""")
+
+
 def _pend_fix(arena, nslots):
     """decode.spec.gdn_fold_defer: test slots at the layer stride LB hold layer 0 only; its pending fold lives at the slot + pend_base
     (gen_gdn.gdn_geometry): the arena is extended to hold every slot's block and the blocks are zero (no pending fold)."""
