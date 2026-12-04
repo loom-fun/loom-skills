@@ -1,0 +1,11 @@
+{
+ "_comment": "Experiment (do not merge): image TTFT of the minicpmv4_7 encoder with the four vision levers off vs on (the facet/vision defaults), llama.cpp ROCm on the same runner, per-kernel profiles of one image request.",
+ "variants": [
+  {"name": "off", "build": {"VISION_PATCH_GEMM": "0", "VISION_SCALE_REUSE": "0", "VISION_GEMM_EDGE": "0", "VISION_ATTN_WMMA": "0"}},
+  {"name": "on", "build": {}},
+  {"name": "nowmma", "build": {"VISION_ATTN_WMMA": "0"}},
+  {"name": "nopatch", "build": {"VISION_PATCH_GEMM": "0"}}
+ ],
+ "context": 32768,
+ "steps": ["image:5", "llama_image:5", "profile:on:img", "profile:off:img"]
+}

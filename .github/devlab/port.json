@@ -1,6 +1,15 @@
 {
  "_comment": "Experiment: a port with image input (projector family minicpmv4_7): vision kernel + encoder tests, smoke image, vision gate.",
  "jobs": [
-  {"name": "mcv47-vision", "spec": "openbmb/MiniCPM-V-4.7-1B-gguf:MiniCPM-V-4_7-1B-F16.gguf", "reference": "auto", "model_id": "openbmb/MiniCPM-V-4.7-1B"}
+  {
+   "name": "mcv47-vision",
+   "spec": "openbmb/MiniCPM-V-4.7-1B-gguf:MiniCPM-V-4_7-1B-F16.gguf",
+   "reference": "auto",
+   "model_id": "openbmb/MiniCPM-V-4.7-1B",
+   "env": {
+    "PORT_AB": ".github/devlab/mcv_ab.json",
+    "PORT_AB_ONLY": "0"
+   }
+  }
  ]
 }
