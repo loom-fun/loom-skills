@@ -1,7 +1,7 @@
 {
  "name": "Qwen4-35B-A3B",
  "arch": "qwen4exp",
- "gguf": "/home/user/work/qwen4-35b-a3b/gguf/Qwen4-35B-A3B-Q4_K_M.gguf",
+ "gguf": "Qwen4-35B-A3B-Q4_K_M.gguf",
  "hidden": 2048,
  "layers": 40,
  "heads": 16,
@@ -189,13 +189,13 @@
   ]
  },
  "vision": {
-  "mmproj": "/home/user/work/qwen4-35b-a3b/gguf/mmproj-Qwen4-35B-A3B-BF16.gguf",
+  "mmproj": "mmproj-Qwen4-35B-A3B-BF16.gguf",
   "family": "qwen3vl_merger",
   "img_begin": "<|vision_start|>",
   "img_end": "<|vision_end|>",
   "mrope": true
  },
- "mtp_gguf": "/home/user/work/qwen4-35b-a3b/gguf/mtp-Qwen4-35B-A3B-Q4_K_M.gguf",
+ "mtp_gguf": "mtp-Qwen4-35B-A3B-Q4_K_M.gguf",
  "ggml_prep": {
   "blk.0.hc_attn_down.weight": [
    "bf16r",
