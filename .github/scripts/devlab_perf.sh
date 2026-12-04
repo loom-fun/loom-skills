@@ -462,7 +462,7 @@ EOF2
     mkdir -p "$pkg"; cp -r "$vcard/program" "$vcard/model.json" "$vcard/tokenizer.json" "$vcard"/*.loom "$pkg/" 2>/dev/null
     ln -sfn "$vcard/parameter" "$pkg/parameter"
     # every other data file a program input names (model.json programs.*.inputs[].data, e.g. a device program set's llm_config_r9700.json)
-    "$T" -c "import json, os, shutil, sys; m = json.load(open(os.path.join(sys.argv[1], 'model.json'))); [shutil.copyfile(os.path.join(sys.argv[1], d), os.path.join(sys.argv[2], d)) for g in (m.get('programs') or {}).values() for i in g.get('inputs') or [] if isinstance(i, dict) for d in i.get('data') or [] if not os.path.exists(os.path.join(sys.argv[2], d)) and os.path.isfile(os.path.join(sys.argv[1], d))]" "$vcard" "$pkg" || exit 1
+    "$T" -c "import json, os, shutil, sys; m = json.load(open(os.path.join(sys.argv[1], 'model.json'))); [shutil.copyfile(os.path.join(sys.argv[1], d), os.path.join(sys.argv[2], d)) for g in (m.get('programs') or {}).values() for i in g.get('inputs') or [] if isinstance(i, dict) for d in [x['path'] if isinstance(x, dict) else x for x in i.get('data') or []] if not os.path.exists(os.path.join(sys.argv[2], d)) and os.path.isfile(os.path.join(sys.argv[1], d))]" "$vcard" "$pkg" || exit 1
     "$T" - "$vcard" "$pkg" <<'EOF'
 import json, os, sys
 card, pkg = sys.argv[1:]
