@@ -187,7 +187,18 @@ def margin_baseline(key, metric, base, extra):
     return max(values, default=None)
 
 
-LLAMA_METHOD = {"draft-dflash": "DFlash", "draft-mtp": "MTP", "ngram-simple": "n-gram", "ngram-mod": "n-gram"}
+LLAMA_METHOD = {"draft-dflash": "DFlash", "draft-dspark": "DSpark", "draft-mtp": "MTP", "ngram-simple": "n-gram", "ngram-mod": "n-gram"}
+
+
+def loom_method(spec, drafter):
+    """The card name of Loom's drafting method: a DSpark drafter (a DFlash trunk with a Markov head, file dspark-*.gguf) runs on
+    the DFlash path but is the method llama.cpp calls draft-dspark."""
+    if not spec:
+        return None
+    m = METHOD.get(spec[0], spec[0])
+    if spec[0] == "dflash" and drafter and re.search(r"(^|[/ ])dspark[-_][^/]*\.gguf$", drafter, re.I):
+        return "DSpark"
+    return m
 
 
 def llama_draft(args):
@@ -224,7 +235,7 @@ def methodology_other(base, spec, drafter, values, runs_c4, measured, cross=None
     """The methodology of a card whose baseline engine is not llama.cpp (a safetensors checkpoint llama.cpp cannot read): vLLM ROCm on the
     same runner, same requests, timed by the client on both engines; or no baseline at all (measured False) with the reason."""
     name = f"{base['name']} ROCm"
-    loom_m = METHOD.get(spec[0], spec[0]) if spec else None
+    loom_m = loom_method(spec, drafter)
     notes = [f"{name}: {u}" if not u.startswith("Loom:") else u for u in (base.get("differs") or [])]
     if not measured:
         out = [f"- No baseline engine is measured on this card: llama.cpp cannot read the safetensors checkpoint, and {name} has no rows yet. "
@@ -330,7 +341,7 @@ def methodology(base, extra, spec, drafter, values, runs_c4, machine=False, cros
     vk = next((x["baseline"] for b, x in extra.items() if b == "vulkan"), None)
     engines = [(base["name"] + " ROCm", base)] + ([(base["name"] + " Vulkan", vk)] if vk else [])
     ver = ", ".join(f"{n} `{b['version']}`" if b.get("version") else f"{n} (build not recorded)" for n, b in engines)
-    loom_m = METHOD.get(spec[0], spec[0]) if spec else None
+    loom_m = loom_method(spec, drafter)
     ll = [(n, *llama_draft(b.get("args"))) for n, b in engines]
     if spec is None and all(m is None for _, m, _ in ll):
         draft = f"no drafting on either engine ({no_draft_reason(repo)})"

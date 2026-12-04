@@ -16,7 +16,10 @@ MARKERS = {
     "qwen2.5vl_merger": ("<|vision_start|>", "<|vision_end|>"),
     "muse-glimmer": ("<|image_start|>", "<|image_end|>"),
     "granite4_vision": ("", "\n"),   # mtmd: no begin marker, a newline after the embeddings
+    "minicpmv4_7": ("", ""),   # mtmd: "<image_id>N</image_id><image>" (IMAGE_TAG) then the rows; the separators are rows
 }
+# Families whose begin marker holds the image's index in the prompt (gen_chat_vision.image_tag: before, after).
+IMAGE_TAG = {"minicpmv4_7": ("<image_id>", "</image_id><image>")}
 # Kits whose chat program renders whole conversations: image requests use the generic per-message renderer;
 # the generation prompt and the output parser's first state come from (generic state -> kit state map) or
 # from the kit's own chat_end ("format").
@@ -29,7 +32,8 @@ PREFERENCE = ("F16", "BF16", "F32", "Q8_0")
 def pick(files):
     mm = [f for f in files if re.search(r"mmproj", f, re.I) and f.endswith(".gguf")]
     for p in PREFERENCE:      # whole token: "F16" must not match "BF16"
-        for f in mm:
+        # the plain file before its variants (mmproj-model-f16.gguf before mmproj-model-f16-4x.gguf, a 4x-merge projector)
+        for f in sorted(mm, key=lambda f: (len(os.path.basename(f)), f)):
             if re.search(rf"(^|[-_.]){p}([-_.]|$)", os.path.basename(f), re.I):
                 return f
     return mm[0] if mm else None
@@ -73,6 +77,19 @@ def main():
     fam = vc["family"]
     beg, end = MARKERS[fam]
     block = {"mmproj": path, "family": fam, "img_begin": beg, "img_end": end}
+    if fam in IMAGE_TAG:
+        block["img_tag"] = list(IMAGE_TAG[fam])
+    if fam == encoder.MINICPM:   # canvas positions (llama.cpp MTMD_POS_TYPE_CANVAS): (origin, origin + h, origin + w) in the
+        # sections of z, y, x under the model's rope.section_order "zyxt" (a "tyxz" model would rotate them differently)
+        import gguf
+        r = gguf.GGUFReader(cfg["gguf"]); arch = cfg.get("arch", "")
+        f = r.fields.get(f"{arch}.rope.dimension_sections"); o = r.fields.get(f"{arch}.rope.section_order")
+        order = bytes(o.parts[o.data[0]]).decode() if o is not None else "tyxz"
+        if f is None or order != "zyxt" or vc["out"] != cfg.get("hidden", vc["out"]):
+            sys.exit(f"STOP: minicpmv4_7 images need M-RoPE sections and rope.section_order zyxt (got {order}) and a projector "
+                     f"as wide as the text model ({vc['out']} vs {cfg.get('hidden')})")
+        cfg["mrope"] = {"sections": [int(f.parts[i][0]) for i in f.data], "interleaved": True}
+        block["mrope"] = "canvas"
     if fam in MROPE_FAMILIES or vc["deepstack"]:   # text-side facts from the model's GGUF
         import gguf
         r = gguf.GGUFReader(cfg["gguf"]); arch = cfg.get("arch", "")

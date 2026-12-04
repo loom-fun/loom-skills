@@ -9,6 +9,7 @@ order, so different R makes a request's output depend on whether it was decoded 
 (consistency.py fails). MV_WG4 opts into that anyway (more c4 throughput: record it in the report).
 """
 import os
+import re
 
 ADAPT = os.environ.get("MV_ADAPT", "1") not in ("", "0")
 WG1 = int(os.environ.get("MV_WG1", "4096")); WG4 = int(os.environ.get("MV_WG4", "128"))
@@ -74,3 +75,174 @@ def flash2_deep_from(cfg):
     G = cfg["heads"] // cfg["kv_heads"]
     deep = cfg["head_dim"] <= 128 and 2 < G < 16 and not cfg.get("attn_sinks") and not os.environ.get("FLASH2_TS")
     return (16384 if cfg["head_dim"] == 128 else 32768) if deep else 0
+
+
+# ---- MV_CAT (choice decode.mv.cat): row-concatenated matvec launches
+# a layer's decode matrix-vector launches that read the same input with the same kernel (the gated
+# delta-net in_proj qkv | z | alpha | beta, attention q | k | v) become ONE launch of a row-concatenated twin of that kernel.
+#
+# The twin (`<kernel>_c<n0>_<n1>_...`) has one weight and one output buffer per projection; workgroup row group g runs projection p's
+# rows when g lies in p's range, with the original kernel's body (same loads, same reduction order, same row rounding), so every
+# output value is bit-identical to the separate launches. Only the 1-token (`_r<R>`) and the 2..63-token (`_t4_r<R>`) launches are
+# merged; GEMM epochs keep their launches. A merged launch sits at the first member's place: the members only read the layer input.
+
+CAT_LAUNCH = re.compile(r"^(?P<ind> *)kernel\.launch @(?P<k>g_mv_\w+?_(?:t4_)?r\d+)\[(?P<n>%\w+), %t\]\((?P=n), %t, %zero_i32, "
+                        r"(?P<x>%\w+), (?P<w>%\w+), (?P<y>%\w+)\) : \[index, index\]\(index, index, i32, buffer, "
+                        r"(?P<wt>view<\d+xi8>), buffer\)$", re.M)
+
+
+def _cat_consts(cmd):
+    return {m.group(1): int(m.group(2)) for m in re.finditer(r"^ *(%\w+) = index\.constant (\d+) : index$", cmd, re.M)}
+
+
+def _cat_kernel_text(text, name):
+    a = text.index(f'kernel.def export("{name}") @{name}(')
+    b = text.index("  kernel.return\n}\n", a) + len("  kernel.return\n}\n")
+    return text[a:b]
+
+
+def cat_kernel(base, name, ns):
+    """The row-concatenated twin of kernel text `base` (one weight %w and one output %y) for projections of ns rows."""
+    head_end = base.index("} launch(")
+    head = base[:head_end].replace(f'"{base.split(chr(34))[1]}"', f'"{name}"', 1)
+    head = re.sub(r"@\w+\(%n: index", f"@{name}(%n: index", head, count=1)
+    sig_end = base.index(") {\n", head_end) + len(") {\n")
+    sig = base[head_end:sig_end]
+    assert sig.endswith("%x: buffer, %w: buffer, %y: buffer) {\n"), sig
+    k = len(ns)
+    sig = sig.replace("%w: buffer, %y: buffer", ", ".join(f"%w{i}: buffer" for i in range(k)) + ", " + ", ".join(f"%y{i}: buffer" for i in range(k)))
+    body = base[sig_end:base.rindex("  kernel.return\n}\n")]
+    R = int(re.search(r"^  %rows_per = index\.constant (\d+) : index$", body, re.M).group(1))
+    assert all(n % R == 0 for n in ns), (name, ns, R)
+    lines = body.split("\n")
+    keep = [l for l in lines if l.startswith("  %tokens = index.assume ")]
+    rest = [l for l in lines if not (l.startswith("  %n = index.assume %n_arg") or l.startswith("  %tokens = index.assume ")
+                                     or l.startswith("  %group_id = kernel.workgroup.id<y>"))]
+    assert len(keep) == 1 and len(rest) == len(lines) - 3, name
+    rest = "\n".join(rest)
+    out = [keep[0], "  %cat_gid = kernel.workgroup.id<y> : index"]
+    off, depth = 0, 0
+    for i, n in enumerate(ns):
+        g = n // R
+        sub = re.sub(r"%w\b", f"%w{i}", re.sub(r"%y\b", f"%y{i}", rest))
+        pre = (f"  %n = index.constant {n} : index\n  %cat_off{i} = index.constant {off} : index\n"
+               f"  %cat_rel{i} = index.sub %cat_gid, %cat_off{i} : index\n"
+               f"  %group_id = index.assume %cat_rel{i} [range(%cat_rel{i}, 0, {g - 1})] : index\n")
+        if i < k - 1:
+            out.append(f"  %cat_end{i} = index.constant {off + g} : index\n  %cat_in{i} = index.cmp ult, %cat_gid, %cat_end{i} : index\n"
+                       f"  scf.if %cat_in{i} {{\n{pre}{sub}\n  }} else {{")
+            depth += 1
+        else:
+            out.append(pre + sub)
+        off += g
+    out.append("  }" * depth)
+    return head + sig + "\n".join(out) + "\n  kernel.return\n}\n"
+
+
+def _branch_path(text, pos):
+    """The enclosing scf.if branches of position POS in TEXT (a layer block): ((condition, "then" | "else"), ...)."""
+    stack = []
+    for line in text[:pos].split("\n"):
+        t = line.strip()
+        if t == "} else {":
+            if stack:
+                stack[-1] = (stack[-1][0], "else")
+        elif t.startswith("}"):
+            if stack:
+                stack.pop()
+        elif t.endswith("{"):
+            m = re.match(r"(?:%\S+ = )?scf\.if (%\w+)", t)
+            stack.append((m.group(1) if m else t.split()[0], "then"))
+    return tuple(stack)
+
+
+INF = 1 << 30
+
+
+def _t_range(path, mm_from):
+    """(lo, hi, other branches) of the epoch token counts %t a launch under PATH runs for: %single, %mm, %gemm and %big
+    are thresholds on %t; any other branch must match exactly."""
+    lo, hi, rest = 1, INF, []
+    th = {"%single": (1, 2), "%mm": (mm_from, None), "%gemm": (64, None), "%big": (128, None)}
+    for cond, br in path:
+        if cond == "%single":
+            lo, hi = (max(lo, 1), min(hi, 1)) if br == "then" else (max(lo, 2), hi)
+        elif cond in th and th[cond][0]:
+            t0 = th[cond][0]
+            lo, hi = (max(lo, t0), hi) if br == "then" else (lo, min(hi, t0 - 1))
+        else:
+            rest.append((cond, br))
+    return lo, hi, tuple(rest)
+
+
+def cat_fuse(text):
+    """Merge the same-input matvec launches of every layer; returns (text, merged launch count)."""
+    a = text.index("command.def ")
+    a = text.rfind("\n", 0, a) + 1
+    kernels, progs = text[:a], text[a:]
+    made, merged = {}, 0
+    out = []
+    for cmd in re.split(r"(?=^command\.def )", progs, flags=re.M):
+        consts = _cat_consts(cmd)
+        mmd = re.search(r"^ *%mm = index\.cmp uge, %t, (%\w+) : index$", cmd, re.M)
+        mm_from = consts.get(mmd.group(1)) if mmd else None
+        chunks = re.split(r"(?=^  // ---- layer )", cmd, flags=re.M)
+        for ci, ch in enumerate(chunks):
+            if not ch.startswith("  // ---- layer "):
+                # Only inside one layer's block: outside it (a command's preamble, a DSpark/DFlash drafter command without layer
+                # markers) same-input launches can belong to different layers whose input is rewritten in between.
+                continue
+            groups = {}
+            for m in CAT_LAUNCH.finditer(ch):
+                prev = ch[:m.start()].rstrip("\n").rsplit("\n", 1)[-1].strip()
+                t4 = "_t4_" in m.group("k")
+                if prev != ("} else {" if t4 else "scf.if %single {") or m.group("n") not in consts:
+                    continue
+                # Launches merge by the epoch token counts they run for (_t_range): a launch whose range is wider than the first one's
+                # (a 2-63-token alpha / beta matvec under `!single & !gemm` next to the qkv one of `!mm & !single`, 2-4 tokens)
+                # keeps its own launch for the rest of its range; merging it outright left 5-63-token epochs without alpha / beta
+                # (and the stage's parameter set different from the other shapes': "stage parameter counts differ").
+                lo, hi, rest = _t_range(_branch_path(ch, m.start()), mm_from or INF)
+                groups.setdefault((m.group("k"), m.group("x"), rest), []).append((m, lo, hi))
+            edits = []
+            for (kname, x, _), cands in groups.items():
+                (_, alo, ahi), ms, rests = cands[0], [cands[0][0]], []
+                for m, lo, hi in cands[1:]:
+                    if (lo, hi) == (alo, ahi):
+                        ms.append(m)
+                    elif lo <= alo and ahi <= hi and (lo == alo or hi == ahi):   # the rest of its range is one interval
+                        ms.append(m)
+                        rests.append((m, (ahi + 1, ">=") if lo == alo else (alo - 1, "<=")))
+                if len(ms) < 2:
+                    continue
+                ns = [consts[m.group("n")] for m in ms]
+                cname = f"{kname}_c" + "_".join(map(str, ns))
+                if cname not in made:
+                    made[cname] = cat_kernel(_cat_kernel_text(kernels, kname), cname, ns)
+                tot = sum(ns)
+                ind = ms[0].group("ind")
+                ws = ", ".join(m.group("w") for m in ms)
+                ys = ", ".join(m.group("y") for m in ms)
+                wts = ", ".join(m.group("wt") for m in ms)
+                yts = ", ".join("buffer" for _ in ms)
+                line = (f"{ind}%ncat_{ci}_{len(edits)} = index.constant {tot} : index\n"
+                        f"{ind}kernel.launch @{cname}[%ncat_{ci}_{len(edits)}, %t](%ncat_{ci}_{len(edits)}, %t, %zero_i32, {x}, {ws}, {ys}) : "
+                        f"[index, index](index, index, i32, buffer, {wts}, {yts})")
+                edits.append((ms[0].start(), ms[0].end(), line))
+                rest_of = {id(m): r for m, r in rests}
+                for m in ms[1:]:
+                    if id(m) not in rest_of:
+                        edits.append((m.start(), m.end() + 1, None))
+                        continue
+                    bound, op = rest_of[id(m)]
+                    g, mi = f"%catr_{ci}_{len(edits)}", m.group("ind")
+                    edits.append((m.start(), m.end(), f"{mi}{g}_b = index.constant {bound} : index\n"
+                                  f"{mi}{g} = index.cmp {'uge' if op == '>=' else 'ule'}, %t, {g}_b : index\n"
+                                  f"{mi}scf.if {g} {{\n{mi}  {m.group(0).strip()}\n{mi}}}"))
+                merged += len(ms) - 1
+            for s, e, line in sorted(edits, reverse=True):
+                ch = ch[:s] + (line if line is not None else "") + ch[e:]
+            chunks[ci] = ch
+        out.append("".join(chunks))
+    kernels += "".join("\n" + made[c] for c in sorted(made))
+    return kernels + "".join(out), merged

@@ -56,6 +56,13 @@ Q3_K_NATIVE = os.environ.get("GEMM_Q3_K_NATIVE", "0").strip().lower() not in (""
 if Q3_K_NATIVE:
     HELPER = HELPER - {"q3_k"}
 
+# GEMM_F16_NATIVE (choice prefill.gemm.f16_native): F16 weights stage their 16 values with one 32-byte load (no f32 round trip
+# through @g_f16_values, which loads and converts 32 values to keep one half) and get the 128/256-row kernels instead of the
+# 64-row tile. The values are the same (f16 -> f32 -> f16 is exact).
+F16_NATIVE = os.environ.get("GEMM_F16_NATIVE", "0").strip().lower() not in ("", "0", "false", "no", "off")
+if F16_NATIVE:
+    HELPER = HELPER - {"f16"}
+
 
 def q3_k_dequant16(w, out):
     """Q3_K (110-byte superblocks of 256: hmask[32], qs[64], scales[12], F16 d): 16 consecutive weights of row %w_row_origin at
@@ -333,6 +340,13 @@ def dequant16(fmt, w, view_name, out):
       %{out}_ds = vector.splat %{out}_d : vector<16xf16>
       %{out}_ms = vector.splat %{out}_m : vector<16xf16>
       %{out} = vector.fmaf %{out}_codes, %{out}_ds, %{out}_ms : vector<16xf16>'''
+    if fmt == "f16" and F16_NATIVE:   # 32 bytes as 8 words (the load the prefetch carries), reinterpreted as the 16 f16 values
+        return f'''
+      %{out}_col_bytes = index.scale %w_col, %two : index, offset -> offset
+      %{out}_origin = index.add %w_row_origin, %{out}_col_bytes : offset
+      %{out}_view = buffer.view %{w}[%{out}_origin] : buffer -> view<8xi32>
+      %{out}_raw = vector.load %{out}_view[0] : view<8xi32> -> vector<8xi32>
+      %{out} = vector.bitcast %{out}_raw : vector<8xi32> to vector<16xf16>'''
     if fmt == "bf16":
         return f'''
       %{out}_col_bytes = index.scale %w_col, %two : index, offset -> offset
@@ -1140,12 +1154,12 @@ G32_CONSTS = """  %g32_ks = index.rem %workitem, %c2 : index
   %g32_d208 = index.constant 208 : offset"""
 
 
-def _swizzle_text():
+def _swizzle_text(g=None):
     """GEMM_M256_SWZ=G (choice prefill.gemm.m256_swz): workgroup order in groups of G output tiles, each group walking
     every row tile with the output tile fastest, so G weight tiles stay cached while the activations stream once per
     group (default order streams all activations once per ~1 output tile: at 8k rows they do not fit the cache).
     0/unset: launch order (row tile fastest)."""
-    g = int(os.environ.get("GEMM_M256_SWZ", "0") or 0)
+    g = int(os.environ.get("GEMM_M256_SWZ", "0") or 0) if g is None else g
     plain = """  %row_group_id = kernel.workgroup.id<x> : index
   %out_group_id = kernel.workgroup.id<y> : index"""
     if g > 0:
@@ -2217,6 +2231,10 @@ if __name__ == "__main__":
         text = text.replace("workgroups(%row_tiles, %out_tiles, %c1)", "workgroups(%out_tiles, %row_tiles, %c1)")
         text = text.replace("  %row_group_id = kernel.workgroup.id<x> : index\n  %out_group_id = kernel.workgroup.id<y> : index",
                             "  %row_group_id = kernel.workgroup.id<y> : index\n  %out_group_id = kernel.workgroup.id<x> : index")
+        # GEMM_M256_SWZ: the launch-order index of the swapped grid (x now walks the output tiles); the swizzled tile order is
+        # unchanged. Without this the linear index assumed x = row tiles, mapping workgroups to wrong tiles (a GPU fault).
+        text = text.replace("  %swz_lin = index.madd %wg_y, %row_tile_count, %wg_x : index",
+                            "  %swz_lin = index.madd %wg_y, %out_tile_count, %wg_x : index")
         return text
     on = lambda k: os.environ.get(k, "0") not in ("", "0", "false", "no")  # GEMM_X=0 really means off
     skip = skip_padding if on("GEMM_SKIP_PADDING") else (lambda t: t)

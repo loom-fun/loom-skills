@@ -15,6 +15,11 @@ embedding and output head are shared.
   sublayer output added to the residual), and a candidate selector (top-16 target-head candidates per position,
   rescored with a rank-256 transition term pred[prev] . (selector_hidden(h) * succ[cand]), chosen greedily
   along the chain from the anchor).
+- DSpark (a DFlash drafter with markov_w1 / markov_w2; llama.cpp --spec-type draft-dspark): the same block transformer,
+  then a Markov chain on the head's logits: draft j = argmax(logits of block row j + markov_w2 . markov_w1[prev]),
+  prev = the anchor, then draft j - 1 (markov_kernels). With sample_from_anchor the anchor row proposes too (rows
+  0..depth-1 instead of 1..depth). The confidence head only truncates drafts below llama.cpp's --spec-draft-p-min
+  (default off); a fixed-width verify has no use for it.
 - @llm_dflash_propose runs the drafter for every PROPOSE span and writes draft_depth proposals into the
   verifier's input slots. Acceptance (draft/gen_draft.py) is unchanged: output stays exactly the target's.
 Adapted from hrx-loom-library model/Qwen/Qwen3.8-27B/program/{dflash,dflash_context,dflash_proposal}.loom and
@@ -40,11 +45,16 @@ def config(path):
     sel = None
     if "selector_hidden.weight" in tensors:
         sel = {"rank": A("selector_rank", tensors["selector_hidden.weight"]["shape"][1]), "top_k": A("selector_top_k", 16)}
+    markov = None
+    if "markov_w1.weight" in tensors:   # DSpark (llama.cpp src/models/dspark.cpp, non-rnn head)
+        anchor = A("sample_from_anchor")
+        markov = {"rank": tensors["markov_w1.weight"]["shape"][0], "anchor": anchor is None or bool(anchor),
+                  "bias": "markov_w2.bias" in tensors}
     return {
         "gguf": path, "name": f("general.name", "dflash"), "layers": A("block_count"), "hidden": H, "heads": heads,
         "kv_heads": kv, "head_dim": d, "ffn": A("feed_forward_length"), "rms_eps": A("attention.layer_norm_rms_epsilon", 1e-6),
         "rope_theta": A("rope.freq_base", 10000.0), "block_size": A("block_size", 16), "target_layers": list(A("target_layers")),
-        "window": A("attention.sliding_window") or 0, "conv": conv, "selector": sel,
+        "window": A("attention.sliding_window") or 0, "conv": conv, "selector": sel, "markov": markov,
         "logit_scale": A("logit_scale"), "softcap": A("final_logit_softcapping"), "embed_scale": A("embedding_scale"),
         "mask_id": f("tokenizer.ggml.mask_token_id"), "tensors": tensors,
     }
@@ -952,6 +962,7 @@ kernel.def export("g_dfl_conv") @g_dfl_conv(%tokens: index) {{
 """)
     # ---- proposal batch / publication
     depth_rows = "%depth"
+    row0 = first_row(F)   # head records read block rows row0..row0+depth-1 (DSpark sample_from_anchor: from the anchor)
     T.append(f"""
 // Draft blocks for the PROPOSE spans: block b = [anchor, <mask> x {BS - 1}] at positions P..P+{BS - 1}
 // (packed tokens b*{BS}..), its verifier slot, and head records for rows 1..depth (record length j + 2 reads
@@ -1049,8 +1060,8 @@ kernel.def export("g_dfl_prepare") @g_dfl_prepare() {{
           view.store %v, %rows[%rb, %wb] : i32, view<[%row_cap]x9xi32>
         }}
         %j32 = index.cast %j : index to i32
-        %two = scalar.constant 2 : i32
-        %len = scalar.addi %j32, %two : i32
+        {"%two = scalar.constant 2 : i32" if row0 else "%one_len = scalar.constant 1 : i32"}
+        %len = scalar.addi %j32, {"%two" if row0 else "%one_len"} : i32
         view.store %len, %rows[%rb, 0] : i32, view<[%row_cap]x9xi32>
       }}
     }}
@@ -1123,7 +1134,205 @@ kernel.def export("g_dfl_publish") @g_dfl_publish() {{
 """)
     if F["selector"]:
         T.append(selector_kernels(g))
+    if F.get("markov"):
+        T.append(markov_kernels(g))
     return "\n".join(T)
+
+
+def first_row(F):
+    """The block row whose head pass proposes the first draft: 1 for DFlash (the anchor row only conditions), 0 for a
+    DSpark drafter with sample_from_anchor (llama.cpp: the anchor row predicts the next token)."""
+    return 0 if (F.get("markov") or {}).get("anchor") else 1
+
+
+def markov_kernels(g):
+    """DSpark Markov head (llama.cpp build_dspark_markov_head, non-rnn): draft j's logits are the target head's logits of
+    block row j plus markov_w2 . markov_w1[prev] (+ markov_w2.bias), prev = the anchor for j = 0, else draft j - 1 (its
+    argmax): a sequential chain over the whole vocabulary, one g_dsp_markov + g_dsp_pick pair per draft. g_dsp_markov:
+    one workgroup per 128-row vocabulary chunk, RG lanes per row (one 32-value group of the rank each); for every live
+    block, the chunk's best (score, lowest id) goes to the step's partials. g_dsp_pick reduces them to the draft token."""
+    F = g["dflash"]
+    M = F["markov"]
+    R = M["rank"]
+    CH, V = g["CHUNKS"], g["V"]
+    assert not g.get("phead_rows"), "DSpark: the Markov bias is indexed by token id (no reduced proposal head)"
+    assert R % 32 == 0 and 256 % (R // 32) == 0, f"DSpark: Markov rank {R}"
+    RG = R // 32                 # lanes per vocabulary row
+    RPP = 256 // RG              # rows per pass of the 256-lane workgroup
+    PASSES = 128 // RPP
+    f1, f2 = F["tensors"]["markov_w1.weight"]["type"], F["tensors"]["markov_w2.weight"]["type"]
+    BIAS = M["bias"]
+
+    def fetch(fmt, buf, row, out, ind):
+        """Group %grp (32 values) of row ROW of a Markov matrix, as f32."""
+        lines = [f"%{out}_rb = index.constant {g['row_bytes'](fmt, R)} : offset",
+                 f"%{out}_bb = index.constant {g['FMT'][fmt]} : offset",
+                 f"%{out}_gpb = index.constant {g['SB'][fmt] // 32} : index",
+                 f"%{out}_blk = index.div %grp, %{out}_gpb : index",
+                 f"%{out}_in = index.rem %grp, %{out}_gpb : index",
+                 f"%{out}_bo = index.scale %{out}_blk, %{out}_bb : index, offset -> offset",
+                 f"%{out}_ro = index.scale {row}, %{out}_rb : index, offset -> offset",
+                 f"%{out}_o = index.add %{out}_ro, %{out}_bo : offset",
+                 f"%{out} = func.call @g_{fmt}_values(%{buf}, %{out}_o, %{out}_in) : (buffer, offset, index) -> (vector<32xf32>)"]
+        return "".join(ind + x + "\n" for x in lines)
+    return f"""
+// DSpark Markov step %step: partials[row][chunk] = (max, lowest id) over the chunk of logits[row][v] + w2[v] . w1[prev]
+// for row = block * depth + step of every live block; prev = the block's anchor (step 0) or its previous draft.
+kernel.def export("g_dsp_markov") @g_dsp_markov() {{
+  %c1 = index.constant 1 : index
+  %chunks = index.constant {CH} : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%chunks, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+}} launch(%blocks_arg: index, %depth_arg: index, %step_arg: index, %block_tokens_arg: index, %draft: buffer, %draft_ids: buffer, %logits: buffer, %w1: buffer, %w2: buffer{", %w2b: buffer" if BIAS else ""}, %proposals: buffer, %parts: buffer) {{
+  %blocks = index.assume %blocks_arg [range(%blocks_arg, 1, 1024)] : index
+  %depth = index.assume %depth_arg [range(%depth_arg, 1, 7)] : index
+  %step = index.assume %step_arg [range(%step_arg, 0, 6)] : index
+  %block_tokens = index.assume %block_tokens_arg [range(%block_tokens_arg, 1, 16)] : index
+  %chunk_id = kernel.workgroup.id<x> : index
+  %chunk = index.assume %chunk_id [range(%chunk_id, 0, {CH - 1})] : index
+  %thread_id = kernel.workitem.id<x> : index
+  %thread = index.assume %thread_id [range(%thread_id, 0, 255)] : index
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1i = index.constant 1 : index
+  %c128 = index.constant 128 : index
+  %crg = index.constant {RG} : index
+  %crpp = index.constant {RPP} : index
+  %cpasses = index.constant {PASSES} : index
+  %vocab = index.constant {V} : index
+  %c0_i32 = scalar.constant 0 : i32
+  %vlast = scalar.constant {V - 1} : i32
+  %big = scalar.constant 2147483647 : i32
+  %neg = scalar.constant -3.0e38 : f32
+  %zero_f = scalar.constant 0.0 : f32
+  %dh = buffer.view %draft[%zero] : buffer -> view<4xi32>
+  %count32 = view.load %dh[0] : view<4xi32> -> i32
+  %count_b = scalar.assume %count32 [range(%count32, 0, 1024)] : i32
+  %count_v = index.cast %count_b : i32 to index
+  %count = index.min %count_v, %blocks : index
+  %g0 = index.rem %thread, %crg : index
+  %grp = index.assume %g0 [range(%g0, 0, {RG - 1})] : index
+  %r0 = index.div %thread, %crg : index
+  %rsub = index.assume %r0 [range(%r0, 0, {RPP - 1})] : index
+  %first_row = index.mul %chunk, %c128 : index
+  %dt = index.mul %blocks, %block_tokens : index
+  %dids = buffer.view %draft_ids[%zero] : buffer -> view<[%dt]xi32>
+  %row_cap = index.mul %blocks, %depth : index
+  %pv = buffer.view %proposals[%zero] : buffer -> view<[%row_cap]xi32>
+  %lv = buffer.view %logits[%zero] : buffer -> view<[%row_cap]x{CH * 128}xf32>
+  %ov = buffer.view %parts[%zero] : buffer -> view<[%row_cap]x{CH}x2xi32>{f'''
+  %bias_v = buffer.view %w2b[%zero] : buffer -> view<{V}xf32>''' if BIAS else ""}
+  %leader = index.cmp eq, %thread, %c0 : index
+  scf.for %b = [%c0 to %count step %c1i] {{
+    %bb = index.assume %b [range(%b, 0, 1023), lt(%b, %blocks)] : index
+    %rr0 = index.mul %bb, %depth : index
+    %rr1 = index.add %rr0, %step : index
+    %rr = index.assume %rr1 [range(%rr1, 0, 8191), lt(%rr1, %row_cap)] : index
+    %is_first = index.cmp eq, %step, %c0 : index
+    %prev_raw = scf.if %is_first -> (i32) {{
+      %a0 = index.mul %bb, %block_tokens : index
+      %ab = index.assume %a0 [range(%a0, 0, 8191), lt(%a0, %dt)] : index
+      %anchor = view.load %dids[%ab] : view<[%dt]xi32> -> i32
+      scf.yield %anchor : i32
+    }} else {{
+      %p0 = index.sub %rr, %c1i : index
+      %pb = index.assume %p0 [range(%p0, 0, 8191), lt(%p0, %row_cap)] : index
+      %last = view.load %pv[%pb] : view<[%row_cap]xi32> -> i32
+      scf.yield %last : i32
+    }}
+    %prev_lo = scalar.maxsi %prev_raw, %c0_i32 : i32
+    %prev_c = scalar.minsi %prev_lo, %vlast : i32
+    %prev_b = scalar.assume %prev_c [range(%prev_c, 0, {V - 1})] : i32
+    %prev = index.cast %prev_b : i32 to index
+{fetch(f1, "w1", "%prev", "mv", "    ")}    %bv, %bi = scf.for %q = [%c0 to %cpasses step %c1i](%v = %neg : f32, %i = %big : i32) -> (f32, i32) {{
+      %q0 = index.mul %q, %crpp : index
+      %q1 = index.add %first_row, %q0 : index
+      %vr0 = index.add %q1, %rsub : index
+      %inv = index.cmp ult, %vr0, %vocab : index
+      %vlast_i = index.constant {V - 1} : index
+      %vr1 = index.min %vr0, %vlast_i : index
+      %vr = index.assume %vr1 [range(%vr1, 0, {V - 1})] : index
+{fetch(f2, "w2", "%vr", "wv", "      ")}      %part = vector.dotf<reassoc|contract> %wv, %mv, %zero_f : vector<32xf32>, vector<32xf32>, f32
+      %dot = kernel.subgroup.reduce<addf> %part {{cluster_size = {RG}}} : f32
+      %base = view.load %lv[%rr, %vr] : view<[%row_cap]x{CH * 128}xf32> -> f32
+      %s0 = scalar.addf %base, %dot : f32{'''
+      %bias = view.load %bias_v[%vr] : view<''' + str(V) + '''xf32> -> f32
+      %s1 = scalar.addf %s0, %bias : f32''' if BIAS else '''
+      %s1 = scalar.addf %s0, %zero_f : f32'''}
+      %score = scf.select %inv, %s1, %neg : f32
+      %id = index.cast %vr : index to i32
+      %better = scalar.cmpf ogt, %score, %v : f32
+      %nv = scf.select %better, %score, %v : f32
+      %ni = scf.select %better, %id, %i : i32
+      scf.yield %nv, %ni : f32, i32
+    }}
+    %best = kernel.workgroup.reduce<maxnumf> %bv : f32
+    %is_best = scalar.cmpf oeq, %bv, %best : f32
+    %elig = scf.select %is_best, %bi, %big : i32
+    %win = kernel.workgroup.reduce<minsi> %elig : i32
+    scf.if %leader {{
+      %best_bits = scalar.bitcast %best : f32 to i32
+      view.store %best_bits, %ov[%rr, %chunk, %c0] : i32, view<[%row_cap]x{CH}x2xi32>
+      view.store %win, %ov[%rr, %chunk, %c1i] : i32, view<[%row_cap]x{CH}x2xi32>
+    }}
+  }}
+  kernel.return
+}}
+
+// DSpark draft of step %step: the best chunk partial (ties: lowest id) of each live block's row -> proposals[row].
+kernel.def export("g_dsp_pick") @g_dsp_pick(%blocks: index) {{
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%blocks, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+}} launch(%blocks_arg: index, %depth_arg: index, %step_arg: index, %draft: buffer, %parts: buffer, %proposals: buffer) {{
+  %blocks = index.assume %blocks_arg [range(%blocks_arg, 1, 1024)] : index
+  %depth = index.assume %depth_arg [range(%depth_arg, 1, 7)] : index
+  %step = index.assume %step_arg [range(%step_arg, 0, 6)] : index
+  %block_id = kernel.workgroup.id<x> : index
+  %block = index.assume %block_id [range(%block_id, 0, 2147483646), lt(%block_id, %blocks)] : index
+  %lane_id = kernel.workitem.id<x> : index
+  %lane = index.assume %lane_id [range(%lane_id, 0, 255)] : index
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1i = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  %chunks = index.constant {CH} : index
+  %big = scalar.constant 2147483647 : i32
+  %neg = scalar.constant -3.0e38 : f32
+  %dh = buffer.view %draft[%zero] : buffer -> view<4xi32>
+  %count32 = view.load %dh[0] : view<4xi32> -> i32
+  %count_b = scalar.assume %count32 [range(%count32, 0, 1024)] : i32
+  %count = index.cast %count_b : i32 to index
+  %live = index.cmp ult, %block, %count : index
+  scf.if %live {{
+    %row_cap = index.mul %blocks, %depth : index
+    %rr0 = index.mul %block, %depth : index
+    %rr1 = index.add %rr0, %step : index
+    %rr = index.assume %rr1 [range(%rr1, 0, 8191), lt(%rr1, %row_cap)] : index
+    %pv = buffer.view %parts[%zero] : buffer -> view<[%row_cap]x{CH}x2xi32>
+    %bv, %bi = scf.for %c = [%lane to %chunks step %c256](%v = %neg : f32, %i = %big : i32) -> (f32, i32) {{
+      %cb = index.assume %c [range(%c, 0, {CH - 1})] : index
+      %bits = view.load %pv[%rr, %cb, %c0] : view<[%row_cap]x{CH}x2xi32> -> i32
+      %id = view.load %pv[%rr, %cb, %c1i] : view<[%row_cap]x{CH}x2xi32> -> i32
+      %val = scalar.bitcast %bits : i32 to f32
+      %better = scalar.cmpf ogt, %val, %v : f32
+      %nv = scf.select %better, %val, %v : f32
+      %ni = scf.select %better, %id, %i : i32
+      scf.yield %nv, %ni : f32, i32
+    }}
+    %best = kernel.workgroup.reduce<maxnumf> %bv : f32
+    %is_best = scalar.cmpf oeq, %bv, %best : f32
+    %elig = scf.select %is_best, %bi, %big : i32
+    %win = kernel.workgroup.reduce<minsi> %elig : i32
+    %first = index.cmp eq, %lane, %c0 : index
+    scf.if %first {{
+      %out = buffer.view %proposals[%zero] : buffer -> view<[%row_cap]xi32>
+      view.store %win, %out[%rr] : i32, view<[%row_cap]xi32>
+    }}
+  }}
+  kernel.return
+}}
+"""
 
 
 def selector_kernels(g):
@@ -1638,6 +1847,21 @@ command.def public @llm_dflash_propose() launch(%w_embed: buffer, {head_root}%w_
   %w_succ = {_w("%w_draft", "selector_successor.weight", g)}
   kernel.launch @g_dfl_topk[%row_cap](%row_cap, %rows_meta, %partials, %logits, %cand_ids, %cand_scores) : [index](index, buffer, buffer, buffer, buffer, buffer)
 {scaled("h", "%nH")}{L("selector_hidden.weight", "h", "%w_sel", "sh", "%nH", "%nSR", H)}  kernel.launch @g_dfl_chain[%spans](%spans, %depth, %t, %bsz, %metadata, %tokens, %cand_ids, %cand_scores, %sh, %w_pred, %w_succ, %proposals) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, view<{dsize("selector_predecessor.weight")}xi8>, view<{dsize("selector_successor.weight")}xi8>, buffer)
+""")
+    elif F.get("markov"):
+        # DSpark: the Markov chain over the head's logits, one (g_dsp_markov, g_dsp_pick) pair per draft; the
+        # step partials reuse the head's (the chain reads its logits only)
+        bias = F["markov"]["bias"]
+        P.append(f"  %w_m1 = {_w('%w_draft', 'markov_w1.weight', g)}\n  %w_m2 = {_w('%w_draft', 'markov_w2.weight', g)}\n"
+                 + (f"  %w_m2b = {_w('%w_draft', 'markov_w2.bias', g)}\n" if bias else ""))
+        V = g["V"]
+        for j in range(7):
+            P.append(f"""  %dsp_s{j} = index.constant {j} : index
+  %dsp_on{j} = index.cmp ult, %dsp_s{j}, %depth : index
+  scf.if %dsp_on{j} {{
+    kernel.launch @g_dsp_markov(%spans, %depth, %dsp_s{j}, %bsz, %metadata, %tokens, %logits, %w_m1, %w_m2{", %w_m2b" if bias else ""}, %proposals, %partials) : (index, index, index, index, buffer, buffer, buffer, view<{dsize("markov_w1.weight")}xi8>, view<{dsize("markov_w2.weight")}xi8>{f", view<{V}xf32>" if bias else ""}, buffer, buffer)
+    kernel.launch @g_dsp_pick[%spans](%spans, %depth, %dsp_s{j}, %metadata, %partials, %proposals) : [index](index, index, index, buffer, buffer, buffer)
+  }}
 """)
     else:
         P.append("  kernel.launch @g_head_select[%row_cap](%row_cap, %rows_meta, %partials, %logits, %proposals) : [index](index, buffer, buffer, buffer, buffer)\n")

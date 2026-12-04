@@ -27,6 +27,24 @@ import os
 _V_GROUPED = [False, 1]
 
 
+def dec_fuse(G):
+    """GDN_DEC_FUSE (choice decode.gdn.fuse): parts of the short-span chain (decode / verify spans under PF_SPAN) folded into its neighbours,
+    bit-identical: "qk" = g_gdn_recurrence computes the span's q / k inverse norms itself (the g_gdn_qk_norm_s arithmetic: lane l sums the
+    squares of channels l + 32 m, one subgroup reduction) and the qk-norm launch goes; "commit" = g_gdn_conv also writes the history of
+    one-token spans (the values g_gdn_conv_commit would write), g_gdn_conv_commit skips them and 1-token epochs do not launch it.
+    Comma list or 1 (= qk,commit). Only where the long spans run the fused chunk kernel with skip_long (g_gdn_qk_norm_s exists), without
+    drafting."""
+    v = os.environ.get("GDN_DEC_FUSE", "0").strip().lower()
+    if v in ("", "0", "false", "no", "off"):
+        return set()
+    parts = {"qk", "commit"} if v in ("1", "true", "yes", "on") else set(v.split(","))
+    assert parts <= {"qk", "commit"}, f"GDN_DEC_FUSE: {v}"
+    spec = bool(os.environ.get("LLM_DRAFT")) and os.environ.get("LLM_DRAFT") != "null"
+    if spec or not (_row_lanes(G["DK"], G["DV"]) and chunk11_fuse(G) and skip_long_whole(G) and chunk11_mode(G) == "group"):
+        return set()
+    return parts
+
+
 def kh_line():
     """The value head's key head. GGUF files hold the value heads tiled (llama.cpp's converter reorders them so ggml_repeat
     broadcasts the key heads: value head h reads key head h % HK); an HF safetensors checkpoint keeps them grouped (value heads
@@ -194,6 +212,33 @@ def gdn_kernels(cfg, eps):
         view.store %val_u{u}, %out_view[%token, %cs{u}] : f32, view<[%tokens]x{C}xf32>
       }}""")
     conv_unrolled = "\n".join(cu_parts + cu_stores)
+    COMMIT1_SETUP = ""
+    if "commit" in dec_fuse(G):   # GDN_DEC_FUSE commit: a one-token span's history [old 1 .. K-2, x] (g_gdn_conv_commit's values), after its reads
+        cm = []
+        for u in range(CU):
+            ld_, st_ = [], []
+            for k in range(K - 1):
+                if k < K - 2:
+                    ld_.append(f"""          %cmo{k}_u{u} = scf.if %fresh -> (f32) {{
+            scf.yield %zero_f : f32
+          }} else {{
+            %cmh{k}_u{u} = view.load %hist_view[{k + 1}, %cm_u{u}] : view<{K - 1}x{C}xf32> -> f32
+            scf.yield %cmh{k}_u{u} : f32
+          }}""")
+                else:
+                    ld_.append(f"          %cmo{k}_u{u} = view.load %qkv_view[%token, %cm_u{u}] : view<[%tokens]x{C}xf32> -> f32")
+                st_.append(f"          view.store %cmo{k}_u{u}, %new_view[{k}, %cm_u{u}] : f32, view<{K - 1}x{C}xf32>")
+            cm.append(f"""        scf.if %cu{u}_in {{
+          %cm_u{u} = index.assume %cu{u}_c [range(%cu{u}_c, 0, {C - 1})] : index
+{chr(10).join(ld_)}
+{chr(10).join(st_)}
+        }}""")
+        conv_unrolled += "\n      scf.if %one_tok {\n" + "\n".join(cm) + "\n      }"
+        COMMIT1_SETUP = f"""    %c_one_tok = index.constant 1 : index
+    %one_tok = index.cmp eq, %length, %c_one_tok : index
+    %new_at = index.add %writer, %history_skip : offset
+    %new_view = buffer.view %arena[%new_at] : buffer -> view<{K - 1}x{C}xf32>
+"""
     fz_ = _row_lanes(DK, DV) and (chunk11_fuse(G) or fused11_mode(G))
     CONV_SKIP_OPEN = f"    %cv_long = index.constant {PF_SPAN} : index\n    %cv_short = index.cmp ult, %length, %cv_long : index\n    scf.if %cv_short {{\n" if fz_ else ""
     CONV_SKIP_CLOSE = "    }\n" if fz_ else ""
@@ -251,7 +296,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {{
     %cstride = index.mul %cbn, %c256 : index
     %cunroll = index.constant {CU} : index
     %cstride_u = index.mul %cstride, %cunroll : index
-{CONV_SKIP_OPEN}    scf.for %c = [%cstart to %cC step %cstride_u] {{
+{COMMIT1_SETUP}{CONV_SKIP_OPEN}    scf.for %c = [%cstart to %cC step %cstride_u] {{
 {conv_unrolled}
     }}
 {CONV_SKIP_CLOSE}  }}
@@ -324,6 +369,11 @@ kernel.def export("g_gdn_conv_commit") @g_gdn_conv_commit(%spans: index) {{
   kernel.return
 }}
 """)
+    if "commit" in dec_fuse(G):   # GDN_DEC_FUSE commit: g_gdn_conv wrote the history of the one-token spans
+        old = "  scf.if %active {{\n    %layer_stride".replace("{{", "{")
+        assert T[-1].count(old) == 1
+        T[-1] = T[-1].replace(old, "  %c_one_tok = index.constant 1 : index\n  %many_tok = index.cmp ne, %length, %c_one_tok : index\n"
+                                   "  %commit_here = scalar.andi %active, %many_tok : i1\n  scf.if %commit_here {\n    %layer_stride", 1)
     # ---- q/k inverse L2 norms: inverse[t, 2*kh] (q), inverse[t, 2*kh + 1] (k)
     sq = "\n".join(f"""    %ix{m} = index.constant {32 * m} : index
     %d{m} = index.add %lane, %ix{m} : index
@@ -521,8 +571,9 @@ kernel.def export("g_gdn_recurrence") @g_gdn_recurrence(%spans: index) {{
         # what else shares the epoch.
         PF = (8, 4)
         c11 = chunk11_mode(G)
-        T[-1] = _recurrence_rows(G, NG, LB, *RL, guard_open, guard_close, "short" if recurrence_pf(G) or c11 else None)
-        if recurrence_pf(G):
+        T[-1] = _recurrence_rows(G, NG, LB, *RL, guard_open, guard_close, "short" if recurrence_pf(G) or c11 else None,
+                                 norm_eps=eps if "qk" in dec_fuse(G) else None)
+        if recurrence_pf(G) and c11 != "group":
             pf = _recurrence_rows(G, NG, LB, *PF, guard_open, guard_close, "long")
             if c11:   # gfx11 chunked prefill (gen_gdn_chunk.py, arch rdna3) in the pf kernel's place; gfx12 keeps its twin
                 from gen_gdn_chunk import chunk_kernel
@@ -547,7 +598,7 @@ kernel.def export("g_gdn_recurrence") @g_gdn_recurrence(%spans: index) {{
             elif rdna4_twins() and (fz or gt) and not chunk_mode(G):   # a fused launch has no sequential gfx12 counterpart: the gfx12 chunk kernel
                 T.append(chunk_kernel(G, NG, LB, guard_open, guard_close, fuse=fz, eps=eps, gate=gt))
             elif rdna4_twins() and not chunk_mode(G):   # gfx12 twin of g_gdn_chunk: the sequential kernel of the long spans
-                T.append(_as_rdna4(_recurrence_rows(G, NG, LB, *RL, guard_open, guard_close, "long").replace("g_gdn_recurrence", "g_gdn_chunk"),
+                T.append(_as_rdna4(_recurrence_rows(G, NG, LB, *(PF if recurrence_pf(G) else RL), guard_open, guard_close, "long").replace("g_gdn_recurrence", "g_gdn_chunk"),
                                    "g_gdn_chunk"))
     # ---- gated RMSNorm per value head: out = rmsnorm(o) * w * silu(z); padding tokens get zeros. One wave per head,
     # HPW heads per workgroup: 32-lane workgroups (tokens x HV of them) made this tiny kernel cost as much as the
@@ -667,7 +718,15 @@ def chunk11_mode(G):
         return None
     if G["DK"] != 128 or G["DV"] != 128 or G["HV"] % G["HK"] or not _row_lanes(G["DK"], G["DV"]):
         return None
-    return "pf" if recurrence_pf(G) else "group"
+    return "pf" if recurrence_pf(G) and not chunk11_group(G) else "group"
+
+
+def chunk11_group(G):
+    """hybrid.gdn.chunk11_group (GDN_CHUNK11_GROUP, with hybrid.gdn.chunk11): a two-form model (decode kernel g_gdn_recurrence beside the
+    8 x 4 g_gdn_recurrence_pf) runs the chunk kernel in group mode instead of in g_gdn_recurrence_pf's place, so the group-mode options
+    (chunk11_fuse / chunk11_gate / chunk11_cn / chunk11_opts, skip_long) apply; the decode kernel is unchanged and the gfx12 twin of
+    g_gdn_chunk is the 8 x 4 sequential kernel of the long spans (the old g_gdn_recurrence_pf_rdna4 text under the chunk's name)."""
+    return os.environ.get("GDN_CHUNK11_GROUP", "") not in ("", "0", "off", "no", "false")
 
 
 def chunk11_fuse(G):
@@ -1494,7 +1553,7 @@ def _row_lanes(DK, DV):
     return 0
 
 
-def _recurrence_rows(G, NG, LB, RL, CW, guard_open, guard_close, span_class=None, record=False):
+def _recurrence_rows(G, NG, LB, RL, CW, guard_open, guard_close, span_class=None, record=False, norm_eps=None):
     """g_gdn_recurrence, row-split form: a 32-lane workgroup owns CW * (32 / RL) value columns of one head; each
     group of RL lanes owns CW columns and lane r of the group the key rows [r * DK / RL, (r + 1) * DK / RL) of
     them (DK / RL * CW state values in registers). S^T k and S^T q are per-lane dot products over the lane's
@@ -1552,8 +1611,28 @@ def _recurrence_rows(G, NG, LB, RL, CW, guard_open, guard_close, span_class=None
                    f"  %sb{j} = index.mul %sc{j}, %cdk : index\n  %si{j}_value = index.add %sb{j}, %row_off : index\n"
                    f"  %si{j} = index.assume %si{j}_value [range(%si{j}_value, 0, {NS - RPL})] : index" for j in J)
     gl = nl.join(f"    %g{j} = vector.load %state_view[%si{j}] : view<{NS}xf32> -> {VR}" for j in J)
-    pf = nl.join(f"  %pf_{n} = {rhs.replace('@T@', '%pf_first')}" for n, _, rhs in ld)
-    nx = nl.join(f"    %nx_{n} = {rhs.replace('@T@', '%nx_tabs')}" for n, _, rhs in ld)
+    norms = norm_eps is not None   # GDN_DEC_FUSE qk: the q / k inverse norms from the conv output (g_gdn_qk_norm's arithmetic)
+
+    def norm_lines(p, T, ind):
+        out = []
+        for n, row0 in (("qi", "%kh_base"), ("ki", "%kn_base")):
+            for m in range(DK // 32):
+                out.append(f"{ind}%{p}{n}_c{m}v = index.add {row0}, %nl_off{m} : index\n"
+                           f"{ind}%{p}{n}_c{m} = index.assume %{p}{n}_c{m}v [range(%{p}{n}_c{m}v, 0, {C - 1})] : index\n"
+                           f"{ind}%{p}{n}_e{m} = view.load %x_view[{T}, %{p}{n}_c{m}] : view<[%tokens]x{C}xf32> -> f32\n"
+                           f"{ind}%{p}{n}_s{m} = scalar.fmaf %{p}{n}_e{m}, %{p}{n}_e{m}, {'%zero_f' if m == 0 else f'%{p}{n}_s{m - 1}'} : f32")
+            out.append(f"{ind}%{p}{n}_sum = kernel.subgroup.reduce<addf> %{p}{n}_s{DK // 32 - 1} : f32\n"
+                       f"{ind}%{p}{n}_st = scalar.addf %{p}{n}_sum, %nl_eps : f32\n"
+                       f"{ind}%{p}{n} = scalar.rsqrtf %{p}{n}_st : f32")
+        return out
+    pf = nl.join(f"  %pf_{n} = {rhs.replace('@T@', '%pf_first')}" for n, _, rhs in ld if not (norms and n in ("qi", "ki")))
+    nx = nl.join(f"    %nx_{n} = {rhs.replace('@T@', '%nx_tabs')}" for n, _, rhs in ld if not (norms and n in ("qi", "ki")))
+    if norms:
+        pf = nl.join([f"  %nl_eps = scalar.constant {norm_eps!r} : f32", "  %kn_skip = index.constant {HK * DK} : index".replace("{HK * DK}", str(HK * DK)),
+                      "  %kn_base = index.add %kh_base, %kn_skip : index"]
+                     + [f"  %nl_off{m}c = index.constant {32 * m} : index\n  %nl_off{m} = index.add %lane, %nl_off{m}c : index" for m in range(DK // 32)]
+                     + norm_lines("pf_", "%pf_first", "  ")) + nl + pf
+        nx = nl.join(norm_lines("nx_", "%nx_tabs", "    ")) + nl + nx
     iters = (", ".join(f"%s{j} = %init{j} : {VR}" for j in J) + ", " +
              ", ".join(f"%{n} = %pf_{n} : {t}" for n, t, _ in ld) + f", %ob = %zero4 : {VC}")
     stores = nl.join(f"    vector.store %final{j}, %next_view[%si{j}] : {VR}, view<{NS}xf32>" for j in J)

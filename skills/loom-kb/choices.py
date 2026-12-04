@@ -236,6 +236,30 @@ CHOICE("decode.attn.segment.min_ctx", "int", 8192, "SEG_MIN", rows=["decode_32k"
        doc="Visible keys from which the segment path applies.")
 CHOICE("decode.attn.segment.max_tokens", "int", None, "SEG_TS_MAX", rows=["decode_32k"], kernels=["g_attention_split"], dynamic=True,
        doc="Longest segment (tokens read together); unset: 3 at head_dim 128, else 64.")
+CHOICE("decode.attn.kv_once.d256_nodraft", "bool", False, "ATTN_GQA_D256_ND", rows=["decode_32k", "decode_2k"], kernels=["g_attention_split"],
+       from_pr="minicpmv47-opt",
+       doc="head_dim 256 carries the K/V-once body in non-drafting packages too (gen_llm.gqa_d256_nodraft; attn_rules.gqa gives it drafting packages only, "
+           "so decode.attn.kv_once.block_keys / from_keys were no-ops there). MiniCPM-V 4.7 1B (2 KV heads, G=4) decode_32k "
+           "+3.2 % at 8 keys per block, +5.2 % at 4 (run 47296087674).")
+CHOICE("decode.attn.kv_prefetch", "int", 0, "ATTN_KV_PF", rows=["decode_32k", "decode_2k"], kernels=["g_attention_split"],
+       from_pr="minicpmv47-opt",
+       doc="Paged decode split kernel: 1 computes the next block's KV page offset one block ahead (a loop-carried value, the page "
+           "lookup off the load chain); 2 also loads the per-head body's next K / V rows one block ahead (gen_llm.kv_prefetch). "
+           "Same arithmetic. MiniCPM-V 4.7 1B decode_32k: 1 +2.3 % alone, +5.2 % vs +3.2 % with the K/V-once body (run "
+           "47296087674); 2 +2.4 % (run 47297231466), 176 VGPRs; 1 with the 4-key K/V-once body -3.7 % vs without (run "
+           "47300273880). (A 128-split cap instead of 64: decode_32k -1.5 %, with 1: -4.8 %, run 47296087674.)")
+CHOICE("decode.attn.combine_unroll", "int", 1, "ATTN_COMBINE_U", rows=ROWS_DECODE + ROWS_STREAMS, kernels=["g_attention_combine"],
+       from_pr="minicpmv47-opt",
+       doc="The decode combine kernel's loops over the splits take this many splits per iteration (gen_llm.combine_unroll): their "
+           "loads and exponentials first, then the chained updates in split order (same arithmetic). The kernel runs one wave per "
+           "(token, query head), so at 64 splits its serial dependent loads dominate (MiniCPM-V 4.7 1B: 14-16 us at 2k / 32k vs 3 "
+           "us at 2 splits, run 47305279259).")
+CHOICE("decode.attn.rope_qg", "bool", False, "ROPE_QG_DEC", kernels=["g_qk_rope_store*", "g_split_qgate"], rows=ROWS_DECODE + ROWS_STREAMS,
+       from_pr="minicpmv47-opt",
+       doc="Gated attention with a fused q|gate projection: in the non-GEMM epochs only, the norm + RoPE kernel reads the query heads "
+           "from the q|gate matvec rows and copies the gate half (g_qk_rope_store_qg: rope_qg.fuse as a post-pass), so the decode "
+           "g_split_qgate disappears. Unlike prefill.attn.rope_qg it applies after the GEMM-epoch rewrites and so combines with "
+           "prefill.fuse.qg_split.")
 
 # ======================================================================================================================
 # Decode matvecs and the head (gen_llm.py, mv_rows.py)
@@ -248,7 +272,23 @@ CHOICE("decode.mv.head_chunk", "int", 16, "MV_CHUNK", kernels=["g_head_mv*"], ro
        doc="Chunks of the int8 head matvec (8 measured no faster).")
 CHOICE("decode.head.butterfly_perm", "bool", True, "HEAD_BFLY_PERM", kernels=["g_head_mv*"], rows=ROWS_DECODE + ROWS_STREAMS,
        doc="Butterfly permutation in the head matvec.")
+CHOICE("decode.head.wave_rows", "int", 0, "HEAD_WAVE_ROWS", kernels=["g_head_mv*"], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="minicpmv47-opt",
+       doc="f32-activation head with a one-wave row (hidden <= 1024): N waves per 128-row chunk, wave w the rows w, w + N, ... "
+           "(gen_llm.head_wave_body; same row arithmetic, argmax ties to the lower row as before); 0: one wave loops over the chunk.")
+CHOICE("decode.head.wave_rows_u", "int", 4, "HEAD_WAVE_U", kernels=["g_head_mv*"], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="minicpmv47-opt",
+       doc="row loads each wave of decode.head.wave_rows keeps in flight.")
 CHOICE("decode.mv.adapt", "bool", True, "MV_ADAPT", doc="Halve R while a matvec grid is under-filled (False: R=16).", **_MV)
+CHOICE("decode.mv.cat", "bool", False, "MV_CAT", from_pr="minicpmv47-opt",
+       doc="A layer's 1-token and 2..63-token matvec launches with the same kernel and input (GDN in_proj qkv | z | alpha | beta, "
+           "attention q | k | v) become one launch of a row-concatenated twin (mv_rows.cat_fuse; same body per row, bit-identical). "
+           "MiniCPM-V 4.7 1B: 108 launches / token fewer, GDN projections 1.685 -> 1.318 + 0.277 ms/token incl. attention "
+           "(16-row alpha / beta grids no longer latency-bound), decode +1.1 % (run 47296087674).", **_MV)
+CHOICE("decode.gdn.fuse", "str", "0", "GDN_DEC_FUSE", kernels=["g_gdn_conv", "g_gdn_conv_commit", "g_gdn_qk_norm_s", "g_gdn_recurrence"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="minicpmv47-opt",
+       doc="Gated delta-net decode (non-drafting, row-lane recurrence, chunk11 group mode): 'qk' computes the q / k L2 norms inside "
+           "the short-span recurrence (g_gdn_qk_norm_s gone), 'commit' writes a one-token span's conv history inside the conv "
+           "(g_gdn_conv_commit skips it), '1' both (gen_gdn.dec_fuse; same arithmetic). MiniCPM-V 4.7 1B: 36 launches / token "
+           "fewer, about -0.035 ms/token, decode tie (run 47297231466).")
 CHOICE("decode.mv.wg1", "int", 4096, "MV_WG1", kit_legacy={"deepseek2": 256}, doc="Workgroup target of 1-token matvecs.", **_MV)
 CHOICE("decode.mv.wg4", "int", 128, "MV_WG4", doc="Workgroup target of 4-token matvecs. Setting it makes 1- and 4-token rounding "
        "differ (consistency.py fails): record it in the report.", **_MV)
@@ -351,6 +391,19 @@ CHOICE("prefill.gemm.q3_k_native", "bool", False, "GEMM_Q3_K_NATIVE", kernels=["
        doc="Dense Q3_K GEMMs stage their 16-value half-group inline (gen_gemm.q3_k_dequant16: the values of @g_q3_k_values + "
            "fptrunc, loads exposed) and get the 256-row kernels, and q3_k joins the mixed-format swiglu m256 "
            "(prefill.gemm.m256_mixed); off: the shared value helper and the 64/128-row tiles (unsloth UD: one ffn_up).")
+CHOICE("prefill.gemm.f16_native", "bool", False, "GEMM_F16_NATIVE", kernels=["g_gemm_f16_*"], rows=ROWS_PREFILL, from_pr="minicpmv47-opt",
+       doc="Dense F16 GEMMs stage their 16 values with one 32-byte load (gen_gemm.dequant16; the values of @g_f16_values + fptrunc, "
+           "which is exact) and get the 128/256-row kernels; off: the shared value helper and the 64-row tile at every size "
+           "(all-F16 GGUFs: quant/f16).")
+CHOICE("prefill.gemm.shape_prof", "bool", False, "GEMM_SHAPE_PROF", kernels=["g_gemm_*_m256*"], rows=ROWS_PREFILL, from_pr="minicpmv47-opt",
+       experiment=True,
+       doc="Profiling build: each 256-row GEMM launch gets a renamed copy of its kernel per output-width / K symbol pair "
+           "(`<K>_s<n>_<k>`, gen_llm.gemm_shape_prof), so the HAL profile reports GEMM time per projection shape. Same code.")
+CHOICE("prefill.gemm.m256_order", "str", "", "GEMM_M256_ORDER", kernels=["g_gemm_*_m256*"], rows=ROWS_PREFILL, from_pr="minicpmv47-opt",
+       doc="Per output width workgroup order of the 256-row GEMMs, 'N:mode,...' (gen_llm.gemm_order): rf = row tiles fastest "
+           "(the workgroups in flight share weight tiles), sG = groups of G output tiles each walking every row tile. The launches "
+           "of width N take a renamed copy of the kernel; same arithmetic per tile. '' = the build-wide order. Strix Halo F16 at the "
+           "4096 chunk: s3 on the widths >= 2048 only +2..+4.5 % at 8k-32k over m256_swz 3; at the 2048 chunk a 1k loss.")
 CHOICE("prefill.gemm.prune", "bool", False, "GEMM_PRUNE", kernels=["g_gemm_*"], rows=ROWS_PREFILL, from_pr="q38xl-port",
        doc="Drop g_gemm_* kernel definitions nothing launches (and their gfx12 twins) from llm.loom: kernels a program rewrite "
            "replaced (plain swiglu m256 under f16o). Keeps a library with many formats under hrx-loom's 16-bit encoding value ids "
@@ -761,6 +814,11 @@ CHOICE("hybrid.gdn.chunk11", "bool", False, "GDN_CHUNK11", devices=["rdna3"], ro
        doc="gfx11 chunked (WY) gated delta-net prefill (gen_gdn_chunk.py arch rdna3): spans of 64+ tokens run g_gdn_chunk (RDNA3 f16 WMMA, f32 "
            "state), the sequential g_gdn_recurrence the shorter ones (decode, verify); its gfx12 twin is g_gdn_chunk_rdna4 with hybrid.gdn.chunk, "
            "else the sequential kernel (gfx12 numerics unchanged). 128 x 128 heads only.")
+CHOICE("hybrid.gdn.chunk11_group", "bool", False, "GDN_CHUNK11_GROUP", devices=["rdna3"], rows=ROWS_PREFILL, kernels=["g_gdn_chunk*", "g_gdn_recurrence*"],
+       from_pr="minicpmv47-opt",
+       doc="With hybrid.gdn.chunk11 on a two-form model (decode g_gdn_recurrence + 8 x 4 g_gdn_recurrence_pf): the chunk kernel runs in group mode "
+           "(launched beside the decode kernel for spans of 64+ tokens) instead of in g_gdn_recurrence_pf's place, so chunk11_fuse / _gate / _cn / "
+           "_opt and skip_long apply; the gfx12 twin of g_gdn_chunk is the 8 x 4 sequential kernel (the old pf kernel's text).")
 CHOICE("hybrid.gdn.chunk11_fuse", "bool", False, "GDN_CHUNK11_FUSE", devices=["rdna3"], rows=ROWS_PREFILL,
        kernels=["g_gdn_chunk", "g_gdn_conv", "g_gdn_recurrence*"], from_pr="q38pf gdn",
        doc="With hybrid.gdn.chunk11 (single-form models): g_gdn_chunk (and its gfx12 twin) also run the conv1d + SiLU and the q / k norms of their "
@@ -821,6 +879,16 @@ CHOICE("draft.verify.mm_from", "int", None, "SPEC_MM_FROM", dynamic=True,
 CHOICE("draft.verify.exact", "bool", False, "SPEC_EXACT", enc=("1", "0"),
        doc="Verify with the 4-token matvec at every width (decode's rounding) instead of the GEMM from 5 tokens.", **_SP)
 CHOICE("draft.warm.mm_from", "int", 5, "DRAFT_MM_FROM", doc="The drafter's catch-up program takes the GEMM from this many tokens.", **_SP)
+CHOICE("decode.act_q8.per_program", "bool", False, "ACT_Q8_PER_PROGRAM", kernels=["g_quant_q8"], rows=ROWS_DECODE + ROWS_STREAMS,
+       from_pr="minicpmv47-dspark",
+       doc="ACT_Q8 wiring per command program (gen_llm.quant_wiring_per_program): a decode activation is quantized only in a program "
+           "whose int8 matvecs read it. On the whole file an F16/BF16 trunk drafted by a Q8_0-prepared drafter quantized every trunk "
+           "activation for the drafter's sake (dead g_quant_q8 launches in @llm_advance / @llm_verify).")
+CHOICE("draft.warm.ctx_skip", "bool", False, "DRAFT_WARM_CTX_SKIP", kernels=[], rows=["decode_32k", "prefill_8k", "prefill_16k", "prefill_32k"],
+       from_pr="minicpmv47-dspark",
+       doc="With a context gate (ctx_max): an epoch whose spans all start at or past ctx_max runs no drafter catch-up (warm) stage "
+           "(draft/build_draft.py WARM_SKIP). Those positions are never drafted from again, so acceptance and output are unchanged; the "
+           "gated long-context decode epoch and prefill chunks past ctx_max lose one stage execution. Control glue only (control.loom).")
 CHOICE("draft.propose.head", "str", "q4_0", "PROPOSE_HEAD", doc="q4_0: the proposals' head pass reads a load-time Q4_0 copy of the "
        "target's head (off: the head itself; q6_k: with PROPOSE_HEAD_ROWS the subset's rows stay Q6_K).", **_SP)
 CHOICE("draft.propose.head_rows", "int", 0, "PROPOSE_HEAD_ROWS", kernels=["g_prep_*", "g_head_mv*_p40", "g_head_select_p"], rows=ROWS_DECODE + ROWS_STREAMS,
@@ -855,6 +923,11 @@ CHOICE("memory.ple_stream", "bool", False, "PLE_STREAM", kernels=["g_ple_prep", 
            "slot, the controller reads the rows with parameters.file + experimental.hal.file read_indirect into a residual staging region "
            "and joins before the target stage. Saves the table's resident bytes (E2B 1.5, E4B 1.8, Bolt-E4B 2.8 GiB) for about 1-3 % "
            "decode and 1 % prefill. No effect on a config without ple.")
+CHOICE("memory.workspace_scratch_x", "int", 1, "WORKSPACE_SCRATCH_X", rows=ROWS_PREFILL, from_pr="minicpmv47-opt",
+       doc="build.py's workspace estimate (the memory_bytes it prints and the pool it fits): N x the largest program's scratch at "
+           "the prefill chunk, plus the fixed 3 GiB. loom-serve charges more than one program scratch as the chunk grows: a 1B F16 "
+           "hybrid at chunk 4096 was refused at native context (context admission 503) and at 8192 already at load ('invocation "
+           "working set exceed the serving memory limit') at N = 1.")
 CHOICE("sampling.final_softcap", "bool", False, "FINAL_SOFTCAP", kernels=["g_head_select", "g_logits_export"], rows=[], from_pr="gemma-qat-clean",
        doc="The final logit softcap of a config that names it final_softcap (gemma4: 30) is applied where logit_softcap is: the top-64 sampling "
            "candidates (g_head_select) and the exported logits rows (g_logits_export) see cap * tanh(z / cap), as llama.cpp's gemma4 graph. "

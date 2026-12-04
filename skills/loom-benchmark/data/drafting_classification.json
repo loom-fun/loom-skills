@@ -730,5 +730,20 @@
   "llama_spec": "",
   "llama_n_max": null,
   "nmax_src": ""
+ },
+ "loom-fun/openbmb-MiniCPM-V-4.7-1B-F16-loom": {
+  "card": "loom-fun/openbmb-MiniCPM-V-4.7-1B-F16-loom",
+  "live_kind": "dflash",
+  "live_depth": 2,
+  "choice": "dflash",
+  "provenance": [
+   "https://huggingface.co/openbmb/MiniCPM-V-4.7-1B-DSpark",
+   "https://huggingface.co/openbmb/MiniCPM-V-4.7-1B-DSpark-gguf"
+  ],
+  "evidence": "DSpark drafter published for this exact model by its maker (openbmb); the GGUF repo ships dspark-MiniCPM-V-4_7-1B-F16.gguf",
+  "drafter_file": "dspark-MiniCPM-V-4_7-1B-F16.gguf",
+  "llama_n_max": 15,
+  "nmax_src": "openbmb/MiniCPM-V-4.7-1B-DSpark-gguf README (llama-server --spec-type draft-dspark --spec-draft-n-max 15)",
+  "llama_spec": "--spec-type draft-dspark --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99"
  }
 }

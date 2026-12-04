@@ -7,7 +7,8 @@ except ImportError:
     gguf = None
 import gen_vision as G
 
-FAMILIES = ("gemma4v", "qwen3vl_merger", "qwen2.5vl_merger", "muse-glimmer", "granite4_vision")
+FAMILIES = ("gemma4v", "qwen3vl_merger", "qwen2.5vl_merger", "muse-glimmer", "granite4_vision", "minicpmv4_7")
+MINICPM = "minicpmv4_7"   # llava-uhd slices (overview + grid), SigLIP per tile with a ViT merger after insert_layer_id, 2x2 merger MLP
 GRANITE = "granite4_vision"   # llava-next anyres tiles (overview + grid), SigLIP per tile, one WindowQFormer block per feature layer
 QWEN_VL = ("qwen3vl_merger", "qwen2.5vl_merger")   # 2x2-block token order, vision M-RoPE, 2x2 merge MLP
 
@@ -40,6 +41,8 @@ def config(path):
         if fam != "gemma4v": c["pos_n"] = int(round(math.sqrt(c["pos_n"])))
     if fam == GRANITE:
         return _granite_config(r, c, tens)
+    if fam == MINICPM:
+        return _minicpm_config(r, c, tens)
     c["out"] = tens["mm.input_projection.weight" if fam == "gemma4v" else "mm.2.weight"]["shape"][1]
     # Window attention: full attention in every wa_pattern-th layer, the others within window x window patches
     # (Muse-Glimmer: 4 and its position grid, plus the last layer; Qwen2.5-VL: n_wa_pattern and 112 pixels)
@@ -80,6 +83,32 @@ def _granite_config(r, c, tens):
     c["out_side"] = side // c["qf_window"] * c["qf_query"]   # rows per tile: out_side^2
     return c
 
+def _minicpm_config(r, c, tens):
+    """minicpmv4_7 (llama.cpp models/minicpmv.cpp mtmd_graph_minicpmv4_6): slice size, the ViT merger layer, the separators."""
+    sf = _kv(r, "clip.vision.projector.scale_factor", 4); wa = _kv(r, "clip.vision.wa_layer_indexes", 6)
+    if sf != 4 or "v.vit_merger.ds_ffn_up.weight" not in tens or "v.tok_embd_sep" not in tens:
+        raise SystemExit(f"STOP: minicpmv4_7 projector with scale_factor {sf} (only the 16x merger file, scale_factor 4, is supported)")
+    c.update(tile=_kv(r, "clip.vision.image_size"), max_slices=_kv(r, "clip.vision.max_slice_nums", 9), merge=4,
+             ins=wa[0] if isinstance(wa, list) else wa, act="gelu_tanh", deepstack=[])
+    c["align"] = c["patch"] * 4   # tiles are multiples of 4 x 4 patches (the two 2x2 merges)
+    c["out"] = c["out_row"] = tens["mm.down.weight"]["shape"][1]
+    c["ds_ffn"] = tens["v.vit_merger.ds_ffn_up.weight"]["shape"][1]
+    return c
+
+def minicpm_limits(c, max_side=4096, step=28):
+    """Largest (rows, tokens, resize width, stacked + overview + refined pixels) of one image over source sizes up to
+    max_side (preprocess.mcv_plan on a step grid; the size rule rounds to align, so the grid hits every plan shape)."""
+    import preprocess as PP
+    rows = toks = wide = px = 0
+    for w in range(step, max_side + 1, step):
+        for h in range(step, max_side + 1, step):
+            pl = PP.mcv_plan(w, h, c["tile"], c["align"], c["max_slices"])
+            (ow, oh), (gx, gy), (sw, sh) = pl["ov"], pl["grid"], pl["slice"]
+            rows = max(rows, PP.mcv_rows(pl, c["align"])); toks = max(toks, (ow * oh + gx * gy * sw * sh) // c["patch"] ** 2)
+            wide = max(wide, ow, gx * sw)
+            px = max(px, max(ow, sw) * (oh + gx * gy * sh) + ow * oh + max(gx * sw, 56) * max(gy * sh, 56))
+    return rows, toks, wide, px
+
 def granite_max_rows(c):
     """Largest row count of one image: the overview plus the biggest unpadded candidate grid with its newlines."""
     o = c["out_side"]
@@ -105,6 +134,8 @@ class Plan:
         name, src = made; s.kernels[name] = src; return name
     def launch(s, kern, grid, args):
         s.ops.append((kern, grid, args))
+
+MCV_GEO_S = [("S", n) for n in ("tov", "opw", "oph", "tsl", "spw", "sph")]   # gen_vision.MCV_GEO
 
 def build(c):
     """Returns Plan. Runtime scalars: %T (tokens), %Tp (padded), %gw, %gh, %M (merged tokens), %Mp (padded),
@@ -154,7 +185,17 @@ def build(c):
     hf3d = c.get("patch_layout") == "hf3d"   # the checkpoint's conv3d weight [E, 3, 2, P, P]: both temporal taps in one tensor
     dual = hf3d or "v.patch_embd.weight.1" in c["tensors"]; bias = "v.patch_embd.bias" in c["tensors"]
     pfmt = fmt_of(c, "v.patch_embd.weight"); KP = 3 * P * P
-    if not dual and KP % 64 == 0 and E % 64 == 0 and pfmt in ("f16", "bf16", "f32") and os.environ.get("VISION_PATCH_GEMM", "0") == "1":
+    if fam == MINICPM and os.environ.get("VISION_PATCH_GEMM", "0") == "1" and pfmt == "f32" and E % 64 == 0:
+        # K = 3 P^2 (588) is no multiple of 64: im2col and a padded f16 copy of the f32 weight at KP = 640, then the WMMA GEMM
+        KPP = -(-KP // 64) * 64
+        pw = p.k(G.mcv_pad_weight(E, KP, KPP)); p.launch(pw, [S(str(E))], [S(str(E)), W("v.patch_embd.weight"), B("wp")])
+        ik = p.k(G.mcv_im2col(P, KPP)); p.launch(ik, [S("Tp")], [S("Tp"), S("T")] + MCV_GEO_S + [S("img_w"), B("pixf"), B("x16"), B("sc")])
+        gm = p.k(G.gemm("f16", KPP, E)); p.launch(gm, [S("Tp"), S(str(E))], [S("Tp"), S(str(KPP)), S(str(E)), B("x16"), B("sc"), B("wp"), B("h")])
+        ba = p.k(G.bias_act(E, "none")); p.launch(ba, [S("T")], [S("T"), B("h"), W("v.patch_embd.bias"), B("h")])
+    elif fam == MINICPM:
+        pe = p.k(G.mcv_patch_embed(P, E, pfmt, bias))
+        p.launch(pe, [S("T")], [S("T")] + MCV_GEO_S + [S("img_w"), B("pixf"), W("v.patch_embd.weight"), W("v.patch_embd.bias"), B("h")])
+    elif not dual and KP % 64 == 0 and E % 64 == 0 and pfmt in ("f16", "bf16", "f32") and os.environ.get("VISION_PATCH_GEMM", "0") == "1":
         # im2col into the f16 GEMM operand + the WMMA GEMM (the weight [E, 3, P, P] is the GEMM's [N, K] as stored)
         ik = p.k(G.patch_im2col(P, order)); p.launch(ik, [S("Tp")], [S("Tp"), S("T"), S("gw"), S("img_w"), B("pixf"), B("x16"), B("sc")])
         gm = p.k(G.gemm(pfmt, KP, E)); p.launch(gm, [S("Tp"), S(str(E))], [S("Tp"), S(str(KP)), S(str(E)), B("x16"), B("sc"), W("v.patch_embd.weight"), B("h")])
@@ -165,6 +206,9 @@ def build(c):
         p.launch(pe, [S("T")], [S("T"), S("gw"), S("img_w"), B("pixf"), W("v.patch_embd.weight")] + ([W("v.patch_embd.weight.1")] if dual and not hf3d else []) + ([W("v.patch_embd.bias")] if bias else []) + [B("h")])
     if fam == GRANITE:
         _granite(p, c, lin, norm, add)
+        return p
+    if fam == MINICPM:
+        _minicpm(p, c, lin, norm, add)
         return p
     if fam == "gemma4v":
         pk2 = p.k(G.pos_xy(E, c["pos_n"])); p.launch(pk2, [S("T")], [S("T"), S("gw"), W("v.position_embd.weight"), B("h")])
@@ -251,10 +295,14 @@ def build(c):
 def buffers(c, T, M):
     """Element counts (f32 unless noted) per buffer for T tokens / M merged tokens (rows padded)."""
     Tp = -(-T // 256) * 256; Mp = -(-M // 64) * 64
-    return {n: (Tp if r == "Tp" else Mp) * w for n, (r, w, _) in buffer_exprs(c).items()}
+    return {n: rows_of(r, Tp, Mp) * w for n, (r, w, _) in buffer_exprs(c).items()}
+
+def rows_of(r, Tp, Mp):
+    """A buffer's rows: 'Tp' / 'Mp' (padded tokens / merged rows) or 'c1' (one fixed-size row)."""
+    return {"Tp": Tp, "Mp": Mp, "c1": 1}[r]
 
 def buffer_exprs(c):
-    """name -> (rows variable 'Tp' | 'Mp', width in elements, bytes per element) for the command program."""
+    """name -> (rows variable 'Tp' | 'Mp' | 'c1', width in elements, bytes per element) for the command program."""
     E, FF = c["E"], c["ffn"]
     mats = ["mm.0.weight", "mm.1.weight"] + [f"v.deepstack.{i}.fc1.weight" for i in c.get("deepstack", [])]
     hid = max([c["tensors"][n]["shape"][1] for n in mats if n in c["tensors"]] + [1])
@@ -265,6 +313,9 @@ def buffer_exprs(c):
              m_in=("Mp", E * c["merge"] ** 2, 4), m1=("Mp", hid, 4), m2=("Mp", hid, 4), out=("Mp", c.get("out_row", c["out"]), 4))
     if c.get("deepstack"):   # one projection's rows before they are placed in the wide output row
         b["dso"] = ("Mp", c["out"], 4)
+    if c["family"] == MINICPM:   # ds_ffn_up's [T/4, 4 FF] rows fill f, the merges read h / x as [T/4, 4E] / [T/16, 16E]
+        b.update(m_in=("Mp", 4 * E, 4), m1=("Mp", 4 * E, 4), out=("Mp", c["out"], 4))
+        b["wp"] = ("c1", E * -(-3 * c["patch"] ** 2 // 64) * 64, 2)   # the padded f16 patch weight (vision.patch_gemm)
     if c["family"] == GRANITE:   # the kept feature layers and the QFormer keys (T rows), the QFormer query side (M rows)
         for l in sorted({l for l in c["feature_layers"] if l != c["layers"] - 1}):
             b[f"l{l}"] = ("Tp", E, 4)
@@ -327,3 +378,47 @@ def _granite(p, c, lin, norm, add):
         pp = p.k(G.place_perm(out, c["out_row"], bi * out, c["out_side"], qs)); p.launch(pp, [S("M")], [S("M"), B("dso"), B("out")])
     ak = p.k(G.anyres_assemble(c["out_row"], c["tensors"]["v.image_newline"]["shape"][0], c["out_side"]))
     p.launch(ak, [S("R")], [S("R"), S("gx"), S("uw"), S("uox"), S("uoy"), B("out"), W("v.image_newline"), B("final")])
+
+def _minicpm(p, c, lin, norm, add):
+    """minicpmv4_7 after the patch embedding of the stacked tiles (the overview's tov tokens, then ns slices of tsl, each
+    tile in gen_vision.mcv_order_code's block4 order so both 2x2 merges are row reshapes): bucketed positions, layers
+    0..ins with per-tile attention, the ViT merger (2x2 window attention + residual, the 2x2 downsample MLP plus the mean of
+    the 4 rows), the remaining layers on T1 = T/4 tokens, post LayerNorm, the 2x2 merger MLP (M = T/16 rows) and the image's
+    rows with the separators (R rows, gen_vision.mcv_assemble) straight into the output."""
+    E, NH, D, FF = c["E"], c["NH"], c["D"], c["ffn"]; sc = D ** -0.5
+    W = lambda x: ("W", x); B = lambda x: ("B", x); S = lambda x: ("S", x)
+    pk = p.k(G.mcv_pos(E, c["pos_n"])); p.launch(pk, [S("T")], [S("T")] + MCV_GEO_S + [W("v.position_embd.weight"), B("h")])
+    wm = os.environ.get("VISION_ATTN_WMMA", "0") == "1"   # the WMMA tile attention (choice vision.attn.wmma)
+    def layer(i, rows, tov, tsl):
+        b = f"v.blk.{i}."
+        norm("h", "x", rows, E, "ln", b + "ln1.weight", b + "ln1.bias")
+        for nm, buf in (("attn_q", "q"), ("attn_k", "k"), ("attn_v", "v")):
+            lin("x", E, E, b + nm + ".weight", buf, rows, bias=b + nm + ".bias")
+        ak = p.k(G.mcv_attention_wmma(D, NH, E, sc) if wm else G.mcv_attention(D, NH, E, sc))
+        p.launch(ak, [S(rows), S(tov), S(tsl)] if wm else [S(rows)], [S(rows), S(tov), S(tsl), B("q"), B("k"), B("v"), B("o")])
+        lin("o", E, E, b + "attn_out.weight", "a", rows, bias=b + "attn_out.bias"); add("h", "a", rows, E)
+        norm("h", "x", rows, E, "ln", b + "ln2.weight", b + "ln2.bias")
+        lin("x", E, FF, b + "ffn_up.weight", "f", rows, act=c["act"], bias=b + "ffn_up.bias")
+        lin("f", FF, E, b + "ffn_down.weight", "a", rows, bias=b + "ffn_down.bias"); add("h", "a", rows, E)
+    for i in range(c["ins"] + 1):
+        layer(i, "T", "tov", "tsl")
+    m = "v.vit_merger."
+    norm("h", "x", "T", E, "ln", m + "ln1.weight", m + "ln1.bias")
+    for nm, buf in (("attn_q", "q"), ("attn_k", "k"), ("attn_v", "v")):
+        lin("x", E, E, m + nm + ".weight", buf, "T", bias=m + nm + ".bias")
+    ak = p.k(G.attention(D, NH, E, 0, 0, 0, sc, qseg=4, kseg=4))   # 2x2 windows = 4 consecutive tokens
+    p.launch(ak, [S("T")], [S("T"), S("gw"), B("q"), B("k"), B("v"), B("o")])
+    lin("o", E, E, m + "attn_out.weight", "a", "T", bias=m + "attn_out.bias"); add("h", "a", "T", E)
+    norm("h", "x", "T1", 4 * E, "ln", m + "ds_ln.weight", m + "ds_ln.bias")
+    lin("x", 4 * E, c["ds_ffn"], m + "ds_ffn_up.weight", "f", "T1", act="gelu_tanh", bias=m + "ds_ffn_up.bias")
+    lin("f", c["ds_ffn"], E, m + "ds_ffn_down.weight", "a", "T1", bias=m + "ds_ffn_down.bias")
+    mk = p.k(G.mcv_mean4_add(E)); p.launch(mk, [S("T1")], [S("T1"), B("h"), B("a")])
+    ck = p.k(G.copy()); p.launch(ck, [S(f"T1*{E}")], [S(f"T1*{E}"), B("a"), B("h")])
+    for i in range(c["ins"] + 1, c["layers"]):
+        layer(i, "T1", "tov1", "tsl1")
+    norm("h", "x", "T1", E, "ln", "v.post_ln.weight", "v.post_ln.bias")
+    norm("x", "m_in", "M", 4 * E, "ln", "mm.input_norm.weight", "mm.input_norm.bias")
+    lin("m_in", 4 * E, c["tensors"]["mm.up.weight"]["shape"][1], "mm.up.weight", "m1", "M", act="gelu_erf", bias="mm.up.bias")
+    lin("m1", c["tensors"]["mm.up.weight"]["shape"][1], c["out"], "mm.down.weight", "out", "M", bias="mm.down.bias")
+    ak = p.k(G.mcv_assemble(c["out"]))
+    p.launch(ak, [S("R")], [S("R"), S("mov"), S("msl"), S("gx"), S("ns"), B("out"), W("v.tok_embd_sep"), B("final")])

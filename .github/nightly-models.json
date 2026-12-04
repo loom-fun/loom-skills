@@ -596,6 +596,14 @@
    "features": [
     "vision"
    ]
+  },
+  {
+   "repo": "loom-fun/openbmb-MiniCPM-V-4.7-1B-F16-loom",
+   "slug": "minicpm-v-4.7-1b-f16",
+   "memory_bytes": 21000000000,
+   "kit": null,
+   "llamacpp": "b1397",
+   "features": []
   }
  ]
 }

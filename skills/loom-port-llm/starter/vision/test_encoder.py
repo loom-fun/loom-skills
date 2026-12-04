@@ -13,22 +13,36 @@ if ST:
     vis = json.load(open(sys.argv[1]))["vision"]; sys.argv[1:3] = [sys.argv[2]]
 path, H, Wd = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 c = EN.config_st(vis) if ST else EN.config(path); p = EN.build(c); P = c["patch"]
-ANY = c["family"] == EN.GRANITE   # anyres: H x W is the source image; the encoder sees its stacked tiles
+ANY = c["family"] in (EN.GRANITE, EN.MINICPM)   # tiles: H x W is the source image; the encoder sees its stacked tiles
+MCV = c["family"] == EN.MINICPM
 d = os.environ.get("VISION_TEST_DIR", os.path.join(__import__("tempfile").gettempdir(), "loom_vision_tests")) + "/encoder"; os.makedirs(d, exist_ok=True)
 rng = np.random.default_rng(5)
 # smooth synthetic image (u8)
 yy, xx = np.mgrid[0:H, 0:Wd]; img = np.stack([(127 + 120 * np.sin(xx / 7.0)), (127 + 120 * np.cos(yy / 5.0)), ((xx + yy) % 256)], -1).astype(np.uint8)
-if ANY:
+if MCV:   # llava-uhd: the overview, then the slices, stacked vertically (left-aligned) in one image
+    import preprocess as PP
+    plan = PP.mcv_plan(Wd, H, c["tile"], c["align"], c["max_slices"]); tiles = PP.mcv_preprocess(img, plan)
+    iw = max(t.shape[1] for t in tiles); img = np.zeros((sum(t.shape[0] for t in tiles), iw, 3), np.uint8); y0 = 0
+    for t in tiles:
+        img[y0:y0 + t.shape[0], :t.shape[1]] = t; y0 += t.shape[0]
+    H, Wd = img.shape[:2]
+elif ANY:
     import preprocess as PP
     geo = PP.anyres_geometry(Wd, H, c["pinpoints"], c["tile"], c["out_side"]); img = PP.anyres_preprocess(img, c["pinpoints"], c["tile"]); H, Wd = img.shape[:2]
 gh, gw = H // P, Wd // P; T = gh * gw; M = T // c["merge"] ** 2
 vals = dict(T=T, Tp=-(-T // 256) * 256, M=M, Mp=-(-M // 64) * 64, gw=gw, gh=gh, img_w=Wd, n_pix=H * Wd * 3, NH=c["NH"])
 OUT, ROWS = "out", M
-if ANY:
+if MCV:
+    (ow, oh), (gx, gy), (sw, sh) = plan["ov"], plan["grid"], plan["slice"]; ns = gx * gy
+    tov, tsl = (ow // P) * (oh // P), (sw // P) * (sh // P); T = tov + ns * tsl; M = T // 16; T1 = T // 4
+    OUT, ROWS = "final", PP.mcv_rows(plan, c["align"])
+    vals.update(T=T, Tp=-(-T // 256) * 256, M=M, Mp=-(-M // 64) * 64, T1=T1, T1p=-(-T1 // 64) * 64, tov=tov, tsl=tsl, tov1=tov // 4,
+                tsl1=tsl // 4, opw=ow // P, oph=oh // P, spw=sw // P, sph=sh // P, gx=gx, ns=ns, mov=tov // 16, msl=tsl // 16, R=ROWS, gw=1)
+elif ANY:
     OUT, ROWS = "final", geo["rows"]
     vals.update(R=geo["rows"], gx=geo["grid"][0], uw=geo["unpad"][0], uox=geo["unpad"][2], uoy=geo["unpad"][3])
 def ev(expr):
-    return int(eval(expr.replace("Tp", str(vals["Tp"])).replace("Mp", str(vals["Mp"])), {}, {k: v for k, v in vals.items()}))
+    return int(eval(expr, {}, dict(vals)))
 raw = st_load.raw_weights([path], vis) if ST else {t.name: np.array(t.data).reshape(-1).view(np.int8) for t in gguf.GGUFReader(path).tensors}
 cs = V.Case("t_encoder_" + c["family"].replace("-", "_"), d)
 bufs = {n: cs.out((sz,), "f16" if n == "x16" else "f32") for n, sz in EN.buffers(c, T, M).items()}
@@ -49,7 +63,9 @@ for kern, grid, args in p.ops:
     cs.launch(kern, [arg(g) for g in grid], [arg(a) for a in args])
 pre = img.astype(np.float32) / 255.0
 W_, KV = st_load.load([path], vis) if ST else R.load(path)
-if ANY:
+if MCV:
+    ref = R.minicpmv4_7(W_, KV, [t.astype(np.float32) / 255.0 for t in tiles], suffixes=R.mcv_suffixes(gx, gy)).astype(np.float32)
+elif ANY:
     ref = R.granite4_vision(W_, KV, pre, grid=geo["grid"], unpad=geo["unpad"]).astype(np.float32)
 else:
     ref = {"gemma4v": R.gemma4v, "muse-glimmer": R.muse_glimmer}.get(c["family"], R.qwen_vl)(W_, KV, pre).astype(np.float32)

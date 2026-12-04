@@ -2220,6 +2220,91 @@ def prune_gemm(text):
     return "".join(p for i, p in enumerate(parts) if i not in drop), pruned
 
 
+def gemm_shape_prof(text):
+    """GEMM_SHAPE_PROF (choice prefill.gemm.shape_prof, experiment): every 256-row GEMM launch gets a renamed copy of its kernel
+    (and of the gfx12 twin) per output-width / K symbol pair, `<K>_s<n>_<k>`, so a HAL profile reports the GEMM time per shape.
+    The code of every copy is the kernel's. Returns (text, copies)."""
+    parts = re.split(r"(?m)^(?=kernel\.def |func\.def |template\.|command\.def )", text)
+    defs = {}
+    for i, p in enumerate(parts):
+        m = re.match(r"kernel\.def (?:target\(@\w+\) )?(?:export\(\"[^\"]+\"\) )?@(g_gemm_\w+_m256\w*)\(", p)
+        if m:
+            defs[m.group(1)] = i
+    copies = {}
+    def sub(m):
+        name, args = m.group(1), [a.strip() for a in m.group(3).split(",")]
+        if name not in defs or len(args) < 3:
+            return m.group(0)
+        new = f"{name}_s{args[2].lstrip('%').lower()}_{args[1].lstrip('%').lower()}"
+        copies[new] = name
+        return f"kernel.launch @{new}[{m.group(2)}]({m.group(3)})"
+    text = re.sub(r"kernel\.launch @(g_gemm_\w+_m256\w*)\[([^\]]*)\]\(([^)]*)\)", sub, "".join(parts))
+    extra = []
+    for new, old in sorted(copies.items()):
+        for src, dst in ((old, new), (old + "_rdna4", new + "_rdna4")):
+            if src in defs:
+                extra.append(re.sub(re.escape(src) + r"(?![A-Za-z0-9_])", dst, parts[defs[src]]))
+    first = text.index("command.def ")
+    first = text.rfind("\n", 0, first) + 1
+    return text[:first] + "".join(extra) + "\n" + text[first:], sorted(copies)
+
+
+def _order_text(t, mode):
+    """A 256-row GEMM kernel text with its workgroup order replaced: 'rf' = row tiles fastest (grid x = row tiles), 'sG' = groups of
+    G output tiles each walking every row tile (gen_gemm._swizzle_text), on either grid form (prefill.gemm.n_fastest on or off)."""
+    from gen_gemm import _swizzle_text
+    nf = "workgroups(%out_tiles, %row_tiles, %c1)" in t
+    ids_nf = "  %row_group_id = kernel.workgroup.id<y> : index\n  %out_group_id = kernel.workgroup.id<x> : index"
+    ids_rf = "  %row_group_id = kernel.workgroup.id<x> : index\n  %out_group_id = kernel.workgroup.id<y> : index"
+    ids = ids_nf if nf else ids_rf
+    assert t.count(ids) == 1, "plain workgroup ids expected (no prefill.gemm.m256_swz)"
+    if mode == "rf":
+        if nf:
+            t = t.replace("workgroups(%out_tiles, %row_tiles, %c1)", "workgroups(%row_tiles, %out_tiles, %c1)").replace(ids_nf, ids_rf)
+        return t
+    g = int(mode[1:])
+    a = t.index(ids)
+    b = t.index("\n", t.index("  %out_group = index.assume ", a)) + 1
+    sw = _swizzle_text(g)
+    if nf:
+        sw = sw.replace("  %swz_lin = index.madd %wg_y, %row_tile_count, %wg_x : index", "  %swz_lin = index.madd %wg_y, %out_tile_count, %wg_x : index")
+    return t[:a] + sw + "\n" + t[b:]
+
+
+def gemm_order(text, spec):
+    """GEMM_M256_ORDER (choice prefill.gemm.m256_order): 'N:mode,...' = the 256-row GEMM launches of output width N take a copy of
+    their kernel, `<K>_o<mode>`, with another workgroup order (_order_text). Same arithmetic per tile. Returns (text, copies)."""
+    want = {}
+    for item in filter(None, (s.strip() for s in spec.split(","))):
+        n, mode = item.split(":")
+        assert re.fullmatch(r"rf|s\d+", mode), item
+        want[int(n)] = mode
+    parts = re.split(r"(?m)^(?=kernel\.def |func\.def |template\.|command\.def )", text)
+    defs = {}
+    for i, p in enumerate(parts):
+        m = re.match(r"kernel\.def (?:target\(@\w+\) )?(?:export\(\"[^\"]+\"\) )?@(g_gemm_\w+_m256\w*)\(", p)
+        if m:
+            defs[m.group(1)] = i
+    copies = {}
+    def sub(m):
+        name, args = m.group(1), [a.strip() for a in m.group(3).split(",")]
+        nv = NVAL.get(args[2]) if len(args) > 2 else None
+        if name not in defs or nv not in want:
+            return m.group(0)
+        new = f"{name}_o{want[nv]}"
+        copies[new] = (name, want[nv])
+        return f"kernel.launch @{new}[{m.group(2)}]({m.group(3)})"
+    text = re.sub(r"kernel\.launch @(g_gemm_\w+_m256\w*)\[([^\]]*)\]\(([^)]*)\)", sub, "".join(parts))
+    extra = []
+    for new, (old, mode) in sorted(copies.items()):
+        for src, dst in ((old, new), (old + "_rdna4", new + "_rdna4")):
+            if src in defs:
+                extra.append(_order_text(re.sub(re.escape(src) + r"(?![A-Za-z0-9_])", dst, parts[defs[src]]), mode))
+    first = text.index("command.def ")
+    first = text.rfind("\n", 0, first) + 1
+    return text[:first] + "".join(extra) + "\n" + text[first:], sorted(copies)
+
+
 def qg_split_on():
     """QG_SPLIT (choice prefill.fuse.qg_split): fused query+gate projections (attn_gate fused_q) store q and gate straight from the 256-row GEMM's
     epilogue (gen_gemm.qg_split) in whole 256-row epochs; g_split_qgate runs only in the other GEMM epochs."""
@@ -2291,31 +2376,49 @@ def resid_epi(text):
     gemm = re.compile(r"^(?P<ind>\s*)kernel\.launch @g_gemm_(?P<fmt>\w+?)_store_m256\[(?P<g>[^\]]*)\]\((?P<args>.*), %y\) : (?P<ty>.*)$")
     normre = re.compile(r"^\s*kernel\.launch @g_post_add_norm_rs_live(?P<noh>_noh)?_lv\[%t\]\((?P<args>%t, %info, %y, [^)]*)\) : (?P<ty>.*)$")
     n, fmts, i = 0, set(), 0
-    last_gemm = None
+
+    def block_end(k):   # the line closing the block opened at line K (by braces: a misindented "} else {" is still an else)
+        depth = 0
+        for e in range(k, len(lines)):
+            t = lines[e].strip()
+            if t.startswith("}") and not t.endswith("{"):
+                depth -= 1
+            elif t.endswith("{") and not t.startswith("}"):
+                depth += 1
+            if depth == 0:
+                return e
+        raise AssertionError(f"resid_epi: unclosed block at {lines[k]!r}")
+
     while i < len(lines):
-        if gemm.match(lines[i]):
-            last_gemm = i
-        if lines[i] == "  scf.if %mm {" and last_gemm is not None:
-            # the block up to its closing "  }" at the same indentation (with an optional "  } else {" ... "  }")
-            j = lines.index("  }", i + 1)   # "  } else {" is not "  }"
-            blk = lines[i:j + 1]
-            ms = [normre.match(l) for l in blk]
-            ms = [m for m in ms if m]
-            if ms:
-                gemm_ms = [m for m in ms if m.group("noh")] if len(ms) > 1 else ms   # the noh_dead_h form: GEMM epochs take the noh launch
-                m = gemm_ms[0]
-                noh = bool(m.group("noh"))
-                g = gemm.match(lines[last_gemm])
-                fmts.add(g.group("fmt"))
-                lines[last_gemm] = f"{g.group('ind')}kernel.launch @g_gemm_{g.group('fmt')}_acc_m256[{g.group('g')}]({g.group('args')}, %x) : {g.group('ty')}"
-                name = f"g_add_norm_rs_live{'_noh' if noh else ''}_lv"
-                new = ["  scf.if %huge {", f"    kernel.launch @{name}[%t]({m.group('args')}) : {m.group('ty')}", "  } else {"] + ["  " + l for l in blk] + ["  }"]
-                lines[i:j + 1] = new
-                i += len(new)
-                last_gemm = None
-                n += 1
-                continue
-        i += 1
+        g = gemm.match(lines[i])
+        if not g:
+            i += 1
+            continue
+        # the norm must be the next block after the GEMM's top-level block (only %y-free plain lines and comments between): a GEMM whose %y
+        # feeds anything else first (a drafter-tapped layer's g_post_add_norm_lv under %gemm) keeps its store
+        s0 = max(k for k in range(i + 1) if re.match(r"^  \S", lines[k]))
+        j = block_end(s0) + 1 if lines[s0].endswith("{") else s0 + 1
+        while j < len(lines) and re.match(r"^  \S", lines[j]) and not lines[j].endswith("{") and "%y" not in lines[j]:
+            j += 1
+        if j >= len(lines) or lines[j] != "  scf.if %mm {":
+            i = j
+            continue
+        e = block_end(j)
+        blk = lines[j:e + 1]
+        ms = [m for m in (normre.match(l) for l in blk) if m]
+        if not ms:
+            i = j
+            continue
+        gemm_ms = [m for m in ms if m.group("noh")] if len(ms) > 1 else ms   # the noh_dead_h form: GEMM epochs take the noh launch
+        m = gemm_ms[0]
+        noh = bool(m.group("noh"))
+        fmts.add(g.group("fmt"))
+        lines[i] = f"{g.group('ind')}kernel.launch @g_gemm_{g.group('fmt')}_acc_m256[{g.group('g')}]({g.group('args')}, %x) : {g.group('ty')}"
+        name = f"g_add_norm_rs_live{'_noh' if noh else ''}_lv"
+        new = ["  scf.if %huge {", f"    kernel.launch @{name}[%t]({m.group('args')}) : {m.group('ty')}", "  } else {"] + ["  " + l for l in blk] + ["  }"]
+        lines[j:e + 1] = new
+        i = j + len(new)
+        n += 1
     return text[:a] + "\n".join(lines) + text[b:], n, fmts
 
 
@@ -2408,7 +2511,11 @@ def gdn_o16(text):
     def rs_rep(m):
         blk = m.group(0)
         return "  scf.if %o16_ngemm {\n" + "\n".join("  " + l for l in blk.rstrip("\n").split("\n")) + "\n  }\n"
-    body, nr = re.subn(r"(?m)^  scf\.if %mm \{\n\s*kernel\.launch @g_row_scale_f16_live(?:_lv)?\[%t\]\(%t, %info, %nVD, %o, %s_o, %o16\) : [^\n]*\n  \} else \{\n[^\n]*\n  \}\n", rs_rep, body)
+    # the else branch is the decode path's g_quant_q8 of o (ACT_Q8); absent when no int8 matvec of this program reads it
+    # (choice decode.act_q8.per_program on an F16 trunk)
+    body, nr = re.subn(r"(?m)^  scf\.if %mm \{\n\s*kernel\.launch @g_row_scale_f16_live(?:_lv)?\[%t\]\(%t, %info, %nVD, %o, %s_o, %o16\) : [^\n]*\n  \}(?: else \{\n[^\n]*\n  \})?\n", rs_rep, body)
+    if not nr:   # GEMM-only row scale (F16-weight models: the short epochs' matvec reads f32 o): the GEMM epochs' producers write o16 themselves
+        body, nr = re.subn(r"(?m)^  scf\.if %gemm \{\n\s*kernel\.launch @g_row_scale_f16_live(?:_lv)?\[%t\]\(%t, %info, %nVD, %o, %s_o, %o16\) : [^\n]*\n  \}\n", "", body)
     assert nc == nn == nr, (nc, nn, nr)
     if not nc:
         return text, 0
@@ -3411,6 +3518,133 @@ def gqa_split(text, P, S, twin=False):
     return text[:a] + k + text[b:]
 
 
+KV_PF = int(os.environ.get("ATTN_KV_PF", "0") or 0)   # choice decode.attn.kv_prefetch: 1 next block's KV offset, 2 also its K / V rows (per-head body)
+
+
+def gqa_d256_nodraft(d):
+    """Choice decode.attn.kv_once.d256_nodraft: head_dim 256 non-drafting packages carry the K/V-once body too (attn_rules.gqa gives
+    head_dim 256 to drafting packages only)."""
+    return d == 256 and not gen_draft.enabled() and attn_rules.ATTN_GQA and os.environ.get("ATTN_GQA_D256_ND", "0") == "1"
+
+
+COMBINE_U = int(os.environ.get("ATTN_COMBINE_U", "1") or 1)   # choice decode.attn.combine_unroll
+
+
+def combine_unroll(text, P, U):
+    """COMBINE_U (choice decode.attn.combine_unroll): the decode combine kernel's two loops over the splits (max, then the weighted
+    sum) take U splits per iteration (a step-1 loop does the rest): every copy's loads and exponentials are issued first, then the
+    copies' chained updates in split order, so the arithmetic and its order are unchanged while U splits' loads are in flight."""
+    a = text.index(f'kernel.def export("{P}_attention_combine")')
+    b = text.index("  kernel.return\n}\n", a)
+    k = text[a:b]
+    head = re.compile(r"^(?P<ind> *)(?P<res>%\w+(?:, %\w+)*) = scf\.for %s = \[%c0 to %s_eff step %c1\]\((?P<args>[^)]*)\) -> \((?P<tys>[^)]*)\) \{\n", re.M)
+    n = 0
+    for m in list(head.finditer(k))[::-1]:
+        ind = m.group("ind")
+        end = k.index(f"\n{ind}}}\n", m.end())
+        body = k[m.end():end + 1].rstrip("\n").split("\n")
+        assert body[-1].strip().startswith("scf.yield "), body[-1]
+        yv = [x.strip() for x in body[-1].strip()[len("scf.yield "):].split(":")[0].split(",")]
+        body = body[:-1]
+        iters = [x.split("=")[0].strip() for x in m.group("args").split(",")]
+        inits = [x.split("=")[1].strip() for x in m.group("args").split(",")]
+        defs = [re.match(r"^\s*(%\w+(?:, %\w+)*) = ", ln) for ln in body]
+        dep = set(iters)
+        chained = []
+        for ln, d in zip(body, defs):
+            uses = set(re.findall(r"%\w+", ln.split(" = ", 1)[1] if d else ln))
+            c = bool(uses & dep)
+            chained.append(c)
+            if c and d:
+                dep |= {x.strip() for x in d.group(1).split(",")}
+        names = {x.strip() for d in defs if d for x in d.group(1).split(",")}
+        pre, post, cur = [], [], list(iters)
+        for j in range(U):
+            ren = {x: f"{x}_u{j}" for x in names}
+            ren.update({"%s": f"%cu_s{j}"})
+            ren.update(dict(zip(iters, cur)))
+            sub = lambda ln: re.sub(r"%\w+", lambda t: ren.get(t.group(0), t.group(0)), ln)
+            pre.append(f"{ind}  %cu_s{j} = index.add %cu_base, %cu_c{j} : index")
+            for ln, c in zip(body, chained):
+                (post if c else pre).append(sub(ln))
+            cur = [ren.get(y, y) for y in yv]
+        tys = m.group("tys")
+        main = [f"{ind}%cu_n{n} = index.div %s_eff, %cu_cU : index", f"{ind}%cu_main{n} = index.mul %cu_n{n}, %cu_cU : index",
+                f"{ind}%cu_r{n} = scf.for %cu_base = [%c0 to %cu_main{n} step %cu_cU]({', '.join(f'{i}_m = {v}' for i, v in zip(iters, inits))}) -> ({tys}) {{"]
+        main = [main[0], main[1], main[2].replace(f"%cu_r{n} =", ", ".join(f"%cu_r{n}_{i}" for i in range(len(iters))) + " =")]
+        # inside the main loop the chain starts from the loop's own iteration values
+        mren = {i: f"{i}_m" for i in iters}
+        fix = lambda ln: re.sub(r"%\w+", lambda t: mren.get(t.group(0), t.group(0)), ln)
+        main += [fix(x) for x in pre + post] + [f"{ind}  scf.yield {', '.join(fix(c) for c in cur)} : {tys}", f"{ind}}}"]
+        rest = m.group(0).replace("[%c0 to %s_eff", f"[%cu_main{n} to %s_eff", 1)
+        args2 = ", ".join(f"{i} = %cu_r{n}_{q} : {v.split(':', 1)[1].strip()}" for q, (i, v) in enumerate(zip(iters, inits)))
+        rest = rest.replace(f"({m.group('args')})", f"({args2})", 1)
+        k = k[:m.start()] + "\n".join(main) + "\n" + rest + k[m.end():]
+        n += 1
+    assert n == 2, n
+    consts = f"  %cu_cU = index.constant {U} : index\n" + "".join(f"  %cu_c{j} = index.constant {j} : index\n" for j in range(U))
+    first = k.index("  %c0 = index.constant 0 : index\n") + len("  %c0 = index.constant 0 : index\n")
+    k = k[:first] + consts + k[first:]
+    return text[:a] + k + text[b:]
+
+
+def kv_prefetch(text, P):
+    """KV_PF (choice decode.attn.kv_prefetch): every key-block loop of the decode split kernel (per-head body and the
+    K/V-once body) carries the next block's KV offset as a loop value, so a block's page-table lookup (two dependent loads) is
+    issued one block ahead instead of in front of that block's K/V loads. The offsets, keys and arithmetic are unchanged."""
+    a = text.index(f'kernel.def export("{P}_attention_split")')
+    b = text.index(f'kernel.def export("{P}_attention_combine")', a)
+    k = text[a:b]
+    call = ("%kb_off = func.call @g_kv_offset(%origins, %row, %j, %blocks, %k_plane, %pool) : "
+            "(buffer, index, index, index, index, index) -> (offset)")
+    loop = re.compile(r"^( *)(.+?) = scf\.for %j = \[%lo_al to %hi_abs step (%cU\w*)\]\((.*)\) -> \((.*)\) \{\n( *)"
+                      + re.escape(call) + r"\n", re.M)
+    ofs = lambda j: (f"func.call @g_kv_offset(%origins, %row, {j}, %blocks, %k_plane, %pool) : "
+                     "(buffer, index, index, index, index, index) -> (offset)")
+    out, pos, n = [], 0, 0
+    for m in loop.finditer(k):
+        ind, fin, step, args, types, bind = m.groups()
+        n += 1
+        pre = f"{ind}%kbf_lo{n} = index.min %lo_al, %position : index\n{ind}%kbf_first{n} = {ofs(f'%kbf_lo{n}')}\n"
+        head = (f"{ind}{fin}, %kbf_unused{n} = scf.for %j = [%lo_al to %hi_abs step {step}]({args}, %kb_off = %kbf_first{n} : offset)"
+                f" -> ({types}, offset) {{\n")
+        nxt = (f"{bind}%kbf_jr = index.add %j, {step} : index\n{bind}%kbf_ok = index.cmp ult, %kbf_jr, %hi_abs : index\n"
+               f"{bind}%kbf_j = scf.select %kbf_ok, %kbf_jr, %j : index\n{bind}%kbf_nx = {ofs('%kbf_j')}\n")
+        y = k.index(f"\n{bind}scf.yield ", m.end()) + 1
+        ye = k.index("\n", y)
+        vals, tys = k[y:ye].split(" : ", 1)
+        body = k[m.end():y]
+        if KV_PF >= 2 and step == "%cU":   # the per-head body: the next block's K / V rows too (loop values)
+            kl = list(re.finditer(r"^ *%([kv])h(\d+) = vector\.load %\1c\2\[(.*)\] : (view<[^>]*>) -> (vector<\d+xf16>)\n", body, re.M))
+            kd = dict(re.findall(r"^ *%kd(\d+) = index\.constant (\d+) : offset$", body, re.M))
+            assert kl and len(kl) == 2 * len(kd), "kv_prefetch: K / V loads"
+            body = re.sub(r"^ *%[kv]h\d+ = vector\.load %[kv]c\d+\[.*\n", "", body, flags=re.M)
+            vt = kl[0].group(5)
+            keys = sorted(kd, key=int)
+            loads = lambda p, base, ind: "".join(
+                f"{ind}%{p}ko{i} = index.add {base}, %kbq_d{i}_{n} : offset\n"
+                f"{ind}%{p}kc{i} = buffer.view %arena[%{p}ko{i}] : buffer -> {kl[0].group(4)}\n"
+                f"{ind}%{p}k{i} = vector.load %{p}kc{i}[{kl[0].group(3)}] : {kl[0].group(4)} -> {vt}\n"
+                f"{ind}%{p}vo{i} = index.add %{p}ko{i}, %plane_stride : offset\n"
+                f"{ind}%{p}vc{i} = buffer.view %arena[%{p}vo{i}] : buffer -> {kl[0].group(4)}\n"
+                f"{ind}%{p}v{i} = vector.load %{p}vc{i}[{kl[0].group(3)}] : {kl[0].group(4)} -> {vt}\n" for i in keys)
+            pre += "".join(f"{ind}%kbq_d{i}_{n} = index.constant {kd[i]} : offset\n" for i in keys) + loads(f"kbq{n}_", f"%kbf_first{n}", ind)
+            fin_kv = ", ".join(f"%kbq_uk{i}_{n}, %kbq_uv{i}_{n}" for i in keys)
+            head = head.replace(" = scf.for %j", f", {fin_kv} = scf.for %j", 1).replace(
+                " : offset) -> (", " : offset, " + ", ".join(f"%kh{i} = %kbq{n}_k{i} : {vt}, %vh{i} = %kbq{n}_v{i} : {vt}" for i in keys) + ") -> (", 1)
+            head = head[:head.rindex(") {")] + ", " + ", ".join([vt] * 2 * len(keys)) + ") {\n"
+            nxt += loads("kbn_", "%kbf_nx", bind)
+            vals += ", %kbf_nx, " + ", ".join(f"%kbn_k{i}, %kbn_v{i}" for i in keys)
+            tys += ", offset, " + ", ".join([vt] * 2 * len(keys))
+        else:
+            vals, tys = vals + ", %kbf_nx", tys + ", offset"
+        out.append(k[pos:m.start()] + pre + head + nxt + body + f"{vals} : {tys}")
+        pos = ye
+    assert n >= 1, "kv_prefetch: no paged key-block loop"
+    k = "".join(out) + k[pos:]
+    return text[:a] + k + text[b:]
+
+
 def attention_twin(dec, S):
     """g_attention_split_rdna4: the gfx12 twin of the decode split kernel, emitted only where a per-target choice (loom-kb
     per_target: ATTN_GQA_D256__RDNA4 or ATTN_FULL_BLOCKS__RDNA4) makes its body differ from the gfx11 kernel `dec`; dual_target.py selects it on gfx12."""
@@ -3726,13 +3960,17 @@ kernel.def export("{P}_attention_combine") @{P}_attention_combine(%tokens: index
   kernel.return
 }}
 """
-    gqa_on = P == "g" and attn_rules.gqa(gen_draft.enabled(), seg_tokens(), D, twin) and attn_rules.paged(U) and attn_rules.butterfly(U)
+    gqa_on = P == "g" and (attn_rules.gqa(gen_draft.enabled(), seg_tokens(), D, twin) or gqa_d256_nodraft(D)) and attn_rules.paged(U) and attn_rules.butterfly(U)
     if gqa_on:
         text = gqa_split(text, P, S, twin)
     if P == "g" and attn_rules.multi_token(U, KVH) and (not gqa_on or gen_draft.enabled() or attn_rules.GQA_MT):   # nodraft + K/V-once body: no spans (ATTN_GQA_MT=1: keep it)
         text = multi_token_split(text, P, U, ATTN_MT, attn_rules.ATTN_GQA_FROM - 1 if gqa_on else None)   # gqa body from visible = ATTN_GQA_FROM, i.e. position FROM - 1
     if P == "g" and D == 64 and pa and ILP == 1 and not gqa_on and not attn_rules.multi_token(U, KVH):
         text = full_blocks(text, f"{P}_attention_split", U, twin=twin)
+    if P == "g" and KV_PF and pa:
+        text = kv_prefetch(text, P)
+    if P == "g" and COMBINE_U > 1:
+        text = combine_unroll(text, P, COMBINE_U)
     if D != 128:
         text = (text.replace("x32x4xf16", f"x32x{DL}xf16").replace("vector<4xf16>", f"vector<{DL}xf16>")
                 .replace("x32x4xf32", f"x32x{DL}xf32").replace("vector<4xf32>", f"vector<{DL}xf32>")
@@ -5464,6 +5702,10 @@ def head_mv_whole(TG, fmt, iq=False, suffix=""):
     waves = lanes // 32
     rb = row_bytes(fmt, H)
     name = "g_head_mv" + (f"_t{TG}" if TG > 1 else "") + ("_q8" if iq else "") + suffix
+    NW = head_wave_rows(TG, fmt, iq, waves)
+    if NW > 1:   # decode.head.wave_rows: NW one-wave row streams per workgroup (head_wave_body); the per-lane prologue is the same
+        lanes, waves = 32 * NW, NW
+    gl = "%lane" if NW > 1 else "%workitem"
     L = [f"""
 kernel.def export("{name}") @{name}(%spans: index) {{
   %c1 = index.constant 1 : index
@@ -5519,9 +5761,9 @@ kernel.def export("{name}") @{name}(%spans: index) {{
   %zero32i8 = vector.splati 0 : vector<32xi8>
   %zero1i = vector.splati 0 : vector<1xi32>""") + f"""
   %span0 = index.mul %sgroup, %tgc : index
-  %ok = index.cmp ult, %workitem, %groups : index
+  %ok = index.cmp ult, {gl}, %groups : index
   %g_last = index.constant {groups - 1} : index
-  %g_c = index.min %workitem, %g_last : index
+  %g_c = index.min {gl}, %g_last : index
   %g = index.assume %g_c [range(%g_c, 0, {groups - 1})] : index
   %cgpb = index.constant {SB[fmt] // 32} : index
   %blk = index.div %g, %cgpb : index
@@ -5596,6 +5838,9 @@ kernel.def export("{name}") @{name}(%spans: index) {{
     if iq:
         L.append(head_iq_body(TG, fmt, R, waves, rb, HP))
         return "\n".join(L)
+    if NW > 1:
+        L.append(head_wave_body(TG, fmt, R, NW))
+        return "\n".join(L)
     L.append(f"""  %part_bytes = index.constant {waves * R * TG * 4} : offset
   %parts = buffer.alloca<workgroup> align(16) %part_bytes : buffer
   %pv = buffer.view %parts[%zero] : buffer -> view<{waves}x{R}x{TG}xf32>
@@ -5659,6 +5904,112 @@ kernel.def export("{name}") @{name}(%spans: index) {{
     L.append("  kernel.return\n}\n")
     return "\n".join(L)
 
+
+
+def head_wave_rows(TG, fmt, iq, waves):
+    """decode.head.wave_rows (HEAD_WAVE_ROWS, default 0 = off): for a one-wave head row (hidden <= 1024) with f32 activations, a workgroup
+    of NW waves covers the 128-row chunk, wave w the rows w, w + NW, ... (head_wave_body) instead of one wave looping over all 128 rows:
+    the waves of a workgroup stream neighbouring rows and each keeps HEAD_WAVE_U row loads in flight."""
+    nw = int(os.environ.get("HEAD_WAVE_ROWS", "0") or 0)
+    return nw if nw > 1 and waves == 1 and not iq and 128 % nw == 0 else 1
+
+
+def head_wave_body(TG, fmt, R, NW):
+    """Row loop and argmax of the head with NW waves per 128-row chunk (head_wave_rows). Each row is computed exactly as the
+    one-wave kernel computes it (the lane dot, the subgroup sum, + 0 for the one-wave fold); a wave walks its rows ascending with a
+    strict max, and the waves' (max, row) pairs merge by value, ties to the lower row: the same argmax and logits as the one-wave
+    kernel."""
+    RPW = R // NW
+    U = max(1, min(int(os.environ.get("HEAD_WAVE_U", "4")), RPW))
+    while RPW % U:
+        U -= 1
+    NB = RPW // U
+    t = [f"""  %nwc = index.constant {NW} : index
+  %ub = index.constant {U} : index
+  %nb = index.constant {NB} : index
+  %neg_inf = scalar.constant -3.0e38 : f32
+  %last_row = index.constant {V - 1} : index
+  %lane_first = index.cmp eq, %lane, %c0 : index
+  %partial_view = buffer.view %partials[%zero] : buffer -> view<[%spans]x{CHUNKS}x2xi32>
+  %logit_view = buffer.view %logits[%zero] : buffer -> view<[%spans]x{CHUNKS * 128}xf32>
+  %pw_bytes = index.constant {NW * TG * 8} : offset
+  %pwb = buffer.alloca<workgroup> align(16) %pw_bytes : buffer
+  %pwv = buffer.view %pwb[%zero] : buffer -> view<{NW}x{TG}xf32>
+  %pw_ioff = index.constant {NW * TG * 4} : offset
+  %pwi = buffer.view %pwb[%pw_ioff] : buffer -> view<{NW}x{TG}xi32>"""]
+    carried = ", ".join(f"%bv{j} = %neg_inf : f32, %bi{j} = %c0_i32 : i32" for j in range(TG))
+    ctypes = ", ".join("f32, i32" for _ in range(TG))
+    outs = ", ".join(f"%wb{j}, %wi{j}" for j in range(TG))
+    t.append(f"""  {outs} = scf.for %b = [%c0 to %nb step %c1]({carried}) -> ({ctypes}) {{
+    %bu = index.mul %b, %ub : index""")
+    for u in range(U):
+        t.append(f"""    %iu{u}_c = index.constant {u} : index
+    %iu{u} = index.add %bu, %iu{u}_c : index
+    %rw{u}_m = index.mul %iu{u}, %nwc : index
+    %rw{u} = index.add %rw{u}_m, %wave : index
+    %row{u} = index.add %first_row, %rw{u} : index
+    %inv{u} = index.cmp ult, %row{u}, %vocab : index
+    %ld{u} = scalar.andi %inv{u}, %ok : i1
+    %rc{u} = index.min %row{u}, %last_row : index
+    %ro{u} = index.scale %rc{u}, %row_bytes : index, offset -> offset
+    %o{u} = index.add %ro{u}, %ba : offset
+    %wv{u} = scf.if %ld{u} -> (vector<32xf32>) {{
+      %v = func.call @g_{fmt}_values(%w, %o{u}, %within) : (buffer, offset, index) -> (vector<32xf32>)
+      scf.yield %v : vector<32xf32>
+    }} else {{
+      scf.yield %zero32 : vector<32xf32>
+    }}""")
+    cur = {j: (f"%bv{j}", f"%bi{j}") for j in range(TG)}
+    for u in range(U):
+        t.append(f"""    %r32_{u} = index.cast %row{u} : index to i32
+    %lr{u} = index.assume %row{u} [range(%row{u}, 0, {CHUNKS * 128 - 1})] : index""")
+        for j in range(TG):
+            bv, bi = cur[j]
+            t.append(f"""    %pa{u}_{j} = vector.dotf<reassoc|contract> %wv{u}, %x{j}, %zero_f : vector<32xf32>, vector<32xf32>, f32
+    %ps{u}_{j} = kernel.subgroup.reduce<addf> %pa{u}_{j} : f32
+    %tt{u}_{j} = scalar.addf %zero_f, %ps{u}_{j} : f32
+    %lst{u}_{j} = scalar.andi %lane_first, %live{j} : i1
+    scf.if %lst{u}_{j} {{
+      %ls = index.assume %span{j}_raw [lt(%span{j}_raw, %spans)] : index
+      %stored = scf.select %inv{u}, %tt{u}_{j}, %neg_inf : f32
+      view.store %stored, %logit_view[%ls, %lr{u}] : f32, view<[%spans]x{CHUNKS * 128}xf32>
+    }}
+    %gt{u}_{j} = scalar.cmpf ogt, %tt{u}_{j}, {bv} : f32
+    %bt{u}_{j} = scalar.andi %gt{u}_{j}, %inv{u} : i1
+    %nv{u}_{j} = scf.select %bt{u}_{j}, %tt{u}_{j}, {bv} : f32
+    %ni{u}_{j} = scf.select %bt{u}_{j}, %r32_{u}, {bi} : i32""")
+            cur[j] = (f"%nv{u}_{j}", f"%ni{u}_{j}")
+    t.append("    scf.yield " + ", ".join(f"{cur[j][0]}, {cur[j][1]}" for j in range(TG)) + " : " + ctypes + "\n  }")
+    for j in range(TG):
+        t.append(f"""  scf.if %lane_first {{
+    view.store %wb{j}, %pwv[%wave, {j}] : f32, view<{NW}x{TG}xf32>
+    view.store %wi{j}, %pwi[%wave, {j}] : i32, view<{NW}x{TG}xi32>
+  }}""")
+    t.append("  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
+    for j in range(TG):
+        t.append(f"""  %writer{j} = index.cmp eq, %workitem, %sj{j} : index
+  %store{j} = scalar.andi %writer{j}, %live{j} : i1
+  scf.if %store{j} {{
+    %best, %best_id = scf.for %ww = [%c0 to %nwc step %c1](%cv = %neg_inf : f32, %ci = %c0_i32 : i32) -> (f32, i32) {{
+      %bw = index.assume %ww [range(%ww, 0, {NW - 1})] : index
+      %v = view.load %pwv[%bw, {j}] : view<{NW}x{TG}xf32> -> f32
+      %i = view.load %pwi[%bw, {j}] : view<{NW}x{TG}xi32> -> i32
+      %gt = scalar.cmpf ogt, %v, %cv : f32
+      %eq = scalar.cmpf oeq, %v, %cv : f32
+      %lo = scalar.cmpi slt, %i, %ci : i32
+      %tie = scalar.andi %eq, %lo : i1
+      %take = scalar.ori %gt, %tie : i1
+      %nv = scf.select %take, %v, %cv : f32
+      %ni = scf.select %take, %i, %ci : i32
+      scf.yield %nv, %ni : f32, i32
+    }}
+    %ss = index.assume %span{j}_raw [lt(%span{j}_raw, %spans)] : index
+    %bits_value = scalar.bitcast %best : f32 to i32
+    view.store %bits_value, %partial_view[%ss, %chunk, %c0] : i32, view<[%spans]x{CHUNKS}x2xi32>
+    view.store %best_id, %partial_view[%ss, %chunk, %c1] : i32, view<[%spans]x{CHUNKS}x2xi32>
+  }}""")
+    t.append("  kernel.return\n}\n")
+    return "\n".join(t)
 
 
 def head_iq_body(TG, fmt, R, waves, rb, perm=False):
@@ -5837,6 +6188,19 @@ def quant_wiring(program):
     assert read <= made, f"ACT_Q8: int8 activations read but never quantized: {sorted(read - made)} (set ACT_Q8=0)"
     return program
 
+
+
+def quant_wiring_per_program(program):
+    """ACT_Q8_PER_PROGRAM (choice decode.act_q8.per_program): quant_wiring() over each command program on its own text. On the
+    whole file the read set is shared, so an F16/BF16 trunk drafted by a Q8_0-prepared drafter quantized every decode
+    activation of @llm_advance / @llm_verify for the drafter's sake (the names %h16q, %o16q, %f16q are read by the
+    proposals, not by the trunk's f32 matvecs): ~96 dead launches per token on a 24-layer 1B model."""
+    import re as _re
+    out, last = [], 0
+    for m in _re.finditer(r"(?ms)^command\.def public [^\n]*\n.*?^\}\n", program):
+        out += [program[last:m.start()], quant_wiring(m.group(0))]
+        last = m.end()
+    return "".join(out) + program[last:]
 
 
 def quant_wiring_mtp_only(program):
@@ -6134,7 +6498,7 @@ def gdn_layer(i, b, nm, sz, par):
          f'    %dt_bias_{i} = command.parameter %weights, "{b}ssm_dt.bias" : view<{HV}xf32>\n',
          f'    %ssm_norm_{i} = command.parameter %weights, "{b}ssm_norm.weight" : view<{DV}xf32>\n']
     REC = f"""  kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer_{i}, %metadata, %origins, %arena, %gs, %ginv, %galpha, %gbeta, %ssm_a_{i}, %dt_bias_{i}, %graw) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, view<{HV}xf32>, view<{HV}xf32>, buffer)"""
-    if recurrence_pf(g):   # spans of 64+ tokens keep the 8-lane split, shorter ones the faster one (gen_gdn)
+    if recurrence_pf(g) and chunk11_mode(g) != "group":   # spans of 64+ tokens keep the 8-lane split, shorter ones the faster one (gen_gdn)
         # every span runs in exactly one of the two kernels (by its own length), so the pf kernel is only needed when
         # the epoch can hold a long span
         REC = REC + "\n  scf.if %gemm {\n  " + REC.replace("@g_gdn_recurrence[", "@g_gdn_recurrence_pf[") + "\n  }"
@@ -6188,7 +6552,11 @@ def gdn_layer(i, b, nm, sz, par):
                f"  }} else {{\n  // gdn-chain: %layer_{i}\n{rest}\n  }}\n  // gdn-fused-end: %layer_{i}")
     elif chunk11_fuse(g):   # the history commit after the chunk kernel read the old history
         F = FRONT.split("\n")
-        MIX = "\n".join([F[0], F[2], REC, F[1], GATE])
+        from gen_gdn import dec_fuse   # decode.gdn.fuse: the recurrence computes the q / k norms; g_gdn_conv commits one-token spans
+        df = dec_fuse(g)
+        assert "@g_gdn_qk_norm_s[" in F[2] and "@g_gdn_conv_commit[" in F[1]
+        commit = f"  scf.if %single {{\n  }} else {{\n  {F[1]}\n  }}" if "commit" in df else F[1]
+        MIX = "\n".join([F[0]] + ([] if "qk" in df else [F[2]]) + [REC, commit, GATE])
     else:
         MIX = f"{FRONT}\n{REC}\n{GATE}"
     T = P + [
@@ -7128,9 +7496,10 @@ if __name__ == "__main__":
         COMMON += MXFP4S
     if (CFG.get("source") or {}).get("kind") == "safetensors" and any(t["type"] == "bf16" for t in TENS.values()) and "func.def inline @g_bf16_values" not in COMMON:   # bf16 embedding / head / MTP block (safetensors)
         COMMON += BF16_VALUES
-    # A BF16 (safetensors) head with a reduced-vocabulary proposal copy: only the proposals run the int8 head (over the Q4_0 copy);
+    # A head without int8 activations (BF16 safetensors with a reduced-vocabulary proposal copy, or an F16/BF16 GGUF head with
+    # the DFlash proposals' Q4_0 copy): only the proposals run the int8 head (over the Q4_0 copy);
     # the verified head keeps its f32-activation kernels.
-    PH_ONLY = bool(spec_kernels and "phead" in gfacts and head_fmt not in IQ_FMTS and PHEAD_ROWS)
+    PH_ONLY = bool(spec_kernels and "phead" in gfacts and head_fmt not in IQ_FMTS)
     if "mxfp4s" in IQ_FMTS and any(t["type"] in SPLIT for t in TENS.values()):   # choice decode.mxfp4s.act_q8
         from gen_mxfp4s import mxfp4s_icodes as _mx_icodes
         COMMON += _mx_icodes()
@@ -7139,7 +7508,8 @@ if __name__ == "__main__":
             COMMON += IQ4_ICODES
         COMMON += ICODES + "".join(mv(fmt, K, R=R, TG=TG, swiglu=sw == 1, pair=sw == 2, suffix=f"_r{R}" if R != 16 else "", iq=True)
                                    for fmt, K, sw, R, TG in sorted(USED_MVQ))
-        program = quant_wiring_mtp_only(program) if MTP_ONLY_Q8 else quant_wiring(program)
+        program = (quant_wiring_mtp_only(program) if MTP_ONLY_Q8 else
+                   quant_wiring_per_program(program) if os.environ.get("ACT_Q8_PER_PROGRAM", "0") == "1" else quant_wiring(program))
         if head_fmt in IQ_FMTS:
             COMMON += "".join(head_mv(tg, head_fmt, iq=True) for tg in (1, 4, 8, 16))
             program = head_wiring(program)
@@ -7319,6 +7689,19 @@ if __name__ == "__main__":
             from gen_mxfp4s import ab_f8 as _abf8
             text, _nab = _abf8(text, GDN["HV"], H)
             print("alpha/beta fp8 layers:", _nab)
+    if (FUSED_Q and os.environ.get("ROPE_QG_DEC", "0").strip().lower() not in ("", "0", "false", "no", "off")
+            and "g_qk_rope_store_qg\")" not in text and "g_qk_rope_store_h" not in text and "g_qk_rope_store_swa" not in text):   # choice decode.attn.rope_qg
+        # after the GEMM-epoch rewrites (live-row twins, QG_SPLIT's epilogue split) only the non-GEMM epochs still launch the plain
+        # g_split_qgate + g_qk_rope_store pair: rope_qg.fuse folds exactly those (GEMM epochs keep g_split_qgate_lv / the epilogue split)
+        from rope_qg import SPLIT as _QG_SPLIT, fuse as _rope_qg
+        _nsplit = sum(1 for _l in text.split("\n") if _l.strip() == _QG_SPLIT)
+        text, _nqgd = _rope_qg(text)
+        assert _nqgd == _nsplit, (_nqgd, _nsplit)
+        print("rope_qg decode layers:", _nqgd)
+    if os.environ.get("MV_CAT", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice decode.mv.cat (mv_rows.cat_fuse)
+        from mv_rows import cat_fuse as _mv_cat
+        text, _ncat = _mv_cat(text)
+        print("mv_cat: launches merged:", _ncat)
     if seg_tokens():
         text = seg_attention(text)
     SRC_PREP = {n: t for n, t in TENS.items() if t.get("prep") and f'"{n}"' in text}   # safetensors: the small tensors the programs read, converted at load (hf_names/*.json "prep")
@@ -7358,6 +7741,12 @@ if __name__ == "__main__":
     if os.environ.get("GEMM_PRUNE", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice prefill.gemm.prune
         text, _pruned = prune_gemm(text)
         print("pruned unlaunched GEMM kernels:", _pruned)
-    out = os.path.join(out_dir, "model.loom")
+    if os.environ.get("GEMM_M256_ORDER", "").strip():   # choice prefill.gemm.m256_order
+        text, _ord = gemm_order(text, os.environ["GEMM_M256_ORDER"])
+        print("per-width GEMM order copies:", _ord)
+    if os.environ.get("GEMM_SHAPE_PROF", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice prefill.gemm.shape_prof
+        text, _sp = gemm_shape_prof(text)
+        print("per-shape GEMM kernel copies:", _sp)
+    out =os.path.join(out_dir, "model.loom")
     open(out, "w", newline="\n").write(text)
     print("wrote", out)
