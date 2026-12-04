@@ -1,10 +1,11 @@
 {
- "_comment": "repeat_penalty probe 3: Loom's sampled distributions vs llama.cpp (GPU and CPU) post-sampler probabilities.",
+ "_comment": "repeat_penalty probe 4: Loom's exact greedy tokens near the divergence; llama.cpp penalized views (GPU batch / micro-batch, CPU).",
  "card": "loom-fun/openbmb-MiniCPM-V-4.7-1B-F16-loom",
  "memory_bytes": "none",
  "kit": null,
  "llamacpp": "b1397",
  "variants": [
-  {"name": "rp-dist", "steps": ["probe_script:.github/devlab/dist_probe.py"]}
+  {"name": "rp-tokens", "steps": ["probe_script:.github/devlab/tokens_probe.py"]},
+  {"name": "rp-tokens-undrafted", "execution": {"draft_depth": 0}, "steps": ["probe_script:.github/devlab/tokens_probe.py"]}
  ]
 }
