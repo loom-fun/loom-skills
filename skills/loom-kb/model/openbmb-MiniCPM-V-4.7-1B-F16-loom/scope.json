@@ -14,7 +14,8 @@
     ]
    },
    "set": {
-    "draft.warm.ctx_skip": true
+    "draft.warm.ctx_skip": true,
+    "decode.act_q8.per_program": true
    },
    "evidence": "PENDING"
   }

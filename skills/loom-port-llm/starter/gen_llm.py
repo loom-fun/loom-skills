@@ -5839,6 +5839,19 @@ def quant_wiring(program):
 
 
 
+def quant_wiring_per_program(program):
+    """ACT_Q8_PER_PROGRAM (choice decode.act_q8.per_program): quant_wiring() over each command program on its own text. On the
+    whole file the read set is shared, so an F16/BF16 trunk drafted by a Q8_0-prepared drafter quantized every decode
+    activation of @llm_advance / @llm_verify for the drafter's sake (the names %h16q, %o16q, %f16q are read by the
+    proposals, not by the trunk's f32 matvecs): ~96 dead launches per token on a 24-layer 1B model."""
+    import re as _re
+    out, last = [], 0
+    for m in _re.finditer(r"(?ms)^command\.def public [^\n]*\n.*?^\}\n", program):
+        out += [program[last:m.start()], quant_wiring(m.group(0))]
+        last = m.end()
+    return "".join(out) + program[last:]
+
+
 def quant_wiring_mtp_only(program):
     """quant_wiring() over the MTP warm and propose programs alone (each one on its own text: the read / made sets are per program)."""
     import re as _re
@@ -7140,7 +7153,8 @@ if __name__ == "__main__":
             COMMON += IQ4_ICODES
         COMMON += ICODES + "".join(mv(fmt, K, R=R, TG=TG, swiglu=sw == 1, pair=sw == 2, suffix=f"_r{R}" if R != 16 else "", iq=True)
                                    for fmt, K, sw, R, TG in sorted(USED_MVQ))
-        program = quant_wiring_mtp_only(program) if MTP_ONLY_Q8 else quant_wiring(program)
+        program = (quant_wiring_mtp_only(program) if MTP_ONLY_Q8 else
+                   quant_wiring_per_program(program) if os.environ.get("ACT_Q8_PER_PROGRAM", "0") == "1" else quant_wiring(program))
         if head_fmt in IQ_FMTS:
             COMMON += "".join(head_mv(tg, head_fmt, iq=True) for tg in (1, 4, 8, 16))
             program = head_wiring(program)
