@@ -1,12 +1,16 @@
 {
- "_comment": "Qwen4-35B-A3B card regeneration: one job per GPU (Strix Halo, R9700) on loom-fun-staging/Qwen-Qwen4-35B-A3B-loom; llama.cpp ROCm b1397 + Vulkan b12973 (first builds with upstream Qwen4 support, #33626), matched MTP drafting. Re-run of the Loom steps on the program/r9700/ layout; the llama.cpp rows of run 47272617823 are reused (methodology rule 17: same builds, same GGUF)",
+ "_comment": "Experiment (do not merge), qwen4-35b-support iterate: Qwen4-35B-A3B rebuilt by the qwen4exp generator from this branch (card config + arch qwen4exp) vs the published loom-fun card on the same runner.",
  "memory_bytes": 72000000000,
  "llama_spec": "matched",
+ "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom",
+ "kit": null,
+ "llamacpp": "b1397",
+ "llamacpp_vulkan": "b12973",
  "jobs": [
   {
    "runner": "strix",
-   "name": "qwen4-35b-a3b-strix",
-   "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom",
+   "name": "support-iterate-strix",
+   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom",
    "kit": null,
    "llamacpp": "b1397",
    "llamacpp_vulkan": "b12973",
@@ -16,73 +20,80 @@
      "name": "card"
     },
     {
-     "name": "nodraft",
-     "execution": {
-      "draft_depth": 0
+     "name": "q8",
+     "build": {},
+     "config": {
+      "arch": "qwen4exp"
+     }
+    },
+    {
+     "name": "q4",
+     "build": {
+      "HC_WEIGHTS": "q4_0"
+     },
+     "config": {
+      "arch": "qwen4exp"
      }
     }
    ],
    "steps": [
-    "func:card",
-    "ktest:card",
-    "gates:card:full",
+    "func:q8",
+    "gates:q8:dev",
+    "gates:q4:dev",
     "perf:card:1",
-    "perf:card:1",
-    "perf:card:1",
-    "perf:card:1:long",
-    "perf:card:1:long",
-    "perf:card:1:long",
-    "c4:nodraft"
-   ],
-   "carried": true
+    "perf:q8:1",
+    "perf:q4:1",
+    "perf:q4:1",
+    "perf:q8:1",
+    "perf:card:1"
+   ]
   },
   {
-   "name": "qwen4-35b-a3b-r9700",
-   "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom",
-   "require_preset_r9700": true,
+   "runner": "r9700",
+   "name": "support-iterate-r9700",
+   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom",
    "kit": null,
    "llamacpp": "b1397",
    "llamacpp_vulkan": "b12973",
+   "require_preset_r9700": true,
    "memory_bytes_r9700": 34000000000,
    "served_context": 32768,
+   "repeat_rows": 3,
    "variants": [
     {
      "name": "card",
      "context": 32768
     },
     {
-     "name": "nodraft",
-     "context": 32768,
-     "execution": {
-      "draft_depth": 0
-     }
+     "name": "q8",
+     "build": {},
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "context": 32768
+    },
+    {
+     "name": "q4",
+     "build": {
+      "HC_WEIGHTS": "q4_0"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "context": 32768
     }
    ],
    "steps": [
-    "func:card",
-    "ktest:card",
-    "gates:card:full",
+    "func:q8",
+    "gates:q8:dev",
+    "gates:q4:dev",
     "perf:card:1",
-    "perf:card:1",
-    "perf:card:1",
-    "perf:card:1",
-    "perf:card:1",
-    "perf:card:1",
-    "perf:card:1:long",
-    "perf:card:1:long",
-    "perf:card:1:long",
-    "perf:card:1:long",
-    "perf:card:1:long",
-    "perf:card:1:long",
-    "c4:nodraft"
-   ],
-   "runner": "r9700",
-   "repeat_rows": 3,
-   "carried": true
+    "perf:q8:1",
+    "perf:q4:1",
+    "perf:q4:1",
+    "perf:q8:1",
+    "perf:card:1"
+   ]
   }
- ],
- "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom",
- "kit": null,
- "llamacpp": "b1397",
- "llamacpp_vulkan": "b12973"
+ ]
 }
