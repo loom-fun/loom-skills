@@ -345,6 +345,13 @@ mem=$(grep -o -- "--memory_bytes=[0-9]*" build.log | cut -d= -f2)
 ctx=$(grep -o "^context [0-9]*" build.log | cut -d' ' -f2)
 if [ "${STOP_AFTER:-}" = build ]; then echo "PORT_RESULT {\"package\": \"$work/pkg\", \"model_id\": \"$model_id\", \"context\": ${ctx:-0}, \"memory_bytes\": ${mem:-0}, \"stopped_after\": \"build\"}"; exit 0; fi
 
+# A generated package runs on the SDK it pins (llm_config.json "sdk": kit_source.SDK_PIN, or ple_stream's): no-op when the
+# install already is that SDK, else ensure_sdk.sh's side-by-side root, which every later stage uses (loom_root)
+if [ -z "$catalog$family" ]; then
+  use_root "$("$S/ensure_sdk.sh" "$root" pkg/llm_config.json)" || { echo "STOP: the package's pinned SDK is not installed"; exit 4; }
+  echo "$root" > loom_root
+fi
+
 step "4/6 serve"
 "$S/stop.sh" port >/dev/null 2>&1
 VENV=$venv "$S/serve.sh" port "$port" amdgpu "$mem" pkg/model.json || exit 4
