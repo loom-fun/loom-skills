@@ -462,6 +462,258 @@ def row_scale(K=8):
 
 ROW_SCALE = open(_os.path.join(_HERE, "row_scale.loom")).read()
 
+def row_scale_vec(K):
+    """row_scale's row-scaled F16 copy of rows K wide (K a multiple of 8), 8 contiguous values per thread and step instead of
+    one: the same max |x|, scale and per-element rounding (choice vision.fuse)."""
+    assert K % 8 == 0
+    name = f"v_row_scale_f16_v8_{K}"
+    s = ROW_SCALE.replace("g_row_scale_f16", name)
+    s = _sub1(s, "%k = index.assume %k_arg [range(%k_arg, 256, 65536), multiple_of(%k_arg, 256)] : index", f"%k = index.constant {K} : index")
+    s = _sub1(s, "  %c256 = index.constant 256 : index\n  %zero_f", "  %c256 = index.constant 256 : index\n  %c8 = index.constant 8 : index\n"
+              "  %c2048 = index.constant 2048 : index\n  %lane8 = index.mul %lane, %c8 : index\n  %zero_f")
+    s = _sub1(s, """  %local = scf.for %c = [%lane to %k step %c256](%m = %zero_f : f32) -> (f32) {
+    %bc = index.assume %c [lt(%c, %k)] : index
+    %v = view.load %x_view[%row, %bc] : view<[%rows]x[%k]xf32> -> f32
+    %a = scalar.absf %v : f32
+    %n = scalar.maxnumf %m, %a : f32
+    scf.yield %n : f32
+  }""", """  %local = scf.for %c = [%lane8 to %k step %c2048](%m = %zero_f : f32) -> (f32) {
+    %bc = index.assume %c [lt(%c, %k), multiple_of(%c, 8)] : index
+    %v = vector.load %x_view[%row, %bc] : view<[%rows]x[%k]xf32> -> vector<8xf32>
+    %a = vector.absf %v : vector<8xf32>
+    %n = vector.reduce<maxnumf> %a, %m : vector<8xf32>, f32
+    scf.yield %n : f32
+  }""")
+    s = _sub1(s, """  scf.for %c = [%lane to %k step %c256] {
+    %bc = index.assume %c [lt(%c, %k)] : index
+    %v = view.load %x_view[%row, %bc] : view<[%rows]x[%k]xf32> -> f32
+    %sv = scalar.mulf %v, %scale : f32
+    %hv = scalar.fptrunc %sv : f32 to f16
+    view.store %hv, %h_view[%row, %bc] : f16, view<[%rows]x[%k]xf16>
+  }""", """  %scale8 = vector.splat %scale : vector<8xf32>
+  scf.for %c = [%lane8 to %k step %c2048] {
+    %bc = index.assume %c [lt(%c, %k), multiple_of(%c, 8)] : index
+    %v = vector.load %x_view[%row, %bc] : view<[%rows]x[%k]xf32> -> vector<8xf32>
+    %sv = vector.mulf %v, %scale8 : vector<8xf32>
+    %hv = vector.fptrunc %sv : vector<8xf32> to vector<8xf16>
+    vector.store %hv, %h_view[%row, %bc] : vector<8xf16>, view<[%rows]x[%k]xf16>
+  }""")
+    return name, s
+
+# ---- fused encoder linears (choice vision.fuse): the bias, the activation and the residual add in the GEMM's epilogue ----
+EPI = ("bias", "bias_gelu_tanh", "bias_gelu_erf", "bias_acc")
+
+def _vec_act(act, a, r, n=8):
+    """Vector lines computing {r} = act({a}) on vector<n x f32>, op for op GELU_TANH / GELU_ERF (bias_act's scalar body),
+    so a fused epilogue rounds each element as the bias_act kernel it replaces."""
+    V = f"vector<{n}xf32>"
+    if act == "gelu_tanh":
+        return f'''  {r}_x3 = vector.mulf {a}, {a} : {V}
+  {r}_x3b = vector.mulf {r}_x3, {a} : {V}
+  {r}_k1 = vector.splatf 0.044715 : {V}
+  {r}_i0 = vector.mulf {r}_x3b, {r}_k1 : {V}
+  {r}_i1 = vector.addf {r}_i0, {a} : {V}
+  {r}_k2 = vector.splatf 1.5957691216057308 : {V}
+  {r}_z = vector.mulf {r}_i1, {r}_k2 : {V}
+  {r}_nz = vector.negf {r}_z : {V}
+  {r}_ez = vector.expf<afn> {r}_nz : {V}
+  {r}_one = vector.splatf 1.0 : {V}
+  {r}_den = vector.addf {r}_ez, {r}_one : {V}
+  {r} = vector.divf {a}, {r}_den : {V}
+'''
+    assert act == "gelu_erf", act
+    L = [f"  {r}_one = vector.splatf 1.0 : {V}", f"  {r}_half = vector.splatf 0.5 : {V}", f"  {r}_rs2 = vector.splatf 0.7071067811865476 : {V}",
+         f"  {r}_u = vector.mulf {a}, {r}_rs2 : {V}", f"  {r}_au = vector.absf {r}_u : {V}", f"  {r}_hz = vector.mulf {r}_au, {r}_half : {V}",
+         f"  {r}_tden = vector.addf {r}_hz, {r}_one : {V}", f"  {r}_t = vector.divf {r}_one, {r}_tden : {V}"]
+    P = {9: 0.17087277, 8: -0.82215223, 7: 1.48851587, 6: -1.13520398, 5: 0.27886807, 4: -0.18628806, 3: 0.09678418,
+         2: 0.37409196, 1: 1.00002368, 0: -1.26551223}
+    for i in range(9, -1, -1):
+        L.append(f"  {r}_p{i} = vector.splatf {P[i]} : {V}")
+    prev = f"{r}_p9"
+    for i in range(8, -1, -1):
+        L.append(f"  {r}_q{i} = vector.fmaf {r}_t, {prev}, {r}_p{i} : {V}"); prev = f"{r}_q{i}"
+    L += [f"  {r}_u2 = vector.mulf {r}_au, {r}_au : {V}", f"  {r}_e0 = vector.subf {r}_q0, {r}_u2 : {V}", f"  {r}_e1 = vector.expf<afn> {r}_e0 : {V}",
+          f"  {r}_erfc = vector.mulf {r}_t, {r}_e1 : {V}", f"  {r}_erfa = vector.subf {r}_one, {r}_erfc : {V}", f"  {r}_zf = vector.splatf 0.0 : {V}",
+          f"  {r}_neg = vector.cmpf olt, {r}_u, {r}_zf : {V} -> vector<{n}xi1>", f"  {r}_erfn = vector.negf {r}_erfa : {V}",
+          f"  {r}_erf = vector.select {r}_neg, {r}_erfn, {r}_erfa : {V}",
+          f"  {r}_onep = vector.addf {r}_erf, {r}_one : {V}", f"  {r}_hx = vector.mulf {a}, {r}_half : {V}", f"  {r} = vector.mulf {r}_hx, {r}_onep : {V}"]
+    return "\n".join(L) + "\n"
+
+def _bias_stage(TN, N, frs):
+    """Lines staging bias[out_origin .. +TN] (0 past N) in every row of a 16 x TN workgroup tile (before the epilogue's
+    barrier), and the lines reading result fragments [(name, column)] of it (after the barrier)."""
+    per = 16 * TN // 256
+    s = f'''  %bt_bytes = index.constant {16 * TN * 4} : offset
+  %bt = buffer.alloca<workgroup> align(16) %bt_bytes : buffer
+  %bt_view = buffer.view %bt[%origin] : buffer -> view<16x{TN}xf32>
+  %bt_per = index.constant {per} : index
+  %bt_lanes = index.constant {TN // per} : index
+  %bt_row = index.div %workitem, %bt_lanes : index
+  %bt_q = index.rem %workitem, %bt_lanes : index
+  %bt_col = index.mul %bt_q, %bt_per : index
+  %bt_g = index.add %out_origin, %bt_col : index
+  %bt_nreal = index.constant {N} : index
+  %bt_live = index.cmp ult, %bt_g, %bt_nreal : index
+  %bt_v = scf.if %bt_live -> (vector<{per}xf32>) {{
+    %bt_gb = index.assume %bt_g [lt(%bt_g, %bt_nreal)] : index
+    %bt_src = buffer.view %bias[%origin] : buffer -> view<{N}xf32>
+    %bt_ld = vector.load %bt_src[%bt_gb] : view<{N}xf32> -> vector<{per}xf32>
+    scf.yield %bt_ld : vector<{per}xf32>
+  }} else {{
+    %bt_z = vector.splatf 0.0 : vector<{per}xf32>
+    scf.yield %bt_z : vector<{per}xf32>
+  }}
+  %bt_rb = index.assume %bt_row [range(%bt_row, 0, 15)] : index
+  vector.store %bt_v, %bt_view[%bt_rb, %bt_col] : vector<{per}xf32>, view<16x{TN}xf32>
+'''
+    after = "".join(f"  {f} = vector.fragment.load<result> %bt_view[%c0, {col}] shape [%c16, %c16] : view<16x{TN}xf32> -> vector<8xf32>\n"
+                    for f, col in frs)
+    return s, after
+
+def gemm_epi(fmt, K, N, epi, rows_tile=64, KW=None, NP=None, TN=128):
+    """Y = act(X16[rows, K] . W[N, KW]^T * row inverse scale + bias) (epi bias / bias_gelu_tanh / bias_gelu_erf), or
+    Y += X16 . W^T * row inverse scale + bias (bias_acc: the residual add), with the bias, activation and add in the WMMA
+    GEMM's epilogue: one launch instead of GEMM + bias_act (+ ew add), each element rounded as by those kernels.
+    rows_tile 64: gen_gemm.gemm's 64 x 64 tile; 128: gen_gemm.gemm_big's 128 x TN tile with register prefetch.
+    Edges without gemm_edge's per-step masks: an output width N < NP (NP a multiple of the tile) stages zero weight rows
+    and a zero bias past N, so Y's columns N..NP are exactly 0 (also after GELU) and Y (row stride NP) is the next GEMM's
+    K-padded input; KW < K (KW a multiple of 16) clamps weight columns to KW - 16 against activation columns that are 0.
+    Launch (rows, K, NP, x16, scales, w, bias, y) over (rows, NP)."""
+    assert epi in EPI and fmt in _DEQ and rows_tile in (64, 128)
+    KW = KW or K; NP = NP or N
+    tn = 64 if rows_tile == 64 else TN
+    assert K % 64 == 0 and KW % 16 == 0 and KW <= K and N <= NP and NP % tn == 0, (K, KW, N, NP, tn)
+    mode = "acc" if epi == "bias_acc" else "store"
+    act = {"bias_gelu_tanh": "gelu_tanh", "bias_gelu_erf": "gelu_erf"}.get(epi)
+    name = (f"v_gemm_{fmt}_{epi}_m{rows_tile}" + (f"t{tn}" if rows_tile == 128 and tn != 128 else "") + f"_{KW}x{N}"
+            + (f"_k{K}" if K != KW else "") + (f"_n{NP}" if NP != N else ""))
+    vb = {"f16": 2, "bf16": 2, "f32": 4}[fmt]
+    if rows_tile == 64:
+        s = _gg.gemm(fmt, mode).replace(f"{_gg.PREFIX}_gemm_{fmt}_{mode}", name)
+        s = _sub1(s, "range(%rows_arg, 64, 8192)", f"range(%rows_arg, 64, {MAXROWS})")
+    else:
+        s = _gg.gemm_big(fmt, mode, tn=tn).replace(f"{_gg.PREFIX}_gemm_{fmt}_{mode}_m128", name)
+        s = _sub1(s, "range(%rows_arg, 128, 8192)", f"range(%rows_arg, 128, {MAXROWS})")
+    s, nk = re.subn(r"%k = index.assume %k_arg \[[^\]]*\] : index", f"%k = index.constant {K} : index", s); assert nk == 1
+    s, nn = re.subn(r"%n = index.assume %n_arg \[[^\]]*\] : index", f"%n = index.constant {NP} : index", s); assert nn == 1
+    s = _sub1(s, "  %blocks = index.div %k, %c32 : index\n  %row_bytes = index.scale %blocks, %block_bytes : index, offset -> offset\n",
+              f"  %row_bytes = index.constant {KW * vb} : offset\n")
+    s = _sub1(s, "%w: buffer, %y: buffer) {", "%w: buffer, %bias: buffer, %y: buffer) {")
+    if N < NP:   # weight rows past N: a clamped address, zeros staged
+        z = f"  %w_nlast = index.constant {N - 1} : index\n  %w_nreal = index.constant {N} : index\n  %w_zero16 = vector.splatf 0.0 : vector<16xf16>\n"
+        if rows_tile == 64:
+            s = _sub1(s, "  %bounded_w_out_row = index.assume %w_out_row [lt(%w_out_row, %n)] : index\n",
+                      z + "  %w_row_live = index.cmp ult, %w_out_row, %w_nreal : index\n  %w_out_cl = index.min %w_out_row, %w_nlast : index\n"
+                      "  %bounded_w_out_row = index.assume %w_out_cl [lt(%w_out_cl, %n)] : index\n")
+        else:
+            s = _sub1(s, "  %w_out_row = index.assume %w_out_row_value [lt(%w_out_row_value, %n)] : index\n",
+                      z + "  %w_row_live = index.cmp ult, %w_out_row_value, %w_nreal : index\n  %w_out_cl = index.min %w_out_row_value, %w_nlast : index\n"
+                      "  %w_out_row = index.assume %w_out_cl [lt(%w_out_cl, %n)] : index\n")
+        s, nz = re.subn(r"    vector\.store (%(?:deq|dq)\w+), %w_stage_view",
+                        lambda m: f"    {m.group(1)}_z = scf.select %w_row_live, {m.group(1)}, %w_zero16 : vector<16xf16>\n    vector.store {m.group(1)}_z, %w_stage_view", s)
+        assert nz >= 1
+    if KW < K:   # weight columns past KW: clamped (the activation's columns there are 0)
+        s = _sub1(s, "  %origin = index.constant 0 : offset\n", f"  %origin = index.constant 0 : offset\n  %kw_last16 = index.constant {KW - 16} : index\n")
+        if rows_tile == 64:
+            s = _sub1(s, "    %w_col = index.add %k_origin, %stage_col : index\n",
+                      "    %w_col_raw = index.add %k_origin, %stage_col : index\n    %w_col = index.min %w_col_raw, %kw_last16 : index\n")
+        else:
+            s, nc = re.subn(r"(%wcol_\d+_\d+\w*) = index\.add (\S+), (\S+) : index",
+                            lambda m: f"{m.group(1)}_raw = index.add {m.group(2)}, {m.group(3)} : index\n    {m.group(1)} = index.min {m.group(1)}_raw, %kw_last16 : index", s)
+            assert nc >= 3
+    bar = "  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n"
+    def ep(src, dst):   # dst = act(src + bias fragment): lines
+        return (_vec_act(act, src + "_b", dst) if act else f"  {dst} = vector.addf {src}_b, %zero8 : vector<8xf32>\n")
+    if rows_tile == 64:
+        pre, post = _bias_stage(64, N, [("%bf0", "%bounded_wave_out"), ("%bf1", "%wave_out1")])
+        s = _sub1(s, bar + "  %inv_frag = vector.fragment.load<result>", pre + bar + post + "  %inv_frag = vector.fragment.load<result>")
+        tail = "".join(f"  %a{i}_b = vector.addf %a{i}, %bf{i} : vector<8xf32>\n" + ep(f"%a{i}", f"%a{i}_e") for i in range(2))
+        s = _sub1(s, "  %a1 = vector.mulf %a1_raw, %inv_frag : vector<8xf32>\n", "  %a1 = vector.mulf %a1_raw, %inv_frag : vector<8xf32>\n" + tail)
+        if mode == "store":
+            for i in range(2):
+                s = _sub1(s, f"vector.fragment.store<result> %a{i}, %y_view", f"vector.fragment.store<result> %a{i}_e, %y_view")
+        else:
+            for i in range(2):
+                s, na = re.subn(rf"(%\w+) = vector\.addf (%\w+), %a{i} : vector<8xf32>", rf"\1 = vector.addf \2, %a{i}_e : vector<8xf32>", s)
+                assert na == 1, (i, na)
+    else:
+        cfr = tn // 2 // 16
+        cols = "".join(f"  %bc{c}_c = index.constant {c * 16} : index\n  %bc{c} = index.add %wave_col, %bc{c}_c : index\n" for c in range(cfr))
+        pre, post = _bias_stage(tn, N, [(f"%bf{c}", f"%bc{c}") for c in range(cfr)])
+        s = _sub1(s, bar + "  %inv0 = vector.fragment.load<result>", pre + bar + cols + post + "  %inv0 = vector.fragment.load<result>")
+        for r in range(2):
+            for c in range(cfr):
+                line = f"  %v{r}{c}_s = vector.mulf %o0r{r}c{c}, %inv{r} : vector<8xf32>\n"
+                s = _sub1(s, line, line + f"  %v{r}{c}_s_b = vector.addf %v{r}{c}_s, %bf{c} : vector<8xf32>\n" + ep(f"%v{r}{c}_s", f"%v{r}{c}_e"))
+                s, nv = re.subn(rf"  %v{r}{c} = vector\.addf (%\w+), %v{r}{c}_s : vector<8xf32>", rf"  %v{r}{c} = vector.addf \1, %v{r}{c}_e : vector<8xf32>", s)
+                if mode == "store":
+                    s, nv = re.subn(rf"  %v{r}{c} = vector\.addf %v{r}{c}_s, %zero8 : vector<8xf32>", rf"  %v{r}{c} = vector.addf %v{r}{c}_e, %zero8 : vector<8xf32>", s)
+                assert nv == 1, (r, c, mode)
+    return name, _rdna4.with_twins(s)
+
+def norm_scale(W, eps):
+    """LayerNorm (w, b) of each row straight into the row-scaled F16 GEMM operand: norm()'s values, then row_scale's
+    power-of-two scale from the row's max |value|, op for op, so x16 and the scales equal norm + row_scale's (choice
+    vision.fuse). Launch (rows, x, w, b, scales, x16) over the GEMM's padded rows."""
+    _, src = norm(W, "ln", eps)
+    G = W // 32
+    name = f"v_norm_ln_scale_{W}"
+    src = src.replace(f"v_norm_ln_{W}", name)
+    src = _sub1(src, "%b: buffer, %y: buffer) {", "%b: buffer, %scales: buffer, %x16: buffer) {")
+    i = src.index("  scf.if %active {\n"); j = src.index("  kernel.return")
+    new = f'''  %r_all = scf.if %active -> (vector<32xf32>) {{
+    %bl = index.assume %lane [range(%lane, 0, {G - 1})] : index
+    %xn = vector.mulf %xc, %invs : vector<32xf32>
+    %w_view = buffer.view %w[%zero] : buffer -> view<{G}x32xf32>
+    %b_view = buffer.view %b[%zero] : buffer -> view<{G}x32xf32>
+    %wv = vector.load %w_view[%bl, %c0] : view<{G}x32xf32> -> vector<32xf32>
+    %bv = vector.load %b_view[%bl, %c0] : view<{G}x32xf32> -> vector<32xf32>
+    %xw = vector.mulf %xn, %wv : vector<32xf32>
+    %r = vector.addf %xw, %bv : vector<32xf32>
+    scf.yield %r : vector<32xf32>
+  }} else {{
+    scf.yield %zero32 : vector<32xf32>
+  }}
+  %r_abs = vector.absf %r_all : vector<32xf32>
+  %m_local = vector.reduce<maxnumf> %r_abs, %zero_f : vector<32xf32>, f32
+  %maximum = kernel.workgroup.reduce<maxnumf> %m_local : f32
+  %bits = scalar.bitcast %maximum : f32 to i32
+  %c23 = scalar.constant 23 : i32
+  %c255 = scalar.constant 255 : i32
+  %shifted = scalar.shrui %bits, %c23 : i32
+  %biased = scalar.andi %shifted, %c255 : i32
+  %c127 = scalar.constant 127 : i32
+  %c13 = scalar.constant 13 : i32
+  %c0_i32 = scalar.constant 0 : i32
+  %c100 = scalar.constant 100 : i32
+  %unbiased = scalar.subi %biased, %c127 : i32
+  %raw_e = scalar.subi %unbiased, %c13 : i32
+  %positive = scalar.maxsi %raw_e, %c0_i32 : i32
+  %e = scalar.minsi %positive, %c100 : i32
+  %scale_exp = scalar.subi %c127, %e : i32
+  %inverse_exp = scalar.addi %c127, %e : i32
+  %scale_bits = scalar.shli %scale_exp, %c23 : i32
+  %inverse_bits = scalar.shli %inverse_exp, %c23 : i32
+  %scale = scalar.bitcast %scale_bits : i32 to f32
+  %inverse = scalar.bitcast %inverse_bits : i32 to f32
+  scf.if %active {{
+    %bl2 = index.assume %lane [range(%lane, 0, {G - 1})] : index
+    %scales_v = vector.splat %scale : vector<32xf32>
+    %rs = vector.mulf %r_all, %scales_v : vector<32xf32>
+    %rh = vector.fptrunc %rs : vector<32xf32> to vector<32xf16>
+    %h_view = buffer.view %x16[%zero] : buffer -> view<[%rows]x{G}x32xf16>
+    vector.store %rh, %h_view[%row, %bl2, %c0] : vector<32xf16>, view<[%rows]x{G}x32xf16>
+  }}
+  %first = index.cmp eq, %lane, %c0 : index
+  scf.if %first {{
+    %c1s = index.constant 1 : index
+    %s_view = buffer.view %scales[%zero] : buffer -> view<[%rows]x2xf32>
+    view.store %scale, %s_view[%row, %c0] : f32, view<[%rows]x2xf32>
+    view.store %inverse, %s_view[%row, %c1s] : f32, view<[%rows]x2xf32>
+  }}
+'''
+    return name, src[:i] + new + src[j:]
+
 # ---- token order: token t -> patch (py, px) on a grid gw patches wide ----
 def order_code(order, t="%t", gw="%gw"):
     """Loom lines defining %py, %px (index) for token t."""

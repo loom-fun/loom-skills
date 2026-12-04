@@ -2305,6 +2305,73 @@ def gemm_order(text, spec):
     return text[:first] + "".join(extra) + "\n" + text[first:], sorted(copies)
 
 
+_CAT2_LAUNCH = re.compile(r"(?m)^(?P<ind> *)kernel\.launch @g_gemm_(?P<f>\w+?)_store_m256\[%tp, (?P<n>%\w+)\]\(%tp, (?P<k>%\w+), (?P=n), (?P<x>%\w+), "
+                          r"(?P<s>%\w+), (?P<w>%\w+), (?P<y>%\w+)\) : \[index, index\]\(index, index, index, buffer, buffer, (?P<wt>view<\d+xi8>), buffer\)\n")
+_CAT2_GUARD = ["scf.if %mm {", "scf.if %big {", "scf.if %huge {"]
+_CAT2_BETWEEN = re.compile(r"^\s*(?:\}|\} else \{|scf\.if %\w+ \{|%\w+ = index\.constant \d+ : index|kernel\.launch @g_(?:gemm|mv)_\w+\[.*)$")
+
+
+def gemm_cat2_on():
+    """GEMM_CAT2 (choice prefill.gemm.cat2): see gemm_cat2."""
+    return os.environ.get("GEMM_CAT2", "0").strip().lower() not in ("", "0", "false", "no", "off")
+
+
+def gemm_cat2(text):
+    """GEMM_CAT2 (choice prefill.gemm.cat2) program rewrite of @llm_advance: two consecutive 256-row store GEMMs of the same activations
+    (the GDN qkv | z, attention k | v), each the `scf.if %huge` leaf of its own `%mm / %big / %huge` block and only GEMM / matvec leaves of
+    the other epoch shapes between them, run as one `<K>_cat2` launch (gen_gemm.cat2) at the first; the second leaf is left empty. The
+    128/64-row leaves and the matvecs are unchanged. Returns (text, pairs)."""
+    import gen_gemm
+    a = text.index("command.def public @llm_advance(")
+    b = text.find("\ncommand.def ", a + 10)
+    b = len(text) if b < 0 else b + 1
+    body = text[a:b]
+
+    def guarded(m):
+        before = body[:m.start()].split("\n")[-4:-1]
+        return [l.strip() for l in before] == _CAT2_GUARD
+    ms = [m for m in _CAT2_LAUNCH.finditer(body) if guarded(m)]
+    out, pos, n, used, i = [], 0, 0, set(), 0
+    while i + 1 < len(ms):
+        p, q = ms[i], ms[i + 1]
+        mid = body[p.end():q.start()].split("\n")[:-1]
+        if (p.group("f") != q.group("f") or p.group("k") != q.group("k") or (p.group("x"), p.group("s")) != (q.group("x"), q.group("s"))
+                or "_m256" in body[p.end():q.start()] or not all(_CAT2_BETWEEN.match(l) for l in mid)):
+            i += 1
+            continue
+        n1, n2 = NVAL[p.group("n")], NVAL[q.group("n")]
+        assert n1 % 128 == 0 and n2 % 128 == 0, (n1, n2)
+        sym = f"%ncat2_{n}"
+        NVAL[sym] = n1 + n2   # gemm_order sees the combined width
+        ind = p.group("ind")
+        out.append(body[pos:p.start()]
+                   + f"{ind}{sym} = index.constant {n1 + n2} : index\n"
+                   + f"{ind}kernel.launch @g_gemm_{p.group('f')}_store_m256_cat2[%tp, {sym}](%tp, {p.group('k')}, {sym}, {p.group('x')}, {p.group('s')}, "
+                     f"{p.group('w')}, {p.group('y')}, {q.group('w')}, {q.group('y')}, {p.group('n')}) : [index, index](index, index, index, buffer, buffer, "
+                     f"{p.group('wt')}, buffer, {q.group('wt')}, buffer, index)\n"
+                   + body[p.end():q.start()])
+        pos = q.end()
+        used.add(p.group("f"))
+        n += 1
+        i += 2
+    if not n:
+        return text, 0
+    body = "".join(out) + body[pos:]
+    text = text[:a] + body + text[b:]
+    parts = re.split(r"(?m)^(?=kernel\.def |func\.def |template\.|command\.def )", text)
+    kern = []
+    for f in sorted(used):
+        for nm in (f"g_gemm_{f}_store_m256", f"g_gemm_{f}_store_m256_rdna4"):
+            src = [p for p in parts if re.match(r"kernel\.def (?:target\(@\w+\) )?export\(\"" + nm + r"\"\)", p)]
+            assert len(src) <= 1, nm
+            assert src or nm.endswith("_rdna4"), f"gemm_cat2: no {nm} kernel"
+            if src:
+                kern.append(gen_gemm.cat2(src[0].rstrip("\n") + "\n") + "\n")
+    first = text.index("command.def ")
+    first = text.rfind("\n", 0, first) + 1
+    return text[:first] + "".join(kern) + text[first:], n
+
+
 def qg_split_on():
     """QG_SPLIT (choice prefill.fuse.qg_split): fused query+gate projections (attn_gate fused_q) store q and gate straight from the 256-row GEMM's
     epilogue (gen_gemm.qg_split) in whole 256-row epochs; g_split_qgate runs only in the other GEMM epochs."""
@@ -6927,6 +6994,12 @@ LAST_OUT_SAFE = r"g_row_scale_f16|g_gemm_\w+|g_mv_\w+|g_post_add_norm|g_silu_mul
 ANCHOR_POST_ATTN = "  scf.if %gemm {\n    kernel.launch @g_row_scale_f16[%t](%t, %nQ, %o, %s_o, %o16)"
 
 
+# Fewest epoch rows for the 128-row / 256-row GEMM tiles (choices prefill.gemm.m128_min_rows / m256_min_rows; legacy 128 / 256).
+# A short epoch (an image prompt of ~250 tokens) on 256-row tiles gives a 1024-wide projection 8 workgroups on 40 CUs.
+GEMM_M128_MIN = int(os.environ.get("GEMM_M128_MIN", "128") or 128)
+GEMM_M256_MIN = int(os.environ.get("GEMM_M256_MIN", "256") or 256)
+
+
 def last_out_select_program(program):
     """Apply last_out_select to the last trunk layer of the generated @llm_advance program (the text between the
     last `// ---- layer` marker and the head) and append the gather/scatter kernels."""
@@ -6969,12 +7042,12 @@ def last_out_select(text):
   %c128_os = index.constant 128 : index
   %gemm_os = index.cmp uge, %ts, %c64_os : index
   %single_os = index.cmp eq, %ts, %c1 : index
-  %big_os = index.cmp uge, %ts, %c128_os : index
+{f"  %c_m128min_os = index.constant {GEMM_M128_MIN} : index" + chr(10) if GEMM_M128_MIN != 128 else ""}  %big_os = index.cmp uge, %ts, {"%c128_os" if GEMM_M128_MIN == 128 else "%c_m128min_os"} : index
   %c256_os = index.constant 256 : index
   %ts_rem256 = index.rem %ts, %c256_os : index
   %c0_os256 = index.constant 0 : index
   %ts_full256 = index.cmp eq, %ts_rem256, %c0_os256 : index
-  %ts_ge256 = index.cmp uge, %ts, %c256_os : index
+{f"  %c_m256min_os = index.constant {GEMM_M256_MIN} : index" + chr(10) if GEMM_M256_MIN != 256 else ""}  %ts_ge256 = index.cmp uge, %ts, {"%c256_os" if GEMM_M256_MIN == 256 else "%c_m256min_os"} : index
   %huge_os = scalar.andi %ts_full256, %ts_ge256 : i1
   %xs_size = index.scale %ts, %row_bytes : index, offset -> offset
   %os_size = index.scale %ts, %wide_bytes : index, offset -> offset
@@ -7137,7 +7210,7 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
   %pml = buffer.alloca<global> align(256) %pml_size : buffer
   %gemm = index.cmp uge, %t, {"%c_never" if os.environ.get("NO_GEMM") else "%c64"} : index
   %single = index.cmp eq, %t, %c1 : index
-  %big = index.cmp uge, %t, %c128 : index
+{f"  %c_m128min = index.constant {GEMM_M128_MIN} : index" + chr(10) if GEMM_M128_MIN != 128 else ""}  %big = index.cmp uge, %t, {"%c128" if GEMM_M128_MIN == 128 else "%c_m128min"} : index
   %scale_entry = index.constant 8 : offset
   %scale_size = index.scale %t, %scale_entry : index, offset -> offset
   %s_h = buffer.alloca<global> align(256) %scale_size : buffer
@@ -7151,9 +7224,9 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
   %f16_size = index.scale %t, %half_ffn : index, offset -> offset
   // 256-row GEMM tiles (_m256) when the epoch's rows are a multiple of 256.
   %c256_rows = index.constant 256 : index
-  %t_rem256 = index.rem %t, %c256_rows : index
+{f"  %c_m256min = index.constant {GEMM_M256_MIN} : index" + chr(10) if GEMM_M256_MIN != 256 else ""}  %t_rem256 = index.rem %t, %c256_rows : index
   %t_full256 = index.cmp eq, %t_rem256, %c0 : index
-  %t_ge256 = index.cmp uge, %t, %c256_rows : index
+  %t_ge256 = index.cmp uge, %t, {"%c256_rows" if GEMM_M256_MIN == 256 else "%c_m256min"} : index
   %huge = scalar.andi %t_full256, %t_ge256 : i1
   %h16 = buffer.alloca<global> align(256) %h16_size : buffer
   %o16 = buffer.alloca<global> align(256) %o16_size : buffer
@@ -7374,7 +7447,7 @@ if __name__ == "__main__":
         HPREP, PHEAD_ROWS = {}, None
         if PROWS > 0 and gen_draft.DRAFT["kind"] in ("mtp", "dflash") and (gen_draft.DRAFT["kind"] == "dflash" or MTP_LAYER is not None):
             import prep_weights
-            PSRC = "bf16r" if src_fmt(head_name) == "bf16" else src_fmt(head_name)   # bf16r: BF16 rows re-encoded (safetensors head)
+            PSRC = {"bf16": "bf16r", "f16": "f16r"}.get(src_fmt(head_name), src_fmt(head_name))   # bf16r / f16r: BF16 / F16 rows re-encoded
             assert PSRC in prep_weights.SRC_SUPER and ACT_Q8 and H % 32 == 0, \
                 f"PROPOSE_HEAD_ROWS needs a Q6_K or BF16 head with int8 activations (head {src_fmt(head_name)}, ACT_Q8={ACT_Q8})"
             PBASE = base_vocab() or V
@@ -7677,7 +7750,7 @@ if __name__ == "__main__":
         print("f16o groups:", _nf16o)
     if os.environ.get("GEMM_M256_F16O", "0").lower() not in ("", "0", "false", "no", "off"):   # gfx11: choice prefill.gemm.m256_f16o
         from f16o_fuse import fuse as _f16o_fuse11
-        text, _nf16o11 = _f16o_fuse11(text, gfx11=True)
+        text, _nf16o11 = _f16o_fuse11(text, gfx11=True, mm=os.environ.get("GEMM_M256_F16O_MM", "0").strip().lower() not in ("", "0", "false", "no", "off"))
         print("m256 f16o swiglu launches:", _nf16o11)
     from gen_mxfp4s import f8_enabled as _f8s_on
     if _f8s_on():   # gfx12: the split-plane MXFP4 prefill GEMMs on fp8 WMMA (choice prefill.gemm.mxfp4s_f8; gen_mxfp4s.fuse_mxfp4s_f8)
@@ -7706,7 +7779,15 @@ if __name__ == "__main__":
         text = seg_attention(text)
     SRC_PREP = {n: t for n, t in TENS.items() if t.get("prep") and f'"{n}"' in text}   # safetensors: the small tensors the programs read, converted at load (hf_names/*.json "prep")
     MB_USED = {n: e for n, e in MBLK_PREP.items() if f'"{n}"' in text}   # MTP_BLOCK_PREP: the NextN block's matrices the programs read
-    if SRC_PREP or MB_USED or VHEAD_PREP or PHEAD_MAIN:
+    # choice decode.head.screen (head_screen.py): an F16 GGUF head's greedy argmax through a load-time Q8_0 copy plus an exact
+    # refinement of the rows that can still win; the copy is a new key the main weight policy prepares from the head
+    HSCREEN = None
+    if os.environ.get("HEAD_SCREEN", "0") == "1":
+        _hn = "output.weight" if "output.weight" in TENS else "token_embd.weight"
+        assert src_fmt(_hn) == "f16" and not VHEAD_PREP and not _SC and H % 32 == 0 and H <= 1024 and _LS == 1.0, \
+            "HEAD_SCREEN: an F16 head of hidden <= 1024 without softcap / logit scale"
+        HSCREEN = (_hn, V * H // 32 * 34)
+    if SRC_PREP or MB_USED or VHEAD_PREP or PHEAD_MAIN or HSCREEN:
         import prep_weights
         entries = {t["hf"]: ("bf16e", "f32_" + t["prep"]["op"], int(math.prod(t["shape"]))) for t in SRC_PREP.values()}
         assert all(t["prep"]["src"] == "bf16" for t in SRC_PREP.values()), "prepared tensors are bf16 in the checkpoint"
@@ -7717,13 +7798,17 @@ if __name__ == "__main__":
             _ve, _vs = prep_weights.piece_entries(VHEAD_PREP, _hk, V, V, V, H, HEAD_PIECE_ROWS, _hk + "#v")
             entries.update(_ve)
             HEAD_PIECES.append(("%weights", _hk, _hk + "#v", _vs, VHEAD_PREP, "", V))
+        if HSCREEN:   # the screen's Q8_0 copy: every row of the F16 head, read through an explicit source key
+            import head_screen
+            entries[HSCREEN[0] + head_screen.SCREEN_KEY_SUFFIX] = ("f16", "q8_0", V * H // 32, (V * H * 2, V * H // 32, 0, 0, 0, 0, HSCREEN[0]))
         _lib = prep_weights.library({e[:2] for e in entries.values()}, have=text)   # the converters (their stage programs are roots of the weight policy)
         if "config.decl @llm.prep_blocks" in text and "config.decl @llm.prep_blocks" in _lib:   # the proposal head's converters (spec_kernels) declared the shared configs already
             _lib = _lib.replace("config.decl @llm.prep_blocks : i64\n\nconfig.decl @llm.prep_input : i64\n\n", "", 1)
         text += "\n" + _lib
         open(os.path.join(out_dir, "weights.loom"), "w", newline="\n").write(
             prep_weights.policy(entries, "the safetensors checkpoint's bf16 norms, A_log, dt_bias and conv1d" + (" and the MTP block's matrices" if MB_USED else "")
-                                + (" and the verified head's Q8_0 copy" if VHEAD_PREP else "") + (" and the proposal head's Q4_0 pieces" if PHEAD_MAIN else "")))
+                                + (" and the verified head's Q8_0 copy" if VHEAD_PREP else "") + (" and the proposal head's Q4_0 pieces" if PHEAD_MAIN else "")
+                                + (" and the head screen's Q8_0 copy" if HSCREEN else "")))
     text = hf_rename(text)
     if HEAD_PIECES:   # heads read as several prepared tensors (draft.propose.head_pieces, decode.head.verify): one launch per piece
         _pk = []
@@ -7741,12 +7826,21 @@ if __name__ == "__main__":
     if os.environ.get("GEMM_PRUNE", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice prefill.gemm.prune
         text, _pruned = prune_gemm(text)
         print("pruned unlaunched GEMM kernels:", _pruned)
+    if gemm_cat2_on():   # choice prefill.gemm.cat2 (before m256_order: it orders the combined width)
+        text, _ncat2 = gemm_cat2(text)
+        print("cat2 GEMM pairs:", _ncat2)
     if os.environ.get("GEMM_M256_ORDER", "").strip():   # choice prefill.gemm.m256_order
         text, _ord = gemm_order(text, os.environ["GEMM_M256_ORDER"])
         print("per-width GEMM order copies:", _ord)
     if os.environ.get("GEMM_SHAPE_PROF", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice prefill.gemm.shape_prof
         text, _sp = gemm_shape_prof(text)
         print("per-shape GEMM kernel copies:", _sp)
+    if HSCREEN:   # choice decode.head.screen: every F16 head dispatch over %weights -> screen + threshold + refine
+        text, _nhs = head_screen.rewrite(text, HSCREEN[0], HSCREEN[1])
+        assert _nhs, "HEAD_SCREEN: no head dispatch rewritten"
+        _first = text.index("command.def ")
+        text = text[:_first] + head_screen.kernels(V, H, CHUNKS, NW=int(os.environ.get("HEAD_WAVE_ROWS", "8") or 8)) + "\n" + text[_first:]
+        print("head screen: dispatches", _nhs)
     out =os.path.join(out_dir, "model.loom")
     open(out, "w", newline="\n").write(text)
     print("wrote", out)

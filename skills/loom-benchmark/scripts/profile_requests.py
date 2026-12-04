@@ -4,12 +4,13 @@ so its per-kernel statistics cover exactly this script's requests (plus one tiny
 
 usage: profile_requests.py URL MODEL SCENARIO [--reps K] [--depth D] [--tokens N]
   probe   one tiny request (is the statistics output there at all?)
-  pf2k / pf8k   K fresh-nonce prompts of ~2000 / ~8000 tokens, max_tokens 2 (prefill only)
+  pf1k / pf2k / pf8k / pf16k / pf32k   K fresh-nonce prompts of ~1000 .. ~32000 tokens, max_tokens 2 (prefill only)
   dec     one essay request (short prompt), N (default 400) tokens: a drafted decode, the counters give its verify steps
   dec2k / dec32k   one request after a ~2000 / ~32000-token document, N tokens: long-context decode (the table also holds that
                 one prefill; decode kernels are told apart by family)
   img     K one-image chat requests (the vision gate's 640x480 shapes image, a fresh pixel nonce each), max_tokens 2: the image
                 encoder and the image prefill
+  img_chart / img_photo   the same with the vision gate's 800x500 chart / 1024x768 photo image (image_ttft.py's other cases)
 Prints one JSON line: scenario, requests (prompt/completion tokens, ttft, decode tok/s), draft counter deltas."""
 import argparse
 import json
@@ -22,7 +23,7 @@ from bench_common import doc, server_draft_counters, stream, thinking_extra
 ap = argparse.ArgumentParser()
 ap.add_argument("url")
 ap.add_argument("model")
-ap.add_argument("scenario", choices=["probe", "pf2k", "pf8k", "dec", "dec2k", "dec32k", "img"])
+ap.add_argument("scenario", choices=["probe", "pf1k", "pf2k", "pf8k", "pf16k", "pf32k", "dec", "dec2k", "dec32k", "img", "img_chart", "img_photo", "c4"])
 ap.add_argument("--reps", type=int, default=3)
 ap.add_argument("--tokens", type=int, default=int(os.environ.get("LOOM_PROFILE_TOKENS", "400")))
 ap.add_argument("--literal-decode", action="store_true", default=os.environ.get("LOOM_PROFILE_LITERAL_DECODE") == "1",
@@ -96,14 +97,14 @@ if a.scenario != "probe":
     if a.perf_warmup:
         out["warmup_draft"] = {k: before.get(k, 0) - before_warmup.get(k, 0) for k in before}
     reqs = []
-    if a.scenario in ("pf2k", "pf8k"):
-        n = 2000 if a.scenario == "pf2k" else 8000
+    if a.scenario in ("pf1k", "pf2k", "pf8k", "pf16k", "pf32k"):
+        n = int(a.scenario[2:-1]) * 1000
         for i in range(a.reps):
             reqs.append(go(f"[{nonce} {i}] Summarize this documentation in one sentence.\n\n" + doc(n), 2))
-    elif a.scenario == "img":
+    elif a.scenario.startswith("img"):
         import base64, io, random
         from vision_golden import builtin_images
-        im0, question = builtin_images()["shapes"]
+        im0, question = builtin_images()[a.scenario[4:] or "shapes"]
         for i in range(a.reps):
             im = im0.copy(); im.putpixel((0, 0), (random.randrange(256), random.randrange(256), random.randrange(256)))
             buf = io.BytesIO(); im.save(buf, format="PNG")
@@ -111,6 +112,10 @@ if a.scenario != "probe":
             reqs.append(go([{"type": "image_url", "image_url": {"url": durl}}, {"type": "text", "text": question}], 2))
     elif a.scenario in ("dec2k", "dec32k"):
         reqs.append(go(f"[{nonce}] Write a long, detailed essay discussing this documentation.\n\n" + doc(2000 if a.scenario == "dec2k" else 32000), a.tokens))
+    elif a.scenario == "c4":   # four concurrent decode streams (the c4 row's occupancy: a drafted package's occupancy-gated epochs)
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(4) as ex:
+            reqs += list(ex.map(lambda i: go(f"[{nonce} {i}] {ESSAY}", a.tokens), range(4)))
     else:
         content = ESSAY if a.literal_decode else f"[{nonce}] {ESSAY}"
         out["prompt_mode"] = "literal-perf" if a.literal_decode else "nonce"

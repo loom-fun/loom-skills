@@ -749,6 +749,52 @@ if not (HEAD_Q8 or VHEAD) and 'export("g_head_mv_t4")' in (_pkg_llm_text() or ""
   check.return
 }}
 """)
+if not (HEAD_Q8 or VHEAD) and 'export("g_head_scr_t4")' in (_pkg_llm_text() or ""):
+    # decode.head.screen (head_screen.py): screen over g_prep_f16_q8_0's copy + threshold + exact refine, then g_head_select,
+    # against g_head_mv / g_head_mv_t4 + g_head_select over the same spans: the same tokens (greedy spans read the refined
+    # partials). In the mixed case span 2 is sampled ("full": its logits are the exact rows) and draws the same token; with
+    # every span sampled the logits equal the plain kernel's bit for bit.
+    S = 4
+    QB = cfg["vocab"] * H // 32
+    save("hsc_h", np.random.default_rng(4747).standard_normal((S, H)).astype(np.float32))
+    ht = f"tensor<{S}x{H}xf32>"
+    for case, sampled in (("head_screen", ()), ("head_screen_mixed", (2,)), ("head_screen_full", (0, 1, 2, 3))):
+        for spans in ((1, S) if not sampled else (S,)):
+            hm = np.zeros(4 + 9 * spans, np.int32); hm[0] = spans; hm[1] = cfg["eos_id"]
+            for j in range(spans):
+                b = 4 + 9 * j
+                hm[b + 0], hm[b + 1], hm[b + 3], hm[b + 4], hm[b + 6] = 1, 50 + j, j, j, 1
+                if j in sampled:
+                    hm[b + 2] = np.float32(1.0).view(np.int32); hm[b + 5] = np.float32(1.0).view(np.int32); hm[b + 7] = 40; hm[b + 8] = 7
+            tag = f"{case}_s{spans}"
+            save(tag + "_meta", hm)
+            mt, pt, lt = f"tensor<{hm.size}xi32>", f"tensor<{spans * CH * 2}xi32>", f"tensor<{spans * CH * 128}xf32>"
+            mvk = "g_head_mv" if spans == 1 else "g_head_mv_t4"
+            sck = "g_head_scr" if spans == 1 else "g_head_scr_t4"
+            run = lambda k, sfx, extra, ety: (f"  %p{sfx} = check.generate.fill value(0) : {pt}\n  %l{sfx} = check.generate.fill value(0.0) : {lt}\n"
+                                              f"  %o{sfx} = check.generate.fill value(0) : tensor<{spans}xi32>\n"
+                                              f"  kernel.launch @{k}[%spans](%spans, %t, %meta, %h, %w{extra}, %p{sfx}, %l{sfx}) : [index](index, index, {mt}, {ht}, {hwt}{ety}, {pt}, {lt})\n")
+            sel = lambda sfx: (f"  kernel.launch @g_head_topk[%spans](%spans, %meta, %l{sfx}, %p{sfx}) : [index](index, {mt}, {lt}, {pt})\n" if CH >= 64 else "") + \
+                f"  kernel.launch @g_head_select[%spans](%spans, %meta, %p{sfx}, %l{sfx}, %o{sfx}) : [index](index, {mt}, {pt}, {lt}, tensor<{spans}xi32>)\n"
+            same_row = (f"  check.expect.close actual(%l1) expected(%l0) atol(0.0) rtol(0.0) nan(different) : {lt}\n"
+                        if len(sampled) == spans else "")
+            cases.append(f"""check.case public @{tag} {{
+  %spans = check.literal value({spans}) : index
+  %t = check.literal value({S}) : index
+  %meta = check.file.read.npy path("{tag}_meta.npy") : {mt}
+  %h = check.file.read.npy path("hsc_h.npy") : {ht}
+  %w = check.file.read.npy path("hd_w.npy") : {hwt}
+  %qb = check.literal value({QB}) : index
+  %qo = check.literal value(0) : i64
+  %ws = check.generate.fill value(0) : tensor<{QB * 34}xi8>
+  kernel.launch @g_prep_f16_q8_0[%qb](%qb, %qo, %ws, %w) : [index](index, i64, tensor<{QB * 34}xi8>, {hwt})
+  %thr = check.generate.fill value(0) : tensor<32768xi8>
+""" + run(mvk, "0", "", "") + sel("0") + run(sck, "1", ", %ws", f", tensor<{QB * 34}xi8>") + f"""  kernel.launch @g_head_thr[%spans](%spans, %meta, %p1, %thr) : [index](index, {mt}, {pt}, tensor<32768xi8>)
+  kernel.launch @g_head_ref[%spans](%spans, %t, %meta, %h, %w, %thr, %p1, %l1) : [index](index, index, {mt}, {ht}, {hwt}, tensor<32768xi8>, {pt}, {lt})
+""" + same_row + sel("1") + f"""  check.expect.equal actual(%o1) expected(%o0) : tensor<{spans}xi32>
+  check.return
+}}
+""")
 # 3a''' sampled token selection (loom-skills#1794): g_head_topk's per-slice lists merged by g_head_select must pick the k
 # candidates of the old whole-row scans, (value desc, index asc) with heavy ties and both zero signs, then temperature, top_p
 # and the seeded draw; a greedy span reads its partials, an unselected span writes nothing. A seed whose draw lands near a
@@ -2298,6 +2344,35 @@ if os.environ.get("GEMM_TESTS", "1") == "1":
                                       f"  check.expect.close actual(%y) expected(%e) atol({tol:.3e}) rtol(1.0e-2) nan(different) : tensor<{rows}x{_h}xf32>\n"
                                       f"  check.expect.close actual(%y2) expected(%e2) atol({tol:.3e}) rtol(1.0e-2) nan(different) : tensor<{rows}x{_h}xf32>", 1))
                 assert f"@{_qgk}[" in cases[-1] and "%e2" in cases[-1], tag
+            _c2k = kern.replace("_store_m256", "_store_m256_cat2")
+            _n1 = (n_use // 2) // 128 * 128
+            if (not swiglu and fmt not in SPLIT and kern.endswith("_store_m256") and f'export("{_c2k}")' in (_pkg_llm_text() or "")
+                    and n_use % 128 == 0 and _n1 >= 128):
+                # gen_llm GEMM_CAT2: two projections in one launch: rows [0, n1) of W -> %y (stride n1), rows [n1, n) -> %y2 (stride n - n1)
+                _n2 = n_use - _n1
+                _wr2 = Wr.reshape(n_use, -1)
+                save(tag + "_c2w1", _wr2[:_n1].reshape(-1)); save(tag + "_c2w2", _wr2[_n1:].reshape(-1))
+                save(tag + "_c2y1", yv[:, :_n1].astype(np.float32)); save(tag + "_c2y2", yv[:, _n1:].astype(np.float32))
+                _t1, _t2 = ty(_wr2[:_n1].reshape(-1)), ty(_wr2[_n1:].reshape(-1))
+                cases.append(f"""check.case public @{tag}_cat2 {{
+  %rows = check.literal value({rows}) : index
+  %k = check.literal value({K}) : index
+  %n = check.literal value({n_use}) : index
+  %n1 = check.literal value({_n1}) : index
+  %x = check.file.read.npy path("{tag}_x.npy") : tensor<{rows}x{K}xf16>
+  %s = check.file.read.npy path("{tag}_s.npy") : tensor<{rows}x2xf32>
+  %w = check.file.read.npy path("{tag}_c2w1.npy") : {_t1}
+  %w2 = check.file.read.npy path("{tag}_c2w2.npy") : {_t2}
+  %e = check.file.read.npy path("{tag}_c2y1.npy") : tensor<{rows}x{_n1}xf32>
+  %e2 = check.file.read.npy path("{tag}_c2y2.npy") : tensor<{rows}x{_n2}xf32>
+  %y = check.generate.fill value(7.0) : tensor<{rows}x{_n1}xf32>
+  %y2 = check.generate.fill value(7.0) : tensor<{rows}x{_n2}xf32>
+  kernel.launch @{_c2k}[%rows, %n](%rows, %k, %n, %x, %s, %w, %y, %w2, %y2, %n1) : [index, index](index, index, index, tensor<{rows}x{K}xf16>, tensor<{rows}x2xf32>, {_t1}, tensor<{rows}x{_n1}xf32>, {_t2}, tensor<{rows}x{_n2}xf32>, index)
+  check.expect.close actual(%y) expected(%e) atol({tol:.3e}) rtol(1.0e-2) nan(different) : tensor<{rows}x{_n1}xf32>
+  check.expect.close actual(%y2) expected(%e2) atol({tol:.3e}) rtol(1.0e-2) nan(different) : tensor<{rows}x{_n2}xf32>
+  check.return
+}}
+""")
             _f16o11 = swiglu and kern.endswith("_m256") and os.environ.get("GEMM_M256_F16O", "0").lower() not in ("", "0", "false", "no", "off")
             for _f16o_k in ([f"{kern}_f16o_rdna4"] if swiglu and _f16o_on(cfg) else []) + ([f"{kern}_f16o"] if _f16o11 else []):
                     # the gfx12 f16-output swiglu twin (f16o_fuse.py's group): f16 result, scales_out = (1, 1) per live row and (0, 0) per dead
@@ -2712,9 +2787,9 @@ def _phead_params():
 
 
 # a Q6_K head (GGUF) or a BF16 head (safetensors, prep_weights "bf16r"); the package's llm.loom says whether the copy exists
-_PH = _phead_params() if ((HEAD_Q8 and HEAD_FMT == "q6_k" and H % 256 == 0 or ACT_Q8 and HEAD_FMT == "bf16" and H % 32 == 0)
+_PH = _phead_params() if ((HEAD_Q8 and HEAD_FMT == "q6_k" and H % 256 == 0 or ACT_Q8 and HEAD_FMT in ("bf16", "f16") and H % 32 == 0)
                           and (cfg.get("mtp") or cfg.get("drafter"))) else None
-PSRC = "bf16r" if HEAD_FMT == "bf16" else "q6_k"
+PSRC = {"bf16": "bf16r", "f16": "f16r"}.get(HEAD_FMT, "q6_k")   # f16r: an F16 GGUF head's rows (the DSpark proposals)
 if _PH:
     split_rows, shift, SAME = _PH                        # SAME: the copy keeps the Q6_K rows (PROPOSE_HEAD=q6_k), else Q4_0
     PSUF = "_pq6" if SAME else "_p40"
@@ -2746,7 +2821,7 @@ if _PH:
     unit = 256 if SAME else 32
     mt, ht, w4t = f"tensor<{hm.size}xi32>", f"tensor<{S}x{H}xf32>", f"tensor<{nb * (210 if SAME else 18)}xi8>"
     tol = (2.0e-3 if SAME else 3.0e-2) * float(np.abs(lp).max())
-    skip_blocks = base_tok * H * 2 if PSRC == "bf16r" else (base_tok - split_rows) * H // unit   # bf16r: the tail range's byte origin in the one buffer
+    skip_blocks = base_tok * H * 2 if PSRC in ("bf16r", "f16r") else (base_tok - split_rows) * H // unit   # bf16r / f16r: the tail range's byte origin in the one buffer
     def prl(k, tag):
         return (f"  %p{tag} = check.generate.fill value(0) : tensor<{S * CHp * 2}xi32>\n  %l{tag} = check.generate.fill value(0.0) : tensor<{S * CHP}xf32>\n"
                 f"  kernel.launch @{k}[%spans](%spans, %t, %meta, %hq, %w4, %p{tag}, %l{tag}) : [index](index, index, {mt}, tensor<{S}x{2 * H}xi8>, {w4t}, tensor<{S * CHp * 2}xi32>, tensor<{S * CHP}xf32>)\n")
@@ -3094,7 +3169,9 @@ def dspark_markov_case():
     vocabulary: 3 block slots (2 live), depth 3, random head logits and random Markov matrices in the format the
     proposals read (Q8_0 after the load-time preparation, else as stored). Step j of block b proposes
     argmax_v logits[b*depth+j][v] + w2[v] . w1[prev] (+ bias), prev = the anchor, then the previous draft; the dead slot's
-    proposals keep the sentinel. Winners are kept clear of near-ties (an exact id comparison)."""
+    proposals keep the sentinel. Winners are kept clear of near-ties (an exact id comparison). With a reduced proposal
+    vocabulary (PROPOSE_HEAD_ROWS: the package's g_head_select_p split / shift, _PH) the logits are over the copy's rows and
+    row r scores token r (r < split) or r + shift."""
     dg = (cfg.get("drafter") or {}).get("gguf")
     if (cfg.get("drafter") or {}).get("kind") not in ("dflash", None) or not dg or not os.path.exists(dg):
         return
@@ -3127,6 +3204,12 @@ def dspark_markov_case():
     w2r, w2 = mat(DTm["markov_w2.weight"]["type"])
     bias = (rng.standard_normal(Vv) * 0.5).astype(np.float32) if F["markov"]["bias"] else None
     logits = (rng.standard_normal((row_cap, CHm * 128)) * 2.0).astype(np.float32)
+    rowtok = np.arange(Vv)
+    if _PH:   # the reduced rows: [0, split) + the added tokens [split + shift, V)
+        rowtok = np.concatenate([np.arange(_PH[0]), np.arange(_PH[0] + _PH[1], Vv)])
+        CHm = (len(rowtok) + 127) // 128
+        logits = np.ascontiguousarray(logits[:, :CHm * 128])   # the same draws: later cases keep their inputs
+    RVm = len(rowtok)
     dids = rng.integers(0, Vv, blocks * bs).astype(np.int32)
     draft = np.zeros(4 + 9 * blocks, np.int32); draft[0] = live
     prop = np.full(row_cap, -7, np.int32)
@@ -3134,11 +3217,11 @@ def dspark_markov_case():
         prev = int(dids[b * bs])
         for j in range(depth):
             r = b * depth + j
-            s = logits[r, :Vv].astype(np.float64) + w2 @ w1[prev] + (bias.astype(np.float64) if bias is not None else 0)
+            s = logits[r, :RVm].astype(np.float64) + w2[rowtok] @ w1[prev] + (bias[rowtok].astype(np.float64) if bias is not None else 0)
             win = int(np.argmax(s)); second = np.partition(s, -2)[-2]
             if s[win] - second < 0.05:   # keep the winner clear of float reassociation
                 logits[r, win] += np.float32(0.1)
-            prop[r] = win; prev = win
+            prop[r] = rowtok[win]; prev = int(rowtok[win])
     tag = "dsp_markov"
     for nm, a in [("logits", logits), ("dids", dids), ("draft", draft), ("w1", w1r), ("w2", w2r), ("prop", prop)] + ([("bias", bias)] if bias is not None else []):
         save(f"{tag}_{nm}", a)
@@ -4353,7 +4436,7 @@ if True:   # coverage: a case for every kernel the package launches
   check.return
 }}
 """)
-    for _abk in [k for k in ("g_gemm_ab_f32w", "g_gemm_ab_q8_0w") if f'export("{k}")' in (_pkg_llm_text() or "")]:   # launched through a dual-target template (pkg_launched does not see those)
+    for _abk in [k for k in ("g_gemm_ab_f32w", "g_gemm_ab_q8_0w", "g_gemm_ab_f16w") if f'export("{k}")' in (_pkg_llm_text() or "")]:   # launched through a dual-target template (pkg_launched does not see those)
         # g_gemm_ab_f32w (gen_gdn_ab, GDN_AB_WMMA): the GDN alpha / beta projections of a GEMM epoch as one WMMA GEMM over the f16 norm row + its
         # row scales (%h16, %s_h), F32 weights rounded to F16 while staging; a dead row (scale 0) gives zeros. Real layer weights, 128 rows (2 tiles).
         from gen_gdn import gdn_geometry as _gg

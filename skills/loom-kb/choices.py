@@ -277,6 +277,12 @@ CHOICE("decode.head.wave_rows", "int", 0, "HEAD_WAVE_ROWS", kernels=["g_head_mv*
            "(gen_llm.head_wave_body; same row arithmetic, argmax ties to the lower row as before); 0: one wave loops over the chunk.")
 CHOICE("decode.head.wave_rows_u", "int", 4, "HEAD_WAVE_U", kernels=["g_head_mv*"], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="minicpmv47-opt",
        doc="row loads each wave of decode.head.wave_rows keeps in flight.")
+CHOICE("decode.head.screen", "bool", False, "HEAD_SCREEN", kernels=["g_head_scr*", "g_head_thr", "g_head_ref", "g_prep_f16_q8_0"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="minicpmv47-r2-decode",
+       doc="F16 GGUF head (hidden <= 1024): greedy spans take the argmax through a load-time Q8_0 copy of the head (an approximation "
+           "and a rigorous error bound per row) and recompute exactly, from the F16 rows, only the rows whose upper bound reaches the "
+           "largest lower bound (starter/head_screen.py): the same token as the F16 head, about half the head bytes per step. "
+           "Sampled, penalized and logit-export spans read every F16 row as before. +0.27 GB resident for a 248k x 1024 head.")
 CHOICE("decode.mv.adapt", "bool", True, "MV_ADAPT", doc="Halve R while a matvec grid is under-filled (False: R=16).", **_MV)
 CHOICE("decode.mv.cat", "bool", False, "MV_CAT", from_pr="minicpmv47-opt",
        doc="A layer's 1-token and 2..63-token matvec launches with the same kernel and input (GDN in_proj qkv | z | alpha | beta, "
@@ -319,9 +325,22 @@ CHOICE("decode.mv.pair_proj", "str", "qg", "PAIR_PROJ", kernels=["g_mv*_pair"], 
 # ======================================================================================================================
 _PG = dict(kernels=["g_gemm_*"], rows=ROWS_PREFILL)
 CHOICE("prefill.gemm.m256", "bool", True, "GEMM_M256", doc="256-row GEMM kernels (_m256) beside the 64/128-row ones.", **_PG)
+CHOICE("prefill.gemm.m128_min_rows", "int", 128, "GEMM_M128_MIN", from_pr="minicpmv47-r2-vision",
+       doc="Fewest epoch rows that take the 128- / 256-row GEMM tiles (below: the 64-row kernel). A short epoch (an image prompt "
+           "of ~250 tokens in a 256-row epoch) on 128 x 128 or 256 x 128 tiles gives a 1024-wide projection 8-16 workgroups on 40 CUs.", **_PG)
+CHOICE("prefill.gemm.m256_min_rows", "int", 256, "GEMM_M256_MIN", from_pr="minicpmv47-r2-vision",
+       doc="Fewest epoch rows that take the 256-row GEMM tiles (whole 256-row epochs; below: 128-row tiles). See prefill.gemm.m128_min_rows.", **_PG)
 CHOICE("prefill.gemm.m256_f16o", "bool", False, "GEMM_M256_F16O", kernels=["g_gemm_*swiglu_m256*"], rows=ROWS_PREFILL,
        from_pr="q38pf-gemm", doc="The 256-row swiglu GEMM stores its result as f16 with scales (1, 1) / (0, 0) per live / dead row "
        "(gen_gemm.f16out_m256, f16o_fuse.fuse_gfx11): no f32 round trip and no row-scale pass of the FFN activation.")
+CHOICE("prefill.gemm.m256_f16o_mm", "bool", False, "GEMM_M256_F16O_MM", kernels=["g_gemm_*swiglu_m256*"], rows=ROWS_PREFILL,
+       from_pr="minicpmv47-r2-prefill", devices=["rdna3"], doc="With prefill.gemm.m256_f16o: also fuse a row scale of the FFN activation that runs "
+       "under `scf.if %mm` with no else branch (F16 weights: the GEMM leaves run from the mixed-epoch threshold); without it the 1B F16 "
+       "node's @llm_advance kept the f32 swiglu output and its row-scale pass in every layer although m256_f16o was set.")
+CHOICE("prefill.gemm.cat2", "bool", False, "GEMM_CAT2", kernels=["g_gemm_*_store_m256*"], rows=ROWS_PREFILL, from_pr="minicpmv47-r2-prefill",
+       doc="Whole 256-row epochs: two consecutive 256-row store GEMMs of the same activations (GDN qkv | z, attention k | v) run as one "
+       "launch of `<K>_cat2` (gen_llm.gemm_cat2, gen_gemm.cat2): output tiles below the first width read and store the first projection, "
+       "the others the second. The 128/64-row leaves and the matvecs are unchanged; prefill.gemm.m256_order sees the combined width.")
 CHOICE("prefill.gemm.m256_g32", "bool", False, "GEMM_M256_G32", from_pr="q38pf-gemm", devices=["rdna3"],
        doc="gfx11 m256 GEMM (the gfx12 twin keeps the default dequant): each thread dequantizes its 32 weights of one K-quant group in one piece (q4_k; q6_k with GEMM_M256_G32_FMTS).", **_PG)
 CHOICE("prefill.gemm.m256_g32_fmts", "str", "q4_k", "GEMM_M256_G32_FMTS", from_pr="q38pf-gemm", devices=["rdna3"], doc="formats prefill.gemm.m256_g32 applies to.", **_PG)
@@ -636,9 +655,10 @@ CHOICE("prefill.fuse.resid_epi", "bool", False, "RESID_EPI", from_pr="q38pf-fuse
        "epilogue (g_gemm_<fmt>_acc_m256) and the next norm reads x only (g_add_norm_rs_live[_noh]_lv); gen_llm.resid_epi.")
 CHOICE("prefill.gemm.acc_batch", "int", 16, "GEMM_ACC_BATCH", from_pr="q38pf-fuse2", kernels=["g_gemm_*_acc_m256"], rows=ROWS_PREFILL,
        doc="acc m256 epilogue: fragments whose old values are loaded before the batch's stores (0: per-fragment load/add/store, one DRAM round trip each).")
-CHOICE("prefill.gdn.ab_wmma", "bool", False, "GDN_AB_WMMA", from_pr="q38pf-fuse2", devices=["rdna3"], kernels=["g_gemm_ab_f32w", "g_mv_f32_*"], rows=ROWS_PREFILL,
-       doc="GEMM epochs: the F32 GDN alpha / beta projections as one WMMA GEMM on %h16 + %s_h (weights rounded to f16 while staging; gen_gdn_ab.py) "
-       "instead of two 4-token f32 matvecs.")
+CHOICE("prefill.gdn.ab_wmma", "bool", False, "GDN_AB_WMMA", from_pr="q38pf-fuse2", devices=["rdna3"], kernels=["g_gemm_ab_f32w", "g_gemm_ab_f16w", "g_mv_f32_*", "g_mv_f16_*"],
+       rows=ROWS_PREFILL, doc="GEMM epochs: the F32 GDN alpha / beta projections as one WMMA GEMM on %h16 + %s_h (weights rounded to f16 while "
+       "staging; gen_gdn_ab.py) instead of two 4-token f32 matvecs. F16 alpha / beta (F16 GGUFs): g_gemm_ab_f16w stages them as stored, with "
+       "one staging slot when 2 HV <= 64.")
 CHOICE("prefill.gdn.o16", "bool", False, "GDN_O16", from_pr="q38pf-fuse2", devices=["rdna3"], kernels=["g_gdn_chunk_o16", "g_gdn_norm_gate_s_o16", "g_row_scale*"],
        rows=ROWS_PREFILL, doc="GEMM epochs (with the gated chunk kernel): the GDN output written as f16 with unit row scales by its producers; "
        "no g_row_scale_f16_live pass (gen_llm.gdn_o16).")
@@ -889,6 +909,16 @@ CHOICE("draft.warm.ctx_skip", "bool", False, "DRAFT_WARM_CTX_SKIP", kernels=[], 
        doc="With a context gate (ctx_max): an epoch whose spans all start at or past ctx_max runs no drafter catch-up (warm) stage "
            "(draft/build_draft.py WARM_SKIP). Those positions are never drafted from again, so acceptance and output are unchanged; the "
            "gated long-context decode epoch and prefill chunks past ctx_max lose one stage execution. Control glue only (control.loom).")
+CHOICE("draft.tune.pin", "str", None, "DRAFT_TUNE_PIN", kernels=[], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="minicpmv47-r2-int",
+       doc="The drafting config the port's draft tuner ships, \"kind:depth[:ctx_max]\" (draft/tune.py drafter_pin): the tuner measures and "
+           "checks (exact, concurrency) only that candidate, built with that context gate, instead of ranking every method and depth on "
+           "one sample per row. For a model whose candidates tie within the tuner's noise and whose config was settled by an ABBA A/B. "
+           "None: the tuner chooses.")
+CHOICE("draft.gate.occ_depth", "int", 0, "SPEC_OCC_DEPTH", kernels=["g_dfl_prepare", "g_dfl_publish"], rows=ROWS_STREAMS,
+       from_pr="minicpmv47-r2-decode",
+       doc="With the occupancy gate: an epoch it would cut to the anchors verifies this many drafts per span instead (the packing shape "
+           "of s spans x (D + 1) tokens; anchors only when that shape is missing or past ctx_max). The proposals publish only the first "
+           "length - 1 drafts of each block (draft/build_draft.py GATE2_TABLE, gen_dflash.py g_dfl_publish). 0: anchors only.")
 CHOICE("draft.propose.head", "str", "q4_0", "PROPOSE_HEAD", doc="q4_0: the proposals' head pass reads a load-time Q4_0 copy of the "
        "target's head (off: the head itself; q6_k: with PROPOSE_HEAD_ROWS the subset's rows stay Q6_K).", **_SP)
 CHOICE("draft.propose.head_rows", "int", 0, "PROPOSE_HEAD_ROWS", kernels=["g_prep_*", "g_head_mv*_p40", "g_head_select_p"], rows=ROWS_DECODE + ROWS_STREAMS,
@@ -948,6 +978,24 @@ CHOICE("vision.scale_reuse", "bool", False, "VISION_SCALE_REUSE", **_VK,
 CHOICE("vision.attn.wmma", "bool", False, "VISION_ATTN_WMMA", **_VK,
        doc="Encoder attention on WMMA (attention_seg_wmma): granite4_vision tiles 3.1 -> 1.2 ms per layer; full-image layers of "
            "the other families (non-windowed).")
+_VF = dict(_VK, from_pr="minicpmv47-r2-vision")
+CHOICE("vision.fuse", "bool", False, "VISION_FUSE", **_VF,
+       doc="minicpmv4_7 encoder: LayerNorm straight into the row-scaled GEMM operand (v_norm_ln_scale), the bias / GELU / residual "
+           "add in the GEMM epilogue (v_gemm_*_bias*), the FFN padded to a 128 multiple with zero columns, 8-wide row scales.")
+CHOICE("vision.attn.kb", "int", 32, "VISION_ATTN_KB", **_VF,
+       doc="With vision.fuse and vision.attn.wmma: keys per block of the minicpmv4_7 tile attention (mcv_attention_wmma KB).")
+CHOICE("vision.gemm.m128", "bool", False, "VISION_GEMM_M128", **_VF,
+       doc="With vision.fuse: the T-row encoder GEMMs (layers before the merger, the merger's q/k/v/o) on 128 x 128 tiles.")
+_VB = dict(_VK, from_pr="minicpmv47-r3-vision")
+CHOICE("vision.bf16", "bool", False, "VISION_BF16", **_VB,
+       doc="With vision.fuse (minicpmv4_7, BF16 projector weights, tanh GELU): the SigLIP layers on BF16 activations into BF16 WMMA "
+           "(gen_vbf16): LayerNorm into BF16 rows, one q|k|v GEMM into f16 rows (q scaled), a flash attention (transposed form, "
+           "softmax in registers) into BF16 rows, GELU output in BF16; no row-scale pass, no weight conversion. 7 launches per layer.")
+CHOICE("vision.bf16.bm", "str", "256,128,128,64", "VISION_BF16_BM", **_VB,
+       doc="With vision.bf16: GEMM rows per tile 'T wide, T narrow, T1 wide, T1 narrow' (narrow: the 1152-wide out/down outputs; "
+           "T1: the layers after the merger, rows padded to 128).")
+CHOICE("vision.bf16.fa", "str", "128,64,64,32", "VISION_BF16_FA", **_VB,
+       doc="With vision.bf16: the flash attention's queries per workgroup and keys per block, 'QW,KB' for the T rows then the T1 rows.")
 
 _AS = dict(kernels=["g_as_head*"], rows=ROWS_DECODE, from_pr="exp-e2b-opt")
 CHOICE("draft.assist.head_argmax", "bool", False, "ASSIST_HEAD_ARGMAX", **_AS,

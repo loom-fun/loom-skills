@@ -16,6 +16,17 @@ untied F16 head of 248094 rows = 0.51 GB of the 1.5 GB a decode step reads; visi
 - **256-row GEMM order per output width** (`prefill.gemm.m256_order`): the wide projections (qkv 6144, gate+up 3584, q+gate 4096,
   z 2048) in groups of 3 output tiles walking every row tile; the 1024/512-wide ones keep output tiles fastest (groups of 3 cost
   them ~10 % at the 4096 chunk). Prefill +2..9 % at 4096, +7..13 % at 2048; gate+up 29.8 -> 35.9 TFLOP/s.
+- **Prefill round 2** (one rule pair, hrx-loom 0.3.0, run 47368997839: prefill 1k/2k/8k/16k/32k +10.7/+10.9/+9.9/+9.2/+6.6 %):
+  - `prefill.gemm.m256_f16o_mm`: the f16-output swiglu fusion had silently not applied here (F16 row scale under `scf.if %mm` with no
+    else branch), so every layer kept the f32 FFN activation and its row-scale pass.
+  - `prefill.last_layer_rows`: the last layer computes only the span-output rows (the DSpark taps sit before it).
+  - GDN chunk option `xpf` (`hybrid.gdn.chunk11_opt` kbo,xpf): 16 head workgroups make the chunk kernel latency-bound; the next chunk's
+    qkv rows in flight cut it 11 %. CN 32 loses ~6 % (no occupancy to win back with 16 heads); the fa/fb split (`prefill.gdn.fused11`) loses.
+  - `prefill.gdn.ab_wmma` with F16 alpha/beta (`g_gemm_ab_f16w`, one staging slot for 32 stacked rows).
+  - `prefill.gemm.cat2`: GDN qkv|z and attention k|v as one 256-row launch each (8192 wide: `m256_order` 8192:s3).
+  - Still short at 1k/2k (13.5k / 15.6k vs the 19.1k / 18.65k achievable targets; 8k/16k/32k meet theirs): the 1k epoch has 5 row
+    tiles per GEMM (GEMMs 42.9 vs 36.6 us/token at 16k), the GDN chunk is ~10 us/token at every length, and ~8 ms per request is head,
+    sampling and dispatch outside the kernels.
 - **Wave-row head** (`decode.head.wave_rows` 8, `_u` 2): 8 waves per 128-row chunk read the head at 230 GB/s (was 188).
 - **Decode attention 8 keys per block** (`decode.attn.unroll`): decode_32k +3.4 %.
 - **Decode lane** (one rule, run 47303967263: decode +3.7 %, decode_2k +0.9 %, decode_32k +6.2 %, c4 +1.5 %):

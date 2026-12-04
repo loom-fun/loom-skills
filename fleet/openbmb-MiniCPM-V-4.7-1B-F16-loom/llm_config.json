@@ -130,137 +130,49 @@
    {
     "kind": "none",
     "depth": 0,
-    "decode_tps": 124.94,
+    "decode_tps": 149.71,
     "rows": {
-     "work0": 129.13,
-     "work1": 129.38,
-     "work2": 131.52,
-     "work3": 129.48,
-     "work4": 129.24,
-     "long": 105.45,
-     "streams4": 447.16
-    },
-    "seconds": 29,
-    "baseline": "no-draft package",
-    "margin_llama": 1.272
-   },
-   {
-    "kind": "dflash",
-    "depth": 1,
-    "decode_tps": 138.43,
-    "rows": {
-     "work0": 156.79,
-     "work1": 178.5,
-     "work2": 198.89,
-     "work3": 194.79,
-     "work4": 195.18,
-     "long": 62.2,
-     "streams4": 466.86
-    },
-    "seconds": 28,
-    "margin_llama": 0.75,
-    "acceptance": 0.792,
-    "margin": 0.75
-   },
-   {
-    "kind": "dflash",
-    "depth": 2,
-    "decode_tps": 163.72,
-    "rows": {
-     "work0": 171.4,
-     "work1": 215.38,
-     "work2": 260.72,
-     "work3": 265.52,
-     "work4": 261.84,
-     "long": 67.8,
-     "streams4": 466.66
+     "work0": 155.56,
+     "work1": 156.43,
+     "work2": 159.54,
+     "work3": 156.6,
+     "work4": 156.52,
+     "long": 121.75,
+     "streams4": 524.49
     },
     "seconds": 27,
-    "margin_llama": 0.818,
-    "acceptance": 0.676,
-    "margin": 0.818
-   },
-   {
-    "kind": "dflash",
-    "depth": 3,
-    "decode_tps": 147.46,
-    "rows": {
-     "work0": 165.0,
-     "work1": 203.31,
-     "work2": 206.23,
-     "work3": 313.6,
-     "work4": 284.54,
-     "long": 55.07,
-     "streams4": 446.69
-    },
-    "seconds": 28,
-    "margin_llama": 0.664,
-    "acceptance": 0.508,
-    "margin": 0.664
-   },
-   {
-    "kind": "dflash",
-    "depth": 5,
-    "decode_tps": 138.05,
-    "rows": {
-     "work0": 143.06,
-     "work1": 191.4,
-     "work2": 209.27,
-     "work3": 348.32,
-     "work4": 293.04,
-     "long": 49.54,
-     "streams4": 449.48
-    },
-    "seconds": 28,
-    "margin_llama": 0.598,
-    "acceptance": 0.366,
-    "margin": 0.598
-   },
-   {
-    "kind": "dflash",
-    "depth": 7,
-    "decode_tps": 141.21,
-    "rows": {
-     "work0": 143.91,
-     "work1": 204.28,
-     "work2": 274.11,
-     "work3": 393.72,
-     "work4": 322.88,
-     "long": 46.82,
-     "streams4": 466.42
-    },
-    "seconds": 28,
-    "margin_llama": 0.565,
-    "acceptance": 0.302,
-    "margin": 0.565
+    "baseline": "no-draft package",
+    "margin_llama": 2.026
    },
    {
     "kind": "dflash",
     "depth": 2,
     "ctx_max": 3500,
-    "decode_tps": 194.01,
+    "decode_tps": 226.03,
     "rows": {
-     "work0": 172.33,
-     "work1": 216.94,
-     "work2": 262.2,
-     "work3": 267.53,
-     "work4": 263.29,
-     "long": 109.11,
-     "streams4": 470.31
+     "work0": 206.1,
+     "work1": 259.11,
+     "work2": 312.87,
+     "work3": 319.58,
+     "work4": 314.14,
+     "long": 120.11,
+     "streams4": 514.12
     },
     "seconds": 26,
-    "margin": 1.316,
-    "margin_llama": 1.316,
-    "geomean": 1.623,
+    "pinned": "draft.tune.pin",
+    "margin_llama": 1.986,
+    "acceptance": 0.677,
+    "margin": 1.986,
+    "geomean": 3.347,
     "checked": "ok (exact, concurrent)"
    }
   ]
  },
  "sdk": {
-  "hrx_loom": "0.2.0",
+  "hrx_loom": "0.3.0",
   "source": "pypi",
-  "wheel_sha256": "5148f9e3a264af400ec4bae38bd7b06bf551d28cc33b7a61d67f7bcefa590438",
-  "hrx_system_sha": "0cd370f2baaa0cfef47cc23007f1a109906f8a52"
+  "wheel_sha256": "6252bb0df262351175bdb2c4aaca22ffa63d80d791659aa4d2fa5c92a0af426f",
+  "hrx_system_sha": "e2c41a720363911c04606ce0f4417e2d55630352"
  },
  "sampling_options": [
   "temperature",
@@ -272,20 +184,24 @@
   "frequency_penalty",
   "repeat_penalty"
  ],
+ "prefill_capacity": 4096,
+ "slug": "openbmb-MiniCPM-V-4.7-1B-F16-loom",
  "reference": {
   "repo": "loom-fun/openbmb-MiniCPM-V-4.7-1B-F16-loom",
-  "revision": "5cf3e76b07a18f9045c30351a4b3f7fc1085c705",
+  "revision": "5f4e8ff65ee5a869e69b56d6cb303036216d2d47",
   "category": "A",
-  "score": 175.0,
+  "score": 182.0,
   "reasons": [
    "same architecture (qwen35)",
    "same family (hf-v47)",
    "recurrent hybrid layers",
    "tool-call format qwen_xml",
+   "vision tower (minicpmv4_7)",
+   "drafter type dflash",
    "head_dim 256"
   ],
   "generator": {
-   "skills_commit": "91783417a73b9ce58c040f0ac108bef7e1225369",
+   "skills_commit": "090e570f67a3afd136cf4796f49d801768ae4acf",
    "kit": null,
    "hrx_loom": "0.2.0"
   },
@@ -293,18 +209,146 @@
   "taken": [
    "resolved",
    "sdk",
-   "sampling_options"
+   "sampling_options",
+   "prefill_capacity",
+   "slug"
   ],
   "differs": [],
   "prior": {
    "drafter": {
-    "kind": "none",
-    "depth": 0,
-    "tuned": []
+    "kind": "dflash",
+    "depth": 2,
+    "tuned": [
+     {
+      "kind": "none",
+      "depth": 0,
+      "decode_tps": 124.94,
+      "rows": {
+       "work0": 129.13,
+       "work1": 129.38,
+       "work2": 131.52,
+       "work3": 129.48,
+       "work4": 129.24,
+       "long": 105.45,
+       "streams4": 447.16
+      },
+      "seconds": 29,
+      "baseline": "no-draft package",
+      "margin_llama": 1.272
+     },
+     {
+      "kind": "dflash",
+      "depth": 1,
+      "decode_tps": 138.43,
+      "rows": {
+       "work0": 156.79,
+       "work1": 178.5,
+       "work2": 198.89,
+       "work3": 194.79,
+       "work4": 195.18,
+       "long": 62.2,
+       "streams4": 466.86
+      },
+      "seconds": 28,
+      "margin_llama": 0.75,
+      "acceptance": 0.792,
+      "margin": 0.75
+     },
+     {
+      "kind": "dflash",
+      "depth": 2,
+      "decode_tps": 163.72,
+      "rows": {
+       "work0": 171.4,
+       "work1": 215.38,
+       "work2": 260.72,
+       "work3": 265.52,
+       "work4": 261.84,
+       "long": 67.8,
+       "streams4": 466.66
+      },
+      "seconds": 27,
+      "margin_llama": 0.818,
+      "acceptance": 0.676,
+      "margin": 0.818
+     },
+     {
+      "kind": "dflash",
+      "depth": 3,
+      "decode_tps": 147.46,
+      "rows": {
+       "work0": 165.0,
+       "work1": 203.31,
+       "work2": 206.23,
+       "work3": 313.6,
+       "work4": 284.54,
+       "long": 55.07,
+       "streams4": 446.69
+      },
+      "seconds": 28,
+      "margin_llama": 0.664,
+      "acceptance": 0.508,
+      "margin": 0.664
+     },
+     {
+      "kind": "dflash",
+      "depth": 5,
+      "decode_tps": 138.05,
+      "rows": {
+       "work0": 143.06,
+       "work1": 191.4,
+       "work2": 209.27,
+       "work3": 348.32,
+       "work4": 293.04,
+       "long": 49.54,
+       "streams4": 449.48
+      },
+      "seconds": 28,
+      "margin_llama": 0.598,
+      "acceptance": 0.366,
+      "margin": 0.598
+     },
+     {
+      "kind": "dflash",
+      "depth": 7,
+      "decode_tps": 141.21,
+      "rows": {
+       "work0": 143.91,
+       "work1": 204.28,
+       "work2": 274.11,
+       "work3": 393.72,
+       "work4": 322.88,
+       "long": 46.82,
+       "streams4": 466.42
+      },
+      "seconds": 28,
+      "margin_llama": 0.565,
+      "acceptance": 0.302,
+      "margin": 0.565
+     },
+     {
+      "kind": "dflash",
+      "depth": 2,
+      "ctx_max": 3500,
+      "decode_tps": 194.01,
+      "rows": {
+       "work0": 172.33,
+       "work1": 216.94,
+       "work2": 262.2,
+       "work3": 267.53,
+       "work4": 263.29,
+       "long": 109.11,
+       "streams4": 470.31
+      },
+      "seconds": 26,
+      "margin": 1.316,
+      "margin_llama": 1.316,
+      "geomean": 1.623,
+      "checked": "ok (exact, concurrent)"
+     }
+    ]
    }
   }
  },
- "prefill_capacity": 4096,
- "slug": "openbmb-MiniCPM-V-4.7-1B-F16-loom",
  "model_id": "openbmb/MiniCPM-V-4.7-1B"
 }
