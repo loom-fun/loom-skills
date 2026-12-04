@@ -54,7 +54,7 @@ def root_sources(cfg, draft):
     DFlash: propose = [embedding, (head), drafter, drafter context projections]; warm = [fc + norm, context]."""
     head = [] if cfg.get("tied_embeddings") else ["model"]
     if draft["kind"] == "mtp":
-        wsrc = ["model"] * (1 + 6 + (2 if cfg.get("qk_norm") else 0))
+        wsrc = ["model"] * (1 + 6 + (3 if cfg.get("hc") else 0) + (2 if cfg.get("qk_norm") else 0))   # gen_draft.warm_root_count
         if draft.get("head_policy") or draft.get("phead") == "main":   # PROPOSE_HEAD_ROWS: propose = [embedding, NextN block, the head's Q4_0 copy]; no head root
             return ["model", "model", "phead"], wsrc
         return ["model"] + head + ["model"], wsrc
