@@ -363,7 +363,7 @@ if [ -n "$vmm" ] && [ -z "$family" ]; then   # vision kernels (the starter's enc
   # the encoder test plans the package's encoder: its resolved vision choices (facet/vision scope rules) as the generator saw them
   venv_env=$("$T" -c "import json; print(' '.join(f'{k}={v}' for k, v in (json.load(open('pkg/llm_config.json')).get('resolved') or {}).get('env', {}).items() if k.startswith('VISION_')))")
   env $venv_env VENV=$venv "$K/vision/tests/run_tests.sh" "$vmm" $hw > vtest.log 2>&1; rc=$?; grep -c "^PASS" vtest.log | sed 's/^/vision kernel tests passed: /'; tail -1 vtest.log
-  [ $rc = 0 ] || { echo "STOP: vision tests failed (vtest.log); see the loom-kb vision node (kb.py route --facets vision)"; exit 5; }
+  [ $rc = 0 ] || { echo "STOP: vision tests failed (vtest.log); see the loom-kb vision node (`kb.py route --facets vision`)"; exit 5; }
 fi
 
 step "6/6 smoke test"
