@@ -2,7 +2,7 @@
  "_comment": "Experiment (do not merge), qwen4-35b-support iterate: Qwen4-35B-A3B rebuilt by the qwen4exp generator from this branch (card config + arch qwen4exp) vs the published loom-fun card on the same runner.",
  "memory_bytes": 72000000000,
  "llama_spec": "matched",
- "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom",
+ "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@cfafebd723d7bfcd0aca1c7db3b11dab3964f631",
  "kit": null,
  "llamacpp": "b1397",
  "llamacpp_vulkan": "b12973",
@@ -10,14 +10,16 @@
   {
    "runner": "strix",
    "name": "support-iterate-strix",
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom",
+   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@cfafebd723d7bfcd0aca1c7db3b11dab3964f631",
    "kit": null,
    "llamacpp": "b1397",
    "llamacpp_vulkan": "b12973",
    "memory_bytes": 72000000000,
+   "sdk": "0.3.0",
    "variants": [
     {
-     "name": "card"
+     "name": "card",
+     "sdk": "0.3.0"
     },
     {
      "name": "q8",
@@ -53,7 +55,7 @@
   {
    "runner": "r9700",
    "name": "support-iterate-r9700",
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom",
+   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@cfafebd723d7bfcd0aca1c7db3b11dab3964f631",
    "kit": null,
    "llamacpp": "b1397",
    "llamacpp_vulkan": "b12973",
@@ -61,9 +63,11 @@
    "memory_bytes_r9700": 34000000000,
    "served_context": 32768,
    "repeat_rows": 3,
+   "sdk": "0.3.0",
    "variants": [
     {
      "name": "card",
+     "sdk": "0.3.0",
      "context": 32768
     },
     {
