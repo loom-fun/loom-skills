@@ -1,11 +1,10 @@
 {
- "_comment": "repeat_penalty probe 2: a fresh server's first request vs repeats (prefix reuse), five prompts, next to llama.cpp b1397.",
+ "_comment": "repeat_penalty probe 3: Loom's sampled distributions vs llama.cpp (GPU and CPU) post-sampler probabilities.",
  "card": "loom-fun/openbmb-MiniCPM-V-4.7-1B-F16-loom",
  "memory_bytes": "none",
  "kit": null,
  "llamacpp": "b1397",
  "variants": [
-  {"name": "rp-cold", "steps": ["probe_script:.github/devlab/cold_probe.py:fresh"]},
-  {"name": "rp-cold-undrafted", "execution": {"draft_depth": 0}, "steps": ["probe_script:.github/devlab/cold_probe.py:fresh"]}
+  {"name": "rp-dist", "steps": ["probe_script:.github/devlab/dist_probe.py"]}
  ]
 }
