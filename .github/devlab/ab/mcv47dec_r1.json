@@ -1,0 +1,179 @@
+{
+ "context": 40960,
+ "variants": [
+  {
+   "name": "base",
+   "build": {
+    "ATTN_KV_PF": "0",
+    "ATTN_GQA_D256_ND": "0",
+    "ATTN_GQA_U": "8",
+    "ATTN_SPLITS": "64",
+    "ATTN_SPLIT_KEYS": "32",
+    "ROPE_QG": "0",
+    "MV_CAT": "0",
+    "GDN_DEC_FUSE": "0"
+   },
+   "build_args": [
+    "--prefill",
+    "2048",
+    "--pool",
+    "262144",
+    "--slug",
+    "openbmb-MiniCPM-V-4.7-1B-F16-loom"
+   ]
+  },
+  {
+   "name": "pf",
+   "build": {
+    "ATTN_KV_PF": "1",
+    "ATTN_GQA_D256_ND": "0",
+    "ATTN_GQA_U": "8",
+    "ATTN_SPLITS": "64",
+    "ATTN_SPLIT_KEYS": "32",
+    "ROPE_QG": "0",
+    "MV_CAT": "0",
+    "GDN_DEC_FUSE": "0"
+   },
+   "build_args": [
+    "--prefill",
+    "2048",
+    "--pool",
+    "262144",
+    "--slug",
+    "openbmb-MiniCPM-V-4.7-1B-F16-loom"
+   ]
+  },
+  {
+   "name": "gqa",
+   "build": {
+    "ATTN_KV_PF": "0",
+    "ATTN_GQA_D256_ND": "1",
+    "ATTN_GQA_U": "8",
+    "ATTN_SPLITS": "64",
+    "ATTN_SPLIT_KEYS": "32",
+    "ROPE_QG": "0",
+    "MV_CAT": "0",
+    "GDN_DEC_FUSE": "0"
+   },
+   "build_args": [
+    "--prefill",
+    "2048",
+    "--pool",
+    "262144",
+    "--slug",
+    "openbmb-MiniCPM-V-4.7-1B-F16-loom"
+   ]
+  },
+  {
+   "name": "gqa4",
+   "build": {
+    "ATTN_KV_PF": "0",
+    "ATTN_GQA_D256_ND": "1",
+    "ATTN_GQA_U": "4",
+    "ATTN_SPLITS": "64",
+    "ATTN_SPLIT_KEYS": "32",
+    "ROPE_QG": "0",
+    "MV_CAT": "0",
+    "GDN_DEC_FUSE": "0"
+   },
+   "build_args": [
+    "--prefill",
+    "2048",
+    "--pool",
+    "262144",
+    "--slug",
+    "openbmb-MiniCPM-V-4.7-1B-F16-loom"
+   ]
+  },
+  {
+   "name": "gqapf",
+   "build": {
+    "ATTN_KV_PF": "1",
+    "ATTN_GQA_D256_ND": "1",
+    "ATTN_GQA_U": "8",
+    "ATTN_SPLITS": "64",
+    "ATTN_SPLIT_KEYS": "32",
+    "ROPE_QG": "0",
+    "MV_CAT": "0",
+    "GDN_DEC_FUSE": "0"
+   },
+   "build_args": [
+    "--prefill",
+    "2048",
+    "--pool",
+    "262144",
+    "--slug",
+    "openbmb-MiniCPM-V-4.7-1B-F16-loom"
+   ]
+  },
+  {
+   "name": "s128",
+   "build": {
+    "ATTN_KV_PF": "0",
+    "ATTN_GQA_D256_ND": "0",
+    "ATTN_GQA_U": "8",
+    "ATTN_SPLITS": "128",
+    "ATTN_SPLIT_KEYS": "32",
+    "ROPE_QG": "0",
+    "MV_CAT": "0",
+    "GDN_DEC_FUSE": "0"
+   },
+   "build_args": [
+    "--prefill",
+    "2048",
+    "--pool",
+    "262144",
+    "--slug",
+    "openbmb-MiniCPM-V-4.7-1B-F16-loom"
+   ]
+  },
+  {
+   "name": "s128pf",
+   "build": {
+    "ATTN_KV_PF": "1",
+    "ATTN_GQA_D256_ND": "0",
+    "ATTN_GQA_U": "8",
+    "ATTN_SPLITS": "128",
+    "ATTN_SPLIT_KEYS": "32",
+    "ROPE_QG": "0",
+    "MV_CAT": "0",
+    "GDN_DEC_FUSE": "0"
+   },
+   "build_args": [
+    "--prefill",
+    "2048",
+    "--pool",
+    "262144",
+    "--slug",
+    "openbmb-MiniCPM-V-4.7-1B-F16-loom"
+   ]
+  },
+  {
+   "name": "ropeqg",
+   "build": {
+    "ATTN_KV_PF": "0",
+    "ATTN_GQA_D256_ND": "0",
+    "ATTN_GQA_U": "8",
+    "ATTN_SPLITS": "64",
+    "ATTN_SPLIT_KEYS": "32",
+    "ROPE_QG": "1",
+    "MV_CAT": "0",
+    "GDN_DEC_FUSE": "0"
+   },
+   "build_args": [
+    "--prefill",
+    "2048",
+    "--pool",
+    "262144",
+    "--slug",
+    "openbmb-MiniCPM-V-4.7-1B-F16-loom"
+   ]
+  }
+ ],
+ "steps": [
+  "ab:decode,decode_2k,decode_32k,c4:5",
+  "profile:pf:dec32k",
+  "profile:gqa:dec32k",
+  "profile:s128pf:dec32k"
+ ]
+}

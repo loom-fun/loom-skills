@@ -1,7 +1,22 @@
 {
- "_comment": "End-to-end ports on DevLab (.github/scripts/port_e2e.sh): from scratch (REFERENCE=off: the pipeline without the lookup) and derived from a loom-fun reference (REFERENCE=auto: find_reference.py picks the best category A package).",
+ "_comment": "exp: decode optimization lane, round 1: decode split attention (K/V-once body at head_dim 256, split cap, KV offset prefetch) and rope_qg; the job env carries the new switches so the port's kernel tests cover them; every A/B variant sets them explicitly.",
  "jobs": [
-  {"name": "q35-9b-derived-v", "spec": "unsloth/Qwen3.5-9B-GGUF:Qwen3.5-9B-Q4_K_M.gguf", "reference": "auto"},
-  {"name": "ornith-9b-scratch-v", "spec": "bartowski/Ornith-1.5-9B-GGUF:Ornith-1.5-9B-Q4_K_M.gguf", "reference": "off", "model_id": "ornith-ai/Ornith-1.5-9B"}
+  {
+   "name": "mcv47dec-r1",
+   "spec": "openbmb/MiniCPM-V-4.7-1B-gguf:MiniCPM-V-4_7-1B-F16.gguf",
+   "reference": "auto",
+   "model_id": "openbmb/MiniCPM-V-4.7-1B",
+   "env": {
+    "PORT_AB": ".github/devlab/ab/mcv47dec_r1.json",
+    "PORT_AB_ONLY": "1",
+    "KTEST_GEMM_ALL": "1",
+    "SLUG": "openbmb-MiniCPM-V-4.7-1B-F16-loom",
+    "PREFILL_CAPACITY": "2048",
+    "ATTN_KV_PF": "1",
+    "ATTN_GQA_D256_ND": "1",
+    "ATTN_SPLITS": "128",
+    "ROPE_QG": "1"
+   }
+  }
  ]
 }
