@@ -319,6 +319,11 @@ CHOICE("decode.mv.pair_proj", "str", "qg", "PAIR_PROJ", kernels=["g_mv*_pair"], 
 # ======================================================================================================================
 _PG = dict(kernels=["g_gemm_*"], rows=ROWS_PREFILL)
 CHOICE("prefill.gemm.m256", "bool", True, "GEMM_M256", doc="256-row GEMM kernels (_m256) beside the 64/128-row ones.", **_PG)
+CHOICE("prefill.gemm.m128_min_rows", "int", 128, "GEMM_M128_MIN", from_pr="minicpmv47-r2-vision",
+       doc="Fewest epoch rows that take the 128- / 256-row GEMM tiles (below: the 64-row kernel). A short epoch (an image prompt "
+           "of ~250 tokens in a 256-row epoch) on 128 x 128 or 256 x 128 tiles gives a 1024-wide projection 8-16 workgroups on 40 CUs.", **_PG)
+CHOICE("prefill.gemm.m256_min_rows", "int", 256, "GEMM_M256_MIN", from_pr="minicpmv47-r2-vision",
+       doc="Fewest epoch rows that take the 256-row GEMM tiles (whole 256-row epochs; below: 128-row tiles). See prefill.gemm.m128_min_rows.", **_PG)
 CHOICE("prefill.gemm.m256_f16o", "bool", False, "GEMM_M256_F16O", kernels=["g_gemm_*swiglu_m256*"], rows=ROWS_PREFILL,
        from_pr="q38pf-gemm", doc="The 256-row swiglu GEMM stores its result as f16 with scales (1, 1) / (0, 0) per live / dead row "
        "(gen_gemm.f16out_m256, f16o_fuse.fuse_gfx11): no f32 round trip and no row-scale pass of the FFN activation.")

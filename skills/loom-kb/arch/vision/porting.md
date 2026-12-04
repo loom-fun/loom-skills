@@ -53,6 +53,7 @@ What happens (all generated, nothing per model):
 
 - How it works
 - Adding a projector family
+- Image TTFT roofline
 - Pitfalls that cost time
 
 ## How it works
@@ -119,6 +120,22 @@ chat request ──► control.loom (text)                       image component
    in one encoder run, video, audio.
 7. **Gate**: `gates.sh` (vision gate) or `vision_golden.py record` with `MMPROJ=` llama-server, then
    `compare`. Equal prompt tokens first; a mismatch is the size rule, the markers or the chat rendering.
+
+## Image TTFT roofline
+
+`skills/loom-roofline/vision_roofline.py MMPROJ --text GGUF --cfg cfg.json [--measured image_ttft.json]` prints the
+floor of one image request's TTFT per vision-gate image:
+- the plan (overview + slices, patches and LLM rows per tile);
+- per stage, max(FLOPs / f16 WMMA rate, weight bytes / bandwidth): patch embed, ViT GEMMs, tile attention, merger,
+  projector, and the text prefill of the prompt plus the first token's head;
+- with `--measured`, each case's median and its % of the floor.
+
+It is a standalone tool: the card's roofline section has no image row (it is shared by every card). It models
+minicpmv4_7 only; other families stop with a message and need their stages added.
+
+MiniCPM-V-4.7-1B F16 on Strix Halo at 85 W: shapes 41.6 ms (encoder 35.0, compute bound, 1.53 TFLOP), chart 38.4,
+photo 62.1. Profile an image request with `profile_requests.py --scenario img|img_chart|img_photo`; the vision kernel
+families are in `profile_families.json`.
 
 ## Pitfalls that cost time
 

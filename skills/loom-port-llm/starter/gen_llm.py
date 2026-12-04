@@ -5455,6 +5455,10 @@ kernel.def export("g_head_select_p") @g_head_select_p(%spans: index) {{
 
 from gen_gemm import HELPER as GEMM_HELPER   # noqa: E402  formats without a 128/256-row kernel of their own
 GEMM_M256 = os.environ.get("GEMM_M256", "1") not in ("", "0", "false", "no")
+# Fewest epoch rows for the 128-row / 256-row GEMM tiles (choices prefill.gemm.m128_min_rows / m256_min_rows; legacy 128 / 256).
+# A short epoch (an image prompt of ~250 tokens) on 256-row tiles gives a 1024-wide projection 8 workgroups on 40 CUs.
+GEMM_M128_MIN = int(os.environ.get("GEMM_M128_MIN", "128") or 128)
+GEMM_M256_MIN = int(os.environ.get("GEMM_M256_MIN", "256") or 256)
 
 
 def linear(fmt, x, s, w, wsize, y, k, n, kval, mode="store", gemm_only=False, width=None):
@@ -6969,12 +6973,12 @@ def last_out_select(text):
   %c128_os = index.constant 128 : index
   %gemm_os = index.cmp uge, %ts, %c64_os : index
   %single_os = index.cmp eq, %ts, %c1 : index
-  %big_os = index.cmp uge, %ts, %c128_os : index
+{f"  %c_m128min_os = index.constant {GEMM_M128_MIN} : index" + chr(10) if GEMM_M128_MIN != 128 else ""}  %big_os = index.cmp uge, %ts, {"%c128_os" if GEMM_M128_MIN == 128 else "%c_m128min_os"} : index
   %c256_os = index.constant 256 : index
   %ts_rem256 = index.rem %ts, %c256_os : index
   %c0_os256 = index.constant 0 : index
   %ts_full256 = index.cmp eq, %ts_rem256, %c0_os256 : index
-  %ts_ge256 = index.cmp uge, %ts, %c256_os : index
+{f"  %c_m256min_os = index.constant {GEMM_M256_MIN} : index" + chr(10) if GEMM_M256_MIN != 256 else ""}  %ts_ge256 = index.cmp uge, %ts, {"%c256_os" if GEMM_M256_MIN == 256 else "%c_m256min_os"} : index
   %huge_os = scalar.andi %ts_full256, %ts_ge256 : i1
   %xs_size = index.scale %ts, %row_bytes : index, offset -> offset
   %os_size = index.scale %ts, %wide_bytes : index, offset -> offset
@@ -7137,7 +7141,7 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
   %pml = buffer.alloca<global> align(256) %pml_size : buffer
   %gemm = index.cmp uge, %t, {"%c_never" if os.environ.get("NO_GEMM") else "%c64"} : index
   %single = index.cmp eq, %t, %c1 : index
-  %big = index.cmp uge, %t, %c128 : index
+{f"  %c_m128min = index.constant {GEMM_M128_MIN} : index" + chr(10) if GEMM_M128_MIN != 128 else ""}  %big = index.cmp uge, %t, {"%c128" if GEMM_M128_MIN == 128 else "%c_m128min"} : index
   %scale_entry = index.constant 8 : offset
   %scale_size = index.scale %t, %scale_entry : index, offset -> offset
   %s_h = buffer.alloca<global> align(256) %scale_size : buffer
@@ -7151,9 +7155,9 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
   %f16_size = index.scale %t, %half_ffn : index, offset -> offset
   // 256-row GEMM tiles (_m256) when the epoch's rows are a multiple of 256.
   %c256_rows = index.constant 256 : index
-  %t_rem256 = index.rem %t, %c256_rows : index
+{f"  %c_m256min = index.constant {GEMM_M256_MIN} : index" + chr(10) if GEMM_M256_MIN != 256 else ""}  %t_rem256 = index.rem %t, %c256_rows : index
   %t_full256 = index.cmp eq, %t_rem256, %c0 : index
-  %t_ge256 = index.cmp uge, %t, %c256_rows : index
+  %t_ge256 = index.cmp uge, %t, {"%c256_rows" if GEMM_M256_MIN == 256 else "%c_m256min"} : index
   %huge = scalar.andi %t_full256, %t_ge256 : i1
   %h16 = buffer.alloca<global> align(256) %h16_size : buffer
   %o16 = buffer.alloca<global> align(256) %o16_size : buffer
