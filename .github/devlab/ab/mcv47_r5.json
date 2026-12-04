@@ -1,0 +1,212 @@
+{
+ "context": 40960,
+ "variants": [
+  {
+   "name": "w8k",
+   "build": {
+    "GEMM_F16_NATIVE": "1",
+    "GEMM_M256_F16O": "1",
+    "POST_NORM_NOH_ALL": "1",
+    "RESID_EPI": "1",
+    "GDN_O16": "1",
+    "QG_SPLIT": "1",
+    "GDN_CHUNK11": "1",
+    "GDN_CHUNK11_GROUP": "1",
+    "GDN_CHUNK11_FUSE": "1",
+    "GDN_CHUNK11_GATE": "1",
+    "GDN_CHUNK11_CN": "16",
+    "GDN_CHUNK11_OPT": "kbo",
+    "GDN_SKIP_LONG": "1",
+    "HEAD_WAVE_ROWS": "8",
+    "HEAD_WAVE_U": "2",
+    "ATTN_UNROLL": "16",
+    "ATTN_ILP": "1",
+    "MV_WG1": "4096"
+   },
+   "build_args": [
+    "--prefill",
+    "8192",
+    "--pool",
+    "262144"
+   ]
+  },
+  {
+   "name": "nof16o",
+   "build": {
+    "GEMM_F16_NATIVE": "1",
+    "GEMM_M256_F16O": "0",
+    "POST_NORM_NOH_ALL": "1",
+    "RESID_EPI": "1",
+    "GDN_O16": "1",
+    "QG_SPLIT": "1",
+    "GDN_CHUNK11": "1",
+    "GDN_CHUNK11_GROUP": "1",
+    "GDN_CHUNK11_FUSE": "1",
+    "GDN_CHUNK11_GATE": "1",
+    "GDN_CHUNK11_CN": "16",
+    "GDN_CHUNK11_OPT": "kbo",
+    "GDN_SKIP_LONG": "1",
+    "HEAD_WAVE_ROWS": "8",
+    "HEAD_WAVE_U": "2",
+    "ATTN_UNROLL": "16",
+    "ATTN_ILP": "1",
+    "MV_WG1": "4096"
+   },
+   "build_args": [
+    "--prefill",
+    "8192",
+    "--pool",
+    "262144"
+   ]
+  },
+  {
+   "name": "un8",
+   "build": {
+    "GEMM_F16_NATIVE": "1",
+    "GEMM_M256_F16O": "1",
+    "POST_NORM_NOH_ALL": "1",
+    "RESID_EPI": "1",
+    "GDN_O16": "1",
+    "QG_SPLIT": "1",
+    "GDN_CHUNK11": "1",
+    "GDN_CHUNK11_GROUP": "1",
+    "GDN_CHUNK11_FUSE": "1",
+    "GDN_CHUNK11_GATE": "1",
+    "GDN_CHUNK11_CN": "16",
+    "GDN_CHUNK11_OPT": "kbo",
+    "GDN_SKIP_LONG": "1",
+    "HEAD_WAVE_ROWS": "8",
+    "HEAD_WAVE_U": "2",
+    "ATTN_UNROLL": "8",
+    "ATTN_ILP": "1",
+    "MV_WG1": "4096"
+   },
+   "build_args": [
+    "--prefill",
+    "8192",
+    "--pool",
+    "262144"
+   ]
+  },
+  {
+   "name": "un32",
+   "build": {
+    "GEMM_F16_NATIVE": "1",
+    "GEMM_M256_F16O": "1",
+    "POST_NORM_NOH_ALL": "1",
+    "RESID_EPI": "1",
+    "GDN_O16": "1",
+    "QG_SPLIT": "1",
+    "GDN_CHUNK11": "1",
+    "GDN_CHUNK11_GROUP": "1",
+    "GDN_CHUNK11_FUSE": "1",
+    "GDN_CHUNK11_GATE": "1",
+    "GDN_CHUNK11_CN": "16",
+    "GDN_CHUNK11_OPT": "kbo",
+    "GDN_SKIP_LONG": "1",
+    "HEAD_WAVE_ROWS": "8",
+    "HEAD_WAVE_U": "2",
+    "ATTN_UNROLL": "32",
+    "ATTN_ILP": "1",
+    "MV_WG1": "4096"
+   },
+   "build_args": [
+    "--prefill",
+    "8192",
+    "--pool",
+    "262144"
+   ]
+  },
+  {
+   "name": "ilp2",
+   "build": {
+    "GEMM_F16_NATIVE": "1",
+    "GEMM_M256_F16O": "1",
+    "POST_NORM_NOH_ALL": "1",
+    "RESID_EPI": "1",
+    "GDN_O16": "1",
+    "QG_SPLIT": "1",
+    "GDN_CHUNK11": "1",
+    "GDN_CHUNK11_GROUP": "1",
+    "GDN_CHUNK11_FUSE": "1",
+    "GDN_CHUNK11_GATE": "1",
+    "GDN_CHUNK11_CN": "16",
+    "GDN_CHUNK11_OPT": "kbo",
+    "GDN_SKIP_LONG": "1",
+    "HEAD_WAVE_ROWS": "8",
+    "HEAD_WAVE_U": "2",
+    "ATTN_UNROLL": "16",
+    "ATTN_ILP": "2",
+    "MV_WG1": "4096"
+   },
+   "build_args": [
+    "--prefill",
+    "8192",
+    "--pool",
+    "262144"
+   ]
+  },
+  {
+   "name": "wg2k",
+   "build": {
+    "GEMM_F16_NATIVE": "1",
+    "GEMM_M256_F16O": "1",
+    "POST_NORM_NOH_ALL": "1",
+    "RESID_EPI": "1",
+    "GDN_O16": "1",
+    "QG_SPLIT": "1",
+    "GDN_CHUNK11": "1",
+    "GDN_CHUNK11_GROUP": "1",
+    "GDN_CHUNK11_FUSE": "1",
+    "GDN_CHUNK11_GATE": "1",
+    "GDN_CHUNK11_CN": "16",
+    "GDN_CHUNK11_OPT": "kbo",
+    "GDN_SKIP_LONG": "1",
+    "HEAD_WAVE_ROWS": "8",
+    "HEAD_WAVE_U": "2",
+    "ATTN_UNROLL": "16",
+    "ATTN_ILP": "1",
+    "MV_WG1": "2048"
+   },
+   "build_args": [
+    "--prefill",
+    "8192",
+    "--pool",
+    "262144"
+   ]
+  },
+  {
+   "name": "wg8k",
+   "build": {
+    "GEMM_F16_NATIVE": "1",
+    "GEMM_M256_F16O": "1",
+    "POST_NORM_NOH_ALL": "1",
+    "RESID_EPI": "1",
+    "GDN_O16": "1",
+    "QG_SPLIT": "1",
+    "GDN_CHUNK11": "1",
+    "GDN_CHUNK11_GROUP": "1",
+    "GDN_CHUNK11_FUSE": "1",
+    "GDN_CHUNK11_GATE": "1",
+    "GDN_CHUNK11_CN": "16",
+    "GDN_CHUNK11_OPT": "kbo",
+    "GDN_SKIP_LONG": "1",
+    "HEAD_WAVE_ROWS": "8",
+    "HEAD_WAVE_U": "2",
+    "ATTN_UNROLL": "16",
+    "ATTN_ILP": "1",
+    "MV_WG1": "8192"
+   },
+   "build_args": [
+    "--prefill",
+    "8192",
+    "--pool",
+    "262144"
+   ]
+  }
+ ],
+ "steps": [
+  "ab:decode,decode_2k,decode_32k,c4,prefill_1k,prefill_2k,prefill_8k,prefill_16k,prefill_32k:3",
+  "profile:w8k:pf8k,dec32k"
+ ]
+}

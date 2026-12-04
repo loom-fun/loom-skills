@@ -1,13 +1,13 @@
 {
- "_comment": "exp: text-model optimization lane, round 4: clean A/B of each lever at prefill 4096 (variants set every switch explicitly); the job env carries the full candidate set so the port's kernel tests cover it.",
+ "_comment": "exp: text-model optimization lane, round 5: winner at prefill 8192 (f16o swiglu on F16 weights) + decode_32k / matvec knobs; variants set every switch explicitly; the job env carries the winner so the port's kernel tests cover it.",
  "jobs": [
   {
-   "name": "mcv47-r4",
+   "name": "mcv47-r5",
    "spec": "openbmb/MiniCPM-V-4.7-1B-gguf:MiniCPM-V-4_7-1B-F16.gguf",
    "reference": "auto",
    "model_id": "openbmb/MiniCPM-V-4.7-1B",
    "env": {
-    "PORT_AB": ".github/devlab/ab/mcv47_r4.json",
+    "PORT_AB": ".github/devlab/ab/mcv47_r5.json",
     "PORT_AB_ONLY": "1",
     "KTEST_GEMM_ALL": "1",
     "GEMM_F16_NATIVE": "1",
