@@ -85,6 +85,11 @@ def moe_route_case(save, rng, k):
     T = 3
     x = rng.standard_normal((T, H)).astype(np.float32)
     w = (rng.standard_normal((E, H)) / np.sqrt(H)).astype(np.float32)
+    w_in = w
+    if re.search(r"buffer\.view %w\[[^\]]*\] : buffer -> view<[^>]*xbf16>", k):   # a BF16 router (choice moe.route.bf16_copy): w rounded to nearest even
+        u = w.view(np.uint32)
+        h = ((u + 0x7FFF + ((u >> 16) & 1)) >> 16).astype(np.uint16)
+        w, w_in = (h.astype(np.uint32) << 16).view(np.float32), h.view(np.int8)
     lg = x.astype(np.float64) @ w.astype(np.float64).T
     p = np.exp(lg - lg.max(-1, keepdims=True))
     p /= p.sum(-1, keepdims=True)
@@ -92,7 +97,7 @@ def moe_route_case(save, rng, k):
     sel = np.take_along_axis(p, ids, 1)
     wts = (sel / np.maximum(sel.sum(-1, keepdims=True), 6.103515625e-05)).astype(np.float32)
     c = _Case("moe_route", save)
-    args = [c.lit("t", T), c.inp("x", x), c.inp("w", w), c.inp("b", np.zeros(E, np.float32)), c.out("ids", ids), c.out("wts", wts, close="1.0e-5")]
+    args = [c.lit("t", T), c.inp("x", x), c.inp("w", w_in), c.inp("b", np.zeros(E, np.float32)), c.out("ids", ids), c.out("wts", wts, close="1.0e-5")]
     c.launch("g_moe_route", ["%t"], args)
     return c.text()
 
