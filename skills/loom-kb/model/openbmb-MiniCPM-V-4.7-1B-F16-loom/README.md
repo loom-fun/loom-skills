@@ -4,8 +4,8 @@ MiniCPM-V 4.7 1B in F16 (qwen35 hybrid, 24 layers: 18 gated delta-net + 6 full a
 untied F16 head of 248094 rows = 0.51 GB of the 1.5 GB a decode step reads; vision tower). Text-model settings on Strix Halo
 (`scope.json`, each rule with its DevLab runs):
 
-- **Prefill chunk 8192** (`exec.prefill_capacity`, strix-halo): at 1024 rows the small GEMMs (k/v 16 workgroups, o/down/ssm_out 32)
-  under-fill 40 CUs; 4096 gave +31..45 %, 8192 another +4..10 % from 8k up.
+- **Prefill chunk 4096** (`exec.prefill_capacity`, strix-halo; fleet `build.prefill`): at 1024 rows the small GEMMs (k/v 16 workgroups, o/down/ssm_out 32)
+  under-fill 40 CUs; 4096 gave +31..45 %. 8192 measured another +4..10 % from 8k up but exceeds the memory budget build.py prints (its 3 GiB workspace reserve is ~0.3 GiB short here).
 - **F16 GEMM weights staged natively** (`prefill.gemm.f16_native`): the F16 helper path (64-row tile kernel, 32-value f32 round trip)
   becomes the 128/256-row kernels; plus the q38pf fusions, all of which needed F16-weight forms of their rewrites
   (`gdn_o16`, `f16o_fuse` on the `scf.if %gemm`-only row scale).
