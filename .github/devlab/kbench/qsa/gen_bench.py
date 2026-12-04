@@ -14,6 +14,11 @@ test.loom (loom-test, every case must pass):
            2600..2603 (a decode run: split-K path; scores on the (token, chunk) grid); pass b's aligned 16-token groups
            take the union / WMMA tile path, its last 8 tokens the whole path; the selections exact (scores well separated by construction, a stretch of
            exactly-zero ties broken by the lowest block index), outputs and the indexer cache close
+test_mrope.loom (loom-test): the M-RoPE kernels (cfg mrope: IMRoPE sections [11, 11, 10, 0], image input)
+  mr_chain two passes over one row: a media epoch (input records carry (t, h, w): text, a 4 x 5 image, text, a 1 x 5 image
+           whose last token opens a block) through qsa_index_k's tiled path, then a text epoch (span offset table) through its
+           GEMV path; qsa_index_pool closes blocks that mix text and image and one opened in the earlier pass (the first
+           member's (t, h, w) stored in its row); qsa_qprep of listed tokens of both passes
 bench_<shape>.loom (loom-benchmark; kernels renamed k_*): per context 8k / 32k, a 4-token decode step and a 1024-token prefill
 chunk at the context's end, dense (published g_attention_split + combine / gen_flash2s.py whole-tile flash) vs QSA (every per-layer QSA kernel)."""
 import importlib.util
@@ -87,13 +92,30 @@ def rms(v, w):
     return v / np.sqrt((v * v).mean(-1, keepdims=True) + GEO.EPS) * w
 
 
-def pooled_key(raw, first, kn):
-    """raw [KP, ID] f16 -> the block's pooled key (f16)."""
+def pooled_key(raw, first, kn, ropef=None):
+    """raw [KP, ID] f16 -> the block's pooled key (f16). ROPEF: another rotation (mrope_rope with the first member's (t, h, w))."""
     m = raw[0].astype(np.float32)
     for i in range(1, KP):
         m = m + raw[i].astype(np.float32)
     m = m * np.float32(1.0 / KP)
-    return rope(rms(m, kn), first).astype(np.float16)
+    return (ropef or rope)(rms(m, kn), first).astype(np.float16)
+
+
+def mrope_rope(v, thw, sections=(11, 11, 10, 0)):
+    """IMRoPE (llama.cpp ggml rope_multi, imrope) of v [.., ID] at (t, h, w): pair i rotates at h if i % 3 == 1 and i < 3 s1, at w
+    if i % 3 == 2 and i < 3 s2, else at t; NeoX pairs (i, i + RD/2), angle in f32."""
+    t, h, w = thw
+    i = np.arange(GEO.RD // 2)
+    sec = i % sum(sections)
+    pos = np.where((sec % 3 == 1) & (sec < 3 * sections[1]), h, np.where((sec % 3 == 2) & (sec < 3 * sections[2]), w, t))
+    ang = (pos.astype(np.float32) * INV).astype(np.float64)
+    c, s = np.cos(ang), np.sin(ang)
+    hh = GEO.RD // 2
+    o = v.astype(np.float64).copy()
+    a, b = v[..., :hh].astype(np.float64), v[..., hh:2 * hh].astype(np.float64)
+    o[..., :hh] = a * c - b * s
+    o[..., hh:2 * hh] = b * c + a * s
+    return o
 
 
 def select(q, pooled, nv):
@@ -482,6 +504,90 @@ def t_chain(rng, twin):
     return c
 
 
+GEO_MR = gq.Geo(dict(CFG, mrope={"sections": [11, 11, 10, 0], "interleaved": True}))
+
+
+def t_mr_chain(rng):
+    """M-RoPE (see the module doc): KV positions 1000..1036 in a media epoch (source positions from 50000), 1037..1044 in a
+    text epoch. Wk copies x[:, 0:ID] (f16-exact raw keys), so the pooled keys depend only on the pooling and the rotation."""
+    ctx = 1056
+    ar = Arena(ctx, 1, rng)
+    p0, s0 = 1000, 50000
+    thw, src = [], s0
+    for n in (10,):   # text
+        thw += [(src + j,) * 3 for j in range(n)]; src += n
+    thw += [(src, src + j // 5, src + j % 5) for j in range(20)]; src += 5     # a 4 x 5 image: max(rows, cols) positions
+    thw += [(src + j,) * 3 for j in range(2)]; src += 2
+    thw += [(src, src, src + j) for j in range(5)]; src += 5                   # a 1 x 5 image, its last token opens a block
+    na = len(thw)                                                              # 37: qsa_index_k's tiled path
+    nb = 8                                                                     # the GEMV path
+    delta = src - (p0 + na)
+    thw += [(src + j,) * 3 for j in range(nb)]
+    thw = np.array(thw, np.int32)
+    n_all = na + nb
+    wk_b, _ = bf16_bits(np.eye(ID, H))
+    kn = rng.uniform(0.5, 1.5, ID).astype(np.float32)
+    qn = rng.uniform(0.5, 1.5, ID).astype(np.float32)
+    x = np.zeros((n_all, H), np.float32)
+    x[:, :ID] = rng.standard_normal((n_all, ID)).astype(np.float16).astype(np.float32)
+    x[:, ID:] = rng.standard_normal((n_all, H - ID)).astype(np.float32)
+    save("mr_wk", wk_b); save("mr_kn", kn); save("mr_qn", qn); save("mr_orig", ar.orig); save("mr_arena", ar.a.reshape(-1))
+    for i in range(n_all):   # expected cache: raw keys, the first members' (t, h, w), the closed blocks' pooled keys
+        p = p0 + i
+        ar.irow(0, p)[:ID] = x[i, :ID].astype(np.float16)
+        if p % KP == 0:
+            ar.irow(0, p)[ID:ID + 6] = thw[i].view(np.float16)
+    for i in range(n_all):
+        p = p0 + i
+        if p % KP == KP - 1:
+            f = i - (KP - 1)
+            raw = np.stack([x[j, :ID].astype(np.float16) for j in range(f, i + 1)])
+            ar.irow(0, p)[ID:] = pooled_key(raw, tuple(thw[f]), kn, mrope_rope)
+    save("mr_arena_e", ar.a.reshape(-1))
+    c = Case("t_mr_chain")
+    c.lit("ctx", ctx); c.lit("pool", ar.pool); c.lit("iplane", IPLANE); c.lit("ihalf", IHALF)
+    c.npy("wk", "mr_wk", tt((ID, H), "i16"))
+    c.npy("kn", "mr_kn", tt((ID,), "f32"))
+    c.npy("qn", "mr_qn", tt((ID,), "f32"))
+    c.npy("orig", "mr_orig", tt(ar.orig.shape, "i32"))
+    c.npy("arena", "mr_arena", tt((ar.a.size,), "f16"))
+    for p, (a, b), mixed, listed in (("a", (0, na), True, [3, 8, 12, 25, 30, 34, 36]), ("b", (na, n_all), False, list(range(nb)))):
+        t = b - a
+        info = info_of([(0, p0 + a, t)])
+        meta = np.zeros(16, np.int32)
+        meta[0], meta[2], meta[13] = 1, int(mixed), delta   # one span; media flag; the span's source - KV offset (after a 36-byte plan)
+        ids = np.zeros((t, 8), np.int32)
+        if mixed:
+            ids[:, 4:7] = thw[a:b]
+        lst = np.full((3, t), -1, np.int32)
+        lst[0, :len(listed)] = listed
+        cnt = np.array([len(listed), 0, 0, 0], np.int32)
+        qraw = np.zeros((t, IH * ID), np.float32)
+        qv = rng.standard_normal((len(listed), IH, ID)).astype(np.float32)
+        qraw[listed] = qv.reshape(len(listed), -1)
+        qe = qraw.copy()
+        for k, j in enumerate(listed):
+            qe[j] = mrope_rope(rms(qv[k], qn), tuple(thw[a + j])).reshape(-1)
+        for n, v in (("info", info), ("x", x[a:b]), ("meta", meta), ("ids", ids.reshape(-1)), ("lists", lst), ("counts", cnt),
+                     ("qraw", qraw), ("qraw_e", qe)):
+            save(f"mr{p}_{n}", v)
+        c.lit(f"{p}t", t); c.lit(f"{p}n", len(listed))
+        c.npy(f"{p}info", f"mr{p}_info", tt((t, 4), "i32"))
+        c.npy(f"{p}x", f"mr{p}_x", tt((t, H), "f32"))
+        c.npy(f"{p}meta", f"mr{p}_meta", tt((16,), "i32"))
+        c.npy(f"{p}ids", f"mr{p}_ids", tt((t * 8,), "i32"))
+        c.npy(f"{p}lists", f"mr{p}_lists", tt((3, t), "i32"))
+        c.npy(f"{p}counts", f"mr{p}_counts", tt((4,), "i32"))
+        c.npy(f"{p}qraw", f"mr{p}_qraw", tt((t, IH * ID), "f32"))
+        mr = [f"{p}meta", f"{p}ids"]
+        c.launch("qsa_index_k", f"{p}t", [f"{p}t", "ctx", "pool", "iplane", "ihalf", f"{p}x", "wk", f"{p}info", "orig", "arena"] + mr)
+        c.launch("qsa_index_pool", f"{p}t", [f"{p}t", "ctx", "pool", "iplane", "ihalf", "kn", f"{p}info", "orig", "arena"] + mr)
+        c.launch("qsa_qprep_kt", f"{p}n", [f"{p}t", f"{p}counts", f"{p}lists", f"{p}info", "qn", f"{p}qraw"] + mr)
+        c.close(f"{p}qraw", f"mr{p}_qraw_e", 2e-3, 2e-3)
+    c.close("arena", "mr_arena_e", 4e-3, 2e-3)
+    return c
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # benchmarks
 
@@ -592,3 +698,5 @@ if __name__ == "__main__" and len(sys.argv) > 2:
         cases = [t_plan(rng), t_proj(rng), t_proj(np.random.default_rng(11), True), t_pool(rng), t_chain(rng, TWIN[v])]
         open(os.path.join(OUT, "test.loom"), "w").write(HEADS[v] + gq.kernels(GEO, tests=True, archs=(TWIN[v][0],)) + "\n" +
                                                        "\n".join(x.text() for x in cases))
+        open(os.path.join(OUT, "test_mrope.loom"), "w").write(HEADS[v] + gq.kernels(GEO_MR, tests=True, archs=(TWIN[v][0],)) + "\n" +
+                                                             t_mr_chain(np.random.default_rng(13)).text())

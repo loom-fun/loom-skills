@@ -40,6 +40,13 @@ A token's attention path depends only on its own run, so drafted == undrafted (b
 Arena: the indexer rows live in extra planes of the paged-KV arena, two QSA layers per plane (pool x POS_BYTES each):
 row (qsa slot j, session row, position) = kv_offset(row, position, plane = IPLANE0 + j // 2) + (j % 2) * IROW, holding
 raw F16[ID] then pooled F16[ID] (IROW = 4 * ID bytes = 512 at ID 128; 2 * IROW <= POS_BYTES).
+
+M-RoPE (cfg "mrope", image input: llama.cpp's IMRoPE applies to the indexer too): qsa_qprep rotates a query at its token's
+(t, h, w) and qsa_index_pool a pooled key at its first member's (llama.cpp set_input_kpool new_pool_pos), each rotary pair at
+its section's axis. qsa_index_k stores the (t, h, w) of every token that opens a block in the first three i32 of that token's
+own pooled slot (unused: a block's pooled key lives in its last member's row), so a block that closes in a later epoch, or
+mixes image and text tokens, rotates at the right position. The kernels then take the epoch metadata and input records
+(%meta, %ids); without cfg "mrope" the generated text is unchanged.
 """
 import math
 import os
@@ -83,6 +90,7 @@ class Geo:
         self.RD = int(cfg.get("rope_dims") or self.D)
         self.LAYERS = int(cfg.get("layers") or 64)
         self.THETA = float(cfg["rope_theta"])
+        self.MROPE = kw.get("mrope", cfg.get("mrope"))   # {"sections", "interleaved"}: image tokens rotate at (t, h, w)
         self.EPS = float(cfg["rms_eps"])
         self.SCALE = float(cfg.get("attn_scale") or 0) or self.D ** -0.5
         self.POS_BYTES = self.KVH * self.D * 2
@@ -215,6 +223,89 @@ def rope_consts(geo, ind="  "):
         f"{ind}%half = scalar.constant 0.5 : f32",
         f"{ind}%one_f = scalar.constant 1.0 : f32",
         f"{ind}%zero_f = scalar.constant 0.0 : f32"])
+
+
+def mrope_thw(tok, pos_low, ind, p):
+    """M-RoPE (geo.MROPE): the (t, h, w) rotary positions (i32 %{p}t32, %{p}h32, %{p}w32) of token TOK at KV position
+    POS_LOW (i32, >= 0), as gen_llm.py's mrope_positions(): media epochs (metadata word 2) carry them in input-record words
+    4..6 of %ids; ordinary epochs use the KV position plus the span's source-position offset (the table after the plan in
+    %meta). Needs %meta, %ids, %info_view, %tokens, %zero, %c4, %c0_i32."""
+    return f"""{ind}%{p}meta = buffer.view %meta[%zero] : buffer -> view<4xi32>
+{ind}%{p}count32 = view.load %{p}meta[0] : view<4xi32> -> i32
+{ind}%{p}flag = view.load %{p}meta[2] : view<4xi32> -> i32
+{ind}%{p}mixed = scalar.cmpi ne, %{p}flag, %c0_i32 : i32
+{ind}%{p}span32 = view.load %info_view[{tok}, 3] : view<[%tokens]x4xi32> -> i32
+{ind}%{p}cb = scalar.assume %{p}count32 [range(%{p}count32, 1, 8192)] : i32
+{ind}%{p}count = index.cast %{p}cb : i32 to index
+{ind}%{p}sl = scalar.maxsi %{p}span32, %c0_i32 : i32
+{ind}%{p}one = scalar.constant 1 : i32
+{ind}%{p}last = scalar.subi %{p}cb, %{p}one : i32
+{ind}%{p}sc = scalar.minsi %{p}sl, %{p}last : i32
+{ind}%{p}sb = scalar.assume %{p}sc [range(%{p}sc, 0, 8191)] : i32
+{ind}%{p}span0 = index.cast %{p}sb : i32 to index
+{ind}%{p}span = index.assume %{p}span0 [lt(%{p}span0, %{p}count)] : index
+{ind}%{p}c36 = index.constant 36 : offset
+{ind}%{p}c16 = index.constant 16 : offset
+{ind}%{p}plan = index.scale %{p}count, %{p}c36 : index, offset -> offset
+{ind}%{p}table = index.add %{p}c16, %{p}plan : offset
+{ind}%{p}tv = buffer.view %meta[%{p}table] : buffer -> view<[%{p}count]xi32>
+{ind}%{p}delta = view.load %{p}tv[%{p}span] : view<[%{p}count]xi32> -> i32
+{ind}%{p}linear = scalar.addi {pos_low}, %{p}delta : i32
+{ind}%{p}t32, %{p}h32, %{p}w32 = scf.if %{p}mixed -> (i32, i32, i32) {{
+{ind}  %{p}c8 = index.constant 8 : index
+{ind}  %{p}n = index.mul %tokens, %{p}c8 : index
+{ind}  %{p}rec = buffer.view %ids[%zero] : buffer -> view<[%{p}n]xi32>
+{ind}  %{p}base = index.mul {tok}, %{p}c8 : index
+{ind}  %{p}e4 = index.add %{p}base, %c4 : index
+{ind}  %{p}c5 = index.constant 5 : index
+{ind}  %{p}c6 = index.constant 6 : index
+{ind}  %{p}e5 = index.add %{p}base, %{p}c5 : index
+{ind}  %{p}e6 = index.add %{p}base, %{p}c6 : index
+{ind}  %{p}b4 = index.assume %{p}e4 [lt(%{p}e4, %{p}n)] : index
+{ind}  %{p}b5 = index.assume %{p}e5 [lt(%{p}e5, %{p}n)] : index
+{ind}  %{p}b6 = index.assume %{p}e6 [lt(%{p}e6, %{p}n)] : index
+{ind}  %{p}pt = view.load %{p}rec[%{p}b4] : view<[%{p}n]xi32> -> i32
+{ind}  %{p}ph = view.load %{p}rec[%{p}b5] : view<[%{p}n]xi32> -> i32
+{ind}  %{p}pw = view.load %{p}rec[%{p}b6] : view<[%{p}n]xi32> -> i32
+{ind}  scf.yield %{p}pt, %{p}ph, %{p}pw : i32, i32, i32
+{ind}}} else {{
+{ind}  scf.yield %{p}linear, %{p}linear, %{p}linear : i32, i32, i32
+{ind}}}"""
+
+
+def mrope_lane(geo, t, h, w, ind, p):
+    """The f32 rotary position of this lane's frequency pair (%lane = pair index) under M-RoPE: llama.cpp's (i)mrope sections
+    (interleaved, qwen3vl: h if i % 3 == 1 and i < 3 s1, w if i % 3 == 2 and i < 3 s2, else t; contiguous, qwen2vl: t | h | w),
+    from the f32 SSAs T, H, W. Defines and returns %{p}pos."""
+    s0, s1, s2 = geo.MROPE["sections"][:3]
+    t_ = [f"{ind}%{p}ns = index.constant {sum(geo.MROPE['sections'])} : index",
+          f"{ind}%{p}sec = index.rem %lane, %{p}ns : index"]
+    if geo.MROPE.get("interleaved", True):
+        t_.append(f"""{ind}%{p}m3c = index.constant 3 : index
+{ind}%{p}m3 = index.rem %{p}sec, %{p}m3c : index
+{ind}%{p}one = index.constant 1 : index
+{ind}%{p}two = index.constant 2 : index
+{ind}%{p}lh = index.constant {3 * s1} : index
+{ind}%{p}lw = index.constant {3 * s2} : index
+{ind}%{p}ish0 = index.cmp eq, %{p}m3, %{p}one : index
+{ind}%{p}ish1 = index.cmp ult, %{p}sec, %{p}lh : index
+{ind}%{p}ish = scalar.andi %{p}ish0, %{p}ish1 : i1
+{ind}%{p}isw0 = index.cmp eq, %{p}m3, %{p}two : index
+{ind}%{p}isw1 = index.cmp ult, %{p}sec, %{p}lw : index
+{ind}%{p}isw = scalar.andi %{p}isw0, %{p}isw1 : i1""")
+    else:
+        t_.append(f"""{ind}%{p}lt = index.constant {s0} : index
+{ind}%{p}lh = index.constant {s0 + s1} : index
+{ind}%{p}lw = index.constant {s0 + s1 + s2} : index
+{ind}%{p}ish0 = index.cmp uge, %{p}sec, %{p}lt : index
+{ind}%{p}ish1 = index.cmp ult, %{p}sec, %{p}lh : index
+{ind}%{p}ish = scalar.andi %{p}ish0, %{p}ish1 : i1
+{ind}%{p}isw0 = index.cmp uge, %{p}sec, %{p}lh : index
+{ind}%{p}isw1 = index.cmp ult, %{p}sec, %{p}lw : index
+{ind}%{p}isw = scalar.andi %{p}isw0, %{p}isw1 : i1""")
+    t_.append(f"""{ind}%{p}pw = scf.select %{p}isw, {w}, {t} : f32
+{ind}%{p}pos = scf.select %{p}ish, {h}, %{p}pw : f32""")
+    return "\n".join(t_), f"%{p}pos"
 
 
 def head(name, word, grid, args, listed):
@@ -424,7 +515,7 @@ def k_proj(geo, kind, listed):
   %tt = index.div %tt_a, %c32 : index
 {grid_gemv("%tokens")}
   kernel.launch.config workgroups(%gx, %gy, %c1) workgroup_size(%clanes, %c1, %c1) : index
-}} launch(%tokens_arg: index, %context_arg: index, %pool_arg: index, %iplane: index, %ihalf: index, %x: buffer, %w: buffer, %info: buffer, %origins: buffer, %arena: buffer) {{"""
+}} launch(%tokens_arg: index, %context_arg: index, %pool_arg: index, %iplane: index, %ihalf: index, %x: buffer, %w: buffer, %info: buffer, %origins: buffer, %arena: buffer{MR_ARGS if geo.MROPE else ""}) {{"""
         rows = "%tokens"
     else:
         def grid(c):
@@ -618,7 +709,7 @@ def k_proj(geo, kind, listed):
     view.store {vals[0]}, %o{ti}_q[%o{ti}_tok, %col_a] : f32, view<[%tokens]x{N}xf32>
     view.store {vals[1]}, %o{ti}_q[%o{ti}_tok, %col_b] : f32, view<[%tokens]x{N}xf32>
   }}""")
-    t.append("  }\n  kernel.return\n}\n")
+    t.append("  }\n" + (first_positions(geo) if kind == "k" and geo.MROPE else "") + "  kernel.return\n}\n")
     out = "\n".join(t)
     if kind == "k":
         out = out.replace("  %info_view = buffer.view", f"""  %context = index.assume %context_arg [range(%context_arg, 16, {MAX_CTX})] : index
@@ -628,6 +719,51 @@ def k_proj(geo, kind, listed):
   %irow = index.constant {geo.IROW} : offset
   %info_view = buffer.view""", 1)
     return out
+
+
+MR_ARGS = ", %meta: buffer, %ids: buffer"   # M-RoPE kernels: the epoch metadata and the input records (gen_llm's %metadata, %tokens)
+
+
+def first_positions(geo):
+    """M-RoPE, end of qsa_index_k: the (t, h, w) of every live token that opens a block (position % KP == 0) as three i32 at the
+    start of its own row's pooled slot (a block's pooled key lives in its last member's row: the first member's slot is free),
+    where qsa_index_pool reads them when the block closes (in this pass or a later one). Lanes 0..31 of the x = 0 workgroups:
+    token 32 y + lane (both GEMV and tiled grids have them)."""
+    return f"""  %fp_wg0 = index.cmp eq, %ct_id, %c0 : index
+  %fp_lane = index.cmp ult, %lane, %c32 : index
+  %fp_tv = index.madd %tt_id, %c32, %lane : index
+  %fp_tin = index.cmp ult, %fp_tv, %tokens : index
+  %fp_a = scalar.andi %fp_wg0, %fp_lane : i1
+  %fp_in = scalar.andi %fp_a, %fp_tin : i1
+  scf.if %fp_in {{
+    %fp_tok = index.assume %fp_tv [lt(%fp_tv, %tokens)] : index
+    %fp_live32 = view.load %info_view[%fp_tok, %c2] : view<[%tokens]x4xi32> -> i32
+    %fp_live = scalar.cmpi ne, %fp_live32, %c0_i32 : i32
+    %fp_pos32 = view.load %info_view[%fp_tok, %c1] : view<[%tokens]x4xi32> -> i32
+    %fp_pos_low = scalar.maxsi %fp_pos32, %c0_i32 : i32
+    %fp_pos_b = scalar.assume %fp_pos_low [range(%fp_pos_low, 0, {MAX_CTX - 1})] : i32
+    %fp_position = index.cast %fp_pos_b : i32 to index
+    %fp_ckp = index.constant {geo.KP} : index
+    %fp_phase = index.rem %fp_position, %fp_ckp : index
+    %fp_opens = index.cmp eq, %fp_phase, %c0 : index
+    %fp_go = scalar.andi %fp_live, %fp_opens : i1
+    scf.if %fp_go {{
+{mrope_thw("%fp_tok", "%fp_pos_low", "      ", "fm_")}
+      %fp_row32 = view.load %info_view[%fp_tok, %c0] : view<[%tokens]x4xi32> -> i32
+      %fp_row_b = scalar.assume %fp_row32 [range(%fp_row32, 0, 2147483646)] : i32
+      %fp_row = index.cast %fp_row_b : i32 to index
+      %fp_base = func.call @qsa_kv_offset(%origins, %fp_row, %fp_position, %blocks, %iplane, %pool) : (buffer, index, index, index, index, index) -> (offset)
+      %fp_half = index.scale %ihalf, %irow : index, offset -> offset
+      %fp_pooled = index.constant {2 * geo.ID} : offset
+      %fp_off_a = index.add %fp_base, %fp_half : offset
+      %fp_off = index.add %fp_off_a, %fp_pooled : offset
+      %fp_view = buffer.view %arena[%fp_off] : buffer -> view<4xi32>
+      view.store %fm_t32, %fp_view[0] : i32, view<4xi32>
+      view.store %fm_h32, %fp_view[1] : i32, view<4xi32>
+      view.store %fm_w32, %fp_view[2] : i32, view<4xi32>
+    }}
+  }}
+"""
 
 
 def k_pool(geo):
@@ -646,7 +782,7 @@ kernel.def export("qsa_index_pool") @qsa_index_pool(%tokens: index) {{
   %tw_a = index.add %tokens, %c7 : index
   %tw = index.div %tw_a, %c8 : index
   kernel.launch.config workgroups(%tw, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
-}} launch(%tokens_arg: index, %context_arg: index, %pool_arg: index, %iplane: index, %ihalf: index, %k_norm: buffer, %info: buffer, %origins: buffer, %arena: buffer) {{
+}} launch(%tokens_arg: index, %context_arg: index, %pool_arg: index, %iplane: index, %ihalf: index, %k_norm: buffer, %info: buffer, %origins: buffer, %arena: buffer{MR_ARGS if geo.MROPE else ""}) {{
 {common()}
 {bounds()}
   %c8 = index.constant 8 : index
@@ -714,7 +850,21 @@ kernel.def export("qsa_index_pool") @qsa_index_pool(%tokens: index) {{
         t.append(f"""    %w{j} = view.load %kn_view[{dims[j]}] : view<{ID}xf32> -> f32
     %n{j}a = scalar.mulf %p{j}, %inverse : f32
     %n{j} = scalar.mulf %n{j}a, %w{j} : f32""")
-    t.append(f"""    %first32 = index.cast %first : index to i32
+    if geo.MROPE:   # the first member's (t, h, w), stored by qsa_index_k (first_positions)
+        mr, kpos = mrope_lane(geo, "%fp_tf", "%fp_hf", "%fp_wf", "    ", "kl_")
+        t.append(f"""    %fp_pooled = index.constant {2 * ID} : offset
+    %fp_off = index.add %mo0, %fp_pooled : offset
+    %fp_view = buffer.view %arena[%fp_off] : buffer -> view<4xi32>
+    %fp_t = view.load %fp_view[0] : view<4xi32> -> i32
+    %fp_h = view.load %fp_view[1] : view<4xi32> -> i32
+    %fp_w = view.load %fp_view[2] : view<4xi32> -> i32
+    %fp_tf = scalar.sitofp %fp_t : i32 to f32
+    %fp_hf = scalar.sitofp %fp_h : i32 to f32
+    %fp_wf = scalar.sitofp %fp_w : i32 to f32
+{mr}
+{rope_code(geo, kpos, "    ", "k")}""")
+    else:
+        t.append(f"""    %first32 = index.cast %first : index to i32
     %first_f = scalar.sitofp %first32 : i32 to f32
 {rope_code(geo, "%first_f", "    ", "k")}""")
     t.append(rotate(geo, "n", "r", "%kcos", "%ksin", "    "))
@@ -1153,8 +1303,8 @@ def k_qprep(geo, listed):
 
     def grid(c):
         return ("", c, "%c1", "%c1", 32 * IH)
-    t = [head("qsa_qprep", 0, grid, "%tokens_arg: index, %counts: buffer, %lists: buffer, %info: buffer, %q_norm: buffer, %qraw: buffer",
-              listed)]
+    t = [head("qsa_qprep", 0, grid, "%tokens_arg: index, %counts: buffer, %lists: buffer, %info: buffer, %q_norm: buffer, %qraw: buffer"
+              + (MR_ARGS if geo.MROPE else ""), listed)]
     t.append(f"""  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, {MAX_T})] : index
 {common()}
 {rope_consts(geo)}
@@ -1198,7 +1348,17 @@ def k_qprep(geo, listed):
         t.append(f"""    %qw{j} = view.load %qn_view[%qd{j}] : view<{ID}xf32> -> f32
     %qn{j}a = scalar.mulf %qx{j}, %qinv : f32
     %qn{j} = scalar.mulf %qn{j}a, %qw{j} : f32""")
-    t.append(rope_code(geo, "%pos_f", "    ", "q"))
+    if geo.MROPE:   # the token's own (t, h, w)
+        mr, qpos = mrope_lane(geo, "%qm_tf", "%qm_hf", "%qm_wf", "    ", "ql_")
+        t.append(f"""    %qm_pos_low = scalar.maxsi %pos32, %c0_i32 : i32
+{mrope_thw("%token", "%qm_pos_low", "    ", "qm_")}
+    %qm_tf = scalar.sitofp %qm_t32 : i32 to f32
+    %qm_hf = scalar.sitofp %qm_h32 : i32 to f32
+    %qm_wf = scalar.sitofp %qm_w32 : i32 to f32
+{mr}""")
+        t.append(rope_code(geo, qpos, "    ", "q"))
+    else:
+        t.append(rope_code(geo, "%pos_f", "    ", "q"))
     t.append(rotate(geo, "qn", "qr", "%qcos", "%qsin", "    "))
     for j in range(IDL):
         t.append(f"    view.store %qr{j}, %qraw_view[%token, %qh, %qd{j}] : f32, view<[%tokens]x{IH}x{ID}xf32>")
@@ -2207,21 +2367,22 @@ def index_launches(geo, slot, x, wk, wq, kn, qn, t="%t", info="%info", ind="  ",
     twk, twq, tkn, tqn = types
     ip = f"%qsa_iplane_{slot}"
     ih = f"%qsa_ihalf_{slot}"
+    mr, mrt = (", %metadata, %tokens", ", buffer, buffer") if geo.MROPE else ("", "")   # M-RoPE: the epoch metadata, input records
     sc = (f"({t}, %context, %pool, {ip}_abs, {ih}, %qsa_counts, %qsa_lists, %qsa_qraw, {info}, %origins, %arena, %qsa_scores")
     sct = "index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer"
     return "\n".join([
         f"{ind}{ip} = index.constant {slot // 2} : index",
         f"{ind}{ih} = index.constant {slot % 2} : index",
         f"{ind}{ip}_abs = index.add %qsa_iplane0, {ip} : index",
-        f"{ind}kernel.launch @qsa_index_k[{t}]({t}, %context, %pool, {ip}_abs, {ih}, {x}, {wk}, {info}, %origins, %arena) : "
-        f"[index](index, index, index, index, index, buffer, {twk}, buffer, buffer, buffer)",
-        f"{ind}kernel.launch @qsa_index_pool[{t}]({t}, %context, %pool, {ip}_abs, {ih}, {kn}, {info}, %origins, %arena) : "
-        f"[index](index, index, index, index, index, {tkn}, buffer, buffer, buffer)",
+        f"{ind}kernel.launch @qsa_index_k[{t}]({t}, %context, %pool, {ip}_abs, {ih}, {x}, {wk}, {info}, %origins, %arena{mr}) : "
+        f"[index](index, index, index, index, index, buffer, {twk}, buffer, buffer, buffer{mrt})",
+        f"{ind}kernel.launch @qsa_index_pool[{t}]({t}, %context, %pool, {ip}_abs, {ih}, {kn}, {info}, %origins, %arena{mr}) : "
+        f"[index](index, index, index, index, index, {tkn}, buffer, buffer, buffer{mrt})",
     ] + ([] if keys_only else [
         f"{ind}kernel.launch @qsa_index_q[%qsa_counts]({t}, %qsa_counts, %qsa_lists, {x}, {wq}, %qsa_qraw) : "
         f"[buffer](index, buffer, buffer, buffer, {twq}, buffer)",
-        f"{ind}kernel.launch @qsa_qprep[%qsa_counts]({t}, %qsa_counts, %qsa_lists, {info}, {qn}, %qsa_qraw) : "
-        f"[buffer](index, buffer, buffer, buffer, {tqn}, buffer)",
+        f"{ind}kernel.launch @qsa_qprep[%qsa_counts]({t}, %qsa_counts, %qsa_lists, {info}, {qn}, %qsa_qraw{mr}) : "
+        f"[buffer](index, buffer, buffer, buffer, {tqn}, buffer{mrt})",
         f"{ind}kernel.launch @qsa_score_chunk[%context]{sc}) : [index]({sct})",
         f"{ind}kernel.launch @qsa_topk[%qsa_counts]{sc}, %qsa_sel) : [buffer]({sct}, buffer)",
         f"{ind}kernel.launch @qsa_select_tiles[%qsa_counts]({t}, %context, %pool, {ip}_abs, {ih}, %qsa_counts, %qsa_tiles, %qsa_qraw, "

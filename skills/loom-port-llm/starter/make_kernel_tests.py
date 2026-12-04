@@ -535,7 +535,8 @@ def rope(a, RD=RD, theta=cfg["rope_theta"], factors=cfg.get("rope_freq_factors")
     inv = theta ** (-np.arange(0, RD // 2) * 2.0 / RD)
     if factors:   # llama3 rope_freqs: each pair's frequency divided by its factor
         inv = inv / np.asarray(factors[:RD // 2], np.float64)
-    inv, msc = yarn(inv, y, RD, theta); ang = (pos if at is None else at)[:, None] * inv[None]
+    inv, msc = yarn(inv, y, RD, theta); at = pos if at is None else at
+    ang = at * inv[None] if at.ndim == 2 else at[:, None] * inv[None]   # 2-D AT: a position per (token, pair) (M-RoPE)
     c, s = np.cos(ang)[:, None] * msc, np.sin(ang)[:, None] * msc
     if cfg["rope_type"] == "neox":
         a1, a2 = a[..., :RD // 2], a[..., RD // 2:RD]; return np.concatenate([a1 * c - a2 * s, a2 * c + a1 * s, a[..., RD:]], -1)
@@ -573,6 +574,27 @@ cases.append(f"""check.case public @qk_rope {{
   check.return
 }}
 """)
+# 3''. M-RoPE in a media epoch (metadata word 2 set): the input records carry each token's (t, h, w) in words 4..6 and pair i
+# rotates at llama.cpp's (i)mrope section of i (interleaved, qwen3vl: h if i % 3 == 1 and i < 3 s1, w if i % 3 == 2 and
+# i < 3 s2, else t; contiguous, qwen2vl: t | h | w) -- image tokens, whose three positions differ
+if MR:
+    _sec = cfg["mrope"]["sections"]
+    _i = np.arange(RD // 2) % sum(_sec)
+    if cfg["mrope"].get("interleaved", True):
+        _axis = np.where((_i % 3 == 1) & (_i < 3 * _sec[1]), 1, np.where((_i % 3 == 2) & (_i < 3 * _sec[2]), 2, 0))
+    else:
+        _axis = np.where((_i >= _sec[0]) & (_i < _sec[0] + _sec[1]), 1, np.where((_i >= _sec[0] + _sec[1]) & (_i < sum(_sec[:3])), 2, 0))
+    _thw = np.stack([pos + 500, pos * 3 + 523, pos * 5 + 511], -1).astype(np.int32)   # three distinct positions per token (small: f32 angles)
+    _ids = np.zeros((t, 8), np.int32); _ids[:, 4:7] = _thw
+    save("mr_meta_media", np.array([1, 0, 1] + [0] * 13, np.int32)); save("mr_ids_media", _ids.reshape(-1))
+    save("r_qm", (QS(cfg) * rope(norm(q + bq, qn) if cfg["qk_norm"] else q + bq, at=_thw[:, _axis].astype(np.float64)))
+         .reshape(t, -1).astype(np.float32))
+    cases.append(cases[-1].replace("@qk_rope {", "@qk_rope_mrope_media {").replace('path("r_qe.npy")', 'path("r_qm.npy")')
+                 .replace('path("mr_meta.npy")', 'path("mr_meta_media.npy")')
+                 .replace(f"%mr_ids = check.generate.fill value(0) : tensor<{t * 8}xi32>",
+                          f'%mr_ids = check.file.read.npy path("mr_ids_media.npy") : tensor<{t * 8}xi32>'))
+    assert "mr_ids_media" in cases[-1] and "r_qm.npy" in cases[-1]
+    cases.insert(-1, cases.pop())   # keep the plain qk_rope case last for the sliding-layer copy below
 # 3'. sliding layers with their own rotary dims / base at the same head_dim (gen_llm SWA_ROPE): g_qk_rope_store_swa
 RD_SWA, TH_SWA = cfg.get("rope_dims_swa") or RD, cfg.get("rope_theta_swa") or cfg["rope_theta"]
 if cfg.get("sliding_layers") and (cfg.get("head_dim_swa") or D) == D and ((RD_SWA, TH_SWA) != (RD, cfg["rope_theta"]) or

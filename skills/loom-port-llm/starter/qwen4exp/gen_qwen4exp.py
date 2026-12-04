@@ -88,6 +88,9 @@ def generic(cfg):
       moe         norm_weights True (build_moe_ffn norm_w)
       mtp         {layers, gguf}: the NextN block's sidecar GGUF (mtp-*.gguf next to the checkpoint), its tensors merged
       qsa         the sparse-attention indexer's geometry and mode (sparse: gen_qsa.py)
+      mrope       {sections, interleaved}: with image input whose block has M-RoPE (vision.mrope), llama.cpp's IMRoPE of the
+                  attention q / k, the indexer query and the pooled indexer keys (rope.dimension_sections; a card's
+                  llm_config.json written before add_vision.py derived it carries only vision.mrope)
     Keys a hand-built package carried (ggml_prep, mtp_gguf, ple) are dropped: the generator derives its own."""
     import glob
     meta = arch_meta(cfg)
@@ -127,6 +130,8 @@ def generic(cfg):
                       "key_length": int(meta["attention.indexer.key_length"]), "top_k": int(meta["attention.indexer.top_k"]),
                       "layers": [i for i, r in enumerate(per_layer) if r and i < cfg["layers"]],
                       "mode": (cfg.get("qsa") or {}).get("mode", "sparse")}
+    if (cfg.get("vision") or {}).get("mrope") and not cfg.get("mrope"):   # LLAMA_ROPE_TYPE_IMROPE (llama_model_rope_type)
+        cfg["mrope"] = {"sections": [int(x) for x in meta["rope.dimension_sections"]], "interleaved": True}
     gguf_dir = os.path.dirname(os.path.abspath(cfg["gguf"]))
     mtp = (cfg.get("mtp") or {}).get("gguf")
     if not (mtp and os.path.exists(mtp)):
