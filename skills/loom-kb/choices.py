@@ -326,6 +326,10 @@ CHOICE("prefill.gemm.m256_f16o_mm", "bool", False, "GEMM_M256_F16O_MM", kernels=
        from_pr="minicpmv47-r2-prefill", devices=["rdna3"], doc="With prefill.gemm.m256_f16o: also fuse a row scale of the FFN activation that runs "
        "under `scf.if %mm` with no else branch (F16 weights: the GEMM leaves run from the mixed-epoch threshold); without it the 1B F16 "
        "node's @llm_advance kept the f32 swiglu output and its row-scale pass in every layer although m256_f16o was set.")
+CHOICE("prefill.gemm.cat2", "bool", False, "GEMM_CAT2", kernels=["g_gemm_*_store_m256*"], rows=ROWS_PREFILL, from_pr="minicpmv47-r2-prefill",
+       doc="Whole 256-row epochs: two consecutive 256-row store GEMMs of the same activations (GDN qkv | z, attention k | v) run as one "
+       "launch of `<K>_cat2` (gen_llm.gemm_cat2, gen_gemm.cat2): output tiles below the first width read and store the first projection, "
+       "the others the second. The 128/64-row leaves and the matvecs are unchanged; prefill.gemm.m256_order sees the combined width.")
 CHOICE("prefill.gemm.m256_g32", "bool", False, "GEMM_M256_G32", from_pr="q38pf-gemm", devices=["rdna3"],
        doc="gfx11 m256 GEMM (the gfx12 twin keeps the default dequant): each thread dequantizes its 32 weights of one K-quant group in one piece (q4_k; q6_k with GEMM_M256_G32_FMTS).", **_PG)
 CHOICE("prefill.gemm.m256_g32_fmts", "str", "q4_k", "GEMM_M256_G32_FMTS", from_pr="q38pf-gemm", devices=["rdna3"], doc="formats prefill.gemm.m256_g32 applies to.", **_PG)
