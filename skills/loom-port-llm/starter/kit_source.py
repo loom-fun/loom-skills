@@ -22,12 +22,6 @@ import os
 import subprocess
 import sys
 
-# The SDK the kit's programs need: written to llm_config.json "sdk" (the schema of loom-setup/scripts/sdk_pin.py). 0.2.0 is on PyPI
-# (a pre-release such as 0.2.0rc1 was a GitHub release instead): the wheel is pinned by sha256 and the commit is the v0.2.0 tag of ROCm/hrx-system.
-SDK_PIN = {"hrx_loom": "0.2.0", "source": "pypi",
-           "wheel_sha256": "5148f9e3a264af400ec4bae38bd7b06bf551d28cc33b7a61d67f7bcefa590438",
-           "hrx_system_sha": "0cd370f2baaa0cfef47cc23007f1a109906f8a52"}
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKILL_REL = os.path.join("skills", "loom-port-llm")
 
@@ -77,6 +71,28 @@ def hrx_loom_identity():
     return "unknown"
 
 
+def sdk_pin(kit=HERE):
+    """The SDK the kit's programs need (llm_config.json "sdk"): loom-setup/sdk.json of the skills tree the kit came from."""
+    src = os.path.join(kit, "KIT_SOURCE")
+    ks = json.load(open(src, encoding="utf-8")) if os.path.isfile(src) else {"skills_root": os.path.join(kit, "..", "..")}
+    skills = ks.get("skills_root") or (ks.get("kb_root") and os.path.dirname(ks["kb_root"]))   # an older KIT_SOURCE: loom-kb's parent
+    path = os.path.join(skills, "loom-setup", "sdk.json") if skills else "loom-setup/sdk.json"
+    if not skills or not os.path.isfile(path):
+        sys.exit(f"kit_source: no {path}: make the kit with apply_example.sh from a loom-skills tree that has skills/loom-setup")
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)["sdk"]
+
+
+def sdk_tools(kit=HERE):
+    """loom-setup/scripts/sdk_pin.py of that same skills tree (sdk_at_least ...)."""
+    src = os.path.join(kit, "KIT_SOURCE")
+    ks = json.load(open(src, encoding="utf-8")) if os.path.isfile(src) else {"skills_root": os.path.join(kit, "..", "..")}
+    sdk_pin(kit)   # the same lookup; exits loudly when it fails
+    sys.path.insert(0, os.path.join(ks.get("skills_root") or os.path.dirname(ks["kb_root"]), "loom-setup", "scripts"))
+    import sdk_pin as tools
+    return tools
+
+
 def generator_stamp(kit=HERE):
     src = os.path.join(kit, "KIT_SOURCE")
     if os.path.isfile(src):
@@ -107,9 +123,10 @@ def main(argv=None):
         print(json.dumps(generator_stamp(a.kit), indent=1, sort_keys=True))
         return
     commit, dirty = git_commit(a.skills_dir)
+    commit = commit or os.environ.get("LOOM_SKILLS_COMMIT")   # an exported snapshot (git archive) of that commit
     kb = os.path.abspath(os.path.join(a.skills_dir, "..", "loom-kb"))   # the knowledge base beside the skill the kit came from
     ks = {"skills_commit": commit or "unknown", "dirty": dirty, "example": a.example, "kit_sha256": kit_sha256(a.kit),
-          "kb_root": kb if os.path.isdir(kb) else None}
+          "kb_root": kb if os.path.isdir(kb) else None, "skills_root": os.path.abspath(os.path.join(a.skills_dir, ".."))}
     with open(os.path.join(a.kit, "KIT_SOURCE"), "w", encoding="utf-8", newline="\n") as f:
         f.write(json.dumps(ks, indent=1, sort_keys=True) + "\n")
     print(f"KIT_SOURCE: loom-skills {ks['skills_commit'][:12]}{' (local changes)' if dirty else ''}", file=sys.stderr)

@@ -387,7 +387,7 @@ class SdkAbTest(Base):
         for flag in ("--sdk-ab", "--baselines"):
             self.assertIn(flag, cmd)
         self.assertEqual(cmd[cmd.index("--old-sdk") + 1], "card")
-        self.assertEqual(cmd[cmd.index("--new-sdk") + 1], "0.2.0")
+        self.assertEqual(cmd[cmd.index("--new-sdk") + 1], regen.SDK_NEW)
 
     def test_sdk_ab_takes_no_old_org(self):
         with self.assertRaises(SystemExit), mock.patch.object(regen, "sh", self.gen):
@@ -980,7 +980,7 @@ class PackageTest(Base):
         self.assertEqual(up[up.index("--org") + 1], "loom-fun-staging")
         self.assertEqual(up[up.index("--parent-commit") + 1], "a" * 40)   # the snapshot's revision
         self.assertNotIn("--card-only", up)
-        self.assertIn("hrx-loom 0.2.0", up[up.index("--message") + 1])
+        self.assertIn(f"hrx-loom {regen.SDK_NEW}", up[up.index("--message") + 1])
         self.assertIn(self.want, out)
         self.assertNotIn("package", st.jobs[JOB])
 

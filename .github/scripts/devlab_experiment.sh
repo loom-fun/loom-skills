@@ -115,7 +115,7 @@ if [ "$(q "print('build' in v)")" = True ]; then
   if [ -n "$ref" ]; then
     git -C "$here" fetch -q origin "$ref" 2>/dev/null || git -C "$here" fetch -q --unshallow 2>/dev/null
     rm -rf "$D/src"; mkdir -p "$D/src"
-    git -C "$here" archive "$ref" skills/loom-port-llm | tar -x -C "$D/src" || { echo "FAIL: no $ref"; exit 1; }
+    git -C "$here" archive "$ref" skills/loom-port-llm skills/loom-setup | tar -x -C "$D/src" || { echo "FAIL: no $ref"; exit 1; }
     PL=$D/src/skills/loom-port-llm; echo "starter from $ref ($(git -C "$here" log -1 --format=%h:%s "$ref" | cut -c1-80))"
   fi
   if [ "$kit" != - ]; then
@@ -138,7 +138,7 @@ print(' '.join(a))")
   ( cd "$K" && env $envs "$T" build.py "$D/cfg.json" "$pkg" --tokenizer "$card/tokenizer.json" $args $extra ) > "$out/build.log" 2>&1 \
     || { tail -30 "$out/build.log"; echo "FAIL: build"; exit 1; }
   tail -5 "$out/build.log"
-  # a rebuild can pin another SDK than the card (a family generator's templates, e.g. qwen4exp on hrx-loom 0.3.0): serve and gate with it
+  # a rebuild can pin another SDK than the card (e.g. a family generator's templates): serve and gate with it
   root=$("$SV/ensure_sdk.sh" "$WORK/loom" "$pkg/llm_config.json") || exit 1
   export LOOM_ROOT=$root VENV=$root/.venv; T=$root/.tools/bin/python; echo "SDK for the rebuilt package: $root"
   for f in "$card"/program/*.loom; do cmp -s <(tail -n +2 "$f") <(tail -n +2 "$pkg/program/$(basename "$f")") && echo "same as the card: $(basename "$f")" || echo "differs from the card: $(basename "$f")"; done

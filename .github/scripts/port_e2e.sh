@@ -52,10 +52,8 @@ save_logs() {
 
 : > "$D/phases.log"
 ph install
-root=${LOOM_ROOT:-$D/loom}
-if [ ! -x "$root/.venv/bin/loom-serve" ] || [ ! -x "$root/.tools/bin/python" ]; then
-  "$SV/install_loom.sh" "$root" ${LOOM_VERSION:+"$LOOM_VERSION"} > "$out/install.log" 2>&1 || { tail "$out/install.log"; result failed install 1; exit 1; }
-fi
+# the SDK in loom-setup/sdk.json (LOOM_VERSION overrides it): a root on another SDK is not reused
+root=$("$SV/ensure_sdk.sh" "${LOOM_ROOT:-$D/loom}" "$SV/../sdk.json" 2> "$out/install.log") || { tail "$out/install.log"; result failed install 1; exit 1; }
 export LOOM_ROOT=$root VENV=$root/.venv; T=$root/.tools/bin/python
 # build.py stamps the loom-skills commit (kit_source.py): git when SK is a checkout, else LOOM_SKILLS_COMMIT (an
 # exported snapshot such as devlab-port's skills_ref)

@@ -936,7 +936,7 @@ CHOICE("draft.ngram.window", "int", 32768, "NGRAM_WINDOW", kernels=["g_ng_propos
 
 CHOICE("memory.ple_stream", "bool", False, "PLE_STREAM", kernels=["g_ple_prep", "g_ple_req"], rows=ROWS_ALL, from_pr="#1785",
        doc="Per-layer embeddings (Gemma-3n/4 E-models: cfg ple) read from the checkpoint each epoch instead of a resident "
-           "per_layer_token_embd binding (starter/ple_stream.py, hrx-loom >= 0.3.0): a request stage writes one HAL file record per token "
+           "per_layer_token_embd binding (starter/ple_stream.py, hrx-loom >= 0.3): a request stage writes one HAL file record per token "
            "slot, the controller reads the rows with parameters.file + experimental.hal.file read_indirect into a residual staging region "
            "and joins before the target stage. Saves the table's resident bytes (E2B 1.5, E4B 1.8, Bolt-E4B 2.8 GiB) for about 1-3 % "
            "decode and 1 % prefill. No effect on a config without ple.")
