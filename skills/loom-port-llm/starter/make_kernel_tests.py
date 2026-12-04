@@ -3671,6 +3671,61 @@ if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1":
   check.return
 }}
 """)
+        # the GEMM-epoch router and the f16 expert chain (choices moe.route.prefill_gemm, moe.prefill.f16_chain), launched as
+        # gen_llm launches them: row scale -> g_moe_route_gemm_live (f16 x f16 logits, unscaled) -> g_moe_topk_live -> bucket ->
+        # g_moe_ggu_*_f16o (f16 activations) -> g_moe_gdn_*_f16o (f16 expert rows) -> g_moe_combine_sorted16. The expected routing is
+        # gen_moe's numpy reference of the two router kernels on the same f16 inputs, on rows whose k-th and (k+1)-th probabilities
+        # differ by > 0.2 % there (the kernels sum in another order); the expected y is experts_ref on those experts.
+        _pt = _pkg_llm_text()
+        RG16 = (f'@g_moe_ggu_{gun}_k{H}_f16o(' in _pt and "@g_moe_route_gemm_live(" in _pt and "@g_moe_combine_sorted16(" in _pt) if _pt else False
+        if RG16 and wr_raw.dtype == np.float32 and not FUSED and not EB and not DSC and not OAI and M["gating"] == 1 and M["norm_weights"] and M.get("scale", 1.0) == 1.0:
+            import gen_moe as _GMt
+            t = 70; tr = -(-t // 128) * 128
+            hx = rng.standard_normal((40 * t, H)).astype(np.float32)
+            ee = np.clip(np.frexp(np.abs(hx).max(-1))[1] - 1 - 13, 0, 100).astype(np.float64)
+            h16x = (hx * (2.0 ** -ee)[:, None]).astype(np.float16)
+            lg = _GMt.ref_g_moe_route_gemm_live(h16x, Wr)
+            z = lg.astype(np.float64) * (2.0 ** ee)[:, None]; pz = np.exp(z - z.max(-1, keepdims=True)); pz /= pz.sum(-1, keepdims=True)
+            ps = np.sort(pz, -1)[:, ::-1]
+            keep = np.flatnonzero((ps[:, KU - 1] - ps[:, KU]) / ps[:, KU - 1] > 2e-3)[:t]
+            assert len(keep) == t, f"only {len(keep)} of {40 * t} random rows have a clear top-{KU} through the f16 router"
+            hx, ee = hx[keep], ee[keep]
+            ids16, wts16 = _GMt.ref_g_moe_topk_live(lg[keep], (2.0 ** ee).astype(np.float32), KU)
+            sgv = 1 / (1 + np.exp(-(hx.astype(np.float64) @ Wsg.astype(np.float64)))) if SHG else np.ones(t)
+            y16 = experts_ref(hx, ids16, wts16, Wg, Wu, Wd, f16=True)
+            sfx = "_f"
+            for n, a in [("_h", hx), ("_y0", np.zeros((t, H), np.float32)), ("_ids", ids16), ("_wts", wts16), ("_y", y16.astype(np.float32)),
+                         ("_sg", sgv.astype(np.float32))]:
+                save(tag + sfx + n, a)
+            save(tag + "_f_info", np.tile(np.array([0, 0, 1, 0], np.int32), (t, 1)))
+            SGT = f"tensor<{t}xf32>, " if SHG else ""
+            ta = t * KU; mt = ta // 64 + E_; mr = mt * 64
+            cases.append(f"""check.case public @moe_prefill_f16_{li} {{
+{common(t, sfx)}  %info = check.file.read.npy path("{tag}_f_info.npy") : tensor<{t}x4xi32>
+  %max_tiles = check.literal value({mt}) : index
+  %max_rows = check.literal value({mr}) : index
+  %s_h = check.generate.fill value(0.0) : tensor<{t}x2xf32>
+  %h16 = check.generate.fill value(0.0) : tensor<{t}x{H}xf16>
+  %rt_lg = check.generate.fill value(0.0) : tensor<{tr}x{E_}xf32>
+  %tile_info = check.generate.fill value(0) : tensor<{mt}x2xi32>
+  %rowmap = check.generate.fill value(0) : tensor<{mr}xi32>
+  %pos = check.generate.fill value(0) : tensor<{ta}xi32>
+  %s_rows = check.generate.fill value(0.0) : tensor<{mr}x2xf32>
+  %act16 = check.generate.fill value(0.0) : tensor<{mr}x{FE}xf16>
+  %ys16 = check.generate.fill value(0.0) : tensor<{mr}x{H}xf16>
+  kernel.launch @g_row_scale_f16[%t](%t, %nH, %h, %s_h, %h16) : [index](index, index, tensor<{t}x{H}xf32>, tensor<{t}x2xf32>, tensor<{t}x{H}xf16>)
+  kernel.launch @g_moe_route_gemm_live[%t](%t, %h16, %wr, %rt_lg, %info) : [index](index, tensor<{t}x{H}xf16>, {wr_t}, tensor<{tr}x{E_}xf32>, tensor<{t}x4xi32>)
+  kernel.launch @g_moe_topk_live[%t](%t, %rt_lg, %s_h, %ids, %wts, %info) : [index](index, tensor<{tr}x{E_}xf32>, tensor<{t}x2xf32>, tensor<{t}x{KU}xi32>, tensor<{t}x{KU}xf32>, tensor<{t}x4xi32>)
+  kernel.launch @g_moe_bucket[%t](%t, %max_tiles, %info, %ids, %tile_info, %rowmap, %pos) : [index](index, index, tensor<{t}x4xi32>, tensor<{t}x{KU}xi32>, tensor<{mt}x2xi32>, tensor<{mr}xi32>, tensor<{ta}xi32>)
+  kernel.launch @g_moe_ggu_{gun}_k{H}_f16o[%max_rows, %nFE](%max_rows, %nH, %nFE, %t, %tile_info, %rowmap, %h16, %s_h, %wg, %wu, %act16) : [index, index](index, index, index, index, tensor<{mt}x2xi32>, tensor<{mr}xi32>, tensor<{t}x{H}xf16>, tensor<{t}x2xf32>, {gt}, {ut}, tensor<{mr}x{FE}xf16>)
+  kernel.launch @g_moe_gdn_{fd}_k{FE}_f16o[%max_rows, %nH](%max_rows, %nFE, %nH, %max_rows, %tile_info, %rowmap, %act16, %s_rows, %wd, %ys16) : [index, index](index, index, index, index, tensor<{mt}x2xi32>, tensor<{mr}xi32>, tensor<{mr}x{FE}xf16>, tensor<{mr}x2xf32>, {dt_}, tensor<{mr}x{H}xf16>)
+  kernel.launch @g_moe_combine_sorted16[%t](%t, %max_rows, %ys16, %pos, %wts, {SGA}%y) : [index](index, index, tensor<{mr}x{H}xf16>, tensor<{ta}xi32>, tensor<{t}x{KU}xf32>, {SGT}tensor<{t}x{H}xf32>)
+  check.expect.equal actual(%ids) expected(%eids) : tensor<{t}x{KU}xi32>
+  check.expect.close actual(%wts) expected(%ewts) atol(1.0e-5) rtol(1.0e-4) nan(different) : tensor<{t}x{KU}xf32>
+  check.expect.close actual(%y) expected(%ey) atol({0.05 * float(np.abs(y16).mean()):.3g}) rtol(5.0e-2) nan(different) : tensor<{t}x{H}xf32>
+  check.return
+}}
+""")
     # g_row_scale_f16_tiles: g_row_scale_f16 over bucketed expert rows; rows of an unused tile (expert -1) untouched
     rt_x = (rng.standard_normal((128, FE)) * np.where(np.arange(128) % 3 == 0, 1e3, 1e-2)[:, None]).astype(np.float32)
     rt_e = np.clip(np.frexp(np.abs(rt_x).max(1))[1] - 1 - 13, 0, 100)

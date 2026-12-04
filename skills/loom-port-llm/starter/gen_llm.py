@@ -6204,7 +6204,7 @@ def moe_kernels(row_scale, gemm_fn):
             parts.append(GM.shared_gate(H, sty).replace("@g_moe_shared_gate(", f"@g_moe_shared_gate_{sty}(")
                          .replace('export("g_moe_shared_gate")', f'export("g_moe_shared_gate_{sty}")'))
     if GM.f16_chain() and not MOE.get("expert_bias") and not MOE.get("act"):
-        parts.append(GM.combine_sorted16(H, MOE["used"], acc=bool(FS), gated=SHGATE))
+        parts.append(GM.combine_sorted16_chain(H, MOE["used"], acc=bool(FS), gated=SHGATE))
     parts += [comb, GM.bucket(MOE["experts"], MOE["used"]), comb_s] + ([GM.wscale(MOE["experts"], MOE["used"])] if MOE.get("down_scale") else [])
     for fmt, K, N, mode in sorted(USED_MOE):
         gg = GM.grouped_gemm(fmt, "swiglu" if mode == "gu" else "store", N, K, MOE["experts"], MOE["used"], gemm_fn,

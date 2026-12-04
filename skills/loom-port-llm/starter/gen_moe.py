@@ -1321,7 +1321,7 @@ kernel.def export("g_moe_combine_sorted") @g_moe_combine_sorted(%tokens: index) 
 
 
 
-def combine_sorted16(H, KU, acc=False, gated=False):
+def combine_sorted16_chain(H, KU, acc=False, gated=False):
     """g_moe_combine_sorted16 (f16_chain): combine_sorted over f16 expert rows, 4 channels per lane (vector loads), one workgroup per
     token. gated: the shared_gated form (y = sg[t] * y + sum_k w_k ys_k; needs acc)."""
     assert H % 1024 == 0, H
