@@ -27,6 +27,13 @@ PROPOSE_FIRST, PROPOSE_LEVELS, DRAFT_KIND = 1664, 1668, 1672
 # the shape index + 1 at GATE_FLAG; GATE_TABLE[s] holds the index + 1 of the packing shape with s tokens in s spans.
 GATE_FLAG, GATE_TABLE, GATE_SLOTS = 1676, 1700, 32
 OCC_MIN, CTX_MAX = 2, 0
+# Warm skip past the context gate (DRAFT_WARM_CTX_SKIP=1, choice draft.warm.ctx_skip; needs a context gate): an epoch whose
+# spans ALL start at or past ctx_max runs no drafter catch-up stage. No span there drafts again (positions only grow and
+# drafting needs every span below ctx_max), and a proposal at p < ctx_max reads drafter K/V of positions < p only, so the
+# skipped positions are never read: acceptance and output are unchanged; the long-context decode epoch (gated) and every
+# prefill chunk past ctx_max lose one stage execution. encode_epoch leaves 1 at WARM_SKIP when it applies.
+WARM_SKIP = 1680
+WARM_CTX_SKIP = False
 
 
 def set_gates(cfg):
@@ -34,10 +41,11 @@ def set_gates(cfg):
     written by tune.py) and defaults to occupancy 2 / no context limit. 0 turns a gate off. Occupancy: epochs with >= occ_min
     streams verify anchors only. Context: an epoch with any span at causal position >= ctx_max does too (long-context
     verification costs depth + 1 attention passes per span, which low acceptance does not repay)."""
-    global OCC_MIN, CTX_MAX
+    global OCC_MIN, CTX_MAX, WARM_CTX_SKIP
     d = cfg.get("drafter") or {}
     OCC_MIN = int(os.environ["SPEC_OCC_MIN"] or 0) if "SPEC_OCC_MIN" in os.environ else int(d.get("occ_min", 2) or 0)
     CTX_MAX = int(os.environ["SPEC_CTX_MAX"] or 0) if "SPEC_CTX_MAX" in os.environ else int(d.get("ctx_max", 0) or 0)
+    WARM_CTX_SKIP = bool(CTX_MAX) and os.environ.get("DRAFT_WARM_CTX_SKIP", "0") == "1"
 
 
 def _sub(text, old, new, count=1):
@@ -337,6 +345,7 @@ def patch_storage(text, cfg, draft):
 def patch_control(text, cfg, draft):
     set_gates(cfg)
     gate_pre = gate_epoch = ""
+    warm_flag = "drafting"
     L1 = "    %length = view.load %requests[%sr, 0] : view<[%plan_extent]x9xi32> -> i32\n"
     L2 = "    %length32 = view.load %requests[%sr, 0] : view<[%plan_extent]x9xi32> -> i32\n"
     propose_flag, eff = "propose", "shape_index"
@@ -395,6 +404,21 @@ def patch_control(text, cfg, draft):
   %flag_view = buffer.view %control_state[%flag_at] : buffer -> view<1xi32>
   view.store %flag_value, %flag_view[0] : i32, view<1xi32>
 """
+        if WARM_CTX_SKIP:   # every span starts at or past ctx_max: no drafter catch-up this epoch (WARM_SKIP above)
+            gate_pre += f"""  %skip_ctx = scalar.constant {CTX_MAX} : i32
+  %all_one = scalar.constant 1 : i32
+  %skip_all = scf.for %g = [%c0 to %spans step %c1](%acc = %all_one : i32) -> (i32) {{
+    %gr = index.assume %g [lt(%g, %plan_extent)] : index
+    %gstart = view.load %requests[%gr, 1] : view<[%plan_extent]x9xi32> -> i32
+    %gpast = scalar.cmpi uge, %gstart, %skip_ctx : i32
+    %gpast32 = scalar.extui %gpast : i1 to i32
+    %gboth = scalar.andi %acc, %gpast32 : i32
+    scf.yield %gboth : i32
+  }}
+  %skip_at = index.constant {WARM_SKIP} : offset
+  %skip_view = buffer.view %control_state[%skip_at] : buffer -> view<1xi32>
+  view.store %skip_all, %skip_view[0] : i32, view<1xi32>
+"""
         L1 = ("    %length_host = view.load %requests[%sr, 0] : view<[%plan_extent]x9xi32> -> i32\n"
               "    %length = scf.select %gate, %c1_i32, %length_host : i32\n"
               "    scf.if %gate {\n      view.store %length, %device[%s, 0] : i32, view<[%spans]x9xi32>\n    }\n")
@@ -420,6 +444,14 @@ def patch_control(text, cfg, draft):
   %ungated = scalar.cmpi eq, %flag, %c0 : i32
   %propose_on = scalar.andi %propose, %ungated : i1
 """
+        if WARM_CTX_SKIP:
+            gate_epoch += f"""  %skip_at = index.constant {WARM_SKIP} : offset
+  %skip_view = buffer.view %control_state[%skip_at] : buffer -> view<1xi32>
+  %skip_word = view.load %skip_view[0] : view<1xi32> -> i32
+  %warm_needed = scalar.cmpi eq, %skip_word, %c0 : i32
+  %warm_on = scalar.andi %drafting, %warm_needed : i1
+"""
+            warm_flag = "warm_on"
     dflash = draft["kind"] in ("dflash", "ngram")   # stage signatures: no MTP carry
     mrope = bool((cfg.get("vision") or {}).get("mrope"))
     source_step = 1 if mrope else 2   # text-only ports advance the opaque source position by 2 per input
@@ -681,7 +713,7 @@ func.def public @epoch(%control_state: buffer, %shape: i32, %proposes: i32, %ver
     %feedback = func.call @feedback(%c0, %outputs, %c0_i64, %length) : (i32, hal.buffer, i64, i64) -> (i64)
     scf.yield %completion : i64
   }}
-  %done = scf.if %drafting -> (i64) {{
+  %done = scf.if %{warm_flag} -> (i64) {{
     %accepted = scf.if %verify -> (hal.buffer) {{
       scf.yield %committed : hal.buffer
     }} else {{

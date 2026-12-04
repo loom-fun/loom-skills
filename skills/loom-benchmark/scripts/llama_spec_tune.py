@@ -6,7 +6,8 @@ Candidates, each served alone (llamacpp_server.sh, 4 slots, unified KV of CTX) a
 requests Loom's tune.py uses (loom-port-llm/starter/draft/tune.py WORK; greedy, client-side tokens/s; thinking off
 when the package's chat toggles it, as tune.py does, so both sides decode the same kind of text):
   none; --spec-type draft-mtp at --spec-draft-n-max 1-4 when the GGUF has a NextN/MTP block (cfg["mtp"]);
-  --spec-type draft-dflash with the DFlash drafter Loom found (cfg["drafter"]["gguf"]) at n-max 3, 5, 7;
+  --spec-type draft-dflash with the DFlash drafter Loom found (cfg["drafter"]["gguf"]) at n-max 3, 5, 7 (a DSpark drafter,
+  one with a Markov head: --spec-type draft-dspark at n-max 3, 5, 7 and 15);
   the same with a DFlash drafter cached next to the target GGUF (its repo's own dflash-*.gguf, llama.cpp's layout);
   --spec-type draft-mtp with the Gemma-4 assistant Loom found (cfg["assistant"]["gguf"]) at n-max 1-4;
   n-gram drafting for every model (Loom's tune.py always tries its prompt-lookup drafter): --spec-type ngram-simple and
@@ -41,6 +42,15 @@ def measure(url, off):
     return statistics.mean(tps) if tps else 0.0   # as tune.py: a tool-call-only reply streams no text, so no rate
 
 
+def is_dspark(path):
+    """A DSpark drafter (arch dflash with a Markov head) runs as --spec-type draft-dspark."""
+    import gen_dflash
+    try:
+        return bool(gen_dflash.config(path).get("markov"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def main():
     gguf, port, ctx, out = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
     cfg = json.load(open(sys.argv[sys.argv.index("--cfg") + 1])) if "--cfg" in sys.argv else {}
@@ -54,7 +64,10 @@ def main():
         if cfg.get("mtp"):
             cands += [("mtp", n, f"--spec-type draft-mtp --spec-draft-n-max {n}") for n in (1, 2, 3, 4)]
         d = (cfg.get("drafter") or {}).get("gguf")
-        if d and os.path.exists(d):
+        if d and os.path.exists(d) and is_dspark(d):   # DSpark (Markov head): llama.cpp's draft-dspark, up to its block size
+            cands += [("dspark", n, f"--spec-type draft-dspark --spec-draft-model {d} --spec-draft-n-max {n} -ngld 99")
+                      for n in (3, 5, 7, 15)]
+        elif d and os.path.exists(d):
             cands += [("dflash", n, f"--spec-type draft-dflash --spec-draft-model {d} --spec-draft-n-max {n} -ngld 99")
                       for n in (3, 5, 7)]
         # A DFlash drafter the target's own GGUF repo ships (ggml-org publishes dflash-*.gguf next to the model, in the

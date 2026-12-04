@@ -5954,6 +5954,19 @@ def quant_wiring(program):
 
 
 
+def quant_wiring_per_program(program):
+    """ACT_Q8_PER_PROGRAM (choice decode.act_q8.per_program): quant_wiring() over each command program on its own text. On the
+    whole file the read set is shared, so an F16/BF16 trunk drafted by a Q8_0-prepared drafter quantized every decode
+    activation of @llm_advance / @llm_verify for the drafter's sake (the names %h16q, %o16q, %f16q are read by the
+    proposals, not by the trunk's f32 matvecs): ~96 dead launches per token on a 24-layer 1B model."""
+    import re as _re
+    out, last = [], 0
+    for m in _re.finditer(r"(?ms)^command\.def public [^\n]*\n.*?^\}\n", program):
+        out += [program[last:m.start()], quant_wiring(m.group(0))]
+        last = m.end()
+    return "".join(out) + program[last:]
+
+
 def quant_wiring_mtp_only(program):
     """quant_wiring() over the MTP warm and propose programs alone (each one on its own text: the read / made sets are per program)."""
     import re as _re
@@ -7243,9 +7256,10 @@ if __name__ == "__main__":
         COMMON += MXFP4S
     if (CFG.get("source") or {}).get("kind") == "safetensors" and any(t["type"] == "bf16" for t in TENS.values()) and "func.def inline @g_bf16_values" not in COMMON:   # bf16 embedding / head / MTP block (safetensors)
         COMMON += BF16_VALUES
-    # A BF16 (safetensors) head with a reduced-vocabulary proposal copy: only the proposals run the int8 head (over the Q4_0 copy);
+    # A head without int8 activations (BF16 safetensors with a reduced-vocabulary proposal copy, or an F16/BF16 GGUF head with
+    # the DFlash proposals' Q4_0 copy): only the proposals run the int8 head (over the Q4_0 copy);
     # the verified head keeps its f32-activation kernels.
-    PH_ONLY = bool(spec_kernels and "phead" in gfacts and head_fmt not in IQ_FMTS and PHEAD_ROWS)
+    PH_ONLY = bool(spec_kernels and "phead" in gfacts and head_fmt not in IQ_FMTS)
     if "mxfp4s" in IQ_FMTS and any(t["type"] in SPLIT for t in TENS.values()):   # choice decode.mxfp4s.act_q8
         from gen_mxfp4s import mxfp4s_icodes as _mx_icodes
         COMMON += _mx_icodes()
@@ -7254,7 +7268,8 @@ if __name__ == "__main__":
             COMMON += IQ4_ICODES
         COMMON += ICODES + "".join(mv(fmt, K, R=R, TG=TG, swiglu=sw == 1, pair=sw == 2, suffix=f"_r{R}" if R != 16 else "", iq=True)
                                    for fmt, K, sw, R, TG in sorted(USED_MVQ))
-        program = quant_wiring_mtp_only(program) if MTP_ONLY_Q8 else quant_wiring(program)
+        program = (quant_wiring_mtp_only(program) if MTP_ONLY_Q8 else
+                   quant_wiring_per_program(program) if os.environ.get("ACT_Q8_PER_PROGRAM", "0") == "1" else quant_wiring(program))
         if head_fmt in IQ_FMTS:
             COMMON += "".join(head_mv(tg, head_fmt, iq=True) for tg in (1, 4, 8, 16))
             program = head_wiring(program)
