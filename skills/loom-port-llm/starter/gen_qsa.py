@@ -46,11 +46,17 @@ MAX_CTX = 262144
 
 
 class Geo:
-    """The QSA geometry of a model: cfg (inspect_gguf.py llm_config.json) plus the qwen4exp metadata (cfg['arch_meta'],
-    else the explicit keyword overrides)."""
+    """The QSA geometry of a model: cfg (inspect_gguf.py llm_config.json) with gen_qwen4exp.generic()'s cfg['qsa'] block
+    ({compress_ratios, heads, key_length, top_k}), else the GGUF metadata keys in cfg['arch_meta'] or keyword overrides."""
 
     def __init__(self, cfg, **kw):
-        meta = cfg.get("arch_meta") or {}
+        meta = dict(cfg.get("arch_meta") or {})
+        q = cfg.get("qsa") or {}
+        if q:
+            meta.update({"attention.indexer.head_count": q["heads"], "attention.indexer.key_length": q["key_length"],
+                         "attention.indexer.top_k": q["top_k"]})
+            kw.setdefault("kpool", q["compress_ratios"][0])
+            assert len(q["compress_ratios"]) == 1, q
         g = lambda k, d=None: kw.get(k, meta.get(k, d))
         self.H = cfg["hidden"]
         self.QH, self.KVH, self.D = cfg["heads"], cfg["kv_heads"], cfg["head_dim"]
@@ -645,7 +651,8 @@ def k_select(geo, listed):
   %n_b = scalar.assume %n32 [range(%n32, 0, {MAX_T})] : i32
   %n_i = index.cast %n_b : i32 to index
   %n_all = index.min %n_i, %tokens : index
-  %nb_max = index.div %context, %ckp : index   // nv <= context / KP: the scores stride
+  %nb_ctx = index.div %context, %ckp : index
+  %nb_max = index.add %nb_ctx, %c1 : index   // the scores stride: nv <= context / KP < nb_max
   %list_view = buffer.view %lists[%zero] : buffer -> view<3x[%tokens]xi32>
   %info_view = buffer.view %info[%zero] : buffer -> view<[%tokens]x4xi32>
   %qraw_view = buffer.view %qraw[%zero] : buffer -> view<[%tokens]x{IH}x{ID}xf32>
@@ -681,7 +688,7 @@ def k_select(geo, listed):
     %pos_f = scalar.sitofp %pos_b : i32 to f32
     %end = index.add %position, %c1 : index
     %nv_v = index.div %end, %ckp : index
-    %nv = index.assume %nv_v [range(%nv_v, {TOPB + 1}, {MAX_CTX // geo.KP})] : index
+    %nv = index.assume %nv_v [range(%nv_v, {TOPB + 1}, {MAX_CTX // geo.KP}), lt(%nv_v, %nb_max)] : index
     // the indexer query: waves 0..IH-1, head = wave, lane dims lane + 32 j
     %is_q = index.cmp ult, %wave, %c{IH}_w : index
     scf.if %is_q {{
@@ -1220,8 +1227,10 @@ def buffers(geo, tp="%tp", context="%context", ind="  "):
         f"{ind}%qsa_sel_b = index.constant {geo.TOPB * 4} : offset",
         f"{ind}%qsa_sel_size = index.scale {tp}, %qsa_sel_b : index, offset -> offset",
         f"{ind}%qsa_sel = buffer.alloca<global> align(256) %qsa_sel_size : buffer",
-        f"{ind}%qsa_scores_b = index.constant {GMAX} : offset",   # GMAX rows of context / KP i32 = GMAX x context bytes
-        f"{ind}%qsa_scores_size = index.scale {context}, %qsa_scores_b : index, offset -> offset",
+        f"{ind}%qsa_scores_b = index.constant {GMAX * 4 // geo.KP} : offset",
+        f"{ind}%qsa_scores_pad = index.constant {GMAX * 4} : offset",
+        f"{ind}%qsa_scores_raw = index.scale {context}, %qsa_scores_b : index, offset -> offset",
+        f"{ind}%qsa_scores_size = index.add %qsa_scores_raw, %qsa_scores_pad : offset",   # GMAX rows of context / KP + 1 i32
         f"{ind}%qsa_scores = buffer.alloca<global> align(256) %qsa_scores_size : buffer",
     ])
 
@@ -1241,7 +1250,6 @@ def index_launches(geo, slot, x, wk, wq, kn, qn, t="%t", info="%info", ind="  ")
     ip = f"%qsa_iplane_{slot}"
     ih = f"%qsa_ihalf_{slot}"
     return "\n".join([
-        f"{ind}{ip} = index.add %qsa_iplane0, %c{slot // 2}_qsa : index" if False else
         f"{ind}{ip} = index.constant {slot // 2} : index",
         f"{ind}{ih} = index.constant {slot % 2} : index",
         f"{ind}{ip}_abs = index.add %qsa_iplane0, {ip} : index",

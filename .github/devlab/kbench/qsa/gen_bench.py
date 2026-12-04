@@ -409,7 +409,7 @@ def t_chain(rng):
     common_lits(c, ctx, ar.pool)
     c.npy("orig", "ch_orig", tt(ar.orig.shape, "i32"))
     c.npy("arena", "ch_arena", tt((ar.a.size,), "f16"))
-    c.fill("scores", 0, tt((gq.GMAX, ctx // KP), "i32"))
+    c.fill("scores", 0, tt((gq.GMAX, ctx // KP + 1), "i32"))
     weights(c, "ch_wk", "ch_wq", "ch_ones", "ch_ones")
     ties = 0
     for i, (p, (a, b)) in enumerate(zip("abc", zip([0] + ends[:-1], ends))):
@@ -523,7 +523,7 @@ def bench(variant, ctag, ctx, kind, t, rng):
     common_lits(c, ctx, ctx)
     c.npy("orig", f"b{tag}_orig", tt((10 + ctx // 16,), "i32"))
     c.npy("arena", f"b{tag}_arena", ar_ty)
-    c.fill("scores", 0, tt((gq.GMAX, ctx // KP), "i32"))
+    c.fill("scores", 0, tt((gq.GMAX, ctx // KP + 1), "i32"))
     weights(c, "bw_wk", "bw_wq", "bw_kn", "bw_kn")
     setup_pass(c, "a", t, f"b{tag}_info", x=f"b{tag}_x")
     qsa_pass(c, "a", t, counts, q=f"b{tag}_q", gate=f"b{tag}_q")
