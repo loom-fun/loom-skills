@@ -55,13 +55,21 @@ class LiftContextCap(unittest.TestCase):
                 formats.lift_context_cap(TEXT, cap)
 
 
+PINNED_1E7_64 = [
+    1.0, 0.6042963862419128, 0.3651741147041321, 0.22067339718341827, 0.1333521455526352, 0.08058421313762665,
+    0.04869674891233444, 0.029427269473671913, 0.017782792448997498, 0.010746077634394169, 0.006493815686553717,
+    0.003924189601093531, 0.00237137358635664, 0.001433012424968183, 0.0008659642189741135, 0.0005232990370132029,
+    0.00031622772803530097, 0.00019109527056571096, 0.0001154781857621856, 6.978304736549035e-05, 4.216964589431882e-05,
+    2.548296470195055e-05, 1.5399262338178232e-05, 9.305718776886351e-06, 5.623412562272279e-06, 3.398207809368614e-06,
+    2.053524667644524e-06, 1.240937535840203e-06, 7.498940703953849e-07, 4.531582646905008e-07, 2.738419198067277e-07,
+    1.6548167991459195e-07]
+
+
 class RopeInvFreq(unittest.TestCase):
     def test_correctly_rounded(self):
         """llama.cpp's f32 frequencies, each power rounded once from f64 (= glibc powf), whatever numpy's f32 power does on this host."""
-        inv = formats.rope_inv_freq_f32(1e7, 64)
-        self.assertEqual(len(inv), 32)
-        self.assertEqual(inv[0], 1.0)
-        self.assertEqual(inv[4], 0.1333521455526352)
+        inv = formats.rope_inv_freq_f32(1e7, 64)   # the model with a lifted cap: base 1e7, 64 rotary dims
+        self.assertEqual(inv, PINNED_1E7_64)   # checked against 60-digit decimal pow, each rounded once to f32
 
 
 if __name__ == "__main__":
