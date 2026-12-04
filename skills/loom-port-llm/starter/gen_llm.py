@@ -5332,11 +5332,7 @@ def linear(fmt, x, s, w, wsize, y, k, n, kval, mode="store", gemm_only=False, wi
     if iq:   # int8 copy (g_quant_q8, launched beside the g_row_scale_f16 that makes x16): see quant_wiring()
         mv_args = mv_args.replace(f", %zero_i32, {x},", f", %zero_i32, {x16}q,")
     m128 = f"kernel.launch @g_gemm_{fmt}_{mode}_m128[%t, {n}]({args}) : [index, index]({types})"
-    nv0 = width if width is not None else int(n) if str(n).isdigit() else NVAL.get(n)
-    # GEMM_M128_OUTS (choice prefill.gemm.m128_outs): output widths that keep the 128-row tiles at every token count (twice the
-    # workgroups of the 256-row tiles for projections too narrow to fill the GPU)
-    m128_outs = {int(v) for v in os.environ.get("GEMM_M128_OUTS", "").split(",") if v.strip()}
-    if GEMM_M256 and fmt not in GEMM_HELPER and nv0 not in m128_outs:   # 256-row tiles: half the weight dequant per MMA (gen_gemm.gemm_big256)
+    if GEMM_M256 and fmt not in GEMM_HELPER:   # 256-row tiles: half the weight dequant per MMA (gen_gemm.gemm_big256)
         m128 = f"""scf.if %huge {{
           kernel.launch @g_gemm_{fmt}_{mode}_m256[%t, {n}]({args}) : [index, index]({types})
         }} else {{
