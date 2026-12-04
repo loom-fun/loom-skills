@@ -6,10 +6,6 @@ config.decl @flash_next.token_count : %value: index where [range(%value, 1, 3276
 
 config.decl @qwen38.packet_capacity : %value: index where [range(%value, 2, 2147483646), multiple_of(%value, 2)]
 
-config.decl @flash_next.span_capacity : %value: index where [range(%value, 1, 2147483647)]
-
-config.decl @llm.logits : i1
-
 func.decl pure @flash_next_token_workers(%capacity: index, %groups_per_token: index, %units: index) -> (index)
 
 func.decl @qwen38_packet_selection_origin(%capacity: index) -> (offset)
@@ -309,12 +305,7 @@ kernel.def @flash_next_sample(%output_count: index) {
     %seeds = buffer.view %epoch[%seed_origin] : buffer -> view<1xi64>
     %temperature = view.load %floats[0] : view<6xf32> -> f32
     %top_p = view.load %floats[1] : view<6xf32> -> f32
-    %top_k_word = view.load %words[2] : view<6xi32> -> i32
-    // Bit 30 of top_k is the logits export flag (g_logits_export), not part of k; it is set only with llm.logits.
-    %logits_on = config.get @llm.logits : i1
-    %k_mask = scalar.constant 1073741823 : i32
-    %k_bits = scalar.andi %top_k_word, %k_mask : i32
-    %top_k = scf.select %logits_on, %k_bits, %top_k_word : i32
+    %top_k = view.load %words[2] : view<6xi32> -> i32
     %excluded = func.call @flash_next_sample_excluded(%epoch, %row) : (buffer, index) -> (i32)
     %seed = view.load %seeds[0] : view<1xi64> -> i64
     %row_bytes = index.constant 496640 : offset
@@ -350,84 +341,6 @@ kernel.def @flash_next_sample(%output_count: index) {
     }
     // Release sampling scratch before any wave starts its next row.
     kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
-  }
-  kernel.return
-}
-
-// Opt-in logits readback (loom-skills#736, starter/LOGITS.md; launched only under the card config llm.logits). For every selected
-// output row that opens its span (the span's first selection: an undrafted epoch selects one row per span) whose sampling policy
-// carries bit 30 of top_k, the row's BF16 logits are copied as F32 into the outputs allocation at byte 32768 + span * 993280
-// (span = the row's policy owner, the epoch's span index, below flash_next.span_capacity: prepare.loom sizes that many slots).
-// Columns at or past the 248077 tokenizer IDs (the padded checkpoint rows) are -3e38, as the sampler never selects them. The
-// values are the sampler's own (the BF16 publication boundary), so argmax(row) is the device-selected token up to BF16 ties.
-kernel.def @g_logits_export(%output_count: index) {
-  %c1 = index.constant 1 : index
-  %chunks = index.constant 1940 : index
-  %threads = index.constant 128 : index
-  kernel.launch.config workgroups(%chunks, %output_count, %c1) workgroup_size(%threads, %c1, %c1) : index
-} launch(%epoch: buffer, %logits: buffer, %outputs: buffer) {
-  %chunk_id = kernel.workgroup.id<x> : index
-  %chunk = index.assume %chunk_id [range(%chunk_id, 0, 1939)] : index
-  %row_id = kernel.workgroup.id<y> : index
-  %lane_id = kernel.workitem.id<x> : index
-  %lane = index.assume %lane_id [range(%lane_id, 0, 127)] : index
-  %origin = index.constant 0 : offset
-  %c0 = index.constant 0 : index
-  %c1 = index.constant 1 : index
-  %c128 = index.constant 128 : index
-  %rows = func.call pure @flash_next_output_capacity() : () -> (index)
-  %count = func.call readonly @flash_next_selected_count(%epoch) : (buffer) -> (index)
-  %live = index.cmp ult, %row_id, %count : index
-  scf.if %live {
-    %row = index.assume %row_id [ge(%row_id, 0), lt(%row_id, %rows)] : index
-    %packet_capacity = config.get @qwen38.packet_capacity : index
-    %identity_origin = func.call @qwen38_packet_identity_origin(%packet_capacity) : (index) -> (offset)
-    %identities = buffer.view %epoch[%identity_origin] : buffer -> view<[%packet_capacity]x2xi32>
-    %owner_word = view.load %identities[%row, 0] : view<[%packet_capacity]x2xi32> -> i32
-    %owner_value = index.cast %owner_word : i32 to index
-    %owner = index.assume %owner_value [ge(%owner_value, 0), lt(%owner_value, %packet_capacity)] : index
-    // A span's selections are consecutive rows: only its first exports (the next-token row of a verified span).
-    %has_previous = index.cmp ne, %row, %c0 : index
-    %previous_value = index.max %row, %c1 : index
-    %previous_raw = index.sub %previous_value, %c1 : index
-    %previous = index.assume %previous_raw [ge(%previous_raw, 0), lt(%previous_raw, %rows)] : index
-    %previous_word = view.load %identities[%previous, 0] : view<[%packet_capacity]x2xi32> -> i32
-    %same_owner = scalar.cmpi eq, %previous_word, %owner_word : i32
-    %continues = scalar.andi %has_previous, %same_owner : i1
-    %false = scalar.constant false : i1
-    %opens = scalar.cmpi eq, %continues, %false : i1
-    %policy_begin = func.call @qwen38_packet_policy_origin(%packet_capacity) : (index) -> (offset)
-    %policy_stride = index.constant 24 : offset
-    %policy_relative = index.scale %owner, %policy_stride : index, offset -> offset
-    %policy_origin = index.add %policy_begin, %policy_relative : offset
-    %words = buffer.view %epoch[%policy_origin] : buffer -> view<6xi32>
-    %top_k = view.load %words[2] : view<6xi32> -> i32
-    %flag = scalar.constant 1073741824 : i32
-    %c0_i32 = scalar.constant 0 : i32
-    %wanted_bits = scalar.andi %top_k, %flag : i32
-    %wanted = scalar.cmpi ne, %wanted_bits, %c0_i32 : i32
-    %spans = config.get @flash_next.span_capacity : index
-    %has_slot = index.cmp ult, %owner, %spans : index
-    %flagged = scalar.andi %opens, %wanted : i1
-    %export = scalar.andi %flagged, %has_slot : i1
-    scf.if %export {
-      %base = index.mul %chunk, %c128 : index
-      %column_value = index.add %base, %lane : index
-      %column = index.assume %column_value [range(%column_value, 0, 248319)] : index
-      %scores = buffer.view %logits[%origin] : buffer -> view<[%rows]x248320xbf16>
-      %narrow = view.load %scores[%row, %column] : view<[%rows]x248320xbf16> -> bf16
-      %wide = scalar.extf %narrow : bf16 to f32
-      %columns = index.constant 248077 : index
-      %in_vocab = index.cmp ult, %column, %columns : index
-      %padding = scalar.constant -3.0e+38 : f32
-      %value = scf.select %in_vocab, %wide, %padding : f32
-      %region = index.constant 32768 : offset
-      %row_bytes = index.constant 993280 : offset
-      %slot_relative = index.scale %owner, %row_bytes : index, offset -> offset
-      %slot_origin = index.add %region, %slot_relative : offset
-      %exported = buffer.view %outputs[%slot_origin] : buffer -> view<248320xf32>
-      view.store %value, %exported[%column] : f32, view<248320xf32>
-    }
   }
   kernel.return
 }
@@ -505,7 +418,7 @@ command.def public @flash_next_project_draft_logits(%live_rows: index, %expanded
   command.return
 }
 
-command.def public @flash_next_output_head(%export: i1) launch(%parameters: buffer, %epoch: buffer, %residual: buffer, %outputs: buffer) {
+command.def public @flash_next_output_head() launch(%parameters: buffer, %epoch: buffer, %residual: buffer, %outputs: buffer) {
   %rows = func.call pure @flash_next_output_capacity() : () -> (index)
   %residual_stride = index.constant 20480 : offset
   %logit_stride = index.constant 496640 : offset
@@ -526,11 +439,5 @@ command.def public @flash_next_output_head(%export: i1) launch(%parameters: buff
   command.launch @flash_next_project_logits[%count, %target, %expanded](%parameters, %parameters, %head_epoch, %selected, %logits) : [index, index, i1](buffer, buffer, buffer, buffer, buffer)
   kernel.launch @flash_next_sample_extrema[%count](%epoch, %logits, %partials) : [index](buffer, buffer, buffer)
   kernel.launch @flash_next_sample[%count](%epoch, %logits, %partials, %outputs) : [index](buffer, buffer, buffer, buffer)
-  // Opt-in logits readback: folded away unless the card config sets llm.logits (default stages are identical without it).
-  %logits_on = config.get @llm.logits : i1
-  %exports = scalar.andi %export, %logits_on : i1
-  scf.if %exports {
-    kernel.launch @g_logits_export[%count](%epoch, %logits, %outputs) : [index](buffer, buffer, buffer)
-  }
   command.return
 }

@@ -79,18 +79,6 @@ else
   export LLAMA_STOP="'$S/llamacpp_server.sh' --stop $lport"   # llama_fill.py restarts it for a request that needs other arguments
   defer=1   # one model at a time: references missing from the cache are filled with Loom stopped
 fi
-# Two-sided near-tie rule of the agent gate (#1933, loom_logits.py): a package that declares the logits readback (llm.logits), on a runner with
-# the Gufo bundle ($GUFO_BUNDLE), also gets Loom's own exported logits row at a divergence llama.cpp's rule rejects. Answered like a deferred
-# llama.cpp reference (llama_fill.py, one model at a time: Loom and llama.cpp stopped, the package served through the bundle); cached in
-# BENCH_DIR/loom_logits_cache. Without a bundle the agent gate's rule is llama.cpp's alone.
-if [ $defer = 1 ] && [ -n "${GUFO_BUNDLE:-}" ] && [ -x "$GUFO_BUNDLE/run-gufo.sh" ] && grep -q '"llm.logits"' "$pkg/model.json"; then
-  gport=${LOOM_LOGITS_PORT:-8182}
-  gpreset=$("$T" -c "import json; print(next(iter(json.load(open('$pkg/model.json')).get('presets') or {'': 0})))")
-  export LOOM_LOGITS_URL=http://127.0.0.1:$gport LOOM_LOGITS_CACHE=$bench/loom_logits_cache LOOM_LOGITS_IDENTITY=$(cat "$GUFO_BUNDLE"/lib/libloom_text_embed.so 2>/dev/null | sha256sum | cut -c1-16)
-  export LOOM_LOGITS_START="'$T' '$S/loom_logits.py' start '$pkg' --bundle '$GUFO_BUNDLE' --port $gport ${gpreset:+--preset '$gpreset'} ${LOOM_LOGITS_MEMORY_BYTES:+--memory-bytes $LOOM_LOGITS_MEMORY_BYTES} --log '$bench/loom_logits_server.log'"
-  export LOOM_LOGITS_STOP="'$T' '$S/loom_logits.py' stop --port $gport"
-  echo "agent gate: two-sided near-tie rule on (Loom's logits through the Gufo bundle $GUFO_BUNDLE)"
-fi
 declare -A result secs done
 order=()
 # A gate that already PASSED on this exact build (same model.json + program/*.loom) is not re-run:

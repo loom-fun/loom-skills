@@ -507,9 +507,6 @@
        "origin": "@checkpoint/tokenizer.json",
        "format": "huggingface-json"
       }
-     },
-     "config": {
-      "llm.logits": false
      }
     }
    }
@@ -562,9 +559,6 @@
        "origin": "@checkpoint/tokenizer.json",
        "format": "huggingface-json"
       }
-     },
-     "config": {
-      "llm.logits": false
      }
     }
    }
@@ -619,8 +613,7 @@
       }
      },
      "config": {
-      "flash_next.image_inputs": true,
-      "llm.logits": false
+      "flash_next.image_inputs": true
      }
     }
    }
@@ -684,8 +677,7 @@
       }
      },
      "config": {
-      "flash_next.image_inputs": true,
-      "llm.logits": false
+      "flash_next.image_inputs": true
      }
     }
    }

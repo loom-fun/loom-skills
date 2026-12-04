@@ -43,22 +43,6 @@ back through the forced-token path.
 Allocation size with the capability: `32768 + min(span_capacity, rows) * row_bytes` (slot 5 only; e.g. 4 rows x 151,936 vocab = +2.4 MB). A reader derives `row_bytes = (allocation_bytes - 32768) / slots`.
 Drafted packages: advance (undrafted) epochs export; verify, warm and propose stages are untouched.
 
-## qwen4exp (Qwen3.8 Flash-Next)
-The hand-written qwen4exp template (`starter/qwen4exp`) carries the same switches and layout with its own kernel
-(`head.loom` `@g_logits_export`): the BF16 head row widened to f32 (vocab 248,320 padded, ids >= 248,077 are `-3e38`),
-slot = the span's policy index, only a span's first selected row, `@flash_next_output_head` of the advance epochs only (verify
-passes `false`). A drafted package (MTP) verifies every epoch and records no ordinary target, so under `llm.logits` preparation
-also records the ordinary target stages and an epoch that verifies nothing (the embed layer's undrafted logit rows) runs there
-(`prepare.loom` `flash_next_feedback_bank`). Such an epoch writes no verification capture, so the predictor's catch-up after it
-reads a stale capture: a logits load drafts from a stale predictor afterwards (acceptance only; the target stays authoritative).
-Default packages record and run exactly what they did. So the exported row is the ordinary (prefill/undrafted) path's numerics,
-not those of the drafted reply path that produced a served reply; a reply token and the row's top-1 can differ near a tie.
-The request key `"logits"` is honoured only under `llm.logits` (a default package ignores it, bit 30 stays clear). The request
-binding accepts the embed layer's 16-byte sampling record (the seed stays the row's) as well as the 24-byte one.
-
-The agent gate's two-sided near-tie rule reads the exported row of any package that declares `llm.logits` when the runner has a
-Gufo bundle (loom-benchmark SKILL.md, `loom_logits.py`), not only Flash-Next's.
-
 ## Exercise it without Gufo
 - Kernel: `make_kernel_tests.py` emits `@logits_export` (bit-exact copy, an unflagged and an unselected span export nothing);
   `run_kernel_tests.sh` runs it with the other kernel tests on a GPU.

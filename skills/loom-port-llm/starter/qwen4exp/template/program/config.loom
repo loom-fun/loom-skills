@@ -74,10 +74,6 @@ config.def @flash_next.ple.prime_15 = 20000171 : i64
 
 config.def @flash_next.ple.offset_15 = 300001275 : i32
 
-// Opt-in logits readback (loom-skills#736; card config llm.logits, default off): the outputs allocation grows a logits region and
-// the target epochs export the full-vocabulary row of every flagged span (head.loom g_logits_export). Off, every stage is the default one.
-config.def @llm.logits = false : i1
-
 // Upper bound on queries scored per tile. The attention output shares storage
 // with scores, so its size and the context length determine the default tile.
 config.def @qsa.query_tile = 32768 : index
