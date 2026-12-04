@@ -1,0 +1,34 @@
+{
+  "_comment": "Auto-dispatched qwen4 (strix) P0 gates (q4-dev9-gates). HF_TOKEN stripped & asserted unset.",
+  "runner": "strix",
+  "card": "sawansri/Qwen4-35B-A3B-loom@1604e64f808bfab3d9cf195fc4eab459d105e777",
+  "sdk": "0.3.0",
+  "memory_bytes": 55000000000,
+  "kit": null,
+  "carried": true,
+  "llamacpp": "b1397",
+  "jobs": [
+    {
+      "name": "sab-qwen4-q4-dev9-gates",
+      "runner": "strix",
+      "card": "sawansri/Qwen4-35B-A3B-loom@1604e64f808bfab3d9cf195fc4eab459d105e777",
+      "sdk": "0.3.0",
+      "memory_bytes": 55000000000,
+      "kit": null,
+      "carried": true,
+      "llamacpp": "b1397",
+      "variants": [
+        {
+          "name": "staging",
+          "card": "sawansri/Qwen4-35B-A3B-loom@1604e64f808bfab3d9cf195fc4eab459d105e777",
+          "sdk": "0.3.0"
+        }
+      ],
+      "steps": [
+        "func:staging",
+        "gates:staging:full",
+        "determinism:staging:4:5"
+      ]
+    }
+  ]
+}
