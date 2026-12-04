@@ -1,5 +1,61 @@
 [
  [
+  "vision: preprocess on the device (resize, normalize, tile stack)",
+  "^v_resize|^v_pixels|^v_mcv_stack|^v_tile_stack"
+ ],
+ [
+  "vision: patch embed (im2col, weight pad, GEMM, positions)",
+  "^v_mcv_im2col|^v_mcv_padw|^v_patch|^v_mcv_patch|^v_gemm_f16_store_640x|^v_mcv_pos|^v_pos"
+ ],
+ [
+  "vision: attention (tile, window)",
+  "^v_mcv_attn|^v_attn"
+ ],
+ [
+  "vision: MLP GEMM (SigLIP ffn up/down)",
+  "^v_gemm.*_(1152x4304|4304x1152)"
+ ],
+ [
+  "vision: q/k/v/o GEMM",
+  "^v_gemm.*_1152x1152"
+ ],
+ [
+  "vision: ViT merger GEMM (2x2 downsample MLP)",
+  "^v_gemm.*_(4608x17216|17216x1152)"
+ ],
+ [
+  "vision: projector GEMM",
+  "^v_gemm.*_(4608x4608|4608x1024)"
+ ],
+ [
+  "vision: other GEMM",
+  "^v_gemm"
+ ],
+ [
+  "vision: bias / activation epilogues",
+  "^v_bias"
+ ],
+ [
+  "vision: row scale (f16 GEMM operand)",
+  "^v_row_scale"
+ ],
+ [
+  "vision: norm",
+  "^v_norm"
+ ],
+ [
+  "vision: residual add / copy / merger mean",
+  "^v_ew|^v_copy|^v_mcv_mean4"
+ ],
+ [
+  "vision: assemble rows",
+  "^v_mcv_assemble|^v_anyres|^v_place"
+ ],
+ [
+  "vision: other",
+  "^v_"
+ ],
+ [
   "prep (load-time, once)",
   "^g_prep"
  ],
