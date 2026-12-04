@@ -1,21 +1,23 @@
 {
- "_comment": "exp: decode optimization lane, round 2: gated delta-net decode fusion (q/k norms in the recurrence, one-token history commit in the conv), KV row prefetch; every A/B variant sets every switch explicitly.",
+ "_comment": "exp: decode optimization lane, round 3: combinations (row-concatenated matvecs, GDN decode fusion, decode-only rope q|gate, K/V-once body at head_dim 256 with 4 keys per block and KV offset prefetch); every A/B variant sets every switch explicitly.",
  "jobs": [
   {
-   "name": "mcv47dec-r2",
+   "name": "mcv47dec-r3",
    "spec": "openbmb/MiniCPM-V-4.7-1B-gguf:MiniCPM-V-4_7-1B-F16.gguf",
    "reference": "auto",
    "model_id": "openbmb/MiniCPM-V-4.7-1B",
    "env": {
-    "PORT_AB": ".github/devlab/ab/mcv47dec_r2.json",
+    "PORT_AB": ".github/devlab/ab/mcv47dec_r3.json",
     "PORT_AB_ONLY": "1",
     "KTEST_GEMM_ALL": "1",
     "SLUG": "openbmb-MiniCPM-V-4.7-1B-F16-loom",
     "PREFILL_CAPACITY": "2048",
-    "ATTN_KV_PF": "2",
+    "ATTN_KV_PF": "1",
+    "ATTN_GQA_U": "4",
+    "ROPE_QG_DEC": "1",
     "GDN_DEC_FUSE": "1",
     "ATTN_GQA_D256_ND": "1",
-    "ATTN_SPLITS": "128",
+    "ATTN_SPLITS": "64",
     "MV_CAT": "1"
    }
   }
