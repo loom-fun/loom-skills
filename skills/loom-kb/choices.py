@@ -953,6 +953,12 @@ CHOICE("vision.scale_reuse", "bool", False, "VISION_SCALE_REUSE", **_VK,
 CHOICE("vision.attn.wmma", "bool", False, "VISION_ATTN_WMMA", **_VK,
        doc="Encoder attention on WMMA (attention_seg_wmma): granite4_vision tiles 3.1 -> 1.2 ms per layer; full-image layers of "
            "the other families (non-windowed).")
+_VF = dict(_VK, from_pr="minicpmv47-r2-vision")
+CHOICE("vision.fuse", "bool", False, "VISION_FUSE", **_VF,
+       doc="minicpmv4_7 encoder: LayerNorm straight into the row-scaled GEMM operand (v_norm_ln_scale), the bias / GELU / residual "
+           "add in the GEMM epilogue (v_gemm_*_bias*), the FFN padded to a 128 multiple with zero columns, 8-wide row scales.")
+CHOICE("vision.gemm.m128", "bool", False, "VISION_GEMM_M128", **_VF,
+       doc="With vision.fuse: the T-row encoder GEMMs (layers before the merger, the merger's q/k/v/o) on 128 x 128 tiles.")
 
 _AS = dict(kernels=["g_as_head*"], rows=ROWS_DECODE, from_pr="exp-e2b-opt")
 CHOICE("draft.assist.head_argmax", "bool", False, "ASSIST_HEAD_ARGMAX", **_AS,

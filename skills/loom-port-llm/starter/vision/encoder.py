@@ -172,6 +172,18 @@ def build(c):
     def norm(xbuf, ybuf, rows, width, mode, w=None, b=None, eps=None, tag=""):
         nk = p.k(G.norm(width, mode, c["eps"] if eps is None else eps, tag))
         p.launch(nk, [S(rows)], [S(rows), B(xbuf)] + ([W(w)] if w else []) + ([W(b)] if b else []) + [B(ybuf)])
+    def nscale(xbuf, rows, width, w, b):   # LayerNorm into x16 / sc over the padded rows (choice vision.fuse)
+        nk = p.k(G.norm_scale(width, c["eps"]))
+        p.launch(nk, [S(rows + "p")], [S(rows + "p"), B(xbuf), W(w), W(b), B("sc"), B("x16")]); scaled.clear()
+    def flin(xbuf, K, N, wname, ybuf, rows, epi, bias, NP=None, KW=None):
+        """ybuf (+)= epilogue(x16 . W^T + bias) in one GEMM (gen_vision.gemm_epi); xbuf None: x16 / sc hold the input."""
+        assert bias in c["tensors"], bias
+        if xbuf is not None:
+            p.launch(p.k(G.row_scale_vec(K)), [S(rows + "p")], [S(rows + "p"), S(str(K)), B(xbuf), B("sc"), B("x16")]); scaled.clear()
+        fmt, n = fmt_of(c, wname), NP or N
+        rt = 128 if rows == "T" and fmt != "f16" and n % 128 == 0 and os.environ.get("VISION_GEMM_M128", "0") == "1" else 64
+        gm = p.k(G.gemm_epi(fmt, K, N, epi, rt, KW=KW, NP=NP))
+        p.launch(gm, [S(rows + "p"), S(str(n))], [S(rows + "p"), S(str(K)), S(str(n)), B("x16"), B("sc"), W(wname), W(bias), B(ybuf)])
     def place(xbuf, rows, k):   # [rows, out] -> slice k of the [rows, out_row] output
         pk_ = p.k(G.place_cols(c["out"], c["out_row"], k * c["out"])); p.launch(pk_, [S(rows)], [S(rows), B(xbuf), B("out")])
     def add(xbuf, ybuf, rows, width):
@@ -208,7 +220,7 @@ def build(c):
         _granite(p, c, lin, norm, add)
         return p
     if fam == MINICPM:
-        _minicpm(p, c, lin, norm, add)
+        _minicpm(p, c, lin, norm, add, (nscale, flin) if fused(c) else None)
         return p
     if fam == "gemma4v":
         pk2 = p.k(G.pos_xy(E, c["pos_n"])); p.launch(pk2, [S("T")], [S("T"), S("gw"), W("v.position_embd.weight"), B("h")])
@@ -297,6 +309,16 @@ def buffers(c, T, M):
     Tp = -(-T // 256) * 256; Mp = -(-M // 64) * 64
     return {n: rows_of(r, Tp, Mp) * w for n, (r, w, _) in buffer_exprs(c).items()}
 
+def fused(c):
+    """minicpmv4_7 with VISION_FUSE=1 (choice vision.fuse): LayerNorm straight into the row-scaled GEMM operand
+    (gen_vision.norm_scale), GEMMs with the bias / GELU / residual add in the epilogue (gen_vision.gemm_epi), the SigLIP FFN
+    padded to a 128-multiple width (zero columns) and 8-wide row scales; VISION_GEMM_M128=1 (choice vision.gemm.m128) also
+    runs the T-row GEMMs on 128 x 128 tiles."""
+    return c["family"] == MINICPM and os.environ.get("VISION_FUSE", "0") == "1" and not any(k.endswith((".input_min", ".output_min")) for k in c["tensors"])
+
+def ffn_padded(c):
+    return -(-c["ffn"] // 128) * 128
+
 def rows_of(r, Tp, Mp):
     """A buffer's rows: 'Tp' / 'Mp' (padded tokens / merged rows) or 'c1' (one fixed-size row)."""
     return {"Tp": Tp, "Mp": Mp, "c1": 1}[r]
@@ -316,6 +338,8 @@ def buffer_exprs(c):
     if c["family"] == MINICPM:   # ds_ffn_up's [T/4, 4 FF] rows fill f, the merges read h / x as [T/4, 4E] / [T/16, 16E]
         b.update(m_in=("Mp", 4 * E, 4), m1=("Mp", 4 * E, 4), out=("Mp", c["out"], 4))
         b["wp"] = ("c1", E * -(-3 * c["patch"] ** 2 // 64) * 64, 2)   # the padded f16 patch weight (vision.patch_gemm)
+        if fused(c):   # the FFN's zero-padded columns (gen_vision.gemm_epi's NP / KW)
+            b["f"] = ("Tp", max(FF, ffn_padded(c)), 4); b["x16"] = ("Tp", max(wide, ffn_padded(c)), 2)
     if c["family"] == GRANITE:   # the kept feature layers and the QFormer keys (T rows), the QFormer query side (M rows)
         for l in sorted({l for l in c["feature_layers"] if l != c["layers"] - 1}):
             b[f"l{l}"] = ("Tp", E, 4)
@@ -379,7 +403,7 @@ def _granite(p, c, lin, norm, add):
     ak = p.k(G.anyres_assemble(c["out_row"], c["tensors"]["v.image_newline"]["shape"][0], c["out_side"]))
     p.launch(ak, [S("R")], [S("R"), S("gx"), S("uw"), S("uox"), S("uoy"), B("out"), W("v.image_newline"), B("final")])
 
-def _minicpm(p, c, lin, norm, add):
+def _minicpm(p, c, lin, norm, add, fz=None):
     """minicpmv4_7 after the patch embedding of the stacked tiles (the overview's tov tokens, then ns slices of tsl, each
     tile in gen_vision.mcv_order_code's block4 order so both 2x2 merges are row reshapes): bucketed positions, layers
     0..ins with per-tile attention, the ViT merger (2x2 window attention + residual, the 2x2 downsample MLP plus the mean of
@@ -389,8 +413,25 @@ def _minicpm(p, c, lin, norm, add):
     W = lambda x: ("W", x); B = lambda x: ("B", x); S = lambda x: ("S", x)
     pk = p.k(G.mcv_pos(E, c["pos_n"])); p.launch(pk, [S("T")], [S("T")] + MCV_GEO_S + [W("v.position_embd.weight"), B("h")])
     wm = os.environ.get("VISION_ATTN_WMMA", "0") == "1"   # the WMMA tile attention (choice vision.attn.wmma)
+    EPI = {"gelu_tanh": "bias_gelu_tanh", "gelu_erf": "bias_gelu_erf", "none": "bias"}
+    def attn_tiles(rows, tov, tsl):
+        ak = p.k(G.mcv_attention_wmma(D, NH, E, sc) if wm else G.mcv_attention(D, NH, E, sc))
+        p.launch(ak, [S(rows), S(tov), S(tsl)] if wm else [S(rows)], [S(rows), S(tov), S(tsl), B("q"), B("k"), B("v"), B("o")])
+    def layer_fused(b, rows, tov, tsl):   # choice vision.fuse: 7 launches + attention per layer
+        nscale, flin = fz
+        nscale("h", rows, E, b + "ln1.weight", b + "ln1.bias")
+        for nm, buf in (("attn_q", "q"), ("attn_k", "k"), ("attn_v", "v")):
+            flin(None, E, E, b + nm + ".weight", buf, rows, "bias", b + nm + ".bias")
+        attn_tiles(rows, tov, tsl)
+        flin("o", E, E, b + "attn_out.weight", "h", rows, "bias_acc", b + "attn_out.bias")
+        nscale("h", rows, E, b + "ln2.weight", b + "ln2.bias")
+        FP = ffn_padded(c)
+        flin(None, E, FF, b + "ffn_up.weight", "f", rows, EPI[c["act"]], b + "ffn_up.bias", NP=FP if FP != FF else None)
+        flin("f", FP, E, b + "ffn_down.weight", "h", rows, "bias_acc", b + "ffn_down.bias", KW=FF if FP != FF else None)
     def layer(i, rows, tov, tsl):
         b = f"v.blk.{i}."
+        if fz:
+            return layer_fused(b, rows, tov, tsl)
         norm("h", "x", rows, E, "ln", b + "ln1.weight", b + "ln1.bias")
         for nm, buf in (("attn_q", "q"), ("attn_k", "k"), ("attn_v", "v")):
             lin("x", E, E, b + nm + ".weight", buf, rows, bias=b + nm + ".bias")
@@ -403,22 +444,40 @@ def _minicpm(p, c, lin, norm, add):
     for i in range(c["ins"] + 1):
         layer(i, "T", "tov", "tsl")
     m = "v.vit_merger."
-    norm("h", "x", "T", E, "ln", m + "ln1.weight", m + "ln1.bias")
-    for nm, buf in (("attn_q", "q"), ("attn_k", "k"), ("attn_v", "v")):
-        lin("x", E, E, m + nm + ".weight", buf, "T", bias=m + nm + ".bias")
-    ak = p.k(G.attention(D, NH, E, 0, 0, 0, sc, qseg=4, kseg=4))   # 2x2 windows = 4 consecutive tokens
-    p.launch(ak, [S("T")], [S("T"), S("gw"), B("q"), B("k"), B("v"), B("o")])
-    lin("o", E, E, m + "attn_out.weight", "a", "T", bias=m + "attn_out.bias"); add("h", "a", "T", E)
-    norm("h", "x", "T1", 4 * E, "ln", m + "ds_ln.weight", m + "ds_ln.bias")
-    lin("x", 4 * E, c["ds_ffn"], m + "ds_ffn_up.weight", "f", "T1", act="gelu_tanh", bias=m + "ds_ffn_up.bias")
-    lin("f", c["ds_ffn"], E, m + "ds_ffn_down.weight", "a", "T1", bias=m + "ds_ffn_down.bias")
+    win = lambda: p.launch(p.k(G.attention(D, NH, E, 0, 0, 0, sc, qseg=4, kseg=4)), [S("T")], [S("T"), S("gw"), B("q"), B("k"), B("v"), B("o")])   # 2x2 windows = 4 consecutive tokens
+    if fz:
+        nscale, flin = fz
+        nscale("h", "T", E, m + "ln1.weight", m + "ln1.bias")
+        for nm, buf in (("attn_q", "q"), ("attn_k", "k"), ("attn_v", "v")):
+            flin(None, E, E, m + nm + ".weight", buf, "T", "bias", m + nm + ".bias")
+        win()
+        flin("o", E, E, m + "attn_out.weight", "h", "T", "bias_acc", m + "attn_out.bias")
+        nscale("h", "T1", 4 * E, m + "ds_ln.weight", m + "ds_ln.bias")
+        flin(None, 4 * E, c["ds_ffn"], m + "ds_ffn_up.weight", "f", "T1", "bias_gelu_tanh", m + "ds_ffn_up.bias")
+        flin("f", c["ds_ffn"], E, m + "ds_ffn_down.weight", "a", "T1", "bias", m + "ds_ffn_down.bias")
+    else:
+        norm("h", "x", "T", E, "ln", m + "ln1.weight", m + "ln1.bias")
+        for nm, buf in (("attn_q", "q"), ("attn_k", "k"), ("attn_v", "v")):
+            lin("x", E, E, m + nm + ".weight", buf, "T", bias=m + nm + ".bias")
+        win()
+        lin("o", E, E, m + "attn_out.weight", "a", "T", bias=m + "attn_out.bias"); add("h", "a", "T", E)
+        norm("h", "x", "T1", 4 * E, "ln", m + "ds_ln.weight", m + "ds_ln.bias")
+        lin("x", 4 * E, c["ds_ffn"], m + "ds_ffn_up.weight", "f", "T1", act="gelu_tanh", bias=m + "ds_ffn_up.bias")
+        lin("f", c["ds_ffn"], E, m + "ds_ffn_down.weight", "a", "T1", bias=m + "ds_ffn_down.bias")
     mk = p.k(G.mcv_mean4_add(E)); p.launch(mk, [S("T1")], [S("T1"), B("h"), B("a")])
     ck = p.k(G.copy()); p.launch(ck, [S(f"T1*{E}")], [S(f"T1*{E}"), B("a"), B("h")])
     for i in range(c["ins"] + 1, c["layers"]):
         layer(i, "T1", "tov1", "tsl1")
     norm("h", "x", "T1", E, "ln", "v.post_ln.weight", "v.post_ln.bias")
-    norm("x", "m_in", "M", 4 * E, "ln", "mm.input_norm.weight", "mm.input_norm.bias")
-    lin("m_in", 4 * E, c["tensors"]["mm.up.weight"]["shape"][1], "mm.up.weight", "m1", "M", act="gelu_erf", bias="mm.up.bias")
-    lin("m1", c["tensors"]["mm.up.weight"]["shape"][1], c["out"], "mm.down.weight", "out", "M", bias="mm.down.bias")
+    up = c["tensors"]["mm.up.weight"]["shape"][1]
+    if fz:
+        nscale, flin = fz
+        nscale("x", "M", 4 * E, "mm.input_norm.weight", "mm.input_norm.bias")
+        flin(None, 4 * E, up, "mm.up.weight", "m1", "M", "bias_gelu_erf", "mm.up.bias")
+        flin("m1", up, c["out"], "mm.down.weight", "out", "M", "bias", "mm.down.bias")
+    else:
+        norm("x", "m_in", "M", 4 * E, "ln", "mm.input_norm.weight", "mm.input_norm.bias")
+        lin("m_in", 4 * E, up, "mm.up.weight", "m1", "M", act="gelu_erf", bias="mm.up.bias")
+        lin("m1", up, c["out"], "mm.down.weight", "out", "M", bias="mm.down.bias")
     ak = p.k(G.mcv_assemble(c["out"]))
     p.launch(ak, [S("R")], [S("R"), S("mov"), S("msl"), S("gx"), S("ns"), B("out"), W("v.tok_embd_sep"), B("final")])
