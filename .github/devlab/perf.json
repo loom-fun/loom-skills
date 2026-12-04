@@ -1,8 +1,38 @@
 {
- "_comment": "Qwen4-35B-A3B card: one job per GPU on loom-fun-staging/Qwen-Qwen4-35B-A3B-loom. llama.cpp ROCm b1397 + Vulkan b12973 (first builds with upstream Qwen4 support, #33626) measured in run 47272617823 and reused (rule 17); Strix Loom perf from run 47283330303; Strix gates from run 47293510528 (Strix programs unchanged since); this run: R9700 func + gates + Loom perf on staging 9bcaec82 (R9700 prepare names the published head_weights.loom). No ktest step: the package was built outside loom-skills (no generated kernel tests)",
+ "_comment": "Qwen4-35B-A3B card on Krishna's loom-fun cfafebd7 package, re-laid out (program/r9700) with hrx-loom pinned to 0.3.0: loom-fun-staging/Qwen-Qwen4-35B-A3B-loom @ 70bde7f4. llama.cpp ROCm b1397 + Vulkan b12973 measured in run 47272617823 and reused (rule 17: same GGUF, same builds). R9700 serves with --parameter_mode=file (the package streams its 14 GB Q5_0 PLE table). No ktest step: the package was built outside loom-skills",
  "memory_bytes": 72000000000,
  "llama_spec": "matched",
  "jobs": [
+  {
+   "runner": "strix",
+   "name": "qwen4-35b-a3b-strix",
+   "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom",
+   "kit": null,
+   "llamacpp": "b1397",
+   "llamacpp_vulkan": "b12973",
+   "memory_bytes": 72000000000,
+   "variants": [
+    {
+     "name": "card"
+    },
+    {
+     "name": "nodraft",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "gates:card:full",
+    "perf:card:1",
+    "perf:card:1",
+    "perf:card:1",
+    "perf:card:1:long",
+    "perf:card:1:long",
+    "perf:card:1:long",
+    "c4:nodraft"
+   ]
+  },
   {
    "name": "qwen4-35b-a3b-r9700",
    "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom",
@@ -15,14 +45,20 @@
    "variants": [
     {
      "name": "card",
-     "context": 32768
+     "context": 32768,
+     "serve_args": [
+      "--parameter_mode=file"
+     ]
     },
     {
      "name": "nodraft",
      "context": 32768,
      "execution": {
       "draft_depth": 0
-     }
+     },
+     "serve_args": [
+      "--parameter_mode=file"
+     ]
     }
    ],
    "steps": [
@@ -31,12 +67,6 @@
     "perf:card:1",
     "perf:card:1",
     "perf:card:1",
-    "perf:card:1",
-    "perf:card:1",
-    "perf:card:1",
-    "perf:card:1:long",
-    "perf:card:1:long",
-    "perf:card:1:long",
     "perf:card:1:long",
     "perf:card:1:long",
     "perf:card:1:long",
