@@ -18,8 +18,7 @@ def _kernel(text):
     return a, b
 
 
-def _qg_kernel(text):
-    """(text of g_qk_rope_store_qg, end offset of g_qk_rope_store in TEXT)."""
+def fuse(text):
     a, b = _kernel(text)
     k = text[a:b]
     k = k.replace('export("g_qk_rope_store") @g_qk_rope_store(', 'export("g_qk_rope_store_qg") @g_qk_rope_store_qg(', 1)
@@ -35,11 +34,6 @@ def _qg_kernel(text):
                       lambda s: (s.group(0) + f"{s.group(1)}{s.group(2)}_gate = view.load %qg_view[%token, {s.group(3)}, 1, {s.group(4)}] : view<[%tokens]x{QH}x2x{D}xf32> -> f32\n"
                                  f"{s.group(1)}view.store {s.group(2)}_gate, %gate_view[%token, {s.group(3)}, {s.group(4)}] : f32, view<[%tokens]x{QH}x{D}xf32>\n"), k, flags=re.M)
     assert n_ld > 0 and n_ld == n_st, (n_ld, n_st)
-    return k, b
-
-
-def fuse(text):
-    k, b = _qg_kernel(text)
     text = text[:b] + "\n" + k + text[b:]
     lines, out, held, n = text.split("\n"), [], None, 0
     for ln in lines:
@@ -58,38 +52,3 @@ def fuse(text):
         out.append(ln)
     assert held is None
     return "\n".join(out), n
-
-
-DEC_SPLIT = re.compile(r"(?m)^(?P<ind> *)\} else \{\n(?P=ind)  " + re.escape(SPLIT) + r"\n(?P=ind)\}\n")
-DEC_ROPE = re.compile(r"(?m)^(?P<ind> *)\} else \{\n(?P=ind)  kernel\.launch @g_qk_rope_store\[%t\]\(%t, (?P<l>%layer_\d+), (?P<r>%rope_\d+), "
-                      r"%context, %pool, %q, (?P<rest>[^\n]*)\n")
-
-
-def fuse_decode(text):
-    """ROPE_QG_DEC (choice decode.attn.rope_qg): the q|gate split folded into the norm + RoPE kernel in the non-GEMM epochs only
-    (decode and 2..63-token spans), applied after the GEMM-epoch rewrites (QG_SPLIT's epilogue split, the live-row twins): a layer's
-    `} else { g_split_qgate }` loses its launch and the `} else { g_qk_rope_store }` after it becomes g_qk_rope_store_qg, which reads
-    the q|gate matvec rows. GEMM epochs keep g_split_qgate(_lv) / the epilogue split and the plain kernel. Returns (text, layers)."""
-    k, b = _qg_kernel(text)
-    text = text[:b] + "\n" + k + text[b:]
-    ev = sorted([(m.start(), m.end(), "s", m) for m in DEC_SPLIT.finditer(text)] +
-                [(m.start(), m.end(), "r", m) for m in DEC_ROPE.finditer(text)], key=lambda e: e[0])
-    out, pos, n, pend = [], 0, 0, False
-    for s, e, kind, m in ev:
-        ind = m.group("ind")
-        if kind == "s":
-            assert not pend, "rope_qg decode: two splits without a rope"
-            out += [text[pos:s], f"{ind}}} else {{\n{ind}}}\n"]
-            pend = True
-        elif pend:
-            rest = m.group("rest").replace("index, index, i32, index, index, buffer, buffer, buffer,",
-                                           "index, index, i32, index, index, buffer, buffer, buffer, buffer, buffer,", 1)
-            assert rest != m.group("rest")
-            out += [text[pos:s], f"{ind}}} else {{\n{ind}  kernel.launch @g_qk_rope_store_qg[%t](%t, {m.group('l')}, {m.group('r')}, "
-                                 f"%context, %pool, %qg, %q, %gate, {rest}\n"]
-            pend, n = False, n + 1
-        else:
-            continue
-        pos = e
-    assert not pend, "rope_qg decode: a split without its rope"
-    return "".join(out) + text[pos:], n
