@@ -6880,6 +6880,8 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
     def hc_pre(i):
         """Layer i's attention mixer: layer 0 reads the embedded streams; a PLE layer first joins the previous FFN output
         (g_hc_post_pin_x16) and adds its n-gram embedding; others join the previous FFN output in the pre kernel."""
+        if i >= L:   # the MTP NextN block: its own f32 streams (eh_proj's output, hc_llm.mtp_input)
+            return HCW.block(i, "attn", ("pp", None, "%injA"), lin, f32=True)
         if i == 0:
             return HCW.block(i, "attn", ("pp", None, "%injA"), lin)
         if PLE_NG and i in PLE_NG["layers"]:
@@ -6973,7 +6975,7 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
             T.append(f'  %bo_{i} = command.parameter %weights, "{b}attn_output.bias" : view<{H}xf32>\n'
                      f"  kernel.launch @g_bias_add[%t](%t, %nH, %y, %bo_{i}) : [index](index, index, buffer, view<{H}xf32>)\n")
         if HCW:   # the attention output joins the streams (inject of the attention mixer, %injA) in the FFN mixer's pre kernel
-            T.append(HCW.block(i, "ffn", ("post", "%injA", "%injB"), lin))
+            T.append(HCW.block(i, "ffn", ("post", "%injA", "%injB"), lin, f32=i >= L))
         else:
             pa = f"%post_attn_{i}" if POST_NORM else f"%ffn_norm_{i}"
             T.append(f"  kernel.launch @g_post_add_norm[%t](%t, %y, {pa}, %x, %ffn_norm_{i}, %h) : [index](index, buffer, view<{H}xf32>, buffer, view<{H}xf32>, buffer)\n")
@@ -7052,7 +7054,8 @@ if __name__ == "__main__":
                       GDN=GDN, NG=len(RECUR), gdn_layers=[(i, n) for n, i in enumerate(sorted(RECUR))],
                       head_name=head_name, head_size=tensor_bytes(head_name), esize=tensor_bytes("token_embd.weight"),
                       prologue=MODEL_PARTS.get("prologue"), layer_text=MODEL_PARTS.get("layer_text"), lin=lin, lin2=lin2, pair_kv=PAIR_PROJ in ("1", "kv"),
-                      fmt=fmt_of, size=tensor_bytes, mtp_layer=MTP_LAYER, replay=MODEL_PARTS.get("replay", []), rope_bias=rope_bias)
+                      fmt=fmt_of, size=tensor_bytes, mtp_layer=MTP_LAYER, replay=MODEL_PARTS.get("replay", []), rope_bias=rope_bias,
+                      hc=HCW, hc_x_alloca=X_HC_ALLOCA)
         # PROPOSE_HEAD_ROWS=N (MTP and DFlash proposals, Q6_K head): the proposals' head pass reads a load-time Q4_0 copy of the head's
         # rows [0, N) plus the added tokens' rows (a reduced draft vocabulary, prep_weights.subset_entry); verification keeps the head
         PROWS = int(os.environ.get("PROPOSE_HEAD_ROWS", "0") or 0)

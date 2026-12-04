@@ -105,9 +105,12 @@ class HC:
                 "  kernel.launch @g_hc_spread_x16[%t](%t, %xe, %x16) : [index](index, buffer, buffer)\n")
 
     # ------------------------------------------------------------------ mixers
-    def mixer(self, tag, names, pre, lin, head=False, comment=""):
+    def mixer(self, tag, names, pre, lin, head=False, comment="", f32=False):
         """One mixer. tag: SSA prefix (hca_3, hcf_3, hco). names: (norm, down, up, inject or None). pre: ("pp", None, out_inj)
-        | ("post", in_inj, out_inj) | ("ni", in_inj, None) for the head (x16o: writes the f32 streams %x). lin: gen_llm.lin."""
+        | ("post", in_inj, out_inj) | ("ni", in_inj, None) for the head (x16o: writes the f32 streams %x). lin: gen_llm.lin.
+        f32: the MTP NextN block's form: the streams are the f32 %x (eh_proj's output), updated in place by the head's pre kernel;
+        no live-row variants (the drafter's rows are all computed)."""
+        res = "%x" if f32 else "%x16"
         H, W, R, HC = self.H, self.W, self.R, self.HC
         norm, down, up, inj = names
         wb = self.bytes_of("q4_0", W * R)
@@ -123,12 +126,17 @@ class HC:
         def pp(var):   # var: "h16_live", "h16_live_kt", "q8"
             q8 = var == "q8"
             if kind == "pp":
-                nm, args, tys = "g_hc_pp", ["%x16", f"%{tag}_norm", f"%{tag}_inj"], ["buffer", vn, vi]
+                nm, args, tys = "g_hc_pp", [res, f"%{tag}_norm", f"%{tag}_inj"], ["buffer", vn, vi]
             elif kind == "post":
-                nm, args, tys = "g_hc_pp_post", ["%y", a, "%x16", f"%{tag}_norm", f"%{tag}_inj"], ["buffer", "buffer", "buffer", vn, vi]
+                nm, args, tys = "g_hc_pp_post", ["%y", a, res, f"%{tag}_norm", f"%{tag}_inj"], ["buffer", "buffer", "buffer", vn, vi]
             else:
-                nm, args, tys = "g_hc_pp_post_ni", ["%y", a, "%x16", "%x", f"%{tag}_norm"], ["buffer", "buffer", "buffer", "buffer", vn]
-            nm += "_" + var + ("_x16o" if kind == "ni" else "_x16")
+                nm, args, tys = "g_hc_pp_post_ni", ["%y", a] + (["%x"] if f32 else ["%x16", "%x"]) + [f"%{tag}_norm"], ["buffer"] * (3 if f32 else 4) + [vn]
+            if f32:
+                var = var.replace("_live", "")
+            else:
+                nm += "_" + var + ("_x16o" if kind == "ni" else "_x16")
+            if f32:
+                nm += "_" + var
             if q8:
                 args += ["%hn", "%hn16q"]
                 tys += ["buffer", "buffer"]
@@ -139,8 +147,8 @@ class HC:
                 args.append(b)
                 tys.append("buffer")
             if not q8:
-                args += ["%s_hn", "%info"]
-                tys += ["buffer", "buffer"]
+                args += ["%s_hn"] if f32 else ["%s_hn", "%info"]
+                tys += ["buffer"] if f32 else ["buffer", "buffer"]
             return f"kernel.launch @{nm}[%t](%t, {', '.join(args)}) : [index](index, {', '.join(tys)})"
 
         if self.fused:
@@ -160,11 +168,15 @@ class HC:
         ind = lambda t: "\n".join(("  " + l) if l.strip() else l for l in t.split("\n"))
         if self.fused:
             wv = f"view<{wb}xi8>"
+            act = ("    kernel.launch @g_hc_act_ks[%t](%t, %hdp, %hd) : [index](index, buffer, buffer)\n" if f32 else
+                   "    kernel.launch @g_hc_act_ks_f16[%t](%t, %hdp, %s_hd, %hd16, %info) : [index](index, buffer, buffer, buffer, buffer)\n")
             T.append(f"  scf.if %huge {{\n"
                      f"    kernel.launch @g_hcks_q4_0_m256_ks{gen_hc_gemm.KS}_kt[%t, %nRD](%t, %nW, %nRD, %hn16, %s_hn, %{tag}_down, %hdp) : [index, index](index, index, index, buffer, buffer, {wv}, buffer)\n"
-                     "    kernel.launch @g_hc_act_ks_f16[%t](%t, %hdp, %s_hd, %hd16, %info) : [index](index, buffer, buffer, buffer, buffer)\n"
-                     f"  }} else {{\n{ind('  ' + dn)}\n  }}\n")
-            T.append(f"  scf.if %hc_mm {{\n    scf.if %huge {{\n    }} else {{\n      {rs}\n    }}\n  }}\n")
+                     + act + f"  }} else {{\n{ind('  ' + dn)}\n  }}\n")
+            if f32:
+                T.append(f"  scf.if %hc_mm {{\n    {rs}\n  }} else {{\n  }}\n")
+            else:
+                T.append(f"  scf.if %hc_mm {{\n    scf.if %huge {{\n    }} else {{\n      {rs}\n    }}\n  }}\n")
             T.append(f"  scf.if %huge {{\n"
                      f"    kernel.launch @g_hcmx_q4_0_m256_kt[%t, %nW](%t, %nRP, %nW, %hd16, %s_hd, %{tag}_up, %hn16, %h) : [index, index](index, index, index, buffer, buffer, {wv}, buffer, buffer)\n"
                      f"  }} else {{\n{ind('  ' + upl)}\n  }}\n")
@@ -178,11 +190,11 @@ class HC:
                      "  } else {\n  }\n")
         return "".join(T)
 
-    def block(self, i, part, pre, lin):
+    def block(self, i, part, pre, lin, f32=False):
         p = "hca" if part == "attn" else "hcf"
         b = f"blk.{i}.hc_{part}_"
         return self.mixer(f"{p}_{i}", (b + "norm.weight", b + "down.weight", b + "up.weight", b + "inject.weight"), pre, lin,
-                          comment=f"layer {i} hyper-connection ({'attention' if part == 'attn' else 'FFN'})")
+                          comment=f"layer {i} hyper-connection ({'attention' if part == 'attn' else 'FFN'})", f32=f32)
 
     def ple(self, i, lin, fmt, size):
         """Layer i's n-gram per-layer embedding (after the previous block's output joined the streams, g_hc_post_pin_x16):
@@ -213,12 +225,43 @@ class HC:
                 f"  kernel.launch @g_ple_commit[%spans](%t, %spans, %metadata, %origins, %arena, %tokens, %ple_gvn_{i}) : [index](index, index, buffer, buffer, buffer, buffer, buffer)\n")
 
     def head_mixer(self, lin, prefix="", in_inj="%injB"):
-        """The final mixer (no inject; writes the f32 streams %x): h = mix(rmsnorm(x_s) * output_hc_norm)."""
+        """The final mixer (no inject; writes the f32 streams %x): h = mix(rmsnorm(x_s) * output_hc_norm). prefix: the MTP
+        block's own (blk.M.nextn.: hc_head_norm, prepared hc_out_down / up), on its f32 streams."""
         if prefix:
             names = (prefix + "hc_head_norm.weight", prefix + "hc_out_down.weight", prefix + "hc_out_up.weight", None)
         else:
             names = ("output_hc_norm.weight", "hc_out_down.weight", "hc_out_up.weight", None)
-        return self.mixer("hco", names, ("ni", in_inj, None), lin, head=True, comment="final hyper-connection mixer")
+        return self.mixer("hcmo" if prefix else "hco", names, ("ni", in_inj, None), lin, head=True, f32=bool(prefix),
+                          comment="MTP block hyper-connection head mixer" if prefix else "final hyper-connection mixer")
+
+    def mtp_input(self, M, prev, lin, fmt, size):
+        """The NextN block's input streams (llama.cpp qwen4exp MTP): per stream s, x_s = eh_proj [enorm(emb) | hnorm_s(prev_s)]
+        (one eh_proj row per token and stream: t*HC rows of 2H), into the f32 %x. %h holds rmsnorm(emb) * enorm (g_embed)."""
+        H, W, HC = self.H, self.W, self.HC
+        eh = f"blk.{M}.nextn.eh_proj.weight"
+        rows = "\n".join(l for l in lin(fmt(eh), "%cat", "%s_cat", "%w_eh", size(eh), "%x", "%n2H", "%nH", 2 * H).split("\n"))
+        rows = re.sub(r"%(t|gemm|single|big|huge)\b", r"%\g<1>4", rows)
+        return (f'  %hnorm = command.parameter %weights, "blk.{M}.nextn.hnorm.weight" : view<{W}xf32>\n'
+                f'  %w_eh = command.parameter %weights, "{eh}" : view<{size(eh)}xi8>\n'
+                f"  %c_ns = index.constant {HC} : index\n  %t4 = index.mul %t, %c_ns : index\n"
+                "  %c64_4 = index.constant 64 : index\n  %c128_4 = index.constant 128 : index\n  %c256_4 = index.constant 256 : index\n"
+                "  %gemm4 = index.cmp uge, %t4, %c64_4 : index\n  %single4 = index.cmp eq, %t4, %c1 : index\n"
+                "  %big4 = index.cmp uge, %t4, %c128_4 : index\n  %t4_rem = index.rem %t4, %c256_4 : index\n"
+                "  %t4_full = index.cmp eq, %t4_rem, %c0 : index\n  %t4_ge = index.cmp uge, %t4, %c256_4 : index\n"
+                "  %huge4 = scalar.andi %t4_full, %t4_ge : i1\n"
+                f"  %mh_bytes = index.constant {W * 4} : offset\n  %mh_size = index.scale %t, %mh_bytes : index, offset -> offset\n"
+                "  %mh = buffer.alloca<global> align(256) %mh_size : buffer\n"
+                f"  %cat_bytes = index.constant {W * 8} : offset\n  %cat_size = index.scale %t, %cat_bytes : index, offset -> offset\n"
+                "  %cat = buffer.alloca<global> align(256) %cat_size : buffer\n"
+                f"  %cat16_bytes = index.constant {W * 4} : offset\n  %cat16_size = index.scale %t, %cat16_bytes : index, offset -> offset\n"
+                "  %cat16 = buffer.alloca<global> align(256) %cat16_size : buffer\n"
+                "  %s4_entry = index.constant 8 : offset\n  %s4_size = index.scale %t4, %s4_entry : index, offset -> offset\n"
+                "  %s_cat = buffer.alloca<global> align(256) %s4_size : buffer\n"
+                f"  %n2H = index.constant {2 * H} : index\n"
+                f"  kernel.launch @g_hc_pp_ni[%t](%t, {prev}, %hnorm, %mh) : [index](index, buffer, view<{W}xf32>, buffer)\n"
+                "  kernel.launch @g_mtp_hc_concat[%t](%t, %h, %mh, %cat) : [index](index, buffer, buffer, buffer)\n"
+                "  scf.if %gemm4 {\n    kernel.launch @g_row_scale_f16[%t4](%t4, %n2H, %cat, %s_cat, %cat16) : [index](index, index, buffer, buffer, buffer)\n  }\n"
+                f"  {rows}\n")
 
     # ------------------------------------------------------------------ kernels
     def kernels(self, text, rdna4):
