@@ -271,7 +271,10 @@ fetch_card() {   # fetch_card REF -> sets CARD_DIR, CARD_BASE, CARD_REV: the car
   # the files are fetched at one commit (resolve/main can serve an older revision for a while after a publish), and a card
   # directory left by an earlier job on this runner is reused only when it holds that commit
   bs=https://huggingface.co/$r/resolve/$rv; CARD_BASE=$bs; CARD_REV=$rv
-  if [ "$rv" = main ] || [ "$(cat "$CARD_DIR/.fetched" 2>/dev/null)" != "$rv" ]; then
+  # FETCH_ALL_PARAMS=1 (a job that rebuilds a variant): a device preset fetched alone also gets the default preset's parameter files
+  # (the image projector of a card whose published R9700 set had no image programs, needed by a rebuilt R9700 set that keeps them)
+  local mark=$rv cur; [ "${FETCH_ALL_PARAMS:-0}" = 1 ] && mark="$rv all"; cur=$(cat "$CARD_DIR/.fetched" 2>/dev/null)
+  if [ "$rv" = main ] || { [ "$cur" != "$mark" ] && [ "$cur" != "$rv all" ]; }; then
     step "fetch $r"; rm -rf "$CARD_DIR" "$WORK/fetch-cache" "$WORK/hf-home"   # a fetch-cache left by a job that stopped mid-fetch
     # Card directories of earlier jobs stay on the runner for reuse; a big card (Flash-Next: 104 GB, fetched into a cache then
     # copied = twice that while it installs) fails with ENOSPC behind them. Evict other cards, least recently fetched first,
@@ -304,17 +307,24 @@ for n, p in src["presets"].items():
 json.dump(dst, open(sys.argv[2], "w"), indent=1)
 print("presets:", list(dst["presets"]))
 EOF
+    if [ -n "$pf" ] && [ "$mark" != "$rv" ]; then   # the default preset's parameter files too (the HF cache above still holds the shared GGUFs)
+      HF_HOME="$hfh" HF_HUB_CACHE="$hfh/hub" "$root/.venv/bin/loom-fetch" "$bs/model.json" --preset="$(python3 -c "import json,sys; print(next(iter(json.load(open(sys.argv[1]))['presets'])))" "$out/model_card.json")" --no-input --materialize=$mat --cache "$WORK/fetch-cache" --output="$CARD_DIR.all" > "$out/fetch_all.log" 2>&1 || { tail "$out/fetch_all.log"; echo "FAIL: loom-fetch $r (default preset)"; exit 1; }
+      for f in "$CARD_DIR.all"/parameter/*; do
+        [ -e "$CARD_DIR/parameter/$(basename "$f")" ] || { { ln "$f" "$CARD_DIR/parameter/" 2>/dev/null || cp -P "$f" "$CARD_DIR/parameter/"; } && echo "added $(basename "$f") (default preset)"; } || exit 1
+      done
+      rm -rf "$CARD_DIR.all"
+    fi
     curl -fsSL --retry 3 "$bs/llm_config.json" -o "$CARD_DIR/llm_config.json" || exit 1
     if [ "${LOCAL_HF_CACHE:-0}" != 1 ]; then
       find "$CARD_DIR" -type l | while read -r l; do
         t=$(readlink -f "$l"); case "$t" in "$WORK/fetch-cache"/*|"$WORK/hf-home"/*) cp --remove-destination "$t" "$l" || exit 1;; esac
       done || { echo "FAIL: materializing $r's shared files"; exit 1; }
     fi
-    rm -rf "$WORK/fetch-cache" "$WORK/hf-home"; echo "$rv" > "$CARD_DIR/.fetched"
+    rm -rf "$WORK/fetch-cache" "$WORK/hf-home"; echo "$mark" > "$CARD_DIR/.fetched"
   fi
   CARDS_THIS_JOB="${CARDS_THIS_JOB:-} $CARD_DIR"
 }
-fetch_card "$repo_ref"; card=$CARD_DIR; base=$CARD_BASE
+FETCH_ALL_PARAMS=$(q "print(int(any('build' in v for v in j['variants'])))") fetch_card "$repo_ref"; card=$CARD_DIR; base=$CARD_BASE
 echo "$repo@$CARD_REV" > "$out/card_revision.txt"   # the commit of the job's card this job fetched (a pinned REV resolved to the full sha)
 python3 - "$card" <<'EOF' || { echo "FAIL: the fetched card's model.json and llm_config.json disagree (a stale fetch?)"; exit 1; }
 import json, os, sys

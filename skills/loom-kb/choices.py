@@ -650,6 +650,11 @@ CHOICE("prefill.gdn.qkvz_split", "bool", False, "QKVZ_SPLIT", from_pr="qwen4-35b
        "columns into their own buffers from the m256 GEMM (gen_llm.qkvz_split); g_split_qkv_gate only in the other epochs. Same values.")
 
 _MO = dict(kernels=["g_moe_*"], rows=ROWS_DECODE + ROWS_PREFILL + ROWS_STREAMS)
+CHOICE("moe.route.bf16_copy", "bool", False, "MOE_ROUTE_BF16", kernels=["g_moe_route*", "g_moe_route_gemm_live*", "g_prep_f32e_bf16_copy"],
+       rows=ROWS_ALL, from_pr="qwen4-35b-gen",
+       doc="Numerics-moving: an F32 router (ffn_gate_inp.weight) is read as a BF16 copy converted at load (draft/prep_weights f32e -> "
+           "bf16_copy, round to nearest even), as the hand-built Qwen4-35B-A3B package did: every router kernel reads half the bytes "
+           "(Qwen4-35B-A3B Strix decode g_moe_route 0.83 ms per token in f32).")
 CHOICE("moe.route.prefill_gemm", "bool", False, "MOE_ROUTE_GEMM", from_pr="qwen4-35b-gen",
        kernels=["g_moe_route_gemm_live*", "g_moe_topk_live", "g_moe_route_tr_live"], rows=ROWS_PREFILL,
        doc="Numerics-moving: GEMM-epoch router as a WMMA GEMM over the f16 row-scaled hidden rows (gen_moe.route_gemm_live, the router "
@@ -964,6 +969,10 @@ CHOICE("vision.patch_gemm", "bool", False, "VISION_PATCH_GEMM", **_VK,
        doc="Patch embedding as im2col + the WMMA GEMM (3 P^2 % 64 == 0, one weight): 64 -> 0.22 ms (5 tiles).")
 CHOICE("vision.scale_reuse", "bool", False, "VISION_SCALE_REUSE", **_VK,
        doc="One row scale per encoder input, shared by its q / k / v projections.")
+CHOICE("vision.r9700_set", "bool", False, "VISION_R9700_SET", kernels=["vision"], rows=[], from_pr="qwen4-35b-gen",
+       doc="A model with its own R9700 program set (build.py OWN_R9700: an n-gram PLE table streamed there, qwen4exp) keeps its image "
+           "tower in that set (program/r9700/vision_*, the projector in the chat-r9700 preset) instead of a text-only R9700 preset. "
+           "Its memory must fit the device budget with drafting at the set's context.")
 CHOICE("vision.attn.wmma", "bool", False, "VISION_ATTN_WMMA", **_VK,
        doc="Encoder attention on WMMA (attention_seg_wmma): granite4_vision tiles 3.1 -> 1.2 ms per layer; full-image layers of "
            "the other families (non-windowed).")

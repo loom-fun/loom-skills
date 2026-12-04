@@ -145,7 +145,7 @@ def route_decode(H, E, KU, gating, norm, bias, wty="f32", scale=1.0):
 """
     U = int(os.environ.get("MOE_ROUTE_U", "4"))   # experts per wave scored together: U independent weight loads in flight
     assert EPW % U == 0
-    loads = "\n".join(load.replace("%wv", f"%wv{u}").replace("%e,", f"%ex{u},") for u in range(U))
+    loads = "\n".join(load.replace("%wv", f"%wv{u}").replace("%wraw", f"%wraw{u}").replace("%e,", f"%ex{u},") for u in range(U))
     rloop = f"""  %cU = index.constant {U} : index
   scf.for %j = [%c0 to %cEPW step %cU] {{
     %e_raw = index.add %e0, %j : index

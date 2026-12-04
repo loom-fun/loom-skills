@@ -3644,6 +3644,12 @@ if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1":
         tt = T[name]; return dequantize(np.asarray(tt.data), tt.tensor_type).reshape(E_, int(tt.shape[1]), int(tt.shape[0]))
     def f32w(name):   # f32 or bf16 tensor -> (f32 values, the raw array the kernel reads)
         tt = T[name]; bf = tt.tensor_type.name == "BF16"
+        if (not bf and name.endswith("ffn_gate_inp.weight") and len(tt.shape) == 2
+                and os.environ.get("MOE_ROUTE_BF16", "0").strip().lower() not in ("", "0", "false", "no", "off")):
+            # choice moe.route.bf16_copy: the package reads the router's BF16 copy (prep f32e -> bf16_copy, round to nearest even)
+            u = np.asarray(tt.data, np.float32).reshape(-1).view(np.uint32)
+            h = ((u + 0x7FFF + ((u >> 16) & 1)) >> 16).astype(np.uint16)
+            return (h.astype(np.uint32) << 16).view(np.float32), h.view(np.int8)
         v = (np.asarray(tt.data).view(np.uint16).astype(np.uint32) << 16).view(np.float32) if bf else np.asarray(tt.data, np.float32)
         return v.reshape(-1), (np.asarray(tt.data).view(np.int8).reshape(-1) if bf else v.reshape(-1).astype(np.float32))
     def route_ref(hx, Wr, bias):
@@ -3859,7 +3865,7 @@ if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1":
         # differ by > 0.2 % there (the kernels sum in another order); the expected y is experts_ref on those experts.
         _pt = _pkg_llm_text()
         RG16 = (f'@g_moe_ggu_{gun}_k{H}_f16o(' in _pt and "@g_moe_route_gemm_live(" in _pt and "@g_moe_combine_sorted16(" in _pt) if _pt else False
-        if RG16 and wr_raw.dtype == np.float32 and not FUSED and not EB and not DSC and not OAI and M["gating"] == 1 and M["norm_weights"] and M.get("scale", 1.0) == 1.0:
+        if RG16 and wr_raw.dtype in (np.float32, np.int8) and not FUSED and not EB and not DSC and not OAI and M["gating"] == 1 and M["norm_weights"] and M.get("scale", 1.0) == 1.0:
             import gen_moe as _GMt
             t = 70; tr = -(-t // 128) * 128
             hx = rng.standard_normal((40 * t, H)).astype(np.float32)

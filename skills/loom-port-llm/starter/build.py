@@ -1150,7 +1150,8 @@ if OWN_R9700:
         sys.exit("the R9700 program set needs exec.context_capacity and exec.prefill_capacity for radeon-r9700 (a model node, skills/loom-kb/model/<slug>)")
     _sub = os.path.join(gen, "r9700")
     _rcfg = dict(cfg, ple_ngram=dict(cfg["ple_ngram"], stream=True))
-    _rcfg.pop("vision", None)
+    if os.environ.get("VISION_R9700_SET", "0").lower() in ("", "0", "false", "no", "off"):   # choice vision.r9700_set: text-only R9700 set
+        _rcfg.pop("vision", None)
     _rcfg_path = os.path.join(gen, "config_r9700.json")
     json.dump(_rcfg, open(_rcfg_path, "w"), indent=1)
     _args = [sys.executable, os.path.join(HERE, "build.py"), _rcfg_path, _sub, "--tokenizer", os.path.abspath(a.tokenizer), "--devices", "radeon-r9700",
@@ -1162,6 +1163,7 @@ if OWN_R9700:
     _r = subprocess.run(_args, env=ENV0, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if _r.returncode:
         sys.exit(_r.stdout[-4000:] + "\nthe R9700 program set failed to build")
+    print("\n".join("  r9700: " + _l for _l in _r.stdout.splitlines() if _l.startswith(("serve with", "context ", "memory budget", "speculative"))))
     _rprog = os.path.join(pkg, "program", "r9700")
     shutil.rmtree(_rprog, ignore_errors=True)
     shutil.move(os.path.join(_sub, "program"), _rprog)

@@ -189,6 +189,15 @@ if CFG.get("hc"):
         if _t["type"] == "bf16" and _n.endswith("ple_conv1d.weight"):
             HC_PREP.update(_pw.element_entries({_n: ("bf16e", "f32_copy", _t["shape"])}))
             TENS[_n] = dict(_t, type="f32")
+# choice moe.route.bf16_copy (MOE_ROUTE_BF16, opt-in): an F32 router (ffn_gate_inp.weight) is read as a BF16 copy converted at load
+# (prep f32e -> bf16_copy, round to nearest even): every router kernel (g_moe_route*, g_moe_route_gemm_live) reads half the bytes.
+if os.environ.get("MOE_ROUTE_BF16", "0").strip().lower() not in ("", "0", "false", "no", "off") and CFG.get("moe"):
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "draft"))
+    import prep_weights as _pw  # noqa: E402
+    for _n, _t in list(TENS.items()):
+        if _n.endswith("ffn_gate_inp.weight") and _t["type"] == "f32" and len(_t["shape"]) == 2:
+            HC_PREP.update(_pw.element_entries({_n: ("f32e", "bf16_copy", _t["shape"])}))
+            TENS[_n] = dict(_t, type="bf16")
 # Gate activation (cfg attn_gate_act): sigmoid (default), or softplus (laguna) on a per-head gate, which g_gate_heads
 # applies to the head's logit so the attention kernels multiply by the stored value.
 GATE_ACT = CFG.get("attn_gate_act", "sigmoid")

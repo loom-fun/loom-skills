@@ -502,8 +502,11 @@ def k_proj(geo, kind, listed):
         return f"""  %gt = index.constant {GT} : index
   %gng = index.constant {N // 8} : index
   %gsmall = index.cmp ule, {rows}, %gt : index
+  %gzero = index.constant 0 : index
+  %gnone = index.cmp eq, {rows}, %gzero : index
+  %gone = scf.select %gnone, %gzero, %c1 : index
   %gx = scf.select %gsmall, %gng, %cnt : index
-  %gy = scf.select %gsmall, %c1, %tt : index"""
+  %gy = scf.select %gsmall, %gone, %tt : index"""   # no rows (index_q with no sparse token: every decode below NSEL): no workgroups
     if kind == "k":
         hdr = f"""kernel.def export("{name}") @{name}(%tokens: index) {{
   %c1 = index.constant 1 : index
