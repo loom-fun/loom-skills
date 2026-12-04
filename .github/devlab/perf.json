@@ -1,47 +1,36 @@
 {
- "_comment": "R9700 per-model measurement (r9700_jobs.py): one job per model on one R9700 runner; loom-fun-staging card, llama.cpp ROCm b1375 + Vulkan b12211 with the matched drafting, reduced-context models served at served_context. Does not fit: none",
- "runner": "r9700",
- "memory_bytes": 34000000000,
- "llama_spec": "matched",
+ "_comment": "exp (do not merge): MiniCPM-V-4.7-1B F16 round-2 integration on hrx-loom 0.3.0. base = origin/main 788c8f4c built for this model; final = minicpmv47-r2-int (decode + image input + prefill lanes, drafter pin). Both DFlash depth 2, ctx gate 3500. ABBA x4 perf sessions (+long), c4 ABBA x4, image TTFT x7, vtest on final.",
+ "runner": "strix",
+ "card": "loom-fun/openbmb-MiniCPM-V-4.7-1B-F16-loom@5f4e8ff65ee5a869e69b56d6cb303036216d2d47",
+ "sdk": "0.3.0",
+ "memory_bytes": 21000000000,
+ "kit": null,
+ "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "unsloth-qwen3-0-6b-loom",
-   "card": "loom-fun/unsloth-Qwen3-0.6B-loom",
-   "kit": null,
-   "llamacpp": "b1375",
-   "llamacpp_vulkan": "b12211",
-   "memory_bytes_r9700": 17000000000,
+   "name": "mcv47-r2-int",
+   "sdk": "0.3.0",
+   "repeat_rows": 3,
    "variants": [
-    {
-     "name": "card",
-     "build": {}
-    },
-    {
-     "name": "nodraft",
-     "build": {},
-     "execution": {
-      "draft_depth": 0
-     }
-    }
+    {"name": "base", "sdk": "0.3.0", "ref": "788c8f4c079439a23d08d905f441f0816354faf9", "build": {},
+     "build_args": ["--draft", "dflash", "--drafter", "{hf:openbmb/MiniCPM-V-4.7-1B-gguf/dspark-MiniCPM-V-4_7-1B-F16.gguf}", "--draft-depth", "2"]},
+    {"name": "final", "sdk": "0.3.0", "build": {},
+     "build_args": ["--draft", "dflash", "--drafter", "{hf:openbmb/MiniCPM-V-4.7-1B-gguf/dspark-MiniCPM-V-4_7-1B-F16.gguf}", "--draft-depth", "2"]}
    ],
    "steps": [
-    "func:card",
-    "ktest:card",
-    "gates:card:dev",
-    "perf:card:3",
-    "perf:card:3:long",
-    "c4:nodraft",
-    "llama@rocm.np1:3",
-    "llama@rocm.np1:3:long",
-    "llamac4@rocm.nodraft",
-    "llama@vulkan.np1:3",
-    "llama@vulkan.np1:3:long",
-    "llamac4@vulkan.perslot.nodraft"
+    "vtest:final:480x640",
+    "perf:base:1", "perf:base:1:long",
+    "perf:final:1", "perf:final:1:long",
+    "perf:final:1", "perf:final:1:long",
+    "perf:base:1", "perf:base:1:long",
+    "perf:base:1", "perf:base:1:long",
+    "perf:final:1", "perf:final:1:long",
+    "perf:final:1", "perf:final:1:long",
+    "perf:base:1", "perf:base:1:long",
+    "c4:base", "c4:final", "c4:final", "c4:base",
+    "c4:base", "c4:final", "c4:final", "c4:base",
+    "image:7"
    ]
   }
- ],
- "card": "loom-fun/unsloth-Qwen3-0.6B-loom",
- "kit": null,
- "llamacpp": "b1375",
- "llamacpp_vulkan": "b12211"
+ ]
 }
