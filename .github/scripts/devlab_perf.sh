@@ -323,8 +323,9 @@ depth = next(iter(m["presets"].values()))["execution"].get("draft_depth", 0)
 want = (c.get("draft") or {}).get("depth", 0)
 sys.exit(0 if depth == want else f"model.json draft_depth {depth} != llm_config.json draft depth {want}")
 EOF
-"$T" -c "import sys; sys.path.insert(0, sys.argv[1]); from card_lib import programs_sha256; print(programs_sha256(sys.argv[2]))" \
-  "$here/skills/loom-benchmark/scripts/card" "$card" > "$out/programs_sha256.txt"   # the published programs this job fetched
+curl -fsSL --retry 3 "$base/model.json" -o "$out/model_card.json" || { echo "FAIL: no model.json in $repo"; exit 1; }   # the published model.json at the fetched commit (a reused card dir skips fetch_card's copy)
+"$T" -c "import json, sys; sys.path.insert(0, sys.argv[1]); from card_lib import published_programs_sha256; print(published_programs_sha256(json.load(open(sys.argv[3])), sys.argv[4], sys.argv[2]))" \
+  "$here/skills/loom-benchmark/scripts/card" "$card" "$out/model_card.json" "$base" > "$out/programs_sha256.txt"   # the published programs this job fetched (every program set of a multi-set package)
 # build.py's config: the card's llm_config.json with its GGUFs pointed at the fetched files, plus the tensor table
 "$T" - "$card" "$D/cfg.json" "$here/skills/loom-port-llm/starter" <<'EOF' || exit 1
 import json, os, sys
@@ -458,8 +459,11 @@ EOF2
     kit_for "$v" "" || exit 1
     vcard=$card; vrepo=$(qv "$v" "print(v.get('card') or '')")   # variant "card": ORG/REPO = that card's published programs (e.g. loom-fun's, next to the staging card's)
     if [ -n "$vrepo" ]; then fetch_card "$vrepo"; vcard=$CARD_DIR; echo "${vrepo%@*}@$CARD_REV" > "$out/card_revision_$v.txt"; fi
-    mkdir -p "$pkg"; cp -r "$vcard/program" "$vcard/model.json" "$vcard/tokenizer.json" "$vcard"/*.loom "$pkg/" 2>/dev/null
+    # every program set directory (program/, and a published card's older program_r9700/ layout)
+    mkdir -p "$pkg"; cp -r "$vcard"/program "$vcard"/program_* "$vcard/model.json" "$vcard/tokenizer.json" "$vcard"/*.loom "$pkg/" 2>/dev/null
     ln -sfn "$vcard/parameter" "$pkg/parameter"
+    # every other data file a program input names (model.json programs.*.inputs[].data, e.g. a device program set's llm_config_r9700.json)
+    "$T" -c "import json, os, shutil, sys; m = json.load(open(os.path.join(sys.argv[1], 'model.json'))); [shutil.copyfile(os.path.join(sys.argv[1], d), os.path.join(sys.argv[2], d)) for g in (m.get('programs') or {}).values() for i in g.get('inputs') or [] if isinstance(i, dict) for d in [x['path'] if isinstance(x, dict) else x for x in i.get('data') or []] if not os.path.exists(os.path.join(sys.argv[2], d)) and os.path.isfile(os.path.join(sys.argv[1], d))]" "$vcard" "$pkg" || exit 1
     "$T" - "$vcard" "$pkg" <<'EOF'
 import json, os, sys
 card, pkg = sys.argv[1:]
@@ -566,7 +570,7 @@ serve_alone() { # serve_alone VARIANT
   local aw sa rp vmem; aw=$(qv "$1" "print(0 if v.get('active_wait') is False else 1)")
   sa=$(qv "$1" "print(' '.join(v.get('serve_args') or []))")   # "serve_args": extra loom-serve flags
   # a package with a `<first preset>-r9700` preset (build.py --prefill-r9700) serves it on the R9700, as the card's R9700 Quick start does
-  rp=""; [ -n "$RDEV" ] && rp=$("$T" -c "import json,sys; p=list(json.load(open(sys.argv[1]))['presets']); print(p[0] + sys.argv[2] if p[0] + sys.argv[2] in p else '')" "$D/$1/pkg/model.json" "$RSUF")
+  rp=""; [ -n "$RDEV" ] && rp=$("$T" -c "import json,sys; p=list(json.load(open(sys.argv[1]))['presets']); print(p[0] + sys.argv[2] if p[0] + sys.argv[2] in p else p[0] if p[0].endswith(sys.argv[2]) else '')" "$D/$1/pkg/model.json" "$RSUF")   # a device preset with its own program set is installed alone (fetch_card): it is the first
   # (the job's "require_preset_r9700" covers the job's own card; a variant of another card, e.g. the old package of an A/B, has no R9700 preset unless it sets the key itself)
   if [ -z "$rp" ] && [ -n "$RDEV" ] && [ "$(qv "$1" "print(v['require_preset_$RUNNER'] if 'require_preset_$RUNNER' in v else (j.get('require_preset_$RUNNER') or '') if 'card' not in v else '')")" = True ]; then
     echo "FAIL: the card has no <first>$RSUF preset (its fit row has ${RUNNER}_execution): publish the package with it first"; return 1; fi

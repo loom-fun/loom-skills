@@ -112,6 +112,24 @@ done
 # A family generator (starter/qwen4exp: arch qwen4exp) builds from its templates: its sidecar weights (Q8_0 MTP head,
 # projector) come from the repo root next to the GGUF (SPEC=off / VISION=0 leave them out).
 family=$("$T" -I "$K/qwen4exp/gen_qwen4exp.py" arch "$gguf" 2>/dev/null)
+# Another qwen4exp geometry (qwen4exp-generic) is built by the generic generator: only its MTP head (mtp-*-<QUANT>.gguf)
+# is fetched here; the projector comes through the standard vision step.
+if [ "$family" = qwen4exp-generic ]; then
+  case "${SPEC:-on}" in off|OFF|Off|0|no|NO|No|false|FALSE|False|none|NONE|None) ;; *)
+    if [ "${DRY_RUN:-0}" != 1 ]; then
+      quant=$(basename "$gguf" .gguf); quant=${quant##*-}
+      for xf in $("$T" -I "$K/qwen4exp/gen_qwen4exp.py" sidecars "$repo" ${crev:+--revision "$crev"} --generic "$quant" draft); do
+        px=${cached%"$file"}$xf
+        if [ ! -f "$px" ]; then
+          "$hf" download "$repo" "$xf" ${crev:+--revision "$crev"} >> download.log 2>&1
+          px=$("$T" -I "$here/checkpoint_path.py" from-log download.log "$(basename "$xf")") || exit 2
+        fi
+        "$T" -I "$here/checkpoint_path.py" link "$px" "gguf/$(basename "$xf")" || exit 2
+      done
+    fi;;
+  esac
+  family=""
+fi
 if [ -n "$family" ] && [ "${DRY_RUN:-0}" != 1 ]; then
   kinds=""; case "${SPEC:-on}" in off|OFF|Off|0|no|NO|No|false|FALSE|False|none|NONE|None) ;; *) kinds=draft;; esac; [ "${VISION:-1}" = 0 ] || kinds="$kinds vision"
   for xf in $([ -n "$kinds" ] && "$T" -I "$K/qwen4exp/gen_qwen4exp.py" sidecars "$repo" ${crev:+--revision "$crev"} $kinds); do
@@ -279,6 +297,7 @@ fi
 fi  # FROM=build
 # A family generator's package runs on the SDK its templates are written for (gen_qwen4exp.SDK)
 [ -n "${family:-}" ] || family=$("$T" -I "$K/qwen4exp/gen_qwen4exp.py" arch "$gguf" 2>/dev/null)
+[ "$family" = qwen4exp-generic ] && family=""
 if [ -n "$family" ]; then
   "$T" -I "$K/qwen4exp/gen_qwen4exp.py" pin family_sdk.json && use_root "$("$S/ensure_sdk.sh" "$root" family_sdk.json)" \
     || { echo "STOP: the $family templates' SDK is not installed"; exit 4; }

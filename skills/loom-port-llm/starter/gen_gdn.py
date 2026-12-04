@@ -52,9 +52,14 @@ def gdn_geometry(cfg):
     if _defer_env() and _row_lanes(DK, DV):   # decode.spec.gdn_fold_defer: the slot also holds each layer's pending fold
         pend_bytes = (PEND_HEAD + FOLD_W * (HK * DK + HV * DV + HV) * 4 + 255) // 256 * 256
         pend_base, pend_stride = layer_bytes * NG, pend_bytes   # after every layer's state: the layer stride is that of the slot without it
+    ple_base = (layer_bytes + pend_bytes) * NG
+    ple_bytes = 0
+    if cfg.get("ple_ngram"):   # qwen4exp n-gram per-layer embedding: its conv history and token context follow the layer states (gen_ple.py)
+        import gen_ple
+        ple_bytes = gen_ple.slot_bytes(gen_ple.geometry(cfg, arena_base=ple_base))
     return dict(HK=HK, HV=HV, DK=DK, DV=DV, K=K, C=C, VD=HV * DV, state_bytes=state_bytes, pend_base=pend_base, pend_stride=pend_stride,
-                pend_bytes=pend_bytes,
-                layer_bytes=layer_bytes, slot_bytes=(layer_bytes + pend_bytes) * NG)
+                pend_bytes=pend_bytes, ple_base=ple_base,
+                layer_bytes=layer_bytes, slot_bytes=ple_base + ple_bytes)
 
 
 SLOT = r"""
@@ -521,7 +526,8 @@ kernel.def export("g_gdn_recurrence") @g_gdn_recurrence(%spans: index) {{
         # what else shares the epoch.
         PF = (8, 4)
         c11 = chunk11_mode(G)
-        T[-1] = _recurrence_rows(G, NG, LB, *RL, guard_open, guard_close, "short" if recurrence_pf(G) or c11 else None)
+        sk = short_kernel(cfg, G)
+        T[-1] = _recurrence_rows(G, NG, LB, *RL, guard_open, guard_close, "short" if (recurrence_pf(G) or c11) and not sk else None)
         if recurrence_pf(G):
             pf = _recurrence_rows(G, NG, LB, *PF, guard_open, guard_close, "long")
             if c11:   # gfx11 chunked prefill (gen_gdn_chunk.py, arch rdna3) in the pf kernel's place; gfx12 keeps its twin
@@ -542,7 +548,11 @@ kernel.def export("g_gdn_recurrence") @g_gdn_recurrence(%spans: index) {{
             else:
                 T.append(chunk_kernel(G, NG, LB, guard_open, guard_close, arch="rdna3", fuse=fz, eps=eps, gate=gt, cn=chunk11_cn(G), alias=chunk11_alias(G), opts=chunk11_opts(G),
                                       abl=tuple(x for x in os.environ.get("GDN_CHUNK11_ABL", "").split(",") if x)))
-            if fused11_mode(G):
+            if sk:   # g_gdn_recurrence (every span) stays the gfx12 / decode kernel; gfx11 GEMM epochs pair the short-span copy with the chunk kernel
+                T[-1] = T[-1].replace('kernel.def export("g_gdn_chunk") @g_gdn_chunk(', 'kernel.def target(@rdna3) export("g_gdn_chunk11") @g_gdn_chunk11(', 1)
+                assert "g_gdn_chunk11" in T[-1]
+                T.append(_recurrence_rows(G, NG, LB, *RL, guard_open, guard_close, "short").replace("g_gdn_recurrence", "g_gdn_recurrence_short"))
+            elif fused11_mode(G):
                 pass
             elif rdna4_twins() and (fz or gt) and not chunk_mode(G):   # a fused launch has no sequential gfx12 counterpart: the gfx12 chunk kernel
                 T.append(chunk_kernel(G, NG, LB, guard_open, guard_close, fuse=fz, eps=eps, gate=gt))
@@ -609,6 +619,10 @@ kernel.def export("g_gdn_norm_gate") @g_gdn_norm_gate(%tokens: index) {{
   kernel.return
 }}
 """)
+    if sigmoid_gate_enabled(cfg):   # cfg gdn.output_gate "sigmoid" (qwen4exp): rmsnorm(o) * w * sigmoid(z)
+        T[-1] = sigmoid_gate(T[-1])
+    if cfg["gdn"].get("norm_gate_q8"):   # g_gdn_norm_gate_q8: also the int8 activations of ssm_out's _q8 matvec
+        T.append(norm_gate_q8(T[-1], G))
     if chunk11_gate(G) or fused11_mode(G):   # the norm-gate of the spans under PF_SPAN beside g_gdn_chunk's gated epilogue / g_gdn_fb
         T.append(_skip_long_rows(T[-1], "g_gdn_norm_gate", "g_gdn_norm_gate_s", True) if skip_long_whole(G) else _norm_gate_s(T[-1]))
     if (chunk11_fuse(G) or fused11_mode(G)) and skip_long_whole(G):   # q / k norms only for the spans under PF_SPAN
@@ -618,7 +632,7 @@ kernel.def export("g_gdn_norm_gate") @g_gdn_norm_gate(%tokens: index) {{
         text = _prefetch_recurrence(text, RK)
     fold = spec and fold_enabled(G)
     if fold:   # GDN_FOLD: the verification variants and the fold launches (draft/gen_draft.verify_program)
-        main_class = "short" if recurrence_pf(G) or chunk11_mode(G) else None
+        main_class = "short" if (recurrence_pf(G) or chunk11_mode(G)) and not short_kernel(cfg, G) else None
         text += "\n" + FOLD_RANK + "\n" + _conv_bank(text, G, CU) + "\n" + _recurrence_rows(G, NG, LB, *RL, guard_open, guard_close, main_class, record=True)
         text += "\n" + fold_kernels(G, NG, LB)
         if defer_enabled(G):
@@ -656,6 +670,107 @@ def _as_rdna4(text, name):
     out = text.replace(f'kernel.def export("{name}") @{name}(', f'kernel.def target(@rdna4) export("{name}_rdna4") @{name}_rdna4(', 1)
     assert out != text, name
     return out
+
+
+def sigmoid_gate_enabled(cfg):
+    """cfg gdn.output_gate: "silu" (default; Qwen3.5 / Qwen3-Next: rmsnorm(o) * w * silu(z)) or "sigmoid" (qwen4exp:
+    rmsnorm(o) * w * sigmoid(z), llama.cpp qwen4exp.cpp build_layer_attn_linear's ggml_sigmoid(z) gate)."""
+    gate = (cfg.get("gdn") or {}).get("output_gate", "silu")
+    assert gate in ("silu", "sigmoid"), f"gdn.output_gate {gate!r}: silu or sigmoid"
+    return gate == "sigmoid"
+
+
+def sigmoid_gate(text):
+    """A gated-norm kernel (g_gdn_norm_gate, gen_llm's g_gdn_norm_gate_rs / _rs_lv, ...) with the silu(z) gate
+    `%zg = z * logistic(z)` -> the sigmoid gate `%zg = logistic(z) + 0` (the gate value stays in the same SSA name, so the
+    rest of the kernel is untouched; + 0 is exact). Every gate line of the text is rewritten; at least one must exist."""
+    import re as _re
+    pat = _re.compile(r"^(\s*%zg(\w+)) = scalar\.mulf %z\2, %zs\2 : f32$", _re.M)
+    out, n = pat.subn(lambda m: f"{m.group(1)} = scalar.addf %zs{m.group(2)}, %zero_f : f32", text)
+    assert n, "sigmoid_gate: no silu gate line (%zgN = scalar.mulf %zN, %zsN) in the text"
+    return out
+
+
+Q8_GROUP = 32   # values per int8-activation group (llama.cpp block_q8_1: QK8_1)
+
+
+def norm_gate_q8(text, G):
+    """g_gdn_norm_gate -> g_gdn_norm_gate_q8: the same kernel (same f32 output %o) whose lanes also write the gated-norm row as
+    the int8 activations of the _q8 matvecs (g_quant_q8's layout and numerics: per 32-value group d = amax / 127, codes round(x / d),
+    then at byte tokens * VD the (F16-rounded d, code sum) F32 pairs) to a last argument %oq. A wave holds one value head; its lanes hold
+    value columns lane + 32 m, so element m of every lane is one whole q8 group (group vh * DV / 32 + m): the group's amax and code sum are
+    subgroup reductions. Replaces g_norm_gate + g_quant_q8 on the decode path (one launch, no re-read of %o)."""
+    DV, VD = G["DV"], G["VD"]
+    assert DV % Q8_GROUP == 0, f"norm_gate_q8: head_v {DV} is not a multiple of {Q8_GROUP}"
+    RV, NGR = DV // Q8_GROUP, VD // Q8_GROUP
+    name = "g_gdn_norm_gate"
+    out = text.replace(f'kernel.def export("{name}") @{name}(', f'kernel.def export("{name}_q8") @{name}_q8(', 1)
+    out = out.replace("%z: buffer, %o: buffer) {", "%z: buffer, %o: buffer, %oq: buffer) {", 1)
+    wv = f"  %w_view = buffer.view %weight[%zero] : buffer -> view<{DV}xf32>\n"
+    assert out.count(wv) == 1 and "%oq: buffer" in out and f"{name}_q8" in out, "norm_gate_q8: unexpected g_gdn_norm_gate text"
+    out = out.replace(wv, f"""  %q8_codes = buffer.view %oq[%zero] : buffer -> view<[%tokens]x{NGR}x{Q8_GROUP}xi8>
+  %q8_mb = index.constant {VD} : offset
+  %q8_mo = index.scale %tokens, %q8_mb : index, offset -> offset
+  %q8_meta = buffer.view %oq[%q8_mo] : buffer -> view<[%tokens]x{NGR}x2xf32>
+  %q8_127 = scalar.constant 127.0 : f32
+  %q8_z1 = vector.splatf 0.0 : vector<1xf32>
+  %q8_c0 = index.constant 0 : index
+  %q8_c{RV} = index.constant {RV} : index
+  %q8_hg = index.mul %vh, %q8_c{RV} : index
+  %q8_lead = index.cmp eq, %lane, %q8_c0 : index
+""" + wv, 1)
+    for m in range(RV):
+        st = f"    view.store %res{m}, %o_view[%token, %nc{m}] : f32, view<[%tokens]x{VD}xf32>\n"
+        assert out.count(st) == 1, f"norm_gate_q8: store of column group {m}"
+        out = out.replace(st, st + f"""    %q8a{m} = scalar.absf %res{m} : f32
+    %q8m{m} = kernel.subgroup.reduce<maxnumf> %q8a{m} : f32
+    %q8d{m} = scalar.divf %q8m{m}, %q8_127 : f32
+    %q8nz{m} = scalar.cmpf one, %q8m{m}, %zero_f : f32
+    %q8v{m} = vector.from_elements %res{m} : vector<1xf32>
+    %q8dv{m} = vector.splat %q8d{m} : vector<1xf32>
+    %q8sc{m} = vector.divf %q8v{m}, %q8dv{m} : vector<1xf32>
+    %q8rd{m} = vector.roundf %q8sc{m} : vector<1xf32>
+    %q8nzv{m} = vector.splat %q8nz{m} : vector<1xi1>
+    %q8rs{m} = vector.select %q8nzv{m}, %q8rd{m}, %q8_z1 : vector<1xf32>
+    %q8q{m} = vector.fptosi %q8rs{m} : vector<1xf32> to vector<1xi8>
+    %q8gm{m} = index.constant {m} : index
+    %q8gv{m} = index.add %q8_hg, %q8gm{m} : index
+    %q8g{m} = index.assume %q8gv{m} [range(%q8gv{m}, 0, {NGR - 1})] : index
+    vector.store %q8q{m}, %q8_codes[%token, %q8g{m}, %lane] : vector<1xi8>, view<[%tokens]x{NGR}x{Q8_GROUP}xi8>
+    %q8r{m} = vector.extract %q8rs{m}[%q8_c0] : vector<1xf32> -> f32
+    %q8s{m} = kernel.subgroup.reduce<addf> %q8r{m} : f32
+    %q8dh{m} = scalar.fptrunc %q8d{m} : f32 to f16
+    %q8da{m} = scalar.extf %q8dh{m} : f16 to f32
+    scf.if %q8_lead {{
+      %q8mt{m} = vector.from_elements %q8da{m}, %q8s{m} : vector<2xf32>
+      vector.store %q8mt{m}, %q8_meta[%token, %q8g{m}, %q8_c0] : vector<2xf32>, view<[%tokens]x{NGR}x2xf32>
+    }}
+""", 1)
+    return out
+
+
+def short_kernel(cfg, G):
+    """cfg gdn.short_kernel (qwen4exp fork layout, with hybrid.gdn.chunk11 in group mode, unfused): g_gdn_recurrence keeps every span
+    (decode epochs and gfx12 GEMM epochs, no length class) and a copy restricted to the spans under PF_SPAN, g_gdn_recurrence_short,
+    runs beside the gfx11 chunk kernel g_gdn_chunk11 (target(@rdna3)) in gfx11 GEMM epochs; no gfx12 long-span twin is emitted
+    (the GEMM-epoch group is {g_gdn_recurrence_short, g_gdn_chunk11} on rdna3, {g_gdn_recurrence} on rdna4). Default: main's layout
+    (g_gdn_recurrence carries the short class itself, g_gdn_chunk + its gfx12 sequential twin)."""
+    if not (cfg.get("gdn") or {}).get("short_kernel"):
+        return False
+    assert chunk11_mode(G) == "group" and not fused11_mode(G) and not chunk11_fuse(G) and not chunk11_gate(G), \
+        "gdn.short_kernel needs hybrid.gdn.chunk11 in group mode without fuse / gate / fused11"
+    return True
+
+
+def short_group(args, types, ind="  "):
+    """gen_llm launch lines of a GEMM epoch's recurrence under gdn.short_kernel: a dual_target.py launch group (gfx11: the short-span
+    kernel then the chunk kernel; gfx12: g_gdn_recurrence over every span), which the pass turns into template.apply<@grpN_g_gdn_recurrence>
+    (the fork's grp1 / grp3). args / types: the launch's argument list and its type list, as g_gdn_recurrence's plain launch has them."""
+    a = f"[%spans]({args}) : [index]({types})"
+    return (f"{ind}// dual-group: rdna4 kernel.launch @g_gdn_recurrence{a}\n"
+            f"{ind}kernel.launch @g_gdn_recurrence_short{a}\n"
+            f"{ind}kernel.launch @g_gdn_chunk11{a}\n"
+            f"{ind}// dual-group: end\n")
 
 
 def chunk11_mode(G):
@@ -1812,3 +1927,65 @@ kernel.def export("g_split_qgate") @g_split_qgate(%tokens: index) {
 def split_qgate(QH, D):
     return (SPLIT_QG.replace("@@QD_LESS@@", str(QH * D - 1)).replace("@@QH_LESS@@", str(QH - 1)).replace("@@D_LESS@@", str(D - 1))
             .replace("@@QD@@", str(QH * D)).replace("@@QH@@", str(QH)).replace("@@D@@", str(D)))
+
+
+
+# ---- numpy references (contracts of the kernels family D added; numpy imported lazily so the generator needs none)
+def ref_g_gdn_norm_gate(o, z, w, eps, gate="silu"):
+    """g_gdn_norm_gate: o, z [tokens, HV, DV] f32 (the recurrence output, the z projection), w [DV] f32 (ssm_norm, shared by the heads).
+    y[t, h] = o[t, h] * rsqrt(mean(o[t, h]^2) + eps) * w * g(z[t, h]), g = silu (default) or sigmoid (gdn.output_gate "sigmoid":
+    llama.cpp qwen4exp.cpp build_norm_gated = build_norm(RMS) * ggml_sigmoid(gate)). Returns y [tokens, HV, DV] f32."""
+    import numpy as np
+    o, z = np.asarray(o, np.float32), np.asarray(z, np.float32)
+    n = o / np.sqrt((o * o).mean(-1, keepdims=True) + np.float32(eps))
+    s = 1 / (1 + np.exp(-z))
+    return (n * np.asarray(w, np.float32) * (s if gate == "sigmoid" else z * s)).astype(np.float32)
+
+
+def ref_q8_act(y):
+    """The Q8 activation format of g_quant_q8 / g_gdn_norm_gate_q8 for y [tokens, W] f32 (W % 32 == 0): codes [tokens, W/32, 32] i8
+    = round(x / d) (0 where amax == 0), d = amax / 127 per 32-value group; meta [tokens, W/32, 2] f32 = (f16(d), sum of codes).
+    The buffer holds the codes, then at byte tokens * W the meta."""
+    import numpy as np
+    y = np.asarray(y, np.float32)
+    g = y.reshape(y.shape[0], -1, Q8_GROUP)
+    d = np.abs(g).max(-1) / np.float32(127)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        r = g / d[..., None]   # the kernel divides (llama.cpp's quantize_row_q8_1 multiplies by 1 / d: +-1 code at rare near-ties)
+        q = np.where(d[..., None] > 0, np.sign(r) * np.floor(np.abs(r) + np.float32(0.5)), 0).astype(np.int8)   # roundf: ties away from zero
+    meta = np.stack([d.astype(np.float16).astype(np.float32), q.sum(-1, dtype=np.int32).astype(np.float32)], -1)
+    return q, meta
+
+
+def ref_g_gdn_norm_gate_q8(o, z, w, eps, gate="silu"):
+    """g_gdn_norm_gate_q8: g_gdn_norm_gate's y (written to %o as before) plus its Q8 activations (ref_q8_act of y [tokens, HV * DV])
+    in %oq. Returns (y, codes, meta)."""
+    y = ref_g_gdn_norm_gate(o, z, w, eps, gate)
+    return (y,) + ref_q8_act(y.reshape(y.shape[0], -1))
+
+
+def ref_g_gdn_recurrence(q, k, v, alpha, beta, ssm_a, dt_bias, eps, S=None):
+    """g_gdn_recurrence / g_gdn_recurrence_short (same arithmetic; _short runs only the spans under PF_SPAN tokens): one span of
+    T tokens of one row. q, k [T, HK, DK] (after the conv + SiLU), v [T, HV, DV], alpha, beta [T, HV] (raw projections), ssm_a
+    [HV] (-exp(A_log)), dt_bias [HV]; S [HV, DK, DV] the state at the span start (zeros at position 0). Value head h reads key head
+    h % HK. Per token: q^ = q / sqrt(sum q^2 + eps) / sqrt(DK), k^ = k / sqrt(sum k^2 + eps) (g_gdn_qk_norm's inverse norms),
+    decay = exp(softplus(alpha + dt_bias) * ssm_a), S *= decay, u = sigmoid(beta) (v - S^T k^), S += k^ (x) u, o = S^T q^.
+    Returns (o [T, HV, DV], final S) in f64 (llama.cpp ggml_gated_delta_net semantics; the kernel's sums are ordered differently)."""
+    import numpy as np
+    q, k, v = (np.asarray(a, np.float64) for a in (q, k, v))
+    T, HK, DK = q.shape
+    HV, DV = v.shape[1:]
+    S = np.zeros((HV, DK, DV)) if S is None else np.array(S, np.float64)
+    q = q / np.sqrt((q * q).sum(-1, keepdims=True) + eps) / np.sqrt(DK)
+    k = k / np.sqrt((k * k).sum(-1, keepdims=True) + eps)
+    kh = np.arange(HV) % HK
+    o = np.zeros((T, HV, DV))
+    for t in range(T):
+        decay = np.exp(np.logaddexp(0, np.asarray(alpha[t], np.float64) + dt_bias) * ssm_a)
+        b = 1 / (1 + np.exp(-np.asarray(beta[t], np.float64)))
+        S *= decay[:, None, None]
+        kt, qt = k[t, kh], q[t, kh]
+        u = b[:, None] * (v[t] - np.einsum("hab,ha->hb", S, kt))
+        S += kt[:, :, None] * u[:, None, :]
+        o[t] = np.einsum("hab,ha->hb", S, qt)
+    return o, S

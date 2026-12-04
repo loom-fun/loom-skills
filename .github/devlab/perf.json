@@ -1,99 +1,108 @@
 {
- "_comment": "Qwen4-35B-A3B card regeneration: one job per GPU (Strix Halo, R9700) on loom-fun-staging/Qwen-Qwen4-35B-A3B-loom; llama.cpp ROCm b1397 + Vulkan b12973 (first builds with upstream Qwen4 support, #33626), matched MTP drafting",
+ "_comment": "Experiment (do not merge), qwen4-35b-support iterate: Qwen4-35B-A3B rebuilt by the qwen4exp generator from this branch (card config + arch qwen4exp) vs the published loom-fun card on the same runner.",
  "memory_bytes": 72000000000,
  "llama_spec": "matched",
+ "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@cfafebd723d7bfcd0aca1c7db3b11dab3964f631",
+ "kit": null,
+ "llamacpp": "b1397",
+ "llamacpp_vulkan": "b12973",
  "jobs": [
   {
    "runner": "strix",
-   "name": "qwen4-35b-a3b-strix",
-   "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom",
+   "name": "support-iterate-strix",
+   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@cfafebd723d7bfcd0aca1c7db3b11dab3964f631",
    "kit": null,
    "llamacpp": "b1397",
    "llamacpp_vulkan": "b12973",
    "memory_bytes": 72000000000,
-   "variants": [
-    {
-     "name": "card"
-    },
-    {
-     "name": "nodraft",
-     "execution": {
-      "draft_depth": 0
-     }
-    }
-   ],
-   "steps": [
-    "func:card",
-    "ktest:card",
-    "gates:card:full",
-    "perf:card:1",
-    "perf:card:1",
-    "perf:card:1",
-    "perf:card:1:long",
-    "perf:card:1:long",
-    "perf:card:1:long",
-    "c4:nodraft",
-    "llama@rocm.np1:3",
-    "llama@rocm.np1:3:long",
-    "llamac4@rocm.nodraft",
-    "llama@vulkan.np1:3",
-    "llama@vulkan.np1:3:long",
-    "llamac4@vulkan.perslot.nodraft"
-   ]
-  },
-  {
-   "llama_kv_rocm": 40960,
-   "name": "qwen4-35b-a3b-r9700",
-   "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom",
-   "require_preset_r9700": true,
-   "kit": null,
-   "llamacpp": "b1397",
-   "llamacpp_vulkan": "b12973",
-   "memory_bytes_r9700": 34000000000,
-   "served_context": 32768,
+   "sdk": "0.3.0",
    "variants": [
     {
      "name": "card",
-     "context": 32768
+     "sdk": "0.3.0"
     },
     {
-     "name": "nodraft",
-     "context": 32768,
-     "execution": {
-      "draft_depth": 0
+     "name": "q8",
+     "build": {},
+     "config": {
+      "arch": "qwen4exp"
+     }
+    },
+    {
+     "name": "q4",
+     "build": {
+      "HC_WEIGHTS": "q4_0"
+     },
+     "config": {
+      "arch": "qwen4exp"
      }
     }
    ],
    "steps": [
-    "func:card",
-    "ktest:card",
-    "gates:card:full",
+    "func:q8",
+    "ktest:q8",
+    "gates:q8:dev",
+    "gates:q4:dev",
     "perf:card:1",
+    "perf:q8:1",
+    "perf:q4:1",
+    "perf:q4:1",
+    "perf:q8:1",
     "perf:card:1",
-    "perf:card:1",
-    "perf:card:1",
-    "perf:card:1",
-    "perf:card:1",
-    "perf:card:1:long",
-    "perf:card:1:long",
-    "perf:card:1:long",
-    "perf:card:1:long",
-    "perf:card:1:long",
-    "perf:card:1:long",
-    "c4:nodraft",
-    "llama@rocm.np1:6",
-    "llama@rocm.np1:6:long",
-    "llamac4@rocm.nodraft",
-    "llama@vulkan.np1:6",
-    "llama@vulkan.np1:6:long",
-    "llamac4@vulkan.perslot.nodraft"
-   ],
+    "profile:q8"
+   ]
+  },
+  {
    "runner": "r9700",
-   "repeat_rows": 3
+   "name": "support-iterate-r9700",
+   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@cfafebd723d7bfcd0aca1c7db3b11dab3964f631",
+   "kit": null,
+   "llamacpp": "b1397",
+   "llamacpp_vulkan": "b12973",
+   "require_preset_r9700": true,
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 32768,
+   "repeat_rows": 3,
+   "sdk": "0.3.0",
+   "variants": [
+    {
+     "name": "card",
+     "sdk": "0.3.0",
+     "context": 32768
+    },
+    {
+     "name": "q8",
+     "build": {},
+     "config": {
+      "arch": "qwen4exp",
+      "vision": null
+     },
+     "context": 32768
+    },
+    {
+     "name": "r2",
+     "build": {
+      "MOE_R": "2"
+     },
+     "config": {
+      "arch": "qwen4exp",
+      "vision": null
+     },
+     "context": 32768
+    }
+   ],
+   "steps": [
+    "func:q8",
+    "ktest:q8",
+    "gates:q8:dev",
+    "perf:card:1",
+    "perf:q8:1",
+    "perf:r2:1",
+    "perf:r2:1",
+    "perf:q8:1",
+    "perf:card:1",
+    "profile:q8"
+   ]
   }
- ],
- "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom",
- "kit": null,
- "llamacpp": "b1397",
- "llamacpp_vulkan": "b12973"
+ ]
 }
