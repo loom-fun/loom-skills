@@ -215,8 +215,14 @@ $T "$S/sampling_check.py" $P http://127.0.0.1:8160 --llama http://127.0.0.1:8130
   match llama.cpp's probabilities on the same ids (total-variation distance within
   sampling noise; Qwen3-0.6B: 0.011). Packages with penalties (loom-skills#1797): neutral values and
   `min_p` 1 equal greedy, out-of-range values are an HTTP 400, presence / frequency / repeat change a
-  repetitive greedy completion, the penalized greedy completion follows llama.cpp's up to a near tie of
-  the penalized logits, and 200 penalized first-token draws match llama.cpp's post-sampling probabilities.
+  repetitive greedy completion, and the penalized greedy completion follows llama.cpp's (presence / frequency step up
+  1.5 / 0.5, 1.5 / 1, 2 / 2 until llama.cpp's text changes; Loom matches it at every step up to that one; no step that
+  changes it fails). Matching is token for token up to one near tie of the penalized logits, after which llama.cpp
+  scores Loom's own text position by position: each deficit against its penalized greedy choice must be under 1 nat,
+  and the deficits, counted + when Loom's token carries more penalty (too weak), - when less, 0 when the same
+  (numerics), must total under max(1, 0.5 * sqrt(their count)) nats. A dropped penalty or a scaled-down frequency
+  usually fails; a mildly weak presence alone, or a reply that ends soon after the tie, often passes. 200 penalized first-token
+  draws match llama.cpp's post-sampling probabilities.
 - **ctx_admit.py** (the native-context admission check, not a gate): sends one streaming request whose prompt is about
   `context_capacity` tokens of real text (`max_tokens` 1; thinking off when the template allows) and watches
   `/v1/status`: admitted when the server answers 200 or shows an active request; refused on a 4xx/503. It then closes the
