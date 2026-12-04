@@ -323,44 +323,48 @@ def t_plan(rng):
     return c
 
 
-def t_proj(rng):
-    """index_k of 37 tokens (two rows, one dead) and index_q of 5 listed tokens; random x and weights."""
+def t_proj(rng, dec=False):
+    """index_k of 37 tokens (two rows, one dead) and index_q of 5 listed tokens (the GEMV path); DEC: index_k of 6
+    tokens and index_q of all 6 (GEMV paths; t_chain covers the tiled ones); random x and weights."""
     ctx = 64
+    pf = "pd_" if dec else "pj_"
     ar = Arena(ctx, 2, rng)
-    info = info_of([(0, 3, 20), (1, 40, 17)], dead=[7])
+    info = info_of([(0, 44, 4), (1, 9, 2)], dead=[1]) if dec else info_of([(0, 3, 20), (1, 40, 17)], dead=[7])
     t = len(info)
     x = rng.standard_normal((t, H)).astype(np.float32)
     wk_b, wk = bf16_bits(rng.standard_normal((ID, H)) * 0.05)
     wq_b, wq = bf16_bits(rng.standard_normal((IH * ID, H)) * 0.05)
-    save("pj_x", x); save("pj_wk", wk_b); save("pj_wq", wq_b); save("pj_info", info); save("pj_orig", ar.orig)
-    save("pj_arena", ar.a.reshape(-1))
+    save(f"{pf}x", x); save(f"{pf}wk", wk_b); save(f"{pf}wq", wq_b); save(f"{pf}info", info); save(f"{pf}orig", ar.orig)
+    save(f"{pf}arena", ar.a.reshape(-1))
     k = x.astype(np.float64) @ wk.T
     for i, (r, p, live, _) in enumerate(info):
         if live:
             ar.a[IPLANE, ar.slot(r, p), IOFF:IOFF + ID] = k[i].astype(np.float16)
-    save("pj_arena_e", ar.a.reshape(-1))
-    lst = np.array([[33, 2, 17, 5, 30] + [-1] * (t - 5), [-1] * t, [-1] * t], np.int32)
-    cnt = np.array([5, 0, 0, 0], np.int32)
-    save("pj_lists", lst); save("pj_counts", cnt)
+    save(f"{pf}arena_e", ar.a.reshape(-1))
+    nq = t if dec else 5
+    lst = np.full((3, t), -1, np.int32)
+    lst[0, :nq] = [4, 0, 5, 2, 1, 3] if dec else [33, 2, 17, 5, 30]
+    cnt = np.array([nq, 0, 0, 0], np.int32)
+    save(f"{pf}lists", lst); save(f"{pf}counts", cnt)
     qr = np.zeros((t, IH * ID), np.float32)
     qv = x.astype(np.float64) @ wq.T
-    qr[lst[0, :5]] = qv[lst[0, :5]]
-    save("pj_qraw_e", qr)
-    c = Case("t_proj")
-    c.lit("t", t); c.lit("ctx", ctx); c.lit("pool", ar.pool); c.lit("iplane", IPLANE); c.lit("ihalf", IHALF); c.lit("n", 5)
-    c.npy("x", "pj_x", tt((t, H), "f32"))
-    c.npy("wk", "pj_wk", tt((ID, H), "i16"))
-    c.npy("wq", "pj_wq", tt((IH * ID, H), "i16"))
-    c.npy("info", "pj_info", tt((t, 4), "i32"))
-    c.npy("orig", "pj_orig", tt(ar.orig.shape, "i32"))
-    c.npy("arena", "pj_arena", tt((ar.a.size,), "f16"))
-    c.npy("lists", "pj_lists", tt((3, t), "i32"))
-    c.npy("counts", "pj_counts", tt((4,), "i32"))
+    qr[lst[0, :nq]] = qv[lst[0, :nq]]
+    save(f"{pf}qraw_e", qr)
+    c = Case("t_projd" if dec else "t_proj")
+    c.lit("t", t); c.lit("ctx", ctx); c.lit("pool", ar.pool); c.lit("iplane", IPLANE); c.lit("ihalf", IHALF); c.lit("n", nq)
+    c.npy("x", f"{pf}x", tt((t, H), "f32"))
+    c.npy("wk", f"{pf}wk", tt((ID, H), "i16"))
+    c.npy("wq", f"{pf}wq", tt((IH * ID, H), "i16"))
+    c.npy("info", f"{pf}info", tt((t, 4), "i32"))
+    c.npy("orig", f"{pf}orig", tt(ar.orig.shape, "i32"))
+    c.npy("arena", f"{pf}arena", tt((ar.a.size,), "f16"))
+    c.npy("lists", f"{pf}lists", tt((3, t), "i32"))
+    c.npy("counts", f"{pf}counts", tt((4,), "i32"))
     c.fill("qraw", 0.0, tt((t, IH * ID), "f32"))
     c.launch("qsa_index_k", "t", ["t", "ctx", "pool", "iplane", "ihalf", "x", "wk", "info", "orig", "arena"])
     c.launch("qsa_index_q_kt", "n", ["t", "counts", "lists", "x", "wq", "qraw"])
-    c.close("arena", "pj_arena_e", 2e-3, 2e-3)
-    c.close("qraw", "pj_qraw_e", 1e-3, 1e-3)
+    c.close("arena", f"{pf}arena_e", 2e-3, 2e-3)
+    c.close("qraw", f"{pf}qraw_e", 1e-3, 1e-3)
     return c
 
 
@@ -585,6 +589,6 @@ if __name__ == "__main__" and len(sys.argv) > 2:
         for ctag, ctx, kind, t in SHAPES:
             open(os.path.join(OUT, f"bench_{kind}{ctag}.loom"), "w").write(HEADS[v] + bench(v, ctag, ctx, kind, t, rng))
         rng = np.random.default_rng(7)
-        cases = [t_plan(rng), t_proj(rng), t_pool(rng), t_chain(rng, TWIN[v])]
+        cases = [t_plan(rng), t_proj(rng), t_proj(np.random.default_rng(11), True), t_pool(rng), t_chain(rng, TWIN[v])]
         open(os.path.join(OUT, "test.loom"), "w").write(HEADS[v] + gq.kernels(GEO, tests=True, archs=(TWIN[v][0],)) + "\n" +
                                                        "\n".join(x.text() for x in cases))

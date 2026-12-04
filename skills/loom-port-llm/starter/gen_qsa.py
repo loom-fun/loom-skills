@@ -19,9 +19,10 @@ partial_sort, GPU argsort; a block of exactly equal score is the only place the 
 Kernels (F32 math and F16 caches unless noted; the two WMMA kernels have a gfx12 twin K_rdna4, which dual_target.py picks):
   qsa_plan            per pass: qsa_info, the sparse token lists (all / short-run split-K / long-run whole), the aligned
                       16-token tiles of a row at consecutive sparse positions (their tokens leave the split / whole lists)
-  qsa_index_k         raw indexer keys of every live token into the indexer cache (BF16 Wk, F32 activations)
+  qsa_index_k         raw indexer keys of every live token into the indexer cache (BF16 Wk, F32 activations; at most GT
+                      rows: one output column per wave, else 32 x 32 tiles)
   qsa_index_pool      pooled keys of the blocks this pass completes (token with (r + 1) % KP == 0)
-  qsa_index_q         indexer queries of the sparse tokens (BF16 Wq), listed
+  qsa_index_q         indexer queries of the sparse tokens (BF16 Wq, same two paths), listed
   qsa_qprep           their per-head norm and RoPE, in place
   qsa_score_chunk     untiled tokens of a small pass (<= CAPD: decode, verify): scores on a (token, chunk of blocks) grid
   qsa_topk            untiled tokens: the scores (fused when the pass has more than CAPD of them), exact top-TOPB (radix
@@ -394,6 +395,9 @@ kernel.def export("qsa_plan") @qsa_plan(%tokens: index) {{
 """
 
 
+GT = 8   # index_k / index_q: at most GT rows (decode, MTP verify) take the GEMV path
+
+
 def k_proj(geo, kind, listed):
     """x [T, H] f32 . W^T (BF16 [N, H]) in 32-token x 32-column tiles (lane: tokens lt, lt + 16; columns lc, lc + 16).
     kind 'k': every token (grid over %tokens), N = ID, live tokens' F16 results into the indexer cache's raw slot.
@@ -402,6 +406,13 @@ def k_proj(geo, kind, listed):
     H = geo.H
     NCT = N // 32
     name = "qsa_index_k" if kind == "k" else "qsa_index_q"
+
+    def grid_gemv(rows):
+        return f"""  %gt = index.constant {GT} : index
+  %gng = index.constant {N // 8} : index
+  %gsmall = index.cmp ule, {rows}, %gt : index
+  %gx = scf.select %gsmall, %gng, %cnt : index
+  %gy = scf.select %gsmall, %c1, %tt : index"""
     if kind == "k":
         hdr = f"""kernel.def export("{name}") @{name}(%tokens: index) {{
   %c1 = index.constant 1 : index
@@ -411,13 +422,14 @@ def k_proj(geo, kind, listed):
   %clanes = index.constant 256 : index
   %tt_a = index.add %tokens, %c31 : index
   %tt = index.div %tt_a, %c32 : index
-  kernel.launch.config workgroups(%cnt, %tt, %c1) workgroup_size(%clanes, %c1, %c1) : index
+{grid_gemv("%tokens")}
+  kernel.launch.config workgroups(%gx, %gy, %c1) workgroup_size(%clanes, %c1, %c1) : index
 }} launch(%tokens_arg: index, %context_arg: index, %pool_arg: index, %iplane: index, %ihalf: index, %x: buffer, %w: buffer, %info: buffer, %origins: buffer, %arena: buffer) {{"""
         rows = "%tokens"
     else:
         def grid(c):
             return (f"  %c31 = index.constant 31 : index\n  %c32 = index.constant 32 : index\n  %cnt = index.constant {NCT} : index\n"
-                    f"  %tt_a = index.add {c}, %c31 : index\n  %tt = index.div %tt_a, %c32 : index", "%cnt", "%tt", "%c1", 256)
+                    f"  %tt_a = index.add {c}, %c31 : index\n  %tt = index.div %tt_a, %c32 : index\n{grid_gemv(c)}", "%gx", "%gy", "%c1", 256)
         hdr = head(name, 0, grid, "%tokens_arg: index, %counts: buffer, %lists: buffer, %x: buffer, %w: buffer, %qraw: buffer", listed)
         rows = "%n_rows"
     t = [hdr, f"""  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, {MAX_T})] : index
@@ -427,7 +439,7 @@ def k_proj(geo, kind, listed):
   %c256 = index.constant 256 : index
   %zero_f = scalar.constant 0.0 : f32
   %ct_id = kernel.workgroup.id<x> : index
-  %ct = index.assume %ct_id [range(%ct_id, 0, {NCT - 1})] : index
+  %ctg = index.assume %ct_id [range(%ct_id, 0, {N // 8 - 1})] : index
   %tt_id = kernel.workgroup.id<y> : index
   %lane_id = kernel.workitem.id<x> : index
   %lane = index.assume %lane_id [range(%lane_id, 0, 255)] : index
@@ -440,7 +452,7 @@ def k_proj(geo, kind, listed):
   %c256 = index.constant 256 : index
   %zero_f = scalar.constant 0.0 : f32
   %ct_id = kernel.workgroup.id<x> : index
-  %ct = index.assume %ct_id [range(%ct_id, 0, {NCT - 1})] : index
+  %ctg = index.assume %ct_id [range(%ct_id, 0, {N // 8 - 1})] : index
   %tt_id = kernel.workgroup.id<y> : index
   %lane_id = kernel.workitem.id<x> : index
   %lane = index.assume %lane_id [range(%lane_id, 0, 255)] : index
@@ -468,6 +480,63 @@ def k_proj(geo, kind, listed):
         else:
             s += f"\n{ind}%{pfx}_tok = index.assume %{pfx}_slot [lt(%{pfx}_slot, %tokens)] : index"
         return s
+    small_rows = "%tokens" if kind == "k" else "%n_i"
+
+    def gemv():
+        g = [f"""  %gt_b = index.constant {GT} : index
+  %small = index.cmp ule, {small_rows}, %gt_b : index
+  scf.if %small {{
+    %gw_id = kernel.subgroup.id : index
+    %gw = index.assume %gw_id [range(%gw_id, 0, 7)] : index
+    %gl_id = kernel.subgroup.lane.id : index
+    %gl = index.assume %gl_id [range(%gl_id, 0, 31)] : index
+    %c8g = index.constant 8 : index
+    %gn_v = index.madd %ctg, %c8g, %gw : index
+    %gn = index.assume %gn_v [range(%gn_v, 0, {N - 1})] : index
+    %gck = index.constant {H} : index"""]
+        for e in range(GT):
+            g.append(f"    %ge{e} = index.constant {e} : index\n{token_of(f'%ge{e}', f'g{e}')}")
+        inits = ", ".join(f"%gs{e} = %zero_f : f32" for e in range(GT))
+        f32s = ", ".join(["f32"] * GT)
+        g.append(f"""    {", ".join(f"%ga{e}" for e in range(GT))} = scf.for %gk = [%c0 to %gck step %c32]({inits}) -> ({f32s}) {{
+      %gh = index.add %gk, %gl : index
+      %gwb = view.load %w_view[%gn, %gh] : view<{N}x{H}xbf16> -> bf16
+      %gwf = scalar.extf %gwb : bf16 to f32""")
+        for e in range(GT):
+            g.append(f"""      %gx{e} = view.load %x_view[%g{e}_tok, %gh] : view<[%tokens]x{H}xf32> -> f32
+      %gq{e} = scalar.fmaf %gx{e}, %gwf, %gs{e} : f32""")
+        g.append(f"""      scf.yield {", ".join(f"%gq{e}" for e in range(GT))} : {f32s}
+    }}
+    %glead = index.cmp eq, %gl, %c0 : index""")
+        for e in range(GT):
+            g.append(f"    %gr{e} = kernel.subgroup.reduce<addf> %ga{e} : f32")
+            if kind == "k":
+                g.append(f"""    %g{e}_live32 = view.load %info_view[%g{e}_tok, %c2] : view<[%tokens]x4xi32> -> i32
+    %g{e}_live = scalar.cmpi ne, %g{e}_live32, %c0_i32 : i32
+    %g{e}_okl = scalar.andi %g{e}_ok, %g{e}_live : i1
+    %g{e}_st = scalar.andi %g{e}_okl, %glead : i1
+    scf.if %g{e}_st {{
+      %g{e}_row32 = view.load %info_view[%g{e}_tok, %c0] : view<[%tokens]x4xi32> -> i32
+      %g{e}_pos32 = view.load %info_view[%g{e}_tok, %c1] : view<[%tokens]x4xi32> -> i32
+      %g{e}_row_b = scalar.assume %g{e}_row32 [range(%g{e}_row32, 0, 2147483646)] : i32
+      %g{e}_row = index.cast %g{e}_row_b : i32 to index
+      %g{e}_pos_b = scalar.assume %g{e}_pos32 [range(%g{e}_pos32, 0, {MAX_CTX - 1})] : i32
+      %g{e}_pos = index.cast %g{e}_pos_b : i32 to index
+      %g{e}_base = func.call @qsa_kv_offset(%origins, %g{e}_row, %g{e}_pos, %blocks, %iplane, %pool) : (buffer, index, index, index, index, index) -> (offset)
+      %g{e}_half = index.scale %ihalf, %irow : index, offset -> offset
+      %g{e}_off = index.add %g{e}_base, %g{e}_half : offset
+      %g{e}_raw = buffer.view %arena[%g{e}_off] : buffer -> view<{geo.ID}xf16>
+      %g{e}_h = scalar.fptrunc %gr{e} : f32 to f16
+      view.store %g{e}_h, %g{e}_raw[%gn] : f16, view<{geo.ID}xf16>
+    }}""")
+            else:
+                g.append(f"""    %g{e}_st = scalar.andi %g{e}_ok, %glead : i1
+    scf.if %g{e}_st {{
+      %g{e}_q = buffer.view %qraw[%zero] : buffer -> view<[%tokens]x{N}xf32>
+      view.store %gr{e}, %g{e}_q[%g{e}_tok, %gn] : f32, view<[%tokens]x{N}xf32>
+    }}""")
+        g.append("  }")
+        return "\n".join(g)
     t.append(f"""  %lds_bytes = index.constant {2 * 32 * 33 * 4} : offset
   %lds = buffer.alloca<workgroup> align(16) %lds_bytes : buffer
   %xs = buffer.view %lds[%zero] : buffer -> view<32x33xf32>
@@ -493,7 +562,11 @@ def k_proj(geo, kind, listed):
     %wb{i} = view.load %w_view[%wn{i}_b, %kx{i}] : view<{N}x{H}xbf16> -> bf16
     %wf{i} = scalar.extf %wb{i} : bf16 to f32
     view.store %wf{i}, %ws[%e{i}, %ld_kk] : f32, view<32x33xf32>""")
-    t.append(f"""  %ck = index.constant {H} : index
+    t.append(f"""{gemv()}
+  %big = index.cmp ugt, {small_rows}, %gt_b : index
+  scf.if %big {{
+  %ct = index.assume %ct_id [range(%ct_id, 0, {NCT - 1})] : index
+  %ck = index.constant {H} : index
   %a00, %a01, %a10, %a11 = scf.for %k0 = [%c0 to %ck step %c32](%s00 = %zero_f : f32, %s01 = %zero_f : f32, %s10 = %zero_f : f32, %s11 = %zero_f : f32) -> (f32, f32, f32, f32) {{
 {chr(10).join(loads)}
     kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
@@ -542,7 +615,7 @@ def k_proj(geo, kind, listed):
     view.store {vals[0]}, %o{ti}_q[%o{ti}_tok, %col_a] : f32, view<[%tokens]x{N}xf32>
     view.store {vals[1]}, %o{ti}_q[%o{ti}_tok, %col_b] : f32, view<[%tokens]x{N}xf32>
   }}""")
-    t.append("  kernel.return\n}\n")
+    t.append("  }\n  kernel.return\n}\n")
     out = "\n".join(t)
     if kind == "k":
         out = out.replace("  %info_view = buffer.view", f"""  %context = index.assume %context_arg [range(%context_arg, 16, {MAX_CTX})] : index
