@@ -6,6 +6,7 @@ try:   # the GGUF projector reader; a safetensors checkpoint (config_st) needs n
 except ImportError:
     gguf = None
 import gen_vision as G
+import gen_vbf16 as BV
 
 FAMILIES = ("gemma4v", "qwen3vl_merger", "qwen2.5vl_merger", "muse-glimmer", "granite4_vision", "minicpmv4_7")
 MINICPM = "minicpmv4_7"   # llava-uhd slices (overview + grid), SigLIP per tile with a ViT merger after insert_layer_id, 2x2 merger MLP
@@ -220,7 +221,7 @@ def build(c):
         _granite(p, c, lin, norm, add)
         return p
     if fam == MINICPM:
-        _minicpm(p, c, lin, norm, add, (nscale, flin) if fused(c) else None)
+        _minicpm(p, c, lin, norm, add, (nscale, flin) if fused(c) else None, bf16(c))
         return p
     if fam == "gemma4v":
         pk2 = p.k(G.pos_xy(E, c["pos_n"])); p.launch(pk2, [S("T")], [S("T"), S("gw"), W("v.position_embd.weight"), B("h")])
@@ -316,6 +317,26 @@ def fused(c):
     runs the T-row GEMMs on 128 x 128 tiles."""
     return c["family"] == MINICPM and os.environ.get("VISION_FUSE", "0") == "1" and not any(k.endswith((".input_min", ".output_min")) for k in c["tensors"])
 
+def bf16(c):
+    """VISION_BF16=1 (choice vision.bf16, on top of vision.fuse): the SigLIP layers on BF16 activations into BF16 WMMA
+    (gen_vbf16: LayerNorm into BF16 rows, one q|k|v GEMM into f16 rows with q scaled, the flash attention into BF16 rows,
+    the FFN's GELU output in BF16), no row-scale pass. The ViT merger and the projector stay on the fused path."""
+    return fused(c) and c["act"] == "gelu_tanh" and os.environ.get("VISION_BF16", "0") == "1"
+
+def bf16_tiles():
+    """VISION_BF16_BM (choice vision.bf16.bm): GEMM rows per tile as 'T wide, T narrow, T1 wide, T1 narrow' (narrow: the
+    1152-wide outputs, the out and down projections; T1: the layers after the merger, rows padded to 128)."""
+    t = [int(x) for x in (os.environ.get("VISION_BF16_BM") or "256,128,128,64").split(",")]
+    assert len(t) == 4 and all(x in (64, 128, 256) for x in t) and max(t[2:]) <= 128, t
+    return t
+
+def bf16_attn():
+    """VISION_BF16_FA (choice vision.bf16.fa): the flash attention's queries per workgroup and keys per block for the T rows
+    and the T1 rows, 'QW,KB,QW1,KB1'."""
+    t = [int(x) for x in (os.environ.get("VISION_BF16_FA") or "128,64,64,32").split(",")]
+    assert len(t) == 4 and t[0] in (64, 128) and t[2] in (64, 128) and t[1] in (32, 64) and t[3] in (32, 64), t
+    return t
+
 def ffn_padded(c):
     return -(-c["ffn"] // 128) * 128
 
@@ -340,6 +361,8 @@ def buffer_exprs(c):
         b["wp"] = ("c1", E * -(-3 * c["patch"] ** 2 // 64) * 64, 2)   # the padded f16 patch weight (vision.patch_gemm)
         if fused(c):   # the FFN's zero-padded columns (gen_vision.gemm_epi's NP / KW)
             b["f"] = ("Tp", max(FF, ffn_padded(c)), 4); b["x16"] = ("Tp", max(wide, ffn_padded(c)), 2)
+        if bf16(c):   # BF16 GEMM operands, the f16 q|k|v rows, the attention's BF16 output (vision.bf16)
+            b.update(xb=("Tp", E, 2), qkvh=("Tp", 3 * E, 2), ob=("Tp", E, 2), fb=("Tp", ffn_padded(c), 2))
     if c["family"] == GRANITE:   # the kept feature layers and the QFormer keys (T rows), the QFormer query side (M rows)
         for l in sorted({l for l in c["feature_layers"] if l != c["layers"] - 1}):
             b[f"l{l}"] = ("Tp", E, 4)
@@ -403,7 +426,7 @@ def _granite(p, c, lin, norm, add):
     ak = p.k(G.anyres_assemble(c["out_row"], c["tensors"]["v.image_newline"]["shape"][0], c["out_side"]))
     p.launch(ak, [S("R")], [S("R"), S("gx"), S("uw"), S("uox"), S("uoy"), B("out"), W("v.image_newline"), B("final")])
 
-def _minicpm(p, c, lin, norm, add, fz=None):
+def _minicpm(p, c, lin, norm, add, fz=None, bf=False):
     """minicpmv4_7 after the patch embedding of the stacked tiles (the overview's tov tokens, then ns slices of tsl, each
     tile in gen_vision.mcv_order_code's block4 order so both 2x2 merges are row reshapes): bucketed positions, layers
     0..ins with per-tile attention, the ViT merger (2x2 window attention + residual, the 2x2 downsample MLP plus the mean of
@@ -429,8 +452,27 @@ def _minicpm(p, c, lin, norm, add, fz=None):
         FP = ffn_padded(c)
         flin(None, E, FF, b + "ffn_up.weight", "f", rows, EPI[c["act"]], b + "ffn_up.bias", NP=FP if FP != FF else None)
         flin("f", FP, E, b + "ffn_down.weight", "h", rows, "bias_acc", b + "ffn_down.bias", KW=FF if FP != FF else None)
+    def layer_bf16(b, rows, tov, tsl):   # choice vision.bf16: 7 launches per layer, BF16 operands, no row scale
+        tw, tn, t1w, t1n = bf16_tiles(); qw, kb, qw1, kb1 = bf16_attn()
+        rp, bw, bn = ("Tp", tw, tn) if rows == "T" else ("T1q", t1w, t1n)
+        FP = ffn_padded(c)
+        def nb(ln):
+            p.launch(p.k(BV.norm_bf16(E, c["eps"])), [S(rp)], [S(rp), B("h"), W(b + ln + ".weight"), W(b + ln + ".bias"), B("xb")])
+        def gm(kern, ncols, x, ws, bs, y):
+            p.launch(p.k(kern), [S(rp), S(str(ncols))], [S(rp), B(x)] + [W(w) for w in ws] + [W(w) for w in bs] + [B(y)])
+        nb("ln1")
+        qkv = [b + f"attn_{n}" for n in "qkv"]
+        gm(BV.bgemm(E, E, "bias", bw, "f16", nw=3, qscale=sc), 3 * E, "xb", [n + ".weight" for n in qkv], [n + ".bias" for n in qkv], "qkvh")
+        q_, k_ = (qw, kb) if rows == "T" else (qw1, kb1)
+        p.launch(p.k(BV.fa(D, NH, 3 * E, QW=q_, KB=k_)), [S(rows), S(tov), S(tsl)], [S(rows), S(tov), S(tsl), B("qkvh"), B("ob")])
+        gm(BV.bgemm(E, E, "bias_acc", bn), E, "ob", [b + "attn_out.weight"], [b + "attn_out.bias"], "h")
+        nb("ln2")
+        gm(BV.bgemm(E, FF, "bias_gelu_tanh", bw, "bf16", NP=FP if FP != FF else None), FP, "xb", [b + "ffn_up.weight"], [b + "ffn_up.bias"], "fb")
+        gm(BV.bgemm(FP, E, "bias_acc", bn, KW=FF if FP != FF else None), E, "fb", [b + "ffn_down.weight"], [b + "ffn_down.bias"], "h")
     def layer(i, rows, tov, tsl):
         b = f"v.blk.{i}."
+        if bf:
+            return layer_bf16(b, rows, tov, tsl)
         if fz:
             return layer_fused(b, rows, tov, tsl)
         norm("h", "x", rows, E, "ln", b + "ln1.weight", b + "ln1.bias")
