@@ -12,7 +12,7 @@ on:
       experiment:
         description: "Experiment file"
         required: false
-        default: .github/devlab/inkling_swav2off_ab.json
+        default: .github/devlab/auto_auto_qwen4_p0_mx8impzt.json
 
 permissions:
   contents: read
@@ -37,7 +37,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}   # the job list the run step reads
       - id: pick
         env:
-          EXP: ${{ inputs.experiment || '.github/devlab/inkling_swav2off_ab.json' }}
+          EXP: ${{ inputs.experiment || '.github/devlab/auto_auto_qwen4_p0_mx8impzt.json' }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os
@@ -56,7 +56,7 @@ jobs:
       matrix: ${{ fromJSON(needs.variants.outputs.matrix) }}
     name: ${{ matrix.variant }}
     runs-on: [strix-halo, devlab-dispatch, Linux, self-hosted]
-    timeout-minutes: 240
+    timeout-minutes: 120
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
