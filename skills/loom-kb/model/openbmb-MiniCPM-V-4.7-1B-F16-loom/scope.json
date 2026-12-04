@@ -1,0 +1,76 @@
+{
+ "scope": "model/openbmb-MiniCPM-V-4.7-1B-F16-loom",
+ "match": {
+  "slug": [
+   "openbmb-MiniCPM-V-4.7-1B-F16-loom"
+  ]
+ },
+ "owner": "kb",
+ "choices": [
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "exec.prefill_capacity": 2048
+   },
+   "evidence": "Prefill chunk 2048, the largest that serves the native 262144 context at the memory_bytes build.py prints (the 1024-row chunk gives the small GEMMs 16-32 workgroups on 40 CUs). F16-native base: 2048 vs 1024 prefill 1k/2k/8k/16k/32k +46/+22/+27/+25/+23 %, decode tie (run 47279417892, p2k). Full port with every rule of this node at 2048 (run 47290837683): gates PASS incl. context admission. 4096 (+42/+45/+35/+34/+31 % vs 1024, same run 47279417892, p4k; full port 47289043093: prefill 1k/2k/8k/16k/32k 11471/14117/14902/12950/10149 vs 11699/12092/13301/11321/9249 at 2048) is refused at native context (context admission 503, run 47289043093); 8192 already at load ('invocation working set exceed the serving memory limit', runs 47285394813, 47287756665): build.py's workspace estimate (program scratch + 3 GiB) runs short as the chunk grows."
+  },
+  {
+   "when": {},
+   "set": {
+    "prefill.gemm.f16_native": true,
+    "prefill.gemm.m256_f16o": true
+   },
+   "evidence": "Text-model prefill lane (DevLab Strix Halo 85 W, port A/B, 3 rounds each). F16 GEMM weights staged natively (32-byte loads, 128/256-row tiles): prefill 1k/2k/8k/16k/32k +16.5/+10/+17/+15/+13 % at the 1024 chunk, decode tie (run 47279417892). The q38pf fusions (f16-output swiglu, no-h post norm, residual epilogue, f16 GDN output, q/gate split) +15/+14/+16/+18/+15 % at the 1024 chunk (same run); at the 8192 chunk the f16-output swiglu alone +1.0/+1.5/+2.0 % at 8k/16k/32k (run 47285394813, nof16o B LOSES at 32k). Kernel tests 58/58 and 59/59 (runs 47282714513, 47285394813). Build-wide (the program rewrite is shared; gfx12 runs the twins): measured on Strix Halo only."
+  },
+  {
+   "when": {
+    "devices": [
+     "rdna3"
+    ]
+   },
+   "set": {
+    "prefill.fuse.post_norm_noh_all": true,
+    "prefill.fuse.resid_epi": true,
+    "prefill.gdn.o16": true,
+    "prefill.fuse.qg_split": true
+   },
+   "evidence": "The gfx11 fusions of the rule above (no-h post norm, residual epilogue, f16 GDN output, q/gate split); measurements there. Keyed on rdna3: measured on Strix Halo only."
+  },
+  {
+   "when": {
+    "devices": [
+     "rdna3"
+    ]
+   },
+   "set": {
+    "hybrid.gdn.chunk11": true,
+    "hybrid.gdn.chunk11_group": true,
+    "hybrid.gdn.chunk11_fuse": true,
+    "hybrid.gdn.chunk11_gate": true,
+    "hybrid.gdn.chunk11_cn": 16,
+    "hybrid.gdn.chunk11_opt": "kbo",
+    "hybrid.gdn.skip_long": true
+   },
+   "evidence": "Chunked WY GDN prefill in group mode (the fused 16-token-chunk kernel with gated epilogue on 64+-token spans; the decode recurrence unchanged). At the 4096 chunk vs the F16-native base: prefill 2k/8k/16k/32k +12.5/+13.2/+11.8/+9.6 %, decode/c4 tie (run 47282714513, c11g); the plain pf-mode chunk kernel +6.4/+7.3/+8.0/+6.7 % (c11pf, same run). pf8k profile: GDN 0.0124 (recurrence_pf) -> 0.0110 ms/token with the norms and gate folded in. Kernel tests gdn_chunkf_serve, gdn_chunkf_serve_o16 pass."
+  },
+  {
+   "when": {},
+   "set": {
+    "decode.head.wave_rows": 8,
+    "decode.head.wave_rows_u": 2
+   },
+   "evidence": "The 0.51 GB untied F16 head (248094 rows) read by 8 waves per 128-row chunk with 2 rows in flight per wave: g_head_mv 2.72 -> 2.21 ms/token (188 -> 230 GB/s, decode profile, run 47282714513); decode 125.2 -> 133.5, decode_2k 121.6 -> 129.3, c4 425 -> 453 tok/s (+6.7/+6.3/+6.6 %, same run, hw8u2); 4 waves ties 8; 2 rows in flight +6 % c4 over 4 (run 47281160349). Kernel tests head_argmax, head_sampled, head_t4 pass (run 47285394813). Build-wide (the head kernel is shared by both targets): measured on Strix Halo only."
+  },
+  {
+   "when": {},
+   "set": {
+    "decode.attn.unroll": 8
+   },
+   "evidence": "Decode split attention with 8 keys per block (head_dim 256, 2 KV heads): decode_32k 98.6 -> 101.9 tok/s (+3.4 %), short decode and c4 tie (run 47285394813, un8); 32 keys per block -7.2 % (un32), 2 softmax chains tie (ilp2). Build-wide (shared decode-attention kernel): measured on Strix Halo only."
+  }
+ ]
+}

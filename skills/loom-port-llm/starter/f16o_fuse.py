@@ -62,8 +62,11 @@ def fuse(text, gfx11=False):
     r = 0
     while r < len(lines):
         m = RS.match(lines[r] or "")
-        if not (m and r >= 1 and lines[r - 1].strip() == "scf.if %mm {" and r + 3 < len(lines)
-                and lines[r + 1].strip() == "} else {" and "g_quant_q8" in lines[r + 2] and lines[r + 3].strip() == "}"):
+        mm_form = (m and r >= 1 and lines[r - 1].strip() == "scf.if %mm {" and r + 3 < len(lines)
+                   and lines[r + 1].strip() == "} else {" and "g_quant_q8" in lines[r + 2] and lines[r + 3].strip() == "}")
+        # gfx11, F16/BF16 weights: the row scale runs in GEMM epochs only (`scf.if %gemm { RS }`; the matvecs read f32 f)
+        gemm_form = (gfx11 and m and r >= 1 and lines[r - 1].strip() == "scf.if %gemm {" and r + 1 < len(lines) and lines[r + 1].strip() == "}")
+        if not (mm_form or gemm_form):
             r += 1
             continue
         y, s, f16 = m.group("y"), m.group("s"), m.group("h16")

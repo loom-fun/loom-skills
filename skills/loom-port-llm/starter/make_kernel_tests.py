@@ -726,6 +726,29 @@ cases.append(f"""check.case public @logits_export {{
   check.return
 }}
 """)
+if not (HEAD_Q8 or VHEAD) and 'export("g_head_mv_t4")' in (_pkg_llm_text() or ""):
+    # g_head_mv_t4 (several spans, f32 activations: the 4-stream head) against g_head_mv over the same spans: the same row
+    # arithmetic per token, so logits and (max, argmax) partials match exactly
+    S = 4
+    hm = np.zeros(4 + 9 * S, np.int32); hm[0] = S
+    for j in range(S):
+        hm[4 + 9 * j + 0] = 1; hm[4 + 9 * j + 4] = j; hm[4 + 9 * j + 6] = 1
+    save("hdt4_meta", hm); save("hdt4_h", np.random.default_rng(474).standard_normal((S, H)).astype(np.float32))   # its own generator: later cases keep their inputs
+    mt, ht = f"tensor<{hm.size}xi32>", f"tensor<{S}x{H}xf32>"
+    def _hl4(k, tag):
+        return (f"  %p{tag} = check.generate.fill value(0) : tensor<{S * CH * 2}xi32>\n  %l{tag} = check.generate.fill value(0.0) : tensor<{S * CH * 128}xf32>\n"
+                f"  kernel.launch @{k}[%spans](%spans, %t, %meta, %h, %w, %p{tag}, %l{tag}) : [index](index, index, {mt}, {ht}, {hwt}, tensor<{S * CH * 2}xi32>, tensor<{S * CH * 128}xf32>)\n")
+    cases.append(f"""check.case public @head_t4 {{
+  %spans = check.literal value({S}) : index
+  %t = check.literal value({S}) : index
+  %meta = check.file.read.npy path("hdt4_meta.npy") : {mt}
+  %h = check.file.read.npy path("hdt4_h.npy") : {ht}
+  %w = check.file.read.npy path("hd_w.npy") : {hwt}
+""" + _hl4("g_head_mv", "1") + _hl4("g_head_mv_t4", "4") + f"""  check.expect.close actual(%l4) expected(%l1) atol(0.0) rtol(0.0) nan(different) : tensor<{S * CH * 128}xf32>
+  check.expect.equal actual(%p4) expected(%p1) : tensor<{S * CH * 2}xi32>
+  check.return
+}}
+""")
 # 3a''' sampled token selection (loom-skills#1794): g_head_topk's per-slice lists merged by g_head_select must pick the k
 # candidates of the old whole-row scans, (value desc, index asc) with heavy ties and both zero signs, then temperature, top_p
 # and the seeded draw; a greedy span reads its partials, an unselected span writes nothing. A seed whose draw lands near a
@@ -1383,7 +1406,7 @@ if cfg.get("recurrent_layers"):
         save(n, a)
     AT = f"tensor<{2 * ns * LB // 4}xf32>"; MT = f"tensor<{4 + 9 * ns}xi32>"; OT = f"tensor<{10 * ns}xi32>"
     from gen_gdn import gdn_geometry as _gg, recurrence_pf as _rpf
-    PF_LAUNCH = f'\n  kernel.launch @g_gdn_recurrence_pf[%spans](%t, %spans, %layer, %meta, %orig, %arena, %x, %inv, %alpha, %beta, %a, %dt, %raw) : [index](index, index, index, {MT}, {OT}, {AT}, tensor<{t}x{C}xf32>, tensor<{t}x{2 * HK}xf32>, tensor<{t}x{HV}xf32>, tensor<{t}x{HV}xf32>, tensor<{HV}xf32>, tensor<{HV}xf32>, tensor<{t}x{VD}xf32>)' if _rpf(_gg(cfg)) else ""
+    PF_LAUNCH = f'\n  kernel.launch @g_gdn_recurrence_pf[%spans](%t, %spans, %layer, %meta, %orig, %arena, %x, %inv, %alpha, %beta, %a, %dt, %raw) : [index](index, index, index, {MT}, {OT}, {AT}, tensor<{t}x{C}xf32>, tensor<{t}x{2 * HK}xf32>, tensor<{t}x{HV}xf32>, tensor<{t}x{HV}xf32>, tensor<{HV}xf32>, tensor<{HV}xf32>, tensor<{t}x{VD}xf32>)' if _rpf(_gg(cfg)) and _c11 != "group" else ""
     cases.append(f"""check.case public @gdn_recurrence_spans {{
   %t = check.literal value({t}) : index
   %spans = check.literal value({ns}) : index
