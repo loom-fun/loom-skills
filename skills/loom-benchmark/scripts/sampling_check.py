@@ -77,15 +77,26 @@ def penalized_divergence(pkg, prompt_ids, loom_text, llama_gen, llama_cp, presen
 
 
 def default_temperature(pkg):
-    """The temperature the package's controller uses when a request sets none (program/**/control.loom), 0.0 when greedy
-    or not stated."""
+    """The temperature the package's controller uses when a request sets none (program/**/control.loom, or SDK 0.3.0
+    model.json presets.*.options.sampling.temperature), 0.0 when greedy or not stated."""
     import glob
+    import json
     import os
     import re
     for path in sorted(glob.glob(os.path.join(pkg, "program", "**", "control.loom"), recursive=True)):
         m = re.search(r"(?m)^\s*%temperature = scalar\.constant ([-+0-9.eE]+) : f32$", open(path, encoding="utf-8").read())
         if m:
             return float(m.group(1))
+    mpath = os.path.join(pkg, "model.json")
+    if os.path.isfile(mpath):
+        try:
+            presets = (json.load(open(mpath, encoding="utf-8")).get("presets") or {}).values()
+            for preset in presets:
+                t = ((preset.get("options") or {}).get("sampling") or {}).get("temperature")
+                if t is not None:
+                    return float(t)
+        except (OSError, ValueError, TypeError):
+            pass
     return 0.0
 
 
