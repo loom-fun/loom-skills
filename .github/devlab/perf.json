@@ -1,5 +1,5 @@
 {
- "_comment": "Qwen4-35B-A3B card regeneration: one job per GPU (Strix Halo, R9700) on loom-fun-staging/Qwen-Qwen4-35B-A3B-loom; llama.cpp ROCm b1397 + Vulkan b12973 (first builds with upstream Qwen4 support, #33626), matched MTP drafting",
+ "_comment": "Qwen4-35B-A3B card regeneration: one job per GPU (Strix Halo, R9700) on loom-fun-staging/Qwen-Qwen4-35B-A3B-loom; llama.cpp ROCm b1397 + Vulkan b12973 (first builds with upstream Qwen4 support, #33626), matched MTP drafting. Re-run of the Loom steps on the program/r9700/ layout; the llama.cpp rows of run 47272617823 are reused (methodology rule 17: same builds, same GGUF)",
  "memory_bytes": 72000000000,
  "llama_spec": "matched",
  "jobs": [
@@ -32,17 +32,11 @@
     "perf:card:1:long",
     "perf:card:1:long",
     "perf:card:1:long",
-    "c4:nodraft",
-    "llama@rocm.np1:3",
-    "llama@rocm.np1:3:long",
-    "llamac4@rocm.nodraft",
-    "llama@vulkan.np1:3",
-    "llama@vulkan.np1:3:long",
-    "llamac4@vulkan.perslot.nodraft"
-   ]
+    "c4:nodraft"
+   ],
+   "carried": true
   },
   {
-   "llama_kv_rocm": 40960,
    "name": "qwen4-35b-a3b-r9700",
    "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom",
    "require_preset_r9700": true,
@@ -80,16 +74,11 @@
     "perf:card:1:long",
     "perf:card:1:long",
     "perf:card:1:long",
-    "c4:nodraft",
-    "llama@rocm.np1:6",
-    "llama@rocm.np1:6:long",
-    "llamac4@rocm.nodraft",
-    "llama@vulkan.np1:6",
-    "llama@vulkan.np1:6:long",
-    "llamac4@vulkan.perslot.nodraft"
+    "c4:nodraft"
    ],
    "runner": "r9700",
-   "repeat_rows": 3
+   "repeat_rows": 3,
+   "carried": true
   }
  ],
  "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom",

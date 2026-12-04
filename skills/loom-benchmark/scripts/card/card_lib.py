@@ -274,6 +274,44 @@ def programs_sha256(pkg):
     return h.hexdigest() if names else None
 
 
+def program_set_paths(model):
+    """Every program file model.json's "programs" groups name (inputs and libraries, all groups), sorted."""
+    out = set()
+    for grp in (model.get("programs") or {}).values():
+        for e in (grp.get("inputs") or []) + (grp.get("libraries") or []):
+            p = e.get("path") if isinstance(e, dict) else e
+            if p and p.endswith(".loom"):
+                out.add(p)
+    return sorted(out)
+
+
+def published_programs_sha256(model, base_url, fetched_dir):
+    """programs_sha256 of the package a job fetched. A package whose presets select different program sets (model.json "programs"
+    with several groups, e.g. chat-r9700 -> program/r9700/) installs only the served preset's set, so hashing the install would name
+    a package that was never published: the job hashes every set's files of the same repo revision (BASE_URL: .../resolve/<sha>),
+    which is programs_sha256 of the published package. One program set: the install itself, as always."""
+    import shutil
+    import tempfile
+    import urllib.request
+    if len(model.get("programs") or {}) < 2:
+        return programs_sha256(fetched_dir)
+    paths = program_set_paths(model)
+    if any(not p.startswith("program/") for p in paths):
+        raise SystemExit(f"program files outside program/ ({[p for p in paths if not p.startswith('program/')][:3]}): "
+                         "programs_sha256 covers program/ only, so move every program set under program/<set>/")
+    with tempfile.TemporaryDirectory() as tmp:
+        for p in paths:
+            dst = os.path.join(tmp, p)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            src = os.path.join(fetched_dir, p)
+            if os.path.isfile(src):
+                shutil.copyfile(src, dst)
+            else:
+                with urllib.request.urlopen(f"{base_url.rstrip('/')}/{p}") as r, open(dst, "wb") as f:
+                    f.write(r.read())
+        return programs_sha256(tmp)
+
+
 # ---------------------------------------------------------------- the package's own files -> card facts
 
 def load_package(pkg):
