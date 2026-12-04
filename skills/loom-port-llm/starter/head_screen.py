@@ -11,10 +11,12 @@ with the largest logit, so the head runs in three launches instead of one:
    b(r) = sum over blocks of (0.66 d16 + 1e-5) * |x_block|_1. The kernel stores a + b (an upper bound) in the logit row and
    the chunk's largest a - b (a lower bound) in its partial.
 2. g_head_thr: per span, T = the largest lower bound over all chunks: some row's exact logit is >= T, so the exact maximum is.
-3. g_head_ref (grid spans x chunks): every row whose upper bound reaches T is recomputed exactly from the F16 row with the
-   F16 kernel's own arithmetic (lane dot, subgroup sum, + 0); every other row's logit becomes -3e38 and the chunk's partial is
-   its exact (max, lowest row). Rows tied at the maximum all reach T, so g_head_select picks the same row as the F16
-   kernel: the output is unchanged, token for token.
+3. g_head_ref (grid spans x groups of 16 chunks): every row whose upper bound reaches T is recomputed exactly from the F16
+   row with the F16 kernel's own arithmetic (lane dot, subgroup sum, + 0), and a chunk holding such rows gets their exact
+   (max, lowest row) as its partial. Every other chunk keeps its screen partial, a lower bound below T (each of its rows'
+   upper bounds is), so below the exact maximum. Rows tied at the maximum all reach T, so g_head_select picks the same
+   row as the F16 kernel: the output is unchanged, token for token. (A screened span's logit row keeps the upper bounds:
+   only sampled, penalized and exported spans read logits, and those are full.)
 
 Spans that need the whole logit row run the F16 rows in the screen kernel exactly as before and are left alone by the other
 two: sampled (temperature > 0), penalized (flags bit 5: g_penalize changes logits) and logit export (top_k bit 30).
@@ -331,36 +333,67 @@ kernel.def export("g_head_thr") @g_head_thr(%spans: index) {{
 """
 
 
-def refine(V, H, CHUNKS, NW=8, full_flag=1 << 30):
-    """g_head_ref[spans] (grid spans x chunks): for a screened span, rows whose upper bound reaches the span's threshold get the
-    exact F16 logit (the F16 kernel's lane dot, subgroup sum, + 0), the others -3e38; the chunk partial is the exact (max, row)."""
+def refine(V, H, CHUNKS, NW=8, full_flag=1 << 30, CG=16):
+    """g_head_ref[spans] (grid spans x chunk groups of CG chunks): for a screened span, rows whose upper bound reaches the span's
+    threshold get the exact F16 logit (the F16 kernel's lane dot, subgroup sum, + 0) and a chunk holding any of them gets the
+    exact (max, lowest row) as its partial. Every other chunk keeps the screen's partial (its largest lower bound, below every
+    row's upper bound in it, so below T and below the exact maximum): g_head_select still picks the exact argmax."""
     G = H // 32
     RPW = 128 // NW
-    t = [_prologue("g_head_ref", 1, V, H, CHUNKS, NW, "%thr: buffer, ", None)]
+    NG = (CHUNKS + CG - 1) // CG
+    pro = _prologue("g_head_ref", 1, V, H, CHUNKS, NW, "%thr: buffer, ", None)
+    pro = pro.replace(f"  %chunks = index.constant {CHUNKS} : index\n  %tg = ", f"  %chunks = index.constant {NG} : index\n  %tg = ", 1)
+    pro = pro.replace(f"  %chunk = index.assume %chunk_id [range(%chunk_id, 0, {CHUNKS - 1})] : index\n",
+                      f"  %cgroup = index.assume %chunk_id [range(%chunk_id, 0, {NG - 1})] : index\n", 1)
+    pro = pro.replace("  %first_row = index.mul %chunk, %rows : index\n", "", 1)
+    assert "%cgroup" in pro and "%first_row" not in pro and f"%chunks = index.constant {NG}" in pro
+    t = [pro]
     t.append(_span(0, full_flag).replace("{G}", str(G)))
     t.append(f"""  %true_k = scalar.constant true : i1
   %notfull0 = scalar.xori %full0, %true_k : i1
   %sc0 = scalar.andi %live0, %notfull0 : i1
+  %pos_inf = scalar.constant 3.0e38 : f32
+  %threshold = scf.if %sc0 -> (f32) {{
+    %ts = index.assume %span0_raw [lt(%span0_raw, %spans)] : index
+    %tv = buffer.view %thr[%zero] : buffer -> view<[%spans]xf32>
+    %tl = view.load %tv[%ts] : view<[%spans]xf32> -> f32
+    scf.yield %tl : f32
+  }} else {{
+    scf.yield %pos_inf : f32
+  }}
   %pw_bytes = index.constant {NW * 8} : offset
   %pwb = buffer.alloca<workgroup> align(16) %pw_bytes : buffer
   %pwv = buffer.view %pwb[%zero] : buffer -> view<{NW}x1xf32>
   %pw_ioff = index.constant {NW * 4} : offset
   %pwi = buffer.view %pwb[%pw_ioff] : buffer -> view<{NW}x1xi32>
-  scf.if %sc0 {{
-    %ts = index.assume %span0_raw [lt(%span0_raw, %spans)] : index
-    %tv = buffer.view %thr[%zero] : buffer -> view<[%spans]xf32>
-    %threshold = view.load %tv[%ts] : view<[%spans]xf32> -> f32
-    %rpw = index.constant {RPW} : index
+  %cgc = index.constant {CG} : index
+  %c_first = index.mul %cgroup, %cgc : index
+  %all_chunks = index.constant {CHUNKS} : index
+  %chunk_last = index.constant {CHUNKS - 1} : index
+  %rpw = index.constant {RPW} : index
+  %writer = index.cmp eq, %workitem, %c0 : index
+  scf.for %ci = [%c0 to %cgc step %c1] {{
+    %chunk0 = index.add %c_first, %ci : index
+    %chunk_in = index.cmp ult, %chunk0, %all_chunks : index
+    %chunk_c = index.min %chunk0, %chunk_last : index
+    %chunk = index.assume %chunk_c [range(%chunk_c, 0, {CHUNKS - 1})] : index
+    %first_row = index.mul %chunk, %rows : index
     %wb0, %wi0 = scf.for %k = [%c0 to %rpw step %c1](%bv = %neg_inf : f32, %bi = %c0_i32 : i32) -> (f32, i32) {{
       %rw_m = index.mul %k, %nwc : index
       %rw = index.add %rw_m, %wave : index
       %row = index.add %first_row, %rw : index
-      %inv = index.cmp ult, %row, %vocab : index
+      %inv0 = index.cmp ult, %row, %vocab : index
+      %inv = scalar.andi %inv0, %chunk_in : i1
       %rc = index.min %row, %last_row : index
       %lr = index.assume %row [range(%row, 0, {CHUNKS * 128 - 1})] : index
-      %upper = view.load %logit_view[%ts, %lr] : view<[%spans]x{CHUNKS * 128}xf32> -> f32
-      %reach = scalar.cmpf oge, %upper, %threshold : f32
-      %cand = scalar.andi %reach, %inv : i1
+      %ts2 = index.assume %span0_raw [lt(%span0_raw, %spans)] : index
+      %upper = scf.if %inv -> (f32) {{
+        %u = view.load %logit_view[%ts2, %lr] : view<[%spans]x{CHUNKS * 128}xf32> -> f32
+        scf.yield %u : f32
+      }} else {{
+        scf.yield %neg_inf : f32
+      }}
+      %cand = scalar.cmpf oge, %upper, %threshold : f32
       %value = scf.if %cand -> (f32) {{
         %ro = index.scale %rc, %row_bytes : index, offset -> offset
         %o = index.add %ro, %ba : offset
@@ -377,9 +410,6 @@ def refine(V, H, CHUNKS, NW=8, full_flag=1 << 30):
       }} else {{
         scf.yield %neg_inf : f32
       }}
-      scf.if %lane_first {{
-        view.store %value, %logit_view[%ts, %lr] : f32, view<[%spans]x{CHUNKS * 128}xf32>
-      }}
       %r32 = index.cast %row : index to i32
       %gt = scalar.cmpf ogt, %value, %bv : f32
       %better = scalar.andi %gt, %cand : i1
@@ -391,13 +421,37 @@ def refine(V, H, CHUNKS, NW=8, full_flag=1 << 30):
       view.store %wb0, %pwv[%wave, 0] : f32, view<{NW}x1xf32>
       view.store %wi0, %pwi[%wave, 0] : i32, view<{NW}x1xi32>
     }}
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    scf.if %writer {{
+      %best, %best_id, %any = scf.for %ww = [%c0 to %nwc step %c1](%cv = %neg_inf : f32, %ci2 = %c0_i32 : i32, %ca = %false : i1) -> (f32, i32, i1) {{
+        %bw = index.assume %ww [range(%ww, 0, {NW - 1})] : index
+        %v = view.load %pwv[%bw, 0] : view<{NW}x1xf32> -> f32
+        %i = view.load %pwi[%bw, 0] : view<{NW}x1xi32> -> i32
+        %has = scalar.cmpf ogt, %v, %neg_inf : f32
+        %gt = scalar.cmpf ogt, %v, %cv : f32
+        %eq = scalar.cmpf oeq, %v, %cv : f32
+        %lo = scalar.cmpi slt, %i, %ci2 : i32
+        %tie = scalar.andi %eq, %lo : i1
+        %take = scalar.ori %gt, %tie : i1
+        %take_h = scalar.andi %take, %has : i1
+        %nv = scf.select %take_h, %v, %cv : f32
+        %ni = scf.select %take_h, %i, %ci2 : i32
+        %na = scalar.ori %ca, %has : i1
+        scf.yield %nv, %ni, %na : f32, i32, i1
+      }}
+      %put = scalar.andi %any, %sc0 : i1
+      scf.if %put {{
+        %ss = index.assume %span0_raw [lt(%span0_raw, %spans)] : index
+        %bits_value = scalar.bitcast %best : f32 to i32
+        view.store %bits_value, %partial_view[%ss, %chunk, %c0] : i32, view<[%spans]x{CHUNKS}x2xi32>
+        view.store %best_id, %partial_view[%ss, %chunk, %c1] : i32, view<[%spans]x{CHUNKS}x2xi32>
+      }}
+    }}
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
   }}
-  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
-  %live0_m = scalar.andi %sc0, %true_k : i1
+  kernel.return
+}}
 """)
-    t.append(_merge(0, 1, NW, CHUNKS, "%span0_raw").replace("%store0 = scalar.andi %writer0, %live0 : i1",
-                                                             "%store0 = scalar.andi %writer0, %live0_m : i1"))
-    t.append("  kernel.return\n}\n")
     return "\n".join(t)
 
 
