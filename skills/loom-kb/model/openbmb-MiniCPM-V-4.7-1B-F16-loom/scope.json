@@ -71,6 +71,17 @@
     "decode.attn.unroll": 8
    },
    "evidence": "Decode split attention with 8 keys per block (head_dim 256, 2 KV heads): decode_32k 98.6 -> 101.9 tok/s (+3.4 %), short decode and c4 tie (run 47285394813, un8); 32 keys per block -7.2 % (un32), 2 softmax chains tie (ilp2). Build-wide (shared decode-attention kernel): measured on Strix Halo only."
+  },
+  {
+   "when": {},
+   "set": {
+    "decode.attn.kv_once.d256_nodraft": true,
+    "decode.attn.kv_once.block_keys": 4,
+    "decode.mv.cat": true,
+    "decode.gdn.fuse": "1",
+    "decode.attn.rope_qg": true
+   },
+   "evidence": "Decode lane (DevLab Strix Halo 85 W, port A/B, 5 rounds each). K/V-once split body at head_dim 256 without drafting, 4 keys per block: decode_32k +5.2 % (101.8 -> 107.1, run 47296087674, gqa4; 8 keys +3.2 %, gqa); g_attention_split at 32k 359 -> 317 us/launch at 8 keys. Row-concatenated GDN qkv|z|alpha|beta and attention q|k|v matvecs: 108 launches/token fewer, GDN projections 1.685 -> 1.318 + 0.277 ms/token, decode +1.1 % (run 47296087674, cat). GDN decode fusion (q/k norms in the recurrence, one-token history commit in the conv) and the decode-only rope q|gate: 42 launches/token fewer, qk_norm_s + conv_commit + split_qgate 0.080 ms/token -> recurrence/conv/rope +0.037 (runs 47297231466 catgf, 47300273880 all). Everything together vs base: decode +0.9 %, decode_2k +1.7 %, decode_32k +5.8 % (B WINS), c4 tie (run 47300273880, allnopf); dec profile busy 7.474 -> 7.371 ms/token (all). Next-block KV offset prefetch (decode.attn.kv_prefetch) not set: +2.3 % alone and with the 8-key body, but -3.7 % against the 4-key body (all vs allnopf, run 47300273880); a 128-split cap loses (-1.5 %, s128). Kernel tests 64/64, 65/65, 66/66. Build-wide (the matvec, split-attention, rope and GDN decode kernels are shared by both targets; the 4-key head_dim-256 body does not spill on gfx12): measured on Strix Halo only."
   }
  ]
 }
