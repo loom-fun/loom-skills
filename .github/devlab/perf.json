@@ -1,47 +1,140 @@
 {
- "_comment": "R9700 per-model measurement (r9700_jobs.py): one job per model on one R9700 runner; loom-fun-staging card, llama.cpp ROCm b1375 + Vulkan b12211 with the matched drafting, reduced-context models served at served_context. Does not fit: none",
- "runner": "r9700",
- "memory_bytes": 34000000000,
+ "_comment": "#1944 review re-validation: fun = built from main 2656a3e76; logits campaign (logits_jobs.py): new side built from e5fa4a02d31617be7e429935f968201402098390; Strix Halo A/B of the staging cards (strix_ab_jobs.py): per model one job on one Strix runner, loom-fun package (fun) vs loom-fun-staging package (staging), same prompts and settings; compare with strix_ab_compare.py 2 replicas per model (jobs ...-r2 ...): independent runs on different runners (the ratchet's confirming run).",
+ "runner": "strix",
+ "memory_bytes": 100000000000,
  "llama_spec": "matched",
  "jobs": [
   {
-   "name": "unsloth-qwen3-0-6b-loom",
-   "card": "loom-fun/unsloth-Qwen3-0.6B-loom",
+   "name": "sab-unsloth-qwen3-8-flash-next-loom",
+   "runner": "strix",
+   "card": "loom-fun-staging/unsloth-Qwen3.8-Flash-Next-loom",
+   "memory_bytes": 100000000000,
    "kit": null,
-   "llamacpp": "b1375",
+   "llamacpp": "b1371",
    "llamacpp_vulkan": "b12211",
-   "memory_bytes_r9700": 17000000000,
    "variants": [
     {
-     "name": "card",
-     "build": {}
+     "name": "fun",
+     "build": {},
+     "ref": "2656a3e7675e1be08bd6c1133df3e91168fe2552"
     },
     {
-     "name": "nodraft",
+     "name": "staging",
      "build": {},
+     "ref": "e5fa4a02d31617be7e429935f968201402098390"
+    },
+    {
+     "name": "funnd",
      "execution": {
       "draft_depth": 0
-     }
+     },
+     "build": {},
+     "ref": "2656a3e7675e1be08bd6c1133df3e91168fe2552"
+    },
+    {
+     "name": "stagingnd",
+     "execution": {
+      "draft_depth": 0
+     },
+     "build": {},
+     "ref": "e5fa4a02d31617be7e429935f968201402098390"
     }
    ],
    "steps": [
-    "func:card",
-    "ktest:card",
-    "gates:card:dev",
-    "perf:card:3",
-    "perf:card:3:long",
-    "c4:nodraft",
-    "llama@rocm.np1:3",
-    "llama@rocm.np1:3:long",
-    "llamac4@rocm.nodraft",
-    "llama@vulkan.np1:3",
-    "llama@vulkan.np1:3:long",
-    "llamac4@vulkan.perslot.nodraft"
-   ]
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "func:staging",
+    "ktest:staging",
+    "gates:staging:dev",
+    "logits:staging"
+   ],
+   "bundle": {
+    "run": "46554793632"
+   }
+  },
+  {
+   "name": "sab-unsloth-qwen3-8-flash-next-loom-r2",
+   "runner": "strix",
+   "replica": 2,
+   "card": "loom-fun-staging/unsloth-Qwen3.8-Flash-Next-loom",
+   "memory_bytes": 100000000000,
+   "kit": null,
+   "llamacpp": "b1371",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "2656a3e7675e1be08bd6c1133df3e91168fe2552"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "e5fa4a02d31617be7e429935f968201402098390"
+    },
+    {
+     "name": "funnd",
+     "execution": {
+      "draft_depth": 0
+     },
+     "build": {},
+     "ref": "2656a3e7675e1be08bd6c1133df3e91168fe2552"
+    },
+    {
+     "name": "stagingnd",
+     "execution": {
+      "draft_depth": 0
+     },
+     "build": {},
+     "ref": "e5fa4a02d31617be7e429935f968201402098390"
+    }
+   ],
+   "steps": [
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "func:staging",
+    "ktest:staging",
+    "gates:staging:dev",
+    "logits:staging"
+   ],
+   "bundle": {
+    "run": "46554793632"
+   }
   }
  ],
- "card": "loom-fun/unsloth-Qwen3-0.6B-loom",
+ "card": "loom-fun-staging/unsloth-Qwen3.8-Flash-Next-loom",
  "kit": null,
- "llamacpp": "b1375",
- "llamacpp_vulkan": "b12211"
+ "llamacpp": "b1371"
 }
