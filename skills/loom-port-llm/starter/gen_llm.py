@@ -3438,7 +3438,32 @@ def kv_prefetch(text, P):
         y = k.index(f"\n{bind}scf.yield ", m.end()) + 1
         ye = k.index("\n", y)
         vals, tys = k[y:ye].split(" : ", 1)
-        out.append(k[pos:m.start()] + pre + head + nxt + k[m.end():y] + f"{vals}, %kbf_nx : {tys}, offset")
+        body = k[m.end():y]
+        if attn_rules.KV_PF >= 2 and step == "%cU":   # the per-head body: the next block's K / V rows too (loop values)
+            kl = list(re.finditer(r"^ *%([kv])h(\d+) = vector\.load %\1c\2\[(.*)\] : (view<[^>]*>) -> (vector<\d+xf16>)\n", body, re.M))
+            kd = dict(re.findall(r"^ *%kd(\d+) = index\.constant (\d+) : offset$", body, re.M))
+            assert kl and len(kl) == 2 * len(kd), "kv_prefetch: K / V loads"
+            body = re.sub(r"^ *%[kv]h\d+ = vector\.load %[kv]c\d+\[.*\n", "", body, flags=re.M)
+            vt = kl[0].group(5)
+            keys = sorted(kd, key=int)
+            loads = lambda p, base, ind: "".join(
+                f"{ind}%{p}ko{i} = index.add {base}, %kbq_d{i}_{n} : offset\n"
+                f"{ind}%{p}kc{i} = buffer.view %arena[%{p}ko{i}] : buffer -> {kl[0].group(4)}\n"
+                f"{ind}%{p}k{i} = vector.load %{p}kc{i}[{kl[0].group(3)}] : {kl[0].group(4)} -> {vt}\n"
+                f"{ind}%{p}vo{i} = index.add %{p}ko{i}, %plane_stride : offset\n"
+                f"{ind}%{p}vc{i} = buffer.view %arena[%{p}vo{i}] : buffer -> {kl[0].group(4)}\n"
+                f"{ind}%{p}v{i} = vector.load %{p}vc{i}[{kl[0].group(3)}] : {kl[0].group(4)} -> {vt}\n" for i in keys)
+            pre += "".join(f"{ind}%kbq_d{i}_{n} = index.constant {kd[i]} : offset\n" for i in keys) + loads(f"kbq{n}_", f"%kbf_first{n}", ind)
+            fin_kv = ", ".join(f"%kbq_uk{i}_{n}, %kbq_uv{i}_{n}" for i in keys)
+            head = head.replace(" = scf.for %j", f", {fin_kv} = scf.for %j", 1).replace(
+                " : offset) -> (", " : offset, " + ", ".join(f"%kh{i} = %kbq{n}_k{i} : {vt}, %vh{i} = %kbq{n}_v{i} : {vt}" for i in keys) + ") -> (", 1)
+            head = head[:head.rindex(") {")] + ", " + ", ".join([vt] * 2 * len(keys)) + ") {\n"
+            nxt += loads("kbn_", "%kbf_nx", bind)
+            vals += ", %kbf_nx, " + ", ".join(f"%kbn_k{i}, %kbn_v{i}" for i in keys)
+            tys += ", offset, " + ", ".join([vt] * 2 * len(keys))
+        else:
+            vals, tys = vals + ", %kbf_nx", tys + ", offset"
+        out.append(k[pos:m.start()] + pre + head + nxt + body + f"{vals} : {tys}")
         pos = ye
     assert n >= 1, "kv_prefetch: no paged key-block loop"
     k = "".join(out) + k[pos:]
