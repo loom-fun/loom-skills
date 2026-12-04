@@ -1,7 +1,7 @@
 {
- "_comment": "End-to-end ports on DevLab (.github/scripts/port_e2e.sh): from scratch (REFERENCE=off: the pipeline without the lookup) and derived from a loom-fun reference (REFERENCE=auto: find_reference.py picks the best category A package).",
+ "_comment": "End-to-end ports on DevLab (.github/scripts/port_e2e.sh): from scratch (REFERENCE=off: the pipeline without the lookup) and derived from a loom-fun reference (REFERENCE=auto: find_reference.py picks the best category A package). This wave: the SDK single source of truth (skills/loom-setup/sdk.json, hrx-loom 0.3.0) - a small dense port and a small DFlash-drafted port built by the starter on the pinned SDK (the drafted one carries the 0.3 proposal-count output).",
  "jobs": [
-  {"name": "q35-9b-derived-v", "spec": "unsloth/Qwen3.5-9B-GGUF:Qwen3.5-9B-Q4_K_M.gguf", "reference": "auto"},
-  {"name": "ornith-9b-scratch-v", "spec": "bartowski/Ornith-1.5-9B-GGUF:Ornith-1.5-9B-Q4_K_M.gguf", "reference": "off", "model_id": "ornith-ai/Ornith-1.5-9B"}
+  {"name": "sdk030-dense-0p6b", "spec": "unsloth/Qwen3-0.6B-GGUF:Qwen3-0.6B-Q4_K_M.gguf", "reference": "auto"},
+  {"name": "sdk030-dflash-4b", "spec": "ggml-org/Qwen3-4B-GGUF:Qwen3-4B-Q4_K_M.gguf", "reference": "auto"}
  ]
 }
