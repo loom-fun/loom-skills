@@ -7374,7 +7374,7 @@ if __name__ == "__main__":
         HPREP, PHEAD_ROWS = {}, None
         if PROWS > 0 and gen_draft.DRAFT["kind"] in ("mtp", "dflash") and (gen_draft.DRAFT["kind"] == "dflash" or MTP_LAYER is not None):
             import prep_weights
-            PSRC = "bf16r" if src_fmt(head_name) == "bf16" else src_fmt(head_name)   # bf16r: BF16 rows re-encoded (safetensors head)
+            PSRC = {"bf16": "bf16r", "f16": "f16r"}.get(src_fmt(head_name), src_fmt(head_name))   # bf16r / f16r: BF16 / F16 rows re-encoded
             assert PSRC in prep_weights.SRC_SUPER and ACT_Q8 and H % 32 == 0, \
                 f"PROPOSE_HEAD_ROWS needs a Q6_K or BF16 head with int8 activations (head {src_fmt(head_name)}, ACT_Q8={ACT_Q8})"
             PBASE = base_vocab() or V

@@ -20,7 +20,7 @@ one: one lane per 32-value block, llama.cpp's quantize_row_q8_0 / quantize_row_q
 #   Q4_0; the output block g reads input block g (g < split) or g + skip (the tail), so one pass copies both segments.
 SRC = {"bf16": 64, "f16": 64, "q8_0": 34, "bf16e": 2}     # bytes per 32 values of a source the converter reads (bf16e: per element)
 DST = {"q8_0": 34, "q4_0": 18, "q5_0": 22, "q6_k": 210, "f32_copy": 4, "f32_add1": 4, "f32_negexp": 4}   # ... of a prepared format (f32_*: per element)
-SRC_SUPER = {"q6_k": 210, "bf16r": 512}       # bytes per 256 values of a source with a row subset (see subset_entry); bf16r: a BF16 head (32-value units)
+SRC_SUPER = {"q6_k": 210, "bf16r": 512, "f16r": 512}   # bytes per 256 values of a source with a row subset (see subset_entry); bf16r / f16r: a BF16 / F16 head (32-value units)
 
 # Elementwise bf16 -> f32 conversions of a safetensors checkpoint's small tensors (one lane per element; safetensors.py's name map
 # says which tensor takes which op): copy (conv1d, dt_bias, the gated norm), add1 (the zero-centred RMSNorm weights: w + 1 is
@@ -48,7 +48,7 @@ def subset_entry(src, dst, N, base, V, H):
     """A policy entry (src, dst, out blocks, extra) of a row-subset copy: extra = (source bytes, split block, skip blocks); bf16r:
     (bytes of the head-rows range, split block, 0, byte offset of the tail range, its bytes)."""
     n, tail, rows = subset_rows(N, base, V)
-    if src == "bf16r":   # BF16 rows are staged as two ranges (head rows, tail rows): (bytes of the first, split, 0, offset and bytes of the second)
+    if src in ("bf16r", "f16r"):   # BF16 / F16 rows are staged as two ranges (head rows, tail rows): (bytes of the first, split, 0, offset and bytes of the second)
         return (src, dst, rows * H // 32, (n * H * 2, n * H // 32, 0, tail * H * 2, (V - tail) * H * 2))
     unit = 256 if dst == src else 32   # a same-format copy moves whole superblocks
     split = n * H // unit
@@ -324,13 +324,13 @@ command.def public @llm_prep_{n}() launch(%output: buffer, %input: buffer) {{
 """
 
 
-def _kernel_bf16r(dst):
-    """g_prep_bf16r_<dst>: a row subset of a BF16 tensor staged as two ranges (the head rows [0, N) at llm.prep_input, the added-token
+def _kernel_bf16r(dst, base="bf16"):
+    """g_prep_bf16r_<dst> (g_prep_f16r_<dst>: base f16, an F16 GGUF head): a row subset of a BF16 tensor staged as two ranges (the head rows [0, N) at llm.prep_input, the added-token
     rows at the origin llm.prep_skip carries): output block g reads block g of the first range below llm.prep_split, block g - split of
     the second from there on. Only the bytes the copy needs are staged (0.85 GB of the 2.54 GB head at N = 81920)."""
-    n = f"bf16r_{dst}"
+    n = f"{base}r_{dst}"
     return f"""
-// Load-time weight preparation (draft/prep_weights.py): rows [0, N) and the tail rows of a staged BF16 tensor (two staged ranges:
+// Load-time weight preparation (draft/prep_weights.py): rows [0, N) and the tail rows of a staged {base.upper()} tensor (two staged ranges:
 // input + llm.prep_input, and the origin in llm.prep_skip) -> {dst.upper()} in output, one lane per 32-value block.
 kernel.def export("g_prep_{n}") @g_prep_{n}(%blocks: index) {{
   %c1 = index.constant 1 : index
@@ -358,7 +358,7 @@ kernel.def export("g_prep_{n}") @g_prep_{n}(%blocks: index) {{
     %tg = scf.select %in_tail, %rel, %g : index
     %o64 = scf.select %in_tail, %in2_bound, %in_bound : i64
     %in_origin = index.cast %o64 : i64 to offset
-{_decode("bf16", "%tg") + _encode(dst)}  }}
+{_decode(base, "%tg") + _encode(dst)}  }}
   kernel.return
 }}
 
@@ -376,8 +376,8 @@ command.def public @llm_prep_{n}() launch(%output: buffer, %input: buffer) {{
 
 def kernel(src, dst):
     """g_prep_<src>_<dst> (one lane per 32-value block; per element for bf16e) and its stage program llm_prep_<src>_<dst>."""
-    if src == "bf16r":
-        return _kernel_bf16r(dst)
+    if src in ("bf16r", "f16r"):
+        return _kernel_bf16r(dst, src[:-1])
     if src in SRC_SUPER:
         return _kernel_super(src, dst)
     n = f"{src}_{dst}"
@@ -490,7 +490,7 @@ def policy(entries, what):
 """ + (f"""      %spk{j} = global.load @split_key : buffer
       %skk{j} = global.load @skip_key : buffer
       func.call @config_i64(%stage{j}, %spk{j}, %split_{N}) : (i32, buffer, i64)
-      func.call @config_i64(%stage{j}, %skk{j}, {"%second" if pairs[j][0] == "bf16r" else "%skip_" + str(N)}) : (i32, buffer, i64)
+      func.call @config_i64(%stage{j}, %skk{j}, {"%second" if pairs[j][0] in ("bf16r", "f16r") else "%skip_" + str(N)}) : (i32, buffer, i64)
 """ if pairs[j][0] in SRC_SUPER else "") + "    }\n")
     second = f"""    %has2 = scalar.cmpi ne, %len2_{N}, %zero : i64
     %second = scf.if %has2 -> (i64) {{

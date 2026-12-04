@@ -1150,12 +1150,25 @@ def markov_kernels(g):
     block row j plus markov_w2 . markov_w1[prev] (+ markov_w2.bias), prev = the anchor for j = 0, else draft j - 1 (its
     argmax): a sequential chain over the whole vocabulary, one g_dsp_markov + g_dsp_pick pair per draft. g_dsp_markov:
     one workgroup per 128-row vocabulary chunk, RG lanes per row (one 32-value group of the rank each); for every live
-    block, the chunk's best (score, lowest id) goes to the step's partials. g_dsp_pick reduces them to the draft token."""
+    block, the chunk's best (score, lowest id) goes to the step's partials. g_dsp_pick reduces them to the draft token.
+    A reduced proposal vocabulary (PROPOSE_HEAD_ROWS, phead_rows = (rows, split, shift)): the head's logits are over the copy's
+    rows; row r is token r (r < split) or r + shift, and the chain scores only those rows (w2 / bias rows and ids by token)."""
     F = g["dflash"]
     M = F["markov"]
     R = M["rank"]
     CH, V = g["CHUNKS"], g["V"]
-    assert not g.get("phead_rows"), "DSpark: the Markov bias is indexed by token id (no reduced proposal head)"
+    PR = g.get("phead_rows")
+    RV = PR[0] if PR else V      # rows scored: the proposal head's rows
+    if PR:
+        CH = (RV + 127) // 128
+    tok = (f"""      %vsplit = index.constant {PR[1]} : index
+      %vshift = index.constant {PR[2]} : index
+      %vtail = index.cmp uge, %vr, %vsplit : index
+      %vsh = index.add %vr, %vshift : index
+      %vt1 = scf.select %vtail, %vsh, %vr : index
+      %vt = index.assume %vt1 [range(%vt1, 0, {V - 1})] : index
+""" if PR else "")
+    vt = "%vt" if PR else "%vr"
     assert R % 32 == 0 and 256 % (R // 32) == 0, f"DSpark: Markov rank {R}"
     RG = R // 32                 # lanes per vocabulary row
     RPP = 256 // RG              # rows per pass of the 256-lane workgroup
@@ -1199,7 +1212,7 @@ kernel.def export("g_dsp_markov") @g_dsp_markov() {{
   %crg = index.constant {RG} : index
   %crpp = index.constant {RPP} : index
   %cpasses = index.constant {PASSES} : index
-  %vocab = index.constant {V} : index
+  %vocab = index.constant {RV} : index
   %c0_i32 = scalar.constant 0 : i32
   %vlast = scalar.constant {V - 1} : i32
   %big = scalar.constant 2147483647 : i32
@@ -1249,18 +1262,18 @@ kernel.def export("g_dsp_markov") @g_dsp_markov() {{
       %q1 = index.add %first_row, %q0 : index
       %vr0 = index.add %q1, %rsub : index
       %inv = index.cmp ult, %vr0, %vocab : index
-      %vlast_i = index.constant {V - 1} : index
+      %vlast_i = index.constant {RV - 1} : index
       %vr1 = index.min %vr0, %vlast_i : index
-      %vr = index.assume %vr1 [range(%vr1, 0, {V - 1})] : index
-{fetch(f2, "w2", "%vr", "wv", "      ")}      %part = vector.dotf<reassoc|contract> %wv, %mv, %zero_f : vector<32xf32>, vector<32xf32>, f32
+      %vr = index.assume %vr1 [range(%vr1, 0, {RV - 1})] : index
+{tok}{fetch(f2, "w2", vt, "wv", "      ")}      %part = vector.dotf<reassoc|contract> %wv, %mv, %zero_f : vector<32xf32>, vector<32xf32>, f32
       %dot = kernel.subgroup.reduce<addf> %part {{cluster_size = {RG}}} : f32
       %base = view.load %lv[%rr, %vr] : view<[%row_cap]x{CH * 128}xf32> -> f32
       %s0 = scalar.addf %base, %dot : f32{'''
-      %bias = view.load %bias_v[%vr] : view<''' + str(V) + '''xf32> -> f32
+      %bias = view.load %bias_v[''' + vt + '''] : view<''' + str(V) + '''xf32> -> f32
       %s1 = scalar.addf %s0, %bias : f32''' if BIAS else '''
       %s1 = scalar.addf %s0, %zero_f : f32'''}
       %score = scf.select %inv, %s1, %neg : f32
-      %id = index.cast %vr : index to i32
+      %id = index.cast {vt} : index to i32
       %better = scalar.cmpf ogt, %score, %v : f32
       %nv = scf.select %better, %score, %v : f32
       %ni = scf.select %better, %id, %i : i32
