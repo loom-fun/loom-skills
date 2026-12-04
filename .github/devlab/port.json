@@ -1,8 +1,31 @@
 {
- "_comment": "exp: text-model optimization lane, round 3: prefill chunk 4096/8192 with fusions + chunked GDN, wave-row head (port_ab.sh). The port's own build carries the candidate switches so its kernel tests cover them.",
+ "_comment": "exp: text-model optimization lane, round 4: clean A/B of each lever at prefill 4096 (variants set every switch explicitly); the job env carries the full candidate set so the port's kernel tests cover it.",
  "jobs": [
-  {"name": "mcv47-r1", "spec": "openbmb/MiniCPM-V-4.7-1B-gguf:MiniCPM-V-4_7-1B-F16.gguf", "reference": "auto", "model_id": "openbmb/MiniCPM-V-4.7-1B",
-   "env": {"PORT_AB": ".github/devlab/ab/mcv47_r3.json", "PORT_AB_ONLY": "1", "KTEST_GEMM_ALL": "1",
-           "GEMM_F16_NATIVE": "1", "GEMM_M256_F16O": "1", "POST_NORM_NOH_ALL": "1", "RESID_EPI": "1", "GDN_O16": "1", "QG_SPLIT": "1", "GDN_CHUNK11": "1", "HEAD_WAVE_ROWS": "8"}}
+  {
+   "name": "mcv47-r4",
+   "spec": "openbmb/MiniCPM-V-4.7-1B-gguf:MiniCPM-V-4_7-1B-F16.gguf",
+   "reference": "auto",
+   "model_id": "openbmb/MiniCPM-V-4.7-1B",
+   "env": {
+    "PORT_AB": ".github/devlab/ab/mcv47_r4.json",
+    "PORT_AB_ONLY": "1",
+    "KTEST_GEMM_ALL": "1",
+    "GEMM_F16_NATIVE": "1",
+    "GEMM_M256_F16O": "1",
+    "POST_NORM_NOH_ALL": "1",
+    "RESID_EPI": "1",
+    "GDN_O16": "1",
+    "QG_SPLIT": "1",
+    "GDN_CHUNK11": "1",
+    "GDN_CHUNK11_GROUP": "1",
+    "GDN_CHUNK11_FUSE": "1",
+    "GDN_CHUNK11_GATE": "1",
+    "GDN_CHUNK11_CN": "16",
+    "GDN_CHUNK11_OPT": "kbo",
+    "GDN_SKIP_LONG": "1",
+    "HEAD_WAVE_ROWS": "8",
+    "HEAD_WAVE_U": "2"
+   }
+  }
  ]
 }

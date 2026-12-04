@@ -1,0 +1,219 @@
+{
+ "context": 40960,
+ "variants": [
+  {
+   "name": "p4k",
+   "build": {
+    "GEMM_F16_NATIVE": "1",
+    "GEMM_M256_F16O": "0",
+    "POST_NORM_NOH_ALL": "0",
+    "RESID_EPI": "0",
+    "GDN_O16": "0",
+    "QG_SPLIT": "0",
+    "GDN_CHUNK11": "0",
+    "GDN_CHUNK11_GROUP": "0",
+    "GDN_CHUNK11_FUSE": "0",
+    "GDN_CHUNK11_GATE": "0",
+    "GDN_CHUNK11_CN": "32",
+    "GDN_CHUNK11_OPT": "",
+    "GDN_SKIP_LONG": "0",
+    "HEAD_WAVE_ROWS": "0",
+    "HEAD_WAVE_U": "4"
+   },
+   "build_args": [
+    "--prefill",
+    "4096",
+    "--pool",
+    "262144"
+   ]
+  },
+  {
+   "name": "fuse",
+   "build": {
+    "GEMM_F16_NATIVE": "1",
+    "GEMM_M256_F16O": "1",
+    "POST_NORM_NOH_ALL": "1",
+    "RESID_EPI": "1",
+    "GDN_O16": "1",
+    "QG_SPLIT": "1",
+    "GDN_CHUNK11": "0",
+    "GDN_CHUNK11_GROUP": "0",
+    "GDN_CHUNK11_FUSE": "0",
+    "GDN_CHUNK11_GATE": "0",
+    "GDN_CHUNK11_CN": "32",
+    "GDN_CHUNK11_OPT": "",
+    "GDN_SKIP_LONG": "0",
+    "HEAD_WAVE_ROWS": "0",
+    "HEAD_WAVE_U": "4"
+   },
+   "build_args": [
+    "--prefill",
+    "4096",
+    "--pool",
+    "262144"
+   ]
+  },
+  {
+   "name": "c11pf",
+   "build": {
+    "GEMM_F16_NATIVE": "1",
+    "GEMM_M256_F16O": "0",
+    "POST_NORM_NOH_ALL": "0",
+    "RESID_EPI": "0",
+    "GDN_O16": "0",
+    "QG_SPLIT": "0",
+    "GDN_CHUNK11": "1",
+    "GDN_CHUNK11_GROUP": "0",
+    "GDN_CHUNK11_FUSE": "0",
+    "GDN_CHUNK11_GATE": "0",
+    "GDN_CHUNK11_CN": "32",
+    "GDN_CHUNK11_OPT": "",
+    "GDN_SKIP_LONG": "0",
+    "HEAD_WAVE_ROWS": "0",
+    "HEAD_WAVE_U": "4"
+   },
+   "build_args": [
+    "--prefill",
+    "4096",
+    "--pool",
+    "262144"
+   ]
+  },
+  {
+   "name": "c11g",
+   "build": {
+    "GEMM_F16_NATIVE": "1",
+    "GEMM_M256_F16O": "0",
+    "POST_NORM_NOH_ALL": "0",
+    "RESID_EPI": "0",
+    "GDN_O16": "0",
+    "QG_SPLIT": "0",
+    "GDN_CHUNK11": "1",
+    "GDN_CHUNK11_GROUP": "1",
+    "GDN_CHUNK11_FUSE": "1",
+    "GDN_CHUNK11_GATE": "1",
+    "GDN_CHUNK11_CN": "16",
+    "GDN_CHUNK11_OPT": "kbo",
+    "GDN_SKIP_LONG": "1",
+    "HEAD_WAVE_ROWS": "0",
+    "HEAD_WAVE_U": "4"
+   },
+   "build_args": [
+    "--prefill",
+    "4096",
+    "--pool",
+    "262144"
+   ]
+  },
+  {
+   "name": "hw8u2",
+   "build": {
+    "GEMM_F16_NATIVE": "1",
+    "GEMM_M256_F16O": "0",
+    "POST_NORM_NOH_ALL": "0",
+    "RESID_EPI": "0",
+    "GDN_O16": "0",
+    "QG_SPLIT": "0",
+    "GDN_CHUNK11": "0",
+    "GDN_CHUNK11_GROUP": "0",
+    "GDN_CHUNK11_FUSE": "0",
+    "GDN_CHUNK11_GATE": "0",
+    "GDN_CHUNK11_CN": "32",
+    "GDN_CHUNK11_OPT": "",
+    "GDN_SKIP_LONG": "0",
+    "HEAD_WAVE_ROWS": "8",
+    "HEAD_WAVE_U": "2"
+   },
+   "build_args": [
+    "--prefill",
+    "4096",
+    "--pool",
+    "262144"
+   ]
+  },
+  {
+   "name": "kt16",
+   "build": {
+    "GEMM_F16_NATIVE": "1",
+    "GEMM_M256_F16O": "0",
+    "POST_NORM_NOH_ALL": "0",
+    "RESID_EPI": "0",
+    "GDN_O16": "0",
+    "QG_SPLIT": "0",
+    "GDN_CHUNK11": "0",
+    "GDN_CHUNK11_GROUP": "0",
+    "GDN_CHUNK11_FUSE": "0",
+    "GDN_CHUNK11_GATE": "0",
+    "GDN_CHUNK11_CN": "32",
+    "GDN_CHUNK11_OPT": "",
+    "GDN_SKIP_LONG": "0",
+    "HEAD_WAVE_ROWS": "0",
+    "HEAD_WAVE_U": "4",
+    "FLASH2_KT256": "16"
+   },
+   "build_args": [
+    "--prefill",
+    "4096",
+    "--pool",
+    "262144"
+   ]
+  },
+  {
+   "name": "all",
+   "build": {
+    "GEMM_F16_NATIVE": "1",
+    "GEMM_M256_F16O": "1",
+    "POST_NORM_NOH_ALL": "1",
+    "RESID_EPI": "1",
+    "GDN_O16": "1",
+    "QG_SPLIT": "1",
+    "GDN_CHUNK11": "1",
+    "GDN_CHUNK11_GROUP": "1",
+    "GDN_CHUNK11_FUSE": "1",
+    "GDN_CHUNK11_GATE": "1",
+    "GDN_CHUNK11_CN": "16",
+    "GDN_CHUNK11_OPT": "kbo",
+    "GDN_SKIP_LONG": "1",
+    "HEAD_WAVE_ROWS": "8",
+    "HEAD_WAVE_U": "2"
+   },
+   "build_args": [
+    "--prefill",
+    "4096",
+    "--pool",
+    "262144"
+   ]
+  },
+  {
+   "name": "all8k",
+   "build": {
+    "GEMM_F16_NATIVE": "1",
+    "GEMM_M256_F16O": "1",
+    "POST_NORM_NOH_ALL": "1",
+    "RESID_EPI": "1",
+    "GDN_O16": "1",
+    "QG_SPLIT": "1",
+    "GDN_CHUNK11": "1",
+    "GDN_CHUNK11_GROUP": "1",
+    "GDN_CHUNK11_FUSE": "1",
+    "GDN_CHUNK11_GATE": "1",
+    "GDN_CHUNK11_CN": "16",
+    "GDN_CHUNK11_OPT": "kbo",
+    "GDN_SKIP_LONG": "1",
+    "HEAD_WAVE_ROWS": "8",
+    "HEAD_WAVE_U": "2"
+   },
+   "build_args": [
+    "--prefill",
+    "8192",
+    "--pool",
+    "262144"
+   ]
+  }
+ ],
+ "steps": [
+  "ab:decode,decode_2k,c4,prefill_1k,prefill_2k,prefill_8k,prefill_16k,prefill_32k:3",
+  "profile:all:pf2k,pf8k,dec,dec32k",
+  "profile:p4k:dec"
+ ]
+}
