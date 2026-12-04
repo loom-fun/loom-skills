@@ -1,47 +1,155 @@
 {
- "_comment": "R9700 per-model measurement (r9700_jobs.py): one job per model on one R9700 runner; loom-fun-staging card, llama.cpp ROCm b1375 + Vulkan b12211 with the matched drafting, reduced-context models served at served_context. Does not fit: none",
- "runner": "r9700",
- "memory_bytes": 34000000000,
+ "_comment": "Qwen4-35B-A3B: the qwen4exp generator's package (gen: this branch's starter + KB, rebuilt from the live card's config; the R9700 set with image input, 1024-token budget, 4 rows) vs the live card loom-fun e34c293c (card), ABBA perf rows and 4 streams without drafting on both GPUs; func, kernel tests and full gates on gen. R9700: gen/gennd elastic --memory_bytes=33800000000 at 32768 with image input (1024-token budget); fixed backing does not load at 32768, 24576 or 16384 (runs 47397091952, 47404774096). Run 47404774096: every full gate passes on both GPUs except Strix sampling (llama.cpp's reference is path-dependent at the failing token).",
+ "memory_bytes": 72000000000,
  "llama_spec": "matched",
+ "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
+ "kit": null,
+ "llamacpp": "b1397",
+ "llamacpp_vulkan": "b12973",
  "jobs": [
   {
-   "name": "unsloth-qwen3-0-6b-loom",
-   "card": "loom-fun/unsloth-Qwen3-0.6B-loom",
+   "name": "qwen4-35b-a3b-strix-ab",
+   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
    "kit": null,
-   "llamacpp": "b1375",
-   "llamacpp_vulkan": "b12211",
-   "memory_bytes_r9700": 17000000000,
+   "llamacpp": "b1397",
+   "llamacpp_vulkan": "b12973",
    "variants": [
     {
-     "name": "card",
-     "build": {}
+     "name": "card"
     },
     {
      "name": "nodraft",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "gen",
      "build": {},
+     "config": {
+      "arch": "qwen4exp"
+     }
+    },
+    {
+     "name": "gennd",
+     "build": {},
+     "config": {
+      "arch": "qwen4exp"
+     },
      "execution": {
       "draft_depth": 0
      }
     }
    ],
    "steps": [
-    "func:card",
-    "ktest:card",
-    "gates:card:dev",
-    "perf:card:3",
-    "perf:card:3:long",
+    "func:gen",
+    "ktest:gen",
+    "perf:card:1",
+    "perf:gen:1",
+    "perf:gen:1",
+    "perf:card:1",
+    "perf:card:1",
+    "perf:gen:1",
+    "perf:gen:1",
+    "perf:card:1",
+    "perf:card:1:long",
+    "perf:gen:1:long",
+    "perf:gen:1:long",
+    "perf:card:1:long",
     "c4:nodraft",
-    "llama@rocm.np1:3",
-    "llama@rocm.np1:3:long",
-    "llamac4@rocm.nodraft",
-    "llama@vulkan.np1:3",
-    "llama@vulkan.np1:3:long",
-    "llamac4@vulkan.perslot.nodraft"
-   ]
+    "c4:gennd",
+    "c4:gennd",
+    "c4:nodraft",
+    "gates:gen:full"
+   ],
+   "runner": "strix"
+  },
+  {
+   "name": "qwen4-35b-a3b-r9700-ab",
+   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
+   "require_preset_r9700": true,
+   "kit": null,
+   "llamacpp": "b1397",
+   "llamacpp_vulkan": "b12973",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 32768,
+   "variants": [
+    {
+     "name": "card",
+     "context": 32768,
+     "memory_bytes": 33800000000
+    },
+    {
+     "name": "nodraft",
+     "context": 32768,
+     "execution": {
+      "draft_depth": 0
+     },
+     "memory_bytes": 33800000000
+    },
+    {
+     "name": "gen",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "memory_bytes": 33800000000,
+     "build_args": [
+      "--context",
+      "131072",
+      "--pool",
+      "131072",
+      "--prefill",
+      "4096"
+     ]
+    },
+    {
+     "name": "gennd",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "execution": {
+      "draft_depth": 0
+     },
+     "memory_bytes": 33800000000,
+     "build_args": [
+      "--context",
+      "131072",
+      "--pool",
+      "131072",
+      "--prefill",
+      "4096"
+     ]
+    }
+   ],
+   "steps": [
+    "func:gen",
+    "ktest:gen",
+    "perf:card:1",
+    "perf:gen:1",
+    "perf:gen:1",
+    "perf:card:1",
+    "perf:card:1",
+    "perf:gen:1",
+    "perf:gen:1",
+    "perf:card:1",
+    "perf:card:1:long",
+    "perf:gen:1:long",
+    "perf:gen:1:long",
+    "perf:card:1:long",
+    "c4:nodraft",
+    "c4:gennd",
+    "c4:gennd",
+    "c4:nodraft",
+    "gates:gen:full"
+   ],
+   "runner": "r9700",
+   "repeat_rows": 3
   }
- ],
- "card": "loom-fun/unsloth-Qwen3-0.6B-loom",
- "kit": null,
- "llamacpp": "b1375",
- "llamacpp_vulkan": "b12211"
+ ]
 }

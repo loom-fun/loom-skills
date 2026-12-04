@@ -308,6 +308,7 @@ cfg["attn_sinks"] = "blk.0.attn_sinks.weight" in tensors
 # experts (Qwen: with a sigmoid gate, ffn_gate_inp_shexp). llama.cpp hard-codes some routing choices per architecture
 # instead of writing them to the GGUF; MOE_DEFAULTS mirrors src/models/<arch>.cpp (build_moe_ffn's norm_w and gating).
 MOE_DEFAULTS = {"qwen3moe": {"gating": 1, "norm_weights": True}, "qwen35moe": {"gating": 1, "norm_weights": True},
+                "qwen4exp": {"gating": 1, "norm_weights": True},
                 "qwen3next": {"gating": 1, "norm_weights": True}, "qwen2moe": {"gating": 1, "norm_weights": False},
                 "gemma4": {"gating": 1, "norm_weights": True}, "mellum": {"gating": 1, "norm_weights": True},
                 # gpt-oss: SOFTMAX_WEIGHT (top-k of the biased logits, softmax over the k), LLM_FFN_SWIGLU_OAI_MOE
@@ -399,7 +400,14 @@ if arch == "qwen4exp":   # hyper-connections, PLE hash table, sparse indexed att
     # every qwen4exp.* metadata key: the generator's geometry check and PLE hash constants read them
     cfg["arch_meta"] = {k[len(arch) + 1:]: (v if not isinstance(v, (list, tuple)) else list(v)) for k, v in
                         ((k, field(k)) for k in r.fields if k.startswith(arch + "."))}
-    print("NOTE: arch qwen4exp is built by the family generator (starter/qwen4exp/gen_qwen4exp.py): the "
-          "starter-coverage warnings above (arch unknown, head_dim, no kernels for q5_1, 12 query heads per KV head) do not apply")
+    from qwen4exp import gen_qwen4exp
+    if gen_qwen4exp.applies(cfg):
+        print("NOTE: arch qwen4exp is built by the family generator (starter/qwen4exp/gen_qwen4exp.py): the "
+              "starter-coverage warnings above (arch unknown, head_dim, no kernels for q5_1, 12 query heads per KV head) do not apply")
+    else:   # another geometry: the generic generator with the family's keys (hyper-connections, n-gram PLE, MTP sidecar)
+        gen_qwen4exp.generic(cfg)
+        print(f"NOTE: arch qwen4exp outside the template geometry ({gen_qwen4exp.geometry_misses(cfg)[0]}, ...): the generic "
+              f"generator builds it (hc {cfg['hc']}, n-gram PLE layers {(cfg.get('ple_ngram') or {}).get('layers')}, "
+              f"MTP {(cfg.get('mtp') or {}).get('gguf')}); the arch-unknown warning above does not apply")
 json.dump(cfg, open(out, "w"), indent=1)
 print("wrote", out)

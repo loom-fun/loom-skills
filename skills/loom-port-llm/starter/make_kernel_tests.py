@@ -40,6 +40,11 @@ def q8_ref(xs):
 
 
 cfg = json.load(open(sys.argv[1])); out = sys.argv[2]; os.makedirs(out, exist_ok=True)
+from qwen4exp import gen_qwen4exp  # noqa: E402
+if cfg.get("arch") == gen_qwen4exp.ARCH and not gen_qwen4exp.applies(cfg):   # the generic generator's keys, as build.py fills them
+    gen_qwen4exp.generic(cfg)   # (gdn.output_gate "sigmoid", qkv_gate, hc, ...): the references follow the built kernels
+def gdn_gate(z):   # the gated delta-net output gate: silu(z), or sigmoid(z) (gdn.output_gate "sigmoid", qwen4exp; gen_gdn.sigmoid_gate)
+    return 1 / (1 + np.exp(-z)) if (cfg.get("gdn") or {}).get("output_gate") == "sigmoid" else z / (1 + np.exp(-z))
 def QS(c): return c.get("q_scale") or 1.0   # granite: the score scale folded into the stored queries (gen_llm.qk_rope)
 from formats import split_parts, SPLIT  # noqa: E402
 if (cfg.get("source") or {}).get("kind") == "safetensors":   # an HF checkpoint (inspect_safetensors.py): its own bytes, numpy references
@@ -137,7 +142,9 @@ VIS = bool(cfg.get("vision"))
 VMETA = (f"\n  %meta = check.generate.fill value(0) : tensor<4xi32>\n  %tinfo = check.generate.fill value(0) : tensor<{t}x4xi32>" if VIS else "")
 VARGS = ", %meta, %tinfo" if VIS else ""
 VTYPES = f", tensor<4xi32>, tensor<{t}x4xi32>" if VIS else ""
-E = deq("token_embd.weight"); w = deq("blk.0.attn_norm.weight")
+E = deq("token_embd.weight")
+# a hyper-connection model (cfg "hc", hc_llm.py) has no first norm weight: its g_embed's h output is unused, any weight tests the kernel
+w = deq("blk.0.attn_norm.weight") if "blk.0.attn_norm.weight" in T else np.ones(H, np.float32)
 x = E[ids]
 if cfg.get("embed_norm"): x = x / np.sqrt((x * x).mean(-1, keepdims=True) + 1e-5)  # weightless embedding RMSNorm
 if cfg.get("embed_scale"): x = x * cfg["embed_scale"]
@@ -528,7 +535,8 @@ def rope(a, RD=RD, theta=cfg["rope_theta"], factors=cfg.get("rope_freq_factors")
     inv = theta ** (-np.arange(0, RD // 2) * 2.0 / RD)
     if factors:   # llama3 rope_freqs: each pair's frequency divided by its factor
         inv = inv / np.asarray(factors[:RD // 2], np.float64)
-    inv, msc = yarn(inv, y, RD, theta); ang = (pos if at is None else at)[:, None] * inv[None]
+    inv, msc = yarn(inv, y, RD, theta); at = pos if at is None else at
+    ang = at * inv[None] if at.ndim == 2 else at[:, None] * inv[None]   # 2-D AT: a position per (token, pair) (M-RoPE)
     c, s = np.cos(ang)[:, None] * msc, np.sin(ang)[:, None] * msc
     if cfg["rope_type"] == "neox":
         a1, a2 = a[..., :RD // 2], a[..., RD // 2:RD]; return np.concatenate([a1 * c - a2 * s, a2 * c + a1 * s, a[..., RD:]], -1)
@@ -566,6 +574,28 @@ cases.append(f"""check.case public @qk_rope {{
   check.return
 }}
 """)
+# 3''. M-RoPE in a media epoch (metadata word 2 set): the input records carry each token's (t, h, w) in words 4..6 and pair i
+# rotates at llama.cpp's (i)mrope section of i (interleaved, qwen3vl: h if i % 3 == 1 and i < 3 s1, w if i % 3 == 2 and
+# i < 3 s2, else t; contiguous, qwen2vl: t | h | w) -- image tokens, whose three positions differ. qwen4exp only
+# (gen_qwen4exp.mrope_media_ktest): the other mrope models keep their kernel tests unchanged
+if MR and gen_qwen4exp.mrope_media_ktest(cfg):
+    _sec = cfg["mrope"]["sections"]
+    _i = np.arange(RD // 2) % sum(_sec)
+    if cfg["mrope"].get("interleaved", True):
+        _axis = np.where((_i % 3 == 1) & (_i < 3 * _sec[1]), 1, np.where((_i % 3 == 2) & (_i < 3 * _sec[2]), 2, 0))
+    else:
+        _axis = np.where((_i >= _sec[0]) & (_i < _sec[0] + _sec[1]), 1, np.where((_i >= _sec[0] + _sec[1]) & (_i < sum(_sec[:3])), 2, 0))
+    _thw = np.stack([pos + 500, pos * 3 + 523, pos * 5 + 511], -1).astype(np.int32)   # three distinct positions per token (small: f32 angles)
+    _ids = np.zeros((t, 8), np.int32); _ids[:, 4:7] = _thw
+    save("mr_meta_media", np.array([1, 0, 1] + [0] * 13, np.int32)); save("mr_ids_media", _ids.reshape(-1))
+    save("r_qm", (QS(cfg) * rope(norm(q + bq, qn) if cfg["qk_norm"] else q + bq, at=_thw[:, _axis].astype(np.float64)))
+         .reshape(t, -1).astype(np.float32))
+    cases.append(cases[-1].replace("@qk_rope {", "@qk_rope_mrope_media {").replace('path("r_qe.npy")', 'path("r_qm.npy")')
+                 .replace('path("mr_meta.npy")', 'path("mr_meta_media.npy")')
+                 .replace(f"%mr_ids = check.generate.fill value(0) : tensor<{t * 8}xi32>",
+                          f'%mr_ids = check.file.read.npy path("mr_ids_media.npy") : tensor<{t * 8}xi32>'))
+    assert "mr_ids_media" in cases[-1] and "r_qm.npy" in cases[-1]
+    cases.insert(-1, cases.pop())   # keep the plain qk_rope case last for the sliding-layer copy below
 # 3'. sliding layers with their own rotary dims / base at the same head_dim (gen_llm SWA_ROPE): g_qk_rope_store_swa
 RD_SWA, TH_SWA = cfg.get("rope_dims_swa") or RD, cfg.get("rope_theta_swa") or cfg["rope_theta"]
 if cfg.get("sliding_layers") and (cfg.get("head_dim_swa") or D) == D and ((RD_SWA, TH_SWA) != (RD, cfg["rope_theta"]) or
@@ -1367,7 +1397,7 @@ if cfg.get("recurrent_layers"):
             St = S[h] * np.exp(g)                      # [b][a]
             d = (vs[i, h] - St @ k) / (1 + np.exp(-beta[i, h]))
             St = St + np.outer(d, k); S[h] = St; raw_o[i, h] = St @ q
-    o = raw_o / np.sqrt((raw_o ** 2).mean(-1, keepdims=True) + eps) * nw * (z.reshape(t, HV, DV) / (1 + np.exp(-z.reshape(t, HV, DV))))
+    o = raw_o / np.sqrt((raw_o ** 2).mean(-1, keepdims=True) + eps) * nw * gdn_gate(z.reshape(t, HV, DV))
     LB, SB = G["layer_bytes"], G["state_bytes"]
     arena = np.zeros(2 * LB // 4, np.float32)
     arena[:SB // 4] = S0.reshape(-1); arena[SB // 4:SB // 4 + (K - 1) * C] = hist0.reshape(-1)
@@ -1885,7 +1915,7 @@ if cfg.get("recurrent_layers") and _chunk and _c11 == "group" and (_fz or _gt):
                 S[h] = St + np.outer(d, ks[i, kh]); raw_o[first + i, h] = S[h] @ qs[i, kh]
         finals.append((wr, S, full[-(K - 1):])); first += L
     zz = z.reshape(t, HV, DV).astype(np.float64)
-    o = raw_o / np.sqrt((raw_o ** 2).mean(-1, keepdims=True) + eps) * nw * (zz / (1 + np.exp(-zz)))
+    o = raw_o / np.sqrt((raw_o ** 2).mean(-1, keepdims=True) + eps) * nw * gdn_gate(zz)
     expect = arena.copy()
     for wr, S, h1 in finals:
         expect[wr // 4:wr // 4 + SB // 4] = S.astype(np.float32).reshape(-1)
@@ -2005,7 +2035,7 @@ if cfg.get("recurrent_layers") and _fm(gdn_geometry(cfg)):
                     S[h] = St + np.outer(d, ks[i, kh]); raw_o[first + i, h] = S[h] @ qs[i, kh]
             finals.append((wr, S, full[-(K - 1):]))
         zz = z.reshape(t, HV, DV).astype(np.float64)
-        o = raw_o / np.sqrt((raw_o ** 2).mean(-1, keepdims=True) + eps) * nw * (zz / (1 + np.exp(-zz)))
+        o = raw_o / np.sqrt((raw_o ** 2).mean(-1, keepdims=True) + eps) * nw * gdn_gate(zz)
         o[~live] = 0.0   # rows of no live span (gaps, padding) are never written: the output buffer keeps its zero fill
         expect = arena.copy()
         for wr, S, h1 in finals:
@@ -3698,6 +3728,12 @@ if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1":
         tt = T[name]; return dequantize(np.asarray(tt.data), tt.tensor_type).reshape(E_, int(tt.shape[1]), int(tt.shape[0]))
     def f32w(name):   # f32 or bf16 tensor -> (f32 values, the raw array the kernel reads)
         tt = T[name]; bf = tt.tensor_type.name == "BF16"
+        if (not bf and name.endswith("ffn_gate_inp.weight") and len(tt.shape) == 2
+                and os.environ.get("MOE_ROUTE_BF16", "0").strip().lower() not in ("", "0", "false", "no", "off")):
+            # choice moe.route.bf16_copy: the package reads the router's BF16 copy (prep f32e -> bf16_copy, round to nearest even)
+            u = np.asarray(tt.data, np.float32).reshape(-1).view(np.uint32)
+            h = ((u + 0x7FFF + ((u >> 16) & 1)) >> 16).astype(np.uint16)
+            return (h.astype(np.uint32) << 16).view(np.float32), h.view(np.int8)
         v = (np.asarray(tt.data).view(np.uint16).astype(np.uint32) << 16).view(np.float32) if bf else np.asarray(tt.data, np.float32)
         return v.reshape(-1), (np.asarray(tt.data).view(np.int8).reshape(-1) if bf else v.reshape(-1).astype(np.float32))
     def route_ref(hx, Wr, bias):
@@ -3903,6 +3939,61 @@ if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1":
   check.expect.equal actual(%ids) expected(%eids) : tensor<{t}x{KU}xi32>
   check.expect.close actual(%wts) expected({EW}) atol(1.0e-5) rtol(1.0e-4) nan(different) : tensor<{t}x{KU}xf32>
   check.expect.close actual(%y) expected(%ey) atol({0.05 * routed_scale["_p"]:.3g}) rtol(5.0e-2) nan(different) : tensor<{t}x{H}xf32>
+  check.return
+}}
+""")
+        # the GEMM-epoch router and the f16 expert chain (choices moe.route.prefill_gemm, moe.prefill.f16_chain), launched as
+        # gen_llm launches them: row scale -> g_moe_route_gemm_live (f16 x f16 logits, unscaled) -> g_moe_topk_live -> bucket ->
+        # g_moe_ggu_*_f16o (f16 activations) -> g_moe_gdn_*_f16o (f16 expert rows) -> g_moe_combine_sorted16. The expected routing is
+        # gen_moe's numpy reference of the two router kernels on the same f16 inputs, on rows whose k-th and (k+1)-th probabilities
+        # differ by > 0.2 % there (the kernels sum in another order); the expected y is experts_ref on those experts.
+        _pt = _pkg_llm_text()
+        RG16 = (f'@g_moe_ggu_{gun}_k{H}_f16o(' in _pt and "@g_moe_route_gemm_live(" in _pt and "@g_moe_combine_sorted16(" in _pt) if _pt else False
+        if RG16 and wr_raw.dtype in (np.float32, np.int8) and not FUSED and not EB and not DSC and not OAI and M["gating"] == 1 and M["norm_weights"] and M.get("scale", 1.0) == 1.0:
+            import gen_moe as _GMt
+            t = 70; tr = -(-t // 128) * 128
+            hx = rng.standard_normal((40 * t, H)).astype(np.float32)
+            ee = np.clip(np.frexp(np.abs(hx).max(-1))[1] - 1 - 13, 0, 100).astype(np.float64)
+            h16x = (hx * (2.0 ** -ee)[:, None]).astype(np.float16)
+            lg = _GMt.ref_g_moe_route_gemm_live(h16x, Wr)
+            z = lg.astype(np.float64) * (2.0 ** ee)[:, None]; pz = np.exp(z - z.max(-1, keepdims=True)); pz /= pz.sum(-1, keepdims=True)
+            ps = np.sort(pz, -1)[:, ::-1]
+            keep = np.flatnonzero((ps[:, KU - 1] - ps[:, KU]) / ps[:, KU - 1] > 2e-3)[:t]
+            assert len(keep) == t, f"only {len(keep)} of {40 * t} random rows have a clear top-{KU} through the f16 router"
+            hx, ee = hx[keep], ee[keep]
+            ids16, wts16 = _GMt.ref_g_moe_topk_live(lg[keep], (2.0 ** ee).astype(np.float32), KU)
+            sgv = 1 / (1 + np.exp(-(hx.astype(np.float64) @ Wsg.astype(np.float64)))) if SHG else np.ones(t)
+            y16 = experts_ref(hx, ids16, wts16, Wg, Wu, Wd, f16=True)
+            sfx = "_f"
+            for n, a in [("_h", hx), ("_y0", np.zeros((t, H), np.float32)), ("_ids", ids16), ("_wts", wts16), ("_y", y16.astype(np.float32)),
+                         ("_sg", sgv.astype(np.float32))]:
+                save(tag + sfx + n, a)
+            save(tag + "_f_info", np.tile(np.array([0, 0, 1, 0], np.int32), (t, 1)))
+            SGT = f"tensor<{t}xf32>, " if SHG else ""
+            ta = t * KU; mt = ta // 64 + E_; mr = mt * 64
+            cases.append(f"""check.case public @moe_prefill_f16_{li} {{
+{common(t, sfx)}  %info = check.file.read.npy path("{tag}_f_info.npy") : tensor<{t}x4xi32>
+  %max_tiles = check.literal value({mt}) : index
+  %max_rows = check.literal value({mr}) : index
+  %s_h = check.generate.fill value(0.0) : tensor<{t}x2xf32>
+  %h16 = check.generate.fill value(0.0) : tensor<{t}x{H}xf16>
+  %rt_lg = check.generate.fill value(0.0) : tensor<{tr}x{E_}xf32>
+  %tile_info = check.generate.fill value(0) : tensor<{mt}x2xi32>
+  %rowmap = check.generate.fill value(0) : tensor<{mr}xi32>
+  %pos = check.generate.fill value(0) : tensor<{ta}xi32>
+  %s_rows = check.generate.fill value(0.0) : tensor<{mr}x2xf32>
+  %act16 = check.generate.fill value(0.0) : tensor<{mr}x{FE}xf16>
+  %ys16 = check.generate.fill value(0.0) : tensor<{mr}x{H}xf16>
+  kernel.launch @g_row_scale_f16[%t](%t, %nH, %h, %s_h, %h16) : [index](index, index, tensor<{t}x{H}xf32>, tensor<{t}x2xf32>, tensor<{t}x{H}xf16>)
+  kernel.launch @g_moe_route_gemm_live[%t](%t, %h16, %wr, %rt_lg, %info) : [index](index, tensor<{t}x{H}xf16>, {wr_t}, tensor<{tr}x{E_}xf32>, tensor<{t}x4xi32>)
+  kernel.launch @g_moe_topk_live[%t](%t, %rt_lg, %s_h, %ids, %wts, %info) : [index](index, tensor<{tr}x{E_}xf32>, tensor<{t}x2xf32>, tensor<{t}x{KU}xi32>, tensor<{t}x{KU}xf32>, tensor<{t}x4xi32>)
+  kernel.launch @g_moe_bucket[%t](%t, %max_tiles, %info, %ids, %tile_info, %rowmap, %pos) : [index](index, index, tensor<{t}x4xi32>, tensor<{t}x{KU}xi32>, tensor<{mt}x2xi32>, tensor<{mr}xi32>, tensor<{ta}xi32>)
+  kernel.launch @g_moe_ggu_{gun}_k{H}_f16o[%max_rows, %nFE](%max_rows, %nH, %nFE, %t, %tile_info, %rowmap, %h16, %s_h, %wg, %wu, %act16) : [index, index](index, index, index, index, tensor<{mt}x2xi32>, tensor<{mr}xi32>, tensor<{t}x{H}xf16>, tensor<{t}x2xf32>, {gt}, {ut}, tensor<{mr}x{FE}xf16>)
+  kernel.launch @g_moe_gdn_{fd}_k{FE}_f16o[%max_rows, %nH](%max_rows, %nFE, %nH, %max_rows, %tile_info, %rowmap, %act16, %s_rows, %wd, %ys16) : [index, index](index, index, index, index, tensor<{mt}x2xi32>, tensor<{mr}xi32>, tensor<{mr}x{FE}xf16>, tensor<{mr}x2xf32>, {dt_}, tensor<{mr}x{H}xf16>)
+  kernel.launch @g_moe_combine_sorted16[%t](%t, %max_rows, %ys16, %pos, %wts, {SGA}%y) : [index](index, index, tensor<{mr}x{H}xf16>, tensor<{ta}xi32>, tensor<{t}x{KU}xf32>, {SGT}tensor<{t}x{H}xf32>)
+  check.expect.equal actual(%ids) expected(%eids) : tensor<{t}x{KU}xi32>
+  check.expect.close actual(%wts) expected(%ewts) atol(1.0e-5) rtol(1.0e-4) nan(different) : tensor<{t}x{KU}xf32>
+  check.expect.close actual(%y) expected(%ey) atol({0.05 * float(np.abs(y16).mean()):.3g}) rtol(5.0e-2) nan(different) : tensor<{t}x{H}xf32>
   check.return
 }}
 """)
@@ -4483,7 +4574,7 @@ if True:   # coverage: a case for every kernel the package launches
         _raw = (_brng.standard_normal((4, _VD)) * np.array([[1.0], [1.0], [3e3], [1e-2]])).astype(np.float32)
         _z = (2 * _brng.standard_normal((4, _VD))).astype(np.float32)
         _r3 = _raw.reshape(4, _HV, _DV).astype(np.float64); _z3 = _z.reshape(4, _HV, _DV).astype(np.float64)
-        _o = (_r3 / np.sqrt((_r3 ** 2).mean(-1, keepdims=True) + eps) * _nw * (_z3 / (1 + np.exp(-_z3)))).reshape(4, _VD)
+        _o = (_r3 / np.sqrt((_r3 ** 2).mean(-1, keepdims=True) + eps) * _nw * gdn_gate(_z3)).reshape(4, _VD)
         _e = np.clip(np.frexp(np.abs(_o).max(1))[1] - 1 - 13, 0, 100)
         for _sfx, _live in (("", np.array([1, 0, 1, 1], np.int32)), ("_all", np.ones(4, np.int32))):
             _gi = np.zeros((4, 4), np.int32); _gi[:, 2] = _live

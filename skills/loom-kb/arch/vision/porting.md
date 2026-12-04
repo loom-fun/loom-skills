@@ -88,7 +88,12 @@ chat request ──► control.loom (text)                       image component
   per input, an image row only when it extends its grid frontier, so an image occupies max(rows, cols)
   positions. `encode_epoch` writes (t, h, w) into media records and a per-span offset (source - KV
   position) after the plan; `publish_epoch` reports the new source position; the attention RoPE kernel
-  picks t/h/w per frequency pair (`cfg.mrope.sections`, interleaved for Qwen3-VL).
+  picks t/h/w per frequency pair (`cfg.mrope.sections`, interleaved for Qwen3-VL). Every other rotary use
+  of a position follows it: qwen4exp's QSA indexer query (`qsa_qprep`) and pooled keys (rotated at the
+  block's first member's (t, h, w), which `qsa_index_k` stores in that member's free pooled slot, so a
+  block that straddles epochs or mixes image and text still finds it). A card config with only
+  `vision.mrope` (no top-level `mrope`) gets it from `gen_qwen4exp.generic()`; without it every image
+  token rotates at its KV position and the first reply token already diverges.
 
 ## Adding a projector family
 

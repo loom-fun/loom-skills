@@ -668,5 +668,17 @@
   "need": 22776694816.0,
   "verdict": "fits (native ctx)",
   "n_exp": 32
+ },
+ {
+  "slug": "Qwen-Qwen4-35B-A3B-loom",
+  "w": 30500000000,
+  "kv": 5905580032,
+  "kv32": 738197504,
+  "kvpp": 22528,
+  "ctx": 262144,
+  "mem": 33800000000,
+  "need": 38405580032,
+  "verdict": "fits (reduced ctx)",
+  "n_exp": 256
  }
 ]

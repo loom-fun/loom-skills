@@ -18,8 +18,9 @@ one: one lane per 32-value block, llama.cpp's quantize_row_q8_0 / quantize_row_q
 #   restricted to rows [0, N) plus every row of the added tokens (ids >= the tokenizer's base vocabulary): a reduced draft
 #   vocabulary (FR-Spec / EAGLE-3 style). The converter dequantizes Q6_K (llama.cpp's dequantize_row_q6_K) and re-encodes
 #   Q4_0; the output block g reads input block g (g < split) or g + skip (the tail), so one pass copies both segments.
-SRC = {"bf16": 64, "f16": 64, "q8_0": 34, "bf16e": 2}     # bytes per 32 values of a source the converter reads (bf16e: per element)
-DST = {"q8_0": 34, "q4_0": 18, "q5_0": 22, "q6_k": 210, "f32_copy": 4, "f32_add1": 4, "f32_negexp": 4}   # ... of a prepared format (f32_*: per element)
+SRC = {"bf16": 64, "f16": 64, "q8_0": 34, "bf16e": 2, "f32e": 4}     # bytes per 32 values of a source the converter reads (bf16e, f32e: per element)
+DST = {"q8_0": 34, "q4_0": 18, "q5_0": 22, "q6_k": 210, "f32_copy": 4, "f32_add1": 4, "f32_negexp": 4,   # ... of a prepared format (f32_*: per element)
+       "f32_32": 128, "bf16_copy": 2}   # f32_32: a 32-value block as F32 (bf16r rows -> f32); bf16_copy: per element (f32e -> bf16)
 SRC_SUPER = {"q6_k": 210, "bf16r": 512, "f16r": 512}   # bytes per 256 values of a source with a row subset (see subset_entry); bf16r / f16r: a BF16 / F16 head (32-value units)
 
 # Elementwise bf16 -> f32 conversions of a safetensors checkpoint's small tensors (one lane per element; safetensors.py's name map
@@ -108,6 +109,12 @@ def _decode(src, g="%g", origin="%in_origin"):
 
 
 def _encode(dst):
+    if dst == "f32_32":   # the block's 32 values as F32 (exact for a BF16 source)
+        return """    %ob = index.constant 128 : offset
+    %oo = index.scale %g, %ob : index, offset -> offset
+    %o_view = buffer.view %output[%oo] : buffer -> view<32xf32>
+    vector.store %v, %o_view[0] : vector<32xf32>, view<32xf32>
+"""
     if dst == "q8_0":   # d = amax / 127 (F16), q = round(x / d)
         return """    %zero_f = scalar.constant 0.0 : f32
     %c127 = scalar.constant 127.0 : f32
@@ -246,6 +253,23 @@ def _element_decode_encode(dst):
     %oo = index.scale %g, %ob : index, offset -> offset
     %o_view = buffer.view %output[%oo] : buffer -> view<1xf32>
     view.store %r, %o_view[0] : f32, view<1xf32>
+"""
+
+
+def _element_f32e(dst):
+    """f32e -> bf16_copy: one F32 element -> BF16 (scalar.fptrunc, round to nearest even): e.g. a router the GGUF keeps in F32,
+    read by a BF16 matvec."""
+    assert dst == "bf16_copy", f"f32e source: only bf16_copy, not {dst}"
+    return """    %ib = index.constant 4 : offset
+    %io = index.scale %g, %ib : index, offset -> offset
+    %ia = index.add %in_origin, %io : offset
+    %src_view = buffer.view %input[%ia] : buffer -> view<1xf32>
+    %v = view.load %src_view[0] : view<1xf32> -> f32
+    %r = scalar.fptrunc %v : f32 to bf16
+    %ob = index.constant 2 : offset
+    %oo = index.scale %g, %ob : index, offset -> offset
+    %o_view = buffer.view %output[%oo] : buffer -> view<1xbf16>
+    view.store %r, %o_view[0] : bf16, view<1xbf16>
 """
 
 
@@ -402,7 +426,7 @@ kernel.def export("g_prep_{n}") @g_prep_{n}(%blocks: index) {{
   %g = index.add %base, %lane : index
   %live = index.cmp ult, %g, %blocks : index
   scf.if %live {{
-{_element_decode_encode(dst) if src == "bf16e" else _decode(src) + _encode(dst)}  }}
+{_element_decode_encode(dst) if src == "bf16e" else _element_f32e(dst) if src == "f32e" else _decode(src) + _encode(dst)}  }}
   kernel.return
 }}
 
@@ -414,6 +438,53 @@ command.def public @llm_prep_{n}() launch(%output: buffer, %input: buffer) {{
   command.return
 }}
 """
+
+
+def _rows_entry(dst, key, row0, rows, width):
+    """A bf16r entry converting rows [row0, row0 + rows) of the BF16 tensor `key` (rows of `width` values) on their own: one staged
+    range at byte row0 * width * 2, an explicit source key (the entry's parameter key need not be a checkpoint tensor)."""
+    assert width % 32 == 0, f"{key}: row width {width} is not a multiple of 32"
+    n = rows * width
+    return ("bf16r", dst, n // 32, (n * 2, n // 32, 0, 0, 0, row0 * width * 2, key))
+
+
+def hc_prep_entries(geo, fmt="q8_0"):
+    """Load-time conversions of a hyper-connection hybrid (GGUF arch qwen4exp: Qwen4-35B-A3B, Qwen3.8-Flash-Next), the entries
+    gen_llm writes to llm_config.json `ggml_prep` (dict order = that block's order) and the policy (weights.loom) takes:
+      blk.L.hc_{attn,ffn}_down   <- rows [0, rank) of blk.L.hc_{attn,ffn}_down_inject (BF16 [rank + hc rows, hc * hidden]) as Q4_0
+      blk.L.hc_{attn,ffn}_inject <- rows [rank, rank + hc) of the same tensor as F32 (f32_32)
+      blk.L.hc_{attn,ffn}_up     <- blk.L.hc_{attn,ffn}_up (BF16 [rank rows, hc * hidden]) as Q4_0
+      blk.L.ssm_beta / ssm_alpha <- rows [0, v_heads) / [v_heads, 2 v_heads) of blk.L.ssm_beta_alpha (BF16, hidden wide) as F32 (exact)
+    fmt: the mixer matrices' format (choice hc.weights: q8_0 or q4_0; the descriptions say Q4_0).
+    for L in range(layers + mtp_layers) (the MTP block's own hc), the recurrent layers for ssm_*; then hc_out_{down,up} <-
+    output_hc_{down,up} and, per MTP layer L, blk.L.nextn.hc_out_{down,up} <- blk.L.nextn.hc_head_{down,up} (rank rows, Q4_0).
+    geo keys: hidden, hc, rank, layers, recurrent_layers, v_heads, mtp_layers (default 0)."""
+    H, HC, R = geo["hidden"], geo["hc"], geo["rank"]
+    W = HC * H
+    E = {}
+    for L in range(geo["layers"] + geo.get("mtp_layers", 0)):
+        for part in ("attn", "ffn"):
+            src = f"blk.{L}.hc_{part}_down_inject.weight"
+            E[f"blk.{L}.hc_{part}_down.weight"] = _rows_entry(fmt, src, 0, R, W)
+            E[f"blk.{L}.hc_{part}_inject.weight"] = _rows_entry("f32_32", src, R, HC, W)
+            E[f"blk.{L}.hc_{part}_up.weight"] = _rows_entry(fmt, f"blk.{L}.hc_{part}_up.weight", 0, R, W)
+        if L in geo["recurrent_layers"]:
+            src, HV = f"blk.{L}.ssm_beta_alpha.weight", geo["v_heads"]
+            E[f"blk.{L}.ssm_beta.weight"] = _rows_entry("f32_32", src, 0, HV, H)
+            E[f"blk.{L}.ssm_alpha.weight"] = _rows_entry("f32_32", src, HV, HV, H)
+    for io in ("down", "up"):
+        E[f"hc_out_{io}.weight"] = _rows_entry(fmt, f"output_hc_{io}.weight", 0, R, W)
+    for L in range(geo["layers"], geo["layers"] + geo.get("mtp_layers", 0)):
+        for io in ("down", "up"):
+            E[f"blk.{L}.nextn.hc_out_{io}.weight"] = _rows_entry(fmt, f"blk.{L}.nextn.hc_head_{io}.weight", 0, R, W)
+    return E
+
+
+def element_entries(tensors):
+    """Per-element conversions {key: (src, dst, elements)} of small tensors, tensors = {key: (src, dst, shape)}: e.g. the PLE conv1d
+    BF16 -> F32 (bf16e, f32_copy) and an F32 router read as BF16 (f32e, bf16_copy)."""
+    import math
+    return {k: (s, d, math.prod(shape)) for k, (s, d, shape) in tensors.items()}
 
 
 def library(pairs, have=""):
@@ -544,3 +615,58 @@ func.def public @prepare_weight(%key: buffer) -> (i64) {{
   func.return %bytes : i64
 }}
 """
+
+
+
+# ---- numpy references of the converters (numpy imported lazily)
+def _bf16_to_f32(raw):
+    import numpy as np
+    return (np.asarray(raw, np.uint16).astype(np.uint32) << 16).view(np.float32)
+
+
+def ref_quant_q8_0(x):
+    """The Q8_0 encoder (llama.cpp quantize_row_q8_0_ref numerics, except x / d where llama.cpp multiplies by 1 / d): per 32 values
+    d = amax / 127, q = roundf(x / d) (0 where d == 0); block = f16 d + 32 i8 (34 B)."""
+    import numpy as np
+    g = np.asarray(x, np.float32).reshape(-1, 32)
+    d = np.abs(g).max(-1) / np.float32(127)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        r = g / d[:, None]   # the kernel divides; llama.cpp multiplies by 1 / d (+-1 code at rare near-ties)
+        q = np.where(d[:, None] > 0, np.sign(r) * np.floor(np.abs(r) + np.float32(0.5)), 0).astype(np.int8)   # roundf: ties away from zero
+    return np.concatenate([d.astype(np.float16)[:, None].view(np.uint8), q.view(np.uint8)], 1).reshape(-1)
+
+
+def ref_quant_q4_0(x):
+    """llama.cpp quantize_row_q4_0_ref: per 32 values m = the value of largest magnitude, d = m / -8, q = min(15, trunc(x / d + 8.5));
+    block = f16 d + 16 bytes (byte j: value j low nibble, value j + 16 high nibble) (18 B)."""
+    import numpy as np
+    g = np.asarray(x, np.float32).reshape(-1, 32)
+    m = np.where(g.max(-1) >= -g.min(-1), g.max(-1), g.min(-1))
+    d = m / np.float32(-8)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        idv = np.where(d != 0, np.float32(1) / d, np.float32(0)).astype(np.float32)
+    q = np.minimum(np.float32(15), g * idv[:, None] + np.float32(8.5)).astype(np.int8).astype(np.uint8)
+    packed = (q[:, :16] & 15) | (q[:, 16:] << 4)
+    return np.concatenate([d.astype(np.float16)[:, None].view(np.uint8), packed], 1).reshape(-1)
+
+
+def ref_g_prep_bf16r(raw, dst, row0, rows, width):
+    """g_prep_bf16r_<dst> as hc_prep_entries uses it (_rows_entry: one staged range): rows [row0, row0 + rows) of the BF16 tensor
+    raw [*, width] (uint16 bit patterns) -> dst bytes: q4_0 / q8_0 blocks (ref_quant_*) or f32_32 (the values as F32, exact)."""
+    import numpy as np
+    x = _bf16_to_f32(np.asarray(raw, np.uint16).reshape(-1, width)[row0:row0 + rows]).reshape(-1)
+    if dst == "f32_32":
+        return x.astype(np.float32).view(np.uint8)
+    return {"q4_0": ref_quant_q4_0, "q8_0": ref_quant_q8_0}[dst](x)
+
+
+def ref_g_prep_bf16e_f32_copy(raw):
+    """g_prep_bf16e_f32_copy: BF16 elements (uint16 bit patterns) -> F32 (exact)."""
+    return _bf16_to_f32(raw)
+
+
+def ref_g_prep_f32e_bf16_copy(x):
+    """g_prep_f32e_bf16_copy: F32 elements -> BF16 bit patterns, round to nearest even (scalar.fptrunc; finite inputs)."""
+    import numpy as np
+    u = np.asarray(x, np.float32).view(np.uint32).astype(np.uint64)
+    return ((u + 0x7FFF + ((u >> 16) & 1)) >> 16).astype(np.uint16)

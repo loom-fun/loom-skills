@@ -665,8 +665,25 @@ CHOICE("prefill.gdn.o16", "bool", False, "GDN_O16", from_pr="q38pf-fuse2", devic
 CHOICE("prefill.fuse.qg_split", "bool", False, "QG_SPLIT", from_pr="q38pf-fuse2", devices=["rdna3"], kernels=["g_gemm_*_store_m256_qgs", "g_split_qgate*"],
        rows=ROWS_PREFILL, doc="Whole 256-row epochs: the fused query+gate projection's m256 GEMM stores q and gate directly (gen_gemm.qg_split); "
        "g_split_qgate only in other GEMM epochs.")
+CHOICE("prefill.gdn.qkvz_split", "bool", False, "QKVZ_SPLIT", from_pr="qwen4-35b-gen", kernels=["g_gemm_*_store_m256_qz", "g_split_qkv_gate*"],
+       rows=ROWS_PREFILL, doc="qwen4exp (one attn_qkv_gate projection): whole 256-row epochs store the projection's q/k/v columns and gate "
+       "columns into their own buffers from the m256 GEMM (gen_llm.qkvz_split); g_split_qkv_gate only in the other epochs. Same values.")
 
 _MO = dict(kernels=["g_moe_*"], rows=ROWS_DECODE + ROWS_PREFILL + ROWS_STREAMS)
+CHOICE("moe.route.bf16_copy", "bool", False, "MOE_ROUTE_BF16", kernels=["g_moe_route*", "g_moe_route_gemm_live*", "g_prep_f32e_bf16_copy"],
+       rows=ROWS_ALL, from_pr="qwen4-35b-gen",
+       doc="Numerics-moving: an F32 router (ffn_gate_inp.weight) is read as a BF16 copy converted at load (draft/prep_weights f32e -> "
+           "bf16_copy, round to nearest even), as the hand-built Qwen4-35B-A3B package did: every router kernel reads half the bytes "
+           "(Qwen4-35B-A3B Strix decode g_moe_route 0.83 ms per token in f32).")
+CHOICE("moe.route.prefill_gemm", "bool", False, "MOE_ROUTE_GEMM", from_pr="qwen4-35b-gen",
+       kernels=["g_moe_route_gemm_live*", "g_moe_topk_live", "g_moe_route_tr_live"], rows=ROWS_PREFILL,
+       doc="Numerics-moving: GEMM-epoch router as a WMMA GEMM over the f16 row-scaled hidden rows (gen_moe.route_gemm_live, the router "
+           "rounded to f16) + a per-token top-k (g_moe_topk_live), instead of g_moe_route_tr_live's f32 dot products. Softmax gating "
+           "with normalized weights, no router or probability bias (gen_llm.moe_route_gemm).")
+CHOICE("moe.prefill.f16_chain", "bool", False, "MOE_F16_CHAIN", from_pr="qwen4-35b-gen",
+       kernels=["g_moe_ggu_*", "g_moe_gdn_*", "g_moe_combine_sorted*", "g_row_scale_f16_tiles"], rows=ROWS_PREFILL,
+       doc="Numerics-moving: the grouped expert GEMMs pass f16 rows: gate/up stores silu(g)*u as f16 (no g_row_scale_f16_tiles), down "
+           "reads it unscaled and stores the expert rows as f16, g_moe_combine_sorted16 sums them 4 channels per lane (gen_moe.f16_chain).")
 CHOICE("moe.decode.rows_per_wg", "int", None, "MOE_R", dynamic=True, kit_legacy={"lfm2moe": 8},
        doc="Rows of one expert matvec per workgroup; default aims at ~3000 workgroups within 2..8 (Qwen3-30B-A3B decodes "
            "10 % faster at R=2 than R=8).", **_MO)
@@ -953,6 +970,13 @@ CHOICE("memory.ple_stream", "bool", False, "PLE_STREAM", kernels=["g_ple_prep", 
            "slot, the controller reads the rows with parameters.file + experimental.hal.file read_indirect into a residual staging region "
            "and joins before the target stage. Saves the table's resident bytes (E2B 1.5, E4B 1.8, Bolt-E4B 2.8 GiB) for about 1-3 % "
            "decode and 1 % prefill. No effect on a config without ple.")
+CHOICE("hc.weights", "str", "q8_0", "HC_WEIGHTS", kits=None, kernels=["g_mv_*", "g_gemm_*"], rows=ROWS_ALL, from_pr="qwen4-35b-support",
+       doc="Hyper-connection models (cfg hc, qwen4exp): the format of the prepared mixer matrices (blk.L.hc_*_down / up, the output "
+           "and NextN head mixers), converted at load from the GGUF's BF16 (draft/prep_weights.hc_prep_entries). q8_0 or q4_0 (the "
+           "hand-built package's form). prefill.hc.fused_gemm runs in either format.")
+CHOICE("prefill.hc.fused_gemm", "bool", True, "HC_FUSED_GEMM", kernels=["g_hcks_*", "g_hcmx_*"], rows=ROWS_PREFILL, from_pr="qwen4-35b-support",
+       doc="Hyper-connection models with HC = 4 and whole tiles (hc.weights q8_0 or q4_0): the mixer's down projection and the stream "
+           "mixing run as fused m256 GEMMs (gen_hc_gemm.py) instead of the generic GEMM chain.")
 CHOICE("memory.workspace_scratch_x", "int", 1, "WORKSPACE_SCRATCH_X", rows=ROWS_PREFILL, from_pr="minicpmv47-opt",
        doc="build.py's workspace estimate (the memory_bytes it prints and the pool it fits): N x the largest program's scratch at "
            "the prefill chunk, plus the fixed 3 GiB. loom-serve charges more than one program scratch as the chunk grows: a 1B F16 "
@@ -975,6 +999,15 @@ CHOICE("vision.patch_gemm", "bool", False, "VISION_PATCH_GEMM", **_VK,
        doc="Patch embedding as im2col + the WMMA GEMM (3 P^2 % 64 == 0, one weight): 64 -> 0.22 ms (5 tiles).")
 CHOICE("vision.scale_reuse", "bool", False, "VISION_SCALE_REUSE", **_VK,
        doc="One row scale per encoder input, shared by its q / k / v projections.")
+CHOICE("vision.r9700_set", "bool", False, "VISION_R9700_SET", kernels=["vision"], rows=[], from_pr="qwen4-35b-gen",
+       doc="A model with its own R9700 program set (build.py OWN_R9700: an n-gram PLE table streamed there, qwen4exp) keeps its image "
+           "tower in that set (program/r9700/vision_*, the projector in the chat-r9700 preset) instead of a text-only R9700 preset. "
+           "Its memory must fit the device budget with drafting at the set's context. Qwen4-35B-A3B: on, with vision.r9700_max_tokens 1024 "
+           "(DevLab R9700 run 47404774096: context 32768, drafting, elastic memory_bytes 33.8e9, 4 rows; every full gate passes, vision included).")
+CHOICE("vision.r9700_max_tokens", "int", 0, "VISION_R9700_MAX_TOKENS", kernels=["vision"], rows=[], from_pr="qwen4-35b-gen",
+       doc="With vision.r9700_set: the R9700 program set's image token budget (0: the projector family's maximum, 4096 for "
+           "qwen3vl_merger). A larger image is resized to the budget, as llama.cpp resizes at its own maximum, and the encoder "
+           "scratch the memory forecast reserves is sized for it (Qwen4-35B-A3B: 2.08 GiB at 4096 tokens).")
 CHOICE("vision.attn.wmma", "bool", False, "VISION_ATTN_WMMA", **_VK,
        doc="Encoder attention on WMMA (attention_seg_wmma): granite4_vision tiles 3.1 -> 1.2 ms per layer; full-image layers of "
            "the other families (non-windowed).")
@@ -1018,7 +1051,7 @@ NOT("input path or file selection (not a model-affecting knob)", "CATALOG", "LOO
     "HF_HUB_CACHE", "LD_LIBRARY_PATH", "LOOM_SERVE_STATE", "VISION_TEST_DIR", "FLASH2_OUT", "LLM_OUT")
 NOT("transport between a generator and its subprocesses (set by the caller from cfg / the build)", "LLM_CONFIG", "LLM_DRAFT",
     "LLM_TOKENIZER", "GEMM_FORMATS", "GEMM_M256_MIXED", "GEMM_ACC_M256_ONLY", "GEMM_QGS_FMTS", "GEMM_QGS_D", "GEMM_F16O_ON", "GEMM_KMETA", "GEMM_PREFIX", "FLASH2_TARGET", "FLASH2_ROLE", "FLASH2_ARCH",
-    "FLASH2_NAME", "FLASH2_KV_FN", "FLASH2_SCALE", "FLASH2_POS_BYTES")
+    "FLASH2_NAME", "FLASH2_KV_FN", "FLASH2_SCALE", "FLASH2_POS_BYTES", "VISION_MAX_TOKENS")
 NOT("kernel-test selection (which cases make_kernel_tests.py writes), not a model choice", "FLASH_TESTS", "GEMM_TESTS", "MOE_TESTS",
     "MOE_GEMM_TESTS", "DRAFTER_TESTS", "KTEST_GEMM_ALL", "KTEST_GEMM_ERR", "KTEST_HEADS_SFX", "KTEST_LLM", "PREFILL_CONT",
     "DEVICE_ARCH", "VISION_TEST_RDNA4", "VISION_TEST_EMIT")

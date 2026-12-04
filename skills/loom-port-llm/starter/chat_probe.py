@@ -18,6 +18,7 @@ usage: python chat_probe.py TEMPLATE_SOURCE [OUT.json]
 """
 import datetime
 import json
+import os
 import re
 import sys
 
@@ -130,6 +131,20 @@ def reasoning_heads(T):
     return heads
 
 
+def off_is_effort(T, heads):
+    """True when the template spells thinking off as one more reasoning_effort ("off") whose system text sits beside
+    the other efforts' ("Reasoning effort is set to off."): the system block is then always printed and only the
+    effort word changes, which chat.reasoning_instructions cannot express for thinking off (Loom adds the instructions
+    with thinking on only). derive() then models the template with thinking always on (see lead_instructions)."""
+    if not heads:
+        return False
+    try:
+        off = T.render([{"role": "user", "content": "USERPROBE1"}], reasoning_effort="off")
+    except ProbeError:
+        return False
+    return off[:off.index("USERPROBE1")] == heads["off"] and heads["off"] not in (heads[e] for e in heads if e != "off")
+
+
 def reasoning_instructions(T, chat, heads, notes):
     """Cuts the per-effort instruction prefix out of the system block. Model (control.loom @chat_begin):
     with thinking on, the system block's body (tools text and/or system message, or the default system
@@ -214,19 +229,35 @@ def system_lead(T, chat, default, bos, kw0, notes):
                  f"message follows it after {chat['system_lead_separator']!r} (system_lead)")
 
 
-def lead_instructions(chat, heads, notes):
+def lead_instructions(chat, heads, notes, off_effort=False):
     """Per-effort reasoning instructions appended to the system lead with thinking on (Spark-X2.6:
     default_system + '\n`thinking_effort` ... `thinking_effort=high`.'); chat.reasoning_after_lead."""
     prefix, suffix, lead = chat["system_prefix"], sys_suffix(chat), chat["system_lead"]
+    skip = "" if off_effort else lead   # off_effort: the whole system text is read, the lead is cut from it below
     def body(h):
         h = h[len(chat["bos"]):] if chat["bos"] and h.startswith(chat["bos"]) else h
         cut = suffix + chat["user_prefix"]
-        if not (h.startswith(prefix + lead) and h.endswith(cut)):
+        if not (h.startswith(prefix + skip) and h.endswith(cut)):
             raise ProbeError(f"reasoning instructions: unexpected head {h!r}")
-        return h[len(prefix) + len(lead):len(h) - len(cut)]
-    if body(heads["off"]):
+        return h[len(prefix) + len(skip):len(h) - len(cut)]
+    if off_effort:
+        # The system block is the effort sentence itself ("Reasoning effort is set to high."): the lead is what every
+        # effort's text starts with, the instructions the rest; thinking off ("... off.") is not modeled.
+        texts = {e: body(h) for e, h in heads.items() if e not in ("off", "none")}
+        common = os.path.commonprefix([t for e, t in texts.items() if e])
+        while common and common[-1].isalnum():
+            common = common[:-1]
+        if not common:
+            raise ProbeError("reasoning efforts share no text: " + ", ".join(texts))
+        chat["system_lead"] = common
+        table = {e: t[len(common):] for e, t in texts.items() if e}
+        notes.append(f"the system block is {common!r} + the effort ({', '.join(table)}); the template's reasoning_effort=off "
+                     f"is not modeled: thinking stays on (thinking always)")
+        lead = common
+    elif body(heads["off"]):
         raise ProbeError(f"thinking off changes the default system prompt: {body(heads['off'])!r}")
-    table = {e: body(h) for e, h in heads.items() if e not in ("", "off", "none")}
+    else:
+        table = {e: body(h) for e, h in heads.items() if e not in ("", "off", "none")}
     matches = [e for e in table if heads[e] == heads[""]]
     if not matches:
         raise ProbeError("the default reasoning effort is none of " + ", ".join(table))
@@ -292,7 +323,8 @@ def derive(template_text, bos="", eos=""):
     # Reasoning instructions (Qwen3.8: "Reasoning effort is set to xhigh. ..." per reasoning_effort, only
     # with thinking on): the system-block probes below render with thinking off (kw0), where they vanish.
     efforts = reasoning_heads(T)
-    kw0 = {"enable_thinking": False} if efforts else {}
+    off_effort = off_is_effort(T, efforts)
+    kw0 = {"enable_thinking": False} if efforts and not off_effort else {}
     # Prefixes and suffix: an assistant turn before the last user query renders plainly.
     r = T.render([{"role": "system", "content": "SYSPROBE"}, {"role": "user", "content": "USERPROBE1"},
                   {"role": "assistant", "content": "ASSTPROBE1"}, {"role": "user", "content": "USERPROBE2"}], **kw0)
@@ -352,7 +384,7 @@ def derive(template_text, bos="", eos=""):
     else:
         chat["default_system"] = ""
     if efforts and chat.get("system_lead"):
-        lead_instructions(chat, efforts, notes)
+        lead_instructions(chat, efforts, notes, off_effort)
     elif efforts:
         reasoning_instructions(T, chat, efforts, notes)
     trimmed = T.render([{"role": "user", "content": "  USERPROBE1 \n"}], **kw0)
@@ -362,6 +394,8 @@ def derive(template_text, bos="", eos=""):
     user1 = [{"role": "user", "content": "USERPROBE1"}]
     gen = lambda **kw: T.render(user1, gen=True, **kw)[len(T.render(user1, **kw)):]
     g_default, g_on, g_off = gen(), gen(enable_thinking=True), gen(enable_thinking=False)
+    if off_effort:
+        g_on = g_off = g_default   # thinking off is not modeled (lead_instructions)
     # Reasoning in history (agent loop: assistant after the last user query, followed by a tool result).
     agent = lambda m, **kw: T.render([{"role": "user", "content": "USERPROBE1"}, m,
                                       {"role": "tool", "tool_call_id": "call_0", "content": "TOOLPROBE1"}], tools=TOOLS, **kw)
@@ -519,6 +553,8 @@ def derive(template_text, bos="", eos=""):
             raise ProbeError(f"tools are not rendered as a system block: {block[:200]!r}")
         body = block[len(chat["system_prefix"]):len(block) - len(sys_suffix(chat))]
         lead = chat.get("system_lead", "")
+        if lead and off_effort:   # rendered with the default effort's sentence after the lead (thinking stays on)
+            lead += chat["reasoning_instructions"][chat["reasoning_effort_default"]]
         if lead:
             if not body.startswith(lead):
                 raise ProbeError(f"tools block does not follow the default system prompt: {body[:200]!r}")

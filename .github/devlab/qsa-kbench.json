@@ -1,0 +1,33 @@
+{
+  "_comment": "QSA sparse attention (starter/gen_qsa.py): kernel tests against the numpy reference of llama.cpp's math, and sparse vs dense attention timing at 8k / 32k, on hrx-loom 0.3.0 (the SDK of the packages that use it). Run devlab-kbench.yml with kbench=.github/devlab/qsa-kbench.json.",
+  "sdk": "0.3.0",
+  "repeats": 3,
+  "suites": [
+    {
+      "suite": "qsa_strix",
+      "runner": "strix",
+      "dir": "qsa",
+      "gen": "qsa/gen_bench.py",
+      "gen_variants": ["strix"],
+      "files": ["bench_dec8k.loom", "bench_dec32k.loom", "bench_pf8k.loom", "bench_pf32k.loom"],
+      "tests": ["test.loom", "test_mrope.loom"],
+      "case_timing": true,
+      "config": [],
+      "args": ["--measure=dispatch_complete", "--batch-size=8", "--profile-final-batch=true"],
+      "repeats": 3
+    },
+    {
+      "suite": "qsa_r9700",
+      "runner": "r9700",
+      "dir": "qsa",
+      "gen": "qsa/gen_bench.py",
+      "gen_variants": ["r9700"],
+      "files": ["bench_dec8k.loom", "bench_dec32k.loom", "bench_pf8k.loom", "bench_pf32k.loom"],
+      "tests": ["test.loom", "test_mrope.loom"],
+      "case_timing": true,
+      "config": [],
+      "args": ["--measure=dispatch_complete", "--batch-size=8", "--profile-final-batch=true"],
+      "repeats": 3
+    }
+  ]
+}

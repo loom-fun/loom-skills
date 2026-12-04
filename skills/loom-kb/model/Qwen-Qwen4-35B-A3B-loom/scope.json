@@ -1,0 +1,86 @@
+{
+ "scope": "model/Qwen-Qwen4-35B-A3B-loom",
+ "match": {
+  "slug": [
+   "Qwen-Qwen4-35B-A3B-loom"
+  ]
+ },
+ "owner": "kb",
+ "choices": [
+  {
+   "when": {},
+   "set": {
+    "draft.propose.head_rows": 65536
+   },
+   "evidence": "Carried from the hand-built package published as loom-fun-staging/Qwen-Qwen4-35B-A3B-loom (generator dirty_choices draft.propose.head_rows, PROPOSE_HEAD_ROWS=65536 on both GPUs): MTP proposals read a Q4_0 copy of head rows [0, 65536) plus the 276 added-token rows (65812 rows, 76 MB per proposal round instead of the 417 MB Q6_K head); verification keeps the head. That card measured decode 77.0 tok/s (Strix Halo) and 166.25 (R9700) with it. Same value as the bartowski-Qwen3.8-27B-loom sweep's knee region (64k-80k rows)."
+  },
+  {
+   "when": {},
+   "set": {
+    "moe.decode.rows_per_wg": 4
+   },
+   "evidence": "Carried from the hand-built package published as loom-fun-staging/Qwen-Qwen4-35B-A3B-loom (generator dirty_choices moe.decode.rows_per_wg, MOE_R=4 in its Strix Halo programs; its R9700 programs used the generator default 2 for this geometry). The choice is not per-target, so a device-keyed rule could not resolve for a dual-target build of the model (resolve._check_devices): it holds for both program sets; the R9700 rows of the DevLab A/B against the published card measure it there."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "exec.context_capacity": 32768,
+    "exec.pool_capacity": 32768,
+    "exec.prefill_capacity": 2048,
+    "exec.rows": 4,
+    "exec.draft_depth": 3
+   },
+   "evidence": "The published card's chat-r9700 preset (32 GB): the n-gram embedding table (26.8 GiB) is streamed (build.py OWN_R9700, gen_ple.stream_package), so the weights, the 32768-token KV pool and the rows fit beside the row cache; the streamed layout stages at most 2048 tokens per epoch (gen_ple stage_tokens), so prefill_capacity is 2048. exec.rows 4 (was 2): with 2 rows a third identical request no longer finds its history (the agent gate's serialization re-sends ran cold and flipped near ties, qwen4-35b-gen lane Dec 4); 4 rows keep it, as on Strix Halo, and serve the 4-stream rows; the recurrent state is 63 MiB per row."
+  },
+  {
+   "when": {},
+   "set": {
+    "moe.route.prefill_gemm": true,
+    "moe.prefill.f16_chain": true,
+    "prefill.gdn.qkvz_split": true
+   },
+   "evidence": "qwen4-35b-gen lane, local Strix Halo, seed-7 perf.py, same day, vs the generated baseline g2 (pf 1k/2k 1889/2112, 8k/16k/32k 2274/2152/1965): MOE_ROUTE_GEMM 1960/2161; + MOE_F16_CHAIN 2057/2286 (8k/16k/32k 2384/2319/2156); + QKVZ_SPLIT 2101/2342. pf2k profile: route 21.8 -> 11.4 + 1.7 us/token, expert down 54.5 -> 45.2, combine 21.5 -> 10.8, row_scale_tiles 7.1 -> 0, split_qkv_gate 14.4 -> 0 (m256 epochs)."
+  },
+  {
+   "when": {},
+   "set": {
+    "prefill.gemm.m256_f16o": true
+   },
+   "evidence": "Shared-expert swiglu m256 stores f16 (Qwen3.8-27B's PR 1321 rule); part of the s2 stack below."
+  },
+  {
+   "when": {
+    "devices": [
+     "rdna3"
+    ]
+   },
+   "set": {
+    "prefill.gemm.m256_g32": true,
+    "hybrid.gdn.chunk11": true,
+    "hybrid.gdn.chunk11_cn": 16,
+    "hybrid.gdn.chunk11_opt": "kbo",
+    "prefill.attn.flash2_kt256": 16
+   },
+   "evidence": "qwen4-35b-gen lane, local Strix Halo seed-7 perf.py: the qz build + these + m256_f16o (s2): prefill 1k/2k/8k/16k/32k 2101/2342/-/-/- -> 2143/2407/2631/2455/2275, decode 67.4, decode_32k 61.7 (live card same day 2050/2224/2630/2399/2100). Not set: hybrid.gdn.chunk11_fuse/_gate + skip_long + prefill.gdn.o16 (prefill 2182/2475/2685/2437/2190 but decode_2k 54 and decode_32k 36: decode after a long prompt collapses with the fused GDN path on this model); prefill.gdn.ab_wmma (gen_gdn_ab asserts on 32 value heads)."
+  },
+  {
+   "when": {},
+   "set": {
+    "moe.route.bf16_copy": true
+   },
+   "evidence": "qwen4-35b-gen lane, local Strix Halo seed-7 perf.py, same day: the router read as a load-time BF16 copy (the hand-built package's form) on top of the s2 stack (w1): decode 67.4 -> 71.4, decode_2k 72.1 -> 74.8 (live card 69.9 / 71.6), prefill 1k/2k 2144/2400 -> 2147/2392 (tie). Decode profile: g_moe_route 826 -> 467 us per token (live 467)."
+  },
+  {
+   "when": {},
+   "set": {
+    "vision.r9700_set": true,
+    "vision.r9700_max_tokens": 1024
+   },
+   "evidence": "Image input on the R9700 program set. DevLab R9700 (memory_bytes 33.8e9 elastic, drafting, context 32768): the vision gate passes all 6 images on a fresh server (run 47385968057, also at 24576 / 16384 and without drafting). A 1024-token image budget (every gate image is at most 768 tokens) cuts the encoder scratch 2.08 -> 0.53 GiB. Under the full gate suite the elastic backing crashes the server (DATA_LOSS gpu.event_wait / memory_reservation_detach, run 47392126553, text-only too: ROCm/hrx-system#3624). Final run 47404774096 with this rule: every full gate passes at context 32768 (vision included), no crash."
+  }
+ ]
+}

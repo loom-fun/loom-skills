@@ -376,7 +376,7 @@ kernel.def export("g_spec_rmsnorm") @g_spec_rmsnorm(%tokens: index) {{
     for W in sorted({w for r in g.get("replay", []) for _, w in r["buffers"]}):
         T.append(replay_kernels(W))
     if DRAFT and DRAFT.get("kind") == "mtp":
-        T.append(mtp_kernels(g))
+        T.append(mtp_kernels(dict(g, H=g["hc"].W, HG=g["hc"].W // 32) if g.get("hc") else g))
     return "\n".join(T)
 
 
@@ -831,10 +831,10 @@ def small_gemm(program, start=5):
     return program
 
 
-def first_binding():
+def first_binding(g=None):
     """Name of the trunk's first launch buffer (the `residual` allocation): the final normalized hidden rows
-    for MTP's catch-up, the captured target features for DFlash's."""
-    return "%features" if DRAFT and DRAFT.get("kind") == "dflash" else "%h"
+    for MTP's catch-up (with hyper-connections the final residual streams %x), the captured target features for DFlash's."""
+    return "%features" if DRAFT and DRAFT.get("kind") == "dflash" else "%x" if g and g.get("hc") else "%h"
 
 
 def _with_taps(program, g):
@@ -874,6 +874,9 @@ def advance_program(program, g=None):
     program = _defer_flush(program, g)
     if first_binding() == "%features":
         return _with_taps(program.replace(ADVANCE_SIG, ADVANCE_SIG.replace("%residual: buffer", "%features: buffer")), g)
+    if g and g.get("hc"):   # hyper-connections: the drafter's input is the final residual streams %x (HC rows per token)
+        assert g["hc_x_alloca"] in program
+        return program.replace(ADVANCE_SIG, ADVANCE_SIG.replace("%residual: buffer", "%x: buffer")).replace(g["hc_x_alloca"], "", 1)
     return program.replace(ADVANCE_SIG, ADVANCE_SIG.replace("%residual: buffer", "%h: buffer")).replace(H_ALLOCA, "", 1)
 
 
@@ -952,7 +955,7 @@ def drop_fused_gdn(body):
 def verify_program(program, g):
     body, _ = _split_head(advance_program(program, g))
     body = body[body.index("command.def public @llm_advance()"):]   # config decls are emitted once (advance)
-    fb = first_binding()
+    fb = first_binding(g)
     body = body.replace(f"command.def public @llm_advance() launch(%weights: buffer, {fb}: buffer, %metadata: buffer, %origins: buffer, %arena: buffer, %tokens: buffer, %outputs: buffer) {{",
                         f"command.def public @llm_verify() launch(%weights: buffer, {fb}: buffer, %metadata: buffer, %origins: buffer, %arena: buffer, %tokens: buffer, %committed: buffer, %results: buffer) {{", 1)
     assert "@llm_verify()" in body
@@ -1015,7 +1018,8 @@ def verify_program(program, g):
         hits = [line for line in body.split("\n") if line.startswith(spec["match"])]
         if not hits:
             continue
-        layers = [line.split("%layer_")[1].split(",")[0] for line in hits]
+        # replay(layer): the launch's %layer_ operand, or the hit's ordinal when it has none (a kit-private state slot)
+        layers = [line.split("%layer_")[1].split(",")[0] if "%layer_" in line else k for k, line in enumerate(hits)]
         allocs = "".join(f"  %rc_{spec['name']}_{bi}_bytes = index.constant {w * 4 * len(hits)} : offset\n"
                          f"  %rc_{spec['name']}_{bi}_size = index.scale %t, %rc_{spec['name']}_{bi}_bytes : index, offset -> offset\n"
                          f"  %rc_{spec['name']}_{bi} = buffer.alloca<global> align(256) %rc_{spec['name']}_{bi}_size : buffer\n"
@@ -1097,6 +1101,21 @@ def verify_program(program, g):
             "config.decl @llm.gated : %value: index where [range(%value, 0, 1)]\n\n" + body + tail)
 
 
+def _qsa_warm(g):
+    """QSA (gen_qsa.py, g["qsa"] = (geometry, module, first indexer plane)): the NextN block's raw and pooled indexer keys at
+    every consumed position (slot 0 of the draft region's indexer plane, after its K/V planes)."""
+    if not g.get("qsa"):
+        return ""
+    geo, gq, iplane0 = g["qsa"]
+    M, size = g["mtp_layer"], g["size"]
+    wk, kn = f"blk.{M}.indexer.k_proj.weight", f"blk.{M}.indexer.k_norm.weight"
+    return (f'  %qsa_wk_m = command.parameter %weights, "{wk}" : view<{size(wk)}xi8>\n'
+            f'  %qsa_kn_m = command.parameter %weights, "{kn}" : view<{geo.ID}xf32>\n'
+            f"  %qsa_iplane0 = index.constant {iplane0} : index\n" +
+            gq.index_launches(geo, 0, "%h", "%qsa_wk_m", None, "%qsa_kn_m", None, t="%t", info="%info",
+                              types=(f"view<{size(wk)}xi8>", None, f"view<{geo.ID}xf32>", None), keys_only=True) + "\n")
+
+
 def _prologue_allocs(prologue):
     """The trunk's scratch allocations (everything after the @llm_advance signature line)."""
     return prologue.split(ADVANCE_SIG, 1)[1]
@@ -1153,8 +1172,9 @@ def _mtp_input(g, prev_norm_src):
 
 
 def warm_root_count(g):
-    """MTP warm's own-tensor roots: enorm, hnorm, eh_proj, attn_norm, attn_k, attn_v (+ q/k norms)."""
-    return 6 + (2 if g["QK_NORM"] else 0)
+    """MTP warm's own-tensor roots: enorm, hnorm, eh_proj, attn_norm, attn_k, attn_v (+ q/k norms). Hyper-connections:
+    the attention mixer's norm / down / up / inject replace attn_norm."""
+    return (6 + (3 if g.get("hc") else 0)) + (2 if g["QK_NORM"] else 0) + (2 if g.get("qsa") else 0)
 
 
 def mtp_programs(g):
@@ -1173,23 +1193,33 @@ def mtp_programs(g):
              f'  %k_norm_m = command.parameter %weights, "blk.{M}.attn_k_norm.weight" : view<{D}xf32>\n') if g["QK_NORM"] else ""
     kn = "%k_norm_m" if g["QK_NORM"] else "%no_norm"
     bp, ba, bt = g["rope_bias"](f"blk.{M}.", "m") if g.get("rope_bias") else ("", "", "")   # attention biases (qwen2-style)
+    HCm = g.get("hc")
+    xs = "%xw_size" if HCm else "%x_size"   # the carried rows: the HC residual streams (HC * H) or the final normalized hidden
+
+    def mtp_in(prev, warm_mixer):
+        """The NextN block's input. Hyper-connections: the HC input streams %x, then (warm only; propose runs the whole
+        layer text) the attention mixer that makes %h."""
+        if not HCm:
+            return _mtp_input(g, prev)
+        return (HCm.mtp_input(M, prev, lin, fmt, size)
+                + (HCm.block(M, "attn", ("pp", None, "%injA"), lin, f32=True) if warm_mixer else ""))
     warm = (f"""
 // MTP catch-up: K/V of the NextN block at every consumed position, from (embedding of token P, target
 // hidden P-1). Query, attention output and FFN have no consumer here. Also saves the per-row carry.
 command.def public @llm_mtp_warm() launch(%w_embed: buffer, %weights: buffer, %target: buffer, %metadata: buffer, %origins: buffer, %arena: buffer, %carry: buffer, %tokens: buffer) {{
 {P}  %owners = index.constant 1 : index
-  %prev = buffer.alloca<global> align(256) %x_size : buffer
+  %prev = buffer.alloca<global> align(256) {xs} : buffer
 """ + _token_setup("%metadata", "%tokens", "%enorm_e", "%y", "%h", g).replace(
         "  %embedding = command.parameter", f'  %enorm_e = command.parameter %weights, "blk.{M}.nextn.enorm.weight" : view<{H}xf32>\n  %embedding = command.parameter') + f"""  kernel.launch @g_mtp_pair[%t](%t, %spans, %owners, %metadata, %info, %target, %carry, %prev) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_mtp_save[%spans](%t, %spans, %owners, %metadata, %target, %carry) : [index](index, index, index, buffer, buffer, buffer)
-""" + _mtp_input(g, "%prev") + f"""  %wk_m = command.parameter %weights, "{wk}" : view<{size(wk)}xi8>
+""" + mtp_in("%prev", True) + f"""  %wk_m = command.parameter %weights, "{wk}" : view<{size(wk)}xi8>
   %wv_m = command.parameter %weights, "{wv}" : view<{size(wv)}xi8>
 {norms}{bp}  {lin(fmt(wk), "%h", "%s_h", "%wk_m", size(wk), "%k", "%nH", "%nKV", H)}
   {lin(fmt(wv), "%h", "%s_h", "%wv_m", size(wv), "%v", "%nH", "%nKV", H)}
   %mtp_layer = index.constant 0 : index
   %rope_on = scalar.constant 1 : i32
   kernel.launch @g_qk_rope_store[%t](%t, %mtp_layer, %rope_on, %context, %pool, %q, %k, %v, {qn}, {kn}, %info, %origins, %arena{mr}{ba}) : [index](index, index, i32, index, index, buffer, buffer, buffer, {nty}, {nty}, buffer, buffer, buffer{mrt}{bt})
-  command.return
+{_qsa_warm(g)}  command.return
 }}
 """)
     # Warm reads a subset of the block's tensors, which the proposal stages (declared first) already placed
@@ -1233,15 +1263,15 @@ command.def public @llm_mtp_propose() launch(%w_embed: buffer, {head_root}%weigh
   %tokens = buffer.alloca<global> align(256) %word_size : buffer
   %slots = buffer.alloca<global> align(256) %word_size : buffer
   %proposals = buffer.alloca<global> align(256) %word_size : buffer
-  %hidden = buffer.alloca<global> align(256) %x_size : buffer
+  %hidden = buffer.alloca<global> align(256) {xs} : buffer
   %head = command.parameter {head_ref}, "{head_name}" : view<{hsize}xi8>
-  %head_norm = command.parameter %weights, "blk.{M}.nextn.shared_head_norm.weight" : view<{H}xf32>
-  kernel.launch @g_mtp_prepare(%epoch_spans, %t, %epoch_tokens, %epoch, %target_tokens, %metadata, %tokens, %slots) : (index, index, index, buffer, buffer, buffer, buffer, buffer)
+{"" if HCm else f'  %head_norm = command.parameter %weights, "blk.{M}.nextn.shared_head_norm.weight" : view<{H}xf32>{chr(10)}'}  kernel.launch @g_mtp_prepare(%epoch_spans, %t, %epoch_tokens, %epoch, %target_tokens, %metadata, %tokens, %slots) : (index, index, index, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_mtp_gather[%t](%t, %owners, %metadata, %carry, %hidden) : [index](index, index, buffer, buffer, buffer)
   scf.for %round = [%c0 to %depth step %c1] unroll {{
 """ + _token_setup("%metadata", "%tokens", "%enorm_e", "%y", "%h", g).replace(
         "  %embedding = command.parameter", f'  %enorm_e = command.parameter %weights, "blk.{M}.nextn.enorm.weight" : view<{H}xf32>\n  %embedding = command.parameter')
-        + _mtp_input(g, "%hidden") + layer + f"""  kernel.launch @g_mtp_copy[%t](%t, %h, %hidden) : [index](index, buffer, buffer)
+        + mtp_in("%hidden", False) + layer + (HCm.head_mixer(lin, prefix=f"blk.{M}.nextn.") if HCm else "")
+        + f"""  kernel.launch @g_mtp_copy[%t](%t, {"%x" if HCm else "%h"}, %hidden) : [index](index, buffer, buffer)
   %one_draft = index.cmp eq, %t, %c1 : index
   scf.if %one_draft {{
     kernel.launch @g_head_mv[%t](%t, %t, %metadata, %h, %head, %partials, %logits) : [index](index, index, buffer, buffer, view<{hsize}xi8>, buffer, buffer)
@@ -1254,6 +1284,7 @@ command.def public @llm_mtp_propose() launch(%w_embed: buffer, {head_root}%weigh
   command.return
 }}
 """)
+    CG = HCm.W // 32 if HCm else g["HG"]   # the copied row: the carried width
     copy = f"""
 kernel.def export("g_mtp_copy") @g_mtp_copy(%tokens: index) {{
   %c1 = index.constant 1 : index
@@ -1267,14 +1298,14 @@ kernel.def export("g_mtp_copy") @g_mtp_copy(%tokens: index) {{
   %lane = index.assume %lane_id [range(%lane_id, 0, 255)] : index
   %zero = index.constant 0 : offset
   %c0 = index.constant 0 : index
-  %groups = index.constant {g['HG']} : index
+  %groups = index.constant {CG} : index
   %active = index.cmp ult, %lane, %groups : index
   scf.if %active {{
-    %bl = index.assume %lane [range(%lane, 0, {g['HG'] - 1})] : index
-    %i_view = buffer.view %input[%zero] : buffer -> view<[%tokens]x{g['HG']}x32xf32>
-    %o_view = buffer.view %output[%zero] : buffer -> view<[%tokens]x{g['HG']}x32xf32>
-    %v = vector.load %i_view[%token, %bl, %c0] : view<[%tokens]x{g['HG']}x32xf32> -> vector<32xf32>
-    vector.store %v, %o_view[%token, %bl, %c0] : vector<32xf32>, view<[%tokens]x{g['HG']}x32xf32>
+    %bl = index.assume %lane [range(%lane, 0, {CG - 1})] : index
+    %i_view = buffer.view %input[%zero] : buffer -> view<[%tokens]x{CG}x32xf32>
+    %o_view = buffer.view %output[%zero] : buffer -> view<[%tokens]x{CG}x32xf32>
+    %v = vector.load %i_view[%token, %bl, %c0] : view<[%tokens]x{CG}x32xf32> -> vector<32xf32>
+    vector.store %v, %o_view[%token, %bl, %c0] : vector<32xf32>, view<[%tokens]x{CG}x32xf32>
   }}
   kernel.return
 }}

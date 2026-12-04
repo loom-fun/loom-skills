@@ -1,0 +1,17 @@
+# Model: Qwen-Qwen4-35B-A3B-loom
+
+Qwen4-35B-A3B (GGUF arch qwen4exp, Q4_K_M from loom-fun/Qwen4-35B-A3B-GGUF (byte-identical to ggml-org's original upload) + MTP sidecar `mtp-*.gguf` + BF16 projector), built by the generic generator
+(`gen_qwen4exp.generic` fills the config: hyper-connections `hc`, n-gram embedding `ple_ngram`, fused qkv+gate, sigmoid GDN gate;
+`hc_llm.py`, `gen_ple.py`). Family facts: `arch/llm/moe/qwen4exp`.
+
+Two program sets in one package:
+- `program/` (preset `chat`): Strix Halo, resident n-gram table, image input, context 131072, prefill 4096. Its choices resolve
+  for strix-halo alone (build.py `OWN_R9700`): gfx11 kernels only, whatever LOOM_RDNA4 the caller exports.
+- `program/r9700/` (preset and service `chat-r9700`, `weights_r9700.loom`, `llm_config_r9700.json`): built by build.py with
+  `--devices radeon-r9700`; the table is streamed each epoch through a device row cache in the residual allocation
+  (`gen_ple.stream_package`), image input with a 1024-token budget (`vision.r9700_set`, `vision.r9700_max_tokens`), the exec.* settings below.
+
+Rules (scope.json): MTP proposal head over 65536 rows (`draft.propose.head_rows`), expert matvec rows 4
+(`moe.decode.rows_per_wg`; not per-target, so on both program sets), the R9700 preset (context 32768, prefill 2048, 4 rows, draft
+depth 3). The generic path's attention is QSA sparse (`gen_qsa.py`, cfg qsa.mode, the qwen4exp default). The first two were dirty choices of the
+hand-built package this generator replaces; the DevLab A/B against that card is their evidence.

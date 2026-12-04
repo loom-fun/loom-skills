@@ -61,7 +61,11 @@ ap.add_argument("--draft-depth", type=int, default=int(os.environ.get("DRAFT_DEP
                 help="proposed tokens per verification step (1-7)")
 ap.add_argument("--sizing-json", default=None, help="write what loom-serve must hold resident (weights, workspace, recurrent state, KV bytes per position) to this file: the fit table's input")
 ap.add_argument("--model-id", default=None, help="model id clients send (visible ASCII, no spaces); default: slug of cfg name")
+ap.add_argument("--devices", default=None, metavar="LIST",
+                help="comma list of device slugs or families the knowledge base resolves the choices for (default: both GPU families of a "
+                     "dual-target build); build.py passes it to its own R9700 program-set build (below)")
 a = ap.parse_args()
+ENV0 = dict(os.environ)   # the caller's environment (before the resolved choices are exported): a nested build starts from it
 
 cfg = json.load(open(a.config))
 import catalog  # noqa: E402  (a kit with a catalog package: hand-written programs instead of generated ones)
@@ -74,6 +78,12 @@ if gen_qwen4exp.applies(cfg):
         a.draft = "none"
     gen_qwen4exp.build(a, cfg, a.tokenizer)
     sys.exit(0)
+if cfg.get("arch") == gen_qwen4exp.ARCH:   # another qwen4exp geometry: the generic generator, with the family's keys
+    gen_qwen4exp.generic(cfg)
+    # gen_llm.py (and every later reader of a.config) reads the filled config, not the input (a published card's llm_config.json)
+    a.config = os.path.join(os.path.abspath(a.package), "gen", "config_generic.json")
+    os.makedirs(os.path.dirname(a.config), exist_ok=True)
+    json.dump(cfg, open(a.config, "w"), indent=1)
 chat = cfg.get("chat")
 if not chat:
     sys.exit("config has no 'chat' block: fill it from the model's chat template first (chat_probe.py)")
@@ -99,7 +109,15 @@ DRAFT = {"kind": a.draft, "depth": max(1, min(7, _depth))} if a.draft != "none" 
 # The model's generator choices (skills/loom-kb: registry defaults, scope.json rules, llm_config "choices"): resolved once, exported
 # as the environment gen_llm.py and its subprocesses read. A registered variable the caller set wins and marks the build dirty.
 import kb_choices  # noqa: E402
-RESOLVED = kb_choices.apply(cfg, DRAFT["kind"] if DRAFT else None, slug=a.slug)
+# A model with an n-gram embedding table (cfg ple_ngram, qwen4exp) gets its own R9700 program set, program/r9700/ (preset and service
+# <first>-r9700): the table is streamed from the checkpoint each epoch there (gen_ple.stream_package; the R9700's 32 GB cannot hold it
+# beside the model), no image component, the R9700's exec.* context and prefill. Those programs are built by build.py itself
+# (--devices radeon-r9700) after this package; the main programs serve Strix Halo alone, so their choices resolve for it.
+OWN_R9700 = bool(cfg.get("ple_ngram")) and DRAFT is not None and a.devices is None
+_devices = tuple(a.devices.split(",")) if a.devices else ("strix-halo",) if OWN_R9700 else None
+RESOLVED = kb_choices.apply(cfg, DRAFT["kind"] if DRAFT else None, slug=a.slug, devices=_devices)
+if _devices and "rdna4" not in RESOLVED["devices"] and ("LOOM_RDNA4" not in ENV0 or OWN_R9700):   # no gfx12 device among them: no twins
+    os.environ["LOOM_RDNA4"] = "0"   # (target.rdna4_twins derives off; with OWN_R9700 always: the R9700 serves program/r9700/, whatever the caller's default)
 if a.prefill is None:
     _prune_shared = RESOLVED["choices"].get("prefill.prune_shared", {}).get("value", False)
     a.prefill = cfg.get("prefill_capacity") or (4096 if cfg.get("moe") else 2048 if cfg.get("arch") == "gemma4" and cfg.get("kv_shared_from") and _prune_shared else 1024)
@@ -119,9 +137,23 @@ if DRAFT and DRAFT["kind"] == "dflash":
 pos_bytes = 2 * max(cfg["kv_heads"] * (cfg.get("head_dim_swa") or cfg["head_dim"]),
                     (cfg.get("kv_heads_global") or cfg["kv_heads"]) * cfg["head_dim"])
 kv_layers = cfg.get("kv_layers", cfg["layers"])
-kv_per_position = pos_bytes * 2 * kv_layers
+
+
+def qsa_planes(c):
+    """QSA sparse attention (cfg qsa.mode "sparse", gen_qsa.py): the trunk's indexer planes after its 2 x kv_layers KV planes
+    (two QSA layers per plane); 0 otherwise."""
+    q = c.get("qsa") or {}
+    if q.get("mode") != "sparse":
+        return 0
+    n = len(q.get("layers") or [j for j in range(c["layers"]) if j not in set(c.get("recurrent_layers", []))])
+    return (n + 1) // 2
+
+
+kv_per_position = pos_bytes * (2 * kv_layers + qsa_planes(cfg))
 if DRAFT and DRAFT["kind"] == "mtp":   # the MTP block's K/V shares the pool's pages
     kv_per_position += pos_bytes * 2 * len(cfg["mtp"]["layers"])
+    if qsa_planes(cfg) and any(f"blk.{m}.indexer.k_proj.weight" in cfg.get("tensors", {}) for m in cfg["mtp"]["layers"]):
+        kv_per_position += pos_bytes   # and its QSA indexer plane (draft/build_draft.py)
 if DRAFT and DRAFT["kind"] == "dflash":   # so does the drafter's context K/V
     kv_per_position += DRAFT["kv_heads"] * DRAFT["head_dim"] * 2 * 2 * DRAFT["layers"]
 if DRAFT and DRAFT["kind"] == "ngram":    # and the n-gram drafter's token history (one i32 per position)
@@ -139,6 +171,8 @@ if SAFETENSORS:   # an HF safetensors checkpoint (inspect_safetensors.py): the f
     weights_bytes = sum(os.path.getsize(p) for p in GGUF_PARTS) if GGUF_PARTS and all(os.path.exists(p) for p in GGUF_PARTS) else cfg["source"]["bytes"]
 else:
     GGUF_PARTS = split_parts(os.path.abspath(cfg["gguf"]))   # a split GGUF: every part is a parameter file
+    if (cfg.get("mtp") or {}).get("gguf"):   # an MTP head in its own GGUF (qwen4exp sidecar): one more parameter file of the model
+        GGUF_PARTS.append(os.path.abspath(cfg["mtp"]["gguf"]))
     weights_bytes = sum(os.path.getsize(p) for p in GGUF_PARTS)
 if DRAFT and DRAFT["kind"] in ("dflash", "assist"):
     weights_bytes += os.path.getsize(DRAFT["gguf"])
@@ -822,7 +856,7 @@ if call_format not in CALL_FORMATS:
     if not os.path.isfile(custom_chat) or os.path.dirname(os.path.realpath(custom_chat)) != chat_dir:
         sys.exit(f"chat format {call_format!r} has no local kit controller")
 subs = {
-    "@@POS_BYTES@@": str(pos_bytes), "@@PLANES@@": str(2 * kv_layers), "@@BLOCK_BYTES@@": str(16 * pos_bytes),
+    "@@POS_BYTES@@": str(pos_bytes), "@@PLANES@@": str(2 * kv_layers + qsa_planes(cfg)), "@@BLOCK_BYTES@@": str(16 * pos_bytes),
     "@@RECURRENT_BYTES@@": str(ring_offset(recurrent_bytes) + RING_BYTES),   # recurrent state, then the penalty window's token ring
     "@@LOGIT_REGION@@": "32768", "@@LOGIT_ROW_BYTES@@": str(((cfg["vocab"] + 127) // 128) * 512),   # gen_llm.LOGITS_OFFSET / CHUNKS * 512
     "@@MAX_CONTEXT@@": str(a.context), "@@TERMINAL@@": chat["terminal"], "@@HEX_TERMINAL@@": hx(chat["terminal"]),
@@ -1066,6 +1100,9 @@ if os.environ.get("PLE_STREAM") == "1" and cfg.get("ple"):   # choice memory.ple
         ple_stream.main(pkg)
     else:
         print("ple_stream: no drafter, per_layer_token_embd stays resident (the transform needs the drafted controller)")
+if (cfg.get("ple_ngram") or {}).get("stream"):   # the n-gram embedding table read per epoch (the R9700 program set, OWN_R9700 below)
+    import gen_ple  # noqa: E402
+    gen_ple.stream_package(os.path.join(pkg, "program"), gen_ple.geometry(cfg), a.prefill)
 # Dual-target (RDNA3 + RDNA4) programs: every program file that has a `K_rdna4` twin kernel selects it per device
 # (dual_target.py; LOOM_RDNA4=0 turns it off, and files without twins are left as they are).
 dual_target.apply_dir(os.path.join(pkg, "program"))
@@ -1106,6 +1143,57 @@ if a.sizing_json:
                "mmproj_bytes": os.path.getsize(cfg["vision"]["mmproj"]) if os.path.isfile((cfg.get("vision") or {}).get("mmproj") or "") else 0,
                "kv_bytes_per_position": kv_per_position, "context": a.context, "native_context": native, "pool": a.pool,
                "rows": a.rows, "draft": DRAFT["kind"] if DRAFT else None}, open(a.sizing_json, "w"), indent=1)
+if OWN_R9700:
+    import shutil
+    _rs = kb_choices.load_resolver(kb_choices.find_kb_root())
+    _ex = {k.split(".", 1)[1]: v["value"] for k, v in _rs.device_execution(cfg, "radeon-r9700", kb_choices.find_kb_root(), DRAFT["kind"],
+                                                                           slug=a.slug).items()}
+    if not {"context_capacity", "prefill_capacity"} <= set(_ex):
+        sys.exit("the R9700 program set needs exec.context_capacity and exec.prefill_capacity for radeon-r9700 (a model node, skills/loom-kb/model/<slug>)")
+    _sub = os.path.join(gen, "r9700")
+    _rcfg = dict(cfg, ple_ngram=dict(cfg["ple_ngram"], stream=True))
+    if os.environ.get("VISION_R9700_SET", "0").lower() in ("", "0", "false", "no", "off"):   # choice vision.r9700_set: text-only R9700 set
+        _rcfg.pop("vision", None)
+    _rcfg_path = os.path.join(gen, "config_r9700.json")
+    json.dump(_rcfg, open(_rcfg_path, "w"), indent=1)
+    _args = [sys.executable, os.path.join(HERE, "build.py"), _rcfg_path, _sub, "--tokenizer", os.path.abspath(a.tokenizer), "--devices", "radeon-r9700",
+             "--context", str(_ex["context_capacity"]), "--pool", str(_ex.get("pool_capacity") or _ex["context_capacity"]),
+             "--prefill", str(_ex["prefill_capacity"]), "--rows", str(_ex.get("rows") or a.rows), "--max-tokens", str(a.max_tokens),
+             "--temperature", str(a.temperature), "--top-p", str(a.top_p), "--top-k", str(a.top_k),
+             "--draft", DRAFT["kind"], "--draft-depth", str(_ex.get("draft_depth") or DRAFT["depth"]), "--model-id", model_id] + (["--slug", a.slug] if a.slug else [])
+    print("R9700 program set:", " ".join(_args[2:]))
+    _renv = dict(ENV0)
+    if os.environ.get("VISION_R9700_MAX_TOKENS"):   # choice vision.r9700_max_tokens: the R9700 set's image token budget
+        _renv["VISION_MAX_TOKENS"] = os.environ["VISION_R9700_MAX_TOKENS"]
+    _r = subprocess.run(_args, env=_renv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if _r.returncode:
+        sys.exit(_r.stdout[-4000:] + "\nthe R9700 program set failed to build")
+    print("\n".join("  r9700: " + _l for _l in _r.stdout.splitlines() if _l.startswith(("serve with", "context ", "memory budget", "speculative"))))
+    _rprog = os.path.join(pkg, "program", "r9700")
+    shutil.rmtree(_rprog, ignore_errors=True)
+    shutil.move(os.path.join(_sub, "program"), _rprog)
+    _names = {"weights.loom": "weights_r9700.loom", "llm_config.json": "llm_config_r9700.json"}
+    for _f in sorted(os.listdir(_sub)):
+        if _f.endswith(".loom") and _f != "weights.loom":   # head_weights.loom: shared when identical
+            _same = os.path.exists(os.path.join(pkg, _f)) and open(os.path.join(pkg, _f), "rb").read() == open(os.path.join(_sub, _f), "rb").read()
+            _names[_f] = _f if _same else _f[:-len(".loom")] + "_r9700.loom"
+    for _f, _to in _names.items():
+        if _to != _f:   # a shared head_weights.loom is the main package's own
+            shutil.copyfile(os.path.join(_sub, _f), os.path.join(pkg, _to))
+    _sm = json.load(open(os.path.join(_sub, "model.json")))
+    _fix = lambda p: ("program/r9700/" + p[len("program/"):]) if p.startswith("program/") else _names.get(p, p)
+    _src = _sm["programs"]["source"]
+    card["programs"]["r9700"] = {k: [({"path": _fix(i["path"]), "data": [_fix(d) for d in i["data"]]} if isinstance(i, dict) else _fix(i)) for i in v]
+                                 for k, v in _src.items()}
+    _first = next(iter(card["presets"]))
+    _name = _first + dual_target.PRESET_SUFFIXES["radeon-r9700"]
+    _sp = next(iter(_sm["presets"].values()))
+    card["services"][_name] = _sm["services"][_sp["service"]]
+    for _v, _vv in card["variants"].items():
+        _vv["services"][_name] = dict(_sm["variants"][_sp["variant"]]["services"][_sp["service"]], programs=["r9700"])
+    card["presets"][_name] = dict(_sp, service=_name, programs="r9700")
+    json.dump(card, open(os.path.join(pkg, "model.json"), "w"), indent=1)
+    shutil.rmtree(_sub)
 print("package:", os.path.join(pkg, "model.json"), f"(model id {model_id!r})")
 print("speculative decoding:", f"{DRAFT['kind']} drafter, depth {DRAFT['depth']}" if DRAFT else "off")
 print(f"context {a.context} tokens (native {native}), KV pool {a.pool} positions = {kv / 2**30:.1f} GiB, weights {weights_bytes / 2**30:.1f} GiB"
