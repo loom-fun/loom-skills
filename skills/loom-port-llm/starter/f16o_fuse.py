@@ -35,7 +35,7 @@ def _split(s):
     return parts
 
 
-def fuse(text, gfx11=False):
+def fuse(text, gfx11=False, mm=False):
     """gfx11=True (GEMM_M256_F16O, gen_gemm.f16out_m256): no dual groups; the _m256 swiglu leaf becomes its `<K>_f16o` kernel
     (the leaf for 1024-row prefill chunks) and every other leaf is followed by the row-scale launch. When gfx12 f16o_fuse
     already wrapped the _m256 leaf in a dual-group (rdna4_f16_ffn + GEMM_M256_F16O), collapse that dual-group to the plain
@@ -65,7 +65,10 @@ def fuse(text, gfx11=False):
         mm_form = (m and r >= 1 and lines[r - 1].strip() == "scf.if %mm {" and r + 3 < len(lines)
                    and lines[r + 1].strip() == "} else {" and "g_quant_q8" in lines[r + 2] and lines[r + 3].strip() == "}")
         # gfx11, F16/BF16 weights: the row scale runs in GEMM epochs only (`scf.if %gemm { RS }`; the matvecs read f32 f)
-        gemm_form = (gfx11 and m and r >= 1 and lines[r - 1].strip() == "scf.if %gemm {" and r + 1 < len(lines) and lines[r + 1].strip() == "}")
+        # mm (choice prefill.gemm.m256_f16o_mm): also `scf.if %mm { RS }` with no else branch (F16 weights whose GEMM leaves run from the
+        # mixed-epoch threshold %mm: the 1B F16 node's @llm_advance), so the _m256 swiglu leaf there writes f16 + scales itself
+        gemm_form = (gfx11 and m and r >= 1 and lines[r - 1].strip() in ("scf.if %gemm {",) + (("scf.if %mm {",) if mm else ())
+                     and r + 1 < len(lines) and lines[r + 1].strip() == "}")
         if not (mm_form or gemm_form):
             r += 1
             continue
