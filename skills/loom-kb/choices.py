@@ -770,7 +770,7 @@ CHOICE("hybrid.gdn.chunk11", "bool", False, "GDN_CHUNK11", devices=["rdna3"], ro
        doc="gfx11 chunked (WY) gated delta-net prefill (gen_gdn_chunk.py arch rdna3): spans of 64+ tokens run g_gdn_chunk (RDNA3 f16 WMMA, f32 "
            "state), the sequential g_gdn_recurrence the shorter ones (decode, verify); its gfx12 twin is g_gdn_chunk_rdna4 with hybrid.gdn.chunk, "
            "else the sequential kernel (gfx12 numerics unchanged). 128 x 128 heads only.")
-CHOICE("hybrid.gdn.chunk11_group", "bool", False, "GDN_CHUNK11_GROUP", rows=ROWS_PREFILL, kernels=["g_gdn_chunk*", "g_gdn_recurrence*"],
+CHOICE("hybrid.gdn.chunk11_group", "bool", False, "GDN_CHUNK11_GROUP", devices=["rdna3"], rows=ROWS_PREFILL, kernels=["g_gdn_chunk*", "g_gdn_recurrence*"],
        from_pr="minicpmv47-opt",
        doc="With hybrid.gdn.chunk11 on a two-form model (decode g_gdn_recurrence + 8 x 4 g_gdn_recurrence_pf): the chunk kernel runs in group mode "
            "(launched beside the decode kernel for spans of 64+ tokens) instead of in g_gdn_recurrence_pf's place, so chunk11_fuse / _gate / _cn / "
