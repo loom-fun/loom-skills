@@ -2232,6 +2232,7 @@ def attend_launches(layer, q="%q", gate="%gate", o="%o", t="%t", info="%info", t
     output rows of O. LAYER: the KV plane pair index the dense kernels use (K plane = 2 LAYER). TILES_KERNEL: the
     program's dual-target symbol of qsa_attend_tiles / qsa_attend_tiles_rdna4 (gen_llm's template pair)."""
     sig = "[buffer](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)"
+    n = layer.lstrip("%")
     return "\n".join([
         f"{ind}kernel.launch @qsa_attend_split[%qsa_counts]({t}, %context, %pool, {layer}, %qsa_counts, %qsa_lists, %qsa_sel, {q}, "
         f"{info}, %origins, %arena, %pacc, %pml) : {sig}",
@@ -2239,11 +2240,17 @@ def attend_launches(layer, q="%q", gate="%gate", o="%o", t="%t", info="%info", t
         f"[buffer](index, buffer, buffer, buffer, buffer, buffer, buffer)",
         f"{ind}kernel.launch @qsa_attend_whole[%qsa_counts]({t}, %context, %pool, {layer}, %qsa_counts, %qsa_lists, %qsa_sel, {q}, "
         f"{info}, %origins, %arena, {gate}, {o}) : {sig}",
-        f"{ind}kernel.launch @qsa_union[%qsa_counts]({t}, %context, %qsa_counts, %qsa_tiles, {info}, %qsa_sel, %qsa_scores, "
+        # tiles: whole 16-token tiles, so only a pass of 16+ tokens has any (the WMMA kernel's launch assumes it: a drafter's
+        # one-token pass, whose %t is a constant, would fail its target check)
+        f"{ind}%qsa_tc16_{n} = index.constant 16 : index",
+        f"{ind}%qsa_tl_{n} = index.cmp uge, {t}, %qsa_tc16_{n} : index",
+        f"{ind}scf.if %qsa_tl_{n} {{",
+        f"{ind}  kernel.launch @qsa_union[%qsa_counts]({t}, %context, %qsa_counts, %qsa_tiles, {info}, %qsa_sel, %qsa_scores, "
         f"%qsa_ulist) : [buffer](index, index, buffer, buffer, buffer, buffer, buffer, buffer)",
-        f"{ind}kernel.launch {tiles_kernel}[{t}]({t}, {layer}, %qsa_nosliding, %context, %pool, {q}, {gate}, {info}, %qsa_tiles, "
+        f"{ind}  kernel.launch {tiles_kernel}[{t}]({t}, {layer}, %qsa_nosliding, %context, %pool, {q}, {gate}, {info}, %qsa_tiles, "
         f"%qsa_ulist, %origins, %arena, {o}) : [index](index, index, i32, index, index, buffer, buffer, buffer, buffer, buffer, "
         f"buffer, buffer, buffer)",
+        f"{ind}}}",
     ])
 
 
