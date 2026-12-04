@@ -40,6 +40,18 @@ for (oph, opw, sph, spw, ns) in [(8, 12, 12, 8, 3), (4, 8, 0, 0, 0)]:
         y = c.out((T, E))
         c.launch(nm, [tn], [tn] + geo(c, oph, opw, sph, spw, ns) + [c.lit(img_w), c.arr(pix.reshape(-1)), wa, c.arr(b), y])
         c.expect(y, ref, 1e-3, 1e-3); cases.append(c)
+    # im2col (K 588 -> 640, zero padded; rows >= T zero with scales 0) and the padded f16 weight
+    KP = 3 * P * P; KPP = -(-KP // 64) * 64; Tp = -(-T // 64) * 64 + 64
+    nm = add(G.mcv_im2col(P, KPP)); c = V.Case(f"t_{nm}_{ns}", d)
+    x16 = c.out((Tp, KPP), "f16"); scs = c.out((Tp, 2))
+    c.launch(nm, [c.lit(Tp)], [c.lit(Tp), c.lit(T)] + geo(c, oph, opw, sph, spw, ns) + [c.lit(img_w), c.arr(pix.reshape(-1)), x16, scs])
+    rx = np.zeros((Tp, KPP), np.float32); rx[:T, :KP] = patches; rs = np.zeros((Tp, 2), np.float32); rs[:T] = 1
+    e16 = c.arr(rx.astype(np.float16)); c.lines.append(f"  check.expect.equal actual({x16[0]}) expected({e16[0]}) : {x16[1]}")
+    c.expect(scs, rs, 0, 0); cases.append(c)
+    nm = add(G.mcv_pad_weight(E, KP, KPP)); c = V.Case(f"t_{nm}_{ns}", d); wp = c.out((E, KPP), "f16")
+    c.launch(nm, [c.lit(E)], [c.lit(E), c.arr(w), wp])
+    rw = np.zeros((E, KPP), np.float32); rw[:, :KP] = w.reshape(E, KP)
+    e16 = c.arr(rw.astype(np.float16)); c.lines.append(f"  check.expect.equal actual({wp[0]}) expected({e16[0]}) : {wp[1]}"); cases.append(c)
     # bucketed positions
     tab = rng.standard_normal((4900, E)).astype(np.float32); y0 = rng.standard_normal((T, E)).astype(np.float32)
     nm = add(G.mcv_pos(E))

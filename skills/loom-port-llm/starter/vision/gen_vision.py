@@ -2464,6 +2464,66 @@ def mcv_attention_wmma(D, NH, S, scale, KB=32):
         src = src.replace(a, b)
     return name, src
 
+def mcv_im2col(P, KP):
+    """patch_im2col on the stacked tiles in mcv order, K = 3 P^2 zero-padded to KP (a multiple of 64: the WMMA GEMM's K
+    step; MiniCPM-V's 588 -> 640). Launch (rows, tokens, tile geometry, img_w, pix, x16, scales)."""
+    K = 3 * P * P
+    old, src = patch_im2col(P, "raster")
+    name = f"v_mcv_im2col_{P}_{KP}"
+    src = _mcv_geo_abi(src, name, old)
+    for a, b in ((f"x{K}xf16>", f"x{KP}xf16>"),
+                 ("  %tc = index.min %r, %tlast : index\n  %t = index.assume %tc [lt(%tc, %tokens)] : index",   # %tc: the order's
+                  "  %t_c = index.min %r, %tlast : index\n  %t = index.assume %t_c [lt(%t_c, %tokens)] : index"),
+                 ('''  scf.for %i = [%lane to %cK step %c256] {
+    %bi = index.assume %i [lt(%i, %cK)] : index
+    %v = scf.if %live -> (f32) {''', f'''  %cKP = index.constant {KP} : index
+  scf.for %i = [%lane to %cKP step %c256] {{
+    %bi = index.assume %i [lt(%i, %cKP)] : index
+    %inside = index.cmp ult, %bi, %cK : index
+    %use = scalar.andi %live, %inside : i1
+    %v = scf.if %use -> (f32) {{''')):
+        assert src.count(a) >= 1, a
+        src = src.replace(a, b)
+    return name, src
+
+def mcv_pad_weight(E, K, KP):
+    """wp[e, k] = f16(w[e, k]) for k < K, else 0: the f32 patch weight [E, K] as the f16 [E, KP] GEMM weight (one launch
+    per encode; 1152 x 640 values)."""
+    name = f"v_mcv_padw_{E}_{K}_{KP}"
+    return name, T('''kernel.def export("$NAME") @$NAME(%rows: index) {
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+} launch(%rows_arg: index, %w: buffer, %wp: buffer) {
+  %rows = index.assume %rows_arg [range(%rows_arg, 1, $E)] : index
+  %e_id = kernel.workgroup.id<x> : index
+  %e = index.assume %e_id [lt(%e_id, %rows)] : index
+  %lid = kernel.workitem.id<x> : index
+  %lane = index.assume %lid [range(%lid, 0, 255)] : index
+  %zero = index.constant 0 : offset
+  %c256 = index.constant 256 : index
+  %cK = index.constant $K : index
+  %cKP = index.constant $KP : index
+  %zf = scalar.constant 0.0 : f32
+  %wv = buffer.view %w[%zero] : buffer -> view<$Ex$Kxf32>
+  %pv = buffer.view %wp[%zero] : buffer -> view<$Ex$KPxf16>
+  scf.for %k = [%lane to %cKP step %c256] {
+    %bk = index.assume %k [lt(%k, %cKP)] : index
+    %inside = index.cmp ult, %bk, %cK : index
+    %v = scf.if %inside -> (f32) {
+      %kk = index.assume %bk [lt(%bk, %cK)] : index
+      %a = view.load %wv[%e, %kk] : view<$Ex$Kxf32> -> f32
+      scf.yield %a : f32
+    } else {
+      scf.yield %zf : f32
+    }
+    %h = scalar.fptrunc %v : f32 to f16
+    view.store %h, %pv[%e, %bk] : f16, view<$Ex$KPxf16>
+  }
+  kernel.return
+}
+''', NAME=name, E=E, K=K, KP=KP)
+
 def mcv_mean4_add(E):
     """y[r] += 0.25 * (((x[4r] + x[4r+1]) + x[4r+2]) + x[4r+3]) (the ViT merger's mean residual; x [4 rows, E] per y row)."""
     name = f"v_mcv_mean4_add_{E}"

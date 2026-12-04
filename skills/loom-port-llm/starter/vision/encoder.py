@@ -185,7 +185,14 @@ def build(c):
     hf3d = c.get("patch_layout") == "hf3d"   # the checkpoint's conv3d weight [E, 3, 2, P, P]: both temporal taps in one tensor
     dual = hf3d or "v.patch_embd.weight.1" in c["tensors"]; bias = "v.patch_embd.bias" in c["tensors"]
     pfmt = fmt_of(c, "v.patch_embd.weight"); KP = 3 * P * P
-    if fam == MINICPM:
+    if fam == MINICPM and os.environ.get("VISION_PATCH_GEMM", "0") == "1" and pfmt == "f32" and E % 64 == 0:
+        # K = 3 P^2 (588) is no multiple of 64: im2col and a padded f16 copy of the f32 weight at KP = 640, then the WMMA GEMM
+        KPP = -(-KP // 64) * 64
+        pw = p.k(G.mcv_pad_weight(E, KP, KPP)); p.launch(pw, [S(str(E))], [S(str(E)), W("v.patch_embd.weight"), B("wp")])
+        ik = p.k(G.mcv_im2col(P, KPP)); p.launch(ik, [S("Tp")], [S("Tp"), S("T")] + MCV_GEO_S + [S("img_w"), B("pixf"), B("x16"), B("sc")])
+        gm = p.k(G.gemm("f16", KPP, E)); p.launch(gm, [S("Tp"), S(str(E))], [S("Tp"), S(str(KPP)), S(str(E)), B("x16"), B("sc"), B("wp"), B("h")])
+        ba = p.k(G.bias_act(E, "none")); p.launch(ba, [S("T")], [S("T"), B("h"), W("v.patch_embd.bias"), B("h")])
+    elif fam == MINICPM:
         pe = p.k(G.mcv_patch_embed(P, E, pfmt, bias))
         p.launch(pe, [S("T")], [S("T")] + MCV_GEO_S + [S("img_w"), B("pixf"), W("v.patch_embd.weight"), W("v.patch_embd.bias"), B("h")])
     elif not dual and KP % 64 == 0 and E % 64 == 0 and pfmt in ("f16", "bf16", "f32") and os.environ.get("VISION_PATCH_GEMM", "0") == "1":
@@ -288,10 +295,14 @@ def build(c):
 def buffers(c, T, M):
     """Element counts (f32 unless noted) per buffer for T tokens / M merged tokens (rows padded)."""
     Tp = -(-T // 256) * 256; Mp = -(-M // 64) * 64
-    return {n: (Tp if r == "Tp" else Mp) * w for n, (r, w, _) in buffer_exprs(c).items()}
+    return {n: rows_of(r, Tp, Mp) * w for n, (r, w, _) in buffer_exprs(c).items()}
+
+def rows_of(r, Tp, Mp):
+    """A buffer's rows: 'Tp' / 'Mp' (padded tokens / merged rows) or 'c1' (one fixed-size row)."""
+    return {"Tp": Tp, "Mp": Mp, "c1": 1}[r]
 
 def buffer_exprs(c):
-    """name -> (rows variable 'Tp' | 'Mp', width in elements, bytes per element) for the command program."""
+    """name -> (rows variable 'Tp' | 'Mp' | 'c1', width in elements, bytes per element) for the command program."""
     E, FF = c["E"], c["ffn"]
     mats = ["mm.0.weight", "mm.1.weight"] + [f"v.deepstack.{i}.fc1.weight" for i in c.get("deepstack", [])]
     hid = max([c["tensors"][n]["shape"][1] for n in mats if n in c["tensors"]] + [1])
@@ -304,6 +315,7 @@ def buffer_exprs(c):
         b["dso"] = ("Mp", c["out"], 4)
     if c["family"] == MINICPM:   # ds_ffn_up's [T/4, 4 FF] rows fill f, the merges read h / x as [T/4, 4E] / [T/16, 16E]
         b.update(m_in=("Mp", 4 * E, 4), m1=("Mp", 4 * E, 4), out=("Mp", c["out"], 4))
+        b["wp"] = ("c1", E * -(-3 * c["patch"] ** 2 // 64) * 64, 2)   # the padded f16 patch weight (vision.patch_gemm)
     if c["family"] == GRANITE:   # the kept feature layers and the QFormer keys (T rows), the QFormer query side (M rows)
         for l in sorted({l for l in c["feature_layers"] if l != c["layers"] - 1}):
             b[f"l{l}"] = ("Tp", E, 4)

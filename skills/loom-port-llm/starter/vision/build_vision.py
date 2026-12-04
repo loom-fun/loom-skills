@@ -180,7 +180,7 @@ def write_component(pkg, card, vcfg, vc, max_rows=None):
         tiles = 1 + max((w // vc["tile"]) * (h // vc["tile"]) for w, h in vc["pinpoints"]); side = vc["tile"] // vc["patch"]
         T = tiles * side * side; Tp = -(-T // 256) * 256; M = tiles * vc["out_side"] ** 2; Mp = -(-M // 64) * 64
         canvas = max(w * h for w, h in vc["pinpoints"]); widest = max(w for w, _ in vc["pinpoints"])
-        scratch = sum((Tp if r == "Tp" else Mp) * w * b for r, w, b in EN.buffer_exprs(vc).values()) \
+        scratch = sum(EN.rows_of(r, Tp, Mp) * w * b for r, w, b in EN.buffer_exprs(vc).values()) \
             + 4096 * widest * 3 + canvas * 3 + tiles * vc["tile"] ** 2 * 3 * 5 + vc["tile"] ** 2 * 3
     elif fam == EN.MINICPM:   # llava-uhd: rows and scratch from the largest plan (the size rule over source sizes)
         rows, T, wide, px = EN.minicpm_limits(vc)
@@ -189,7 +189,7 @@ def write_component(pkg, card, vcfg, vc, max_rows=None):
         open(os.path.join(prog, "vision_prepare.loom"), "w").write(
             GC.prepare_program(vc, g["ov"], vc["out_row"], max_rows, list(g["grid"]) + list(g["slice"])))
         Tp = -(-T // 256) * 256; Mp = -(-(T // 16) // 64) * 64
-        scratch = sum((Tp if r == "Tp" else Mp) * w * b for r, w, b in EN.buffer_exprs(vc).values()) + 4096 * wide * 3 + px * 3 * 5
+        scratch = sum(EN.rows_of(r, Tp, Mp) * w * b for r, w, b in EN.buffer_exprs(vc).values()) + 4096 * wide * 3 + px * 3 * 5
     else:
         F = PP.FAMILY[fam]; f = vc["patch"] * F["merge"]
         max_rows = max_rows or F["tokens"][1]
@@ -198,7 +198,7 @@ def write_component(pkg, card, vcfg, vc, max_rows=None):
         open(os.path.join(prog, "vision_prepare.loom"), "w").write(GC.prepare_program(vc, (side, side), vc["out_row"], max_rows))
         # scratch at the largest size (bytes), for the memory forecast
         T = max_rows * F["merge"] ** 2; Tp = -(-T // 256) * 256; Mp = -(-max_rows // 64) * 64
-        scratch = sum((Tp if r == "Tp" else Mp) * w * b for r, w, b in EN.buffer_exprs(vc).values()) + 4096 * (f * max_rows ** 0.5 + 64) * 3 * 2
+        scratch = sum(EN.rows_of(r, Tp, Mp) * w * b for r, w, b in EN.buffer_exprs(vc).values()) + 4096 * (f * max_rows ** 0.5 + 64) * 3 * 2
     open(os.path.join(prog, "vision_stages.loom"), "w").write(GC.stages_library(vc))
     open(os.path.join(prog, "vision_control.loom"), "w").write(GC.control_program(vc, vc["out_row"], max_rows, int(scratch)))
     if vcfg.get("source") == "safetensors":   # the tower's tensors are in the checkpoint files the package already links (no projector file)
