@@ -25,4 +25,4 @@ needs its own no-regression A/B before republishing.
 ## Serving settings
 - Strix Halo (default preset): prefill_capacity 2048 (round 2a: prefill 1k +13/+7 %, 16k +2/+3 %, 32k +4/+5 %, decode tie).
 - Radeon AI PRO R9700: prefill_capacity 4096 (migrated from the R9700 fit table); resolved per device by `resolve.py`, written into
-  the `<first>-r9700` preset of model.json by `make_info.py build --fit`.
+  the `<first>-gfx1201-32gb` preset of model.json by `make_info.py build --fit`.

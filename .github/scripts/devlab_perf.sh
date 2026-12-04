@@ -59,7 +59,7 @@
 #            Job (or experiment) "sdk": the SDK of the TOOLS (build.py, perf.py, install.log = the identity ingest reads): a package built here
 #            is built and stamped by it; without it the tools come from the job card's own pin. A card is always fetched with the SDK it pins.
 #            The single-server `ab` step hosts all its variants in one loom-serve, so it refuses variants whose SDKs differ.
-# Job "require_preset_r9700": true (r9700_jobs.py, a package with a fit-row r9700_execution): serving fails unless the card has its <first>-r9700 preset.
+# Job "require_preset_r9700": true (r9700_jobs.py, a package with a fit-row r9700_execution): serving fails unless the card has its <first>-gfx1201-32gb preset (or <first>-r9700, the name of cards published before the naming rule).
 #            serve_args: extra loom-serve flags; execution: model.json overrides (every preset); double: ablation (each kernel.launch in PROGRAM matching REGEX twice).
 #            {"name": "parked", "active_wait": false}: the card's programs served with the SDK's default completion wait
 #            (LOOM_ACTIVE_WAIT=0 in serve.sh) instead of the active wait every other variant gets.
@@ -169,7 +169,7 @@ RUNNER=$(q "print(j.get('runner') or e.get('runner') or 'strix')")
 # "env": {"NAME": "value"} on the experiment or a job: exported for every step (gates.sh switches; the job's wins)
 eval "$(q "import shlex; print('\n'.join(f'export {k}={shlex.quote(str(v))}' for k, v in {**(e.get('env') or {}), **(j.get('env') or {})}.items()))")"
 # a runner other than strix is a device with its own memory pool (the registry's device.json: skills/loom-kb, runner_device.py): RDEV is its
-# device key, RPOOL its memory_bytes, RSUF its preset suffix; the job's "memory_bytes_<runner>" / "require_preset_<runner>" are keyed by the runner
+# device key, RPOOL its memory_bytes, RSUF its preset suffixes (comma separated: the current one, then the names of cards published before the rule); the job's "memory_bytes_<runner>" / "require_preset_<runner>" are keyed by the runner
 RDEV=""; RPOOL=0; RSUF=-
 if [ "$RUNNER" != strix ]; then
   read -r RDEV RPOOL RSUF < <(python3 -I "$here/.github/scripts/runner_device.py" "$RUNNER") || { echo "unknown runner $RUNNER"; exit 1; }
@@ -283,11 +283,11 @@ fetch_card() {   # fetch_card REF -> sets CARD_DIR, CARD_BASE, CARD_REV: the car
       { echo "evict ${old%/} (free $(df -Ph "$WORK" | awk 'NR == 2 {print $4}'))"; rm -rf "${old%/}"; }
     done
     df -Ph "$WORK" | awk 'NR == 2 {print "free before fetch: " $4}'
-    # a card with several presets (the R9700's `<first>-r9700`) needs one named: install the first (the default), then add the others' blocks
+    # a card with several presets (the R9700's `<first>-gfx1201-32gb`) needs one named: install the first (the default), then add the others' blocks
     # to the installed model.json (same variant and programs, so they only name other execution settings): both can then be served
     curl -fsSL --retry 3 "$bs/model.json" -o "$out/model_card.json" || { echo "FAIL: no model.json in $r"; exit 1; }
-    # a device preset with its own program set (model.json "programs", e.g. chat-r9700 -> program/rdna4/) is the one fetched on its device
-    pf=$(python3 -c "import json,sys; p=json.load(open(sys.argv[1]))['presets']; f=next(iter(p)); d=f+sys.argv[2]; print('--preset=' + (d if d in p and p[d].get('programs') != p[f].get('programs') else f) if len(p) > 1 else '')" "$out/model_card.json" "$RSUF")
+    # a device preset with its own program set (model.json "programs", e.g. chat-gfx1201-32gb -> program/rdna4/) is the one fetched on its device
+    pf=$(python3 -c "import json,sys; sys.path.insert(0, sys.argv[3] + '/skills/loom-kb'); import registry; p=json.load(open(sys.argv[1]))['presets']; f=next(iter(p)); d=(registry.device_preset(p, sys.argv[2]) if sys.argv[2] else None) or f; print('--preset=' + (d if p[d].get('programs') != p[f].get('programs') else f) if len(p) > 1 else '')" "$out/model_card.json" "$RDEV" "$here")
     # LOCAL_HF_CACHE=1 (a dev machine, not a runner): the weights come from (and stay shared with) the user's own HF cache,
     # never a second download or copy of a multi-GB GGUF
     # On a runner the download cache and the card live on one filesystem: `auto` hardlinks the weights into the card (one copy on
@@ -541,8 +541,8 @@ EOF
     "$here/skills/loom-benchmark/scripts/card" "$pkg" > "$out/programs_sha256_$v.txt" 2>/dev/null   # the aggregate hash of THIS variant's programs (a built variant's: make_info.py --fetched-programs)
 done
 
-pkg_preset() {   # pkg_preset MODEL_JSON -> the preset this runner serves ("" for a card with one preset): the R9700's <first><suffix> when it has one, else the first
-  "$T" -c "import json,sys; p=list(json.load(open(sys.argv[1]))['presets']); r=p[0] + sys.argv[3]; print((r if sys.argv[2] and r in p else p[0]) if len(p) > 1 else '')" "$1" "$RDEV" "$RSUF"
+pkg_preset() {   # pkg_preset MODEL_JSON -> the preset this runner serves ("" for a card with one preset): the device's own (registry.device_preset) when it has one, else the first
+  "$T" -c "import json,sys; sys.path.insert(0, sys.argv[3] + '/skills/loom-kb'); import registry; p=list(json.load(open(sys.argv[1]))['presets']); print(((registry.device_preset(p, sys.argv[2]) if sys.argv[2] else None) or p[0]) if len(p) > 1 else '')" "$1" "$RDEV" "$here"
 }
 check_registration() {
   local variant=$1 log=$out/serve_$1.out
@@ -565,11 +565,11 @@ serve_alone() { # serve_alone VARIANT
   "$B/llamacpp_server.sh" --stop "$LLAMA_PORT" >/dev/null 2>&1; VLLM_STATE=$D/vllm-state "$B/vllm_server.sh" --stop "$LLAMA_PORT" >/dev/null 2>&1
   local aw sa rp vmem; aw=$(qv "$1" "print(0 if v.get('active_wait') is False else 1)")
   sa=$(qv "$1" "print(' '.join(v.get('serve_args') or []))")   # "serve_args": extra loom-serve flags
-  # a package with a `<first preset>-r9700` preset (build.py --prefill-r9700) serves it on the R9700, as the card's R9700 Quick start does
-  rp=""; [ -n "$RDEV" ] && rp=$("$T" -c "import json,sys; p=list(json.load(open(sys.argv[1]))['presets']); print(p[0] + sys.argv[2] if p[0] + sys.argv[2] in p else '')" "$D/$1/pkg/model.json" "$RSUF")
+  # a package with the R9700's preset (`<first preset>-gfx1201-32gb`, or `-r9700` on a card published before the naming rule; build.py --prefill-r9700) serves it on the R9700, as the card's R9700 Quick start does
+  rp=""; [ -n "$RDEV" ] && rp=$("$T" -c "import json,sys; sys.path.insert(0, sys.argv[3] + '/skills/loom-kb'); import registry; print(registry.device_preset(list(json.load(open(sys.argv[1]))['presets']), sys.argv[2]) or '')" "$D/$1/pkg/model.json" "$RDEV" "$here")
   # (the job's "require_preset_r9700" covers the job's own card; a variant of another card, e.g. the old package of an A/B, has no R9700 preset unless it sets the key itself)
   if [ -z "$rp" ] && [ -n "$RDEV" ] && [ "$(qv "$1" "print(v['require_preset_$RUNNER'] if 'require_preset_$RUNNER' in v else (j.get('require_preset_$RUNNER') or '') if 'card' not in v else '')")" = True ]; then
-    echo "FAIL: the card has no <first>$RSUF preset (its fit row has ${RUNNER}_execution): publish the package with it first"; return 1; fi
+    echo "FAIL: the card has no <first>${RSUF//,/ or <first>} preset (its fit row has ${RUNNER}_execution): publish the package with it first"; return 1; fi
   # Multi-preset cards also require a name on runners without a dedicated preset.
   [ -z "$rp" ] && rp=$(pkg_preset "$D/$1/pkg/model.json")
   if [ -n "$rp" ] && [[ "$sa" != *--preset=* ]]; then sa="--preset=$rp $sa"; fi

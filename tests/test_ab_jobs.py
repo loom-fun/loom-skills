@@ -138,7 +138,7 @@ class SdkAb(unittest.TestCase):
         for old, new in (("fun", "staging"), ("funnd", "stagingnd")):
             self.assertEqual(v[new]["execution"], v[old]["execution"])
             self.assertEqual(v[new]["cap_pool"], v[old]["cap_pool"])
-            self.assertIs(v[new]["require_preset_r9700"], False)   # a rebuilt package carries no <first>-r9700 preset
+            self.assertIs(v[new]["require_preset_r9700"], False)   # a rebuilt package carries no device preset
             self.assertEqual(v[new]["build_args"][-2:], ["--memory-gib", "4096"])   # built as build_fleet.py builds the published package
             self.assertNotIn("context", v[new])   # the served context is an execution override, never a build flag
 

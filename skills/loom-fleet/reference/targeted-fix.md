@@ -40,7 +40,7 @@ a family instead, put a `when`/`match` on the family node with the shape keys `h
 
 Serving settings of one device's preset are `exec.*` choices, not generator knobs: `exec.prefill_capacity`, `exec.context_capacity`,
 `exec.pool_capacity`, `exec.rows`, `exec.draft_depth`, `exec.context_cap` (a measured limit on the served context). They change no program,
-so a build never sees them; `make_info.py build --fit` writes them into the device's `<first>-r9700` preset and `fit.py` sizes the package at
+so a build never sees them; `make_info.py build --fit` writes them into the device's preset (`<first>-gfx1201-32gb` on the R9700) and `fit.py` sizes the package at
 them. Set them where measured, device-scoped:
 
 ```json

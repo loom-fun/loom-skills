@@ -46,7 +46,7 @@ An A/A run (a package against itself, e.g. old = staging@REV, new = staging at m
   --pool_backing=fixed (devlab_perf.sh serve_alone; the single-server `ab` step stays elastic with the old card's --memory_bytes); an old-card baseline
   that must reproduce an elastic-era measurement sets "elastic": true on that variant.
 --device with a memory pool (radeon-r9700): the device's runner, both variants served as the NEW card's Quick start for it serves it
-  (device_jobs.py, r9700_jobs.py): the fit row (--fit, default the device's fit table, device.json "fit_table") gives the <first>-r9700 preset (job "require_preset_r9700"), the served context of a
+  (device_jobs.py, r9700_jobs.py): the fit row (--fit, default the device's fit table, device.json "fit_table") gives the <first>-gfx1201-32gb preset (job "require_preset_r9700"; a card published with <first>-r9700 is served from that), the served context of a
   reduced-context model and the llama.cpp ROCm KV size; the old package, which may carry no such preset, is served with the same
   execution settings (variant "execution" + "cap_pool" = what the fixed pool backing can hold); --pool_backing=fixed and the memory clamp are
   devlab_perf.sh's. A model whose weights do not fit gets no job.

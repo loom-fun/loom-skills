@@ -440,7 +440,7 @@ def main(argv=None):
     ap.add_argument("--prompts", type=int, default=6)
     ap.add_argument("--port", type=int, default=8181)
     ap.add_argument("--memory-bytes", type=int, help="memory budget for both logits probes (requires the memory-aware embed probe)")
-    ap.add_argument("--preset", default="", help="the preset to open (required by a card with several: Strix = the first, the R9700 = <first>-r9700)")
+    ap.add_argument("--preset", default="", help="the preset to open (required by a card with several: Strix = the first, the R9700 = <first>-gfx1201-32gb, or <first>-r9700 on a card published before that name)")
     return run(ap.parse_args(argv))
 
 

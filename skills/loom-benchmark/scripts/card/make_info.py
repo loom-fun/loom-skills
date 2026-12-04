@@ -35,7 +35,7 @@ byte-identical files.
 
       fleet/devices/<device>.json (loom-device-results/1; README there): a GPU with no DevLab runner (the gfx1201 16 GB class, gfx1150) is on the
       card where its file says this package's model fits: its devices entry gets serve_args, served_context (max_context below the
-      native one), the evidence of the entry (a "machine" source) and, when the file asks, shares_section_with; its preset (chat-16gb) is
+      native one), the evidence of the entry (a "machine" source) and, when the file asks, shares_section_with; its preset (chat-gfx1201-16gb) is
       written into model.json. --device-results DIR (none: ignore the files; default $LOOM_DEVICE_RESULTS, else fleet/devices).
   make_info.py devices [DIR]: validate the device results files and summarize them.
 
@@ -270,7 +270,7 @@ def fit_settings(verdict_path, repo, gpu="radeon-r9700"):   # gpu: any device wi
 
 
 def write_gpu_preset(pkg_dir, model, verdict_path, repo, ctx, gpu="radeon-r9700"):
-    """Add the `<first>-r9700` preset to the package's model.json from the scope rules' exec.* settings for the device (card_lib.fit_rows
+    """Add the GPU's preset (gpu_preset_name: `<first>-gfx1201-32gb` on the R9700; a package that has `<first>-r9700` keeps that name) to the package's model.json from the scope rules' exec.* settings for the device (card_lib.fit_rows
     puts them on the fit row as "r9700_execution"; model nodes: skills/loom-kb/model/<slug>) (idempotent: the same
     settings give the same file); returns the execution the preset sets, or None when the row has no block (model.json is
     then left as it is, whatever presets a build gave it). The default preset, programs, weights and lock are untouched."""
@@ -299,7 +299,7 @@ def device_native_context(feats):
 
 
 def write_device_preset(pkg_dir, gpu, doc, entry):
-    """Add the GPU's `<first><suffix>` preset (chat-16gb) to the package's model.json from its fleet/devices entry: a copy of the preset of
+    """Add the GPU's preset (gpu_preset_name: chat-gfx1201-16gb; a package that has chat-16gb keeps that name) to the package's model.json from its fleet/devices entry: a copy of the preset of
     the device whose programs it serves (doc["same_programs_as"]: the R9700's, when the package has one), with the entry's `execution` over
     it and context_capacity = the entry's max_context. Written when the file asks for it for every model (preset.always), or the entry has
     execution overrides or admits less context than the base preset serves; otherwise the GPU reuses the default preset. Returns the preset
@@ -308,7 +308,7 @@ def write_device_preset(pkg_dir, gpu, doc, entry):
     model = load_json(path)
     first = next(iter(model["presets"]))
     other = doc.get("same_programs_as")
-    base = f"{first}{GPUS[other].get('preset_suffix', '')}" if other in GPUS else None
+    base = registry.device_preset(model["presets"], other) if other in GPUS else None
     base_ex = (model["presets"].get(base) or model["presets"][first])["execution"]
     ex = dict(entry.get("execution") or {})
     if entry.get("max_context"):

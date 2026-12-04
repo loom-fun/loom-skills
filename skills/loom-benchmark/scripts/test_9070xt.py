@@ -11,7 +11,7 @@ context_capacity a 9070 XT preset would carry.
 
 usage: test_9070xt.py PKG [--loom-root ~/loom] [--memory-bytes 15000000000] [--state-slab-bytes 4mib|none] [--prefill-capacity N] [--port 8080] -o rx9070xt.json
        test_9070xt.py --untested REASON -o rx9070xt.json        (a package whose weights do not fit 16 GB: {tested: false})
-PKG: a fetched package (loom-fetch MODEL.json --materialize=share --output=PKG, the default preset; not the -r9700 preset, whose
+PKG: a fetched package (loom-fetch MODEL.json --materialize=share --output=PKG, the default preset; not the R9700's preset (`<first>-gfx1201-32gb`), whose
 fixed pool is sized for 32 GB). Run with the tools venv's python ($LOOM_ROOT/.tools/bin/python: requests, tokenizers).
 
 --prefill-capacity N: serve through a deployment document that sets the text definition's prefill_capacity (a serving setting, the package

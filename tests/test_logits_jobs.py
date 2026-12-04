@@ -80,19 +80,20 @@ class LogitsJobs(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "bash script")
     def test_pkg_preset_names_the_preset_a_gpu_serves(self):
-        """A card with several presets must be opened with one named (embed_probe, `gufo serve --loom-preset`): Strix its first, the R9700 `<first>-r9700`."""
+        """A card with several presets must be opened with one named (embed_probe, `gufo serve --loom-preset`): Strix its first, the R9700 `<first>-gfx1201-32gb` (`<first>-r9700` on a card published before the naming rule)."""
         import re, tempfile
         sh = open(os.path.join(SCRIPTS, "devlab_perf.sh")).read()
         fn = re.search(r"^pkg_preset\(\) \{.*?^\}$", sh, re.M | re.S).group(0)
         with tempfile.TemporaryDirectory() as d:
-            for name, presets in (("two", ["chat", "chat-r9700"]), ("one", ["chat"]), ("first_only", ["chat", "other"])):
+            for name, presets in (("two", ["chat", "chat-r9700"]), ("two_new", ["chat", "chat-gfx1201-32gb"]), ("one", ["chat"]), ("first_only", ["chat", "other"])):
                 json.dump({"presets": {p: {} for p in presets}}, open(os.path.join(d, name + ".json"), "w"))
 
             def run(model, rdev):
-                r = subprocess.run(["bash", "-c", f'T={sys.executable}; RDEV="{rdev}"; RSUF=-r9700; {fn}\npkg_preset {os.path.join(d, model)}.json'],
+                r = subprocess.run(["bash", "-c", f'T={sys.executable}; here={ROOT}; RDEV="{rdev}"; {fn}\npkg_preset {os.path.join(d, model)}.json'],
                                    capture_output=True, text=True)
                 return r.stdout.strip()
             self.assertEqual((run("two", ""), run("two", "radeon-r9700")), ("chat", "chat-r9700"))
+            self.assertEqual((run("two_new", ""), run("two_new", "radeon-r9700")), ("chat", "chat-gfx1201-32gb"))
             self.assertEqual((run("one", ""), run("one", "radeon-r9700")), ("", ""))
             self.assertEqual(run("first_only", "radeon-r9700"), "chat")
         self.assertIn('--preset "$(pkg_preset', sh)

@@ -395,14 +395,23 @@ mkdir -p "$tmp/r9700_staging"; cp -r "$R/pkg/." "$tmp/r9700_staging/"
 py "$C/make_info.py" build "$tmp/r9700_staging" --repo loom-fun/unsloth-Qwen3-0.6B-loom --org loom-fun-staging "${R3[@]}" --memory-bytes 17000000000 \
   --gpus strix-halo,radeon-r9700 --fit "$R/fit_reduced.json" --evidence "$tmp/r_gates.json" "$tmp/r_perf_sub.json" "$tmp/r_vk_sub.json" \
   "$R/evidence/roofline_reduced.json" -o "$tmp/r9700_staging/info.json" 2>/dev/null
-# the same staging card, its package with a second preset for the R9700 (build.py --prefill-r9700: larger prefill chunk, same programs):
-# the R9700 Quick start fetches that preset, the Strix Halo one the default
+# the same staging card as it was published before device presets were named `<first>-<gfx>-<memory>` (build.py --prefill-r9700: larger prefill
+# chunk, same programs): its package carries `chat-r9700`, which the R9700 Quick start still fetches, the Strix Halo one the default; the
+# card is regenerated from its own info.json (--from-info) and must read that name, not add the current one
 rm -rf "$tmp/r9700_preset"; cp -r "$tmp/r9700_staging" "$tmp/r9700_preset"
 py -c "import json, sys; m = json.load(open(sys.argv[1])); p = m['presets']; f = next(iter(p))
+p.pop(f + '-gfx1201-32gb', None)
 p[f + '-r9700'] = json.loads(json.dumps(p[f])); p[f + '-r9700']['execution']['prefill_capacity'] = 4096
 json.dump(m, open(sys.argv[1], 'w'), indent=1)" "$tmp/r9700_preset/model.json"
+py "$C/make_info.py" build "$tmp/r9700_preset" --from-info "$tmp/r9700_staging/info.json" "${R3[@]}" -o "$tmp/r9700_preset/info.json" 2>/dev/null
+py -c "import sys; sys.path.insert(0, sys.argv[1]); import card_lib as c
+m = c.load_json(sys.argv[2] + '/model.json'); i = c.load_json(sys.argv[2] + '/info.json')
+assert list(m['presets']) == ['chat', 'chat-r9700'], list(m['presets'])
+assert i['devices']['radeon-r9700']['quick_start']['preset'] == 'chat-r9700' and i['devices']['strix-halo']['quick_start']['preset'] == 'chat'" "$C" "$tmp/r9700_preset" \
+  && echo "OK   r9700 preset: a card published with chat-r9700 regenerated with --from-info keeps that preset and records it in its Quick start" \
+  || { echo "FAIL r9700 preset: the published preset name was not kept"; bad=1; }
 # a package that needs other serving settings on the R9700 (fit row "r9700_execution"): make_info.py build --fit writes the
-# `<first>-r9700` preset into its model.json (default preset, programs and lock untouched), served context included; the card's R9700
+# `<first>-gfx1201-32gb` preset into its model.json (default preset, programs and lock untouched), served context included; the card's R9700
 # Quick start fetches it and says what it sets
 mkdir -p "$tmp/r9700_exec"; cp -r "$R/pkg/." "$tmp/r9700_exec/"
 py "$C/make_info.py" build "$tmp/r9700_exec" --repo loom-fun/unsloth-Qwen3-0.6B-loom --org loom-fun-staging "${R3[@]}" --memory-bytes 17000000000 \
@@ -411,14 +420,14 @@ py "$C/make_info.py" build "$tmp/r9700_exec" --repo loom-fun/unsloth-Qwen3-0.6B-
 py -c "import json, sys; sys.path.insert(0, sys.argv[1]); import card_lib as c
 d = sys.argv[2]; m = c.load_json(d + '/model.json'); old = c.load_json(sys.argv[3] + '/model.json')
 assert c.validate(c.load_json(d + '/info.json')) == []
-assert list(m['presets']) == ['chat', 'chat-r9700'], list(m['presets'])
+assert list(m['presets']) == ['chat', 'chat-gfx1201-32gb'], list(m['presets'])
 assert m['presets']['chat'] == old['presets']['chat'], 'the default preset (Strix Halo) changed'
 assert {k: v for k, v in m.items() if k != 'presets'} == {k: v for k, v in old.items() if k != 'presets'}
-ex = m['presets']['chat-r9700']['execution']
+ex = m['presets']['chat-gfx1201-32gb']['execution']
 assert ex['prefill_capacity'] == 2048 and ex['rows'] == 2 and ex['context_capacity'] == ex['pool_capacity'] == 20480, ex
 assert {k: v for k, v in ex.items() if k not in ('prefill_capacity', 'rows', 'context_capacity', 'pool_capacity')} == {k: v for k, v in old['presets']['chat']['execution'].items() if k not in ('prefill_capacity', 'rows', 'context_capacity', 'pool_capacity')}
 assert c.with_gpu_preset(m, ex) == m   # idempotent" "$C" "$tmp/r9700_exec" "$R/pkg" \
-  && echo "OK   r9700 preset: the fit row's r9700_execution adds the chat-r9700 preset (Strix preset and programs untouched), served context included" \
+  && echo "OK   r9700 preset: the fit row's r9700_execution adds the chat-gfx1201-32gb preset (Strix preset and programs untouched), served context included" \
   || { echo "FAIL r9700 preset: the fit-row preset is wrong"; bad=1; }
 # a row without the block whose native context fits leaves model.json as it is (a reduced served context gets a preset: fixed backing)
 mkdir -p "$tmp/r9700_noexec"; cp -r "$R/pkg/." "$tmp/r9700_noexec/"
@@ -426,7 +435,7 @@ py "$C/make_info.py" build "$tmp/r9700_noexec" --repo loom-fun/unsloth-Qwen3-0.6
   --gpus strix-halo,radeon-r9700 --fit "$R/fit_native.json" -o "$tmp/r9700_noexec/info.json" 2>/dev/null
 cmp -s "$tmp/r9700_noexec/model.json" "$R/pkg/model.json" && echo "OK   r9700 preset: a fit row without r9700_execution at native context leaves model.json alone" || { echo "FAIL r9700 preset: model.json changed without a block"; bad=1; }
 # ---- four GPUs (fleet/devices data files, fixture): Strix Halo and the R9700 as in r9700_exec, the gfx1201 16 GB class (no DevLab runner; shares the
-# R9700's section; its preset chat-16gb is the R9700's with context_capacity = its max context) and gfx1150 (no DevLab runner, a named machine:
+# R9700's section; its preset chat-gfx1201-16gb is the R9700's with context_capacity = its max context) and gfx1150 (no DevLab runner, a named machine:
 # its own performance section, its preset only because its entry overrides prefill_capacity). The fixture's numbers are made up.
 DV=$here/devices
 MSRC=(--package "$R/pkg" --source-kind machine --device "$DV/machine.json" --hrx-loom "$R/evidence/hrx_loom.json" --gpu gfx1150)
@@ -450,20 +459,20 @@ py "$C/make_info.py" build "$tmp/gpus4" --repo loom-fun/unsloth-Qwen3-0.6B-loom 
 py -c "import json, sys; sys.path.insert(0, sys.argv[1]); import card_lib as c
 d = sys.argv[2]; m = c.load_json(d + '/model.json'); old = c.load_json(sys.argv[3] + '/model.json'); i = c.load_json(d + '/info.json')
 assert c.validate(i) == [], c.validate(i)
-assert list(m['presets']) == ['chat', 'chat-r9700', 'chat-gfx1150', 'chat-16gb'], list(m['presets'])
+assert list(m['presets']) == ['chat', 'chat-gfx1201-32gb', 'chat-gfx1150', 'chat-gfx1201-16gb'], list(m['presets'])
 assert m['presets']['chat'] == old['presets']['chat'] and {k: v for k, v in m.items() if k != 'presets'} == {k: v for k, v in old.items() if k != 'presets'}
-x, g, r = (m['presets'][n]['execution'] for n in ('chat-16gb', 'chat-gfx1150', 'chat-r9700'))
+x, g, r = (m['presets'][n]['execution'] for n in ('chat-gfx1201-16gb', 'chat-gfx1150', 'chat-gfx1201-32gb'))
 assert x == dict(r, context_capacity=18432, pool_capacity=18432), (x, r)   # the R9700 preset, context_capacity = the 16 GB class's max context (a v0.1 pool_capacity follows it)
 assert g == dict(old['presets']['chat']['execution'], prefill_capacity=512, context_capacity=16384, pool_capacity=16384), g
 assert sorted(i['devices']) == sorted(['strix-halo', 'radeon-r9700', 'gfx1201-16gb', 'gfx1150']), list(i['devices'])
 dv = i['devices']
-qs = dv['gfx1201-16gb'].pop('quick_start'); assert qs['preset'] == 'chat-16gb' and qs['args'] == dv['gfx1201-16gb']['serve_args'], qs
+qs = dv['gfx1201-16gb'].pop('quick_start'); assert qs['preset'] == 'chat-gfx1201-16gb' and qs['args'] == dv['gfx1201-16gb']['serve_args'], qs
 assert dv['gfx1201-16gb'] == {'state': 'not_measured', 'serve_args': ['--memory_bytes=15000000000', '--state_slab_bytes=4mib', '--weight_slab_bytes=64mib', '--parameter_mode=preload'], 'memory_bytes': 15000000000,
                                  'served_context': 18432, 'shares_section_with': 'radeon-r9700'}, dv['gfx1201-16gb']
 assert dv['gfx1150']['served_context'] == 16384 and dv['gfx1150']['serve_args'] == [] and c.has_results(dv['gfx1150']) and dv['gfx1150']['gates']
 assert {s['kind'] for s in i['sources'].values() if s['device'] and 'gfx1150' in (s['device'].get('gpu') or '')} == {'machine'}
 assert all(c.serves(i, g) for g in dv)
-assert c.with_device_preset(m, 'gfx1201-16gb', {'context_capacity': 18432}, 'chat-r9700') == m   # idempotent" "$C" "$tmp/gpus4" "$R/pkg" \
+assert c.with_device_preset(m, 'gfx1201-16gb', {'context_capacity': 18432}, 'chat-gfx1201-32gb') == m   # idempotent" "$C" "$tmp/gpus4" "$R/pkg" \
   && echo "OK   gpus4: build adds the gfx1201 16 GB class and gfx1150 entries, their presets (R9700-based, default untouched) and the machine evidence" \
   || { echo "FAIL gpus4: four-GPU info.json or presets are wrong"; bad=1; }
 # a hrx-loom 0.2.0 PyPI pin (llm_config.json "sdk": {"hrx_loom": "0.2.0", "source": "pypi"}): every GPU's block installs `hrx-loom[hf]==0.2.0` from PyPI (no
@@ -473,7 +482,7 @@ py -c "import json, sys; p = sys.argv[1] + '/llm_config.json'; c = json.load(ope
 py "$C/render_card.py" "$tmp/gpus4_pypi" 2>/dev/null
 py -c "import sys; r = open(sys.argv[1] + '/README.md').read()
 assert r.count('pipx install \"hrx-loom[hf]==0.2.0\"') == 4 and r.count('<details>') == 4 == r.count('</details>'), r
-assert 'pre-release' not in r and 'releases/download' not in r and 'loom-fetch huggingface:loom-fun-staging/unsloth-Qwen3-0.6B-loom:chat-16gb --materialize=copy' in r
+assert 'pre-release' not in r and 'releases/download' not in r and 'loom-fetch huggingface:loom-fun-staging/unsloth-Qwen3-0.6B-loom:chat-gfx1201-16gb --materialize=copy' in r
 assert \"loom-serve --model=Qwen3-0.6B '--device=amdgpu://?completion_spin_ns=4294967295' --memory_bytes=15000000000 --state_slab_bytes=4mib\" in r and '/model.json' not in r.split('## Performance')[0].split('loom-serve')[1]" "$tmp/gpus4_pypi" \
   && echo "OK   gpus4: a PyPI 0.2.0 pin installs hrx-loom[hf]==0.2.0 in every GPU's block, no pre-release note" \
   || { echo "FAIL gpus4: PyPI 0.2.0 Quick start"; bad=1; }
@@ -482,6 +491,59 @@ mkdir -p "$tmp/gpus4b"; cp -r "$tmp/gpus4/." "$tmp/gpus4b/"
 py "$C/make_info.py" build "$tmp/gpus4b" --from-info "$tmp/gpus4/info.json" --generator-commit $GEN --device-results "$tmp/dev4" --report generated -o "$tmp/gpus4b/info.json" 2>/dev/null
 cmp -s "$tmp/gpus4/info.json" "$tmp/gpus4b/info.json" && echo "OK   gpus4: --from-info with the same device files regenerates the same info.json" \
   || { echo "FAIL gpus4: --from-info changed info.json"; diff "$tmp/gpus4/info.json" "$tmp/gpus4b/info.json" | head; bad=1; }
+# the same card as it was published before the naming rule (chat-r9700, chat-16gb: model.json's presets and the Quick starts that fetch them), rebuilt
+# from its own info.json with the same fit table and device files: the old names are kept, nothing is added under the current ones, the data is the same
+mkdir -p "$tmp/gpus4_old"; cp -r "$tmp/gpus4/." "$tmp/gpus4_old/"
+py -c "import json, sys; sys.path.insert(0, sys.argv[1]); import card_lib as c
+p = sys.argv[2] + '/model.json'; m = c.load_json(p); new = {'chat-gfx1201-32gb': 'chat-r9700', 'chat-gfx1201-16gb': 'chat-16gb'}
+m['presets'] = {new.get(k, k): v for k, v in m['presets'].items()}
+json.dump(m, open(p, 'w'), indent=1)
+i = c.load_json(sys.argv[2] + '/info.json')
+for d in i['devices'].values():
+    q = d.get('quick_start')
+    if q and q['preset'] in new:
+        q['preset'] = new[q['preset']]
+c.write_json(sys.argv[2] + '/info.json', i)" "$C" "$tmp/gpus4_old"
+py "$C/make_info.py" build "$tmp/gpus4_old" --from-info "$tmp/gpus4_old/info.json" --generator-commit $GEN --device-results "$tmp/dev4" --gpus strix-halo,radeon-r9700 \
+  --fit "$R/fit_preset.json" --report generated -o "$tmp/gpus4_old/info_regen.json" 2>/dev/null
+py "$C/render_card.py" "$tmp/gpus4_old" -o "$tmp/gpus4_old/README_old.md" 2>/dev/null
+py -c "import sys; sys.path.insert(0, sys.argv[1]); import card_lib as c
+d = sys.argv[2]; m, new = c.load_json(d + '/model.json'), c.load_json(sys.argv[3] + '/model.json')
+i = c.load_json(d + '/info_regen.json'); j = c.load_json(d + '/info.json')
+assert c.validate(i) == [], c.validate(i)
+assert list(m['presets']) == ['chat', 'chat-r9700', 'chat-gfx1150', 'chat-16gb'], list(m['presets'])
+assert {k: v for k, v in m['presets'].items()} == {a: new['presets'][b] for a, b in zip(m['presets'], new['presets'])}, 'a preset changed under its old name'
+assert {g: x['quick_start']['preset'] for g, x in i['devices'].items()} == {'strix-halo': 'chat', 'radeon-r9700': 'chat-r9700', 'gfx1201-16gb': 'chat-16gb', 'gfx1150': 'chat-gfx1150'}
+assert i == j, 'regenerating the published card changed its info.json'
+r = open(d + '/README_old.md').read()
+assert '--preset=chat-r9700 ' in r and '--preset=chat-16gb ' in r and '--preset=chat-gfx1150 ' in r and 'chat-gfx1201' not in r
+assert c.gpu_preset_name(m, 'radeon-r9700') == 'chat-r9700' and c.gpu_preset_name(m, 'gfx1201-16gb') == 'chat-16gb'
+assert c.with_gpu_preset(m, c.gpu_preset_execution({'r9700_execution': {'prefill_capacity': 2048}}, 20480))['presets'].keys() == m['presets'].keys()" "$C" "$tmp/gpus4_old" "$tmp/gpus4" \
+  && echo "OK   gpus4_old: a card published with chat-r9700 and chat-16gb is rebuilt with --from-info under those names, same data, no preset added" \
+  || { echo "FAIL gpus4_old: the old preset names were not kept"; bad=1; }
+# a card whose package names every preset after its device, Strix Halo's too (chat-gfx1151 first, as the owner's convention reads), rebuilt with --from-info:
+# every device keeps its preset, none is added, only Strix Halo's Quick start differs from the card above (it fetches chat-gfx1151, not chat)
+mkdir -p "$tmp/gpus4_named"; cp -r "$tmp/gpus4/." "$tmp/gpus4_named/"
+py -c "import json, sys; sys.path.insert(0, sys.argv[1]); import card_lib as c
+p = sys.argv[2] + '/model.json'; m = c.load_json(p)
+m['presets'] = {('chat-gfx1151' if k == 'chat' else k): v for k, v in m['presets'].items()}
+json.dump(m, open(p, 'w'), indent=1)" "$C" "$tmp/gpus4_named"
+py "$C/make_info.py" build "$tmp/gpus4_named" --from-info "$tmp/gpus4/info.json" --generator-commit $GEN --device-results "$tmp/dev4" --gpus strix-halo,radeon-r9700 \
+  --fit "$R/fit_preset.json" --report generated -o "$tmp/gpus4_named/info.json" 2>/dev/null
+py "$C/render_card.py" "$tmp/gpus4_named" 2>/dev/null
+py -c "import sys; sys.path.insert(0, sys.argv[1]); import card_lib as c
+d = sys.argv[2]; m = c.load_json(d + '/model.json'); i = c.load_json(d + '/info.json'); j = c.load_json(sys.argv[3] + '/info.json')
+assert c.validate(i) == [], c.validate(i)
+assert list(m['presets']) == ['chat-gfx1151', 'chat-gfx1201-32gb', 'chat-gfx1150', 'chat-gfx1201-16gb'], list(m['presets'])
+assert {g: x['quick_start']['preset'] for g, x in i['devices'].items()} == {'strix-halo': 'chat-gfx1151', 'radeon-r9700': 'chat-gfx1201-32gb', 'gfx1201-16gb': 'chat-gfx1201-16gb', 'gfx1150': 'chat-gfx1150'}
+for g in i['devices']:
+    i['devices'][g].get('quick_start', {}).pop('preset', None); j['devices'][g].get('quick_start', {}).pop('preset', None)
+assert i['devices'] == j['devices']
+r = open(d + '/README.md').read()
+assert all('--preset=' + n + ' ' in r for n in ('chat-gfx1151', 'chat-gfx1201-32gb', 'chat-gfx1201-16gb', 'chat-gfx1150')) and '--preset=chat ' not in r
+assert m['presets']['chat-gfx1201-16gb']['execution'] == c.load_json(sys.argv[3] + '/model.json')['presets']['chat-gfx1201-16gb']['execution']" "$C" "$tmp/gpus4_named" "$tmp/gpus4" \
+  && echo "OK   gpus4_named: a card with every preset named after its device (chat-gfx1151 first) is read per device, rebuilt with the same presets" \
+  || { echo "FAIL gpus4_named: a package named after every device is not read per device"; bad=1; }
 for n in r9700_two r9700_none r9700_staging r9700_preset r9700_exec gpus4; do
   py -c "import sys; sys.path.insert(0, sys.argv[1]); import card_lib as c
 assert c.validate(c.load_json(sys.argv[2])) == [], c.validate(c.load_json(sys.argv[2]))" "$C" "$tmp/$n/info.json" \
@@ -568,7 +630,7 @@ done
 py -c "import json, sys; sys.path.insert(0, sys.argv[1]); import card_lib as c
 m = c.load_json(sys.argv[2] + '/model.json'); ex = {k: v for k, v in m['presets']['chat']['execution'].items() if k != 'pool_capacity'}
 m['presets']['chat']['execution'] = ex
-alt = c.with_gpu_preset(m, c.gpu_preset_execution({'r9700_execution': {'prefill_capacity': 2048}}, 20480))['presets']['chat-r9700']['execution']
+alt = c.with_gpu_preset(m, c.gpu_preset_execution({'r9700_execution': {'prefill_capacity': 2048}}, 20480))['presets']['chat-gfx1201-32gb']['execution']
 assert alt['context_capacity'] == 20480 and 'pool_capacity' not in alt, alt
 assert c.EXEC_KEYS == ('prefill_capacity', 'context_capacity', 'rows', 'draft_depth', 'cache_target_bytes')" "$C" "$R/pkg" \
   && echo "OK   r9700 preset: no pool_capacity on SDK 0.2" || { echo "FAIL r9700 preset: pool_capacity written"; bad=1; }

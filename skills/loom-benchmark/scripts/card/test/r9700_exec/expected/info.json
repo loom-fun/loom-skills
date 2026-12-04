@@ -305,7 +305,7 @@
      "--parameter_mode=preload"
     ],
     "device": "amdgpu://?completion_spin_ns=4294967295",
-    "preset": "chat-r9700"
+    "preset": "chat-gfx1201-32gb"
    },
    "roofline": {
     "checkpoint": "Qwen3-0.6B-Q4_K_M.gguf",

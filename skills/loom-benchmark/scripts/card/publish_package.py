@@ -213,7 +213,7 @@ def check_xsj_configuration(out, info, programs):
             sys.exit(f"{out}/model.json: {gpu} XSJ publication requires a named device preset")
         name = card_lib.gpu_preset_name(model, gpu)
         base_gpu = doc.get("same_programs_as")
-        base = f"{next(iter(model['presets']))}{card_lib.GPUS[base_gpu].get('preset_suffix', '')}" if base_gpu in card_lib.GPUS else None
+        base = card_lib.registry.device_preset(model["presets"], base_gpu) if base_gpu in card_lib.GPUS else None
         execution = {"context_capacity": entry["max_context"], **(entry.get("execution") or {})}
         expected = card_lib.with_device_preset(model, gpu, execution, base)["presets"][name]
         if model["presets"].get(name) != expected:
@@ -263,8 +263,8 @@ def check_card_text(out, repo=None):
 
 def card_model(a, api):
     """["model.json"] when a card-only upload must carry it: the local model.json differs from the repo's only in the R9700
-    preset (`<first>-r9700`, written by make_info.py build --fit from the fit row's r9700_execution: a serving setting of the
-    card, not a program or weight change); [] when they are the same. Anything else differing is refused (a stale or other build)."""
+    preset (`<first>-gfx1201-32gb`, or `<first>-r9700` on a card published with it; written by make_info.py build --fit from the fit
+    row's r9700_execution: a serving setting of the card, not a program or weight change); [] when they are the same. Anything else differing is refused (a stale or other build)."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import card_lib
     from huggingface_hub import hf_hub_download

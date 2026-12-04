@@ -41,6 +41,20 @@ A preset added to a published card later must never break a published command: h
 card fetched without a preset ("select explicitly"). A card or doc that prints a fetch line without the preset is a bug
 (`tests/test_fetch_preset.py` fails on it).
 
+**Device preset names** (owner rule). A device's preset is named `<base>-<gfx>[-<memory>]`: `chat-gfx1151` (Strix Halo, unified memory: no
+memory part), `chat-gfx1201-32gb` (Radeon AI PRO R9700), `chat-gfx1201-16gb` (RX 9070 XT, RX 9070), `chat-gfx1150`, `chat-gfx1152`,
+`chat-gfx1100-24gb`; `<base>` is the preset name before the device part (`chat`, `chat-q8`, `image`, ...). The gfx id and the memory class
+come from the device's `device.json` (`registry.preset_suffix`). The tooling reads a package named that way for every device, Strix Halo
+included, whichever preset comes first (`registry.base_preset`). What it writes is unchanged: the first preset that `build.py` makes (`chat`)
+is the default and is what Strix Halo is served with, and only another device gets a preset of its own, when its serving settings differ. No
+`chat-gfx1151` copy of the default is written: it would go stale when a rebuild changes the default.
+
+An existing preset keeps its name. Cards published before the rule carry `chat-r9700` and `chat-16gb` (`legacy_preset_suffixes` of
+their devices). `registry.device_preset` finds a device's preset under the current name, then a legacy one; the Quick start,
+`make_info.py build` (`--fit`, device files, `--from-info`), `publish_package.py --card-only` and `devlab_perf.sh` all use it, so a
+published card is regenerated, measured and republished under its own names, and only a preset that is not in the package yet gets
+the current name. Renaming a published preset changes `model.json` and every fetch line printed for it: do it as its own change.
+
 **The nightly entry matches the card exactly**: `memory_bytes`, the llama.cpp build and `features` (why: the nightly
 gates serve with the entry's values, so a mismatch gates a different configuration than the card claims).
 `org_status` prints a `CHECK:` for a missing or differing entry. A republish that changes any of them updates the

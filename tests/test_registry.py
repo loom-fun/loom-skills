@@ -79,16 +79,16 @@ class DeviceRegistry(unittest.TestCase):
         self.assertEqual({k: v for k, v in g["strix-halo"].items() if k != "detect"},
                          {"name": 'AMD Ryzen AI Max+ 395 "Strix Halo"', "short": "Strix Halo", "arch": "gfx1151", "memory": None,
                           "roofline": "strix-halo", "memory_bytes": None, "runner": "Strix Halo", "tag": "strix-halo",
-                          "serve_args": ["--pool_backing=fixed"],
+                          "preset_suffix": "-gfx1151", "serve_args": ["--pool_backing=fixed"],
                           "preload_max_weight_bytes": 40_000_000_000})   # Strix Halo is served like the R9700 (hrx-loom 0.2.0's elastic backing costs its prefill)
         self.assertEqual({k: v for k, v in g["radeon-r9700"].items() if k not in ("detect", "preset_suffix")},
                          {"name": "AMD Radeon AI PRO R9700", "short": "Radeon AI PRO R9700", "arch": "gfx1201", "memory": "32 GB",
                           "roofline": "radeon-r9700s", "memory_bytes": 34_000_000_000, "runner": "R9700", "tag": "radeon-r9700",
                           "serve_args": ["--pool_backing=fixed"], "preload_max_weight_bytes": None})
-        self.assertEqual(g["radeon-r9700"]["preset_suffix"], "-r9700")
-        self.assertEqual(card_lib.gpu_preset_name(["chat"]), "chat-r9700")
-        self.assertEqual(card_lib.gpu_preset({"presets": ["chat", "chat-r9700"], "preset": "chat"}, "radeon-r9700"), "chat-r9700")
-        self.assertEqual(card_lib.gpu_preset({"presets": ["chat", "chat-r9700"], "preset": "chat"}, "strix-halo"), "chat")
+        self.assertEqual(g["radeon-r9700"]["preset_suffix"], "-gfx1201-32gb")
+        self.assertEqual(card_lib.gpu_preset_name(["chat"]), "chat-gfx1201-32gb")
+        self.assertEqual(card_lib.gpu_preset({"presets": ["chat", "chat-gfx1201-32gb"], "preset": "chat"}, "radeon-r9700"), "chat-gfx1201-32gb")
+        self.assertEqual(card_lib.gpu_preset({"presets": ["chat", "chat-gfx1201-32gb"], "preset": "chat"}, "strix-halo"), "chat")
         for text, want in (("AMD Strix Halo (DevLab Dispatch runner X)", "strix-halo"), ("AMD Radeon AI PRO R9700S (gfx1201)", "radeon-r9700"),
                            ("gfx1151", "strix-halo"), ("Radeon 860M gfx1152", "gfx1152"), ("nothing", None)):
             self.assertEqual(card_lib.gpu_of({"cpu": text}) if hasattr(card_lib, "gpu_of") else registry.detect(text), want)
@@ -144,7 +144,7 @@ class DeviceRegistry(unittest.TestCase):
         self.assertEqual((r["base"], r["twins"], r["suffix"]), ("rdna3", ["rdna4"], "_rdna4"))
         self.assertEqual(r["header"], "target.decl @device\namdgpu.target<gfx11-generic> @rdna3\namdgpu.target<gfx12-generic> @rdna4\n\n")
         self.assertEqual((dual_target.BASE, dual_target.TWIN, dual_target.SUFFIX, dual_target.HEADER, dual_target.R9700_PRESET_SUFFIX),
-                         (r["base"], r["twins"][0], r["suffix"], r["header"], "-r9700"))
+                         (r["base"], r["twins"][0], r["suffix"], r["header"], "-gfx1201-32gb"))
 
     def test_dual_target_fallback_equals_registry(self):
         """A kit copied outside the skills tree (no loom-kb next to it) uses built-in rows: they must equal the registry's."""
@@ -152,7 +152,7 @@ class DeviceRegistry(unittest.TestCase):
         out = subprocess.run([sys.executable, "-I", "-c", f"import sys; sys.path.insert(0, {str(STARTER)!r}); {code}"],
                              capture_output=True, text=True, env={**os.environ, "LOOM_SKILLS": "/nonexistent"}, check=True).stdout
         r = registry.dual_target()
-        self.assertEqual(out.strip(), repr((r["base"], r["twins"][0], r["suffix"], r["header"], "-r9700")))
+        self.assertEqual(out.strip(), repr((r["base"], r["twins"][0], r["suffix"], r["header"], "-gfx1201-32gb")))
 
 
 class QuantRegistry(unittest.TestCase):

@@ -18,8 +18,8 @@ One data file and one KB device node per memory class of the same die, not per p
 
 | class | device id | VRAM (as the driver reports it) | products | preset | serve flags |
 |---|---|---|---|---|---|
-| 32 GB | `radeon-r9700` | >= 30 GiB | Radeon AI PRO R9700 | `chat-r9700` | `--pool_backing=fixed` + preload |
-| 16 GB | `gfx1201-16gb` | 14 to 30 GiB | RX 9070 XT, RX 9070 | `chat-16gb` | `--memory_bytes=15000000000 --state_slab_bytes=4mib --weight_slab_bytes=64mib` + preload |
+| 32 GB | `radeon-r9700` | >= 30 GiB | Radeon AI PRO R9700 | `chat-gfx1201-32gb` | `--pool_backing=fixed` + preload |
+| 16 GB | `gfx1201-16gb` | 14 to 30 GiB | RX 9070 XT, RX 9070 | `chat-gfx1201-16gb` | `--memory_bytes=15000000000 --state_slab_bytes=4mib --weight_slab_bytes=64mib` + preload |
 | below 14 GiB | not supported yet | | | | a 12 GB class can be added later from the `build.py` fit plus one measurement |
 
 **Selection rule** (for Lemonade, Weaver and the site): arch `gfx1201` and VRAM >= 30 GiB -> the 32 GB class; 14 GiB <= VRAM < 30 GiB ->
@@ -32,11 +32,11 @@ the 16 GB class; below that -> not supported yet. The same rule is in `skills/lo
 | key | what |
 |---|---|
 | `schema` | `loom-device-results/1` |
-| `device` | the GPU id (`gfx1201-16gb`, `gfx1150`, `gfx1152`): a `skills/loom-kb/device/<family>/<id>/device.json` row (name, arch, memory, roofline, `preset_suffix`) |
+| `device` | the GPU id (`gfx1201-16gb`, `gfx1150`, `gfx1152`): a `skills/loom-kb/device/<family>/<id>/device.json` row (name, arch, memory, roofline; the preset name `<first>-<gfx>[-<N>gb]` comes from `gfx` and `memory`) |
 | `gpu` | the board as the session found it, for readers of the file |
 | `same_programs_as` | optional: a GPU whose programs and preset this one serves (the gfx1201 16 GB class: `radeon-r9700`); its preset is derived from that GPU's preset when the package has one |
 | `share_section_with` | optional: `radeon-r9700` makes the card print ONE performance section headed `Radeon AI PRO R9700 / gfx1201 16 GB` (the R9700's table; this GPU adds no evidence, the validator refuses it). Absent/null: this GPU has its own section and its own `evidence` |
-| `preset` | `{"always": true}`: every fitting model gets the GPU's preset (`chat-16gb`: the base preset with `context_capacity` = `max_context`). Absent/false: only a model whose entry has `execution` overrides or admits less context than the base preset serves; every other model reuses the default preset (gfx1150 normally does) |
+| `preset` | `{"always": true}`: every fitting model gets the GPU's preset (`chat-gfx1201-16gb`: the base preset with `context_capacity` = `max_context`). Absent/false: only a model whose entry has `execution` overrides or admits less context than the base preset serves; every other model reuses the default preset (gfx1150 normally does) |
 | `sdk`, `tool`, `package`, `serve` | how the results were produced (informational) |
 | `provenance` | optional default source block (`kind: machine`, `device: {cpu, gpu, os}` naming the machine, `hrx_loom`) |
 | `models.<slug>` | one entry per fleet model, below |
@@ -58,7 +58,8 @@ the 16 GB class; below that -> not supported yet. The same rule is in `skills/lo
 
 - `fits: true`: the card gets a `devices.<gpu>` entry (`serve_args`, `memory_bytes` from `--memory_bytes=`, `served_context`, `shares_section_with`),
   the GPU's Quick start block, its tag (`gfx1201-16gb`, `gfx1150`) and, when the entry needs it, the preset `<first><suffix>` in `model.json`
-  (`chat-16gb`, `chat-gfx1150`). The default preset, the programs, weights and tokenizer are never touched.
+  (`chat-gfx1201-16gb`, `chat-gfx1150`). The default preset, the programs, weights and tokenizer are never touched. A package that already has the
+  GPU's preset under the name published before the rule (`chat-16gb`) keeps it: the preset is updated in place under that name.
 - Evidence present and no `share_section_with`: a full performance section, its methodology and correctness column for that GPU, provenance
   = the named machine (the card says it is not a DevLab runner). Without evidence the card says the package serves there and the performance
   is not measured yet.

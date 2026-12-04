@@ -4,7 +4,7 @@ RDNA 3.5 APU, 16 CUs, shared LPDDR5X (120 GB/s peak). Family `rdna3` (gfx11-gene
 
 - No DevLab runner: `runner.labels` is empty. Results come from a named local machine and live in `fleet/devices/gfx1150.json`
   (schema `fleet/devices/device_results.schema.json`, README there). A card shows this GPU only for a model whose entry there has data.
-- Preset: reuses the default preset; `<first>-gfx1150` (`preset_suffix`) is written only when the data needs other serving settings.
+- Preset: reuses the default preset; `<first>-gfx1150` (derived from `gfx`; no memory part: shared system memory) is written only when the data needs other serving settings.
 - Roofline: `roofline.py --device gfx1150`: 96 GB/s MEASURED (streaming copy, 80 % of the 120 GB/s LPDDR5X-7500 peak), 23.8 TFLOP/s spec.
 - `kb.py route --device gfx1150` (aliases `strix-point`, `890m`). Measured on one laptop: HP OmniBook Ultra 14 (Ryzen AI 9 HX 375,
   32 GB LPDDR5X-7500), Ubuntu, Linux 7.0, 2026-11-16; the published programs compile and run unchanged (no new kernels).

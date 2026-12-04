@@ -35,11 +35,11 @@ ap.add_argument("--prefill", type=int, default=None,
                 help="prefill chunk (prefill_capacity), 1024-4096; default cfg['prefill_capacity'], else 4096 for MoE "
                      "(fuller expert tiles: Flint 2k/8k/32k +22/+38/+28 %% vs 1024), else 2048 for Gemma4 shared-KV, else 1024")
 ap.add_argument("--prefill-r9700", type=int, default=None, metavar="N",
-                help="prefill chunk of a second preset, `<preset>-r9700`: execution identical except prefill_capacity N (default: "
+                help="prefill chunk of a second preset, `<preset>-gfx1201-32gb`: execution identical except prefill_capacity N (default: "
                      "cfg['prefill_capacity_r9700'], else none). The R9700 (gfx12, 64 CUs) fills its GEMM tiles at larger epochs than "
                      "Strix Halo: Qwen3-0.6B 4096 vs 1024 prefill +7/+13/+18/+20/+24 %% at 1k/2k/8k/16k/32k, Gemma-4-E2B +15/+8/+6/+5/+5, "
                      "Qwen3-1.7B -2/+1/+11/+12/+18, but Qwen3-14B -8/-5/+1/+2/+6 (hidden size <= 2048 benefits). The first preset stays "
-                     "the default (Strix Halo); the card's R9700 Quick start fetches `--preset=<preset>-r9700`. Same programs: only "
+                     "the default (Strix Halo); the card's R9700 Quick start fetches `--preset=<preset>-gfx1201-32gb`. Same programs: only "
                      "model.json differs")
 ap.add_argument("--slug", default=None, metavar="SLUG",
                 help="the package's slug (the name of its repo): matched by the knowledge base's model nodes, skills/loom-kb/model/<slug> "
