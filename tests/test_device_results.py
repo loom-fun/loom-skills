@@ -177,7 +177,9 @@ class Cards(unittest.TestCase):
         pkg, info, readme = self.build({"gfx1201-16gb": d}, sdk={"hrx_loom": "0.2.0", "source": "pypi"})
         qs = readme.split("## Quick start")[1].split("## Performance")[0]
         self.assertEqual(qs.count('pipx install "hrx-loom[hf]==0.2.0"'), 3)   # Strix Halo, R9700, gfx1201 16 GB
-        self.assertIn("Open your GPU and copy its commands.", qs)
+        self.assertIn("To run with `loom-serve` directly, open your GPU and copy its commands:", qs)
+        lem = qs.split("<details>")[0]   # chat card on a published SDK: Lemonade's one pull command comes first, not collapsed
+        self.assertIn(f"With [Lemonade](https://lemonade-server.ai/docs/guide/install/):\n\n```bash\nlemonade pull loom-fun-staging/{SLUG}\n```", lem)
         self.assertNotIn("pre-release", qs)
         self.assertNotIn("releases/download", qs)
         self.assertIn(f"loom-fetch huggingface:loom-fun-staging/{SLUG}:chat-16gb --materialize=copy --output=Qwen3-0.6B", qs)
@@ -187,6 +189,14 @@ class Cards(unittest.TestCase):
         for block in qs.split("<details>")[1:]:   # blank lines around fenced code inside <details>, so HF renders the blocks
             self.assertIn("</summary>\n\n```bash\n", block)
             self.assertIn("\n```\n\n", block)
+
+    def test_ci_pin_has_no_lemonade_block(self):   # Lemonade downloads published hrx-loom releases only
+        d = fixture("gfx1201-16gb")
+        d["share_section_with"] = None
+        _, _, readme = self.build({"gfx1201-16gb": d}, sdk={"hrx_loom": "0.2.0", "source": "ci", "artifact_id": "123", "hrx_system_sha": "0" * 40})
+        qs = readme.split("## Quick start")[1].split("## Performance")[0]
+        self.assertNotIn("lemonade pull", qs)
+        self.assertIn("Open your GPU and copy its commands.", qs)
 
     def test_sections(self):   # a GPU without a host section (or share_section_with absent) has its own section; the 4-GPU golden has the shared one
         shared = fixture("gfx1201-16gb")

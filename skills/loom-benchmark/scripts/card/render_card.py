@@ -37,6 +37,8 @@ UNKNOWN = "?"   # a feature that could not be determined: neither supported, nor
 SUP = "¹²³⁴⁵⁶⁷⁸⁹"
 ABOVE = "‡"   # a Loom value above its modeled ceiling
 STALE = "†"   # a Loom value measured on programs other than this repository's (card_lib.stale_metrics)
+LEMONADE_GPUS = ("strix-halo", "radeon-r9700", "gfx1201-16gb")   # the targets Lemonade's loom recipe maps a detected GPU to
+LEMONADE_INSTALL_URL = "https://lemonade-server.ai/docs/guide/install/"
 SHORT = {"decode": "decode", "decode_2k": "decode at 2k", "decode_32k": "decode at 32k", "streams4": "4 streams"}
 
 
@@ -933,13 +935,21 @@ def render(d):
         return ("On a stock host (8 MiB memlock) start loom-serve as `systemd-run --user --pty --same-dir -p SystemCallFilter=~io_uring_setup "
                 "-p SystemCallErrorNumber=ENOSYS loom-serve ...` (no root; IREE falls back to its POSIX proactor), or raise `ulimit -l`.")
     request = chat_request(load_package(d)["model"], feats) if kind == "chat" else []
+    L += ["## Quick start", ""]
+    # Lemonade's loom recipe serves chat bundles on a published SDK, on the GPUs it detects, with the quick_start info.json records for that GPU
+    lemonade = (kind == "chat" and not (pin and pin.get("source") == "ci")
+                and any(g in LEMONADE_GPUS and ((info["devices"].get(g) or {}).get("quick_start")) for g in serving))
+    if lemonade:
+        L += [f"With [Lemonade]({LEMONADE_INSTALL_URL}):", "", "```bash", f"lemonade pull {info['repo']}", "```", ""]
     if len(serving) == 1:
-        L += ["## Quick start", "", "```bash", *install, fetch_for(serving[0]), serve_command(info, facts, feats, serving[0], output, bare), "```", ""]
+        if lemonade:
+            L += ["To run with `loom-serve` directly:", ""]
+        L += ["```bash", *install, fetch_for(serving[0]), serve_command(info, facts, feats, serving[0], output, bare), "```", ""]
         L += quickstart_flag_notes(fetch_for(serving[0]), serve_command(info, facts, feats, serving[0], output, bare)) + [""]
         if stock_line(serving[0]):
             L += [stock_line(serving[0]), ""]
     else:   # one collapsed block per GPU, each self-contained: install, fetch with that GPU's preset, serve with that GPU's flags
-        L += ["## Quick start", "", "Open your GPU and copy its commands.", ""]
+        L += ["To run with `loom-serve` directly, open your GPU and copy its commands:" if lemonade else "Open your GPU and copy its commands.", ""]
         for g in serving:
             L += ["<details>", f"<summary>{html.escape(gpu_label(g), quote=False)}</summary>", "",
                   "```bash", *install, fetch_for(g), serve_command(info, facts, feats, g, output, bare), "```", ""]

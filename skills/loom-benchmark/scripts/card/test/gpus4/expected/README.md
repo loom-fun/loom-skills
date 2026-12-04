@@ -17,7 +17,13 @@ A [Loom](https://github.com/ROCm/hrx-system) package (`.loom` programs and a `mo
 
 ## Quick start
 
-Open your GPU and copy its commands.
+With [Lemonade](https://lemonade-server.ai/docs/guide/install/):
+
+```bash
+lemonade pull loom-fun-staging/unsloth-Qwen3-0.6B-loom
+```
+
+To run with `loom-serve` directly, open your GPU and copy its commands:
 
 <details>
 <summary>AMD Ryzen AI Max+ 395 "Strix Halo" (gfx1151)</summary>
