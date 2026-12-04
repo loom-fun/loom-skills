@@ -1004,6 +1004,12 @@ CHOICE("vision.r9700_set", "bool", False, "VISION_R9700_SET", kernels=["vision"]
            "tower in that set (program/r9700/vision_*, the projector in the chat-r9700 preset) instead of a text-only R9700 preset. "
            "Its memory must fit the device budget with drafting at the set's context. Qwen4-35B-A3B: on, with vision.r9700_max_tokens 1024 "
            "(DevLab R9700 run 47404774096: context 32768, drafting, elastic memory_bytes 33.8e9, 4 rows; every full gate passes, vision included).")
+CHOICE("context.kernel_max", "int", 262144, "KERNEL_CONTEXT", kernels=["attention_decode", "attention_prefill", "program"], rows=[],
+       from_pr="qwen4-1m-ctx",
+       doc="The generated kernels' position cap (formats.kernel_context): the context / position bounds of the attention, flash2, "
+           "QSA, RoPE-store and KV-offset kernels and of config @llm.context (formats.lift_context_cap; gen_qsa derives its "
+           "pooled-block bounds), and build.py's cap on --context. 262144 (the generators' text) keeps every program unchanged; "
+           "a model whose native context is above it sets it (a multiple of 16) with --context / --pool in its fleet entry.")
 CHOICE("vision.r9700_max_tokens", "int", 0, "VISION_R9700_MAX_TOKENS", kernels=["vision"], rows=[], from_pr="qwen4-35b-gen",
        doc="With vision.r9700_set: the R9700 program set's image token budget (0: the projector family's maximum, 4096 for "
            "qwen3vl_merger). A larger image is resized to the budget, as llama.cpp resizes at its own maximum, and the encoder "
