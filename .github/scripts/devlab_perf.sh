@@ -459,10 +459,10 @@ EOF2
     kit_for "$v" "" || exit 1
     vcard=$card; vrepo=$(qv "$v" "print(v.get('card') or '')")   # variant "card": ORG/REPO = that card's published programs (e.g. loom-fun's, next to the staging card's)
     if [ -n "$vrepo" ]; then fetch_card "$vrepo"; vcard=$CARD_DIR; echo "${vrepo%@*}@$CARD_REV" > "$out/card_revision_$v.txt"; fi
-    mkdir -p "$pkg"; cp -r "$vcard/program" "$vcard/model.json" "$vcard/tokenizer.json" "$vcard"/*.loom "$pkg/" 2>/dev/null
+    # every program set directory (program/, and a published card's older program_r9700/ layout)
+    mkdir -p "$pkg"; cp -r "$vcard"/program "$vcard"/program_* "$vcard/model.json" "$vcard/tokenizer.json" "$vcard"/*.loom "$pkg/" 2>/dev/null
     ln -sfn "$vcard/parameter" "$pkg/parameter"
-    # every other data file a program input names (model.json programs.*.inputs[].data: a path, or {path, origin} in a published
-    # card's model.json; e.g. a device program set's llm_config_r9700.json)
+    # every other data file a program input names (model.json programs.*.inputs[].data, e.g. a device program set's llm_config_r9700.json)
     "$T" -c "import json, os, shutil, sys; m = json.load(open(os.path.join(sys.argv[1], 'model.json'))); [shutil.copyfile(os.path.join(sys.argv[1], d), os.path.join(sys.argv[2], d)) for g in (m.get('programs') or {}).values() for i in g.get('inputs') or [] if isinstance(i, dict) for d in [x['path'] if isinstance(x, dict) else x for x in i.get('data') or []] if not os.path.exists(os.path.join(sys.argv[2], d)) and os.path.isfile(os.path.join(sys.argv[1], d))]" "$vcard" "$pkg" || exit 1
     "$T" - "$vcard" "$pkg" <<'EOF'
 import json, os, sys
