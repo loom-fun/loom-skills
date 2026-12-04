@@ -5,7 +5,7 @@
 here=$(cd "$(dirname "$0")" && pwd); T=${PY:-${LOOM_ROOT:-$HOME/loom}/.tools/bin/python}; bad=0
 export VENV=${VENV:-${LOOM_ROOT:-$HOME/loom}/.venv}
 cd "$here"
-for t in test_basic test_gemm test_embed test_attn test_resize_hdr test_geometry test_granite test_minicpmv; do
+for t in test_basic test_gemm test_embed test_attn test_resize_hdr test_geometry test_granite test_minicpmv test_fuse; do
   out=$("$T" "$t.py" 2>&1); echo "$out" | grep -E "^(PASS|FAIL|COMPILE)"; echo "$out" | grep -q -E "^(FAIL|COMPILE)" && bad=1
 done
 if [ -n "${1:-}" ]; then
