@@ -113,6 +113,8 @@ def phase_text(k, src, args, mode="wg", vdim="y", gmax=1, grid=None, lds_bytes=N
         t += f"    %M_live{k} = index.cmp ult, %M_v{k}, {g} : index\n    scf.if %M_live{k} {{\n"
         t += f"      %M_ldsoff{k} = index.constant 0 : offset\n" if allocs else ""
         t += _indent(body, 6) + "    }\n" + sp_end
+    if allocs and iters > 1:   # the next iteration rewrites the LDS slots this one reads last (write-after-read)
+        t += "    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n"
     t += "  }\n"
     return t
 
@@ -312,4 +314,162 @@ def megakernel(name, params, phases, nwg=128, lds_bytes=2048):
         t += phase_text(k, ph["src"], ph["args"], ph.get("mode", "wg"), ph.get("vdim", "y"), ph["gmax"], ph.get("grid"),
                         nwg=nwg, spf=ph.get("spf"))
     t += sink(accs)
+    return t + "  kernel.return\n}\n"
+
+
+# ======================================================================================================================
+# Dataflow kernels: one launch, ticketed workgroups, per-stage ready counters instead of grid barriers.
+#
+# Every workgroup takes a ticket (an atomic counter at kernel start, so tickets follow the order workgroups started in) and
+# runs the stage its ticket falls in. A stage waits only for counters of earlier stages, whose workgroups hold lower tickets
+# and so have already started: no co-residency is needed, any grid size works, and nothing waits at a full grid barrier.
+# Element-wise consumers run inside their producers' workgroups (prologue on data in LDS, or epilogue by the last
+# arriver of a tile), so their intermediates never leave the chip.
+# ======================================================================================================================
+def _ticket():
+    return ("  %F_tkb = index.constant 16 : offset\n  %F_tk = buffer.alloca<workgroup> align(16) %F_tkb : buffer\n"
+            "  %F_tkv = buffer.view %F_tk[%M_zero] : buffer -> view<4xi32>\n"
+            "  scf.if %M_l0 {\n"
+            f"    %F_t0 = view.atomic.rmw<addi> %M_one, %M_syncv[1] {{ordering = acq_rel, scope = device}} : i32, view<{SYNC}xi32> -> i32\n"
+            "    view.store %F_t0, %F_tkv[%M_c0] : i32, view<4xi32>\n  }\n"
+            "  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n"
+            "  %F_ti = view.load %F_tkv[%M_c0] : view<4xi32> -> i32\n"
+            "  %F_tir = index.cast %F_ti : i32 to index\n")
+
+
+def _done(tag, slot):
+    """This workgroup's stage results are visible: release fence, then lane 0 adds 1 to sync[slot]."""
+    return ("  buffer.fence scope(device) ordering(release)\n"
+            "  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n"
+            f"  scf.if %M_l0 {{\n    %F_d{tag} = view.atomic.rmw<addi> %M_one, %M_syncv[{slot}] {{ordering = acq_rel, scope = device}} : i32, view<{SYNC}xi32> -> i32\n  }}\n")
+
+
+def _await(tag, slot, count):
+    """Lane 0 spins until sync[slot] >= count, then the workgroup acquires."""
+    return (f"  %F_n{tag} = scalar.constant {count} : i32\n"
+            f"  scf.if %M_l0 {{\n"
+            f"    %F_w{tag} = scf.while(%F_c{tag} = %M_zi : i32) -> (i32) {{\n"
+            f"      %F_v{tag} = view.atomic.load %M_syncv[{slot}] {{ordering = acquire, scope = device}} : view<{SYNC}xi32> -> i32\n"
+            f"      %F_lt{tag} = scalar.cmpi slt, %F_v{tag}, %F_n{tag} : i32\n"
+            f"      scf.condition %F_lt{tag}, %F_v{tag} : i1, i32\n"
+            f"    }} do(%F_b{tag}: i32) {{\n      scf.yield %F_b{tag} : i32\n    }}\n  }}\n"
+            "  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n"
+            "  buffer.fence scope(device) ordering(acquire)\n")
+
+
+def _local_ticket(k, base, n):
+    """%F_in{k}: this workgroup's ticket is in the stage [base, base + n). Inside the stage, _local_index gives %F_lt{k}."""
+    return (f"  %F_lb{k} = index.constant {base} : index\n  %F_le{k} = index.constant {base + n} : index\n"
+            f"  %F_ge{k} = index.cmp uge, %F_tix, %F_lb{k} : index\n  %F_ul{k} = index.cmp ult, %F_tix, %F_le{k} : index\n"
+            f"  %F_in{k} = scalar.andi %F_ge{k}, %F_ul{k} : i1\n")
+
+
+def _local_index(k, n):
+    return (f"  %F_lr{k} = index.sub %F_tix, %F_lb{k} : index\n"
+            f"  %F_lt{k} = index.assume %F_lr{k} [range(%F_lr{k}, 0, {n - 1})] : index\n")
+
+
+def _stage(k, ph, n):
+    """A phase_text phase run by a stage of n tickets: the virtual workgroup base is the local ticket, not %M_wg."""
+    t = phase_text(k, ph["src"], ph["args"], ph.get("mode", "wg"), ph.get("vdim", "y"), ph["gmax"], ph.get("grid"), nwg=n)
+    assert f"scf.for %M_it{k} = [%M_c0 to %M_it{k}_n" in t
+    return t.replace(f"%M_w{k} = index.add %M_b{k}, %M_wg : index", f"%M_w{k} = index.add %M_b{k}, %F_lt{k} : index")
+
+
+def _lane_map(src, k, binds, token_expr, lane_expr, hi_expr=None):
+    """An element-wise one-workgroup-per-token kernel (gen_hc act / mix) with its token and lane ids replaced: token and
+    lane become per-lane values computed in the caller (%F_tok{k}, %F_ln{k}), and optionally the column loop runs once
+    (hi = first + 1). The body text (every arithmetic op) is unchanged."""
+    name, params, body = _split(src)
+    pre = ""
+    for p, ty in params:
+        a = binds[p[1:]]
+        if isinstance(a, tuple):
+            pre += f"  %p{k}_{p[1:]} = index.constant {a[1]} : index\n"
+    b = {p[1:]: v for p, v in [(p, binds[p[1:]]) for p, _ in params] if not isinstance(v, tuple)}
+    body = body.replace("kernel.workgroup.id<x> : index", "index.add %VTOK, %M_c0 : index")
+    body = re.sub(r"(%lane) = index\.assume %lane_id \[range\(%lane_id, 0, 255\)\] : index", r"\1 = index.add %lane_id, %M_c0 : index", body)
+    body = body.replace("kernel.workitem.id<x> : index", "index.add %VLANE, %M_c0 : index")
+    if hi_expr:
+        body = re.sub(r"%hi = index.constant \d+ : index", "%hi = index.add %first, %M_c1 : index", body)
+    body = _rename(body, k, b).replace(f"%p{k}_VTOK", token_expr).replace(f"%p{k}_VLANE", lane_expr).replace(f"%p{k}_M_", "%M_")
+    return pre + body
+
+
+def hc_flow(name, src, params, nwg_info, T=4, R=256, H=2048, HC=4, pf=False):
+    """Decode HC mixer (t <= T) as one dataflow launch, exact to the chain pp -> down -> act -> up -> mix:
+      stage 0 (16 tickets): pp, as the chain's 16 workgroups                              -> done sync[2]
+      stage 1 (R tickets): down rows, after sync[2] == 16                                  -> done sync[3]
+      stage 2 (HC * H/32 tickets, one per (32-column block, stream)), after sync[3] == R:
+        prologue: act for every token into LDS (hd, hdq never leave the workgroup);
+        body: the up rows s*H + 32b .. +31 from the LDS activations -> hm;
+        epilogue: the last of the block's HC workgroups (counter sync[128 + b]) runs mix for the block's 32 columns of every
+        token (h, hq), then adds 1 to sync[4].
+    src: kernel texts {pp, down, act, up, mix}; params: the launch's buffer names; nwg_info unused (grid = ticket count).
+    pf: a waiting workgroup first touches its own weight rows (down: one 8704-B row; up: the block's 32 rows, 8704 B), so they
+    are in L2 when its stage starts; the loads are folded into a never-taken store (sink)."""
+    NB = H // 32
+    n0, n1, n2 = 16, R, HC * NB
+    total = n0 + n1 + n2
+    t = head(name, params, total, 2048)
+    t += _ticket() + f"  %F_tix = index.assume %F_tir [range(%F_tir, 0, {total - 1})] : index\n"
+    t += (f"  %F_hdb = index.constant {T * R * 4} : offset\n  %F_hd = buffer.alloca<workgroup> align(16) %F_hdb : buffer\n"
+          f"  %F_hqb = index.constant {T * (R + R // 32 * 8)} : offset\n  %F_hdq = buffer.alloca<workgroup> align(16) %F_hqb : buffer\n")
+    tk = "%tokens_arg"
+    # stage 0: pp
+    t += _local_ticket(0, 0, n0) + "  scf.if %F_in0 {\n" + _indent(_local_index(0, n0), 4)
+    t += _indent(_stage(0, dict(src=src["pp"], vdim="x", gmax=16, grid=("tok", 4),
+                                args=dict(tokens_arg=tk, y="%y", pin="%pin", x="%x16", w="%norm", iw="%iw", hn="%hn", hq="%hnq",
+                                          pout="%pout")), n0), 4)
+    t += _indent(_done("s0", 2), 4) + "  }\n"
+    # stage 1: down
+    t += _local_ticket(1, n0, n1) + "  scf.if %F_in1 {\n" + _indent(_local_index(1, n1), 4)
+    accs = []
+    if pf:
+        tt, a = touch("F_pd", "%wd", 8704, 1, R, 1, "%F_lt1", ind="    ")
+        t += tt; accs.append(a)
+    t += _indent(_await("s1", 2, n0), 4)
+    t += _indent(_stage(1, dict(src=src["down"], gmax=R, args=dict(n_arg=("index", R), tokens_arg=tk, accumulate=("i32", 0),
+                                                                    x="%hnq", w="%wd", y="%hdr")), n1), 4)
+    t += _indent(_done("s1", 3), 4) + (sink1("F_sd", accs[0]) if pf else "") + "  }\n"
+    # stage 2: act prologue + up + last-arriver mix
+    t += _local_ticket(2, n0 + n1, n2) + "  scf.if %F_in2 {\n" + _indent(_local_index(2, n2), 4)
+    s2 = (f"  %F_cHC = index.constant {HC} : index\n  %F_s = index.rem %F_lt2, %F_cHC : index\n  %F_bk = index.div %F_lt2, %F_cHC : index\n"
+          f"  %F_us = index.constant {H // 16} : index\n  %F_ub0 = index.mul %F_s, %F_us : index\n  %F_c2 = index.constant 2 : index\n"
+          "  %F_ub1 = index.mul %F_bk, %F_c2 : index\n  %F_ubase = index.add %F_ub0, %F_ub1 : index\n")
+    if pf:
+        s2 += "  %F_pv8 = index.mul %F_ubase, %M_c8 : index\n"
+        tt, a = touch("F_pu", "%wu", 272, 2, HC * H // 2, 16, "%F_pv8", ind="  ")
+        s2 += tt; accs.append(a)
+    s2 += _await("s2", 3, n1)
+    s2 += (  # act: 64 lanes per token, all tokens at once
+           "  %F_c64 = index.constant 64 : index\n"
+           "  %F_atok = index.div %M_lane, %F_c64 : index\n  %F_aln = index.rem %M_lane, %F_c64 : index\n"
+           "  %F_alive = index.cmp ult, %F_atok, %M_tok : index\n  scf.if %F_alive {\n")
+    s2 += _indent(_lane_map(src["act"], 20, dict(tokens_arg="%M_tok", dr="%hdr", d="%F_hd", hq="%F_hdq"), "%F_atok", "%F_aln"), 4)
+    s2 += "  }\n  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n"
+    # up: ticket u -> stream s = u % HC, block b = u / HC; virtual workgroups (2 rows each) s*H/2 + 16b + 8it + slice
+    up = phase_text(21, src["up"], dict(n_arg=("index", HC * H), tokens_arg="%M_tok", accumulate=("i32", 0), x="%F_hdq", w="%wu", y="%hm"),
+                    "sub", "y", HC * H // 2, None, nwg=HC * H // 2 // 16)
+    assert "%M_b21 = index.mul %M_it21, %M_nwg : index" in up and "%M_w21 = index.add %M_b21, %M_wg : index" in up
+    up = up.replace("%M_b21 = index.mul %M_it21, %M_nwg : index", "%M_b21 = index.mul %M_it21, %M_c1 : index")
+    up = up.replace("%M_w21 = index.add %M_b21, %M_wg : index", "%M_w21 = index.add %M_b21, %F_ubase : index")
+    s2 += up
+    # last arriver of block b runs mix
+    s2 += ("  buffer.fence scope(device) ordering(release)\n  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n"
+           "  %F_c128 = index.constant 128 : index\n  %F_bslot = index.add %F_bk, %F_c128 : index\n"
+           "  scf.if %M_l0 {\n"
+           f"    %F_bo = view.atomic.rmw<addi> %M_one, %M_syncv[%F_bslot] {{ordering = acq_rel, scope = device}} : i32, view<{SYNC}xi32> -> i32\n"
+           "    view.store %F_bo, %F_tkv[%M_c1] : i32, view<4xi32>\n  }\n"
+           "  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n"
+           "  %F_bv = view.load %F_tkv[%M_c1] : view<4xi32> -> i32\n"
+           f"  %F_blast = scalar.constant {HC - 1} : i32\n  %F_isl = scalar.cmpi eq, %F_bv, %F_blast : i32\n"
+           "  scf.if %F_isl {\n    buffer.fence scope(device) ordering(acquire)\n"
+           # mix: lanes 0..8T-1, token = lane / 8, column lane = 8b + lane % 8 (one 32-column block, one pass)
+           "    %F_mtok = index.div %M_lane, %M_c8 : index\n    %F_ml8 = index.rem %M_lane, %M_c8 : index\n"
+           "    %F_mb8 = index.mul %F_bk, %M_c8 : index\n    %F_mln = index.add %F_mb8, %F_ml8 : index\n"
+           "    %F_mlive = index.cmp ult, %F_mtok, %M_tok : index\n    scf.if %F_mlive {\n")
+    s2 += _indent(_lane_map(src["mix"], 22, dict(tokens_arg=tk, m="%hm", hn="%hn", h="%h", hq="%hq"), "%F_mtok", "%F_mln", hi_expr=True), 6)
+    s2 += "    }\n" + _indent(_done("s2", 4), 4) + "  }\n" + (sink1("F_su", accs[-1], "  ") if pf else "")
+    t += _indent(s2, 4) + "  }\n"
     return t + "  kernel.return\n}\n"
