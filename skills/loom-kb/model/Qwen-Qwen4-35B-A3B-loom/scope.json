@@ -114,6 +114,15 @@
     "moe.prefill.ws128": true
    },
    "evidence": "qwen4-strix-moepf lane, local Strix Halo, perf.py seed 7, interleaved base/new/base/new vs the generated package at 08c16a2c: prefill 1k/2k/8k/16k/32k 2212/2405/2616/2449/2278 -> 2368/2553/2769/2584/2395 tok/s (+5..7 %), decode 71.6/76.3 -> 71.3/76.0 (noise). pf2k HAL profile, us/token: expert gate/up 62.3 -> 47.0, down Q6_K 27.2 -> 17.1, down Q4_K 22.5 -> 14.9 (experts total 112 -> 79). Kernels bit-identical to the 64-row f16 chain (old-vs-new A/B, atol 0). The R9700 program set (its own build) is not keyed and stays on the 64-row tiles."
+  },
+  {
+   "when": {},
+   "set": {
+    "moe.decode.dedup": "gu:q4_k,dn:q6_k,dn:q4_k",
+    "moe.decode.dedup_early": "gu",
+    "moe.decode.dedup_half": "q6_k"
+   },
+   "evidence": "qwen4-strix-expdec lane, local Strix Halo, vs the stack base: kernel A/B bitwise exact (t=4/16/40, two layers, negative control fails). HAL dec profile per call gate/up 129.4 -> 122.3 us, down Q6_K 147.8 -> 103.1, down Q4_K 68.1 -> 65.3 (routed experts 9.55 -> 8.31 ms per verify step); c4 profile 3106 -> 2669 us/token. perf.sh short C4=1 interleaved base/new x2: decode 72.88/70.30 -> 75.51/75.12 tok/s, decode_2k 79.62/75.80 -> 81.81/81.42, c4 145.4/139.8 -> 147.8/146.5. Q8_0 MTP expert kernels stay off (1-row draft: 86 -> 96 us with dedup); dedup_early only for gate/up (down loses); dedup_half only for Q6_K down (Q4_K down 65 -> 69 us). R9700 programs take the same kernels (not per-target), unmeasured there."
   }
  ]
 }

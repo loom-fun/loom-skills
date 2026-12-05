@@ -543,6 +543,8 @@ def expert_mv(fmt, K, N, E, KU, R, mode, fused=False, bias=False, act=None, iq=N
     integer dot4, as llama.cpp's mul_mat_vec_q does for expert matvecs; kernel name g_moe_{mode}_{fmt}_q8_k{K}_r{R}."""
     fmt, _, fmt2 = fmt.partition("+")
     assert iq is None or (not fmt2 and not bias), "int8 expert matvecs: one weight format, no biases"
+    if iq and dedup_on(mode, fmt):   # choice moe.decode.dedup: same kernel name and signature, one workgroup per distinct expert
+        return expert_mv_dd(fmt, K, N, E, KU, R, mode, fused=fused, iq=iq)
     groups = K // 32
     lanes = (groups + 31) // 32 * 32
     waves = lanes // 32
@@ -723,6 +725,283 @@ kernel.def export("{name}") @{name}(%n: index, %tokens: index) {{
   }
   kernel.return
 }
+""")
+    return "\n".join(L)
+
+
+def dedup():
+    """choice moe.decode.dedup (MOE_DD, opt-in; dedup_on picks the kernels): the int8 decode expert matvecs run one workgroup per
+    DISTINCT expert of the launch (per row group). One lane per token finds the token's slot holding the workgroup's expert; the
+    workgroup of the first assignment of an expert (rank 0 mod MOE_DD_M) lists the assignments of it (subgroup scan), decodes
+    its R weight rows once into registers and contracts every listed assignment; the others skip the weights and store
+    nothing. Each (assignment, row) dot, its wave reduction and the wave sum are expert_mv's, in the same order: same values.
+    Verify rows and concurrent streams pick the same experts, so each weight row streams once per launch. Port of the UD-XL
+    package's le15 expert kernels' dedup (sawansri). MOE_DD_EARLY=gu: the weight loads go before the scan in every workgroup
+    (the duplicates read them from cache): the 2-wave gate/up wins with it, the 1-wave down loses."""
+    v = os.environ.get("MOE_DD", "0").strip().lower()
+    return v not in ("", "0", "false", "no", "off")
+
+
+def dedup_on(mode, fmt):
+    """Whether expert matvec (mode 'gu' / 'dn', weight format fmt) is a dedup kernel: MOE_DD=1 all of them, else a comma list
+    of modes or mode:format entries (dn = every down kernel, dn:q6_k = the Q6_K down only)."""
+    v = os.environ.get("MOE_DD", "0").strip().lower()
+    if v in ("", "0", "false", "no", "off"):
+        return False
+    if v in ("1", "true", "yes", "on"):
+        return True
+    items = {x.strip() for x in v.split(",")}
+    return mode in items or f"{mode}:{fmt}" in items
+
+
+DEDUP_M = int(os.environ.get("MOE_DD_M", "16"))
+DEDUP_T = 64   # tokens one dedup launch covers: the decode expert matvecs run below the 64-token GEMM epochs (gen_llm %gemm)   # assignments one workgroup contracts per weight read (more: the next chunk's owner)
+
+
+def expert_mv_dd(fmt, K, N, E, KU, R, mode, fused=False, iq=None):
+    """expert_mv's int8 kernel with expert dedup (choice moe.decode.dedup, see dedup()), under expert_mv's name.
+    Workgroup (a, row group): rank = the assignments before a with a's expert; it owns ranks [rank, rank + M) when rank % M == 0
+    (M = DEDUP_M), lists them in LDS, decodes the R x (gate, up | down) weight groups once and loops over the listed
+    assignments (activation row a / KU for gate/up, a for down)."""
+    from formats import SPLIT
+    assert iq and fmt not in SPLIT and "+" not in fmt
+    groups = K // 32
+    lanes = (groups + 31) // 32 * 32
+    waves = lanes // 32
+    rb = row_bytes(fmt, K)
+    eb = rb * N
+    nw = 2 if mode == "gu" else 1
+    MM = DEDUP_M
+    early = mode in os.environ.get("MOE_DD_EARLY", "").split(",")   # weight loads before the dedup scan (overlap its latency)
+    # MOE_DD_HALF (down with 16 groups, K = 512): both half-waves work, each on half of the R rows (lane % 16 = group), reduced
+    # by xor 1/2/4/8 shuffles: the order of the full-wave reduction over 16 live lanes, so the same values
+    # MOE_DD_HALF=1: every such down kernel; else a comma list of formats (q6_k)
+    hv = os.environ.get("MOE_DD_HALF", "0").strip().lower()
+    half = (mode == "dn" and groups == 16 and R % 2 == 0 and hv not in ("", "0")
+            and (hv == "1" or fmt in {x.strip() for x in hv.split(",")}))
+    RH = R // 2 if half else R
+    g_def = ("""  %c16h = index.constant 16 : index
+  %g_c = index.rem %workitem, %c16h : index
+  %hf = index.div %workitem, %c16h : index
+  %cRH = index.constant """ + str(RH) + """ : index
+""") if half else "  %g_c = index.min %workitem, %g_last : index\n"
+    name = f"g_moe_{mode}_{fmt}{'_fused' if fused else ''}_q8_k{K}_r{R}"
+    wargs = "%w: buffer, %w2: buffer" if nw == 2 else "%w: buffer"
+    xrows = "%xrows" if mode == "gu" else "%tokens"
+    outs = R * MM
+    L = [f"""
+kernel.def export("{name}") @{name}(%n: index, %tokens: index) {{
+  %c1 = index.constant 1 : index
+  %lanes = index.constant {lanes} : index
+  %rows_per = index.constant {R} : index
+  %row_groups = index.div %n, %rows_per : index
+  kernel.launch.config workgroups(%tokens, %row_groups, %c1) workgroup_size(%lanes, %c1, %c1) : index
+}} launch(%n_arg: index, %tokens_arg: index, %ids: buffer, %x: buffer, {wargs}, %y: buffer) {{
+  %n = index.assume %n_arg [range(%n_arg, {R}, 262144), multiple_of(%n_arg, {R})] : index
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 65536)] : index
+  %group_id = kernel.workgroup.id<y> : index
+  %a_id = kernel.workgroup.id<x> : index
+  %a = index.assume %a_id [lt(%a_id, %tokens)] : index
+  %workitem_id = kernel.workitem.id<x> : index
+  %workitem = index.assume %workitem_id [range(%workitem_id, 0, {lanes - 1})] : index
+  %wave_id = kernel.subgroup.id : index
+  %wave = index.assume %wave_id [range(%wave_id, 0, {waves - 1})] : index
+  %lane_id = kernel.subgroup.lane.id : index
+  %lane = index.assume %lane_id [range(%lane_id, 0, 31)] : index
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %rows_per = index.constant {R} : index
+  %cKU = index.constant {KU} : index
+  %cMM = index.constant {MM} : index
+  %cW = index.constant {waves} : index
+  %row_bytes = index.constant {rb} : offset
+  %expert_bytes = index.constant {2 * eb if fused else eb} : offset
+  %block_bytes = index.constant {FMT[fmt]} : offset
+  %zero_f = scalar.constant 0.0 : f32
+  %c0_i32 = scalar.constant 0 : i32
+  %cE1_i32 = scalar.constant {E - 1} : i32
+  %ids_view = buffer.view %ids[%zero] : buffer -> view<[%tokens]xi32>
+  %eid = view.load %ids_view[%a] : view<[%tokens]xi32> -> i32
+  %elo = scalar.maxsi %eid, %c0_i32 : i32
+  %ehi = scalar.minsi %elo, %cE1_i32 : i32
+  %eb32 = scalar.assume %ehi [range(%ehi, 0, {E - 1})] : i32
+  %e = index.cast %eb32 : i32 to index
+  %e_off = index.scale %e, %expert_bytes : index, offset -> offset
+  %lst_bytes = index.constant {MM * 4} : offset
+  %lst = buffer.alloca<workgroup> align(16) %lst_bytes : buffer
+  %lv = buffer.view %lst[%zero] : buffer -> view<{MM}xi32>
+  %ntok_v = index.div %tokens, %cKU : index
+  %ntok = index.assume %ntok_v [range(%ntok_v, 0, 8191)] : index
+  %my_tok = index.div %a, %cKU : index
+  %wave0 = index.cmp eq, %wave, %c0 : index
+  %cm1_i32 = scalar.constant -1 : i32
+  %c1_i32 = scalar.constant 1 : i32
+  %cMM_i32 = scalar.constant {MM} : i32"""]
+    # one lane per token (DEDUP_T tokens: the < 64-token decode launches): the token's slot holding expert e (or -1), the
+    # tokens before a's that hold it (a's rank) and the compacted list of those from a's token on
+    i_scan = len(L)
+    carry_b, carry_c = "%c0_i32", "%c0_i32"
+    for ps in range(DEDUP_T // 32):
+        L.append(f"""  %pt{ps}_c = index.constant {32 * ps} : index
+  %pt{ps} = index.add %lane, %pt{ps}_c : index
+  %pin{ps} = index.cmp ult, %pt{ps}, %ntok : index
+  %pslot{ps} = scf.if %pin{ps} -> (i32) {{
+    %ptb{ps} = index.assume %pt{ps} [range(%pt{ps}, 0, {32 * ps + 31})] : index
+    %pbase{ps} = index.mul %ptb{ps}, %cKU : index
+    %pf{ps} = scf.for %s = [%c0 to %cKU step %c1](%fs = %cm1_i32 : i32) -> (i32) unroll {{
+      %slv = index.add %pbase{ps}, %s : index
+      %slb = index.assume %slv [lt(%slv, %tokens)] : index
+      %ew = view.load %ids_view[%slb] : view<[%tokens]xi32> -> i32
+      %eq = scalar.cmpi eq, %ew, %eid : i32
+      %sl32 = index.cast %slb : index to i32
+      %fn = scf.select %eq, %sl32, %fs : i32
+      scf.yield %fn : i32
+    }}
+    scf.yield %pf{ps} : i32
+  }} else {{
+    scf.yield %cm1_i32 : i32
+  }}
+  %phas{ps} = scalar.cmpi sge, %pslot{ps}, %c0_i32 : i32
+  %plt{ps} = index.cmp ult, %pt{ps}, %my_tok : index
+  %pge{ps} = index.cmp uge, %pt{ps}, %my_tok : index
+  %pbf{ps} = scalar.andi %phas{ps}, %plt{ps} : i1
+  %pgf{ps} = scalar.andi %phas{ps}, %pge{ps} : i1
+  %pbi{ps} = scf.select %pbf{ps}, %c1_i32, %c0_i32 : i32
+  %pgi{ps} = scf.select %pgf{ps}, %c1_i32, %c0_i32 : i32
+  %pbs{ps} = kernel.subgroup.reduce<addi> %pbi{ps} : i32
+  %pgs{ps} = kernel.subgroup.reduce<addi> %pgi{ps} : i32
+  %prk0{ps} = kernel.subgroup.scan<addi> %pgi{ps} {{mode = exclusive, direction = forward}} : i32
+  %prk{ps} = scalar.addi %prk0{ps}, {carry_c} : i32
+  %proom{ps} = scalar.cmpi slt, %prk{ps}, %cMM_i32 : i32
+  %pput0{ps} = scalar.andi %pgf{ps}, %proom{ps} : i1
+  %pput{ps} = scalar.andi %pput0{ps}, %wave0 : i1
+  scf.if %pput{ps} {{
+    %prki{ps} = index.cast %prk{ps} : i32 to index
+    %prkb{ps} = index.assume %prki{ps} [range(%prki{ps}, 0, {MM - 1})] : index
+    view.store %pslot{ps}, %lv[%prkb{ps}] : i32, view<{MM}xi32>
+  }}
+  %bcar{ps} = scalar.addi {carry_b}, %pbs{ps} : i32
+  %ccar{ps} = scalar.addi {carry_c}, %pgs{ps} : i32""")
+        carry_b, carry_c = f"%bcar{ps}", f"%ccar{ps}"
+    L.append(f"""  %before_i = index.cast {carry_b} : i32 to index
+  %before = index.assume %before_i [range(%before_i, 0, 65535)] : index
+  %brem = index.rem %before, %cMM : index
+  %own = index.cmp eq, %brem, %c0 : index
+  %cnt_i = index.cast {carry_c} : i32 to index
+  %cntb = index.assume %cnt_i [range(%cnt_i, 0, 65535)] : index
+  %mcount_o = index.min %cntb, %cMM : index
+  %mcount = scf.select %own, %mcount_o, %c0 : index
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)""")
+    i_setup = len(L)
+    if mode == "gu":
+        L.append("  %xrows = index.div %tokens, %cKU : index")
+    L.append(f"""  %cgroups = index.constant {groups} : index
+  %xq_view = buffer.view %x[%zero] : buffer -> view<[{xrows}]x{groups}x8xi32>
+  %cK = index.constant {K} : index
+  %xm_bytes = index.cast %cK : index to offset
+  %xm_off = index.scale {xrows}, %xm_bytes : index, offset -> offset
+  %xm_view = buffer.view %x[%xm_off] : buffer -> view<[{xrows}]x{groups}x2xf32>
+  %zero32i8 = vector.splati 0 : vector<32xi8>
+  %zero1i = vector.splati 0 : vector<1xi32>
+  %row_base = index.mul %group_id, %rows_per : index
+{"  %lanes_h = index.constant 32 : index" + chr(10) if half else ""}  %ok = index.cmp ult, %workitem, {"%lanes_h" if half else "%cgroups"} : index
+{"" if early else "  %okw = scalar.andi %ok, %own : i1" + chr(10)}  %g_last = index.constant {groups - 1} : index
+{g_def}  %g = index.assume %g_c [range(%g_c, 0, {groups - 1})] : index
+  %cgpb = index.constant {SB[fmt] // 32} : index
+  %blk = index.div %g, %cgpb : index
+  %within = index.rem %g, %cgpb : index
+  %ba = index.scale %blk, %block_bytes : index, offset -> offset
+  %part_bytes = index.constant {nw * waves * R * MM * 4} : offset
+  %parts = buffer.alloca<workgroup> align(16) %part_bytes : buffer
+  %pv = buffer.view %parts[%zero] : buffer -> view<{nw}x{waves}x{R}x{MM}xf32>
+  %first = index.cmp eq, {"%g" if half else "%lane"}, %c0 : index""")
+    # the R x nw weight groups of this lane (half: rows hf * R/2 + r of its half-wave), decoded once
+    for r in range(RH):
+        rcd = (f"  %rcc{r} = index.constant {r} : index\n  %rcv{r} = index.madd %hf, %cRH, %rcc{r} : index\n"
+               f"  %rc{r} = index.assume %rcv{r} [range(%rcv{r}, 0, {R - 1})] : index") if half else f"  %rc{r} = index.constant {r} : index"
+        L.append(f"""{rcd}
+  %row_v{r} = index.add %row_base, %rc{r} : index
+  %row{r} = index.assume %row_v{r} [lt(%row_v{r}, %n)] : index
+  %ro{r} = index.scale %row{r}, %row_bytes : index, offset -> offset
+  %o0_{r} = index.add %ro{r}, %ba : offset
+  %o_{r} = index.add %o0_{r}, %e_off : offset""")
+        if fused and nw == 2:
+            L.append(f"""  %up_bytes{r} = index.constant {eb} : offset
+  %ou_{r} = index.add %o_{r}, %up_bytes{r} : offset""")
+        for wi, w in enumerate(["w", "w2"][:nw]):
+            o = f"%ou_{r}" if (wi and fused) else f"%o_{r}"
+            dec = iq[0](fmt, r * nw + wi, w, "%ok" if early else "%okw", o, "%within")
+            L.append("\n".join(ln[2:] if ln.startswith("  ") else ln for ln in dec.split("\n")))
+    if early:   # weights first (every workgroup, its expert's rows: the duplicates read them from cache), then the scan
+        L[i_scan:] = L[i_setup:] + L[i_scan:i_setup]
+    xl = iq[2]("m", "%ok", "%xr_m", groups, xrows)
+    L.append(f"""  scf.for %m = [%c0 to %mcount step %c1] {{
+    %mb = index.assume %m [range(%m, 0, {MM - 1})] : index
+    %am32 = view.load %lv[%mb] : view<{MM}xi32> -> i32
+    %am_i = index.cast %am32 : i32 to index
+    %am = index.assume %am_i [range(%am_i, 0, 65535), lt(%am_i, %tokens)] : index""")
+    if mode == "gu":
+        L.append("""    %xr_d = index.div %am, %cKU : index
+    %xr_m = index.assume %xr_d [lt(%xr_d, %xrows)] : index""")
+    else:
+        L.append("    %xr_m = index.assume %am [lt(%am, %tokens)] : index")
+    L.append("\n".join("  " + ln for ln in xl.split("\n")))
+    if half:
+        L.append("""    %x1 = scalar.constant 1 : i32
+    %x2 = scalar.constant 2 : i32
+    %x4 = scalar.constant 4 : i32
+    %x8 = scalar.constant 8 : i32
+    %xw = scalar.constant 32 : i32""")
+    for r in range(RH):
+        for wi in range(nw):
+            k = r * nw + wi
+            L.append("\n".join(("  " + ln) for ln in iq[1](fmt, k, "m", f"%d{k}").split("\n")))
+            if half:
+                prev = f"%d{k}"
+                for st in (1, 2, 4, 8):
+                    L.append(f"""    %h{k}_{st}o, %h{k}_{st}u = kernel.subgroup.shuffle<xor> {prev}, %x{st}, %xw : f32, i32, i32
+    %h{k}_{st} = scalar.addf {prev}, %h{k}_{st}o : f32""")
+                    prev = f"%h{k}_{st}"
+                L.append(f"    %s{k} = scalar.addf {prev}, %zero_f : f32")
+            else:
+                L.append(f"    %s{k} = kernel.subgroup.reduce<addf> %d{k} : f32")
+            L.append(f"""    scf.if %first {{
+      view.store %s{k}, %pv[{wi}, %wave, %rc{r}, %mb] : f32, view<{nw}x{waves}x{R}x{MM}xf32>
+    }}""")
+    L.append(f"""  }}
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %outputs = index.constant {outs} : index
+  %lanes_step = index.constant {lanes} : index
+  scf.for %wr0 = [%workitem to %outputs step %lanes_step] {{
+    %ob = index.assume %wr0 [range(%wr0, 0, {outs - 1})] : index
+    %om_v = index.div %ob, %rows_per : index
+    %om = index.assume %om_v [range(%om_v, 0, {MM - 1})] : index
+    %orr_v = index.rem %ob, %rows_per : index
+    %rr = index.assume %orr_v [range(%orr_v, 0, {R - 1})] : index
+    %live = index.cmp ult, %om, %mcount : index
+    scf.if %live {{""")
+    for wi in range(nw):
+        L.append(f"""      %t{wi} = scf.for %ww = [%c0 to %cW step %c1](%acc = %zero_f : f32) -> (f32) {{
+        %bw = index.assume %ww [range(%ww, 0, {waves - 1})] : index
+        %p = view.load %pv[{wi}, %bw, %rr, %om] : view<{nw}x{waves}x{R}x{MM}xf32> -> f32
+        %nx = scalar.addf %acc, %p : f32
+        scf.yield %nx : f32
+      }}""")
+    if nw == 2:
+        L.append("""      %silu = scalar.siluf<afn> %t0 : f32
+      %value = scalar.mulf %silu, %t1 : f32""")
+    else:
+        L.append("      %value = scalar.addf %t0, %zero_f : f32")
+    L.append(f"""      %oa32 = view.load %lv[%om] : view<{MM}xi32> -> i32
+      %oa_i = index.cast %oa32 : i32 to index
+      %oa = index.assume %oa_i [range(%oa_i, 0, 65535), lt(%oa_i, %tokens)] : index
+      %out_row = index.add %row_base, %rr : index
+      func.call @g_store_row(%y, %tokens, %n, %oa, %out_row, %value, %c0_i32) : (buffer, index, index, index, index, f32, i32)
+    }}
+  }}
+  kernel.return
+}}
 """)
     return "\n".join(L)
 
