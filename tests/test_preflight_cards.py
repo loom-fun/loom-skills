@@ -29,9 +29,15 @@ class Preflight(unittest.TestCase):
 
     def test_refs_of_both_formats(self):
         perf = {"card": "o/a", "jobs": [{"name": "j", "card": "o/b@abc", "variants": [{"name": "fun", "card": "o/c"}, {"name": "x"}]}]}
-        self.assertEqual(sorted(pc.card_refs(perf)), ["o/a", "o/b@abc", "o/c"])
+        self.assertEqual(sorted(pc.card_refs(perf)), ["o/b@abc", "o/c"])   # the job's card overrides the top-level one
         exp = {"card": "o/a", "variants": [{"name": "v", "card": "o/d"}]}
+        self.assertEqual(sorted(pc.card_refs(exp)), ["o/d"])   # every variant overrides the top-level card: it is never fetched
+        exp["variants"].append({"name": "w"})
         self.assertEqual(sorted(pc.card_refs(exp)), ["o/a", "o/d"])
+
+    def test_experiment_card_takes_no_revision(self):
+        self.assertEqual(self.run_doc({"variants": [{"name": "v", "card": "o/a@abc"}]}, {}), 1)
+        self.assertEqual(self.run_doc({"jobs": [{"name": "j", "card": "o/a@abc"}]}, {}), 0)
 
     def test_missing_repo_or_file_fails(self):
         doc = {"card": "o/a", "variants": [{"name": "v", "card": "o/cand"}]}

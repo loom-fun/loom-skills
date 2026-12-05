@@ -43,7 +43,7 @@ jobs:
       - id: pick
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json
+          import json, re
           e = json.load(open(".github/devlab/perf.json"))
           import sys
           sys.path.insert(0, "skills/loom-kb")
@@ -56,6 +56,10 @@ jobs:
               g = groups.setdefault(j.get("group") or j["name"], {"jobs": [], "runner": r})
               assert g["runner"] == r, f"group {j.get('group')!r}: jobs on different runners ({g['runner']}, {r})"
               g["jobs"].append(j["name"])
+          grouped = {j["group"] for j in e["jobs"] if j.get("group")}
+          for j in e["jobs"]:   # the run step splits a group's job list on spaces; an ungrouped job's name is no group's
+              assert re.fullmatch(r"[A-Za-z0-9._+-]+", j["name"]), f"job {j['name']!r}: names must be [A-Za-z0-9._+-]"
+              assert j.get("group") or j["name"] not in grouped, f"job {j['name']!r} is also the name of a group"
           inc = [{"job": n, "jobs": " ".join(g["jobs"]), "labels": json.dumps(labels[g["runner"]]),
                   "timeout": min(240 * len(g["jobs"]), 1440)} for n, g in groups.items()]
           print("matrix=" + json.dumps({"include": inc}))

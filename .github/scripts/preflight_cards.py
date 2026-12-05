@@ -24,7 +24,9 @@ def card_refs(doc):
         if isinstance(ref, str) and ref.count("/") == 1 and ref.split("@")[0].strip():
             refs.setdefault(ref, []).append(where)
 
-    add(doc.get("card"), "experiment")
+    units = (doc.get("jobs") or []) + (doc.get("variants") or [])
+    if not units or any(not u.get("card") for u in units):   # a top-level card every job overrides is never fetched
+        add(doc.get("card"), "experiment")
     for j in doc.get("jobs") or []:
         add(j.get("card"), f"job {j.get('name')}")
         for v in j.get("variants") or []:
@@ -87,6 +89,9 @@ def main(path, get=status):
     token = os.environ.get("HF_TOKEN") or None
     errors, warnings = [], []
     for ref, where in card_refs(doc).items():
+        if "@" in ref and doc.get("variants") and not doc.get("jobs"):
+            errors.append(f"{ref}: devlab_experiment.sh fetches ORG/REPO at main and takes no @REV (named by {', '.join(where)})")
+            continue
         e, w = check(ref, token, get)
         errors += [f"{x} (named by {', '.join(where)})" for x in e]
         warnings += w

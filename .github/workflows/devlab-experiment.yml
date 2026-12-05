@@ -48,11 +48,15 @@ jobs:
           EXP: ${{ inputs.experiment || '.github/devlab/experiment.json' }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json, os
+          import json, os, re
           e = json.load(open(os.environ["EXP"]))
           groups = {}   # one runner per group: the variants of a "group" run one after another and share the card download
           for v in e["variants"]:
               groups.setdefault(v.get("group") or v["name"], []).append(v["name"])
+          grouped = {v["group"] for v in e["variants"] if v.get("group")}
+          for v in e["variants"]:   # the run step splits a group's variant list on spaces; an ungrouped variant's name is no group's
+              assert re.fullmatch(r"[A-Za-z0-9._+-]+", v["name"]), f"variant {v['name']!r}: names must be [A-Za-z0-9._+-]"
+              assert v.get("group") or v["name"] not in grouped, f"variant {v['name']!r} is also the name of a group"
           print("matrix=" + json.dumps({"include": [{"variant": g, "variants": " ".join(n), "timeout": min(240 * len(n), 1440)}
                                                     for g, n in groups.items()]}))
           print("file=" + os.environ["EXP"])

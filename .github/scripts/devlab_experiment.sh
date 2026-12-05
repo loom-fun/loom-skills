@@ -68,6 +68,7 @@ card=$WORK/_card_$(echo "$repo" | tr "/" "_"); rev=$(curl -fsS --retry 3 "https:
 base=https://huggingface.co/$repo/resolve/$rev
 if [ "$rev" = main ] || [ "$(cat "$card/.fetched" 2>/dev/null)" != "$rev" ]; then
   step "fetch $repo"; rm -rf "$card"
+  for c in "$WORK"/_card_*; do [ "$c" = "$card" ] || rm -rf "$c"; done   # a group's earlier variant's other card: one card on disk at a time
   # a card with several presets (chat, chat-r9700, ...) needs one named: the first, as devlab_perf.sh does
   pf=$(curl -fsSL --retry 3 "$base/model.json" | python3 -c "import json,sys; p=list(json.load(sys.stdin)['presets']); print('--preset=' + p[0] if len(p) > 1 else '')")
   HF_HOME="$WORK/hf-home" HF_HUB_CACHE="$WORK/hf-home/hub" "$root/.venv/bin/loom-fetch" "$base/model.json" $pf --no-input --materialize=${FETCH_MATERIALIZE:-auto} --cache "$WORK/fetch-cache" --output="$card" || { echo "FAIL: loom-fetch"; exit 1; }

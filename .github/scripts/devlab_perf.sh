@@ -124,7 +124,8 @@
 # Job "group": "NAME": the workflow runs the jobs of one group one after another on ONE runner (same runner kind), so they share the
 #   card download (fetch_card reuses WORK/_card); without it every job takes its own runner and downloads the card again (median
 #   2 min, 26 min for a 104 GB card; Nov 21 - Dec 5 2026: 23 % of all DevLab runner time was card downloads). Keep jobs apart only
-#   when they must land on different runners (ab_jobs.py --replicas).
+#   when they must land on different runners (ab_jobs.py --replicas). A group's artifact is devlab-perf-GROUP with one JOB/out/ per
+#   job: fleet/regen.py and other readers of devlab-perf-JOB do not read it, so do not group jobs those tools consume.
 # Runner: "runner": "strix" (default) | "r9700" on the experiment or a job picks the DevLab runner (workflow runs-on). On the
 #   R9700 (gfx1201, 32 GB VRAM, 31 GB host RAM, no HIP headers, no Vulkan loader) this script installs libvulkan1 +
 #   mesa-vulkan-drivers (sudo -n apt-get), sets LOOM_MEMORY_CAP_GIB=34 (the budget is VRAM there, not host RAM: memcheck.sh

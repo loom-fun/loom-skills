@@ -47,6 +47,15 @@ class Groups(unittest.TestCase):
         with self.assertRaises(AssertionError):
             outputs("devlab-perf.yml", "jobs", {".github/devlab/perf.json": doc})
 
+    def test_group_name_clash_and_unsplittable_names_are_refused(self):
+        for doc in ({"card": "o/a", "jobs": [{"name": "x", "group": "z"}, {"name": "z"}]},
+                    {"card": "o/a", "jobs": [{"name": "x y", "group": "g"}]}):
+            with self.assertRaises(AssertionError):
+                outputs("devlab-perf.yml", "jobs", {".github/devlab/perf.json": doc})
+        with self.assertRaises(AssertionError):
+            outputs("devlab-experiment.yml", "variants", {"e.json": {"variants": [{"name": "a", "group": "b"}, {"name": "b"}]}},
+                    {"EXP": "e.json"})
+
     def test_experiment_groups(self):
         doc = {"card": "o/a", "variants": [{"name": "a", "group": "g"}, {"name": "b", "group": "g"}, {"name": "c"}]}
         out = outputs("devlab-experiment.yml", "variants", {"e.json": doc}, {"EXP": "e.json"})
