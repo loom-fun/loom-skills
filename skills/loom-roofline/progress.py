@@ -23,7 +23,8 @@ over the trailing window. Verdicts:
   CONTINUE  the projected time to the goal (target, or stretch once met) is within
             --horizon-h at the current rate.
   REVIEW    slower than that, or no gain above noise for --stall-min: run the plateau
-            review (SKILL.md section 5). Pivot to the best alternative path or stop.
+            review (SKILL.md section 5) and pivot to the best alternative path; a review never
+            stops a metric by itself (loom-kb method/decisions.md, section 6).
   BUDGET    the time budget (minus the reserve) is used up: run the final gates and report.
   DONE      the goal is met (the user's --goal-tps, or else the stretch), or the gap to the ceiling is below measurement noise.
 """

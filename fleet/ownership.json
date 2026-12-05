@@ -12,6 +12,7 @@
     {"glob": "skills/loom-kb/resolve.py", "why": "choice resolver"},
     {"glob": "skills/loom-kb/registry.py", "why": "registry loaders"},
     {"glob": "skills/loom-kb/method/methodology.json", "why": "benchmark methodology bands and gates"},
+    {"glob": "skills/loom-kb/method/decisions.md", "why": "the decision rules every workflow follows"},
     {"glob": "skills/loom-port-llm/starter/kb_choices.py", "why": "starter copy of the choice reader"},
     {"glob": "skills/loom-kb/device/**/family.json", "why": "device registry"},
     {"glob": "skills/loom-kb/device/**/device.json", "why": "device registry"},

@@ -46,4 +46,4 @@ Adding or moving a fact, a family, a facet, a device or a topic: topic `kb-autho
 
 What to do in a situation (keep or revert, when to gate and what fails, stop reasons, budgets, where GPU work runs, when to
 escalate, reporting, and the mandate rules for every workflow that changes skills, kernels or cards) is [method/decisions.md](method/decisions.md),
-the one normative source; `kb.py route` prints it first for every task. Benchmark and card rules: `method/methodology.md`.
+the one normative source; `kb.py route` prints it first whenever a topic is named. Benchmark and card rules: `method/methodology.md`.

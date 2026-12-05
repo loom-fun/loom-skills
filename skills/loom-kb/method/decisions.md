@@ -3,7 +3,7 @@
 Every decision a port, optimization, benchmark or fleet agent makes is ruled here. Skills and the other KB nodes hold
 mechanics (how) and measured facts (what happened); they point here for what to do. If another file states a decision rule that
 disagrees with this one, this file wins and the other text is a bug. Measurement and card rules are `method/methodology.md`,
-cited below by rule number and never restated. `kb.py route` prints this file first for every task.
+cited below by rule number and never restated. `kb.py route` prints this file first whenever a topic is named.
 
 ## Contents
 
@@ -153,7 +153,7 @@ bucket; implementation effort or complexity; a correctness failure or garbage ou
 
 These apply to `loom-port-llm`, `loom-optimize` and `loom-fleet` (every workflow that changes skills, kernels or cards).
 
-1. **Declare the scope first**: the PR body carries a `loom-scope` block (kind, scopes, kernels; DECISIONS section 6)
+1. **Declare the scope first**: the PR body carries a `loom-scope` block (kind, scopes, kernels; `loom-fleet/reference/architecture.md` "Guards")
    before any edit. Work only inside it.
 2. **Opt in by scope**: a new optimization or setting applies to the measured scope (family, facet, device) and nothing
    wider; a model, GPU or quant it was not measured on keeps its old behaviour.
