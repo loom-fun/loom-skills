@@ -1135,6 +1135,19 @@ CHOICE("draft.gate.occ_depth", "int", 0, "SPEC_OCC_DEPTH", kernels=["g_dfl_prepa
            "next span's slots and 4-stream output was garbage). 0: anchors only.")
 CHOICE("draft.propose.head", "str", "q4_0", "PROPOSE_HEAD", doc="q4_0: the proposals' head pass reads a load-time Q4_0 copy of the "
        "target's head (off: the head itself; q6_k: with PROPOSE_HEAD_ROWS the subset's rows stay Q6_K).", **_SP)
+CHOICE("draft.mtp.conf_stop", "str", None, "MTP_CONF", kernels=["g_mtp_conf", "g_mtp_advance_c", "g_moe_route_dl", "g_moe_*_dl"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-ngram",
+       doc="MTP proposals stop per span at the drafter's confidence (the threshold, e.g. 0.85; None: off): after each propose round "
+       "g_mtp_conf takes the drafter's top probability and a draft below the threshold emits its token and stops, cutting its target "
+       "span to round + 2 rows (g_mtp_advance_c; UD-XL's advance_confident, sawansri). With draft.mtp.conf_dead the verify MoE skips "
+       "the cut rows, so a shorter span costs less; output is unchanged (the cut rows were never sampled).")
+CHOICE("draft.mtp.conf_skip", "bool", True, "MTP_CONF_SKIP", kernels=[], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-ngram",
+       doc="With draft.mtp.conf_stop: a propose round runs only while a draft is still live (the previous round's live count, read by "
+       "the command program). Control glue only.")
+CHOICE("draft.mtp.conf_dead", "bool", True, "MTP_CONF_DEAD", kernels=["g_moe_route_dl", "g_moe_*_dl"], rows=ROWS_DECODE + ROWS_STREAMS,
+       from_pr="qwen4-strix-ngram",
+       doc="With draft.mtp.conf_stop: the verify program's decode MoE skips dead rows (gen_draft.dead_route_skip): g_moe_route_dl marks "
+       "their routes -1 and the _dl expert matvecs return early. Live routes bit-identical.")
 CHOICE("draft.propose.head_rows", "int", 0, "PROPOSE_HEAD_ROWS", kernels=["g_prep_*", "g_head_mv*_p40", "g_head_select_p"], rows=ROWS_DECODE + ROWS_STREAMS,
        doc="MTP proposals over a reduced draft vocabulary (0: off, the target's own head): the proposals' head pass reads a load-time Q4_0 "
        "copy of a Q6_K or BF16 head's rows [0, N) plus every added-token row (draft/prep_weights.py); verification keeps the head, so only acceptance moves.", **{})
