@@ -8,5 +8,4 @@ position and both log-prob gaps; thresholds are never loosened.
 
 Fallback when vLLM cannot run on a runner: transformers with amd-quark on CPU (slow; short golden prompts only).
 
-PLACEHOLDER (filled by the vllmref PR): the adapter module and flags, the DevLab install and the vLLM version and image that run on the R9700 runner,
-which gates run (golden, spec, agent, vision), the reference's request log shape, timing and memory on the 32 GB card, and known divergences.
+The adapter, settings, reference cache and committed store: `skills/loom-benchmark/scripts/vllm_reference.md`.

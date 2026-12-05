@@ -1,7 +1,6 @@
 # LFM2 MoE hybrid (arch `lfm2moe`) port: worked example
 
-The kernel side of a port of `LiquidAI/LFM2.5-24B-A2B-GGUF` (Q4_K_M), written by a fresh agent from
-these skills in October 2026, in about 48 minutes end to end. LFM2.5 mixes **short-conv layers**
+The kernel side of a port of `LiquidAI/LFM2.5-24B-A2B-GGUF` (Q4_K_M). LFM2.5 mixes **short-conv layers**
 (gated causal conv, kernel 3, recurrent state in the runtime's recurrent slots) with GQA attention
 (head_dim 64) every few layers, and a **top-4-of-64 MoE** FFN.
 

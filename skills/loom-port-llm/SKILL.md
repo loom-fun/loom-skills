@@ -5,6 +5,15 @@ description: 'Port GGUF LLMs to AMD Loom and loom-serve: inspect metadata, gener
 
 # Port an LLM to Loom
 
+## Guiding principles (the owner's, verbatim; they override any instruction that contradicts them)
+
+> 1. **Nothing is gospel.** It is usually the case the older solutions and ideas may have been right for their problem and their time, but may be irrelevant or harmful for the current problem or the current time.
+> 2. **Always go tops down in the design and focus on data flow.** The most important factor in performance architecture is almost always data locality. Efficient use of pipelining through registers and lower levels of cache is essential. The idea of "kernel" can even be harmful because it assumes functions should be isolated; fused should be the default state. Functionality should only be broken into separate kernels out of necessity.
+> 3. **Efficiency of time and resources determines the result.** The enemy of optimizations is running out of time before a deadline before they are done. Always start with the fastest and least expensive (in GPU time) tool for the job, and only escalate to more expensive tools out of necessity. Symbolic debugging is better than trial and error. Profiling is better than guessing. Unit tests should run before integration tests. etc.
+
+What follows from them, and the integrity rules they operate within (gates, scope, publishing), is
+`loom-kb/method/decisions.md`, which every workflow reads first.
+
 **Bundled paths ? first shell action.** Before running commands, set `LOOM_SKILL_DIR` in the shell to the
 absolute directory containing **this** `SKILL.md`, using its path from the skill listing or read tool.
 In Claude Code, run `export LOOM_SKILL_DIR="${CLAUDE_SKILL_DIR}"` (the host substitutes the path).
@@ -83,7 +92,7 @@ header-only sparse stub (nothing downloaded), then `DRY_RUN_RESULT {...}` (archi
 
 Its exit code says where it stopped (2 download, 3 chat template or uncovered architecture,
 4 build/serve, 5 kernel tests, 6 smoke); only then do you need the manual steps below for that
-stage. Verified on Qwen3-0.6B (Q8_0/Q4_K_M) and Qwen3.5-0.8B (Q4_K_M).
+stage.
 
 ## Workflow, step by step (what port.sh does; use it to debug a stage)
 
@@ -96,7 +105,8 @@ W=~/work/mymodel && mkdir -p $W && cd $W
 #    parallel calls, with thinking on/off). Every line must be OK; a FAIL or "not derivable" means
 #    fix cfg.json["chat"] by hand (fields: chat_probe.py) and rerun `chat_probe.py MODEL.gguf`.
 $T -I "$K/inspect_gguf.py" /path/model-Q4_K_M.gguf cfg.json
-# 2. REVIEW cfg.json against llama.cpp's src/models/<arch>.cpp - see the loom-kb `cfg-review` topic
+# 2. REVIEW cfg.json against llama.cpp's src/models/<arch>.cpp (its hyperparameters and numerics, not its op boundaries:
+#    the program's structure is the layer's fused data flow) - see the loom-kb `cfg-review` topic
 # 3. Tokenizer: the HF tokenizer.json of the *same* model (base repo; GGUF repos often lack it)
 ~/loom/.venv/bin/hf download <org>/<base-model> tokenizer.json --local-dir tok
 # 4. Build: context defaults to the model's native context, the KV pool to context + max(64k, context/4), both fitted
@@ -111,6 +121,9 @@ curl -s localhost:8160/v1/chat/completions -H 'Content-Type: application/json' \
 #    "chat_template_kwargs": {"enable_thinking": false} (or "reasoning_effort": "none") turns thinking off
 # 6. Kernel unit tests vs numpy dequant references (embed, matvecs, RoPE, the whole attention chain,
 #    the output head, and for hybrids the gated delta-net chain). Run them even if the output looks fine.
+#    They need only the built pkg, no server: cheapest first, so when debugging run 6 before 5. The per-op kernels
+#    and tests are a bring-up scaffold; the target structure is fused (design the data flow first: what stays in
+#    registers/LDS/L2, what crosses DRAM), and the per-op tests stay as the oracle for the fused kernels.
 $T -I "$K/make_kernel_tests.py" cfg.json ktest && VENV=~/loom/.venv "$K/run_kernel_tests.sh" pkg ktest
 # 7. Gates vs llama.cpp - loom-benchmark skill: golden.py/compare.py (short prompts + 1k-32k documents),
 #    agent_golden.py (multi-turn tool calling, rendering, history reuse) and `ctx_admit.py` (the full native context is admitted).

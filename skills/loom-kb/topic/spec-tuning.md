@@ -29,32 +29,30 @@ each (perf.py; c4_steady two runs): decode 26.9 vs 21.9 tok/s, @2k 27.9 vs 20.1,
 | Qwen3.5-0.8B Q4_K_M | **262 tok/s** | 208 tok/s | - |
 | Qwen3-4B Q4_K_M | - | - | DFlash depth 7: 39 % acceptance, 3.7 tokens/step |
 
-Other families (Nov 2026, this skill tree with int8 activations (`ACT_Q8`, "Limits"), re-tuned with the final kernels; tune.py and llama_spec_tune.py
+Other families (int8 activations (`ACT_Q8`, "Limits"); tune.py and llama_spec_tune.py
 on the same requests, llama.cpp b1364; every Loom setting below passed tune.py's equivalence check against
 draft_depth 0 of the same package and its concurrency check):
 
-| Model (arch, quant) | Drafter | Loom: none -> best | llama.cpp: none -> best | Loom before int8 activations |
-|---|---|---|---|---|
-| Nemotron-3.5-Bolt-E4B (gemma4, UD-Q5_K_XL) | NVIDIA DFlash, BF16 requantized to Q8_0 | 47.4 -> **115.9** (DFlash depth 7, x2.45; assistant depth 3: 108.8) | 45.3 -> 99.7 (DFlash n-max 7, x2.20) | 46.7 -> 73.4 |
-| Nemotron-3.5-Bolt-E4B (gemma4, NVIDIA Q4_K_M; llama.cpp b1368) | NVIDIA DFlash **BF16 as published** (issue #31) | 57.6 -> **147.7** (depth 7, x2.56; depth 5 129.4, depth 3 116.2); the Q8_0 requantized copy: 161.8 | 51.9 -> 93.6 (same BF16 file, DFlash n-max 7; n-max 3/5: 89.6 / 93.4) | - |
-| Qwen3.5-4B (qwen35 hybrid, UD-Q4_K_XL, vision with M-RoPE, F16 tensors) | AtomicChat DFlash | 62.8 -> **121.9** (DFlash depth 7, x1.94) | 57.2 -> 105.0 (DFlash n-max 7, x1.84) | 62.9 -> 80.2 |
-| Muse-Glimmer-30B (muse-glimmer, UD-Q5_K_M) | z-lab DFlash2 | 12.4 -> **37.1** (DFlash2 depth 7, x3.00) | 11.6 -> 25.4 (DFlash2 n-max 3, x2.18) | 12.2 -> 20.5 |
-| Flint (flint MoE, Q4_K_M) | incoai DFlash2 | 63.7 -> **102.6** (DFlash2 depth 3, x1.61) | 53.5 -> 86.0 (DFlash2 n-max 3, x1.61) | 65.6 -> 90.5 |
-| LFM2.5-24B-A2B (lfm2moe, Q4_K_M) | none exists: n-gram only (short-conv replay) | **99.7** (n-gram 71.1: none kept) | **94.7** (ngram-simple 90.1, ngram-mod 93.6) | 102.7 |
+| Model (arch, quant) | Drafter | Loom: none -> best | llama.cpp: none -> best |
+|---|---|---|---|
+| Nemotron-3.5-Bolt-E4B (gemma4, UD-Q5_K_XL) | NVIDIA DFlash, BF16 requantized to Q8_0 | 47.4 -> **115.9** (DFlash depth 7, x2.45; assistant depth 3: 108.8) | 45.3 -> 99.7 (DFlash n-max 7, x2.20) |
+| Nemotron-3.5-Bolt-E4B (gemma4, NVIDIA Q4_K_M; llama.cpp b1368) | NVIDIA DFlash **BF16 as published** | 57.6 -> **147.7** (depth 7, x2.56; depth 5 129.4, depth 3 116.2); the Q8_0 requantized copy: 161.8 | 51.9 -> 93.6 (same BF16 file, DFlash n-max 7; n-max 3/5: 89.6 / 93.4) |
+| Qwen3.5-4B (qwen35 hybrid, UD-Q4_K_XL, vision with M-RoPE, F16 tensors) | AtomicChat DFlash | 62.8 -> **121.9** (DFlash depth 7, x1.94) | 57.2 -> 105.0 (DFlash n-max 7, x1.84) |
+| Muse-Glimmer-30B (muse-glimmer, UD-Q5_K_M) | z-lab DFlash2 | 12.4 -> **37.1** (DFlash2 depth 7, x3.00) | 11.6 -> 25.4 (DFlash2 n-max 3, x2.18) |
+| Flint (flint MoE, Q4_K_M) | incoai DFlash2 | 63.7 -> **102.6** (DFlash2 depth 3, x1.61) | 53.5 -> 86.0 (DFlash2 n-max 3, x1.61) |
+| LFM2.5-24B-A2B (lfm2moe, Q4_K_M) | none exists: n-gram only (short-conv replay) | **99.7** (n-gram 71.1: none kept) | **94.7** (ngram-simple 90.1, ngram-mod 93.6) |
 
-Drafting works on every family, and with the int8-activation verify step Loom's drafted decode now leads llama.cpp's
-on every model measured, in absolute speed and (but for Flint's tie) in speedup over no drafting; the multi-token step
-was the gap ("Limits"). Depth 7 wins on these short requests where the drafter accepts long runs: up to 16 tokens
+Loom's drafted decode leads llama.cpp's on every model measured, in absolute speed and (but for Flint's tie) in speedup over no drafting. Depth 7 wins on these short requests where the drafter accepts long runs: up to 16 tokens
 verify in one weight pass and round like 1-token decode. At long context each verified token still pays decode
 attention (less since the multi-token split-K path, "Limits"), so a lower depth can win for long-context use
 (Qwen3.8-27B above: depth 3 for its package).
 
-Small models are launch-bound: drafting loses there and `tune.py` keeps ordinary decoding.
+Small models (Qwen3.5-0.8B above) measured slower drafted, where per-layer fixed cost is a large share of the verify pass; `tune.py` measures each model and keeps ordinary decoding when drafting loses.
 
-**DSpark on a 1B F16 vision model (Dec 2026, DevLab runs 47279539038, 47283484635, 47287050765, PR #1968; 47291446912, 47295603963, 47297803329, PR #1976).** The maker's
+**DSpark on a 1B F16 vision model (DevLab).** The maker's
 DSpark drafter (5 layers, block 15, Markov rank 256) on a 1B F16 target. Acceptance
 on tune.py's single-stream rows (accepted / proposed): depth 1 79 %, 2 68 %, 3 50 %, 5 36 %, 7 30 % (1.8 / 2.4 / 2.5 /
-2.8 / 3.1 tokens per step). Tune rows (tok/s, run 47287050765; none: work 132-135, long 102, streams4 447):
+2.8 / 3.1 tokens per step). Tune rows (tok/s; none: work 132-135, long 102, streams4 447):
 
 | depth | work0 | work1-4 | long (32k) | streams4 (gated) |
 |---|---|---|---|---|
@@ -63,12 +61,11 @@ on tune.py's single-stream rows (accepted / proposed): depth 1 79 %, 2 68 %, 3 5
 
 Short rows gain 17-80 % (depth 7: 3x on the counting row), but the drafter's five full-context attention layers
 make undrafted 32k decode faster (102 vs 47-65). With the context gate the long row came back to 97 and the tuner's
-verdict flipped within noise (none in two runs, depth 2 + ctx_max 3500 in one). The gated epochs' remaining cost was
-not the warm stage (skipping it past the gate, `draft.warm.ctx_skip`, moved 32k decode by nothing and 8k-32k prefill
-by +1 %, run 47291446912) but ~96 dead `g_quant_q8` launches per token in the drafted trunk (profile 47295603963):
-`quant_wiring` read the whole file, so the Q8_0-prepared drafter's reads of `%h16q` / `%o16q` / `%f16q` made every F16
-trunk activation quantize too. `decode.act_q8.per_program` wires each command program on its own. With both choices
-(a facet/drafted rule on that model id, opt-in by scope), devlab-perf 47297803329, ABBA, 4 sessions per row (tok/s):
+verdict flipped within noise (none in two runs, depth 2 + ctx_max 3500 in one). Skipping the warm stage past the gate
+(`draft.warm.ctx_skip`) moved 32k decode by nothing and 8k-32k prefill by +1 %. The gated epochs' remaining cost was ~96 dead
+`g_quant_q8` launches per token in the drafted trunk: `quant_wiring` read the whole file, so the Q8_0-prepared drafter's reads of
+`%h16q` / `%o16q` / `%f16q` made every F16 trunk activation quantize too. `decode.act_q8.per_program` wires each command program on its own. With both choices
+(a facet/drafted rule on that model id, opt-in by scope), devlab-perf ABBA, 4 sessions per row (tok/s):
 
 | row | no drafting | legacy depth 2 + gate | new depth 2 + gate | new depth 3 + gate |
 |---|---|---|---|---|
@@ -91,8 +88,8 @@ topic speculative; n-gram is opt-in, `TUNE_NGRAM=1`, never on a card). `qualify.
 measurement (`bench/draft_tune.json`); card comparisons use the model's classified drafting choice on both engines
 (`loom-benchmark/reference/methodology.md`), so decode targets are drafting vs drafting; re-run `draft/tune.py WORKDIR PORT MEMORY_GIB MODEL_ID` after a change that moves
 the decode/verify balance (it rebuilds `pkg`). On a bandwidth-bound model it is the biggest decode lever
-(Qwen3.8-27B Q4_K_M: 12.8 -> 21.0 tok/s with MTP depth 3); on small launch-bound models it loses (Qwen3.5-0.8B:
-262 -> 208) and tune.py keeps it off. The multi-token target step that used to cap it is fixed in the starter (int8 activations: topic decode). Remaining levers: verify epochs
+(Qwen3.8-27B Q4_K_M: 12.8 -> 21.0 tok/s with MTP depth 3); on small models it lost where measured (Qwen3.5-0.8B:
+262 -> 208) and tune.py keeps it off per model. Remaining levers: verify epochs
 of 17+ tokens (many drafting streams) take the WMMA GEMM; long-context verify pays decode attention per token (topic long-context), drafter catch-up cost at prefill, and the MoE expert
 matvecs (starter `gen_moe.py`, the lfm2moe kit), which still use f32 activations. Every change
 here must keep the `spec` gate exact.

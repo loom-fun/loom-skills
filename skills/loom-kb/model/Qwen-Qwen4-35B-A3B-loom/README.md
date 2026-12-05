@@ -20,5 +20,4 @@ depth 3, no automatic caches: `exec.cache_target_bytes` 0) with the compact QSA 
 selection (`qsa.select.split`) and a 2 GiB projector reservation (`vision.projection_budget`), served elastic
 `--memory_bytes=33800000000 --pool_backing=elastic --state_slab_bytes=8mib --weight_slab_bytes=64mib`. Risk of that preset: with 2 rows
 and no automatic caches, a third concurrent request queues and every turn re-prefills its history; the `consistency` and agent gates are
-where a near-tie (a batched vs alone or a re-prefilled vs cached path choosing another token) would show. The generic path's attention is QSA sparse (`gen_qsa.py`, cfg qsa.mode, the qwen4exp default). The first two were dirty choices of the
-hand-built package this generator replaces; the DevLab A/B against that card is their evidence.
+where a near-tie (a batched vs alone or a re-prefilled vs cached path choosing another token) would show. The generic path's attention is QSA sparse (`gen_qsa.py`, cfg qsa.mode, the qwen4exp default).

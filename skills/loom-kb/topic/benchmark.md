@@ -37,7 +37,7 @@
     gap is 1.36, the views 1.28 and 1.06). A fixed larger constant would let real bugs through everywhere.
     Limit: a mild long-context RoPE error (base 5e5 vs 1e6) is below this bar's resolution, since
     llama.cpp's own views disagree that much there (16k: 1.24 golden, 0.98 and 1.44 views).
-    Only the first divergence of a prompt (turn, probe) is judged, as before. compare.py, agent_golden.py,
+    Only the first divergence of a prompt (turn, probe) is judged. compare.py, agent_golden.py,
     spec_check.py uses it (`near_tie_at`); vision_golden.py (image prompts) does not. No
     micro-batch view where llama.cpp cannot extend its cache in small steps (recurrent state).
   - **FAIL**: a large gap, or a token outside every view's top list. That is a real bug, even
@@ -68,12 +68,10 @@
       --image X --jinja`: int32 rows, int32 width, then f32 data) and compare them with Loom's
       encoder. Row cosines far below 0.999 are a preprocessing or encoder difference, not numerics.
       Feeding llama.cpp the image already resized to the processed size isolates the resize.
-    - Example, Bolt Q4_K_M vision `photo` (1024x768) at token 7: 17 recordings with llama.cpp b1355
-      all chose ` grid` (gap 1.02–1.54 to Loom's `,`), and the F32 CPU run agreed (gap 1.40). Loom's
-      kernels were not the cause: f32 activations, matvec-only prefill and attention variants all
-      gave the same reply. b1355 letterboxed Gemma 4 images (row cosine to Loom's embeddings 0.32 at
-      worst); upstream llama.cpp 7bd18083 (lemonade b1368) resizes without padding, as Loom does.
-      Against b1368 all six images, `photo` included, match token by token (57 tokens).
+    - Example, Bolt Q4_K_M vision `photo` (1024x768) at token 7: llama.cpp b1355 and its F32 CPU run
+      agreed against Loom (gap 1.02–1.54), and Loom's kernel variants did not change the reply: b1355
+      letterboxed Gemma 4 images (row cosine to Loom's embeddings 0.32 at worst); b1368 (upstream
+      7bd18083) resizes without padding, as Loom does, and matches token by token.
 - Golden ids come from llama.cpp's `tokens`. `completion_probabilities` omits
   byte-fallback tokens (emoji, partial UTF-8), so top-5 lists are kept only while
   they line up.
@@ -181,6 +179,5 @@ and the evidence records for every measurement. A schema change that only adds k
 `loom-card/3` (readers ignore unknown names); renaming, removing or retyping a key bumps it.
 To change what every card says, change `render_card.py` (and `card/test/check.sh`'s golden files with
 `UPDATE=1`, CI `check-cards`), then re-render all cards. `card/import_card.py` maps cards published before
-loom-card/1 to evidence (one time; their versions are recovered from the factory run and the report they
-name, and their narrative report becomes REPORT.md verbatim). The loom-factory workflow's publish step runs
+loom-card/1 to evidence (one time; their narrative report becomes REPORT.md verbatim). The loom-factory workflow's publish step runs
 steps 1-3 itself and uploads the run's REPORT.md.

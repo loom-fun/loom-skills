@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 r"""Ablation package: the cost of a kernel, measured end to end (hardware counters are unavailable).
+Cheapest first: read the per-kernel profile (HAL dispatch timestamps) before ablating; ablate only when the
+profile cannot isolate the cost (e.g. what a fused stage costs inside its neighbours).
 
 usage: ablate.py PKG OUT_PKG REGEX [--skip] [--name NAME]
   Copies PKG to OUT_PKG (the GGUF link and tokenizer are shared), then in program/*.loom DOUBLES

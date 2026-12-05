@@ -38,8 +38,7 @@ The program ABI, lifecycle, decode-versus-prefill shapes and how to extend the s
 1. **The server fails to register.** `serve.sh` prints diagnostics. See
    `reference/loom-ir-cookbook.md` for each diagnostic family (PARSE, TYPE,
    SUBRANGE, TARGET, SYMBOL).
-2. **Garbage from the first token.** Run the kernel unit tests. They found the
-   one-wave matvec writer bug (K=1024 gives 32 lanes for 64 outputs) in seconds.
+2. **Garbage from the first token.** Run the kernel unit tests.
    Then suspect, in order:
    - rope pairing;
    - the norm eps;

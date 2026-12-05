@@ -12,7 +12,4 @@ those). Ideas, not a base:
 `python gen_moe.py > moe.loom` (env: `MOE_TILE` rows per tile, default 32; `FLINT_MOE_FMT` q4_k|q4_1;
 `DOWN_GROUPS`). It imports `dequant16` from `loom-port-llm/starter/gen_gemm.py` (q4_1 support there exists for it).
 
-The rest of that port (adaptive split-K decode attention, fused RMSNorm + f16 row scale, the listed
-prefill fallback, per-token RoPE + KV store) has been folded into the starter's `gen_llm.py`.
-Its measured numbers (int4 build vs llama.cpp b1355: decode 99-104 vs 62 tok/s) are in
-the loom-kb `roofline` topic (`kb.py route --topic roofline`).
+Measured numbers (int4 build vs llama.cpp b1355: decode 99-104 vs 62 tok/s): loom-kb `roofline` topic (`kb.py route --topic roofline`).

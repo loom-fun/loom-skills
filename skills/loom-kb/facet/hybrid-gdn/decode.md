@@ -8,15 +8,15 @@
     -16 % on the MoE hybrids (-3 % on Qwen3.5-9B), hence two kernels; a span runs in exactly one of them, chosen by its own length, so batching never changes its numerics. `GDN_ROW_LANES`/`GDN_COLS` set in the environment
     force one form for both.
 
-## Fusing the GDN front of a drafted step does not pay (R9700, gfx12, Qwen3.8-27B, q38r9700)
+## Fusing the GDN front of a drafted step does not pay (R9700, gfx12, Qwen3.8-27B)
 
-  - Doubling (run 43770401446, MTP 3 step 35.4 ms): conv_commit 1.08 ms, conv + commit + qk_norm 1.60 ms, recurrence 0.05 (verify) /
-    0.03 (replay), norm_gate 0.14 per step. The capture / restore copies were the cheap win (#866, `decode.spec.gdn_copy_split`, +2 %).
+  - Doubling (MTP 3 step 35.4 ms): conv_commit 1.08 ms, conv + commit + qk_norm 1.60 ms, recurrence 0.05 (verify) /
+    0.03 (replay), norm_gate 0.14 per step.
   - A fused gfx12 front (conv + history commit + q/k norms in one launch; ktest, gates and text match pass) LOST 4 % decode (v1 128-thread
-    blocks, run 43771517926; v2 one wave per 128 channels, run 43774217524): the fused kernel costs ~18 us per launch, the three legacy
-    kernels ~16.6 us together. The chain is latency-bound (dependent metadata / origin / history loads), not launch-bound. Not merged.
+    blocks; v2 one wave per 128 channels): the fused kernel costs ~18 us per launch, the three legacy
+    kernels ~16.6 us together. The chain is latency-bound (dependent metadata / origin / history loads), not launch-bound.
 
-## Fold instead of capture / restore / replay (`decode.spec.gdn_fold`, R9700, MXFP4 Qwen3.8-27B, mxfp4st)
+## Fold instead of capture / restore / replay (`decode.spec.gdn_fold`, R9700, MXFP4 Qwen3.8-27B)
 
   - The replay of a drafted step re-runs conv + q/k norms + the recurrence over the accepted inputs: it re-reads every layer's state
     (3 MiB) a second time and costs ~240 tiny launches. With `GDN_FOLD` the verification records what the fold needs (raw conv input
@@ -37,7 +37,6 @@
     publishing spans, forks from a retained slot) runs `g_gdn_flush` + `g_gdn_pend_clear` first. Bit-identical to the eager fold
     (ktest `gdn_fold_defer`: two verifications, a fork, a slot read by two spans). R9700 MXFP4 card, DevLab, base pinned: GDN
     1.05 -> 0.79 ms/step, but drafted decode ties (75.38 vs 75.11, 4 ABBA sessions; device step 32.15 vs 32.21 ms) and 4-stream
-    ties. Measured lesson: the folded-state write, issued inside the per-layer stream with a regular cache policy, slowed the next
+    ties. The folded-state write, issued inside the per-layer stream with a regular cache policy, slowed the next
     weight matvecs by ~0.35 ms/step (dirty lines written back during the weight stream); a non-temporal store removes that, and what
-    is left is the extra write the latency-bound recurrence now carries (+0.15-0.2 ms). ninfer reports the same (net ~0 at one
-    stream). Not a decode lever on this hardware; a last-use cache hint on the state read made the recurrence slower (0.68 -> 0.88).
+    is left is the extra write the latency-bound recurrence now carries (+0.15-0.2 ms). Not a decode lever on this hardware; a last-use cache hint on the state read made the recurrence slower (0.68 -> 0.88).

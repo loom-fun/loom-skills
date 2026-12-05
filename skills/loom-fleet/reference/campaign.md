@@ -86,7 +86,7 @@ are self-contained and point to files to read; never assume the conversation.
 something important happens (a model or workstream changes stage or verdict, a PR merges, a regression or blocker appears, a scope change or an
 owner decision) and at most once per hour: diff against the last published state first and batch everything else into the next publish; the
 local HTML copy may update freely. Each publish carries counts, the log, an ETA and scope changes together. (The artifact service allows about
-200 publishes a day; a dashboarder that republished on every change burned that in under an hour.)
+200 publishes a day.)
 
 ## Communication
 
@@ -145,7 +145,7 @@ For devices whose only measurement backend is leased XSJ hardware, run `kb.py ro
   one central poller, not one per agent. Queue wait on a runner pool (10+ min on the R9700) is normal: do not re-trigger.
   Download with `gh run download RUN -D FRESH_DIR` (a fresh directory each time; unzip collides).
 - Cancelling: a plain `gh run cancel` of a queued self-hosted matrix run can leave it queued or in progress for hours, holding the queue
-  (sdk020: 30 cancelled runs blocked the sweep) -> `gh api -X POST repos/OWNER/REPO/actions/runs/RUN/force-cancel`, then confirm with
+  -> `gh api -X POST repos/OWNER/REPO/actions/runs/RUN/force-cancel`, then confirm with
   `gh run list --status queued` and `--status in_progress` that nothing of yours is left.
 - Smoke tests use tight timeouts and log the server status endpoints while waiting, so a hang shows its cause.
 - **Job anatomy and the iteration rule.** Measured on 156 R9700 jobs (2026-11-16), a typical 95-minute experiment job is: setup + the 3
@@ -168,7 +168,7 @@ For devices whose only measurement backend is leased XSJ hardware, run `kb.py ro
     with `reference_cache.py merge --repo ORG/REPO --engine ENGINE TGZ` in the same PR. Job field `"reference_cache": "none"` forces a cold
     recording.
     The store is one coherent first recording plus a second, independent one: vLLM's answer to the same request varies between jobs (28 of 101
-    keys recorded in different jobs of this campaign differ in their tokens, mostly late near-tie flips), so `merge` only ever adds keys, never
+    keys recorded in different jobs differ in their tokens, mostly late near-tie flips), so `merge` only ever adds keys, never
     replaces one, and the store is not a union of every job's tgz. The second recording is the store's form of the `--alt` / golden2 rule: the same
     request under another salt (`bench_common.ALT_SALT_TEXT` "rec2" for golden/compare, `ALT_SALT_VISION` "2" for vision), taken by a DIFFERENT job
     (job `env` `"REFERENCE_ALT": "record"`: gates.sh then runs only golden + vision, requests a second recording only for keys that were in the store
@@ -188,8 +188,7 @@ verdict needs it) -> `ingest` (card from the job; Strix keeps the published tabl
 (card-only, `loom-fun-staging`). A confirmed regression, failed gate or text difference stops that model in `needs_decision`; the rest go on
 (`accept` records a near-tie call made by the compare rule, decision rules section 5; never one the rule rejects). `status --status-json` writes `models.<slug>.<gpu>` for the dashboard. Time model: `fleet/README.md`.
 
-**Escalation ladder for a new check or a fleet-wide change** (logits campaign: a 1-model pilot went straight to a 99-job sweep, and the sweep
-mostly found bugs in the checks themselves). (1) Offline: `fleet/stage_equiv.py` and `fleet/link_check.py` over the whole fleet build (the fold
+**Escalation ladder for a new check or a fleet-wide change**. (1) Offline: `fleet/stage_equiv.py` and `fleet/link_check.py` over the whole fleet build (the fold
 proof alone missed a package that did not link). (2) Pilot: one model, both GPUs, every new step. (3) Stratified sample across the axes the change
 or check depends on (tool dialect, vocab size, draft kind, dense/MoE, model size vs VRAM, GPU): `fleet/sample_plan.py`, one job per stratum.
 (4) The full per-model sweep only once the sample is clean. Each rung fixes what it finds before the next one starts.
@@ -216,7 +215,7 @@ or check depends on (tool dialect, vocab size, draft kind, dense/MoE, model size
 
 ## Hygiene: disk, memory, gh
 
-- Big files never go to `/tmp` or an agent scratchpad (usually tmpfs = RAM; 28 GB of GGUF copies once crashed a whole campaign):
+- Big files never go to `/tmp` or an agent scratchpad (usually tmpfs = RAM):
   use `DIR/eng/<id>/` on disk, and delete build outputs and kernel-test dumps when done.
 - Watch `MemAvailable` (and process anonymous RSS), not only GPU memory: unified memory and CPU-side tables (llama.cpp copies large
   per-layer tables into anonymous RAM) OOM the session. Watchdogs kill below ~16 GiB available; one build at a time per engineer

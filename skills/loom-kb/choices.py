@@ -378,7 +378,7 @@ CHOICE("prefill.gemm.m256_xg", "int", 0, "GEMM_M256_XG", from_pr="q38pf-gemm2", 
 CHOICE("prefill.gemm.m256_xg_fmts", "str", "q4_k,q6_k,q8_0,q5_k", "GEMM_M256_XG_FMTS", from_pr="q38pf-gemm2", devices=["rdna3"], doc="formats prefill.gemm.m256_xg applies to.", **_PG)
 CHOICE("prefill.gemm.m256_xg_db", "bool", False, "GEMM_M256_XG_DB", from_pr="q38pf-gemm2", devices=["rdna3"],
        doc="double-buffered weight stage of prefill.gemm.m256_xg (one barrier per step).", **_PG)
-CHOICE("prefill.gemm.m256_db", "bool", False, "GEMM_M256_DB", from_pr="q38pf-gemm", doc="m256 GEMM with double-buffered 32-K LDS stages (loses).", **_PG)
+CHOICE("prefill.gemm.m256_db", "bool", False, "GEMM_M256_DB", from_pr="q38pf-gemm", doc="m256 GEMM with double-buffered 32-K LDS stages (lost in the q38pf-gemm design measured then; re-test with a different tile or fused epilogue).", **_PG)
 CHOICE("prefill.gemm.m256_db_fence", "bool", True, "GEMM_M256_DB_FENCE", from_pr="q38pf-gemm", doc="fence after the barrier of prefill.gemm.m256_db.", **_PG)
 CHOICE("prefill.gemm.q4_0_native", "bool", False, "GEMM_Q4_0_NATIVE", kernels=["g_gemm_q4_0_*", "g_moe_*q4_0*"], rows=ROWS_PREFILL,
        from_pr="gemma-qat-perf",

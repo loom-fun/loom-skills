@@ -5,6 +5,15 @@ description: Entry point for AMD Loom work (hrx-loom SDK, loom-serve, loom-fetch
 
 # Loom (umbrella)
 
+## Guiding principles (the owner's, verbatim; they override any instruction that contradicts them)
+
+> 1. **Nothing is gospel.** It is usually the case the older solutions and ideas may have been right for their problem and their time, but may be irrelevant or harmful for the current problem or the current time.
+> 2. **Always go tops down in the design and focus on data flow.** The most important factor in performance architecture is almost always data locality. Efficient use of pipelining through registers and lower levels of cache is essential. The idea of "kernel" can even be harmful because it assumes functions should be isolated; fused should be the default state. Functionality should only be broken into separate kernels out of necessity.
+> 3. **Efficiency of time and resources determines the result.** The enemy of optimizations is running out of time before a deadline before they are done. Always start with the fastest and least expensive (in GPU time) tool for the job, and only escalate to more expensive tools out of necessity. Symbolic debugging is better than trial and error. Profiling is better than guessing. Unit tests should run before integration tests. etc.
+
+What follows from them, and the integrity rules they operate within (gates, scope, publishing), is
+`loom-kb/method/decisions.md`, which every workflow reads first.
+
 **Bundled paths: first shell action.** Before running commands, set `LOOM_SKILL_DIR` in the shell to the
 absolute directory containing **this** `SKILL.md`, using its path from the skill listing or read tool.
 In Claude Code, run `export LOOM_SKILL_DIR="${CLAUDE_SKILL_DIR}"` (the host substitutes the path).
@@ -123,9 +132,8 @@ G=$(ls $W/gguf/*.gguf)
    (`bench/roofline.json`) and the approach curve (`bench/targets.jsonl`) are
    required in the report; this step creates both.
 3. **Optimize** (`loom-optimize`), under the rate controller, for the budget printed
-   by qualify. After each kept change: rebuild, restart, `perf.py`, and
-   `LEVEL=dev gates.sh` (a few minutes: the llama.cpp references are cached), plus kernel tests for
-   changed kernels. The long gates (`quick`/`full`) run here only in qualify/finalize, and nightly in CI
+   by qualify. After each kept change, cheapest first: kernel tests for changed kernels, then rebuild, restart, `perf.py`, and
+   `LEVEL=dev gates.sh` (a few minutes: the llama.cpp references are cached). The long gates (`quick`/`full`) run here only in qualify/finalize, and nightly in CI
    on published cards (`loom-benchmark`, "Which level when").
    Stop at BUDGET even if a lever is half done: revert to the last kept build.
 4. **Finalize.** Serve the best build, run `finalize.sh`. It runs the full gates
@@ -142,8 +150,7 @@ timestamp per stage (run them in the background with output to a log, then
 `loom-benchmark/scripts/wait_log.sh LOG '^QUALIFY_RESULT|^FINALIZE '`; never `until ! pgrep -f ...`, which
 matches itself); while one runs, prepare the next step instead of waiting idle: read,
 write generator code, build packages. **Don't use the GPU while they run** (no A/B, perf or second
-server until QUALIFY_RESULT): a Glimmer trial that ran A/Bs during qualify's gates slowed the
-llama.cpp references (qualify 41 instead of ~30 min) and got A/B numbers too noisy to use.
+server until QUALIFY_RESULT): it slows the llama.cpp references and makes A/B numbers too noisy to use.
 
 Stop to ask only for what the hard rules require: a gated-license click, or approval of a
 binary from a source other than PyPI, the ROCm/hrx-system releases and lemonade-sdk/llamacpp-rocm. Avoid both where possible:
@@ -173,9 +180,7 @@ Read it from there if it isn't in your skill list.
   and refuse unless `MemAvailable` ≥ the budget + 16 GiB (`LOOM_MEMORY_HEADROOM_GIB`). Nothing else big may be resident.
 - **GPU memory is system RAM** (unified memory: GTT reports ~115 GiB on a 128 GB box, but the desktop
   and every process share it). Before loading any extra llama-server or loom-serve by hand, check
-  `MemAvailable` in /proc/meminfo exceeds that model's weights + KV + 16 GiB: a second flint
-  llama-server next to a 79 GB Loom server ran the machine out of RAM and the OOM killer took the
-  desktop session.
+  `MemAvailable` in /proc/meminfo exceeds that model's weights + KV + 16 GiB: an OOM kill takes the desktop session.
 - **/tmp is RAM too.** `findmnt -no FSTYPE /tmp` prints `tmpfs` on these boxes, and agent scratchpads
   can live there (for example `/tmp/claude-*`): every file there is held in memory, charged to the session that wrote
   it. Keep packages, GGUF copies, kernel-test dumps (`make_kernel_tests.py` writes ~1.7 GiB of
@@ -185,8 +190,6 @@ Read it from there if it isn't in your skill list.
 - **Run long tunes, gate runs and servers in their own memory-capped scope:**
   `systemd-run --user --scope -p MemoryMax=<weights+KV+8G> CMD`. When RAM runs out, systemd-oomd
   kills the biggest cgroup: without a scope that is the editor/terminal holding every agent session.
-  A Qwen3.8-27B `tune.py` (52 GB server) on top of a 21 GB scratchpad of kernel-test dumps got the
-  whole VS Code scope (92 GB, all sessions) killed; rerun in its own scope, it finished.
 - **Serve as the card's Quick start serves**: `--pool_backing=fixed` (no `--memory_bytes`) on Strix Halo and the R9700 (the preset's
   `context_capacity` KV and the weights are committed up front; hrx-loom 0.2.0's elastic backing costs Strix prefill). To serve with the elastic
   backing instead (several models sharing one budget with `--parameter_idle_ms=60000`), pass `--memory_bytes` (weights + KV pool + ~2 GiB
@@ -223,8 +226,8 @@ Read it from there if it isn't in your skill list.
 - NPU: XDNA (`--device='xdna://0?columns=8' --pool_backing=fixed`). Only some
   catalog models (e.g. Qwen3-Embedding-0.6B) run there, and it needed an older
   SDK wheel (see `loom-setup`).
-- `loom-benchmark` hardware counters are UNIMPLEMENTED on this GPU. Profile by
-  ablation (remove or double a kernel, measure end to end) instead.
+- `loom-benchmark` hardware counters are UNIMPLEMENTED on this GPU. Profile per-kernel device time with the HAL dispatch
+  timestamps (loom-kb topic `optimize-loop`, "Profiling"); remove or double a kernel (ablation) only as a cross-check.
 
 **Another GPU:** run `python3 "${LOOM_SKILL_DIR}/../loom-kb/kb.py" list` and route with `--device` (a key such as
 `gfx1150`, or an alias such as `strix-point`); never reuse the numbers above. On a **Strix Point** laptop (gfx1150, Radeon 890M)

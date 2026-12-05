@@ -23,6 +23,8 @@ previous. Decode had no kernel at its bandwidth: a 1-token launch is KU x FFN / 
 - **Unrolling the expert matvec's row loop** (R straight-line copies, all weight loads before the first wave reduction;
   Qwen3-30B-A3B decode): -2 % at R=2 and -6 % at R=4 against the same R rolled. Occupancy (more, smaller workgroups) beats per-wave memory parallelism.
 
-- **Expert gate_up prefetch.** No gain; the kernel is compute-bound already.
+- **Expert gate_up prefetch.** No gain in the starter's expert matvec as measured then (the kernel looked compute-bound);
+  re-test on a different expert format, shape or fused design.
 
-- **Larger MoE tiles or wide GEMM tiles.** More padding waste and less occupancy.
+- **Larger MoE tiles or wide GEMM tiles.** More padding waste and less occupancy in the starter's grouped-GEMM design as measured then;
+  expert bucket fill depends on tokens per expert (see `prefill.md`), so re-test at another chunk size or expert count.

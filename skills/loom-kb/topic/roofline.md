@@ -8,7 +8,7 @@ The measured calibration rows live with the device they were measured on: `devic
 
 Against `drafted_ceiling()`: the bandwidth ceiling of one verify pass of depth + 1 positions (MoE: their distinct
 experts) x (1 + acceptance x depth) tokens per pass, the drafter's own passes not counted. Published loom-fun
-cards, DFlash depth 3, local session of 2026-11-06:
+cards, DFlash depth 3, local Strix Halo:
 
 | Model | Metric | Ceiling | Loom | Eff | Acceptance |
 |---|---|---|---|---|---|
@@ -32,13 +32,13 @@ Small models sit lower: the drafter and the verify pass's fixed costs are a larg
   the gain is energy: fewer bytes moved per MAC. Tried here and slower on real data: a wave64 port of the f16
   GEMM through transposed fragment loads (27.6 vs 30.5 TFLOP/s) and llama.cpp's mmq formulation
   (`gen_gemm.gemm_q8`: Q8_1 activations x Q4_K codes on int8 WMMA, 20.7; 26.2 even with the per-block scaling
-  removed): the f16 kernel's staging pipeline is the better one; an int8 kernel would need gufo's deeper
-  pipelining to pay off.
+  removed): the f16 kernel's staging pipeline was the better one in those designs; an int8 kernel would need gufo's deeper
+  pipelining to pay off (re-test with a deeper-pipelined design).
 - **Gated delta-net prefill** (hybrids): the register recurrence steps through the chunk token by token
   (Qwen3.8-27B: 0.14 ms/token of 2.3, all GDN kernels 0.27); a chunked (WY / parallel-scan) form is the lever.
 - **Small models** (≤ 1B), for example Qwen3-0.6B: decode at 2k context ran 179
   vs 193 tok/s for llama.cpp. There, the attention and launch overhead per layer
-  dominates rather than weight bandwidth. Fewer, fused launches per layer, and
+  dominates rather than weight bandwidth. Fusing each layer's data flow (intermediates on chip, fewer passes and launches as a result), and
   fewer splits when context is short, are the levers.
 - **MoE decode** is bound by the expert gather: batch the active experts' matvecs
   per token group.

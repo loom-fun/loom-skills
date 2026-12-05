@@ -11,9 +11,9 @@ Through the `@g_iq4_xs_values` helper (a call whose loads the m128/m256 pipeline
 every size and no mixed-format swiglu. `prefill.gemm.iq4_native` (opt-in, model nodes) decodes the 16-value half-group inline
 (`gen_gemm.iq4_dequant16`: header + 16 code bytes loaded first, `vector.table.lookup` on kvalues, `d * (ls - 32)` per 32-group in F32,
 fptrunc: the helper's values) and gets the 128/256-row kernels, the qg-split / residual-epilogue m256 variants and the mixed m256 swiglu
-with q4_k/q5_k/q6_k. Qwen3.8-27B UD-Q4_K_XL (30 % of trunk bytes IQ4_XS), local Strix 123 W: see `model/unsloth-Qwen3.8-27B-UD-Q4_K_XL`.
+with q4_k/q5_k/q6_k. Qwen3.8-27B UD-Q4_K_XL (30 % of trunk bytes IQ4_XS), Strix 123 W: see `model/unsloth-Qwen3.8-27B-UD-Q4_K_XL`.
 
-The F32 dequant of `iq4_dequant16` (sign-extend + cvt_f32 + mul + cvt_f16 per value, a scale decode per 16) put the m256 loop at 467
+Base F32 dequant of `iq4_dequant16` (sign-extend + cvt_f32 + mul + cvt_f16 per value, a scale decode per 16) put the m256 loop at 467
 VALU per 64 WMMA and 227-229 VGPRs with scratch spills whose `vmcnt(0)` waits drained the prefetched loads (store 17, acc 20, swiglu 29
 TFLOP/s in the pf8k profile). `prefill.gemm.iq4_g32` (gfx11 m256: the thread's whole 32-group, one scale decode per 32) and
 `prefill.gemm.iq4_f16lut` (the 16-value path) keep the book as kvalue + 128 (unsigned), so `vector.uitofp` i8 -> f16 is the 0x64 magic

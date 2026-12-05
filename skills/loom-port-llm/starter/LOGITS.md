@@ -1,4 +1,4 @@
-# Opt-in logits readback (loom-skills#736)
+# Opt-in logits readback
 
 Generated packages sample on the device. This feature lets a host that links `libloom_text_embed` (the Gufo extension) read the
 full-vocabulary logits row of chosen spans, to sample on the host (grammars, logprobs, min_p, penalties). Every package carries it;
@@ -19,7 +19,7 @@ it with the package (Loom and loom-serve ignore it).
    compiled in). With `false` the allocation and the stages are the default ones.
 2. **Per-request key.** `"logits": true` as a top-level key of the request body (control.loom `request_options`). It sets bit 30 of
    the request's sampling record `top_k` (k bits unchanged: the device still samples ordinarily; a later `top_k` key keeps the bit).
-   Packages built before this change ignore the key. A span without the bit exports nothing. Only spans that select a token (the
+   A span without the bit exports nothing. Only spans that select a token (the
    last token of a prompt, every decode step) have a row.
 
 ## Where the row is

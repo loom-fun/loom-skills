@@ -1,7 +1,6 @@
 # flint (arch `flint`) port: worked example
 
-A port of `unsloth/flint-GGUF` (UD-Q5_K_XL, 40B MoE) written by fresh agents from these skills (Nov 2026;
-latest run 58 min end to end, full gates and audit PASS, agent loop 6/6). Built on `../lfm2moe-example`
+A port of `unsloth/flint-GGUF` (UD-Q5_K_XL, 40B MoE). Built on `../lfm2moe-example`
 (MoE) + the starter. Make a kit with `../apply_example.sh flint W/kit`.
 
 | File | Adds |

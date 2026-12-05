@@ -18,10 +18,10 @@ Split-K decode attention, F16 KV and chunk shapes are in topics decode and prefi
 
 ## SDK 0.2.0: verify query tiling losses on Strix Halo
 
-Qwen3-4B geometry (32 query heads, 8 KV heads, head_dim 128), DevLab Strix Halo, 2026-11-17: five interleaved kernel rounds per variant at a four-token span near 32k. These are isolated kernel results, not end-to-end decode measurements.
+Qwen3-4B geometry (32 query heads, 8 KV heads, head_dim 128), DevLab Strix Halo: five interleaved kernel rounds per variant at a four-token span near 32k. These are isolated kernel results, not end-to-end decode measurements.
 
-- Staging Q in 4 KiB LDS reduced WMMA registers 218 -> 168 but increased host time 5.43% ([initial run](https://github.com/loom-fun/loom-skills/actions/runs/44166215736)). Restoring LDS residency tier 6 by trimming V padding or K/V padding still lost 5.16% / 4.68%; each variant passed five exact partial tests ([follow-up](https://github.com/loom-fun/loom-skills/actions/runs/44170007939)). This parked WMMA control used 128 splits.
-- Against shipped scalar attention (64 splits, GQA 8-key blocks), a full-wave 2-head x 2-token tile lost 10.34% host time / 6.54% device-replay p50. Removing only the old short-span wrapper reduced registers 216 -> 144 but tied at 32k: host +2.36%, device p50 +0.76% ([same-job control](https://github.com/loom-fun/loom-skills/actions/runs/44172967060)). All 14 exact assertions passed, covering spans 1/3/4/5/8, the position-4095 GQA handover and a short-context case.
+- Staging Q in 4 KiB LDS reduced WMMA registers 218 -> 168 but increased host time 5.43%. Restoring LDS residency tier 6 by trimming V padding or K/V padding still lost 5.16% / 4.68%; each variant passed five exact partial tests. This parked WMMA control used 128 splits.
+- Against shipped scalar attention (64 splits, GQA 8-key blocks), a full-wave 2-head x 2-token tile lost 10.34% host time / 6.54% device-replay p50. Removing only the old short-span wrapper reduced registers 216 -> 144 but tied at 32k: host +2.36%, device p50 +0.76% All 14 exact assertions passed, covering spans 1/3/4/5/8, the position-4095 GQA handover and a short-context case.
 
 Lower register counts or restored residency alone did not predict a win. No variant was adopted; no end-to-end or spec/consistency gate improvement is established, and these losses do not establish a current SDK blocker. Revisit with new profile evidence rather than repeating these configurations.
 
@@ -33,9 +33,9 @@ Lower register counts or restored residency alone did not predict a win. No vari
   chunk of 8 block tokens per wave against each key loaded once, per (KV head, split); `g_dfl_attention` merges the
   splits and adds the block's own keys.
 
-## History: long-context verify paid decode attention per token
+## Per-token verify attention (fallback path)
 
-- **History: long-context verify paid decode attention per token.** The per-token split-K kernel costs the same per verified
+- The per-token split-K kernel costs the same per verified
   token as per decoded token (it streams the KV once per token: Qwen3.8-27B at 32k, 671 us per layer for 1 token,
   2058 us for 4, `loom-benchmark` dispatch time), so depth 7 falls behind depth 3 at long context and the 27B package
   uses depth 3. Two cheap fixes are in: a block's 16 key scores are reduced by one butterfly all-reduce (~31 shuffles

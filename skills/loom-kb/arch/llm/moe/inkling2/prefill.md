@@ -13,9 +13,9 @@ relative bias, reordered sums); every kept change passed the golden/compare/spec
 
 ## Where prefill goes
 
-- 8k at chunk 4096 (round 2, ~5.9 s busy): MoE grouped GEMMs ~24 TFLOP/s (dequant/barrier bound), dense Q8_0 m256 GEMMs
+- 8k at chunk 4096 (~5.9 s busy): MoE grouped GEMMs ~24 TFLOP/s (dequant/barrier bound), dense Q8_0 m256 GEMMs
   ~28, full-attention flash2 ~12.5, sliding flash2 ~10, elementwise kernels at DRAM bandwidth.
-- 1k (1,243 tokens, 864 ms TTFT, round 6): MoE GEMMs 49 % (m128 padding alone +98 ms at ~78 tokens per expert), non-GEMM
+- 1k (1,243 tokens, 864 ms TTFT): MoE GEMMs 49 % (m128 padding alone +98 ms at ~78 tokens per expert), non-GEMM
   kernels 18 %. Token 1 is an invisible `<|thought|>`, so a streaming client's TTFT includes the first decode step (+56 ms).
 - Published 1k-32k prefill is 1,590-1,860 tok/s, 36-42 % of the logical-layer ceiling (facet looped).
 
@@ -29,7 +29,7 @@ relative bias, reordered sums); every kept change passed the golden/compare/spec
   314 ms.
 - Full layers past 1024 keys split into FAR (distance >= 1025: no bias, mask or sink; TS = 8, 128 queries, 24 waves, exp2
   domain, lazy rescale) and NEAR (last <= 1,152 keys) with an exact f32 merge: 64k full attention 37.1 -> 10.0 s
-  (21.3 TFLOP/s); TTFT 64k 84.8 -> 43.4 s, 200k 792 -> 223 s; 32k prefill +29 %. The FAR kernel's later spill fix is in
+  (21.3 TFLOP/s); TTFT 64k 84.8 -> 43.4 s, 200k 792 -> 223 s; 32k prefill +29 %. The FAR kernel's spill fix is in
   long-context.md.
 
 ## Kept: MoE grouped GEMMs

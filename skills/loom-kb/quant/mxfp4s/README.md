@@ -13,8 +13,7 @@ Format data: `format.json` (owned by the port PR); `starter/formats.py` stays th
   instruction. Held at 2^8 x its value, a block with E8M0 byte e in 107..132 decodes with one table lookup per nibble; the row factor 2^-8 goes to the epilogue.
   Rows differ by up to 12 exponents and 6 within a row on the GGUF checkpoint measured (e = 107..125, 99.99 % at 119/120); check the range of a new
   checkpoint (a range check tool exists in the kernel tests) before relying on one global shift.
-- Activations are the lossy side of an fp8 prefill GEMM: e4m3 with a per-row power-of-two scale, about 2 % relative rounding per element, allowed
-  by the campaign decision and gated by the golden gate.
+- Activations are the lossy side of an fp8 prefill GEMM: e4m3 with a per-row power-of-two scale, about 2 % relative rounding per element, gated by the golden gate.
 
 ## Element order and scale convention
 

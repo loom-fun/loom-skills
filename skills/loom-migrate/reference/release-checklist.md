@@ -1,8 +1,7 @@
 # End-to-end SDK release checklist (every hrx-loom release)
 
 The whole procedure from "a new SDK is out" to "everything is promoted", including the repos outside loom-skills. Copy it into the
-release's tracking issue (one issue, maintained until promotion) and check items off. First written in campaign sdk020 (SDK 0.1.0 -> 0.2.0,
-tracking issue loom-fun/loom-skills#1172). SKILL.md has the per-step detail for the loom-skills side; release-specific facts
+release's tracking issue (one issue, maintained until promotion) and check items off. SKILL.md has the per-step detail for the loom-skills side; release-specific facts
 (flags, issue numbers) belong in the version entry, not here.
 
 ## Contents
@@ -36,7 +35,7 @@ tracking issue loom-fun/loom-skills#1172). SKILL.md has the per-step detail for 
 - [ ] Run every GPU's Quick start on a STOCK Ubuntu host (default `ulimit -l`, no root). DevLab runners have raised memlock limits,
       so DevLab alone never proves this; any workaround flag goes on the serve line only where it fits (version entry has the details).
 - [ ] Windows: a stratified sample of cards (`fleet/sample_plan.py` strata) on DevLab Windows runners via each card's own Quick
-      start (owner decision in sdk020: the full set only if the sample fails).
+      start (the full set only if the sample fails).
 - [ ] New GPUs: device results file in `fleet/devices/` validated with `skills/loom-benchmark/scripts/card/make_info.py devices`,
       KB device node, skill pointer, card section.
 

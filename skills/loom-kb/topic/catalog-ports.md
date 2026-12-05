@@ -1,7 +1,7 @@
 # Topic: catalog-ports (port from a hand-written hrx-loom-library package: `CATALOG=`)
 
 When ROCm/hrx-loom-library already has a package for an architecture the starter cannot generate, port it from that
-package instead of writing a kit. qwen4exp (Flash-Next) no longer goes this way: the starter's family generator builds it
+package instead of writing a kit. qwen4exp (Flash-Next) is built by the starter's family generator
 (`starter/qwen4exp`, family node `arch/llm/moe/qwen4exp`); `reference/qwen4exp-example` stays as the worked example of a
 catalog kit (`CATALOG=qwen4exp`): `catalog/catalog.json` + the (adapted) package files.
 ```bash

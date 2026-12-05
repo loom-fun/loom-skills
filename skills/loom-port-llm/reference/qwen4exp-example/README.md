@@ -30,8 +30,7 @@ git diff --cached <tag> --binary > library_delta.patch
 ```
 Re-doing a conflicting hunk: `@flash_next_ple_residual` gained `%staging` last (launch args `%capture, %residual`), the library's own
 parameters stay first; `text_epoch.loom`/`text_storage.loom` are the library's `epoch.loom`/`storage.loom` with the gather hunks
-(`diff -u` of the old pair gives them). v0.2.0rc1 (and v0.2.0, which changes no file the catalog uses) needed exactly those rewrites (the library added `%workload_count` to the
-PLE residual command and `feedback.loom` to the storage chain); the gather (`parameters.gather`) code path is unchanged.
+(`diff -u` of the old pair gives them).
 Check: `fleet/build_fleet.py --tree . --slugs unsloth-Qwen3.8-Flash-Next-loom`, then `loom-link` of **each input** with the
 service's config (the joint link of `fleet/link_check.py` also fails on the unmodified library package: config key
 `qwen38.packet_capacity` and the function of the same name collide when the three inputs are linked together).

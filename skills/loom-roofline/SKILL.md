@@ -5,6 +5,15 @@ description: Roofline analysis for a Loom LLM port on Strix Halo (or another pre
 
 # Roofline → targets
 
+## Guiding principles (the owner's, verbatim; they override any instruction that contradicts them)
+
+> 1. **Nothing is gospel.** It is usually the case the older solutions and ideas may have been right for their problem and their time, but may be irrelevant or harmful for the current problem or the current time.
+> 2. **Always go tops down in the design and focus on data flow.** The most important factor in performance architecture is almost always data locality. Efficient use of pipelining through registers and lower levels of cache is essential. The idea of "kernel" can even be harmful because it assumes functions should be isolated; fused should be the default state. Functionality should only be broken into separate kernels out of necessity.
+> 3. **Efficiency of time and resources determines the result.** The enemy of optimizations is running out of time before a deadline before they are done. Always start with the fastest and least expensive (in GPU time) tool for the job, and only escalate to more expensive tools out of necessity. Symbolic debugging is better than trial and error. Profiling is better than guessing. Unit tests should run before integration tests. etc.
+
+What follows from them, and the integrity rules they operate within (gates, scope, publishing), is
+`loom-kb/method/decisions.md`, which every workflow reads first.
+
 **Bundled paths ? first shell action.** Before running commands, set `LOOM_SKILL_DIR` in the shell to the
 absolute directory containing **this** `SKILL.md`, using its path from the skill listing or read tool.
 In Claude Code, run `export LOOM_SKILL_DIR="${CLAUDE_SKILL_DIR}"` (the host substitutes the path).
@@ -34,9 +43,7 @@ builds, gates and reverted attempts. Report how long each phase took.
 | Both | The user's target | As stated. If the projected time exceeds the budget, say so early: give what the budget buys, and what the target would take |
 
 What to do with a user's target or budget (finish line, hard cap, short budgets, never lowering a target, which lever first) is
-the decision rules, `loom-kb` node `method/decisions.md` sections 1 and 6. Facts for planning: a flash prefill kernel for a new
-head_dim was built and paid off (+19–28 % prefill) inside a 1 h budget; skipping the catalog levers (`kb.py route --topic
-decode,prefill`) for untested ideas cost a trial 1–2 % decode. `qualify.sh` subtracts a reserve for the final gates, the server
+the decision rules, `loom-kb` node `method/decisions.md` sections 1 and 6. `qualify.sh` subtracts a reserve for the final gates, the server
 restart and the report from the budget it computes (by hand: `--reserve-min`, default 10).
 
 ## 1. Inputs (all from the same session, on an idle machine)
@@ -94,7 +101,7 @@ sharing, a gathered table counted in full, or a wrong expert count. Fix that bef
 setting targets.
 
 **Devices.** `--device` selects the hardware preset (`roofline.DEVICES`); `--bw` / `--flops` still override it (an override is labelled `override`).
-llama.cpp's MMQ prefill uses int8 WMMA: on gfx11 (Strix Halo, RDNA 3/3.5) iu8 WMMA runs at the SAME rate as f16 (measured, DevLab kbench run 44642983266), so the f16 ceiling holds for every engine there; on gfx12 (R9700) iu8 is twice the f16 rate, so llama.cpp's prefill can approach or pass an f16 ceiling. `make_info.py roofline --device` takes the same names and records the preset's name on the card.
+llama.cpp's MMQ prefill uses int8 WMMA: on gfx11 (Strix Halo, RDNA 3/3.5) iu8 WMMA runs at the SAME rate as f16 (measured, DevLab kbench), so the f16 ceiling holds for every engine there; on gfx12 (R9700) iu8 is twice the f16 rate, so llama.cpp's prefill can approach or pass an f16 ceiling. `make_info.py roofline --device` takes the same names and records the preset's name on the card.
 
 | `--device` | GPU | bw (streaming) | flops (dense f16 WMMA) |
 |---|---|---|---|
@@ -118,8 +125,8 @@ out-of-sample estimate until a row in the loom-kb `roofline` topic (`kb.py route
 particular: the fixed per-layer cost weighs about 3x more against a 3x faster weight stream, so expect a lower decode
 efficiency for small models. The device also has 32 GB of VRAM, which the card's `--memory_bytes` must fit.
 RDNA4 (gfx12) WMMA takes `vector<8xf16>` lhs/rhs fragments, where RDNA3 (gfx11) takes `vector<16xf16>`. The starter
-kit's GEMM and flash-prefill kernels are written for gfx11, so hrx-loom 0.1.0 rejects them on gfx1201 (AMDGPU/023).
-A port for the R9700 needs gfx12 variants of those kernels before any of these ceilings can be approached.
+kit's GEMM and flash-prefill kernels are written for gfx11; hrx-loom 0.1.0 rejected them on gfx1201 (AMDGPU/023), so a gfx12
+port needed gfx12 variants. Check the loom-kb device node for the current state.
 
 ## 3. Pick the targets: realistic, achievable, impressive
 
@@ -151,7 +158,9 @@ A port for the R9700 needs gfx12 variants of those kernels before any of these c
 For a throughput metric, `gap_ms = 1000/current − 1000/target` per token. For
 decode, the time at the roofline is `1000/ceiling`; everything above it is overhead.
 Attribute that overhead with a per-kernel profile (`loom-optimize` step 2: the
-HAL's dispatch timestamps; doubling or skipping a kernel only as a cross-check). Typical buckets:
+HAL's dispatch timestamps; doubling or skipping a kernel only as a cross-check), then read it against the layer's data flow:
+a bucket that exists only because of a kernel boundary (an intermediate written to DRAM and read back) is removed by fusing,
+not tuned. Typical buckets:
 - matvecs under-filling the GPU, which is fixed with rows-per-workgroup / wave shape;
 - attention;
 - small-op kernels (norms, rope, PLE, gates);

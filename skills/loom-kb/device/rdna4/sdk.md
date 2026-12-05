@@ -1,6 +1,6 @@
 # Device family rdna4: SDK code generation limits (gfx1201)
 
-Code generation of hrx-loom 0.1.0 for gfx1201 that bounded kernels of the mxfp4st campaign (2026-11-15/16, DevLab R9700). Same format as
+Code generation limits of hrx-loom 0.1.0 for gfx1201 (DevLab R9700, MXFP4 kernels). Same format as
 topic `sdk`: the limit, where it bit, the workaround, the unlock. Profiling limits on this target: the family README.
 
 - **f32 -> fp8 e4m3 is software-emulated.** `vector.fptrunc` / `vector.encode` (finite_only) to f8E4M3FN lowers to 91 low ops per 16 values

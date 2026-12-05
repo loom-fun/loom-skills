@@ -3,21 +3,17 @@
 Detail behind the rules in SKILL.md. Rules first, reasons after.
 
 ## Publishing: verify the live card
-- `make_info.py build` used to write `./info.json` (the current directory) when `-o` was omitted, while
-  `render_card.py` and `publish_package.py upload` read `PKG/info.json`. Wrapper scripts that omitted `-o` published
-  the OLD info.json next to regenerated programs (Nov 12: 12 cards carried gates and sessions of other programs, and
-  card-only perf republishes never landed). The default is now `PKG/info.json`.
+- `make_info.py build` without `-o` writes `PKG/info.json`, which `render_card.py` and `publish_package.py upload` read.
 - After every upload, fetch `https://huggingface.co/loom-fun/REPO/resolve/main/info.json` and confirm the new session
   id (`performance.sessions[-1].source`) and the gates' `programs_sha256` equal the published package's; an upload
   that "succeeded" is not a published card until the live file says so.
 
 ## Memory budget
-- `make_info.py build --from-info` copies the old `card` block; only `--memory-bytes` changes it. A regenerated card
-  once kept its old budget while build.py printed a larger one. The build now refuses a carried value when the published gates' programs
+- `make_info.py build --from-info` copies the old `card` block; only `--memory-bytes` changes it. The build refuses a carried value when the published gates' programs
   are not the package's; card-only republishes of the same programs are unaffected.
 - loom-serve charges a near-full request about the whole KV pool plus 0.5-1.7 GB beyond build.py's estimate. Uncapped
   packages absorb that in pool headroom; a capped one (pool == context) got HTTP 503 "insufficient completion capacity"
-  on a full-context request at the printed budget, on every runner, and was admitted 0.5 GB higher. build.py now
+  on a full-context request at the printed budget, on every runner, and was admitted 0.5 GB higher. build.py
   reserves 2 GiB more workspace when capped.
 - Audit `memory_bytes` across cards, nightly entries and the sessions' recorded budgets after any regeneration.
 
@@ -33,7 +29,7 @@ Same runner, interleaved rounds, mean of several: published programs vs regenera
 - A multi-token verify attention won +21 to +107 % at 8 KV heads and lost 7 to 30 % at 2-4 KV heads, hence a
   minimum-KV-heads gate.
 - Fixing a family-wide prefill weakness (flash subtiles by query-heads-per-KV-head, MoE and gated-delta-net prefill
-  kernels) cleared whole groups of `far` flags at once; per-model tuning did not.
+  kernels) cleared whole groups of `far` flags at once; in that sweep per-model tuning did not (re-test when the family's kernels differ).
 
 ## Gate rules
 Principled noise rules measure llama.cpp's own variation at the divergence (re-scoring under its other numerics,

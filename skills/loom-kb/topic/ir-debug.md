@@ -67,7 +67,6 @@ check.case public @mv_q6 {
   ("element at index 8 (0) is not close to …").
 - `check.generate.iota offset(a) step(b)` gives synthetic inputs. To A/B a new kernel
   against the old one, launch both on identical inputs and use `check.expect.approximate`.
-  This is how every optimization was verified before the end-to-end golden run.
 - For references, use `gguf.quants.dequantize(np.asarray(t.data), t.tensor_type)`;
   shapes are reversed (`t.shape = [K, N]`).
 - `loom-run file.loom --root=@kernel --device=amdgpu --kernel-input-buffer=…` runs a

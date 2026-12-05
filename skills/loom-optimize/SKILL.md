@@ -5,6 +5,15 @@ description: Make a Loom LLM port faster (decode, prefill, long context, concurr
 
 # Optimize a Loom port without breaking it
 
+## Guiding principles (the owner's, verbatim; they override any instruction that contradicts them)
+
+> 1. **Nothing is gospel.** It is usually the case the older solutions and ideas may have been right for their problem and their time, but may be irrelevant or harmful for the current problem or the current time.
+> 2. **Always go tops down in the design and focus on data flow.** The most important factor in performance architecture is almost always data locality. Efficient use of pipelining through registers and lower levels of cache is essential. The idea of "kernel" can even be harmful because it assumes functions should be isolated; fused should be the default state. Functionality should only be broken into separate kernels out of necessity.
+> 3. **Efficiency of time and resources determines the result.** The enemy of optimizations is running out of time before a deadline before they are done. Always start with the fastest and least expensive (in GPU time) tool for the job, and only escalate to more expensive tools out of necessity. Symbolic debugging is better than trial and error. Profiling is better than guessing. Unit tests should run before integration tests. etc.
+
+What follows from them, and the integrity rules they operate within (gates, scope, publishing), is
+`loom-kb/method/decisions.md`, which every workflow reads first.
+
 **Bundled paths ? first shell action.** Before running commands, set `LOOM_SKILL_DIR` in the shell to the
 absolute directory containing **this** `SKILL.md`, using its path from the skill listing or read tool.
 In Claude Code, run `export LOOM_SKILL_DIR="${CLAUDE_SKILL_DIR}"` (the host substitutes the path).
@@ -49,7 +58,8 @@ are in the other KB nodes at the most specific level; write what you learn back 
    of everything else. Sum each bucket's families, compare with its budget, rank buckets by ms over budget. Worked example (MXFP4
    27B card on the R9700): its model node, "Budgets".
 4. **Design and price** two or three structurally different designs for the largest bucket (decision rules, section 2;
-   conversions: "Pricing a design").
+   conversions: "Pricing a design"). Start from the layer's data flow: what stays in registers/LDS/L2 and what crosses DRAM;
+   fused by default, split only where a measured necessity says so (decisions.md Principles).
 5. **Kernel level first.** CPU: build every variant's programs and run `loom-opt` over them; read the ISA of a schedule or load
    change. Correctness: `ab_kernel.py` with serving-shaped cases ("Step 4"). Timing: the kernel alone, interleaved with the old one
    (`devlab-kbench`, or one local GPU).

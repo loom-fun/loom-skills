@@ -23,23 +23,20 @@ What happens (all generated, nothing per model):
   GEMM cannot tile takes `gen_vision.gemm_edge` when K is a multiple of 16 (the same 64x64 WMMA tile with a zero-staged
   K tail, clamped weight rows past N and a masked last column tile: the 1152 x 4304 SigLIP FFN of Qwen3.5/3.6/3.8,
   Ornith, Sage and Granite Vision, Qwen2.5-VL's FFN up), else the scalar `gemm_any` (Qwen2.5-VL's K = 3420 down).
-- Encoder speed levers (each has a switch, `=0` restores the old kernel; DevLab Strix Halo, granite4_vision 640x480 =
-  5 tiles x 576 patches): `gemm_edge` (VISION_GEMM_EDGE) FFN 6.6 + 16-22 ms -> 1.4 + 1.8 ms per layer; the patch
-  embedding as im2col + WMMA GEMM when 3 P^2 % 64 == 0 and the weight is single (VISION_PATCH_GEMM) 64 -> 0.22 ms;
-  one row scale per input shared by its q / k / v projections (VISION_SCALE_REUSE); granite4_vision's 576-patch tile
-  attention on WMMA (`attention_seg_wmma`, VISION_ATTN_WMMA) 3.1 -> 1.2 ms per layer. Whole Granite encoder
-  1.06-1.5 s -> 0.20 s (kbench 46565556630); image TTFT, same runner, shapes / chart / photo: 1248 / 1907 / 1932 ms
-  -> 488 / 653 / 648 ms before the WMMA attention, llama.cpp ROCm b1393 654 / 955 / 963 ms (run 46564220298).
-  The same kernel in full mode (`qseg = 0`: one runtime-sized segment, masked key tail, fused-qkv offsets) takes the
-  non-windowed layers of the other families: a 3072-token Qwen3.5 layer 285 -> 5.5 ms (kbench 46568664757). These are
-  choices: `vision.patch_gemm` and `vision.scale_reuse` on for facet/vision; `vision.gemm.edge` and `vision.attn.wmma` only
-  for the families whose llama.cpp vision gate passed with them (granite, qwen35, gemma4; facet/vision scope.json). A new
-  family turns them on after its vision gate passes with them: f16 operands can tip a near-tie into a real divergence.
-  Old vs new on the families' cards, one server (run 46568665675), image TTFT shapes / chart / photo: Qwen3.5-9B
-  918 / 1481 / 8970 -> 405 / 500 / 1122 ms, Qwen2.5-VL-7B 1151 / 2080 / 8062 -> 724 / 1348 / 3195, gemma-4-E4B
-  466 / 779 / 6641 -> 134 / 156 / 330 (with all four); encoder tests PASS. Not on for qwen2vl: Qwen2.5-VL-7B's vision
-  gate fails its text image (a whitespace-run token outside llama.cpp's top 5) with either WMMA lever alone (runs 46578034704,
-  46579019407). Not on for muse-glimmer: with f16 attention its encoder missed vtest's 0.25 / 2 % level (activations to |78|).
+- Encoder speed levers (each has a switch, `=0` restores the base kernel; DevLab Strix Halo, granite4_vision 640x480 = 5 tiles x 576
+  patches): `gemm_edge` (VISION_GEMM_EDGE) FFN 6.6 + 16-22 ms -> 1.4 + 1.8 ms per layer; the patch embedding as im2col + WMMA GEMM
+  when 3 P^2 % 64 == 0 and the weight is single (VISION_PATCH_GEMM) 64 -> 0.22 ms; one row scale per input shared by its q / k / v
+  projections (VISION_SCALE_REUSE); granite4_vision's 576-patch tile attention on WMMA (`attention_seg_wmma`, VISION_ATTN_WMMA) 3.1 ->
+  1.2 ms per layer. Whole Granite encoder 1.06-1.5 s -> 0.20 s; image TTFT shapes / chart / photo 1248 / 1907 / 1932 ms -> 488 / 653 /
+  648 ms before the WMMA attention (llama.cpp ROCm b1393: 654 / 955 / 963 ms). The same kernel in full mode (`qseg = 0`: one
+  runtime-sized segment, masked key tail, fused-qkv offsets) takes the non-windowed layers of the other families: a 3072-token Qwen3.5
+  layer 285 -> 5.5 ms. These are choices: `vision.patch_gemm` and `vision.scale_reuse` on for facet/vision; `vision.gemm.edge` and
+  `vision.attn.wmma` only for the families whose llama.cpp vision gate passed with them (granite, qwen35, gemma4; facet/vision
+  scope.json). A new family turns them on after its vision gate passes with them: f16 operands can tip a near-tie into a real
+  divergence. All four on vs off, image TTFT shapes / chart / photo: Qwen3.5-9B 918 / 1481 / 8970 -> 405 / 500 / 1122 ms,
+  Qwen2.5-VL-7B 1151 / 2080 / 8062 -> 724 / 1348 / 3195, gemma-4-E4B 466 / 779 / 6641 -> 134 / 156 / 330. Not on for qwen2vl:
+  Qwen2.5-VL-7B's vision gate fails its text image (a whitespace-run token outside llama.cpp's top 5) with either WMMA lever alone.
+  Not on for muse-glimmer: with f16 attention its encoder missed vtest's 0.25 / 2 % level (activations to |78|).
 - Speculative decoding stays on for image models: `spec_check.py` adds image questions when `/v1/models` lists
   image input (M-RoPE positions flow through the verify and draft stages), so port.sh and the `spec` gate check it.
 - Stage 5 runs `vision/tests/run_tests.sh`: every encoder kernel vs NumPy, then the whole encoder on the
@@ -97,8 +94,7 @@ chat request ──► control.loom (text)                       image component
 
 ## Adding a projector family
 
-`add_vision.py` exits 3 (`unsupported projector family`) and the port stays text-only. To add one (Gemma
-4 took about a day the first time; with these tools a ViT family is a few hours):
+`add_vision.py` exits 3 (`unsupported projector family`) and the port stays text-only. To add one :
 
 1. **Read llama.cpp, not papers.** `tools/mtmd/models/<family>.cpp` (the graph), `clip.cpp` (hparams per
    `PROJECTOR_TYPE_*`: `n_merge`, resize algorithm, `set_limit_image_tokens`, rope theta, `ffn_op`, which
@@ -139,7 +135,7 @@ It is a standalone tool: the card's roofline section has no image row (it is sha
 minicpmv4_7 only; other families stop with a message and need their stages added.
 
 MiniCPM-V-4.7-1B F16 on Strix Halo at 85 W: shapes 41.6 ms (encoder 35.0, compute bound, 1.53 TFLOP), chart 38.4,
-photo 61.9. Measured on hrx-loom 0.3.0 (run 47354689938, median of 7): origin/main rebuilt 143 / 141 / 233 ms (27-29 % of
+photo 61.9. Measured on hrx-loom 0.3.0 (median of 7): the base build 143 / 141 / 233 ms (27-29 % of
 the floor); with the fused encoder (vision.fuse + vision.gemm.m128) 123 / 121 / 190 ms (32-34 %). What is left: the encoder at ~77 ms vs a 35 ms floor
 (SigLIP MLP GEMMs ~28 TFLOP/s on 128-row tiles, ~22 on the 64-row T/4 layers; tile attention ~8 TFLOP/s, flat over 16 / 32 /
 64 keys per block), the text prefill of the prompt ~36 ms (256-row tiles; the 64 x 64 tiles lose 10 ms), host ~7 ms.
@@ -156,7 +152,7 @@ pass and the f16 conversion.
 
 Tiles are set by vision.bf16.bm and attention by vision.bf16.fa.
 
-Result on hrx-loom 0.3.0 (run 47379188718, the model node's resolution): 100 / 98 / 148 ms, 42 / 39 / 42 % of the floor;
+Result on hrx-loom 0.3.0 (the model node's resolution): 100 / 98 / 148 ms, 42 / 39 / 42 % of the floor;
 encoder 57 / 50 / 84 ms. The gfx12 twins pass the kernel cases and the encoder test on the R9700 (34 / 33 / 55 ms there,
 from 42 / 40 / 68).
 
@@ -203,12 +199,11 @@ families are in `profile_families.json`.
     of the f32 patch weight, then the WMMA GEMM.
   - Speed, DevLab Strix Halo, MiniCPM-V 4.7 1B:
     - Whole encoder at 640x480 (an overview plus 2 slices, 3248 patches): 98 ms with all four levers on. Each lever
-      off alone: `gemm.edge` 454 ms, `attn.wmma` 378, `patch_gemm` 161, `scale_reuse` 99 (noise). All four off: 747 ms
-      (kbench 47287577100).
+      off alone: `gemm.edge` 454 ms, `attn.wmma` 378, `patch_gemm` 161, `scale_reuse` 99 (noise). All four off: 747 ms.
     - Image TTFT, shapes / chart / photo: 157 / 148 / 235 ms. llama.cpp ROCm b1397 on the same runner:
-      209 / 198 / 293 ms (run 47286374041).
+      209 / 198 / 293 ms.
     - The encoder is about 95 ms of a shapes request, mostly GEMM: FFN 38, q/k/v/o 19, tile attention 13, row scales 10.
   - With `vision.attn.wmma` off, loom-serve's compile of the scalar tile attention (`mcv_attention`) stops in
     hrx-loom 0.2.0's backend scheduler (BACKEND/044, a cycle through SCC; ROCm/hrx-system#3615). Image requests then
     return 503. loom-test and loom-compile build the same kernel, and it passes there. Keep the WMMA tile attention on
-    for this family.
+    for this family (it is also the fast path); the scalar kernel's compile failure is an SDK 0.2.0 fact, so re-check it on a newer SDK before treating it as permanent.

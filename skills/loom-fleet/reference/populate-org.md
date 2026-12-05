@@ -36,10 +36,7 @@ cache and the OS). It sends the HF token from `HF_TOKEN` or `~/.cache/huggingfac
 rate-limited.
 
 **Review the draft by hand before acting on it.** Remove what isn't a chat model the org should host: video,
-music or encoder repos the Hub mislabels (e.g. `DeepBeepMeep/MiniMax-H3`), finetunes whose card hides their base
-(e.g. `schneewolflabs/B1-9B`), and `derived_from` entries that only re-tune a listed model (e.g. ThinkingCap on
-Qwen3.8-27B). Keep a lab's own product built on another lab's base when it adds something (NVIDIA's Bolt-E4B on
-Gemma 4: drafter, vision). One plain Q4_K_M per model; never Q8_0 or UD quants unless the user asks. Show the
+music or encoder repos the Hub mislabels, finetunes whose card hides their base, and `derived_from` entries that only re-tune a listed model. Keep a lab's own product built on another lab's base when it adds something (drafter, vision). One plain Q4_K_M per model; never Q8_0 or UD quants unless the user asks. Show the
 list and the status counts to the user before a campaign, as a page if they'll share it.
 
 **The target list is the top N chat LLMs by download rate whose genuine plain Q4_K_M fits the machine.**
@@ -57,7 +54,7 @@ list and the status counts to the user before a campaign, as a page if they'll s
 | **A** | card made by the current skill | `info.json`: `"schema": "loom-card/2"` and `"report": "generated"` |
 | **B** | card made by an older skill | anything else, e.g. `"report": "attached"` (imported by `import_card.py` from an old factory run) |
 
-A B card says nothing about the model's age: LFM3-Audio-2B was weeks old when its card was B. Only A repos are
+A B card says nothing about the model's age. Only A repos are
 references. For each target it assigns one action, and lists repos that duplicate a better one or match no target:
 
 | Action | State | Next |
@@ -82,8 +79,7 @@ generated its programs: `llm_config.json` `"generator"` (build.py's stamp), else
 
 Group the targets by GGUF architecture and family. In each group, port the model that will serve as the
 reference first (usually the smallest, so its loop is fastest), publish it as category A, then derive the others
-from it: Qwen3.5-4B, then 9B, 2B and 0.8B; Qwen3.6-35B-A3B, then Ornith-1.5-35B-A3B and 122B (same `qwen35moe`
-shape). Adjacent families reuse building blocks (hybrid attention, MoE routing, vision tower, chat format,
+from it. Adjacent families reuse building blocks (hybrid attention, MoE routing, vision tower, chat format,
 drafter), so after every publish, re-run the reference lookup (`find_reference.py rank`) for the queue. Within that order, go by action
 (`fix`, `remeasure`, `investigate`, then `update` and `create` by rank, then `sweep`). New architectures with no reference (`org_status` and
 the lookup both say so) are the most expensive; start them early so they run in parallel with derived ports.
@@ -128,7 +124,7 @@ One worker per model runs `loom-port-llm` then `loom-optimize`, starting from th
 - **Local GPU: one owner, one job at a time.** The local GPU is shared and small: concurrent model servers crashed
   it. Exactly one worker (the local-queue owner) runs local GPU sessions, from a
   queue file (`<repo>:<memory_bytes>` per line, a done file for results), one model loaded at a time; every other
-  worker, and every kernel test, A/B and gate, runs on DevLab. CPU phases (inspection, program generation, tokenizer
+  worker, and every kernel test, A/B and gate, runs on DevLab; a kernel question is answered by a kernel-test job, not a full-model job. CPU phases (inspection, program generation, tokenizer
   probes, card rendering) are free to run anywhere. The owner takes the lock (`flock -o /tmp/loom-gpu.lock CMD`; `-o`
   so a server CMD that stays running doesn't hold it), runs long jobs in a memory-capped scope
   (`systemd-run --user --scope -p MemoryMax=...`), and checks free memory and `pgrep -a 'loom-serve|llama-server'`
@@ -146,7 +142,7 @@ One worker per model runs `loom-port-llm` then `loom-optimize`, starting from th
 ## 4. Fix what the sweep found
 
 A failing gate is a skill bug until proven otherwise (a model-specific workaround is the last resort). Dispatch a
-worker that reproduces the failure, finds the root cause, fixes it in loom-skills under the targeted-fix rules ([targeted-fix.md](targeted-fix.md))
+worker that reproduces the failure with the cheapest check that shows it (a CPU check such as a numpy reference or compile report, then a kernel test, then a single-request probe, before any gate or model-level run), finds the root cause, fixes it in loom-skills under the targeted-fix rules ([targeted-fix.md](targeted-fix.md))
 (general fix, no KPI regression, tests), and opens a PR. The orchestrator reviews it against the failure. Then
 every published model the fix touches is regenerated **with the skill** by a worker (rebuild programs, re-run
 the affected gates, regenerate the card); hand-patching a published package is never allowed. Merge the PR once
@@ -172,7 +168,7 @@ or `EFF_DRAFTED` for drafted rows). Then:
    performance problem to find and fix (ablate, compare with the roofline's gap budget, apply the lever). Profile
    first, and propose open-ended optimization to the orchestrator before starting it. Fix with a general generator
    change that lifts a whole architecture family (flash subtiles, MoE/GDN prefill kernels), never a per-model hack;
-   A/B it on DevLab across the cards it touches and regenerate those through the regeneration rules above. Local
+   A/B it on DevLab on a stratified sample of the cards it touches ([targeted-fix.md](targeted-fix.md) section 4), then regenerate all of those through the regeneration rules above. Local
    measurements for development go to the local queue. For a
    small drafted model far from its decode roofline, the lever is the verify pass and the drafter's cost (the
    ceiling does not count the drafter); the best depth depends on the workload's acceptance, so judge it on the
@@ -196,11 +192,9 @@ or `EFF_DRAFTED` for drafted rows). Then:
 Re-rank occasionally (new releases arrive weekly). Stop when every target is `done`, then hand the user the
 duplicate and non-target lists to keep or retire.
 
-## Far from roofline: how the threshold was set
+## Far from roofline: the threshold
 
-- `FAR_FRACTION` 0.5: the category A cards that are healthy (Qwen3.8-27B, Muse-Glimmer-30B, Bolt-E4B) sit at
-  0.51 or more of the demonstrated efficiency on every metric (the lowest is Bolt-E4B's 32k prefill, 0.17 of the
-  roofline against 0.33 demonstrated); Flint's 1k-16k prefill sits at 0.24-0.46 of it and is flagged.
+- `FAR_FRACTION` 0.5: healthy category A cards sit at 0.51 or more of the demonstrated efficiency on every metric; 0.24-0.46 is flagged.
 - Recalibrate it when a port moves `EFF` / `EFF_DRAFTED` (`loom-roofline`).
   `EFF_DRAFTED` was set against ceilings that counted the spec gate's acceptance; once the healthy cards'
   sessions record their own acceptance (perf.py), recompute it from those ceilings.
