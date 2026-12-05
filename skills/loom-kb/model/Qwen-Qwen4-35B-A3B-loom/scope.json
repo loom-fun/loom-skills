@@ -17,6 +17,13 @@
   {
    "when": {},
    "set": {
+    "draft.propose.head": "q6_k"
+   },
+   "evidence": "With the Q8_0 MTP sidecar (unsloth/Qwen4-35B-A3B-GGUF MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf), the proposals' head rows [0, 65536) + added tokens stay native Q6_K instead of a Q4_0 copy: local Strix Halo 123 W ABAB vs the Q4_K_M sidecar + Q4_0 rows: decode 72.9 vs 71.3 tok/s, decode_2k 79.7 vs 76.2 (acceptance 0.49 vs 0.44), decode_32k 66.7 vs 60.7; prefill tie; greedy text identical. Q8_0 sidecar alone: decode_2k 78.2."
+  },
+  {
+   "when": {},
+   "set": {
     "moe.decode.rows_per_wg": 4
    },
    "evidence": "Carried from the hand-built package published as loom-fun-staging/Qwen-Qwen4-35B-A3B-loom (generator dirty_choices moe.decode.rows_per_wg, MOE_R=4 in its Strix Halo programs; its R9700 programs used the generator default 2 for this geometry). The choice is not per-target, so a device-keyed rule could not resolve for a dual-target build of the model (resolve._check_devices): it holds for both program sets; the R9700 rows of the DevLab A/B against the published card measure it there."
