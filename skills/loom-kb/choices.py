@@ -708,6 +708,18 @@ CHOICE("moe.prefill.ws128", "bool", False, "MOE_WS128", from_pr="qwen4-strix-moe
 CHOICE("moe.decode.rows_per_wg", "int", None, "MOE_R", dynamic=True, kit_legacy={"lfm2moe": 8},
        doc="Rows of one expert matvec per workgroup; default aims at ~3000 workgroups within 2..8 (Qwen3-30B-A3B decodes "
            "10 % faster at R=2 than R=8).", **_MO)
+CHOICE("moe.decode.dedup", "str", "0", "MOE_DD", kernels=["g_moe_gu_*_q8_*", "g_moe_dn_*_q8_*"], rows=ROWS_DECODE + ROWS_STREAMS,
+       from_pr="qwen4-strix-expdec",
+       doc="Same values: the int8 decode expert matvecs run one workgroup per distinct expert of the launch (gen_moe.dedup, the "
+           "UD-XL le15 expert kernels' dedup by sawansri): the workgroups of later assignments of an expert exit, the first decodes "
+           "its weight rows once and contracts every assignment of it (verify rows and concurrent streams share experts). "
+           "1 = every int8 expert matvec, else a comma list of modes or mode:format (gu, dn, gu:q4_k, dn:q6_k).")
+CHOICE("moe.decode.dedup_early", "str", "", "MOE_DD_EARLY", kernels=["g_moe_gu_*_q8_*", "g_moe_dn_*_q8_*"], rows=ROWS_DECODE + ROWS_STREAMS,
+       from_pr="qwen4-strix-expdec",
+       doc="Modes (gu, dn) whose dedup kernels load their weight rows before the dedup scan, in every workgroup (the duplicates "
+           "read them from cache): overlaps the scan's latency; wins for the 2-wave gate/up, loses for down.")
+CHOICE("moe.decode.dedup_m", "int", 16, "MOE_DD_M", kernels=["g_moe_gu_*_q8_*", "g_moe_dn_*_q8_*"], rows=ROWS_DECODE + ROWS_STREAMS,
+       from_pr="qwen4-strix-expdec", doc="Assignments one dedup workgroup contracts per weight read (more go to the next owner).")
 CHOICE("moe.decode.act_q8", "bool", True, "MOE_Q8", doc="Decode expert matvecs read int8 activations (with decode.mv.act_q8).", **_MO)
 CHOICE("moe.route.unroll", "int", 4, "MOE_ROUTE_U", doc="Experts per wave scored together in the router.", **_MO)
 CHOICE("moe.route.tokens_per_wg", "int", 0, "ROUTE_TR", doc="Router tokens per workgroup (0: the largest of 1/2/4/8 whose LDS fits 48 KiB).",
