@@ -1,0 +1,216 @@
+"""The kernel debugging tools (skills/loom-optimize/kdebug): the host interpreter's execution, race / bounds / fact /
+coverage findings and f64 promotion, the check.case driver and slicer, the record-view lint and the dump differ.
+Kernels in tests/data/kdebug/kernels.loom compile with loom-compile for gfx1151; no GPU or SDK is needed here."""
+import importlib.util
+import io
+import os
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+
+try:
+    import numpy as np
+except ImportError:   # CI installs no numpy; the tools environment has it
+    np = None
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+KD = os.path.join(ROOT, "skills", "loom-optimize", "kdebug")
+DATA = os.path.join(ROOT, "tests", "data", "kdebug")
+sys.path.insert(0, KD)
+if np is not None:
+    import loom_interp as LI  # noqa: E402
+    import npy_diff  # noqa: E402
+    import view_lint  # noqa: E402
+
+
+def kernels(nwg_const=4, nowait=False):
+    t = open(os.path.join(DATA, "kernels.loom")).read().replace("NWG", str(nwg_const))
+    if nowait:
+        t = t.replace("%wait = scalar.cmpi slt, %df, %zi : i32", "%wait = scalar.cmpi slt, %zi, %zi : i32")
+    return t
+
+
+def buf(a):
+    a = np.ascontiguousarray(a)
+    return LI.Buffer("b", a.view(np.uint8).reshape(-1).copy())
+
+
+def as_(b, dt):
+    return b.data.view(dt)
+
+
+@unittest.skipIf(np is None, "numpy not installed (the kernel debug tools run in the tools environment)")
+class InterpTest(unittest.TestCase):
+    def run_k(self, text, name, dvals, lvals, **kw):
+        rep = LI.Report()
+        L, cov = LI.launch(LI.Module(text), name, dvals, lvals, rep, **kw)
+        return rep, L, cov
+
+    def test_elementwise_tail_and_coverage(self):
+        x = np.arange(100, dtype=np.float32)
+        y = buf(np.zeros(100, np.float32))
+        rep, L, cov = self.run_k(kernels(), "k_scale", [100], [100, buf(x), y])
+        np.testing.assert_array_equal(as_(y, np.float32), x * 2)
+        self.assertEqual((L.nwg, L.wg_size), (2, 64))
+        self.assertEqual(cov[y.name][:2], (400, 0))   # every byte once, no byte twice
+        for k in ("race", "oob", "assume"):
+            self.assertEqual(rep.count(k), 0, rep.items)
+
+    def test_false_assume_is_reported(self):
+        x = np.ones(5000, np.float32)
+        rep, _, _ = self.run_k(kernels(), "k_scale", [5000], [5000, buf(x), buf(np.zeros(5000, np.float32))])
+        self.assertGreater(rep.count("assume"), 0)
+        self.assertIn("range(%n_arg, 1, 4096)", rep.items["assume"][0])
+
+    def test_out_of_bounds_is_reported(self):
+        text = kernels().replace("%in = index.cmp ult, %i, %n : index", "%in = index.cmp ult, %i, %n_arg : index") \
+                        .replace("%ib = index.assume %i [lt(%i, %n)] : index", "%ib = index.add %i, %n : index")
+        rep, _, _ = self.run_k(text, "k_scale", [64], [64, buf(np.ones(64, np.float32)), buf(np.zeros(64, np.float32))])
+        self.assertGreater(rep.count("oob"), 0)
+
+    def test_lds_barrier_orders_and_missing_barrier_races(self):
+        x = np.arange(64, dtype=np.float32)
+        y = buf(np.zeros(1, np.float32))
+        rep, _, _ = self.run_k(kernels(), "k_sum_lds", [64], [64, buf(x), y])
+        self.assertEqual(float(as_(y, np.float32)[0]), float(x.sum()))
+        self.assertEqual(rep.count("race"), 0, rep.items)
+        text = kernels().replace("  view.store %v, %lv[%l] : f32, view<64xf32>\n  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n",
+                                 "  view.store %v, %lv[%l] : f32, view<64xf32>\n")
+        rep, _, _ = self.run_k(text, "k_sum_lds", [64], [64, buf(x), buf(np.zeros(1, np.float32))])
+        self.assertGreater(rep.count("race"), 0)
+        self.assertIn("same workgroup", rep.items["race"][0])
+
+    def grid(self, **kw):
+        x = np.random.default_rng(0).standard_normal(128).astype(np.float32)
+        y = buf(np.zeros(1, np.float32))
+        rep, L, _ = self.run_k(kernels(**kw), "k_grid2", [0], [0, buf(x), buf(np.zeros(4, np.float32)), y, buf(np.zeros(1, np.int32))])
+        return rep, x, y
+
+    def test_grid_barrier_clean(self):
+        rep, x, y = self.grid()
+        self.assertEqual(rep.count("race"), 0, rep.items)
+        self.assertAlmostEqual(float(as_(y, np.float32)[0]), float(x.astype(np.float64).sum()), places=4)
+
+    def test_grid_barrier_without_wait_races(self):
+        rep, _, _ = self.grid(nowait=True)
+        self.assertGreater(rep.count("race"), 0)
+        self.assertIn("no grid barrier", rep.items["race"][0])
+
+    def test_grid_barrier_bad_target_is_a_deadlock(self):
+        with self.assertRaises(LI.KernelFault):
+            self.grid(nwg_const=3)
+
+    def test_promote_f64_changes_only_rounding(self):
+        x = np.tile(np.array([1e8, 1.0, -1e8, 0.5], np.float32), 16)   # f32 loses the 1.0 and 0.5 terms
+        ys = []
+        for p in (None, "f64"):
+            y = buf(np.zeros(1, np.float32))
+            self.run_k(kernels(), "k_sum_lds", [64], [64, buf(x), y], promote=p)
+            ys.append(float(as_(y, np.float32)[0]))
+        exact = float(np.float32(x.astype(np.float64).sum()))
+        self.assertEqual(ys[1], exact)          # f64 arithmetic, f32 store
+        self.assertEqual(exact, 24.0)
+        self.assertNotEqual(ys[0], ys[1])       # the f32 sequential sum has cancellation error here
+
+    def test_case_driver_dump_and_slice(self):
+        with tempfile.TemporaryDirectory() as d:
+            np.save(os.path.join(d, "x.npy"), np.arange(100, dtype=np.float32))
+            np.save(os.path.join(d, "e.npy"), np.arange(100, dtype=np.float32) * 2)
+            case = ("check.case public @c_scale {\n  %n = check.literal value(100) : index\n"
+                    '  %x = check.file.read.npy path("x.npy") : tensor<100xf32>\n'
+                    '  %e = check.file.read.npy path("e.npy") : tensor<100xf32>\n'
+                    "  %y = check.generate.fill value(0.0) : tensor<100xf32>\n"
+                    "  kernel.launch @k_scale[%n](%n, %x, %y) : [index](index, tensor<100xf32>, tensor<100xf32>)\n"
+                    "  check.expect.approximate actual(%y) expected(%e) atol(0.0) rtol(0.0) nan(same) : tensor<100xf32>, tensor<100xf32>\n"
+                    '  check.file.write.npy value(%y) path("y.npy") mode(always) : tensor<100xf32>\n'
+                    "  check.return\n}\n")
+            f = os.path.join(d, "t.loom")
+            open(f, "w").write(kernels() + case)
+            with redirect_stdout(io.StringIO()) as out:
+                rc = LI.main(["test", f, "--dump-dir", os.path.join(d, "dump"), "--dump", "%r"])
+            self.assertEqual(rc, 0, out.getvalue())
+            self.assertIn("PASS %y vs %e", out.getvalue())
+            np.testing.assert_array_equal(np.load(os.path.join(d, "dump", "y.npy")), np.arange(100) * 2)
+            self.assertTrue(os.path.exists(os.path.join(d, "dump", "c_scale.k_scale.r.npy")))
+            mod = LI.Module(open(f).read())
+            sl = LI.slice_module(mod, open(f).read(), ["c_scale"])
+            self.assertIn("@k_scale(", sl)
+            self.assertNotIn("@k_grid2(", sl)
+            self.assertNotIn("@k_sum_lds(", sl)
+
+    def test_unsupported_ops_listed(self):
+        mod = LI.Module("kernel.def export(\"k\") @k(%n: index) {\n} launch(%a: buffer) {\n"
+                        "  %f = vector.mma %a, %a, %a : vector<16xf16>\n  kernel.return\n}\n")
+        self.assertEqual(LI.unsupported_ops(mod), ["vector.mma"])
+
+
+@unittest.skipIf(np is None, "numpy not installed")
+class ViewLintTest(unittest.TestCase):
+    PROG = """kernel.def export("k_info") @k_info(%t: index) {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%tokens_arg: index, %info: buffer) {
+  %zero = index.constant 0 : offset
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8)] : index
+  %iv = buffer.view %info[%zero] : buffer -> view<[%tokens]x4xi32>
+  %z = scalar.constant 0 : i32
+  view.store %z, %iv[0, 0] : i32, view<[%tokens]x4xi32>
+  kernel.return
+}
+kernel.def export("k_read") @k_read(%t: index) {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%tokens_arg: index, %info: buffer, %flat: buffer) {
+  %zero = index.constant 0 : offset
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8)] : index
+  %iv = buffer.view %info[%zero] : buffer -> view<[%tokens]xRECxi32>
+  %fv = buffer.view %info[%zero] : buffer -> view<[%tokens]xi32>
+  %tag = view.load %iv[0, 0] : view<[%tokens]xRECxi32> -> i32
+  kernel.return
+}
+command.def public @prog() launch(%x: buffer) {
+  %t = index.constant 2 : index
+  %info = buffer.alloca<global> align(256) %t : buffer
+  kernel.launch @k_info[%t](%t, %info) : [index](index, buffer)
+  scf.if %c {
+    kernel.launch @k_read[%t](%t, %info, %x) : [index](index, buffer, buffer)
+  }
+  command.return
+}
+"""
+
+    def test_record_mismatch_found_and_fixed(self):
+        bad = view_lint.findings(view_lint.lint(self.PROG.replace("REC", "2")))
+        self.assertEqual(len(bad), 1)
+        self.assertIn("read as [8] B records, written as [16] B records", bad[0][2][0])
+        self.assertIn("@k_read", "\n".join(bad[0][2]))
+        self.assertEqual(view_lint.findings(view_lint.lint(self.PROG.replace("REC", "4"))), [])
+
+
+@unittest.skipIf(np is None, "numpy not installed")
+class NpyDiffTest(unittest.TestCase):
+    def test_stats(self):
+        a = np.array([1.0, 2.0, 3.0], np.float32)
+        b = a.copy()
+        b[1] = np.nextafter(b[1], np.float32(10))
+        s = npy_diff.compare(b, a)
+        self.assertEqual((s["not_bitwise_equal"], s["first"], s["max_ulps"]), (1, 1, 1))
+        self.assertFalse(s["within_tol"])
+        self.assertTrue(npy_diff.compare(b, a, rtol=1e-6)["within_tol"])
+        c = npy_diff.compare(np.array([1, 5, -3], np.int8), np.array([1, 4, -3], np.int8))
+        self.assertEqual((c["codes_moved"], c["max_code_step"]), (1, 1))
+        self.assertEqual(npy_diff.compare(np.array([np.nan], np.float32), np.array([np.nan], np.float32))["max_abs"], 0.0)
+
+    def test_dirs(self):
+        with tempfile.TemporaryDirectory() as d:
+            for side, v in (("a", 1.0), ("b", 1.0)):
+                os.makedirs(os.path.join(d, side))
+                np.save(os.path.join(d, side, "01_x.npy"), np.full(4, v, np.float32))
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(npy_diff.main([os.path.join(d, "a"), os.path.join(d, "b")]), 0)
+            self.assertIn("01_x.npy: equal", out.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
