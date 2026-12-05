@@ -36,4 +36,4 @@ jobs:
       # sdk.json source must be pypi for this line.
       - if: runner.os == 'Linux'
         run: python -m pip install "hrx-loom==$(python skills/loom-setup/scripts/sdk_pin.py current hrx_loom)" gguf pillow
-      - 
+      - run: python tests/run_sharded.py --part ${{ matrix.part }}   # with the other parts: every test of `unittest discover -s tests`, over the runner's cores (tests/run_sharded.py)
