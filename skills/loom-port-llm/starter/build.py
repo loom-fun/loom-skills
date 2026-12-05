@@ -1216,8 +1216,13 @@ if OWN_R9700:
     _pt = open(_pp, encoding="utf-8").read()
     _old = '// "weights.loom"\nglobal.rodata.def @policy = bytes("' + "weights.loom".encode().hex() + '")'
     assert _pt.count(_old) == 1, "prepare.loom: weight policy name"
-    open(_pp, "w", encoding="utf-8", newline="\n").write(_pt.replace(_old, '// "weights_r9700.loom"\nglobal.rodata.def @policy = bytes("'
-                                                                      + "weights_r9700.loom".encode().hex() + '")'))
+    _pt = _pt.replace(_old, '// "weights_r9700.loom"\nglobal.rodata.def @policy = bytes("' + "weights_r9700.loom".encode().hex() + '")')
+    for _f, _to in _names.items():   # the set's other renamed policy files (a head_weights.loom that differs: a per-device MTP head)
+        if _f.endswith(".loom") and _f != "weights.loom" and _to != _f:
+            _pat = re.compile(r'// "' + re.escape(_f) + r'"\nglobal\.rodata\.def (@\w+) = bytes\("' + _f.encode().hex() + r'"\)')
+            assert len(_pat.findall(_pt)) == 1, f"prepare.loom: policy name {_f}"
+            _pt = _pat.sub(lambda m: f'// "{_to}"\nglobal.rodata.def {m.group(1)} = bytes("{_to.encode().hex()}")', _pt)
+    open(_pp, "w", encoding="utf-8", newline="\n").write(_pt)
     _sm = json.load(open(os.path.join(_sub, "model.json")))
     _fix = lambda p: ("program/r9700/" + p[len("program/"):]) if p.startswith("program/") else _names.get(p, p)
     _src = _sm["programs"]["source"]
