@@ -134,9 +134,10 @@ def moe_gu_qe(text):
     assert text.endswith(TAIL), name
     sel = """  %qe_lm = index.cmp ult, %workitem, %mcount : index
   %qe_wm = index.min %workitem, %c15_qe : index
-  %qe_mb = index.assume %qe_wm [range(%qe_wm, 0, 15)] : index
-  %qe_am32 = view.load %lv[%qe_mb] : view<16xi32> -> i32
-  %qe_am = index.cast %qe_am32 : i32 to index
+  %qe_mi = index.assume %qe_wm [range(%qe_wm, 0, 15)] : index
+  %qe_am32 = view.load %lv[%qe_mi] : view<16xi32> -> i32
+  %qe_amc = index.cast %qe_am32 : i32 to index
+  %qe_am = index.assume %qe_amc [range(%qe_amc, 0, 65535)] : index
   %qe_row = scf.select %qe_lm, %qe_am, %qe_c0 : index
   %qe_live = scalar.andi %qe_lm, %qe_lm : i1
 """.replace("%c15_qe", "%qe_c15")
