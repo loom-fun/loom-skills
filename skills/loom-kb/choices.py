@@ -423,6 +423,8 @@ CHOICE("prefill.gemm.m256_order", "str", "", "GEMM_M256_ORDER", kernels=["g_gemm
            "(the workgroups in flight share weight tiles), sG = groups of G output tiles each walking every row tile. The launches "
            "of width N take a renamed copy of the kernel; same arithmetic per tile. '' = the build-wide order. Strix Halo F16 at the "
            "4096 chunk: s3 on the widths >= 2048 only +2..+4.5 % at 8k-32k over m256_swz 3; at the 2048 chunk a 1k loss.")
+CHOICE("prefill.gemm.m256_order_fmts", "str", "", "GEMM_M256_ORDER_FMTS", kernels=["g_gemm_*_m256*"], rows=ROWS_PREFILL, from_pr="qwen4-strix-epi",
+       doc="Comma list of weight formats whose 256-row GEMM launches prefill.gemm.m256_order reorders ('' = every format).")
 CHOICE("prefill.gemm.prune", "bool", False, "GEMM_PRUNE", kernels=["g_gemm_*"], rows=ROWS_PREFILL, from_pr="q38xl-port",
        doc="Drop g_gemm_* kernel definitions nothing launches (and their gfx12 twins) from llm.loom: kernels a program rewrite "
            "replaced (plain swiglu m256 under f16o). Keeps a library with many formats under hrx-loom's 16-bit encoding value ids "

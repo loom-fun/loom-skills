@@ -2340,10 +2340,11 @@ def gemm_order(text, spec):
         if m:
             defs[m.group(1)] = i
     copies = {}
+    fmts = [f for f in os.environ.get("GEMM_M256_ORDER_FMTS", "").split(",") if f]   # choice prefill.gemm.m256_order_fmts ('' = every format)
     def sub(m):
         name, args = m.group(1), [a.strip() for a in m.group(3).split(",")]
         nv = NVAL.get(args[2]) if len(args) > 2 else None
-        if name not in defs or nv not in want:
+        if name not in defs or nv not in want or (fmts and not any(name.startswith(f"g_gemm_{f}_") for f in fmts)):
             return m.group(0)
         new = f"{name}_o{want[nv]}"
         copies[new] = (name, want[nv])
