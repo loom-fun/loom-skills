@@ -58,8 +58,8 @@ pp1k 2112 -> 2479, pp2k 2294 -> 2700, pp8k 2494 -> 2940, pp32k 2172 -> 2665, MTP
   (`decode.gdn.ab_concurrent`). QSA decode: live-count score grid (`qsa.decode.chunk_listed`; the 1M grid launched 16k empty
   workgroups per layer), 8x unrolled index GEMV, gfx11 split selection, 64-wide indexer projections. Decode at 32k +12 %.
 - 4 streams: drafting stays on at reduced depth (`draft.gate.occ_depth` 1); fuller 8/16-token verify grids (`decode.mv.many_wg` 256).
-- Q8_0 MTP sidecar with native Q6_K proposal rows on Strix Halo (`mtp.gguf_device` keeps the Q4_K_M head on the R9700: the Q8_0 one
-  left no room for the image component at its 32 GB preset).
+- Q8_0 MTP sidecar with native Q6_K proposal rows on Strix Halo (`mtp.gguf_device` keeps the Q4_K_M head on the R9700, where
+  the Q8_0 head was not A/B'd).
 Round 3 open: dense prefill GEMMs at 65-70 % of the WMMA rate; the fused decode HC mixer, packed tile attention and alpha/beta WMMA
 stay opt-in under root-cause debugging and dev gates.
 

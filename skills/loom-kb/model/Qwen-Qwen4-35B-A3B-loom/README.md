@@ -24,5 +24,6 @@ where a near-tie (a batched vs alone or a re-prefilled vs cached path choosing a
 
 Strix Halo rules (`devices: ["strix-halo"]`, so `program/r9700/` keeps its kernels): the round-3 set in `arch/llm/moe/qwen4exp`
 (several port sawansri's UD-XL card). MTP sidecar per program set (llm_config `mtp.gguf_device`): Strix Halo reads the Q8_0
-`mtp-*.gguf` from the main GGUF's repo with native Q6_K proposal rows; the R9700 set keeps the Q4_K_M head, because with the Q8_0 one
-its 32 GB preset served no image input ("image component is unavailable").
+`mtp-*.gguf` from the main GGUF's repo with native Q6_K proposal rows; the R9700 set keeps the Q4_K_M head (the Q8_0 head's A/B was on
+Strix Halo only). Under hrx-loom 0.3.0 the `chat-r9700` preset at 33.8 GB answers image requests with 503 "image component is
+unavailable" with either head and in the published package too (SDK string: "image parameters exceed available capacity").
