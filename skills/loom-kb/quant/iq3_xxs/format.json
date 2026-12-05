@@ -1,0 +1,22 @@
+{
+  "schema": "loom-kb/format/1",
+  "format": "iq3_xxs",
+  "ggml_type": "IQ3_XXS",
+  "block_size": 256,
+  "bytes_per_block": 98,
+  "bits_per_weight": 3.0625,
+  "low_bit": true,
+  "int8_path": false,
+  "moe": false,
+  "dequant_helper": "quant_values.loom (appended when used)",
+  "ktest": {
+    "matvec_int8": false,
+    "gemm_default": false,
+    "gemm_all": true
+  },
+  "devices_verified": {
+    "rdna3": false,
+    "rdna4": false
+  },
+  "evidence": "not yet verified on a device: the helper follows ggml dequantize_row_iq3_xxs (iq3xxs_grid, ksigns_iq2xs); set after a package build + golden gate on the measured scope"
+}

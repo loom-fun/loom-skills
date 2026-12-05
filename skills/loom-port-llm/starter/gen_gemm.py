@@ -25,6 +25,7 @@ FMT = {
     "iq4_nl": dict(block_bytes=18, block_values=32),
     "iq4_xs": dict(block_bytes=136, block_values=256),
     "q3_k": dict(block_bytes=110, block_values=256),
+    "iq3_xxs": dict(block_bytes=98, block_values=256),
     "iq3_s": dict(block_bytes=110, block_values=256),
     "f16": dict(block_bytes=64, block_values=32),
     "mxfp4": dict(block_bytes=17, block_values=32),
@@ -37,7 +38,7 @@ FMT = {
     # directly, rounded to F16 for the MMA
     "f32": dict(block_bytes=128, block_values=32),
 }
-HELPER = {"q4_0", "q5_0", "iq4_nl", "iq4_xs", "q3_k", "iq3_s", "f16", "mxfp4", "mxfp4s"}
+HELPER = {"q4_0", "q5_0", "iq4_nl", "iq4_xs", "q3_k", "iq3_s", "iq3_xxs", "f16", "mxfp4", "mxfp4s"}
 # GEMM_Q4_0_NATIVE (choice prefill.gemm.q4_0_native): Q4_0 decodes its 16-value half-block straight to F16 (moe_q4_0.dequant16,
 # the same values as @g_q4_0_values + fptrunc) and so gets the 128/256-row kernels instead of the 64-row tile only.
 Q4_0_NATIVE = os.environ.get("GEMM_Q4_0_NATIVE", "0").strip().lower() not in ("", "0", "false", "no", "off")
