@@ -25,7 +25,8 @@ if np is not None:
 
 
 def kernels(nwg_const=4, nowait=False):
-    t = open(os.path.join(DATA, "kernels.loom")).read().replace("NWG", str(nwg_const))
+    with open(os.path.join(DATA, "kernels.loom")) as f:
+        t = f.read().replace("NWG", str(nwg_const))
     if nowait:
         t = t.replace("%wait = scalar.cmpi slt, %df, %zi : i32", "%wait = scalar.cmpi slt, %zi, %zi : i32")
     return t
@@ -81,10 +82,14 @@ class InterpTest(unittest.TestCase):
         self.assertGreater(rep.count("race"), 0)
         self.assertIn("same workgroup", rep.items["race"][0])
 
-    def grid(self, **kw):
+    def grid(self, edit=(), **kw):
         x = np.random.default_rng(0).standard_normal(128).astype(np.float32)
         y = buf(np.zeros(1, np.float32))
-        rep, L, _ = self.run_k(kernels(**kw), "k_grid2", [0], [0, buf(x), buf(np.zeros(4, np.float32)), y, buf(np.zeros(1, np.int32))])
+        text = kernels(**kw)
+        for old, new in edit:
+            self.assertIn(old, text)
+            text = text.replace(old, new, 1)
+        rep, L, _ = self.run_k(text, "k_grid2", [0], [0, buf(x), buf(np.zeros(4, np.float32)), y, buf(np.zeros(1, np.int32))])
         return rep, x, y
 
     def test_grid_barrier_clean(self):
@@ -96,6 +101,49 @@ class InterpTest(unittest.TestCase):
         rep, _, _ = self.grid(nowait=True)
         self.assertGreater(rep.count("race"), 0)
         self.assertIn("no grid barrier", rep.items["race"][0])
+
+    L1 = ("  %l0 = index.cmp eq, %l, %c0 : index\n",
+          "  %l0 = index.cmp eq, %l, %c0 : index\n  %l1 = index.cmp eq, %l, %c1 : index\n")
+    ST1 = ("  scf.if %l0 {\n    view.store %s", "  scf.if %l1 {\n    view.store %s")
+    BAR1 = ("  buffer.fence scope(device) ordering(release)\n  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n",
+            "  buffer.fence scope(device) ordering(release)\n")
+    BAR2 = ("  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n  buffer.fence scope(device) ordering(acquire)\n",
+            "  buffer.fence scope(device) ordering(acquire)\n")
+    RD1 = ("%is0 = index.cmp eq, %i, %c0", "%is0 = index.cmp eq, %i, %c1")
+
+    def test_grid_barrier_publishes_only_writes_before_a_workgroup_barrier(self):
+        # lane 1 writes, lane 0 arrives: clean with the workgroup barrier between, a race without it
+        rep, _, _ = self.grid(edit=[self.L1, self.ST1])
+        self.assertEqual(rep.count("race"), 0, rep.items)
+        rep, _, _ = self.grid(edit=[self.L1, self.ST1, self.BAR1])
+        self.assertGreater(rep.count("race"), 0)
+
+    def test_grid_acquire_reaches_other_lanes_only_after_a_workgroup_barrier(self):
+        # lane 0 waits, lane 1 reads: clean with the workgroup barrier after the wait, a race without it
+        rep, _, _ = self.grid(edit=[self.RD1])
+        self.assertEqual(rep.count("race"), 0, rep.items)
+        rep, _, _ = self.grid(edit=[self.RD1, self.BAR2])
+        self.assertGreater(rep.count("race"), 0)
+
+    def test_divergent_barrier_is_reported(self):
+        text = kernels().replace("  scf.if %l0 {\n    view.store %s, %pv[%wg] : f32, view<4xf32>\n  }\n",
+                                 "  scf.if %l0 {\n    view.store %s, %pv[%wg] : f32, view<4xf32>\n"
+                                 "    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n  }\n", 1)
+        rep, _, _ = self.run_k(text, "k_grid2", [0], [0, buf(np.zeros(128, np.float32)), buf(np.zeros(4, np.float32)),
+                                                      buf(np.zeros(1, np.float32)), buf(np.zeros(1, np.int32))])
+        self.assertGreater(rep.count("divergent_barrier"), 0)
+
+    def test_shuffle_round_unsigned_compare_while(self):
+        x = np.array([2.5, -2.5, 0.5, -0.5, 1.49, 3.5] + list(range(26)), np.float32)
+        y = buf(np.zeros((4, 32), np.float32))
+        rep, _, _ = self.run_k(kernels(), "k_misc", [0], [0, buf(x), y])
+        out = as_(y, np.float32).reshape(4, 32)
+        np.testing.assert_array_equal(out[0], x[np.arange(32) ^ 1])                     # shuffle<xor> 1
+        np.testing.assert_array_equal(out[1, :6], [3, -3, 1, -1, 1, 4])                # round half away from zero
+        np.testing.assert_array_equal(out[2], (np.arange(32) - 16 >= 0) & (np.arange(32) - 16 < 4))   # ult on i32
+        np.testing.assert_array_equal(out[3], np.arange(32))                           # per-lane trip counts
+        for k in ("race", "oob", "assume", "divergent_barrier"):
+            self.assertEqual(rep.count(k), 0, rep.items)
 
     def test_grid_barrier_bad_target_is_a_deadlock(self):
         with self.assertRaises(LI.KernelFault):
@@ -126,15 +174,17 @@ class InterpTest(unittest.TestCase):
                     '  check.file.write.npy value(%y) path("y.npy") mode(always) : tensor<100xf32>\n'
                     "  check.return\n}\n")
             f = os.path.join(d, "t.loom")
-            open(f, "w").write(kernels() + case)
+            with open(f, "w") as fh:
+                fh.write(kernels() + case)
             with redirect_stdout(io.StringIO()) as out:
                 rc = LI.main(["test", f, "--dump-dir", os.path.join(d, "dump"), "--dump", "%r"])
             self.assertEqual(rc, 0, out.getvalue())
             self.assertIn("PASS %y vs %e", out.getvalue())
             np.testing.assert_array_equal(np.load(os.path.join(d, "dump", "y.npy")), np.arange(100) * 2)
             self.assertTrue(os.path.exists(os.path.join(d, "dump", "c_scale.k_scale.r.npy")))
-            mod = LI.Module(open(f).read())
-            sl = LI.slice_module(mod, open(f).read(), ["c_scale"])
+            with open(f) as fh:
+                text = fh.read()
+            sl = LI.slice_module(LI.Module(text), text, ["c_scale"])
             self.assertIn("@k_scale(", sl)
             self.assertNotIn("@k_grid2(", sl)
             self.assertNotIn("@k_sum_lds(", sl)
@@ -201,6 +251,16 @@ class NpyDiffTest(unittest.TestCase):
         c = npy_diff.compare(np.array([1, 5, -3], np.int8), np.array([1, 4, -3], np.int8))
         self.assertEqual((c["codes_moved"], c["max_code_step"]), (1, 1))
         self.assertEqual(npy_diff.compare(np.array([np.nan], np.float32), np.array([np.nan], np.float32))["max_abs"], 0.0)
+        inf = npy_diff.compare(np.array([np.inf, 1], np.float32), np.array([np.inf, 1], np.float32))
+        self.assertEqual((inf["max_abs"], inf["within_tol"]), (0.0, True))
+
+    def test_ulps_across_zero(self):
+        f = np.float32
+        tiny = np.array([np.nextafter(f(0), f(1))], f)
+        self.assertEqual(int(npy_diff.ulps(-tiny, tiny)[0]), 2)
+        self.assertEqual(int(npy_diff.ulps(np.array([-0.0], f), np.array([0.0], f))[0]), 0)
+        self.assertEqual(int(npy_diff.ulps(np.array([-1.0], np.float64), np.array([-1.0], np.float64))[0]), 0)
+        self.assertEqual(int(npy_diff.ulps(np.array([-1.0], f), np.array([np.nextafter(f(-1), f(0))], f))[0]), 1)
 
     def test_dirs(self):
         with tempfile.TemporaryDirectory() as d:
@@ -210,6 +270,19 @@ class NpyDiffTest(unittest.TestCase):
             with redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(npy_diff.main([os.path.join(d, "a"), os.path.join(d, "b")]), 0)
             self.assertIn("01_x.npy: equal", out.getvalue())
+            np.save(os.path.join(d, "a", "02_y.npy"), np.zeros(1, np.float32))
+            with redirect_stdout(io.StringIO()) as out:
+                npy_diff.main([os.path.join(d, "a"), os.path.join(d, "b")])
+            self.assertIn("02_y.npy: only in", out.getvalue())
+
+
+class ViewLintNoNumpyTest(unittest.TestCase):
+    def test_imports_without_numpy(self):
+        import subprocess
+        code = ("import sys; sys.modules['numpy'] = None; sys.path.insert(0, %r); import view_lint; "
+                "print(len(view_lint.findings(view_lint.lint(''))))" % KD)
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "0"), r.stderr)
 
 
 if __name__ == "__main__":

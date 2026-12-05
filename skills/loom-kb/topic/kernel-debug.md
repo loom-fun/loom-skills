@@ -72,18 +72,22 @@ python loom_interp.py test FILE.loom --promote f64 --dump-dir d64 --dump %lo   #
 python npy_diff.py d32 d64                                # per-stage diff: max abs, median rel, ulps, int8 codes moved
 ```
 
-Findings it prints (any of the first four fails the run):
+Findings it prints (all but `COVERAGE` fail the run):
 - `RACE`: two lanes touch a byte, one writes, and no `kernel.barrier` (same workgroup) or release-arrive ->
-  acquire-wait (grid barrier) orders them. A grid barrier counts only the arrives its spin loop is guaranteed to have
-  seen (the smallest counter value that ends the loop), not what lockstep happened to show.
+  acquire-wait (grid barrier) orders them (two atomics never race). A grid barrier counts only the arrives its spin
+  loop is guaranteed to have seen (the smallest counter value that ends the loop), not what lockstep happened to show.
+  An arrive publishes the arriving lane's writes and its workgroup's writes before a workgroup barrier; a wait reaches
+  the other lanes of its workgroup only after the next workgroup barrier.
 - `OOB`: an index outside the view's dims, or bytes outside the buffer.
 - `ASSUME`: an `index.assume` / `scalar.assume` fact that is false for some lane.
 - `DEADLOCK`: a spin loop that never ends (barrier target and arrive count disagree).
+- `DIVERGENT_BARRIER`: a `kernel.barrier` or workgroup collective reached by only part of a workgroup.
+- `DIVIDE_BY_ZERO`: an integer division by zero in an active lane.
 - `COVERAGE`: bytes of each written buffer written, and bytes written by more than one lane.
 
 Numerics differences from the GPU: `<afn>` math is computed exactly, subgroup and workgroup reductions use a butterfly
-tree, `fmaf` rounds once from f64. Everything else is bit-faithful, so a GPU-vs-interpreter difference beyond ulps of
-those ops is itself a finding.
+tree, `fmaf` rounds once from f64. Other ops follow numpy's IEEE arithmetic in IR order, so a GPU-vs-interpreter
+difference well beyond the ulps of those ops is worth explaining before trusting either side.
 
 Build the cases the way the model runs, not the way the old test did:
 - the in-situ geometry (padded row strides, with NaN in the padding so a stray read poisons the output);

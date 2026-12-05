@@ -10,6 +10,8 @@ record views each kernel takes of it: zero-offset views whose leading dim is dyn
 one more dim (1-d views are flat and carry no record structure). A view is a writer if a store or atomic goes through
 it. It reports every reader whose record size (bytes per leading index) matches no writer of that buffer in the same
 command program. Buffers no kernel in the program writes are checked reader against reader with --strict.
+Not seen: views taken inside func.def helpers, and buffers reached through an alias (a view or offset of another
+buffer passed as the argument); a clean lint is not a proof for those.
 
 usage: python view_lint.py PROGRAM.loom [--strict] [--all]   (exit 1 on a finding)
 """
@@ -20,7 +22,7 @@ import sys
 from collections import defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import loom_interp as LI  # noqa: E402
+import loom_ir as LI  # noqa: E402  (stdlib only)
 
 _ES = {"f32": 4, "f16": 2, "bf16": 2, "f64": 8, "i8": 1, "i16": 2, "i32": 4, "i64": 8, "u8": 1, "u32": 4}
 _STORES = ("view.store", "vector.store", "view.atomic.rmw", "vector.fragment.store")
@@ -31,7 +33,7 @@ def record_bytes(dims, et):
         return None
     n = _ES[et]
     for d in dims[1:]:
-        if d.startswith("%"):
+        if not d.isdigit():
             return None
         n *= int(d)
     return n
@@ -75,11 +77,7 @@ def lint(text):
     mod = LI.Module(text)
     kinfo = {n: kernel_views(k) for n, k in mod.kernels.items() if len(k.regions) > 1}
     uses = defaultdict(list)   # (command, buffer) -> [(record bytes, kernel, view, line, is_write)]
-    top = LI.parse_ops(mod_logical(text) + [(0, "}")], 0, 10 ** 9)[0]
-    for op in top:
-        if op.name != "command.def":
-            continue
-        cname = re.search(r"@([\w.$-]+)", op.rest).group(1)
+    for cname, op in mod.commands.items():
 
         def walk(ops):
             for o in ops:
@@ -94,18 +92,6 @@ def lint(text):
                     walk(r)
         walk(op.regions[0] if op.regions else [])
     return uses
-
-
-def mod_logical(text):
-    logical, cur, depth = [], None, 0
-    for n, raw in enumerate(text.splitlines(), 1):
-        t = LI._strip_comment(raw).rstrip()
-        cur = (n, t) if cur is None else (cur[0], cur[1] + " " + t.strip())
-        depth += t.count("(") - t.count(")")
-        if depth <= 0:
-            logical.append(cur)
-            cur, depth = None, 0
-    return logical
 
 
 def findings(uses, strict=False):

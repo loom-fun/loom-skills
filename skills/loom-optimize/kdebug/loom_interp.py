@@ -9,7 +9,8 @@ every memory access. On top of plain execution it reports:
   - violated `index.assume` / `scalar.assume` facts (the compiler optimizes on them; a false fact is undefined behavior);
   - coverage of every buffer a kernel writes: bytes written 0 / 1 / >1 times (an output tile nobody writes, or two
     workgroups writing the same row);
-  - spin loops that never finish (grid barrier counts that do not add up).
+  - spin loops that never finish (grid barrier counts that do not add up);
+  - kernel.barrier (or a workgroup collective) reached by only part of a workgroup.
 It also runs check.case records (check.literal / check.file.read.npy / check.generate.fill|iota / kernel.launch /
 check.expect.approximate|bitwise / check.file.write.npy), so the kernel tests that loom-test runs on the GPU run here
 unchanged, and it can dump any SSA value of a launch (--dump %name) for stage bisection.
@@ -24,105 +25,29 @@ Not supported (raises Unsupported naming the op): WMMA fragments (vector.mma, ve
 usage:
   python loom_interp.py test FILE.loom [--case @name] [--promote f64] [--subgroup 32] [--dump-dir DIR] [--json OUT]
   python loom_interp.py ops FILE.loom            # which ops the file uses that the interpreter does not support
+  python loom_interp.py slice FILE.loom --case @a [--case @b] [--json OUT.loom]   # only those cases + what they reach
+A dumped value inside a loop holds its last iteration.
 """
 import argparse
 import json
 import os
 import re
 import sys
+import time
 
 import numpy as np
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from loom_ir import (KernelFault, Module, Unsupported, _strip_comment, parse_ops, split_top,  # noqa: E402,F401
+                     split_view_type, walk)
+
 SUBGROUP = 32
 MAX_SPIN = 4096
+FAILING = ("race", "oob", "assume", "deadlock", "divergent_barrier", "divide_by_zero")
 
 
-class Unsupported(Exception):
-    pass
-
-
-class KernelFault(Exception):
-    pass
-
-
-# ----------------------------------------------------------------------------------------------------------- parsing
-class Op:
-    __slots__ = ("res", "name", "attr", "rest", "regions", "line", "headers", "end")
-
-    def __init__(self, res, name, attr, rest, line):
-        self.res, self.name, self.attr, self.rest, self.line = res, name, attr, rest, line
-        self.regions, self.headers, self.end = [], [], line
-
-    def __repr__(self):
-        return f"Op({self.name} line {self.line})"
-
-
-_OP_RE = re.compile(r"^(?:(%[\w.$-]+(?:\s*,\s*%[\w.$-]+)*)\s*=\s*)?([a-z_][\w]*(?:\.[a-z_][\w]*)+)(<[^>]*>)?\s*(.*)$")
-
-
-def _strip_comment(s):
-    i = s.find("//")
-    return s if i < 0 else s[:i]
-
-
-def parse_ops(lines, i, n):
-    """Parse statements until a closing brace line; returns (ops, index of the closing line)."""
-    ops = []
-    while i < n:
-        ln, raw = lines[i]
-        raw = _strip_comment(raw).strip()
-        if not raw:
-            i += 1
-            continue
-        if raw.startswith("}"):
-            return ops, i
-        m = _OP_RE.match(raw)
-        if not m:
-            m = re.match(r"^()()()(.*)$", raw)
-        res = [r.strip() for r in m.group(1).split(",")] if m.group(1) else []
-        op = Op(res, m.group(2) or "?", (m.group(3) or "")[1:-1], m.group(4), ln)
-        i += 1
-        if raw.endswith("{"):
-            op.headers.append(raw)
-            while True:
-                body, j = parse_ops(lines, i, n)
-                op.regions.append(body)
-                close = _strip_comment(lines[j][1]).strip()
-                i = j + 1
-                op.end = lines[j][0]
-                if close.endswith("{") and close != "}":
-                    op.headers.append(close)
-                    continue
-                break
-        ops.append(op)
-    return ops, i
-
-
-class Module:
-    def __init__(self, text):
-        logical, cur, depth = [], None, 0
-        for n, raw in enumerate(text.splitlines(), 1):   # join statements whose parentheses span lines
-            t = _strip_comment(raw).rstrip()
-            if cur is None:
-                cur = (n, t)
-            else:
-                cur = (cur[0], cur[1] + " " + t.strip())
-            depth += t.count("(") - t.count(")")
-            if depth <= 0:
-                logical.append(cur)
-                cur, depth = None, 0
-        if cur is not None:
-            logical.append(cur)
-        top, _ = parse_ops(logical + [(0, "}")], 0, len(logical) + 1)
-        self.kernels, self.funcs, self.cases = {}, {}, {}
-        for op in top:
-            sym = re.search(r"@([\w.$-]+)", op.rest)
-            if op.name == "kernel.def":
-                self.kernels[sym.group(1)] = op
-            elif op.name == "func.def":
-                self.funcs[sym.group(1)] = op
-            elif op.name == "check.case":
-                self.cases[sym.group(1)] = op
+def _round_half_away(x):
+    return np.sign(x) * np.floor(np.abs(x) + 0.5)
 
 
 # ------------------------------------------------------------------------------------------------------------- types
@@ -143,48 +68,11 @@ def parse_vec(t):
     t = t.strip()
     m = re.match(r"vector<((?:\d+x)+)(\w+)>$", t)
     if m:
-        return int(np.prod([int(d) for d in m.group(1).rstrip("x").split("x")])), m.group(2)
+        n = 1
+        for d in m.group(1).rstrip("x").split("x"):
+            n *= int(d)
+        return n, m.group(2)
     return None, t
-
-
-def split_top(s, sep=","):
-    out, depth, cur = [], 0, ""
-    for ch in s:
-        if ch in "<([{":
-            depth += 1
-        elif ch in ">)]}":
-            depth -= 1
-        if ch == sep and depth == 0:
-            out.append(cur.strip())
-            cur = ""
-        else:
-            cur += ch
-    if cur.strip():
-        out.append(cur.strip())
-    return out
-
-
-def split_view_type(t):
-    """'view<[%tokens]x8256xf16>' -> (['%tokens', '8256'], 'f16')."""
-    m = re.match(r"view<(.*)>$", t.strip())
-    if not m:
-        raise Unsupported(f"view type {t}")
-    body = m.group(1)
-    if "," in body:
-        raise Unsupported(f"strided/encoded view type {t}")
-    parts, cur, depth = [], "", 0
-    for ch in body:
-        if ch == "[":
-            depth += 1
-        elif ch == "]":
-            depth -= 1
-        if ch == "x" and depth == 0:
-            parts.append(cur)
-            cur = ""
-        else:
-            cur += ch
-    parts.append(cur)
-    return [p.strip("[]") for p in parts[:-1]], parts[-1]
 
 
 # ------------------------------------------------------------------------------------------------------------ memory
@@ -271,6 +159,7 @@ class Launch:
         self.H = [np.zeros(nwg, np.int64)]          # vector clocks: row r = the arrive count of every workgroup it acquired
         self.vrow = np.zeros(n, np.int64)           # per lane: its workgroup's current vector-clock row
         self.sync_hist = {}                         # atomic location -> [(value after, workgroup, its arrive count)]
+        self.arrives = {}                           # workgroup -> [(arriving lane, its barrier count)] in arrive order
         self.load_override = None
         self.acq = {}                               # lane -> (location, value) of its last acquire load
         env = {}
@@ -322,8 +211,15 @@ class Launch:
         return v
 
     def merge(self, cond, a, b):
-        if isinstance(a, (View, BufRef)):
-            return a
+        if isinstance(a, (View, BufRef)) or isinstance(b, (View, BufRef)):
+            if a is b:
+                return a
+            c = np.asarray(cond)
+            if c.all():
+                return a
+            if not c.any():
+                return b
+            raise Unsupported("a view chosen per lane (scf.if / loop yielding different views in different lanes)")
         c = cond if np.ndim(a) <= 1 and np.ndim(b) <= 1 else cond[:, None]
         return np.where(c, a, b).astype(np.result_type(a, b))
 
@@ -414,7 +310,10 @@ class Launch:
         vals = [v for _, v in inits]
         active = mask.copy()
         out = None
-        spin = any(o.name == "view.atomic.load" for o in op.regions[0])
+        spin = any(o.name == "view.atomic.load" for o in walk(op.regions[0]))
+        if spin:
+            for ln in np.nonzero(mask)[0]:   # an acquire before this loop is not the loop's
+                self.acq.pop(int(ln), None)
         for it in range(MAX_SPIN if spin else 1 << 20):
             e = dict(env)
             for (nm, _), v in zip(inits, vals):
@@ -433,6 +332,8 @@ class Launch:
             ys = self.yields(self.exec_region(op.regions[1], e2, active), e2)
             vals = [self.merge(active, y, v) for y, v in zip(ys, vals)]
         else:
+            if not spin:
+                raise KernelFault(f"line {op.line}: loop does not terminate")
             lanes = np.nonzero(active)[0]
             self.report.add("deadlock", f"{self.tag} line {op.line}: spin loop still waiting after {MAX_SPIN} rounds in "
                                         f"{len(lanes)} lanes (workgroups {sorted(set((lanes // self.wg_size).tolist()))[:8]})")
@@ -525,23 +426,37 @@ class Launch:
             a = split_top(op.rest.rsplit(":", 1)[0])
             t = op.rest.rsplit(":", 1)[1].strip()
             x, y = self.val(a[0], env, t), self.val(a[1], env, t)
+            if op.name.split(".")[1] in ("div", "rem", "divsi", "divui", "remsi", "remui"):
+                z = np.broadcast_to(np.asarray(y) == 0, mask.shape) & mask
+                if z.any():
+                    self.report.add("divide_by_zero", f"{self.tag} line {op.line}: {op.name} by zero in {int(z.sum())} lanes")
             self.bind(op, env, [f(x, y, t)])
         return run
+
+    @staticmethod
+    def _nz(y):
+        return np.where(y == 0, 1, y)
+
+    def _divs(self, x, y):
+        """Signed integer quotient and remainder, truncating toward zero (a zero divisor gives 0; the caller reports it)."""
+        x, y = np.asarray(x).astype(np.int64), self._nz(np.asarray(y).astype(np.int64))
+        q = np.abs(x) // np.abs(y) * np.sign(x) * np.sign(y)
+        return q, x - q * y
 
     def __getattr__(self, name):
         table = {
             "index_add": lambda x, y, t: x + y, "index_sub": lambda x, y, t: x - y, "index_mul": lambda x, y, t: x * y,
-            "index_div": lambda x, y, t: x // y, "index_rem": lambda x, y, t: x % y,
+            "index_div": lambda x, y, t: self._divs(x, y)[0], "index_rem": lambda x, y, t: self._divs(x, y)[1],
             "index_min": lambda x, y, t: np.minimum(x, y), "index_max": lambda x, y, t: np.maximum(x, y),
             "scalar_addi": lambda x, y, t: self._wrap(x + y, t), "scalar_subi": lambda x, y, t: self._wrap(x - y, t),
             "scalar_muli": lambda x, y, t: self._wrap(x.astype(np.int64) * y, t),
-            "scalar_divsi": lambda x, y, t: (np.trunc(x / y)).astype(x.dtype),
-            "scalar_divui": lambda x, y, t: (self._u(x, t) // self._u(y, t)).astype(x.dtype),
-            "scalar_remui": lambda x, y, t: (self._u(x, t) % self._u(y, t)).astype(x.dtype),
-            "scalar_remsi": lambda x, y, t: np.fmod(x, y).astype(x.dtype),
+            "scalar_divsi": lambda x, y, t: self._divs(x, y)[0].astype(x.dtype),
+            "scalar_divui": lambda x, y, t: (self._u(x, t) // self._nz(self._u(y, t))).astype(x.dtype),
+            "scalar_remui": lambda x, y, t: (self._u(x, t) % self._nz(self._u(y, t))).astype(x.dtype),
+            "scalar_remsi": lambda x, y, t: self._divs(x, y)[1].astype(x.dtype),
             "scalar_andi": lambda x, y, t: x & y, "scalar_ori": lambda x, y, t: x | y, "scalar_xori": lambda x, y, t: x ^ y,
             "scalar_shli": lambda x, y, t: self._wrap(x.astype(np.int64) << y.astype(np.int64), t),
-            "scalar_shrui": lambda x, y, t: (x.astype(np.int64) & ((1 << (8 * np.dtype(scalar_dtype(t)).itemsize)) - 1)) >> y.astype(np.int64),
+            "scalar_shrui": lambda x, y, t: (self._u(x, t) >> self._u(y, t)).astype(x.dtype),
             "scalar_maxsi": lambda x, y, t: np.maximum(x, y), "scalar_minsi": lambda x, y, t: np.minimum(x, y),
             "scalar_minui": lambda x, y, t: np.minimum(x.astype(np.uint64), y.astype(np.uint64)).astype(x.dtype),
             "scalar_addf": lambda x, y, t: (x + y).astype(self.fdt(t)), "scalar_subf": lambda x, y, t: (x - y).astype(self.fdt(t)),
@@ -549,7 +464,9 @@ class Launch:
             "scalar_maxnumf": lambda x, y, t: np.fmax(x, y), "scalar_minnumf": lambda x, y, t: np.fmin(x, y),
         }
         if name.startswith("op_") and name[3:] in table:
-            return self._bin(table[name[3:]])
+            fn = self._bin(table[name[3:]])
+            self.__dict__[name] = fn   # built once per launch, not per executed op
+            return fn
         vec = {"vector_addf": np.add, "vector_subf": np.subtract, "vector_mulf": np.multiply, "vector_divf": np.divide,
                "vector_andi": np.bitwise_and, "vector_ori": np.bitwise_or, "vector_addi": np.add, "vector_subi": np.subtract,
                "vector_shli": np.left_shift, "vector_shrui": None, "vector_maxnumf": np.fmax, "vector_minnumf": np.fmin}
@@ -562,11 +479,11 @@ class Launch:
                 n, et = parse_vec(t)
                 x, y = self.val(a[0], env), self.val(a[1], env)
                 if nm == "vector_shrui":
-                    bits = 8 * np.dtype(scalar_dtype(et)).itemsize
-                    r = (x.astype(np.int64) & ((1 << bits) - 1)) >> y.astype(np.int64)
+                    r = (self._u(x, et) >> self._u(y, et)).astype(x.dtype)
                 else:
                     r = f(x, y)
                 self.bind(op, env, [np.asarray(r).astype(self.fdt(et))])
+            self.__dict__[name] = run
             return run
         un = {"scalar_negf": np.negative, "scalar_absf": np.abs, "vector_absf": np.abs, "scalar_expf": np.exp,
               "vector_expf": np.exp, "scalar_sqrtf": np.sqrt, "scalar_logf": np.log, "scalar_sinf": np.sin,
@@ -574,7 +491,7 @@ class Launch:
               "scalar_logisticf": lambda x: 1.0 / (1.0 + np.exp(-x)), "vector_logisticf": lambda x: 1.0 / (1.0 + np.exp(-x)),
               "scalar_siluf": lambda x: x / (1.0 + np.exp(-x)), "vector_siluf": lambda x: x / (1.0 + np.exp(-x)),
               "scalar_softplusf": lambda x: np.logaddexp(0.0, x),
-              "scalar_roundf": np.round, "vector_roundf": np.round}
+              "scalar_roundf": _round_half_away, "vector_roundf": _round_half_away}
         if name.startswith("op_") and name[3:] in un:
             f = un[name[3:]]
 
@@ -585,6 +502,7 @@ class Launch:
                 with np.errstate(all="ignore"):
                     r = f(x.astype(np.float64)) if self.fdt(et) == np.float64 or et != "f16" else f(x.astype(np.float32))
                 self.bind(op, env, [np.asarray(r).astype(self.fdt(et))])
+            self.__dict__[name] = run
             return run
         raise AttributeError(name)
 
@@ -612,7 +530,9 @@ class Launch:
         x = self.val(m.group(1), env)
         self.bind(op, env, [x.astype(scalar_dtype(m.group(3)))])
 
-    def _cmp(self, x, y, pred):
+    def _cmp(self, x, y, pred, et="i64"):
+        if pred in ("ult", "ule", "ugt", "uge"):
+            x, y = self._u(np.asarray(x), et), self._u(np.asarray(y), et)
         return {"eq": x == y, "ne": x != y, "slt": x < y, "sle": x <= y, "sgt": x > y, "sge": x >= y,
                 "ult": x < y, "ule": x <= y, "ugt": x > y, "uge": x >= y,
                 "oeq": x == y, "one": (x != y) & ~np.isnan(x) & ~np.isnan(y), "olt": x < y, "ole": x <= y,
@@ -624,7 +544,8 @@ class Launch:
         a = split_top(rest.split(":")[0])
         t = rest.split(":")[1].split("->")[0].strip()
         n, et = parse_vec(t)
-        self.bind(op, env, [self._cmp(self.val(a[0], env, et), self.val(a[1], env, et), pred.rstrip(","))])
+        self.bind(op, env, [self._cmp(self.val(a[0], env, et), self.val(a[1], env, et), pred.rstrip(","),
+                                      "i64" if et in ("index", "offset") else et)])
 
     op_index_cmp = op_scalar_cmpi = op_scalar_cmpf = op_vector_cmpi = op_vector_cmpf = _cmpop
 
@@ -787,6 +708,8 @@ class Launch:
 
     # -- subgroup / workgroup collectives
     def _groups(self, v, size):
+        if self.wg_size % size and size != self.wg_size:
+            raise Unsupported(f"workgroup size {self.wg_size} is not a multiple of the subgroup size {size}")
         v = self.full(v)
         return v.reshape((-1, size) + v.shape[1:])
 
@@ -807,8 +730,11 @@ class Launch:
     def _tree(self, x, kind, size, mask):
         g = self._groups(x, size).astype(x.dtype).copy()
         m = self._groups(mask, size)
-        ident = {"addf": 0.0, "addi": 0, "maxnumf": -np.inf, "minnumf": np.inf, "maxsi": np.iinfo(np.int64).min,
-                 "minsi": np.iinfo(np.int64).max, "ori": 0, "andi": -1}[kind]
+        if size & (size - 1):
+            raise Unsupported(f"reduction over {size} lanes (not a power of two)")
+        ii = np.iinfo(g.dtype) if np.issubdtype(g.dtype, np.integer) else None
+        ident = {"addf": 0.0, "addi": 0, "maxnumf": -np.inf, "minnumf": np.inf, "maxsi": ii.min if ii else 0,
+                 "minsi": ii.max if ii else 0, "ori": 0, "andi": -1}[kind]
         g = np.where(m, g, np.array(ident).astype(g.dtype))
         s = 1
         while s < size:
@@ -823,10 +749,12 @@ class Launch:
 
     def op_kernel_workgroup_reduce(self, op, env, mask):
         x = self.full(self.val(op.rest.split(":")[0].split()[0], env))
-        self.bar += 1
+        self._wg_barrier(op, mask)
         self.bind(op, env, [self._tree(x, op.attr, self.wg_size, mask)])
 
     def _scan(self, op, env, mask, size):
+        if op.attr not in ("addi", "addf"):
+            raise Unsupported(f"line {op.line}: scan<{op.attr}>")
         x = self.full(self.val(op.rest.split()[0], env))
         incl = "inclusive" in op.rest
         rev = "reverse" in op.rest
@@ -844,11 +772,27 @@ class Launch:
         self._scan(op, env, mask, self.sg)
 
     def op_kernel_workgroup_scan(self, op, env, mask):
-        self.bar += 1
+        self._wg_barrier(op, mask)
         self._scan(op, env, mask, self.wg_size)
 
     def op_kernel_barrier(self, op, env, mask):
-        self.bar += 1
+        self._wg_barrier(op, mask)
+
+    def _wg_barrier(self, op, mask):
+        """A workgroup barrier reached by the lanes in `mask`. Part of a workgroup reaching it is undefined behavior
+        (reported). The lanes' vector clocks merge: an acquire one lane did reaches the others here."""
+        m = np.broadcast_to(mask, (self.N,)).reshape(self.nwg, self.wg_size)
+        part = m.any(1) & ~m.all(1)
+        if part.any():
+            w = int(np.nonzero(part)[0][0])
+            self.report.add("divergent_barrier", f"{self.tag} line {op.line}: {op.name} reached by {int(m[w].sum())} of "
+                                                 f"{self.wg_size} lanes of workgroup {w} ({int(part.sum())} workgroups)")
+        self.bar[np.broadcast_to(mask, (self.N,))] += 1
+        vr = self.vrow.reshape(self.nwg, self.wg_size)
+        for w in np.nonzero((vr != vr[:, :1]).any(1) & m.any(1))[0]:
+            rows = np.unique(vr[w])
+            self.H.append(np.stack([self.H[r] for r in rows]).max(0))
+            vr[w] = len(self.H) - 1
 
     def op_buffer_fence(self, op, env, mask):
         pass
@@ -904,11 +848,11 @@ class Launch:
                                    f"byte {int(byte[i])}+{nbytes} of {v.buf.data.size})")
         return byte, nbytes, mask & ~bad
 
-    def _log(self, buf, byte, nbytes, live, write, line):
+    def _log(self, buf, byte, nbytes, live, write, line, atomic=False):
         lanes = np.nonzero(live)[0]
         if lanes.size:
             self.access.append((buf, byte[lanes], nbytes, lanes, write, self.bar[lanes].copy(),
-                                self.arr_wg[self.wg[lanes]], self.vrow[lanes].copy(), line))
+                                self.arr_wg[self.wg[lanes]], self.vrow[lanes].copy(), line, atomic))
 
     def _gather(self, v, byte, nbytes, live, k):
         es = np.dtype(v.dt).itemsize
@@ -954,6 +898,7 @@ class Launch:
         x = self.full(self.val(m.group(1), env))
         v = self.val(m.group(2), env)
         byte, nb, live = self._addr(v, m.group(3), env, mask, 1, op)
+        self._log(v.buf, byte, nb, live, True, op.line, atomic=True)
         old = np.zeros(self.N, v.dt)
         rel = "release" in m.group(4) or "acq_rel" in m.group(4)
         acq = "acquire" in m.group(4) or "acq_rel" in m.group(4)
@@ -966,9 +911,10 @@ class Launch:
             hist = self.sync_hist.setdefault(key, [])
             w = int(self.wg[ln])
             if acq:
-                self._acquire(w, list(hist))
-            if rel:   # an arrive: this workgroup's earlier writes are published to whoever acquires this update
+                self._acquire(int(ln), list(hist))
+            if rel:   # an arrive: publishes this lane's earlier writes, and its workgroup's before its last barrier
                 self.arr_wg[w] += 1
+                self.arrives.setdefault(w, []).append((int(ln), int(self.bar[ln])))
             hist.append((float(new), w, int(self.arr_wg[w]), float(cur)))
         self.writes_seen.add(v.buf)
         self.bind(op, env, [old])
@@ -977,6 +923,7 @@ class Launch:
         m = re.match(r"(%\S+)\[(.*?)\]", op.rest)
         v = self.val(m.group(1), env)
         byte, nb, live = self._addr(v, m.group(2), env, mask, 1, op)
+        self._log(v.buf, byte, nb, live, False, op.line, atomic=True)
         r = self._gather(v, byte, nb, live, 1)[:, 0]
         if self.load_override is not None:
             r = self.load_override.astype(r.dtype)
@@ -1006,14 +953,15 @@ class Launch:
                 e = dict(env)
                 for (nm, _), v in zip(inits, vals):
                     e[nm] = v
-                saved = (self.report, self.dumps)
+                saved = (self.report, self.dumps, len(self.access))
                 self.report, self.dumps = Report(), set()
                 try:
                     term = self.exec_region(op.regions[0], e, sel)
                     c = np.broadcast_to(self.val(split_top(term.rest.split(":")[0])[0], e), (self.N,))
                 finally:
                     self.load_override = None
-                    self.report, self.dumps = saved
+                    self.report, self.dumps = saved[:2]
+                    del self.access[saved[2]:]
                 for ln in lns:
                     if ln not in kmin and not c[ln]:
                         kmin[ln] = k
@@ -1021,16 +969,43 @@ class Launch:
                     break
             for ln in lns:
                 self.acq.pop(ln, None)
-                self._acquire(int(self.wg[ln]), hist[:kmin.get(ln, len(hist))])
+                self._acquire(ln, hist[:kmin.get(ln, len(hist))])
 
-    def _acquire(self, w, entries):
+    def _acquire(self, ln, entries):
+        """Lane `ln` acquired these arrives; the rest of its workgroup sees them after its next workgroup barrier."""
         if not entries:
             return
-        row = self.H[int(self.vrow[w * self.wg_size])].copy()
+        row = self.H[int(self.vrow[ln])].copy()
         for _, a, k, _old in entries:
             row[a] = max(row[a], k)
         self.H.append(row)
-        self.vrow[self.wg == w] = len(self.H) - 1
+        self.vrow[ln] = len(self.H) - 1
+
+    def _published(self, lane, bar, arr):
+        """Per access: the index (1-based, per workgroup) of the first release-arrive that publishes it: a later arrive
+        by the same lane, or by any lane of its workgroup after a workgroup barrier that follows the access."""
+        inf = np.iinfo(np.int64).max
+        pub = np.full(len(lane), inf, np.int64)
+        if not self.arrives:
+            return pub
+        w = lane // self.wg_size
+        K = max(len(v) for v in self.arrives.values())
+        big = np.int64(1) << 40
+        eb = np.full((self.nwg, K), big - 1, np.int64)
+        nev = np.zeros(self.nwg, np.int64)
+        for g, ev in self.arrives.items():
+            eb[g, :len(ev)] = np.maximum.accumulate([b for _, b in ev])
+            nev[g] = len(ev)
+        flat = (eb + (np.arange(self.nwg, dtype=np.int64) * big)[:, None]).reshape(-1)
+        kb = np.searchsorted(flat, bar + w * big, side="right") - w * K + 1   # first arrive with a later barrier count
+        kb = np.maximum(kb, arr + 1)
+        pub = np.where(kb <= nev[w], kb, inf)
+        keys = np.array(sorted(ln * big + k + 1 for g, ev in self.arrives.items() for k, (ln, _) in enumerate(ev)), np.int64)
+        pos = np.searchsorted(keys, lane * big + arr, side="right")
+        hit = pos < len(keys)
+        kl = np.where(hit, keys[np.minimum(pos, len(keys) - 1)], 0)
+        same = hit & (kl // big == lane)
+        return np.where(same, np.minimum(pub, kl % big), pub)
 
     def op_config_get(self, op, env, mask):
         raise Unsupported(f"line {op.line}: config.get (bind with --config, not implemented)")
@@ -1047,13 +1022,14 @@ class Launch:
             buf = accs[0][0]
             if not any(a[4] for a in accs):
                 continue
-            cols = {k: [] for k in ("byte", "lane", "w", "bar", "arr", "wait", "line")}
-            for (b, byte, nb, lanes, w, bar, arr, wait, line) in accs:
+            cols = {k: [] for k in ("byte", "lane", "w", "bar", "arr", "wait", "line", "atom")}
+            for (b, byte, nb, lanes, w, bar, arr, wait, line, atom) in accs:
                 cols["byte"].append((byte[:, None] + np.arange(nb)).reshape(-1))
                 for key, arrv in (("lane", lanes), ("bar", bar), ("arr", arr), ("wait", wait)):
                     cols[key].append(np.repeat(arrv, nb))
                 cols["w"].append(np.full(len(lanes) * nb, w))
                 cols["line"].append(np.full(len(lanes) * nb, line))
+                cols["atom"].append(np.full(len(lanes) * nb, atom))
             c = {k: np.concatenate(v) for k, v in cols.items()}
             wsel = c["w"]
             wl = np.unique(np.stack([c["byte"][wsel], c["lane"][wsel]], 1), axis=0)
@@ -1068,8 +1044,9 @@ class Launch:
                 self.report.add("coverage", f"{self.tag}: output {name} was never written")
         return cov
 
-    def _races(self, buf, c, max_pairs=40_000_000):
-        """Pairs (write, other access) on the same byte from different lanes with no barrier ordering them."""
+    def _races(self, buf, c, chunk=4_000_000, max_pairs=400_000_000):
+        """Pairs (write, other access) on the same byte from different lanes with no barrier ordering them. Pairs are
+        checked in chunks of `chunk` (bounded memory); beyond `max_pairs` a sample of writes is checked (reported)."""
         written = np.zeros(buf.data.size, bool)
         written[c["byte"][c["w"]]] = True
         keep = written[c["byte"]]
@@ -1082,23 +1059,38 @@ class Launch:
         gid = np.repeat(np.arange(len(starts)), size)
         wi = np.flatnonzero(c["w"])
         cnt = size[gid[wi]]
-        if cnt.sum() > max_pairs:   # sample writes to bound memory
-            pick = np.random.default_rng(0).choice(len(wi), int(len(wi) * max_pairs / cnt.sum()) + 1, replace=False)
+        if cnt.sum() > max_pairs:
+            self.report.add("race_sampled", f"{self.tag}: {buf.name}: {int(cnt.sum())} access pairs, "
+                                            f"checked a sample of {max_pairs}")
+            pick = np.sort(np.random.default_rng(0).choice(len(wi), int(len(wi) * max_pairs / cnt.sum()) + 1,
+                                                           replace=False))
             wi, cnt = wi[pick], cnt[pick]
-        i = np.repeat(wi, cnt)
-        j = starts[gid[i]] + (np.arange(cnt.sum()) - np.repeat(np.cumsum(cnt) - cnt, cnt))
         wg = c["lane"] // self.wg_size
         H = np.stack(self.H)
-        m = c["lane"][i] != c["lane"][j]
-        i, j = i[m], j[m]
-        same = wg[i] == wg[j]
-        ordered = np.where(same, c["bar"][i] != c["bar"][j],
-                           (H[c["wait"][j], wg[i]] > c["arr"][i]) | (H[c["wait"][i], wg[j]] > c["arr"][j]))
-        bad = np.flatnonzero(~ordered)
-        if not bad.size:
+        pub = self._published(c["lane"], c["bar"], c["arr"])
+        cum = np.cumsum(cnt)
+        bad_i, bad_j, bad_same = [], [], []
+        lo = 0
+        while lo < len(wi):
+            hi = max(int(np.searchsorted(cum, (cum[lo] - cnt[lo]) + chunk, side="right")), lo + 1)
+            w_, n_ = wi[lo:hi], cnt[lo:hi]
+            i = np.repeat(w_, n_)
+            j = starts[gid[i]] + (np.arange(n_.sum()) - np.repeat(np.cumsum(n_) - n_, n_))
+            m = (c["lane"][i] != c["lane"][j]) & ~(c["atom"][i] & c["atom"][j])
+            i, j = i[m], j[m]
+            same = wg[i] == wg[j]
+            ordered = np.where(same, c["bar"][i] != c["bar"][j],
+                               (H[c["wait"][j], wg[i]] >= pub[i]) | (H[c["wait"][i], wg[j]] >= pub[j]))
+            bad = np.flatnonzero(~ordered)
+            bad_i.append(i[bad])
+            bad_j.append(j[bad])
+            bad_same.append(same[bad])
+            lo = hi
+        if not bad_i or not sum(len(b) for b in bad_i):
             return
+        i, j, same = np.concatenate(bad_i), np.concatenate(bad_j), np.concatenate(bad_same)
         seen = set()
-        for k in bad:
+        for k in range(len(i)):
             a, b = i[k], j[k]
             key = (int(c["line"][a]), int(c["line"][b]), bool(same[k]))
             if key in seen:
@@ -1108,7 +1100,7 @@ class Launch:
                                     f"(wg {int(wg[a])} lane {int(c['lane'][a] % self.wg_size)}) vs "
                                     f"{'write' if c['w'][b] else 'read'} line {int(c['line'][b])} (wg {int(wg[b])} lane "
                                     f"{int(c['lane'][b] % self.wg_size)}), {'same workgroup, no workgroup barrier' if same[k] else 'no grid barrier'} between")
-        self.report.add("race_bytes", f"{self.tag}: {buf.name}: {len(np.unique(c['byte'][i[bad]]))} racy bytes")
+        self.report.add("race_bytes", f"{self.tag}: {buf.name}: {len(np.unique(c['byte'][i]))} racy bytes")
 
 
 def launch(mod, kernel, dvals, lvals, report=None, promote=None, subgroup=SUBGROUP, dumps=None, tag=None, outputs=()):
@@ -1159,8 +1151,6 @@ def run_case(mod, name, base_dir, report, promote=None, subgroup=SUBGROUP, dump_
             k, dargs, largs = m.group(1), split_top(m.group(2)), split_top(m.group(3))
             dv = [env[a] if a.startswith("%") else int(a) for a in dargs]
             lv = [env[a] if a.startswith("%") else int(a) for a in largs]
-            outs = []
-            import time
             t0 = time.time()
             L, cov = launch(mod, k, dv, lv, report, promote, subgroup, dumps, tag=f"{name}/{k}")
             for nm, arr in L.dumped.items():
@@ -1174,6 +1164,10 @@ def run_case(mod, name, base_dir, report, promote=None, subgroup=SUBGROUP, dump_
             A, E = env[a], env[e]
             av = A.data.view(scalar_dtype(A.et)).astype(np.float64)
             ev = E.data.view(scalar_dtype(E.et)).astype(np.float64)
+            if av.shape != ev.shape or A.data.size != E.data.size:
+                results.append({"expect": f"{a} vs {e}", "passed": False, "max_abs": "-",
+                                "detail": f"size {A.data.size} B vs {E.data.size} B"})
+                continue
             if op.name.endswith("bitwise"):
                 bad = A.data != E.data
                 ok = not bad.any()
@@ -1181,11 +1175,13 @@ def run_case(mod, name, base_dir, report, promote=None, subgroup=SUBGROUP, dump_
             else:
                 at = float(re.search(r"atol\((.*?)\)", op.rest).group(1))
                 rt = float(re.search(r"rtol\((.*?)\)", op.rest).group(1))
-                bad = ~(np.abs(av - ev) <= at + rt * np.abs(ev)) & ~(np.isnan(av) & np.isnan(ev))
+                with np.errstate(invalid="ignore"):
+                    bad = ~((av == ev) | (np.abs(av - ev) <= at + rt * np.abs(ev)) | (np.isnan(av) & np.isnan(ev)))
                 ok = not bad.any()
                 detail = "" if ok else (f"{int(bad.sum())}/{bad.size} elements differ; first index {int(np.nonzero(bad)[0][0])}: "
                                         f"{av[np.nonzero(bad)[0][0]]} vs {ev[np.nonzero(bad)[0][0]]}")
-            d = np.abs(av - ev)
+            with np.errstate(invalid="ignore"):
+                d = np.where(av == ev, 0.0, np.abs(av - ev))
             results.append({"expect": f"{a} vs {e}", "passed": bool(ok), "max_abs": float(np.nanmax(d)) if d.size else 0.0,
                             "detail": detail})
         elif op.name == "check.file.write.npy":
@@ -1209,27 +1205,20 @@ def slice_module(mod, text, cases):
     span = lambda op: "\n".join(lines[op.line - 1:op.end]) + "\n"
     kern, funcs, todo = set(), set(), []
     for c in cases:
-        for o in _walk(mod.cases[c].regions[0]):
+        for o in walk(mod.cases[c].regions[0]):
             if o.name == "kernel.launch":
                 kern.add(re.match(r"@([\w.$-]+)", o.rest).group(1))
     for k in kern:
-        todo.extend(_walk(mod.kernels[k].regions[-1]))
+        todo.extend(walk(mod.kernels[k].regions[-1]))
     while todo:
         o = todo.pop()
         if o.name == "func.call":
             f = re.match(r"@([\w.$-]+)", o.rest).group(1)
             if f not in funcs and f in mod.funcs:
                 funcs.add(f)
-                todo.extend(_walk(mod.funcs[f].regions[0]))
+                todo.extend(walk(mod.funcs[f].regions[0]))
     return ("".join(span(mod.funcs[f]) for f in sorted(funcs)) + "".join(span(mod.kernels[k]) for k in sorted(kern))
             + "".join(span(mod.cases[c]) for c in cases))
-
-
-def _walk(ops):
-    for o in ops:
-        yield o
-        for r in o.regions:
-            yield from _walk(r)
 
 
 def unsupported_ops(mod):
@@ -1267,12 +1256,19 @@ def main(argv=None):
     ap.add_argument("--dump-dir", default=None)
     ap.add_argument("--json", default=None, help="test: write a JSON report here; slice: the output module path")
     a = ap.parse_args(argv)
-    mod = Module(open(a.file).read())
+    try:
+        sys.stdout.reconfigure(line_buffering=True)   # progress per case when redirected to a log
+    except (AttributeError, ValueError):
+        pass
+    with open(a.file) as f:
+        src = f.read()
+    mod = Module(src)
     if a.cmd == "slice":
-        text = slice_module(mod, open(a.file).read(), [c.lstrip("@") for c in a.case] or list(mod.cases))
+        text = slice_module(mod, src, [c.lstrip("@") for c in a.case] or list(mod.cases))
         dst = a.json or a.file.rsplit(".", 1)[0] + ".slice.loom"
-        open(dst, "w").write(text)
-        print(f"wrote {dst}: {len(text)} bytes ({len(text) * 100 // max(len(open(a.file).read()), 1)} % of the input)")
+        with open(dst, "w") as f:
+            f.write(text)
+        print(f"wrote {dst}: {len(text)} bytes ({len(text) * 100 // max(len(src), 1)} % of the input)")
         return 0
     if a.cmd == "ops":
         u = unsupported_ops(mod)
@@ -1285,7 +1281,7 @@ def main(argv=None):
         print(f"case @{n}")
         try:
             res = run_case(mod, n, os.path.dirname(os.path.abspath(a.file)), rep, a.promote, a.subgroup, a.dump_dir, a.dump)
-        except (Unsupported, KernelFault) as e:
+        except Exception as e:   # noqa: BLE001  (one case's failure must not hide the others)
             res = [{"expect": "execution", "passed": False, "detail": f"{type(e).__name__}: {e}"}]
         for r in res:
             print(f"  {'PASS' if r['passed'] else 'FAIL'} {r['expect']} max_abs {r.get('max_abs', '-')} {r['detail']}")
@@ -1294,12 +1290,13 @@ def main(argv=None):
                 continue
             for msg in msgs:
                 print(f"  {kind.upper()}: {msg}")
-        bad = [k for k in ("race", "oob", "assume", "deadlock") if rep.count(k)]
+        bad = [k for k in FAILING if rep.count(k)]
         if bad or not all(r["passed"] for r in res):
             rc = 1
         out["cases"][n] = {"expects": res, "findings": {k: v for k, v in rep.items.items()}}
     if a.json:
-        json.dump(out, open(a.json, "w"), indent=1, default=str)
+        with open(a.json, "w") as f:
+            json.dump(out, f, indent=1, default=str)
     return rc
 
 
