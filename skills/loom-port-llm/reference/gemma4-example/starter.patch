@@ -2300,7 +2300,7 @@
 +    P = cfg["ple"]; NL = cfg["layers"]; t = 3
 +    ids = np.array([5, cfg["vocab"] - 1, 12345], np.int32)
 +    tabn = "per_layer_token_embd.weight"
-+    sel = deq(tabn)[ids].reshape(t, NL, 256)
++    sel = dequantize(np.asarray(T[tabn].data)[ids], T[tabn].tensor_type).reshape(t, NL, 256)   # the selected rows only: the whole table is 2.3 G floats
 +    pp = rng.standard_normal((t, NL * 256)).astype(np.float32) * 20
 +    pw = deq("per_layer_proj_norm.weight").astype(np.float32)
 +    ps = pp.reshape(t, NL, 256) * P["proj_scale"]

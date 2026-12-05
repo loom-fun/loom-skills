@@ -12,15 +12,15 @@ permissions:
 
 jobs:
   installation-and-resources:
-    # Linux runs the pinned SDK's compile/link tests, ~14 CPU-minutes of tests: four jobs in parallel (the memory-hungry kernel-test
-    # generation alone, three weight-balanced thirds of the rest), each over the runner's cores. Windows has no SDK: one job.
+    # Linux runs the pinned SDK's compile/link tests (~15 CPU-minutes of tests): four weight-balanced parts as parallel jobs, each
+    # over the runner's cores (tests/run_sharded.py). Windows has no SDK: one job.
     strategy:
       matrix:
         include:
-          - {os: ubuntu-latest, part: solo}
-          - {os: ubuntu-latest, part: "0/3"}
-          - {os: ubuntu-latest, part: "1/3"}
-          - {os: ubuntu-latest, part: "2/3"}
+          - {os: ubuntu-latest, part: "0/4"}
+          - {os: ubuntu-latest, part: "1/4"}
+          - {os: ubuntu-latest, part: "2/4"}
+          - {os: ubuntu-latest, part: "3/4"}
           - {os: windows-latest, part: all}
     runs-on: ${{ matrix.os }}
     steps:
