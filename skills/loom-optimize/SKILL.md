@@ -56,7 +56,8 @@ are in the other KB nodes at the most specific level; write what you learn back 
 6. **Perf-only rounds.** End-to-end A/B of base vs variant(s), interleaved ABBA: locally `ab_perf.py` on one loom-serve ("Fast
    iteration"), on DevLab the `iterate` preset. Profile the winner (step 2) before the next design.
 7. **Gates** on every build you intend to keep, numerics-moving variants as soon as they win (decision rules, section 5): `LEVEL=dev
-   gates.sh` locally, the `final` preset on DevLab, against the cached references ("Step 5"). A failure is debugged, not parked.
+   gates.sh` locally or the `final` preset on DevLab, never both on one GPU family (section 7), against the cached references
+   ("Step 5"). A failure is debugged, not parked.
 8. **Record every technique, wins and losses**: `perf.py` with a label (`--reverted` for a discarded build), `bench/decisions.jsonl`
    ("Step 6"); in a campaign, one row per technique in its technique log; facts to the KB node they were measured at (topic
    `kb-authoring`).
