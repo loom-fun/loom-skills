@@ -1168,10 +1168,12 @@ def stream_package(prog_dir, geo, prefill):
         raise SystemExit("gen_ple.stream_package: control.loom declares no execute_6 (the request stage's launch)")
     # @epoch: before the target dispatch (the proposals have written the draft ids), with the gated epoch's shape
     m = re.search(r"func\.def public @epoch\(.*?\n  %target = scf\.if %verify -> \(i64\) \{\n", ctl, re.S)
-    if not m or "  %eff_index = " not in m.group(0):
+    if not m:
         raise SystemExit("gen_ple.stream_package: no @epoch target dispatch")
     at = m.end() - len("  %target = scf.if %verify -> (i64) {\n")
-    ctl = ctl[:at] + pc["control_epoch"] + ctl[at:]
+    # an ungated controller (SPEC_OCC_MIN=0, no context gate) runs the epoch's own shape
+    epoch_read = pc["control_epoch"] if "  %eff_index = " in m.group(0) else pc["control_epoch"].replace("%ple_stages[%eff_index]", "%ple_stages[%shape_index]")
+    ctl = ctl[:at] + epoch_read + ctl[at:]
     # @plain_epoch (draft depth 0): before its one stage
     m = re.search(r"func\.def @plain_epoch\(.*?\n(  %completion = func\.call @execute_6\(%stage, )", ctl, re.S)
     if not m:
