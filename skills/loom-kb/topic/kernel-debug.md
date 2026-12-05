@@ -46,7 +46,7 @@ prover facts are topic `ir-debug`; SDK tool flags in general are topic `sdk`.
   token-indexed buffer (`view<[%tokens]x...>`, zero offset, 2+ dims) with a record size no writer of that buffer uses.
   `--strict` also compares readers of buffers that no kernel in the program writes. Run it on every package build that
   added or changed a kernel.
-- **Barrier-space lint (`BARRIER`, same tool).** `kernel.barrier<workgroup>` orders LDS only: hrx-loom 0.3.0 emits no
+- **Barrier-space lint (`BARRIER`, same tool).** `kernel.barrier<workgroup>` orders LDS only: the pinned SDK (`sdk_pin.py current`) emits no
   store wait before its `s_barrier` and plain loads after it on gfx1151 (WGP mode) and gfx1201 (ROCm/hrx-system#3631),
   so a wave can read a global word another wave stored before the barrier and get the old value. The lint reports every
   kernel that stores to a global buffer (a launch parameter or `buffer.alloca<global>`), crosses a workgroup barrier and
