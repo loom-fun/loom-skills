@@ -130,7 +130,7 @@ class Migration(unittest.TestCase):
                 "ctx_cap": 116736, "r9700_execution": {"context_capacity": 116736, "prefill_capacity": 1024}},
             # added after the snapshot: no fit-table settings; its KB model node (skills/loom-kb/model/Qwen-Qwen4-35B-A3B-loom) gives them
             "Qwen-Qwen4-35B-A3B-loom": {
-                "r9700_execution": {"prefill_capacity": 1024, "context_capacity": 262144, "rows": 2, "draft_depth": 3, "cache_target_bytes": 0}},
+                "r9700_execution": {"prefill_capacity": 1024, "context_capacity": 262144, "rows": 4, "draft_depth": 3, "cache_target_bytes": 0}},
         })
         before = {s: r for s, r in before.items() if r}
         self.assertEqual(got, before)
