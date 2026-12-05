@@ -1080,9 +1080,10 @@ CHOICE("qsa.cache.compact", "bool", False, "QSA_COMPACT_CACHE", kernels=["qsa_in
            "position, 512 bytes per layer). A block's closing raw key goes through the pass's query scratch to qsa_index_pool "
            "and is never stored. The storage program declares the compact planes as their own cache region (page bytes 16 x 260). "
            "Qwen4-35B-A3B: 25600 -> 23080 bytes per position on the target, the drafter's indexer plane 1024 -> 260.")
-CHOICE("qsa.select.split", "bool", False, "QSA_SPLIT_SELECT", kernels=["qsa_select_tiles"], rows=ROWS_PREFILL, devices=["rdna4"],
+CHOICE("qsa.select.split", "bool", False, "QSA_SPLIT_SELECT", kernels=["qsa_select_tiles"], rows=ROWS_PREFILL, devices=["rdna3", "rdna4"],
        from_pr="qsa-compact-split",
-       doc="Tiled QSA selection in two kernels (gfx12 only; the program set must serve rdna4 devices alone): "
+       doc="Tiled QSA selection in two kernels (a program set serving one device family: gfx12 twins qsa_*_rdna4; a gfx11-only set, "
+           "LOOM_RDNA4 off, the gfx11 pair qsa_score_tiles_split / qsa_select_scored_tiles, sized by qsa.select.split_cohort / _shard): "
            "qsa_score_tiles_split_rdna4 scores up to 8 tiles x 16 tokens against their visible pooled keys on a grid of "
            "(tile, 4096-position shard), into the qsa_scores scratch; qsa_select_scored_tiles_rdna4 (one workgroup per token) "
            "finds the TOPB-th score with a radix histogram over the stored scores and writes the selection in ascending block order, "
@@ -1097,6 +1098,29 @@ CHOICE("qsa.decode.gemv_unroll", "int", 1, "QSA_GEMV_U", kernels=["qsa_index_k",
        from_pr="qwen4-strix-gdndec",
        doc="Column chunks per loop trip of qsa_index_k / qsa_index_q's GEMV path (passes of at most 8 rows): every chunk's loads are "
            "issued before its FMAs, the per-lane FMA chain and the reduction unchanged (bit-identical). 1 = one chunk per trip.")
+CHOICE("qsa.select.split_cohort", "int", 0, "QSA_SPLIT_COHORT", kernels=["qsa_select_tiles", "program"], rows=ROWS_PREFILL, devices=["rdna3"],
+       from_pr="qwen4-strix-attn",
+       doc="gfx11 program sets with qsa.select.split (qsa_score_tiles_split / qsa_select_scored_tiles): 16-token tiles per launch pair "
+           "(0: 8; at most 16, the qsa_scores scratch's 256 rows).")
+CHOICE("qsa.select.split_shard", "int", 0, "QSA_SPLIT_SHARD", kernels=["qsa_select_tiles"], rows=ROWS_PREFILL, devices=["rdna3"],
+       from_pr="qwen4-strix-attn",
+       doc="gfx11 program sets with qsa.select.split: positions per qsa_score_tiles_split workgroup (0: 4096; a multiple of 256). "
+           "Smaller shards give the score launch more workgroups at short contexts.")
+CHOICE("qsa.attend.pack", "int", 16, "QSA_ATTEND_PACK", kernels=["qsa_union", "qsa_attend_tiles", "program"], rows=ROWS_PREFILL,
+       devices=["rdna3"], from_pr="qwen4-strix-attn",
+       doc="gfx11 QSA tile attention (gen_qsa.py pack_tiles): tokens per qsa_attend_tiles workgroup. 16: one 16-token tile per "
+           "(KV head, query-head group) over the union of the 16 tokens' selected blocks. 8 / 4 / 2: a PACK-token subtile with all G query "
+           "heads of its KV head packed in the WMMA columns (column c: token c % PACK, head c // PACK of the wave's slot) over the "
+           "union of the PACK tokens' blocks (qsa_union per subtile): adjacent tokens' selections overlap, so the union per token "
+           "shrinks (Gufo measured 846 blocks for 4 tokens vs 2478 for 32 at 16k, 512 per token); K / V staged once per KV head.")
+CHOICE("qsa.attend.kt", "int", 0, "QSA_ATTEND_KT", kernels=["qsa_attend_tiles"], rows=ROWS_PREFILL, devices=["rdna3"],
+       from_pr="qwen4-strix-attn", doc="Keys per key tile of the packed qsa_attend_tiles (qsa.attend.pack < 16; 0: 32). 16: smaller LDS "
+           "(more workgroups per WGP); PACK 4 needs 16 (4-wave workgroups stage 16 keys x 8 segments).")
+CHOICE("qsa.proj.tile64", "bool", False, "QSA_PROJ_TILE64", kernels=["qsa_index_k", "qsa_index_q"], rows=ROWS_PREFILL,
+       devices=["rdna3"], from_pr="qwen4-strix-attn",
+       doc="QSA indexer projections (qsa_index_k / qsa_index_q, prefill path above 8 rows) in 64-token x 64-column tiles: 4 x 4 "
+           "outputs per lane from two 16-byte LDS reads per k instead of 2 x 2 from four 4-byte reads. Every output's F32 FMA chain "
+           "over k keeps its operands and order: bit-identical keys and queries (the selection cannot move). gfx11 program sets only.")
 CHOICE("vision.attn.wmma", "bool", False, "VISION_ATTN_WMMA", **_VK,
        doc="Encoder attention on WMMA (attention_seg_wmma): granite4_vision tiles 3.1 -> 1.2 ms per layer; full-image layers of "
            "the other families (non-windowed).")
