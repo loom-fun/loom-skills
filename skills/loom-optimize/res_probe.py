@@ -2,7 +2,7 @@
 """Resource probe of one served package: the measurements beside tok/s that decide a tie (loom-kb method/decisions.md
 section 3, "What an end-to-end A/B measures").
 
-usage: res_probe.py URL MODEL [--scenarios dec,dec2k,c4] [--tokens 400] [--out res.json] [--power PATH]
+usage: res_probe.py URL MODEL [--scenarios dec,dec2k,c4] [--tokens 400] [--nonce TEXT] [--out res.json] [--power PATH]
   dec    one essay request (short prompt), N tokens
   dec2k  one request after the ~2000-token benchmark document, N tokens
   c4     four concurrent essays, N tokens each
@@ -15,6 +15,8 @@ on a discrete card the board. Without one, energy is null. Idle power is sampled
 Run it once per session of the same interleaved ABBA job as the tok/s rows (one loom-serve per package, or one serving both with
 --model naming each); device ms per step by bucket comes from a HAL profile per side (topic optimize-loop, "Profiling") and DRAM
 bytes per token from the bucket byte model (`loom-roofline` roofline.py --buckets) at the rows and tokens per step printed here.
+Give every session of one A/B the same --nonce: tokens per step and energy per token depend on the generated text, so both sides
+must decode the same prompts (each session's fresh loom-serve has no prefix cache to defeat). Default: the time, a fresh prompt.
 Prints one JSON line per scenario and writes all of them to --out.
 """
 import argparse
@@ -64,10 +66,11 @@ def main():
     ap.add_argument("--scenarios", default="dec,dec2k,c4")
     ap.add_argument("--tokens", type=int, default=400)
     ap.add_argument("--out", default="res.json")
+    ap.add_argument("--nonce", default=None, help="prompt prefix shared by the sessions of one A/B (default: the time)")
     ap.add_argument("--power", default=None, help="power sensor file in microwatts (default: the amdgpu hwmon)")
     a = ap.parse_args()
     th = thinking_extra("off")
-    nonce = str(time.time())
+    nonce = a.nonce or str(time.time())
     sensor = a.power or power_sensor()
     samples, stop = [], threading.Event()
 
