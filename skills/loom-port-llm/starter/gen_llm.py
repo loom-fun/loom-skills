@@ -7971,6 +7971,8 @@ if __name__ == "__main__":
         if PLE_NG:
             import gen_ple
             _pgeo = gen_ple.geometry(CFG, arena_base=GDN["ple_base"])
+            if HCW.geo.get("x16_pad"):   # prefill.hc.rebuild: the f16 residual's padded rows (hc_llm, gen_hc.x16_stride)
+                _pgeo["x16_pad"] = HCW.geo["x16_pad"]
             if PLE_NG.get("stream"):   # the per-epoch request stage the controller runs before the target stage (build.py patches the controller)
                 assert gen_draft.enabled(), "a streamed n-gram embedding table needs the drafted controller (the residual allocation holds the row cache)"
                 program += "\n" + gen_ple.stream_commands(_pgeo)["llm_ple_requests"].replace(" target(@device)", "", 1)   # dual_target.py adds the target
