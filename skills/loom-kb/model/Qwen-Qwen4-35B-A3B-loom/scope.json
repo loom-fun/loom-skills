@@ -15,7 +15,11 @@
    "evidence": "Carried from the hand-built package published as loom-fun-staging/Qwen-Qwen4-35B-A3B-loom (generator dirty_choices draft.propose.head_rows, PROPOSE_HEAD_ROWS=65536 on both GPUs): MTP proposals read a Q4_0 copy of head rows [0, 65536) plus the 276 added-token rows (65812 rows, 76 MB per proposal round instead of the 417 MB Q6_K head); verification keeps the head. That card measured decode 77.0 tok/s (Strix Halo) and 166.25 (R9700) with it. Same value as the bartowski-Qwen3.8-27B-loom sweep's knee region (64k-80k rows)."
   },
   {
-   "when": {},
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
    "set": {
     "draft.propose.head": "q6_k"
    },

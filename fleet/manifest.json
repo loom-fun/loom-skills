@@ -62,6 +62,14 @@
      "size": 36007915136,
      "dump": "Qwen-Qwen4-35B-A3B-loom/gguf/Qwen4-35B-A3B-Q4_K_M.gguf.json.gz"
     },
+    "mtp-Qwen4-35B-A3B-Q4_K_M.gguf": {
+     "origin": "checkpoint",
+     "repo": "loom-fun/Qwen4-35B-A3B-GGUF",
+     "revision": "900d704785a9c33062361bf7d773655f99d30fe6",
+     "path": "mtp-Qwen4-35B-A3B-Q4_K_M.gguf",
+     "size": 1288913120,
+     "dump": "Qwen-Qwen4-35B-A3B-loom/gguf/mtp-Qwen4-35B-A3B-Q4_K_M.gguf.json.gz"
+    },
     "mtp-Qwen4-35B-A3B-Q8_0.gguf": {
      "origin": "checkpoint",
      "repo": "ggml-org/Qwen4-35B-A3B-GGUF",

@@ -90,7 +90,8 @@ def generic(cfg):
       ple_ngram   the n-gram hash embedding module (ple.*: layer, hash constants, heads, head_dim, conv kernel, table format)
       gdn         output_gate "sigmoid" (o = norm(raw) * w * sigmoid(z)); fused attn_qkv_gate / ssm_beta_alpha tensors
       moe         norm_weights True (build_moe_ffn norm_w)
-      mtp         {layers, gguf}: the NextN block's sidecar GGUF (mtp-*.gguf next to the checkpoint), its tensors merged
+      mtp         {layers, gguf}: the NextN block's sidecar GGUF (mtp-*.gguf next to the checkpoint), its tensors merged;
+                  a config may name it (gguf) and a per-device one (gguf_device {device: file}: e.g. the R9700 program set's)
       qsa         the sparse-attention indexer's geometry and mode (sparse: gen_qsa.py)
       mrope       {sections, interleaved}: with image input whose block has M-RoPE (vision.mrope), llama.cpp's IMRoPE of the
                   attention q / k, the indexer query and the pooled indexer keys (rope.dimension_sections; a card's
@@ -138,6 +139,8 @@ def generic(cfg):
         cfg["mrope"] = {"sections": [int(x) for x in meta["rope.dimension_sections"]], "interleaved": True}
     gguf_dir = os.path.dirname(os.path.abspath(cfg["gguf"]))
     mtp = (cfg.get("mtp") or {}).get("gguf")
+    if mtp and not os.path.isabs(mtp) and os.path.exists(os.path.join(gguf_dir, mtp)):   # a sidecar named next to the checkpoint
+        mtp = os.path.join(gguf_dir, mtp)
     if not (mtp and os.path.exists(mtp)):
         found = sorted(glob.glob(os.path.join(gguf_dir, "mtp-*.gguf")))
         mtp = found[0] if len(found) == 1 else None
@@ -146,7 +149,8 @@ def generic(cfg):
         r = gguf.GGUFReader(mtp)
         nextn = int(r.fields[f"{ARCH}.nextn_predict_layers"].contents())
         blocks = int(r.fields[f"{ARCH}.block_count"].contents())
-        cfg["mtp"] = {"layers": list(range(blocks - nextn, blocks)), "gguf": mtp}
+        cfg["mtp"] = {"layers": list(range(blocks - nextn, blocks)), "gguf": mtp,
+                      **({"gguf_device": cfg["mtp"]["gguf_device"]} if (cfg.get("mtp") or {}).get("gguf_device") else {})}
         for t in r.tensors:   # the head's own tensors (token_embd / output: the target's)
             if t.name not in T:
                 T[t.name] = {"type": t.tensor_type.name.lower(), "shape": [int(x) for x in t.shape]}

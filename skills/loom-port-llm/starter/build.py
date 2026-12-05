@@ -1175,6 +1175,15 @@ if OWN_R9700:
         sys.exit("the R9700 program set needs exec.context_capacity and exec.prefill_capacity for radeon-r9700 (a model node, skills/loom-kb/model/<slug>)")
     _sub = os.path.join(gen, "r9700")
     _rcfg = dict(cfg, ple_ngram=dict(cfg["ple_ngram"], stream=True))
+    _dm = ((cfg.get("mtp") or {}).get("gguf_device") or {}).get("radeon-r9700")   # the R9700 set's own MTP sidecar (cfg mtp.gguf_device)
+    if _dm:
+        _dm = _dm if os.path.isabs(_dm) else os.path.join(os.path.dirname(cfg["mtp"]["gguf"]), _dm)   # beside the main sidecar, path form kept
+        assert os.path.exists(_dm), f"mtp.gguf_device radeon-r9700: no {_dm}"
+        _rcfg["mtp"] = dict(cfg["mtp"], gguf=_dm)
+        import gguf as _gguf   # the head's own tensors (their formats) come from that sidecar; the target's stay
+        _rcfg["tensors"] = dict(cfg["tensors"], **{_t.name: {"type": _t.tensor_type.name.lower(), "shape": [int(x) for x in _t.shape]}
+                                                    for _t in _gguf.GGUFReader(_dm).tensors if _t.name.startswith("blk.")
+                                                    and int(_t.name.split(".")[1]) in set(cfg["mtp"]["layers"])})
     if os.environ.get("VISION_R9700_SET", "0").lower() in ("", "0", "false", "no", "off"):   # choice vision.r9700_set: text-only R9700 set
         _rcfg.pop("vision", None)
     _rcfg_path = os.path.join(gen, "config_r9700.json")

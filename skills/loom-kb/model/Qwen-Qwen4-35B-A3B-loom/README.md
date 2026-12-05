@@ -23,5 +23,6 @@ and no automatic caches, a third concurrent request queues and every turn re-pre
 where a near-tie (a batched vs alone or a re-prefilled vs cached path choosing another token) would show. The generic path's attention is QSA sparse (`gen_qsa.py`, cfg qsa.mode, the qwen4exp default).
 
 Strix Halo rules (`devices: ["strix-halo"]`, so `program/r9700/` keeps its kernels): the round-3 set in `arch/llm/moe/qwen4exp`
-(several port sawansri's UD-XL card). The Q8_0 MTP sidecar from the main GGUF's repo serves both program sets; the R9700 final job
-(262056-token request, image, agent gates, kernel tests) passed on it.
+(several port sawansri's UD-XL card). MTP sidecar per program set (llm_config `mtp.gguf_device`): Strix Halo reads the Q8_0
+`mtp-*.gguf` from the main GGUF's repo with native Q6_K proposal rows; the R9700 set keeps the Q4_K_M head, because with the Q8_0 one
+its 32 GB preset served no image input ("image component is unavailable").
