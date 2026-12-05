@@ -1,62 +1,344 @@
 {
- "_comment": "Qwen4-35B-A3B on the R9700 at 262144 context, follow-up of run 47463598210 (func, ktest, vtest, ABBA perf vs the live set, long rows, 4 streams and full gates of the generated package; programs b04f2881): kernel tests with the windowed-histogram and tie cases of the split selection (programs unchanged), a full-context completion at the R9700 preset's context (the first run's fullctx took the default preset's), and full gates of the live hand-made R9700 set (live, 0d30b911) for the agent gates' attribution. Strix Halo is carried over (its program set does not change).",
+ "_comment": "Same-runner A/B of the QSA RoPE constants (host-independent f64 power, one rounding) on the one touched model: programs rebuilt from origin/main (fun) vs the code commit db33f1a116d82a149d6cfdd19246f630ec13a15a (staging); Strix Halo and R9700, 2 replicas each.",
  "memory_bytes": 72000000000,
  "llama_spec": "matched",
- "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
- "kit": null,
- "llamacpp": "b1397",
- "llamacpp_vulkan": "b12973",
  "jobs": [
   {
-   "name": "qwen4-35b-a3b-r9700-256k-ktest",
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
-   "require_preset_r9700": true,
+   "name": "sab-qwen-qwen4-35b-a3b-loom",
+   "runner": "strix",
+   "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom",
+   "memory_bytes": 72000000000,
    "kit": null,
    "llamacpp": "b1397",
-   "llamacpp_vulkan": "b12973",
-   "memory_bytes_r9700": 34000000000,
-   "served_context": 262144,
+   "llamacpp_vulkan": "b12211",
    "variants": [
     {
-     "name": "gen",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74"
-     },
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80"
-     ],
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ]
+     "name": "fun",
+     "build": {},
+     "ref": "08c16a2c8041cd25923f03dd230bdd55ab401727"
     },
     {
-     "name": "live",
-     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@0d30b911492509dbda5bb6534ab5c82f6a3e7096",
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ]
+     "name": "staging",
+     "build": {},
+     "ref": "db33f1a116d82a149d6cfdd19246f630ec13a15a"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "08c16a2c8041cd25923f03dd230bdd55ab401727",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "db33f1a116d82a149d6cfdd19246f630ec13a15a",
+     "execution": {
+      "draft_depth": 0
+     }
     }
    ],
    "steps": [
-    "ktest:gen",
-    "fullctx:gen:262056",
-    "gates:live:full"
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "extend:6:2:0",
+    "textmatch:fun",
+    "textmatch:staging",
+    "func:staging",
+    "ktest:staging",
+    "gates:staging:dev"
+   ]
+  },
+  {
+   "name": "sab-qwen-qwen4-35b-a3b-loom-r2",
+   "runner": "strix",
+   "replica": 2,
+   "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom",
+   "memory_bytes": 72000000000,
+   "kit": null,
+   "llamacpp": "b1397",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "08c16a2c8041cd25923f03dd230bdd55ab401727"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "db33f1a116d82a149d6cfdd19246f630ec13a15a"
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "08c16a2c8041cd25923f03dd230bdd55ab401727",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "db33f1a116d82a149d6cfdd19246f630ec13a15a",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
    ],
-   "runner": "r9700"
+   "steps": [
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "extend:6:2:1",
+    "textmatch:fun",
+    "textmatch:staging",
+    "func:staging",
+    "ktest:staging",
+    "gates:staging:dev"
+   ]
+  },
+  {
+   "llama_kv_rocm": 40960,
+   "name": "rab-qwen-qwen4-35b-a3b-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 66560,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "08c16a2c8041cd25923f03dd230bdd55ab401727",
+     "context": 66560,
+     "cap_pool": 66560,
+     "execution": {
+      "context_capacity": 262144,
+      "prefill_capacity": 1024,
+      "rows": 2,
+      "draft_depth": 3,
+      "cache_target_bytes": 0
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "db33f1a116d82a149d6cfdd19246f630ec13a15a",
+     "context": 66560,
+     "cap_pool": 66560,
+     "execution": {
+      "context_capacity": 262144,
+      "prefill_capacity": 1024,
+      "rows": 2,
+      "draft_depth": 3,
+      "cache_target_bytes": 0
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "08c16a2c8041cd25923f03dd230bdd55ab401727",
+     "context": 66560,
+     "cap_pool": 66560,
+     "execution": {
+      "context_capacity": 262144,
+      "prefill_capacity": 1024,
+      "rows": 2,
+      "draft_depth": 0,
+      "cache_target_bytes": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "db33f1a116d82a149d6cfdd19246f630ec13a15a",
+     "context": 66560,
+     "cap_pool": 66560,
+     "execution": {
+      "context_capacity": 262144,
+      "prefill_capacity": 1024,
+      "rows": 2,
+      "draft_depth": 0,
+      "cache_target_bytes": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "func:staging",
+    "ktest:staging",
+    "gates:staging:dev"
+   ]
+  },
+  {
+   "llama_kv_rocm": 40960,
+   "name": "rab-qwen-qwen4-35b-a3b-loom-r2",
+   "runner": "r9700",
+   "replica": 2,
+   "repeat_rows": 3,
+   "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 66560,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "08c16a2c8041cd25923f03dd230bdd55ab401727",
+     "context": 66560,
+     "cap_pool": 66560,
+     "execution": {
+      "context_capacity": 262144,
+      "prefill_capacity": 1024,
+      "rows": 2,
+      "draft_depth": 3,
+      "cache_target_bytes": 0
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "db33f1a116d82a149d6cfdd19246f630ec13a15a",
+     "context": 66560,
+     "cap_pool": 66560,
+     "execution": {
+      "context_capacity": 262144,
+      "prefill_capacity": 1024,
+      "rows": 2,
+      "draft_depth": 3,
+      "cache_target_bytes": 0
+     }
+    },
+    {
+     "name": "funnd",
+     "build": {},
+     "ref": "08c16a2c8041cd25923f03dd230bdd55ab401727",
+     "context": 66560,
+     "cap_pool": 66560,
+     "execution": {
+      "context_capacity": 262144,
+      "prefill_capacity": 1024,
+      "rows": 2,
+      "draft_depth": 0,
+      "cache_target_bytes": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "db33f1a116d82a149d6cfdd19246f630ec13a15a",
+     "context": 66560,
+     "cap_pool": 66560,
+     "execution": {
+      "context_capacity": 262144,
+      "prefill_capacity": 1024,
+      "rows": 2,
+      "draft_depth": 0,
+      "cache_target_bytes": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "c4:stagingnd",
+    "c4:funnd",
+    "c4:funnd",
+    "c4:stagingnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "func:staging",
+    "ktest:staging",
+    "gates:staging:dev"
+   ]
   }
- ]
+ ],
+ "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom",
+ "kit": null,
+ "llamacpp": "b1397"
 }
