@@ -956,7 +956,7 @@ def k_proj(geo, kind, listed):
         t.append(proj64(geo, kind, N, H, small_rows, gemv()))
     else:
         _proj32(geo, kind, N, NCT, H, t, gemv, token_of, small_rows)
-    t.append("  }\n" + (first_positions(geo) if kind == "k" and geo.MROPE else "") + "  kernel.return\n}\n")
+    t.append("  }\n" + (first_positions(geo, 64 if PROJ64 else 32) if kind == "k" and geo.MROPE else "") + "  kernel.return\n}\n")
     out = "\n".join(t)
     if kind == "k":
         out = out.replace("  %info_view = buffer.view", f"""  %context = index.assume %context_arg [range(%context_arg, 16, {MAX_CTX})] : index
@@ -1019,15 +1019,24 @@ FP_COMPACT = """      %fp_slot = func.call @qsa_physical_slot(%origins, %fp_row,
 """
 
 
-def first_positions(geo):
+def first_positions(geo, tw=32):
     """M-RoPE, end of qsa_index_k: the (t, h, w) of every live token that opens a block (position % KP == 0) as three i32 at the
     start of its own row's pooled slot (a block's pooled key lives in its last member's row: the first member's slot is free),
-    where qsa_index_pool reads them when the block closes (in this pass or a later one). Lanes 0..31 of the x = 0 workgroups:
-    token 32 y + lane (both GEMV and tiled grids have them)."""
-    return f"""  %fp_wg0 = index.cmp eq, %ct_id, %c0 : index
+    where qsa_index_pool reads them when the block closes (in this pass or a later one). Lanes 0..TW-1 of the x = 0 workgroups:
+    token TW y + lane (TW: the tiled path's tokens per workgroup row, 64 with qsa.proj.tile64; the GEMV grid's one row of
+    workgroups covers its at most GT tokens either way)."""
+    if tw == 32:
+        head = """  %fp_wg0 = index.cmp eq, %ct_id, %c0 : index
   %fp_lane = index.cmp ult, %lane, %c32 : index
   %fp_tv = index.madd %tt_id, %c32, %lane : index
-  %fp_tin = index.cmp ult, %fp_tv, %tokens : index
+"""
+    else:
+        head = f"""  %fp_wg0 = index.cmp eq, %ct_id, %c0 : index
+  %fp_ctw = index.constant {tw} : index
+  %fp_lane = index.cmp ult, %lane, %fp_ctw : index
+  %fp_tv = index.madd %tt_id, %fp_ctw, %lane : index
+"""
+    return head + f"""  %fp_tin = index.cmp ult, %fp_tv, %tokens : index
   %fp_a = scalar.andi %fp_wg0, %fp_lane : i1
   %fp_in = scalar.andi %fp_a, %fp_tin : i1
   scf.if %fp_in {{
