@@ -88,6 +88,13 @@ GEMV_U = int(os.environ.get("QSA_GEMV_U", "1") or 1)
 SPLIT_COHORT11 = int(os.environ.get("QSA_SPLIT_COHORT", "0") or 0) or SPLIT_COHORT
 SPLIT_SHARD11 = SPLIT_SHARD
 assert 16 * SPLIT_COHORT11 <= 256, SPLIT_COHORT11
+# choice qsa.sync.global_barrier: qsa_topk and qsa_union pass data between their waves through global memory (topk's scratch
+# score row, union's zeroed mask row + atomics), but kernel.barrier<workgroup> orders LDS only: its barrier waits for no global
+# store and the loads after it are not coherence-scoped (gfx11 and gfx12), so a wave's zero store can land after another wave's
+# atomic OR (run-to-run different tile unions in long prefill). On: their barriers are kernel.barrier<global>
+GLOBAL_BARRIER = _on(os.environ.get("QSA_GLOBAL_BARRIER", "0"))
+_gb = (lambda t: t.replace("kernel.barrier<workgroup> scope(workgroup)", "kernel.barrier<global> scope(workgroup)")) if GLOBAL_BARRIER \
+    else (lambda t: t)
 
 
 def _split11():
@@ -2874,12 +2881,12 @@ def kernels(geo, tests=False, archs=("rdna3", "rdna4")):
              kv_offset_func(geo), run_func(), k_plan(geo), k_proj(geo, "k", True), k_pool(geo), k_score_chunk(geo),
              *[flash_tiles(geo, a) for a in archs]]
     for listed in ([True, False] if tests else [True]):
-        parts += [k_proj(geo, "q", listed), k_qprep(geo, listed), k_topk(geo, listed),
+        parts += [k_proj(geo, "q", listed), k_qprep(geo, listed), _gb(k_topk(geo, listed)),
                   *[k_select_tiles(geo, a, listed) for a in archs],
                   *([k_select_tiles(geo, "rdna4", True, split=True), select_scored(geo)] if SPLIT and listed and "rdna4" in archs else []),
                   *([k_select_tiles(geo, "rdna3", True, split=True), select_scored(geo, "rdna3")]
                     if SPLIT and listed and tuple(archs) == ("rdna3",) else []),
-                  k_union(geo, listed),
+                  _gb(k_union(geo, listed)),
                   k_attend(geo, True, listed), k_attend(geo, False, listed), k_combine(geo, listed)]
     return "\n".join(parts)
 

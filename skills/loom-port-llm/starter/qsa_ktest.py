@@ -293,9 +293,86 @@ def kernel_cases(cfg, cases, out, ks="", lib=None):
         cases = cases + split_case(cfg, out, ks, lib, "")
     if "%c32 = index.constant 64 : index" in (ktest_variants.kernel_text(lib, "qsa_index_k") or ""):   # qsa.proj.tile64
         cases = cases + proj_case(cfg, out, ks, lib)
+    if "kernel.barrier<global>" in (ktest_variants.kernel_text(lib, "qsa_union") or ""):   # qsa.sync.global_barrier
+        cases = cases + union_sync_case(cfg, out, ks, lib)
     if "%sub_count" in (ktest_variants.kernel_text(lib, "qsa_attend_tiles") or ""):   # choice qsa.attend.pack < 16
         cases = cases + pack_case(cfg, out, ks, lib)
     return cases
+
+
+def union_sync_case(cfg, out, ks, lib):
+    """qsa_union_sync (choice qsa.sync.global_barrier): the package's qsa_union over 4 tiles of 2 rows (context 8192; one
+    persistent workgroup per tile) against the numpy union: per tile the
+    ascending blocks its 16 tokens select or end inside (tail), with the token masks, [U, 0, (block, mask) x U]. Its mask row
+    is zeroed by plain stores and ORed by atomics in global memory, so the interpreter's race check (rung 2: barrier<workgroup>
+    orders LDS only) is the test. QSA_KTEST_NEG=1 adds _negcontrol: the same kernel with kernel.barrier<workgroup> (the default
+    build), which must FAIL there (a race on the scratch row); on the GPU it may pass (the race is timing-dependent). Off by
+    default so a plain test run passes."""
+    geo = gen_qsa.Geo(cfg)
+    ku = ktest_variants.listed_copy(lib, "qsa_union")
+    if not ku or gen_qsa.PACK != 16:
+        return []
+    KP, TOPB = geo.KP, geo.TOPB
+    rng = np.random.default_rng(21)
+    ctx = 8192
+    tiles = [(0, 5000), (0, 6001), (1, 7000), (1, 8100)]
+    t = 16 * len(tiles)
+    info = np.array([[r, p + i, 0, 0] for r, p in tiles for i in range(16)], np.int32)
+    tl = np.zeros(t, np.int32)
+    tl[0] = len(tiles)
+    tl[1:len(tiles) + 1] = 16 * np.arange(len(tiles))
+    counts = np.array([t, 0, 0, len(tiles)], np.int32)
+    sel = np.zeros((t, TOPB), np.int32)
+    for s_, (_, p) in enumerate(tiles):   # tokens 0-7 of a tile share one selection (colliding atomics), 8-15 their own
+        shared = np.sort(rng.choice((p + 1) // KP, TOPB, replace=False))
+        for i in range(16):
+            sel[16 * s_ + i] = shared if i < 8 else np.sort(rng.choice((p + i + 1) // KP, TOPB, replace=False))
+    US = gen_qsa.ustride(geo)
+    nb_max = ctx // KP + 1
+    exp = np.zeros((t // 16, US), np.int32)
+    for s_, (_, p0) in enumerate(tiles):
+        masks = {}
+        for i in range(16):
+            for b in sel[16 * s_ + i]:
+                masks[int(b)] = masks.get(int(b), 0) | (1 << i)
+            if (p0 + i + 1) % KP:
+                tb = (p0 + i + 1) // KP
+                masks[tb] = masks.get(tb, 0) | (1 << i)
+        nbu = min((p0 + 16) // KP + 1, nb_max)
+        bl = sorted(b for b in masks if b < nbu)
+        exp[s_, 0] = len(bl)
+        for u, b in enumerate(bl):
+            exp[s_, 2 + 2 * u], exp[s_, 3 + 2 * u] = b, np.int32(np.uint32(masks[b]))
+    sv = lambda n, a: np.save(os.path.join(out, "us_" + n + ks + ".npy"), a)
+    for n, a in [("info", info), ("tiles", tl), ("counts", counts), ("sel", sel), ("exp", exp.reshape(-1))]:
+        sv(n, a)
+    f = lambda n: f'path("us_{n}{ks}.npy")'
+    nsc = gen_qsa.GSEL * nb_max
+    nul = exp.size
+    ty = (f"index, index, tensor<4xi32>, tensor<{t}xi32>, tensor<{t}x4xi32>, tensor<{t}x{TOPB}xi32>, tensor<{nsc}xi32>, "
+          f"tensor<{nul}xi32>")
+    neg = ku.replace("kernel.barrier<global> scope(workgroup)", "kernel.barrier<workgroup> scope(workgroup)")
+    neg = neg.replace('export("kt_qsa_union") @kt_qsa_union(', 'export("kt_qsa_union_wg") @kt_qsa_union_wg(', 1)
+    negc = os.environ.get("QSA_KTEST_NEG") == "1"
+    cases = []
+    for nm, k in (("qsa_union_sync", "kt_qsa_union"), ("qsa_union_sync_negcontrol", "kt_qsa_union_wg"))[:2 if negc else 1]:
+        cases.append(f"""check.case public @{nm} {{
+  %t = check.literal value({t}) : index
+  %nt = check.literal value({len(tiles)}) : index
+  %ctx = check.literal value({ctx}) : index
+  %counts = check.file.read.npy {f("counts")} : tensor<4xi32>
+  %tiles = check.file.read.npy {f("tiles")} : tensor<{t}xi32>
+  %info = check.file.read.npy {f("info")} : tensor<{t}x4xi32>
+  %sel = check.file.read.npy {f("sel")} : tensor<{t}x{TOPB}xi32>
+  %scores = check.generate.fill value(-1) : tensor<{nsc}xi32>
+  %ul = check.generate.fill value(0) : tensor<{nul}xi32>
+  %exp = check.file.read.npy {f("exp")} : tensor<{nul}xi32>
+  kernel.launch @{k}[%nt](%t, %ctx, %counts, %tiles, %info, %sel, %scores, %ul) : [index]({ty})
+  check.expect.equal actual(%ul) expected(%exp) : tensor<{nul}xi32>
+  check.return
+}}
+""")
+    return [ku] + ([neg] if negc else []) + cases
 
 
 def _ref16(geo):
