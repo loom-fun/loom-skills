@@ -8058,6 +8058,14 @@ if __name__ == "__main__":
             text = text[:_first] + "".join(gen_gdn_ab.kernel(H, GDN["HV"], _f) + "\n" for _f in sorted(gen_gdn_ab.USED)) + text[_first:]
         print("alpha/beta wmma layers:", _nab)
     if GDN:
+        import gen_gdn_abx
+        if gen_gdn_abx.on():   # choice prefill.gdn.ab_shared (gen_gdn_abx.py)
+            text, _nabx = gen_gdn_abx.fuse(text)
+            if _nabx:
+                _first = text.index("command.def ")
+                _first = text.rfind("\n", 0, _first) + 1
+                text = text[:_first] + gen_gdn_abx.kernel(H, GDN["HV"]) + "\n" + text[_first:]
+            print("gdn alpha/beta shared-weight layers:", _nabx)
         import gen_gdn_cq
         if gen_gdn_cq.on():   # choice prefill.gdn.conv_qkn (gen_gdn_cq.py)
             text, _ncq = gen_gdn_cq.fuse(text)

@@ -674,6 +674,10 @@ CHOICE("prefill.gdn.qkvz_split", "bool", False, "QKVZ_SPLIT", from_pr="qwen4-35b
        rows=ROWS_PREFILL, doc="qwen4exp (one attn_qkv_gate projection): whole 256-row epochs store the projection's q/k/v columns and gate "
        "columns into their own buffers from the m256 GEMM (gen_llm.qkvz_split); g_split_qkv_gate only in the other epochs. Same values.")
 
+CHOICE("prefill.gdn.ab_shared", "bool", False, "GDN_AB_SHARED", from_pr="qwen4-strix-gdnpf", kernels=["g_gdn_ab_f32", "g_mv_f32_*_t4"],
+       rows=ROWS_PREFILL, doc="GEMM epochs with f32 alpha / beta weights: both projections as one launch (gen_gdn_abx.py), 16 tokens per "
+       "workgroup with each weight row staged once in LDS for four 64-lane groups (g_mv_f32_t4's per-output arithmetic), instead of two "
+       "g_mv_f32_k<H>_t4 launches that re-read their weight rows from L2 per 4 tokens. Bit-identical.")
 CHOICE("prefill.gdn.conv_qkn", "bool", False, "GDN_CONV_QKN", from_pr="qwen4-strix-epi", kernels=["g_gdn_conv_qkn", "g_gdn_conv", "g_gdn_qk_norm*"],
        rows=ROWS_PREFILL, doc="GEMM epochs: the GDN causal conv + SiLU and the q / k inverse L2 norms as one token-tiled launch (gen_gdn_cq.py): "
        "one wave per 128-channel head and prefill.gdn.conv_qkn_u tokens, each input row loaded once, instead of g_gdn_conv (one "

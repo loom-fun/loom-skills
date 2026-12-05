@@ -4874,6 +4874,41 @@ if True:   # coverage: a case for every kernel the package launches
   check.return
 }}
 """)
+    if 'export("g_gdn_ab_f32")' in (_pkg_llm_text() or ""):
+        # g_gdn_ab_f32 (gen_gdn_abx, GDN_AB_SHARED): alpha + beta in one launch, weight rows shared through LDS; exact A/B against the two
+        # g_mv_f32_k<H>_t4 launches it replaces, real layer weights, a partial last 16-token group (123 rows) and a second shape (300 rows)
+        from gen_gdn import gdn_geometry as _gg
+        _HV = _gg(cfg)["HV"]; _li = cfg["recurrent_layers"][0]
+        def _abx_raw(n):
+            if f"blk.{_li}.ssm_{n}.weight" in T:
+                return raw(f"blk.{_li}.ssm_{n}.weight")
+            _ba = (np.asarray(T[f"blk.{_li}.ssm_beta_alpha.weight"].data).view(np.uint16).astype(np.uint32) << 16).view(np.float32).reshape(2 * _HV, H)
+            return np.ascontiguousarray(_ba[_HV:] if n == "alpha" else _ba[:_HV]).view(np.int8).reshape(-1)
+        _xr3 = np.random.default_rng(41)
+        save("gabx_wa", _abx_raw("alpha")); save("gabx_wb", _abx_raw("beta"))
+        _wt = f"tensor<{_abx_raw('alpha').size}xi8>"
+        for _R in (123, 300):
+            save(f"gabx_h{_R}", (_xr3.standard_normal((_R, H)) * np.exp(_xr3.uniform(-2, 2, (_R, 1)))).astype(np.float32))
+            _YT = f"tensor<{_R}x{_HV}xf32>"
+            cases.append(f"""check.case public @gdn_ab_shared_{_R} {{
+  %t = check.literal value({_R}) : index
+  %n = check.literal value({_HV}) : index
+  %zero_i32 = check.literal value(0) : i32
+  %h = check.file.read.npy path("gabx_h{_R}{KS}.npy") : tensor<{_R}x{H}xf32>
+  %wa = check.file.read.npy path("gabx_wa{KS}.npy") : {_wt}
+  %wb = check.file.read.npy path("gabx_wb{KS}.npy") : {_wt}
+  %ao = check.generate.fill value(7.0) : {_YT}
+  %bo = check.generate.fill value(7.0) : {_YT}
+  %an = check.generate.fill value(7.0) : {_YT}
+  %bn = check.generate.fill value(7.0) : {_YT}
+  kernel.launch @g_mv_f32_k{H}_t4[%n, %t](%n, %t, %zero_i32, %h, %wa, %ao) : [index, index](index, index, i32, tensor<{_R}x{H}xf32>, {_wt}, {_YT})
+  kernel.launch @g_mv_f32_k{H}_t4[%n, %t](%n, %t, %zero_i32, %h, %wb, %bo) : [index, index](index, index, i32, tensor<{_R}x{H}xf32>, {_wt}, {_YT})
+  kernel.launch @g_gdn_ab_f32[%t](%t, %h, %wa, %wb, %an, %bn) : [index](index, tensor<{_R}x{H}xf32>, {_wt}, {_wt}, {_YT}, {_YT})
+  check.expect.approximate actual(%an) expected(%ao) atol(0.0) rtol(0.0) nan(different) : {_YT}, {_YT}
+  check.expect.approximate actual(%bn) expected(%bo) atol(0.0) rtol(0.0) nan(different) : {_YT}, {_YT}
+  check.return
+}}
+""")
     if "g_gdn_norm_gate_rs" in _todo or "g_gdn_norm_gate_rs_lv" in _todo:
         # g_gdn_norm_gate_rs (gen_llm GDN_NORM_RS): g_gdn_norm_gate + g_row_scale_f16_live: f16 row + scale of the gated RMSNorm output;
         # a padding row (info word 2 = 0) gets scale 0 and a zero f16 row
