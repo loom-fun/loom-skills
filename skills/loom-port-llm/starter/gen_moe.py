@@ -775,7 +775,10 @@ def expert_mv_dd(fmt, K, N, E, KU, R, mode, fused=False, iq=None):
     early = mode in os.environ.get("MOE_DD_EARLY", "").split(",")   # weight loads before the dedup scan (overlap its latency)
     # MOE_DD_HALF (down with 16 groups, K = 512): both half-waves work, each on half of the R rows (lane % 16 = group), reduced
     # by xor 1/2/4/8 shuffles: the order of the full-wave reduction over 16 live lanes, so the same values
-    half = mode == "dn" and groups == 16 and R % 2 == 0 and os.environ.get("MOE_DD_HALF", "0") not in ("", "0")
+    # MOE_DD_HALF=1: every such down kernel; else a comma list of formats (q6_k)
+    hv = os.environ.get("MOE_DD_HALF", "0").strip().lower()
+    half = (mode == "dn" and groups == 16 and R % 2 == 0 and hv not in ("", "0")
+            and (hv == "1" or fmt in {x.strip() for x in hv.split(",")}))
     RH = R // 2 if half else R
     g_def = ("""  %c16h = index.constant 16 : index
   %g_c = index.rem %workitem, %c16h : index
