@@ -181,9 +181,12 @@ def gemv_case(cfg, out, ks):
 """
 
 
-def _split(geo, out, ks, name, ctx, pool, maps, arena_plane, tiles, compact, sfx="_rdna4"):
+def _split(geo, out, ks, name, ctx, pool, maps, arena_plane, tiles, compact, sfx="_rdna4", fill=0, grid_ctx=None):
     """One split-selection case: MAPS (a page map per row), ARENA_PLANE (the random F16 indexer plane), TILES [(row, first position,
-    zero queries)]. The split pair in cohorts of SPLIT_COHORT tiles as index_launches emits them vs kt_qsa_select_tiles_rdna4."""
+    zero queries)]. The split pair in cohorts of SPLIT_COHORT tiles as index_launches emits them vs kt_qsa_select_tiles_rdna4.
+    FILL: the score scratch's initial i32 (the program reuses qsa_scores unzeroed: a nonzero fill makes a score the pair
+    reads but never wrote visible). GRID_CTX: the context the score launch sizes its shard grid with (a negative control
+    passes less than CTX: the shards past it are never scored)."""
     KP, TOPB, NQ = geo.KP, geo.TOPB, geo.IH * geo.ID
     rng = np.random.default_rng(13)
     nrow, ntile = len(maps), len(tiles)
@@ -218,7 +221,7 @@ def _split(geo, out, ks, name, ctx, pool, maps, arena_plane, tiles, compact, sfx
         n = min(coh, ntile - b)
         launches.append(f"""  %b{b} = check.literal value({b}) : index
   %n{b} = check.literal value({n}) : index
-  kernel.launch @qsa_score_tiles_split{sfx}[%n{b}, %ctx](%t, %ctx, %pool, %iplane, %ihalf, %counts, %tiles, %q, %info, %orig, %arena, %scores, %b{b}, %n{b}) : [index, index](index, index, index, index, index, {common}, tensor<{rows}xi32>, index, index)
+  kernel.launch @qsa_score_tiles_split{sfx}[%n{b}, %gctx](%t, %ctx, %pool, %iplane, %ihalf, %counts, %tiles, %q, %info, %orig, %arena, %scores, %b{b}, %n{b}) : [index, index](index, index, index, index, index, {common}, tensor<{rows}xi32>, index, index)
   kernel.launch @qsa_select_scored_tiles{sfx}[%n{b}](%t, %ctx, %counts, %tiles, %info, %scores, %sel_split, %b{b}) : [index](index, index, tensor<4xi32>, tensor<{t}xi32>, tensor<{t}x4xi32>, tensor<{rows}xi32>, tensor<{t}x{TOPB}xi32>, index)
 """)
     f = lambda n: f'path("{name}_{n}{ks}.npy")'
@@ -226,6 +229,7 @@ def _split(geo, out, ks, name, ctx, pool, maps, arena_plane, tiles, compact, sfx
   %t = check.literal value({t}) : index
   %nt = check.literal value({ntile}) : index
   %ctx = check.literal value({ctx}) : index
+  %gctx = check.literal value({grid_ctx or ctx}) : index
   %pool = check.literal value({pool}) : index
   %iplane = check.literal value({iplane}) : index
   %ihalf = check.literal value(0) : index
@@ -235,7 +239,7 @@ def _split(geo, out, ks, name, ctx, pool, maps, arena_plane, tiles, compact, sfx
   %info = check.file.read.npy {f("info")} : tensor<{t}x4xi32>
   %orig = check.file.read.npy {f("orig")} : tensor<{orig.size}xi32>
   %arena = check.file.read.npy {f("arena")} : tensor<{arena.size}xf16>
-  %scores = check.generate.fill value(0) : tensor<{rows}xi32>
+  %scores = check.generate.fill value({fill}) : tensor<{rows}xi32>
   %sel = check.generate.fill value(-1) : tensor<{t}x{TOPB}xi32>
   %sel_split = check.generate.fill value(-1) : tensor<{t}x{TOPB}xi32>
   kernel.launch @kt_qsa_select_tiles{sfx}[%nt](%t, %ctx, %pool, %iplane, %ihalf, %counts, %tiles, %q, %info, %orig, %arena, %sel) : [index](index, index, index, index, index, {common}, tensor<{t}x{TOPB}xi32>)
@@ -277,7 +281,37 @@ def split_case(cfg, out, ks, lib, sfx="_rdna4"):
     row2 = hot + rng.permutation(npage - hot)[i % (npage - hot)]
     cases.append(_split(geo, out, ks, "qsa_select_split_long" + ("" if sfx else "_g11"), ctx, pool, [m.astype(np.int32) for m in (row0, row1, row2)],
                         keys.reshape(-1), [(0, 20000, False), (1, 24000, False), (2, 28000, False), (2, 28016, True)], compact, sfx))
+    cases += split_edge_cases(geo, out, ks, compact, plane, sfx)
     return cases
+
+
+def split_edge_cases(geo, out, ks, compact, plane, sfx):
+    """qsa_select_split_edges: a serving-shaped pass at a context that is no multiple of 256 or of any score shard (15376:
+    the last shard partial), 21 tiles (two full cohorts and a partial one at cohort 8) in two rows, starting at the dense
+    boundary (NSEL), exactly at 1024- and 4096-position shard edges, 16 positions past them and at the context's end. Row 0:
+    random pages, each pair of pages around a 1024-position edge the same physical page (equal scores across the shard
+    edge). Row 1: 37 distinct pages repeated (every score value tied many times over, ties at the TOPB-th score). One tile
+    of zero queries. The score scratch starts as 0x7f7fffff (above every real score): a score the select reads but no
+    shard wrote is selected. _negcontrol: the same pass with the score grid sized for 256 positions (only shard 0 scored)
+    must FAIL."""
+    rng = np.random.default_rng(15)
+    ctx = pool = 15376
+    npage = pool // 16
+    keys = rng.standard_normal((npage, 16 * plane // 2)).astype(np.float16)
+    row0 = rng.permutation(npage)
+    for e in range(64, npage, 64):            # page e - 1 (positions up to the edge) and page e (from it): one physical page
+        row0[e] = row0[e - 1]
+    row1 = rng.integers(0, 37, npage)
+    maps = [m.astype(np.int32) for m in (row0, row1)]
+    pos = [geo.NSEL, 3072 - 16, 4096 - 16, 4096, 5120 - 16, 6144, 8192 - 16, 8192, 9000, 12288 - 16, 12288,
+           ctx - 16 - 1024, ctx - 32, ctx - 16]
+    tiles = [(0, p, False) for p in pos] + [(1, p, False) for p in (geo.NSEL + 1, 4096 - 16, 7000, 8192, 11111, ctx - 16)]
+    tiles.append((1, ctx - 48, True))
+    assert len(tiles) == 21 and all(geo.NSEL <= p and p + 16 <= ctx for _, p, _ in tiles)
+    nm = "qsa_select_split_edges" + ("" if sfx else "_g11")
+    arena = keys.reshape(-1)
+    return [_split(geo, out, ks, nm, ctx, pool, maps, arena, tiles, compact, sfx, fill=0x7F7FFFFF),
+            _split(geo, out, ks, nm + "_negcontrol", ctx, pool, maps, arena, tiles, compact, sfx, fill=0x7F7FFFFF, grid_ctx=256)]
 
 
 def kernel_cases(cfg, cases, out, ks="", lib=None):
