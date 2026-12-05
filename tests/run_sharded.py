@@ -43,7 +43,7 @@ def ids(suite):
 def worker(path):
     names = Path(path).read_text().split()
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
-    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    result = unittest.TextTestRunner(verbosity=2, durations=12).run(suite)
     print(f"sharded worker: {suite.countTestCases()} of {len(names)} cases loaded")   # a class whose setUpClass skips runs fewer than it holds, so "Ran N" is no count
     return 0 if result.wasSuccessful() and suite.countTestCases() == len(names) else 1
 
