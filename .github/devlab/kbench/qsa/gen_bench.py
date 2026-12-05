@@ -313,7 +313,7 @@ def qsa_pass(c, p, t, counts, twin, q=None, gate=None, info=None):
                                                     f"{p}info", "orig", "arena", f"{p}gate", f"{p}o"])
     if counts[3]:
         c.lit(f"{p}sliding", 0, "i32")
-        c.fill(f"{p}ulist", 0, tt((t // 16, US), "i32"))
+        c.fill(f"{p}ulist", 0, tt((t // gq.PACK, US), "i32"))
         c.launch("qsa_union_kt", f"{p}n3", [T, "ctx", f"{p}counts", f"{p}tiles", f"{p}info", f"{p}sel", "scores", f"{p}ulist"])
         c.launch(twin[1], T, [T, "layer", f"{p}sliding", "ctx", "pool", f"{p}q", f"{p}gate", f"{p}info", f"{p}tiles", f"{p}ulist",
                            "orig", "arena", f"{p}o"])
