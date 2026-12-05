@@ -339,13 +339,15 @@ CHOICE("decode.gdn.norm_q8", "bool", False, "GDN_NORM_Q8", enc=("1", None), kern
        rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-decprod",
        doc="Matvec epochs (decode, verify): the gated-norm kernel writes ssm_out's int8 activations itself (gen_gdn.norm_gate_q8, "
            "g_quant_q8's per-group ops on the same values, bit-identical) and the g_quant_q8 launch of o goes away (one launch per "
-           "gated delta-net layer and step).")
+           "gated delta-net layer and step). gfx1151 (HAL profile, drafted decode): the norm goes 2.3 -> 4.2 us per launch, more than "
+           "the ~1.4 us g_quant_q8 it removes; end to end a tie, kept opt-in.")
 CHOICE("decode.act_q8.epilogue", "bool", False, "ACT_Q8_EPI", enc=("1", None), kernels=["g_moe_gu_*_qe", "g_qe_zero", "g_quant_q8", "program"],
        rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-decprod",
        doc="Matvec epochs: the routed-expert gate/up int8 kernels write the down projection's int8 activations themselves "
            "(q8_epi.py): the workgroup that finishes a 32-output group last (a device-scope counter per row and group, zeroed once "
            "per command program by g_qe_zero) quantizes it with g_quant_q8's ops, bit-identical; the g_quant_q8 launch of %act goes "
-           "away (one per MoE layer and step).")
+           "away (one per MoE layer and step). gfx1151 (HAL profile, drafted decode): the gate/up kernel stays at 120.7 us, 40 launches "
+           "per verify step go (~50 us/step); end to end a tie (decode, decode_2k, decode_32k, c4 within noise), kept opt-in.")
 CHOICE("decode.act_q8.epilogue_shexp", "bool", False, "ACT_Q8_EPI_SHEXP", enc=("1", None), kernels=["g_mv_*_swiglu*_qe", "g_quant_q8", "program"],
        rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-decprod",
        doc="With decode.act_q8.epilogue: the shared-expert swiglu matvecs write %f16q the same way (the g_quant_q8 of %f goes away). "
