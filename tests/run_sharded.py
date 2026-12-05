@@ -4,7 +4,7 @@ usage: python tests/run_sharded.py [-j N]
 
 Discovers every test, packs the test ids into N shards (longest first onto the lightest shard; SLOW lists the few tests that
 take seconds, every other test counts as FAST), runs each shard (this script with --worker FILE, the ids one per line, so Windows' command-line limit does not matter) in its own process, prints each
-shard's output when it ends, and fails when any shard fails or when the shards did not run exactly the tests discovered.
+shard's output when it ends, and fails when any shard fails or when the shards did not load exactly the tests discovered.
 Same tests and the same pass condition as the serial command, in about the time of its longest test plus 1/N of the rest.
 """
 import argparse
@@ -39,8 +39,10 @@ def ids(suite):
 
 def worker(path):
     names = Path(path).read_text().split()
-    result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(names))
-    return 0 if result.wasSuccessful() else 1
+    suite = unittest.defaultTestLoader.loadTestsFromNames(names)
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    print(f"sharded worker: {suite.countTestCases()} of {len(names)} cases loaded")   # a class whose setUpClass skips runs fewer than it holds, so "Ran N" is no count
+    return 0 if result.wasSuccessful() and suite.countTestCases() == len(names) else 1
 
 
 def main():
@@ -79,11 +81,10 @@ def main():
         for code, out in ex.map(run, shards):
             print(out, end="")
             rc |= code
-            m = re.findall(r"^Ran (\d+) tests?", out, re.M)
-            ran += sum(map(int, m))
-    print(f"\nsharded: {ran} of {len(found)} discovered tests ran in {n} processes ({len(skipped_modules)} modules skip themselves); {'FAILED' if rc else 'OK'}")
+            ran += sum(int(x) for x in re.findall(r"^sharded worker: (\d+) of \d+ cases loaded", out, re.M))
+    print(f"\nsharded: {ran} of {len(found)} discovered tests loaded and run in {n} processes ({len(skipped_modules)} modules skip themselves); {'FAILED' if rc else 'OK'}")
     if ran != len(found):
-        print("the shards did not run exactly the discovered tests")
+        print("the shards did not load exactly the discovered tests")
         rc = 1
     return rc
 
