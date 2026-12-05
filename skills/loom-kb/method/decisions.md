@@ -97,6 +97,7 @@ Both are fixed by building the roof from the data flow and revising it with what
 | Which tool answers the question | The cheapest one that can: a CPU, symbolic or IR check (shapes, strides, the program ABI, a numpy reference, the compiler's report), then a kernel or unit test at the failing or target shape, then a profile, then a single-kernel bench, then a local end-to-end run, then a DevLab job (one batched end-to-end job per round). Escalate a rung only when the one below cannot answer; unit and kernel tests run before integration tests and gates. A question a profile answers is never settled by trial-and-error rebuilds. |
 | Where the time goes | The HAL per-dispatch profile, one session per scenario (topic `optimize-loop`, "Profiling"). It must be whole: no `dropped_records`, every launch in a family. Doubling or skipping a kernel is a cross-check only ("Ablation: known distortions"). |
 | What to judge | The bucket (the sum of its families) against its own budget (floor / 0.9, section 1 "Targets"), not single kernels and not the leader. Rank buckets by milliseconds over budget, not percent. |
+| What an end-to-end A/B measures | The row's tok/s and, from the same interleaved ABBA sessions, the resources the change can free: device-busy ms per step (HAL profile) in total and per bucket, tokens per step, DRAM bytes per committed token (the bucket byte model at the measured rows and tokens per step), and energy per token (package power integrated over the decode window / tokens). A resource counts as freed when the variant's mean is outside the base sessions' own spread in that job. |
 | A kernel A/B | Correctness with `ab_kernel.py` (negative control, serving-shaped cases), timing interleaved with the old kernel. A kernel that does not beat its noise in isolation does not go end to end. |
 | An end-to-end A/B | Base and variant interleaved ABBA in one job on one runner (or one local loom-serve), base pinned to a sha. Iteration rounds are perf-only (DevLab `iterate` preset, local `ab_perf.py`) and never run a reference engine. |
 | Is it a win, a tie or a loss? | Each row against its own band (methodology rule 13; `methodology.json` rows); no geomean, a gain never pays for a loss. Near a reject threshold the job extends to 6+6 sessions; do not add rounds beyond that to break a tie. Sessions per metric: methodology rule 5. |
@@ -108,7 +109,8 @@ Both are fixed by building the roof from the data flow and revising it with what
 | Situation | Do |
 |---|---|
 | Wins its target row, no other row below its band | Keep it (a numerics-moving change once its gates pass, section 5) and re-profile so the next design starts from the new budget. |
-| Ties every row | Not the default; the switch stays selectable, the result is recorded, move on. |
+| Ties every row and frees a resource (section 3) | A stack candidate: the switch stays selectable with its freed amount recorded (ms per step and which bucket, bytes or J per token). Re-A/B it whenever another lever lands in a bucket that competes for that resource (DRAM bandwidth, device time, power); it becomes the default once a row wins by its band. |
+| Ties every row and frees nothing | Not the default; the switch stays selectable, the result is recorded, move on. |
 | Loses its row or costs another beyond its band | The default stays the old path; record the numbers and what bound the loser (ablate it), and design the next variant from that. A lost design is not a stop reason. |
 | Wins in isolation, ties end to end | Re-price: the share was smaller than assumed. Not a stop reason by itself. |
 | Greedy text moved | Not a reject reason. Gate it now (section 5); the gates decide. |
@@ -138,12 +140,13 @@ A lever (one way to shrink an over-budget bucket) is finished only with one of t
 |---|---|
 | At the roof | the bucket within its budget (section 1 "Targets"): its floor / its measured time >= 0.9. An issue- or power-bound remainder of a compute bucket counts only once zero-operand / no-op ablations size it and 3+ restructurings moved < 3 %; it then enters the floor as an irreducible cost (a wall) |
 | Ceiling below 1 % | the family's profiled share x the most any design could remove < 1 % of the row, priced by every cost a fused or persistent design removes (section 2), not by launch gaps alone |
-| Diminishing returns | after 2+ structurally different designs, the last three each a tie by the row's band end to end, or < 3 % on the lever's kernels in isolation |
+| Diminishing returns | after 2+ structurally different designs, the last three each a tie by the row's band end to end that frees no resource (section 3), or < 3 % on the lever's kernels in isolation |
 | Leader's net is zero | the source measured ~0 for the technique on comparable hardware, and your A/B confirms |
 | Correctness | root-caused: the debugging shows the failure is inherent to the design (section 5); a failure that is not root-caused is an open bug, not a stop reason |
 | Costs another row more | measured: context, memory, another prompt class, or the 4-stream row |
 
-Not stop reasons: matching or beating a leader; the first design lost; a kernel win that ties end to end; diminishing returns judged per kernel instead of per
+Not stop reasons: matching or beating a leader; the first design lost; a kernel win that ties end to end; an end-to-end tie that frees
+DRAM bytes, device time or energy per token (a stack candidate, section 4); diminishing returns judged per kernel instead of per
 bucket; implementation effort or complexity; a correctness failure or garbage output; greedy text that moved; a busy device; a
 `REVIEW` verdict.
 
@@ -190,7 +193,7 @@ bucket; implementation effort or complexity; a correctness failure or garbage ou
 ## 9 Record, report, publish
 
 - **Record every technique tried, win or loss**: `perf.py` with a label (`--reverted` for a discarded build), `bench/decisions.jsonl`
-  with the rejected options and their numbers; in a campaign, one row of the technique log. Facts go to the KB node they were
+  with the rejected options and their numbers; in a campaign, one row of the technique log with its resource columns (section 3). Facts go to the KB node they were
   measured at (topic `kb-authoring`): the lesson and its evidence, not the diary.
 - **Report per row**: Loom, the leader (source, date, workload), the baseline engine measured in the same job, the roof and target (with
   each revision and its reason), % of the roof, met or not, and the stop reason when not, with the gate summary; numbers from one machine, one checkpoint and the same

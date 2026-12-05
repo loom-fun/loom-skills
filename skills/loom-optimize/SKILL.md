@@ -68,13 +68,17 @@ are in the other KB nodes at the most specific level; write what you learn back 
    change. Correctness: `ab_kernel.py` with serving-shaped cases ("Step 4"). Timing: the kernel alone, interleaved with the old one
    (`devlab-kbench`, or a local GPU the user assigned: decision rules, section 7).
 6. **Perf-only rounds.** End-to-end A/B of base vs variant(s), interleaved ABBA: on DevLab the `iterate` preset, or `ab_perf.py` on one
-   loom-serve on a local GPU the user assigned ("Fast iteration"). Profile the winner (step 2) before the next design.
+   loom-serve on a local GPU the user assigned ("Fast iteration"). Beside tok/s, the same sessions measure the resources the change
+   can free (decision rules, section 3 "What an end-to-end A/B measures"): `res_probe.py` per session for tokens and rows per step
+   and energy per token, a HAL profile per side for device ms per step by bucket, and the bucket byte model at those rows and tokens
+   per step for DRAM bytes per token. Profile the winner (step 2) before the next design.
 7. **Gates** on every build you intend to keep, numerics-moving variants as soon as they win (decision rules, section 5): `LEVEL=dev
    gates.sh` locally for a build that stays a loop check, the `final` preset on DevLab for a build headed to a card (its gate
    evidence comes from DevLab); never both on one GPU type (section 7). Against the cached references ("Step 5"). A failure is
    debugged, not parked (method and tools, cheapest rung first: topic `kernel-debug`).
 8. **Record every technique, wins and losses**: `perf.py` with a label (`--reverted` for a discarded build), `bench/decisions.jsonl`
-   ("Step 6"); in a campaign, one row per technique in its technique log; facts to the KB node they were measured at (topic
+   ("Step 6"); in a campaign, one row per technique in its technique log, with the resource columns beside the rows (device ms
+   per step, DRAM bytes per token, J per token, tokens per step: base -> variant); facts to the KB node they were measured at (topic
    `kb-authoring`).
 
 Repeat from step 2, revising the targets at the events section 1 names, until section 6 ends the row, then the lane. Report as section 9 says.
