@@ -76,6 +76,19 @@ def main():
         return p.returncode, p.stdout + p.stderr
 
     sys.stdout.reconfigure(errors="replace")
+    if os.name == "posix":   # DEBUG: who signals the parent
+        import signal, threading
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+        def watch():
+            info = signal.sigwaitinfo({signal.SIGTERM})
+            cmd = ""
+            try:
+                cmd = open(f"/proc/{info.si_pid}/cmdline").read().replace("\0", " ")
+            except OSError:
+                pass
+            print(f"DEBUG parent got SIGTERM from pid {info.si_pid} uid {info.si_uid} cmd {cmd!r}", flush=True)
+            os._exit(143)
+        threading.Thread(target=watch, daemon=True).start()
     ran, rc = 0, 1 if bad else 0
     with ThreadPoolExecutor(n) as ex:
         for code, out in ex.map(run, shards):
