@@ -14,15 +14,16 @@ Not seen: views taken inside func.def helpers, and buffers reached through an al
 buffer passed as the argument); a clean lint is not a proof for those.
 
 Second rule (BARRIER): a kernel that stores to a global buffer (a launch parameter or buffer.alloca<global>), then crosses
-a kernel.barrier<workgroup>, then reads the same buffer at an address another lane may have written. hrx-loom lowers
-kernel.barrier<workgroup> as an LDS barrier: no wait for the stores before it and no cache bypass for the loads after it
-(gfx1151 in WGP mode, gfx1201), so the reader can see the old value. The fix is kernel.barrier<global>, or a release
-buffer.fence before the barrier and an acquire fence after it. An access counts as the same lane's own data (not reported)
-when the load uses the same view and the same index expression as the store and that expression depends on the
-workitem id. Atomics count as both store and load. Loop bodies are walked twice (a store late in one iteration, a load
-early in the next); func.call bodies are followed. Uniform addresses (lane 0 publishes, all lanes read) are reported:
-that is the pattern. An index the lint cannot prove lane-owned is reported; settle it with loom_interp.py, whose race
-model treats kernel.barrier<workgroup> as ordering LDS only.
+a kernel.barrier<workgroup>, then reads the same buffer at an address another lane may have written. Which memory each
+barrier orders: loom-kb topic sdk, "barrier memory spaces". Ordered (not reported): a kernel.barrier<global> between
+them, or a release buffer.fence before some workgroup barrier and an acquire fence after it; a workgroup of at most one
+subgroup (constant workgroup_size <= 32: lanes of one wave); a write and a read that are both atomics; a load through
+the same view with the same index expression as the store when one index is an affine function of the workitem id
+(a + k * id; not a division, remainder, min / max or a lane id within a subgroup). Loop bodies are walked twice (a store
+late in one iteration, a load early in the next); func.call bodies are always followed (barriers and fences in helpers
+count). Uniform addresses (lane 0 publishes, all lanes read) are reported: that is the pattern. Lanes of one subgroup in
+a larger workgroup cannot be told apart statically and are reported; settle such a finding with loom_interp.py, which
+models the same barrier semantics and subgroups.
 
 usage: python view_lint.py PROGRAM.loom [--strict] [--all] [--no-barrier]   (exit 1 on a finding)
 """
@@ -159,7 +160,7 @@ def _canon(v, defs, depth=0):
         return _canon(rest.split()[0].rstrip(","), defs, depth + 1)
     if name == "index.constant":
         return ("c", rest.split(":")[0].strip())
-    if name in ("kernel.workitem.id", "kernel.subgroup.id", "kernel.subgroup.lane_id", "kernel.lane.id"):
+    if name == "kernel.workitem.id":
         return ("tid", name, attr)
     if name.startswith("index.") and name != "index.cast":
         ops = re.findall(r"%[\w.$-]+", rest.split(":")[0].split("[")[0])
@@ -169,6 +170,43 @@ def _canon(v, defs, depth=0):
 
 def _has_tid(c):
     return isinstance(c, tuple) and (c[0] == "tid" or any(_has_tid(x) for x in c[1:] if isinstance(x, tuple)))
+
+
+def _affine_tid(c):
+    """c is a + k * workitem id (k a nonzero constant, a free of the id): one lane per address. Divisions, remainders,
+    min / max and lane ids within a subgroup map several lanes to one address and do not count."""
+    if c[0] == "tid":
+        return True
+    name, ops = c[0], [x for x in c[2:]] if len(c) > 2 else []
+    if name in ("index.add", "index.sub") and len(ops) == 2:
+        a, b = ops
+        return (_affine_tid(a) and not _has_tid(b)) or (_affine_tid(b) and not _has_tid(a))
+    if name in ("index.mul", "index.scale") and len(ops) == 2:
+        a, b = ops
+        return ((_affine_tid(a) and b[0] == "c" and b[1] != "0") or (_affine_tid(b) and a[0] == "c" and a[1] != "0"))
+    if name == "index.madd" and len(ops) == 3:
+        return _affine_tid(("index.mul", "", ops[0], ops[1])) and not _has_tid(ops[2])
+    return False
+
+
+SUBGROUP = 32
+
+
+def _wg_lanes(k):
+    """Constant lanes per workgroup from kernel.launch.config (a large number when not constant)."""
+    consts, n = {}, None
+    for o in LI.walk(k.regions[0] if k.regions else []):
+        if o.name == "index.constant" and o.res:
+            m = re.match(r"(\d+)\s*:", o.rest.strip())
+            if m:
+                consts[o.res[0]] = int(m.group(1))
+        if o.name == "kernel.launch.config":
+            m = re.search(r"workgroup_size\(([^)]*)\)", o.rest)
+            if m:
+                n = 1
+                for d in LI.split_top(m.group(1)):
+                    n *= consts.get(d.strip(), 1 << 20)
+    return n if n is not None else 1 << 20
 
 
 def barrier_lint(text):
@@ -183,7 +221,9 @@ def barrier_lint(text):
         params = [p.split(":") for p in LI.split_top(re.match(r"\}\s*launch\((.*)\)\s*\{", k.headers[1]).group(1))]
         defs, views = {}, {}
         root = {p[0].strip(): p[0].strip() for p in params if len(p) > 1 and p[1].strip() == "buffer"}
-        ev = []   # (kind, buf, view, idx canon, op family, line)
+        ev = []   # (kind, buf, view, idx canon, op family, line, atomic)
+        if _wg_lanes(k) <= SUBGROUP:
+            continue
 
         def walk(ops, root, depth):
             for o in ops:
@@ -197,10 +237,10 @@ def barrier_lint(text):
                         root[o.res[0]] = root[m.group(1)]
                         views[o.res[0]] = (root[m.group(1)], o.rest)
                 elif o.name == "kernel.barrier" and "scope(subgroup)" not in o.rest:
-                    ev.append(("B", o.attr, None, None, None, o.line))
+                    ev.append(("B", o.attr, None, None, None, o.line, False))
                 elif o.name == "buffer.fence":
                     m = re.search(r"ordering\((\w+)\)", o.rest)
-                    ev.append(("F", m.group(1) if m else "", None, None, None, o.line))
+                    ev.append(("F", m.group(1) if m else "", None, None, None, o.line, False))
                 elif _GACCESS.match(o.name):
                     m = None
                     for m in re.finditer(r"(%[\w.$-]+)\[([^\]]*)\]", o.rest):
@@ -213,12 +253,13 @@ def barrier_lint(text):
                         idx = tuple(_canon(x, defs) for x in LI.split_top(m.group(2)))
                         fam = "frag" if "fragment" in o.name else "plain"
                         st = "store" in o.name or "scatter" in o.name
-                        at = "atomic" in o.name and not o.name.endswith("atomic.load")
+                        atom = "atomic" in o.name
+                        at = atom and not o.name.endswith("atomic.load")
                         key = (views[vw][1] if vw in views else vw)
                         if st or at:
-                            ev.append(("W", root[vw], key, idx, fam, o.line))
+                            ev.append(("W", root[vw], key, idx, fam, o.line, atom))
                         if not st:
-                            ev.append(("R", root[vw], key, idx, fam, o.line))
+                            ev.append(("R", root[vw], key, idx, fam, o.line, atom))
                 elif o.name == "func.call" and depth < 4:
                     m = re.match(r"@([\w.$-]+)\((.*?)\)", o.rest)
                     if m and m.group(1) in funcs:
@@ -226,7 +267,7 @@ def barrier_lint(text):
                         fm = re.search(r"\((.*?)\)", f.headers[0]) if f.headers else None
                         fps = [p.split(":")[0].strip() for p in LI.split_top(fm.group(1))] if fm else []
                         sub = {fp: root[a.strip()] for fp, a in zip(fps, LI.split_top(m.group(2))) if a.strip() in root}
-                        if sub and f.regions:
+                        if f.regions:   # always: a helper with no buffer argument can still hold a barrier or fence
                             walk(f.regions[0], sub, depth + 1)
                     continue
                 loop = o.name in ("scf.for", "scf.while")
@@ -236,22 +277,25 @@ def barrier_lint(text):
                         walk(r, root, depth)
         walk(k.regions[1], dict(root), 0)
         found = {}
-        for i, (kind, buf, view, idx, fam, line) in enumerate(ev):
+        for i, (kind, buf, view, idx, fam, line, atom) in enumerate(ev):
             if kind != "W":
                 continue
-            wg_bar = rel = None
+            wg_bar, rel_seen, rel_bar = None, False, False
             for j in range(i + 1, len(ev)):
-                kj, bj, vj, ij, fj, lj = ev[j]
+                kj, bj, vj, ij, fj, lj, aj = ev[j]
                 if kj == "B":
                     if bj == "global":
                         break
-                    if wg_bar is None:
-                        wg_bar, rel = lj, any(e[0] == "F" and e[1] in _FENCE_REL for e in ev[i + 1:j])
+                    wg_bar = wg_bar or lj
+                    rel_bar = rel_bar or rel_seen   # this barrier has a release fence after the store before it
                     continue
-                if kj == "F" and wg_bar is not None and rel and bj in _FENCE_ACQ:
-                    break
-                if kj == "R" and bj == buf and wg_bar is not None:
-                    own = (vj, ij, fj) == (view, idx, fam) and any(_has_tid(c) for c in idx)
+                if kj == "F":
+                    if bj in _FENCE_ACQ and rel_bar:
+                        break
+                    rel_seen = rel_seen or bj in _FENCE_REL
+                    continue
+                if kj == "R" and bj == buf and wg_bar is not None and not (atom and aj):
+                    own = (vj, ij, fj) == (view, idx, fam) and any(_affine_tid(c) for c in idx)
                     if not own:
                         found.setdefault((buf,), (line, wg_bar, lj))
                         break

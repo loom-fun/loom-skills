@@ -43,10 +43,6 @@ QW = int(os.environ.get("MLA_XQ", "4"))
 # MLA_XQ_REV=1: the quad list in reverse (latest positions first): g_mla_xflash's longest workgroups are dispatched first,
 # so the launch does not end on a few long causal rows (longest-first scheduling)
 REV = os.environ.get("MLA_XQ_REV", "0") == "1"
-# MLA_XLIST_GBAR=1 (choice mla.prefill.xlist_global_barrier): lane 0 of g_mla_xlist writes xq / xcnt in global memory and every
-# lane reads them after the barrier that follows; kernel.barrier<workgroup> orders LDS only (no store wait before it, plain
-# loads after it), so that barrier is kernel.barrier<global>
-GBAR = os.environ.get("MLA_XLIST_GBAR", "0") == "1"
 REV_TEXT = """    %rv_h = index.div %f_nq, %c2 : index
     %rv_l = index.sub %f_nq, %c1 : index
     scf.for %rv = [%c0 to %rv_h step %c1] {
@@ -258,7 +254,7 @@ kernel.def export("g_mla_xlist") @g_mla_xlist(%tokens: index) {{
 {REV_TEXT}  }}
   // xskip[b] = 1 when tokens 64b .. 64b + 63 all lie in expanded tiles or are padding (not live): the absorbed k_b / v_b
   // GEMMs skip that block
-  kernel.barrier<{"global" if GBAR else "workgroup"}> scope(workgroup) ordering(acq_rel)
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
   %m_bytes = index.constant 32768 : offset
   %m_tile = buffer.alloca<workgroup> align(16) %m_bytes : buffer
   %m_view = buffer.view %m_tile[%zero] : buffer -> view<8192xi32>
