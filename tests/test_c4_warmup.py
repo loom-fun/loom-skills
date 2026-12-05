@@ -54,7 +54,7 @@ class WarmupTests(unittest.TestCase):
         srv = Server(delays)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
-            r = subprocess.run([sys.executable, str(SCRIPT), f"http://127.0.0.1:{srv.server_address[1]}", "4", *args],
+            r = subprocess.run([sys.executable, str(SCRIPT), f"http://127.0.0.1:{srv.server_address[1]}", "4", "--warmup-tol", "0.5", *args],   # the server sleeps in real time: scheduler jitter must not decide whether two passes "agree"; the slow and fast passes differ 10x, far outside this
                                capture_output=True, text=True, timeout=120, cwd=SCRIPT.parent)
         finally:
             srv.shutdown()

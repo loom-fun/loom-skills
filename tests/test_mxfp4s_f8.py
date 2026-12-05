@@ -1,7 +1,6 @@
 """MXFP4 prefill GEMMs on fp8 WMMA (gen_mxfp4s: gemm_mxfp4s_f8_m256, f8_producer, fuse_mxfp4s_f8; choice prefill.gemm.mxfp4s_f8)."""
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,9 +22,9 @@ FP4 = np.array([0, .5, 1, 1.5, 2, 3, 4, 6], np.float64) if np is not None else N
 
 
 def loom_compile():
-    for c in (os.environ.get("LOOM_COMPILE"), shutil.which("loom-compile"), str(Path.home() / "loom/.venv/bin/loom-compile"), "/home/jfowers/lt/loom010/.venv/bin/loom-compile"):
-        if c and os.path.exists(c):
-            return c
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import loom_sdk
+    return loom_sdk.tool("loom-compile")
 
 
 def e5m2(b):
@@ -79,7 +78,7 @@ class KernelTests(unittest.TestCase):
         finally:
             os.environ.clear(); os.environ.update(old)
 
-    @unittest.skipUnless(loom_compile(), "loom-compile not available")
+    @unittest.skipUnless(loom_compile(), "loom-compile of the pinned hrx-loom not found (tests/loom_sdk.py)")
     def test_gemm_kernels_compile_for_gfx1201_without_spills(self):
         for mode, order in (("store", "pairs"), ("swiglu", "pairs"), ("store", "split16"), ("swiglu", "split16")):
             with tempfile.TemporaryDirectory() as d:
@@ -93,7 +92,7 @@ class KernelTests(unittest.TestCase):
                 self.assertGreaterEqual(i, 0)
                 self.assertEqual(blob[i + len(b".private_segment_fixed_size")], 0, "the kernel spills to scratch")
 
-    @unittest.skipUnless(loom_compile(), "loom-compile not available")
+    @unittest.skipUnless(loom_compile(), "loom-compile of the pinned hrx-loom not found (tests/loom_sdk.py)")
     def test_sweep_options_compile_for_gfx1201_without_spills(self):
         """the tile shape / pipelining / grid / prefetch / output / pitch options of the generator (device/rdna4/prefill.md: all measured, none a win)"""
         for mode, kw in (("store", dict(bm=128, tn=256)), ("store", dict(bm=256, tn=256)), ("swiglu", dict(bm=256, tn=128)), ("store", dict(swp=True)),
@@ -108,7 +107,7 @@ class KernelTests(unittest.TestCase):
                 i = blob.find(b".private_segment_fixed_size")
                 self.assertEqual(blob[i + len(b".private_segment_fixed_size")], 0, f"{mode} {kw} spills to scratch")
 
-    @unittest.skipUnless(loom_compile(), "loom-compile not available")
+    @unittest.skipUnless(loom_compile(), "loom-compile of the pinned hrx-loom not found (tests/loom_sdk.py)")
     def test_kernel_designs_compile_for_gfx1201_without_spills(self):
         """every design of choice prefill.gemm.mxfp4s_f8_kernel (gen_mxfp4s.F8_KERNELS), both modes and both nibble orders, compiles without scratch"""
         for name, kws in R.F8_KERNELS.items():
@@ -122,9 +121,8 @@ class KernelTests(unittest.TestCase):
                         self.assertEqual(r.returncode, 0, (name, mode, r.stderr[:1500]))
                         blob = out.read_bytes()
                         i = blob.find(b".private_segment_fixed_size")
-                        # hrx-loom 0.2.0's compiler spills 4 bytes of scratch in the opt-in `lvs` store design (v0.1.0's did not); every other design is spill-free
-                        want = 4 if (name, mode) == ("lvs", "store") else 0
-                        self.assertEqual(blob[i + len(b".private_segment_fixed_size")], want, f"{name} {mode} scratch bytes")
+                        # spill-free for every design on the pinned hrx-loom (0.2.0's compiler spilled 4 bytes in the opt-in `lvs` store design)
+                        self.assertEqual(blob[i + len(b".private_segment_fixed_size")], 0, f"{name} {mode} scratch bytes")
 
     def test_kernel_design_choice(self):
         """GEMM_MXFP4S_F8_KERNEL selects the generator kwargs; unset = v1 = the #879 kernel; lv keeps the 128 WMMA per step and loads 16 bytes per lane"""
@@ -176,7 +174,7 @@ kernel.def target(@rdna4) export("t_icodes") @t_icodes() {
 }
 """
 
-    @unittest.skipUnless(loom_compile(), "loom-compile not available")
+    @unittest.skipUnless(loom_compile(), "loom-compile of the pinned hrx-loom not found (tests/loom_sdk.py)")
     def test_icodes_compile_for_gfx1201(self):
         for order in ("pairs", "split16"):
             with tempfile.TemporaryDirectory() as d:
@@ -215,7 +213,7 @@ class ProducerTests(unittest.TestCase):
                     continue
                 self.assertIn(line, t, line)
 
-    @unittest.skipUnless(loom_compile(), "loom-compile not available")
+    @unittest.skipUnless(loom_compile(), "loom-compile of the pinned hrx-loom not found (tests/loom_sdk.py)")
     def test_twins_compile_for_gfx1201(self):
         for name in ("g_row_scale_f16_live_lv", "g_post_add_norm_rs_live_lv"):
             with tempfile.TemporaryDirectory() as d:

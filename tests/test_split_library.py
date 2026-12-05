@@ -1,7 +1,6 @@
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -38,6 +37,12 @@ def deep_lib(kernels=4, values=20000):
                  for j in range(kernels))
     return (dual_target.HEADER + "func.def inline @h() -> (index) {\n  func.return\n}\n" + ks
             + "command.def public target(@device) @p() launch(%x: buffer) {\n  kernel.launch @e0[%c](%x) : [index](buffer)\n}\n")
+
+
+def loom_link():
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import loom_sdk
+    return loom_sdk.tool("loom-link")
 
 
 class SplitTests(unittest.TestCase):
@@ -103,9 +108,9 @@ class SplitTests(unittest.TestCase):
             self.assertEqual(list(groups), ["llm_kernels_1.loom"])
             self.assertIn(f"kernel.launch @{K}[", groups["llm_kernels_1.loom"])
 
-    @unittest.skipUnless(os.environ.get("LOOM_LINK") or shutil.which("loom-link"), "loom-link not found (set LOOM_LINK)")
+    @unittest.skipUnless(loom_link(), "loom-link of the pinned hrx-loom not found (tests/loom_sdk.py)")
     def test_links_through_the_decl(self):
-        link = os.environ.get("LOOM_LINK") or shutil.which("loom-link")
+        link = loom_link()
         with tempfile.TemporaryDirectory() as d, env(LOOM_LIBRARY_SPLIT="always"):
             os.makedirs(os.path.join(d, "program"))
             Path(d, "program/llm.loom").write_text(LIB)
