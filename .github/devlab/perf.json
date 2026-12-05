@@ -1,100 +1,58 @@
 {
- "_comment": "Final validation of the Strix Halo optimization stack (qwen4-strix-opt bd097333) as the staging package loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@1dfaea5a (Q8_0 MTP sidecar): Strix Halo full gates, ktest, func, native-context request, 4 streams, ABBA vs the live card; R9700 at the card's own chat-r9700 preset (262144, elastic): ktest, 262056-token request, func (chat, tools, image), full gates (agent incl.), ABBA decode vs the live card",
- "memory_bytes": 83000000000,
- "llama_spec": "matched",
- "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@1dfaea5a3431dde4826283528d6014c80837e01d",
- "kit": null,
- "llamacpp": "b1397",
- "jobs": [
-  {
-   "name": "fin-strix-qwen4",
-   "runner": "strix",
-   "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@1dfaea5a3431dde4826283528d6014c80837e01d",
-   "memory_bytes": 83000000000,
-   "kit": null,
-   "llamacpp": "b1397",
-   "llamacpp_vulkan": "b12211",
-   "variants": [
-    {
-     "name": "staging"
-    },
-    {
-     "name": "fun",
-     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom"
-    }
-   ],
-   "steps": [
-    "perf:fun:1",
-    "perf:staging:1",
-    "perf:staging:1",
-    "perf:fun:1",
-    "perf:staging:1",
-    "perf:fun:1",
-    "perf:fun:1",
-    "perf:staging:1",
-    "perf:fun:1:long",
-    "perf:staging:1:long",
-    "perf:staging:1:long",
-    "perf:fun:1:long",
-    "c4:fun",
-    "c4:staging",
-    "c4:staging",
-    "c4:fun",
-    "func:staging",
-    "ktest:staging",
-    "fullctx:staging",
-    "textmatch:staging",
-    "gates:staging:full",
-    "profile:staging"
-   ]
-  },
-  {
-   "llama_kv_rocm": 40960,
-   "name": "fin-r9700-qwen4",
-   "runner": "r9700",
-   "repeat_rows": 3,
-   "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@1dfaea5a3431dde4826283528d6014c80837e01d",
-   "require_preset_r9700": true,
-   "memory_bytes_r9700": 34000000000,
-   "served_context": 262144,
-   "kit": null,
-   "llamacpp": "b1397",
-   "llamacpp_vulkan": "b12211",
-   "variants": [
-    {
-     "name": "staging",
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ]
-    },
-    {
-     "name": "fun",
-     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom",
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ],
-     "require_preset_r9700": true
-    }
-   ],
-   "steps": [
-    "ktest:staging",
-    "fullctx:staging:262056",
-    "func:staging",
-    "perf:fun:1",
-    "perf:staging:1",
-    "perf:staging:1",
-    "perf:fun:1",
-    "perf:staging:1:long",
-    "perf:fun:1:long",
-    "perf:fun:1:long",
-    "perf:staging:1:long",
-    "textmatch:staging",
-    "gates:staging:full"
-   ]
-  }
- ]
+    "_comment": "R9700 section of the final validation on the staging package with the per-device MTP sidecar (R9700 set keeps the Q4_K_M head): ktest, 262056-token request, func (chat, tools, image), full gates (agent incl.), ABBA decode vs the live card",
+    "memory_bytes": 83000000000,
+    "llama_spec": "matched",
+    "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@8d1b3fe732b747f6e67a184c15acfd36f2b034b6",
+    "kit": null,
+    "llamacpp": "b1397",
+    "jobs": [
+        {
+            "llama_kv_rocm": 40960,
+            "name": "fin2-r9700-qwen4",
+            "runner": "r9700",
+            "repeat_rows": 3,
+            "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@8d1b3fe732b747f6e67a184c15acfd36f2b034b6",
+            "require_preset_r9700": true,
+            "memory_bytes_r9700": 33800000000,
+            "served_context": 262144,
+            "kit": null,
+            "llamacpp": "b1397",
+            "llamacpp_vulkan": "b12211",
+            "variants": [
+                {
+                    "name": "staging",
+                    "serve_args": [
+                        "--pool_backing=elastic",
+                        "--state_slab_bytes=8mib",
+                        "--weight_slab_bytes=64mib"
+                    ]
+                },
+                {
+                    "name": "fun",
+                    "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom",
+                    "serve_args": [
+                        "--pool_backing=elastic",
+                        "--state_slab_bytes=8mib",
+                        "--weight_slab_bytes=64mib"
+                    ],
+                    "require_preset_r9700": true
+                }
+            ],
+            "steps": [
+                "ktest:staging",
+                "fullctx:staging:262056",
+                "func:staging",
+                "perf:fun:1",
+                "perf:staging:1",
+                "perf:staging:1",
+                "perf:fun:1",
+                "perf:staging:1:long",
+                "perf:fun:1:long",
+                "perf:fun:1:long",
+                "perf:staging:1:long",
+                "textmatch:staging",
+                "gates:staging:full"
+            ]
+        }
+    ]
 }
