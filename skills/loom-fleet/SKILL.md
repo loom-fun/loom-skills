@@ -54,5 +54,5 @@ For any campaign startup, delegation, or resume, follow the exact model-family m
 
 ## Mandate
 
-Declare the scope first, work only inside it, opt in by scope, run `fleet/scope_lint.py` before a PR, stop on
-out-of-mandate needs: `loom-kb/SKILL.md` ("Mandate rules"). Never loosen a gate to pass a model; a card shows the failure.
+The mandate rules and every other decision rule (gates, keep/revert, stop reasons, escalation, publishing) are `loom-kb` node
+`method/decisions.md`; `kb.py route` prints it first.

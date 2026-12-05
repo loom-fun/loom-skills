@@ -94,13 +94,10 @@ local HTML copy may update freely. Each publish carries counts, the log, an ETA 
   `DIR/waitmail.sh <name> DIR` and read its output when it exits; read your own inbox between steps and obey `HALT`.
 - **Agents never message each other directly and never use remote-session or messaging tools**: they raise a permission prompt on the
   owner's phone for trivial coordination. Mailbox files only; only the PM talks to the owner.
-- Anything only the owner can decide or do (spending, scope, external commitments, an action outside the brief): one line in
-  `inbox/pm.md`. Technical details are decided by the agent that has the context; ask only when blocked.
-- Do not retry a denied action: log it and move on (repeated denials pause the whole session). Read files outside the worktree
-  with the shell. Briefs forbid likely-denied actions up front.
-- Under a stated goal, never pause for a go-ahead, never end a turn with "should I proceed?". Answer a question briefly (a question
-  is not a request: start no new work because someone asked "why") and keep going. Bring the owner finished results or decisions only
-  they can make; keep replies short, the answer first.
+- What an agent decides itself and what goes to the owner: decision rules (`loom-kb` `method/decisions.md`, section 8). Owner-only
+  items are one line in `inbox/pm.md`; only the PM talks to the owner, in short replies, the answer first.
+- Repeated denials pause the whole session: briefs forbid likely-denied actions up front; read files outside the worktree with
+  the shell.
 
 ## Branches, worktrees, PRs, review
 
@@ -130,9 +127,8 @@ For devices whose only measurement backend is leased XSJ hardware, run `kb.py ro
 
 ## DevLab
 
-- **For devices with DevLab runners, all GPU work runs on DevLab Dispatch (GitHub Actions self-hosted runners), including every performance number. Never the local
-  GPU** (it is scarce, sequential and shared). Where it must be decided locally, keep the local GPU busy only with agent-in-the-loop
-  work, never idle waiting on DevLab; local and DevLab work are decoupled.
+- **Where GPU work runs**: decision rules, section 7 (devices with DevLab runners: DevLab Dispatch, GitHub Actions self-hosted runners;
+  the local GPU is scarce, sequential and shared; local and DevLab work are decoupled).
 - Runner labels: Strix Halo `[strix-halo, devlab-dispatch, Linux, self-hosted]` (always include `Linux`); Radeon R9700
   `[self-hosted, devlab-dispatch, radeon-r9700]` (31 GB host RAM, no HIP headers). The runner count of a device is
   `runner.concurrent_runners` in its `device.json` (the R9700: 8, measured 2026-11-16 over 156 jobs: 5.6 busy on average, queue median
@@ -158,9 +154,9 @@ For devices whose only measurement backend is leased XSJ hardware, run `kb.py ro
   - **Iterate on perf only.** An optimization round runs the `iterate` preset (`ab_jobs.py` / `device_jobs.py --preset iterate`,
     `.github/scripts/job_presets.py`): build + ktest + perf + c4 (+ the A/B text match), no gates, and `smoke:V` (one served chat request:
     the model loads and answers) instead of func. About 15 minutes instead of 95.
-  - **Gates once, on the winner.** Only the change that is going to merge gets the `final` preset: func + ktest + `gates:V:dev` once on the
-    new variant, no perf (the iterations measured it) and the unchanged base variant is not built or gated (a base that already passed is
-    never gated again). Hand-written experiment files follow the same two shapes. `full` (the generators' default; `regen.py` always uses it,
+  - **Gates on the builds to keep** (which ones, and what to do on a failure: decision rules, section 5). The `final` preset: func +
+    ktest + `gates:V:dev` on the new variant, no perf (the iterations measured it); the unchanged base is not built or gated (its
+    stored pass stands), except in a debug job for the one gate that failed when no stored base result on the same references exists. Hand-written experiment files follow the same two shapes. `full` (the generators' default; `regen.py` always uses it,
     a card needs every step) stays for card regeneration.
   - **Reference engines are invariant inputs: cached, not loaded** (methodology rule 16; the vLLM baseline rows are measured at campaign
     start and in the final card job only, iteration rounds never run vLLM or llama.cpp). A package's gates restore the references recorded
@@ -190,7 +186,7 @@ that has one) -> `submit` (experiment branch + `perf.json` + PR + label by REST;
 loop -> `collect` (fresh dir per job, `strix_ab_compare.py`, ratchet verdict) -> `rerun` + `submit` (ONE confirming `-r2` job for a model whose
 verdict needs it) -> `ingest` (card from the job; Strix keeps the published table plus the re-measure line) -> `publish --dry-run` / `publish`
 (card-only, `loom-fun-staging`). A confirmed regression, failed gate or text difference stops that model in `needs_decision`; the rest go on
-(`accept` records a person's near-tie call). `status --status-json` writes `models.<slug>.<gpu>` for the dashboard. Time model: `fleet/README.md`.
+(`accept` records a near-tie call made by the compare rule, decision rules section 5; never one the rule rejects). `status --status-json` writes `models.<slug>.<gpu>` for the dashboard. Time model: `fleet/README.md`.
 
 **Escalation ladder for a new check or a fleet-wide change** (logits campaign: a 1-model pilot went straight to a 99-job sweep, and the sweep
 mostly found bugs in the checks themselves). (1) Offline: `fleet/stage_equiv.py` and `fleet/link_check.py` over the whole fleet build (the fold
@@ -209,18 +205,14 @@ or check depends on (tool dialect, vocab size, draft kind, dense/MoE, model size
   and the old card are never re-run except a targeted ABBA confirmation of a row outside its band.
 - **Quant**: plain Q4_K_M from the HF cache; never switch to another quant on your own, never download a GGUF that is cached under any
   repo, no big downloads without need. If the kit lacks a format Q4_K_M needs, add the format.
-- **Models**: nothing above 35B parameters on a local machine (MoE counts total); the shared box has room for one small build at a time.
-- **Gates**: no needle or other very long retrieval gates in the critical path (the cheap native-context admission probe stays);
-  speculative decoding is on by default whenever the GGUF supports it (MTP head or matching drafter), the optimizer picks method and
-  settings by decode speed, users opt out. Expensive gates run nightly (`nightly-gates.yml`), cards show them as not measured.
+- **Models, gates, drafting defaults**: decision rules, sections 4, 5 and 7. The shared box has room for one small build at a time;
+  expensive gates run nightly (`nightly-gates.yml`), cards show them as not measured.
 
 ## Publishing and reporting
 
-- **Publishing**: only to the staging org unless the task names the production org; never edit production repos in a refactor.
-  Verify after every upload that the live card carries the new session and programs hash (`kb.py route --topic org`, "Publishing: verify the live card").
-  **Publish partial progress**: a card with failing gates or a perf flag is published with the evidence as it is, because the record
-  matters and the card's fields say what works; keep fixing and republish. Report outcomes against the real targets (native context,
-  all gates, target perf), not the stopgaps passed on the way.
+- **Publishing and reporting**: decision rules, section 9 (staging org unless the task names production, partial progress
+  published, outcomes against the real targets). Never edit production repos in a refactor. The live-card check after every upload:
+  `kb.py route --topic org`, "Publishing: verify the live card".
 
 ## Hygiene: disk, memory, gh
 
@@ -257,12 +249,7 @@ preset suffix. Once a runner exists: fill `runner.labels` (include Linux) and `r
 
 ## Working style
 
-- **Cost model: agent tokens and DevLab runner-hours are the only currencies.** Never estimate or weigh human implementation effort or
-  complexity in briefs, task files, reports or decisions: agents write the code. Default to the most aggressive design (full fusion,
-  alternative designs in parallel); spend runner time carefully (kernel-level checks first, one batched end-to-end job per round).
-- Decide, don't escalate: pick the option you would recommend, finish, then report the outcome in a line or two.
-- When the owner cites an external project, engine or performance claim, find it (clone the repo into an on-disk work directory, read
-  its benchmark docs and kernels) and answer with specifics before asking them for details.
-- Report outcomes, not workarounds; no justifications of stopgaps in status updates.
+- The cost model, deciding instead of escalating, looking up an external claim yourself, and reporting outcomes: decision rules
+  (principles, sections 8 and 9). Briefs, task files and reports never estimate or weigh human effort.
 - When a practice is learned, land it in this repo (a reference file, a lint, a script) in the same campaign: the next agent starts
   from a fresh clone with no notes. [practices-checklist.md](practices-checklist.md) maps every rule to where it lives.

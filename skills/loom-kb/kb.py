@@ -8,7 +8,8 @@
   kb.py list                     valid devices, families, facets, topics
 
 `route` prints, one path per line and in reading order: device family README, device README, quant READMEs,
-the arch chain root -> leaf, facet READMEs, the model node (model/<slug>) when one matches, topic files; then a '# resolved choices' footer when resolve.py exists.
+the arch chain root -> leaf, facet READMEs, the model node (model/<slug>) when one matches, topic files (with any topic,
+method/decisions.md comes first: the decision rules of every task); then a '# resolved choices' footer when resolve.py exists.
 A selector node may hold task files `<node>/<topic>.md` (e.g. facet/drafted/decode.md): printed right after the node's
 README when that topic is requested, so a node loads only the facts the task needs.
 """
@@ -313,7 +314,7 @@ def route(args, root=HERE):
     if not quants and isinstance(cfg.get("formats"), list):
         quants = [str(q).lower() for q in cfg["formats"]]
 
-    files = []
+    files = [Path("method") / "decisions.md"] if wanted_topics else []   # the decision rules come first for every task
 
     def node(directory):
         files.append(Path(directory) / "README.md")

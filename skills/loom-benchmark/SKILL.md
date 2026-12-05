@@ -89,16 +89,11 @@ and writes `BENCH_DIR/gates.json` (verdict, level, seconds per gate; logs in `ga
   a KV pool < 1.5x the context 1 class (found by the former full-context needle; `build.py` now warns statically and
   the admission probe checks it), spec 0–1. Vision and sampling: 0 (every failure was the reference or the harness). About 85 % of
   compare failures were noise or harness. One `LEVEL=quick` loop of 24+ runs cost 6.6 GPU-hours and found 0 bugs.
-- So the development loop runs: kernel tests for new or changed kernels (`run_kernel_tests.sh`), `chat_probe
-  --verify` when the chat glue changes (seconds, CPU; it caught the template derivation errors), and
-  `LEVEL=dev` after each kept change. `dev` keeps the gates that found bugs at full strength and touches every
-  other feature lightly, so a feature that breaks outright still fails in minutes.
-- **Where it runs:** the dev machine's GPU is scarce and sequential, DevLab Dispatch is a large elastic pool.
-  Locally: only what the inner loop needs. For DevLab-backed devices, use DevLab CI for deeper checks and published-card
-  comparisons, and `devlab-perf` for the card's standard performance evidence. Use the
-  [leased hardware workflow](../loom-kb/topic/xsj.md) where XSJ is the device's only lab option.
-- `quick` and `full` run **nightly** on the published cards (`.github/workflows/nightly-gates.yml`, below), and
-  by hand only once on a new port that has no card yet (qualify.sh / finalize.sh).
+- Which level runs when, and on which builds: the decision rules (`loom-kb` node `method/decisions.md`, section 5); where
+  GPU work runs: section 7. `dev` keeps the gates that found bugs at full strength and touches every other feature lightly, so a
+  feature that breaks outright still fails in minutes; `chat_probe --verify` (seconds, CPU) caught the template derivation
+  errors. `quick` and `full` run **nightly** on the published cards (`.github/workflows/nightly-gates.yml`, below). An
+  XSJ-only device: the [leased hardware workflow](../loom-kb/topic/xsj.md).
 - A `dev` pass is never reused by `quick`/`full` (gates.sh only skips a gate that passed at the same or a
   stronger level on the same package hash).
 

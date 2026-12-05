@@ -27,7 +27,7 @@ the repo root; `campaign.md`, `targeted-fix.md` and `architecture.md` are in `sk
 | 3 | Scale to every AMD GPU, model and quant | goal 3 | `architecture.md` "Registries" |
 | 4 | Efficient runs: instructions as a matrix, only the relevant ones loaded | goal 4 | `skills/loom-kb/SKILL.md` (route, then read); `architecture.md` "Layout" |
 | 5 | Velocity: campaign N+1 must be much faster than N, measured and dry-run | goal 5 | `campaign.md` "Velocity and the next-campaign dry run"; `scripts/campaign/status.py` |
-| 6 | Guard the architecture against off-topic changes by targeted work | goal 6 | `architecture.md` "Guards"; `skills/loom-kb/SKILL.md` "Mandate rules" |
+| 6 | Guard the architecture against off-topic changes by targeted work | goal 6 | `architecture.md` "Guards"; `skills/loom-kb/method/decisions.md` "Mandate rules" |
 | 7 | Measures need written evidence: regenerated results equal or better on a supermajority, replayed PRs narrowly scoped, skill structure per best practice, DRY, sampled verdict = full verdict | measures 1-5 | `templates/BRIEF.md` "How success is measured"; `architecture.md` "Sampled testing" (replay check) |
 | 8 | Deliverables: one PR into the base from the integration branch, regenerated cards for every model and GPU, final report with evidence | deliverables | `campaign.md` "Roles", "Branches, worktrees, PRs, review"; `templates/BRIEF.md` |
 | 9 | The plan is not gospel: replace a structurally wrong part and record why | brief | `campaign.md` "State files" (`DECISIONS.md`) |
@@ -49,7 +49,7 @@ the repo root; `campaign.md`, `targeted-fix.md` and `architecture.md` are in `sk
 | 20 | Promotion ratchet and baseline store; improvements need two confirming runs | decisions 4 | `targeted-fix.md` section 5; `fleet/promote_check.py`, `fleet/baselines.json` |
 | 21 | Device, quant and methodology registries; behaviour-preserving | decisions 5 | `architecture.md` "Registries" |
 | 22 | loom-scope block in every PR; scope lint rules 1-5; protected core files | decisions 6 | `architecture.md` "Guards"; `fleet/scope_lint.py`, `fleet/ownership.json` |
-| 23 | Mandate rules in workflow skills: declare scope first, work inside it, opt in, lint before the PR, stop on out-of-mandate needs | decisions 6 | `skills/loom-kb/SKILL.md` "Mandate rules"; `targeted-fix.md` |
+| 23 | Mandate rules in workflow skills: declare scope first, work inside it, opt in, lint before the PR, stop on out-of-mandate needs | decisions 6 | `skills/loom-kb/method/decisions.md` "Mandate rules"; `targeted-fix.md` |
 | 24 | Deferred: topology split and capability emitters (revisit before CDNA/XDNA) | decisions 7 | `architecture.md` "Deferred" |
 | 25 | Deliberate changes by scope rule, each measured; regressions fixed by scope not global revert | decisions 8 | `architecture.md` "Deliberate behaviour changes"; `targeted-fix.md` section 2 |
 
@@ -61,13 +61,13 @@ the repo root; `campaign.md`, `targeted-fix.md` and `architecture.md` are in `sk
 | 26a | Tracker artifact: republish only on an important change, at most hourly, diff first, batch the rest | sdk020 (owner) | `campaign.md` "State files"; `templates/BRIEF.md` |
 | 27 | Mailbox files and one background waiter; no direct agent messaging, no remote-session tools (they prompt the owner) | brief; owner rule | `campaign.md` "Communication"; `scripts/campaign/waitmail.sh` |
 | 28 | Shared state: status.json (locked), log.md, TECHLEAD.md, DECISIONS.md; read TECHLEAD first after a restart | brief; owner rule | `campaign.md` "State files"; `scripts/campaign/status.py`, `new_campaign.sh` |
-| 29 | Only the owner's own decisions go to the owner; decide technical details yourself; finish before reporting | brief; owner rule | `campaign.md` "Communication", "Working style" |
-| 30 | Under a goal never pause for a go-ahead; a question is not a request | owner rule | `campaign.md` "Communication" |
-| 31 | Do not retry a denied action; log and move on; forbid likely-denied actions in briefs | brief; owner rule | `campaign.md` "Communication"; `templates/ENG_CONTRACT.md` |
+| 29 | Only the owner's own decisions go to the owner; decide technical details yourself; finish before reporting | brief; owner rule | `skills/loom-kb/method/decisions.md` section 8; `campaign.md` "Communication" |
+| 30 | Under a goal never pause for a go-ahead; a question is not a request | owner rule | `skills/loom-kb/method/decisions.md` section 8 |
+| 31 | Do not retry a denied action; log and move on; forbid likely-denied actions in briefs | brief; owner rule | `skills/loom-kb/method/decisions.md` section 8; `campaign.md` "Communication"; `templates/ENG_CONTRACT.md` |
 | 32 | Engineers: task file template, engineer contract, module ownership per wave | brief | `templates/task.md`, `templates/ENG_CONTRACT.md`; `campaign.md` "Branches" |
 | 33 | Every spawn/resume/nested delegation follows the exact owner model-family mapping; record actual dispatch and verification | owner rule | `campaign.md` "Model selection and dispatch"; `templates/task.md`, `templates/ENG_CONTRACT.md` |
 | 34 | Status page refresh = counts + log + ETA + scope changes | owner rule | `campaign.md` "State files" |
-| 35 | Look up an external project or claim yourself before asking | owner rule | `campaign.md` "Working style" |
+| 35 | Look up an external project or claim yourself before asking | owner rule | `skills/loom-kb/method/decisions.md` section 8 |
 | 36 | Short replies, answer first | owner rule | `campaign.md` "Communication" |
 | 37 | Every methodology improvement lives in the repo, verified by a fresh-clone trial | owner rule | `campaign.md` "Working style"; this file |
 
@@ -85,7 +85,7 @@ the repo root; `campaign.md`, `targeted-fix.md` and `architecture.md` are in `sk
 
 | # | Rule | Source | Where |
 |---|---|---|---|
-| 43 | All GPU work on DevLab, never the local GPU, including perf numbers; local GPU never idle on DevLab | brief; owner rules | `campaign.md` "DevLab" |
+| 43 | All GPU work on DevLab, never the local GPU, including perf numbers; local GPU never idle on DevLab | brief; owner rules | `skills/loom-kb/method/decisions.md` section 7; `campaign.md` "DevLab" |
 | 44 | Runner labels (Strix always with `Linux`; R9700 about 3 concurrent) | brief | `campaign.md` "DevLab"; `skills/loom-kb/device/*/*/device.json` |
 | 45 | Compare only within one job on one runner; ABBA | brief; owner rule | `campaign.md` "DevLab"; `targeted-fix.md` section 4 |
 | 46 | Poll with one background loop >= 120 s; never `gh run watch`; do not re-trigger queued runs | brief | `campaign.md` "DevLab" |
@@ -101,9 +101,9 @@ the repo root; `campaign.md`, `targeted-fix.md` and `architecture.md` are in `sk
 | 51 | No per-model sweeps; Loom tuning counts only when in the package preset | owner rule | `campaign.md` "Baselines, quant, models, gates" |
 | 52 | Median of sessions per metric | brief | `skills/loom-benchmark/reference/methodology.md`; `skills/loom-kb/method/methodology.json` |
 | 53 | Plain Q4_K_M from the HF cache; no quant changes, no cached-model downloads | brief; owner rule | `campaign.md` "Baselines, quant, models, gates"; `skills/loom/SKILL.md` "Quant" |
-| 54 | No models above 35B on a local machine | brief; owner rule | `campaign.md` "Baselines, quant, models, gates" |
-| 55 | No needle gates; keep the cheap admission probe; expensive gates nightly | brief; owner rules | `campaign.md` "Baselines, quant, models, gates"; `skills/loom-benchmark/SKILL.md` |
-| 56 | Speculative decoding on by default when the GGUF supports it; optimizer picks method and depth | owner rule | `campaign.md` "Baselines, quant, models, gates"; `skills/loom-kb/topic/spec-tuning.md` |
+| 54 | No models above 35B on a local machine | brief; owner rule | `skills/loom-kb/method/decisions.md` section 7 |
+| 55 | No needle gates; keep the cheap admission probe; expensive gates nightly | brief; owner rules | `skills/loom-kb/method/decisions.md` section 5; `skills/loom-benchmark/SKILL.md` |
+| 56 | Speculative decoding on by default when the GGUF supports it; optimizer picks method and depth | owner rule | `skills/loom-kb/method/decisions.md` section 4; `skills/loom-kb/topic/spec-tuning.md` |
 | 57 | Reuse stored measurements when model files and engine binary are unchanged; re-measure only what changed | owner rule (2026-11-16) | `skills/loom-kb/method/methodology.md` rule 17; `campaign.md` "Baselines, quant, models, gates" |
 
 ## Publishing and reporting
@@ -111,9 +111,9 @@ the repo root; `campaign.md`, `targeted-fix.md` and `architecture.md` are in `sk
 | # | Rule | Source | Where |
 |---|---|---|---|
 | 57 | Publish to the staging org only; never edit production repos | brief | `campaign.md` "Publishing and reporting"; `targeted-fix.md` section 5 |
-| 58 | Publishing is the job: no extra approval for staging/org cards; verify the live card after upload | owner rule | `campaign.md` "Publishing and reporting"; `skills/loom-kb/topic/org.md` |
-| 59 | Publish partial progress: cards show status, never hold a model back | owner rule | `campaign.md` "Publishing and reporting"; `targeted-fix.md` section 5 |
-| 60 | Report outcomes against real targets, not workarounds | brief; owner rule | `campaign.md` "Publishing and reporting", "Working style" |
+| 58 | Publishing is the job: no extra approval for staging/org cards; verify the live card after upload | owner rule | `skills/loom-kb/method/decisions.md` section 9; `skills/loom-kb/topic/org.md` |
+| 59 | Publish partial progress: cards show status, never hold a model back | owner rule | `skills/loom-kb/method/decisions.md` section 9; `targeted-fix.md` section 5 |
+| 60 | Report outcomes against real targets, not workarounds | brief; owner rule | `skills/loom-kb/method/decisions.md` section 9 |
 | 61 | Record velocity per stage; run a next-campaign dry run | brief | `campaign.md` "Velocity"; `templates/BRIEF.md` |
 
 ## Hygiene
@@ -128,13 +128,13 @@ the repo root; `campaign.md`, `targeted-fix.md` and `architecture.md` are in `sk
 
 | # | Rule | Source | Where |
 |---|---|---|---|
-| 65 | Real profilers first (HAL per-dispatch device timestamps); doubling/ablation only as a cross-check, with its known distortions | owner rule | `skills/loom-optimize/SKILL.md` step 2; `skills/loom-kb/topic/optimize-loop.md` "Profiling", "Ablation: known distortions" |
-| 66 | Bucket budgets from the leader's number; judge the bucket, not each kernel | owner rule | `skills/loom-optimize/SKILL.md` steps 1 and 3 |
-| 67 | Fuse by default, un-fuse only where measured; price a design against its family's profiled share | owner rule | `skills/loom-optimize/SKILL.md` step 4; `skills/loom-kb/topic/optimize-loop.md` "Pricing a design" |
-| 68 | Perf-only iteration rounds, gates once on the winner, cached reference engines, A/B base pinned to a sha | owner rule | `skills/loom-optimize/SKILL.md` steps 6 and 7; `campaign.md` "DevLab" |
-| 69 | Cost = agent tokens + runner time only, never human effort; model family follows the exact campaign mapping, alternative designs in parallel | owner rule | `skills/loom-optimize/SKILL.md` "Cost model"; `campaign.md` "Model selection and dispatch", "Working style" |
-| 70 | Keep going past a losing design: a lane ends when every lever has a measured stop reason; stop rules with numbers | owner rule | `skills/loom-optimize/SKILL.md` "Keep going", "When to stop a metric" |
-| 71 | Every technique tried (win or loss) is a row of the technique log; facts go to the KB node; SDK limits to topic `sdk` | owner rule | `skills/loom-optimize/SKILL.md` step 8; `skills/loom-kb/topic/sdk.md` |
+| 65 | Real profilers first (HAL per-dispatch device timestamps); doubling/ablation only as a cross-check, with its known distortions | owner rule | `skills/loom-kb/method/decisions.md` section 3; `skills/loom-optimize/SKILL.md` step 2; `skills/loom-kb/topic/optimize-loop.md` "Profiling", "Ablation: known distortions" |
+| 66 | Bucket budgets from the leader's number; judge the bucket, not each kernel | owner rule | `skills/loom-kb/method/decisions.md` section 3; `skills/loom-optimize/SKILL.md` steps 1 and 3 |
+| 67 | Fuse by default, un-fuse only where measured; price a design against its family's profiled share | owner rule | `skills/loom-kb/method/decisions.md` section 2; `skills/loom-kb/topic/optimize-loop.md` "Pricing a design" |
+| 68 | Perf-only iteration rounds; gates on every build to keep, numerics-moving variants as soon as they win; failures debugged, not parked; cached reference engines; A/B base pinned to a sha | owner rule | `skills/loom-kb/method/decisions.md` sections 3 and 5; `skills/loom-optimize/SKILL.md` steps 6 and 7; `campaign.md` "DevLab" |
+| 69 | Cost = agent tokens + runner time only, never human effort; model family follows the exact campaign mapping, alternative designs in parallel | owner rule | `skills/loom-kb/method/decisions.md` "Principles"; `campaign.md` "Model selection and dispatch" |
+| 70 | Keep going past a losing design: a lane ends when every lever has a measured stop reason; stop rules with numbers | owner rule | `skills/loom-kb/method/decisions.md` section 6 |
+| 71 | Every technique tried (win or loss) is a row of the technique log; facts go to the KB node; SDK limits to topic `sdk` | owner rule | `skills/loom-kb/method/decisions.md` section 9; `skills/loom-optimize/SKILL.md` step 8; `skills/loom-kb/topic/sdk.md` |
 
 ## SDK migrations
 

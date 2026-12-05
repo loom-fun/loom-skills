@@ -36,7 +36,7 @@
    writes the copy with its own model id; serve both in one loom-serve and run
    `ab_perf.py URL <id> <id>-abl-<name>`. The delta is that kernel's cost. Wrong outputs
    are fine for an ablation build; never ship one.
-- **Change one thing** in the generator: kernel shape, fusion, tiling or dispatch.
+- **One change per variant** in the generator (kernel shape, fusion, tiling or dispatch), so its A/B attributes the gain.
    Keep the old variant behind an env switch (like `GEMM_SKIP_PADDING`, `GEMM_N_FASTEST`,
    `FLASH2_KT`; both GEMM switches are on by default, `=0` turns one off).
 
@@ -147,37 +147,25 @@ kernel's reduction, minus what the fused kernel takes on.
    - `agent_golden.py`: the multi-turn tool loop (rendering, history reuse, stop tokens; thinking
      on and off). 3–4 of the 8.
    - `compare.py` on 12 short prompts and the 1k/2k goldens. Every divergence must be a near-tie
-     (the compare rule, `bench_common.near_tie`). A new divergence with a large gap is a bug even
-     if the text "looks fine".
+     (the compare rule, `bench_common.near_tie`).
    - a light touch of the rest: 2 images, 5–6 short drafted-vs-undrafted requests, sampling
      semantics.
    The llama.cpp goldens come from the cache `qualify.sh` filled, so this costs only the Loom
-   side (a few minutes; `loom-benchmark` has the measured times). Kernel tests (step 4) for every new or changed
-   kernel and `chat_probe --verify` for a chat-glue change come first: they are cheaper and
-   more specific. Run the gates only on a build you intend to keep (it won on perf; a build reverted for speed needs
-   none). A gate failure on a fast build is a bug to root-cause and fix (`ir-debug`, kernel A/B at the failing shape),
-   not a reason to revert it. Don't run `LEVEL=quick`/`full` in the loop: they run nightly on the
-   published cards (a 24-run `quick` loop cost 6.6 GPU-hours and caught nothing `dev` misses).
+   side (a few minutes; `loom-benchmark` has the measured times). When to gate, which level, and what to do on a failure: `method/decisions.md` section 5.
 
 ## Step 6: measure again and record
 
 6. **Measure again** on the same workloads. Run `perf.py` from `bench/` with a
    label for the build (add `--reverted` if you discard it). It logs the result
-   and prints the controller verdict by itself. Keep the change only if it wins on the
-   target metric and doesn't regress the others by more than noise (±2–3 %; run
-   twice when it's close). Commit it with the numbers in the message. Keep the work dir (cfg.json, any
+   and prints the controller verdict by itself (what to do with each verdict, and the keep rule: `method/decisions.md`
+   sections 4 and 6). Commit a kept change with the numbers in the message. Keep the work dir (cfg.json, any
    generator copies you modified, the bench/ logs) under git: run `git init` once
    in the work dir, and gitignore everything big or regenerated: `pkg*/ ktest*/ gguf/ tok/ llamacpp*/ state/
 bench/llama_cache/` (a trial staged 5 GB of ktest/ and llama.cpp builds and `git add` hung). If the user doesn't
    want commits, skip git and rely on `bench/decisions.jsonl` plus a copy of each kept
    generator (`starter_<label>/`); `perf.py` then logs commit `-`.
    When you change the starter's generators, make a kit in the work dir first
-   (`loom-port-llm/reference/apply_example.sh starter W/kit`: a plain copy cannot find the SDK pin) and edit it. Act on the verdict that `perf.py` prints:
-   - CONTINUE: keep going on this path;
-   - REVIEW: re-profile, then pivot or stop. Forking from an earlier decision is an
-     option;
-   - BUDGET: wrap up;
-   - DONE: move to the next metric.
+   (`loom-port-llm/reference/apply_example.sh starter W/kit`: a plain copy cannot find the SDK pin) and edit it.
 
    Record design choices, including the rejected options and their numbers, in
    `bench/decisions.jsonl`, one JSON object per line (report.py renders it):

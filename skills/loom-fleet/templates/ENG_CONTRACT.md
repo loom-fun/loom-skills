@@ -6,7 +6,8 @@
   changes via the REST API (`gh pr edit` fails here). PR body: what + why + evidence, a `loom-scope` block, then
   `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. Commit trailer exactly `Co-Authored-By: Claude <noreply@anthropic.com>`; no model names or
   versions anywhere in commits or PR text.
-- Declare the scope first (`skills/loom-kb/SKILL.md`, mandate rules); run `fleet/scope_lint.py --local` before opening the PR.
+- Every decision rule (keep/revert, gates and failures, stop reasons, escalation, the mandate) is `skills/loom-kb/method/decisions.md`;
+  declare the scope first ("Mandate rules") and run `fleet/scope_lint.py --local` before opening the PR.
 - Before every spawn, resume, or nested delegation, apply the model-family mapping in `skills/loom-fleet/reference/campaign.md`. Check that the actual arguments select the highest available version in that family and medium reasoning effort. Record the role, tier, reason, mapped family and concrete ID, dispatch arguments/result, and verification for each payload. State when a mapped family or required setting is unavailable. Record existing workers and new launches on resume, and make no-history briefs self-contained.
 - Tests: `python -m unittest discover -s tests` passes; add tests for what you build. Unless the task says otherwise, your change
   must not change any generated program or card: prove it with the fleet program diff (`fleet/README.md`).
