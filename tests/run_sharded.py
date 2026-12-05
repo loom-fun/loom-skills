@@ -1,0 +1,89 @@
+"""Run the whole unit-test suite (what `python -m unittest discover -s tests` runs) across CPU-count worker processes.
+
+usage: python tests/run_sharded.py [-j N]
+
+Discovers every test, packs the test ids into N shards (longest first onto the lightest shard; SLOW lists the few tests that
+take seconds, every other test counts as FAST), runs each shard (this script with --worker FILE, the ids one per line, so Windows' command-line limit does not matter) in its own process, prints each
+shard's output when it ends, and fails when any shard fails or when the shards did not run exactly the tests discovered.
+Same tests and the same pass condition as the serial command, in about the time of its longest test plus 1/N of the rest.
+"""
+import argparse
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+TESTS = Path(__file__).resolve().parent
+SLOW = {   # seconds, measured on a 4-core runner; only the order of magnitude matters for balancing
+    "test_ktest_bigpool.BigPool.test_per_head_dim_chains_of_gemma4": 83,
+    "test_qwen4exp_generator.Qwen4expGenerator.test_text_only_target_only": 22,
+    "test_wait_vram.WaitVram.test_a_gpu_that_holds_memory_by_itself_does_not_block_forever": 22,
+    "test_qwen4exp_generator.Qwen4expGenerator.test_published_preset_without_catalog": 20,
+    "test_route_load.RouteLoadTests.test_every_fleet_config_routes_and_loads_less_than_the_old_set": 16,
+    "test_ktest_bigpool.BigPool.test_plain_chain": 15,
+}
+FAST = 0.4
+
+
+def ids(suite):
+    for t in suite:
+        if isinstance(t, unittest.TestSuite):
+            yield from ids(t)
+        else:
+            yield t.id()
+
+
+def worker(path):
+    names = Path(path).read_text().split()
+    result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(names))
+    return 0 if result.wasSuccessful() else 1
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("-j", type=int, default=os.cpu_count() or 1)
+    ap.add_argument("--worker", help=argparse.SUPPRESS)
+    a = ap.parse_args()
+    if a.worker:
+        sys.path.insert(0, str(TESTS))
+        return worker(a.worker)
+    n = max(1, a.j)
+    sys.path.insert(0, str(TESTS))
+    found = list(ids(unittest.defaultTestLoader.discover(str(TESTS))))
+    bad = [i for i in found if i.startswith("unittest.loader._FailedTest")]
+    shards = [[0.0, []] for _ in range(n)]
+    for i in sorted(found, key=lambda i: -SLOW.get(i, FAST)):
+        s = min(shards, key=lambda s: s[0])
+        s[0] += SLOW.get(i, FAST)
+        s[1].append(i)
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, [str(TESTS), os.environ.get("PYTHONPATH")])))
+
+    def run(shard):
+        if not shard[1]:
+            return 0, ""
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "ids.txt"
+            f.write_text("\n".join(shard[1]))
+            p = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--worker", str(f)], env=env, capture_output=True, text=True, errors="replace")
+        return p.returncode, p.stdout + p.stderr
+
+    ran, rc = 0, 1 if bad else 0
+    with ThreadPoolExecutor(n) as ex:
+        for code, out in ex.map(run, shards):
+            print(out, end="")
+            rc |= code
+            m = re.findall(r"^Ran (\d+) tests?", out, re.M)
+            ran += sum(map(int, m))
+    print(f"\nsharded: {ran} of {len(found)} discovered tests ran in {n} processes; {'FAILED' if rc else 'OK'}")
+    if ran != len(found):
+        print("the shards did not run exactly the discovered tests")
+        rc = 1
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())
