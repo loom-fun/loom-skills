@@ -1038,6 +1038,15 @@ CHOICE("qsa.select.split", "bool", False, "QSA_SPLIT_SELECT", kernels=["qsa_sele
            "finds the TOPB-th score with a radix histogram over the stored scores and writes the selection in ascending block order, "
            "ties at the threshold earliest first, as qsa_select_tiles. The single-kernel select runs one workgroup per tile over "
            "the whole context and recomputes the scores in 5 passes.")
+CHOICE("qsa.decode.chunk_listed", "bool", False, "QSA_CHUNK_LISTED", enc=("1", None), kernels=["qsa_score_chunk", "program"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-gdndec",
+       doc="qsa_score_chunk's grid x = min(the pass's sparse tokens, 64), read from qsa_counts (indirect dispatch), instead of 64: a "
+           "decode / verify pass below position 2051 (no sparse token) launches no workgroup instead of 64 x context / 4096 empty ones "
+           "(1M context: 16384 workgroups, ~25 us per QSA layer). Same kernel body: bit-identical.")
+CHOICE("qsa.decode.gemv_unroll", "int", 1, "QSA_GEMV_U", kernels=["qsa_index_k", "qsa_index_q"], rows=ROWS_DECODE + ROWS_STREAMS,
+       from_pr="qwen4-strix-gdndec",
+       doc="Column chunks per loop trip of qsa_index_k / qsa_index_q's GEMV path (passes of at most 8 rows): every chunk's loads are "
+           "issued before its FMAs, the per-lane FMA chain and the reduction unchanged (bit-identical). 1 = one chunk per trip.")
 CHOICE("vision.attn.wmma", "bool", False, "VISION_ATTN_WMMA", **_VK,
        doc="Encoder attention on WMMA (attention_seg_wmma): granite4_vision tiles 3.1 -> 1.2 ms per layer; full-image layers of "
            "the other families (non-windowed).")

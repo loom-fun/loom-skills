@@ -111,6 +111,67 @@ def compact_case(cfg, out, ks):
 """
 
 
+def gemv_case(cfg, out, ks):
+    """qsa_index_k's GEMV path (passes of at most GT rows: decode, verify; choice qsa.decode.gemv_unroll) on the plane layout:
+    passes of 1, 4 and GT rows (one padding token, live 0) at a permuted page map; random F32 activations and BF16 weights (the
+    projection's summation order is the kernel's: relative tolerance of the F16 store), each live token's raw key in its row of
+    the indexer plane, an opener's (t, h, w) at the start of its pooled slot (M-RoPE), nothing else written."""
+    geo = gen_qsa.Geo(cfg)
+    ID, KP, H, GT = geo.ID, geo.KP, geo.H, gen_qsa.GT
+    rng = np.random.default_rng(17)
+    ctx = pool = 64
+    pages = rng.permutation(pool // 16).astype(np.int32)
+    orig = np.zeros(10 + ctx // 16, np.int32)
+    orig[8] = 40
+    orig[10:] = pages
+    iplane, ihalf = 1, 1
+    nbytes = 2 * pool * geo.POS_BYTES
+    w = rng.standard_normal((ID, H)).astype(np.float32)
+    wb16 = (w.view(np.uint32) >> 16).astype(np.uint16)
+    wr = (wb16.astype(np.uint32) << 16).view(np.float32)            # the BF16 weights as F32
+    passes = [[10], [11, 12, None, 13], list(range(14, 14 + GT - 1)) + [None]]
+    exp = np.zeros(nbytes, np.uint8)
+    body = []
+    sv = lambda n, a: np.save(os.path.join(out, n + ks + ".npy"), a)
+    for j, ps in enumerate(passes):
+        t = len(ps)
+        x = rng.standard_normal((t, H)).astype(np.float32)
+        info = np.array([[0, p or 0, int(p is not None), 0] for p in ps], np.int32)
+        r = (x.astype(np.float64) @ wr.T.astype(np.float64)).astype(np.float16)
+        for i, p in enumerate(ps):
+            if p is None:
+                continue
+            row = (iplane * pool + int(pages[p // 16]) * 16 + p % 16) * geo.POS_BYTES + ihalf * geo.IROW
+            exp[row:row + 2 * ID] = r[i].view(np.uint8)
+            if geo.MROPE and p % KP == 0:
+                exp[row + 2 * ID:row + 2 * ID + 12] = np.array([p, p, p], np.int32).view(np.uint8)
+        sv(f"qg_x{j}", x); sv(f"qg_info{j}", info)
+        decl, args, types = _thw_args(geo, t, str(j))
+        decl = decl.replace('"qk_meta.npy"', f'"qg_meta{ks}.npy"')
+        body.append(f"""  %t{j} = check.literal value({t}) : index
+  %x{j} = check.file.read.npy path("qg_x{j}{ks}.npy") : tensor<{t}x{H}xf32>
+  %info{j} = check.file.read.npy path("qg_info{j}{ks}.npy") : tensor<{t}x4xi32>
+{decl}  kernel.launch @qsa_index_k[%t{j}](%t{j}, %ctx, %pool, %iplane, %ihalf, %x{j}, %w, %info{j}, %orig, %arena{args}) : [index](index, index, index, index, index, tensor<{t}x{H}xf32>, tensor<{ID * H * 2}xi8>, tensor<{t}x4xi32>, tensor<{orig.size}xi32>, tensor<{nbytes // 2}xf16>{types})
+""")
+    sv("qg_orig", orig); sv("qg_w", wb16.view(np.int8).reshape(-1)); sv("qg_exp", exp.view(np.float16))
+    if geo.MROPE:
+        sv("qg_meta", np.array([1] + [0] * 15, np.int32))
+    na = nbytes // 2
+    return f"""check.case public @qsa_index_k_gemv {{
+  %ctx = check.literal value({ctx}) : index
+  %pool = check.literal value({pool}) : index
+  %iplane = check.literal value({iplane}) : index
+  %ihalf = check.literal value({ihalf}) : index
+  %w = check.file.read.npy path("qg_w{ks}.npy") : tensor<{ID * H * 2}xi8>
+  %orig = check.file.read.npy path("qg_orig{ks}.npy") : tensor<{orig.size}xi32>
+  %arena = check.generate.fill value(0.0) : tensor<{na}xf16>
+  %expect = check.file.read.npy path("qg_exp{ks}.npy") : tensor<{na}xf16>
+{"".join(body)}  check.expect.close actual(%arena) expected(%expect) atol(0.0) rtol(4.0e-3) nan(different) : tensor<{na}xf16>
+  check.return
+}}
+"""
+
+
 def _split(geo, out, ks, name, ctx, pool, maps, arena_plane, tiles, compact):
     """One split-selection case: MAPS (a page map per row), ARENA_PLANE (the random F16 indexer plane), TILES [(row, first position,
     zero queries)]. The split pair in cohorts of SPLIT_COHORT tiles as index_launches emits them vs kt_qsa_select_tiles_rdna4."""
@@ -214,6 +275,8 @@ def kernel_cases(cfg, cases, out, ks="", lib=None):
     lib = lib or ""
     if 'export("qsa_index_k")' in lib and "@qsa_cache_group" in lib:
         cases = cases + [compact_case(cfg, out, ks)]
+    if 'export("qsa_index_k")' in lib and "@qsa_cache_group" not in lib and "%gstep = index.constant" in lib:   # qsa.decode.gemv_unroll
+        cases = cases + [gemv_case(cfg, out, ks)]
     if 'export("qsa_score_tiles_split_rdna4")' in lib:
         cases = cases + split_case(cfg, out, ks, lib)
     return cases
