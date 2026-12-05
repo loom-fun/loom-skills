@@ -392,6 +392,14 @@ CHOICE("prefill.gemm.m256_a32", "bool", False, "GEMM_M256_A32", from_pr="q38pf-g
 CHOICE("prefill.gemm.m256_edq", "bool", False, "GEMM_M256_EDQ", from_pr="q38pf-gemm2", devices=["rdna3"],
        doc="gfx11 m256 GEMM: the next step's weights dequantized right after this step's MMAs (before the overwrite barrier) and "
        "carried as f16, so only the LDS stores sit between the overwrite and publication barriers (not the mixed branch form).", **_PG)
+CHOICE("prefill.gemm.m256_rw", "int", 0, "GEMM_M256_RW", from_pr="qwen4-strix-gemm90", devices=["rdna3"],
+       doc="gfx11 q4_k G32 m256 store/acc GEMM with register weights: a lane dequantizes 32 K values of one channel, swaps halves "
+       "with lane ^ 16 (subgroup shuffle) and builds the B fragments in registers (no weight LDS stage). 1 = 1 x 8 waves (LDS 36 KB, "
+       "6 waves/SIMD, one A read per MMA): exact, tie with padded rows; 2 = 2 x 4 waves, two channels per lane: spills, loses. Not with prefill.gdn.qz_conv (its epilogue needs the 4 x 2 wave grid).", **_PG)
+CHOICE("prefill.gemm.m256_bdb", "int", 0, "GEMM_M256_BDB", from_pr="qwen4-strix-gemm90", devices=["rdna3"],
+       doc="gfx11 G32 single-weight m256 GEMM: B fragments double-buffered by hand (the next MMA group's fragment loads before the "
+       "current group's MMAs, behind scf.schedule.fence). 2 = within a K slice (VGPR 240, 5 full LDS waits per step instead of 16): "
+       "exact, tie; 1 = also across slices (VGPR 256, spills, loses).", **_PG)
 CHOICE("prefill.gemm.m256_ws", "int", 0, "GEMM_M256_WS", from_pr="q38pf-gemm2", devices=["rdna3"],
        doc="gfx11 q4_k m256 GEMM through a 2-slot 32-K LDS ring synchronised by LDS counters (gen_gemm_ws): 1 = 8 WMMA + 4 producer "
        "waves (loses 11 %), 2 = every wave fills the next slot and reads the current one (loses 33 %).", **_PG)

@@ -1257,6 +1257,16 @@ def gemm_big256(fmt, mode, fmt2=None, g32=None, bal=None, a32_=None):
     TN = TW // 2 if two_w else TW
     cfr = 2 if two_w else 4
     RF = 4                               # 16-row A fragments per wave
+    # GEMM_M256_RW (choice prefill.gemm.m256_rw, gfx11 q4_k store/acc with G32): register weights. Waves in a 1 x 8 grid, each
+    # 256 rows x 16 columns; lane l dequantizes 32 K values (half l / 16 of the step) of output channel l % 16 of its wave, swaps
+    # halves with lane l ^ 16 (subgroup shuffle) and builds the B fragments from registers: no weight LDS stage (LDS 36 KB,
+    # 6 waves/SIMD instead of 4) and no B fragment LDS reads; every A fragment feeds one MMA (16 A reads per 16 MMAs).
+    # 2: waves in a 2 x 4 grid, each 128 rows x 32 columns; a lane dequantizes 32 K values of two channels (l % 16 and l % 16 + 16):
+    # twice the dequant VALU per MMA, half the A fragment reads (8 per 16 MMAs, as many LDS reads per MMA as the default).
+    rw = {"1": 1, "2": 2}.get(os.environ.get("GEMM_M256_RW", "0").strip(), 0) if fmt == "q4_k" and mode in ("store", "acc") \
+        and fmt2 is None and g32 is not False else 0
+    if rw:
+        RF, cfr = (16, 1) if rw == 1 else (8, 2)
     wave_cols = 16 * cfr
     WVR = TW - (TN - wave_cols) - 15
     name = f"{PREFIX}_gemm_{fmt}_{mode}_m256" if fmt2 is None else f"{PREFIX}_gemm_{fmt}_{fmt2}_{mode}_m256"
@@ -1312,6 +1322,16 @@ def gemm_big256(fmt, mode, fmt2=None, g32=None, bal=None, a32_=None):
   %wave_col_group = index.rem %bounded_subgroup, %c2 : index
   %wave_row_value = index.mul %wave_row_group, %c64 : index
   %wave_row = index.assume %wave_row_value [range(%wave_row_value, 0, 192)] : index''')
+    if rw == 1:
+        L[-1] = L[-1].replace("  %wave_row_group = index.div %bounded_subgroup, %c2 : index\n  %wave_col_group = index.rem %bounded_subgroup, %c2 : index",
+                              "  %wave_row_group = index.constant 0 : index\n  %wave_col_group = index.add %bounded_subgroup, %c0 : index")
+        assert "%wave_row_group = index.constant 0" in L[-1]
+    elif rw == 2:
+        L[-1] = L[-1].replace("  %wave_row_group = index.div %bounded_subgroup, %c2 : index\n  %wave_col_group = index.rem %bounded_subgroup, %c2 : index\n"
+                              "  %wave_row_value = index.mul %wave_row_group, %c64 : index",
+                              "  %wave_row_group = index.div %bounded_subgroup, %c4 : index\n  %wave_col_group = index.rem %bounded_subgroup, %c4 : index\n"
+                              "  %wave_row_value = index.mul %wave_row_group, %c128 : index")
+        assert "%wave_row_group = index.div %bounded_subgroup, %c4" in L[-1]
     for r in range(1, RF):
         L.append(f"  %wave_row{r}_c = index.constant {16 * r} : index\n  %wave_row{r} = index.add %wave_row, %wave_row{r}_c : index")
     L.append(f'''  %wave_cols = index.constant {wave_cols} : index
@@ -1341,6 +1361,14 @@ def gemm_big256(fmt, mode, fmt2=None, g32=None, bal=None, a32_=None):
   %stage_ks = index.rem %workitem, %c2 : index
   %stage_col = index.mul %stage_ks, %c32 : index
   %stage_col1 = index.add %stage_col, %c16 : index''')
+    if rw:
+        L[-1] = L[-1].replace(f"""  %w_bytes = index.constant {TW * 144} : offset
+  %w_stage = buffer.alloca<workgroup> align(16) %w_bytes : buffer
+  %w_stage_view = buffer.view %w_stage[%origin] : buffer -> view<{TW}x72xf16>
+""", "").replace("""  %stage_row = index.div %workitem, %c2 : index
+  %stage_ks = index.rem %workitem, %c2 : index""", """  %stage_row = index.add %wave_col, %lane_row : index
+  %stage_ks = index.div %lane, %c16 : index""")
+        assert "%w_stage" not in L[-1] and "%stage_ks = index.div %lane" in L[-1]
     if bal:
         L[-1] = L[-1].replace("""  %stage_row = index.div %workitem, %c2 : index
   %stage_ks = index.rem %workitem, %c2 : index
@@ -1370,6 +1398,18 @@ def gemm_big256(fmt, mode, fmt2=None, g32=None, bal=None, a32_=None):
   %wb_row = index.add %wave_col, %lane_row : index
   %wb_off = index.scale %wb_row, %c144_off : index, offset -> offset
   %w_wave_view = buffer.view %w_stage[%wb_off] : buffer -> view<{WVR}x72xf16>''')
+    if rw == 2:   # the lane's second channel, 16 columns on
+        L[-1] = L[-1].replace("  %w2_row_origin = index.scale %w_out_row, %row_bytes2 : index, offset -> offset", """  %rw_c16 = index.constant 16 : index
+  %rw_out_row_value = index.add %w_out_row, %rw_c16 : index
+  %rw_out_row = index.assume %rw_out_row_value [lt(%rw_out_row_value, %n)] : index
+  %w2_row_origin = index.scale %rw_out_row, %row_bytes2 : index, offset -> offset""")
+        assert "%rw_out_row" in L[-1]
+    if rw:
+        L[-1] = L[-1].split("\n  %wb_row = ")[0] + """
+  %rw_exch = scalar.constant 16 : i32
+  %rw_width = scalar.constant 32 : i32
+  %rw_first_half = index.cmp eq, %stage_ks, %c0 : index
+  %rw_choose_first = vector.splat %rw_first_half : vector<32xi1>"""
     wsrc = "wsel" if two_w and not fmt2 else "w"
     def fmt_parts(fm, ws, pre, second):
         """(g32, parts) of one weight's dequant: parts = [(out, col, stage col, lines, addr, loads)]"""
@@ -1386,12 +1426,15 @@ def gemm_big256(fmt, mode, fmt2=None, g32=None, bal=None, a32_=None):
                    for x, sc in (("a", "%stage_col"), ("b", "%stage_col1"))]
     g32, parts = fmt_parts(fmt, wsrc, "dq", False)
     groups = [(fmt, g32, parts)]
+    if rw == 2:
+        parts = parts + fmt_parts(fmt, wsrc, "dh", True)[1]
     if fmt2:
         g32b, parts2 = fmt_parts(fmt2, "w2", "du", True)
         groups.append((fmt2, g32b, parts2))
         parts = parts + parts2
+    assert not rw or (g32 and len(parts) == rw), "GEMM_M256_RW needs the q4_k G32 dequant"
     if any(g for _, g, _ in groups):
-        L.append(G32_CONSTS)
+        L.append(G32_CONSTS.replace("%g32_ks = index.rem %workitem, %c2 : index", "%g32_ks = index.div %lane, %c16 : index") if rw else G32_CONSTS)
     def addr_text(sfx, kvar):
         t = []
         for out, col, sc, lines, addr, loads in parts:
@@ -1437,7 +1480,7 @@ def gemm_big256(fmt, mode, fmt2=None, g32=None, bal=None, a32_=None):
     # GEMM_M256_EDQ (choice prefill.gemm.m256_edq): the next step's weights are dequantized right after this step's MMAs (before the
     # overwrite barrier) and carried as f16, so the window between the overwrite barrier and the publication barrier holds only
     # the LDS stores.
-    edq = (os.environ.get("GEMM_M256_EDQ", "0").strip().lower() not in ("", "0", "false", "no", "off")) and not (fmt2 and not bal)
+    edq = (os.environ.get("GEMM_M256_EDQ", "0").strip().lower() not in ("", "0", "false", "no", "off")) and not (fmt2 and not bal) and not rw
     def dq_block(kvar, sfx, lmap):
         """dequant of the loads lmap names (original load name -> value) at K origin kvar: (lines, [(value, row, col, width)])"""
         out_l, st = [], []
@@ -1514,9 +1557,17 @@ def gemm_big256(fmt, mode, fmt2=None, g32=None, bal=None, a32_=None):
         L += compute(pa) + sa + st(va)
         L.append("    }")
     else:
-      for out, col, sc, lines, addr, loads in parts:
+      for pi, (out, col, sc, lines, addr, loads) in enumerate(parts):
         L += compute([(out, col, sc, lines, addr, loads)])
-        if g32:
+        if rw:   # own half (32 K values of this lane's channel) + the peer lane's half -> the 4 B fragments of the step
+            q = f"rw{pi}"
+            L.append(f"""    %{q}_peer, %{q}_unused = kernel.subgroup.shuffle<xor> %{out}, %rw_exch, %rw_width : vector<32xf16>, i32, i32
+    %{q}_h0 = vector.select %rw_choose_first, %{out}, %{q}_peer : vector<32xf16>
+    %{q}_h1 = vector.select %rw_choose_first, %{q}_peer, %{out} : vector<32xf16>""")
+            for kk in range(4):
+                L.append(f"    %{q}_s{kk} = vector.slice %{q}_h{kk // 2}[{16 * (kk % 2)}] : vector<32xf16> -> vector<16xf16>\n"
+                         f"    %rf0{pi}_{kk} = vector.fragment<rhs> %{q}_s{kk} shape [%c16, %c16] : vector<16xf16>")
+        elif g32:
             for v, wd, co in _g32_stores(fmt, out):
                 cc = "%stage_col" if co == 0 else "%stage_col1"
                 L.append(f"    vector.store {v}, %w_stage_view[%stage_row, {cc}] : vector<{wd}xf16>, view<{TW}x72xf16>")
@@ -1527,11 +1578,38 @@ def gemm_big256(fmt, mode, fmt2=None, g32=None, bal=None, a32_=None):
     L.append(addr_text("n", "%k_next"))
     cur = {a: f"%i{a}" for a in accs}
     rowv = ["%wave_row"] + [f"%wave_row{r}" for r in range(1, RF)]
-    for kk in range(4):
+    # GEMM_M256_BDB (choice prefill.gemm.m256_bdb, gfx11 single-weight m256): B fragments double-buffered by hand. The MMA groups
+    # (K slice kk, column c) run in order; the B fragment (and at a new kk the A fragments) of the next group is loaded before the
+    # current group's 4 MMAs, behind an scf.schedule.fence, so a group's LDS latency hides under the previous group's MMAs (the
+    # default schedule reuses one B register block: ds_load -> lgkmcnt(0) -> 4 WMMA, 16 times per step).
+    # 2: the lookahead stays inside a K slice (the next slice's A fragments load at its start: 32 fewer VGPRs).
+    bdb = {"1": 1, "2": 2}.get(os.environ.get("GEMM_M256_BDB", "0").strip(), 0) if not rw and len(weights) == 1 and g32 is not False else 0
+    if bdb:
+        def ldA(kk):
+            return [f"    %fk{kk} = index.constant {kk * 16} : index"] + [
+                f"    %l{r}_{kk} = vector.fragment.load<lhs> %x_stage_view[{rowv[r]}, %fk{kk}] shape [%c16, %c16] : view<256x72xf16> -> vector<16xf16>" for r in range(RF)]
+        def ldB(kk, c):
+            return [f"    %wr0{c}_{kk} = index.constant {c * 16} : index",
+                    f"    %rv0{c}_{kk} = vector.load %w_wave_view[%wr0{c}_{kk}, %fk{kk}] : view<{WVR}x72xf16> -> vector<16xf16>",
+                    f"    %rf0{c}_{kk} = vector.fragment<rhs> %rv0{c}_{kk} shape [%c16, %c16] : vector<16xf16>"]
+        seq = [(kk, c) for kk in range(4) for c in range(cfr)]
+        L += ldA(0) + ldB(0, 0)
+        for g, (kk, c) in enumerate(seq):
+            if c == 0 and kk > 0 and bdb == 2:
+                L += ldA(kk) + ldB(kk, 0)
+            if g + 1 < len(seq) and (bdb == 1 or seq[g + 1][0] == kk):
+                nk, nc = seq[g + 1]
+                L += (ldA(nk) if nk != kk else []) + ldB(nk, nc)
+            L.append("    scf.schedule.fence")
+            for r in range(RF):
+                a = f"0r{r}c{c}"
+                L.append(f"    %m{a}_{kk} = vector.mma %l{r}_{kk}, %rf0{c}_{kk}, {cur[a]} : vector<16xf16>, vector<16xf16>, vector<8xf32>")
+                cur[a] = f"%m{a}_{kk}"
+    for kk in range(0 if bdb else 4):
         L.append(f"    %fk{kk} = index.constant {kk * 16} : index")
         for r in range(RF):
             L.append(f"    %l{r}_{kk} = vector.fragment.load<lhs> %x_stage_view[{rowv[r]}, %fk{kk}] shape [%c16, %c16] : view<256x72xf16> -> vector<16xf16>")
-        for wi in range(len(weights)):
+        for wi in range(0 if rw else len(weights)):
             for c in range(cfr):
                 L.append(f'''    %wr{wi}{c}_{kk} = index.constant {wi * TN + c * 16} : index
     %rv{wi}{c}_{kk} = vector.load %w_wave_view[%wr{wi}{c}_{kk}, %fk{kk}] : view<{WVR}x72xf16> -> vector<16xf16>
