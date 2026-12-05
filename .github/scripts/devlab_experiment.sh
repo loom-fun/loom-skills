@@ -17,6 +17,8 @@
 #                  "config": {"rope_theta": 10000},                     (generator config overrides for a rebuild:
 #                                                                         an injected bug the gates must catch)
 #                  "steps": [...]}]}
+#   A variant's "group": "NAME" runs the group's variants one after another on ONE runner (devlab-experiment.yml), sharing the card
+#   download below; without it each variant takes its own runner and downloads the card again.
 # Steps: consistency:N   consistency.py N times (counts runs that are not deterministic / not consistent)
 #        consistency:N:llama  the same with --pkg/--llama (the card's llama.cpp build): the gate's own verdict
 #        pairs:R         determinism.py --pairs: each prompt twice in a row (prefix-cache miss, then hit), R reps
@@ -66,6 +68,7 @@ card=$WORK/_card_$(echo "$repo" | tr "/" "_"); rev=$(curl -fsS --retry 3 "https:
 base=https://huggingface.co/$repo/resolve/$rev
 if [ "$rev" = main ] || [ "$(cat "$card/.fetched" 2>/dev/null)" != "$rev" ]; then
   step "fetch $repo"; rm -rf "$card"
+  for c in "$WORK"/_card_*; do [ "$c" = "$card" ] || rm -rf "$c"; done   # a group's earlier variant's other card: one card on disk at a time
   # a card with several presets (chat, chat-r9700, ...) needs one named: the first, as devlab_perf.sh does
   pf=$(curl -fsSL --retry 3 "$base/model.json" | python3 -c "import json,sys; p=list(json.load(sys.stdin)['presets']); print('--preset=' + p[0] if len(p) > 1 else '')")
   HF_HOME="$WORK/hf-home" HF_HUB_CACHE="$WORK/hf-home/hub" "$root/.venv/bin/loom-fetch" "$base/model.json" $pf --no-input --materialize=${FETCH_MATERIALIZE:-auto} --cache "$WORK/fetch-cache" --output="$card" || { echo "FAIL: loom-fetch"; exit 1; }
