@@ -19,9 +19,9 @@ FLEET = ROOT / "fleet" / SLUG
 
 
 def loom_tool(name):
-    for c in (os.environ.get("LOOM_" + name.upper().replace("-", "_")), shutil.which(name), str(Path.home() / f"loom/.venv/bin/{name}")):
-        if c and os.path.exists(c):
-            return c
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import loom_sdk
+    return loom_sdk.tool(name)
 
 
 def build(work, env):
@@ -120,7 +120,7 @@ class FuseVerify(unittest.TestCase):
     def test_kernels_compile(self):
         lc = loom_tool("loom-compile")
         if not lc:
-            self.skipTest("loom-compile")
+            self.skipTest("loom-compile of the pinned hrx-loom not found (tests/loom_sdk.py)")
         prog = self.on
         def block(kind, name):
             return re.search(rf"^{kind}[^\n]*@{re.escape(name)}\((?:.|\n)*?^\}}\n", prog, re.M).group(0)
@@ -137,7 +137,7 @@ class FuseVerify(unittest.TestCase):
     def test_program_type_checks(self):
         lo = loom_tool("loom-opt")
         if not lo:
-            self.skipTest("loom-opt")
+            self.skipTest("loom-opt of the pinned hrx-loom not found (tests/loom_sdk.py)")
         p = os.path.join(self.tmp, "on/pkg/program/llm.loom")
         r = subprocess.run([lo, "--pass=canonicalize", "--output=/dev/null", p], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr[-2000:])

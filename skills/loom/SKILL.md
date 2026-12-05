@@ -158,7 +158,8 @@ binary from a source other than PyPI, the ROCm/hrx-system releases and lemonade-
 - **Quant: Q4_K_M (other Q4-tier files only when the repo has none), from the HF cache when it is there.**
   `pick_gguf.py` does both (a cached UD-Q4_K_XL never beats Q4_K_M; the same quant cached under another repo, e.g.
   bartowski/, stops the pick so you port that repo instead of downloading); don't override it with a bigger quant or download another copy. A Q8_0 27B decodes at half the
-  speed and needs ~28 GB; if the Q4 files use formats the starter lacks, add the formats instead.
+  speed and needs ~28 GB; if the Q4 files use formats the starter lacks, add the formats instead. Never a GGUF from an unknown
+  uploader (trusted sources and the convert-and-validate route: `loom-kb` `method/decisions.md` section 1).
 - **Local baseline = the fastest llama.cpp ROCm build** (latest lemonade release or an installed one; card rules: `loom-benchmark/reference/methodology.md`):
   `qualify.sh` fetches the latest and picks the fastest (`loom-benchmark` section 0).
 

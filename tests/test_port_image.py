@@ -17,7 +17,7 @@ SCRIPTS = SK / "scripts"
 
 try:
     import numpy as np
-except ImportError:   # the CI python has no numpy: the noise tests skip
+except ImportError:   # without numpy (Windows CI) the noise tests skip
     np = None
 
 

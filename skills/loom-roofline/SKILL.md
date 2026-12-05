@@ -23,9 +23,10 @@ and in every new shell; it is not the working directory or SDK root. On Windows,
 paths for file tools; `/c/...` paths belong to Git Bash. Never run an unresolved placeholder. Run bundled commands by quoted absolute path; do not run `scripts/...` from the working directory
 or change into the installed skill tree. Install the complete Loom suite: sibling paths are required.
 
-The point is to decide **once, up front, with numbers**, what the port should reach,
-so the optimization loop (`loom-optimize`) has a finish line, and so a stopping
-decision is a measurement rather than a debate.
+The point is to give the optimization loop (`loom-optimize`) a finish line in numbers: per row, the roof of its buckets
+(bytes and FLOPs at the device's measured rates, plus irreducible costs), so a stopping decision is a measurement rather than
+a debate. Targets start from the GGUF-derived ceilings below and are revised as profiles measure the model; how they are set,
+raised and lowered is the decision rules, `loom-kb` node `method/decisions.md` section 1 "Targets".
 
 ## 0. Target and budget: what the user asked for
 
@@ -36,13 +37,13 @@ builds, gates and reverted attempts. Report how long each phase took.
 
 | User said | Goal | Budget (`--budget-h`) |
 |---|---|---|
-| Nothing, end-to-end job ("get X working, optimize, report") | The roofline TARGET per headline metric, then stretch | **The model's roofline budget for the whole job** (`e2e_budget.py MODEL.gguf`: fixed agent work + optimization + the measured workload at this model's decode/prefill speed). `qualify.sh` passes what is left after the port and qualification, minus the final gates + report (at least 10 min) |
-| Nothing, existing port ("optimize this model") | TARGET, then stretch | **30 min** |
-| A time only ("spend 3 hours", "quick pass", "overnight") | TARGET, then stretch | As stated. "Quick" ≈ 0.5 h, "thorough" ≈ 4 h, "overnight" ≈ 8 h, "don't work all night" caps it |
+| Nothing, end-to-end job ("get X working, optimize, report") | The row targets (decision rules, section 1 "Targets") | **The model's roofline budget for the whole job** (`e2e_budget.py MODEL.gguf`: fixed agent work + optimization + the measured workload at this model's decode/prefill speed). `qualify.sh` passes what is left after the port and qualification, minus the final gates + report (at least 10 min) |
+| Nothing, existing port ("optimize this model") | The row targets | **30 min** |
+| A time only ("spend 3 hours", "quick pass", "overnight") | The row targets | As stated. "Quick" ≈ 0.5 h, "thorough" ≈ 4 h, "overnight" ≈ 8 h, "don't work all night" caps it |
 | A target only ("+50 % decode", "70 tok/s") | The user's target (`--goal decode_tps=N`) | No fixed cap; the decision rules' stop reasons end it. If the projected time is more than ~2 h, say so with the numbers as soon as it is known |
 | Both | The user's target | As stated. If the projected time exceeds the budget, say so early: give what the budget buys, and what the target would take |
 
-What to do with a user's target or budget (finish line, hard cap, short budgets, never lowering a target, which lever first) is
+What to do with a user's target or budget (finish line, hard cap, short budgets, when a target moves, which lever first) is
 the decision rules, `loom-kb` node `method/decisions.md` sections 1 and 6. `qualify.sh` subtracts a reserve for the final gates, the server
 restart and the report from the budget it computes (by hand: `--reserve-min`, default 10).
 
@@ -88,12 +89,12 @@ Per metric it then prints a row:
 
 | Column | Meaning |
 |---|---|
-| ceiling | Hardware roofline. Decode: the device bandwidth (Strix Halo 228 GB/s, measured) ÷ (weights + KV read per token). Prefill: the device's dense f16 WMMA rate **at a power mode** (`--power`; Strix Halo default 85 W: 43.8 TFLOP/s sustained, see Power modes below) ÷ (2·params + causal attention flops) per token; prefill rows print `@ 85 W`. c4: 4 tokens per weight pass. For MoE, the 4 tokens route to their own experts, so those weights are read for each token. |
+| ceiling | Hardware roofline of the whole row, with peaks from microbenchmarks (streaming read; register-only WMMA at the power mode). Decode: the device bandwidth (Strix Halo 228 GB/s, measured) ÷ (weights + KV + recurrent state read and written per token). Prefill: the slower of the device's dense f16 WMMA rate **at a power mode** (`--power`; Strix Halo default 85 W: 43.8 TFLOP/s sustained, see Power modes below) ÷ (2·params + causal attention flops) per token and the weights streamed once per prefill chunk (`prefill_capacity`; the experts the chunk routes to) ÷ the bandwidth; prefill rows print `@ 85 W`. TARGET, `LAYER_US` and the efficiencies are targets, never ceilings. c4: 4 tokens per weight pass. For MoE, the 4 tokens route to their own experts, so those weights are read for each token. |
 | eff | llama.cpp's fraction of the ceiling. **This, not Loom, decides how big the win can be.** At eff 0.75, the most Loom can gain is about 1.3×. At eff 0.15, 3–6× is on the table, and such results are routinely reported for new architectures, MoE and prefill. |
 | TARGET | ceiling × the **best efficiency a Loom port has actually reached** on this hardware (`EFF` in the script; sources in the loom-kb `roofline` topic (`kb.py route --topic roofline`)). Realistic by construction. |
 | margin | TARGET ÷ llama.cpp − 1. Reported as is, with no cap and no label. |
 | stretch | ceiling × `STRETCH`: what the known but not yet built levers should give (GEMM efficiency already seen in isolation, small-op fusion, batched expert gather). |
-| at-ceiling | Under 3 % headroom: llama.cpp is near the roofline. Target parity and spend runner time elsewhere. |
+| at-ceiling | Under 3 % headroom: llama.cpp is near the naive ceiling, which then probably undercounts: recount it. llama.cpp's number is the target's floor, never its cap. |
 
 **Sanity-check the model before trusting it.** If llama.cpp's `eff` is above about
 0.95 on any metric, the roofline undercounts. Check for a missed sliding window, KV
@@ -130,8 +131,8 @@ port needed gfx12 variants. Check the loom-kb device node for the current state.
 
 ## 3. Pick the targets: realistic, achievable, impressive
 
-- **Realistic.** TARGET comes from an efficiency some port has already reached
-  here, so it is not a guess. Don't shade it down because the margin "looks too
+- **Realistic.** Before the first profile, TARGET comes from an efficiency some port has already reached
+  here, so it is not a guess; after it, the bucket roof (section 4) replaces it. Don't shade it down because the margin "looks too
   big". A large margin means llama.cpp is leaving the hardware idle.
 - **Impressive.** Report each metric as a margin over llama.cpp ROCm. Choose a
   **headline set** of 2–4 metrics that matter for the use case:
@@ -140,17 +141,16 @@ port needed gfx12 variants. Check the loom-kb device node for the current state.
   - c4 if serving many users;
   - long-context decode/prefill if the model is advertised for long context.
 
-  Lead with the metrics that have the most headroom. Drop at-ceiling metrics from
-  the headline and set them to "≥ parity".
+  Lead with the metrics that have the most headroom.
 - **Achievable.** Use the gap budget below to name the lever for each headline
   metric, and mark it **tuning** (existing kernels, retuned or fused) or **new
   kernel** (something the kit lacks: flash attention for head_dim ≠ 128, a new
   quant format, an MoE gather, GEMM pipelining). A new-kernel target is achievable
   when that kernel is built. Size it, schedule it, and don't lower the target to
   avoid it.
-- **Stretch.** What a metric works toward once every headline metric meets TARGET (decision rules, section 6).
-  Any result above TARGET raises `EFF` for every later port.
-- Announce the targets in one short table (metric, llama.cpp, target, margin, stretch, lever, tuning/new kernel), then start
+- **Past TARGET.** A row keeps going while any bucket is over its budget (decision rules, section 6); `stretch` is only a prior
+  for that until the bucket roofs exist. Any result above TARGET raises `EFF` for every later port.
+- Announce the targets in one short table (metric, leader, llama.cpp, roof, target, margin, lever, tuning/new kernel), then start
   working; the user can override them. A user's own target: the decision rules, section 1.
 
 ## 4. Gap budget: convert the target into milliseconds
@@ -170,6 +170,19 @@ not tuned. Typical buckets:
 **Feasibility check.** If the overhead the levers in hand can plausibly remove, summed over the profiled kernels, is smaller than
 `gap_ms`, the target needs a lever you do not have yet (a new kernel, a more fused design): add it to the lever list and record
 the gap in the log. The target stays (decision rules, section 1).
+
+**Per-bucket roofs.** Every decode, prefill and c4 row of `roofline.json` carries `buckets` (each with `floor_ms` per step and
+`bound`), `tokens_per_step` and `roof` (= 1000 x tokens_per_step / the floors' sum). Until a profile exists they are derived from
+the GGUF: decode per undrafted token (tokens_per_step = the drafting gain), c4 per pass of 4 streams (the experts their routing
+union), prefill per token (matmuls and attention at the WMMA rate). Then write the measured buckets per step, at the measured
+tokens per step, and pass them with `--buckets` (one entry per row name or glob; a glob reaches c4 rows only if it starts with
+`c4`) and the leaders with `--leader METRIC=TOK_S`; the row's `target` becomes max(0.9 x roof, leader, baseline), its `stretch` the roof:
+```json
+{"prefill_*": {"experts": {"bytes": 1.2e6, "flops": 3.1e8, "flops_rate": 37e12, "basis": "weights once per chunk"},
+               "recurrence": {"bytes": 2e4, "irreducible_ms": 0.012, "basis": "serial steps, measured kernel"}},
+ "decode_tps": {"tokens_per_step": 2.07, "experts": {"bytes": 1.96e9, "basis": "union of 3.2 verify rows"}}}
+```
+`bw` and `flops_rate` default to the device's. Re-run it at each revision event (decision rules, section 1 "Targets").
 
 ## 5. Steer by rate of approach (diminishing returns)
 
@@ -202,8 +215,7 @@ It works in **ms per token** (gains add; percentages don't), as follows:
    stretch.
 2. It measures the wall-clock rate at which the gap has closed over the trailing
    window. Time spent on reverted attempts counts.
-3. It projects the time to the current goal: the target, or the stretch once the
-   target is met within noise.
+3. It projects the time to the current goal: the target, then the stretch (the roof, once measured buckets exist).
 
 The verdicts (what to do with each: decision rules, section 6). The horizon is what is left of the budget, minus the reserve.
 - **CONTINUE**: at the current rate the goal is reached within the horizon. Keep
@@ -212,8 +224,8 @@ The verdicts (what to do with each: decision rules, section 6). The horizon is w
   for `--stall-min`. Do the plateau review below before any further attempt.
 - **BUDGET**: the time is used up. Run the final gates on the best build, serve it
   and report.
-- **DONE**: the goal is met (the user's target, or else the stretch), or the gap to the ceiling is within noise. Move on
-  to the next headline metric.
+- **DONE**: the recorded goal is met, or the gap to the ceiling is within noise. Check the row's buckets against their
+  budgets before moving on (decision rules, section 6).
 
 ### Plateau review (REVIEW verdict): re-profile and pivot
 
@@ -261,8 +273,8 @@ Run `audit.py` from `bench/` before writing the report. It is the definition of
 done; see `loom-benchmark`. It must print `AUDIT PASS`. Use its headline table
 (llama.cpp, Loom, margin, % of ceiling, target, met) in the report.
 
-- Report each headline metric as: target, stretch, achieved, % of ceiling, margin
-  vs llama.cpp, and met / short (with the reason). Include the approach curve (gap
+- Report each headline metric as the decision rules' section 9 says (roof, target with its revisions, achieved, % of the
+  roof, margin vs llama.cpp and the leader, met / short with the reason). Include the approach curve (gap
   vs elapsed time, from `targets.jsonl`) and the stop or pivot decisions.
 - If a port reached a higher efficiency than `EFF` (or `EFF_DRAFTED` with drafting), update it in `roofline.py`
   and add the row to the loom-kb `roofline` topic (`kb.py route --topic roofline`). Do the same for `STRETCH` if a

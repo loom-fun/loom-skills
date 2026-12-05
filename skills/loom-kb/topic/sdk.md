@@ -19,8 +19,8 @@ version. Write-ups for the SDK team are built from this file.
 
 ## SDK 0.3.0: tools re-checked (CPU execution, command programs, listings, profiling, sanitizers)
 
-Re-checked 2026-12-05 on SDK 0.3.0 (hrx-system e2c41a72; hrx-system main on 2026-12-05 changed no IR, amdgpu target or HAL code since) with kernels of the
-Qwen4-35B-A3B Strix build and single-kernel runs on a local gfx1151. Supersedes the 0.1.0 tool entries below where they differ.
+Checked on SDK 0.3.0 (hrx-system e2c41a72) with kernels of the
+Qwen4-35B-A3B Strix build and single-kernel runs on a local gfx1151. Where the 0.1.0 tool entries below differ, these hold for 0.3.0.
 - **No CPU execution of our kernels.** A CPU device exists (`--list_drivers`: `task`; `loom-compile` family `x86`, e.g. `--target=x86:znver5
   --format=x86-hal`), but every generated kernel is rejected: `TARGET/001 has no target-low contract for 'kernel.workitem.id'` (g_quant_q8,
   g_hc_mix, g_moe_combine), `TARGET/032 rejected 'kernel.subgroup.reduce'` / `'kernel.barrier'` (rope, row_scale, flash2, GEMM),

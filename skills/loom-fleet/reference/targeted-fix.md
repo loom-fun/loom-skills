@@ -133,7 +133,7 @@ Details of the tools: `fleet/README.md`.
 
 ## 4 Test a sample on DevLab
 
-All GPU work runs on DevLab, never the local GPU (rules and labels: [campaign.md](campaign.md) section "DevLab").
+All GPU work runs on the runner pool (decision rules, section 7; labels: [campaign.md](campaign.md) section "DevLab").
 
 ```bash
 python3 fleet/sample_plan.py $W/impact.json --gpus strix-halo,radeon-r9700 --json $W/plan.json --emit-jobs $W/jobs

@@ -36,7 +36,7 @@ prover facts are topic `ir-debug`; SDK tool flags in general are topic `sdk`.
 | 1 static | generator text diff; `loom-compile --root=@k`; `loom-opt --dump-ir-after-all` | 0.1-1 s | changed math in the emitted text; prover diagnostics; which pass changed a kernel |
 | 2 host | `loom_interp.py test FILE.loom` | 1-5 s per mixer case; 32 cases 110 s | wrong values; races (workgroup and grid barriers); out-of-bounds views; false `index.assume` facts; output bytes written 0 or 2+ times; barriers that never release |
 | 2 host | `loom_interp.py --promote f64` + `npy_diff.py` | 4 s per case | lost term (persists in f64) vs reordering (vanishes); which side is more accurate; the first stage that moves |
-| 3 GPU | `loom_interp.py slice` then `loom-test --sanitizer=none,race,access` | 0.3-1.6 s of GPU per run for 3 cases (the lock queue was 15 min) | what the interpreter cannot run (WMMA); GPU-only behavior (co-residency, afn math); a check of the interpreter |
+| 3 GPU | `loom_interp.py slice` then `loom-test --sanitizer=none,race,access` | 0.3-1.6 s of GPU per run for 3 cases (the lock queue was 15-25 min) | the hardware's WMMA accumulation and afn math bit for bit; GPU-only behavior (co-residency); a check of the interpreter |
 | 4 GPU | one `LEVEL=dev` gates run on the fixed build | minutes | the verdict |
 
 ## Rung 1: static, no GPU
@@ -62,13 +62,22 @@ prover facts are topic `ir-debug`; SDK tool flags in general are topic `sdk`.
 `skills/loom-optimize/kdebug/loom_interp.py` executes the generator's kernel text on the CPU: every lane of every
 workgroup in lockstep, in IR operation order and dtypes, with every memory access recorded. It runs the same
 `check.case` records loom-test runs, so existing kernel tests (make_kernel_tests.py, hc_ktest.py, ab_kernel.py output)
-run unchanged. The SDK has no CPU path for these kernels: `loom-test --device=task` (x86) rejects workgroup barriers,
-subgroup ops and workitem ids, and the VM oracle profile runs only `func.def` references.
+run unchanged. It is the default first execution rung for every correctness question ("where does it diverge, and
+why"), WMMA kernels included: on three parked numerics-moving kernels it answered both halves in 80-92 s of CPU with
+0 GPU seconds, while the GPU rung answers only "where" (no f64) after a 15-25 min `gpu.lock` queue.
+
+The SDK's CPU path covers less: `loom-test --device=task` (x86) rejects workgroup barriers, subgroup ops and workitem
+ids, has no sanitizers, and maps no 16x16 WMMA fragments; the VM oracle profile runs only `func.def` references.
+Rewriting workitem ids into a lane loop lets the barrier-free fifth of a program run there (49 of 247 kernels of a
+decode+prefill program), bitwise equal to the interpreter and 38x faster on a 262 k-lane grid, but it cannot run a
+kernel with a barrier, a subgroup op, WMMA or a grid barrier. Use it only to rerun a big barrier-free grid fast.
 
 ```
-python loom_interp.py ops FILE.loom                       # ops it cannot run (WMMA fragments, strided layouts)
+python loom_interp.py ops FILE.loom                       # ops it has no handler for; WMMA is modeled for gfx11 only
 python loom_interp.py test FILE.loom --case @c            # PASS/FAIL per expectation + findings
 python loom_interp.py test FILE.loom --promote f64 --dump-dir d64 --dump %lo   # f64 arithmetic, any SSA value dumped
+python loom_interp.py test FILE.loom --workgroups K=0:4      # a window of K's grid (big grids); expectations SKIP, diff dumps
+python loom_interp.py test FILE.loom --no-access-log          # numerics only: no race/coverage log, ~1 % of the memory
 python npy_diff.py d32 d64                                # per-stage diff: max abs, median rel, ulps, int8 codes moved
 ```
 
@@ -85,9 +94,21 @@ Findings it prints (all but `COVERAGE` fail the run):
 - `DIVIDE_BY_ZERO`: an integer division by zero in an active lane.
 - `COVERAGE`: bytes of each written buffer written, and bytes written by more than one lane.
 
+WMMA (`vector.fragment*`, `vector.mma`) follows the gfx11 wave32 16x16x16 layout, with exact products and one rounding
+per mma. The gfx1151 WMMA unit is less exact than that: on an f16 GEMM (K = 2048) its error reached 2^-17 of
+sum |a b| (median 2^-22.7) where the interpreter's model gives 2^-23.4, i.e. up to 3.9e-4 absolute on outputs of ~0.3.
+So the interpreter answers "is the math right, is there a race, which side is more accurate", and the GPU rung answers
+"how far does the hardware's WMMA move it". A wrong fragment layout would show as O(1) errors.
+
 Numerics differences from the GPU: `<afn>` math is computed exactly, subgroup and workgroup reductions use a butterfly
 tree, `fmaf` rounds once from f64. Other ops follow numpy's IEEE arithmetic in IR order, so a GPU-vs-interpreter
 difference well beyond the ulps of those ops is worth explaining before trusting either side.
+
+CPU rungs run under a memory cap (`systemd-run --user --scope -p MemoryMax=24G python loom_interp.py ...`), one large
+run at a time; slice big grids (`--workgroups`, `slice --case`) rather than running them whole. The race and coverage log
+costs ~100 bytes per accessed byte: a 24-workgroup attention case needs over 16 GiB with it and 0.14 GiB without it
+(`--no-access-log`, 39 s). Over `--mem-limit` (default half of MemAvailable) a launch stops with a MemoryBudget message
+suggesting a smaller window, instead of the machine killing the session.
 
 Build the cases the way the model runs, not the way the old test did:
 - the in-situ geometry (padded row strides, with NaN in the padding so a stray read poisons the output);
@@ -128,6 +149,8 @@ Run the old and new kernel in the interpreter on the same stress cases, in f32 a
 
 | Case | Rung that found it | Wall time | Result |
 |---|---|---|---|
-| A reader viewing [t]x2 i32 token records over the [t]x4 records the token-info kernel writes (HC act kernel; found originally by an in-model A/B with dead rows) | 1, `view_lint.py` on the pre-fix package | 1.3 s | 2 findings (verify and advance programs), 0 false positives on that and two later packages |
+| A reader viewing [t]x2 i32 token records over the [t]x4 records the token-info kernel writes (HC act kernel) | 1, `view_lint.py` on the pre-fix package | 1.3 s | 2 findings (verify and advance programs), 0 false positives on that and two later packages |
 | Fused one-launch decode HC mixer with split grid barriers, ~0.6 nat shift at the first greedy divergence | 2, interpreter, 9 lane cases + 32 stress cases, f32 and f64; 3, three cases on the GPU | 22 s + 110 s + 4 s; GPU 2.5 s | no race, OOB, false fact or coverage gap (wait removed: 14 k racy bytes reported; off-by-one target: deadlock reported); no GPU sanitizer finding. One stress case moves 1.4e-4 in h (5 int8 codes) in f32 and nothing in f64; the chain's f32 down projection is the side off the f64 result, on the GPU too (1.37e-4 vs 4.8e-7). Reordering, not a bug |
+| Packed QSA tile attention (8 tokens share the union of key tiles; WMMA), moves greedy text on 6k/15k prompts | 2, interpreter with `--no-access-log` (whole case), f32 and f64; races on a 3-workgroup window; 3, one GPU run | 39 s + 41 s (window with the log: 175 s, 5.3 GB); GPU 0.2 s after a 21 min lock queue | packed vs unpacked 4.8e-6 in f32 and still 4.8e-6 in f64, both sides 6.9e-6 off their own f64 run, same count of f16 rounding points: the f16 probability tile is rounded at a different running-max scale. Inherent to packing, not a lost term. GPU agrees (packed vs unpacked 4.8e-6; GPU vs interpreter 6.7e-6) |
+| Alpha/beta projections as one f16 WMMA GEMM (greedy text moved) | 2, interpreter f32 + f64 + a numpy split of the error; 3, one GPU run | 28-38 s + 43 s; GPU 0.05 s | the f64 run equals the f16-weight reference bit for bit: the move is the f16 weights (3.2e-5 vs f32 weights), not a bug. The race log also showed waves 4-7 recomputing and rewriting the tiles of waves 0-3 (2x WMMA work) and 4 lanes staging each x row. The GPU's WMMA adds up to 3.9e-4 (above) |
 | The interpreter itself rounded `roundf` half to even, so a 4-token case showed a 5.7e-3 move the GPU did not | 3, `npy_diff` of GPU dumps vs interpreter dumps | 0.2 s | fixed (half away from zero); interpreter and GPU now agree to 9.5e-7 on every float output. Rung 3 checks rung 2 |

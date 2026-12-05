@@ -3,6 +3,7 @@
 Ceilings are from `roofline.py` (`--device`, presets in the device registry). `EFF` in `roofline.py` is the best (or a representative) value per class.
 The measured calibration rows live with the device they were measured on: `device/strix-halo` (the table the efficiencies were fitted on) and
 `device/radeon-r9700`. Add one row per finished optimization campaign there, including ones that missed their target.
+How targets are set from per-bucket roofs and revised: `method/decisions.md` section 1, "Targets".
 
 ## Speculative decoding (`EFF_DRAFTED`)
 
@@ -22,6 +23,15 @@ cards, DFlash depth 3, local Strix Halo:
 | 〃 | c4 steady | 301.8 | 134.2 | 0.44 | |
 
 Small models sit lower: the drafter and the verify pass's fixed costs are a larger share of a short pass.
+
+## A ceiling no engine approaches
+
+Before explaining a gap away, price the costs every engine must pay that a first-order ceiling (bytes at measured bandwidth, matrix
+FLOPs at peak WMMA) leaves out: weight-format decode on VALU, softmax/exp, 16-row WMMA granularity of MoE expert buckets, weights
+touched per pass. On Strix Halo (85 W) those moved the decode and prefill ceilings by only 1-3 %; the one material change was
+small-chunk MoE prefill (-21 % at 1k, memory-bound because every chunk reads every expert). So a first-order ceiling there is a fair
+bar and the gap is in the kernels. Keep software costs (launch gaps, stalls, sub-peak kernels) out of a ceiling, calibrate rates with
+microbenchmarks rather than your own kernels, and do not ship a second ceiling model for a few percent.
 
 ## Where the remaining gap usually is
 

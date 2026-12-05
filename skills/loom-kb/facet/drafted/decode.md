@@ -24,7 +24,7 @@
 - **More on the 16-token int8 matvec** (Muse-Glimmer, interleaved `loom-benchmark --compare`):
   - Software prefetch: row r+1's weight loads issued before row r's dot products (codes split into load and
     decode functions, carried in the row loop). VGPRs 203 -> 240 (7 -> 6 waves). Gate/up 1105 -> 1142 us, down
-    577 -> 598 us, q 117 -> 114 us: no gain.
+    577 -> 598 us, q 117 -> 114 us: no gain (Muse-Glimmer 30B Q5_K).
   - 64 rows per workgroup: q 6656 x 4096 +20 %, o 4096 x 6656 +9 % (down does not fit: 80 KB of LDS).
   - Fewer rows for the small K/V projections (6656 x 256): R 8 is 18.0 vs 22.2 us, ~0.4 ms per epoch. Not
     adopted.

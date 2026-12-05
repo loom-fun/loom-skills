@@ -1,6 +1,7 @@
 """The kernel debugging tools (skills/loom-optimize/kdebug): the host interpreter's execution, race / bounds / fact /
 coverage findings and f64 promotion, the check.case driver and slicer, the record-view lint and the dump differ.
 Kernels in tests/data/kdebug/kernels.loom compile with loom-compile for gfx1151; no GPU or SDK is needed here."""
+import contextlib
 import importlib.util
 import io
 import os
@@ -43,6 +44,15 @@ def as_(b, dt):
 
 @unittest.skipIf(np is None, "numpy not installed (the kernel debug tools run in the tools environment)")
 class InterpTest(unittest.TestCase):
+    CASE = ("check.case public @c_scale {\n  %n = check.literal value(100) : index\n"
+                    '  %x = check.file.read.npy path("x.npy") : tensor<100xf32>\n'
+                    '  %e = check.file.read.npy path("e.npy") : tensor<100xf32>\n'
+                    "  %y = check.generate.fill value(0.0) : tensor<100xf32>\n"
+                    "  kernel.launch @k_scale[%n](%n, %x, %y) : [index](index, tensor<100xf32>, tensor<100xf32>)\n"
+                    "  check.expect.approximate actual(%y) expected(%e) atol(0.0) rtol(0.0) nan(same) : tensor<100xf32>, tensor<100xf32>\n"
+                    '  check.file.write.npy value(%y) path("y.npy") mode(always) : tensor<100xf32>\n'
+                    "  check.return\n}\n")
+
     def run_k(self, text, name, dvals, lvals, **kw):
         rep = LI.Report()
         L, cov = LI.launch(LI.Module(text), name, dvals, lvals, rep, **kw)
@@ -189,10 +199,138 @@ class InterpTest(unittest.TestCase):
             self.assertNotIn("@k_grid2(", sl)
             self.assertNotIn("@k_sum_lds(", sl)
 
+    def test_memory_budget_refuses_before_and_during_a_launch(self):
+        x = np.arange(100, dtype=np.float32)
+        # per-lane state over the limit: refused before any lane runs, with a window that fits
+        _, L, _ = self.run_k(kernels(), "k_scale", [100], [100, buf(x), buf(np.zeros(100, np.float32))])
+        per_wg = 64 * L.lane_bytes()
+        with self.assertRaises(LI.MemoryBudget) as cm:
+            self.run_k(kernels(), "k_scale", [100], [100, buf(x), buf(np.zeros(100, np.float32))], mem_limit=per_wg + 1)
+        self.assertIn("--workgroups k_scale=0:1;", str(cm.exception))
+        # one workgroup over the limit: no window is suggested (it would be the one that failed)
+        with self.assertRaises(LI.MemoryBudget) as cm:
+            self.run_k(kernels(), "k_scale", [64], [64, buf(x[:64]), buf(np.zeros(64, np.float32))], mem_limit=per_wg - 1)
+        self.assertNotIn("--workgroups", str(cm.exception))
+        self.assertIn("one workgroup is already over the limit", str(cm.exception))
+        self.assertIn("systemd-run", str(cm.exception))
+        # the access log passes the limit part way: refused, pointing at a window and --no-access-log
+        with self.assertRaises(LI.MemoryBudget) as cm:
+            self.run_k(kernels(), "k_scale", [100], [100, buf(x), buf(np.zeros(100, np.float32))], mem_limit=60000)
+        self.assertIn("--no-access-log", str(cm.exception))
+        # without the log the same limit is enough, values are still right
+        y = buf(np.zeros(100, np.float32))
+        rep, L, cov = self.run_k(kernels(), "k_scale", [100], [100, buf(x), y], mem_limit=60000, track=False)
+        np.testing.assert_array_equal(as_(y, np.float32), x * 2)
+        self.assertEqual(L.log_bytes, 0)
+
+    def test_workgroup_window_runs_part_of_the_grid(self):
+        x = np.arange(100, dtype=np.float32)
+        y = buf(np.full(100, -1.0, np.float32))
+        rep, L, cov = self.run_k(kernels(), "k_scale", [100], [100, buf(x), y], wg_range=(1, 2))
+        out = as_(y, np.float32)
+        np.testing.assert_array_equal(out[64:], x[64:] * 2)   # workgroup 1 keeps its own ids
+        self.assertTrue((out[:64] == -1).all())               # workgroup 0 did not run
+        self.assertEqual(L.nwg, 1)
+        self.assertEqual(rep.count("slice"), 1)
+        self.assertEqual(rep.count("oob"), 0, rep.items)
+
+    def test_window_over_a_grid_barrier_is_a_deadlock_and_case_expectations_are_not_judged(self):
+        x = np.zeros(128, np.float32)
+        with self.assertRaises(LI.KernelFault):
+            self.run_k(kernels(), "k_grid2", [0], [0, buf(x), buf(np.zeros(4, np.float32)), buf(np.zeros(1, np.float32)),
+                                                  buf(np.zeros(1, np.int32))], wg_range=(1, 3))
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "t.loom")
+            with open(f, "w") as fh:
+                fh.write(kernels() + self.CASE)
+            np.save(os.path.join(d, "x.npy"), np.arange(100, dtype=np.float32))
+            np.save(os.path.join(d, "e.npy"), np.arange(100, dtype=np.float32) * 2)
+            with redirect_stdout(io.StringIO()) as out:
+                rc = LI.main(["test", f, "--workgroups", "k_scale=1:2"])
+            self.assertEqual(rc, 0, out.getvalue())
+            self.assertIn("SKIP %y vs %e", out.getvalue())
+            for bad in ("4", "k_scale=2:1", "nope=0:1"):
+                with self.assertRaises(SystemExit), redirect_stdout(io.StringIO()), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    LI.main(["test", f, "--workgroups", bad])
+
+    def test_wmma_tile_strided_store_and_per_lane_buffer(self):
+        rng = np.random.default_rng(0)
+        a = rng.standard_normal((16, 32)).astype(np.float16)
+        wa = rng.standard_normal((16, 32)).astype(np.float16)   # rows 0..7 come from wa, rows 8..15 from wb
+        wb = rng.standard_normal((16, 32)).astype(np.float16)
+        y = buf(np.full((16, 32), -7.0, np.float32))
+        rep, L, cov = self.run_k(kernels(), "k_mma", [1], [1, buf(a), buf(wa), buf(wb), y])
+        w = np.concatenate([wa[:8], wb[8:]])
+        exact = a.astype(np.float64) @ w.astype(np.float64).T
+        out = as_(y, np.float32).reshape(16, 32)
+        np.testing.assert_allclose(out[:, :16], exact, rtol=0, atol=1e-5)
+        self.assertTrue((out[:, 16:] == -7).all())              # the strided view covers columns 0..15 only
+        self.assertEqual(cov[y.name][:2], (16 * 16 * 4, 0))     # each output element written by exactly one lane
+        for k in ("race", "oob", "assume", "divergent_barrier"):
+            self.assertEqual(rep.count(k), 0, rep.items)
+        # the same tile through a 3-d view: leading indices are kept
+        k3 = kernels().replace("%av = buffer.view %a[%zero] : buffer -> view<16x32xf16>",
+                               "%av = buffer.view %a[%zero] : buffer -> view<1x16x32xf16>").replace(
+            "%av[%c0, %k] shape [%c16, %c16] : view<16x32xf16>", "%av[%c0, %c0, %k] shape [%c16, %c16] : view<1x16x32xf16>")
+        y3 = buf(np.full((16, 32), -7.0, np.float32))
+        self.run_k(k3, "k_mma", [1], [1, buf(a), buf(wa), buf(wb), y3])
+        np.testing.assert_array_equal(as_(y3, np.float32), as_(y, np.float32))
+
+    def test_bit_counts_and_result_less_atomic(self):
+        pop, hist = buf(np.zeros(64, np.int32)), buf(np.zeros(8, np.int32))
+        rep, L, cov = self.run_k(kernels(), "k_bits", [1], [1, pop, hist])
+        lanes = np.arange(64)
+        np.testing.assert_array_equal(as_(pop, np.int32), [bin(v).count("1") for v in lanes])
+        tz = [(int(v) & -int(v)).bit_length() - 1 for v in lanes + 1]
+        np.testing.assert_array_equal(as_(hist, np.int32), np.bincount(tz, minlength=8))
+        for k in ("race", "oob", "assume"):
+            self.assertEqual(rep.count(k), 0, rep.items)
+
+    def test_per_lane_buffer_source_written_and_gfx12_fragment_lengths_refused(self):
+        rng = np.random.default_rng(0)
+        a = buf(rng.standard_normal((16, 32)).astype(np.float16))
+        wa = buf(np.zeros((16, 32), np.float32))               # also the output: a store into a selected source
+        wb = buf(rng.standard_normal((16, 32)).astype(np.float16))
+        with self.assertRaisesRegex(LI.Unsupported, "buffer chosen per lane"):
+            self.run_k(kernels(), "k_mma", [1], [1, a, wa, wb, wa])
+        y = buf(np.zeros((16, 32), np.float32))
+        lhs8 = kernels().replace("shape [%c16, %c16] : view<16x32xf16> -> vector<16xf16>",
+                                 "shape [%c16, %c16] : view<16x32xf16> -> vector<8xf16>")
+        with self.assertRaisesRegex(LI.Unsupported, "lhs fragment of 8 elements"):
+            self.run_k(lhs8, "k_mma", [1], [1, a, buf(np.zeros((16, 32), np.float16)), wb, y])
+
+    def test_bit_counts_at_64_and_1_bit_and_atomic_without_attributes(self):
+        class Stub:
+            val = staticmethod(lambda tok, env: env[tok])
+            bind = staticmethod(lambda op, env, vals: env.__setitem__("out", vals[0]))
+        x64 = np.array([-1, -(1 << 63), 0, 6], np.int64)
+        for name, ty, x, want in (("scalar.ctpopi", "i64", x64, [64, 1, 0, 2]),
+                                  ("scalar.cttzi", "i64", x64, [0, 63, 64, 1]),
+                                  ("scalar.ctpopi", "i1", np.array([True, False]), [1, 0]),
+                                  ("scalar.cttzi", "i1", np.array([True, False]), [0, 1])):
+            env = {"%x": x}
+            LI.Launch._bitcount(Stub, LI.Op(["%r"], name, None, f"%x : {ty}", 1), env, None)
+            np.testing.assert_array_equal(env["out"].astype(np.int64), want, err_msg=f"{name} {ty}")
+        noattr = kernels().replace(" {ordering = relaxed, scope = workgroup} : i32, view<8xi32>", " : i32, view<8xi32>")
+        pop, hist = buf(np.zeros(64, np.int32)), buf(np.zeros(8, np.int32))
+        self.run_k(noattr, "k_bits", [1], [1, pop, hist])
+        self.assertEqual(int(as_(hist, np.int32).sum()), 64)
+
+    def test_scf_for_header_regex_is_linear(self):
+        import time
+        ok = "%c = [%a to %b step %s](%x = %i : f32) -> (f32) unroll {"
+        self.assertTrue(LI.SCF_FOR.match(ok))
+        self.assertTrue(LI.SCF_FOR.match("%c = [%a to %b step %s] unroll(4) nounroll {"))
+        bad = "%c = [%a to %b step %s] " + "a" * 5000 + " ("
+        t0 = time.perf_counter()
+        self.assertIsNone(LI.SCF_FOR.match(bad))
+        self.assertLess(time.perf_counter() - t0, 0.5)
+
     def test_unsupported_ops_listed(self):
         mod = LI.Module("kernel.def export(\"k\") @k(%n: index) {\n} launch(%a: buffer) {\n"
-                        "  %f = vector.mma %a, %a, %a : vector<16xf16>\n  kernel.return\n}\n")
-        self.assertEqual(LI.unsupported_ops(mod), ["vector.mma"])
+                        "  %f = vector.fragment.repack %a : vector<16xf16>\n  kernel.return\n}\n")
+        self.assertEqual(LI.unsupported_ops(mod), ["vector.fragment.repack"])
 
 
 @unittest.skipIf(np is None, "numpy not installed")

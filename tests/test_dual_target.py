@@ -1,6 +1,5 @@
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,9 +20,15 @@ CASES = (ROOT / "tests/data/dual_target_cases.loom-test").read_text()   # a GEMM
 
 
 def loom_compile():
-    for c in (os.environ.get("LOOM_COMPILE"), shutil.which("loom-compile")):
-        if c and os.path.exists(c):
-            return c
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import loom_sdk
+    return loom_sdk.tool("loom-compile")
+
+
+def loom_link():
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import loom_sdk
+    return loom_sdk.tool("loom-link")
 
 
 class DualTargetTests(unittest.TestCase):
@@ -82,7 +87,7 @@ class DualTargetTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(p.read_text(), self.apply(FIXTURE))
 
-    @unittest.skipUnless(loom_compile(), "loom-compile not found (set LOOM_COMPILE)")
+    @unittest.skipUnless(loom_compile(), "loom-compile of the pinned hrx-loom not found (tests/loom_sdk.py)")
     def test_compiles_for_both_targets(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "dual.loom"
@@ -140,9 +145,9 @@ class ProgramSelectTests(unittest.TestCase):
         finally:
             os.environ.pop("LOOM_DUAL_SELECT") if old is None else os.environ.__setitem__("LOOM_DUAL_SELECT", old)
 
-    @unittest.skipUnless(shutil.which("loom-link"), "loom-link not found")
+    @unittest.skipUnless(loom_link(), "loom-link of the pinned hrx-loom not found (tests/loom_sdk.py)")
     def test_link_keeps_one_provider_per_target(self):
-        link = shutil.which("loom-link")
+        link = loom_link()
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "dual.loom"
             p.write_text(self.prog)
@@ -177,7 +182,7 @@ class KernelTestSelectTests(unittest.TestCase):
         text, _ = ktest_select.select(lib, CASES, "gfx1151", rdna4=True)
         self.assertIn("check.case public @gemm_q4_k_store", text)
 
-    @unittest.skipUnless(loom_compile(), "loom-compile not found (set LOOM_COMPILE)")
+    @unittest.skipUnless(loom_compile(), "loom-compile of the pinned hrx-loom not found (tests/loom_sdk.py)")
     def test_combined_files_compile(self):
         with tempfile.TemporaryDirectory() as d:
             for arch, root in (("gfx1151", K), ("gfx1201", TWIN)):

@@ -20,7 +20,14 @@ computed exactly, subgroup/workgroup reductions use a butterfly tree, fma is com
 --promote f64 all float arithmetic runs in f64 and only stores round to the buffer's type: a difference between two
 kernel variants that survives --promote is math (a lost or changed term), one that vanishes is rounding/order.
 
-Not supported (raises Unsupported naming the op): WMMA fragments (vector.mma, vector.fragment*), strided-layout views.
+WMMA: vector.fragment / fragment.load / fragment.store / vector.mma follow the gfx11 wave32 16x16x16 layout; mma is
+exact products plus one rounding to the accumulator type. The gfx1151 WMMA unit is less exact (measured up to 2^-17 of
+sum |a b| on a K = 2048 GEMM), so compare WMMA outputs with the GPU at that tolerance, not ulps. Fragment lengths other
+than gfx11 wave32's (16 per lane for lhs/rhs, 8 for init/result) raise Unsupported; gfx12 (R9700) kernels that happen to
+use the same lengths are not detected, so run the interpreter on gfx11 builds only. Also supported: strided views (encoding.layout.strided), ctpop/cttz, view.atomic.reduce,
+and a buffer chosen per lane (scf.select of two global buffers the kernel never writes).
+Not supported (raises Unsupported naming the op): other fragment shapes and roles, vector access along a non-unit
+innermost stride.
 Race model limit: release arrives are counted per workgroup, not per counter, so a kernel that synchronizes through two
 or more counters released by different lanes of one workgroup can hide a race (one grid-barrier counter is exact).
 
@@ -28,7 +35,13 @@ usage:
   python loom_interp.py test FILE.loom [--case @name] [--promote f64] [--subgroup 32] [--dump-dir DIR] [--json OUT]
   python loom_interp.py ops FILE.loom            # which ops the file uses that the interpreter does not support
   python loom_interp.py slice FILE.loom --case @a [--case @b] [--json OUT.loom]   # only those cases + what they reach
+  python loom_interp.py test FILE.loom --workgroups [KERNEL=]0:64   # big grid: run a window of workgroups
+  python loom_interp.py test FILE.loom --no-access-log    # numerics only: no race/coverage log (memory, time)
 A dumped value inside a loop holds its last iteration.
+Memory: every launch is checked against --mem-limit (default half of MemAvailable) before it runs (per-lane SSA state)
+and while it runs (the access log the race and coverage analysis needs); over the limit the case fails with a
+MemoryBudget message naming a --workgroups window that fits. Run it under a cgroup cap as well:
+  systemd-run --user --scope -p MemoryMax=24G python loom_interp.py test ...
 """
 import argparse
 import json
@@ -40,12 +53,36 @@ import time
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from loom_ir import (KernelFault, Module, Unsupported, _strip_comment, parse_ops, split_top,  # noqa: E402,F401
+from loom_ir import (KernelFault, Module, Op, Unsupported, _strip_comment, parse_ops, split_top,  # noqa: E402,F401
                      split_view_type, walk)
 
 SUBGROUP = 32
 MAX_SPIN = 4096
 FAILING = ("race", "oob", "assume", "deadlock", "divergent_barrier", "divide_by_zero")
+LOG_BYTES_PER_LANE = 48      # one access-log entry per lane: byte, lane, barrier, arrive, clock row (int64) + slack
+ANALYZE_BYTES_PER_BYTE = 100  # race/coverage analysis per accessed byte (calibrated: 2.5 GB peak RSS measured where 2.7 GB is estimated)
+
+
+class MemoryBudget(KernelFault):
+    """A launch would exceed the interpreter's memory limit (an unbounded run OOM-kills the whole machine)."""
+
+
+def mem_available():
+    """MemAvailable in bytes (Linux), or None."""
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    except OSError:
+        pass
+    return None
+
+
+def default_mem_limit():
+    """Half of MemAvailable at start (8 GiB when unknown)."""
+    m = mem_available()
+    return m // 2 if m else 8 << 30
 
 
 def _round_half_away(x):
@@ -94,11 +131,35 @@ class BufRef:
 
 
 class View:
-    __slots__ = ("buf", "off", "dims", "dt", "tname", "line")
+    __slots__ = ("buf", "off", "dims", "dt", "tname", "line", "strides")
 
-    def __init__(self, buf, off, dims, tname, line):
+    def __init__(self, buf, off, dims, tname, line, strides=None):
         self.buf, self.off, self.dims, self.tname, self.line = buf, off, dims, tname, line
         self.dt = scalar_dtype(tname)
+        self.strides = strides   # element strides of an encoding.layout.strided view; None = row-major
+
+
+class Layout:
+    __slots__ = ("strides",)
+
+    def __init__(self, strides):
+        self.strides = strides
+
+
+# scf.for %i = [lo to hi step s](%c = %init : T) -> (T) unroll {   (trailing attributes are words, each optionally
+# with a parenthesized argument and separated by whitespace, so a non-matching header fails in linear time)
+SCF_FOR = re.compile(r"(%[\w.$-]+)\s*=\s*\[(\S+)\s+to\s+(\S+)\s+step\s+(\S+)\]\s*(?:\((.*?)\))?\s*"
+                     r"(?:->.*|(?:[a-z_]+(?:\([^)]*\))?(?:\s+|(?=\{)))*)\{$")
+
+
+def view_type(t):
+    """'view<16x32xf32, %lay>' -> (['16', '32'], 'f32', '%lay'); plain views give layout None."""
+    m = re.match(r"view<(.*),\s*(%[\w.$-]+)>$", t.strip())
+    if m:
+        dims, et = split_view_type(f"view<{m.group(1)}>")
+        return dims, et, m.group(2)
+    dims, et = split_view_type(t)
+    return dims, et, None
 
 
 class Report:
@@ -121,8 +182,13 @@ class Report:
 class Launch:
     """One kernel launch: every lane of every workgroup as one numpy lane axis."""
 
-    def __init__(self, mod, kop, args, report, promote=None, subgroup=SUBGROUP, dumps=None, tag=""):
+    def __init__(self, mod, kop, args, report, promote=None, subgroup=SUBGROUP, dumps=None, tag="", wg_range=None,
+                 mem_limit=None):
         self.mod, self.kop, self.report, self.promote, self.sg, self.tag = mod, kop, report, promote, subgroup, tag
+        self.wg_range, self.mem_limit, self.wg0, self.log_bytes, self.state_bytes = wg_range, mem_limit, 0, 0, 0
+        self.track = True     # access log for races and coverage (off: values, OOB, facts and deadlocks only)
+        self.selected = {}    # per-lane buffer choices (read-only concatenations)
+        self.select_src = []  # their source buffers: a later store into one raises
         self.dumps, self.dumped = set(dumps or ()), {}
         hdr = kop.headers[0]
         dparams = re.match(r"kernel\.def[^@]*@[\w.$-]+\((.*?)\)\s*\{", hdr).group(1)
@@ -152,7 +218,16 @@ class Launch:
 
     def run(self, dvals, lvals):
         nwg, ws = self.grid(dvals)
+        self.grid_nwg = nwg
+        if self.wg_range:
+            a, b = max(0, self.wg_range[0]), min(nwg, self.wg_range[1])
+            if a >= b:
+                raise KernelFault(f"--workgroups {self.wg_range[0]}:{self.wg_range[1]} selects nothing of {nwg} workgroups")
+            self.wg0, nwg = a, b - a
+            self.report.add("slice", f"{self.tag}: ran workgroups {a}:{b} of {self.grid_nwg} (findings name workgroups "
+                                     f"relative to {a}; a grid barrier waiting for the others is reported as a deadlock)")
         self.nwg, self.wg_size, self.N = nwg, ws, nwg * ws
+        self.check_budget()
         n = self.N
         self.lane = np.arange(n, dtype=np.int64)
         self.wg = self.lane // ws
@@ -167,7 +242,9 @@ class Launch:
         env = {}
         for nm, ty, v in zip(self.lnames, self.ltypes, lvals):
             if isinstance(v, Buffer) and ty.startswith("view<"):
-                dims, et = split_view_type(ty)
+                dims, et, lay = view_type(ty)
+                if lay:
+                    raise Unsupported(f"strided view as a kernel argument ({nm}: {ty})")
                 env[nm] = View(v, np.zeros(1, np.int64), [int(d) for d in dims], et, 0)
             elif isinstance(v, Buffer):
                 env[nm] = BufRef(v, np.zeros(1, np.int64))
@@ -175,6 +252,48 @@ class Launch:
                 env[nm] = np.array([v], scalar_dtype(ty) if ty in _DT else np.int64)
         self.exec_region(self.kop.regions[1], env, np.ones(n, bool))
         return env
+
+    # -- memory budget
+    def lane_bytes(self):
+        """Bytes of per-lane SSA state: every result of every op of the kernel body held at once (an upper bound)."""
+        total = 0
+        for op in walk(self.kop.regions[1] if len(self.kop.regions) > 1 else []):
+            if not op.res:
+                continue
+            ty = op.rest.rsplit("->", 1)[-1] if "->" in op.rest else op.rest.rsplit(":", 1)[-1]
+            k, _ = parse_vec(ty.split(",")[0])
+            total += len(op.res) * (k or 1) * 8
+        return total
+
+    def _too_big(self, need, what, partial=False):
+        def size(b):
+            return f"{b / 2**30:.1f} GiB" if b >= 2**30 else f"{b / 2**20:.1f} MiB" if b >= 2**20 else f"{b} bytes"
+        k = self.kop.headers[0].split("@", 1)[1].split("(", 1)[0]
+        if partial:   # the log passed the limit part way through: the total is unknown, so only a smaller guess
+            fit = max(self.nwg // 4, 1)
+        else:
+            fit = int(self.mem_limit // max(need // max(self.nwg, 1), 1))
+        fit = min(fit, self.nwg - 1)
+        if fit >= 1:
+            window = (f"run a smaller window ({'try' if partial else 'at most'} {fit} workgroups): "
+                      f"--workgroups {k}={self.wg0}:{self.wg0 + fit}; ")
+        else:
+            window = ("one workgroup is already over the limit; " if not partial or self.nwg == 1
+                      else "no smaller window is known to fit; ")
+        raise MemoryBudget(
+            f"{self.tag}: {what} needs {'over ' if partial else '~'}{size(need)} for {self.nwg} workgroups x "
+            f"{self.wg_size} lanes, over the {size(self.mem_limit)} limit (--mem-limit). Options: {window}"
+            + ("for a numerics question skip the race/coverage log (--no-access-log); " if partial else "")
+            + "keep only the failing case (`loom_interp.py slice FILE --case @c`); make the case smaller (fewer "
+              "tokens/rows); or raise --mem-limit. Run CPU rungs under a cap: "
+              "systemd-run --user --scope -p MemoryMax=24G python loom_interp.py ...")
+
+    def check_budget(self):
+        if not self.mem_limit:
+            return
+        self.state_bytes = self.N * self.lane_bytes()
+        if self.state_bytes > self.mem_limit:
+            self._too_big(self.state_bytes, "per-lane SSA state")
 
     # -- helpers
     def val(self, tok, env, ty=None):
@@ -221,6 +340,17 @@ class Launch:
                 return a
             if not c.any():
                 return b
+            if isinstance(a, BufRef) and isinstance(b, BufRef):
+                # a buffer chosen per lane (scf.select of two weight buffers): one read-only concatenation of both
+                key = (id(a.buf), id(b.buf))
+                for s in (a.buf, b.buf):
+                    if s.kind != "global" or s in self.writes_seen:
+                        raise Unsupported(f"a buffer chosen per lane from {s.name}, which is {s.kind} or written by the kernel")
+                if key not in self.selected:
+                    self.select_src.append((a.buf, b.buf))
+                    self.selected[key] = Buffer(f"select({a.buf.name},{b.buf.name})",
+                                                np.concatenate([a.buf.data, b.buf.data]), "select")
+                return BufRef(self.selected[key], np.where(np.broadcast_to(c, (self.N,)), a.base, a.buf.data.size + b.base))
             raise Unsupported("a view chosen per lane (scf.if / loop yielding different views in different lanes)")
         c = cond if np.ndim(a) <= 1 and np.ndim(b) <= 1 else cond[:, None]
         return np.where(c, a, b).astype(np.result_type(a, b))
@@ -272,7 +402,7 @@ class Launch:
         self.bind(op, env, [self.merge(c, x, y)])
 
     def op_scf_for(self, op, env, mask):
-        m = re.match(r"(%[\w.$-]+)\s*=\s*\[(\S+)\s+to\s+(\S+)\s+step\s+(\S+)\]\s*(?:\((.*?)\))?\s*(?:->.*)?\{$", op.headers[0].split("scf.for", 1)[1].strip())
+        m = SCF_FOR.match(op.headers[0].split("scf.for", 1)[1].strip())
         if not m:
             raise Unsupported(f"line {op.line}: scf.for form")
         iv, lb, ub, st = m.group(1), self.val(m.group(2), env), self.val(m.group(3), env), self.val(m.group(4), env)
@@ -386,7 +516,7 @@ class Launch:
         return y if attr == "y" else flat // (dims[0] * dims[1])
 
     def op_kernel_workgroup_id(self, op, env, mask):
-        self.bind(op, env, [self._axis(self.wg, self.wg_dims, op.attr or "x")])
+        self.bind(op, env, [self._axis(self.wg + self.wg0, self.wg_dims, op.attr or "x")])
 
     def op_kernel_workitem_id(self, op, env, mask):
         self.bind(op, env, [self._axis(self.lane % self.wg_size, self.ws_dims, op.attr or "x")])
@@ -817,7 +947,7 @@ class Launch:
         m = re.match(r"(%\S+)\[(\S+)\]\s*:\s*buffer\s*->\s*(view<.*>)\s*$", op.rest)
         ref = self.val(m.group(1), env)
         off = self.val(m.group(2), env, "offset")
-        dims, et = split_view_type(m.group(3))
+        dims, et, lay = view_type(m.group(3))
         rd = []
         for d in dims:
             if d.startswith("%"):
@@ -825,19 +955,31 @@ class Launch:
                 rd.append(int(v.max()))
             else:
                 rd.append(int(d))
-        self.bind(op, env, [View(ref.buf, ref.base + off, rd, et, op.line)])
+        self.bind(op, env, [View(ref.buf, ref.base + off, rd, et, op.line, env[lay].strides if lay else None)])
+
+    def op_encoding_layout_strided(self, op, env, mask):
+        toks = re.match(r"\[(.*)\]", op.rest.strip()).group(1)
+        st = [np.asarray(self.val(s, env)) for s in split_top(toks)]
+        if any(np.unique(s).size > 1 for s in st):
+            raise Unsupported(f"line {op.line}: strides that differ between lanes")
+        self.bind(op, env, [Layout([int(s.max()) for s in st])])
 
     def _addr(self, v, idx_txt, env, mask, k, op):
-        idx = [self.val(t, env) for t in split_top(idx_txt)]
+        return self._index_addr(v, [self.val(t, env) for t in split_top(idx_txt)], mask, k, op)
+
+    def _index_addr(self, v, idx, mask, k, op):
+        """Byte address per lane of view element idx (k contiguous elements along the last dim), with bounds checks."""
         if len(idx) != len(v.dims):
             raise KernelFault(f"line {op.line}: {len(idx)} indices for a {len(v.dims)}-d view")
+        if k > 1 and v.strides and v.strides[-1] != 1:
+            raise Unsupported(f"line {op.line}: vector access along a non-unit innermost stride")
         lin = np.zeros(1, np.int64)
         bad = np.zeros(self.N, bool)
         for j, (i, d) in enumerate(zip(idx, v.dims)):
             i = np.asarray(i).astype(np.int64)
             ext = k if j == len(v.dims) - 1 else 1
             bad |= np.broadcast_to((i < 0) | (i + ext > d), (self.N,))
-            lin = lin * d + i
+            lin = lin + i * v.strides[j] if v.strides else lin * d + i
         es = np.dtype(v.dt).itemsize
         byte = np.broadcast_to(v.off + lin * es, (self.N,))
         nbytes = k * es
@@ -851,7 +993,15 @@ class Launch:
         return byte, nbytes, mask & ~bad
 
     def _log(self, buf, byte, nbytes, live, write, line, atomic=False):
+        if write and live.any() and (buf.kind == "select" or any(buf in k for k in self.select_src)):
+            raise Unsupported(f"line {line}: a store through or into a buffer chosen per lane")
+        if not self.track:
+            return
         lanes = np.nonzero(live)[0]
+        if lanes.size and self.mem_limit:
+            self.log_bytes += lanes.size * (LOG_BYTES_PER_LANE + nbytes * ANALYZE_BYTES_PER_BYTE)
+            if self.state_bytes + self.log_bytes > self.mem_limit:
+                self._too_big(self.state_bytes + self.log_bytes, f"the access log and race analysis (at line {line})", partial=True)
         if lanes.size:
             self.access.append((buf, byte[lanes], nbytes, lanes, write, self.bar[lanes].copy(),
                                 self.arr_wg[self.wg[lanes]], self.vrow[lanes].copy(), line, atomic))
@@ -895,15 +1045,97 @@ class Launch:
 
     op_vector_store = op_view_store = _store
 
+    # -- WMMA fragments (gfx11 wave32 16x16x16 layout; lanes 16-31 repeat lanes 0-15 for lhs and rhs)
+    #   lhs vector<16>: lane l holds A[l % 16, 0..15]; rhs vector<16>: lane l holds B[0..15, l % 16];
+    #   init/result vector<8>: lane l holds C[2 i + l // 16, l % 16], i = 0..7.
+    def _frag_coords(self, role, r0, c0, shape, op):
+        if self.sg != 32 or shape != [16, 16]:
+            raise Unsupported(f"line {op.line}: fragment shape {shape} at subgroup {self.sg} (supported: 16x16, wave32)")
+        sl = self.lane % 32
+        if role == "lhs":
+            return [(r0 + sl % 16, c0 + e) for e in range(16)]
+        if role == "rhs":
+            return [(r0 + e, c0 + sl % 16) for e in range(16)]
+        if role in ("result", "init"):
+            return [(r0 + 2 * e + sl // 16, c0 + sl % 16) for e in range(8)]
+        raise Unsupported(f"line {op.line}: fragment role {role}")
+
+    def _frag_access(self, op, env, view_tok, idx_txt):
+        v = self.val(view_tok, env)
+        idx = [np.broadcast_to(np.asarray(self.val(s, env)).astype(np.int64), (self.N,)) for s in split_top(idx_txt)]
+        if len(idx) < 2:
+            raise Unsupported(f"line {op.line}: fragment access on a 1-d view")
+        lead, (r0, c0) = idx[:-2], idx[-2:]
+        shape = [int(np.asarray(self.val(s, env)).max()) for s in split_top(re.search(r"shape\s*\[(.*?)\]", op.rest).group(1))]
+        return v, [lead + [r, c] for r, c in self._frag_coords(op.attr, r0, c0, shape, op)]
+
+    def op_vector_fragment(self, op, env, mask):
+        self.bind(op, env, [self.val(op.rest.split()[0], env)])
+
+    def op_vector_fragment_load(self, op, env, mask):
+        m = re.match(r"(%\S+)\[(.*?)\]\s*shape", op.rest)
+        v, coords = self._frag_access(op, env, m.group(1), m.group(2))
+        out = []
+        want = {"lhs": 16, "rhs": 16, "init": 8, "result": 8}[op.attr]
+        got, _ = parse_vec(op.rest.rsplit("->", 1)[1])
+        if got != want:
+            raise Unsupported(f"line {op.line}: {op.attr} fragment of {got} elements per lane (gfx11 wave32 has {want}; "
+                              f"another target's layout is not modeled)")
+        for ix in coords:
+            byte, nb, live = self._index_addr(v, ix, mask, 1, op)
+            self._log(v.buf, byte, nb, live, False, op.line)
+            out.append(self._gather(v, byte, nb, live, 1)[:, 0])
+        res = np.stack(out, 1)
+        self.bind(op, env, [res.astype(np.float64) if self.promote and v.dt in (np.float32, np.float16) else res])
+
+    def op_vector_fragment_store(self, op, env, mask):
+        m = re.match(r"(%\S+),\s*(%\S+)\[(.*?)\]\s*shape", op.rest)
+        x = self.full(self.val(m.group(1), env))
+        v, coords = self._frag_access(op, env, m.group(2), m.group(3))
+        if x.shape[1:] != (len(coords),):
+            raise Unsupported(f"line {op.line}: {op.attr} fragment of {x.shape[1:]} elements per lane (gfx11 wave32 has "
+                              f"{len(coords)})")
+        for e, ix in enumerate(coords):
+            byte, nb, live = self._index_addr(v, ix, mask, 1, op)
+            self._log(v.buf, byte, nb, live, True, op.line)
+            lanes = np.nonzero(live)[0]
+            if lanes.size:
+                data = np.ascontiguousarray(x[lanes, e].astype(v.dt)).view(np.uint8).reshape(len(lanes), -1)
+                v.buf.data[(byte[lanes][:, None] + np.arange(nb)).reshape(-1)] = data.reshape(-1)
+        self.writes_seen.add(v.buf)
+
+    def op_vector_mma(self, op, env, mask):
+        """D = C + A @ B per wave: exact products, one rounding to the accumulator type (the hardware's internal
+        order and rounding are not modeled: expect ulp-level differences from the GPU)."""
+        a, b, c = [self.full(self.val(s, env)) for s in split_top(op.rest.split(":")[0])]
+        if a.shape[1:] != (16,) or b.shape[1:] != (16,) or c.shape[1:] != (8,) or self.sg != 32 or self.N % 32:
+            raise Unsupported(f"line {op.line}: vector.mma operands {a.shape[1:]} {b.shape[1:]} {c.shape[1:]}")
+        part = np.broadcast_to(mask, (self.N,)).reshape(-1, 32)
+        if (part.any(1) & ~part.all(1)).any():
+            self.report.add("divergent_barrier", f"{self.tag} line {op.line}: vector.mma reached by part of a wave")
+        w = self.N // 32
+        A = a.reshape(w, 32, 16)[:, :16].astype(np.float64)          # [wave, m, k]
+        B = b.reshape(w, 32, 16)[:, :16].astype(np.float64)          # [wave, n, k]
+        cw = c.reshape(w, 32, 8).astype(np.float64)
+        C = np.empty((w, 16, 16))
+        for h in range(2):
+            C[:, h::2, :] = cw[:, h * 16:(h + 1) * 16, :].transpose(0, 2, 1)
+        D = C + np.einsum("wmk,wnk->wmn", A, B)
+        out = np.empty((w, 32, 8))
+        for h in range(2):
+            out[:, h * 16:(h + 1) * 16, :] = D[:, h::2, :].transpose(0, 2, 1)
+        self.bind(op, env, [out.reshape(self.N, 8).astype(np.float64 if self.promote else c.dtype)])
+
     def op_view_atomic_rmw(self, op, env, mask):
-        m = re.match(r"(%\S+),\s*(%\S+)\[(.*?)\]\s*\{(.*?)\}", op.rest)
+        m = re.match(r"(%\S+),\s*(%\S+)\[(.*?)\]\s*(?:\{(.*?)\})?", op.rest)
         x = self.full(self.val(m.group(1), env))
         v = self.val(m.group(2), env)
         byte, nb, live = self._addr(v, m.group(3), env, mask, 1, op)
         self._log(v.buf, byte, nb, live, True, op.line, atomic=True)
         old = np.zeros(self.N, v.dt)
-        rel = "release" in m.group(4) or "acq_rel" in m.group(4)
-        acq = "acquire" in m.group(4) or "acq_rel" in m.group(4)
+        attrs = m.group(4) or ""
+        rel = "release" in attrs or "acq_rel" in attrs
+        acq = "acquire" in attrs or "acq_rel" in attrs
         for ln in np.nonzero(live)[0]:   # lane order: a serialization the hardware may also choose
             cur = v.buf.data[byte[ln]:byte[ln] + nb].view(v.dt)[0]
             old[ln] = cur
@@ -920,6 +1152,30 @@ class Launch:
             hist.append((float(new), w, int(self.arr_wg[w]), float(cur), self.H[int(self.vrow[ln])] if rel else None))
         self.writes_seen.add(v.buf)
         self.bind(op, env, [old])
+
+    def op_view_atomic_reduce(self, op, env, mask):
+        """view.atomic.reduce<kind> %x, %view[idx] {...}: an atomic update with no result (lane order)."""
+        tmp = Op(["%__atomic_reduce_old"], op.name, op.attr, op.rest, op.line)
+        self.op_view_atomic_rmw(tmp, env, mask)
+        env.pop("%__atomic_reduce_old", None)
+
+    def _bitcount(self, op, env, mask):
+        a = op.rest.split(":")
+        x = np.asarray(self.val(a[0].strip(), env))
+        tm = re.match(r"\s*i(\d+)", a[-1]) if len(a) > 1 else None
+        bits = int(tm.group(1)) if tm else (1 if x.dtype == np.bool_ else np.dtype(x.dtype).itemsize * 8)
+        u = x.astype(np.uint64) & np.uint64((1 << bits) - 1)
+        if op.name.endswith("ctpopi"):
+            r = np.zeros_like(u)
+            for i in range(bits):
+                r += (u >> np.uint64(i)) & np.uint64(1)
+        else:   # cttzi: trailing zeros, bits for 0
+            r = np.full_like(u, bits)
+            for i in range(bits - 1, -1, -1):
+                r = np.where((u >> np.uint64(i)) & np.uint64(1) == 1, np.uint64(i), r)
+        self.bind(op, env, [r.astype(x.dtype)])
+
+    op_scalar_ctpopi = op_scalar_cttzi = _bitcount
 
     def op_view_atomic_load(self, op, env, mask):
         m = re.match(r"(%\S+)\[(.*?)\]", op.rest)
@@ -955,7 +1211,7 @@ class Launch:
                 e = dict(env)
                 for (nm, _), v in zip(inits, vals):
                     e[nm] = v
-                saved = (self.report, self.dumps, len(self.access))
+                saved = (self.report, self.dumps, len(self.access), self.log_bytes)
                 self.report, self.dumps = Report(), set()
                 try:
                     term = self.exec_region(op.regions[0], e, sel)
@@ -964,6 +1220,7 @@ class Launch:
                     self.load_override = None
                     self.report, self.dumps = saved[:2]
                     del self.access[saved[2]:]
+                    self.log_bytes = saved[3]
                 for ln in lns:
                     if ln not in kmin and not c[ln]:
                         kmin[ln] = k
@@ -1107,11 +1364,15 @@ class Launch:
         self.report.add("race_bytes", f"{self.tag}: {buf.name}: {len(np.unique(c['byte'][i]))} racy bytes")
 
 
-def launch(mod, kernel, dvals, lvals, report=None, promote=None, subgroup=SUBGROUP, dumps=None, tag=None, outputs=()):
+def launch(mod, kernel, dvals, lvals, report=None, promote=None, subgroup=SUBGROUP, dumps=None, tag=None, outputs=(),
+           wg_range=None, mem_limit=None, track=True):
     """Run kernel `kernel` of Module `mod`. dvals: kernel.def params (ints); lvals: launch params (ints or Buffer).
     Returns (Launch, coverage dict)."""
     report = report or Report()
-    L = Launch(mod, mod.kernels[kernel], dvals, report, promote, subgroup, dumps, tag or kernel)
+    L = Launch(mod, mod.kernels[kernel], dvals, report, promote, subgroup, dumps, tag or kernel, wg_range, mem_limit)
+    L.track = track
+    if not track:
+        report.add("slice", f"{L.tag}: access log off (--no-access-log): races and coverage not checked")
     L.run(dvals, lvals)
     cov = L.analyze(outputs)
     return L, cov
@@ -1124,9 +1385,10 @@ def _tensor_type(t):
     return [int(p) for p in parts[:-1]], parts[-1]
 
 
-def run_case(mod, name, base_dir, report, promote=None, subgroup=SUBGROUP, dump_dir=None, dumps=None, log=print):
+def run_case(mod, name, base_dir, report, promote=None, subgroup=SUBGROUP, dump_dir=None, dumps=None, log=print,
+              wg_ranges=None, mem_limit=None, track=True):
     case = mod.cases[name]
-    env, results = {}, []
+    env, results, windowed = {}, [], False
     for op in case.regions[0]:
         if op.name == "check.literal":
             lit = re.search(r"value\((.*?)\)", op.rest).group(1).strip()
@@ -1157,7 +1419,10 @@ def run_case(mod, name, base_dir, report, promote=None, subgroup=SUBGROUP, dump_
             dv = [env[a] if a.startswith("%") else int(a) for a in dargs]
             lv = [env[a] if a.startswith("%") else int(a) for a in largs]
             t0 = time.time()
-            L, cov = launch(mod, k, dv, lv, report, promote, subgroup, dumps, tag=f"{name}/{k}")
+            windowed = windowed or bool((wg_ranges or {}).get(k, (wg_ranges or {}).get(None)))
+            L, cov = launch(mod, k, dv, lv, report, promote, subgroup, dumps, tag=f"{name}/{k}",
+                            wg_range=(wg_ranges or {}).get(k, (wg_ranges or {}).get(None)), mem_limit=mem_limit,
+                            track=track)
             for nm, arr in L.dumped.items():
                 if dump_dir:
                     os.makedirs(dump_dir, exist_ok=True)
@@ -1188,8 +1453,10 @@ def run_case(mod, name, base_dir, report, promote=None, subgroup=SUBGROUP, dump_
                                         f"{av[np.nonzero(bad)[0][0]]} vs {ev[np.nonzero(bad)[0][0]]}")
             with np.errstate(invalid="ignore"):
                 d = np.where(av == ev, 0.0, np.abs(av - ev))
-            results.append({"expect": f"{a} vs {e}", "passed": bool(ok), "max_abs": float(np.nanmax(d)) if d.size else 0.0,
-                            "detail": detail})
+            if windowed:   # a window leaves the rest of the outputs unwritten: not a verdict
+                ok, detail = None, "not judged: a --workgroups window ran, compare the dumped outputs"
+            results.append({"expect": f"{a} vs {e}", "passed": None if ok is None else bool(ok), "max_abs": float(np.nanmax(d)) if d.size else 0.0,
+                            "detail": detail, "skipped": windowed})
         elif op.name == "check.file.write.npy":
             v = re.search(r"value\((%\S+?)\)", op.rest).group(1)
             p = re.search(r'path\("(.*?)"\)', op.rest).group(1)
@@ -1261,6 +1528,15 @@ def main(argv=None):
     ap.add_argument("--dump", action="append", default=[], help="SSA value to save from every launch (with --dump-dir)")
     ap.add_argument("--dump-dir", default=None)
     ap.add_argument("--json", default=None, help="test: write a JSON report here; slice: the output module path")
+    ap.add_argument("--workgroups", action="append", default=[], metavar="[KERNEL=]A:B",
+                    help="run only flat workgroups A..B-1 of KERNEL's launches (of every launch without KERNEL=): a "
+                         "window of a big grid; repeat for several kernels")
+    ap.add_argument("--no-access-log", action="store_true",
+                    help="skip the access log: no race or coverage findings, a fraction of the memory and time (values, "
+                         "OOB, false facts and deadlocks are still checked); for numerics questions on big grids")
+    ap.add_argument("--mem-limit", type=float, default=None, metavar="GIB",
+                    help="refuse a launch whose state or access log would exceed this (default: half of MemAvailable; "
+                         "0 = no limit)")
     a = ap.parse_args(argv)
     try:
         sys.stdout.reconfigure(line_buffering=True)   # progress per case when redirected to a log
@@ -1281,23 +1557,37 @@ def main(argv=None):
         print("unsupported:", ", ".join(u) if u else "none")
         return 0
     names = [c.lstrip("@") for c in a.case] or list(mod.cases)
+    wg_ranges = {}
+    for w in a.workgroups:
+        k, _, r = w.rpartition("=")
+        m = re.fullmatch(r"(\d+):(\d+)", r.strip())
+        if not m or int(m.group(1)) >= int(m.group(2)):
+            ap.error(f"--workgroups {w}: expected [KERNEL=]A:B with integers A < B")
+        k = k.lstrip("@") or None
+        if k is not None and k not in mod.kernels:
+            ap.error(f"--workgroups {w}: no kernel @{k} in {a.file}")
+        wg_ranges[k] = (int(m.group(1)), int(m.group(2)))
+    if a.mem_limit is not None and a.mem_limit < 0:
+        ap.error("--mem-limit must be >= 0 (0 = no limit)")
+    mem_limit = default_mem_limit() if a.mem_limit is None else int(a.mem_limit * 2**30)
     out, rc = {"cases": {}}, 0
     for n in names:
         rep = Report()
         print(f"case @{n}")
         try:
-            res = run_case(mod, n, os.path.dirname(os.path.abspath(a.file)), rep, a.promote, a.subgroup, a.dump_dir, a.dump)
+            res = run_case(mod, n, os.path.dirname(os.path.abspath(a.file)), rep, a.promote, a.subgroup, a.dump_dir, a.dump,
+                           wg_ranges=wg_ranges, mem_limit=mem_limit, track=not a.no_access_log)
         except Exception as e:   # noqa: BLE001  (one case's failure must not hide the others)
             res = [{"expect": "execution", "passed": False, "detail": f"{type(e).__name__}: {e}"}]
         for r in res:
-            print(f"  {'PASS' if r['passed'] else 'FAIL'} {r['expect']} max_abs {r.get('max_abs', '-')} {r['detail']}")
+            print(f"  {'SKIP' if r.get('skipped') else 'PASS' if r['passed'] else 'FAIL'} {r['expect']} max_abs {r.get('max_abs', '-')} {r['detail']}")
         for kind, msgs in rep.items.items():
             if kind == "_counts":
                 continue
             for msg in msgs:
                 print(f"  {kind.upper()}: {msg}")
         bad = [k for k in FAILING if rep.count(k)]
-        if bad or not all(r["passed"] for r in res):
+        if bad or not all(r["passed"] or r.get("skipped") for r in res):
             rc = 1
         out["cases"][n] = {"expects": res, "findings": {k: v for k, v in rep.items.items()}}
     if a.json:

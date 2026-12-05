@@ -6,8 +6,10 @@
 2. One GPU or GPU family: `device/...`. One quant format: `quant/...`.
 3. Every model with a property (MoE, drafter, vision, sliding window, hybrid, few KV heads): the facet.
 4. Everything else about a task: the topic file. Never copy a fact into two nodes; the duplicate-paragraph lint fails.
-5. Keep the number and its evidence (device, model, SDK version) with the fact. Node README <= 300 lines (TOC above 100), no
-   links between nodes (the router is the table of contents), every relative link resolves.
+5. Keep the number and its conditions (device, model and shapes, design, SDK version) with the fact, not its history
+   (`method/review.md`).
+   Node README <= 300 lines (TOC above 100), no links between nodes (the router is the table of contents), every relative
+   link resolves.
 
 ## Nodes, owners and scope rules
 
@@ -29,7 +31,8 @@
   Add a topic: `topic/<name>.md`. Then run `python3 "${LOOM_SKILL_DIR}/kb.py" lint` (also in CI).
 - `kb.py lint` checks: SKILL.md <= 500 lines and frontmatter limits for every skill, node size and TOC, links,
   no node-to-node links, no duplicated paragraph (>= 200 chars; intentional ones in `lint_allow.json`), and that every
-  fleet arch maps to one family node.
+  fleet arch maps to one family node. With `--base REF` it also lints the lines added since REF (`method/review.md`;
+  exceptions with a reason: `lint_allow.json` "fresh").
 
 ## Where facts live (summary)
 

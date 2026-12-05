@@ -164,3 +164,62 @@ kernel.def export("k_misc") @k_misc(%n: index) {
   view.store %fk, %yv[3, %l] : f32, view<4x32xf32>
   kernel.return
 }
+
+// One wave32 WMMA tile: Y[16x16] (columns 0..15 of a 16x32 buffer, strided layout) = A[16x32] @ W[16x32]^T, two K
+// steps in an unrolled loop; W rows come from %wa or %wb per lane (scf.select of buffers, as the alpha/beta GEMM does).
+kernel.def export("k_mma") @k_mma(%n: index) {
+  %c1 = index.constant 1 : index
+  %c32 = index.constant 32 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c32, %c1, %c1) : index
+} launch(%n_arg: index, %a: buffer, %wa: buffer, %wb: buffer, %y: buffer) {
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c8 = index.constant 8 : index
+  %c16 = index.constant 16 : index
+  %c32 = index.constant 32 : index
+  %lane = kernel.subgroup.lane.id : index
+  %n = index.rem %lane, %c16 : index
+  %av = buffer.view %a[%zero] : buffer -> view<16x32xf16>
+  %is_b = index.cmp uge, %n, %c8 : index
+  %w_buf = scf.select %is_b, %wb, %wa : buffer
+  %wv = buffer.view %w_buf[%zero] : buffer -> view<16x32xf16>
+  %z8 = vector.splatf 0.0 : vector<8xf32>
+  %init = vector.fragment<init> %z8 shape [%c16, %c16] : vector<8xf32>
+  %acc = scf.for %s = [%c0 to %c2 step %c1](%c = %init : vector<8xf32>) -> (vector<8xf32>) unroll {
+    %k = index.mul %s, %c16 : index
+    %l = vector.fragment.load<lhs> %av[%c0, %k] shape [%c16, %c16] : view<16x32xf16> -> vector<16xf16>
+    %rv = vector.load %wv[%n, %k] : view<16x32xf16> -> vector<16xf16>
+    %r = vector.fragment<rhs> %rv shape [%c16, %c16] : vector<16xf16>
+    %m = vector.mma %l, %r, %c : vector<16xf16>, vector<16xf16>, vector<8xf32>
+    scf.yield %m : vector<8xf32>
+  }
+  %lay = encoding.layout.strided [%c32, %c1] : encoding<layout>
+  %yv = buffer.view %y[%zero] : buffer -> view<16x16xf32, %lay>
+  vector.fragment.store<result> %acc, %yv[%c0, %c0] shape [%c16, %c16] : vector<8xf32>, view<16x16xf32, %lay>
+  kernel.return
+}
+
+// Bit counts and a result-less atomic: pop[l] = ctpop(l); hist[cttz(l + 1)] += 1 (lanes 0..63).
+kernel.def export("k_bits") @k_bits(%n: index) {
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch(%n_arg: index, %pop: buffer, %hist: buffer) {
+  %zero = index.constant 0 : offset
+  %one = scalar.constant 1 : i32
+  %l = kernel.workitem.id<x> : index
+  %lb = index.assume %l [range(%l, 0, 63)] : index
+  %li = index.cast %lb : index to i32
+  %p = scalar.ctpopi %li : i32
+  %pv = buffer.view %pop[%zero] : buffer -> view<64xi32>
+  view.store %p, %pv[%lb] : i32, view<64xi32>
+  %l1 = scalar.addi %li, %one : i32
+  %tz = scalar.cttzi %l1 : i32
+  %tzb = scalar.assume %tz [range(%tz, 0, 6)] : i32
+  %bin = index.cast %tzb : i32 to index
+  %hv = buffer.view %hist[%zero] : buffer -> view<8xi32>
+  view.atomic.reduce<addi> %one, %hv[%bin] {ordering = relaxed, scope = workgroup} : i32, view<8xi32>
+  kernel.return
+}

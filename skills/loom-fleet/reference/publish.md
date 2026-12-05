@@ -125,6 +125,17 @@ For DevLab-backed devices, use the elastic pool to sweep cards' gates and perfor
 - A kernel path that wins at some KV-head counts can lose at others: gate paths by shape and A/B across the
   org's shapes, not one card.
 
+## Republishing an optimized card on the same SDK
+
+A faster package that stays on the card's SDK goes through the SDK uplift qualification, not `regen.py` (`--mode ab` needs the new
+package already in staging; for an A/B use `ab_jobs.py --base-ref --head-ref --build`) and not `promote_staging.py` (it refuses repos
+that carry `uplift.json`). Route: dispatch `devlab-uplift.yml` with `publish=false` on the final PR head; merge the PR; download the
+run's `uplift-result` artifact into a fresh directory (`gh run download RUN -n uplift-result -D DIR`); from a clean checkout of the
+measured commit run `fleet/uplift_publish.py DIR/qualification.json DIR/package --report R.json --same-sdk` (dry run), then again
+with `--execute`. `--same-sdk` accepts only a passing qualification on the baseline's own SDK and creates no card tag (no SDK
+moved); the upload is CAS on the qualified baseline revision. Use this route rather than re-dispatching `devlab-uplift.yml` with `from_run`: that reuse works only once GitHub lists the merged
+PR for the head commit (`commits/SHA/pulls`), which it may not do.
+
 ## Performance on DevLab-backed devices
 
 The standard performance source for DevLab-backed devices is a `devlab-perf` job (Loom with the card's programs and llama.cpp on the

@@ -15,7 +15,7 @@ llama.cpp ROCm numbers, keys as in perf.py output:
   {"decode_tps": 52.7, "decode_tps_2k": 48.7, "prefill_1000": 1593, "prefill_2000": 1678,
    "c4_steady": 157}
 """
-import argparse, json, math, os, re, sys
+import argparse, fnmatch, json, math, os, re, sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "loom-kb"))
 import registry  # noqa: E402
@@ -123,7 +123,12 @@ def geometry(meta, cfg):
                 window=window, sliding=sliding, kv_layers=kv_layers, kv_shared_from=int(cfg.get("kv_shared_from") or 0), n_exp=n_exp, n_used=n_used,
                 top_k=int(g("attention.indexer.top_k", 0) or 0), idx_heads=int(g("attention.indexer.head_count", 0) or 0),
                 idx_dim=int(g("attention.indexer.key_length", 0) or 0), ratios=list(ratios) if len(ratios) == L else [],
-                gather_rows=len(g("ple.head_vocab_sizes", []) or []))
+                gather_rows=len(g("ple.head_vocab_sizes", []) or []),
+                # recurrent state (gated delta-net / Mamba): inner x state_size f32 values per recurrent layer
+                state_vals=(int(g("ssm.inner_size", 0) or 0) * int(g("ssm.state_size", 0) or 0)
+                            or int((cfg.get("gdn") or {}).get("inner", 0)) * int((cfg.get("gdn") or {}).get("head_k", 0))),
+                # the prefill chunk (build.py --prefill default): the weights stream once per chunk
+                chunk=int(cfg.get("prefill_capacity") or (4096 if n_exp else 2048 if cfg.get("kv_shared_from") else 1024)))
 
 
 def weight_bytes(tensors, geo):
@@ -254,6 +259,8 @@ def shape_of(meta, tensors, cfg=None):
     bytes one decode token reads (by kind), the matmul params and the head's params."""
     geo = geometry(meta, cfg or {})
     geo["attn"] = attn_layers(tensors, geo["L"])
+    recurrent = sum(1 for i in range(geo["L"]) if f"blk.{i}.ssm_a" in tensors or f"blk.{i}.ssm_conv1d.weight" in tensors)
+    geo["state_bytes"] = 2 * 4 * geo.get("state_vals", 0) * recurrent   # f32 state read and written once per pass
     wb, params, head, detail = weight_bytes(tensors, geo)
     hb = tensors.get("output.weight", tensors.get("token_embd.weight"))[1]
     ks = geo.get("kv_shared_from") or 0   # matmul params of the KV-shared layers (pruned to a chunk's last row in prefill)
@@ -294,7 +301,7 @@ def pass_bytes(m, tokens=1, ctx=0, streams=1):
     if exp and tokens > 1:   # tokens route independently: ~min(n_exp, tokens*k) distinct experts per layer
         n, k = m["geo"]["n_exp"], m["geo"]["n_used"]
         w = w - exp + exp * n * (1 - (1 - k / n) ** tokens) / k
-    return w + streams * kv_read_bytes(m["geo"], ctx)
+    return w + streams * (kv_read_bytes(m["geo"], ctx) + m["geo"].get("state_bytes", 0))
 
 
 def ceilings(m, bw=BW, flops=FLOPS, ctxs=(1000, 2000, 16000, 32000), gain=1.0):
@@ -305,12 +312,25 @@ def ceilings(m, bw=BW, flops=FLOPS, ctxs=(1000, 2000, 16000, 32000), gain=1.0):
     for c in ctxs:
         out[f"decode_tps_{c // 1000}k"] = bw / pass_bytes(m, ctx=c) * gain
     for P in ctxs:   # 2 flops per matmul param per token, the head on the last token only, causal attention
-        # KV-shared layers (kv_shared_from) are pruned to the chunk's last row: their matmuls cost nothing per prompt token
-        out[f"prefill_{P}"] = flops / (2 * (m["params"] - m["head_params"] - m.get("shared_params", 0)) + attn_flops_per_token(m["geo"], P))
+        # KV-shared layers (kv_shared_from) are pruned to the chunk's last row: their matmuls cost nothing per prompt token.
+        # The math and the weight stream (once per chunk, the experts the chunk's tokens route to) overlap: the slower bounds
+        out[f"prefill_{P}"] = 1 / max(prefill_flops(m, P) / flops, chunk_weight_bytes(m, P) / bw)
     out["c4_steady"] = 4 * bw / pass_bytes(m, tokens=4, ctx=C4_CTX, streams=4) * gain
     if m["geo"]["n_exp"]:   # MoE: streams of similar text share experts; the hard bound (all 4 tokens on the same experts) is what a measurement may not exceed
-        out["c4_steady_shared"] = 4 * bw / (pass_bytes(m, ctx=C4_CTX) + 3 * kv_read_bytes(m["geo"], C4_CTX)) * gain
+        out["c4_steady_shared"] = 4 * bw / (pass_bytes(m, ctx=C4_CTX) + 3 * (kv_read_bytes(m["geo"], C4_CTX) + m["geo"].get("state_bytes", 0))) * gain
     return out
+
+
+def prefill_flops(m, P):
+    """Matmul and causal attention flops per prompt token at prompt length P."""
+    return 2 * (m["params"] - m["head_params"] - m.get("shared_params", 0)) + attn_flops_per_token(m["geo"], P)
+
+
+def chunk_weight_bytes(m, P):
+    """Weight bytes per prompt token: the weights stream once per prefill chunk (min(P, the chunk)), the experts as the
+    union the chunk's tokens route to."""
+    c = max(1, min(P, m["geo"].get("chunk") or P))
+    return (pass_bytes(m, tokens=c) - m["geo"].get("state_bytes", 0)) / c
 
 
 def drafted_ceiling(m, depth, acceptance, bw=BW, ctx=0, streams=1):
@@ -347,7 +367,11 @@ def efficiency(m, metric, ceiling, table=None, tokens_per_pass=None, compute=Non
     if metric.startswith("prefill"):
         if compute is None:   # no power mode given: the ceiling is the spec peak the table was calibrated against
             return min(1.0, table["prefill"])
-        return min(1.0, table["prefill"] * compute["spec_flops"] / compute["flops"])
+        eff = table["prefill"] * compute["spec_flops"] / compute["flops"]
+        if "params" in m and metric.split("_")[-1].isdigit():   # a row the per-chunk weight stream bounds below its compute
+            spec_tps = compute["spec_flops"] / prefill_flops(m, int(metric.split("_")[-1]))   # ceiling: the same tok/s target
+            eff = min(eff, table["prefill"] * spec_tps / ceiling)
+        return min(1.0, eff)
     if metric.startswith("c4"):
         return table["c4_moe" if moe else "c4"]
     floor_ms = m["geo"]["L"] * LAYER_US / 1000
@@ -367,13 +391,80 @@ def decode_ctx(metric):
     return int(mt.group(1)) * 1000 if mt else 0
 
 
+def derived_buckets(m, metric, bw=BW, flops=FLOPS):
+    """The buckets a row's ceiling is made of, from the GGUF alone, in ms per pass (decode: one undrafted token; c4: one
+    pass of the 4 streams, the MoE experts their routing union; prefill: one prompt token): decode and c4 read each
+    weight kind (bytes_by_kind) and their K/V at bw, prefill runs the matmuls and causal attention at flops.
+    Returns (buckets, tokens per pass): 1000 x tokens / the floors' sum is the row's ceiling before a drafting gain."""
+    if metric.startswith("prefill_"):
+        P = int(metric.split("_")[1])
+        mm = 2 * (m["params"] - m["head_params"] - m.get("shared_params", 0))
+        out = {k: dict(flops=f, floor_ms=1e3 * f / flops, bound="compute")
+               for k, f in (("matmul", mm), ("attention", attn_flops_per_token(m["geo"], P)))}
+        extra = 1e3 * (chunk_weight_bytes(m, P) / bw - prefill_flops(m, P) / flops)
+        if extra > 0:   # the weight stream the math cannot hide (small chunks, MoE)
+            out["weights beyond math"] = dict(floor_ms=extra, bound="bandwidth",
+                                              basis=f"{chunk_weight_bytes(m, P):.0f} weight bytes per token, beyond the math time")
+        return out, 1
+    c4 = metric.startswith("c4")
+    if not (c4 or metric.startswith("decode")) or metric == "c4_steady_shared":
+        return None, 1
+    tokens, ctx = (4, C4_CTX) if c4 else (1, decode_ctx(metric))
+    detail = dict(m["detail"])
+    if c4 and detail.get("experts (active)"):   # the 4 tokens' distinct experts (pass_bytes)
+        detail["experts (active)"] = pass_bytes(dict(m, wb=detail["experts (active)"]), tokens=4)
+    out = {k: dict(bytes=b, floor_ms=1e3 * b / bw, bound="bandwidth") for k, b in detail.items()}
+    kv = tokens * kv_read_bytes(m["geo"], ctx)
+    if m["geo"].get("state_bytes"):
+        out["recurrent state"] = dict(bytes=tokens * m["geo"]["state_bytes"], floor_ms=1e3 * tokens * m["geo"]["state_bytes"] / bw,
+                                      bound="bandwidth")
+    if kv:
+        out["kv"] = dict(bytes=kv, floor_ms=1e3 * kv / bw, bound="bandwidth")
+    return out, tokens
+
+
+def bucket_roof(spec, bw=BW, flops=FLOPS):
+    """A row's measured buckets (one --buckets entry): {"tokens_per_step": T (default 1), BUCKET: {bytes, flops, bw,
+    flops_rate, irreducible_ms, basis}}, every bucket per step (a prefill token, an undrafted decode token, a verify step
+    of a drafted row, a pass of the 4 streams). T is the tokens one step commits at the measured acceptance (drafted
+    decode: 1 + acceptance x depth; c4: 4 x that). A bucket's floor is the slower of its DRAM bytes at its measured
+    bandwidth (default: the device's) and its FLOPs at the measured rate of the instruction it must use (default: the
+    device's dense f16 rate), plus, on top, its irreducible costs in ms (format decode, softmax, WMMA granularity,
+    serial recurrence steps). Returns ({bucket: {..., floor_ms, bound}}, the row's roof = 1000 x T / the floors' sum)."""
+    out, tps = {}, spec.get("tokens_per_step", 1)
+    for name, b in spec.items():
+        if name == "tokens_per_step":
+            continue
+        if b.get("bw", bw) <= 0 or b.get("flops_rate", flops) <= 0:
+            raise ValueError(f"bucket {name}: rates must be positive")
+        t_bw = 1e3 * b.get("bytes", 0) / b.get("bw", bw)
+        t_fl = 1e3 * b.get("flops", 0) / b.get("flops_rate", flops)
+        irr = b.get("irreducible_ms", 0)
+        out[name] = dict(b, floor_ms=max(t_bw, t_fl) + irr,
+                         bound="irreducible" if irr > max(t_bw, t_fl) else "bandwidth" if t_bw >= t_fl else "compute")
+    total = sum(r["floor_ms"] for r in out.values())
+    if total <= 0 or tps <= 0:
+        raise ValueError("a --buckets entry needs a positive floor sum and tokens_per_step")
+    return out, 1e3 * tps / total
+
+
+def buckets_for(metric, table):
+    """The --buckets entry of a row: its exact metric name, else the longest glob that matches it. A glob reaches a
+    c4 row only when it starts with "c4" (its steps are 4-stream passes, not one token)."""
+    if metric in table:
+        return table[metric]
+    hits = sorted((k for k in table if fnmatch.fnmatch(metric, k) and (k.startswith("c4") or not metric.startswith("c4"))),
+                  key=lambda k: (-len(k), k))
+    return table[hits[0]] if hits else None
+
+
 def pick_target(name, base, ceiling, eff, stretch):
     """target = ceiling x demonstrated efficiency; stretch = ceiling x STRETCH.
 
     The margin over llama.cpp is reported as is, with no cap and no label: it is
     whatever the hardware allows given llama.cpp's own efficiency (2x-6x is normal
     when llama.cpp is far from the roofline). The only class is 'at-ceiling'
-    (< 3 % headroom: target parity and spend the effort elsewhere).
+    (< 3 % headroom): the ceiling probably undercounts; the baseline is then the target's floor, never its cap.
     """
     practical, st = ceiling * eff, ceiling * stretch
     r = dict(metric=name, ceiling=round(ceiling, 1), target=round(practical, 1),
@@ -385,7 +476,7 @@ def pick_target(name, base, ceiling, eff, stretch):
              margin=round(h, 3), stretch_margin=round(st / base - 1, 3),
              at_ceiling=h < AT_CEILING)
     if h < AT_CEILING:
-        r["target"] = base
+        r["target"] = max(base, r["target"])
     return r
 
 
@@ -414,6 +505,12 @@ def main():
                          "several tokens, so the 1-token bandwidth ceiling no longer bounds decode")
     ap.add_argument("--goal", action="append", default=[],
                     help="user target, METRIC=TOK_S (e.g. decode_tps=70); replaces target/stretch for it")
+    ap.add_argument("--buckets", default=None,
+                    help="JSON {METRIC or glob: {tokens_per_step, BUCKET: {bytes, flops, bw, flops_rate, irreducible_ms, basis}}}: "
+                         "a row's measured buckets per step (loom-kb method/decisions.md, 'Targets'). The row's target becomes "
+                         "max(0.9 x their roof, --leader, the baseline) and its stretch the roof")
+    ap.add_argument("--leader", action="append", default=[],
+                    help="the best published number of a row, METRIC=TOK_S: a floor on its target, never a cap")
     a = ap.parse_args()
     dev = DEVICES[a.device]
     a.bw = a.bw or dev["bw"]
@@ -454,7 +551,28 @@ def main():
         # bound (all 4 tokens on the same experts) is what a measurement may not exceed (Qwen3-30B-A3B: 1.17 x ceiling)
         for r in rows:
             if r["metric"] == "c4_steady":
-                r["bound"] = round(4 * a.bw / (pass_bytes(m, ctx=C4_CTX) + 3 * kv_read_bytes(m["geo"], C4_CTX)) * gain, 1)
+                r["bound"] = round(4 * a.bw / (pass_bytes(m, ctx=C4_CTX) + 3 * (kv_read_bytes(m["geo"], C4_CTX) + m["geo"].get("state_bytes", 0))) * gain, 1)
+    table = json.load(open(a.buckets)) if a.buckets else {}
+    leaders = {g.split("=")[0]: float(g.split("=")[1]) for g in a.leader}
+    for r in rows:   # each row's bucket floors and roof: measured (--buckets) where given, else derived from the GGUF
+        spec = buckets_for(r["metric"], table)
+        if spec:
+            try:
+                bk, roof = bucket_roof(spec, a.bw, a.flops)
+            except ValueError as e:
+                ap.error(f"{r['metric']}: {e}")
+            tps = spec.get("tokens_per_step", 1)
+            r.update(target=round(max(0.9 * roof, leaders.get(r["metric"], 0), r.get("baseline") or 0), 1),
+                     stretch=round(roof, 1))
+        else:
+            bk, tokens = derived_buckets(m, r["metric"], a.bw, a.flops)
+            tps = tokens * (gain if r["metric"].startswith(("decode", "c4")) else 1)
+            roof = r["ceiling"]
+            if leaders.get(r["metric"], 0) > r["target"]:
+                r["target"] = leaders[r["metric"]]
+        if bk:
+            r.update(bucket_source="measured" if spec else "gguf", roof=round(roof, 1), tokens_per_step=round(tps, 3),
+                     buckets={k: dict(v, floor_ms=round(v["floor_ms"], 5)) for k, v in bk.items()})
 
     out = dict(gguf=a.gguf, cfg=a.cfg and os.path.abspath(a.cfg), geometry={k: (sorted(v) if isinstance(v, set) else v)
                                       for k, v in geo.items()},
@@ -482,9 +600,11 @@ def main():
         if b:
             line += (f"{b:9.1f} {r['baseline_eff']:5.2f} {r['target']:9.1f} {r['margin']:+8.0%} "
                      f"{r['stretch']:9.1f} {r['stretch_margin']:+8.0%}"
-                     + ("  at-ceiling: target parity" if r["at_ceiling"] else ""))
+                     + ("  at-ceiling: recount the roof" if r["at_ceiling"] else ""))
         else:
             line += f"{'-':>9} {'-':>5} {r['target']:9.1f} {'':>8} {r['stretch']:9.1f}"
+        if r.get("bucket_source") == "measured":
+            line += f"  roof {r['roof']:.1f} (" + ", ".join(f"{k} {v['floor_ms']:.3f} ms" for k, v in r["buckets"].items()) + ")"
         print(line)
 
 if __name__ == "__main__":

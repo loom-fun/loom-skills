@@ -82,7 +82,7 @@ are self-contained and point to files to read; never assume the conversation.
  "measures": {"m1": {"status": "", "evidence": ""}},
  "velocity": {"stages": {"<stage>": {"start": "", "end": "", "agent_hours": 0, "runner_hours": 0, "note": ""}}}}
 ```
-`python3 status.py --dir DIR set workstreams.guards.stage '"review"' workstreams.guards.pr 716`. The tracker artifact is republished only when
+`python3 status.py --dir DIR set workstreams.guards.stage '"review"' workstreams.guards.pr NUMBER`. The tracker artifact is republished only when
 something important happens (a model or workstream changes stage or verdict, a PR merges, a regression or blocker appears, a scope change or an
 owner decision) and at most once per hour: diff against the last published state first and batch everything else into the next publish; the
 local HTML copy may update freely. Each publish carries counts, the log, an ETA and scope changes together. (The artifact service allows about
@@ -105,13 +105,14 @@ local HTML copy may update freely. Each publish carries counts, the log, an ETA 
   (`git worktree add -b <campaign>-<name> DIR/wt/<name> origin/<campaign>`). Never work in the main checkout.
 - PRs only into the integration branch, never the base or another feature branch; the tech lead opens the one final PR into the base.
   PR body: what, why, evidence, a `loom-scope` block ([architecture.md](architecture.md) "Guards"), the closing credit line. Commit
-  trailer exactly `Co-Authored-By: Claude <noreply@anthropic.com>`; no model names or versions anywhere in commit or PR text.
+  trailer exactly `Co-Authored-By: Claude <noreply@anthropic.com>` (plus a `Co-authored-by` line for an external contributor whose work it
+  ports, decision rules section 9); no model names or versions anywhere in commit or PR text.
 - Each PR is focused; the tech lead squash-merges; never stack PRs: branch off the latest integration branch and merge it back in when
   it moves. A PR with merge conflicts gets no CI runs.
 - **Review, then merge without waiting for the owner**: an in-scope PR that passes review (DRY, meets its task's "Done when", scoped,
   tests, no duplicated package contents) is merged by the tech lead; a failing one goes back to its author. Gate-rule changes get a
   strict review and never loosen a gate. Closing superseded drafts and temporary evidence PRs is part of the job; at the end every PR
-  opened is merged or closed. Changes to external repos (for example loom-dev): open the PR, do not merge it, tell the PM.
+  opened is merged or closed. Changes to another team's repo: decision rules, section 8 (a PR there only when the brief asks; never merged).
 - Task file = `templates/task.md`, one per engineer: read-first list, branch, scope block, numbered build items, proof, "Done when".
   Engineer contract = `templates/ENG_CONTRACT.md` (copied into `notes/` by `new_campaign.sh`). Waves: engineers whose work does not
   overlap run concurrently, each with a module ownership list; dependent work launches when its inputs merge.
@@ -131,7 +132,7 @@ For devices whose only measurement backend is leased XSJ hardware, run `kb.py ro
   the local GPU is scarce, sequential and shared; local and DevLab work are decoupled).
 - Runner labels: Strix Halo `[strix-halo, devlab-dispatch, Linux, self-hosted]` (always include `Linux`); Radeon R9700
   `[self-hosted, devlab-dispatch, radeon-r9700]` (31 GB host RAM, no HIP headers). The runner count of a device is
-  `runner.concurrent_runners` in its `device.json` (the R9700: 8, measured 2026-11-16 over 156 jobs: 5.6 busy on average, queue median
+  `runner.concurrent_runners` in its `device.json` (the R9700: 8, measured over 156 jobs: 5.6 busy on average, queue median
   1 min, p90 20 min; the runners are not the bottleneck, a job's own length is). Other devices: the `runner.labels` field of
   `skills/loom-kb/device/<family>/<device>/device.json`.
 - Iterate by labelling a draft PR: `devlab-perf` (workflow `devlab-perf.yml`, jobs from `.github/devlab/perf.json`), `devlab-debug`,
@@ -148,7 +149,7 @@ For devices whose only measurement backend is leased XSJ hardware, run `kb.py ro
   -> `gh api -X POST repos/OWNER/REPO/actions/runs/RUN/force-cancel`, then confirm with
   `gh run list --status queued` and `--status in_progress` that nothing of yours is left.
 - Smoke tests use tight timeouts and log the server status endpoints while waiting, so a hang shows its cause.
-- **Where runner time goes, fleet-wide** (every self-hosted GPU job Nov 21-Dec 5 2026: 2,703 jobs, 976 runner-hours, split by the
+- **Where runner time goes, fleet-wide** (every self-hosted GPU job of a two-week sample: 2,703 jobs, 976 runner-hours, split by the
   `== step` markers of their logs): card downloads 23 %, perf sessions 22 %, 4-stream rows 14 %, gates 12 %, server loads 7 %, kernel
   tests 3.5 %, reference engines 1.3 %; failed jobs 12 % and cancelled ones 4 % of the total. What bought nothing, and the fix: the 4-stream
   rows warmed an already warm server before each of their 3 runs (half their time; `c4_steady.py --runs`); a card downloaded again by
@@ -156,7 +157,22 @@ For devices whose only measurement backend is leased XSJ hardware, run `kb.py ro
   re-ran the unchanged baseline's gates, kernel tests and logits (32 h; only when the candidate's fails, `base_if_fail`); dead variants
   retried by every later step (8 h; not served again after two failed loads); card names that failed on the runner (7 h; the
   workflows' CPU preflight).
-- **Job anatomy and the iteration rule.** Measured on 156 R9700 jobs (2026-11-16), a typical 95-minute experiment job is: setup + the 3
+- **Two cuts measured and not made** (replayed on 185 SDK-uplift qualifications, no GPU):
+  - *Dropping the uplift's same-job baseline sessions* (compare the candidate with the card's published rows, methodology rule 17).
+    The published row is more than 3 % off the same runner's baseline on 13 % of rows (median 0.8 %, p90 3.6 %, up to 93 %). At the
+    row band, 76 of 175 qualifications (43 %; 67 % counting improvements) would need a confirming ABBA, which costs about the
+    sessions saved. At the uplift's 10 % threshold only 8 (5 %) would, but where a card row is far below today's baseline (Flash-Next
+    decode, 1.9x) a regression of half would pass, and the runner guard (old side vs card) has nothing to check. The baseline
+    sessions stay: the saving is small and the validity guard goes.
+  - *`ab_jobs.py --sequential` as the default* (2+2 sessions, 6+6 near a reject threshold). On 96 of the 98 normal-speed 3+3 jobs it
+    runs 31 % fewer perf sessions (perf is about 10 % of a job, so about 3 % of runner time). It misses no reject but makes one false
+    one (prefill_8k 0.87 at 2+2, 0.99 at 3+3). It passes 8 of 759 rows that 3+3 finds regressed beyond their band (the promotion
+    test). Also extending to 3+3 near the band edge (within 0.015) still saves 25 %, but 2 of those rows still pass. Extending to 6+6
+    there saves 1 %. 3+3 stays the default; `--sequential` stays for questions that only the reject threshold decides.
+- **Downloads go through the runners' Hugging Face caching mirror.** A large file the mirror has never served (a new 20+ GB GGUF) fails
+  with read or HEAD timeouts for the first few jobs: re-run the same job (remove and re-add its label by REST) until it gets past the
+  download. Never set `HF_ENDPOINT` or otherwise bypass the mirror.
+- **Job anatomy and the iteration rule.** Measured on 156 R9700 jobs, a typical 95-minute experiment job is: setup + the 3
   builds 2.5 min (3 %), func 15 min (16 %), ktest 1 min (1 %), perf 9 min (10 %), gates against the vLLM reference about 70 min (72 %),
   including a gate of the unchanged base every time. Cost-wise a round is almost all gates, so:
   - **Iterate on perf only.** An optimization round runs the `iterate` preset (`ab_jobs.py` / `device_jobs.py --preset iterate`,
@@ -210,8 +226,7 @@ or check depends on (tool dialect, vocab size, draft kind, dense/MoE, model size
 - **Reuse stored measurements when nothing they measured changed** (methodology rule 17): same model files and same engine binary
   (llama.cpp build, hrx-loom version) on the same GPU type means the stored rows stand. An SDK migration re-measures Loom only; llama.cpp
   and the old card are never re-run except a targeted ABBA confirmation of a row outside its band.
-- **Quant**: plain Q4_K_M from the HF cache; never switch to another quant on your own, never download a GGUF that is cached under any
-  repo, no big downloads without need. If the kit lacks a format Q4_K_M needs, add the format.
+- **Quant and GGUF source**: decision rules, section 1 ("Which GGUF to start from").
 - **Models, gates, drafting defaults**: decision rules, sections 4, 5 and 7. The shared box has room for one small build at a time;
   expensive gates run nightly (`nightly-gates.yml`), cards show them as not measured.
 
