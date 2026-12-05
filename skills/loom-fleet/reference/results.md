@@ -1,6 +1,6 @@
 # Trial results: the baselines to beat
 
-One row per end-to-end trial (fresh agent, `trial_prompt.md`, Strix Halo gfx1151). Append new rows. Wall clock is install -> done; the target is the model's roofline budget
+One row per end-to-end trial (fresh agent, `trial_prompt.md`, Strix Halo gfx1151). Append new rows; never edit kept ones (only the latest baseline per model is kept). Wall clock is install -> done; the target is the model's roofline budget
 (`loom-roofline/e2e_budget.py`: Qwen3.5-0.8B 46, LFM2.5 53, Bolt-E4B 53, flint 75, Muse-Glimmer-30B 106 min). "Contended" = another trial shared the GPU
 (perf numbers then only valid from `scripts/eval.sh` on a quiet GPU, see the table at the end).
 

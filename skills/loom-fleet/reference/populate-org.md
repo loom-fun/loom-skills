@@ -124,7 +124,7 @@ One worker per model runs `loom-port-llm` then `loom-optimize`, starting from th
 - **Local GPU: one owner, one job at a time.** The local GPU is shared and small: concurrent model servers crashed
   it. Exactly one worker (the local-queue owner) runs local GPU sessions, from a
   queue file (`<repo>:<memory_bytes>` per line, a done file for results), one model loaded at a time; every other
-  worker, and every A/B and gate, runs on DevLab; a kernel test runs on the CPU/host interpreter first, and on a GPU only for what the CPU run cannot answer (the owner's queue or one DevLab kernel-test job, never a full-model job). CPU phases (inspection, program generation, tokenizer
+  worker, and every kernel test, A/B and gate, runs on DevLab; a kernel question is answered by a kernel-test job, not a full-model job. CPU phases (inspection, program generation, tokenizer
   probes, card rendering) are free to run anywhere. The owner takes the lock (`flock -o /tmp/loom-gpu.lock CMD`; `-o`
   so a server CMD that stays running doesn't hold it), runs long jobs in a memory-capped scope
   (`systemd-run --user --scope -p MemoryMax=...`), and checks free memory and `pgrep -a 'loom-serve|llama-server'`
@@ -142,7 +142,7 @@ One worker per model runs `loom-port-llm` then `loom-optimize`, starting from th
 ## 4. Fix what the sweep found
 
 A failing gate is a skill bug until proven otherwise (a model-specific workaround is the last resort). Dispatch a
-worker that reproduces the failure with the cheapest check that shows it (symbolic/host-interpreter or kernel test, then a single-request probe, before any gate or model-level run), finds the root cause, fixes it in loom-skills under the targeted-fix rules ([targeted-fix.md](targeted-fix.md))
+worker that reproduces the failure with the cheapest check that shows it (a CPU check such as a numpy reference or compile report, then a kernel test, then a single-request probe, before any gate or model-level run), finds the root cause, fixes it in loom-skills under the targeted-fix rules ([targeted-fix.md](targeted-fix.md))
 (general fix, no KPI regression, tests), and opens a PR. The orchestrator reviews it against the failure. Then
 every published model the fix touches is regenerated **with the skill** by a worker (rebuild programs, re-run
 the affected gates, regenerate the card); hand-patching a published package is never allowed. Merge the PR once

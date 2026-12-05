@@ -5,10 +5,14 @@ description: Make a Loom LLM port faster (decode, prefill, long context, concurr
 
 # Optimize a Loom port without breaking it
 
-> **Guiding principles** (the owner's, verbatim in `loom-kb/method/decisions.md`, which rules every decision here):
-> 1. **Nothing is gospel**: a past result holds for the device, shapes, design and SDK it was measured on; re-test when one differs.
-> 2. **Always go tops down in the design and focus on data flow**: data locality first; fused is the default state; split into separate kernels only out of necessity.
-> 3. **Efficiency of time and resources determines the result**: start with the fastest, least GPU-expensive tool and escalate only out of necessity; symbolic debugging before trial and error, profiling before guessing, unit tests before integration tests.
+## Guiding principles (the owner's, verbatim; they override any instruction that contradicts them)
+
+> 1. **Nothing is gospel.** It is usually the case the older solutions and ideas may have been right for their problem and their time, but may be irrelevant or harmful for the current problem or the current time.
+> 2. **Always go tops down in the design and focus on data flow.** The most important factor in performance architecture is almost always data locality. Efficient use of pipelining through registers and lower levels of cache is essential. The idea of "kernel" can even be harmful because it assumes functions should be isolated; fused should be the default state. Functionality should only be broken into separate kernels out of necessity.
+> 3. **Efficiency of time and resources determines the result.** The enemy of optimizations is running out of time before a deadline before they are done. Always start with the fastest and least expensive (in GPU time) tool for the job, and only escalate to more expensive tools out of necessity. Symbolic debugging is better than trial and error. Profiling is better than guessing. Unit tests should run before integration tests. etc.
+
+What follows from them, and the integrity rules they operate within (gates, scope, publishing), is
+`loom-kb/method/decisions.md`, which every workflow reads first.
 
 **Bundled paths ? first shell action.** Before running commands, set `LOOM_SKILL_DIR` in the shell to the
 absolute directory containing **this** `SKILL.md`, using its path from the skill listing or read tool.

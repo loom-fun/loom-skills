@@ -119,7 +119,7 @@ kernel's reduction, minus what the fused kernel takes on.
 - A fused verify FFN producer, -4 % in kbench on a family that is ~4 % of the drafted step: tie end to end.
 - A fused GDN prefill, -31 % on its family in kbench, -37 % in the model, on a family that is ~9 % of prefill: +2-3 % prefill.
 - A store GEMM -5..-7 % in kbench on about half of the GEMM time: +1-2 % prefill.
-- Fusing a residual add into a GEMM epilogue removed 0.0084 ms/token from the producer and added 0.0072 to the GEMM: net +0.2 % Judge a fusion by the sum of both kernels in the profile.
+- Fusing a residual add into a GEMM epilogue removed 0.0084 ms/token from the producer and added 0.0072 to the GEMM: net +0.2 %. Judge a fusion by the sum of both kernels in the profile.
 - Removing a write no kernel reads (an operand copy the consumer never loads) gave +8-10 % for a flag argument: audit every
   store of a hot path against its readers before designing new kernels.
 - A technique ported from a leader is expected to keep the leader's measured net when the design is the same: a deferred recurrent-state fold that the
