@@ -2477,13 +2477,14 @@ from formats import DECODES as _GEMM_FMTS  # noqa: E402
 def gemm_cases():
     seen_g = set()
     for li in KT_LAYERS:
-        for nm_ in ("ffn_gate", "ffn_up", "ffn_down", "attn_qkv", "attn_gate", "attn_q", "attn_k", "attn_output", "ssm_out", "nextn.eh_proj"):
+        for nm_ in ("ffn_gate", "ffn_up", "ffn_down", "attn_qkv", "attn_gate", "attn_q", "attn_k", "attn_output", "ssm_out", "nextn.eh_proj",
+                    "ffn_gate_shexp", "ffn_down_shexp"):   # MoE: the shared expert is the layer's dense swiglu / down GEMM
             name = f"blk.{li}.{nm_}.weight"
             if name not in T or (nm_ == "attn_gate" and cfg.get("attn_gate") == "per_head"):   # per head: matvec only
                 continue
             fmt = T[name].tensor_type.name.lower()
-            up = f"blk.{li}.ffn_up.weight"
-            sw = nm_ == "ffn_gate" and up in T and T[up].tensor_type == T[name].tensor_type and fmt not in SPLIT   # split formats: two projections + g_silu_mul
+            up = name.replace("ffn_gate", "ffn_up")
+            sw = nm_ in ("ffn_gate", "ffn_gate_shexp") and up in T and T[up].tensor_type == T[name].tensor_type and fmt not in SPLIT   # split formats: two projections + g_silu_mul
             if (fmt not in (_GEMM_FMTS if os.environ.get("KTEST_GEMM_ALL", "0") not in ("", "0") else IQ_FMTS | _IQ4_NATIVE_FMTS) and fmt not in SPLIT) or (fmt, sw) in seen_g:   # the formats with GEMM kernel tests (formats.ICODES; KTEST_GEMM_ALL=1: every GEMM format, e.g. bf16/f32/q4_0 on a new device)
                 continue
             seen_g.add((fmt, sw))
@@ -5275,6 +5276,9 @@ if cfg.get("hc") and not KS:   # choice prefill.hc.rebuild: the %huge HC mixer c
     cases = hc_ktest.cmb_cases(cfg, cases, out, _pkg_llm_text())   # choice moe.prefill.hc_combine
     cases = hc_ktest.pt_cases(cfg, cases, out, _pkg_llm_text())   # choice prefill.hc.post_tok
     cases = hc_ktest.dsk_cases(cfg, cases, out, _pkg_llm_text())   # choice prefill.hc.post_skip
+if not KS and "// gen_xpad " in (_pkg_llm_text() or ""):   # choice prefill.gemm.xpad: the padded-row copies (gen_xpad.py)
+    import xpad_ktest  # noqa: E402
+    cases = xpad_ktest.kernel_cases(cases, out, _pkg_llm_text())
 if flash2_deep_from(cfg):   # gen_llm.py launches the deep pairs' kernel after every one-tile prefill flash launch
     cases = [re.sub(r"^( *)kernel\.launch @g_attention_flash2\[(.*)$", r"\g<0>\n\1kernel.launch @g_attention_flash2_deep[\2", c,
                     flags=re.M) for c in cases] + DEEP_CASES   # these launch the two kernels as they test them

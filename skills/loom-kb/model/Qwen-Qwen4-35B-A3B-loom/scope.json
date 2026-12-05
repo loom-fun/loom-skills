@@ -219,6 +219,17 @@
     "prefill.hc.post_skip": true
    },
    "evidence": "qwen4-strix-m2 lane, local Strix Halo 123 W, perf.sh interleaved base/new x2 vs qwen4-strix-opt bf6d9393: the hyper-connection inv post kernel cost the same 0.76 ms per launch on a 2209-row prompt as on a full 4096-row chunk (it ran every padding row of the power-of-two epoch: 26.9 us/token at pf2k). With the padding-row early-out: pf1k 2555 -> 2626 (+2.8 %), pf2k 2831 -> 2936 (+3.7 %), pf8k +1.1 %, pf16k/32k +0.4/+0.5 %, decode/decode_2k/decode_32k flat. Exact: kernel cases hc_dsk_* bit-equal on residual, 1/rms and inject partials with padding rows in the middle and at the end, negative controls fail. Decode and MTP paths unchanged; no device memory change."
+   },
+   {
+    "when": {
+     "devices": [
+      "strix-halo"
+     ]
+    },
+    "set": {
+    "prefill.gemm.xpad": 64
+   },
+   "evidence": "qwen4-strix-gemm90 lane: pending A/B (padded f16 activation rows; kernel A/B m256 GEMMs 9-14 % faster, exact)."
   }
  ]
 }
