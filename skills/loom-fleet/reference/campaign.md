@@ -156,6 +156,18 @@ For devices whose only measurement backend is leased XSJ hardware, run `kb.py ro
   re-ran the unchanged baseline's gates, kernel tests and logits (32 h; only when the candidate's fails, `base_if_fail`); dead variants
   retried by every later step (8 h; not served again after two failed loads); card names that failed on the runner (7 h; the
   workflows' CPU preflight).
+- **Two cuts measured and not made** (replayed on the 185 SDK-uplift qualifications of Nov 30-Dec 3 2026, no GPU):
+  - *Dropping the uplift's same-job baseline sessions* (compare the candidate with the card's published rows, methodology rule 17).
+    The published row is more than 3 % off the same runner's baseline on 13 % of rows (median 0.8 %, p90 3.6 %, up to 93 %). At the
+    row band, 76 of 175 qualifications (43 %; 67 % counting improvements) would need a confirming ABBA, which costs about the
+    sessions saved. At the uplift's 10 % threshold only 8 (5 %) would, but where a card row is far below today's baseline (Flash-Next
+    decode, 1.9x) a regression of half would pass, and the runner guard (old side vs card) has nothing to check. The baseline
+    sessions stay: the saving is small and the validity guard goes.
+  - *`ab_jobs.py --sequential` as the default* (2+2 sessions, 6+6 near a reject threshold). On 96 of the 98 normal-speed 3+3 jobs it
+    runs 31 % fewer perf sessions (perf is about 10 % of a job, so about 3 % of runner time). It misses no reject but makes one false
+    one (prefill_8k 0.87 at 2+2, 0.99 at 3+3). It passes 8 of 759 rows that 3+3 finds regressed beyond their band (the promotion
+    test). Also extending to 3+3 near the band edge (within 0.015) still saves 25 %, but 2 of those rows still pass. Extending to 6+6
+    there saves 1 %. 3+3 stays the default; `--sequential` stays for questions that only the reject threshold decides.
 - **Job anatomy and the iteration rule.** Measured on 156 R9700 jobs (2026-11-16), a typical 95-minute experiment job is: setup + the 3
   builds 2.5 min (3 %), func 15 min (16 %), ktest 1 min (1 %), perf 9 min (10 %), gates against the vLLM reference about 70 min (72 %),
   including a gate of the unchanged base every time. Cost-wise a round is almost all gates, so:
