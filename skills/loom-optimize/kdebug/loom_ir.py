@@ -72,7 +72,10 @@ def logical_lines(text):
         cur = (n, t) if cur is None else (cur[0], cur[1] + " " + t.strip())
         depth += t.count("(") - t.count(")")
         if depth <= 0:
-            logical.append(cur)
+            if re.fullmatch(r"\}(\s*\})+", cur[1].strip()):   # `}  }`: one closing statement per brace
+                logical += [(cur[0], "}")] * cur[1].count("}")
+            else:
+                logical.append(cur)
             cur, depth = None, 0
     if cur is not None:
         logical.append(cur)

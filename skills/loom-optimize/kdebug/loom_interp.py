@@ -4,7 +4,11 @@ Rung 2 of the kernel debugging ladder (loom-kb topic/kernel-debug.md). It execut
 generator emits, every lane of every workgroup in lockstep, in the IR's own operation order and dtypes, and records
 every memory access. On top of plain execution it reports:
   - races: two lanes touching the same byte, at least one writing, with no workgroup barrier (same workgroup) or grid
-    barrier (atomic arrive/acquire-wait, different workgroups) between them;
+    barrier (atomic arrive/acquire-wait, different workgroups) between them. A barrier orders the memory its space names,
+    as hrx-loom lowers it: kernel.barrier<workgroup> (and workgroup collectives) LDS only, kernel.barrier<global> LDS and
+    global (gfx11 WGP mode: only the latter waits for the stores and bypasses GL0), as does a workgroup barrier that follows
+    a release buffer.fence of the lane (the acquire half is not checked); --barrier-orders-all: any barrier orders every
+    buffer;
   - out-of-bounds view accesses (index outside the view's dims, or bytes outside the buffer);
   - violated `index.assume` / `scalar.assume` facts (the compiler optimizes on them; a false fact is undefined behavior);
   - coverage of every buffer a kernel writes: bytes written 0 / 1 / >1 times (an output tile nobody writes, or two
@@ -57,6 +61,7 @@ from loom_ir import (KernelFault, Module, Op, Unsupported, _strip_comment, parse
                      split_view_type, walk)
 
 SUBGROUP = 32
+BARRIER_ORDERS_ALL = False   # --barrier-orders-all (main)
 MAX_SPIN = 4096
 FAILING = ("race", "oob", "assume", "deadlock", "divergent_barrier", "divide_by_zero")
 LOG_BYTES_PER_LANE = 48      # one access-log entry per lane: byte, lane, barrier, arrive, clock row (int64) + slack
@@ -232,6 +237,8 @@ class Launch:
         self.lane = np.arange(n, dtype=np.int64)
         self.wg = self.lane // ws
         self.bar = np.zeros(n, np.int64)
+        self.gbar = np.zeros(n, np.int64)           # barriers that order global memory (kernel.barrier<global>, or a
+        self.relf = np.zeros(n, bool)               # workgroup barrier after a release buffer.fence of the lane)
         self.arr_wg = np.zeros(nwg, np.int64)      # release-arrives each workgroup has done
         self.H = [np.zeros(nwg, np.int64)]          # vector clocks: row r = the arrive count of every workgroup it acquired
         self.vrow = np.zeros(n, np.int64)           # per lane: its workgroup's current vector-clock row
@@ -909,6 +916,12 @@ class Launch:
 
     def op_kernel_barrier(self, op, env, mask):
         self._wg_barrier(op, mask)
+        m = np.broadcast_to(mask, (self.N,))
+        if op.attr == "global" or BARRIER_ORDERS_ALL:
+            self.gbar[m] += 1
+        else:
+            self.gbar[m & self.relf] += 1
+        self.relf[m] = False
 
     def _wg_barrier(self, op, mask):
         """A workgroup barrier reached by the lanes in `mask`. Part of a workgroup reaching it is undefined behavior
@@ -927,7 +940,8 @@ class Launch:
             vr[w] = len(self.H) - 1
 
     def op_buffer_fence(self, op, env, mask):
-        pass
+        if re.search(r"ordering\((release|acq_rel|seq_cst)\)", op.rest):
+            self.relf[np.broadcast_to(mask, (self.N,))] = True
 
     def op_kernel_launch_config(self, op, env, mask):
         pass
@@ -1003,7 +1017,7 @@ class Launch:
             if self.state_bytes + self.log_bytes > self.mem_limit:
                 self._too_big(self.state_bytes + self.log_bytes, f"the access log and race analysis (at line {line})", partial=True)
         if lanes.size:
-            self.access.append((buf, byte[lanes], nbytes, lanes, write, self.bar[lanes].copy(),
+            self.access.append((buf, byte[lanes], nbytes, lanes, write, (self.bar if buf.kind == "lds" else self.gbar)[lanes].copy(),
                                 self.arr_wg[self.wg[lanes]], self.vrow[lanes].copy(), line, atomic))
 
     def _gather(self, v, byte, nbytes, live, k):
@@ -1148,7 +1162,7 @@ class Launch:
                 self._acquire(int(ln), list(hist))
             if rel:   # an arrive: publishes this lane's earlier writes, and its workgroup's before its last barrier
                 self.arr_wg[w] += 1
-                self.arrives.setdefault(w, []).append((int(ln), int(self.bar[ln])))
+                self.arrives.setdefault(w, []).append((int(ln), int(self.gbar[ln])))
             hist.append((float(new), w, int(self.arr_wg[w]), float(cur), self.H[int(self.vrow[ln])] if rel else None))
         self.writes_seen.add(v.buf)
         self.bind(op, env, [old])
@@ -1351,6 +1365,7 @@ class Launch:
             return
         i, j, same = np.concatenate(bad_i), np.concatenate(bad_j), np.concatenate(bad_same)
         seen = set()
+        wg_msg = "same workgroup, no " + ("workgroup barrier" if buf.kind == "lds" else "barrier ordering global memory")
         for k in range(len(i)):
             a, b = i[k], j[k]
             key = (int(c["line"][a]), int(c["line"][b]), bool(same[k]))
@@ -1360,7 +1375,7 @@ class Launch:
             self.report.add("race", f"{self.tag}: {buf.name} byte {int(c['byte'][a])}: write line {int(c['line'][a])} "
                                     f"(wg {int(wg[a])} lane {int(c['lane'][a] % self.wg_size)}) vs "
                                     f"{'write' if c['w'][b] else 'read'} line {int(c['line'][b])} (wg {int(wg[b])} lane "
-                                    f"{int(c['lane'][b] % self.wg_size)}), {'same workgroup, no workgroup barrier' if same[k] else 'no grid barrier'} between")
+                                    f"{int(c['lane'][b] % self.wg_size)}), {(wg_msg if same[k] else 'no grid barrier')} between")
         self.report.add("race_bytes", f"{self.tag}: {buf.name}: {len(np.unique(c['byte'][i]))} racy bytes")
 
 
@@ -1525,6 +1540,8 @@ def main(argv=None):
     ap.add_argument("--case", action="append", default=[])
     ap.add_argument("--promote", choices=["f64"], default=None)
     ap.add_argument("--subgroup", type=int, default=SUBGROUP)
+    ap.add_argument("--barrier-orders-all", action="store_true",
+                    help="any kernel.barrier orders every buffer (default: <workgroup> orders LDS only, as hrx-loom lowers it)")
     ap.add_argument("--dump", action="append", default=[], help="SSA value to save from every launch (with --dump-dir)")
     ap.add_argument("--dump-dir", default=None)
     ap.add_argument("--json", default=None, help="test: write a JSON report here; slice: the output module path")
@@ -1538,6 +1555,8 @@ def main(argv=None):
                     help="refuse a launch whose state or access log would exceed this (default: half of MemAvailable; "
                          "0 = no limit)")
     a = ap.parse_args(argv)
+    global BARRIER_ORDERS_ALL
+    BARRIER_ORDERS_ALL = a.barrier_orders_all
     try:
         sys.stdout.reconfigure(line_buffering=True)   # progress per case when redirected to a log
     except (AttributeError, ValueError):

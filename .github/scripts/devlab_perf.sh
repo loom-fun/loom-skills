@@ -85,6 +85,8 @@
 #          textmatch:V          text_match.py: first 50 tokens of perf.py's prompts on V, then on llama.cpp
 #          consistency:V:N      consistency.py N times (NOT DETERMINISTIC / concurrent mismatch counts)
 #          determinism:V:C:R    determinism.py (issue #39's script, when present)
+#          coldrepeat:V[:N]     cold_repeat.py: N (default 4) fresh servers of V, each a cold ~16k-token greedy request and a warm one
+#                               (resumes a prefix checkpoint); every run's text must match per kind (coldrepeat_V.jsonl)
 #          admit:V[:TOKENS]     ctx_admit.py on V served alone: a prompt of TOKENS (default: its context minus the answer) is admitted or refused (admit_V*.txt)
 #          vllm:N[:long]        vLLM ROCm (vllm_server.sh --install) serving the card's checkpoint, the card's drafting (job "vllm_spec" = the --speculative-config JSON), perf.py --kind vllm N times
 #                               (job "vllm_max_len": --max-model-len, default the served context); perf_vllm_nN.jsonl, vllm_args_on.txt, vllm_kv_on.txt, vllm_version.txt (a card with no llama.cpp baseline)
@@ -1053,6 +1055,16 @@ print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
       "$T" "$B/determinism.py" "$url" --model "$cardid" --conc "$p2" --reps "$p3" --log "$out/determinism_${p1}_c$p2.jsonl" \
         > "$out/determinism_${p1}_c$p2.log" 2>&1
       tail -3 "$out/determinism_${p1}_c$p2.log"; res[$s]=$(tail -1 "$out/determinism_${p1}_c$p2.log" | cut -c1-120);;
+    coldrepeat)   # coldrepeat:V[:N]: N fresh servers, cold + warm long greedy requests; all runs' texts identical per kind
+      rm -f "$out/coldrepeat_$p1.jsonl"; crok=1
+      for i in $(seq 1 "${p2:-4}"); do
+        serve_alone "$p1" || { crok=0; break; }
+        step "coldrepeat $p1 run $i"
+        "$T" "$B/cold_repeat.py" run "$url" --model "$cardid" --log "$out/coldrepeat_$p1.jsonl" 2>&1 | tail -3
+      done
+      [ $crok = 1 ] || { res[$s]=ERROR; continue; }
+      "$T" "$B/cold_repeat.py" check "$out/coldrepeat_$p1.jsonl" | tee "$out/coldrepeat_$p1.log"
+      res[$s]=$(tail -1 "$out/coldrepeat_$p1.log" | cut -c1-200);;
     ktest)
       fam=$("$T" -c "import json, sys; print((json.load(open(sys.argv[1])).get('family') or {}).get('name') or '')" "$D/$p1/pkg/llm_config.json" 2>/dev/null)
       if [ -n "$fam" ]; then   # a family generator's templates: their library's loom_test targets (kernel_tests.py), on the GPU

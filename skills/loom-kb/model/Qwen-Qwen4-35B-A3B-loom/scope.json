@@ -252,6 +252,18 @@
     "decode.q6k.swar": true
    },
    "evidence": "qwen4-strix-mega-q6 lane, Strix Halo 123 W: the Q6_K int8 codes assembled on 32-bit words; the K 512 expert down kernel 507 -> 205 VALU instructions (VGPRs 76 -> 40) on gfx1151; outputs byte-equal to the vector<32xi8> form on 16 of 16 kbench cases; local interleaved decode +1.4 %, decode_2k +1.3 %. Exact: the same codes bit for bit. The R9700 set is not keyed: unmeasured there."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo",
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "qsa.sync.global_barrier": true
+   },
+   "evidence": "qwen4-qsa-barrier, local Strix Halo, fresh server per run, 160 greedy tokens, ABAB vs the shipped package: a cold ~16.9k-token prompt gave 4 different texts in 4 runs on ship and 1 text in 4 runs with the fix; the same 15k resumed from the 4096-token prefix checkpoint gave 2 texts in 4 runs on ship, 1 in 4 with the fix (a 6k request: 1 in 4 on both). Prefill pf2k/8k/16k/32k 2755/2870/2854/2698 -> 2757/2890/2857/2701 tok/s (within noise). The R9700 program set has the same qsa_union / qsa_topk with kernel.barrier<workgroup>; compiled for gfx1201 its s_barrier_signal has no s_wait_storecnt before it and its loads are unscoped (the fix adds both). view_lint BARRIER: 2 findings per program set on ship, 0 with the fix."
   }
  ]
 }
