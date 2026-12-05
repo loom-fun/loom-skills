@@ -27,7 +27,7 @@ untied F16 head of 248094 rows = 0.51 GB of the 1.5 GB a decode step reads; visi
   - Still short at 1k/2k (13.5k / 15.6k vs the 19.1k / 18.65k achievable targets; 8k/16k/32k meet theirs): the 1k epoch has 5 row
     tiles per GEMM (GEMMs 42.9 vs 36.6 us/token at 16k), the GDN chunk is ~10 us/token at every length, and ~8 ms per request is head,
     sampling and dispatch outside the kernels.
-- **Wave-row head** (`decode.head.wave_rows` 8, `_u` 2): 8 waves per 128-row chunk read the head at 230 GB/s (was 188).
+- **Wave-row head** (`decode.head.wave_rows` 8, `_u` 2): 8 waves per 128-row chunk read the head at 230 GB/s (188 GB/s without it).
 - **Decode attention 8 keys per block** (`decode.attn.unroll`): decode_32k +3.4 %.
 - **Decode rule** (decode +3.7 %, decode_2k +0.9 %, decode_32k +6.2 %, c4 +1.5 %):
   - K/V-once split body at head_dim 256 without drafting (`decode.attn.kv_once.d256_nodraft`, 4 keys per block): before it only

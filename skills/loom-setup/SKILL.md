@@ -48,7 +48,7 @@ Facts:
   for an explicitly selected build. CI installation needs `gh auth status`. The installer checks the artifact
   identity, checks the archive SHA-256 when GitHub supplies it, and extracts only the matching release wheel.
 - **NPU:** the Qwen3-Embedding NPU program compiled only with the wheel from hrx-system PR
-  2259's CI (artifact 12623044407 at the time): `VENV_NAME=.venv-npu install_loom.sh ~/loom
+  2259's CI (artifact 12623044407): `VENV_NAME=.venv-npu install_loom.sh ~/loom
   ci:12623044407`. If that artifact has expired, look for a newer build whose NPU path compiles.
 
 ### SDK pins (a package that needs another hrx-loom than the default)

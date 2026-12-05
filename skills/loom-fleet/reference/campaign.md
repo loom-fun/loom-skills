@@ -82,7 +82,7 @@ are self-contained and point to files to read; never assume the conversation.
  "measures": {"m1": {"status": "", "evidence": ""}},
  "velocity": {"stages": {"<stage>": {"start": "", "end": "", "agent_hours": 0, "runner_hours": 0, "note": ""}}}}
 ```
-`python3 status.py --dir DIR set workstreams.guards.stage '"review"' workstreams.guards.pr 716`. The tracker artifact is republished only when
+`python3 status.py --dir DIR set workstreams.guards.stage '"review"' workstreams.guards.pr NUMBER`. The tracker artifact is republished only when
 something important happens (a model or workstream changes stage or verdict, a PR merges, a regression or blocker appears, a scope change or an
 owner decision) and at most once per hour: diff against the last published state first and batch everything else into the next publish; the
 local HTML copy may update freely. Each publish carries counts, the log, an ETA and scope changes together. (The artifact service allows about
@@ -132,7 +132,7 @@ For devices whose only measurement backend is leased XSJ hardware, run `kb.py ro
   the local GPU is scarce, sequential and shared; local and DevLab work are decoupled).
 - Runner labels: Strix Halo `[strix-halo, devlab-dispatch, Linux, self-hosted]` (always include `Linux`); Radeon R9700
   `[self-hosted, devlab-dispatch, radeon-r9700]` (31 GB host RAM, no HIP headers). The runner count of a device is
-  `runner.concurrent_runners` in its `device.json` (the R9700: 8, measured 2026-11-16 over 156 jobs: 5.6 busy on average, queue median
+  `runner.concurrent_runners` in its `device.json` (the R9700: 8, measured over 156 jobs: 5.6 busy on average, queue median
   1 min, p90 20 min; the runners are not the bottleneck, a job's own length is). Other devices: the `runner.labels` field of
   `skills/loom-kb/device/<family>/<device>/device.json`.
 - Iterate by labelling a draft PR: `devlab-perf` (workflow `devlab-perf.yml`, jobs from `.github/devlab/perf.json`), `devlab-debug`,
@@ -149,7 +149,7 @@ For devices whose only measurement backend is leased XSJ hardware, run `kb.py ro
   -> `gh api -X POST repos/OWNER/REPO/actions/runs/RUN/force-cancel`, then confirm with
   `gh run list --status queued` and `--status in_progress` that nothing of yours is left.
 - Smoke tests use tight timeouts and log the server status endpoints while waiting, so a hang shows its cause.
-- **Where runner time goes, fleet-wide** (every self-hosted GPU job Nov 21-Dec 5 2026: 2,703 jobs, 976 runner-hours, split by the
+- **Where runner time goes, fleet-wide** (every self-hosted GPU job of a two-week sample: 2,703 jobs, 976 runner-hours, split by the
   `== step` markers of their logs): card downloads 23 %, perf sessions 22 %, 4-stream rows 14 %, gates 12 %, server loads 7 %, kernel
   tests 3.5 %, reference engines 1.3 %; failed jobs 12 % and cancelled ones 4 % of the total. What bought nothing, and the fix: the 4-stream
   rows warmed an already warm server before each of their 3 runs (half their time; `c4_steady.py --runs`); a card downloaded again by
@@ -157,7 +157,7 @@ For devices whose only measurement backend is leased XSJ hardware, run `kb.py ro
   re-ran the unchanged baseline's gates, kernel tests and logits (32 h; only when the candidate's fails, `base_if_fail`); dead variants
   retried by every later step (8 h; not served again after two failed loads); card names that failed on the runner (7 h; the
   workflows' CPU preflight).
-- **Two cuts measured and not made** (replayed on the 185 SDK-uplift qualifications of Nov 30-Dec 3 2026, no GPU):
+- **Two cuts measured and not made** (replayed on 185 SDK-uplift qualifications, no GPU):
   - *Dropping the uplift's same-job baseline sessions* (compare the candidate with the card's published rows, methodology rule 17).
     The published row is more than 3 % off the same runner's baseline on 13 % of rows (median 0.8 %, p90 3.6 %, up to 93 %). At the
     row band, 76 of 175 qualifications (43 %; 67 % counting improvements) would need a confirming ABBA, which costs about the
@@ -172,7 +172,7 @@ For devices whose only measurement backend is leased XSJ hardware, run `kb.py ro
 - **Downloads go through the runners' Hugging Face caching mirror.** A large file the mirror has never served (a new 20+ GB GGUF) fails
   with read or HEAD timeouts for the first few jobs: re-run the same job (remove and re-add its label by REST) until it gets past the
   download. Never set `HF_ENDPOINT` or otherwise bypass the mirror.
-- **Job anatomy and the iteration rule.** Measured on 156 R9700 jobs (2026-11-16), a typical 95-minute experiment job is: setup + the 3
+- **Job anatomy and the iteration rule.** Measured on 156 R9700 jobs, a typical 95-minute experiment job is: setup + the 3
   builds 2.5 min (3 %), func 15 min (16 %), ktest 1 min (1 %), perf 9 min (10 %), gates against the vLLM reference about 70 min (72 %),
   including a gate of the unchanged base every time. Cost-wise a round is almost all gates, so:
   - **Iterate on perf only.** An optimization round runs the `iterate` preset (`ab_jobs.py` / `device_jobs.py --preset iterate`,
