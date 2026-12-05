@@ -77,35 +77,38 @@ check.case public @mv_q6 {
 ## Debug tools (hrx-loom 0.3.0; cheapest first)
 
 Flags from each tool's `--help` / `--agents_md`; hrx-system `loom/docs/src/workflows/test-correctness.md`,
-`guide/checks-and-benchmarks.md`. Verified 2026-12-05 on gfx1151 unless marked documented.
-- **Sanitizers.** `loom-test|loom-benchmark --sanitizer=access|value|operation|race|all` (`|` joins; aliases asan = access,
-  ubsan = value + operation, tsan = race), `--sanitizer-reporting=default|trap|report-only`. `access` checks every indexed view
-  access, `value` executes the proof facts, `operation` checks divide/shift/overflow preconditions, `race` tracks workgroup memory
-  (LDS) only. A seeded race (256 lanes store `slot[lane]`, then read `slot[lane+1]` with no barrier) printed a correct-looking
-  result uninstrumented; `--sanitizer=race` reported `type=tsan_report ... source: race.loom:20:3` (the racing `view.load`). A report
-  aborts loom-test before its JSON is written (topic `sdk`), so run sanitized checks one case per process (`--case=@x`) and read
-  stderr. A real `kernel.workgroup.reduce` kernel (`g_row_scale_f16`) ran clean under `race`. Never time an instrumented build.
-- **Runtime-checked facts.** `sanitizer.assert.value %x [range(%x, 0, 4096), multiple_of(%x, 16)] : index` enforces a promise when
+`guide/checks-and-benchmarks.md`. (run) = exercised 2026-12-05 on hrx-loom 0.3.0 (gfx1151 or CPU); (doc) = from `--help` or the docs only.
+- **Sanitizers (run: race, access).** `loom-test|loom-benchmark --sanitizer=access|value|operation|race|all` (`|` joins; aliases asan =
+  access, ubsan = value + operation, tsan = race; `all` includes race), `--sanitizer-reporting=default|trap|report-only`; they instrument
+  device code, so they need a GPU (`--device=amdgpu`). `loom-compile` and `loom-check --target` list only none/all/access/value/operation.
+  `access` checks every indexed view access, `value` executes the proof facts, `operation` checks divide/shift/overflow preconditions,
+  `race` tracks workgroup memory (LDS) only. A seeded race (256 lanes store `slot[lane]`, then read `slot[lane+1]` with no barrier)
+  printed a correct-looking result uninstrumented; `--sanitizer=race` reported `type=tsan_report ... source: race.loom:20:3` (the racing
+  `view.load`). A report aborts loom-test before its JSON is written (topic `sdk`), so run sanitized checks one case per process
+  (`--case=@x`) and read stderr. A real `kernel.workgroup.reduce` kernel (`g_row_scale_f16`) ran clean under `race`. Never time an
+  instrumented build.
+- **Runtime-checked facts (doc).** `sanitizer.assert.value %x [range(%x, 0, 4096), multiple_of(%x, 16)] : index` enforces a promise when
   sanitized; `index.assume` / `scalar.assume` only state it (a wrong assume is silent). Values read from buffers are the candidates.
-- **Capture the failing tensor.** `check.file.write.npy value(%y) path("y.npy") mode(on_failure) : T` (or `mode(always)`) with
-  `loom-test --file-output-root=DIR` writes the whole actual tensor; without a root no write is attempted when the case passes.
-- **Exact comparisons.** `check.expect.bitwise` (payload bits), `check.expect.close.signed|unsigned` (integer distance),
-  `check.expect.equal actual(%a) expected(%b) : T` (one type), `check.expect.shape`; `check.expect.event` validates an expected
+- **Capture the failing tensor (run: `mode(always)`).** `check.file.write.npy value(%y) path("y.npy") mode(on_failure) : T` (or
+  `mode(always)`) with `loom-test --file-output-root=DIR` writes the whole actual tensor; without a root no write is attempted when the
+  case passes.
+- **Exact comparisons (run: `equal`; others doc).** `check.expect.bitwise` (payload bits), `check.expect.close.signed|unsigned` (integer
+  distance), `check.expect.equal actual(%a) expected(%b) : T` (one type), `check.expect.shape`; `check.expect.event` validates an expected
   runtime event (any unexpected error event fails the sample).
-- **CPU oracle in the module.** `check.scenario` + `check.trial[N](%i, %entropy)` + `check.compare<@target, @oracle>` runs a
-  resultless function on the VM profile (CPU) and the HAL target with independent storage and deterministic entropy
-  (`check.entropy.fork` / `.read`); a `check.file.write.npy` inside the compare region writes both
-  `scenario-S/configuration-0/trial-0-N/{actual,expected}/` files, and a failure reruns identically by trial. The VM prepares
-  functions, the HAL kernels and resultless functions (documented). Kernels themselves do not run on the CPU (topic `sdk`).
-- **Replay and bound.** `--case=@x --sample=N` reruns one planned sample; `--max-samples-per-case`; `--execution-progress` prints
-  flushed phase markers to stderr (which phase hung under an outer timeout); `--xfail=@rec=DOMAIN/NNN` must fail with that code,
-  `--allow-failure` also accepts a pass.
-- **IR at each pass.** `loom-opt` and `loom-compile` take `--dump-ir-before=<pass|stage>`, `--dump-ir-after=...`,
-  `--dump-ir-after-all --dump-ir-format=jsonl --dump-ir-output=DIR/` (DIR/trace.jsonl plus `ir/NNNNNN-after-<pass>.loom`);
-  `loom-opt --pass-report=json` (per-pass statistics and decisions, stderr) and `--diagnostic-format=json` (JSONL with exact spans).
-- **Reproducers.** `loom-opt FILE --pipeline=source-low --pass-reproducer=r.loom` writes a one-file rerunnable module with a failure
-  metadata header when a pass fails (loom-compile rejects the flag). `loom-run|loom-test --pipeline=none` runs an already lowered
-  (dumped prepared-low) module, which separates a source bug from a compiler bug.
+- **CPU oracle in the module (doc).** `check.scenario` + `check.trial[N](%i, %entropy)` + `check.compare<@target, @oracle>` runs a
+  resultless function on the VM profile (CPU) and the HAL target with independent storage and deterministic entropy (`check.entropy.fork`
+  / `.read`); a `check.file.write.npy` inside the compare region writes both `scenario-S/configuration-0/trial-0-N/{actual,expected}/`
+  files, and a failure reruns identically by trial. The VM prepares functions, the HAL kernels and resultless functions (documented).
+  Kernels themselves do not run on the CPU (topic `sdk`).
+- **Replay and bound (run: `--case`, `--xfail`; others doc).** `--case=@x --sample=N` (loom-test and loom-benchmark) reruns one planned
+  sample; `--max-samples-per-case`; loom-test only: `--execution-progress` prints flushed phase markers to stderr (which phase hung under
+  an outer timeout); `--xfail=@rec=DOMAIN/NNN` must fail with that code, `--allow-failure` also accepts a pass.
+- **IR at each pass (run).** `loom-opt` and `loom-compile` take `--dump-ir-before=<pass|stage>`, `--dump-ir-after=...`,
+  `--dump-ir-after-all --dump-ir-format=jsonl --dump-ir-output=DIR/` (DIR/trace.jsonl plus `ir/NNNNNN-after-<pass>.loom`); `loom-opt
+  --pass-report=json` (per-pass statistics and decisions, stderr) and `--diagnostic-format=json` (JSONL with exact spans).
+- **Reproducers (run: `--pass-reproducer`; `--pipeline=none` doc).** `loom-opt FILE --pipeline=source-low --pass-reproducer=r.loom` writes
+  a one-file rerunnable module with a failure metadata header when a pass fails (loom-compile rejects the flag). `loom-run|loom-test
+  --pipeline=none` runs an already lowered (dumped prepared-low) module, which separates a source bug from a compiler bug.
 
 ## Compile errors seen in ports, and their fixes
 

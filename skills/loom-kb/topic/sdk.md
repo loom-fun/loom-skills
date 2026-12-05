@@ -19,7 +19,7 @@ version. Write-ups for the SDK team are built from this file.
 
 ## hrx-loom 0.3.0: tools re-checked (CPU execution, command programs, listings, profiling, sanitizers)
 
-Re-checked 2026-12-05 on hrx-loom 0.3.0 (hrx-system e2c41a72; main 5fbb30ba changes no IR, amdgpu target or HAL code) with kernels of the
+Re-checked 2026-12-05 on hrx-loom 0.3.0 (hrx-system e2c41a72; hrx-system main on 2026-12-05 changed no IR, amdgpu target or HAL code since) with kernels of the
 Qwen4-35B-A3B Strix build and single-kernel runs on a local gfx1151. Supersedes the 0.1.0 tool entries below where they differ.
 - **No CPU execution of our kernels.** A CPU device exists (`--list_drivers`: `task`; `loom-compile` family `x86`, e.g. `--target=x86:znver5
   --format=x86-hal`), but every generated kernel is rejected: `TARGET/001 has no target-low contract for 'kernel.workitem.id'` (g_quant_q8,
@@ -50,17 +50,16 @@ Qwen4-35B-A3B Strix build and single-kernel runs on a local gfx1151. Supersedes 
 
 ## hrx-loom 0.3.0: IR features that exist but do nothing on gfx1151
 
-From hrx-system e2c41a72 target tables and tests (gfx1151 = descriptor set `amdgpu.rdna3_5.core`, gfx1201 = `amdgpu.rdna4.core`):
-- `view.prefetch {intent = read}` lowers to `s_prefetch_data` on gfx12 only; on gfx1151 it is dropped (`prefetch.descriptor_missing`).
-- Cache policy `{cache_scope, cache_temporal}` on loads/stores: gfx1201 encodes every scope and temporal (`th`/`scope` bits); gfx1151 accepts
-  only device/regular and drops the rest with remark `BACKEND/040 memory_cache_policy.unsupported` (`cache_policy_gfx1151.loom-test`).
-- Split barriers `kernel.barrier.arrive` / `kernel.barrier.wait`: gfx12 (`s_barrier_signal_all` / `s_barrier_wait_all`); gfx1151 is
-  rejected (`AMDGPU/023`, `split_barrier.loom-test`). Emit them only in `_rdna4` twins.
-- No async global-to-LDS copy on either GPU: `kernel.async.copy` / `kernel.async.gather` are gfx942/gfx950, tensor DMA and
-  `cluster_size` gfx1250 (`AMDGPU/023 async.transfer_packet`, `async_gather.descriptor_missing`).
-- No `s_setprio`, sched-barrier, waves-per-eu or launch-bounds control in IR; the `workgroup_size` is the bound and a kernel whose final
-  VGPR/LDS cannot hold it is refused (`AMDGPU/052`; open ROCm/hrx-system#3619 asks for fallback sizes). No IR request for the HAL's
-  cooperative AQL launch (hrx-system PRs #2778, #3156): the grid-synchronization entry below still holds.
+From hrx-system e2c41a72 target tables and tests (gfx1151 = descriptor set `amdgpu.rdna3_5.core`, gfx1201 = `amdgpu.rdna4.core`);
+spellings are in topic `kernels-ir`, "Schedule and memory controls".
+- Dropped silently on gfx1151, encoded on gfx1201: `view.prefetch` (`prefetch.descriptor_missing`), cache scope/temporal hints other
+  than device/regular (remark `BACKEND/040 memory_cache_policy.unsupported`, `cache_policy_gfx1151.loom-test`).
+- Rejected on gfx1151 (`AMDGPU/023`, `split_barrier.loom-test`), native on gfx1201: split barriers.
+- Rejected on both: async global-to-LDS copies (`AMDGPU/023 async.transfer_packet`, `async_gather.descriptor_missing`; gfx942/gfx950),
+  tensor DMA and `cluster_size` (gfx1250).
+- No priority, sched-barrier, waves-per-eu or launch-bounds control; a kernel whose final VGPR/LDS cannot hold its `workgroup_size` is
+  refused (`AMDGPU/052`; open ROCm/hrx-system#3619 asks for fallback sizes). No IR request for the HAL's cooperative AQL launch
+  (hrx-system PRs #2778, #3156): the grid-synchronization entry below still holds.
 - The LDS bank-service model in compile reports is silicon-calibrated for gfx1151; gfx1201 rows are "unmodeled" (no data, not conflict-free).
 
 ## hrx-loom 0.2.0: rewritten chat history
@@ -138,7 +137,7 @@ Recorded by the mxfp4st campaign, 2026-11-15/16 (hrx-loom 0.1.0 from PyPI, DevLa
   launches, but `--pipeline=source-low` stops at select-templates (`LOWERING/045 missing_facts` for the dual-target `template.apply`) and
   `loom-opt` has no `--target`. Bit: command-program lowering errors are first seen on the runner. Workaround: kernel compiles for both
   targets + the canonicalize parse. Unlock: `loom-opt --pipeline=source-low --target=amdgpu:gfx1201` or a command-program compile product.
-- **Kernel tests need a GPU.** `loom-test --device` accepts only a HAL driver with a linked target adapter; there is no CPU or interpreter
+- **Kernel tests need a GPU** (still true for kernels in 0.3.0: the `task` device and the VM run only `func.def` code, section above). `loom-test --device accepts only a HAL driver with a linked target adapter; there is no CPU or interpreter
   backend for WMMA / fp8 ops. Bit: every kernel numeric check is a DevLab round trip (3-10 min with the queue). Workaround: kbench suites
   with a `loom-test` step; the generators' numpy references are unit-tested on the CPU. Unlock: CPU execution of `vector.mma` and fragment ops.
 - **Large test modules fail to verify.** A module of about 65,000 lines fails with `ENCODING/004 view type references encoding value
@@ -152,7 +151,7 @@ Recorded by the mxfp4st campaign, 2026-11-15/16 (hrx-loom 0.1.0 from PyPI, DevLa
 - **Test-API drift between builds.** 0.1.0 has no `check.expect.close` (use `check.expect.approximate actual() expected() : T, T`); a newer
   dev build (0.0.0.dev0) rejects `vector.fragment.load` origins it cannot prove in bounds (`origin + 16 <= rows`: add
   `index.assume lt(row, rows - 15)`). Kernels and tests must compile on both.
-- **Profiling.** Hardware counters, counter ranges, device metrics and executable traces are unimplemented on the AMD GPU HAL; the
+- **Profiling.** Hardware counters, counter ranges, device metrics and executable traces are unimplemented on the AMD GPU HAL (still in 0.3.0, section above); the
   per-dispatch timestamps work but drop records with the default ring. Details and the working recipe: topic `optimize-loop`, "Profiling".
 
 ## hrx-loom 0.1.0: language and lowering

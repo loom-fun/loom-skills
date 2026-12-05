@@ -65,8 +65,8 @@ Per-kernel timing of one kernel in isolation: `loom-benchmark --profile-final-ba
 Compile-side facts without a GPU: `--compile-report=details` (spills, register pressure, instruction mix, `target_capability_rows`:
 gfx1201 `matrix_fp8_native_kind` / `matrix_bf8_native_kind` = `unscaled`, `matrix_fp4_native_kind` = `none`).
 `--profile-data=counters|counter-ranges|device-metrics|executable-traces` on gfx1201 (kbench suite `prof_counters_r9700`, run
-43803638485, hrx-loom 0.1.0) and on gfx1151 (hrx-loom 0.3.0, 2026-12-05): every one returns `UNIMPLEMENTED; unsupported GPU profiling
-data families 0x10 ...` (`profile.c:633`); the run does not fail, the decoded rows are `state: unavailable`. A named counter
+43803638485, hrx-loom 0.1.0, `profile.c:636`) and on gfx1151 (hrx-loom 0.3.0, 2026-12-05, `profile.c:633`): every one returns
+`UNIMPLEMENTED; unsupported GPU profiling data families 0x10 ...`; the run does not fail, the decoded rows are `state: unavailable`. A named counter
 (`--profile-counter=SQ_WAVES`) with `counters` exits non-zero with the same error. Not a flag problem: the HAL lacks these families (topic `sdk`).
 `--device_profiling_filter_function=<glob>` limits the heavy per-dispatch records to matching kernels (fewer `dropped_records`).
 
@@ -110,9 +110,9 @@ Doubling or skipping a kernel answers "what does this kernel cost" only when the
 - **ISA.** `loom-compile --format=amdgpu-hsaco` writes the code object; ROCm's (or TheRock's) `llvm-objdump -d --mcpu=gfx1201` (the target
   of the device) disassembles it and `llvm-readelf --notes` gives VGPR, LDS and scratch. Count WMMA / SALU / VALU / waits per loop step
   and read where loads are waited on before spending a kbench round; a schedule annotation (`scf.for pipeline(N)`, split barriers)
-  is checked here first (both were rejected from the ISA on the fp8 GEMM). A device run with `loom-benchmark ... --artifact-bundle-dir=D
-  --artifact-bundle-policy=full` also writes the SDK's own listing, `D/target_listings/*.amdgpu-assembly`. Fewer instructions is not speed by itself: a kernel that is
-  not issue-bound does not get faster (device node, prefill).
+  is checked here first (both were rejected from the ISA on the fp8 GEMM). With a GPU (not pre-flight), `loom-benchmark ...
+  --artifact-bundle-dir=D --artifact-bundle-policy=full` also writes the SDK's own listing, `D/target_listings/*.amdgpu-assembly`.
+  Fewer instructions is not speed by itself: a kernel that is not issue-bound does not get faster (device node, prefill).
 
 ## Pricing a design: measured kernel-to-model conversions
 
@@ -150,11 +150,11 @@ kernel's reduction, minus what the fused kernel takes on.
    self-contained bench files (kernel plus a `check.case` and `check.benchmark`, kernels named `k_*`) in
    `.github/devlab/kbench/<suite>/`, list them in `.github/devlab/kbench.json` (first file is the baseline), push a
    branch and add the PR label `devlab-kbench` (`gh api -X POST repos/OWNER/REPO/issues/N/labels -f 'labels[]=devlab-kbench'`).
-   (`devlab_kbench.sh` runs one loom-benchmark process per variant per repeat. One process can interleave candidates of one module
-   itself: `--compare=@base,@cand --interleave=ABABA|round_robin --repetitions=N --sample=0`, which also rejects candidates whose
-   materialized inputs differ. `--input-ring-count=1` times hot reuse; the default ring rotates about 32 MiB of inputs.)
    Each suite runs its variants interleaved on one runner and publishes a median-ms table with % vs base as a step
    summary and artifact. Timing only: keep correctness checks in `loom-test`. See `.github/devlab/kbench/example/`.
+   `devlab_kbench.sh` runs one loom-benchmark process per variant and repeat. From `--help` (not yet run here): one process can
+   interleave candidates of one module, `--compare=@base,@cand --interleave=ABABA|round_robin --repetitions=N --sample=0`, and it
+   rejects candidates whose materialized inputs differ; `--input-ring-count=1` times hot reuse, the default ring rotates ~32 MiB.
 
 ## Step 5: end-to-end gates
 
