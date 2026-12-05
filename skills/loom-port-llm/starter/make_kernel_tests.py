@@ -4205,8 +4205,8 @@ if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1":
         # choice draft.mtp.conf_stop (gen_draft.dead_route_skip): g_moe_route_dl marks dead rows' routes -1 and the _dl expert
         # matvecs skip them. Old-vs-new on the device's own routing: all rows live gives the plain ids and weights bit for bit; a
         # mixed epoch then its complement (dead and live swapped) through the _dl matvecs into one zeroed ys2 writes every
-        # route exactly once, so ys2 equals the plain ys bit for bit; an all-dead epoch writes nothing (ys3 stays zero, ids -1:
-        # the negative control of the skip).
+        # route exactly once, so ys2 equals the plain ys bit for bit; an all-dead epoch writes nothing (ys3 stays zero, ids -1).
+        # Negative control: the mixed epoch alone must not match.
         _ptd = _pkg_llm_text()
         if _ptd and "@g_moe_route_dl(" in _ptd:
             t = 6
@@ -4244,6 +4244,10 @@ if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1":
   check.return
 }}
 """)
+            # negative control: the mixed epoch alone (its dead rows never written) against the plain ys must FAIL
+            _c = cases[-1].replace(f"@moe_chain_dl_{li} {{", f"@moe_chain_dl_negcontrol_{li} {{", 1).replace(ren(dl, "ids_c", "ys2", "c"), "", 1)
+            _c = _c[:_c.index("  check.expect.equal actual(%ids_a)")] + f"  check.expect.close actual(%ys2) expected(%ys) atol(0.0) rtol(0.0) nan(different) : tensor<{t * KU}x{H}xf32>\n  check.return\n}}\n"
+            cases.append(_c)
         # prefill chain: 70 live tokens (two 64-row GEMM tiles' worth of rows per busy expert, partial tiles)
         t = 70; chain(t, "_p")
         SGT = f"tensor<{t}xf32>, " if SHG else ""
@@ -4751,6 +4755,10 @@ if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1" and not cfg["moe"]
   check.return
 }}
 """)
+                if kind == "v":   # negative control: the mixed epoch alone (its dead rows never written) against the plain ys must FAIL
+                    _c = cases[-1].replace(f"@moe_dedup_dl_v_{li} {{", f"@moe_dedup_dl_negcontrol_{li} {{", 1).replace(_dl("ids_c", "act2", "ys2"), "", 1)
+                    _c = _c[:_c.index("  check.expect.close actual(%act2)")] + f"  check.expect.close actual(%ys2) expected(%ys) atol(0.0) rtol(0.0) nan(different) : tensor<{ta}x{H}xf32>\n  check.return\n}}\n"
+                    cases.append(_c)
         print(f"moe dedup layer {li}: {gname} dedup={_moe_dd_kernel(gname)}, {dname} dedup={_moe_dd_kernel(dname)}")
 # decode.verify.fuse (gen_pstep.py): every g_pmv_* kernel of this build on synthetic split planes (MXFP4 nibbles "pairs" order + E8M0
 # scales), float64 references over llama.cpp's q8_1 activations of the kernel's own producer (f32 rows, silu(f) * u, rmsnorm(x) * w).
