@@ -6788,6 +6788,11 @@ def gdn_layer(i, b, nm, sz, par):
         commit = f"  scf.if %single {{\n  }} else {{\n  {F[1]}\n  }}" if "commit" in df else F[1]
         MIX = "\n".join([F[0]] + ([] if "qk" in df else [F[2]]) + [REC, commit, GATE])
     else:
+        from gen_gdn import rec_qk   # decode.gdn.rec_qk: the short-span recurrences normalize q / k themselves; the chunked long spans need %ginv
+        if rec_qk(g):
+            qk = "  kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)"
+            assert FRONT.count(qk) == 1, "decode.gdn.rec_qk: the plain chain only"
+            FRONT = FRONT.replace(qk, "  scf.if %gemm {\n  " + qk + "\n  }")
         MIX = f"{FRONT}\n{REC}\n{GATE}"
     QKV = ["  " + lin(fmt_of(nm("attn_qkv_gate")), "%h", "%s_h", f"%wqkvz_{i}", sz("attn_qkv_gate"), "%gqz", "%nH", "%nCZ", H) + "\n",
            "  kernel.launch @g_split_qkv_gate[%t](%t, %gqz, %gq, %gz) : [index](index, buffer, buffer, buffer)\n"] if QZ else [
