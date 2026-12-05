@@ -242,7 +242,7 @@ or check depends on (tool dialect, vocab size, draft kind, dense/MoE, model size
   use `DIR/eng/<id>/` on disk, and delete build outputs and kernel-test dumps when done.
 - Watch `MemAvailable` (and process anonymous RSS), not only GPU memory: unified memory and CPU-side tables (llama.cpp copies large
   per-layer tables into anonymous RAM) OOM the session. Watchdogs kill below ~16 GiB available; one build at a time per engineer
-  unless the task says otherwise; big runs in a memory-capped `systemd-run --user --scope -p MemoryMax=...`.
+  unless the task says otherwise; every job in its own memory-capped scope (`loom-kb` `method/decisions.md` section 7).
 - Cache work that is reproducible (programs-only fleet builds, header stubs) instead of re-downloading weights.
 - `gh` quirks here: labels and base changes via REST; `gh issue view` fails (use `gh api repos/OWNER/REPO/issues/N`); PRs with merge
   conflicts get no CI runs; do not use `gh run watch`.
