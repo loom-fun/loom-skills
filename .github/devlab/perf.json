@@ -1,5 +1,5 @@
 {
- "_comment": "Same-runner A/B of the QSA RoPE constants (host-independent f64 power, one rounding) on the one touched model: programs rebuilt from origin/main (fun) vs the code commit db33f1a116d82a149d6cfdd19246f630ec13a15a (staging); Strix Halo and R9700, 2 replicas each.",
+ "_comment": "Same-runner A/B of the QSA RoPE constants (host-independent f64 power, one rounding) on the one touched model, at the model's own build (Strix Halo 1M context; R9700 262144 with the compact QSA cache): programs rebuilt from origin/main (fun) vs the code commit 1d0fbf65ce4045fbe6b118cbb0fa4326eb3dc518 (staging); 2 replicas per GPU; ktest also on the base.",
  "memory_bytes": 72000000000,
  "llama_spec": "matched",
  "jobs": [
@@ -15,12 +15,36 @@
     {
      "name": "fun",
      "build": {},
-     "ref": "08c16a2c8041cd25923f03dd230bdd55ab401727"
+     "ref": "08c16a2c8041cd25923f03dd230bdd55ab401727",
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80"
+     ],
+     "memory_bytes": 83000000000
     },
     {
      "name": "staging",
      "build": {},
-     "ref": "db33f1a116d82a149d6cfdd19246f630ec13a15a"
+     "ref": "1d0fbf65ce4045fbe6b118cbb0fa4326eb3dc518",
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80"
+     ],
+     "memory_bytes": 83000000000
     },
     {
      "name": "funnd",
@@ -28,15 +52,39 @@
      "ref": "08c16a2c8041cd25923f03dd230bdd55ab401727",
      "execution": {
       "draft_depth": 0
-     }
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80"
+     ],
+     "memory_bytes": 83000000000
     },
     {
      "name": "stagingnd",
      "build": {},
-     "ref": "db33f1a116d82a149d6cfdd19246f630ec13a15a",
+     "ref": "1d0fbf65ce4045fbe6b118cbb0fa4326eb3dc518",
      "execution": {
       "draft_depth": 0
-     }
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80"
+     ],
+     "memory_bytes": 83000000000
     }
    ],
    "steps": [
@@ -56,6 +104,7 @@
     "textmatch:fun",
     "textmatch:staging",
     "func:staging",
+    "ktest:fun",
     "ktest:staging",
     "gates:staging:dev"
    ]
@@ -73,12 +122,36 @@
     {
      "name": "fun",
      "build": {},
-     "ref": "08c16a2c8041cd25923f03dd230bdd55ab401727"
+     "ref": "08c16a2c8041cd25923f03dd230bdd55ab401727",
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80"
+     ],
+     "memory_bytes": 83000000000
     },
     {
      "name": "staging",
      "build": {},
-     "ref": "db33f1a116d82a149d6cfdd19246f630ec13a15a"
+     "ref": "1d0fbf65ce4045fbe6b118cbb0fa4326eb3dc518",
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80"
+     ],
+     "memory_bytes": 83000000000
     },
     {
      "name": "funnd",
@@ -86,15 +159,39 @@
      "ref": "08c16a2c8041cd25923f03dd230bdd55ab401727",
      "execution": {
       "draft_depth": 0
-     }
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80"
+     ],
+     "memory_bytes": 83000000000
     },
     {
      "name": "stagingnd",
      "build": {},
-     "ref": "db33f1a116d82a149d6cfdd19246f630ec13a15a",
+     "ref": "1d0fbf65ce4045fbe6b118cbb0fa4326eb3dc518",
      "execution": {
       "draft_depth": 0
-     }
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80"
+     ],
+     "memory_bytes": 83000000000
     }
    ],
    "steps": [
@@ -114,76 +211,122 @@
     "textmatch:fun",
     "textmatch:staging",
     "func:staging",
+    "ktest:fun",
     "ktest:staging",
     "gates:staging:dev"
    ]
   },
   {
-   "llama_kv_rocm": 40960,
    "name": "rab-qwen-qwen4-35b-a3b-loom",
    "runner": "r9700",
    "repeat_rows": 3,
    "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom",
    "memory_bytes_r9700": 34000000000,
-   "served_context": 66560,
+   "served_context": 262144,
    "kit": null,
    "llamacpp": "b1375",
    "llamacpp_vulkan": "b12211",
    "variants": [
     {
      "name": "fun",
-     "build": {},
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
      "ref": "08c16a2c8041cd25923f03dd230bdd55ab401727",
-     "context": 66560,
-     "cap_pool": 66560,
-     "execution": {
-      "context_capacity": 262144,
-      "prefill_capacity": 1024,
-      "rows": 2,
-      "draft_depth": 3,
-      "cache_target_bytes": 0
-     }
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80"
+     ],
+     "memory_bytes": 33800000000,
+     "serve_args": [
+      "--pool_backing=elastic",
+      "--state_slab_bytes=8mib",
+      "--weight_slab_bytes=64mib"
+     ]
     },
     {
      "name": "staging",
-     "build": {},
-     "ref": "db33f1a116d82a149d6cfdd19246f630ec13a15a",
-     "context": 66560,
-     "cap_pool": 66560,
-     "execution": {
-      "context_capacity": 262144,
-      "prefill_capacity": 1024,
-      "rows": 2,
-      "draft_depth": 3,
-      "cache_target_bytes": 0
-     }
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "ref": "1d0fbf65ce4045fbe6b118cbb0fa4326eb3dc518",
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80"
+     ],
+     "memory_bytes": 33800000000,
+     "serve_args": [
+      "--pool_backing=elastic",
+      "--state_slab_bytes=8mib",
+      "--weight_slab_bytes=64mib"
+     ]
     },
     {
      "name": "funnd",
-     "build": {},
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
      "ref": "08c16a2c8041cd25923f03dd230bdd55ab401727",
-     "context": 66560,
-     "cap_pool": 66560,
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80"
+     ],
+     "memory_bytes": 33800000000,
+     "serve_args": [
+      "--pool_backing=elastic",
+      "--state_slab_bytes=8mib",
+      "--weight_slab_bytes=64mib"
+     ],
      "execution": {
-      "context_capacity": 262144,
-      "prefill_capacity": 1024,
-      "rows": 2,
-      "draft_depth": 0,
-      "cache_target_bytes": 0
+      "draft_depth": 0
      }
     },
     {
      "name": "stagingnd",
-     "build": {},
-     "ref": "db33f1a116d82a149d6cfdd19246f630ec13a15a",
-     "context": 66560,
-     "cap_pool": 66560,
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "ref": "1d0fbf65ce4045fbe6b118cbb0fa4326eb3dc518",
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80"
+     ],
+     "memory_bytes": 33800000000,
+     "serve_args": [
+      "--pool_backing=elastic",
+      "--state_slab_bytes=8mib",
+      "--weight_slab_bytes=64mib"
+     ],
      "execution": {
-      "context_capacity": 262144,
-      "prefill_capacity": 1024,
-      "rows": 2,
-      "draft_depth": 0,
-      "cache_target_bytes": 0
+      "draft_depth": 0
      }
     }
    ],
@@ -223,77 +366,124 @@
     "textmatch:fun",
     "textmatch:staging",
     "func:staging",
+    "ktest:fun",
     "ktest:staging",
     "gates:staging:dev"
-   ]
+   ],
+   "require_preset_r9700": true
   },
   {
-   "llama_kv_rocm": 40960,
    "name": "rab-qwen-qwen4-35b-a3b-loom-r2",
    "runner": "r9700",
    "replica": 2,
    "repeat_rows": 3,
    "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom",
    "memory_bytes_r9700": 34000000000,
-   "served_context": 66560,
+   "served_context": 262144,
    "kit": null,
    "llamacpp": "b1375",
    "llamacpp_vulkan": "b12211",
    "variants": [
     {
      "name": "fun",
-     "build": {},
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
      "ref": "08c16a2c8041cd25923f03dd230bdd55ab401727",
-     "context": 66560,
-     "cap_pool": 66560,
-     "execution": {
-      "context_capacity": 262144,
-      "prefill_capacity": 1024,
-      "rows": 2,
-      "draft_depth": 3,
-      "cache_target_bytes": 0
-     }
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80"
+     ],
+     "memory_bytes": 33800000000,
+     "serve_args": [
+      "--pool_backing=elastic",
+      "--state_slab_bytes=8mib",
+      "--weight_slab_bytes=64mib"
+     ]
     },
     {
      "name": "staging",
-     "build": {},
-     "ref": "db33f1a116d82a149d6cfdd19246f630ec13a15a",
-     "context": 66560,
-     "cap_pool": 66560,
-     "execution": {
-      "context_capacity": 262144,
-      "prefill_capacity": 1024,
-      "rows": 2,
-      "draft_depth": 3,
-      "cache_target_bytes": 0
-     }
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "ref": "1d0fbf65ce4045fbe6b118cbb0fa4326eb3dc518",
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80"
+     ],
+     "memory_bytes": 33800000000,
+     "serve_args": [
+      "--pool_backing=elastic",
+      "--state_slab_bytes=8mib",
+      "--weight_slab_bytes=64mib"
+     ]
     },
     {
      "name": "funnd",
-     "build": {},
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
      "ref": "08c16a2c8041cd25923f03dd230bdd55ab401727",
-     "context": 66560,
-     "cap_pool": 66560,
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80"
+     ],
+     "memory_bytes": 33800000000,
+     "serve_args": [
+      "--pool_backing=elastic",
+      "--state_slab_bytes=8mib",
+      "--weight_slab_bytes=64mib"
+     ],
      "execution": {
-      "context_capacity": 262144,
-      "prefill_capacity": 1024,
-      "rows": 2,
-      "draft_depth": 0,
-      "cache_target_bytes": 0
+      "draft_depth": 0
      }
     },
     {
      "name": "stagingnd",
-     "build": {},
-     "ref": "db33f1a116d82a149d6cfdd19246f630ec13a15a",
-     "context": 66560,
-     "cap_pool": 66560,
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "ref": "1d0fbf65ce4045fbe6b118cbb0fa4326eb3dc518",
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80"
+     ],
+     "memory_bytes": 33800000000,
+     "serve_args": [
+      "--pool_backing=elastic",
+      "--state_slab_bytes=8mib",
+      "--weight_slab_bytes=64mib"
+     ],
      "execution": {
-      "context_capacity": 262144,
-      "prefill_capacity": 1024,
-      "rows": 2,
-      "draft_depth": 0,
-      "cache_target_bytes": 0
+      "draft_depth": 0
      }
     }
    ],
@@ -333,9 +523,11 @@
     "textmatch:fun",
     "textmatch:staging",
     "func:staging",
+    "ktest:fun",
     "ktest:staging",
     "gates:staging:dev"
-   ]
+   ],
+   "require_preset_r9700": true
   }
  ],
  "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom",
