@@ -4695,7 +4695,8 @@ for _pk in sorted(set(re.findall(r'^kernel\.def export\("(g_pmv_mxfp4s_[^"]+)"\)
 # 7b. Fused decode hyper-connection mixer (choice decode.hc.fused, gen_hc_fused.py): the five-kernel decode chain (g_hc_pp[_post]_q8_x16,
 # down matvec, g_hc_act_q8, up matvec, g_hc_mix_q8) and the fused launch(es) on the same inputs (a real FFN mixer of the model, its
 # BF16 down_inject / up as Q8_0 like prep_weights, f16 residual with outlier channels), 1 / 2 / 4 tokens; both against an f64
-# reference, the new h / pout against the old (int8 activations: same tolerance class), the combined residual bitwise. The
+# reference, the new h / pout against the old within 1e-5 (same codes and scales as the chain, other summation order: a stale
+# or misordered exchange between the phases shows up as ~1e-2), the combined residual bitwise. The
 # negative control (its h is the zero fill) must fail.
 _HCFD = int(os.environ.get("HC_DECODE_FUSED", "0") or 0)
 if cfg.get("hc") and _HCFD:
@@ -4758,12 +4759,13 @@ if cfg.get("hc") and _HCFD:
                     new = (f"  kernel.launch @g_hc_fd1_q8_{sfx}_x16[%t](%t, {pa}%x_n, %w, %iw, %xq, %part, %xwb) : [index](index, {pt}{TX}, {TN}, {TI}, {S_}, tensor<{4 * _W}xf32>)\n"
                            f"  kernel.launch @g_hc_fd2_q8[%t](%t, %wd, %p_n, %xq, %part, %lo) : [index](index, {TW}, {TP}, {S_}, tensor<{_lo // 4}xf32>)\n"
                            f"  kernel.launch @g_hc_fd3_q8[%t](%t, %wu, %h_n, %hq_n, %xq, %part, %lo, %xwb) : [index](index, {TU}, {TY}, {TQH}, {S_}, tensor<{_lo // 4}xf32>, tensor<{4 * _W}xf32>)\n")
-                ref_tol, ab_tol = "atol(5.0e-2) rtol(5.0e-2)", "atol(1.5e-2) rtol(3.0e-2)"
+                ref_tol, ab_tol = "atol(5.0e-2) rtol(5.0e-2)", "atol(1.0e-5) rtol(1.0e-5)"
                 chk = (f"  check.expect.close actual(%h_o) expected(%eh) {ref_tol} nan(different) : {TY}\n"
                        f"  check.expect.close actual(%h_n) expected(%eh) {ref_tol} nan(different) : {TY}\n"
                        f"  check.expect.close actual(%p_o) expected(%ep) atol(2.0e-3) rtol(2.0e-3) nan(different) : {TP}\n"
                        f"  check.expect.close actual(%p_n) expected(%ep) atol(2.0e-3) rtol(2.0e-3) nan(different) : {TP}\n"
                        f"  check.expect.close actual(%h_n) expected(%h_o) {ab_tol} nan(different) : {TY}\n"
+                       f"  check.expect.close actual(%p_n) expected(%p_o) {ab_tol} nan(different) : {TP}\n"
                        + (f"  check.expect.bitwise actual(%x_n) expected(%x_o) : {TX}\n" if post else ""))
                 cases.append(f"check.case public @{tag} {{\n{decl}{old}{new}{chk}  check.return\n}}\n")
                 if post and t == 4:

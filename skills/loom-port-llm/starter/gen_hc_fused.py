@@ -2,8 +2,8 @@
 trunk layer (gen_hc.py's g_hc_pp[_post]_q8_x16 + down matvec + g_hc_act_q8 + up matvec + g_hc_mix_q8, five launches) for
 packets of at most 4 tokens, as one launch of R/4 workgroups with two grid-wide barriers (HC_DECODE_FUSED=1), or as three
 launches split at those barriers (HC_DECODE_FUSED=3). Technique after Gufo's HcMixQ8Fused (one grid, phases) and the UD-XL
-package's three-launch decode mixer (sawansri): every workgroup issues the loads of its slice of the down and up weights
-before the activation work, so each phase computes from registers and the mixer streams its 4.4 MB of Q8_0 weights once.
+package's three-launch decode mixer (sawansri): every workgroup loads its slice of the down weights right after barrier 1
+and of the up weights right after barrier 2; the mixer streams its 4.4 MB of Q8_0 weights once.
 
 Workgroup w (NWG = rank / 4 workgroups of 256 lanes; needs HC = 4 and hidden = 8 * rank, so w owns 32 features):
   phase 1  columns {s*H + 32w + i : s < 4, i < 32} of every token: [post: x_s += y * 2 sigmoid(inj_prev_s), stored f16],
@@ -18,8 +18,8 @@ Workgroup w (NWG = rank / 4 workgroups of 256 lanes; needs HC = 4 and hidden = 8
            sigmoid(gate_s) * xw_s * inv_s for the 32 features, stored f32 and as int8 rows (the block's matvec input).
 
 Numerics (moved, not bit-identical to the five kernels): the down projection contracts int8 codes of x * norm before the
-per-stream 1/rms (the base quantizes the normalized row: same codes up to rounding, a different d), and the up projection
-reads the f32 lo instead of its int8 copy (more exact). The grid barrier: lane 0 adds 1 to a device counter (acq_rel)
+per-stream 1/rms (the base quantizes the normalized row: the same codes up to float rounding; the block scale is the
+base's f16-rounded d of the normalized row), lo is quantized as g_hc_act_q8 does, and the sums run in another order. The grid barrier: lane 0 adds 1 to a device counter (acq_rel)
 and spins until it reaches the next multiple of NWG; all lanes fence (device release before, acquire after). The
 counter is zeroed once per command execution (g_hc_fd_zero); NWG workgroups must be co-resident (64 x 256 lanes on
 gfx1151's 40 CUs: the kernel's register budget keeps two workgroups per CU).
@@ -349,8 +349,11 @@ def _down_block(geo):
                 a = f"%ac{tk}_{s}_{k}"
             t += (f"    %ie{tk}_{s} = vector.extract {a}[0] : vector<1xi32> -> i32\n"
                   f"    %if{tk}_{s} = scalar.sitofp %ie{tk}_{s} : i32 to f32\n"
-                  f"    %wd{tk}_{s} = scalar.mulf %dsc{s}, %xd{tk}_{s} : f32\n"
-                  f"    %wi{tk}_{s} = scalar.mulf %wd{tk}_{s}, %iv{tk}_{s} : f32\n"
+                  # the base's activation scale: d of the normalized row, f16-rounded (d(x w) / rms = d(x w / rms))
+                  f"    %xn{tk}_{s} = scalar.mulf %xd{tk}_{s}, %iv{tk}_{s} : f32\n"
+                  f"    %xnh{tk}_{s} = scalar.fptrunc %xn{tk}_{s} : f32 to f16\n"
+                  f"    %xne{tk}_{s} = scalar.extf %xnh{tk}_{s} : f16 to f32\n"
+                  f"    %wi{tk}_{s} = scalar.mulf %dsc{s}, %xne{tk}_{s} : f32\n"
                   f"    %dacc{tk}_{s} = scalar.fmaf %if{tk}_{s}, %wi{tk}_{s}, {acc} : f32\n")
             acc = f"%dacc{tk}_{s}"
         t += (f"    scf.yield {acc} : f32\n  }} else {{\n    scf.yield %zf : f32\n  }}\n"
@@ -393,7 +396,7 @@ def _up_mix_block(geo, xw_from_scratch=False):
          f"  %lold_o = index.constant {TMAX * R} : offset\n"
          f"  %lold = buffer.view %lol_buf[%lold_o] : buffer -> view<{TMAX}x{KG}xf32>\n"
          "  %wl_0 = index.cmp eq, %wl, %c0 : index\n  %d16 = scalar.constant 16 : i32\n")
-    # int8 rows of lo (per 32-group = one wave's values), as the base's g_hc_act_q8 makes them (d kept f32)
+    # int8 rows of lo (per 32-group = one wave's values), as the base's g_hc_act_q8 makes them (codes from the f32 d, f16-rounded d in the dot)
     for tk in range(TMAX):
         t += (f"  %ut{tk} = index.constant {tk} : index\n  %ul{tk} = index.cmp ult, %ut{tk}, %tokens : index\n"
               f"  scf.if %ul{tk} {{\n")
@@ -412,10 +415,12 @@ def _up_mix_block(geo, xw_from_scratch=False):
                      f"    %{p}_rs = scf.select %{p}_nz, %{p}_rd, %zf : f32\n"
                      f"    %{p}_q = scalar.fptosi %{p}_rs : f32 to i8\n"
                      f"    view.store %{p}_q, %lolc[{tk}, %{p}_i] : i8, view<{TMAX}x{R}xi8>\n"
+                     f"    %{p}_dh = scalar.fptrunc %{p}_d : f32 to f16\n"
+                     f"    %{p}_da = scalar.extf %{p}_dh : f16 to f32\n"
                      f"    scf.if %wl_0 {{\n"
                      f"      %{p}_g = index.div %{p}_i, %c32 : index\n"
                      f"      %{p}_gb = index.assume %{p}_g [range(%{p}_g, 0, {KG - 1})] : index\n"
-                     f"      view.store %{p}_d, %lold[{tk}, %{p}_gb] : f32, view<{TMAX}x{KG}xf32>\n"
+                     f"      view.store %{p}_da, %lold[{tk}, %{p}_gb] : f32, view<{TMAX}x{KG}xf32>\n"
                      "    }\n")
             if (c + 1) * WG > R:   # partial pass: whole waves (R % 32 == 0) beyond R skip
                 body = (f"    %{p}_lim = index.constant {R - c * WG} : index\n    %{p}_in = index.cmp ult, %lane, %{p}_lim : index\n"
@@ -593,9 +598,12 @@ def emit(name, geo):
     if name in ("g_hc_fd_q8_post_x16", "g_hc_fd_q8_pp_x16"):
         params = (("%y: buffer, %pin: buffer, " if post else "") + "%x: buffer, %w: buffer, %iw: buffer, %wd: buffer, %wu: buffer, "
                   "%h: buffer, %hq: buffer, %pout: buffer, %xq: buffer, %part: buffer, %lo: buffer, %sync: buffer")
-        t = (_head(name, params, nwg) + _consts(geo) + _views(geo) + _phase1_load(geo, post) + _down_prefetch(geo)
-             + _up_prefetch(geo) + _phase1_compute(geo, post) + _grid_barrier(geo, 1) + _inv_block(geo, True)
-             + _down_block(geo) + _grid_barrier(geo, 2) + _up_mix_block(geo))
+        # each phase loads its weights after the barrier before it. Up-weight loads issued at kernel start (beside the down
+        # loads) gave a wrong down projection (hrx-loom 0.3 gfx1151: every lo row off by up to 4 %); with the down loads
+        # alone at the start the kernel was exact but 5 % slower than this order (the loads did not overlap phase 1 anyway)
+        t = (_head(name, params, nwg) + _consts(geo) + _views(geo) + _phase1_load(geo, post)
+             + _phase1_compute(geo, post) + _grid_barrier(geo, 1) + _down_prefetch(geo) + _inv_block(geo, True)
+             + _down_block(geo) + _grid_barrier(geo, 2) + _up_prefetch(geo) + _up_mix_block(geo))
         return _fix(t + "  kernel.return\n}\n", geo)
     if name in ("g_hc_fd1_q8_post_x16", "g_hc_fd1_q8_pp_x16"):
         params = (("%y: buffer, %pin: buffer, " if post else "") + "%x: buffer, %w: buffer, %iw: buffer, %xq: buffer, %part: buffer, %xwb: buffer")
