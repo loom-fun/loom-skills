@@ -1018,6 +1018,26 @@ CHOICE("vision.r9700_max_tokens", "int", 0, "VISION_R9700_MAX_TOKENS", kernels=[
        doc="With vision.r9700_set: the R9700 program set's image token budget (0: the projector family's maximum, 4096 for "
            "qwen3vl_merger). A larger image is resized to the budget, as llama.cpp resizes at its own maximum, and the encoder "
            "scratch the memory forecast reserves is sized for it (Qwen4-35B-A3B: 2.08 GiB at 4096 tokens).")
+CHOICE("vision.projection_budget", "int", 0, "VISION_PROJECTION_BUDGET", kernels=["vision"], rows=[], from_pr="qsa-compact-split",
+       doc="Bytes the image control program reserves beside the largest stage (vision_control.loom @..._memory) instead of the "
+           "encoder scratch estimate (0: the estimate). A larger reservation lets the projector finish beside a text prefill that "
+           "fills the context. Qwen4-35B-A3B R9700 at 262144 context: 2 GiB (the estimate is 0.53 GiB at 1024 image tokens).")
+CHOICE("qsa.cache.compact", "bool", False, "QSA_COMPACT_CACHE", kernels=["qsa_index_k", "qsa_index_pool", "qsa_score_chunk", "qsa_topk",
+       "qsa_select_tiles", "program"], rows=ROWS_ALL, from_pr="qsa-compact-split",
+       doc="QSA indexer cache in compact planes (gen_qsa.py): per QSA layer, each KP-block of positions is one group of KP-1 raw "
+           "F16 keys, the pooled F16 key and the opener's M-RoPE coordinates (KP * 2 * ID + 16 bytes: 260 per position at KP 4, "
+           "ID 128), in its own pool-wide plane after the KV planes, instead of two layers per KV-sized plane (raw | pooled of every "
+           "position, 512 bytes per layer). A block's closing raw key goes through the pass's query scratch to qsa_index_pool "
+           "and is never stored. The storage program declares the compact planes as their own cache region (page bytes 16 x 260). "
+           "Qwen4-35B-A3B: 25600 -> 23080 bytes per position on the target, the drafter's indexer plane 1024 -> 260.")
+CHOICE("qsa.select.split", "bool", False, "QSA_SPLIT_SELECT", kernels=["qsa_select_tiles"], rows=ROWS_PREFILL, devices=["rdna4"],
+       from_pr="qsa-compact-split",
+       doc="Tiled QSA selection in two kernels (gfx12 only; the program set must serve rdna4 devices alone): "
+           "qsa_score_tiles_split_rdna4 scores up to 8 tiles x 16 tokens against their visible pooled keys on a grid of "
+           "(tile, 4096-position shard), into the qsa_scores scratch; qsa_select_scored_tiles_rdna4 (one workgroup per token) "
+           "finds the TOPB-th score with a radix histogram over the stored scores and writes the selection in ascending block order, "
+           "ties at the threshold earliest first, as qsa_select_tiles. The single-kernel select runs one workgroup per tile over "
+           "the whole context and recomputes the scores in 5 passes.")
 CHOICE("vision.attn.wmma", "bool", False, "VISION_ATTN_WMMA", **_VK,
        doc="Encoder attention on WMMA (attention_seg_wmma): granite4_vision tiles 3.1 -> 1.2 ms per layer; full-image layers of "
            "the other families (non-windowed).")

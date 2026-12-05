@@ -59,6 +59,13 @@ SPLITS = 16      # split-K splits of qsa_attend_split (every short-run token: fi
 MAX_T = 8192     # tokens of a pass (gen_llm's %tokens bound)
 from formats import kernel_context, lift_context_cap  # noqa: E402
 MAX_CTX = kernel_context()   # choice context.kernel_max (default 262144)
+_on = lambda v: v.strip().lower() not in ("", "0", "false", "no", "off", "none")
+# choice qsa.cache.compact: the indexer cache in compact planes (Geo.compact; see COMPACT CACHE below)
+COMPACT = _on(os.environ.get("QSA_COMPACT_CACHE", "0"))
+# choice qsa.select.split: tiled selection as a sharded score kernel plus a histogram select kernel (gfx12 only, index_launches)
+SPLIT = _on(os.environ.get("QSA_SPLIT_SELECT", "0"))
+SPLIT_COHORT = 8      # tiles per split launch pair: 8 x 16 score rows of context / KP i32 fit the qsa_scores scratch (GSEL rows)
+SPLIT_SHARD = 4096    # positions per score workgroup of qsa_score_tiles_split_rdna4 (16 rounds of 64 blocks at KP 4)
 
 
 class Geo:
@@ -97,6 +104,12 @@ class Geo:
         self.POS_BYTES = self.KVH * self.D * 2
         self.IROW = 4 * self.ID                              # raw F16[ID] | pooled F16[ID]
         assert 2 * self.IROW <= self.POS_BYTES, "two QSA layers per indexer plane"
+        # compact cache (choice qsa.cache.compact): KP positions per group of KP - 1 raw keys, the pooled key and the opener's
+        # (t, h, w) (16 bytes); the target's KV planes and the drafter's come first in their arenas
+        self.GROUP = 2 * self.ID * self.KP + 16
+        self.QPOS = self.GROUP // self.KP                    # bytes per position of a compact plane
+        self.KV_PLANES = 2 * int(cfg["kv_layers"]) if cfg.get("kv_layers") else None   # the compact cache needs it (cache_funcs)
+        self.DRAFT_KV_PLANES = 2 * len((cfg.get("mtp") or {}).get("layers") or [])
         assert self.D % 32 == 0 and self.ID % 32 == 0 and self.H % 32 == 0
         assert self.RD % 2 == 0 and self.RD // 2 <= 32 and self.RD <= self.ID, "indexer RoPE: one rotary pair per lane"
         assert self.KP <= 4 and 16 % self.KP == 0, "a block lies in one 16-position page"
@@ -130,7 +143,70 @@ def kv_offset_func(geo, name="qsa_kv_offset"):
     t = src[i:j]
     import re
     t = re.sub(r"%position_bytes = index.constant \d+ : offset", f"%position_bytes = index.constant {geo.POS_BYTES} : offset", t)
-    return lift_context_cap(t).replace("@g_kv_offset(", f"@{name}(")   # gen_llm.py's text bounds positions at 262144: at this kernel's cap
+    t = lift_context_cap(t).replace("@g_kv_offset(", f"@{name}(")   # gen_llm.py's text bounds positions at 262144: at this kernel's cap
+    if not COMPACT:
+        return t
+    # compact cache: the page-map lookup as its own function (the indexer addresses slots, not plane bytes), then the KV offset
+    lines = t.split("\n")
+    keep = ("%position_bytes", "%plane_slot", "%bytes", "func.return")
+    slot = [lines[0].replace(f"@{name}(", "@qsa_physical_slot(").replace(", %plane: index, %pool: index) -> (offset)", ") -> (index)")]
+    slot += [l for l in lines[1:-2] if l.strip() and not l.strip().startswith(keep)] + ["  func.return %slot : index", "}", ""]
+    kv = [lines[0], "  %slot = func.call @qsa_physical_slot(%origins, %row, %position, %blocks) : (buffer, index, index, index) -> (index)"]
+    kv += [l for l in lines[1:] if l.strip().startswith(keep)] + ["}", ""]
+    assert "%slot = index.add %page_base, %within : index" in slot[-4] and len(kv) == 8, t
+    return "\n".join(slot) + "\n" + "\n".join(kv) + "\n" + cache_funcs(geo)
+
+
+def cache_funcs(geo):
+    """COMPACT CACHE (choice qsa.cache.compact). QSA layer j's indexer rows live in compact plane j after the arena's KV planes
+    (the target's KV_PLANES, or the drafter's DRAFT_KV_PLANES in its own arena): pool x QPOS bytes, the physical slot s in
+    group s // KP (GROUP bytes: raw F16[ID] of the block's first KP - 1 members, its pooled F16[ID], the opener's (t, h, w) as
+    i32). The block's last raw key is only needed when the block closes, in the same pass: qsa_index_k hands it to
+    qsa_index_pool through the pass's query scratch (qsa_qraw, written by qsa_index_q after both). Planes are addressed by the
+    plane / half pair of the two-layers-per-plane layout (qsa_iplane0 + j // 2, j % 2), so the launches do not change."""
+    KP, ID = geo.KP, geo.ID
+    assert geo.KV_PLANES, "the compact cache places its planes after the target's KV planes: cfg kv_layers"
+    assert geo.KV_PLANES > geo.DRAFT_KV_PLANES, "the target's KV planes tell its arena from the drafter's"
+    return f"""func.def inline @qsa_cache_base(%plane: index, %half: index, %pool: index) -> (offset) {{
+  %target_planes = index.constant {geo.KV_PLANES} : index
+  %draft_planes = index.constant {geo.DRAFT_KV_PLANES} : index
+  %target = index.cmp uge, %plane, %target_planes : index
+  %kv_planes = scf.select %target, %target_planes, %draft_planes : index
+  %kv_position_bytes = index.constant {geo.POS_BYTES} : offset
+  %kv_slots = index.mul %kv_planes, %pool : index
+  %kv_bytes = index.scale %kv_slots, %kv_position_bytes : index, offset -> offset
+  %planes_per_pair = index.constant 2 : index
+  %pair = index.sub %plane, %kv_planes : index
+  %layer = index.madd %pair, %planes_per_pair, %half : index
+  %layer_slots = index.mul %layer, %pool : index
+  %qsa_position_bytes = index.constant {geo.QPOS} : offset
+  %layer_bytes = index.scale %layer_slots, %qsa_position_bytes : index, offset -> offset
+  %base = index.add %kv_bytes, %layer_bytes : offset
+  func.return %base : offset
+}}
+
+// {KP} positions share {KP - 1} raw keys, one pooled key, and the opener's M-RoPE coordinates.
+func.def inline @qsa_cache_group(%base: offset, %slot: index) -> (offset) {{
+  %group_size = index.constant {KP} : index
+  %group_stride = index.constant {geo.GROUP} : offset
+  %group = index.div %slot, %group_size : index
+  %relative = index.scale %group, %group_stride : index, offset -> offset
+  %address = index.add %base, %relative : offset
+  func.return %address : offset
+}}
+
+func.def inline @qsa_pooled_key(%group: offset) -> (offset) {{
+  %pooled_at = index.constant {(KP - 1) * 2 * ID} : offset
+  %address = index.add %group, %pooled_at : offset
+  func.return %address : offset
+}}
+
+func.def inline @qsa_opener_position(%group: offset) -> (offset) {{
+  %opener_at = index.constant {KP * 2 * ID} : offset
+  %address = index.add %group, %opener_at : offset
+  func.return %address : offset
+}}
+"""
 
 
 def run_func():
@@ -519,7 +595,7 @@ def k_proj(geo, kind, listed):
   %tt = index.div %tt_a, %c32 : index
 {grid_gemv("%tokens")}
   kernel.launch.config workgroups(%gx, %gy, %c1) workgroup_size(%clanes, %c1, %c1) : index
-}} launch(%tokens_arg: index, %context_arg: index, %pool_arg: index, %iplane: index, %ihalf: index, %x: buffer, %w: buffer, %info: buffer, %origins: buffer, %arena: buffer{MR_ARGS if geo.MROPE else ""}) {{"""
+}} launch(%tokens_arg: index, %context_arg: index, %pool_arg: index, %iplane: index, %ihalf: index, %x: buffer, %w: buffer, %info: buffer, %origins: buffer, %arena: buffer{MR_ARGS if geo.MROPE else ""}{CK_ARG if COMPACT else ""}) {{"""
         rows = "%tokens"
     else:
         def grid(c):
@@ -617,12 +693,7 @@ def k_proj(geo, kind, listed):
       %g{e}_row = index.cast %g{e}_row_b : i32 to index
       %g{e}_pos_b = scalar.assume %g{e}_pos32 [range(%g{e}_pos32, 0, {MAX_CTX - 1})] : i32
       %g{e}_pos = index.cast %g{e}_pos_b : i32 to index
-      %g{e}_base = func.call @qsa_kv_offset(%origins, %g{e}_row, %g{e}_pos, %blocks, %iplane, %pool) : (buffer, index, index, index, index, index) -> (offset)
-      %g{e}_half = index.scale %ihalf, %irow : index, offset -> offset
-      %g{e}_off = index.add %g{e}_base, %g{e}_half : offset
-      %g{e}_raw = buffer.view %arena[%g{e}_off] : buffer -> view<{geo.ID}xf16>
-      %g{e}_h = scalar.fptrunc %gr{e} : f32 to f16
-      view.store %g{e}_h, %g{e}_raw[%gn] : f16, view<{geo.ID}xf16>
+{raw_key_store(geo, f"g{e}", "      ", [f"%g{e}_h = scalar.fptrunc %gr{e} : f32 to f16"], [(f"%g{e}_h", "%gn")])}
     }}""")
             else:
                 g.append(f"""    %g{e}_st = scalar.andi %g{e}_ok, %glead : i1
@@ -697,14 +768,8 @@ def k_proj(geo, kind, listed):
     %o{ti}_row = index.cast %o{ti}_row_b : i32 to index
     %o{ti}_pos_b = scalar.assume %o{ti}_pos32 [range(%o{ti}_pos32, 0, {MAX_CTX - 1})] : i32
     %o{ti}_pos = index.cast %o{ti}_pos_b : i32 to index
-    %o{ti}_base = func.call @qsa_kv_offset(%origins, %o{ti}_row, %o{ti}_pos, %blocks, %iplane, %pool) : (buffer, index, index, index, index, index) -> (offset)
-    %o{ti}_half = index.scale %ihalf, %irow : index, offset -> offset
-    %o{ti}_off = index.add %o{ti}_base, %o{ti}_half : offset
-    %o{ti}_raw = buffer.view %arena[%o{ti}_off] : buffer -> view<{geo.ID}xf16>
-    %o{ti}_ha = scalar.fptrunc {vals[0]} : f32 to f16
-    %o{ti}_hb = scalar.fptrunc {vals[1]} : f32 to f16
-    view.store %o{ti}_ha, %o{ti}_raw[%col_a] : f16, view<{geo.ID}xf16>
-    view.store %o{ti}_hb, %o{ti}_raw[%col_b] : f16, view<{geo.ID}xf16>
+{raw_key_store(geo, f"o{ti}", "    ", [f"%o{ti}_ha = scalar.fptrunc {vals[0]} : f32 to f16", f"%o{ti}_hb = scalar.fptrunc {vals[1]} : f32 to f16"],
+               [(f"%o{ti}_ha", "%col_a"), (f"%o{ti}_hb", "%col_b")])}
   }}""")
         else:
             t.append(f"""{token_of(te, f"o{ti}", "  ")}
@@ -720,12 +785,60 @@ def k_proj(geo, kind, listed):
   %pool = index.assume %pool_arg [range(%pool_arg, 16, 2147483584)] : index
   %padded_ctx = index.add %context, %c15 : index
   %blocks = index.div %padded_ctx, %c16 : index
-  %irow = index.constant {geo.IROW} : offset
+{compact_consts(geo) if COMPACT else f"  %irow = index.constant {geo.IROW} : offset"}
   %info_view = buffer.view""", 1)
     return out
 
 
+def raw_key_store(geo, p, ind, conv, vals):
+    """qsa_index_k: store token P's raw indexer key (F16 values VALS = [(value, column)] after the fptrunc lines CONV) in its
+    cache row; with the compact cache (choice qsa.cache.compact) a block's closing member goes to the pass's closing-key
+    scratch (%epoch_keys, row = token) instead, the others to their slot of the block's group."""
+    ID = geo.ID
+    if not COMPACT:
+        lines = [f"%{p}_base = func.call @qsa_kv_offset(%origins, %{p}_row, %{p}_pos, %blocks, %iplane, %pool) : (buffer, index, index, index, index, index) -> (offset)",
+                 f"%{p}_half = index.scale %ihalf, %irow : index, offset -> offset",
+                 f"%{p}_off = index.add %{p}_base, %{p}_half : offset",
+                 f"%{p}_raw = buffer.view %arena[%{p}_off] : buffer -> view<{ID}xf16>"] + conv + \
+                [f"view.store {v}, %{p}_raw[{c}] : f16, view<{ID}xf16>" for v, c in vals]
+    else:
+        lines = conv + [f"%{p}_phase = index.rem %{p}_pos, %c{geo.KP} : index",
+                        f"%{p}_closes = index.cmp eq, %{p}_phase, %c{geo.KP - 1} : index",
+                        f"scf.if %{p}_closes {{"] + \
+                [f"  view.store {v}, %epoch_keys[%{p}_tok, {c}] : f16, view<[%tokens]x{ID}xf16>" for v, c in vals] + [
+                 "} else {",
+                 f"  %{p}_slot = func.call @qsa_physical_slot(%origins, %{p}_row, %{p}_pos, %blocks) : (buffer, index, index, index) -> (index)",
+                 f"  %{p}_group = func.call @qsa_cache_group(%index_base, %{p}_slot) : (offset, index) -> (offset)",
+                 f"  %{p}_member = index.scale %{p}_phase, %raw_key_bytes : index, offset -> offset",
+                 f"  %{p}_off = index.add %{p}_group, %{p}_member : offset",
+                 f"  %{p}_raw = buffer.view %arena[%{p}_off] : buffer -> view<{ID}xf16>"] + \
+                [f"  view.store {v}, %{p}_raw[{c}] : f16, view<{ID}xf16>" for v, c in vals] + ["}"]
+    return "\n".join(ind + l for l in lines)
+
+
+CK_ARG = ", %closing_keys: buffer"   # compact cache: qsa_index_k / qsa_index_pool's closing-key scratch (the pass's %qsa_qraw)
+
+
 MR_ARGS = ", %meta: buffer, %ids: buffer"   # M-RoPE kernels: the epoch metadata and the input records (gen_llm's %metadata, %tokens)
+
+
+def compact_consts(geo):
+    """qsa_index_k's compact-cache constants: this layer's plane base, a raw key's bytes and the closing-key scratch."""
+    return (f"  %index_base = func.call @qsa_cache_base(%iplane, %ihalf, %pool) : (index, index, index) -> (offset)\n"
+            f"  %raw_key_bytes = index.constant {2 * geo.ID} : offset\n"
+            f"  %epoch_keys = buffer.view %closing_keys[%zero] : buffer -> view<[%tokens]x{geo.ID}xf16>")
+
+
+FP_PLANES = """      %fp_base = func.call @qsa_kv_offset(%origins, %fp_row, %fp_position, %blocks, %iplane, %pool) : (buffer, index, index, index, index, index) -> (offset)
+      %fp_half = index.scale %ihalf, %irow : index, offset -> offset
+      %fp_pooled = index.constant {} : offset
+      %fp_off_a = index.add %fp_base, %fp_half : offset
+      %fp_off = index.add %fp_off_a, %fp_pooled : offset
+"""
+FP_COMPACT = """      %fp_slot = func.call @qsa_physical_slot(%origins, %fp_row, %fp_position, %blocks) : (buffer, index, index, index) -> (index)
+      %fp_group = func.call @qsa_cache_group(%index_base, %fp_slot) : (offset, index) -> (offset)
+      %fp_off = func.call @qsa_opener_position(%fp_group) : (offset) -> (offset)
+"""
 
 
 def first_positions(geo):
@@ -756,12 +869,7 @@ def first_positions(geo):
       %fp_row32 = view.load %info_view[%fp_tok, %c0] : view<[%tokens]x4xi32> -> i32
       %fp_row_b = scalar.assume %fp_row32 [range(%fp_row32, 0, 2147483646)] : i32
       %fp_row = index.cast %fp_row_b : i32 to index
-      %fp_base = func.call @qsa_kv_offset(%origins, %fp_row, %fp_position, %blocks, %iplane, %pool) : (buffer, index, index, index, index, index) -> (offset)
-      %fp_half = index.scale %ihalf, %irow : index, offset -> offset
-      %fp_pooled = index.constant {2 * geo.ID} : offset
-      %fp_off_a = index.add %fp_base, %fp_half : offset
-      %fp_off = index.add %fp_off_a, %fp_pooled : offset
-      %fp_view = buffer.view %arena[%fp_off] : buffer -> view<4xi32>
+{FP_COMPACT if COMPACT else FP_PLANES.format(2 * geo.ID)}      %fp_view = buffer.view %arena[%fp_off] : buffer -> view<4xi32>
       view.store %fm_t32, %fp_view[0] : i32, view<4xi32>
       view.store %fm_h32, %fp_view[1] : i32, view<4xi32>
       view.store %fm_w32, %fp_view[2] : i32, view<4xi32>
@@ -786,14 +894,14 @@ kernel.def export("qsa_index_pool") @qsa_index_pool(%tokens: index) {{
   %tw_a = index.add %tokens, %c7 : index
   %tw = index.div %tw_a, %c8 : index
   kernel.launch.config workgroups(%tw, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
-}} launch(%tokens_arg: index, %context_arg: index, %pool_arg: index, %iplane: index, %ihalf: index, %k_norm: buffer, %info: buffer, %origins: buffer, %arena: buffer{MR_ARGS if geo.MROPE else ""}) {{
+}} launch(%tokens_arg: index, %context_arg: index, %pool_arg: index, %iplane: index, %ihalf: index, %k_norm: buffer, %info: buffer, %origins: buffer, %arena: buffer{MR_ARGS if geo.MROPE else ""}{CK_ARG if COMPACT else ""}) {{
 {common()}
 {bounds()}
   %c8 = index.constant 8 : index
   %ckp = index.constant {KP} : index
   %ckp1 = index.constant {KP - 1} : index
-  %irow = index.constant {geo.IROW} : offset
-  %pooled_at = index.constant {2 * ID} : offset
+{"  %index_base = func.call @qsa_cache_base(%iplane, %ihalf, %pool) : (index, index, index) -> (offset)" if COMPACT else
+ f"  %irow = index.constant {geo.IROW} : offset{chr(10)}  %pooled_at = index.constant {2 * ID} : offset"}
   %wg = kernel.workgroup.id<x> : index
   %wave_id = kernel.subgroup.id : index
   %wave = index.assume %wave_id [range(%wave_id, 0, 7)] : index
@@ -821,17 +929,30 @@ kernel.def export("qsa_index_pool") @qsa_index_pool(%tokens: index) {{
     %row = index.cast %row_b : i32 to index
     %first_v = index.sub %position, %ckp1 : index
     %first = index.assume %first_v [range(%first_v, 0, {MAX_CTX - 1})] : index
-    %half_off = index.scale %ihalf, %irow : index, offset -> offset"""]
+""" + ("""    %slot = func.call @qsa_physical_slot(%origins, %row, %first, %blocks) : (buffer, index, index, index) -> (index)
+    %group = func.call @qsa_cache_group(%index_base, %slot) : (offset, index) -> (offset)""" if COMPACT else
+       """    %half_off = index.scale %ihalf, %irow : index, offset -> offset""")]
     for j in range(IDL):
         t.append(f"    %d{j}c = index.constant {32 * j} : index\n    %d{j} = index.add %lane, %d{j}c : index" if j else "    %d0 = index.add %lane, %c0 : index")
     for m in range(KP):
-        t.append(f"""    %mp{m}c = index.constant {m} : index
+        src, ty = f"%mv{m}[{{}}]", f"view<{ID}xf16>"
+        if not COMPACT:
+            t.append(f"""    %mp{m}c = index.constant {m} : index
     %mp{m} = index.add %first, %mp{m}c : index
     %mb{m} = func.call @qsa_kv_offset(%origins, %row, %mp{m}, %blocks, %iplane, %pool) : (buffer, index, index, index, index, index) -> (offset)
     %mo{m} = index.add %mb{m}, %half_off : offset
     %mv{m} = buffer.view %arena[%mo{m}] : buffer -> view<{ID}xf16>""")
+        elif m == 0:   # compact: the group's first members, then the closing member from this pass's closing-key scratch
+            t.append(f"    %mv0 = buffer.view %arena[%group] : buffer -> view<{ID}xf16>")
+        elif m < KP - 1:
+            t.append(f"""    %member{m}_bytes = index.constant {2 * ID * m} : offset
+    %mo{m} = index.add %group, %member{m}_bytes : offset
+    %mv{m} = buffer.view %arena[%mo{m}] : buffer -> view<{ID}xf16>""")
+        else:
+            t.append(f"    %epoch_keys = buffer.view %closing_keys[%zero] : buffer -> view<[%tokens]x{ID}xf16>")
+            src, ty = "%epoch_keys[%token, {}]", f"view<[%tokens]x{ID}xf16>"
         for j in range(IDL):
-            t.append(f"""    %r{m}_{j}h = view.load %mv{m}[{dims[j]}] : view<{ID}xf16> -> f16
+            t.append(f"""    %r{m}_{j}h = view.load {src.format(dims[j])} : {ty} -> f16
     %r{m}_{j} = scalar.extf %r{m}_{j}h : f16 to f32""")
     kn = f"    %kn_view = buffer.view %k_norm[%zero] : buffer -> view<{ID}xf32>\n    %inv_kp = scalar.constant {f(1.0 / KP)} : f32"
     t.append(kn)
@@ -856,9 +977,8 @@ kernel.def export("qsa_index_pool") @qsa_index_pool(%tokens: index) {{
     %n{j} = scalar.mulf %n{j}a, %w{j} : f32""")
     if geo.MROPE:   # the first member's (t, h, w), stored by qsa_index_k (first_positions)
         mr, kpos = mrope_lane(geo, "%fp_tf", "%fp_hf", "%fp_wf", "    ", "kl_")
-        t.append(f"""    %fp_pooled = index.constant {2 * ID} : offset
-    %fp_off = index.add %mo0, %fp_pooled : offset
-    %fp_view = buffer.view %arena[%fp_off] : buffer -> view<4xi32>
+        t.append(("    %fp_off = func.call @qsa_opener_position(%group) : (offset) -> (offset)\n" if COMPACT else
+                  f"    %fp_pooled = index.constant {2 * ID} : offset\n    %fp_off = index.add %mo0, %fp_pooled : offset\n") + f"""    %fp_view = buffer.view %arena[%fp_off] : buffer -> view<4xi32>
     %fp_t = view.load %fp_view[0] : view<4xi32> -> i32
     %fp_h = view.load %fp_view[1] : view<4xi32> -> i32
     %fp_w = view.load %fp_view[2] : view<4xi32> -> i32
@@ -872,10 +992,11 @@ kernel.def export("qsa_index_pool") @qsa_index_pool(%tokens: index) {{
     %first_f = scalar.sitofp %first32 : i32 to f32
 {rope_code(geo, "%first_f", "    ", "k")}""")
     t.append(rotate(geo, "n", "r", "%kcos", "%ksin", "    "))
-    t.append(f"""    %pb = func.call @qsa_kv_offset(%origins, %row, %position, %blocks, %iplane, %pool) : (buffer, index, index, index, index, index) -> (offset)
+    t.append(("    %po = func.call @qsa_pooled_key(%group) : (offset) -> (offset)\n" if COMPACT else
+              """    %pb = func.call @qsa_kv_offset(%origins, %row, %position, %blocks, %iplane, %pool) : (buffer, index, index, index, index, index) -> (offset)
     %po_a = index.add %pb, %half_off : offset
     %po = index.add %po_a, %pooled_at : offset
-    %pv = buffer.view %arena[%po] : buffer -> view<{ID}xf16>""")
+""") + f"""    %pv = buffer.view %arena[%po] : buffer -> view<{ID}xf16>""")
     for j in range(IDL):
         t.append(f"""    %h{j} = scalar.fptrunc %r{j} : f32 to f16
     view.store %h{j}, %pv[{dims[j]}] : f16, view<{ID}xf16>""")
@@ -1212,7 +1333,7 @@ def score_page(geo, pg, ind):
 {ind}  %phys32 = view.load %map_view[%pgb] : view<[%blocks]xi32> -> i32
 {ind}  %phys_b = scalar.assume %phys32 [range(%phys32, 0, 134217727)] : i32
 {ind}  %phys = index.cast %phys_b : i32 to index
-{ind}  %pslot0 = index.madd %phys, %c16, %ibase : index"""]
+{ind}  %pslot0 = {"index.mul %phys, %c16" if COMPACT else "index.madd %phys, %c16, %ibase"} : index"""]
     for j in range(BPP):
         t.append(f"""{ind}  %bj{j}c = index.constant {j} : index
 {ind}  %bj{j} = index.add %pg_first, %bj{j}c : index
@@ -1221,8 +1342,8 @@ def score_page(geo, pg, ind):
 {ind}    %bb = index.assume %bj{j} [lt(%bj{j}, %nv)] : index
 {ind}    %wc{j} = index.constant {j * KP + KP - 1} : index
 {ind}    %ps = index.add %pslot0, %wc{j} : index
-{ind}    %pbytes = index.scale %ps, %posb : index, offset -> offset
-{ind}    %ko = index.add %pbytes, %key_at : offset
+{ind}    %pbytes = {"func.call @qsa_cache_group(%index_base, %ps) : (offset, index) -> (offset)" if COMPACT else "index.scale %ps, %posb : index, offset -> offset"}
+{ind}    %ko = {"func.call @qsa_pooled_key(%pbytes) : (offset) -> (offset)" if COMPACT else "index.add %pbytes, %key_at : offset"}
 {ind}    %kv = buffer.view %arena[%ko] : buffer -> view<{NCH}x8xf16>""")
         for h in range(IH):
             t.append(f"{ind}    %acc{h}_0 = vector.splat %zero_f : vector<8xf32>")
@@ -1257,13 +1378,14 @@ def score_consts(geo, ind="  "):
         f"{ind}%cbpp = index.constant {16 // geo.KP} : index",
         f"{ind}%cbpp1 = index.constant {16 // geo.KP - 1} : index",
         f"{ind}%true_c = scalar.constant true : i1",
-        f"{ind}%w_head = scalar.constant {f(1.0 / math.sqrt(ID))} : f32",
+        f"{ind}%w_head = scalar.constant {f(1.0 / math.sqrt(ID))} : f32"] + ([
+        f"{ind}%index_base = func.call @qsa_cache_base(%iplane, %ihalf, %pool) : (index, index, index) -> (offset)"] if COMPACT else [
         f"{ind}%irow = index.constant {geo.IROW} : offset",
         f"{ind}%pooled_at = index.constant {2 * ID} : offset",
         f"{ind}%half_off = index.scale %ihalf, %irow : index, offset -> offset",
         f"{ind}%key_at = index.add %half_off, %pooled_at : offset",
         f"{ind}%posb = index.constant {geo.POS_BYTES} : offset",
-        f"{ind}%ibase = index.mul %iplane, %pool : index",
+        f"{ind}%ibase = index.mul %iplane, %pool : index"]) + [
         f"{ind}%ckp = index.constant {geo.KP} : index",
         f"{ind}%nb_ctx = index.div %context, %ckp : index",
         f"{ind}%nb_max = index.add %nb_ctx, %c1 : index"])
@@ -1669,13 +1791,16 @@ def untiled_counts(ind="  "):
 {ind}%n_one = index.min %n1_i, %n_all : index"""
 
 
-def k_select_tiles(geo, arch, listed):
+def k_select_tiles(geo, arch, listed, split=False):
     """Per listed 16-token tile (qsa_plan's tiles; one workgroup each): the TOPB selected blocks of each of its tokens,
     scored on WMMA: per round of 64 blocks, wave w stages the pooled keys of blocks 16 w .. 16 w + 15 in LDS and
     multiplies them (lhs, 16 blocks x 16 dims) with the 16 tokens' queries of each indexer head (rhs: F16 of qsa_qprep's
     F32 query), ReLU, x 1/sqrt(ID), the heads summed in order. Selection as qsa_topk (the TOPB-th largest score bits by a
     4 x 8-bit radix select, then scores above it and the earliest blocks equal to it, ascending), the scores recomputed in
-    each of the 5 passes instead of stored. ARCH rdna3: the gfx11 kernel; rdna4: its gfx12 twin (_rdna4, target(@rdna4))."""
+    each of the 5 passes instead of stored. ARCH rdna3: the gfx11 kernel; rdna4: its gfx12 twin (_rdna4, target(@rdna4)).
+    SPLIT (choice qsa.select.split, rdna4): qsa_score_tiles_split_rdna4 instead, the scoring alone: workgroup (x, y) scores
+    tile %tile_begin + x's 16 tokens against the blocks of position shard y (SPLIT_SHARD positions) and stores the score bits
+    in row 16 x + token of %scratch ([16 %tile_count][context / KP] i32); qsa_select_scored_tiles_rdna4 selects from them."""
     IH, ID, TOPB, KP = geo.IH, geo.ID, geo.TOPB, geo.KP
     r4 = arch == "rdna4"
     VW = 8 if r4 else 16
@@ -1700,6 +1825,18 @@ def k_select_tiles(geo, arch, listed):
     if r4:
         n = name if listed else name + "_kt"
         t[0] = t[0].replace(f'kernel.def export("{n}") @{n}(', f'kernel.def target(@rdna4) export("{n}_rdna4") @{n}_rdna4(')
+    if split:
+        assert r4 and listed and 32 * NW == 128 and R == 64 and SPLIT_SHARD % (R * KP) == 0
+        sn = "qsa_score_tiles_split_rdna4"
+        t[0] = (f"""kernel.def target(@rdna4) export("{sn}") @{sn}(%tile_count: index, %context: index) {{
+  %one = index.constant 1 : index
+  %threads = index.constant {32 * NW} : index
+  %shard_tokens = index.constant {SPLIT_SHARD} : index
+  %bias = index.constant {SPLIT_SHARD - 1} : index
+  %padded = index.add %context, %bias : index
+  %shards = index.div %padded, %shard_tokens : index
+  kernel.launch.config workgroups(%tile_count, %shards, %one) workgroup_size(%threads, %one, %one) : index
+}} launch(""" + t[0].split("launch(", 1)[1].replace("%sel: buffer)", "%scratch: buffer, %tile_begin: index, %tile_count: index)"))
     t.append(f"""{common()}
 {bounds()}
   %c8 = index.constant 8 : index
@@ -1836,10 +1973,10 @@ def k_select_tiles(geo, arch, listed):
         %ph{p}_32 = view.load %map_view[%pg{p}] : view<[%blocks]xi32> -> i32
         %ph{p}_b = scalar.assume %ph{p}_32 [range(%ph{p}_32, 0, 134217727)] : i32
         %ph{p} = index.cast %ph{p}_b : i32 to index
-        %ps{p}_a = index.madd %ph{p}, %c16, %ibase : index
+        %ps{p}_a = {"index.mul %ph" + str(p) + ", %c16" if COMPACT else "index.madd %ph" + str(p) + ", %c16, %ibase"} : index
         %ps{p} = index.add %ps{p}_a, %wi{p} : index
-        %pb{p} = index.scale %ps{p}, %posb : index, offset -> offset
-        %ko{p}_a = index.add %pb{p}, %key_at : offset
+        %pb{p} = {"func.call @qsa_cache_group(%index_base, %ps" + str(p) + ") : (offset, index) -> (offset)" if COMPACT else "index.scale %ps" + str(p) + ", %posb : index, offset -> offset"}
+        %ko{p}_a = {"func.call @qsa_pooled_key(%pb" + str(p) + ") : (offset) -> (offset)" if COMPACT else "index.add %pb" + str(p) + ", %key_at : offset"}
         %ko{p} = index.add %ko{p}_a, %scol_bytes : offset
         %kv{p} = buffer.view %arena[%ko{p}] : buffer -> view<{ID // 16}x8xf16>"""]
         for j in range(ID // 16):
@@ -1883,6 +2020,8 @@ def k_select_tiles(geo, arch, listed):
     consts += [f"%c{c}_q = index.constant {c} : index" for c in sorted({h * ID + 16 * kk for h in range(IH) for kk in range(KS)})]
     consts += [f"%c{c}_d = index.constant {c} : index" for c in sorted({16 * kk for kk in range(KS)} | {8 * j for j in range(ID // 16)}) if c % 8 == 0 and c >= 8 * (ID // 8)]
     t[1] = t[1].replace("  %cround = index.constant", "".join(f"  {c}\n" for c in consts) + "  %cround = index.constant", 1)
+    if split:
+        return split_scores(t, score_round, R, NW, TOPB, KP, lds, off_h)
     # the radix passes
     for p, shift in enumerate((24, 16, 8, 0)):
         t.append(f"""    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
@@ -2056,6 +2195,84 @@ def k_select_tiles(geo, arch, listed):
 """)
     t[1] = t[1].replace("  %cround = index.constant", f"  %c{R // 8}_n = index.constant {R // 8} : index\n  %c{R // 8 - 1}_n1 = index.constant {R // 8 - 1} : index\n  %cround = index.constant", 1)
     return "\n".join(t)
+
+
+def split_scores(t, score_round, R, NW, TOPB, KP, lds, off_lds):
+    """k_select_tiles(split=True): the shared setup of T[1] cut to the scoring, then each of this shard's rounds stored."""
+    s = t[1]
+
+    def cut(old, new):
+        nonlocal s
+        assert s.count(old) == 1, old
+        s = s.replace(old, new)
+    cut("  %wg_id = kernel.workgroup.id<x> : index\n", """  %local_tile_id = kernel.workgroup.id<x> : index
+  %local_tile = index.assume %local_tile_id [lt(%local_tile_id, %tile_count)] : index
+  %wg_id = index.add %tile_begin, %local_tile : index
+  %shard = kernel.workgroup.id<y> : index
+""")
+    cut(f"  %sel_view = buffer.view %sel[%zero] : buffer -> view<[%tokens]x{TOPB}xi32>\n", """  %scratch_rows = index.mul %tile_count, %c16 : index
+  %score_rows = buffer.view %scratch[%zero] : buffer -> view<[%scratch_rows]x[%nb_ctx]xi32>
+""")
+    cut(f"  %lds_bytes = index.constant {lds} : offset\n", f"  %lds_bytes = index.constant {off_lds} : offset\n")
+    i = s.index("  %h_off = index.constant")
+    j = s.index("\n", s.index("  %base = buffer.view %lds[%b_off]")) + 1
+    s = s[:i] + s[j:]
+    i = s.index("  // LDS: queries F16")
+    j = s.index("\n", s.index("  // | per token (prefix, mask")) + 1
+    s = s[:i] + s[i:j].split(" | histograms")[0] + "\n" + s[j:]
+    cut("    // the 16 queries as F16 (lane: 8 floats per step)\n", f"""    // this workgroup's shard: rounds [{SPLIT_SHARD // (R * KP)} y, {SPLIT_SHARD // (R * KP)} (y + 1)) of the tile's
+    %shard_rounds = index.constant {SPLIT_SHARD // (R * KP)} : index
+    %round_begin = index.mul %shard, %shard_rounds : index
+    %round_stop = index.add %round_begin, %shard_rounds : index
+    %round_end = index.min %round_stop, %rounds : index
+    %runnable = index.cmp ult, %round_begin, %round_end : index
+    scf.if %runnable {{
+    // the 16 queries as F16 (lane: 8 floats per step)
+""")
+    i = s.index("    %hz = vector.splat %c0_i32 : vector<8xi32>\n")
+    j = s.index("    %my_row0 = index.mul %wave, %c16 : index\n")
+    assert "%ctl_lane" in s[i:j]
+    s = s[:i] + s[j:]
+    t[1] = s
+    t[1] = t[1].replace("  %cround = index.constant", f"  %c{16 // NW}_t = index.constant {16 // NW} : index\n  %cround = index.constant", 1)
+    t[1] = t[1].replace("  %cround = index.constant", f"  %c{R // 8}_n = index.constant {R // 8} : index\n  %c{R // 8 - 1}_n1 = index.constant {R // 8 - 1} : index\n  %cround = index.constant", 1)
+    t.append(f"""    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    scf.for %r = [%round_begin to %round_end step %c1] {{
+{score_round(0)}
+      %query_i = index.div %tid, %c8 : index
+      %query = index.assume %query_i [range(%query_i, 0, 15)] : index
+      %key_lane = index.rem %tid, %c8 : index
+      %scratch_row_i = index.madd %local_tile, %c16, %query : index
+      %scratch_row = index.assume %scratch_row_i [lt(%scratch_row_i, %scratch_rows)] : index
+      scf.for %i = [%c0 to %c8 step %c1] {{
+        %within_i = index.madd %i, %c8, %key_lane : index
+        %within = index.assume %within_i [range(%within_i, 0, {R - 1})] : index
+        %block_i = index.madd %r, %cround, %within : index
+        %valid = index.cmp ult, %block_i, %nvmax : index
+        scf.if %valid {{
+          %block = index.assume %block_i [lt(%block_i, %nb_ctx)] : index
+          %bits = view.load %svi[%within, %query] : view<{R}x16xi32> -> i32
+          view.store %bits, %score_rows[%scratch_row, %block] : i32, view<[%scratch_rows]x[%nb_ctx]xi32>
+        }}
+      }}
+    }}
+    }}
+  }}
+  kernel.return
+}}
+""")
+    return "\n".join(t)
+
+
+def select_scored(geo):
+    """qsa_select_scored_tiles_rdna4 and its histogram functions (templates/qsa_select_scored.loom, choice qsa.select.split):
+    one workgroup per token of the split cohort; the TOPB blocks of the row of %scores qsa_score_tiles_split_rdna4 wrote."""
+    t = open(os.path.join(HERE, "templates", "qsa_select_scored.loom"), encoding="utf-8").read()
+    for k, v in {"MAX_T": MAX_T, "NTILE": MAX_T // 16, "FIRST_MAX": MAX_T - 16, "MAX_CTX": MAX_CTX, "POS_MAX": MAX_CTX - 1,
+                 "KP": geo.KP, "TOPB": geo.TOPB, "TOPB1": geo.TOPB - 1, "NBLK": MAX_CTX // geo.KP}.items():
+        t = t.replace(f"@@{k}@@", str(v))
+    assert "@@" not in t
+    return t
 
 
 def k_union(geo, listed):
@@ -2319,7 +2536,9 @@ def kernels(geo, tests=False, archs=("rdna3", "rdna4")):
              *[flash_tiles(geo, a) for a in archs]]
     for listed in ([True, False] if tests else [True]):
         parts += [k_proj(geo, "q", listed), k_qprep(geo, listed), k_topk(geo, listed),
-                  *[k_select_tiles(geo, a, listed) for a in archs], k_union(geo, listed),
+                  *[k_select_tiles(geo, a, listed) for a in archs],
+                  *([k_select_tiles(geo, "rdna4", True, split=True), select_scored(geo)] if SPLIT and listed and "rdna4" in archs else []),
+                  k_union(geo, listed),
                   k_attend(geo, True, listed), k_attend(geo, False, listed), k_combine(geo, listed)]
     return "\n".join(parts)
 
@@ -2374,14 +2593,32 @@ def index_launches(geo, slot, x, wk, wq, kn, qn, t="%t", info="%info", ind="  ",
     mr, mrt = (", %metadata, %tokens", ", buffer, buffer") if geo.MROPE else ("", "")   # M-RoPE: the epoch metadata, input records
     sc = (f"({t}, %context, %pool, {ip}_abs, {ih}, %qsa_counts, %qsa_lists, %qsa_qraw, {info}, %origins, %arena, %qsa_scores")
     sct = "index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer"
+    ck, ckt = (", %qsa_qraw", ", buffer") if COMPACT else ("", "")   # compact cache: the closing keys pass through the query scratch
+    sel = [f"{ind}kernel.launch @qsa_select_tiles[%qsa_counts]({t}, %context, %pool, {ip}_abs, {ih}, %qsa_counts, %qsa_tiles, %qsa_qraw, "
+           f"{info}, %origins, %arena, %qsa_sel) : [buffer](index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, "
+           f"buffer, buffer)"]
+    if SPLIT:   # cohorts of SPLIT_COHORT tiles: their scores into %qsa_scores, then the selection from them
+        n = _split_id()
+        sel = [f"{ind}%split_c16_{n} = index.constant 16 : index",
+               f"{ind}%split_tiles_{n} = index.div {t}, %split_c16_{n} : index",
+               f"{ind}%split_cohort_{n} = index.constant {SPLIT_COHORT} : index",
+               f"{ind}scf.for %split_begin_{n} = [%c0 to %split_tiles_{n} step %split_cohort_{n}] unroll {{",
+               f"{ind}  %split_left_{n} = index.sub %split_tiles_{n}, %split_begin_{n} : index",
+               f"{ind}  %split_n_{n} = index.min %split_cohort_{n}, %split_left_{n} : index",
+               f"{ind}  kernel.launch @qsa_score_tiles_split_rdna4[%split_n_{n}, %context]({t}, %context, %pool, {ip}_abs, {ih}, %qsa_counts, "
+               f"%qsa_tiles, %qsa_qraw, {info}, %origins, %arena, %qsa_scores, %split_begin_{n}, %split_n_{n}) : [index, index](index, index, "
+               f"index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, index, index)",
+               f"{ind}  kernel.launch @qsa_select_scored_tiles_rdna4[%split_n_{n}]({t}, %context, %qsa_counts, %qsa_tiles, {info}, %qsa_scores, "
+               f"%qsa_sel, %split_begin_{n}) : [index](index, index, buffer, buffer, buffer, buffer, buffer, index)",
+               f"{ind}}}"]
     return "\n".join([
         f"{ind}{ip} = index.constant {slot // 2} : index",
         f"{ind}{ih} = index.constant {slot % 2} : index",
         f"{ind}{ip}_abs = index.add %qsa_iplane0, {ip} : index",
-        f"{ind}kernel.launch @qsa_index_k[{t}]({t}, %context, %pool, {ip}_abs, {ih}, {x}, {wk}, {info}, %origins, %arena{mr}) : "
-        f"[index](index, index, index, index, index, buffer, {twk}, buffer, buffer, buffer{mrt})",
-        f"{ind}kernel.launch @qsa_index_pool[{t}]({t}, %context, %pool, {ip}_abs, {ih}, {kn}, {info}, %origins, %arena{mr}) : "
-        f"[index](index, index, index, index, index, {tkn}, buffer, buffer, buffer{mrt})",
+        f"{ind}kernel.launch @qsa_index_k[{t}]({t}, %context, %pool, {ip}_abs, {ih}, {x}, {wk}, {info}, %origins, %arena{mr}{ck}) : "
+        f"[index](index, index, index, index, index, buffer, {twk}, buffer, buffer, buffer{mrt}{ckt})",
+        f"{ind}kernel.launch @qsa_index_pool[{t}]({t}, %context, %pool, {ip}_abs, {ih}, {kn}, {info}, %origins, %arena{mr}{ck}) : "
+        f"[index](index, index, index, index, index, {tkn}, buffer, buffer, buffer{mrt}{ckt})",
     ] + ([] if keys_only else [
         f"{ind}kernel.launch @qsa_index_q[%qsa_counts]({t}, %qsa_counts, %qsa_lists, {x}, {wq}, %qsa_qraw) : "
         f"[buffer](index, buffer, buffer, buffer, {twq}, buffer)",
@@ -2389,10 +2626,16 @@ def index_launches(geo, slot, x, wk, wq, kn, qn, t="%t", info="%info", ind="  ",
         f"[buffer](index, buffer, buffer, buffer, {tqn}, buffer{mrt})",
         f"{ind}kernel.launch @qsa_score_chunk[%context]{sc}) : [index]({sct})",
         f"{ind}kernel.launch @qsa_topk[%qsa_counts]{sc}, %qsa_sel) : [buffer]({sct}, buffer)",
-        f"{ind}kernel.launch @qsa_select_tiles[%qsa_counts]({t}, %context, %pool, {ip}_abs, {ih}, %qsa_counts, %qsa_tiles, %qsa_qraw, "
-        f"{info}, %origins, %arena, %qsa_sel) : [buffer](index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, "
-        f"buffer, buffer)",
-    ]))
+    ] + sel))
+
+
+_SPLIT_IDS = [0]
+
+
+def _split_id():
+    """A program-wide suffix for one split-select loop's names (one per QSA layer launch, in emission order)."""
+    _SPLIT_IDS[0] += 1
+    return _SPLIT_IDS[0] - 1
 
 
 def attend_launches(layer, q="%q", gate="%gate", o="%o", t="%t", info="%info", tiles_kernel="@qsa_attend_tiles", ind="  "):

@@ -28,13 +28,17 @@
     ]
    },
    "set": {
-    "exec.context_capacity": 32768,
-    "exec.pool_capacity": 32768,
-    "exec.prefill_capacity": 2048,
-    "exec.rows": 4,
-    "exec.draft_depth": 3
+    "exec.context_capacity": 262144,
+    "exec.pool_capacity": 262144,
+    "exec.prefill_capacity": 1024,
+    "exec.rows": 2,
+    "exec.draft_depth": 3,
+    "exec.cache_target_bytes": 0,
+    "qsa.cache.compact": true,
+    "qsa.select.split": true,
+    "vision.projection_budget": 2147483648
    },
-   "evidence": "The published card's chat-r9700 preset (32 GB): the n-gram embedding table (26.8 GiB) is streamed (build.py OWN_R9700, gen_ple.stream_package), so the weights, the 32768-token KV pool and the rows fit beside the row cache; the streamed layout stages at most 2048 tokens per epoch (gen_ple stage_tokens), so prefill_capacity is 2048. exec.rows 4 (was 2): with 2 rows a third identical request no longer finds its history (the agent gate's serialization re-sends ran cold and flipped near ties, qwen4-35b-gen lane Dec 4); 4 rows keep it, as on Strix Halo, and serve the 4-stream rows; the recurrent state is 63 MiB per row."
+   "evidence": "The R9700 256K design of the published card (loom-fun/Qwen-Qwen4-35B-A3B-loom 70660405, validated on a local R9700 at 262,144 context with an image and depth-3 MTP): the n-gram embedding table (26.8 GiB) is streamed (build.py OWN_R9700, gen_ple.stream_package) and read on demand from the file; the QSA indexer cache in compact planes (qsa.cache.compact: 260 instead of 512 bytes per position and layer) and the split tiled selection (qsa.select.split: scoring sharded over the context, then a histogram select) carry the context to 262144; prefill chunks of 1024 and 2 rows keep the scratch and recurrent state beside it in 32 GB; no automatic prefix/session caches (exec.cache_target_bytes 0); the image projector reserves 2 GiB (vision.projection_budget) so it completes beside a near-full text prefill. Served elastic, --memory_bytes=33800000000 --pool_backing=elastic --state_slab_bytes=8mib --weight_slab_bytes=64mib."
   },
   {
    "when": {},
@@ -91,7 +95,7 @@
    "set": {
     "context.kernel_max": 1048576
    },
-   "evidence": "Strix Halo serves the native context, 1048576 (fleet entry --context 1048576 --pool 1114112, built with --memory-gib 80: 29.8 GiB KV + 35.6 GiB weights + 10.8 GiB workspace, served with --memory_bytes=83000000000): the generated kernels' position bounds lifted to it (formats.lift_context_cap; gen_qsa derives its pooled-block bounds from the cap). The R9700 set keeps the default cap (context 32768). Evidence: PR qwen4-1m-ctx (kernel tests at positions above 262144, ctx_admit and a full-context completion locally, DevLab gates)."
+   "evidence": "Strix Halo serves the native context, 1048576 (fleet entry --context 1048576 --pool 1114112, built with --memory-gib 80: 29.8 GiB KV + 35.6 GiB weights + 10.8 GiB workspace, served with --memory_bytes=83000000000): the generated kernels' position bounds lifted to it (formats.lift_context_cap; gen_qsa derives its pooled-block bounds from the cap). The R9700 set keeps the default cap (its preset serves 262144, the cap). Evidence: PR qwen4-1m-ctx (kernel tests at positions above 262144, ctx_admit and a full-context completion locally, DevLab gates)."
   }
  ]
 }

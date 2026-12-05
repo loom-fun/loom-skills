@@ -442,7 +442,16 @@ def _mcv_tag():
 TAG_MCV = _mcv_tag()
 
 
-def control_program(c, out_dim, max_rows, scratch_bytes):
+SCRATCH = """  %scratch = scalar.constant {} : i64
+  %private = scalar.addi %peak, %scratch : i64
+"""
+BUDGET = """  // Reserve overlap headroom so the projector completes before a near-limit text prefill (choice vision.projection_budget).
+  %projection_budget = scalar.constant {} : i64
+  %private = scalar.addi %peak, %projection_budget : i64
+"""
+
+
+def control_program(c, out_dim, max_rows, scratch_bytes, budget=0):
     """Request/batch/run callbacks plus the memory forecast."""
     keys = stage_keys(c); nm = 2 + len(keys)
     meta_load = "\n".join([f"  %meta = buffer.view %packed[%mo] : buffer -> view<{nm}xi32>",
@@ -517,9 +526,7 @@ func.def public @vision_forecast_memory(%state: buffer, %ranges: buffer, %descri
     %nr = scalar.addi %r, %rr : i64
     scf.yield %np, %nr : i64, i64
   }}
-  %scratch = scalar.constant {scratch_bytes} : i64
-  %private = scalar.addi %peak, %scratch : i64
-  %row_bytes = scalar.constant {out_dim * 4} : i64
+{BUDGET.format(max(budget, scratch_bytes)) if budget else SCRATCH.format(scratch_bytes)}  %row_bytes = scalar.constant {out_dim * 4} : i64
   %retained = scalar.muli %rows, %row_bytes : i64
   func.return %private, %retained, %retained : i64, i64, i64
 }}

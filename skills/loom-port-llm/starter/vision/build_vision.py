@@ -208,7 +208,8 @@ def write_component(pkg, card, vcfg, vc, max_rows=None):
         T = max_rows * F["merge"] ** 2; Tp = -(-T // 256) * 256; Mp = -(-max_rows // 64) * 64
         scratch = sum(EN.rows_of(r, Tp, Mp) * w * b for r, w, b in EN.buffer_exprs(vc).values()) + 4096 * (f * max_rows ** 0.5 + 64) * 3 * 2
     open(os.path.join(prog, "vision_stages.loom"), "w").write(GC.stages_library(vc))
-    open(os.path.join(prog, "vision_control.loom"), "w").write(GC.control_program(vc, vc["out_row"], max_rows, int(scratch)))
+    budget = int(os.environ.get("VISION_PROJECTION_BUDGET") or 0)   # choice vision.projection_budget: a fixed reservation instead of the estimate
+    open(os.path.join(prog, "vision_control.loom"), "w").write(GC.control_program(vc, vc["out_row"], max_rows, int(scratch), budget))
     if vcfg.get("source") == "safetensors":   # the tower's tensors are in the checkpoint files the package already links (no projector file)
         files = [{"path": f"parameter/{n}", "format": "safetensors"} for n in vcfg["parameter_files"]]
     else:

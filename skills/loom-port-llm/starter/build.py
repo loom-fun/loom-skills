@@ -166,6 +166,20 @@ if DRAFT and DRAFT["kind"] == "assist":   # the Gemma-4 assistant reads the targ
         sys.exit("--draft assist needs cfg.json assistant.gguf (find_drafter.py records it for gemma4 targets)")
     DRAFT["gguf"] = os.path.abspath(cfg["assistant"]["gguf"])
     kv_per_position += 4
+
+
+# choice qsa.cache.compact (gen_qsa.py COMPACT CACHE): the QSA indexer rows in compact planes of QSA_POS bytes per position, one per
+# QSA layer, after the KV planes (and the drafter's one after its KV planes); the storage program declares them as cache regions
+QSA_COMPACT = bool(qsa_planes(cfg)) and os.environ.get("QSA_COMPACT_CACHE", "0").strip().lower() not in ("", "0", "false", "no", "off", "none")
+QSA_KP = ((cfg.get("qsa") or {}).get("compress_ratios") or [4])[0]
+QSA_POS = (2 * (cfg.get("qsa") or {}).get("key_length", 128) * QSA_KP + 16) // QSA_KP
+QSA_LAYERS = len((cfg.get("qsa") or {}).get("layers") or [j for j in range(cfg["layers"]) if j not in set(cfg.get("recurrent_layers", []))])
+
+
+if QSA_COMPACT:   # compact planes: QSA_POS bytes per QSA layer (and per drafter indexer) instead of whole KV positions
+    kv_per_position += QSA_POS * QSA_LAYERS - pos_bytes * qsa_planes(cfg)
+    if DRAFT and DRAFT["kind"] == "mtp" and any(f"blk.{m}.indexer.k_proj.weight" in cfg.get("tensors", {}) for m in cfg["mtp"]["layers"]):
+        kv_per_position += QSA_POS - pos_bytes
 sys.path.insert(0, HERE)
 from formats import memory_cap, split_parts  # noqa: E402
 SAFETENSORS = (cfg.get("weights") or {}).get("format") == "safetensors" or bool(cfg.get("source", {}).get("kind") == "safetensors")
@@ -978,6 +992,10 @@ for name in ("prepare", "control", "storage", "service"):
         text = re.sub(r"(?s)\n?[ ]*// logits:begin\n.*?// logits:end\n", "\n", text)
     for k, v in subs.items():
         text = text.replace(k, v)
+    if name == "storage" and QSA_COMPACT:
+        import qsa_storage
+        text = qsa_storage.compact_storage(text, kv_layers, pos_bytes, qsa_planes(cfg), QSA_POS, QSA_LAYERS,
+                                           len(cfg["mtp"]["layers"]) if DRAFT and DRAFT["kind"] == "mtp" else None)
     assert "@@" not in text, (name, [l for l in text.splitlines() if "@@" in l])
     open(os.path.join(pkg, "program", name + ".loom"), "w", encoding="utf-8", newline="\n").write(text)
 # the weight policy: a safetensors checkpoint's bf16 norms / A_log / dt_bias / conv1d are converted to f32 at load (gen_llm.py writes it)
@@ -1185,6 +1203,12 @@ if OWN_R9700:
     for _f, _to in _names.items():
         if _to != _f:   # a shared head_weights.loom is the main package's own
             shutil.copyfile(os.path.join(_sub, _f), os.path.join(pkg, _to))
+    _pp = os.path.join(_rprog, "prepare.loom")   # the set's prepare program loads its own weight policy file
+    _pt = open(_pp, encoding="utf-8").read()
+    _old = '// "weights.loom"\nglobal.rodata.def @policy = bytes("' + "weights.loom".encode().hex() + '")'
+    assert _pt.count(_old) == 1, "prepare.loom: weight policy name"
+    open(_pp, "w", encoding="utf-8", newline="\n").write(_pt.replace(_old, '// "weights_r9700.loom"\nglobal.rodata.def @policy = bytes("'
+                                                                      + "weights_r9700.loom".encode().hex() + '")'))
     _sm = json.load(open(os.path.join(_sub, "model.json")))
     _fix = lambda p: ("program/r9700/" + p[len("program/"):]) if p.startswith("program/") else _names.get(p, p)
     _src = _sm["programs"]["source"]
@@ -1197,6 +1221,8 @@ if OWN_R9700:
     for _v, _vv in card["variants"].items():
         _vv["services"][_name] = dict(_sm["variants"][_sp["variant"]]["services"][_sp["service"]], programs=["r9700"])
     card["presets"][_name] = dict(_sp, service=_name, programs="r9700")
+    if _ex.get("cache_target_bytes") is not None:   # exec.cache_target_bytes of the R9700 preset (0: no automatic prefix/session caches)
+        card["presets"][_name]["execution"] = dict(card["presets"][_name]["execution"], cache_target_bytes=_ex["cache_target_bytes"])
     json.dump(card, open(os.path.join(pkg, "model.json"), "w"), indent=1)
     shutil.rmtree(_sub)
 print("package:", os.path.join(pkg, "model.json"), f"(model id {model_id!r})")
