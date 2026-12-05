@@ -32,7 +32,9 @@ permissions:
 concurrency:
   # a dispatch is keyed by its card list too, so independent sweeps on main queue side by side instead of a newer
   # pending one cancelling an older pending one (one pending run per group)
-  group: nightly-gates-${{ github.ref }}-${{ github.event_name }}-${{ inputs.models || 'all' }}-${{ inputs.level || 'default' }}
+  # Pull requests: adding some other label starts a run whose jobs are skipped; it gets its own group so it no longer
+  # cancels a `nightly-gates` matrix in flight (the same rule as devlab-perf.yml).
+  group: nightly-gates-${{ github.ref }}-${{ github.event_name }}-${{ inputs.models || 'all' }}-${{ inputs.level || 'default' }}${{ github.event.action == 'labeled' && github.event.label.name != 'nightly-gates' && format('-{0}', github.event.label.name) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
