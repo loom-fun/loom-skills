@@ -705,6 +705,10 @@ CHOICE("moe.decode.down_quant_on_load", "bool", False, "MOE_DN_QF", kernels=["g_
        rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-route",
        doc="Decode expert down matvecs read the f32 gate/up activations and build each lane's int8 group in registers with g_quant_q8's "
            "arithmetic (gen_llm.quant_on_load): no g_quant_q8 launch between gate/up and down. Same values.")
+CHOICE("decode.ffn.shared_down_qf", "bool", False, "SHEXP_DN_QF", kernels=["g_mv_*_qf*", "g_quant_q8"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-route",
+       doc="Decode shared-expert down matvecs read the f32 swiglu rows and build each lane's int8 group in registers with g_quant_q8's "
+           "arithmetic (gen_llm.shared_down_qf): no g_quant_q8 launch between the shared gate/up and down. Same values.")
 CHOICE("moe.route.prefill_gemm", "bool", False, "MOE_ROUTE_GEMM", from_pr="qwen4-35b-gen",
        kernels=["g_moe_route_gemm_live*", "g_moe_topk_live", "g_moe_route_tr_live"], rows=ROWS_PREFILL,
        doc="Numerics-moving: GEMM-epoch router as a WMMA GEMM over the f16 row-scaled hidden rows (gen_moe.route_gemm_live, the router "
