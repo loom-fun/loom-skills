@@ -254,10 +254,83 @@ class InterpTest(unittest.TestCase):
                         contextlib.redirect_stderr(io.StringIO()):
                     LI.main(["test", f, "--workgroups", bad])
 
+    def test_wmma_tile_strided_store_and_per_lane_buffer(self):
+        rng = np.random.default_rng(0)
+        a = rng.standard_normal((16, 32)).astype(np.float16)
+        wa = rng.standard_normal((16, 32)).astype(np.float16)   # rows 0..7 come from wa, rows 8..15 from wb
+        wb = rng.standard_normal((16, 32)).astype(np.float16)
+        y = buf(np.full((16, 32), -7.0, np.float32))
+        rep, L, cov = self.run_k(kernels(), "k_mma", [1], [1, buf(a), buf(wa), buf(wb), y])
+        w = np.concatenate([wa[:8], wb[8:]])
+        exact = a.astype(np.float64) @ w.astype(np.float64).T
+        out = as_(y, np.float32).reshape(16, 32)
+        np.testing.assert_allclose(out[:, :16], exact, rtol=0, atol=1e-5)
+        self.assertTrue((out[:, 16:] == -7).all())              # the strided view covers columns 0..15 only
+        self.assertEqual(cov[y.name][:2], (16 * 16 * 4, 0))     # each output element written by exactly one lane
+        for k in ("race", "oob", "assume", "divergent_barrier"):
+            self.assertEqual(rep.count(k), 0, rep.items)
+        # the same tile through a 3-d view: leading indices are kept
+        k3 = kernels().replace("%av = buffer.view %a[%zero] : buffer -> view<16x32xf16>",
+                               "%av = buffer.view %a[%zero] : buffer -> view<1x16x32xf16>").replace(
+            "%av[%c0, %k] shape [%c16, %c16] : view<16x32xf16>", "%av[%c0, %c0, %k] shape [%c16, %c16] : view<1x16x32xf16>")
+        y3 = buf(np.full((16, 32), -7.0, np.float32))
+        self.run_k(k3, "k_mma", [1], [1, buf(a), buf(wa), buf(wb), y3])
+        np.testing.assert_array_equal(as_(y3, np.float32), as_(y, np.float32))
+
+    def test_bit_counts_and_result_less_atomic(self):
+        pop, hist = buf(np.zeros(64, np.int32)), buf(np.zeros(8, np.int32))
+        rep, L, cov = self.run_k(kernels(), "k_bits", [1], [1, pop, hist])
+        lanes = np.arange(64)
+        np.testing.assert_array_equal(as_(pop, np.int32), [bin(v).count("1") for v in lanes])
+        tz = [(int(v) & -int(v)).bit_length() - 1 for v in lanes + 1]
+        np.testing.assert_array_equal(as_(hist, np.int32), np.bincount(tz, minlength=8))
+        for k in ("race", "oob", "assume"):
+            self.assertEqual(rep.count(k), 0, rep.items)
+
+    def test_per_lane_buffer_source_written_and_gfx12_fragment_lengths_refused(self):
+        rng = np.random.default_rng(0)
+        a = buf(rng.standard_normal((16, 32)).astype(np.float16))
+        wa = buf(np.zeros((16, 32), np.float32))               # also the output: a store into a selected source
+        wb = buf(rng.standard_normal((16, 32)).astype(np.float16))
+        with self.assertRaisesRegex(LI.Unsupported, "buffer chosen per lane"):
+            self.run_k(kernels(), "k_mma", [1], [1, a, wa, wb, wa])
+        y = buf(np.zeros((16, 32), np.float32))
+        lhs8 = kernels().replace("shape [%c16, %c16] : view<16x32xf16> -> vector<16xf16>",
+                                 "shape [%c16, %c16] : view<16x32xf16> -> vector<8xf16>")
+        with self.assertRaisesRegex(LI.Unsupported, "lhs fragment of 8 elements"):
+            self.run_k(lhs8, "k_mma", [1], [1, a, buf(np.zeros((16, 32), np.float16)), wb, y])
+
+    def test_bit_counts_at_64_and_1_bit_and_atomic_without_attributes(self):
+        class Stub:
+            val = staticmethod(lambda tok, env: env[tok])
+            bind = staticmethod(lambda op, env, vals: env.__setitem__("out", vals[0]))
+        x64 = np.array([-1, -(1 << 63), 0, 6], np.int64)
+        for name, ty, x, want in (("scalar.ctpopi", "i64", x64, [64, 1, 0, 2]),
+                                  ("scalar.cttzi", "i64", x64, [0, 63, 64, 1]),
+                                  ("scalar.ctpopi", "i1", np.array([True, False]), [1, 0]),
+                                  ("scalar.cttzi", "i1", np.array([True, False]), [0, 1])):
+            env = {"%x": x}
+            LI.Launch._bitcount(Stub, LI.Op(["%r"], name, None, f"%x : {ty}", 1), env, None)
+            np.testing.assert_array_equal(env["out"].astype(np.int64), want, err_msg=f"{name} {ty}")
+        noattr = kernels().replace(" {ordering = relaxed, scope = workgroup} : i32, view<8xi32>", " : i32, view<8xi32>")
+        pop, hist = buf(np.zeros(64, np.int32)), buf(np.zeros(8, np.int32))
+        self.run_k(noattr, "k_bits", [1], [1, pop, hist])
+        self.assertEqual(int(as_(hist, np.int32).sum()), 64)
+
+    def test_scf_for_header_regex_is_linear(self):
+        import time
+        ok = "%c = [%a to %b step %s](%x = %i : f32) -> (f32) unroll {"
+        self.assertTrue(LI.SCF_FOR.match(ok))
+        self.assertTrue(LI.SCF_FOR.match("%c = [%a to %b step %s] unroll(4) nounroll {"))
+        bad = "%c = [%a to %b step %s] " + "a" * 5000 + " ("
+        t0 = time.perf_counter()
+        self.assertIsNone(LI.SCF_FOR.match(bad))
+        self.assertLess(time.perf_counter() - t0, 0.5)
+
     def test_unsupported_ops_listed(self):
         mod = LI.Module("kernel.def export(\"k\") @k(%n: index) {\n} launch(%a: buffer) {\n"
-                        "  %f = vector.mma %a, %a, %a : vector<16xf16>\n  kernel.return\n}\n")
-        self.assertEqual(LI.unsupported_ops(mod), ["vector.mma"])
+                        "  %f = vector.fragment.repack %a : vector<16xf16>\n  kernel.return\n}\n")
+        self.assertEqual(LI.unsupported_ops(mod), ["vector.fragment.repack"])
 
 
 @unittest.skipIf(np is None, "numpy not installed")
