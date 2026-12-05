@@ -4787,6 +4787,25 @@ def mv_cover_case(kern, m, crng):
         if pick:
             break
     pick = pick or fallback   # a launch whose width is symbolic (gen_llm NVAL, e.g. the GDN heads) keeps the default rows
+    if pick is None and fmt == "q8_0" and not sw:
+        # a projection the package converts to Q8_0 at load (the hyper-connection mixers' bf16 up / down): a float tensor of
+        # that shape, quantized here; the reference uses the quantized weights, so the case checks the kernel alone
+        for src, layers in cover_sources():
+            TT = src["T"]
+            for nm in sorted(TT):
+                t_ = TT[nm]
+                if (t_.tensor_type.name.lower() in ("bf16", "f16", "f32") and len(t_.shape) == 2 and int(t_.shape[0]) == K
+                        and int(t_.shape[1]) % R == 0 and rule(int(t_.shape[1])) == R):
+                    import hc_ktest  # noqa: E402
+                    n_ = int(t_.shape[1])
+                    qb = hc_ktest._q8_0(src["deq"](nm).astype(np.float32))
+                    blk = qb.view(np.uint8).reshape(n_, K // 32, 34)
+                    dq = (blk[..., :2].copy().view(np.float16).astype(np.float32) * blk[..., 2:].view(np.int8).astype(np.float32)).reshape(n_, K)
+                    src = dict(src, raw=lambda _n, qb=qb: qb, deq=lambda _n, dq=dq: dq)
+                    pick = (src, nm, None, n_)
+                    break
+            if pick:
+                break
     if pick is None:
         return None
     src, an, bn, n = pick
