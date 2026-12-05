@@ -20,13 +20,15 @@ from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
 SLOW = {   # seconds, measured on a 4-core runner; only the order of magnitude matters for balancing
-    "test_ktest_bigpool.BigPool.test_per_head_dim_chains_of_gemma4": 83,
     "test_qwen4exp_generator.Qwen4expGenerator.test_text_only_target_only": 22,
     "test_wait_vram.WaitVram.test_a_gpu_that_holds_memory_by_itself_does_not_block_forever": 22,
     "test_qwen4exp_generator.Qwen4expGenerator.test_published_preset_without_catalog": 20,
     "test_route_load.RouteLoadTests.test_every_fleet_config_routes_and_loads_less_than_the_old_set": 16,
-    "test_ktest_bigpool.BigPool.test_plain_chain": 15,
 }
+SOLO = (   # tests whose peak memory exceeds a CI runner's RAM share (the gemma4 kernel-test generation peaks near 25 GB): run alone, before the rest
+    "test_ktest_bigpool.BigPool.test_per_head_dim_chains_of_gemma4",
+    "test_ktest_bigpool.BigPool.test_plain_chain",
+)
 FAST = 0.4
 
 
@@ -59,9 +61,10 @@ def main():
     every = list(ids(unittest.defaultTestLoader.discover(str(TESTS))))
     skipped_modules = [i for i in every if i.startswith("unittest.loader.ModuleSkipped")]   # a module that skips itself at import: nothing to run
     found = [i for i in every if i not in skipped_modules]
+    solo = [i for i in found if i in SOLO]
     bad = [i for i in found if i.startswith("unittest.loader._FailedTest")]
     shards = [[0.0, []] for _ in range(n)]
-    for i in sorted(found, key=lambda i: -SLOW.get(i, FAST)):
+    for i in sorted((i for i in found if i not in SOLO), key=lambda i: -SLOW.get(i, FAST)):
         s = min(shards, key=lambda s: s[0])
         s[0] += SLOW.get(i, FAST)
         s[1].append(i)
@@ -88,7 +91,9 @@ def main():
     sys.stdout.reconfigure(errors="replace")
     ran, rc = 0, 1 if bad else 0
     with ThreadPoolExecutor(n) as ex:
-        for code, out in ex.map(lambda ks: run(*ks), enumerate(shards)):
+        results = [run("solo", [0.0, solo])] if solo else []   # finishes before the parallel shards start
+        results += ex.map(lambda ks: run(*ks), enumerate(shards))
+        for code, out in results:
             rc |= code
             ran += sum(int(x) for x in re.findall(r"^sharded worker: (\d+) of \d+ cases loaded", out, re.M))
     print(f"\nsharded: {ran} of {len(found)} discovered tests loaded and run in {n} processes ({len(skipped_modules)} modules skip themselves); {'FAILED' if rc else 'OK'}")
