@@ -14,6 +14,8 @@ and in every new shell; it is not the working directory or SDK root. On Windows,
 paths for file tools; `/c/...` paths belong to Git Bash. Never run an unresolved placeholder. Run bundled commands by quoted absolute path; do not run `scripts/...` from the working directory
 or change into the installed skill tree. Install the complete Loom suite: sibling paths are required.
 
+For a working video preset, see [Video optimization](../loom-kb/topic/video-optimization.md) for render timing, live-activation checks and video/audio verification.
+
 The goal is a package directory that `loom-serve --model=PKG/model.json` serves as an
 OpenAI-style `/v1/images/generations` endpoint:
 - the unmodified publisher checkpoint (BF16 safetensors), pinned by sha256 in `model.json.lock`

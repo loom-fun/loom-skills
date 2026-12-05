@@ -35,6 +35,7 @@ session rather than treating your current session as independent evidence.
 | Browser playground (chat / ASR / TTS / image / embeddings) over running servers | `loom-demo-ui` |
 | Make an arbitrary GGUF LLM servable by loom-serve (write the program; image input too when the repo ships a supported vision projector) | `loom-port-llm` |
 | Make a diffusers text-to-image model (DiT, text encoder, VAE) servable on `/v1/images/generations`; benchmark it against stable-diffusion.cpp, thenoise and diffusers | `loom-port-image` (`"${LOOM_SKILL_DIR}/../loom-port-image/SKILL.md"`) |
+| Profile or optimize a working text-to-video or image-to-video Loom preset, including synchronized audio | [Video optimization](../loom-kb/topic/video-optimization.md) |
 | What is possible for this model? Pick optimization targets (roofline vs llama.cpp) | `loom-roofline` (`"${LOOM_SKILL_DIR}/../loom-roofline/SKILL.md"`) |
 | Make a ported model faster without breaking correctness | `loom-optimize` |
 | Correctness gate vs llama.cpp, throughput methodology, reporting | `loom-benchmark` |
