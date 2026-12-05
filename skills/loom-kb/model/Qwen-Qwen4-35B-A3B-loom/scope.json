@@ -208,29 +208,40 @@
     "prefill.hc.post_skip": true
    },
    "evidence": "qwen4-strix-m2 lane, local Strix Halo 123 W, perf.sh interleaved base/new x2 vs qwen4-strix-opt bf6d9393: the hyper-connection inv post kernel cost the same 0.76 ms per launch on a 2209-row prompt as on a full 4096-row chunk (it ran every padding row of the power-of-two epoch: 26.9 us/token at pf2k). With the padding-row early-out: pf1k 2555 -> 2626 (+2.8 %), pf2k 2831 -> 2936 (+3.7 %), pf8k +1.1 %, pf16k/32k +0.4/+0.5 %, decode/decode_2k/decode_32k flat. Exact: kernel cases hc_dsk_* bit-equal on residual, 1/rms and inject partials with padding rows in the middle and at the end, negative controls fail. Decode and MTP paths unchanged; no device memory change."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
    },
-   {
-    "when": {
-     "devices": [
-      "strix-halo"
-     ]
-    },
-    "set": {
+   "set": {
     "prefill.gemm.xpad": 64
    },
    "evidence": "qwen4-strix-gemm90 lane, local Strix Halo 123 W, perf.py seed 7 interleaved base/new/base/new: prefill 1k/2k 2568/2840 -> 2654/2991 (+3.4/+5.3 %), 8k/16k/32k 3133/2916/2810 -> 3272/3032/2925 (+4.4/+4.0/+4.1 %), decode 82.6 -> 81.3, decode_2k 89.6 -> 88.4 (same acceptance, new always ran second), decode_32k 76.1 -> 76.9. HAL pf2k device busy 364.9 -> 342.9 us/token: q4 m256 store 31.1 -> 23.2, qzc q4 26.0 -> 23.6, qzc q6 23.6 -> 21.4, qgs 10.8 -> 9.6, swiglu f16o 10.2 -> 4.9, ws128 gate/up 49.3 -> 46.4. Bit-identical (35/35 kernel cases incl. _xp twins; greedy text identical at 2.2k/4.2k prompts)."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
    },
-   {
-    "when": {
-     "devices": [
-      "strix-halo"
-     ]
-    },
-    "set": {
+   "set": {
     "draft.propose.head": "q4_0",
     "draft.propose.rescore": 8
    },
    "evidence": "qwen4-strix-gdndec lane round 3, local Strix Halo 123 W, perf.sh interleaved base/new/base/new vs the stack: decode 80.87 -> 83.19 (+2.9 %), decode_2k 88.13 -> 90.64 (+2.8 %), c4_steady 187.0 -> 189.3, prefill 1k/2k tie; acceptance identical (0.356 / 0.495). HAL decode profile: proposal head g_head_mv_q8_pq6 543.6 us x 3 rounds -> g_head_mv_q8_p40 431 + pick 7 + g_head_mv_q8_pq6g 20 + select 2 us; head bytes per verify step 332 -> 233 MB. Exact: the re-scored rows use the Q6_K proposal kernel's arithmetic (kernel case propose_rescore, negcontrol fails), greedy text identical. Device memory: the 75.8 MB Q4_0 row copy replaces the 110.6 MB Q6_K copy. A 49152-row screen lost acceptance (decode_2k 0.495 -> 0.457). R9700 not keyed: unmeasured. Replaces the rule that kept the copy Q6_K (draft.propose.head q6_k): With the Q8_0 MTP sidecar (ggml-org/Qwen4-35B-A3B-GGUF mtp-Qwen4-35B-A3B-Q8_0.gguf; tensor data identical to unsloth's MTP/ copy, which was measured), the proposals' head rows [0, 65536) + added tokens stay native Q6_K instead of a Q4_0 copy: local Strix Halo 123 W ABAB vs the Q4_K_M sidecar + Q4_0 rows: decode 72.9 vs 71.3 tok/s, decode_2k 79.7 vs 76.2 (acceptance 0.49 vs 0.44), decode_32k 66.7 vs 60.7; prefill tie; greedy text identical. Q8_0 sidecar alone: decode_2k 78.2."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "decode.mv.q8_short_k_rows": 8
+   },
+   "evidence": "qwen4-strix-mega-hc lane, local Strix Halo 123 W: the hyper-connection up projections' 4-token int8 matvecs (8192x256, Q8_0 at load) at 8 rows per workgroup instead of the adaptive 2: cold-weight bench 15.0-15.4 -> 12.8-13.3 us per launch (R4 14.6-14.8, R16 14.6-14.8), outputs byte-equal across R (kernel case cov_g_mv_q8_0_k256_t4_q8_r8). Exact: a row's arithmetic does not depend on R."
   }
  ]
 }
