@@ -13,7 +13,11 @@ has the kernels:
 - qsa_attend_pack (choice qsa.attend.pack < 16, gfx11): the package's qsa_union + qsa_attend_tiles (PACK-token subtiles x all
   heads of a KV head) against the 16-token-tile pair (generated here), same inputs: two rows with permuted page maps, tiles of
   unrelated, identical and half-shared selections (pack_case). Outputs close (the union differs: masked keys rescale the
-  online softmax in another order)."""
+  online softmax in another order).
+- qsa_proj_tile64 (choice qsa.proj.tile64, gfx11): the package's qsa_index_k + qsa_index_q (64 x 64 tiles) against the 32 x 32
+  pair (generated here) on the same inputs: 2207 tokens over two rows (consecutive positions from 37) (block openers in both halves of a 64-token tile, a dead
+  token; M-RoPE metadata when the model has it) and 1357 listed queries in a permuted order, then the GEMV path (5 tokens).
+  Bit-identical cache rows and queries (proj_case)."""
 import os
 import re
 
@@ -224,6 +228,8 @@ def kernel_cases(cfg, cases, out, ks="", lib=None):
         cases = cases + split_case(cfg, out, ks, lib)
     if 'export("qsa_score_tiles_split")' in lib:   # the gfx11 pair (a gfx11-only program set)
         cases = cases + split_case(cfg, out, ks, lib, "")
+    if "%c32 = index.constant 64 : index" in (ktest_variants.kernel_text(lib, "qsa_index_k") or ""):   # qsa.proj.tile64
+        cases = cases + proj_case(cfg, out, ks, lib)
     if "%sub_count" in (ktest_variants.kernel_text(lib, "qsa_attend_tiles") or ""):   # choice qsa.attend.pack < 16
         cases = cases + pack_case(cfg, out, ks, lib)
     return cases
@@ -327,3 +333,81 @@ def pack_case(cfg, out, ks, lib):
 }}
 """
     return [ku, *_ref16(geo), case]
+
+
+def proj_case(cfg, out, ks, lib):
+    """qsa_proj_tile64 (see the module doc); skipped with the compact cache (qsa.cache.compact: another qsa_index_k ABI)."""
+    geo = gen_qsa.Geo(cfg)
+    if "@qsa_cache_group" in lib:
+        return []
+    kq = ktest_variants.listed_copy(lib, "qsa_index_q")
+    p64 = gen_qsa.PROJ64
+    gen_qsa.PROJ64 = False
+    try:
+        rk, rq = gen_qsa.k_proj(geo, "k", True), gen_qsa.k_proj(geo, "q", False)
+    finally:
+        gen_qsa.PROJ64 = p64
+    rk = rk.replace('export("qsa_index_k") @qsa_index_k(', 'export("ref_qsa_index_k") @ref_qsa_index_k(', 1)
+    rq = rq.replace('export("qsa_index_q_kt") @qsa_index_q_kt(', 'export("ref_qsa_index_q_kt") @ref_qsa_index_q_kt(', 1)
+    H, ID, NQ = geo.H, geo.ID, geo.IH * geo.ID
+    rng = np.random.default_rng(15)
+    ctx, rows = 4096, 2
+    pool = rows * ctx
+    pages = rng.permutation(pool // 16).astype(np.int32)
+    orig = np.zeros(10 * rows + rows * (ctx // 16), np.int32)
+    for r in range(rows):
+        at = 10 * rows + r * (ctx // 16)
+        orig[10 * r + 8] = 4 * at
+        orig[at:at + ctx // 16] = pages[r * (ctx // 16):(r + 1) * (ctx // 16)]
+    nbytes = 3 * pool * geo.POS_BYTES   # planes 0, 1 (KV, unread) and indexer plane 2 (both QSA halves)
+    sv = lambda n, a: np.save(os.path.join(out, "pj_" + n + ks + ".npy"), a)
+    bf = lambda a: (a.astype(np.float32).view(np.uint32) >> 16).astype(np.uint16).view(np.int8).reshape(-1)
+    sv("wk", bf(rng.standard_normal((ID, H)))); sv("wq", bf(rng.standard_normal((NQ, H))))
+    sv("orig", orig)
+    body = []
+    for j, (t, nq) in enumerate(((2207, 1357), (5, 5))):
+        rr = [i * rows // t for i in range(t)]
+        info = np.array([[r, 37 + 500 * j + i - rr.index(r), 1, 0] for i, r in enumerate(rr)], np.int32)   # positions < ctx
+        if t > 8:
+            info[t // 3, 2] = 0
+        lst = np.full((3, t), -1, np.int32)
+        lst[0, :nq] = rng.permutation(t)[:nq]
+        sv(f"x{j}", rng.standard_normal((t, H)).astype(np.float32)); sv(f"info{j}", info); sv(f"lists{j}", lst)
+        sv(f"counts{j}", np.array([nq, 0, 0, 0], np.int32))
+        decl, args, types = _thw_args(geo, t, f"p{j}")
+        decl = decl.replace('"qk_meta.npy"', f'"pj_meta{ks}.npy"')
+        f = lambda n: f'path("pj_{n}{j}{ks}.npy")'
+        kt = (f"index, index, index, index, index, tensor<{t}x{H}xf32>, tensor<{ID * H * 2}xi8>, tensor<{t}x4xi32>, "
+              f"tensor<{orig.size}xi32>, tensor<{nbytes // 2}xf16>{types}")
+        qt = f"index, tensor<4xi32>, tensor<3x{t}xi32>, tensor<{t}x{H}xf32>, tensor<{NQ * H * 2}xi8>, tensor<{t}x{NQ}xf32>"
+        body.append(f"""  %t{j} = check.literal value({t}) : index
+  %n{j} = check.literal value({nq}) : index
+  %x{j} = check.file.read.npy {f("x")} : tensor<{t}x{H}xf32>
+  %info{j} = check.file.read.npy {f("info")} : tensor<{t}x4xi32>
+  %lists{j} = check.file.read.npy {f("lists")} : tensor<3x{t}xi32>
+  %counts{j} = check.file.read.npy {f("counts")} : tensor<4xi32>
+  %q{j} = check.generate.fill value(0.0) : tensor<{t}x{NQ}xf32>
+  %q16_{j} = check.generate.fill value(0.0) : tensor<{t}x{NQ}xf32>
+{decl}  kernel.launch @ref_qsa_index_k[%t{j}](%t{j}, %ctx, %pool, %ip, %ih, %x{j}, %wk, %info{j}, %orig, %a32{args}) : [index]({kt})
+  kernel.launch @qsa_index_k[%t{j}](%t{j}, %ctx, %pool, %ip, %ih, %x{j}, %wk, %info{j}, %orig, %a64{args}) : [index]({kt})
+  kernel.launch @ref_qsa_index_q_kt[%n{j}](%t{j}, %counts{j}, %lists{j}, %x{j}, %wq, %q16_{j}) : [index]({qt})
+  kernel.launch @kt_qsa_index_q[%n{j}](%t{j}, %counts{j}, %lists{j}, %x{j}, %wq, %q{j}) : [index]({qt})
+  check.expect.equal actual(%q{j}) expected(%q16_{j}) : tensor<{t}x{NQ}xf32>
+""")
+    if geo.MROPE:
+        sv("meta", np.array([1] + [0] * 15, np.int32))
+    case = f"""check.case public @qsa_proj_tile64 {{
+  %ctx = check.literal value({ctx}) : index
+  %pool = check.literal value({pool}) : index
+  %ip = check.literal value(2) : index
+  %ih = check.literal value(1) : index
+  %wk = check.file.read.npy path("pj_wk{ks}.npy") : tensor<{ID * H * 2}xi8>
+  %wq = check.file.read.npy path("pj_wq{ks}.npy") : tensor<{NQ * H * 2}xi8>
+  %orig = check.file.read.npy path("pj_orig{ks}.npy") : tensor<{orig.size}xi32>
+  %a32 = check.generate.fill value(0.0) : tensor<{nbytes // 2}xf16>
+  %a64 = check.generate.fill value(0.0) : tensor<{nbytes // 2}xf16>
+{"".join(body)}  check.expect.equal actual(%a64) expected(%a32) : tensor<{nbytes // 2}xf16>
+  check.return
+}}
+"""
+    return [kq, rk, rq, case]

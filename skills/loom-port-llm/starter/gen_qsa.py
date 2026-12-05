@@ -77,10 +77,11 @@ assert PACK in (2, 4, 8, 16), PACK
 SPLIT_COHORT = 8      # tiles per split launch pair: 8 x 16 score rows of context / KP i32 fit the qsa_scores scratch (GSEL rows)
 SPLIT_SHARD = 4096    # positions per score workgroup of qsa_score_tiles_split_rdna4 (16 rounds of 64 blocks at KP 4)
 # gfx11 program sets (no rdna4 twins) with qsa.select.split: the same pair as gfx11 kernels qsa_score_tiles_split /
-# qsa_select_scored_tiles; choices qsa.select.split_cohort / qsa.select.split_shard size their cohorts and score shards
+# qsa_select_scored_tiles; choice qsa.select.split_cohort sizes their cohorts (1024-position score shards served a different
+# greedy text on a 15k-token prompt though the kernel cases matched: the shard stays SPLIT_SHARD)
 SPLIT_COHORT11 = int(os.environ.get("QSA_SPLIT_COHORT", "0") or 0) or SPLIT_COHORT
-SPLIT_SHARD11 = int(os.environ.get("QSA_SPLIT_SHARD", "0") or 0) or SPLIT_SHARD
-assert 16 * SPLIT_COHORT11 <= 256 and SPLIT_SHARD11 % 256 == 0, (SPLIT_COHORT11, SPLIT_SHARD11)
+SPLIT_SHARD11 = SPLIT_SHARD
+assert 16 * SPLIT_COHORT11 <= 256, SPLIT_COHORT11
 
 
 def _split11():
