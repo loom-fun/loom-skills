@@ -229,7 +229,7 @@
    "set": {
     "prefill.gemm.xpad": 64
    },
-   "evidence": "qwen4-strix-gemm90 lane: pending A/B (padded f16 activation rows; kernel A/B m256 GEMMs 9-14 % faster, exact)."
+   "evidence": "qwen4-strix-gemm90 lane, local Strix Halo 123 W, perf.py seed 7 interleaved base/new/base/new: prefill 1k/2k 2568/2840 -> 2654/2991 (+3.4/+5.3 %), 8k/16k/32k 3133/2916/2810 -> 3272/3032/2925 (+4.4/+4.0/+4.1 %), decode 82.6 -> 81.3, decode_2k 89.6 -> 88.4 (same acceptance, new always ran second), decode_32k 76.1 -> 76.9. HAL pf2k device busy 364.9 -> 342.9 us/token: q4 m256 store 31.1 -> 23.2, qzc q4 26.0 -> 23.6, qzc q6 23.6 -> 21.4, qgs 10.8 -> 9.6, swiglu f16o 10.2 -> 4.9, ws128 gate/up 49.3 -> 46.4. Bit-identical (35/35 kernel cases incl. _xp twins; greedy text identical at 2.2k/4.2k prompts)."
   }
  ]
 }
