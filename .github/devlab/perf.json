@@ -1,27 +1,25 @@
 {
- "_comment": "Qwen4-35B-A3B on the R9700 at 262144 context, follow-up of run 47463598210 (func, ktest, vtest, ABBA perf vs the live set, long rows, 4 streams and full gates of the generated package; programs b04f2881): kernel tests with the windowed-histogram and tie cases of the split selection (programs unchanged), a full-context completion at the R9700 preset's context (the first run's fullctx took the default preset's), and full gates of the live hand-made R9700 set (live, 0d30b911) for the agent gates' attribution. Strix Halo is carried over (its program set does not change).",
+ "_comment": "R9700 checks of the Strix Halo stack at the model's own R9700 build (262144 context, elastic, 2 rows): main 2f77e985 (fun) vs stack 5e06f0ad (staging): ktest both sides (qk_rope_highpos), full-context 262056 request, func (chat, tools, image), dev gates both sides, short perf A/B. The stack's R9700 programs are byte-identical to main's except shared kit fixes.",
  "memory_bytes": 72000000000,
  "llama_spec": "matched",
- "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
- "kit": null,
- "llamacpp": "b1397",
- "llamacpp_vulkan": "b12973",
  "jobs": [
   {
-   "name": "qwen4-35b-a3b-r9700-256k-ktest",
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
-   "require_preset_r9700": true,
-   "kit": null,
-   "llamacpp": "b1397",
-   "llamacpp_vulkan": "b12973",
+   "name": "rab-qwen4-stack-r9700",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom",
    "memory_bytes_r9700": 34000000000,
    "served_context": 262144,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
    "variants": [
     {
-     "name": "gen",
+     "name": "fun",
      "build": {
       "LOOM_MEMORY_CAP_GIB": "74"
      },
+     "ref": "2f77e985",
      "config": {
       "arch": "qwen4exp"
      },
@@ -41,22 +39,104 @@
      ]
     },
     {
-     "name": "live",
-     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@0d30b911492509dbda5bb6534ab5c82f6a3e7096",
+     "name": "staging",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "ref": "5e06f0ad",
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80"
+     ],
      "memory_bytes": 33800000000,
      "serve_args": [
       "--pool_backing=elastic",
       "--state_slab_bytes=8mib",
       "--weight_slab_bytes=64mib"
      ]
+    },
+    {
+     "name": "funnd",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "ref": "2f77e985",
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80"
+     ],
+     "memory_bytes": 33800000000,
+     "serve_args": [
+      "--pool_backing=elastic",
+      "--state_slab_bytes=8mib",
+      "--weight_slab_bytes=64mib"
+     ],
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "ref": "5e06f0ad",
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80"
+     ],
+     "memory_bytes": 33800000000,
+     "serve_args": [
+      "--pool_backing=elastic",
+      "--state_slab_bytes=8mib",
+      "--weight_slab_bytes=64mib"
+     ],
+     "execution": {
+      "draft_depth": 0
+     }
     }
    ],
    "steps": [
-    "ktest:gen",
-    "fullctx:gen:262056",
-    "gates:live:full"
+    "ktest:fun",
+    "ktest:staging",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "fullctx:staging:262056",
+    "func:staging",
+    "gates:fun:dev",
+    "gates:staging:dev"
    ],
-   "runner": "r9700"
+   "require_preset_r9700": true
   }
- ]
+ ],
+ "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom",
+ "kit": null,
+ "llamacpp": "b1397"
 }
