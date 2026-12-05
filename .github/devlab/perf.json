@@ -1,5 +1,5 @@
 {
- "_comment": "s13 round: the exact Strix Halo stack (HC post padding skip on the h16 path, xpad, 8-row HC up matvecs, Q6_K SWAR on both GPUs) plus the QSA global-barrier fix (both GPUs), built from 4d8f4059, vs the live card 4ef7fcac. Strix Halo: interleaved perf short and long, 4 streams, dev gates (agent included), cold-repeat text check, profile. R9700: kernel tests, func, dev gates, perf ABBA, 4 streams, cold-repeat, profile (its programs change: QSA barriers, Q6_K SWAR).",
+ "_comment": "s13 decode_2k check: 6+6 interleaved short perf sessions (decode, decode_2k, prefill 1k/2k), live card 4ef7fcac vs s13 built from 4d8f4059 with the card's build settings; acceptance per session recorded.",
  "memory_bytes": 83000000000,
  "llama_spec": "matched",
  "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@4ef7fcac558deaac63cc4f259f904dd5e8be29a7",
@@ -7,7 +7,7 @@
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "s13-strix-qwen4",
+   "name": "s13-strix-dec2k",
    "runner": "strix",
    "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@4ef7fcac558deaac63cc4f259f904dd5e8be29a7",
    "memory_bytes": 83000000000,
@@ -46,89 +46,10 @@
     "perf:fun:1",
     "perf:fun:1",
     "perf:s13:1",
-    "perf:fun:1:long",
-    "perf:s13:1:long",
-    "perf:s13:1:long",
-    "perf:fun:1:long",
-    "perf:s13:1:long",
-    "perf:fun:1:long",
-    "perf:fun:1:long",
-    "perf:s13:1:long",
-    "c4:fun",
-    "c4:s13",
-    "c4:s13",
-    "c4:fun",
-    "gates:s13:dev",
-    "coldrepeat:s13",
-    "profile:s13"
-   ]
-  },
-  {
-   "name": "s13-r9700-qwen4",
-   "runner": "r9700",
-   "llama_kv_rocm": 40960,
-   "repeat_rows": 3,
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@4ef7fcac558deaac63cc4f259f904dd5e8be29a7",
-   "require_preset_r9700": true,
-   "memory_bytes_r9700": 33800000000,
-   "served_context": 262144,
-   "kit": null,
-   "llamacpp": "b1397",
-   "llamacpp_vulkan": "b12211",
-   "variants": [
-    {
-     "name": "fun",
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ],
-     "require_preset_r9700": true
-    },
-    {
-     "name": "s13",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74"
-     },
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80"
-     ],
-     "ref": "4d8f4059f9581c9a3819bc2f1cd138eedddebb0e",
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ]
-    }
-   ],
-   "steps": [
-    "ktest:s13",
-    "func:s13",
     "perf:fun:1",
     "perf:s13:1",
     "perf:s13:1",
-    "perf:fun:1",
-    "perf:s13:1",
-    "perf:fun:1",
-    "perf:fun:1",
-    "perf:s13:1",
-    "c4:fun",
-    "c4:s13",
-    "c4:s13",
-    "c4:fun",
-    "gates:s13:dev",
-    "coldrepeat:s13",
-    "profile:s13"
+    "perf:fun:1"
    ]
   }
  ]
