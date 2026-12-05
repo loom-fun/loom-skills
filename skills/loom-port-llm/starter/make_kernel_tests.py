@@ -4562,6 +4562,9 @@ if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1" and not cfg["moe"]
   check.return
 }}
 """)
+            if kind == "v":   # negative control: the dedup gate/up output against zeros must FAIL
+                _c = cases[-1].replace(f"@moe_dedup_v_{li} {{", f"@moe_dedup_negcontrol_{li} {{\n  %zact = check.generate.fill value(0.0) : tensor<{ta}x{_FEd}xf32>", 1)
+                cases.append(_c.replace("expected(%eact)", "expected(%zact)", 1))
         print(f"moe dedup layer {li}: {gname} dedup={_moe_dd_kernel(gname)}, {dname} dedup={_moe_dd_kernel(dname)}")
 # decode.verify.fuse (gen_pstep.py): every g_pmv_* kernel of this build on synthetic split planes (MXFP4 nibbles "pairs" order + E8M0
 # scales), float64 references over llama.cpp's q8_1 activations of the kernel's own producer (f32 rows, silu(f) * u, rmsnorm(x) * w).
@@ -5175,7 +5178,7 @@ if cfg.get("recurrent_layers") and not KS and _cv_on(gdn_geometry(cfg)):
             _tl = int(re.search(r"%t = check\.literal value\((\d+)\)", _c).group(1))
             assert _tl <= _CVL, "conv_fuse: the fold case's tokens exceed CV_LMAX"
             cases += [_cv_case(_c, "g_gdn_conv_bank", "cvrec"), _cv_case(_c, "g_gdn_conv", "cvmain"),
-                      _cv_case(_c, "g_gdn_conv_bank", "cvrec_negative_control", zero_w=True)]
+                      _cv_case(_c, "g_gdn_conv_bank", "cvrec_negcontrol", zero_w=True)]
 # decode.gdn.qz_store (gen_gdn_dq.py): each g_mv_<fmt>_*_qz matvec the package launches (the real attn_qkv_gate weight, random int8
 # activations) against the plain matvec + g_split_qkv_gate: %gq and %gz bit-exact. Negative control: %gq against zeros must FAIL.
 if cfg.get("recurrent_layers") and not KS and 'export("g_split_qkv_gate")' in (_pkg_llm_text() or ""):
@@ -5217,7 +5220,7 @@ if cfg.get("recurrent_layers") and not KS and 'export("g_split_qkv_gate")' in (_
         _ex = lambda a_, b_, s_: f"  check.expect.approximate actual({a_}) expected({b_}) atol(0.0) rtol(0.0) nan(different) : {s_}, {s_}\n"
         cases.append(f"check.case public @gdn_qz_store_{_k} {{\n{_head}{_old}{_ex('%gq', '%gq_o', QT)}{_ex('%gz', '%gz_o', ZT_)}  check.return\n}}\n")
         if _var == "t4_q8_r2":
-            cases.append(f"check.case public @gdn_qz_store_negative_control_{_fmt} {{\n{_head}  %zq = check.generate.fill value(0.0) : {QT}\n"
+            cases.append(f"check.case public @gdn_qz_store_negcontrol_{_fmt} {{\n{_head}  %zq = check.generate.fill value(0.0) : {QT}\n"
                          f"{_ex('%gq', '%zq', QT)}  check.return\n}}\n")
 # hrx-loom 0.1.0: float comparison is check.expect.approximate with the actual and expected types.
 text = re.sub(r"check\.expect\.close (actual\(.*\)) : (.*)$", r"check.expect.approximate \1 : \2, \2", "\n".join(cases), flags=re.M)
