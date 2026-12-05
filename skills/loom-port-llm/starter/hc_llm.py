@@ -60,6 +60,9 @@ class HC:
         self.rebuild = self.fused and os.environ.get("HC_PF_REBUILD", "0") not in ("", "0")
         if self.rebuild:
             self.geo["x16_pad"] = gen_hc.X16_PAD
+        # choice prefill.hc.pre_rev (HC_PF_PRE_REV): with prefill.hc.rebuild, the inv pre kernels walk the tokens last to first
+        # (gen_hc.pre_rev, the _rv kernels): bit-identical rows; the GEMMs' first row tiles are the most recently written.
+        self.pre_rev = self.rebuild and os.environ.get("HC_PF_PRE_REV", "0") not in ("", "0")
         self.ggeo = dict(self.geo, prove_bounds=True)   # hrx-loom 0.3.0 compiles the k-split GEMM only with the extra assumes
 
     # ------------------------------------------------------------------ tensors
@@ -173,7 +176,7 @@ class HC:
         if xr:   # prefill.hc.rebuild: [combine] + 1/rms + inject partials only (no normalized row)
             iargs = (["%y", a, res] if kind == "post" else [res]) + [f"%{tag}_norm", f"%{tag}_inj", "%hir", b, "%info"]
             ityps = (["buffer"] * 3 if kind == "post" else ["buffer"]) + [vn, vi, "buffer", "buffer", "buffer"]
-            pinv = (f"kernel.launch @g_hc_pp{'_post' if kind == 'post' else ''}_inv_live_x16[%t](%t, {', '.join(iargs)}) : "
+            pinv = (f"kernel.launch @g_hc_pp{'_post' if kind == 'post' else ''}_inv_live_x16{'_rv' if self.pre_rev else ''}[%t](%t, {', '.join(iargs)}) : "
                     f"[index](index, {', '.join(ityps)})")
             T.append(f"  scf.if %hc_mm {{\n    scf.if %huge {{\n      {pinv}\n    }} else {{\n      {pp('h16_live')}\n    }}\n"
                      f"  }} else {{\n    {pp('q8')}\n  }}\n")

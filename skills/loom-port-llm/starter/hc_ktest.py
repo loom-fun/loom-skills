@@ -12,7 +12,11 @@ reference of llama.cpp's math on the same quantized weights.
 hc_xr_ab_<t>: the old chain (g_hc_pp_post_h16_live_kt_x16 as a kt_ copy -> g_hcks_*_kt -> act -> g_hcmx_*_kt ->
 g_row_scale_f16_live_lv) against the new one on the same input: inject partials bit-equal, the mixed row within the GEMM
 tolerance, row scales bit-equal. hc_xr_t512_partial_negcontrol: the new chain fed the
-unpadded residual (a row-stride error) must fail."""
+unpadded residual (a row-stride error) must fail.
+
+choice prefill.hc.pre_rev (the package launches g_hc_pp_post_inv_live_x16_rv): the chain cases run the _rv pre kernel, and
+hc_xr_rv_ab_<t> runs the plain pre kernel (a pl_ copy) and the _rv one on the same input: residual, 1/rms and inject partials bit-equal.
+hc_xr_rv_t512_partial_negcontrol: the _rv residual against its uncombined input must fail."""
 import os
 
 import numpy as np
@@ -111,6 +115,12 @@ def kernel_cases(cfg, cases, out, T, ks="", lib=None):
     cases.append(gen_hc.emit(old["pp"], dict(hc.geo, x16_pad=0)).replace(f"@{old['pp']}(", f"@{pp_old}(")
                  .replace(f'export("{old["pp"]}")', f'export("{pp_old}")'))
     new_ks, new_mx = f"g_hcks_{fmt}_m256_ks{gen_hc_gemm.KS}_xr", f"g_hcmx_{fmt}_m256_xr"
+    pp_new = "g_hc_pp_post_inv_live_x16"
+    rv = f'export("{pp_new}_rv")' in lib
+    if rv:   # prefill.hc.pre_rev: the package has only the _rv pre kernel; the plain one joins as a pl_ copy for the A/B
+        pp_pl = "pl_" + pp_new
+        cases.append(gen_hc.emit(pp_new, hc.geo).replace(f"@{pp_new}(", f"@{pp_pl}(").replace(f'export("{pp_new}")', f'export("{pp_pl}")'))
+        pp_new += "_rv"
     for tag, t, live, spans in _shapes():
         rng = np.random.default_rng(t + int(live.sum()))
         info = _info(t, live, spans)
@@ -147,7 +157,7 @@ def kernel_cases(cfg, cases, out, T, ks="", lib=None):
         def new(xin="xp"):
             return (rd("xn", xin, txp) + z("irn", tir) + z("ijn", tp) + z("hdpn", tdp) + z("shdn", t2) + z("hd16n", tr) + z("hn", th)
                     + z("h16n", th16) + z("shn", t2)
-                    + f"  kernel.launch @g_hc_pp_post_inv_live_x16[%t](%t, %y, %pin, %xn, %gam, %iw, %irn, %ijn, %info) : [index](index, {th}, {tp}, {txp}, {tg}, {tiw}, {tir}, {tp}, {ti})\n"
+                    + f"  kernel.launch @{pp_new}[%t](%t, %y, %pin, %xn, %gam, %iw, %irn, %ijn, %info) : [index](index, {th}, {tp}, {txp}, {tg}, {tiw}, {tir}, {tp}, {ti})\n"
                     f"  kernel.launch @{new_ks}[%t, %nR](%t, %nW, %nR, %xn, %irn, %gam, %wd, %hdpn) : [index, index](index, index, index, {txp}, {tir}, {tg}, {tw}, {tdp})\n"
                     f"  kernel.launch @g_hc_act_ks_f16_lv[%t](%t, %hdpn, %shdn, %hd16n, %info) : [index](index, {tdp}, {t2}, {tr}, {ti})\n"
                     f"  kernel.launch @{new_mx}[%t, %nW](%t, %nR, %nW, %hd16n, %shdn, %wu, %xn, %irn, %gam, %hn, %h16n, %shn) : [index, index](index, index, index, {tr}, {t2}, {tw}, {txp}, {tir}, {tg}, {th}, {th16}, {t2})\n")
@@ -168,6 +178,15 @@ def kernel_cases(cfg, cases, out, T, ks="", lib=None):
             cases.append(f"check.case public @hc_xr_ab_{tag} {{\n  // ktest: gfx11-only\n{decl}{new()}{oldc}"
                          + E("ijn", "ijo", tp, "0.0", "0.0") + E("hn", "ho", th, "2.0e-3", "1.0e-2")
                          + E("h16n", "h16o", th16, "2.0e-3", "1.0e-2") + E("shn", "sho", t2, "0.0", "0.0") + "  check.return\n}\n")
+        if rv and tag in ("t512_partial", "t4096_spans"):
+            pa = (rd("xa", "xp", txp) + z("ira", tir) + z("ija", tp) + rd("xb", "xp", txp) + z("irb", tir) + z("ijb", tp)
+                  + f"  kernel.launch @{pp_new}[%t](%t, %y, %pin, %xa, %gam, %iw, %ira, %ija, %info) : [index](index, {th}, {tp}, {txp}, {tg}, {tiw}, {tir}, {tp}, {ti})\n"
+                  f"  kernel.launch @{pp_pl}[%t](%t, %y, %pin, %xb, %gam, %iw, %irb, %ijb, %info) : [index](index, {th}, {tp}, {txp}, {tg}, {tiw}, {tir}, {tp}, {ti})\n")
+            cases.append(f"check.case public @hc_xr_rv_ab_{tag} {{\n{decl}{pa}" + E("xa", "xb", txp, "0.0", "0.0")
+                         + E("ira", "irb", tir, "0.0", "0.0") + E("ija", "ijb", tp, "0.0", "0.0") + "  check.return\n}\n")
+            if tag == "t512_partial":   # the combine must have happened: the _rv residual is not its input
+                cases.append(f"check.case public @hc_xr_rv_{tag}_negcontrol {{\n{decl}{pa}" + rd("x0", "xp", txp)
+                             + E("xa", "x0", txp, "0.0", "0.0") + "  check.return\n}\n")
         if tag == "t512_partial":   # the unpadded residual in the padded kernels: a row-stride error the checks must see
             np.save(os.path.join(out, f"{pre}xu_{tag}.npy"), np.concatenate([x.reshape(-1), np.zeros(t * pad, np.float16)]).reshape(t, XS))
             cases.append(f"check.case public @hc_xr_{tag}_negcontrol {{\n{decl}{new('xu')}" + rd("href", "href", th)

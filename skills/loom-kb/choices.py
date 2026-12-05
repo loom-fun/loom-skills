@@ -1065,6 +1065,11 @@ CHOICE("prefill.hc.rebuild", "bool", False, "HC_PF_REBUILD", kernels=["g_hc_pp*"
            "residual (w in its weight tile, 1/rms as the split's row scale: g_hcks_*_xr) and the up + mix GEMM rebuilds it in f32 "
            "and also writes the block input's f16 operand and row scales (g_hcmx_*_xr, no g_row_scale_f16). The f16 residual's "
            "rows get a 64-value pad (a 16 KiB row stride made the GEMM's row reads 2.4x slower).")
+CHOICE("prefill.hc.pre_rev", "bool", False, "HC_PF_PRE_REV", kernels=["g_hc_pp*_inv_live_x16*"], rows=ROWS_PREFILL,
+       from_pr="qwen4-strix-hcwl",
+       doc="With prefill.hc.rebuild: the per-(token, stream) inv pre kernels walk the epoch's tokens last to first (gen_hc.pre_rev, "
+           "the _rv kernels). Each row's arithmetic is unchanged (bit-identical residual, 1/rms and inject partials); the fused "
+           "GEMMs, which start at row tile 0, then read the most recently written rows of the residual from the memory-side cache.")
 CHOICE("memory.workspace_scratch_x", "int", 1, "WORKSPACE_SCRATCH_X", rows=ROWS_PREFILL, from_pr="minicpmv47-opt",
        doc="build.py's workspace estimate (the memory_bytes it prints and the pool it fits): N x the largest program's scratch at "
            "the prefill chunk, plus the fixed 3 GiB. loom-serve charges more than one program scratch as the chunk grows: a 1B F16 "

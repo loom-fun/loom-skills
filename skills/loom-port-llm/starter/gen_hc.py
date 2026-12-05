@@ -806,8 +806,24 @@ def x16_stride(text, W, pad):
                      for l in text.split("\n"))
 
 
+def pre_rev(text, name):
+    """choice prefill.hc.pre_rev: the per-(token, stream) inv pre kernel TEXT (name NAME) as NAME_rv, walking the tokens last to
+    first (workgroup w handles token tokens-1-w/HC). Every row's arithmetic is unchanged (bit-identical outputs); the rows the
+    fused GEMMs read first (row tile 0 up) are then the most recently written ones, still in the memory-side cache."""
+    old = "  %token_id = index.div %wg, %ns_c : index\n"
+    assert text.count(old) == 1 and f'export("{name}")' in text, name
+    text = text.replace(old, "  %token_f0 = index.div %wg, %ns_c : index\n"
+                        "  %token_f = index.assume %token_f0 [lt(%token_f0, %tokens)] : index\n"
+                        "  %c1_rv = index.constant 1 : index\n  %tlast_rv = index.sub %tokens, %c1_rv : index\n"
+                        f"  %token_rv = index.sub %tlast_rv, %token_f : index\n"
+                        f"  %token_id = index.assume %token_rv [range(%token_rv, 0, {MAX_TOKENS - 1})] : index\n")
+    return text.replace(f'export("{name}") @{name}(', f'export("{name}_rv") @{name}_rv(')
+
+
 def emit(name, geo):
     """Full kernel.def text of the kernel `name` for geometry `geo` (flags parsed from the name)."""
+    if name in ("g_hc_pp_inv_live_x16_rv", "g_hc_pp_post_inv_live_x16_rv"):
+        return pre_rev(emit(name[:-3], geo), name[:-3])
     text = _emit(name, geo)
     if re.search(r"_x16o?$", name):
         text = x16_stride(text, int(geo["hc"]) * int(geo["hidden"]), int(geo.get("x16_pad", 0)))
