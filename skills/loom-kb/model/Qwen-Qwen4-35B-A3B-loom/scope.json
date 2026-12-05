@@ -127,6 +127,17 @@
     "prefill.gdn.qz_conv": true
    },
    "evidence": "qwen4-strix-epi lane, local Strix Halo 123 W, HAL pf2k vs the mq8p6 stack: qkv GEMM conv epilogue (qz_conv) qz GEMMs 47.1 -> 48.1 us/token + conv fix-up 0.3, g_gdn_conv 11.7 -> 0.2, g_gdn_qk_norm_lv 3.7 -> 0 (busy 439.1 -> 417.3); qg_split g_split_qgate_lv 3.75 -> 0 for ~+0.9 in the q4_k m256 store; conv_qkn covers the epochs that are not a multiple of 256 rows. All bit-identical (kernel A/B tests); greedy text identical. perf.py seed 7 ABAB vs mq8p6: prefill 1k/2k 2178/2383 -> 2251/2458 (+3.4/+3.2 %), 8k/16k/32k 2581/2428/2258 -> 2673/2507/2331 (+3.6/+3.2/+3.3 %); decode 72.8/79.7/68.1 -> 72.3/79.4/67.1 (within noise). pf8k HAL (with the alpha/beta WMMA also on) busy 383.7 -> 368.6 us/token."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "prefill.hc.rebuild": true
+   },
+   "evidence": "lane qwen4-strix-hcpf, local Strix Halo, seed-7 perf.py interleaved base/new/base/new (means): pf 1k/2k 2180/2378 -> 2277/2492 (+4.5/+4.8 %), 8k/16k/32k 2588/2430/2247 -> 2687/2505/2346 (+3.8/+3.1/+4.4 %), decode 71.0 -> 71.1, decode_2k 75.7 -> 75.0 (MTP acceptance 0.439 -> 0.421 from the new prefill numerics). HAL profiles back to back: device busy pf2k 434 -> 407 us/token, pf8k 384 -> 372 (pre kernel 41.6 -> 26.9, up+mix GEMM + row scale 37.9 -> 20.1, down GEMM 15.6 -> 16.9 at pf2k). LEVEL=dev gates: golden, compare, vision, consistency, spec PASS. Strix Halo programs only: the R9700 set (its own build) keeps the generated chain (no gfx12 _xr twins)."
   }
  ]
 }
