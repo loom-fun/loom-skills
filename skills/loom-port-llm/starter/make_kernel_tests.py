@@ -4681,6 +4681,56 @@ if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1" and not cfg["moe"]
             if kind == "v":   # negative control: the dedup gate/up output against zeros must FAIL
                 _c = cases[-1].replace(f"@moe_dedup_v_{li} {{", f"@moe_dedup_negcontrol_{li} {{\n  %zact = check.generate.fill value(0.0) : tensor<{ta}x{_FEd}xf32>", 1)
                 cases.append(_c.replace("expected(%eact)", "expected(%zact)", 1))
+            # choice draft.mtp.conf_dead on the dedup kernels (gen_draft.dead_route_skip's _dl forms: a route with id -1 is skipped,
+            # and a dead row's id never matches a live route's expert, so it leaves every sharing list). Dead rows that share
+            # experts with live ones (v: rows 1, 2 share row 0's; c: every other row; a: rows past the first dedup chunk): the
+            # mixed epoch, then its complement, through the _dl kernels into one zeroed act / ys write every route exactly once,
+            # bit-identical to the plain kernels (sharing lists regroup, each route's sums do not); all dead writes nothing.
+            if f'kernel.def export("{gname}_dl")' in _pkg_llm_text() and f'kernel.def export("{dname}_dl")' in _pkg_llm_text():
+                dead = {"v": [1, 2], "c": list(range(1, t, 2)), "a": list(range(5, t))}[kind]
+                il = ids.copy(); il[dead] = -1
+                ic = ids.copy(); ic[[r for r in range(t) if r not in dead]] = -1
+                save(f"{sx}_ids_dl", il); save(f"{sx}_ids_dc", ic); save(f"{sx}_ids_dd", np.full_like(ids, -1))
+                IT = f"tensor<{t}x{_KUd}xi32>"
+                def _dl(idv, act_, ys_):
+                    return (f"""  kernel.launch @{gname}_dl[%nFE, %ta](%nFE, %ta, %{idv}, %hq, %wg, %wu, %{act_}) : [index, index](index, index, {IT}, tensor<{t}x{2 * H}xi8>, {gt_}, {gt_}, tensor<{ta}x{_FEd}xf32>)
+  kernel.launch @{dname}_dl[%nH, %ta](%nH, %ta, %{idv}, %actq, %wd, %{ys_}) : [index, index](index, index, {IT}, tensor<{ta}x{2 * _FEd}xi8>, {dt_d}, tensor<{ta}x{H}xf32>)
+""")
+                cases.append(f"""check.case public @moe_dedup_dl_{kind}_{li} {{
+  %t = check.literal value({t}) : index
+  %ta = check.literal value({ta}) : index
+  %nFE = check.literal value({_FEd}) : index
+  %nH = check.literal value({H}) : index
+  %h = check.file.read.npy path("{sx}_h.npy") : tensor<{t}x{H}xf32>
+  %ids = check.file.read.npy path("{sx}_ids.npy") : {IT}
+  %ids_l = check.file.read.npy path("{sx}_ids_dl.npy") : {IT}
+  %ids_c = check.file.read.npy path("{sx}_ids_dc.npy") : {IT}
+  %ids_d = check.file.read.npy path("{sx}_ids_dd.npy") : {IT}
+  %wg = check.file.read.npy path("{tg}_wg.npy") : {gt_}
+  %wu = check.file.read.npy path("{tg}_wu.npy") : {gt_}
+  %wd = check.file.read.npy path("{tg}_wd.npy") : {dt_d}
+  %eact = check.file.read.npy path("{sx}_act.npy") : tensor<{ta}x{_FEd}xf32>
+  %hq = check.generate.fill value(0) : tensor<{t}x{2 * H}xi8>
+  %actq = check.generate.fill value(0) : tensor<{ta}x{2 * _FEd}xi8>
+  %act = check.generate.fill value(0.0) : tensor<{ta}x{_FEd}xf32>
+  %ys = check.generate.fill value(0.0) : tensor<{ta}x{H}xf32>
+  %act2 = check.generate.fill value(0.0) : tensor<{ta}x{_FEd}xf32>
+  %ys2 = check.generate.fill value(0.0) : tensor<{ta}x{H}xf32>
+  %act3 = check.generate.fill value(0.0) : tensor<{ta}x{_FEd}xf32>
+  %ys3 = check.generate.fill value(0.0) : tensor<{ta}x{H}xf32>
+  %zact = check.generate.fill value(0.0) : tensor<{ta}x{_FEd}xf32>
+  %zys = check.generate.fill value(0.0) : tensor<{ta}x{H}xf32>
+  kernel.launch @g_quant_q8[%t, %nH](%t, %nH, %h, %hq) : [index, index](index, index, tensor<{t}x{H}xf32>, tensor<{t}x{2 * H}xi8>)
+  kernel.launch @g_quant_q8[%ta, %nFE](%ta, %nFE, %eact, %actq) : [index, index](index, index, tensor<{ta}x{_FEd}xf32>, tensor<{ta}x{2 * _FEd}xi8>)
+  kernel.launch @{gname}[%nFE, %ta](%nFE, %ta, %ids, %hq, %wg, %wu, %act) : [index, index](index, index, {IT}, tensor<{t}x{2 * H}xi8>, {gt_}, {gt_}, tensor<{ta}x{_FEd}xf32>)
+  kernel.launch @{dname}[%nH, %ta](%nH, %ta, %ids, %actq, %wd, %ys) : [index, index](index, index, {IT}, tensor<{ta}x{2 * _FEd}xi8>, {dt_d}, tensor<{ta}x{H}xf32>)
+{_dl("ids_l", "act2", "ys2")}{_dl("ids_c", "act2", "ys2")}{_dl("ids_d", "act3", "ys3")}  check.expect.close actual(%act2) expected(%act) atol(0.0) rtol(0.0) nan(different) : tensor<{ta}x{_FEd}xf32>
+  check.expect.close actual(%ys2) expected(%ys) atol(0.0) rtol(0.0) nan(different) : tensor<{ta}x{H}xf32>
+  check.expect.close actual(%act3) expected(%zact) atol(0.0) rtol(0.0) nan(different) : tensor<{ta}x{_FEd}xf32>
+  check.expect.close actual(%ys3) expected(%zys) atol(0.0) rtol(0.0) nan(different) : tensor<{ta}x{H}xf32>
+  check.return
+}}
+""")
         print(f"moe dedup layer {li}: {gname} dedup={_moe_dd_kernel(gname)}, {dname} dedup={_moe_dd_kernel(dname)}")
 # decode.verify.fuse (gen_pstep.py): every g_pmv_* kernel of this build on synthetic split planes (MXFP4 nibbles "pairs" order + E8M0
 # scales), float64 references over llama.cpp's q8_1 activations of the kernel's own producer (f32 rows, silu(f) * u, rmsnorm(x) * w).
