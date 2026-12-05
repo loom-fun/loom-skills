@@ -95,7 +95,7 @@
    "set": {
     "context.kernel_max": 1048576
    },
-   "evidence": "Strix Halo serves the native context, 1048576 (fleet entry --context 1048576 --pool 1114112, built with --memory-gib 80: 29.8 GiB KV + 35.6 GiB weights + 10.8 GiB workspace, served with --memory_bytes=83000000000): the generated kernels' position bounds lifted to it (formats.lift_context_cap; gen_qsa derives its pooled-block bounds from the cap). The R9700 set keeps the default cap (context 32768). Evidence: PR qwen4-1m-ctx (kernel tests at positions above 262144, ctx_admit and a full-context completion locally, DevLab gates)."
+   "evidence": "Strix Halo serves the native context, 1048576 (fleet entry --context 1048576 --pool 1114112, built with --memory-gib 80: 29.8 GiB KV + 35.6 GiB weights + 10.8 GiB workspace, served with --memory_bytes=83000000000): the generated kernels' position bounds lifted to it (formats.lift_context_cap; gen_qsa derives its pooled-block bounds from the cap). The R9700 set keeps the default cap (its preset serves 262144, the cap). Evidence: PR qwen4-1m-ctx (kernel tests at positions above 262144, ctx_admit and a full-context completion locally, DevLab gates)."
   }
  ]
 }

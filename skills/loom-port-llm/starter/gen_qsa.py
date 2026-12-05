@@ -108,7 +108,7 @@ class Geo:
         # (t, h, w) (16 bytes); the target's KV planes and the drafter's come first in their arenas
         self.GROUP = 2 * self.ID * self.KP + 16
         self.QPOS = self.GROUP // self.KP                    # bytes per position of a compact plane
-        self.KV_PLANES = 2 * int(cfg.get("kv_layers", cfg.get("layers") or 0))
+        self.KV_PLANES = 2 * int(cfg["kv_layers"]) if cfg.get("kv_layers") else None   # the compact cache needs it (cache_funcs)
         self.DRAFT_KV_PLANES = 2 * len((cfg.get("mtp") or {}).get("layers") or [])
         assert self.D % 32 == 0 and self.ID % 32 == 0 and self.H % 32 == 0
         assert self.RD % 2 == 0 and self.RD // 2 <= 32 and self.RD <= self.ID, "indexer RoPE: one rotary pair per lane"
@@ -165,6 +165,7 @@ def cache_funcs(geo):
     qsa_index_pool through the pass's query scratch (qsa_qraw, written by qsa_index_q after both). Planes are addressed by the
     plane / half pair of the two-layers-per-plane layout (qsa_iplane0 + j // 2, j % 2), so the launches do not change."""
     KP, ID = geo.KP, geo.ID
+    assert geo.KV_PLANES, "the compact cache places its planes after the target's KV planes: cfg kv_layers"
     assert geo.KV_PLANES > geo.DRAFT_KV_PLANES, "the target's KV planes tell its arena from the drafter's"
     return f"""func.def inline @qsa_cache_base(%plane: index, %half: index, %pool: index) -> (offset) {{
   %target_planes = index.constant {geo.KV_PLANES} : index

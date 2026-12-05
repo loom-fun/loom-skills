@@ -5,10 +5,11 @@ has the kernels:
   second closes a block the first opened (its closing raw key from that pass's closing-key scratch), against numpy: the raw keys
   of every block's first KP - 1 members, the opener's (t, h, w), the pooled key (mean, RMSNorm, RoPE at the first position) in
   each closed block's group of a target-arena compact plane at a permuted page map; nothing written anywhere else (a padding
-  token included).
-- qsa_select_split (choice qsa.select.split, gfx12): qsa_score_tiles_split_rdna4 + qsa_select_scored_tiles_rdna4 in cohorts of
-  SPLIT_COHORT tiles, as index_launches emits them, select exactly the blocks qsa_select_tiles_rdna4 selects (same queries,
-  pooled keys and tiles; ascending, earliest ties)."""
+  token included). Relative tolerance only: zeros stay zero and the opener's i32 words (F16 subnormals) must match exactly.
+- qsa_select_split, qsa_select_split_long (choice qsa.select.split, gfx12): qsa_score_tiles_split_rdna4 +
+  qsa_select_scored_tiles_rdna4 in cohorts of SPLIT_COHORT tiles, as index_launches emits them, select exactly the blocks
+  qsa_select_tiles_rdna4 selects (same queries, pooled keys and tiles; ascending, earliest ties): the coarse and the windowed
+  histogram, both edge retries of the window, duplicated keys and all-tied rows (split_case)."""
 import os
 
 import numpy as np
@@ -104,43 +105,40 @@ def compact_case(cfg, out, ks):
   %orig = check.file.read.npy path("qk_orig{ks}.npy") : tensor<{orig.size}xi32>
   %arena = check.generate.fill value(0.0) : tensor<{na}xf16>
   %expect = check.file.read.npy path("qk_exp{ks}.npy") : tensor<{na}xf16>
-{"".join(body)}  check.expect.close actual(%arena) expected(%expect) atol(2.0e-3) rtol(2.0e-3) nan(different) : tensor<{na}xf16>
+{"".join(body)}  check.expect.close actual(%arena) expected(%expect) atol(0.0) rtol(4.0e-3) nan(different) : tensor<{na}xf16>
   check.return
 }}
 """
 
 
-def split_case(cfg, out, ks, lib):
-    geo = gen_qsa.Geo(cfg)
-    kt = ktest_variants.listed_copy(lib, "qsa_select_tiles_rdna4")
-    if not kt:
-        return []
+def _split(geo, out, ks, name, ctx, pool, maps, arena_plane, tiles, compact):
+    """One split-selection case: MAPS (a page map per row), ARENA_PLANE (the random F16 indexer plane), TILES [(row, first position,
+    zero queries)]. The split pair in cohorts of SPLIT_COHORT tiles as index_launches emits them vs kt_qsa_select_tiles_rdna4."""
     KP, TOPB, NQ = geo.KP, geo.TOPB, geo.IH * geo.ID
-    rng = np.random.default_rng(12)
-    ctx = pool = 8192
-    ntile = gen_qsa.SPLIT_COHORT + 2        # two cohorts: a full one and a partial one
+    rng = np.random.default_rng(13)
+    nrow, ntile = len(maps), len(tiles)
     t = 16 * ntile
-    p0 = 5000                               # past NSEL: every token selects TOPB of its visible blocks
-    pages = rng.permutation(pool // 16).astype(np.int32)
-    orig = np.zeros(10 + ctx // 16, np.int32)
-    orig[8] = 40
-    orig[10:] = pages
-    compact = "@qsa_cache_group" in lib
-    # the drafter arena's first compact plane (compact cache), else the first indexer plane: random F16 keys, the rest zero
+    orig = np.zeros(10 * nrow + nrow * (ctx // 16), np.int32)
+    for r, m in enumerate(maps):
+        at = 10 * nrow + r * (ctx // 16)
+        orig[10 * r + 8] = 4 * at                  # row r's record: word 4 (i64) = byte offset of its page map
+        orig[at:at + ctx // 16] = m
+    # the drafter arena's first compact plane (compact cache), else the first indexer plane: the given F16 keys, the rest zero
     iplane = geo.DRAFT_KV_PLANES if compact else 0
     lo = iplane * pool * geo.POS_BYTES     # qsa_cache_base of the drafter's plane, or qsa_kv_offset of plane 0
-    hi = lo + pool * (geo.QPOS if compact else geo.POS_BYTES)
-    arena = np.zeros(hi // 2, np.float16)
-    arena[lo // 2:] = rng.standard_normal((hi - lo) // 2).astype(np.float16)
-    info = np.array([[0, p0 + i, 1, 0] for i in range(t)], np.int32)
-    tiles = np.zeros(t, np.int32)
-    tiles[0] = ntile
-    tiles[1:ntile + 1] = 16 * np.arange(ntile)
+    arena = np.concatenate([np.zeros(lo // 2, np.float16), arena_plane])
+    info = np.array([[r, p + i, 1, 0] for r, p, _ in tiles for i in range(16)], np.int32)
+    tl = np.zeros(t, np.int32)
+    tl[0] = ntile
+    tl[1:ntile + 1] = 16 * np.arange(ntile)
     counts = np.array([0, 0, 0, ntile], np.int32)
     qraw = rng.standard_normal((t, NQ)).astype(np.float32)
+    for s_, (_, _, zero) in enumerate(tiles):
+        if zero:   # every score 0: the earliest TOPB blocks, all tied
+            qraw[16 * s_:16 * s_ + 16] = 0
     sv = lambda n, a: np.save(os.path.join(out, n + ks + ".npy"), a)
-    for n, a in [("qs_orig", orig), ("qs_arena", arena), ("qs_info", info), ("qs_tiles", tiles), ("qs_counts", counts), ("qs_q", qraw)]:
-        sv(n, a)
+    for n, a in [("orig", orig), ("arena", arena), ("info", info), ("tiles", tl), ("counts", counts), ("q", qraw)]:
+        sv(f"{name}_{n}", a)
     rows = 16 * gen_qsa.SPLIT_COHORT * (ctx // KP)
     common = (f"tensor<4xi32>, tensor<{t}xi32>, tensor<{t}x{NQ}xf32>, tensor<{t}x4xi32>, tensor<{orig.size}xi32>, "
               f"tensor<{arena.size}xf16>")
@@ -152,19 +150,20 @@ def split_case(cfg, out, ks, lib):
   kernel.launch @qsa_score_tiles_split_rdna4[%n{b}, %ctx](%t, %ctx, %pool, %iplane, %ihalf, %counts, %tiles, %q, %info, %orig, %arena, %scores, %b{b}, %n{b}) : [index, index](index, index, index, index, index, {common}, tensor<{rows}xi32>, index, index)
   kernel.launch @qsa_select_scored_tiles_rdna4[%n{b}](%t, %ctx, %counts, %tiles, %info, %scores, %sel_split, %b{b}) : [index](index, index, tensor<4xi32>, tensor<{t}xi32>, tensor<{t}x4xi32>, tensor<{rows}xi32>, tensor<{t}x{TOPB}xi32>, index)
 """)
-    return [kt, f"""check.case public @qsa_select_split {{
+    f = lambda n: f'path("{name}_{n}{ks}.npy")'
+    return f"""check.case public @{name} {{
   %t = check.literal value({t}) : index
   %nt = check.literal value({ntile}) : index
   %ctx = check.literal value({ctx}) : index
   %pool = check.literal value({pool}) : index
   %iplane = check.literal value({iplane}) : index
   %ihalf = check.literal value(0) : index
-  %counts = check.file.read.npy path("qs_counts{ks}.npy") : tensor<4xi32>
-  %tiles = check.file.read.npy path("qs_tiles{ks}.npy") : tensor<{t}xi32>
-  %q = check.file.read.npy path("qs_q{ks}.npy") : tensor<{t}x{NQ}xf32>
-  %info = check.file.read.npy path("qs_info{ks}.npy") : tensor<{t}x4xi32>
-  %orig = check.file.read.npy path("qs_orig{ks}.npy") : tensor<{orig.size}xi32>
-  %arena = check.file.read.npy path("qs_arena{ks}.npy") : tensor<{arena.size}xf16>
+  %counts = check.file.read.npy {f("counts")} : tensor<4xi32>
+  %tiles = check.file.read.npy {f("tiles")} : tensor<{t}xi32>
+  %q = check.file.read.npy {f("q")} : tensor<{t}x{NQ}xf32>
+  %info = check.file.read.npy {f("info")} : tensor<{t}x4xi32>
+  %orig = check.file.read.npy {f("orig")} : tensor<{orig.size}xi32>
+  %arena = check.file.read.npy {f("arena")} : tensor<{arena.size}xf16>
   %scores = check.generate.fill value(0) : tensor<{rows}xi32>
   %sel = check.generate.fill value(-1) : tensor<{t}x{TOPB}xi32>
   %sel_split = check.generate.fill value(-1) : tensor<{t}x{TOPB}xi32>
@@ -172,7 +171,42 @@ def split_case(cfg, out, ks, lib):
 {"".join(launches)}  check.expect.equal actual(%sel_split) expected(%sel) : tensor<{t}x{TOPB}xi32>
   check.return
 }}
-"""]
+"""
+
+
+def split_case(cfg, out, ks, lib):
+    """Two cases. qsa_select_split: context 8192, positions past NSEL (fewer than 4096 visible blocks: the coarse histogram), 10 tiles
+    (a full cohort and a partial one), the last with zero queries. qsa_select_split_long: context 32768, positions past 16383 (the
+    windowed 4096-bin histogram, placed from the first 256 blocks) in three rows over one arena: row 0 has 640 blocks of 1000x keys
+    after its first 256 (the winning bin above the window: the upper-edge retry), row 1 has 256 of them first and no others (the
+    winning bin below it: the lower-edge retry), row 2 is plain random with 100 duplicated pages (equal nonzero scores) and a tile of
+    zero queries (every block tied)."""
+    geo = gen_qsa.Geo(cfg)
+    kt = ktest_variants.listed_copy(lib, "qsa_select_tiles_rdna4")
+    if not kt:
+        return []
+    compact = "@qsa_cache_group" in lib
+    plane = geo.QPOS if compact else geo.POS_BYTES     # bytes per position of the plane the selection reads
+    rng = np.random.default_rng(12)
+    cases = [kt]
+    ctx = pool = 8192
+    keys = rng.standard_normal(pool * plane // 2).astype(np.float16)
+    pages = rng.permutation(pool // 16).astype(np.int32)
+    ntile = gen_qsa.SPLIT_COHORT + 2
+    cases.append(_split(geo, out, ks, "qsa_select_split", ctx, pool, [pages], keys,
+                        [(0, 5000 + 16 * s_, s_ == ntile - 1) for s_ in range(ntile)], compact))
+    ctx = pool = 32768
+    npage, hot = pool // 16, 160
+    keys = rng.standard_normal((npage, 16 * plane // 2)).astype(np.float16)
+    keys[:hot] = (keys[:hot].astype(np.float32) * 1000).astype(np.float16)
+    keys[1900:2000] = keys[200:300]
+    i = np.arange(ctx // 16)
+    row0 = np.where(i < 600, hot + i, np.where(i < 600 + hot, i - 600, i))
+    row1 = np.where(i < 64, i, hot + (i - 64) % (npage - hot))
+    row2 = hot + rng.permutation(npage - hot)[i % (npage - hot)]
+    cases.append(_split(geo, out, ks, "qsa_select_split_long", ctx, pool, [m.astype(np.int32) for m in (row0, row1, row2)],
+                        keys.reshape(-1), [(0, 20000, False), (1, 24000, False), (2, 28000, False), (2, 28016, True)], compact))
+    return cases
 
 
 def kernel_cases(cfg, cases, out, ks="", lib=None):

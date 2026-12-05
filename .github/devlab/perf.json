@@ -1,5 +1,5 @@
 {
- "_comment": "Qwen4-35B-A3B on the R9700 at 262144 context: the generated package (gen: this branch's starter + KB rebuilt from the card's config with the Strix Halo 1M build arguments, so its Strix Halo set is the published one and its R9700 set carries the compact QSA cache, split tiled selection and projector budget) vs the live card's hand-made R9700 set (live, 0d30b911), both served elastic --memory_bytes=33800000000 --state_slab_bytes=8mib --weight_slab_bytes=64mib in the default parameter mode: func, kernel tests (incl. the compact cache and split selection cases), image tower tests, ABBA perf rows, long rows, 4 streams without drafting, a full-context completion and full gates. Strix Halo is carried over (its program set does not change).",
+ "_comment": "Qwen4-35B-A3B on the R9700 at 262144 context, follow-up of run 47463598210 (func, ktest, vtest, ABBA perf vs the live set, long rows, 4 streams and full gates of the generated package; programs b04f2881): kernel tests with the windowed-histogram and tie cases of the split selection (programs unchanged), a full-context completion at the R9700 preset's context (the first run's fullctx took the default preset's), and full gates of the live hand-made R9700 set (live, 0d30b911) for the agent gates' attribution. Strix Halo is carried over (its program set does not change).",
  "memory_bytes": 72000000000,
  "llama_spec": "matched",
  "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
@@ -8,7 +8,7 @@
  "llamacpp_vulkan": "b12973",
  "jobs": [
   {
-   "name": "qwen4-35b-a3b-r9700-256k",
+   "name": "qwen4-35b-a3b-r9700-256k-ktest",
    "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
    "require_preset_r9700": true,
    "kit": null,
@@ -41,32 +41,6 @@
      ]
     },
     {
-     "name": "gennd",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74"
-     },
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80"
-     ],
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ],
-     "execution": {
-      "draft_depth": 0
-     }
-    },
-    {
      "name": "live",
      "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@0d30b911492509dbda5bb6534ab5c82f6a3e7096",
      "memory_bytes": 33800000000,
@@ -78,22 +52,11 @@
     }
    ],
    "steps": [
-    "func:gen",
     "ktest:gen",
-    "vtest:gen",
-    "perf:live:1",
-    "perf:gen:1",
-    "perf:gen:1",
-    "perf:live:1",
-    "perf:gen:1:long",
-    "perf:gen:1:long",
-    "c4:gennd",
-    "c4:gennd",
-    "fullctx:gen",
-    "gates:gen:full"
+    "fullctx:gen:262056",
+    "gates:live:full"
    ],
-   "runner": "r9700",
-   "repeat_rows": 3
+   "runner": "r9700"
   }
  ]
 }

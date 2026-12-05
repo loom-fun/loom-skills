@@ -15,6 +15,10 @@ Two program sets in one package:
   (`gen_ple.stream_package`), image input with a 1024-token budget (`vision.r9700_set`, `vision.r9700_max_tokens`), the exec.* settings below.
 
 Rules (scope.json): MTP proposal head over 65536 rows (`draft.propose.head_rows`), expert matvec rows 4
-(`moe.decode.rows_per_wg`; not per-target, so on both program sets), the R9700 preset (context 32768, prefill 2048, 4 rows, draft
-depth 3). The generic path's attention is QSA sparse (`gen_qsa.py`, cfg qsa.mode, the qwen4exp default). The first two were dirty choices of the
+(`moe.decode.rows_per_wg`; not per-target, so on both program sets), the R9700 preset (context 262144, prefill 1024, 2 rows, draft
+depth 3, no automatic caches: `exec.cache_target_bytes` 0) with the compact QSA indexer cache (`qsa.cache.compact`), the split tiled
+selection (`qsa.select.split`) and a 2 GiB projector reservation (`vision.projection_budget`), served elastic
+`--memory_bytes=33800000000 --pool_backing=elastic --state_slab_bytes=8mib --weight_slab_bytes=64mib`. Risk of that preset: with 2 rows
+and no automatic caches, a third concurrent request queues and every turn re-prefills its history; the `consistency` and agent gates are
+where a near-tie (a batched vs alone or a re-prefilled vs cached path choosing another token) would show. The generic path's attention is QSA sparse (`gen_qsa.py`, cfg qsa.mode, the qwen4exp default). The first two were dirty choices of the
 hand-built package this generator replaces; the DevLab A/B against that card is their evidence.

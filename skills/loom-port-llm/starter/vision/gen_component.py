@@ -526,7 +526,7 @@ func.def public @vision_forecast_memory(%state: buffer, %ranges: buffer, %descri
     %nr = scalar.addi %r, %rr : i64
     scf.yield %np, %nr : i64, i64
   }}
-{BUDGET.format(budget) if budget else SCRATCH.format(scratch_bytes)}  %row_bytes = scalar.constant {out_dim * 4} : i64
+{BUDGET.format(max(budget, scratch_bytes)) if budget else SCRATCH.format(scratch_bytes)}  %row_bytes = scalar.constant {out_dim * 4} : i64
   %retained = scalar.muli %rows, %row_bytes : i64
   func.return %private, %retained, %retained : i64, i64, i64
 }}
