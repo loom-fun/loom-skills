@@ -146,6 +146,42 @@ class InterpTest(unittest.TestCase):
         self.assertEqual(go(pre=REL, post=ACQ).count("race"), 0)
         self.assertGreater(go(pre=REL).count("race"), 0)              # no acquire after the barrier
         self.assertGreater(go(post=ACQ, fence_first=True).count("race"), 0)   # store after the release fence
+        # epochs are per barrier, not per lane: a release fence by lane 0 alone must neither order lane 0's later
+        # unbarriered store against lane 32's load (a race) nor break lane 0's fenced hand-off (clean)
+        lane0 = """kernel.def export("k0") @k0(%n: index) {
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch(%n_arg: index, %s: buffer, %o: buffer) {
+  %origin = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c32 = index.constant 32 : index
+  %l_id = kernel.workitem.id<x> : index
+  %l = index.assume %l_id [range(%l_id, 0, 63)] : index
+  %sv = buffer.view %s[%origin] : buffer -> view<4xi32>
+  %ov = buffer.view %o[%origin] : buffer -> view<64xi32>
+  %one = scalar.constant 1 : i32
+  %is0 = index.cmp eq, %l, %c0 : index
+  %reader = index.cmp uge, %l, %c32 : index
+BODY
+  kernel.return
+}
+"""
+        st0 = "  scf.if %is0 {\n    view.store %one, %sv[0] : i32, view<4xi32>\n  }\n"
+        rel0 = "  scf.if %is0 {\n    buffer.fence scope(workgroup) ordering(release)\n  }\n"
+        bar = "  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n"
+        acq = "  buffer.fence scope(workgroup) ordering(acquire)\n"
+        rd = ("  scf.if %reader {\n    %r = view.load %sv[0] : view<4xi32> -> i32\n"
+              "    view.store %r, %ov[%l] : i32, view<64xi32>\n  }\n")
+
+        def go0(body):
+            rep, _, _ = self.run_k(lane0.replace("BODY", body), "k0", [0], [0, buf(np.zeros(4, np.int32)),
+                                                                            buf(np.zeros(64, np.int32))])
+            return rep.count("race")
+        self.assertGreater(go0(rel0 + bar + st0 + rd), 0)          # lane 0 ran ahead on a fence: still a race
+        self.assertGreater(go0(rel0 + bar + st0 + bar + rd), 0)    # a later unfenced barrier does not order it
+        self.assertEqual(go0(st0 + rel0 + bar + acq + rd), 0)      # lane 0's fenced hand-off
+        self.assertGreater(go0(st0 + rel0 + bar + rd), 0)          # ... without the readers' acquire
         w32 = BarrierLintTest.W32.replace("SPACE", "workgroup").replace("READ", "%j").replace("PRE", "").replace("POST", "")
         rep32, _, _ = self.run_k(w32, "k", [0], [0, buf(np.zeros(256, np.int32)), buf(np.zeros(256, np.int32))])
         self.assertEqual(rep32.count("race"), 0, rep32.items)   # one wave: no barrier needed for global data
