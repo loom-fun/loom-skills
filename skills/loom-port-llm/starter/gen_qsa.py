@@ -66,6 +66,12 @@ COMPACT = _on(os.environ.get("QSA_COMPACT_CACHE", "0"))
 SPLIT = _on(os.environ.get("QSA_SPLIT_SELECT", "0"))
 SPLIT_COHORT = 8      # tiles per split launch pair: 8 x 16 score rows of context / KP i32 fit the qsa_scores scratch (GSEL rows)
 SPLIT_SHARD = 4096    # positions per score workgroup of qsa_score_tiles_split_rdna4 (16 rounds of 64 blocks at KP 4)
+# choice qsa.decode.chunk_listed: qsa_score_chunk's grid x = min(sparse tokens, CAPD) read from qsa_counts (indirect dispatch) instead
+# of CAPD: a pass with no sparse token (every decode / verify below NSEL) launches no workgroup instead of CAPD x context / 4096 empty ones
+CHUNK_LISTED = _on(os.environ.get("QSA_CHUNK_LISTED", "0"))
+# choice qsa.decode.gemv_unroll: qsa_index_k / qsa_index_q's GEMV path (at most GT rows) issues U column-chunks' loads before their
+# FMAs (same per-lane FMA order and reduction: bit-identical); 1 = one chunk per loop trip (64 dependent load rounds at hidden 2048)
+GEMV_U = int(os.environ.get("QSA_GEMV_U", "1") or 1)
 
 
 class Geo:
@@ -669,16 +675,37 @@ def k_proj(geo, kind, listed):
             g.append(f"    %ge{e} = index.constant {e} : index\n{token_of(f'%ge{e}', f'g{e}')}")
         inits = ", ".join(f"%gs{e} = %zero_f : f32" for e in range(GT))
         f32s = ", ".join(["f32"] * GT)
-        g.append(f"""    {", ".join(f"%ga{e}" for e in range(GT))} = scf.for %gk = [%c0 to %gck step %c32]({inits}) -> ({f32s}) {{
+        U = GEMV_U
+        assert U >= 1 and H % (32 * U) == 0, ("QSA_GEMV_U", U, H)
+        if U == 1:
+            g.append(f"""    {", ".join(f"%ga{e}" for e in range(GT))} = scf.for %gk = [%c0 to %gck step %c32]({inits}) -> ({f32s}) {{
       %gh = index.add %gk, %gl : index
       %gwb = view.load %w_view[%gn, %gh] : view<{N}x{H}xbf16> -> bf16
       %gwf = scalar.extf %gwb : bf16 to f32""")
-        for e in range(GT):
-            g.append(f"""      %gx{e} = view.load %x_view[%g{e}_tok, %gh] : view<[%tokens]x{H}xf32> -> f32
+            for e in range(GT):
+                g.append(f"""      %gx{e} = view.load %x_view[%g{e}_tok, %gh] : view<[%tokens]x{H}xf32> -> f32
       %gq{e} = scalar.fmaf %gx{e}, %gwf, %gs{e} : f32""")
-        g.append(f"""      scf.yield {", ".join(f"%gq{e}" for e in range(GT))} : {f32s}
-    }}
-    %glead = index.cmp eq, %gl, %c0 : index""")
+        else:   # U chunks per trip: every load first, then the FMAs in chunk order (each lane's FMA chain unchanged)
+            g.append(f"""    %gstep = index.constant {32 * U} : index
+    {", ".join(f"%ga{e}" for e in range(GT))} = scf.for %gk = [%c0 to %gck step %gstep]({inits}) -> ({f32s}) {{""")
+            for u in range(U):
+                g.append(f"""      %gh{u}_o = index.constant {32 * u} : index
+      %gh{u}_k = index.add %gk, %gh{u}_o : index
+      %gh{u} = index.add %gh{u}_k, %gl : index
+      %gwb{u} = view.load %w_view[%gn, %gh{u}] : view<{N}x{H}xbf16> -> bf16""")
+                for e in range(GT):
+                    g.append(f"      %gx{e}_{u} = view.load %x_view[%g{e}_tok, %gh{u}] : view<[%tokens]x{H}xf32> -> f32")
+            for u in range(U):
+                g.append(f"      %gwf{u} = scalar.extf %gwb{u} : bf16 to f32")
+                for e in range(GT):
+                    prev = f"%gs{e}" if u == 0 else f"%gq{e}_{u - 1}"
+                    g.append(f"      %gq{e}_{u} = scalar.fmaf %gx{e}_{u}, %gwf{u}, {prev} : f32")
+            g.append(f"""      scf.yield {", ".join(f"%gq{e}_{U - 1}" for e in range(GT))} : {f32s}
+    }}""")
+        if U == 1:
+            g.append(f"""      scf.yield {", ".join(f"%gq{e}" for e in range(GT))} : {f32s}
+    }}""")
+        g.append("    %glead = index.cmp eq, %gl, %c0 : index")
         for e in range(GT):
             g.append(f"    %gr{e} = kernel.subgroup.reduce<addf> %ga{e} : f32")
             if kind == "k":
@@ -1497,10 +1524,23 @@ def k_score_chunk(geo):
     row = slot, so a few tokens still spread over the GPU. Passes with more tokens leave it to qsa_topk (same per-block
     arithmetic: the scores, hence the selections, are identical either way)."""
     IH, ID = geo.IH, geo.ID
-    return f"""kernel.def export("qsa_score_chunk") @qsa_score_chunk(%context_h: index) {{
+    if CHUNK_LISTED:   # grid x = min(qsa_counts word 0 (every sparse token: the untiled ones are among them), CAPD); y as below
+        hdr = f"""kernel.def export("qsa_score_chunk") @qsa_score_chunk(%count_buffer: buffer, %context_h: index) {{
+  %origin_c = index.constant 0 : offset
+  %counts_c = buffer.view %count_buffer[%origin_c] : buffer -> view<4xi32>
+  %word = view.load %counts_c[0] : view<4xi32> -> i32
+  %bounded = scalar.assume %word [range(%word, 0, {MAX_T})] : i32
+  %count = index.cast %bounded : i32 to index
+  %c1 = index.constant 1 : index
+  %ccap_n = index.constant {CAPD} : index
+  %ccap = index.min %count, %ccap_n : index
+"""
+    else:
+        hdr = f"""kernel.def export("qsa_score_chunk") @qsa_score_chunk(%context_h: index) {{
   %c1 = index.constant 1 : index
   %ccap = index.constant {CAPD} : index
-  %cchb = index.constant {CHB * geo.KP} : index
+"""
+    return hdr + f"""  %cchb = index.constant {CHB * geo.KP} : index
   %cchb1 = index.constant {CHB * geo.KP - 1} : index
   %c256 = index.constant 256 : index
   %ch_a = index.add %context_h, %cchb1 : index
@@ -2624,7 +2664,8 @@ def index_launches(geo, slot, x, wk, wq, kn, qn, t="%t", info="%info", ind="  ",
         f"[buffer](index, buffer, buffer, buffer, {twq}, buffer)",
         f"{ind}kernel.launch @qsa_qprep[%qsa_counts]({t}, %qsa_counts, %qsa_lists, {info}, {qn}, %qsa_qraw{mr}) : "
         f"[buffer](index, buffer, buffer, buffer, {tqn}, buffer{mrt})",
-        f"{ind}kernel.launch @qsa_score_chunk[%context]{sc}) : [index]({sct})",
+        (f"{ind}kernel.launch @qsa_score_chunk[%qsa_counts, %context]{sc}) : [buffer, index]({sct})" if CHUNK_LISTED else
+         f"{ind}kernel.launch @qsa_score_chunk[%context]{sc}) : [index]({sct})"),
         f"{ind}kernel.launch @qsa_topk[%qsa_counts]{sc}, %qsa_sel) : [buffer]({sct}, buffer)",
     ] + sel))
 
