@@ -38,7 +38,7 @@ card job's session count), c4 on stagingnd, func, ktest and gates. No llama.cpp 
 from the card's published Loom rows by the caller; a targeted ABBA confirmation is this tool's normal --sdk-ab job.
 
 --preset (job_presets.py): full (default; what regen.py and a card regeneration need) | iterate (build + ktest + perf + c4 + text match, NO gates, one
-smoke request instead of func: the loop of an optimization) | final (func + ktest + gates:LEVEL once on `staging`, no perf, the unchanged base not built).
+smoke request instead of func: the loop of an optimization) | final (func + ktest + gates:LEVEL once on `staging`, plus profile on the R9700; no perf, the unchanged base not built).
 
 An A/A run (a package against itself, e.g. old = staging@REV, new = staging at main) measures the runner's own noise.
 
@@ -212,7 +212,7 @@ def build(a, sampling_decode=None, extra_models=None, published_memory=None):
     models.update(extra_models or {})
 
     def steps_of(n, nc, lr, rot=0, ext=()):
-        return job_presets.apply(a.preset, full_steps(n, nc, lr, rot, ext), "staging", a.gates)
+        return job_presets.apply(a.preset, full_steps(n, nc, lr, rot, ext), "staging", a.gates, dev["runner"])
 
     def full_steps(n, nc, lr, rot=0, ext=()):
         return ([f"perf:{v}:1" for v in abba(n, start=rot)] + [f"perf:{v}:1:long" for v in abba(n, start=1 + rot)]
@@ -324,7 +324,7 @@ def parser(device=None):
         ap.set_defaults(device=device)
     ap.add_argument("--gates", default="dev")
     ap.add_argument("--preset", choices=job_presets.PRESETS, default="full",
-                    help="step list: full (func, ktest, gates, perf, c4: the default), iterate (no gates, smoke instead of func), final (func + ktest + gates once, new variant only)")
+                    help="step list: full (func, ktest, gates, perf, c4: the default), iterate (no gates, smoke instead of func), final (func + ktest + gates once, new variant only; plus profile on the R9700)")
     ap.add_argument("--reps", type=int, default=None, help="serve sessions per side for the 1-stream rows (default: 3; 6 for a fast model, which also gets --repeat-rows 3)")
     ap.add_argument("--fast-tps", type=float, default=100, help="a model whose published target-GPU decode is above this gets 6 short-row sessions and 4 c4 sessions per side")
     ap.add_argument("--old-org", default="loom-fun")
