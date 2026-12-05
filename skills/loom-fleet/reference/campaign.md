@@ -148,6 +148,14 @@ For devices whose only measurement backend is leased XSJ hardware, run `kb.py ro
   -> `gh api -X POST repos/OWNER/REPO/actions/runs/RUN/force-cancel`, then confirm with
   `gh run list --status queued` and `--status in_progress` that nothing of yours is left.
 - Smoke tests use tight timeouts and log the server status endpoints while waiting, so a hang shows its cause.
+- **Where runner time goes, fleet-wide** (every self-hosted GPU job Nov 21-Dec 5 2026: 2,703 jobs, 976 runner-hours, split by the
+  `== step` markers of their logs): card downloads 23 %, perf sessions 22 %, 4-stream rows 14 %, gates 12 %, server loads 7 %, kernel
+  tests 3.5 %, reference engines 1.3 %; failed jobs 12 % and cancelled ones 4 % of the total. What bought nothing, and the fix: the 4-stream
+  rows warmed an already warm server before each of their 3 runs (half their time; `c4_steady.py --runs`); a card downloaded again by
+  every job of one card in one run (48 h; one job or one `"group"` per card and GPU type, decision rules section 7); the SDK uplift
+  re-ran the unchanged baseline's gates, kernel tests and logits (32 h; only when the candidate's fails, `base_if_fail`); dead variants
+  retried by every later step (8 h; not served again after two failed loads); card names that failed on the runner (7 h; the
+  workflows' CPU preflight).
 - **Job anatomy and the iteration rule.** Measured on 156 R9700 jobs (2026-11-16), a typical 95-minute experiment job is: setup + the 3
   builds 2.5 min (3 %), func 15 min (16 %), ktest 1 min (1 %), perf 9 min (10 %), gates against the vLLM reference about 70 min (72 %),
   including a gate of the unchanged base every time. Cost-wise a round is almost all gates, so:
