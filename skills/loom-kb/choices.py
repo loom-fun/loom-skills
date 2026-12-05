@@ -726,6 +726,13 @@ CHOICE("moe.prefill.ws128", "bool", False, "MOE_WS128", from_pr="qwen4-strix-moe
        doc="With moe.prefill.f16_chain: weight-stationary routed-expert prefill (gen_moe_ws128): 128-route expert records, gate+up+SwiGLU with "
            "Q4_K superblocks streamed into registers (activations-only LDS), down 128x128 tiles with Q4_K / Q6_K register loaders, "
            "instead of g_moe_bucket + the 64x64 grouped GEMMs. Bit-identical to the f16 chain (same f16 decode, same f32 WMMA chain).")
+CHOICE("moe.prefill.ws128.fence", "bool", True, "MOE_WS_FENCE", kernels=["g_moe_wsdn_*"], rows=ROWS_PREFILL,
+       from_pr="qwen4-strix-moepf",
+       doc="moe.prefill.ws128 down tiles: an scf.schedule.fence between the register loads of the next K step and the current MMAs, "
+           "so the compiler keeps the loads ahead of the WMMA chain. Scheduling only: bit-identical either way.")
+CHOICE("moe.prefill.ws128.ng", "int", 1, "MOE_WS_NG", kernels=["g_moe_ws_*", "g_moe_wsgu_*"], rows=ROWS_PREFILL, from_pr="qwen4-strix-moepf",
+       doc="moe.prefill.ws128 gate+up: 16-column weight groups per wave (1 or 2; 2: each A fragment read from LDS feeds two groups' "
+           "MMAs and the workgroup covers twice the columns). Same f32 WMMA chain per output: bit-identical.")
 CHOICE("moe.decode.rows_per_wg", "int", None, "MOE_R", dynamic=True, kit_legacy={"lfm2moe": 8},
        doc="Rows of one expert matvec per workgroup; default aims at ~3000 workgroups within 2..8 (Qwen3-30B-A3B decodes "
            "10 % faster at R=2 than R=8).", **_MO)
