@@ -197,8 +197,8 @@ bucket; implementation effort or complexity; a correctness failure or garbage ou
 - **Batch to finish**: land every code fix first, then one build, qualification and publish round; a result inside its band never
   holds a delivery.
 - **Credit external contributors**: work ported from someone else's package, design or kernel carries a
-  `Co-authored-by: Name <id+login@users.noreply.github.com>` trailer for them on the commit and the squash-merge body, and the KB
-  text naming the technique credits them.
+  `Co-authored-by` trailer for them (their GitHub noreply address, `ID+LOGIN@users.noreply.github.com`) on the commit and the
+  squash-merge body, and the KB text naming the technique credits them.
 - **Publish** by methodology rules 10-12: to the staging org unless the task names production; publish partial progress (a card shows
   its failing gates and rows as they are); verify the live card after every upload. Publishing a card is the job, not an extra approval.
 
