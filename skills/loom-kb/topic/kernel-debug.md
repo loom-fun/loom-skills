@@ -9,7 +9,7 @@ prover facts are topic `ir-debug`; SDK tool flags in general are topic `sdk`.
 - Rules
 - The ladder
 - Rung 1: static, no GPU
-- Rung 2: the host interpreter, no GPU
+- Rung 2: loom_interp.py, the kernel IR on the CPU (no GPU)
 - Rung 3: one kernel on the local GPU
 - Rung 4: one full-model correctness run
 - Reading a numerics move: bug or reordering
@@ -57,7 +57,7 @@ prover facts are topic `ir-debug`; SDK tool flags in general are topic `sdk`.
 - `index.assume` is an unchecked promise the compiler optimizes on. Rung 2 checks every assume at run time;
   `sanitizer.assert.value %x [range(...)]` makes one checked on the GPU.
 
-## Rung 2: the host interpreter, no GPU
+## Rung 2: loom_interp.py, the kernel IR on the CPU (no GPU)
 
 `skills/loom-optimize/kdebug/loom_interp.py` executes the generator's kernel text on the CPU: every lane of every
 workgroup in lockstep, in IR operation order and dtypes, with every memory access recorded. It runs the same
