@@ -45,6 +45,28 @@ Kept:
 - Fused GDN decode (`gdn_decode_rows` 4, `kernel/gdn_decode.loom`; conv, alpha/beta, recurrence and gated norm in one launch per GDN layer, packets of <= 4 rows): AR +1.9 %, MTP +1.1 %.
 - Draft depth 3 (depth 5 ties; 7 and 15 are slower).
 
+Round 3 kept (Strix Halo only: `devices: ["strix-halo"]` rules in the model's scope.json; several port sawansri's UD-XL card,
+credit Sawan Srivastava). Each passed a bit-exact kernel A/B with a failing negative control. Combined vs main, one DevLab 85 W job:
+pp1k 2112 -> 2479, pp2k 2294 -> 2700, pp8k 2494 -> 2940, pp32k 2172 -> 2665, MTP decode 71.3 -> 77.9, decode at 32k 64.1 -> 71.6,
+4 streams 143.6 -> 183.2 tok/s; the last levers add about +4 % decode locally.
+- Weight-stationary routed-expert prefill over 128-route records (`moe.prefill.ws128`, knobs `MOE_WS_FENCE`, `MOE_WS_NG`).
+- GEMM epilogues: q/gate split (`prefill.fuse.qg_split`), token-tiled GDN conv + SiLU + q/k norm (`prefill.gdn.conv_qkn`), conv in the
+  256-row qkv GEMM epilogue (`prefill.gdn.qz_conv`). `prefill.hc.rebuild` (+4.5 % pf1k/2k) is
+  off: with it the agent gate's first token flips from llama.cpp's "Simple" (-0.30) to "The" (-2.07, a 1.77 nat FAIL) on a 292-token
+  thinking prompt, and turning off only it restores the token (root cause open: its pre kernel stores the residual in f16).
+- Prefill router + top-k concurrent with the shared expert, then the ws128 records and routed GEMMs (`moe.route.prefill_overlap` 2).
+- Decode expert dedup across the packet's rows (`moe.decode.dedup*`; the half-wave down split wins for Q6_K only: 118 -> 103 us).
+- GDN decode: verify records fold factors instead of capture/restore/replay (`decode.spec.gdn_fold`, deferred into the next verify at 4
+  streams: `decode.spec.gdn_fold_defer`); 512 one-wave column groups (`hybrid.gdn.row_lanes` 8, `hybrid.gdn.cols` 2; 8x4 left half the
+  CUs idle); in-recurrence q/k norms (`decode.gdn.rec_qk`); split-store projections (`decode.gdn.qz_store`); concurrent alpha/beta
+  (`decode.gdn.ab_concurrent`). QSA decode: live-count score grid (`qsa.decode.chunk_listed`; the 1M grid launched 16k empty
+  workgroups per layer), 8x unrolled index GEMV, gfx11 split selection, 64-wide indexer projections. Decode at 32k +12 %.
+- 4 streams: drafting stays on at reduced depth (`draft.gate.occ_depth` 1); fuller 8/16-token verify grids (`decode.mv.many_wg` 256).
+- Q8_0 MTP sidecar with native Q6_K proposal rows on Strix Halo (`mtp.gguf_device` keeps the Q4_K_M head on the R9700, where
+  the Q8_0 head was not A/B'd).
+Round 3 open: dense prefill GEMMs at 65-70 % of the WMMA rate; the fused decode HC mixer, packed tile attention and alpha/beta WMMA
+stay opt-in under root-cause debugging and dev gates.
+
 Stopped (measured, same conditions):
 
 | Lever | Result |

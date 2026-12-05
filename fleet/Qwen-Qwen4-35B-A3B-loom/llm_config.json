@@ -123,7 +123,11 @@
  "mtp": {
   "layers": [
    40
-  ]
+  ],
+  "gguf": "mtp-Qwen4-35B-A3B-Q8_0.gguf",
+  "gguf_device": {
+   "radeon-r9700": "mtp-Qwen4-35B-A3B-Q4_K_M.gguf"
+  }
  },
  "attn_sinks": false,
  "moe": {
@@ -205,7 +209,7 @@
   "img_end": "<|vision_end|>",
   "mrope": true
  },
- "mtp_gguf": "mtp-Qwen4-35B-A3B-Q4_K_M.gguf",
+ "mtp_gguf": "mtp-Qwen4-35B-A3B-Q8_0.gguf",
  "ggml_prep": {
   "blk.0.hc_attn_down.weight": [
    "bf16r",

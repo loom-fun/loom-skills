@@ -22,6 +22,7 @@ the row-split form (_recurrence_rows: 8 lanes per value column, per-lane dot pro
 shuffle sum), GDN_ROW_LANES=0 keeps the original 32-lane form.
 """
 import os
+import re
 
 
 _V_GROUPED = [False, 1]
@@ -43,6 +44,15 @@ def dec_fuse(G):
     if spec or not (_row_lanes(G["DK"], G["DV"]) and chunk11_fuse(G) and skip_long_whole(G) and chunk11_mode(G) == "group"):
         return set()
     return parts
+
+
+def rec_qk(G=None):
+    """decode.gdn.rec_qk (GDN_REC_QK): the short-span recurrences (decode, verify, the fold's recording kernel and their gfx12 twins)
+    compute their q / k inverse norms from the conv output themselves (dec_fuse's "qk" arithmetic: g_gdn_qk_norm's lane sums and
+    reduction, bit-identical), so g_gdn_qk_norm runs only in GEMM epochs (t >= 64), for the chunked long spans. Drafting included;
+    only the plain chain layout (no fused prefill pairs, no skip_long)."""
+    on = os.environ.get("GDN_REC_QK", "").strip().lower() not in ("", "0", "false", "no", "off")
+    return on and (G is None or bool(_row_lanes(G["DK"], G["DV"])))
 
 
 def kh_line():
@@ -578,7 +588,7 @@ kernel.def export("g_gdn_recurrence") @g_gdn_recurrence(%spans: index) {{
         c11 = chunk11_mode(G)
         sk = short_kernel(cfg, G)
         T[-1] = _recurrence_rows(G, NG, LB, *RL, guard_open, guard_close, "short" if (recurrence_pf(G) or c11) and not sk else None,
-                                 norm_eps=eps if "qk" in dec_fuse(G) else None)
+                                 norm_eps=eps if ("qk" in dec_fuse(G) or rec_qk(G)) else None)
         if recurrence_pf(G) and c11 != "group":
             pf = _recurrence_rows(G, NG, LB, *PF, guard_open, guard_close, "long")
             if c11:   # gfx11 chunked prefill (gen_gdn_chunk.py, arch rdna3) in the pf kernel's place; gfx12 keeps its twin
@@ -684,7 +694,8 @@ kernel.def export("g_gdn_norm_gate") @g_gdn_norm_gate(%tokens: index) {{
     fold = spec and fold_enabled(G)
     if fold:   # GDN_FOLD: the verification variants and the fold launches (draft/gen_draft.verify_program)
         main_class = "short" if (recurrence_pf(G) or chunk11_mode(G)) and not short_kernel(cfg, G) else None
-        text += "\n" + FOLD_RANK + "\n" + _conv_bank(text, G, CU) + "\n" + _recurrence_rows(G, NG, LB, *RL, guard_open, guard_close, main_class, record=True)
+        text += "\n" + FOLD_RANK + "\n" + _conv_bank(text, G, CU) + "\n" + _recurrence_rows(G, NG, LB, *RL, guard_open, guard_close, main_class, record=True,
+                                                                                            norm_eps=eps if rec_qk(G) else None)
         text += "\n" + fold_kernels(G, NG, LB)
         if defer_enabled(G):
             text += "\n" + defer_kernels(G, NG)
@@ -698,17 +709,22 @@ kernel.def export("g_gdn_norm_gate") @g_gdn_norm_gate(%tokens: index) {{
         if mode == "pf":
             ck = ck.replace("g_gdn_chunk_rdna4", "g_gdn_recurrence_pf_rdna4")
         else:   # the sequential kernel's gfx12 twin runs the spans shorter than the chunk kernel's minimum
-            twin = _recurrence_rows(G, NG, LB, *RL, guard_open, guard_close, "short")
+            twin = _recurrence_rows(G, NG, LB, *RL, guard_open, guard_close, "short", norm_eps=eps if rec_qk(G) else None)
             twin = twin.replace('kernel.def export("g_gdn_recurrence") @g_gdn_recurrence(', 'kernel.def target(@rdna4) export("g_gdn_recurrence_rdna4") @g_gdn_recurrence_rdna4(', 1)
             assert "g_gdn_recurrence_rdna4" in twin
             if fold:
-                rt = _recurrence_rows(G, NG, LB, *RL, guard_open, guard_close, "short", record=True)
+                rt = _recurrence_rows(G, NG, LB, *RL, guard_open, guard_close, "short", record=True, norm_eps=eps if rec_qk(G) else None)
                 twin += "\n" + rt.replace('kernel.def export("g_gdn_recurrence_rec") @g_gdn_recurrence_rec(', 'kernel.def target(@rdna4) export("g_gdn_recurrence_rec_rdna4") @g_gdn_recurrence_rec_rdna4(', 1)
             ck = twin + "\n" + ck
         text = text + "\n" + ck
     if fused_mode(G) and not fused11_mode(G):   # gfx12 fused prefill (gen_gdn_fused.py): g_gdn_fa_rdna4 + g_gdn_fb_rdna4 replace conv .. norm_gate in GEMM-shape epochs
         from gen_gdn_fused import fused_kernels
         text = text + "\n" + fused_kernels(G, NG, LB, eps, _V_GROUPED[0], _V_GROUPED[1], guard_open, guard_close)
+    if RL and conv_fuse(G):   # decode.gdn.conv_fuse: the conv-in-workgroup-memory twins of the short-span recurrences
+        for _nm, _rec in (("g_gdn_recurrence", False), ("g_gdn_recurrence_rec", True)):
+            _m = re.search(r'(?ms)^kernel\.def export\("%s"\) .*?^  kernel\.return\n\}\n' % _nm, text)
+            if _m:
+                text += "\n" + _conv_fused(_m.group(0), G, _rec, *RL)
     return text
 
 
@@ -2068,3 +2084,163 @@ def ref_g_gdn_recurrence(q, k, v, alpha, beta, ssm_a, dt_bias, eps, S=None):
         S += kt[:, :, None] * u[:, None, :]
         o[t] = np.einsum("hab,ha->hb", S, qt)
     return o, S
+
+
+CV_LMAX = 16   # decode.gdn.conv_fuse: the longest span the fused kernels convolve into workgroup memory (the program launches them for t <= this)
+
+
+def conv_fuse(G=None):
+    """decode.gdn.conv_fuse (GDN_CONV_FUSE, needs decode.gdn.rec_qk): in epochs of at most CV_LMAX tokens the short-span recurrence
+    (and decode.spec.gdn_fold's recording kernel) runs as one workgroup per (value head, span) whose waves first convolve the span's
+    q / k (key head) and v (value head) channels into workgroup memory with g_gdn_conv's arithmetic (and, recording, store
+    g_gdn_conv_bank's raw inputs and keys), then each wave runs the unchanged row-split recurrence reading that memory: g_gdn_conv
+    (g_gdn_conv_bank) is not launched. Same values."""
+    on = os.environ.get("GDN_CONV_FUSE", "").strip().lower() not in ("", "0", "false", "no", "off")
+    return on and rec_qk(G)
+
+
+def _conv_fused(t, G, record, RL, CW):
+    """g_gdn_recurrence[_rec] text `t` (row-split, rec_qk norms) -> g_gdn_recurrence[_rec]_cv (see conv_fuse)."""
+    HK, HV, DK, DV, C, K, SB = G["HK"], G["HV"], G["DK"], G["DV"], G["C"], G["K"], G["state_bytes"]
+    CPW = CW * (32 // RL)
+    TILES = DV // CPW
+    W = 2 * DK + DV   # workgroup-memory row: q (key head), k (key head), v (value head)
+    RPL = DK // RL
+    LM = CV_LMAX
+    name = "g_gdn_recurrence_rec" if record else "g_gdn_recurrence"
+
+    def sub(old, new, n=1):
+        nonlocal t
+        assert t.count(old) == n, (name, old[:80], t.count(old))
+        t = t.replace(old, new)
+    sub(f'kernel.def export("{name}") @{name}(', f'kernel.def export("{name}_cv") @{name}_cv(')
+    sub("kernel.launch.config workgroups(%heads, %tiles, %spans) workgroup_size(%c32, %c1, %c1) : index",
+        f"%cv_lanes = index.constant {32 * TILES} : index\n  kernel.launch.config workgroups(%heads, %c1, %spans) workgroup_size(%cv_lanes, %c1, %c1) : index")
+    sub("%arena: buffer, %x: buffer, %inverse: buffer,", "%arena: buffer, %qkv: buffer, %weight: buffer, %inverse: buffer,")
+    if record:
+        sub("%out: buffer, %bank: buffer) {", "%out: buffer, %bank: buffer, %bankx: buffer, %bankk: buffer) {")
+    sub("%tile_id = kernel.workgroup.id<y> : index", "%tile_id = kernel.subgroup.id : index")
+    sub("%lane_id = kernel.workitem.id<x> : index", "%lane_id = kernel.subgroup.lane.id : index")
+    sub(f"  %x_view = buffer.view %x[%zero] : buffer -> view<[%tokens]x{C}xf32>\n", "")
+    # the loads of the conv output: workgroup memory rows are span steps, columns q | k | v of this head
+    idx = {"%q_row": "%lq_row", "%k_row": "%lk_row", "%v_channel": "%lv_col"}
+    for m in range(DK // 32):
+        for p in ("pf_", "nx_"):
+            idx[f"%{p}qi_c{m}"] = f"%lqi_c{m}"
+            idx[f"%{p}ki_c{m}"] = f"%lki_c{m}"
+    pat = re.compile(r"%x_view\[(%pf_first|%nx_tabs), (%\w+)\] : view<\[%tokens\]x" + str(C) + r"xf32>")
+
+    def rep(m):
+        assert m.group(2) in idx, m.group(0)
+        return f"%lx_view[{'%c0' if m.group(1) == '%pf_first' else '%nx_lrel'}, {idx[m.group(2)]}] : view<{LM}x{W}xf32>"
+    t, nrep = pat.subn(rep, t)
+    assert nrep and "%x_view" not in t, (name, nrep)
+    nxs = "    %nx_step = index.min %nx_step_raw, %last_step : index\n"
+    sub(nxs, nxs + f"    %nx_lrel = index.assume %nx_step [range(%nx_step, 0, {LM - 1})] : index\n")
+    # the prologue: every lane of the workgroup convolves (step, column) pairs; then one barrier
+    taps = []
+    for j in range(K):
+        back = K - 1 - j
+        taps.append(f"""      %cv_w{j} = view.load %cv_w_view[%cv_ch, {j}] : view<{C}x{K}xf32> -> f32
+      %cv_back{j} = index.constant {back} : index
+      %cv_has_rel{j} = index.cmp uge, %cv_rel, %cv_back{j} : index
+      %cv_has_token{j} = index.cmp uge, %cv_token, %cv_back{j} : index
+      %cv_has{j} = scalar.andi %cv_has_rel{j}, %cv_has_token{j} : i1
+      %cv_x{j} = scf.if %cv_has{j} -> (f32) {{
+        %cv_src{j} = index.sub %cv_token, %cv_back{j} : index
+        %cv_bsrc{j} = index.assume %cv_src{j} [lt(%cv_src{j}, %tokens)] : index
+        %cv_v{j} = view.load %cv_qkv_view[%cv_bsrc{j}, %cv_ch] : view<[%tokens]x{C}xf32> -> f32
+        scf.yield %cv_v{j} : f32
+      }} else {{
+        %cv_h{j} = scf.if %fresh -> (f32) {{
+          scf.yield %zero_f : f32
+        }} else {{
+          %cv_hk{j}a = index.constant {K - 1 - back} : index
+          %cv_hk{j}b = index.add %cv_hk{j}a, %cv_rel : index
+          %cv_hk{j} = index.assume %cv_hk{j}b [range(%cv_hk{j}b, 0, {K - 2})] : index
+          %cv_hv{j} = view.load %cv_hist_view[%cv_hk{j}, %cv_ch] : view<{K - 1}x{C}xf32> -> f32
+          scf.yield %cv_hv{j} : f32
+        }}
+        scf.yield %cv_h{j} : f32
+      }}
+      %cv_acc{j} = scalar.fmaf %cv_w{j}, %cv_x{j}, {"%zero_f" if j == 0 else f"%cv_acc{j - 1}"} : f32""")
+    bank_setup = bank_st = ""
+    if record:
+        bank_setup = (_bank_view("bx_view", "bankx", C, False) + _bank_view("bk_view", "bankk", HK * DK, False)
+                      + f"  %cv_bank_cw = index.constant {FOLD_W} : index\n")
+        bank_st = (f"""      %cv_bank_rel = index.cmp ult, %cv_rel, %cv_bank_cw : index
+      %cv_bank_ok = scalar.andi %cv_bank_rel, %rank_ok : i1
+      scf.if %cv_bank_ok {{
+""" + "\n".join("  " + l for l in _bank_row("cv_bank_row", "%rank", "%cv_rel", "%bank_rows").rstrip("\n").split("\n")) + f"""
+        view.store %cv_x{K - 1}, %bx_view[%cv_bank_row, %cv_ch] : f32, view<[%bank_rows]x{C}xf32>
+        scf.if %cv_isk {{
+          %cv_kc_v = index.sub %cv_ch, %cv_kskip : index
+          %cv_kc = index.assume %cv_kc_v [range(%cv_kc_v, 0, {HK * DK - 1})] : index
+          view.store %cv_silu, %bk_view[%cv_bank_row, %cv_kc] : f32, view<[%bank_rows]x{HK * DK}xf32>
+        }}
+      }}
+""")
+    pro = f"""  %lx_bytes = index.constant {LM * W * 4} : offset
+  %lx = buffer.alloca<workgroup> align(16) %lx_bytes : buffer
+  %lx_view = buffer.view %lx[%zero] : buffer -> view<{LM}x{W}xf32>
+  %lq_row = index.assume %row_off [range(%row_off, 0, {DK - RPL})] : index
+  %lk_off = index.constant {DK} : index
+  %lk_row_v = index.add %row_off, %lk_off : index
+  %lk_row = index.assume %lk_row_v [range(%lk_row_v, {DK}, {2 * DK - RPL})] : index
+  %lv_off = index.constant {2 * DK} : index
+  %lv_col_v = index.add %col0, %lv_off : index
+  %lv_col = index.assume %lv_col_v [range(%lv_col_v, {2 * DK}, {W - CW})] : index
+""" + "".join(f"""  %lqi_c{m}k = index.constant {32 * m} : index
+  %lqi_c{m}v = index.add %lane, %lqi_c{m}k : index
+  %lqi_c{m} = index.assume %lqi_c{m}v [range(%lqi_c{m}v, 0, {DK - 1})] : index
+  %lki_c{m}k = index.constant {DK + 32 * m} : index
+  %lki_c{m}v = index.add %lane, %lki_c{m}k : index
+  %lki_c{m} = index.assume %lki_c{m}v [range(%lki_c{m}v, {DK}, {2 * DK - 1})] : index
+""" for m in range(DK // 32)) + bank_setup + f"""  %cv_tid_raw = kernel.workitem.id<x> : index
+  %cv_tid = index.assume %cv_tid_raw [range(%cv_tid_raw, 0, {32 * TILES - 1})] : index
+  %cv_hist_skip = index.constant {SB} : offset
+  %cv_hist_at = index.add %reader, %cv_hist_skip : offset
+  %cv_hist_view = buffer.view %arena[%cv_hist_at] : buffer -> view<{K - 1}x{C}xf32>
+  %cv_qkv_view = buffer.view %qkv[%zero] : buffer -> view<[%tokens]x{C}xf32>
+  %cv_w_view = buffer.view %weight[%zero] : buffer -> view<{C}x{K}xf32>
+  %cv_cw = index.constant {W} : index
+  %cv_cdk = index.constant {DK} : index
+  %cv_c2dk = index.constant {2 * DK} : index
+  %cv_kskip = index.constant {HK * DK} : index
+  %cv_vskip = index.constant {2 * HK * DK} : index
+  %cv_kbase = index.add %kh_base, %cv_kskip : index
+  %cv_vbase = index.add %head_columns, %cv_vskip : index
+  %cv_n = index.mul %length, %cv_cw : index
+  %cv_stride = index.constant {32 * TILES} : index
+  scf.for %cv_e = [%cv_tid to %cv_n step %cv_stride] {{
+      %cv_rel_v = index.div %cv_e, %cv_cw : index
+      %cv_rel = index.assume %cv_rel_v [range(%cv_rel_v, 0, {LM - 1})] : index
+      %cv_col_v = index.rem %cv_e, %cv_cw : index
+      %cv_col = index.assume %cv_col_v [range(%cv_col_v, 0, {W - 1})] : index
+      %cv_tok_v = index.add %first, %cv_rel : index
+      %cv_token = index.assume %cv_tok_v [lt(%cv_tok_v, %tokens)] : index
+      %cv_isq = index.cmp ult, %cv_col, %cv_cdk : index
+      %cv_isv = index.cmp uge, %cv_col, %cv_c2dk : index
+      %cv_qk = scf.select %cv_isq, %kh_base, %cv_kbase : index
+      %cv_qkc_v = index.sub %cv_col, %cv_cdk : index
+      %cv_qkc = scf.select %cv_isq, %cv_col, %cv_qkc_v : index
+      %cv_qkch = index.add %cv_qk, %cv_qkc : index
+      %cv_vc = index.sub %cv_col, %cv_c2dk : index
+      %cv_vch = index.add %cv_vbase, %cv_vc : index
+      %cv_ch_v = scf.select %cv_isv, %cv_vch, %cv_qkch : index
+      %cv_ch = index.assume %cv_ch_v [range(%cv_ch_v, 0, {C - 1})] : index
+      %cv_notq = scalar.xori %cv_isq, %cv_true : i1
+      %cv_notv = scalar.xori %cv_isv, %cv_true : i1
+      %cv_isk = scalar.andi %cv_notq, %cv_notv : i1
+{chr(10).join(taps)}
+      %cv_sig = scalar.logisticf<afn> %cv_acc{K - 1} : f32
+      %cv_silu = scalar.mulf %cv_acc{K - 1}, %cv_sig : f32
+      view.store %cv_silu, %lx_view[%cv_rel, %cv_col] : f32, view<{LM}x{W}xf32>
+{bank_st}  }}
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+"""
+    pro = pro.replace("  %cv_tid_raw", "  %cv_true = scalar.constant true : i1\n  %cv_tid_raw", 1)
+    vline = [l for l in t.split("\n") if l.startswith("  %v_channel = index.assume %v_channel_value")]
+    assert len(vline) == 1, name
+    sub(vline[0] + "\n", vline[0] + "\n" + pro)
+    return t

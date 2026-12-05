@@ -1086,6 +1086,9 @@ print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
         # that set's own resolved choices (llm_config_<set>.json next to llm_config.json: e.g. its context cap and QSA cache layout)
         kset=$D/$p1/pkg/llm_config_$(basename "$(dirname "$klib")").json
         [ -f "$kset" ] && renv=$("$T" -c "import json, sys; print(' '.join(f'{k}={x}' for k, x in ((json.load(open(sys.argv[1])).get('resolved') or {}).get('env') or {}).items() if x is not None))" "$kset" 2>/dev/null)
+        # and the fixture config carries that set's resolved block, so kb_choices.apply_for_tests does not add the default set's
+        # switches the set leaves unset (e.g. a Strix Halo-only context lift or recurrence variant on the R9700 set)
+        [ -f "$kset" ] && { "$T" -c "import json, sys; c = json.load(open(sys.argv[1])); c['resolved'] = json.load(open(sys.argv[2])).get('resolved'); json.dump(c, open(sys.argv[1], 'w'), indent=1)" "$kcfg" "$kset" || exit 1; }
       fi
       ( cd "${KIT[$p1]}" && env $renv $kenv LLM_DRAFT="$("$T" -c "import json, sys; print(json.dumps(json.load(open(sys.argv[1])).get('draft')))" "$D/$p1/pkg/llm_config.json")" \
           "$T" make_kernel_tests.py "$kcfg" "$kt" ) > "$out/ktest_make_$p1.log" 2>&1 || { tail "$out/ktest_make_$p1.log"; res[$s]=ERROR; continue; }
@@ -1158,6 +1161,7 @@ PY
       curl -fsSL --retry 2 "$base/info.json" -o "$out/info_card.json" 2>/dev/null || rm -f "$out/info_card.json"
       fa=(); { grep -q '"vision"' "$card/llm_config.json" || grep -q '"vision"' "$D/$p1/pkg/llm_config.json"; } 2>/dev/null && fa+=(--vision)   # the card's, or the rebuilt package's image input
       "$T" "$here/.github/scripts/r9700_func.py" "$url" "$cardid" "$out/func_$p1.json" ${fa[@]+"${fa[@]}"} $([ -f "$out/info_card.json" ] && echo --info "$out/info_card.json") 2>&1 | tee "$out/func_$p1.log"
+      curl -s --max-time 20 "$url/v1/status" > "$out/status_$p1.json" 2>/dev/null   # per component: phase, and the load error of a failed one
       res[$s]=$(tail -1 "$out/func_$p1.log");;
     vllmdet)   # vllmdet:V : vLLM's run-to-run determinism: the dev golden prompt set recorded twice (salts a, b), token for token; the card's golden2 question
       [ -n "$safetensors" ] || { res[$s]="ERROR: not a safetensors package"; continue; }

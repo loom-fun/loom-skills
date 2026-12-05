@@ -40,6 +40,10 @@ WARM_CTX_SKIP = False
 # only the first length - 1 into the verifier's slots (g_dfl_publish). The context gate still wins (anchors only past ctx_max).
 GATE2_TABLE = 1840
 OCC_DEPTH = 0
+# MTP proposals of a reduced epoch run OCC_DEPTH rounds, not draft_depth: a second set of proposal stages (one per cohort level,
+# stage tags 32 + level) carries llm.width = OCC_DEPTH + 1; its first stage id sits at RED_PROPOSE_FIRST and the epoch picks it
+# when the gate reduced the epoch. The rounds it drops wrote only slots past the reduced span length (never verified): same output.
+RED_PROPOSE_FIRST = 1968
 
 
 def set_gates(cfg):
@@ -195,6 +199,31 @@ global.rodata.def @draft_scope = bytes("{hx("draft")}")
                     "  %draft_source = func.call @source_scope(%draft_scope) : (buffer) -> (i32)\n"
                     + ("  %draft_policy = global.load @draft_policy_name : buffer\n" if draft.get("policy") else "")
                     + head_pol) if "draft" in psrc + wsrc else head_pol if "phead" in psrc else ""
+    red_propose = ""
+    if OCC_DEPTH and kind == "mtp":   # reduced-epoch proposal stages: OCC_DEPTH rounds (RED_PROPOSE_FIRST)
+        red_propose = f"""    %red_width = scalar.constant {OCC_DEPTH + 1} : i64
+    %red_tag0 = scalar.constant 32 : i64
+    %red_first = scf.for %level = [%c0 to %levels step %c1](%first = %c0_i32 : i32) -> (i32) {{
+      %shift = index.cast %level : index to i64
+      %cap = scalar.shli %c1_64, %shift : i64
+      %rtag = scalar.addi %shift, %red_tag0 : i64
+      %pstage = func.call @stage(%propose_root, %rtag) : (buffer, i64) -> (i32)
+      func.call @config_i64(%pstage, %context_key, %context) : (i32, buffer, i64)
+      func.call @config_i64(%pstage, %pool_key, %pool) : (i32, buffer, i64)
+      func.call @config_i64(%pstage, %tokens_key, %cap) : (i32, buffer, i64)
+      func.call @config_i64(%pstage, %spans_key, %cap) : (i32, buffer, i64)
+      func.call @config_i64(%pstage, %width_key, %red_width) : (i32, buffer, i64)
+      func.call @config_i64(%pstage, %epoch_spans_key, %span_capacity) : (i32, buffer, i64)
+      func.call @config_i64(%pstage, %epoch_tokens_key, %maximum) : (i32, buffer, i64)
+{_bind("pstage", psrc, bool(draft.get("policy")), bool(draft.get("head_policy")))}
+      %initial = index.cmp eq, %level, %c0 : index
+      %next_first = scf.select %initial, %pstage, %first : i32
+      scf.yield %next_first : i32
+    }}
+    %red_at = index.constant {RED_PROPOSE_FIRST} : offset
+    %red_view = buffer.view %state[%red_at] : buffer -> view<1xi32>
+    view.store %red_first, %red_view[0] : i32, view<1xi32>
+"""
     text = _sub(text, "  %smaller = scalar.cmpi ult, %maximum, %prefill : i64\n", f"""  // Verify and catch-up stages per shape, declared after every advance stage (the first shape_count
   // stages are the shared target stages), then proposal stages for cohorts of 1, 2, 4, ... spans.
 {draft_source}  scf.if %drafting {{
@@ -234,7 +263,7 @@ global.rodata.def @draft_scope = bytes("{hx("draft")}")
       %next_first = scf.select %initial, %pstage, %first : i32
       scf.yield %next_first : i32
     }}
-    scf.for %i = [%c0 to %count step %c1] {{
+{red_propose}    scf.for %i = [%c0 to %count step %c1] {{
       %tokens = view.load %shape_view[%i, 0] : view<[%count]x2xi64> -> i64
       %spans = view.load %shape_view[%i, 1] : view<[%count]x2xi64> -> i64
       %tag = index.cast %i : index to i64
@@ -524,6 +553,14 @@ def patch_control(text, cfg, draft):
 """
             warm_flag = "warm_on"
     dflash = draft["kind"] in ("dflash", "ngram")   # stage signatures: no MTP carry
+    red_pick, propose_base = "", "propose_first"
+    if OCC_DEPTH and draft["kind"] == "mtp":   # a reduced epoch runs the OCC_DEPTH-round proposal stages (patch_prepare)
+        red_pick = f"""    %red_at = index.constant {RED_PROPOSE_FIRST} : offset
+    %red_view = buffer.view %control_state[%red_at] : buffer -> view<1xi32>
+    %red_first = view.load %red_view[0] : view<1xi32> -> i32
+    %propose_base = scf.select %red_on, %red_first, %propose_first : i32
+"""
+        propose_base = "propose_base"
     mrope = bool((cfg.get("vision") or {}).get("mrope"))
     source_step = 1 if mrope else 2   # text-only ports advance the opaque source position by 2 per input
     # sampling records move behind the larger control header
@@ -763,7 +800,7 @@ func.def public @epoch(%control_state: buffer, %shape: i32, %proposes: i32, %ver
     %level = scalar.subi %bits, %leading : i32
     %last = scalar.subi %levels, %c1 : i32
     %chosen = scalar.minui %level, %last : i32
-    %pstage = scalar.addi %propose_first, %chosen : i32
+{red_pick}    %pstage = scalar.addi %{propose_base}, %chosen : i32
 {"    %proposal = func.call @execute_4(%pstage, %metadata, %tokens, %draft_origins, %draft_cache) : (i32, hal.buffer, hal.buffer, hal.buffer, hal.buffer) -> (i64)" if dflash else ("    %proposal = func.call @execute_5(%pstage, %metadata, %tokens, %origins, %state, %carry) : (i32, hal.buffer, hal.buffer, hal.buffer, hal.buffer, hal.buffer) -> (i64)" if draft["kind"] == "assist" else "    %proposal = func.call @execute_5(%pstage, %metadata, %tokens, %draft_origins, %draft_cache, %carry) : (i32, hal.buffer, hal.buffer, hal.buffer, hal.buffer, hal.buffer) -> (i64)")}
   }}
   %target = scf.if %verify -> (i64) {{

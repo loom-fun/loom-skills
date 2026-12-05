@@ -18,7 +18,7 @@ one: one lane per 32-value block, llama.cpp's quantize_row_q8_0 / quantize_row_q
 #   restricted to rows [0, N) plus every row of the added tokens (ids >= the tokenizer's base vocabulary): a reduced draft
 #   vocabulary (FR-Spec / EAGLE-3 style). The converter dequantizes Q6_K (llama.cpp's dequantize_row_q6_K) and re-encodes
 #   Q4_0; the output block g reads input block g (g < split) or g + skip (the tail), so one pass copies both segments.
-SRC = {"bf16": 64, "f16": 64, "q8_0": 34, "bf16e": 2, "f32e": 4}     # bytes per 32 values of a source the converter reads (bf16e, f32e: per element)
+SRC = {"bf16": 64, "f16": 64, "q8_0": 34, "q8_0c": 34, "bf16e": 2, "f32e": 4}   # bytes per 32 values of a source the converter reads (bf16e, f32e: per element; q8_0c: Q8_0 blocks copied as they are)
 DST = {"q8_0": 34, "q4_0": 18, "q5_0": 22, "q6_k": 210, "f32_copy": 4, "f32_add1": 4, "f32_negexp": 4,   # ... of a prepared format (f32_*: per element)
        "f32_32": 128, "bf16_copy": 2}   # f32_32: a 32-value block as F32 (bf16r rows -> f32); bf16_copy: per element (f32e -> bf16)
 SRC_SUPER = {"q6_k": 210, "bf16r": 512, "f16r": 512}   # bytes per 256 values of a source with a row subset (see subset_entry); bf16r / f16r: a BF16 / F16 head (32-value units)
@@ -105,6 +105,18 @@ def _decode(src, g="%g", origin="%in_origin"):
     %sqf = vector.sitofp %sq : vector<32xi8> to vector<32xf32>
     %sdv = vector.splat %sd : vector<32xf32>
     %v = vector.mulf %sqf, %sdv : vector<32xf32>
+"""
+
+
+def _copy_q8_0():
+    """q8_0c -> q8_0: the 34-byte block as it is (no re-rounding)."""
+    return """    %ib = index.constant 34 : offset
+    %io = index.scale %g, %ib : index, offset -> offset
+    %ia = index.add %in_origin, %io : offset
+    %cb_in = buffer.view %input[%ia] : buffer -> view<34xi8>
+    %cb = vector.load %cb_in[0] : view<34xi8> -> vector<34xi8>
+    %cb_out = buffer.view %output[%io] : buffer -> view<34xi8>
+    vector.store %cb, %cb_out[0] : vector<34xi8>, view<34xi8>
 """
 
 
@@ -426,7 +438,7 @@ kernel.def export("g_prep_{n}") @g_prep_{n}(%blocks: index) {{
   %g = index.add %base, %lane : index
   %live = index.cmp ult, %g, %blocks : index
   scf.if %live {{
-{_element_decode_encode(dst) if src == "bf16e" else _element_f32e(dst) if src == "f32e" else _decode(src) + _encode(dst)}  }}
+{_element_decode_encode(dst) if src == "bf16e" else _element_f32e(dst) if src == "f32e" else _copy_q8_0() if src == "q8_0c" else _decode(src) + _encode(dst)}  }}
   kernel.return
 }}
 
@@ -448,7 +460,18 @@ def _rows_entry(dst, key, row0, rows, width):
     return ("bf16r", dst, n // 32, (n * 2, n // 32, 0, 0, 0, row0 * width * 2, key))
 
 
-def hc_prep_entries(geo, fmt="q8_0"):
+def _rows_entry_src(sfmt, dst, key, row0, rows, width):
+    """_rows_entry for a source tensor of format sfmt: BF16 (bf16r), or Q8_0 (an MTP sidecar that stores the mixers as Q8_0): its
+    rows are staged from byte row0 * width / 32 * 34; to a q8_0 copy they are copied byte for byte (q8_0c), to F32 dequantized."""
+    if sfmt == "bf16":
+        return _rows_entry(dst, key, row0, rows, width)
+    assert sfmt == "q8_0" and width % 32 == 0, f"{key}: {sfmt} rows (bf16 or q8_0)"
+    assert dst in ("q8_0", "f32_32"), f"{key}: q8_0 rows -> {dst}"
+    n = rows * width
+    return ("q8_0c" if dst == "q8_0" else "q8_0", dst, n // 32, (n // 32 * 34, n // 32, 0, 0, 0, row0 * width // 32 * 34, key))
+
+
+def hc_prep_entries(geo, fmt="q8_0", src_fmt=None):
     """Load-time conversions of a hyper-connection hybrid (GGUF arch qwen4exp: Qwen4-35B-A3B, Qwen3.8-Flash-Next), the entries
     gen_llm writes to llm_config.json `ggml_prep` (dict order = that block's order) and the policy (weights.loom) takes:
       blk.L.hc_{attn,ffn}_down   <- rows [0, rank) of blk.L.hc_{attn,ffn}_down_inject (BF16 [rank + hc rows, hc * hidden]) as Q4_0
@@ -458,10 +481,13 @@ def hc_prep_entries(geo, fmt="q8_0"):
     fmt: the mixer matrices' format (choice hc.weights: q8_0 or q4_0; the descriptions say Q4_0).
     for L in range(layers + mtp_layers) (the MTP block's own hc), the recurrent layers for ssm_*; then hc_out_{down,up} <-
     output_hc_{down,up} and, per MTP layer L, blk.L.nextn.hc_out_{down,up} <- blk.L.nextn.hc_head_{down,up} (rank rows, Q4_0).
-    geo keys: hidden, hc, rank, layers, recurrent_layers, v_heads, mtp_layers (default 0)."""
+    geo keys: hidden, hc, rank, layers, recurrent_layers, v_heads, mtp_layers (default 0). src_fmt(name): a source tensor's format
+    (default bf16 for all); Q8_0 sources (an MTP sidecar quantized to Q8_0) take _rows_entry_src."""
     H, HC, R = geo["hidden"], geo["hc"], geo["rank"]
     W = HC * H
     E = {}
+    sf = src_fmt or (lambda name: "bf16")
+    _rows_entry = lambda dst, key, row0, rows, width: _rows_entry_src(sf(key), dst, key, row0, rows, width)
     for L in range(geo["layers"] + geo.get("mtp_layers", 0)):
         for part in ("attn", "ffn"):
             src = f"blk.{L}.hc_{part}_down_inject.weight"

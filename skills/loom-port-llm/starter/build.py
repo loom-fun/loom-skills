@@ -1175,6 +1175,15 @@ if OWN_R9700:
         sys.exit("the R9700 program set needs exec.context_capacity and exec.prefill_capacity for radeon-r9700 (a model node, skills/loom-kb/model/<slug>)")
     _sub = os.path.join(gen, "r9700")
     _rcfg = dict(cfg, ple_ngram=dict(cfg["ple_ngram"], stream=True))
+    _dm = ((cfg.get("mtp") or {}).get("gguf_device") or {}).get("radeon-r9700")   # the R9700 set's own MTP sidecar (cfg mtp.gguf_device)
+    if _dm:
+        _dm = _dm if os.path.isabs(_dm) else os.path.join(os.path.dirname(cfg["mtp"]["gguf"]), _dm)   # beside the main sidecar, path form kept
+        assert os.path.exists(_dm), f"mtp.gguf_device radeon-r9700: no {_dm}"
+        _rcfg["mtp"] = dict(cfg["mtp"], gguf=_dm)
+        import gguf as _gguf   # the head's own tensors (their formats) come from that sidecar; the target's stay
+        _rcfg["tensors"] = dict(cfg["tensors"], **{_t.name: {"type": _t.tensor_type.name.lower(), "shape": [int(x) for x in _t.shape]}
+                                                    for _t in _gguf.GGUFReader(_dm).tensors if _t.name.startswith("blk.")
+                                                    and int(_t.name.split(".")[1]) in set(cfg["mtp"]["layers"])})
     if os.environ.get("VISION_R9700_SET", "0").lower() in ("", "0", "false", "no", "off"):   # choice vision.r9700_set: text-only R9700 set
         _rcfg.pop("vision", None)
     _rcfg_path = os.path.join(gen, "config_r9700.json")
@@ -1207,8 +1216,19 @@ if OWN_R9700:
     _pt = open(_pp, encoding="utf-8").read()
     _old = '// "weights.loom"\nglobal.rodata.def @policy = bytes("' + "weights.loom".encode().hex() + '")'
     assert _pt.count(_old) == 1, "prepare.loom: weight policy name"
-    open(_pp, "w", encoding="utf-8", newline="\n").write(_pt.replace(_old, '// "weights_r9700.loom"\nglobal.rodata.def @policy = bytes("'
-                                                                      + "weights_r9700.loom".encode().hex() + '")'))
+    _pt = _pt.replace(_old, '// "weights_r9700.loom"\nglobal.rodata.def @policy = bytes("' + "weights_r9700.loom".encode().hex() + '")')
+    for _f, _to in _names.items():   # the set's other renamed policy files (a head_weights.loom that differs: a per-device MTP head)
+        if _f.endswith(".loom") and _f != "weights.loom" and _to != _f:
+            _pat = re.compile(r'// "' + re.escape(_f) + r'"\nglobal\.rodata\.def (@\w+) = bytes\("' + _f.encode().hex() + r'"\)')
+            assert len(_pat.findall(_pt)) == 1, f"prepare.loom: policy name {_f}"
+            _pt = _pat.sub(lambda m: f'// "{_to}"\nglobal.rodata.def {m.group(1)} = bytes("{_to.encode().hex()}")', _pt)
+    open(_pp, "w", encoding="utf-8", newline="\n").write(_pt)
+    for _f in sorted(os.listdir(_rprog)):   # the set's other programs that name a policy (vision_prepare.loom: weights.loom)
+        if _f != "prepare.loom" and _f.endswith(".loom"):
+            _vp = os.path.join(_rprog, _f)
+            _vt, _n = dual_target.rename_policies(open(_vp, encoding="utf-8").read(), _names)
+            if _n:
+                open(_vp, "w", encoding="utf-8", newline="\n").write(_vt)
     _sm = json.load(open(os.path.join(_sub, "model.json")))
     _fix = lambda p: ("program/r9700/" + p[len("program/"):]) if p.startswith("program/") else _names.get(p, p)
     _src = _sm["programs"]["source"]
@@ -1224,7 +1244,12 @@ if OWN_R9700:
     if _ex.get("cache_target_bytes") is not None:   # exec.cache_target_bytes of the R9700 preset (0: no automatic prefix/session caches)
         card["presets"][_name]["execution"] = dict(card["presets"][_name]["execution"], cache_target_bytes=_ex["cache_target_bytes"])
     json.dump(card, open(os.path.join(pkg, "model.json"), "w"), indent=1)
+    for _f in sorted(os.listdir(os.path.join(_sub, "parameter"))):   # the set's own parameter files (a per-device MTP sidecar)
+        if not os.path.lexists(os.path.join(pkg, "parameter", _f)):
+            shutil.move(os.path.join(_sub, "parameter", _f), os.path.join(pkg, "parameter", _f))
     shutil.rmtree(_sub)
+    _bad = dual_target.unresolved_policies(pkg, card)
+    assert not _bad, f"policy files a program names outside its program set's data: {_bad}"
 print("package:", os.path.join(pkg, "model.json"), f"(model id {model_id!r})")
 print("speculative decoding:", f"{DRAFT['kind']} drafter, depth {DRAFT['depth']}" if DRAFT else "off")
 print(f"context {a.context} tokens (native {native}), KV pool {a.pool} positions = {kv / 2**30:.1f} GiB, weights {weights_bytes / 2**30:.1f} GiB"
