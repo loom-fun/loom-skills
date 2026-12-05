@@ -49,18 +49,20 @@ def main():
     ap.add_argument("--worker", help=argparse.SUPPRESS)
     a = ap.parse_args()
     if a.worker:
-        sys.path.insert(0, str(TESTS))
+        sys.path[:0] = [os.getcwd(), str(TESTS)]   # what `python -m unittest discover -s tests` has from the repo root
         return worker(a.worker)
     n = max(1, a.j)
     sys.path.insert(0, str(TESTS))
-    found = list(ids(unittest.defaultTestLoader.discover(str(TESTS))))
+    every = list(ids(unittest.defaultTestLoader.discover(str(TESTS))))
+    skipped_modules = [i for i in every if i.startswith("unittest.loader.ModuleSkipped")]   # a module that skips itself at import: nothing to run
+    found = [i for i in every if i not in skipped_modules]
     bad = [i for i in found if i.startswith("unittest.loader._FailedTest")]
     shards = [[0.0, []] for _ in range(n)]
     for i in sorted(found, key=lambda i: -SLOW.get(i, FAST)):
         s = min(shards, key=lambda s: s[0])
         s[0] += SLOW.get(i, FAST)
         s[1].append(i)
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, [str(TESTS), os.environ.get("PYTHONPATH")])))
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONPATH=os.pathsep.join(filter(None, [str(TESTS), os.environ.get("PYTHONPATH")])))
 
     def run(shard):
         if not shard[1]:
@@ -68,9 +70,10 @@ def main():
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / "ids.txt"
             f.write_text("\n".join(shard[1]))
-            p = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--worker", str(f)], env=env, capture_output=True, text=True, errors="replace")
+            p = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--worker", str(f)], env=env, capture_output=True, encoding="utf-8", errors="replace")
         return p.returncode, p.stdout + p.stderr
 
+    sys.stdout.reconfigure(errors="replace")
     ran, rc = 0, 1 if bad else 0
     with ThreadPoolExecutor(n) as ex:
         for code, out in ex.map(run, shards):
@@ -78,7 +81,7 @@ def main():
             rc |= code
             m = re.findall(r"^Ran (\d+) tests?", out, re.M)
             ran += sum(map(int, m))
-    print(f"\nsharded: {ran} of {len(found)} discovered tests ran in {n} processes; {'FAILED' if rc else 'OK'}")
+    print(f"\nsharded: {ran} of {len(found)} discovered tests ran in {n} processes ({len(skipped_modules)} modules skip themselves); {'FAILED' if rc else 'OK'}")
     if ran != len(found):
         print("the shards did not run exactly the discovered tests")
         rc = 1
