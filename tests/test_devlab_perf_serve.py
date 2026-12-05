@@ -100,5 +100,48 @@ class ServeAlone(unittest.TestCase):
         self.assertTrue(got.endswith("-- --pool_backing=elastic"), got)
 
 
+@unittest.skipIf(os.name == "nt", "devlab_perf.sh runs on the Linux DevLab runners only")
+class LoadFailures(unittest.TestCase):
+    """serve_alone does not serve a variant again after it failed to load twice in a row in the job; a load that succeeds resets
+    the count. The real function text with stub engines: wait_model.py answers from a list (0 = loaded, 1 = never loaded)."""
+
+    def run_loads(self, outcomes, calls):
+        with tempfile.TemporaryDirectory() as w:
+            os.makedirs(f"{w}/D/v/pkg"); os.makedirs(f"{w}/state"); os.makedirs(f"{w}/sdk"); os.makedirs(f"{w}/B")
+            json.dump({"presets": {"chat": {}}}, open(f"{w}/D/v/pkg/model.json", "w"))
+            json.dump({"sdk": {"hrx_loom": "0.3.0"}}, open(f"{w}/D/v/pkg/llm_config.json", "w"))
+            json.dump({"hrx_loom": "0.3.0"}, open(f"{w}/sdk/loom-install.json", "w"))
+            json.dump({"jobs": [{"name": "j", "variants": [{"name": "v"}]}]}, open(f"{w}/exp.json", "w"))
+            json.dump(outcomes, open(f"{w}/outcomes.json", "w"))
+            open(f"{w}/B/wait_model.py", "w").write(
+                "import json, os, sys\nd = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))\n"
+                "n = int(open(d + '/n').read()) if os.path.exists(d + '/n') else 0\nopen(d + '/n', 'w').write(str(n + 1))\n"
+                "sys.exit(json.load(open(d + '/outcomes.json'))[n])\n")
+            open(f"{w}/B/wait_vram.sh", "w").write("#!/bin/bash\n"); os.chmod(f"{w}/B/wait_vram.sh", 0o755)
+            script = f'''
+set -o pipefail   # as devlab_perf.sh
+T=python3; here={ROOT}; D={w}/D; out={w}; LOOM_SERVE_STATE={w}/state; B={w}/B; LLAMA_PORT=1; PORT=1; url=http://127.0.0.1:1
+RDEV=""; RSUF=-; RUNNER=x; mem=17000000000
+mkdir -p {w}/SV; printf '#!/bin/bash\\n' > {w}/SV/serve.sh; printf '#!/bin/bash\\n' > {w}/SV/stop.sh; chmod +x {w}/SV/*.sh; SV={w}/SV
+exp={w}/exp.json; job=j
+{_line("qv()")}
+sdk_root() {{ SDKR={w}/sdk; }}
+step() {{ :; }}; check_registration() {{ :; }}; curl() {{ :; }}
+gufo_down() {{ :; }}; mem_guard() {{ :; }}; vllm_down() {{ :; }}
+{_fn("pkg_preset")}
+declare -A loadfail=()
+{_fn("serve_alone")}
+for i in $(seq {calls}); do serve_alone v >/dev/null 2>&1 && echo -n S || echo -n F; done
+echo " $(cat {w}/n)"
+'''
+            return subprocess.run(["bash", "-c", script], capture_output=True, text=True).stdout.strip()
+
+    def test_two_failed_loads_stop_the_retries(self):
+        self.assertEqual(self.run_loads([1, 1, 0, 0], 4), "FFFF 2")   # the third and fourth serve never start
+
+    def test_a_load_resets_the_count(self):
+        self.assertEqual(self.run_loads([1, 0, 1, 0, 0], 5), "FSFSS 5")
+
+
 if __name__ == "__main__":
     unittest.main()

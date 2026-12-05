@@ -69,6 +69,10 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(job["steps"][:4], ["perf:fun:1", "perf:staging:1", "perf:staging:1", "perf:fun:1"])
         self.assertIn("gates:fun:full", job["steps"])
         self.assertIn("gates:staging:full", job["steps"])
+        # the baseline's checks run only when the candidate's same check failed, and after it
+        for base, cand in job["base_if_fail"].items():
+            if base in job["steps"]:
+                self.assertLess(job["steps"].index(cand), job["steps"].index(base))
         self.assertIn("compare", request["historical_passing_gates"])
         self.assertEqual(request["metric_sessions"], 6)
         self.assertEqual(request["streams4_sessions"], 4)
@@ -192,6 +196,32 @@ class QualificationTests(unittest.TestCase):
                 with patch.object(uplift, "read_metrics", side_effect=[({}, {}), ({}, {})]):
                     _, gates, _ = uplift.compare(request, out)
             self.assertEqual(gates["kernel_tests"]["status"], status, (catalog, ktest))
+
+    def test_baseline_checks_not_rerun_when_the_candidate_passes(self):
+        # devlab_perf.sh base_if_fail: the baseline's gates and kernel tests were skipped because the candidate's passed; the
+        # published spec acceptance stands in for the baseline's. A candidate failure with no baseline run stays missing evidence.
+        skip = "SKIP (baseline not needed: {} passed)"
+        for cand_golden, status in (("pass", "pass"), ("fail", "regression")):
+            request = {"expected_gates": ["golden", "spec", "kernel_tests"], "historical_passing_gates": ["golden"],
+                       "expected_metrics": [], "expected_acceptance": [], "metric_sessions": 1, "streams4_sessions": 1,
+                       "expected_spec_acceptance": True, "baseline_spec_acceptance": 0.7}
+            with tempfile.TemporaryDirectory() as folder:
+                out = Path(folder)
+                uplift.write(out / "summary.json", {"job": uplift.JOB, "runner": "devlab-test", "results": {
+                    "ktest:staging": "PASS (10/10 passed; 0 skipped)", "ktest:fun": skip.format("ktest:staging"),
+                    "gates:staging:full": "GATES PASS", "gates:fun:full": skip.format("gates:staging:full")}})
+                uplift.write(out / "gates_staging/gates.json", {"level": "full", "gates": {
+                    "golden": {"pass": cand_golden == "pass"}, "spec": {"pass": True}}})
+                (out / "gates_staging/gates_spec.log").write_text("acceptance 0.71\n", encoding="utf-8")
+                with patch.object(uplift, "read_metrics", side_effect=[({}, {}), ({}, {})]), \
+                        patch.object(uplift, "gate_acceptance", side_effect=[None, 0.71]):
+                    _, gates, metrics = uplift.compare(request, out)
+            self.assertEqual(gates["golden"]["status"], status)
+            self.assertEqual(gates["spec"]["status"], "pass")
+            self.assertEqual(gates["kernel_tests"]["status"], "pass")
+            self.assertEqual(metrics["spec_acceptance"]["old"], 0.7)
+            self.assertEqual(metrics["spec_acceptance"]["status"], "pass")
+            self.assertEqual(metrics["spec_acceptance"]["baseline"], "published")
 
     def test_asset_origin_tokenizer_must_match_the_lock(self):
         # a catalog card (Qwen3.8-Flash-Next) locks its tokenizer as "@checkpoint/tokenizer.json", not a package-local file

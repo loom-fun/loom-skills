@@ -101,11 +101,13 @@ class LlamaSessions(unittest.TestCase):
             # Equal-sized sessions where pooling would give 4, but the required
             # median of session medians is median(2, 5, 100) = 5.
             (root/'rates.json').write_text(json.dumps([1,2,3,4,5,6,.5,100,101]))
-            (root/'c4_steady.py').write_text("""import json
+            (root/'c4_steady.py').write_text("""import json, sys
 from pathlib import Path
+runs=int(sys.argv[sys.argv.index('--runs')+1]) if '--runs' in sys.argv else 1
 p=Path('calls'); i=int(p.read_text()) if p.exists() else 0
-p.write_text(str(i+1))
-print(json.dumps({'agg_tps':json.load(open('rates.json'))[i], 'window_s':1}))
+p.write_text(str(i+runs))
+for k in range(runs):
+    print(json.dumps({'agg_tps':json.load(open('rates.json'))[i+k], 'window_s':1}))
 """)
             env = dict(os.environ, T=sys.executable, B=tmp, out=tmp,
                        lurl='http://unused', TH='off', bkt='-vulkan.perslot.nodraft',
