@@ -1,0 +1,166 @@
+// Small kernels for tests/test_kdebug.py (loom_interp, view_lint). Each compiles with loom-compile for gfx1151.
+kernel.def export("k_scale") @k_scale(%n: index) {
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  %c63 = index.constant 63 : index
+  %a = index.add %n, %c63 : index
+  %g = index.div %a, %c64 : index
+  kernel.launch.config workgroups(%g, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch(%n_arg: index, %x: buffer, %y: buffer) {
+  %zero = index.constant 0 : offset
+  %c64 = index.constant 64 : index
+  %two = scalar.constant 2.0 : f32
+  %n = index.assume %n_arg [range(%n_arg, 1, 4096)] : index
+  %wg = kernel.workgroup.id<x> : index
+  %l = kernel.workitem.id<x> : index
+  %b = index.mul %wg, %c64 : index
+  %i = index.add %b, %l : index
+  %in = index.cmp ult, %i, %n : index
+  scf.if %in {
+    %ib = index.assume %i [lt(%i, %n)] : index
+    %xv = buffer.view %x[%zero] : buffer -> view<[%n]xf32>
+    %yv = buffer.view %y[%zero] : buffer -> view<[%n]xf32>
+    %v = view.load %xv[%ib] : view<[%n]xf32> -> f32
+    %r = scalar.mulf %v, %two : f32
+    view.store %r, %yv[%ib] : f32, view<[%n]xf32>
+  }
+  kernel.return
+}
+
+kernel.def export("k_sum_lds") @k_sum_lds(%n: index) {
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch(%n_arg: index, %x: buffer, %y: buffer) {
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %l_id = kernel.workitem.id<x> : index
+  %l = index.assume %l_id [range(%l_id, 0, 63)] : index
+  %xv = buffer.view %x[%zero] : buffer -> view<64xf32>
+  %v = view.load %xv[%l] : view<64xf32> -> f32
+  %lds_b = index.constant 256 : offset
+  %lds = buffer.alloca<workgroup> align(16) %lds_b : buffer
+  %lv = buffer.view %lds[%zero] : buffer -> view<64xf32>
+  view.store %v, %lv[%l] : f32, view<64xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %first = index.cmp eq, %l, %c0 : index
+  scf.if %first {
+    %c64 = index.constant 64 : index
+    %zf = scalar.constant 0.0 : f32
+    %s = scf.for %k = [%c0 to %c64 step %c1](%acc = %zf : f32) -> (f32) {
+      %kb = index.assume %k [range(%k, 0, 63)] : index
+      %e = view.load %lv[%kb] : view<64xf32> -> f32
+      %a2 = scalar.addf %acc, %e : f32
+      scf.yield %a2 : f32
+    }
+    %yv = buffer.view %y[%zero] : buffer -> view<1xf32>
+    view.store %s, %yv[0] : f32, view<1xf32>
+  }
+  kernel.return
+}
+
+kernel.def export("k_grid2") @k_grid2(%n: index) {
+  %c1 = index.constant 1 : index
+  %c4 = index.constant 4 : index
+  %c32 = index.constant 32 : index
+  kernel.launch.config workgroups(%c4, %c1, %c1) workgroup_size(%c32, %c1, %c1) : index
+} launch(%n_arg: index, %x: buffer, %part: buffer, %y: buffer, %sync: buffer) {
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c3 = index.constant 3 : index
+  %c32 = index.constant 32 : index
+  %zi = scalar.constant 0 : i32
+  %wg_id = kernel.workgroup.id<x> : index
+  %wg = index.min %wg_id, %c3 : index
+  %l_id = kernel.workitem.id<x> : index
+  %l = index.assume %l_id [range(%l_id, 0, 31)] : index
+  %b = index.mul %wg, %c32 : index
+  %i0 = index.add %b, %l : index
+  %i = index.assume %i0 [range(%i0, 0, 127)] : index
+  %xv = buffer.view %x[%zero] : buffer -> view<128xf32>
+  %v = view.load %xv[%i] : view<128xf32> -> f32
+  %s = kernel.subgroup.reduce<addf> %v : f32
+  %pv = buffer.view %part[%zero] : buffer -> view<4xf32>
+  %l0 = index.cmp eq, %l, %c0 : index
+  scf.if %l0 {
+    view.store %s, %pv[%wg] : f32, view<4xf32>
+  }
+  buffer.fence scope(device) ordering(release)
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %tgt = scf.if %l0 -> (i32) {
+    %sv = buffer.view %sync[%zero] : buffer -> view<1xi32>
+    %one = scalar.constant 1 : i32
+    %old = view.atomic.rmw<addi> %one, %sv[0] {ordering = acq_rel, scope = device} : i32, view<1xi32> -> i32
+    %nwg = scalar.constant NWG : i32
+    %q = scalar.divsi %old, %nwg : i32
+    %q1 = scalar.addi %q, %one : i32
+    %t = scalar.muli %q1, %nwg : i32
+    scf.yield %t : i32
+  } else {
+    scf.yield %zi : i32
+  }
+  scf.if %l0 {
+    %sw = buffer.view %sync[%zero] : buffer -> view<1xi32>
+    %fin = scf.while(%cur = %zi : i32) -> (i32) {
+      %gv = view.atomic.load %sw[0] {ordering = acquire, scope = device} : view<1xi32> -> i32
+      %df = scalar.subi %gv, %tgt : i32
+      %wait = scalar.cmpi slt, %df, %zi : i32
+      scf.condition %wait, %gv : i1, i32
+    } do(%gb: i32) {
+      scf.yield %gb : i32
+    }
+  }
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  buffer.fence scope(device) ordering(acquire)
+  %is0 = index.cmp eq, %i, %c0 : index
+  scf.if %is0 {
+    %p0 = view.load %pv[0] : view<4xf32> -> f32
+    %p1 = view.load %pv[1] : view<4xf32> -> f32
+    %p2 = view.load %pv[2] : view<4xf32> -> f32
+    %p3 = view.load %pv[3] : view<4xf32> -> f32
+    %a = scalar.addf %p0, %p1 : f32
+    %bb = scalar.addf %a, %p2 : f32
+    %t2 = scalar.addf %bb, %p3 : f32
+    %yv = buffer.view %y[%zero] : buffer -> view<1xf32>
+    view.store %t2, %yv[0] : f32, view<1xf32>
+  }
+  kernel.return
+}
+kernel.def export("k_misc") @k_misc(%n: index) {
+  %c1 = index.constant 1 : index
+  %c32 = index.constant 32 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c32, %c1, %c1) : index
+} launch(%n_arg: index, %x: buffer, %y: buffer) {
+  %zero = index.constant 0 : offset
+  %l_id = kernel.workitem.id<x> : index
+  %l = index.assume %l_id [range(%l_id, 0, 31)] : index
+  %xv = buffer.view %x[%zero] : buffer -> view<32xf32>
+  %yv = buffer.view %y[%zero] : buffer -> view<4x32xf32>
+  %v = view.load %xv[%l] : view<32xf32> -> f32
+  %one = scalar.constant 1 : i32
+  %w32 = scalar.constant 32 : i32
+  %sh, %ok = kernel.subgroup.shuffle<xor> %v, %one, %w32 : f32, i32, i32
+  view.store %sh, %yv[0, %l] : f32, view<4x32xf32>
+  %r = scalar.roundf %v : f32
+  view.store %r, %yv[1, %l] : f32, view<4x32xf32>
+  %li = index.cast %l : index to i32
+  %c16 = scalar.constant 16 : i32
+  %d = scalar.subi %li, %c16 : i32
+  %c4 = scalar.constant 4 : i32
+  %u = scalar.cmpi ult, %d, %c4 : i32
+  %fu = scalar.uitofp %u : i1 to f32
+  view.store %fu, %yv[2, %l] : f32, view<4x32xf32>
+  %z = scalar.constant 0 : i32
+  %k = scf.while(%kk = %z : i32) -> (i32) {
+    %more = scalar.cmpi slt, %kk, %li : i32
+    scf.condition %more, %kk : i1, i32
+  } do(%kb: i32) {
+    %k1 = scalar.addi %kb, %one : i32
+    scf.yield %k1 : i32
+  }
+  %fk = scalar.sitofp %k : i32 to f32
+  view.store %fk, %yv[3, %l] : f32, view<4x32xf32>
+  kernel.return
+}

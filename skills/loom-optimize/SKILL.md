@@ -68,7 +68,7 @@ are in the other KB nodes at the most specific level; write what you learn back 
 7. **Gates** on every build you intend to keep, numerics-moving variants as soon as they win (decision rules, section 5): `LEVEL=dev
    gates.sh` locally for a build that stays a loop check, the `final` preset on DevLab for a build headed to a card (its gate
    evidence comes from DevLab); never both on one GPU type (section 7). Against the cached references ("Step 5"). A failure is
-   debugged, not parked.
+   debugged, not parked (method and tools, cheapest rung first: topic `kernel-debug`).
 8. **Record every technique, wins and losses**: `perf.py` with a label (`--reverted` for a discarded build), `bench/decisions.jsonl`
    ("Step 6"); in a campaign, one row per technique in its technique log; facts to the KB node they were measured at (topic
    `kb-authoring`).

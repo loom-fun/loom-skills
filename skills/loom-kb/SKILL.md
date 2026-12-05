@@ -36,7 +36,7 @@ order, and nothing else from the knowledge base (an unknown arch, device or topi
 | `<node>/<topic>.md` | that node's facts for one task; printed only when the topic is requested |
 | `topic/<topic>.md` | the task's knowledge that applies to every model |
 
-Use `image-porting` for image pipelines. Other topics include `porting`, `kernels-ir` (write kernels), `ir-debug`, `program-abi`, `cfg-review`, `starter` to port, `prefill`, `decode`,
+Use `image-porting` for image pipelines. Other topics include `porting`, `kernels-ir` (write kernels), `ir-debug`, `kernel-debug` (root-cause a wrong or numerics-moving kernel), `program-abi`, `cfg-review`, `starter` to port, `prefill`, `decode`,
 `optimize-loop`, `long-context`, `concurrency`, `speculative`, `spec-tuning`, `roofline` to optimize; `sdk` (hrx-loom limits per SDK version, for kernel work); `benchmark`, `org`, `kb-authoring`.
 Name only the ones the work needs: the router prints a node's task file for each topic you name and nothing else.
 
