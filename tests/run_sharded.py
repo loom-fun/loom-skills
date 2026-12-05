@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -66,33 +67,28 @@ def main():
         s[1].append(i)
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONPATH=os.pathsep.join(filter(None, [str(TESTS), os.environ.get("PYTHONPATH")])))
 
-    def run(shard):
+    lock = threading.Lock()
+
+    def run(k, shard):
+        """Run one shard, echoing its lines as they come (prefixed by shard) so a hung or killed worker shows its last test."""
         if not shard[1]:
             return 0, ""
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / "ids.txt"
             f.write_text("\n".join(shard[1]))
-            p = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--worker", str(f)], env=env, capture_output=True, encoding="utf-8", errors="replace", start_new_session=os.name == "posix")   # a test that signals its process group hits its own worker only
-        return p.returncode, p.stdout + p.stderr
+            p = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--worker", str(f)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 encoding="utf-8", errors="replace", start_new_session=os.name == "posix")   # a test that signals its process group hits its own worker only
+            out = []
+            for line in p.stdout:
+                out.append(line)
+                with lock:
+                    print(f"[{k}] {line}", end="", flush=True)
+            return p.wait(), "".join(out)
 
     sys.stdout.reconfigure(errors="replace")
-    if os.name == "posix":   # DEBUG: who signals the parent
-        import signal, threading
-        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
-        def watch():
-            info = signal.sigwaitinfo({signal.SIGTERM})
-            cmd = ""
-            try:
-                cmd = open(f"/proc/{info.si_pid}/cmdline").read().replace("\0", " ")
-            except OSError:
-                pass
-            print(f"DEBUG parent got SIGTERM from pid {info.si_pid} uid {info.si_uid} cmd {cmd!r}", flush=True)
-            os._exit(143)
-        threading.Thread(target=watch, daemon=True).start()
     ran, rc = 0, 1 if bad else 0
     with ThreadPoolExecutor(n) as ex:
-        for code, out in ex.map(run, shards):
-            print(out, end="")
+        for code, out in ex.map(lambda ks: run(*ks), enumerate(shards)):
             rc |= code
             ran += sum(int(x) for x in re.findall(r"^sharded worker: (\d+) of \d+ cases loaded", out, re.M))
     print(f"\nsharded: {ran} of {len(found)} discovered tests loaded and run in {n} processes ({len(skipped_modules)} modules skip themselves); {'FAILED' if rc else 'OK'}")
