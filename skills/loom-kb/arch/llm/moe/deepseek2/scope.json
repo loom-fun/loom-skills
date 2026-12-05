@@ -7,7 +7,7 @@
   {
    "when": {},
    "set": {"mla.prefill.xlist_global_barrier": true},
-   "evidence": "Correctness: g_mla_xlist hands xq / xcnt from lane 0 to every lane through global memory across a workgroup barrier, which hrx-loom 0.3.0 lowers without a store wait or coherent loads (ROCm/hrx-system#3631). Host interpreter: kernel case mla_xlist_sync PASS and race-free with the global barrier; mla_xlist_sync_negcontrol (workgroup barrier) reports races on xq and xcnt. view_lint BARRIER: one finding on the program without the choice, none with it."
+   "evidence": "Correctness: g_mla_xlist hands xq / xcnt from lane 0 to every lane through global memory across a workgroup barrier, which the pinned SDK (sdk_pin.py current) lowers without a store wait or coherent loads (ROCm/hrx-system#3631). Host interpreter: kernel case mla_xlist_sync PASS and race-free with the global barrier; mla_xlist_sync_negcontrol (workgroup barrier) reports races on xq and xcnt. view_lint BARRIER: one finding on the program without the choice, none with it."
   }
  ]
 }
