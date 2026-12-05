@@ -57,7 +57,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 SPLITS = 16      # split-K splits of qsa_attend_split (every short-run token: fixed, so its result never depends on the pass)
 MAX_T = 8192     # tokens of a pass (gen_llm's %tokens bound)
-from formats import kernel_context, lift_context_cap  # noqa: E402
+from formats import kernel_context, lift_context_cap, rope_inv_freq_f32  # noqa: E402
 MAX_CTX = kernel_context()   # choice context.kernel_max (default 262144)
 _on = lambda v: v.strip().lower() not in ("", "0", "false", "no", "off", "none")
 # choice qsa.cache.compact: the indexer cache in compact planes (Geo.compact; see COMPACT CACHE below)
@@ -121,9 +121,9 @@ class Geo:
         self.UPI = 16 // self.KP                             # units per iteration
 
     def inv_freq(self):
-        """llama.cpp's RoPE frequencies as f32 (ggml-cuda rope: pos * powf(powf(base, -2/n_dims), i))."""
-        ts = np.float32(np.power(np.float32(self.THETA), np.float32(-2.0 / self.RD)))
-        return [np.float32(np.power(ts, np.float32(i))) for i in range(self.RD // 2)]
+        """llama.cpp's RoPE frequencies as f32 (ggml-cuda rope: pos * powf(powf(base, -2/n_dims), i)), host-independent:
+        each power in f64, rounded once to f32 (formats.rope_inv_freq_f32; numpy's f32 power differs by 1 ulp between hosts)."""
+        return [np.float32(x) for x in rope_inv_freq_f32(self.THETA, self.RD)]
 
 
 # ---------------------------------------------------------------------------------------------------------------------
