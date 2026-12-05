@@ -45,7 +45,8 @@ def main():
     includes_warmup = req.get("warmup_mode") == "perf-essay"
     if includes_warmup:
         reqs = [req["warmup"], *reqs]
-    if req["scenario"] in ("pf2k", "pf8k") or req["scenario"].startswith("img"):   # image requests: per prompt token (image rows + text)
+    sc = req["scenario"]
+    if sc.startswith("pf") or sc.startswith("img"):   # prefill & image requests: per prompt token
         toks = sum(r["prompt_tokens"] for r in reqs)   # the warm-up's few tokens are in the totals too (negligible vs thousands)
     else:
         toks = sum(r["completion_tokens"] for r in reqs)
@@ -54,20 +55,34 @@ def main():
     for n, (c, t) in rows.items():
         f = by.setdefault(family(n, fams), {"count": 0, "ms": 0.0, "kernels": {}})
         f["count"] += c; f["ms"] += t; f["kernels"][n] = [c, t]
-    wall = sum((r["ttft_s"] if req["scenario"] != "dec" else r["total_s"]) for r in reqs) * 1e3
-    res = {"scenario": req["scenario"], "includes_warmup": includes_warmup, "tokens": toks, "busy_ms": round(total, 2), "wall_ms": round(wall, 1), "steps": a.steps or None,
+    if sc.startswith("streams"):
+        wall = (req["wall_s"] if "wall_s" in req else max((r["total_s"] for r in reqs), default=0.0)) * 1e3
+    elif sc.startswith("dec") or sc == "c4":
+        wall = sum(r["total_s"] for r in reqs) * 1e3
+    else:
+        wall = sum(r["ttft_s"] for r in reqs) * 1e3
+    res = {"scenario": sc, "includes_warmup": includes_warmup, "tokens": toks, "busy_ms": round(total, 2), "wall_ms": round(wall, 1), "steps": a.steps or None,
            "requests": len(reqs),
            "ms_per_token_busy": round(total / toks, 4) if toks else None, "families": {}, "kernels": {}}
-    L = [f"### {req['scenario']}: {toks} tokens, device busy {total:.1f} ms ({total / toks:.4f} ms/token), request wall {wall:.1f} ms"
+    if "sampling" in req:
+        res["sampling"] = req["sampling"]
+    if "agg_tps" in req:
+        res["agg_tps"] = req["agg_tps"]
+        res["window_s"] = req.get("window_s")
+    if "acceptance" in req:
+        res["acceptance"] = req["acceptance"]
+    tok_div = toks or 1
+    tot_div = total or 1.0
+    L = [f"### {sc}: {toks} tokens, device busy {total:.1f} ms ({total / tok_div:.4f} ms/token), request wall {wall:.1f} ms"
          + (f", {a.steps:.0f} verify steps ({total / a.steps:.2f} ms/step)" if a.steps else ""), "",
          "| family | dispatches | ms | ms/token | % of busy |" + (" ms/step |" if a.steps else ""), "|---|---|---|---|---|" + ("---|" if a.steps else "")]
     for f, d in sorted(by.items(), key=lambda kv: -kv[1]["ms"]):
-        res["families"][f] = {"count": d["count"], "ms": round(d["ms"], 2), "ms_per_token": round(d["ms"] / toks, 5), "pct": round(100 * d["ms"] / total, 1)}
-        L.append(f"| {f} | {d['count']} | {d['ms']:.2f} | {d['ms'] / toks:.5f} | {100 * d['ms'] / total:.1f} |" + (f" {d['ms'] / a.steps:.3f} |" if a.steps else ""))
+        res["families"][f] = {"count": d["count"], "ms": round(d["ms"], 2), "ms_per_token": round(d["ms"] / tok_div, 5), "pct": round(100 * d["ms"] / tot_div, 1)}
+        L.append(f"| {f} | {d['count']} | {d['ms']:.2f} | {d['ms'] / tok_div:.5f} | {100 * d['ms'] / tot_div:.1f} |" + (f" {d['ms'] / a.steps:.3f} |" if a.steps else ""))
     L += ["", "| kernel | family | dispatches | ms | ms/token | % | avg us |", "|---|---|---|---|---|---|---|"]
     for n, (c, t) in sorted(rows.items(), key=lambda kv: -kv[1][1]):
         res["kernels"][n] = {"count": c, "ms": round(t, 3)}
-        L.append(f"| {n} | {family(n, fams)} | {c} | {t:.2f} | {t / toks:.5f} | {100 * t / total:.1f} | {1e3 * t / c:.1f} |")
+        L.append(f"| {n} | {family(n, fams)} | {c} | {t:.2f} | {t / tok_div:.5f} | {100 * t / tot_div:.1f} | {1e3 * t / c:.1f} |")
     print("\n".join(L))
     if a.md: open(a.md, "w").write("\n".join(L) + "\n")
     if a.json: json.dump(res, open(a.json, "w"), indent=1)
