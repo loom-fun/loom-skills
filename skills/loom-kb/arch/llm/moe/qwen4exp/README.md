@@ -4,7 +4,9 @@ GGUF arch values: qwen4exp (Qwen3.8-Flash-Next). Built by the starter's family g
 (build.py and port.sh route the arch there): template programs owned in loom-skills (translated from the SDK-0.3-qualified
 hrx-loom-library package, `SOURCE.json`), checkpoint-derived `config.loom` (PLE hash constants), `model.json`, memory
 figures and the `loom-setup/sdk.json` pin. Port: `port.sh unsloth/Qwen3.8-Flash-Next-GGUF:UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf W`
-(split GGUFs are never auto-picked; the Q8_0 MTP head and `mmproj-BF16.gguf` are fetched from the repo root).
+(split GGUFs are never auto-picked; the Q8_0 MTP head and `mmproj-BF16.gguf` are fetched from the repo root). The card pins the repo at
+revision `d96201194f10` (Unsloth's "UD 3.1" requant: same tensor formats and dims as the older `766911a6`, different quantized data and
+shard split, shard 4 = the PLE table); it is also the file the Gufo baseline pins, so that column is the same file.
 
 Math (llama.cpp `src/models/qwen4exp.cpp`; traps a reimplementation gets wrong):
 - 48 layers: layer l is full attention when (l+1) % 4 == 0 (12 layers, QSA), else gated delta-net (36). GDN value head h

@@ -105,13 +105,14 @@ local HTML copy may update freely. Each publish carries counts, the log, an ETA 
   (`git worktree add -b <campaign>-<name> DIR/wt/<name> origin/<campaign>`). Never work in the main checkout.
 - PRs only into the integration branch, never the base or another feature branch; the tech lead opens the one final PR into the base.
   PR body: what, why, evidence, a `loom-scope` block ([architecture.md](architecture.md) "Guards"), the closing credit line. Commit
-  trailer exactly `Co-Authored-By: Claude <noreply@anthropic.com>`; no model names or versions anywhere in commit or PR text.
+  trailer exactly `Co-Authored-By: Claude <noreply@anthropic.com>` (plus a `Co-authored-by` line for an external contributor whose work it
+  ports, decision rules section 9); no model names or versions anywhere in commit or PR text.
 - Each PR is focused; the tech lead squash-merges; never stack PRs: branch off the latest integration branch and merge it back in when
   it moves. A PR with merge conflicts gets no CI runs.
 - **Review, then merge without waiting for the owner**: an in-scope PR that passes review (DRY, meets its task's "Done when", scoped,
   tests, no duplicated package contents) is merged by the tech lead; a failing one goes back to its author. Gate-rule changes get a
   strict review and never loosen a gate. Closing superseded drafts and temporary evidence PRs is part of the job; at the end every PR
-  opened is merged or closed. Changes to external repos (for example loom-dev): open the PR, do not merge it, tell the PM.
+  opened is merged or closed. Changes to another team's repo: decision rules, section 8 (a PR there only when the brief asks; never merged).
 - Task file = `templates/task.md`, one per engineer: read-first list, branch, scope block, numbered build items, proof, "Done when".
   Engineer contract = `templates/ENG_CONTRACT.md` (copied into `notes/` by `new_campaign.sh`). Waves: engineers whose work does not
   overlap run concurrently, each with a module ownership list; dependent work launches when its inputs merge.
@@ -168,6 +169,9 @@ For devices whose only measurement backend is leased XSJ hardware, run `kb.py ro
     one (prefill_8k 0.87 at 2+2, 0.99 at 3+3). It passes 8 of 759 rows that 3+3 finds regressed beyond their band (the promotion
     test). Also extending to 3+3 near the band edge (within 0.015) still saves 25 %, but 2 of those rows still pass. Extending to 6+6
     there saves 1 %. 3+3 stays the default; `--sequential` stays for questions that only the reject threshold decides.
+- **Downloads go through the runners' Hugging Face caching mirror.** A large file the mirror has never served (a new 20+ GB GGUF) fails
+  with read or HEAD timeouts for the first few jobs: re-run the same job (remove and re-add its label by REST) until it gets past the
+  download. Never set `HF_ENDPOINT` or otherwise bypass the mirror.
 - **Job anatomy and the iteration rule.** Measured on 156 R9700 jobs (2026-11-16), a typical 95-minute experiment job is: setup + the 3
   builds 2.5 min (3 %), func 15 min (16 %), ktest 1 min (1 %), perf 9 min (10 %), gates against the vLLM reference about 70 min (72 %),
   including a gate of the unchanged base every time. Cost-wise a round is almost all gates, so:
@@ -222,8 +226,7 @@ or check depends on (tool dialect, vocab size, draft kind, dense/MoE, model size
 - **Reuse stored measurements when nothing they measured changed** (methodology rule 17): same model files and same engine binary
   (llama.cpp build, hrx-loom version) on the same GPU type means the stored rows stand. An SDK migration re-measures Loom only; llama.cpp
   and the old card are never re-run except a targeted ABBA confirmation of a row outside its band.
-- **Quant**: plain Q4_K_M from the HF cache; never switch to another quant on your own, never download a GGUF that is cached under any
-  repo, no big downloads without need. If the kit lacks a format Q4_K_M needs, add the format.
+- **Quant and GGUF source**: decision rules, section 1 ("Which GGUF to start from").
 - **Models, gates, drafting defaults**: decision rules, sections 4, 5 and 7. The shared box has room for one small build at a time;
   expensive gates run nightly (`nightly-gates.yml`), cards show them as not measured.
 
@@ -270,5 +273,7 @@ preset suffix. Once a runner exists: fill `runner.labels` (include Linux) and `r
 
 - The cost model, deciding instead of escalating, looking up an external claim yourself, and reporting outcomes: decision rules
   (principles, sections 8 and 9). Briefs, task files and reports never estimate or weigh human effort.
+- Read skills from a fresh `origin/main` (`git fetch origin main` first; never a stale worktree or an installed copy of the skills), and
+  put the same line in every brief: the skills change many times a day.
 - When a practice is learned, land it in this repo (a reference file, a lint, a script) in the same campaign: the next agent starts
   from a fresh clone with no notes. [practices-checklist.md](practices-checklist.md) maps every rule to where it lives.

@@ -112,6 +112,21 @@ class PublishTests(unittest.TestCase):
         self.issue.assert_not_called()
         self.close.assert_called_once_with(record)
 
+    def test_same_sdk_rebuild_uploads_without_a_card_tag(self):
+        self.head.side_effect = [(BASELINE, {}), (UPLOADED, {})]
+        self.upload_receipt(PROD, BASELINE)
+        same = qualification(baseline_sdk="0.3.0", candidate_sdk="0.3.0")
+        with self.assertRaisesRegex(ValueError, "--same-sdk"):
+            publish.qualification_record(same)
+        with self.assertRaisesRegex(ValueError, "passing qualification"):
+            publish.qualification_record(qualification(passed=False, baseline_sdk="0.3.0", candidate_sdk="0.3.0"), True)
+        record = publish.qualification_record(same, same_sdk=True)
+        result = {}
+        publish.publish(self.api, self.temp, record, result, tag=False)
+        self.api.create_tag.assert_not_called()
+        self.assertIn(BASELINE, self.command.call_args.args)
+        self.assertNotIn("tag", result)
+
     def test_moved_production_does_not_tag_or_upload(self):
         self.head.return_value = UPLOADED, {}
         record = publish.qualification_record(qualification())

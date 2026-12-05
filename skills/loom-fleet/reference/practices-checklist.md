@@ -69,6 +69,8 @@ the repo root; `campaign.md`, `targeted-fix.md` and `architecture.md` are in `sk
 | 35 | Look up an external project or claim yourself before asking | owner rule | `skills/loom-kb/method/decisions.md` section 8 |
 | 36 | Short replies, answer first | owner rule | `campaign.md` "Communication" |
 | 37 | Every methodology improvement lives in the repo, verified by a fresh-clone trial | owner rule | `campaign.md` "Working style"; this file |
+| 37a | Read skills from fresh `origin/main`; every brief says so | owner rule | `skills/loom-fleet/SKILL.md`; `campaign.md` "Working style" |
+| 37b | Self-filed follow-ups are out of scope; a simplification keeps every capability | owner rule | `skills/loom-kb/method/decisions.md` section 8 |
 
 ## Branches, PRs, review
 
@@ -77,7 +79,8 @@ the repo root; `campaign.md`, `targeted-fix.md` and `architecture.md` are in `sk
 | 38 | Integration branch; engineer branches `<campaign>-<name>` in own worktrees; PRs only into the integration branch | brief | `campaign.md` "Branches"; `templates/ENG_CONTRACT.md` |
 | 39 | PR body: what, why, evidence, loom-scope block, credit line; commit trailer exactly `Co-Authored-By: Claude <noreply@anthropic.com>`; no model names or versions | brief | `campaign.md` "Branches"; `templates/ENG_CONTRACT.md`; `tests/test_campaign_scripts.py` |
 | 40 | Merge in-scope PRs that pass review without waiting; failing ones go back; close superseded PRs | owner rule | `campaign.md` "Branches" |
-| 41 | External repo changes (loom-dev): open the PR, do not merge, tell the PM | brief | `campaign.md` "Branches" |
+| 41 | Another team's repo: describe the change, a PR only when asked, never merged; runtime/SDK bugs are ROCm/hrx-system issues | brief; owner rule | `skills/loom-kb/method/decisions.md` section 8 |
+| 41a | External contributors credited as `Co-authored-by` on ported work | owner rule | `skills/loom-kb/method/decisions.md` section 9 |
 | 42 | Tests pass, byte identity proven unless the task says otherwise | brief | `templates/ENG_CONTRACT.md`; `targeted-fix.md` section 3 |
 
 ## DevLab and GPU
@@ -91,6 +94,7 @@ the repo root; `campaign.md`, `targeted-fix.md` and `architecture.md` are in `sk
 | 47 | Labels and base changes via REST; `gh issue view` fails; conflicted PRs get no CI | brief; owner rule | `campaign.md` "DevLab", "Hygiene" |
 | 48 | Active-wait device URI for perf runs (memory fabric clocks) | owner rule | `campaign.md` "DevLab"; `skills/loom-setup/scripts/serve.sh` |
 | 49 | Smoke tests with tight timeouts and status logging | owner rule | `campaign.md` "DevLab" |
+| 49a | A download timeout on a new large file: re-run the job, never bypass the HF mirror | owner rule | `skills/loom-kb/method/decisions.md` section 7; `campaign.md` "DevLab" |
 
 ## Methodology, baselines, quant, models, gates
 
@@ -99,8 +103,8 @@ the repo root; `campaign.md`, `targeted-fix.md` and `architecture.md` are in `sk
 | 50 | Baselines apples to apples: llama.cpp at defaults, the package's drafting config, no best-of mixing | brief; owner rules | `campaign.md` "Baselines, quant, models, gates"; `skills/loom-benchmark/reference/methodology.md` |
 | 51 | No per-model sweeps; Loom tuning counts only when in the package preset | owner rule | `campaign.md` "Baselines, quant, models, gates" |
 | 52 | Median of sessions per metric | brief | `skills/loom-benchmark/reference/methodology.md`; `skills/loom-kb/method/methodology.json` |
-| 53 | Plain Q4_K_M from the HF cache; no quant changes, no cached-model downloads | brief; owner rule | `campaign.md` "Baselines, quant, models, gates"; `skills/loom/SKILL.md` "Quant" |
-| 54 | No models above 35B on a local machine | brief; owner rule | `skills/loom-kb/method/decisions.md` section 7 |
+| 53 | Plain Q4_K_M from the HF cache and a reputable source; no quant changes, no cached-model downloads; convert + validate when no trusted GGUF exists | brief; owner rule | `skills/loom-kb/method/decisions.md` section 1; `skills/loom-kb/topic/porting.md` |
+| 54 | No models above 35B on a workstation or shared box | brief; owner rule | `skills/loom-kb/method/decisions.md` section 7 |
 | 55 | No needle gates; keep the cheap admission probe; expensive gates nightly | brief; owner rules | `skills/loom-kb/method/decisions.md` section 5; `skills/loom-benchmark/SKILL.md` |
 | 56 | Speculative decoding on by default when the GGUF supports it; optimizer picks method and depth | owner rule | `skills/loom-kb/method/decisions.md` section 4; `skills/loom-kb/topic/spec-tuning.md` |
 | 57 | Reuse stored measurements when model files and engine binary are unchanged; re-measure only what changed | owner rule (2026-11-16) | `skills/loom-kb/method/methodology.md` rule 17; `campaign.md` "Baselines, quant, models, gates" |
@@ -112,6 +116,7 @@ the repo root; `campaign.md`, `targeted-fix.md` and `architecture.md` are in `sk
 | 57 | Publish to the staging org only; never edit production repos | brief | `campaign.md` "Publishing and reporting"; `targeted-fix.md` section 5 |
 | 58 | Publishing is the job: no extra approval for staging/org cards; verify the live card after upload | owner rule | `skills/loom-kb/method/decisions.md` section 9; `skills/loom-kb/topic/org.md` |
 | 59 | Publish partial progress: cards show status, never hold a model back | owner rule | `skills/loom-kb/method/decisions.md` section 9; `targeted-fix.md` section 5 |
+| 59a | Same-SDK optimized card: uplift qualification, then `uplift_publish.py --same-sdk` | owner rule | `publish.md` "Republishing an optimized card on the same SDK" |
 | 60 | Report outcomes against real targets, not workarounds | brief; owner rule | `skills/loom-kb/method/decisions.md` section 9 |
 | 61 | Record velocity per stage; run a next-campaign dry run | brief | `campaign.md` "Velocity"; `templates/BRIEF.md` |
 
@@ -129,6 +134,7 @@ the repo root; `campaign.md`, `targeted-fix.md` and `architecture.md` are in `sk
 |---|---|---|---|
 | 65 | Real profilers first (HAL per-dispatch device timestamps); doubling/ablation only as a cross-check, with its known distortions | owner rule | `skills/loom-kb/method/decisions.md` section 3; `skills/loom-optimize/SKILL.md` step 2; `skills/loom-kb/topic/optimize-loop.md` "Profiling", "Ablation: known distortions" |
 | 66 | Targets and bucket budgets from the per-bucket roof, revised at defined events; the leader is a floor, never a cap; judge the bucket, not each kernel | owner rule | `skills/loom-kb/method/decisions.md` sections 1 ("Targets") and 3; `skills/loom-optimize/SKILL.md` steps 1 and 3 |
+| 66a | A ceiling no engine approaches: price the inherent costs before explaining the gap away | owner rule | `skills/loom-kb/method/decisions.md` section 1; `skills/loom-kb/topic/roofline.md` |
 | 67 | Fuse by default, un-fuse only where measured; price a design against its family's profiled share | owner rule | `skills/loom-kb/method/decisions.md` section 2; `skills/loom-kb/topic/optimize-loop.md` "Pricing a design" |
 | 68 | Perf-only iteration rounds; gates on every build to keep, numerics-moving variants as soon as they win; failures debugged, not parked; cached reference engines; A/B base pinned to a sha | owner rule | `skills/loom-kb/method/decisions.md` sections 3 and 5; `skills/loom-optimize/SKILL.md` steps 6 and 7; `campaign.md` "DevLab" |
 | 69 | Cost = agent tokens + runner time only, never human effort; model family follows the exact campaign mapping, alternative designs in parallel | owner rule | `skills/loom-kb/method/decisions.md` "Principles"; `campaign.md` "Model selection and dispatch" |
