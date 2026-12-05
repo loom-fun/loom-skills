@@ -12,8 +12,14 @@ reference of llama.cpp's math on the same quantized weights.
 hc_xr_ab_<t>: the old chain (g_hc_pp_post_h16_live_kt_x16 as a kt_ copy -> g_hcks_*_kt -> act -> g_hcmx_*_kt ->
 g_row_scale_f16_live_lv) against the new one on the same input: inject partials bit-equal, the mixed row within the GEMM
 tolerance, row scales bit-equal. hc_xr_t512_partial_negcontrol: the new chain fed the
-unpadded residual (a row-stride error) must fail."""
+unpadded residual (a row-stride error) must fail.
+
+prefill.hc.fold_combine: hc_cmb_<t> runs the folded one-workgroup-per-token kernel against g_moe_combine_sorted16_lv + the
+per-stream pre kernel on the same routing (unrouted slots, dead rows): the residual bit-equal, 1/rms and inject partials within
+1e-5 (batched reductions sum in another order); hc_cmb_t512_partial_negcontrol drops the combine on the reference side and must
+fail."""
 import os
+import re
 
 import numpy as np
 
@@ -111,6 +117,9 @@ def kernel_cases(cfg, cases, out, T, ks="", lib=None):
     cases.append(gen_hc.emit(old["pp"], dict(hc.geo, x16_pad=0)).replace(f"@{old['pp']}(", f"@{pp_old}(")
                  .replace(f'export("{old["pp"]}")', f'export("{pp_old}")'))
     new_ks, new_mx = f"g_hcks_{fmt}_m256_ks{gen_hc_gemm.KS}_xr", f"g_hcmx_{fmt}_m256_xr"
+    ppk = "g_hc_pp_post_inv_live_x16"
+    # prefill.hc.fold_combine: the combine-folding pre kernel
+    cmb = gen_hc.tok_name(True, True) if f'export("{gen_hc.tok_name(True, True)}")' in lib and 'export("g_moe_combine_sorted16_lv")' in lib else None
     for tag, t, live, spans in _shapes():
         rng = np.random.default_rng(t + int(live.sum()))
         info = _info(t, live, spans)
@@ -147,7 +156,7 @@ def kernel_cases(cfg, cases, out, T, ks="", lib=None):
         def new(xin="xp"):
             return (rd("xn", xin, txp) + z("irn", tir) + z("ijn", tp) + z("hdpn", tdp) + z("shdn", t2) + z("hd16n", tr) + z("hn", th)
                     + z("h16n", th16) + z("shn", t2)
-                    + f"  kernel.launch @g_hc_pp_post_inv_live_x16[%t](%t, %y, %pin, %xn, %gam, %iw, %irn, %ijn, %info) : [index](index, {th}, {tp}, {txp}, {tg}, {tiw}, {tir}, {tp}, {ti})\n"
+                    + f"  kernel.launch @{ppk}[%t](%t, %y, %pin, %xn, %gam, %iw, %irn, %ijn, %info) : [index](index, {th}, {tp}, {txp}, {tg}, {tiw}, {tir}, {tp}, {ti})\n"
                     f"  kernel.launch @{new_ks}[%t, %nR](%t, %nW, %nR, %xn, %irn, %gam, %wd, %hdpn) : [index, index](index, index, index, {txp}, {tir}, {tg}, {tw}, {tdp})\n"
                     f"  kernel.launch @g_hc_act_ks_f16_lv[%t](%t, %hdpn, %shdn, %hd16n, %info) : [index](index, {tdp}, {t2}, {tr}, {ti})\n"
                     f"  kernel.launch @{new_mx}[%t, %nW](%t, %nR, %nW, %hd16n, %shdn, %wu, %xn, %irn, %gam, %hn, %h16n, %shn) : [index, index](index, index, index, {tr}, {t2}, {tw}, {txp}, {tir}, {tg}, {th}, {th16}, {t2})\n")
@@ -168,6 +177,31 @@ def kernel_cases(cfg, cases, out, T, ks="", lib=None):
             cases.append(f"check.case public @hc_xr_ab_{tag} {{\n  // ktest: gfx11-only\n{decl}{new()}{oldc}"
                          + E("ijn", "ijo", tp, "0.0", "0.0") + E("hn", "ho", th, "2.0e-3", "1.0e-2")
                          + E("h16n", "h16o", th16, "2.0e-3", "1.0e-2") + E("shn", "sho", t2, "0.0", "0.0") + "  check.return\n}\n")
+        if cmb and tag in ("t256_live65", "t512_partial"):   # the folded MoE combine vs g_moe_combine_sorted16_lv + the pre kernel
+            KU = int(re.search(r'kernel\.def export\("g_moe_combine_sorted16_lv"\).*?%pos_view = buffer\.view %pos\[%zero\] : buffer -> view<\[%tokens\]x(\d+)xi32>', lib, re.S).group(1))
+            rows = t * KU + 128
+            ys = (rng.standard_normal((rows, H)) * 0.3).astype(np.float16)
+            pos = rng.permutation(rows)[:t * KU].reshape(t, KU).astype(np.int32)
+            pos[rng.random((t, KU)) < 0.03] = -1   # unrouted slots
+            wts = rng.uniform(0, 0.3, (t, KU)).astype(np.float32)
+            sg = rng.uniform(0, 1, t).astype(np.float32)
+            for n, a in (("ys", ys), ("pos", pos), ("wts", wts), ("sg", sg)):
+                np.save(os.path.join(out, f"{pre}{n}_{tag}.npy"), a)
+            tys, tk, tkf, tsg = _ty((rows, H), "f16"), _ty((t, KU), "i32"), _ty((t, KU), "f32"), _ty((t,), "f32")
+            cin = (f"  %rows = check.literal value({rows}) : index\n" + rd("yse", "ys", tys) + rd("pos", "pos", tk) + rd("wts", "wts", tkf)
+                   + rd("sg", "sg", tsg))
+            def side(sfx, fold, comb=True):
+                b = (rd(f"x{sfx}", "xp", txp) + rd(f"y{sfx}", "y", th) + z(f"ir{sfx}", tir) + z(f"ij{sfx}", tp))
+                if fold:
+                    return b + (f"  kernel.launch @{cmb}[%t](%t, %rows, %yse, %pos, %wts, %sg, %y{sfx}, %pin, %x{sfx}, %gam, %iw, %ir{sfx}, %ij{sfx}, %info) : "
+                                f"[index](index, index, {tys}, {tk}, {tkf}, {tsg}, {th}, {tp}, {txp}, {tg}, {tiw}, {tir}, {tp}, {ti})\n")
+                return b + ((f"  kernel.launch @g_moe_combine_sorted16_lv[%t](%t, %rows, %yse, %pos, %wts, %sg, %y{sfx}, %info) : "
+                             f"[index](index, index, {tys}, {tk}, {tkf}, {tsg}, {th}, {ti})\n") if comb else "") + (
+                    f"  kernel.launch @{ppk}[%t](%t, %y{sfx}, %pin, %x{sfx}, %gam, %iw, %ir{sfx}, %ij{sfx}, %info) : [index](index, {th}, {tp}, {txp}, {tg}, {tiw}, {tir}, {tp}, {ti})\n")
+            ck = E("xc", "xs", txp, "0.0", "0.0") + E("irc", "irs", tir, "1.0e-5", "1.0e-5") + E("ijc", "ijs", tp, "1.0e-5", "1.0e-5")
+            cases.append(f"check.case public @hc_cmb_{tag} {{\n{decl}{cin}{side('c', True)}{side('s', False)}{ck}  check.return\n}}\n")
+            if tag == "t512_partial":   # without the combine on the reference side the checks must fail
+                cases.append(f"check.case public @hc_cmb_{tag}_negcontrol {{\n{decl}{cin}{side('c', True)}{side('s', False, False)}{ck}  check.return\n}}\n")
         if tag == "t512_partial":   # the unpadded residual in the padded kernels: a row-stride error the checks must see
             np.save(os.path.join(out, f"{pre}xu_{tag}.npy"), np.concatenate([x.reshape(-1), np.zeros(t * pad, np.float16)]).reshape(t, XS))
             cases.append(f"check.case public @hc_xr_{tag}_negcontrol {{\n{decl}{new('xu')}" + rd("href", "href", th)

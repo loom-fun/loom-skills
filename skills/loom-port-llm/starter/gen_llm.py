@@ -8046,6 +8046,9 @@ if __name__ == "__main__":
         print("rope_qg launches:", _nqg)
     if os.environ.get("LIVE_ROW_SKIP", "1") != "0":   # =0 A/B it off
         text = live_row_skip(text)
+    if HCW and HCW.cmb:   # choice prefill.hc.fold_combine (hc_llm.fold_combine)
+        text, _ncb = hc_llm.fold_combine(text, HCW.geo)
+        print("hc combine folds:", _ncb)
     if qkvz_split_on():   # choice prefill.gdn.qkvz_split
         text, _nqz = qkvz_split(text)
         print("qkvz split launches:", _nqz)

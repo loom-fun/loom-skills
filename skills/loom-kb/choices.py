@@ -1005,6 +1005,19 @@ CHOICE("prefill.hc.rebuild", "bool", False, "HC_PF_REBUILD", kernels=["g_hc_pp*"
            "residual (w in its weight tile, 1/rms as the split's row scale: g_hcks_*_xr) and the up + mix GEMM rebuilds it in f32 "
            "and also writes the block input's f16 operand and row scales (g_hcmx_*_xr, no g_row_scale_f16). The f16 residual's "
            "rows get a 64-value pad (a 16 KiB row stride made the GEMM's row reads 2.4x slower).")
+CHOICE("prefill.hc.ffn_row_scale", "bool", False, "HC_PF_FFNRS", kernels=["g_row_scale_f16*", "g_hcmx_*"], rows=ROWS_PREFILL, from_pr="qwen4-strix-hcpf",
+       doc="With prefill.hc.rebuild: the FFN-side mixers rewrite the block input's f16 operand with g_row_scale_f16 after "
+           "g_hcmx_*_xr. The fused mix stores h16 in 64-byte half lines (32 columns per tile); read straight after it, the "
+           "shared expert's swiglu GEMM ran 1.75x slower and the router 10 % (a microbench: the same kernels reading a row-scale "
+           "rewrite of the same values ran at the old speed). Measured (Strix Halo, opt-in): HAL pf2k swiglu 10.7 -> 4.8 and router 10.4 -> 8.3 us/token for +2.4 of row scale, bit-identical output; perf.py interleaved prefill within +-1 %: not on by default.")
+CHOICE("prefill.hc.fold_combine", "bool", False, "HC_PF_CMB", kernels=["g_hc_pp*", "g_moe_combine*"], rows=ROWS_PREFILL, from_pr="qwen4-strix-hcpf",
+       doc="With prefill.hc.rebuild and the weight-stationary MoE prefill: the MoE's expert combine (g_moe_combine_sorted16_lv, "
+           "y = y * sg + sum_k w_k ys[pos_k]) runs inside the next attention mixer's pre kernel on %huge row counts "
+           "(g_hc_pp_post_inv_tok_cmb_live_x16, one workgroup per token over the 4 streams, same fma chain; y is not written back: "
+           "the next use is an output GEMM's store). The pre kernels are at DRAM bandwidth, so the saving is the combine's y "
+           "store + reload. Measured (Strix Halo, opt-in, with ffn_row_scale): microbench combine + pre 931 -> 737 us at 2048 rows, "
+           "HAL pre + combine -3.4 us/token at pf2k; perf.py prefill +2.0/+1.4/-1.1/+0.3/+0.4 % (1k/2k/8k/16k/32k) and MTP "
+           "acceptance at 2k 0.495 -> 0.482 (summation order moves): not on by default.")
 CHOICE("memory.workspace_scratch_x", "int", 1, "WORKSPACE_SCRATCH_X", rows=ROWS_PREFILL, from_pr="minicpmv47-opt",
        doc="build.py's workspace estimate (the memory_bytes it prints and the pool it fits): N x the largest program's scratch at "
            "the prefill chunk, plus the fixed 3 GiB. loom-serve charges more than one program scratch as the chunk grows: a 1B F16 "

@@ -60,6 +60,13 @@ class HC:
         self.rebuild = self.fused and os.environ.get("HC_PF_REBUILD", "0") not in ("", "0")
         if self.rebuild:
             self.geo["x16_pad"] = gen_hc.X16_PAD
+        # choice prefill.hc.ffn_row_scale (HC_PF_FFNRS): the FFN-side %huge mixers rewrite the block input's f16 operand with
+        # g_row_scale_f16 after g_hcmx_*_xr (its 64-byte half-line h16 stores made the next readers of h16, the shared expert's
+        # swiglu GEMM and the router, 1.75x / +10 % slower; a rewrite by full lines restores them)
+        self.ffn_rs = self.rebuild and os.environ.get("HC_PF_FFNRS", "0") not in ("", "0")
+        # choice prefill.hc.fold_combine (HC_PF_CMB): the weight-stationary MoE's g_moe_combine_sorted16_lv is folded into the next
+        # attention mixer's pre kernel (fold_combine, gen_hc.hc_pp_tok cmb form: one workgroup per token).
+        self.cmb = self.rebuild and os.environ.get("HC_PF_CMB", "0") not in ("", "0")
         self.ggeo = dict(self.geo, prove_bounds=True)   # hrx-loom 0.3.0 compiles the k-split GEMM only with the extra assumes
 
     # ------------------------------------------------------------------ tensors
@@ -213,7 +220,10 @@ class HC:
             T.append(f"  scf.if %hc_mm {{\n    {rs}\n  }}\n")
             T.append("  " + upl + "\n")
         # the mixed row's f16 operand (the block's GEMMs); its int8 copy came from g_hc_mix_q8 (quant_wiring adds none: the else exists)
-        if not head and xr:   # the %huge mix wrote h16 and its scales
+        if not head and xr and self.ffn_rs and tag.startswith("hcf"):   # choice prefill.hc.ffn_row_scale: rewrite h16 on the FFN side
+            T.append("  scf.if %hc_mm {\n    kernel.launch @g_row_scale_f16[%t](%t, %nH, %h, %s_h, %h16) : [index](index, index, buffer, buffer, buffer)\n"
+                     "  } else {\n  }\n")
+        elif not head and xr:   # the %huge mix wrote h16 and its scales
             T.append("  scf.if %hc_mm {\n    scf.if %huge {\n    } else {\n"
                      "      kernel.launch @g_row_scale_f16[%t](%t, %nH, %h, %s_h, %h16) : [index](index, index, buffer, buffer, buffer)\n"
                      "    }\n  } else {\n  }\n")
@@ -317,3 +327,38 @@ def mm_cond(text):
     """%hc_mm -> %mm where small_gemm defined it, else %gemm (per command program)."""
     parts = re.split(r"(?m)^(?=command\.def )", text)
     return "".join(p.replace("%hc_mm", "%mm" if "  %mm = index.cmp uge, %t, %c5_mm : index\n" in p else "%gemm") for p in parts)
+
+
+_CMB = re.compile(r"^(?P<ind> *)kernel\.launch @g_moe_combine_sorted16_lv\[%t\]\(%t, (?P<args>%\w+, %\w+, %\w+, %\w+, %\w+), %y, %info\) : [^\n]*\n", re.M)
+_PPPOST = re.compile(r"(?m)^(?P<ind> *)kernel\.launch @g_hc_pp_post_inv_live_x16\[%t\]\(%t, %y, (?P<args>[^)]*)\) : \[index\]\(index, buffer, (?P<tys>[^\n]*)\)$")
+
+
+def fold_combine(text, geo):
+    """choice prefill.hc.fold_combine: each %huge g_moe_combine_sorted16_lv (the weight-stationary MoE's expert sum into y) whose
+    next HC pre kernel is the following attention mixer's %huge one runs inside it (g_hc_pp_post_inv_tok_cmb_live_x16;
+    the combine stays on the other row counts). Only where nothing but the MoE's own fallback launches sits between the two and the
+    next use of y after the pre kernel is an output GEMM's store (the folded kernel does not write y back). Returns (text, folds)."""
+    out, i, n = [], 0, 0
+    for m in _CMB.finditer(text):
+        nx = _PPPOST.search(text, m.end())
+        if not nx:
+            continue
+        between = text[m.end():nx.start()]
+        if "command.def " in between or not all(k.startswith(("g_moe_", "g_quant_q8")) for k in re.findall(r"kernel\.launch @(\w+)", between)):
+            continue
+        after = [l for l in text[nx.end():nx.end() + 200000].split("\n") if re.search(r"%y\b", l) and "@g_hc_pp" not in l]
+        if not after or not re.search(r"kernel\.launch @g_gemm_\w*_store\w*\[.*, %y\) : ", after[0]):
+            continue
+        ind = m.group("ind")
+        out += [text[i:m.start()], f"{ind}scf.if %huge {{\n{ind}}} else {{\n{ind}  {m.group(0).lstrip()}{ind}}}\n", text[m.end():nx.start()],
+                f"{nx.group('ind')}kernel.launch @{gen_hc.tok_name(True, True)}[%t](%t, {m.group('args')}, %y, {nx.group('args')}) : "
+                f"[index](index, index, buffer, buffer, buffer, buffer, buffer, {nx.group('tys')})"]
+        i = nx.end()
+        n += 1
+    if not n:
+        return text, 0
+    text = "".join(out) + text[i:]
+    d = re.search(r'kernel\.def export\("g_moe_combine_sorted16_lv"\).*?%pos_view = buffer\.view %pos\[%zero\] : buffer -> view<\[%tokens\]x(\d+)xi32>', text, re.S)
+    first = text.rfind("\n", 0, text.index("command.def ")) + 1
+    k = gen_hc.x16_stride(gen_hc.hc_pp_tok(geo, post=True, cmb=True, KU=int(d.group(1))), int(geo["hc"]) * int(geo["hidden"]), int(geo.get("x16_pad", 0)))
+    return text[:first] + k + "\n" + text[first:], n

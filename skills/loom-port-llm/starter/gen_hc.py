@@ -564,6 +564,190 @@ def hc_pp(geo, post=False, ni=False, h16=False, q8=False, live=False, kt=False, 
     return t + "  kernel.return\n}\n"
 
 
+def tok_name(post=False, cmb=False):
+    return "g_hc_pp" + ("_post" if post else "") + "_inv_tok" + ("_cmb" if cmb else "") + "_live_x16"
+
+
+TOK_NT = 1                # tokens per workgroup of the per-token pre kernel (8: 5 % slower, VGPR-bound)
+
+
+def hc_pp_tok(geo, post=False, cmb=False, KU=8, NT=TOK_NT):
+    """g_hc_pp[_post]_inv_live_x16 as one workgroup per NT tokens over all 4 streams (choice prefill.hc.fold_combine uses the
+    cmb form). Lane l owns columns 4 l + 1024 k of every stream, w * iw[j] of them in registers. Per token: y read once,
+    x_s += y g_s, the f16 residual stored, and 20 lane partials (4 sums of squares, 16 raw inject dots sum x_s w iw[j]) reduced
+    per wave; one barrier, then 1/rms_s = rsqrt(ss_s / H + eps) and pout[t, s, j] = 1/rms_s * dot_sj (the per-stream kernel
+    scales before the dot: same terms, other rounding). Without cmb it is no faster than the per-stream kernel (both at DRAM
+    bandwidth: 41 KiB per token), NT = 8 5 % slower.
+    cmb (FFN -> attention mixers after the weight-stationary MoE): y = y * sg + sum_k w_k ys[pos_k] first (g_moe_combine_sorted16_lv's
+    exact fma chain, dead rows keep y); the combined y is not written back (the next %y use is the output GEMM's store): the
+    combine's y store and the pre kernel's y load are gone."""
+    H, HC, R, eps = _g(geo)
+    assert HC == 4 and H % SPAN == 0 and WG == 256, "gen_hc: the per-token pre kernel is the HC = 4 form"
+    assert not cmb or post, "gen_hc: the folded MoE combine needs the post form"
+    W = HC * H
+    NP = H // SPAN
+    NW = WG // 32
+    NV = HC + HC * HC           # reduced values per token
+    assert NT * NV <= WG
+    name = tok_name(post, cmb)
+    params = (("%rows_arg: index, %ys: buffer, %pos: buffer, %wts: buffer, %sg: buffer, " if cmb else "")
+              + ("%y: buffer, %pin: buffer, " if post else "") + "%x: buffer, %w: buffer, %iw: buffer, %ir: buffer, %pout: buffer, %info: buffer")
+    L = [f'kernel.def export("{name}") @{name}(%tokens: index) {{',
+         "  %c1 = index.constant 1 : index", f"  %cL = index.constant {WG} : index", f"  %cnt = index.constant {NT} : index",
+         f"  %cnt1 = index.constant {NT - 1} : index", "  %tg0 = index.add %tokens, %cnt1 : index", "  %tgs = index.div %tg0, %cnt : index",
+         "  kernel.launch.config workgroups(%tgs, %c1, %c1) workgroup_size(%cL, %c1, %c1) : index",
+         f"}} launch(%tokens_arg: index, {params}) {{",
+         f"  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, {MAX_TOKENS})] : index"]
+    if cmb:
+        L.append("  %rows = index.assume %rows_arg [range(%rows_arg, 1, 1048576)] : index")
+    L += [f"  %c{NT}nt = index.constant {NT} : index", f"  %c{NT - 1}nt1 = index.constant {NT - 1} : index",
+          f"  %tgl0 = index.add %tokens, %c{NT - 1}nt1 : index", f"  %tgl = index.div %tgl0, %c{NT}nt : index",
+          "  %tg_id = kernel.workgroup.id<x> : index", "  %tg = index.assume %tg_id [lt(%tg_id, %tgl)] : index",
+          f"  %tbase = index.mul %tg, %c{NT}nt : index",
+          "  %lane_id = kernel.workitem.id<x> : index", f"  %lane = index.assume %lane_id [range(%lane_id, 0, {WG - 1})] : index",
+          "  %wave_id = kernel.subgroup.id : index", f"  %wave = index.assume %wave_id [range(%wave_id, 0, {NW - 1})] : index",
+          "  %wl_id = kernel.subgroup.lane.id : index", "  %wl = index.assume %wl_id [range(%wl_id, 0, 31)] : index",
+          "  %zero = index.constant 0 : offset", "  %zero_f = scalar.constant 0.0 : f32", "  %c0 = index.constant 0 : index",
+          f"  %c{VEC} = index.constant {VEC} : index", f"  %first = index.mul %lane, %c{VEC} : index",
+          f"  %x_view = buffer.view %x[%zero] : buffer -> view<[%tokens]x{W}xf16>",
+          f"  %w_view = buffer.view %w[%zero] : buffer -> view<{W}xf32>",
+          f"  %iw_view = buffer.view %iw[%zero] : buffer -> view<{HC}x{W}xf32>",
+          f"  %count = scalar.constant {_f(H)} : f32", f"  %eps = scalar.constant {eps} : f32",
+          "  %lv_view = buffer.view %info[%zero] : buffer -> view<[%tokens]x4xi32>", "  %lv_dead = scalar.constant 0 : i32",
+          f"  %rb = index.constant {NT * NW * NV * 4} : offset", "  %red_buf = buffer.alloca<workgroup> align(16) %rb : buffer",
+          f"  %red = buffer.view %red_buf[%zero] : buffer -> view<{NT}x{NW}x{NV}xf32>",
+          "  %wl0 = index.cmp eq, %wl, %c0 : index", "  %c1i = index.constant 1 : index", f"  %cNT = index.constant {NT} : index"]
+    for k in range(NP):
+        L += [f"  %oy{k} = index.constant {k * SPAN} : index", f"  %yc{k}_raw = index.add %first, %oy{k} : index",
+              f"  %yc{k} = index.assume %yc{k}_raw [range(%yc{k}_raw, 0, {H - VEC}), multiple_of(%yc{k}_raw, {VEC})] : index"]
+    WIW = {}   # w * iw[j] of the lane's columns: loop invariants (NT > 1) or loaded where used (NT = 1: 173 -> fewer VGPRs)
+    for s in range(HC):
+        for k in range(NP):
+            L += [f"  %oc{s}_{k} = index.constant {s * H + k * SPAN} : index", f"  %ci{s}_{k}_raw = index.add %first, %oc{s}_{k} : index",
+                  f"  %ci{s}_{k} = index.assume %ci{s}_{k}_raw [range(%ci{s}_{k}_raw, 0, {W - VEC}), multiple_of(%ci{s}_{k}_raw, {VEC})] : index"]
+            w_ = [f"  %wv{s}_{k} = vector.load %w_view[%ci{s}_{k}] : view<{W}xf32> -> vector<4xf32>"]
+            for j in range(HC):
+                w_ += [f"  %iw{s}_{k}_{j} = vector.load %iw_view[{j}, %ci{s}_{k}] : view<{HC}x{W}xf32> -> vector<4xf32>",
+                       f"  %wiw{s}_{k}_{j} = vector.mulf %wv{s}_{k}, %iw{s}_{k}_{j} : vector<4xf32>"]
+            if NT > 1:
+                L += w_
+            else:
+                WIW[s, k] = w_
+    if post:
+        L += [f"  %y_view = buffer.view %y[%zero] : buffer -> view<[%tokens]x{H}xf32>",
+              f"  %pin_view = buffer.view %pin[%zero] : buffer -> view<[%tokens]x{HC}x{HC}xf32>",
+              f"  %inv_ns = scalar.constant {_f(1.0 / HC)} : f32", "  %two = scalar.constant 2.0 : f32"]
+    if cmb:
+        L += ["  %c0_i32 = scalar.constant 0 : i32", "  %zero4 = vector.splatf 0.0 : vector<4xf32>",
+              f"  %ys_view = buffer.view %ys[%zero] : buffer -> view<[%rows]x{H}xf16>",
+              f"  %pos_view = buffer.view %pos[%zero] : buffer -> view<[%tokens]x{KU}xi32>",
+              f"  %cw_view = buffer.view %wts[%zero] : buffer -> view<[%tokens]x{KU}xf32>",
+              "  %sg_view = buffer.view %sg[%zero] : buffer -> view<[%tokens]xf32>"]
+    if not post:
+        L.append("  %one4 = vector.splatf 1.0 : vector<4xf32>")
+    B = ["  %tok_raw = index.add %tbase, %ti : index", "  %tin = index.cmp ult, %tok_raw, %tokens : index", "  scf.if %tin {",
+         "  %token = index.assume %tok_raw [lt(%tok_raw, %tokens)] : index",
+         "  %lv_word = view.load %lv_view[%token, 2] : view<[%tokens]x4xi32> -> i32",
+         "  %row_live = scalar.cmpi ne, %lv_word, %lv_dead : i32"]
+    if post:
+        for k in range(NP):
+            B.append(f"  %yo{k} = vector.load %y_view[%token, %yc{k}] : view<[%tokens]x{H}xf32> -> vector<4xf32>")
+        for s in range(HC):
+            acc = "%zero_f"
+            for k in range(HC):
+                B += [f"  %pi{s}_{k} = view.load %pin_view[%token, {k}, {s}] : view<[%tokens]x{HC}x{HC}xf32> -> f32",
+                      f"  %ps{s}_{k} = scalar.addf {acc}, %pi{s}_{k} : f32"]
+                acc = f"%ps{s}_{k}"
+            B += [f"  %z{s} = scalar.mulf {acc}, %inv_ns : f32", f"  %sgm{s} = scalar.logisticf<afn> %z{s} : f32",
+                  f"  %g{s} = scalar.mulf %sgm{s}, %two : f32", f"  %gv{s} = vector.splat %g{s} : vector<4xf32>"]
+    if cmb:   # g_moe_combine_sorted16_lv, in its order
+        C = ["  %sg_t = view.load %sg_view[%token] : view<[%tokens]xf32> -> f32", "  %sg_v = vector.splat %sg_t : vector<4xf32>"]
+        for e in range(KU):
+            C += [f"  %cw{e} = view.load %cw_view[%token, {e}] : view<[%tokens]x{KU}xf32> -> f32",
+                  f"  %p{e} = view.load %pos_view[%token, {e}] : view<[%tokens]x{KU}xi32> -> i32",
+                  f"  %ok{e} = scalar.cmpi sge, %p{e}, %c0_i32 : i32", f"  %cwv{e} = vector.splat %cw{e} : vector<4xf32>",
+                  f"  %pc{e} = scalar.maxsi %p{e}, %c0_i32 : i32", f"  %pb{e} = scalar.assume %pc{e} [range(%pc{e}, 0, 1048575)] : i32",
+                  f"  %pi{e} = index.cast %pb{e} : i32 to index", f"  %pr{e} = index.assume %pi{e} [lt(%pi{e}, %rows)] : index"]
+        for k in range(NP):
+            C.append(f"  %ysc{k} = vector.mulf %yo{k}, %sg_v : vector<4xf32>")
+            prev = f"%ysc{k}"
+            for e in range(KU):
+                C += [f"  %vh{k}_{e} = vector.load %ys_view[%pr{e}, %yc{k}] : view<[%rows]x{H}xf16> -> vector<4xf16>",
+                      f"  %vx{k}_{e} = vector.extf %vh{k}_{e} : vector<4xf16> to vector<4xf32>",
+                      f"  %vf{k}_{e} = scf.select %ok{e}, %vx{k}_{e}, %zero4 : vector<4xf32>",
+                      f"  %ca{k}_{e} = vector.fmaf %cwv{e}, %vf{k}_{e}, {prev} : vector<4xf32>"]
+                prev = f"%ca{k}_{e}"
+        tys = ", ".join(["vector<4xf32>"] * NP)
+        B.append(f"  {', '.join(f'%yv{k}' for k in range(NP))} = scf.if %row_live -> ({tys}) {{")
+        B += ["  " + c for c in C]
+        B += [f"    scf.yield {', '.join(f'%ca{k}_{KU - 1}' for k in range(NP))} : {tys}", "  } else {",
+              f"    scf.yield {', '.join(f'%yo{k}' for k in range(NP))} : {tys}", "  }"]
+    elif post:
+        B.append("  %zero4y = vector.splatf 0.0 : vector<4xf32>")
+        for k in range(NP):
+            B.append(f"  %yv{k} = vector.addf %yo{k}, %zero4y : vector<4xf32>")
+    for s in range(HC):
+        for k in range(NP):
+            ss_prev = "%zero_f" if k == 0 else f"%ss{s}_{k - 1}"
+            B += [f"  %xh{s}_{k} = vector.load %x_view[%token, %ci{s}_{k}] : view<[%tokens]x{W}xf16> -> vector<4xf16>",
+                  f"  %xi{s}_{k} = vector.extf %xh{s}_{k} : vector<4xf16> to vector<4xf32>"]
+            if post:
+                B += [f"  %iy{s}_{k} = vector.mulf %yv{k}, %gv{s} : vector<4xf32>",
+                      f"  %x{s}_{k} = vector.addf %xi{s}_{k}, %iy{s}_{k} : vector<4xf32>",
+                      f"  %xo{s}_{k} = vector.fptrunc %x{s}_{k} : vector<4xf32> to vector<4xf16>",
+                      f"  vector.store %xo{s}_{k}, %x_view[%token, %ci{s}_{k}] : vector<4xf16>, view<[%tokens]x{W}xf16>"]
+            else:
+                B.append(f"  %x{s}_{k} = vector.mulf %xi{s}_{k}, %one4 : vector<4xf32>")
+            B += [f"  %q{s}_{k} = vector.mulf %x{s}_{k}, %x{s}_{k} : vector<4xf32>",
+                  f"  %ss{s}_{k} = vector.reduce<addf> %q{s}_{k}, {ss_prev} : vector<4xf32>, f32"] + WIW.get((s, k), [])
+            for j in range(HC):
+                ap = "%zero_f" if k == 0 else f"%a{s}_{k - 1}_{j}"
+                B += [f"  %pp{s}_{k}_{j} = vector.mulf %x{s}_{k}, %wiw{s}_{k}_{j} : vector<4xf32>",
+                      f"  %a{s}_{k}_{j} = vector.reduce<addf> %pp{s}_{k}_{j}, {ap} : vector<4xf32>, f32"]
+    vals = [f"%ss{s}_{NP - 1}" for s in range(HC)] + [f"%a{s}_{NP - 1}_{j}" for s in range(HC) for j in range(HC)]
+    for v, src in enumerate(vals):
+        B.append(f"  %rw{v} = kernel.subgroup.reduce<addf> {src} : f32")
+    B.append("  scf.if %wl0 {")
+    B += [f"    view.store %rw{v}, %red[%ti, %wave, {v}] : f32, view<{NT}x{NW}x{NV}xf32>" for v in range(NV)]
+    B += ["  }", "  }"]
+    L.append("  scf.for %ti = [%c0 to %cNT step %c1i] {")
+    L += ["  " + b for b in B]
+    L += ["  }", "  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)",
+          f"  %cnv = index.constant {NV} : index", f"  %cnl = index.constant {NT * NV} : index",
+          "  %rl = index.cmp ult, %lane, %cnl : index", "  scf.if %rl {",
+          "    %ri_raw = index.div %lane, %cnv : index", f"    %ri = index.assume %ri_raw [range(%ri_raw, 0, {NT - 1})] : index",
+          "    %rv_raw = index.rem %lane, %cnv : index", f"    %rv = index.assume %rv_raw [range(%rv_raw, 0, {NV - 1})] : index",
+          f"    %c{HC}h = index.constant {HC} : index", "    %is_ss = index.cmp ult, %rv, %c" + str(HC) + "h : index",
+          f"    %rd_raw = index.sub %rv, %c{HC}h : index", "    %rd0 = scf.select %is_ss, %c0, %rd_raw : index",
+          f"    %rd = index.assume %rd0 [range(%rd0, 0, {HC * HC - 1})] : index",
+          f"    %rs_d = index.div %rd, %c{HC}h : index", "    %rs_raw = scf.select %is_ss, %rv, %rs_d : index",
+          f"    %rs = index.assume %rs_raw [range(%rs_raw, 0, {HC - 1})] : index",
+          "    %tok2_raw = index.add %tbase, %ri : index", "    %tin2 = index.cmp ult, %tok2_raw, %tokens : index", "    scf.if %tin2 {",
+          "    %tok2 = index.assume %tok2_raw [lt(%tok2_raw, %tokens)] : index"]
+    acc_s, acc_v = None, None
+    for v in range(NW):
+        L += [f"    %qs{v} = view.load %red[%ri, {v}, %rs] : view<{NT}x{NW}x{NV}xf32> -> f32",
+              f"    %qv{v} = view.load %red[%ri, {v}, %rv] : view<{NT}x{NW}x{NV}xf32> -> f32"]
+        if acc_s is None:
+            acc_s, acc_v = f"%qs{v}", f"%qv{v}"
+        else:
+            L += [f"    %as{v} = scalar.addf {acc_s}, %qs{v} : f32", f"    %av{v} = scalar.addf {acc_v}, %qv{v} : f32"]
+            acc_s, acc_v = f"%as{v}", f"%av{v}"
+    L += [f"    %mean = scalar.divf {acc_s}, %count : f32", "    %stable = scalar.addf %mean, %eps : f32",
+          "    %inv = scalar.rsqrtf %stable : f32",
+          "    scf.if %is_ss {",
+          "      %lw2 = view.load %lv_view[%tok2, 2] : view<[%tokens]x4xi32> -> i32",
+          "      %live2 = scalar.cmpi ne, %lw2, %lv_dead : i32", "      %iro = scf.select %live2, %inv, %zero_f : f32",
+          f"      %ir_view = buffer.view %ir[%zero] : buffer -> view<[%tokens]x{HC}xf32>",
+          f"      view.store %iro, %ir_view[%tok2, %rs] : f32, view<[%tokens]x{HC}xf32>",
+          "    } else {",
+          f"      %po = scalar.mulf %inv, {acc_v} : f32",
+          f"      %pout_view = buffer.view %pout[%zero] : buffer -> view<[%tokens]x{HC * HC}xf32>",
+          f"      view.store %po, %pout_view[%tok2, %rd] : f32, view<[%tokens]x{HC * HC}xf32>",
+          "    }", "    }", "  }", "  kernel.return", "}"]
+    return "\n".join(L) + "\n"
+
+
 # ======================================================================================================================
 # g_hc_post_pin(_x16): x_s += y * 2 sigmoid(inj_s)
 # ======================================================================================================================
@@ -786,7 +970,8 @@ OTHER = ["g_hc_spread", "g_hc_spread_x16", "g_hc_spread_lv", "g_hc_spread_lv_x16
          "g_hc_act", "g_hc_act_lv", "g_hc_act_ks", "g_hc_act_q8", "g_hc_act_ks_f16",
          "g_hc_mix", "g_hc_mix_lv", "g_hc_mix_h16", "g_hc_mix_q8",
          "g_hc_post_pin", "g_hc_post_pin_x16", "g_mtp_hc_concat", "g_mtp_hc_in",
-         "g_split_qkv_gate", "g_split_qkv_gate_lv", "g_spec_rmsnorm_w"]
+         "g_split_qkv_gate", "g_split_qkv_gate_lv", "g_spec_rmsnorm_w",
+         "g_hc_pp_post_inv_tok_cmb_live_x16"]   # prefill.hc.fold_combine
 
 
 def names(geo=None):
@@ -815,6 +1000,9 @@ def emit(name, geo):
 
 
 def _emit(name, geo):
+    mt = re.fullmatch(r"g_hc_pp(_post)?_inv_tok(_cmb)?_live_x16", name)
+    if mt:   # the one-workgroup-per-token pre kernel (cmb: choice prefill.hc.fold_combine)
+        return hc_pp_tok(geo, post=bool(mt.group(1)), cmb=bool(mt.group(2)))
     m = re.fullmatch(r"g_hc_pp((?:_(?:post|ni|h16|q8|inv|live|kt|x16o|x16))*)", name)
     if m:
         flags = m.group(1).split("_")[1:]
