@@ -96,6 +96,18 @@
     "context.kernel_max": 1048576
    },
    "evidence": "Strix Halo serves the native context, 1048576 (fleet entry --context 1048576 --pool 1114112, built with --memory-gib 80: 29.8 GiB KV + 35.6 GiB weights + 10.8 GiB workspace, served with --memory_bytes=83000000000): the generated kernels' position bounds lifted to it (formats.lift_context_cap; gen_qsa derives its pooled-block bounds from the cap). The R9700 set keeps the default cap (its preset serves 262144, the cap). Evidence: PR qwen4-1m-ctx (kernel tests at positions above 262144, ctx_admit and a full-context completion locally, DevLab gates)."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "qsa.select.split": true,
+    "qsa.proj.tile64": true
+   },
+   "evidence": "qwen4-strix-attn lane, local Strix Halo, seed-7 perf.py interleaved base/new/base/new vs the base package: prefill 8k/16k/32k 2591/2431/2265 -> 2633/2512/2414 (+1.6/+3.3/+6.6 %), 1k/2k 2197/2387 -> 2188/2379, decode 72.9/79.4 -> 72.3/79.6 (ties; decode_2k acceptance unchanged). HAL profile of the 32k request: tiled selection qsa_select_tiles 4055 ms -> qsa_score_tiles_split + qsa_select_scored_tiles 1029 + 187 ms, device busy 44.4 -> 41.3 s. Both exact: the split pair selects the same set as qsa_select_tiles (qsa_ktest split cases, gfx11) and the 64-wide projections are bit-identical (qsa_proj_tile64); greedy text on 6k- and 15k-token prompts matches the base package. The split scores reuse the qsa_scores rows: no device-memory change at 1M context."
   }
  ]
 }
