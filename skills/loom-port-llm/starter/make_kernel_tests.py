@@ -4185,6 +4185,91 @@ if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1" and os.environ.get
 }}
 """)
         print(f"moe_gemm layer {li}: {gun}/{fd}, mean |act| {np.abs(act_ref).mean():.3g}, mean |ys| {np.abs(ys_ref).mean():.3g}")
+# choice moe.decode.dedup (gen_moe.expert_mv_dd: the int8 decode expert matvecs under their usual names, one workgroup per
+# distinct expert): rows that share experts, serving-shaped: a verify step (4 rows: one with row 0's experts in another order,
+# one sharing 4, one sharing none), 4 streams x 4 rows (16 rows, every other one with row 0's experts) and 40 rows that all
+# pick the same 8 experts (more sharers than one workgroup takes: chunks of moe.decode.dedup_m). gate/up and down outputs of
+# every assignment against float64 over the q8_1-rounded inputs (down reads the reference activations' q8_1 rows, so a code
+# that rounds the other way at a .5 boundary in the kernel's f32 activations does not move the comparison).
+def _moe_dd_kernel(name):
+    t = _pkg_llm_text() or ""
+    i = t.find(f'kernel.def export("{name}")')
+    return i >= 0 and "%lst_bytes" in t[i:t.find("kernel.return", i)]
+if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1" and not cfg["moe"].get("gate_up_fused") and _pkg_llm_text():
+    _Md = cfg["moe"]; _Ed, _KUd, _FEd = _Md["experts"], _Md["used"], _Md["ffn"]
+    _seen_dd = set()
+    for li in range(_Md["leading_dense"], cfg["layers"]):
+        b = f"blk.{li}."
+        if b + "ffn_gate_exps.weight" not in T:
+            continue
+        fg = T[b + "ffn_gate_exps.weight"].tensor_type.name.lower(); fu = T[b + "ffn_up_exps.weight"].tensor_type.name.lower()
+        fd = T[b + "ffn_down_exps.weight"].tensor_type.name.lower()
+        rm = re.search(r'kernel\.def export\("g_moe_gu_%s_q8_k%d_r(\d+)"\)' % (fg, H), _pkg_llm_text())
+        if fg != fu or not rm or (fg, fd) in _seen_dd:
+            continue
+        Rd = int(rm.group(1)); gname, dname = f"g_moe_gu_{fg}_q8_k{H}_r{Rd}", f"g_moe_dn_{fd}_q8_k{_FEd}_r{Rd}"
+        if not (_moe_dd_kernel(gname) or _moe_dd_kernel(dname)) or f'kernel.def export("{dname}")' not in _pkg_llm_text():
+            continue
+        _seen_dd.add((fg, fd))
+        def _exp(name, e, n):   # expert e's dequantized [n, K] rows of a 3-D expert tensor
+            d = np.asarray(T[name].data).reshape(_Ed, -1)
+            return dequantize(d[e], T[name].tensor_type).reshape(n, -1).astype(np.float64)
+        tg = f"dd{li}"
+        for n_, nm_ in (("wg", "ffn_gate_exps"), ("wu", "ffn_up_exps"), ("wd", "ffn_down_exps")):
+            save(f"{tg}_{n_}", raw(b + nm_ + ".weight"))
+        gt_, dt_d = ty(raw(b + "ffn_gate_exps.weight")), ty(raw(b + "ffn_down_exps.weight"))
+        for kind, t in (("v", 4), ("c", 16), ("a", 40)):
+            ids = np.stack([rng.choice(_Ed, _KUd, replace=False) for _ in range(t)]).astype(np.int32)
+            if kind == "v":
+                ids[1] = ids[0][::-1]; ids[2, :_KUd // 2] = ids[0, _KUd // 2:]
+                if len(set(ids[2].tolist())) < _KUd:
+                    ids[2] = np.roll(ids[0], _KUd // 2)
+            elif kind == "c":
+                ids[::2] = ids[0][None, ::-1]
+            else:
+                ids[:] = ids[0][None]
+            hx = rng.standard_normal((t, H)).astype(np.float32)
+            hq = q8_ref(hx).astype(np.float64)
+            W = {e: (_exp(b + "ffn_gate_exps.weight", e, _FEd), _exp(b + "ffn_up_exps.weight", e, _FEd),
+                     _exp(b + "ffn_down_exps.weight", e, H)) for e in set(ids.reshape(-1).tolist())}
+            act = np.zeros((t * _KUd, _FEd)); ys = np.zeros((t * _KUd, H))
+            for a in range(t * _KUd):
+                wg_, wu_, wd_ = W[int(ids.reshape(-1)[a])]
+                g = wg_ @ hq[a // _KUd]; u = wu_ @ hq[a // _KUd]
+                act[a] = g / (1 + np.exp(-g)) * u
+            aq = q8_ref(act.astype(np.float32)).astype(np.float64)
+            for a in range(t * _KUd):
+                ys[a] = W[int(ids.reshape(-1)[a])][2] @ aq[a]
+            sx = f"{tg}_{kind}"
+            for n_, a_ in (("h", hx), ("ids", ids), ("act", act.astype(np.float32)), ("ys", ys.astype(np.float32))):
+                save(f"{sx}_{n_}", a_)
+            ta = t * _KUd
+            cases.append(f"""check.case public @moe_dedup_{kind}_{li} {{
+  %t = check.literal value({t}) : index
+  %ta = check.literal value({ta}) : index
+  %nFE = check.literal value({_FEd}) : index
+  %nH = check.literal value({H}) : index
+  %h = check.file.read.npy path("{sx}_h.npy") : tensor<{t}x{H}xf32>
+  %ids = check.file.read.npy path("{sx}_ids.npy") : tensor<{t}x{_KUd}xi32>
+  %wg = check.file.read.npy path("{tg}_wg.npy") : {gt_}
+  %wu = check.file.read.npy path("{tg}_wu.npy") : {gt_}
+  %wd = check.file.read.npy path("{tg}_wd.npy") : {dt_d}
+  %eact = check.file.read.npy path("{sx}_act.npy") : tensor<{ta}x{_FEd}xf32>
+  %eys = check.file.read.npy path("{sx}_ys.npy") : tensor<{ta}x{H}xf32>
+  %hq = check.generate.fill value(0) : tensor<{t}x{2 * H}xi8>
+  %act = check.generate.fill value(0.0) : tensor<{ta}x{_FEd}xf32>
+  %actq = check.generate.fill value(0) : tensor<{ta}x{2 * _FEd}xi8>
+  %ys = check.generate.fill value(0.0) : tensor<{ta}x{H}xf32>
+  kernel.launch @g_quant_q8[%t, %nH](%t, %nH, %h, %hq) : [index, index](index, index, tensor<{t}x{H}xf32>, tensor<{t}x{2 * H}xi8>)
+  kernel.launch @{gname}[%nFE, %ta](%nFE, %ta, %ids, %hq, %wg, %wu, %act) : [index, index](index, index, tensor<{t}x{_KUd}xi32>, tensor<{t}x{2 * H}xi8>, {gt_}, {gt_}, tensor<{ta}x{_FEd}xf32>)
+  kernel.launch @g_quant_q8[%ta, %nFE](%ta, %nFE, %eact, %actq) : [index, index](index, index, tensor<{ta}x{_FEd}xf32>, tensor<{ta}x{2 * _FEd}xi8>)
+  kernel.launch @{dname}[%nH, %ta](%nH, %ta, %ids, %actq, %wd, %ys) : [index, index](index, index, tensor<{t}x{_KUd}xi32>, tensor<{ta}x{2 * _FEd}xi8>, {dt_d}, tensor<{ta}x{H}xf32>)
+  check.expect.close actual(%act) expected(%eact) atol({2e-3 * float(np.abs(act).mean()):.3g}) rtol(2.0e-3) nan(different) : tensor<{ta}x{_FEd}xf32>
+  check.expect.close actual(%ys) expected(%eys) atol({5e-3 * float(np.abs(ys).mean()):.3g}) rtol(5.0e-3) nan(different) : tensor<{ta}x{H}xf32>
+  check.return
+}}
+""")
+        print(f"moe dedup layer {li}: {gname} dedup={_moe_dd_kernel(gname)}, {dname} dedup={_moe_dd_kernel(dname)}")
 # decode.verify.fuse (gen_pstep.py): every g_pmv_* kernel of this build on synthetic split planes (MXFP4 nibbles "pairs" order + E8M0
 # scales), float64 references over llama.cpp's q8_1 activations of the kernel's own producer (f32 rows, silu(f) * u, rmsnorm(x) * w).
 # The persistent ones get rows for at least two row groups per workgroup; the accumulate store adds into a random y.
