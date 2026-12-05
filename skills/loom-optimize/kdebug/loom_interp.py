@@ -21,10 +21,10 @@ computed exactly, subgroup/workgroup reductions use a butterfly tree, fma is com
 kernel variants that survives --promote is math (a lost or changed term), one that vanishes is rounding/order.
 
 WMMA: vector.fragment / fragment.load / fragment.store / vector.mma follow the gfx11 wave32 16x16x16 layout; mma is
-exact products plus one rounding to the accumulator type, so the GPU differs by ulps (its internal order is not
-modeled). gfx12 (R9700) fragment layouts raise Unsupported. Strided views (encoding.layout.strided), ctpop/cttz and
-view.atomic.reduce are supported; a
-buffer chosen per lane (scf.select of buffers) is read-only.
+exact products plus one rounding to the accumulator type. The gfx1151 WMMA unit is less exact (measured up to 2^-17 of
+sum |a b| on a K = 2048 GEMM), so compare WMMA outputs with the GPU at that tolerance, not ulps. gfx12 (R9700) fragment
+layouts raise Unsupported. Also supported: strided views (encoding.layout.strided), ctpop/cttz, view.atomic.reduce,
+and a buffer chosen per lane (scf.select of buffers; read-only).
 Not supported (raises Unsupported naming the op): other fragment shapes and roles, vector access along a non-unit
 innermost stride.
 Race model limit: release arrives are counted per workgroup, not per counter, so a kernel that synchronizes through two
