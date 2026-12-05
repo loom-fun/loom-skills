@@ -17,6 +17,13 @@
   {
    "when": {},
    "set": {
+    "draft.propose.head": "q6_k"
+   },
+   "evidence": "With the Q8_0 MTP sidecar (ggml-org/Qwen4-35B-A3B-GGUF mtp-Qwen4-35B-A3B-Q8_0.gguf; tensor data identical to unsloth's MTP/ copy, which was measured), the proposals' head rows [0, 65536) + added tokens stay native Q6_K instead of a Q4_0 copy: local Strix Halo 123 W ABAB vs the Q4_K_M sidecar + Q4_0 rows: decode 72.9 vs 71.3 tok/s, decode_2k 79.7 vs 76.2 (acceptance 0.49 vs 0.44), decode_32k 66.7 vs 60.7; prefill tie; greedy text identical. Q8_0 sidecar alone: decode_2k 78.2."
+  },
+  {
+   "when": {},
+   "set": {
     "moe.decode.rows_per_wg": 4
    },
    "evidence": "Carried from the hand-built package published as loom-fun-staging/Qwen-Qwen4-35B-A3B-loom (generator dirty_choices moe.decode.rows_per_wg, MOE_R=4 in its Strix Halo programs; its R9700 programs used the generator default 2 for this geometry). The choice is not per-target, so a device-keyed rule could not resolve for a dual-target build of the model (resolve._check_devices): it holds for both program sets; the R9700 rows of the DevLab A/B against the published card measure it there."
@@ -96,6 +103,94 @@
     "context.kernel_max": 1048576
    },
    "evidence": "Strix Halo serves the native context, 1048576 (fleet entry --context 1048576 --pool 1114112, built with --memory-gib 80: 29.8 GiB KV + 35.6 GiB weights + 10.8 GiB workspace, served with --memory_bytes=83000000000): the generated kernels' position bounds lifted to it (formats.lift_context_cap; gen_qsa derives its pooled-block bounds from the cap). The R9700 set keeps the default cap (its preset serves 262144, the cap). Evidence: PR qwen4-1m-ctx (kernel tests at positions above 262144, ctx_admit and a full-context completion locally, DevLab gates)."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "moe.prefill.ws128": true
+   },
+   "evidence": "qwen4-strix-moepf lane, local Strix Halo, perf.py seed 7, interleaved base/new/base/new vs the generated package at 08c16a2c: prefill 1k/2k/8k/16k/32k 2212/2405/2616/2449/2278 -> 2368/2553/2769/2584/2395 tok/s (+5..7 %), decode 71.6/76.3 -> 71.3/76.0 (noise). pf2k HAL profile, us/token: expert gate/up 62.3 -> 47.0, down Q6_K 27.2 -> 17.1, down Q4_K 22.5 -> 14.9 (experts total 112 -> 79). Kernels bit-identical to the 64-row f16 chain (old-vs-new A/B, atol 0). The R9700 program set (its own build) is not keyed and stays on the 64-row tiles."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "prefill.fuse.qg_split": true,
+    "prefill.gdn.conv_qkn": true,
+    "prefill.gdn.qz_conv": true
+   },
+   "evidence": "qwen4-strix-epi lane, local Strix Halo 123 W, HAL pf2k vs the mq8p6 stack: qkv GEMM conv epilogue (qz_conv) qz GEMMs 47.1 -> 48.1 us/token + conv fix-up 0.3, g_gdn_conv 11.7 -> 0.2, g_gdn_qk_norm_lv 3.7 -> 0 (busy 439.1 -> 417.3); qg_split g_split_qgate_lv 3.75 -> 0 for ~+0.9 in the q4_k m256 store; conv_qkn covers the epochs that are not a multiple of 256 rows. All bit-identical (kernel A/B tests); greedy text identical. perf.py seed 7 ABAB vs mq8p6: prefill 1k/2k 2178/2383 -> 2251/2458 (+3.4/+3.2 %), 8k/16k/32k 2581/2428/2258 -> 2673/2507/2331 (+3.6/+3.2/+3.3 %); decode 72.8/79.7/68.1 -> 72.3/79.4/67.1 (within noise). pf8k HAL (with the alpha/beta WMMA also on) busy 383.7 -> 368.6 us/token."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "prefill.hc.rebuild": true
+   },
+   "evidence": "lane qwen4-strix-hcpf, local Strix Halo, seed-7 perf.py interleaved base/new/base/new (means): pf 1k/2k 2180/2378 -> 2277/2492 (+4.5/+4.8 %), 8k/16k/32k 2588/2430/2247 -> 2687/2505/2346 (+3.8/+3.1/+4.4 %), decode 71.0 -> 71.1, decode_2k 75.7 -> 75.0 (MTP acceptance 0.439 -> 0.421 from the new prefill numerics). HAL profiles back to back: device busy pf2k 434 -> 407 us/token, pf8k 384 -> 372 (pre kernel 41.6 -> 26.9, up+mix GEMM + row scale 37.9 -> 20.1, down GEMM 15.6 -> 16.9 at pf2k). LEVEL=dev gates: golden, compare, vision, consistency, spec PASS. Strix Halo programs only: the R9700 set (its own build) keeps the generated chain (no gfx12 _xr twins)."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "moe.decode.dedup": "gu:q4_k,dn:q6_k,dn:q4_k",
+    "moe.decode.dedup_early": "gu",
+    "moe.decode.dedup_half": "q6_k"
+   },
+   "evidence": "qwen4-strix-expdec lane, local Strix Halo, vs the stack base: kernel A/B bitwise exact (t=4/16/40, two layers, negative control fails). HAL dec profile per call gate/up 129.4 -> 122.3 us, down Q6_K 147.8 -> 103.1, down Q4_K 68.1 -> 65.3 (routed experts 9.55 -> 8.31 ms per verify step); c4 profile 3106 -> 2669 us/token. perf.sh short C4=1 interleaved base/new x2: decode 72.88/70.30 -> 75.51/75.12 tok/s, decode_2k 79.62/75.80 -> 81.81/81.42, c4 145.4/139.8 -> 147.8/146.5. Q8_0 MTP expert kernels stay off (1-row draft: 86 -> 96 us with dedup); dedup_early only for gate/up (down loses); dedup_half only for Q6_K down (Q4_K down 65 -> 69 us). R9700 programs take the same kernels (not per-target), unmeasured there. Keyed to Strix Halo: the R9700 program set is its own build and is not measured with it."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "decode.spec.gdn_fold": true,
+    "hybrid.gdn.row_lanes": 8,
+    "hybrid.gdn.cols": 2,
+    "decode.gdn.rec_qk": true,
+    "qsa.decode.chunk_listed": true,
+    "qsa.decode.gemv_unroll": 8
+   },
+   "evidence": "qwen4-strix-gdndec lane, local Strix Halo, perf.sh short ABAB vs the 6b623c5a package: decode 72.99 -> 77.0 tok/s (+5.5 %), decode_2k 79.71 -> 83.5 (+4.7 %), c4 144.2 -> 148.3 (+2.8 %). HAL dec profile per drafted step: gated delta-net 2.6 -> ~1.4 ms (replay capture/restore/recurrence 2.09 ms -> fold recording + fold 1.0 ms; 512 one-wave column groups (row_lanes 8 keeps the sum order: bit-identical) take the recording recurrence 0.655 -> 0.471 ms; rec_qk drops g_gdn_qk_norm 0.08 ms); QSA indexer score_chunk 0.327 -> 0.008 ms (grid from the live count instead of the context capacity), index_k 0.350 -> 0.193 ms (8x unrolled GEMV loads). All bit-identical to the old path (kernel tests: gdn_fold_vs_replay, *_recqk, qsa_index_k_gemv old-vs-new A/B with a negative control). decode.spec.gdn_fold_defer measured no end-to-end win (+5.7 MiB recurrent state per row) and stays off. Keyed to Strix Halo: the R9700 program set is its own build and is not measured with it."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "qsa.select.split": true,
+    "qsa.proj.tile64": true
+   },
+   "evidence": "qwen4-strix-attn lane, local Strix Halo, seed-7 perf.py interleaved base/new/base/new vs the base package: prefill 8k/16k/32k 2591/2431/2265 -> 2633/2512/2414 (+1.6/+3.3/+6.6 %), 1k/2k 2197/2387 -> 2188/2379, decode 72.9/79.4 -> 72.3/79.6 (ties; decode_2k acceptance unchanged). HAL profile of the 32k request: tiled selection qsa_select_tiles 4055 ms -> qsa_score_tiles_split + qsa_select_scored_tiles 1029 + 187 ms, device busy 44.4 -> 41.3 s. Both exact: the split pair selects the same set as qsa_select_tiles (qsa_ktest split cases, gfx11) and the 64-wide projections are bit-identical (qsa_proj_tile64); greedy text on 6k- and 15k-token prompts matches the base package. The split scores reuse the qsa_scores rows: no device-memory change at 1M context."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "draft.gate.occ_depth": 1,
+    "decode.mv.many_wg": 256
+   },
+   "evidence": "qwen4-strix-c4draft lane, local Strix Halo 123 W, c4_steady 4 streams interleaved vs the stack with expert dedup (b2): gated (anchors only at >= 2 streams) 147.3/147.6/148.1 tok/s; draft.gate.occ_depth 1 (4 spans x 2 tokens, MTP proposals one round, acceptance 0.63) 169.8; + decode.mv.many_wg 256 (8/16-token int8 matvecs on fuller grids, same results) 173.0/171.4. Ungated depth 3 (SPEC_OCC_MIN=0) 108-115 (acceptance 0.31), with the 0.85 confidence stop 140-143 (151-158 with many_wg). 4 concurrent greedy streams give the gated build's text token for token; single-stream programs unchanged by occ_depth. The R9700 set (2 rows) is not keyed: unmeasured there."
   }
  ]
 }

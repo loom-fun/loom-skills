@@ -301,6 +301,11 @@ CHOICE("decode.mv.wg4", "int", 128, "MV_WG4", doc="Workgroup target of 4-token m
 CHOICE("decode.mv.wg_long", "int", 640, "MV_WG_LONG", doc="Workgroup target of 1-token matvecs with K >= 8192.", **_MV)
 CHOICE("decode.mv.q8_r16", "bool", True, "MV_Q8_R16", doc="Int8 multi-token matvecs with 16 rows when n % 16 == 0.", **_MV)
 CHOICE("decode.mv.q8_r32", "bool", True, "MV_Q8_R32", doc="Int8 16-token matvecs with 32 rows (pair kernels / K >= 8192).", **_MV)
+CHOICE("decode.mv.many_wg", "int", 0, "MV_Q8_MANY_WG", from_pr="qwen4-strix-c4draft",
+       doc="Int8 8/16-token matvecs halve their rows per workgroup while the launch would have fewer than this many workgroups "
+       "(not below 4 rows at K >= 8192; mv_rows.iq_r). Same results (a row's arithmetic does not depend on R). 0: off. "
+       "Qwen4-35B-A3B 4-stream drafted verify (16 rows): shared gate/up 512x2048 55.0 -> 16.8 us, hyper-connection 256x8192 "
+       "38.9 -> 18.6 us; 8/16-token matvecs 1968 -> 1494 us per generated token.", **_MV)
 CHOICE("decode.spec.gdn_copy_split", "int", 1, "GDN_COPY_SPLIT", kernels=["g_gdn_capture*", "g_gdn_restore*"], rows=ROWS_DECODE, devices=["rdna4"], per_target=True,
        doc="Workgroups per token of the gated delta-net capture / restore copies of a drafted step (gfx12 twin; 1 = the one-workgroup-per-token "
            "kernel on both targets). R9700 Qwen3.8-27B MTP 3: 8 = -0.8 ms of a 40 ms step.")
@@ -310,6 +315,12 @@ CHOICE("decode.spec.gdn_fold", "bool", False, "GDN_FOLD", enc=("1", None),
            "step's fold factors (raw conv input + key, update scalar per value column, decay per head) and, after acceptance, one launch "
            "folds the accepted steps into every layer's state and one commits the conv histories (gen_gdn.fold_kernels). Published state "
            "bit-identical to the replay's; the verify scratch holds 8 rows per span instead of every epoch token's replay inputs.")
+CHOICE("decode.gdn.rec_qk", "bool", False, "GDN_REC_QK", enc=("1", None), kernels=["g_gdn_recurrence*", "g_gdn_qk_norm", "program"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-gdndec",
+       doc="The short-span gated delta-net recurrences (decode, verify, decode.spec.gdn_fold's recording kernel, gfx12 twins) compute "
+           "their q / k inverse norms from the conv output (decode.gdn.fuse's qk arithmetic: g_gdn_qk_norm's lane sums and reduction, "
+           "bit-identical), and g_gdn_qk_norm runs only in GEMM epochs (64+ rows) for the chunked long spans. Drafting included; the "
+           "plain chain layout only (no fused prefill pairs).")
 CHOICE("decode.spec.gdn_fold_defer", "bool", False, "GDN_FOLD_DEFER", enc=("1", None),
        kernels=["g_gdn_recurrence_rec*", "g_gdn_fold*", "g_gdn_pend*", "g_gdn_flush"], rows=ROWS_DECODE, from_pr="mxfp4st-defold",
        doc="With decode.spec.gdn_fold: the fold of a drafted verification is deferred. The accepted steps' factors become the writer "
@@ -423,6 +434,8 @@ CHOICE("prefill.gemm.m256_order", "str", "", "GEMM_M256_ORDER", kernels=["g_gemm
            "(the workgroups in flight share weight tiles), sG = groups of G output tiles each walking every row tile. The launches "
            "of width N take a renamed copy of the kernel; same arithmetic per tile. '' = the build-wide order. Strix Halo F16 at the "
            "4096 chunk: s3 on the widths >= 2048 only +2..+4.5 % at 8k-32k over m256_swz 3; at the 2048 chunk a 1k loss.")
+CHOICE("prefill.gemm.m256_order_fmts", "str", "", "GEMM_M256_ORDER_FMTS", kernels=["g_gemm_*_m256*"], rows=ROWS_PREFILL, from_pr="qwen4-strix-epi",
+       doc="Comma list of weight formats whose 256-row GEMM launches prefill.gemm.m256_order reorders ('' = every format).")
 CHOICE("prefill.gemm.prune", "bool", False, "GEMM_PRUNE", kernels=["g_gemm_*"], rows=ROWS_PREFILL, from_pr="q38xl-port",
        doc="Drop g_gemm_* kernel definitions nothing launches (and their gfx12 twins) from llm.loom: kernels a program rewrite "
            "replaced (plain swiglu m256 under f16o). Keeps a library with many formats under hrx-loom's 16-bit encoding value ids "
@@ -659,6 +672,9 @@ CHOICE("prefill.gdn.ab_wmma", "bool", False, "GDN_AB_WMMA", from_pr="q38pf-fuse2
        rows=ROWS_PREFILL, doc="GEMM epochs: the F32 GDN alpha / beta projections as one WMMA GEMM on %h16 + %s_h (weights rounded to f16 while "
        "staging; gen_gdn_ab.py) instead of two 4-token f32 matvecs. F16 alpha / beta (F16 GGUFs): g_gemm_ab_f16w stages them as stored, with "
        "one staging slot when 2 HV <= 64.")
+CHOICE("prefill.gdn.ab_rows", "int", 64, "GDN_AB_RT", from_pr="qwen4-strix-epi", devices=["rdna3"], kernels=["g_gemm_ab_f32w"], rows=ROWS_PREFILL,
+       doc="Rows per workgroup of prefill.gdn.ab_wmma's F32-weight kernel (64, 32, 16; gen_gdn_ab.row_tile): fewer rows run more workgroups "
+       "(the 64-row form is latency-bound at 35 workgroups for a 2k epoch on 40 CUs), each re-reading the stacked weight rows from L2.")
 CHOICE("prefill.gdn.o16", "bool", False, "GDN_O16", from_pr="q38pf-fuse2", devices=["rdna3"], kernels=["g_gdn_chunk_o16", "g_gdn_norm_gate_s_o16", "g_row_scale*"],
        rows=ROWS_PREFILL, doc="GEMM epochs (with the gated chunk kernel): the GDN output written as f16 with unit row scales by its producers; "
        "no g_row_scale_f16_live pass (gen_llm.gdn_o16).")
@@ -668,6 +684,17 @@ CHOICE("prefill.fuse.qg_split", "bool", False, "QG_SPLIT", from_pr="q38pf-fuse2"
 CHOICE("prefill.gdn.qkvz_split", "bool", False, "QKVZ_SPLIT", from_pr="qwen4-35b-gen", kernels=["g_gemm_*_store_m256_qz", "g_split_qkv_gate*"],
        rows=ROWS_PREFILL, doc="qwen4exp (one attn_qkv_gate projection): whole 256-row epochs store the projection's q/k/v columns and gate "
        "columns into their own buffers from the m256 GEMM (gen_llm.qkvz_split); g_split_qkv_gate only in the other epochs. Same values.")
+
+CHOICE("prefill.gdn.conv_qkn", "bool", False, "GDN_CONV_QKN", from_pr="qwen4-strix-epi", kernels=["g_gdn_conv_qkn", "g_gdn_conv", "g_gdn_qk_norm*"],
+       rows=ROWS_PREFILL, doc="GEMM epochs: the GDN causal conv + SiLU and the q / k inverse L2 norms as one token-tiled launch (gen_gdn_cq.py): "
+       "one wave per 128-channel head and prefill.gdn.conv_qkn_u tokens, each input row loaded once, instead of g_gdn_conv (one "
+       "workgroup per token, each row read once per tap) + g_gdn_qk_norm_lv. Bit-identical.")
+CHOICE("prefill.gdn.qz_conv", "bool", False, "GDN_QZ_CONV", from_pr="qwen4-strix-epi", kernels=["g_gemm_*_store_m256_qzc", "g_gdn_conv_fix"],
+       rows=ROWS_PREFILL, doc="256-row epochs with prefill.gdn.qkvz_split: the GDN causal conv + SiLU and the q / k inverse norms in the "
+       "qkv GEMM's epilogue (gen_gdn_qzc.py; one head per 128-column tile, LDS passes of 64 rows); the first K-1 rows of each tile and "
+       "span go to g_gdn_conv_fix, and the raw qkv row is stored only where the fix-up or the history commit reads it. Bit-identical.")
+CHOICE("prefill.gdn.conv_qkn_u", "int", 8, "GDN_CONV_QKN_U", from_pr="qwen4-strix-epi", kernels=["g_gdn_conv_qkn"], rows=ROWS_PREFILL,
+       doc="Tokens per wave of prefill.gdn.conv_qkn.")
 
 _MO = dict(kernels=["g_moe_*"], rows=ROWS_DECODE + ROWS_PREFILL + ROWS_STREAMS)
 CHOICE("moe.route.bf16_copy", "bool", False, "MOE_ROUTE_BF16", kernels=["g_moe_route*", "g_moe_route_gemm_live*", "g_prep_f32e_bf16_copy"],
@@ -684,9 +711,30 @@ CHOICE("moe.prefill.f16_chain", "bool", False, "MOE_F16_CHAIN", from_pr="qwen4-3
        kernels=["g_moe_ggu_*", "g_moe_gdn_*", "g_moe_combine_sorted*", "g_row_scale_f16_tiles"], rows=ROWS_PREFILL,
        doc="Numerics-moving: the grouped expert GEMMs pass f16 rows: gate/up stores silu(g)*u as f16 (no g_row_scale_f16_tiles), down "
            "reads it unscaled and stores the expert rows as f16, g_moe_combine_sorted16 sums them 4 channels per lane (gen_moe.f16_chain).")
+CHOICE("moe.prefill.ws128", "bool", False, "MOE_WS128", from_pr="qwen4-strix-moepf",
+       kernels=["g_moe_ws_*", "g_moe_wsgu_*", "g_moe_wsdn_*", "g_moe_bucket", "g_moe_ggu_*", "g_moe_gdn_*"], rows=ROWS_PREFILL,
+       doc="With moe.prefill.f16_chain: weight-stationary routed-expert prefill (gen_moe_ws128): 128-route expert records, gate+up+SwiGLU with "
+           "Q4_K superblocks streamed into registers (activations-only LDS), down 128x128 tiles with Q4_K / Q6_K register loaders, "
+           "instead of g_moe_bucket + the 64x64 grouped GEMMs. Bit-identical to the f16 chain (same f16 decode, same f32 WMMA chain).")
 CHOICE("moe.decode.rows_per_wg", "int", None, "MOE_R", dynamic=True, kit_legacy={"lfm2moe": 8},
        doc="Rows of one expert matvec per workgroup; default aims at ~3000 workgroups within 2..8 (Qwen3-30B-A3B decodes "
            "10 % faster at R=2 than R=8).", **_MO)
+CHOICE("moe.decode.dedup", "str", "0", "MOE_DD", kernels=["g_moe_gu_*_q8_*", "g_moe_dn_*_q8_*"], rows=ROWS_DECODE + ROWS_STREAMS,
+       from_pr="qwen4-strix-expdec",
+       doc="Same values: the int8 decode expert matvecs run one workgroup per distinct expert of the launch (gen_moe.dedup, the "
+           "UD-XL le15 expert kernels' dedup by sawansri): the workgroups of later assignments of an expert exit, the first decodes "
+           "its weight rows once and contracts every assignment of it (verify rows and concurrent streams share experts). "
+           "1 = every int8 expert matvec, else a comma list of modes or mode:format (gu, dn, gu:q4_k, dn:q6_k).")
+CHOICE("moe.decode.dedup_early", "str", "", "MOE_DD_EARLY", kernels=["g_moe_gu_*_q8_*", "g_moe_dn_*_q8_*"], rows=ROWS_DECODE + ROWS_STREAMS,
+       from_pr="qwen4-strix-expdec",
+       doc="Modes (gu, dn) whose dedup kernels load their weight rows before the dedup scan, in every workgroup (the duplicates "
+           "read them from cache): overlaps the scan's latency; wins for the 2-wave gate/up, loses for down.")
+CHOICE("moe.decode.dedup_m", "int", 16, "MOE_DD_M", kernels=["g_moe_gu_*_q8_*", "g_moe_dn_*_q8_*"], rows=ROWS_DECODE + ROWS_STREAMS,
+       from_pr="qwen4-strix-expdec", doc="Assignments one dedup workgroup contracts per weight read (more go to the next owner).")
+CHOICE("moe.decode.dedup_half", "str", "0", "MOE_DD_HALF", kernels=["g_moe_dn_*_q8_*"], rows=ROWS_DECODE + ROWS_STREAMS,
+       from_pr="qwen4-strix-expdec",
+       doc="Dedup down kernels with 16 lane groups run two half-waves, each on half the rows (lanes 16-31 are otherwise idle); "
+           "same bits (the half-wave xor reduction order is the full reduce's). 1 = every such kernel, else a comma list of formats (q6_k).")
 CHOICE("moe.decode.act_q8", "bool", True, "MOE_Q8", doc="Decode expert matvecs read int8 activations (with decode.mv.act_q8).", **_MO)
 CHOICE("moe.route.unroll", "int", 4, "MOE_ROUTE_U", doc="Experts per wave scored together in the router.", **_MO)
 CHOICE("moe.route.tokens_per_wg", "int", 0, "ROUTE_TR", doc="Router tokens per workgroup (0: the largest of 1/2/4/8 whose LDS fits 48 KiB).",
@@ -935,7 +983,9 @@ CHOICE("draft.gate.occ_depth", "int", 0, "SPEC_OCC_DEPTH", kernels=["g_dfl_prepa
        from_pr="minicpmv47-r2-decode",
        doc="With the occupancy gate: an epoch it would cut to the anchors verifies this many drafts per span instead (the packing shape "
            "of s spans x (D + 1) tokens; anchors only when that shape is missing or past ctx_max). The proposals publish only the first "
-           "length - 1 drafts of each block (draft/build_draft.py GATE2_TABLE, gen_dflash.py g_dfl_publish). 0: anchors only.")
+           "length - 1 drafts of each block (draft/build_draft.py GATE2_TABLE, gen_dflash.py g_dfl_publish); MTP proposals run a second set of "
+           "proposal stages with D rounds in such epochs (build_draft.py RED_PROPOSE_FIRST; before that fix the extra rounds overwrote the "
+           "next span's slots and 4-stream output was garbage). 0: anchors only.")
 CHOICE("draft.propose.head", "str", "q4_0", "PROPOSE_HEAD", doc="q4_0: the proposals' head pass reads a load-time Q4_0 copy of the "
        "target's head (off: the head itself; q6_k: with PROPOSE_HEAD_ROWS the subset's rows stay Q6_K).", **_SP)
 CHOICE("draft.propose.head_rows", "int", 0, "PROPOSE_HEAD_ROWS", kernels=["g_prep_*", "g_head_mv*_p40", "g_head_select_p"], rows=ROWS_DECODE + ROWS_STREAMS,
@@ -977,6 +1027,13 @@ CHOICE("hc.weights", "str", "q8_0", "HC_WEIGHTS", kits=None, kernels=["g_mv_*", 
 CHOICE("prefill.hc.fused_gemm", "bool", True, "HC_FUSED_GEMM", kernels=["g_hcks_*", "g_hcmx_*"], rows=ROWS_PREFILL, from_pr="qwen4-35b-support",
        doc="Hyper-connection models with HC = 4 and whole tiles (hc.weights q8_0 or q4_0): the mixer's down projection and the stream "
            "mixing run as fused m256 GEMMs (gen_hc_gemm.py) instead of the generic GEMM chain.")
+CHOICE("prefill.hc.rebuild", "bool", False, "HC_PF_REBUILD", kernels=["g_hc_pp*", "g_hcks_*", "g_hcmx_*", "g_ple_*", "g_hc_spread*", "g_hc_post_pin*"],
+       rows=ROWS_PREFILL, from_pr="qwen4-strix-hcpf",
+       doc="Hyper-connection models with prefill.hc.fused_gemm: the m256 mixer stores no normalized rows. The pre kernel writes the "
+           "combined f16 residual and its per-stream 1/rms (g_hc_pp*_inv), the k-split down GEMM rebuilds rmsnorm(x) * w from the "
+           "residual (w in its weight tile, 1/rms as the split's row scale: g_hcks_*_xr) and the up + mix GEMM rebuilds it in f32 "
+           "and also writes the block input's f16 operand and row scales (g_hcmx_*_xr, no g_row_scale_f16). The f16 residual's "
+           "rows get a 64-value pad (a 16 KiB row stride made the GEMM's row reads 2.4x slower).")
 CHOICE("memory.workspace_scratch_x", "int", 1, "WORKSPACE_SCRATCH_X", rows=ROWS_PREFILL, from_pr="minicpmv47-opt",
        doc="build.py's workspace estimate (the memory_bytes it prints and the pool it fits): N x the largest program's scratch at "
            "the prefill chunk, plus the fixed 3 GiB. loom-serve charges more than one program scratch as the chunk grows: a 1B F16 "
@@ -1030,14 +1087,43 @@ CHOICE("qsa.cache.compact", "bool", False, "QSA_COMPACT_CACHE", kernels=["qsa_in
            "position, 512 bytes per layer). A block's closing raw key goes through the pass's query scratch to qsa_index_pool "
            "and is never stored. The storage program declares the compact planes as their own cache region (page bytes 16 x 260). "
            "Qwen4-35B-A3B: 25600 -> 23080 bytes per position on the target, the drafter's indexer plane 1024 -> 260.")
-CHOICE("qsa.select.split", "bool", False, "QSA_SPLIT_SELECT", kernels=["qsa_select_tiles"], rows=ROWS_PREFILL, devices=["rdna4"],
+CHOICE("qsa.select.split", "bool", False, "QSA_SPLIT_SELECT", kernels=["qsa_select_tiles"], rows=ROWS_PREFILL, devices=["rdna3", "rdna4"],
        from_pr="qsa-compact-split",
-       doc="Tiled QSA selection in two kernels (gfx12 only; the program set must serve rdna4 devices alone): "
+       doc="Tiled QSA selection in two kernels (a program set serving one device family: gfx12 twins qsa_*_rdna4; a gfx11-only set, "
+           "LOOM_RDNA4 off, the gfx11 pair qsa_score_tiles_split / qsa_select_scored_tiles, sized by qsa.select.split_cohort / _shard): "
            "qsa_score_tiles_split_rdna4 scores up to 8 tiles x 16 tokens against their visible pooled keys on a grid of "
            "(tile, 4096-position shard), into the qsa_scores scratch; qsa_select_scored_tiles_rdna4 (one workgroup per token) "
            "finds the TOPB-th score with a radix histogram over the stored scores and writes the selection in ascending block order, "
            "ties at the threshold earliest first, as qsa_select_tiles. The single-kernel select runs one workgroup per tile over "
            "the whole context and recomputes the scores in 5 passes.")
+CHOICE("qsa.decode.chunk_listed", "bool", False, "QSA_CHUNK_LISTED", enc=("1", None), kernels=["qsa_score_chunk", "program"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-gdndec",
+       doc="qsa_score_chunk's grid x = min(the pass's sparse tokens, 64), read from qsa_counts (indirect dispatch), instead of 64: a "
+           "decode / verify pass below position 2051 (no sparse token) launches no workgroup instead of 64 x context / 4096 empty ones "
+           "(1M context: 16384 workgroups, ~25 us per QSA layer). Same kernel body: bit-identical.")
+CHOICE("qsa.decode.gemv_unroll", "int", 1, "QSA_GEMV_U", kernels=["qsa_index_k", "qsa_index_q"], rows=ROWS_DECODE + ROWS_STREAMS,
+       from_pr="qwen4-strix-gdndec",
+       doc="Column chunks per loop trip of qsa_index_k / qsa_index_q's GEMV path (passes of at most 8 rows): every chunk's loads are "
+           "issued before its FMAs, the per-lane FMA chain and the reduction unchanged (bit-identical). 1 = one chunk per trip.")
+CHOICE("qsa.select.split_cohort", "int", 0, "QSA_SPLIT_COHORT", kernels=["qsa_select_tiles", "program"], rows=ROWS_PREFILL, devices=["rdna3"],
+       from_pr="qwen4-strix-attn",
+       doc="gfx11 program sets with qsa.select.split (qsa_score_tiles_split / qsa_select_scored_tiles): 16-token tiles per launch pair "
+           "(0: 8; at most 16, the qsa_scores scratch's 256 rows).")
+CHOICE("qsa.attend.pack", "int", 16, "QSA_ATTEND_PACK", kernels=["qsa_union", "qsa_attend_tiles", "program"], rows=ROWS_PREFILL,
+       devices=["rdna3"], from_pr="qwen4-strix-attn",
+       doc="gfx11 QSA tile attention (gen_qsa.py pack_tiles): tokens per qsa_attend_tiles workgroup. 16: one 16-token tile per "
+           "(KV head, query-head group) over the union of the 16 tokens' selected blocks. 8 / 4 / 2: a PACK-token subtile with all G query "
+           "heads of its KV head packed in the WMMA columns (column c: token c % PACK, head c // PACK of the wave's slot) over the "
+           "union of the PACK tokens' blocks (qsa_union per subtile): adjacent tokens' selections overlap, so the union per token "
+           "shrinks (Gufo measured 846 blocks for 4 tokens vs 2478 for 32 at 16k, 512 per token); K / V staged once per KV head.")
+CHOICE("qsa.attend.kt", "int", 0, "QSA_ATTEND_KT", kernels=["qsa_attend_tiles"], rows=ROWS_PREFILL, devices=["rdna3"],
+       from_pr="qwen4-strix-attn", doc="Keys per key tile of the packed qsa_attend_tiles (qsa.attend.pack < 16; 0: 32). 16: smaller LDS "
+           "(more workgroups per WGP); PACK 4 needs 16 (4-wave workgroups stage 16 keys x 8 segments).")
+CHOICE("qsa.proj.tile64", "bool", False, "QSA_PROJ_TILE64", kernels=["qsa_index_k", "qsa_index_q"], rows=ROWS_PREFILL,
+       devices=["rdna3"], from_pr="qwen4-strix-attn",
+       doc="QSA indexer projections (qsa_index_k / qsa_index_q, prefill path above 8 rows) in 64-token x 64-column tiles: 4 x 4 "
+           "outputs per lane from two 16-byte LDS reads per k instead of 2 x 2 from four 4-byte reads. Every output's F32 FMA chain "
+           "over k keeps its operands and order: bit-identical keys and queries (the selection cannot move). gfx11 program sets only.")
 CHOICE("vision.attn.wmma", "bool", False, "VISION_ATTN_WMMA", **_VK,
        doc="Encoder attention on WMMA (attention_seg_wmma): granite4_vision tiles 3.1 -> 1.2 ms per layer; full-image layers of "
            "the other families (non-windowed).")
