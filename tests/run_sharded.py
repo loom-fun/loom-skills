@@ -3,9 +3,9 @@
 usage: python tests/run_sharded.py [-j N] [--part all|K/N]
   --part K/N  the K-th (0-based) of N weight-balanced groups (one CI job each, so the groups run on separate runners); default all.
 
-Discovers every test, packs the test ids into N shards (longest first onto the lightest shard; SLOW lists the few tests that
-take seconds, every other test counts as FAST), runs each shard (this script with --worker FILE, the ids one per line, so Windows' command-line limit does not matter) in its own process, prints each
-shard's output when it ends, and fails when any shard fails or when the shards did not load exactly the tests discovered.
+Discovers every test, splits the test ids into one chunk per module (a SLOW test alone), which N worker processes pull heaviest first (--part K/N first deals the chunks
+to M CI jobs by weight; SLOW lists the few tests that take seconds, every other test counts as FAST). A worker is this script with --worker FILE (the ids one per line, so
+Windows' command-line limit does not matter); its output is echoed live by chunk. The run fails when any worker fails or when the workers did not load exactly the selected tests.
 Same tests and the same pass condition as the serial command, in about the time of its longest test plus 1/N of the rest.
 """
 import argparse
@@ -66,19 +66,21 @@ def main():
     found = [i for i in every if i not in skipped_modules]
     bad = [i for i in found if i.startswith("unittest.loader._FailedTest")]
 
-    def pack(items, k):
-        groups = [[0.0, []] for _ in range(k)]
-        for i in sorted(items, key=lambda i: -SLOW.get(i, FAST)):
-            g = min(groups, key=lambda g: g[0])
-            g[0] += SLOW.get(i, FAST)
-            g[1].append(i)
-        return groups
-
-    want = found
-    if a.part != "all":
+    # a chunk is one module's tests (its setUpClass work is shared); a SLOW test is a chunk of its own
+    chunks = {}
+    for i in found:
+        chunks.setdefault(i if i in SLOW else i.split(".")[0], []).append(i)
+    chunks = sorted(([sum(SLOW.get(i, FAST) for i in c), c] for c in chunks.values()), key=lambda c: -c[0])
+    if a.part != "all":   # deal the chunks to M CI jobs (heaviest first onto the lightest job); this job runs part K
         k, m = map(int, a.part.split("/"))
-        want = pack(found, m)[k][1]
-    shards = pack(want, n)
+        jobs = [[0.0, []] for _ in range(m)]
+        for w, c in chunks:
+            j = min(jobs, key=lambda j: j[0])
+            j[0] += w
+            j[1].append([w, c])
+        chunks = jobs[k][1]
+    shards = chunks   # the pool below pulls them heaviest first
+    want = [i for _, c in chunks for i in c]
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONPATH=os.pathsep.join(filter(None, [str(TESTS), os.environ.get("PYTHONPATH")])))
 
     lock = threading.Lock()
@@ -102,7 +104,7 @@ def main():
     sys.stdout.reconfigure(errors="replace")
     ran, rc = 0, 1 if bad else 0
     with ThreadPoolExecutor(n) as ex:
-        results = list(ex.map(lambda ks: run(*ks), enumerate(shards)))
+        results = list(ex.map(lambda ks: run(*ks), enumerate(shards)))   # n threads pull chunks: dynamic balance
         for code, out in results:
             rc |= code
             ran += sum(int(x) for x in re.findall(r"^sharded worker: (\d+) of \d+ cases loaded", out, re.M))
