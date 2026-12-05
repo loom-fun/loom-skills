@@ -12,16 +12,16 @@ import os
 import re
 
 
-def _on(name):
-    return os.environ.get(name, "0").strip().lower() not in ("", "0", "false", "no", "off")
+def _on(v):
+    return v.strip().lower() not in ("", "0", "false", "no", "off")
 
 
 def qz_on():
-    return _on("GDN_DEC_QZ")
+    return _on(os.environ.get("GDN_DEC_QZ", "0"))
 
 
 def conc_on():
-    return _on("GDN_AB_CONC")
+    return _on(os.environ.get("GDN_AB_CONC", "0"))
 
 
 def _block(lines, i):
