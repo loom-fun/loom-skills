@@ -393,6 +393,9 @@ MTP_CONF = os.environ.get("MTP_CONF", "")
 # drafter's estimate that every draft so far is accepted) instead of the last draft's own: one unsure draft followed by sure
 # ones keeps going. The product lives in the second half of the confidence buffer.
 MTP_CONF_CUM = os.environ.get("MTP_CONF_CUM", "0") == "1"
+# draft.mtp.conf_max_spans (MTP_CONF_SPANS=N, 0 = no limit): the stop cuts only in epochs of at most N drafted spans. With
+# several streams the verify step's routed experts are shared between rows, so a cut row saves little and its lost tokens cost.
+MTP_CONF_SPANS = int(os.environ.get("MTP_CONF_SPANS", "0") or 0)
 
 
 def conf_kernels(rows):
@@ -408,6 +411,10 @@ def conf_kernels(rows):
     %p = scalar.mulf %prev, %p_own : f32
     view.store %p, %cumv[%kb] : f32, view<[%drafts]xf32>
 """ if MTP_CONF_CUM else "")
+    spans_gate = (f"""  %few_max = index.constant {MTP_CONF_SPANS} : index
+  %few = index.cmp ule, %count, %few_max : index
+  %not_final_few = scalar.andi %not_final, %few : i1
+""" if MTP_CONF_SPANS else "")
     cum_consts = "  %one_f = scalar.constant 1.0 : f32\n  %c4w = index.constant 4 : offset\n" if MTP_CONF_CUM else ""
     return f"""
 // conf[k] = max softmax probability of draft k's proposal-head logits (rows [0, {rows}) of a {stride}-wide row).
@@ -502,7 +509,7 @@ kernel.def export("g_mtp_advance_c") @g_mtp_advance_c() {{
   %not_final = scalar.xori %final_round, %true_c : i1
   %length_next = index.add %step, %c1i : index
   %new_length = index.cast %length_next : index to i32
-  %going = scf.for %k = [%c0 to %count step %c1i](%n_live = %c0_i32 : i32) -> (i32) {{
+{spans_gate}  %going = scf.for %k = [%c0 to %count step %c1i](%n_live = %c0_i32 : i32) -> (i32) {{
     %kb = index.assume %k [range(%k, 0, 2147483646), lt(%k, %drafts)] : index
     %was = scf.if %first_round -> (i32) {{
       scf.yield %c0_i32 : i32
@@ -515,7 +522,7 @@ kernel.def export("g_mtp_advance_c") @g_mtp_advance_c() {{
     %slot32 = view.load %slot_v[%kb] : view<[%drafts]xi32> -> i32
     %{"p_own" if MTP_CONF_CUM else "p"} = view.load %cv[%kb] : view<[%drafts]xf32> -> f32
 {cum}    %low = scalar.cmpf olt, %p, %threshold : f32
-    %cut = scalar.andi %low, %not_final : i1
+    %cut = scalar.andi %low, %{"not_final_few" if MTP_CONF_SPANS else "not_final"} : i1
     %stops = scalar.andi %live, %cut : i1
     %now = scf.select %live, %c0_i32, %c1_i32 : i32
     %stop_word = scf.select %stops, %c1_i32, %now : i32

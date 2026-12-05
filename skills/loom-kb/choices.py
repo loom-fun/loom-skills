@@ -1145,6 +1145,10 @@ CHOICE("draft.mtp.conf_cum", "bool", False, "MTP_CONF_CUM", kernels=["g_mtp_adva
        from_pr="qwen4-strix-ngram",
        doc="With draft.mtp.conf_stop: the stop compares the running product of the drafter's probabilities along the chain (its "
        "estimate that every draft so far is accepted) with the threshold, instead of the last draft's own probability.")
+CHOICE("draft.mtp.conf_max_spans", "int", 0, "MTP_CONF_SPANS", kernels=["g_mtp_advance_c"], rows=ROWS_DECODE + ROWS_STREAMS,
+       from_pr="qwen4-strix-ngram",
+       doc="With draft.mtp.conf_stop: the stop cuts only in epochs of at most this many drafted spans (0: any). With several "
+       "streams the verify step's routed experts are shared between rows, so a cut row saves little and its lost tokens cost.")
 CHOICE("draft.mtp.conf_skip", "bool", False, "MTP_CONF_SKIP", kernels=[], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-ngram",
        doc="With draft.mtp.conf_stop: a propose round runs only while a draft is still live (the previous round's live count, read by "
        "the command program). Control glue only.")
