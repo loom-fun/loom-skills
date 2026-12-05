@@ -1,48 +1,82 @@
 {
- "_comment": "Qwen4-35B-A3B on the R9700 at 262144 context, follow-up of run 47463598210 (func, ktest, vtest, ABBA perf vs the live set, long rows, 4 streams and full gates of the generated package; programs b04f2881): kernel tests with the windowed-histogram and tie cases of the split selection (programs unchanged), a full-context completion at the R9700 preset's context (the first run's fullctx took the default preset's), and full gates of the live hand-made R9700 set (live, 0d30b911) for the agent gates' attribution. Strix Halo is carried over (its program set does not change).",
- "memory_bytes": 72000000000,
+ "_comment": "s13 round: the exact Strix Halo stack (HC post padding skip on the h16 path, xpad, 8-row HC up matvecs, Q6_K SWAR on both GPUs) plus the QSA global-barrier fix (both GPUs), built from 4bc0eb39, vs the live card 4ef7fcac. Strix Halo: interleaved perf short and long, 4 streams, dev gates (agent included), cold-repeat text check, profile. R9700: kernel tests, func, dev gates, perf ABBA, 4 streams, cold-repeat, profile (its programs change: QSA barriers, Q6_K SWAR).",
+ "memory_bytes": 83000000000,
  "llama_spec": "matched",
- "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
+ "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@4ef7fcac558deaac63cc4f259f904dd5e8be29a7",
  "kit": null,
  "llamacpp": "b1397",
- "llamacpp_vulkan": "b12973",
  "jobs": [
   {
-   "name": "qwen4-35b-a3b-r9700-256k-ktest",
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
-   "require_preset_r9700": true,
+   "name": "s13-strix-qwen4",
+   "runner": "strix",
+   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@4ef7fcac558deaac63cc4f259f904dd5e8be29a7",
+   "memory_bytes": 83000000000,
    "kit": null,
    "llamacpp": "b1397",
-   "llamacpp_vulkan": "b12973",
-   "memory_bytes_r9700": 34000000000,
-   "served_context": 262144,
+   "llamacpp_vulkan": "b12211",
    "variants": [
     {
-     "name": "gen",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74"
-     },
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80"
-     ],
+     "name": "fun"
+    },
+    {
+     "name": "s13",
+     "build": {},
+     "ref": "4bc0eb391b4ba00b734acfa3a23e2c70c23c673a"
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:s13:1",
+    "perf:s13:1",
+    "perf:fun:1",
+    "perf:s13:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:s13:1",
+    "perf:fun:1:long",
+    "perf:s13:1:long",
+    "perf:s13:1:long",
+    "perf:fun:1:long",
+    "perf:s13:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:s13:1:long",
+    "c4:fun",
+    "c4:s13",
+    "c4:s13",
+    "c4:fun",
+    "gates:s13:dev",
+    "coldrepeat:s13",
+    "profile:s13"
+   ]
+  },
+  {
+   "name": "s13-r9700-qwen4",
+   "runner": "r9700",
+   "llama_kv_rocm": 40960,
+   "repeat_rows": 3,
+   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@4ef7fcac558deaac63cc4f259f904dd5e8be29a7",
+   "require_preset_r9700": true,
+   "memory_bytes_r9700": 33800000000,
+   "served_context": 262144,
+   "kit": null,
+   "llamacpp": "b1397",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
      "memory_bytes": 33800000000,
      "serve_args": [
       "--pool_backing=elastic",
       "--state_slab_bytes=8mib",
       "--weight_slab_bytes=64mib"
-     ]
+     ],
+     "require_preset_r9700": true
     },
     {
-     "name": "live",
-     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@0d30b911492509dbda5bb6534ab5c82f6a3e7096",
+     "name": "s13",
+     "build": {},
+     "ref": "4bc0eb391b4ba00b734acfa3a23e2c70c23c673a",
      "memory_bytes": 33800000000,
      "serve_args": [
       "--pool_backing=elastic",
@@ -52,11 +86,24 @@
     }
    ],
    "steps": [
-    "ktest:gen",
-    "fullctx:gen:262056",
-    "gates:live:full"
-   ],
-   "runner": "r9700"
+    "ktest:s13",
+    "func:s13",
+    "perf:fun:1",
+    "perf:s13:1",
+    "perf:s13:1",
+    "perf:fun:1",
+    "perf:s13:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:s13:1",
+    "c4:fun",
+    "c4:s13",
+    "c4:s13",
+    "c4:fun",
+    "gates:s13:dev",
+    "coldrepeat:s13",
+    "profile:s13"
+   ]
   }
  ]
 }
