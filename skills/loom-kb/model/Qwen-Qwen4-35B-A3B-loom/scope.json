@@ -123,6 +123,18 @@
     "moe.decode.dedup_half": "q6_k"
    },
    "evidence": "qwen4-strix-expdec lane, local Strix Halo, vs the stack base: kernel A/B bitwise exact (t=4/16/40, two layers, negative control fails). HAL dec profile per call gate/up 129.4 -> 122.3 us, down Q6_K 147.8 -> 103.1, down Q4_K 68.1 -> 65.3 (routed experts 9.55 -> 8.31 ms per verify step); c4 profile 3106 -> 2669 us/token. perf.sh short C4=1 interleaved base/new x2: decode 72.88/70.30 -> 75.51/75.12 tok/s, decode_2k 79.62/75.80 -> 81.81/81.42, c4 145.4/139.8 -> 147.8/146.5. Q8_0 MTP expert kernels stay off (1-row draft: 86 -> 96 us with dedup); dedup_early only for gate/up (down loses); dedup_half only for Q6_K down (Q4_K down 65 -> 69 us). R9700 programs take the same kernels (not per-target), unmeasured there."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "draft.gate.occ_depth": 1,
+    "decode.mv.many_wg": 256
+   },
+   "evidence": "qwen4-strix-c4draft lane, local Strix Halo 123 W, c4_steady 4 streams interleaved vs the stack with expert dedup (b2): gated (anchors only at >= 2 streams) 147.3/147.6/148.1 tok/s; draft.gate.occ_depth 1 (4 spans x 2 tokens, MTP proposals one round, acceptance 0.63) 169.8; + decode.mv.many_wg 256 (8/16-token int8 matvecs on fuller grids, same results) 173.0/171.4. Ungated depth 3 (SPEC_OCC_MIN=0) 108-115 (acceptance 0.31), with the 0.85 confidence stop 140-143 (151-158 with many_wg). 4 concurrent greedy streams give the gated build's text token for token; single-stream programs unchanged by occ_depth. The R9700 set (2 rows) is not keyed: unmeasured there."
   }
  ]
 }
