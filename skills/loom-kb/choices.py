@@ -720,10 +720,10 @@ CHOICE("moe.decode.dedup_early", "str", "", "MOE_DD_EARLY", kernels=["g_moe_gu_*
            "read them from cache): overlaps the scan's latency; wins for the 2-wave gate/up, loses for down.")
 CHOICE("moe.decode.dedup_m", "int", 16, "MOE_DD_M", kernels=["g_moe_gu_*_q8_*", "g_moe_dn_*_q8_*"], rows=ROWS_DECODE + ROWS_STREAMS,
        from_pr="qwen4-strix-expdec", doc="Assignments one dedup workgroup contracts per weight read (more go to the next owner).")
-CHOICE("moe.decode.dedup_half", "bool", False, "MOE_DD_HALF", kernels=["g_moe_dn_*_q8_*"], rows=ROWS_DECODE + ROWS_STREAMS,
+CHOICE("moe.decode.dedup_half", "str", "0", "MOE_DD_HALF", kernels=["g_moe_dn_*_q8_*"], rows=ROWS_DECODE + ROWS_STREAMS,
        from_pr="qwen4-strix-expdec",
        doc="Dedup down kernels with 16 lane groups run two half-waves, each on half the rows (lanes 16-31 are otherwise idle); "
-           "same bits (the half-wave xor reduction order is the full reduce's).")
+           "same bits (the half-wave xor reduction order is the full reduce's). 1 = every such kernel, else a comma list of formats (q6_k).")
 CHOICE("moe.decode.act_q8", "bool", True, "MOE_Q8", doc="Decode expert matvecs read int8 activations (with decode.mv.act_q8).", **_MO)
 CHOICE("moe.route.unroll", "int", 4, "MOE_ROUTE_U", doc="Experts per wave scored together in the router.", **_MO)
 CHOICE("moe.route.tokens_per_wg", "int", 0, "ROUTE_TR", doc="Router tokens per workgroup (0: the largest of 1/2/4/8 whose LDS fits 48 KiB).",
