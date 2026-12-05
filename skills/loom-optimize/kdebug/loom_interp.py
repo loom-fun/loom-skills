@@ -4,11 +4,10 @@ Rung 2 of the kernel debugging ladder (loom-kb topic/kernel-debug.md). It execut
 generator emits, every lane of every workgroup in lockstep, in the IR's own operation order and dtypes, and records
 every memory access. On top of plain execution it reports:
   - races: two lanes touching the same byte, at least one writing, with no workgroup barrier (same workgroup) or grid
-    barrier (atomic arrive/acquire-wait, different workgroups) between them. A barrier orders the memory its space names,
-    as hrx-loom lowers it: kernel.barrier<workgroup> (and workgroup collectives) LDS only, kernel.barrier<global> LDS and
-    global (gfx11 WGP mode: only the latter waits for the stores and bypasses GL0), as does a workgroup barrier that follows
-    a release buffer.fence of the lane (the acquire half is not checked); --barrier-orders-all: any barrier orders every
-    buffer;
+    barrier (atomic arrive/acquire-wait, different workgroups) between them. Which memory a barrier orders, and the fence
+    pair that extends a workgroup barrier to global memory: loom-kb topic sdk, "barrier memory spaces" (modeled: a release
+    fence with no global store of the lane after it, the barrier, then an acquire fence); lanes of one subgroup see each
+    other's global accesses without a barrier; --barrier-orders-all: any barrier orders every buffer;
   - out-of-bounds view accesses (index outside the view's dims, or bytes outside the buffer);
   - violated `index.assume` / `scalar.assume` facts (the compiler optimizes on them; a false fact is undefined behavior);
   - coverage of every buffer a kernel writes: bytes written 0 / 1 / >1 times (an output tile nobody writes, or two
@@ -237,8 +236,9 @@ class Launch:
         self.lane = np.arange(n, dtype=np.int64)
         self.wg = self.lane // ws
         self.bar = np.zeros(n, np.int64)
-        self.gbar = np.zeros(n, np.int64)           # barriers that order global memory (kernel.barrier<global>, or a
-        self.relf = np.zeros(n, bool)               # workgroup barrier after a release buffer.fence of the lane)
+        self.gbar = np.zeros(n, np.int64)           # barriers that order global memory: kernel.barrier<global>, or a
+        self.relf = np.zeros(n, bool)               # workgroup barrier after a release buffer.fence with no global store
+        self.acqp = np.zeros(n, bool)               # of the lane between them, once the lane has an acquire fence after it
         self.arr_wg = np.zeros(nwg, np.int64)      # release-arrives each workgroup has done
         self.H = [np.zeros(nwg, np.int64)]          # vector clocks: row r = the arrive count of every workgroup it acquired
         self.vrow = np.zeros(n, np.int64)           # per lane: its workgroup's current vector-clock row
@@ -919,8 +919,11 @@ class Launch:
         m = np.broadcast_to(mask, (self.N,))
         if op.attr == "global" or BARRIER_ORDERS_ALL:
             self.gbar[m] += 1
-        else:
-            self.gbar[m & self.relf] += 1
+            self.acqp[m] = False
+        else:   # release half: writes before the fence are published (arrives see them); the lane's own global accesses
+            r = m & self.relf   # count in the new epoch only after its acquire fence (acqp: still pending)
+            self.gbar[r] += 1
+            self.acqp[r] = True
         self.relf[m] = False
 
     def _wg_barrier(self, op, mask):
@@ -940,8 +943,11 @@ class Launch:
             vr[w] = len(self.H) - 1
 
     def op_buffer_fence(self, op, env, mask):
+        m = np.broadcast_to(mask, (self.N,))
+        if re.search(r"ordering\((acquire|acq_rel|seq_cst)\)", op.rest):
+            self.acqp[m] = False
         if re.search(r"ordering\((release|acq_rel|seq_cst)\)", op.rest):
-            self.relf[np.broadcast_to(mask, (self.N,))] = True
+            self.relf[m] = True
 
     def op_kernel_launch_config(self, op, env, mask):
         pass
@@ -1009,6 +1015,8 @@ class Launch:
     def _log(self, buf, byte, nbytes, live, write, line, atomic=False):
         if write and live.any() and (buf.kind == "select" or any(buf in k for k in self.select_src)):
             raise Unsupported(f"line {line}: a store through or into a buffer chosen per lane")
+        if write and buf.kind != "lds":
+            self.relf[np.broadcast_to(live, (self.N,))] = False   # a global store after the release fence is not published
         if not self.track:
             return
         lanes = np.nonzero(live)[0]
@@ -1017,7 +1025,8 @@ class Launch:
             if self.state_bytes + self.log_bytes > self.mem_limit:
                 self._too_big(self.state_bytes + self.log_bytes, f"the access log and race analysis (at line {line})", partial=True)
         if lanes.size:
-            self.access.append((buf, byte[lanes], nbytes, lanes, write, (self.bar if buf.kind == "lds" else self.gbar)[lanes].copy(),
+            ep = self.bar[lanes].copy() if buf.kind == "lds" else self.gbar[lanes] - self.acqp[lanes]
+            self.access.append((buf, byte[lanes], nbytes, lanes, write, ep,
                                 self.arr_wg[self.wg[lanes]], self.vrow[lanes].copy(), line, atomic))
 
     def _gather(self, v, byte, nbytes, live, k):
@@ -1354,7 +1363,10 @@ class Launch:
             m = (c["lane"][i] != c["lane"][j]) & ~(c["atom"][i] & c["atom"][j])
             i, j = i[m], j[m]
             same = wg[i] == wg[j]
-            ordered = np.where(same, c["bar"][i] != c["bar"][j],
+            # one subgroup's own global accesses are coherent among its lanes (wavefront scope: topic sdk); LDS keeps the
+            # barrier rule (a race on LDS inside one wave is still undefined in the IR)
+            wave = same & (c["lane"][i] // self.sg == c["lane"][j] // self.sg) & (buf.kind != "lds")
+            ordered = np.where(same, (c["bar"][i] != c["bar"][j]) | wave,
                                (H[c["wait"][j], wg[i]] >= pub[i]) | (H[c["wait"][i], wg[j]] >= pub[j]))
             bad = np.flatnonzero(~ordered)
             bad_i.append(i[bad])
@@ -1541,7 +1553,7 @@ def main(argv=None):
     ap.add_argument("--promote", choices=["f64"], default=None)
     ap.add_argument("--subgroup", type=int, default=SUBGROUP)
     ap.add_argument("--barrier-orders-all", action="store_true",
-                    help="any kernel.barrier orders every buffer (default: <workgroup> orders LDS only, as hrx-loom lowers it)")
+                    help="any kernel.barrier orders every buffer (default: loom-kb topic sdk, \"barrier memory spaces\")")
     ap.add_argument("--dump", action="append", default=[], help="SSA value to save from every launch (with --dump-dir)")
     ap.add_argument("--dump-dir", default=None)
     ap.add_argument("--json", default=None, help="test: write a JSON report here; slice: the output module path")

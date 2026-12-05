@@ -131,15 +131,24 @@ class InterpTest(unittest.TestCase):
     def test_barrier_space(self):
         # lanes hand global data to other waves: kernel.barrier<workgroup> orders LDS only (a race), <global> or a release
         # fence before the workgroup barrier orders it; --barrier-orders-all restores "any barrier orders everything"
-        def go(space="workgroup", pre=""):
-            text = BarrierLintTest.K.replace("SPACE", space).replace("READ", "%j").replace("PRE", pre).replace("POST", "")
+        REL, ACQ = "buffer.fence scope(workgroup) ordering(release)", "buffer.fence scope(workgroup) ordering(acquire)"
+
+        def go(space="workgroup", pre="", post="", fence_first=False):
+            text = BarrierLintTest.K.replace("SPACE", space).replace("READ", "%j").replace("PRE", pre).replace("POST", post)
+            if fence_first:   # release fence -> global store -> barrier -> acquire: the store is not published
+                text = text.replace("  view.store %v, %sv[%l]", "  " + REL + "\n  view.store %v, %sv[%l]")
             rep, _, _ = self.run_k(text, "k", [0], [0, buf(np.zeros(256, np.int32)), buf(np.zeros(256, np.int32))])
             return rep
         rep = go()
         self.assertGreater(rep.count("race"), 0)
         self.assertIn("no barrier ordering global memory", rep.items["race"][0])
         self.assertEqual(go("global").count("race"), 0)
-        self.assertEqual(go(pre="buffer.fence scope(workgroup) ordering(release)").count("race"), 0)
+        self.assertEqual(go(pre=REL, post=ACQ).count("race"), 0)
+        self.assertGreater(go(pre=REL).count("race"), 0)              # no acquire after the barrier
+        self.assertGreater(go(post=ACQ, fence_first=True).count("race"), 0)   # store after the release fence
+        w32 = BarrierLintTest.W32.replace("SPACE", "workgroup").replace("READ", "%j").replace("PRE", "").replace("POST", "")
+        rep32, _, _ = self.run_k(w32, "k", [0], [0, buf(np.zeros(256, np.int32)), buf(np.zeros(256, np.int32))])
+        self.assertEqual(rep32.count("race"), 0, rep32.items)   # one wave: no barrier needed for global data
         LI.BARRIER_ORDERS_ALL = True
         try:
             self.assertEqual(go().count("race"), 0)
@@ -479,6 +488,59 @@ class BarrierLintTest(unittest.TestCase):
     def test_own_lane_reread_is_not_reported(self):
         self.assertEqual(self.run_k(read="%l"), [])
         self.assertEqual(self.run_k(read="%l_id"), [])   # through index.assume
+
+    W32 = (K.replace("%c256 = index.constant 256 : index\n  kernel.launch.config workgroups(%c1, %c1, %c1) "
+                     "workgroup_size(%c256", "%c32 = index.constant 32 : index\n  kernel.launch.config workgroups(%c1, %c1, %c1) "
+                     "workgroup_size(%c32").replace("%c255 = index.constant 255", "%c255 = index.constant 31")
+           .replace("range(%l_id, 0, 255)", "range(%l_id, 0, 31)").replace("range(%j0, 0, 255)", "range(%j0, 0, 31)"))
+
+    def test_single_subgroup_workgroup_is_not_reported(self):
+        # one 32-lane workgroup is one wave: its lanes' global accesses are coherent without a global barrier (topic sdk)
+        self.assertIn("workgroup_size(%c32", self.W32)
+        self.assertEqual(self.run_k(k=self.W32), [])
+        self.assertEqual(self.run_k(k=self.W32, read="0"), [])
+
+    def test_fenced_grid_barrier_two_phases(self):
+        # lane 0 arrives (atomic add) and spins (atomic load) on %sync in two phases, fenced release / acquire around the
+        # workgroup barriers: atomics on both sides and the fence pair are ordered, so no finding
+        phase = """  buffer.fence scope(device) ordering(release)
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  scf.if %first {
+    %old_P = view.atomic.rmw<addi> %one, %yv[0] {ordering = acq_rel, scope = device} : i32, view<4xi32> -> i32
+    %seen_P = view.atomic.load %yv[0] {ordering = acquire, scope = device} : view<4xi32> -> i32
+  }
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  buffer.fence scope(device) ordering(acquire)
+"""
+        k = self.K.replace("  PRE\n  kernel.barrier<SPACE> scope(workgroup) ordering(acq_rel)\n  POST\n",
+                           "  %c0 = index.constant 0 : index\n  %first = index.cmp eq, %l, %c0 : index\n"
+                           "  %one = scalar.constant 1 : i32\n  %yv = buffer.view %o[%origin] : buffer -> view<4xi32>\n"
+                           + phase.replace("_P", "_1") + phase.replace("_P", "_2"))
+        self.assertEqual(self.run_k(k=k), [])
+        self.assertEqual(len(self.run_k(k=k.replace("  buffer.fence scope(device) ordering(release)\n", ""))), 1)
+
+    def test_unfenced_first_barrier_then_fenced_pair(self):
+        k = self.K.replace("  PRE\n", "  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n"
+                           "  buffer.fence scope(workgroup) ordering(release)\n")
+        self.assertEqual(self.run_k(k=k, post="buffer.fence scope(workgroup) ordering(acquire)"), [])
+        self.assertEqual(len(self.run_k(k=k)), 1)
+
+    def test_only_affine_workitem_indices_are_own(self):
+        own = self.K.replace("  %v = index.cast %l", "  %q0 = index.mul %l, %c128 : index\n  %q1 = index.add %q0, %c255 : index\n"
+                             "  %v = index.cast %l").replace("view<256xi32>", "view<65536xi32>")
+        self.assertEqual(self.run_k(k=own.replace("%sv[%l]", "%sv[%q1]", 1), read="%q1"), [])   # 255 + 128 id
+        for expr in ("%q0 = index.rem %l, %c128 : index", "%q0 = kernel.subgroup.lane_id : index",
+                     "%q0 = index.div %l, %c128 : index"):
+            k = self.K.replace("  %v = index.cast %l", "  " + expr + "\n  %v = index.cast %l").replace(
+                "%sv[%l]", "%sv[%q0]", 1)
+            self.assertEqual(len(self.run_k(k=k, read="%q0")), 1, expr)
+
+    def test_barrier_in_a_helper_without_buffer_arguments(self):
+        helper = ('func.def inline @sync() -> () {\n  kernel.barrier<SP> scope(workgroup) ordering(acq_rel)\n'
+                  '  func.return\n}\n')
+        k = self.K.replace("  kernel.barrier<SPACE> scope(workgroup) ordering(acq_rel)\n", "  func.call @sync() : () -> ()\n")
+        self.assertEqual(len(self.run_k(k=helper.replace("SP", "workgroup") + k)), 1)
+        self.assertEqual(self.run_k(k=helper.replace("SP", "global") + k), [])
 
     def test_uniform_address_and_atomics_are_reported(self):
         self.assertEqual(len(self.run_k(read="0")), 1)   # lane 0's word read by every lane
