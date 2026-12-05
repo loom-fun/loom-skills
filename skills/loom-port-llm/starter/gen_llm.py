@@ -6521,49 +6521,76 @@ def moe_dn_qf():
     return os.environ.get("MOE_DN_QF", "0").lower() not in ("", "0", "false", "no", "off")
 
 
-def quant_on_load(text, groups, xrows, K):
-    """An int8-activation expert matvec (gen_moe.expert_mv with iq_load) -> the same kernel reading f32 activations [xrows, K] and
-    building each lane's q8 group in registers exactly as g_quant_q8 does (moe_dn_qf)."""
-    old_view = f"""  %xq_view = buffer.view %x[%zero] : buffer -> view<[{xrows}]x{groups}x8xi32>
-  %cK = index.constant {K} : index
-  %xm_bytes = index.cast %cK : index to offset
-  %xm_off = index.scale {xrows}, %xm_bytes : index, offset -> offset
-  %xm_view = buffer.view %x[%xm_off] : buffer -> view<[{xrows}]x{groups}x2xf32>
-"""
-    assert text.count(old_view) == 1, "quant_on_load: q8 activation views"
-    text = text.replace(old_view, f"""  %x_view = buffer.view %x[%zero] : buffer -> view<[{xrows}]x{groups}x32xf32>
+_QF_LOAD = re.compile(
+    r"(?P<i>[ ]*)%cw = vector\.load %xq_view\[(?P<r>[^,\]]+), %g, %c0\] : view<\[(?P<R>[^\]]+)\]x(?P<G>\d+)x8xi32> -> vector<8xi32>\n"
+    r"[ ]*%cb = vector\.bitcast %cw : vector<8xi32> to vector<32xi8>\n[ ]*%mt = vector\.load %xm_view\[[^\n]*\n"
+    r"[ ]*%m0 = [^\n]*\n[ ]*%m1 = [^\n]*\n(?P<y>[ ]*)scf\.yield %cb, %m0, %m1 : vector<32xi8>, f32, f32\n")
+
+
+def quant_on_load(text):
+    """An int8-activation matvec kernel (expert or dense, per-lane q8 groups read from %xq_view / %xm_view) -> the same kernel
+    reading the f32 activations [rows, K] and building each lane's q8 group in registers exactly as g_quant_q8 does (same codes,
+    F16-rounded scale and code sum); name ..._q8_... -> ..._qf_... (choices moe.decode.down_quant_on_load, decode.ffn.shared_down_qf)."""
+    m = re.search(r'kernel\.def export\("(\w+)"\) @\w+\(', text)
+    name = m.group(1)
+    qn = re.sub(r"_q8(_k\d+_r\d+|_r\d+)?$", r"_qf\1", name) if not name.startswith("g_moe_") else name.replace("_q8_k", "_qf_k")
+    assert qn != name, name
+    text = text.replace(f'export("{name}") @{name}(', f'export("{qn}") @{qn}(', 1)
+    v = re.search(r"  %xq_view = buffer\.view %x\[%zero\] : buffer -> view<\[([^\]]+)\]x(\d+)x8xi32>\n", text)
+    assert v, f"quant_on_load {name}: q8 view"
+    text = text.replace(v.group(0), f"""  %x_view = buffer.view %x[%zero] : buffer -> view<[{v.group(1)}]x{v.group(2)}x32xf32>
   %qf_127 = scalar.constant 127.0 : f32
   %qf_zi = scalar.constant 0 : i32
   %qf_z8i = vector.splati 0 : vector<8xi32>
   %qf_ones8 = vector.splati 1 : vector<32xi8>
   %qf_z32 = vector.splatf 0.0 : vector<32xf32>
-""")
-    old_load = iq_load(0, "%ok", "%xr", groups, xrows)
-    assert text.count(old_load) == 1, "quant_on_load: q8 activation load"
-    text = text.replace(old_load, f"""  %q0, %da0, %xs0 = scf.if %ok -> (vector<32xi8>, f32, f32) {{
-    %tk0 = index.assume %xr [lt(%xr, {xrows})] : index
-    %qf_v = vector.load %x_view[%tk0, %g, %c0] : view<[{xrows}]x{groups}x32xf32> -> vector<32xf32>
-    %qf_a = vector.absf %qf_v : vector<32xf32>
-    %qf_amax = vector.reduce<maxnumf> %qf_a, %zero_f : vector<32xf32>, f32
-    %qf_d = scalar.divf %qf_amax, %qf_127 : f32
-    %qf_nz = scalar.cmpf one, %qf_amax, %zero_f : f32
-    %qf_dv = vector.splat %qf_d : vector<32xf32>
-    %qf_sc = vector.divf %qf_v, %qf_dv : vector<32xf32>
-    %qf_rd = vector.roundf %qf_sc : vector<32xf32>
-    %qf_nzv = vector.splat %qf_nz : vector<32xi1>
-    %qf_rs = vector.select %qf_nzv, %qf_rd, %qf_z32 : vector<32xf32>
-    %qf_q = vector.fptosi %qf_rs : vector<32xf32> to vector<32xi8>
-    %qf_qs = vector.dot4i<s8s8> %qf_q, %qf_ones8, %qf_z8i : vector<32xi8>, vector<32xi8>, vector<8xi32>
-    %qf_qsi = vector.reduce<addi> %qf_qs, %qf_zi : vector<8xi32>, i32
-    %qf_qsf = scalar.sitofp %qf_qsi : i32 to f32
-    %qf_dh = scalar.fptrunc %qf_d : f32 to f16
-    %qf_da = scalar.extf %qf_dh : f16 to f32
-    scf.yield %qf_q, %qf_da, %qf_qsf : vector<32xi8>, f32, f32
-  }} else {{
-    scf.yield %zero32i8, %zero_f, %zero_f : vector<32xi8>, f32, f32
-  }}""")
-    n = re.search(r'export\("(g_moe_dn_\w+?)_q8_k', text).group(1)
-    return text.replace(f"{n}_q8_k", f"{n}_qf_k")
+""", 1)
+    text = re.sub(r"  %xm_view = buffer\.view %x\[%xm_off\] : buffer -> view<[^\n]*\n", "", text)
+    def rep(m):
+        i = m.group("i")
+        return f"""{i}%qf_v = vector.load %x_view[{m.group('r')}, %g, %c0] : view<[{m.group('R')}]x{m.group('G')}x32xf32> -> vector<32xf32>
+{i}%qf_a = vector.absf %qf_v : vector<32xf32>
+{i}%qf_amax = vector.reduce<maxnumf> %qf_a, %zero_f : vector<32xf32>, f32
+{i}%qf_d = scalar.divf %qf_amax, %qf_127 : f32
+{i}%qf_nz = scalar.cmpf one, %qf_amax, %zero_f : f32
+{i}%qf_dv = vector.splat %qf_d : vector<32xf32>
+{i}%qf_sc = vector.divf %qf_v, %qf_dv : vector<32xf32>
+{i}%qf_rd = vector.roundf %qf_sc : vector<32xf32>
+{i}%qf_nzv = vector.splat %qf_nz : vector<32xi1>
+{i}%qf_rs = vector.select %qf_nzv, %qf_rd, %qf_z32 : vector<32xf32>
+{i}%qf_q = vector.fptosi %qf_rs : vector<32xf32> to vector<32xi8>
+{i}%qf_qs = vector.dot4i<s8s8> %qf_q, %qf_ones8, %qf_z8i : vector<32xi8>, vector<32xi8>, vector<8xi32>
+{i}%qf_qsi = vector.reduce<addi> %qf_qs, %qf_zi : vector<8xi32>, i32
+{i}%qf_qsf = scalar.sitofp %qf_qsi : i32 to f32
+{i}%qf_dh = scalar.fptrunc %qf_d : f32 to f16
+{i}%qf_da = scalar.extf %qf_dh : f16 to f32
+{m.group('y')}scf.yield %qf_q, %qf_da, %qf_qsf : vector<32xi8>, f32, f32
+"""
+    text, n = _QF_LOAD.subn(rep, text)
+    assert n and "%xq_view" not in text and "%xm_view" not in text, f"quant_on_load {name}: {n} loads"
+    return text
+
+
+def shared_down_qf(text):
+    """choice decode.ffn.shared_down_qf (SHEXP_DN_QF, opt-in), on the whole module: the decode shared-expert down matvecs read the f32
+    swiglu rows %f and quantize them on load (quant_on_load); the g_quant_q8 of %f into %f16q goes away."""
+    n0 = text.count("kernel.launch @g_quant_q8[%t, %nFS](%t, %nFS, %f, %f16q)")
+    if not n0:
+        return text
+    text = re.sub(r"[ ]*kernel\.launch @g_quant_q8\[%t, %nFS\]\(%t, %nFS, %f, %f16q\) : [^\n]*\n", "", text)
+    used = set()
+    def rep(m):
+        k = m.group(1); qn = re.sub(r"_q8(_r\d+)?$", r"_qf\1", k); used.add(k)
+        return m.group(0).replace(f"@{k}[", f"@{qn}[", 1).replace("%f16q,", "%f,", 1)
+    text = re.sub(r"kernel\.launch @(g_mv_\w+?)\[[^\]]*\]\([^)]*%f16q,[^\n]*", rep, text)
+    assert "%f16q" not in re.sub(r"[^\n]*buffer\.alloca[^\n]*", "", text), "shared_down_qf: a consumer of %f16q left"
+    first = text.index("command.def ")
+    ks = []
+    for k in sorted(used):
+        a = text.index(f'kernel.def export("{k}") @{k}(')
+        ks.append(quant_on_load(text[a:text.index("kernel.return\n}\n", a) + len("kernel.return\n}\n")]))
+    print("shared_down_qf: quant launches", n0, "kernels", sorted(used))
+    return text[:first] + "\n".join(ks) + "\n" + text[first:]
 
 
 def moe_iq(gu, fd, x):
@@ -6768,7 +6795,7 @@ def moe_kernels(row_scale, gemm_fn):
         # GEGLU experts: the expert matvec's scalar silu, the grouped GEMM's vector silu, as gelu-tanh
         parts.append(mv.replace("    %silu = scalar.siluf<afn> %t0 : f32\n", gelu_scalar("silu", "t0", "    ") + "\n") if GELU else mv)
         if iqf and key in USED_MOEQF:
-            parts.append(quant_on_load(mv, K // 32, "%tokens", K))
+            parts.append(quant_on_load(mv))
     comb, comb_s = GM.combine(H, MOE["used"], acc=bool(FS)), GM.combine_sorted(H, MOE["used"], acc=bool(FS))
     if SHGATE:
         comb, comb_s = GM.shared_gated(comb), GM.shared_gated(comb_s)
@@ -8242,6 +8269,8 @@ if __name__ == "__main__":
         _first = text.index("command.def ")
         text = text[:_first] + head_screen.kernels(V, H, CHUNKS, NW=int(os.environ.get("HEAD_WAVE_ROWS", "8") or 8)) + "\n" + text[_first:]
         print("head screen: dispatches", _nhs)
+    if os.environ.get("SHEXP_DN_QF", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice decode.ffn.shared_down_qf
+        text = shared_down_qf(text)
     from formats import lift_context_cap   # choice context.kernel_max: the position / context bounds above 262144 (default: unchanged)
     text = lift_context_cap(text)
     out =os.path.join(out_dir, "model.loom")

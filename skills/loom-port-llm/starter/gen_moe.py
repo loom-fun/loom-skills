@@ -363,6 +363,28 @@ def route_decode_sk(H, E, KU, gating, norm, bias, wty="f32", scale=1.0, NS=16):
   %e0 = index.mul %gw, %cEPW : index
   %rlg_view = buffer.view %rlg[%zero] : buffer -> view<[%tokens]x{E}xf32>
 """)
+    HG = H // 32
+    if os.environ.get("MOE_ROUTE_SK_UNROLL", "1") != "0" and HG % 32 == 0:
+        # the K loop (HG / 32 iterations of lane + 32 i) unrolled: every weight and x load of the wave issues at once (one memory
+        # round trip); the per-expert sums keep g_moe_route's order (0 + dot(chunk lane) + dot(chunk lane + 32) + ...)
+        a = T.index(f"    {', '.join(f'%part{u}' for u in range(U))} = scf.for %g = [%lane to %cHG step %c32]")
+        b = T.index("    }\n", a) + len("    }\n")
+        loop = T[a:b]
+        body = loop[loop.index("{\n") + 2:loop.rindex("      scf.yield")]
+        NI = HG // 32
+        un = []
+        for i in range(NI):
+            bi = body.replace("%bg = index.assume %g [range(%g, 0, " + str(HG - 1) + ")] : index",
+                              f"%gi{i} = index.constant {32 * i} : index\n      %gr{i} = index.add %lane, %gi{i} : index\n      %bg = index.assume %gr{i} [range(%gr{i}, 0, {HG - 1})] : index")
+            assert bi != body, "unroll: %bg line"
+            for nm in ["%bg", "%xv"] + [f"%{v}{u}" for u in range(U) for v in ("wraw", "wv", "d", "nx")]:
+                bi = re.sub(re.escape(nm) + r"\b", f"{nm}_i{i}", bi)
+            for u in range(U):
+                bi = bi.replace(f"scalar.addf %acc{u}, ", f"scalar.addf %acc{u}_i{i}, ")
+                un.append(f"      %acc{u}_i{i} = scalar.addf %zero_f, %zero_f : f32\n" if i == 0 else f"      %acc{u}_i{i} = scalar.addf %nx{u}_i{i - 1}, %zero_f : f32\n")
+            un.append(bi)
+        un += [f"    %part{u} = scalar.addf %nx{u}_i{NI - 1}, %zero_f : f32\n" for u in range(U)]
+        T = T[:a] + "".join(un) + T[b:]
     for u in range(U):
         T = _rep1(T, f"      view.store %logit{u}, %lg_view[%ex{u}] : f32, view<{E}xf32>",
                   f"      view.store %logit{u}, %rlg_view[%token, %ex{u}] : f32, view<[%tokens]x{E}xf32>")

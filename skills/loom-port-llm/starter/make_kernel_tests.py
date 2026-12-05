@@ -11,7 +11,7 @@ when you add a kernel: a kernel that passes here but breaks end-to-end is
 usually a launch-shape/indexing assumption (e.g. one-wave rows), so test the
 real shapes of the model, not toy ones.
 """
-import json, sys, os, numpy as np
+import json, re, sys, os, numpy as np
 from gguf import GGUFReader
 from gguf.quants import dequantize
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -41,6 +41,7 @@ def q8_ref(xs):
 
 
 cfg = json.load(open(sys.argv[1])); out = sys.argv[2]; os.makedirs(out, exist_ok=True)
+_SDQF = os.environ.get("SHEXP_DN_QF", "0").strip().lower() not in ("", "0", "false", "no", "off")   # choice decode.ffn.shared_down_qf
 from qwen4exp import gen_qwen4exp  # noqa: E402
 if cfg.get("arch") == gen_qwen4exp.ARCH and not gen_qwen4exp.applies(cfg):   # the generic generator's keys, as build.py fills them
     gen_qwen4exp.generic(cfg)   # (gdn.output_gate "sigmoid", qkv_gate, hc, ...): the references follow the built kernels
@@ -290,7 +291,10 @@ for name, K in todo:
   kernel.launch @g_quant_q8[%t, %k](%t, %k, %x, %xq) : [index, index](index, index, tensor<{tg}x{K}xf32>, tensor<{tg}x{2 * K}xi8>)
   kernel.launch @{kern}[%n, %t](%n, %t, %acc, %xq, %w{sa}, %y) : [index, index](index, index, i32, tensor<{tg}x{2 * K}xi8>, {wt}{st}, tensor<{tg}x{n}xf32>)
   check.expect.close actual(%y) expected(%e) atol(2.0e-3) rtol(2.0e-3) nan(different) : tensor<{tg}x{n}xf32>
-{same}  check.return
+{same}""" + (f"""  %yqf = check.generate.fill value(0.0) : tensor<{tg}x{n}xf32>
+  kernel.launch @{re.sub(r"_q8(_r[0-9]+)?$", r"_qf\1", kern)}[%n, %t](%n, %t, %acc, %x, %w{sa}, %yqf) : [index, index](index, index, i32, tensor<{tg}x{K}xf32>, {wt}{st}, tensor<{tg}x{n}xf32>)
+  check.expect.equal actual(%yqf) expected(%y) : tensor<{tg}x{n}xf32>
+""" if _SDQF and K == (cfg.get("moe") or {}).get("shared_ffn") else "") + f"""  check.return
 }}
 """)
 # 2'. split-plane formats: every output width of one K picks its own rows-per-workgroup variant (pick_r), and prefill takes the 16-row
