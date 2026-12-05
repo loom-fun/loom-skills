@@ -167,6 +167,18 @@
     "qsa.decode.gemv_unroll": 8
    },
    "evidence": "qwen4-strix-gdndec lane, local Strix Halo, perf.sh short ABAB vs the 6b623c5a package: decode 72.99 -> 77.0 tok/s (+5.5 %), decode_2k 79.71 -> 83.5 (+4.7 %), c4 144.2 -> 148.3 (+2.8 %). HAL dec profile per drafted step: gated delta-net 2.6 -> ~1.4 ms (replay capture/restore/recurrence 2.09 ms -> fold recording + fold 1.0 ms; 512 one-wave column groups (row_lanes 8 keeps the sum order: bit-identical) take the recording recurrence 0.655 -> 0.471 ms; rec_qk drops g_gdn_qk_norm 0.08 ms); QSA indexer score_chunk 0.327 -> 0.008 ms (grid from the live count instead of the context capacity), index_k 0.350 -> 0.193 ms (8x unrolled GEMV loads). All bit-identical to the old path (kernel tests: gdn_fold_vs_replay, *_recqk, qsa_index_k_gemv old-vs-new A/B with a negative control). decode.spec.gdn_fold_defer measured no end-to-end win (+5.7 MiB recurrent state per row) and stays off. Keyed to Strix Halo: the R9700 program set is its own build and is not measured with it."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "qsa.select.split": true,
+    "qsa.proj.tile64": true
+   },
+   "evidence": "qwen4-strix-attn lane, local Strix Halo, seed-7 perf.py interleaved base/new/base/new vs the base package: prefill 8k/16k/32k 2591/2431/2265 -> 2633/2512/2414 (+1.6/+3.3/+6.6 %), 1k/2k 2197/2387 -> 2188/2379, decode 72.9/79.4 -> 72.3/79.6 (ties; decode_2k acceptance unchanged). HAL profile of the 32k request: tiled selection qsa_select_tiles 4055 ms -> qsa_score_tiles_split + qsa_select_scored_tiles 1029 + 187 ms, device busy 44.4 -> 41.3 s. Both exact: the split pair selects the same set as qsa_select_tiles (qsa_ktest split cases, gfx11) and the 64-wide projections are bit-identical (qsa_proj_tile64); greedy text on 6k- and 15k-token prompts matches the base package. The split scores reuse the qsa_scores rows: no device-memory change at 1M context."
   }
  ]
 }
