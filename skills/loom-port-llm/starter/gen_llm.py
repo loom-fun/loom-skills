@@ -8255,6 +8255,11 @@ if __name__ == "__main__":
     if os.environ.get("MOE_ROUTE_OVERLAP", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice moe.route.prefill_overlap
         text, _nov = moe_route_overlap(text, routed=os.environ["MOE_ROUTE_OVERLAP"].strip() == "2")   # 2: the routed expert GEMMs too
         print("moe route overlap layers:", _nov)
+    if GDN:
+        import gen_gdn_dq   # choices decode.gdn.qz_store (GDN_DEC_QZ), decode.gdn.ab_concurrent (GDN_AB_CONC)
+        text, _ndq, _dqk = gen_gdn_dq.rewrite(text)
+        if _ndq:
+            print("gdn decode front layers:", _ndq, "qz matvecs:", _dqk)
     from formats import lift_context_cap   # choice context.kernel_max: the position / context bounds above 262144 (default: unchanged)
     text = lift_context_cap(text)
     out =os.path.join(out_dir, "model.loom")
