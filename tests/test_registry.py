@@ -48,10 +48,10 @@ class DeviceRegistry(unittest.TestCase):
         with self.assertRaises(KeyError):
             registry.device("gfx9999")
 
-    def test_runner_labels(self):   # a Strix job without Linux can land on Windows; the workflows' inline tables must agree
+    def test_runner_labels(self):   # a Strix or R9700 job without Linux can land on Windows; the workflows' inline tables must agree
         d = registry.devices()
         self.assertEqual(d["strix-halo"]["runner"]["labels"], ["strix-halo", "devlab-dispatch", "Linux", "self-hosted"])
-        self.assertEqual(d["radeon-r9700"]["runner"]["labels"], ["self-hosted", "devlab-dispatch", "radeon-r9700"])
+        self.assertEqual(d["radeon-r9700"]["runner"]["labels"], ["self-hosted", "devlab-dispatch", "radeon-r9700", "Linux"])
         for wf in ("devlab-perf.yml", "devlab-kbench.yml"):   # the workflows read the registry (no inline copy to drift)
             txt = (ROOT / ".github/workflows" / wf).read_text(encoding="utf-8")
             self.assertIn("registry.runner_labels()", txt, wf)

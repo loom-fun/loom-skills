@@ -50,8 +50,10 @@
     "labels": [
       "self-hosted",
       "devlab-dispatch",
-      "radeon-r9700"
+      "radeon-r9700",
+      "Linux"
     ],
+    "note": "always include Linux: without it a job can land on a Windows R9700 runner (no python3, PowerShell steps)",
     "concurrent_runners": 8
   },
   "preset_suffix": "-r9700",
