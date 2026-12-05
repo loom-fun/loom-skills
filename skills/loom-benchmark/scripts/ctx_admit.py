@@ -65,7 +65,7 @@ def main():
 
     def post():
         try:
-            r = requests.post(a.url + "/v1/chat/completions", stream=True, timeout=a.wait + 600, json={
+            r = requests.post(a.url + "/v1/chat/completions", stream=True, timeout=(30, a.wait + 600 + (a.complete or 0)), json={   # --complete: no byte arrives before the prefill ends
                 "model": P.model_id, "messages": [{"role": "user", "content": prompt}], "max_tokens": 1,
                 "stream": True, **extra})
             got["resp"] = r
