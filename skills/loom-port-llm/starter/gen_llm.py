@@ -7955,6 +7955,12 @@ if __name__ == "__main__":
             V, CHUNKS = _rows, (_rows + 127) // 128
             _pf, _ps = ("q6_k", "_pq6") if PHEAD_ROWS and HPREP[HKEY][1] == "q6_k" else ("q4_0", "_p40")
             COMMON += "".join(head_mv(tg, _pf, iq=True, suffix=_ps) for tg in (1, 4, 8, 16))
+            import gen_phead_rescore   # choice draft.propose.rescore (PROPOSE_RESCORE): Q4_0 screen + exact Q6_K re-score of its best chunks
+            _rsc = gen_phead_rescore.rescore_chunks()
+            if _rsc:
+                assert _ps == "_p40" and PHEAD_ROWS and gen_draft.DRAFT["kind"] == "mtp" and fmt_of(head_name) == "q6_k", \
+                    "PROPOSE_RESCORE: MTP proposals over a Q4_0 row-subset copy (PROPOSE_HEAD=q4_0, PROPOSE_HEAD_ROWS) of a Q6_K head"
+                _rs_q6 = head_mv(1, "q6_k", iq=True, suffix="_pq6")
             V, CHUNKS = _V, _CH
             _pm = _re.search(r"command\.def public @llm_" + gen_draft.DRAFT["kind"] + r"_propose\(\).*?\n\}\n", program, _re.S)
             _pt = head_wiring(_pm.group(0)) if PH_ONLY else _pm.group(0)
@@ -7962,6 +7968,10 @@ if __name__ == "__main__":
             if PHEAD_ROWS and PHEAD_ROWS[2] < V:
                 _pt = _pt.replace("@g_head_select[", "@g_head_select_p[")
             program = program[:_pm.start()] + _pt + program[_pm.end():]
+            if _rsc:
+                program, _rs_k = gen_phead_rescore.rewrite(program, spec_kernels, _rs_q6, _rsc, PHEAD_ROWS[2], PHEAD_ROWS[0],
+                                                           PHEAD_ROWS[1] - PHEAD_ROWS[0], tensor_bytes(head_name))
+                COMMON += _rs_k
     if os.environ.get("ROW_SCALE_LIVE", "1") != "0":   # after quant_wiring (it matches g_row_scale_f16); =0 A/B it off
         program = live_row_scale(program)
         COMMON += ROW_SCALE_LIVE
