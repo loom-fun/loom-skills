@@ -8260,6 +8260,10 @@ if __name__ == "__main__":
         text, _ndq, _dqk = gen_gdn_dq.rewrite(text)
         if _ndq:
             print("gdn decode front layers:", _ndq, "qz matvecs:", _dqk)
+    import gen_xpad   # choice prefill.gemm.xpad: padded f16 activation rows in whole 256-row epochs
+    if gen_xpad.pad():
+        text, _nxp, _kxp = gen_xpad.rewrite(text, gen_xpad.pad())
+        print("xpad launches:", _nxp, "kernels:", len(_kxp))
     from formats import lift_context_cap   # choice context.kernel_max: the position / context bounds above 262144 (default: unchanged)
     text = lift_context_cap(text)
     out =os.path.join(out_dir, "model.loom")

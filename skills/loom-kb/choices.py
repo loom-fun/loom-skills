@@ -454,6 +454,12 @@ CHOICE("prefill.gemm.prune", "bool", False, "GEMM_PRUNE", kernels=["g_gemm_*"], 
        doc="Drop g_gemm_* kernel definitions nothing launches (and their gfx12 twins) from llm.loom: kernels a program rewrite "
            "replaced (plain swiglu m256 under f16o). Keeps a library with many formats under hrx-loom's 16-bit encoding value ids "
            "(dual_target.encodings_first).")
+CHOICE("prefill.gemm.xpad", "int", 0, "GEMM_XPAD", kernels=["g_gemm_*_m256*", "g_hcmx_*_m256_xr", "g_moe_route_gemm_live",
+       "g_moe_wsgu_*", "g_gdn_norm_gate_rs_lv", "g_row_scale_f16_live_lv"], rows=ROWS_PREFILL, from_pr="qwen4-strix-gemm90",
+       doc="Whole 256-row epochs: the f16 activations the m256 GEMMs read (%h16, %o16, %f16) get rows this many values longer "
+           "(gen_xpad.py: `<kernel>_xp` copies of every kernel that views them, launched under %huge). A 1/4/8 KiB row stride put "
+           "a tile's 256 row reads of one K block on the same DRAM channels; 64 made the m256 GEMMs 9-14 % faster in kernel A/B, "
+           "bit-identical. 0: off.")
 CHOICE("prefill.gemm.n_fastest", "bool", True, "GEMM_N_FASTEST", derive=_n_fastest, from_pr="gemm_n_fastest",
        doc="Output-column tiles fastest. cfg gemm_n_fastest is the model's own value (Glimmer-30B +4/+7/+6 % at 2k/8k/32k; "
            "Flint -4 % at 8k).", **_PG)
