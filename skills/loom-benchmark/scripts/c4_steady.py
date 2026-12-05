@@ -4,7 +4,9 @@ produced by all streams inside the window where every stream is decoding
 With a drafting Loom server the JSON line also gives "acceptance": accepted / proposed drafted tokens over the N
 streams (loom-serve's /metrics counters around them), the roofline's acceptance for the 4-stream row.
 
-usage: python c4_steady.py URL [N=4] [--model MODEL_ID]   (omit --model for llama.cpp)
+usage: python c4_steady.py URL [N=4] [--model MODEL_ID] [--runs R]   (omit --model for llama.cpp)
+--runs R: R timed passes after ONE warm-up, one JSON line each (a serve session's runs: the server stays warm between them, so
+warming it again before every run only burns GPU time; the warm-up rates are on the first line).
 Loom needs execution.rows >= N in the package preset; llama-server needs -np N.
 A run in which a stream failed (an exception, an HTTP error, no tokens) or the N streams never decoded together
 measured nothing: it exits 1 with the reason on stderr, prints no JSON line and logs nothing.
@@ -32,6 +34,9 @@ ap.add_argument("--warmup-passes", type=int, default=6,
                 help="at most this many untimed warm-up passes (0: none); stops after --warmup-min passes once two successive passes agree within --warmup-tol")
 ap.add_argument("--warmup-min", type=int, default=3, help="a cold server can read the same slow rate twice before it speeds up")
 ap.add_argument("--warmup-tol", type=float, default=0.10)
+ap.add_argument("--runs", type=int, default=1,
+                help="timed passes after the one warm-up, one JSON line each (devlab_perf.sh: a session's 3 runs); a failed pass "
+                     "is reported on stderr and skipped, the exit code is 1 only when no pass measured")
 a = ap.parse_args()
 def one_pass():
     """N concurrent streams; (agg_tps, window_s, tokens per stream, events per stream, acceptance), or exits 1 with the reason."""
@@ -80,15 +85,26 @@ for _ in range(a.warmup_passes):
     warm.append(round(one_pass()[0], 1))
     if len(warm) >= a.warmup_min and abs(warm[-1] - warm[-2]) <= a.warmup_tol * max(warm[-1], warm[-2]):
         break
-rate, window, tokens, events, acc = one_pass()
-print(json.dumps({"time": time.strftime("%Y-%m-%d %H:%M:%S"), "streams": a.n, "thinking": a.thinking, "window_s": round(window, 2),
-                  "agg_tps": round(rate, 1),
-                  "per_stream_events": [len(e) for e in events], "per_stream_tokens": tokens,
-                  **({"warmup_agg_tps": warm} if warm else {}),
-                  **({"acceptance": acc} if acc is not None else {})}))
-if a.label and a.model:  # Loom run: track it in the optimization campaign
-    from campaign import log_metrics
-    log_metrics({"c4_steady": round(rate, 1)}, a.label, a.reverted)
-elif a.label:  # llama.cpp run: record it as baseline data next to perf.py's rows
-    with open(a.log, "a") as f:
-        f.write(json.dumps({"kind": "llama", "label": a.label, "c4_steady": round(rate, 1)}) + "\n")
+measured = 0
+for _ in range(a.runs):
+    try:
+        rate, window, tokens, events, acc = one_pass()
+    except SystemExit as e:   # one failed timed pass of several: the others still measure (a failed run is not data)
+        if a.runs == 1:
+            raise
+        print(e, file=sys.stderr)
+        continue
+    measured += 1
+    print(json.dumps({"time": time.strftime("%Y-%m-%d %H:%M:%S"), "streams": a.n, "thinking": a.thinking, "window_s": round(window, 2),
+                      "agg_tps": round(rate, 1),
+                      "per_stream_events": [len(e) for e in events], "per_stream_tokens": tokens,
+                      **({"warmup_agg_tps": warm} if warm and measured == 1 else {}),
+                      **({"acceptance": acc} if acc is not None else {})}), flush=True)
+    if a.label and a.model:  # Loom run: track it in the optimization campaign
+        from campaign import log_metrics
+        log_metrics({"c4_steady": round(rate, 1)}, a.label, a.reverted)
+    elif a.label:  # llama.cpp run: record it as baseline data next to perf.py's rows
+        with open(a.log, "a") as f:
+            f.write(json.dumps({"kind": "llama", "label": a.label, "c4_steady": round(rate, 1)}) + "\n")
+if not measured:
+    sys.exit(1)

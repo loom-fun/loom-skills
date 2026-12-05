@@ -267,6 +267,8 @@ def job_document(request, model, cfg, info, lock, bundle_run=None, shared_preset
         if key in card_lib.METRIC_KEYS and measurement.get("acceptance") is not None
     ]
     request["expected_spec_acceptance"] = metrics.get("spec_acceptance", ({}, None))[0].get("loom") is not None
+    # the published spec-gate acceptance: the baseline side of that row when the baseline's gates are not re-run (base_if_fail below)
+    request["baseline_spec_acceptance"] = metrics.get("spec_acceptance", ({}, None))[0].get("loom")
     request["expected_gates"] = sorted(CORE_GATES | previous | {
         key for key in ("vision", "spec", "agent", "agent_think_off")
         if card_lib.gate_applies(key, facts.get("kind", "llm"), facts["features"])
@@ -309,7 +311,12 @@ def job_document(request, model, cfg, info, lock, bundle_run=None, shared_preset
     if "over_capacity" in previous:
         job["steps"] += ["overcapacity:fun", "overcapacity:staging"]
     if test_logits:
-        job["steps"] += ["logits:fun", "logits:staging"]
+        job["steps"] += ["logits:staging", "logits:fun"]
+    # The pinned baseline's correctness evidence is published (its programs and SDK are unchanged): its checks re-run in this job only
+    # when the candidate's same check fails, to tell a regression from a pre-existing failure (decisions.md section 5;
+    # devlab_perf.sh "base_if_fail"). Its performance sessions stay: they are the same-runner ABBA of the comparison.
+    job["base_if_fail"] = {"func:fun": "func:staging", "ktest:fun": "ktest:staging", "gates:fun:full": "gates:staging:full",
+                           "logits:fun": "logits:staging"}
     request["metric_sessions"] = sum(step == "perf:staging:1" for step in job["steps"])
     request["streams4_sessions"] = sum(step == "c4:stagingnd" for step in job["steps"])
     if new_gpu:
@@ -470,6 +477,18 @@ def compare(request, out, job_dir=None):
     if summary["job"] != JOB or not summary.get("runner"):
         raise ValueError("results are missing the expected DevLab job or runner identity")
     old, new = (read_gates(out, variant, summary["results"]) for variant in ("fun", "staging"))
+    # baseline checks not re-run because the candidate's passed (devlab_perf.sh base_if_fail): no old evidence is needed for them
+    not_needed = {step.split(":")[0] for step, result in summary["results"].items()
+                  if step.split(":")[1:2] == ["fun"] and str(result).startswith("SKIP (baseline not needed")}
+
+    def base_not_needed(key):
+        if key == "kernel_tests" or key.startswith("kernel:"):
+            return "ktest" in not_needed
+        if key.startswith("functional:"):
+            return "func" in not_needed
+        if key == "logits":
+            return "logits" in not_needed
+        return key not in ("compile", "over_capacity") and "gates" in not_needed
     # A generator may replace kernel cases. A formerly passing case still needs
     # corresponding evidence, while a newly added failing case remains a regression.
     gates = {
@@ -485,7 +504,7 @@ def compare(request, out, job_dir=None):
     for key in request["expected_gates"]:
         if key == "kernel_tests" and request.get("baseline_catalog") and old.get(key) == "skip" and new.get(key) is not None:
             continue   # a catalog baseline has no kernel tests to compare: the candidate's own result decides (gate_row)
-        if (baseline and old.get(key) in {None, "skip"}) or new.get(key) is None:
+        if (baseline and old.get(key) in {None, "skip"} and not (new.get(key) == "pass" and base_not_needed(key))) or new.get(key) is None:
             gates[key]["status"] = "missing"
     for key in request["historical_passing_gates"]:
         if old.get(key) != "fail" and new.get(key) in {"fail", "skip"}:
@@ -513,6 +532,8 @@ def compare(request, out, job_dir=None):
                     metrics[key]["status"] = "missing"
     spec = [gate_acceptance([out / f"gates_{variant}/gates_spec.log", out / f"gates_{variant}.out"])
             for variant in ("fun", "staging")]
+    if spec[0] is None and "gates" in not_needed:
+        spec[0] = request.get("baseline_spec_acceptance")   # the published value: the baseline's gates were not re-run
     if request.get("expected_spec_acceptance") or any(value is not None for value in spec):
         metrics["spec_acceptance"] = metric_row(*spec, acceptance=True, baseline=baseline, floor=False)
     return summary["runner"], gates, metrics

@@ -59,7 +59,9 @@ class WarmupTests(unittest.TestCase):
         finally:
             srv.shutdown()
         self.assertEqual(r.returncode, 0, r.stderr)
-        return json.loads(r.stdout.strip().splitlines()[-1])
+        self.lines = [json.loads(x) for x in r.stdout.strip().splitlines()]
+        self.requests = srv.requests
+        return self.lines[-1]
 
     def test_cold_passes_are_warm_up_not_the_result(self):
         # two slow passes that agree, then fast: the warm-up goes on (3 passes minimum, then two that agree), the
@@ -77,6 +79,14 @@ class WarmupTests(unittest.TestCase):
     def test_warmup_off(self):
         out = self.run_c4([0.004], "--warmup-passes", "0")
         self.assertNotIn("warmup_agg_tps", out)
+
+    def test_runs_warm_up_once(self):
+        # --runs 3: one warm-up (3 agreeing passes), then 3 timed passes, one line each; only the first carries the warm-up
+        self.run_c4([0.004], "--runs", "3")
+        self.assertEqual(len(self.lines), 3)
+        self.assertEqual(len(self.lines[0]["warmup_agg_tps"]), 3)
+        self.assertTrue(all("warmup_agg_tps" not in x for x in self.lines[1:]))
+        self.assertEqual(self.requests, 1 + 4 * (3 + 3))   # "Say hi." + 4 streams x (3 warm-up + 3 timed passes)
 
 
 if __name__ == "__main__":
