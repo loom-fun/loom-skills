@@ -140,7 +140,7 @@ the repo root; `campaign.md`, `targeted-fix.md` and `architecture.md` are in `sk
 | 69 | Cost = agent tokens + runner time only, never human effort; model family follows the exact campaign mapping, alternative designs in parallel | owner rule | `skills/loom-kb/method/decisions.md` "Principles"; `campaign.md` "Model selection and dispatch" |
 | 70 | Keep going past a losing design: a lane ends when every lever has a measured stop reason; stop rules with numbers | owner rule | `skills/loom-kb/method/decisions.md` section 6 |
 | 71 | Every technique tried (win or loss) is a row of the technique log; facts go to the KB node; SDK limits to topic `sdk` | owner rule | `skills/loom-kb/method/decisions.md` section 9; `skills/loom-optimize/SKILL.md` step 8; `skills/loom-kb/topic/sdk.md` |
-| 71a | Lane discipline: premise measured before a build; hand-back with a wall or the next design; exact twin for a numerics-moving top-3 win; staffing by ms over budget; no unworked row | owner rule | `skills/loom-optimize/SKILL.md` step 4; `campaign.md` "Lanes: hand-back, staffing, no unworked row"; `skills/loom-kb/method/decisions.md` section 5 |
+| 71a | Lane discipline: architecture first, then premise measured before a build; hand-back with a wall or the next design; exact twin for a numerics-moving top-3 win; staffing by ms over budget; no unworked row; investigation and publication concurrent | owner rule | `skills/loom-optimize/SKILL.md` step 4; `campaign.md` "Lanes: hand-back, staffing, no unworked row"; `skills/loom-kb/method/decisions.md` section 5 |
 
 ## SDK migrations
 

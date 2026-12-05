@@ -258,6 +258,9 @@ or check depends on (tool dialect, vocab size, draft kind, dense/MoE, model size
   section 2 "Which lever first"); each round the tech lead posts that table beside the running lanes in `log.md`.
 - **No unworked row.** Every row below target keeps at least one live lane on its largest over-budget bucket at all times. When a
   lane ends, its replacement is dispatched in the same round.
+- **Investigation and publication are concurrent.** The tech lead keeps ranking the areas with the most improvement left and keeps
+  lanes on them. Periodically it checkpoints the set of correct (gated) improvements into a stack and publishes it. Checkpointing,
+  staging and publishing never pause the lanes; they share devices only through the normal lock/queue (section "DevLab").
 
 ## Velocity and the next-campaign dry run
 

@@ -57,10 +57,13 @@ are in the other KB nodes at the most specific level; write what you learn back 
    rank buckets by ms over budget (section 3).
 4. **Design and price** two or three structurally different designs for the largest bucket (decision rules, section 2;
    conversions: "Pricing a design"). Start from the layer's data flow: what stays in registers/LDS/L2 and what crosses DRAM;
-   fused by default, split only where a measured necessity says so (decisions.md Principles). **Premise first**: a lane's first
-   deliverable is a measured upper bound of what the design can remove (cache-resident, zero-operand or skip ablation microbench:
-   minutes of GPU; "Ablation: known distortions"), which also tells which resource binds (DRAM, issue, LDS) before any design assumes
-   one. No build before it. Bound x the family's share < 3 % of the row: drop the design unbuilt and record it (step 8).
+   fused by default, split only where a measured necessity says so (decisions.md Principles). **Architecture first**: before
+   micro-optimizations in a bucket, the lane fixes the top-down structure of the layer or row against the whole-row ceiling (what
+   moves on chip vs through DRAM, fusion, launch structure). **Premise first**: a design's first deliverable is a measured upper
+   bound of what it can remove (cache-resident, zero-operand or skip ablation microbench: minutes of GPU; "Ablation: known
+   distortions"), which also tells which resource binds (DRAM, issue, LDS) before the design assumes one. No build before it. The
+   bound ranks and sizes designs; it discards none for being small: small exact gains on the right architecture are kept and
+   stacked (step 8 records each).
 5. **Kernel level first.** CPU: build every variant's programs and run `loom-opt` over them; read the ISA of a schedule or load
    change. Correctness: `ab_kernel.py` with serving-shaped cases ("Step 4"). Timing: the kernel alone, interleaved with the old one
    (`devlab-kbench`, or a local GPU the user assigned: decision rules, section 7).
