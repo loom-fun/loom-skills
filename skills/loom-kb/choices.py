@@ -995,6 +995,12 @@ CHOICE("hc.weights", "str", "q8_0", "HC_WEIGHTS", kits=None, kernels=["g_mv_*", 
        doc="Hyper-connection models (cfg hc, qwen4exp): the format of the prepared mixer matrices (blk.L.hc_*_down / up, the output "
            "and NextN head mixers), converted at load from the GGUF's BF16 (draft/prep_weights.hc_prep_entries). q8_0 or q4_0 (the "
            "hand-built package's form). prefill.hc.fused_gemm runs in either format.")
+CHOICE("decode.hc.fused", "int", 0, "HC_DECODE_FUSED", kernels=["g_hc_fd*"], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-hcdec",
+       doc="Hyper-connection models (cfg hc, HC = 4, hidden = 8 x rank): the decode-shaped trunk mixers (packets of at most 4 tokens) "
+           "as gen_hc_fused.py's fused mixer: 1 = one launch of rank/4 workgroups with two grid barriers (device counter, zeroed per "
+           "command), 3 = three launches (combine + int8 rows, down + inject, up + mix); every workgroup loads its weight slice before "
+           "the activation work. 0 = the five-launch chain (g_hc_pp*_q8, matvec, g_hc_act_q8, matvec, g_hc_mix_q8). Numerics move "
+           "(int8 codes of x * norm before 1/rms; f32 down output into the up projection's int8 rows).")
 CHOICE("prefill.hc.fused_gemm", "bool", True, "HC_FUSED_GEMM", kernels=["g_hcks_*", "g_hcmx_*"], rows=ROWS_PREFILL, from_pr="qwen4-35b-support",
        doc="Hyper-connection models with HC = 4 and whole tiles (hc.weights q8_0 or q4_0): the mixer's down projection and the stream "
            "mixing run as fused m256 GEMMs (gen_hc_gemm.py) instead of the generic GEMM chain.")
