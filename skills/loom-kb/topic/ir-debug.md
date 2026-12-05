@@ -76,7 +76,7 @@ check.case public @mv_q6 {
 ## Debug tools (SDK 0.3.0; cheapest first)
 
 Flags from each tool's `--help` / `--agents_md`; hrx-system `loom/docs/src/workflows/test-correctness.md`,
-`guide/checks-and-benchmarks.md`. (run) = exercised 2026-12-05 on SDK 0.3.0 (gfx1151 or CPU); (doc) = from `--help` or the docs only.
+`guide/checks-and-benchmarks.md`. (run) = exercised on SDK 0.3.0 (gfx1151 or CPU); (doc) = from `--help` or the docs only.
 - **Sanitizers (run: race, access).** `loom-test|loom-benchmark --sanitizer=access|value|operation|race|all` (`|` joins; aliases asan =
   access, ubsan = value + operation, tsan = race; `all` includes race), `--sanitizer-reporting=default|trap|report-only`; they instrument
   device code, so they need a GPU (`--device=amdgpu`). `loom-compile` and `loom-check --target` list only none/all/access/value/operation.

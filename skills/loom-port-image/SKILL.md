@@ -32,7 +32,7 @@ its program composition. Reuse catalog motifs from the same revision.
   uses an eight-step DiT, Qwen3 text encoder and VAE, with an INT8 variant.
 - [FLUX.2 Klein 4B](https://github.com/ROCm/hrx-loom-library/tree/ccd62d6a49576f25efdb7deef7b6f81a7b76fd6c/model/black-forest-labs/FLUX.2-klein-4B)
   and [Z-Image-Turbo](https://github.com/ROCm/hrx-loom-library/tree/ccd62d6a49576f25efdb7deef7b6f81a7b76fd6c/model/Tongyi-MAI/Z-Image-Turbo)
-  come from the pinned revision of [upstream PR #126](https://github.com/ROCm/hrx-loom-library/pull/126).
+  come from the pinned revision of [the upstream pull request](https://github.com/ROCm/hrx-loom-library/pull/126).
 
 To check out the same Z-Image catalog source used in DevLab, create a new catalog directory and
 fetch the immutable revision. For Krea 2, use revision `279afe368b82e0d7acfe38c4f47e8e7e5cfb7bc8`

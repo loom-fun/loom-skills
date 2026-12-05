@@ -11,7 +11,7 @@
 ## Gated delta-net recurrence (`gen_gdn.py`) and the f16 row scale
 
 - **Loom's backend orders every global load after earlier global stores** (`s_waitcnt_vscnt 0` before the
-  load), and waits for in-flight loads when it reuses their address registers (as observed in this lane's SDK; re-check the ISA on a new SDK).
+  load), and waits for in-flight loads when it reuses their address registers (as observed on hrx-loom 0.1.0; re-check the ISA on a new SDK).
   A loop that loads and stores every step pays a memory round trip per step. `buffer.assume.noalias` did not change the generated code there.
   Batch the stores (or keep them out of the loop) and load ahead.
 - Recurrence (Qwen3.8-27B: ~6.5 % of 2k prefill, 0.14 ms/token, VALU-bound: 1536 one-wave workgroups each
