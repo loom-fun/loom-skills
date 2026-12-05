@@ -23,9 +23,10 @@ and in every new shell; it is not the working directory or SDK root. On Windows,
 paths for file tools; `/c/...` paths belong to Git Bash. Never run an unresolved placeholder. Run bundled commands by quoted absolute path; do not run `scripts/...` from the working directory
 or change into the installed skill tree. Install the complete Loom suite: sibling paths are required.
 
-The point is to decide **once, up front, with numbers**, what the port should reach,
-so the optimization loop (`loom-optimize`) has a finish line, and so a stopping
-decision is a measurement rather than a debate.
+The point is to give the optimization loop (`loom-optimize`) a finish line in numbers: per row, the roof of its buckets
+(bytes and FLOPs at the device's measured rates, plus irreducible costs), so a stopping decision is a measurement rather than
+a debate. Targets start from the GGUF-derived ceilings below and are revised as profiles measure the model; how they are set,
+raised and lowered is the decision rules, `loom-kb` node `method/decisions.md` section 1 "Targets".
 
 ## 0. Target and budget: what the user asked for
 
@@ -36,13 +37,13 @@ builds, gates and reverted attempts. Report how long each phase took.
 
 | User said | Goal | Budget (`--budget-h`) |
 |---|---|---|
-| Nothing, end-to-end job ("get X working, optimize, report") | The roofline TARGET per headline metric, then stretch | **The model's roofline budget for the whole job** (`e2e_budget.py MODEL.gguf`: fixed agent work + optimization + the measured workload at this model's decode/prefill speed). `qualify.sh` passes what is left after the port and qualification, minus the final gates + report (at least 10 min) |
-| Nothing, existing port ("optimize this model") | TARGET, then stretch | **30 min** |
-| A time only ("spend 3 hours", "quick pass", "overnight") | TARGET, then stretch | As stated. "Quick" ≈ 0.5 h, "thorough" ≈ 4 h, "overnight" ≈ 8 h, "don't work all night" caps it |
+| Nothing, end-to-end job ("get X working, optimize, report") | The row targets (decision rules, section 1 "Targets") | **The model's roofline budget for the whole job** (`e2e_budget.py MODEL.gguf`: fixed agent work + optimization + the measured workload at this model's decode/prefill speed). `qualify.sh` passes what is left after the port and qualification, minus the final gates + report (at least 10 min) |
+| Nothing, existing port ("optimize this model") | The row targets | **30 min** |
+| A time only ("spend 3 hours", "quick pass", "overnight") | The row targets | As stated. "Quick" ≈ 0.5 h, "thorough" ≈ 4 h, "overnight" ≈ 8 h, "don't work all night" caps it |
 | A target only ("+50 % decode", "70 tok/s") | The user's target (`--goal decode_tps=N`) | No fixed cap; the decision rules' stop reasons end it. If the projected time is more than ~2 h, say so with the numbers as soon as it is known |
 | Both | The user's target | As stated. If the projected time exceeds the budget, say so early: give what the budget buys, and what the target would take |
 
-What to do with a user's target or budget (finish line, hard cap, short budgets, never lowering a target, which lever first) is
+What to do with a user's target or budget (finish line, hard cap, short budgets, when a target moves, which lever first) is
 the decision rules, `loom-kb` node `method/decisions.md` sections 1 and 6. `qualify.sh` subtracts a reserve for the final gates, the server
 restart and the report from the budget it computes (by hand: `--reserve-min`, default 10).
 
@@ -130,8 +131,8 @@ port needed gfx12 variants. Check the loom-kb device node for the current state.
 
 ## 3. Pick the targets: realistic, achievable, impressive
 
-- **Realistic.** TARGET comes from an efficiency some port has already reached
-  here, so it is not a guess. Don't shade it down because the margin "looks too
+- **Realistic.** Before the first profile, TARGET comes from an efficiency some port has already reached
+  here, so it is not a guess; after it, the bucket roof (section 4) replaces it. Don't shade it down because the margin "looks too
   big". A large margin means llama.cpp is leaving the hardware idle.
 - **Impressive.** Report each metric as a margin over llama.cpp ROCm. Choose a
   **headline set** of 2–4 metrics that matter for the use case:
@@ -148,8 +149,8 @@ port needed gfx12 variants. Check the loom-kb device node for the current state.
   quant format, an MoE gather, GEMM pipelining). A new-kernel target is achievable
   when that kernel is built. Size it, schedule it, and don't lower the target to
   avoid it.
-- **Stretch.** What a metric works toward once every headline metric meets TARGET (decision rules, section 6).
-  Any result above TARGET raises `EFF` for every later port.
+- **Past TARGET.** A row keeps going while any bucket is over its roof (decision rules, section 6); `stretch` is only a prior
+  for that until the bucket roofs exist. Any result above TARGET raises `EFF` for every later port.
 - Announce the targets in one short table (metric, llama.cpp, target, margin, stretch, lever, tuning/new kernel), then start
   working; the user can override them. A user's own target: the decision rules, section 1.
 
@@ -170,6 +171,15 @@ not tuned. Typical buckets:
 **Feasibility check.** If the overhead the levers in hand can plausibly remove, summed over the profiled kernels, is smaller than
 `gap_ms`, the target needs a lever you do not have yet (a new kernel, a more fused design): add it to the lever list and record
 the gap in the log. The target stays (decision rules, section 1).
+
+**Per-bucket roofs.** Every decode and prefill row of `roofline.json` carries `buckets` (each with `floor_ms` per token and
+`bound`) and `roof`: derived from the GGUF (decode: weight kinds and K/V at the bandwidth; prefill: matmuls and attention at the
+WMMA rate) until a profile exists. Then write the measured buckets and pass them with `--buckets`, one entry per row name or glob:
+```json
+{"prefill_*": {"experts": {"bytes": 1.2e6, "flops": 3.1e8, "flops_rate": 37e12, "basis": "weights once per chunk"},
+               "recurrence": {"bytes": 2e4, "irreducible_ms": 0.012, "basis": "serial steps, measured kernel"}}}
+```
+All per token; `bw` and `flops_rate` default to the device's. Re-run it with `--goal` at each revision event.
 
 ## 5. Steer by rate of approach (diminishing returns)
 

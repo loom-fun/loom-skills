@@ -15,7 +15,7 @@ llama.cpp ROCm numbers, keys as in perf.py output:
   {"decode_tps": 52.7, "decode_tps_2k": 48.7, "prefill_1000": 1593, "prefill_2000": 1678,
    "c4_steady": 157}
 """
-import argparse, json, math, os, re, sys
+import argparse, fnmatch, json, math, os, re, sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "loom-kb"))
 import registry  # noqa: E402
@@ -367,6 +367,48 @@ def decode_ctx(metric):
     return int(mt.group(1)) * 1000 if mt else 0
 
 
+def derived_buckets(m, metric, bw=BW, flops=FLOPS):
+    """The buckets a row's ceiling is made of, from the GGUF alone (ms per token, one undrafted token): decode rows read
+    each weight kind (bytes_by_kind) and their K/V at bw; prefill rows run the matmuls and causal attention at flops.
+    1000 / their sum is the row's ceiling (before a drafting gain). None for a row without a per-token split (c4)."""
+    if metric.startswith("prefill_"):
+        mm = 2 * (m["params"] - m["head_params"] - m.get("shared_params", 0))
+        at = attn_flops_per_token(m["geo"], int(metric.split("_")[1]))
+        return {k: dict(flops=f, floor_ms=1e3 * f / flops, bound="compute") for k, f in (("matmul", mm), ("attention", at))}
+    if not metric.startswith("decode"):
+        return None
+    out = {k: dict(bytes=b, floor_ms=1e3 * b / bw, bound="bandwidth") for k, b in m["detail"].items()}
+    kv = kv_read_bytes(m["geo"], decode_ctx(metric))
+    if kv:
+        out["kv"] = dict(bytes=kv, floor_ms=1e3 * kv / bw, bound="bandwidth")
+    return out
+
+
+def bucket_roof(spec, bw=BW, flops=FLOPS):
+    """A row's measured buckets (one --buckets entry), all per token: {bucket: {bytes, flops, bw, flops_rate,
+    irreducible_ms, basis}}. A bucket's floor is the slower of its DRAM bytes at its measured bandwidth (default: the
+    device's) and its FLOPs at the measured rate of the instruction it must use (default: the device's dense f16 rate),
+    plus its irreducible costs in ms (format decode, softmax, WMMA granularity, serial recurrence steps).
+    Returns ({bucket: {..., floor_ms, bound}}, the row's roof in tok/s = 1000 / the floors' sum)."""
+    out = {}
+    for name, b in spec.items():
+        t_bw = 1e3 * b.get("bytes", 0) / b.get("bw", bw)
+        t_fl = 1e3 * b.get("flops", 0) / b.get("flops_rate", flops)
+        irr = b.get("irreducible_ms", 0)
+        out[name] = dict(b, floor_ms=max(t_bw, t_fl) + irr,
+                         bound="irreducible" if irr > max(t_bw, t_fl) else "bandwidth" if t_bw >= t_fl else "compute")
+    total = sum(r["floor_ms"] for r in out.values())
+    return out, (1e3 / total if total else None)
+
+
+def buckets_for(metric, table):
+    """The --buckets entry of a row: its exact metric name, else the longest glob that matches it."""
+    if metric in table:
+        return table[metric]
+    hits = sorted((k for k in table if fnmatch.fnmatch(metric, k)), key=len, reverse=True)
+    return table[hits[0]] if hits else None
+
+
 def pick_target(name, base, ceiling, eff, stretch):
     """target = ceiling x demonstrated efficiency; stretch = ceiling x STRETCH.
 
@@ -414,6 +456,9 @@ def main():
                          "several tokens, so the 1-token bandwidth ceiling no longer bounds decode")
     ap.add_argument("--goal", action="append", default=[],
                     help="user target, METRIC=TOK_S (e.g. decode_tps=70); replaces target/stretch for it")
+    ap.add_argument("--buckets", default=None,
+                    help="JSON {METRIC or glob: {BUCKET: {bytes, flops, bw, flops_rate, irreducible_ms, basis}}}, per token: a row's "
+                         "measured buckets (loom-kb method/decisions.md, 'Targets'); their roof replaces the GGUF-derived one")
     a = ap.parse_args()
     dev = DEVICES[a.device]
     a.bw = a.bw or dev["bw"]
@@ -455,6 +500,13 @@ def main():
         for r in rows:
             if r["metric"] == "c4_steady":
                 r["bound"] = round(4 * a.bw / (pass_bytes(m, ctx=C4_CTX) + 3 * kv_read_bytes(m["geo"], C4_CTX)) * gain, 1)
+    table = json.load(open(a.buckets)) if a.buckets else {}
+    for r in rows:   # each row's bucket floors and roof: measured (--buckets) where given, else derived from the GGUF
+        spec = buckets_for(r["metric"], table)
+        bk, roof = bucket_roof(spec, a.bw, a.flops) if spec else (derived_buckets(m, r["metric"], a.bw, a.flops), r["ceiling"])
+        if bk:
+            r.update(bucket_source="measured" if spec else "gguf", roof=round(roof, 1),
+                     buckets={k: dict(v, floor_ms=round(v["floor_ms"], 5)) for k, v in bk.items()})
 
     out = dict(gguf=a.gguf, cfg=a.cfg and os.path.abspath(a.cfg), geometry={k: (sorted(v) if isinstance(v, set) else v)
                                       for k, v in geo.items()},
@@ -485,6 +537,8 @@ def main():
                      + ("  at-ceiling: target parity" if r["at_ceiling"] else ""))
         else:
             line += f"{'-':>9} {'-':>5} {r['target']:9.1f} {'':>8} {r['stretch']:9.1f}"
+        if r.get("bucket_source") == "measured":
+            line += f"  roof {r['roof']:.1f} (" + ", ".join(f"{k} {v['floor_ms']:.3f} ms" for k, v in r["buckets"].items()) + ")"
         print(line)
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 ---
 name: loom-optimize
-description: Make a Loom LLM port faster (decode, prefill, long context, concurrency) while proving it stays correct — targets from the best published numbers and the roofline, real per-kernel profiles (HAL dispatch timestamps), bucket budgets, fuse-by-default designs tried in parallel, perf-only iteration rounds with gates on every build to keep, failures debugged rather than parked, and a lane that ends only when every lever has a measured stop reason. Use for "speed up", "beat llama.cpp / vLLM / leader X", "SOTA", "optimize prefill/decode" on a Loom model, or an optimization lane of a campaign.
+description: Make a Loom LLM port faster (decode, prefill, long context, concurrency) while proving it stays correct — targets from a per-bucket roofline revised as profiles land (the leader a floor, never a cap), real per-kernel profiles (HAL dispatch timestamps), bucket budgets, fuse-by-default designs tried in parallel, perf-only iteration rounds with gates on every build to keep, failures debugged rather than parked, and a lane that ends only when every lever has a measured stop reason. Use for "speed up", "beat llama.cpp / vLLM / leader X", "SOTA", "optimize prefill/decode" on a Loom model, or an optimization lane of a campaign.
 ---
 
 # Optimize a Loom port without breaking it
@@ -44,19 +44,17 @@ are in the other KB nodes at the most specific level; write what you learn back 
 
 ## The loop
 
-1. **Targets per row.** For every card row (prefill 1k-32k, decode by prompt class, long-context decode, 4 streams): the best
-   published number on the same device class and a comparable workload (engine, weight format, drafting; read the leader's own
-   benchmark docs and code), Loom's number, the `loom-roofline` ceiling.
+1. **Targets per row.** For every card row (prefill 1k-32k, decode by prompt class, long-context decode, 4 streams): Loom's
+   number, the leader's (same device class, comparable workload: engine, weight format, drafting; read its own benchmark docs
+   and code) and the row's roof and target, set and revised by the decision rules, section 1 "Targets".
 2. **Profile with the real profiler.** Per-kernel device time from the HAL (topic `optimize-loop`, "Profiling"; DevLab step
    `profile:V`): one session per scenario (pf2k, pf8k, drafted decode); two prefill lengths separate per-token from per-request
    cost; decode in ms per verify step and tokens per step. Compare device busy with request wall for launch/idle overhead. Doubling
    or skipping a kernel answers counter-like questions ("Ablation: known distortions"); hardware counters are not available on
    gfx11/gfx12 (topic `sdk`). Codegen questions (spills, waits, instruction mix) need no GPU: "Local pre-flight".
-3. **Bucket budgets from the leader.** Prefill: `1000 / leader tok/s` is the ms/token budget; the GEMM bucket's share is the GEMM
-   FLOPs per token at the best GEMM rate measured on this device; the non-GEMM budget is the rest. Drafted decode: the step's weight
-   bytes at the measured bandwidth are the floor; the leader's ms per accepted token x tokens per step, minus the floor, is the budget
-   of everything else. Sum each bucket's families, compare with its budget, rank buckets by ms over budget. Worked example (MXFP4
-   27B card on the R9700): its model node, "Budgets".
+3. **Bucket roofs.** From the profile and the layer's data flow, each bucket's bytes and FLOPs at the device's measured rates
+   plus its irreducible costs (decision rules, section 1 "Targets"); record them with `roofline.py --buckets` (`loom-roofline`).
+   Sum each bucket's families, compare with its roof, rank buckets by ms over their roof; GPU time follows that gap (section 3).
 4. **Design and price** two or three structurally different designs for the largest bucket (decision rules, section 2;
    conversions: "Pricing a design"). Start from the layer's data flow: what stays in registers/LDS/L2 and what crosses DRAM;
    fused by default, split only where a measured necessity says so (decisions.md Principles).
@@ -73,4 +71,4 @@ are in the other KB nodes at the most specific level; write what you learn back 
    ("Step 6"); in a campaign, one row per technique in its technique log; facts to the KB node they were measured at (topic
    `kb-authoring`).
 
-Repeat from step 2 until the decision rules' section 6 ends the row, then the lane. Report as section 9 says.
+Repeat from step 2, revising the targets at the events section 1 names, until section 6 ends the row, then the lane. Report as section 9 says.
