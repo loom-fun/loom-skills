@@ -8064,6 +8064,22 @@ if __name__ == "__main__":
                 _first = text.rfind("\n", 0, _first) + 1
                 text = text[:_first] + gen_gdn_cq.kernel(CFG, EPS) + "\n" + text[_first:]
             print("gdn conv+qk-norm tile layers:", _ncq)
+        import gen_gdn_qzc
+        if gen_gdn_qzc.on() and qkvz_split_on():   # choice prefill.gdn.qz_conv (gen_gdn_qzc.py)
+            from gen_gdn import gdn_geometry as _gg
+            _G = _gg(CFG)
+            text, _nqzc, _used = gen_gdn_qzc.fuse(text, _G["C"], _G["K"])
+            if _nqzc:
+                _first = text.index("command.def ")
+                _first = text.rfind("\n", 0, _first) + 1
+                _defs = [gen_gdn_cq.kernel(CFG, EPS, fix=True)]
+                for _qn in sorted(_used):
+                    for _sfx in ("", "_rdna4"):
+                        _k = _kernel_def(text, _qn + _sfx)
+                        if _k is not None:
+                            _defs.append(gen_gdn_qzc.kernel(_k, _qn + _sfx, _qn + "c" + _sfx, _G["C"], _G["HK"], _G["DK"], _G["K"], EPS))
+                text = text[:_first] + "\n".join(_defs) + "\n" + text[_first:]
+            print("gdn qkv GEMM conv epilogue layers:", _nqzc)
     if os.environ.get("POST_NORM_NOH_ALL", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice prefill.fuse.post_norm_noh_all
         text, _nnoh = noh_dead_h(text)
         print("noh (dead h) norms:", _nnoh)
