@@ -801,6 +801,52 @@ kernel.def export("g_quant_q8") @g_quant_q8(%rows: index, %width: index) {
 """
 
 
+# choice decode.q6k.swar (env Q6K_SWAR=1): @g_q6_k_icodes assembles the signed codes on 32-bit words (four codes per
+# operation) instead of vector<32xi8> shifts / masks / subtracts, which lower to one VALU operation per byte or byte pair
+# (v_bfe / v_perm / v_pk_lshrrev_b16: about 3x the VALU work of Q4_K, the bound of the Q6_K expert down matvec on gfx1151
+# and gfx1201). Same codes bit for bit: x = low | high << 4 in 0..63 per byte, and x - 32 (mod 256) per byte without a
+# borrow across bytes = (x ^ 0x20) | ((~x & 0x20) * 6) (x < 32: x | 0xE0; x >= 32: x & ~0x20).
+Q6K_SWAR = os.environ.get("Q6K_SWAR", "0") not in ("", "0")
+_Q6K_BYTES = """  %shift_low8 = scalar.trunci %shift_low32 : i32 to i8
+  %shift_high8 = scalar.trunci %shift_high32 : i32 to i8
+  %shift_low_v = vector.splat %shift_low8 : vector<32xi8>
+  %shift_high_v = vector.splat %shift_high8 : vector<32xi8>
+  %ql_shifted = vector.shrui %ql, %shift_low_v : vector<32xi8>
+  %low = vector.andi %ql_shifted, %low_mask : vector<32xi8>
+  %qh_shifted = vector.shrui %qh, %shift_high_v : vector<32xi8>
+  %qh_bits = vector.andi %qh_shifted, %two_bits : vector<32xi8>
+  %high = vector.shli %qh_bits, %four8 : vector<32xi8>
+  %combined = vector.ori %low, %high : vector<32xi8>
+  %signed = vector.subi %combined, %thirty_two : vector<32xi8>
+"""
+_Q6K_WORDS = """  %ql_w = vector.bitcast %ql : vector<32xi8> to vector<8xi32>
+  %qh_w = vector.bitcast %qh : vector<32xi8> to vector<8xi32>
+  %shift_low_w = vector.splat %shift_low32 : vector<8xi32>
+  %shift_high_w = vector.splat %shift_high32 : vector<8xi32>
+  %nibble_w = vector.splati 252645135 : vector<8xi32>
+  %two_bits_w = vector.splati 50529027 : vector<8xi32>
+  %bit5_w = vector.splati 538976288 : vector<8xi32>
+  %one_w = vector.splati 1 : vector<8xi32>
+  %two_w = vector.splati 2 : vector<8xi32>
+  %four_w = vector.splati 4 : vector<8xi32>
+  %ql_sw = vector.shrui %ql_w, %shift_low_w : vector<8xi32>
+  %low_w = vector.andi %ql_sw, %nibble_w : vector<8xi32>
+  %qh_sw = vector.shrui %qh_w, %shift_high_w : vector<8xi32>
+  %qh_bw = vector.andi %qh_sw, %two_bits_w : vector<8xi32>
+  %high_w = vector.shli %qh_bw, %four_w : vector<8xi32>
+  %comb_w = vector.ori %low_w, %high_w : vector<8xi32>
+  %flip_w = vector.xori %comb_w, %bit5_w : vector<8xi32>
+  %neg_w = vector.andi %flip_w, %bit5_w : vector<8xi32>
+  %neg1_w = vector.shli %neg_w, %one_w : vector<8xi32>
+  %neg2_w = vector.shli %neg_w, %two_w : vector<8xi32>
+  %neg12_w = vector.ori %neg1_w, %neg2_w : vector<8xi32>
+  %signed_w = vector.ori %flip_w, %neg12_w : vector<8xi32>
+  %signed = vector.bitcast %signed_w : vector<8xi32> to vector<32xi8>
+"""
+assert ICODES.count(_Q6K_BYTES) == 1
+if Q6K_SWAR:
+    ICODES = ICODES.replace(_Q6K_BYTES, _Q6K_WORDS)
+
 # emitted only when an F16 matrix is used (see main)
 F16_VALUES = r"""
 // F16: 32 values (64 bytes) of a row.

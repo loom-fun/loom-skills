@@ -389,6 +389,52 @@
         "--profile-final-batch=true"
       ],
       "repeats": 2
+    },
+    {
+      "suite": "q6dn_r9700",
+      "runner": "r9700",
+      "dir": "q6dn",
+      "gen": "q6dn/gen_bench.py",
+      "gen_variants": [
+        "base"
+      ],
+      "files": [
+        "bench.loom"
+      ],
+      "tests": [
+        "test.loom"
+      ],
+      "case_timing": true,
+      "config": [],
+      "args": [
+        "--measure=dispatch_complete",
+        "--batch-size=8",
+        "--profile-final-batch=true"
+      ],
+      "repeats": 5
+    },
+    {
+      "suite": "q6dn_strix",
+      "runner": "strix",
+      "dir": "q6dn",
+      "gen": "q6dn/gen_bench.py",
+      "gen_variants": [
+        "base"
+      ],
+      "files": [
+        "bench.loom"
+      ],
+      "tests": [
+        "test.loom"
+      ],
+      "case_timing": true,
+      "config": [],
+      "args": [
+        "--measure=dispatch_complete",
+        "--batch-size=8",
+        "--profile-final-batch=true"
+      ],
+      "repeats": 5
     }
   ]
 }

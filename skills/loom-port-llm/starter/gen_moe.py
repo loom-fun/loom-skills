@@ -551,6 +551,14 @@ def expert_mv(fmt, K, N, E, KU, R, mode, fused=False, bias=False, act=None, iq=N
     rb = row_bytes(fmt, K)
     eb = rb * N
     nw = 2 if mode == "gu" else 1
+    # choice moe.decode.half_rows (env MOE_HALF: 1 = every such down kernel, else a comma list of formats, e.g. q6_k): a down
+    # kernel with 16 groups (K = 512) on one wave leaves lanes 16-31 idle; with it both half-waves work, each on R/2 of the
+    # rows (lane % 16 = group), reduced by xor 1/2/4/8 shuffles (expert_mv_dd's MOE_DD_HALF without the dedup): half the
+    # serial decode work per wave, same weight bytes.
+    hv = os.environ.get("MOE_HALF", "0").strip().lower()
+    half = bool(iq) and (mode == "dn" and groups == 16 and R % 2 == 0 and hv not in ("", "0")
+                         and (hv == "1" or fmt in {x.strip() for x in hv.split(",")}))
+    RH = R // 2 if half else R
     name = f"g_moe_{mode}_{fmt}{'_' + fmt2 if fmt2 else ''}{'_fused' if fused else ''}{'_q8' if iq else ''}_k{K}_r{R}"
     wargs = "%w: buffer, %w2: buffer" if nw == 2 else "%w: buffer"
     if bias:
@@ -610,7 +618,9 @@ kernel.def export("{name}") @{name}(%n: index, %tokens: index) {{
   %zero1i = vector.splati 0 : vector<1xi32>""" if iq else f"""  %x_view = buffer.view %x[%zero] : buffer -> view<[{xrows}]x{groups}x32xf32>""")
     L.append(f"""{xview}
   %row_base = index.mul %group_id, %rows_per : index
-  %ok = index.cmp ult, %workitem, %groups_c : index""".replace("%groups_c", f"%cgroups"))
+  %ok = index.cmp ult, %workitem, %groups_c : index""".replace("%groups_c", "%lanes_c" if half else "%cgroups"))
+    if half:
+        L.insert(-1, "  %lanes_c = index.constant 32 : index")
     L.insert(-1, f"  %cgroups = index.constant {groups} : index")
     xload = (iq[2](0, "%ok", "%xr", groups, xrows) if iq else """  %xg = scf.if %ok -> (vector<32xf32>) {
     %v = vector.load %x_view[%xr, %g, %c0] : view<[XROWS]xGROUPSx32xf32> -> vector<32xf32>
@@ -619,8 +629,12 @@ kernel.def export("{name}") @{name}(%n: index, %tokens: index) {{
     scf.yield %zero32 : vector<32xf32>
   }
   %xs = vector.reduce<addf> %xg, %zero_f : vector<32xf32>, f32""".replace("XROWS", xrows).replace("GROUPS", str(groups)))
+    g_def = (f"""  %c16h = index.constant 16 : index
+  %g_c = index.rem %workitem, %c16h : index
+  %hf = index.div %workitem, %c16h : index
+  %cRH = index.constant {RH} : index""" if half else "  %g_c = index.min %workitem, %g_last : index")
     L.append(f"""  %g_last = index.constant {groups - 1} : index
-  %g_c = index.min %workitem, %g_last : index
+{g_def}
   %g = index.assume %g_c [range(%g_c, 0, {groups - 1})] : index
   %cgpb = index.constant {SB[fmt] // 32} : index
   %blk = index.div %g, %cgpb : index
@@ -630,12 +644,13 @@ kernel.def export("{name}") @{name}(%n: index, %tokens: index) {{
   %part_bytes = index.constant {waves * R * nw * 4} : offset
   %parts = buffer.alloca<workgroup> align(16) %part_bytes : buffer
   %pv = buffer.view %parts[%zero] : buffer -> view<{nw}x{waves}x{R}xf32>
-  %first = index.cmp eq, %lane, %c0 : index
-  scf.for %r = [%c0 to %rows_per step %c1] {{
-    %row_value = index.add %row_base, %r : index
+  %first = index.cmp eq, {"%g" if half else "%lane"}, %c0 : index
+  scf.for %r = [%c0 to {"%cRH" if half else "%rows_per"} step %c1] {{
+    %rl = {"index.madd %hf, %cRH, %r" if half else "index.add %r, %c0"} : index
+    %rb = index.assume %rl [range(%rl, 0, {R - 1})] : index
+    %row_value = index.add %row_base, %rb : index
     %row = index.assume %row_value [lt(%row_value, %n)] : index
     %ro = index.scale %row, %row_bytes : index, offset -> offset
-    %rb = index.assume %r [range(%r, 0, {R - 1})] : index
     %o0 = index.add %ro, %ba : offset
     %o = index.add %o0, %e_off : offset""")
     import os as _os
@@ -688,7 +703,21 @@ kernel.def export("{name}") @{name}(%n: index, %tokens: index) {{
     }} else {{
       scf.yield %zero_f : f32
     }}""")
-        L.append(f"""    %s{wi} = kernel.subgroup.reduce<addf> %d{wi} : f32
+        if half:
+            prev = f"%d{wi}"
+            L.append("""    %x1 = scalar.constant 1 : i32
+    %x2 = scalar.constant 2 : i32
+    %x4 = scalar.constant 4 : i32
+    %x8 = scalar.constant 8 : i32
+    %xw = scalar.constant 32 : i32""")
+            for st in (1, 2, 4, 8):
+                L.append(f"""    %h{wi}_{st}o, %h{wi}_{st}u = kernel.subgroup.shuffle<xor> {prev}, %x{st}, %xw : f32, i32, i32
+    %h{wi}_{st} = scalar.addf {prev}, %h{wi}_{st}o : f32""")
+                prev = f"%h{wi}_{st}"
+            red = f"    %s{wi} = scalar.addf {prev}, %zero_f : f32"
+        else:
+            red = f"    %s{wi} = kernel.subgroup.reduce<addf> %d{wi} : f32"
+        L.append(red + f"""
     scf.if %first {{
       view.store %s{wi}, %pv[{wi}, %wave, %rb] : f32, view<{nw}x{waves}x{R}xf32>
     }}""")
