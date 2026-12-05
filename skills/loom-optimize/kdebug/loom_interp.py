@@ -22,9 +22,10 @@ kernel variants that survives --promote is math (a lost or changed term), one th
 
 WMMA: vector.fragment / fragment.load / fragment.store / vector.mma follow the gfx11 wave32 16x16x16 layout; mma is
 exact products plus one rounding to the accumulator type. The gfx1151 WMMA unit is less exact (measured up to 2^-17 of
-sum |a b| on a K = 2048 GEMM), so compare WMMA outputs with the GPU at that tolerance, not ulps. gfx12 (R9700) fragment
-layouts raise Unsupported. Also supported: strided views (encoding.layout.strided), ctpop/cttz, view.atomic.reduce,
-and a buffer chosen per lane (scf.select of buffers; read-only).
+sum |a b| on a K = 2048 GEMM), so compare WMMA outputs with the GPU at that tolerance, not ulps. Fragment lengths other
+than gfx11 wave32's (16 per lane for lhs/rhs, 8 for init/result) raise Unsupported; gfx12 (R9700) kernels that happen to
+use the same lengths are not detected, so run the interpreter on gfx11 builds only. Also supported: strided views (encoding.layout.strided), ctpop/cttz, view.atomic.reduce,
+and a buffer chosen per lane (scf.select of two global buffers the kernel never writes).
 Not supported (raises Unsupported naming the op): other fragment shapes and roles, vector access along a non-unit
 innermost stride.
 Race model limit: release arrives are counted per workgroup, not per counter, so a kernel that synchronizes through two
@@ -145,6 +146,12 @@ class Layout:
         self.strides = strides
 
 
+# scf.for %i = [lo to hi step s](%c = %init : T) -> (T) unroll {   (trailing attributes are words, each optionally
+# with a parenthesized argument and separated by whitespace, so a non-matching header fails in linear time)
+SCF_FOR = re.compile(r"(%[\w.$-]+)\s*=\s*\[(\S+)\s+to\s+(\S+)\s+step\s+(\S+)\]\s*(?:\((.*?)\))?\s*"
+                     r"(?:->.*|(?:[a-z_]+(?:\([^)]*\))?(?:\s+|(?=\{)))*)\{$")
+
+
 def view_type(t):
     """'view<16x32xf32, %lay>' -> (['16', '32'], 'f32', '%lay'); plain views give layout None."""
     m = re.match(r"view<(.*),\s*(%[\w.$-]+)>$", t.strip())
@@ -181,6 +188,7 @@ class Launch:
         self.wg_range, self.mem_limit, self.wg0, self.log_bytes, self.state_bytes = wg_range, mem_limit, 0, 0, 0
         self.track = True     # access log for races and coverage (off: values, OOB, facts and deadlocks only)
         self.selected = {}    # per-lane buffer choices (read-only concatenations)
+        self.select_src = []  # their source buffers: a later store into one raises
         self.dumps, self.dumped = set(dumps or ()), {}
         hdr = kop.headers[0]
         dparams = re.match(r"kernel\.def[^@]*@[\w.$-]+\((.*?)\)\s*\{", hdr).group(1)
@@ -234,7 +242,9 @@ class Launch:
         env = {}
         for nm, ty, v in zip(self.lnames, self.ltypes, lvals):
             if isinstance(v, Buffer) and ty.startswith("view<"):
-                dims, et, _ = view_type(ty)
+                dims, et, lay = view_type(ty)
+                if lay:
+                    raise Unsupported(f"strided view as a kernel argument ({nm}: {ty})")
                 env[nm] = View(v, np.zeros(1, np.int64), [int(d) for d in dims], et, 0)
             elif isinstance(v, Buffer):
                 env[nm] = BufRef(v, np.zeros(1, np.int64))
@@ -333,7 +343,11 @@ class Launch:
             if isinstance(a, BufRef) and isinstance(b, BufRef):
                 # a buffer chosen per lane (scf.select of two weight buffers): one read-only concatenation of both
                 key = (id(a.buf), id(b.buf))
+                for s in (a.buf, b.buf):
+                    if s.kind != "global" or s in self.writes_seen:
+                        raise Unsupported(f"a buffer chosen per lane from {s.name}, which is {s.kind} or written by the kernel")
                 if key not in self.selected:
+                    self.select_src.append((a.buf, b.buf))
                     self.selected[key] = Buffer(f"select({a.buf.name},{b.buf.name})",
                                                 np.concatenate([a.buf.data, b.buf.data]), "select")
                 return BufRef(self.selected[key], np.where(np.broadcast_to(c, (self.N,)), a.base, a.buf.data.size + b.base))
@@ -388,7 +402,7 @@ class Launch:
         self.bind(op, env, [self.merge(c, x, y)])
 
     def op_scf_for(self, op, env, mask):
-        m = re.match(r"(%[\w.$-]+)\s*=\s*\[(\S+)\s+to\s+(\S+)\s+step\s+(\S+)\]\s*(?:\((.*?)\))?\s*(?:->.*|(?:[a-z_]+(?:\([^)]*\))?\s*)*)\{$", op.headers[0].split("scf.for", 1)[1].strip())
+        m = SCF_FOR.match(op.headers[0].split("scf.for", 1)[1].strip())
         if not m:
             raise Unsupported(f"line {op.line}: scf.for form")
         iv, lb, ub, st = m.group(1), self.val(m.group(2), env), self.val(m.group(3), env), self.val(m.group(4), env)
@@ -945,7 +959,10 @@ class Launch:
 
     def op_encoding_layout_strided(self, op, env, mask):
         toks = re.match(r"\[(.*)\]", op.rest.strip()).group(1)
-        self.bind(op, env, [Layout([int(np.asarray(self.val(s, env)).max()) for s in split_top(toks)])])
+        st = [np.asarray(self.val(s, env)) for s in split_top(toks)]
+        if any(np.unique(s).size > 1 for s in st):
+            raise Unsupported(f"line {op.line}: strides that differ between lanes")
+        self.bind(op, env, [Layout([int(s.max()) for s in st])])
 
     def _addr(self, v, idx_txt, env, mask, k, op):
         return self._index_addr(v, [self.val(t, env) for t in split_top(idx_txt)], mask, k, op)
@@ -976,8 +993,8 @@ class Launch:
         return byte, nbytes, mask & ~bad
 
     def _log(self, buf, byte, nbytes, live, write, line, atomic=False):
-        if write and buf.kind == "select" and live.any():
-            raise Unsupported(f"line {line}: a store through a buffer chosen per lane")
+        if write and live.any() and (buf.kind == "select" or any(buf in k for k in self.select_src)):
+            raise Unsupported(f"line {line}: a store through or into a buffer chosen per lane")
         if not self.track:
             return
         lanes = np.nonzero(live)[0]
@@ -1045,9 +1062,12 @@ class Launch:
 
     def _frag_access(self, op, env, view_tok, idx_txt):
         v = self.val(view_tok, env)
-        r0, c0 = [np.broadcast_to(np.asarray(self.val(s, env)).astype(np.int64), (self.N,)) for s in split_top(idx_txt)]
+        idx = [np.broadcast_to(np.asarray(self.val(s, env)).astype(np.int64), (self.N,)) for s in split_top(idx_txt)]
+        if len(idx) < 2:
+            raise Unsupported(f"line {op.line}: fragment access on a 1-d view")
+        lead, (r0, c0) = idx[:-2], idx[-2:]
         shape = [int(np.asarray(self.val(s, env)).max()) for s in split_top(re.search(r"shape\s*\[(.*?)\]", op.rest).group(1))]
-        return v, self._frag_coords(op.attr, r0, c0, shape, op)
+        return v, [lead + [r, c] for r, c in self._frag_coords(op.attr, r0, c0, shape, op)]
 
     def op_vector_fragment(self, op, env, mask):
         self.bind(op, env, [self.val(op.rest.split()[0], env)])
@@ -1056,8 +1076,13 @@ class Launch:
         m = re.match(r"(%\S+)\[(.*?)\]\s*shape", op.rest)
         v, coords = self._frag_access(op, env, m.group(1), m.group(2))
         out = []
-        for r, c in coords:
-            byte, nb, live = self._index_addr(v, [r, c], mask, 1, op)
+        want = {"lhs": 16, "rhs": 16, "init": 8, "result": 8}[op.attr]
+        got, _ = parse_vec(op.rest.rsplit("->", 1)[1])
+        if got != want:
+            raise Unsupported(f"line {op.line}: {op.attr} fragment of {got} elements per lane (gfx11 wave32 has {want}; "
+                              f"another target's layout is not modeled)")
+        for ix in coords:
+            byte, nb, live = self._index_addr(v, ix, mask, 1, op)
             self._log(v.buf, byte, nb, live, False, op.line)
             out.append(self._gather(v, byte, nb, live, 1)[:, 0])
         res = np.stack(out, 1)
@@ -1067,8 +1092,11 @@ class Launch:
         m = re.match(r"(%\S+),\s*(%\S+)\[(.*?)\]\s*shape", op.rest)
         x = self.full(self.val(m.group(1), env))
         v, coords = self._frag_access(op, env, m.group(2), m.group(3))
-        for e, (r, c) in enumerate(coords):
-            byte, nb, live = self._index_addr(v, [r, c], mask, 1, op)
+        if x.shape[1:] != (len(coords),):
+            raise Unsupported(f"line {op.line}: {op.attr} fragment of {x.shape[1:]} elements per lane (gfx11 wave32 has "
+                              f"{len(coords)})")
+        for e, ix in enumerate(coords):
+            byte, nb, live = self._index_addr(v, ix, mask, 1, op)
             self._log(v.buf, byte, nb, live, True, op.line)
             lanes = np.nonzero(live)[0]
             if lanes.size:
@@ -1099,14 +1127,15 @@ class Launch:
         self.bind(op, env, [out.reshape(self.N, 8).astype(np.float64 if self.promote else c.dtype)])
 
     def op_view_atomic_rmw(self, op, env, mask):
-        m = re.match(r"(%\S+),\s*(%\S+)\[(.*?)\]\s*\{(.*?)\}", op.rest)
+        m = re.match(r"(%\S+),\s*(%\S+)\[(.*?)\]\s*(?:\{(.*?)\})?", op.rest)
         x = self.full(self.val(m.group(1), env))
         v = self.val(m.group(2), env)
         byte, nb, live = self._addr(v, m.group(3), env, mask, 1, op)
         self._log(v.buf, byte, nb, live, True, op.line, atomic=True)
         old = np.zeros(self.N, v.dt)
-        rel = "release" in m.group(4) or "acq_rel" in m.group(4)
-        acq = "acquire" in m.group(4) or "acq_rel" in m.group(4)
+        attrs = m.group(4) or ""
+        rel = "release" in attrs or "acq_rel" in attrs
+        acq = "acquire" in attrs or "acq_rel" in attrs
         for ln in np.nonzero(live)[0]:   # lane order: a serialization the hardware may also choose
             cur = v.buf.data[byte[ln]:byte[ln] + nb].view(v.dt)[0]
             old[ln] = cur
@@ -1133,16 +1162,17 @@ class Launch:
     def _bitcount(self, op, env, mask):
         a = op.rest.split(":")
         x = np.asarray(self.val(a[0].strip(), env))
-        bits = np.dtype(x.dtype).itemsize * 8
-        u = x.astype(np.int64) & ((1 << bits) - 1)
+        tm = re.match(r"\s*i(\d+)", a[-1]) if len(a) > 1 else None
+        bits = int(tm.group(1)) if tm else (1 if x.dtype == np.bool_ else np.dtype(x.dtype).itemsize * 8)
+        u = x.astype(np.uint64) & np.uint64((1 << bits) - 1)
         if op.name.endswith("ctpopi"):
             r = np.zeros_like(u)
             for i in range(bits):
-                r += (u >> i) & 1
+                r += (u >> np.uint64(i)) & np.uint64(1)
         else:   # cttzi: trailing zeros, bits for 0
             r = np.full_like(u, bits)
             for i in range(bits - 1, -1, -1):
-                r = np.where((u >> i) & 1 == 1, i, r)
+                r = np.where((u >> np.uint64(i)) & np.uint64(1) == 1, np.uint64(i), r)
         self.bind(op, env, [r.astype(x.dtype)])
 
     op_scalar_ctpopi = op_scalar_cttzi = _bitcount

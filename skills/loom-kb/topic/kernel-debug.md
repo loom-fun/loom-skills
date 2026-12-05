@@ -73,7 +73,7 @@ decode+prefill program), bitwise equal to the interpreter and 38x faster on a 26
 kernel with a barrier, a subgroup op, WMMA or a grid barrier. Use it only to rerun a big barrier-free grid fast.
 
 ```
-python loom_interp.py ops FILE.loom                       # ops it cannot run (e.g. gfx12 fragment layouts)
+python loom_interp.py ops FILE.loom                       # ops it has no handler for; WMMA is modeled for gfx11 only
 python loom_interp.py test FILE.loom --case @c            # PASS/FAIL per expectation + findings
 python loom_interp.py test FILE.loom --promote f64 --dump-dir d64 --dump %lo   # f64 arithmetic, any SSA value dumped
 python loom_interp.py test FILE.loom --workgroups K=0:4      # a window of K's grid (big grids); expectations SKIP, diff dumps
