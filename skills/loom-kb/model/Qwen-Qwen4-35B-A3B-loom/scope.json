@@ -103,6 +103,17 @@
     "context.kernel_max": 1048576
    },
    "evidence": "Strix Halo serves the native context, 1048576 (fleet entry --context 1048576 --pool 1114112, built with --memory-gib 80: 29.8 GiB KV + 35.6 GiB weights + 10.8 GiB workspace, served with --memory_bytes=83000000000): the generated kernels' position bounds lifted to it (formats.lift_context_cap; gen_qsa derives its pooled-block bounds from the cap). The R9700 set keeps the default cap (its preset serves 262144, the cap). Evidence: PR qwen4-1m-ctx (kernel tests at positions above 262144, ctx_admit and a full-context completion locally, DevLab gates)."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "moe.prefill.ws128": true
+   },
+   "evidence": "qwen4-strix-moepf lane, local Strix Halo, perf.py seed 7, interleaved base/new/base/new vs the generated package at 08c16a2c: prefill 1k/2k/8k/16k/32k 2212/2405/2616/2449/2278 -> 2368/2553/2769/2584/2395 tok/s (+5..7 %), decode 71.6/76.3 -> 71.3/76.0 (noise). pf2k HAL profile, us/token: expert gate/up 62.3 -> 47.0, down Q6_K 27.2 -> 17.1, down Q4_K 22.5 -> 14.9 (experts total 112 -> 79). Kernels bit-identical to the 64-row f16 chain (old-vs-new A/B, atol 0). The R9700 program set (its own build) is not keyed and stays on the 64-row tiles."
   }
  ]
 }

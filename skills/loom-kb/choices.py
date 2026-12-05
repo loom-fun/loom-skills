@@ -684,6 +684,11 @@ CHOICE("moe.prefill.f16_chain", "bool", False, "MOE_F16_CHAIN", from_pr="qwen4-3
        kernels=["g_moe_ggu_*", "g_moe_gdn_*", "g_moe_combine_sorted*", "g_row_scale_f16_tiles"], rows=ROWS_PREFILL,
        doc="Numerics-moving: the grouped expert GEMMs pass f16 rows: gate/up stores silu(g)*u as f16 (no g_row_scale_f16_tiles), down "
            "reads it unscaled and stores the expert rows as f16, g_moe_combine_sorted16 sums them 4 channels per lane (gen_moe.f16_chain).")
+CHOICE("moe.prefill.ws128", "bool", False, "MOE_WS128", from_pr="qwen4-strix-moepf",
+       kernels=["g_moe_ws_*", "g_moe_wsgu_*", "g_moe_wsdn_*", "g_moe_bucket", "g_moe_ggu_*", "g_moe_gdn_*"], rows=ROWS_PREFILL,
+       doc="With moe.prefill.f16_chain: weight-stationary routed-expert prefill (gen_moe_ws128): 128-route expert records, gate+up+SwiGLU with "
+           "Q4_K superblocks streamed into registers (activations-only LDS), down 128x128 tiles with Q4_K / Q6_K register loaders, "
+           "instead of g_moe_bucket + the 64x64 grouped GEMMs. Bit-identical to the f16 chain (same f16 decode, same f32 WMMA chain).")
 CHOICE("moe.decode.rows_per_wg", "int", None, "MOE_R", dynamic=True, kit_legacy={"lfm2moe": 8},
        doc="Rows of one expert matvec per workgroup; default aims at ~3000 workgroups within 2..8 (Qwen3-30B-A3B decodes "
            "10 % faster at R=2 than R=8).", **_MO)
