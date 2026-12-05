@@ -188,9 +188,8 @@ Read it from there if it isn't in your skill list.
   embedding/head tables per 27B test dir) and anything over ~100 MB in a work dir on disk, not the
   scratchpad. Delete a test dir's `.npy` dumps once its tests pass and an ablation package once its number
   is recorded. Before serving, check `du -sh` of the scratchpad as well as `MemAvailable`.
-- **Run long tunes, gate runs and servers in their own memory-capped scope:**
-  `systemd-run --user --scope -p MemoryMax=<weights+KV+8G> CMD`. When RAM runs out, systemd-oomd
-  kills the biggest cgroup: without a scope that is the editor/terminal holding every agent session.
+- **Run every local job in its own memory-capped scope** (`systemd-run --user --scope -p MemoryMax=... -p MemorySwapMax=0`):
+  the rule, the sizing and what the cap covers on unified memory are `loom-kb` `method/decisions.md` section 7.
 - **Serve as the card's Quick start serves**: `--pool_backing=fixed` (no `--memory_bytes`) on Strix Halo and the R9700 (the preset's
   `context_capacity` KV and the weights are committed up front; hrx-loom 0.2.0's elastic backing costs Strix prefill). To serve with the elastic
   backing instead (several models sharing one budget with `--parameter_idle_ms=60000`), pass `--memory_bytes` (weights + KV pool + ~2 GiB
