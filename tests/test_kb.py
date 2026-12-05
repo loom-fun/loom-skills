@@ -52,6 +52,14 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("topic/decode.md", out.splitlines())
 
+    def test_decision_rules_come_first_for_every_task(self):
+        for topic in ("optimize-loop,prefill", "porting", "benchmark", "fleet"):
+            code, out, _ = run("route", "--arch", "qwen3", "--device", "radeon-r9700", "--topic", topic, "--relative")
+            self.assertEqual(code, 0)
+            self.assertEqual(out.splitlines()[0], "method/decisions.md", topic)
+        _, none, _ = run("route", "--arch", "qwen3", "--relative")
+        self.assertNotIn("method/decisions.md", none.splitlines())
+
     def test_node_task_files_follow_the_topic(self):
         argv = ("route", "--arch", "qwen35moe", "--facets", "drafted", "--device", "strix-halo", "--relative")
         _, none, _ = run(*argv)

@@ -147,5 +147,5 @@ adding a projector family: facet `vision` (printed for `--topic porting`).
 
 ## Mandate
 
-Declare the scope first, work inside it, opt in by scope, run `fleet/scope_lint.py` before a PR, stop on
-out-of-mandate needs: the rules are in `loom-kb/SKILL.md` ("Mandate rules").
+The mandate rules and every other decision rule (what counts as a gate failure, defaults vs opt-in, escalation) are `loom-kb`
+node `method/decisions.md`; `kb.py route` prints it first.

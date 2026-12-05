@@ -30,28 +30,14 @@ builds, gates and reverted attempts. Report how long each phase took.
 | Nothing, end-to-end job ("get X working, optimize, report") | The roofline TARGET per headline metric, then stretch | **The model's roofline budget for the whole job** (`e2e_budget.py MODEL.gguf`: fixed agent work + optimization + the measured workload at this model's decode/prefill speed). `qualify.sh` passes what is left after the port and qualification, minus the final gates + report (at least 10 min) |
 | Nothing, existing port ("optimize this model") | TARGET, then stretch | **30 min** |
 | A time only ("spend 3 hours", "quick pass", "overnight") | TARGET, then stretch | As stated. "Quick" ≈ 0.5 h, "thorough" ≈ 4 h, "overnight" ≈ 8 h, "don't work all night" caps it |
-| A target only ("+50 % decode", "70 tok/s") | The user's target (`--goal decode_tps=N`) | No fixed cap. The rate controller still stops when no path can reach the target. If the projected time is more than ~2 h, say so with the numbers as soon as it is known |
+| A target only ("+50 % decode", "70 tok/s") | The user's target (`--goal decode_tps=N`) | No fixed cap; the decision rules' stop reasons end it. If the projected time is more than ~2 h, say so with the numbers as soon as it is known |
 | Both | The user's target | As stated. If the projected time exceeds the budget, say so early: give what the budget buys, and what the target would take |
 
-In every case:
-- Check a user target against the roofline once. If it is above the stretch, say
-  so, with the ceiling.
-- If a user target is below TARGET, say how much more is available, then honor
-  their target as the finish line.
-- Within a budget, spend time where the **expected gain per hour** is highest
-  across the headline metrics. New kernels count too: a flash prefill kernel for a new
-  head_dim is ~30 min and paid off (+19–28 % prefill) inside a 1 h budget.
-- **Catalog levers first.** Levers in the loom-kb `decode`/`prefill` topics (`kb.py route --topic decode,prefill`)
-  that have a measured gain on a similar model are the cheapest ms/h there is. Apply
-  them in catalog order before inventing new ones (skipping them for untested ideas cost
-  a trial 1–2 % decode).
-- Keep a reserve at the end for the final gates, the server restart and the report
-  (`qualify.sh` already subtracts it from the budget it computes; by hand, `--reserve-min`,
-  default 10). Never overrun the budget by starting an attempt that cannot finish its
-  gates in time.
-- **Short budgets (≤ 30 min): one or two levers.** Pick the catalog lever with the best
-  expected ms/h for the headline metric, A/B it interleaved, keep or revert, then stop.
-  A new kernel only fits a budget of an hour or more.
+What to do with a user's target or budget (finish line, hard cap, short budgets, never lowering a target, which lever first) is
+the decision rules, `loom-kb` node `method/decisions.md` sections 1 and 6. Facts for planning: a flash prefill kernel for a new
+head_dim was built and paid off (+19–28 % prefill) inside a 1 h budget; skipping the catalog levers (`kb.py route --topic
+decode,prefill`) for untested ideas cost a trial 1–2 % decode. `qualify.sh` subtracts a reserve for the final gates, the server
+restart and the report from the budget it computes (by hand: `--reserve-min`, default 10).
 
 ## 1. Inputs (all from the same session, on an idle machine)
 
@@ -155,14 +141,10 @@ A port for the R9700 needs gfx12 variants of those kernels before any of these c
   quant format, an MoE gather, GEMM pipelining). A new-kernel target is achievable
   when that kernel is built. Size it, schedule it, and don't lower the target to
   avoid it.
-- **Stretch.** Once a metric meets TARGET, keep going toward stretch while the stop
-  rules allow. Any result above TARGET raises `EFF` for every later port.
-- Don't ask the user to choose. Announce the targets in one short table (metric,
-  llama.cpp, target, margin, stretch, lever, tuning/new kernel), then start working.
-  The user can override them.
-- If the user *did* give a target, still run this. If their target is above the
-  stretch ceiling, say so once with the numbers. If it is below TARGET, say how much
-  more is available and aim for TARGET.
+- **Stretch.** What a metric works toward once every headline metric meets TARGET (decision rules, section 6).
+  Any result above TARGET raises `EFF` for every later port.
+- Announce the targets in one short table (metric, llama.cpp, target, margin, stretch, lever, tuning/new kernel), then start
+  working; the user can override them. A user's own target: the decision rules, section 1.
 
 ## 4. Gap budget: convert the target into milliseconds
 
@@ -176,10 +158,9 @@ HAL's dispatch timestamps; doubling or skipping a kernel only as a cross-check).
 - the head;
 - per-step fixed cost.
 
-**Feasibility rule.** If the overhead you can plausibly remove, summed over the
-ablated kernels with the levers you have, is smaller than `gap_ms`, the target is
-not achievable this session. Lower it to what the identified levers give. Record
-the new target and the reason in the log.
+**Feasibility check.** If the overhead the levers in hand can plausibly remove, summed over the profiled kernels, is smaller than
+`gap_ms`, the target needs a lever you do not have yet (a new kernel, a more fused design): add it to the lever list and record
+the gap in the log. The target stays (decision rules, section 1).
 
 ## 5. Steer by rate of approach (diminishing returns)
 
@@ -215,8 +196,7 @@ It works in **ms per token** (gains add; percentages don't), as follows:
 3. It projects the time to the current goal: the target, or the stretch once the
    target is met within noise.
 
-Act on the verdict:
-The horizon is what is left of the budget, minus the reserve.
+The verdicts (what to do with each: decision rules, section 6). The horizon is what is left of the budget, minus the reserve.
 - **CONTINUE**: at the current rate the goal is reached within the horizon. Keep
   going on this path.
 - **REVIEW**: the ETA exceeds the horizon, or there has been no gain above noise
@@ -226,15 +206,15 @@ The horizon is what is left of the budget, minus the reserve.
 - **DONE**: the goal is met (the user's target, or else the stretch), or the gap to the ceiling is within noise. Move on
   to the next headline metric.
 
-### Plateau review (REVIEW verdict): pivot or stop
+### Plateau review (REVIEW verdict): re-profile and pivot
 
 1. **Re-profile the current best build.** Diminishing returns usually mean the cost
    has moved. The kernel you were optimizing may no longer be the biggest one.
 2. **List candidate paths, each with an expected rate:**
-   `expected ms/h = (ms the lever can remove, from the ablation × the fraction
-   plausibly removable) ÷ (estimated hours, including build, A/B and gates)`.
+   `expected ms/h = (ms the lever can remove, from the profile × the fraction
+   plausibly removable) ÷ (runner-hours for its builds, A/B and gates)`.
    Draw the candidates from:
-   - the rest of the ablation table;
+   - the rest of the profile's over-budget buckets;
    - the levers `kb.py route` prints for the model and device (`loom-optimize`);
    - a **new kernel** (section 3);
    - **forks from prior decisions**: reopen an option from `bench/decisions.jsonl`
@@ -245,12 +225,9 @@ The horizon is what is left of the budget, minus the reserve.
      (loom-kb topic `optimize-loop`, "Fast iteration"). Choose an
      earlier commit when a later choice blocks the lever, for example a layout that
      prevents a fusion.
-3. **Pick the best candidate** if its expected rate gives an ETA to the goal within
-   the horizon. Log the choice. A switch of path resets the stall timer, but not
-   the measured rate.
-4. **Stop the metric** if no candidate meets the horizon. Keep the best build and
-   record in the report why the remaining gap isn't worth it, with the numbers:
-   the ablation table and the best candidate's expected rate.
+3. **Pick the best candidate** and log the choice. A switch of path resets the stall timer, but not the measured rate. A review
+   never stops a metric by itself: a metric stops only by the decision rules' section 6 (every lever has a stop reason, or the
+   budget is spent).
 
 **Record decision points** in `bench/decisions.jsonl`, written as you go and not
 reconstructed at the end, whenever you choose one
@@ -259,12 +236,9 @@ design over another:
 The rejected options, with their measured numbers and the reason, are what makes a
 fork cheap to evaluate later instead of re-deriving it.
 
-Rules that override the rate:
-- **Never** stop with a correctness gate failing. The last kept build must pass
-  `compare.py` + `consistency.py`. The time spent on gates counts toward the rate.
-- Re-measure a value near the target before calling it met or missed (noise ±2 %).
-- The stall timer defaults to half the budget, clamped to 20–90 min. A long budget
-  tolerates a longer exploration, such as building a new kernel, before a review.
+The stall timer defaults to half the budget, clamped to 20–90 min; a long budget tolerates a longer exploration, such as
+building a new kernel, before a review. The kept build must pass its gates and a value near a target is re-measured before it is
+called met or missed (decision rules, sections 3 and 5).
 
 ## 6. Report and recalibrate
 

@@ -180,5 +180,4 @@ Use `--arch flux2` or `--arch krea2` for those pipelines.
 
 ## Mandate
 
-Declare the scope first, work inside it, opt in by scope, run `fleet/scope_lint.py` before a PR, stop on
-out-of-mandate needs: the rules are in `loom-kb/SKILL.md` ("Mandate rules").
+The mandate rules and every other decision rule are `loom-kb` node `method/decisions.md`; `kb.py route` prints it first.

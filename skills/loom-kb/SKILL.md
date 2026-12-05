@@ -30,6 +30,7 @@ order, and nothing else from the knowledge base (an unknown arch, device or topi
 
 | Printed first to last | Holds |
 |---|---|
+| `method/decisions.md` (with any topic) | the decision rules: situation -> action |
 | `device/...`, `quant/<fmt>/`, `arch/llm/...` (root, topology, family), `facet/<tag>/`, `model/<slug>/` | the selector nodes the model and device match: GPU family and device, quant formats, the one family, properties that cross families (drafted, vision, hybrid-gdn, moe, sliding-window, kv-le2, wide-head), and the one package (`model/<slug>`, only when it has its own facts or settings) |
 | `<node>/README.md` | what is true of the node for every task |
 | `<node>/<topic>.md` | that node's facts for one task; printed only when the topic is requested |
@@ -41,19 +42,8 @@ Name only the ones the work needs: the router prints a node's task file for each
 
 Adding or moving a fact, a family, a facet, a device or a topic: topic `kb-authoring` (`kb.py route --arch qwen3 --topic kb-authoring`).
 
-## Mandate rules (every workflow that changes skills, kernels or cards)
+## Decisions and mandate
 
-These apply to `loom-port-llm`, `loom-optimize` and `loom-fleet`; they link here instead of copying.
-
-1. **Declare the scope first**: the PR body carries a `loom-scope` block (kind, scopes, kernels; DECISIONS section 6)
-   before any edit. Work only inside it.
-2. **Opt in by scope**: a new optimization or setting applies to the measured scope (family, facet, device) and nothing
-   wider; a model, GPU or quant it was not measured on keeps its old behaviour.
-3. **Run `fleet/scope_lint.py` before opening the PR** and fix what it reports; a PR that reaches other models than its
-   scope is split or declares `leak:` with the reason.
-4. **Stop on out-of-mandate needs**: a change to a protected core file (generator core, `dual_target.py`, `build.py`,
-   `kb.py`, `choices.py` legacy values, methodology, registries, card schema, workflows) is an `architecture` PR, not part
-   of a targeted task. Report the need and stop; do not work around it.
-
-The full process around these rules: `loom-fleet/reference/targeted-fix.md` (a narrow change, checklist) and
-`loom-fleet/reference/campaign.md` (a team campaign); why the guards exist: `loom-fleet/reference/architecture.md`.
+What to do in a situation (keep or revert, when to gate and what fails, stop reasons, budgets, where GPU work runs, when to
+escalate, reporting, and the mandate rules for every workflow that changes skills, kernels or cards) is [method/decisions.md](method/decisions.md),
+the one normative source; `kb.py route` prints it first for every task. Benchmark and card rules: `method/methodology.md`.

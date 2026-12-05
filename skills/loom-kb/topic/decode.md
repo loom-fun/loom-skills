@@ -63,7 +63,7 @@ The starter's `g_quant_q8` already publishes planar activations: int8 codes `[ro
   (interleaved medians: fixed R=16 118 / 249 tok/s, same R 131 / 368, separate R 131 / 514
   for decode / 4 streams). Setting `MV_WG4` opts into separate 4-token R; then the
   consistency gate can fail (it did on Qwen3-0.6B), so run it; on Bolt-E4B `MV_WG4=128` passed
-  consistency and gave 4 streams +8.6 % with decode unchanged (Nov 2026 trial). Keep it only if the gate passes.
+  consistency and gave 4 streams +8.6 % with decode unchanged (Nov 2026 trial).
 
 ## Fused 1-token QKV and paired-row gated FFN
 
@@ -140,5 +140,5 @@ The experimental residual/RMSNorm producer retained its F32 result while publish
   2.592/2.659 us at four rows, with separated five-run ranges, but 5.187/4.990 us at 63 rows. Chunk 16 had no clear
   all-shape gain. Lower VGPR use (132→104→96 for 32/16/8-value publication) did not prove a serving improvement.
 
-Revisit with a producer design that wins in the model and a verified fast-model session plan. Preserve the original path
-and numerical gates; a hot isolated kernel win does not justify enabling a model scope.
+Open: a producer design that wins in the model, measured with the fast-model session plan; the isolated kernel win did not
+convert.

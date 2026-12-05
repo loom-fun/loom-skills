@@ -116,7 +116,7 @@ Every PR body carries a `loom-scope` block (kind, scopes, kernels, optional `lea
 4. a registry legacy value or key changes, or a new choice is not legacy-default;
 5. `kb.py lint` fails (sizes, frontmatter, links, no ref chains, no duplicated paragraphs, every fleet arch has one family node).
 Workflow skills carry the mandate: declare the scope first, work only inside it, opt in by scope, run the lint before the PR, and
-anything else is a stop-and-report (`skills/loom-kb/SKILL.md`, "Mandate rules").
+anything else is a stop-and-report (`skills/loom-kb/method/decisions.md`, "Mandate rules").
 
 ## Deliberate behaviour changes
 

@@ -1,0 +1,167 @@
+# Decisions: situation -> action (the one normative source)
+
+Every decision a port, optimization, benchmark or fleet agent makes is ruled here. Skills and the other KB nodes hold
+mechanics (how) and measured facts (what happened); they point here for what to do. If another file states a decision rule that
+disagrees with this one, this file wins and the other text is a bug. Measurement and card rules are `method/methodology.md`,
+cited below by rule number and never restated. `kb.py route` prints this file first for every task.
+
+## Contents
+
+- Principles
+- 1 Start: route, targets, budget
+- 2 Design and pricing
+- 3 Measure
+- 4 Keep, revert, default
+- 5 Correctness: when to gate, what fails, what to do
+- 6 Stop: a lever, a row, a lane
+- 7 Where GPU work runs
+- 8 Decide or escalate
+- 9 Record, report, publish
+- Mandate rules
+
+## Principles
+
+1. **The costs are agent tokens and GPU/runner time, nothing else.** Never estimate, weigh or mention human effort or
+   "complexity": agents write the code. The most aggressive design (whole-layer fusion, epilogue/prologue fusion, persistent
+   kernels and megakernels) is a normal first candidate. Spend runner time carefully: CPU checks, then kernel benches, then one
+   batched end-to-end job per round.
+2. **Correctness is a gate, never a trade-off.** Never loosen a gate, a threshold or the near-tie rule, and never relabel a failure.
+   A failure of a fast change is a bug to debug, not a verdict on the design.
+3. **Only measurements decide.** Real profiles, same-job interleaved A/Bs, per-row bands. Never compare an estimate with a
+   measurement; an effort comparison uses blind estimates of both sides.
+4. **Done beats perfect.** A result inside its row's band is a tie: record it and move on; do not spend rounds chasing it.
+5. **Decide technical details yourself** and finish before reporting; only the owner's own decisions go to the owner (section 8).
+6. **Change only the measured scope** (Mandate rules, below).
+
+## 1 Start: route, targets, budget
+
+| Situation | Do |
+|---|---|
+| Any task | `kb.py route` with the model, device and topics; read what it prints. Start from a published category A package (topic `reference`). Do not repeat an A/B a node settled under the same conditions; reopen one when the reason it lost no longer holds (the budget moved, a blocking layout changed) and say which condition changed. |
+| No target given | Run `loom-roofline`, announce the per-row targets in one table and start; never ask for a number. A row's target is the best published number on the same device class and a comparable workload where the ceiling allows it, the roofline TARGET otherwise. |
+| The user gave a target | Check it against the roofline once: above stretch, say so with the ceiling; below TARGET, say how much more is available. The user's target is the finish line. |
+| Budget | A budget the user or brief states, or the end-to-end job's computed one (`e2e_budget.py`, passed by `qualify.sh`), is a hard cap: on `BUDGET`, run the final gates on the best build and report. A bare "optimize this model" request with no budget gets 30 min; with 30 min or less, one or two catalog levers. A campaign lane or brief that states no budget has none: section 6 ends it. Never start an attempt that cannot finish its gates inside a stated budget. |
+| Never lower a target | A target the levers in hand cannot reach stays the target; the gap is reported per bucket with its stop reasons (section 6). A new kernel the target needs is scheduled, not a reason to lower it. |
+
+## 2 Design and pricing
+
+| Situation | Do |
+|---|---|
+| A bucket over its budget | The default design is the most fused one the constraints allow (producer work in the producing kernel's epilogue, a layer stage's front + body + epilogue in one kernel, whole-layer and persistent kernels). Un-fuse only where a measurement says so, and keep that measurement with the decision. Build two or three structurally different designs, in parallel lanes where possible. |
+| Pricing a fused or persistent design | Expected gain = the family's profiled share x the fraction the design removes, minus what the fused kernel takes on (judge the sum of both kernels). Count every cost it removes from the profile's bytes per kernel against the bandwidth: intermediates kept in registers, LDS or L2 instead of a DRAM round trip, an activation read once instead of per consumer, weights streamed across op boundaries without each kernel's ramp and drain, grids filled at decode batch sizes, and launch gaps. Measured conversions: topic `optimize-loop`, "Pricing a design". |
+| The device is ~99 % busy | It says only that launch gaps are small. It is never evidence that fusion or a megakernel cannot help. |
+| An idea from a leader, a paper or another engine | Read its source and its measured net on comparable hardware before porting it; a technique the source measured at ~0 stays ~0 here unless your design differs. |
+| Which lever first | Highest expected gain per runner-hour across the headline rows; catalog levers with a measured gain on a similar model (topics `decode`, `prefill`) before untested ideas. |
+| How a variant is built | A choice or env switch over the old path (the old variant stays selectable), generated by the generators, never hand-pasted IR, with kernel tests for every new kernel. |
+
+## 3 Measure
+
+| Situation | Do |
+|---|---|
+| Where the time goes | The HAL per-dispatch profile, one session per scenario (topic `optimize-loop`, "Profiling"). It must be whole: no `dropped_records`, every launch in a family. Doubling or skipping a kernel is a cross-check only ("Ablation: known distortions"). |
+| What to judge | The bucket (the sum of its families against its budget, from the leader's number), not single kernels. Work on the row with the most milliseconds of gap, not the most percent. |
+| A kernel A/B | Correctness with `ab_kernel.py` (negative control, serving-shaped cases), timing interleaved with the old kernel. A kernel that does not beat its noise in isolation does not go end to end. |
+| An end-to-end A/B | Base and variant interleaved ABBA in one job on one runner (or one local loom-serve), base pinned to a sha. Iteration rounds are perf-only (DevLab `iterate` preset, local `ab_perf.py`) and never run a reference engine. |
+| Is it a win, a tie or a loss? | Each row against its own band (methodology rule 13; `methodology.json` rows); no geomean, a gain never pays for a loss. Near a reject threshold the job extends to 6+6 sessions; do not add rounds beyond that to break a tie. Sessions per metric: methodology rule 5. |
+| A stored measurement exists | Reuse it while its inputs are unchanged (methodology rule 17); a non-default power mode re-measures every engine (rule 18). |
+| A run below the session plan | Its rates are diagnostic, never promotion evidence. |
+
+## 4 Keep, revert, default
+
+| Situation | Do |
+|---|---|
+| Wins its target row, no other row below its band | Keep it (a numerics-moving change once its gates pass, section 5) and re-profile so the next design starts from the new budget. |
+| Ties every row | Not the default; the switch stays selectable, the result is recorded, move on. |
+| Loses its row or costs another beyond its band | The default stays the old path; record the numbers and what bound the loser (ablate it), and design the next variant from that. A lost design is not a stop reason. |
+| Wins in isolation, ties end to end | Re-price: the share was smaller than assumed. Not a stop reason by itself. |
+| Greedy text moved | Not a reject reason. Gate it now (section 5); the gates decide. |
+| Wins on some models or devices only | Enable it by a scope rule on the measured scope only; everything else keeps its behaviour (Mandate rule 2). |
+| Speculative decoding | On by default whenever the GGUF has an MTP head or an exact-model drafter exists; the optimizer picks method and depth by decode speed; users opt out. n-gram is opt-in only, never on a card; a card's drafting choice is methodology rules 1-2. |
+| Republishing a card | Only on `promote_check.py` `promote`; an improvement reaches the card after two confirming runs (loom-fleet `targeted-fix.md`, section 5). |
+
+## 5 Correctness: when to gate, what fails, what to do
+
+| Situation | Do |
+|---|---|
+| When to gate | Every build you intend to keep: the perf winner, and every variant that moves numerics (reordered or split sums, f16/fp8 intermediates, a fused softmax, an exact kernel that only reorders a sum) as soon as it wins its kernel or perf A/B, so that it can become the winner. A change whose A/B text match is bit-identical still runs the gates once before it becomes a default (the text match does not cover batching, served context or the tool loop). Otherwise rounds are perf-only, and a build reverted for speed needs no gates. |
+| Which gates | First the cheap specific ones: kernel tests for every new or changed kernel, `chat_probe --verify` for a chat-glue change. Then `LEVEL=dev` (`gates.sh`) locally or the `final` preset on DevLab, against the cached references (methodology rule 16). `quick`/`full` only for a new port's first qualification and final build, otherwise nightly; never in the loop. No needle gates; the native-context admission probe stays. A change that moves device memory re-runs the served-context check at that context with every claimed feature: a request at that context must finish. |
+| What counts as a failure | Golden/compare: a divergence that is not a near-tie by `bench_common.near_tie` (gap <= 1.0 + llama.cpp's own measured noise at that position, or the second recording; topic `benchmark`). A large gap is a failure even when the text reads fine; moved text with near-tie divergences is a pass. The other gates (consistency, agent, `spec`: drafting changes no token, sampling, vision) by their own rules (`loom-benchmark`). |
+| A gate fails on a change | (1) Is it the change? Take the base's result for the same gate on the same reference store; if there is none, run that gate on the base in the debug job. (2) Is it llama.cpp's noise? For a remaining golden FAIL, re-record the prompt under llama.cpp's other legitimate numerics (topic `benchmark`); if llama.cpp's own top-1 moves or Loom's gap falls within 1.0 under one, it is a near-tie: document the per-setting top-5. (3) Otherwise it is a bug: root-cause and fix it (topic `kernel-debug` where present, topic `ir-debug`, topic `optimize-loop` "Step 4": kernel A/B against the old path or an f32 reference at the failing shape, bisect the fused stages, compare intermediates). The change stays opt-in while the fix is in progress, with the failing evidence and the root-cause status recorded. Never revert and forget it, never park it, never loosen the gate. |
+| The root cause is inherent to the design | (It needs an order or precision no gate-passing form allows, with that evidence.) The Correctness stop reason (section 6); the switch stays opt-in with the record. |
+| The kept default build | Must pass every gate before a lane stops or a default changes; a failing variant is opt-in only. |
+| A card whose gate fails | Published with the failure shown, never hidden (methodology rules 8 and 11). |
+| Changing a gate rule | A gate is never loosened to pass a model; the card shows the failure instead. A change to a gate rule must come from llama.cpp's own variation, be general, and show in its PR that mutants (a deliberately wrong Loom) still fail; it gets a strict review. |
+
+## 6 Stop: a lever, a row, a lane
+
+A lever (one way to shrink an over-budget bucket) is finished only with one of these stop reasons, each with its numbers:
+
+| Stop reason | Evidence required |
+|---|---|
+| At the roof | bandwidth-bound kernels at >= 90 % of the measured device bandwidth; compute kernels where zero-operand / no-op ablations show the rest is power or issue, and 3+ restructurings moved < 3 % |
+| Ceiling below 1 % | the family's profiled share x the most any design could remove < 1 % of the row, priced by every cost a fused or persistent design removes (section 2), not by launch gaps alone |
+| Diminishing returns | after 2+ structurally different designs, the last three each a tie by the row's band end to end, or < 3 % on the lever's kernels in isolation |
+| Leader's net is zero | the source measured ~0 for the technique on comparable hardware, and your A/B confirms |
+| Correctness | root-caused: the debugging shows the failure is inherent to the design (section 5); a failure that is not root-caused is an open bug, not a stop reason |
+| Costs another row more | measured: context, memory, another prompt class, or the 4-stream row |
+
+Not stop reasons: the first design lost; a kernel win that ties end to end; diminishing returns judged per kernel instead of per
+bucket; implementation effort or complexity; a correctness failure or garbage output; greedy text that moved; a busy device; a
+`REVIEW` verdict.
+
+| Situation | Do |
+|---|---|
+| A row meets its target | Move to the row with the next-largest gap. When every row meets its target, continue toward stretch under the same rules. |
+| A row is short of its target | It is done only when every lever of every over-budget bucket has a stop reason; report the gap per bucket with them. |
+| `perf.py` / `progress.py` verdict | `CONTINUE`: keep going. `REVIEW`: re-profile the best build and pick the next lever (`loom-roofline` "Plateau review"); it never stops a row by itself. `BUDGET`: final gates, report. `DONE`: next row. |
+| The lane | Ends when every row is done by the rules above or a stated budget is spent. |
+
+## 7 Where GPU work runs
+
+| Situation | Do |
+|---|---|
+| Campaign, fleet or lane work on a device with DevLab runners | All GPU work on DevLab, every performance number included; never the local GPU. Keep a local GPU busy only with agent-in-the-loop work, never idle waiting on DevLab. |
+| A user's session on their own machine | The local GPU for the loop; card numbers only from the measurement the methodology names (rule 5). A device whose only lab option is XSJ: topic `xsj`. |
+| Any comparison | Within one job on one runner, ABBA; never across runners or GPUs. |
+| Local memory | One model at a time; nothing above 35B parameters (MoE: total) on a local machine; the `loom` hard rules for RAM. |
+
+## 8 Decide or escalate
+
+| Situation | Do |
+|---|---|
+| A technical choice (design, lever, keep/revert, debugging, a near-tie call by the rule, merging an in-scope PR that passed review) | Decide it yourself, finish, report the outcome in a line or two. Under a stated goal never pause for a go-ahead or end a turn with "should I proceed?". |
+| Only the owner can decide it (spending beyond the brief, scope, external commitments, production publishing, an action outside the brief) | One line to the owner (in a campaign: `inbox/pm.md`); keep doing the unaffected work. |
+| The work needs a protected file or a change outside the declared scope | Mandate rule 4: report the need and stop that change; do not work around it. |
+| A change to another team's repository | Open the PR or describe the change; never merge it. |
+| An action was denied | Do not retry it; log it and move on. |
+| The owner cites an external project or claim | Find and read it yourself (clone, benchmark docs, kernels) before asking anything. |
+| A question from the owner | Answer it; a question is not a request for new work. |
+
+## 9 Record, report, publish
+
+- **Record every technique tried, win or loss**: `perf.py` with a label (`--reverted` for a discarded build), `bench/decisions.jsonl`
+  with the rejected options and their numbers; in a campaign, one row of the technique log. Facts go to the KB node they were
+  measured at (topic `kb-authoring`): the lesson and its evidence, not the diary.
+- **Report per row**: Loom, the leader (source, date, workload), the baseline engine measured in the same job, the roofline ceiling and
+  % of it, met or not, and the stop reason when not, with the gate summary; numbers from one machine, one checkpoint and the same
+  workloads (`loom-benchmark`). Report outcomes against the real targets (native context, all gates, target perf), not the stopgaps
+  passed on the way; list only what is still open. Add the calibration row to the device's roofline node (topic `roofline`).
+- **Publish** by methodology rules 10-12: to the staging org unless the task names production; publish partial progress (a card shows
+  its failing gates and rows as they are); verify the live card after every upload. Publishing a card is the job, not an extra approval.
+
+## Mandate rules
+
+These apply to `loom-port-llm`, `loom-optimize` and `loom-fleet` (every workflow that changes skills, kernels or cards).
+
+1. **Declare the scope first**: the PR body carries a `loom-scope` block (kind, scopes, kernels; DECISIONS section 6)
+   before any edit. Work only inside it.
+2. **Opt in by scope**: a new optimization or setting applies to the measured scope (family, facet, device) and nothing
+   wider; a model, GPU or quant it was not measured on keeps its old behaviour.
+3. **Run `fleet/scope_lint.py` before opening the PR** and fix what it reports; a PR that reaches other models than its
+   scope is split or declares `leak:` with the reason.
+4. **Stop on out-of-mandate needs**: a change to a protected core file (generator core, `dual_target.py`, `build.py`,
+   `kb.py`, `choices.py` legacy values, methodology, registries, card schema, workflows) is an `architecture` PR, not part
+   of a targeted task. Report the need and stop; do not work around it.
+
+The process around these rules: `loom-fleet/reference/targeted-fix.md` (a narrow change, checklist) and
+`loom-fleet/reference/campaign.md` (a team campaign); why the guards exist: `loom-fleet/reference/architecture.md`.
