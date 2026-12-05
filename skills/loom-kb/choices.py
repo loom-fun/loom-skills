@@ -1024,7 +1024,10 @@ CHOICE("draft.mtp.conf_stop", "str", None, "MTP_CONF", kernels=["g_mtp_conf", "g
        doc="MTP proposals stop per span at the drafter's confidence (the threshold, e.g. 0.85; None: off): after each propose round "
        "g_mtp_conf takes the drafter's top probability and a draft below the threshold emits its token and stops, cutting its target "
        "span to round + 2 rows (g_mtp_advance_c; UD-XL's advance_confident, sawansri). With draft.mtp.conf_dead the verify MoE skips "
-       "the cut rows, so a shorter span costs less; output is unchanged (the cut rows were never sampled).")
+       "the cut rows, so a shorter span costs less; output is unchanged (the cut rows were never sampled). Opt-in: on the hybrid MoE "
+       "family on Strix Halo it tied every row once the verify MoE shared experts between rows (dedup matvecs): 0.15 with conf_cum and "
+       "conf_max_spans 1, 3 interleaved runs, decode +0.9 %, decode_2k +1.3 %, 4 streams -0.4 %, prefill flat; the per-draft 0.5 stop "
+       "lost decode_2k 1.5-2.5 % (tokens per step 2.48 -> 2.32).")
 CHOICE("draft.mtp.conf_cum", "bool", False, "MTP_CONF_CUM", kernels=["g_mtp_advance_c"], rows=ROWS_DECODE + ROWS_STREAMS,
        from_pr="qwen4-strix-ngram",
        doc="With draft.mtp.conf_stop: the stop compares the running product of the drafter's probabilities along the chain (its "
