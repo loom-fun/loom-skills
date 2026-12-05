@@ -117,7 +117,10 @@ ceiling allows it, the roofline target otherwise. Work on the row with the most 
 - Only the build that is going to be kept runs the gates: `LEVEL=dev gates.sh` locally, the `final` preset on DevLab, both against the
   cached references (reference engines are invariant inputs; never reload them per round).
 - **A numerics-moving kernel is gated before its speed counts**, including an exact kernel that only reorders a sum: it can flip a
-  near-tie past the threshold.
+  near-tie past the threshold. An exact claim is a bitwise kernel A/B on f32 intermediates; a non-exact change needs the numeric bar
+  before it becomes a default (`loom-benchmark/reference/quality-bar.md` §3, §5).
+- **Concurrency is checked statically on every build** that uses `command.concurrent`: `conc_lint.py PKG` (an unordered reader and
+  writer of one buffer is a race; order the pair with `command.serial`).
 - A gate failure: run the base's gates in the same job before blaming the change. Never loosen a gate; a real failure keeps the change
   opt-in and recorded.
 - A change that moves device memory (scratch, prepared copies) re-runs the served-context check with every claimed feature (image input

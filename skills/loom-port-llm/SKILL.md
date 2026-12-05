@@ -123,7 +123,8 @@ server does not reload the package (`serve.sh` stops a server whose registration
 
 **A port is done when** the kernel tests pass, the golden gate shows only near-tie
 divergences, `agent_golden.py` passes (exact rendering, reuse inside tool loops,
-valid calls), and `ctx_admit.py` shows the full context capacity admitted.
+valid calls), and `ctx_admit.py` shows the full context capacity admitted. The bar those gates serve, and the identities
+every package keeps: `loom-benchmark/reference/quality-bar.md`.
 
 ## Domain knowledge (run the router, read what it prints)
 

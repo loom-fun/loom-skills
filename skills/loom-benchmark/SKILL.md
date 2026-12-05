@@ -68,6 +68,10 @@ big Loom model at the same time if together they exceed GPU memory.
 
 ## 1. Correctness gates (before any performance claim)
 
+**What the gates must establish** (principles, identities with zero tolerance, the numeric bar a non-exact change needs
+before it becomes a default, the bug classes and their checks, and how to run it all on one GPU from Windows or Linux):
+`reference/quality-bar.md`.
+
 **End-to-end jobs use two wrappers** (see the `loom` skill): `qualify.sh` (after the port: llama.cpp
 pick, llama.cpp + Loom baselines, `LEVEL=quick` gates, roofline and budget)
 and `finalize.sh` (on the final build: final perf, `LEVEL=full` gates, audit, `report.html`).
