@@ -2,8 +2,9 @@
 trunk layer (gen_hc.py's g_hc_pp[_post]_q8_x16 + down matvec + g_hc_act_q8 + up matvec + g_hc_mix_q8, five launches) for
 packets of at most 4 tokens, as one launch of R/4 workgroups with two grid-wide barriers (HC_DECODE_FUSED=1), or as three
 launches split at those barriers (HC_DECODE_FUSED=3). Technique after Gufo's HcMixQ8Fused (one grid, phases) and the UD-XL
-package's three-launch decode mixer (sawansri): every workgroup loads its slice of the down weights right after barrier 1
-and of the up weights right after barrier 2; the mixer streams its 4.4 MB of Q8_0 weights once.
+package's three-launch decode mixer (sawansri): the grid barriers are split (arrive, then wait), and every workgroup issues
+the loads of its slice of the next phase's weights in between, so they stream while the slowest workgroup arrives; the
+mixer streams its 4.4 MB of Q8_0 weights once.
 
 Workgroup w (NWG = rank / 4 workgroups of 256 lanes; needs HC = 4 and hidden = 8 * rank, so w owns 32 features):
   phase 1  columns {s*H + 32w + i : s < 4, i < 32} of every token: [post: x_s += y * 2 sigmoid(inj_prev_s), stored f16],
@@ -14,13 +15,15 @@ Workgroup w (NWG = rank / 4 workgroups of 256 lanes; needs HC = 4 and hidden = 8
            the inject partials pout[t, s, j] = inv_s * sum xw . inject_j; rows 4w..4w+3 of the down projection
            lo = sum_s inv_s * (W_down,s . q8(xw_s)) (integer dot4 per 32-group), silu(lo / 4) -> scratch [4][rank] f32.
   barrier
-  phase 3  the 128 up rows {s*H + 32w + i} against the f32 lo (rank values from LDS), gate; mixed h = (1/4) sum_s
+  phase 3  the 128 up rows {s*H + 32w + i} against int8 rows of lo (as g_hc_act_q8 makes them, in LDS), gate; mixed h = (1/4) sum_s
            sigmoid(gate_s) * xw_s * inv_s for the 32 features, stored f32 and as int8 rows (the block's matvec input).
 
 Numerics (moved, not bit-identical to the five kernels): the down projection contracts int8 codes of x * norm before the
 per-stream 1/rms (the base quantizes the normalized row: the same codes up to float rounding; the block scale is the
-base's f16-rounded d of the normalized row), lo is quantized as g_hc_act_q8 does, and the sums run in another order. The grid barrier: lane 0 adds 1 to a device counter (acq_rel)
-and spins until it reaches the next multiple of NWG; all lanes fence (device release before, acquire after). The
+base's f16-rounded d of the normalized row), lo is quantized as g_hc_act_q8 does, and the sums run in another order.
+
+The grid barrier: arrive = device release fence, then lane 0 adds 1 to a device counter (acq_rel) and keeps the next
+multiple of NWG; wait = lane 0 spins on an acquire load until the counter reaches it, then a device acquire fence. The
 counter is zeroed once per command execution (g_hc_fd_zero); NWG workgroups must be co-resident (64 x 256 lanes on
 gfx1151's 40 CUs: the kernel's register budget keeps two workgroups per CU).
 """
@@ -541,21 +544,30 @@ def _up_mix_block(geo, xw_from_scratch=False):
     return t
 
 
-def _grid_barrier(geo, k):
+def _grid_arrive(geo, k):
+    """First half of a split grid barrier: release this workgroup's writes and add 1 to the counter (lane 0 keeps the target).
+    Loads issued between _grid_arrive and _grid_wait (the next phase's weights) overlap the wait for the other workgroups."""
     nwg = _g(geo)[2] // 4
     return ("  buffer.fence scope(device) ordering(release)\n"
             "  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n"
             f"  %gb{k}_l0 = index.cmp eq, %lane, %c0 : index\n"
-            f"  scf.if %gb{k}_l0 {{\n"
-            "    %sync_v = buffer.view %sync[%zero] : buffer -> view<64xi32>\n"
-            "    %gone = scalar.constant 1 : i32\n"
-            f"    %gold{k} = view.atomic.rmw<addi> %gone, %sync_v[0] {{ordering = acq_rel, scope = device}} : i32, view<64xi32> -> i32\n"
+            f"  %gtgt{k} = scf.if %gb{k}_l0 -> (i32) {{\n"
+            f"    %sync_v{k} = buffer.view %sync[%zero] : buffer -> view<64xi32>\n"
+            "    %gone{k} = scalar.constant 1 : i32\n".replace("{k}", str(k)) +
+            f"    %gold{k} = view.atomic.rmw<addi> %gone{k}, %sync_v{k}[0] {{ordering = acq_rel, scope = device}} : i32, view<64xi32> -> i32\n"
             f"    %gnwg{k} = scalar.constant {nwg} : i32\n"
             f"    %gq{k} = scalar.divsi %gold{k}, %gnwg{k} : i32\n"
-            f"    %gq1{k} = scalar.addi %gq{k}, %gone : i32\n"
-            f"    %gtgt{k} = scalar.muli %gq1{k}, %gnwg{k} : i32\n"
-            f"    %gfin{k} = scf.while(%gcur{k} = %gold{k} : i32) -> (i32) {{\n"
-            f"      %gv{k} = view.atomic.load %sync_v[0] {{ordering = acquire, scope = device}} : view<64xi32> -> i32\n"
+            f"    %gq1{k} = scalar.addi %gq{k}, %gone{k} : i32\n"
+            f"    %gt{k} = scalar.muli %gq1{k}, %gnwg{k} : i32\n"
+            f"    scf.yield %gt{k} : i32\n  }} else {{\n    scf.yield %zi : i32\n  }}\n")
+
+
+def _grid_wait(geo, k):
+    """Second half: lane 0 spins until the counter reaches the target, then the workgroup acquires the others' writes."""
+    return (f"  scf.if %gb{k}_l0 {{\n"
+            f"    %sync_w{k} = buffer.view %sync[%zero] : buffer -> view<64xi32>\n"
+            f"    %gfin{k} = scf.while(%gcur{k} = %zi : i32) -> (i32) {{\n"
+            f"      %gv{k} = view.atomic.load %sync_w{k}[0] {{ordering = acquire, scope = device}} : view<64xi32> -> i32\n"
             f"      %gdf{k} = scalar.subi %gv{k}, %gtgt{k} : i32\n"
             f"      %gwait{k} = scalar.cmpi slt, %gdf{k}, %zi : i32\n"
             f"      scf.condition %gwait{k}, %gv{k} : i1, i32\n"
@@ -580,7 +592,13 @@ def _fix(t, geo):
     need = sorted(set(re.findall(r"%c(\d+)x\b", t)), key=int)
     defs = "".join(f"  %c{n}x = index.constant {n} : index\n" for n in need)
     i = t.index("  %zero = index.constant 0 : offset\n")
-    return t[:i] + defs + t[i:]
+    t = t[:i] + defs + t[i:]
+    H, HC, _, _ = _g(geo)
+    pad = int(geo.get("x16_pad", 0))   # prefill.hc.rebuild: the f16 residual's rows are HC * H + pad values apart
+    if pad:
+        W = HC * H
+        t = t.replace(f"view<[%tokens]x{W}xf16>", f"view<[%tokens]x{W + pad}xf16>")
+    return t
 
 
 def emit(name, geo):
@@ -598,12 +616,12 @@ def emit(name, geo):
     if name in ("g_hc_fd_q8_post_x16", "g_hc_fd_q8_pp_x16"):
         params = (("%y: buffer, %pin: buffer, " if post else "") + "%x: buffer, %w: buffer, %iw: buffer, %wd: buffer, %wu: buffer, "
                   "%h: buffer, %hq: buffer, %pout: buffer, %xq: buffer, %part: buffer, %lo: buffer, %sync: buffer")
-        # each phase loads its weights after the barrier before it. Up-weight loads issued at kernel start (beside the down
-        # loads) gave a wrong down projection (hrx-loom 0.3 gfx1151: every lo row off by up to 4 %); with the down loads
-        # alone at the start the kernel was exact but 5 % slower than this order (the loads did not overlap phase 1 anyway)
-        t = (_head(name, params, nwg) + _consts(geo) + _views(geo) + _phase1_load(geo, post)
-             + _phase1_compute(geo, post) + _grid_barrier(geo, 1) + _down_prefetch(geo) + _inv_block(geo, True)
-             + _down_block(geo) + _grid_barrier(geo, 2) + _up_prefetch(geo) + _up_mix_block(geo))
+        # split grid barriers: each phase's weight loads go between the barrier's arrive (release + counter add) and its wait,
+        # so they stream while the other workgroups arrive. Issuing them at kernel start instead (before phase 1, or both phases'
+        # loads at barrier 1) measured 1-15 % slower per mixer on gfx1151 (more live registers; the release fence drains them)
+        t = (_head(name, params, nwg) + _consts(geo) + _views(geo) + _phase1_load(geo, post) + _phase1_compute(geo, post)
+             + _grid_arrive(geo, 1) + _down_prefetch(geo) + _grid_wait(geo, 1) + _inv_block(geo, True) + _down_block(geo)
+             + _grid_arrive(geo, 2) + _up_prefetch(geo) + _grid_wait(geo, 2) + _up_mix_block(geo))
         return _fix(t + "  kernel.return\n}\n", geo)
     if name in ("g_hc_fd1_q8_post_x16", "g_hc_fd1_q8_pp_x16"):
         params = (("%y: buffer, %pin: buffer, " if post else "") + "%x: buffer, %w: buffer, %iw: buffer, %xq: buffer, %part: buffer, %xwb: buffer")
