@@ -3265,26 +3265,37 @@ if _ptc and "@g_mtp_conf(" in _ptc:
         dm[4 + 9 * j + 0] = 1; dm[4 + 9 * j + 1] = 100 + j; dm[4 + 9 * j + 4] = j
     save("ma_tm", tm); save("ma_dm", dm); save("ma_slots", (WD * np.arange(NS)).astype(np.int32))
     props = [[11, 22, 33], [44, 55, 66], [77, 88, 99]]
-    confs = [[0.9, 0.5, 0.95], [0.1, 0.1, 0.99], [0.2, 0.2, 0.2]]
+    _ai = _ptc.index('export("g_mtp_advance_c")'); CUM = "mulf %prev" in _ptc[_ai:_ptc.index("kernel.return", _ai)]
+    # draft.mtp.conf_cum: one confidence tensor of 2 x NS (the second half carries the running product between rounds), a
+    # draft's probability the same every round (0.6 stops at round 1 only on the product; 0.4 at round 0; 0.95 never)
+    confs = [[0.6, 0.4, 0.95]] * 3 if CUM else [[0.9, 0.5, 0.95], [0.1, 0.1, 0.99], [0.2, 0.2, 0.2]]
+    THR, LAST = (0.5 if CUM else 0.85), 2
     for r in range(3):
-        save(f"ma_p{r}", np.array(props[r], np.int32)); save(f"ma_c{r}", np.array(confs[r], np.float32))
-    etm = tm.copy(); etm[4 + 0] = 3; etm[4 + 9 + 0] = 2
-    edm = dm.copy()
-    for j, n in enumerate((2, 1, 3)):
-        edm[4 + 9 * j + 1] += n
-    eids = np.zeros(NS * WD, np.int32); eids[[1, 2, 5, 9, 10, 11]] = [11, 44, 22, 33, 66, 99]
-    save("ma_etm", etm); save("ma_edm", edm); save("ma_ids", eids); save("ma_live", np.array([1], np.int32)); save("ma_stop", np.array([1, 1, 0], np.int32))
-    T_, D_ = f"tensor<{tm.size}xi32>", f"tensor<{NS}xi32>"
-    rounds = "".join(f"""  %r{r} = check.literal value({r}) : index
+        save(f"ma_p{r}", np.array(props[r], np.int32))
+        save(f"ma_c{r}", np.array(confs[r] + ([0.0] * NS if CUM else []), np.float32))
+    etm, edm, eids = tm.copy(), dm.copy(), np.zeros(NS * WD, np.int32)
+    stop, cum = [0] * NS, [1.0] * NS
+    for r in range(3):   # the kernel's rule, in float32
+        for k in range(NS):
+            if stop[k]:
+                continue
+            cum[k] = float(np.float32(cum[k]) * np.float32(confs[r][k])) if CUM else confs[r][k]
+            eids[WD * k + r + 1] = props[r][k]; edm[4 + 9 * k + 1] += 1
+            if np.float32(cum[k]) < np.float32(THR) and r != LAST:
+                stop[k] = 1; etm[4 + 9 * k] = min(etm[4 + 9 * k], r + 2)
+    save("ma_etm", etm); save("ma_edm", edm); save("ma_ids", eids)
+    save("ma_live", np.array([NS - sum(stop)], np.int32)); save("ma_stop", np.array(stop, np.int32))
+    T_, D_, C_ = f"tensor<{tm.size}xi32>", f"tensor<{NS}xi32>", f"tensor<{NS * (2 if CUM else 1)}xf32>"
+    rounds = ("  %c0 = check.file.read.npy path(\"ma_c0.npy\") : " + C_ + "\n" if CUM else "") + "".join(f"""  %r{r} = check.literal value({r}) : index
   %p{r} = check.file.read.npy path("ma_p{r}.npy") : {D_}
-  %c{r} = check.file.read.npy path("ma_c{r}.npy") : tensor<{NS}xf32>
-  kernel.launch @g_mtp_advance_c(%r{r}, %last, %n, %tok, %n, %thr, %tm, %dm, %slots, %p{r}, %dids, %ids, %c{r}, %stop, %live) : (index, index, index, index, index, f32, {T_}, {T_}, {D_}, {D_}, {D_}, tensor<{NS * WD}xi32>, tensor<{NS}xf32>, {D_}, tensor<1xi32>)
+""" + ("" if CUM else f"""  %c{r} = check.file.read.npy path("ma_c{r}.npy") : {C_}
+""") + f"""  kernel.launch @g_mtp_advance_c(%r{r}, %last, %n, %tok, %n, %thr, %tm, %dm, %slots, %p{r}, %dids, %ids, %c{0 if CUM else r}, %stop, %live) : (index, index, index, index, index, f32, {T_}, {T_}, {D_}, {D_}, {D_}, tensor<{NS * WD}xi32>, {C_}, {D_}, tensor<1xi32>)
 """ for r in range(3))
-    cases.append(f"""check.case public @mtp_advance_conf {{
+    cases.append(f"""check.case public @mtp_advance_conf{"_cum" if CUM else ""} {{
   %n = check.literal value({NS}) : index
   %tok = check.literal value({NS * WD}) : index
-  %last = check.literal value(2) : index
-  %thr = check.literal value(0.85) : f32
+  %last = check.literal value({LAST}) : index
+  %thr = check.literal value({THR}) : f32
   %tm = check.file.read.npy path("ma_tm.npy") : {T_}
   %dm = check.file.read.npy path("ma_dm.npy") : {T_}
   %slots = check.file.read.npy path("ma_slots.npy") : {D_}

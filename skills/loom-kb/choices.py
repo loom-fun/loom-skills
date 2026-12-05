@@ -1141,7 +1141,11 @@ CHOICE("draft.mtp.conf_stop", "str", None, "MTP_CONF", kernels=["g_mtp_conf", "g
        "g_mtp_conf takes the drafter's top probability and a draft below the threshold emits its token and stops, cutting its target "
        "span to round + 2 rows (g_mtp_advance_c; UD-XL's advance_confident, sawansri). With draft.mtp.conf_dead the verify MoE skips "
        "the cut rows, so a shorter span costs less; output is unchanged (the cut rows were never sampled).")
-CHOICE("draft.mtp.conf_skip", "bool", True, "MTP_CONF_SKIP", kernels=[], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-ngram",
+CHOICE("draft.mtp.conf_cum", "bool", False, "MTP_CONF_CUM", kernels=["g_mtp_advance_c"], rows=ROWS_DECODE + ROWS_STREAMS,
+       from_pr="qwen4-strix-ngram",
+       doc="With draft.mtp.conf_stop: the stop compares the running product of the drafter's probabilities along the chain (its "
+       "estimate that every draft so far is accepted) with the threshold, instead of the last draft's own probability.")
+CHOICE("draft.mtp.conf_skip", "bool", False, "MTP_CONF_SKIP", kernels=[], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-ngram",
        doc="With draft.mtp.conf_stop: a propose round runs only while a draft is still live (the previous round's live count, read by "
        "the command program). Control glue only.")
 CHOICE("draft.mtp.conf_dead", "bool", True, "MTP_CONF_DEAD", kernels=["g_moe_route_dl", "g_moe_*_dl"], rows=ROWS_DECODE + ROWS_STREAMS,
