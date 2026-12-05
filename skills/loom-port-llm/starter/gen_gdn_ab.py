@@ -10,6 +10,7 @@ rounded to F16 while staging (no prepared copy), next step's loads issued before
 kernel(H, HV) -> gfx11 kernel text + its gfx12 twin (gen_gemm_rdna4.with_twins).
 fuse(text) -> (text, layers): @llm_advance's GEMM-epoch alpha matvec becomes the GEMM launch, the beta matvec's GEMM branch is dropped.
 """
+import os
 import re
 
 NAME = "g_gemm_ab_f32w"
@@ -43,6 +44,12 @@ def kernel(H, HV, fmt="f32"):
     assert HV % 16 == 0 and H % 64 == 0, (H, HV)
     NC = 2 * HV            # stacked output columns (alpha | beta)
     FR = HV // 16          # 16-column fragments per wave (one weight per wave column group)
+    RT = row_tile() if fmt == "f32" else 64
+    if RT != 64:   # prefill.gdn.ab_rows: RT-row tiles; 8 waves = (RT / 16) row groups x NCG column groups of FR fragments
+        NRG = RT // 16
+        NCG = min(8 // NRG, NC // 16)
+        FR = (NC // 16) // NCG
+        assert RT in (16, 32) and NCG * FR * 16 == NC and HV % (16 * FR) == 0, (RT, HV)
     WR = NC                # staged weight rows
     assert WR <= 128 and (WR * 4) <= 512, WR
     s1_rows = WR - 64      # rows staged by the second slot (threads t < s1_rows*4); threads above repeat a valid slot
@@ -186,8 +193,48 @@ def kernel(H, HV, fmt="f32"):
     L.append("  }")
     L.append("  kernel.return\n}\n")
     gfx11 = "\n".join(L)
+    if RT != 64:
+        gfx11 = _row_tile(gfx11, RT, NRG, NCG, FR, HV)
     import gen_gemm_rdna4 as _r4
     return _r4.with_twins(gfx11)
+
+
+def row_tile():
+    """GDN_AB_RT (choice prefill.gdn.ab_rows): rows per workgroup of the f32-weight kernel (64, 32 or 16). The 64-row form runs one
+    workgroup per 64 rows (35 for a 2208-row epoch on 40 CUs, latency-bound: 0.46 ms per layer on the Strix Halo); 32 / 16 rows run 2x / 4x
+    the workgroups, each re-reading the 64 stacked weight rows from L2."""
+    return int(os.environ.get("GDN_AB_RT", "64"))
+
+
+def _row_tile(g, RT, NRG, NCG, FR, HV):
+    def rep(old, new, count=1):
+        nonlocal g
+        assert g.count(old) >= 1, old
+        g = g.replace(old, new) if count == 0 else g.replace(old, new, count)
+    rep("  %row_tiles = index.div %rows, %c64 : index", f"  %crt = index.constant {RT} : index\n  %row_tiles = index.div %rows, %crt : index")
+    rep("  %row_tile_count = index.div %rows, %c64 : index", f"  %crt = index.constant {RT} : index\n  %row_tile_count = index.div %rows, %crt : index")
+    rep("  %wave_row_group = index.div %bounded_subgroup, %c2 : index\n  %wave_col_group = index.rem %bounded_subgroup, %c2 : index",
+        f"  %cncg = index.constant {NCG} : index\n  %cnrg = index.constant {NRG} : index\n"
+        "  %wave_rg_raw = index.div %bounded_subgroup, %cncg : index\n  %wave_row_group = index.rem %wave_rg_raw, %cnrg : index\n"
+        "  %wave_col_group = index.rem %bounded_subgroup, %cncg : index")
+    rep("[range(%wave_row_v, 0, 48)]", f"[range(%wave_row_v, 0, {RT - 16})]")
+    rep("  %wave_col = index.mul %wave_col_group, %chv : index", f"  %cwc = index.constant {16 * FR} : index\n  %wave_col = index.mul %wave_col_group, %cwc : index")
+    rep("  %row_origin = index.mul %row_group, %c64 : index", "  %row_origin = index.mul %row_group, %crt : index")
+    rep("  %x_bytes = index.constant 9216 : offset", f"  %x_bytes = index.constant {RT * 144} : offset")
+    g = "\n".join(l.replace("view<64x72xf16>", f"view<{RT}x72xf16>") if "%x_stage_view" in l else l for l in g.split("\n"))
+    rep("  %x_row_value = index.add %row_origin, %stage_row : index",
+        f"  %xs_row_v = index.rem %stage_row, %crt : index\n  %xs_row = index.assume %xs_row_v [range(%xs_row_v, 0, {RT - 1})] : index\n"
+        "  %x_row_value = index.add %row_origin, %xs_row : index")
+    rep("    vector.store %x_cur, %x_stage_view[%stage_row, %stage_col]", "    vector.store %x_cur, %x_stage_view[%xs_row, %stage_col]")
+    g = g.replace("view<64x16xf32>", f"view<{RT}x16xf32>")
+    rep("  %writer = index.cmp ult, %workitem, %c64 : index", "  %writer = index.cmp ult, %workitem, %crt : index")
+    rep("    %bw = index.assume %workitem [range(%workitem, 0, 63)] : index", f"    %bw = index.assume %workitem [range(%workitem, 0, {RT - 1})] : index")
+    rep("  %is_b = index.cmp eq, %wave_col_group, %c1 : index", "  %is_b = index.cmp uge, %wave_col, %chv : index\n  %wc_in = index.rem %wave_col, %chv : index")
+    for c in range(FR):
+        rep(f"  %oc{c} = index.constant {c * 16} : index", f"  %oc{c}_c = index.constant {c * 16} : index\n  %oc{c} = index.add %wc_in, %oc{c}_c : index")
+    g = g.replace(f"view<64x{HV}xf32, %y_layout>", f"view<{RT}x{HV}xf32, %y_layout>")
+    assert not any("64x72" in l for l in g.split("\n") if "%x_stage_view" in l)
+    return g
 
 
 def _kernel_q8(H, HV, fmt):
