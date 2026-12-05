@@ -23,6 +23,11 @@
   Give that server headroom: `--memory_bytes` well above the sum of build.py's per-package
   figures (a tight budget skewed an A/B by model order).
 - Generator switches (env vars) make a variant a rebuild, not an edit: try those first.
+- **Live variants** (documented, hrx-system `loom/docs/src/serving/workflows/live-model-development.md`; not yet used here): with
+  `definition.variant_capacity >= 4` and `checkpoint_capacity >= 1` in the model document, `POST /v1/models/variants` stages a
+  complete native provider set (the programs, not prepare/control) against a ready registration, `/v1/models/variants/select`
+  switches it model-wide at an epoch boundary without reloading weights, and `X-Loom-Checkpoint` pins a continuation so both arms
+  start from the same state. The variant must keep stage bindings, control VM, weights and state layout.
 - `perf.py` takes 1–3 min; for a decision on one metric, time just that metric
   (e.g. `bench_common.stream()` on the decode prompt, 3–5 interleaved rounds) and run the
   full `perf.py` only on the build you keep.
@@ -60,9 +65,10 @@ Per-kernel timing of one kernel in isolation: `loom-benchmark --profile-final-ba
 Compile-side facts without a GPU: `--compile-report=details` (spills, register pressure, instruction mix, `target_capability_rows`:
 gfx1201 `matrix_fp8_native_kind` / `matrix_bf8_native_kind` = `unscaled`, `matrix_fp4_native_kind` = `none`).
 `--profile-data=counters|counter-ranges|device-metrics|executable-traces` on gfx1201 (kbench suite `prof_counters_r9700`, run
-43803638485): every one returns `UNIMPLEMENTED; unsupported GPU profiling data families 0x10 / 0x400 / 0x100 / 0x40`
-(`runtime/src/iree/hal/drivers/amd/gpu/profile.c:636`); the run does not fail, the decoded rows are `state: unavailable`. A named
-counter (`--profile-counter=SQ_WAVES`) with `counters` exits non-zero with the same error. Not a flag problem: the HAL (hrx-loom 0.1.0) lacks these families.
+43803638485, hrx-loom 0.1.0, `profile.c:636`) and on gfx1151 (SDK 0.3.0, 2026-12-05, `profile.c:633`): every one returns
+`UNIMPLEMENTED; unsupported GPU profiling data families 0x10 ...`; the run does not fail, the decoded rows are `state: unavailable`. A named counter
+(`--profile-counter=SQ_WAVES`) with `counters` exits non-zero with the same error. Not a flag problem: the HAL lacks these families (topic `sdk`).
+`--device_profiling_filter_function=<glob>` limits the heavy per-dispatch records to matching kernels (fewer `dropped_records`).
 
 ## Ablation: known distortions
 
@@ -90,14 +96,23 @@ Doubling or skipping a kernel answers "what does this kernel cost" only when the
 - **Workflow failure propagation.** A benchmark child piped through `tee` must enable pipefail (GitHub Actions:
   explicit `shell: bash`). Default `bash -e` can report success when the child fails and `tee` succeeds; inspect
   every expected correctness assertion and raw timing record before accepting a green workflow as evidence.
-- **Compile report.** `loom-compile ... --compile-report=details`: spills, register pressure, LDS, instruction mix, target capability rows.
+- **Compile report.** `loom-compile K.loom --root=@K --target=amdgpu:gfx1151 --output=K.hsaco --compile-report=summary
+  --compile-report-output=K.json` (well under a second), then read it with `loom-compile-report show K.json` (residency tier and the
+  limiting resource with the units to the next tier, wait actions and full drains by reason, per-load lane geometry dense/gapped,
+  LDS bank-service rounds per access, barrier realization, instruction mix), `loom-compile-report suggest K.json` (cited findings:
+  `amdgpu.residency_cliff`, `amdgpu.lds_bank_service`, `amdgpu.pipeline_copy_waits`, `scf.compare_pipeline_depth`, lowering expansions;
+  `--expand ID|all`) and `loom-compile-report diff base.json cand.json` (strict identity: same root, target, config). On the Qwen4
+  Strix `g_attention_flash2` (2026-12-05): 200 VGPR, 8 above the 7 -> 8 waves/SIMD tier; 16/16 `vt_tile` `ds_write_b16` sites
+  bank-conflicted (2x service rounds); 70 full wait drains; 40 WMMA, matching `llvm-objdump` (40 `v_wmma`, 205 `s_waitcnt` = the
+  report's 205 wait actions). Findings are hypotheses, ordered by static evidence, not by runtime benefit; time the change.
   Use it to price a hand-written conversion or a prologue before wiring it (an integer-bit f32 -> e4m3 conversion measured 54 VALU
   against 21 for the SDK's per 4 values, and was dropped without a run).
 - **ISA.** `loom-compile --format=amdgpu-hsaco` writes the code object; ROCm's (or TheRock's) `llvm-objdump -d --mcpu=gfx1201` (the target
   of the device) disassembles it and `llvm-readelf --notes` gives VGPR, LDS and scratch. Count WMMA / SALU / VALU / waits per loop step
   and read where loads are waited on before spending a kbench round; a schedule annotation (`scf.for pipeline(N)`, split barriers)
-  is checked here first (both were rejected from the ISA on the fp8 GEMM). Fewer instructions is not speed by itself: a kernel that is
-  not issue-bound does not get faster (device node, prefill).
+  is checked here first (both were rejected from the ISA on the fp8 GEMM). With a GPU (not pre-flight), `loom-benchmark ...
+  --artifact-bundle-dir=D --artifact-bundle-policy=full` also writes the SDK's own listing, `D/target_listings/*.amdgpu-assembly`.
+  Fewer instructions is not speed by itself: a kernel that is not issue-bound does not get faster (device node, prefill).
 
 ## Pricing a design: measured kernel-to-model conversions
 
@@ -137,6 +152,9 @@ kernel's reduction, minus what the fused kernel takes on.
    branch and add the PR label `devlab-kbench` (`gh api -X POST repos/OWNER/REPO/issues/N/labels -f 'labels[]=devlab-kbench'`).
    Each suite runs its variants interleaved on one runner and publishes a median-ms table with % vs base as a step
    summary and artifact. Timing only: keep correctness checks in `loom-test`. See `.github/devlab/kbench/example/`.
+   `devlab_kbench.sh` runs one loom-benchmark process per variant and repeat. From `--help` (not yet run here): one process can
+   interleave candidates of one module, `--compare=@base,@cand --interleave=ABABA|round_robin --repetitions=N --sample=0`, and it
+   rejects candidates whose materialized inputs differ; `--input-ring-count=1` times hot reuse, the default ring rotates ~32 MiB.
 
 ## Step 5: end-to-end gates
 

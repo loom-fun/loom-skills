@@ -70,3 +70,20 @@ kernel.launch @g_name[%n, %t](%n, %t, %x, %w, %y) : [index, index](index, index,
   handles loop-carried values. Add `unroll` for static trip counts.
   - `scf.if %c -> (T) { scf.yield … } else { … }` must yield in both branches.
   - `scf.select` is a select, not a branch.
+
+## Schedule and memory controls (SDK 0.3.0, by GPU)
+
+Spellings and support from hrx-system e2c41a72 dialect definitions and target tests; guide `functions-and-control.md`,
+workflows `tune-loop-schedules.md` and `agent-driven-kernel-development.md`.
+- **Read-ahead.** `scf.for %i = [%a to %b step %s](...) -> (...) pipeline(%depth) unroll(%factor) {` moves ordinary loads and their
+  address math `depth` original iterations ahead (pipelining runs before unrolling; depth 1 is the serial control);
+  `schedule(linear|interleaved|recurrence)` orders unrolled copies (`recurrence` carries pending loads across the back edge).
+  Unannotated loops get no read-ahead. `scf.schedule.fence` (no instruction) keeps a load's first consumer late. A Low helper with
+  `schedule(phased)` and `low.schedule.phase` separators keeps its instruction phases through inlining. Both GPUs.
+- **Workgroup traversal** is part of the schedule: remapping `kernel.workgroup.id` to logical tiles (grouped panels) changes
+  cross-workgroup cache reuse without changing tile geometry, FLOPs or issued bytes, so the compile report cannot show it; keep the
+  mapping a bijection including the partial last group, and time it at the production shape.
+- **gfx1201 only** (dropped or rejected on gfx1151, topic `sdk`): split barriers `%p = kernel.barrier.arrive<workgroup>
+  scope(workgroup) ordering(acq_rel) -> kernel.barrier.phase` / `kernel.barrier.wait %p`; `view.prefetch %v[%i] {intent = read,
+  locality = l2} : view<...>` (`s_prefetch_data`); `{cache_scope = device, cache_temporal = non_temporal}` on loads and stores.
+- **Neither GPU:** async global-to-LDS copies (`kernel.async.*`), tensor DMA, cluster launch, priority or occupancy hints.
