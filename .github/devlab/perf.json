@@ -1,62 +1,45 @@
 {
- "_comment": "Qwen4-35B-A3B on the R9700 at 262144 context, follow-up of run 47463598210 (func, ktest, vtest, ABBA perf vs the live set, long rows, 4 streams and full gates of the generated package; programs b04f2881): kernel tests with the windowed-histogram and tie cases of the split selection (programs unchanged), a full-context completion at the R9700 preset's context (the first run's fullctx took the default preset's), and full gates of the live hand-made R9700 set (live, 0d30b911) for the agent gates' attribution. Strix Halo is carried over (its program set does not change).",
- "memory_bytes": 72000000000,
+ "_comment": "R9700 agent-gate fix confirm: the staging card e89c1440 served with 4 (and 3) rows instead of 2. Local Strix Halo repro: 2 rows fail the agent gates (third serialization leg re-prefills), 4 rows pass. Steps: full gates + 262056-token completion + func per variant, ABBA decode and 4-stream rows vs the published 2 rows.",
+ "memory_bytes": 83000000000,
  "llama_spec": "matched",
- "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
+ "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@e89c14404dfa43677c5c40c6ba2e292679d2c261",
  "kit": null,
  "llamacpp": "b1397",
- "llamacpp_vulkan": "b12973",
  "jobs": [
   {
-   "name": "qwen4-35b-a3b-r9700-256k-ktest",
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
+   "llama_kv_rocm": 40960,
+   "name": "agent-r9700-rows",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@e89c14404dfa43677c5c40c6ba2e292679d2c261",
    "require_preset_r9700": true,
+   "memory_bytes_r9700": 33800000000,
+   "served_context": 262144,
    "kit": null,
    "llamacpp": "b1397",
-   "llamacpp_vulkan": "b12973",
-   "memory_bytes_r9700": 34000000000,
-   "served_context": 262144,
+   "llamacpp_vulkan": "b12211",
    "variants": [
-    {
-     "name": "gen",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74"
-     },
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80"
-     ],
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ]
-    },
-    {
-     "name": "live",
-     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@0d30b911492509dbda5bb6534ab5c82f6a3e7096",
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ]
-    }
+    {"name": "r2", "serve_args": ["--pool_backing=elastic", "--state_slab_bytes=8mib", "--weight_slab_bytes=64mib"]},
+    {"name": "r4", "execution": {"rows": 4}, "serve_args": ["--pool_backing=elastic", "--state_slab_bytes=8mib", "--weight_slab_bytes=64mib"]},
+    {"name": "r3", "execution": {"rows": 3}, "serve_args": ["--pool_backing=elastic", "--state_slab_bytes=8mib", "--weight_slab_bytes=64mib"]}
    ],
    "steps": [
-    "ktest:gen",
-    "fullctx:gen:262056",
-    "gates:live:full"
-   ],
-   "runner": "r9700"
+    "func:r4",
+    "fullctx:r4:262056",
+    "gates:r4:full",
+    "perf:r2:1",
+    "perf:r4:1",
+    "perf:r4:1",
+    "perf:r2:1",
+    "perf:r2:1:long",
+    "perf:r4:1:long",
+    "c4:r2",
+    "c4:r4",
+    "c4:r4",
+    "c4:r2",
+    "fullctx:r3:262056",
+    "gates:r3:full"
+   ]
   }
  ]
 }
