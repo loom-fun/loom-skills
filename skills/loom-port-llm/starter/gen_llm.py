@@ -2898,6 +2898,32 @@ def fuse_gdn_norm_row_scale(program):
     return program, (sigmoid_gate(rs) if rs and sigmoid_gate_enabled(CFG) else rs)   # qwen4exp: the sigmoid output gate
 
 
+def gdn_norm_q8_enabled():
+    """Choice decode.gdn.norm_q8 (env GDN_NORM_Q8, default off)."""
+    return os.environ.get("GDN_NORM_Q8", "0") == "1"
+
+
+def fuse_gdn_norm_q8(program):
+    """decode.gdn.norm_q8: in matvec epochs the gated-norm kernel also writes ssm_out's int8 activations (gen_gdn.norm_gate_q8:
+    g_quant_q8's per-group ops on the same f32 values, so every code and (d, code sum) is bit-identical) and the g_quant_q8 launch
+    of o goes away. Two shapes: `g_gdn_norm_gate; g_quant_q8(o)` back to back (the else branch of the live f16 path), and
+    `g_gdn_norm_gate; scf.if %mm {A} else {g_quant_q8(o)}`, which becomes `scf.if %mm {g_gdn_norm_gate; A} else {g_gdn_norm_gate_q8}`."""
+    import re as _re
+    ng = (r"(?P<ind>[ ]*)kernel\.launch @g_gdn_norm_gate\[%t\]\((?P<args>%t, %info, %graw, %\w+, %gz, %o)\) : \[index\]\((?P<ty>index, buffer, buffer, view<\d+xf32>, buffer, buffer)\)\n")
+    qo = r"[ ]*kernel\.launch @g_quant_q8\[%t, %nVD\]\(%t, %nVD, %o, (?P<oq>%\w+)\) : [^\n]*\n"
+    pat_if = _re.compile(ng + r"(?P<i2>[ ]*)scf\.if %mm \{\n(?P<a>(?:[^\n]*\n)*?)(?P=i2)\} else \{\n" + qo + r"(?P=i2)\}\n")
+    def rep_if(m):
+        i2 = m.group("i2")
+        return (f"{i2}scf.if %mm {{\n{i2}  kernel.launch @g_gdn_norm_gate[%t]({m.group('args')}) : [index]({m.group('ty')})\n{m.group('a')}"
+                f"{i2}}} else {{\n{i2}  kernel.launch @g_gdn_norm_gate_q8[%t]({m.group('args')}, {m.group('oq')}) : [index]({m.group('ty')}, buffer)\n{i2}}}\n")
+    program, n1 = pat_if.subn(rep_if, program)
+    pat_seq = _re.compile(ng + qo)
+    program, n2 = pat_seq.subn(lambda m: f"{m.group('ind')}kernel.launch @g_gdn_norm_gate_q8[%t]({m.group('args')}, {m.group('oq')}) : "
+                                         f"[index]({m.group('ty')}, buffer)\n", program)
+    assert n1 + n2, "decode.gdn.norm_q8: no g_gdn_norm_gate + g_quant_q8(o) pair"
+    return program
+
+
 # DeepStack (Qwen3-VL, cfg["vision"]["deepstack"] = n): an image row is n + 1 slices of H floats; g_embed takes slice 0,
 # and after trunk layer k < n, g_deepstack adds slice k + 1 to the residual of image inputs and renormalizes their h
 # (llama.cpp qwen3vl.cpp: deepstack_out = l_out + inp_embd[(k + 1) * n_embd ...]). Text inputs are untouched.
@@ -7975,6 +8001,8 @@ if __name__ == "__main__":
     if os.environ.get("GDN_NORM_RS", "1") == "1" and RECUR:
         program, _fused = fuse_gdn_norm_row_scale(program)
         COMMON += _fused
+    if gdn_norm_q8_enabled() and RECUR:   # choice decode.gdn.norm_q8: after quant_wiring (it places the g_quant_q8 of o)
+        program = fuse_gdn_norm_q8(program)
     assert not (RES_SCALE and os.environ.get("VERIFY_FUSE", "") in ("swq", "swqn", "full")), "residual_scale: the fused verify layers (gen_pstep) add the branch unscaled"
     if os.environ.get("VERIFY_FUSE", "") in ("swq", "swqn", "full") and spec_kernels and USED_MVQ:   # choice decode.verify.fuse (gen_pstep.py): fused layers for 2-4 token epochs
         import gen_pstep
@@ -8014,6 +8042,8 @@ if __name__ == "__main__":
         parts.append(with_heads(h, lambda: "".join(qk_rope_swa() if swa and SWA_ROPE else qk_rope() for hh, swa in sorted(NARROW_ROPE) if hh == h)
                                 + attention()[:-len(FALLBACK)] + (gate_heads() if HEAD_GATE else "")))
     if RECUR:
+        if "@g_gdn_norm_gate_q8[" in program:   # decode.gdn.norm_q8: gen_gdn.norm_gate_q8 emits the kernel
+            CFG["gdn"]["norm_gate_q8"] = True
         parts.append(gdn_kernels(CFG, EPS))
     if QSA:   # both qsa_attend_tiles twins where the program is dual-target (dual_target.py picks one per device)
         from gen_gemm_rdna4 import enabled as _r4_q
@@ -8260,6 +8290,10 @@ if __name__ == "__main__":
         text, _ndq, _dqk = gen_gdn_dq.rewrite(text)
         if _ndq:
             print("gdn decode front layers:", _ndq, "qz matvecs:", _dqk)
+    import q8_epi   # choice decode.act_q8.epilogue: the gate/up producers write their int8 activations (last-arriver epilogue)
+    if q8_epi.enabled():
+        text, _qe = q8_epi.rewrite(text)
+        print("act_q8 epilogue kernels:", _qe)
     from formats import lift_context_cap   # choice context.kernel_max: the position / context bounds above 262144 (default: unchanged)
     text = lift_context_cap(text)
     out =os.path.join(out_dir, "model.loom")

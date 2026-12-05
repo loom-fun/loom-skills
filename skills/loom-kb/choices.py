@@ -335,6 +335,17 @@ CHOICE("decode.gdn.rec_qk", "bool", False, "GDN_REC_QK", enc=("1", None), kernel
            "their q / k inverse norms from the conv output (decode.gdn.fuse's qk arithmetic: g_gdn_qk_norm's lane sums and reduction, "
            "bit-identical), and g_gdn_qk_norm runs only in GEMM epochs (64+ rows) for the chunked long spans. Drafting included; the "
            "plain chain layout only (no fused prefill pairs).")
+CHOICE("decode.gdn.norm_q8", "bool", False, "GDN_NORM_Q8", enc=("1", None), kernels=["g_gdn_norm_gate_q8", "g_quant_q8", "program"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-decprod",
+       doc="Matvec epochs (decode, verify): the gated-norm kernel writes ssm_out's int8 activations itself (gen_gdn.norm_gate_q8, "
+           "g_quant_q8's per-group ops on the same values, bit-identical) and the g_quant_q8 launch of o goes away (one launch per "
+           "gated delta-net layer and step).")
+CHOICE("decode.act_q8.epilogue", "bool", False, "ACT_Q8_EPI", enc=("1", None), kernels=["g_mv_*_swiglu*_qe", "g_moe_gu_*_qe", "g_qe_zero", "g_quant_q8", "program"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-decprod",
+       doc="Matvec epochs: the shared-expert and routed-expert gate/up int8 kernels write the down projection's int8 activations "
+           "themselves (q8_epi.py): the workgroup that finishes a 32-output group last (a device-scope counter per row and group, "
+           "zeroed once per command program by g_qe_zero) quantizes it with g_quant_q8's ops, bit-identical; the g_quant_q8 launches "
+           "of %f and %act go away (two per MoE layer and step).")
 CHOICE("decode.spec.gdn_fold_defer", "bool", False, "GDN_FOLD_DEFER", enc=("1", None),
        kernels=["g_gdn_recurrence_rec*", "g_gdn_fold*", "g_gdn_pend*", "g_gdn_flush"], rows=ROWS_DECODE, from_pr="mxfp4st-defold",
        doc="With decode.spec.gdn_fold: the fold of a drafted verification is deferred. The accepted steps' factors become the writer "

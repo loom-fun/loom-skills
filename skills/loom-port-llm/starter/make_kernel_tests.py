@@ -5047,6 +5047,40 @@ if True:   # coverage: a case for every kernel the package launches
   check.return
 }}
 """)
+    if "g_gdn_norm_gate_q8" in _todo:
+        # g_gdn_norm_gate_q8 (choice decode.gdn.norm_q8): g_gdn_norm_gate + g_quant_q8 of its output in one kernel. The old launch
+        # chain runs in the same case and both outputs must be bit-identical (f32 o, int8 codes + (d, code sum)); rows: random,
+        # x3e3, x1e-2 and an all-zero row (amax 0: codes 0), one padding row (info word 2 = 0). Negative control: the new codes
+        # against zeros must FAIL.
+        from gen_gdn import gdn_geometry as _gg
+        _G = _gg(cfg); _HV, _DV, _VD = _G["HV"], _G["DV"], _G["VD"]
+        _li = cfg["recurrent_layers"][0]
+        _nw = deq(f"blk.{_li}.ssm_norm.weight").astype(np.float32)
+        _t = 5
+        _raw = (_brng.standard_normal((_t, _VD)) * np.array([[1.0], [1.0], [3e3], [1e-2], [0.0]])).astype(np.float32)
+        _z = (2 * _brng.standard_normal((_t, _VD))).astype(np.float32)
+        _gi = np.zeros((_t, 4), np.int32); _gi[:, 2] = np.array([1, 0, 1, 1, 1], np.int32)
+        for _nm, _a in [("gnq_raw", _raw), ("gnq_z", _z), ("gnq_w", _nw), ("gnq_i", _gi)]:
+            save(_nm, _a)
+        _QT = f"tensor<{_t}x{2 * _VD}xi8>"
+        _body = f"""  %t = check.literal value({_t}) : index
+  %nVD = check.literal value({_VD}) : index
+  %info = check.file.read.npy path("gnq_i{KS}.npy") : tensor<{_t}x4xi32>
+  %raw = check.file.read.npy path("gnq_raw{KS}.npy") : tensor<{_t}x{_VD}xf32>
+  %w = check.file.read.npy path("gnq_w{KS}.npy") : tensor<{_DV}xf32>
+  %z = check.file.read.npy path("gnq_z{KS}.npy") : tensor<{_t}x{_VD}xf32>
+  %o0 = check.generate.fill value(0.0) : tensor<{_t}x{_VD}xf32>
+  %q0 = check.generate.fill value(0) : {_QT}
+  %o1 = check.generate.fill value(0.0) : tensor<{_t}x{_VD}xf32>
+  %q1 = check.generate.fill value(0) : {_QT}
+  %zq = check.generate.fill value(0) : {_QT}
+  kernel.launch @g_gdn_norm_gate[%t](%t, %info, %raw, %w, %z, %o0) : [index](index, tensor<{_t}x4xi32>, tensor<{_t}x{_VD}xf32>, tensor<{_DV}xf32>, tensor<{_t}x{_VD}xf32>, tensor<{_t}x{_VD}xf32>)
+  kernel.launch @g_quant_q8[%t, %nVD](%t, %nVD, %o0, %q0) : [index, index](index, index, tensor<{_t}x{_VD}xf32>, {_QT})
+  kernel.launch @g_gdn_norm_gate_q8[%t](%t, %info, %raw, %w, %z, %o1, %q1) : [index](index, tensor<{_t}x4xi32>, tensor<{_t}x{_VD}xf32>, tensor<{_DV}xf32>, tensor<{_t}x{_VD}xf32>, tensor<{_t}x{_VD}xf32>, {_QT})
+  check.expect.approximate actual(%o1) expected(%o0) atol(0.0) rtol(0.0) nan(different) : tensor<{_t}x{_VD}xf32>, tensor<{_t}x{_VD}xf32>
+"""
+        cases.append(f"check.case public @gdn_norm_gate_q8 {{\n{_body}  check.expect.equal actual(%q1) expected(%q0) : {_QT}\n  check.return\n}}\n")
+        cases.append(f"check.case public @gdn_norm_gate_q8_negcontrol {{\n{_body}  check.expect.equal actual(%q1) expected(%zq) : {_QT}\n  check.return\n}}\n")
     if "g_post_add_norm_rs_live_noh" in _todo or "g_post_add_norm_rs_live_noh_lv" in _todo:
         # g_post_add_norm_rs_live_noh (gen_llm POST_NORM_NOH): g_post_add_norm_rs_live without the f32 h store; every row live (the K_lv clone's reference)
         _ni = np.zeros((3, 4), np.int32); _ni[:, 2] = 1
@@ -5222,6 +5256,108 @@ if cfg.get("recurrent_layers") and not KS and 'export("g_split_qkv_gate")' in (_
         if _var == "t4_q8_r2":
             cases.append(f"check.case public @gdn_qz_store_negcontrol_{_fmt} {{\n{_head}  %zq = check.generate.fill value(0.0) : {QT}\n"
                          f"{_ex('%gq', '%zq', QT)}  check.return\n}}\n")
+# decode.act_q8.epilogue (q8_epi.py): every _qe gate/up kernel of the package against its source kernel + g_quant_q8 in the
+# same case: the f32 output and the int8 activations (codes + (d, code sum)) must be bit-identical. The counters start dirty and
+# g_qe_zero clears them; the _qe kernel then runs twice (the second launch checks that the last arrivers left them at 0).
+# Serving shapes: partial token tiles (3 of 4, 7 of 8, 13 of 16), the routed experts' dedup (repeated experts across tokens) and
+# 1-token rows. Negative control: the new codes against zeros must FAIL.
+_qe_lib = _pkg_llm_text() or ""
+_qe_names = re.findall(r'^kernel\.def export\("((g_mv_(\w+?)_k(\d+)_swiglu(?:_t(\d+))?_q8_r(\d+))_qe)"\)', _qe_lib, re.M)
+_qe_gu = re.findall(r'^kernel\.def export\("((g_moe_gu_(\w+?)_q8_k(\d+)_r(\d+))_qe)"\)', _qe_lib, re.M)
+if _qe_names or _qe_gu:
+    _rq8 = np.random.default_rng(31)
+    def _qe_x(t, K):   # int8 activations in g_quant_q8's layout: codes, then (d, code sum) per 32-value group
+        q = _rq8.integers(-127, 128, size=(t, K), dtype=np.int8)
+        m = np.stack([_rq8.uniform(0.001, 0.05, size=(t, K // 32)), q.reshape(t, K // 32, 32).astype(np.float32).sum(-1)], -1).astype(np.float32)
+        return np.concatenate([q.reshape(-1), m.reshape(-1).view(np.int8)])
+    def _qe_q8_0(n, K):   # Q8_0 rows: F16 scale + 32 int8 codes per block
+        blk = np.zeros((n, K // 32, 34), np.uint8)
+        blk[:, :, :2] = _rq8.uniform(0.002, 0.02, size=(n, K // 32)).astype(np.float16)[..., None].view(np.uint8)
+        blk[:, :, 2:] = _rq8.integers(-127, 128, size=(n, K // 32, 32), dtype=np.int8).view(np.uint8)
+        return blk.reshape(-1).view(np.int8)
+    _QE_T = {1: [1], 4: [3, 4], 8: [7], 16: [13, 16]}
+    def _qe_case(cname, launches_old, launch_new, launch_new2, decls, ftype, qtype, nslot):
+        body = (f"{decls}  %f0 = check.generate.fill value(0.0) : {ftype}\n  %q0 = check.generate.fill value(0) : {qtype}\n"
+                f"  %f1 = check.generate.fill value(0.0) : {ftype}\n  %q1 = check.generate.fill value(0) : {qtype}\n"
+                f"  %q2 = check.generate.fill value(0) : {qtype}\n  %zq = check.generate.fill value(0) : {qtype}\n"
+                f"  %ca = check.generate.fill value(5) : tensor<{nslot}xi32>\n  %cb = check.generate.fill value(3) : tensor<{nslot}xi32>\n"
+                f"  %ns = check.literal value({nslot}) : index\n"
+                f"  kernel.launch @g_qe_zero[%ns](%ns, %ca, %cb) : [index](index, tensor<{nslot}xi32>, tensor<{nslot}xi32>)\n"
+                f"{launches_old}{launch_new}{launch_new2}"
+                f"  check.expect.approximate actual(%f1) expected(%f0) atol(0.0) rtol(0.0) nan(different) : {ftype}, {ftype}\n")
+        cases.append(f"check.case public @{cname} {{\n{body}  check.expect.equal actual(%q1) expected(%q0) : {qtype}\n"
+                     f"  check.expect.equal actual(%q2) expected(%q0) : {qtype}\n  check.return\n}}\n")
+        return body
+    _neg = False
+    for _qk, _src, _fmt, _K, _TG, _R in _qe_names:
+        _K, _TG = int(_K), int(_TG or 1)
+        if _fmt == "q8_0":
+            _wg, _wu = _qe_q8_0(512, _K), _qe_q8_0(512, _K)
+        else:
+            _wn = next((f"blk.{li}.ffn_gate_shexp.weight" for li in range(cfg["layers"]) if f"blk.{li}.ffn_gate_shexp.weight" in T
+                        and T[f"blk.{li}.ffn_gate_shexp.weight"].tensor_type.name.lower() == _fmt
+                        and T[f"blk.{li}.ffn_up_shexp.weight"].tensor_type.name.lower() == _fmt), None)
+            if _wn is None:
+                continue
+            _wg, _wu = raw(_wn), raw(_wn.replace("ffn_gate_shexp", "ffn_up_shexp"))
+        _n = int(round(_wg.size * 32 / _K / {"q8_0": 34, "q4_k": 18, "q5_k": 22, "q6_k": 26.25}[_fmt]))
+        save(f"qe_wg_{_fmt}_{_K}", _wg); save(f"qe_wu_{_fmt}_{_K}", _wu)
+        WT = f"tensor<{_wg.size}xi8>"
+        for _t in _QE_T[_TG]:
+            _x = _qe_x(_t, _K); save(f"qe_x_{_qk}_{_t}", _x)
+            FT, QT, XT = f"tensor<{_t}x{_n}xf32>", f"tensor<{_t}x{2 * _n}xi8>", f"tensor<{_x.size}xi8>"
+            ns = _t * _n // 32
+            decls = (f"  %n = check.literal value({_n}) : index\n  %t = check.literal value({_t}) : index\n  %acc = check.literal value(0) : i32\n"
+                     f"  %x = check.file.read.npy path(\"qe_x_{_qk}_{_t}{KS}.npy\") : {XT}\n"
+                     f"  %wg = check.file.read.npy path(\"qe_wg_{_fmt}_{_K}{KS}.npy\") : {WT}\n  %wu = check.file.read.npy path(\"qe_wu_{_fmt}_{_K}{KS}.npy\") : {WT}\n")
+            sig = f"[index, index](index, index, i32, {XT}, {WT}, {WT}, {FT}"
+            old = (f"  kernel.launch @{_src}[%n, %t](%n, %t, %acc, %x, %wg, %wu, %f0) : {sig})\n"
+                   f"  kernel.launch @g_quant_q8[%t, %n](%t, %n, %f0, %q0) : [index, index](index, index, {FT}, {QT})\n")
+            new = lambda q: f"  kernel.launch @{_qk}[%n, %t](%n, %t, %acc, %x, %wg, %wu, %f1, {q}, %ca) : {sig}, {QT}, tensor<{ns}xi32>)\n"
+            body = _qe_case(f"qe_{_qk}_{_t}", old, new("%q1"), new("%q2"), decls, FT, QT, ns)
+            if not _neg:
+                _neg = True
+                cases.append(f"check.case public @qe_negcontrol_{_qk} {{\n{body}  check.expect.equal actual(%q1) expected(%zq) : {QT}\n  check.return\n}}\n")
+    _neg = False
+    for _qk, _src, _fmt, _K, _R in _qe_gu:
+        _K = int(_K)
+        _Md = cfg["moe"]; _KUq, _FEq, _NE = _Md["used"], _Md["ffn"], 16
+        if _fmt == "q8_0":
+            _wg, _wu = _qe_q8_0(_NE * _FEq, _K), _qe_q8_0(_NE * _FEq, _K)
+        else:
+            _li = next((li for li in range(cfg["layers"]) if f"blk.{li}.ffn_gate_exps.weight" in T
+                        and T[f"blk.{li}.ffn_gate_exps.weight"].tensor_type.name.lower() == _fmt
+                        and T[f"blk.{li}.ffn_up_exps.weight"].tensor_type.name.lower() == _fmt), None)
+            if _li is None:
+                continue
+            _per = raw(f"blk.{_li}.ffn_gate_exps.weight").size // _Md["experts"]
+            _wg = raw(f"blk.{_li}.ffn_gate_exps.weight")[:_NE * _per]; _wu = raw(f"blk.{_li}.ffn_up_exps.weight")[:_NE * _per]
+        save(f"qe_ewg_{_fmt}", _wg); save(f"qe_ewu_{_fmt}", _wu)
+        WT = f"tensor<{_wg.size}xi8>"
+        for _t, _kind in ((1, "one"), (4, "v"), (16, "c")):
+            ids = np.stack([_rq8.choice(_NE, _KUq, replace=False) for _ in range(_t)]).astype(np.int32)
+            if _kind == "v" and _t > 2:
+                ids[1] = ids[0][::-1]
+            if _kind == "c":
+                ids[::2] = ids[0][None, ::-1]
+            save(f"qe_ids_{_qk}_{_t}", ids)
+            _x = _qe_x(_t, _K); save(f"qe_ex_{_qk}_{_t}", _x)
+            _ta = _t * _KUq
+            FT, QT, XT, IT = f"tensor<{_ta}x{_FEq}xf32>", f"tensor<{_ta}x{2 * _FEq}xi8>", f"tensor<{_x.size}xi8>", f"tensor<{_t}x{_KUq}xi32>"
+            ns = _ta * _FEq // 32
+            decls = (f"  %n = check.literal value({_FEq}) : index\n  %ta = check.literal value({_ta}) : index\n"
+                     f"  %ids = check.file.read.npy path(\"qe_ids_{_qk}_{_t}{KS}.npy\") : {IT}\n"
+                     f"  %x = check.file.read.npy path(\"qe_ex_{_qk}_{_t}{KS}.npy\") : {XT}\n"
+                     f"  %wg = check.file.read.npy path(\"qe_ewg_{_fmt}{KS}.npy\") : {WT}\n  %wu = check.file.read.npy path(\"qe_ewu_{_fmt}{KS}.npy\") : {WT}\n")
+            sig = f"[index, index](index, index, {IT}, {XT}, {WT}, {WT}, {FT}"
+            old = (f"  kernel.launch @{_src}[%n, %ta](%n, %ta, %ids, %x, %wg, %wu, %f0) : {sig})\n"
+                   f"  kernel.launch @g_quant_q8[%ta, %n](%ta, %n, %f0, %q0) : [index, index](index, index, {FT}, {QT})\n")
+            new = lambda q: f"  kernel.launch @{_qk}[%n, %ta](%n, %ta, %ids, %x, %wg, %wu, %f1, {q}, %ca) : {sig}, {QT}, tensor<{ns}xi32>)\n"
+            body = _qe_case(f"qe_{_qk}_{_kind}{_t}", old, new("%q1"), new("%q2"), decls, FT, QT, ns)
+            if not _neg:
+                _neg = True
+                cases.append(f"check.case public @qe_negcontrol_{_qk} {{\n{body}  check.expect.equal actual(%q1) expected(%zq) : {QT}\n  check.return\n}}\n")
+    print("act_q8 epilogue cases:", [k for k, *_ in _qe_names] + [k for k, *_ in _qe_gu])
 # hrx-loom 0.1.0: float comparison is check.expect.approximate with the actual and expected types.
 text = re.sub(r"check\.expect\.close (actual\(.*\)) : (.*)$", r"check.expect.approximate \1 : \2, \2", "\n".join(cases), flags=re.M)
 open(os.path.join(out, f"cases{KS}.loom-test"), "w", newline="\n").write(text)
