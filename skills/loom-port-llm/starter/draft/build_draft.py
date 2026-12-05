@@ -78,7 +78,8 @@ def root_sources(cfg, draft):
         # gen_draft.warm_root_count: + the hyper-connection mixer's norm / down / up / inject (for attn_norm), QSA: the NextN indexer's k_proj, k_norm
         wsrc = ["model"] * (1 + 6 + (3 if cfg.get("hc") else 0) + (2 if cfg.get("qk_norm") else 0) + (2 if qsa_m else 0))
         if draft.get("head_policy") or draft.get("phead") == "main":   # PROPOSE_HEAD_ROWS: propose = [embedding, NextN block, the head's Q4_0 copy]; no head root
-            return ["model", "model", "phead"], wsrc
+            # PROPOSE_RESCORE (gen_phead_rescore.py): + the target's head, whose re-scored chunks the proposals read
+            return ["model", "model", "phead"] + (["model"] if int(os.environ.get("PROPOSE_RESCORE", "0") or 0) else []), wsrc
         return ["model"] + head + ["model"], wsrc
     if draft["kind"] == "ngram":   # prompt lookup reads no weights
         return [], []

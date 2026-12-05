@@ -3100,6 +3100,57 @@ if _PH:
   check.return
 }}
 """)
+# 3a-r. draft.propose.rescore (gen_phead_rescore.py): the Q4_0 copy screens (g_head_mv_t8_q8_p40), g_head_pick_p keeps each span's C
+# best chunks, g_head_mv_q8_pq6g re-scores them from the full Q6_K head (subset rows mapped back) and g_head_select_pg picks the token.
+# Spans whose hidden points at a known row (head rows, rows around the split, an added-token row): the token is the exact (numpy)
+# Q6_K argmax over the copy's rows. Negative control (_negcontrol): the same tokens + 1 must FAIL.
+import re as _re_rs
+_RSK = _re_rs.search(r'export\("g_head_pick_p"\).*?view<\[%spans\]x(\d+)xi32>', _pkg_llm_text() or "", _re_rs.S) if _PH else None
+if _RSK and not SAME:
+    _C = int(_RSK.group(1))
+    _CS = int(_re_rs.search(r'export\("g_head_mv_q8_pq6g"\).*?%chunks = index\.constant (\d+) : index', _pkg_llm_text(), _re_rs.S).group(1))
+    _rr = np.random.default_rng(31)
+    _tgt = [5, 1000, 20000, 40000, split_rows - 1, split_rows, split_rows + 100, rows_p - 2]   # copy rows
+    _Wt = Wh[sel[_tgt]].astype(np.float32)
+    _hr = (_Wt / np.linalg.norm(_Wt, axis=1, keepdims=True) * 40.0
+           + _rr.standard_normal((len(_tgt), H)).astype(np.float32) * 0.3).astype(np.float32)
+    _lx = q8_ref(_hr).astype(np.float64) @ Wh[sel].T            # the exact Q6_K logits of the copy's rows (f64)
+    _row = _lx.argmax(1)
+    _tok = np.where(_row < split_rows, _row, _row + shift)
+    _tok = np.where(np.isin(_tok, eos_ids), eosv, _tok).astype(np.int32)
+    _S2 = len(_tgt)
+    _hm = np.zeros(4 + 9 * _S2, np.int32); _hm[0] = _S2; _hm[1] = eosv
+    for j in range(_S2):
+        _hm[4 + 9 * j + 0] = 1; _hm[4 + 9 * j + 4] = j; _hm[4 + 9 * j + 6] = 1
+    save("rs_meta", _hm); save("rs_h", _hr); save("rs_tok", _tok); save("rs_bad", (_tok + 1).astype(np.int32))
+    _mt, _ht = f"tensor<{_hm.size}xi32>", f"tensor<{_S2}x{H}xf32>"
+    _body = f"""  %spans = check.literal value({_S2}) : index
+  %t = check.literal value({_S2}) : index
+  %b = check.literal value({nb}) : index
+  %o = check.literal value(0) : i64
+  %sp = check.literal value({split_rows * H // 32}) : i64
+  %sk = check.literal value({skip_blocks}) : i64
+  %meta = check.file.read.npy path("rs_meta.npy") : {_mt}
+  %h = check.file.read.npy path("rs_h.npy") : {_ht}
+  %w = check.file.read.npy path("hd_w.npy") : {hwt}
+  %w4 = check.generate.fill value(0) : {w4t}
+  kernel.launch @g_prep_q6_k_q4_0[%b](%b, %o, %sp, %sk, %w4, %w) : [index](index, i64, i64, i64, {w4t}, {hwt})
+  %hk = check.literal value({H}) : index
+  %hq = check.generate.fill value(0) : tensor<{_S2}x{2 * H}xi8>
+  kernel.launch @g_quant_q8[%t, %hk](%t, %hk, %h, %hq) : [index, index](index, index, {_ht}, tensor<{_S2}x{2 * H}xi8>)
+  %p = check.generate.fill value(0) : tensor<{_S2 * CHp * 2}xi32>
+  %l = check.generate.fill value(0.0) : tensor<{_S2 * CHP}xf32>
+  kernel.launch @g_head_mv_t8_q8_p40[%spans](%spans, %t, %meta, %hq, %w4, %p, %l) : [index](index, index, {_mt}, tensor<{_S2}x{2 * H}xi8>, {w4t}, tensor<{_S2 * CHp * 2}xi32>, tensor<{_S2 * CHP}xf32>)
+  %cand = check.generate.fill value(0) : tensor<{_S2 * _C}xi32>
+  kernel.launch @g_head_pick_p[%spans](%spans, %meta, %p, %cand) : [index](index, {_mt}, tensor<{_S2 * CHp * 2}xi32>, tensor<{_S2 * _C}xi32>)
+  %rp = check.generate.fill value(0) : tensor<{_S2 * _CS * 2}xi32>
+  kernel.launch @g_head_mv_q8_pq6g[%spans](%spans, %t, %meta, %hq, %w, %cand, %rp) : [index](index, index, {_mt}, tensor<{_S2}x{2 * H}xi8>, {hwt}, tensor<{_S2 * _C}xi32>, tensor<{_S2 * _CS * 2}xi32>)
+  %got = check.generate.fill value(0) : tensor<{_S2}xi32>
+  kernel.launch @g_head_select_pg[%spans](%spans, %meta, %rp, %l, %got) : [index](index, {_mt}, tensor<{_S2 * _CS * 2}xi32>, tensor<{_S2 * CHP}xf32>, tensor<{_S2}xi32>)
+"""
+    for _nm, _want in (("propose_rescore", "rs_tok"), ("propose_rescore_negcontrol", "rs_bad")):
+        cases.append(f"check.case public @{_nm} {{\n{_body}  %want = check.file.read.npy path(\"{_want}.npy\") : tensor<{_S2}xi32>\n"
+                     f"  check.expect.equal actual(%got) expected(%want) : tensor<{_S2}xi32>\n  check.return\n}}\n")
 # 3a-p. Heads read as several load-time prepared tensors (gen_llm HEAD_PIECES: decode.head.verify, draft.propose.head_pieces): each piece
 # is prepared from its own source rows of the BF16 head (g_prep_bf16r_<fmt> at the piece's offsets, the ranges its policy entry stages) and
 # its _pc<LC> kernels write the whole head's chunks: logits and partials bit-identical to the whole copy's kernel (1 and 4 spans).
