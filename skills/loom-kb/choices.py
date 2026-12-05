@@ -731,6 +731,11 @@ CHOICE("moe.route.prefill_overlap", "int", 0, "MOE_ROUTE_OVERLAP", from_pr="qwen
        doc="Schedule-only (1): in llm_advance, each MoE layer's prefill (%gemm) router + top-k launches run in command.concurrent with the "
            "shared expert (gate/up, down, shared gate), which reads the same rows and writes disjoint buffers; decode keeps its order. "
            "=2: the ws128 records and routed expert GEMMs join the router chain. Same kernels and numerics (gen_llm.moe_route_overlap).")
+CHOICE("moe.route.prefill_a32", "bool", False, "MOE_ROUTE_A32", from_pr="qwen4-strix-rtc2",
+       kernels=["g_moe_route_gemm_a32", "g_moe_route_gemm_live*", "g_moe_topk_live"], rows=ROWS_PREFILL,
+       doc="Prefill (%gemm) router GEMM as one WMMA kernel per 32 tokens x 256 experts (gen_moe.route_gemm_a32, 8 waves of 32 "
+           "experts, A double-buffered in LDS, single K chain), all-padding workgroups return. Bit-identical logits, ids and weights to "
+           "g_moe_route_gemm_live; no measured prefill win on gfx1151 (the router's marginal cost is ~0.8 % of pf2k).")
 CHOICE("moe.prefill.f16_chain", "bool", False, "MOE_F16_CHAIN", from_pr="qwen4-35b-gen",
        kernels=["g_moe_ggu_*", "g_moe_gdn_*", "g_moe_combine_sorted*", "g_row_scale_f16_tiles"], rows=ROWS_PREFILL,
        doc="Numerics-moving: the grouped expert GEMMs pass f16 rows: gate/up stores silu(g)*u as f16 (no g_row_scale_f16_tiles), down "
@@ -740,6 +745,11 @@ CHOICE("moe.prefill.ws128", "bool", False, "MOE_WS128", from_pr="qwen4-strix-moe
        doc="With moe.prefill.f16_chain: weight-stationary routed-expert prefill (gen_moe_ws128): 128-route expert records, gate+up+SwiGLU with "
            "Q4_K superblocks streamed into registers (activations-only LDS), down 128x128 tiles with Q4_K / Q6_K register loaders, "
            "instead of g_moe_bucket + the 64x64 grouped GEMMs. Bit-identical to the f16 chain (same f16 decode, same f32 WMMA chain).")
+CHOICE("moe.prefill.hc_combine", "bool", False, "MOE_HC_CMB", from_pr="qwen4-strix-rtc2",
+       kernels=["g_hc_pp_post_cmb_*", "g_moe_combine_sorted16*", "g_hc_pp_post_inv_live_x16*"], rows=ROWS_PREFILL,
+       doc="With moe.prefill.f16_chain and hyper-connections: the prefill (%gemm) routed-expert combine is folded into the HC post kernel "
+           "(gen_llm.moe_hc_combine, gen_hc cmb=True), which gathers the token's sorted expert rows itself instead of reading a combined "
+           "%y. Same arithmetic order as g_moe_combine_sorted16 (bit-identical).")
 CHOICE("moe.prefill.ws128.fence", "bool", True, "MOE_WS_FENCE", kernels=["g_moe_wsdn_*"], rows=ROWS_PREFILL,
        from_pr="qwen4-strix-moepf",
        doc="moe.prefill.ws128 down tiles: an scf.schedule.fence between the register loads of the next K step and the current MMAs, "

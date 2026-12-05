@@ -2072,6 +2072,59 @@ def qsa_epoch(iplane0):
             "[index](index, buffer, buffer, buffer, buffer)\n  }\n")
 
 
+def moe_hc_combine(text, cmd="@llm_advance"):
+    """choice moe.prefill.hc_combine (MOE_HC_CMB=1): in `cmd`, a layer whose prefill (%gemm) MoE output feeds the next layer's
+    live HC post kernel (g_hc_pp_post_inv_live_x16 / g_hc_pp_post_h16_live_x16) drops g_moe_combine_sorted16 and launches the
+    _cmb post kernel (gen_hc.hc_pp cmb), which combines the f16 expert rows itself with the same arithmetic: the y row is
+    written once by the shared expert and never re-read as a combined row. Returns (text, layers)."""
+    a = text.index("command.def public " + cmd + "(")
+    b = text.find("\ncommand.def ", a + 1)
+    b = len(text) if b < 0 else b
+    L = text[a:b].split("\n")
+    cmb = re.compile(r"^ *kernel\.launch @g_moe_combine_sorted16\[%t\]\(%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y\) : ")
+    post = re.compile(r"^( *)kernel\.launch @g_hc_pp_post_(inv|h16)_live_x16\[%t\]\(%t, %y, (.*)\) : \[index\]\((.*)\)$")
+    extra_a, extra_t = ", %max_rows, %ys_sorted, %pos, %wts, %sg", ", index, buffer, buffer, buffer, buffer"
+    n, i = 0, 0
+    while i < len(L):
+        if not cmb.match(L[i]):
+            i += 1
+            continue
+        ci = len(L[i]) - len(L[i].lstrip())
+        g = next(q for q in range(i - 1, -1, -1) if len(L[q]) - len(L[q].lstrip()) < ci)   # the enclosing block opener
+        if L[g].strip() != "scf.if %gemm {":
+            i += 1
+            continue
+        d, j = 0, g   # the end of this scf.if %gemm { ... } else { ... }
+        while True:
+            d += L[j].count("{") - L[j].count("}")
+            if d == 0 and L[j].strip() == "}":
+                break
+            j += 1
+        k = next(q for q in range(j + 1, len(L)) if re.search(r"%y\b", L[q]))
+        m = post.match(L[k])
+        if not (m and m.group(2) == "inv" and L[k + 1].strip() == "} else {" and post.match(L[k + 2])):
+            i += 1
+            continue
+        m2 = post.match(L[k + 2])
+        assert m2.group(2) == "h16"
+        L[k] = f"{m.group(1)}kernel.launch @g_hc_pp_post_cmb_inv_live_x16[%t](%t, %y, {m.group(3)}{extra_a}) : [index]({m.group(4)}{extra_t})"
+        ind = m2.group(1)
+        L[k + 2] = (f"{ind}scf.if %gemm {{\n{ind}  kernel.launch @g_hc_pp_post_cmb_h16_live_x16[%t](%t, %y, {m2.group(3)}{extra_a}) : "
+                    f"[index]({m2.group(4)}{extra_t})\n{ind}}} else {{\n{ind}  {L[k + 2].strip()}\n{ind}}}")
+        del L[i]
+        n += 1
+    return text[:a] + "\n".join(L) + text[b:], n
+
+
+def moe_route_a32():
+    """choice moe.route.prefill_a32 (MOE_ROUTE_A32, opt-in, with moe.route.prefill_gemm, gfx11 program sets only): the prefill router
+    GEMM as g_moe_route_gemm_a32 (gen_moe.route_gemm_a32: 32 tokens x 256 experts per workgroup) instead of g_moe_route_gemm_live;
+    bit-identical logits, the same g_moe_topk_live."""
+    import gen_gemm_rdna4 as _r4
+    on = os.environ.get("MOE_ROUTE_A32", "0").lower() not in ("", "0", "false", "no", "off")
+    return on and moe_route_gemm() and not _r4.enabled() and MOE["experts"] % 256 == 0 and H % 64 == 0 and not moe_route_fused()
+
+
 def moe_route_fused():
     """choice moe.route.prefill_fused (MOE_ROUTE_FUSED, opt-in, with moe.route.prefill_gemm, gfx11 program sets only): the router GEMM
     and the per-token top-k as one launch, g_moe_route_topk_live (gen_moe.route_topk_live): 32 tokens x all experts per workgroup,
@@ -2090,7 +2143,7 @@ def moe_route_overlap(text, cmd="@llm_advance", routed=False):
     b = text.find("\ncommand.def ", a + 1)
     b = len(text) if b < 0 else b
     body = text[a:b].split("\n")
-    route = re.compile(r"^ *kernel\.launch @g_moe_(route_topk_live|route_gemm_live\w*|topk_live" + (r"|ws_records|wsgu_\w+|wsdn_\w+" if routed else "") + r")\[")
+    route = re.compile(r"^ *kernel\.launch @g_moe_(route_topk_live|route_gemm_live\w*|route_gemm_a32|topk_live" + (r"|ws_records|wsgu_\w+|wsdn_\w+" if routed else "") + r")\[")
     out, i, n = [], 0, 0
     while i < len(body):
         m = re.match(r"^( *)%w_gsh_(\d+) = command\.parameter ", body[i])
@@ -6626,6 +6679,8 @@ def moe_routed(i, b, x="%h", rx="%h", out="%y"):
             grp = "".join(ln + "\n" for ln in grp.splitlines() if "dual-group" not in ln)
         route_pf = (grp
                     + "    kernel.launch @g_moe_topk_live[%t](%t, %rt_lg, %s_h, %ids, %wts, %info) : [index](index, buffer, buffer, buffer, buffer, buffer)\n")
+        if moe_route_a32():
+            route_pf = route_pf.replace("kernel.launch @g_moe_route_gemm_live[", "kernel.launch @g_moe_route_gemm_a32[")
         if moe_route_fused():
             route_pf = (f"    kernel.launch @g_moe_route_topk_live[%t](%t, %h16, %router_{i}, %s_h, %ids, %wts, %info) : "
                         f"[index](index, buffer, view<{E * H}x{rty}>, buffer, buffer, buffer, buffer)\n")
@@ -6733,6 +6788,8 @@ def moe_kernels(row_scale, gemm_fn):
             parts.append(GM.moe_route_gemm_kernels(H, MOE["experts"], MOE["used"], rty, info_fix=True))
         elif moe_route_fused():   # gfx11-only program set, choice moe.route.prefill_fused: the one-launch router + top-k
             parts.append(GM.route_topk_live(H, MOE["experts"], MOE["used"], rty))
+        elif moe_route_a32():   # gfx11-only program set, choice moe.route.prefill_a32: the 32 x 256 router GEMM + the same top-k
+            parts.append(GM.route_gemm_a32(H, MOE["experts"]) + "\n" + GM.topk_live(MOE["experts"], MOE["used"], True))
         else:   # gfx11-only program set: the gfx11 router GEMM without its target attribute, no twin
             parts.append(GM.route_gemm_live(H, MOE["experts"], rty, "rdna3", True).replace(" target(@rdna3)", "", 1) + "\n"
                          + GM.topk_live(MOE["experts"], MOE["used"], True))
@@ -8018,6 +8075,10 @@ if __name__ == "__main__":
     if QSA:   # both qsa_attend_tiles twins where the program is dual-target (dual_target.py picks one per device)
         from gen_gemm_rdna4 import enabled as _r4_q
         parts.append(gen_qsa.kernels(QGEO, archs=("rdna3", "rdna4") if _r4_q() else ("rdna3",)))
+    if HCW and MOE and os.environ.get("MOE_HC_CMB", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice moe.prefill.hc_combine
+        program, _ncmb = moe_hc_combine(program)
+        HCW.geo["moe_used"] = MOE["used"]
+        print("moe combine folded into the HC post:", _ncmb)
     if HCW:   # hyper-connection mixers, the fused prefill GEMMs, the n-gram embedding (hc_llm.py, gen_hc*.py, gen_ple.py)
         from gen_gemm_rdna4 import enabled as _r4_on
         parts.append(HCW.kernels(program, _r4_on()))
