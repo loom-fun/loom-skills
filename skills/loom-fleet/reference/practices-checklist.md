@@ -69,7 +69,7 @@ the repo root; `campaign.md`, `targeted-fix.md` and `architecture.md` are in `sk
 | 35 | Look up an external project or claim yourself before asking | owner rule | `skills/loom-kb/method/decisions.md` section 8 |
 | 36 | Short replies, answer first | owner rule | `campaign.md` "Communication" |
 | 37 | Every methodology improvement lives in the repo, verified by a fresh-clone trial | owner rule | `campaign.md` "Working style"; this file |
-| 37a | Read skills from fresh `origin/main`; every brief says so | owner rule | `skills/loom-fleet/SKILL.md`; `campaign.md` "Working style" |
+| 37a | Read skills from fresh `origin/main`; every brief says so | owner rule | `skills/loom-kb/method/decisions.md` section 1; `skills/loom-fleet/SKILL.md` |
 | 37b | Self-filed follow-ups are out of scope; a simplification keeps every capability | owner rule | `skills/loom-kb/method/decisions.md` section 8 |
 
 ## Branches, PRs, review
@@ -87,7 +87,7 @@ the repo root; `campaign.md`, `targeted-fix.md` and `architecture.md` are in `sk
 
 | # | Rule | Source | Where |
 |---|---|---|---|
-| 43 | All GPU work on DevLab, never the local GPU, including perf numbers; local GPU never idle on DevLab | brief; owner rules | `skills/loom-kb/method/decisions.md` section 7; `campaign.md` "DevLab" |
+| 43 | All GPU work on the runner pool, including perf numbers; a workstation GPU only when the user assigns it, then never idle waiting on DevLab | brief; owner rules | `skills/loom-kb/method/decisions.md` section 7; `campaign.md` "DevLab" |
 | 44 | Runner labels (Strix always with `Linux`; runner counts: see `campaign.md` "DevLab") | brief | `campaign.md` "DevLab"; `skills/loom-kb/device/*/*/device.json` |
 | 45 | Compare only within one job on one runner; ABBA | brief; owner rule | `campaign.md` "DevLab"; `targeted-fix.md` section 4 |
 | 46 | Poll with one background loop >= 120 s; never `gh run watch`; do not re-trigger queued runs | brief | `campaign.md` "DevLab" |

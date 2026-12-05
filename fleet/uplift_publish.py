@@ -652,7 +652,7 @@ def publish(api, out, record, report, tag=True):
     if head(api, repo)[0] != commit:
         raise RuntimeError(f"{repo} moved after publishing {commit}")
     if passed:
-        issue = close_issue(record)
+        issue = close_issue(record) if tag else None   # a same-SDK republish closes no SDK-uplift issue
         if issue is not None:
             report["issue"] = issue
     else:

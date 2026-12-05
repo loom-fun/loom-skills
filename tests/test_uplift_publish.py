@@ -124,8 +124,12 @@ class PublishTests(unittest.TestCase):
         result = {}
         publish.publish(self.api, self.temp, record, result, tag=False)
         self.api.create_tag.assert_not_called()
+        self.close.assert_not_called()
         self.assertIn(BASELINE, self.command.call_args.args)
+        self.assertIn("Optimized card on Loom SDK v0.3.0", self.command.call_args.args)
         self.assertNotIn("tag", result)
+        with self.assertRaisesRegex(ValueError, "passing qualification on the baseline's own SDK"):
+            publish.qualification_record(qualification(), same_sdk=True)
 
     def test_moved_production_does_not_tag_or_upload(self):
         self.head.return_value = UPLOADED, {}

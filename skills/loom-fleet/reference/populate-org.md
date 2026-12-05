@@ -90,8 +90,9 @@ Repeat until `org_status.py` says `done` for every target.
 
 **Every performance number on a card comes from DevLab and sits next to the roofline.** DevLab Dispatch runs the
 gates (publish.md step 3), scripted ports (step 1) and the card's `devlab-perf` job (Loom with the active wait and llama.cpp on the
-same runner and programs; "Performance: DevLab is the source", below). The local GPU is for development only (the
-port/optimize inner loop, kernel A/B, quick checks), never for card numbers. The two are decoupled on purpose: the
+same runner and programs; "Performance: DevLab is the source", below). A local GPU, when the user has assigned one to the
+campaign (decision rules, section 7; otherwise everything runs on DevLab), is for development only (the port/optimize inner loop,
+kernel A/B, quick checks), never for card numbers. The two are decoupled on purpose: the
 local GPU never sits idle waiting for DevLab. When a model is handed to DevLab (publish.md step 3), the local GPU moves on to
 the next item in the queue (a port, a fix, an optimization). DevLab results come back as gate and performance
 evidence on the card and as an action in `org_status.py`; they are picked up on a later pass of the loop, not awaited.
@@ -121,7 +122,7 @@ One worker per model runs `loom-port-llm` then `loom-optimize`, starting from th
   port_e2e.sh writes it), also when the job's result is `failed gates` (publish.md step 2). The gates count, and the job's
   performance session is the card's performance (DevLab is the source): no follow-up session is needed.
 
-- **Local GPU: one owner, one job at a time.** The local GPU is shared and small: concurrent model servers crashed
+- **Local GPU (only when assigned, decision rules section 7): one owner, one job at a time.** The local GPU is shared and small: concurrent model servers crashed
   it. Exactly one worker (the local-queue owner) runs local GPU sessions, from a
   queue file (`<repo>:<memory_bytes>` per line, a done file for results), one model loaded at a time; every other
   worker, and every kernel test, A/B and gate, runs on DevLab; a kernel question is answered by a kernel-test job, not a full-model job. CPU phases (inspection, program generation, tokenizer

@@ -6,7 +6,7 @@ hrx-loom-library package, `SOURCE.json`), checkpoint-derived `config.loom` (PLE 
 figures and the `loom-setup/sdk.json` pin. Port: `port.sh unsloth/Qwen3.8-Flash-Next-GGUF:UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf W`
 (split GGUFs are never auto-picked; the Q8_0 MTP head and `mmproj-BF16.gguf` are fetched from the repo root). The card pins the repo at
 revision `d96201194f10` (Unsloth's "UD 3.1" requant: same tensor formats and dims as the older `766911a6`, different quantized data and
-shard split, shard 4 = the PLE table); it is also the file the Gufo baseline pins, so that column is the same file.
+shard split, shard 4 = the PLE table); the card's Gufo engine column pins the same file, so that comparison is same-file.
 
 Math (llama.cpp `src/models/qwen4exp.cpp`; traps a reimplementation gets wrong):
 - 48 layers: layer l is full attention when (l+1) % 4 == 0 (12 layers, QSA), else gated delta-net (36). GDN value head h

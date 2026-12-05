@@ -8,15 +8,15 @@ Serving: `--pool_backing=fixed` (`card.serve_args`, no `--memory_bytes`), as on 
 and a 3-request ramp; fixed backing commits the preset's `context_capacity` KV and the weights eagerly. `--memory_bytes` stays the elastic option (several models share one budget).
 Stock hosts: `--parameter_mode=preload` (`card.preload_max_weight_bytes` = 40 GB of weights, decimal) avoids ROCm/hrx-system#3332 (the default parameter mode fails under the stock 8 MiB memlock on Linux 7.0); the preloaded host copy shares the 128 GB with GPU memory (35B-A3B passed, the 122B OOMs), so a package above the limit keeps the default mode and its Quick start says to start loom-serve with `systemd-run --user ... -p SystemCallFilter=~io_uring_setup` (or raise `ulimit -l`). `card_lib.card_serve_args` / `package_serve_args` decide, the card and `devlab_perf.sh serve_alone` use the same function.
 
-Windows (DevLab Windows runners: 128 GB, 512 MB BIOS VGM carve-out that cannot be changed; hrx-loom 0.2.0-0.3.0):
+Windows (DevLab Windows runners: 128 GB, 512 MB BIOS VGM carve-out that cannot be changed; re-measure when hrx-loom's Windows backend changes):
 - GPU-visible allocations fail (libamdf 0x9) at about 84-90 GiB committed, at every context: a package with ~80 GiB of weights
-  (Qwen3.8-Flash-Next) loads its weights and then cannot allocate KV, and elastic backing fails earlier. Online reports run it with a
-  96 GB carve-out; on these runners it does not fit, so do not re-sweep presets for it.
+  (Qwen3.8-Flash-Next) loads its weights and then cannot allocate KV, and elastic backing fails earlier. It needs a machine with a
+  larger carve-out; do not re-sweep presets for it on these runners.
 - Decode runs 0.61-0.91x Linux. Shares of Windows decode time: the completion spin is a no-op (WDDM exposes only KERNEL queues; a fix
   polls the progress fence) 4-20 %; UCLK drops while CPU and GPU idle (4 busy threads restore it) 0-9 %; ~30 us more per submit+wait
   through the KMD 4-7 %; memory-bound kernels slower even at max GFX/UCLK/SOCCLK (FCLK suspected, unreadable without a ring-0 tool) up
   to 10 %. Clocks are readable through ADL PMLog (`atiadlxx.dll` via ctypes). These fixes belong to hrx-system: describe them there.
-- Some runners carry orphaned worker processes burning 10-15 cores: record background CPU and discard a Windows run above 5 %;
-  compare Windows numbers only within one job.
+- Record background CPU during a Windows run and discard the run above 5 % (stray processes on a runner skew it); compare Windows
+  numbers only within one job.
 
 Data: `device.json` (card entry, roofline preset, runner, DevLab device block).
