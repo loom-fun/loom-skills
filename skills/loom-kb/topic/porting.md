@@ -33,6 +33,15 @@ The program ABI, lifecycle, decode-versus-prefill shapes and how to extend the s
 - `prepare_input` encodes with special-token matching, so special tokens in the
   rendered prompt become single ids, matching HF `apply_chat_template` + encode.
 
+## No trustworthy GGUF
+
+When the lab and the reputable quantizers (decision rules, section 1) publish no plain Q4_K_M, build one: convert the lab's own
+safetensors with a pinned llama.cpp (`convert_hf_to_gguf.py --outtype bf16`, plus `--mmproj` for a vision projector), then
+`llama-quantize ... Q4_K_M`. Validate the BF16 GGUF on llama.cpp's CPU backend against the lab's transformers implementation in
+float32: greedy tokens and top-5 logprobs on the chat prompts, and the image prompt token counts for vision (llama-server picks a
+random media marker unless `LLAMA_MEDIA_MARKER` is set; mtmd may append its own `img_end`). Host it in the org as `<model>-GGUF` with
+its provenance (source revision, llama.cpp build, commands) and the validation results in the README, then port from that repo.
+
 ## Bring-up debugging order
 
 1. **The server fails to register.** `serve.sh` prints diagnostics. See

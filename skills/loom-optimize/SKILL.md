@@ -60,9 +60,9 @@ are in the other KB nodes at the most specific level; write what you learn back 
    fused by default, split only where a measured necessity says so (decisions.md Principles).
 5. **Kernel level first.** CPU: build every variant's programs and run `loom-opt` over them; read the ISA of a schedule or load
    change. Correctness: `ab_kernel.py` with serving-shaped cases ("Step 4"). Timing: the kernel alone, interleaved with the old one
-   (`devlab-kbench`, or one local GPU).
-6. **Perf-only rounds.** End-to-end A/B of base vs variant(s), interleaved ABBA: locally `ab_perf.py` on one loom-serve ("Fast
-   iteration"), on DevLab the `iterate` preset. Profile the winner (step 2) before the next design.
+   (`devlab-kbench`, or a local GPU the user assigned: decision rules, section 7).
+6. **Perf-only rounds.** End-to-end A/B of base vs variant(s), interleaved ABBA: on DevLab the `iterate` preset, or `ab_perf.py` on one
+   loom-serve on a local GPU the user assigned ("Fast iteration"). Profile the winner (step 2) before the next design.
 7. **Gates** on every build you intend to keep, numerics-moving variants as soon as they win (decision rules, section 5): `LEVEL=dev
    gates.sh` locally for a build that stays a loop check, the `final` preset on DevLab for a build headed to a card (its gate
    evidence comes from DevLab); never both on one GPU type (section 7). Against the cached references ("Step 5"). A failure is

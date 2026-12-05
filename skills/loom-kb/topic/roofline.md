@@ -24,6 +24,15 @@ cards, DFlash depth 3, local Strix Halo:
 
 Small models sit lower: the drafter and the verify pass's fixed costs are a larger share of a short pass.
 
+## A ceiling no engine approaches
+
+Before explaining a gap away, price the costs every engine must pay that a first-order ceiling (bytes at measured bandwidth, matrix
+FLOPs at peak WMMA) leaves out: weight-format decode on VALU, softmax/exp, 16-row WMMA granularity of MoE expert buckets, weights
+touched per pass. On Strix Halo (85 W) those moved the decode and prefill ceilings by only 1-3 %; the one material change was
+small-chunk MoE prefill (-21 % at 1k, memory-bound because every chunk reads every expert). So a first-order ceiling there is a fair
+bar and the gap is in the kernels. Keep software costs (launch gaps, stalls, sub-peak kernels) out of a ceiling, calibrate rates with
+microbenchmarks rather than your own kernels, and do not ship a second ceiling model for a few percent.
+
 ## Where the remaining gap usually is
 
 - **Prefill GEMM efficiency.** Q4_K GEMMs run ~28 TFLOP/s in the model (~30 on real data in isolation), ~70 %

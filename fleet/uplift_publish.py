@@ -36,7 +36,8 @@ def is_commit(value):
     return matches(r"[0-9a-f]{40}", value)
 
 
-def qualification_record(qualification):
+def qualification_record(qualification, same_sdk=False):
+    """same_sdk: an optimized rebuild on the baseline's own SDK (a passing qualification only; no SDK move, so no card tag)."""
     if not isinstance(qualification, dict) or type(qualification.get("schema")) is not int or qualification["schema"] != 1:
         raise ValueError("expected qualification schema 1")
     repo = qualification.get("baseline_repo")
@@ -52,9 +53,12 @@ def qualification_record(qualification):
     if not matches(version, candidate):
         raise ValueError("candidate_sdk: expected a released SDK version X.Y.Z")
     base_release = re.match(version, baseline)[0]
-    if tuple(map(int, candidate.split("."))) < tuple(map(int, base_release.split("."))) or candidate == baseline:
-        raise ValueError("candidate SDK must be newer than the baseline SDK")
     verdict = qualification.get("verdict")
+    if same_sdk:
+        if candidate != baseline or verdict != "pass":
+            raise ValueError("--same-sdk needs a passing qualification on the baseline's own SDK")
+    elif tuple(map(int, candidate.split("."))) < tuple(map(int, base_release.split("."))) or candidate == baseline:
+        raise ValueError("candidate SDK must be newer than the baseline SDK (an optimized rebuild on the same SDK: --same-sdk)")
     if verdict not in ("pass", "fail"):
         raise ValueError("qualification needs a conclusive pass or fail")
     for name in ("gates", "metrics"):
@@ -596,7 +600,7 @@ def commit_bundle(api, repo, out, parent, message, obsolete):
     return api.create_commit(repo_id=repo, operations=operations, parent_commit=parent, commit_message=message)
 
 
-def publish(api, out, record, report):
+def publish(api, out, record, report, tag=True):
     repo = record["target_repo"]
     prod = record["baseline_repo"]
     passed = record["verdict"] == "pass"
@@ -609,7 +613,7 @@ def publish(api, out, record, report):
         commit = current
         report["upload"] = {"repo": repo, "commit": commit, "url": f"{endpoint}/{repo}/commit/{commit}",
                             "reconciled": True}
-        if passed:
+        if passed and tag:
             report["tag"] = ensure_tag(api, record, create=False)
     else:
         if parent is None:
@@ -622,11 +626,12 @@ def publish(api, out, record, report):
             if any(not generated_path(name) for name in extra):
                 raise ValueError(f"{repo}: remote assets absent from the qualified card: {sorted(extra)}")
             obsolete = sorted(extra)
-        if passed:
+        if passed and tag:
             report["tag"] = ensure_tag(api, record, create=True)
-        else:
+        elif not passed:
             check_baseline(api, record, head(api, prod)[0])
-        message = f"Qualify Loom SDK v{record['candidate_sdk']} ({record['verdict']})"
+        message = (f"Optimized card on Loom SDK v{record['candidate_sdk']}" if not tag
+                   else f"Qualify Loom SDK v{record['candidate_sdk']} ({record['verdict']})")
         if record["candidate_available"] and not obsolete:
             org, slug = repo.split("/")
             stdout = run_card("publish_package.py", "upload", out, "--org", org, "--repo", slug,
@@ -647,7 +652,7 @@ def publish(api, out, record, report):
     if head(api, repo)[0] != commit:
         raise RuntimeError(f"{repo} moved after publishing {commit}")
     if passed:
-        issue = close_issue(record)
+        issue = close_issue(record) if tag else None   # a same-SDK republish closes no SDK-uplift issue
         if issue is not None:
             report["issue"] = issue
     else:
@@ -661,11 +666,13 @@ def main(argv=None):
     parser.add_argument("package", type=Path)
     parser.add_argument("--report", type=Path, required=True, help="write a local publication receipt")
     parser.add_argument("--execute", action="store_true", help="publish the verified bundle and file a staged issue")
+    parser.add_argument("--same-sdk", action="store_true",
+                        help="publish a passing optimized rebuild on the baseline's own SDK (no prior-SDK card tag)")
     args = parser.parse_args(argv)
     report = {"schema": 1, "status": "failed"}
     try:
         qualification = card_lib.load_json(args.qualification)
-        record = qualification_record(qualification)
+        record = qualification_record(qualification, args.same_sdk)
         report.update({key: record[key] for key in ("baseline_repo", "baseline_revision", "baseline_sdk",
                                                     "candidate_sdk", "target_repo", "verdict", "qualification_sha256",
                                                     "candidate_available")})
@@ -693,7 +700,7 @@ def main(argv=None):
                 out = Path(directory) / "staged-card"
                 compose(api, args.package, out, record)
             if args.execute:
-                publish(api, out, record, report)
+                publish(api, out, record, report, tag=not args.same_sdk)
                 report["status"] = "published" if record["verdict"] == "pass" else "staged"
             else:
                 report["status"] = "dry-run"
