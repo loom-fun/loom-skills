@@ -367,10 +367,11 @@ def efficiency(m, metric, ceiling, table=None, tokens_per_pass=None, compute=Non
     if metric.startswith("prefill"):
         if compute is None:   # no power mode given: the ceiling is the spec peak the table was calibrated against
             return min(1.0, table["prefill"])
-        # the demonstrated tok/s is the fraction of the spec-peak compute ceiling, never above this row's ceiling (which
-        # the per-chunk weight stream can bound below the compute one)
-        P = int(metric.split("_")[1]) if metric.split("_")[-1].isdigit() else 2000
-        return min(1.0, table["prefill"] * compute["spec_flops"] / prefill_flops(m, P) / ceiling)
+        eff = table["prefill"] * compute["spec_flops"] / compute["flops"]
+        if "params" in m and metric.split("_")[-1].isdigit():   # a row the per-chunk weight stream bounds below its compute
+            spec_tps = compute["spec_flops"] / prefill_flops(m, int(metric.split("_")[-1]))   # ceiling: the same tok/s target
+            eff = min(eff, table["prefill"] * spec_tps / ceiling)
+        return min(1.0, eff)
     if metric.startswith("c4"):
         return table["c4_moe" if moe else "c4"]
     floor_ms = m["geo"]["L"] * LAYER_US / 1000
