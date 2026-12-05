@@ -15,6 +15,7 @@ sys.path.insert(0, str(CARD))
 sys.path.insert(0, str(CARD.parents[2] / "loom-setup/scripts"))
 sys.path.insert(0, str(CARD.parents[2] / "loom-port-llm/starter"))
 import card_lib  # noqa: E402
+import policy_names  # noqa: E402
 from sdk_package import PROGRAM_FILES  # noqa: E402
 import sdk_pin  # noqa: E402
 from promote_staging import git_blob, remote_files, sha256  # noqa: E402
@@ -365,6 +366,9 @@ def compose(api, source, out, record):
     for name in ("model.json", "model.json.lock", "llm_config.json", "tokenizer.json"):
         if not (out / name).is_file():
             raise ValueError(f"qualified package is missing {name}")
+    unresolved = policy_names.unresolved(str(out))
+    if unresolved:   # the loader resolves a program's policy name against its set's data: such a component fails to load
+        raise ValueError(f"qualified package: programs name policy files outside their set's data: {unresolved}")
     if card_lib.programs_sha256(out) != record["candidate_programs_sha256"]:
         raise ValueError("qualified program digest does not match the candidate")
     if package_sha256(out) != record["candidate_package_sha256"]:
