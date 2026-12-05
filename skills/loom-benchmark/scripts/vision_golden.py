@@ -63,7 +63,9 @@ def builtin_images():
     im = Image.new("RGB", (300, 1200), (230, 240, 255)); d = ImageDraw.Draw(im)
     for i, c in enumerate(["red", "orange", "yellow", "green", "blue", "purple"]):
         d.ellipse((90, 40 + i * 190, 210, 160 + i * 190), fill=c)
-    out["tall"] = (im, "List the colors of the circles from top to bottom.")
+    # A constrained question (same reason as "wide" below): an unconstrained opening phrase ("Based on..." vs "Here are...")
+    # coin-flips 1.5-2.3 nats across llama.cpp's own GPU/CPU-encoder views. Fixing the answer format tests the tall grid directly.
+    out["tall"] = (im, "List the colors of the circles from top to bottom. Answer with only the color names, comma-separated.")
     im = Image.new("RGB", (1600, 260), "white"); d = ImageDraw.Draw(im)
     d.text((800, 130), "THE QUICK BROWN FOX 1234", fill=(120, 0, 0), font=font(90), anchor="mm")
     # A constrained question: "What text is written in this image?" has a first token that is a formatting coin flip
