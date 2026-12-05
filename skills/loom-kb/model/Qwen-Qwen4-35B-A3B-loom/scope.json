@@ -114,6 +114,19 @@
     "moe.prefill.ws128": true
    },
    "evidence": "qwen4-strix-moepf lane, local Strix Halo, perf.py seed 7, interleaved base/new/base/new vs the generated package at 08c16a2c: prefill 1k/2k/8k/16k/32k 2212/2405/2616/2449/2278 -> 2368/2553/2769/2584/2395 tok/s (+5..7 %), decode 71.6/76.3 -> 71.3/76.0 (noise). pf2k HAL profile, us/token: expert gate/up 62.3 -> 47.0, down Q6_K 27.2 -> 17.1, down Q4_K 22.5 -> 14.9 (experts total 112 -> 79). Kernels bit-identical to the 64-row f16 chain (old-vs-new A/B, atol 0). The R9700 program set (its own build) is not keyed and stays on the 64-row tiles."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "prefill.fuse.qg_split": true,
+    "prefill.gdn.conv_qkn": true,
+    "prefill.gdn.qz_conv": true
+   },
+   "evidence": "qwen4-strix-epi lane, local Strix Halo 123 W, HAL pf2k vs the mq8p6 stack: qkv GEMM conv epilogue (qz_conv) qz GEMMs 47.1 -> 48.1 us/token + conv fix-up 0.3, g_gdn_conv 11.7 -> 0.2, g_gdn_qk_norm_lv 3.7 -> 0 (busy 439.1 -> 417.3); qg_split g_split_qgate_lv 3.75 -> 0 for ~+0.9 in the q4_k m256 store; conv_qkn covers the epochs that are not a multiple of 256 rows. All bit-identical (kernel A/B tests); greedy text identical. perf.py seed 7 ABAB vs mq8p6: prefill 1k/2k 2178/2383 -> 2251/2458 (+3.4/+3.2 %), 8k/16k/32k 2581/2428/2258 -> 2673/2507/2331 (+3.6/+3.2/+3.3 %); decode 72.8/79.7/68.1 -> 72.3/79.4/67.1 (within noise). pf8k HAL (with the alpha/beta WMMA also on) busy 383.7 -> 368.6 us/token."
   }
  ]
 }
