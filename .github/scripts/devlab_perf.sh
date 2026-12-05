@@ -186,6 +186,8 @@ fi
 BK=rocm; bkt=-   # the llama.cpp backend of the step running (set by the "@vulkan" suffix) and its file-name infix
 echo "job $job: variants $variants; steps $steps; runner $RUNNER $(hostname); memory_bytes $mem"
 hostname > "$out/runner.txt"
+# the host limits the default parameter mode's io_uring staging depends on (a stock 8 MiB RLIMIT_MEMLOCK fails its buffer pins: device READMEs)
+echo "memlock $(ulimit -l) KiB; io_uring_disabled $(cat /proc/sys/kernel/io_uring_disabled 2>/dev/null || echo n/a); kernel $(uname -r)" | tee "$out/host_io.txt"
 
 VPORT=${VLLM_PORT:-8132}; vurl=http://127.0.0.1:$VPORT; vpid=$D/vllm-$VPORT.pid
 vllm_down() {   # stop the vLLM OpenAI server this job started (its process group: the API server and its EngineCore child)
@@ -1054,6 +1056,9 @@ print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
         kfx=$D/$p1/kt-fixture; rm -rf "$kfx"; mkdir -p "$kfx/pkg"; cp "$kcfg" "$kfx/cfg.json"
         for f in "$kpkg"/*; do b=$(basename "$f"); if [ "$b" = program ]; then ln -s "$kpkg/$(dirname "$klib")" "$kfx/pkg/program"; else ln -s "$f" "$kfx/pkg/$b"; fi; done
         echo "kernel tests of $klib (the preset this runner serves)"; kpkg=$kfx/pkg; kcfg=$kfx/cfg.json
+        # that set's own resolved choices (llm_config_<set>.json next to llm_config.json: e.g. its context cap and QSA cache layout)
+        kset=$D/$p1/pkg/llm_config_$(basename "$(dirname "$klib")").json
+        [ -f "$kset" ] && renv=$("$T" -c "import json, sys; print(' '.join(f'{k}={x}' for k, x in ((json.load(open(sys.argv[1])).get('resolved') or {}).get('env') or {}).items() if x is not None))" "$kset" 2>/dev/null)
       fi
       ( cd "${KIT[$p1]}" && env $renv $kenv LLM_DRAFT="$("$T" -c "import json, sys; print(json.dumps(json.load(open(sys.argv[1])).get('draft')))" "$D/$p1/pkg/llm_config.json")" \
           "$T" make_kernel_tests.py "$kcfg" "$kt" ) > "$out/ktest_make_$p1.log" 2>&1 || { tail "$out/ktest_make_$p1.log"; res[$s]=ERROR; continue; }
