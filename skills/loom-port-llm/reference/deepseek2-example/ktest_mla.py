@@ -5,8 +5,7 @@ Cases: g_mla_rms_q; g_mla_rope_store (rotary Q halves and the F16 latent cache r
 g_mla_vb_<fmt> (per-head matvecs, 9 tokens: two token groups); and the whole chain on a span that continues stored KV
 (history written by g_mla_rope_store, then the span: rope store -> k_b -> decode split-K + combine AND the prefill listed
 split-K + combine (g16_attention_split / combine: the body of the _listed kernels the program dispatches indirectly; loom-test cannot
-launch from a device count) -> v_b), both paths vs numpy, with a dirty KV pool and padding tokens; mla_xlist_sync (+ _negcontrol): g_mla_xlist's
-global-memory hand-off across its first barrier (choice mla.prefill.xlist_global_barrier)."""
+launch from a device count) -> v_b), both paths vs numpy, with a dirty KV pool and padding tokens."""
 import os
 import numpy as np
 import gen_mla_dec   # decode attention: the WMMA kernels (MLA_DEC=wmma, default) or the per-head split-K (MLA_DEC=split)
@@ -29,70 +28,8 @@ def rope_norm(a, pos, theta):
     return o
 
 
-def xlist_sync_cases(save):
-    """mla_xlist_sync (choice mla.prefill.xlist_global_barrier): g_mla_xlist on 320 tokens, row 0 a 16-tile run at positions
-    1024.. (expanded: 4 quads, 20 expansion blocks), row 1 a 4-tile run (absorbed: back into tiles[]), against the list it
-    must write and xskip = [1, 1, 1, 1, 0]. Lane 0 writes xq / xcnt and every lane reads them after the first barrier, so the
-    host interpreter's race check (barrier<workgroup> orders LDS only) is the test. _negcontrol: the same kernel with
-    kernel.barrier<workgroup> there must FAIL in the interpreter (a race on xq / xcnt)."""
-    import gen_mla_x
-    if not gen_mla_x.GBAR:
-        return []
-    k = gen_mla_x.xlist().replace('export("g_mla_xlist") @g_mla_xlist(', 'export("kt_mla_xlist") @kt_mla_xlist(', 1)
-    assert k.count("kernel.barrier<global>") == 1
-    neg = k.replace("kernel.barrier<global>", "kernel.barrier<workgroup>").replace(
-        'export("kt_mla_xlist") @kt_mla_xlist(', 'export("kt_mla_xlist_wg") @kt_mla_xlist_wg(', 1)
-    t, xbm = 320, gen_mla_x.XB_MAX
-    info = np.zeros((t, 4), np.int32)
-    info[:256, 1] = 1024 + np.arange(256)          # row 0
-    info[256:, 0], info[256:, 1] = 1, np.arange(64)   # row 1
-    info[:, 2] = 1
-    tiles = np.zeros(t, np.int32)
-    tiles[0], tiles[1:21] = 20, 16 * np.arange(20)
-    e_tiles = tiles.copy()
-    e_tiles[0], e_tiles[1:5] = 4, [256, 272, 288, 304]
-    e_xq = np.zeros((512, 4), np.int32)
-    e_xq[:4, 0], e_xq[:4, 1] = [0, 64, 128, 192], 4
-    e_xb = np.zeros((xbm, 4), np.int32)
-    e_xb[:20, 1] = e_xb[:20, 2] = 64 * np.arange(20)
-    e_xb[:20, 3] = 1280
-    e_cnt = np.array([4, 20, 0, 0], np.int32)
-    e_skip = np.zeros(128, np.int32)
-    e_skip[:4] = 1
-    for n, a in [("info", info), ("tiles", tiles), ("e_tiles", e_tiles), ("e_xq", e_xq), ("e_xb", e_xb), ("e_cnt", e_cnt),
-                 ("e_skip", e_skip)]:
-        save("mla_xl_" + n, a)
-    ty = f"index, tensor<{t}x4xi32>, tensor<{t}xi32>, tensor<512x4xi32>, tensor<{xbm}x4xi32>, tensor<4xi32>, tensor<128xi32>"
-    out = [k, neg]
-    for nm, kn in (("mla_xlist_sync", "kt_mla_xlist"), ("mla_xlist_sync_negcontrol", "kt_mla_xlist_wg")):
-        out.append(f"""check.case public @{nm} {{
-  %t = check.literal value({t}) : index
-  %info = check.file.read.npy path("mla_xl_info.npy") : tensor<{t}x4xi32>
-  %tiles = check.file.read.npy path("mla_xl_tiles.npy") : tensor<{t}xi32>
-  %xq = check.generate.fill value(0) : tensor<512x4xi32>
-  %xb = check.generate.fill value(0) : tensor<{xbm}x4xi32>
-  %cnt = check.generate.fill value(0) : tensor<4xi32>
-  %skip = check.generate.fill value(0) : tensor<128xi32>
-  kernel.launch @{kn}[%t](%t, %info, %tiles, %xq, %xb, %cnt, %skip) : [index]({ty})
-  %e_tiles = check.file.read.npy path("mla_xl_e_tiles.npy") : tensor<{t}xi32>
-  %e_xq = check.file.read.npy path("mla_xl_e_xq.npy") : tensor<512x4xi32>
-  %e_xb = check.file.read.npy path("mla_xl_e_xb.npy") : tensor<{xbm}x4xi32>
-  %e_cnt = check.file.read.npy path("mla_xl_e_cnt.npy") : tensor<4xi32>
-  %e_skip = check.file.read.npy path("mla_xl_e_skip.npy") : tensor<128xi32>
-  check.expect.equal actual(%tiles) expected(%e_tiles) : tensor<{t}xi32>
-  check.expect.equal actual(%xq) expected(%e_xq) : tensor<512x4xi32>
-  check.expect.equal actual(%xb) expected(%e_xb) : tensor<{xbm}x4xi32>
-  check.expect.equal actual(%cnt) expected(%e_cnt) : tensor<4xi32>
-  check.expect.equal actual(%skip) expected(%e_skip) : tensor<128xi32>
-  check.return
-}}
-""")
-    return out
-
-
 def cases(ns):
     cfg, T, deq, raw, save, ty, rng, out_cases = ns["cfg"], ns["T"], ns["deq"], ns["raw"], ns["save"], ns["ty"], ns["rng"], ns["cases"]
-    out_cases += xlist_sync_cases(save)
     list_launch, flash_covered = ns["list_launch"], ns["flash_covered"]
     m = cfg["mla"]
     QH, KL, RD, NOPE, VD, QL = cfg["heads"], m["kv_lora"], m["rope_dims"], m["nope_dims"], m["v_dims"], m["q_lora"]

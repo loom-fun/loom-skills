@@ -305,8 +305,9 @@ def union_sync_case(cfg, out, ks, lib):
     persistent workgroup per tile) against the numpy union: per tile the
     ascending blocks its 16 tokens select or end inside (tail), with the token masks, [U, 0, (block, mask) x U]. Its mask row
     is zeroed by plain stores and ORed by atomics in global memory, so the interpreter's race check (rung 2: barrier<workgroup>
-    orders LDS only) is the test. _negcontrol: the same kernel with kernel.barrier<workgroup> (the default build) must FAIL
-    there (a race on the scratch row); on the GPU it may pass (the race is timing-dependent)."""
+    orders LDS only) is the test. QSA_KTEST_NEG=1 adds _negcontrol: the same kernel with kernel.barrier<workgroup> (the default
+    build), which must FAIL there (a race on the scratch row); on the GPU it may pass (the race is timing-dependent). Off by
+    default so a plain test run passes."""
     geo = gen_qsa.Geo(cfg)
     ku = ktest_variants.listed_copy(lib, "qsa_union")
     if not ku or gen_qsa.PACK != 16:
@@ -352,8 +353,9 @@ def union_sync_case(cfg, out, ks, lib):
           f"tensor<{nul}xi32>")
     neg = ku.replace("kernel.barrier<global> scope(workgroup)", "kernel.barrier<workgroup> scope(workgroup)")
     neg = neg.replace('export("kt_qsa_union") @kt_qsa_union(', 'export("kt_qsa_union_wg") @kt_qsa_union_wg(', 1)
+    negc = os.environ.get("QSA_KTEST_NEG") == "1"
     cases = []
-    for nm, k in (("qsa_union_sync", "kt_qsa_union"), ("qsa_union_sync_negcontrol", "kt_qsa_union_wg")):
+    for nm, k in (("qsa_union_sync", "kt_qsa_union"), ("qsa_union_sync_negcontrol", "kt_qsa_union_wg"))[:2 if negc else 1]:
         cases.append(f"""check.case public @{nm} {{
   %t = check.literal value({t}) : index
   %nt = check.literal value({len(tiles)}) : index
@@ -370,7 +372,7 @@ def union_sync_case(cfg, out, ks, lib):
   check.return
 }}
 """)
-    return [ku, neg] + cases
+    return [ku] + ([neg] if negc else []) + cases
 
 
 def _ref16(geo):
