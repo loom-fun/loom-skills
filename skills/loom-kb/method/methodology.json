@@ -298,6 +298,14 @@
     },
     "including_bimodal": "with the two bimodal models in (26 pairs) decode exceeds 19 % (p95 3.9 %) and streams4 11.5 % (p95 9.8 %): bimodal-mode flips, not row noise; handled by the mode-aware rule, not a wider band."
   },
+  "resources": {
+    "rows_per_step": {"label": "verify rows per step (res_probe.py)", "band": 0.02},
+    "tok_per_step": {"label": "committed tokens per verify step (res_probe.py)", "band": 0.03},
+    "j_per_tok": {"label": "package energy per committed token (res_probe.py)", "band": 0.05},
+    "device_ms_per_step": {"label": "HAL device-busy ms per verify step, total or one bucket (profile)", "band": 0.02}
+  },
+  "resources_sessions": 6,
+  "resources_note": "Bands for the resource metrics of an end-to-end A/B (decisions.md section 3): half-width around ratio 1.0. A metric is freed only when the variant's session median beats the base's by more than max(band, the base sessions' own spread (max - min) / median), with at least resources_sessions sessions per side, interleaved ABBA, both sides on the same prompts (res_probe.py --nonce). Initial values from Strix Halo 123 W base sessions of one hybrid MoE package (2 per side): J/token spread 0.2-11 %, device ms per step 0.1-4 %, rows and tokens per step 0 % on shared prompts; recalibrate from A/A pairs as they accrue.",
   "safetensors_cards": {
     "rule": 15,
     "baseline_engine": "vllm",
