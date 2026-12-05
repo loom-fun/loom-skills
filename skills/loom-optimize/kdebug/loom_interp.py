@@ -20,7 +20,13 @@ computed exactly, subgroup/workgroup reductions use a butterfly tree, fma is com
 --promote f64 all float arithmetic runs in f64 and only stores round to the buffer's type: a difference between two
 kernel variants that survives --promote is math (a lost or changed term), one that vanishes is rounding/order.
 
-Not supported (raises Unsupported naming the op): WMMA fragments (vector.mma, vector.fragment*), strided-layout views.
+WMMA: vector.fragment / fragment.load / fragment.store / vector.mma follow the gfx11 wave32 16x16x16 layout; mma is
+exact products plus one rounding to the accumulator type, so the GPU differs by ulps (its internal order is not
+modeled). gfx12 (R9700) fragment layouts raise Unsupported. Strided views (encoding.layout.strided), ctpop/cttz and
+view.atomic.reduce are supported; a
+buffer chosen per lane (scf.select of buffers) is read-only.
+Not supported (raises Unsupported naming the op): other fragment shapes and roles, vector access along a non-unit
+innermost stride.
 Race model limit: release arrives are counted per workgroup, not per counter, so a kernel that synchronizes through two
 or more counters released by different lanes of one workgroup can hide a race (one grid-barrier counter is exact).
 
@@ -46,7 +52,7 @@ import time
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from loom_ir import (KernelFault, Module, Unsupported, _strip_comment, parse_ops, split_top,  # noqa: E402,F401
+from loom_ir import (KernelFault, Module, Op, Unsupported, _strip_comment, parse_ops, split_top,  # noqa: E402,F401
                      split_view_type, walk)
 
 SUBGROUP = 32
@@ -124,11 +130,29 @@ class BufRef:
 
 
 class View:
-    __slots__ = ("buf", "off", "dims", "dt", "tname", "line")
+    __slots__ = ("buf", "off", "dims", "dt", "tname", "line", "strides")
 
-    def __init__(self, buf, off, dims, tname, line):
+    def __init__(self, buf, off, dims, tname, line, strides=None):
         self.buf, self.off, self.dims, self.tname, self.line = buf, off, dims, tname, line
         self.dt = scalar_dtype(tname)
+        self.strides = strides   # element strides of an encoding.layout.strided view; None = row-major
+
+
+class Layout:
+    __slots__ = ("strides",)
+
+    def __init__(self, strides):
+        self.strides = strides
+
+
+def view_type(t):
+    """'view<16x32xf32, %lay>' -> (['16', '32'], 'f32', '%lay'); plain views give layout None."""
+    m = re.match(r"view<(.*),\s*(%[\w.$-]+)>$", t.strip())
+    if m:
+        dims, et = split_view_type(f"view<{m.group(1)}>")
+        return dims, et, m.group(2)
+    dims, et = split_view_type(t)
+    return dims, et, None
 
 
 class Report:
@@ -156,6 +180,7 @@ class Launch:
         self.mod, self.kop, self.report, self.promote, self.sg, self.tag = mod, kop, report, promote, subgroup, tag
         self.wg_range, self.mem_limit, self.wg0, self.log_bytes, self.state_bytes = wg_range, mem_limit, 0, 0, 0
         self.track = True     # access log for races and coverage (off: values, OOB, facts and deadlocks only)
+        self.selected = {}    # per-lane buffer choices (read-only concatenations)
         self.dumps, self.dumped = set(dumps or ()), {}
         hdr = kop.headers[0]
         dparams = re.match(r"kernel\.def[^@]*@[\w.$-]+\((.*?)\)\s*\{", hdr).group(1)
@@ -209,7 +234,7 @@ class Launch:
         env = {}
         for nm, ty, v in zip(self.lnames, self.ltypes, lvals):
             if isinstance(v, Buffer) and ty.startswith("view<"):
-                dims, et = split_view_type(ty)
+                dims, et, _ = view_type(ty)
                 env[nm] = View(v, np.zeros(1, np.int64), [int(d) for d in dims], et, 0)
             elif isinstance(v, Buffer):
                 env[nm] = BufRef(v, np.zeros(1, np.int64))
@@ -305,6 +330,13 @@ class Launch:
                 return a
             if not c.any():
                 return b
+            if isinstance(a, BufRef) and isinstance(b, BufRef):
+                # a buffer chosen per lane (scf.select of two weight buffers): one read-only concatenation of both
+                key = (id(a.buf), id(b.buf))
+                if key not in self.selected:
+                    self.selected[key] = Buffer(f"select({a.buf.name},{b.buf.name})",
+                                                np.concatenate([a.buf.data, b.buf.data]), "select")
+                return BufRef(self.selected[key], np.where(np.broadcast_to(c, (self.N,)), a.base, a.buf.data.size + b.base))
             raise Unsupported("a view chosen per lane (scf.if / loop yielding different views in different lanes)")
         c = cond if np.ndim(a) <= 1 and np.ndim(b) <= 1 else cond[:, None]
         return np.where(c, a, b).astype(np.result_type(a, b))
@@ -356,7 +388,7 @@ class Launch:
         self.bind(op, env, [self.merge(c, x, y)])
 
     def op_scf_for(self, op, env, mask):
-        m = re.match(r"(%[\w.$-]+)\s*=\s*\[(\S+)\s+to\s+(\S+)\s+step\s+(\S+)\]\s*(?:\((.*?)\))?\s*(?:->.*)?\{$", op.headers[0].split("scf.for", 1)[1].strip())
+        m = re.match(r"(%[\w.$-]+)\s*=\s*\[(\S+)\s+to\s+(\S+)\s+step\s+(\S+)\]\s*(?:\((.*?)\))?\s*(?:->.*|(?:[a-z_]+(?:\([^)]*\))?\s*)*)\{$", op.headers[0].split("scf.for", 1)[1].strip())
         if not m:
             raise Unsupported(f"line {op.line}: scf.for form")
         iv, lb, ub, st = m.group(1), self.val(m.group(2), env), self.val(m.group(3), env), self.val(m.group(4), env)
@@ -901,7 +933,7 @@ class Launch:
         m = re.match(r"(%\S+)\[(\S+)\]\s*:\s*buffer\s*->\s*(view<.*>)\s*$", op.rest)
         ref = self.val(m.group(1), env)
         off = self.val(m.group(2), env, "offset")
-        dims, et = split_view_type(m.group(3))
+        dims, et, lay = view_type(m.group(3))
         rd = []
         for d in dims:
             if d.startswith("%"):
@@ -909,19 +941,28 @@ class Launch:
                 rd.append(int(v.max()))
             else:
                 rd.append(int(d))
-        self.bind(op, env, [View(ref.buf, ref.base + off, rd, et, op.line)])
+        self.bind(op, env, [View(ref.buf, ref.base + off, rd, et, op.line, env[lay].strides if lay else None)])
+
+    def op_encoding_layout_strided(self, op, env, mask):
+        toks = re.match(r"\[(.*)\]", op.rest.strip()).group(1)
+        self.bind(op, env, [Layout([int(np.asarray(self.val(s, env)).max()) for s in split_top(toks)])])
 
     def _addr(self, v, idx_txt, env, mask, k, op):
-        idx = [self.val(t, env) for t in split_top(idx_txt)]
+        return self._index_addr(v, [self.val(t, env) for t in split_top(idx_txt)], mask, k, op)
+
+    def _index_addr(self, v, idx, mask, k, op):
+        """Byte address per lane of view element idx (k contiguous elements along the last dim), with bounds checks."""
         if len(idx) != len(v.dims):
             raise KernelFault(f"line {op.line}: {len(idx)} indices for a {len(v.dims)}-d view")
+        if k > 1 and v.strides and v.strides[-1] != 1:
+            raise Unsupported(f"line {op.line}: vector access along a non-unit innermost stride")
         lin = np.zeros(1, np.int64)
         bad = np.zeros(self.N, bool)
         for j, (i, d) in enumerate(zip(idx, v.dims)):
             i = np.asarray(i).astype(np.int64)
             ext = k if j == len(v.dims) - 1 else 1
             bad |= np.broadcast_to((i < 0) | (i + ext > d), (self.N,))
-            lin = lin * d + i
+            lin = lin + i * v.strides[j] if v.strides else lin * d + i
         es = np.dtype(v.dt).itemsize
         byte = np.broadcast_to(v.off + lin * es, (self.N,))
         nbytes = k * es
@@ -935,6 +976,8 @@ class Launch:
         return byte, nbytes, mask & ~bad
 
     def _log(self, buf, byte, nbytes, live, write, line, atomic=False):
+        if write and buf.kind == "select" and live.any():
+            raise Unsupported(f"line {line}: a store through a buffer chosen per lane")
         if not self.track:
             return
         lanes = np.nonzero(live)[0]
@@ -985,6 +1028,76 @@ class Launch:
 
     op_vector_store = op_view_store = _store
 
+    # -- WMMA fragments (gfx11 wave32 16x16x16 layout; lanes 16-31 repeat lanes 0-15 for lhs and rhs)
+    #   lhs vector<16>: lane l holds A[l % 16, 0..15]; rhs vector<16>: lane l holds B[0..15, l % 16];
+    #   init/result vector<8>: lane l holds C[2 i + l // 16, l % 16], i = 0..7.
+    def _frag_coords(self, role, r0, c0, shape, op):
+        if self.sg != 32 or shape != [16, 16]:
+            raise Unsupported(f"line {op.line}: fragment shape {shape} at subgroup {self.sg} (supported: 16x16, wave32)")
+        sl = self.lane % 32
+        if role == "lhs":
+            return [(r0 + sl % 16, c0 + e) for e in range(16)]
+        if role == "rhs":
+            return [(r0 + e, c0 + sl % 16) for e in range(16)]
+        if role in ("result", "init"):
+            return [(r0 + 2 * e + sl // 16, c0 + sl % 16) for e in range(8)]
+        raise Unsupported(f"line {op.line}: fragment role {role}")
+
+    def _frag_access(self, op, env, view_tok, idx_txt):
+        v = self.val(view_tok, env)
+        r0, c0 = [np.broadcast_to(np.asarray(self.val(s, env)).astype(np.int64), (self.N,)) for s in split_top(idx_txt)]
+        shape = [int(np.asarray(self.val(s, env)).max()) for s in split_top(re.search(r"shape\s*\[(.*?)\]", op.rest).group(1))]
+        return v, self._frag_coords(op.attr, r0, c0, shape, op)
+
+    def op_vector_fragment(self, op, env, mask):
+        self.bind(op, env, [self.val(op.rest.split()[0], env)])
+
+    def op_vector_fragment_load(self, op, env, mask):
+        m = re.match(r"(%\S+)\[(.*?)\]\s*shape", op.rest)
+        v, coords = self._frag_access(op, env, m.group(1), m.group(2))
+        out = []
+        for r, c in coords:
+            byte, nb, live = self._index_addr(v, [r, c], mask, 1, op)
+            self._log(v.buf, byte, nb, live, False, op.line)
+            out.append(self._gather(v, byte, nb, live, 1)[:, 0])
+        res = np.stack(out, 1)
+        self.bind(op, env, [res.astype(np.float64) if self.promote and v.dt in (np.float32, np.float16) else res])
+
+    def op_vector_fragment_store(self, op, env, mask):
+        m = re.match(r"(%\S+),\s*(%\S+)\[(.*?)\]\s*shape", op.rest)
+        x = self.full(self.val(m.group(1), env))
+        v, coords = self._frag_access(op, env, m.group(2), m.group(3))
+        for e, (r, c) in enumerate(coords):
+            byte, nb, live = self._index_addr(v, [r, c], mask, 1, op)
+            self._log(v.buf, byte, nb, live, True, op.line)
+            lanes = np.nonzero(live)[0]
+            if lanes.size:
+                data = np.ascontiguousarray(x[lanes, e].astype(v.dt)).view(np.uint8).reshape(len(lanes), -1)
+                v.buf.data[(byte[lanes][:, None] + np.arange(nb)).reshape(-1)] = data.reshape(-1)
+        self.writes_seen.add(v.buf)
+
+    def op_vector_mma(self, op, env, mask):
+        """D = C + A @ B per wave: exact products, one rounding to the accumulator type (the hardware's internal
+        order and rounding are not modeled: expect ulp-level differences from the GPU)."""
+        a, b, c = [self.full(self.val(s, env)) for s in split_top(op.rest.split(":")[0])]
+        if a.shape[1:] != (16,) or b.shape[1:] != (16,) or c.shape[1:] != (8,) or self.sg != 32 or self.N % 32:
+            raise Unsupported(f"line {op.line}: vector.mma operands {a.shape[1:]} {b.shape[1:]} {c.shape[1:]}")
+        part = np.broadcast_to(mask, (self.N,)).reshape(-1, 32)
+        if (part.any(1) & ~part.all(1)).any():
+            self.report.add("divergent_barrier", f"{self.tag} line {op.line}: vector.mma reached by part of a wave")
+        w = self.N // 32
+        A = a.reshape(w, 32, 16)[:, :16].astype(np.float64)          # [wave, m, k]
+        B = b.reshape(w, 32, 16)[:, :16].astype(np.float64)          # [wave, n, k]
+        cw = c.reshape(w, 32, 8).astype(np.float64)
+        C = np.empty((w, 16, 16))
+        for h in range(2):
+            C[:, h::2, :] = cw[:, h * 16:(h + 1) * 16, :].transpose(0, 2, 1)
+        D = C + np.einsum("wmk,wnk->wmn", A, B)
+        out = np.empty((w, 32, 8))
+        for h in range(2):
+            out[:, h * 16:(h + 1) * 16, :] = D[:, h::2, :].transpose(0, 2, 1)
+        self.bind(op, env, [out.reshape(self.N, 8).astype(np.float64 if self.promote else c.dtype)])
+
     def op_view_atomic_rmw(self, op, env, mask):
         m = re.match(r"(%\S+),\s*(%\S+)\[(.*?)\]\s*\{(.*?)\}", op.rest)
         x = self.full(self.val(m.group(1), env))
@@ -1010,6 +1123,29 @@ class Launch:
             hist.append((float(new), w, int(self.arr_wg[w]), float(cur), self.H[int(self.vrow[ln])] if rel else None))
         self.writes_seen.add(v.buf)
         self.bind(op, env, [old])
+
+    def op_view_atomic_reduce(self, op, env, mask):
+        """view.atomic.reduce<kind> %x, %view[idx] {...}: an atomic update with no result (lane order)."""
+        tmp = Op(["%__atomic_reduce_old"], op.name, op.attr, op.rest, op.line)
+        self.op_view_atomic_rmw(tmp, env, mask)
+        env.pop("%__atomic_reduce_old", None)
+
+    def _bitcount(self, op, env, mask):
+        a = op.rest.split(":")
+        x = np.asarray(self.val(a[0].strip(), env))
+        bits = np.dtype(x.dtype).itemsize * 8
+        u = x.astype(np.int64) & ((1 << bits) - 1)
+        if op.name.endswith("ctpopi"):
+            r = np.zeros_like(u)
+            for i in range(bits):
+                r += (u >> i) & 1
+        else:   # cttzi: trailing zeros, bits for 0
+            r = np.full_like(u, bits)
+            for i in range(bits - 1, -1, -1):
+                r = np.where((u >> i) & 1 == 1, i, r)
+        self.bind(op, env, [r.astype(x.dtype)])
+
+    op_scalar_ctpopi = op_scalar_cttzi = _bitcount
 
     def op_view_atomic_load(self, op, env, mask):
         m = re.match(r"(%\S+)\[(.*?)\]", op.rest)

@@ -254,10 +254,36 @@ class InterpTest(unittest.TestCase):
                         contextlib.redirect_stderr(io.StringIO()):
                     LI.main(["test", f, "--workgroups", bad])
 
+    def test_wmma_tile_strided_store_and_per_lane_buffer(self):
+        rng = np.random.default_rng(0)
+        a = rng.standard_normal((16, 32)).astype(np.float16)
+        wa = rng.standard_normal((16, 32)).astype(np.float16)   # rows 0..7 come from wa, rows 8..15 from wb
+        wb = rng.standard_normal((16, 32)).astype(np.float16)
+        y = buf(np.full((16, 32), -7.0, np.float32))
+        rep, L, cov = self.run_k(kernels(), "k_mma", [1], [1, buf(a), buf(wa), buf(wb), y])
+        w = np.concatenate([wa[:8], wb[8:]])
+        exact = a.astype(np.float64) @ w.astype(np.float64).T
+        out = as_(y, np.float32).reshape(16, 32)
+        np.testing.assert_allclose(out[:, :16], exact, rtol=0, atol=1e-5)
+        self.assertTrue((out[:, 16:] == -7).all())              # the strided view covers columns 0..15 only
+        self.assertEqual(cov[y.name][:2], (16 * 16 * 4, 0))     # each output element written by exactly one lane
+        for k in ("race", "oob", "assume", "divergent_barrier"):
+            self.assertEqual(rep.count(k), 0, rep.items)
+
+    def test_bit_counts_and_result_less_atomic(self):
+        pop, hist = buf(np.zeros(64, np.int32)), buf(np.zeros(8, np.int32))
+        rep, L, cov = self.run_k(kernels(), "k_bits", [1], [1, pop, hist])
+        lanes = np.arange(64)
+        np.testing.assert_array_equal(as_(pop, np.int32), [bin(v).count("1") for v in lanes])
+        tz = [(int(v) & -int(v)).bit_length() - 1 for v in lanes + 1]
+        np.testing.assert_array_equal(as_(hist, np.int32), np.bincount(tz, minlength=8))
+        for k in ("race", "oob", "assume"):
+            self.assertEqual(rep.count(k), 0, rep.items)
+
     def test_unsupported_ops_listed(self):
         mod = LI.Module("kernel.def export(\"k\") @k(%n: index) {\n} launch(%a: buffer) {\n"
-                        "  %f = vector.mma %a, %a, %a : vector<16xf16>\n  kernel.return\n}\n")
-        self.assertEqual(LI.unsupported_ops(mod), ["vector.mma"])
+                        "  %f = vector.fragment.repack %a : vector<16xf16>\n  kernel.return\n}\n")
+        self.assertEqual(LI.unsupported_ops(mod), ["vector.fragment.repack"])
 
 
 @unittest.skipIf(np is None, "numpy not installed")
