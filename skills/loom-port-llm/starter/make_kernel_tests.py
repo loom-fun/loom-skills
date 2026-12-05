@@ -4692,6 +4692,83 @@ for _pk in sorted(set(re.findall(r'^kernel\.def export\("(g_pmv_mxfp4s_[^"]+)"\)
 {"".join(chk)}  check.return
 }}
 """)
+# 7b. Fused decode hyper-connection mixer (choice decode.hc.fused, gen_hc_fused.py): the five-kernel decode chain (g_hc_pp[_post]_q8_x16,
+# down matvec, g_hc_act_q8, up matvec, g_hc_mix_q8) and the fused launch(es) on the same inputs (a real FFN mixer of the model, its
+# BF16 down_inject / up as Q8_0 like prep_weights, f16 residual with outlier channels), 1 / 2 / 4 tokens; both against an f64
+# reference, the new h / pout against the old (int8 activations: same tolerance class), the combined residual bitwise. The
+# negative control (its h is the zero fill) must fail.
+_HCFD = int(os.environ.get("HC_DECODE_FUSED", "0") or 0)
+if cfg.get("hc") and _HCFD:
+    import gen_hc as _ghc, gen_hc_fused as _ghf
+    _hg = dict(hidden=H, hc=int(cfg["hc"]["count"]), rank=int(cfg["hc"]["rank"]), eps=cfg["rms_eps"])
+    if _ghf.geo_ok(_hg):
+        _HC, _R = _hg["hc"], _hg["rank"]; _W = _HC * H
+        def _q8_0(m):
+            g = m.reshape(m.shape[0], -1, 32).astype(np.float32); d = np.abs(g).max(-1) / 127
+            q = np.round(np.divide(g, d[..., None], out=np.zeros_like(g), where=d[..., None] > 0)).astype(np.int8); dh = d.astype(np.float16)
+            blk = np.zeros(g.shape[:2] + (34,), np.uint8); blk[..., :2] = dh.view(np.uint8).reshape(g.shape[:2] + (2,)); blk[..., 2:] = q.view(np.uint8)
+            return blk.reshape(-1).view(np.int8), (q.astype(np.float32) * dh.astype(np.float32)[..., None]).reshape(m.shape)
+        _L = min(5, cfg["layers"] - 1)
+        _di = deq(f"blk.{_L}.hc_ffn_down_inject.weight"); _up = deq(f"blk.{_L}.hc_ffn_up.weight")
+        _nm = np.asarray(T[f"blk.{_L}.hc_ffn_norm.weight"].data, np.float32).reshape(-1)
+        _wdb, _wd = _q8_0(_di[:_R]); _wub, _wu = _q8_0(_up); _iw = np.ascontiguousarray(_di[_R:].astype(np.float32))
+        for n_, a_ in (("hcfd_wd", _wdb), ("hcfd_wu", _wub), ("hcfd_norm", _nm), ("hcfd_iw", _iw.reshape(-1))): save(n_, a_)
+        TW, TU, TN, TI = ty(_wdb), ty(_wub), f"tensor<{_W}xf32>", f"tensor<{_HC * _W}xf32>"
+        _xq, _part, _lo, _ = _ghf.scratch_bytes(_hg)
+        for post in (True, False):
+            for t in (1, 2, 4):
+                hrng = np.random.default_rng(7100 + 10 * t + post)
+                tag = f"hcfd_{'post' if post else 'pp'}_t{t}"
+                x = (hrng.standard_normal((t, _W)) * np.float32(0.6)).astype(np.float16); x[:, hrng.integers(0, _W, 12)] = np.float16(9.0)
+                y = (hrng.standard_normal((t, H)) * 0.5).astype(np.float32); pin = hrng.standard_normal((t, _HC, _HC)).astype(np.float32)
+                rf = _ghf.ref(x, _nm, _iw, _wd, _wu, _hg, y=y if post else None, pin=pin if post else None)
+                for n_, a_ in (("x", x), ("y", y), ("pin", pin), ("h", rf["h"]), ("pout", np.ascontiguousarray(rf["pout"]))): save(f"{tag}_{n_}", a_)
+                TX, TY, TP = f"tensor<{t}x{_W}xf16>", f"tensor<{t}x{H}xf32>", f"tensor<{t}x{_HC}x{_HC}xf32>"
+                TQW, TQR, TQH = f"tensor<{t * _W * 2}xi8>", f"tensor<{t * _R * 2}xi8>", f"tensor<{t * H * 2}xi8>"
+                decl = (f"  %t = check.literal value({t}) : index\n  %nRD = check.literal value({_R}) : index\n  %nW = check.literal value({_W}) : index\n"
+                        "  %acc = check.literal value(0) : i32\n"
+                        f'  %wd = check.file.read.npy path("hcfd_wd.npy") : {TW}\n  %wu = check.file.read.npy path("hcfd_wu.npy") : {TU}\n'
+                        f'  %w = check.file.read.npy path("hcfd_norm.npy") : {TN}\n  %iw = check.file.read.npy path("hcfd_iw.npy") : {TI}\n'
+                        f'  %x_o = check.file.read.npy path("{tag}_x.npy") : {TX}\n  %x_n = check.file.read.npy path("{tag}_x.npy") : {TX}\n'
+                        f'  %y = check.file.read.npy path("{tag}_y.npy") : {TY}\n  %pin = check.file.read.npy path("{tag}_pin.npy") : {TP}\n'
+                        f'  %eh = check.file.read.npy path("{tag}_h.npy") : {TY}\n  %ep = check.file.read.npy path("{tag}_pout.npy") : {TP}\n'
+                        f"  %hn = check.generate.fill value(0.0) : tensor<{t}x{_W}xf32>\n  %hnq = check.generate.fill value(0) : {TQW}\n"
+                        f"  %hdr = check.generate.fill value(0.0) : tensor<{t}x{_R}xf32>\n  %hd = check.generate.fill value(0.0) : tensor<{t}x{_R}xf32>\n"
+                        f"  %hdq = check.generate.fill value(0) : {TQR}\n  %hm = check.generate.fill value(0.0) : tensor<{t}x{_W}xf32>\n"
+                        f"  %h_o = check.generate.fill value(0.0) : {TY}\n  %hq_o = check.generate.fill value(0) : {TQH}\n  %p_o = check.generate.fill value(0.0) : {TP}\n"
+                        f"  %h_n = check.generate.fill value(0.0) : {TY}\n  %hq_n = check.generate.fill value(0) : {TQH}\n  %p_n = check.generate.fill value(0.0) : {TP}\n"
+                        f"  %xq = check.generate.fill value(0) : tensor<{_xq}xi8>\n  %part = check.generate.fill value(0.0) : tensor<{_part // 4}xf32>\n"
+                        f"  %lo = check.generate.fill value(0.0) : tensor<{_lo // 4}xf32>\n  %sync = check.generate.fill value(0) : tensor<64xi32>\n"
+                        f"  %xwb = check.generate.fill value(0.0) : tensor<{4 * _W}xf32>\n")
+                old = ((f"  kernel.launch @g_hc_pp_post_q8_x16[%t](%t, %y, %pin, %x_o, %w, %iw, %hn, %hnq, %p_o) : [index](index, {TY}, {TP}, {TX}, {TN}, {TI}, tensor<{t}x{_W}xf32>, {TQW}, {TP})\n")
+                       if post else (f"  kernel.launch @g_hc_pp_q8_x16[%t](%t, %x_o, %w, %iw, %hn, %hnq, %p_o) : [index](index, {TX}, {TN}, {TI}, tensor<{t}x{_W}xf32>, {TQW}, {TP})\n"))
+                mvd = f"g_mv_q8_0_k{_W}_q8_r1" if t == 1 else f"g_mv_q8_0_k{_W}_t4_q8_r1"
+                mvu = f"g_mv_q8_0_k{_R}_q8_r2" if t == 1 else f"g_mv_q8_0_k{_R}_t4_q8_r2"
+                old += (f"  kernel.launch @{mvd}[%nRD, %t](%nRD, %t, %acc, %hnq, %wd, %hdr) : [index, index](index, index, i32, {TQW}, {TW}, tensor<{t}x{_R}xf32>)\n"
+                        f"  kernel.launch @g_hc_act_q8[%t](%t, %hdr, %hd, %hdq) : [index](index, tensor<{t}x{_R}xf32>, tensor<{t}x{_R}xf32>, {TQR})\n"
+                        f"  kernel.launch @{mvu}[%nW, %t](%nW, %t, %acc, %hdq, %wu, %hm) : [index, index](index, index, i32, {TQR}, {TU}, tensor<{t}x{_W}xf32>)\n"
+                        f"  kernel.launch @g_hc_mix_q8[%t](%t, %hm, %hn, %h_o, %hq_o) : [index](index, tensor<{t}x{_W}xf32>, tensor<{t}x{_W}xf32>, {TY}, {TQH})\n")
+                sfx = "post" if post else "pp"
+                pa, pt = ("%y, %pin, ", f"{TY}, {TP}, ") if post else ("", "")
+                S_ = f"tensor<{_xq}xi8>, tensor<{_part // 4}xf32>"
+                if _HCFD == 1:
+                    new = (f"  kernel.launch @g_hc_fd_q8_{sfx}_x16[%t](%t, {pa}%x_n, %w, %iw, %wd, %wu, %h_n, %hq_n, %p_n, %xq, %part, %lo, %sync) : "
+                           f"[index](index, {pt}{TX}, {TN}, {TI}, {TW}, {TU}, {TY}, {TQH}, {TP}, {S_}, tensor<{_lo // 4}xf32>, tensor<64xi32>)\n")
+                else:
+                    new = (f"  kernel.launch @g_hc_fd1_q8_{sfx}_x16[%t](%t, {pa}%x_n, %w, %iw, %xq, %part, %xwb) : [index](index, {pt}{TX}, {TN}, {TI}, {S_}, tensor<{4 * _W}xf32>)\n"
+                           f"  kernel.launch @g_hc_fd2_q8[%t](%t, %wd, %p_n, %xq, %part, %lo) : [index](index, {TW}, {TP}, {S_}, tensor<{_lo // 4}xf32>)\n"
+                           f"  kernel.launch @g_hc_fd3_q8[%t](%t, %wu, %h_n, %hq_n, %xq, %part, %lo, %xwb) : [index](index, {TU}, {TY}, {TQH}, {S_}, tensor<{_lo // 4}xf32>, tensor<{4 * _W}xf32>)\n")
+                ref_tol, ab_tol = "atol(5.0e-2) rtol(5.0e-2)", "atol(1.5e-2) rtol(3.0e-2)"
+                chk = (f"  check.expect.close actual(%h_o) expected(%eh) {ref_tol} nan(different) : {TY}\n"
+                       f"  check.expect.close actual(%h_n) expected(%eh) {ref_tol} nan(different) : {TY}\n"
+                       f"  check.expect.close actual(%p_o) expected(%ep) atol(2.0e-3) rtol(2.0e-3) nan(different) : {TP}\n"
+                       f"  check.expect.close actual(%p_n) expected(%ep) atol(2.0e-3) rtol(2.0e-3) nan(different) : {TP}\n"
+                       f"  check.expect.close actual(%h_n) expected(%h_o) {ab_tol} nan(different) : {TY}\n"
+                       + (f"  check.expect.bitwise actual(%x_n) expected(%x_o) : {TX}\n" if post else ""))
+                cases.append(f"check.case public @{tag} {{\n{decl}{old}{new}{chk}  check.return\n}}\n")
+                if post and t == 4:
+                    cases.append(f"check.case public @hcfd_negcontrol {{\n{decl}{new}  %z = check.generate.fill value(0.0) : {TY}\n"
+                                 f"  check.expect.close actual(%h_n) expected(%z) atol(1.0e-6) rtol(0.0) nan(different) : {TY}\n  check.return\n}}\n")
 # 8. Coverage: every matvec the package launches gets a case, not only the variant of the first tensor of each (format, K) above.
 # The launched kernels come from the package's llm.loom (commands, templates, funcs); a g_mv_* kernel no case launches yet gets
 # one on a tensor of its format and K (trunk or MTP block) whose output width the generator's rows-per-workgroup rule maps to

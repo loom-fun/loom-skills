@@ -27,6 +27,7 @@ if HERE not in sys.path:
 sys.path.insert(0, os.path.join(HERE, "draft"))
 import gen_hc  # noqa: E402
 import gen_hc_gemm  # noqa: E402
+import gen_hc_fused  # noqa: E402
 
 QK, Q4B, Q8B = 32, 18, 34
 
@@ -61,6 +62,12 @@ class HC:
         if self.rebuild:
             self.geo["x16_pad"] = gen_hc.X16_PAD
         self.ggeo = dict(self.geo, prove_bounds=True)   # hrx-loom 0.3.0 compiles the k-split GEMM only with the extra assumes
+        # choice decode.hc.fused (HC_DECODE_FUSED): the decode-shaped mixers of the trunk (packets of at most 4 tokens, f16
+        # streams, not the head) as one launch with grid barriers (1) or three launches (3) of gen_hc_fused.py; 0: five launches
+        self.dfused = int(os.environ.get("HC_DECODE_FUSED", "0") or 0)
+        assert self.dfused in (0, 1, 3), f"HC_DECODE_FUSED={self.dfused}: 0, 1 or 3"
+        if self.dfused and not gen_hc_fused.geo_ok(self.geo):
+            self.dfused = 0
 
     # ------------------------------------------------------------------ tensors
     def tensors(self, layers, mtp_layers, recurrent, hv):
@@ -114,7 +121,18 @@ class HC:
                 f"  %pp_bytes = index.constant {HC * HC * 4} : offset\n"
                 "  %pp_size = index.scale %t, %pp_bytes : index, offset -> offset\n"
                 "  %injA = buffer.alloca<global> align(256) %pp_size : buffer\n"
-                "  %injB = buffer.alloca<global> align(256) %pp_size : buffer\n")
+                "  %injB = buffer.alloca<global> align(256) %pp_size : buffer\n" + self._dfused_prologue())
+
+    def _dfused_prologue(self):
+        if not self.dfused:
+            return ""
+        xq, part, lo, sync = gen_hc_fused.scratch_bytes(self.geo)
+        t = "  %hfd_c4 = index.constant 4 : index\n  %hfd_on = index.cmp ule, %t, %hfd_c4 : index\n"
+        for n, b in (("xq", xq), ("part", part), ("lo", lo)) + ((("sync", sync),) if self.dfused == 1 else (("xwb", gen_hc_fused.TMAX * self.W * 4),)):
+            t += f"  %hfd_{n}_b = index.constant {b} : offset\n  %hfd_{n} = buffer.alloca<global> align(256) %hfd_{n}_b : buffer\n"
+        if self.dfused == 1:   # the grid-barrier counter starts at 0 in every command execution
+            t += "  kernel.launch @g_hc_fd_zero[%t](%t, %hfd_sync) : [index](index, buffer)\n"
+        return t
 
     def embed(self, esize, vision):
         """g_embed into %xe (its h output is unused: no first norm, %y stands in for the weight), then the HC copies."""
@@ -140,6 +158,10 @@ class HC:
         if inj:
             T.append(f'  %{tag}_inj = command.parameter %weights, "{inj}" : {vi}\n')
         kind, a, b = pre
+        fd = bool(self.dfused) and not f32 and not head and kind in ("pp", "post")
+        if fd:   # the fused decode mixer for packets of at most 4 tokens; the five-launch text below stays the else branch
+            T.append("  scf.if %hfd_on {\n" + self._dfused_launch(tag, kind, a, b, wb, vn, vi) + "  } else {\n")
+            mark = len(T)
 
         def pp(var):   # var: "h16_live", "h16_live_kt", "q8"
             q8 = var == "q8"
@@ -212,6 +234,9 @@ class HC:
             T.append("  " + dn + "\n")
             T.append(f"  scf.if %hc_mm {{\n    {rs}\n  }}\n")
             T.append("  " + upl + "\n")
+        if fd:
+            T[mark:] = ["".join(("  " + ln) if ln.strip() else ln for ln in "".join(T[mark:]).splitlines(True))]
+            T.append("  }\n")
         # the mixed row's f16 operand (the block's GEMMs); its int8 copy came from g_hc_mix_q8 (quant_wiring adds none: the else exists)
         if not head and xr:   # the %huge mix wrote h16 and its scales
             T.append("  scf.if %hc_mm {\n    scf.if %huge {\n    } else {\n"
@@ -221,6 +246,22 @@ class HC:
             T.append("  scf.if %hc_mm {\n    kernel.launch @g_row_scale_f16[%t](%t, %nH, %h, %s_h, %h16) : [index](index, index, buffer, buffer, buffer)\n"
                      "  } else {\n  }\n")
         return "".join(T)
+
+    def _dfused_launch(self, tag, kind, a, b, wb, vn, vi):
+        post = kind == "post"
+        pa, pt = (["%y", a], ["buffer", "buffer"]) if post else ([], [])
+        wv = f"view<{wb}xi8>"
+        sfx = "post" if post else "pp"
+        if self.dfused == 1:
+            args = pa + ["%x16", f"%{tag}_norm", f"%{tag}_inj", f"%{tag}_down", f"%{tag}_up", "%h", "%h16q", b,
+                         "%hfd_xq", "%hfd_part", "%hfd_lo", "%hfd_sync"]
+            tys = pt + ["buffer", vn, vi, wv, wv] + ["buffer"] * 7
+            return f"    kernel.launch @g_hc_fd_q8_{sfx}_x16[%t](%t, {', '.join(args)}) : [index](index, {', '.join(tys)})\n"
+        a1 = pa + ["%x16", f"%{tag}_norm", f"%{tag}_inj", "%hfd_xq", "%hfd_part", "%hfd_xwb"]
+        t1 = pt + ["buffer", vn, vi, "buffer", "buffer", "buffer"]
+        return (f"    kernel.launch @g_hc_fd1_q8_{sfx}_x16[%t](%t, {', '.join(a1)}) : [index](index, {', '.join(t1)})\n"
+                f"    kernel.launch @g_hc_fd2_q8[%t](%t, %{tag}_down, {b}, %hfd_xq, %hfd_part, %hfd_lo) : [index](index, {wv}, buffer, buffer, buffer, buffer)\n"
+                f"    kernel.launch @g_hc_fd3_q8[%t](%t, %{tag}_up, %h, %h16q, %hfd_xq, %hfd_part, %hfd_lo, %hfd_xwb) : [index](index, {wv}, buffer, buffer, buffer, buffer, buffer, buffer)\n")
 
     def block(self, i, part, pre, lin, f32=False):
         p = "hca" if part == "attn" else "hcf"
@@ -303,7 +344,7 @@ class HC:
         """Kernel defs of every g_hc_* / g_hcks / g_hcmx / g_split_qkv_gate / g_mtp_hc_* launch in TEXT (base names: live_row_skip
         makes the _lv copies), the fused GEMMs with their gfx12 twins when RDNA4 twins are on."""
         used = set(re.findall(r"@(g_hc_\w+|g_split_qkv_gate|g_mtp_hc_\w+|g_spec_rmsnorm_w)\[", text))
-        out = [gen_hc.emit(n, self.geo) for n in sorted(used)]
+        out = [gen_hc_fused.emit(n, self.geo) if n.startswith("g_hc_fd") else gen_hc.emit(n, self.geo) for n in sorted(used)]
         for n in sorted(set(re.findall(r"@(g_hc(?:ks|mx)_\w+)\[", text))):
             k = gen_hc_gemm.emit(n, self.ggeo)
             if rdna4:
