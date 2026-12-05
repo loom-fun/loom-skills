@@ -12,9 +12,14 @@ usage:
                                          -> completions of the fixed request set (greedy + seeded sampling) as JSON lines;
                                             --lean (gates.sh LEVEL=dev): 5 requests (6 with images) of at most 128 tokens (greedy, seeded,
                                             tool call, thinking, one image when the package takes images)
-  spec_check.py compare TARGET.jsonl DRAFT.jsonl [--metrics URL | --metrics-file FILE] [--pkg PKG --llama URL]
+  spec_check.py compare TARGET.jsonl DRAFT.jsonl [--metrics URL | --metrics-file FILE] [--pkg PKG --llama URL] [--strict]
                                          -> exit 1 unless every completion is identical or (with --llama) every
                                             greedy divergence is a near-tie; prints acceptance if --metrics
+                                            --strict (gates.sh: SPEC_STRICT=1): for packages whose drafting is exact by
+                                            design (verify and decode share arithmetic): every completion must be
+                                            identical (no near-tie path, greedy or sampled), and the drafting run must
+                                            have proposed tokens (--metrics/--metrics-file required; without them, or
+                                            with 0 proposals, it exits 2: the comparison proved nothing about drafting)
 gates.sh / port.sh run: record on the drafting server, stop it, serve model_target.json, record, compare.
 A difference is either a bug (verification, acceptance or state replay) or a near-tie flipped by rounding: wide
 verification (more than 4 tokens per epoch) takes the f16 WMMA GEMM where 1-token decode takes the f32 matvec,
@@ -132,9 +137,17 @@ def near_tie_divergence(x, y, pkg, llama):
     return ok, f"first divergence at token {k}: {P.tok.decode(t1[k:k + 1])!r} vs {P.tok.decode(t2[k:k + 1])!r}, llama.cpp gap {gap}"
 
 
-def compare(a_path, b_path, metrics=None, pkg=None, llama=None):
-    a = [json.loads(l) for l in open(a_path)]
-    b = [json.loads(l) for l in open(b_path)]
+def compare(a_path, b_path, metrics=None, pkg=None, llama=None, strict=False):
+    with open(a_path) as f:
+        a = [json.loads(l) for l in f]
+    with open(b_path) as f:
+        b = [json.loads(l) for l in f]
+    if strict:
+        pkg = llama = None   # no near-tie acceptance between two paths of the same package
+    if not a or not b:
+        # A recording that crashed leaves an empty file: zero completions compared proves nothing (was PASS 0/0).
+        print(f"SPEC_CHECK CANNOT: {len(a)} target and {len(b)} drafting completions recorded; nothing to compare")
+        return 2
     bad = ties = 0
     greedy_ok = {}
     for x, y in zip(a, b):
@@ -163,14 +176,24 @@ def compare(a_path, b_path, metrics=None, pkg=None, llama=None):
         bad += 1
         print(f"DIFF: {len(a)} vs {len(b)} records")
     acc = ""
+    proposed = None
     if metrics:
         from bench_common import draft_counters
-        text = (urllib.request.urlopen(metrics + "/metrics", timeout=30).read().decode() if metrics.startswith("http")
-                else open(metrics).read())
+        if metrics.startswith("http"):
+            text = urllib.request.urlopen(metrics + "/metrics", timeout=30).read().decode()
+        else:
+            with open(metrics) as f:
+                text = f.read()
         vals = draft_counters(text)
-        if vals.get("draft_proposed_tokens"):
-            acc = f", acceptance {vals['draft_accepted_inputs'] / vals['draft_proposed_tokens']:.0%} of {int(vals['draft_proposed_tokens'])} proposals"
-    print(f"SPEC_CHECK {'PASS' if not bad else 'FAIL'}: {len(a) - bad - ties}/{len(a)} completions identical, {ties} near-tie{acc}")
+        proposed = vals.get("draft_proposed_tokens", 0)
+        if proposed:
+            acc = f", acceptance {vals['draft_accepted_inputs'] / proposed:.0%} of {int(proposed)} proposals"
+    mode = " (strict)" if strict else ""
+    if strict and not bad and not proposed:
+        why = "no drafting metrics given" if proposed is None else "the drafting run proposed no tokens"
+        print(f"SPEC_CHECK CANNOT{mode}: {len(a)}/{len(a)} completions identical, but {why}, so drafting was not exercised")
+        return 2
+    print(f"SPEC_CHECK {'PASS' if not bad else 'FAIL'}{mode}: {len(a) - bad - ties}/{len(a)} completions identical, {ties} near-tie{acc}")
     return 0 if not bad else 1
 
 
@@ -184,4 +207,4 @@ if __name__ == "__main__":
         flag = "--metrics" if "--metrics" in sys.argv else ("--metrics-file" if "--metrics-file" in sys.argv else None)
         m = sys.argv[sys.argv.index(flag) + 1] if flag else None
         opt = lambda f: sys.argv[sys.argv.index(f) + 1] if f in sys.argv else None
-        sys.exit(compare(sys.argv[2], sys.argv[3], m, opt("--pkg"), opt("--llama")))
+        sys.exit(compare(sys.argv[2], sys.argv[3], m, opt("--pkg"), opt("--llama"), "--strict" in sys.argv))
