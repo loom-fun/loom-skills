@@ -689,6 +689,10 @@ CHOICE("prefill.gdn.ab_wmma", "bool", False, "GDN_AB_WMMA", from_pr="q38pf-fuse2
 CHOICE("prefill.gdn.ab_rows", "int", 64, "GDN_AB_RT", from_pr="qwen4-strix-epi", devices=["rdna3"], kernels=["g_gemm_ab_f32w"], rows=ROWS_PREFILL,
        doc="Rows per workgroup of prefill.gdn.ab_wmma's F32-weight kernel (64, 32, 16; gen_gdn_ab.row_tile): fewer rows run more workgroups "
        "(the 64-row form is latency-bound at 35 workgroups for a 2k epoch on 40 CUs), each re-reading the stacked weight rows from L2.")
+CHOICE("prefill.gdn.ab_ksplit", "bool", False, "GDN_AB_KSPLIT", from_pr="qwen4-strix-nummove", devices=["rdna3"], kernels=["g_gemm_ab_f32w"], rows=ROWS_PREFILL,
+       doc="prefill.gdn.ab_rows 16 with 64 stacked rows (2 x 32 value heads) needs 4 of the kernel's 8 waves: waves 4-7 repeated waves "
+       "0-3's tiles. On, they take the second 32 columns of each 64-wide K step and the two halves add through LDS before the store "
+       "(half the MMAs per wave; another summation order than ab_rows alone).")
 CHOICE("prefill.gdn.o16", "bool", False, "GDN_O16", from_pr="q38pf-fuse2", devices=["rdna3"], kernels=["g_gdn_chunk_o16", "g_gdn_norm_gate_s_o16", "g_row_scale*"],
        rows=ROWS_PREFILL, doc="GEMM epochs (with the gated chunk kernel): the GDN output written as f16 with unit row scales by its producers; "
        "no g_row_scale_f16_live pass (gen_llm.gdn_o16).")
