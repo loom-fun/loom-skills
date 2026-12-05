@@ -867,12 +867,6 @@ CHOICE("moe.route.prefill_wm", "bool", False, "MOE_ROUTE_WM", kernels=["g_moe_ro
            "-49 % in isolation, but +56 % end to end (run 45309456312: 2.2 vs 1.4 ms per 2197-token layer): off.")
 CHOICE("mla.prefill.xq_rev", "bool", False, "MLA_XQ_REV", kernels=["g_mla_xlist"], **_DS2P,
        doc="Expanded quad list latest-first. kbench mla_xpf run 45309654317: xflash 4k chunk +73 %: off.")
-CHOICE("mla.prefill.xlist_global_barrier", "bool", False, "MLA_XLIST_GBAR", kernels=["g_mla_xlist"],
-       kits=["deepseek2"], rows=ROWS_PREFILL, from_pr="fleet-workgroup-barrier-global",
-       doc="g_mla_xlist: lane 0 writes the quad list and counts (xq, xcnt) in global memory and all lanes read them after a "
-           "barrier; kernel.barrier<workgroup> orders LDS only (the SDK of sdk_pin.py current: no store wait before the s_barrier, plain loads "
-           "after it). On: that barrier is kernel.barrier<global>. Kernel case mla_xlist_sync (+ _negcontrol: the host "
-           "interpreter reports the race).")
 
 # The reference kit's remaining generator settings retain their shipped defaults. Debug-only ablations belong below.
 _MLA_DECODE = dict(kits=["deepseek2"], rows=ROWS_DECODE + ROWS_STREAMS, kernels=["g_mla_dsplit", "g_mla_dcombine"])
@@ -1287,6 +1281,7 @@ NOT("catalog build switch: hand-written catalog packages are exempt from resolut
 NOT("provenance of a snapshot build (the stamp records it), not a model choice", "LOOM_SKILLS_COMMIT")
 NOT("derived by build.py (token ring offset = the recurrent state bytes aligned to 256, loom-skills#1797), never set by hand", "LLM_RING_OFFSET")
 NOT("negative control of e2b_ktest.py (kernel tests that must fail), never part of a build", "E2B_KTEST_NEG")
+NOT("negative control of qsa_ktest.py union_sync_case (must fail in the interpreter), never part of a build", "QSA_KTEST_NEG")
 NOT("profiling ablation or debug switch, never part of a published build", "FLASH2_ABL", "DBG_NO_FLASH", "DBG_NO_GEMM")
 NOT("deepseek2 kernel benchmarks that omit computation or write debug data", "MLA_DEC_ABL", "MLA_XE_DBG", "MLA_XF_ABL", "MOE_CW_NODQ", "MOE_ROUTE_NOTOPK")
 

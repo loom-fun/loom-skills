@@ -1062,14 +1062,16 @@ print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
         > "$out/determinism_${p1}_c$p2.log" 2>&1
       tail -3 "$out/determinism_${p1}_c$p2.log"; res[$s]=$(tail -1 "$out/determinism_${p1}_c$p2.log" | cut -c1-120);;
     coldrepeat)   # coldrepeat:V[:N]: N fresh servers, cold + warm long greedy requests; all runs' texts identical per kind
-      rm -f "$out/coldrepeat_$p1.jsonl"; crok=1
-      for i in $(seq 1 "${p2:-4}"); do
+      rm -f "$out/coldrepeat_$p1.jsonl"; crok=1; crn=${p2:-4}
+      for i in $(seq 1 "$crn"); do
         serve_alone "$p1" || { crok=0; break; }
         step "coldrepeat $p1 run $i"
-        "$T" "$B/cold_repeat.py" run "$url" --model "$cardid" --log "$out/coldrepeat_$p1.jsonl" 2>&1 | tail -3
+        "$T" "$B/cold_repeat.py" run "$url" --model "$cardid" --log "$out/coldrepeat_$p1.jsonl" > "$out/coldrepeat_${p1}_$i.log" 2>&1 \
+          || { crok=0; tail -3 "$out/coldrepeat_${p1}_$i.log"; break; }
+        tail -3 "$out/coldrepeat_${p1}_$i.log"
       done
-      [ $crok = 1 ] || { res[$s]=ERROR; continue; }
-      "$T" "$B/cold_repeat.py" check "$out/coldrepeat_$p1.jsonl" | tee "$out/coldrepeat_$p1.log"
+      [ $crok = 1 ] || { res[$s]="ERROR: a server or request failed (coldrepeat_${p1}_*.log)"; continue; }
+      "$T" "$B/cold_repeat.py" check "$out/coldrepeat_$p1.jsonl" --runs "$crn" | tee "$out/coldrepeat_$p1.log"
       res[$s]=$(tail -1 "$out/coldrepeat_$p1.log" | cut -c1-200);;
     ktest)
       fam=$("$T" -c "import json, sys; print((json.load(open(sys.argv[1])).get('family') or {}).get('name') or '')" "$D/$p1/pkg/llm_config.json" 2>/dev/null)
