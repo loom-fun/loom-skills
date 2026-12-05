@@ -71,8 +71,8 @@ are in the other KB nodes at the most specific level; write what you learn back 
    evidence comes from DevLab); never both on one GPU type (section 7). Against the cached references ("Step 5"). A failure is
    debugged, not parked (method and tools, cheapest rung first: topic `kernel-debug`).
 8. **Record every technique, wins and losses**: `perf.py` with a label (`--reverted` for a discarded build), `bench/decisions.jsonl`
-   ("Step 6"); in a campaign, one row per technique in its technique log, with the resource columns beside the rows (device ms
-   per step, DRAM bytes per token, J per token, tokens per step: base -> variant); facts to the KB node they were measured at (topic
+   ("Step 6"); in a campaign, one row per technique in its technique log, with the resource columns of step 6 beside the rows
+   (base -> variant); facts to the KB node they were measured at (topic
    `kb-authoring`).
 
 Repeat from step 2, revising the targets at the events section 1 names, until section 6 ends the row, then the lane. Report as section 9 says.
