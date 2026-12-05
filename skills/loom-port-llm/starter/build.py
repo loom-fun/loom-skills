@@ -1223,6 +1223,12 @@ if OWN_R9700:
             assert len(_pat.findall(_pt)) == 1, f"prepare.loom: policy name {_f}"
             _pt = _pat.sub(lambda m: f'// "{_to}"\nglobal.rodata.def {m.group(1)} = bytes("{_to.encode().hex()}")', _pt)
     open(_pp, "w", encoding="utf-8", newline="\n").write(_pt)
+    for _f in sorted(os.listdir(_rprog)):   # the set's other programs that name a policy (vision_prepare.loom: weights.loom)
+        if _f != "prepare.loom" and _f.endswith(".loom"):
+            _vp = os.path.join(_rprog, _f)
+            _vt, _n = dual_target.rename_policies(open(_vp, encoding="utf-8").read(), _names)
+            if _n:
+                open(_vp, "w", encoding="utf-8", newline="\n").write(_vt)
     _sm = json.load(open(os.path.join(_sub, "model.json")))
     _fix = lambda p: ("program/r9700/" + p[len("program/"):]) if p.startswith("program/") else _names.get(p, p)
     _src = _sm["programs"]["source"]
@@ -1242,6 +1248,8 @@ if OWN_R9700:
         if not os.path.lexists(os.path.join(pkg, "parameter", _f)):
             shutil.move(os.path.join(_sub, "parameter", _f), os.path.join(pkg, "parameter", _f))
     shutil.rmtree(_sub)
+    _bad = dual_target.unresolved_policies(pkg, card)
+    assert not _bad, f"policy files a program names outside its program set's data: {_bad}"
 print("package:", os.path.join(pkg, "model.json"), f"(model id {model_id!r})")
 print("speculative decoding:", f"{DRAFT['kind']} drafter, depth {DRAFT['depth']}" if DRAFT else "off")
 print(f"context {a.context} tokens (native {native}), KV pool {a.pool} positions = {kv / 2**30:.1f} GiB, weights {weights_bytes / 2**30:.1f} GiB"

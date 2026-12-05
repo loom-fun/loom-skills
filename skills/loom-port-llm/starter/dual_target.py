@@ -386,6 +386,45 @@ def apply_dir(program_dir):
     return [n for n in files if apply_file(os.path.join(program_dir, n))]
 
 
+
+LOOM_NAME = re.compile(r'bytes\("((?:[0-9a-f]{2})+)"\)')
+
+
+def rename_policies(text, names):
+    """A program set's copy of a program that names policy files (prepare.loom, vision_prepare.loom: a weight policy as
+    rodata bytes): every `bytes("<hex NAME>")` of a renamed NAME.loom (names: {old: new}, e.g. weights.loom ->
+    weights_r9700.loom) names the new file. Returns (text, count)."""
+    hexes = {f.encode().hex(): t.encode().hex() for f, t in names.items() if f.endswith(".loom") and t != f}
+    n = 0
+
+    def sub(m):
+        nonlocal n
+        if m.group(1) in hexes:
+            n += 1
+            return f'bytes("{hexes[m.group(1)]}")'
+        return m.group(0)
+    return LOOM_NAME.sub(sub, text), n
+
+
+def unresolved_policies(pkg, card):
+    """[(program set, program, NAME.loom)] for every .loom file a set's input program names as rodata that is not one of
+    the set's data files: the loader resolves a policy name against the set's data, so such a component fails to load
+    (an image component: 503 "image component is unavailable")."""
+    out = []
+    for name, ps in card.get("programs", {}).items():
+        inputs = ps.get("inputs", [])
+        data = {d for i in inputs if isinstance(i, dict) for d in i.get("data", [])}
+        for i in inputs:
+            path = i["path"] if isinstance(i, dict) else i
+            for h in LOOM_NAME.findall(open(os.path.join(pkg, path), encoding="utf-8").read()):
+                try:
+                    s = bytes.fromhex(h).decode()
+                except UnicodeDecodeError:
+                    continue
+                if s.endswith(".loom") and s not in data:
+                    out.append((name, path, s))
+    return out
+
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         sys.exit(__doc__)

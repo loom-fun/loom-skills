@@ -1161,6 +1161,7 @@ PY
       curl -fsSL --retry 2 "$base/info.json" -o "$out/info_card.json" 2>/dev/null || rm -f "$out/info_card.json"
       fa=(); { grep -q '"vision"' "$card/llm_config.json" || grep -q '"vision"' "$D/$p1/pkg/llm_config.json"; } 2>/dev/null && fa+=(--vision)   # the card's, or the rebuilt package's image input
       "$T" "$here/.github/scripts/r9700_func.py" "$url" "$cardid" "$out/func_$p1.json" ${fa[@]+"${fa[@]}"} $([ -f "$out/info_card.json" ] && echo --info "$out/info_card.json") 2>&1 | tee "$out/func_$p1.log"
+      curl -s --max-time 20 "$url/v1/status" > "$out/status_$p1.json" 2>/dev/null   # per component: phase, and the load error of a failed one
       res[$s]=$(tail -1 "$out/func_$p1.log");;
     vllmdet)   # vllmdet:V : vLLM's run-to-run determinism: the dev golden prompt set recorded twice (salts a, b), token for token; the card's golden2 question
       [ -n "$safetensors" ] || { res[$s]="ERROR: not a safetensors package"; continue; }

@@ -255,3 +255,34 @@ class EncodingsFirstTests(unittest.TestCase):
                 dual_target.encodings_first(enc)
         finally:
             os.environ.pop("LOOM_LIBRARY_SPLIT") if old is None else os.environ.__setitem__("LOOM_LIBRARY_SPLIT", old)
+
+
+# The R9700 program set's vision_prepare.loom as gen_component.py writes it: its weight policy named as rodata.
+VISION_PREPARE = ('global.rodata.def @vision_scope = bytes("' + "vision".encode().hex() + '")\n'
+                  'global.rodata.def @vision_policy = bytes("' + "weights.loom".encode().hex() + '")\n')
+
+
+class PolicyNameTests(unittest.TestCase):
+    """A program set resolves the policy files its programs name against its own data files: the R9700 set (data
+    weights_r9700.loom) whose vision_prepare.loom still named weights.loom served no image input (503)."""
+
+    def package(self, vision_prepare):
+        d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d)
+        os.makedirs(os.path.join(d, "program/r9700"))
+        Path(d, "program/r9700/prepare.loom").write_text('global.rodata.def @policy = bytes("' + "weights_r9700.loom".encode().hex() + '")\n')
+        Path(d, "program/r9700/vision_prepare.loom").write_text(vision_prepare)
+        card = {"programs": {"r9700": {"inputs": [{"path": "program/r9700/prepare.loom", "data": ["weights_r9700.loom", "llm_config_r9700.json"]},
+                                                  "program/r9700/vision_prepare.loom"], "libraries": []}}}
+        return d, card
+
+    def test_unrenamed_vision_policy_is_unresolved(self):
+        d, card = self.package(VISION_PREPARE)
+        self.assertEqual(dual_target.unresolved_policies(d, card), [("r9700", "program/r9700/vision_prepare.loom", "weights.loom")])
+
+    def test_renamed_vision_policy_resolves(self):
+        text, n = dual_target.rename_policies(VISION_PREPARE, {"weights.loom": "weights_r9700.loom", "llm_config.json": "llm_config_r9700.json"})
+        self.assertEqual(n, 1)
+        self.assertIn("weights_r9700.loom".encode().hex(), text)
+        self.assertIn("vision".encode().hex(), text)   # other rodata untouched
+        d, card = self.package(text)
+        self.assertEqual(dual_target.unresolved_policies(d, card), [])
