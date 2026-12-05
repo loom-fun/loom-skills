@@ -156,6 +156,16 @@ For devices whose only measurement backend is leased XSJ hardware, run `kb.py ro
   re-ran the unchanged baseline's gates, kernel tests and logits (32 h; only when the candidate's fails, `base_if_fail`); dead variants
   retried by every later step (8 h; not served again after two failed loads); card names that failed on the runner (7 h; the
   workflows' CPU preflight).
+- **Two cuts measured and not made** (replayed on the 185 SDK-uplift qualifications of Nov 30-Dec 3 2026, no GPU):
+  - *Dropping the uplift's same-job baseline sessions* (compare the candidate with the card's published rows, methodology rule 17).
+    The published row differs from the same runner's baseline by more than 3 % on 13 % of rows (median 0.8 %, p90 3.6 %, up to
+    93 %), so at the row band 117 of 175 qualifications (67 %) would need the confirming ABBA anyway: more runner time than one A/B.
+    At the uplift's 10 % threshold only 8 (5 %) would, but a card row up to 1.9x below today's baseline (Flash-Next decode) would let
+    a regression of half pass, and the runner guard (old side vs card) has nothing to check. The baseline sessions stay.
+  - *`ab_jobs.py --sequential` as the default* (2+2 sessions, 6+6 near a reject threshold). On the 96 normal-speed 3+3 jobs it runs
+    31 % fewer perf sessions and misses no reject, but 8 of 759 rows pass at 2+2 that 3+3 finds regressed beyond their band (the
+    promotion test); extending near the band edge too removes the saving (1 % fewer at 0.015). 3+3 stays the default; `--sequential`
+    stays for questions that only the reject threshold decides.
 - **Job anatomy and the iteration rule.** Measured on 156 R9700 jobs (2026-11-16), a typical 95-minute experiment job is: setup + the 3
   builds 2.5 min (3 %), func 15 min (16 %), ktest 1 min (1 %), perf 9 min (10 %), gates against the vLLM reference about 70 min (72 %),
   including a gate of the unchanged base every time. Cost-wise a round is almost all gates, so:
