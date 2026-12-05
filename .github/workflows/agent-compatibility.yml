@@ -14,7 +14,9 @@ jobs:
   installation-and-resources:
     # Linux runs the pinned SDK's compile/link tests (~15 CPU-minutes of tests): six weight-balanced parts as parallel jobs, each
     # over the runner's cores (tests/run_sharded.py). Windows has no SDK: one job.
+    timeout-minutes: 30
     strategy:
+      fail-fast: false   # every failing part shows in one run
       matrix:
         include:
           - {os: ubuntu-latest, part: "0/6"}

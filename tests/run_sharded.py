@@ -87,8 +87,6 @@ def main():
 
     def run(k, shard):
         """Run one shard, echoing its lines as they come (prefixed by shard) so a hung or killed worker shows its last test."""
-        if not shard[1]:
-            return 0, ""
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / "ids.txt"
             f.write_text("\n".join(shard[1]))
