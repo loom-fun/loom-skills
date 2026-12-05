@@ -24,7 +24,7 @@ card with the evidence, never loosened.
 - **Fallback** (vLLM cannot run on any runner): transformers + amd-quark on CPU behind the same `/completion` shim (a second engine class in
   `vllm_shim.py`).
 
-## Runner findings (vLLM 0.18.0 rocm700, Qwen3.8-27B Quark MXFP4, DevLab 2026-11-15)
+## Runner findings (vLLM 0.18.0 rocm700, Qwen3.8-27B Quark MXFP4, DevLab)
 - Install: uv + python 3.12 venv + the vllm.ai ROCm wheel, 35-80 s per runner (once; the venv is reused by later jobs). The runners lack three things the
   install adds: libopenmpi3t64/libnuma (apt, or downloaded .debs unpacked into the venv where there is no sudo), Python.h (python3.12-dev, else uv's
   standalone python), and hipcc + HIP headers (the TheRock `rocm[libraries,devel]` pip packages) for Quark's MXFP4 emulation, which JIT-compiles HIP kernels.

@@ -1,6 +1,6 @@
 # gfx1150 (Strix Point): decode
 
-## Matvec grid size (`decode.mv.wg1`) on 16 CUs (Qwen3.5-4B, hrx-loom 0.2.0, 2026-11-16, local, 2 sessions per variant)
+## Matvec grid size (`decode.mv.wg1`) on 16 CUs (Qwen3.5-4B, hrx-loom 0.2.0, local, 2 sessions per variant)
 
 | `MV_WG1` | decode | decode @2k | prefill 1k / 2k |
 |---|---|---|---|
@@ -9,7 +9,7 @@
 | **1024** | **32.3 (+2.4 %)** | **30.4 (+5.2 %)** | 1007 / 1029 |
 | 8192 | 28.9 | 27.1 | 1005 / 1026 |
 
-**Opportunity, not pursued (PM decision 2026-11-16).** A grid of a quarter the workgroups suits a GPU with 16 CUs: the only device-sensitive lever found. Not applied: the key is not
+**Opportunity, not applied.** A grid of a quarter the workgroups suits a GPU with 16 CUs: the only device-sensitive lever found. The key is not
 `per_target` and gfx1150 shares the gfx11-generic programs with Strix Halo, so a gfx1150-only value needs its own program set
 (or a per-device twin), and Strix Halo has not been measured at 1024. `MV_WG_LONG=256` and `GEMM_M256=0` (tie / prefill -7 %) do not help.
 

@@ -88,7 +88,7 @@ header-only sparse stub (nothing downloaded), then `DRY_RUN_RESULT {...}` (archi
 
 Its exit code says where it stopped (2 download, 3 chat template or uncovered architecture,
 4 build/serve, 5 kernel tests, 6 smoke); only then do you need the manual steps below for that
-stage. Verified on Qwen3-0.6B (Q8_0/Q4_K_M) and Qwen3.5-0.8B (Q4_K_M).
+stage.
 
 ## Workflow, step by step (what port.sh does; use it to debug a stage)
 

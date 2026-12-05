@@ -65,8 +65,7 @@ spellings are in topic `kernels-ir`, "Schedule and memory controls".
 ## hrx-loom 0.2.0: rewritten chat history
 
 - **Generated prefixes are not automatically checkpointed.** Bolt thinking-on tool turns still re-prefill the whole history
-  ([issue #40](https://github.com/loom-fun/loom-skills/issues/40),
-  [current-SDK reproduction](https://github.com/loom-fun/loom-skills/actions/runs/44165222659/job/134329462508)).
+  ([issue #40](https://github.com/loom-fun/loom-skills/issues/40)).
   The model writes bare `<channel|>`; the unchanged template inserts a preceding newline in the next prompt. The first mismatches
   are tokens 197, 386 and 442 (token 101 becomes token 107, then 101), after 92.5%, 92.8% and 94.4% of the previous totals.
   All six thinking-on replies match the reference, but all three follow-ups report cached=0. Thinking off reuses over 99%.
@@ -87,15 +86,11 @@ spellings are in topic `kernels-ir`, "Schedule and memory controls".
   library, so the package compiles with 0 errors and registration fails when a compile request clones the kernel
   (`/v1/status`: code 5, `source value %87 has no target remap`, 87 = id - 65536; `rewrite/remap_payload.c`). Only kernels that a
   device compiles fail, so one GPU family can register and the other not.
-- Bit: Qwen3.8-27B with both `quant/q4_0` choices ([R9700 run 44312519207](https://github.com/loom-fun/loom-skills/actions/runs/44312519207),
-  [44332419573](https://github.com/loom-fun/loom-skills/actions/runs/44332419573), and gfx1151): the int8 matvecs and m256 GEMMs put
-  the rdna3 flash attention's `%out_layout` at about value 65,600. Kernel counts were a coincidence (dropping any kernel before it
-  moved it under the limit on gfx1151, not the rdna4 twin compiled on the R9700); Laguna-XS-2.1 (94k lines) and large kbench test
+- Bit: Qwen3.8-27B with both `quant/q4_0` choices (R9700 and gfx1151): the int8 matvecs and m256 GEMMs put
+  the rdna3 flash attention's `%out_layout` at about value 65,600; Laguna-XS-2.1 (94k lines) and large kbench test
   modules hit the same limit.
 - Workaround (kit): `dual_target.encodings_first` reorders a deep file (estimated depth above 60,000 values, or an encoding-typed line
   past 4 MB) so the leading funcs and every encoding-typed kernel come first, wherever they were; it raises if they alone are too deep.
-  Before this fix it reordered only the kernels ahead of the first command program, and Qwen3.8-27B's MTP weight converter
-  (`@llm_prep_q6_k_q4_0`) sits in the middle of its kernels.
 - Split (kit, `split_library.py`, choice `target.library.split`, default auto): when the encoding kernels alone are too deep
   (unsloth Qwen3.8-27B UD-Q4_K_XL: six GEMM formats x tiles x gfx12 twins), build.py moves them (with their twins and the inline
   helpers they call) into `program/llm_kernels_N.loom` libraries listed BEFORE `program/llm.loom` in the card; llm.loom launches
@@ -116,19 +111,17 @@ spellings are in topic `kernels-ir`, "Schedule and memory controls".
 - **A development version string does not identify a compatible export ABI.** Flash-Next programs built for source
   `314238a81c0f` (`0.2.0.dev0`, CI artifact 13628412621) fail registration on released source `0cd370f2baaa`:
   `text_publish_epoch_v1` declares 12 arguments but the runtime requires 13; the old image export also has 3 rather than 5 arguments.
-  A failed arm is not a performance result ([diagnostic run](https://github.com/loom-fun/loom-skills/actions/runs/44164029861)).
+  A failed arm is not a performance result.
   Use the exact source/wheel pin with historical programs, or regenerate against the current SDK and revalidate. Unused-argument
   adapters can isolate catalog arithmetic diagnostically; they do not prove package correctness or justify a production rollback.
-  The original generator recreated the published program hash while sharing one checkpoint in the
-  [valid old/current comparison](https://github.com/loom-fun/loom-skills/actions/runs/44188965599).
   Unlock: an explicit export-ABI revision in package metadata and an early compatibility check.
 - **Keep the CI selector separate from its installation directory.** Selectors such as `ci:13628412621` must reach the installer
-  unchanged, but Python venv rejects colons in Linux root paths. This was a DevLab tooling bug, fixed by normalizing only the
-  directory name ([PR 1245](https://github.com/loom-fun/loom-skills/pull/1245)); implicit card pins already choose safe sibling roots.
+  unchanged, but Python venv rejects colons in Linux root paths. Normalize only the
+  directory name; implicit card pins already choose safe sibling roots.
 
 ## hrx-loom 0.1.0: tools (compile, test, profile)
 
-Recorded by the mxfp4st campaign, 2026-11-15/16 (hrx-loom 0.1.0 from PyPI, DevLab R9700 runners).
+Measured on hrx-loom 0.1.0 from PyPI, DevLab R9700 runners.
 - **No assembly listing.** `loom-compile --format=` offers only `amdgpu-hsaco` (`amdgpu-asm`, `-isa`, `llvm-ir`: "not available in this binary").
   Bit: the fp8 GEMM's gap to the WMMA peak was searched with timing ablations, 6 DevLab rounds. Workaround: disassemble the code object
   with ROCm's `llvm-objdump` (topic `optimize-loop`, "Local pre-flight"). In SDK 0.3.0: debug-bundle listings and `loom-compile-report`
@@ -175,20 +168,20 @@ Recorded by the mxfp4st campaign, 2026-11-15/16 (hrx-loom 0.1.0 from PyPI, DevLa
   checkpoint (`head_weights.loom`) made the FIRST weight load on a fresh R9700 VM fail: HAL `RESOURCE_EXHAUSTED` at
   `runtime/src/iree/hal/drivers/amd/fabric/memory.c:394` (`memory_create`, libamdf ENOMEM) at ~28 GB with VRAM free before the serve,
   independent of the staging size. loom-serve drops the connection, the registration goes `retiring` and every later request is 503
-  "model is unavailable" until a restart, which then loads fine. Not page cache, host RAM or a race (runs 43819656377 .. 43827038741).
-  Workaround: every prepared tensor in the main weight policy (5/5 fresh-VM probes pass, run 43864913856); never hide it with a restart.
+  "model is unavailable" until a restart, which then loads fine. Not page cache, host RAM or a race.
+  Workaround: every prepared tensor in the main weight policy (5/5 fresh-VM probes pass); never hide it with a restart.
   Unlock: a first load that works with two plans, or a precise error naming what the second plan allocates.
 - **Scratch is sized at every packing shape.** loom-serve prepares every command program (verify too) at every default packing shape
   (`schedule.c` `loom_serve_text_default_shapes`: tokens 1..prefill, spans 1..tokens, up to (1024, 1024)) and allocates scratch for the
   largest, while `build.py`'s `program_scratch` evaluates only (prefill, rows). Bit: a per-span scratch was fine at (1024, 4) and 29 GB at
-  (1024, 1024): `RESOURCE_EXHAUSTED` at serve (run 43821931908). Workaround: cap per-span scratch (`min(spans, N)`) and check
+  (1024, 1024): `RESOURCE_EXHAUSTED` at serve. Workaround: cap per-span scratch (`min(spans, N)`) and check
   `program_scratch` at (prefill, prefill). Unlock: the program's real span bound as a fact of the packing shapes.
 
 ## hrx-loom 0.1.0: grid-wide synchronization (persistent kernels)
 
 - **Expressible, not supported.** A device-wide barrier works on gfx1201: lane 0 spins on `view.atomic.rmw<addi>` / `view.atomic.load`
   (`scope = device`) between two `kernel.barrier<workgroup>`, with `buffer.fence scope(device)` release before and acquire after (without
-  the fences a probe read stale neighbour data, kbench 43807976177). Missing: (a) a cooperative launch or residency guarantee
+  the fences a probe read stale neighbour data). Missing: (a) a cooperative launch or residency guarantee
   (`kernel.launch.config` has workgroups, workgroup size and cluster size only; more workgroups than fit at once deadlock, and there is no
   `max_resident` / CU-count query in the launch-config region); (b) a native grid barrier (`kernel.barrier<global>` is a workgroup
   rendezvous with a global fence); (c) the device-scope acquire makes every mutable load of the kernel coherent, streamed weights
@@ -199,4 +192,4 @@ Recorded by the mxfp4st campaign, 2026-11-15/16 (hrx-loom 0.1.0 from PyPI, DevLa
 ## Verified to work (not limits)
 
 - Parameter views above 2^31 bytes (`view<2542796800xi8>`, the 2.54 GB bf16 embedding and head) load and run on gfx1201 (ktest
-  head_argmax / embed PASS, run 43770308768).
+  head_argmax / embed PASS).

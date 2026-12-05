@@ -61,7 +61,7 @@ Kernel inventory:
   after the plan (`encode_epoch`); `g_penalize` changes at most 64 logits in llama.cpp's space (after the
   softcap / logit divisor; a softcapped value pushed past the cap stays exact through an out-of-range raw
   encoding the candidate store decodes), and a penalized greedy span takes its argmax from `g_head_topk` (k = 1).
-  Other rows keep the old path. The ring costs every model 512 bytes per slot and one small kernel per
+  The ring costs every model 512 bytes per slot and one small kernel per
   advance (`g_hist_penalize`); the memory budget leaves the ring out.
 - text only (image content parts are rejected; text parts are joined).
 

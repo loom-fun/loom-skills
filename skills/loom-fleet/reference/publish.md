@@ -6,7 +6,7 @@ store) is [targeted-fix.md](targeted-fix.md) section 5; the ratchet's design is 
 `loom-benchmark/scripts/card/promote_staging.py` moves approved staging packages to their final repos on the owner's go-ahead.
 SDK uplifts use the [per-model qualification workflow](../../loom-migrate/SKILL.md). Successful cards publish immediately and failed candidates go to staging.
 
-**Release tags** (owner rule, 2026-11-16). loom-skills: every promotion to `main` (with its loom-fun cards) tags the merge commit
+**Release tags**. loom-skills: every promotion to `main` (with its loom-fun cards) tags the merge commit
 `sdkX.Y.Z-uN`: X.Y.Z is the hrx-loom SDK version the release targets; N counts the promotions on that SDK, starting at 0 and resetting
 to 0 on a new SDK (`sdk0.1.0-u0`, `sdk0.1.0-u1`, `sdk0.2.0-u0`, ...). No `v` prefix and no dot before N: the tag is deliberately not semver
 (a semver tool would read `-N` as a pre-release) and stays unambiguous if the SDK ever uses four version parts.
@@ -35,7 +35,7 @@ dropped or loosened, and `org_status` marks the repo `fix` (populate-org.md step
 `.github/nightly-models.json` in the same PR, and republish as gates go green. Only `done` (below) needs every gate
 passing.
 
-**Card text rule: every fetch line names its preset** (owner rule, 2026-11-17). The renderer always prints
+**Card text rule: every fetch line names its preset**. The renderer always prints
 `loom-fetch huggingface:REPO:PRESET ...` (legacy pins: `--preset=PRESET`), single-preset cards included (`...:chat`), on every GPU block.
 A preset added to a published card later must never break a published command: hrx-loom 0.1.0 and 0.2.0 both refuse a multi-preset
 card fetched without a preset ("select explicitly"). A card or doc that prints a fetch line without the preset is a bug
@@ -50,10 +50,10 @@ with the headroom (`memcheck.sh`); refresh the pin before its `expires` (loom-se
 
 **Memory budget** (one number for the whole card; details in the loom-kb `org` topic (`kb.py route --topic org`)):
 - On every regeneration pass `make_info.py build --memory-bytes N` explicitly, N being build.py's printed value for
-  the regenerated programs. It is not picked up from build.py, and a carried-over old value mislabels the card (#151
-  now refuses it when the programs changed).
+  the regenerated programs. It is not picked up from build.py, and a carried-over old value mislabels the card (it is refused when the programs
+  changed).
 - The gates, the devlab-perf job and the nightly entry all use that same N.
-- A memory-capped package (budget below context plus pool headroom) keeps a measured 2 GiB margin (build.py, #130):
+- A memory-capped package (budget below context plus pool headroom) keeps a measured 2 GiB margin (build.py):
   with pool equal to the context and no margin, a full-context request is refused with a 503.
 
 **Pausing a model:** list what would be done next, one step per line in a file, and republish the card only (DIR
@@ -128,14 +128,12 @@ For DevLab-backed devices, use the elastic pool to sweep cards' gates and perfor
 ## Performance on DevLab-backed devices
 
 The standard performance source for DevLab-backed devices is a `devlab-perf` job (Loom with the card's programs and llama.cpp on the
-same runner). Loom used to measure well below a local session on DevLab (prefill -25 to -52 %): the DevLab runners'
-SMU firmware (BIOS 1.12, SMU 0x0a640600) lowers the memory-fabric clocks (FCLK/UCLK) while the CPU is idle, and Loom
-parked its CPU while the GPU worked. Loom is now served with an active wait (`serve.sh` turns `--device=amdgpu` into
-`amdgpu://?completion_spin_ns=4294967295`; `LOOM_ACTIVE_WAIT=0` opts out, for A/B only), and DevLab matches or beats
-the old local numbers. Local runs are for development only (the optimize/port loop, kernel A/B, quick checks), and
+same runner). The DevLab runners' SMU firmware (BIOS 1.12, SMU 0x0a640600) lowers the memory-fabric clocks (FCLK/UCLK) while the CPU is idle
+(prefill -25 to -52 % if Loom parks its CPU while the GPU works). Loom is served with an active wait (`serve.sh` turns `--device=amdgpu` into
+`amdgpu://?completion_spin_ns=4294967295`; `LOOM_ACTIVE_WAIT=0` opts out, for A/B only). Local runs are for development only (the optimize/port loop, kernel A/B, quick checks), and
 a Loom number measured without the active wait is not comparable with a card's.
 
-**Exception: a card measured at a non-default power mode** (methodology rule 18; owner rule 2026-11-20). The DevLab Strix Halo
+**Exception: a card measured at a non-default power mode** (methodology rule 18). The DevLab Strix Halo
 runners run at 85 W; a card that states another power mode (the local GMKtec EVO-X2 in BIOS performance mode, ~123 W) comes from
 ONE local job that measures every engine of that GPU's table at that power, interleaved:
 `WORK=DIR LOCAL_HF_CACHE=1 POWER_LOG=1 POWER_BAND="120 125" MIN_MEMAVAIL_GB=40 flock GPU.lock .github/scripts/devlab_perf.sh EXP.json JOB`

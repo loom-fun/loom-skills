@@ -1,9 +1,7 @@
 # Architecture of the skill repo: layout, registries, testing, guards
 
 Explanation (why the repo is built this way). Process lives in [targeted-fix.md](targeted-fix.md) and [campaign.md](campaign.md); the
-facts live in `skills/loom-kb`. Status when written: the layout, router, fleet tools, sampler, choice registry and the device/quant/methodology registries are on
-the integration branch; the guards (`fleet/scope_lint.py`, `fleet/ownership.json`, `.github/workflows/impact.yml`) and the
-device-generic A/B job generator (`.github/scripts/ab_jobs.py`) land from their own PRs, and this file names them where they matter.
+facts live in `skills/loom-kb`.
 
 ## Contents
 - Goals and the invariant
@@ -91,8 +89,7 @@ compared within a mode or flagged); the verdict of a stratum is its worst member
 (`promote_check.py`): a (model, GPU) republishes only when every row >= published - band, gates pass and the text matches or is a
 near-tie; a better head build stays unpublished (an improvement is recorded, not trusted) until a second run confirms it; a worse one
 leaves the published package serving and gets a regression ticket. `fleet/baselines.json` stores the promoted value and run link per
-(model, GPU, row), which also catches slow cumulative drift. The sampler was validated by replaying a past A/B: the representative's
-verdict applied to its stratum is compared with every member's full verdict (agreement, false pass, false alarm, runner-hours).
+(model, GPU, row), which also catches slow cumulative drift. Replay check: the representative's verdict applied to its stratum is compared with every member's full verdict.
 
 ## Registries: devices, quants, methodology
 

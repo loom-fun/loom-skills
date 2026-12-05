@@ -1,6 +1,6 @@
 # Family inkling2: long-context
 
-Measured on Strix Halo gfx1151, hrx-loom 0.2.0, f16 KV cache, 2026-11-22/23. Same-session cool A/B (start below ~65 C, sclk recorded).
+Measured on Strix Halo gfx1151, hrx-loom 0.2.0, f16 KV cache. Same-session cool A/B (start below ~65 C, sclk recorded).
 
 ## Prefill attention past 32k (`g_ink_attention_flash2_far`) — kept
 
@@ -8,8 +8,7 @@ Measured on Strix Halo gfx1151, hrx-loom 0.2.0, f16 KV cache, 2026-11-22/23. Sam
   `s_waitcnt vmcnt(0)` between the two K/V prefetch loads (found in the compile report and `llvm-objdump` of the hsaco).
 - Packing P to f16 before the half-wave XOR-16 shuffle (`vector<8xf32> -> vector<8xf16>`, bitcast to `vector<4xi32>`, 4
   shuffles instead of 8) removes ~24 live VGPRs and is bit-identical (`INK_FAR_PF16=1`). That made room for a 2-buffer LDS
-  ping-pong (`INK_FAR_DB=1`: 37,888 B LDS, 225 VGPR, 0 spills, 1 barrier per 32 keys instead of 2). Technique credit:
-  woct0rdho/feather-attn (MIT).
+  ping-pong (`INK_FAR_DB=1`: 37,888 B LDS, 225 VGPR, 0 spills, 1 barrier per 32 keys instead of 2).
 - Kernel at 66k tokens: 22.98 -> 26.4-26.8 TFLOP/s (+15-17 %). TTFT 64k / 100k / 150k / 200k: -2.1 / -4.5 / -5.6 / -4.4 %
   (-8.05 s at 200k). 8k-32k prefill and decode neutral. Not kept: `TS=4` (re-streams K/V, -49 %), a head-fast grid (-2 %:
   tile-fast shares a KV head in the 32 MB MALL), an `scf.if` guard around the prefetch (the compiler waited at the join),

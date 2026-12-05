@@ -1,6 +1,6 @@
 # Topic: decode (bandwidth-bound token generation)
 
-Levers for 1-token and multi-token decode matvecs, attention and the head. Numbers come from the Flint (40B MoE) and Muse Glimmer (30B dense) ports on Strix Halo, measured against llama.cpp ROCm (lemonade-sdk/llamacpp-rocm b1355) on the same GGUF unless a lever says otherwise. The kernels named here are in `loom-port-llm/starter/gen_llm.py` unless stated (MoE: `gen_moe.py`, `reference/lfm2moe-example/gen_moe_lfm.py`).
+Levers for 1-token and multi-token decode matvecs, attention and the head. Numbers are from the Flint (40B MoE) and Muse Glimmer (30B dense) ports on Strix Halo, measured against llama.cpp ROCm (lemonade-sdk/llamacpp-rocm b1355) on the same GGUF unless a lever says otherwise. The kernels named here are in `loom-port-llm/starter/gen_llm.py` unless stated (MoE: `gen_moe.py`, `reference/lfm2moe-example/gen_moe_lfm.py`).
 
 ## Contents
 
@@ -50,10 +50,10 @@ The starter's `g_quant_q8` already publishes planar activations: int8 codes `[ro
   Emit one kernel variant per (format, K, swiglu, R, TG), named `_r{R}`.
 - **Result.** On Nemotron-3.5-Bolt-E4B (Gemma-4 E4B, Q4_K_M), decode went from
   54.2 to 59.9 tok/s, half of the gap to the roofline in one change. Check c4
-  afterwards: it regressed until the 4-token target was lowered to 128.
+  afterwards (it regressed until the 4-token target was 128).
 - **In the starter, on by default** (`pick_r()` in gen_llm.py; `MV_ADAPT=0` turns it off,
   `MV_WG1` / `MV_WG4` set the targets; `make_kernel_tests.py` tests the `_r{R}` variants
-  the model launches). Hidden-1024 models gain the most: in fresh-agent trials decode went
+  the model launches). Hidden-1024 models gain the most: decode went
   from 92 to 144 tok/s (Qwen3.5-0.8B) and from 124 to 157 tok/s (Qwen3-0.6B, where
   `MV_WG4=512` also beat 128 on 4 streams).
 - **Keep 1- and 4-token R equal (the default).** R changes the summation order, so
@@ -63,7 +63,7 @@ The starter's `g_quant_q8` already publishes planar activations: int8 codes `[ro
   (interleaved medians: fixed R=16 118 / 249 tok/s, same R 131 / 368, separate R 131 / 514
   for decode / 4 streams). Setting `MV_WG4` opts into separate 4-token R; then the
   consistency gate can fail (it did on Qwen3-0.6B), so run it; on Bolt-E4B `MV_WG4=128` passed
-  consistency and gave 4 streams +8.6 % with decode unchanged (Nov 2026 trial).
+  consistency and gave 4 streams +8.6 % with decode unchanged.
 
 ## Fused 1-token QKV and paired-row gated FFN
 
@@ -122,24 +122,11 @@ The starter's `g_quant_q8` already publishes planar activations: int8 codes `[ro
 
 ## Small-model RMSNorm + Q8 experiment (Qwen3.5-0.8B)
 
-Measured scope: hidden 1024, DevLab, SDK 0.2.0, issue #1106 (2026-11-17). No model rule or serving improvement was adopted.
-The experimental residual/RMSNorm producer retained its F32 result while publishing the existing planar Q8 ABI.
+Measured scope: hidden 1024, DevLab, SDK 0.2.0. A residual/RMSNorm producer that keeps its F32 result and also publishes the planar Q8 ABI did not convert to a model win; not adopted.
 
-- [Kernel A/B 44167771341](https://github.com/loom-fun/loom-skills/actions/runs/44167771341), e647a41f: all 12 exact/reference
-  cases passed. Complete-chain wall time fell 11.6–20.5% across nine width/row/device combinations over five interleaved
-  runs each. Sum HAL `dispatch_function` rows only; command-operation rows repeat their samples.
-- [Paired real-model Strix profile 44173422464](https://github.com/loom-fun/loom-skills/actions/runs/44173422464),
-  base 5f590bc2/head 6782988a, 400 tokens each: norm+quant time 160.705→191.198 ms; total device busy
-  1496.810→1528.090 ms. The producer bucket explains 97.5% of that increase. Exactly 47×401 norm/quant pairs fused;
-  all other kernel launch counts stayed equal. Fused latency was 6.131 us in the model versus 3.526 us in isolation.
-  This localizes a cost without establishing a register-pressure, cache, or scheduling cause.
-- [Serving A/B 44170483430](https://github.com/loom-fun/loom-skills/actions/runs/44170483430) emitted three sessions per
-  side and `repeat_rows=1`, below the fast-model rule of six sessions/three repeats. Its rates are diagnostic only,
-  never promotion evidence. Profile request wall time is also not a throughput verdict.
-- [Chunk-publication A/B 44174119125](https://github.com/loom-fun/loom-skills/actions/runs/44174119125), e226fc0f:
-  all 12 exact/reference cases passed. Chunk 8 versus fused 32 case medians were 2.586/2.631 us at one row and
-  2.592/2.659 us at four rows, with separated five-run ranges, but 5.187/4.990 us at 63 rows. Chunk 16 had no clear
-  all-shape gain. Lower VGPR use (132→104→96 for 32/16/8-value publication) did not prove a serving improvement.
+- Kernel A/B: all 12 exact/reference cases passed; complete-chain wall time fell 11.6-20.5% across nine width/row/device combinations (five interleaved runs each). Sum HAL `dispatch_function` rows only; command-operation rows repeat their samples.
+- Paired real-model Strix profile, 400 tokens each: norm+quant time 160.7 -> 191.2 ms; total device busy 1496.8 -> 1528.1 ms (the producer bucket is 97.5% of the increase). Fused latency 6.13 us in the model vs 3.53 us in isolation; cause (registers, cache, scheduling) not established.
+- Serving A/B with three sessions per side and `repeat_rows=1` is below the fast-model rule of six sessions/three repeats: diagnostic only, never promotion evidence. Profile request wall time is not a throughput verdict.
+- Chunk publication: chunk 8 vs fused 32 was 2.59/2.63 us at one row and 2.59/2.66 us at four rows, but 5.19/4.99 us at 63 rows; chunk 16 had no clear all-shape gain. Lower VGPR use (132 -> 104 -> 96 for 32/16/8-value publication) did not prove a serving improvement.
 
-Open: a producer design that wins in the model, measured with the fast-model session plan; the isolated kernel win did not
-convert.
+Open: a producer design that wins in the model, measured with the fast-model session plan.

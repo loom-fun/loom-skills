@@ -16,7 +16,6 @@ the repo root; `campaign.md`, `targeted-fix.md` and `architecture.md` are in `sk
 - Optimization
 - SDK migrations
 - Image ports
-- Rules that are project history, not practice
 
 ## Goals and measures
 
@@ -86,7 +85,7 @@ the repo root; `campaign.md`, `targeted-fix.md` and `architecture.md` are in `sk
 | # | Rule | Source | Where |
 |---|---|---|---|
 | 43 | All GPU work on DevLab, never the local GPU, including perf numbers; local GPU never idle on DevLab | brief; owner rules | `skills/loom-kb/method/decisions.md` section 7; `campaign.md` "DevLab" |
-| 44 | Runner labels (Strix always with `Linux`; R9700 about 3 concurrent) | brief | `campaign.md` "DevLab"; `skills/loom-kb/device/*/*/device.json` |
+| 44 | Runner labels (Strix always with `Linux`; runner counts: see `campaign.md` "DevLab") | brief | `campaign.md` "DevLab"; `skills/loom-kb/device/*/*/device.json` |
 | 45 | Compare only within one job on one runner; ABBA | brief; owner rule | `campaign.md` "DevLab"; `targeted-fix.md` section 4 |
 | 46 | Poll with one background loop >= 120 s; never `gh run watch`; do not re-trigger queued runs | brief | `campaign.md` "DevLab" |
 | 47 | Labels and base changes via REST; `gh issue view` fails; conflicted PRs get no CI | brief; owner rule | `campaign.md` "DevLab", "Hygiene" |
@@ -152,8 +151,3 @@ the repo root; `campaign.md`, `targeted-fix.md` and `architecture.md` are in `sk
 | 76 | Image backends are timed in block-alternating sessions (one resident model, block order rotated per repeat, cases seed-major), with the same size, steps and guidance sent to every backend | owner rule | `skills/loom-port-image/SKILL.md` "Timing fairly"; `scripts/bench_images.py --alternate` |
 | 77 | Backends that draw their own noise are compared on CLIPScore and PickScore with a paired bootstrap interval, never on PSNR or LPIPS | owner rule | `skills/loom-port-image/SKILL.md` step 6; `scripts/metrics.py scores --baseline` |
 | 78 | A Hugging Face image card publishes performance like the LLM cards: every backend timed, the quality columns, a Methodology list and `REPORT.md`; bold marks the best value in each column, not the Loom row | owner rule | `skills/loom-port-image/SKILL.md` steps 7 and 9, "Timing fairly"; `reference/card-template.md` |
-
-## Rules that are project history, not practice
-
-Campaign-specific state (which models, which PRs, the Windows red-team harness branch, a particular GPU's status) is not a rule and is
-deliberately not ported; a new campaign records its own in its `status.json` and `DECISIONS.md`.

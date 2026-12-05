@@ -1,7 +1,6 @@
 # qwen35 hybrids over the elastic memory budget: garbled output, then a server crash (hrx-loom 0.2.0)
 
-Notes only (not filed upstream). Seen on the gfx1201 16 GB class (Radeon RX 9070 XT, Linux 7.0, hrx-loom 0.2.0 from PyPI), 2026-11-17,
-while measuring `fleet/devices/gfx1201-16gb.json`. Nothing in it is specific to that GPU: it is a property of elastic backing with a
+Seen on the gfx1201 16 GB class (Radeon RX 9070 XT, Linux 7.0, hrx-loom 0.2.0 from PyPI). Nothing in it is specific to that GPU: it is a property of elastic backing with a
 `--memory_bytes` budget, so it can affect any GPU served that way.
 
 ## What happens
@@ -45,9 +44,7 @@ runs exactly this as a bisection and records each probe (`confirm`) and the garb
 | Ornith-1.5-9B | 15e9 | 93184 | 94208 | 95232, 97280 | 130048 |
 | Ornith-1.0-9B | 15e9 | 224256 | (none seen) | 225280 | 229376 |
 
-Garbled answers (the content field, first characters): Qwen3.5-4B `"!覆[,]euxigiauroง itzer餐限显arenteket boutallon影虾…"`,
-Qwen3.5-9B `"!нду独有禾 Fakiseauáros ANEL Pics不成功jadienheim…"`, Ornith-1.5-9B `"!отре籁جري筏uzziAINER…"`. A fresh server answers
-"Paris" at every context up to the working maximum. Every other architecture of the 32 models that fit 16 GB (Qwen2.5, Qwen3, Qwen3-VL,
+Garbled answers are multi-script noise starting with `!`. A fresh server answers "Paris" at every context up to the working maximum. Every other architecture of the 32 models that fit 16 GB (Qwen2.5, Qwen3, Qwen3-VL,
 gemma-3/4, LFM, Llama, Nemotron, gpt-oss, Mellum, HyperCLOVAX, Spark) gave only clean 503s above its maximum.
 
 ## Consequences

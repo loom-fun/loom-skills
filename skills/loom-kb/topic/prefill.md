@@ -53,8 +53,7 @@ Levers for the WMMA GEMMs, flash attention, chunk size and fusions. Numbers come
 
 - `g_attention_fallback_list` lists the tiles flash2 computes (their first tokens, which its workgroups read) and
   compacts every other token, padding included, into a list, using an atomic counter. The split-K attention then runs over
-  that list with an indirect grid (`[buffer]` launch). Before compaction, padding
-  tokens did full attention work.
+  that list with an indirect grid (`[buffer]` launch).
 
 ## Per-token RoPE + KV store (`qk_rope()`)
 
@@ -79,8 +78,7 @@ Levers for the WMMA GEMMs, flash attention, chunk size and fusions. Numbers come
 ## Settled for starter ports (do not re-run these A/Bs under the same conditions)
 
 **Settled for starter ports (dense / Qwen3.5 hybrid, ≤ 4B): don't re-run these A/Bs on the same device, shapes and design;
-reopen one for a new device, a larger model or a changed kernel.** Fresh-agent
-trials re-tested them on Qwen3.5-0.8B and the defaults won or tied every time:
+reopen one for a new device, a larger model or a changed kernel.** On Qwen3.5-0.8B the defaults won or tied:
 `GEMM_N_FASTEST=0` (slower prefill, 3 trials), `MV_WG1=1024` (no decode win), `--prefill 4096`
 (short prefill −20–37 %; 2048 ≈ 1024 within noise). On the R9700 (64 CUs) the larger chunk wins for small models (hidden size ≤ 2048: Qwen3-0.6B +7..+24 %, Gemma-4-E2B +5..+15 %, Qwen3-1.7B +11..+18 % from 8k) and loses at 1k/2k on big ones (Qwen3-14B −8/−5 %): `build.py --prefill-r9700 N` (or `prefill_capacity_r9700` in llm_config.json) adds a second preset `<preset>-r9700` that only the R9700 Quick start fetches. On a starter port, spend the budget on fusion
 (design the layer's data flow so intermediates stay in registers/LDS/L2 instead of crossing DRAM: fused QKV or norm fusion, which you write in a copy of the generator; pairing Qwen3.5's tiny GDN alpha/beta matvecs

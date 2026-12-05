@@ -14,9 +14,9 @@ with `dispatch-events`); hardware counters, counter-ranges, device metrics and e
 `--compile-report=details` works (`matrix_fp8/bf8_native_kind` unscaled, `matrix_fp4_native_kind` none: no native MXFP4 matrix op on gfx12).
 Recipe: topic `optimize-loop`, "Profiling".
 
-Measurements on the 16 GB class (`gfx1201-16gb`, a Radeon RX 9070 XT, hrx-loom 0.2.0). The R9700's packages run unchanged (same
+The 16 GB class (`gfx1201-16gb`, measured on a Radeon RX 9070 XT, hrx-loom 0.2.0): the R9700's packages run unchanged (same
 chip, same programs); per model only the context differs: `fleet/devices/gfx1201-16gb.json` (32 of the 50 R9700 cards fit), by `loom-benchmark`
-`test_9070xt.py` (hrx-loom 0.2.0, 2026-11-17, a desktop machine). Serving (the registry's card serve_args), elastic backing:
+`test_9070xt.py`. Serving (the registry's card serve_args), elastic backing:
 - `--memory_bytes=15000000000`: 17.1 GB board, ~1.1-1.5 GB held by a desktop session.
 - `--state_slab_bytes=4mib` and `--weight_slab_bytes=64mib`: elastic state is committed per KV plane in 64 MiB slabs by default (82 planes =
   5.5 GB before the first request) and weights/workspace in 1 GiB slabs; the small slabs give +20-38 % context on 0.2.0 with perf rows within

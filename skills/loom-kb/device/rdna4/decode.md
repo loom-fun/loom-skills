@@ -1,7 +1,6 @@
 # Device family rdna4: decode and drafted verify (R9700, Qwen3.8-27B)
 
-What bounds a drafted step on the R9700 and what was tried (q38r9700 campaign, engineer "verify"; `devlab-kbench` suite `mv_q38` and `devlab-perf`, all runner r9700;
-the suite and the generator knobs are at commit b82a5cab of branch `q38r9700-verify-exp`, not merged).
+What bounds a drafted step on the R9700 and what was tried (`devlab-kbench` suite `mv_q38` and `devlab-perf`, runner r9700).
 
 - **The int8 matvecs are at the bandwidth ceiling.** Kernels exactly as the model builds them, weights beyond the 64 MB MALL (launches cycle over distinct tensors),
   per launch: gate+up q4_k swiglu 5120 -> 17408 (100 MB) 0.160 ms 1 token, 0.162 ms 4 tokens (620 GB/s); down 17408 -> 5120 (50 MB) 0.080 / 0.082 ms;
@@ -17,7 +16,7 @@ the suite and the generator knobs are at commit b82a5cab of branch `q38r9700-ver
 - Not built: restore-free replay (the replay kernels reading the capture slots), fusing conv / conv_commit / qk_norm into the recurrence (~240 launches,
   ceiling ~1 ms = +2.5 % decode), delayed commit into the next step's front kernels (ninfer / Lucebox): each needs rewriting the GDN kernels to one bit-exact order
   and lifts only drafted decode.
-- Few-kernel / persistent verify step (MXFP4 27B, R9700, lane ostep; kbench `pstep_r9700`, e2e 43812485595): a software grid barrier (device-scope
+- Few-kernel / persistent verify step (MXFP4 27B, R9700; kbench `pstep_r9700`): a software grid barrier (device-scope
   atomics + `buffer.fence scope(device)` release/acquire, correct only with both fences) costs 1.3-1.9 us per phase, a back-to-back launch 0.6-0.7 us:
   persistence buys nothing by itself. Persistent int8 matvecs tie at best (G=1024 workgroups); consumer prologues (rmsnorm / silu + q8 in the matvec)
   lose 28-250 % because every workgroup re-reads the activation. Producer-in-epilogue (`decode.verify.fuse=swq`: gate + up of 32 rows per workgroup,

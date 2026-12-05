@@ -30,8 +30,8 @@ only `X.weight`. The inspector derives the format from the U8 dtype plus the sca
 
 ## Known checkpoints
 
-- amd/Qwen3.8-27B-Quark-AWQ-MXFP4 (qwen35 hybrid, 19.8 GB, one safetensors file, repo sha 93245f7): MXFP4 linears 12.9 GB, bf16 embed and lm_head 5.1 GB,
-  bf16 MTP 0.85 GB, bf16 vision 0.92 GB. Used by Paiton, Radiance and saber.
+- amd/Qwen3.8-27B-Quark-AWQ-MXFP4 (qwen35 hybrid, 19.8 GB, one safetensors file): MXFP4 linears 12.9 GB, bf16 embed and lm_head 5.1 GB,
+  bf16 MTP 0.85 GB, bf16 vision 0.92 GB.
 
 - `export.pack_method: "reorder"` is Quark's int4 nibble reorder (`quark/torch/utils/pack.py` `Pack_4_bits`: [0 2 4 6 1 3 5 7]); the fp4 planes of this export are in
   element order (element `2j` low nibble), verified on the real checkpoint (`quant/mxfp4s`). No reorder is applied.

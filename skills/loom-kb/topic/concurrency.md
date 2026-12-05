@@ -15,14 +15,10 @@ equals depth 0, tune.py's per-row margin keeps a drafter that wins single-stream
 
 A gated epoch verifies its anchors as ordinary known spans in a separate verify stage per `(s, s)` shape (`llm.gated` 1, id packed with the shape index in the gate flag): the speculative flag and credit are not set on the device plan, and the stage skips the recurrent-state capture and the replay (every gated delta-net layer would otherwise run its conv and recurrence twice). Qwen3.5-9B four streams: gate 139.8 vs depth 0 142.8 tok/s (was 130.2).
 
-## DFlash2 crashed under concurrency on elastic backing: kernels that index per-token metadata check liveness
+## Kernels that index per-token metadata check liveness
 
-- Fixed: **DFlash2 crashed under concurrency on elastic backing** (`driver_failure DATA_LOSS gpu.event_wait`;
-  Qwen3.8-27B, Muse-Glimmer-30B, Flint). A propose stage holds a power-of-two cohort of blocks; when fewer spans
-  propose (one request still prefilling while others draft: tune.py's "two requests 0.5 s apart"), the trailing
-  block tokens are not live and `g_token_info` gives them span -1. `g_dfl_conv` (DFlash2's conv modulation) read
-  `records[span]` without checking liveness and ran far outside the metadata buffer: garbage on fixed backing,
-  a fault on elastic. It now treats dead tokens as span 0 with no taps. Found by bisecting on Flint (selector off:
-  still crashed; conv off: passed); after the fix the full DFlash2 passes tune.py's concurrency check 3 of 3.
-  Kernels that index per-token metadata must check `info[t][2]` (live) first: cohort stages always carry dead
-  tokens.
+- A propose stage holds a power-of-two cohort of blocks; when fewer spans propose (one request still prefilling while
+  others draft: tune.py's "two requests 0.5 s apart"), the trailing block tokens are not live and `g_token_info` gives
+  them span -1. A kernel reading `records[span]` unchecked runs outside the metadata buffer (garbage on fixed backing,
+  `driver_failure DATA_LOSS gpu.event_wait` on elastic); `g_dfl_conv` treats dead tokens as span 0 with no taps.
+  Kernels that index per-token metadata must check `info[t][2]` (live) first: cohort stages always carry dead tokens.

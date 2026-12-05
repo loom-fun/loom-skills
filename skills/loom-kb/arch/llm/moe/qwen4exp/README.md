@@ -25,46 +25,48 @@ Math (llama.cpp `src/models/qwen4exp.cpp`; traps a reimplementation gets wrong):
   gate/up Q4_K (Q5_K on layer 2). MTP: one QSA + MoE block with its own mixers, `eh_proj` per stream on
   [enorm(e); hnorm(h_s)] (hnorm is 10240-wide), its own head mixer.
 
-## Optimization lane (Strix Halo, DevLab, Dec 2026)
+## Optimization levers (Strix Halo, DevLab)
 
-Each lever ends with a stop reason. Everything kept is bit-identical: the greedy text matched the base on every A/B. The kept levers are template defaults with config switches (`program/config.loom`; `0` restores the base kernels).
+Everything kept is bit-identical (greedy text matched the base on every A/B) and is a template default with a config switch
+(`program/config.loom`; `0` restores the base kernels). Combined vs the generator base: AR decode +3.8 %, MTP decode +3.7 %, pp1k
++2.6 %, pp2k +7.3 %; the per-lever gains overlap and do not add.
 
-Kept (combined vs the generator base: AR decode +3.8 %, MTP decode +3.7 %, pp1k +2.6 %, pp2k +7.3 %, plus the decode-HC and prefill-HC-scaled steps):
+Kept:
+- BF16 router and GDN alpha/beta, packed in place at load (every value is BF16-exact in the GGUF; the build checks): MTP decode +1.3 %.
+- Prefill HC down GEMM over full K with 64x320 tiles for passes above 2048 rows (`hc_down_schedule` 0; input read once instead of 5x): pp2k +4.2 %.
+- Two-stage sampler (243 chunk extrema, then the selection tail): AR decode +1.8 %.
+- Lane-resident routed-expert prefill kernels (`expert_prefill` 2; 128-row records, the only matrix schedule): down Q5_1 -6 %.
+- Decode HC bandwidth (`hc_decode_*`, `hc_prefetch_bytes`: pipelined down/inject, wide up/mix, ten-wave combine, 1 MiB MALL prefetch of the down weight): AR +1.5 %.
+- Prefill HC scaled route (`hc_prefill_scaled` 1: the combine publishes an F32 inverse RMS and the matrix GEMMs rebuild the normalized operand): pp2k +1.4 %, pp1k +0.9 %.
+- Shared expert beside routing (`ffn_shared_overlap` 1; gate/up beside the router projection, down beside the top-10 selection): AR +1.1-1.8 %, MTP +0.8 %.
+- One-row AR recordings (`single_row_stage` 1; drops ~236 zero-workgroup launches per token): AR +2.0 %.
+- Fused GDN decode (`gdn_decode_rows` 4, `kernel/gdn_decode.loom`; conv, alpha/beta, recurrence and gated norm in one launch per GDN layer, packets of <= 4 rows): AR +1.9 %, MTP +1.1 %.
+- Draft depth 3 (depth 5 ties; 7 and 15 are slower).
 
-- BF16 router and GDN alpha/beta, packed in place at load. Every value is BF16-exact in the GGUF, and the build checks that. MTP decode +1.3 %.
-- Prefill HC down GEMM over full K with 64x320 tiles for passes above 2048 rows (`hc_down_schedule` 0). The input is read once instead of 5x. pp2k +4.2 %.
-- Two-stage sampler (243 chunk extrema, then the selection tail). AR decode +1.8 %.
-- Lane-resident routed-expert prefill kernels (`expert_prefill` 2). Prefill and decode use 128-row records, the only matrix schedule. Effect is small (down Q5_1 -6 %).
-- Decode HC bandwidth: pipelined down/inject, wide up/mix, ten-wave combine, 1 MiB MALL prefetch of the down weight (`hc_decode_*`, `hc_prefetch_bytes`). AR +1.5 %.
-- Prefill HC scaled route: the combine publishes an F32 inverse RMS and the matrix GEMMs rebuild the normalized operand (`hc_prefill_scaled` 1). pp2k +1.4 %, pp1k +0.9 %.
-- Draft depth 3. Depth 5 ties; 7 and 15 are slower.
+Stopped (measured, same conditions):
 
-Round 2 kept (bit-identical, greedy text identical; same-prompt A/Bs on clean hosts; combined vs main e89c55a5 in one job: AR +3.0 %, MTP +1.2 %, prefill flat; the per-lever gains below overlap and do not add):
-
-- Shared expert beside routing (`ffn_shared_overlap` 1): the shared expert's gate/up runs beside the router projection and its down beside the top-10 selection. AR +1.1-1.8 %, MTP +0.8 %.
-- One-row AR recordings (`single_row_stage` 1): one-token packets run a one-row target suffix and layer-zero prefix, dropping ~236 zero-workgroup launches per token. AR +2.0 %.
-- Fused GDN decode (`gdn_decode_rows` 4, `kernel/gdn_decode.loom`): convolution, alpha/beta, recurrence and gated norm in one launch per GDN layer for packets of at most 4 rows. AR +1.9 %, MTP +1.1 %.
-
-Stopped:
-
-| Lever | Stop reason |
+| Lever | Result |
 |---|---|
-| Combine fused into decode down/inject (2 launches per mixer) | AR flat, MTP -0.7 %. Launch count is not the bound. |
-| Wider int8 / BF16 hi-lo prefill HC down routes | pp1k +0 %, MTP decode -2.9 %. The shared kernel's LDS/VGPR growth costs decode. |
-| `hc_up_raster` 1 | Worse than raster 0 (pp2k 1507-1536 vs 1568). |
-| Decode expert GEMV more loads in flight, 4 rows/wave down | Within noise (+0.6/+0.7 %). The gate/up 16-to-12-wave occupancy drop cost -1.5 % with everything combined. |
-| Dense prefill 128x256 panels + z fused into GDN projection | Priced < 1 % (dense GEMMs at 74-80 % of the WMMA rate); measured -1 % / +0.2 %. |
-| Expert prefill design 3 (K128 windows, double-buffered down) | Ties design 2 (0.218 vs 0.219 ms/token). |
-| Expert prefill design 4 (two weight windows in flight, cross-tile prefetch) | Hangs on the GPU (kernel tests time out at 900 s; serving stalls). |
-| MALL prefetch beside latency-bound decode launches (`decode_prefetch`), routed-expert head prefetch (`route_prefetch`) | Net loss: together -1.8 % AR vs the overlap alone. Kept opt-in (default 0). |
-| Shared expert as an 11th routed slot (`single_row_shared_slot`) | Removes two launches but serializes the shared expert that the overlap hides. Kept opt-in (default 0). |
-| Prefill HC down split 64x160 / tall 128x320 tiles (`hc_prefill_down`) | pp2k flat (1586/1584 vs 1591) and the tile kernel tests failed. LDS occupancy is not the bound. Not merged. |
-| Expert prefill streamed items (designs 5/6: static-stride, claim counter) | Design 5 within noise (expert_matrix 0.222 vs 0.230 ms/token, pp2k flat). Design 6 changed the text. The design 4 hang was an out-of-bounds record read past the item count. Not merged. |
-| MTP proposal gate (withhold low-confidence rows), depth 5/7 with the gate | Gate 3: -5 % (depth 3), -8 % (depth 5). The withheld row costs more accepted tokens than its verify row costs. Gate 1 ties. Not merged. |
-| Direct (uncached) parameter I/O | Refused: PLE rows are 90 B and HAL file transfers need 512-byte alignment. Lever stays open: align the PLE rows in the package. |
+| Combine fused into decode down/inject (2 launches per mixer) | AR flat, MTP -0.7 %: launch count is not the bound |
+| Wider int8 / BF16 hi-lo prefill HC down routes | pp1k +0 %, MTP decode -2.9 % (shared kernel's LDS/VGPR growth costs decode) |
+| `hc_up_raster` 1 | worse than 0 (pp2k 1507-1536 vs 1568) |
+| Decode expert GEMV more loads in flight, 4 rows/wave down | within noise; gate/up 16-to-12-wave occupancy drop cost -1.5 % combined |
+| Dense prefill 128x256 panels + z fused into GDN projection | priced < 1 % (dense GEMMs at 74-80 % of the WMMA rate); measured -1 % / +0.2 % |
+| Expert prefill design 3 (K128 windows, double-buffered down) | ties design 2 (0.218 vs 0.219 ms/token) |
+| Expert prefill design 4 (two weight windows in flight, cross-tile prefetch) | hangs the GPU (out-of-bounds record read past the item count) |
+| Expert prefill streamed items (static-stride / claim counter) | static-stride within noise (0.222 vs 0.230 ms/token, pp2k flat); claim counter changed the text |
+| MALL prefetch beside latency-bound decode launches (`decode_prefetch`), routed-expert head prefetch (`route_prefetch`) | together -1.8 % AR vs the overlap alone; opt-in (default 0) |
+| Shared expert as an 11th routed slot (`single_row_shared_slot`) | removes two launches but serializes the shared expert the overlap hides; opt-in (default 0) |
+| Prefill HC down split 64x160 / tall 128x320 tiles (`hc_prefill_down`) | pp2k flat (1586/1584 vs 1591), tile kernel tests failed: LDS occupancy is not the bound |
+| MTP proposal gate (withhold low-confidence rows), depth 5/7 with it | gate 3: -5 % (depth 3), -8 % (depth 5); gate 1 ties |
+| Direct (uncached) parameter I/O (`--parameter_mode=direct`) | refused: PLE rows are 90 B, HAL file transfers need 512/512/512 alignment; open lever: align the PLE rows in the package |
 
-Open gaps vs gufo (pp2048 split, ms/token): experts 0.287 vs 0.189. A pp2k pass touches all 512 experts on every layer, 77 GB of weights, which floors it at 0.152 ms/token at 230 GB/s; we stream at about 160 GB/s, gufo at about 199. HC is 0.104 vs 0.065 (the down GEMM runs 1 workgroup per CU, LDS-bound). AR decode is 31.4 vs about 32 (28.9 before round 2): dense projections, experts, head and GDN run at 186-233 GB/s; the HC mixers and launch gaps make up the rest.
+Remaining gap vs gufo (pp2048, ms/token): experts 0.287 vs 0.189 (a pp2k pass touches all 512 experts on every layer, 77 GB of
+weights, floor 0.152 ms/token at 230 GB/s; Loom streams ~160 GB/s, gufo ~199); HC 0.104 vs 0.065 (the down GEMM runs 1 workgroup
+per CU, LDS-bound). AR decode 31.4 vs ~32 tok/s: dense projections, experts, head and GDN run at 186-233 GB/s; HC mixers and launch
+gaps make up the rest.
 
-DevLab measurement: on some Strix hosts the drafted and AR perf sessions stall (6-25 tok/s), and the published 0.2.0 card stalls the same way. Those stalls coincide with loadavg 13-20 and IO pressure 55-80 while the NVMe sits idle. A same-prompt check (`ab_decode.py`) or another host resolves it. `--parameter_mode=direct` is refused: PLE rows are 90 B and HAL file transfers need 512/512/512 alignment.
+DevLab measurement: on some Strix hosts the drafted and AR perf sessions stall (6-25 tok/s; the published 0.2.0 card too), coinciding
+with loadavg 13-20 and IO pressure 55-80 while the NVMe sits idle. A same-prompt check (`ab_decode.py`) or another host resolves it.
 
-llama.cpp baseline memory: llama.cpp (b1371 ROCm, b12211 Vulkan) loads with load mode "none" by default on Strix Halo, so the 27.5 GB PLE table becomes a CPU buffer in RAM (anon RSS ~27 GB; MemAvailable fell to 5-8 GiB on a 128 GB machine). `--no-repack` does not change that. `-lm mmap` keeps the table file-backed and reads rows on demand, as Loom and Gufo do: anon RSS 0.3 GB, but 1.3-2 GB of NVMe reads per 300-token request and drafted decode 25-30 % slower (ROCm 30.6-33.6 to 23.8, Vulkan 35.6 to 27.1). Cards use llama.cpp's defaults for the margin and may show `-lm mmap` as a separate memory-matched column.
+llama.cpp baseline memory: llama.cpp (b1371 ROCm, b12211 Vulkan) loads with load mode "none" by default on Strix Halo, so the 27.5 GB PLE table becomes a CPU buffer in RAM (anon RSS ~27 GB; MemAvailable fell to 5-8 GiB on a 128 GB machine); `--no-repack` does not change that. `-lm mmap` keeps the table file-backed and reads rows on demand, as Loom and Gufo do: anon RSS 0.3 GB, but 1.3-2 GB of NVMe reads per 300-token request and drafted decode 25-30 % slower (ROCm 30.6-33.6 to 23.8, Vulkan 35.6 to 27.1). Cards use llama.cpp's defaults for the margin and may show `-lm mmap` as a separate memory-matched column.

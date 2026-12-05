@@ -19,7 +19,6 @@
   - Result: 8 spans 5.9 ms; a new 16-span variant does 16 spans in 8.7 ms and 12 in 8.6 ms.
   - Every variant rounds and breaks ties like the 1-span kernel (kernel tests `head_spans16` / `head_spans12`).
   - Muse-Glimmer 4 streams: 193 -> 160 ms per epoch.
-  - The earlier "16-span head was slower" finding (Qwen3.8-27B) was this LDS limit.
 - **DFlash block = depth + 1 tokens** (llama.cpp's `n_max + 1`), capped at the trained block size, instead of the
   full 16-token block. At depth 3, 4 streams propose 16 tokens (int8 matvec, one weight pass) instead of 64 (GEMM),
   and 1 stream proposes 4 instead of 16.
@@ -33,7 +32,7 @@
   put the Q5_K gate/up kernel at 233 VGPRs (6 waves per SIMD), against 48 VGPRs and 15 waves for 1 token.
   - Measured: 1144 vs 817 us (gate/up 6656 x 19968), 588 vs 424 us (down 19968 x 6656).
   - See "Did not help" for what was tried.
-- **Re-attributed after those changes** (Muse-Glimmer, 156 ms epoch, doubling in package copies, c4ep):
+- **Attribution after those changes** (Muse-Glimmer, 156 ms epoch, doubling in package copies, c4ep):
   - 16-token trunk matvecs: +114.5 ms.
   - Proposal program: +20.3 ms (its matvecs +11.8, its 12-row head +7.9).
   - Verify head: +9.6 ms. Warm: +5.0 ms. Decode attention: +4.5 ms.
@@ -56,14 +55,10 @@
     decode kernels are unchanged (byte-identical).
 - **Against llama.cpp at 4 streams the step time is now level; acceptance decides the throughput.** Same session
   (c4_steady x 3, medians): Loom 67.6 -> 67.7 tok/s, llama.cpp b1355 70.1 tok/s. Per step: Loom ~145 ms at 2.57
-  tokens per stream, llama.cpp ~146 ms at 2.64 (its log's "mean len"). In an earlier session Loom 67.6 vs llama.cpp
-  67.5. Tokens per step vary +-3 % between runs on both sides, so one c4 run cannot separate them; compare
+  tokens per stream, llama.cpp ~146 ms at 2.64 (its log's "mean len"). Tokens per step vary +-3 % between runs on both sides, so one c4 run cannot separate them; compare
   c4ep's ms per epoch for kernel changes.
 
-- **Tokens per step: llama.cpp's DFlash2 proposal matches Loom's at temperature 0** (code comparison, llama.cpp
-  `common/speculative.cpp`): same tapped residuals (`target_layers` t = input of layer t), anchor without its own
-  feature, block = n_max + 1 at positions P..P+3, mask token, non-causal attention, conv taps, logit scale and softcap,
-  top-16 selector with the rank-256 transition walked greedily from the anchor (the mt19937 path is only for
-  temperature > 0), always 3 drafts (n_min = p_min = 0). Remaining differences are tie-breaking and precision.
-  The 2.57 vs 2.64 tokens per step is run-to-run text variance: c4ep's tokens per event ranges 2.50-2.69 between
-  rounds of the same Loom package, because 4-stream batching timing changes the text.
+- **Tokens per step: llama.cpp's DFlash2 proposal matches Loom's at temperature 0** (same tapped residuals, anchor, block = n_max + 1,
+  mask token, non-causal attention, top-16 selector walked greedily; always 3 drafts). Remaining differences are tie-breaking and precision.
+  The 2.57 vs 2.64 tokens per step is run-to-run text variance: c4ep's tokens per event ranges 2.50-2.69 between rounds of the same Loom
+  package, because 4-stream batching timing changes the text.

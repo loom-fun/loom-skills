@@ -67,12 +67,11 @@ git worktree add ~/lt/skills-vN <branch> --detach      # one per trial wave; nev
 "${LOOM_SKILL_DIR}/scripts/kpi.py" summarize TRIAL --label NAME --skill-rev vN --log kpis.jsonl
 "${LOOM_SKILL_DIR}/scripts/kpi.py" compare --log kpis.jsonl BASE NEW        # exit 1 on a regression
 ```
-Then read the trial's report and every `#` note. Time estimates in notes are unreliable (an agent
-wrote "45 min" for a 6-minute step): use the timestamps.
+Then read the trial's report and every `#` note. Time estimates in notes are unreliable: use the timestamps.
 
 **3. Rank by minutes, and classify each cause:**
 
-| Cause type | Fix it with | Example from past campaigns |
+| Cause type | Fix it with | Example |
 |---|---|---|
 | A step the agent re-invents every run | a script or template in the skill | A/B, ablation and report scripts (agents wrote their own 3 times) |
 | A step whose result never changes inside the loop | float it out / cache it | llama.cpp goldens re-recorded every gate run -> reference cache |
@@ -101,19 +100,16 @@ costs GPU time only. Choose by judgment, not a fixed suite. Before running anyth
 the change can affect, which models exercise that path, the cheapest evidence for each, and what result
 would count as a regression; it goes in the results.md row. Reason from what each model's trial actually
 uses: an example's files only by its model; the starter path only by models without an example (Qwen3.5
-today); a doc only by trials that read it (past trial transcripts show which: only flint read
-the loom-kb `porting` topic and the loom-kb `kernels-ir` topic). The maker of a change wants it to pass: plan before
+today); a doc only by trials that read it (trial transcripts show which). The maker of a change wants it to pass: plan before
 seeing results, and don't shrink the plan afterwards. Cheapest evidence first:
 - Syntax: `bash -n`, `python3 -m py_compile`.
 - Benchmark, gate or perf scripts: replay the changed script (or `LEVEL=dev gates.sh`, or `eval.sh`) on
   finished trial packages of every model the change can reach; `qualify.sh` + `finalize.sh` only when the
-  change is in those wrappers. No agent needed (the one-model-at-a-time change was validated this way on
-  all five).
+  change is in those wrappers. No agent needed.
 - Kernels, generators, the starter: kernel tests for every new or changed kernel, `chat_probe --verify`
   when the chat glue changes, then `LEVEL=dev gates.sh` on each affected model's rebuilt package after each
-  kept change. Not `quick`/`full`: they run nightly on the published cards (`nightly-gates.yml`). In the
-  issue #26–#29 sessions, 24+ `quick` runs (6.6 GPU-hours) caught 0 bugs; every real bug was caught by
-  consistency (3), agent (3–4) or compare at first bring-up (2), which `dev` keeps (`loom-benchmark`,
+  kept change. Not `quick`/`full`: they run nightly on the published cards (`nightly-gates.yml`). Measured over 24+ `quick` runs (6.6 GPU-hours): 0 bugs caught; every real bug was caught by
+  consistency, agent or compare at first bring-up, which `dev` keeps (`loom-benchmark`,
   "Which level when").
 - Starter or a reference example: rebuild every affected model's package (`apply_example.sh` + `port.sh`,
   or `port.sh` alone on the starter path), diff it against the last trial's package, and run that
@@ -131,8 +127,7 @@ seeing results, and don't shrink the plan afterwards. Cheapest evidence first:
 - An agent trial only where the change can alter what the agent does: instructions, workflow, hints, the
   interface or output of a script the agent reads. Use the cheapest model that takes the changed path;
   add another only for a different path (starter vs example) or a risk specific to a model (memory and
-  context changes: the largest-context model; the auto memory budget ran the machine out of RAM only on
-  flint). A doc tweak usually needs no trial.
+  context changes: the largest-context model). A doc tweak usually needs no trial.
 
 Misses surface on their own: every trial runs the whole current skill tree, so a regression on a model
 you didn't trial shows at its next trial against its results.md baseline. Trace it to the change and add
@@ -159,13 +154,13 @@ trial as pending. Record the agent, model and version alongside every trial resu
 
 **Brief.** Fill `trial_prompt.md` exactly; it states the objective, the output format (phases,
 numbers, gates, friction list, deliverables), the tools and sources allowed, and the boundaries. A
-vague brief produced duplicated work and contaminated results.
+vague brief produces duplicated work and contaminated results.
 - Fresh general-purpose agent, skills from a frozen snapshot, its own install root, work dir, ports
   and state dirs. Isolated trials: no shared caches beyond the HF and pip caches. TRIAL dirs live on
   disk (e.g. `~/lt/trials/NAME`), never under `/tmp` (tmpfs), and launch inside a memory-capped
   `systemd-run --user --scope`.
 - **Contamination:** forbid reading the skills repo, other trials and old work dirs, and require the
-  same of any subagent it spawns (a trial's chat subagent once read the working branch).
+  same of any subagent it spawns.
 - Instrumentation: `phases.log` with epoch timestamps per phase and `#` friction notes.
 
 **Supervise, don't wait.** Start a watchdog for every trial, in the background, right after launch:
@@ -173,7 +168,7 @@ vague brief produced duplicated work and contaminated results.
 "${LOOM_SKILL_DIR}/scripts/watch_trial.sh" TRIAL 25 300    # exits DONE, STALLED (nothing changed for 25 min) or TIMEOUT
 ```
 A completion notification is not a liveness signal: an agent blocked on its own background loop never
-completes (one sat idle 16 h). On STALLED: look at the last phase and processes; message the agent or
+completes. On STALLED: look at the last phase and processes; message the agent or
 stop it, record the result so far, move on. Check every running trial at least every 30 min.
 
 **Concurrency.** One GPU: at most two trials at once, and only if their models fit together (each
@@ -202,8 +197,8 @@ the prompt is near-deterministic for that model, or llama.cpp disagreeing with i
 ## 6. Pitfalls that cost real time (don't repeat them)
 
 - Big files in `/tmp` (tmpfs: RAM) and model jobs without a memory-capped scope (`loom` hard rules):
-  leftover kernel-test dumps plus a 27B tune got systemd-oomd to kill the editor and every session in
-  it. Trial work dirs go on disk; clean dumps and ablation packages as you go.
+  leftover kernel-test dumps plus a 27B tune made systemd-oomd kill every session.
+  Trial work dirs go on disk; clean dumps and ablation packages as you go.
 - Editing a script while a trial executes it (use snapshots). `pkill -f`/`pgrep -f` matching your own
   shell (kill by PID file). Waiting on notifications instead of watching liveness.
 - Running perf or A/B while another measurement runs (qualify stages 4/6, finalize stage 1).
@@ -211,9 +206,7 @@ the prompt is near-deterministic for that model, or llama.cpp disagreeing with i
 - Adding a fallback or generalization without a model that exercises it.
 - Treating a template or reference win on the same model as generalization.
 - Writing docs for imagined problems: every addition should trace to a trial note or measurement.
-- Declaring a root cause before the gate confirms it (flint: "llama.cpp nondeterminism" was written up,
-  then re-recording showed llama.cpp stable on those ids; the real cause was a sink mismatch between
-  two attention kernels). Prove it with the failing gate, then write it down.
+- Declaring a root cause before the gate confirms it. Prove it with the failing gate, then write it down.
 - Loosening a gate rule to make a model pass. Bisect first (config variants that switch one feature
   off, comparing Loom with Loom), then fix the kernel or document the evidence.
 

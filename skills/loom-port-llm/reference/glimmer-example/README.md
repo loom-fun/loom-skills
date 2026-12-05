@@ -1,7 +1,6 @@
 # Muse-Glimmer (arch `muse-glimmer`) port: worked example
 
-A port of `unsloth/Muse-Glimmer-30B-GGUF` (UD-Q5_K_M, 30B dense) written by fresh agents from these
-skills (Oct-Nov 2026; latest run 71 min end to end, full gates and audit PASS, agent loop 7/7). Make a
+A port of `unsloth/Muse-Glimmer-30B-GGUF` (UD-Q5_K_M, 30B dense). Make a
 kit with `../apply_example.sh glimmer W/kit`. The kernels need no changes: `norm` (interleaved) RoPE,
 weightless embedding norm, NoPE on global layers (i % 4 == 3) and SWA elsewhere, and the logit softcap
 in the sampling logits are starter features driven by the config.
@@ -14,11 +13,10 @@ in the sampling logits are starter features driven by the config.
 
 Its `make_kernel_tests.py` reads the kernels to test from `KTEST_LLM` (default `pkg/program/llm.loom`):
 for a variant package, set it and the same env switches (`MV_WG4=...`) the variant was built with, or
-the cases silently test the old build (9 of 14 ran in a trial).
+the cases silently test the old build.
 
 The model sometimes writes `<|eom|>` before the `to=user` header: `chat_probe.raw_alternatives()` lists
 both raw texts and `agent_golden.py` compares the closer one. The sampling gate's seed-variety check is
 skipped when the prompt is near-deterministic for the model (it is for this one).
 
-Cost note: llama.cpp decodes this model at ~9 tok/s, so the gates are slow (the golden alone took 22 min
-before the golden set was halved).
+Cost note: llama.cpp decodes this model at ~9 tok/s, so the gates are slow.

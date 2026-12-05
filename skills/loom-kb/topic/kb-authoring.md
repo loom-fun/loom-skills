@@ -6,7 +6,7 @@
 2. One GPU or GPU family: `device/...`. One quant format: `quant/...`.
 3. Every model with a property (MoE, drafter, vision, sliding window, hybrid, few KV heads): the facet.
 4. Everything else about a task: the topic file. Never copy a fact into two nodes; the duplicate-paragraph lint fails.
-5. Keep the number and its evidence (PR, run, date) with the fact. Node README <= 300 lines (TOC above 100), no
+5. Keep the number and its evidence (device, model, SDK version) with the fact. Node README <= 300 lines (TOC above 100), no
    links between nodes (the router is the table of contents), every relative link resolves.
 
 ## Nodes, owners and scope rules

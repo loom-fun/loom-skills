@@ -53,21 +53,20 @@ reaches a model or device outside it. A `fit.py` re-run after the change refresh
 
 ## The shortest path for a one-model, one-device change
 
-What dominates is the DevLab queue (R9700: 3 runners, median wait 24-30 min, 100+ min behind a fleet sweep, `eng/regenauto/velocity.md`), not
-the measurement, and the ratchet's second run used to queue a second time. The path pays the queue once:
+What dominates is the DevLab queue (runner counts and queue times: [campaign.md](campaign.md) "DevLab"; longer behind a fleet sweep), not
+the measurement. The path pays the queue once:
 
 | step | tool | wall |
 |---|---|---|
-| 1 route + scope rule (+ code) | `kb.py route`, `scope.json` rule | engineer time, as before |
+| 1 route + scope rule (+ code) | `kb.py route`, `scope.json` rule | engineer time |
 | 2 fleet diff + scope lint | `build_fleet.py` x2, `diff_fleet.py`, `scope_lint.py --local` | ~5 min CPU |
 | 3 submit the touched model on the touched GPU only | `regen.py plan --base BRANCH --device D --replicas 2 --sequential --no-baselines --priority SLUG --state S.json` then `regen.py submit S.json` (or by hand: `ab_jobs.py --device D --replicas 2 --sequential SLUG`) | 1 min |
 | 4 wait: queue + ONE job (two replica jobs in parallel on two runners) | `regen.py poll` loop, >= 120 s | queue (see below) + ~15 min with 2+2 sessions and no llama.cpp re-measure (an A/B compares Loom with Loom; the baselines are 40 % of a small model's job) |
 | 5 `regen.py collect` (the pair is read together: first = replica 1, confirming = replica 2) then `promote_check.py` | `collect` runs `strix_ab_compare.py` per job and the ratchet on the pair | 1 min |
 | 6 `regen.py ingest` / `publish` | | ~2 min |
 
-Expected: queue 25-30 min (median; one wave, at most one job's length, when the targeted batch is submitted during a fleet sweep that went out
-with `--max-inflight`) + 15-25 min job = **about 45-55 min** to a verdict, against ~100 min (median; 200+ behind a sweep) when the first run, a
-look at its result and a second queued run were sequential.
+Expected: queue (at most one wave, one job's length, when the targeted batch is submitted during a fleet sweep that went out
+with `--max-inflight`) + 15-25 min job to a verdict.
 
 - **Replicas.** `--replicas 2` puts the two ratchet runs in the same `perf.json`: the second job (`...-r2`, ABBA order rotated) starts on a
   second runner while the first runs, so the confirming run no longer waits for the first and queues again. With a single free runner they
@@ -77,8 +76,7 @@ look at its result and a second queued run were sequential.
   (step `extend:6:...`), so a borderline row never costs a third queued run. Fast (bimodal) models keep their fixed 6 sessions.
 - **Priority lane.** A fleet sweep is submitted with `regen.py submit S.json --max-inflight auto` (the device's runner count; call it again as jobs
   finish): only one wave is ahead of anything submitted meanwhile. A targeted plan uses `--priority`: its batch is submitted first and
-  ignores the cap, so it waits for at most the wave already queued. No runner admin is involved. Without `--max-inflight` a sweep submits every batch at once, as
-  before, and a targeted job queues behind all of it.
+  ignores the cap, so it waits for at most the wave already queued. No runner admin is involved. Without `--max-inflight` a sweep submits every batch at once, and a targeted job queues behind all of it.
 
 ## 1 Route and declare
 

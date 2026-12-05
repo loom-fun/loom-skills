@@ -6,26 +6,19 @@ GGUF arch `inkling2` (the compact layout used by the Strix package at checkpoint
 `gen_ink_flash2.py`, drafter `draft/gen_dspark.py`, channel chat template); it is not in `loom-port-llm/starter/` yet.
 Facets: looped, moe, sliding-window; drafted (DSpark) and vision (`inkling2v` projector) when the package has them.
 
-## Packages and SDK 0.3.0 qualification
+## Packages (SDK 0.3.0 qualification)
 
-- **Strix Halo `chat`**, frozen package `4e018e88`. The original SDK 0.2.0 card recorded greedy DSpark decode at
-  48.5 / 45.2 / 39.1 tok/s for short / 2k / 32k prompts, with f16 KV and a 262,144-token context. Its b1383 reference
-  predates the upstream loop-scale fix. The SDK 0.3.0 migration kept the measured programs. On a single Strix runner,
-  matched SDK 0.2.0 / 0.3.0 timing changed short decode -0.67%, 8k prefill -0.10%, 32k decode +0.28%, and four-stream
-  throughput -0.19%. The full suites reproduced concurrent output divergence on the same two prompts and drafted
-  versus undrafted equivalence on 3 of 13 requests per SDK. The native-context admission succeeded and cancellation
-  exceeded 60 seconds. Production promotion is held. [Original card](https://huggingface.co/loom-fun/unsloth-Inkling-2-Mini-loom/tree/4e018e88a3aa9826286c71dfe2f6c905a491659b)
-  [SDK 0.3.0 staging](https://huggingface.co/loom-fun-staging/unsloth-Inkling-2-Mini-loom/tree/bd021e649b158e608b389eca9bfed60a0ec2d225)
-  [Paired correctness](https://github.com/loom-fun/loom-skills/actions/runs/45267522252/job/138018261220)
-  [Matched timing](https://github.com/loom-fun/loom-skills/actions/runs/45277848206/job/138054186652)
-- **Radeon R9700S**, frozen package `6213fd3c`, already pinned to SDK 0.3.0. `chat-r9700` uses undrafted Q4 with a
-  131,072-token preset. `chat-q8-r9700` uses undrafted Q8 with a 32,768-token preset. The fixed b1384 reference
-  matched native chat and passed the compare and agent gates for both. Q8 passed all five full gates. Q4 passed four
-  full gates and passed the corrected sampling check in a separate run. Q4 native-context cancellation exceeded 60
-  seconds and remains a promotion hold. [Original card](https://huggingface.co/loom-fun/unsloth-Inkling-2-Mini-loom-r9700/tree/6213fd3ce3a15ea2bab98d4adf09ec783c5ad5dc)
-  [SDK 0.3.0 staging](https://huggingface.co/loom-fun-staging/unsloth-Inkling-2-Mini-loom-r9700/tree/90c125c8b0686030e33ee899c7a5098a83a25a46)
-  [Fixed-reference gates](https://github.com/loom-fun/loom-skills/actions/runs/45285206955)
-  [Sampling proof](https://github.com/loom-fun/loom-skills/actions/runs/45288818385/job/138091995682)
+- **Strix Halo `chat`**, frozen package `4e018e88` ([card](https://huggingface.co/loom-fun/unsloth-Inkling-2-Mini-loom/tree/4e018e88a3aa9826286c71dfe2f6c905a491659b),
+  [SDK 0.3.0 staging](https://huggingface.co/loom-fun-staging/unsloth-Inkling-2-Mini-loom/tree/bd021e649b158e608b389eca9bfed60a0ec2d225)):
+  greedy DSpark decode 48.5 / 45.2 / 39.1 tok/s at short / 2k / 32k, f16 KV, 262,144 context (SDK 0.2.0). SDK 0.2.0 vs 0.3.0
+  on one runner: short decode -0.67 %, 8k prefill -0.10 %, 32k decode +0.28 %, 4 streams -0.19 %. Full suites: concurrent
+  output diverges on the same two prompts; drafted vs undrafted equivalent on 3 of 13 requests; native-context admission
+  succeeds, cancellation exceeds 60 s. Production promotion held.
+- **Radeon R9700S**, frozen package `6213fd3c` (SDK 0.3.0; [card](https://huggingface.co/loom-fun/unsloth-Inkling-2-Mini-loom-r9700/tree/6213fd3ce3a15ea2bab98d4adf09ec783c5ad5dc),
+  [staging](https://huggingface.co/loom-fun-staging/unsloth-Inkling-2-Mini-loom-r9700/tree/90c125c8b0686030e33ee899c7a5098a83a25a46)):
+  `chat-r9700` undrafted Q4, 131,072 context; `chat-q8-r9700` undrafted Q8, 32,768 context. With the b1384 reference both
+  match native chat and pass compare and agent; Q8 passes all five full gates, Q4 four plus the corrected sampling check.
+  Q4 native-context cancellation exceeds 60 s: promotion hold.
 
 ## Graph (verified against llama.cpp's trace)
 
@@ -65,7 +58,7 @@ the q/rel clips. Not exact: `*_res_query`, `exp_probs_b`, `*_exps.scale`.
 `inkling2_loop` renames metadata (`inkling2.*` -> `inkling2_loop.*`, `num_loops` -> `loop.count`, `loop.core_start/end`
 -> `loop.start/end`) and loop tensors (`loop_{attn,k,v,mlp}_{down,forget,gain}` -> `loop_{q,k,v,ffn}_ctrl_*`), and re-slices
 the two packed `loop_res_query` / `loop_kv_res_query` (2304x24) into 12 per-layer `loop_msg_query` (2304x4). The header
-comparison identified 588 tensors outside that re-slicing. Fifteen random 64 KB payload samples matched on 2026-11-23.
+comparison identified 588 tensors outside that re-slicing, with matching payload samples.
 The new root drafter is the mainline DSpark
 format (unpadded `markov_w1` [256, 200058], explicit `markov_w2`, softmax-normalised `ctx_mix`); the old one is
 `*_Q8_0_Old.gguf`. A kit written for one layout needs a name map for the other.

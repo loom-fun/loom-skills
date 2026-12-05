@@ -29,7 +29,7 @@ The expensive path. Keep it short:
    |---|---|
    | Gemma-3n / Gemma-4 (PLE, KV sharing, head_dim 512, Gemma chat format) | `gemma4` |
    | LFM2 / LFM3 short-conv hybrids (+ its own MoE kernels) | `lfm2moe` (top-k router, expert matvecs, grouped WMMA prefill; lfm3: kernel-7 conv, sandwich norms; its per-head gate and SWA rope base are the starter's `per_head` and `rope_theta_swa`) |
-   | NoPE pattern, GLM-style stop tokens (sinks, SWA and MoE from the starter) | `flint` (built on lfm2moe in ~12 min; its MoE and sinks are now the starter's) |
+   | NoPE pattern, GLM-style stop tokens (sinks, SWA and MoE from the starter) | `flint` |
    | OpenAI harmony channel format, reasoning effort (sinks, SWA, YaRN, biases, MXFP4 MoE from the starter) | `gpt-oss` |
    | channel chat formats (ATEM), norm RoPE, NoPE | `glimmer` |
    | JoyAI's 32-head MLA layout (absorbed latent attention, one 576-value cache row), sigmoid+bias MoE, IQ4_XS experts | `deepseek2` |

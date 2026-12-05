@@ -8,7 +8,7 @@ The measured calibration rows live with the device they were measured on: `devic
 
 Against `drafted_ceiling()`: the bandwidth ceiling of one verify pass of depth + 1 positions (MoE: their distinct
 experts) x (1 + acceptance x depth) tokens per pass, the drafter's own passes not counted. Published loom-fun
-cards, DFlash depth 3, local session of 2026-11-06:
+cards, DFlash depth 3, local Strix Halo:
 
 | Model | Metric | Ceiling | Loom | Eff | Acceptance |
 |---|---|---|---|---|---|

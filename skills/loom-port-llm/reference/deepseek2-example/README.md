@@ -1,7 +1,6 @@
 # deepseek2 (MLA) port: worked example
 
-A port of `jdopensource/JoyAI-LLM-Flash-GGUF` (IQ4_XS, 48B MoE, 3B active, 128K context) written by agents from
-these skills (Nov 2026; Strix Halo). Make a kit with `../apply_example.sh deepseek2 W/kit W/cfg.json`.
+A port of `jdopensource/JoyAI-LLM-Flash-GGUF` (IQ4_XS, 48B MoE, 3B active, 128K context) (Strix Halo). Make a kit with `../apply_example.sh deepseek2 W/kit W/cfg.json`.
 
 | File | Adds |
 |---|---|

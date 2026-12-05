@@ -39,9 +39,7 @@ builds, gates and reverted attempts. Report how long each phase took.
 | Both | The user's target | As stated. If the projected time exceeds the budget, say so early: give what the budget buys, and what the target would take |
 
 What to do with a user's target or budget (finish line, hard cap, short budgets, never lowering a target, which lever first) is
-the decision rules, `loom-kb` node `method/decisions.md` sections 1 and 6. Facts for planning: a flash prefill kernel for a new
-head_dim was built and paid off (+19–28 % prefill) inside a 1 h budget; skipping the catalog levers (`kb.py route --topic
-decode,prefill`) for untested ideas cost a trial 1–2 % decode. `qualify.sh` subtracts a reserve for the final gates, the server
+the decision rules, `loom-kb` node `method/decisions.md` sections 1 and 6. `qualify.sh` subtracts a reserve for the final gates, the server
 restart and the report from the budget it computes (by hand: `--reserve-min`, default 10).
 
 ## 1. Inputs (all from the same session, on an idle machine)
@@ -99,7 +97,7 @@ sharing, a gathered table counted in full, or a wrong expert count. Fix that bef
 setting targets.
 
 **Devices.** `--device` selects the hardware preset (`roofline.DEVICES`); `--bw` / `--flops` still override it (an override is labelled `override`).
-llama.cpp's MMQ prefill uses int8 WMMA: on gfx11 (Strix Halo, RDNA 3/3.5) iu8 WMMA runs at the SAME rate as f16 (measured, DevLab kbench run 44642983266), so the f16 ceiling holds for every engine there; on gfx12 (R9700) iu8 is twice the f16 rate, so llama.cpp's prefill can approach or pass an f16 ceiling. `make_info.py roofline --device` takes the same names and records the preset's name on the card.
+llama.cpp's MMQ prefill uses int8 WMMA: on gfx11 (Strix Halo, RDNA 3/3.5) iu8 WMMA runs at the SAME rate as f16 (measured, DevLab kbench), so the f16 ceiling holds for every engine there; on gfx12 (R9700) iu8 is twice the f16 rate, so llama.cpp's prefill can approach or pass an f16 ceiling. `make_info.py roofline --device` takes the same names and records the preset's name on the card.
 
 | `--device` | GPU | bw (streaming) | flops (dense f16 WMMA) |
 |---|---|---|---|
@@ -123,9 +121,8 @@ out-of-sample estimate until a row in the loom-kb `roofline` topic (`kb.py route
 particular: the fixed per-layer cost weighs about 3x more against a 3x faster weight stream, so expect a lower decode
 efficiency for small models. The device also has 32 GB of VRAM, which the card's `--memory_bytes` must fit.
 RDNA4 (gfx12) WMMA takes `vector<8xf16>` lhs/rhs fragments, where RDNA3 (gfx11) takes `vector<16xf16>`. The starter
-kit's GEMM and flash-prefill kernels are written for gfx11, so hrx-loom 0.1.0 rejects them on gfx1201 (AMDGPU/023).
-At 0.1.0 a port for the R9700 needed gfx12 variants of those kernels before any of these ceilings could be approached;
-check the loom-kb device node for the current state before assuming it still holds.
+kit's GEMM and flash-prefill kernels are written for gfx11; hrx-loom 0.1.0 rejected them on gfx1201 (AMDGPU/023), so a gfx12
+port needed gfx12 variants. Check the loom-kb device node for the current state.
 
 ## 3. Pick the targets: realistic, achievable, impressive
 

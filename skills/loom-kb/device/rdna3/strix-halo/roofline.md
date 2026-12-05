@@ -2,14 +2,7 @@
 
 ## Roofline calibration (achieved efficiency per class)
 
-Ceilings are from `roofline.py --device strix-halo` (228 GB/s measured, 59 TFLOP/s spec; 216 GB/s before 2026-11-18). Since 2026-11-20 the default compute ceiling is the measured 85 W sustained rate (43.8 TFLOP/s, `--power 85w`; `--power spec` = 59): the prefill fractions below are of the 59 TFLOP/s ceiling (x 1.35 for @ 85 W). Achieved numbers are end-to-end and client-side, from tuned Loom ports.
-Add one row per finished optimization campaign (including ones that missed), here for this device.
-end-to-end and client-side, from tuned Loom ports. `EFF` in `roofline.py` is the
-best (or a representative) value per class. Add one row per finished optimization
-campaign, including ones that missed their target.
-
-The rows below were measured in local sessions (historical). Card values now come from DevLab `devlab-perf` jobs with the
-active wait (`amdgpu://?completion_spin_ns=4294967295`), which match or beat them; the efficiencies stay valid.
+Ceilings are from `roofline.py --device strix-halo` (228 GB/s measured, 59 TFLOP/s spec). The default compute ceiling is the measured 85 W sustained rate (43.8 TFLOP/s, `--power 85w`; `--power spec` = 59): the prefill fractions below are of the 59 TFLOP/s ceiling (x 1.35 for @ 85 W). Achieved numbers are end-to-end and client-side, from tuned Loom ports. `EFF` in `roofline.py` is the best (or a representative) value per class. Add one row per finished optimization campaign, including ones that missed their target. Card values come from DevLab `devlab-perf` jobs with the active wait (`amdgpu://?completion_spin_ns=4294967295`), which match or beat these rows.
 
 | Model (arch, quant) | Metric | Ceiling | Loom achieved | Eff | llama.cpp ROCm | Note |
 |---|---|---|---|---|---|---|
@@ -19,13 +12,13 @@ active wait (`amdgpu://?completion_spin_ns=4294967295`), which match or beat the
 | 〃 | prefill 1k | 7146 | 1830 | 0.26 | 1593 | head_dim 256/512: no flash2, simple split attention |
 | 〃 | prefill 2k | 7094 | 1801 | 0.25 | 1678 | |
 | 〃 | c4 steady | 255 | 165 | 0.65 | 157 | |
-| Bolt-E4B, run 2 (fresh agent, 1 turn, 1 h budget) | decode | 68.1 | 60.0 | 0.88 | 52.7 (b1355) | adaptive rows only; fused QKV / paired-row not tried |
-| 〃 | prefill 1k / 2k | 7146 / 7094 | 2201 / 2339 | 0.31 / 0.33 | 1593 / 1678 | new flash prefill kernel for head_dim 256/512 (~30 min to build) |
+| Bolt-E4B, adaptive rows only | decode | 68.1 | 60.0 | 0.88 | 52.7 (b1355) | fused QKV / paired-row not applied |
+| 〃 | prefill 1k / 2k | 7146 / 7094 | 2201 / 2339 | 0.31 / 0.33 | 1593 / 1678 | new flash prefill kernel for head_dim 256/512 |
 | 〃 | c4 steady | 255 | 169 | 0.66 | 157 | |
-| LFM2.5-24B-A2B (lfm2moe hybrid: 30 short-conv + 10 attention layers, MoE 64×4, Q4_K_M; fresh agent, 1 turn, 74 min) | decode | 140 | 100.4 | 0.72 | 97.3 (b1355) | MoE decode below 0.78; the roofline step was skipped, so no targets steered the run |
+| LFM2.5-24B-A2B (lfm2moe hybrid: 30 short-conv + 10 attention layers, MoE 64×4, Q4_K_M) | decode | 140 | 100.4 | 0.72 | 97.3 (b1355) | MoE decode below 0.78 |
 | 〃 | prefill 1k / 2k | 13208 / 12970 | 2677 / 2744 | 0.20 / 0.21 | 2140 / 2213 | prefill chunk 4096: every chunk reads all 64 experts |
 | 〃 | c4 steady | 204 | 185.7 | 0.91 | 158.9 | |
-| Qwen2.5-0.5B-Instruct (qwen2 dense, Q4_K_M/Q5_0; fresh agent, 1 turn, 35 min, campaign tools used) | decode | 551 (target 377 with per-layer floor) | 289 | 0.52 | 288 (b1355) | small model: per-layer launch cost dominates |
+| Qwen2.5-0.5B-Instruct (qwen2 dense, Q4_K_M/Q5_0) | decode | 551 (target 377 with per-layer floor) | 289 | 0.52 | 288 (b1355) | small model: per-layer launch cost dominates |
 | 〃 | prefill 1k / 2k / 16k | 77769 / 73596 / – | 17571 / 18571 / 11920 | 0.23 / 0.25 / 0.28 | 13851 / 13890 / 8202 | |
 | Flint (MoE 256×6, int4 q4_1) | decode | 130 | 99–104 | 0.78 | 62 | expert gather bound |
 | 〃 | decode @32k | 82.7 | 63 | 0.76 | 48 | |
@@ -46,5 +39,4 @@ Observations:
   attention as separate passes over DRAM; a target above ~0.3 comes from the GEMMs (LDS double-buffering,
   dequant into fragments) and from fusing those passes into the GEMM prologue/epilogue (later cards
   did: `device/rdna3/prefill.md`, `facet/hybrid-gdn/prefill.md` epilogue fusions).
-- These efficiencies were fitted on the same two models, so targets for a new
-  architecture are an out-of-sample prediction. Record the result here.
+- Targets for a new architecture are an out-of-sample prediction from these rows. Record the result here.

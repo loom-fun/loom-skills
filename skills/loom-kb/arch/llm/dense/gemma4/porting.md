@@ -7,8 +7,8 @@
   head_dim 256/512, KV heads per layer kind and V = K on global layers without `attn_v` (12B/26B/31B), MoE
   layers beside the dense FFN (26B-A4B), proportional partial RoPE, V norm without weights, GEGLU, softcap, bf16); each
   one silently breaks output if missed. Read llama.cpp's `src/models/gemma*.cpp` for a new variant.
-  Measured on the E4B port: sliding layers with a small window (<= ~1k keys) ran fine on split-K prefill attention and
-  a flash prefill trial (15 min) gained nothing there; re-test only for a larger window or a different attention design.
+  E4B: sliding layers with a small window (<= ~1k keys) run fine on split-K prefill attention; a flash prefill trial gained
+  nothing there; re-test only for a larger window or a different attention design.
 
 ## Gemma-4 assistant drafter (`gen_assist.py`)
 
@@ -20,18 +20,15 @@ hidden). The attention reuses the trunk's own decode kernels for the two target 
 `target_attention`): the assistant's QA heads are placed in the target's QH-head layout so head a reads KV head
 a // (QA/KVH), and `g_as_visible` clamps every round's queries to the anchor's context (positions < P). The propose
 stage therefore binds the target's origins table and arena (build_draft.py); warm only saves the carry.
-Nemotron-3.5-Bolt-E4B with the E4B assistant: acceptance equals llama.cpp's (depth 1: 75 % vs 77 %, depth 3: 57 % vs
-57 %), spec gate 16/16 exact including images, 46.9 -> 72.7 tok/s at depth 3.
+Nemotron-3.5-Bolt-E4B with the E4B assistant: acceptance equals llama.cpp's (depth 1: 75 % vs 77 %, depth 3: 57 % vs 57 %),
+spec gate 16/16 exact including images, 46.9 -> 72.7 tok/s at depth 3.
 
 ## Lessons from the E4B port (from the gemma4 kit)
 
-Lessons the agent paid for:
-- `llama_trace.py ... --grep '-0$|-23$|-24$'` (a sliding, a global and a KV-shared layer) gave the whole
-  spec in one run; the kernels were right the first time.
+- `llama_trace.py ... --grep '-0$|-23$|-24$'` (a sliding, a global and a KV-shared layer) gives the whole spec in one run.
 - Bugs in a hand-written `output_next` show up only on real outputs: an empty span must not change
   state (see the loom-kb `porting` topic), and the reasoning close is `<channel|>` with no newline.
-- Sliding layers with a window of <= ~1k keys: split-K prefill attention was fine on this port and a flash prefill
-  trial (15 min) gained nothing. head_dim > 256 needs split-K attention generalized to D/32 values per lane and flash2's
+- head_dim > 256 needs split-K attention generalized to D/32 values per lane and flash2's
   D/16 fragment loop.
 - Known gap: with thinking ON, history after a tool result is not reused (the template re-renders the
   reasoning with a `\n` before `<channel|>` that the model does not generate). loom-serve resumes a retained
@@ -78,9 +75,8 @@ each epoch a request stage writes one 64-byte HAL file record per token slot int
 `parameters.file` + `experimental.hal.file` read_indirect into a residual staging region and joins before the target stage (hrx-loom
 0.3.0; the controller moves to the explicit `ptr<@HalBuffer>` ownership contract, the text service stays at ABI 1). The control-state
 header grows from 2048 to 2688 bytes for the transform's own fields: the generated header's layout differs by drafter (gated verify,
-DFlash), so fixed slots inside it collided. Measured (PR #1785, Strix, base vs streamed rebuild on one runner): E4B GTT -1.93 GB,
+DFlash), so fixed slots inside it collided. Measured (Strix, base vs streamed rebuild on one runner): E4B GTT -1.93 GB,
 decode -2.0 %, decode_32k -2.8 %, prefill about -1 %. The remaining cost is the read joined before the whole target stage; overlapping it
-with the embedding and layer 0 (as Flash-Next does) is the next lever. E2B opts out in its model scope: it is fast enough that the serial read shows (uplift
-qualification 46912115386: R9700 prefill_1k/2k -14/-17 %, the rows cross PCIe; Strix decode_32k -3.7 %, streams4 -5.6 %); it comes
+with the embedding and layer 0 (as Flash-Next does) is the next lever. E2B opts out in its model scope: it is fast enough that the serial read shows (R9700 prefill_1k/2k -14/-17 %, the rows cross PCIe; Strix decode_32k -3.7 %, streams4 -5.6 %); it comes
 back once the read overlaps. The transform runs only on drafted builds (it patches the drafted controller); a drafter-less build keeps
 the table resident.

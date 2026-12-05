@@ -109,8 +109,7 @@ parameter root, the target checkpoint through `head_weights.loom`, which convert
 (llama.cpp's quantize_row_q4_0; +0.38 GB) for `g_head_mv*_q8_p40`. Verification still runs the target's own head, so
 the output does not change; only which drafts are proposed can (Bolt-E4B: acceptance 36 % -> 39 %, step 23.5 -> 22.1 ms
 on DevLab). `PROPOSE_HEAD=off` keeps the target's head. Kernel test `propose_head_q4`. An F16/BF16 GGUF head (a 1B
-F16 model) takes the same path (`g_quant_q8` + `g_head_mv*_q8_p40`); before Dec 2026 its proposals ran the F16 head
-kernel over the Q4_0 bytes (wrong drafts, near-zero acceptance, output still exact; no published card had that combination).
+F16 model) takes the same path (`g_quant_q8` + `g_head_mv*_q8_p40`).
 
 **Reduced draft vocabulary (`PROPOSE_HEAD_ROWS=N`, choice `draft.propose.head_rows`, default 0 = off).** A Q6_K head
 (Qwen3.8-27B: 248320 x 5120, 1.04 GB) is read in full by every proposal round: depth 3 reads it 3 times per step on top
@@ -172,13 +171,10 @@ credit in bits 8-15; plan word 4 holds the packed cursor (`encode_epoch`).
   Gemma-4 (gemma4v) and Muse-Glimmer vision ports draft with DFlash and pass the image questions of the spec gate.
 
 - **Wide verification trades exactness for speed.** Epochs of 9-63 tokens (several drafting streams) take the f16
-  WMMA GEMM, one weight pass per step, while decode uses the int8 matvec. Near-ties can flip there (before the int8
-  path the GEMM started at 5 tokens: Muse-Glimmer depth 7 changed 2 of 16 spec-gate completions; Flint depth 7 7 of 13,
-  MoE routing amplifying the rounding). Single requests at every depth (up to 8 tokens) are exact by construction.
+  WMMA GEMM, one weight pass per step, while decode uses the int8 matvec. Near-ties can flip there. Single requests at every depth (up to 8 tokens) are exact by construction.
   `SPEC_EXACT=1` (build env) keeps the matvec at every width (decode's rounding), re-reading weights per 8 tokens;
   `SPEC_MM_FROM=N` moves the GEMM threshold. Always compare against draft_depth 0 of the SAME package
-  (spec_check.py card): a reference recorded from an earlier build differs on its own (a stale Flint reference made the
-  trunk look non-invariant above 4 tokens; it is not). Concurrent epochs that mix a 64+-token prefill with other rows'
+  (spec_check.py card): a reference recorded from an earlier build differs on its own. Concurrent epochs that mix a 64+-token prefill with other rows'
   decode take the GEMM for the whole epoch, drafting or not: the mixed-epoch effect consistency.py documents, not a
   drafting property.
 

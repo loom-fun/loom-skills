@@ -43,8 +43,7 @@ S="${LOOM_SKILL_DIR}/scripts"
 The baseline is the top-ranked build (a build choice for local qualification; cards pin one build per backend, and
 configurations are never picked by speed: `reference/methodology.md`). Don't choose by version string: the lemonade
 nightly prints `version: 1`, and the tag is usually only in the directory name.
-Builds differ up to 2× on the same GGUF (a stale build once inflated a margin from +25 % to 2.5×),
-and a new architecture can need the newest release (no installed build knew `flint`).
+Builds differ up to 2× on the same GGUF, and a new architecture can need the newest release.
 
 **Vulkan, the second baseline.** Every card also carries the official ggml-org llama.cpp Vulkan build (`b12211`,
 sha256-pinned in `data/llamacpp-vulkan.sha256`) next to the ROCm one: `LLAMACPP_BACKEND=vulkan fetch_llamacpp.sh DIR
@@ -88,10 +87,10 @@ and writes `BENCH_DIR/gates.json` (verdict, level, seconds per gate; logs in `ga
 | `quick` | nightly CI; a new port's first qualification (`qualify.sh`) | fast + `spec` (full request set), agent tool loop (thinking on, and off when the template toggles it), 200-draw sampling, native-context admission probe (seconds) | median 11 min, up to 42 min (audit) |
 | `full` | nightly CI; once on a new port's final build before its first card (`finalize.sh`) | quick (the same gates; the admission probe is in both) | as quick |
 
-**Which level when** (from an audit of every gate run in the issue #26–#29 sessions):
-- Real Loom bugs caught: consistency 3 (an MoE router race, batch-variant matvec rows, a DFlash hang under
+**Which level when:**
+- Real Loom bugs caught per gate (audit of past gate runs): consistency 3 (an MoE router race, batch-variant matvec rows, a DFlash hang under
   concurrency), agent 3–4 (stop tokens, a missing `<eos>`, history reuse), compare 2 (both at first bring-up),
-  a KV pool < 1.5x the context 1 class (found by the former full-context needle; `build.py` now warns statically and
+  a KV pool < 1.5x the context 1 class (`build.py` warns statically and
   the admission probe checks it), spec 0–1. Vision and sampling: 0 (every failure was the reference or the harness). About 85 % of
   compare failures were noise or harness. One `LEVEL=quick` loop of 24+ runs cost 6.6 GPU-hours and found 0 bugs.
 - Which level runs when, and on which builds: the decision rules (`loom-kb` node `method/decisions.md`, section 5); where
@@ -135,15 +134,13 @@ closes the connection (no long prefill, no generation).
   token by token up to a near-tie. A reply that fails is judged against two more llama.cpp recordings, the
   re-recording and one with the image encoder on the CPU (`--no-mmproj-offload`; `llama_fill.py` restarts the
   server for it, `bench_common.SERVER_VARIANTS`): the encoder's rounding alone moved the first token of a text
-  image by 5 nats (Ornith-1.5-35B-A3B `wide`: 'THE' by 2.4 nats on the GPU encoder, 'The' by 2.8 on the CPU one).
+  image by 5 nats.
   The two are llama.cpp's own numerics, so following either one passes; a vision bug diverges from both.
   At each of those divergences the near-tie rule also gets llama.cpp's prefill views, as the text gates do
   (`llama_views`): the image and the reference's tokens before the divergence as one prompt, with the default encoder
   and with the CPU encoder (`vision_golden.prefill_view`; a view whose evaluated token count is not prompt + prefix
-  does not count). Decoding one token at a time and prefilling the same context differ by whole nats (Ornith-1.5-122B
-  `chart`, 'Thu' vs 'Thursday': decode 2.75 nats for 'Thu', GPU-encoder prefill a 0.08 tie, CPU-encoder prefill 2.59 for
-  'Thursday'). Requested only after a failure.
-  Below llama.cpp's own encoder noise a bug is invisible to this gate. Verified: Bolt-E4B, Gemma-4-E2B, Qwen3.5-0.8B, Muse-Glimmer-30B.
+  does not count). Decoding one token at a time and prefilling the same context differ by whole nats. Requested only after a failure.
+  Below llama.cpp's own encoder noise a bug is invisible to this gate.
 - **One model at a time** (GPU memory is system RAM): the gates run with only Loom loaded; every
   llama.cpp reference missing from the cache is deferred, then gates.sh stops Loom (remembering its
   command line), lets `llama_fill.py` answer them with only llama.cpp loaded, restarts Loom and re-runs
@@ -183,7 +180,7 @@ $T "$S/sampling_check.py" $P http://127.0.0.1:8160 --llama http://127.0.0.1:8130
     (`\u00e9`: requests `json=`, httpx < 0.28, .NET) spaced and compact. The tool descriptions hold non-ASCII text.
     The count is also taken through the OpenAI SDK itself (the gate installs `openai` when it is missing and prints
     a note, `sdk_tokens: skipped`, when it cannot). A chat program that prints tool definitions with the client's
-    whitespace or escapes fails it (#1795).
+    whitespace or escapes fails it.
   - `reuse_ok`: inside a tool loop, `cached_tokens` covers ≥ 80 % of the previous
     prompt + completion (history reuse works, including recurrent state). Required when the template
     keeps that history: it is a prefix of this prompt, or (output not verified by the golden) agrees with
@@ -203,8 +200,7 @@ $T "$S/sampling_check.py" $P http://127.0.0.1:8160 --llama http://127.0.0.1:8130
   - golden: Loom's turn vs llama.cpp `/completion` on the same prompt ids; a
     divergence must be a near-tie (the compare rule). Loom's turn is its parsed reply re-tokenized, so
     the comparison is on text: the same text split into other tokens (the model's `.\n` `\n` `\n` where
-    the tokenizer merges `.\n\n\n`) is no divergence (`bench_common.text_divergence`; it once read as
-    "llama.cpp ends at `<tool_call>`" because the 12-token windows end at different text). What the parsed
+    the tokenizer merges `.\n\n\n`) is no divergence (`bench_common.text_divergence`). What the parsed
     reply cannot tell is taken from the golden: a reply with nothing after its reasoning is also rebuilt
     unclosed (EOS inside the reasoning), and whitespace between or after tool calls (the rebuild prints
     `call_separator`) follows the golden's. A turn that would fail is re-recorded on
@@ -216,7 +212,7 @@ $T "$S/sampling_check.py" $P http://127.0.0.1:8160 --llama http://127.0.0.1:8130
 - **sampling_check.py**: temperature 0 and `top_k` 1 equal greedy, a fixed seed
   reproduces, different seeds vary, and 200 temperature-1 draws of the first token
   match llama.cpp's probabilities on the same ids (total-variation distance within
-  sampling noise; Qwen3-0.6B: 0.011). Packages with penalties (loom-skills#1797): neutral values and
+  sampling noise; Qwen3-0.6B: 0.011). Packages with penalties: neutral values and
   `min_p` 1 equal greedy, out-of-range values are an HTTP 400, presence / frequency / repeat change a
   repetitive greedy completion, and the penalized greedy completion follows llama.cpp's (presence / frequency step up
   1.5 / 0.5, 1.5 / 1, 2 / 2 until llama.cpp's text changes; Loom matches it at every step up to that one; no step that
@@ -271,16 +267,13 @@ Rules:
   median sample, identical for Loom and llama.cpp (ROCm, Vulkan). A fast model (decode > ~100 tok/s) gets 6 sessions and
   `perf.py --repeat-rows 3` (decode_2k, decode_32k, prefill_8k three times per session); the others 3 sessions of one
   sample. `devlab_perf.sh` marks each session end in the log (`{"session_end": V}`) and the job's `repeat_rows` passes the
-  option; `make_info.py perf` aggregates and records `aggregate: "median"` on the session (older sessions are the mean of N
-  rounds and say so on the card).
+  option; `make_info.py perf` aggregates and records `aggregate: "median"` on the session.
 - Warm up after every restart. `perf.py` first sends its first timed request's own shape, untimed (the 300-token
-  essay with another nonce: prefill, decode, drafting and first-use kernels all run once; a trivial "Say hi."
-  left DevLab's short-prompt decode 51-60 % below another session's while 2k decode agreed), and `c4_steady.py`
+  essay with another nonce: prefill, decode, drafting and first-use kernels all run once; a trivial "Say hi." left short-prompt decode 51-60 % low), and `c4_steady.py`
   one short request and then untimed full N-stream passes (same shape as the timed one) until two successive passes
   agree within 10 % (at least 3, at most 6; `--warmup-min`, `--warmup-passes`, `--warmup-tol`; two equal slow passes do not end it early). Without them the median of three timed runs
-  reported a cold number: a model that reads weights on demand (Flash-Next's per-layer-embedding table) decoded 4
-  streams at 4 tok/s for its first two passes on a DevLab runner with a slow disk (cold page cache, IO pressure 93 %),
-  then 65. Every warm-up pass's rate is in the JSON line (`warmup_agg_tps`) and nothing is dropped: a server that stays
+  reports a cold number (a model that reads weights on demand decoded 4 streams at 4 tok/s for its first two passes on a
+  cold page cache, then 65). Every warm-up pass's rate is in the JSON line (`warmup_agg_tps`) and nothing is dropped: a server that stays
   slow after the warm-up reports the slow number, and its slow warm-up passes show why. Every caller (qualify, finalize,
   devlab_perf) gets the same warm-up. When timing by hand:
   `curl -s URL/v1/chat/completions -H 'Content-Type: application/json' -d '{"model":"<id>","messages":[{"role":"user","content":"hi"}],"max_tokens":8}'`.

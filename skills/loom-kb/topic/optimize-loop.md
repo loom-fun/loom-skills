@@ -52,7 +52,7 @@
 makes the HAL time every dispatch on the device and print, at a graceful shutdown (`stop.sh`, SIGTERM), one row per kernel:
 `dispatch NAME count=N total=T avg=A` (stderr, the serve log). Without `--device_profiling_mode` the flag prints queue-level rows only
 (`dispatch_function_total=0`). **The flush interval matters**: each queue keeps 4096 records between flushes, a prefill dispatches
-thousands of kernels per second and the rest is dropped (`dropped_records=N` in the output; a first run lost 80 % of a 2k prefill).
+thousands of kernels per second and the rest is dropped (`dropped_records=N` in the output).
 `devlab_perf.sh` step `profile:V[:probe,pf2k,pf8k,dec]` serves V once per scenario (so each table holds only that scenario's
 requests), drives it with `profile_requests.py` and writes `out/profile_V_<scenario>.{md,json,serve.log}` through `profile_stats.py`
 (families: `profile_families.json`, first regex that matches a kernel name wins; ms/token = total over the tokens the scenario
@@ -73,27 +73,24 @@ gfx1201 `matrix_fp8_native_kind` / `matrix_bf8_native_kind` = `unscaled`, `matri
 
 ## Ablation: known distortions
 
-Doubling or skipping a kernel answers "what does this kernel cost" only when the second launch behaves like the first. Measured traps
-(q38r9700 and mxfp4st campaigns, R9700, 2026-11-15/16):
+Doubling or skipping a kernel answers "what does this kernel cost" only when the second launch behaves like the first. Measured traps (R9700):
 - **Caches.** The second launch of a weight matvec reads its weights from the 64 MB MALL / L2 the first one filled: doubling under-states
-  a bandwidth-bound kernel (run 43745471701). Compare a doubling row with the HAL profile of the same build; they agreed within ~10 % on
-  the prefill producers (run 43803217338) and disagreed on the matvecs.
+  a bandwidth-bound kernel. Compare a doubling row with the HAL profile of the same build; they agreed within ~10 % on
+  the prefill producers and disagreed on the matvecs.
 - **Power.** A variant that computes on zeros or skips its math draws less power and lets the rest of the GPU clock higher: zero
-  operands made the fp8 WMMA GEMM 14-17 % faster on a power-capped card (kbench 43865260671). An ablation that removes work is an upper bound.
+  operands made the fp8 WMMA GEMM 14-17 % faster on a power-capped card. An ablation that removes work is an upper bound.
 - **State.** Doubling a non-idempotent launch (in-place updates such as `silu_mul`, the speculative-accept kernels, the head select of a
-  verify, an in-place RoPE) corrupts the state: drafted acceptance fell to 0.00-0.27 and the row was void (runs 43800856774 ..
-  43804664636). Normalise a drafted row by tokens per step (`step ms = 1000 (1 + depth x acceptance) / tok/s`) and drop any variant
+  verify, an in-place RoPE) corrupts the state: drafted acceptance fell to 0.00-0.27 and the row was void. Normalise a drafted row by tokens per step (`step ms = 1000 (1 + depth x acceptance) / tok/s`) and drop any variant
   whose acceptance moved.
-- **Matching.** A dual-target build launches through `template.apply<@selN_...>` lines: a regex on the bare kernel launch matched nothing
-  (runs 43803038899, 43805820597). `devlab_perf.sh` prints `ablation: doubled N launches`; check N before reading the row.
-- **Coverage.** Double every launch family, not the suspects: a first pass that named GEMM, GDN, producers and attention left 12 % of a
-  prefill unexplained. Only the sum over families says what is left.
+- **Matching.** A dual-target build launches through `template.apply<@selN_...>` lines: a regex on the bare kernel launch matched nothing.
+  `devlab_perf.sh` prints `ablation: doubled N launches`; check N before reading the row.
+- **Coverage.** Double every launch family, not the suspects (a pass naming only GEMM, GDN, producers and attention left 12 % of a
+  prefill unexplained). Only the sum over families says what is left.
 
 ## Local pre-flight (no GPU): programs, compile report, ISA
 
 - **Programs.** `loom-opt PKG/program/<file>.loom --pass=canonicalize > /dev/null` over every generated program file of every variant
-  parses and type-checks the launches in about a minute on the CPU (TYPE / SYMBOL errors that otherwise surface on the runner; one wasted
-  DevLab run, 43813833801). Command-program lowering itself is first seen on a GPU (topic `sdk`).
+  parses and type-checks the launches in about a minute on the CPU (TYPE / SYMBOL errors that otherwise surface on the runner). Command-program lowering itself is first seen on a GPU (topic `sdk`).
 - **Workflow failure propagation.** A benchmark child piped through `tee` must enable pipefail (GitHub Actions:
   explicit `shell: bash`). Default `bash -e` can report success when the child fails and `tee` succeeds; inspect
   every expected correctness assertion and raw timing record before accepting a green workflow as evidence.
@@ -117,17 +114,16 @@ Doubling or skipping a kernel answers "what does this kernel cost" only when the
 
 ## Pricing a design: measured kernel-to-model conversions
 
-What a kernel-level gain became end to end (R9700, MXFP4 27B card, 2026-11-16): the rule is gain ~ the family's profiled share x the
+What a kernel-level gain became end to end (R9700, MXFP4 27B card): the rule is gain ~ the family's profiled share x the
 kernel's reduction, minus what the fused kernel takes on.
-- A fused verify FFN producer, -4 % in kbench on a family that is ~4 % of the drafted step: tie end to end (43812485595).
-- A fused GDN prefill, -31 % on its family in kbench, -37 % in the model, on a family that is ~9 % of prefill: +2-3 % prefill (43811667696).
-- A store GEMM -5..-7 % in kbench on about half of the GEMM time: +1-2 % prefill (43871204257).
-- Fusing a residual add into a GEMM epilogue removed 0.0084 ms/token from the producer and added 0.0072 to the GEMM: net +0.2 %
-  (43825101805). Judge a fusion by the sum of both kernels in the profile.
-- Removing a write no kernel reads (an operand copy the consumer never loads) gave +8-10 % for a flag argument (43799119336): audit every
+- A fused verify FFN producer, -4 % in kbench on a family that is ~4 % of the drafted step: tie end to end.
+- A fused GDN prefill, -31 % on its family in kbench, -37 % in the model, on a family that is ~9 % of prefill: +2-3 % prefill.
+- A store GEMM -5..-7 % in kbench on about half of the GEMM time: +1-2 % prefill.
+- Fusing a residual add into a GEMM epilogue removed 0.0084 ms/token from the producer and added 0.0072 to the GEMM: net +0.2 % Judge a fusion by the sum of both kernels in the profile.
+- Removing a write no kernel reads (an operand copy the consumer never loads) gave +8-10 % for a flag argument: audit every
   store of a hot path against its readers before designing new kernels.
 - A technique ported from a leader is expected to keep the leader's measured net when the design is the same: a deferred recurrent-state fold that the
-  source measured at ~0 tied here as well (#971; the design measured then). A different design (fusion, device, shape) re-opens it.
+  source measured at ~0 tied here as well. A different design (fusion, device, shape) re-opens it.
 
 ## Step 4: kernel A/B test
 
@@ -143,7 +139,7 @@ kernel's reduction, minus what the fused kernel takes on.
    Run it with `loom-test` (see the cookbook in `loom-port-llm/reference/`).
    **Serving-shaped cases.** The runtime packs prompt rows, decode anchors and speculative verify spans into one epoch, out of packet
    order, with gaps and stale packets and with more configured spans than live ones; a kernel tested only on one clean span passed its
-   kbench and failed the consistency gate (fused GDN, run 43824481645). Give every new kernel a case in that shape. Reference
+   kbench and failed the consistency gate (fused GDN). Give every new kernel a case in that shape. Reference
    quantizers mirror the hardware's sign of zero (e4m3 -0 is 0x80), and each new case draws from its own random generator (a shared
    stream shifted the data of every later case and failed an unrelated test). When a generator rewrites another program by text
    pattern (the verify program derived from advance), count the rewrite's anchors per branch in the derived program.
@@ -162,9 +158,9 @@ kernel's reduction, minus what the fused kernel takes on.
 5. **End-to-end gates.** `LEVEL=dev gates.sh PKG URL GGUF BENCH_DIR` (`loom-benchmark`):
    - `consistency.py`: concurrent outputs must equal sequential outputs, and a prompt repeated
      alone must repeat exactly. This catches mixed-tile, padding and race bugs that single
-     requests never hit (3 of the 8 real bugs the gates ever caught).
+     requests never hit.
    - `agent_golden.py`: the multi-turn tool loop (rendering, history reuse, stop tokens; thinking
-     on and off). 3–4 of the 8.
+     on and off).
    - `compare.py` on 12 short prompts and the 1k/2k goldens. Every divergence must be a near-tie
      (the compare rule, `bench_common.near_tie`).
    - a light touch of the rest: 2 images, 5–6 short drafted-vs-undrafted requests, sampling
@@ -180,7 +176,7 @@ kernel's reduction, minus what the fused kernel takes on.
    sections 4 and 6). Commit a kept change with the numbers in the message. Keep the work dir (cfg.json, any
    generator copies you modified, the bench/ logs) under git: run `git init` once
    in the work dir, and gitignore everything big or regenerated: `pkg*/ ktest*/ gguf/ tok/ llamacpp*/ state/
-bench/llama_cache/` (a trial staged 5 GB of ktest/ and llama.cpp builds and `git add` hung). If the user doesn't
+bench/llama_cache/`. If the user doesn't
    want commits, skip git and rely on `bench/decisions.jsonl` plus a copy of each kept
    generator (`starter_<label>/`); `perf.py` then logs commit `-`.
    When you change the starter's generators, make a kit in the work dir first
