@@ -125,7 +125,8 @@ def geometry(meta, cfg):
                 idx_dim=int(g("attention.indexer.key_length", 0) or 0), ratios=list(ratios) if len(ratios) == L else [],
                 gather_rows=len(g("ple.head_vocab_sizes", []) or []),
                 # recurrent state (gated delta-net / Mamba): inner x state_size f32 values per recurrent layer
-                state_vals=int(g("ssm.inner_size", 0) or 0) * int(g("ssm.state_size", 0) or 0),
+                state_vals=(int(g("ssm.inner_size", 0) or 0) * int(g("ssm.state_size", 0) or 0)
+                            or int((cfg.get("gdn") or {}).get("inner", 0)) * int((cfg.get("gdn") or {}).get("head_k", 0))),
                 # the prefill chunk (build.py --prefill default): the weights stream once per chunk
                 chunk=int(cfg.get("prefill_capacity") or (4096 if n_exp else 2048 if cfg.get("kv_shared_from") else 1024)))
 
@@ -316,7 +317,7 @@ def ceilings(m, bw=BW, flops=FLOPS, ctxs=(1000, 2000, 16000, 32000), gain=1.0):
         out[f"prefill_{P}"] = 1 / max(prefill_flops(m, P) / flops, chunk_weight_bytes(m, P) / bw)
     out["c4_steady"] = 4 * bw / pass_bytes(m, tokens=4, ctx=C4_CTX, streams=4) * gain
     if m["geo"]["n_exp"]:   # MoE: streams of similar text share experts; the hard bound (all 4 tokens on the same experts) is what a measurement may not exceed
-        out["c4_steady_shared"] = 4 * bw / (pass_bytes(m, ctx=C4_CTX) + 3 * kv_read_bytes(m["geo"], C4_CTX)) * gain
+        out["c4_steady_shared"] = 4 * bw / (pass_bytes(m, ctx=C4_CTX) + 3 * (kv_read_bytes(m["geo"], C4_CTX) + m["geo"].get("state_bytes", 0))) * gain
     return out
 
 
@@ -366,7 +367,10 @@ def efficiency(m, metric, ceiling, table=None, tokens_per_pass=None, compute=Non
     if metric.startswith("prefill"):
         if compute is None:   # no power mode given: the ceiling is the spec peak the table was calibrated against
             return min(1.0, table["prefill"])
-        return min(1.0, table["prefill"] * compute["spec_flops"] / compute["flops"])
+        # the demonstrated tok/s is the fraction of the spec-peak compute ceiling, never above this row's ceiling (which
+        # the per-chunk weight stream can bound below the compute one)
+        P = int(metric.split("_")[1]) if metric.split("_")[-1].isdigit() else 2000
+        return min(1.0, table["prefill"] * compute["spec_flops"] / prefill_flops(m, P) / ceiling)
     if metric.startswith("c4"):
         return table["c4_moe" if moe else "c4"]
     floor_ms = m["geo"]["L"] * LAYER_US / 1000
@@ -398,7 +402,8 @@ def derived_buckets(m, metric, bw=BW, flops=FLOPS):
                for k, f in (("matmul", mm), ("attention", attn_flops_per_token(m["geo"], P)))}
         extra = 1e3 * (chunk_weight_bytes(m, P) / bw - prefill_flops(m, P) / flops)
         if extra > 0:   # the weight stream the math cannot hide (small chunks, MoE)
-            out["weights beyond math"] = dict(bytes=chunk_weight_bytes(m, P), floor_ms=extra, bound="bandwidth")
+            out["weights beyond math"] = dict(floor_ms=extra, bound="bandwidth",
+                                              basis=f"{chunk_weight_bytes(m, P):.0f} weight bytes per token, beyond the math time")
         return out, 1
     c4 = metric.startswith("c4")
     if not (c4 or metric.startswith("decode")) or metric == "c4_steady_shared":
@@ -545,7 +550,7 @@ def main():
         # bound (all 4 tokens on the same experts) is what a measurement may not exceed (Qwen3-30B-A3B: 1.17 x ceiling)
         for r in rows:
             if r["metric"] == "c4_steady":
-                r["bound"] = round(4 * a.bw / (pass_bytes(m, ctx=C4_CTX) + 3 * kv_read_bytes(m["geo"], C4_CTX)) * gain, 1)
+                r["bound"] = round(4 * a.bw / (pass_bytes(m, ctx=C4_CTX) + 3 * (kv_read_bytes(m["geo"], C4_CTX) + m["geo"].get("state_bytes", 0))) * gain, 1)
     table = json.load(open(a.buckets)) if a.buckets else {}
     leaders = {g.split("=")[0]: float(g.split("=")[1]) for g in a.leader}
     for r in rows:   # each row's bucket floors and roof: measured (--buckets) where given, else derived from the GGUF

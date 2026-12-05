@@ -35,7 +35,9 @@ class SafetensorsCard(unittest.TestCase):
         # trunk MXFP4 linears 12.9 GB + bf16 head 2.54 GB + the gathered embedding row; the MTP block (blk.64) is the drafter and is not counted
         self.assertGreater(gb, 15.0)
         self.assertLess(gb, 15.7)
-        self.assertAlmostEqual(roofline.ceilings(m, bw=613e9)["decode_tps"], 613 / gb, delta=0.5)
+        state = m["geo"]["state_bytes"]   # 48 gated-delta-net layers x inner 6144 x head_k 128 f32, read and written per pass
+        self.assertEqual(state, 2 * 4 * 6144 * 128 * 48)
+        self.assertAlmostEqual(roofline.ceilings(m, bw=613e9)["decode_tps"], 613 / (gb + state / 1e9), delta=0.5)
         self.assertEqual(m["geo"]["L"], 64)
         self.assertEqual(len(m["geo"]["attn"]), 16)   # the full-attention layers; the 48 gated-delta-net layers carry ssm tensors
 

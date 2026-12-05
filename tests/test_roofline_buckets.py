@@ -62,6 +62,10 @@ class RecurrentStateAndChunk(unittest.TestCase):
         self.assertEqual(roofline.pass_bytes(m) - roofline.pass_bytes(base) - (m["wb"] - base["wb"]), m["geo"]["state_bytes"])
         bk, _ = roofline.derived_buckets(m, "decode_tps", BW, FLOPS)
         self.assertIn("recurrent state", bk)
+        c = roofline.ceilings(m, BW, FLOPS)
+        self.assertIsNone(c.get("c4_steady_shared"))   # dense: no shared-expert bound
+        gdn = roofline.geometry({"general.architecture": "x"}, {"layers": 4, "hidden": 256, "heads": 4, "gdn": {"inner": 64, "head_k": 16}})
+        self.assertEqual(gdn["state_vals"], 64 * 16)   # a safetensors config (llm_config.json "gdn") has no GGUF keys
         self.assertAlmostEqual(1e3 / sum(b["floor_ms"] for b in bk.values()), roofline.ceilings(m, BW, FLOPS)["decode_tps"], places=6)
 
     def test_prefill_is_bound_by_the_weight_stream_on_small_chunks(self):
@@ -71,6 +75,8 @@ class RecurrentStateAndChunk(unittest.TestCase):
         bk, _ = roofline.derived_buckets(m, "prefill_2000", BW, 1e18)
         self.assertIn("weights beyond math", bk)
         self.assertAlmostEqual(1e3 / sum(b["floor_ms"] for b in bk.values()), ceil, places=6)
+        comp = dict(flops=1e18, spec_flops=2e18, label="x", mode="x")
+        self.assertLess(roofline.efficiency(m, "prefill_2000", ceil, compute=comp) * ceil, ceil * 1.0000001)
         big = roofline.shape_of(META, TENSORS, {"prefill_capacity": 4096})
         self.assertNotIn("weights beyond math", roofline.derived_buckets(big, "prefill_2000", BW, FLOPS)[0])
 
