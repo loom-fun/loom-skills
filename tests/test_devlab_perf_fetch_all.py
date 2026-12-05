@@ -27,9 +27,14 @@ def _fn():
 
 @unittest.skipIf(os.name == "nt", "devlab_perf.sh runs on the Linux DevLab runners only")
 class FetchAll(unittest.TestCase):
-    def fetch(self, rsuf, all_params):
+    def fetch(self, rsuf, all_params, old_marker=None):
         work = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, work, True)
+        if old_marker:   # a card directory an earlier job left on the runner (default set only), marked complete by an older script
+            old = work / "_card" / "o_card" / "parameter"
+            old.mkdir(parents=True)
+            (old / "model.gguf").write_text("model.gguf")
+            (old.parent / ".fetched").write_text(old_marker.replace("REV", "b" * 40) + "\n")
         (work / "out").mkdir()
         fetcher = work / "root" / ".venv" / "bin" / "loom-fetch"
         fetcher.parent.mkdir(parents=True)
@@ -58,6 +63,10 @@ class FetchAll(unittest.TestCase):
     def test_r9700_rebuild_gets_the_default_set_files(self):
         got = self.fetch("-r9700", True)
         self.assertTrue({"model.gguf", "mmproj.gguf", "mtp-r9700.gguf"} <= got, got)
+
+    def test_card_left_by_the_old_default_only_fetch_is_fetched_again(self):
+        got = self.fetch("", True, old_marker="REV all")
+        self.assertIn("mtp-r9700.gguf", got)
 
     def test_no_rebuild_fetches_its_own_preset_only(self):
         self.assertNotIn("mtp-r9700.gguf", self.fetch("", False))
