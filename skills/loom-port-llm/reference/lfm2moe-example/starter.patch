@@ -379,7 +379,108 @@
  RD = cfg.get("rope_dims") or D
  qn = deq(f"blk.{A0}.attn_q_norm.weight") if cfg["qk_norm"] else np.ones(D, np.float32)
  kn = deq(f"blk.{A0}.attn_k_norm.weight") if cfg["qk_norm"] else np.ones(D, np.float32)
-@@ -3844,376 +3844,103 @@
+@@ -3100,100 +3100,6 @@
+   check.return
+ }}
+ """)
+-# Choice draft.mtp.conf_stop (gen_draft.conf_kernels): g_mtp_conf (the drafter's softmax max over the proposal head's rows, padding
+-# -3e38 past them) and g_mtp_advance_c over three rounds of three drafts in three target spans (width 4): a live draft writes its
+-# token at cursor + round + 1; below the threshold before the last round its span's length becomes round + 2 and later rounds leave
+-# it alone; the live count is the drafts still going.
+-_ptc = _pkg_llm_text()
+-if _ptc and "@g_mtp_conf(" in _ptc:
+-    import re as _re_c
+-    _ci = _ptc.index('export("g_mtp_conf")')
+-    CROWS = int(_re_c.search(r"%rows = index\.constant (\d+) : index", _ptc[_ci:]).group(1)); CSTR = (CROWS + 127) // 128 * 128
+-    S = 5
+-    lg = np.full((S, CSTR), -3.0e38, np.float32)
+-    lg[:, :CROWS] = (rng.standard_normal((S, CROWS)) * np.array([1.0, 3.0, 6.0, 0.2, 2.0])[:, None]).astype(np.float32)
+-    lg[0, 17] = 30.0; lg[2, CROWS - 1] = 25.0; lg[4, 5] = 12.0
+-    l64 = lg[:, :CROWS].astype(np.float64)
+-    pc = (1.0 / np.exp(l64 - l64.max(1, keepdims=True)).sum(1)).astype(np.float32)
+-    save("mc_l", lg.reshape(-1)); save("mc_p", pc)
+-    cases.append(f"""check.case public @mtp_conf {{
+-  %t = check.literal value({S}) : index
+-  %l = check.file.read.npy path("mc_l.npy") : tensor<{S * CSTR}xf32>
+-  %want = check.file.read.npy path("mc_p.npy") : tensor<{S}xf32>
+-  %got = check.generate.fill value(0.0) : tensor<{S}xf32>
+-  kernel.launch @g_mtp_conf[%t](%t, %l, %got) : [index](index, tensor<{S * CSTR}xf32>, tensor<{S}xf32>)
+-  check.expect.close actual(%got) expected(%want) atol(1.0e-6) rtol(2.0e-4) nan(different) : tensor<{S}xf32>
+-  check.return
+-}}
+-""")
+-    WD = 3 + 1
+-    _ai = _ptc.index('export("g_mtp_advance_c")'); _adv = _ptc[_ai:_ptc.index("kernel.return", _ai)]
+-    _fm = _re.search(r"%few_max = index.constant (\d+)", _adv); FEW = int(_fm.group(1)) if _fm else 0
+-    CUM = "mulf %prev" in _adv
+-    # draft.mtp.conf_cum: one confidence tensor of 2 x NS (the second half carries the running product between rounds), a
+-    # draft's probability the same every round (0.6 stops at round 1 only on the product; 0.4 at round 0; 0.95 never).
+-    # draft.mtp.conf_max_spans: 3 drafts (above the limit: no cut) and 1 draft (cuts).
+-    props = [[11, 22, 33], [44, 55, 66], [77, 88, 99]]
+-    confs = [[0.6, 0.4, 0.95]] * 3 if CUM else [[0.9, 0.5, 0.95], [0.1, 0.1, 0.99], [0.2, 0.2, 0.2]]
+-    THR, LAST = (0.5 if CUM else 0.85), 2
+-    for NS in ((3, 1) if FEW else (3,)):
+-        tg = f"ma{NS}"
+-        tm = np.zeros(4 + 9 * NS, np.int32); tm[0] = NS; tm[1] = 7
+-        dm = np.zeros(4 + 9 * NS, np.int32); dm[0] = NS
+-        for j in range(NS):
+-            tm[4 + 9 * j + 0] = WD; tm[4 + 9 * j + 1] = 100 + j; tm[4 + 9 * j + 4] = WD * j; tm[4 + 9 * j + 6] = 4 | 2 | 1
+-            dm[4 + 9 * j + 0] = 1; dm[4 + 9 * j + 1] = 100 + j; dm[4 + 9 * j + 4] = j
+-        save(f"{tg}_tm", tm); save(f"{tg}_dm", dm); save(f"{tg}_slots", (WD * np.arange(NS)).astype(np.int32))
+-        for r in range(3):
+-            save(f"{tg}_p{r}", np.array(props[r][:NS], np.int32))
+-            save(f"{tg}_c{r}", np.array(confs[r][:NS] + ([0.0] * NS if CUM else []), np.float32))
+-        etm, edm, eids = tm.copy(), dm.copy(), np.zeros(NS * WD, np.int32)
+-        stop, cum = [0] * NS, [1.0] * NS
+-        for r in range(3):   # the kernel's rule, in float32
+-            for k in range(NS):
+-                if stop[k]:
+-                    continue
+-                cum[k] = float(np.float32(cum[k]) * np.float32(confs[r][k])) if CUM else confs[r][k]
+-                eids[WD * k + r + 1] = props[r][k]; edm[4 + 9 * k + 1] += 1
+-                if np.float32(cum[k]) < np.float32(THR) and r != LAST and (not FEW or NS <= FEW):
+-                    stop[k] = 1; etm[4 + 9 * k] = min(etm[4 + 9 * k], r + 2)
+-        save(f"{tg}_etm", etm); save(f"{tg}_edm", edm); save(f"{tg}_ids", eids)
+-        save(f"{tg}_live", np.array([NS - sum(stop)], np.int32)); save(f"{tg}_stop", np.array(stop, np.int32))
+-        T_, D_, C_ = f"tensor<{tm.size}xi32>", f"tensor<{NS}xi32>", f"tensor<{NS * (2 if CUM else 1)}xf32>"
+-        rounds = (f'  %c0 = check.file.read.npy path("{tg}_c0.npy") : {C_}\n' if CUM else "")
+-        for r in range(3):
+-            rounds += f'  %r{r} = check.literal value({r}) : index\n  %p{r} = check.file.read.npy path("{tg}_p{r}.npy") : {D_}\n'
+-            if not CUM:
+-                rounds += f'  %c{r} = check.file.read.npy path("{tg}_c{r}.npy") : {C_}\n'
+-            rounds += (f"  kernel.launch @g_mtp_advance_c(%r{r}, %last, %n, %tok, %n, %thr, %tm, %dm, %slots, %p{r}, %dids, %ids, "
+-                       f"%c{0 if CUM else r}, %stop, %live) : (index, index, index, index, index, f32, {T_}, {T_}, {D_}, {D_}, {D_}, "
+-                       f"tensor<{NS * WD}xi32>, {C_}, {D_}, tensor<1xi32>)\n")
+-        name = "mtp_advance_conf" + ("_cum" if CUM else "") + ("" if NS == 3 else f"_{NS}")
+-        cases.append(f"""check.case public @{name} {{
+-  %n = check.literal value({NS}) : index
+-  %tok = check.literal value({NS * WD}) : index
+-  %last = check.literal value({LAST}) : index
+-  %thr = check.literal value({THR}) : f32
+-  %tm = check.file.read.npy path("{tg}_tm.npy") : {T_}
+-  %dm = check.file.read.npy path("{tg}_dm.npy") : {T_}
+-  %slots = check.file.read.npy path("{tg}_slots.npy") : {D_}
+-  %dids = check.generate.fill value(0) : {D_}
+-  %ids = check.generate.fill value(0) : tensor<{NS * WD}xi32>
+-  %stop = check.generate.fill value(0) : {D_}
+-  %live = check.generate.fill value(0) : tensor<1xi32>
+-{rounds}  %etm = check.file.read.npy path("{tg}_etm.npy") : {T_}
+-  %edm = check.file.read.npy path("{tg}_edm.npy") : {T_}
+-  %eids = check.file.read.npy path("{tg}_ids.npy") : tensor<{NS * WD}xi32>
+-  %elive = check.file.read.npy path("{tg}_live.npy") : tensor<1xi32>
+-  %estop = check.file.read.npy path("{tg}_stop.npy") : {D_}
+-  check.expect.equal actual(%tm) expected(%etm) : {T_}
+-  check.expect.equal actual(%dm) expected(%edm) : {T_}
+-  check.expect.equal actual(%ids) expected(%eids) : tensor<{NS * WD}xi32>
+-  check.expect.equal actual(%live) expected(%elive) : tensor<1xi32>
+-  check.expect.equal actual(%stop) expected(%estop) : {D_}
+-  check.return
+-}}
+-""")
+ # 3a-p. Heads read as several load-time prepared tensors (gen_llm HEAD_PIECES: decode.head.verify, draft.propose.head_pieces): each piece
+ # is prepared from its own source rows of the BF16 head (g_prep_bf16r_<fmt> at the piece's offsets, the ranges its policy entry stages) and
+ # its _pc<LC> kernels write the whole head's chunks: logits and partials bit-identical to the whole copy's kernel (1 and 4 spans).
+@@ -4002,380 +3908,103 @@
      cases += [invariance_case(s, st) for s in ((0, 1) if WIN else (0,)) for st in (5, 0, 'zero')]
      cases += [order_case(s) for s in ((0, 1) if WIN else (0,))]
  
@@ -634,7 +735,8 @@
 -        save(tag + "_wts_l", np.where(np.arange(t)[:, None] >= 4, 0, wts).astype(np.float32))
 -        cases.append(f"""check.case public @moe_chain_{li} {{
 -{common(t, "")}  %act = check.generate.fill value(0.0) : tensor<{t * KU}x{FE}xf32>
--  %ys = check.generate.fill value(0.0) : tensor<{t * KU}x{H}xf32>
++  %act = check.generate.fill value(0.0) : tensor<{t * KU}x{FE}xf32>
+   %ys = check.generate.fill value(0.0) : tensor<{t * KU}x{H}xf32>
 -  kernel.launch @g_moe_route[%t](%t, %h, %wr, %b, %ids, %wts) : [index](index, tensor<{t}x{H}xf32>, {wr_t}, tensor<{E_}xf32>, tensor<{t}x{KU}xi32>, tensor<{t}x{KU}xf32>)
 -  %ids_tr = check.generate.fill value(0) : tensor<{t}x{KU}xi32>
 -  %wts_tr = check.generate.fill value(0.0) : tensor<{t}x{KU}xf32>
@@ -660,8 +762,8 @@
 -        # choice draft.mtp.conf_stop (gen_draft.dead_route_skip): g_moe_route_dl marks dead rows' routes -1 and the _dl expert
 -        # matvecs skip them. Old-vs-new on the device's own routing: all rows live gives the plain ids and weights bit for bit; a
 -        # mixed epoch then its complement (dead and live swapped) through the _dl matvecs into one zeroed ys2 writes every
--        # route exactly once, so ys2 equals the plain ys bit for bit; an all-dead epoch writes nothing (ys3 stays zero, ids -1:
--        # the negative control of the skip).
+-        # route exactly once, so ys2 equals the plain ys bit for bit; an all-dead epoch writes nothing (ys3 stays zero, ids -1).
+-        # Negative control: the mixed epoch alone must not match.
 -        _ptd = _pkg_llm_text()
 -        if _ptd and "@g_moe_route_dl(" in _ptd:
 -            t = 6
@@ -680,8 +782,7 @@
 -"""
 -            cases.append(f"""check.case public @moe_chain_dl_{li} {{
 -{common(t, "")}  %act = check.generate.fill value(0.0) : tensor<{t * KU}x{FE}xf32>
-+  %act = check.generate.fill value(0.0) : tensor<{t * KU}x{FE}xf32>
-   %ys = check.generate.fill value(0.0) : tensor<{t * KU}x{H}xf32>
+-  %ys = check.generate.fill value(0.0) : tensor<{t * KU}x{H}xf32>
 -  %ys2 = check.generate.fill value(0.0) : tensor<{t * KU}x{H}xf32>
 -  %ys3 = check.generate.fill value(0.0) : tensor<{t * KU}x{H}xf32>
 -  %zero_ys = check.generate.fill value(0.0) : tensor<{t * KU}x{H}xf32>
@@ -700,6 +801,10 @@
 -  check.return
 -}}
 -""")
+-            # negative control: the mixed epoch alone (its dead rows never written) against the plain ys must FAIL
+-            _c = cases[-1].replace(f"@moe_chain_dl_{li} {{", f"@moe_chain_dl_negcontrol_{li} {{", 1).replace(ren(dl, "ids_c", "ys2", "c"), "", 1)
+-            _c = _c[:_c.index("  check.expect.equal actual(%ids_a)")] + f"  check.expect.close actual(%ys2) expected(%ys) atol(0.0) rtol(0.0) nan(different) : tensor<{t * KU}x{H}xf32>\n  check.return\n}}\n"
+-            cases.append(_c)
 -        # prefill chain: 70 live tokens (two 64-row GEMM tiles' worth of rows per busy expert, partial tiles)
 -        t = 70; chain(t, "_p")
 -        SGT = f"tensor<{t}xf32>, " if SHG else ""
@@ -837,3 +942,64 @@
    check.return
  }}
  """)
+@@ -4705,60 +4334,6 @@
+             if kind == "v":   # negative control: the dedup gate/up output against zeros must FAIL
+                 _c = cases[-1].replace(f"@moe_dedup_v_{li} {{", f"@moe_dedup_negcontrol_{li} {{\n  %zact = check.generate.fill value(0.0) : tensor<{ta}x{_FEd}xf32>", 1)
+                 cases.append(_c.replace("expected(%eact)", "expected(%zact)", 1))
+-            # choice draft.mtp.conf_dead on the dedup kernels (gen_draft.dead_route_skip's _dl forms: a route with id -1 is skipped,
+-            # and a dead row's id never matches a live route's expert, so it leaves every sharing list). Dead rows that share
+-            # experts with live ones (v: rows 1, 2 share row 0's; c: every other row; a: rows past the first dedup chunk): the
+-            # mixed epoch, then its complement, through the _dl kernels into one zeroed act / ys write every route exactly once,
+-            # bit-identical to the plain kernels (sharing lists regroup, each route's sums do not); all dead writes nothing.
+-            if f'kernel.def export("{gname}_dl")' in _pkg_llm_text() and f'kernel.def export("{dname}_dl")' in _pkg_llm_text():
+-                dead = {"v": [1, 2], "c": list(range(1, t, 2)), "a": list(range(5, t))}[kind]
+-                il = ids.copy(); il[dead] = -1
+-                ic = ids.copy(); ic[[r for r in range(t) if r not in dead]] = -1
+-                save(f"{sx}_ids_dl", il); save(f"{sx}_ids_dc", ic); save(f"{sx}_ids_dd", np.full_like(ids, -1))
+-                IT = f"tensor<{t}x{_KUd}xi32>"
+-                def _dl(idv, act_, ys_):
+-                    return (f"""  kernel.launch @{gname}_dl[%nFE, %ta](%nFE, %ta, %{idv}, %hq, %wg, %wu, %{act_}) : [index, index](index, index, {IT}, tensor<{t}x{2 * H}xi8>, {gt_}, {gt_}, tensor<{ta}x{_FEd}xf32>)
+-  kernel.launch @{dname}_dl[%nH, %ta](%nH, %ta, %{idv}, %actq, %wd, %{ys_}) : [index, index](index, index, {IT}, tensor<{ta}x{2 * _FEd}xi8>, {dt_d}, tensor<{ta}x{H}xf32>)
+-""")
+-                cases.append(f"""check.case public @moe_dedup_dl_{kind}_{li} {{
+-  %t = check.literal value({t}) : index
+-  %ta = check.literal value({ta}) : index
+-  %nFE = check.literal value({_FEd}) : index
+-  %nH = check.literal value({H}) : index
+-  %h = check.file.read.npy path("{sx}_h.npy") : tensor<{t}x{H}xf32>
+-  %ids = check.file.read.npy path("{sx}_ids.npy") : {IT}
+-  %ids_l = check.file.read.npy path("{sx}_ids_dl.npy") : {IT}
+-  %ids_c = check.file.read.npy path("{sx}_ids_dc.npy") : {IT}
+-  %ids_d = check.file.read.npy path("{sx}_ids_dd.npy") : {IT}
+-  %wg = check.file.read.npy path("{tg}_wg.npy") : {gt_}
+-  %wu = check.file.read.npy path("{tg}_wu.npy") : {gt_}
+-  %wd = check.file.read.npy path("{tg}_wd.npy") : {dt_d}
+-  %eact = check.file.read.npy path("{sx}_act.npy") : tensor<{ta}x{_FEd}xf32>
+-  %hq = check.generate.fill value(0) : tensor<{t}x{2 * H}xi8>
+-  %actq = check.generate.fill value(0) : tensor<{ta}x{2 * _FEd}xi8>
+-  %act = check.generate.fill value(0.0) : tensor<{ta}x{_FEd}xf32>
+-  %ys = check.generate.fill value(0.0) : tensor<{ta}x{H}xf32>
+-  %act2 = check.generate.fill value(0.0) : tensor<{ta}x{_FEd}xf32>
+-  %ys2 = check.generate.fill value(0.0) : tensor<{ta}x{H}xf32>
+-  %act3 = check.generate.fill value(0.0) : tensor<{ta}x{_FEd}xf32>
+-  %ys3 = check.generate.fill value(0.0) : tensor<{ta}x{H}xf32>
+-  %zact = check.generate.fill value(0.0) : tensor<{ta}x{_FEd}xf32>
+-  %zys = check.generate.fill value(0.0) : tensor<{ta}x{H}xf32>
+-  kernel.launch @g_quant_q8[%t, %nH](%t, %nH, %h, %hq) : [index, index](index, index, tensor<{t}x{H}xf32>, tensor<{t}x{2 * H}xi8>)
+-  kernel.launch @g_quant_q8[%ta, %nFE](%ta, %nFE, %eact, %actq) : [index, index](index, index, tensor<{ta}x{_FEd}xf32>, tensor<{ta}x{2 * _FEd}xi8>)
+-  kernel.launch @{gname}[%nFE, %ta](%nFE, %ta, %ids, %hq, %wg, %wu, %act) : [index, index](index, index, {IT}, tensor<{t}x{2 * H}xi8>, {gt_}, {gt_}, tensor<{ta}x{_FEd}xf32>)
+-  kernel.launch @{dname}[%nH, %ta](%nH, %ta, %ids, %actq, %wd, %ys) : [index, index](index, index, {IT}, tensor<{ta}x{2 * _FEd}xi8>, {dt_d}, tensor<{ta}x{H}xf32>)
+-{_dl("ids_l", "act2", "ys2")}{_dl("ids_c", "act2", "ys2")}{_dl("ids_d", "act3", "ys3")}  check.expect.close actual(%act2) expected(%act) atol(0.0) rtol(0.0) nan(different) : tensor<{ta}x{_FEd}xf32>
+-  check.expect.close actual(%ys2) expected(%ys) atol(0.0) rtol(0.0) nan(different) : tensor<{ta}x{H}xf32>
+-  check.expect.close actual(%act3) expected(%zact) atol(0.0) rtol(0.0) nan(different) : tensor<{ta}x{_FEd}xf32>
+-  check.expect.close actual(%ys3) expected(%zys) atol(0.0) rtol(0.0) nan(different) : tensor<{ta}x{H}xf32>
+-  check.return
+-}}
+-""")
+-                if kind == "v":   # negative control: the mixed epoch alone (its dead rows never written) against the plain ys must FAIL
+-                    _c = cases[-1].replace(f"@moe_dedup_dl_v_{li} {{", f"@moe_dedup_dl_negcontrol_{li} {{", 1).replace(_dl("ids_c", "act2", "ys2"), "", 1)
+-                    _c = _c[:_c.index("  check.expect.close actual(%act2)")] + f"  check.expect.close actual(%ys2) expected(%ys) atol(0.0) rtol(0.0) nan(different) : tensor<{ta}x{H}xf32>\n  check.return\n}}\n"
+-                    cases.append(_c)
+         print(f"moe dedup layer {li}: {gname} dedup={_moe_dd_kernel(gname)}, {dname} dedup={_moe_dd_kernel(dname)}")
+ # decode.verify.fuse (gen_pstep.py): every g_pmv_* kernel of this build on synthetic split planes (MXFP4 nibbles "pairs" order + E8M0
+ # scales), float64 references over llama.cpp's q8_1 activations of the kernel's own producer (f32 rows, silu(f) * u, rmsnorm(x) * w).
