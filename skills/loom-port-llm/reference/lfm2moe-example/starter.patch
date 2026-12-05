@@ -356,7 +356,7 @@
      i = tpl.rfind("add_generation_prompt")
 --- a/make_kernel_tests.py
 +++ b/make_kernel_tests.py
-@@ -225,10 +225,10 @@
+@@ -226,10 +226,10 @@
  # 2. matvec per (tensor) for t=1 and t=4 variants
  seen = set(); todo = []
  VD = cfg["gdn"]["inner"] if cfg.get("gdn") else 0
@@ -370,7 +370,7 @@
          name = f"blk.{li}.{nm_}.weight"
          if name not in T:
              continue
-@@ -514,7 +514,7 @@
+@@ -515,7 +515,7 @@
  """)
  # 3. qk norm + rope on q (live = 0: no KV store)
  t = 4; pos = np.array([0, 1, 7, 300])
@@ -379,7 +379,7 @@
  RD = cfg.get("rope_dims") or D
  qn = deq(f"blk.{A0}.attn_q_norm.weight") if cfg["qk_norm"] else np.ones(D, np.float32)
  kn = deq(f"blk.{A0}.attn_k_norm.weight") if cfg["qk_norm"] else np.ones(D, np.float32)
-@@ -3627,334 +3627,103 @@
+@@ -3844,376 +3844,103 @@
      cases += [invariance_case(s, st) for s in ((0, 1) if WIN else (0,)) for st in (5, 0, 'zero')]
      cases += [order_case(s) for s in ((0, 1) if WIN else (0,))]
  
@@ -634,8 +634,7 @@
 -        save(tag + "_wts_l", np.where(np.arange(t)[:, None] >= 4, 0, wts).astype(np.float32))
 -        cases.append(f"""check.case public @moe_chain_{li} {{
 -{common(t, "")}  %act = check.generate.fill value(0.0) : tensor<{t * KU}x{FE}xf32>
-+  %act = check.generate.fill value(0.0) : tensor<{t * KU}x{FE}xf32>
-   %ys = check.generate.fill value(0.0) : tensor<{t * KU}x{H}xf32>
+-  %ys = check.generate.fill value(0.0) : tensor<{t * KU}x{H}xf32>
 -  kernel.launch @g_moe_route[%t](%t, %h, %wr, %b, %ids, %wts) : [index](index, tensor<{t}x{H}xf32>, {wr_t}, tensor<{E_}xf32>, tensor<{t}x{KU}xi32>, tensor<{t}x{KU}xf32>)
 -  %ids_tr = check.generate.fill value(0) : tensor<{t}x{KU}xi32>
 -  %wts_tr = check.generate.fill value(0.0) : tensor<{t}x{KU}xf32>
@@ -655,6 +654,49 @@
 -  check.expect.close actual(%wts_tr) expected(%ewts) atol(1.0e-5) rtol(1.0e-4) nan(different) : tensor<{t}x{KU}xf32>
 -  check.expect.close actual(%wts) expected({EW}) atol(1.0e-5) rtol(1.0e-4) nan(different) : tensor<{t}x{KU}xf32>
 -  check.expect.close actual(%y) expected(%ey) atol(2.0e-3) rtol(2.0e-3) nan(different) : tensor<{t}x{H}xf32>
+-  check.return
+-}}
+-""")
+-        # choice draft.mtp.conf_stop (gen_draft.dead_route_skip): g_moe_route_dl marks dead rows' routes -1 and the _dl expert
+-        # matvecs skip them. Old-vs-new on the device's own routing: all rows live gives the plain ids and weights bit for bit; a
+-        # mixed epoch then its complement (dead and live swapped) through the _dl matvecs into one zeroed ys2 writes every
+-        # route exactly once, so ys2 equals the plain ys bit for bit; an all-dead epoch writes nothing (ys3 stays zero, ids -1:
+-        # the negative control of the skip).
+-        _ptd = _pkg_llm_text()
+-        if _ptd and "@g_moe_route_dl(" in _ptd:
+-            t = 6
+-            il = np.array(info_l, np.int32); ic = il.copy(); ic[:, 2] = 1 - (il[:, 2] != 0); ia = il.copy(); ia[:, 2] = 1
+-            save(tag + "_info_c", ic); save(tag + "_info_a", ia)
+-            save(tag + "_info_dead", np.zeros((t, 4), np.int32)); save(tag + "_ids_neg", np.full((t, KU), -1, np.int32))
+-            plain = gudn(t)
+-            dl = _re.sub(r"@(g_moe_(?:gu|dn)_\w+_r\d+)\[", r"@\1_dl[", plain)
+-            def ren(x, ids, ys, k):
+-                return (x.replace("%ids, ", f"%{ids}, ").replace("%ys)", f"%{ys})").replace("%hq = ", f"%hq_{k} = ").replace("%hq,", f"%hq_{k},")
+-                        .replace("%hq)", f"%hq_{k})").replace("%actq = ", f"%actq_{k} = ").replace("%actq,", f"%actq_{k},").replace("%actq)", f"%actq_{k})"))
+-            RT = f"[index](index, tensor<{t}x{H}xf32>, {wr_t}, tensor<{E_}xf32>, tensor<{t}x{KU}xi32>, tensor<{t}x{KU}xf32>, tensor<{t}x4xi32>)"
+-            rdl = lambda n, inf: f"""  %ids_{n} = check.generate.fill value(0) : tensor<{t}x{KU}xi32>
+-  %wts_{n} = check.generate.fill value(0.0) : tensor<{t}x{KU}xf32>
+-  kernel.launch @g_moe_route_dl[%t](%t, %h, %wr, %b, %ids_{n}, %wts_{n}, %{inf}) : {RT}
+-"""
+-            cases.append(f"""check.case public @moe_chain_dl_{li} {{
+-{common(t, "")}  %act = check.generate.fill value(0.0) : tensor<{t * KU}x{FE}xf32>
++  %act = check.generate.fill value(0.0) : tensor<{t * KU}x{FE}xf32>
+   %ys = check.generate.fill value(0.0) : tensor<{t * KU}x{H}xf32>
+-  %ys2 = check.generate.fill value(0.0) : tensor<{t * KU}x{H}xf32>
+-  %ys3 = check.generate.fill value(0.0) : tensor<{t * KU}x{H}xf32>
+-  %zero_ys = check.generate.fill value(0.0) : tensor<{t * KU}x{H}xf32>
+-  %info_l = check.file.read.npy path("{tag}_info.npy") : tensor<{t}x4xi32>
+-  %info_c = check.file.read.npy path("{tag}_info_c.npy") : tensor<{t}x4xi32>
+-  %info_a = check.file.read.npy path("{tag}_info_a.npy") : tensor<{t}x4xi32>
+-  %info_d = check.file.read.npy path("{tag}_info_dead.npy") : tensor<{t}x4xi32>
+-  %ids_neg = check.file.read.npy path("{tag}_ids_neg.npy") : tensor<{t}x{KU}xi32>
+-  kernel.launch @g_moe_route[%t](%t, %h, %wr, %b, %ids, %wts) : [index](index, tensor<{t}x{H}xf32>, {wr_t}, tensor<{E_}xf32>, tensor<{t}x{KU}xi32>, tensor<{t}x{KU}xf32>)
+-{rdl("a", "info_a")}{rdl("l", "info_l")}{rdl("c", "info_c")}{rdl("d", "info_d")}{plain}{ren(dl, "ids_l", "ys2", "l")}{ren(dl, "ids_c", "ys2", "c")}{ren(dl, "ids_d", "ys3", "d")}  check.expect.equal actual(%ids_a) expected(%ids) : tensor<{t}x{KU}xi32>
+-  check.expect.close actual(%wts_a) expected(%wts) atol(0.0) rtol(0.0) nan(different) : tensor<{t}x{KU}xf32>
+-  check.expect.close actual(%wts_l) expected(%wts) atol(0.0) rtol(0.0) nan(different) : tensor<{t}x{KU}xf32>
+-  check.expect.equal actual(%ids_d) expected(%ids_neg) : tensor<{t}x{KU}xi32>
+-  check.expect.close actual(%ys2) expected(%ys) atol(0.0) rtol(0.0) nan(different) : tensor<{t * KU}x{H}xf32>
+-  check.expect.close actual(%ys3) expected(%zero_ys) atol(0.0) rtol(0.0) nan(different) : tensor<{t * KU}x{H}xf32>
 -  check.return
 -}}
 -""")
