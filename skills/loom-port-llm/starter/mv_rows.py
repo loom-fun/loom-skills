@@ -58,6 +58,12 @@ def iq_r(n, K, TG, sw=False):
     # below. The 8/16-row verify launches of small projections (the shared expert's 512 rows, the hyper-connection mixers'
     # 256) otherwise run 8-32 workgroups on 40 CUs. Same results (R is free, see above). Qwen4-35B-A3B 16-row verify:
     # shared gate/up 512x2048 R32 55.0 -> R2 16.8 us, hyper-connection 256x8192 R32 38.9 -> R4 18.6 (R1 22.8).
+    # MV_Q8_SHORT_K_R=R (choice decode.mv.q8_short_k_rows, default 0 = off): 4-token int8 matvecs over short rows (K <= 256,
+    # the hyper-connection up projections) take R rows per workgroup. Same results (R is free, see above). Qwen4-35B-A3B
+    # 8192x256 t4, cold weights, Strix Halo 123 W: R2 15.0-15.4 us, R4 14.6-14.8, R8 12.8-13.3, R16 14.6-14.8.
+    short = int(os.environ.get("MV_Q8_SHORT_K_R", "0") or 0)
+    if short and TG == 4 and K <= 256 and n and n % short == 0 and sw != 2:
+        R = short
     many = int(os.environ.get("MV_Q8_MANY_WG", "0") or 0)
     if many and TG >= 8 and n and sw != 2:
         floor = 4 if K >= 8192 else 1

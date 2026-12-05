@@ -208,6 +208,63 @@
     "decode.spec.gdn_fold_defer": true
    },
    "evidence": "qwen4-strix-gdndec lane round 2, local Strix Halo 123 W, perf.sh interleaved base/new/base/new vs the stack with draft.gate.occ_depth 1 + decode.mv.many_wg 256: decode 80.23 -> 82.23 (+2.5 %), decode_2k 87.40 -> 89.39 (+2.3 %), decode_32k 74.81 -> 79.12 (+5.8 %), c4_steady 186.8 -> 191.0 (+2.3 %). qz_store removes the g_split_qkv_gate copy (0.18 ms/step; the split-store matvecs cost the same as the plain ones) and ab_concurrent overlaps the alpha/beta matvecs with the projection; gdn_fold_defer drops the per-verification fold launch (4 streams: GDN 4.0 -> 2.6 ms per epoch, c4 182.4 -> 187.6 alone). All exact: kernel cases gdn_qz_store_* and gdn_fold_defer* bit-exact on the real weights with failing negative controls; greedy text matches the base package. Device memory: fold_defer keeps a pending block per recurrent row (+5.7 MiB per row); 1M context unchanged otherwise. The R9700 set is not keyed: unmeasured there."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "prefill.hc.post_skip": true
+   },
+   "evidence": "qwen4-strix-m2 lane, local Strix Halo 123 W, perf.sh interleaved base/new x2 vs qwen4-strix-opt bf6d9393: the hyper-connection inv post kernel cost the same 0.76 ms per launch on a 2209-row prompt as on a full 4096-row chunk (it ran every padding row of the power-of-two epoch: 26.9 us/token at pf2k). With the padding-row early-out: pf1k 2555 -> 2626 (+2.8 %), pf2k 2831 -> 2936 (+3.7 %), pf8k +1.1 %, pf16k/32k +0.4/+0.5 %, decode/decode_2k/decode_32k flat. Exact: kernel cases hc_dsk_* bit-equal on residual, 1/rms and inject partials with padding rows in the middle and at the end, negative controls fail. Decode and MTP paths unchanged; no device memory change."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "prefill.gemm.xpad": 64
+   },
+   "evidence": "qwen4-strix-gemm90 lane, local Strix Halo 123 W, perf.py seed 7 interleaved base/new/base/new: prefill 1k/2k 2568/2840 -> 2654/2991 (+3.4/+5.3 %), 8k/16k/32k 3133/2916/2810 -> 3272/3032/2925 (+4.4/+4.0/+4.1 %), decode 82.6 -> 81.3, decode_2k 89.6 -> 88.4 (same acceptance, new always ran second), decode_32k 76.1 -> 76.9. HAL pf2k device busy 364.9 -> 342.9 us/token: q4 m256 store 31.1 -> 23.2, qzc q4 26.0 -> 23.6, qzc q6 23.6 -> 21.4, qgs 10.8 -> 9.6, swiglu f16o 10.2 -> 4.9, ws128 gate/up 49.3 -> 46.4. Bit-identical (35/35 kernel cases incl. _xp twins; greedy text identical at 2.2k/4.2k prompts)."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "decode.mv.q8_short_k_rows": 8
+   },
+   "evidence": "qwen4-strix-mega-hc lane, local Strix Halo 123 W: the hyper-connection up projections' 4-token int8 matvecs (8192x256, Q8_0 at load) at 8 rows per workgroup instead of the adaptive 2: cold-weight bench 15.0-15.4 -> 12.8-13.3 us per launch (R4 14.6-14.8, R16 14.6-14.8), outputs byte-equal across R (kernel case cov_g_mv_q8_0_k256_t4_q8_r8). Exact: a row's arithmetic does not depend on R."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo",
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "decode.q6k.swar": true
+   },
+   "evidence": "qwen4-strix-mega-q6 lane, Strix Halo 123 W: the Q6_K int8 codes assembled on 32-bit words; the K 512 expert down kernel 507 -> 205 VALU instructions (VGPRs 76 -> 40) on gfx1151; outputs byte-equal to the vector<32xi8> form on 16 of 16 kbench cases; local interleaved decode +1.4 %, decode_2k +1.3 %. Exact: the same codes bit for bit. DevLab R9700 ABBA vs the branch build (run 47572137189, base / SWAR / SWAR / base): decode 145.8 -> 159.4 tok/s (+9.3 %), c4 308.4 -> 332.0 (+7.6 %); kernel tests 100/100 on gfx1201."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo",
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "qsa.sync.global_barrier": true
+   },
+   "evidence": "qwen4-qsa-barrier, local Strix Halo, fresh server per run, 160 greedy tokens, ABAB vs the shipped package: a cold ~16.9k-token prompt gave 4 different texts in 4 runs on ship and 1 text in 4 runs with the fix; the same 15k resumed from the 4096-token prefix checkpoint gave 2 texts in 4 runs on ship, 1 in 4 with the fix (a 6k request: 1 in 4 on both). Prefill pf2k/8k/16k/32k 2755/2870/2854/2698 -> 2757/2890/2857/2701 tok/s (within noise). The R9700 program set has the same qsa_union / qsa_topk with kernel.barrier<workgroup>; compiled for gfx1201 its s_barrier_signal has no s_wait_storecnt before it and its loads are unscoped (the fix adds both). view_lint BARRIER: 2 findings per program set on ship, 0 with the fix."
   }
  ]
 }
