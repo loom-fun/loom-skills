@@ -1,7 +1,6 @@
 """MXFP4 prefill GEMMs on fp8 WMMA (gen_mxfp4s: gemm_mxfp4s_f8_m256, f8_producer, fuse_mxfp4s_f8; choice prefill.gemm.mxfp4s_f8)."""
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile

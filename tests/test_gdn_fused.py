@@ -1,5 +1,5 @@
 """gfx12 fused GDN prefill (gen_gdn_fused.py): kernel text, gfx1201 compile, opt-in program wiring."""
-import json, os, re, shutil, subprocess, sys, tempfile, unittest
+import json, os, re, subprocess, sys, tempfile, unittest
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skills" / "loom-port-llm" / "starter"))
