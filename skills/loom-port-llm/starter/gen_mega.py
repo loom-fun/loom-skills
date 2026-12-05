@@ -607,8 +607,12 @@ def two_role(name, params, A, B, order="mix", share=None):
               "  %T_u1 = index.add %M_wg, %M_c1 : index\n  %T_a0 = index.mul %M_wg, %T_p : index\n  %T_b0 = index.div %T_a0, %T_q : index\n"
               "  %T_a1 = index.mul %T_u1, %T_p : index\n  %T_a = index.div %T_a1, %T_q : index\n  %T_g = index.cmp ugt, %T_a, %T_b0 : index\n"
               "  %T_b = index.min %T_b0, %T_nb : index\n  %T_in = index.cmp ult, %T_b0, %T_nb : index\n"
-              "  %T_isb = scalar.andi %T_g, %T_in : i1\n  %T_ia = index.sub %M_wg, %T_b : index\n")
-        ia, ib = "%T_ia", "%T_b"
+              "  %T_isb0 = scalar.andi %T_g, %T_in : i1\n  %T_ia = index.sub %M_wg, %T_b : index\n"
+              # A ran out first: the remaining workgroups run B from where its interleaved share stopped
+              f"  %T_na = index.constant {nA} : index\n  %T_aout = index.cmp uge, %T_ia, %T_na : index\n"
+              "  %T_isb = scalar.ori %T_isb0, %T_aout : i1\n  %T_bt = index.sub %M_wg, %T_na : index\n"
+              "  %T_ib = scf.select %T_aout, %T_bt, %T_b : index\n")
+        ia, ib = "%T_ia", "%T_ib"
     elif order == "mix":
         t += (f"  %T_nb = index.constant {nB} : index\n  %T_n = index.constant {N} : index\n"
               "  %T_u1 = index.add %M_wg, %M_c1 : index\n  %T_a0 = index.mul %M_wg, %T_nb : index\n  %T_b = index.div %T_a0, %T_n : index\n"
@@ -624,7 +628,7 @@ def two_role(name, params, A, B, order="mix", share=None):
     return t + "  kernel.return\n}\n"
 
 
-def hc_flow(name, src, params, nwg_info, T=4, R=256, H=2048, HC=4, pf=False, ov=False, upto=3, skip=(), upw=False, RD=1, UB=32, tail=False):
+def hc_flow(name, src, params, nwg_info, T=4, R=256, H=2048, HC=4, pf=False, ov=False, upto=3, skip=(), upw=False, RD=1, UB=32, tail=False, act_in=None):
     """Decode HC mixer (t <= T) as one dataflow launch, exact to the chain pp -> down -> act -> up -> mix:
       stage 0 (16 tickets): pp, as the chain's 16 workgroups                              -> done sync[2]
       stage 1 (R tickets): down rows, after sync[2] == 16                                  -> done sync[3]
@@ -646,6 +650,8 @@ def hc_flow(name, src, params, nwg_info, T=4, R=256, H=2048, HC=4, pf=False, ov=
     weight byte is requested at kernel start.
     tail: stage 2 alone as its own launch after the chain's pp and down (act + up + mix fused; workgroup id as the ticket,
     no producer wait, and the last arriver of a block resets its counter, so no zeroing launch is needed).
+    act_in: with tail, the act kernel stays a launch of its own and up reads its quantized output from this buffer
+    (e.g. "%hdq", which must be in params): the tail is then up + mix only (mix absorbed into its producer).
     skip: timing only, leave out stage 2's "act" prologue, "mix" epilogue and/or its "wait", or stage 1's "wait1" (ov only)."""
     assert not (pf and ov)
     assert (UB == 32 or upw) and UB % 32 == 0 and T * UB // 4 <= WG
@@ -704,6 +710,8 @@ def hc_flow(name, src, params, nwg_info, T=4, R=256, H=2048, HC=4, pf=False, ov=
     if upw:
         s2 += "  %F_c16 = index.constant 16 : index\n  %F_urb = index.mul %F_ubase, %F_c16 : index\n"
         up_pre, up = _up_rows(T, HC * H, "%F_urb", "%wu", "%hm", J=UB // 32)
+        if act_in:
+            up = up.replace("buffer.view %F_hdq[", f"buffer.view {act_in}[")
         if ov:
             s2 += up_pre
         else:
@@ -716,7 +724,7 @@ def hc_flow(name, src, params, nwg_info, T=4, R=256, H=2048, HC=4, pf=False, ov=
            "  %F_c64 = index.constant 64 : index\n"
            "  %F_atok = index.div %M_lane, %F_c64 : index\n  %F_aln = index.rem %M_lane, %F_c64 : index\n"
            "  %F_alive = index.cmp ult, %F_atok, %M_tok : index\n  scf.if %F_alive {\n")
-    if "act" not in skip:
+    if "act" not in skip and not act_in:
         s2 += _indent(_lane_map(src["act"], 20, dict(tokens_arg="%M_tok", dr="%hdr", d="%F_hd", hq="%F_hdq"), "%F_atok", "%F_aln"), 4)
     s2 += "  }\n  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n"
     # up: ticket u -> stream s = u % HC, block b = u / HC; virtual workgroups (2 rows each) s*H/2 + 16b + 8it + slice
