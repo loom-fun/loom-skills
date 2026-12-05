@@ -672,10 +672,11 @@ kernel.def export("g_gdn_norm_gate") @g_gdn_norm_gate(%tokens: index) {{
 """)
     if sigmoid_gate_enabled(cfg):   # cfg gdn.output_gate "sigmoid" (qwen4exp): rmsnorm(o) * w * sigmoid(z)
         T[-1] = sigmoid_gate(T[-1])
+    ng = T[-1]
     if cfg["gdn"].get("norm_gate_q8"):   # g_gdn_norm_gate_q8: also the int8 activations of ssm_out's _q8 matvec
-        T.append(norm_gate_q8(T[-1], G))
+        T.append(norm_gate_q8(ng, G))
     if chunk11_gate(G) or fused11_mode(G):   # the norm-gate of the spans under PF_SPAN beside g_gdn_chunk's gated epilogue / g_gdn_fb
-        T.append(_skip_long_rows(T[-1], "g_gdn_norm_gate", "g_gdn_norm_gate_s", True) if skip_long_whole(G) else _norm_gate_s(T[-1]))
+        T.append(_skip_long_rows(ng, "g_gdn_norm_gate", "g_gdn_norm_gate_s", True) if skip_long_whole(G) else _norm_gate_s(ng))
     if (chunk11_fuse(G) or fused11_mode(G)) and skip_long_whole(G):   # q / k norms only for the spans under PF_SPAN
         T.append(_skip_long_rows("\n".join(T), "g_gdn_qk_norm", "g_gdn_qk_norm_s", False))
     text = "\n".join(T)

@@ -113,7 +113,7 @@ def scaled(v, ind, scale):
     return "" if scale == 1.0 else f"\n{ind}%{v}_k = scalar.constant {float(scale)!r} : f32\n{ind}%{v}s = scalar.mulf %{v}, %{v}_k : f32"
 
 
-def route_decode(H, E, KU, gating, norm, bias, wty="f32", scale=1.0):
+def route_decode(H, E, KU, gating, norm, bias, wty="f32", scale=1.0, U=None):
     """Decode-shaped epochs (t < 64): one workgroup per token. Router logits (f32 or bf16 weights) into LDS, then a
     parallel top-k: one thread per expert, KU rounds of workgroup max/min-index reductions (flint_router_topk pattern).
     Each lane reads 32-value chunks: few, wide loads in flight, which suits one latency-bound workgroup."""
@@ -129,7 +129,7 @@ def route_decode(H, E, KU, gating, norm, bias, wty="f32", scale=1.0):
     bias_load = f"""    %b_view = buffer.view %b[%zero] : buffer -> view<{E}xf32>
     %bias_v = view.load %b_view[%be] : view<{E}xf32> -> f32""" if bias else ""
     if gating == 3:   # the biased logit is both the selection score and the weight's logit
-        return _softmax_weight_decode(route_decode(H, E, KU, 2, False, bias, wty))
+        return _softmax_weight_decode(route_decode(H, E, KU, 2, False, bias, wty, U=U))
     norm_text = f"""  %min_sum = scalar.constant 6.103515625e-05 : f32
   %wsum = scalar.maxnumf %total, %min_sum : f32""" if norm else "  %wsum = scalar.constant 1.0 : f32"
     # softmax: thread e holds logit e (out of range: -3e38); probabilities over all E experts (workgroup max and
@@ -143,7 +143,7 @@ def route_decode(H, E, KU, gating, norm, bias, wty="f32", scale=1.0):
   %prob = scalar.divf %lex_in, %lden : f32
   %score0 = scf.select %in_range, %prob, %removed : f32
 """
-    U = int(os.environ.get("MOE_ROUTE_U", "4"))   # experts per wave scored together: U independent weight loads in flight
+    U = U or int(os.environ.get("MOE_ROUTE_U", "4"))   # experts per wave scored together: U independent weight loads in flight
     assert EPW % U == 0
     loads = "\n".join(load.replace("%wv", f"%wv{u}").replace("%wraw", f"%wraw{u}").replace("%e,", f"%ex{u},") for u in range(U))
     rloop = f"""  %cU = index.constant {U} : index
@@ -246,6 +246,192 @@ kernel.def export("g_moe_route") @g_moe_route(%tokens: index) {{
     %bk = index.cast %kb : i32 to index
     %wn = scalar.divf %my_w, %wsum : f32{scaled("wn", "    ", scale)}
     view.store %wn{"s" if scale != 1.0 else ""}, %wts_view[%token, %bk] : f32, view<[%tokens]x{KU}xf32>
+  }}
+  kernel.return
+}}
+"""
+
+
+def _wave_topk_tail(tail, E, KU):
+    """g_moe_route_sk's top-k in one wave: the softmax stays a workgroup reduction (same max and sum, so the same probabilities
+    bit for bit), the probabilities go to LDS and wave 0 runs the KU rounds with subgroup reductions only (lane l holds experts
+    l*NL .. l*NL+NL-1; per round the largest probability, ties to the lowest expert index, as g_moe_route's workgroup rounds pick
+    them). The weight sum adds the winners' probabilities in round order from 0 (g_moe_route's per-round sum of one non-zero value
+    is that value exactly), so ids and weights match g_moe_route exactly."""
+    NL = E // 32
+    cut = "  %ids_view = buffer.view %ids[%zero]"
+    a = tail.index(cut)
+    head = tail[:a]
+    assert "%score0 = scf.select %in_range, %prob, %removed : f32" in head
+    T = [head + f"""  scf.if %in_range {{
+    %pe = index.assume %tb [range(%tb, 0, {E - 1})] : index
+    view.store %score0, %lg_view[%pe] : f32, view<{E}xf32>
+  }}
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %ids_view = buffer.view %ids[%zero] : buffer -> view<[%tokens]x{KU}xi32>
+  %wts_view = buffer.view %wts[%zero] : buffer -> view<[%tokens]x{KU}xf32>
+  %wz = index.cmp eq, %wave, %c0 : index
+  scf.if %wz {{
+  %cNL = index.constant {NL} : index
+  %lb = index.mul %lane, %cNL : index
+  %lb32 = index.cast %lb : index to i32
+  %big_id = scalar.constant 1000000 : i32
+  %minus_inf = scalar.constant -3.0e38 : f32
+"""]
+    for j in range(NL):
+        T.append(f"""  %ej{j}_r = index.add %lb, %c{j}_nl : index
+  %ej{j} = index.assume %ej{j}_r [range(%ej{j}_r, 0, {E - 1})] : index
+  %v{j}_0 = view.load %lg_view[%ej{j}] : view<{E}xf32> -> f32
+""".replace(f"%c{j}_nl", f"%cnl{j}"))
+        T.insert(-1, f"  %cnl{j} = index.constant {j} : index\n")
+    T.append("  %sum_0 = scalar.addf %zero_f, %zero_f : f32\n  %mw_0 = scalar.addf %zero_f, %zero_f : f32\n")
+    for r in range(KU):
+        # lane-local best, ties to the lowest slot (strictly greater replaces)
+        T.append(f"  %bs{r}_0 = scalar.addf %v0_{r}, %zero_f : f32\n  %bj{r}_0 = scalar.constant 0 : i32\n")
+        for j in range(1, NL):
+            T.append(f"""  %gt{r}_{j} = scalar.cmpf ogt, %v{j}_{r}, %bs{r}_{j - 1} : f32
+  %bs{r}_{j} = scf.select %gt{r}_{j}, %v{j}_{r}, %bs{r}_{j - 1} : f32
+  %jc{r}_{j} = scalar.constant {j} : i32
+  %bj{r}_{j} = scf.select %gt{r}_{j}, %jc{r}_{j}, %bj{r}_{j - 1} : i32
+""")
+        L = NL - 1
+        T.append(f"""  %best{r} = kernel.subgroup.reduce<maxnumf> %bs{r}_{L} : f32
+  %isb{r} = scalar.cmpf oeq, %bs{r}_{L}, %best{r} : f32
+  %myid{r} = scalar.addi %lb32, %bj{r}_{L} : i32
+  %cand{r} = scf.select %isb{r}, %myid{r}, %big_id : i32
+  %win{r} = kernel.subgroup.reduce<minsi> %cand{r} : i32
+  %won{r} = scalar.cmpi eq, %win{r}, %cand{r} : i32
+  %rc{r} = index.constant {r} : index
+  %isr{r} = index.cmp eq, %lane, %rc{r} : index
+  scf.if %isr{r} {{
+    view.store %win{r}, %ids_view[%token, %rc{r}] : i32, view<[%tokens]x{KU}xi32>
+  }}
+  %mw_{r + 1} = scf.select %isr{r}, %best{r}, %mw_{r} : f32
+  %sum_{r + 1} = scalar.addf %sum_{r}, %best{r} : f32
+""")
+        for j in range(NL):
+            T.append(f"""  %jk{r}_{j} = scalar.constant {j} : i32
+  %hit{r}_{j}a = scalar.cmpi eq, %bj{r}_{L}, %jk{r}_{j} : i32
+  %hit{r}_{j} = scalar.andi %hit{r}_{j}a, %won{r} : i1
+  %v{j}_{r + 1} = scf.select %hit{r}_{j}, %minus_inf, %v{j}_{r} : f32
+""")
+    T.append(f"""  %min_sum = scalar.constant 6.103515625e-05 : f32
+  %wsum = scalar.maxnumf %sum_{KU}, %min_sum : f32
+  %cKUw = index.constant {KU} : index
+  %wl = index.cmp ult, %lane, %cKUw : index
+  scf.if %wl {{
+    %lk = index.assume %lane [range(%lane, 0, {KU - 1})] : index
+    %wn = scalar.divf %mw_{KU}, %wsum : f32
+    view.store %wn, %wts_view[%token, %lk] : f32, view<[%tokens]x{KU}xf32>
+  }}
+  }}
+""")
+    return "".join(T)
+
+
+def route_sk():
+    """choice moe.route.decode_split (MOE_ROUTE_SK, opt-in, 0 = off): the decode router as NS workgroups per token, each scoring
+    E / NS experts, the last-arriving workgroup (device-scope counter, reset by it) running g_moe_route's softmax and top-k."""
+    return int(os.environ.get("MOE_ROUTE_SK", "0") or 0)
+
+
+def route_decode_sk(H, E, KU, gating, norm, bias, wty="f32", scale=1.0, NS=16):
+    """g_moe_route_sk: g_moe_route split over NS workgroups per token (grid NS x tokens), so the 1 MB router read of a decode
+    step is spread over NS CUs instead of one. Each expert's logit is the same arithmetic as g_moe_route (wave-per-expert
+    dot over 32-value chunks, lane order, subgroup sum), stored to rlg[token, e]; after a device-scope release fence the
+    workgroup bumps rcnt[token], and the workgroup that arrives last (old == NS - 1) resets the counter, acquires, loads the
+    E logits into LDS and runs g_moe_route's top-k text unchanged: same experts, order and weights (bit-exact).
+    rcnt must be zero before the first launch (g_moe_route_sk_zero at the program start; every launch leaves it zero)."""
+    EPW = E // (8 * NS)
+    assert EPW >= 1 and E % (8 * NS) == 0, (E, NS)
+    U = min(int(os.environ.get("MOE_ROUTE_U", "4")), EPW)
+    while EPW % U:
+        U -= 1
+    T = route_decode(H, E, KU, gating, norm, bias, wty, scale, U=U)
+    T = _rep1(T, 'kernel.def export("g_moe_route") @g_moe_route(', 'kernel.def export("g_moe_route_sk") @g_moe_route_sk(')
+    T = _rep1(T, "  kernel.launch.config workgroups(%tokens, %c1, %c1)",
+              f"  %cNS = index.constant {NS} : index\n  kernel.launch.config workgroups(%cNS, %tokens, %c1)")
+    T = _rep1(T, "%ids: buffer, %wts: buffer) {", "%ids: buffer, %wts: buffer, %rlg: buffer, %rcnt: buffer) {")
+    T = _rep1(T, "  %token_id = kernel.workgroup.id<x> : index\n", f"""  %token_id = kernel.workgroup.id<y> : index
+  %slice_id = kernel.workgroup.id<x> : index
+  %slice = index.assume %slice_id [range(%slice_id, 0, {NS - 1})] : index
+""")
+    T = _rep1(T, f"  %cEPW = index.constant {E // 8} : index\n  %e0 = index.mul %wave, %cEPW : index\n",
+              f"""  %cEPW = index.constant {EPW} : index
+  %c8w = index.constant 8 : index
+  %gw = index.madd %slice, %c8w, %wave : index
+  %e0 = index.mul %gw, %cEPW : index
+  %rlg_view = buffer.view %rlg[%zero] : buffer -> view<[%tokens]x{E}xf32>
+""")
+    for u in range(U):
+        T = _rep1(T, f"      view.store %logit{u}, %lg_view[%ex{u}] : f32, view<{E}xf32>",
+                  f"      view.store %logit{u}, %rlg_view[%token, %ex{u}] : f32, view<[%tokens]x{E}xf32>")
+    head = """  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %t0 = kernel.workitem.id<x> : index
+  %tb = index.assume %t0 [range(%t0, 0, 255)] : index
+  %in_range = index.cmp ult, %tb, %cE : index
+"""
+    a = T.index(head)
+    pre, tail = T[:a], T[a + len(head):]
+    assert tail.endswith("  kernel.return\n}\n")
+    tail = tail[:-len("  kernel.return\n}\n")]
+    sync = f"""  // last arriver: release this workgroup's logits, count it in, and the last of the {NS} runs the top-k
+  buffer.fence scope(device) ordering(release)
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %t0 = kernel.workitem.id<x> : index
+  %tb = index.assume %t0 [range(%t0, 0, 255)] : index
+  %in_range = index.cmp ult, %tb, %cE : index
+  %fl_bytes = index.constant 16 : offset
+  %fl = buffer.alloca<workgroup> align(16) %fl_bytes : buffer
+  %fl_view = buffer.view %fl[%zero] : buffer -> view<4xi32>
+  %cnt_view = buffer.view %rcnt[%zero] : buffer -> view<[%tokens]xi32>
+  %is_t0 = index.cmp eq, %tb, %c0 : index
+  scf.if %is_t0 {{
+    %one_i = scalar.constant 1 : i32
+    %old = view.atomic.rmw<addi> %one_i, %cnt_view[%token] {{ordering = acq_rel, scope = device}} : i32, view<[%tokens]xi32> -> i32
+    view.store %old, %fl_view[%c0] : i32, view<4xi32>
+  }}
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %arrived = view.load %fl_view[%c0] : view<4xi32> -> i32
+  %last_n = scalar.constant {NS - 1} : i32
+  %is_last = scalar.cmpi eq, %arrived, %last_n : i32
+  scf.if %is_last {{
+  buffer.fence scope(device) ordering(acquire)
+  scf.if %is_t0 {{
+    %zero_i = scalar.constant 0 : i32
+    view.store %zero_i, %cnt_view[%token] : i32, view<[%tokens]xi32>
+  }}
+  scf.if %in_range {{
+    %le = index.assume %tb [range(%tb, 0, {E - 1})] : index
+    %lgv = view.load %rlg_view[%token, %le] : view<[%tokens]x{E}xf32> -> f32
+    view.store %lgv, %lg_view[%le] : f32, view<{E}xf32>
+  }}
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+"""
+    if gating == 1 and norm and not bias and scale == 1.0 and E % 32 == 0 and os.environ.get("MOE_ROUTE_SK_WAVE", "1") != "0":
+        tail = _wave_topk_tail(tail, E, KU)
+    return pre + sync + tail + "  }\n  kernel.return\n}\n" + f"""
+// rcnt[t] = 0 for g_moe_route_sk (once per program; each router launch leaves its counters zero)
+kernel.def export("g_moe_route_sk_zero") @g_moe_route_sk_zero(%tokens: index) {{
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  %c63 = index.constant 63 : index
+  %t63 = index.add %tokens, %c63 : index
+  %wgs = index.div %t63, %c64 : index
+  kernel.launch.config workgroups(%wgs, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+}} launch(%tokens_arg: index, %rcnt: buffer) {{
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
+  %zero = index.constant 0 : offset
+  %wg = kernel.workgroup.id<x> : index
+  %ti = kernel.workitem.id<x> : index
+  %c64 = index.constant 64 : index
+  %i = index.madd %wg, %c64, %ti : index
+  %live = index.cmp ult, %i, %tokens : index
+  scf.if %live {{
+    %ii = index.assume %i [lt(%i, %tokens)] : index
+    %v = buffer.view %rcnt[%zero] : buffer -> view<[%tokens]xi32>
+    %z = scalar.constant 0 : i32
+    view.store %z, %v[%ii] : i32, view<[%tokens]xi32>
   }}
   kernel.return
 }}
@@ -529,7 +715,9 @@ def row_scale_tiles(row_scale):
 
 def route(H, E, KU, gating, norm, bias, wty="f32", scale=1.0):
     """Both routers: g_moe_route (decode epochs) and g_moe_route_tr (prefill epochs); same outputs."""
-    return route_decode(H, E, KU, gating, norm, bias, wty, scale) + route_prefill(H, E, KU, gating, norm, bias, wty, scale)
+    sk = route_sk()
+    return (route_decode(H, E, KU, gating, norm, bias, wty, scale) + (route_decode_sk(H, E, KU, gating, norm, bias, wty, scale, sk) if sk else "")
+            + route_prefill(H, E, KU, gating, norm, bias, wty, scale))
 
 
 def expert_mv(fmt, K, N, E, KU, R, mode, fused=False, bias=False, act=None, iq=None):

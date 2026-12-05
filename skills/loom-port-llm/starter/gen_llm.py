@@ -2831,6 +2831,32 @@ kernel.def export("g_gdn_norm_gate_rs") @g_gdn_norm_gate_rs(%tokens: index) {{
 """
 
 
+def fuse_gdn_norm_quant(program):
+    """choice decode.gdn.norm_gate_q8 (GDN_NORM_Q8, opt-in): `g_gdn_norm_gate[%t](%t, %info, %graw, W, %gz, %o)` directly followed by
+    `g_quant_q8[%t, %nVD](%t, %nVD, %o, %o16q)` becomes one g_gdn_norm_gate_q8 launch (gen_gdn.norm_gate_q8: the same %o, and the int8
+    activations of ssm_out's _q8 matvec written in its epilogue with g_quant_q8's arithmetic: same codes, scales and sums)."""
+    import re as _re
+    pat = _re.compile(
+        r"(?P<ind>[ ]*)kernel\.launch @g_gdn_norm_gate\[%t\]\(%t, %info, %graw, (?P<w>%\w+), %gz, %o\) : \[index\]\(index, buffer, buffer, (?P<wt>view<\d+xf32>), buffer, buffer\)\n"
+        r"[ ]*kernel\.launch @g_quant_q8\[%t, %nVD\]\(%t, %nVD, %o, %o16q\) : \[index, index\]\(index, index, buffer, buffer\)\n")
+    program, n = pat.subn(lambda m: f"{m.group('ind')}kernel.launch @g_gdn_norm_gate_q8[%t](%t, %info, %graw, {m.group('w')}, %gz, %o, %o16q)"
+                          f" : [index](index, buffer, buffer, {m.group('wt')}, buffer, buffer, buffer)\n", program)
+    # the verify program's form: the norm-gate, then `scf.if C { g_row_scale_f16(%o) } else { g_quant_q8(%o) }`
+    pat2 = _re.compile(
+        r"(?P<ind>[ ]*)(?P<ng>kernel\.launch @g_gdn_norm_gate\[%t\]\(%t, %info, %graw, (?P<w>%\w+), %gz, %o\) : \[index\]\(index, buffer, buffer, (?P<wt>view<\d+xf32>), buffer, buffer\))\n"
+        r"(?P<ind2>[ ]*)scf\.if (?P<c>%\w+) \{\n(?P<rs>[ ]*kernel\.launch @g_row_scale_f16\[%t\]\(%t, %nVD, %o, [^\n]*\n)"
+        r"(?P=ind2)\} else \{\n[ ]*kernel\.launch @g_quant_q8\[%t, %nVD\]\(%t, %nVD, %o, %o16q\) : \[index, index\]\(index, index, buffer, buffer\)\n(?P=ind2)\}\n")
+    def rep2(m):
+        i2 = m.group("ind2")
+        return (f"{i2}scf.if {m.group('c')} {{\n{i2}  {m.group('ng')}\n{m.group('rs')}{i2}}} else {{\n"
+                f"{i2}  kernel.launch @g_gdn_norm_gate_q8[%t](%t, %info, %graw, {m.group('w')}, %gz, %o, %o16q)"
+                f" : [index](index, buffer, buffer, {m.group('wt')}, buffer, buffer, buffer)\n{i2}}}\n")
+    program, n2 = pat2.subn(rep2, program)
+    if n or n2:
+        CFG["gdn"]["norm_gate_q8"] = True   # gdn_kernels emits g_gdn_norm_gate_q8
+    return program
+
+
 def fuse_gdn_norm_row_scale(program):
     """`g_gdn_norm_gate[%t](%t, %info, %graw, W, %gz, %o)` followed by `scf.if C { g_row_scale_f16_live[%t](%t, %info, %nVD, %o, S, O16) } [else { E }]`
     becomes `scf.if C { g_gdn_norm_gate_rs(..., S, O16) } else { g_gdn_norm_gate; E }`. Returns (program, kernel text)."""
@@ -6483,8 +6509,61 @@ MOE_R = _moe_rows_per_workgroup()
 # g_row_scale_f16, and the gate/up output quantized by a g_quant_q8 launch) and contract with integer dot4 products,
 # like the dense decode matvecs and llama.cpp's mul_mat_vec_q for experts. MOE_Q8=0: f32 activations.
 MOE_Q8 = os.environ.get("MOE_Q8", "1") == "1"
+USED_MOEQF = set()  # (fmt, K, N, mode) of the down matvecs that quantize their f32 activations on load (moe_dn_qf)
 USED_MOEQ = set()   # (fmt, K, N, mode) of the int8 expert matvecs; USED_MOEF: the f32 ones (USED_MOE: the grouped GEMMs)
 USED_MOEF = set()
+
+
+def moe_dn_qf():
+    """choice moe.decode.down_quant_on_load (MOE_DN_QF, opt-in): the decode expert down matvec reads the f32 gate/up activations and
+    quantizes its lane's 32-value group in registers with g_quant_q8's arithmetic (same codes, F16-rounded scale and code sum), so
+    the g_quant_q8 launch between gate/up and down goes away (kernel g_moe_dn_<fmt>_qf_k<K>_r<R>)."""
+    return os.environ.get("MOE_DN_QF", "0").lower() not in ("", "0", "false", "no", "off")
+
+
+def quant_on_load(text, groups, xrows, K):
+    """An int8-activation expert matvec (gen_moe.expert_mv with iq_load) -> the same kernel reading f32 activations [xrows, K] and
+    building each lane's q8 group in registers exactly as g_quant_q8 does (moe_dn_qf)."""
+    old_view = f"""  %xq_view = buffer.view %x[%zero] : buffer -> view<[{xrows}]x{groups}x8xi32>
+  %cK = index.constant {K} : index
+  %xm_bytes = index.cast %cK : index to offset
+  %xm_off = index.scale {xrows}, %xm_bytes : index, offset -> offset
+  %xm_view = buffer.view %x[%xm_off] : buffer -> view<[{xrows}]x{groups}x2xf32>
+"""
+    assert text.count(old_view) == 1, "quant_on_load: q8 activation views"
+    text = text.replace(old_view, f"""  %x_view = buffer.view %x[%zero] : buffer -> view<[{xrows}]x{groups}x32xf32>
+  %qf_127 = scalar.constant 127.0 : f32
+  %qf_zi = scalar.constant 0 : i32
+  %qf_z8i = vector.splati 0 : vector<8xi32>
+  %qf_ones8 = vector.splati 1 : vector<32xi8>
+  %qf_z32 = vector.splatf 0.0 : vector<32xf32>
+""")
+    old_load = iq_load(0, "%ok", "%xr", groups, xrows)
+    assert text.count(old_load) == 1, "quant_on_load: q8 activation load"
+    text = text.replace(old_load, f"""  %q0, %da0, %xs0 = scf.if %ok -> (vector<32xi8>, f32, f32) {{
+    %tk0 = index.assume %xr [lt(%xr, {xrows})] : index
+    %qf_v = vector.load %x_view[%tk0, %g, %c0] : view<[{xrows}]x{groups}x32xf32> -> vector<32xf32>
+    %qf_a = vector.absf %qf_v : vector<32xf32>
+    %qf_amax = vector.reduce<maxnumf> %qf_a, %zero_f : vector<32xf32>, f32
+    %qf_d = scalar.divf %qf_amax, %qf_127 : f32
+    %qf_nz = scalar.cmpf one, %qf_amax, %zero_f : f32
+    %qf_dv = vector.splat %qf_d : vector<32xf32>
+    %qf_sc = vector.divf %qf_v, %qf_dv : vector<32xf32>
+    %qf_rd = vector.roundf %qf_sc : vector<32xf32>
+    %qf_nzv = vector.splat %qf_nz : vector<32xi1>
+    %qf_rs = vector.select %qf_nzv, %qf_rd, %qf_z32 : vector<32xf32>
+    %qf_q = vector.fptosi %qf_rs : vector<32xf32> to vector<32xi8>
+    %qf_qs = vector.dot4i<s8s8> %qf_q, %qf_ones8, %qf_z8i : vector<32xi8>, vector<32xi8>, vector<8xi32>
+    %qf_qsi = vector.reduce<addi> %qf_qs, %qf_zi : vector<8xi32>, i32
+    %qf_qsf = scalar.sitofp %qf_qsi : i32 to f32
+    %qf_dh = scalar.fptrunc %qf_d : f32 to f16
+    %qf_da = scalar.extf %qf_dh : f16 to f32
+    scf.yield %qf_q, %qf_da, %qf_qsf : vector<32xi8>, f32, f32
+  }} else {{
+    scf.yield %zero32i8, %zero_f, %zero_f : vector<32xi8>, f32, f32
+  }}""")
+    n = re.search(r'export\("(g_moe_dn_\w+?)_q8_k', text).group(1)
+    return text.replace(f"{n}_q8_k", f"{n}_qf_k")
 
 
 def moe_iq(gu, fd, x):
@@ -6544,9 +6623,12 @@ def moe_routed(i, b, x="%h", rx="%h", out="%y"):
         (USED_MOEQ if ok else USED_MOEF).add(key)
     q8 = "_q8" if iq else ""
     xa = f"{x}16q" if iq else x
-    quant_act = (f"    kernel.launch @g_quant_q8[%ta, %nFE](%ta, %nFE, %act, %actq) : [index, index](index, index, buffer, buffer)\n" if iq else "")
+    qf = iq and moe_dn_qf()   # choice moe.decode.down_quant_on_load: the down matvec quantizes %act itself
+    if qf:
+        USED_MOEQF.add((fd, FE, H, "dn"))
+    quant_act = (f"    kernel.launch @g_quant_q8[%ta, %nFE](%ta, %nFE, %act, %actq) : [index, index](index, index, buffer, buffer)\n" if iq and not qf else "")
     hq = "    // moe-hq: %h16q beside the gemm-gap (see gen_draft.small_gemm)\n" if iq else ""
-    actd = "%actq" if iq else "%act"
+    actd = "%actq" if iq and not qf else "%act"
     rty = TENS[b + "ffn_gate_inp.weight"]["type"]
     sgarg, sgty = ("%sg, ", "buffer, ") if SHGATE else ("", "")
     bias = f"%ebias_{i}" if MOE["probs_bias"] else "%wts"
@@ -6579,6 +6661,9 @@ def moe_routed(i, b, x="%h", rx="%h", out="%y"):
             grp = "".join(ln + "\n" for ln in grp.splitlines() if "dual-group" not in ln)
         route_pf = (grp
                     + "    kernel.launch @g_moe_topk_live[%t](%t, %rt_lg, %s_h, %ids, %wts, %info) : [index](index, buffer, buffer, buffer, buffer, buffer)\n")
+    route_dec = f"    kernel.launch @g_moe_route[%t](%t, {rx}, %router_{i}, {bias}, %ids, %wts) : [index](index, buffer, view<{E * H}x{rty}>, {bias_ty}, buffer, buffer)\n"
+    if _GMc.route_sk():   # choice moe.route.decode_split: the router over NS workgroups per token, last arriver's top-k
+        route_dec = f"    kernel.launch @g_moe_route_sk[%t](%t, {rx}, %router_{i}, {bias}, %ids, %wts, %rt_slg, %rt_cnt) : [index](index, buffer, view<{E * H}x{rty}>, {bias_ty}, buffer, buffer, buffer, buffer)\n"
     return f"""  %router_{i} = command.parameter %weights, "{b}ffn_gate_inp.weight" : view<{E * H}x{rty}>
 """ + (f"""  %ebias_{i} = command.parameter %weights, "{b}exp_probs_b.bias" : view<{E}xf32>
 """ if MOE["probs_bias"] else "") + rbias + "".join(eb.values()) + (f"""  %dsc_{i} = command.parameter %weights, "{b}ffn_down_exps.scale" : view<{E}xf32>
@@ -6591,9 +6676,8 @@ def moe_routed(i, b, x="%h", rx="%h", out="%y"):
 {rs_tiles}    kernel.launch @g_moe_gdn_{fd}_k{FE}{f16o}[%max_rows, %nH](%max_rows, %nFE, %nH, %max_rows, %tile_info, %rowmap, %act16, %s_rows, %wde_{i}{dn_b}, %ys_sorted) : [index, index](index, index, index, index, buffer, buffer, buffer, buffer, view<{sd}xi8>{dn_bt}, buffer)
     kernel.launch @g_moe_combine_sorted{c16}[%t](%t, %max_rows, %ys_sorted, %pos, %wts, {sgarg}{out}) : [index](index, index, buffer, buffer, buffer, {sgty}buffer)
   }} else {{
-    kernel.launch @g_moe_route[%t](%t, {rx}, %router_{i}, {bias}, %ids, %wts) : [index](index, buffer, view<{E * H}x{rty}>, {bias_ty}, buffer, buffer)
-{wsc}{hq}    kernel.launch @g_moe_gu_{gun}{q8}_k{H}_r{R}[%nFE, %ta](%nFE, %ta, %ids, {xa}, %wge_{i}, {wu}{gu_b}, %act) : [index, index](index, index, buffer, buffer, view<{sg}xi8>, view<{su}xi8>{gu_bt}, buffer)
-{quant_act}    kernel.launch @g_moe_dn_{fd}{q8}_k{FE}_r{R}[%nH, %ta](%nH, %ta, %ids, {actd}, %wde_{i}{dn_b}, %ys) : [index, index](index, index, buffer, buffer, view<{sd}xi8>{dn_bt}, buffer)
+{route_dec}{wsc}{hq}    kernel.launch @g_moe_gu_{gun}{q8}_k{H}_r{R}[%nFE, %ta](%nFE, %ta, %ids, {xa}, %wge_{i}, {wu}{gu_b}, %act) : [index, index](index, index, buffer, buffer, view<{sg}xi8>, view<{su}xi8>{gu_bt}, buffer)
+{quant_act}    kernel.launch @g_moe_dn_{fd}{"_qf" if qf else q8}_k{FE}_r{R}[%nH, %ta](%nH, %ta, %ids, {actd}, %wde_{i}{dn_b}, %ys) : [index, index](index, index, buffer, buffer, view<{sd}xi8>{dn_bt}, buffer)
     kernel.launch @g_moe_combine[%t](%t, %ys, %wts, {sgarg}{out}) : [index](index, buffer, buffer, {sgty}buffer)
   }}
 """
@@ -6617,7 +6701,14 @@ def moe_alloc():
   %rt_row_bytes = index.constant {MOE["experts"] * 4} : offset
   %rt_size = index.scale %rt_rows, %rt_row_bytes : index, offset -> offset
   %rt_lg = buffer.alloca<global> align(256) %rt_size : buffer
-""" if moe_route_gemm() else "") + f"""  %wts = buffer.alloca<global> align(256) %ids_size : buffer
+""" if moe_route_gemm() else "") + (f"""  %rt_slg_bytes = index.constant {MOE["experts"] * 4} : offset
+  %rt_slg_size = index.scale %t, %rt_slg_bytes : index, offset -> offset
+  %rt_slg = buffer.alloca<global> align(256) %rt_slg_size : buffer
+  %rt_cnt_bytes = index.constant 4 : offset
+  %rt_cnt_size = index.scale %t, %rt_cnt_bytes : index, offset -> offset
+  %rt_cnt = buffer.alloca<global> align(256) %rt_cnt_size : buffer
+  kernel.launch @g_moe_route_sk_zero[%t](%t, %rt_cnt) : [index](index, buffer)
+""" if __import__("gen_moe").route_sk() else "") + f"""  %wts = buffer.alloca<global> align(256) %ids_size : buffer
   %act_bytes = index.constant {KU * FE * 4} : offset
   %act_size = index.scale %t, %act_bytes : index, offset -> offset
   %act = buffer.alloca<global> align(256) %act_size : buffer
@@ -6676,6 +6767,8 @@ def moe_kernels(row_scale, gemm_fn):
         mv = GM.expert_mv(fmt, K, N, MOE["experts"], MOE["used"], MOE_R, mode, fused=bool(MOE.get("gate_up_fused")) and mode == "gu", iq=iqf, **xb)
         # GEGLU experts: the expert matvec's scalar silu, the grouped GEMM's vector silu, as gelu-tanh
         parts.append(mv.replace("    %silu = scalar.siluf<afn> %t0 : f32\n", gelu_scalar("silu", "t0", "    ") + "\n") if GELU else mv)
+        if iqf and key in USED_MOEQF:
+            parts.append(quant_on_load(mv, K // 32, "%tokens", K))
     comb, comb_s = GM.combine(H, MOE["used"], acc=bool(FS)), GM.combine_sorted(H, MOE["used"], acc=bool(FS))
     if SHGATE:
         comb, comb_s = GM.shared_gated(comb), GM.shared_gated(comb_s)
@@ -7897,6 +7990,8 @@ if __name__ == "__main__":
     if os.environ.get("GDN_NORM_RS", "1") == "1" and RECUR:
         program, _fused = fuse_gdn_norm_row_scale(program)
         COMMON += _fused
+    if os.environ.get("GDN_NORM_Q8", "0").lower() not in ("", "0", "false", "no", "off") and RECUR:
+        program = fuse_gdn_norm_quant(program)
     assert not (RES_SCALE and os.environ.get("VERIFY_FUSE", "") in ("swq", "swqn", "full")), "residual_scale: the fused verify layers (gen_pstep) add the branch unscaled"
     if os.environ.get("VERIFY_FUSE", "") in ("swq", "swqn", "full") and spec_kernels and USED_MVQ:   # choice decode.verify.fuse (gen_pstep.py): fused layers for 2-4 token epochs
         import gen_pstep
