@@ -575,6 +575,9 @@ check_registration() {
   fi
   return 1
 }
+vid() {   # vid VARIANT -> the model id the variant's package serves (a variant "card" of another repo keeps its own id)
+  "$T" -c "import json,sys; print(json.load(open(sys.argv[1]))['model']['id'])" "$D/$1/pkg/model.json" 2>/dev/null || echo "$cardid"
+}
 serve_alone() { # serve_alone VARIANT
   vllm_down; gufo_down
   for f in "$LOOM_SERVE_STATE"/*.pid; do [ -f "$f" ] && "$SV/stop.sh" "$(basename "$f" .pid)" >/dev/null 2>&1; done
@@ -863,7 +866,7 @@ while [ "$qi" -lt "${#queue[@]}" ]; do
           skey="${p1}:${p3:-short}"; pseeds[$skey]=$(( ${pseeds[$skey]:-0} + 1 ))
           seedargs=(--seed "uplift-${p3:-short}-${pseeds[$skey]}-$i")   # 128-token 32k decode: the card's llama.cpp rows use the same workload
         fi
-        (cd "$out" && "$T" "$B/perf.py" "$url" "$p1" --model "$cardid" --no-campaign --thinking "$TH" --repeat-rows "$rrows" --log "perf_$p1.jsonl" "${seedargs[@]}" $([ "${p3:-}" = ctx ] && echo --decode-ctx 16000,124000 || echo ${p3:+--long}) | tail -1)
+        (cd "$out" && "$T" "$B/perf.py" "$url" "$p1" --model "$(vid "$p1")" --no-campaign --thinking "$TH" --repeat-rows "$rrows" --log "perf_$p1.jsonl" "${seedargs[@]}" $([ "${p3:-}" = ctx ] && echo --decode-ctx 16000,124000 || echo ${p3:+--long}) | tail -1)
       done
       echo "{\"session_end\": \"$p1\"}" >> "$out/perf_$p1.jsonl"   # one serve session ends (strix_ab_compare.py: per-session medians)
       "$T" "$here/.github/scripts/ab_decode.py" "$url" "$cardid" --rounds 2 --think "$TH" --log "$out/tps_$p1.jsonl" | grep SUMMARY
@@ -890,7 +893,7 @@ print('$p1', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v),
             --stop-file "$observer_stop" --output "$out/observe_${p1}_$sc.threads.jsonl" > "$out/observe_${p1}_$sc.sampler.log" 2>&1 &
           observer_pid=$!
         fi
-        ( cd "$B" && "$T" profile_requests.py "$url" "$cardid" "$sc" ) > "$out/${capture_kind}_${p1}_$sc.req.json" 2> "$out/${capture_kind}_${p1}_$sc.req.err" || capture_request_ok=0; tail -c 600 "$out/${capture_kind}_${p1}_$sc.req.json"; tail -3 "$out/${capture_kind}_${p1}_$sc.req.err"
+        ( cd "$B" && "$T" profile_requests.py "$url" "$(vid "$p1")" "$sc" ) > "$out/${capture_kind}_${p1}_$sc.req.json" 2> "$out/${capture_kind}_${p1}_$sc.req.err" || capture_request_ok=0; tail -c 600 "$out/${capture_kind}_${p1}_$sc.req.json"; tail -3 "$out/${capture_kind}_${p1}_$sc.req.err"
         if [ -n "$observer_pid" ]; then
           touch "$observer_stop"
           wait "$observer_pid" || capture_request_ok=0
@@ -902,8 +905,8 @@ print('$p1', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v),
         [ "$capture_request_ok" = 1 ] || { capture_failed=1; break; }
         [ "$capture_kind" = profile ] || continue
         grep -c "dispatch " "$out/${capture_kind}_${p1}_$sc.serve.log" | sed "s/^/dispatch rows: /"; grep -A6 "IREE HAL device statistics" "$out/${capture_kind}_${p1}_$sc.serve.log" | head -8
-        [ "$sc" = probe ] || { steps_n=0; [ "$sc" = dec ] && steps_n=$(python3 -c "
-import json; r=json.loads(open('$out/${capture_kind}_${p1}_$sc.req.json').read().splitlines()[-1]); d=r.get('draft') or {}; w=r.get('warmup_draft') or {}; print(round((d.get('draft_proposed_tokens', 0) + w.get('draft_proposed_tokens', 0)) / ${depth:-3}))" 2>/dev/null || echo 0)
+        [ "$sc" = probe ] || { steps_n=0; case "$sc" in dec*|c4) steps_n=$(python3 -c "
+import json; r=json.loads(open('$out/${capture_kind}_${p1}_$sc.req.json').read().splitlines()[-1]); d=r.get('draft') or {}; w=r.get('warmup_draft') or {}; print(round((d.get('draft_proposed_tokens', 0) + w.get('draft_proposed_tokens', 0)) / ${depth:-3}))" 2>/dev/null || echo 0);; esac
           "$T" "$B/profile_stats.py" "$out/${capture_kind}_${p1}_$sc.serve.log" "$out/${capture_kind}_${p1}_$sc.req.json" --steps "$steps_n" --families "$B/profile_families.json" \
             --md "$out/${capture_kind}_${p1}_$sc.md" --json "$out/${capture_kind}_${p1}_$sc.json" > "$out/${capture_kind}_${p1}_$sc.table.txt" 2>&1; head -14 "$out/${capture_kind}_${p1}_$sc.table.txt" | cut -c1-200; }
       done
@@ -929,7 +932,7 @@ import json; r=json.loads(open('$out/${capture_kind}_${p1}_$sc.req.json').read()
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "c4 $p1"
       cn=${p2:-4}; cf=c4_$p1$([ "$cn" = 4 ] || echo "_n$cn").txt   # c4:V[:N] N concurrent streams (default 4)
-      for i in 1 2 3; do (cd "$out" && "$T" "$B/c4_steady.py" "$url" "$cn" --model "$cardid" --thinking "$TH" | tail -1 | tee -a "$cf"); done
+      for i in 1 2 3; do (cd "$out" && "$T" "$B/c4_steady.py" "$url" "$cn" --model "$(vid "$p1")" --thinking "$TH" | tail -1 | tee -a "$cf"); done
       echo "{\"session_end\": \"$p1\"}" >> "$out/$cf"   # one serve session ends
       res[$s]=$("$T" -c "import json,statistics as st; print('$p1 c4$([ "$cn" = 4 ] || echo " n$cn") median', st.median(r['agg_tps'] for l in open('$out/$cf') if 'agg_tps' in (r := json.loads(l))))");;
     llama)   # llama:N[:long|-][:N_MAX]
@@ -1108,7 +1111,7 @@ print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
     smoke)   # smoke:V  one served chat request (the iterate preset's whole functional check: build, serve, answer; func:V is the full list)
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "smoke $p1"
-      "$T" - "$url" "$cardid" > "$out/smoke_$p1.log" 2>&1 <<'PY'
+      "$T" - "$url" "$(vid "$p1")" > "$out/smoke_$p1.log" 2>&1 <<'PY'
 import json, sys, urllib.request
 url, model = sys.argv[1:3]
 req = urllib.request.Request(url + "/v1/chat/completions", json.dumps({"model": model, "max_tokens": 16, "temperature": 0,

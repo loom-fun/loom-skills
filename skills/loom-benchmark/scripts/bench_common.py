@@ -140,7 +140,8 @@ class Package:
         self.path = path
         self.cfg = json.load(open(os.path.join(path, "llm_config.json")))
         self.chat = self.cfg["chat"]
-        self.model_id = self.cfg["model_id"]
+        mj = os.path.join(path, "model.json")   # the served id (a package of another repo keeps its own)
+        self.model_id = ((json.load(open(mj)).get("model") or {}).get("id") if os.path.exists(mj) else None) or self.cfg["model_id"]
         self.tok = no_dummy_prefix(Tokenizer.from_file(os.path.join(path, "tokenizer.json")))
 
     def default_request(self):

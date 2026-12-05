@@ -1,62 +1,83 @@
 {
- "_comment": "Qwen4-35B-A3B on the R9700 at 262144 context, follow-up of run 47463598210 (func, ktest, vtest, ABBA perf vs the live set, long rows, 4 streams and full gates of the generated package; programs b04f2881): kernel tests with the windowed-histogram and tie cases of the split selection (programs unchanged), a full-context completion at the R9700 preset's context (the first run's fullctx took the default preset's), and full gates of the live hand-made R9700 set (live, 0d30b911) for the agent gates' attribution. Strix Halo is carried over (its program set does not change).",
+ "_comment": "Read-only comparison: per-kernel HAL profiles (pf2k, pf8k, drafted decode, 4 streams) of the generated package and the hand-built UD-Q4_K_XL package on one Strix Halo runner; Q4_K_M vs Q8_0 MTP draft head acceptance (spec gate only, SPEC_ONLY=1, and the perf workload) on two rebuilds of the generated package; llama.cpp ROCm on the generated card's GGUF for machine normalization.",
+ "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@042b260035d9b598e5c0e3a1bd9759220150d1cd",
  "memory_bytes": 72000000000,
- "llama_spec": "matched",
- "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
  "kit": null,
  "llamacpp": "b1397",
- "llamacpp_vulkan": "b12973",
+ "llama_spec": "matched",
  "jobs": [
   {
-   "name": "qwen4-35b-a3b-r9700-256k-ktest",
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
-   "require_preset_r9700": true,
+   "name": "udxl-vs-ours-profile",
+   "runner": "strix",
+   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@042b260035d9b598e5c0e3a1bd9759220150d1cd",
+   "memory_bytes": 72000000000,
    "kit": null,
    "llamacpp": "b1397",
-   "llamacpp_vulkan": "b12973",
-   "memory_bytes_r9700": 34000000000,
-   "served_context": 262144,
+   "llama_spec": "matched",
+   "env": {
+    "SPEC_ONLY": "1"
+   },
    "variants": [
     {
-     "name": "gen",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74"
-     },
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80"
-     ],
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ]
+     "name": "ours"
     },
     {
-     "name": "live",
-     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@0d30b911492509dbda5bb6534ab5c82f6a3e7096",
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ]
+     "name": "oursnd",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "udxl",
+     "card": "loom-fun/Qwen4-35B-A3B-UD-Q4_K_XL-loom@facdd82c188209ad445cc123ad5564bfdae1f8af",
+     "sdk": "0.3.0"
+    },
+    {
+     "name": "udxlnd",
+     "card": "loom-fun/Qwen4-35B-A3B-UD-Q4_K_XL-loom@facdd82c188209ad445cc123ad5564bfdae1f8af",
+     "sdk": "0.3.0",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "oursb",
+     "build": {}
+    },
+    {
+     "name": "oursq8",
+     "build": {},
+     "config": {
+      "mtp": {
+       "layers": [
+        40
+       ],
+       "gguf": "{hf:ggml-org/Qwen4-35B-A3B-GGUF@06c1bf24df22f0045948928730f4ac8169a81f30/mtp-Qwen4-35B-A3B-Q8_0.gguf#665a2bdff3350c3fece326cb27c93d181ef1a24eeaf7490cc07b9127714ab0e4}"
+      }
+     }
     }
    ],
    "steps": [
-    "ktest:gen",
-    "fullctx:gen:262056",
-    "gates:live:full"
-   ],
-   "runner": "r9700"
+    "profile:ours:pf2k,pf8k,dec,c4",
+    "profile:udxl:pf2k,pf8k,dec,c4",
+    "perf:ours:1",
+    "perf:udxl:1",
+    "perf:udxl:1",
+    "perf:ours:1",
+    "c4:ours",
+    "c4:udxl",
+    "c4:udxlnd",
+    "c4:oursnd",
+    "perf:oursb:1",
+    "perf:oursq8:1",
+    "perf:oursq8:1",
+    "perf:oursb:1",
+    "profile:oursq8:dec",
+    "gates:oursb:full",
+    "gates:oursq8:full",
+    "gates:udxl:full",
+    "llama:1"
+   ]
   }
  ]
 }

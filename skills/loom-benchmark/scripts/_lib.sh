@@ -6,7 +6,7 @@ gguf=$(cd "$(dirname "$3")" && native_pwd)/$(basename "$3")   # absolute: the sc
 S=$(cd "$(dirname "${BASH_SOURCE[0]}")" && native_pwd); root=${LOOM_ROOT:-$HOME/loom}
 bin=$root/.tools/bin; [ -d "$bin" ] || bin=$root/.tools/Scripts; T=$bin/python   # Windows venvs use Scripts/
 export PYTHONDONTWRITEBYTECODE=1 LLAMACPP_STATE=${LLAMACPP_STATE:-$bench/llamacpp-state}
-model=$("$T" -c "import json;print(json.load(open('$pkg/llm_config.json'))['model_id'])")
+model=$("$T" -c "import json,os;m=json.load(open('$pkg/model.json')) if os.path.exists('$pkg/model.json') else {};print((m.get('model') or {}).get('id') or json.load(open('$pkg/llm_config.json'))['model_id'])")   # the served id (a package of another repo keeps its own)
 step() { echo "== $* ($(date +%T))"; }
 # The gates render prompts and raw replies with the chat_probe.py the package was built with. port.sh leaves an
 # example kit it applied (gemma4, glimmer: chat formats the starter can't model) at WORKDIR/kit next to PKG;
