@@ -141,6 +141,8 @@ def generic(cfg):
     mtp = (cfg.get("mtp") or {}).get("gguf")
     if mtp and not os.path.isabs(mtp) and os.path.exists(os.path.join(gguf_dir, mtp)):   # a sidecar named next to the checkpoint
         mtp = os.path.join(gguf_dir, mtp)
+    if mtp and (cfg.get("mtp") or {}).get("gguf_device") and not os.path.exists(mtp):   # a named head with per-device ones: no guessing
+        raise SystemExit(f"mtp.gguf {mtp}: not found (next to the checkpoint or as given)")
     if not (mtp and os.path.exists(mtp)):
         found = sorted(glob.glob(os.path.join(gguf_dir, "mtp-*.gguf")))
         mtp = found[0] if len(found) == 1 else None

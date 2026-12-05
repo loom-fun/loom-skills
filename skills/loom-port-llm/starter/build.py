@@ -1233,6 +1233,9 @@ if OWN_R9700:
     if _ex.get("cache_target_bytes") is not None:   # exec.cache_target_bytes of the R9700 preset (0: no automatic prefix/session caches)
         card["presets"][_name]["execution"] = dict(card["presets"][_name]["execution"], cache_target_bytes=_ex["cache_target_bytes"])
     json.dump(card, open(os.path.join(pkg, "model.json"), "w"), indent=1)
+    for _f in sorted(os.listdir(os.path.join(_sub, "parameter"))):   # the set's own parameter files (a per-device MTP sidecar)
+        if not os.path.lexists(os.path.join(pkg, "parameter", _f)):
+            shutil.move(os.path.join(_sub, "parameter", _f), os.path.join(pkg, "parameter", _f))
     shutil.rmtree(_sub)
 print("package:", os.path.join(pkg, "model.json"), f"(model id {model_id!r})")
 print("speculative decoding:", f"{DRAFT['kind']} drafter, depth {DRAFT['depth']}" if DRAFT else "off")
