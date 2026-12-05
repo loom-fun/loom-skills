@@ -4732,6 +4732,19 @@ for h in sorted(set(cfg.get("layer_heads") or []) - {QH}):
                    env=dict(os.environ, KTEST_HEADS_SFX=f"_h{h}", GEMM_TESTS="0", DRAFTER_TESTS="0", MOE_TESTS="0"))
     cases.append(open(os.path.join(out, f"cases_h{h}.loom-test")).read())
     os.remove(hc); os.remove(os.path.join(out, f"cases_h{h}.loom-test"))
+# decode.gdn.rec_qk: the short-span recurrences normalize q / k themselves. Each case below again without its g_gdn_qk_norm launches
+# (their inverse-norm tensors stay zero, so a recurrence that still read them would fail): the same expectations must hold.
+from gen_gdn import rec_qk as _rec_qk_on  # noqa: E402
+if cfg.get("recurrent_layers") and not KS and _rec_qk_on(gdn_geometry(cfg)):
+    for _c in list(cases):
+        _m = re.match(r"\s*check\.case public @(gdn_chain|gdn_fold_vs_replay|gdn_fold_defer) \{", _c)
+        if not _m:
+            continue
+        _inv = set(re.findall(r"(?m)^\s*kernel\.launch @g_gdn_qk_norm\[[^\n]*, (%\w+)\) : ", _c))
+        _r = re.sub(r"(?m)^\s*kernel\.launch @g_gdn_qk_norm\[[^\n]*\n", "", _c)
+        _r = re.sub(r"(?m)^\s*check\.expect\.\w+ actual\((" + "|".join(re.escape(v) for v in _inv) + r")\)[^\n]*\n", "", _r) if _inv else _r
+        assert "@g_gdn_qk_norm[" not in _r and _inv, _m.group(1)
+        cases.append(_r.replace(f"check.case public @{_m.group(1)} {{", f"check.case public @{_m.group(1)}_recqk {{", 1))
 # hrx-loom 0.1.0: float comparison is check.expect.approximate with the actual and expected types.
 text = re.sub(r"check\.expect\.close (actual\(.*\)) : (.*)$", r"check.expect.approximate \1 : \2, \2", "\n".join(cases), flags=re.M)
 open(os.path.join(out, f"cases{KS}.loom-test"), "w", newline="\n").write(text)

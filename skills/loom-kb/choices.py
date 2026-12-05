@@ -310,6 +310,12 @@ CHOICE("decode.spec.gdn_fold", "bool", False, "GDN_FOLD", enc=("1", None),
            "step's fold factors (raw conv input + key, update scalar per value column, decay per head) and, after acceptance, one launch "
            "folds the accepted steps into every layer's state and one commits the conv histories (gen_gdn.fold_kernels). Published state "
            "bit-identical to the replay's; the verify scratch holds 8 rows per span instead of every epoch token's replay inputs.")
+CHOICE("decode.gdn.rec_qk", "bool", False, "GDN_REC_QK", enc=("1", None), kernels=["g_gdn_recurrence*", "g_gdn_qk_norm", "program"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-gdndec",
+       doc="The short-span gated delta-net recurrences (decode, verify, decode.spec.gdn_fold's recording kernel, gfx12 twins) compute "
+           "their q / k inverse norms from the conv output (decode.gdn.fuse's qk arithmetic: g_gdn_qk_norm's lane sums and reduction, "
+           "bit-identical), and g_gdn_qk_norm runs only in GEMM epochs (64+ rows) for the chunked long spans. Drafting included; the "
+           "plain chain layout only (no fused prefill pairs).")
 CHOICE("decode.spec.gdn_fold_defer", "bool", False, "GDN_FOLD_DEFER", enc=("1", None),
        kernels=["g_gdn_recurrence_rec*", "g_gdn_fold*", "g_gdn_pend*", "g_gdn_flush"], rows=ROWS_DECODE, from_pr="mxfp4st-defold",
        doc="With decode.spec.gdn_fold: the fold of a drafted verification is deferred. The accepted steps' factors become the writer "
