@@ -34,9 +34,9 @@ prover facts are topic `ir-debug`; SDK tool flags in general are topic `sdk`.
 |---|---|---|---|
 | 1 static | `view_lint.py PROGRAM.loom` | 1.3 s on a 7 MB program | a kernel reading a shared buffer with another record layout than its writer |
 | 1 static | generator text diff; `loom-compile --root=@k`; `loom-opt --dump-ir-after-all` | 0.1-1 s | changed math in the emitted text; prover diagnostics; which pass changed a kernel |
-| 2 host | `loom_interp.py test FILE.loom` | 1 s per mixer case; 32 cases 100 s | wrong values; races (workgroup and grid barriers); out-of-bounds views; false `index.assume` facts; output bytes written 0 or 2+ times; barriers that never release |
+| 2 host | `loom_interp.py test FILE.loom` | 1-5 s per mixer case; 32 cases 110 s | wrong values; races (workgroup and grid barriers); out-of-bounds views; false `index.assume` facts; output bytes written 0 or 2+ times; barriers that never release |
 | 2 host | `loom_interp.py --promote f64` + `npy_diff.py` | 4 s per case | lost term (persists in f64) vs reordering (vanishes); which side is more accurate; the first stage that moves |
-| 3 GPU | `loom_interp.py slice` then `loom-test --sanitizer=access,race` | seconds of GPU (plus the lock queue) | what the interpreter cannot run (WMMA); GPU-only behavior (co-residency, afn math); a check of the interpreter |
+| 3 GPU | `loom_interp.py slice` then `loom-test --sanitizer=none,race,access` | 0.3-1.6 s of GPU per run for 3 cases (the lock queue was 15 min) | what the interpreter cannot run (WMMA); GPU-only behavior (co-residency, afn math); a check of the interpreter |
 | 4 GPU | one `LEVEL=dev` gates run on the fixed build | minutes | the verdict |
 
 ## Rung 1: static, no GPU
@@ -129,4 +129,5 @@ Run the old and new kernel in the interpreter on the same stress cases, in f32 a
 | Case | Rung that found it | Wall time | Result |
 |---|---|---|---|
 | A reader viewing [t]x2 i32 token records over the [t]x4 records the token-info kernel writes (HC act kernel; found originally by an in-model A/B with dead rows) | 1, `view_lint.py` on the pre-fix package | 1.3 s | 2 findings (verify and advance programs), 0 false positives on that and two later packages |
-| Fused one-launch decode HC mixer with split grid barriers, ~0.6 nat shift at the first greedy divergence | 2, interpreter, 9 lane cases + 32 stress cases, f32 and f64 | 34 s + 100 s + 9 s | no race, OOB, false fact or coverage gap (barrier removed: 14 k racy bytes reported; off-by-one target: deadlock reported). f32 differences up to 5.7e-3 in h vanish in f64; the chain's f32 down projection is the less accurate side (cancellation). Reordering, not a bug |
+| Fused one-launch decode HC mixer with split grid barriers, ~0.6 nat shift at the first greedy divergence | 2, interpreter, 9 lane cases + 32 stress cases, f32 and f64; 3, three cases on the GPU | 22 s + 110 s + 4 s; GPU 2.5 s | no race, OOB, false fact or coverage gap (wait removed: 14 k racy bytes reported; off-by-one target: deadlock reported); no GPU sanitizer finding. One stress case moves 1.4e-4 in h (5 int8 codes) in f32 and nothing in f64; the chain's f32 down projection is the side off the f64 result, on the GPU too (1.37e-4 vs 4.8e-7). Reordering, not a bug |
+| The interpreter itself rounded `roundf` half to even, so a 4-token case showed a 5.7e-3 move the GPU did not | 3, `npy_diff` of GPU dumps vs interpreter dumps | 0.2 s | fixed (half away from zero); interpreter and GPU now agree to 9.5e-7 on every float output. Rung 3 checks rung 2 |

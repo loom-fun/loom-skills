@@ -48,7 +48,7 @@ def compare(a, b, atol=0.0, rtol=0.0):
     with np.errstate(over="ignore", invalid="ignore"):
         d = np.where(both_nan | (af == bf), 0.0, np.abs(af - bf))   # inf == inf is no difference
         rel = d / np.maximum(np.abs(bf), np.finfo(np.float64).tiny)
-    real = ~np.isnan(d)
+    real = ~np.isnan(rel)
     out["max_abs"] = float(d[real].max()) if real.any() else 0.0
     out["median_rel"] = float(np.median(rel[real])) if real.any() else 0.0
     out["max_rel"] = float(rel[real].max()) if real.any() else 0.0
@@ -60,7 +60,7 @@ def compare(a, b, atol=0.0, rtol=0.0):
         out["codes_moved"] = int(moved.sum())
         out["max_code_step"] = int(d.max()) if d.size else 0
     with np.errstate(invalid="ignore"):
-        ok = (d == 0) | (d <= atol + rtol * np.abs(bf)) | both_nan
+        ok = (af == bf) | both_nan | (np.isfinite(af) & np.isfinite(bf) & (d <= atol + rtol * np.abs(bf)))
     out["within_tol"] = bool(np.all(ok) and out["nan_mismatch"] == 0)
     return out
 

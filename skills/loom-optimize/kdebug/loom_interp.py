@@ -12,7 +12,7 @@ every memory access. On top of plain execution it reports:
   - spin loops that never finish (grid barrier counts that do not add up);
   - kernel.barrier (or a workgroup collective) reached by only part of a workgroup.
 It also runs check.case records (check.literal / check.file.read.npy / check.generate.fill|iota / kernel.launch /
-check.expect.approximate|bitwise / check.file.write.npy), so the kernel tests that loom-test runs on the GPU run here
+check.expect.approximate|bitwise|equal / check.file.write.npy), so the kernel tests that loom-test runs on the GPU run here
 unchanged, and it can dump any SSA value of a launch (--dump %name) for stage bisection.
 
 Numerics: f32/f16 arithmetic is IEEE in numpy, in IR order. Differences from the GPU: approximate (<afn>) math is
@@ -21,6 +21,8 @@ computed exactly, subgroup/workgroup reductions use a butterfly tree, fma is com
 kernel variants that survives --promote is math (a lost or changed term), one that vanishes is rounding/order.
 
 Not supported (raises Unsupported naming the op): WMMA fragments (vector.mma, vector.fragment*), strided-layout views.
+Race model limit: release arrives are counted per workgroup, not per counter, so a kernel that synchronizes through two
+or more counters released by different lanes of one workgroup can hide a race (one grid-barrier counter is exact).
 
 usage:
   python loom_interp.py test FILE.loom [--case @name] [--promote f64] [--subgroup 32] [--dump-dir DIR] [--json OUT]
@@ -915,7 +917,7 @@ class Launch:
             if rel:   # an arrive: publishes this lane's earlier writes, and its workgroup's before its last barrier
                 self.arr_wg[w] += 1
                 self.arrives.setdefault(w, []).append((int(ln), int(self.bar[ln])))
-            hist.append((float(new), w, int(self.arr_wg[w]), float(cur)))
+            hist.append((float(new), w, int(self.arr_wg[w]), float(cur), self.H[int(self.vrow[ln])] if rel else None))
         self.writes_seen.add(v.buf)
         self.bind(op, env, [old])
 
@@ -976,7 +978,9 @@ class Launch:
         if not entries:
             return
         row = self.H[int(self.vrow[ln])].copy()
-        for _, a, k, _old in entries:
+        for _, a, k, _old, seen in entries:
+            if seen is not None:   # transitive: what the releasing lane had acquired before its arrive
+                np.maximum(row, seen, out=row)
             row[a] = max(row[a], k)
         self.H.append(row)
         self.vrow[ln] = len(self.H) - 1
@@ -1125,7 +1129,8 @@ def run_case(mod, name, base_dir, report, promote=None, subgroup=SUBGROUP, dump_
     env, results = {}, []
     for op in case.regions[0]:
         if op.name == "check.literal":
-            env[op.res[0]] = int(re.search(r"value\((-?\d+)\)", op.rest).group(1))
+            lit = re.search(r"value\((.*?)\)", op.rest).group(1).strip()
+            env[op.res[0]] = float(lit) if re.search(r"[.eE]|inf|nan", lit) else int(lit)
         elif op.name == "check.file.read.npy":
             p = re.search(r'path\("(.*?)"\)', op.rest).group(1)
             shape, et = _tensor_type(op.rest.rsplit(":", 1)[1])
@@ -1158,7 +1163,7 @@ def run_case(mod, name, base_dir, report, promote=None, subgroup=SUBGROUP, dump_
                     os.makedirs(dump_dir, exist_ok=True)
                     np.save(os.path.join(dump_dir, f"{name}.{k}.{nm.lstrip('%')}.npy"), arr)
             log(f"  launch {k} grid {L.nwg}x{L.wg_size}: {time.time() - t0:.1f} s")
-        elif op.name in ("check.expect.approximate", "check.expect.bitwise"):
+        elif op.name in ("check.expect.approximate", "check.expect.bitwise", "check.expect.equal"):
             a = re.search(r"actual\((%\S+?)\)", op.rest).group(1)
             e = re.search(r"expected\((%\S+?)\)", op.rest).group(1)
             A, E = env[a], env[e]
@@ -1168,15 +1173,16 @@ def run_case(mod, name, base_dir, report, promote=None, subgroup=SUBGROUP, dump_
                 results.append({"expect": f"{a} vs {e}", "passed": False, "max_abs": "-",
                                 "detail": f"size {A.data.size} B vs {E.data.size} B"})
                 continue
-            if op.name.endswith("bitwise"):
+            if not op.name.endswith("approximate"):
                 bad = A.data != E.data
                 ok = not bad.any()
                 detail = "" if ok else f"{int(bad.sum())} bytes differ (first byte {int(np.nonzero(bad)[0][0])})"
             else:
                 at = float(re.search(r"atol\((.*?)\)", op.rest).group(1))
                 rt = float(re.search(r"rtol\((.*?)\)", op.rest).group(1))
-                with np.errstate(invalid="ignore"):
-                    bad = ~((av == ev) | (np.abs(av - ev) <= at + rt * np.abs(ev)) | (np.isnan(av) & np.isnan(ev)))
+                with np.errstate(invalid="ignore"):   # non-finite values must match exactly
+                    bad = ~((av == ev) | (np.isnan(av) & np.isnan(ev))
+                            | (np.isfinite(av) & np.isfinite(ev) & (np.abs(av - ev) <= at + rt * np.abs(ev))))
                 ok = not bad.any()
                 detail = "" if ok else (f"{int(bad.sum())}/{bad.size} elements differ; first index {int(np.nonzero(bad)[0][0])}: "
                                         f"{av[np.nonzero(bad)[0][0]]} vs {ev[np.nonzero(bad)[0][0]]}")

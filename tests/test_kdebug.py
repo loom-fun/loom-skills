@@ -253,6 +253,8 @@ class NpyDiffTest(unittest.TestCase):
         self.assertEqual(npy_diff.compare(np.array([np.nan], np.float32), np.array([np.nan], np.float32))["max_abs"], 0.0)
         inf = npy_diff.compare(np.array([np.inf, 1], np.float32), np.array([np.inf, 1], np.float32))
         self.assertEqual((inf["max_abs"], inf["within_tol"]), (0.0, True))
+        fin = npy_diff.compare(np.array([1.0, -np.inf], np.float32), np.array([np.inf, np.inf], np.float32), rtol=1e-3)
+        self.assertFalse(fin["within_tol"])
 
     def test_ulps_across_zero(self):
         f = np.float32
