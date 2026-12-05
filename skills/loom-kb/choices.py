@@ -1027,6 +1027,10 @@ CHOICE("draft.propose.rescore", "int", 0, "PROPOSE_RESCORE", kernels=["g_head_pi
        doc="C > 0 (MTP, PROPOSE_HEAD=q4_0 with PROPOSE_HEAD_ROWS over a Q6_K head): the Q4_0 row copy is only a screen; the C chunks "
        "with its largest maxima are re-scored from the target's Q6_K head with g_head_mv_q8_pq6's arithmetic (starter/gen_phead_rescore.py). "
        "The proposal is the Q6_K copy's whenever its argmax lies in those chunks, at the Q4_0 copy's bytes; only acceptance moves.")
+CHOICE("decode.head.row_unroll", "int", 1, "HEAD_ROW_UNROLL", kernels=["g_head_mv*"], rows=ROWS_DECODE + ROWS_STREAMS,
+       from_pr="qwen4-strix-gdndec-r4",
+       doc="U > 1: the int8 head's row loop (gen_llm.head_iq_body) issues U rows' weight loads before any row's dot, so a wave has U rows "
+       "of loads in flight; each row's codes, dot, butterfly and store are unchanged (bit-identical logits). Must divide the sub-block rows.")
 CHOICE("draft.propose.block", "str", None, "MTP_BLOCK_PREP", kernels=["g_prep_*", "g_mv_*_q8*"], rows=ROWS_DECODE + ROWS_STREAMS,
        doc="MTP proposals of a safetensors checkpoint whose NextN block is BF16: the block's matrices (eh_proj, attention, FFN) are read from a "
        "load-time Q8_0 or Q4_0 copy (q8_0 | q4_0; empty: as stored). The block feeds proposals only (verification never reads it), so only "

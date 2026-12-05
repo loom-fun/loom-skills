@@ -6216,6 +6216,15 @@ def head_wave_body(TG, fmt, R, NW):
     return "\n".join(t)
 
 
+def head_row_unroll(RB):
+    """decode.head.row_unroll (HEAD_ROW_UNROLL, default 1): rows per step of the int8 head's row loop."""
+    U = int(os.environ.get("HEAD_ROW_UNROLL", "1") or 1)
+    return U if U > 1 and RB % U == 0 and not HEAD_RU_OFF[0] else 1
+
+
+HEAD_RU_OFF = [False]
+
+
 def head_iq_body(TG, fmt, R, waves, rb, perm=False):
     """Row loop and argmax of the int8 head (ACT_Q8): the 128-row chunk runs in sub-blocks of RB rows so the
     workgroup's partials (waves x RB x TG F32) stay ~14 KB at any TG (a 128 x 8-span buffer, 28 KB, held one or two
@@ -6247,8 +6256,10 @@ def head_iq_body(TG, fmt, R, waves, rb, perm=False):
   %logit_view = buffer.view %logits[%zero] : buffer -> view<[%spans]x{CHUNKS * 128}xf32>
   %best, %best_id = scf.for %sb = [%c0 to %nsb step %c1](%cbv = %neg_inf : f32, %cbi = %c0_i32 : i32) -> (f32, i32) {{
   %sb_row = index.mul %sb, %rbk : index
-  %blk_row = index.add %first_row, %sb_row : index
-  scf.for %r = [%c0 to %rbk step %c1] {{
+  %blk_row = index.add %first_row, %sb_row : index""")
+    U = head_row_unroll(RB)
+    if U == 1:
+        t.append(f"""  scf.for %r = [%c0 to %rbk step %c1] {{
     %row_value = index.add %blk_row, %r : index
     %in_vocab = index.cmp ult, %row_value, %vocab : index
     %load = scalar.andi %in_vocab, %ok : i1
@@ -6258,9 +6269,40 @@ def head_iq_body(TG, fmt, R, waves, rb, perm=False):
     %o = index.add %ro, %ba : offset
     %rb = index.assume %r [range(%r, 0, {RB - 1})] : index
 """ + iq_decode(fmt, 0, "w", "%load", "%o", "%within"))
-    t.append("\n".join(iq_dot(fmt, 0, j, f"%pa{j}") for j in range(TG)))
-    t.append(bfly_store([f"%pa{j}" for j in range(TG)], "hb",
-                        lambda v: f"view.store {v}, %pv[%wave, %rb, %bt_idx] : f32, view<{waves}x{RB}x{TG}xf32>", presorted=perm))
+        t.append("\n".join(iq_dot(fmt, 0, j, f"%pa{j}") for j in range(TG)))
+        t.append(bfly_store([f"%pa{j}" for j in range(TG)], "hb",
+                            lambda v: f"view.store {v}, %pv[%wave, %rb, %bt_idx] : f32, view<{waves}x{RB}x{TG}xf32>", presorted=perm))
+    else:
+        # decode.head.row_unroll: U rows per step, every row's weight loads issued before any row's dot (U rows of loads in flight
+        # per wave); each row's codes, dot, butterfly and store are the U = 1 kernel's, so logits and partials are bit-identical.
+        # The loads are unconditional (the row and group are clamped, so they stay in bounds); a dead row or lane selects
+        # the same zero codes and scales the U = 1 kernel's scf.if yields.
+        t.append(f"""  %ru_step = index.constant {U} : index
+  %last_row = index.constant {V - 1} : index
+  scf.for %rr = [%c0 to %rbk step %ru_step] {{""")
+        for u in range(U):
+            t.append(f"""    %ru_c{u} = index.constant {u} : index
+    %r{u} = index.add %rr, %ru_c{u} : index
+    %row_value{u} = index.add %blk_row, %r{u} : index
+    %row_c{u} = index.min %row_value{u}, %last_row : index
+    %ro{u} = index.scale %row_c{u}, %row_bytes : index, offset -> offset
+    %o{u} = index.add %ro{u}, %ba : offset
+    %rb{u} = index.assume %r{u} [range(%r{u}, 0, {RB - 1})] : index""")
+            two = fmt not in ONE_SCALE
+            split = fmt in SPLIT
+            rt = "vector<32xi8>, f32, f32" if two else "vector<32xi8>, f32"
+            t.append(f"    %wqr{u}, %scr{u}" + (f", %mnr{u}" if two else "") + f" = func.call @g_{fmt}_icodes(%w, "
+                     + ("%ws, " if split else "") + f"%o{u}, " + ("%so, " if split else "") + f"%within) : (buffer, "
+                     + ("buffer, " if split else "") + "offset, " + ("offset, " if split else "") + f"index) -> ({rt})"
+                     + f"\n    %iv{u} = index.cmp ult, %row_value{u}, %vocab : index\n    %ld{u} = scalar.andi %iv{u}, %ok : i1"
+                     + f"\n    %wq{u} = scf.select %ld{u}, %wqr{u}, %zero32i8 : vector<32xi8>"
+                     + f"\n    %sc{u} = scf.select %ld{u}, %scr{u}, %zero_f : f32"
+                     + (f"\n    %mn{u} = scf.select %ld{u}, %mnr{u}, %zero_f : f32" if two else "")
+                     + "".join(f"\n    %wk{u}_{k} = vector.slice %wq{u}[{4 * k}] : vector<32xi8> -> vector<4xi8>" for k in range(8)))
+        for u in range(U):
+            t.append("\n".join(iq_dot(fmt, u, j, f"%pa{u}_{j}") for j in range(TG)))
+            t.append(bfly_store([f"%pa{u}_{j}" for j in range(TG)], f"hb{u}",
+                                lambda v, u=u: f"view.store {v}, %pv[%wave, %rb{u}, %bt_idx] : f32, view<{waves}x{RB}x{TG}xf32>", presorted=perm))
     t.append(f"""  }}
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
   %nbv, %nbi = scf.if %my_live -> (f32, i32) {{
@@ -7960,7 +8002,10 @@ if __name__ == "__main__":
             if _rsc:
                 assert _ps == "_p40" and PHEAD_ROWS and gen_draft.DRAFT["kind"] == "mtp" and fmt_of(head_name) == "q6_k", \
                     "PROPOSE_RESCORE: MTP proposals over a Q4_0 row-subset copy (PROPOSE_HEAD=q4_0, PROPOSE_HEAD_ROWS) of a Q6_K head"
+                # gen_phead_rescore.gathered rewrites the 1-row loop's row mapping, so the re-scorer stays at HEAD_ROW_UNROLL=1
+                _ru, HEAD_RU_OFF[0] = HEAD_RU_OFF[0], True
                 _rs_q6 = head_mv(1, "q6_k", iq=True, suffix="_pq6")
+                HEAD_RU_OFF[0] = _ru
             V, CHUNKS = _V, _CH
             _pm = _re.search(r"command\.def public @llm_" + gen_draft.DRAFT["kind"] + r"_propose\(\).*?\n\}\n", program, _re.S)
             _pt = head_wiring(_pm.group(0)) if PH_ONLY else _pm.group(0)
