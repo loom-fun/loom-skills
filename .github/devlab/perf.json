@@ -1,5 +1,5 @@
 {
-    "_comment": "R9700 section of the final validation on the staging package with the per-device MTP sidecar (R9700 set keeps the Q4_K_M head): ktest, 262056-token request, func (chat, tools, image), full gates (agent incl.), ABBA decode vs the live card",
+    "_comment": "R9700 image input: live card vs staging at the chat-r9700 preset (33.8 GB elastic)",
     "memory_bytes": 83000000000,
     "llama_spec": "matched",
     "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@9fd0a4deb7c037f515023639b73edcf57ceb4183",
@@ -8,7 +8,7 @@
     "jobs": [
         {
             "llama_kv_rocm": 40960,
-            "name": "fin2-r9700-qwen4",
+            "name": "img-r9700-qwen4",
             "runner": "r9700",
             "repeat_rows": 3,
             "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@9fd0a4deb7c037f515023639b73edcf57ceb4183",
@@ -39,19 +39,8 @@
                 }
             ],
             "steps": [
-                "ktest:staging",
-                "fullctx:staging:262056",
-                "func:staging",
-                "perf:fun:1",
-                "perf:staging:1",
-                "perf:staging:1",
-                "perf:fun:1",
-                "perf:staging:1:long",
-                "perf:fun:1:long",
-                "perf:fun:1:long",
-                "perf:staging:1:long",
-                "textmatch:staging",
-                "gates:staging:full"
+                "func:fun",
+                "func:staging"
             ]
         }
     ]
