@@ -41,7 +41,7 @@ still applies to every line.
 | Check | Action |
 |---|---|
 | Dated diary text, a story of how something was found, a run id, job URL, PR number or session name that no step needs | Rewrite as the current rule or the conditioned fact. Evidence goes to `bench/decisions.jsonl`, the technique log, the card's evidence or the PR body. |
-| `previously`, `used to`, `superseded`, `old`, `(was X)`, `as of` | Delete the old state; keep only what is true now. Superseded text never stays beside its replacement. |
+| `previously`, `used to`, `superseded`, `old`, `(was X)`, `as of` | Delete the old state; keep only what is true now. Text a newer rule replaces is deleted, not kept beside it. |
 | A result kept only as history (it lost once, and no condition in it changes a decision today) | Delete it. |
 | `never` or `always` about a technique, or `did not help` / `no gain`, without the device, shapes, design, SDK and the number | Rewrite with them, or delete. Process rules (gates, scope, publishing) are not verdicts. |
 
