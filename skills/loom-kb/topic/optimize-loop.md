@@ -155,7 +155,8 @@ kernel's reduction, minus what the fused kernel takes on.
    side (a few minutes; `loom-benchmark` has the measured times). Kernel tests (step 4) for every new or changed
    kernel and `chat_probe --verify` for a chat-glue change come first: they are cheaper and
    more specific. Run the gates only on a build you intend to keep (it won on perf): a reverted
-   build needs no gates. Don't run `LEVEL=quick`/`full` in the loop: they run nightly on the
+   build needs no gates. A gate failure on a fast build is a bug to root-cause and fix (`ir-debug`, kernel A/B at
+   the failing shape), not a reason to revert it. Don't run `LEVEL=quick`/`full` in the loop: they run nightly on the
    published cards (a 24-run `quick` loop cost 6.6 GPU-hours and caught nothing `dev` misses).
 
 ## Step 6: measure again and record

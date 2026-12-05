@@ -68,6 +68,10 @@ ceiling allows it, the roofline target otherwise. Work on the row with the most 
   lengths separate per-token from per-request cost; decode in ms per verify step and tokens per step.
 - Check the profile is whole: no `dropped_records`, every launch in a family (an unnamed family hid 12 % of a prefill), device busy
   vs request wall (the difference is launch/idle overhead; it decides whether launch count is a lever at all).
+- **Busy is not optimal.** A device busy 99 % of the wall says only that launch gaps are small. Fusion's larger gain is bytes and bubbles:
+  intermediates kept in registers, LDS or L2 instead of a DRAM round trip, an activation read once instead of per consumer, weights
+  streamed across op boundaries without each kernel's ramp and drain, grids filled at decode batch sizes. Price a fused or persistent
+  (megakernel) design by those, from the profile's bytes per kernel against the bandwidth, never by launch gaps alone.
 - **Doubling/ablation is a cross-check**, and the tool for counter-like questions (what does this kernel wait for?), never the primary
   profile: it distorts through caches, power and non-idempotent kernels (topic `optimize-loop`, "Ablation: known distortions").
   Hardware counters are not available on gfx11/gfx12 with the current SDK (topic `sdk`).
@@ -118,8 +122,13 @@ ceiling allows it, the roofline target otherwise. Work on the row with the most 
   cached references (reference engines are invariant inputs; never reload them per round).
 - **A numerics-moving kernel is gated before its speed counts**, including an exact kernel that only reorders a sum: it can flip a
   near-tie past the threshold.
-- A gate failure: run the base's gates in the same job before blaming the change. Never loosen a gate; a real failure keeps the change
-  opt-in and recorded.
+- A gate failure: run the base's gates in the same job before blaming the change. Never loosen a gate. A failure of the change is a
+  bug to debug, not a verdict on the design: root-cause it (kernel A/B against the old path or a reference at the failing shape, bisect
+  the fused stages, compare intermediates) and fix it. The change stays opt-in only while the fix is in progress, with the failing
+  evidence and the root-cause status recorded.
+- **Gate promising numerics-moving variants early.** A variant that wins its kernel or perf A/B but moves numerics (reordered sums,
+  f16 intermediates, a fused softmax) goes to `LEVEL=dev` gates right away; otherwise it never becomes "the winner" and is parked by
+  default. Greedy text that moved is not a failure: the gates judge numerics, near-ties included.
 - A change that moves device memory (scratch, prepared copies) re-runs the served-context check with every claimed feature (image input
   included); an admission probe alone proves nothing, a request at that context must finish.
 
@@ -137,15 +146,16 @@ List the levers of each over-budget bucket. A lever is finished only with one of
 | Stop reason | Evidence required |
 |---|---|
 | At the roof | bandwidth-bound kernels at >= 90 % of the measured device bandwidth; compute kernels where zero-operand / no-op ablations show the rest is power or issue, and 3+ restructurings moved < 3 % |
-| Ceiling below 1 % | the family's profiled share x the most any design could remove < 1 % of the row (e.g. launch gaps 2.5 % of a step cap persistent kernels at ~1 %) |
+| Ceiling below 1 % | the family's profiled share x the most any design could remove < 1 % of the row (price fusion and persistent kernels by every cost they remove (DRAM round trips, re-reads, ramp/drain, idle CUs), not by launch gaps alone) |
 | Diminishing returns | after 2+ structurally different designs, the last three each within end-to-end noise (+-2 %) or < 3 % on the lever's kernels in isolation |
 | Leader's net is zero | the source measured ~0 for the technique on comparable hardware, and your A/B confirms |
-| Correctness | no exact or gate-passing form found; the variant stays opt-in with the failing evidence |
+| Correctness | root-caused: the debugging shows the failure is inherent to the design (e.g. it needs an order or precision no gate-passing form allows), with that evidence; a failure that is not root-caused is an open bug, not a stop reason |
 | Costs another row more | measured: context, memory, another prompt class, or the 4-stream row |
 
 Not stop reasons: the first design lost (ablate the loser, write what bound it, design the next one from that: a fused kernel that lost
 because its serial loop waited on global loads won once it prefetched); a kernel win that ties end to end (re-price; the share was too
-small); "diminishing returns" judged per kernel instead of per bucket; implementation effort.
+small); "diminishing returns" judged per kernel instead of per bucket; implementation effort; a correctness failure or garbage output
+(debug it: a fast kernel with a bug is a bug to fix, not a result); greedy text that moved (run the gates); a busy device.
 
 ## When to stop a metric
 
