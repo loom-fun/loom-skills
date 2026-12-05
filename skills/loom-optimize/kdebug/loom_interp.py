@@ -28,7 +28,13 @@ usage:
   python loom_interp.py test FILE.loom [--case @name] [--promote f64] [--subgroup 32] [--dump-dir DIR] [--json OUT]
   python loom_interp.py ops FILE.loom            # which ops the file uses that the interpreter does not support
   python loom_interp.py slice FILE.loom --case @a [--case @b] [--json OUT.loom]   # only those cases + what they reach
+  python loom_interp.py test FILE.loom --workgroups [KERNEL=]0:64   # big grid: run a window of workgroups
+  python loom_interp.py test FILE.loom --no-access-log    # numerics only: no race/coverage log (memory, time)
 A dumped value inside a loop holds its last iteration.
+Memory: every launch is checked against --mem-limit (default half of MemAvailable) before it runs (per-lane SSA state)
+and while it runs (the access log the race and coverage analysis needs); over the limit the case fails with a
+MemoryBudget message naming a --workgroups window that fits. Run it under a cgroup cap as well:
+  systemd-run --user --scope -p MemoryMax=24G python loom_interp.py test ...
 """
 import argparse
 import json
@@ -46,6 +52,30 @@ from loom_ir import (KernelFault, Module, Unsupported, _strip_comment, parse_ops
 SUBGROUP = 32
 MAX_SPIN = 4096
 FAILING = ("race", "oob", "assume", "deadlock", "divergent_barrier", "divide_by_zero")
+LOG_BYTES_PER_LANE = 48      # one access-log entry per lane: byte, lane, barrier, arrive, clock row (int64) + slack
+ANALYZE_BYTES_PER_BYTE = 100  # race/coverage analysis per accessed byte (calibrated: 2.5 GB peak RSS measured where 2.7 GB is estimated)
+
+
+class MemoryBudget(KernelFault):
+    """A launch would exceed the interpreter's memory limit (an unbounded run OOM-kills the whole machine)."""
+
+
+def mem_available():
+    """MemAvailable in bytes (Linux), or None."""
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    except OSError:
+        pass
+    return None
+
+
+def default_mem_limit():
+    """Half of MemAvailable at start (8 GiB when unknown)."""
+    m = mem_available()
+    return m // 2 if m else 8 << 30
 
 
 def _round_half_away(x):
@@ -121,8 +151,11 @@ class Report:
 class Launch:
     """One kernel launch: every lane of every workgroup as one numpy lane axis."""
 
-    def __init__(self, mod, kop, args, report, promote=None, subgroup=SUBGROUP, dumps=None, tag=""):
+    def __init__(self, mod, kop, args, report, promote=None, subgroup=SUBGROUP, dumps=None, tag="", wg_range=None,
+                 mem_limit=None):
         self.mod, self.kop, self.report, self.promote, self.sg, self.tag = mod, kop, report, promote, subgroup, tag
+        self.wg_range, self.mem_limit, self.wg0, self.log_bytes, self.state_bytes = wg_range, mem_limit, 0, 0, 0
+        self.track = True     # access log for races and coverage (off: values, OOB, facts and deadlocks only)
         self.dumps, self.dumped = set(dumps or ()), {}
         hdr = kop.headers[0]
         dparams = re.match(r"kernel\.def[^@]*@[\w.$-]+\((.*?)\)\s*\{", hdr).group(1)
@@ -152,7 +185,16 @@ class Launch:
 
     def run(self, dvals, lvals):
         nwg, ws = self.grid(dvals)
+        self.grid_nwg = nwg
+        if self.wg_range:
+            a, b = max(0, self.wg_range[0]), min(nwg, self.wg_range[1])
+            if a >= b:
+                raise KernelFault(f"--workgroups {self.wg_range[0]}:{self.wg_range[1]} selects nothing of {nwg} workgroups")
+            self.wg0, nwg = a, b - a
+            self.report.add("slice", f"{self.tag}: ran workgroups {a}:{b} of {self.grid_nwg} (findings name workgroups "
+                                     f"relative to {a}; a grid barrier waiting for the others is reported as a deadlock)")
         self.nwg, self.wg_size, self.N = nwg, ws, nwg * ws
+        self.check_budget()
         n = self.N
         self.lane = np.arange(n, dtype=np.int64)
         self.wg = self.lane // ws
@@ -175,6 +217,48 @@ class Launch:
                 env[nm] = np.array([v], scalar_dtype(ty) if ty in _DT else np.int64)
         self.exec_region(self.kop.regions[1], env, np.ones(n, bool))
         return env
+
+    # -- memory budget
+    def lane_bytes(self):
+        """Bytes of per-lane SSA state: every result of every op of the kernel body held at once (an upper bound)."""
+        total = 0
+        for op in walk(self.kop.regions[1] if len(self.kop.regions) > 1 else []):
+            if not op.res:
+                continue
+            ty = op.rest.rsplit("->", 1)[-1] if "->" in op.rest else op.rest.rsplit(":", 1)[-1]
+            k, _ = parse_vec(ty.split(",")[0])
+            total += len(op.res) * (k or 1) * 8
+        return total
+
+    def _too_big(self, need, what, partial=False):
+        def size(b):
+            return f"{b / 2**30:.1f} GiB" if b >= 2**30 else f"{b / 2**20:.1f} MiB" if b >= 2**20 else f"{b} bytes"
+        k = self.kop.headers[0].split("@", 1)[1].split("(", 1)[0]
+        if partial:   # the log passed the limit part way through: the total is unknown, so only a smaller guess
+            fit = max(self.nwg // 4, 1)
+        else:
+            fit = int(self.mem_limit // max(need // max(self.nwg, 1), 1))
+        fit = min(fit, self.nwg - 1)
+        if fit >= 1:
+            window = (f"run a smaller window ({'try' if partial else 'at most'} {fit} workgroups): "
+                      f"--workgroups {k}={self.wg0}:{self.wg0 + fit}; ")
+        else:
+            window = ("one workgroup is already over the limit; " if not partial or self.nwg == 1
+                      else "no smaller window is known to fit; ")
+        raise MemoryBudget(
+            f"{self.tag}: {what} needs {'over ' if partial else '~'}{size(need)} for {self.nwg} workgroups x "
+            f"{self.wg_size} lanes, over the {size(self.mem_limit)} limit (--mem-limit). Options: {window}"
+            + ("for a numerics question skip the race/coverage log (--no-access-log); " if partial else "")
+            + "keep only the failing case (`loom_interp.py slice FILE --case @c`); make the case smaller (fewer "
+              "tokens/rows); or raise --mem-limit. Run CPU rungs under a cap: "
+              "systemd-run --user --scope -p MemoryMax=24G python loom_interp.py ...")
+
+    def check_budget(self):
+        if not self.mem_limit:
+            return
+        self.state_bytes = self.N * self.lane_bytes()
+        if self.state_bytes > self.mem_limit:
+            self._too_big(self.state_bytes, "per-lane SSA state")
 
     # -- helpers
     def val(self, tok, env, ty=None):
@@ -386,7 +470,7 @@ class Launch:
         return y if attr == "y" else flat // (dims[0] * dims[1])
 
     def op_kernel_workgroup_id(self, op, env, mask):
-        self.bind(op, env, [self._axis(self.wg, self.wg_dims, op.attr or "x")])
+        self.bind(op, env, [self._axis(self.wg + self.wg0, self.wg_dims, op.attr or "x")])
 
     def op_kernel_workitem_id(self, op, env, mask):
         self.bind(op, env, [self._axis(self.lane % self.wg_size, self.ws_dims, op.attr or "x")])
@@ -851,7 +935,13 @@ class Launch:
         return byte, nbytes, mask & ~bad
 
     def _log(self, buf, byte, nbytes, live, write, line, atomic=False):
+        if not self.track:
+            return
         lanes = np.nonzero(live)[0]
+        if lanes.size and self.mem_limit:
+            self.log_bytes += lanes.size * (LOG_BYTES_PER_LANE + nbytes * ANALYZE_BYTES_PER_BYTE)
+            if self.state_bytes + self.log_bytes > self.mem_limit:
+                self._too_big(self.state_bytes + self.log_bytes, f"the access log and race analysis (at line {line})", partial=True)
         if lanes.size:
             self.access.append((buf, byte[lanes], nbytes, lanes, write, self.bar[lanes].copy(),
                                 self.arr_wg[self.wg[lanes]], self.vrow[lanes].copy(), line, atomic))
@@ -955,7 +1045,7 @@ class Launch:
                 e = dict(env)
                 for (nm, _), v in zip(inits, vals):
                     e[nm] = v
-                saved = (self.report, self.dumps, len(self.access))
+                saved = (self.report, self.dumps, len(self.access), self.log_bytes)
                 self.report, self.dumps = Report(), set()
                 try:
                     term = self.exec_region(op.regions[0], e, sel)
@@ -964,6 +1054,7 @@ class Launch:
                     self.load_override = None
                     self.report, self.dumps = saved[:2]
                     del self.access[saved[2]:]
+                    self.log_bytes = saved[3]
                 for ln in lns:
                     if ln not in kmin and not c[ln]:
                         kmin[ln] = k
@@ -1107,11 +1198,15 @@ class Launch:
         self.report.add("race_bytes", f"{self.tag}: {buf.name}: {len(np.unique(c['byte'][i]))} racy bytes")
 
 
-def launch(mod, kernel, dvals, lvals, report=None, promote=None, subgroup=SUBGROUP, dumps=None, tag=None, outputs=()):
+def launch(mod, kernel, dvals, lvals, report=None, promote=None, subgroup=SUBGROUP, dumps=None, tag=None, outputs=(),
+           wg_range=None, mem_limit=None, track=True):
     """Run kernel `kernel` of Module `mod`. dvals: kernel.def params (ints); lvals: launch params (ints or Buffer).
     Returns (Launch, coverage dict)."""
     report = report or Report()
-    L = Launch(mod, mod.kernels[kernel], dvals, report, promote, subgroup, dumps, tag or kernel)
+    L = Launch(mod, mod.kernels[kernel], dvals, report, promote, subgroup, dumps, tag or kernel, wg_range, mem_limit)
+    L.track = track
+    if not track:
+        report.add("slice", f"{L.tag}: access log off (--no-access-log): races and coverage not checked")
     L.run(dvals, lvals)
     cov = L.analyze(outputs)
     return L, cov
@@ -1124,9 +1219,10 @@ def _tensor_type(t):
     return [int(p) for p in parts[:-1]], parts[-1]
 
 
-def run_case(mod, name, base_dir, report, promote=None, subgroup=SUBGROUP, dump_dir=None, dumps=None, log=print):
+def run_case(mod, name, base_dir, report, promote=None, subgroup=SUBGROUP, dump_dir=None, dumps=None, log=print,
+              wg_ranges=None, mem_limit=None, track=True):
     case = mod.cases[name]
-    env, results = {}, []
+    env, results, windowed = {}, [], False
     for op in case.regions[0]:
         if op.name == "check.literal":
             lit = re.search(r"value\((.*?)\)", op.rest).group(1).strip()
@@ -1157,7 +1253,10 @@ def run_case(mod, name, base_dir, report, promote=None, subgroup=SUBGROUP, dump_
             dv = [env[a] if a.startswith("%") else int(a) for a in dargs]
             lv = [env[a] if a.startswith("%") else int(a) for a in largs]
             t0 = time.time()
-            L, cov = launch(mod, k, dv, lv, report, promote, subgroup, dumps, tag=f"{name}/{k}")
+            windowed = windowed or bool((wg_ranges or {}).get(k, (wg_ranges or {}).get(None)))
+            L, cov = launch(mod, k, dv, lv, report, promote, subgroup, dumps, tag=f"{name}/{k}",
+                            wg_range=(wg_ranges or {}).get(k, (wg_ranges or {}).get(None)), mem_limit=mem_limit,
+                            track=track)
             for nm, arr in L.dumped.items():
                 if dump_dir:
                     os.makedirs(dump_dir, exist_ok=True)
@@ -1188,8 +1287,10 @@ def run_case(mod, name, base_dir, report, promote=None, subgroup=SUBGROUP, dump_
                                         f"{av[np.nonzero(bad)[0][0]]} vs {ev[np.nonzero(bad)[0][0]]}")
             with np.errstate(invalid="ignore"):
                 d = np.where(av == ev, 0.0, np.abs(av - ev))
-            results.append({"expect": f"{a} vs {e}", "passed": bool(ok), "max_abs": float(np.nanmax(d)) if d.size else 0.0,
-                            "detail": detail})
+            if windowed:   # a window leaves the rest of the outputs unwritten: not a verdict
+                ok, detail = None, "not judged: a --workgroups window ran, compare the dumped outputs"
+            results.append({"expect": f"{a} vs {e}", "passed": None if ok is None else bool(ok), "max_abs": float(np.nanmax(d)) if d.size else 0.0,
+                            "detail": detail, "skipped": windowed})
         elif op.name == "check.file.write.npy":
             v = re.search(r"value\((%\S+?)\)", op.rest).group(1)
             p = re.search(r'path\("(.*?)"\)', op.rest).group(1)
@@ -1261,6 +1362,15 @@ def main(argv=None):
     ap.add_argument("--dump", action="append", default=[], help="SSA value to save from every launch (with --dump-dir)")
     ap.add_argument("--dump-dir", default=None)
     ap.add_argument("--json", default=None, help="test: write a JSON report here; slice: the output module path")
+    ap.add_argument("--workgroups", action="append", default=[], metavar="[KERNEL=]A:B",
+                    help="run only flat workgroups A..B-1 of KERNEL's launches (of every launch without KERNEL=): a "
+                         "window of a big grid; repeat for several kernels")
+    ap.add_argument("--no-access-log", action="store_true",
+                    help="skip the access log: no race or coverage findings, a fraction of the memory and time (values, "
+                         "OOB, false facts and deadlocks are still checked); for numerics questions on big grids")
+    ap.add_argument("--mem-limit", type=float, default=None, metavar="GIB",
+                    help="refuse a launch whose state or access log would exceed this (default: half of MemAvailable; "
+                         "0 = no limit)")
     a = ap.parse_args(argv)
     try:
         sys.stdout.reconfigure(line_buffering=True)   # progress per case when redirected to a log
@@ -1281,23 +1391,37 @@ def main(argv=None):
         print("unsupported:", ", ".join(u) if u else "none")
         return 0
     names = [c.lstrip("@") for c in a.case] or list(mod.cases)
+    wg_ranges = {}
+    for w in a.workgroups:
+        k, _, r = w.rpartition("=")
+        m = re.fullmatch(r"(\d+):(\d+)", r.strip())
+        if not m or int(m.group(1)) >= int(m.group(2)):
+            ap.error(f"--workgroups {w}: expected [KERNEL=]A:B with integers A < B")
+        k = k.lstrip("@") or None
+        if k is not None and k not in mod.kernels:
+            ap.error(f"--workgroups {w}: no kernel @{k} in {a.file}")
+        wg_ranges[k] = (int(m.group(1)), int(m.group(2)))
+    if a.mem_limit is not None and a.mem_limit < 0:
+        ap.error("--mem-limit must be >= 0 (0 = no limit)")
+    mem_limit = default_mem_limit() if a.mem_limit is None else int(a.mem_limit * 2**30)
     out, rc = {"cases": {}}, 0
     for n in names:
         rep = Report()
         print(f"case @{n}")
         try:
-            res = run_case(mod, n, os.path.dirname(os.path.abspath(a.file)), rep, a.promote, a.subgroup, a.dump_dir, a.dump)
+            res = run_case(mod, n, os.path.dirname(os.path.abspath(a.file)), rep, a.promote, a.subgroup, a.dump_dir, a.dump,
+                           wg_ranges=wg_ranges, mem_limit=mem_limit, track=not a.no_access_log)
         except Exception as e:   # noqa: BLE001  (one case's failure must not hide the others)
             res = [{"expect": "execution", "passed": False, "detail": f"{type(e).__name__}: {e}"}]
         for r in res:
-            print(f"  {'PASS' if r['passed'] else 'FAIL'} {r['expect']} max_abs {r.get('max_abs', '-')} {r['detail']}")
+            print(f"  {'SKIP' if r.get('skipped') else 'PASS' if r['passed'] else 'FAIL'} {r['expect']} max_abs {r.get('max_abs', '-')} {r['detail']}")
         for kind, msgs in rep.items.items():
             if kind == "_counts":
                 continue
             for msg in msgs:
                 print(f"  {kind.upper()}: {msg}")
         bad = [k for k in FAILING if rep.count(k)]
-        if bad or not all(r["passed"] for r in res):
+        if bad or not all(r["passed"] or r.get("skipped") for r in res):
             rc = 1
         out["cases"][n] = {"expects": res, "findings": {k: v for k, v in rep.items.items()}}
     if a.json:

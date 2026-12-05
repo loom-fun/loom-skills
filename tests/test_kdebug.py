@@ -1,6 +1,7 @@
 """The kernel debugging tools (skills/loom-optimize/kdebug): the host interpreter's execution, race / bounds / fact /
 coverage findings and f64 promotion, the check.case driver and slicer, the record-view lint and the dump differ.
 Kernels in tests/data/kdebug/kernels.loom compile with loom-compile for gfx1151; no GPU or SDK is needed here."""
+import contextlib
 import importlib.util
 import io
 import os
@@ -43,6 +44,15 @@ def as_(b, dt):
 
 @unittest.skipIf(np is None, "numpy not installed (the kernel debug tools run in the tools environment)")
 class InterpTest(unittest.TestCase):
+    CASE = ("check.case public @c_scale {\n  %n = check.literal value(100) : index\n"
+                    '  %x = check.file.read.npy path("x.npy") : tensor<100xf32>\n'
+                    '  %e = check.file.read.npy path("e.npy") : tensor<100xf32>\n'
+                    "  %y = check.generate.fill value(0.0) : tensor<100xf32>\n"
+                    "  kernel.launch @k_scale[%n](%n, %x, %y) : [index](index, tensor<100xf32>, tensor<100xf32>)\n"
+                    "  check.expect.approximate actual(%y) expected(%e) atol(0.0) rtol(0.0) nan(same) : tensor<100xf32>, tensor<100xf32>\n"
+                    '  check.file.write.npy value(%y) path("y.npy") mode(always) : tensor<100xf32>\n'
+                    "  check.return\n}\n")
+
     def run_k(self, text, name, dvals, lvals, **kw):
         rep = LI.Report()
         L, cov = LI.launch(LI.Module(text), name, dvals, lvals, rep, **kw)
@@ -188,6 +198,61 @@ class InterpTest(unittest.TestCase):
             self.assertIn("@k_scale(", sl)
             self.assertNotIn("@k_grid2(", sl)
             self.assertNotIn("@k_sum_lds(", sl)
+
+    def test_memory_budget_refuses_before_and_during_a_launch(self):
+        x = np.arange(100, dtype=np.float32)
+        # per-lane state over the limit: refused before any lane runs, with a window that fits
+        _, L, _ = self.run_k(kernels(), "k_scale", [100], [100, buf(x), buf(np.zeros(100, np.float32))])
+        per_wg = 64 * L.lane_bytes()
+        with self.assertRaises(LI.MemoryBudget) as cm:
+            self.run_k(kernels(), "k_scale", [100], [100, buf(x), buf(np.zeros(100, np.float32))], mem_limit=per_wg + 1)
+        self.assertIn("--workgroups k_scale=0:1;", str(cm.exception))
+        # one workgroup over the limit: no window is suggested (it would be the one that failed)
+        with self.assertRaises(LI.MemoryBudget) as cm:
+            self.run_k(kernels(), "k_scale", [64], [64, buf(x[:64]), buf(np.zeros(64, np.float32))], mem_limit=per_wg - 1)
+        self.assertNotIn("--workgroups", str(cm.exception))
+        self.assertIn("one workgroup is already over the limit", str(cm.exception))
+        self.assertIn("systemd-run", str(cm.exception))
+        # the access log passes the limit part way: refused, pointing at a window and --no-access-log
+        with self.assertRaises(LI.MemoryBudget) as cm:
+            self.run_k(kernels(), "k_scale", [100], [100, buf(x), buf(np.zeros(100, np.float32))], mem_limit=60000)
+        self.assertIn("--no-access-log", str(cm.exception))
+        # without the log the same limit is enough, values are still right
+        y = buf(np.zeros(100, np.float32))
+        rep, L, cov = self.run_k(kernels(), "k_scale", [100], [100, buf(x), y], mem_limit=60000, track=False)
+        np.testing.assert_array_equal(as_(y, np.float32), x * 2)
+        self.assertEqual(L.log_bytes, 0)
+
+    def test_workgroup_window_runs_part_of_the_grid(self):
+        x = np.arange(100, dtype=np.float32)
+        y = buf(np.full(100, -1.0, np.float32))
+        rep, L, cov = self.run_k(kernels(), "k_scale", [100], [100, buf(x), y], wg_range=(1, 2))
+        out = as_(y, np.float32)
+        np.testing.assert_array_equal(out[64:], x[64:] * 2)   # workgroup 1 keeps its own ids
+        self.assertTrue((out[:64] == -1).all())               # workgroup 0 did not run
+        self.assertEqual(L.nwg, 1)
+        self.assertEqual(rep.count("slice"), 1)
+        self.assertEqual(rep.count("oob"), 0, rep.items)
+
+    def test_window_over_a_grid_barrier_is_a_deadlock_and_case_expectations_are_not_judged(self):
+        x = np.zeros(128, np.float32)
+        with self.assertRaises(LI.KernelFault):
+            self.run_k(kernels(), "k_grid2", [0], [0, buf(x), buf(np.zeros(4, np.float32)), buf(np.zeros(1, np.float32)),
+                                                  buf(np.zeros(1, np.int32))], wg_range=(1, 3))
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "t.loom")
+            with open(f, "w") as fh:
+                fh.write(kernels() + self.CASE)
+            np.save(os.path.join(d, "x.npy"), np.arange(100, dtype=np.float32))
+            np.save(os.path.join(d, "e.npy"), np.arange(100, dtype=np.float32) * 2)
+            with redirect_stdout(io.StringIO()) as out:
+                rc = LI.main(["test", f, "--workgroups", "k_scale=1:2"])
+            self.assertEqual(rc, 0, out.getvalue())
+            self.assertIn("SKIP %y vs %e", out.getvalue())
+            for bad in ("4", "k_scale=2:1", "nope=0:1"):
+                with self.assertRaises(SystemExit), redirect_stdout(io.StringIO()), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    LI.main(["test", f, "--workgroups", bad])
 
     def test_unsupported_ops_listed(self):
         mod = LI.Module("kernel.def export(\"k\") @k(%n: index) {\n} launch(%a: buffer) {\n"
