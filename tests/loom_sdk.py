@@ -3,7 +3,7 @@
 The tests compile kernels with the hrx-loom the skills pin (skills/loom-setup/sdk.json). A loom-compile of another
 release (a stale pipx install on PATH, say) rejects or compiles the kernels differently, which is a toolchain mismatch,
 not a regression, so such a tool is not used and the test skips with the reason. Order: LOOM_<TOOL> (taken as given),
-the tool on PATH, then ~/loom/.venv. CI installs no hrx-loom, so there these tests skip.
+the tool on PATH, then ~/loom/.venv. The Linux CI job installs the pinned hrx-loom (agent-compatibility.yml), so there they run; Windows CI skips them.
 """
 import glob
 import json
