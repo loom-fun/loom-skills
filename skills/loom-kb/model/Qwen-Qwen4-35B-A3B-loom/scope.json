@@ -191,6 +191,19 @@
     "decode.mv.many_wg": 256
    },
    "evidence": "qwen4-strix-c4draft lane, local Strix Halo 123 W, c4_steady 4 streams interleaved vs the stack with expert dedup (b2): gated (anchors only at >= 2 streams) 147.3/147.6/148.1 tok/s; draft.gate.occ_depth 1 (4 spans x 2 tokens, MTP proposals one round, acceptance 0.63) 169.8; + decode.mv.many_wg 256 (8/16-token int8 matvecs on fuller grids, same results) 173.0/171.4. Ungated depth 3 (SPEC_OCC_MIN=0) 108-115 (acceptance 0.31), with the 0.85 confidence stop 140-143 (151-158 with many_wg). 4 concurrent greedy streams give the gated build's text token for token; single-stream programs unchanged by occ_depth. The R9700 set (2 rows) is not keyed: unmeasured there."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "decode.gdn.qz_store": true,
+    "decode.gdn.ab_concurrent": true,
+    "decode.spec.gdn_fold_defer": true
+   },
+   "evidence": "qwen4-strix-gdndec lane round 2, local Strix Halo 123 W, perf.sh interleaved base/new/base/new vs the stack with draft.gate.occ_depth 1 + decode.mv.many_wg 256: decode 80.23 -> 82.23 (+2.5 %), decode_2k 87.40 -> 89.39 (+2.3 %), decode_32k 74.81 -> 79.12 (+5.8 %), c4_steady 186.8 -> 191.0 (+2.3 %). qz_store removes the g_split_qkv_gate copy (0.18 ms/step; the split-store matvecs cost the same as the plain ones) and ab_concurrent overlaps the alpha/beta matvecs with the projection; gdn_fold_defer drops the per-verification fold launch (4 streams: GDN 4.0 -> 2.6 ms per epoch, c4 182.4 -> 187.6 alone). All exact: kernel cases gdn_qz_store_* and gdn_fold_defer* bit-exact on the real weights with failing negative controls; greedy text matches the base package. Device memory: fold_defer keeps a pending block per recurrent row (+5.7 MiB per row); 1M context unchanged otherwise. The R9700 set is not keyed: unmeasured there."
   }
  ]
 }
