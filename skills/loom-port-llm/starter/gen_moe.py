@@ -645,12 +645,16 @@ kernel.def export("{name}") @{name}(%n: index, %tokens: index) {{
   %parts = buffer.alloca<workgroup> align(16) %part_bytes : buffer
   %pv = buffer.view %parts[%zero] : buffer -> view<{nw}x{waves}x{R}xf32>
   %first = index.cmp eq, {"%g" if half else "%lane"}, %c0 : index
-  scf.for %r = [%c0 to {"%cRH" if half else "%rows_per"} step %c1] {{
-    %rl = {"index.madd %hf, %cRH, %r" if half else "index.add %r, %c0"} : index
+""" + (f"""  scf.for %r = [%c0 to %cRH step %c1] {{
+    %rl = index.madd %hf, %cRH, %r : index
     %rb = index.assume %rl [range(%rl, 0, {R - 1})] : index
     %row_value = index.add %row_base, %rb : index
     %row = index.assume %row_value [lt(%row_value, %n)] : index
+    %ro = index.scale %row, %row_bytes : index, offset -> offset""" if half else f"""  scf.for %r = [%c0 to %rows_per step %c1] {{
+    %row_value = index.add %row_base, %r : index
+    %row = index.assume %row_value [lt(%row_value, %n)] : index
     %ro = index.scale %row, %row_bytes : index, offset -> offset
+    %rb = index.assume %r [range(%r, 0, {R - 1})] : index""") + f"""
     %o0 = index.add %ro, %ba : offset
     %o = index.add %o0, %e_off : offset""")
     import os as _os
