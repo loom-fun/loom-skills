@@ -100,6 +100,7 @@ class ServeAlone(unittest.TestCase):
         self.assertTrue(got.endswith("-- --pool_backing=elastic"), got)
 
 
+@unittest.skipIf(os.name == "nt", "devlab_perf.sh runs on the Linux DevLab runners only")
 class LoadFailures(unittest.TestCase):
     """serve_alone does not serve a variant again after it failed to load twice in a row in the job; a load that succeeds resets
     the count. The real function text with stub engines: wait_model.py answers from a list (0 = loaded, 1 = never loaded)."""
