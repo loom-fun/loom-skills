@@ -208,6 +208,18 @@
     "decode.spec.gdn_fold_defer": true
    },
    "evidence": "qwen4-strix-gdndec lane round 2, local Strix Halo 123 W, perf.sh interleaved base/new/base/new vs the stack with draft.gate.occ_depth 1 + decode.mv.many_wg 256: decode 80.23 -> 82.23 (+2.5 %), decode_2k 87.40 -> 89.39 (+2.3 %), decode_32k 74.81 -> 79.12 (+5.8 %), c4_steady 186.8 -> 191.0 (+2.3 %). qz_store removes the g_split_qkv_gate copy (0.18 ms/step; the split-store matvecs cost the same as the plain ones) and ab_concurrent overlaps the alpha/beta matvecs with the projection; gdn_fold_defer drops the per-verification fold launch (4 streams: GDN 4.0 -> 2.6 ms per epoch, c4 182.4 -> 187.6 alone). All exact: kernel cases gdn_qz_store_* and gdn_fold_defer* bit-exact on the real weights with failing negative controls; greedy text matches the base package. Device memory: fold_defer keeps a pending block per recurrent row (+5.7 MiB per row); 1M context unchanged otherwise. The R9700 set is not keyed: unmeasured there."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo",
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "qsa.sync.global_barrier": true
+   },
+   "evidence": "qwen4-qsa-barrier, local Strix Halo, fresh server per run, 160 greedy tokens, ABAB vs the shipped package: a cold ~16.9k-token prompt gave 4 different texts in 4 runs on ship and 1 text in 4 runs with the fix; the same 15k resumed from the 4096-token prefix checkpoint gave 2 texts in 4 runs on ship, 1 in 4 with the fix (a 6k request: 1 in 4 on both). Prefill pf2k/8k/16k/32k 2755/2870/2854/2698 -> 2757/2890/2857/2701 tok/s (within noise). The R9700 program set has the same qsa_union / qsa_topk with kernel.barrier<workgroup>; compiled for gfx1201 its s_barrier_signal has no s_wait_storecnt before it and its loads are unscoped (the fix adds both). view_lint BARRIER: 2 findings per program set on ship, 0 with the fix."
   }
  ]
 }
