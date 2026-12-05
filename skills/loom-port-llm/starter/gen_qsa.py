@@ -83,10 +83,11 @@ CHUNK_LISTED = _on(os.environ.get("QSA_CHUNK_LISTED", "0"))
 # FMAs (same per-lane FMA order and reduction: bit-identical); 1 = one chunk per loop trip (64 dependent load rounds at hidden 2048)
 GEMV_U = int(os.environ.get("QSA_GEMV_U", "1") or 1)
 # gfx11 program sets (no rdna4 twins) with qsa.select.split: the same pair as gfx11 kernels qsa_score_tiles_split /
-# qsa_select_scored_tiles; choices qsa.select.split_cohort / qsa.select.split_shard size their cohorts and score shards
+# qsa_select_scored_tiles; choice qsa.select.split_cohort sizes their cohorts (1024-position score shards served a different
+# greedy text on a 15k-token prompt though the kernel cases matched: the shard stays SPLIT_SHARD)
 SPLIT_COHORT11 = int(os.environ.get("QSA_SPLIT_COHORT", "0") or 0) or SPLIT_COHORT
-SPLIT_SHARD11 = int(os.environ.get("QSA_SPLIT_SHARD", "0") or 0) or SPLIT_SHARD
-assert 16 * SPLIT_COHORT11 <= 256 and SPLIT_SHARD11 % 256 == 0, (SPLIT_COHORT11, SPLIT_SHARD11)
+SPLIT_SHARD11 = SPLIT_SHARD
+assert 16 * SPLIT_COHORT11 <= 256, SPLIT_COHORT11
 
 
 def _split11():
