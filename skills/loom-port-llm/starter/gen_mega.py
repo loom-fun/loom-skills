@@ -544,7 +544,87 @@ def with_touch(name, src, params, args, n_src, grid, P, buf, buf_bytes, off, nby
     return t + "  kernel.return\n}\n"
 
 
-def hc_flow(name, src, params, nwg_info, T=4, R=256, H=2048, HC=4, pf=False, ov=False, upto=3, skip=(), upw=False, RD=1, UB=32):
+def up_rows_kernel(name, T, n, J=1, icodes="g_q8_0_icodes"):
+    """_up_rows as its own launch (the HC up matvec with every lane busy): n / (32 J) workgroups, activations %F_hdq in global
+    memory, weights %wu, output %hm; plus the %sync argument head() adds (unused)."""
+    nwg = n // (32 * J)
+    t = head(name, ["F_hdq", "wu", "hm"], nwg, 0)
+    t += f"  %R_cj = index.constant {32 * J} : index\n  %R_base = index.mul %M_wg, %R_cj : index\n"
+    ld, b = _up_rows(T, n, "%R_base", "%wu", "%hm", J=J)
+    return t + (ld + b).replace("@g_q8_0_icodes(", f"@{icodes}(") + "  kernel.return\n}\n"
+
+
+def _role(k, src, args, gx, lds_base):
+    """One role of a multi-role launch: the source kernel body with its 2-D workgroup id taken from the role-local index
+    %RV{k} (x = v % gx, y = v / gx) and its LDS allocations carved from the shared arena %M_lds at lds_base + their
+    running offsets (roles run in disjoint workgroups, so they alias one arena)."""
+    name, params, body = _split(src)
+    binds, pre = {}, ""
+    for p, ty in params:
+        a = args[p[1:]]
+        if isinstance(a, tuple):
+            pre += f"  %p{k}_{p[1:]} = {'index.constant' if a[0] == 'index' else 'scalar.constant'} {a[1]} : {a[0]}\n"
+        else:
+            binds[p[1:]] = a
+    body = body.replace("kernel.workgroup.id<x> : index", "index.rem %RV, %RGX : index")
+    body = body.replace("kernel.workgroup.id<y> : index", "index.div %RV, %RGX : index")
+    off, carve = lds_base, {}
+    lines = []
+    for l in body.splitlines(True):
+        m = re.match(r"  (%\w+) = buffer\.alloca<workgroup> align\(\d+\) (%\w+) : buffer\n", l)
+        if m:
+            nb = int(re.search(re.escape(m.group(2)) + r" = index\.constant (\d+) : offset", body).group(1))
+            carve[m.group(1)] = off
+            lines.append(f"  {m.group(1)}_base = index.constant {off} : offset\n")
+            off += -(-nb // 16) * 16
+            continue
+        m = re.match(r"( *)(%\w+) = buffer\.view (%\w+)\[(%\w+)\]", l)
+        if m and m.group(3) in carve:
+            ind, v, a, o = m.groups()
+            lines.append(f"{ind}{v}_lo = index.add {o}, {a}_base : offset\n")
+            l = l.replace(f"buffer.view {a}[{o}]", f"buffer.view %M_lds[{v}_lo]", 1)
+        lines.append(l)
+    body = _rename("".join(lines), k, binds)
+    body = body.replace(f"%p{k}_RV", f"%RV{k}").replace(f"%p{k}_RGX", f"%RGX{k}").replace(f"%p{k}_M_", "%M_")
+    assert "buffer.alloca" not in body
+    return pre + f"  %RGX{k} = index.constant {gx} : index\n" + body, off
+
+
+def two_role(name, params, A, B, order="mix", share=None):
+    """Two independent kernels as one launch (no data between them, so no waits): A = dict(src, args, gx, n) and B; workgroup
+    u runs B's virtual workgroup floor(u nB / N) when floor((u + 1) nB / N) > floor(u nB / N), else A's u - floor(u nB / N)
+    (the two roles interleave in proportion across the dispatch order); share = (p, q): B takes p of every q workgroups until
+    it runs out (front-loads the longer role); order="ab" runs all of A's first. One LDS arena of
+    the larger role; every workgroup gets the launch's single register / LDS allocation (the larger footprint)."""
+    nA, nB = A["n"], B["n"]
+    N = nA + nB
+    ta, la = _role(0, A["src"], A["args"], A["gx"], 0)
+    tb, lb = _role(1, B["src"], B["args"], B["gx"], 0)
+    t = head(name, params, N, max(la, lb))
+    if share:
+        p, q = share
+        t += (f"  %T_p = index.constant {p} : index\n  %T_q = index.constant {q} : index\n  %T_nb = index.constant {nB} : index\n"
+              "  %T_u1 = index.add %M_wg, %M_c1 : index\n  %T_a0 = index.mul %M_wg, %T_p : index\n  %T_b0 = index.div %T_a0, %T_q : index\n"
+              "  %T_a1 = index.mul %T_u1, %T_p : index\n  %T_a = index.div %T_a1, %T_q : index\n  %T_g = index.cmp ugt, %T_a, %T_b0 : index\n"
+              "  %T_b = index.min %T_b0, %T_nb : index\n  %T_in = index.cmp ult, %T_b0, %T_nb : index\n"
+              "  %T_isb = scalar.andi %T_g, %T_in : i1\n  %T_ia = index.sub %M_wg, %T_b : index\n")
+        ia, ib = "%T_ia", "%T_b"
+    elif order == "mix":
+        t += (f"  %T_nb = index.constant {nB} : index\n  %T_n = index.constant {N} : index\n"
+              "  %T_u1 = index.add %M_wg, %M_c1 : index\n  %T_a0 = index.mul %M_wg, %T_nb : index\n  %T_b = index.div %T_a0, %T_n : index\n"
+              "  %T_a1 = index.mul %T_u1, %T_nb : index\n  %T_a = index.div %T_a1, %T_n : index\n  %T_isb = index.cmp ugt, %T_a, %T_b : index\n"
+              "  %T_ia = index.sub %M_wg, %T_b : index\n")
+        ia, ib = "%T_ia", "%T_b"
+    else:
+        t += (f"  %T_na = index.constant {nA} : index\n  %T_isb = index.cmp uge, %M_wg, %T_na : index\n"
+              "  %T_ib = index.sub %M_wg, %T_na : index\n  %T_ia = index.add %M_wg, %M_c0 : index\n")
+        ia, ib = "%T_ia", "%T_ib"
+    t += (f"  scf.if %T_isb {{\n    %RV1 = index.assume {ib} [range({ib}, 0, {nB - 1})] : index\n" + _indent(tb, 4)
+          + f"  }} else {{\n    %RV0 = index.assume {ia} [range({ia}, 0, {nA - 1})] : index\n" + _indent(ta, 4) + "  }\n")
+    return t + "  kernel.return\n}\n"
+
+
+def hc_flow(name, src, params, nwg_info, T=4, R=256, H=2048, HC=4, pf=False, ov=False, upto=3, skip=(), upw=False, RD=1, UB=32, tail=False):
     """Decode HC mixer (t <= T) as one dataflow launch, exact to the chain pp -> down -> act -> up -> mix:
       stage 0 (16 tickets): pp, as the chain's 16 workgroups                              -> done sync[2]
       stage 1 (R tickets): down rows, after sync[2] == 16                                  -> done sync[3]
@@ -564,38 +644,49 @@ def hc_flow(name, src, params, nwg_info, T=4, R=256, H=2048, HC=4, pf=False, ov=
     RD: down rows per ticket (the down source kernel must have R = RD). UB: up rows per ticket per stream (upw; a multiple of 32);
     the mix epilogue then covers UB columns. Fewer, larger tickets let every stage be resident at once, so with ov every
     weight byte is requested at kernel start.
+    tail: stage 2 alone as its own launch after the chain's pp and down (act + up + mix fused; workgroup id as the ticket,
+    no producer wait, and the last arriver of a block resets its counter, so no zeroing launch is needed).
     skip: timing only, leave out stage 2's "act" prologue, "mix" epilogue and/or its "wait", or stage 1's "wait1" (ov only)."""
     assert not (pf and ov)
     assert (UB == 32 or upw) and UB % 32 == 0 and T * UB // 4 <= WG
     NB = H // UB
     n0, n1, n2 = 16, R // RD, HC * NB
+    if tail:
+        n0 = n1 = 0
+        skip = tuple(skip) + ("wait",)
     total = (n0, n0 + n1, n0 + n1 + n2)[upto - 1]
     t = head(name, params, total, 2048)
-    t += _ticket() + f"  %F_tix = index.assume %F_tir [range(%F_tir, 0, {total - 1})] : index\n"
+    if tail:
+        t += ("  %F_tkb = index.constant 16 : offset\n  %F_tk = buffer.alloca<workgroup> align(16) %F_tkb : buffer\n"
+              "  %F_tkv = buffer.view %F_tk[%M_zero] : buffer -> view<4xi32>\n  %F_tix = index.add %M_wg, %M_c0 : index\n")
+    else:
+        t += _ticket() + f"  %F_tix = index.assume %F_tir [range(%F_tir, 0, {total - 1})] : index\n"
     t += (f"  %F_hdb = index.constant {T * R * 4} : offset\n  %F_hd = buffer.alloca<workgroup> align(16) %F_hdb : buffer\n"
           f"  %F_hqb = index.constant {T * (R + R // 32 * 8)} : offset\n  %F_hdq = buffer.alloca<workgroup> align(16) %F_hqb : buffer\n")
     tk = "%tokens_arg"
-    # stage 0: pp
-    t += _local_ticket(0, 0, n0) + "  scf.if %F_in0 {\n" + _indent(_local_index(0, n0), 4)
-    t += _indent(_stage(0, dict(src=src["pp"], vdim="x", gmax=16, grid=("tok", 4),
-                                args=dict(tokens_arg=tk, y="%y", pin="%pin", x="%x16", w="%norm", iw="%iw", hn="%hn", hq="%hnq",
-                                          pout="%pout")), n0), 4)
-    t += _indent(_done("s0", 2), 4) + "  }\n"
-    # stage 1: down
-    t += _local_ticket(1, n0, n1) + "  scf.if %F_in1 {\n" + _indent(_local_index(1, n1), 4)
     accs = []
-    if pf:
-        tt, a = touch("F_pd", "%wd", 8704, 1, R, 1, "%F_lt1", ind="    ")
-        t += tt; accs.append(a)
-    assert f"%rows_per = index.constant {RD} : index" in src["down"]
-    down = _stage(1, dict(src=src["down"], gmax=n1, args=dict(n_arg=("index", R), tokens_arg=tk, accumulate=("i32", 0),
-                                                              x="%hnq", w="%wd", y="%hdr")), n1)
-    if ov:   # one live virtual workgroup per ticket (gmax == n1)
-        pre, post = _overlap(down, 1)
-        t += _indent(pre, 4) + (_indent(_await("s1", 2, n0), 4) if "wait1" not in skip else "") + _indent(post, 4)
-    else:
-        t += _indent(_await("s1", 2, n0), 4) + _indent(down, 4)
-    t += _indent(_done("s1", 3), 4) + (sink1("F_sd", accs[0]) if pf else "") + "  }\n"
+    if not tail:
+        # stage 0: pp
+        t += _local_ticket(0, 0, n0) + "  scf.if %F_in0 {\n" + _indent(_local_index(0, n0), 4)
+        t += _indent(_stage(0, dict(src=src["pp"], vdim="x", gmax=16, grid=("tok", 4),
+                                    args=dict(tokens_arg=tk, y="%y", pin="%pin", x="%x16", w="%norm", iw="%iw", hn="%hn", hq="%hnq",
+                                              pout="%pout")), n0), 4)
+        t += _indent(_done("s0", 2), 4) + "  }\n"
+        # stage 1: down
+        t += _local_ticket(1, n0, n1) + "  scf.if %F_in1 {\n" + _indent(_local_index(1, n1), 4)
+        accs = []
+        if pf:
+            tt, a = touch("F_pd", "%wd", 8704, 1, R, 1, "%F_lt1", ind="    ")
+            t += tt; accs.append(a)
+        assert f"%rows_per = index.constant {RD} : index" in src["down"]
+        down = _stage(1, dict(src=src["down"], gmax=n1, args=dict(n_arg=("index", R), tokens_arg=tk, accumulate=("i32", 0),
+                                                                  x="%hnq", w="%wd", y="%hdr")), n1)
+        if ov:   # one live virtual workgroup per ticket (gmax == n1)
+            pre, post = _overlap(down, 1)
+            t += _indent(pre, 4) + (_indent(_await("s1", 2, n0), 4) if "wait1" not in skip else "") + _indent(post, 4)
+        else:
+            t += _indent(_await("s1", 2, n0), 4) + _indent(down, 4)
+        t += _indent(_done("s1", 3), 4) + (sink1("F_sd", accs[0]) if pf else "") + "  }\n"
     # stage 2: act prologue + up + last-arriver mix
     t += _local_ticket(2, n0 + n1, n2) + "  scf.if %F_in2 {\n" + _indent(_local_index(2, n2), 4)
     s2 = (f"  %F_cHC = index.constant {HC} : index\n  %F_s = index.rem %F_lt2, %F_cHC : index\n  %F_bk = index.div %F_lt2, %F_cHC : index\n"
@@ -643,12 +734,13 @@ def hc_flow(name, src, params, nwg_info, T=4, R=256, H=2048, HC=4, pf=False, ov=
            "  %F_bv = view.load %F_tkv[%M_c1] : view<4xi32> -> i32\n"
            f"  %F_blast = scalar.constant {HC - 1} : i32\n  %F_isl = scalar.cmpi eq, %F_bv, %F_blast : i32\n"
            "  scf.if %F_isl {\n    buffer.fence scope(device) ordering(acquire)\n"
+           + (f"    scf.if %M_l0 {{\n      view.store %M_zi, %M_syncv[%F_bslot] : i32, view<{SYNC}xi32>\n    }}\n" if tail else "") +
            # mix: lanes 0..T*UB/4-1, token = lane / (UB/4), column lane = (UB/4) b + lane % (UB/4) (one UB-column block, one pass)
            f"    %F_mL = index.constant {UB // 4} : index\n"
            "    %F_mtok = index.div %M_lane, %F_mL : index\n    %F_ml8 = index.rem %M_lane, %F_mL : index\n"
            "    %F_mb8 = index.mul %F_bk, %F_mL : index\n    %F_mln = index.add %F_mb8, %F_ml8 : index\n"
            "    %F_mlive = index.cmp ult, %F_mtok, %M_tok : index\n    scf.if %F_mlive {\n")
     s2 += _indent(_lane_map(src["mix"], 22, dict(tokens_arg=tk, m="%hm", hn="%hn", h="%h", hq="%hq"), "%F_mtok", "%F_mln", hi_expr=True), 6)
-    s2 += "    }\n" + _indent(_done("s2", 4), 4) + "  }\n" + (sink1("F_su", accs[-1], "  ") if pf else "")
+    s2 += "    }\n" + (_indent(_done("s2", 4), 4) if not tail else "") + "  }\n" + (sink1("F_su", accs[-1], "  ") if pf else "")
     t += _indent(s2, 4) + "  }\n"
     return t + "  kernel.return\n}\n"
