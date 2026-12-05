@@ -94,7 +94,7 @@ Per metric it then prints a row:
 | TARGET | ceiling × the **best efficiency a Loom port has actually reached** on this hardware (`EFF` in the script; sources in the loom-kb `roofline` topic (`kb.py route --topic roofline`)). Realistic by construction. |
 | margin | TARGET ÷ llama.cpp − 1. Reported as is, with no cap and no label. |
 | stretch | ceiling × `STRETCH`: what the known but not yet built levers should give (GEMM efficiency already seen in isolation, small-op fusion, batched expert gather). |
-| at-ceiling | Under 3 % headroom: llama.cpp is near the roofline. Target parity and spend runner time elsewhere. |
+| at-ceiling | Under 3 % headroom: llama.cpp is near the naive ceiling, which then probably undercounts: recount it. llama.cpp's number is the target's floor, never its cap. |
 
 **Sanity-check the model before trusting it.** If llama.cpp's `eff` is above about
 0.95 on any metric, the roofline undercounts. Check for a missed sliding window, KV
@@ -141,17 +141,16 @@ port needed gfx12 variants. Check the loom-kb device node for the current state.
   - c4 if serving many users;
   - long-context decode/prefill if the model is advertised for long context.
 
-  Lead with the metrics that have the most headroom. Drop at-ceiling metrics from
-  the headline and set them to "≥ parity".
+  Lead with the metrics that have the most headroom.
 - **Achievable.** Use the gap budget below to name the lever for each headline
   metric, and mark it **tuning** (existing kernels, retuned or fused) or **new
   kernel** (something the kit lacks: flash attention for head_dim ≠ 128, a new
   quant format, an MoE gather, GEMM pipelining). A new-kernel target is achievable
   when that kernel is built. Size it, schedule it, and don't lower the target to
   avoid it.
-- **Past TARGET.** A row keeps going while any bucket is over its roof (decision rules, section 6); `stretch` is only a prior
+- **Past TARGET.** A row keeps going while any bucket is over its budget (decision rules, section 6); `stretch` is only a prior
   for that until the bucket roofs exist. Any result above TARGET raises `EFF` for every later port.
-- Announce the targets in one short table (metric, llama.cpp, target, margin, stretch, lever, tuning/new kernel), then start
+- Announce the targets in one short table (metric, leader, llama.cpp, roof, target, margin, lever, tuning/new kernel), then start
   working; the user can override them. A user's own target: the decision rules, section 1.
 
 ## 4. Gap budget: convert the target into milliseconds
@@ -172,14 +171,18 @@ not tuned. Typical buckets:
 `gap_ms`, the target needs a lever you do not have yet (a new kernel, a more fused design): add it to the lever list and record
 the gap in the log. The target stays (decision rules, section 1).
 
-**Per-bucket roofs.** Every decode and prefill row of `roofline.json` carries `buckets` (each with `floor_ms` per token and
-`bound`) and `roof`: derived from the GGUF (decode: weight kinds and K/V at the bandwidth; prefill: matmuls and attention at the
-WMMA rate) until a profile exists. Then write the measured buckets and pass them with `--buckets`, one entry per row name or glob:
+**Per-bucket roofs.** Every decode, prefill and c4 row of `roofline.json` carries `buckets` (each with `floor_ms` per step and
+`bound`), `tokens_per_step` and `roof` (= 1000 x tokens_per_step / the floors' sum). Until a profile exists they are derived from
+the GGUF: decode per undrafted token (tokens_per_step = the drafting gain), c4 per pass of 4 streams (the experts their routing
+union), prefill per token (matmuls and attention at the WMMA rate). Then write the measured buckets per step, at the measured
+tokens per step, and pass them with `--buckets` (one entry per row name or glob; a glob reaches c4 rows only if it starts with
+`c4`) and the leaders with `--leader METRIC=TOK_S`; the row's `target` becomes max(0.9 x roof, leader, baseline), its `stretch` the roof:
 ```json
 {"prefill_*": {"experts": {"bytes": 1.2e6, "flops": 3.1e8, "flops_rate": 37e12, "basis": "weights once per chunk"},
-               "recurrence": {"bytes": 2e4, "irreducible_ms": 0.012, "basis": "serial steps, measured kernel"}}}
+               "recurrence": {"bytes": 2e4, "irreducible_ms": 0.012, "basis": "serial steps, measured kernel"}},
+ "decode_tps": {"tokens_per_step": 2.07, "experts": {"bytes": 1.96e9, "basis": "union of 3.2 verify rows"}}}
 ```
-All per token; `bw` and `flops_rate` default to the device's. Re-run it with `--goal` at each revision event.
+`bw` and `flops_rate` default to the device's. Re-run it at each revision event (decision rules, section 1 "Targets").
 
 ## 5. Steer by rate of approach (diminishing returns)
 
@@ -212,8 +215,7 @@ It works in **ms per token** (gains add; percentages don't), as follows:
    stretch.
 2. It measures the wall-clock rate at which the gap has closed over the trailing
    window. Time spent on reverted attempts counts.
-3. It projects the time to the current goal: the target, or the stretch once the
-   target is met within noise.
+3. It projects the time to the current goal: the target, then the stretch (the roof, once measured buckets exist).
 
 The verdicts (what to do with each: decision rules, section 6). The horizon is what is left of the budget, minus the reserve.
 - **CONTINUE**: at the current rate the goal is reached within the horizon. Keep
@@ -222,8 +224,8 @@ The verdicts (what to do with each: decision rules, section 6). The horizon is w
   for `--stall-min`. Do the plateau review below before any further attempt.
 - **BUDGET**: the time is used up. Run the final gates on the best build, serve it
   and report.
-- **DONE**: the goal is met (the user's target, or else the stretch), or the gap to the ceiling is within noise. Move on
-  to the next headline metric.
+- **DONE**: the recorded goal is met, or the gap to the ceiling is within noise. Check the row's buckets against their
+  budgets before moving on (decision rules, section 6).
 
 ### Plateau review (REVIEW verdict): re-profile and pivot
 
@@ -271,8 +273,8 @@ Run `audit.py` from `bench/` before writing the report. It is the definition of
 done; see `loom-benchmark`. It must print `AUDIT PASS`. Use its headline table
 (llama.cpp, Loom, margin, % of ceiling, target, met) in the report.
 
-- Report each headline metric as: target, stretch, achieved, % of ceiling, margin
-  vs llama.cpp, and met / short (with the reason). Include the approach curve (gap
+- Report each headline metric as the decision rules' section 9 says (roof, target with its revisions, achieved, % of the
+  roof, margin vs llama.cpp and the leader, met / short with the reason). Include the approach curve (gap
   vs elapsed time, from `targets.jsonl`) and the stop or pivot decisions.
 - If a port reached a higher efficiency than `EFF` (or `EFF_DRAFTED` with drafting), update it in `roofline.py`
   and add the row to the loom-kb `roofline` topic (`kb.py route --topic roofline`). Do the same for `STRETCH` if a

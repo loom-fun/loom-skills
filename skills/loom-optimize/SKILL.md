@@ -52,9 +52,9 @@ are in the other KB nodes at the most specific level; write what you learn back 
    cost; decode in ms per verify step and tokens per step. Compare device busy with request wall for launch/idle overhead. Doubling
    or skipping a kernel answers counter-like questions ("Ablation: known distortions"); hardware counters are not available on
    gfx11/gfx12 (topic `sdk`). Codegen questions (spills, waits, instruction mix) need no GPU: "Local pre-flight".
-3. **Bucket roofs.** From the profile and the layer's data flow, each bucket's bytes and FLOPs at the device's measured rates
-   plus its irreducible costs (decision rules, section 1 "Targets"); record them with `roofline.py --buckets` (`loom-roofline`).
-   Sum each bucket's families, compare with its roof, rank buckets by ms over their roof; GPU time follows that gap (section 3).
+3. **Bucket roofs.** From the profile and the layer's data flow, each bucket's floor and budget (decision rules, section 1
+   "Targets"), recorded with `roofline.py --buckets` (`loom-roofline`). Sum each bucket's families, compare with its budget and
+   rank buckets by ms over budget (section 3).
 4. **Design and price** two or three structurally different designs for the largest bucket (decision rules, section 2;
    conversions: "Pricing a design"). Start from the layer's data flow: what stays in registers/LDS/L2 and what crosses DRAM;
    fused by default, split only where a measured necessity says so (decisions.md Principles).

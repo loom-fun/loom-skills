@@ -30,11 +30,23 @@ class DerivedBuckets(unittest.TestCase):
         self.ceil = roofline.ceilings(self.m, BW, FLOPS, ctxs=(2000,))
 
     def test_buckets_sum_to_the_ceiling(self):
-        for metric in ("decode_tps", "decode_tps_2k", "prefill_2000"):
-            bk = roofline.derived_buckets(self.m, metric, BW, FLOPS)
-            self.assertAlmostEqual(1e3 / sum(b["floor_ms"] for b in bk.values()), self.ceil[metric], places=6)
-        self.assertIn("kv", roofline.derived_buckets(self.m, "decode_tps_2k", BW, FLOPS))
-        self.assertIsNone(roofline.derived_buckets(self.m, "c4_steady", BW, FLOPS))
+        for gain in (1.0, 1.7):   # a drafting gain: tokens per pass x 1000 / the floors' sum is still the ceiling
+            ceil = roofline.ceilings(self.m, BW, FLOPS, ctxs=(2000,), gain=gain)
+            for metric in ("decode_tps", "decode_tps_2k", "prefill_2000", "c4_steady"):
+                bk, tokens = roofline.derived_buckets(self.m, metric, BW, FLOPS)
+                tps = tokens * (gain if not metric.startswith("prefill") else 1)
+                self.assertAlmostEqual(1e3 * tps / sum(b["floor_ms"] for b in bk.values()), ceil[metric], places=6)
+        self.assertIn("kv", roofline.derived_buckets(self.m, "decode_tps_2k", BW, FLOPS)[0])
+
+    def test_moe_c4_reads_the_experts_union(self):
+        m = roofline.shape_of({**META, "llama.expert_count": 8, "llama.expert_used_count": 2},
+                              {**TENSORS, **{f"blk.{i}.ffn_down_exps.weight": (8000, [10, 10, 8]) for i in range(L)}})
+        bk, tokens = roofline.derived_buckets(m, "c4_steady", BW, FLOPS)
+        self.assertEqual(tokens, 4)
+        one = m["detail"]["experts (active)"]
+        self.assertGreater(bk["experts (active)"]["bytes"], one)
+        self.assertLess(bk["experts (active)"]["bytes"], 4 * one)
+        self.assertAlmostEqual(1e3 * 4 / sum(b["floor_ms"] for b in bk.values()), roofline.ceilings(m, BW, FLOPS)["c4_steady"], places=6)
 
 
 class MeasuredBuckets(unittest.TestCase):
@@ -52,12 +64,23 @@ class MeasuredBuckets(unittest.TestCase):
         self.assertEqual(bk["gdn"]["basis"], "serial recurrence")
         self.assertAlmostEqual(roof, 1e3 / 0.0905)
 
+    def test_drafted_step_commits_tokens_per_step(self):
+        _, roof = roofline.bucket_roof({"tokens_per_step": 2.0, "weights": {"bytes": 2e9}}, BW, FLOPS)   # 10 ms per verify step
+        self.assertAlmostEqual(roof, 200.0)
+
+    def test_bad_entries_are_refused(self):
+        for spec in ({"x": {"bytes": 1e6, "bw": 0}}, {"x": {}}, {"tokens_per_step": 0, "x": {"bytes": 1e6}}):
+            with self.assertRaises(ValueError):
+                roofline.bucket_roof(spec, BW, FLOPS)
+
     def test_exact_name_beats_glob_and_longest_glob_wins(self):
         t = {"prefill_*": 1, "prefill_2*": 2, "prefill_8000": 3}
         self.assertEqual(roofline.buckets_for("prefill_8000", t), 3)
         self.assertEqual(roofline.buckets_for("prefill_2000", t), 2)
         self.assertEqual(roofline.buckets_for("prefill_1000", t), 1)
         self.assertIsNone(roofline.buckets_for("decode_tps", t))
+        self.assertIsNone(roofline.buckets_for("c4_steady", {"*": 1}))   # a pass of 4 streams is not a token
+        self.assertEqual(roofline.buckets_for("c4_steady", {"*": 1, "c4*": 2}), 2)
 
 
 if __name__ == "__main__":
