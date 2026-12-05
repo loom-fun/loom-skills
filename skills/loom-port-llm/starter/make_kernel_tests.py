@@ -4245,6 +4245,58 @@ def add_partial(c):   # gen_llm.py launches the partial tiles' kernel after ever
         return c
     return re.sub(r"^( *)kernel\.launch @g_attention_flash2\[(.*)$", r"\g<0>\n\1kernel.launch @g_attention_flash2_partial[\2", c, flags=re.M)
 cases = [add_partial(c) for c in cases]
+if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1":
+    # g_moe_route_topk_live (choice moe.route.prefill_fused): router GEMM + top-k in one launch on serving-shaped epochs (a
+    # partial last workgroup, padding tokens, one all-padding workgroup), against gen_moe's references of the two-kernel pair
+    # on rows whose k-th and (k+1)-th probabilities differ by > 0.2 % (the softmax sums in another order than numpy).
+    _rtk = _re_hp.search(r'export\("g_moe_route_topk_live"\)[\s\S]*?view<%dx%dx(bf16|f32)>' % (E_, H), _pkg_llm_text() or "")
+    for li in (sorted({M["leading_dense"], cfg["layers"] - 1}) if _rtk and M["gating"] == 1 and M["norm_weights"] and M.get("scale", 1.0) == 1.0 else ()):
+        import gen_moe as _GMr
+        tag = f"m{li}"
+        Wr, _ = f32w(f"blk.{li}.ffn_gate_inp.weight")
+        rbf = _rtk.group(1) == "bf16"
+        wq = np.asarray(Wr, np.float32).reshape(E_, H)
+        if rbf:   # the package's bf16 copy (round to nearest even), passed as its bits
+            u = wq.view(np.uint32).astype(np.uint64); ub = ((u + 0x7FFF + ((u >> 16) & 1)) >> 16).astype(np.uint16)
+            wq = (ub.astype(np.uint32) << 16).view(np.float32); wbits = ub.view(np.int16).reshape(-1)
+        for t in (300, 33):
+            hx = rng.standard_normal((40 * t, H)).astype(np.float32) * rng.uniform(0.3, 8, (40 * t, 1)).astype(np.float32)
+            ee = np.clip(np.frexp(np.abs(hx).max(-1))[1] - 1 - 13, -20, 100).astype(np.float64)
+            h16x = (hx * (2.0 ** -ee)[:, None]).astype(np.float16)
+            lg = _GMr.ref_g_moe_route_gemm_live(h16x, wq)
+            z = lg.astype(np.float64) * (2.0 ** ee)[:, None]; pz = np.exp(z - z.max(-1, keepdims=True)); pz /= pz.sum(-1, keepdims=True)
+            ps = np.sort(pz, -1)[:, ::-1]
+            keep = np.flatnonzero((ps[:, KU - 1] - ps[:, KU]) / ps[:, KU - 1] > 2e-3)[:t]
+            assert len(keep) == t, f"only {len(keep)} of {40 * t} random rows have a clear top-{KU} through the f16 router"
+            h16x, ee = h16x[keep], ee[keep]
+            ids_r, wts_r = _GMr.ref_g_moe_topk_live(lg[keep], (2.0 ** ee).astype(np.float32), KU)
+            info = np.tile(np.array([0, 0, 1, 0], np.int32), (t, 1))
+            dead = np.zeros(t, bool); dead[t // 3: t // 3 + 5] = True
+            if t >= 64: dead[32:64] = True   # one all-padding workgroup
+            info[dead, 2] = 0
+            ids_r[dead] = -7; wts_r[dead] = -1.0
+            sh = np.stack([2.0 ** -ee, 2.0 ** ee], 1).astype(np.float32)
+            tg = f"{tag}_rtk{t}"
+            for n, a in (("_h16", h16x), ("_sh", sh), ("_info", info), ("_ids", ids_r), ("_wts", wts_r.astype(np.float32))):
+                save(tg + n, a)
+            save(tag + "_rtk_w", wbits if rbf else wq.reshape(-1))
+            wt_ = f"tensor<{E_ * H}x{'i16' if rbf else 'f32'}>"
+            cases.append(f"""check.case public @moe_route_topk_live_{li}_{t} {{
+  %t = check.literal value({t}) : index
+  %h16 = check.file.read.npy path("{tg}_h16.npy") : tensor<{t}x{H}xf16>
+  %sh = check.file.read.npy path("{tg}_sh.npy") : tensor<{t}x2xf32>
+  %info = check.file.read.npy path("{tg}_info.npy") : tensor<{t}x4xi32>
+  %w = check.file.read.npy path("{tag}_rtk_w.npy") : {wt_}
+  %eids = check.file.read.npy path("{tg}_ids.npy") : tensor<{t}x{KU}xi32>
+  %ewts = check.file.read.npy path("{tg}_wts.npy") : tensor<{t}x{KU}xf32>
+  %ids = check.generate.fill value(-7) : tensor<{t}x{KU}xi32>
+  %wts = check.generate.fill value(-1.0) : tensor<{t}x{KU}xf32>
+  kernel.launch @g_moe_route_topk_live[%t](%t, %h16, %w, %sh, %ids, %wts, %info) : [index](index, tensor<{t}x{H}xf16>, {wt_}, tensor<{t}x2xf32>, tensor<{t}x{KU}xi32>, tensor<{t}x{KU}xf32>, tensor<{t}x4xi32>)
+  check.expect.equal actual(%ids) expected(%eids) : tensor<{t}x{KU}xi32>
+  check.expect.close actual(%wts) expected(%ewts) atol(1.0e-5) rtol(1.0e-4) nan(different) : tensor<{t}x{KU}xf32>
+  check.return
+}}
+""")
 # 7. The grouped MoE GEMMs alone (g_moe_ggu_* gate/up with a gathered A, g_moe_gdn_* down on sorted rows), launched with a
 # hand-made tile table: a full 64-row tile, a partial one, an unused tile (expert -1) and a 5-row tile, three experts, on the
 # real expert tensors. Needed where a kit has no prefill router in its tests (lfm2moe) and cheap everywhere else; plain
