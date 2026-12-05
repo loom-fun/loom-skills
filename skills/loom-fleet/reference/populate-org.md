@@ -97,7 +97,7 @@ local GPU never sits idle waiting for DevLab. When a model is handed to DevLab (
 the next item in the queue (a port, a fix, an optimization). DevLab results come back as gate and performance
 evidence on the card and as an action in `org_status.py`; they are picked up on a later pass of the loop, not awaited.
 
-## 1. Port and optimize (worker subagent, local GPU)
+## 1. Port and optimize (worker subagent; a local GPU only when assigned)
 
 One worker per model runs `loom-port-llm` then `loom-optimize`, starting from the best category A reference
 (never a B repo). A reference saves time; it never lowers the bar.

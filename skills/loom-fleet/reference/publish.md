@@ -133,8 +133,8 @@ that carry `uplift.json`). Route: dispatch `devlab-uplift.yml` with `publish=fal
 run's `uplift-result` artifact into a fresh directory (`gh run download RUN -n uplift-result -D DIR`); from a clean checkout of the
 measured commit run `fleet/uplift_publish.py DIR/qualification.json DIR/package --report R.json --same-sdk` (dry run), then again
 with `--execute`. `--same-sdk` accepts only a passing qualification on the baseline's own SDK and creates no card tag (no SDK
-moved); the upload is CAS on the qualified baseline revision. `from_run` reuse after the merge works only once GitHub lists the merged PR for the
-head commit (`commits/SHA/pulls`); do not wait on it.
+moved); the upload is CAS on the qualified baseline revision. Use this route rather than re-dispatching `devlab-uplift.yml` with `from_run`: that reuse works only once GitHub lists the merged
+PR for the head commit (`commits/SHA/pulls`), which it may not do.
 
 ## Performance on DevLab-backed devices
 

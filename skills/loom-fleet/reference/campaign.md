@@ -273,6 +273,5 @@ preset suffix. Once a runner exists: fill `runner.labels` (include Linux) and `r
 
 - The cost model, deciding instead of escalating, looking up an external claim yourself, and reporting outcomes: decision rules
   (principles, sections 8 and 9). Briefs, task files and reports never estimate or weigh human effort.
-- Fresh `origin/main` before reading any skill, in every brief: decision rules, section 1 ("Any task").
 - When a practice is learned, land it in this repo (a reference file, a lint, a script) in the same campaign: the next agent starts
   from a fresh clone with no notes. [practices-checklist.md](practices-checklist.md) maps every rule to where it lives.

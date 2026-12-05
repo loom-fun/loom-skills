@@ -12,7 +12,7 @@ Windows (DevLab Windows runners: 128 GB, 512 MB BIOS VGM carve-out that cannot b
 - GPU-visible allocations fail (libamdf 0x9) at about 84-90 GiB committed, at every context: a package with ~80 GiB of weights
   (Qwen3.8-Flash-Next) loads its weights and then cannot allocate KV, and elastic backing fails earlier. It needs a machine with a
   larger carve-out; do not re-sweep presets for it on these runners.
-- Decode runs 0.61-0.91x Linux. Shares of Windows decode time: the completion spin is a no-op (WDDM exposes only KERNEL queues; a fix
+- Decode runs 0.61-0.91x Linux across the dense and MoE cards measured (indicative ranges, one profiling campaign). Shares of Windows decode time: the completion spin is a no-op (WDDM exposes only KERNEL queues; a fix
   polls the progress fence) 4-20 %; UCLK drops while CPU and GPU idle (4 busy threads restore it) 0-9 %; ~30 us more per submit+wait
   through the KMD 4-7 %; memory-bound kernels slower even at max GFX/UCLK/SOCCLK (FCLK suspected, unreadable without a ring-0 tool) up
   to 10 %. Clocks are readable through ADL PMLog (`atiadlxx.dll` via ctypes). These fixes belong to hrx-system: describe them there.
