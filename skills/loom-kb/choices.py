@@ -315,6 +315,20 @@ CHOICE("decode.spec.gdn_fold", "bool", False, "GDN_FOLD", enc=("1", None),
            "step's fold factors (raw conv input + key, update scalar per value column, decay per head) and, after acceptance, one launch "
            "folds the accepted steps into every layer's state and one commits the conv histories (gen_gdn.fold_kernels). Published state "
            "bit-identical to the replay's; the verify scratch holds 8 rows per span instead of every epoch token's replay inputs.")
+CHOICE("decode.gdn.qz_store", "bool", False, "GDN_DEC_QZ", enc=("1", None), kernels=["g_mv_*_qz", "g_split_qkv_gate", "program"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-gdndec",
+       doc="Gated delta-net layers with one attn_qkv_gate projection: in matvec epochs the projection matvec stores its first C rows "
+           "into the conv input and the rest into the gate itself (g_mv_*_qz), so g_split_qkv_gate runs only in GEMM epochs. Same values.")
+CHOICE("decode.gdn.ab_concurrent", "bool", False, "GDN_AB_CONC", enc=("1", None), kernels=["program"],
+       rows=ROWS_DECODE + ROWS_STREAMS + ROWS_PREFILL, from_pr="qwen4-strix-gdndec",
+       doc="Gated delta-net layers with one attn_qkv_gate projection: the projection (and its split), the alpha matvec and the beta "
+           "matvec run in one command.concurrent region, one command.serial each. Same values.")
+CHOICE("decode.gdn.conv_fuse", "bool", False, "GDN_CONV_FUSE", enc=("1", None), kernels=["g_gdn_recurrence*_cv", "g_gdn_conv*", "program"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-gdndec",
+       doc="Needs decode.gdn.rec_qk. Epochs of at most 16 tokens run the short-span recurrence (and decode.spec.gdn_fold's recording "
+           "kernel) as one workgroup per value head and span: its waves convolve the span's q / k / v channels into workgroup memory "
+           "with g_gdn_conv's arithmetic (recording: also g_gdn_conv_bank's raw inputs and keys), then run the row-split recurrence "
+           "from it; g_gdn_conv / g_gdn_conv_bank are not launched there (gen_gdn.conv_fuse). Same values.")
 CHOICE("decode.gdn.rec_qk", "bool", False, "GDN_REC_QK", enc=("1", None), kernels=["g_gdn_recurrence*", "g_gdn_qk_norm", "program"],
        rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-gdndec",
        doc="The short-span gated delta-net recurrences (decode, verify, decode.spec.gdn_fold's recording kernel, gfx12 twins) compute "

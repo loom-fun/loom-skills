@@ -5084,6 +5084,46 @@ if cfg.get("recurrent_layers") and not KS and _rec_qk_on(gdn_geometry(cfg)):
         _r = re.sub(r"(?m)^\s*check\.expect\.\w+ actual\((" + "|".join(re.escape(v) for v in _inv) + r")\)[^\n]*\n", "", _r) if _inv else _r
         assert "@g_gdn_qk_norm[" not in _r and _inv, _m.group(1)
         cases.append(_r.replace(f"check.case public @{_m.group(1)} {{", f"check.case public @{_m.group(1)}_recqk {{", 1))
+# decode.gdn.conv_fuse: gdn_fold_vs_replay_recqk (spans of at most 16 tokens) twice more, each with one path fused: _cvrec runs the
+# verification's g_gdn_conv_bank + g_gdn_conv_commit + g_gdn_recurrence_rec as g_gdn_recurrence_rec_cv + g_gdn_conv_commit, _cvmain
+# the replay's g_gdn_conv + commit + g_gdn_recurrence as g_gdn_recurrence_cv + commit; the case's exact equalities (outputs and
+# arenas) then compare the fused kernel with the old chain. Negative control: _cvrec with a zero conv weight must FAIL.
+from gen_gdn import conv_fuse as _cv_on, CV_LMAX as _CVL  # noqa: E402
+if cfg.get("recurrent_layers") and not KS and _cv_on(gdn_geometry(cfg)):
+    _L = re.compile(r"^(\s*)kernel\.launch @(\w+)\[([^\]]*)\]\((.*)\) : \[index\]\((.*)\)$")
+
+    def _cv_case(_c, conv_name, tag, zero_w=False):
+        _ls, _out, _i, _n = _c.split("\n"), [], 0, 0
+        _wt = None
+        while _i < len(_ls):
+            _a = _L.match(_ls[_i])
+            if _a and _a.group(2) == conv_name and _i + 2 < len(_ls):
+                _b, _r = _L.match(_ls[_i + 1]), _L.match(_ls[_i + 2])
+                assert _b and _b.group(2) == "g_gdn_conv_commit" and _r and _r.group(2).startswith("g_gdn_recurrence"), _ls[_i:_i + 3]
+                ca, ct = _a.group(4).split(", "), _a.group(5).split(", ")
+                ra, rt = _r.group(4).split(", "), _r.group(5).split(", ")
+                assert ra[6] == ca[9], (ra, ca)
+                _wt = ct[8]
+                na, nt = ra[:6] + [ca[7], "%cv_zero_w" if zero_w else ca[8]] + ra[7:], rt[:6] + [ct[7], ct[8]] + rt[7:]
+                if conv_name == "g_gdn_conv_bank":
+                    na, nt = na + ca[10:12], nt + ct[10:12]
+                _out.append(f"{_r.group(1)}kernel.launch @{_r.group(2)}_cv[{_r.group(3)}]({', '.join(na)}) : [index]({', '.join(nt)})")
+                _out.append(_ls[_i + 1])
+                _i += 3
+                _n += 1
+                continue
+            _out.append(_ls[_i])
+            _i += 1
+        assert _n, (tag, conv_name)
+        _r2 = "\n".join(_out)
+        head = f"check.case public @gdn_fold_vs_replay_recqk_{tag} {{" + (f"\n  %cv_zero_w = check.generate.fill value(0.0) : {_wt}" if zero_w else "")
+        return _r2.replace("check.case public @gdn_fold_vs_replay_recqk {", head, 1)
+    for _c in list(cases):
+        if re.match(r"\s*check\.case public @gdn_fold_vs_replay_recqk \{", _c):
+            _tl = int(re.search(r"%t = check\.literal value\((\d+)\)", _c).group(1))
+            assert _tl <= _CVL, "conv_fuse: the fold case's tokens exceed CV_LMAX"
+            cases += [_cv_case(_c, "g_gdn_conv_bank", "cvrec"), _cv_case(_c, "g_gdn_conv", "cvmain"),
+                      _cv_case(_c, "g_gdn_conv_bank", "cvrec_negative_control", zero_w=True)]
 # hrx-loom 0.1.0: float comparison is check.expect.approximate with the actual and expected types.
 text = re.sub(r"check\.expect\.close (actual\(.*\)) : (.*)$", r"check.expect.approximate \1 : \2, \2", "\n".join(cases), flags=re.M)
 open(os.path.join(out, f"cases{KS}.loom-test"), "w", newline="\n").write(text)
