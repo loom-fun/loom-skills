@@ -5124,6 +5124,49 @@ if cfg.get("recurrent_layers") and not KS and _cv_on(gdn_geometry(cfg)):
             assert _tl <= _CVL, "conv_fuse: the fold case's tokens exceed CV_LMAX"
             cases += [_cv_case(_c, "g_gdn_conv_bank", "cvrec"), _cv_case(_c, "g_gdn_conv", "cvmain"),
                       _cv_case(_c, "g_gdn_conv_bank", "cvrec_negative_control", zero_w=True)]
+# decode.gdn.qz_store (gen_gdn_dq.py): each g_mv_<fmt>_*_qz matvec the package launches (the real attn_qkv_gate weight, random int8
+# activations) against the plain matvec + g_split_qkv_gate: %gq and %gz bit-exact. Negative control: %gq against zeros must FAIL.
+if cfg.get("recurrent_layers") and not KS and 'export("g_split_qkv_gate")' in (_pkg_llm_text() or ""):
+    _lib = _pkg_llm_text()
+    _qzk = sorted(set(re.findall(r'export\("(g_mv_(\w+?)_k(\d+)_(\w+))_qz"\)', _lib)))
+    from gen_gdn import gdn_geometry as _gqg
+    _Gq = _gqg(cfg); _C, _Z = _Gq["C"], _Gq["VD"]; _N = _C + _Z
+    _rq = np.random.default_rng(23)
+    _qzT = {"q8_r2": 1, "t4_q8_r2": 3, "t8_q8": 7, "t16_q8": 13}
+    _wsaved = set()
+    for _k, _fmt, _kk, _var in _qzk:
+        _t = _qzT.get(_var)
+        _wn = next((f"blk.{li}.attn_qkv_gate.weight" for li in cfg["recurrent_layers"] if f"blk.{li}.attn_qkv_gate.weight" in T
+                    and T[f"blk.{li}.attn_qkv_gate.weight"].tensor_type.name.lower() == _fmt), None)
+        if _t is None or _wn is None or int(_kk) != H:
+            continue
+        if _fmt not in _wsaved:
+            save(f"qz_w_{_fmt}", raw(_wn)); _wsaved.add(_fmt)
+        _nw = raw(_wn).size
+        _xq = _rq.integers(-127, 128, size=(_t, H), dtype=np.int8)
+        _xm = _rq.uniform(0.001, 0.05, size=(_t, H // 32, 2)).astype(np.float32)
+        _x = np.concatenate([_xq.reshape(-1), _xm.reshape(-1).view(np.int8)]); save(f"qz_x_{_var}", _x)
+        WT, XT_, QT, ZT_, NT = f"tensor<{_nw}xi8>", f"tensor<{_x.size}xi8>", f"tensor<{_t}x{_C}xf32>", f"tensor<{_t}x{_Z}xf32>", f"tensor<{_t}x{_N}xf32>"
+        _head = f"""  %n = check.literal value({_N}) : index
+  %t = check.literal value({_t}) : index
+  %acc = check.literal value(0) : i32
+  %w = check.file.read.npy path("qz_w_{_fmt}.npy") : {WT}
+  %x = check.file.read.npy path("qz_x_{_var}.npy") : {XT_}
+  %gqz = check.generate.fill value(0.0) : {NT}
+  %gq_o = check.generate.fill value(0.0) : {QT}
+  %gz_o = check.generate.fill value(0.0) : {ZT_}
+  %gq = check.generate.fill value(0.0) : {QT}
+  %gz = check.generate.fill value(0.0) : {ZT_}
+  kernel.launch @{_k}_qz[%n, %t](%n, %t, %acc, %x, %w, %gq, %gz) : [index, index](index, index, i32, {XT_}, {WT}, {QT}, {ZT_})
+"""
+        _old = f"""  kernel.launch @{_k}[%n, %t](%n, %t, %acc, %x, %w, %gqz) : [index, index](index, index, i32, {XT_}, {WT}, {NT})
+  kernel.launch @g_split_qkv_gate[%t](%t, %gqz, %gq_o, %gz_o) : [index](index, {NT}, {QT}, {ZT_})
+"""
+        _ex = lambda a_, b_, s_: f"  check.expect.approximate actual({a_}) expected({b_}) atol(0.0) rtol(0.0) nan(different) : {s_}, {s_}\n"
+        cases.append(f"check.case public @gdn_qz_store_{_k} {{\n{_head}{_old}{_ex('%gq', '%gq_o', QT)}{_ex('%gz', '%gz_o', ZT_)}  check.return\n}}\n")
+        if _var == "t4_q8_r2":
+            cases.append(f"check.case public @gdn_qz_store_negative_control_{_fmt} {{\n{_head}  %zq = check.generate.fill value(0.0) : {QT}\n"
+                         f"{_ex('%gq', '%zq', QT)}  check.return\n}}\n")
 # hrx-loom 0.1.0: float comparison is check.expect.approximate with the actual and expected types.
 text = re.sub(r"check\.expect\.close (actual\(.*\)) : (.*)$", r"check.expect.approximate \1 : \2, \2", "\n".join(cases), flags=re.M)
 open(os.path.join(out, f"cases{KS}.loom-test"), "w", newline="\n").write(text)
