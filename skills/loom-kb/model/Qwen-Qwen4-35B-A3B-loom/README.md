@@ -22,3 +22,8 @@ selection (`qsa.select.split`) and a 2 GiB projector reservation (`vision.projec
 and no automatic caches, a third concurrent request queues and every turn re-prefills its history; the `consistency` and agent gates are
 where a near-tie (a batched vs alone or a re-prefilled vs cached path choosing another token) would show. The generic path's attention is QSA sparse (`gen_qsa.py`, cfg qsa.mode, the qwen4exp default). The first two were dirty choices of the
 hand-built package this generator replaces; the DevLab A/B against that card is their evidence.
+
+Strix Halo rules (scope.json, `devices: ["strix-halo"]`, so `program/r9700/` is unchanged): the round-3 optimization set listed in
+`arch/llm/moe/qwen4exp` (ws128 expert prefill, GEMM epilogues, HC rebuild, router overlap, decode expert dedup, GDN fold/recurrence
+levers, QSA decode trims, 4-stream drafting). Several port sawansri's UD-XL card. The MTP sidecar is the Q8_0 `mtp-*.gguf` from the main
+GGUF's repo on both program sets; the R9700 checks (262056-token request, image, agent gates, kernel tests) ran on it.
