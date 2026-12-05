@@ -3100,6 +3100,80 @@ if _PH:
   check.return
 }}
 """)
+# Choice draft.mtp.conf_stop (gen_draft.conf_kernels): g_mtp_conf (the drafter's softmax max over the proposal head's rows, padding
+# -3e38 past them) and g_mtp_advance_c over three rounds of three drafts in three target spans (width 4): a live draft writes its
+# token at cursor + round + 1; below the threshold before the last round its span's length becomes round + 2 and later rounds leave
+# it alone; the live count is the drafts still going.
+_ptc = _pkg_llm_text()
+if _ptc and "@g_mtp_conf(" in _ptc:
+    import re as _re_c
+    _ci = _ptc.index('export("g_mtp_conf")')
+    CROWS = int(_re_c.search(r"%rows = index\.constant (\d+) : index", _ptc[_ci:]).group(1)); CSTR = (CROWS + 127) // 128 * 128
+    S = 5
+    lg = np.full((S, CSTR), -3.0e38, np.float32)
+    lg[:, :CROWS] = (rng.standard_normal((S, CROWS)) * np.array([1.0, 3.0, 6.0, 0.2, 2.0])[:, None]).astype(np.float32)
+    lg[0, 17] = 30.0; lg[2, CROWS - 1] = 25.0; lg[4, 5] = 12.0
+    l64 = lg[:, :CROWS].astype(np.float64)
+    pc = (1.0 / np.exp(l64 - l64.max(1, keepdims=True)).sum(1)).astype(np.float32)
+    save("mc_l", lg.reshape(-1)); save("mc_p", pc)
+    cases.append(f"""check.case public @mtp_conf {{
+  %t = check.literal value({S}) : index
+  %l = check.file.read.npy path("mc_l.npy") : tensor<{S * CSTR}xf32>
+  %want = check.file.read.npy path("mc_p.npy") : tensor<{S}xf32>
+  %got = check.generate.fill value(0.0) : tensor<{S}xf32>
+  kernel.launch @g_mtp_conf[%t](%t, %l, %got) : [index](index, tensor<{S * CSTR}xf32>, tensor<{S}xf32>)
+  check.expect.close actual(%got) expected(%want) atol(1.0e-6) rtol(2.0e-4) nan(different) : tensor<{S}xf32>
+  check.return
+}}
+""")
+    NS, WD = 3, 4
+    tm = np.zeros(4 + 9 * NS, np.int32); tm[0] = NS; tm[1] = 7
+    dm = np.zeros(4 + 9 * NS, np.int32); dm[0] = NS
+    for j in range(NS):
+        tm[4 + 9 * j + 0] = WD; tm[4 + 9 * j + 1] = 100 + j; tm[4 + 9 * j + 4] = WD * j; tm[4 + 9 * j + 6] = 4 | 2 | 1
+        dm[4 + 9 * j + 0] = 1; dm[4 + 9 * j + 1] = 100 + j; dm[4 + 9 * j + 4] = j
+    save("ma_tm", tm); save("ma_dm", dm); save("ma_slots", (WD * np.arange(NS)).astype(np.int32))
+    props = [[11, 22, 33], [44, 55, 66], [77, 88, 99]]
+    confs = [[0.9, 0.5, 0.95], [0.1, 0.1, 0.99], [0.2, 0.2, 0.2]]
+    for r in range(3):
+        save(f"ma_p{r}", np.array(props[r], np.int32)); save(f"ma_c{r}", np.array(confs[r], np.float32))
+    etm = tm.copy(); etm[4 + 0] = 3; etm[4 + 9 + 0] = 2
+    edm = dm.copy()
+    for j, n in enumerate((2, 1, 3)):
+        edm[4 + 9 * j + 1] += n
+    eids = np.zeros(NS * WD, np.int32); eids[[1, 2, 5, 9, 10, 11]] = [11, 44, 22, 33, 66, 99]
+    save("ma_etm", etm); save("ma_edm", edm); save("ma_ids", eids); save("ma_live", np.array([1], np.int32)); save("ma_stop", np.array([1, 1, 0], np.int32))
+    T_, D_ = f"tensor<{tm.size}xi32>", f"tensor<{NS}xi32>"
+    rounds = "".join(f"""  %r{r} = check.literal value({r}) : index
+  %p{r} = check.file.read.npy path("ma_p{r}.npy") : {D_}
+  %c{r} = check.file.read.npy path("ma_c{r}.npy") : tensor<{NS}xf32>
+  kernel.launch @g_mtp_advance_c(%r{r}, %last, %n, %tok, %n, %thr, %tm, %dm, %slots, %p{r}, %dids, %ids, %c{r}, %stop, %live) : (index, index, index, index, index, f32, {T_}, {T_}, {D_}, {D_}, {D_}, tensor<{NS * WD}xi32>, tensor<{NS}xf32>, {D_}, tensor<1xi32>)
+""" for r in range(3))
+    cases.append(f"""check.case public @mtp_advance_conf {{
+  %n = check.literal value({NS}) : index
+  %tok = check.literal value({NS * WD}) : index
+  %last = check.literal value(2) : index
+  %thr = check.literal value(0.85) : f32
+  %tm = check.file.read.npy path("ma_tm.npy") : {T_}
+  %dm = check.file.read.npy path("ma_dm.npy") : {T_}
+  %slots = check.file.read.npy path("ma_slots.npy") : {D_}
+  %dids = check.generate.fill value(0) : {D_}
+  %ids = check.generate.fill value(0) : tensor<{NS * WD}xi32>
+  %stop = check.generate.fill value(0) : {D_}
+  %live = check.generate.fill value(0) : tensor<1xi32>
+{rounds}  %etm = check.file.read.npy path("ma_etm.npy") : {T_}
+  %edm = check.file.read.npy path("ma_edm.npy") : {T_}
+  %eids = check.file.read.npy path("ma_ids.npy") : tensor<{NS * WD}xi32>
+  %elive = check.file.read.npy path("ma_live.npy") : tensor<1xi32>
+  %estop = check.file.read.npy path("ma_stop.npy") : {D_}
+  check.expect.equal actual(%tm) expected(%etm) : {T_}
+  check.expect.equal actual(%dm) expected(%edm) : {T_}
+  check.expect.equal actual(%ids) expected(%eids) : tensor<{NS * WD}xi32>
+  check.expect.equal actual(%live) expected(%elive) : tensor<1xi32>
+  check.expect.equal actual(%stop) expected(%estop) : {D_}
+  check.return
+}}
+""")
 # 3a-p. Heads read as several load-time prepared tensors (gen_llm HEAD_PIECES: decode.head.verify, draft.propose.head_pieces): each piece
 # is prepared from its own source rows of the BF16 head (g_prep_bf16r_<fmt> at the piece's offsets, the ranges its policy entry stages) and
 # its _pc<LC> kernels write the whole head's chunks: logits and partials bit-identical to the whole copy's kernel (1 and 4 spans).
@@ -4105,6 +4179,48 @@ if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1":
   check.expect.close actual(%wts_tr) expected(%ewts) atol(1.0e-5) rtol(1.0e-4) nan(different) : tensor<{t}x{KU}xf32>
   check.expect.close actual(%wts) expected({EW}) atol(1.0e-5) rtol(1.0e-4) nan(different) : tensor<{t}x{KU}xf32>
   check.expect.close actual(%y) expected(%ey) atol(2.0e-3) rtol(2.0e-3) nan(different) : tensor<{t}x{H}xf32>
+  check.return
+}}
+""")
+        # choice draft.mtp.conf_stop (gen_draft.dead_route_skip): g_moe_route_dl marks dead rows' routes -1 and the _dl expert
+        # matvecs skip them. Old-vs-new on the device's own routing: all rows live gives the plain ids and weights bit for bit; a
+        # mixed epoch then its complement (dead and live swapped) through the _dl matvecs into one zeroed ys2 writes every
+        # route exactly once, so ys2 equals the plain ys bit for bit; an all-dead epoch writes nothing (ys3 stays zero, ids -1:
+        # the negative control of the skip).
+        _ptd = _pkg_llm_text()
+        if _ptd and "@g_moe_route_dl(" in _ptd:
+            t = 6
+            il = np.array(info_l, np.int32); ic = il.copy(); ic[:, 2] = 1 - (il[:, 2] != 0); ia = il.copy(); ia[:, 2] = 1
+            save(tag + "_info_c", ic); save(tag + "_info_a", ia)
+            save(tag + "_info_dead", np.zeros((t, 4), np.int32)); save(tag + "_ids_neg", np.full((t, KU), -1, np.int32))
+            plain = gudn(t)
+            dl = _re.sub(r"@(g_moe_(?:gu|dn)_\w+_r\d+)\[", r"@\1_dl[", plain)
+            def ren(x, ids, ys, k):
+                return (x.replace("%ids, ", f"%{ids}, ").replace("%ys)", f"%{ys})").replace("%hq = ", f"%hq_{k} = ").replace("%hq,", f"%hq_{k},")
+                        .replace("%hq)", f"%hq_{k})").replace("%actq = ", f"%actq_{k} = ").replace("%actq,", f"%actq_{k},").replace("%actq)", f"%actq_{k})"))
+            RT = f"[index](index, tensor<{t}x{H}xf32>, {wr_t}, tensor<{E_}xf32>, tensor<{t}x{KU}xi32>, tensor<{t}x{KU}xf32>, tensor<{t}x4xi32>)"
+            rdl = lambda n, inf: f"""  %ids_{n} = check.generate.fill value(0) : tensor<{t}x{KU}xi32>
+  %wts_{n} = check.generate.fill value(0.0) : tensor<{t}x{KU}xf32>
+  kernel.launch @g_moe_route_dl[%t](%t, %h, %wr, %b, %ids_{n}, %wts_{n}, %{inf}) : {RT}
+"""
+            cases.append(f"""check.case public @moe_chain_dl_{li} {{
+{common(t, "")}  %act = check.generate.fill value(0.0) : tensor<{t * KU}x{FE}xf32>
+  %ys = check.generate.fill value(0.0) : tensor<{t * KU}x{H}xf32>
+  %ys2 = check.generate.fill value(0.0) : tensor<{t * KU}x{H}xf32>
+  %ys3 = check.generate.fill value(0.0) : tensor<{t * KU}x{H}xf32>
+  %zero_ys = check.generate.fill value(0.0) : tensor<{t * KU}x{H}xf32>
+  %info_l = check.file.read.npy path("{tag}_info.npy") : tensor<{t}x4xi32>
+  %info_c = check.file.read.npy path("{tag}_info_c.npy") : tensor<{t}x4xi32>
+  %info_a = check.file.read.npy path("{tag}_info_a.npy") : tensor<{t}x4xi32>
+  %info_d = check.file.read.npy path("{tag}_info_dead.npy") : tensor<{t}x4xi32>
+  %ids_neg = check.file.read.npy path("{tag}_ids_neg.npy") : tensor<{t}x{KU}xi32>
+  kernel.launch @g_moe_route[%t](%t, %h, %wr, %b, %ids, %wts) : [index](index, tensor<{t}x{H}xf32>, {wr_t}, tensor<{E_}xf32>, tensor<{t}x{KU}xi32>, tensor<{t}x{KU}xf32>)
+{rdl("a", "info_a")}{rdl("l", "info_l")}{rdl("c", "info_c")}{rdl("d", "info_d")}{plain}{ren(dl, "ids_l", "ys2", "l")}{ren(dl, "ids_c", "ys2", "c")}{ren(dl, "ids_d", "ys3", "d")}  check.expect.equal actual(%ids_a) expected(%ids) : tensor<{t}x{KU}xi32>
+  check.expect.close actual(%wts_a) expected(%wts) atol(0.0) rtol(0.0) nan(different) : tensor<{t}x{KU}xf32>
+  check.expect.close actual(%wts_l) expected(%wts) atol(0.0) rtol(0.0) nan(different) : tensor<{t}x{KU}xf32>
+  check.expect.equal actual(%ids_d) expected(%ids_neg) : tensor<{t}x{KU}xi32>
+  check.expect.close actual(%ys2) expected(%ys) atol(0.0) rtol(0.0) nan(different) : tensor<{t * KU}x{H}xf32>
+  check.expect.close actual(%ys3) expected(%zero_ys) atol(0.0) rtol(0.0) nan(different) : tensor<{t * KU}x{H}xf32>
   check.return
 }}
 """)
