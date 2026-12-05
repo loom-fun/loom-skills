@@ -6,14 +6,17 @@
            (one served chat request). Measured on a typical 95-minute job (skills/loom-fleet/reference/campaign.md, DevLab): gates 72 %,
            func 16 %, perf 10 %, setup + builds 3 %, ktest 1 %.
   final    the winner only: func + ktest + gates:LEVEL (default dev) once, on the new variant; no perf (iterate measured it), and the
-           unchanged base variant is not even built (a base that is already gated is never gated again).
+           unchanged base variant is not even built (a base that is already gated is never gated again). On a runner in
+           PROFILE_RUNNERS it also takes profile:NEW (HAL per-kernel device time of prefill and one drafted decode step), so every
+           card on that GPU carries a profile.
 """
 PRESETS = ("full", "iterate", "final")
+PROFILE_RUNNERS = ("r9700",)   # runner keys whose final jobs carry profile:NEW
 
 
-def apply(preset, steps, new, gates="dev"):
+def apply(preset, steps, new, gates="dev", runner=None):
     """The step list of PRESET from the FULL list STEPS; NEW is the variant the change is in ("staging" for an A/B, "card" for a
-    per-model job); GATES the level of the final preset's gates step."""
+    per-model job); GATES the level of the final preset's gates step; RUNNER the job's runner key (PROFILE_RUNNERS)."""
     if preset == "full":
         return list(steps)
     if preset == "iterate":
@@ -27,7 +30,7 @@ def apply(preset, steps, new, gates="dev"):
                 out.append(s)
         return out
     if preset == "final":
-        return [f"func:{new}", f"ktest:{new}", f"gates:{new}:{gates or 'dev'}"]
+        return [f"func:{new}", f"ktest:{new}", f"gates:{new}:{gates or 'dev'}", *([f"profile:{new}"] if runner in PROFILE_RUNNERS else [])]
     raise ValueError(f"unknown preset {preset!r}: {', '.join(PRESETS)}")
 
 

@@ -1,5 +1,5 @@
 """job_presets.py + ab_jobs.py / device_jobs.py --preset: iterate (no gates, smoke for func), final (func + ktest + gates once, new variant only),
-full (the default, unchanged); the R9700 runner count comes from device.json."""
+full (the default, unchanged), profile on R9700 final jobs; the R9700 runner count comes from device.json."""
 import json
 import os
 import sys
@@ -35,6 +35,11 @@ class Presets(unittest.TestCase):
         self.assertEqual(job_presets.apply("final", self.FULL, "staging", "dev"), ["func:staging", "ktest:staging", "gates:staging:dev"])
         self.assertEqual(job_presets.apply("final", self.FULL, "card", ""), ["func:card", "ktest:card", "gates:card:dev"])
 
+    def test_final_profiles_r9700_only(self):
+        self.assertEqual(job_presets.apply("final", self.FULL, "card", "dev", "r9700")[-1], "profile:card")
+        self.assertNotIn("profile:card", job_presets.apply("final", self.FULL, "card", "dev", "strix"))
+        self.assertNotIn("profile:staging", job_presets.apply("iterate", self.FULL, "staging", "dev", "r9700"))
+
     def test_unknown_preset(self):
         with self.assertRaises(ValueError):
             job_presets.apply("fast", [], "x")
@@ -44,7 +49,7 @@ class Presets(unittest.TestCase):
         self.assertFalse([s for s in it["steps"] if s.startswith(("gates", "func"))])
         self.assertIn("smoke:staging", it["steps"])
         fin = gen("ab_jobs.py", "--preset", "final", "--old-org", "loom-fun-staging", SLUG)
-        self.assertEqual(fin["steps"], ["func:staging", "ktest:staging", "gates:staging:dev"])
+        self.assertEqual(fin["steps"], ["func:staging", "ktest:staging", "gates:staging:dev", "profile:staging"])
         self.assertEqual([v["name"] for v in fin["variants"]], ["staging"])   # the unchanged base is not built, let alone gated
         full = gen("ab_jobs.py", "--old-org", "loom-fun-staging", "--gates", "dev", SLUG)
         self.assertIn("func:staging", full["steps"])
@@ -53,7 +58,7 @@ class Presets(unittest.TestCase):
         self.assertEqual([s.split(":")[0] for s in c_it["steps"]][:2], ["smoke", "ktest"])
         self.assertFalse([s for s in c_it["steps"] if s.startswith(("gates", "func", "vllm", "llama"))])
         c_fin = gen("device_jobs.py", "--preset", "final", SLUG)
-        self.assertEqual(c_fin["steps"], ["func:card", "ktest:card", "gates:card:dev"])
+        self.assertEqual(c_fin["steps"], ["func:card", "ktest:card", "gates:card:dev", "profile:card"])
         self.assertEqual([v["name"] for v in c_fin["variants"]], ["card"])
 
     def test_runner_count_is_the_measured_one(self):
