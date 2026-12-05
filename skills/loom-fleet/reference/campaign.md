@@ -15,6 +15,7 @@ Narrow changes inside a campaign are [targeted fixes](targeted-fix.md).
 - Baselines, quant, models, gates
 - Publishing and reporting
 - Hygiene: disk, memory, gh
+- Lanes: hand-back, staffing, no unworked row
 - Velocity and the next-campaign dry run
 - Working style
 
@@ -247,6 +248,16 @@ or check depends on (tool dialect, vocab size, draft kind, dense/MoE, model size
 - `gh` quirks here: labels and base changes via REST; `gh issue view` fails (use `gh api repos/OWNER/REPO/issues/N`); PRs with merge
   conflicts get no CI runs; do not use `gh run watch`.
 - Regenerable outputs (anything a generator or build reproduces) do not belong in commits: verify regeneration byte for byte first.
+
+## Lanes: hand-back, staffing, no unworked row
+
+- **Hand-back acceptance.** A lane that hands back with its bucket still over budget carries either a wall (decisions.md section 1
+  "Lowering a target": sized irreducible cost, why no design removes it, alternatives priced) or the next design, derived from
+  what bound the losing one. "Design X lost" alone is rejected and the lane restarted; the tech lead never accepts it as an end.
+- **Staffing follows ms over budget.** Lane count per bucket is its share of ms over budget across the rows (decisions.md
+  section 2 "Which lever first"); each round the tech lead posts that table beside the running lanes in `log.md`.
+- **No unworked row.** Every row below target keeps at least one live lane on its largest over-budget bucket at all times. When a
+  lane ends, its replacement is dispatched in the same round.
 
 ## Velocity and the next-campaign dry run
 
