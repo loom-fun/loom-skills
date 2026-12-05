@@ -87,6 +87,10 @@ GEMV_U = int(os.environ.get("QSA_GEMV_U", "1") or 1)
 SPLIT_COHORT11 = int(os.environ.get("QSA_SPLIT_COHORT", "0") or 0) or SPLIT_COHORT
 SPLIT_SHARD11 = int(os.environ.get("QSA_SPLIT_SHARD", "0") or 0) or SPLIT_SHARD
 assert 16 * SPLIT_COHORT11 <= 256 and SPLIT_SHARD11 % 256 == 0, (SPLIT_COHORT11, SPLIT_SHARD11)
+# choice qsa.select.split_grid_pos: qsa_plan also writes qsa_counts word 4 = the pass's last tile position + 1 (qsa_counts grows to
+# 8 words) and qsa_score_tiles_split sizes its shard grid y from it (indirect dispatch) instead of from the served context: at a
+# 1M-position capacity a 16k-position pass launches 4 shard rows per tile instead of 256 (the rest only exited)
+SPLIT_GRID_POS = _on(os.environ.get("QSA_SPLIT_GRID_POS", "0"))
 
 
 def _split11():
@@ -492,7 +496,7 @@ kernel.def export("qsa_plan") @qsa_plan(%tokens: index) {{
   %tiles_view = buffer.view %tiles[%zero] : buffer -> view<[%tokens]xi32>
   %ntile = index.div %tokens, %c16 : index
   %true_c = scalar.constant true : i1
-  scf.for %k = [%lane to %ntile step %c256] {{
+  {"%tend = " if SPLIT_GRID_POS else ""}scf.for %k = [%lane to %ntile step %c256]{"(%te = %c0_i32 : i32) -> (i32)" if SPLIT_GRID_POS else ""} {{
     %kb = index.assume %k [range(%k, 0, {MAX_T // 16 - 1}), lt(%k, %ntile)] : index
     %t0 = index.mul %kb, %c16 : index
     %tt0 = index.assume %t0 [lt(%t0, %tokens)] : index
@@ -526,8 +530,14 @@ kernel.def export("qsa_plan") @qsa_plan(%tokens: index) {{
       %tslot = index.assume %tslot_v [lt(%tslot_v, %tokens)] : index
       %t0_32 = index.cast %t0 : index to i32
       view.store %t0_32, %tiles_view[%tslot] : i32, view<[%tokens]xi32>
-    }}
-  }}
+    }}{"""
+    %c16_i32 = scalar.constant 16 : i32
+    %tend_k = scalar.addi %tpos0, %c16_i32 : i32
+    %tend_t = scf.select %tok, %tend_k, %c0_i32 : i32
+    %te2 = scalar.maxsi %te, %tend_t : i32
+    scf.yield %te2 : i32""" if SPLIT_GRID_POS else ""}
+  }}{"""
+  %tend_max = kernel.workgroup.reduce<maxsi> %tend : i32""" if SPLIT_GRID_POS else ""}
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
   %qinfo_view = buffer.view %qinfo[%zero] : buffer -> view<[%tokens]x4xi32>
   %list_view = buffer.view %lists[%zero] : buffer -> view<3x[%tokens]xi32>
@@ -582,7 +592,9 @@ kernel.def export("qsa_plan") @qsa_plan(%tokens: index) {{
     view.store %n2, %counts_view[%c2] : i32, view<4xi32>
     %n3 = view.load %ctr[%c3] : view<4xi32> -> i32
     view.store %n3, %counts_view[%c3] : i32, view<4xi32>
-    view.store %n3, %tiles_view[%c0] : i32, view<[%tokens]xi32>
+    view.store %n3, %tiles_view[%c0] : i32, view<[%tokens]xi32>{"""
+    %counts8 = buffer.view %counts[%zero] : buffer -> view<8xi32>
+    view.store %tend_max, %counts8[%c4] : i32, view<8xi32>""" if SPLIT_GRID_POS else ""}
   }}
   kernel.return
 }}
@@ -2029,12 +2041,21 @@ def k_select_tiles(geo, arch, listed, split=False):
         shard = SPLIT_SHARD if r4 else SPLIT_SHARD11
         assert listed and 32 * NW == 128 and R == 64 and shard % (R * KP) == 0
         sn = "qsa_score_tiles_split_rdna4" if r4 else "qsa_score_tiles_split"
-        t[0] = (f"""kernel.def {"target(@rdna4) " if r4 else ""}export("{sn}") @{sn}(%tile_count: index, %context: index) {{
+        gp = SPLIT_GRID_POS
+        t[0] = (f"""kernel.def {"target(@rdna4) " if r4 else ""}export("{sn}") @{sn}(%tile_count: index, %context: index{", %grid_buffer: buffer" if gp else ""}) {{
   %one = index.constant 1 : index
   %threads = index.constant {32 * NW} : index
   %shard_tokens = index.constant {shard} : index
-  %bias = index.constant {shard - 1} : index
-  %padded = index.add %context, %bias : index
+  %bias = index.constant {shard - 1} : index""" + ("""
+  %grid_origin = index.constant 0 : offset
+  %grid_words = buffer.view %grid_buffer[%grid_origin] : buffer -> view<8xi32>
+  %grid_end32 = view.load %grid_words[4] : view<8xi32> -> i32
+  %grid_end_b = scalar.assume %grid_end32 [range(%grid_end32, 0, {MAX_CTX})] : i32
+  %grid_end = index.cast %grid_end_b : i32 to index
+  %grid_lim = index.min %grid_end, %context : index
+  %grid_lim1 = index.max %grid_lim, %one : index
+  %padded = index.add %grid_lim1, %bias : index""".replace("{MAX_CTX}", str(MAX_CTX)) if gp else """
+  %padded = index.add %context, %bias : index""") + f"""
   %shards = index.div %padded, %shard_tokens : index
   kernel.launch.config workgroups(%tile_count, %shards, %one) workgroup_size(%threads, %one, %one) : index
 }} launch(""" + t[0].split("launch(", 1)[1].replace("%sel: buffer)", "%scratch: buffer, %tile_begin: index, %tile_count: index)"))
@@ -2898,7 +2919,7 @@ def buffers(geo, tp="%tp", context="%context", ind="  "):
                 f"{ind}%{name} = buffer.alloca<global> align(256) %{name}_size : buffer"]
     return "\n".join(
         per("qsa_info", 16) + per("qsa_lists", 12) +
-        [f"{ind}%qsa_counts_size = index.constant 16 : offset",
+        [f"{ind}%qsa_counts_size = index.constant {32 if SPLIT_GRID_POS else 16} : offset",
          f"{ind}%qsa_counts = buffer.alloca<global> align(256) %qsa_counts_size : buffer"] +
         per("qsa_tiles", 4) + per("qsa_qraw", geo.IH * geo.ID * 4) + per("qsa_sel", geo.TOPB * 4) +
         # whole 16-token tiles, rounded up: a drafting program's epochs (a few tokens) still get one, and its maximum stays positive
@@ -2949,8 +2970,8 @@ def index_launches(geo, slot, x, wk, wq, kn, qn, t="%t", info="%info", ind="  ",
                f"{ind}scf.for %split_begin_{n} = [%c0 to %split_tiles_{n} step %split_cohort_{n}] unroll {{",
                f"{ind}  %split_left_{n} = index.sub %split_tiles_{n}, %split_begin_{n} : index",
                f"{ind}  %split_n_{n} = index.min %split_cohort_{n}, %split_left_{n} : index",
-               f"{ind}  kernel.launch @qsa_score_tiles_split{sfx}[%split_n_{n}, %context]({t}, %context, %pool, {ip}_abs, {ih}, %qsa_counts, "
-               f"%qsa_tiles, %qsa_qraw, {info}, %origins, %arena, %qsa_scores, %split_begin_{n}, %split_n_{n}) : [index, index](index, index, "
+               f"{ind}  kernel.launch @qsa_score_tiles_split{sfx}[%split_n_{n}, %context{', %qsa_counts' if SPLIT_GRID_POS else ''}]({t}, %context, %pool, {ip}_abs, {ih}, %qsa_counts, "
+               f"%qsa_tiles, %qsa_qraw, {info}, %origins, %arena, %qsa_scores, %split_begin_{n}, %split_n_{n}) : [index, index{', buffer' if SPLIT_GRID_POS else ''}](index, index, "
                f"index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, index, index)",
                f"{ind}  kernel.launch @qsa_select_scored_tiles{sfx}[%split_n_{n}]({t}, %context, %qsa_counts, %qsa_tiles, {info}, %qsa_scores, "
                f"%qsa_sel, %split_begin_{n}) : [index](index, index, buffer, buffer, buffer, buffer, buffer, index)",
