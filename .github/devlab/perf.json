@@ -1,5 +1,5 @@
 {
- "_comment": "s13 round: the exact Strix Halo stack (HC post padding skip on the h16 path, xpad, 8-row HC up matvecs, Q6_K SWAR on both GPUs) plus the QSA global-barrier fix (both GPUs), built from 4bc0eb39, vs the live card 4ef7fcac. Strix Halo: interleaved perf short and long, 4 streams, dev gates (agent included), cold-repeat text check, profile. R9700: kernel tests, func, dev gates, perf ABBA, 4 streams, cold-repeat, profile (its programs change: QSA barriers, Q6_K SWAR).",
+ "_comment": "s13 round: the exact Strix Halo stack (HC post padding skip on the h16 path, xpad, 8-row HC up matvecs, Q6_K SWAR on both GPUs) plus the QSA global-barrier fix (both GPUs), built from 4d8f4059, vs the live card 4ef7fcac. Strix Halo: interleaved perf short and long, 4 streams, dev gates (agent included), cold-repeat text check, profile. R9700: kernel tests, func, dev gates, perf ABBA, 4 streams, cold-repeat, profile (its programs change: QSA barriers, Q6_K SWAR).",
  "memory_bytes": 83000000000,
  "llama_spec": "matched",
  "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@4ef7fcac558deaac63cc4f259f904dd5e8be29a7",
@@ -20,8 +20,21 @@
     },
     {
      "name": "s13",
-     "build": {},
-     "ref": "4bc0eb391b4ba00b734acfa3a23e2c70c23c673a"
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80"
+     ],
+     "ref": "4d8f4059f9581c9a3819bc2f1cd138eedddebb0e"
     }
    ],
    "steps": [
@@ -75,8 +88,21 @@
     },
     {
      "name": "s13",
-     "build": {},
-     "ref": "4bc0eb391b4ba00b734acfa3a23e2c70c23c673a",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80"
+     ],
+     "ref": "4d8f4059f9581c9a3819bc2f1cd138eedddebb0e",
      "memory_bytes": 33800000000,
      "serve_args": [
       "--pool_backing=elastic",
