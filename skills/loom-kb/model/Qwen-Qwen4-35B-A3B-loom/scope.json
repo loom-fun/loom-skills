@@ -219,6 +219,17 @@
     "decode.spec.gdn_fold_defer": true
    },
    "evidence": "qwen4-strix-gdndec lane round 2, local Strix Halo 123 W, perf.sh interleaved base/new/base/new vs the stack with draft.gate.occ_depth 1 + decode.mv.many_wg 256: decode 80.23 -> 82.23 (+2.5 %), decode_2k 87.40 -> 89.39 (+2.3 %), decode_32k 74.81 -> 79.12 (+5.8 %), c4_steady 186.8 -> 191.0 (+2.3 %). qz_store removes the g_split_qkv_gate copy (0.18 ms/step; the split-store matvecs cost the same as the plain ones) and ab_concurrent overlaps the alpha/beta matvecs with the projection; gdn_fold_defer drops the per-verification fold launch (4 streams: GDN 4.0 -> 2.6 ms per epoch, c4 182.4 -> 187.6 alone). All exact: kernel cases gdn_qz_store_* and gdn_fold_defer* bit-exact on the real weights with failing negative controls; greedy text matches the base package. Device memory: fold_defer keeps a pending block per recurrent row (+5.7 MiB per row); 1M context unchanged otherwise. The R9700 set is not keyed: unmeasured there."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "prefill.hc.post_skip": true
+   },
+   "evidence": "qwen4-strix-m2 lane, local Strix Halo 123 W, perf.sh interleaved base/new x2 vs qwen4-strix-opt bf6d9393: the hyper-connection inv post kernel cost the same 0.76 ms per launch on a 2209-row prompt as on a full 4096-row chunk (it ran every padding row of the power-of-two epoch: 26.9 us/token at pf2k). With the padding-row early-out: pf1k 2555 -> 2626 (+2.8 %), pf2k 2831 -> 2936 (+3.7 %), pf8k +1.1 %, pf16k/32k +0.4/+0.5 %, decode/decode_2k/decode_32k flat. Exact: kernel cases hc_dsk_* bit-equal on residual, 1/rms and inject partials with padding rows in the middle and at the end, negative controls fail. Decode and MTP paths unchanged; no device memory change."
   }
  ]
 }

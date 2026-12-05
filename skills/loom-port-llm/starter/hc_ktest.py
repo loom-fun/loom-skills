@@ -228,3 +228,124 @@ def cmb_cases(cfg, cases, out, lib=None):
                     L.append(f"  check.expect.approximate actual(%{n}n) expected(%{n}o) atol(0.0) rtol(0.0) nan(different) : {tt}, {tt}")
                 cases.append(f"check.case public @hc_cmb_{var}_{t}{'_negcontrol' if neg else ''} {{\n" + "\n".join(L) + "\n  check.return\n}\n")
     return cases
+
+
+def pt_cases(cfg, cases, out, lib=None):
+    """choice prefill.hc.post_tok: hc_pt_inv_<t> runs the package's g_hc_pp_post_inv_live_x16 (one workgroup per token and stream)
+    against g_hc_pt_post_inv_live_x16 (one per token), and with moe.prefill.hc_combine hc_pt_cmb_<t> runs g_moe_combine_sorted16_lv
+    + g_hc_pp_post_inv_live_x16 against g_hc_pt_post_cmb_inv_live_x16, on serving-shaped input (t = 300 and 2209 rows, dead rows in
+    the middle and at the end, a dead assignment, scattered f16 expert rows): the f16 residual, the per-stream 1/rms and the inject
+    partials bit-equal. hc_pt_inv_300_negcontrol: the per-token kernel fed a 1 % different HC partial must fail."""
+    if not lib or 'export("g_hc_pt_post_inv_live_x16")' not in lib:
+        return cases
+    cmb = 'export("g_hc_pt_post_cmb_inv_live_x16")' in lib and 'export("g_moe_combine_sorted16_lv")' in lib
+    hc = hc_llm.HC(cfg)
+    H, HC, KU = hc.H, hc.HC, cfg["moe"]["used"] if cfg.get("moe") else 8
+    _k = lib[lib.index('export("g_hc_pt_post_inv_live_x16")'):]
+    _m = re.search(r"%x_view = .*?\[%tokens\]x(\d+)xf16>", _k[:_k.find("\nkernel.def", 10)])
+    XW = int(_m.group(1)) if _m else H * HC + hc.geo.get("x16_pad", 0)
+    if 'export("g_hc_pp_post_inv_live_x16")' not in lib:   # every launch moved to the per-token kernel: the reference comes from the generator
+        cases.append(gen_hc.emit("g_hc_pp_post_inv_live_x16", dict(hc.geo, x16_pad=XW - H * HC)))
+    for t in (300, 2209):
+        rng = np.random.default_rng(t + 7)
+        rows = t * KU + 256
+        dead = np.zeros(t, bool); dead[t // 3: t // 3 + 7] = True; dead[-3:] = True
+        pos = rng.permutation(rows)[:t * KU].astype(np.int32).reshape(t, KU); pos[dead] = -1; pos[1, KU // 2] = -1
+        pin = (rng.standard_normal((t, HC, HC)) * 0.3).astype(np.float32)
+        arrs = dict(y=rng.standard_normal((t, H)).astype(np.float32), pin=pin, pin2=(pin * 1.01).astype(np.float32),
+                    x=rng.standard_normal((t, XW)).astype(np.float16), w=(1 + 0.1 * rng.standard_normal(HC * H)).astype(np.float32),
+                    iw=(0.05 * rng.standard_normal((HC, HC * H))).astype(np.float32), info=_info(t, (~dead).astype(np.int32)),
+                    ys=rng.standard_normal((rows, H)).astype(np.float16), pos=pos, wts=rng.random((t, KU)).astype(np.float32),
+                    sg=rng.random(t).astype(np.float32))
+        ty = dict(y=_ty((t, H), "f32"), pin=_ty((t, HC, HC), "f32"), pin2=_ty((t, HC, HC), "f32"), x=_ty((t, XW), "f16"),
+                  w=_ty((HC * H,), "f32"), iw=_ty((HC, HC * H), "f32"), info=_ty((t, 4), "i32"), ys=_ty((rows, H), "f16"),
+                  pos=_ty((t, KU), "i32"), wts=_ty((t, KU), "f32"), sg=_ty((t,), "f32"))
+        for n, a in arrs.items():
+            np.save(os.path.join(out, f"hcpt_{n}{t}.npy"), a)
+        tp, mt = _ty((t, HC, HC), "f32"), _ty((t, HC), "f32")
+        tys = f"[index](index, {ty['y']}, {ty['pin']}, {ty['x']}, {ty['w']}, {ty['iw']}, {mt}, {tp}, {ty['info']}"
+        for var in ("inv",) + (("cmb",) if cmb else ()):
+            for neg in ((False, True) if (var == "inv" and t == 300) else (False,)):
+                L = [f"  %t = check.literal value({t}) : index", f"  %rows = check.literal value({rows}) : index"]
+                L += [f'  %{n} = check.file.read.npy path("hcpt_{n}{t}.npy") : {ty[n]}' for n in ("pin", "pin2", "w", "iw", "info", "ys", "pos", "wts", "sg")]
+                for s in ("o", "n"):
+                    L += [f'  %y{s} = check.file.read.npy path("hcpt_y{t}.npy") : {ty["y"]}',
+                          f'  %x{s} = check.file.read.npy path("hcpt_x{t}.npy") : {ty["x"]}',
+                          f"  %po{s} = check.generate.fill value(0.0) : {tp}", f"  %m{s} = check.generate.fill value(0.0) : {mt}"]
+                if var == "cmb":
+                    L.append(f"  kernel.launch @g_moe_combine_sorted16_lv[%t](%t, %rows, %ys, %pos, %wts, %sg, %yo, %info) : "
+                             f"[index](index, index, {ty['ys']}, {ty['pos']}, {ty['wts']}, {ty['sg']}, {ty['y']}, {ty['info']})")
+                L.append(f"  kernel.launch @g_hc_pp_post_inv_live_x16[%t](%t, %yo, %pin, %xo, %w, %iw, %mo, %poo, %info) : " + tys + ")")
+                pn = "%pin2" if neg else "%pin"
+                if var == "cmb":
+                    L.append(f"  kernel.launch @g_hc_pt_post_cmb_inv_live_x16[%t](%t, %yn, {pn}, %xn, %w, %iw, %mn, %pon, %info, %rows, %ys, %pos, %wts, %sg) : "
+                             + tys + f", index, {ty['ys']}, {ty['pos']}, {ty['wts']}, {ty['sg']})")
+                else:
+                    L.append(f"  kernel.launch @g_hc_pt_post_inv_live_x16[%t](%t, %yn, {pn}, %xn, %w, %iw, %mn, %pon, %info) : " + tys + ")")
+                for n, tt in (("x", ty["x"]), ("po", tp), ("m", mt)):
+                    L.append(f"  check.expect.approximate actual(%{n}n) expected(%{n}o) atol(0.0) rtol(0.0) nan(different) : {tt}, {tt}")
+                cases.append(f"check.case public @hc_pt_{var}_{t}{'_negcontrol' if neg else ''} {{\n" + "\n".join(L) + "\n  check.return\n}\n")
+    return cases
+
+
+def dsk_cases(cfg, cases, out, lib=None):
+    """choice prefill.hc.post_skip: hc_dsk_<form>_<t> runs the reference inv post kernel (g_hc_pp_post_inv_live_x16, with
+    moe.prefill.hc_combine g_moe_combine_sorted16_lv first) against each `_dsk` kernel the package exports (the per-(token,
+    stream) and per-token forms, plain and combine-folded) on serving-shaped input with padding rows in the middle and at the
+    end. Padding rows carry x = 0 and y = 0, where the full kernel's results (x unchanged, 1/rms 0, zero inject partials) are what
+    the early-out writes, so the residual, 1/rms and inject partials compare bit-equal over every row.
+    hc_dsk_*_300_negcontrol: the skip kernel fed a 1 % different HC partial must fail."""
+    forms = [n for n in ("g_hc_pp_post_inv_live_dsk_x16", "g_hc_pp_post_cmb_inv_live_dsk_x16",
+                         "g_hc_pt_post_inv_live_dsk_x16", "g_hc_pt_post_cmb_inv_live_dsk_x16") if lib and f'export("{n}")' in lib]
+    if not forms:
+        return cases
+    hc = hc_llm.HC(cfg)
+    H, HC, KU = hc.H, hc.HC, cfg["moe"]["used"] if cfg.get("moe") else 8
+    _k = lib[lib.index(f'export("{forms[0]}")'):]
+    _m = re.search(r"%x_view = .*?\[%tokens\]x(\d+)xf16>", _k[:_k.find("\nkernel.def", 10)])
+    XW = int(_m.group(1))
+    if 'export("g_hc_pp_post_inv_live_x16")' not in lib:
+        cases.append(gen_hc.emit("g_hc_pp_post_inv_live_x16", dict(hc.geo, x16_pad=XW - H * HC)))
+    cmb_ok = 'export("g_moe_combine_sorted16_lv")' in lib
+    for t in (300, 2209):
+        rng = np.random.default_rng(t + 11)
+        rows = t * KU + 256
+        dead = np.zeros(t, bool); dead[t // 3: t // 3 + 7] = True; dead[-40:] = True
+        pos = rng.permutation(rows)[:t * KU].astype(np.int32).reshape(t, KU); pos[dead] = -1; pos[1, KU // 2] = -1
+        pin = (rng.standard_normal((t, HC, HC)) * 0.3).astype(np.float32)
+        x = rng.standard_normal((t, XW)).astype(np.float16); x[dead] = 0
+        y = rng.standard_normal((t, H)).astype(np.float32); y[dead] = 0
+        arrs = dict(y=y, pin=pin, pin2=(pin * 1.01).astype(np.float32), x=x, w=(1 + 0.1 * rng.standard_normal(HC * H)).astype(np.float32),
+                    iw=(0.05 * rng.standard_normal((HC, HC * H))).astype(np.float32), info=_info(t, (~dead).astype(np.int32)),
+                    ys=rng.standard_normal((rows, H)).astype(np.float16), pos=pos, wts=rng.random((t, KU)).astype(np.float32),
+                    sg=rng.random(t).astype(np.float32))
+        ty = dict(y=_ty((t, H), "f32"), pin=_ty((t, HC, HC), "f32"), pin2=_ty((t, HC, HC), "f32"), x=_ty((t, XW), "f16"),
+                  w=_ty((HC * H,), "f32"), iw=_ty((HC, HC * H), "f32"), info=_ty((t, 4), "i32"), ys=_ty((rows, H), "f16"),
+                  pos=_ty((t, KU), "i32"), wts=_ty((t, KU), "f32"), sg=_ty((t,), "f32"))
+        for n, a in arrs.items():
+            np.save(os.path.join(out, f"hcdsk_{n}{t}.npy"), a)
+        tp, mt = _ty((t, HC, HC), "f32"), _ty((t, HC), "f32")
+        tys = f"[index](index, {ty['y']}, {ty['pin']}, {ty['x']}, {ty['w']}, {ty['iw']}, {mt}, {tp}, {ty['info']}"
+        for f in forms:
+            cmb = "_cmb_" in f
+            if cmb and not cmb_ok:
+                continue
+            tag = ("pt" if f.startswith("g_hc_pt") else "pp") + ("_cmb" if cmb else "")
+            for neg in ((False, True) if t == 300 else (False,)):
+                L = [f"  %t = check.literal value({t}) : index", f"  %rows = check.literal value({rows}) : index"]
+                L += [f'  %{n} = check.file.read.npy path("hcdsk_{n}{t}.npy") : {ty[n]}' for n in ("pin", "pin2", "w", "iw", "info", "ys", "pos", "wts", "sg")]
+                for s in ("o", "n"):
+                    L += [f'  %y{s} = check.file.read.npy path("hcdsk_y{t}.npy") : {ty["y"]}',
+                          f'  %x{s} = check.file.read.npy path("hcdsk_x{t}.npy") : {ty["x"]}',
+                          f"  %po{s} = check.generate.fill value(0.0) : {tp}", f"  %m{s} = check.generate.fill value(0.0) : {mt}"]
+                if cmb:
+                    L.append(f"  kernel.launch @g_moe_combine_sorted16_lv[%t](%t, %rows, %ys, %pos, %wts, %sg, %yo, %info) : "
+                             f"[index](index, index, {ty['ys']}, {ty['pos']}, {ty['wts']}, {ty['sg']}, {ty['y']}, {ty['info']})")
+                L.append(f"  kernel.launch @g_hc_pp_post_inv_live_x16[%t](%t, %yo, %pin, %xo, %w, %iw, %mo, %poo, %info) : " + tys + ")")
+                pn = "%pin2" if neg else "%pin"
+                extra = (", %rows, %ys, %pos, %wts, %sg", f", index, {ty['ys']}, {ty['pos']}, {ty['wts']}, {ty['sg']}") if cmb else ("", "")
+                L.append(f"  kernel.launch @{f}[%t](%t, %yn, {pn}, %xn, %w, %iw, %mn, %pon, %info{extra[0]}) : " + tys + extra[1] + ")")
+                for n, tt in (("x", ty["x"]), ("po", tp), ("m", mt)):
+                    L.append(f"  check.expect.approximate actual(%{n}n) expected(%{n}o) atol(0.0) rtol(0.0) nan(different) : {tt}, {tt}")
+                cases.append(f"check.case public @hc_dsk_{tag}_{t}{'_negcontrol' if neg else ''} {{\n" + "\n".join(L) + "\n  check.return\n}\n")
+    return cases

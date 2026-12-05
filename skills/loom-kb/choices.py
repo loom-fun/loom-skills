@@ -1075,6 +1075,18 @@ CHOICE("prefill.hc.rebuild", "bool", False, "HC_PF_REBUILD", kernels=["g_hc_pp*"
            "residual (w in its weight tile, 1/rms as the split's row scale: g_hcks_*_xr) and the up + mix GEMM rebuilds it in f32 "
            "and also writes the block input's f16 operand and row scales (g_hcmx_*_xr, no g_row_scale_f16). The f16 residual's "
            "rows get a 64-value pad (a 16 KiB row stride made the GEMM's row reads 2.4x slower).")
+CHOICE("prefill.hc.post_tok", "bool", False, "HC_POST_TOK", kernels=["g_hc_pt_post_*", "g_hc_pp_post_*inv_live_x16"],
+       rows=ROWS_PREFILL, from_pr="qwen4-strix-m2",
+       doc="With prefill.hc.rebuild (HC=4): the live x16 inv post kernel (and its moe.prefill.hc_combine form) runs one workgroup per "
+           "token instead of per (token, stream) (gen_hc.hc_pt): y or the token's expert rows are read once, not once per stream, and "
+           "a token takes 5 workgroup reductions instead of 20. Each lane keeps the same columns and accumulation order: the residual, "
+           "1/rms and inject partials are bit-identical.")
+CHOICE("prefill.hc.post_skip", "bool", False, "HC_POST_SKIP", kernels=["g_hc_p[pt]_post*_dsk_x16", "g_hc_p[pt]_post*inv_live_x16"],
+       rows=ROWS_PREFILL, from_pr="qwen4-strix-m2",
+       doc="With prefill.hc.rebuild: the inv post kernels (all forms: per (token, stream) or prefill.hc.post_tok, plain or "
+           "moe.prefill.hc_combine) take a padding-row early-out (_dsk, gen_hc._dead_skip): a row with info word 2 == 0 writes only "
+           "its 1/rms = 0 (the fused GEMMs' liveness) and zero inject partials, instead of the full update and two reductions. "
+           "These kernels are excluded from live_row_skip because the _lv wrapper would not write that 1/rms. Live rows bit-identical.")
 CHOICE("memory.workspace_scratch_x", "int", 1, "WORKSPACE_SCRATCH_X", rows=ROWS_PREFILL, from_pr="minicpmv47-opt",
        doc="build.py's workspace estimate (the memory_bytes it prints and the pool it fits): N x the largest program's scratch at "
            "the prefill chunk, plus the fixed 3 GiB. loom-serve charges more than one program scratch as the chunk grows: a 1B F16 "

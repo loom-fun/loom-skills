@@ -2168,7 +2168,7 @@ def moe_route_overlap(text, cmd="@llm_advance", routed=False):
     return text[:a] + "\n".join(out) + text[b:], n
 
 
-def live_row_skip(text, prefill_conds=("%mm", "%gemm", "%big", "%huge"), skip_names=r"attention|qsa_attend|token_info|embed|g_hc_pp"):
+def live_row_skip(text, prefill_conds=("%mm", "%gemm", "%big", "%huge"), skip_names=r"attention|qsa_attend|token_info|embed|g_hc_pp|g_hc_pt"):
     """`text`: the whole model.loom. Returns it with the per-row prefill launches of @llm_advance on `_lv` kernels."""
     defs = {}
     for d in re.split(r"(?m)^(?=kernel\.def )", text):
@@ -8079,6 +8079,20 @@ if __name__ == "__main__":
         program, _ncmb = moe_hc_combine(program)
         HCW.geo["moe_used"] = MOE["used"]
         print("moe combine folded into the HC post:", _ncmb)
+    if HCW and os.environ.get("HC_POST_TOK", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice prefill.hc.post_tok
+        _npt = 0
+        for _o, _n in (("@g_hc_pp_post_inv_live_x16[", "@g_hc_pt_post_inv_live_x16["),
+                       ("@g_hc_pp_post_cmb_inv_live_x16[", "@g_hc_pt_post_cmb_inv_live_x16[")):
+            _npt += program.count(_o); program = program.replace(_o, _n)
+        print("hc post per token:", _npt)
+    if HCW and os.environ.get("HC_POST_SKIP", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice prefill.hc.post_skip
+        _nsk = 0   # prefill (@llm_advance) only: verify and decode keep their kernels
+        _a = program.index("command.def public @llm_advance("); _b = program.find("\ncommand.def ", _a + 1); _b = len(program) if _b < 0 else _b
+        _adv = program[_a:_b]
+        for _k in ("g_hc_pp_post_inv_live", "g_hc_pp_post_cmb_inv_live", "g_hc_pt_post_inv_live", "g_hc_pt_post_cmb_inv_live"):
+            _nsk += _adv.count(f"@{_k}_x16["); _adv = _adv.replace(f"@{_k}_x16[", f"@{_k}_dsk_x16[")
+        program = program[:_a] + _adv + program[_b:]
+        print("hc post dead-row skip:", _nsk)
     if HCW:   # hyper-connection mixers, the fused prefill GEMMs, the n-gram embedding (hc_llm.py, gen_hc*.py, gen_ple.py)
         from gen_gemm_rdna4 import enabled as _r4_on
         parts.append(HCW.kernels(program, _r4_on()))
