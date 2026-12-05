@@ -1241,6 +1241,27 @@ PY
       echo "references: $nref0 cached before gates, $(( nref1 - nref0 )) recorded in this job, vLLM loaded: $vl" | tee "$out/gates_$p1/reference_cache.txt"
       res[$s]=$(grep -h "^GATES" "$out/gates_$p1.out" | tail -1 | cut -c1-300); [ -n "${res[$s]}" ] || res[$s]="rc=$rc"
       [ -f "$out/gates_$p1/reference_cache.txt" ] && res[$s]="${res[$s]} [$(cat "$out/gates_$p1/reference_cache.txt")]";;
+    correctness)
+      step "correctness $p1 suite=$p2"
+      CDIR="$here/.github/scripts/correctness"
+      sdk_root "$p1" 2>/dev/null || SDKR="${LOOM_ROOT:-$root}"
+      VROOT_C="${SDKR:-${LOOM_ROOT:-$root}}"
+      if [ "$p2" = "prefix_reuse" ]; then
+        if [ -f "$CDIR/gate_prefix_reuse_qwen4.py" ] || [ -f "$CDIR/gate_prefix_reuse_qwen38.py" ]; then
+          serve_alone "$p1" || { res[$s]=ERROR; continue; }
+          GATE_PY="$CDIR/gate_prefix_reuse_qwen4.py"; [ -f "$GATE_PY" ] || GATE_PY="$CDIR/gate_prefix_reuse_qwen38.py"
+          LIVE_MID=$(curl -sf "$url/v1/models" | "$T" -c "import json,sys; d=json.load(sys.stdin).get('data') or []; print(d[0]['id'] if d else '')" 2>/dev/null || true)
+          [ -n "$LIVE_MID" ] || LIVE_MID="$cardid"
+          "$T" "$GATE_PY" "$D/$p1/pkg" --url "$url" --model "$LIVE_MID" --out-json "$out/correctness_${p1}_${p2}.json" > "$out/correctness_${p1}_${p2}.log" 2>&1; rc=$?
+        else
+          stop_servers 2>/dev/null || true
+          LOOM_VENV="$VROOT_C/.venv" PYTHONPATH="$CDIR:${PYTHONPATH:-}" "$T" "$CDIR/gate_prefix_reuse.py" "$D/$p1/pkg" --p01-pkg "$D/$p1/pkg" --checks logits --p-list 55 --s-list 16,128 --out-json "$out/correctness_${p1}_${p2}.json" > "$out/correctness_${p1}_${p2}.log" 2>&1; rc=$?
+        fi
+        res[$s]=$(grep -E "\[(PASS|FAIL)\]|SUMMARY|verdict" "$out/correctness_${p1}_${p2}.log" | tail -4 | tr "\n" ";" | cut -c1-280)
+        [ -n "${res[$s]}" ] || res[$s]="rc=$rc"
+      else
+        res[$s]="ERROR: unsupported correctness suite $p2"
+      fi;;
     *) echo "unknown step $s"; res[$s]=ERROR;;
   esac
   echo "RESULT $job $s: ${res[$s]}"
