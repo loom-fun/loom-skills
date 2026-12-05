@@ -977,6 +977,13 @@ CHOICE("hc.weights", "str", "q8_0", "HC_WEIGHTS", kits=None, kernels=["g_mv_*", 
 CHOICE("prefill.hc.fused_gemm", "bool", True, "HC_FUSED_GEMM", kernels=["g_hcks_*", "g_hcmx_*"], rows=ROWS_PREFILL, from_pr="qwen4-35b-support",
        doc="Hyper-connection models with HC = 4 and whole tiles (hc.weights q8_0 or q4_0): the mixer's down projection and the stream "
            "mixing run as fused m256 GEMMs (gen_hc_gemm.py) instead of the generic GEMM chain.")
+CHOICE("prefill.hc.rebuild", "bool", False, "HC_PF_REBUILD", kernels=["g_hc_pp*", "g_hcks_*", "g_hcmx_*", "g_ple_*", "g_hc_spread*", "g_hc_post_pin*"],
+       rows=ROWS_PREFILL, from_pr="qwen4-strix-hcpf",
+       doc="Hyper-connection models with prefill.hc.fused_gemm: the m256 mixer stores no normalized rows. The pre kernel writes the "
+           "combined f16 residual and its per-stream 1/rms (g_hc_pp*_inv), the k-split down GEMM rebuilds rmsnorm(x) * w from the "
+           "residual (w in its weight tile, 1/rms as the split's row scale: g_hcks_*_xr) and the up + mix GEMM rebuilds it in f32 "
+           "and also writes the block input's f16 operand and row scales (g_hcmx_*_xr, no g_row_scale_f16). The f16 residual's "
+           "rows get a 64-value pad (a 16 KiB row stride made the GEMM's row reads 2.4x slower).")
 CHOICE("memory.workspace_scratch_x", "int", 1, "WORKSPACE_SCRATCH_X", rows=ROWS_PREFILL, from_pr="minicpmv47-opt",
        doc="build.py's workspace estimate (the memory_bytes it prints and the pool it fits): N x the largest program's scratch at "
            "the prefill chunk, plus the fixed 3 GiB. loom-serve charges more than one program scratch as the chunk grows: a 1B F16 "
