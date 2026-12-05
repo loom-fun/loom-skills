@@ -17,6 +17,7 @@ import os
 import re
 
 NAME = "g_gdn_conv_qkn"
+NAME_FIX = "g_gdn_conv_fix"
 
 
 def on():
@@ -27,7 +28,10 @@ def tokens_per_wave():
     return int(os.environ.get("GDN_CONV_QKN_U", "8"))
 
 
-def kernel(cfg, eps):
+def kernel(cfg, eps, fix=False):
+    """fix=True: g_gdn_conv_fix, the rows gen_gdn_qzc's GEMM epilogue leaves (rows 0 .. K-2 of each 256-row tile and of each span):
+    workgroups (tokens / 256 + spans) x heads, each K-1 tokens from a tile's first row or a span's first row (a row both kinds cover is
+    written twice with the same value). The launch takes the spans count as a second config operand."""
     from gen_gdn import gdn_geometry
     G = gdn_geometry(cfg)
     HK, DK, DV, K, C = G["HK"], G["DK"], G["DV"], G["K"], G["C"]
@@ -38,7 +42,8 @@ def kernel(cfg, eps):
     NH = C // DK                  # 128-channel heads: q (HK), k (HK), v (HV)
     WPG = 8                       # waves (heads) per workgroup
     NHG = (NH + WPG - 1) // WPG
-    U = tokens_per_wave()
+    U = K - 1 if fix else tokens_per_wave()
+    name = NAME_FIX if fix else NAME
     R = U + K - 1                 # input rows touched: t0 - (K-1) .. t0 + U - 1
     L = []
     a = L.append
@@ -88,6 +93,14 @@ def kernel(cfg, eps):
   %rel{u} = index.assume %rel_s{u} [range(%rel_s{u}, 0, 8191)] : index
   %notok{u} = scalar.xori %ok{u}, %true : i1
   %nohist{u} = scalar.ori %fresh{u}, %notok{u} : i1""")
+        if fix:   # tile groups: every live row; span groups: live rows K-1 or more into their tile, fewer than K-1 into their span
+            b(f"""  %fx_tr{u} = index.rem %token{u}, %c256 : index
+  %fx_te{u} = index.cmp uge, %fx_tr{u}, %ckm1 : index
+  %fx_rh{u} = index.cmp ult, %rel{u}, %ckm1 : index
+  %fx_a{u} = scalar.andi %fx_te{u}, %fx_rh{u} : i1
+  %fx_b{u} = scalar.andi %fx_a{u}, %sg_act : i1
+  %fx_s{u} = scalar.ori %is_tg, %fx_b{u} : i1
+  %okf{u} = scalar.andi %ok{u}, %fx_s{u} : i1""")
         for j in range(K - 1):
             b(f"""  %has_rel{j}_{u} = index.cmp uge, %rel{u}, %back{j} : index
   %has_token{j}_{u} = index.cmp uge, %token{u}, %back{j} : index
@@ -110,7 +123,7 @@ def kernel(cfg, eps):
   }}""")
         pa.append("\n".join(A))
         # phase B: taps in g_gdn_conv's order, SiLU, store; q / k heads: g_gdn_qk_norm's reduction
-        B = [f"  scf.if %ok{u} {{"]
+        B = [f"  scf.if %{'okf' if fix else 'ok'}{u} {{"]
         for m in range(RK):
             for j in range(K):
                 xv = f"%x{u + j}_{m}" if j == K - 1 else f"%xv{j}_{m}_{u}"
@@ -140,15 +153,32 @@ def kernel(cfg, eps):
   %hk{j}a = index.constant {j} : index""" for j in range(K - 1))
     head_open = f"  %hok = index.cmp ult, %hv, %cnh : index\n  scf.if %hok {{\n" if NH % WPG else ""
     head_close = "  }\n" if NH % WPG else ""
-    return f"""
-// GDN_CONV_QKN: causal conv + SiLU (g_gdn_conv) and the q / k inverse norms (g_gdn_qk_norm) of {U} tokens x one {DK}-channel head per wave.
-kernel.def export("{NAME}") @{NAME}(%tokens: index) {{
-  %c1 = index.constant 1 : index
-  %c256 = index.constant 256 : index
-  %cu = index.constant {U} : index
+    if fix:
+        cfg_sig, grid = "(%tokens: index, %spans: index)", """  %c256r = index.constant 256 : index
+  %rtiles = index.div %tokens, %c256r : index
+  %tiles = index.add %rtiles, %spans : index"""
+        t0 = f"""  %c256 = index.constant 256 : index
+  %rt = index.div %tokens, %c256 : index
+  %is_tg = index.cmp ult, %tile, %rt : index
+  %sg_raw = index.sub %tile, %rt : index
+  %sg_sel = scf.select %is_tg, %c0, %sg_raw : index
+  %sg = index.assume %sg_sel [lt(%sg_sel, %spans)] : index
+  %sg_act, %sg_len, %sg_st, %sg_row, %sg_first = func.call @g_gdn_span(%metadata, %spans, %sg) : (buffer, index, index) -> (i1, index, i32, index, index)
+  %t0_tile = index.mul %tile, %c256 : index
+  %t0 = scf.select %is_tg, %t0_tile, %sg_first : index
+  %ckm1 = index.constant {K - 1} : index"""
+    else:
+        cfg_sig, grid = "(%tokens: index)", """  %cu = index.constant {U} : index
   %cum1 = index.constant {U - 1} : index
   %tpad = index.add %tokens, %cum1 : index
-  %tiles = index.div %tpad, %cu : index
+  %tiles = index.div %tpad, %cu : index""".replace("{U}", str(U)).replace("{U - 1}", str(U - 1))
+        t0 = "  %t0 = index.mul %tile, %cu : index"
+    return f"""
+// GDN_CONV_QKN: causal conv + SiLU (g_gdn_conv) and the q / k inverse norms (g_gdn_qk_norm) of {U} tokens x one {DK}-channel head per wave.
+kernel.def export("{name}") @{name}{cfg_sig} {{
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+{grid}
   %chg = index.constant {NHG} : index
   kernel.launch.config workgroups(%tiles, %chg, %c1) workgroup_size(%c256, %c1, %c1) : index
 }} launch(%tokens_arg: index, %spans_arg: index, %layer_arg: index, %metadata: buffer, %info: buffer, %origins: buffer, %arena: buffer, %qkv: buffer, %weight: buffer, %out: buffer, %inverse: buffer) {{
@@ -172,7 +202,7 @@ kernel.def export("{NAME}") @{NAME}(%tokens: index) {{
   %ckm2 = index.constant {K - 2} : index
   %cu = index.constant {U} : index
   %c1i = index.constant 1 : index
-  %t0 = index.mul %tile, %cu : index
+{t0}
   %tlast = index.sub %tokens, %c1i : index
   %hg8 = index.mul %hgrp, %cwpg : index
   %hv = index.add %hg8, %wave : index
