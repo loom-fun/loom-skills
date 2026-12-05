@@ -689,6 +689,23 @@ CHOICE("moe.prefill.ws128", "bool", False, "MOE_WS128", from_pr="qwen4-strix-moe
        doc="With moe.prefill.f16_chain: weight-stationary routed-expert prefill (gen_moe_ws128): 128-route expert records, gate+up+SwiGLU with "
            "Q4_K superblocks streamed into registers (activations-only LDS), down 128x128 tiles with Q4_K / Q6_K register loaders, "
            "instead of g_moe_bucket + the 64x64 grouped GEMMs. Bit-identical to the f16 chain (same f16 decode, same f32 WMMA chain).")
+CHOICE("moe.prefill.ws128.frag_group", "int", 1, "MOE_WS_FG", from_pr="qwen4-strix-moepf", kernels=["g_moe_wsgu_*", "g_moe_wsdn_*"], rows=ROWS_PREFILL,
+       doc="With moe.prefill.ws128: 16-row fragments per live check in the K loop (1, 2, 4, 8). >1 issues the group's LDS loads "
+           "together and interleaves its MMAs across fragments (same per-fragment K order: exact); dead fragments of a live group "
+           "compute rows the epilogue never stores.")
+CHOICE("moe.prefill.ws128.weights_lhs", "bool", False, "MOE_WS_WLHS", from_pr="qwen4-strix-moepf", kernels=["g_moe_wsgu_*", "g_moe_wsdn_*"], rows=ROWS_PREFILL,
+       doc="With moe.prefill.ws128: the weight fragment is the WMMA lhs, the activations the rhs (transposed accumulators; the "
+           "gate/up epilogue pairs gate and up columns within a lane, no shuffle). Exact.")
+CHOICE("moe.prefill.ws128.nocnd", "int", 0, "MOE_WS_NOCND", from_pr="qwen4-strix-moepf", kernels=["g_moe_wsgu_*", "g_moe_wsdn_*"], rows=ROWS_PREFILL,
+       doc="With moe.prefill.ws128.weights_lhs: Gufo PR #1614's zero-v_cndmask fragment pairs (lane l decodes weight half "
+           "(l / 16) ^ (l & 1); the xor-16 shuffle alone completes both K16 operands). 1 on; 0 off (2: dev variant). Exact.")
+CHOICE("moe.prefill.ws128.q6_scale_shift", "bool", False, "MOE_WS_Q6SC", from_pr="qwen4-strix-moepf",
+       kernels=["g_moe_wsdn_q6_k_*"], rows=ROWS_PREFILL,
+       doc="With moe.prefill.ws128: the Q6_K decoder takes the lane's scale byte by a shift of its scale word instead of a vector "
+           "extract at a lane-dependent index (a select chain). Exact.")
+CHOICE("moe.prefill.ws128.ng", "int", 1, "MOE_WS_NG", from_pr="qwen4-strix-moepf", kernels=["g_moe_wsgu_*", "g_moe_wsdn_*"], rows=ROWS_PREFILL,
+       doc="With moe.prefill.ws128: 16-column weight groups per wave (2: each LDS A fragment feeds both groups; measured +36 % "
+           "slower on Strix Halo from the doubled accumulators).")
 CHOICE("moe.decode.rows_per_wg", "int", None, "MOE_R", dynamic=True, kit_legacy={"lfm2moe": 8},
        doc="Rows of one expert matvec per workgroup; default aims at ~3000 workgroups within 2..8 (Qwen3-30B-A3B decodes "
            "10 % faster at R=2 than R=8).", **_MO)
