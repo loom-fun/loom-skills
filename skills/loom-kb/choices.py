@@ -983,7 +983,9 @@ CHOICE("draft.gate.occ_depth", "int", 0, "SPEC_OCC_DEPTH", kernels=["g_dfl_prepa
        from_pr="minicpmv47-r2-decode",
        doc="With the occupancy gate: an epoch it would cut to the anchors verifies this many drafts per span instead (the packing shape "
            "of s spans x (D + 1) tokens; anchors only when that shape is missing or past ctx_max). The proposals publish only the first "
-           "length - 1 drafts of each block (draft/build_draft.py GATE2_TABLE, gen_dflash.py g_dfl_publish). 0: anchors only.")
+           "length - 1 drafts of each block (draft/build_draft.py GATE2_TABLE, gen_dflash.py g_dfl_publish); MTP proposals run a second set of "
+           "proposal stages with D rounds in such epochs (build_draft.py RED_PROPOSE_FIRST; before that fix the extra rounds overwrote the "
+           "next span's slots and 4-stream output was garbage). 0: anchors only.")
 CHOICE("draft.propose.head", "str", "q4_0", "PROPOSE_HEAD", doc="q4_0: the proposals' head pass reads a load-time Q4_0 copy of the "
        "target's head (off: the head itself; q6_k: with PROPOSE_HEAD_ROWS the subset's rows stay Q6_K).", **_SP)
 CHOICE("draft.propose.head_rows", "int", 0, "PROPOSE_HEAD_ROWS", kernels=["g_prep_*", "g_head_mv*_p40", "g_head_select_p"], rows=ROWS_DECODE + ROWS_STREAMS,
