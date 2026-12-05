@@ -4250,6 +4250,10 @@ if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1":
     # partial last workgroup, padding tokens, one all-padding workgroup), against gen_moe's references of the two-kernel pair
     # on rows whose k-th and (k+1)-th probabilities differ by > 0.2 % (the softmax sums in another order than numpy).
     _rtk = _re_hp.search(r'export\("g_moe_route_topk_live"\)[\s\S]*?view<%dx%dx(bf16|f32)>' % (E_, H), _pkg_llm_text() or "")
+    # g_moe_route_gemm_a32 (choice moe.route.prefill_a32, bf16 router) + g_moe_topk_live: the same cases through the logits buffer
+    _a32 = 'export("g_moe_route_gemm_a32")' in (_pkg_llm_text() or "")
+    if _a32 and not _rtk:
+        _rtk = _re_hp.search(r"(bf16)", "bf16")
     for li in (sorted({M["leading_dense"], cfg["layers"] - 1}) if _rtk and M["gating"] == 1 and M["norm_weights"] and M.get("scale", 1.0) == 1.0 else ()):
         import gen_moe as _GMr
         tag = f"m{li}"
@@ -4281,7 +4285,13 @@ if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1":
                 save(tg + n, a)
             save(tag + "_rtk_w", wbits if rbf else wq.reshape(-1))
             wt_ = f"tensor<{E_ * H}x{'i16' if rbf else 'f32'}>"
-            cases.append(f"""check.case public @moe_route_topk_live_{li}_{t} {{
+            _tr = -(-t // 128) * 128
+            _launch = (f"  %lg = check.generate.fill value(0.0) : tensor<{_tr}x{E_}xf32>\n"
+                       f"  kernel.launch @g_moe_route_gemm_a32[%t](%t, %h16, %w, %lg, %info) : [index](index, tensor<{t}x{H}xf16>, {wt_}, tensor<{_tr}x{E_}xf32>, tensor<{t}x4xi32>)\n"
+                       f"  kernel.launch @g_moe_topk_live[%t](%t, %lg, %sh, %ids, %wts, %info) : [index](index, tensor<{_tr}x{E_}xf32>, tensor<{t}x2xf32>, tensor<{t}x{KU}xi32>, tensor<{t}x{KU}xf32>, tensor<{t}x4xi32>)"
+                       if _a32 else
+                       f"  kernel.launch @g_moe_route_topk_live[%t](%t, %h16, %w, %sh, %ids, %wts, %info) : [index](index, tensor<{t}x{H}xf16>, {wt_}, tensor<{t}x2xf32>, tensor<{t}x{KU}xi32>, tensor<{t}x{KU}xf32>, tensor<{t}x4xi32>)")
+            cases.append(f"""check.case public @moe_route_{'a32' if _a32 else 'topk_live'}_{li}_{t} {{
   %t = check.literal value({t}) : index
   %h16 = check.file.read.npy path("{tg}_h16.npy") : tensor<{t}x{H}xf16>
   %sh = check.file.read.npy path("{tg}_sh.npy") : tensor<{t}x2xf32>
@@ -4291,7 +4301,7 @@ if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1":
   %ewts = check.file.read.npy path("{tg}_wts.npy") : tensor<{t}x{KU}xf32>
   %ids = check.generate.fill value(-7) : tensor<{t}x{KU}xi32>
   %wts = check.generate.fill value(-1.0) : tensor<{t}x{KU}xf32>
-  kernel.launch @g_moe_route_topk_live[%t](%t, %h16, %w, %sh, %ids, %wts, %info) : [index](index, tensor<{t}x{H}xf16>, {wt_}, tensor<{t}x2xf32>, tensor<{t}x{KU}xi32>, tensor<{t}x{KU}xf32>, tensor<{t}x4xi32>)
+{_launch}
   check.expect.equal actual(%ids) expected(%eids) : tensor<{t}x{KU}xi32>
   check.expect.close actual(%wts) expected(%ewts) atol(1.0e-5) rtol(1.0e-4) nan(different) : tensor<{t}x{KU}xf32>
   check.return
@@ -5110,6 +5120,7 @@ if cfg.get("qsa") and not KS:   # gen_qsa.py's opt-in kernels (choices qsa.cache
 if cfg.get("hc") and not KS:   # choice prefill.hc.rebuild: the %huge HC mixer chain (hc_llm.py) when the package has it
     import hc_ktest  # noqa: E402
     cases = hc_ktest.kernel_cases(cfg, cases, out, T, KS, _pkg_llm_text())
+    cases = hc_ktest.cmb_cases(cfg, cases, out, _pkg_llm_text())   # choice moe.prefill.hc_combine
 if flash2_deep_from(cfg):   # gen_llm.py launches the deep pairs' kernel after every one-tile prefill flash launch
     cases = [re.sub(r"^( *)kernel\.launch @g_attention_flash2\[(.*)$", r"\g<0>\n\1kernel.launch @g_attention_flash2_deep[\2", c,
                     flags=re.M) for c in cases] + DEEP_CASES   # these launch the two kernels as they test them

@@ -13,6 +13,7 @@ hc_xr_ab_<t>: the old chain (g_hc_pp_post_h16_live_kt_x16 as a kt_ copy -> g_hck
 g_row_scale_f16_live_lv) against the new one on the same input: inject partials bit-equal, the mixed row within the GEMM
 tolerance, row scales bit-equal. hc_xr_t512_partial_negcontrol: the new chain fed the
 unpadded residual (a row-stride error) must fail."""
+import re
 import os
 
 import numpy as np
@@ -172,4 +173,58 @@ def kernel_cases(cfg, cases, out, T, ks="", lib=None):
             np.save(os.path.join(out, f"{pre}xu_{tag}.npy"), np.concatenate([x.reshape(-1), np.zeros(t * pad, np.float16)]).reshape(t, XS))
             cases.append(f"check.case public @hc_xr_{tag}_negcontrol {{\n{decl}{new('xu')}" + rd("href", "href", th)
                          + E("hn", "href", th, "2.0e-3", "1.0e-2") + "  check.return\n}\n")
+    return cases
+
+
+def cmb_cases(cfg, cases, out, lib=None):
+    """choice moe.prefill.hc_combine: hc_cmb_<var>_<t> runs the package's g_moe_combine_sorted16_lv + g_hc_pp_post_<var>_live_x16
+    against g_hc_pp_post_cmb_<var>_live_x16 on the same serving-shaped input (t = 300 and 2209 rows, dead rows in the middle and at
+    the end, a dead assignment, f16 expert rows at scattered positions): the f16 residual, the inject partials and the 1/rms (inv)
+    or the normalized f16 row and its scales (h16) bit-equal. hc_cmb_inv_300_negcontrol: the folded kernel fed another shared gate
+    must fail."""
+    if not lib or 'export("g_hc_pp_post_cmb_inv_live_x16")' not in lib or 'export("g_moe_combine_sorted16_lv")' not in lib:
+        return cases
+    hc = hc_llm.HC(cfg)
+    H, HC, KU = hc.H, hc.HC, cfg["moe"]["used"]
+    _k = lib[lib.index('export("g_hc_pp_post_cmb_inv_live_x16")'):]
+    _m = re.search(r"%x_view = .*?\[%tokens\]x(\d+)xf16>", _k[:_k.find("\nkernel.def", 10)])
+    XW = int(_m.group(1)) if _m else H * HC + hc.geo.get("x16_pad", 0)   # the package's residual row stride (x16_pad when built)
+    for t in (300, 2209):
+        rng = np.random.default_rng(t)
+        rows = t * KU + 256
+        dead = np.zeros(t, bool); dead[t // 3: t // 3 + 7] = True; dead[-3:] = True
+        info = _info(t, (~dead).astype(np.int32))
+        pos = rng.permutation(rows)[:t * KU].astype(np.int32).reshape(t, KU); pos[dead] = -1; pos[1, KU // 2] = -1
+        arrs = dict(y=rng.standard_normal((t, H)).astype(np.float32), pin=(rng.standard_normal((t, HC, HC)) * 0.3).astype(np.float32),
+                    x=rng.standard_normal((t, XW)).astype(np.float16), w=(1 + 0.1 * rng.standard_normal(HC * H)).astype(np.float32),
+                    iw=(0.05 * rng.standard_normal((HC, HC * H))).astype(np.float32), info=info, ys=rng.standard_normal((rows, H)).astype(np.float16),
+                    pos=pos, wts=rng.random((t, KU)).astype(np.float32), sg=rng.random(t).astype(np.float32), sg2=(rng.random(t) + 2).astype(np.float32))
+        ty = dict(y=_ty((t, H), "f32"), pin=_ty((t, HC, HC), "f32"), x=_ty((t, XW), "f16"), w=_ty((HC * H,), "f32"), iw=_ty((HC, HC * H), "f32"),
+                  info=_ty((t, 4), "i32"), ys=_ty((rows, H), "f16"), pos=_ty((t, KU), "i32"), wts=_ty((t, KU), "f32"), sg=_ty((t,), "f32"), sg2=_ty((t,), "f32"))
+        for n, a in arrs.items():
+            np.save(os.path.join(out, f"hccmb_{n}{t}.npy"), a)
+        for var in ("inv", "h16"):
+            for neg in ((False, True) if (var == "inv" and t == 300) else (False,)):
+                L = [f"  %t = check.literal value({t}) : index", f"  %rows = check.literal value({rows}) : index"]
+                L += [f'  %{n} = check.file.read.npy path("hccmb_{n}{t}.npy") : {ty[n]}' for n in ("pin", "w", "iw", "info", "ys", "pos", "wts", "sg", "sg2")]
+                tp = _ty((t, HC, HC), "f32")
+                mt = _ty((t, HC), "f32") if var == "inv" else _ty((t, HC * H), "f16")
+                for s in ("o", "n"):
+                    L += [f'  %y{s} = check.file.read.npy path("hccmb_y{t}.npy") : {ty["y"]}',
+                          f'  %x{s} = check.file.read.npy path("hccmb_x{t}.npy") : {ty["x"]}',
+                          f"  %po{s} = check.generate.fill value(0.0) : {tp}",
+                          f"  %m{s} = check.generate.fill value(0.0) : {mt}"]
+                    if var == "h16":
+                        L.append(f"  %sc{s} = check.generate.fill value(0.0) : {_ty((t, 2), 'f32')}")
+                sc, sct = ("", "") if var == "inv" else (", %sc{s}", ", " + _ty((t, 2), "f32"))
+                args = "(%t, %y{s}, %pin, %x{s}, %w, %iw, %m{s}, %po{s}" + sc + ", %info"
+                tys = f"[index](index, {ty['y']}, {ty['pin']}, {ty['x']}, {ty['w']}, {ty['iw']}, {mt}, {tp}{sct}, {ty['info']}"
+                L.append(f"  kernel.launch @g_moe_combine_sorted16_lv[%t](%t, %rows, %ys, %pos, %wts, %sg, %yo, %info) : "
+                         f"[index](index, index, {ty['ys']}, {ty['pos']}, {ty['wts']}, {ty['sg']}, {ty['y']}, {ty['info']})")
+                L.append(f"  kernel.launch @g_hc_pp_post_{var}_live_x16[%t]" + args.format(s="o") + ") : " + tys + ")")
+                L.append(f"  kernel.launch @g_hc_pp_post_cmb_{var}_live_x16[%t]" + args.format(s="n") + f", %rows, %ys, %pos, %wts, {'%sg2' if neg else '%sg'}) : "
+                         + tys + f", index, {ty['ys']}, {ty['pos']}, {ty['wts']}, {ty['sg']})")
+                for n, tt in [("x", ty["x"]), ("po", tp), ("m", mt)] + ([("sc", _ty((t, 2), "f32"))] if var == "h16" else []):
+                    L.append(f"  check.expect.approximate actual(%{n}n) expected(%{n}o) atol(0.0) rtol(0.0) nan(different) : {tt}, {tt}")
+                cases.append(f"check.case public @hc_cmb_{var}_{t}{'_negcontrol' if neg else ''} {{\n" + "\n".join(L) + "\n  check.return\n}\n")
     return cases
