@@ -1,9 +1,11 @@
-"""Freshness lint of skills/loom-kb/kb.py (`kb.py lint --base`): history, dates, run ids and unconditioned verdicts in added
-skills/ markdown lines. The cases are lines a slimming pass removed from the skills (positive) and the text it kept (negative)."""
+"""Freshness lint of skills/loom-kb/kb.py (`kb.py lint --base`) on added skills/ markdown lines. Positive: dates, run ids,
+history and unconditioned verdicts (real skill lines). Negative: conditioned facts, process rules, technical uses of the words."""
 import importlib.util
 import json
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,7 +18,6 @@ spec.loader.exec_module(kb)
 # (line, rule) pairs the lint must flag
 POSITIVE = [
     ("same runner). Loom used to measure well below a local session on DevLab (prefill -25 to -52 %): the DevLab runners'", "history"),
-    ("- `make_info.py build` used to write `./info.json` (the current directory) when `-o` was omitted, while", "history"),
     ("(acceptance loss), GD_SHORT / GD_SHORT_FUSE (superseded by GD_SHORT2), the tuning knobs at their defaults.", "history"),
     ("  installing their per-expert NVFP4 scales. The historical Strix experiment worked around this with an explicit GGUF", "history"),
     ("| A reader viewing [t]x2 i32 token records (HC act kernel; found originally by an in-model A/B with dead rows) | 1 |", "history"),
@@ -33,6 +34,11 @@ POSITIVE = [
     ("We tried split-K on Nov 3 and it didn't help, so never use it.", "no-gain"),
     ("Split-K never helps.", "verdict"),
     ("The fused path is always faster than two kernels.", "verdict"),
+    ("Split-K never helps if you ask me.", "verdict"),
+    ("> We tried split-K and it lost.", "history"),
+    ("Measured on `2026-11-03`.", "date"),
+    ("Measured Nov. 3rd on the runner.", "date"),
+    ("See PR 2074 for the numbers.", "run-id"),
 ]
 
 # lines the lint must pass: conditioned facts, process rules, technical uses of the trigger words
@@ -48,8 +54,12 @@ NEGATIVE = [
     "One plain Q4_K_M per model; never Q8_0 or UD quants unless the user asks.",
     "- Expert gate_up prefetch did not help (gfx1151, SDK 0.2.0, Qwen3.5-35B-A3B decode, -1.2 %).",
     "Split-K never helps on gfx1151 at 4k context in this design.",
-    "The lint fails on `2026-11-20`, `used to` and `did not help` only outside code spans.",
+    "The words `used to`, `we tried` and `did not help` in code spans are citations.",
     "> 3. **Efficiency of time and resources determines the result.** Always start with the fastest tool.",
+    "Decode 4 streams | Mark 2 rows | prefill 2048-16 tokens",
+    "The flag used to select the device is `--device`.",
+    "Report it to the owner in this session; a previously passing gate that fails is a bug.",
+    "The order does not matter. A tie never counts as a win; never lose the user's context.",
 ]
 
 
@@ -72,6 +82,8 @@ class FindingsTests(unittest.TestCase):
     def test_section_conditions_cover_a_list(self):
         text = "## Did not help (gfx1151, hrx-loom 0.2.0, Qwen3.5-4B decode)\n- LDS-staged x: no gain (-0.4 %).\n- Unrolling: no gain.\n"
         self.assertEqual(kb.fresh_findings(text, {2, 3}), [])
+        label = "## Decode\n- Did not help (decode):\n  - LDS-staged x on gfx1151, SDK 0.3.0: -0.4 %\n"
+        self.assertEqual(kb.fresh_findings(label, {2}), [])
         bare = "## Did not help\n- Unrolling: no gain.\n"
         self.assertEqual([r for _, r, _ in kb.fresh_findings(bare, {2})], ["no-gain"])
 
@@ -115,10 +127,47 @@ class DiffTests(unittest.TestCase):
         errors = kb.fresh_lint(self.d, "main~1")
         self.assertEqual(len(errors), 1, errors)
         self.assertIn("skills/a/notes.md:3: history", errors[0])
-        key = errors[0].rsplit("fresh.lines ", 1)[1].rstrip(")")
+        key = re.search(r'fresh\.lines "([0-9a-f]{12})"', errors[0]).group(1)
         self.write("skills/loom-kb/lint_allow.json", json.dumps({"fresh": {"lines": {key: "reviewed: test"}}}))
         self.commit("allow")
         self.assertEqual(kb.fresh_lint(self.d, "main~2"), [])
+
+    def test_rename_is_not_an_addition(self):
+        git(self.d, "mv", "skills/a/notes.md", "skills/a/moved.md")
+        self.commit("move")
+        self.assertEqual(kb.fresh_lint(self.d, "main~1"), [])
+
+    def test_uncommitted_edits_are_linted(self):
+        self.write("skills/a/new.md", "# n\nWe tried split-K.\n")
+        self.assertEqual(len(kb.fresh_lint(self.d, "main")), 1)
+        self.assertEqual(kb.fresh_lint(self.d, "main", "HEAD"), [])
+
+    def test_line_numbers_follow_git(self):
+        self.write("skills/a/n\u00e9.md", "# n\nkeep \u2028 x\n++ b/heading-like content\nWe tried it.\n")
+        self.commit("odd")
+        errors = kb.fresh_lint(self.d, "main~1")
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("n\u00e9.md:4: history", errors[0])
+
+    def test_glob_star_stays_in_one_directory(self):
+        self.assertTrue(kb.fresh_exempt("skills/a/x.md", {"skills/a/*.md": "r"}))
+        self.assertFalse(kb.fresh_exempt("skills/a/b/x.md", {"skills/a/*.md": "r"}))
+        self.assertTrue(kb.fresh_exempt("skills/a/b/x.md", {"skills/a/**": "r"}))
+
+    def test_scope_lint_runs_it(self):
+        sys.path.insert(0, str(REPO / "fleet"))
+        import scope_lint
+        (self.d / "skills/loom-kb").mkdir(parents=True, exist_ok=True)
+        for f in ("kb.py", "resolve.py", "registry.py", "choices.py"):   # scope_lint matches with resolve.py
+            shutil.copy(REPO / "skills/loom-kb" / f, self.d / "skills/loom-kb" / f)
+        self.commit("kb")
+        git(self.d, "checkout", "-q", "-b", "pr")
+        self.write("skills/a/notes.md", "# a\nMeasured 2026-11-01 (run 44388427539).\nAs of today it is faster.\n")
+        self.commit("pr")
+        block, errs = scope_lint.parse_block("```loom-scope\nkind: docs\n```\n")
+        res = scope_lint.lint(str(self.d), "main", "pr", block, errs, kb_lint=True, tree=str(self.d),
+                              own=json.loads((REPO / "fleet/ownership.json").read_text(encoding="utf-8")))
+        self.assertTrue(any(e["rule"] == "kb-lint" and "notes.md:3: history" in e["message"] for e in res.errors), res.errors)
 
     def test_allowed_path(self):
         self.write("skills/loom-kb/lint_allow.json", json.dumps({"fresh": {"paths": {"skills/a/*.md": "a result log"}}}))

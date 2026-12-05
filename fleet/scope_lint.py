@@ -555,7 +555,8 @@ def lint(repo, base, head, block, errs_in, impact=None, kb_lint=True, own=None, 
     if kb_lint:
         kb = os.path.join(tree, "skills", "loom-kb", "kb.py")
         if os.path.isfile(kb):
-            fresh = ["--base", mb, "--head", head] if "--base" in Path(kb).read_text(encoding="utf-8") else []
+            helps = subprocess.run([sys.executable, kb, "lint", "--help"], capture_output=True, text=True, cwd=tree).stdout
+            fresh = ["--base", mb, "--head", head] if "--base" in helps else []   # an older kb.py has no freshness lint
             r = subprocess.run([sys.executable, kb, "lint", *fresh], capture_output=True, text=True, cwd=tree)
             out = (r.stdout + r.stderr).strip()
             res.info["kb_lint"] = out.splitlines()[-1] if out else ""
