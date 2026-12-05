@@ -870,7 +870,7 @@ CHOICE("mla.prefill.xq_rev", "bool", False, "MLA_XQ_REV", kernels=["g_mla_xlist"
 CHOICE("mla.prefill.xlist_global_barrier", "bool", False, "MLA_XLIST_GBAR", kernels=["g_mla_xlist"],
        kits=["deepseek2"], rows=ROWS_PREFILL, from_pr="fleet-workgroup-barrier-global",
        doc="g_mla_xlist: lane 0 writes the quad list and counts (xq, xcnt) in global memory and all lanes read them after a "
-           "barrier; kernel.barrier<workgroup> orders LDS only (hrx-loom 0.3.0: no store wait before the s_barrier, plain loads "
+           "barrier; kernel.barrier<workgroup> orders LDS only (the SDK of sdk_pin.py current: no store wait before the s_barrier, plain loads "
            "after it). On: that barrier is kernel.barrier<global>. Kernel case mla_xlist_sync (+ _negcontrol: the host "
            "interpreter reports the race).")
 
