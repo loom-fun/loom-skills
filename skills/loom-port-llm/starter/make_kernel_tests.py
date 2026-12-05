@@ -4185,6 +4185,109 @@ if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1" and os.environ.get
 }}
 """)
         print(f"moe_gemm layer {li}: {gun}/{fd}, mean |act| {np.abs(act_ref).mean():.3g}, mean |ys| {np.abs(ys_ref).mean():.3g}")
+# 8. choice moe.prefill.ws128 (gen_moe_ws128): g_moe_ws_records -> g_moe_wsgu_* -> g_moe_wsdn_* -> g_moe_combine_sorted16 against the f16
+# chain's g_moe_bucket -> g_moe_ggu_*_f16o -> g_moe_gdn_*_f16o -> g_moe_combine_sorted16 on the same routing and real expert tensors,
+# one layer per down format: the two must be bit-identical (same f16 decode, same f32 WMMA chain, same epilogue). Serving-shaped
+# routing: experts with 0, 1, 63, 64, 65, 127, 128, 129 and > 256 live tokens (3 records), padding tokens (info live 0) at the tail,
+# random experts in the other slots; plus a float64 reference of the routed sum and a negative control (a zero y must not match).
+_ws_t = _pkg_llm_text() or ""
+_ws_cs = re.search(r'kernel\.def export\("g_moe_combine_sorted16"\) @g_moe_combine_sorted16\(%tokens: index\) \{.*?\} launch\(([^)]*)\)', _ws_t, re.S)
+if cfg.get("moe") and 'export("g_moe_ws_records")' in _ws_t and _ws_cs and os.environ.get("MOE_TESTS", "1") == "1":
+    import gen_moe_ws128 as _WS
+    M8 = cfg["moe"]; E8, KU8, FE8 = M8["experts"], M8["used"], M8["ffn"]
+    def deq8(name, e):
+        tt = T[name]; return dequantize(np.asarray(tt.data)[e], tt.tensor_type).reshape(int(tt.shape[1]), int(tt.shape[0])).astype(np.float64)
+    rng8 = np.random.default_rng(8128)
+    SG8 = "%sg: buffer" in _ws_cs.group(1)
+    t8, dead8 = 300, 5
+    targets8 = [t8, 129, 128, 127, 65, 64, 63, 1]
+    ids8 = np.zeros((t8, KU8), np.int32)
+    for i in range(t8):
+        fixed = [e for e, c in enumerate(targets8[:KU8]) if i < c]
+        rest = rng8.choice(np.arange(len(targets8), E8 - 16), KU8 - len(fixed), replace=False)   # the last 16 experts get no token
+        ids8[i] = rng8.permutation(np.array(fixed + list(rest), np.int32))
+    info8 = np.zeros((t8, 4), np.int32); info8[:, 2] = 1; info8[t8 - dead8:, 2] = 0
+    wts8 = rng8.random((t8, KU8)).astype(np.float32)
+    hx8 = (rng8.standard_normal((t8, H)) * rng8.choice([0.05, 1.0, 20.0], (t8, 1))).astype(np.float32)
+    ee8 = np.clip(np.frexp(np.abs(hx8).max(-1))[1] - 1 - 13, 0, 100).astype(np.float64)
+    s8 = np.stack([2.0 ** -ee8, 2.0 ** ee8], 1).astype(np.float32); h8 = (hx8 * s8[:, :1]).astype(np.float16)
+    for n, a in (("ws_ids", ids8), ("ws_info", info8), ("ws_wts", wts8), ("ws_h16", h8), ("ws_s", s8)):
+        save(n, a)
+    ta8 = t8 * KU8; mt8 = ta8 // 64 + E8; mr8 = mt8 * 64; rc8 = ta8 // _WS.REC + E8; rw8 = (_WS.HDR + rc8 * _WS.RW * 4) // 4
+    SGD = f'  %sg = check.generate.fill value(1.0) : tensor<{t8}xf32>\n' if SG8 else ""
+    SGA, SGT = ("%sg, ", f"tensor<{t8}xf32>, ") if SG8 else ("", "")
+    seen8 = set()
+    for li in range(M8["leading_dense"], cfg["layers"]):
+        b = f"blk.{li}."; fd = T[b + "ffn_down_exps.weight"].tensor_type.name.lower()
+        fg = T[b + "ffn_gate_exps.weight"].tensor_type.name.lower(); fu = T[b + "ffn_up_exps.weight"].tensor_type.name.lower()
+        if fd in seen8 or fg != fu or f'export("g_moe_wsdn_{fd}_k{FE8}")' not in _ws_t or f'export("g_moe_wsgu_{fg}_k{H}")' not in _ws_t:
+            continue
+        seen8.add(fd); tg = f"ws{li}"
+        wg8, wu8, wd8 = raw(b + "ffn_gate_exps.weight"), raw(b + "ffn_up_exps.weight"), raw(b + "ffn_down_exps.weight")
+        for n, a in (("_wg", wg8), ("_wu", wu8), ("_wd", wd8)):
+            save(tg + n, a)
+        gt8, ut8, dt8 = ty(wg8), ty(wu8), ty(wd8)
+        new = f"""  %t = check.literal value({t8}) : index
+  %nH = check.literal value({H}) : index
+  %nFE = check.literal value({FE8}) : index
+  %rcap = check.literal value({rc8}) : index
+  %ids = check.file.read.npy path("ws_ids.npy") : tensor<{t8}x{KU8}xi32>
+  %info = check.file.read.npy path("ws_info.npy") : tensor<{t8}x4xi32>
+  %wts = check.file.read.npy path("ws_wts.npy") : tensor<{t8}x{KU8}xf32>
+  %h16 = check.file.read.npy path("ws_h16.npy") : tensor<{t8}x{H}xf16>
+  %s_h = check.file.read.npy path("ws_s.npy") : tensor<{t8}x2xf32>
+  %wg = check.file.read.npy path("{tg}_wg.npy") : {gt8}
+  %wu = check.file.read.npy path("{tg}_wu.npy") : {ut8}
+  %wd = check.file.read.npy path("{tg}_wd.npy") : {dt8}
+{SGD}  %recs = check.generate.fill value(0) : tensor<{rw8}xi32>
+  %pos_n = check.generate.fill value(7) : tensor<{ta8}xi32>
+  %act_n = check.generate.fill value(0.0) : tensor<{ta8}x{FE8}xf16>
+  %ys_n = check.generate.fill value(0.0) : tensor<{ta8}x{H}xf16>
+  %y_n = check.generate.fill value(0.0) : tensor<{t8}x{H}xf32>
+  kernel.launch @g_moe_ws_records[%t](%t, %rcap, %info, %ids, %recs, %pos_n) : [index](index, index, tensor<{t8}x4xi32>, tensor<{t8}x{KU8}xi32>, tensor<{rw8}xi32>, tensor<{ta8}xi32>)
+  kernel.launch @g_moe_wsgu_{fg}_k{H}[%rcap](%t, %rcap, %h16, %s_h, %recs, %wg, %wu, %act_n) : [index](index, index, tensor<{t8}x{H}xf16>, tensor<{t8}x2xf32>, tensor<{rw8}xi32>, {gt8}, {ut8}, tensor<{ta8}x{FE8}xf16>)
+  kernel.launch @g_moe_wsdn_{fd}_k{FE8}[%rcap](%t, %rcap, %act_n, %recs, %wd, %ys_n) : [index](index, index, tensor<{ta8}x{FE8}xf16>, tensor<{rw8}xi32>, {dt8}, tensor<{ta8}x{H}xf16>)
+  kernel.launch @g_moe_combine_sorted16[%t](%t, %rcap, %ys_n, %pos_n, %wts, {SGA}%y_n) : [index](index, index, tensor<{ta8}x{H}xf16>, tensor<{ta8}xi32>, tensor<{t8}x{KU8}xf32>, {SGT}tensor<{t8}x{H}xf32>)
+"""
+        old = f"""  %max_tiles = check.literal value({mt8}) : index
+  %max_rows = check.literal value({mr8}) : index
+  %tile_info = check.generate.fill value(0) : tensor<{mt8}x2xi32>
+  %rowmap = check.generate.fill value(0) : tensor<{mr8}xi32>
+  %pos = check.generate.fill value(0) : tensor<{ta8}xi32>
+  %s_rows = check.generate.fill value(0.0) : tensor<{mr8}x2xf32>
+  %act16 = check.generate.fill value(0.0) : tensor<{mr8}x{FE8}xf16>
+  %ys16 = check.generate.fill value(0.0) : tensor<{mr8}x{H}xf16>
+  %y_o = check.generate.fill value(0.0) : tensor<{t8}x{H}xf32>
+  kernel.launch @g_moe_bucket[%t](%t, %max_tiles, %info, %ids, %tile_info, %rowmap, %pos) : [index](index, index, tensor<{t8}x4xi32>, tensor<{t8}x{KU8}xi32>, tensor<{mt8}x2xi32>, tensor<{mr8}xi32>, tensor<{ta8}xi32>)
+  kernel.launch @g_moe_ggu_{fg}_k{H}_f16o[%max_rows, %nFE](%max_rows, %nH, %nFE, %t, %tile_info, %rowmap, %h16, %s_h, %wg, %wu, %act16) : [index, index](index, index, index, index, tensor<{mt8}x2xi32>, tensor<{mr8}xi32>, tensor<{t8}x{H}xf16>, tensor<{t8}x2xf32>, {gt8}, {ut8}, tensor<{mr8}x{FE8}xf16>)
+  kernel.launch @g_moe_gdn_{fd}_k{FE8}_f16o[%max_rows, %nH](%max_rows, %nFE, %nH, %max_rows, %tile_info, %rowmap, %act16, %s_rows, %wd, %ys16) : [index, index](index, index, index, index, tensor<{mt8}x2xi32>, tensor<{mr8}xi32>, tensor<{mr8}x{FE8}xf16>, tensor<{mr8}x2xf32>, {dt8}, tensor<{mr8}x{H}xf16>)
+  kernel.launch @g_moe_combine_sorted16[%t](%t, %max_rows, %ys16, %pos, %wts, {SGA}%y_o) : [index](index, index, tensor<{mr8}x{H}xf16>, tensor<{ta8}xi32>, tensor<{t8}x{KU8}xf32>, {SGT}tensor<{t8}x{H}xf32>)
+"""
+        cases.append(f"""check.case public @moe_ws128_{li} {{
+{new}{old}  check.expect.close actual(%y_n) expected(%y_o) atol(0.0) rtol(0.0) nan(different) : tensor<{t8}x{H}xf32>
+  check.return
+}}
+""")
+        if len(seen8) == 1:
+            hr = h8.astype(np.float64) * s8[:, 1:2]; y8 = np.zeros((t8, H))
+            for e in sorted(set(ids8[:t8 - dead8].reshape(-1).tolist())):
+                tok, k = np.nonzero(ids8[:t8 - dead8] == e)
+                g = hr[tok] @ deq8(b + "ffn_gate_exps.weight", e).T; u = hr[tok] @ deq8(b + "ffn_up_exps.weight", e).T
+                y8[tok] += wts8[tok, k][:, None] * ((ffn_act(g) * u) @ deq8(b + "ffn_down_exps.weight", e).T)
+            save(tg + "_yref", y8.astype(np.float32))
+            cases.append(f"""check.case public @moe_ws128_ref_{li} {{
+{new}  %yref = check.file.read.npy path("{tg}_yref.npy") : tensor<{t8}x{H}xf32>
+  check.expect.close actual(%y_n) expected(%yref) atol({0.05 * float(np.abs(y8).mean()):.3g}) rtol(5.0e-2) nan(different) : tensor<{t8}x{H}xf32>
+  check.return
+}}
+""")
+            cases.append(f"""check.case public @moe_ws128_negcontrol_{li} {{
+{new}  %zeros = check.generate.fill value(0.0) : tensor<{t8}x{H}xf32>
+  check.expect.close actual(%y_n) expected(%zeros) atol(0.0) rtol(0.0) nan(different) : tensor<{t8}x{H}xf32>
+  check.return
+}}
+""")
+        print(f"moe_ws128 layer {li}: {fg}/{fd} (vs the f16 chain, bit-identical)")
 # decode.verify.fuse (gen_pstep.py): every g_pmv_* kernel of this build on synthetic split planes (MXFP4 nibbles "pairs" order + E8M0
 # scales), float64 references over llama.cpp's q8_1 activations of the kernel's own producer (f32 rows, silu(f) * u, rmsnorm(x) * w).
 # The persistent ones get rows for at least two row groups per workgroup; the accumulate store adds into a random y.
