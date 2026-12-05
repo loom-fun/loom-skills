@@ -691,6 +691,20 @@ CHOICE("moe.route.bf16_copy", "bool", False, "MOE_ROUTE_BF16", kernels=["g_moe_r
        doc="Numerics-moving: an F32 router (ffn_gate_inp.weight) is read as a BF16 copy converted at load (draft/prep_weights f32e -> "
            "bf16_copy, round to nearest even), as the hand-built Qwen4-35B-A3B package did: every router kernel reads half the bytes "
            "(Qwen4-35B-A3B Strix decode g_moe_route 0.83 ms per token in f32).")
+CHOICE("moe.route.decode_split", "int", 0, "MOE_ROUTE_SK", kernels=["g_moe_route_sk", "g_moe_route_sk_zero"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-route",
+       doc="Decode router over NS workgroups per token (value NS, 0 = off; the split-expert router with a last-arriver top-k of the "
+           "hand-built Qwen4 UD-XL package by sawansri): each workgroup scores E/NS experts with g_moe_route's arithmetic into a "
+           "global logit row, and the last to arrive (device-scope counter it resets) runs g_moe_route's softmax and top-k. Same "
+           "experts, order and weights as g_moe_route (bit-exact); one g_moe_route_sk_zero launch per program.")
+CHOICE("decode.gdn.norm_gate_q8", "bool", False, "GDN_NORM_Q8", kernels=["g_gdn_norm_gate_q8", "g_quant_q8"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-route",
+       doc="Decode GDN layers: g_gdn_norm_gate + g_quant_q8 of its output become one g_gdn_norm_gate_q8 launch (gen_gdn.norm_gate_q8: the "
+           "int8 activations of ssm_out's _q8 matvec written in the gated norm's epilogue with g_quant_q8's arithmetic). Same values.")
+CHOICE("moe.decode.down_quant_on_load", "bool", False, "MOE_DN_QF", kernels=["g_moe_dn_*_qf_*", "g_quant_q8"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-route",
+       doc="Decode expert down matvecs read the f32 gate/up activations and build each lane's int8 group in registers with g_quant_q8's "
+           "arithmetic (gen_llm.quant_on_load): no g_quant_q8 launch between gate/up and down. Same values.")
 CHOICE("moe.route.prefill_gemm", "bool", False, "MOE_ROUTE_GEMM", from_pr="qwen4-35b-gen",
        kernels=["g_moe_route_gemm_live*", "g_moe_topk_live", "g_moe_route_tr_live"], rows=ROWS_PREFILL,
        doc="Numerics-moving: GEMM-epoch router as a WMMA GEMM over the f16 row-scaled hidden rows (gen_moe.route_gemm_live, the router "

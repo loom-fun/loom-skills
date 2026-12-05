@@ -4035,6 +4035,8 @@ if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1":
         # DSC: g_moe_wscale scales the routed weights by the experts' down scales before the experts run
         wsc = lambda t: f"""  kernel.launch @g_moe_wscale[%t](%t, %ids, %wts, %dsc) : [index](index, tensor<{t}x{KU}xi32>, tensor<{t}x{KU}xf32>, tensor<{E_}xf32>)
 """ if DSC else ""
+        import gen_moe as _GMk
+        _MDQF = os.environ.get("MOE_DN_QF", "0").lower() not in ("", "0", "false", "no", "off")   # choice moe.decode.down_quant_on_load
         def gudn(t):
             """The decode expert matvecs of the chain: f32 activations, or (MQ) g_quant_q8 then the int8 kernels."""
             if not MQ:
@@ -4047,7 +4049,10 @@ if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1":
   %actq = check.generate.fill value(0) : tensor<{t * KU}x{2 * FE}xi8>
   kernel.launch @g_quant_q8[%ta, %nFE](%ta, %nFE, %act, %actq) : [index, index](index, index, tensor<{t * KU}x{FE}xf32>, tensor<{t * KU}x{2 * FE}xi8>)
   kernel.launch @g_moe_dn_{fd}_q8_k{FE}_r{R}[%nH, %ta](%nH, %ta, %ids, %actq, %wd, %ys) : [index, index](index, index, tensor<{t}x{KU}xi32>, tensor<{t * KU}x{2 * FE}xi8>, {dt_}, tensor<{t * KU}x{H}xf32>)
-"""
+""" + (f"""  %ys_qf = check.generate.fill value(0.0) : tensor<{t * KU}x{H}xf32>
+  kernel.launch @g_moe_dn_{fd}_qf_k{FE}_r{R}[%nH, %ta](%nH, %ta, %ids, %act, %wd, %ys_qf) : [index, index](index, index, tensor<{t}x{KU}xi32>, tensor<{t * KU}x{FE}xf32>, {dt_}, tensor<{t * KU}x{H}xf32>)
+  check.expect.equal actual(%ys_qf) expected(%ys) : tensor<{t * KU}x{H}xf32>
+""" if _MDQF else "")
         def common(t, sfx):
             return f"""  %t = check.literal value({t}) : index
   %ta = check.literal value({t * KU}) : index
@@ -4087,7 +4092,17 @@ if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1":
 {common(t, "")}  %act = check.generate.fill value(0.0) : tensor<{t * KU}x{FE}xf32>
   %ys = check.generate.fill value(0.0) : tensor<{t * KU}x{H}xf32>
   kernel.launch @g_moe_route[%t](%t, %h, %wr, %b, %ids, %wts) : [index](index, tensor<{t}x{H}xf32>, {wr_t}, tensor<{E_}xf32>, tensor<{t}x{KU}xi32>, tensor<{t}x{KU}xf32>)
-  %ids_tr = check.generate.fill value(0) : tensor<{t}x{KU}xi32>
+""" + (f"""  %ids_sk = check.generate.fill value(0) : tensor<{t}x{KU}xi32>
+  %wts_sk = check.generate.fill value(0.0) : tensor<{t}x{KU}xf32>
+  %rlg_sk = check.generate.fill value(0.0) : tensor<{t}x{E_}xf32>
+  %cnt_sk = check.generate.fill value(5) : tensor<{t}xi32>
+  %cnt_z = check.generate.fill value(0) : tensor<{t}xi32>
+  kernel.launch @g_moe_route_sk_zero[%t](%t, %cnt_sk) : [index](index, tensor<{t}xi32>)
+  kernel.launch @g_moe_route_sk[%t](%t, %h, %wr, %b, %ids_sk, %wts_sk, %rlg_sk, %cnt_sk) : [index](index, tensor<{t}x{H}xf32>, {wr_t}, tensor<{E_}xf32>, tensor<{t}x{KU}xi32>, tensor<{t}x{KU}xf32>, tensor<{t}x{E_}xf32>, tensor<{t}xi32>)
+  check.expect.equal actual(%ids_sk) expected(%ids) : tensor<{t}x{KU}xi32>
+  check.expect.equal actual(%wts_sk) expected(%wts) : tensor<{t}x{KU}xf32>
+  check.expect.equal actual(%cnt_sk) expected(%cnt_z) : tensor<{t}xi32>
+""" if _GMk.route_sk() else "") + f"""  %ids_tr = check.generate.fill value(0) : tensor<{t}x{KU}xi32>
   %wts_tr = check.generate.fill value(0.0) : tensor<{t}x{KU}xf32>
   kernel.launch @g_moe_route_tr[%t](%t, %h, %wr, %b, %ids_tr, %wts_tr) : [index](index, tensor<{t}x{H}xf32>, {wr_t}, tensor<{E_}xf32>, tensor<{t}x{KU}xi32>, tensor<{t}x{KU}xf32>)
   %info_l = check.file.read.npy path("{tag}_info.npy") : tensor<{t}x4xi32>
