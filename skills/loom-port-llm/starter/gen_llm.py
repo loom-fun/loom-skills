@@ -8204,6 +8204,11 @@ if __name__ == "__main__":
         _first = text.index("command.def ")
         text = text[:_first] + head_screen.kernels(V, H, CHUNKS, NW=int(os.environ.get("HEAD_WAVE_ROWS", "8") or 8)) + "\n" + text[_first:]
         print("head screen: dispatches", _nhs)
+    if GDN:
+        import gen_gdn_dq   # choices decode.gdn.qz_store (GDN_DEC_QZ), decode.gdn.ab_concurrent (GDN_AB_CONC)
+        text, _ndq, _dqk = gen_gdn_dq.rewrite(text)
+        if _ndq:
+            print("gdn decode front layers:", _ndq, "qz matvecs:", _dqk)
     from formats import lift_context_cap   # choice context.kernel_max: the position / context bounds above 262144 (default: unchanged)
     text = lift_context_cap(text)
     out =os.path.join(out_dir, "model.loom")
