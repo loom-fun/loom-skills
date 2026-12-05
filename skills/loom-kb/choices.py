@@ -340,12 +340,17 @@ CHOICE("decode.gdn.norm_q8", "bool", False, "GDN_NORM_Q8", enc=("1", None), kern
        doc="Matvec epochs (decode, verify): the gated-norm kernel writes ssm_out's int8 activations itself (gen_gdn.norm_gate_q8, "
            "g_quant_q8's per-group ops on the same values, bit-identical) and the g_quant_q8 launch of o goes away (one launch per "
            "gated delta-net layer and step).")
-CHOICE("decode.act_q8.epilogue", "bool", False, "ACT_Q8_EPI", enc=("1", None), kernels=["g_mv_*_swiglu*_qe", "g_moe_gu_*_qe", "g_qe_zero", "g_quant_q8", "program"],
+CHOICE("decode.act_q8.epilogue", "bool", False, "ACT_Q8_EPI", enc=("1", None), kernels=["g_moe_gu_*_qe", "g_qe_zero", "g_quant_q8", "program"],
        rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-decprod",
-       doc="Matvec epochs: the shared-expert and routed-expert gate/up int8 kernels write the down projection's int8 activations "
-           "themselves (q8_epi.py): the workgroup that finishes a 32-output group last (a device-scope counter per row and group, "
-           "zeroed once per command program by g_qe_zero) quantizes it with g_quant_q8's ops, bit-identical; the g_quant_q8 launches "
-           "of %f and %act go away (two per MoE layer and step).")
+       doc="Matvec epochs: the routed-expert gate/up int8 kernels write the down projection's int8 activations themselves "
+           "(q8_epi.py): the workgroup that finishes a 32-output group last (a device-scope counter per row and group, zeroed once "
+           "per command program by g_qe_zero) quantizes it with g_quant_q8's ops, bit-identical; the g_quant_q8 launch of %act goes "
+           "away (one per MoE layer and step).")
+CHOICE("decode.act_q8.epilogue_shexp", "bool", False, "ACT_Q8_EPI_SHEXP", enc=("1", None), kernels=["g_mv_*_swiglu*_qe", "g_quant_q8", "program"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-decprod",
+       doc="With decode.act_q8.epilogue: the shared-expert swiglu matvecs write %f16q the same way (the g_quant_q8 of %f goes away). "
+           "Measured slower on gfx1151 (HAL profile, local 123 W): the fence + counter tail takes the 9 us kernel to 16.8 us, more than "
+           "the 3.2 us launch it removes; kept opt-in.")
 CHOICE("decode.spec.gdn_fold_defer", "bool", False, "GDN_FOLD_DEFER", enc=("1", None),
        kernels=["g_gdn_recurrence_rec*", "g_gdn_fold*", "g_gdn_pend*", "g_gdn_flush"], rows=ROWS_DECODE, from_pr="mxfp4st-defold",
        doc="With decode.spec.gdn_fold: the fold of a drafted verification is deferred. The accepted steps' factors become the writer "

@@ -2,8 +2,8 @@
 kernel that produces its f32 input, not by a separate g_quant_q8 launch.
 
 Producers (matvec epochs: decode, verify, MTP proposals):
-  shared-expert gate + up  (gen_llm._mv swiglu int8 kernels, %f -> %f16q)        -> <name>_qe
   routed-expert gate + up  (gen_llm moe g_moe_gu_* int8 kernels, %act -> %actq)  -> <name>_qe
+  shared-expert gate + up  (gen_llm._mv swiglu int8 kernels, %f -> %f16q)        -> <name>_qe, only with ACT_Q8_EPI_SHEXP=1
 A q8 group is 32 consecutive outputs of one row, and these producers spread a group over 32 / R workgroups (R rows each), so
 the quantization runs in the workgroup that finishes a group last ("last arriver"): every lane fences its f32 stores (device
 release), the workgroup synchronizes, then one lane per (row, group) the workgroup wrote counts on a device-scope counter; the
@@ -191,6 +191,13 @@ def enabled():
     return os.environ.get("ACT_Q8_EPI", "0") == "1"
 
 
+def shexp_enabled():
+    """decode.act_q8.epilogue_shexp: the shared-expert swiglu matvecs too (measured slower on gfx1151: the fence + counter tail
+    adds 7.8 us to a 9 us kernel, more than the g_quant_q8 launch it removes)."""
+    import os
+    return os.environ.get("ACT_Q8_EPI_SHEXP", "0") == "1"
+
+
 def _kernel_text(text, name):
     a = text.index(f'kernel.def export("{name}") @{name}(')
     b = text.index("\n}\n", text.index("} launch(", a)) + 3
@@ -236,7 +243,7 @@ def fuse_program(program, slots):
             used.add(m.group("k"))
             return (f"{m.group('ind')}kernel.launch @{m.group('k')}_qe[%nFE, %ta](%nFE, %ta, {m.group('a')}, %act, %actq, %qe_ca) : "
                     f"[index, index]({m.group('ty')}, buffer, buffer)\n")
-        if nq:
+        if nq and shexp_enabled():
             assert nmv and "@g_silu_mul" not in body, "decode.act_q8.epilogue: a g_quant_q8 of %f without an int8 swiglu matvec producer"
             body = _MV.sub(mv_rep, body)
             body = _QF.sub("", body)
