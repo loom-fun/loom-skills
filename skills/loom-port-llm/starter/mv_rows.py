@@ -53,6 +53,16 @@ def iq_r(n, K, TG, sw=False):
     if (TG >= 16 and n and n % 32 == 0 and (sw or K >= 8192) and K // 32 <= 1024 and lds <= 48 * 1024
             and os.environ.get("MV_Q8_R32", "1") == "1"):
         R = 32
+    # MV_Q8_MANY_WG=N (choice decode.mv.many_wg, default 0 = off): an 8+-token int8 matvec halves R while it would launch
+    # fewer than N workgroups, down to 4 rows at K >= 8192 (each workgroup reloads the tokens' K-long activations) and 1
+    # below. The 8/16-row verify launches of small projections (the shared expert's 512 rows, the hyper-connection mixers'
+    # 256) otherwise run 8-32 workgroups on 40 CUs. Same results (R is free, see above). Qwen4-35B-A3B 16-row verify:
+    # shared gate/up 512x2048 R32 55.0 -> R2 16.8 us, hyper-connection 256x8192 R32 38.9 -> R4 18.6 (R1 22.8).
+    many = int(os.environ.get("MV_Q8_MANY_WG", "0") or 0)
+    if many and TG >= 8 and n and sw != 2:
+        floor = 4 if K >= 8192 else 1
+        while R > floor and n // R < many and n % (R // 2) == 0:
+            R //= 2
     return R
 
 
