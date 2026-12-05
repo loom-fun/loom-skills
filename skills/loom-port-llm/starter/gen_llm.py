@@ -8030,6 +8030,15 @@ if __name__ == "__main__":
             _first = text.rfind("\n", 0, _first) + 1
             text = text[:_first] + "".join(gen_gdn_ab.kernel(H, GDN["HV"], _f) + "\n" for _f in sorted(gen_gdn_ab.USED)) + text[_first:]
         print("alpha/beta wmma layers:", _nab)
+    if GDN:
+        import gen_gdn_cq
+        if gen_gdn_cq.on():   # choice prefill.gdn.conv_qkn (gen_gdn_cq.py)
+            text, _ncq = gen_gdn_cq.fuse(text)
+            if _ncq:
+                _first = text.index("command.def ")
+                _first = text.rfind("\n", 0, _first) + 1
+                text = text[:_first] + gen_gdn_cq.kernel(CFG, EPS) + "\n" + text[_first:]
+            print("gdn conv+qk-norm tile layers:", _ncq)
     if os.environ.get("POST_NORM_NOH_ALL", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice prefill.fuse.post_norm_noh_all
         text, _nnoh = noh_dead_h(text)
         print("noh (dead h) norms:", _nnoh)

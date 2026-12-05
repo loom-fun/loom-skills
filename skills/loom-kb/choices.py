@@ -659,6 +659,9 @@ CHOICE("prefill.gdn.ab_wmma", "bool", False, "GDN_AB_WMMA", from_pr="q38pf-fuse2
        rows=ROWS_PREFILL, doc="GEMM epochs: the F32 GDN alpha / beta projections as one WMMA GEMM on %h16 + %s_h (weights rounded to f16 while "
        "staging; gen_gdn_ab.py) instead of two 4-token f32 matvecs. F16 alpha / beta (F16 GGUFs): g_gemm_ab_f16w stages them as stored, with "
        "one staging slot when 2 HV <= 64.")
+CHOICE("prefill.gdn.ab_rows", "int", 64, "GDN_AB_RT", from_pr="qwen4-strix-epi", devices=["rdna3"], kernels=["g_gemm_ab_f32w"], rows=ROWS_PREFILL,
+       doc="Rows per workgroup of prefill.gdn.ab_wmma's F32-weight kernel (64, 32, 16; gen_gdn_ab.row_tile): fewer rows run more workgroups "
+       "(the 64-row form is latency-bound at 35 workgroups for a 2k epoch on 40 CUs), each re-reading the stacked weight rows from L2.")
 CHOICE("prefill.gdn.o16", "bool", False, "GDN_O16", from_pr="q38pf-fuse2", devices=["rdna3"], kernels=["g_gdn_chunk_o16", "g_gdn_norm_gate_s_o16", "g_row_scale*"],
        rows=ROWS_PREFILL, doc="GEMM epochs (with the gated chunk kernel): the GDN output written as f16 with unit row scales by its producers; "
        "no g_row_scale_f16_live pass (gen_llm.gdn_o16).")
@@ -668,6 +671,13 @@ CHOICE("prefill.fuse.qg_split", "bool", False, "QG_SPLIT", from_pr="q38pf-fuse2"
 CHOICE("prefill.gdn.qkvz_split", "bool", False, "QKVZ_SPLIT", from_pr="qwen4-35b-gen", kernels=["g_gemm_*_store_m256_qz", "g_split_qkv_gate*"],
        rows=ROWS_PREFILL, doc="qwen4exp (one attn_qkv_gate projection): whole 256-row epochs store the projection's q/k/v columns and gate "
        "columns into their own buffers from the m256 GEMM (gen_llm.qkvz_split); g_split_qkv_gate only in the other epochs. Same values.")
+
+CHOICE("prefill.gdn.conv_qkn", "bool", False, "GDN_CONV_QKN", from_pr="qwen4-strix-epi", kernels=["g_gdn_conv_qkn", "g_gdn_conv", "g_gdn_qk_norm*"],
+       rows=ROWS_PREFILL, doc="GEMM epochs: the GDN causal conv + SiLU and the q / k inverse L2 norms as one token-tiled launch (gen_gdn_cq.py): "
+       "one wave per 128-channel head and prefill.gdn.conv_qkn_u tokens, each input row loaded once, instead of g_gdn_conv (one "
+       "workgroup per token, each row read once per tap) + g_gdn_qk_norm_lv. Bit-identical.")
+CHOICE("prefill.gdn.conv_qkn_u", "int", 8, "GDN_CONV_QKN_U", from_pr="qwen4-strix-epi", kernels=["g_gdn_conv_qkn"], rows=ROWS_PREFILL,
+       doc="Tokens per wave of prefill.gdn.conv_qkn.")
 
 _MO = dict(kernels=["g_moe_*"], rows=ROWS_DECODE + ROWS_PREFILL + ROWS_STREAMS)
 CHOICE("moe.route.bf16_copy", "bool", False, "MOE_ROUTE_BF16", kernels=["g_moe_route*", "g_moe_route_gemm_live*", "g_prep_f32e_bf16_copy"],

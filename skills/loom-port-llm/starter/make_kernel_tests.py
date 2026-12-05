@@ -1568,6 +1568,69 @@ if cfg.get("recurrent_layers"):
   check.return
 }}
 """)
+# 4b''. prefill.gdn.conv_qkn (gen_gdn_cq.py): g_gdn_conv_qkn vs g_gdn_conv + g_gdn_qk_norm_lv on one serving-shaped GEMM epoch: four spans
+# listed out of row order (a 40-token span continuing its reader slot at the fork, a fresh 2-token span at position 0, a 1-token span
+# continuing its writer slot, a 70-token span continuing its reader slot), dead rows between spans and after them, 123 rows (a partial
+# last tile). Exact A/B (bit-identical) plus numpy references for the conv output and the inverse norms; dead rows keep the fill.
+if cfg.get("recurrent_layers") and 'export("g_gdn_conv_qkn")' in (_pkg_llm_text() or ""):
+    _r2 = np.random.default_rng(31)
+    LB, SB = G["layer_bytes"], G["state_bytes"]
+    # (span, first row, length, start position, reader-slot history?)  rows: span0 0..39, dead 40, span1 41..42, span2 43, span3 44..113, dead 114..122
+    _sp = [(3, 44, 70, 10, "reader"), (0, 0, 40, 3, "reader"), (2, 43, 1, 9, "writer"), (1, 41, 2, 0, "fresh")]   # meta order
+    t, ns = 123, len(_sp)
+    qkv = _r2.standard_normal((t, C)).astype(np.float32)
+    arena = np.zeros(2 * ns * LB // 4, np.float32); meta = np.zeros(4 + 9 * ns, np.int32); meta[0] = ns
+    origins = np.zeros((ns, 5), np.int64); info = np.zeros((t, 4), np.int32)
+    silu = np.full((t, C), 7.0, np.float32); inv = np.full((t, 2 * HK), 7.0, np.float32)
+    for mi, (row, first, L, p0, kind) in enumerate(_sp):
+        rd, wr = 2 * row * LB, (2 * row + 1) * LB
+        origins[row] = [rd, wr, 0, p0 if kind == "reader" else 99, 0]
+        meta[4 + 9 * mi:4 + 9 * mi + 5] = [L, p0, 0, row, first]
+        h0 = np.zeros((K - 1, C), np.float32)
+        if kind != "fresh":
+            h0 = _r2.standard_normal((K - 1, C)).astype(np.float32)
+            at = (rd if kind == "reader" else wr) // 4 + SB // 4
+            arena[at:at + (K - 1) * C] = h0.reshape(-1)
+        full = np.concatenate([h0, qkv[first:first + L]], 0)
+        for i in range(L):
+            info[first + i] = [row, p0 + i, 1, mi]
+            acc = np.zeros(C, np.float32)
+            for j in range(K):
+                acc = (conv_w[:, j].astype(np.float64) * full[i + j] + acc).astype(np.float32)
+            sv = acc / (1 + np.exp(-acc)); silu[first + i] = sv
+            qs, ks = sv[:HK * DK].reshape(HK, DK).astype(np.float64), sv[HK * DK:2 * HK * DK].reshape(HK, DK).astype(np.float64)
+            inv[first + i] = np.stack([1 / np.sqrt((qs ** 2).sum(-1) + eps), 1 / np.sqrt((ks ** 2).sum(-1) + eps)], -1).reshape(-1)
+    for n, a in [("cq_meta", meta), ("cq_orig", origins.reshape(-1).view(np.int32)), ("cq_info", info), ("cq_arena", arena), ("cq_qkv", qkv),
+                 ("cq_silu", silu), ("cq_inv", inv)]:
+        save(n, a)
+    AT = f"tensor<{2 * ns * LB // 4}xf32>"; MT = f"tensor<{4 + 9 * ns}xi32>"; OT = f"tensor<{10 * ns}xi32>"
+    XT, IT = f"tensor<{t}x{C}xf32>", f"tensor<{t}x{2 * HK}xf32>"
+    cases.append(f"""check.case public @gdn_conv_qkn {{
+  %t = check.literal value({t}) : index
+  %spans = check.literal value({ns}) : index
+  %layer = check.literal value(0) : index
+  %meta = check.file.read.npy path("cq_meta.npy") : {MT}
+  %orig = check.file.read.npy path("cq_orig.npy") : {OT}
+  %info = check.file.read.npy path("cq_info.npy") : tensor<{t}x4xi32>
+  %arena = check.file.read.npy path("cq_arena.npy") : {AT}
+  %qkv = check.file.read.npy path("cq_qkv.npy") : {XT}
+  %w = check.file.read.npy path("g_conv_w.npy") : tensor<{C * K}xf32>
+  %esilu = check.file.read.npy path("cq_silu.npy") : {XT}
+  %einv = check.file.read.npy path("cq_inv.npy") : {IT}
+  %s_old = check.generate.fill value(7.0) : {XT}
+  %i_old = check.generate.fill value(7.0) : {IT}
+  %s_new = check.generate.fill value(7.0) : {XT}
+  %i_new = check.generate.fill value(7.0) : {IT}
+  kernel.launch @g_gdn_conv[%t](%t, %spans, %layer, %meta, %info, %orig, %arena, %qkv, %w, %s_old) : [index](index, index, index, {MT}, tensor<{t}x4xi32>, {OT}, {AT}, {XT}, tensor<{C * K}xf32>, {XT})
+  kernel.launch @g_gdn_qk_norm_lv[%t](%t, %s_old, %i_old, %info) : [index](index, {XT}, {IT}, tensor<{t}x4xi32>)
+  kernel.launch @g_gdn_conv_qkn[%t](%t, %spans, %layer, %meta, %info, %orig, %arena, %qkv, %w, %s_new, %i_new) : [index](index, index, index, {MT}, tensor<{t}x4xi32>, {OT}, {AT}, {XT}, tensor<{C * K}xf32>, {XT}, {IT})
+  check.expect.approximate actual(%s_new) expected(%s_old) atol(0.0) rtol(0.0) nan(different) : {XT}, {XT}
+  check.expect.approximate actual(%i_new) expected(%i_old) atol(0.0) rtol(0.0) nan(different) : {IT}, {IT}
+  check.expect.close actual(%s_new) expected(%esilu) atol(1.0e-5) rtol(1.0e-4) nan(different) : {XT}
+  check.expect.close actual(%i_new) expected(%einv) atol(1.0e-5) rtol(1.0e-4) nan(different) : {IT}
+  check.return
+}}
+""")
 # 4b'. decode.gdn.fuse (gen_gdn.dec_fuse): a decode epoch of three one-token spans (a fresh row at position 0, two rows continuing
 # their reader slots) through g_gdn_conv (which then also writes their history), g_gdn_conv_commit (which skips them), the q/k norms
 # and g_gdn_recurrence (which then computes its own norms): conv output, raw output, the published states and histories vs numpy.
@@ -4591,18 +4654,28 @@ if True:   # coverage: a case for every kernel the package launches
         # row scales (%h16, %s_h), F32 weights rounded to F16 while staging; a dead row (scale 0) gives zeros. Real layer weights, 128 rows (2 tiles).
         from gen_gdn import gdn_geometry as _gg
         _HV = _gg(cfg)["HV"]; _li = cfg["recurrent_layers"][0]; _R = 128
-        _wa, _wb = (deq(f"blk.{_li}.ssm_{n}.weight").astype(np.float32).reshape(_HV, H) for n in ("alpha", "beta"))
+        def _ab_raw(n):   # the weight bytes the kernel reads: the GGUF's ssm_alpha / ssm_beta, or (qwen4exp) the prep split of the fused
+            # BF16 ssm_beta_alpha (draft/prep_weights: beta = rows [0, HV), alpha = rows [HV, 2 HV), as exact F32)
+            if f"blk.{_li}.ssm_{n}.weight" in T:
+                return raw(f"blk.{_li}.ssm_{n}.weight")
+            _ba = (np.asarray(T[f"blk.{_li}.ssm_beta_alpha.weight"].data).view(np.uint16).astype(np.uint32) << 16).view(np.float32).reshape(2 * _HV, H)
+            return np.ascontiguousarray(_ba[_HV:] if n == "alpha" else _ba[:_HV]).view(np.int8).reshape(-1)
+        def _ab_val(n):
+            if f"blk.{_li}.ssm_{n}.weight" in T:
+                return deq(f"blk.{_li}.ssm_{n}.weight").astype(np.float32).reshape(_HV, H)
+            return _ab_raw(n).view(np.float32).reshape(_HV, H)
+        _wa, _wb = (_ab_val(n) for n in ("alpha", "beta"))
         _h = (_brng.standard_normal((_R, H)) * np.exp(_brng.uniform(-3, 3, (_R, 1)))).astype(np.float32)
         _e = np.clip(np.frexp(np.abs(_h).max(1))[1] - 1 - 13, 0, 100); _e[5] = 0
         _sc = np.stack([2.0 ** -_e, 2.0 ** _e], 1).astype(np.float32); _sc[5] = 0
         _h16 = (_h * _sc[:, :1]).astype(np.float16)
         _xr = _h16.astype(np.float64) * _sc[:, 1:]
-        for _nm, _a in [("gab_h16", _h16), ("gab_s", _sc), ("gab_wa", raw(f"blk.{_li}.ssm_alpha.weight")), ("gab_wb", raw(f"blk.{_li}.ssm_beta.weight")),
+        for _nm, _a in [("gab_h16", _h16), ("gab_s", _sc), ("gab_wa", _ab_raw("alpha")), ("gab_wb", _ab_raw("beta")),
                         ("gab_ea", (_xr @ _wa.astype(np.float16).astype(np.float64).T).astype(np.float32)),
                         ("gab_eb", (_xr @ _wb.astype(np.float16).astype(np.float64).T).astype(np.float32))]:
             save(_nm, _a)
         _wt = f"tensor<{_HV * H * 4}xi8>"
-        _wt = f"tensor<{raw(f'blk.{_li}.ssm_alpha.weight').size}xi8>"   # the raw weight bytes (f32: HV*H*4, q8_0: 34 bytes per 32 values)
+        _wt = f"tensor<{_ab_raw('alpha').size}xi8>"   # the raw weight bytes (f32: HV*H*4, q8_0: 34 bytes per 32 values)
         # f32 WMMA accumulation over K=H terms: the error scales with sum |x w|, not with the result (an element near zero after
         # cancellation of terms summing to ~1e3 in absolute value misses atol 1e-4 by rounding alone): atol >= 5e-7 * max sum |x w|
         _abs = np.abs(_xr) @ np.abs(np.concatenate([_wa, _wb]).astype(np.float16).astype(np.float64)).T
