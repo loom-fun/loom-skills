@@ -59,9 +59,78 @@ def max_rcap(E, KU):
     return 8192 * KU // REC + E
 
 
+def wpf():
+    """MOE_WS_WPF (choice moe.prefill.ws128.wpf): rotating weight prefetch. Each wave issues the next superblock's weight loads
+    stage by stage, into the registers the current stage's decode has just freed (Q4_K: the stage's 16-byte packet, plus the
+    next header; Q6_K: the next 128-value half after the stage pair that used it), so a load has up to one superblock of MMAs
+    in flight before its decode instead of none. Same values, same MMA order: bit-identical."""
+    return os.environ.get("MOE_WS_WPF", "0").strip().lower() not in ("", "0", "false", "no", "off")
+
+
+def wpf_level():
+    try:
+        return int(os.environ.get("MOE_WS_WPF", "0"))
+    except ValueError:
+        return 1 if wpf() else 0
+
+
+def _wpf_helpers():
+    return """
+// Q4_K superblock pieces for the rotating prefetch (choice moe.prefill.ws128.wpf): the 16-byte header, one stage's packet.
+func.def inline @g_ws_q4k_load_hdr(%w: buffer, %row_origin: offset, %sb: index) -> (vector<4xi32>) {
+  %b144 = index.constant 144 : offset
+  %rel = index.scale %sb, %b144 : index, offset -> offset
+  %bo = index.add %row_origin, %rel : offset
+  %hv = buffer.view %w[%bo] : buffer -> view<4xi32>
+  %hdr = vector.load %hv[0] : view<4xi32> -> vector<4xi32>
+  func.return %hdr : vector<4xi32>
+}
+
+func.def inline @g_ws_q4k_load_pkt(%w: buffer, %row_origin: offset, %sb: index, %half: index, %st: index) -> (vector<4xi32>) {
+  %b144 = index.constant 144 : offset
+  %b16 = index.constant 16 : offset
+  %b32 = index.constant 32 : offset
+  %rel = index.scale %sb, %b144 : index, offset -> offset
+  %bo = index.add %row_origin, %rel : offset
+  %half_b = index.scale %half, %b16 : index, offset -> offset
+  %q0 = index.add %bo, %b16 : offset
+  %q_base = index.add %q0, %half_b : offset
+  %so = index.scale %st, %b32 : index, offset -> offset
+  %po = index.add %q_base, %so : offset
+  %qv = buffer.view %w[%po] : buffer -> view<4xi32>
+  %qw = vector.load %qv[0] : view<4xi32> -> vector<4xi32>
+  func.return %qw : vector<4xi32>
+}
+
+// 16 f16 weights of group 2*stage+part from one stage's packet (the g_ws_q4k_dec formula).
+func.def inline @g_ws_q4k_dec1(%hdr: vector<4xi32>, %packed: vector<4xi32>, %stage: index, %part: index) -> (vector<16xf16>) {
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %grp_v = index.madd %stage, %c2, %part : index
+  %grp = index.assume %grp_v [range(%grp_v, 0, 7)] : index
+  %scale, %minimum = func.call @g_k_metadata(%hdr, %grp) : (vector<4xi32>, index) -> (f32, f32)
+  %shift_bits = index.mul %part, %c4 : index
+  %shift_i32 = index.cast %shift_bits : index to i32
+  %shift = vector.splat %shift_i32 : vector<4xi32>
+  %nibble_mask = vector.splati 252645135 : vector<4xi32>
+  %shifted = vector.shrui %packed, %shift : vector<4xi32>
+  %masked = vector.andi %shifted, %nibble_mask : vector<4xi32>
+  %bytes = vector.bitcast %masked : vector<4xi32> to vector<16xi8>
+  %codes = vector.uitofp %bytes : vector<16xi8> to vector<16xf16>
+  %scale_h = scalar.fptrunc %scale : f32 to f16
+  %neg_min = scalar.negf %minimum : f32
+  %neg_min_h = scalar.fptrunc %neg_min : f32 to f16
+  %scales = vector.splat %scale_h : vector<16xf16>
+  %minima = vector.splat %neg_min_h : vector<16xf16>
+  %out = vector.fmaf %codes, %scales, %minima : vector<16xf16>
+  func.return %out : vector<16xf16>
+}
+"""
+
+
 def helpers():
     """Shared funcs: the xor-16 fragment pair, the Q4_K / Q6_K register loaders and 16-value decoders."""
-    return f"""
+    return (_wpf_helpers() if wpf() else "") + f"""
 // xor-16 pair: lanes 0-15 decoded values 0-15 of a 32-group, lanes 16-31 values 16-31; both half-waves get both halves.
 func.def inline @g_ws_frag_pair(%own: vector<8xi32>, %second_half: i1) -> (vector<8xi32>, vector<8xi32>) {{
   %c0 = index.constant 0 : index
@@ -359,18 +428,21 @@ def _kloop(fmt, K, groups, in_rows, in_view, in_ty, tid_vec):
     fence = "        scf.schedule.fence\n" if os.environ.get("MOE_WS_FENCE", "1") not in ("", "0") else ""
     A8 = "vector<8x8xf32>"
 
-    def load(g):
+    def load(g, sbv="%sb", x=""):
         wb, wo = groups[g]
         if fmt == "q4_k":
-            return f"""      %hdr{g}, %pkts{g} = func.call @g_ws_q4k_load(%{wb}, %{wo}, %sb, %half) : (buffer, offset, index, index) -> (vector<4xi32>, vector<4x4xi32>)
+            return f"""      %{x}hdr{g}, %{x}pkts{g} = func.call @g_ws_q4k_load(%{wb}, %{wo}, {sbv}, %half) : (buffer, offset, index, index) -> (vector<4xi32>, vector<4x4xi32>)
 """
-        return f"""      %sb_rel{g} = index.scale %sb, %b210 : index, offset -> offset
-      %sb_orig{g} = index.add %{wo}, %sb_rel{g} : offset
-      %ql2a{g}, %qha{g}, %sc8a{g}, %dha{g} = func.call @g_ws_q6k_load(%{wb}, %sb_orig{g}, %c0, %half) : (buffer, offset, index, index) -> (vector<2x4xi32>, vector<4xi32>, vector<8xi8>, f16)
-      %ql2b{g}, %qhb{g}, %sc8b{g}, %dhb{g} = func.call @g_ws_q6k_load(%{wb}, %sb_orig{g}, %c1, %half) : (buffer, offset, index, index) -> (vector<2x4xi32>, vector<4xi32>, vector<8xi8>, f16)
+        return f"""      %{x}sb_rel{g} = index.scale {sbv}, %b210 : index, offset -> offset
+      %{x}sb_orig{g} = index.add %{wo}, %{x}sb_rel{g} : offset
+      %{x}ql2a{g}, %{x}qha{g}, %{x}sc8a{g}, %{x}dha{g} = func.call @g_ws_q6k_load(%{wb}, %{x}sb_orig{g}, %c0, %half) : (buffer, offset, index, index) -> (vector<2x4xi32>, vector<4xi32>, vector<8xi8>, f16)
+      %{x}ql2b{g}, %{x}qhb{g}, %{x}sc8b{g}, %{x}dhb{g} = func.call @g_ws_q6k_load(%{wb}, %{x}sb_orig{g}, %c1, %half) : (buffer, offset, index, index) -> (vector<2x4xi32>, vector<4xi32>, vector<8xi8>, f16)
 """
 
     def dec(g, stage, part):
+        if fmt == "q4_k" and wpf():
+            return (f"func.call @g_ws_q4k_dec1(%hdr{g}, %pk{g}_{stage}, %cs{stage}, %c{part}) : "
+                    "(vector<4xi32>, vector<4xi32>, index, index) -> (vector<16xf16>)")
         if fmt == "q4_k":
             return f"func.call @g_ws_q4k_dec(%hdr{g}, %pkts{g}, %cs{stage}, %c{part}) : (vector<4xi32>, vector<4x4xi32>, index, index) -> (vector<16xf16>)"
         hv = "a" if stage < 2 else "b"
@@ -381,9 +453,52 @@ def _kloop(fmt, K, groups, in_rows, in_view, in_ty, tid_vec):
     outs = "%accumulators" if NG == 1 else ", ".join(f"%accumulators_{g}" for g in range(NG))
     accs0 = ", ".join(f"%o_acc{g} = %acc_seed : {A8}" for g in range(NG))
     atys = ", ".join(A8 for _ in range(NG))
-    body = [head, f"""    {outs}, %acc_in_unused = scf.for %sb = [%c0 to %c_sbs step %c1]({accs0}, %o_in = %fi : vector<4x8xf16>) -> ({atys}, vector<4x8xf16>) {{
+    WPF = wpf()
+    if WPF:   # rotating prefetch: sb 0 loaded before the loop, the weights carried as loop values (names as load() gives them)
+        if fmt == "q4_k":   # per-stage packets: a stage's packet dies at its decode, the next one is loaded into it (no copies)
+            wnames = [(f"hdr{g}", "vector<4xi32>") for g in range(NG)] + [(f"pk{g}_{st}", "vector<4xi32>") for g in range(NG) for st in range(4)]
+        else:
+            wnames = [(f"{v}{h}{g}", t) for g in range(NG) for h in "ab" for v, t in
+                      (("ql2", "vector<2x4xi32>"), ("qh", "vector<4xi32>"), ("sc8", "vector<8xi8>"), ("dh", "f16"))]
+        if fmt == "q4_k":
+            pre = "".join(f"      %i_hdr{g} = func.call @g_ws_q4k_load_hdr(%{groups[g][0]}, %{groups[g][1]}, %c0) : (buffer, offset, index) -> (vector<4xi32>)\n"
+                          + "".join(f"      %i_pk{g}_{st} = func.call @g_ws_q4k_load_pkt(%{groups[g][0]}, %{groups[g][1]}, %c0, %half, %cs{st}) : "
+                                    "(buffer, offset, index, index, index) -> (vector<4xi32>)\n" for st in range(4)) for g in range(NG))
+        else:
+            pre = "".join(load(g, "%c0", "i_") for g in range(NG))
+        wargs = "".join(f", %{n} = %i_{n} : {t}" for n, t in wnames)
+        wtys = "".join(f", {t}" for _, t in wnames)
+        wouts = "".join(f", %wout_{n}" for n, _ in wnames)
+        unroll = " unroll schedule(linear)" if wpf_level() >= 2 else ""   # =2: the superblock loop unrolled (no back-edge copies)
+        body = [pre, head, f"""    {outs}, %acc_in_unused{wouts} = scf.for %sb = [%c0 to %c_sbs step %c1]({accs0}, %o_in = %fi : vector<4x8xf16>{wargs}) -> ({atys}, vector<4x8xf16>{wtys}){unroll} {{
+      %nsb_v = index.add %sb, %c1 : index
+      %nsb_ok = index.cmp ult, %nsb_v, %c_sbs : index
+      %nsb = scf.select %nsb_ok, %nsb_v, %sb : index
+      %st_base = index.mul %sb, %c4 : index
+"""]
+    else:
+        body = [head, f"""    {outs}, %acc_in_unused = scf.for %sb = [%c0 to %c_sbs step %c1]({accs0}, %o_in = %fi : vector<4x8xf16>) -> ({atys}, vector<4x8xf16>) {{
 """ + "".join(load(g) for g in range(NG)) + """      %st_base = index.mul %sb, %c4 : index
 """]
+
+    def prefetch(stage):
+        """The next superblock's loads issued after this stage's decodes (choice moe.prefill.ws128.wpf); the fence keeps them
+        after the decodes, so each load lands in the registers its stage's decode freed."""
+        out = "      scf.schedule.fence\n"
+        for g in range(NG):
+            wb, wo = groups[g]
+            if fmt == "q4_k":
+                if stage == 3:   # after the header's last use
+                    out += f"      %n_hdr{g} = func.call @g_ws_q4k_load_hdr(%{wb}, %{wo}, %nsb) : (buffer, offset, index) -> (vector<4xi32>)\n"
+                out += (f"      %n_pk{g}_{stage} = func.call @g_ws_q4k_load_pkt(%{wb}, %{wo}, %nsb, %half, %cs{stage}) : "
+                        "(buffer, offset, index, index, index) -> (vector<4xi32>)\n")
+            elif stage in (1, 3):
+                h = "a" if stage == 1 else "b"
+                out += f"""      %n_sb_rel{h}{g} = index.scale %nsb, %b210 : index, offset -> offset
+      %n_sb_orig{h}{g} = index.add %{wo}, %n_sb_rel{h}{g} : offset
+      %n_ql2{h}{g}, %n_qh{h}{g}, %n_sc8{h}{g}, %n_dh{h}{g} = func.call @g_ws_q6k_load(%{wb}, %n_sb_orig{h}{g}, %c{"0" if h == "a" else "1"}, %half) : (buffer, offset, index, index) -> (vector<2x4xi32>, vector<4xi32>, vector<8xi8>, f16)
+"""
+        return out
     cur = [f"%o_acc{g}" for g in range(NG)]
     cur_in = "%o_in"
     for stage in range(4):
@@ -404,7 +519,15 @@ def _kloop(fmt, K, groups, in_rows, in_view, in_ty, tid_vec):
       %{p}_sg = scf.select %{p}_has, %{p}_ngrp, %c0 : index
       %{p}_nk0 = index.madd %{p}_sg, %c64, %local_k : index
       %{p}_nkb = index.assume %{p}_nk0 [range(%{p}_nk0, 0, {K - 8}), multiple_of(%{p}_nk0, 8)] : index
-""" + "".join(f"      %{p}_g{g}_n0 = {dec(g, stage, 0)}\n" for g in range(NG)) + f"""      %{p}_in = scf.if %{p}_has -> (vector<4x8xf16>) {{
+""" + "".join(f"      %{p}_g{g}_n0 = {dec(g, stage, 0)}\n" for g in range(NG)) + (f"""      %{p}_in = scf.for %rd = [%c0 to %c4 step %c1](%bk = %in_seed : vector<4x8xf16>) -> (vector<4x8xf16>) unroll schedule(linear) {{
+        %tw = vector.extract %{tid_vec}[%rd] : vector<4xi32> -> i32
+        %tv = index.cast %tw : i32 to index
+        %tr = index.assume %tv [lt(%tv, %{in_rows})] : index
+        %pk = vector.load %{in_view}[%tr, %{p}_nkb] : {in_ty} -> vector<8xf16>
+        %u = vector.insert %pk into %bk[%rd] : vector<8xf16>, vector<4x8xf16>
+        scf.yield %u : vector<4x8xf16>
+      }}
+""" if WPF else f"""      %{p}_in = scf.if %{p}_has -> (vector<4x8xf16>) {{
         %rf = scf.for %rd = [%c0 to %c4 step %c1](%bk = %in_seed : vector<4x8xf16>) -> (vector<4x8xf16>) unroll schedule(linear) {{
           %rb = index.mul %rd, %c32 : index
           %rl = index.cmp ult, %rb, %live : index
@@ -424,7 +547,7 @@ def _kloop(fmt, K, groups, in_rows, in_view, in_ty, tid_vec):
       }} else {{
         scf.yield %in_seed : vector<4x8xf16>
       }}
-""" + "".join(f"      %{p}_g{g}_n1 = {dec(g, stage, 1)}\n" for g in range(NG)))
+""") + "".join(f"      %{p}_g{g}_n1 = {dec(g, stage, 1)}\n" for g in range(NG)) + (prefetch(stage) if WPF else ""))
         for part in range(2):
             q = f"{p}{part}"
             for g in range(NG):
@@ -466,7 +589,12 @@ def _kloop(fmt, K, groups, in_rows, in_view, in_ty, tid_vec):
             cur = [f"%{q}_acc{g}" for g in range(NG)]
         body.append("      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
         cur_in = f"%{p}_in"
-    body.append(f"      scf.yield {', '.join(cur)}, {cur_in} : {atys}, vector<4x8xf16>\n    }}")
+    if WPF:
+        ny = ""
+        vals = [f"%n_{n}" for n, _ in wnames]
+        body.append(ny + f"      scf.yield {', '.join(cur)}, {cur_in}, {', '.join(vals)} : {atys}, vector<4x8xf16>{wtys}\n    }}")
+    else:
+        body.append(f"      scf.yield {', '.join(cur)}, {cur_in} : {atys}, vector<4x8xf16>\n    }}")
     return "\n".join(body) + "\n"
 
 
