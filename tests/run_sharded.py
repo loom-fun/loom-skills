@@ -72,7 +72,7 @@ def main():
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / "ids.txt"
             f.write_text("\n".join(shard[1]))
-            p = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--worker", str(f)], env=env, capture_output=True, encoding="utf-8", errors="replace")
+            p = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--worker", str(f)], env=env, capture_output=True, encoding="utf-8", errors="replace", start_new_session=os.name == "posix")   # a test that signals its process group hits its own worker only
         return p.returncode, p.stdout + p.stderr
 
     sys.stdout.reconfigure(errors="replace")
