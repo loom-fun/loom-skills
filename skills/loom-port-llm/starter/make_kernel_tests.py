@@ -57,6 +57,9 @@ if (cfg.get("source") or {}).get("kind") == "safetensors":   # an HF checkpoint 
         return v.reshape(int(t.shape[1]), int(t.shape[0])) if len(t.shape) == 2 else np.asarray(v, dtype=np.float32)
 else:
     T = {t.name: t for p in split_parts(cfg["gguf"]) for t in GGUFReader(p).tensors}
+    _mtpg = (cfg.get("mtp") or {}).get("gguf")   # an MTP sidecar GGUF (cfg mtp.gguf): its block's tensors (KT_LAYERS' MTP layers)
+    if _mtpg and os.path.exists(_mtpg):
+        T.update({t.name: t for t in GGUFReader(_mtpg).tensors if t.name not in T})
     def raw(name): return np.asarray(T[name].data).view(np.int8).reshape(-1)
     def deq(name):
         t = T[name]; return dequantize(np.asarray(t.data), t.tensor_type).reshape(int(t.shape[1]), int(t.shape[0])) if len(t.shape) == 2 else np.asarray(t.data, dtype=np.float32)
@@ -391,40 +394,52 @@ if cfg.get("attn_gate") == "per_head":
   check.return
 }}
 """)
-# 2b. int8 gate/up (swiglu) matvec: the 8/16-token variants (BFLY_PERM, 32 rows) equal the 1-token kernel bit for bit
-# (one layer per gate format: the trunk's, then an MTP block's of another format, whose cases get the suffix _l<layer>)
+# 2b. int8 gate/up (swiglu) matvec: the 8/16-token variants (BFLY_PERM, 32 rows; fewer under decode.mv.many_wg) equal the
+# 1-token kernel bit for bit, at full and partial token counts (t8 serves 5-8 tokens, t16 9-16); one layer per gate format:
+# the trunk's, then an MTP block's of another format (suffix _l<layer>); a MoE model's shared expert (ffn_gate_shexp /
+# ffn_up_shexp: suffix _shexp, or _shexp_l<layer>). _negcontrol: the 16-token output against zeros must FAIL (an
+# all-zero weight or activation would pass the bit-for-bit compare).
 _gl = {}
-for li in KT_LAYERS:
-    if f"blk.{li}.ffn_gate.weight" in T and f"blk.{li}.ffn_up.weight" in T:
-        _gl.setdefault(T[f"blk.{li}.ffn_gate.weight"].tensor_type, li)
-for _gi, _g in enumerate(_gl.values() if ACT_Q8 else ()):
-    _sx = "" if _gi == 0 else f"_l{_g}"
-    gn, un = f"blk.{_g}.ffn_gate.weight", f"blk.{_g}.ffn_up.weight"
+for _pre in ("ffn", "ffn_shexp"):
+    _gn, _un = ("ffn_gate", "ffn_up") if _pre == "ffn" else ("ffn_gate_shexp", "ffn_up_shexp")
+    for li in KT_LAYERS:
+        if f"blk.{li}.{_gn}.weight" in T and f"blk.{li}.{_un}.weight" in T:
+            _gl.setdefault((_pre, T[f"blk.{li}.{_gn}.weight"].tensor_type), (li, _gn, _un))
+_gseen = set()
+for (_pre, _), (_g, _gn, _un) in (_gl.items() if ACT_Q8 else ()):
+    _sx = ("" if _pre == "ffn" else "_shexp") + ("" if _pre not in _gseen else f"_l{_g}")
+    _gseen.add(_pre)
+    gn, un = f"blk.{_g}.{_gn}.weight", f"blk.{_g}.{_un}.weight"
     fmt = T[gn].tensor_type.name.lower(); n = int(T[gn].shape[1])
     if fmt in IQ_FMTS and T[un].tensor_type.name.lower() == fmt:
         save(f"sw{_sx}_g", raw(gn)); save(f"sw{_sx}_u", raw(un)); gt, ut = ty(raw(gn)), ty(raw(un))
-        for tg in (8, 16):
-            save(f"sw{_sx}_x{tg}", rng.standard_normal((tg, H)).astype(np.float32))
+        for tg, tn in ((8, 8), (8, 5), (16, 16), (16, 13)):
+            _nx = "" if tn == tg else f"_n{tn}"
+            save(f"sw{_sx}_x{tg}{_nx}", rng.standard_normal((tn, H)).astype(np.float32))
             R1, Rt = iq_r(n, H, 1, True), iq_r(n, H, tg, True)
             k1 = f"g_mv_{fmt}_k{H}_swiglu_q8" + (f"_r{R1}" if R1 != 16 else "")
             kt = f"g_mv_{fmt}_k{H}_swiglu_t{tg}_q8" + (f"_r{Rt}" if Rt != 16 else "")
-            sig = f"[index, index](index, index, i32, tensor<{tg}x{2 * H}xi8>, {gt}, {ut}, tensor<{tg}x{n}xf32>)"
-            cases.append(f"""check.case public @mvsw_same_t{tg}{_sx} {{
+            sig = f"[index, index](index, index, i32, tensor<{tn}x{2 * H}xi8>, {gt}, {ut}, tensor<{tn}x{n}xf32>)"
+            for neg in ((False, True) if tn == 16 else (False,)):
+                cmp = ("  %zero = check.generate.fill value(0.0) : tensor<{0}x{1}xf32>\n"
+                       "  check.expect.close actual(%y) expected(%zero) atol(0.0) rtol(0.0) nan(different) : tensor<{0}x{1}xf32>\n"
+                       if neg else
+                       "  check.expect.close actual(%y) expected(%y1) atol(0.0) rtol(0.0) nan(different) : tensor<{0}x{1}xf32>\n").format(tn, n)
+                cases.append(f"""check.case public @mvsw_{"negcontrol" if neg else "same"}_t{tg}{_nx}{_sx} {{
   %n = check.literal value({n}) : index
-  %t = check.literal value({tg}) : index
+  %t = check.literal value({tn}) : index
   %k = check.literal value({H}) : index
   %acc = check.literal value(0) : i32
   %w = check.file.read.npy path("sw{_sx}_g.npy") : {gt}
   %wu = check.file.read.npy path("sw{_sx}_u.npy") : {ut}
-  %x = check.file.read.npy path("sw{_sx}_x{tg}.npy") : tensor<{tg}x{H}xf32>
-  %xq = check.generate.fill value(0) : tensor<{tg}x{2 * H}xi8>
-  %y = check.generate.fill value(0.0) : tensor<{tg}x{n}xf32>
-  %y1 = check.generate.fill value(0.0) : tensor<{tg}x{n}xf32>
-  kernel.launch @g_quant_q8[%t, %k](%t, %k, %x, %xq) : [index, index](index, index, tensor<{tg}x{H}xf32>, tensor<{tg}x{2 * H}xi8>)
+  %x = check.file.read.npy path("sw{_sx}_x{tg}{_nx}.npy") : tensor<{tn}x{H}xf32>
+  %xq = check.generate.fill value(0) : tensor<{tn}x{2 * H}xi8>
+  %y = check.generate.fill value(0.0) : tensor<{tn}x{n}xf32>
+  %y1 = check.generate.fill value(0.0) : tensor<{tn}x{n}xf32>
+  kernel.launch @g_quant_q8[%t, %k](%t, %k, %x, %xq) : [index, index](index, index, tensor<{tn}x{H}xf32>, tensor<{tn}x{2 * H}xi8>)
   kernel.launch @{kt}[%n, %t](%n, %t, %acc, %xq, %w, %wu, %y) : {sig}
   kernel.launch @{k1}[%n, %t](%n, %t, %acc, %xq, %w, %wu, %y1) : {sig}
-  check.expect.close actual(%y) expected(%y1) atol(0.0) rtol(0.0) nan(different) : tensor<{tg}x{n}xf32>
-  check.return
+{cmp}  check.return
 }}
 """)
         # the 1-token kernel against numpy: act(gate) * up on the int8 activations (SwiGLU, or GEGLU for ffn_act gelu)
