@@ -182,9 +182,11 @@ if CFG.get("hc"):
     import prep_weights as _pw  # noqa: E402
     HCW = hc_llm.HC(CFG)
     _mtpl = list(CFG["mtp"]["layers"]) if MTP_LAYER is not None else []
+    _hc_src = {_n: _t["type"] for _n, _t in TENS.items()}   # the checkpoint's formats (the prepared copies reuse some names: hc_*_up)
     TENS.update(HCW.tensors(L, _mtpl, set(CFG.get("recurrent_layers", [])), CFG["gdn"]["v_heads"]))
     HC_PREP = _pw.hc_prep_entries(dict(hidden=H, hc=HCW.HC, rank=HCW.R, layers=L, recurrent_layers=CFG.get("recurrent_layers", []),
-                                       v_heads=CFG["gdn"]["v_heads"], mtp_layers=len(_mtpl)), fmt=HCW.fmt)
+                                       v_heads=CFG["gdn"]["v_heads"], mtp_layers=len(_mtpl)), fmt=HCW.fmt,
+                                  src_fmt=lambda n: _hc_src.get(n, "bf16"))
     for _n, _t in list(TENS.items()):   # small BF16 tensors read as F32 (the PLE conv1d)
         if _t["type"] == "bf16" and _n.endswith("ple_conv1d.weight"):
             HC_PREP.update(_pw.element_entries({_n: ("bf16e", "f32_copy", _t["shape"])}))
