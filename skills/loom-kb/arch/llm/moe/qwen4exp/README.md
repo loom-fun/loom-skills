@@ -49,7 +49,9 @@ pp1k 2112 -> 2479, pp2k 2294 -> 2700, pp8k 2494 -> 2940, pp32k 2172 -> 2665, MTP
 4 streams 143.6 -> 183.2 tok/s; the last levers add about +4 % decode locally.
 - Weight-stationary routed-expert prefill over 128-route records (`moe.prefill.ws128`, knobs `MOE_WS_FENCE`, `MOE_WS_NG`).
 - GEMM epilogues: q/gate split (`prefill.fuse.qg_split`), token-tiled GDN conv + SiLU + q/k norm (`prefill.gdn.conv_qkn`), conv in the
-  256-row qkv GEMM epilogue (`prefill.gdn.qz_conv`). HC prefill mixer rebuilds normalized rows inside its GEMMs (`prefill.hc.rebuild`).
+  256-row qkv GEMM epilogue (`prefill.gdn.qz_conv`). `prefill.hc.rebuild` (+4.5 % pf1k/2k) is
+  off: with it the agent gate's first token flips from llama.cpp's "Simple" (-0.30) to "The" (-2.07, a 1.77 nat FAIL) on a 292-token
+  thinking prompt, and turning off only it restores the token (root cause open: its pre kernel stores the residual in f16).
 - Prefill router + top-k concurrent with the shared expert, then the ws128 records and routed GEMMs (`moe.route.prefill_overlap` 2).
 - Decode expert dedup across the packet's rows (`moe.decode.dedup*`; the half-wave down split wins for Q6_K only: 118 -> 103 us).
 - GDN decode: verify records fold factors instead of capture/restore/replay (`decode.spec.gdn_fold`, deferred into the next verify at 4
