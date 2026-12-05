@@ -377,11 +377,25 @@ def hc_mix(geo, h16=False, q8=False):
 # ======================================================================================================================
 # g_hc_pp[_post][_ni][_h16|_q8][_live][_kt][_x16|_x16o]: [combine] + per-stream rmsnorm + [inject partials]
 # ======================================================================================================================
-PP_FLAGS = ("post", "ni", "h16", "q8", "inv", "live", "kt", "x16", "x16o")
+PP_FLAGS = ("post", "cmb", "ni", "h16", "q8", "inv", "live", "kt", "x16", "x16o")
 
 
-def pp_name(post=False, ni=False, h16=False, q8=False, live=False, kt=False, x16=False, x16o=False, inv=False):
-    return ("g_hc_pp" + ("_post" if post else "") + ("_ni" if ni else "") + ("_h16" if h16 else "") + ("_q8" if q8 else "")
+def _cmb_lines(k, KU, H):
+    """hc_pp cmb: the combined MoE row of pass k (g_moe_combine_sorted16 gated arithmetic)."""
+    s = (f"  %cb_yo{k} = vector.load %y_view[%token, %yc{k}] : view<[%tokens]x{H}xf32> -> vector<4xf32>\n"
+         f"  %cb_s{k} = vector.mulf %cb_yo{k}, %cb_sg4 : vector<4xf32>\n")
+    prev = f"%cb_s{k}"
+    for j in range(KU):
+        s += (f"  %cb_vh{k}_{j} = vector.load %cb_ys[%cb_pr{j}, %yc{k}] : view<[%cb_rows]x{H}xf16> -> vector<4xf16>\n"
+              f"  %cb_vx{k}_{j} = vector.extf %cb_vh{k}_{j} : vector<4xf16> to vector<4xf32>\n"
+              f"  %cb_vf{k}_{j} = scf.select %cb_ok{j}, %cb_vx{k}_{j}, %cb_z4 : vector<4xf32>\n"
+              f"  %cb_a{k}_{j} = vector.fmaf %cb_wv{j}, %cb_vf{k}_{j}, {prev} : vector<4xf32>\n")
+        prev = f"%cb_a{k}_{j}"
+    return s + f"  %y{k} = scf.select %cb_live, {prev}, %cb_yo{k} : vector<4xf32>\n"
+
+
+def pp_name(post=False, ni=False, h16=False, q8=False, live=False, kt=False, x16=False, x16o=False, inv=False, cmb=False):
+    return ("g_hc_pp" + ("_post" if post else "") + ("_cmb" if cmb else "") + ("_ni" if ni else "") + ("_h16" if h16 else "") + ("_q8" if q8 else "")
             + ("_inv" if inv else "")
             + ("_live" if live else "") + ("_kt" if kt else "") + ("_x16" if x16 else "") + ("_x16o" if x16o else ""))
 
@@ -403,10 +417,13 @@ def _post_gate(HC, inv, two, z, sg, g):
     return s
 
 
-def hc_pp(geo, post=False, ni=False, h16=False, q8=False, live=False, kt=False, x16=False, x16o=False, inv=False):
+def hc_pp(geo, post=False, ni=False, h16=False, q8=False, live=False, kt=False, x16=False, x16o=False, inv=False, cmb=False):
     """inv (prefill.hc.rebuild): no normalized row is stored; the kernel writes the per-stream 1/rms (ir[t, s], 0 on a dead
     row: the fused GEMMs' liveness) and the inject partials only. The g_hc*_xr GEMMs rebuild x_s * ir_s * w from the f16
-    residual. Same combine / sum of squares / inject arithmetic as the h16 kernels."""
+    residual. Same combine / sum of squares / inject arithmetic as the h16 kernels.
+    cmb (choice moe.prefill.hc_combine): the layer's MoE output row is not read from y but combined here, exactly as
+    g_moe_combine_sorted16_lv (gated): y = sg[t] * y_shared + sum_k w[t, k] * ys[pos[t, k]] (f16 expert rows, fma chain in k
+    order; a dead token keeps y_shared); extra launch args (rows, ys, pos, wts, sg). geo["moe_used"]: k."""
     H, HC, R, eps = _g(geo)
     assert not inv or (live and x16 and not (h16 or q8 or kt or ni)), "gen_hc: inv is the live x16 form with no hn store"
     assert not (h16 and q8), "gen_hc: hn is either f16 (h16) or f32 + int8 rows (q8)"
@@ -416,10 +433,12 @@ def hc_pp(geo, post=False, ni=False, h16=False, q8=False, live=False, kt=False, 
     assert not x16o or post, "gen_hc: x16o writes the combined residual (needs post)"
     W = HC * H
     inj = not ni
-    name = pp_name(post, ni, h16, q8, live, kt, x16, x16o, inv)
+    assert not cmb or (post and live), "gen_hc: cmb folds the MoE combine into the live post kernels"
+    name = pp_name(post, ni, h16, q8, live, kt, x16, x16o, inv, cmb)
     params = ("%y: buffer, %pin: buffer, " if post else "") + "%x: buffer, " + ("%xout: buffer, " if x16o else "") + "%w: buffer, "
     params += ("%iw: buffer, " if inj else "") + ("%ir: buffer" if inv else "%hn: buffer") + (", %hq: buffer" if q8 else "") + (", %pout: buffer" if inj else "")
     params += (", %scales: buffer" if h16 else "") + (", %info: buffer" if live else "")
+    params += ", %cb_rows_arg: index, %ys: buffer, %pos: buffer, %wts: buffer, %sg: buffer" if cmb else ""
     xt = "f16" if (x16 or x16o) else "f32"
     t = (_head_stream(name, params, HC)
          + "  %zero = index.constant 0 : offset\n  %zero_f = scalar.constant 0.0 : f32\n"
@@ -441,6 +460,29 @@ def hc_pp(geo, post=False, ni=False, h16=False, q8=False, live=False, kt=False, 
           f"  %eps = scalar.constant {eps} : f32\n")
     if post:
         t += f"  %y_view = buffer.view %y[%zero] : buffer -> view<[%tokens]x{H}xf32>\n" + _post_gate(HC, "inv_ns_in", "two_in", "zin", "sin", "gin")
+    if cmb:
+        KU = int(geo["moe_used"])
+        t += (f"  %cb_rows = index.assume %cb_rows_arg [range(%cb_rows_arg, 1, 1048576)] : index\n"
+              f"  %cb_ys = buffer.view %ys[%zero] : buffer -> view<[%cb_rows]x{H}xf16>\n"
+              f"  %cb_pos = buffer.view %pos[%zero] : buffer -> view<[%tokens]x{KU}xi32>\n"
+              f"  %cb_w = buffer.view %wts[%zero] : buffer -> view<[%tokens]x{KU}xf32>\n"
+              f"  %cb_sgv = buffer.view %sg[%zero] : buffer -> view<[%tokens]xf32>\n"
+              f"  %cb_sg = view.load %cb_sgv[%token] : view<[%tokens]xf32> -> f32\n"
+              f"  %cb_sg4 = vector.splat %cb_sg : vector<4xf32>\n"
+              f"  %cb_i0 = scalar.constant 0 : i32\n"
+              f"  %cb_z4 = vector.splatf 0.0 : vector<4xf32>\n"
+              f"  %cb_info = buffer.view %info[%zero] : buffer -> view<[%tokens]x4xi32>\n"
+              f"  %cb_word = view.load %cb_info[%token, 2] : view<[%tokens]x4xi32> -> i32\n"
+              f"  %cb_live = scalar.cmpi ne, %cb_word, %cb_i0 : i32\n")
+        for j in range(KU):
+            t += (f"  %cb_w{j} = view.load %cb_w[%token, {j}] : view<[%tokens]x{KU}xf32> -> f32\n"
+                  f"  %cb_p{j} = view.load %cb_pos[%token, {j}] : view<[%tokens]x{KU}xi32> -> i32\n"
+                  f"  %cb_ok{j} = scalar.cmpi sge, %cb_p{j}, %cb_i0 : i32\n"
+                  f"  %cb_wv{j} = vector.splat %cb_w{j} : vector<4xf32>\n"
+                  f"  %cb_pc{j} = scalar.maxsi %cb_p{j}, %cb_i0 : i32\n"
+                  f"  %cb_pb{j} = scalar.assume %cb_pc{j} [range(%cb_pc{j}, 0, 1048575)] : i32\n"
+                  f"  %cb_pi{j} = index.cast %cb_pb{j} : i32 to index\n"
+                  f"  %cb_pr{j} = index.assume %cb_pi{j} [lt(%cb_pi{j}, %cb_rows)] : index\n")
     passes = _pass_lines("%first", H)
     if any(r is not None for _, _, r in passes):
         t += "  %zero4t = vector.splatf 0.0 : vector<4xf32>\n"
@@ -457,8 +499,9 @@ def hc_pp(geo, post=False, ni=False, h16=False, q8=False, live=False, kt=False, 
         if post:
             b += (f"  %yc{k}_raw = index.add %first, %o{k} : index\n"
                   f"  %yc{k} = index.assume %yc{k}_raw [range(%yc{k}_raw, 0, {H - VEC}), multiple_of(%yc{k}_raw, {VEC})] : index\n"
-                  f"  %y{k} = vector.load %y_view[%token, %yc{k}] : view<[%tokens]x{H}xf32> -> vector<4xf32>\n"
-                  f"  %iy{k} = vector.mulf %y{k}, %gv : vector<4xf32>\n"
+                  + (f"  %y{k} = vector.load %y_view[%token, %yc{k}] : view<[%tokens]x{H}xf32> -> vector<4xf32>\n" if not cmb else
+                     _cmb_lines(k, int(geo["moe_used"]), H))
+                  + f"  %iy{k} = vector.mulf %y{k}, %gv : vector<4xf32>\n"
                   f"  %x{k} = vector.addf %x{k}_in, %iy{k} : vector<4xf32>\n")
             if x16:
                 b += (f"  %x{k}_h = vector.fptrunc %x{k} : vector<4xf32> to vector<4xf16>\n"
@@ -815,7 +858,7 @@ def emit(name, geo):
 
 
 def _emit(name, geo):
-    m = re.fullmatch(r"g_hc_pp((?:_(?:post|ni|h16|q8|inv|live|kt|x16o|x16))*)", name)
+    m = re.fullmatch(r"g_hc_pp((?:_(?:post|cmb|ni|h16|q8|inv|live|kt|x16o|x16))*)", name)
     if m:
         flags = m.group(1).split("_")[1:]
         assert len(set(flags)) == len(flags) and set(flags) <= set(PP_FLAGS), name
