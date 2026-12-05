@@ -1146,6 +1146,12 @@ CHOICE("qsa.select.split_cohort", "int", 0, "QSA_SPLIT_COHORT", kernels=["qsa_se
        from_pr="qwen4-strix-attn",
        doc="gfx11 program sets with qsa.select.split (qsa_score_tiles_split / qsa_select_scored_tiles): 16-token tiles per launch pair "
            "(0: 8; at most 16, the qsa_scores scratch's 256 rows).")
+CHOICE("qsa.sync.global_barrier", "bool", False, "QSA_GLOBAL_BARRIER", kernels=["qsa_topk", "qsa_union"],
+       rows=ROWS_PREFILL + ROWS_DECODE, from_pr="qwen4-qsa-barrier",
+       doc="qsa_topk and qsa_union pass data between their waves through global memory (topk's scratch score row; union's "
+           "mask row, zeroed by stores then ORed by atomics). kernel.barrier<workgroup> orders LDS only: its s_barrier (gfx11) or "
+           "s_barrier_signal (gfx12) waits for no global store, and the loads after it are not coherence-scoped, so the union "
+           "can lose mask bits run to run. On: their barriers are kernel.barrier<global> (store and load waits, coherent loads).")
 CHOICE("qsa.attend.pack", "int", 16, "QSA_ATTEND_PACK", kernels=["qsa_union", "qsa_attend_tiles", "program"], rows=ROWS_PREFILL,
        devices=["rdna3"], from_pr="qwen4-strix-attn",
        doc="gfx11 QSA tile attention (gen_qsa.py pack_tiles): tokens per qsa_attend_tiles workgroup. 16: one 16-token tile per "
