@@ -1460,7 +1460,7 @@ command.def public @llm_mtp_propose() launch(%w_embed: buffer, {head_root}%weigh
                                   "  kernel.launch @g_mtp_advance_c(%round, %last_round, %t, %epoch_tokens, %epoch_spans, %conf_min, %epoch, %metadata, %slots, "
                                   "%proposals, %tokens, %target_tokens, %conf, %mstop, %mlive) : (index, index, index, index, index, f32, buffer, buffer, buffer, "
                                   "buffer, buffer, buffer, buffer, buffer, buffer)\n", 1)
-        if os.environ.get("MTP_CONF_SKIP", "1") != "0":   # a round after every chain stopped is not run (one device read per round)
+        if os.environ.get("MTP_CONF_SKIP", "0") == "1":   # a round after every chain stopped is not run (a device read per round: loom-serve refuses view.load in a portable command schedule, so off)
             loop = "  scf.for %round = [%c0 to %depth step %c1] unroll {\n"
             assert propose.count(loop) == 1 and propose.count("\n  }\n  command.return\n}\n") == 1
             propose = propose.replace(loop, "  %live_at = index.constant 0 : offset\n  %live_none = scalar.constant 0 : i32\n" + loop +

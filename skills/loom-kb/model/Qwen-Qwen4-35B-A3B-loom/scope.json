@@ -114,6 +114,13 @@
     "moe.prefill.ws128": true
    },
    "evidence": "qwen4-strix-moepf lane, local Strix Halo, perf.py seed 7, interleaved base/new/base/new vs the generated package at 08c16a2c: prefill 1k/2k/8k/16k/32k 2212/2405/2616/2449/2278 -> 2368/2553/2769/2584/2395 tok/s (+5..7 %), decode 71.6/76.3 -> 71.3/76.0 (noise). pf2k HAL profile, us/token: expert gate/up 62.3 -> 47.0, down Q6_K 27.2 -> 17.1, down Q4_K 22.5 -> 14.9 (experts total 112 -> 79). Kernels bit-identical to the 64-row f16 chain (old-vs-new A/B, atol 0). The R9700 program set (its own build) is not keyed and stays on the 64-row tiles."
+  },
+  {
+   "when": {},
+   "set": {
+    "draft.mtp.conf_stop": "0.5"
+   },
+   "evidence": "qwen4-strix-ngram lane, local Strix Halo 123 W, perf.py seed 7 short + c4_steady, interleaved vs the stack package (no stop) over 6 rounds: threshold 0.5 decode 74.67/74.38/74.39 vs base 73.18/72.37/71.99/73.26 (+2.4 %), decode_2k 83.19/82.83/82.95 vs 79.86/78.87/78.97/80.10 (+4.2 %), 4 streams 144.8/144.1/145.0 vs 135.7-144.8 (tie), decode_32k and prefill tie; greedy text identical. Thresholds 0.3/0.4/0.7/0.85 measured lower (0.85: decode +1.5 %, decode_2k -0.5 %: tokens per step 2.45 -> 2.20 at 2k). Step probe at 0.5: verify rows per step 4.0 -> 3.1-3.3 at equal tokens per step (essay 1.97 -> 1.94, 2k 2.45 -> 2.43); the verify MoE's routed experts cost per step follows the live rows (draft.mtp.conf_dead). Stop rule ported from UD-XL (sawansri)."
   }
  ]
 }
