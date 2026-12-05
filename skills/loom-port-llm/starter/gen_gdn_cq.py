@@ -243,7 +243,7 @@ _CONV = re.compile(r"(?m)^(?P<ind> *)kernel\.launch @g_gdn_conv\[%t\]\(%t, %span
                    r"(?P<q>%\w+), (?P<w>%conv_\d+), (?P<out>%\w+)\) : \[index\]\(index, index, index, buffer, buffer, buffer, buffer, buffer, "
                    r"(?P<wt>view<\d+xf32>), buffer\)\n")
 _QKN = re.compile(r"(?m)^(?P<ind> *)scf\.if %gemm \{\n *kernel\.launch @g_gdn_qk_norm_lv\[%t\]\(%t, (?P<x>%\w+), (?P<inv>%\w+), %info\) : "
-                  r"\[index\]\(index, buffer, buffer, buffer\)\n *\} else \{\n")
+                  r"\[index\]\(index, buffer, buffer, buffer\)\n(?P<tail> *\} else \{\n| *\}\n)")
 
 
 def fuse(text):
@@ -267,7 +267,9 @@ def fuse(text):
                f"{m.group('out')}, {q.group('inv')}) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, {m.group('wt')}, buffer, buffer)\n"
                f"{ind}}} else {{\n{ind}  {m.group(0)[len(ind):]}{ind}}}\n")
         qi = q.group("ind")
-        out.append(body[pos:m.start()] + new + body[m.end():q.start()] + f"{qi}scf.if %gemm {{\n{qi}}} else {{\n")
+        # decode.gdn.rec_qk leaves no else branch (the short spans' recurrence normalizes q / k itself): the whole block goes
+        keep = f"{qi}scf.if %gemm {{\n{qi}}} else {{\n" if "else" in q.group("tail") else ""
+        out.append(body[pos:m.start()] + new + body[m.end():q.start()] + keep)
         pos = q.end()
         n += 1
     if not n:
