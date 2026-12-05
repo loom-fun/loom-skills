@@ -65,7 +65,7 @@ Per-kernel timing of one kernel in isolation: `loom-benchmark --profile-final-ba
 Compile-side facts without a GPU: `--compile-report=details` (spills, register pressure, instruction mix, `target_capability_rows`:
 gfx1201 `matrix_fp8_native_kind` / `matrix_bf8_native_kind` = `unscaled`, `matrix_fp4_native_kind` = `none`).
 `--profile-data=counters|counter-ranges|device-metrics|executable-traces` on gfx1201 (kbench suite `prof_counters_r9700`, run
-43803638485, hrx-loom 0.1.0, `profile.c:636`) and on gfx1151 (hrx-loom 0.3.0, 2026-12-05, `profile.c:633`): every one returns
+43803638485, hrx-loom 0.1.0, `profile.c:636`) and on gfx1151 (SDK 0.3.0, 2026-12-05, `profile.c:633`): every one returns
 `UNIMPLEMENTED; unsupported GPU profiling data families 0x10 ...`; the run does not fail, the decoded rows are `state: unavailable`. A named counter
 (`--profile-counter=SQ_WAVES`) with `counters` exits non-zero with the same error. Not a flag problem: the HAL lacks these families (topic `sdk`).
 `--device_profiling_filter_function=<glob>` limits the heavy per-dispatch records to matching kernels (fewer `dropped_records`).

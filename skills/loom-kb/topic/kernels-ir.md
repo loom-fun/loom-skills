@@ -71,7 +71,7 @@ kernel.launch @g_name[%n, %t](%n, %t, %x, %w, %y) : [index, index](index, index,
   - `scf.if %c -> (T) { scf.yield … } else { … }` must yield in both branches.
   - `scf.select` is a select, not a branch.
 
-## Schedule and memory controls (hrx-loom 0.3.0, by GPU)
+## Schedule and memory controls (SDK 0.3.0, by GPU)
 
 Spellings and support from hrx-system e2c41a72 dialect definitions and target tests; guide `functions-and-control.md`,
 workflows `tune-loop-schedules.md` and `agent-driven-kernel-development.md`.
