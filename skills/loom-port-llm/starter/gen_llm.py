@@ -182,9 +182,11 @@ if CFG.get("hc"):
     import prep_weights as _pw  # noqa: E402
     HCW = hc_llm.HC(CFG)
     _mtpl = list(CFG["mtp"]["layers"]) if MTP_LAYER is not None else []
+    _hc_src = {_n: _t["type"] for _n, _t in TENS.items()}   # the checkpoint's formats (the prepared copies reuse some names: hc_*_up)
     TENS.update(HCW.tensors(L, _mtpl, set(CFG.get("recurrent_layers", [])), CFG["gdn"]["v_heads"]))
     HC_PREP = _pw.hc_prep_entries(dict(hidden=H, hc=HCW.HC, rank=HCW.R, layers=L, recurrent_layers=CFG.get("recurrent_layers", []),
-                                       v_heads=CFG["gdn"]["v_heads"], mtp_layers=len(_mtpl)), fmt=HCW.fmt)
+                                       v_heads=CFG["gdn"]["v_heads"], mtp_layers=len(_mtpl)), fmt=HCW.fmt,
+                                  src_fmt=lambda n: _hc_src.get(n, "bf16"))
     for _n, _t in list(TENS.items()):   # small BF16 tensors read as F32 (the PLE conv1d)
         if _t["type"] == "bf16" and _n.endswith("ple_conv1d.weight"):
             HC_PREP.update(_pw.element_entries({_n: ("bf16e", "f32_copy", _t["shape"])}))
@@ -2070,6 +2072,49 @@ def qsa_epoch(iplane0):
             "[index](index, buffer, buffer, buffer, buffer)\n  }\n")
 
 
+def moe_route_fused():
+    """choice moe.route.prefill_fused (MOE_ROUTE_FUSED, opt-in, with moe.route.prefill_gemm, gfx11 program sets only): the router GEMM
+    and the per-token top-k as one launch, g_moe_route_topk_live (gen_moe.route_topk_live): 32 tokens x all experts per workgroup,
+    the WMMA fragments built straight from the global rows, the logits tile in LDS, no %rt_lg. Bit-identical ids and weights."""
+    import gen_gemm_rdna4 as _r4
+    on = os.environ.get("MOE_ROUTE_FUSED", "0").lower() not in ("", "0", "false", "no", "off")
+    return on and moe_route_gemm() and not _r4.enabled() and MOE["experts"] % 32 == 0
+
+
+def moe_route_overlap(text, cmd="@llm_advance", routed=False):
+    """choice moe.route.prefill_overlap (MOE_ROUTE_OVERLAP=1): in `cmd`, each MoE layer's prefill (%gemm) router + top-k launches run
+    in command.concurrent with the shared expert (gate/up GEMM, down GEMM, shared gate), which reads the same h16 / h and writes
+    disjoint buffers (routed=True, MOE_ROUTE_OVERLAP=2: the ws128 records and routed expert GEMMs join the router's serial
+    chain). The decode (else) branch keeps the original sequence; kernels and numerics are unchanged. Returns (text, layers)."""
+    a = text.index("command.def public " + cmd + "(")
+    b = text.find("\ncommand.def ", a + 1)
+    b = len(text) if b < 0 else b
+    body = text[a:b].split("\n")
+    route = re.compile(r"^ *kernel\.launch @g_moe_(route_topk_live|route_gemm_live\w*|topk_live" + (r"|ws_records|wsgu_\w+|wsdn_\w+" if routed else "") + r")\[")
+    out, i, n = [], 0, 0
+    while i < len(body):
+        m = re.match(r"^( *)%w_gsh_(\d+) = command\.parameter ", body[i])
+        if not m:
+            out.append(body[i]); i += 1; continue
+        ind, L = m.group(1), m.group(2)
+        j = next(k for k in range(i, len(body)) if body[k].startswith(f"{ind}%router_{L} = command.parameter "))
+        g = next(k for k in range(j, len(body)) if body[k] == f"{ind}scf.if %gemm {{")
+        r = g + 1
+        while route.match(body[r]):
+            r += 1
+        rl = body[g + 1:r]
+        if not rl:
+            out.append(body[i]); i += 1; continue
+        params = [x for x in body[i:j] if re.match(r"^ *%\w+ = command\.parameter ", x)] + body[j:g]
+        shared = [x for x in body[i:j] if not re.match(r"^ *%\w+ = command\.parameter ", x)]
+        deep = lambda xs, d: ["  " * d + x if x.strip() else x for x in xs]
+        out += params + [f"{ind}scf.if %gemm {{", f"{ind}  command.concurrent {{", f"{ind}    command.serial {{"]
+        out += deep(shared, 3) + [f"{ind}    }}", f"{ind}    command.serial {{"] + deep(rl, 2)
+        out += [f"{ind}    }}", f"{ind}  }}", f"{ind}}} else {{"] + shared + [f"{ind}}}", body[g]]
+        i, n = r, n + 1
+    return text[:a] + "\n".join(out) + text[b:], n
+
+
 def live_row_skip(text, prefill_conds=("%mm", "%gemm", "%big", "%huge"), skip_names=r"attention|qsa_attend|token_info|embed|g_hc_pp"):
     """`text`: the whole model.loom. Returns it with the per-row prefill launches of @llm_advance on `_lv` kernels."""
     defs = {}
@@ -2338,10 +2383,11 @@ def gemm_order(text, spec):
         if m:
             defs[m.group(1)] = i
     copies = {}
+    fmts = [f for f in os.environ.get("GEMM_M256_ORDER_FMTS", "").split(",") if f]   # choice prefill.gemm.m256_order_fmts ('' = every format)
     def sub(m):
         name, args = m.group(1), [a.strip() for a in m.group(3).split(",")]
         nv = NVAL.get(args[2]) if len(args) > 2 else None
-        if name not in defs or nv not in want:
+        if name not in defs or nv not in want or (fmts and not any(name.startswith(f"g_gemm_{f}_") for f in fmts)):
             return m.group(0)
         new = f"{name}_o{want[nv]}"
         copies[new] = (name, want[nv])
@@ -6569,6 +6615,9 @@ def moe_routed(i, b, x="%h", rx="%h", out="%y"):
     gu_out = "%act16" if chain else "%act_sorted"
     rs_tiles = "" if chain else "    kernel.launch @g_row_scale_f16_tiles[%max_rows](%max_rows, %nFE, %act_sorted, %s_rows, %act16, %tile_info) : [index](index, index, buffer, buffer, buffer, buffer)\n"
     route_pf = f"    kernel.launch @g_moe_route_tr_live[%t](%t, {rx}, %router_{i}, {bias}, %ids, %wts, %info) : [index](index, buffer, view<{E * H}x{rty}>, {bias_ty}, buffer, buffer, buffer)\n"
+    ws = moe_ws128() and chain and not fused and not wsc and _GMc.TILE == 64 and __import__("gen_moe_ws128").supports(gu, [fd], H, FE, E)
+    if ws:   # choice moe.prefill.ws128: 128-route records, weight-stationary gate/up + down (gen_moe_ws128), pos[a] = a for the combine
+        USED_MOEWS.add((gu, fd))
     if moe_route_gemm() and rx == "%h" and x == "%h":   # choice moe.route.prefill_gemm: router GEMM on the f16 rows + per-token top-k
         import gen_moe as _GM
         import gen_gemm_rdna4 as _r4
@@ -6577,6 +6626,19 @@ def moe_routed(i, b, x="%h", rx="%h", out="%y"):
             grp = "".join(ln + "\n" for ln in grp.splitlines() if "dual-group" not in ln)
         route_pf = (grp
                     + "    kernel.launch @g_moe_topk_live[%t](%t, %rt_lg, %s_h, %ids, %wts, %info) : [index](index, buffer, buffer, buffer, buffer, buffer)\n")
+        if moe_route_fused():
+            route_pf = (f"    kernel.launch @g_moe_route_topk_live[%t](%t, %h16, %router_{i}, %s_h, %ids, %wts, %info) : "
+                        f"[index](index, buffer, view<{E * H}x{rty}>, buffer, buffer, buffer, buffer)\n")
+    if ws:
+        experts_pf = f"""    kernel.launch @g_moe_ws_records[%t](%t, %ws_rcap, %info, %ids, %ws_recs, %pos) : [index](index, index, buffer, buffer, buffer, buffer)
+{x16}    kernel.launch @g_moe_wsgu_{gun}_k{H}[%ws_rcap](%t, %ws_rcap, %h16, %s_h, %ws_recs, %wge_{i}, {wu}, %act16) : [index](index, index, buffer, buffer, buffer, view<{sg}xi8>, view<{su}xi8>, buffer)
+    kernel.launch @g_moe_wsdn_{fd}_k{FE}[%ws_rcap](%t, %ws_rcap, %act16, %ws_recs, %wde_{i}, %ys_sorted) : [index](index, index, buffer, buffer, view<{sd}xi8>, buffer)
+"""
+    else:
+        experts_pf = f"""    kernel.launch @g_moe_bucket[%t](%t, %max_tiles, %info, %ids, %tile_info, %rowmap, %pos) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+{x16}    kernel.launch @g_moe_ggu_{gun}_k{H}{f16o}[%max_rows, %nFE](%max_rows, %nH, %nFE, %t, %tile_info, %rowmap, %h16, %s_h, %wge_{i}, {wu}{gu_b}, {gu_out}) : [index, index](index, index, index, index, buffer, buffer, buffer, buffer, view<{sg}xi8>, view<{su}xi8>{gu_bt}, buffer)
+{rs_tiles}    kernel.launch @g_moe_gdn_{fd}_k{FE}{f16o}[%max_rows, %nH](%max_rows, %nFE, %nH, %max_rows, %tile_info, %rowmap, %act16, %s_rows, %wde_{i}{dn_b}, %ys_sorted) : [index, index](index, index, index, index, buffer, buffer, buffer, buffer, view<{sd}xi8>{dn_bt}, buffer)
+"""
     return f"""  %router_{i} = command.parameter %weights, "{b}ffn_gate_inp.weight" : view<{E * H}x{rty}>
 """ + (f"""  %ebias_{i} = command.parameter %weights, "{b}exp_probs_b.bias" : view<{E}xf32>
 """ if MOE["probs_bias"] else "") + rbias + "".join(eb.values()) + (f"""  %dsc_{i} = command.parameter %weights, "{b}ffn_down_exps.scale" : view<{E}xf32>
@@ -6584,10 +6646,7 @@ def moe_routed(i, b, x="%h", rx="%h", out="%y"):
 """ + ("" if fused else f"""  %wue_{i} = command.parameter %weights, "{un}" : view<{su}xi8>
 """) + f"""  %wde_{i} = command.parameter %weights, "{b}ffn_down_exps.weight" : view<{sd}xi8>
   scf.if %gemm {{
-{route_pf}{wsc}    kernel.launch @g_moe_bucket[%t](%t, %max_tiles, %info, %ids, %tile_info, %rowmap, %pos) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
-{x16}    kernel.launch @g_moe_ggu_{gun}_k{H}{f16o}[%max_rows, %nFE](%max_rows, %nH, %nFE, %t, %tile_info, %rowmap, %h16, %s_h, %wge_{i}, {wu}{gu_b}, {gu_out}) : [index, index](index, index, index, index, buffer, buffer, buffer, buffer, view<{sg}xi8>, view<{su}xi8>{gu_bt}, buffer)
-{rs_tiles}    kernel.launch @g_moe_gdn_{fd}_k{FE}{f16o}[%max_rows, %nH](%max_rows, %nFE, %nH, %max_rows, %tile_info, %rowmap, %act16, %s_rows, %wde_{i}{dn_b}, %ys_sorted) : [index, index](index, index, index, index, buffer, buffer, buffer, buffer, view<{sd}xi8>{dn_bt}, buffer)
-    kernel.launch @g_moe_combine_sorted{c16}[%t](%t, %max_rows, %ys_sorted, %pos, %wts, {sgarg}{out}) : [index](index, index, buffer, buffer, buffer, {sgty}buffer)
+{route_pf}{wsc}{experts_pf}    kernel.launch @g_moe_combine_sorted{c16}[%t](%t, %max_rows, %ys_sorted, %pos, %wts, {sgarg}{out}) : [index](index, index, buffer, buffer, buffer, {sgty}buffer)
   }} else {{
     kernel.launch @g_moe_route[%t](%t, {rx}, %router_{i}, {bias}, %ids, %wts) : [index](index, buffer, view<{E * H}x{rty}>, {bias_ty}, buffer, buffer)
 {wsc}{hq}    kernel.launch @g_moe_gu_{gun}{q8}_k{H}_r{R}[%nFE, %ta](%nFE, %ta, %ids, {xa}, %wge_{i}, {wu}{gu_b}, %act) : [index, index](index, index, buffer, buffer, view<{sg}xi8>, view<{su}xi8>{gu_bt}, buffer)
@@ -6597,9 +6656,19 @@ def moe_routed(i, b, x="%h", rx="%h", out="%y"):
 """
 
 
+def moe_ws128():
+    """choice moe.prefill.ws128 (MOE_WS128, opt-in): gen_moe_ws128's weight-stationary expert prefill (with moe.prefill.f16_chain)."""
+    import gen_moe_ws128
+    return gen_moe_ws128.enabled()
+
+
+USED_MOEWS = set()   # (gate/up fmt, down fmt) of the gen_moe_ws128 expert prefill kernels
+
+
 def moe_alloc():
     """Scratch buffers of the MoE layers (decode: per assignment; prefill: bucketed 64-row tiles, worst case)."""
     KU, FE = MOE["used"], MOE["ffn"]
+    import gen_moe_ws128
     return f"""  %nFS = index.constant {max(FS, 32)} : index
   %cKU = index.constant {KU} : index
   %ta = index.mul %t, %cKU : index
@@ -6649,7 +6718,7 @@ def moe_alloc():
   %ys_sorted = buffer.alloca<global> align(256) %yss_size : buffer
 """ + ("""  %sg_size = index.scale %t, %b4 : index, offset -> offset
   %sg = buffer.alloca<global> align(256) %sg_size : buffer
-""" if SHGATE else "")
+""" if SHGATE else "") + (gen_moe_ws128.rcap_expr(MOE["experts"]) if moe_ws128() else "")
 
 
 def moe_kernels(row_scale, gemm_fn):
@@ -6662,6 +6731,8 @@ def moe_kernels(row_scale, gemm_fn):
         import gen_gemm_rdna4 as _r4
         if _r4.enabled():
             parts.append(GM.moe_route_gemm_kernels(H, MOE["experts"], MOE["used"], rty, info_fix=True))
+        elif moe_route_fused():   # gfx11-only program set, choice moe.route.prefill_fused: the one-launch router + top-k
+            parts.append(GM.route_topk_live(H, MOE["experts"], MOE["used"], rty))
         else:   # gfx11-only program set: the gfx11 router GEMM without its target attribute, no twin
             parts.append(GM.route_gemm_live(H, MOE["experts"], rty, "rdna3", True).replace(" target(@rdna3)", "", 1) + "\n"
                          + GM.topk_live(MOE["experts"], MOE["used"], True))
@@ -6683,6 +6754,10 @@ def moe_kernels(row_scale, gemm_fn):
     if GM.f16_chain() and not MOE.get("expert_bias") and not MOE.get("act"):
         parts.append(GM.combine_sorted16_chain(H, MOE["used"], acc=bool(FS), gated=SHGATE))
     parts += [comb, GM.bucket(MOE["experts"], MOE["used"]), comb_s] + ([GM.wscale(MOE["experts"], MOE["used"])] if MOE.get("down_scale") else [])
+    if USED_MOEWS:
+        import gen_moe_ws128 as WS
+        parts.append(WS.kernels(sorted({g for g, _ in USED_MOEWS})[0], sorted({d for _, d in USED_MOEWS}), H, MOE["ffn"], MOE["experts"], MOE["used"]))
+        assert len({g for g, _ in USED_MOEWS}) == 1, USED_MOEWS
     for fmt, K, N, mode in sorted(USED_MOE):
         gg = GM.grouped_gemm(fmt, "swiglu" if mode == "gu" else "store", N, K, MOE["experts"], MOE["used"], gemm_fn,
                              fused=bool(MOE.get("gate_up_fused")) and mode == "gu", **xb)
@@ -6761,6 +6836,11 @@ def gdn_layer(i, b, nm, sz, par):
         commit = f"  scf.if %single {{\n  }} else {{\n  {F[1]}\n  }}" if "commit" in df else F[1]
         MIX = "\n".join([F[0]] + ([] if "qk" in df else [F[2]]) + [REC, commit, GATE])
     else:
+        from gen_gdn import rec_qk   # decode.gdn.rec_qk: the short-span recurrences normalize q / k themselves; the chunked long spans need %ginv
+        if rec_qk(g):
+            qk = "  kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)"
+            assert FRONT.count(qk) == 1, "decode.gdn.rec_qk: the plain chain only"
+            FRONT = FRONT.replace(qk, "  scf.if %gemm {\n  " + qk + "\n  }")
         MIX = f"{FRONT}\n{REC}\n{GATE}"
     QKV = ["  " + lin(fmt_of(nm("attn_qkv_gate")), "%h", "%s_h", f"%wqkvz_{i}", sz("attn_qkv_gate"), "%gqz", "%nH", "%nCZ", H) + "\n",
            "  kernel.launch @g_split_qkv_gate[%t](%t, %gqz, %gq, %gz) : [index](index, buffer, buffer, buffer)\n"] if QZ else [
@@ -7944,6 +8024,8 @@ if __name__ == "__main__":
         if PLE_NG:
             import gen_ple
             _pgeo = gen_ple.geometry(CFG, arena_base=GDN["ple_base"])
+            if HCW.geo.get("x16_pad"):   # prefill.hc.rebuild: the f16 residual's padded rows (hc_llm, gen_hc.x16_stride)
+                _pgeo["x16_pad"] = HCW.geo["x16_pad"]
             if PLE_NG.get("stream"):   # the per-epoch request stage the controller runs before the target stage (build.py patches the controller)
                 assert gen_draft.enabled(), "a streamed n-gram embedding table needs the drafted controller (the residual allocation holds the row cache)"
                 program += "\n" + gen_ple.stream_commands(_pgeo)["llm_ple_requests"].replace(" target(@device)", "", 1)   # dual_target.py adds the target
@@ -8028,6 +8110,31 @@ if __name__ == "__main__":
             _first = text.rfind("\n", 0, _first) + 1
             text = text[:_first] + "".join(gen_gdn_ab.kernel(H, GDN["HV"], _f) + "\n" for _f in sorted(gen_gdn_ab.USED)) + text[_first:]
         print("alpha/beta wmma layers:", _nab)
+    if GDN:
+        import gen_gdn_cq
+        if gen_gdn_cq.on():   # choice prefill.gdn.conv_qkn (gen_gdn_cq.py)
+            text, _ncq = gen_gdn_cq.fuse(text)
+            if _ncq:
+                _first = text.index("command.def ")
+                _first = text.rfind("\n", 0, _first) + 1
+                text = text[:_first] + gen_gdn_cq.kernel(CFG, EPS) + "\n" + text[_first:]
+            print("gdn conv+qk-norm tile layers:", _ncq)
+        import gen_gdn_qzc
+        if gen_gdn_qzc.on() and qkvz_split_on():   # choice prefill.gdn.qz_conv (gen_gdn_qzc.py)
+            from gen_gdn import gdn_geometry as _gg
+            _G = _gg(CFG)
+            text, _nqzc, _used = gen_gdn_qzc.fuse(text, _G["C"], _G["K"])
+            if _nqzc:
+                _first = text.index("command.def ")
+                _first = text.rfind("\n", 0, _first) + 1
+                _defs = [gen_gdn_cq.kernel(CFG, EPS, fix=True)]
+                for _qn in sorted(_used):
+                    for _sfx in ("", "_rdna4"):
+                        _k = _kernel_def(text, _qn + _sfx)
+                        if _k is not None:
+                            _defs.append(gen_gdn_qzc.kernel(_k, _qn + _sfx, _qn + "c" + _sfx, _G["C"], _G["HK"], _G["DK"], _G["K"], EPS))
+                text = text[:_first] + "\n".join(_defs) + "\n" + text[_first:]
+            print("gdn qkv GEMM conv epilogue layers:", _nqzc)
     if os.environ.get("POST_NORM_NOH_ALL", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice prefill.fuse.post_norm_noh_all
         text, _nnoh = noh_dead_h(text)
         print("noh (dead h) norms:", _nnoh)
@@ -8145,6 +8252,9 @@ if __name__ == "__main__":
         _first = text.index("command.def ")
         text = text[:_first] + head_screen.kernels(V, H, CHUNKS, NW=int(os.environ.get("HEAD_WAVE_ROWS", "8") or 8)) + "\n" + text[_first:]
         print("head screen: dispatches", _nhs)
+    if os.environ.get("MOE_ROUTE_OVERLAP", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice moe.route.prefill_overlap
+        text, _nov = moe_route_overlap(text, routed=os.environ["MOE_ROUTE_OVERLAP"].strip() == "2")   # 2: the routed expert GEMMs too
+        print("moe route overlap layers:", _nov)
     from formats import lift_context_cap   # choice context.kernel_max: the position / context bounds above 262144 (default: unchanged)
     text = lift_context_cap(text)
     out =os.path.join(out_dir, "model.loom")

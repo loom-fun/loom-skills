@@ -45,6 +45,15 @@ def dec_fuse(G):
     return parts
 
 
+def rec_qk(G=None):
+    """decode.gdn.rec_qk (GDN_REC_QK): the short-span recurrences (decode, verify, the fold's recording kernel and their gfx12 twins)
+    compute their q / k inverse norms from the conv output themselves (dec_fuse's "qk" arithmetic: g_gdn_qk_norm's lane sums and
+    reduction, bit-identical), so g_gdn_qk_norm runs only in GEMM epochs (t >= 64), for the chunked long spans. Drafting included;
+    only the plain chain layout (no fused prefill pairs, no skip_long)."""
+    on = os.environ.get("GDN_REC_QK", "").strip().lower() not in ("", "0", "false", "no", "off")
+    return on and (G is None or bool(_row_lanes(G["DK"], G["DV"])))
+
+
 def kh_line():
     """The value head's key head. GGUF files hold the value heads tiled (llama.cpp's converter reorders them so ggml_repeat
     broadcasts the key heads: value head h reads key head h % HK); an HF safetensors checkpoint keeps them grouped (value heads
@@ -578,7 +587,7 @@ kernel.def export("g_gdn_recurrence") @g_gdn_recurrence(%spans: index) {{
         c11 = chunk11_mode(G)
         sk = short_kernel(cfg, G)
         T[-1] = _recurrence_rows(G, NG, LB, *RL, guard_open, guard_close, "short" if (recurrence_pf(G) or c11) and not sk else None,
-                                 norm_eps=eps if "qk" in dec_fuse(G) else None)
+                                 norm_eps=eps if ("qk" in dec_fuse(G) or rec_qk(G)) else None)
         if recurrence_pf(G) and c11 != "group":
             pf = _recurrence_rows(G, NG, LB, *PF, guard_open, guard_close, "long")
             if c11:   # gfx11 chunked prefill (gen_gdn_chunk.py, arch rdna3) in the pf kernel's place; gfx12 keeps its twin
@@ -684,7 +693,8 @@ kernel.def export("g_gdn_norm_gate") @g_gdn_norm_gate(%tokens: index) {{
     fold = spec and fold_enabled(G)
     if fold:   # GDN_FOLD: the verification variants and the fold launches (draft/gen_draft.verify_program)
         main_class = "short" if (recurrence_pf(G) or chunk11_mode(G)) and not short_kernel(cfg, G) else None
-        text += "\n" + FOLD_RANK + "\n" + _conv_bank(text, G, CU) + "\n" + _recurrence_rows(G, NG, LB, *RL, guard_open, guard_close, main_class, record=True)
+        text += "\n" + FOLD_RANK + "\n" + _conv_bank(text, G, CU) + "\n" + _recurrence_rows(G, NG, LB, *RL, guard_open, guard_close, main_class, record=True,
+                                                                                            norm_eps=eps if rec_qk(G) else None)
         text += "\n" + fold_kernels(G, NG, LB)
         if defer_enabled(G):
             text += "\n" + defer_kernels(G, NG)
@@ -698,11 +708,11 @@ kernel.def export("g_gdn_norm_gate") @g_gdn_norm_gate(%tokens: index) {{
         if mode == "pf":
             ck = ck.replace("g_gdn_chunk_rdna4", "g_gdn_recurrence_pf_rdna4")
         else:   # the sequential kernel's gfx12 twin runs the spans shorter than the chunk kernel's minimum
-            twin = _recurrence_rows(G, NG, LB, *RL, guard_open, guard_close, "short")
+            twin = _recurrence_rows(G, NG, LB, *RL, guard_open, guard_close, "short", norm_eps=eps if rec_qk(G) else None)
             twin = twin.replace('kernel.def export("g_gdn_recurrence") @g_gdn_recurrence(', 'kernel.def target(@rdna4) export("g_gdn_recurrence_rdna4") @g_gdn_recurrence_rdna4(', 1)
             assert "g_gdn_recurrence_rdna4" in twin
             if fold:
-                rt = _recurrence_rows(G, NG, LB, *RL, guard_open, guard_close, "short", record=True)
+                rt = _recurrence_rows(G, NG, LB, *RL, guard_open, guard_close, "short", record=True, norm_eps=eps if rec_qk(G) else None)
                 twin += "\n" + rt.replace('kernel.def export("g_gdn_recurrence_rec") @g_gdn_recurrence_rec(', 'kernel.def target(@rdna4) export("g_gdn_recurrence_rec_rdna4") @g_gdn_recurrence_rec_rdna4(', 1)
             ck = twin + "\n" + ck
         text = text + "\n" + ck

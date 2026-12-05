@@ -64,8 +64,35 @@ _on = lambda v: v.strip().lower() not in ("", "0", "false", "no", "off", "none")
 COMPACT = _on(os.environ.get("QSA_COMPACT_CACHE", "0"))
 # choice qsa.select.split: tiled selection as a sharded score kernel plus a histogram select kernel (gfx12 only, index_launches)
 SPLIT = _on(os.environ.get("QSA_SPLIT_SELECT", "0"))
+# choice qsa.attend.pack (gfx11 program sets; 16 = off): qsa_union / qsa_attend_tiles per PACK-token subtile of a 16-token tile, the
+# PACK tokens x all G query heads of a KV head packed in the WMMA columns of one workgroup (column c: token c % PACK, head
+# c // PACK of the wave's head slot), over the union of the PACK tokens' blocks (adjacent tokens' selections overlap: a 4-token
+# union is ~1.7 x one selection where a 16-token union is ~3.4 x); K / V are staged once per KV head (the base kernel stages
+# them once per query-head group). Choice qsa.attend.kt: keys per key tile of the packed kernel (0: gen_flash2s.py's 32).
+# Only a gfx11-only program set (LOOM_RDNA4 off: no gfx12 twins) packs; a set with twins keeps 16.
+_G11 = os.environ.get("LOOM_RDNA4", "1").strip().lower() in ("", "0", "false", "no", "off")
+PACK = int(os.environ.get("QSA_ATTEND_PACK", "16") or 16) if _G11 else 16
+PACK_KT = int(os.environ.get("QSA_ATTEND_KT", "0") or 0)
+assert PACK in (2, 4, 8, 16), PACK
 SPLIT_COHORT = 8      # tiles per split launch pair: 8 x 16 score rows of context / KP i32 fit the qsa_scores scratch (GSEL rows)
 SPLIT_SHARD = 4096    # positions per score workgroup of qsa_score_tiles_split_rdna4 (16 rounds of 64 blocks at KP 4)
+# choice qsa.decode.chunk_listed: qsa_score_chunk's grid x = min(sparse tokens, CAPD) read from qsa_counts (indirect dispatch) instead
+# of CAPD: a pass with no sparse token (every decode / verify below NSEL) launches no workgroup instead of CAPD x context / 4096 empty ones
+CHUNK_LISTED = _on(os.environ.get("QSA_CHUNK_LISTED", "0"))
+# choice qsa.decode.gemv_unroll: qsa_index_k / qsa_index_q's GEMV path (at most GT rows) issues U column-chunks' loads before their
+# FMAs (same per-lane FMA order and reduction: bit-identical); 1 = one chunk per loop trip (64 dependent load rounds at hidden 2048)
+GEMV_U = int(os.environ.get("QSA_GEMV_U", "1") or 1)
+# gfx11 program sets (no rdna4 twins) with qsa.select.split: the same pair as gfx11 kernels qsa_score_tiles_split /
+# qsa_select_scored_tiles; choice qsa.select.split_cohort sizes their cohorts (1024-position score shards served a different
+# greedy text on a 15k-token prompt though the kernel cases matched: the shard stays SPLIT_SHARD)
+SPLIT_COHORT11 = int(os.environ.get("QSA_SPLIT_COHORT", "0") or 0) or SPLIT_COHORT
+SPLIT_SHARD11 = SPLIT_SHARD
+assert 16 * SPLIT_COHORT11 <= 256, SPLIT_COHORT11
+
+
+def _split11():
+    """qsa.select.split on a gfx11-only program set: the gfx11 split kernels (the gfx12 pair otherwise)."""
+    return os.environ.get("LOOM_RDNA4", "1").strip().lower() in ("", "0", "false", "no", "off")
 
 
 class Geo:
@@ -564,145 +591,131 @@ kernel.def export("qsa_plan") @qsa_plan(%tokens: index) {{
 
 
 GT = 8   # index_k / index_q: at most GT rows (decode, MTP verify) take the GEMV path
+# choice qsa.proj.tile64: index_k / index_q's tiled path in 64-token x 64-column tiles, 4 x 4 outputs per lane from two
+# 16-byte LDS reads per k (the 32 x 32 path: 2 x 2 from four 4-byte reads); every output's FMA chain over k is unchanged
+# (same operands, same order): bit-identical results
+PROJ64 = _on(os.environ.get("QSA_PROJ_TILE64", "0")) and _G11   # gfx11 program sets (measured there)
 
 
-def k_proj(geo, kind, listed):
-    """x [T, H] f32 . W^T (BF16 [N, H]) in 32-token x 32-column tiles (lane: tokens lt, lt + 16; columns lc, lc + 16).
-    kind 'k': every token (grid over %tokens), N = ID, live tokens' F16 results into the indexer cache's raw slot.
-    kind 'q': the sparse tokens of lists[0] (indirect), N = IH * ID, F32 rows qraw[token]."""
-    N = geo.ID if kind == "k" else geo.IH * geo.ID
-    H = geo.H
-    NCT = N // 32
-    name = "qsa_index_k" if kind == "k" else "qsa_index_q"
+def proj64(geo, kind, N, H, small_rows, gemv_text):
+    """k_proj's tiled path with 64 x 64 tiles (choice qsa.proj.tile64): lane (16 x 16 grid) owns tokens 4 (lane / 16) .. + 3 and
+    columns 4 (lane % 16) .. + 3; per 32-wide k step the 64 tokens' x and the 64 columns' W (BF16 -> F32) are staged k-major in
+    LDS ([k][64 + 4]), so a lane reads its 4 x and 4 w values as two vector<4> loads; acc = fma(x, w, acc) over k in order."""
+    NC = N // 64
+    KS = 68
+    q = kind == "q"
+    rows = "%n_rows" if q else "%tokens"
 
-    def grid_gemv(rows):
-        return f"""  %gt = index.constant {GT} : index
-  %gng = index.constant {N // 8} : index
-  %gsmall = index.cmp ule, {rows}, %gt : index
-  %gzero = index.constant 0 : index
-  %gnone = index.cmp eq, {rows}, %gzero : index
-  %gone = scf.select %gnone, %gzero, %c1 : index
-  %gx = scf.select %gsmall, %gng, %cnt : index
-  %gy = scf.select %gsmall, %gone, %tt : index"""   # no rows (index_q with no sparse token: every decode below NSEL): no workgroups
-    if kind == "k":
-        hdr = f"""kernel.def export("{name}") @{name}(%tokens: index) {{
-  %c1 = index.constant 1 : index
-  %c31 = index.constant 31 : index
-  %c32 = index.constant 32 : index
-  %cnt = index.constant {NCT} : index
-  %clanes = index.constant 256 : index
-  %tt_a = index.add %tokens, %c31 : index
-  %tt = index.div %tt_a, %c32 : index
-{grid_gemv("%tokens")}
-  kernel.launch.config workgroups(%gx, %gy, %c1) workgroup_size(%clanes, %c1, %c1) : index
-}} launch(%tokens_arg: index, %context_arg: index, %pool_arg: index, %iplane: index, %ihalf: index, %x: buffer, %w: buffer, %info: buffer, %origins: buffer, %arena: buffer{MR_ARGS if geo.MROPE else ""}{CK_ARG if COMPACT else ""}) {{"""
-        rows = "%tokens"
-    else:
-        def grid(c):
-            return (f"  %c31 = index.constant 31 : index\n  %c32 = index.constant 32 : index\n  %cnt = index.constant {NCT} : index\n"
-                    f"  %tt_a = index.add {c}, %c31 : index\n  %tt = index.div %tt_a, %c32 : index\n{grid_gemv(c)}", "%gx", "%gy", "%c1", 256)
-        hdr = head(name, 0, grid, "%tokens_arg: index, %counts: buffer, %lists: buffer, %x: buffer, %w: buffer, %qraw: buffer", listed)
-        rows = "%n_rows"
-    t = [hdr, f"""  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, {MAX_T})] : index
-{common()}
-  %c32 = index.constant 32 : index
-  %c33 = index.constant 33 : index
-  %c256 = index.constant 256 : index
-  %zero_f = scalar.constant 0.0 : f32
-  %ct_id = kernel.workgroup.id<x> : index
-  %ctg = index.assume %ct_id [range(%ct_id, 0, {N // 8 - 1})] : index
-  %tt_id = kernel.workgroup.id<y> : index
-  %lane_id = kernel.workitem.id<x> : index
-  %lane = index.assume %lane_id [range(%lane_id, 0, 255)] : index
-  %lt = index.div %lane, %c16 : index
-  %lc = index.rem %lane, %c16 : index
-  %info_view = buffer.view %info[%zero] : buffer -> view<[%tokens]x4xi32>""" if kind == "k" else f"""  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, {MAX_T})] : index
-{common()}
-  %c32 = index.constant 32 : index
-  %c33 = index.constant 33 : index
-  %c256 = index.constant 256 : index
-  %zero_f = scalar.constant 0.0 : f32
-  %ct_id = kernel.workgroup.id<x> : index
-  %ctg = index.assume %ct_id [range(%ct_id, 0, {N // 8 - 1})] : index
-  %tt_id = kernel.workgroup.id<y> : index
-  %lane_id = kernel.workitem.id<x> : index
-  %lane = index.assume %lane_id [range(%lane_id, 0, 255)] : index
-  %lt = index.div %lane, %c16 : index
-  %lc = index.rem %lane, %c16 : index
-  %counts_view = buffer.view %counts[%zero] : buffer -> view<4xi32>
-  %n32 = view.load %counts_view[%c0] : view<4xi32> -> i32
-  %n_b = scalar.assume %n32 [range(%n32, 0, {MAX_T})] : i32
-  %n_i = index.cast %n_b : i32 to index
-  %n_rows = index.min %n_i, %tokens : index
-  %list_view = buffer.view %lists[%zero] : buffer -> view<3x[%tokens]xi32>"""]
-    # the token (x row) of tile slot e, valid flag
-    def token_of(e, pfx, ind="    "):
-        s = f"""{ind}%{pfx}_slot_v = index.madd %tt_id, %c32, {e} : index
-{ind}%{pfx}_ok = index.cmp ult, %{pfx}_slot_v, {rows} : index
-{ind}%{pfx}_slot_c = scf.select %{pfx}_ok, %{pfx}_slot_v, %c0 : index
-{ind}%{pfx}_slot = index.assume %{pfx}_slot_c [lt(%{pfx}_slot_c, %tokens)] : index"""
-        if kind == "q":
+    def tok(e, p, ind):
+        s = f"""{ind}%{p}_slot_v = index.madd %tt_id, %c64p, {e} : index
+{ind}%{p}_ok = index.cmp ult, %{p}_slot_v, {rows} : index
+{ind}%{p}_slot_c = scf.select %{p}_ok, %{p}_slot_v, %c0 : index
+{ind}%{p}_slot = index.assume %{p}_slot_c [lt(%{p}_slot_c, %tokens)] : index"""
+        if q:
             s += f"""
-{ind}%{pfx}_tok32 = view.load %list_view[%c0, %{pfx}_slot] : view<3x[%tokens]xi32> -> i32
-{ind}%{pfx}_tok_b = scalar.assume %{pfx}_tok32 [range(%{pfx}_tok32, 0, {MAX_T - 1})] : i32
-{ind}%{pfx}_tok_i = index.cast %{pfx}_tok_b : i32 to index
-{ind}%{pfx}_tok_c = scf.select %{pfx}_ok, %{pfx}_tok_i, %c0 : index
-{ind}%{pfx}_tok = index.assume %{pfx}_tok_c [lt(%{pfx}_tok_c, %tokens)] : index"""
+{ind}%{p}_tok32 = view.load %list_view[%c0, %{p}_slot] : view<3x[%tokens]xi32> -> i32
+{ind}%{p}_tok_b = scalar.assume %{p}_tok32 [range(%{p}_tok32, 0, {MAX_T - 1})] : i32
+{ind}%{p}_tok_i = index.cast %{p}_tok_b : i32 to index
+{ind}%{p}_tok_c = scf.select %{p}_ok, %{p}_tok_i, %c0 : index
+{ind}%{p}_tok = index.assume %{p}_tok_c [lt(%{p}_tok_c, %tokens)] : index"""
         else:
-            s += f"\n{ind}%{pfx}_tok = index.assume %{pfx}_slot [lt(%{pfx}_slot, %tokens)] : index"
+            s += f"\n{ind}%{p}_tok = index.assume %{p}_slot [lt(%{p}_slot, %tokens)] : index"
         return s
-    small_rows = "%tokens" if kind == "k" else "%n_i"
-
-    def gemv():
-        g = [f"""  %gt_b = index.constant {GT} : index
-  %small = index.cmp ule, {small_rows}, %gt_b : index
-  scf.if %small {{
-    %gw_id = kernel.subgroup.id : index
-    %gw = index.assume %gw_id [range(%gw_id, 0, 7)] : index
-    %gl_id = kernel.subgroup.lane.id : index
-    %gl = index.assume %gl_id [range(%gl_id, 0, 31)] : index
-    %c8g = index.constant 8 : index
-    %gn_v = index.madd %ctg, %c8g, %gw : index
-    %gn = index.assume %gn_v [range(%gn_v, 0, {N - 1})] : index
-    %gck = index.constant {H} : index"""]
-        for e in range(GT):
-            g.append(f"    %ge{e} = index.constant {e} : index\n{token_of(f'%ge{e}', f'g{e}')}")
-        inits = ", ".join(f"%gs{e} = %zero_f : f32" for e in range(GT))
-        f32s = ", ".join(["f32"] * GT)
-        g.append(f"""    {", ".join(f"%ga{e}" for e in range(GT))} = scf.for %gk = [%c0 to %gck step %c32]({inits}) -> ({f32s}) {{
-      %gh = index.add %gk, %gl : index
-      %gwb = view.load %w_view[%gn, %gh] : view<{N}x{H}xbf16> -> bf16
-      %gwf = scalar.extf %gwb : bf16 to f32""")
-        for e in range(GT):
-            g.append(f"""      %gx{e} = view.load %x_view[%g{e}_tok, %gh] : view<[%tokens]x{H}xf32> -> f32
-      %gq{e} = scalar.fmaf %gx{e}, %gwf, %gs{e} : f32""")
-        g.append(f"""      scf.yield {", ".join(f"%gq{e}" for e in range(GT))} : {f32s}
+    out = [f"""  %x_view = buffer.view %x[%zero] : buffer -> view<[%tokens]x{H}xf32>
+  %w_view = buffer.view %w[%zero] : buffer -> view<{N}x{H}xbf16>
+{gemv_text}
+  %big_rows = index.cmp ugt, {small_rows}, %gt_b : index
+  %nct_c = index.constant {NC} : index
+  %ct_in = index.cmp ult, %ct_id, %nct_c : index
+  %big = scalar.andi %big_rows, %ct_in : i1
+  scf.if %big {{
+  %ct = index.assume %ct_id [range(%ct_id, 0, {NC - 1})] : index
+  %c64p = index.constant 64 : index
+  %c4p = index.constant 4 : index
+  %lds_bytes = index.constant {2 * 32 * KS * 4} : offset
+  %lds = buffer.alloca<workgroup> align(16) %lds_bytes : buffer
+  %xs = buffer.view %lds[%zero] : buffer -> view<32x{KS}xf32>
+  %ws_off = index.constant {32 * KS * 4} : offset
+  %ws = buffer.view %lds[%ws_off] : buffer -> view<32x{KS}xf32>
+  %ld_kk = index.rem %lane, %c32 : index
+  %ld_r = index.div %lane, %c32 : index
+  %p_t4 = index.mul %lt, %c4p : index
+  %p_c4 = index.mul %lc, %c4p : index
+  %ck = index.constant {H} : index"""]
+    loads = []
+    for i in range(8):
+        loads.append(f"""    %e{i}_c = index.constant {8 * i} : index
+    %e{i} = index.add %ld_r, %e{i}_c : index
+{tok(f"%e{i}", f"x{i}", "    ")}
+    %kx{i} = index.add %k0, %ld_kk : index
+    %xv{i}_raw = view.load %x_view[%x{i}_tok, %kx{i}] : view<[%tokens]x{H}xf32> -> f32
+    %xv{i} = scf.select %x{i}_ok, %xv{i}_raw, %zero_f : f32
+    view.store %xv{i}, %xs[%ld_kk, %e{i}] : f32, view<32x{KS}xf32>
+    %wn{i} = index.madd %ct, %c64p, %e{i} : index
+    %wn{i}_b = index.assume %wn{i} [range(%wn{i}, 0, {N - 1})] : index
+    %wb{i} = view.load %w_view[%wn{i}_b, %kx{i}] : view<{N}x{H}xbf16> -> bf16
+    %wf{i} = scalar.extf %wb{i} : bf16 to f32
+    view.store %wf{i}, %ws[%ld_kk, %e{i}] : f32, view<32x{KS}xf32>""")
+    acc = [f"%s{i}{j}" for i in range(4) for j in range(4)]
+    res = [f"%a{i}{j}" for i in range(4) for j in range(4)]
+    pp = [f"%p{i}{j}" for i in range(4) for j in range(4)]
+    rr = [f"%r{i}{j}" for i in range(4) for j in range(4)]
+    f16 = ", ".join(["f32"] * 16)
+    fm = []
+    for i in range(4):
+        fm.append(f"      %xa{i} = vector.extract %xv[%c{i}e] : vector<4xf32> -> f32")
+    for j in range(4):
+        fm.append(f"      %wa{j} = vector.extract %wv[%c{j}e] : vector<4xf32> -> f32")
+    for i in range(4):
+        for j in range(4):
+            fm.append(f"      %q{i}{j} = scalar.fmaf %xa{i}, %wa{j}, %p{i}{j} : f32")
+    out.append(f"""  %c0e = index.constant 0 : index
+  %c1e = index.constant 1 : index
+  %c2e = index.constant 2 : index
+  %c3e = index.constant 3 : index
+  {", ".join(res)} = scf.for %k0 = [%c0 to %ck step %c32]({", ".join(f"{a} = %zero_f : f32" for a in acc)}) -> ({f16}) {{
+{chr(10).join(loads)}
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    {", ".join(rr)} = scf.for %kk = [%c0 to %c32 step %c1]({", ".join(f"{p} = {a} : f32" for p, a in zip(pp, acc))}) -> ({f16}) {{
+      %xv = vector.load %xs[%kk, %p_t4] : view<32x{KS}xf32> -> vector<4xf32>
+      %wv = vector.load %ws[%kk, %p_c4] : view<32x{KS}xf32> -> vector<4xf32>
+{chr(10).join(fm)}
+      scf.yield {", ".join(f"%q{i}{j}" for i in range(4) for j in range(4))} : {f16}
     }}
-    %glead = index.cmp eq, %gl, %c0 : index""")
-        for e in range(GT):
-            g.append(f"    %gr{e} = kernel.subgroup.reduce<addf> %ga{e} : f32")
-            if kind == "k":
-                g.append(f"""    %g{e}_live32 = view.load %info_view[%g{e}_tok, %c2] : view<[%tokens]x4xi32> -> i32
-    %g{e}_live = scalar.cmpi ne, %g{e}_live32, %c0_i32 : i32
-    %g{e}_okl = scalar.andi %g{e}_ok, %g{e}_live : i1
-    %g{e}_st = scalar.andi %g{e}_okl, %glead : i1
-    scf.if %g{e}_st {{
-      %g{e}_row32 = view.load %info_view[%g{e}_tok, %c0] : view<[%tokens]x4xi32> -> i32
-      %g{e}_pos32 = view.load %info_view[%g{e}_tok, %c1] : view<[%tokens]x4xi32> -> i32
-      %g{e}_row_b = scalar.assume %g{e}_row32 [range(%g{e}_row32, 0, 2147483646)] : i32
-      %g{e}_row = index.cast %g{e}_row_b : i32 to index
-      %g{e}_pos_b = scalar.assume %g{e}_pos32 [range(%g{e}_pos32, 0, {MAX_CTX - 1})] : i32
-      %g{e}_pos = index.cast %g{e}_pos_b : i32 to index
-{raw_key_store(geo, f"g{e}", "      ", [f"%g{e}_h = scalar.fptrunc %gr{e} : f32 to f16"], [(f"%g{e}_h", "%gn")])}
-    }}""")
-            else:
-                g.append(f"""    %g{e}_st = scalar.andi %g{e}_ok, %glead : i1
-    scf.if %g{e}_st {{
-      %g{e}_q = buffer.view %qraw[%zero] : buffer -> view<[%tokens]x{N}xf32>
-      view.store %gr{e}, %g{e}_q[%g{e}_tok, %gn] : f32, view<[%tokens]x{N}xf32>
-    }}""")
-        g.append("  }")
-        return "\n".join(g)
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    scf.yield {", ".join(rr)} : {f16}
+  }}
+  %col0 = index.madd %ct, %c64p, %p_c4 : index""")
+    for j in range(1, 4):
+        out.append(f"  %cj{j} = index.constant {j} : index\n  %col{j} = index.add %col0, %cj{j} : index")
+    for i in range(4):
+        out.append(f"  %ti{i} = index.constant {i} : index\n  %te{i} = index.add %p_t4, %ti{i} : index")
+        if kind == "k":
+            out.append(f"""{tok(f"%te{i}", f"o{i}", "  ")}
+  %o{i}_live32 = view.load %info_view[%o{i}_tok, %c2] : view<[%tokens]x4xi32> -> i32
+  %o{i}_live = scalar.cmpi ne, %o{i}_live32, %c0_i32 : i32
+  %o{i}_store = scalar.andi %o{i}_ok, %o{i}_live : i1
+  scf.if %o{i}_store {{
+    %o{i}_row32 = view.load %info_view[%o{i}_tok, %c0] : view<[%tokens]x4xi32> -> i32
+    %o{i}_pos32 = view.load %info_view[%o{i}_tok, %c1] : view<[%tokens]x4xi32> -> i32
+    %o{i}_row_b = scalar.assume %o{i}_row32 [range(%o{i}_row32, 0, 2147483646)] : i32
+    %o{i}_row = index.cast %o{i}_row_b : i32 to index
+    %o{i}_pos_b = scalar.assume %o{i}_pos32 [range(%o{i}_pos32, 0, {MAX_CTX - 1})] : i32
+    %o{i}_pos = index.cast %o{i}_pos_b : i32 to index
+{raw_key_store(geo, f"o{i}", "    ", [f"%o{i}_h{j} = scalar.fptrunc %a{i}{j} : f32 to f16" for j in range(4)],
+               [(f"%o{i}_h{j}", f"%col{j}") for j in range(4)])}
+  }}""")
+        else:
+            out.append(f"""{tok(f"%te{i}", f"o{i}", "  ")}
+  scf.if %o{i}_ok {{
+    %o{i}_q = buffer.view %qraw[%zero] : buffer -> view<[%tokens]x{N}xf32>""" + "".join(f"""
+    view.store %a{i}{j}, %o{i}_q[%o{i}_tok, %col{j}] : f32, view<[%tokens]x{N}xf32>""" for j in range(4)) + """
+  }""")
+    return "\n".join(out)
+
+
+def _proj32(geo, kind, N, NCT, H, t, gemv, token_of, small_rows):
+    """k_proj's tiled path: 32-token x 32-column tiles (lane: tokens lt, lt + 16; columns lc, lc + 16)."""
     t.append(f"""  %lds_bytes = index.constant {2 * 32 * 33 * 4} : offset
   %lds = buffer.alloca<workgroup> align(16) %lds_bytes : buffer
   %xs = buffer.view %lds[%zero] : buffer -> view<32x33xf32>
@@ -778,7 +791,173 @@ def k_proj(geo, kind, listed):
     view.store {vals[0]}, %o{ti}_q[%o{ti}_tok, %col_a] : f32, view<[%tokens]x{N}xf32>
     view.store {vals[1]}, %o{ti}_q[%o{ti}_tok, %col_b] : f32, view<[%tokens]x{N}xf32>
   }}""")
-    t.append("  }\n" + (first_positions(geo) if kind == "k" and geo.MROPE else "") + "  kernel.return\n}\n")
+
+
+def k_proj(geo, kind, listed):
+    """x [T, H] f32 . W^T (BF16 [N, H]) in 32-token x 32-column tiles (lane: tokens lt, lt + 16; columns lc, lc + 16).
+    kind 'k': every token (grid over %tokens), N = ID, live tokens' F16 results into the indexer cache's raw slot.
+    kind 'q': the sparse tokens of lists[0] (indirect), N = IH * ID, F32 rows qraw[token]."""
+    N = geo.ID if kind == "k" else geo.IH * geo.ID
+    H = geo.H
+    NCT = N // 32
+    name = "qsa_index_k" if kind == "k" else "qsa_index_q"
+
+    def grid_gemv(rows):
+        return f"""  %gt = index.constant {GT} : index
+  %gng = index.constant {N // 8} : index
+  %gsmall = index.cmp ule, {rows}, %gt : index
+  %gzero = index.constant 0 : index
+  %gnone = index.cmp eq, {rows}, %gzero : index
+  %gone = scf.select %gnone, %gzero, %c1 : index
+  %gx = scf.select %gsmall, %gng, %cnt : index
+  %gy = scf.select %gsmall, %gone, %tt : index"""   # no rows (index_q with no sparse token: every decode below NSEL): no workgroups
+    if kind == "k":
+        TW = 64 if PROJ64 else 32
+        hdr = f"""kernel.def export("{name}") @{name}(%tokens: index) {{
+  %c1 = index.constant 1 : index
+  %c31 = index.constant {TW - 1} : index
+  %c32 = index.constant {TW} : index
+  %cnt = index.constant {N // TW} : index
+  %clanes = index.constant 256 : index
+  %tt_a = index.add %tokens, %c31 : index
+  %tt = index.div %tt_a, %c32 : index
+{grid_gemv("%tokens")}
+  kernel.launch.config workgroups(%gx, %gy, %c1) workgroup_size(%clanes, %c1, %c1) : index
+}} launch(%tokens_arg: index, %context_arg: index, %pool_arg: index, %iplane: index, %ihalf: index, %x: buffer, %w: buffer, %info: buffer, %origins: buffer, %arena: buffer{MR_ARGS if geo.MROPE else ""}{CK_ARG if COMPACT else ""}) {{"""
+        rows = "%tokens"
+    else:
+        def grid(c):
+            TW = 64 if PROJ64 else 32
+            return (f"  %c31 = index.constant {TW - 1} : index\n  %c32 = index.constant {TW} : index\n  %cnt = index.constant {N // TW} : index\n"
+                    f"  %tt_a = index.add {c}, %c31 : index\n  %tt = index.div %tt_a, %c32 : index\n{grid_gemv(c)}", "%gx", "%gy", "%c1", 256)
+        hdr = head(name, 0, grid, "%tokens_arg: index, %counts: buffer, %lists: buffer, %x: buffer, %w: buffer, %qraw: buffer", listed)
+        rows = "%n_rows"
+    t = [hdr, f"""  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, {MAX_T})] : index
+{common()}
+  %c32 = index.constant 32 : index
+  %c33 = index.constant 33 : index
+  %c256 = index.constant 256 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %ct_id = kernel.workgroup.id<x> : index
+  %ctg = index.assume %ct_id [range(%ct_id, 0, {N // 8 - 1})] : index
+  %tt_id = kernel.workgroup.id<y> : index
+  %lane_id = kernel.workitem.id<x> : index
+  %lane = index.assume %lane_id [range(%lane_id, 0, 255)] : index
+  %lt = index.div %lane, %c16 : index
+  %lc = index.rem %lane, %c16 : index
+  %info_view = buffer.view %info[%zero] : buffer -> view<[%tokens]x4xi32>""" if kind == "k" else f"""  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, {MAX_T})] : index
+{common()}
+  %c32 = index.constant 32 : index
+  %c33 = index.constant 33 : index
+  %c256 = index.constant 256 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %ct_id = kernel.workgroup.id<x> : index
+  %ctg = index.assume %ct_id [range(%ct_id, 0, {N // 8 - 1})] : index
+  %tt_id = kernel.workgroup.id<y> : index
+  %lane_id = kernel.workitem.id<x> : index
+  %lane = index.assume %lane_id [range(%lane_id, 0, 255)] : index
+  %lt = index.div %lane, %c16 : index
+  %lc = index.rem %lane, %c16 : index
+  %counts_view = buffer.view %counts[%zero] : buffer -> view<4xi32>
+  %n32 = view.load %counts_view[%c0] : view<4xi32> -> i32
+  %n_b = scalar.assume %n32 [range(%n32, 0, {MAX_T})] : i32
+  %n_i = index.cast %n_b : i32 to index
+  %n_rows = index.min %n_i, %tokens : index
+  %list_view = buffer.view %lists[%zero] : buffer -> view<3x[%tokens]xi32>"""]
+    # the token (x row) of tile slot e, valid flag
+    def token_of(e, pfx, ind="    "):
+        s = f"""{ind}%{pfx}_slot_v = index.madd %tt_id, %c32, {e} : index
+{ind}%{pfx}_ok = index.cmp ult, %{pfx}_slot_v, {rows} : index
+{ind}%{pfx}_slot_c = scf.select %{pfx}_ok, %{pfx}_slot_v, %c0 : index
+{ind}%{pfx}_slot = index.assume %{pfx}_slot_c [lt(%{pfx}_slot_c, %tokens)] : index"""
+        if kind == "q":
+            s += f"""
+{ind}%{pfx}_tok32 = view.load %list_view[%c0, %{pfx}_slot] : view<3x[%tokens]xi32> -> i32
+{ind}%{pfx}_tok_b = scalar.assume %{pfx}_tok32 [range(%{pfx}_tok32, 0, {MAX_T - 1})] : i32
+{ind}%{pfx}_tok_i = index.cast %{pfx}_tok_b : i32 to index
+{ind}%{pfx}_tok_c = scf.select %{pfx}_ok, %{pfx}_tok_i, %c0 : index
+{ind}%{pfx}_tok = index.assume %{pfx}_tok_c [lt(%{pfx}_tok_c, %tokens)] : index"""
+        else:
+            s += f"\n{ind}%{pfx}_tok = index.assume %{pfx}_slot [lt(%{pfx}_slot, %tokens)] : index"
+        return s
+    small_rows = "%tokens" if kind == "k" else "%n_i"
+
+    def gemv():
+        g = [f"""  %gt_b = index.constant {GT} : index
+  %small = index.cmp ule, {small_rows}, %gt_b : index
+  scf.if %small {{
+    %gw_id = kernel.subgroup.id : index
+    %gw = index.assume %gw_id [range(%gw_id, 0, 7)] : index
+    %gl_id = kernel.subgroup.lane.id : index
+    %gl = index.assume %gl_id [range(%gl_id, 0, 31)] : index
+    %c8g = index.constant 8 : index
+    %gn_v = index.madd %ctg, %c8g, %gw : index
+    %gn = index.assume %gn_v [range(%gn_v, 0, {N - 1})] : index
+    %gck = index.constant {H} : index"""]
+        for e in range(GT):
+            g.append(f"    %ge{e} = index.constant {e} : index\n{token_of(f'%ge{e}', f'g{e}')}")
+        inits = ", ".join(f"%gs{e} = %zero_f : f32" for e in range(GT))
+        f32s = ", ".join(["f32"] * GT)
+        U = GEMV_U
+        assert U >= 1 and H % (32 * U) == 0, ("QSA_GEMV_U", U, H)
+        if U == 1:
+            g.append(f"""    {", ".join(f"%ga{e}" for e in range(GT))} = scf.for %gk = [%c0 to %gck step %c32]({inits}) -> ({f32s}) {{
+      %gh = index.add %gk, %gl : index
+      %gwb = view.load %w_view[%gn, %gh] : view<{N}x{H}xbf16> -> bf16
+      %gwf = scalar.extf %gwb : bf16 to f32""")
+            for e in range(GT):
+                g.append(f"""      %gx{e} = view.load %x_view[%g{e}_tok, %gh] : view<[%tokens]x{H}xf32> -> f32
+      %gq{e} = scalar.fmaf %gx{e}, %gwf, %gs{e} : f32""")
+        else:   # U chunks per trip: every load first, then the FMAs in chunk order (each lane's FMA chain unchanged)
+            g.append(f"""    %gstep = index.constant {32 * U} : index
+    {", ".join(f"%ga{e}" for e in range(GT))} = scf.for %gk = [%c0 to %gck step %gstep]({inits}) -> ({f32s}) {{""")
+            for u in range(U):
+                g.append(f"""      %gh{u}_o = index.constant {32 * u} : index
+      %gh{u}_k = index.add %gk, %gh{u}_o : index
+      %gh{u} = index.add %gh{u}_k, %gl : index
+      %gwb{u} = view.load %w_view[%gn, %gh{u}] : view<{N}x{H}xbf16> -> bf16""")
+                for e in range(GT):
+                    g.append(f"      %gx{e}_{u} = view.load %x_view[%g{e}_tok, %gh{u}] : view<[%tokens]x{H}xf32> -> f32")
+            for u in range(U):
+                g.append(f"      %gwf{u} = scalar.extf %gwb{u} : bf16 to f32")
+                for e in range(GT):
+                    prev = f"%gs{e}" if u == 0 else f"%gq{e}_{u - 1}"
+                    g.append(f"      %gq{e}_{u} = scalar.fmaf %gx{e}_{u}, %gwf{u}, {prev} : f32")
+            g.append(f"""      scf.yield {", ".join(f"%gq{e}_{U - 1}" for e in range(GT))} : {f32s}
+    }}""")
+        if U == 1:
+            g.append(f"""      scf.yield {", ".join(f"%gq{e}" for e in range(GT))} : {f32s}
+    }}""")
+        g.append("    %glead = index.cmp eq, %gl, %c0 : index")
+        for e in range(GT):
+            g.append(f"    %gr{e} = kernel.subgroup.reduce<addf> %ga{e} : f32")
+            if kind == "k":
+                g.append(f"""    %g{e}_live32 = view.load %info_view[%g{e}_tok, %c2] : view<[%tokens]x4xi32> -> i32
+    %g{e}_live = scalar.cmpi ne, %g{e}_live32, %c0_i32 : i32
+    %g{e}_okl = scalar.andi %g{e}_ok, %g{e}_live : i1
+    %g{e}_st = scalar.andi %g{e}_okl, %glead : i1
+    scf.if %g{e}_st {{
+      %g{e}_row32 = view.load %info_view[%g{e}_tok, %c0] : view<[%tokens]x4xi32> -> i32
+      %g{e}_pos32 = view.load %info_view[%g{e}_tok, %c1] : view<[%tokens]x4xi32> -> i32
+      %g{e}_row_b = scalar.assume %g{e}_row32 [range(%g{e}_row32, 0, 2147483646)] : i32
+      %g{e}_row = index.cast %g{e}_row_b : i32 to index
+      %g{e}_pos_b = scalar.assume %g{e}_pos32 [range(%g{e}_pos32, 0, {MAX_CTX - 1})] : i32
+      %g{e}_pos = index.cast %g{e}_pos_b : i32 to index
+{raw_key_store(geo, f"g{e}", "      ", [f"%g{e}_h = scalar.fptrunc %gr{e} : f32 to f16"], [(f"%g{e}_h", "%gn")])}
+    }}""")
+            else:
+                g.append(f"""    %g{e}_st = scalar.andi %g{e}_ok, %glead : i1
+    scf.if %g{e}_st {{
+      %g{e}_q = buffer.view %qraw[%zero] : buffer -> view<[%tokens]x{N}xf32>
+      view.store %gr{e}, %g{e}_q[%g{e}_tok, %gn] : f32, view<[%tokens]x{N}xf32>
+    }}""")
+        g.append("  }")
+        return "\n".join(g)
+    if PROJ64:
+        t.append(proj64(geo, kind, N, H, small_rows, gemv()))
+    else:
+        _proj32(geo, kind, N, NCT, H, t, gemv, token_of, small_rows)
+    t.append("  }\n" + (first_positions(geo, 64 if PROJ64 else 32) if kind == "k" and geo.MROPE else "") + "  kernel.return\n}\n")
     out = "\n".join(t)
     if kind == "k":
         out = out.replace("  %info_view = buffer.view", f"""  %context = index.assume %context_arg [range(%context_arg, 16, {MAX_CTX})] : index
@@ -841,15 +1020,24 @@ FP_COMPACT = """      %fp_slot = func.call @qsa_physical_slot(%origins, %fp_row,
 """
 
 
-def first_positions(geo):
+def first_positions(geo, tw=32):
     """M-RoPE, end of qsa_index_k: the (t, h, w) of every live token that opens a block (position % KP == 0) as three i32 at the
     start of its own row's pooled slot (a block's pooled key lives in its last member's row: the first member's slot is free),
-    where qsa_index_pool reads them when the block closes (in this pass or a later one). Lanes 0..31 of the x = 0 workgroups:
-    token 32 y + lane (both GEMV and tiled grids have them)."""
-    return f"""  %fp_wg0 = index.cmp eq, %ct_id, %c0 : index
+    where qsa_index_pool reads them when the block closes (in this pass or a later one). Lanes 0..TW-1 of the x = 0 workgroups:
+    token TW y + lane (TW: the tiled path's tokens per workgroup row, 64 with qsa.proj.tile64; the GEMV grid's one row of
+    workgroups covers its at most GT tokens either way)."""
+    if tw == 32:
+        head = """  %fp_wg0 = index.cmp eq, %ct_id, %c0 : index
   %fp_lane = index.cmp ult, %lane, %c32 : index
   %fp_tv = index.madd %tt_id, %c32, %lane : index
-  %fp_tin = index.cmp ult, %fp_tv, %tokens : index
+"""
+    else:
+        head = f"""  %fp_wg0 = index.cmp eq, %ct_id, %c0 : index
+  %fp_ctw = index.constant {tw} : index
+  %fp_lane = index.cmp ult, %lane, %fp_ctw : index
+  %fp_tv = index.madd %tt_id, %fp_ctw, %lane : index
+"""
+    return head + f"""  %fp_tin = index.cmp ult, %fp_tv, %tokens : index
   %fp_a = scalar.andi %fp_wg0, %fp_lane : i1
   %fp_in = scalar.andi %fp_a, %fp_tin : i1
   scf.if %fp_in {{
@@ -1304,8 +1492,8 @@ CHB = 1024      # blocks per qsa_score_chunk workgroup (256 lanes x one 16-posit
 
 
 def ustride(geo):
-    """i32 words per tile of the union list: [count, pad, (block, token mask) x (16 TOPB + 16)]."""
-    return 2 + 2 * (16 * geo.TOPB + 16)
+    """i32 words per (sub)tile of the union list: [count, pad, (block, token mask) x (PACK TOPB + PACK)]."""
+    return 2 + 2 * (PACK * geo.TOPB + PACK)
 
 
 def map_code(ind="  "):
@@ -1497,10 +1685,23 @@ def k_score_chunk(geo):
     row = slot, so a few tokens still spread over the GPU. Passes with more tokens leave it to qsa_topk (same per-block
     arithmetic: the scores, hence the selections, are identical either way)."""
     IH, ID = geo.IH, geo.ID
-    return f"""kernel.def export("qsa_score_chunk") @qsa_score_chunk(%context_h: index) {{
+    if CHUNK_LISTED:   # grid x = min(qsa_counts word 0 (every sparse token: the untiled ones are among them), CAPD); y as below
+        hdr = f"""kernel.def export("qsa_score_chunk") @qsa_score_chunk(%count_buffer: buffer, %context_h: index) {{
+  %origin_c = index.constant 0 : offset
+  %counts_c = buffer.view %count_buffer[%origin_c] : buffer -> view<4xi32>
+  %word = view.load %counts_c[0] : view<4xi32> -> i32
+  %bounded = scalar.assume %word [range(%word, 0, {MAX_T})] : i32
+  %count = index.cast %bounded : i32 to index
+  %c1 = index.constant 1 : index
+  %ccap_n = index.constant {CAPD} : index
+  %ccap = index.min %count, %ccap_n : index
+"""
+    else:
+        hdr = f"""kernel.def export("qsa_score_chunk") @qsa_score_chunk(%context_h: index) {{
   %c1 = index.constant 1 : index
   %ccap = index.constant {CAPD} : index
-  %cchb = index.constant {CHB * geo.KP} : index
+"""
+    return hdr + f"""  %cchb = index.constant {CHB * geo.KP} : index
   %cchb1 = index.constant {CHB * geo.KP - 1} : index
   %c256 = index.constant 256 : index
   %ch_a = index.add %context_h, %cchb1 : index
@@ -1826,13 +2027,14 @@ def k_select_tiles(geo, arch, listed, split=False):
         n = name if listed else name + "_kt"
         t[0] = t[0].replace(f'kernel.def export("{n}") @{n}(', f'kernel.def target(@rdna4) export("{n}_rdna4") @{n}_rdna4(')
     if split:
-        assert r4 and listed and 32 * NW == 128 and R == 64 and SPLIT_SHARD % (R * KP) == 0
-        sn = "qsa_score_tiles_split_rdna4"
-        t[0] = (f"""kernel.def target(@rdna4) export("{sn}") @{sn}(%tile_count: index, %context: index) {{
+        shard = SPLIT_SHARD if r4 else SPLIT_SHARD11
+        assert listed and 32 * NW == 128 and R == 64 and shard % (R * KP) == 0
+        sn = "qsa_score_tiles_split_rdna4" if r4 else "qsa_score_tiles_split"
+        t[0] = (f"""kernel.def {"target(@rdna4) " if r4 else ""}export("{sn}") @{sn}(%tile_count: index, %context: index) {{
   %one = index.constant 1 : index
   %threads = index.constant {32 * NW} : index
-  %shard_tokens = index.constant {SPLIT_SHARD} : index
-  %bias = index.constant {SPLIT_SHARD - 1} : index
+  %shard_tokens = index.constant {shard} : index
+  %bias = index.constant {shard - 1} : index
   %padded = index.add %context, %bias : index
   %shards = index.div %padded, %shard_tokens : index
   kernel.launch.config workgroups(%tile_count, %shards, %one) workgroup_size(%threads, %one, %one) : index
@@ -2021,7 +2223,7 @@ def k_select_tiles(geo, arch, listed, split=False):
     consts += [f"%c{c}_d = index.constant {c} : index" for c in sorted({16 * kk for kk in range(KS)} | {8 * j for j in range(ID // 16)}) if c % 8 == 0 and c >= 8 * (ID // 8)]
     t[1] = t[1].replace("  %cround = index.constant", "".join(f"  {c}\n" for c in consts) + "  %cround = index.constant", 1)
     if split:
-        return split_scores(t, score_round, R, NW, TOPB, KP, lds, off_h)
+        return split_scores(t, score_round, R, NW, TOPB, KP, lds, off_h, shard)
     # the radix passes
     for p, shift in enumerate((24, 16, 8, 0)):
         t.append(f"""    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
@@ -2197,7 +2399,7 @@ def k_select_tiles(geo, arch, listed, split=False):
     return "\n".join(t)
 
 
-def split_scores(t, score_round, R, NW, TOPB, KP, lds, off_lds):
+def split_scores(t, score_round, R, NW, TOPB, KP, lds, off_lds, shard=SPLIT_SHARD):
     """k_select_tiles(split=True): the shared setup of T[1] cut to the scoring, then each of this shard's rounds stored."""
     s = t[1]
 
@@ -2220,8 +2422,8 @@ def split_scores(t, score_round, R, NW, TOPB, KP, lds, off_lds):
     i = s.index("  // LDS: queries F16")
     j = s.index("\n", s.index("  // | per token (prefix, mask")) + 1
     s = s[:i] + s[i:j].split(" | histograms")[0] + "\n" + s[j:]
-    cut("    // the 16 queries as F16 (lane: 8 floats per step)\n", f"""    // this workgroup's shard: rounds [{SPLIT_SHARD // (R * KP)} y, {SPLIT_SHARD // (R * KP)} (y + 1)) of the tile's
-    %shard_rounds = index.constant {SPLIT_SHARD // (R * KP)} : index
+    cut("    // the 16 queries as F16 (lane: 8 floats per step)\n", f"""    // this workgroup's shard: rounds [{shard // (R * KP)} y, {shard // (R * KP)} (y + 1)) of the tile's
+    %shard_rounds = index.constant {shard // (R * KP)} : index
     %round_begin = index.mul %shard, %shard_rounds : index
     %round_stop = index.add %round_begin, %shard_rounds : index
     %round_end = index.min %round_stop, %rounds : index
@@ -2264,10 +2466,15 @@ def split_scores(t, score_round, R, NW, TOPB, KP, lds, off_lds):
     return "\n".join(t)
 
 
-def select_scored(geo):
+def select_scored(geo, arch="rdna4"):
     """qsa_select_scored_tiles_rdna4 and its histogram functions (templates/qsa_select_scored.loom, choice qsa.select.split):
-    one workgroup per token of the split cohort; the TOPB blocks of the row of %scores qsa_score_tiles_split_rdna4 wrote."""
+    one workgroup per token of the split cohort; the TOPB blocks of the row of %scores qsa_score_tiles_split_rdna4 wrote.
+    ARCH rdna3: the gfx11 kernel qsa_select_scored_tiles (no target)."""
     t = open(os.path.join(HERE, "templates", "qsa_select_scored.loom"), encoding="utf-8").read()
+    if arch == "rdna3":
+        k = "qsa_select_scored_tiles_rdna4"
+        t = t.replace(f'kernel.def target(@rdna4) export("{k}") @{k}(', 'kernel.def export("qsa_select_scored_tiles") @qsa_select_scored_tiles(')
+        assert "target(@rdna4)" not in t
     for k, v in {"MAX_T": MAX_T, "NTILE": MAX_T // 16, "FIRST_MAX": MAX_T - 16, "MAX_CTX": MAX_CTX, "POS_MAX": MAX_CTX - 1,
                  "KP": geo.KP, "TOPB": geo.TOPB, "TOPB1": geo.TOPB - 1, "NBLK": MAX_CTX // geo.KP}.items():
         t = t.replace(f"@@{k}@@", str(v))
@@ -2275,7 +2482,7 @@ def select_scored(geo):
     return t
 
 
-def k_union(geo, listed):
+def _k_union16(geo, listed):
     """Per listed 16-token tile (lists of qsa_plan's tiles buffer; persistent): the ascending union of its tokens' selected
     blocks and tail blocks, each with the mask of the tile tokens that attend it (bit i: token first + i; a tail block's
     keys are attended up to the token's own position): ulist[tile] = [U, 0, (block, mask) x U]. Scratch: row g of scores."""
@@ -2422,6 +2629,52 @@ def k_union(geo, listed):
     return "\n".join(t)
 
 
+def k_union(geo, listed):
+    """qsa_union (_k_union16); choice qsa.attend.pack < 16: per PACK-token subtile (subtile s = tokens first + (s % SUB) PACK ..
+    of listed tile s // SUB; mask bit i: subtile token i), ulist rows [tokens / PACK]."""
+    t = _k_union16(geo, listed)
+    if PACK == 16:
+        return t
+    TOPB = geo.TOPB
+    SUB, TS = 16 // PACK, 256 // PACK
+    US = ustride(geo)
+
+    def rep(a, b):
+        nonlocal t
+        assert t.count(a) == 1, a
+        t = t.replace(a, b)
+    rep("  %gw = index.min %count, %cg : index", f"  %csg = index.constant {SUB} : index\n  %cgs = index.mul %count, %csg : index\n"
+        "  %gw = index.min %cgs, %cg : index")
+    rep("  %nt_all = index.div %tokens, %c16 : index\n", f"""  %nt_all = index.div %tokens, %c16 : index
+  %cpk = index.constant {PACK} : index
+  %csub = index.constant {SUB} : index
+  %cts = index.constant {TS} : index
+  %ns_all = index.div %tokens, %cpk : index
+""")
+    t = t.replace("view<[%nt_all]x", "view<[%ns_all]x")
+    rep("  %ti = index.div %tid, %c16 : index\n  %tj = index.rem %tid, %c16 : index", "  %ti = index.div %tid, %cts : index\n  %tj = index.rem %tid, %cts : index")
+    rep("""  %n_lim = index.min %n_tiles, %nt_all : index
+  scf.for %s_v = [%wg to %n_lim step %cgsel] {
+    %s = index.assume %s_v [lt(%s_v, %nt_all)] : index
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    %es_v = index.add %s, %c1 : index""", """  %n_lim_t = index.min %n_tiles, %nt_all : index
+  %n_lim = index.mul %n_lim_t, %csub : index
+  scf.for %s_v = [%wg to %n_lim step %cgsel] {
+    %s = index.assume %s_v [lt(%s_v, %ns_all)] : index
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    %st_v = index.div %s, %csub : index
+    %ssub = index.rem %s, %csub : index
+    %es_v = index.add %st_v, %c1 : index""")
+    rep("""    %first_i = index.cast %first_b : i32 to index
+""", """    %first_t = index.cast %first_b : i32 to index
+    %first_i = index.madd %ssub, %cpk, %first_t : index
+""")
+    rep("    %pend = index.add %pos0, %c16 : index", "    %pend = index.add %pos0, %cpk : index")
+    rep("    scf.for %e = [%tj to %ctopb step %c16] {", "    scf.for %e = [%tj to %ctopb step %cts] {")
+    rep(f"[range(%u32, 0, {16 * TOPB + 15})]", f"[range(%u32, 0, {PACK * TOPB + PACK - 1})]")
+    return t
+
+
 def flash_tiles(geo, arch):
     """The dense whole-tile prefill flash kernel of gen_flash2s.py (arch 'rdna3': the gfx11 kernel; 'rdna4': its gfx12 twin),
     unpeeled, rewritten to walk a tile's union list (qsa_union) instead of every key up to the tile: key slot k of key tile
@@ -2442,6 +2695,12 @@ def flash_tiles(geo, arch):
             env["FLASH2_ARCH"] = "rdna4"
         else:
             env["LOOM_RDNA4"] = "0"
+        if PACK < 16:   # choice qsa.attend.pack: G * PACK / 16 head slots of 16 columns per workgroup
+            assert arch == "rdna3", "qsa.attend.pack: the gfx11 kernel only"
+            assert (geo.G * PACK) % 16 == 0 and geo.D == 256, (geo.G, PACK, geo.D)
+            env["FLASH2_NG256"] = str(16 // PACK)
+            if PACK_KT:
+                env["FLASH2_KT256"] = str(PACK_KT)
         subprocess.run([_sys.executable, os.path.join(HERE, "gen_flash2s.py")], check=True, env=env)
         t = lift_context_cap(open(op).read())   # gen_flash2s.py's text bounds positions at 262144: at this kernel's cap
     sfx = "_rdna4" if arch == "rdna4" else ""
@@ -2459,7 +2718,7 @@ def flash_tiles(geo, arch):
     rep("%tiles: buffer, %origins: buffer", "%tiles: buffer, %ulist: buffer, %origins: buffer")
     rep("  %key_tiles = index.div %key_tiles_round, %ckt : index\n", f"""  %ul_view = buffer.view %ulist[%origin] : buffer -> view<[%tile_count]x{US}xi32>
   %qsa_un32 = view.load %ul_view[%tile, %c0] : view<[%tile_count]x{US}xi32> -> i32
-  %qsa_un_b = scalar.assume %qsa_un32 [range(%qsa_un32, 0, {16 * geo.TOPB + 16})] : i32
+  %qsa_un_b = scalar.assume %qsa_un32 [range(%qsa_un32, 0, {PACK * geo.TOPB + PACK})] : i32
   %qsa_un = index.cast %qsa_un_b : i32 to index
   %c4q = index.constant {geo.KP} : index
   %c8q = index.constant {BPT} : index
@@ -2467,9 +2726,8 @@ def flash_tiles(geo, arch):
   %qsa_kt_r = index.add %qsa_un, %c7q : index
   %key_tiles = index.div %qsa_kt_r, %c8q : index
 """)
-    rep("  %s_view = buffer.view %s_tile[%origin] : buffer -> view<256x16xf32>\n",
-        f"""  %s_view = buffer.view %s_tile[%origin] : buffer -> view<256x16xf32>
-  %kpm_bytes = index.constant {2 * KT * 4} : offset
+    sv = re.search(r"  %s_view = buffer.view %s_tile\[%origin\] : buffer -> view<\d+x16xf32>\n", t).group(0)
+    rep(sv, sv + f"""  %kpm_bytes = index.constant {2 * KT * 4} : offset
   %kpm_tile = buffer.alloca<workgroup> align(16) %kpm_bytes : buffer
   %kpm_view = buffer.view %kpm_tile[%origin] : buffer -> view<2x{KT}xi32>
 """)
@@ -2479,7 +2737,7 @@ def flash_tiles(geo, arch):
       %qsa_u_v = index.madd %kt, %c8q, %qsa_su : index
       %qsa_u_in = index.cmp ult, %qsa_u_v, %qsa_un : index
       %qsa_u_c = scf.select %qsa_u_in, %qsa_u_v, %c0 : index
-      %qsa_u = index.assume %qsa_u_c [range(%qsa_u_c, 0, {16 * geo.TOPB + 15})] : index
+      %qsa_u = index.assume %qsa_u_c [range(%qsa_u_c, 0, {PACK * geo.TOPB + PACK - 1})] : index
       %qsa_ue_v = index.madd %qsa_u, %c2, %c2 : index
       %qsa_ue = index.assume %qsa_ue_v [range(%qsa_ue_v, 2, {US - 2})] : index
       %qsa_ue1 = index.add %qsa_ue, %c1 : index
@@ -2523,6 +2781,87 @@ def flash_tiles(geo, arch):
         rep(f"    %valid{n} = vector.andi %causal{n}, %winok{n} : vector<8xi1>", f"    %valid{n} = vector.andi %causal{n}, %member{n} : vector<8xi1>")
         rep(f"    %need{n} = scalar.andi %nb_diag_live{n}, %nb_live{n} : i1", f"    %need{n} = scalar.constant false : i1")
     t = t.replace("@g_kv_offset(", "@qsa_kv_offset(")
+    return pack_tiles(geo, t) if PACK < 16 else t
+
+
+def pack_tiles(geo, t):
+    """choice qsa.attend.pack: flash_tiles' gfx11 kernel T (generated with 16 / PACK query-head groups: GW = G PACK / 16 head slots)
+    rewritten so that one workgroup covers PACK tokens x all G heads of its KV head: workgroup (subtile, KV head), subtile s =
+    tokens first + (s % SUB) PACK .. of listed tile s // SUB; a slot's 16 WMMA columns are its HPS = 16 / PACK heads x PACK tokens
+    (column c: token c % PACK, head slot * HPS + c // PACK); union list row s (qsa_union per subtile). The output is stored per
+    element (a column's token and head do not form one strided layout)."""
+    SUB, G, QH, D = 16 // PACK, geo.G, geo.QH, geo.D
+    HPS = 16 // PACK
+    US = ustride(geo)
+
+    def rep(a, b, n=1):
+        nonlocal t
+        assert t.count(a) == n, (a, t.count(a))
+        t = t.replace(a, b)
+    ng = 16 // PACK
+    rep(f"  %ckv = index.constant {geo.KVH * ng} : index\n", f"  %ckv = index.constant {geo.KVH} : index\n")
+    rep("  %tiles = index.div %tokens, %c16 : index\n  kernel.launch.config workgroups(%tiles,",
+        f"  %cpkh = index.constant {PACK} : index\n  %subs = index.div %tokens, %cpkh : index\n  kernel.launch.config workgroups(%subs,")
+    rep("""  %tile_id = kernel.workgroup.id<x> : index
+  %tile = index.assume %tile_id [lt(%tile_id, %tile_count)] : index
+""", f"""  %cpk = index.constant {PACK} : index
+  %csub = index.constant {SUB} : index
+  %sub_count = index.div %tokens, %cpk : index
+  %sub_id = kernel.workgroup.id<x> : index
+  %sub = index.assume %sub_id [lt(%sub_id, %sub_count)] : index
+  %tile_v = index.div %sub, %csub : index
+  %tile = index.assume %tile_v [lt(%tile_v, %tile_count)] : index
+  %sub_in = index.rem %sub, %csub : index
+""")
+    rep(f"  %cng = index.constant {ng} : index\n", "  %cng = index.constant 1 : index\n")
+    rep("  %entry = index.cast %entry32 : i32 to index\n", "  %entry_t = index.cast %entry32 : i32 to index\n  %entry = index.madd %sub_in, %cpk, %entry_t : index\n")
+    rep("  %pos_last = index.add %pos0, %c15 : index\n", f"  %cpk_less = index.constant {PACK - 1} : index\n  %pos_last = index.add %pos0, %cpk_less : index\n")
+    t = t.replace("view<[%tile_count]x" + str(US) + "xi32>", "view<[%sub_count]x" + str(US) + "xi32>")
+    rep("  %qsa_un32 = view.load %ul_view[%tile, %c0]", "  %qsa_un32 = view.load %ul_view[%sub, %c0]")
+    rep("      %qsa_ub32 = view.load %ul_view[%tile, %qsa_ue]", "      %qsa_ub32 = view.load %ul_view[%sub, %qsa_ue]")
+    rep("      %qsa_um32 = view.load %ul_view[%tile, %qsa_ue1]", "      %qsa_um32 = view.load %ul_view[%sub, %qsa_ue1]")
+    m = re.search(r"  %cgw = index.constant \d+ : index\n  %head_first = index.madd %kv, %cg, %head_in_group : index\n"
+                  r"  %head_value = index.madd %hgroup, %cgw, %head_first : index\n", t)
+    assert m, "head lines"
+    rep(m.group(0), f"""  %pk_t = index.rem %lane_col, %cpk : index
+  %pk_hl = index.div %lane_col, %cpk : index
+  %chps = index.constant {HPS} : index
+  %pk_h0 = index.madd %head_in_group, %chps, %pk_hl : index
+  %head_value = index.madd %kv, %cg, %pk_h0 : index
+""")
+    rep("  %q_token_value = index.add %first_token, %lane_col : index", "  %q_token_value = index.add %first_token, %pk_t : index")
+    rep("  %query_pos = index.add %pos0, %lane_col : index", "  %query_pos = index.add %pos0, %pk_t : index")
+    rep("  %qsa_lc32 = index.cast %lane_col : index to i32", "  %qsa_lc32 = index.cast %pk_t : index to i32")
+    # epilogue: per-element stores (out[token, head * D + dim])
+    i = t.index("  %cqd = index.constant ")
+    j = t.index("  kernel.return", i)
+    tail = t[j:]
+    body = t[i:j]
+    nf = len(re.findall(r"  %ou\d+ = vector.mulf", body))
+    end = body.rstrip().rsplit("\n", 1)[1]   # the closing brace of scf.if %listed
+    assert end.strip() == "}", end
+    e = [f"""  %pk_tok = index.assume %q_token [lt(%q_token, %tokens)] : index
+  %pk_out = buffer.view %out[%origin] : buffer -> view<[%tokens]x{QH * D}xf32>
+  %pk_gate = buffer.view %gate[%origin] : buffer -> view<[%tokens]x{QH * D}xf32>
+  %cdim = index.constant {D} : index
+  %pk_hc = index.mul %head, %cdim : index
+  %pk_hd = index.add %pk_hc, %dim_base : index
+  %pk_c0 = index.add %pk_hd, %lane_half : index"""]
+    for f in range(nf):
+        e.append(f"  %ou{f} = vector.mulf %o{f}, %inv_v : vector<8xf32>")
+        for k in range(8):
+            e.append(f"""  %pk{f}_o{k} = index.constant {2 * k} : index
+  %pk{f}_a{k} = index.add %qd{f}_o, %pk{f}_o{k} : index
+  %pk{f}_cv{k} = index.add %pk_c0, %pk{f}_a{k} : index
+  %pk{f}_c{k} = index.assume %pk{f}_cv{k} [range(%pk{f}_cv{k}, 0, {QH * D - 1})] : index
+  %pk{f}_g{k} = view.load %pk_gate[%pk_tok, %pk{f}_c{k}] : view<[%tokens]x{QH * D}xf32> -> f32""")
+        e.append(f"  %gf{f} = vector.from_elements " + ", ".join(f"%pk{f}_g{k}" for k in range(8)) + " : vector<8xf32>")
+        e.append(f"""  %gs{f} = vector.logisticf<afn> %gf{f} : vector<8xf32>
+  %of{f} = vector.mulf %ou{f}, %gs{f} : vector<8xf32>""")
+        for k in range(8):
+            e.append(f"""  %pk{f}_v{k} = vector.extract %of{f}[%e{k}] : vector<8xf32> -> f32
+  view.store %pk{f}_v{k}, %pk_out[%pk_tok, %pk{f}_c{k}] : f32, view<[%tokens]x{QH * D}xf32>""")
+    t = t[:i] + "\n".join(e) + "\n" + end + "\n" + tail
     return t
 
 
@@ -2538,6 +2877,8 @@ def kernels(geo, tests=False, archs=("rdna3", "rdna4")):
         parts += [k_proj(geo, "q", listed), k_qprep(geo, listed), k_topk(geo, listed),
                   *[k_select_tiles(geo, a, listed) for a in archs],
                   *([k_select_tiles(geo, "rdna4", True, split=True), select_scored(geo)] if SPLIT and listed and "rdna4" in archs else []),
+                  *([k_select_tiles(geo, "rdna3", True, split=True), select_scored(geo, "rdna3")]
+                    if SPLIT and listed and tuple(archs) == ("rdna3",) else []),
                   k_union(geo, listed),
                   k_attend(geo, True, listed), k_attend(geo, False, listed), k_combine(geo, listed)]
     return "\n".join(parts)
@@ -2565,7 +2906,9 @@ def buffers(geo, tp="%tp", context="%context", ind="  "):
         # (a zero-byte maximum fails registration: LOWERING/065 transient storage requires a finite positive byte-length maximum)
         [f"{ind}%qsa_c15 = index.constant 15 : index", f"{ind}%qsa_c16 = index.constant 16 : index",
          f"{ind}%qsa_tp15 = index.add {tp}, %qsa_c15 : index",
-         f"{ind}%qsa_ntile = index.div %qsa_tp15, %qsa_c16 : index"] + per("qsa_ulist", ustride(geo) * 4, "%qsa_ntile") +
+         f"{ind}%qsa_ntile = index.div %qsa_tp15, %qsa_c16 : index"] +
+        ([f"{ind}%qsa_csub = index.constant {16 // PACK} : index", f"{ind}%qsa_nsub = index.mul %qsa_ntile, %qsa_csub : index"]
+         if PACK < 16 else []) + per("qsa_ulist", ustride(geo) * 4, "%qsa_nsub" if PACK < 16 else "%qsa_ntile") +
         [f"{ind}%qsa_scores_b = index.constant {GSEL * 4 // geo.KP} : offset",
          f"{ind}%qsa_scores_pad = index.constant {GSEL * 4} : offset",
          f"{ind}%qsa_scores_raw = index.scale {context}, %qsa_scores_b : index, offset -> offset",
@@ -2599,16 +2942,18 @@ def index_launches(geo, slot, x, wk, wq, kn, qn, t="%t", info="%info", ind="  ",
            f"buffer, buffer)"]
     if SPLIT:   # cohorts of SPLIT_COHORT tiles: their scores into %qsa_scores, then the selection from them
         n = _split_id()
+        g11 = _split11()
+        sfx, coh = ("", SPLIT_COHORT11) if g11 else ("_rdna4", SPLIT_COHORT)
         sel = [f"{ind}%split_c16_{n} = index.constant 16 : index",
                f"{ind}%split_tiles_{n} = index.div {t}, %split_c16_{n} : index",
-               f"{ind}%split_cohort_{n} = index.constant {SPLIT_COHORT} : index",
+               f"{ind}%split_cohort_{n} = index.constant {coh} : index",
                f"{ind}scf.for %split_begin_{n} = [%c0 to %split_tiles_{n} step %split_cohort_{n}] unroll {{",
                f"{ind}  %split_left_{n} = index.sub %split_tiles_{n}, %split_begin_{n} : index",
                f"{ind}  %split_n_{n} = index.min %split_cohort_{n}, %split_left_{n} : index",
-               f"{ind}  kernel.launch @qsa_score_tiles_split_rdna4[%split_n_{n}, %context]({t}, %context, %pool, {ip}_abs, {ih}, %qsa_counts, "
+               f"{ind}  kernel.launch @qsa_score_tiles_split{sfx}[%split_n_{n}, %context]({t}, %context, %pool, {ip}_abs, {ih}, %qsa_counts, "
                f"%qsa_tiles, %qsa_qraw, {info}, %origins, %arena, %qsa_scores, %split_begin_{n}, %split_n_{n}) : [index, index](index, index, "
                f"index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, index, index)",
-               f"{ind}  kernel.launch @qsa_select_scored_tiles_rdna4[%split_n_{n}]({t}, %context, %qsa_counts, %qsa_tiles, {info}, %qsa_scores, "
+               f"{ind}  kernel.launch @qsa_select_scored_tiles{sfx}[%split_n_{n}]({t}, %context, %qsa_counts, %qsa_tiles, {info}, %qsa_scores, "
                f"%qsa_sel, %split_begin_{n}) : [index](index, index, buffer, buffer, buffer, buffer, buffer, index)",
                f"{ind}}}"]
     return "\n".join([
@@ -2624,7 +2969,8 @@ def index_launches(geo, slot, x, wk, wq, kn, qn, t="%t", info="%info", ind="  ",
         f"[buffer](index, buffer, buffer, buffer, {twq}, buffer)",
         f"{ind}kernel.launch @qsa_qprep[%qsa_counts]({t}, %qsa_counts, %qsa_lists, {info}, {qn}, %qsa_qraw{mr}) : "
         f"[buffer](index, buffer, buffer, buffer, {tqn}, buffer{mrt})",
-        f"{ind}kernel.launch @qsa_score_chunk[%context]{sc}) : [index]({sct})",
+        (f"{ind}kernel.launch @qsa_score_chunk[%qsa_counts, %context]{sc}) : [buffer, index]({sct})" if CHUNK_LISTED else
+         f"{ind}kernel.launch @qsa_score_chunk[%context]{sc}) : [index]({sct})"),
         f"{ind}kernel.launch @qsa_topk[%qsa_counts]{sc}, %qsa_sel) : [buffer]({sct}, buffer)",
     ] + sel))
 
