@@ -5,6 +5,11 @@ description: 'Port GGUF LLMs to AMD Loom and loom-serve: inspect metadata, gener
 
 # Port an LLM to Loom
 
+> **Guiding principles** (the owner's, verbatim in `loom-kb/method/decisions.md`, which rules every decision here):
+> 1. **Nothing is gospel**: a past result holds for the device, shapes, design and SDK it was measured on; re-test when one differs.
+> 2. **Always go tops down in the design and focus on data flow**: data locality first; fused is the default state; split into separate kernels only out of necessity.
+> 3. **Efficiency of time and resources determines the result**: start with the fastest, least GPU-expensive tool and escalate only out of necessity; symbolic debugging before trial and error, profiling before guessing, unit tests before integration tests.
+
 **Bundled paths ? first shell action.** Before running commands, set `LOOM_SKILL_DIR` in the shell to the
 absolute directory containing **this** `SKILL.md`, using its path from the skill listing or read tool.
 In Claude Code, run `export LOOM_SKILL_DIR="${CLAUDE_SKILL_DIR}"` (the host substitutes the path).
@@ -96,7 +101,8 @@ W=~/work/mymodel && mkdir -p $W && cd $W
 #    parallel calls, with thinking on/off). Every line must be OK; a FAIL or "not derivable" means
 #    fix cfg.json["chat"] by hand (fields: chat_probe.py) and rerun `chat_probe.py MODEL.gguf`.
 $T -I "$K/inspect_gguf.py" /path/model-Q4_K_M.gguf cfg.json
-# 2. REVIEW cfg.json against llama.cpp's src/models/<arch>.cpp - see the loom-kb `cfg-review` topic
+# 2. REVIEW cfg.json against llama.cpp's src/models/<arch>.cpp (its hyperparameters and numerics, not its op boundaries:
+#    the program's structure is the layer's fused data flow) - see the loom-kb `cfg-review` topic
 # 3. Tokenizer: the HF tokenizer.json of the *same* model (base repo; GGUF repos often lack it)
 ~/loom/.venv/bin/hf download <org>/<base-model> tokenizer.json --local-dir tok
 # 4. Build: context defaults to the model's native context, the KV pool to context + max(64k, context/4), both fitted
@@ -111,6 +117,9 @@ curl -s localhost:8160/v1/chat/completions -H 'Content-Type: application/json' \
 #    "chat_template_kwargs": {"enable_thinking": false} (or "reasoning_effort": "none") turns thinking off
 # 6. Kernel unit tests vs numpy dequant references (embed, matvecs, RoPE, the whole attention chain,
 #    the output head, and for hybrids the gated delta-net chain). Run them even if the output looks fine.
+#    They need only the built pkg, no server: cheapest first, so when debugging run 6 before 5. The per-op kernels
+#    and tests are a bring-up scaffold; the target structure is fused (design the data flow first: what stays in
+#    registers/LDS/L2, what crosses DRAM), and the per-op tests stay as the oracle for the fused kernels.
 $T -I "$K/make_kernel_tests.py" cfg.json ktest && VENV=~/loom/.venv "$K/run_kernel_tests.sh" pkg ktest
 # 7. Gates vs llama.cpp - loom-benchmark skill: golden.py/compare.py (short prompts + 1k-32k documents),
 #    agent_golden.py (multi-turn tool calling, rendering, history reuse) and `ctx_admit.py` (the full native context is admitted).

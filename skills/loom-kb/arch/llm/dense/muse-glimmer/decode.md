@@ -19,7 +19,7 @@
 
 - **Pairing attention k + v (6656 x 256) into one launch** (`PAIR_PROJ=kv`): -16 us per layer in isolation
   (R 8; R 32 was +52 %), but with q + gate also paired the 4-stream epoch was +1.5 ms (interleaved, 3 rounds). The
-  small separate k and v launches presumably overlap their neighbours. Opt-in only.
+  small separate k and v launches presumably overlap their neighbours. Opt-in only; measured on Muse-Glimmer 30B Q4_K with q + gate paired, re-test with a different pairing design or device.
 
 ## Did not help: post-norm eps 1e-8
 

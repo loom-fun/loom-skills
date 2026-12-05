@@ -5,6 +5,11 @@ description: Correctness and performance methodology for Loom models vs llama.cp
 
 # Benchmark and verify Loom models
 
+> **Guiding principles** (the owner's, verbatim in `loom-kb/method/decisions.md`, which rules every decision here):
+> 1. **Nothing is gospel**: a past result holds for the device, shapes, design and SDK it was measured on; re-test when one differs.
+> 2. **Always go tops down in the design and focus on data flow**: data locality first; fused is the default state; split into separate kernels only out of necessity.
+> 3. **Efficiency of time and resources determines the result**: start with the fastest, least GPU-expensive tool and escalate only out of necessity; symbolic debugging before trial and error, profiling before guessing, unit tests before integration tests.
+
 There are no needle-in-a-haystack gates: long-context retrieval is not part of the correctness gates (the 1k-32k goldens
 cover long prefill and KV paging). One cheap check remains, the **native-context admission probe** (`ctx_admit.py`, run
 by `gates.sh` at `quick` and `full`): one request of about the package's native context is sent, must be admitted by
@@ -153,6 +158,9 @@ closes the connection (no long prefill, no generation).
   context; the rest catch a feature that breaks outright. When you change the chat glue (`control.loom`), run
   `chat_probe --verify` first; `dev` then checks rendering, reuse and both thinking modes in the agent gate.
 - The native-context admission probe costs seconds (it never prefills the whole prompt): it runs at `quick` and `full`.
+- Cheapest tool first: a failure that a CPU check (`chat_probe --verify`, `loom-opt`/ISA read), a kernel test
+  (`run_kernel_tests.sh`, `ab_kernel.py`) or one short request can localize is localized there, not by re-running `gates.sh`;
+  a gate re-run, and DevLab, are for what the cheaper tools cannot answer. Kernel and unit tests run before the end-to-end gates.
 
 ```bash
 S="${LOOM_SKILL_DIR}/scripts"; P=~/work/mymodel/pkg; T=~/loom/.tools/bin/python; mkdir -p ~/work/mymodel/bench && cd ~/work/mymodel/bench   # outputs land here, not in the skill

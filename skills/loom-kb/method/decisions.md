@@ -21,23 +21,40 @@ cited below by rule number and never restated. `kb.py route` prints this file fi
 
 ## Principles
 
-1. **The costs are agent tokens and GPU/runner time, nothing else.** Never estimate, weigh or mention human effort or
-   "complexity": agents write the code. The most aggressive design (whole-layer fusion, epilogue/prologue fusion, persistent
-   kernels and megakernels) is a normal first candidate. Spend runner time carefully: CPU checks, then kernel benches, then one
-   batched end-to-end job per round.
-2. **Correctness is a gate, never a trade-off.** Never loosen a gate, a threshold or the near-tie rule, and never relabel a failure.
-   A failure of a fast change is a bug to debug, not a verdict on the design.
-3. **Only measurements decide.** Real profiles, same-job interleaved A/Bs, per-row bands. Never compare an estimate with a
-   measurement; an effort comparison uses blind estimates of both sides.
-4. **Done beats perfect.** A result inside its row's band is a tie: record it and move on; do not spend rounds chasing it.
-5. **Decide technical details yourself** and finish before reporting; only the owner's own decisions go to the owner (section 8).
-6. **Change only the measured scope** (Mandate rules, below).
+The owner's guiding principles, verbatim. Every rule below follows from them; where a rule here or anywhere in the skills
+seems to contradict them, the principles win and the rule is a bug to fix.
+
+> 1. **Nothing is gospel.** It is usually the case the older solutions and ideas may have been right for their problem and their time, but may be irrelevant or harmful for the current problem or the current time.
+> 2. **Always go tops down in the design and focus on data flow.** The most important factor in performance architecture is almost always data locality. Efficient use of pipelining through registers and lower levels of cache is essential. The idea of "kernel" can even be harmful because it assumes functions should be isolated; fused should be the default state. Functionality should only be broken into separate kernels out of necessity.
+> 3. **Efficiency of time and resources determines the result.** The enemy of optimizations is running out of time before a deadline before they are done. Always start with the fastest and least expensive (in GPU time) tool for the job, and only escalate to more expensive tools out of necessity. Symbolic debugging is better than trial and error. Profiling is better than guessing. Unit tests should run before integration tests. etc.
+
+What follows from them here:
+
+- **From 1:** a measured fact (a lost A/B, a "did not help", a reference engine's structure) holds for the device, shapes,
+  design and SDK it was measured on. State it with those conditions; a change in any of them reopens it (section 1). The reference
+  engine (llama.cpp, transformers) is the oracle for numerics and behaviour, never the template for program structure.
+- **From 2:** design a layer or a bucket from its data flow first (what stays in registers, LDS and L2; what crosses DRAM), fused
+  by default (section 2). Per-op kernels in a new port are a bring-up scaffold with kernel tests as their oracle; the target is
+  fused. Judge by bytes moved and milliseconds per bucket, never by launch count or busy % (section 3).
+- **From 3:** the resources are agent tokens and GPU/runner time, nothing else: never estimate, weigh or mention human effort or
+  "complexity" (agents write the code), so the most aggressive design is a normal first candidate. The tool ladder is: CPU or
+  symbolic check, kernel/unit test, profile, single-kernel bench, local end-to-end, DevLab job; escalate a rung only when the one
+  below cannot answer (section 3). Only measurements decide; never compare an estimate with a measurement (an effort comparison
+  uses blind estimates of both sides). Done beats perfect: a result inside its row's band is a tie; record it and move on
+  (section 3). Decide technical details yourself and finish before reporting; only the owner's own decisions go to the owner
+  (section 8).
+
+The principles operate within these constraints, which none of them relaxes:
+
+- **Correctness is a gate, never a trade-off.** Never loosen a gate, a threshold or the near-tie rule, and never relabel a failure.
+  A failure of a fast change is a bug to debug, not a verdict on the design (section 5).
+- **Change only the measured scope** (Mandate rules, below), and publish by methodology rules 10-12 (section 9).
 
 ## 1 Start: route, targets, budget
 
 | Situation | Do |
 |---|---|
-| Any task | `kb.py route` with the model, device and topics; read what it prints. Start from a published category A package (topic `reference`). Do not repeat an A/B a node settled under the same conditions; reopen one when the reason it lost no longer holds (the budget moved, a blocking layout changed) and say which condition changed. |
+| Any task | `kb.py route` with the model, device and topics; read what it prints. Start from a published category A package (topic `reference`). Do not repeat an A/B a node settled under the same conditions (device, shapes, design, SDK); a result from another device, shape, design or SDK is a prior, not a verdict: reopen it when one of those differs or the reason it lost no longer holds (the budget moved, a blocking layout changed) and say which condition changed. |
 | No target given | Run `loom-roofline`, announce the per-row targets in one table and start; never ask for a number. A row's target is the best published number on the same device class and a comparable workload where the ceiling allows it, the roofline TARGET otherwise. |
 | The user gave a target | Check it against the roofline once: above stretch, say so with the ceiling; below TARGET, say how much more is available. The user's target is the finish line. |
 | Budget | A budget the user or brief states, or the end-to-end job's computed one (`e2e_budget.py`, passed by `qualify.sh`), is a hard cap: on `BUDGET`, run the final gates on the best build and report. A bare "optimize this model" request with no budget gets 30 min; with 30 min or less, one or two catalog levers. A campaign lane or brief that states no budget has none: section 6 ends it. Never start an attempt that cannot finish its gates inside a stated budget. |
@@ -47,10 +64,11 @@ cited below by rule number and never restated. `kb.py route` prints this file fi
 
 | Situation | Do |
 |---|---|
+| Structuring a new port, layer type or bucket | Top down: write the layer's data flow first (each tensor's producer and consumers, what fits in registers, LDS and L2, what must cross DRAM), then choose kernel boundaries only where a necessity forces one (a grid-wide dependency, a reduction across workgroups, a register or LDS limit, a measured loss). The reference engine's op boundaries are not the program structure. Per-op kernels are fine as a correctness scaffold, each with a kernel test, on the way to the fused target. |
 | A bucket over its budget | The default design is the most fused one the constraints allow (producer work in the producing kernel's epilogue, a layer stage's front + body + epilogue in one kernel, whole-layer and persistent kernels). Un-fuse only where a measurement says so, and keep that measurement with the decision. Build two or three structurally different designs, in parallel lanes where possible. |
 | Pricing a fused or persistent design | Expected gain = the family's profiled share x the fraction the design removes, minus what the fused kernel takes on (judge the sum of both kernels). Count every cost it removes from the profile's bytes per kernel against the bandwidth: intermediates kept in registers, LDS or L2 instead of a DRAM round trip, an activation read once instead of per consumer, weights streamed across op boundaries without each kernel's ramp and drain, grids filled at decode batch sizes, and launch gaps. Measured conversions: topic `optimize-loop`, "Pricing a design". |
 | The device is ~99 % busy | It says only that launch gaps are small. It is never evidence that fusion or a megakernel cannot help. |
-| An idea from a leader, a paper or another engine | Read its source and its measured net on comparable hardware before porting it; a technique the source measured at ~0 stays ~0 here unless your design differs. |
+| An idea from a leader, a paper or another engine | Read its source and its measured net on comparable hardware before porting it; a technique the source measured at ~0 stays ~0 here unless your design, device or shapes differ. |
 | Which lever first | Highest expected gain per runner-hour across the headline rows; catalog levers with a measured gain on a similar model (topics `decode`, `prefill`) before untested ideas. |
 | How a variant is built | A choice or env switch over the old path (the old variant stays selectable), generated by the generators, never hand-pasted IR, with kernel tests for every new kernel. |
 
@@ -58,6 +76,7 @@ cited below by rule number and never restated. `kb.py route` prints this file fi
 
 | Situation | Do |
 |---|---|
+| Which tool answers the question | The cheapest one that can: a CPU, symbolic or IR check (shapes, strides, a host interpreter run, the program ABI), then a kernel or unit test at the failing or target shape, then a profile, then a single-kernel bench, then a local end-to-end run, then a DevLab job. Escalate a rung only when the one below cannot answer; unit and kernel tests run before integration tests and gates. A question a profile answers is never settled by trial-and-error rebuilds. |
 | Where the time goes | The HAL per-dispatch profile, one session per scenario (topic `optimize-loop`, "Profiling"). It must be whole: no `dropped_records`, every launch in a family. Doubling or skipping a kernel is a cross-check only ("Ablation: known distortions"). |
 | What to judge | The bucket (the sum of its families against its budget, from the leader's number), not single kernels. Work on the row with the most milliseconds of gap, not the most percent. |
 | A kernel A/B | Correctness with `ab_kernel.py` (negative control, serving-shaped cases), timing interleaved with the old kernel. A kernel that does not beat its noise in isolation does not go end to end. |
@@ -87,6 +106,7 @@ cited below by rule number and never restated. `kb.py route` prints this file fi
 | Which gates | First the cheap specific ones: kernel tests for every new or changed kernel, `chat_probe --verify` for a chat-glue change. Then `LEVEL=dev` (`gates.sh`) locally or the `final` preset on DevLab, against the cached references (methodology rule 16). `quick`/`full` only for a new port's first qualification and final build, otherwise nightly; never in the loop. No needle gates; the native-context admission probe stays. A change that moves device memory re-runs the served-context check at that context with every claimed feature: a request at that context must finish. |
 | What counts as a failure | Golden/compare: a divergence that is not a near-tie by `bench_common.near_tie` (gap <= 1.0 + llama.cpp's own measured noise at that position, or the second recording; topic `benchmark`). A large gap is a failure even when the text reads fine; moved text with near-tie divergences is a pass. The other gates (consistency, agent, `spec`: drafting changes no token, sampling, vision) by their own rules (`loom-benchmark`). |
 | A gate fails on a change | (1) Is it the change? Take the base's result for the same gate on the same reference store; if there is none, run that gate on the base in the debug job. (2) Is it llama.cpp's noise? For a remaining golden FAIL, re-record the prompt under llama.cpp's other legitimate numerics (topic `benchmark`); if llama.cpp's own top-1 moves or Loom's gap falls within 1.0 under one, it is a near-tie: document the per-setting top-5. (3) Otherwise it is a bug: root-cause and fix it (topic `kernel-debug` where present, topic `ir-debug`, topic `optimize-loop` "Step 4": kernel A/B against the old path or an f32 reference at the failing shape, bisect the fused stages, compare intermediates). The change stays opt-in while the fix is in progress, with the failing evidence and the root-cause status recorded. Never revert and forget it, never park it, never loosen the gate. |
+| A kernel gives wrong results | Debug symbolically at the lowest rung first: reproduce with the kernel test (or `ab_kernel.py`) at the failing shape against an f32 reference, on the CPU/host interpreter where it runs, then compare intermediates and bisect fused stages (topic `kernel-debug` where present, topic `ir-debug`). No full-model run, gate re-run or DevLab job until the kernel test reproduces and passes. |
 | The root cause is inherent to the design | (It needs an order or precision no gate-passing form allows, with that evidence.) The Correctness stop reason (section 6); the switch stays opt-in with the record. |
 | The kept default build | Must pass every gate before a lane stops or a default changes; a failing variant is opt-in only. |
 | A card whose gate fails | Published with the failure shown, never hidden (methodology rules 8 and 11). |
@@ -122,6 +142,7 @@ bucket; implementation effort or complexity; a correctness failure or garbage ou
 |---|---|
 | Campaign, fleet or lane work on a device with DevLab runners | All GPU work on DevLab, every performance number included; never the local GPU. Keep a local GPU busy only with agent-in-the-loop work, never idle waiting on DevLab. |
 | A user's session on their own machine | The local GPU for the loop; card numbers only from the measurement the methodology names (rule 5). A device whose only lab option is XSJ: topic `xsj`. |
+| A correctness result on one GPU | It holds for every machine of that GPU family running the same package and SDK; do not re-run correctness on another machine of the same family (performance numbers still come from the measurement the methodology names). |
 | Any comparison | Within one job on one runner, ABBA; never across runners or GPUs. |
 | Local memory | One model at a time; nothing above 35B parameters (MoE: total) on a local machine; the `loom` hard rules for RAM. |
 

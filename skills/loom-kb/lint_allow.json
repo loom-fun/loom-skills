@@ -1,1 +1,1 @@
-{"duplicates": {"a16b1a119835": "the per-skill LOOM_SKILL_DIR preamble: every skill loads on its own, so each carries it"}}
+{"duplicates": {"a16b1a119835": "the per-skill LOOM_SKILL_DIR preamble: every skill loads on its own, so each carries it", "39231b9755bc": "the owner's three guiding principles, verbatim: decisions.md and the loom entry skill both carry them by the owner's request", "66886a655161": "the short guiding-principles block: each design/debug skill loads on its own, so each carries it"}}

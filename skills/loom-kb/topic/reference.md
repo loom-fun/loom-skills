@@ -27,5 +27,5 @@ Every port and every optimization starts by looking for a published package that
 Before measuring anything, read what the closest category A loom-fun package already
 settled (`loom-port-llm/find_reference.py show WORK/reference.json`, written by port.sh; or `show loom-fun/REPO`):
 its drafting choice and measured table, execution settings (prefill chunk), llama.cpp baseline arguments, margins
-per metric and gates. Try its kept settings first and skip A/Bs it already decided for the same architecture; its
-choices are a starting point to re-measure on this model, never a result to copy onto the card.
+per metric and gates. Try its kept settings first, and skip an A/B it already decided only where its device, SDK, shapes and design match
+this port's; otherwise re-measure. Its choices are a starting point to re-measure on this model, never a result to copy onto the card.

@@ -33,7 +33,7 @@ Same runner, interleaved rounds, mean of several: published programs vs regenera
 - A multi-token verify attention won +21 to +107 % at 8 KV heads and lost 7 to 30 % at 2-4 KV heads, hence a
   minimum-KV-heads gate.
 - Fixing a family-wide prefill weakness (flash subtiles by query-heads-per-KV-head, MoE and gated-delta-net prefill
-  kernels) cleared whole groups of `far` flags at once; per-model tuning did not.
+  kernels) cleared whole groups of `far` flags at once; in that sweep per-model tuning did not (re-test when the family's kernels differ).
 
 ## Gate rules
 Principled noise rules measure llama.cpp's own variation at the divergence (re-scoring under its other numerics,

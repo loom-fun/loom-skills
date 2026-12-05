@@ -5,6 +5,15 @@ description: Entry point for AMD Loom work (hrx-loom SDK, loom-serve, loom-fetch
 
 # Loom (umbrella)
 
+## Guiding principles (the owner's, verbatim; they override any instruction that contradicts them)
+
+> 1. **Nothing is gospel.** It is usually the case the older solutions and ideas may have been right for their problem and their time, but may be irrelevant or harmful for the current problem or the current time.
+> 2. **Always go tops down in the design and focus on data flow.** The most important factor in performance architecture is almost always data locality. Efficient use of pipelining through registers and lower levels of cache is essential. The idea of "kernel" can even be harmful because it assumes functions should be isolated; fused should be the default state. Functionality should only be broken into separate kernels out of necessity.
+> 3. **Efficiency of time and resources determines the result.** The enemy of optimizations is running out of time before a deadline before they are done. Always start with the fastest and least expensive (in GPU time) tool for the job, and only escalate to more expensive tools out of necessity. Symbolic debugging is better than trial and error. Profiling is better than guessing. Unit tests should run before integration tests. etc.
+
+What follows from them, and the integrity rules they operate within (gates, scope, publishing), is
+`loom-kb/method/decisions.md`, which every workflow reads first.
+
 **Bundled paths: first shell action.** Before running commands, set `LOOM_SKILL_DIR` in the shell to the
 absolute directory containing **this** `SKILL.md`, using its path from the skill listing or read tool.
 In Claude Code, run `export LOOM_SKILL_DIR="${CLAUDE_SKILL_DIR}"` (the host substitutes the path).
@@ -123,9 +132,8 @@ G=$(ls $W/gguf/*.gguf)
    (`bench/roofline.json`) and the approach curve (`bench/targets.jsonl`) are
    required in the report; this step creates both.
 3. **Optimize** (`loom-optimize`), under the rate controller, for the budget printed
-   by qualify. After each kept change: rebuild, restart, `perf.py`, and
-   `LEVEL=dev gates.sh` (a few minutes: the llama.cpp references are cached), plus kernel tests for
-   changed kernels. The long gates (`quick`/`full`) run here only in qualify/finalize, and nightly in CI
+   by qualify. After each kept change, cheapest first: kernel tests for changed kernels, then rebuild, restart, `perf.py`, and
+   `LEVEL=dev gates.sh` (a few minutes: the llama.cpp references are cached). The long gates (`quick`/`full`) run here only in qualify/finalize, and nightly in CI
    on published cards (`loom-benchmark`, "Which level when").
    Stop at BUDGET even if a lever is half done: revert to the last kept build.
 4. **Finalize.** Serve the best build, run `finalize.sh`. It runs the full gates
@@ -223,8 +231,8 @@ Read it from there if it isn't in your skill list.
 - NPU: XDNA (`--device='xdna://0?columns=8' --pool_backing=fixed`). Only some
   catalog models (e.g. Qwen3-Embedding-0.6B) run there, and it needed an older
   SDK wheel (see `loom-setup`).
-- `loom-benchmark` hardware counters are UNIMPLEMENTED on this GPU. Profile by
-  ablation (remove or double a kernel, measure end to end) instead.
+- `loom-benchmark` hardware counters are UNIMPLEMENTED on this GPU. Profile per-kernel device time with the HAL dispatch
+  timestamps (loom-kb topic `optimize-loop`, "Profiling"); remove or double a kernel (ablation) only as a cross-check.
 
 **Another GPU:** run `python3 "${LOOM_SKILL_DIR}/../loom-kb/kb.py" list` and route with `--device` (a key such as
 `gfx1150`, or an alias such as `strix-point`); never reuse the numbers above. On a **Strix Point** laptop (gfx1150, Radeon 890M)

@@ -48,8 +48,9 @@ Facets: looped, moe, sliding-window; drafted (DSpark) and vision (`inkling2v` pr
 - E2M1 codes with a UE4M3 scale per 16 values plus the tensor's per-expert `.scale`. Bit-exact f16 dequant: the scale is
   2 ops (`byte << 7` and a 128x LUT), the 16 codes go through a single 8-byte `v_perm_b32` LUT, a sign OR and a
   `v_pk_mul_f16` (a gfx11-generic `low.func.def` helper called by `low.invoke`; bit-exact on all 256 payloads).
-- The dequant must be inline in the GEMM's K loop: a `func.call` to it stopped `gen_moe._prefetch_stages` from
-  software-pipelining the weight loads (`--compile-report`: 19 and 14 full waits in the grouped gate_up / down GEMMs).
+- Keep the dequant inline in the GEMM's K loop (data stays in registers into the WMMA): a plain `func.call` to it stopped
+  `gen_moe._prefetch_stages` from software-pipelining the weight loads (`--compile-report`: 19 and 14 full waits in the grouped
+  gate_up / down GEMMs); a Low helper (`MOE_NVFP4_LOW`, prefill.md) inlines into the loop and is the alternative.
 - Decode matvecs use int8 activations against the codes (`vector.dot4i`, two half-scales per block, as in `q6_k`).
 
 ## Bf16-exact f32 tensors

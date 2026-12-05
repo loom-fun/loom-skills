@@ -126,8 +126,8 @@ seeing results, and don't shrink the plan afterwards. Cheapest evidence first:
   elastic pool. The dev machine runs only what the inner loop needs (kernel tests, `chat_probe --verify`,
   `LEVEL=dev` on the package you just changed). Long or deep checks, and anything that runs against the
   published cards (`quick`/`full`, gate-script or workflow changes, timing a gate level across models),
-  run in DevLab CI: label the PR `nightly-gates` (runs `dev` and `full` on every card against the PR branch)
-  or dispatch `nightly-gates.yml`.
+  run in DevLab CI once the cheaper checks above pass: label the PR `nightly-gates` (runs `dev` and `full` on every card against
+  the PR branch) or dispatch `nightly-gates.yml` with `-f models=` limited to the cards the change can reach.
 - An agent trial only where the change can alter what the agent does: instructions, workflow, hints, the
   interface or output of a script the agent reads. Use the cheapest model that takes the changed path;
   add another only for a different path (starter vs example) or a risk specific to a model (memory and

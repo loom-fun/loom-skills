@@ -33,7 +33,7 @@ Nothing to configure.
   depth, so a depth that changes a request's output is never chosen.
 - Drafting works to the full context and with history reuse and checkpoints: the draft K/V shares the pool's pages.
 - Depth is a `model.json` setting (`execution.draft_depth`, 1-7); the method needs a rebuild.
-- Small models (< ~2B) decode faster without it (launch-bound); `tune.py` measures and decides.
+- Small models (< ~2B) decoded faster without it where measured (per-layer fixed cost dominates the verify pass); `tune.py` measures and decides.
 
 ## Drafters
 

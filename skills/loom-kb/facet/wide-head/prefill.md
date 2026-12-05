@@ -31,7 +31,7 @@
     (+0.0/+0.2/+0.4 % at 8k/16k/32k).
   - Ablations of the 16-key kernel (32k / 8k): no global K/V loads -39 / -39 %, no V^T stores -16 / -22 %, no barriers +92 / -21 %: without
     the barriers the waves drift apart and lose the workgroup's lockstep K/V cache sharing at 32k, so a barrier-free design where every
-    wave reads its own K/V (flash2_g6-style) is expected to lose there.
+    wave reads its own K/V (flash2_g6-style) is predicted, not measured on gfx11, to lose there; re-test it with a shared-K/V data flow.
 
 ## Key-split flash at head_dim 256 / 6 query heads per KV head (`FLASH2_B=2`, `flash2_b2.py`; choice `prefill.attn.flash2_b2`, gfx12 twin only)
 

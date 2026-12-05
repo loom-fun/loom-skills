@@ -5,6 +5,11 @@ description: Roofline analysis for a Loom LLM port on Strix Halo (or another pre
 
 # Roofline → targets
 
+> **Guiding principles** (the owner's, verbatim in `loom-kb/method/decisions.md`, which rules every decision here):
+> 1. **Nothing is gospel**: a past result holds for the device, shapes, design and SDK it was measured on; re-test when one differs.
+> 2. **Always go tops down in the design and focus on data flow**: data locality first; fused is the default state; split into separate kernels only out of necessity.
+> 3. **Efficiency of time and resources determines the result**: start with the fastest, least GPU-expensive tool and escalate only out of necessity; symbolic debugging before trial and error, profiling before guessing, unit tests before integration tests.
+
 **Bundled paths ? first shell action.** Before running commands, set `LOOM_SKILL_DIR` in the shell to the
 absolute directory containing **this** `SKILL.md`, using its path from the skill listing or read tool.
 In Claude Code, run `export LOOM_SKILL_DIR="${CLAUDE_SKILL_DIR}"` (the host substitutes the path).
@@ -119,7 +124,8 @@ particular: the fixed per-layer cost weighs about 3x more against a 3x faster we
 efficiency for small models. The device also has 32 GB of VRAM, which the card's `--memory_bytes` must fit.
 RDNA4 (gfx12) WMMA takes `vector<8xf16>` lhs/rhs fragments, where RDNA3 (gfx11) takes `vector<16xf16>`. The starter
 kit's GEMM and flash-prefill kernels are written for gfx11, so hrx-loom 0.1.0 rejects them on gfx1201 (AMDGPU/023).
-A port for the R9700 needs gfx12 variants of those kernels before any of these ceilings can be approached.
+At 0.1.0 a port for the R9700 needed gfx12 variants of those kernels before any of these ceilings could be approached;
+check the loom-kb device node for the current state before assuming it still holds.
 
 ## 3. Pick the targets: realistic, achievable, impressive
 
@@ -151,7 +157,9 @@ A port for the R9700 needs gfx12 variants of those kernels before any of these c
 For a throughput metric, `gap_ms = 1000/current − 1000/target` per token. For
 decode, the time at the roofline is `1000/ceiling`; everything above it is overhead.
 Attribute that overhead with a per-kernel profile (`loom-optimize` step 2: the
-HAL's dispatch timestamps; doubling or skipping a kernel only as a cross-check). Typical buckets:
+HAL's dispatch timestamps; doubling or skipping a kernel only as a cross-check), then read it against the layer's data flow:
+a bucket that exists only because of a kernel boundary (an intermediate written to DRAM and read back) is removed by fusing,
+not tuned. Typical buckets:
 - matvecs under-filling the GPU, which is fixed with rows-per-workgroup / wave shape;
 - attention;
 - small-op kernels (norms, rope, PLE, gates);

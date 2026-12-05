@@ -22,4 +22,6 @@ the suite and the generator knobs are at commit b82a5cab of branch `q38r9700-ver
   persistence buys nothing by itself. Persistent int8 matvecs tie at best (G=1024 workgroups); consumer prologues (rmsnorm / silu + q8 in the matvec)
   lose 28-250 % because every workgroup re-reads the activation. Producer-in-epilogue (`decode.verify.fuse=swq`: gate + up of 32 rows per workgroup,
   silu + q8 codes in the epilogue) is bit-exact and -4 % in kbench but ties end to end (157 us vs 2 x 79). Producers are 1.5 ms of a 35.7 ms step:
-  launch fusion is not the decode lever on gfx1201; the GDN state traffic (capture/restore + replay ~2.2 ms) and the proposals (3.3 ms) are.
+  in the verify-step design measured here (MXFP4 27B, R9700), removing launches was not the decode lever; the GDN state traffic
+  (capture/restore + replay ~2.2 ms) and the proposals (3.3 ms) were. A fusion that removes a DRAM round trip (the state, not the launch) is
+  the kind that can still pay (`facet/hybrid-gdn/decode.md`, fold).

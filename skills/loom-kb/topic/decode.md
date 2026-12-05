@@ -106,15 +106,16 @@ The starter's `g_quant_q8` already publishes planar activations: int8 codes `[ro
 
 ## Did not help (decode)
 
-- **LDS-staged x in the multi-token matvec.** Registers already hold x, so the
+- **LDS-staged x in the multi-token matvec.** Measured in that design (registers already hold x): the
   extra barrier only cost time.
 
 - **Fusing the residual add + RMSNorm into the next matvec's prologue (decode).**
-  Every workgroup recomputes the norm, so the redundant reads cost more than the
-  launch saved (Bolt: slower). Launches are nearly free under graph replay.
+  Measured on Bolt in that design: every workgroup recomputes the norm, so the redundant reads cost more than the
+  launch saved (slower), and launches are cheap under graph replay. This rules out recomputing the norm per workgroup, not the fusion:
+  compute it once (the producing kernel's epilogue, or a shared-statistics stage) and re-test.
 
 - **Unrolling the matvec row loop**, or head chunk sizes other than 128 rows.
-  Neither was measurably different.
+  Neither was measurably different in the measured port and shapes.
 
 - **About 128 keys per decode-attention split.** Fewer splits under-filled the GPU
   at short context (−4 %).

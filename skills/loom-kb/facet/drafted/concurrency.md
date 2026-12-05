@@ -2,7 +2,8 @@
 
 ## Many-stream drafted decode (4 streams x DFlash depth 3)
 
-- **Attribute the epoch, not the token.** Under drafting, a streamed event is one epoch. Measure ms per event and
+- **Attribute the epoch, not the token.** Under drafting, a streamed event is one epoch (per-dispatch HAL timestamps give the per-kernel
+  split first; doubling below attributes epoch time with the drafts held fixed). Measure ms per event and
   tokens per event separately, so a doubled kernel that changes the drafts can't pass for a slower one.
   Doubling every launch of one kernel group in a copy of the package gave Muse-Glimmer-30B's 204 ms 4-stream epoch as:
   - 16-token trunk matvecs: +113 ms (one memory-bound 1-token pass is ~75 ms).

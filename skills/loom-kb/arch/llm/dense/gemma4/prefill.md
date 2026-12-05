@@ -27,8 +27,8 @@ site must be matched on `apply<@selN_<kernel>` (a plain `g_gemm_` regex also hit
   per workgroup), two keys per staging lane with one 32-bit V^T store (-2..-4 %), S partials exchanged as lane vectors, mask-free hot loop, flat V^T store
   indices, hoisting the page-map pointer (each ~0 to +0.5 %), 16-key tiles for the sliding kernel (`FLASH2_KT256=16`: one workgroup holds all eight heads, -0.5..-1.8 %),
   and a two-barrier pipelined loop (`FLASH2_PIPE=1`, flash2_pipe.py: K_{t+1} stored after barrier B, V^T_{t+1} after C, loads of tile t+1 issued
-  before the S MMAs, page entry of t+2 carried; correct, ktest 72/72, but -0.8..-3 %). The disassembly shows why a restructure at IR level does not
-  pay: the backend copies loaded vectors into other registers right away (`s_wait_loadcnt` before the first S MMA, so the prefetch is waited for at
+  before the S MMAs, page entry of t+2 carried; correct, ktest 72/72, but -0.8..-3 %). The disassembly shows why those IR-level restructures did not
+  pay in this kernel on this SDK: the backend copies loaded vectors into other registers right away (`s_wait_loadcnt` before the first S MMA, so the prefetch is waited for at
   once; it also waits for in-flight loads when it reuses their address registers) and issues the K fragment loads one at a time with `s_wait_dscnt 0`
   before each WMMA (216 VGPRs). The knobs stay opt-in. A workgroup may reserve at most 65536 bytes of workgroup memory on gfx1201 (TARGET/051).
   Per-token elementwise kernels (norm, row scale) are bandwidth bound, not dispatch bound: 64 / 128 / 256 threads per row make no difference in the

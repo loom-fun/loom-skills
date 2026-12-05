@@ -78,7 +78,8 @@ loom-serve --version
    `command.parameter` name before writing the card. Pin geometry rules from the pipeline code
    (patch size, latent channels, allowed sizes) rather than from documentation.
 3. **Kernels by stage, smallest fixture first.** Text encoder block, one transformer block, one VAE
-   tile. Each kernel gets a `loom-test` against a fixture cut from the oracle's stage tensors, with
+   tile. This is the bring-up scaffold; the target structure is fused along the data flow (what stays in
+   registers/LDS/L2, what crosses DRAM), with these tests kept as the oracle for the fused kernels. Each kernel gets a `loom-test` against a fixture cut from the oracle's stage tensors, with
    errors reported relative to the output RMS so near-zero rows do not dominate. Reuse library
    motifs (`linear_tiled`, `linear_wide`, `attention_expanded`, `rmsnorm`, `rotary`, `modulation`);
    one kernel per contraction shape keeps shape scalars out of the device ABI.

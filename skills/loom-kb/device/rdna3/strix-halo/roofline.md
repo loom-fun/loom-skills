@@ -41,8 +41,10 @@ active wait (`amdgpu://?completion_spin_ns=4294967295`), which match or beat the
 Observations:
 - Dense decode reaches about 0.9 of the bandwidth roofline. The last 10 % is the
   per-layer small kernels plus attention.
-- Prefill end to end is ~0.25–0.33 of WMMA peak, even though the GEMMs alone reach ~0.5.
-  Attention, norms and dispatch make up the rest. A target above ~0.3 needs new
-  GEMM work (LDS double-buffering, dequant into fragments).
+- Prefill end to end was ~0.25–0.33 of WMMA peak in these ports, even though the GEMMs alone reach ~0.5.
+  Attention, norms and dispatch made up the rest. Those ports ran the norms, row scales and
+  attention as separate passes over DRAM; a target above ~0.3 comes from the GEMMs (LDS double-buffering,
+  dequant into fragments) and from fusing those passes into the GEMM prologue/epilogue (later cards
+  did: `device/rdna3/prefill.md`, `facet/hybrid-gdn/prefill.md` epilogue fusions).
 - These efficiencies were fitted on the same two models, so targets for a new
   architecture are an out-of-sample prediction. Record the result here.

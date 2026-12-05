@@ -211,4 +211,4 @@ families are in `profile_families.json`.
   - With `vision.attn.wmma` off, loom-serve's compile of the scalar tile attention (`mcv_attention`) stops in
     hrx-loom 0.2.0's backend scheduler (BACKEND/044, a cycle through SCC; ROCm/hrx-system#3615). Image requests then
     return 503. loom-test and loom-compile build the same kernel, and it passes there. Keep the WMMA tile attention on
-    for this family.
+    for this family (it is also the fast path); the scalar kernel's compile failure is an SDK 0.2.0 fact, so re-check it on a newer SDK before treating it as permanent.

@@ -110,8 +110,8 @@ UD-Q6_K_XL, the others the quant `pick_gguf.py` chose).
 | Muse-Glimmer-30B | faster-e2e v5 | 12.2 / 11.3 (+8%) | 388 / 335 (+16%) | 420 / 333 (+26%) | 408 / 307 (+33%) |
 
 (Bolt 32k: the 32k document is ~35k tokens with Gemma's tokenizer, over eval.sh's 34k llama.cpp context.)
-Open perf gaps worth a campaign: long prefill on Qwen3.5 (-23% at 32k: gated delta-net prefill is
-sequential), short prefill on the MoE ports (LFM2.5, flint at 1k: flint's 4096 chunk regressed 1k).
+Open perf gaps worth a campaign: long prefill on Qwen3.5 (-23% at 32k, measured 2026-11-01 on the gated delta-net prefill design then
+in use, which was sequential), short prefill on the MoE ports (LFM2.5, flint at 1k: flint's 4096 chunk regressed 1k).
 
 ## Cross-agent GPU validation (2026-11-09)
 

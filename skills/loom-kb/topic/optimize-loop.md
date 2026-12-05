@@ -41,7 +41,8 @@
    writes the copy with its own model id; serve both in one loom-serve and run
    `ab_perf.py URL <id> <id>-abl-<name>`. The delta is that kernel's cost. Wrong outputs
    are fine for an ablation build; never ship one.
-- **One change per variant** in the generator (kernel shape, fusion, tiling or dispatch), so its A/B attributes the gain.
+- **One change per variant** in the generator (kernel shape, fusion, tiling or dispatch), so its A/B attributes the gain; design the layer's data flow
+   first (fused by default, `method/decisions.md` section 2) and take the change from that design, not from a single kernel's profile row.
    Keep the old variant behind an env switch (like `GEMM_SKIP_PADDING`, `GEMM_N_FASTEST`,
    `FLASH2_KT`; both GEMM switches are on by default, `=0` turns one off).
 
@@ -55,7 +56,7 @@ thousands of kernels per second and the rest is dropped (`dropped_records=N` in 
 `devlab_perf.sh` step `profile:V[:probe,pf2k,pf8k,dec]` serves V once per scenario (so each table holds only that scenario's
 requests), drives it with `profile_requests.py` and writes `out/profile_V_<scenario>.{md,json,serve.log}` through `profile_stats.py`
 (families: `profile_families.json`, first regex that matches a kernel name wins; ms/token = total over the tokens the scenario
-processed; decode adds ms per verify step from the draft counters). Compare the table's `busy` with the request `wall` for launch/idle overhead (2 % on the MXFP4 card).
+processed; decode adds ms per verify step from the draft counters). Compare the table's `busy` with the request `wall` for launch/idle overhead (2 % on the MXFP4 card); this says only that launch gaps are small, not that fusing cannot help: read the table's bytes per kernel for what crosses DRAM (`method/decisions.md` section 2).
 Two sessions with the same number of requests but different prompt lengths separate per-token cost from per-request fixed cost
 (a request that asks for 2 tokens also runs a decode step). One-time kernels
 (`g_prep*`, first-use) are in the totals of the first request: they have their own family. A standalone `rocprofv3` does not apply:
@@ -125,8 +126,8 @@ kernel's reduction, minus what the fused kernel takes on.
   (43825101805). Judge a fusion by the sum of both kernels in the profile.
 - Removing a write no kernel reads (an operand copy the consumer never loads) gave +8-10 % for a flag argument (43799119336): audit every
   store of a hot path against its readers before designing new kernels.
-- A technique ported from a leader keeps the leader's measured net: a deferred recurrent-state fold that the source measured at ~0
-  tied here as well (#971).
+- A technique ported from a leader is expected to keep the leader's measured net when the design is the same: a deferred recurrent-state fold that the
+  source measured at ~0 tied here as well (#971; the design measured then). A different design (fusion, device, shape) re-opens it.
 
 ## Step 4: kernel A/B test
 

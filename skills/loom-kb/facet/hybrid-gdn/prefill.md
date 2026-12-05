@@ -11,8 +11,8 @@
 ## Gated delta-net recurrence (`gen_gdn.py`) and the f16 row scale
 
 - **Loom's backend orders every global load after earlier global stores** (`s_waitcnt_vscnt 0` before the
-  load), and waits for in-flight loads when it reuses their address registers. A loop that loads and stores
-  every step pays a memory round trip per step. `buffer.assume.noalias` did not change the generated code.
+  load), and waits for in-flight loads when it reuses their address registers (as observed in this lane's SDK; re-check the ISA on a new SDK).
+  A loop that loads and stores every step pays a memory round trip per step. `buffer.assume.noalias` did not change the generated code there.
   Batch the stores (or keep them out of the loop) and load ahead.
 - Recurrence (Qwen3.8-27B: ~6.5 % of 2k prefill, 0.14 ms/token, VALU-bound: 1536 one-wave workgroups each
   recompute the token's decay/beta/norms for 4 columns): inputs loaded one step ahead (GDN_PREFETCH) and
@@ -34,10 +34,10 @@
   (6.1 -> 4.0 % of 2k prefill).
   - Variants (2k, 3 rounds each, vs the same baseline): RL 4 (32 rows/lane) -1.6 %, RL 16 +1.0 %, RL 8 with
     8 columns per lane (`GDN_COLS=8`) +2.6 %, RL 16 with 8 columns +1.7 %; RL 8 x 4 columns +2.9 % kept.
-  - Not tried (time-box): the chunked WY / "chunked delta rule" form (llama.cpp `build_delta_net_chunking`,
-    C = 64). In f32 it does about as many FLOPs per token as the recurrence (~3 DK*DV per token for S^T k,
-    Q S and the state update, plus C*DK terms), so it only pays with f16/bf16 WMMA for the intra-chunk
-    products, which changes precision of the state contribution; the recurrence is now 4 % of 2k prefill.
+  - Not tried at the time (time-box): the chunked WY / "chunked delta rule" form (C = 64). In f32 it does about as many FLOPs per token
+    as the recurrence (~3 DK*DV per token for S^T k, Q S and the state update, plus C*DK terms), so it only pays with f16/bf16 WMMA
+    for the intra-chunk products, which changes precision of the state contribution; the recurrence was then 4 % of 2k prefill.
+    Superseded: the chunked form was built with f16 WMMA and an f32 state on gfx12 (+4-6 %) and gfx11 (+3 %), below.
 - `g_row_scale_f16`: vector<4> steps instead of scalar ones (each scalar step waited on its load): +0.5 %.
 - Tiny projections in prefill (Qwen3.5-style `ssm_alpha`/`ssm_beta`, 48 rows, F32, through `lin_mv`): the
   4-token matvec with the decode-tuned R=1 re-read each 4-token activation block once per output row
@@ -79,7 +79,8 @@ The 17408-wide f-scale (`g_row_scale_f16_live_lv`, 0.029 left) is f32-round-trip
 
 ## gfx12 chunked (WY) prefill: `g_gdn_chunk_rdna4` (`gen_gdn_chunk.py`, choice `hybrid.gdn.chunk`, env `GDN_CHUNK`)
 Qwen3.8-27B on the R9700, 2k prefill, ms/token (doubling each kernel in prefill, same server): the sequential recurrence 0.046 (7.5 %), conv 0.011,
-gated norm 0.007, q/k norm 0.004 (the last three inside the run-to-run noise of one doubling, +-0.01). Nothing else of the GDN family is worth a kernel.
+gated norm 0.007, q/k norm 0.004 (the last three inside the run-to-run noise of one doubling, +-0.01). No other GDN kernel was worth its own
+rewrite there; fusing them into the chunk kernel's staging is the open design (see "Not done").
 - **Row/column split of the sequential kernel does not move on the R9700**: the 8 x 4 form (MTP models' only form) is the best of 8x2, 8x8, 16x2, 16x4,
   16x8, 32x4, 4x4 (2k prefill -1.8, -2.9, -2.9, -2.4, -2.1, -6, -11.7 %; decode -0.4 .. -5 %).
 - **The chunked form works on gfx12 with f16 WMMA and an f32 state** (the first kernel test run passed: 84/84): one workgroup of 8 waves per value head,

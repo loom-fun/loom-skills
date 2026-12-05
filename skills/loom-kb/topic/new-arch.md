@@ -7,12 +7,14 @@ The expensive path. Keep it short:
    is faster and more exact than reading C++; the GGUF's `arch.*` metadata gives the constants.
 2. **Diff it against what the starter does** for a dense layer (Qwen3: `attn_norm → Qcur/Kcur/Vcur
    (+ q/k norm, RoPE) → attention → attn_output → ffn_inp → ffn_norm → gate/up → swiglu → down →
-   l_out`). Every extra node or different op is a feature to add; write the list down first.
+   l_out`). Every extra node or different op is a feature to add; write the list down first. The trace gives the
+   numerics and the feature list, not the program structure: design the layer's data flow first (what stays in registers/LDS/L2,
+   what crosses DRAM) and fuse by default in the starter's design; llama.cpp's op boundaries are not kernel boundaries.
 3. **Copy the starter into the work dir** (`"${LOOM_SKILL_DIR}/../loom-port-llm/reference/apply_example.sh" starter W/kit`,
    which also records the loom-skills commit in `W/kit/KIT_SOURCE`: `build.py` stamps it and the Loom SDK's
    identity into `llm_config.json` `"generator"`, and the model card shows them) and extend
    the copy: a cfg flag per feature in `inspect_gguf.py`, the op in `gen_llm.py` (decode first:
-   matvec path, prefill later), and a kernel test case in `make_kernel_tests.py`. If you change
+   matvec path, prefill later; separate bring-up kernels are a scaffold, the target structure is fused), and a kernel test case in `make_kernel_tests.py`. If you change
    `chat_probe.py` (a chat format it can't model), `export LOOM_KIT=W/kit`: the benchmark
    scripts then render prompts with your copy, and use its `raw_from_chat(chat, message, finished,
    thinking)` if you define one (how a reply's channels map back to raw text, for a format the

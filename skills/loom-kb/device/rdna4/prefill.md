@@ -32,7 +32,7 @@ and `GEMM_N_FASTEST` on) unless marked e2e (`devlab-perf`, same-job llama.cpp RO
   - Fewer instructions are not the whole story: -31 % instructions gave ~-3 % time. The mix numbers above say VALU is serial with WMMA, but the
     instructions that disappear are the cheap ones (address math); the conversions (`v_perm`, `v_pk_add`, `v_pk_fma`: 3 per 2 weights),
     `ds_load_b128`/`ds_store_b128` and the barriers remain.
-- **Why int8 WMMA (llama.cpp's MMQ) is not the answer here.** The 32-value-block fixup (convert the i32 accumulators, apply
+- **Why int8 WMMA (llama.cpp's MMQ structure) did not pay in the design measured here.** The 32-value-block fixup (convert the i32 accumulators, apply
   activation scale x weight scale, accumulate) costs three VALU instructions per accumulator element per 32 K: 384 per wave per 32 K for the
   64 x 64 wave tile, more than the f16 path's whole dequant (~90 per 64 K), and the WMMA does not overlap it (see above). Same conclusion as the
   gfx11 `gemm_q8` (20.7 vs 30 TFLOP/s). Pre-dequantized f16 weights do not pay either (bf16 row above).
@@ -108,11 +108,12 @@ Prefill GEMM shapes of the 27B (hidden 5120, ffn 17408, gdn qkv 10240, attention
 Doubling each kernel family in prefill (2k, ms/token of 0.608; single runs, noise +-0.01): GEMMs 0.485 (q4_k store 0.211, swiglu 0.167, q6_k 0.077, q8_0 0.030),
 GDN recurrence 0.046, post-add norm 0.013, row scale 0.013, f32 mv (ssm alpha/beta) 0.012, conv 0.011, silu_mul 0.020 (one outlier), gated norm 0.007,
 q/k norm 0.004, quant 0.003. Only the recurrence is above the noise: the chunked gfx12 kernel (facet hybrid-gdn prefill) takes it from 0.042 to 0.016
-(+4.4 % prefill). The small kernels (together ~0.06) are individually below what a doubling resolves and below what one fusion could save (<= 1 % each).
+(+4.4 % prefill). The small kernels (together ~0.06) are individually below what a doubling resolves, so no single kernel is worth a launch-level rewrite (<= 1 % each);
+a doubling prices a kernel's own time, not the DRAM round trips a fusion into the neighbouring GEMM epilogue or prologue would remove.
 
 ## MXFP4 card on the R9700: prefill outside the GEMMs (pfrest, DevLab runs 43787206494 .. 43803850202)
 - Doubling at 2k (ms/token of 0.381, chunk build): fp8 GEMMs 0.247 (swiglu 0.115, store 0.132), producers 0.032, GDN chunk 0.015, alpha/beta matvecs 0.012, conv + commit 0.012, norm_gate 0.008, qk_norm 0.004,
-  split_qgate + rope 0.005, head 0.006, MTP warm 0.005; attention 0.012 at 2k, 0.054 at 16k, 0.105 at 32k. Doubling EVERY launch family is what finds the cost: the first pass named the GEMM, GDN, producer and attention
+  split_qgate + rope 0.005, head 0.006, MTP warm 0.005; attention 0.012 at 2k, 0.054 at 16k, 0.105 at 32k. Per-dispatch device timestamps (`profile_replay`, device README) are the cheaper first look; doubling EVERY launch family is what finds the cost they do not show: the first pass named the GEMM, GDN, producer and attention
   families and left 0.045 ms/token (12 %) unexplained (the alpha/beta matvecs and the conv).
 - **The producers' f16 operand copy was the biggest lever (+8..10 % prefill, one flag argument).** The fp8 twins of the row-scale producers wrote the f16 GEMM operand next to the fp8 one although the fp8 GEMM never reads it (the
   f16 GEMMs of the epochs whose rows are not a multiple of 256 do). The twin now takes `%w16` (`%huge` ? 0 : 1) and stores the f16 copy only then. A write of an unread copy costs far more than its share of the bytes.

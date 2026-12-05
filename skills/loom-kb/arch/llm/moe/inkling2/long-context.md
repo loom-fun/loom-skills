@@ -20,10 +20,10 @@ Measured on Strix Halo gfx1151, hrx-loom 0.2.0, f16 KV cache, 2026-11-22/23. Sam
 Sweep at 8k-100k: 2048 is 5-5.5 % slower at 64k-100k (twice the KV passes, smaller MoE buckets), 8192 is 4.6 % slower at
 64k and 9.9 % at 100k (bigger workspace, MALL pressure, +1.5 GiB). Keep 4096.
 
-## Decode attention occupancy — raising it loses
+## Decode attention occupancy — raising it lost in these kernels
 
 Rolling the 8-row bodies of the span decode attention (`g_ink_attn_split_span_q{1,2,4}`) and the DSpark full-attention
 kernel into `scf.for` loops cut VGPRs (q4 192 -> 128, spills gone) and raised waves per SIMD (q1 9 -> 12, q4 5 -> 8), and
 lost on every row: q1 -24 to -28 % at 40k-162k, q4 -3.5 to -63 %, DSpark -25 to -125 %. The 64-split KV-streaming kernels
-already run q1 at 202-218 GB/s; more concurrent waves thrash the caches and compete for outstanding loads, and fewer
-up-front loads (`pipe=2`) starve memory-level parallelism. What q4 pays over q1 is 4x the per-key math, not occupancy.
+already run q1 at 202-218 GB/s; on gfx1151 with these kernels more concurrent waves thrashed the caches and competed for outstanding loads, and fewer
+up-front loads (`pipe=2`) starved memory-level parallelism. A different data layout or a larger-cache device is a reason to re-test. What q4 pays over q1 is 4x the per-key math, not occupancy.

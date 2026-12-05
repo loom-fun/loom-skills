@@ -7,8 +7,8 @@
   head_dim 256/512, KV heads per layer kind and V = K on global layers without `attn_v` (12B/26B/31B), MoE
   layers beside the dense FFN (26B-A4B), proportional partial RoPE, V norm without weights, GEGLU, softcap, bf16); each
   one silently breaks output if missed. Read llama.cpp's `src/models/gemma*.cpp` for a new variant.
-  Sliding layers with a small window (<= ~1k keys) don't need flash prefill: split-K is fine there
-  (a trial spent 15 min on it for no gain).
+  Measured on the E4B port: sliding layers with a small window (<= ~1k keys) ran fine on split-K prefill attention and
+  a flash prefill trial (15 min) gained nothing there; re-test only for a larger window or a different attention design.
 
 ## Gemma-4 assistant drafter (`gen_assist.py`)
 
@@ -30,8 +30,8 @@ Lessons the agent paid for:
   spec in one run; the kernels were right the first time.
 - Bugs in a hand-written `output_next` show up only on real outputs: an empty span must not change
   state (see the loom-kb `porting` topic), and the reasoning close is `<channel|>` with no newline.
-- Sliding layers with a window of <= ~1k keys don't need flash prefill (split-K is fine; a trial wasted
-  15 min on it). head_dim > 256 needs split-K attention generalized to D/32 values per lane and flash2's
+- Sliding layers with a window of <= ~1k keys: split-K prefill attention was fine on this port and a flash prefill
+  trial (15 min) gained nothing. head_dim > 256 needs split-K attention generalized to D/32 values per lane and flash2's
   D/16 fragment loop.
 - Known gap: with thinking ON, history after a tool result is not reused (the template re-renders the
   reasoning with a `\n` before `<channel|>` that the model does not generate). loom-serve resumes a retained
