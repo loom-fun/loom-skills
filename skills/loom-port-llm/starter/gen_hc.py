@@ -977,9 +977,11 @@ def emit(name, geo):
     return text
 
 
-def _dead_skip(text, name, HC, per_token):
+def _dead_skip(text, name, HC, per_token, h16=None):
     """choice prefill.hc.post_skip (_dsk): a dead row (info word 2 == 0: a finished or padding row of the chunk) writes only its
-    1/rms = 0 (the fused GEMMs' liveness) and zero inject partials, and skips the residual update and both reductions."""
+    1/rms = 0 (the fused GEMMs' liveness) and zero inject partials, and skips the residual update and both reductions.
+    h16 = (H, kt) for the h16 live post kernels (prefill.hc.rebuild off): a dead row writes what the full kernel's live mask
+    makes of it (its f16 hn row zero, both row scales 0) plus zero inject partials, without reading x, y or the weights."""
     head, rest = text.split(" launch(", 1)
     head = head.replace(re.search(r'export\("(\w+)"\)', head).group(1), name)
     anchor = re.search(r"  %lane = index\.assume [^\n]*\n", rest)
@@ -988,23 +990,50 @@ def _dead_skip(text, name, HC, per_token):
     assert body.count("  kernel.return\n}\n") == 1 and body.endswith("  kernel.return\n}\n"), name
     body = body[:-len("  kernel.return\n}\n")]
     streams = range(HC) if per_token else ["%s"]
-    st = "".join(f"      view.store %ds_zf, %ds_ir[%token, {s_}] : f32, view<[%tokens]x{HC}xf32>\n"
+    st = "".join(("" if h16 else f"      view.store %ds_zf, %ds_ir[%token, {s_}] : f32, view<[%tokens]x{HC}xf32>\n")
                  + "".join(f"      view.store %ds_zf, %ds_po[%token, {s_}, {j}] : f32, view<[%tokens]x{HC}x{HC}xf32>\n" for j in range(HC))
                  for s_ in streams)
     guard = ("  %ds_zero = index.constant 0 : offset\n"
              "  %ds_info = buffer.view %info[%ds_zero] : buffer -> view<[%tokens]x4xi32>\n"
              "  %ds_word = view.load %ds_info[%token, 2] : view<[%tokens]x4xi32> -> i32\n"
              "  %ds_i0 = scalar.constant 0 : i32\n  %ds_live = scalar.cmpi ne, %ds_word, %ds_i0 : i32\n  scf.if %ds_live {\n")
+    if h16:
+        H, kt = h16
+        W = HC * H
+        assert H % SPAN == 0 and not per_token, "gen_hc: the h16 dead-row skip is the per-(token, stream), H % 1024 == 0 form"
+        st += ("      %ds_s0 = index.cmp eq, %s, %ds_c0 : index\n      scf.if %ds_s0 {\n"
+               "        %ds_c1 = index.constant 1 : index\n"
+               "        %ds_sv = buffer.view %scales[%ds_zero] : buffer -> view<[%tokens]x2xf32>\n"
+               "        view.store %ds_zf, %ds_sv[%token, %ds_c0] : f32, view<[%tokens]x2xf32>\n"
+               "        view.store %ds_zf, %ds_sv[%token, %ds_c1] : f32, view<[%tokens]x2xf32>\n      }\n")
+        hz = ("    %ds_z4 = vector.splatf 0.0 : vector<4xf32>\n    %ds_zh = vector.fptrunc %ds_z4 : vector<4xf32> to vector<4xf16>\n"
+              f"    %ds_cv = index.constant {VEC} : index\n    %ds_fc = index.mul %lane, %ds_cv : index\n"
+              f"    %ds_nh = index.constant {H} : index\n    %ds_sb = index.mul %s, %ds_nh : index\n"
+              "    %ds_base = index.add %ds_sb, %ds_fc : index\n")
+        hz += (f"    %ds_hn = buffer.view %hn[%ds_zero] : buffer -> view<{W // KT}x[%tokens]x{KT}xf16>\n    %ds_ckt = index.constant {KT} : index\n"
+               if kt else f"    %ds_hn = buffer.view %hn[%ds_zero] : buffer -> view<[%tokens]x{W}xf16>\n")
+        for k, off, _ in _pass_lines("%ds_fc", H):
+            hz += (f"    %ds_o{k} = index.constant {off} : index\n    %ds_ci{k}_raw = index.add %ds_base, %ds_o{k} : index\n"
+                   f"    %ds_ci{k} = index.assume %ds_ci{k}_raw [range(%ds_ci{k}_raw, 0, {W - VEC}), multiple_of(%ds_ci{k}_raw, {VEC})] : index\n")
+            if kt:
+                hz += (f"    %ds_kc{k} = index.div %ds_ci{k}, %ds_ckt : index\n    %ds_ko{k}_raw = index.rem %ds_ci{k}, %ds_ckt : index\n"
+                       f"    %ds_ko{k} = index.assume %ds_ko{k}_raw [range(%ds_ko{k}_raw, 0, {KT - VEC}), multiple_of(%ds_ko{k}_raw, {VEC})] : index\n"
+                       f"    vector.store %ds_zh, %ds_hn[%ds_kc{k}, %token, %ds_ko{k}] : vector<4xf16>, view<{W // KT}x[%tokens]x{KT}xf16>\n")
+            else:
+                hz += f"    vector.store %ds_zh, %ds_hn[%token, %ds_ci{k}] : vector<4xf16>, view<[%tokens]x{W}xf16>\n"
     els = ("  } else {\n    %ds_c0 = index.constant 0 : index\n    %ds_first = index.cmp eq, %lane, %ds_c0 : index\n"
            "    scf.if %ds_first {\n      %ds_zf = scalar.constant 0.0 : f32\n"
-           f"      %ds_ir = buffer.view %ir[%ds_zero] : buffer -> view<[%tokens]x{HC}xf32>\n"
-           f"      %ds_po = buffer.view %pout[%ds_zero] : buffer -> view<[%tokens]x{HC}x{HC}xf32>\n" + st + "    }\n  }\n")
+           + ("" if h16 else f"      %ds_ir = buffer.view %ir[%ds_zero] : buffer -> view<[%tokens]x{HC}xf32>\n")
+           + f"      %ds_po = buffer.view %pout[%ds_zero] : buffer -> view<[%tokens]x{HC}x{HC}xf32>\n" + st + "    }\n"
+           + (hz if h16 else "") + "  }\n")
     return head + " launch(" + rest[:cut] + guard + body + els + "  kernel.return\n}\n"
 
 
 def _emit(name, geo):
     if "_dsk_" in name:   # choice prefill.hc.post_skip: the dead-row early-out form of an inv post kernel
         base = name.replace("_dsk_", "_", 1)
+        if re.fullmatch(r"g_hc_pp_post(_cmb)?_h16_live(_kt)?_x16", base):   # prefill.hc.rebuild off: the h16 live post kernels
+            return _dead_skip(_emit(base, geo), name, int(geo["hc"]), False, h16=(int(geo["hidden"]), "_kt_" in base))
         assert re.fullmatch(r"g_hc_p[pt]_post(_cmb)?_inv_live_x16", base), name
         return _dead_skip(_emit(base, geo), name, int(geo["hc"]), base.startswith("g_hc_pt"))
     m = re.fullmatch(r"g_hc_pp((?:_(?:post|cmb|ni|h16|q8|inv|live|kt|x16o|x16))*)", name)

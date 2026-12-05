@@ -295,6 +295,7 @@ def dsk_cases(cfg, cases, out, lib=None):
     end. Padding rows carry x = 0 and y = 0, where the full kernel's results (x unchanged, 1/rms 0, zero inject partials) are what
     the early-out writes, so the residual, 1/rms and inject partials compare bit-equal over every row.
     hc_dsk_*_300_negcontrol: the skip kernel fed a 1 % different HC partial must fail."""
+    cases = _dsk_h16_cases(cfg, cases, out, lib)
     forms = [n for n in ("g_hc_pp_post_inv_live_dsk_x16", "g_hc_pp_post_cmb_inv_live_dsk_x16",
                          "g_hc_pt_post_inv_live_dsk_x16", "g_hc_pt_post_cmb_inv_live_dsk_x16") if lib and f'export("{n}")' in lib]
     if not forms:
@@ -346,6 +347,59 @@ def dsk_cases(cfg, cases, out, lib=None):
                 extra = (", %rows, %ys, %pos, %wts, %sg", f", index, {ty['ys']}, {ty['pos']}, {ty['wts']}, {ty['sg']}") if cmb else ("", "")
                 L.append(f"  kernel.launch @{f}[%t](%t, %yn, {pn}, %xn, %w, %iw, %mn, %pon, %info{extra[0]}) : " + tys + extra[1] + ")")
                 for n, tt in (("x", ty["x"]), ("po", tp), ("m", mt)):
+                    L.append(f"  check.expect.approximate actual(%{n}n) expected(%{n}o) atol(0.0) rtol(0.0) nan(different) : {tt}, {tt}")
+                cases.append(f"check.case public @hc_dsk_{tag}_{t}{'_negcontrol' if neg else ''} {{\n" + "\n".join(L) + "\n  check.return\n}\n")
+    return cases
+
+
+def _dsk_h16_cases(cfg, cases, out, lib):
+    """choice prefill.hc.post_skip without prefill.hc.rebuild: hc_dsk_h16[_kt]_<t> runs the h16 live post kernel
+    (g_hc_pp_post_h16_live[_kt]_x16) against its `_dsk` form on serving-shaped input with padding rows in the middle and at the
+    end (x = 0, y = 0 there, where the full kernel writes what the early-out writes: x unchanged, a zero hn row, row scales 0,
+    zero inject partials). The residual, hn, scales and inject partials compare bit-equal over every row (hn starts as a
+    non-zero fill, so a dead row's zero store is checked). hc_dsk_h16*_300_negcontrol: a 1 % different HC partial must fail."""
+    forms = [n for n in ("g_hc_pp_post_h16_live_dsk_x16", "g_hc_pp_post_h16_live_kt_dsk_x16") if lib and f'export("{n}")' in lib]
+    if not forms:
+        return cases
+    hc = hc_llm.HC(cfg)
+    H, HC = hc.H, hc.HC
+    W = H * HC
+    for f in forms:
+        ref = f.replace("_dsk_", "_", 1)
+        _k = lib[lib.index(f'export("{f}")'):]
+        _m = re.search(r"%x_view = .*?\[%tokens\]x(\d+)xf16>", _k[:_k.find("\nkernel.def", 10)])
+        XW = int(_m.group(1))
+        if f'export("{ref}")' not in lib:
+            cases.append(gen_hc.emit(ref, dict(hc.geo, x16_pad=XW - W)))
+        kt = "_kt_" in f
+        tag = "h16_kt" if kt else "h16"
+        for t in (300, 2209):
+            rng = np.random.default_rng(t + 23)
+            dead = np.zeros(t, bool); dead[t // 3: t // 3 + 7] = True; dead[-40:] = True
+            pin = (rng.standard_normal((t, HC, HC)) * 0.3).astype(np.float32)
+            x = rng.standard_normal((t, XW)).astype(np.float16); x[dead] = 0
+            y = rng.standard_normal((t, H)).astype(np.float32); y[dead] = 0
+            hshape = (W // gen_hc.KT, t, gen_hc.KT) if kt else (t, W)
+            arrs = dict(y=y, pin=pin, pin2=(pin * 1.01).astype(np.float32), x=x, w=(1 + 0.1 * rng.standard_normal(W)).astype(np.float32),
+                        iw=(0.05 * rng.standard_normal((HC, W))).astype(np.float32), info=_info(t, (~dead).astype(np.int32)))
+            ty = dict(y=_ty((t, H), "f32"), pin=_ty((t, HC, HC), "f32"), pin2=_ty((t, HC, HC), "f32"), x=_ty((t, XW), "f16"),
+                      w=_ty((W,), "f32"), iw=_ty((HC, W), "f32"), info=_ty((t, 4), "i32"))
+            for n, a in arrs.items():
+                np.save(os.path.join(out, f"hcdsk16_{n}{t}.npy"), a)
+            th, tp, tsc = _ty(hshape, "f16"), _ty((t, HC, HC), "f32"), _ty((t, 2), "f32")
+            tys = f"[index](index, {ty['y']}, {ty['pin']}, {ty['x']}, {ty['w']}, {ty['iw']}, {th}, {tp}, {tsc}, {ty['info']})"
+            for neg in ((False, True) if t == 300 else (False,)):
+                L = [f"  %t = check.literal value({t}) : index"]
+                L += [f'  %{n} = check.file.read.npy path("hcdsk16_{n}{t}.npy") : {ty[n]}' for n in ("pin", "pin2", "w", "iw", "info")]
+                for s_ in ("o", "n"):
+                    L += [f'  %y{s_} = check.file.read.npy path("hcdsk16_y{t}.npy") : {ty["y"]}',
+                          f'  %x{s_} = check.file.read.npy path("hcdsk16_x{t}.npy") : {ty["x"]}',
+                          f"  %h{s_} = check.generate.fill value(0.5) : {th}",
+                          f"  %po{s_} = check.generate.fill value(0.0) : {tp}", f"  %sc{s_} = check.generate.fill value(7.0) : {tsc}"]
+                L.append(f"  kernel.launch @{ref}[%t](%t, %yo, %pin, %xo, %w, %iw, %ho, %poo, %sco, %info) : " + tys)
+                pn = "%pin2" if neg else "%pin"
+                L.append(f"  kernel.launch @{f}[%t](%t, %yn, {pn}, %xn, %w, %iw, %hn, %pon, %scn, %info) : " + tys)
+                for n, tt in (("x", ty["x"]), ("h", th), ("po", tp), ("sc", tsc)):
                     L.append(f"  check.expect.approximate actual(%{n}n) expected(%{n}o) atol(0.0) rtol(0.0) nan(different) : {tt}, {tt}")
                 cases.append(f"check.case public @hc_dsk_{tag}_{t}{'_negcontrol' if neg else ''} {{\n" + "\n".join(L) + "\n  check.return\n}\n")
     return cases

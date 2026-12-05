@@ -8099,7 +8099,8 @@ if __name__ == "__main__":
         _nsk = 0   # prefill (@llm_advance) only: verify and decode keep their kernels
         _a = program.index("command.def public @llm_advance("); _b = program.find("\ncommand.def ", _a + 1); _b = len(program) if _b < 0 else _b
         _adv = program[_a:_b]
-        for _k in ("g_hc_pp_post_inv_live", "g_hc_pp_post_cmb_inv_live", "g_hc_pt_post_inv_live", "g_hc_pt_post_cmb_inv_live"):
+        for _k in ("g_hc_pp_post_inv_live", "g_hc_pp_post_cmb_inv_live", "g_hc_pt_post_inv_live", "g_hc_pt_post_cmb_inv_live",
+                   "g_hc_pp_post_h16_live", "g_hc_pp_post_h16_live_kt", "g_hc_pp_post_cmb_h16_live", "g_hc_pp_post_cmb_h16_live_kt"):
             _nsk += _adv.count(f"@{_k}_x16["); _adv = _adv.replace(f"@{_k}_x16[", f"@{_k}_dsk_x16[")
         program = program[:_a] + _adv + program[_b:]
         print("hc post dead-row skip:", _nsk)

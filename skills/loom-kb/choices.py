@@ -1106,11 +1106,14 @@ CHOICE("prefill.hc.post_tok", "bool", False, "HC_POST_TOK", kernels=["g_hc_pt_po
            "token instead of per (token, stream) (gen_hc.hc_pt): y or the token's expert rows are read once, not once per stream, and "
            "a token takes 5 workgroup reductions instead of 20. Each lane keeps the same columns and accumulation order: the residual, "
            "1/rms and inject partials are bit-identical.")
-CHOICE("prefill.hc.post_skip", "bool", False, "HC_POST_SKIP", kernels=["g_hc_p[pt]_post*_dsk_x16", "g_hc_p[pt]_post*inv_live_x16"],
+CHOICE("prefill.hc.post_skip", "bool", False, "HC_POST_SKIP", kernels=["g_hc_p[pt]_post*_dsk_x16", "g_hc_p[pt]_post*inv_live_x16", "g_hc_pp_post*h16_live*x16"],
        rows=ROWS_PREFILL, from_pr="qwen4-strix-m2",
-       doc="With prefill.hc.rebuild: the inv post kernels (all forms: per (token, stream) or prefill.hc.post_tok, plain or "
-           "moe.prefill.hc_combine) take a padding-row early-out (_dsk, gen_hc._dead_skip): a row with info word 2 == 0 writes only "
-           "its 1/rms = 0 (the fused GEMMs' liveness) and zero inject partials, instead of the full update and two reductions. "
+       doc="The prefill hyper-connection post kernels take a padding-row early-out (_dsk, gen_hc._dead_skip) on both paths. With "
+           "prefill.hc.rebuild, the inv post kernels (all forms: per (token, stream) or prefill.hc.post_tok, plain or "
+           "moe.prefill.hc_combine): a row with info word 2 == 0 writes only its 1/rms = 0 (the fused GEMMs' liveness) and zero "
+           "inject partials. Without it, the h16 live post kernels (row-major and K-tiled hn): a dead row writes its zero f16 hn row, "
+           "row scales 0 (what the live mask writes) and zero inject partials. Either way the residual update and the two reductions "
+           "are skipped. "
            "These kernels are excluded from live_row_skip because the _lv wrapper would not write that 1/rms. Live rows bit-identical.")
 CHOICE("memory.workspace_scratch_x", "int", 1, "WORKSPACE_SCRATCH_X", rows=ROWS_PREFILL, from_pr="minicpmv47-opt",
        doc="build.py's workspace estimate (the memory_bytes it prints and the pool it fits): N x the largest program's scratch at "
