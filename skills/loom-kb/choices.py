@@ -766,6 +766,16 @@ CHOICE("moe.decode.dedup_half", "str", "0", "MOE_DD_HALF", kernels=["g_moe_dn_*_
        from_pr="qwen4-strix-expdec",
        doc="Dedup down kernels with 16 lane groups run two half-waves, each on half the rows (lanes 16-31 are otherwise idle); "
            "same bits (the half-wave xor reduction order is the full reduce's). 1 = every such kernel, else a comma list of formats (q6_k).")
+CHOICE("moe.decode.half_rows", "str", "0", "MOE_HALF", kernels=["g_moe_dn_*_q8_*"], rows=ROWS_DECODE + ROWS_STREAMS,
+       from_pr="qwen4-strix-mega-q6",
+       doc="Plain (no dedup) int8 down kernels with 16 lane groups (K 512) run two half-waves, each on half the rows, as "
+           "moe.decode.dedup_half does for the dedup kernels: half the serial decode work per wave. 1 = every such kernel, "
+           "else a comma list of formats (q6_k).")
+CHOICE("decode.q6k.swar", "bool", False, "Q6K_SWAR", kernels=["g_mv_q6_k_*_q8*", "g_head_mv*_q8*", "g_moe_dn_q6_k_q8_*"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-mega-q6",
+       doc="Same codes: @g_q6_k_icodes assembles the signed Q6_K codes on 32-bit words (four per operation); the vector<32xi8> "
+           "shifts, masks and subtract lower to one VALU operation per byte or byte pair, about 2.5x the VALU of the int8 "
+           "Q6_K matvecs (the bound of the Q6_K expert down kernel).")
 CHOICE("moe.decode.act_q8", "bool", True, "MOE_Q8", doc="Decode expert matvecs read int8 activations (with decode.mv.act_q8).", **_MO)
 CHOICE("moe.route.unroll", "int", 4, "MOE_ROUTE_U", doc="Experts per wave scored together in the router.", **_MO)
 CHOICE("moe.route.tokens_per_wg", "int", 0, "ROUTE_TR", doc="Router tokens per workgroup (0: the largest of 1/2/4/8 whose LDS fits 48 KiB).",
