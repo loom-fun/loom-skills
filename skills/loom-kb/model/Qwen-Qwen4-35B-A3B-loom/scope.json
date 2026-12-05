@@ -191,6 +191,17 @@
     "decode.mv.many_wg": 256
    },
    "evidence": "qwen4-strix-c4draft lane, local Strix Halo 123 W, c4_steady 4 streams interleaved vs the stack with expert dedup (b2): gated (anchors only at >= 2 streams) 147.3/147.6/148.1 tok/s; draft.gate.occ_depth 1 (4 spans x 2 tokens, MTP proposals one round, acceptance 0.63) 169.8; + decode.mv.many_wg 256 (8/16-token int8 matvecs on fuller grids, same results) 173.0/171.4. Ungated depth 3 (SPEC_OCC_MIN=0) 108-115 (acceptance 0.31), with the 0.85 confidence stop 140-143 (151-158 with many_wg). 4 concurrent greedy streams give the gated build's text token for token; single-stream programs unchanged by occ_depth. The R9700 set (2 rows) is not keyed: unmeasured there."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "moe.route.prefill_overlap": 2
+   },
+   "evidence": "qwen4-strix-rtc lane, local Strix Halo 123 W, perf.py seed 7 interleaved vs stack8: the prefill router + top-k and the ws128 records + routed expert GEMMs run concurrently with the shared expert (command.concurrent, the UD-XL scheme; same inputs, no numerics change): pf2k/8k/16k/32k 2788/3035/2761/2567 -> 2846/3095/+1.9 %/+1.7 % (+2.1/+2.0/+1.9/+1.7 %), pf1k flat, decode/decode_2k flat with identical acceptance. Decode, verify and MTP paths unchanged."
   }
  ]
 }
