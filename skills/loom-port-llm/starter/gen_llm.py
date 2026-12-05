@@ -7828,6 +7828,7 @@ if __name__ == "__main__":
             gfacts.update(assist=acfg, QH=QH, KVH=KVH, KVH_G=CFG.get("kv_heads_global") or KVH, V=V, EFMT=EFMT, row_bytes=row_bytes, FMT=FMT, SB=SB,
                           afmt=lambda n: AT[n]["type"], asize=asize,
                           assist_attention=gen_assist.target_attention(program, L, L - 2, L - 1))
+        gfacts["prop_rows"] = PHEAD_ROWS[2] if PHEAD_ROWS and PHEAD_ROWS[2] < V else V   # the proposal head's rows (draft.mtp.conf_stop)
         spec = [gen_draft.advance_program(program, gfacts), gen_draft.verify_program(program, gfacts)]
         if MTP_LAYER is not None:
             spec.append(gen_draft.mtp_programs(gfacts))
@@ -8171,6 +8172,8 @@ if __name__ == "__main__":
         _first = text.index("command.def ")
         text = text[:_first] + head_screen.kernels(V, H, CHUNKS, NW=int(os.environ.get("HEAD_WAVE_ROWS", "8") or 8)) + "\n" + text[_first:]
         print("head screen: dispatches", _nhs)
+    if gen_draft.enabled() and gen_draft.MTP_CONF and os.environ.get("MTP_CONF_DEAD", "1") != "0":   # choice draft.mtp.conf_stop
+        text = gen_draft.dead_route_skip(text)
     from formats import lift_context_cap   # choice context.kernel_max: the position / context bounds above 262144 (default: unchanged)
     text = lift_context_cap(text)
     out =os.path.join(out_dir, "model.loom")
