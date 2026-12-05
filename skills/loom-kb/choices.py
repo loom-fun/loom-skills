@@ -709,6 +709,12 @@ CHOICE("decode.ffn.shared_down_qf", "bool", False, "SHEXP_DN_QF", kernels=["g_mv
        rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-route",
        doc="Decode shared-expert down matvecs read the f32 swiglu rows and build each lane's int8 group in registers with g_quant_q8's "
            "arithmetic (gen_llm.shared_down_qf): no g_quant_q8 launch between the shared gate/up and down. Same values.")
+CHOICE("decode.ffn.q8_epilogue", "str", "0", "Q8_EPI", kernels=["g_moe_gu_*_q8e", "g_mv_*_swiglu_*_q8e", "g_q8e_zero", "g_quant_q8"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-route",
+       doc="Same values: the decode producers of int8 activations also write the q8 blocks (gen_llm.q8_epilogue): 'gu' the routed "
+           "expert gate/up, 'sh' the shared-expert swiglu matvecs, '1' both. Each workgroup counts its stored rows per 32-wide group "
+           "(device-scope counter); the arrival that completes a group quantizes it with g_quant_q8's ops. The g_quant_q8 launch "
+           "before the expert / shared down goes away.")
 CHOICE("moe.route.prefill_gemm", "bool", False, "MOE_ROUTE_GEMM", from_pr="qwen4-35b-gen",
        kernels=["g_moe_route_gemm_live*", "g_moe_topk_live", "g_moe_route_tr_live"], rows=ROWS_PREFILL,
        doc="Numerics-moving: GEMM-epoch router as a WMMA GEMM over the f16 row-scaled hidden rows (gen_moe.route_gemm_live, the router "

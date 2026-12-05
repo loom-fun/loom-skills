@@ -4342,6 +4342,81 @@ if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1" and os.environ.get
 }}
 """)
         print(f"moe_gemm layer {li}: {gun}/{fd}, mean |act| {np.abs(act_ref).mean():.3g}, mean |ys| {np.abs(ys_ref).mean():.3g}")
+# 7'. choices moe.decode.gu_q8_epilogue / decode.ffn.shared_q8_epilogue (gen_llm.q8_epilogue, Q8_EPI): every *_q8e producer of this build
+# (routed gate/up g_moe_gu_*_q8_*, shared swiglu matvecs g_mv_*_swiglu_*q8*) against its plain kernel + g_quant_q8 on the real
+# tensors: the f32 rows and the q8 blocks must be identical, at the serving shapes (1 token, the 4-row verify and a partial tile,
+# 63 tokens of routed assignments with the experts shared across tokens), twice on the same counters (each launch leaves them zero).
+_qe_t = _pkg_llm_text() or ""
+_qe_k = sorted(set(re.findall(r'kernel\.def export\("((?:g_moe_gu_\w+_q8_k\d+_r\d+|g_mv_\w+_swiglu\w*_q8\w*)_q8e)"\)', _qe_t)))
+if _qe_k and cfg.get("moe"):
+    MQ = cfg["moe"]; KUq, FEq, FSq = MQ["used"], MQ["ffn"], MQ.get("shared_ffn", 0)
+    rngq = np.random.default_rng(88)
+    Qt = lambda r, w: f"tensor<{r}x{2 * w}xi8>"
+    for kq in _qe_k:
+        k0 = kq[:-4]
+        gu = k0.startswith("g_moe_gu_")
+        fmt = re.match(r"g_moe_gu_(\w+?)_q8_k" if gu else r"g_mv_(\w+?)_k\d+_swiglu", k0).group(1)
+        li = next((l for l in range(MQ.get("leading_dense", 0), cfg["layers"])
+                   if T.get(f"blk.{l}.ffn_gate_{'exps' if gu else 'shexp'}.weight") is not None
+                   and T[f"blk.{l}.ffn_gate_{'exps' if gu else 'shexp'}.weight"].tensor_type.name.lower() == fmt), None)
+        if li is None:
+            continue
+        sfx = "exps" if gu else "shexp"
+        wgq, wuq = raw(f"blk.{li}.ffn_gate_{sfx}.weight"), raw(f"blk.{li}.ffn_up_{sfx}.weight")
+        tg = re.search(r"_t(\d+)_", k0)
+        ts = (1, 4, 63) if gu else ((int(tg.group(1)) - 1, int(tg.group(1))) if tg else (1,))
+        N = FEq if gu else FSq
+        for t in ts:
+            tag = f"q8e_{kq}_{t}"
+            xs = (rngq.standard_normal((t, H)) * rngq.choice([0.05, 1.0, 20.0], (t, 1))).astype(np.float32); xs[0, :32] = 0
+            save(tag + "_x", xs); save(tag + "_wg", wgq); save(tag + "_wu", wuq)
+            R = t * KUq if gu else t
+            if gu:
+                idq = np.stack([rngq.permutation(np.concatenate([np.arange(4), rngq.choice(np.arange(4, MQ["experts"]), KUq - 4, replace=False)]))
+                                for _ in range(t)]).astype(np.int32)   # experts 0..3 in every token
+                save(tag + "_ids", idq)
+                launch = lambda k, y, extra, et: (f"kernel.launch @{k}[%n, %R](%n, %R, %ids, %xq, %wg, %wu, {y}{extra}) : [index, index](index, index, "
+                                                  f"tensor<{t}x{KUq}xi32>, {Qt(t, H)}, {ty(wgq)}, {ty(wuq)}, tensor<{R}x{N}xf32>{et})")
+                ids_decl = f'  %ids = check.file.read.npy path("{tag}_ids.npy") : tensor<{t}x{KUq}xi32>\n'
+            else:
+                launch = lambda k, y, extra, et: (f"kernel.launch @{k}[%n, %t](%n, %t, %acc, %xq, %wg, %wu, {y}{extra}) : [index, index](index, index, i32, "
+                                                  f"{Qt(t, H)}, {ty(wgq)}, {ty(wuq)}, tensor<{R}x{N}xf32>{et})")
+                ids_decl = ""
+            ct = f"tensor<{R * N // 32}xi32>"
+            et = f", {Qt(R, N)}, {ct}"
+            cases.append(f"""check.case public @{tag} {{
+  %t = check.literal value({t}) : index
+  %R = check.literal value({R}) : index
+  %n = check.literal value({N}) : index
+  %k = check.literal value({H}) : index
+  %nc = check.literal value({R * N // 32}) : index
+  %acc = check.literal value(0) : i32
+  %x = check.file.read.npy path("{tag}_x.npy") : tensor<{t}x{H}xf32>
+  %wg = check.file.read.npy path("{tag}_wg.npy") : {ty(wgq)}
+  %wu = check.file.read.npy path("{tag}_wu.npy") : {ty(wuq)}
+{ids_decl}  %xq = check.generate.fill value(0) : {Qt(t, H)}
+  %y = check.generate.fill value(0.0) : tensor<{R}x{N}xf32>
+  %yq = check.generate.fill value(0) : {Qt(R, N)}
+  %y2 = check.generate.fill value(0.0) : tensor<{R}x{N}xf32>
+  %yq2 = check.generate.fill value(0) : {Qt(R, N)}
+  %yq3 = check.generate.fill value(0) : {Qt(R, N)}
+  %cnt = check.generate.fill value(9) : {ct}
+  %cz = check.generate.fill value(0) : {ct}
+  kernel.launch @g_quant_q8[%t, %k](%t, %k, %x, %xq) : [index, index](index, index, tensor<{t}x{H}xf32>, {Qt(t, H)})
+  {launch(k0, "%y", "", "")}
+  kernel.launch @g_quant_q8[%R, %n](%R, %n, %y, %yq) : [index, index](index, index, tensor<{R}x{N}xf32>, {Qt(R, N)})
+  kernel.launch @g_q8e_zero[%nc](%nc, %cnt) : [index](index, {ct})
+  {launch(kq, "%y2", ", %yq2, %cnt", et)}
+  {launch(kq, "%y2", ", %yq3, %cnt", et)}
+  check.expect.equal actual(%y2) expected(%y) : tensor<{R}x{N}xf32>
+  check.expect.equal actual(%yq2) expected(%yq) : {Qt(R, N)}
+  check.expect.equal actual(%yq3) expected(%yq) : {Qt(R, N)}
+  check.expect.equal actual(%cnt) expected(%cz) : {ct}
+  check.return
+}}
+""")
+        print(f"q8 epilogue: {kq} (layer {li}, tokens {ts}) vs {k0} + g_quant_q8, bit-identical")
+
 # 8. choice moe.prefill.ws128 (gen_moe_ws128): g_moe_ws_records -> g_moe_wsgu_* -> g_moe_wsdn_* -> g_moe_combine_sorted16 against the f16
 # chain's g_moe_bucket -> g_moe_ggu_*_f16o -> g_moe_gdn_*_f16o -> g_moe_combine_sorted16 on the same routing and real expert tensors,
 # one layer per down format: the two must be bit-identical (same f16 decode, same f32 WMMA chain, same epilogue). Serving-shaped

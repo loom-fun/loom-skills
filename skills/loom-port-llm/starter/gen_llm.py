@@ -6594,6 +6594,187 @@ def shared_down_qf(text):
     return text[:first] + "\n".join(ks) + "\n" + text[first:]
 
 
+def q8_epi():
+    """choice moe.decode.gu_q8_epilogue / decode.ffn.shared_q8_epilogue (Q8_EPI, opt-in): 'gu' (routed expert gate/up), 'sh' (shared
+    swiglu matvecs), '1' both."""
+    v = os.environ.get("Q8_EPI", "0").strip().lower()
+    if v in ("", "0", "false", "no", "off"):
+        return set()
+    return {"gu", "sh"} if v in ("1", "true", "yes", "on") else {x.strip() for x in v.split(",")}
+
+
+Q8E_STORE = """
+// q8 epilogue (q8_epilogue): store the f32 value, then count the row's 32-wide group; the store that completes the group (the last
+// arriver, device-scope acq_rel counter) quantizes it into yq exactly as g_quant_q8 does (same ops, reading the stored f32 values back)
+// and resets the counter, so every launch leaves the counters zero.
+func.def inline @g_store_row_q8e(%y: buffer, %yq: buffer, %cnt: buffer, %tokens: index, %n: index, %token: index, %row: index, %value: f32, %accumulate: i32) {
+  func.call @g_store_row(%y, %tokens, %n, %token, %row, %value, %accumulate) : (buffer, index, index, index, index, f32, i32)
+  %one = scalar.constant 1 : i32
+  func.call @g_q8e_count(%y, %yq, %cnt, %tokens, %n, %token, %row, %one) : (buffer, buffer, buffer, index, index, index, index, i32)
+  func.return
+}
+
+// inc rows of row's group (token, row / 32) are stored (and released): count them; the arrival that completes the 32 quantizes the group.
+func.def inline @g_q8e_count(%y: buffer, %yq: buffer, %cnt: buffer, %tokens: index, %n: index, %token: index, %row: index, %inc: i32) {
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c32 = index.constant 32 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %c127 = scalar.constant 127.0 : f32
+  %zero_i = scalar.constant 0 : i32
+  %c32_i = scalar.constant 32 : i32
+  %c31_i = scalar.subi %c32_i, %inc : i32
+  %zero8i = vector.splati 0 : vector<8xi32>
+  %ones8 = vector.splati 1 : vector<32xi8>
+  %zero32 = vector.splatf 0.0 : vector<32xf32>
+  %bt = index.assume %token [lt(%token, %tokens)] : index
+  %groups = index.div %n, %c32 : index
+  %g_raw = index.div %row, %c32 : index
+  %g = index.assume %g_raw [lt(%g_raw, %groups)] : index
+  buffer.fence scope(device) ordering(release)
+  %cnt_view = buffer.view %cnt[%zero] : buffer -> view<[%tokens]x[%groups]xi32>
+  %old = view.atomic.rmw<addi> %inc, %cnt_view[%bt, %g] {ordering = acq_rel, scope = device} : i32, view<[%tokens]x[%groups]xi32> -> i32
+  %last = scalar.cmpi eq, %old, %c31_i : i32
+  scf.if %last {
+    buffer.fence scope(device) ordering(acquire)
+    view.store %zero_i, %cnt_view[%bt, %g] : i32, view<[%tokens]x[%groups]xi32>
+    %x_view = buffer.view %y[%zero] : buffer -> view<[%tokens]x[%groups]x32xf32>
+    %q_view = buffer.view %yq[%zero] : buffer -> view<[%tokens]x[%groups]x8xi32>
+    %m_bytes = index.cast %n : index to offset
+    %m_off = index.scale %tokens, %m_bytes : index, offset -> offset
+    %m_view = buffer.view %yq[%m_off] : buffer -> view<[%tokens]x[%groups]x2xf32>
+    %v = vector.load %x_view[%bt, %g, %c0] : view<[%tokens]x[%groups]x32xf32> -> vector<32xf32>
+    %a = vector.absf %v : vector<32xf32>
+    %amax = vector.reduce<maxnumf> %a, %zero_f : vector<32xf32>, f32
+    %d = scalar.divf %amax, %c127 : f32
+    %nz = scalar.cmpf one, %amax, %zero_f : f32
+    %dv = vector.splat %d : vector<32xf32>
+    %sc = vector.divf %v, %dv : vector<32xf32>
+    %rd = vector.roundf %sc : vector<32xf32>
+    %nzv = vector.splat %nz : vector<32xi1>
+    %rs = vector.select %nzv, %rd, %zero32 : vector<32xf32>
+    %q = vector.fptosi %rs : vector<32xf32> to vector<32xi8>
+    %qw = vector.bitcast %q : vector<32xi8> to vector<8xi32>
+    vector.store %qw, %q_view[%bt, %g, %c0] : vector<8xi32>, view<[%tokens]x[%groups]x8xi32>
+    %qs = vector.dot4i<s8s8> %q, %ones8, %zero8i : vector<32xi8>, vector<32xi8>, vector<8xi32>
+    %qsi = vector.reduce<addi> %qs, %zero_i : vector<8xi32>, i32
+    %qsf = scalar.sitofp %qsi : i32 to f32
+    %dh = scalar.fptrunc %d : f32 to f16
+    %da = scalar.extf %dh : f16 to f32
+    %meta = vector.from_elements %da, %qsf : vector<2xf32>
+    vector.store %meta, %m_view[%bt, %g, %c0] : vector<2xf32>, view<[%tokens]x[%groups]x2xf32>
+  }
+  func.return
+}
+
+kernel.def export("g_q8e_zero") @g_q8e_zero(%n: index) {
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  %c63 = index.constant 63 : index
+  %np = index.add %n, %c63 : index
+  %wgs = index.div %np, %c64 : index
+  kernel.launch.config workgroups(%wgs, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch(%n_arg: index, %cnt: buffer) {
+  %n = index.assume %n_arg [range(%n_arg, 1, 16777216)] : index
+  %zero = index.constant 0 : offset
+  %c64 = index.constant 64 : index
+  %z = scalar.constant 0 : i32
+  %wg = kernel.workgroup.id<x> : index
+  %l_id = kernel.workitem.id<x> : index
+  %l = index.assume %l_id [range(%l_id, 0, 63)] : index
+  %i = index.madd %wg, %c64, %l : index
+  %ok = index.cmp ult, %i, %n : index
+  scf.if %ok {
+    %bi = index.assume %i [lt(%i, %n)] : index
+    %v = buffer.view %cnt[%zero] : buffer -> view<[%n]xi32>
+    view.store %z, %v[%bi] : i32, view<[%n]xi32>
+  }
+  kernel.return
+}
+"""
+
+
+def _q8e_kernel(text, k):
+    """Kernel k (writes its f32 rows through g_store_row into %y) as k_q8e: + launch args %yq, %ycnt; every g_store_row -> g_store_row_q8e."""
+    a = text.index(f'kernel.def export("{k}") @{k}(')
+    body = text[a:text.index("kernel.return\n}\n", a) + len("kernel.return\n}\n")]
+    q = body.replace(f'export("{k}") @{k}(', f'export("{k}_q8e") @{k}_q8e(', 1)
+    q, n1 = re.subn(r"(\} launch\([^)]*%y: buffer)\) \{", r"\1, %yq: buffer, %ycnt: buffer) {", q, count=1)
+    q, n2 = re.subn(r"func\.call @g_store_row\(%y, ([^)]*)\) : \(buffer, ", r"func.call @g_store_row_q8e(%y, %yq, %ycnt, \1) : (buffer, buffer, buffer, ", q)
+    assert n1 == 1 and n2 >= 1 and "g_store_row(" not in q.replace("g_store_row_q8e(", ""), f"q8_epilogue: {k} has no plain g_store_row into %y"
+    # expert_mv's store loop (R rows of one token per workgroup, R | 32): plain stores, one release + barrier, then one count of R
+    # per workgroup (Q8E_WG=0: a count per store)
+    m = re.search(r"%rows_per = index\.constant (\d+) : index", q)
+    st = ("    func.call @g_store_row_q8e(%y, %yq, %ycnt, %tokens, %n, %a, %out_row, %value, %c0_i32) : "
+          "(buffer, buffer, buffer, index, index, index, index, f32, i32)\n  }\n  kernel.return\n")
+    if m and 32 % int(m.group(1)) == 0 and st in q and n2 == 1 and os.environ.get("Q8E_WG", "1") != "0":
+        R = int(m.group(1))
+        q = q.replace(st, f"""    func.call @g_store_row(%y, %tokens, %n, %a, %out_row, %value, %c0_i32) : (buffer, index, index, index, index, f32, i32)
+  }}
+  buffer.fence scope(device) ordering(release)
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %q8e_first = index.cmp eq, %workitem, %c0 : index
+  scf.if %q8e_first {{
+    %q8e_inc = scalar.constant {R} : i32
+    func.call @g_q8e_count(%y, %yq, %ycnt, %tokens, %n, %a, %row_base, %q8e_inc) : (buffer, buffer, buffer, index, index, index, index, i32)
+  }}
+  kernel.return
+""")
+    return q
+
+
+def q8_epilogue(text):
+    """choices moe.decode.gu_q8_epilogue + decode.ffn.shared_q8_epilogue (Q8_EPI, opt-in), on the whole module: the decode producers of
+    the q8 activations (routed expert gate/up g_moe_gu_*_q8_* -> %act, shared-expert swiglu matvecs g_mv_*_swiglu_*q8* -> %f) also
+    write the q8 blocks (codes + (d, code sum), g_quant_q8's layout and ops) through a last-arriver epilogue per 32-wide group
+    (Q8E_STORE); the g_quant_q8 of %act into %actq / of %f into %f16q goes away. Counters (%q8e_cnt_*) are zeroed once per command."""
+    kinds = q8_epi()
+    if not kinds or not MOE:
+        return text
+    KU, FE = MOE["used"], MOE["ffn"]
+    spec = []
+    if "gu" in kinds:
+        spec.append(("gu", r"[ ]*kernel\.launch @g_quant_q8\[%ta, %nFE\]\(%ta, %nFE, %act, %actq\) : [^\n]*\n",
+                     r"g_moe_gu_\w+_q8_k\d+_r\d+", "%act", "%actq", KU * FE // 32))
+    if "sh" in kinds and FS:
+        spec.append(("sh", r"[ ]*kernel\.launch @g_quant_q8\[%t, %nFS\]\(%t, %nFS, %f, %f16q\) : [^\n]*\n",
+                     r"g_mv_\w+_swiglu\w*_q8\w*", "%f", "%f16q", max(FS, 32) // 32))
+    first = text.index("command.def ")
+    head, cmds = text[:first], text[first:].split("command.def ")
+    used, nq = set(), {}
+    for ci in range(1, len(cmds)):
+        c = cmds[ci]
+        ins = ""
+        for kind, qpat, ppat, src, dst, per_t in spec:
+            c, n = re.subn(qpat, "", c)
+            if not n:
+                continue
+            nq[kind] = nq.get(kind, 0) + n
+            cnt = f"%q8e_cnt_{kind}"
+            def rep(m):
+                used.add(m.group(1))
+                return (f"kernel.launch @{m.group(1)}_q8e[{m.group(2)}]({m.group(3)}, {dst}, {cnt}) : [{m.group(4)}]({m.group(5)}, buffer, buffer)")
+            c, npr = re.subn(r"kernel\.launch @(" + ppat + r")\[([^\]]*)\]\(([^)]*" + re.escape(src) + r")\) : \[([^\]]*)\]\(([^)]*)\)", rep, c)
+            assert npr, f"q8_epilogue: no producer of {src} for its g_quant_q8"
+            ins += f"""  %q8e_n_{kind}_c = index.constant {per_t} : index
+  %q8e_n_{kind} = index.mul %t, %q8e_n_{kind}_c : index
+  %q8e_b_{kind}_c = index.constant {per_t * 4} : offset
+  %q8e_b_{kind} = index.scale %t, %q8e_b_{kind}_c : index, offset -> offset
+  {cnt} = buffer.alloca<global> align(256) %q8e_b_{kind} : buffer
+  kernel.launch @g_q8e_zero[%q8e_n_{kind}](%q8e_n_{kind}, {cnt}) : [index](index, buffer)
+"""
+        if ins:
+            m = re.search(r"\n  %t = [^\n]*\n", c)
+            assert m, "q8_epilogue: command without a top-level %t"
+            c = c[:m.end()] + ins + c[m.end():]
+            cmds[ci] = c
+    text = head + "command.def ".join(cmds)
+    ks = [Q8E_STORE] + [_q8e_kernel(text, k) for k in sorted(used)]
+    print("q8_epilogue: quant launches removed", nq, "kernels", sorted(used))
+    first = text.index("command.def ")
+    return text[:first] + "\n".join(ks) + "\n" + text[first:]
+
+
 def moe_iq(gu, fd, x):
     """Whether this layer's decode expert matvecs take int8 activations (needs the router input as %h: its h16q)."""
     return (ACT_Q8 and MOE_Q8 and x == "%h" and "+" not in gu and gu in IQ_FMTS and fd in IQ_FMTS
@@ -8323,6 +8504,8 @@ if __name__ == "__main__":
         print("head screen: dispatches", _nhs)
     if os.environ.get("SHEXP_DN_QF", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice decode.ffn.shared_down_qf
         text = shared_down_qf(text)
+    if q8_epi():   # choices moe.decode.gu_q8_epilogue / decode.ffn.shared_q8_epilogue
+        text = q8_epilogue(text)
     from formats import lift_context_cap   # choice context.kernel_max: the position / context bounds above 262144 (default: unchanged)
     text = lift_context_cap(text)
     out =os.path.join(out_dir, "model.loom")
