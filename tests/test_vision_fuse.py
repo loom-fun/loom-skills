@@ -3,6 +3,7 @@ into the row-scaled GEMM operand (gen_vision.norm_scale), the bias / GELU / resi
 (gen_vision.gemm_epi) and the FFN zero-padded to a 128 multiple. Legacy (unset) keeps the plan; fused, a SigLIP layer is
 2 norm_scale + 2 row scales + 6 GEMMs + attention and no bias_act / add launch."""
 import glob
+import importlib.util
 import os
 import re
 import sys
@@ -62,7 +63,7 @@ class Kernels(unittest.TestCase):
         self.assertFalse(choices.CHOICES["vision.fuse"].legacy)
 
 
-@unittest.skipUnless(MMPROJ, "needs the MiniCPM-V-4.7-1B mmproj in the HF cache")
+@unittest.skipUnless(MMPROJ and importlib.util.find_spec("gguf"), "needs the MiniCPM-V-4.7-1B mmproj in the HF cache and the gguf package")
 class Plan(unittest.TestCase):
     def plan(self, **env):
         import encoder

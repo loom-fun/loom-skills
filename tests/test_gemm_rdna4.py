@@ -27,9 +27,9 @@ def kernels(text):
 
 
 def loom_compile():
-    for c in (os.environ.get("LOOM_COMPILE"), shutil.which("loom-compile"), "/home/jfowers/lt/loom010/.venv/bin/loom-compile"):
-        if c and os.path.exists(c):
-            return c
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import loom_sdk
+    return loom_sdk.tool("loom-compile")
 
 
 class GemmTwinTests(unittest.TestCase):
@@ -51,7 +51,7 @@ class GemmTwinTests(unittest.TestCase):
             self.assertIn("vector.fragment.load<rhs>", k, name)
             self.assertRegex(k, r"vector\.mma [^\n]*: vector<8xf16>, vector<8xf16>, vector<8xf32>", name)
 
-    @unittest.skipUnless(loom_compile(), "loom-compile not available")
+    @unittest.skipUnless(loom_compile(), "loom-compile of the pinned hrx-loom not found (tests/loom_sdk.py)")
     def test_twin_compiles_for_gfx1201(self):
         kern = re.search(r'(?ms)^kernel\.def export\("g_gemm_q4_k_store"\).*?^\}\n', FIXTURE).group(0)
         with tempfile.TemporaryDirectory() as d:

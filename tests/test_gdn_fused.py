@@ -13,10 +13,9 @@ CFG = {"gdn": {"conv_kernel": 4, "k_heads": 16, "v_heads": 48, "head_k": 128, "h
 
 
 def loom_compile():
-    for c in (os.environ.get("LOOM_COMPILE"), shutil.which("loom-compile"), str(Path.home() / "loom/.venv/bin/loom-compile")):
-        if c and os.path.exists(c):
-            return c
-    return None
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import loom_sdk
+    return loom_sdk.tool("loom-compile")
 
 
 class FusedGdn(unittest.TestCase):
@@ -123,7 +122,7 @@ class FusedGdn(unittest.TestCase):
                     self.assertLess(slot, (t + 31) // 32 + n + 1)
                     seen.add(slot)
 
-    @unittest.skipUnless(loom_compile(), "loom-compile not available")
+    @unittest.skipUnless(loom_compile(), "loom-compile of the pinned hrx-loom not found (tests/loom_sdk.py)")
     def test_compile_gfx1201(self):
         for spec in (False, True):
             _, t = self.kernels(spec)

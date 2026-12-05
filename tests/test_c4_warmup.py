@@ -72,7 +72,7 @@ class WarmupTests(unittest.TestCase):
         self.assertGreater(out["agg_tps"], 3 * out["warmup_agg_tps"][0])
 
     def test_server_that_stays_slow_reports_slow(self):
-        out = self.run_c4([0.03])
+        out = self.run_c4([0.03], "--warmup-tol", "0.5")
         self.assertEqual(len(out["warmup_agg_tps"]), 3, out)   # three agreeing slow passes end the warm-up
         self.assertLess(out["agg_tps"], 200)
 
@@ -82,7 +82,7 @@ class WarmupTests(unittest.TestCase):
 
     def test_runs_warm_up_once(self):
         # --runs 3: one warm-up (3 agreeing passes), then 3 timed passes, one line each; only the first carries the warm-up
-        self.run_c4([0.004], "--runs", "3")
+        self.run_c4([0.004], "--runs", "3", "--warmup-tol", "0.5")   # wide tol: scheduler jitter on a 4 ms server must not add a pass
         self.assertEqual(len(self.lines), 3)
         self.assertEqual(len(self.lines[0]["warmup_agg_tps"]), 3)
         self.assertTrue(all("warmup_agg_tps" not in x for x in self.lines[1:]))

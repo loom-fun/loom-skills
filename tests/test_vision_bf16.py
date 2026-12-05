@@ -2,6 +2,7 @@
 layers on BF16 activations into BF16 WMMA (gen_vbf16): LayerNorm into BF16 rows, one q|k|v GEMM into f16 rows with q scaled,
 the tile flash attention into BF16 rows, GELU output in BF16, no row-scale launch. Unset: the fused plan is unchanged."""
 import glob
+import importlib.util
 import os
 import re
 import sys
@@ -107,7 +108,7 @@ class Twins(unittest.TestCase):
         self.assertNotIn("vector<16xf16>, vector<16xf16>, vector<8xf32>", g12)
 
 
-@unittest.skipUnless(MMPROJ, "needs the MiniCPM-V-4.7-1B mmproj in the HF cache")
+@unittest.skipUnless(MMPROJ and importlib.util.find_spec("gguf"), "needs the MiniCPM-V-4.7-1B mmproj in the HF cache and the gguf package")
 class Plan(unittest.TestCase):
     def plan(self, **env):
         import encoder

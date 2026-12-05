@@ -19,9 +19,9 @@ FLEET = ROOT / "fleet" / SLUG
 
 
 def loom_tool(name):
-    for c in (os.environ.get("LOOM_" + name.upper().replace("-", "_")), shutil.which(name), str(Path.home() / f"loom/.venv/bin/{name}")):
-        if c and os.path.exists(c):
-            return c
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import loom_sdk
+    return loom_sdk.tool(name)
 
 
 def build(work, env):
