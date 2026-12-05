@@ -1520,7 +1520,7 @@ def dead_route_skip(text):
     body = vm.group(0)
     body, nr = re.subn(r"kernel\.launch @g_moe_route\[%t\]\(%t, ([^)]*)\) : \[index\]\(index, ([^)]*)\)\n",
                        r"kernel.launch @g_moe_route_dl[%t](%t, \1, %info) : [index](index, \2, buffer)\n", body)
-    names = sorted(set(re.findall(r"kernel\.launch @(g_moe_(?:gu|dn)_\w+_r\d+)\[", body)))
+    names = sorted(set(re.findall(r"kernel\.launch @(g_moe_(?:gu|dn)_\w+_r\d+(?:_dd)?)\[", body)))   # _dd: moe.decode.dedup (a dead route's own -1 group has no live owner)
     assert nr and names, (nr, names)
     for n in names:
         body = body.replace(f"kernel.launch @{n}[", f"kernel.launch @{n}_dl[")
