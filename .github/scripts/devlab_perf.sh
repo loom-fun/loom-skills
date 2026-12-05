@@ -872,7 +872,7 @@ while [ "$qi" -lt "${#queue[@]}" ]; do
 import json,statistics as st; r=[json.loads(l) for l in open('$out/perf_$p1.jsonl')]
 k='decode_tps_124k' if '${p3:-}' == 'ctx' else 'decode_tps_32k' if '${p3:-}' else 'decode_tps'
 print('$p1', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v), 2) if (v := [x[k] for x in r if x.get(k)]) else 'n/a (no row served: beyond the served context)')");;
-    profile|trace|observe)   # profile:V[:SCENARIOS] (comma list of probe,pf1k,pf2k,pf8k,pf16k,pf32k,dec; default all but probe): V served alone per scenario with --print_device_statistics (the HAL's
+    profile|trace|observe)   # profile:V[:SCENARIOS] (comma list of probe,pf1k,pf2k,pf8k,pf16k,pf32k,pf64k,pf128k,pf256k,dec,dec2k,dec32k,dec64k,dec128k,dec256k,streams4_32k,c4,img*; default pf2k,pf8k,dec): V served alone per scenario with --print_device_statistics (the HAL's
                # per-function dispatch statistics, printed at shutdown); one session per scenario, so each table holds only that scenario's requests
       capture_kind=$kind   # trace uses the same requests without device profiling (observer-effect control)
       capture_failed=0
@@ -903,8 +903,8 @@ print('$p1', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v),
         [ "$capture_request_ok" = 1 ] || { capture_failed=1; break; }
         [ "$capture_kind" = profile ] || continue
         grep -c "dispatch " "$out/${capture_kind}_${p1}_$sc.serve.log" | sed "s/^/dispatch rows: /"; grep -A6 "IREE HAL device statistics" "$out/${capture_kind}_${p1}_$sc.serve.log" | head -8
-        [ "$sc" = probe ] || { steps_n=0; [ "$sc" = dec ] && steps_n=$(python3 -c "
-import json; r=json.loads(open('$out/${capture_kind}_${p1}_$sc.req.json').read().splitlines()[-1]); d=r.get('draft') or {}; w=r.get('warmup_draft') or {}; print(round((d.get('draft_proposed_tokens', 0) + w.get('draft_proposed_tokens', 0)) / ${depth:-3}))" 2>/dev/null || echo 0)
+        [ "$sc" = probe ] || { steps_n=0; case "$sc" in dec*|streams*|c4) steps_n=$(python3 -c "
+import json; r=json.loads(open('$out/${capture_kind}_${p1}_$sc.req.json').read().splitlines()[-1]); d=r.get('draft') or {}; w=r.get('warmup_draft') or {}; print(round((d.get('draft_proposed_tokens', 0) + w.get('draft_proposed_tokens', 0)) / ${depth:-3}))" 2>/dev/null || echo 0);; esac
           "$T" "$B/profile_stats.py" "$out/${capture_kind}_${p1}_$sc.serve.log" "$out/${capture_kind}_${p1}_$sc.req.json" --steps "$steps_n" --families "$B/profile_families.json" \
             --md "$out/${capture_kind}_${p1}_$sc.md" --json "$out/${capture_kind}_${p1}_$sc.json" > "$out/${capture_kind}_${p1}_$sc.table.txt" 2>&1; head -14 "$out/${capture_kind}_${p1}_$sc.table.txt" | cut -c1-200; }
       done
