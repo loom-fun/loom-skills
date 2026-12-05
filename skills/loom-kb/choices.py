@@ -1025,9 +1025,9 @@ CHOICE("draft.mtp.conf_stop", "str", None, "MTP_CONF", kernels=["g_mtp_conf", "g
        "g_mtp_conf takes the drafter's top probability and a draft below the threshold emits its token and stops, cutting its target "
        "span to round + 2 rows (g_mtp_advance_c; UD-XL's advance_confident, sawansri). With draft.mtp.conf_dead the verify MoE skips "
        "the cut rows, so a shorter span costs less; output is unchanged (the cut rows were never sampled).")
-CHOICE("draft.mtp.conf_skip", "bool", True, "MTP_CONF_SKIP", kernels=[], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-ngram",
+CHOICE("draft.mtp.conf_skip", "bool", False, "MTP_CONF_SKIP", kernels=[], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-ngram",
        doc="With draft.mtp.conf_stop: a propose round runs only while a draft is still live (the previous round's live count, read by "
-       "the command program). Control glue only.")
+       "the command program). Control glue only. Off: hrx-loom 0.3 loom-serve refuses the package (\"view.load is not representable in a portable command schedule\").")
 CHOICE("draft.mtp.conf_dead", "bool", True, "MTP_CONF_DEAD", kernels=["g_moe_route_dl", "g_moe_*_dl"], rows=ROWS_DECODE + ROWS_STREAMS,
        from_pr="qwen4-strix-ngram",
        doc="With draft.mtp.conf_stop: the verify program's decode MoE skips dead rows (gen_draft.dead_route_skip): g_moe_route_dl marks "
