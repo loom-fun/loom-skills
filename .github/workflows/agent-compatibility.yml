@@ -12,19 +12,32 @@ permissions:
 
 jobs:
   installation-and-resources:
+    # Linux runs the pinned SDK's compile/link tests (~15 CPU-minutes of tests): six weight-balanced parts as parallel jobs, each
+    # over the runner's cores (tests/run_sharded.py). Windows has no SDK: one job.
+    timeout-minutes: 30
     strategy:
+      fail-fast: false   # every failing part shows in one run
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - {os: ubuntu-latest, part: "0/6"}
+          - {os: ubuntu-latest, part: "1/6"}
+          - {os: ubuntu-latest, part: "2/6"}
+          - {os: ubuntu-latest, part: "3/6"}
+          - {os: ubuntu-latest, part: "4/6"}
+          - {os: ubuntu-latest, part: "5/6"}
+          - {os: windows-latest, part: all}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: skills/loom-setup/sdk.json   # the pin: a new SDK refreshes the cached wheels
       - run: python -m pip install jinja2 requests   # tests/test_tools_respacing.py (chat_probe, the agent gate)
       # The pinned SDK (loom-setup/sdk.json) puts loom-compile / loom-link / loom-opt on PATH: the kernel compile and link tests
       # (tests/loom_sdk.py) run instead of skipping; gguf is for the vision plan tests. Linux only (Windows keeps the skips). hrx-loom brings numpy, which un-skips the numpy tests; pillow is what the port-image metrics tests then need.
       # sdk.json source must be pypi for this line.
       - if: runner.os == 'Linux'
         run: python -m pip install "hrx-loom==$(python skills/loom-setup/scripts/sdk_pin.py current hrx_loom)" gguf pillow
-      - run: python -m unittest discover -s tests -v
+      - run: python tests/run_sharded.py --part ${{ matrix.part }}   # with the other parts: every test of `unittest discover -s tests`, over the runner's cores (tests/run_sharded.py)
