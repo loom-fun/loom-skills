@@ -2,7 +2,7 @@
     "_comment": "R9700 section of the final validation on the staging package with the per-device MTP sidecar (R9700 set keeps the Q4_K_M head): ktest, 262056-token request, func (chat, tools, image), full gates (agent incl.), ABBA decode vs the live card",
     "memory_bytes": 83000000000,
     "llama_spec": "matched",
-    "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@8d1b3fe732b747f6e67a184c15acfd36f2b034b6",
+    "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@9fd0a4deb7c037f515023639b73edcf57ceb4183",
     "kit": null,
     "llamacpp": "b1397",
     "jobs": [
@@ -11,7 +11,7 @@
             "name": "fin2-r9700-qwen4",
             "runner": "r9700",
             "repeat_rows": 3,
-            "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@8d1b3fe732b747f6e67a184c15acfd36f2b034b6",
+            "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@9fd0a4deb7c037f515023639b73edcf57ceb4183",
             "require_preset_r9700": true,
             "memory_bytes_r9700": 33800000000,
             "served_context": 262144,
