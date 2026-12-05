@@ -4713,7 +4713,9 @@ if cfg.get("hc") and _HCFD:
     import gen_hc as _ghc, gen_hc_fused as _ghf
     _hg = dict(hidden=H, hc=int(cfg["hc"]["count"]), rank=int(cfg["hc"]["rank"]), eps=cfg["rms_eps"])
     if _ghf.geo_ok(_hg):
+        import hc_llm as _hcl
         _HC, _R = _hg["hc"], _hg["rank"]; _W = _HC * H
+        _XS = _W + int(_hcl.HC(cfg).geo.get("x16_pad", 0))   # prefill.hc.rebuild pads the f16 residual's rows
         def _q8_0(m):
             g = m.reshape(m.shape[0], -1, 32).astype(np.float32); d = np.abs(g).max(-1) / 127
             q = np.round(np.divide(g, d[..., None], out=np.zeros_like(g), where=d[..., None] > 0)).astype(np.int8); dh = d.astype(np.float16)
@@ -4733,8 +4735,9 @@ if cfg.get("hc") and _HCFD:
                 x = (hrng.standard_normal((t, _W)) * np.float32(0.6)).astype(np.float16); x[:, hrng.integers(0, _W, 12)] = np.float16(9.0)
                 y = (hrng.standard_normal((t, H)) * 0.5).astype(np.float32); pin = hrng.standard_normal((t, _HC, _HC)).astype(np.float32)
                 rf = _ghf.ref(x, _nm, _iw, _wd, _wu, _hg, y=y if post else None, pin=pin if post else None)
-                for n_, a_ in (("x", x), ("y", y), ("pin", pin), ("h", rf["h"]), ("pout", np.ascontiguousarray(rf["pout"]))): save(f"{tag}_{n_}", a_)
-                TX, TY, TP = f"tensor<{t}x{_W}xf16>", f"tensor<{t}x{H}xf32>", f"tensor<{t}x{_HC}x{_HC}xf32>"
+                xs = np.zeros((t, _XS), np.float16); xs[:, :_W] = x
+                for n_, a_ in (("x", xs), ("y", y), ("pin", pin), ("h", rf["h"]), ("pout", np.ascontiguousarray(rf["pout"]))): save(f"{tag}_{n_}", a_)
+                TX, TY, TP = f"tensor<{t}x{_XS}xf16>", f"tensor<{t}x{H}xf32>", f"tensor<{t}x{_HC}x{_HC}xf32>"
                 TQW, TQR, TQH = f"tensor<{t * _W * 2}xi8>", f"tensor<{t * _R * 2}xi8>", f"tensor<{t * H * 2}xi8>"
                 decl = (f"  %t = check.literal value({t}) : index\n  %nRD = check.literal value({_R}) : index\n  %nW = check.literal value({_W}) : index\n"
                         "  %acc = check.literal value(0) : i32\n"
