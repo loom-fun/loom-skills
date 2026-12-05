@@ -5121,6 +5121,8 @@ if cfg.get("hc") and not KS:   # choice prefill.hc.rebuild: the %huge HC mixer c
     import hc_ktest  # noqa: E402
     cases = hc_ktest.kernel_cases(cfg, cases, out, T, KS, _pkg_llm_text())
     cases = hc_ktest.cmb_cases(cfg, cases, out, _pkg_llm_text())   # choice moe.prefill.hc_combine
+    cases = hc_ktest.pt_cases(cfg, cases, out, _pkg_llm_text())   # choice prefill.hc.post_tok
+    cases = hc_ktest.dsk_cases(cfg, cases, out, _pkg_llm_text())   # choice prefill.hc.post_skip
 if flash2_deep_from(cfg):   # gen_llm.py launches the deep pairs' kernel after every one-tile prefill flash launch
     cases = [re.sub(r"^( *)kernel\.launch @g_attention_flash2\[(.*)$", r"\g<0>\n\1kernel.launch @g_attention_flash2_deep[\2", c,
                     flags=re.M) for c in cases] + DEEP_CASES   # these launch the two kernels as they test them
