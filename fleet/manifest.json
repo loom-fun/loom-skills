@@ -46,6 +46,8 @@
    "arch": "qwen4exp",
    "build": {
     "preset": "chat",
+    "context": 1048576,
+    "pool": 1114112,
     "prefill": 4096,
     "rows": 4,
     "max_tokens": 4096,

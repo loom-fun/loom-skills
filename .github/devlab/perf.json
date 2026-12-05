@@ -1,5 +1,5 @@
 {
- "_comment": "Qwen4-35B-A3B on Strix Halo at its fitted native context: the generated package served at 262144 tokens (the kernels' limit; the native 1048576 is above it) with the default pool 327680, --memory_bytes=60000000000: func, kernel tests, the card's perf rows (Loom only; the llama.cpp rows are unchanged measurements) and full gates. The R9700 program set does not change (context 32768).",
+ "_comment": "Qwen4-35B-A3B on Strix Halo at its native context 1048576: the generated package with the kernels' position cap lifted to 1048576 (choice context.kernel_max, strix-halo scope), pool 1114112, built with an 80 GiB budget and served with --memory_bytes=83000000000: func, kernel tests (incl. RoPE and the attention chain at positions above 262144), the card's perf rows (Loom only; the llama.cpp rows are unchanged measurements) and full gates. The R9700 program set does not change (context 32768).",
  "memory_bytes": 72000000000,
  "llama_spec": "matched",
  "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
@@ -8,7 +8,7 @@
  "llamacpp_vulkan": "b12973",
  "jobs": [
   {
-   "name": "qwen4-35b-a3b-strix-native",
+   "name": "qwen4-35b-a3b-strix-1m",
    "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
    "kit": null,
    "llamacpp": "b1397",
@@ -22,11 +22,13 @@
      },
      "build_args": [
       "--context",
-      "262144",
+      "1048576",
       "--pool",
-      "327680"
+      "1114112",
+      "--memory-gib",
+      "80"
      ],
-     "memory_bytes": 60000000000
+     "memory_bytes": 83000000000
     },
     {
      "name": "gennd",
@@ -36,11 +38,13 @@
      },
      "build_args": [
       "--context",
-      "262144",
+      "1048576",
       "--pool",
-      "327680"
+      "1114112",
+      "--memory-gib",
+      "80"
      ],
-     "memory_bytes": 60000000000,
+     "memory_bytes": 83000000000,
      "execution": {
       "draft_depth": 0
      }

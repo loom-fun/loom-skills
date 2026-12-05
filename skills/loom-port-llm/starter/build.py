@@ -90,7 +90,7 @@ if not chat:
 missing = [k for k in ("generation_prompt_plain", "call_format", "tool_item_prefix", "history_think_scope") if k not in chat]
 if missing:
     sys.exit(f"chat block lacks {missing}: regenerate it with inspect_gguf.py / chat_probe.py")
-KERNEL_CONTEXT, KERNEL_POOL = 262144, 1048576   # KERNEL_POOL: the pool the workspace probe (program_scratch) folds with
+KERNEL_CONTEXT, KERNEL_POOL = 262144, 1048576   # KERNEL_CONTEXT: re-read after the knowledge base resolves (choice context.kernel_max); KERNEL_POOL: the pool the workspace probe (program_scratch) folds with
 POOL_MAX = 2147483584   # the kernels' `llm.pool` range (config.decl @llm.pool in gen_llm.py); the SDK sizes the pool itself from --memory_bytes
 # Speculative decoding is on by default when the checkpoint carries a drafter (the loom-kb `speculative` topic (`kb.py route --topic speculative`)).
 if os.environ.get("SPEC", "").lower() in ("0", "off", "no", "false", "none"):
@@ -116,6 +116,9 @@ import kb_choices  # noqa: E402
 OWN_R9700 = bool(cfg.get("ple_ngram")) and DRAFT is not None and a.devices is None
 _devices = tuple(a.devices.split(",")) if a.devices else ("strix-halo",) if OWN_R9700 else None
 RESOLVED = kb_choices.apply(cfg, DRAFT["kind"] if DRAFT else None, slug=a.slug, devices=_devices)
+from formats import kernel_context  # noqa: E402
+KERNEL_CONTEXT = kernel_context()   # choice context.kernel_max (KERNEL_CONTEXT): the generated kernels' position cap
+KERNEL_POOL = max(KERNEL_POOL, KERNEL_CONTEXT)
 if _devices and "rdna4" not in RESOLVED["devices"] and ("LOOM_RDNA4" not in ENV0 or OWN_R9700):   # no gfx12 device among them: no twins
     os.environ["LOOM_RDNA4"] = "0"   # (target.rdna4_twins derives off; with OWN_R9700 always: the R9700 serves program/r9700/, whatever the caller's default)
 if a.prefill is None:
@@ -273,6 +276,8 @@ native = cfg.get("context_length") or 32768
 if native > KERNEL_CONTEXT and not a.context:
     print(f"NOTE: native context {native} exceeds the kernels' {KERNEL_CONTEXT}; using {KERNEL_CONTEXT}")
 context = a.context or min(native, KERNEL_CONTEXT)
+if context > KERNEL_CONTEXT:
+    sys.exit(f"--context {context} is above the kernels' position cap {KERNEL_CONTEXT} (choice context.kernel_max)")
 if a.memory_gib == "auto":
     cap, what, _ = memory_cap()   # 60 % of RAM or LOOM_MEMORY_CAP_GIB, minus LOOM_RESERVED_GIB (formats.py)
     if cap is not None and cap <= 0:

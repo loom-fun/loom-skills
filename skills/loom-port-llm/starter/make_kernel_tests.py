@@ -17,6 +17,7 @@ from gguf.quants import dequantize
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kb_choices  # noqa: E402  the choices the model's kernels were generated with (resolved.env of the package, else resolved here)
 kb_choices.apply_for_tests(json.load(open(sys.argv[1])))
+from formats import kernel_context as _kernel_context, KERNEL_CONTEXT_DEFAULT as _KC0, rope_inv_freq_f32  # noqa: E402  choice context.kernel_max
 from mv_rows import pick_r, iq_r, flash2_deep_from  # noqa: E402
 from gen_gemm import HELPER as GEMM_HELPER, IQ4_NATIVE as _IQ4_NATIVE, Q3_K_NATIVE as _Q3_K_NATIVE  # noqa: E402
 _IQ4_NATIVE_FMTS = frozenset(({"iq4_xs", "iq4_nl"} if _IQ4_NATIVE else set()) | ({"q3_k"} if _Q3_K_NATIVE else set()))   # prefill.gemm.iq4_native / q3_k_native: their own 128/256-row GEMMs, tested like the K-quants'
@@ -596,6 +597,28 @@ if MR and gen_qwen4exp.mrope_media_ktest(cfg):
                           f'%mr_ids = check.file.read.npy path("mr_ids_media.npy") : tensor<{t * 8}xi32>'))
     assert "mr_ids_media" in cases[-1] and "r_qm.npy" in cases[-1]
     cases.insert(-1, cases.pop())   # keep the plain qk_rope case last for the sliding-layer copy below
+# 3'''. the same RoPE at positions above 262144 when the kernels' position cap is lifted (choice context.kernel_max): the last
+# position below the default cap, the first above it, one in between and the new cap's last. Without the choice: no case.
+# The reference is llama.cpp's RoPE (ggml-cuda rope): angle = f32(pos) * powf(powf(base, -2/n_dims), i) (correctly rounded), the product rounded
+# to f32, then cos/sin of that angle. At these positions the f32 angle itself is up to ~0.03 rad off the exact rotation, so the
+# exact (f64) rotation is not the model's definition; its distance is printed for information.
+if _kernel_context() > _KC0 and not cfg.get("rope_freq_factors") and (cfg.get("rope_scaling") or {}).get("type") != "yarn":
+    _KC = _kernel_context()
+    _hp = np.array([_KC0 - 1, _KC0, (_KC0 + _KC) // 2 + 5, _KC - 1])
+    _info = np.zeros((t, 4), np.int32); _info[:, 1] = _hp
+    save("r_info_hp", _info)
+    _inv32 = np.array(rope_inv_freq_f32(cfg["rope_theta"], RD), np.float32)   # correctly rounded, as glibc powf
+    _ang32 = (_hp.astype(np.float32)[:, None] * _inv32[None]).astype(np.float32).astype(np.float64)   # (tokens, pairs): llama.cpp's f32 angle
+    _x = norm(q + bq, qn) if cfg["qk_norm"] else q + bq
+    _inv64 = cfg["rope_theta"] ** (-np.arange(0, RD // 2) * 2.0 / RD)   # rope()'s frequencies: a per-pair position AT gives angle AT * _inv64
+    _qe_hp = QS(cfg) * rope(_x, at=_ang32 / _inv64[None])
+    _qe_ex = QS(cfg) * rope(_x, at=_hp.astype(np.float64))
+    save("r_qe_hp", _qe_hp.reshape(t, -1).astype(np.float32))
+    print(f"qk_rope_highpos: positions {[int(x_) for x_ in _hp]}; llama.cpp's f32 RoPE vs the exact rotation: max |diff| {np.abs(_qe_hp - _qe_ex).max():.2e}")
+    cases.append(cases[-1].replace("@qk_rope {", "@qk_rope_highpos {").replace('path("r_qe.npy")', 'path("r_qe_hp.npy")')
+                 .replace('path("r_info.npy")', 'path("r_info_hp.npy")').replace("%ctx = check.literal value(1024)", f"%ctx = check.literal value({_KC})"))
+    assert "r_info_hp" in cases[-1] and "r_qe_hp" in cases[-1] and f"value({_KC})" in cases[-1] and "atol(2.0e-3) rtol(2.0e-3)" in cases[-1]
+    cases.insert(-1, cases.pop())   # the plain qk_rope case stays last
 # 3'. sliding layers with their own rotary dims / base at the same head_dim (gen_llm SWA_ROPE): g_qk_rope_store_swa
 RD_SWA, TH_SWA = cfg.get("rope_dims_swa") or RD, cfg.get("rope_theta_swa") or cfg["rope_theta"]
 if cfg.get("sliding_layers") and (cfg.get("head_dim_swa") or D) == D and ((RD_SWA, TH_SWA) != (RD, cfg["rope_theta"]) or
@@ -1191,6 +1214,42 @@ for _c0 in [c for c in cases if _re.match(r"\s*check\.case public @attention_cha
     assert _c != _c0 and f"{2 * _big * _kd}xf16" in _c and f"a_orig_big{_big}.npy" in _c
     cases.append(_c)
     print(f"attention_bigpool: pool {_big} positions ({2 * _big * _kd * 2 / 2**30:.1f} GiB arena), pages {_big // 16 - blocks}..{_big // 16 - 1}")
+# 3b''. the chain at the top of a lifted position cap (choice context.kernel_max; without it: no case): the 4 tokens at positions cap-4..cap-1,
+# context = pool = cap, so RoPE, the KV store, the page map (cap/16 pages) and the split-K decode run at the last positions and the
+# last bytes of a cap-position arena. The positions below hold zero K and V (score 0, value 0): the numpy reference counts them in the
+# softmax denominator, which shrinks the output ~cap-fold, so the tolerance is relative to the expected output's largest element.
+_cc = [c for c in cases if c.startswith("check.case public @attention_chain {")]
+if _kernel_context() > _KC0 and _cc and 2 * _kernel_context() * KVH * D < 2**31:
+    _P = _kernel_context(); _hp = np.arange(_P - t, _P); _pb = _P // 16
+    _at = _hp.astype(np.float64)
+    if not cfg.get("rope_freq_factors") and (cfg.get("rope_scaling") or {}).get("type") != "yarn":   # llama.cpp's f32 angle (the qk_rope_highpos case)
+        _inv32 = np.array(rope_inv_freq_f32(cfg["rope_theta"], RD), np.float32)
+        _at = (_hp.astype(np.float32)[:, None] * _inv32[None]).astype(np.float32).astype(np.float64) / (cfg["rope_theta"] ** (-np.arange(0, RD // 2) * 2.0 / RD))[None]
+    _qr = QS(cfg) * rope(norm(q + bq, qn) if cfg["qk_norm"] else q + bq, at=_at)
+    _kr = rope(norm(k + bk, kn) if cfg["qk_norm"] else k + bk, at=_at).astype(np.float16).astype(np.float64)
+    _vs = (v + bv).astype(np.float16).astype(np.float64)
+    _att = np.zeros((t, QH, D))
+    for hh in range(QH):
+        kv = hh // (QH // KVH)
+        for i in range(t):
+            sc = _kr[:i + 1, kv] @ _qr[i, hh].astype(np.float64) / np.sqrt(D)
+            mx = max(sc.max(), 0.0); pr = np.exp(sc - mx)
+            den = pr.sum() + (_P - t) * np.exp(-mx) + (np.exp(sinks[hh] - mx) if cfg.get("attn_sinks") else 0.0)
+            _att[i, hh] = (pr @ _vs[:i + 1, kv]) / den
+    if gate_kind:
+        _att = _att * gate_act(gate)
+    _info = np.zeros((t, 4), np.int32); _info[:, 1] = _hp; _info[:, 2] = 1
+    _ob = np.zeros(10 + _pb, np.int32); _ob[8] = 40; _ob[10:] = np.arange(_pb)
+    save("a_info_hp", _info); save("a_orig_hp", _ob); save("a_o_hp", _att.reshape(t, -1).astype(np.float32))
+    _tol = 3.0e-3 * float(np.abs(_att).max())
+    _c = _cc[0].replace("@attention_chain", "@attention_highpos", 1)
+    _c = _c.replace(f"%ctx = check.literal value({ctx})", f"%ctx = check.literal value({_P})").replace(f"%pool = check.literal value({ctx})", f"%pool = check.literal value({_P})")
+    _c = _c.replace('path("a_info.npy")', 'path("a_info_hp.npy")').replace('path("a_o.npy")', 'path("a_o_hp.npy")').replace('path("a_orig.npy")', 'path("a_orig_hp.npy")')
+    _c = _c.replace(f"tensor<{10 + blocks}xi32>", f"tensor<{10 + _pb}xi32>").replace(f"tensor<{2 * ctx * KVH * D}xf16>", f"tensor<{2 * _P * KVH * D}xf16>")
+    _c = _c.replace("check.expect.close actual(%o) expected(%eo) atol(3.0e-3) rtol(3.0e-3)", f"check.expect.close actual(%o) expected(%eo) atol({_tol:.3e}) rtol(3.0e-3)")
+    assert all(s in _c for s in ("a_info_hp", "a_o_hp", "a_orig_hp", f"value({_P})", f"{2 * _P * KVH * D}xf16", f"{10 + _pb}xi32", f"atol({_tol:.3e})"))
+    cases.append(_c)
+    print(f"attention_highpos: positions {_P - t}..{_P - 1}, {_pb} pages, |o| max {np.abs(_att).max():.3e}")
 # 3c. prefill attention on a span that CONTINUES stored KV: history positions [0, p0) are written
 # by g_qk_rope_store, then a span at p0 (t tokens, the last `pad` rows not live) runs the prefill
 # path (g_attention_flash2 on the listed 16-token tiles + the listed split/combine fallback for the

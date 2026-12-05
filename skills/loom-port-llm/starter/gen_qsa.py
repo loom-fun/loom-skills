@@ -57,7 +57,8 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 SPLITS = 16      # split-K splits of qsa_attend_split (every short-run token: fixed, so its result never depends on the pass)
 MAX_T = 8192     # tokens of a pass (gen_llm's %tokens bound)
-MAX_CTX = 262144
+from formats import kernel_context, lift_context_cap  # noqa: E402
+MAX_CTX = kernel_context()   # choice context.kernel_max (default 262144)
 
 
 class Geo:
@@ -129,7 +130,7 @@ def kv_offset_func(geo, name="qsa_kv_offset"):
     t = src[i:j]
     import re
     t = re.sub(r"%position_bytes = index.constant \d+ : offset", f"%position_bytes = index.constant {geo.POS_BYTES} : offset", t)
-    return t.replace("@g_kv_offset(", f"@{name}(")
+    return lift_context_cap(t).replace("@g_kv_offset(", f"@{name}(")   # gen_llm.py's text bounds positions at 262144: at this kernel's cap
 
 
 def run_func():
@@ -2225,7 +2226,7 @@ def flash_tiles(geo, arch):
         else:
             env["LOOM_RDNA4"] = "0"
         subprocess.run([_sys.executable, os.path.join(HERE, "gen_flash2s.py")], check=True, env=env)
-        t = open(op).read()
+        t = lift_context_cap(open(op).read())   # gen_flash2s.py's text bounds positions at 262144: at this kernel's cap
     sfx = "_rdna4" if arch == "rdna4" else ""
     pre = "kernel.def target(@rdna4) " if arch == "rdna4" else "kernel.def "
     t = t[:t.index(f'{pre}export("g_attention_flash2_partial{sfx}")')]

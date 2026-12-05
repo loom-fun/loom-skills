@@ -83,3 +83,45 @@ if __name__ == "__main__":
         print(sum(os.path.getsize(p) for p in split_parts(sys.argv[2])))
     else:
         sys.exit("usage: formats.py size MODEL.gguf")
+
+
+# The generated kernels' position cap (choice context.kernel_max, env KERNEL_CONTEXT): every attention, RoPE, KV-offset and QSA
+# kernel bounds positions / contexts with it (index.assume / scalar.assume ranges; gen_qsa derives its pooled-block bounds),
+# and build.py caps the served context at it. 262144 is the generators' text; a larger cap is applied by lift_context_cap.
+KERNEL_CONTEXT_DEFAULT = 262144
+
+
+def kernel_context():
+    return int(_os.environ.get("KERNEL_CONTEXT", "262144") or KERNEL_CONTEXT_DEFAULT)   # "262144": KERNEL_CONTEXT_DEFAULT
+
+
+def lift_context_cap(text, cap=None):
+    """The generated program text with its context / position bounds at `cap` (default kernel_context()) instead of 262144:
+    [range(%x, 0|1|16|N, 262144)] -> cap, [range(%x, N, 262143)] -> cap - 1, [range(%x, N, 262128)] -> cap - 16 (a 16-key
+    tile's first position). Only bounds of that exact form (no multiple_of / lt clause) change: every one in a generated
+    llm.loom is a context or position bound (attention, flash2, RoPE store, KV offset, config @llm.context); gen_qsa.py's
+    @qsa_* definitions are generated at the cap and left as they are;
+    width / row-count bounds carry a multiple_of clause. The default cap returns the text unchanged."""
+    import re
+    cap = kernel_context() if cap is None else int(cap)
+    if cap == KERNEL_CONTEXT_DEFAULT:
+        return text
+    assert cap > KERNEL_CONTEXT_DEFAULT and cap % 16 == 0 and cap <= 2 ** 31 - 64, f"KERNEL_CONTEXT {cap}: above 262144, a multiple of 16, i32 positions"
+    items = re.split(r"(?m)^(?=(?:kernel|func|command|config)\.(?:def|decl)\b)", text)   # the top-level definitions (kernel.def / func.def / command.def / config.*)
+    for n, item in enumerate(items):
+        if re.match(r"\S+\.def\b[^\n]*?@qsa_", item):   # kernel.def [target(@rdna4)] ... @qsa_*, func.def ... @qsa_*
+            continue   # gen_qsa.py's own kernels: generated at the cap already (its pooled-block bounds, cap / 4 - 1, would read as positions)
+        for old, new in ((262144, cap), (262143, cap - 1), (262128, cap - 16)):
+            item = re.sub(r"\[range\((%[A-Za-z0-9_.]+), (\d+), " + str(old) + r"\)\]", lambda m: f"[range({m.group(1)}, {m.group(2)}, {new})]", item)
+        items[n] = item
+    return "".join(items)
+
+
+def rope_inv_freq_f32(theta, rd):
+    """llama.cpp's RoPE frequencies (ggml-cuda rope: powf(powf(base, -2/n_dims), i)) as Python floats holding the f32 values, each
+    power taken in f64 and rounded once to f32 (correctly rounded, = glibc powf; numpy's f32 power differs by 1 ulp on some
+    hosts, e.g. AVX-512 for 7 of 32 pairs at base 1e7)."""
+    import struct
+    f32 = lambda x: struct.unpack("f", struct.pack("f", x))[0]
+    ts = f32(f32(float(theta)) ** f32(-2.0 / rd))
+    return [f32(ts ** i) for i in range(rd // 2)]
