@@ -2072,6 +2072,49 @@ def qsa_epoch(iplane0):
             "[index](index, buffer, buffer, buffer, buffer)\n  }\n")
 
 
+def moe_route_fused():
+    """choice moe.route.prefill_fused (MOE_ROUTE_FUSED, opt-in, with moe.route.prefill_gemm, gfx11 program sets only): the router GEMM
+    and the per-token top-k as one launch, g_moe_route_topk_live (gen_moe.route_topk_live): 32 tokens x all experts per workgroup,
+    the WMMA fragments built straight from the global rows, the logits tile in LDS, no %rt_lg. Bit-identical ids and weights."""
+    import gen_gemm_rdna4 as _r4
+    on = os.environ.get("MOE_ROUTE_FUSED", "0").lower() not in ("", "0", "false", "no", "off")
+    return on and moe_route_gemm() and not _r4.enabled() and MOE["experts"] % 32 == 0
+
+
+def moe_route_overlap(text, cmd="@llm_advance", routed=False):
+    """choice moe.route.prefill_overlap (MOE_ROUTE_OVERLAP=1): in `cmd`, each MoE layer's prefill (%gemm) router + top-k launches run
+    in command.concurrent with the shared expert (gate/up GEMM, down GEMM, shared gate), which reads the same h16 / h and writes
+    disjoint buffers (routed=True, MOE_ROUTE_OVERLAP=2: the ws128 records and routed expert GEMMs join the router's serial
+    chain). The decode (else) branch keeps the original sequence; kernels and numerics are unchanged. Returns (text, layers)."""
+    a = text.index("command.def public " + cmd + "(")
+    b = text.find("\ncommand.def ", a + 1)
+    b = len(text) if b < 0 else b
+    body = text[a:b].split("\n")
+    route = re.compile(r"^ *kernel\.launch @g_moe_(route_topk_live|route_gemm_live\w*|topk_live" + (r"|ws_records|wsgu_\w+|wsdn_\w+" if routed else "") + r")\[")
+    out, i, n = [], 0, 0
+    while i < len(body):
+        m = re.match(r"^( *)%w_gsh_(\d+) = command\.parameter ", body[i])
+        if not m:
+            out.append(body[i]); i += 1; continue
+        ind, L = m.group(1), m.group(2)
+        j = next(k for k in range(i, len(body)) if body[k].startswith(f"{ind}%router_{L} = command.parameter "))
+        g = next(k for k in range(j, len(body)) if body[k] == f"{ind}scf.if %gemm {{")
+        r = g + 1
+        while route.match(body[r]):
+            r += 1
+        rl = body[g + 1:r]
+        if not rl:
+            out.append(body[i]); i += 1; continue
+        params = [x for x in body[i:j] if re.match(r"^ *%\w+ = command\.parameter ", x)] + body[j:g]
+        shared = [x for x in body[i:j] if not re.match(r"^ *%\w+ = command\.parameter ", x)]
+        deep = lambda xs, d: ["  " * d + x if x.strip() else x for x in xs]
+        out += params + [f"{ind}scf.if %gemm {{", f"{ind}  command.concurrent {{", f"{ind}    command.serial {{"]
+        out += deep(shared, 3) + [f"{ind}    }}", f"{ind}    command.serial {{"] + deep(rl, 2)
+        out += [f"{ind}    }}", f"{ind}  }}", f"{ind}}} else {{"] + shared + [f"{ind}}}", body[g]]
+        i, n = r, n + 1
+    return text[:a] + "\n".join(out) + text[b:], n
+
+
 def live_row_skip(text, prefill_conds=("%mm", "%gemm", "%big", "%huge"), skip_names=r"attention|qsa_attend|token_info|embed|g_hc_pp"):
     """`text`: the whole model.loom. Returns it with the per-row prefill launches of @llm_advance on `_lv` kernels."""
     defs = {}
@@ -6583,6 +6626,9 @@ def moe_routed(i, b, x="%h", rx="%h", out="%y"):
             grp = "".join(ln + "\n" for ln in grp.splitlines() if "dual-group" not in ln)
         route_pf = (grp
                     + "    kernel.launch @g_moe_topk_live[%t](%t, %rt_lg, %s_h, %ids, %wts, %info) : [index](index, buffer, buffer, buffer, buffer, buffer)\n")
+        if moe_route_fused():
+            route_pf = (f"    kernel.launch @g_moe_route_topk_live[%t](%t, %h16, %router_{i}, %s_h, %ids, %wts, %info) : "
+                        f"[index](index, buffer, view<{E * H}x{rty}>, buffer, buffer, buffer, buffer)\n")
     if ws:
         experts_pf = f"""    kernel.launch @g_moe_ws_records[%t](%t, %ws_rcap, %info, %ids, %ws_recs, %pos) : [index](index, index, buffer, buffer, buffer, buffer)
 {x16}    kernel.launch @g_moe_wsgu_{gun}_k{H}[%ws_rcap](%t, %ws_rcap, %h16, %s_h, %ws_recs, %wge_{i}, {wu}, %act16) : [index](index, index, buffer, buffer, buffer, view<{sg}xi8>, view<{su}xi8>, buffer)
@@ -6685,6 +6731,8 @@ def moe_kernels(row_scale, gemm_fn):
         import gen_gemm_rdna4 as _r4
         if _r4.enabled():
             parts.append(GM.moe_route_gemm_kernels(H, MOE["experts"], MOE["used"], rty, info_fix=True))
+        elif moe_route_fused():   # gfx11-only program set, choice moe.route.prefill_fused: the one-launch router + top-k
+            parts.append(GM.route_topk_live(H, MOE["experts"], MOE["used"], rty))
         else:   # gfx11-only program set: the gfx11 router GEMM without its target attribute, no twin
             parts.append(GM.route_gemm_live(H, MOE["experts"], rty, "rdna3", True).replace(" target(@rdna3)", "", 1) + "\n"
                          + GM.topk_live(MOE["experts"], MOE["used"], True))
@@ -8204,6 +8252,9 @@ if __name__ == "__main__":
         _first = text.index("command.def ")
         text = text[:_first] + head_screen.kernels(V, H, CHUNKS, NW=int(os.environ.get("HEAD_WAVE_ROWS", "8") or 8)) + "\n" + text[_first:]
         print("head screen: dispatches", _nhs)
+    if os.environ.get("MOE_ROUTE_OVERLAP", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice moe.route.prefill_overlap
+        text, _nov = moe_route_overlap(text, routed=os.environ["MOE_ROUTE_OVERLAP"].strip() == "2")   # 2: the routed expert GEMMs too
+        print("moe route overlap layers:", _nov)
     from formats import lift_context_cap   # choice context.kernel_max: the position / context bounds above 262144 (default: unchanged)
     text = lift_context_cap(text)
     out =os.path.join(out_dir, "model.loom")

@@ -707,6 +707,16 @@ CHOICE("moe.route.prefill_gemm", "bool", False, "MOE_ROUTE_GEMM", from_pr="qwen4
        doc="Numerics-moving: GEMM-epoch router as a WMMA GEMM over the f16 row-scaled hidden rows (gen_moe.route_gemm_live, the router "
            "rounded to f16) + a per-token top-k (g_moe_topk_live), instead of g_moe_route_tr_live's f32 dot products. Softmax gating "
            "with normalized weights, no router or probability bias (gen_llm.moe_route_gemm).")
+CHOICE("moe.route.prefill_fused", "bool", False, "MOE_ROUTE_FUSED", from_pr="qwen4-strix-rtc",
+       kernels=["g_moe_route_topk_live", "g_moe_route_gemm_live*", "g_moe_topk_live"], rows=ROWS_PREFILL,
+       doc="With moe.route.prefill_gemm, gfx11 program sets: the router GEMM and the per-token top-k as one launch "
+           "(gen_moe.route_topk_live, g_moe_route_topk_live): 32 tokens x all experts per workgroup, WMMA fragments built from the "
+           "global rows in the same k order, the logits tile in LDS. Bit-identical ids and weights (gen_llm.moe_route_fused).")
+CHOICE("moe.route.prefill_overlap", "int", 0, "MOE_ROUTE_OVERLAP", from_pr="qwen4-strix-rtc",
+       kernels=["g_moe_route_topk_live", "g_moe_route_gemm_live*", "g_moe_topk_live"], rows=ROWS_PREFILL,
+       doc="Schedule-only (1): in llm_advance, each MoE layer's prefill (%gemm) router + top-k launches run in command.concurrent with the "
+           "shared expert (gate/up, down, shared gate), which reads the same rows and writes disjoint buffers; decode keeps its order. "
+           "=2: the ws128 records and routed expert GEMMs join the router chain. Same kernels and numerics (gen_llm.moe_route_overlap).")
 CHOICE("moe.prefill.f16_chain", "bool", False, "MOE_F16_CHAIN", from_pr="qwen4-35b-gen",
        kernels=["g_moe_ggu_*", "g_moe_gdn_*", "g_moe_combine_sorted*", "g_row_scale_f16_tiles"], rows=ROWS_PREFILL,
        doc="Numerics-moving: the grouped expert GEMMs pass f16 rows: gate/up stores silu(g)*u as f16 (no g_row_scale_f16_tiles), down "
