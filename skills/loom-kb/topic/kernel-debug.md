@@ -69,7 +69,7 @@ subgroup ops and workitem ids, and the VM oracle profile runs only `func.def` re
 python loom_interp.py ops FILE.loom                       # ops it cannot run (WMMA fragments, strided layouts)
 python loom_interp.py test FILE.loom --case @c            # PASS/FAIL per expectation + findings
 python loom_interp.py test FILE.loom --promote f64 --dump-dir d64 --dump %lo   # f64 arithmetic, any SSA value dumped
-python loom_interp.py test FILE.loom --workgroups K=0:4      # a window of K's grid (big grids)
+python loom_interp.py test FILE.loom --workgroups K=0:4      # a window of K's grid (big grids); expectations SKIP, diff dumps
 python loom_interp.py test FILE.loom --no-access-log          # numerics only: no race/coverage log, ~1 % of the memory
 python npy_diff.py d32 d64                                # per-stage diff: max abs, median rel, ulps, int8 codes moved
 ```
@@ -95,7 +95,7 @@ CPU rungs run under a memory cap (`systemd-run --user --scope -p MemoryMax=24G p
 run at a time; slice big grids (`--workgroups`, `slice --case`) rather than running them whole. The race and coverage log
 costs ~100 bytes per accessed byte: a 24-workgroup attention case needs over 16 GiB with it and 0.14 GiB without it
 (`--no-access-log`, 39 s). Over `--mem-limit` (default half of MemAvailable) a launch stops with a MemoryBudget message
-naming a window that fits, instead of the machine killing the session.
+suggesting a smaller window, instead of the machine killing the session.
 
 Build the cases the way the model runs, not the way the old test did:
 - the in-situ geometry (padded row strides, with NaN in the padding so a stray read poisons the output);
