@@ -5,18 +5,18 @@ import os
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
-
-import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def pick_script(workflow, job):
-    steps = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text())["jobs"][job]["steps"]
-    run = next(s["run"] for s in steps if s.get("id") == "pick")
-    return run.split("<<'PY' >> \"$GITHUB_OUTPUT\"\n", 1)[1].rsplit("PY", 1)[0]
+    # the text of the pick step's heredoc (no YAML parser on the CI image); `job` names the workflow job, which has one pick step
+    text = (ROOT / ".github/workflows" / workflow).read_text()
+    body = text.split(f"\n  {job}:\n", 1)[1].split("id: pick", 1)[1].split("<<'PY' >> \"$GITHUB_OUTPUT\"\n", 1)[1]
+    return textwrap.dedent(body.split("\n          PY\n", 1)[0] + "\n")
 
 
 def outputs(workflow, job, files, env=None):
