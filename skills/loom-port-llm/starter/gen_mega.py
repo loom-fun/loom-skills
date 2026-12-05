@@ -396,7 +396,155 @@ def _lane_map(src, k, binds, token_expr, lane_expr, hi_expr=None):
     return pre + body
 
 
-def hc_flow(name, src, params, nwg_info, T=4, R=256, H=2048, HC=4, pf=False):
+def _defs(body):
+    """SSA names a region body defines (results, loop variables, iteration arguments, while/do block arguments)."""
+    return set(re.findall(r"%(\w+)(?=(?:, %\w+)* = )", body)) | set(re.findall(r"do\(%(\w+):", body))
+
+
+def _loop(lines, pat):
+    """(header index, end index, var, trip-count name) of the first `scf.for` whose header matches pat."""
+    for i, l in enumerate(lines):
+        m = re.match(r"( *)scf\.for (%\w+) = \[%\w+ to (%\w+) step %\w+\] \{\n", l)
+        if m and re.fullmatch(pat, m.group(2)[1:]):
+            ind = m.group(1)
+            j = next(j for j in range(i + 1, len(lines)) if lines[j] == ind + "}\n")
+            return i, j, m.group(2), m.group(3)
+    return None
+
+
+def _unroll(lines, i, j, var, n, tag):
+    """The body of the loop at lines[i..j] n times, one copy per value of var, each with its own SSA names."""
+    ind = re.match(r" *", lines[i]).group(0)
+    body = "".join(l[2:] if l.startswith(ind + "  ") else l for l in lines[i + 1:j])
+    defs = _defs(body)
+    out = []
+    for u in range(n):
+        c = f"{var}_{tag}{u}"
+        b = re.sub(r"%(\w+)", lambda m: f"%{m.group(1)}_{tag}{u}" if m.group(1) in defs else m.group(0), body)
+        b = re.sub(re.escape(var) + r"\b", c, b)
+        out.append(f"{ind}{c} = index.constant {u} : index\n" + b)
+    return out
+
+
+def _const(text, name):
+    return int(re.search(re.escape(name) + r" = index\.constant (\d+) : index", text).group(1))
+
+
+def _overlap(text, k):
+    """Exact load overlap for a matvec phase (one weight load per row, rows loop after the activation loads):
+    returns (pre, post). pre holds every virtual workgroup's setup and its weight-row loads (the row loop and the phase loop
+    unrolled, the loads moved ahead of the activation loads); post holds the activation loads and the arithmetic, in the
+    original order. The caller puts the producer wait between them, so the weight bytes are in flight while it waits.
+    Only loads move: every arithmetic op, and its operand order, is unchanged."""
+    lines = text.splitlines(True)
+    it = _loop(lines, rf"M_it{k}")
+    n = _const(text, f"%M_it{k}_n")
+    head, tail = lines[:it[0]], lines[it[1] + 1:]
+    assert not "".join(tail).strip(), tail
+    copies = _unroll(lines, it[0], it[1], it[2], n, "u")
+    pre, post = "".join(head), ""
+    for c in copies:
+        cl = c.splitlines(True)
+        g = [x for x, l in enumerate(cl) if re.match(rf" *scf\.if %M_live{k}(_u\d+)? \{{\n", l)]
+        if g:   # wg mode: every ticket is live (asserted by the caller), so the guard goes
+            x = g[0]
+            ind = re.match(r" *", cl[x]).group(0)
+            y = next(y for y in range(x + 1, len(cl)) if cl[y] == ind + "}\n")
+            cl = cl[:x] + [l[2:] if l.startswith(ind + "  ") else l for l in cl[x + 1:y]] + cl[y + 1:]
+        r = _loop(cl, rf"p{k}_r(_u\d+)?")
+        rows = _const(c, r[3])
+        rc = _unroll(cl, r[0], r[1], r[2], rows, "r")
+        loads, rest = "", ""
+        for rr in rc:
+            rl = rr.splitlines(True)
+            w = next(x for x, l in enumerate(rl) if "func.call @g_q8_0_icodes(" in l)
+            ind = re.match(r" *", rl[w - 1]).group(0)
+            e = next(x for x in range(w, len(rl)) if rl[x] == ind + "}\n")
+            loads += "".join(rl[:e + 1])
+            rest += "".join(rl[e + 1:])
+        cl = cl[:r[0]] + [rest] + cl[r[1] + 1:]
+        a = next(x for x, l in enumerate(cl) if re.search(rf"%p{k}_tj0_off(_u\d+)? = ", l))
+        setup = "".join(cl[:a])
+        assert not re.search(r"view\.store|barrier|atomic|func\.call", setup), "setup must be side-effect free"
+        pre += setup + loads
+        post += "".join(cl[a:])
+    return pre, post
+
+
+def _up_rows(T, n, rowbase, w, y, J=1):
+    """Stage-2 up for K = 256 Q8_0 rows, all 256 lanes busy: lane = 8 * (row - rowbase) + group, one 34-B block per lane
+    (32 rows; J blocks of 32 rows: lane rows rowbase + 32 j + lane / 8). Same arithmetic, in the same order, as g_mv_q8_0_k256_t4_q8_r{R}: per token 8 dot4 steps from 0, sitofp,
+    (scale * act scale) * dot, the xor 4 / 2 / 1 shuffle tree over the 8 groups, then (0 + sum) + 0 (the one-wave LDS
+    reduction); the zero partners the source kernel adds at its xor 16 / 8 steps change no bits of the stored value.
+    Returns (loads, body): loads issues the weight block (no producer data), body needs the activations in %F_hdq."""
+    ld = ("  %U_rl_v = index.div %M_lane, %M_c8 : index\n  %U_rl = index.assume %U_rl_v [range(%U_rl_v, 0, 31)] : index\n"
+          "  %U_g_v = index.rem %M_lane, %M_c8 : index\n  %U_g = index.assume %U_g_v [range(%U_g_v, 0, 7)] : index\n"
+          "  %U_rbytes = index.constant 272 : offset\n  %U_bbytes = index.constant 34 : offset\n"
+          "  %U_ba = index.scale %U_g, %U_bbytes : index, offset -> offset\n")
+    for j in range(J):
+        ld += (f"  %U_jo{j} = index.constant {32 * j} : index\n  %U_rj{j} = index.add {rowbase}, %U_jo{j} : index\n"
+               f"  %U_row{j} = index.add %U_rj{j}, %U_rl : index\n"
+               f"  %U_ro{j} = index.scale %U_row{j}, %U_rbytes : index, offset -> offset\n  %U_o{j} = index.add %U_ro{j}, %U_ba : offset\n"
+               f"  %U_wq{j}, %U_sc{j} = func.call @g_q8_0_icodes({w}, %U_o{j}, %M_c0) : (buffer, offset, index) -> (vector<32xi8>, f32)\n")
+    b = ("  %U_zf = scalar.constant 0.0 : f32\n  %U_z1 = vector.splati 0 : vector<1xi32>\n  %U_z32 = vector.splati 0 : vector<32xi8>\n"
+         "  %U_mk = index.constant 256 : offset\n  %U_moff = index.scale %M_tok, %U_mk : index, offset -> offset\n"
+         "  %U_xq = buffer.view %F_hdq[%M_zero] : buffer -> view<[%M_tok]x8x8xi32>\n"
+         "  %U_xm = buffer.view %F_hdq[%U_moff] : buffer -> view<[%M_tok]x8x2xf32>\n"
+         "  %U_w32 = scalar.constant 32 : i32\n  %U_d4 = scalar.constant 4 : i32\n  %U_d2 = scalar.constant 2 : i32\n"
+         "  %U_d1 = scalar.constant 1 : i32\n  %U_cz = index.constant 0 : index\n  %U_g0 = index.cmp eq, %U_g, %U_cz : index\n"
+         f"  %U_n = index.constant {n} : index\n  %U_acc = scalar.constant 0 : i32\n")
+    for t in range(T):
+        b += (f"  %U_tc{t} = index.constant {t} : index\n  %U_live{t} = index.cmp ult, %U_tc{t}, %M_tok : index\n"
+              f"  %U_q{t}, %U_da{t} = scf.if %U_live{t} -> (vector<32xi8>, f32) {{\n"
+              f"    %U_tk{t} = index.assume %U_tc{t} [lt(%U_tc{t}, %M_tok)] : index\n"
+              f"    %U_cw{t} = vector.load %U_xq[%U_tk{t}, %U_g, %M_c0] : view<[%M_tok]x8x8xi32> -> vector<8xi32>\n"
+              f"    %U_cb{t} = vector.bitcast %U_cw{t} : vector<8xi32> to vector<32xi8>\n"
+              f"    %U_mt{t} = vector.load %U_xm[%U_tk{t}, %U_g, %M_c0] : view<[%M_tok]x8x2xf32> -> vector<2xf32>\n"
+              f"    %U_m{t} = vector.extract %U_mt{t}[0] : vector<2xf32> -> f32\n"
+              f"    scf.yield %U_cb{t}, %U_m{t} : vector<32xi8>, f32\n  }} else {{\n    scf.yield %U_z32, %U_zf : vector<32xi8>, f32\n  }}\n")
+        b += f"  %U_st{t} = scalar.andi %U_g0, %U_live{t} : i1\n"
+    for j in range(J):
+        b += "".join(f"  %U_wk{j}_{c} = vector.slice %U_wq{j}[{4 * c}] : vector<32xi8> -> vector<4xi8>\n" for c in range(8))
+        for t in range(T):
+            x = f"{j}_{t}"
+            prev = "%U_z1"
+            for c in range(8):
+                b += (f"  %U_qk{x}_{c} = vector.slice %U_q{t}[{4 * c}] : vector<32xi8> -> vector<4xi8>\n"
+                      f"  %U_ac{x}_{c} = vector.dot4i<s8s8> %U_wk{j}_{c}, %U_qk{x}_{c}, {prev} : vector<4xi8>, vector<4xi8>, vector<1xi32>\n")
+                prev = f"%U_ac{x}_{c}"
+            b += (f"  %U_ie{x} = vector.extract {prev}[0] : vector<1xi32> -> i32\n  %U_df{x} = scalar.sitofp %U_ie{x} : i32 to f32\n"
+                  f"  %U_wd{x} = scalar.mulf %U_sc{j}, %U_da{t} : f32\n  %U_pa{x} = scalar.mulf %U_wd{x}, %U_df{x} : f32\n")
+            v = f"%U_pa{x}"
+            for d in (4, 2, 1):
+                b += (f"  %U_r{x}_{d}, %U_u{x}_{d} = kernel.subgroup.shuffle<xor> {v}, %U_d{d}, %U_w32 : f32, i32, i32\n"
+                      f"  %U_s{x}_{d} = scalar.addf {v}, %U_r{x}_{d} : f32\n")
+                v = f"%U_s{x}_{d}"
+            b += (f"  %U_t{x} = scalar.addf %U_zf, {v} : f32\n  %U_v{x} = scalar.addf %U_t{x}, %U_zf : f32\n"
+                  f"  scf.if %U_st{t} {{\n"
+                  f"    func.call @g_store_row({y}, %M_tok, %U_n, %U_tc{t}, %U_row{j}, %U_v{x}, %U_acc) : (buffer, index, index, index, index, f32, i32)\n  }}\n")
+    return ld, b
+
+
+def with_touch(name, src, params, args, n_src, grid, P, buf, buf_bytes, off, nbytes, lds_bytes=2048, vdim="x"):
+    """Cross-layer prefetch carried by a latency-bound kernel: the source kernel (n_src workgroups, run unchanged as phase 0)
+    plus P extra workgroups that load bytes [off, off + nbytes) of `buf` (a later kernel's weights) into L2 / MALL while the
+    source's few workgroups leave DRAM idle. Exact by construction: the extra loads only fold into a never-taken store."""
+    R = 4096                          # 256 lanes x 16 B: one touch row
+    assert off % R == 0 and nbytes % (R * P) == 0 and buf_bytes % R == 0, (off, nbytes, P)
+    per = nbytes // (R * P)
+    t = head(name, params, n_src + P, lds_bytes)
+    t += f"  %X_ns = index.constant {n_src} : index\n  %X_src = index.cmp ult, %M_wg, %X_ns : index\n  scf.if %X_src {{\n"
+    t += _indent(phase_text(0, src, args, "wg", vdim, n_src, grid, nwg=n_src), 4)
+    t += "  } else {\n"
+    t += (f"    %X_k = index.sub %M_wg, %X_ns : index\n    %X_per = index.constant {per} : index\n"
+          f"    %X_r0 = index.constant {off // R} : index\n    %X_kr = index.mul %X_k, %X_per : index\n"
+          "    %X_first = index.add %X_r0, %X_kr : index\n")
+    tt, acc = touch("X_t", buf, R, 1, buf_bytes // R, per, "%X_first")
+    t += tt + sink1("X_s", acc) + "  }\n"
+    return t + "  kernel.return\n}\n"
+
+
+def hc_flow(name, src, params, nwg_info, T=4, R=256, H=2048, HC=4, pf=False, ov=False, upto=3, skip=(), upw=False, RD=1, UB=32):
     """Decode HC mixer (t <= T) as one dataflow launch, exact to the chain pp -> down -> act -> up -> mix:
       stage 0 (16 tickets): pp, as the chain's 16 workgroups                              -> done sync[2]
       stage 1 (R tickets): down rows, after sync[2] == 16                                  -> done sync[3]
@@ -407,10 +555,21 @@ def hc_flow(name, src, params, nwg_info, T=4, R=256, H=2048, HC=4, pf=False):
         token (h, hq), then adds 1 to sync[4].
     src: kernel texts {pp, down, act, up, mix}; params: the launch's buffer names; nwg_info unused (grid = ticket count).
     pf: a waiting workgroup first touches its own weight rows (down: one 8704-B row; up: the block's 32 rows, 8704 B), so they
-    are in L2 when its stage starts; the loads are folded into a never-taken store (sink)."""
-    NB = H // 32
-    n0, n1, n2 = 16, R, HC * NB
-    total = n0 + n1 + n2
+    are in L2 when its stage starts; the loads are folded into a never-taken store (sink).
+    ov: exact load overlap (_overlap): down and up issue their weight-row loads into registers before they wait on their
+    producer, then run the unchanged arithmetic.
+    upto: timing only, run the first `upto` stages (a stage-latency profile; later stages' outputs stay unwritten);
+    upw: up with every lane busy (_up_rows: one 34-B block per lane, 32 rows per workgroup) instead of the source kernel's
+    8-of-32-lane slices.
+    RD: down rows per ticket (the down source kernel must have R = RD). UB: up rows per ticket per stream (upw; a multiple of 32);
+    the mix epilogue then covers UB columns. Fewer, larger tickets let every stage be resident at once, so with ov every
+    weight byte is requested at kernel start.
+    skip: timing only, leave out stage 2's "act" prologue, "mix" epilogue and/or its "wait", or stage 1's "wait1" (ov only)."""
+    assert not (pf and ov)
+    assert (UB == 32 or upw) and UB % 32 == 0 and T * UB // 4 <= WG
+    NB = H // UB
+    n0, n1, n2 = 16, R // RD, HC * NB
+    total = (n0, n0 + n1, n0 + n1 + n2)[upto - 1]
     t = head(name, params, total, 2048)
     t += _ticket() + f"  %F_tix = index.assume %F_tir [range(%F_tir, 0, {total - 1})] : index\n"
     t += (f"  %F_hdb = index.constant {T * R * 4} : offset\n  %F_hd = buffer.alloca<workgroup> align(16) %F_hdb : buffer\n"
@@ -428,33 +587,52 @@ def hc_flow(name, src, params, nwg_info, T=4, R=256, H=2048, HC=4, pf=False):
     if pf:
         tt, a = touch("F_pd", "%wd", 8704, 1, R, 1, "%F_lt1", ind="    ")
         t += tt; accs.append(a)
-    t += _indent(_await("s1", 2, n0), 4)
-    t += _indent(_stage(1, dict(src=src["down"], gmax=R, args=dict(n_arg=("index", R), tokens_arg=tk, accumulate=("i32", 0),
-                                                                    x="%hnq", w="%wd", y="%hdr")), n1), 4)
+    assert f"%rows_per = index.constant {RD} : index" in src["down"]
+    down = _stage(1, dict(src=src["down"], gmax=n1, args=dict(n_arg=("index", R), tokens_arg=tk, accumulate=("i32", 0),
+                                                              x="%hnq", w="%wd", y="%hdr")), n1)
+    if ov:   # one live virtual workgroup per ticket (gmax == n1)
+        pre, post = _overlap(down, 1)
+        t += _indent(pre, 4) + (_indent(_await("s1", 2, n0), 4) if "wait1" not in skip else "") + _indent(post, 4)
+    else:
+        t += _indent(_await("s1", 2, n0), 4) + _indent(down, 4)
     t += _indent(_done("s1", 3), 4) + (sink1("F_sd", accs[0]) if pf else "") + "  }\n"
     # stage 2: act prologue + up + last-arriver mix
     t += _local_ticket(2, n0 + n1, n2) + "  scf.if %F_in2 {\n" + _indent(_local_index(2, n2), 4)
     s2 = (f"  %F_cHC = index.constant {HC} : index\n  %F_s = index.rem %F_lt2, %F_cHC : index\n  %F_bk = index.div %F_lt2, %F_cHC : index\n"
-          f"  %F_us = index.constant {H // 16} : index\n  %F_ub0 = index.mul %F_s, %F_us : index\n  %F_c2 = index.constant 2 : index\n"
+          f"  %F_us = index.constant {H // 16} : index\n  %F_ub0 = index.mul %F_s, %F_us : index\n  %F_c2 = index.constant {UB // 16} : index\n"
           "  %F_ub1 = index.mul %F_bk, %F_c2 : index\n  %F_ubase = index.add %F_ub0, %F_ub1 : index\n")
     if pf:
         s2 += "  %F_pv8 = index.mul %F_ubase, %M_c8 : index\n"
         tt, a = touch("F_pu", "%wu", 272, 2, HC * H // 2, 16, "%F_pv8", ind="  ")
         s2 += tt; accs.append(a)
-    s2 += _await("s2", 3, n1)
-    s2 += (  # act: 64 lanes per token, all tokens at once
-           "  %F_c64 = index.constant 64 : index\n"
-           "  %F_atok = index.div %M_lane, %F_c64 : index\n  %F_aln = index.rem %M_lane, %F_c64 : index\n"
-           "  %F_alive = index.cmp ult, %F_atok, %M_tok : index\n  scf.if %F_alive {\n")
-    s2 += _indent(_lane_map(src["act"], 20, dict(tokens_arg="%M_tok", dr="%hdr", d="%F_hd", hq="%F_hdq"), "%F_atok", "%F_aln"), 4)
-    s2 += "  }\n  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n"
-    # up: ticket u -> stream s = u % HC, block b = u / HC; virtual workgroups (2 rows each) s*H/2 + 16b + 8it + slice
     up = phase_text(21, src["up"], dict(n_arg=("index", HC * H), tokens_arg="%M_tok", accumulate=("i32", 0), x="%F_hdq", w="%wu", y="%hm"),
                     "sub", "y", HC * H // 2, None, nwg=HC * H // 2 // 16)
     assert "%M_b21 = index.mul %M_it21, %M_nwg : index" in up and "%M_w21 = index.add %M_b21, %M_wg : index" in up
     up = up.replace("%M_b21 = index.mul %M_it21, %M_nwg : index", "%M_b21 = index.mul %M_it21, %M_c1 : index")
     up = up.replace("%M_w21 = index.add %M_b21, %M_wg : index", "%M_w21 = index.add %M_b21, %F_ubase : index")
+    if upw:
+        s2 += "  %F_c16 = index.constant 16 : index\n  %F_urb = index.mul %F_ubase, %F_c16 : index\n"
+        up_pre, up = _up_rows(T, HC * H, "%F_urb", "%wu", "%hm", J=UB // 32)
+        if ov:
+            s2 += up_pre
+        else:
+            up = up_pre + up
+    elif ov:
+        up_pre, up = _overlap(up, 21)
+        s2 += up_pre
+    s2 += _await("s2", 3, n1) if "wait" not in skip else ""
+    s2 += (  # act: 64 lanes per token, all tokens at once
+           "  %F_c64 = index.constant 64 : index\n"
+           "  %F_atok = index.div %M_lane, %F_c64 : index\n  %F_aln = index.rem %M_lane, %F_c64 : index\n"
+           "  %F_alive = index.cmp ult, %F_atok, %M_tok : index\n  scf.if %F_alive {\n")
+    if "act" not in skip:
+        s2 += _indent(_lane_map(src["act"], 20, dict(tokens_arg="%M_tok", dr="%hdr", d="%F_hd", hq="%F_hdq"), "%F_atok", "%F_aln"), 4)
+    s2 += "  }\n  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n"
+    # up: ticket u -> stream s = u % HC, block b = u / HC; virtual workgroups (2 rows each) s*H/2 + 16b + 8it + slice
     s2 += up
+    if "mix" in skip:
+        t += _indent(s2 + _done("s2", 4), 4) + "  }\n"
+        return t + "  kernel.return\n}\n"
     # last arriver of block b runs mix
     s2 += ("  buffer.fence scope(device) ordering(release)\n  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n"
            "  %F_c128 = index.constant 128 : index\n  %F_bslot = index.add %F_bk, %F_c128 : index\n"
@@ -465,9 +643,10 @@ def hc_flow(name, src, params, nwg_info, T=4, R=256, H=2048, HC=4, pf=False):
            "  %F_bv = view.load %F_tkv[%M_c1] : view<4xi32> -> i32\n"
            f"  %F_blast = scalar.constant {HC - 1} : i32\n  %F_isl = scalar.cmpi eq, %F_bv, %F_blast : i32\n"
            "  scf.if %F_isl {\n    buffer.fence scope(device) ordering(acquire)\n"
-           # mix: lanes 0..8T-1, token = lane / 8, column lane = 8b + lane % 8 (one 32-column block, one pass)
-           "    %F_mtok = index.div %M_lane, %M_c8 : index\n    %F_ml8 = index.rem %M_lane, %M_c8 : index\n"
-           "    %F_mb8 = index.mul %F_bk, %M_c8 : index\n    %F_mln = index.add %F_mb8, %F_ml8 : index\n"
+           # mix: lanes 0..T*UB/4-1, token = lane / (UB/4), column lane = (UB/4) b + lane % (UB/4) (one UB-column block, one pass)
+           f"    %F_mL = index.constant {UB // 4} : index\n"
+           "    %F_mtok = index.div %M_lane, %F_mL : index\n    %F_ml8 = index.rem %M_lane, %F_mL : index\n"
+           "    %F_mb8 = index.mul %F_bk, %F_mL : index\n    %F_mln = index.add %F_mb8, %F_ml8 : index\n"
            "    %F_mlive = index.cmp ult, %F_mtok, %M_tok : index\n    scf.if %F_mlive {\n")
     s2 += _indent(_lane_map(src["mix"], 22, dict(tokens_arg=tk, m="%hm", hn="%hn", h="%h", hq="%hq"), "%F_mtok", "%F_mln", hi_expr=True), 6)
     s2 += "    }\n" + _indent(_done("s2", 4), 4) + "  }\n" + (sink1("F_su", accs[-1], "  ") if pf else "")
