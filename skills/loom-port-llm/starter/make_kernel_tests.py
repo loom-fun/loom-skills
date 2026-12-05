@@ -1631,6 +1631,81 @@ if cfg.get("recurrent_layers") and 'export("g_gdn_conv_qkn")' in (_pkg_llm_text(
   check.return
 }}
 """)
+# 4b'''. prefill.gdn.qz_conv (gen_gdn_qzc.py): the qkv+gate GEMM with the conv / SiLU / q-k norm epilogue + g_gdn_conv_fix + the
+# history commit vs the _qz GEMM + g_gdn_conv + g_gdn_qk_norm_lv + the commit, one 512-row epoch (two row tiles) per qkv+gate weight
+# format: five spans listed out of row order (one starting 2 rows before the tile edge and crossing it, a 1-token span, fresh / reader /
+# writer histories) and dead rows between and after them. Exact A/B on the conv output, the inverse norms, the z half and the published
+# histories (the raw qkv rows are stored only where something reads them).
+if cfg.get("recurrent_layers") and _re.search(r'export\("g_gemm_\w+_store_m256_qzc"\)', _pkg_llm_text() or ""):
+    _r3 = np.random.default_rng(37)
+    LB = G["layer_bytes"]; SB = G["state_bytes"]
+    _sp = [(2, 254, 47, 5, "writer"), (0, 0, 200, 10, "reader"), (4, 303, 188, 7, "reader"), (1, 200, 54, 0, "fresh"), (3, 301, 1, 4, "reader")]
+    t, ns = 512, len(_sp)
+    arena = np.zeros(2 * ns * LB // 4, np.float32); meta = np.zeros(4 + 9 * ns, np.int32); meta[0] = ns
+    origins = np.zeros((ns, 5), np.int64); info = np.zeros((t, 4), np.int32)
+    for mi, (row, first, L, p0, kind) in enumerate(_sp):
+        rd, wr = 2 * row * LB, (2 * row + 1) * LB
+        origins[row] = [rd, wr, 0, p0 if kind == "reader" else 99, 0]
+        meta[4 + 9 * mi:4 + 9 * mi + 5] = [L, p0, 0, row, first]
+        if kind != "fresh":
+            at = (rd if kind == "reader" else wr) // 4 + SB // 4
+            arena[at:at + (K - 1) * C] = _r3.standard_normal((K - 1) * C).astype(np.float32)
+        for i in range(L):
+            info[first + i] = [row, p0 + i, 1, mi]
+    x16 = _r3.standard_normal((t, H)).astype(np.float16)
+    sc = np.stack([info[:, 2].astype(np.float32), _r3.uniform(0.25, 2.0, t).astype(np.float32)], 1)
+    for n_, a_ in [("qc_meta", meta), ("qc_orig", origins.reshape(-1).view(np.int32)), ("qc_info", info), ("qc_arena", arena), ("qc_x", x16), ("qc_s", sc)]:
+        save(n_, a_)
+    AT = f"tensor<{2 * ns * LB // 4}xf32>"; MT = f"tensor<{4 + 9 * ns}xi32>"; OT = f"tensor<{10 * ns}xi32>"
+    Z = G["VD"]; NZ = C + Z
+    XT, ZT, IT = f"tensor<{t}x{C}xf32>", f"tensor<{t}x{Z}xf32>", f"tensor<{t}x{2 * HK}xf32>"
+    _seen = set()
+    for li in cfg["recurrent_layers"]:
+        wn = f"blk.{li}.attn_qkv_gate.weight"
+        if wn not in T:
+            continue
+        fmt = T[wn].tensor_type.name.lower()
+        if fmt in _seen or f'export("g_gemm_{fmt}_store_m256_qzc")' not in (_pkg_llm_text() or ""):
+            continue
+        _seen.add(fmt)
+        Wr = raw(wn); tag = f"qc_{fmt}"; save(tag + "_w", Wr)
+        cases.append(f"""check.case public @gdn_qz_conv_{fmt} {{
+  %t = check.literal value({t}) : index
+  %k = check.literal value({H}) : index
+  %n = check.literal value({NZ}) : index
+  %spans = check.literal value({ns}) : index
+  %layer = check.literal value(0) : index
+  %meta = check.file.read.npy path("qc_meta.npy") : {MT}
+  %orig = check.file.read.npy path("qc_orig.npy") : {OT}
+  %info = check.file.read.npy path("qc_info.npy") : tensor<{t}x4xi32>
+  %arena_o = check.file.read.npy path("qc_arena.npy") : {AT}
+  %arena_n = check.file.read.npy path("qc_arena.npy") : {AT}
+  %x = check.file.read.npy path("qc_x.npy") : tensor<{t}x{H}xf16>
+  %s = check.file.read.npy path("qc_s.npy") : tensor<{t}x2xf32>
+  %w = check.file.read.npy path("{tag}_w.npy") : {ty(Wr)}
+  %cw = check.file.read.npy path("g_conv_w.npy") : tensor<{C * K}xf32>
+  %q_o = check.generate.fill value(7.0) : {XT}
+  %z_o = check.generate.fill value(7.0) : {ZT}
+  %s_o = check.generate.fill value(7.0) : {XT}
+  %i_o = check.generate.fill value(7.0) : {IT}
+  %q_n = check.generate.fill value(7.0) : {XT}
+  %z_n = check.generate.fill value(7.0) : {ZT}
+  %s_n = check.generate.fill value(7.0) : {XT}
+  %i_n = check.generate.fill value(7.0) : {IT}
+  kernel.launch @g_gemm_{fmt}_store_m256_qz[%t, %n](%t, %k, %n, %x, %s, %w, %q_o, %z_o) : [index, index](index, index, index, tensor<{t}x{H}xf16>, tensor<{t}x2xf32>, {ty(Wr)}, {XT}, {ZT})
+  kernel.launch @g_gdn_conv[%t](%t, %spans, %layer, %meta, %info, %orig, %arena_o, %q_o, %cw, %s_o) : [index](index, index, index, {MT}, tensor<{t}x4xi32>, {OT}, {AT}, {XT}, tensor<{C * K}xf32>, {XT})
+  kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer, %meta, %orig, %arena_o, %q_o) : [index](index, index, index, {MT}, {OT}, {AT}, {XT})
+  kernel.launch @g_gdn_qk_norm_lv[%t](%t, %s_o, %i_o, %info) : [index](index, {XT}, {IT}, tensor<{t}x4xi32>)
+  kernel.launch @g_gemm_{fmt}_store_m256_qzc[%t, %n](%t, %k, %n, %x, %s, %w, %q_n, %z_n, %spans, %meta, %info, %cw, %s_n, %i_n) : [index, index](index, index, index, tensor<{t}x{H}xf16>, tensor<{t}x2xf32>, {ty(Wr)}, {XT}, {ZT}, index, {MT}, tensor<{t}x4xi32>, tensor<{C * K}xf32>, {XT}, {IT})
+  kernel.launch @g_gdn_conv_fix[%t, %spans](%t, %spans, %layer, %meta, %info, %orig, %arena_n, %q_n, %cw, %s_n, %i_n) : [index, index](index, index, index, {MT}, tensor<{t}x4xi32>, {OT}, {AT}, {XT}, tensor<{C * K}xf32>, {XT}, {IT})
+  kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer, %meta, %orig, %arena_n, %q_n) : [index](index, index, index, {MT}, {OT}, {AT}, {XT})
+  check.expect.approximate actual(%s_n) expected(%s_o) atol(0.0) rtol(0.0) nan(different) : {XT}, {XT}
+  check.expect.approximate actual(%i_n) expected(%i_o) atol(0.0) rtol(0.0) nan(different) : {IT}, {IT}
+  check.expect.approximate actual(%z_n) expected(%z_o) atol(0.0) rtol(0.0) nan(different) : {ZT}, {ZT}
+  check.expect.approximate actual(%arena_n) expected(%arena_o) atol(0.0) rtol(0.0) nan(different) : {AT}, {AT}
+  check.return
+}}
+""")
 # 4b'. decode.gdn.fuse (gen_gdn.dec_fuse): a decode epoch of three one-token spans (a fresh row at position 0, two rows continuing
 # their reader slots) through g_gdn_conv (which then also writes their history), g_gdn_conv_commit (which skips them), the q/k norms
 # and g_gdn_recurrence (which then computes its own norms): conv output, raw output, the published states and histories vs numpy.

@@ -678,6 +678,10 @@ CHOICE("prefill.gdn.conv_qkn", "bool", False, "GDN_CONV_QKN", from_pr="qwen4-str
        rows=ROWS_PREFILL, doc="GEMM epochs: the GDN causal conv + SiLU and the q / k inverse L2 norms as one token-tiled launch (gen_gdn_cq.py): "
        "one wave per 128-channel head and prefill.gdn.conv_qkn_u tokens, each input row loaded once, instead of g_gdn_conv (one "
        "workgroup per token, each row read once per tap) + g_gdn_qk_norm_lv. Bit-identical.")
+CHOICE("prefill.gdn.qz_conv", "bool", False, "GDN_QZ_CONV", from_pr="qwen4-strix-epi", kernels=["g_gemm_*_store_m256_qzc", "g_gdn_conv_fix"],
+       rows=ROWS_PREFILL, doc="256-row epochs with prefill.gdn.qkvz_split: the GDN causal conv + SiLU and the q / k inverse norms in the "
+       "qkv GEMM's epilogue (gen_gdn_qzc.py; one head per 128-column tile, LDS passes of 64 rows); the first K-1 rows of each tile and "
+       "span go to g_gdn_conv_fix, and the raw qkv row is stored only where the fix-up or the history commit reads it. Bit-identical.")
 CHOICE("prefill.gdn.conv_qkn_u", "int", 8, "GDN_CONV_QKN_U", from_pr="qwen4-strix-epi", kernels=["g_gdn_conv_qkn"], rows=ROWS_PREFILL,
        doc="Tokens per wave of prefill.gdn.conv_qkn.")
 
