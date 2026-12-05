@@ -6,6 +6,10 @@ name: devlab-perf
 # run consistency / determinism loops, kernel tests and gates. See .github/scripts/devlab_perf.sh.
 # Its numbers are the cards' only performance source (loom-fleet reference/publish.md, "Performance: DevLab is the source").
 # Runs on a pull request labeled `devlab-perf` (every push re-runs it).
+# Every job takes its own runner and downloads its card again (a fresh disk: 2 min median, 26 min for a 104 GB card). Jobs with the
+# same "group": "NAME" (and the same runner) run one after another on ONE runner and share the card download; the group's artifact
+# devlab-perf-NAME holds each job's out/ under <job>/out/. Group the jobs of one card unless they must run on different runners
+# (replicas). Before any GPU job, a CPU preflight checks that every card the file names exists (preflight_cards.py).
 on:
   pull_request:
     types: [labeled, synchronize]
@@ -31,6 +35,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}   # the job list the run step reads
+      - name: preflight (CPU) - the cards exist, before any GPU runner is taken
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |   # a branch older than the preflight has no script: its jobs run as before
+          if [ -f .github/scripts/preflight_cards.py ]; then python3 .github/scripts/preflight_cards.py .github/devlab/perf.json; fi
       - id: pick
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
@@ -40,11 +49,15 @@ jobs:
           sys.path.insert(0, "skills/loom-kb")
           import registry
           labels = registry.runner_labels()   # {runner key: runs-on labels} of the device registry (device.json runner; Strix includes Linux: without it a job can land on Windows)
-          inc = []
+          groups = {}   # one runner per group: the jobs of a "group" run one after another and share the card download
           for j in e["jobs"]:
               r = j.get("runner") or e.get("runner") or "strix"
               assert r in labels, f"job {j['name']}: unknown runner {r!r} ({' | '.join(labels)})"
-              inc.append({"job": j["name"], "labels": json.dumps(labels[r])})
+              g = groups.setdefault(j.get("group") or j["name"], {"jobs": [], "runner": r})
+              assert g["runner"] == r, f"group {j.get('group')!r}: jobs on different runners ({g['runner']}, {r})"
+              g["jobs"].append(j["name"])
+          inc = [{"job": n, "jobs": " ".join(g["jobs"]), "labels": json.dumps(labels[g["runner"]]),
+                  "timeout": min(240 * len(g["jobs"]), 1440)} for n, g in groups.items()]
           print("matrix=" + json.dumps({"include": inc}))
           builds = {json.dumps(j["bundle"]["build"], sort_keys=True) for j in e["jobs"] if (j.get("bundle") or {}).get("build")}
           assert len(builds) <= 1, f"jobs ask for different Gufo bundles to build: {sorted(builds)}"
@@ -124,7 +137,7 @@ jobs:
       matrix: ${{ fromJSON(needs.jobs.outputs.matrix) }}
     name: ${{ matrix.job }}
     runs-on: ${{ fromJSON(matrix.labels) }}
-    timeout-minutes: 240
+    timeout-minutes: ${{ matrix.timeout }}
     env:
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
       GH_TOKEN: ${{ github.token }}
@@ -136,7 +149,9 @@ jobs:
           # package as its generator, and only the head stays reachable (the merge commit is replaced on every push).
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: work dir
-        run: mkdir -p "$RUNNER_TEMP/../devlab-perf" && echo "WORK=$(cd "$RUNNER_TEMP/../devlab-perf" && pwd)" >> "$GITHUB_ENV"
+        run: |
+          mkdir -p "$RUNNER_TEMP/../devlab-perf" && W=$(cd "$RUNNER_TEMP/../devlab-perf" && pwd) && echo "WORK=$W" >> "$GITHUB_ENV"
+          { echo "ART<<__ART__"; for n in ${{ matrix.jobs }}; do echo "$W/$n/out"; done; echo "__ART__"; } >> "$GITHUB_ENV"   # one job: its out/ as before
       - name: Gufo bundle built in this run
         if: needs.bundle.result == 'success'
         uses: actions/download-artifact@v4
@@ -159,17 +174,22 @@ jobs:
           rm -rf "$WORK/_gufo-bundle-dl"
           echo "GUFO_BUNDLE=$d" >> "$GITHUB_ENV"
       - name: "experiment: ${{ matrix.job }}"
-        run: bash .github/scripts/devlab_perf.sh .github/devlab/perf.json "${{ matrix.job }}"
+        run: |
+          rc=0
+          for n in ${{ matrix.jobs }}; do bash .github/scripts/devlab_perf.sh .github/devlab/perf.json "$n" || rc=1; done
+          exit $rc
       - name: upload results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: devlab-perf-${{ matrix.job }}
-          path: ${{ env.WORK }}/${{ matrix.job }}/out
+          path: ${{ env.ART }}
           retention-days: 14
       - name: clean up
         if: always()
-        run: rm -rf "$WORK/_card" "$WORK/${{ matrix.job }}"
+        run: |
+          rm -rf "$WORK/_card"
+          for n in ${{ matrix.jobs }}; do rm -rf "$WORK/$n"; done
 
   summary:
     needs: [jobs, run]
@@ -185,7 +205,7 @@ jobs:
           python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import glob, json
           print("| job | runner | step | result |\n|---|---|---|---|")
-          for f in sorted(glob.glob("results/*/summary.json")):
+          for f in sorted(glob.glob("results/*/summary.json") + glob.glob("results/*/*/out/summary.json")):   # a group: <job>/out/
               s = json.load(open(f))
               for k, v in s["results"].items():
                   print(f"| {s['job']} | {s.get('runner', '')} | {k} | {v} |")

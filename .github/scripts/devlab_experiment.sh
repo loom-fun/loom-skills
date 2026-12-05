@@ -17,6 +17,8 @@
 #                  "config": {"rope_theta": 10000},                     (generator config overrides for a rebuild:
 #                                                                         an injected bug the gates must catch)
 #                  "steps": [...]}]}
+#   A variant's "group": "NAME" runs the group's variants one after another on ONE runner (devlab-experiment.yml), sharing the card
+#   download below; without it each variant takes its own runner and downloads the card again.
 # Steps: consistency:N   consistency.py N times (counts runs that are not deterministic / not consistent)
 #        consistency:N:llama  the same with --pkg/--llama (the card's llama.cpp build): the gate's own verdict
 #        pairs:R         determinism.py --pairs: each prompt twice in a row (prefix-cache miss, then hit), R reps
