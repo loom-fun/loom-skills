@@ -3123,7 +3123,7 @@ if _RSK and not SAME:
     _hm = np.zeros(4 + 9 * _S2, np.int32); _hm[0] = _S2; _hm[1] = eosv
     for j in range(_S2):
         _hm[4 + 9 * j + 0] = 1; _hm[4 + 9 * j + 4] = j; _hm[4 + 9 * j + 6] = 1
-    save("rs_meta", _hm); save("rs_h", _hr); save("rs_tok", _tok); save("rs_bad", (_tok + 1).astype(np.int32))
+    save("prs_meta", _hm); save("prs_h", _hr); save("prs_tok", _tok); save("prs_bad", (_tok + 1).astype(np.int32))
     _mt, _ht = f"tensor<{_hm.size}xi32>", f"tensor<{_S2}x{H}xf32>"
     _body = f"""  %spans = check.literal value({_S2}) : index
   %t = check.literal value({_S2}) : index
@@ -3131,8 +3131,8 @@ if _RSK and not SAME:
   %o = check.literal value(0) : i64
   %sp = check.literal value({split_rows * H // 32}) : i64
   %sk = check.literal value({skip_blocks}) : i64
-  %meta = check.file.read.npy path("rs_meta.npy") : {_mt}
-  %h = check.file.read.npy path("rs_h.npy") : {_ht}
+  %meta = check.file.read.npy path("prs_meta.npy") : {_mt}
+  %h = check.file.read.npy path("prs_h.npy") : {_ht}
   %w = check.file.read.npy path("hd_w.npy") : {hwt}
   %w4 = check.generate.fill value(0) : {w4t}
   kernel.launch @g_prep_q6_k_q4_0[%b](%b, %o, %sp, %sk, %w4, %w) : [index](index, i64, i64, i64, {w4t}, {hwt})
@@ -3149,7 +3149,7 @@ if _RSK and not SAME:
   %got = check.generate.fill value(0) : tensor<{_S2}xi32>
   kernel.launch @g_head_select_pg[%spans](%spans, %meta, %rp, %l, %got) : [index](index, {_mt}, tensor<{_S2 * _CS * 2}xi32>, tensor<{_S2 * CHP}xf32>, tensor<{_S2}xi32>)
 """
-    for _nm, _want in (("propose_rescore", "rs_tok"), ("propose_rescore_negcontrol", "rs_bad")):
+    for _nm, _want in (("propose_rescore", "prs_tok"), ("propose_rescore_negcontrol", "prs_bad")):
         cases.append(f"check.case public @{_nm} {{\n{_body}  %want = check.file.read.npy path(\"{_want}.npy\") : tensor<{_S2}xi32>\n"
                      f"  check.expect.equal actual(%got) expected(%want) : tensor<{_S2}xi32>\n  check.return\n}}\n")
 # 3a-p. Heads read as several load-time prepared tensors (gen_llm HEAD_PIECES: decode.head.verify, draft.propose.head_pieces): each piece
