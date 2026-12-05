@@ -138,6 +138,19 @@
     "prefill.hc.rebuild": true
    },
    "evidence": "lane qwen4-strix-hcpf, local Strix Halo, seed-7 perf.py interleaved base/new/base/new (means): pf 1k/2k 2180/2378 -> 2277/2492 (+4.5/+4.8 %), 8k/16k/32k 2588/2430/2247 -> 2687/2505/2346 (+3.8/+3.1/+4.4 %), decode 71.0 -> 71.1, decode_2k 75.7 -> 75.0 (MTP acceptance 0.439 -> 0.421 from the new prefill numerics). HAL profiles back to back: device busy pf2k 434 -> 407 us/token, pf8k 384 -> 372 (pre kernel 41.6 -> 26.9, up+mix GEMM + row scale 37.9 -> 20.1, down GEMM 15.6 -> 16.9 at pf2k). LEVEL=dev gates: golden, compare, vision, consistency, spec PASS. Strix Halo programs only: the R9700 set (its own build) keeps the generated chain (no gfx12 _xr twins)."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "moe.decode.dedup": "gu:q4_k,dn:q6_k,dn:q4_k",
+    "moe.decode.dedup_early": "gu",
+    "moe.decode.dedup_half": "q6_k"
+   },
+   "evidence": "qwen4-strix-expdec lane, local Strix Halo, vs the stack base: kernel A/B bitwise exact (t=4/16/40, two layers, negative control fails). HAL dec profile per call gate/up 129.4 -> 122.3 us, down Q6_K 147.8 -> 103.1, down Q4_K 68.1 -> 65.3 (routed experts 9.55 -> 8.31 ms per verify step); c4 profile 3106 -> 2669 us/token. perf.sh short C4=1 interleaved base/new x2: decode 72.88/70.30 -> 75.51/75.12 tok/s, decode_2k 79.62/75.80 -> 81.81/81.42, c4 145.4/139.8 -> 147.8/146.5. Q8_0 MTP expert kernels stay off (1-row draft: 86 -> 96 us with dedup); dedup_early only for gate/up (down loses); dedup_half only for Q6_K down (Q4_K down 65 -> 69 us). R9700 programs take the same kernels (not per-target), unmeasured there. Keyed to Strix Halo: the R9700 program set is its own build and is not measured with it."
   }
  ]
 }
