@@ -202,6 +202,19 @@
     "moe.route.prefill_overlap": 2
    },
    "evidence": "qwen4-strix-rtc lane, local Strix Halo 123 W, perf.py seed 7 interleaved vs stack8: the prefill router + top-k and the ws128 records + routed expert GEMMs run concurrently with the shared expert (command.concurrent, the UD-XL scheme; same inputs, no numerics change): pf2k/8k/16k/32k 2788/3035/2761/2567 -> 2846/3095/+1.9 %/+1.7 % (+2.1/+2.0/+1.9/+1.7 %), pf1k flat, decode/decode_2k flat with identical acceptance. Decode, verify and MTP paths unchanged."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "decode.gdn.qz_store": true,
+    "decode.gdn.ab_concurrent": true,
+    "decode.spec.gdn_fold_defer": true
+   },
+   "evidence": "qwen4-strix-gdndec lane round 2, local Strix Halo 123 W, perf.sh interleaved base/new/base/new vs the stack with draft.gate.occ_depth 1 + decode.mv.many_wg 256: decode 80.23 -> 82.23 (+2.5 %), decode_2k 87.40 -> 89.39 (+2.3 %), decode_32k 74.81 -> 79.12 (+5.8 %), c4_steady 186.8 -> 191.0 (+2.3 %). qz_store removes the g_split_qkv_gate copy (0.18 ms/step; the split-store matvecs cost the same as the plain ones) and ab_concurrent overlaps the alpha/beta matvecs with the projection; gdn_fold_defer drops the per-verification fold launch (4 streams: GDN 4.0 -> 2.6 ms per epoch, c4 182.4 -> 187.6 alone). All exact: kernel cases gdn_qz_store_* and gdn_fold_defer* bit-exact on the real weights with failing negative controls; greedy text matches the base package. Device memory: fold_defer keeps a pending block per recurrent row (+5.7 MiB per row); 1M context unchanged otherwise. The R9700 set is not keyed: unmeasured there."
   }
  ]
 }
