@@ -64,10 +64,10 @@
     },
     "mtp-Qwen4-35B-A3B-Q8_0.gguf": {
      "origin": "checkpoint",
-     "repo": "unsloth/Qwen4-35B-A3B-GGUF",
-     "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
-     "path": "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf",
-     "size": 2006805984,
+     "repo": "ggml-org/Qwen4-35B-A3B-GGUF",
+     "revision": "06c1bf24df22f0045948928730f4ac8169a81f30",
+     "path": "mtp-Qwen4-35B-A3B-Q8_0.gguf",
+     "size": 2006806176,
      "dump": "Qwen-Qwen4-35B-A3B-loom/gguf/mtp-Qwen4-35B-A3B-Q8_0.gguf.json.gz"
     },
     "mmproj-Qwen4-35B-A3B-BF16.gguf": {
