@@ -389,10 +389,26 @@ kernel.def export("g_spec_rmsnorm") @g_spec_rmsnorm(%tokens: index) {{
 # its slots alone. Output is unchanged (verification decides every token); the dead slots are padding rows.
 # Same rule as the UD-XL package's qwen38_mtp_proposal_advance_confident (0.85, emit then stop; by sawansri).
 MTP_CONF = os.environ.get("MTP_CONF", "")
+# draft.mtp.conf_cum (MTP_CONF_CUM=1): the stop compares the chain's running product of the drafter's probabilities (the
+# drafter's estimate that every draft so far is accepted) instead of the last draft's own: one unsure draft followed by sure
+# ones keeps going. The product lives in the second half of the confidence buffer.
+MTP_CONF_CUM = os.environ.get("MTP_CONF_CUM", "0") == "1"
 
 
 def conf_kernels(rows):
     stride = (rows + 127) // 128 * 128
+    cum = ("""    %cum_off = index.scale %drafts, %c4w : index, offset -> offset
+    %cumv = buffer.view %conf[%cum_off] : buffer -> view<[%drafts]xf32>
+    %prev = scf.if %first_round -> (f32) {
+      scf.yield %one_f : f32
+    } else {
+      %q = view.load %cumv[%kb] : view<[%drafts]xf32> -> f32
+      scf.yield %q : f32
+    }
+    %p = scalar.mulf %prev, %p_own : f32
+    view.store %p, %cumv[%kb] : f32, view<[%drafts]xf32>
+""" if MTP_CONF_CUM else "")
+    cum_consts = "  %one_f = scalar.constant 1.0 : f32\n  %c4w = index.constant 4 : offset\n" if MTP_CONF_CUM else ""
     return f"""
 // conf[k] = max softmax probability of draft k's proposal-head logits (rows [0, {rows}) of a {stride}-wide row).
 kernel.def export("g_mtp_conf") @g_mtp_conf(%tokens: index) {{
@@ -458,7 +474,7 @@ kernel.def export("g_mtp_advance_c") @g_mtp_advance_c() {{
   %c0_i32 = scalar.constant 0 : i32
   %c1_i32 = scalar.constant 1 : i32
   %true_c = scalar.constant true : i1
-  %mheader = buffer.view %metadata[%zero] : buffer -> view<4xi32>
+{cum_consts}  %mheader = buffer.view %metadata[%zero] : buffer -> view<4xi32>
   %mixed_word = view.load %mheader[2] : view<4xi32> -> i32
   %mixed = scalar.cmpi ne, %mixed_word, %c0_i32 : i32
   %id_stride = scf.select %mixed, %c8, %c1i : index
@@ -497,8 +513,8 @@ kernel.def export("g_mtp_advance_c") @g_mtp_advance_c() {{
     %live = scalar.cmpi eq, %was, %c0_i32 : i32
     %token = view.load %prop[%kb] : view<[%drafts]xi32> -> i32
     %slot32 = view.load %slot_v[%kb] : view<[%drafts]xi32> -> i32
-    %p = view.load %cv[%kb] : view<[%drafts]xf32> -> f32
-    %low = scalar.cmpf olt, %p, %threshold : f32
+    %{"p_own" if MTP_CONF_CUM else "p"} = view.load %cv[%kb] : view<[%drafts]xf32> -> f32
+{cum}    %low = scalar.cmpf olt, %p, %threshold : f32
     %cut = scalar.andi %low, %not_final : i1
     %stops = scalar.andi %live, %cut : i1
     %now = scf.select %live, %c0_i32, %c1_i32 : i32
@@ -1449,7 +1465,8 @@ command.def public @llm_mtp_propose() launch(%w_embed: buffer, {head_root}%weigh
         thr = float(MTP_CONF)
         a = "  %proposals = buffer.alloca<global> align(256) %word_size : buffer\n"
         assert propose.count(a) == 1
-        propose = propose.replace(a, a + "  %conf = buffer.alloca<global> align(256) %word_size : buffer\n"
+        propose = propose.replace(a, a + ("  %conf_ws = index.add %word_size, %word_size : offset\n  %conf = buffer.alloca<global> align(256) %conf_ws : buffer\n"
+                                          if MTP_CONF_CUM else "  %conf = buffer.alloca<global> align(256) %word_size : buffer\n") +
                                   "  %mstop = buffer.alloca<global> align(256) %word_size : buffer\n"
                                   "  %live_bytes = index.constant 4 : offset\n  %mlive = buffer.alloca<global> align(16) %live_bytes : buffer\n"
                                   "  %last_round = index.sub %depth, %c1 : index\n"
