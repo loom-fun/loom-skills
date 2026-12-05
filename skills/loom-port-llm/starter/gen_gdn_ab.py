@@ -50,6 +50,9 @@ def kernel(H, HV, fmt="f32"):
         NCG = min(8 // NRG, NC // 16)
         FR = (NC // 16) // NCG
         assert RT in (16, 32) and NCG * FR * 16 == NC and HV % (16 * FR) == 0, (RT, HV)
+    # prefill.gdn.ab_ksplit: when the RT-row tile needs only 4 of the 8 waves (NRG * NCG == 4), waves 4-7 repeated waves 0-3's
+    # tiles; with the switch they take the second half of each 64-wide K step instead, and the halves add through LDS at the end
+    KS2 = RT != 64 and NRG * NCG == 4 and k_split()
     WR = NC                # staged weight rows
     assert WR <= 128 and (WR * 4) <= 512, WR
     s1_rows = WR - 64      # rows staged by the second slot (threads t < s1_rows*4); threads above repeat a valid slot
@@ -130,6 +133,9 @@ def kernel(H, HV, fmt="f32"):
   %init = vector.fragment<init> %zero8 shape [%c16, %c16] : vector<8xf32>
   %x_first = vector.load %x_view[%x_row, %stage_col] : view<[%rows]x{H}xf16> -> vector<16xf16>
   %w0_first = vector.load %w0_view[%w0_row, %stage_col] : view<{HV}x{H}x{WT}> -> vector<16x{WT}>{W1F}'''.replace("{W0SEL}", W0SEL).replace("{W0R}", W0R).replace("{S1}", S1).replace("{W1F}", W1F)]
+    if KS2:
+        L.append("  %c4w = index.constant 4 : index\n  %c32k = index.constant 32 : index\n"
+                 "  %khalf_g = index.div %bounded_subgroup, %c4w : index\n  %khalf = index.mul %khalf_g, %c32k : index")
     accs = [f"a{c}" for c in range(FR)]
     # loop-carried values: (result, init, type, yield); f16 weights carry x first so no two f16 operand types are adjacent (the gfx12
     # twin conversion rejects that pattern: it is how an MMA's operand types read)
@@ -156,9 +162,11 @@ def kernel(H, HV, fmt="f32"):
     cur = {a: f"%{a}_acc" for a in accs}
     for c in range(FR):
         L.append(f"    %wr{c}_c = index.constant {c * 16} : index\n    %wr{c}_b = index.add %wave_col, %wr{c}_c : index\n    %wr{c} = index.add %wr{c}_b, %lane_row : index")
-    for kk in range(4):
-        L.append(f"    %fk{kk} = index.constant {kk * 16} : index\n"
-                 f"    %l{kk} = vector.fragment.load<lhs> %x_stage_view[%wave_row, %fk{kk}] shape [%c16, %c16] : view<64x72xf16> -> vector<16xf16>")
+    for kk in range(2 if KS2 else 4):
+        L.append((f"    %fk{kk}_c = index.constant {kk * 16} : index\n    %fk{kk}_v = index.add %khalf, %fk{kk}_c : index\n"
+                  f"    %fk{kk} = index.assume %fk{kk}_v [range(%fk{kk}_v, 0, 48), multiple_of(%fk{kk}_v, 16)] : index\n") if KS2 else
+                 f"    %fk{kk} = index.constant {kk * 16} : index")
+        L.append(f"    %l{kk} = vector.fragment.load<lhs> %x_stage_view[%wave_row, %fk{kk}] shape [%c16, %c16] : view<64x72xf16> -> vector<16xf16>")
         for c in range(FR):
             L.append(f'''    %rv{c}_{kk} = vector.load %w_stage_view[%wr{c}, %fk{kk}] : view<{WR}x72xf16> -> vector<16xf16>
     %rf{c}_{kk} = vector.fragment<rhs> %rv{c}_{kk} shape [%c16, %c16] : vector<16xf16>
@@ -183,14 +191,32 @@ def kernel(H, HV, fmt="f32"):
   %y_first = index.mul %row_origin, %chv : index
   %four = index.constant 4 : offset
   %y_offset = index.scale %y_first, %four : index, offset -> offset''')
+    src = "raw"
+    if KS2:   # waves 4-7 publish their K-half partials, waves 0-3 add them and store
+        L.append(f"  %ks_bytes = index.constant {RT * NC * 4} : offset\n  %ks_buf = buffer.alloca<workgroup> align(16) %ks_bytes : buffer\n"
+                 f"  %ks_view = buffer.view %ks_buf[%origin] : buffer -> view<{RT}x{NC}xf32>\n"
+                 "  %k_hi = index.cmp eq, %khalf_g, %c1 : index\n  %k_lo = index.cmp eq, %khalf_g, %c0 : index")
+        for c in range(FR):
+            L.append(f"  %ksc{c}_c = index.constant {c * 16} : index\n  %ksc{c} = index.add %wave_col, %ksc{c}_c : index")
+        L.append("  scf.if %k_hi {")
+        for c in range(FR):
+            L.append(f"    vector.fragment.store<result> %a{c}_raw, %ks_view[%wave_row, %ksc{c}] shape [%c16, %c16] : vector<8xf32>, view<{RT}x{NC}xf32>")
+        L.append("  }\n  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
+        for c in range(FR):
+            L.append(f"  %kp{c} = vector.fragment.load<result> %ks_view[%wave_row, %ksc{c}] shape [%c16, %c16] : view<{RT}x{NC}xf32> -> vector<8xf32>\n"
+                     f"  %a{c}_sum = vector.addf %a{c}_raw, %kp{c} : vector<8xf32>")
+        src = "sum"
+        L.append("  scf.if %k_lo {")
     for c in range(FR):
-        L.append(f"  %v{c} = vector.mulf %a{c}_raw, %inv : vector<8xf32>\n  %oc{c} = index.constant {c * 16} : index")
+        L.append(f"  %v{c} = vector.mulf %a{c}_{src}, %inv : vector<8xf32>\n  %oc{c} = index.constant {c * 16} : index")
     for side, buf in (("then", "%yb"), ("else", "%ya")):
         L.append("  scf.if %is_b {" if side == "then" else "  } else {")
         L.append(f"    %y_{side} = buffer.view {buf}[%y_offset] : buffer -> view<64x{HV}xf32, %y_layout>")
         for c in range(FR):
             L.append(f"    vector.fragment.store<result> %v{c}, %y_{side}[%wave_row, %oc{c}] shape [%c16, %c16] : vector<8xf32>, view<64x{HV}xf32, %y_layout>")
     L.append("  }")
+    if KS2:
+        L.append("  } else {\n  }")
     L.append("  kernel.return\n}\n")
     gfx11 = "\n".join(L)
     if RT != 64:
@@ -204,6 +230,11 @@ def row_tile():
     workgroup per 64 rows (35 for a 2208-row epoch on 40 CUs, latency-bound: 0.46 ms per layer on the Strix Halo); 32 / 16 rows run 2x / 4x
     the workgroups, each re-reading the 64 stacked weight rows from L2."""
     return int(os.environ.get("GDN_AB_RT", "64"))
+
+
+def k_split():
+    """GDN_AB_KSPLIT (choice prefill.gdn.ab_ksplit): see kernel(); only with a row tile whose waves 4-7 would repeat waves 0-3."""
+    return os.environ.get("GDN_AB_KSPLIT", "0").strip().lower() not in ("", "0", "false", "no", "off")
 
 
 def _row_tile(g, RT, NRG, NCG, FR, HV):
