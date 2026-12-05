@@ -4967,6 +4967,9 @@ if os.environ.get("PLE_STREAM") == "1" and cfg.get("ple"):   # choice memory.ple
 if cfg.get("qsa") and not KS:   # gen_qsa.py's opt-in kernels (choices qsa.cache.compact, qsa.select.split) when the package has them
     import qsa_ktest  # noqa: E402
     cases = qsa_ktest.kernel_cases(cfg, cases, out, KS, _pkg_llm_text())
+if cfg.get("hc") and not KS:   # choice prefill.hc.rebuild: the %huge HC mixer chain (hc_llm.py) when the package has it
+    import hc_ktest  # noqa: E402
+    cases = hc_ktest.kernel_cases(cfg, cases, out, T, KS, _pkg_llm_text())
 if flash2_deep_from(cfg):   # gen_llm.py launches the deep pairs' kernel after every one-tile prefill flash launch
     cases = [re.sub(r"^( *)kernel\.launch @g_attention_flash2\[(.*)$", r"\g<0>\n\1kernel.launch @g_attention_flash2_deep[\2", c,
                     flags=re.M) for c in cases] + DEEP_CASES   # these launch the two kernels as they test them

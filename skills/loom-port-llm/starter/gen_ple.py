@@ -1012,10 +1012,12 @@ def emit(name, geo, target="strix"):
     base, x16 = (name[:-4], True) if name.endswith("_x16") else (name, False)
     if base == "g_ple_embed" and not x16:
         return _embed_r9700(g) if target == "r9700" else _embed_strix(g)
-    if base == "g_ple_gate_norm":
-        return _gate_norm(g, x16)
-    if base == "g_ple_conv_add":
-        return _conv_add(g, x16)
+    if base in ("g_ple_gate_norm", "g_ple_conv_add"):
+        text = (_gate_norm if base == "g_ple_gate_norm" else _conv_add)(g, x16)
+        if x16 and g.get("x16_pad"):   # the f16 residual's padded row stride (gen_hc.x16_stride)
+            import gen_hc
+            text = gen_hc.x16_stride(text, int(g["hc"]) * int(g["hidden"]), int(g["x16_pad"]))
+        return text
     if name == "g_ple_commit":
         return _commit(g)
     if name == "g_ple_req":
