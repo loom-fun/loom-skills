@@ -28,7 +28,8 @@ Checks (exit 1 and one precise message per violation):
               setting of one package); the changes are listed. No program changes, so the program leak check cannot see them.
   4 registry  choices.py: a removed key or a changed legacy / env / type / derive, or any change that is not the addition of a new
               CHOICE / NOT / helper, needs architecture
-  5 kb lint   `kb.py lint` (structure) on the head tree
+  5 kb lint   `kb.py lint --base MB --head HEAD` on the head tree: structure, and the freshness of the skills/**.md lines the PR
+              adds (no dates, run ids, history or unconditioned verdicts; skills/loom-kb/method/review.md)
 
 --local: BASE = merge-base of HEAD with origin/refactor (else origin/r9700, else origin/main); HEAD = the working tree (HEAD plus uncommitted changes and new files); when
 a change can affect programs and no --impact is given, builds the fleet at both (CPU, ~2 min) with fleet/build_fleet.py.
@@ -554,7 +555,8 @@ def lint(repo, base, head, block, errs_in, impact=None, kb_lint=True, own=None, 
     if kb_lint:
         kb = os.path.join(tree, "skills", "loom-kb", "kb.py")
         if os.path.isfile(kb):
-            r = subprocess.run([sys.executable, kb, "lint"], capture_output=True, text=True, cwd=tree)
+            fresh = ["--base", mb, "--head", head] if "--base" in Path(kb).read_text(encoding="utf-8") else []
+            r = subprocess.run([sys.executable, kb, "lint", *fresh], capture_output=True, text=True, cwd=tree)
             out = (r.stdout + r.stderr).strip()
             res.info["kb_lint"] = out.splitlines()[-1] if out else ""
             if r.returncode:

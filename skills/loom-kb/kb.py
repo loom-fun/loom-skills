@@ -3,7 +3,10 @@
 
   kb.py route --model SLUG|LLM_CONFIG.json | --config LLM_CONFIG.json | --gguf FILE | --arch A [--facets f1,f2]
               [--device strix-halo|gfx1150|radeon-r9700|rdna3|rdna4|all, or a gfx id/alias] [--quant q4_k_m,...] [--topic t1,t2]
-  kb.py lint  [--root REPO]      structure + duplicate lint of every skills/**/*.md (exit 1 on errors)
+  kb.py lint  [--root REPO] [--base REF [--head REF]]
+                                 structure + duplicate lint of every skills/**/*.md; with --base, also the freshness lint of the
+                                 lines HEAD adds over merge-base(BASE, HEAD): no dates, run ids, history or unconditioned verdicts
+                                 (method/review.md). Exit 1 on errors. Before a PR: kb.py lint --base origin/main
   kb.py dupes [--root REPO]      duplicate-paragraph count only (works on any checkout, e.g. an old ref)
   kb.py list                     valid devices, families, facets, topics
 
@@ -451,6 +454,129 @@ def load_allow(repo):
     return set()
 
 
+# ---------------------------------------------------------------- freshness lint (added lines only)
+# Skills hold instructions and conditioned facts, not history (method/review.md): a date, a run id, a narrative of what was
+# tried, or a verdict with no conditions reads as settled long after its conditions changed (principle 1). Only lines a change
+# adds are checked, so existing text never blocks an unrelated PR. Evidence paths (fixtures, result logs) and single reviewed
+# lines are allowed in lint_allow.json "fresh": {"paths": {glob: reason}, "lines": {key: reason}}.
+
+FRESH_EXEMPT_PARTS = FIXTURE_PARTS + ("/test/", "/tests/", "/expected/", "/fixtures/")
+MONTH = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?"
+FRESH_RULES = (
+    ("date", re.compile(r"\b20\d\d-[01]\d(?:-[0-3]\d)?\b|\b" + MONTH + r" (?:[0-3]?\d\b|20\d\d\b)|\b[0-3]?\d " + MONTH + r" 20\d\d\b")),
+    ("run-id", re.compile(r"actions/runs/\d+|/job/\d{6,}|\b(?:run|job|runs|jobs)(?: id)?:? \d{8,}\b", re.I)),
+    ("history", re.compile(r"\bpreviously\b(?! (?:supported|existing|built|loaded|generated|stored|cached|recorded|computed))|\b(?<!is )(?<!are )(?<!was )(?<!were )(?<!be )(?<!been )(?<!being )(?<!get )(?<!gets )"
+                           r"(?<!got )used to \w+|"
+                           r"\bsupersed(?:ed|es)\b|\bwe (?:tried|found|saw|measured|decided|used|switched|moved|had)\b|"
+                           r"\bas of\b|\(was [^)]{1,60}\)|\b(?:historical(?:ly)?|originally|at the time|back then|"
+                           r"old note|in round \d+|(?:this|that|our|last) (?:campaign|lane|session)|"
+                           r"campaign [a-z]*\d\w*|[a-z]*\d[a-z0-9]* campaign)\b", re.I)),
+)
+VERDICT = re.compile(r"\b(?:never|always)\b(?:\W+\w+){0,3}?\W+(?:helps?|helped|pays?(?! for)|paid|gains?|wins?|won|loses?|lost|"
+                     r"faster|slower|worth|beats?|speed ?ups?|benefits?|improves?|regress\w*|better|worse)\b", re.I)
+NOHELP = re.compile(r"\b(?:did(?:n't| not)|does(?:n't| not)|do(?:n't| not)) (?:help|pay|matter)\b|\bno (?:measurable |real )?"
+                    r"(?:gain|benefit|improvement|speed-?up|difference|win)\b|\bmade no difference\b|\bnot worth\b", re.I)
+CONDITION = re.compile(r"\bgfx\d|\bstrix|\br9700|\brdna ?\d|\bradeon|\b9070|\bhrx-loom\b|\bsdk\b|\b\d+\.\d+\.\d+\b|\bb\d{4}\b|"
+                       r"\b\d+(?:\.\d+)?[bB]\b|\b\d+k\b|\bhead_dim|\bshapes?\b|\bbatch|\bq\d_k|\bq8_0|\bmxfp4|\biq4|\bf16\b|\bbf16\b|"
+                       r"\bdesign\b|\bthis (?:kernel|port|path|model)|\bthese (?:kernels|shapes|models)|\bmeasured\b|\bwhen\b|"
+                       r"\bunless\b|\bif\b|\bwhere\b|\bwhile\b|\bonly (?:on|for|with|at)\b", re.I)
+NUMBER = re.compile(r"[-+]?\d+(?:\.\d+)?\s?(?:%|ms\b|us\b|µs\b|tok/s|GB/s|x\b)")
+
+
+def _section(lines, i):
+    """Text of the section holding line i (0-based): from the nearest heading above through line i."""
+    j = i
+    while j > 0 and not re.match(r"#{1,6}\s", lines[j]):
+        j -= 1
+    return "\n".join(lines[j:i + 1])
+
+
+def fresh_line_key(line):
+    return hashlib.sha1(re.sub(r"\s+", " ", line.strip()).encode()).hexdigest()[:12]
+
+
+def fresh_findings(text, added):
+    """-> [(lineno, rule, matched text)] for the 1-based line numbers in ADDED, outside fenced code blocks."""
+    lines = text.splitlines()
+    out = []
+    for n, line in strip_fences(text):
+        if n not in added or not line.strip() or line.lstrip().startswith(">"):   # a quoted principle is a citation
+            continue
+        line = re.sub(r"`[^`]*`", "``", line)   # code spans cite names and phrases; they are not prose
+        for rule, rx in FRESH_RULES:
+            m = rx.search(line)
+            if m:
+                out.append((n, rule, m.group(0)))
+        for sent in re.split(r"(?<=[.;!?])\s+|\s\|\s", line):
+            m = VERDICT.search(sent)
+            if m and not CONDITION.search(sent):
+                out.append((n, "verdict", m.group(0)))
+                break
+        m = NOHELP.search(line)
+        sec = _section(lines, n - 1)
+        if m and not CONDITION.search(line) and not (CONDITION.search(sec) and NUMBER.search(sec)):
+            out.append((n, "no-gain", m.group(0)))
+    return out
+
+
+def fresh_allow(repo):
+    path = Path(repo) / "skills/loom-kb/lint_allow.json"
+    data = read_json(path).get("fresh", {}) if path.is_file() else {}
+    return data.get("paths", {}), data.get("lines", {})
+
+
+def fresh_exempt(rel, paths):
+    return any(part in "/" + rel for part in FRESH_EXEMPT_PARTS) or any(
+        re.fullmatch(glob_to_re(g), rel) for g in paths)
+
+
+def glob_to_re(g):
+    return "".join(".*" if c == "*" else re.escape(c) for c in g)
+
+
+def git_out(repo, *args):
+    import subprocess
+    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode:
+        die(f"git {' '.join(args)}: {r.stderr.strip()}")
+    return r.stdout
+
+
+def added_lines(repo, base, head):
+    """{path: {new line numbers}} of the skills/**.md lines HEAD adds over merge-base(BASE, HEAD)."""
+    mb = git_out(repo, "merge-base", base, head).strip()
+    res, path = {}, None
+    for line in git_out(repo, "diff", "-U0", "--no-renames", "--no-color", mb, head, "--", "skills").splitlines():
+        if line.startswith("+++ "):
+            path = line[6:] if line.startswith("+++ b/") else None
+        elif line.startswith("@@") and path and path.endswith(".md"):
+            m = re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", line)
+            start, count = int(m.group(1)), int(m.group(2) or 1)
+            res.setdefault(path, set()).update(range(start, start + count))
+    return res
+
+
+def fresh_lint(repo, base, head="HEAD"):
+    """Errors for history, dates, run ids and unconditioned verdicts that HEAD adds to skills/**.md over BASE."""
+    paths, lines = fresh_allow(repo)
+    errors = []
+    for rel, added in sorted(added_lines(repo, base, head).items()):
+        if fresh_exempt(rel, paths):
+            continue
+        text = git_out(repo, "show", f"{head}:{rel}")
+        src = text.splitlines()
+        per_line = {}
+        for n, rule, hit in fresh_findings(text, added):
+            per_line.setdefault(n, []).append(f"{rule} {hit!r}")
+        for n, hits in sorted(per_line.items()):
+            key = fresh_line_key(src[n - 1])
+            if key not in lines:
+                errors.append(f"{rel}:{n}: {', '.join(hits)}: state the rule or the fact with its conditions (device, shapes, design, "
+                              f"SDK), not its history (method/review.md); evidence belongs in decisions.jsonl or a result log "
+                              f"(reviewed exception: lint_allow.json fresh.lines {key})")
+    return errors
+
+
 def frontmatter(path):
     text = path.read_text(encoding="utf-8")
     m = re.match(r"---\n(.*?)\n---\n", text, re.S)
@@ -609,6 +735,8 @@ def main(argv=None):
     r.add_argument("--relative", action="store_true", help="print paths relative to the skill directory")
     lt = sub.add_parser("lint", help="structure + duplicate lint")
     lt.add_argument("--root", default=str(SKILLS.parent), help="repo root to lint (default: this repo)")
+    lt.add_argument("--base", help="also lint the skills/**.md lines added since merge-base(BASE, HEAD) for history and verdicts")
+    lt.add_argument("--head", default="HEAD", help="with --base: the revision whose added lines are linted (default HEAD)")
     dp = sub.add_parser("dupes", help="duplicate paragraph count (any checkout)")
     dp.add_argument("--root", default=str(SKILLS.parent))
     dp.add_argument("--no-allow", action="store_true", help="ignore lint_allow.json (raw count)")
@@ -639,6 +767,8 @@ def main(argv=None):
             print(f"{len(sent)} sentences (>= {args.min_sentence} chars) repeated in 2+ files")
         return 0
     errors, notes = lint(args.root)
+    if args.base:
+        errors += fresh_lint(args.root, args.base, args.head)
     for n in notes:
         print(f"note: {n}")
     for e in errors:

@@ -216,6 +216,8 @@ These apply to `loom-port-llm`, `loom-optimize` and `loom-fleet` (every workflow
 4. **Stop on out-of-mandate needs**: a change to a protected core file (generator core, `dual_target.py`, `build.py`,
    `kb.py`, `choices.py` legacy values, methodology, registries, card schema, workflows) is an `architecture` PR, not part
    of a targeted task. Report the need and stop; do not work around it.
+5. **Review by `method/review.md`**: every change to the skills is reviewed against that checklist (the principles, history,
+   single source) before it merges; run `kb.py lint --base origin/main` before opening the PR.
 
 The process around these rules: `loom-fleet/reference/targeted-fix.md` (a narrow change, checklist) and
 `loom-fleet/reference/campaign.md` (a team campaign); why the guards exist: `loom-fleet/reference/architecture.md`.
