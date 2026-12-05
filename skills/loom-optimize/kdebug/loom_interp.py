@@ -235,7 +235,7 @@ class Launch:
             return f"{b / 2**30:.1f} GiB" if b >= 2**30 else f"{b / 2**20:.1f} MiB" if b >= 2**20 else f"{b} bytes"
         k = self.kop.headers[0].split("@", 1)[1].split("(", 1)[0]
         if partial:   # the log passed the limit part way through: the total is unknown, so only a smaller guess
-            fit = self.nwg // 4
+            fit = max(self.nwg // 4, 1)
         else:
             fit = int(self.mem_limit // max(need // max(self.nwg, 1), 1))
         fit = min(fit, self.nwg - 1)
@@ -1288,8 +1288,8 @@ def run_case(mod, name, base_dir, report, promote=None, subgroup=SUBGROUP, dump_
             with np.errstate(invalid="ignore"):
                 d = np.where(av == ev, 0.0, np.abs(av - ev))
             if windowed:   # a window leaves the rest of the outputs unwritten: not a verdict
-                ok, detail = True, "not judged: a --workgroups window ran, compare the dumped outputs"
-            results.append({"expect": f"{a} vs {e}", "passed": bool(ok), "max_abs": float(np.nanmax(d)) if d.size else 0.0,
+                ok, detail = None, "not judged: a --workgroups window ran, compare the dumped outputs"
+            results.append({"expect": f"{a} vs {e}", "passed": None if ok is None else bool(ok), "max_abs": float(np.nanmax(d)) if d.size else 0.0,
                             "detail": detail, "skipped": windowed})
         elif op.name == "check.file.write.npy":
             v = re.search(r"value\((%\S+?)\)", op.rest).group(1)
@@ -1421,7 +1421,7 @@ def main(argv=None):
             for msg in msgs:
                 print(f"  {kind.upper()}: {msg}")
         bad = [k for k in FAILING if rep.count(k)]
-        if bad or not all(r["passed"] for r in res):
+        if bad or not all(r["passed"] or r.get("skipped") for r in res):
             rc = 1
         out["cases"][n] = {"expects": res, "findings": {k: v for k, v in rep.items.items()}}
     if a.json:
