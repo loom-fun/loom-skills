@@ -532,10 +532,14 @@ def compare(request, out, job_dir=None):
                     metrics[key]["status"] = "missing"
     spec = [gate_acceptance([out / f"gates_{variant}/gates_spec.log", out / f"gates_{variant}.out"])
             for variant in ("fun", "staging")]
-    if spec[0] is None and "gates" in not_needed:
+    published = spec[0] is None and "gates" in not_needed
+    if published:
         spec[0] = request.get("baseline_spec_acceptance")   # the published value: the baseline's gates were not re-run
     if request.get("expected_spec_acceptance") or any(value is not None for value in spec):
         metrics["spec_acceptance"] = metric_row(*spec, acceptance=True, baseline=baseline, floor=False)
+        if published:
+            # not a same-runner A/B: the old value is the card's; a regression here is re-checked by running the baseline gates
+            metrics["spec_acceptance"]["baseline"] = "published"
     return summary["runner"], gates, metrics
 
 

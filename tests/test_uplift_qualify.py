@@ -221,6 +221,7 @@ class QualificationTests(unittest.TestCase):
             self.assertEqual(gates["kernel_tests"]["status"], "pass")
             self.assertEqual(metrics["spec_acceptance"]["old"], 0.7)
             self.assertEqual(metrics["spec_acceptance"]["status"], "pass")
+            self.assertEqual(metrics["spec_acceptance"]["baseline"], "published")
 
     def test_asset_origin_tokenizer_must_match_the_lock(self):
         # a catalog card (Qwen3.8-Flash-Next) locks its tokenizer as "@checkpoint/tokenizer.json", not a package-local file

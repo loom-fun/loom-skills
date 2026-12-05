@@ -577,11 +577,11 @@ check_registration() {
 }
 # A variant that failed to come up twice in a row (registration error, or the model did not load in 5 minutes) is not served again in
 # this job: each further attempt costs the GPU up to 5 minutes and measured nothing in the run that showed it (8 retries of two
-# variants = 50 min of a Flash-Next job). Its later steps are ERROR at once; the first two failures' evidence stays in out/.
+# variants = 50 min of a Flash-Next job). Its later steps are ERROR at once; the last failure's evidence stays in out/; a profiling or cold-capacity serve does not count.
 declare -A loadfail=()
 serve_alone() { # serve_alone VARIANT
   if [ "${loadfail[$1]:-0}" -ge 2 ]; then
-    echo "serve $1: not started again (it failed to load ${loadfail[$1]} times in a row in this job; cold_first_serve_$1.* hold the evidence)"; return 1
+    echo "serve $1: not started again (it failed to load ${loadfail[$1]} times in a row in this job; cold_first_serve_$1.* hold the last failure's evidence)"; return 1
   fi
   vllm_down; gufo_down
   for f in "$LOOM_SERVE_STATE"/*.pid; do [ -f "$f" ] && "$SV/stop.sh" "$(basename "$f" .pid)" >/dev/null 2>&1; done
@@ -631,16 +631,18 @@ serve_alone() { # serve_alone VARIANT
   fi
   mem_guard "serve $1" || return 1
   step "serve $1 (SDK root $vroot)"; LOOM_MEMNEED=$memneed LOOM_ACTIVE_WAIT=$aw "$SV/serve.sh" "perf-$1" "$PORT" amdgpu "$vmem" "$D/$1/pkg/model.json" ${sa:+-- $sa} > "$out/serve_$1.out" 2>&1; tail -2 "$out/serve_$1.out"
-  # from here on a failure is the package's or the server's (counted in loadfail), not the job's setup
-  check_registration "$1" || { loadfail[$1]=$(( ${loadfail[$1]:-0} + 1 )); return 1; }
-  curl -sf "$url/v1/models" >/dev/null || { loadfail[$1]=$(( ${loadfail[$1]:-0} + 1 )); return 1; }
+  # from here on a failure is the package's or the server's, not the job's setup. A plain serve's failure counts in loadfail;
+  # a profiling or cold-capacity serve's does not (its extra flags or monitor can fail where the plain serve works)
+  local lfn=1; [ -z "${PROFILE_SA:-}${COLD_CAPACITY_DIR:-}" ] || lfn=0
+  check_registration "$1" || { loadfail[$1]=$(( ${loadfail[$1]:-0} + lfn )); return 1; }
+  curl -sf "$url/v1/models" >/dev/null || return 1   # not counted: a runner or serve.sh state can refuse it
   # "ready" is the compiled registration; the weights load on the FIRST request, and until then every request is refused. Wait for that
   # first answer before any step sends its own (a cold runner lost the first server of a job to it: func, gates, consistency failed
   # for a reason that is not theirs). A model that does not load in 5 minutes FAILS the step (no restart that would make it pass): the
   # first-load failure is a user-facing bug; its evidence (the server's answer and log) is kept as cold_first_serve_V.txt.
   if ! "$T" "$B/wait_model.py" "$url" --wait 300 | tee "$out/cold_first_serve_$1.txt"; then
     echo "serve $1: the model did not load (cold_first_serve_$1.txt)"; cp "$LOOM_SERVE_STATE/perf-$1.log" "$out/cold_first_serve_$1.log" 2>/dev/null
-    loadfail[$1]=$(( ${loadfail[$1]:-0} + 1 )); return 1
+    loadfail[$1]=$(( ${loadfail[$1]:-0} + lfn )); return 1
   fi
   rm -f "$out/cold_first_serve_$1.txt"; loadfail[$1]=0
   [ -z "${COLD_CAPACITY_DIR:-}" ] || printf 'loaded' > "$COLD_CAPACITY_DIR/phase"
@@ -949,7 +951,7 @@ import json; r=json.loads(open('$out/${capture_kind}_${p1}_$sc.req.json').read()
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "c4 $p1"
       cn=${p2:-4}; cf=c4_$p1$([ "$cn" = 4 ] || echo "_n$cn").txt   # c4:V[:N] N concurrent streams (default 4)
-      (cd "$out" && "$T" "$B/c4_steady.py" "$url" "$cn" --model "$cardid" --thinking "$TH" --runs 3 | grep '^{' | tee -a "$cf")   # one warm-up, 3 timed runs
+      (cd "$out" && "$T" "$B/c4_steady.py" "$url" "$cn" --model "$cardid" --thinking "$TH" --runs 3 | grep --line-buffered '^{' | tee -a "$cf")   # one warm-up, 3 timed runs
       echo "{\"session_end\": \"$p1\"}" >> "$out/$cf"   # one serve session ends
       res[$s]=$("$T" -c "import json,statistics as st; print('$p1 c4$([ "$cn" = 4 ] || echo " n$cn") median', st.median(r['agg_tps'] for l in open('$out/$cf') if 'agg_tps' in (r := json.loads(l))))");;
     llama)   # llama:N[:long|-][:N_MAX]
@@ -986,7 +988,7 @@ print('vllm', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
       vllm_up off || { res[$s]=ERROR; echo "vllm: $(tail -2 "$out/vllm_serve_off.log" 2>/dev/null | tr '\n' ' ' | cut -c1-300)" > "$out/vllm_error.txt"; continue; }
       step "vllm c4"
       cn=${p1:-3}
-      (cd "$out" && timeout $((1800 * cn)) "$T" "$B/c4_steady.py" "$vurl" 4 --model vllm-card --thinking "$TH" --runs "$cn" 2> "c4_vllm_err.txt" | grep '^{' | tee -a "c4_vllm_n$cn.txt")   # one warm-up, cn timed runs
+      (cd "$out" && timeout $((1800 * cn)) "$T" "$B/c4_steady.py" "$vurl" 4 --model vllm-card --thinking "$TH" --runs "$cn" 2> "c4_vllm_err.txt" | grep --line-buffered '^{' | tee -a "c4_vllm_n$cn.txt")   # one warm-up, cn timed runs
       # 4 streams that never decode together (the engine serves fewer at a time: KV / state blocks): the engine's own message is the card's note
       grep -q agg_tps "$out/c4_vllm_n$cn.txt" 2>/dev/null || { echo "vLLM could not run 4 concurrent streams: $(tail -1 "$out/c4_vllm_err.txt" | cut -c1-200)" > "$out/vllm_note_c4.txt"; res[$s]="no 4-stream rate (vllm_note_c4.txt)"; vllm_down; continue; }
       echo "{\"session_end\": \"vllm\"}" >> "$out/c4_vllm_n$cn.txt"
@@ -1007,7 +1009,7 @@ print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
     gufoc4)   # gufoc4[:N]: 4 streams on Gufo without drafting (4 sessions), N (default 3) runs of c4_steady.py
       gufo_up off || { res[$s]=ERROR; continue; }
       step "gufo c4"
-      (cd "$out" && timeout $((1800 * ${p1:-3})) "$T" "$B/c4_steady.py" "$gurl" 4 --model gufo-card --thinking "$TH" --runs "${p1:-3}" | grep '^{' | tee -a "c4_gufo.txt")   # one warm-up, N timed runs
+      (cd "$out" && timeout $((1800 * ${p1:-3})) "$T" "$B/c4_steady.py" "$gurl" 4 --model gufo-card --thinking "$TH" --runs "${p1:-3}" | grep --line-buffered '^{' | tee -a "c4_gufo.txt")   # one warm-up, N timed runs
       echo "{\"session_end\": \"gufo\"}" >> "$out/c4_gufo.txt"
       docker logs "$GCONT" > "$out/gufo_serve_off.log" 2>&1
       res[$s]=$("$T" -c "import json,statistics as st; print('gufo c4 median', st.median(r['agg_tps'] for l in open('$out/c4_gufo.txt') if 'agg_tps' in (r := json.loads(l))))");;
@@ -1015,7 +1017,7 @@ print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
       llama_up "${p1:-}" || { res[$s]=ERROR; continue; }
       nm=$(echo "$LSPEC" | grep -oE "n-max [0-9]+" | grep -oE "[0-9]+"); nm=${nm:-0}   # 0: no drafting
       step "llama.cpp$bkt n-max $nm c4"
-      (cd "$out" && "$T" "$B/c4_steady.py" "$lurl" 4 --thinking "$TH" --runs 3 | grep '^{' | tee -a "c4_llamacpp${bkt}_n$nm.txt")   # one warm-up, 3 timed runs
+      (cd "$out" && "$T" "$B/c4_steady.py" "$lurl" 4 --thinking "$TH" --runs 3 | grep --line-buffered '^{' | tee -a "c4_llamacpp${bkt}_n$nm.txt")   # one warm-up, 3 timed runs
       echo "{\"session_end\": \"llamacpp$bkt-n$nm\"}" >> "$out/c4_llamacpp${bkt}_n$nm.txt"
       res[$s]=$("$T" -c "import json,statistics as st; print('llamacpp$bkt n-max $nm c4 median', st.median(r['agg_tps'] for l in open('$out/c4_llamacpp${bkt}_n$nm.txt') if 'agg_tps' in (r := json.loads(l))))");;
     textmatch)   # textmatch:V: first 50 generated tokens of perf.py's prompts, Loom V then llama.cpp (one at a time)
