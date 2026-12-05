@@ -6569,6 +6569,9 @@ def moe_routed(i, b, x="%h", rx="%h", out="%y"):
     gu_out = "%act16" if chain else "%act_sorted"
     rs_tiles = "" if chain else "    kernel.launch @g_row_scale_f16_tiles[%max_rows](%max_rows, %nFE, %act_sorted, %s_rows, %act16, %tile_info) : [index](index, index, buffer, buffer, buffer, buffer)\n"
     route_pf = f"    kernel.launch @g_moe_route_tr_live[%t](%t, {rx}, %router_{i}, {bias}, %ids, %wts, %info) : [index](index, buffer, view<{E * H}x{rty}>, {bias_ty}, buffer, buffer, buffer)\n"
+    ws = moe_ws128() and chain and not fused and not wsc and _GMc.TILE == 64 and __import__("gen_moe_ws128").supports(gu, [fd], H, FE, E)
+    if ws:   # choice moe.prefill.ws128: 128-route records, weight-stationary gate/up + down (gen_moe_ws128), pos[a] = a for the combine
+        USED_MOEWS.add((gu, fd))
     if moe_route_gemm() and rx == "%h" and x == "%h":   # choice moe.route.prefill_gemm: router GEMM on the f16 rows + per-token top-k
         import gen_moe as _GM
         import gen_gemm_rdna4 as _r4
@@ -6577,6 +6580,16 @@ def moe_routed(i, b, x="%h", rx="%h", out="%y"):
             grp = "".join(ln + "\n" for ln in grp.splitlines() if "dual-group" not in ln)
         route_pf = (grp
                     + "    kernel.launch @g_moe_topk_live[%t](%t, %rt_lg, %s_h, %ids, %wts, %info) : [index](index, buffer, buffer, buffer, buffer, buffer)\n")
+    if ws:
+        experts_pf = f"""    kernel.launch @g_moe_ws_records[%t](%t, %ws_rcap, %info, %ids, %ws_recs, %pos) : [index](index, index, buffer, buffer, buffer, buffer)
+{x16}    kernel.launch @g_moe_wsgu_{gun}_k{H}[%ws_rcap](%t, %ws_rcap, %h16, %s_h, %ws_recs, %wge_{i}, {wu}, %act16) : [index](index, index, buffer, buffer, buffer, view<{sg}xi8>, view<{su}xi8>, buffer)
+    kernel.launch @g_moe_wsdn_{fd}_k{FE}[%ws_rcap](%t, %ws_rcap, %act16, %ws_recs, %wde_{i}, %ys_sorted) : [index](index, index, buffer, buffer, view<{sd}xi8>, buffer)
+"""
+    else:
+        experts_pf = f"""    kernel.launch @g_moe_bucket[%t](%t, %max_tiles, %info, %ids, %tile_info, %rowmap, %pos) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+{x16}    kernel.launch @g_moe_ggu_{gun}_k{H}{f16o}[%max_rows, %nFE](%max_rows, %nH, %nFE, %t, %tile_info, %rowmap, %h16, %s_h, %wge_{i}, {wu}{gu_b}, {gu_out}) : [index, index](index, index, index, index, buffer, buffer, buffer, buffer, view<{sg}xi8>, view<{su}xi8>{gu_bt}, buffer)
+{rs_tiles}    kernel.launch @g_moe_gdn_{fd}_k{FE}{f16o}[%max_rows, %nH](%max_rows, %nFE, %nH, %max_rows, %tile_info, %rowmap, %act16, %s_rows, %wde_{i}{dn_b}, %ys_sorted) : [index, index](index, index, index, index, buffer, buffer, buffer, buffer, view<{sd}xi8>{dn_bt}, buffer)
+"""
     return f"""  %router_{i} = command.parameter %weights, "{b}ffn_gate_inp.weight" : view<{E * H}x{rty}>
 """ + (f"""  %ebias_{i} = command.parameter %weights, "{b}exp_probs_b.bias" : view<{E}xf32>
 """ if MOE["probs_bias"] else "") + rbias + "".join(eb.values()) + (f"""  %dsc_{i} = command.parameter %weights, "{b}ffn_down_exps.scale" : view<{E}xf32>
@@ -6584,10 +6597,7 @@ def moe_routed(i, b, x="%h", rx="%h", out="%y"):
 """ + ("" if fused else f"""  %wue_{i} = command.parameter %weights, "{un}" : view<{su}xi8>
 """) + f"""  %wde_{i} = command.parameter %weights, "{b}ffn_down_exps.weight" : view<{sd}xi8>
   scf.if %gemm {{
-{route_pf}{wsc}    kernel.launch @g_moe_bucket[%t](%t, %max_tiles, %info, %ids, %tile_info, %rowmap, %pos) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
-{x16}    kernel.launch @g_moe_ggu_{gun}_k{H}{f16o}[%max_rows, %nFE](%max_rows, %nH, %nFE, %t, %tile_info, %rowmap, %h16, %s_h, %wge_{i}, {wu}{gu_b}, {gu_out}) : [index, index](index, index, index, index, buffer, buffer, buffer, buffer, view<{sg}xi8>, view<{su}xi8>{gu_bt}, buffer)
-{rs_tiles}    kernel.launch @g_moe_gdn_{fd}_k{FE}{f16o}[%max_rows, %nH](%max_rows, %nFE, %nH, %max_rows, %tile_info, %rowmap, %act16, %s_rows, %wde_{i}{dn_b}, %ys_sorted) : [index, index](index, index, index, index, buffer, buffer, buffer, buffer, view<{sd}xi8>{dn_bt}, buffer)
-    kernel.launch @g_moe_combine_sorted{c16}[%t](%t, %max_rows, %ys_sorted, %pos, %wts, {sgarg}{out}) : [index](index, index, buffer, buffer, buffer, {sgty}buffer)
+{route_pf}{wsc}{experts_pf}    kernel.launch @g_moe_combine_sorted{c16}[%t](%t, %max_rows, %ys_sorted, %pos, %wts, {sgarg}{out}) : [index](index, index, buffer, buffer, buffer, {sgty}buffer)
   }} else {{
     kernel.launch @g_moe_route[%t](%t, {rx}, %router_{i}, {bias}, %ids, %wts) : [index](index, buffer, view<{E * H}x{rty}>, {bias_ty}, buffer, buffer)
 {wsc}{hq}    kernel.launch @g_moe_gu_{gun}{q8}_k{H}_r{R}[%nFE, %ta](%nFE, %ta, %ids, {xa}, %wge_{i}, {wu}{gu_b}, %act) : [index, index](index, index, buffer, buffer, view<{sg}xi8>, view<{su}xi8>{gu_bt}, buffer)
@@ -6597,9 +6607,19 @@ def moe_routed(i, b, x="%h", rx="%h", out="%y"):
 """
 
 
+def moe_ws128():
+    """choice moe.prefill.ws128 (MOE_WS128, opt-in): gen_moe_ws128's weight-stationary expert prefill (with moe.prefill.f16_chain)."""
+    import gen_moe_ws128
+    return gen_moe_ws128.enabled()
+
+
+USED_MOEWS = set()   # (gate/up fmt, down fmt) of the gen_moe_ws128 expert prefill kernels
+
+
 def moe_alloc():
     """Scratch buffers of the MoE layers (decode: per assignment; prefill: bucketed 64-row tiles, worst case)."""
     KU, FE = MOE["used"], MOE["ffn"]
+    import gen_moe_ws128
     return f"""  %nFS = index.constant {max(FS, 32)} : index
   %cKU = index.constant {KU} : index
   %ta = index.mul %t, %cKU : index
@@ -6649,7 +6669,7 @@ def moe_alloc():
   %ys_sorted = buffer.alloca<global> align(256) %yss_size : buffer
 """ + ("""  %sg_size = index.scale %t, %b4 : index, offset -> offset
   %sg = buffer.alloca<global> align(256) %sg_size : buffer
-""" if SHGATE else "")
+""" if SHGATE else "") + (gen_moe_ws128.rcap_expr(MOE["experts"]) if moe_ws128() else "")
 
 
 def moe_kernels(row_scale, gemm_fn):
@@ -6683,6 +6703,10 @@ def moe_kernels(row_scale, gemm_fn):
     if GM.f16_chain() and not MOE.get("expert_bias") and not MOE.get("act"):
         parts.append(GM.combine_sorted16_chain(H, MOE["used"], acc=bool(FS), gated=SHGATE))
     parts += [comb, GM.bucket(MOE["experts"], MOE["used"]), comb_s] + ([GM.wscale(MOE["experts"], MOE["used"])] if MOE.get("down_scale") else [])
+    if USED_MOEWS:
+        import gen_moe_ws128 as WS
+        parts.append(WS.kernels(sorted({g for g, _ in USED_MOEWS})[0], sorted({d for _, d in USED_MOEWS}), H, MOE["ffn"], MOE["experts"], MOE["used"]))
+        assert len({g for g, _ in USED_MOEWS}) == 1, USED_MOEWS
     for fmt, K, N, mode in sorted(USED_MOE):
         gg = GM.grouped_gemm(fmt, "swiglu" if mode == "gu" else "store", N, K, MOE["experts"], MOE["used"], gemm_fn,
                              fused=bool(MOE.get("gate_up_fused")) and mode == "gu", **xb)
