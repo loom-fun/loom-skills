@@ -32,9 +32,9 @@ prover facts are topic `ir-debug`; SDK tool flags in general are topic `sdk`.
 
 | Rung | Tool | Wall time (measured) | Catches |
 |---|---|---|---|
-| 1 static | `view_lint.py PROGRAM.loom` | 1.3 s on a 7 MB program | a kernel reading a shared buffer with another record layout than its writer |
+| 1 static | `view_lint.py PROGRAM.loom` | 1.3 s on a 7 MB program; BARRIER rule 10-12 s over a 58-model fleet build | a kernel reading a shared buffer with another record layout than its writer; global data handed between lanes across `kernel.barrier<workgroup>` |
 | 1 static | generator text diff; `loom-compile --root=@k`; `loom-opt --dump-ir-after-all` | 0.1-1 s | changed math in the emitted text; prover diagnostics; which pass changed a kernel |
-| 2 host | `loom_interp.py test FILE.loom` | 1-5 s per mixer case; 32 cases 110 s | wrong values; races (workgroup and grid barriers); out-of-bounds views; false `index.assume` facts; output bytes written 0 or 2+ times; barriers that never release |
+| 2 host | `loom_interp.py test FILE.loom` | 1-5 s per mixer case; 32 cases 110 s | wrong values; races (workgroup and grid barriers, per barrier memory space); out-of-bounds views; false `index.assume` facts; output bytes written 0 or 2+ times; barriers that never release |
 | 2 host | `loom_interp.py --promote f64` + `npy_diff.py` | 4 s per case | lost term (persists in f64) vs reordering (vanishes); which side is more accurate; the first stage that moves |
 | 3 GPU | `loom_interp.py slice` then `loom-test --sanitizer=none,race,access` | 0.3-1.6 s of GPU per run for 3 cases (the lock queue was 15-25 min) | the hardware's WMMA accumulation and afn math bit for bit; GPU-only behavior (co-residency); a check of the interpreter |
 | 4 GPU | one `LEVEL=dev` gates run on the fixed build | minutes | the verdict |
@@ -46,6 +46,14 @@ prover facts are topic `ir-debug`; SDK tool flags in general are topic `sdk`.
   token-indexed buffer (`view<[%tokens]x...>`, zero offset, 2+ dims) with a record size no writer of that buffer uses.
   `--strict` also compares readers of buffers that no kernel in the program writes. Run it on every package build that
   added or changed a kernel.
+- **Barrier-space lint (`BARRIER`, same tool).** Which memory each barrier orders: topic `sdk`, "barrier memory spaces".
+  The lint reports a kernel of more than one wave that stores to a global buffer (a launch parameter or
+  `buffer.alloca<global>`), crosses a `kernel.barrier<workgroup>` and then loads or atomically updates the same buffer at an
+  address it cannot prove is the storing lane's own (same view, same index expression, affine in the workitem id). Not
+  reported: a `kernel.barrier<global>`, or a release `buffer.fence` before a workgroup barrier and an acquire fence after it,
+  between them; a write and a read that are both atomics (grid-barrier counters). Loop bodies are walked twice, `func.call`
+  bodies are followed. Lanes of one wave inside a larger workgroup cannot be told apart statically: such a finding goes to
+  rung 2, which models waves. `--no-barrier` skips the rule.
 - **Text diff of the generator output.** Emit the old and new kernel from the same generator parameters and diff them
   before running anything; most "it moved numerics" questions are answered by reading which rounding points
   (`fptrunc`, `roundf`, `fptosi`) and which reductions changed.
@@ -82,8 +90,11 @@ python npy_diff.py d32 d64                                # per-stage diff: max 
 ```
 
 Findings it prints (all but `COVERAGE` fail the run):
-- `RACE`: two lanes touch a byte, one writes, and no `kernel.barrier` (same workgroup) or release-arrive ->
-  acquire-wait (grid barrier) orders them (two atomics never race). A grid barrier counts only the arrives its spin
+- `RACE`: two lanes touch a byte, one writes, and no barrier (same workgroup) or release-arrive -> acquire-wait (grid
+  barrier) orders them (two atomics never race). A barrier orders the memory topic `sdk`, "barrier memory spaces", says (the
+  fence pair: a release with no global store of the lane after it, then the barrier, then an acquire), and lanes of one
+  subgroup see each other's global accesses without one. `--barrier-orders-all` makes every barrier order every buffer (to
+  tell a barrier-space finding from another race). A grid barrier counts only the arrives its spin
   loop is guaranteed to have seen (the smallest counter value that ends the loop), not what lockstep happened to show.
   An arrive publishes the arriving lane's writes and its workgroup's writes before a workgroup barrier; a wait reaches
   the other lanes of its workgroup only after the next workgroup barrier.

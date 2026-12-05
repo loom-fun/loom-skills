@@ -8,6 +8,7 @@ version. Write-ups for the SDK team are built from this file.
 ## Contents
 - SDK 0.3.0: tools re-checked (CPU execution, command programs, listings, profiling, sanitizers)
 - SDK 0.3.0: IR features that exist but do nothing on gfx1151
+- SDK 0.3.0: barrier memory spaces
 - hrx-loom 0.2.0: rewritten chat history
 - hrx-loom 0.1.0 / 0.2.0: SSA encoding ids are 16 bits ("source value %N has no target remap", ENCODING/004)
 - hrx-loom 0.2.0: development-build ABI and comparison pins
@@ -61,6 +62,18 @@ spellings are in topic `kernels-ir`, "Schedule and memory controls".
   refused (`AMDGPU/052`; open ROCm/hrx-system#3619 asks for fallback sizes). No IR request for the HAL's cooperative AQL launch
   (hrx-system PRs #2778, #3156): the grid-synchronization entry below still holds.
 - The LDS bank-service model in compile reports is silicon-calibrated for gfx1151; gfx1201 rows are "unmodeled" (no data, not conflict-free).
+
+## SDK 0.3.0: barrier memory spaces
+
+- **`kernel.barrier<workgroup>` orders LDS only.** On gfx1151 (WGP mode) and gfx1201 it lowers to `s_barrier` with no wait for
+  the wave's global stores before it and plain global loads after it, so a wave can read the old value of a global word another
+  wave stored before the barrier (ROCm/hrx-system#3631, repro and ISA there). `kernel.barrier<global>` waits for loads and stores
+  before the barrier and makes the following loads coherent (`glc` on gfx1151, `scope:SCOPE_SE` on gfx1201); so does a release
+  `buffer.fence` before a workgroup barrier with an acquire fence after it.
+- **Lanes of one wave need no barrier for global data.** In the AMDGPU memory model (LLVM AMDGPUUsage, "Memory Model"),
+  wavefront scope needs no waits or cache maintenance: one wave's memory operations are coherent with each other. A workgroup of
+  one wave (`workgroup_size` <= 32 on wave32) is therefore safe with a workgroup barrier.
+- Checks: `view_lint.py` rule BARRIER and the host interpreter's race model (topic `kernel-debug`).
 
 ## hrx-loom 0.2.0: rewritten chat history
 
