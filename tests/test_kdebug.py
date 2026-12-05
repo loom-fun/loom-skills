@@ -189,6 +189,34 @@ class InterpTest(unittest.TestCase):
             self.assertNotIn("@k_grid2(", sl)
             self.assertNotIn("@k_sum_lds(", sl)
 
+    def test_memory_budget_refuses_before_and_during_a_launch(self):
+        x = np.arange(100, dtype=np.float32)
+        # per-lane state over the limit: refused before any lane runs, with a window that fits
+        with self.assertRaises(LI.MemoryBudget) as cm:
+            self.run_k(kernels(), "k_scale", [100], [100, buf(x), buf(np.zeros(100, np.float32))], mem_limit=4096)
+        self.assertIn("--workgroups k_scale=0:", str(cm.exception))
+        self.assertIn("systemd-run", str(cm.exception))
+        # the access log passes the limit part way: refused, pointing at a window and --no-access-log
+        with self.assertRaises(LI.MemoryBudget) as cm:
+            self.run_k(kernels(), "k_scale", [100], [100, buf(x), buf(np.zeros(100, np.float32))], mem_limit=60000)
+        self.assertIn("--no-access-log", str(cm.exception))
+        # without the log the same limit is enough, values are still right
+        y = buf(np.zeros(100, np.float32))
+        rep, L, cov = self.run_k(kernels(), "k_scale", [100], [100, buf(x), y], mem_limit=60000, track=False)
+        np.testing.assert_array_equal(as_(y, np.float32), x * 2)
+        self.assertEqual(L.log_bytes, 0)
+
+    def test_workgroup_window_runs_part_of_the_grid(self):
+        x = np.arange(100, dtype=np.float32)
+        y = buf(np.full(100, -1.0, np.float32))
+        rep, L, cov = self.run_k(kernels(), "k_scale", [100], [100, buf(x), y], wg_range=(1, 2))
+        out = as_(y, np.float32)
+        np.testing.assert_array_equal(out[64:], x[64:] * 2)   # workgroup 1 keeps its own ids
+        self.assertTrue((out[:64] == -1).all())               # workgroup 0 did not run
+        self.assertEqual(L.nwg, 1)
+        self.assertEqual(rep.count("slice"), 1)
+        self.assertEqual(rep.count("oob"), 0, rep.items)
+
     def test_unsupported_ops_listed(self):
         mod = LI.Module("kernel.def export(\"k\") @k(%n: index) {\n} launch(%a: buffer) {\n"
                         "  %f = vector.mma %a, %a, %a : vector<16xf16>\n  kernel.return\n}\n")
