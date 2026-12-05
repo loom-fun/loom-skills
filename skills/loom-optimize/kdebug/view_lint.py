@@ -1,4 +1,4 @@
-"""view_lint.py: static check that kernels read a shared buffer with the record layout its writers use (no GPU, seconds).
+"""view_lint.py: static checks of a program's kernels (no GPU, seconds): record layouts and cross-lane global data.
 
 Rung 1 of the kernel debugging ladder (loom-kb topic/kernel-debug.md). A command program passes one buffer to many
 kernels and each kernel declares its own `buffer.view` of it. The compiler checks each kernel alone, so a kernel that
@@ -13,7 +13,18 @@ command program. Buffers no kernel in the program writes are checked reader agai
 Not seen: views taken inside func.def helpers, and buffers reached through an alias (a view or offset of another
 buffer passed as the argument); a clean lint is not a proof for those.
 
-usage: python view_lint.py PROGRAM.loom [--strict] [--all]   (exit 1 on a finding)
+Second rule (BARRIER): a kernel that stores to a global buffer (a launch parameter or buffer.alloca<global>), then crosses
+a kernel.barrier<workgroup>, then reads the same buffer at an address another lane may have written. hrx-loom lowers
+kernel.barrier<workgroup> as an LDS barrier: no wait for the stores before it and no cache bypass for the loads after it
+(gfx1151 in WGP mode, gfx1201), so the reader can see the old value. The fix is kernel.barrier<global>, or a release
+buffer.fence before the barrier and an acquire fence after it. An access counts as the same lane's own data (not reported)
+when the load uses the same view and the same index expression as the store and that expression depends on the
+workitem id. Atomics count as both store and load. Loop bodies are walked twice (a store late in one iteration, a load
+early in the next); func.call bodies are followed. Uniform addresses (lane 0 publishes, all lanes read) are reported:
+that is the pattern. An index the lint cannot prove lane-owned is reported; settle it with loom_interp.py, whose race
+model treats kernel.barrier<workgroup> as ordering LDS only.
+
+usage: python view_lint.py PROGRAM.loom [--strict] [--all] [--no-barrier]   (exit 1 on a finding)
 """
 import argparse
 import os
@@ -129,14 +140,139 @@ def findings(uses, strict=False):
     return out
 
 
+_GACCESS = re.compile(r"^(view|vector)\.(load|store|atomic\.[a-z_]+|fragment\.load|fragment\.store|gather|scatter)$")
+_FENCE_REL = ("release", "acq_rel", "seq_cst")
+_FENCE_ACQ = ("acquire", "acq_rel", "seq_cst")
+
+
+def _canon(v, defs, depth=0):
+    """A value's index expression as a tuple: assumes and casts see through, workitem ids and constants are leaves,
+    anything else (loads, loop variables, arguments) is its own name."""
+    v = v.strip()
+    if not v.startswith("%"):
+        return ("c", v)
+    d = defs.get(v)
+    if d is None or depth > 40:
+        return ("v", v)
+    name, attr, rest = d
+    if name == "index.assume":
+        return _canon(rest.split()[0].rstrip(","), defs, depth + 1)
+    if name == "index.constant":
+        return ("c", rest.split(":")[0].strip())
+    if name in ("kernel.workitem.id", "kernel.subgroup.id", "kernel.subgroup.lane_id", "kernel.lane.id"):
+        return ("tid", name, attr)
+    if name.startswith("index.") and name != "index.cast":
+        ops = re.findall(r"%[\w.$-]+", rest.split(":")[0].split("[")[0])
+        return (name, attr) + tuple(_canon(o, defs, depth + 1) for o in ops)
+    return ("v", v)
+
+
+def _has_tid(c):
+    return isinstance(c, tuple) and (c[0] == "tid" or any(_has_tid(x) for x in c[1:] if isinstance(x, tuple)))
+
+
+def barrier_lint(text):
+    """[(kernel, buffer, message lines)]: global data stored by one lane, then a kernel.barrier<workgroup>, then read by
+    a lane that may be another one, with neither a kernel.barrier<global> nor a release/acquire fence pair between."""
+    mod = LI.Module(text)
+    funcs = getattr(mod, "funcs", {})
+    out = []
+    for kname, k in mod.kernels.items():
+        if len(k.regions) < 2:
+            continue
+        params = [p.split(":") for p in LI.split_top(re.match(r"\}\s*launch\((.*)\)\s*\{", k.headers[1]).group(1))]
+        defs, views = {}, {}
+        root = {p[0].strip(): p[0].strip() for p in params if len(p) > 1 and p[1].strip() == "buffer"}
+        ev = []   # (kind, buf, view, idx canon, op family, line)
+
+        def walk(ops, root, depth):
+            for o in ops:
+                for r in o.res:
+                    defs[r] = (o.name, o.attr, o.rest)
+                if o.name == "buffer.alloca" and o.attr == "global" and o.res:
+                    root[o.res[0]] = o.res[0]
+                elif o.name in ("buffer.view", "buffer.subspan", "buffer.slice") and o.res:
+                    m = re.match(r"(%[\w.$-]+)(\[[^\]]*\])?", o.rest)
+                    if m and m.group(1) in root:
+                        root[o.res[0]] = root[m.group(1)]
+                        views[o.res[0]] = (root[m.group(1)], o.rest)
+                elif o.name == "kernel.barrier" and "scope(subgroup)" not in o.rest:
+                    ev.append(("B", o.attr, None, None, None, o.line))
+                elif o.name == "buffer.fence":
+                    m = re.search(r"ordering\((\w+)\)", o.rest)
+                    ev.append(("F", m.group(1) if m else "", None, None, None, o.line))
+                elif _GACCESS.match(o.name):
+                    m = None
+                    for m in re.finditer(r"(%[\w.$-]+)\[([^\]]*)\]", o.rest):
+                        if m.group(1) in root:
+                            break
+                    else:
+                        m = None
+                    if m:
+                        vw = m.group(1)
+                        idx = tuple(_canon(x, defs) for x in LI.split_top(m.group(2)))
+                        fam = "frag" if "fragment" in o.name else "plain"
+                        st = "store" in o.name or "scatter" in o.name
+                        at = "atomic" in o.name and not o.name.endswith("atomic.load")
+                        key = (views[vw][1] if vw in views else vw)
+                        if st or at:
+                            ev.append(("W", root[vw], key, idx, fam, o.line))
+                        if not st:
+                            ev.append(("R", root[vw], key, idx, fam, o.line))
+                elif o.name == "func.call" and depth < 4:
+                    m = re.match(r"@([\w.$-]+)\((.*?)\)", o.rest)
+                    if m and m.group(1) in funcs:
+                        f = funcs[m.group(1)]
+                        fm = re.search(r"\((.*?)\)", f.headers[0]) if f.headers else None
+                        fps = [p.split(":")[0].strip() for p in LI.split_top(fm.group(1))] if fm else []
+                        sub = {fp: root[a.strip()] for fp, a in zip(fps, LI.split_top(m.group(2))) if a.strip() in root}
+                        if sub and f.regions:
+                            walk(f.regions[0], sub, depth + 1)
+                    continue
+                loop = o.name in ("scf.for", "scf.while")
+                for r in o.regions:
+                    walk(r, root, depth)
+                    if loop:
+                        walk(r, root, depth)
+        walk(k.regions[1], dict(root), 0)
+        found = {}
+        for i, (kind, buf, view, idx, fam, line) in enumerate(ev):
+            if kind != "W":
+                continue
+            wg_bar = rel = None
+            for j in range(i + 1, len(ev)):
+                kj, bj, vj, ij, fj, lj = ev[j]
+                if kj == "B":
+                    if bj == "global":
+                        break
+                    if wg_bar is None:
+                        wg_bar, rel = lj, any(e[0] == "F" and e[1] in _FENCE_REL for e in ev[i + 1:j])
+                    continue
+                if kj == "F" and wg_bar is not None and rel and bj in _FENCE_ACQ:
+                    break
+                if kj == "R" and bj == buf and wg_bar is not None:
+                    own = (vj, ij, fj) == (view, idx, fam) and any(_has_tid(c) for c in idx)
+                    if not own:
+                        found.setdefault((buf,), (line, wg_bar, lj))
+                        break
+        for (buf,), (ls, lb, lr) in found.items():
+            out.append((kname, buf, [f"BARRIER @{kname}: {buf} stored (line {ls}), kernel.barrier<workgroup> (line {lb}), "
+                                     f"read by another lane (line {lr}): the barrier does not order global memory"]))
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("program")
     ap.add_argument("--strict", action="store_true", help="also compare readers of buffers no kernel in the program writes")
     ap.add_argument("--all", action="store_true", help="list every checked buffer")
+    ap.add_argument("--no-barrier", action="store_true", help="skip the cross-lane global data / workgroup barrier rule")
     a = ap.parse_args(argv)
-    uses = lint(open(a.program).read())
+    text = open(a.program).read()
+    uses = lint(text)
     fs = findings(uses, a.strict)
+    if not a.no_barrier:
+        fs += barrier_lint(text)
     for _, _, lines in fs:
         print("\n".join(lines))
     if a.all:

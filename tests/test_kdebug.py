@@ -19,10 +19,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KD = os.path.join(ROOT, "skills", "loom-optimize", "kdebug")
 DATA = os.path.join(ROOT, "tests", "data", "kdebug")
 sys.path.insert(0, KD)
+import view_lint  # noqa: E402  (stdlib only)
 if np is not None:
     import loom_interp as LI  # noqa: E402
     import npy_diff  # noqa: E402
-    import view_lint  # noqa: E402
 
 
 def kernels(nwg_const=4, nowait=False):
@@ -127,6 +127,24 @@ class InterpTest(unittest.TestCase):
         self.assertEqual(rep.count("race"), 0, rep.items)
         rep, _, _ = self.grid(edit=[self.L1, self.ST1, self.BAR1])
         self.assertGreater(rep.count("race"), 0)
+
+    def test_barrier_space(self):
+        # lanes hand global data to other waves: kernel.barrier<workgroup> orders LDS only (a race), <global> or a release
+        # fence before the workgroup barrier orders it; --barrier-orders-all restores "any barrier orders everything"
+        def go(space="workgroup", pre=""):
+            text = BarrierLintTest.K.replace("SPACE", space).replace("READ", "%j").replace("PRE", pre).replace("POST", "")
+            rep, _, _ = self.run_k(text, "k", [0], [0, buf(np.zeros(256, np.int32)), buf(np.zeros(256, np.int32))])
+            return rep
+        rep = go()
+        self.assertGreater(rep.count("race"), 0)
+        self.assertIn("no barrier ordering global memory", rep.items["race"][0])
+        self.assertEqual(go("global").count("race"), 0)
+        self.assertEqual(go(pre="buffer.fence scope(workgroup) ordering(release)").count("race"), 0)
+        LI.BARRIER_ORDERS_ALL = True
+        try:
+            self.assertEqual(go().count("race"), 0)
+        finally:
+            LI.BARRIER_ORDERS_ALL = False
 
     def test_grid_acquire_reaches_other_lanes_only_after_a_workgroup_barrier(self):
         # lane 0 waits, lane 1 reads: clean with the workgroup barrier after the wait, a race without it
@@ -414,6 +432,83 @@ class NpyDiffTest(unittest.TestCase):
             with redirect_stdout(io.StringIO()) as out:
                 npy_diff.main([os.path.join(d, "a"), os.path.join(d, "b")])
             self.assertIn("02_y.npy: only in", out.getvalue())
+
+
+class BarrierLintTest(unittest.TestCase):
+    """view_lint's BARRIER rule (stdlib only: runs in CI): global data handed between lanes across kernel.barrier<workgroup>."""
+    K = """kernel.def export("k") @k(%n: index) {
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+} launch(%n_arg: index, %s: buffer, %o: buffer) {
+  %origin = index.constant 0 : offset
+  %c128 = index.constant 128 : index
+  %c255 = index.constant 255 : index
+  %l_id = kernel.workitem.id<x> : index
+  %l = index.assume %l_id [range(%l_id, 0, 255)] : index
+  %sv = buffer.view %s[%origin] : buffer -> view<256xi32>
+  %ov = buffer.view %o[%origin] : buffer -> view<256xi32>
+  %v = index.cast %l : index to i32
+  view.store %v, %sv[%l] : i32, view<256xi32>
+  PRE
+  kernel.barrier<SPACE> scope(workgroup) ordering(acq_rel)
+  POST
+  %j0 = index.sub %c255, %l : index
+  %j = index.assume %j0 [range(%j0, 0, 255)] : index
+  %r = view.load %sv[READ] : view<256xi32> -> i32
+  view.store %r, %ov[%l] : i32, view<256xi32>
+  kernel.return
+}
+"""
+
+    def run_k(self, space="workgroup", read="%j", pre="", post="", k=None):
+        text = (k or self.K).replace("SPACE", space).replace("READ", read).replace("PRE", pre).replace("POST", post)
+        return view_lint.barrier_lint(text)
+
+    def test_cross_wave_read_after_workgroup_barrier(self):
+        f = self.run_k()
+        self.assertEqual(len(f), 1)
+        self.assertIn("BARRIER @k: %s stored", f[0][2][0])
+
+    def test_global_barrier_or_fence_pair_orders(self):
+        self.assertEqual(self.run_k("global"), [])
+        self.assertEqual(self.run_k(pre="buffer.fence scope(workgroup) ordering(release)",
+                                    post="buffer.fence scope(workgroup) ordering(acquire)"), [])
+        self.assertEqual(len(self.run_k(pre="buffer.fence scope(workgroup) ordering(release)")), 1)   # release alone
+
+    def test_own_lane_reread_is_not_reported(self):
+        self.assertEqual(self.run_k(read="%l"), [])
+        self.assertEqual(self.run_k(read="%l_id"), [])   # through index.assume
+
+    def test_uniform_address_and_atomics_are_reported(self):
+        self.assertEqual(len(self.run_k(read="0")), 1)   # lane 0's word read by every lane
+        k = self.K.replace("%r = view.load %sv[READ] : view<256xi32> -> i32",
+                           "%one = scalar.constant 1 : i32\n  %r = view.atomic.rmw<ori> %one, %sv[%j] "
+                           "{ordering = relaxed, scope = device} : i32, view<256xi32> -> i32")
+        self.assertEqual(len(self.run_k(k=k)), 1)
+
+    def test_loop_carried(self):
+        k = self.K.replace("  view.store %v, %sv[%l] : i32, view<256xi32>\n", "").replace(
+            "  %r = view.load %sv[READ] : view<256xi32> -> i32\n  view.store %r, %ov[%l] : i32, view<256xi32>\n",
+            "  %c0 = index.constant 0 : index\n  %c2 = index.constant 2 : index\n"
+            "  scf.for %it = [%c0 to %c2 step %c1] {\n    %r = view.load %sv[%j] : view<256xi32> -> i32\n"
+            "    view.store %r, %ov[%l] : i32, view<256xi32>\n    view.store %v, %sv[%l] : i32, view<256xi32>\n  }\n")
+        k = k.replace("kernel.barrier<SPACE> scope(workgroup) ordering(acq_rel)\n  POST\n", "").replace(
+            "    %r = view.load", "    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n    %r = view.load")
+        self.assertEqual(len(self.run_k(k=k)), 1)
+
+    def test_lds_and_subgroup_barriers_ignored(self):
+        lds = self.K.replace("%sv = buffer.view %s[%origin]", "%sl = buffer.alloca<workgroup> align(16) %b : buffer\n"
+                             "  %sv = buffer.view %sl[%origin]").replace("%origin = index.constant 0 : offset",
+                                                                         "%origin = index.constant 0 : offset\n"
+                                                                         "  %b = index.constant 1024 : offset")
+        self.assertEqual(self.run_k(k=lds), [])
+        self.assertEqual(self.run_k(k=self.K.replace("scope(workgroup) ordering", "scope(subgroup) ordering")), [])
+
+    def test_closing_braces_on_one_line_parse(self):
+        k = self.K.replace("  %j0 = index.sub", "  scf.if %w {\n  scf.if %w {\n  }  }\n  %j0 = index.sub").replace(
+            "%c128 = index.constant 128 : index", "%c128 = index.constant 128 : index\n  %w = index.cmp ult, %l, %c128 : index")
+        self.assertEqual(len(self.run_k(k=k)), 1)
 
 
 class ViewLintNoNumpyTest(unittest.TestCase):

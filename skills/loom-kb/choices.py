@@ -833,6 +833,12 @@ CHOICE("moe.route.prefill_wm", "bool", False, "MOE_ROUTE_WM", kernels=["g_moe_ro
            "-49 % in isolation, but +56 % end to end (run 45309456312: 2.2 vs 1.4 ms per 2197-token layer): off.")
 CHOICE("mla.prefill.xq_rev", "bool", False, "MLA_XQ_REV", kernels=["g_mla_xlist"], **_DS2P,
        doc="Expanded quad list latest-first. kbench mla_xpf run 45309654317: xflash 4k chunk +73 %: off.")
+CHOICE("mla.prefill.xlist_global_barrier", "bool", False, "MLA_XLIST_GBAR", kernels=["g_mla_xlist"],
+       kits=["deepseek2"], rows=ROWS_PREFILL, from_pr="fleet-workgroup-barrier-global",
+       doc="g_mla_xlist: lane 0 writes the quad list and counts (xq, xcnt) in global memory and all lanes read them after a "
+           "barrier; kernel.barrier<workgroup> orders LDS only (hrx-loom 0.3.0: no store wait before the s_barrier, plain loads "
+           "after it). On: that barrier is kernel.barrier<global>. Kernel case mla_xlist_sync (+ _negcontrol: the host "
+           "interpreter reports the race).")
 
 # The reference kit's remaining generator settings retain their shipped defaults. Debug-only ablations belong below.
 _MLA_DECODE = dict(kits=["deepseek2"], rows=ROWS_DECODE + ROWS_STREAMS, kernels=["g_mla_dsplit", "g_mla_dcombine"])
