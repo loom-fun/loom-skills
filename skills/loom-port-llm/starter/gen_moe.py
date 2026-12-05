@@ -748,14 +748,16 @@ def dedup_on(mode, fmt):
     v = os.environ.get("MOE_DD", "0").strip().lower()
     if v in ("", "0", "false", "no", "off"):
         return False
+    # the dedup scan covers DEDUP_T tokens: NO_GEMM keeps larger epochs on the matvecs, whose later tokens would go unwritten
+    assert not os.environ.get("NO_GEMM"), "MOE_DD needs the GEMM epochs at 64+ tokens (unset NO_GEMM or MOE_DD)"
     if v in ("1", "true", "yes", "on"):
         return True
     items = {x.strip() for x in v.split(",")}
     return mode in items or f"{mode}:{fmt}" in items
 
 
-DEDUP_M = int(os.environ.get("MOE_DD_M", "16"))
-DEDUP_T = 64   # tokens one dedup launch covers: the decode expert matvecs run below the 64-token GEMM epochs (gen_llm %gemm)   # assignments one workgroup contracts per weight read (more: the next chunk's owner)
+DEDUP_M = int(os.environ.get("MOE_DD_M", "16"))   # assignments one workgroup contracts per weight read (more: the next chunk's owner)
+DEDUP_T = 64   # tokens one dedup launch covers: the decode expert matvecs run below the 64-token GEMM epochs (gen_llm %gemm)
 
 
 def expert_mv_dd(fmt, K, N, E, KU, R, mode, fused=False, iq=None):
