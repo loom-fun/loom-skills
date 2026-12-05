@@ -1524,6 +1524,12 @@ def dead_route_skip(text):
     assert nr and names, (nr, names)
     for n in names:
         body = body.replace(f"kernel.launch @{n}[", f"kernel.launch @{n}_dl[")
+    # Every other reader of the routes must take the epoch's %info (the live-aware prefill path) or be a _dl kernel: a decode
+    # kernel that reads -1 as an expert id would fault. A new decode MoE kernel needs its own _dl form before it stacks with this.
+    ids = re.search(r"kernel\.launch @g_moe_route_dl\[%t\]\(%t, (?:[^,]*, ){3}(%\w+),", body).group(1)
+    bad = sorted({k for k, a in re.findall(r"kernel\.launch @(\w+)\[[^\]]*\]\(([^)]*)\)", body)
+                  if re.search(re.escape(ids) + r"\b", a) and not k.endswith("_dl") and "%info" not in a})
+    assert not bad, f"draft.mtp.conf_dead: verify reads the routes in {bad} without a dead-row form (set MTP_CONF_DEAD=0)"
     text = text[:vm.start()] + body + text[vm.end():]
     add = []
     s, e = _kernel_def(text, "g_moe_route")
