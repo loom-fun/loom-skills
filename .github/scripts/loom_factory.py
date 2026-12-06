@@ -83,15 +83,32 @@ def pick_weights(repo, params, token):
     return None
 
 
-def target_name(source, org, bases):
-    """`org/<publisher>-<model>-loom`, and the different source already published there, if any.
+SUFFIX = "-loom"   # every card's repo name ends so; new cards just carry no publisher prefix
 
-    Different sources can map to one name (`Foo-GGUF` and `Foo`, `a-b/c` and `a/b-c`, truncation).
+
+def quant_label(path, name):
+    """The quant part of a GGUF file name beyond the model name (`Qwen4-35B-A3B-UD-Q4_K_XL.gguf` -> `UD-Q4_K_XL`), or ''."""
+    stem = re.sub(r"(?i)\.gguf$", "", SHARD.sub("", os.path.basename(path)))
+    stem = re.sub(r"(?i)^" + re.escape(name) + r"(?=[-_.]|$)", "", stem)
+    return stem.strip("-_.")
+
+
+def target_name(source, org, bases, path=None):
+    """`org/<model>-loom`, or `org/<model>-<quant>-loom` when PATH names one GGUF file of a repo with several quants; and the different source already published there, if any.
+
+    No publisher prefix. Cards named before this rule (`<publisher>-<model>-loom`) keep their names.
+    Different sources can map to one name (`Foo-GGUF` and `Foo`, the same model from two publishers, truncation).
     Publishing would overwrite that other package, so callers skip or refuse the model instead.
+    A source already published under another name (an old-style card) and no PATH: that repo, so the card updates in place.
     """
-    owner, name = source.split("/")
-    name = re.sub(r"[-_.]?gguf$", "", name, flags=re.I)
-    target = f"{org}/{owner}-{name}-loom"[: len(org) + 1 + 96]
+    if not path:
+        old = sorted(repo for repo, b in bases.items() if repo.split("/")[0] == org and source.lower() in {x.lower() for x in b})
+        if old:
+            return old[0], None
+    name = re.sub(r"[-_.]?gguf$", "", source.split("/")[1], flags=re.I)
+    quant = quant_label(path, name) if path else ""
+    stem = f"{name}-{quant}" if quant else name
+    target = f"{org}/{stem[:96 - len(SUFFIX)]}{SUFFIX}"   # 96 characters at most; the suffix is never cut
     # Hugging Face repo names are case-insensitive.
     taken = [s for repo, b in bases.items() if repo.lower() == target.lower() for s in b]
     clash = next((s for s in taken if s.lower() != source.lower()), None)
@@ -140,7 +157,7 @@ def explicit(a, token):
         print(f"warning: {rid} is gated; the HF_LOOM_FACTORY account must have accepted its license")
     approved = rid.split("/")[0].lower() in {p.lower() for p in PUBLISHERS}
     bases = published(a.org, token)
-    target, clash = target_name(rid, a.org, bases)
+    target, clash = target_name(rid, a.org, bases, path or None)
     if clash:
         sys.exit(f"{target} already holds the Loom package of {clash}; publishing {rid} there would replace it")
     sources = {s.lower() for b in bases.values() for s in b}
