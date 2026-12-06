@@ -25,14 +25,14 @@
     ]
    },
    "set": {
-    "exec.context_capacity": 131072,
-    "exec.pool_capacity": 131072,
+    "exec.context_capacity": 196608,
+    "exec.pool_capacity": 196608,
     "exec.prefill_capacity": 1024,
     "exec.rows": 4,
     "exec.draft_depth": 3,
     "exec.cache_target_bytes": 0
    },
-   "evidence": "Sized from model/Qwen-Qwen4-35B-A3B-loom's R9700 preset (served at --memory_bytes=33800000000 with 262144 positions): the UD-Q4_K_XL mix holds 24.7 GB outside the n-gram table against Q4_K_M's 21.9 GB (Q8_0 dense tensors, Q5_K/Q6_K experts), so the KV pool halves to 131072 positions (6.2 -> 3.1 GiB) to keep the same budget; the rest of the design is that card's (streamed table, compact QSA cache, split selection, prefill 1024, 4 rows for the agent gate, no automatic caches). "
+   "evidence": "Sized on DevLab R9700 at --memory_bytes=33800000000, elastic (Q4_K_M's R9700 budget): the full-context request completes at 196608 positions (run 47691031915: 196520 tokens) and is refused with 503 'retained state leaves insufficient completion capacity' at 229376 (run 47692279620) and 262144 (run 47686466064). This mix holds 24.7 GB outside the streamed n-gram table against Q4_K_M's 21.9 GB (Q8_0 dense tensors, Q5_K/Q6_K experts), so it serves less than Q4_K_M's 262144. The rest of the design is that card's (streamed table, compact QSA cache, split selection, prefill 1024, 4 rows for the agent gate, no automatic caches)."
   },
   {
    "when": {},
