@@ -298,6 +298,12 @@
     },
     "including_bimodal": "with the two bimodal models in (26 pairs) decode exceeds 19 % (p95 3.9 %) and streams4 11.5 % (p95 9.8 %): bimodal-mode flips, not row noise; handled by the mode-aware rule, not a wider band."
   },
+  "resources": {
+    "j_per_tok": {"label": "energy the GPU package (APU) or board (discrete card) uses per generated token (res_probe.py)", "band": 0.05},
+    "device_ms_per_step": {"label": "GPU busy milliseconds per decoding step, all kernels (per-kernel timing profile; res_probe.py --judge --prof-base/--prof-vs)", "band": 0.02}
+  },
+  "resources_sessions": 6,
+  "resources_note": "Noise bands, each a fraction of the old build's value; the rule is decisions.md section 3, \"Does a change save energy or GPU time?\". Calibrated from two sessions per build of one hybrid MoE model on Strix Halo at 123 W: energy per token varied 0.2-11 % between sessions of one build, GPU time per step 0.1-4 %. Recalibrate from same-build session pairs as they accumulate.",
   "safetensors_cards": {
     "rule": 15,
     "baseline_engine": "vllm",
