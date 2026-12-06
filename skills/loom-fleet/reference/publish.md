@@ -22,6 +22,15 @@ For a device whose only lab measurement option is XSJ, use `kb.py route --arch <
 
 ## 2. Publish the initial result
 
+**Naming a new card.** The repo name is the model name with no org prefix, plus the quant when the source repo offers several
+quants, and ends in `-loom`: `Qwen4-35B-A3B-UD-Q4_K_XL-loom`, `Qwen4-35B-A3B-UD-Q6_K_XL-loom`. The several quants are counted as the
+distinct quant labels among the source's `.gguf` files (shards are one file; mmproj and MTP sidecars are not counted). A source with
+one quant gives `Qwen4-35B-A3B-loom`. Over 96 characters the model name is cut, never the quant or the suffix. Cards named before
+this rule (`Qwen-Qwen4-35B-A3B-loom`, `unsloth-gemma-4-E2B-it-loom`) keep their names, slugs, `fleet/<slug>`, `model/<slug>` nodes and
+pins, and the factory updates the source's old-style card in place instead of creating a second one (two cards that match are
+refused). With several quants the old-style card is reused only when it holds the picked quant (read from its `model.json.lock`; an
+unreadable lock is refused); another quant gets the new `<model>-<quant>-loom` name. `.github/scripts/loom_factory.py` derives it (`target_name`), for an explicit checkpoint and for the automatic pick.
+
 The worker publishes the package and its generated card (`loom-benchmark` "Hugging Face model card"; never
 hand-written): `card/publish_package.py prepare PKG DIR --source REPO` (the GGUF repo), then `make_info.py build`
 and `render_card.py DIR`, then `publish_package.py upload DIR --repo loom-fun/NAME` (`--card-only` for a card
