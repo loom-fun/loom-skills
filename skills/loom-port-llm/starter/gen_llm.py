@@ -6032,11 +6032,13 @@ def propose_penalize_wiring(program, n, split, base):
     p = m.group(0)
     sel = re.search(r"(?m)^(\s*)kernel\.launch @g_head_select_pg?\[(%\w+)\]\((%\w+), (%\w+), (%\w+), ", p)
     assert sel and len(re.findall(r"kernel\.launch @g_head_select_pg?\[", p)) == 1, "draft.propose.penalize: one proposal select expected"
-    for v in ("%round", "%epoch_tokens", "%epoch", "%target_tokens", "%slots", "%origins", "%arena"):
+    # the penalty window's ring is in the TARGET's recurrent slots: %target_origins / %target_state (the epoch's %origins / %state,
+    # gen_draft / build_draft add them); the program's own %origins / %arena are the drafter's cache, where the ring is not
+    for v in ("%round", "%epoch_tokens", "%epoch", "%target_tokens", "%slots", "%target_origins", "%target_state"):
         assert re.search(re.escape(v) + r"\b", p), f"draft.propose.penalize: {v} not in the propose program"
     ind, sp, a_sp, meta, part = sel.groups()
     line = (f"{ind}kernel.launch @g_head_penalize_p[{sp}]({a_sp}, %round, %epoch_tokens, {meta}, %epoch, %target_tokens, %slots, "
-            f"%origins, %arena, {part}) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer)\n")
+            f"%target_origins, %target_state, {part}) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer)\n")
     p2 = p[:sel.start()] + line + p[sel.start():]
     return program[:m.start()] + p2 + program[m.end():], propose_penalize_kernel(n, split, base)
 
