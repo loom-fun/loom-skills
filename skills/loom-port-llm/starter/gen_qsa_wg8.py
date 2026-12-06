@@ -19,7 +19,9 @@ import re
 
 # staging threads: every wave stages (16 dims of one key per thread); the code has no branch, so the global loads issued
 # beside S and PV are only waited for at the stores after the barrier.
-ST = 256
+# QSA_WG8_ST=128: only waves 0-3 store (32 dims of a key per thread; waves 4-7 load the same rows, unused), so the
+# softmax waves (4, 5) store nothing in their phase.
+ST = int(os.environ.get("QSA_WG8_ST", "256") or 256)
 # which staged rows of keys past the list / subtile are zeroed (as the 4-wave kernel does): "kv", "v" or "" (none).
 # (K rows of such keys only meet masked scores; V rows meet P = 0, but WMMA rounding still sees them: zero V.)
 ZERO = os.environ.get("QSA_WG8_ZERO", "v")
@@ -81,6 +83,11 @@ def wg8_tiles(geo, t, pack, kt):
   %al_view = buffer.view %al_tile[%origin] : buffer -> view<2x32xf32>
   // each staging thread's V-row flag, read back after the barrier so that the zeroing select (and its wait for the
   // V load) stays behind the barrier.
+  // union entries of tile t in slot t % 4: [block][block index, mask, in list, 0], written by the staging threads of
+  // keys 0, 4, 8, 12 two trips ahead of their softmax.
+  %ring_bytes = index.constant 256 : offset
+  %ring_tile = buffer.alloca<workgroup> align(16) %ring_bytes : buffer
+  %ring_view = buffer.view %ring_tile[%origin] : buffer -> view<4x4x4xi32>
   %okf_bytes = index.constant 1024 : offset
   %okf_tile = buffer.alloca<workgroup> align(16) %okf_bytes : buffer
   %okf_view = buffer.view %okf_tile[%origin] : buffer -> view<256xi32>
@@ -137,6 +144,9 @@ def wg8_tiles(geo, t, pack, kt):
   %zoff = index.constant 0 : offset
   %kz16 = vector.splatf 0.0 : vector<{DW}xf16>
   %st_kp2 = index.div %st_kp, %c2 : index
+  %st_m0 = index.cmp eq, %qsa_mem, %c0 : index
+  %st_w16 = index.cmp ult, %workitem, %c16 : index
+  %st_ent = scalar.andi %st_m0, %st_w16 : i1
   %lo_mask = scalar.constant 65535 : i32
   %hi_mask = scalar.constant -65536 : i32
   %sh16 = scalar.constant 16 : i32
@@ -164,8 +174,31 @@ def wg8_tiles(geo, t, pack, kt):
 {ind}%ue_v{s} = index.madd %u{s}, %c2, %c2 : index
 {ind}%ue{s} = index.assume %ue_v{s} [range(%ue_v{s}, 2, {US - 2})] : index
 {ind}%ub32{s} = view.load %ul_view[%sub, %ue{s}] : {UV} -> i32
+{ind}%ue1{s} = index.add %ue{s}, %c1 : index
+{ind}%um32{s} = view.load %ul_view[%sub, %ue1{s}] : {UV} -> i32
 {ind}%uin32{s} = scf.select %u_in{s}, %one_i32, %c0_i32 : i32
 """
+
+    def entst(ub, um, uin, ktx, s, ind):
+        """keys 0, 4, 8, 12 of segment 0 store tile ktx's union entries in its ring slot."""
+        return f"""{ind}%es_sl{s} = index.rem {ktx}, %c4w : index
+{ind}%es_v{s} = vector.from_elements {ub}, {um}, {uin}, %c0_i32 : vector<4xi32>
+{ind}scf.if %st_ent {{
+{ind}  vector.store %es_v{s}, %ring_view[%es_sl{s}, %qsa_su, %c0] : vector<4xi32>, view<4x4x4xi32>
+{ind}}}
+"""
+
+    def rfetch(ktx, ind):
+        """tile ktx's union entries from its ring slot: [%fb{b}, %fm{b}, %fi{b}] x 4."""
+        x = [f"{ind}%rf_sl = index.rem {ktx}, %c4w : index\n"]
+        for b in range(4):
+            x.append(f"""{ind}%rf_b{b} = index.constant {b} : index
+{ind}%rf_v{b} = vector.load %ring_view[%rf_sl, %rf_b{b}, %c0] : view<4x4x4xi32> -> vector<4xi32>
+{ind}%fb{b} = vector.extract %rf_v{b}[%e0] : vector<4xi32> -> i32
+{ind}%fm{b} = vector.extract %rf_v{b}[%e1] : vector<4xi32> -> i32
+{ind}%fi{b} = vector.extract %rf_v{b}[%e2] : vector<4xi32> -> i32
+""")
+        return "".join(x)
 
     def kaddr1(ub, uin, s, ind):
         """the key's position %kp{s} (position 0 for a key past the list or the subtile: a real row), %ok32{s}, and
@@ -356,6 +389,12 @@ def wg8_tiles(geo, t, pack, kt):
 """)
         return "".join(x)
 
+    def guard(x, ind):
+        """X (stores only) on the storing waves."""
+        if ST == 256:
+            return x
+        return f"{ind}scf.if %is_s {{\n" + "\n".join("  " + l if l else l for l in x.split("\n")) + f"{ind}}}\n"
+
     def uniq(x, s):
         """rename every value X defines (and its uses in X) to X_s."""
         names = set()
@@ -384,35 +423,37 @@ def wg8_tiles(geo, t, pack, kt):
     a(uload("%c0", "_a", "  ") + koff("%ub32_a", "%uin32_a", "_a", "  ") + load("k", "%off_a", "_a", "  ") + load("v", "%off_a", "_a", "  "))
     a(uload("%c1", "_b", "  ") + koff("%ub32_b", "%uin32_b", "_b", "  ") + load("k", "%off_b", "_b", "  "))
     a(uload("%c2", "_c", "  ") + kaddr1("%ub32_c", "%uin32_c", "_c", "  ") + uload("%c3", "_d", "  "))
-    a(store_k("%kr_a", "%ok32_a", "_a", "  ") + store_v("%vr_a", "%ok32_a", "_a", "  "))
-    a(uniq(ufetch("%c0", "  "), "_f0"))
+    a(guard(store_k("%kr_a", "%ok32_a", "_a", "  ") + store_v("%vr_a", "%ok32_a", "_a", "  "), "  "))
+    a(entst("%ub32_a", "%um32_a", "%uin32_a", "%c0", "_ea", "  ") + entst("%ub32_b", "%um32_b", "%uin32_b", "%c1", "_eb", "  ")
+      + entst("%ub32_c", "%um32_c", "%uin32_c", "%c2", "_ec", "  "))
     a("  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n")
     a("  scf.if %is_s {\n" + uniq(s_phase("    "), "_p") + "  }\n")
     a("  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n")
     a(f"  %m0, %l0 = scf.if %is_sm -> (f32, f32) {{\n"
-      + uniq(softmax(ents("_f0"), "%neg_big", "%zero_f", "    "), "_p")
+      + uniq(rfetch("%c0", "    "), "_f0") + uniq(softmax(ents("_f0"), "%neg_big", "%zero_f", "    "), "_p")
       + f"    scf.yield %m_new_p, %l_new_p : f32, f32\n  }} else {{\n    scf.yield %neg_big, %zero_f : f32, f32\n  }}\n")
-    a(store_k("%kr_b", "%ok32_b", "_b", "  "))
+    a(guard(store_k("%kr_b", "%ok32_b", "_b", "  "), "  "))
     a("  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n")
     v8 = ", ".join(["vector<8xf32>"] * 4)
-    a(f"""  %m_final, %l_final, %o0, %o1, %o2, %o3, %off_f, %ok_f, %ph_f, %kp_f, %ok2_f, %ub_f, %uin_f = scf.for %kt = [%c0 to %key_tiles step %c1](%m = %m0 : f32, %l = %l0 : f32, %a0 = %init : vector<8xf32>, %a1 = %init : vector<8xf32>, %a2 = %init : vector<8xf32>, %a3 = %init : vector<8xf32>, %coff = %off_b : offset, %cok = %ok32_b : i32, %cph = %ph32_c : i32, %ckp = %kp_c : index, %cok2 = %ok32_c : i32, %cub = %ub32_d : i32, %cuin = %uin32_d : i32) -> (f32, f32, {v8}, offset, i32, i32, index, i32, i32, i32) {{
+    a(f"""  %m_final, %l_final, %o0, %o1, %o2, %o3, %off_f, %ok_f, %ph_f, %kp_f, %ok2_f, %ub_f, %uin_f, %um_f = scf.for %kt = [%c0 to %key_tiles step %c1](%m = %m0 : f32, %l = %l0 : f32, %a0 = %init : vector<8xf32>, %a1 = %init : vector<8xf32>, %a2 = %init : vector<8xf32>, %a3 = %init : vector<8xf32>, %coff = %off_b : offset, %cok = %ok32_b : i32, %cph = %ph32_c : i32, %ckp = %kp_c : index, %cok2 = %ok32_c : i32, %cub = %ub32_d : i32, %cuin = %uin32_d : i32, %cum = %um32_d : i32) -> (f32, f32, {v8}, offset, i32, i32, index, i32, i32, i32, i32) {{
     %kt1 = index.add %kt, %c1 : index
     %kt4 = index.add %kt, %c4w : index
     %has_next = index.cmp ult, %kt1, %key_tiles : index
     %do_s = scalar.andi %is_s, %has_next : i1
     %do_sm = scalar.andi %is_sm, %has_next : i1
 {kaddr2("%cph", "%ckp", "_k", "    ")}{load("k", "%off_k", "_k", "    ")}{load("v", "%coff", "_v", "    ")}    view.store %cok, %okf_view[%workitem] : i32, view<256xi32>
-{kaddr1("%cub", "%cuin", "_m", "    ")}{uload("%kt4", "_n", "    ")}{uniq(ufetch("%kt1", "    "), "_f1")}    scf.if %do_s {{
+{kaddr1("%cub", "%cuin", "_m", "    ")}{uload("%kt4", "_n", "    ")}    scf.if %do_s {{
 {uniq(s_phase("      "), "_l")}    }}
 {pv(["%a0", "%a1", "%a2", "%a3"], ["%n0", "%n1", "%n2", "%n3"], "    ")}    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
     %okf_v = view.load %okf_view[%workitem] : view<256xi32> -> i32
-{store_v("%vr_v", "%okf_v", "_v", "    ")}{store_k("%kr_k", "%cok2", "_k", "    ")}    %m_next, %l_next = scf.if %do_sm -> (f32, f32) {{
-{uniq(softmax(ents("_f1"), "%m", "%l", "      "), "_l")}      scf.yield %m_new_l, %l_new_l : f32, f32
+    %kt3 = index.add %kt, %c3 : index
+{entst("%cub", "%cum", "%cuin", "%kt3", "_el", "    ")}{guard(store_v("%vr_v", "%okf_v", "_v", "    ") + store_k("%kr_k", "%cok2", "_k", "    "), "    ")}    %m_next, %l_next = scf.if %do_sm -> (f32, f32) {{
+{uniq(rfetch("%kt1", "      "), "_f1")}{uniq(softmax(ents("_f1"), "%m", "%l", "      "), "_l")}      scf.yield %m_new_l, %l_new_l : f32, f32
     }} else {{
       scf.yield %m, %l : f32, f32
     }}
     kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
-    scf.yield %m_next, %l_next, %n0, %n1, %n2, %n3, %off_k, %cok2, %ph32_m, %kp_m, %ok32_m, %ub32_n, %uin32_n : f32, f32, {v8}, offset, i32, i32, index, i32, i32, i32
+    scf.yield %m_next, %l_next, %n0, %n1, %n2, %n3, %off_k, %cok2, %ph32_m, %kp_m, %ok32_m, %ub32_n, %uin32_n, %um32_n : f32, f32, {v8}, offset, i32, i32, index, i32, i32, i32, i32
   }}
 """)
     a(f"""  scf.if %is_sm {{
