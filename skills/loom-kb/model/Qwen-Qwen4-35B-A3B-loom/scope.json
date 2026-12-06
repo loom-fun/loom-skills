@@ -276,6 +276,17 @@
     "prefill.hc.mix_tail": true
    },
    "evidence": "Lane pfhc (qwen4-strix-pfhc), local Strix Halo 123 W vs the s13 stack (4d8f4059), bit-exact (kernel tests hc_kl_256/512/4096 + _xp twins at atol 0 on h, h16, row scales; negcontrol without g_hc_fx16 fails): ABAB x2 seed-7 perf.py prefill pf1k/2k 2573/2882 -> 2687/3035 tok/s, pf8k/16k/32k 3094/2896/2768 -> 3234/3047/2895 (+4.4..5.3 %, every variant session above every base session); decode, decode_2k, decode_32k, c4 tie. HAL pf2k busy 364.8 -> 349.2 us/token (HC up+mix 33.7 -> 19.0, its row scales 5.7 -> 0.3), pf8k 331.6 -> 318.6; prefill energy 42.4 -> 40.6 mJ per prompt token (3.1k prompts, 3+3 sessions). R9700 not measured."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "prefill.hc.mix_tile128": true
+   },
+   "evidence": "Lane pfhc (qwen4-strix-pfhc), local Strix Halo 123 W, on top of prefill.hc.mix_tail; bit-exact (kernel tests hc_kl128_256/512/4096 + _xp twins at atol 0 on h, h16, row scales, incl. a padding 128-row tile inside a live 256-row tile; negcontrol without g_hc_fx16 fails). Chain bench (4096-row epoch, 2209 live, batch 32): up+mix 466-489 -> 433-438 us per launch. HAL pf2k: up+mix 18.7 -> 16.4 us/token, busy 344.3 -> 339.8; pf8k (back to back) up+mix 19.0 -> 15.5, busy 326.4 -> 310.2. ABAB x2 seed-7 perf.py vs mix_tail alone: pf1k/2k 2651/3005 -> 2671/3026, pf8k/16k/32k 3235/3024/2865 -> 3245/3041/2893 (+0.3..1.0 %, every row on the mean; sessions overlap), decode, decode_2k, decode_32k, c4 tie; greedy reply to a 3.1k prompt identical. R9700 not measured."
   }
  ]
 }
