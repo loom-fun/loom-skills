@@ -214,7 +214,46 @@ func.def inline @g_ws_q6k_dec(%ql2: vector<2x4xi32>, %qh: vector<4xi32>, %sc8: v
 """
 
 
+def records_lanes():
+    """choice moe.prefill.ws128.records_lanes (MOE_WS_REC_LANES, opt-in 1024): lanes of the one-workgroup record builder. Lanes
+    >= 256 only stride the two passes over the token x slot assignments (4x fewer dependent load -> LDS-atomic iterations); lane
+    e < 256 still owns expert e. The record set is the same; the order of routes inside an expert's records follows LDS atomic
+    order in both forms (the ws kernels compute each route row independently, so outputs are bit-identical)."""
+    v = int(os.environ.get("MOE_WS_REC_LANES", "256") or 256)
+    assert v in (256, 512, 1024), v
+    return v
+
+
 def records(E, KU, info_words=4, live_word=2):
+    t = _records256(E, KU, info_words, live_word)
+    L = records_lanes()
+    if L == 256:
+        return t
+    rep = [
+        ("workgroup_size(%c256, %c1, %c1)", f"workgroup_size(%cL, %c1, %c1)", 1),
+        ("  kernel.launch.config workgroups(", f"  %cL = index.constant {L} : index\n  kernel.launch.config workgroups(", 1),
+        ("%lane = index.assume %lane_id [range(%lane_id, 0, 255)] : index",
+         f"%lane = index.assume %lane_id [range(%lane_id, 0, {L - 1})] : index", 1),
+        ("[%lane to %assignments step %c256]", f"[%lane to %assignments step %cLa]", 2),
+        ("view.store %c0_i32, %count_view[%lane]", "view.store %c0_i32, %count_view[%le]", 1),
+        ("view.store %c0_i32, %cursor_view[%lane]", "view.store %c0_i32, %cursor_view[%le]", 1),
+        ("%count32 = view.load %count_view[%lane]", "%count32 = view.load %count_view[%le]", 1),
+        ("%nrec32 = scalar.shrui %padded, %c7_i32 : i32", "%nrec_all = scalar.shrui %padded, %c7_i32 : i32\n"
+         "  %nrec32 = scf.select %is_e, %nrec_all, %c0_i32 : i32", 1),
+        ("view.store %base32, %base_view[%lane] : i32, view<256xi32>", "scf.if %is_e {\n"
+         "    view.store %base32, %base_view[%le] : i32, view<256xi32>\n  }", 1),
+        ("%lane32 = index.cast %lane : index to i32", "%le_v = index.rem %lane, %c256 : index\n"
+         "  %le = index.assume %le_v [range(%le_v, 0, 255)] : index\n  %is_e = index.cmp ult, %lane, %c256 : index\n"
+         "  %lane32 = index.cast %le : index to i32\n"
+         f"  %cLa = index.constant {L} : index", 1),
+    ]
+    for a, b, n in rep:
+        assert t.count(a) == n, (a, t.count(a))
+        t = t.replace(a, b)
+    return t
+
+
+def _records256(E, KU, info_words=4, live_word=2):
     """g_moe_ws_records: one workgroup of 256 lanes (one per expert)."""
     assert E <= 256
     return f"""

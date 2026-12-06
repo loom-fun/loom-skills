@@ -767,6 +767,12 @@ CHOICE("moe.prefill.hc_combine", "bool", False, "MOE_HC_CMB", from_pr="qwen4-str
        doc="With moe.prefill.f16_chain and hyper-connections: the prefill (%gemm) routed-expert combine is folded into the HC post kernel "
            "(gen_llm.moe_hc_combine, gen_hc cmb=True), which gathers the token's sorted expert rows itself instead of reading a combined "
            "%y. Same arithmetic order as g_moe_combine_sorted16 (bit-identical).")
+CHOICE("moe.prefill.ws128.records_lanes", "int", 256, "MOE_WS_REC_LANES", kernels=["g_moe_ws_records"], rows=ROWS_PREFILL,
+       from_pr="qwen4-strix-pfexp4",
+       doc="Threads of the one-workgroup ws128 record builder (256 or 1024). Lane e < 256 still owns expert e's count, base and "
+           "headers; 1024 lanes stride the two passes over the token x slot assignments 4x wider. The record set is the same and "
+           "each route row is computed independently, so the ws outputs are bit-identical (kernel test with a scatter-stride "
+           "mutant that fails). Isolated at 2208 tokens: 43-46 -> 21-25 us.")
 CHOICE("moe.prefill.ws128.fence", "bool", True, "MOE_WS_FENCE", kernels=["g_moe_wsdn_*"], rows=ROWS_PREFILL,
        from_pr="qwen4-strix-moepf",
        doc="moe.prefill.ws128 down tiles: an scf.schedule.fence between the register loads of the next K step and the current MMAs, "
