@@ -1,15 +1,15 @@
 {
- "_comment": "UD-Q4_K_XL R9700 preset at 262144 positions (the Q4_K_M R9700 context), 33.8e9 elastic: func, full-context completion, decode, 4 streams.",
+ "_comment": "UD-Q4_K_XL R9700 preset at 262144 positions (the Q4_K_M R9700 context), 33.8e9 elastic, on the staged test package: func, full context, perf, 4 streams, llama.cpp, full gates.",
  "memory_bytes": 84000000000,
  "llama_spec": "matched",
- "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@205ee102b2a10417961fd0493a898f93454ad214",
+ "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@2bbcfbcb22a89e86a6d834532a657f828fd6a7bc",
  "kit": null,
  "llamacpp": "b1397",
  "jobs": [
   {
    "name": "ud-q4xl-r97c262",
    "runner": "r9700",
-   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@205ee102b2a10417961fd0493a898f93454ad214",
+   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@2bbcfbcb22a89e86a6d834532a657f828fd6a7bc",
    "llama_kv_rocm": 40960,
    "repeat_rows": 3,
    "require_preset_r9700": true,
@@ -19,58 +19,18 @@
    "llamacpp": "b1397",
    "variants": [
     {
-     "name": "c262",
-     "build": {},
-     "config": {
-      "chat": {
-       "bos": "",
-       "system_prefix": "<|im_start|>system\n",
-       "suffix": "<|im_end|>\n",
-       "user_prefix": "<|im_start|>user\n",
-       "assistant_prefix": "<|im_start|>assistant\n",
-       "default_system": "",
-       "system_lead": "Reasoning effort is set to ",
-       "system_lead_separator": "<|im_end|>\n<|im_start|>system\n",
-       "reasoning_instructions": {
-        "low": "low.",
-        "high": "high.",
-        "xhigh": "xhigh."
-       },
-       "reasoning_separator": "",
-       "reasoning_after_lead": true,
-       "reasoning_effort_default": "high",
-       "trim_content": true,
-       "think_open": "<think>",
-       "think_close": "</think>",
-       "history_think": "always",
-       "history_think_scope": "all",
-       "generation_prompt": "<|im_start|>assistant\n<think>",
-       "generation_prompt_plain": "<|im_start|>assistant\n<think></think>",
-       "thinking": "toggle",
-       "thinking_default": true,
-       "starts_in_reasoning": true,
-       "think_end": "</think>",
-       "tools_function_only": false,
-       "tool_line_prefix": "\n",
-       "tool_separator": "",
-       "tools_after_system": false,
-       "tools_prefix": "\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>",
-       "tools_system_separator": "<|im_end|>\n<|im_start|>system\n",
-       "tools_suffix": "\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call>",
-       "call_format": "qwen_xml",
-       "calls_open": "",
-       "calls_close": "",
-       "call_end": "",
-       "call_marker": "<tool_call>",
-       "content_call_separator": "",
-       "call_separator": "",
-       "tool_turn_prefix": "",
-       "tool_item_prefix": "<|im_start|>tool\n",
-       "tool_item_suffix": "\n<|im_end|>\n",
-       "tool_turn_suffix": "",
-       "terminal": "<|im_end|>",
-       "reasoning_off_text": "off."
-      }
+     "name": "card",
+     "memory_bytes": 33800000000,
+     "serve_args": [
+      "--pool_backing=elastic",
+      "--state_slab_bytes=8mib",
+      "--weight_slab_bytes=64mib"
+     ]
+    },
+    {
+     "name": "nodraft",
+     "execution": {
+      "draft_depth": 0
      },
      "memory_bytes": 33800000000,
      "serve_args": [
@@ -81,11 +41,21 @@
     }
    ],
    "steps": [
-    "func:c262",
-    "fullctx:c262",
-    "perf:c262:1",
-    "perf:c262:1:long",
-    "c4:c262"
+    "func:card",
+    "fullctx:card",
+    "perf:card:1",
+    "perf:card:1",
+    "perf:card:1",
+    "perf:card:1:long",
+    "perf:card:1:long",
+    "perf:card:1:long",
+    "c4:card",
+    "c4:nodraft",
+    "llama@rocm.np1:3",
+    "llama@rocm.np1:3:long",
+    "llamac4@rocm.nodraft",
+    "llamac4@rocm",
+    "gates:card:full"
    ]
   }
  ],
