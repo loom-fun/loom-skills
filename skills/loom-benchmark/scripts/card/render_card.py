@@ -225,19 +225,30 @@ def has_baseline_values(perf_metrics_):
     return any((m or {}).get("baseline") is not None for m in perf_metrics_)
 
 
+def later_job(src, date, loom_src, loom_date):
+    """Whether a row's baseline job SRC ran after its Loom job LOOM_SRC: by run identity (DevLab run ids grow with time), else by date."""
+    runs = [str((x or {}).get("run") or "") for x in (src, loom_src)]
+    if all(r.isdigit() for r in runs):
+        return int(runs[0]) > int(runs[1])
+    return (date or "") > (loom_date or "")
+
+
 def baseline_reuse_note(base, cross):
     when = lambda ds: "; ".join(f"{text(d)} ({src_text(s)})" for d, s in ds)
     same = cross.get("same_job") or []
-    return (f"- {base['name']} measured on {when(cross['llama'])}, Loom on {when([cross['loom']])}: same runner type, different jobs "
-            + (f"({base['name']} was not re-measured for this package)." if not same else
-               f"({base['name']} was not re-measured for this package, except {', '.join(same)}: both engines in the same job)."))
+    later, n = cross.get("later") or [], len(cross.get("reused") or [])   # rows whose baseline came from a later job than Loom's (a fill)
+    why = (f"{base['name']} was not re-measured for this package" if not later else f"{base['name']} re-measured in a later job" if len(later) == n
+           else f"{base['name']} re-measured in a later job for {', '.join(later)}, not re-measured for this package for the other rows")
+    return (f"- {base['name']} measured on {when(cross['llama'])}, Loom on {when(cross['loom'])}: same runner type, different jobs "
+            + (f"({why})." if not same else f"({why}, except {', '.join(same)}: both engines in the same job)."))
 
 
 S4_OLD = "- 4 streams: both engines loaded with drafting off, 4 parallel requests, aggregate tokens per second."
 
 
 def streams4_line(spec, s4, engines):
-    """The 4-stream methodology bullet (methodology rule 4: each engine drafts at 4 streams when that is faster). s4: {"loom": the
+    """The 4-stream methodology bullet (methodology rule 4: Loom's shipped preset, whose drafting gate decides; each baseline engine's
+    faster of its drafted and undrafted loads). s4: {"loom": the
     shown streams4 metric, ENGINE NAME: that baseline engine's streams4 metric}; engines: [(name, baseline block)]. A row measured
     before the rule (no baseline_drafting on any engine, no Loom acceptance) keeps the bullet it was measured under."""
     s4 = s4 or {}
@@ -246,7 +257,7 @@ def streams4_line(spec, s4, engines):
     if not spec or not (loom.get("loom_load") == "preset" or any(m.get("baseline_drafting") for m in measured.values())):
         return S4_OLD
     drafted = loom.get("loom_drafted")
-    out = ("- 4 streams: 4 parallel requests, aggregate tokens per second; each engine drafts at 4 streams when that is faster. "
+    out = ("- 4 streams: 4 parallel requests, aggregate tokens per second. "
            + ("Loom is loaded with drafting off (draft_depth 0)." if loom.get("loom_load") == "nodraft" else
               "Loom: no record of which load ran." if loom.get("loom_load") != "preset" else
               "Loom serves its shipped preset; its drafting gate decides"
@@ -265,7 +276,7 @@ def streams4_line(spec, s4, engines):
         else:
             parts.append(f"{n} {m['baseline_drafting']}")
     if parts:
-        out += " Baseline 4-stream load: " + "; ".join(parts) + "."
+        out += " Baseline 4-stream load (each engine's faster of drafted and undrafted where both were measured): " + "; ".join(parts) + "."
     return out
 
 
@@ -382,7 +393,7 @@ def methodology(base, extra, spec, drafter, values, runs_c4, machine=False, cros
                 s4=None):
     """The card's methodology: the same short template on every card, filled from the card's own data (baseline server
     arguments, drafting setting, runs). Anything that differs between the engines is stated as it is, not smoothed over.
-    cross: {"llama": [(date, source)], "loom": (date, source)} when the llama.cpp rows were measured in another job than the Loom rows (a Loom-only
+    cross: {"llama": [(date, source)], "loom": [(date, source)] (the sessions of those rows)} when the llama.cpp rows were measured in another job than the Loom rows (a Loom-only
     job; the row's baseline_from): the card says so instead of "the same job".
     s4: {"loom": the shown streams4 metric, ENGINE NAME: that engine's streams4 metric} (streams4_line)."""
     if base["name"] != "llama.cpp":
@@ -835,7 +846,12 @@ def perf_section(L, info, facts, feats, d, g, here, ctx):
     loom_timed = any(k != "spec_acceptance" and m.get("loom") is not None for k, (m, _) in rows.items())
     bfs = sorted({(m["baseline_from"]["date"] or "", m["baseline_from"]["source"]) for m, _ in rows.values() if m.get("baseline_from")})
     cross = {"llama": [(d or None, sources[sid]) for d, sid in bfs],
-             "loom": (sessions[primary]["date"], sources[sessions[primary]["source"]]),
+             # the Loom side of those rows: their own sessions (a Loom row re-measured alone, e.g. a 4-stream fill, names its job)
+             "loom": [(d, sources[sid]) for d, sid in sorted({(sessions[i]["date"] or "", sessions[i]["source"]) for m, i in rows.values()
+                                                               if m.get("baseline_from")})],
+             "reused": [k for k, (m, _) in rows.items() if m.get("baseline_from")],
+             "later": [k for k, (m, i) in rows.items() if m.get("baseline_from") and later_job(sources[m["baseline_from"]["source"]], m["baseline_from"]["date"],
+                                                                                             sources[sessions[i]["source"]], sessions[i]["date"])],
              "same_job": [k for k, (m, _) in rows.items() if m.get("baseline") is not None and not m.get("baseline_from")]} if bfs and primary is not None else None
     s4m = (rows.get("streams4") or ({}, None))[0]
     s4 = {"loom": s4m, f"{base['name']} ROCm": s4m,
@@ -879,6 +895,11 @@ def perf_section(L, info, facts, feats, d, g, here, ctx):
         xb, xs = x["baseline"], x["session"]
         src = sources[xs["source"]]
         provenance = (f"; device {source_device_text(src)}; hrx-loom {sdk_text(src['hrx_loom'])}" if xsj else "")
+        later = {}   # rows re-measured in a later job (make_info.py perf --backend B --merge-rows --metrics ...): each names its own job
+        for k, xm in xs["metrics"].items():
+            if xm.get("baseline_from"):
+                later.setdefault((xm["baseline_from"]["date"], xm["baseline_from"]["source"]), []).append(k)
+        later_text = "".join(f"; {', '.join(ks)} measured {text(d)}; source: {src_text(sources[sid])}" for (d, sid), ks in sorted(later.items()))
         if xb["name"] != "llama.cpp":   # another engine (Gufo): its own drafting (and maybe its own model file); never the margin's baseline
             mdl = xb.get("model") or {}
             same = bool(mdl.get("sha256")) and mdl["sha256"] == ((facts.get("checkpoint") or {}).get("sha256"))
@@ -887,16 +908,11 @@ def perf_section(L, info, facts, feats, d, g, here, ctx):
                          f" running its OWN model file `{mdl['file']}`" + (f" (sha256 {short(mdl['sha256'])})" if mdl.get("sha256") else "")
                          + ", not this card's GGUF") if mdl.get("file") else "")
                      + "; timed by the client like Loom" + (f"; server arguments `{xb['args']}`" if xb.get("args") else "")
-                     + f"; measured {text(xs['date'])}; source: {src_text(src)}{provenance}.")
+                     + f"; measured {text(xs['date'])}; source: {src_text(src)}{provenance}{later_text}.")
             for u in xb.get("differs") or []:
                 L.append(f"  - {u}")
             continue
-        later = {}   # rows re-measured in a later job (make_info.py perf --backend B --metrics ...): each names its own job
-        for k, xm in xs["metrics"].items():
-            if xm.get("baseline_from"):
-                later.setdefault((xm["baseline_from"]["date"], xm["baseline_from"]["source"]), []).append(k)
-        L.append(f"- {xnames[b]}: measured {text(xs['date'])}; source: {src_text(src)}{provenance}"
-                 + "".join(f"; {', '.join(ks)} measured {text(d)}; source: {src_text(sources[sid])}" for (d, sid), ks in sorted(later.items()))
+        L.append(f"- {xnames[b]}: measured {text(xs['date'])}; source: {src_text(src)}{provenance}{later_text}"
                  + "." + (f" Archive sha256 {short(xb['sha256'])}." if xb.get("sha256") else ""))
         for u in (xb.get("differs") or []) if xb.get("label") else []:   # a further configuration (-lm mmap): what differs from the defaults
             L.append(f"  - {u}")

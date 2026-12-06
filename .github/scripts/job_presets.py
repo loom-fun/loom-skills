@@ -115,7 +115,8 @@ def with_gufo(steps, new):
 
 
 def have_for(entry, gufo=None):
-    """(have, add) of one evidence_fill.py entry ({"have": [...], "add": [...]}). A stored llama.cpp row ("llama_rocm:BUILD") stays valid for
+    """(have, add) of one evidence_fill.py entry ({"have": [...], "add": [...]}). A stored llama.cpp row ("llama_rocm:BUILD"; vLLM's,
+    "vllm:VERSION", likewise) stays valid for
     the build it was measured with (methodology rule 17), so a fill job never re-measures it (its 4 streams, "llama_rocm_c4:BUILD", only
     once measured with and without drafting, methodology rule 4), even when the device's pinned build is newer:
     moving a card to another baseline build is its own decision, made with the full preset. Stored Gufo rows ("gufoperf:VERSION") count
@@ -123,7 +124,7 @@ def have_for(entry, gufo=None):
     4 streams ("gufo_c4:VERSION") likewise, once measured with and without Gufo's drafting (methodology rule 4)."""
     have = set()
     for h in (entry or {}).get("have") or []:
-        if h.startswith(("llama_rocm:", "llama_vulkan:", "llama_rocm_c4:", "llama_vulkan_c4:")):
+        if h.startswith(("llama_rocm:", "llama_vulkan:", "llama_rocm_c4:", "llama_vulkan_c4:", "vllm:")):
             have.add(h.split(":", 1)[0])
         elif h.startswith(("gufoperf:", "gufo_c4:")):
             if gufo is not None and h.split(":", 1)[1] == gufo:
