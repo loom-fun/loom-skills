@@ -6,7 +6,7 @@
 #   [WORK=~/devlab-exp] devlab_experiment.sh EXPERIMENT.json VARIANT_NAME
 #
 # EXPERIMENT.json:
-#   {"card": "loom-fun/<repo>", "memory_bytes": N, "kit": "gemma4" | null, "llamacpp": "b1368",   (a variant may override these)
+#   {"card": "loom-fun/<repo>", "revision": "main", "memory_bytes": N, "kit": "gemma4" | null, "llamacpp": "b1368",   (a variant may override these)
 #    "steps": ["consistency:20", "determinism:1:10", "determinism:4:5", "ktest"],     (default for every variant)
 #    "variants": [{"name": "card"},                                   (the card's own programs, as published)
 #                 {"name": "x", "build": {"ENV": "value", ...},       (rebuild: build.py with these env vars;
@@ -39,9 +39,14 @@ export LOOM_SERVE_STATE=$D/state LLAMACPP_STATE=$D/llstate PYTHONDONTWRITEBYTECO
 PORT=${LOOM_PORT:-8161}; LLAMA_PORT=${LLAMA_PORT:-8131}; url=http://127.0.0.1:$PORT
 t0=$(date +%s); step() { echo "== $* ($(date +%T), +$(( $(date +%s) - t0 ))s)"; }
 q() { python3 -c "import json,sys; e=json.load(open('$exp')); v=next(v for v in e['variants'] if v['name']=='$name'); $1"; }
-# card, memory_bytes, kit and llamacpp: the variant's own, else the experiment's
+# card, revision, memory_bytes, kit and llamacpp: the variant's own, else the experiment's
+# card may be "ORG/REPO" (with optional "revision": "<sha|branch>", default "main") or "ORG/REPO@REV"
 f() { q "print(v.get('$1', e.get('$1')) or '-')"; }
-repo=$(f card); mem=$(f memory_bytes); kit=$(f kit); tag=$(f llamacpp)
+repo_ref=$(f card); repo=${repo_ref%@*}; mem=$(f memory_bytes); kit=$(f kit); tag=$(f llamacpp)
+want_rev=$(q "print(v.get('revision', e.get('revision')) or '')")
+if [ -z "$want_rev" ]; then
+  if [[ "$repo_ref" == *@* ]]; then want_rev=${repo_ref#*@}; else want_rev=main; fi
+fi
 steps=$(q "print(' '.join(v.get('steps') or e.get('steps') or ['consistency:20']))")
 # "env": {"NAME": "value"}: environment for the steps (gates.sh switches)
 eval "$(q "print(' '.join(f'export {k}={x!r}' for k, x in (v.get('env') or e.get('env') or {}).items()))")"
@@ -55,14 +60,22 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Resolve the requested HF revision (default: main; may be a branch, tag, or commit sha) once so every file is fetched at one commit.
+want_rev_enc=$(python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$want_rev")
+rev=$(curl -fsS --retry 3 "https://huggingface.co/api/models/$repo/revision/$want_rev_enc" | python3 -c 'import json,sys; print(json.load(sys.stdin)["sha"])') || rev=$want_rev
+rev_enc=$(python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$rev")
+base=https://huggingface.co/$repo/resolve/$rev_enc
+echo "card: $repo @ $want_rev (resolved $rev)"
+echo "$rev" > "$out/card_revision.txt"
+
 # 1. Loom SDK + tools venv: the SDK the card pins in its llm_config.json (ensure_sdk.sh), else the default
 step "Loom SDK"
-curl -fsSL --retry 3 "https://huggingface.co/$repo/resolve/main/llm_config.json" -o "$out/llm_config.json" || { echo "FAIL: no llm_config.json in $repo"; exit 1; }
+curl -fsSL --retry 3 "$base/llm_config.json" -o "$out/llm_config.json" || { echo "FAIL: no llm_config.json in $repo @ $rev"; exit 1; }
 root=$("$SV/ensure_sdk.sh" "${LOOM_ROOT:-$WORK/loom}" "$out/llm_config.json") || exit 1
 export LOOM_ROOT=$root VENV=$root/.venv; T=$root/.tools/bin/python
 
-# 2. The card (shared by the variants of one runner: fetched once into WORK/card)
-card=$WORK/_card_$(echo "$repo" | tr "/" "_"); rev=$(curl -fsS --retry 3 "https://huggingface.co/api/models/$repo/revision/main" | python3 -c 'import json,sys; print(json.load(sys.stdin)["sha"])') || rev=main
+# 2. The card (shared by the variants of one runner: fetched once into WORK/_card_<repo>_<rev>)
+card=$WORK/_card_$(echo "$repo" | tr "/" "_")_$(echo "$rev" | tr -c 'A-Za-z0-9._-' '_')
 # the files are fetched at one commit (resolve/main can serve an older revision for a while after a publish), and a card
 # directory left by an earlier job on this runner is reused only when it holds that commit
 base=https://huggingface.co/$repo/resolve/$rev

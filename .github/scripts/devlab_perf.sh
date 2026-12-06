@@ -278,9 +278,10 @@ sdk_root() {   # sdk_root VARIANT -> SDKR = the root of the SDK the variant is s
 
 # 2. The card (fetched once per runner and card)
 fetch_card() {   # fetch_card REF -> sets CARD_DIR, CARD_BASE, CARD_REV: the card's files at one commit (REF = ORG/REPO[@REV]; a variant "card": REF fetches another card)
-  local ref=$1 r=${1%@*} want=main rv bs
+  local ref=$1 r=${1%@*} want=main want_enc rv bs
   [[ $ref == *@* ]] && want=${ref#*@}   # pinned: that revision instead of main (an old published revision, or a commit of the staging card)
-  CARD_DIR=$WORK/_card/${r//\//_}; rv=$(curl -fsS --retry 3 "https://huggingface.co/api/models/$r/revision/$want" | python3 -c 'import json,sys; print(json.load(sys.stdin)["sha"])') || rv=$want
+  want_enc=$(python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$want")
+  CARD_DIR=$WORK/_card/${r//\//_}; rv=$(curl -fsS --retry 3 "https://huggingface.co/api/models/$r/revision/$want_enc" | python3 -c 'import json,sys; print(json.load(sys.stdin)["sha"])') || rv=$want
   [ "$want" = main ] || CARD_DIR=${CARD_DIR}@${rv:0:12}   # a pinned card has its own directory next to the same card at main
   # the files are fetched at one commit (resolve/main can serve an older revision for a while after a publish), and a card
   # directory left by an earlier job on this runner is reused only when it holds that commit
