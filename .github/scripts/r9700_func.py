@@ -5,10 +5,11 @@ usage: python r9700_func.py URL MODEL OUT.json [--info info.json] [--vision] [--
                                                                                              (devlab_perf.sh step longout:V)
 
 chat (always), tool calling (when the card's info.json claims it, or --tools), image input (the package ships a vision
-tower, or --vision), max output tokens (--max-tokens N: one greedy request asking for far more text than N, with max_tokens N,
-must be accepted and stop only at the cap (finish_reason length); the check of a changed max_tokens setting), the default output
-length (--default-max-tokens D, the served preset's max_tokens: the same request with NO max_tokens must run to D tokens and stop
-there; a stop anywhere earlier, at an old default or a natural end, fails). Same checks as the Windows red-team
+tower, or --vision), max output tokens (--max-tokens N: one greedy request, thinking on, for a long report the model writes well past
+N, with max_tokens N, must be accepted and stop only at the cap (finish_reason length); the check of a changed max_tokens setting),
+the default output length (--default-max-tokens D, the served preset's max_tokens: the same request with NO max_tokens must either run
+to D tokens and stop there, or end naturally after --past tokens (default 4096, the old default); a stop at or before --past, or a cap
+other than D, fails). Same checks as the Windows red-team
 harness (wincheck.py, branch wincheck/r9700). --only NAME,...: just those checks. Exit 0 when every check that applies passed;
 OUT.json = {"checks": {name: {"ok", "detail"}}, "verdict": "pass" | "fail: ..."}.
 """
@@ -32,6 +33,7 @@ ap.add_argument("--vision", action="store_true")
 ap.add_argument("--tools", action="store_true")
 ap.add_argument("--max-tokens", type=int, help="check that a request of this many output tokens is served to the end (max_output_tokens)")
 ap.add_argument("--default-max-tokens", type=int, help="check that a request without max_tokens runs to this default (default_output_tokens)")
+ap.add_argument("--past", type=int, default=4096, help="default_output_tokens: a natural end must come after this many tokens (the old default the check shows is gone)")
 ap.add_argument("--only", help="comma-separated checks to run (default: every check that applies)")
 a = ap.parse_args()
 ONLY = set(a.only.split(",")) if a.only else None
@@ -119,26 +121,33 @@ def c_image():
     return "red" in text, {"content": (msg.get("content") or "")[:200]}
 
 
+# A task the model accepts and that runs far past any cap these checks use, with thinking on (the reasoning counts as output): a model asked
+# to count to a large number declines in a few hundred tokens, so a counting prompt measures the refusal, not the cap. Greedy, it wrote
+# 35,886 tokens on Strix Halo before ending.
+LONG_TASK = [{"role": "user", "content": "Write a detailed 10,000-word technical report on the design of a city-scale water distribution "
+              "network: hydraulics, pump scheduling, leak detection, sensor networks, control software, maintenance planning and budgets. "
+              "Use many numbered sections and subsections and be exhaustive."}]
+THINK = {"chat_template_kwargs": {"enable_thinking": True}}
+
+
 def c_long_output():
-    """A request that cannot finish before N tokens (count far past what N tokens hold): accepted, and stopped by the cap alone."""
+    """A request of N output tokens that the model would carry on past: accepted, and stopped by the cap alone (finish length at N)."""
     t = time.time()
-    r = chat([{"role": "user", "content": "Count from 1 to 1000000, one number per line, digits only. Do not stop early."}],
-             a.max_tokens, **NOTHINK)
+    r = chat(LONG_TASK, a.max_tokens, **THINK)
     got, why = (r.get("usage") or {}).get("completion_tokens"), r["choices"][0].get("finish_reason")
     return why == "length" and (got or 0) >= a.max_tokens - 1, {"max_tokens": a.max_tokens, "completion_tokens": got, "finish_reason": why,
                                                      "s": round(time.time() - t, 1)}
 
 
 def c_default_output():
-    """The same request with no max_tokens: it runs to the served default D and stops there (an earlier stop, e.g. at an old 4096 default
-    or a natural end, fails)."""
+    """The same request with no max_tokens: it runs to the served default D and stops there, or the model ends it naturally after --past
+    tokens (an answer that long proves the old default is gone). A stop at or before --past fails, and so does a cap other than D."""
     t = time.time()
-    r = chat([{"role": "user", "content": "Count from 1 to 1000000, one number per line, digits only. Do not stop early."}],
-             None, **NOTHINK)
-    got, why = (r.get("usage") or {}).get("completion_tokens"), r["choices"][0].get("finish_reason")
+    r = chat(LONG_TASK, None, **THINK)
+    got, why = (r.get("usage") or {}).get("completion_tokens") or 0, r["choices"][0].get("finish_reason")
     d = a.default_max_tokens
-    return why == "length" and d - 1 <= (got or 0) <= d, {"default_max_tokens": d, "completion_tokens": got, "finish_reason": why,
-                                                       "s": round(time.time() - t, 1)}
+    ok = (why == "length" and d - 1 <= got <= d) or (why == "stop" and a.past < got < d)
+    return ok, {"default_max_tokens": d, "past": a.past, "completion_tokens": got, "finish_reason": why, "s": round(time.time() - t, 1)}
 
 
 check("chat", c_chat)
