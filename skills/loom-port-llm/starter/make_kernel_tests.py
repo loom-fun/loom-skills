@@ -3401,6 +3401,39 @@ if _PPK:
     for _nm, _w in (("propose_penalize", "ppn_want"), ("propose_penalize_negcontrol", "ppn_bad")):
         cases.append(f"check.case public @{_nm} {{\n{_body}  %want = check.file.read.npy path(\"{_w}.npy\") : tensor<{_pt.size}xi32>\n"
                      f"  check.expect.equal actual(%p) expected(%want) : tensor<{_pt.size}xi32>\n  check.return\n}}\n")
+    # _bind: the buffers the propose stage really hands g_head_penalize_p. Its origins / arena arguments are program roots; the
+    # epoch's execute call binds the stage's runtime roots in order, so each argument maps to an epoch buffer. The ring is in the
+    # target's recurrent slots: origins must be the epoch's %origins and the arena its %state. The drafter's %draft_origins /
+    # %draft_cache (the first wiring) read an unrelated offset of the drafter cache: garbage on Strix, a GPU fault on the R9700.
+    def _pp_binding():
+        import glob
+        llm = _pkg_llm_text() or ""
+        d = os.path.dirname(os.path.abspath(sys.argv[1]))
+        ctl = [f for g in ("pkg/program/control.loom", "*/pkg/program/control.loom") for b in (d, os.path.dirname(d))
+               for f in glob.glob(os.path.join(b, g))]
+        if not ctl:
+            return None
+        with open(ctl[0], encoding="utf-8") as f:
+            control = f.read()
+        roots = _re_rs.search(r"command\.def public @llm_mtp_propose\(\) launch\(([^)]*)\)", llm)
+        call = _re_rs.search(r"%proposal = func\.call @execute_\d+\(%pstage, ([^)]*)\)", control)
+        pen = _re_rs.search(r"kernel\.launch @g_head_penalize_p\[[^]]*\]\(([^)]*)\)", llm)
+        if not (roots and call and pen):
+            return None
+        names = [r.split(":")[0].strip() for r in roots.group(1).split(",")]
+        bufs = [b.strip() for b in call.group(1).split(",")]
+        runtime = dict(zip(names[len(names) - len(bufs):], bufs))
+        args = [a.strip() for a in pen.group(1).split(",")]
+        return runtime.get(args[7]), runtime.get(args[8])
+    _bnd = _pp_binding()
+    if _bnd is not None:
+        _ok = _bnd == ("%origins", "%state")
+        print(f"3a-pp binding: g_head_penalize_p origins/arena <- {_bnd} ({'target' if _ok else 'NOT the target state'})")
+        save("ppn_bind", np.array([1 if _ok else 0], np.int32)); save("ppn_bind_want", np.array([1], np.int32))
+        cases.append('check.case public @propose_penalize_target_state {\n'
+                     '  %b = check.file.read.npy path("ppn_bind.npy") : tensor<1xi32>\n'
+                     '  %w = check.file.read.npy path("ppn_bind_want.npy") : tensor<1xi32>\n'
+                     '  check.expect.equal actual(%b) expected(%w) : tensor<1xi32>\n  check.return\n}\n')
 # 3a-p. Heads read as several load-time prepared tensors (gen_llm HEAD_PIECES: decode.head.verify, draft.propose.head_pieces): each piece
 # is prepared from its own source rows of the BF16 head (g_prep_bf16r_<fmt> at the piece's offsets, the ranges its policy entry stages) and
 # its _pc<LC> kernels write the whole head's chunks: logits and partials bit-identical to the whole copy's kernel (1 and 4 spans).
