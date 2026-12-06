@@ -139,7 +139,7 @@ class GufoMissingFill(unittest.TestCase):
         self.assertNotIn("--merge-rows", perf[0])
         self.assertIn("--merge-rows", perf[1])
         self.assertIn("--merge-rows", perf[2])
-        info = json.load(open(os.path.join(out, "info.json")))
+        info = json.load(open(os.path.join(out, "info.json"), encoding="utf-8"))
         p = info["devices"][DEV]["performance"]
         srcs = info["sources"]
         rocm = [s for s in p["sessions"] if "streams4" in s["metrics"]][-1]   # the row's latest Loom / llama.cpp ROCm session
@@ -156,7 +156,7 @@ class GufoMissingFill(unittest.TestCase):
         g = p["baselines"]["gufo"]["baseline"]
         self.assertEqual([x for x in g["differs"] if x.startswith("engine:")],   # the entry's engine line replaces the stored one
                          [x for x in regen.gufo_pin(QWEN4, DEV)["differs"] if x.startswith("engine:")])
-        readme = open(os.path.join(out, "README.md")).read()
+        readme = open(os.path.join(out, "README.md"), encoding="utf-8").read()
         job = rf"\[DevLab Dispatch run {RUN}\]\(https://github.com/loom-fun/loom-skills/actions/runs/{RUN}/job/1\)"
         self.assertRegex(readme, r"\| 4 streams, aggregate decode tok/s \| 140\.0 ¹ \|")   # Loom's and llama.cpp ROCm's value: the footnote's job
         self.assertRegex(readme, rf"\n- ¹ Measured 2026-12-06; .*source: {job}\.\n")
