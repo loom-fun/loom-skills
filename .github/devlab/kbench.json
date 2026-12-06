@@ -425,6 +425,23 @@
         "--max-batches=40",
         "--input-ring-count=1"
       ]
+    },
+    {
+      "suite": "dechc_abl",
+      "dir": "dechc_abl",
+      "files": [
+        "bench.loom"
+      ],
+      "case_timing": true,
+      "config": [],
+      "repeats": 3,
+      "args": [
+        "--measure=dispatch_complete",
+        "--batch-size=32",
+        "--max-batches=40",
+        "--input-ring-count=32",
+        "--profile-final-batch=true"
+      ]
     }
   ]
 }
