@@ -24,7 +24,7 @@ import shlex
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from card_lib import (DEFAULT_GPU, bench_setup, power_limit_text, FEATURES, GATE_NAMES, GATES, GPUS, HF, LOOM_URL, METHOD, METRIC_KEYS, METRICS, SCHEMA_ID, SKILLS_URL,  # noqa: E402
+from card_lib import (DEFAULT_GPU, gpu_spec, bench_setup, power_limit_text, FEATURES, GATE_NAMES, GATES, GPUS, HF, LOOM_URL, METHOD, METRIC_KEYS, METRICS, SCHEMA_ID, SKILLS_URL,  # noqa: E402
                       TIMED, PRELOAD_FLAG, preload_mode, card_gpus, card_metrics, derived_tags, beyond_context, gate_applies, generator_commit, gpu_context, gpu_memory, recorded_quick_start, serves,
                       gpu_view, has_results, has_runner, load_info, load_json, load_package, metric_applies, native_context, over_context,
                       package_facts, programs_sha256, require_valid, stale_metrics, with_gate_features, historical_xsj_gate, xsj_enabled)
@@ -487,6 +487,7 @@ def feature_detail(key, f):
         return f"available, disabled ({', '.join(v.get('available') or [])})"
     if key == "speculative_decoding":
         out = f"{METHOD.get(v.get('method'), v.get('method'))}, depth {v.get('depth')}, on by default"
+        out += "".join(f" (depth {d} on {GPUS[g]['short'] if g in GPUS else g})" for g, d in sorted((v.get("depth_by_gpu") or {}).items()))
         return out + (f"; drafter {hf(v['drafter'])}" if v.get("drafter") else "")
     if key == "image_input":
         return f"OpenAI-style `image_url` parts; projector `{v.get('projector')}`"
@@ -858,7 +859,7 @@ def perf_section(L, info, facts, feats, d, g, here, ctx):
           **{f"{base['name']} {b.capitalize()}": x["session"]["metrics"].get("streams4") or {} for b, x in extra.items() if b == "vulkan"},
           **{column_name(b, x): x["session"]["metrics"]["streams4"] for b, x in extra.items()   # a further engine's column (Gufo): its 4-stream load too
              if x["baseline"]["name"] != "llama.cpp" and (x["session"]["metrics"].get("streams4") or {}).get("baseline") is not None}}
-    L += ["", "**Methodology**", "", *methodology(base, extra, facts["spec"], drafter, values_of(tps_keys), runs_of(["streams4"], True), machine, cross,
+    L += ["", "**Methodology**", "", *methodology(base, extra, gpu_spec(facts, g), drafter, values_of(tps_keys), runs_of(["streams4"], True), machine, cross,
                                                         has_baseline_values(m for m, _ in (shown[k] for k, _ in METRICS if k in shown)), info.get("repo"), local, xsj, loom_timed,
                                                         s4),
           (local_power_line(psrc, g) if local else

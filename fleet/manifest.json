@@ -51,7 +51,7 @@
     "prefill": 4096,
     "rows": 4,
     "max_tokens": 65536,
-    "draft_depth": 3
+    "draft_depth": 2
    },
    "files": {
     "Qwen4-35B-A3B-Q4_K_M.gguf": {

@@ -217,18 +217,19 @@ def _row(r):
     return "%wave_row" if r == 0 else f"%wave_row{r}"
 
 
-def hcmx(geo, kt, fmt="q4_0", xr=False):
+def hcmx(geo, kt, fmt="q4_0", xr=False, kl=False):
     """gfx11 text of g_hcmx_q4_0_m256[_kt|_xr] (untagged). _xr: hn is rebuilt from the f16 residual (row-major) as
     x[t, s*H + c] * ir[t, s] * g[s*H + c] in f32, and the kernel also writes the f16 copy of y and its row scales (1, 1) on a
     live row, (0, 0) on a dead one (= g_row_scale_f16_live's result while |y| < 2^14)."""
     H, HC, _ = _check(geo)
     W = HC * H
     CT = TN // HC   # hidden columns per output tile (32)
-    assert not (kt and xr)
-    name = f"g_hcmx_{fmt}_m256" + ("_kt" if kt else "") + ("_xr" if xr else "")
+    assert not (kt and xr) and not (kl and (xr or not kt))
+    name = f"g_hcmx_{fmt}_m256" + ("_kl" if kl else "_kt" if kt else "") + ("_xr" if xr else "")
     t = _rename(main_m256(fmt), name, fmt)
     t = _sub(t, ", %w: buffer, %y: buffer) {", ", %w: buffer, %hn: buffer, %ir: buffer, %g: buffer, %y: buffer, %h16: buffer, %sh: buffer) {"
-             if xr else ", %w: buffer, %hn: buffer, %y: buffer) {")
+             if xr else ", %w: buffer, %hn: buffer, %y: buffer, %info: buffer, %h16: buffer, %fl: buffer) {" if kl
+             else ", %w: buffer, %hn: buffer, %y: buffer) {")
     if xr:   # the f16 row scales of y: written for every row of the tile by the first column group, live or not
         anchor = "  %tile_abs = scalar.absf %tile_scale : f32\n"
         t = _sub(t, anchor, anchor + """  %sh_c0 = index.constant 0 : index
@@ -302,6 +303,10 @@ def hcmx(geo, kt, fmt="q4_0", xr=False):
   %mx_scale = vector.splatf {1.0 / HC!r} : vector<8xf32>"""]
     if xr:   # _xr epilogue: see _xr_epilogue
         return t[:start] + _xr_epilogue(geo, RF) + "\n" + t[end:]
+    if kl:   # _kl epilogue: see _kl_epilogue (its first band's hn loads are issued before the K loop)
+        pre, epi = _kl_epilogue(geo, RF)
+        loop = re.search(r"(?m)^  %o0r0c0, .* = scf\.for %step = ", t[:start]).start()
+        return t[:loop] + pre + "\n" + t[loop:start] + epi + "\n" + t[end:]
     lay = "%mx_kl" if kt else "%mx_nl"
     for s in range(HC):
         L.append(f"  %mx_so{s} = index.constant {s * H} : index\n  %mx_sc{s} = index.add %mx_c0, %mx_so{s} : index")
@@ -406,7 +411,115 @@ def _xr_epilogue(geo, RF):
     return "\n".join(L)
 
 
-_NAME = re.compile(rf"^g_(hcks)_(q4_0|q8_0)_m256_ks{KS}(_kt|_xr)?(_rdna4)?$|^g_(hcmx)_(q4_0|q8_0)_m256(_kt|_xr)?(_rdna4)?$")
+# 16-row bands of the _kl epilogue whose hn loads are issued before the K loop (the rest at the epilogue's start).
+# Strix Halo, 4096-row epoch / 2209 live, us per launch: 0 -> 579-597, 1 -> 509-546, 2 -> 514-557, 4 -> 552-829
+# (4 spills 168 B; old per-band loads 647-668).
+KL_PF = 1
+
+
+def _kl_epilogue(geo, RF):
+    """g_hcmx_*_kl epilogue (choice prefill.hc.mix_tail): the _kt kernel's arithmetic on the same values in the same order
+    (v = gate * row scale + 0, s = sigmoid(v), a = ((0 + s_0 hn_0) + s_1 hn_1) + ..., h = a / HC), with the _xr epilogue's data
+    movement: per 16-row band r every wave writes sigmoid(gate) of its fragments to LDS ([64][HC*CT] f32), then each lane mixes
+    8 contiguous columns of one row with 16-byte hn loads from the K-tiled layout (the _kt epilogue loads hn 2 bytes at a time in
+    the WMMA result layout). It also writes the block input's f16 operand h16 = f16(h) on a live row (info word 2 != 0) and, per
+    (row, 32-column tile), a flag fl[row, tile] = 1 when the tile's |h| sum over the row reaches 2^14 (or is NaN / inf): there
+    g_row_scale_f16 would pick a scale != 1, and g_hc_fx16 redoes that row exactly; elsewhere its scale is 1 and h16 = f16(h * 1). The hn loads of the first KL_PF bands
+    are issued before the K loop so they overlap the GEMM; more bands spill."""
+    H, HC = geo["hidden"], geo["hc"]
+    CT = TN // HC
+    W = HC * H
+    assert H % CT == 0 and CT % 8 == 0 and RF == 4 and KT % CT == 0 and H % KT == 0
+    BR = 4 * FRAG
+    LP = HC * CT + 4
+    NT = H // CT                # 32-column tiles of a row (flag slots)
+    P = [f"""  %eb_wrg = index.div %bounded_subgroup, %c2 : index
+  %eb_wr = index.mul %eb_wrg, %c{FRAG} : index
+  %eb_wc0 = index.div %wave_col, %c{HC} : index
+  %eb_cq = index.constant {CT // 8} : index
+  %eb_row = index.div %workitem, %eb_cq : index
+  %eb_cj = index.rem %workitem, %eb_cq : index
+  %eb_c8 = index.mul %eb_cj, %c8 : index
+  %eb_rg = index.div %eb_row, %c{FRAG} : index
+  %eb_ri = index.rem %eb_row, %c{FRAG} : index
+  %eb_rg64 = index.mul %eb_rg, %c64 : index
+  %eb_trb = index.add %eb_rg64, %eb_ri : index
+  %eb_og = index.assume %out_group [lt(%out_group, {NT})] : index
+  %eb_kpt = index.constant {KT // CT} : index
+  %eb_ogk = index.div %eb_og, %eb_kpt : index
+  %eb_ogr = index.rem %eb_og, %eb_kpt : index
+  %eb_ko0 = index.mul %eb_ogr, %c{CT} : index
+  %eb_ko1 = index.add %eb_ko0, %eb_c8 : index
+  %eb_ko = index.assume %eb_ko1 [range(%eb_ko1, 0, {KT - 8}), multiple_of(%eb_ko1, 8)] : index
+  %eb_xv = buffer.view %hn[%origin] : buffer -> view<{W // KT}x[%rows]x{KT}xf16>
+  %eb_hv = buffer.view %y[%origin] : buffer -> view<[%rows]x{NT}x{CT}xf32>
+  %eb_h16v = buffer.view %h16[%origin] : buffer -> view<[%rows]x{NT}x{CT}xf16>
+  %eb_inf = buffer.view %info[%origin] : buffer -> view<[%rows]x4xi32>
+  %eb_flv = buffer.view %fl[%origin] : buffer -> view<[%rows]x{NT}xi32>
+  %eb_i0 = scalar.constant 0 : i32
+  %eb_i1 = scalar.constant 1 : i32
+  %eb_d1 = scalar.constant 1 : i32
+  %eb_d2 = scalar.constant 2 : i32
+  %eb_w32 = scalar.constant 32 : i32
+  %eb_lim = scalar.constant 16384.0 : f32
+  %eb_zf = scalar.constant 0.0 : f32
+  %eb_first = index.cmp eq, %eb_cj, %c0 : index
+  %eb_q = vector.splatf {1.0 / HC!r} : vector<8xf32>"""]
+    L = [f"""  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %eb_lds = buffer.view %x_stage[%origin] : buffer -> view<{BR}x{LP}xf32>"""]
+    for s_ in range(HC):
+        P.append(f"""  %eb_sc{s_} = index.constant {s_ * CT} : index
+  %eb_lc{s_} = index.add %eb_sc{s_}, %eb_wc0 : index
+  %eb_ec{s_} = index.add %eb_sc{s_}, %eb_c8 : index
+  %eb_kc{s_}c = index.constant {s_ * H // KT} : index
+  %eb_kc{s_}0 = index.add %eb_kc{s_}c, %eb_ogk : index
+  %eb_kc{s_} = index.assume %eb_kc{s_}0 [lt(%eb_kc{s_}0, {W // KT})] : index""")
+    for r in range(RF):
+        P.append(f"""  %eb_rc{r} = index.constant {r * FRAG} : index
+  %eb_tr{r} = index.add %eb_trb, %eb_rc{r} : index
+  %eb_gr{r}0 = index.add %row_origin, %eb_tr{r} : index
+  %eb_gr{r} = index.assume %eb_gr{r}0 [lt(%eb_gr{r}0, %rows)] : index""")
+        for s_ in range(HC):   # bands below KL_PF: loaded before the K loop; the rest at the epilogue's start
+            (P if r < KL_PF else L).append(f"""  %eb_xh{r}{s_} = vector.load %eb_xv[%eb_kc{s_}, %eb_gr{r}, %eb_ko] : view<{W // KT}x[%rows]x{KT}xf16> -> vector<8xf16>""")
+    for r in range(RF):
+        for s_ in range(HC):
+            L.append(f"""  %eb_u{r}{s_} = vector.mulf %o0r{r}c{s_}, %inv{r} : vector<8xf32>
+  %eb_v{r}{s_} = vector.addf %eb_u{r}{s_}, %zero8 : vector<8xf32>
+  %eb_s{r}{s_} = vector.logisticf<afn> %eb_v{r}{s_} : vector<8xf32>
+  vector.fragment.store<result> %eb_s{r}{s_}, %eb_lds[%eb_wr, %eb_lc{s_}] shape [%c{FRAG}, %c{FRAG}] : vector<8xf32>, view<{BR}x{LP}xf32>""")
+        L.append("  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
+        acc = "%zero8"
+        for s_ in range(HC):
+            L.append(f"""  %eb_sg{r}{s_} = vector.load %eb_lds[%eb_row, %eb_ec{s_}] : view<{BR}x{LP}xf32> -> vector<8xf32>
+  %eb_xf{r}{s_} = vector.extf %eb_xh{r}{s_} : vector<8xf16> to vector<8xf32>
+  %eb_p{r}{s_} = vector.mulf %eb_sg{r}{s_}, %eb_xf{r}{s_} : vector<8xf32>
+  %eb_a{r}{s_} = vector.addf {acc}, %eb_p{r}{s_} : vector<8xf32>""")
+            acc = f"%eb_a{r}{s_}"
+        L.append(f"""  %eb_o{r} = vector.mulf {acc}, %eb_q : vector<8xf32>
+  vector.store %eb_o{r}, %eb_hv[%eb_gr{r}, %eb_og, %eb_c8] : vector<8xf32>, view<[%rows]x{NT}x{CT}xf32>
+  %eb_lw{r} = view.load %eb_inf[%eb_gr{r}, 2] : view<[%rows]x4xi32> -> i32
+  %eb_lv{r} = scalar.cmpi ne, %eb_lw{r}, %eb_i0 : i32
+  scf.if %eb_lv{r} {{
+    %eb_oh{r} = vector.fptrunc %eb_o{r} : vector<8xf32> to vector<8xf16>
+    vector.store %eb_oh{r}, %eb_h16v[%eb_gr{r}, %eb_og, %eb_c8] : vector<8xf16>, view<[%rows]x{NT}x{CT}xf16>
+  }}
+  %eb_ab{r} = vector.absf %eb_o{r} : vector<8xf32>
+  %eb_sm{r} = vector.reduce<addf> %eb_ab{r}, %eb_zf : vector<8xf32>, f32
+  %eb_x1{r}, %eb_y1{r} = kernel.subgroup.shuffle<xor> %eb_sm{r}, %eb_d1, %eb_w32 : f32, i32, i32
+  %eb_t1{r} = scalar.addf %eb_sm{r}, %eb_x1{r} : f32
+  %eb_x2{r}, %eb_y2{r} = kernel.subgroup.shuffle<xor> %eb_t1{r}, %eb_d2, %eb_w32 : f32, i32, i32
+  %eb_t2{r} = scalar.addf %eb_t1{r}, %eb_x2{r} : f32
+  %eb_ok{r} = scalar.cmpf olt, %eb_t2{r}, %eb_lim : f32
+  %eb_fv{r} = scf.select %eb_ok{r}, %eb_i0, %eb_i1 : i32
+  scf.if %eb_first {{
+    view.store %eb_fv{r}, %eb_flv[%eb_gr{r}, %eb_og] : i32, view<[%rows]x{NT}xi32>
+  }}""")
+        if r < RF - 1:
+            L.append("  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
+    return "\n".join(P), "\n".join(L)
+
+
+_NAME = re.compile(rf"^g_(hcks)_(q4_0|q8_0)_m256_ks{KS}(_kt|_xr)?(_rdna4)?$|^g_(hcmx)_(q4_0|q8_0)_m256(_kt|_xr|_kl)?(_rdna4)?$")
 
 
 def _parse(name):
@@ -419,7 +532,10 @@ def _parse(name):
 
 def _kernel(name, geo):
     fam, fmt, lay, r4 = _parse(name)
-    g11 = (hcks if fam == "hcks" else hcmx)(geo, lay == "_kt", fmt, xr=lay == "_xr")
+    if lay == "_kl":   # choice prefill.hc.mix_tail
+        g11 = hcmx(geo, True, fmt, kl=True)
+    else:
+        g11 = (hcks if fam == "hcks" else hcmx)(geo, lay == "_kt", fmt, xr=lay == "_xr")
     if r4:
         return _rdna4.twin(g11)
     return g11.replace("kernel.def export(", f"kernel.def target(@{_dual.BASE}) export(", 1)   # dual_target's tag

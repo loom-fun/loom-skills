@@ -4818,6 +4818,27 @@ kernel.def export("g_attention_fallback_list") @g_attention_fallback_list(%token
   kernel.return
 }
 """
+# choice prefill.attn.fallback_live (FALLBACK_LIVE=1): g_attention_fallback_list lists only the live tokens of its info. The listed
+# kernels (g16_attention_split_listed / g16_attention_combine_listed) do nothing for a token that is not live there, so dropping
+# those entries is bit-identical; on a QSA layer's qsa_info every sparse token (r >= NSEL) is not live, so a long prompt's later
+# passes launched count x 2 x 16 split and count x 16 combine workgroups that only exited.
+if os.environ.get("FALLBACK_LIVE", "0").strip().lower() not in ("", "0", "false", "no", "off"):
+    # a token that is not live stays a "short" one (never the partial list's): only its list entry is dropped
+    _fl_old = """    scf.if %short {
+      %slot32 = view.atomic.rmw<addi> %c1_i32, %scratch_view[%c256_slot] {ordering = relaxed, scope = workgroup} : i32, view<260xi32> -> i32
+      %slot_bound = scalar.assume %slot32 [range(%slot32, 0, 8191)] : i32
+      %slot_value = index.cast %slot_bound : i32 to index
+      %slot = index.assume %slot_value [lt(%slot_value, %tokens)] : index
+      %token32 = index.cast %token : index to i32
+      view.store %token32, %list_view[%slot] : i32, view<[%tokens]xi32>
+    } else {"""
+    assert FALLBACK.count(_fl_old) == 1
+    _fl_body = _fl_old.split("\n")[1:-1]
+    FALLBACK = FALLBACK.replace(_fl_old, "\n".join(
+        ["    scf.if %short {",
+         "      %fl_live32 = view.load %info_view[%token, %c2] : view<[%tokens]x4xi32> -> i32",
+         "      %fl_live = scalar.cmpi ne, %fl_live32, %c0_i32 : i32",
+         "      scf.if %fl_live {"] + ["  " + l for l in _fl_body] + ["      }", "    } else {"]))
 
 
 CHUNKS = (V + 127) // 128
@@ -6690,6 +6711,10 @@ def moe_routed(i, b, x="%h", rx="%h", out="%y"):
     quant_act = (f"    kernel.launch @g_quant_q8[%ta, %nFE](%ta, %nFE, %act, %actq) : [index, index](index, index, buffer, buffer)\n" if iq else "")
     hq = "    // moe-hq: %h16q beside the gemm-gap (see gen_draft.small_gemm)\n" if iq else ""
     actd = "%actq" if iq else "%act"
+    # choice moe.decode.dedup_live: the dedup kernels' _lv copies, given %info, skip the padding rows' assignments
+    lv_on = lambda mode, f: iq and _GMl.dedup_live() and _GMl.dedup_on(mode, f) and not fused and "+" not in f
+    import gen_moe as _GMl
+    lv_g, lv_d = [("_lv", ", %info", ", buffer") if lv_on(m, f) else ("", "", "") for m, f in (("gu", gu), ("dn", fd))]
     rty = TENS[b + "ffn_gate_inp.weight"]["type"]
     sgarg, sgty = ("%sg, ", "buffer, ") if SHGATE else ("", "")
     bias = f"%ebias_{i}" if MOE["probs_bias"] else "%wts"
@@ -6750,8 +6775,8 @@ def moe_routed(i, b, x="%h", rx="%h", out="%y"):
 {route_pf}{wsc}{experts_pf}    kernel.launch @g_moe_combine_sorted{c16}[%t](%t, %max_rows, %ys_sorted, %pos, %wts, {sgarg}{out}) : [index](index, index, buffer, buffer, buffer, {sgty}buffer)
   }} else {{
     kernel.launch @g_moe_route[%t](%t, {rx}, %router_{i}, {bias}, %ids, %wts) : [index](index, buffer, view<{E * H}x{rty}>, {bias_ty}, buffer, buffer)
-{wsc}{hq}    kernel.launch @g_moe_gu_{gun}{q8}_k{H}_r{R}[%nFE, %ta](%nFE, %ta, %ids, {xa}, %wge_{i}, {wu}{gu_b}, %act) : [index, index](index, index, buffer, buffer, view<{sg}xi8>, view<{su}xi8>{gu_bt}, buffer)
-{quant_act}    kernel.launch @g_moe_dn_{fd}{q8}_k{FE}_r{R}[%nH, %ta](%nH, %ta, %ids, {actd}, %wde_{i}{dn_b}, %ys) : [index, index](index, index, buffer, buffer, view<{sd}xi8>{dn_bt}, buffer)
+{wsc}{hq}    kernel.launch @g_moe_gu_{gun}{q8}_k{H}_r{R}{lv_g[0]}[%nFE, %ta](%nFE, %ta, %ids, {xa}, %wge_{i}, {wu}{gu_b}, %act{lv_g[1]}) : [index, index](index, index, buffer, buffer, view<{sg}xi8>, view<{su}xi8>{gu_bt}, buffer{lv_g[2]})
+{quant_act}    kernel.launch @g_moe_dn_{fd}{q8}_k{FE}_r{R}{lv_d[0]}[%nH, %ta](%nH, %ta, %ids, {actd}, %wde_{i}{dn_b}, %ys{lv_d[1]}) : [index, index](index, index, buffer, buffer, view<{sd}xi8>{dn_bt}, buffer{lv_d[2]})
     kernel.launch @g_moe_combine[%t](%t, %ys, %wts, {sgarg}{out}) : [index](index, buffer, buffer, {sgty}buffer)
   }}
 """
@@ -8231,6 +8256,11 @@ if __name__ == "__main__":
         print("rope_qg launches:", _nqg)
     if os.environ.get("LIVE_ROW_SKIP", "1") != "0":   # =0 A/B it off
         text = live_row_skip(text)
+    if GDN:   # choice prefill.gdn.ab_live (gen_ab_live.py): alpha/beta matvecs skip all-padding token groups
+        import gen_ab_live
+        if gen_ab_live.on():
+            text, _nal = gen_ab_live.apply(text)
+            print("ab_live launches:", _nal)
     if qkvz_split_on():   # choice prefill.gdn.qkvz_split
         text, _nqz = qkvz_split(text)
         print("qkvz split launches:", _nqz)
