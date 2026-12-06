@@ -705,7 +705,7 @@ CHOICE("prefill.gdn.ab_ksplit", "bool", False, "GDN_AB_KSPLIT", from_pr="qwen4-s
        "(half the MMAs per wave; another summation order than ab_rows alone).")
 CHOICE("prefill.gdn.ab_live", "bool", False, "GDN_AB_LIVE", from_pr="qwen4-strix-pfgemm", kernels=["g_mv_*_k*_t4_lv"], rows=ROWS_PREFILL,
        doc="GEMM-epoch alpha/beta matvecs (g_mv_<fmt>_k<H>_t4, one workgroup per 4 tokens) skip all-padding token groups (gen_ab_live): "
-       "live_row_skip covers only one-workgroup-per-row kernels, so these ran every padding row of a power-of-two epoch. Exact on live rows.")
+       "live_row_skip covers only one-workgroup-per-row kernels, so without it they run every padding row of a power-of-two epoch. Exact on live rows.")
 CHOICE("prefill.gdn.o16", "bool", False, "GDN_O16", from_pr="q38pf-fuse2", devices=["rdna3"], kernels=["g_gdn_chunk_o16", "g_gdn_norm_gate_s_o16", "g_row_scale*"],
        rows=ROWS_PREFILL, doc="GEMM epochs (with the gated chunk kernel): the GDN output written as f16 with unit row scales by its producers; "
        "no g_row_scale_f16_live pass (gen_llm.gdn_o16).")
@@ -787,8 +787,8 @@ CHOICE("moe.decode.dedup_live", "bool", False, "MOE_DD_LIVE", kernels=["g_moe_gu
        rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-accept",
        doc="The decode launches of the moe.decode.dedup kernels run their _lv copies, given the epoch's %info: a padding row's "
            "assignments are left out of the dedup scan and own nothing, its workgroups read a cached expert (gen_moe.expert_mv_dd "
-           "live). A 3-row verify (draft depth 2) runs as a 4-row epoch: Strix Halo depth 2 gate/up 147 -> 98 us, experts "
-           "14.8 -> 10.3 ms per step; depth 3 down Q4_K +5 us. Live rows: same values.")
+           "live). A 3-row verify (draft depth 2) runs as a 4-row epoch, whose padding row otherwise costs as much as a live row "
+           "(measurements: the model scope rule's evidence). Live rows: same values.")
 CHOICE("moe.decode.dedup_early", "str", "", "MOE_DD_EARLY", kernels=["g_moe_gu_*_q8_*", "g_moe_dn_*_q8_*"], rows=ROWS_DECODE + ROWS_STREAMS,
        from_pr="qwen4-strix-expdec",
        doc="Modes (gu, dn) whose dedup kernels load their weight rows before the dedup scan, in every workgroup (the duplicates "
@@ -1067,7 +1067,7 @@ CHOICE("draft.propose.head_rows", "int", 0, "PROPOSE_HEAD_ROWS", kernels=["g_pre
        "copy of a Q6_K or BF16 head's rows [0, N) plus every added-token row (draft/prep_weights.py); verification keeps the head, so only acceptance moves.", **{})
 CHOICE("prep.quant.first_max", "bool", False, "PREP_FIRST_MAX", kernels=["g_prep_*_q4_0", "g_prep_*_q5_0"], rows=ROWS_DECODE + ROWS_STREAMS,
        from_pr="qwen4-strix-s15",
-       doc="Load-time Q4_0 / Q5_0 conversions (starter/draft/prep_weights.py) pick the block's first value of largest magnitude, as llama.cpp's quantize_row_q4_0_ref / q5_0_ref do; legacy picks the positive one when the largest positive and negative values tie in magnitude, which flips the block's d and every code (a Q4_0 proposal-head row off by 0.135 against the 0.119 kernel-test tolerance). Exact against llama.cpp's numerics.")
+       doc="Load-time Q4_0 / Q5_0 conversions (starter/draft/prep_weights.py) pick the block's first value of largest magnitude, as llama.cpp's quantize_row_q4_0_ref / q5_0_ref do; legacy picks the positive one when the largest positive and negative values tie in magnitude, which flips the block's d and every code (measured case: the Qwen4-35B-A3B scope rule's evidence). Exact against llama.cpp's numerics.")
 CHOICE("draft.propose.rescore", "int", 0, "PROPOSE_RESCORE", kernels=["g_head_pick_p", "g_head_mv_q8_pq6g", "g_head_select_pg", "program"],
        rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-gdndec-r3",
        doc="C > 0 (MTP, PROPOSE_HEAD=q4_0 with PROPOSE_HEAD_ROWS over a Q6_K head): the Q4_0 row copy is only a screen; the C chunks "

@@ -3038,6 +3038,57 @@ if (HEAD_Q8 and HEAD_FMT in ("q8_0", "bf16", "f16") and H % 32 == 0 and (cfg.get
 """ + phl("g_head_mv_q8_p40", "1") + "".join(phl(k, tag) for k, tag in pv) + f"""  check.expect.close actual(%l1) expected(%le) atol({tol:.3e}) rtol(0.0) nan(different) : tensor<{S * CHP}xf32>
 """ + "".join(f"  check.expect.close actual(%l{tag}) expected(%l1) atol(0.0) rtol(0.0) nan(different) : tensor<{S * CHP}xf32>\n"
               f"  check.expect.equal actual(%p{tag}) expected(%p1) : tensor<{S * CH * 2}xi32>\n" for _, tag in pv) + "  check.return\n}\n")
+# 3a-fm. choice prep.quant.first_max (draft/prep_weights.py): g_prep_q6_k_q4_0 on a synthetic Q6_K source whose 32-value groups have
+# exact values (d = 2^-10, integer scales, codes 32 +- j): every group's largest magnitude is 8 units, so x / d is an integer and the
+# Q4_0 bytes are exact. Groups 0, 9 and 21 hold a +-tie (-x at 6 and +x at 30, -x first): llama.cpp's quantize_row_q4_0_ref takes
+# the first (-x). The case expects those bytes; the _negcontrol expects the legacy rule's (the positive one): it must FAIL.
+def _q6k_pack(codes, sc, d):
+    """Q6_K super-blocks (llama.cpp block_q6_K: ql[128], qh[64], scales[16] int8, d f16) from 6-bit codes [n, 256] and scales [n, 16]."""
+    n = len(codes); b = np.zeros((n, 210), np.uint8)
+    for h in range(2):
+        c = codes[:, 128 * h:128 * h + 128]
+        q1, q2, q3, q4 = c[:, 0:32], c[:, 32:64], c[:, 64:96], c[:, 96:128]
+        b[:, 64 * h:64 * h + 32] = (q1 & 15) | ((q3 & 15) << 4)
+        b[:, 64 * h + 32:64 * h + 64] = (q2 & 15) | ((q4 & 15) << 4)
+        b[:, 128 + 32 * h:160 + 32 * h] = (q1 >> 4) | ((q2 >> 4) << 2) | ((q3 >> 4) << 4) | ((q4 >> 4) << 6)
+    b[:, 192:208] = sc.astype(np.int8).view(np.uint8); b[:, 208:210] = np.full((n, 1), d, np.float16).view(np.uint8)
+    return b.reshape(-1)
+
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "draft"))
+import prep_weights as _pw_fm  # noqa: E402
+if _pw_fm.first_max() and "@g_prep_q6_k_q4_0(" in (_pkg_llm_text() or ""):
+    rng_fm = np.random.default_rng(32)   # its own stream: the shared rng's draws stay as without the choice
+    NS = 4; G = NS * 8
+    j = rng_fm.integers(-7, 8, (G, 32)); j[np.arange(G), rng_fm.integers(0, 32, G)] = rng_fm.choice([-8, 8], G)
+    for g in (0, 9, 21):
+        j[g] = rng_fm.integers(-7, 8, 32); j[g, 6] = -8; j[g, 30] = 8
+    s16 = np.repeat(rng_fm.integers(1, 5, G), 2).reshape(NS, 16)   # both 16-value halves of a group share its scale
+    src = _q6k_pack((j + 32).reshape(NS, 256).astype(np.uint8), s16, np.float32(2.0 ** -10))
+    x = dequantize(src, 14).reshape(-1).astype(np.float32)   # GGMLQuantizationType.Q6_K
+    assert np.array_equal(x, (j.reshape(-1) * np.repeat(s16.reshape(-1), 16) * 2.0 ** -10).astype(np.float32))
+    def _q40(first):
+        g = x.reshape(-1, 32)
+        m = g[np.arange(len(g)), np.abs(g).argmax(-1)] if first else np.where(g.max(-1) >= -g.min(-1), g.max(-1), g.min(-1))
+        d = m / np.float32(-8); q = np.minimum(np.float32(15), np.floor(g / d[:, None] + np.float32(8.5))).astype(np.uint8)
+        return np.concatenate([d.astype(np.float16)[:, None].view(np.uint8), (q[:, :16] & 15) | (q[:, 16:] << 4)], 1).reshape(-1)
+    fm, legacy = _q40(True), _q40(False)
+    assert np.array_equal(fm, _pw_fm.ref_quant_q4_0(x)) and not np.array_equal(fm, legacy)
+    save("fm_src", src.view(np.int8)); save("fm_q4", fm.view(np.int8)); save("fm_q4_legacy", legacy.view(np.int8))
+    for cn, en in (("", "fm_q4"), ("_negcontrol", "fm_q4_legacy")):
+        cases.append(f"""check.case public @prep_first_max{cn} {{
+  %b = check.literal value({G}) : index
+  %o = check.literal value(0) : i64
+  %sp = check.literal value({G}) : i64
+  %sk = check.literal value(0) : i64
+  %w = check.file.read.npy path("fm_src.npy") : tensor<{src.size}xi8>
+  %want = check.file.read.npy path("{en}.npy") : tensor<{G * 18}xi8>
+  %w4 = check.generate.fill value(0) : tensor<{G * 18}xi8>
+  kernel.launch @g_prep_q6_k_q4_0[%b](%b, %o, %sp, %sk, %w4, %w) : [index](index, i64, i64, i64, tensor<{G * 18}xi8>, tensor<{src.size}xi8>)
+  check.expect.equal actual(%w4) expected(%want) : tensor<{G * 18}xi8>
+  check.return
+}}
+""")
 # 3a'''. MTP proposals over a reduced draft vocabulary (draft/prep_weights.py, PROPOSE_HEAD_ROWS=N): g_prep_q6_k_q4_0 converts rows
 # [0, N) + the added-token rows of the Q6_K head to Q4_0 (llama.cpp dequantize_row_q6_K numerics, then quantize_row_q4_0), the int8
 # head runs over the copy (logits vs numpy), and g_head_select_p maps a winning row back to its token id (synthetic partials: a head
