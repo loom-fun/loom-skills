@@ -884,7 +884,7 @@ CHOICE("decode.q6k.swar", "bool", False, "Q6K_SWAR", kernels=["g_mv_q6_k_*_q8*",
            "Q6_K matvecs (the bound of the Q6_K expert down kernel).")
 CHOICE("moe.decode.wmma", "str", "0", "MOE_WMMA", kernels=["g_moe_wgu_*", "g_moe_wdn_*"], rows=ROWS_DECODE + ROWS_STREAMS,
        from_pr="qwen4-ud-mv",
-       doc="Decode expert matvecs of Q4_K / Q5_K / Q6_K weights run as f16 WMMA (gen_moe_wmma.py; port of the UD-XL package's "
+       doc="Decode expert matvecs of Q4_K / Q5_K / Q6_K / Q8_0 weights run as f16 WMMA (gen_moe_wmma.py; port of the UD-XL package's "
            "qwen4_moe_{gate,down}_0ulp kernels, sawansri): the activation rows staged f16 in workgroup memory, weights decoded to f16, "
            "16x16x16 WMMA with each half-wave on its own 16 rows; gate/up two waves per 32 columns with silu(g)*u fused, down 64 "
            "columns; live-row dedup scan of moe.decode.dedup. f16 operands instead of int8 activations: numerics move. 1 = every such "
