@@ -143,7 +143,8 @@ class Package:
         self.path = path
         self.cfg = json.load(open(os.path.join(path, "llm_config.json")))
         self.chat = self.cfg["chat"]
-        self.model_id = self.cfg["model_id"]
+        _mj = json.load(open(os.path.join(path, "model.json"))) if os.path.exists(os.path.join(path, "model.json")) else {}
+        self.model_id = (_mj.get("model") or {}).get("id") or self.cfg["model_id"]
         self.tok = no_dummy_prefix(Tokenizer.from_file(os.path.join(path, "tokenizer.json")))
 
     def default_request(self):
