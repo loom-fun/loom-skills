@@ -370,6 +370,18 @@ py "$C/make_info.py" perf --c4-loom "$tmp/c4d_loom.txt" --c4-llama "$tmp/c4d_und
   "${S4[@]}" -o "$tmp/s4u.json" 2>/dev/null
 py "$C/make_info.py" perf --c4-llama "$tmp/c4d_dr.txt" --c4-llama-drafted "$tmp/c4d_und.txt" --merge-rows --backend vulkan --baseline-version b12211 \
   --baseline-args "-ngl 99 -c 36864 -np 4" --metrics streams4 --date 2026-11-09 --source-kind devlab --run 5006 --device none --hrx-loom none --package "$F/pkg" -o "$tmp/s4vk.json" 2>/dev/null
+# Gufo's 4 streams count its faster load too (devlab_perf.sh gufoc4 + gufoc4d in one job, make_info.py perf --backend gufo)
+printf '%s\n' '{"streams": 4, "window_s": 8, "agg_tps": 100.0}' '{"streams": 4, "window_s": 8, "agg_tps": 102.0}' '{"streams": 4, "window_s": 8, "agg_tps": 104.0}' '{"session_end": "gufo"}' > "$tmp/c4g_und.txt"
+printf '%s\n' '{"streams": 4, "window_s": 8, "agg_tps": 130.0}' '{"streams": 4, "window_s": 8, "agg_tps": 131.0}' '{"streams": 4, "window_s": 8, "agg_tps": 129.0}' '{"session_end": "gufo"}' > "$tmp/c4g_dr.txt"
+py "$C/make_info.py" perf --c4-llama "$tmp/c4g_und.txt" --c4-llama-drafted "$tmp/c4g_dr.txt" --backend gufo --baseline-name Gufo --baseline-version "0.40.0 (37f2000)" \
+  --baseline-model unsloth/Q-GGUF/q.gguf --baseline-label "Gufo (UD-Q4_K_XL)" --differs "drafting: Gufo's built-in MTP head" --metrics streams4 \
+  --date 2026-11-09 --source-kind devlab --run 5007 --device none --hrx-loom none --package "$F/pkg" -o "$tmp/s4gf.json" 2>/dev/null
+py -c "import sys; sys.path.insert(0, sys.argv[1]); import card_lib as c
+g = c.load_json(sys.argv[2])['performance']['session']['metrics']['streams4']
+assert (g['baseline'], g['baseline_drafting'], g['baseline_runs']) == (130.0, 'drafted', [130.0, 131.0, 129.0]), g
+assert g['baseline_alternative'] == {'drafting': 'undrafted', 'baseline': 102.0, 'baseline_runs': [100.0, 102.0, 104.0]}, g" "$C" "$tmp/s4gf.json" \
+  && echo "OK   streams4: Gufo's 4-stream row is its faster load, the slower kept as the alternative" \
+  || { echo "FAIL streams4: Gufo's drafted and undrafted 4-stream loads"; bad=1; }
 py "$C/make_info.py" build "$tmp/vk" --generator-commit $GEN --from-info "$tmp/vk/info.json" --evidence "$tmp/s4.json" "$tmp/s4vk.json" -o "$tmp/vk/info.json" 2>/dev/null
 py "$C/render_card.py" "$tmp/vk" 2>/dev/null
 py -c "import sys, types; sys.path.insert(0, sys.argv[1]); import card_lib as c, make_info as mi

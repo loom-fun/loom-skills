@@ -139,9 +139,12 @@ card update never re-runs what a job on the same programs already measured, stag
 4. A card with a Gufo column records its setup in its `nightly-models.json` entry, `gufo` per GPU (the job field `gufo` of the
    `devlab_perf.sh` header, plus `label` and `differs` for the ingest). `ab_jobs.py --baselines` and `device_jobs.py` then add the
    field and `gufoperf:1` / `gufoperf:1:long` after each of the new variant's rows and `gufoc4` / `gufoc4d` (undrafted and drafted
-   4 streams) after its 4-stream rows to every full and fill job; stored Gufo rows count for the Gufo release they were measured with
-   (`gufoperf:VERSION`). Ingest them as the local recipe below does, with the entry's `label` and `differs`, adding
-   `--c4-llama-drafted c4_gufo_drafted.txt` beside `--c4-llama c4_gufo.txt`: Gufo's 4-stream row is its faster load (rule 4).
+   4 streams, always in the same job: rule 4 compares them) after its 4-stream rows to every full and fill job; stored Gufo rows
+   count for the Gufo release they were measured with (`gufoperf:VERSION`; its 4 streams, `gufo_c4:VERSION`, only once measured both
+   ways when the entry's `speculative` is not off). Ingest them as the local recipe below does, with the entry's `label` and
+   `differs`, adding `--c4-llama-drafted c4_gufo_drafted.txt` beside `--c4-llama c4_gufo.txt`: Gufo's 4-stream row is its faster
+   load (rule 4). When `gufoc4d` SKIPs (`speculative` off) leave the flag off; when it ERRORs (Gufo refuses to draft 4 sessions) pass
+   `--c4-llama-drafted "unsupported:REASON"` with its message.
 
 ## Regeneration safety
 
@@ -179,7 +182,7 @@ Strix Halo runners run at 85 W; a card set up on a local machine at another powe
 table at that power, interleaved:
 `WORK=DIR LOCAL_HF_CACHE=1 POWER_LOG=1 POWER_BAND="120 125" MIN_MEMAVAIL_GB=40 flock GPU.lock .github/scripts/devlab_perf.sh EXP.json JOB`
 with the card's normal steps (`perf:card:1` x3 short and long, `c4:card` (and `c4:nodraft`, a diagnostic, for a drafting card), `llama@rocm.np1:1` / `llama@vulkan.np1:1` rounds,
-`llamac4@rocm.nodraft`, `llamac4@rocm`, `llamac4@vulkan.perslot.nodraft`, `llamac4@vulkan`) in ABBA rounds, plus `gufoperf:1[:long]` / `gufoc4` when the card shows
+`llamac4@rocm.nodraft`, `llamac4@rocm`, `llamac4@vulkan.perslot.nodraft`, `llamac4@vulkan`) in ABBA rounds, plus `gufoperf:1[:long]` / `gufoc4` / `gufoc4d` when the card shows
 Gufo (experiment field `gufo`: its pinned container image, model file and drafter; see the `devlab_perf.sh` header). When `--baseline-model-sha256` matches the card's GGUF, the card says "same file". Gufo has its own margin column and the best llama.cpp margin uses only llama.cpp backends. Ingest each engine
 with `make_info.py perf --source-kind local --power-mode 123w --power-evidence OUT/power_steps.json --run JOB --device DEV.json`
 (DEV.json names the machine; Vulkan and Gufo with `--backend vulkan|gufo`, Gufo also `--baseline-name Gufo --baseline-model

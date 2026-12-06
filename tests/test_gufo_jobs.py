@@ -45,14 +45,18 @@ class Helpers(unittest.TestCase):
         self.assertEqual(job_presets.with_gufo(["perf:card:1"], "card"), ["perf:card:1", "gufoperf:1", "gufoc4", "gufoc4d"])
 
     def test_class_and_presets(self):
-        for s in ("gufoperf:1", "gufoperf:1:long", "gufoc4", "gufoc4:3", "gufoc4d", "gufoc4d:3"):
+        for s in ("gufoperf:1", "gufoperf:1:long"):
             self.assertEqual(job_presets.step_class(s), "gufoperf")
+        for s in ("gufoc4", "gufoc4:3", "gufoc4d", "gufoc4d:3"):   # Gufo's 4 streams, both loads (methodology rule 4)
+            self.assertEqual(job_presets.step_class(s), "gufo_c4")
+        self.assertIn("gufo_c4", job_presets.ROW_CLASSES)
         self.assertEqual(job_presets.step_class("gufo:card"), "gufo")   # the conformance check of a Loom package is not a Gufo row
         self.assertIn("gufoperf", job_presets.ROW_CLASSES)
         full = job_presets.with_gufo(["func:card", "ktest:card", "perf:card:1", "c4:nodraft"], "card")
         self.assertEqual(job_presets.apply("iterate", full, "card"), ["smoke:card", "ktest:card", "perf:card:1", "c4:nodraft"])
         self.assertEqual(job_presets.apply("fill", full, "card", have={"func", "ktest", "gates:dev", "perf", "c4"}), ["gufoperf:1", "gufoc4", "gufoc4d"])
-        self.assertEqual(job_presets.apply("fill", full, "card", have={"func", "ktest", "gates:dev", "perf", "c4", "gufoperf"}), [])
+        self.assertEqual(job_presets.apply("fill", full, "card", have={"func", "ktest", "gates:dev", "perf", "c4", "gufoperf"}), ["gufoc4", "gufoc4d"])
+        self.assertEqual(job_presets.apply("fill", full, "card", have={"func", "ktest", "gates:dev", "perf", "c4", "gufoperf", "gufo_c4"}), [])
         rows = {"have": ["gufoperf:0.40.0 (37f2000)"]}
         self.assertEqual(job_presets.have_for(rows, "0.40.0 (37f2000)"), ({"gufoperf"}, []))   # the pinned release: kept
         self.assertEqual(job_presets.have_for(rows, "0.41.0 (1234567)"), (set(), []))   # the pin moved on: re-measured
@@ -127,6 +131,11 @@ class StrixCard(unittest.TestCase):
         self.assertEqual(j["steps"], ["gufoperf:1"] * 3 + ["gufoperf:1:long"] * 3 + ["gufoc4", "gufoc4d"])
         self.assertIn("gufo", j)
         json.dump({QWEN4: {"strix-halo": {"have": loom + ["gufoperf:0.40.0 (37f2000)"], "add": ["longout"]}}}, open(have, "w"))
+        j = strix("--baselines", "--preset", "fill", "--have", have, QWEN4)   # 1-stream rows kept; 4 streams measured one way only: both loads
+        self.assertEqual(j["steps"], ["gufoc4", "gufoc4d", "longout:staging"])
+        self.assertIn("gufo", j)
+        json.dump({QWEN4: {"strix-halo": {"have": loom + ["gufoperf:0.40.0 (37f2000)", "gufo_c4:0.40.0 (37f2000)"], "add": ["longout"]}}},
+                  open(have, "w"))
         j = strix("--baselines", "--preset", "fill", "--have", have, QWEN4)   # Gufo rows of the pinned release: kept
         self.assertEqual(j["steps"], ["longout:staging"])
         self.assertNotIn("gufo", j)
