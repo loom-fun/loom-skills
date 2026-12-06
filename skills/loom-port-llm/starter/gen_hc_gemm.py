@@ -164,16 +164,17 @@ def _gamma_w(t, ksub):
     return t
 
 
-def hcks(geo, kt, fmt="q4_0", xr=False):
+def hcks(geo, kt, fmt="q4_0", xr=False, m128=False):
     """gfx11 text of g_hcks_q4_0_m256_ks<KS>[_kt] (untagged). geo["prove_bounds"] (default False = the fork's text): add the
     two assumes (split end <= 65536, K-tile index < k/KT) without which the current hrx-loom rejects the kernel (SUBRANGE/011 on the
     x loads, then TARGET/003 u32 address width on the weight prefetch). The fork's own items fail that verifier; only the
     _kt variant is made provable (the row-major one, unlaunched, still fails SUBRANGE/010)."""
     _check(geo)
     prove = bool(geo.get("prove_bounds"))
-    assert not (kt and xr)
-    name = f"g_hcks_{fmt}_m256_ks{KS}" + ("_kt" if kt else "") + ("_xr" if xr else "")
-    t = _rename(main_m256(fmt), name, fmt)
+    assert not (kt and xr) and not (m128 and not kt)
+    tile = 128 if m128 else 256
+    name = f"g_hcks_{fmt}_m{tile}_ks{KS}" + ("_kt" if kt else "") + ("_xr" if xr else "")
+    t = _rename(main_m256(fmt, tile), name, fmt, tile)
     # grid: row tiles fastest (main's GEMM_N_FASTEST order undone) and z = the k split
     t = _sub(t, "  kernel.launch.config workgroups(%out_tiles, %row_tiles, %c1)",
              f"  %cks = index.constant {KS} : index\n  kernel.launch.config workgroups(%row_tiles, %out_tiles, %cks)")
@@ -188,7 +189,10 @@ def hcks(geo, kt, fmt="q4_0", xr=False):
 """)
     # K range of this split: [kbase, kbase + k/KS)
     t = _sub(t, f"  %k_steps = index.div %k, %c{KT} : index", f"  %k_steps = index.div %ksub, %c{KT} : index")
-    for v, s in (("%dqcolap", "%stage_col"), ("%dqcolbp", "%stage_col1"), ("%x_colp", "%x_stage_col")):
+    # m128 (choice prefill.hc.down_tile128): gen_gemm's 128-row tile names its prefetch weight columns %wcol_<f>_<j>p
+    starts = ((("%wcol_0_0p", "%wc0_0_lp"), ("%wcol_0_1p", "%wc0_1_lp")) if m128 else
+              (("%dqcolap", "%stage_col"), ("%dqcolbp", "%stage_col1"))) + (("%x_colp", "%x_stage_col"),)
+    for v, s in starts:
         t = _sub(t, f"{v} = index.add %c0, {s} : index", f"{v} = index.add %kbase, {s} : index")
     t = _sub(t, f"    %k_origin = index.mul %step, %c{KT} : index",
              f"    %k_origin0 = index.mul %step, %c{KT} : index\n    %k_origin = index.add %k_origin0, %kbase : index")
