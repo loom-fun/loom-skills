@@ -1,19 +1,27 @@
 {
- "_comment": "s15 round: the live card's stack (main b2be126f) plus three exact Strix Halo choices: draft.propose.rescore 8 with the Q4_0 proposal screen, prefill.hc.mix_tail, prefill.gdn.ab_live; built from qwen4-strix-s15 cb9aec60, vs the live card 7b187d51. The R9700 kernels are unchanged (its prepare.loom names the shared head policy file). Strix Halo: kernel tests, interleaved perf short and long, 4 streams, full gates, cold-repeat, profile. R9700: kernel tests, func, full gates, perf ABBA, 4 streams, cold-repeat. R9700 also: s15d = s15 with draft.gate.occ_depth 1 (SPEC_OCC_DEPTH=1: drafting at 4 streams, exact), c4 interleaved vs s15.",
+ "_comment": "s15 final: the live card's stack plus draft.propose.rescore 8 (Q4_0 proposal screen), prefill.hc.mix_tail and prefill.gdn.ab_live on Strix Halo, and moe.decode.dedup_live with draft depth 2 on Strix Halo, prep.quant.first_max on both, draft.gate.occ_depth 1 on the R9700; built from qwen4-strix-s15 be91b29c, vs the live card 83fd8dd6. Both GPUs: func, kernel tests, full gates, cold-repeat, profile, interleaved perf short and long, 4 streams (shipped preset and undrafted), text match (llama.cpp rows stay: the card has them both ways); Strix Halo also Gufo 4 streams with and without drafting. Job s15f-strix-livespec: the live card's speculative-decoding equivalence gate alone (depth 3, image requests included).",
  "memory_bytes": 83000000000,
  "llama_spec": "matched",
- "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@7b187d51b2105ab9a289cfb90668c7beb14df071",
+ "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
  "kit": null,
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "s15-strix-qwen4",
+   "name": "s15f-strix-qwen4",
    "runner": "strix",
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@7b187d51b2105ab9a289cfb90668c7beb14df071",
+   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
    "memory_bytes": 83000000000,
    "kit": null,
    "llamacpp": "b1397",
    "llamacpp_vulkan": "b12211",
+   "gufo": {
+    "image": "ghcr.io/gufo-org/toolboxes/gufo-runtime@sha256:5879bce86eafb25d8fcd2e60098461487b44084f5d31fd932ebf772038e7afec",
+    "model": "unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+    "draft": "unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+    "speculative": "mtp",
+    "projector": "unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/mmproj-BF16.gguf",
+    "context": 65536
+   },
    "variants": [
     {
      "name": "fun"
@@ -32,44 +40,75 @@
       "--pool",
       "1114112",
       "--memory-gib",
-      "80"
+      "80",
+      "--draft-depth",
+      "2"
      ],
-     "ref": "cb9aec60d6b52feb7bfbaed07fdb0e0f8cd60410"
+     "ref": "be91b29c42dad96f13736e15c83529c5327ace8d"
+    },
+    {
+     "name": "s15nd",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80",
+      "--draft-depth",
+      "2"
+     ],
+     "ref": "be91b29c42dad96f13736e15c83529c5327ace8d",
+     "execution": {
+      "draft_depth": 0
+     }
     }
    ],
    "steps": [
+    "func:s15",
     "ktest:s15",
-    "perf:fun:1",
-    "perf:s15:1",
-    "perf:s15:1",
-    "perf:fun:1",
-    "perf:s15:1",
-    "perf:fun:1",
-    "perf:fun:1",
-    "perf:s15:1",
-    "perf:fun:1:long",
-    "perf:s15:1:long",
-    "perf:s15:1:long",
-    "perf:fun:1:long",
-    "perf:s15:1:long",
-    "perf:fun:1:long",
-    "perf:fun:1:long",
-    "perf:s15:1:long",
-    "c4:fun",
-    "c4:s15",
-    "c4:s15",
-    "c4:fun",
     "gates:s15:full",
     "coldrepeat:s15",
-    "profile:s15"
+    "profile:s15",
+    "perf:fun:1",
+    "perf:s15:1",
+    "perf:s15:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:s15:1",
+    "perf:s15:1",
+    "perf:fun:1",
+    "perf:fun:1:long",
+    "perf:s15:1:long",
+    "perf:s15:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:s15:1:long",
+    "perf:s15:1:long",
+    "perf:fun:1:long",
+    "c4:fun",
+    "c4:s15",
+    "c4:s15",
+    "c4:fun",
+    "c4:s15nd",
+    "gufoc4",
+    "gufoc4d",
+    "textmatch:fun",
+    "textmatch:s15"
    ]
   },
   {
-   "name": "s15-r9700-qwen4",
+   "name": "s15f-r9700-qwen4",
    "runner": "r9700",
    "llama_kv_rocm": 40960,
    "repeat_rows": 3,
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@7b187d51b2105ab9a289cfb90668c7beb14df071",
+   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
    "require_preset_r9700": true,
    "memory_bytes_r9700": 33800000000,
    "served_context": 262144,
@@ -101,9 +140,11 @@
       "--pool",
       "1114112",
       "--memory-gib",
-      "80"
+      "80",
+      "--draft-depth",
+      "2"
      ],
-     "ref": "cb9aec60d6b52feb7bfbaed07fdb0e0f8cd60410",
+     "ref": "be91b29c42dad96f13736e15c83529c5327ace8d",
      "memory_bytes": 33800000000,
      "serve_args": [
       "--pool_backing=elastic",
@@ -112,10 +153,9 @@
      ]
     },
     {
-     "name": "s15d",
+     "name": "s15nd",
      "build": {
-      "LOOM_MEMORY_CAP_GIB": "74",
-      "SPEC_OCC_DEPTH": "1"
+      "LOOM_MEMORY_CAP_GIB": "74"
      },
      "config": {
       "arch": "qwen4exp"
@@ -126,9 +166,14 @@
       "--pool",
       "1114112",
       "--memory-gib",
-      "80"
+      "80",
+      "--draft-depth",
+      "2"
      ],
-     "ref": "cb9aec60d6b52feb7bfbaed07fdb0e0f8cd60410",
+     "ref": "be91b29c42dad96f13736e15c83529c5327ace8d",
+     "execution": {
+      "draft_depth": 0
+     },
      "memory_bytes": 33800000000,
      "serve_args": [
       "--pool_backing=elastic",
@@ -138,27 +183,65 @@
     }
    ],
    "steps": [
-    "ktest:s15",
     "func:s15",
-    "perf:fun:1",
-    "perf:s15:1",
-    "perf:s15:1",
-    "perf:fun:1",
-    "perf:s15:1",
-    "perf:fun:1",
-    "perf:fun:1",
-    "perf:s15:1",
-    "c4:fun",
-    "c4:s15",
-    "c4:s15",
-    "c4:fun",
-    "c4:s15d",
-    "c4:s15",
-    "c4:s15d",
-    "c4:s15",
-    "c4:s15d",
+    "ktest:s15",
     "gates:s15:full",
-    "coldrepeat:s15"
+    "coldrepeat:s15",
+    "profile:s15",
+    "perf:fun:1",
+    "perf:s15:1",
+    "perf:s15:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:s15:1",
+    "perf:s15:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:s15:1",
+    "perf:s15:1",
+    "perf:fun:1",
+    "perf:fun:1:long",
+    "perf:s15:1:long",
+    "perf:s15:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:s15:1:long",
+    "perf:s15:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:s15:1:long",
+    "perf:s15:1:long",
+    "perf:fun:1:long",
+    "c4:fun",
+    "c4:s15",
+    "c4:s15",
+    "c4:fun",
+    "c4:fun",
+    "c4:s15",
+    "c4:s15",
+    "c4:fun",
+    "c4:s15nd",
+    "textmatch:fun",
+    "textmatch:s15"
+   ]
+  },
+  {
+   "name": "s15f-strix-livespec",
+   "runner": "strix",
+   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
+   "memory_bytes": 83000000000,
+   "kit": null,
+   "llamacpp": "b1397",
+   "env": {
+    "SPEC_ONLY": "1"
+   },
+   "variants": [
+    {
+     "name": "fun"
+    }
+   ],
+   "steps": [
+    "gates:fun:full"
    ]
   }
  ]
