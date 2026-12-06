@@ -114,7 +114,8 @@ def token_info_case(save, rng):
     return c.text()
 
 
-def spec_rows_case(save, rng):
+def spec_rows_case(save, rng, std=False):
+    """std (choice draft.accept.standard): a speculative span's rows before its last carry flags bit 64."""
     S, R = 5, 9
     flags = np.array([1 | 4, 1, 0, 1 | 4, 1 | 4], np.int32)
     meta, rec, _, _ = _packet(rng, S, 40, 3, False, False, flags=flags, lengths=np.array([3, 2, 4, 4, 2]))
@@ -127,7 +128,7 @@ def spec_rows_case(save, rng):
             if rr < R:
                 o[rr] = rec[s]
                 o[rr, 0] = j + 1 if flags[s] & 4 else rec[s, 0]
-                o[rr, 6] = 1
+                o[rr, 6] = 1 | (64 if std and flags[s] & 4 and j < n - 1 else 0)
             rr += 1
     out[:4] = (min(rr, R), 3, 0, 0)
     c = _Case("spec_rows", save)
@@ -190,7 +191,7 @@ def spec_accept_case(save, rng, mrope, mixed, proposal_counts):
     return c.text()
 
 
-def mtp_prepare_case(save, rng, mrope, mixed, pen=False):
+def mtp_prepare_case(save, rng, mrope, mixed, pen=False, keep_t=False):
     """pen (choice draft.propose.penalize): spans 0 and 4 carry the penalty bit (32); their draft rows keep it (flags 33) and get
     the span's 16-byte penalty record at 16 + 40 D + 16 k of the draft packet (the source's at 16 + 40 count + 16 s)."""
     S, T, D, eos = 6, 30, 4, 5
@@ -208,7 +209,7 @@ def mtp_prepare_case(save, rng, mrope, mixed, pen=False):
     k = 0
     for s in range(S):
         if flags[s] & 2 and k < D:
-            dr[k] = rec[s]; dr[k, 0] = 1; dr[k, 2] = 0; dr[k, 4] = k; dr[k, 6] = 1 | (flags[s] & 32 if pen else 0)
+            dr[k] = rec[s]; dr[k, 0] = 1; dr[k, 2] = rec[s, 2] if keep_t else 0; dr[k, 4] = k; dr[k, 6] = 1 | (flags[s] & 32 if pen else 0)
             dids[k] = ids[rec[s, 4] * stride]; slots[k] = rec[s, 4]
             if mrope:
                 draft[4 + 9 * D + k] = tab[s]
@@ -331,7 +332,7 @@ def cases(lib, save, rng, ks="", proposal_counts=False):
     if has("g_token_info"):
         out.append(token_info_case(save, rng))
     if has("g_spec_rows"):
-        out.append(spec_rows_case(save, rng))
+        out.append(spec_rows_case(save, rng, "%std_on = scalar.constant true" in _def(lib, "g_spec_rows")))
     if has("g_spec_accept"):
         verifier = _def(lib, "g_spec_accept")
         mrope = "%m_tv" in verifier
@@ -339,7 +340,8 @@ def cases(lib, save, rng, ks="", proposal_counts=False):
     if has("g_mtp_prepare"):
         mrope = "%m_tv" in _def(lib, "g_mtp_prepare")
         pen = "%pp_flags" in _def(lib, "g_mtp_prepare")   # draft.propose.penalize
-        out += [mtp_prepare_case(save, rng, mrope, False, pen), mtp_prepare_case(save, rng, mrope, True, pen)]
+        keep_t = "%out[%kb, 2]" not in _def(lib, "g_mtp_prepare")   # draft.accept.standard: the draft keeps the span's temperature
+        out += [mtp_prepare_case(save, rng, mrope, False, pen, keep_t), mtp_prepare_case(save, rng, mrope, True, pen, keep_t)]
     if _width(lib, "g_mtp_gather"):
         out.append(mtp_gather_case(save, rng, _width(lib, "g_mtp_gather")))
     if has("g_mtp_advance"):

@@ -121,8 +121,9 @@ def dist_set(model):
     if os.environ.get("SPEC_DIST") != "1":
         return []
     n = int(os.environ.get("SPEC_DIST_N", "200"))
+    base = int.from_bytes(os.urandom(4), "little") % (1 << 30)   # fresh seeds per server: the two samples must be independent
     return [{"model": model, "messages": [{"role": "user", "content": p}], "max_tokens": 16, "temperature": 1.0, "top_p": 0.95, "top_k": 20,
-             "seed": 5000 + s, "chat_template_kwargs": {"enable_thinking": False}} for p in DIST_PROMPTS for s in range(n)]
+             "seed": base + s, "chat_template_kwargs": {"enable_thinking": False}} for p in DIST_PROMPTS for s in range(n)]
 
 
 def record(url, model, path, lean=False):
