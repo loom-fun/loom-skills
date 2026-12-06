@@ -1,29 +1,23 @@
 {
- "_comment": "Qwen4-35B-A3B on the R9700 at 262144 context, follow-up of run 47463598210 (func, ktest, vtest, ABBA perf vs the live set, long rows, 4 streams and full gates of the generated package; programs b04f2881): kernel tests with the windowed-histogram and tie cases of the split selection (programs unchanged), a full-context completion at the R9700 preset's context (the first run's fullctx took the default preset's), and full gates of the live hand-made R9700 set (live, 0d30b911) for the agent gates' attribution. Strix Halo is carried over (its program set does not change).",
- "memory_bytes": 72000000000,
+ "_comment": "gdnpf2 lane: wave-specialized pipelined GDN chunk kernel (hybrid.gdn.chunk11_ws prep2), both variants built from qwen4-strix-gdnpf2 51f10bb2 (base = defaults = s16 programs). Job 1: exact form vs base (ktest, interleaved perf short/long, 4 streams, profiles, text match). Job 2: + gated norm epilogue, skip_long, o16 (numerics-moving): full gates of both sides against the s15 final job's cached llama.cpp references, perf, profile.",
+ "memory_bytes": 83000000000,
  "llama_spec": "matched",
- "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
+ "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
  "kit": null,
  "llamacpp": "b1397",
- "llamacpp_vulkan": "b12973",
  "jobs": [
   {
-   "name": "qwen4-35b-a3b-r9700-256k-ktest",
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
-   "require_preset_r9700": true,
+   "name": "gdnpf2-ws-strix",
+   "runner": "strix",
+   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
+   "memory_bytes": 83000000000,
    "kit": null,
    "llamacpp": "b1397",
-   "llamacpp_vulkan": "b12973",
-   "memory_bytes_r9700": 34000000000,
-   "served_context": 262144,
    "variants": [
     {
-     "name": "gen",
+     "name": "base",
      "build": {
       "LOOM_MEMORY_CAP_GIB": "74"
-     },
-     "config": {
-      "arch": "qwen4exp"
      },
      "build_args": [
       "--context",
@@ -31,32 +25,148 @@
       "--pool",
       "1114112",
       "--memory-gib",
-      "80"
+      "80",
+      "--draft-depth",
+      "2"
      ],
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ]
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "ref": "51f10bb2b01b653eb49ba152fc1a567d0926c480"
     },
     {
-     "name": "live",
-     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@0d30b911492509dbda5bb6534ab5c82f6a3e7096",
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ]
+     "name": "ws2o",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74",
+      "GDN_CHUNK11_WS": "prep2"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80",
+      "--draft-depth",
+      "2"
+     ],
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "ref": "51f10bb2b01b653eb49ba152fc1a567d0926c480"
     }
    ],
    "steps": [
-    "ktest:gen",
-    "fullctx:gen:262056",
-    "gates:live:full"
+    "ktest:ws2o",
+    "smoke:ws2o",
+    "perf:base:1",
+    "perf:ws2o:1",
+    "perf:ws2o:1",
+    "perf:base:1",
+    "perf:base:1",
+    "perf:ws2o:1",
+    "perf:ws2o:1",
+    "perf:base:1",
+    "perf:base:1:long",
+    "perf:ws2o:1:long",
+    "perf:ws2o:1:long",
+    "perf:base:1:long",
+    "perf:base:1:long",
+    "perf:ws2o:1:long",
+    "perf:ws2o:1:long",
+    "perf:base:1:long",
+    "c4:base",
+    "c4:ws2o",
+    "c4:ws2o",
+    "c4:base",
+    "profile:base:pf2k,pf8k",
+    "profile:ws2o:pf2k,pf8k",
+    "textmatch:base",
+    "textmatch:ws2o"
+   ]
+  },
+  {
+   "name": "gdnpf2-wsgo-strix",
+   "runner": "strix",
+   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
+   "memory_bytes": 83000000000,
+   "kit": null,
+   "llamacpp": "b1397",
+   "reference_cache": ".github/devlab/gdnpf2_s15f_strix_llama_cache.tgz",
+   "variants": [
+    {
+     "name": "base",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80",
+      "--draft-depth",
+      "2"
+     ],
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "ref": "51f10bb2b01b653eb49ba152fc1a567d0926c480"
+    },
+    {
+     "name": "ws2go",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74",
+      "GDN_CHUNK11_WS": "prep2",
+      "GDN_CHUNK11_GATE": "1",
+      "GDN_SKIP_LONG": "1",
+      "GDN_O16": "1"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80",
+      "--draft-depth",
+      "2"
+     ],
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "ref": "51f10bb2b01b653eb49ba152fc1a567d0926c480"
+    }
    ],
-   "runner": "r9700"
+   "steps": [
+    "ktest:ws2go",
+    "gates:ws2go:full",
+    "gates:base:full",
+    "perf:base:1",
+    "perf:ws2go:1",
+    "perf:ws2go:1",
+    "perf:base:1",
+    "perf:base:1",
+    "perf:ws2go:1",
+    "perf:ws2go:1",
+    "perf:base:1",
+    "perf:base:1:long",
+    "perf:ws2go:1:long",
+    "perf:ws2go:1:long",
+    "perf:base:1:long",
+    "perf:base:1:long",
+    "perf:ws2go:1:long",
+    "perf:ws2go:1:long",
+    "perf:base:1:long",
+    "c4:base",
+    "c4:ws2go",
+    "c4:ws2go",
+    "c4:base",
+    "profile:ws2go:pf2k,pf8k",
+    "textmatch:base",
+    "textmatch:ws2go"
+   ]
   }
  ]
 }
