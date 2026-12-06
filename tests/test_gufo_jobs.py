@@ -18,6 +18,7 @@ import ab_jobs  # noqa: E402
 import device_jobs  # noqa: E402
 import evidence_fill  # noqa: E402
 from test_ab_jobs import run_script  # noqa: E402
+import gufo_pin  # noqa: E402
 
 QWEN4 = "Qwen-Qwen4-35B-A3B-loom"
 GUFO = {"image": "ghcr.io/o/gufo-runtime@sha256:" + "a" * 64, "model": "o/r@" + "b" * 40 + "/m-00001-of-00002.gguf",
@@ -75,11 +76,18 @@ class Helpers(unittest.TestCase):
 
 
 class StrixCard(unittest.TestCase):
-    """The Qwen4-35B-A3B card's own entry (Strix Halo): every full and fill Strix job with the baselines measures its Gufo column."""
+    """A Strix Halo card with a Gufo pin (gufo_pin.PIN on the Qwen4-35B-A3B entry): every full and fill Strix job with the baselines measures
+    its Gufo column."""
+
+    def setUp(self):
+        self.enterContext(gufo_pin.pinned(ab_jobs))
 
     def test_entry_pins_image_and_files(self):
-        m = next(m for m in json.load(open(os.path.join(ROOT, ".github", "nightly-models.json")))["models"] if m["repo"].endswith("/" + QWEN4))
-        g = m["gufo"]["strix-halo"]
+        pins = [g for m in json.load(open(os.path.join(ROOT, ".github", "nightly-models.json")))["models"] for g in (m.get("gufo") or {}).values()]
+        for g in [gufo_pin.PIN, *pins]:
+            self.check_pin(g)
+
+    def check_pin(self, g):
         self.assertRegex(g["image"], r"@sha256:[0-9a-f]{64}$")
         for k in ("model", "draft", "projector"):
             self.assertRegex(g[k], r"^[^/@]+/[^/@]+@[0-9a-f]{40}/.+\.gguf$")
@@ -235,6 +243,7 @@ class EvidenceFill(unittest.TestCase):
         return err.getvalue()
 
     def test_gufo_line_only_for_cards_with_a_gufo_block(self):
+        self.enterContext(gufo_pin.pinned(evidence_fill))
         self.assertIn("gufoperf      MISSING for the pinned Gufo 0.40.0 (37f2000)", self.report(QWEN4))
         self.assertNotIn("gufoperf", self.report("ggml-org-Qwen3-4B-loom"))
 
