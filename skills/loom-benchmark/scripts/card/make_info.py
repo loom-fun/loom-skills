@@ -55,7 +55,8 @@ byte-identical files.
       "loom_drafted": whether the run drafted, from its acceptance and per-stream counts); --c4-llama the baseline engine undrafted and --c4-llama-drafted with its drafting flags (or
       unsupported:REASON): the faster is the row's baseline ("baseline_drafting"), the slower kept as "baseline_alternative".
       --backend B --merge-rows: this session's rows of the further backend replace those rows of the stored session at build (its other
-      rows stay; each replaced row records its job as "baseline_from"); without it the session replaces the stored one.
+      rows stay; each replaced row records its job as "baseline_from"; a --differs line replaces the stored line on its topic, the text
+      before ": "); without it the session replaces the stored one.
       --baseline-from-info OLD.json (instead of --llama-jsonl): a Loom-only job. Each row's llama.cpp value (and its runs) is the one OLD.json's card shows for
       --gpu, and the row records where it was measured (metric "baseline_from": the old session's date and source, which build puts into sources): the card
       says Loom and llama.cpp come from different jobs on the same runner type, never "same job".
@@ -590,8 +591,11 @@ def cmd_build(a):
             prev = st["baselines"].get(perf["backend"])
             if perf.get("merge") and prev:   # perf --metrics on a further backend: those rows replace the stored session's, each naming its job
                 rows = {k: dict(m, baseline_from={"date": sess["date"], "source": sess["source"]}) for k, m in sess["metrics"].items()}
-                differs = list(prev["baseline"].get("differs") or [])
-                differs += [d for d in (perf["baseline"].get("differs") or []) if d not in differs]
+                # this job's differs lines: one on the same topic ("engine: ...") replaces the stored line, others are added
+                topic = lambda t: t.split(": ", 1)[0] if ": " in t else None
+                new = perf["baseline"].get("differs") or []
+                differs = [d for d in prev["baseline"].get("differs") or [] if not (topic(d) and topic(d) in {topic(n) for n in new})]
+                differs += [d for d in new if d not in differs]
                 st["baselines"][perf["backend"]] = {"baseline": dict(prev["baseline"], **({"differs": differs} if differs else {})),
                                                     "session": dict(prev["session"], metrics={**prev["session"]["metrics"], **rows})}
             else:

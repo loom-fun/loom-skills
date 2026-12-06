@@ -20,6 +20,7 @@ import evidence_fill  # noqa: E402
 from test_ab_jobs import run_script  # noqa: E402
 
 QWEN4 = "Qwen-Qwen4-35B-A3B-loom"
+C4_LLAMA = ["llamac4@rocm.nodraft", "llamac4@rocm", "llamac4@vulkan.perslot.nodraft", "llamac4@vulkan"]   # llama.cpp's 4 streams, both backends and loads
 GUFO = {"image": "ghcr.io/o/gufo-runtime@sha256:" + "a" * 64, "model": "o/r@" + "b" * 40 + "/m-00001-of-00002.gguf",
         "draft": "o/r@" + "b" * 40 + "/m-00001-of-00002.gguf", "speculative": "mtp", "projector": "o/r@" + "b" * 40 + "/mmproj.gguf",
         "context": 65536, "version": "0.40.0 (37f2000)", "label": "Gufo (Q4)", "differs": ["model: its own file"]}
@@ -127,18 +128,18 @@ class StrixCard(unittest.TestCase):
         json.dump({QWEN4: {"strix-halo": {"have": loom, "add": []}}}, open(have, "w"))
         j = strix("--baselines", "--preset", "fill", "--have", have, QWEN4)   # llama.cpp's 4 streams not yet measured both ways (rule 4)
         # Loom's 4 streams (the shipped preset, c4:staging) are re-run with them although stored: every engine of the row from one job
-        self.assertEqual(j["steps"], ["gufoperf:1"] * 3 + ["gufoperf:1:long"] * 3 + ["c4:staging"] * 2
-                         + ["gufoc4", "gufoc4d", "llamac4@rocm.nodraft", "llamac4@rocm", "llamac4@vulkan.perslot.nodraft", "llamac4@vulkan"])
+        self.assertEqual(j["steps"], ["gufoperf:1"] * 3 + ["gufoperf:1:long"] * 3 + ["c4:staging"] * 2 + ["gufoc4", "gufoc4d"] + C4_LLAMA)
         self.assertEqual([v["name"] for v in j["variants"]], ["staging"])
         loom += ["llama_rocm_c4:b1397", "llama_vulkan_c4:b12211"]
         json.dump({QWEN4: {"strix-halo": {"have": loom, "add": []}}}, open(have, "w"))
         j = strix("--baselines", "--preset", "fill", "--have", have, QWEN4)
-        self.assertEqual(j["steps"], ["gufoperf:1"] * 3 + ["gufoperf:1:long"] * 3 + ["c4:staging"] * 2 + ["gufoc4", "gufoc4d"])
+        # Gufo's rows not measured: its 4 streams re-measure the whole 4-stream row (Loom's, llama.cpp's both backends and loads, Gufo's)
+        self.assertEqual(j["steps"], ["gufoperf:1"] * 3 + ["gufoperf:1:long"] * 3 + ["c4:staging"] * 2 + ["gufoc4", "gufoc4d"] + C4_LLAMA)
         self.assertIn("gufo", j)
         json.dump({QWEN4: {"strix-halo": {"have": loom + ["gufoperf:0.40.0 (37f2000)"], "add": ["longout"]}}}, open(have, "w"))
         j = strix("--baselines", "--preset", "fill", "--have", have, QWEN4)   # 1-stream rows kept; 4 streams measured one way only: both loads
-        # the Gufo-only 4-stream fill (Qwen4's next one): Loom's 4 streams re-run in the same job, nothing else of Loom's
-        self.assertEqual(j["steps"], ["c4:staging"] * 2 + ["gufoc4", "gufoc4d", "longout:staging"])
+        # the Gufo-missing 4-stream fill (Qwen4's next one): every engine's 4 streams re-run in the same job, nothing else of Loom's
+        self.assertEqual(j["steps"], ["c4:staging"] * 2 + ["gufoc4", "gufoc4d"] + C4_LLAMA + ["longout:staging"])
         self.assertEqual([v["name"] for v in j["variants"]], ["staging"])
         self.assertIn("gufo", j)
         json.dump({QWEN4: {"strix-halo": {"have": loom + ["gufoperf:0.40.0 (37f2000)", "gufo_c4:0.40.0 (37f2000)"], "add": ["longout"]}}},
@@ -148,7 +149,7 @@ class StrixCard(unittest.TestCase):
         self.assertNotIn("gufo", j)
         json.dump({QWEN4: {"strix-halo": {"have": loom + ["gufoperf:0.35.0 (0260e11)"], "add": []}}}, open(have, "w"))
         j = strix("--baselines", "--preset", "fill", "--have", have, QWEN4)   # an older release's rows: the column is re-measured
-        self.assertEqual(j["steps"], ["gufoperf:1"] * 3 + ["gufoperf:1:long"] * 3 + ["c4:staging"] * 2 + ["gufoc4", "gufoc4d"])
+        self.assertEqual(j["steps"], ["gufoperf:1"] * 3 + ["gufoperf:1:long"] * 3 + ["c4:staging"] * 2 + ["gufoc4", "gufoc4d"] + C4_LLAMA)
         self.assertIn("gufo", j)
 
 

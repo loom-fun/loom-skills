@@ -76,7 +76,7 @@ class Presets(unittest.TestCase):
         self.assertEqual(job_presets.have_for({"have": ["llama_rocm:b1397", "gates:dev"], "add": ["longout"]}),
                          ({"llama_rocm", "gates:dev"}, ["longout"]))
         self.assertEqual(job_presets.apply("fill", full, "staging", "dev", "r9700", have - {"llama_rocm_c4"}),   # 4 streams both ways (rule 4)
-                         ["llamac4@rocm.nodraft"])
+                         ["llamac4@rocm.nodraft", "vllmc4:3"])   # the whole 4-stream row from one job: every engine's c4 step re-runs
         self.assertEqual(job_presets.have_for({"have": ["llama_rocm_c4:b1397"]}), ({"llama_rocm_c4"}, []))
 
     def test_fill_generators(self):
@@ -85,7 +85,8 @@ class Presets(unittest.TestCase):
         have = os.path.join(d, "have.json")
         json.dump({SLUG: {R9: {"have": ["func", "ktest", "gates:dev", "perf", "perf_long", "vllm"], "add": ["longout"]}}}, open(have, "w"))
         c = gen("device_jobs.py", "--preset", "fill", "--have", have, SLUG)
-        self.assertEqual(c["steps"], ["profile:card", "c4:card", "c4:nodraft", "longout:card"])   # 4 streams as shipped, then undrafted (diagnostic)
+        # 4 streams as shipped, then undrafted (diagnostic); vLLM's 4 streams re-run with Loom's: the row from one job
+        self.assertEqual(c["steps"], ["profile:card", "c4:card", "c4:nodraft", "vllmc4:3", "longout:card"])
         self.assertEqual([v["name"] for v in c["variants"]], ["card", "nodraft"])
         ab = gen("ab_jobs.py", "--preset", "fill", "--have", have, "--old-org", "loom-fun-staging", SLUG)
         self.assertEqual(ab["steps"], ["profile:staging", "c4:fun", "c4:staging", "c4:staging", "c4:fun", "c4:stagingnd", "longout:staging"])

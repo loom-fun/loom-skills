@@ -101,8 +101,10 @@ For DevLab-backed devices, use the elastic pool to sweep cards' gates and perfor
    --fetched-programs "$(cat programs_sha256.txt)"` on the job's artifact (write JOB_DEVICE.json and JOB_HRX.json with
    `card/pull_devlab.py --identity JOBDIR --device-out JOB_DEVICE.json --hrx-out JOB_HRX.json`: the runner and the SDK
    the job recorded; `none` if absent; `--source-kind devlab` is perf's default, `--source-kind local` is refused except for a power-mode card, below), and
-   rebuild the card as above. A job that measured only the 4-stream rows (a fill): the same without `--loom-jsonl` / `--llama-jsonl`, with
-   `--metrics streams4` and `--baseline-args` the card's own (the 1-stream server's), so the stored 1-stream rows stay (`fleet/regen.py` does this).
+   rebuild the card as above. A job that measured only the 4-stream rows (a fill) re-measured every engine of the row, and goes in as one
+   4-stream-only session: the same without `--loom-jsonl` / `--llama-jsonl`, with `--metrics streams4` and `--baseline-args` the card's own
+   (the 1-stream server's); Vulkan and Gufo with `--merge-rows --metrics streams4`. The stored 1-stream rows stay; `fleet/regen.py` does this
+   and refuses a 4-stream-only job that lacks an engine the card shows.
    **Vulkan baseline** (every card, one job each; the same workloads and `llama_spec` as the ROCm baseline): job fields
    `llamacpp_vulkan: "b12211"`, variant `{"name": "card"}`, steps `llama@vulkan.np1:2 llama@vulkan.np1:2:long llamac4@vulkan.perslot.nodraft llamac4@vulkan` (the same drafting choice as ROCm on 1-stream rows; 4 streams both ways)
    (stored ROCm and Loom rows are reused while their inputs are unchanged, rule 17); at the card's own `memory_bytes`. Ingest:
@@ -130,11 +132,14 @@ card update never re-runs what a job on the same programs already measured, stag
    that picked the build). It prints, per item (func, kernel tests, gates, profile, short and long rows, 4 streams, llama.cpp), where
    the evidence is or `MISSING`, the `--fetched-programs` file to ingest a job's evidence with (`programs_sha256_<V>.txt` for a
    variant built in the job, `programs_sha256.txt` for the job's own card), and `ADD longout` when the package raised `max_tokens`.
-   Stored llama.cpp and vLLM rows are kept for the build they were measured with; a fill job never re-measures a reference engine,
-   except a llama.cpp 4-stream row measured one way only (methodology rule 4 measures it with and without drafting).
+   Stored llama.cpp and vLLM rows are kept for the build they were measured with; a fill job never re-measures a reference engine's
+   1-stream rows. Its 4 streams are the exception: when any engine's 4 streams are re-measured (for example a llama.cpp or Gufo row
+   measured one way only: methodology rule 4 measures it with and without drafting), every engine's are, in one job.
 3. Ingest what jobs already measured (step 3 above, with that `--fetched-programs`), publish the card, then dispatch only the rest:
    `device_jobs.py --device GPU --preset fill --have HAVE.json SLUG` (or `ab_jobs.py ... --preset fill --have HAVE.json`). A job with
-   nothing left is not written. A job that re-measures llama.cpp's 4 streams also re-runs Loom's (`c4:NEW`): both engines of the row from one job. `device_jobs.py --build` measures a package before it is staged, device preset included (the
+   nothing left is not written. A job that re-measures any engine's 4 streams re-runs the whole row: Loom's (`c4:NEW`), llama.cpp's
+   (`llamac4@rocm` and `@vulkan`, both loads), Gufo's (`gufoc4`, `gufoc4d`) where the card has a Gufo pin, and vLLM's (`vllmc4`) where
+   the card has it (methodology rule 5: the row's engines from one job). `device_jobs.py --build` measures a package before it is staged, device preset included (the
    built variant gets the preset `make_info.py build --fit` writes), so staging never has to come first.
 4. A card with a Gufo column records its setup in its `nightly-models.json` entry, `gufo` per GPU (the job field `gufo` of the
    `devlab_perf.sh` header, plus `label` and `differs` for the ingest). `ab_jobs.py --baselines` and `device_jobs.py` then add the
@@ -144,8 +149,9 @@ card update never re-runs what a job on the same programs already measured, stag
    ways when the entry's `speculative` is not off). Ingest them as the local recipe below does, with the entry's `label` and
    `differs`, adding `--c4-llama-drafted c4_gufo_drafted.txt` beside `--c4-llama c4_gufo.txt`: Gufo's 4-stream row is its faster
    load (rule 4). When `gufoc4d` SKIPs (`speculative` off) leave the flag off; when it ERRORs (Gufo refuses to draft 4 sessions) pass
-   `--c4-llama-drafted "unsupported:REASON"` with its message. A fill job that measured only Gufo's 4 streams (`gufoc4` + `gufoc4d`)
-   is ingested with `--merge-rows --metrics streams4` and no `--llama-jsonl` (as a Vulkan fill above), so the stored 1-stream rows stay.
+   `--c4-llama-drafted "unsupported:REASON"` with its message. In a 4-stream-only fill Gufo's row goes in with `--merge-rows --metrics
+   streams4` and no `--llama-jsonl` (as Vulkan's), so its stored 1-stream rows stay; the entry's `differs` line on a topic (`engine: ...`)
+   replaces the stored line on that topic. `fleet/regen.py` ingests Gufo's files this way.
 
 ## Regeneration safety
 
