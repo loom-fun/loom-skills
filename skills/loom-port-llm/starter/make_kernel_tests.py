@@ -3091,7 +3091,7 @@ def _q6k_pack(codes, sc, d):
 
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "draft"))
-import prep_weights as _pw_fm  # noqa: E402
+import prep_weights as _pw_fm  # noqa: E402  (also the head-pieces cases' reference)
 if _pw_fm.first_max() and "@g_prep_q6_k_q4_0(" in (_pkg_llm_text() or ""):
     rng_fm = np.random.default_rng(32)   # its own stream: the shared rng's draws stay as without the choice
     NS = 4; G = NS * 8
@@ -3278,8 +3278,7 @@ if _RSK and not SAME:
 # is prepared from its own source rows of the BF16 head (g_prep_bf16r_<fmt> at the piece's offsets, the ranges its policy entry stages) and
 # its _pc<LC> kernels write the whole head's chunks: logits and partials bit-identical to the whole copy's kernel (1 and 4 spans).
 for _pfx, _rows, _P, _n, _fmt, _suf, _root in HEAD_PIECE_SETS:
-    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "draft"))
-    import prep_weights as _pw
+    _pw = _pw_fm   # draft/prep_weights.py, imported for the first_max case
     V_ = cfg["vocab"]
     _N, _base = (_PH[0], _PH[0] + _PH[1]) if (_root == "%w_phead" and _PH) else (V_, V_)
     _ents, _sizes = _pw.piece_entries(_fmt, "k", _N, _base, V_, H, _P, "p")
