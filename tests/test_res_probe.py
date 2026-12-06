@@ -19,13 +19,22 @@ def session(d, name, rows, joules):
     return p
 
 
+def profile(d, prefix, busy_ms, epochs):
+    """A profile_stats.py --json output and its profile_requests.py output beside it."""
+    json.dump({"scenario": "dec", "busy_ms": busy_ms, "steps": 1.0}, open(os.path.join(d, prefix + ".json"), "w"))
+    open(os.path.join(d, prefix + ".req.json"), "w").write(json.dumps({"scenario": "dec", "completed_epochs": epochs}) + "\n")
+    return os.path.join(d, prefix + ".json")
+
+
 class Judge(unittest.TestCase):
-    def verdicts(self, base, var):
+    def verdicts(self, base, var, prof_base=(), prof_var=()):
         with tempfile.TemporaryDirectory() as d:
             b = [session(d, f"b{i}.json", r, j) for i, (r, j) in enumerate(base)]
             v = [session(d, f"v{i}.json", r, j) for i, (r, j) in enumerate(var)]
+            pb = [profile(d, f"pb{i}", ms, n) for i, (ms, n) in enumerate(prof_base)]
+            pv = [profile(d, f"pv{i}", ms, n) for i, (ms, n) in enumerate(prof_var)]
             with redirect_stdout(io.StringIO()):
-                return res_probe.judge(b, v)
+                return res_probe.judge(b, v, pb, pv)
 
     def test_identical_sessions_tie(self):
         s = [(4.0, 1.6 + 0.01 * i) for i in range(6)]
@@ -42,6 +51,25 @@ class Judge(unittest.TestCase):
         v = self.verdicts(base, [(4.0, 1.55)] * 6)
         self.assertEqual(v["dec.j_per_tok"]["verdict"], "TIE")
 
+    def test_the_larger_spread_of_the_two_builds_counts(self):
+        var = [(4.0, j) for j in (1.3, 1.4, 1.5, 1.6, 1.7, 1.5)]
+        v = self.verdicts([(4.0, 1.70)] * 6, var)
+        self.assertEqual(v["dec.j_per_tok"]["verdict"], "TIE")
+
+    def test_speed_is_info_only(self):
+        v = self.verdicts([(4.0, 1.6)] * 6, [(4.0, 1.6)] * 6)
+        self.assertEqual(v["dec.tps"]["verdict"], "info")
+        self.assertNotIn("threshold", v["dec.tps"])
+
+    def test_gpu_ms_per_step_from_profiles(self):
+        v = self.verdicts([(4.0, 1.6)] * 6, [(4.0, 1.6)] * 6, [(1000.0, 100)] * 6, [(900.0, 100)] * 6)
+        self.assertAlmostEqual(v["dec.device_ms_per_step"]["base_median"], 10.0)
+        self.assertEqual(v["dec.device_ms_per_step"]["verdict"], "FREED")
+
+    def test_a_profile_without_epochs_is_an_error(self):
+        with self.assertRaises(SystemExit):
+            self.verdicts([(4.0, 1.6)], [(4.0, 1.6)], [(1000.0, 0)], [(900.0, 100)])
+
     def test_too_few_sessions_never_frees(self):
         v = self.verdicts([(4.0, 1.70)] * 2, [(3.7, 1.55)] * 2)
         self.assertTrue(v["dec.j_per_tok"]["verdict"].startswith("TIE ("))
@@ -57,7 +85,8 @@ class Counters(unittest.TestCase):
             f'loom_serve_model_observation_total{{model="{m}",kind="text",field="{f}",unit="x"}} {v}'
             for m, f, v in (("A", "decode_tokens", 100), ("B", "decode_tokens", 0), ("A", "completed_epochs", 50),
                             ("B", "completed_epochs", 7)))
-        resp = mock.Mock(text=text)
+        text += '\nloom_serve_model_observation_other{model="A",kind="text",field="completed_epochs",unit="x"} 3'
+        resp = mock.Mock(text=text, status_code=200)
         with mock.patch("requests.get", return_value=resp):
             self.assertEqual(res_probe.counters("http://x", "A"), {"decode_tokens": 100.0, "completed_epochs": 50.0})
 

@@ -54,22 +54,25 @@ DOC_SIZES = (1000, 2000, 8000, 16000, 32000)
 DRAFT_COUNTERS = ("draft_proposed_tokens", "draft_accepted_inputs")
 
 
-def draft_counters(text):
-    """loom-serve's cumulative speculative decoding counters {draft_proposed_tokens, draft_accepted_inputs} from its
-    /metrics text ({} when it has none: no drafting, or llama-server)."""
+def draft_counters(text, model=None, fields=DRAFT_COUNTERS):
+    """loom-serve's cumulative counters (default: speculative decoding {draft_proposed_tokens, draft_accepted_inputs}) from its
+    /metrics text ({} when it has none: no drafting, or llama-server). With model, only that model's
+    loom_serve_model_observation_total{...} lines count (a server serving two builds keeps one set per model)."""
     vals = {}
     for line in (text or "").splitlines():
-        for k in DRAFT_COUNTERS:
+        if model is not None and not (line.startswith("loom_serve_model_observation_total{") and f'model="{model}"' in line):
+            continue
+        for k in fields:
             if f'field="{k}"' in line:
                 vals[k] = float(line.split()[-1])
     return vals
 
 
-def server_draft_counters(url):
+def server_draft_counters(url, model=None, fields=DRAFT_COUNTERS):
     """draft_counters() of a running server's /metrics, or {} when it serves none."""
     try:
         r = requests.get(url + "/metrics", timeout=30)
-        return draft_counters(r.text) if r.status_code == 200 else {}
+        return draft_counters(r.text, model, fields) if r.status_code == 200 else {}
     except requests.RequestException:
         return {}
 

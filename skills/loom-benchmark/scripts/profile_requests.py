@@ -11,7 +11,8 @@ usage: profile_requests.py URL MODEL SCENARIO [--reps K] [--depth D] [--tokens N
   img     K one-image chat requests (the vision gate's 640x480 shapes image, a fresh pixel nonce each), max_tokens 2: the image
                 encoder and the image prefill
   img_chart / img_photo   the same with the vision gate's 800x500 chart / 1024x768 photo image (image_ttft.py's other cases)
-Prints one JSON line: scenario, requests (prompt/completion tokens, ttft, decode tok/s), draft counter deltas."""
+Prints one JSON line: scenario, requests (prompt/completion tokens, ttft, decode tok/s), draft counter deltas, and the model's
+completed_epochs delta (every epoch of the requests, prefill included; loom-optimize res_probe.py --judge divides busy ms by it)."""
 import argparse
 import json
 import os
@@ -94,6 +95,7 @@ out = {"scenario": a.scenario, "warmup_mode": "perf-essay" if a.perf_warmup else
        "warmup": go(warmup, 300 if a.perf_warmup else 2)}
 if a.scenario != "probe":
     before = server_draft_counters(a.url)
+    epochs_before = server_draft_counters(a.url, a.model, ("completed_epochs",)).get("completed_epochs")
     if a.perf_warmup:
         out["warmup_draft"] = {k: before.get(k, 0) - before_warmup.get(k, 0) for k in before}
     reqs = []
@@ -121,6 +123,9 @@ if a.scenario != "probe":
         out["prompt_mode"] = "literal-perf" if a.literal_decode else "nonce"
         reqs.append(go(content, a.tokens))
     after = server_draft_counters(a.url)
+    epochs_after = server_draft_counters(a.url, a.model, ("completed_epochs",)).get("completed_epochs")
+    if epochs_before is not None and epochs_after is not None:   # every epoch of the scenario's requests, prefill included
+        out["completed_epochs"] = epochs_after - epochs_before
     out["requests"] = reqs
     out["draft"] = {k: after.get(k, 0) - before.get(k, 0) for k in after}
 print(json.dumps(out), flush=True)

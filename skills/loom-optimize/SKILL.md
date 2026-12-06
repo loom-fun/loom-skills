@@ -70,8 +70,9 @@ are in the other KB nodes at the most specific level; write what you learn back 
 6. **Perf-only rounds.** End-to-end A/B of base vs variant(s), interleaved ABBA: on DevLab the `iterate` preset, or `ab_perf.py` on one
    loom-serve on a local GPU the user assigned ("Fast iteration"). In a local round, the same sessions also measure the resources
    the change can free (decision rules, section 3, "What an end-to-end A/B measures" and "Does a change save energy or GPU time?"): `res_probe.py`
-   per session with one `--nonce` for both sides, then `res_probe.py --judge` over the session files; a HAL profile per session for
-   device ms per step by bucket. Profile the winner (step 2) before the next design.
+   per session with one `--nonce` for both sides, then `res_probe.py --judge` over the session files. GPU busy ms per step comes
+   from HAL profiles (step 2) taken in separate sessions, never the energy or tok/s ones (the profiler slows them): give their
+   `profile_stats.py --json` files to `--judge` as `--prof-base` / `--prof-vs`. Profile the winner (step 2) before the next design.
 7. **Gates** on every build you intend to keep, numerics-moving variants as soon as they win (decision rules, section 5): `LEVEL=dev
    gates.sh` locally for a build that stays a loop check, the `final` preset on DevLab for a build headed to a card (its gate
    evidence comes from DevLab); never both on one GPU type (section 7). Against the cached references ("Step 5"). A failure is
