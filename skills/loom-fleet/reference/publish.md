@@ -101,8 +101,14 @@ For DevLab-backed devices, use the elastic pool to sweep cards' gates and perfor
    --fetched-programs "$(cat programs_sha256.txt)"` on the job's artifact (write JOB_DEVICE.json and JOB_HRX.json with
    `card/pull_devlab.py --identity JOBDIR --device-out JOB_DEVICE.json --hrx-out JOB_HRX.json`: the runner and the SDK
    the job recorded; `none` if absent; `--source-kind devlab` is perf's default, `--source-kind local` is refused except for a power-mode card, below), and
-   rebuild the card as above. A job that measured only the 4-stream rows (a fill): the same without `--loom-jsonl` / `--llama-jsonl`, with
-   `--metrics streams4` and `--baseline-args` the card's own (the 1-stream server's), so the stored 1-stream rows stay (`fleet/regen.py` does this).
+   rebuild the card as above. A job that measured only 4-stream loads (a fill: only the stale or missing ones, methodology rule 17) goes
+   in row by row, never as the row's new latest session, so every other value keeps its own job: Loom's alone with `--c4-loom ...
+   --metrics streams4 --baseline-from-info info_prev.json` (as a Loom-only job); Loom's and llama.cpp ROCm's together as above, without
+   `--loom-jsonl` / `--llama-jsonl`, with `--metrics streams4` and the card's `--baseline-args`; llama.cpp ROCm's alone with `--merge-rows
+   --metrics streams4 --c4-llama ...` (no `--backend`: its value replaces the baseline of the row the card shows, on the card's build);
+   Vulkan's and Gufo's with `--backend vulkan|gufo --merge-rows --metrics streams4`. Each merged row records its job (`baseline_from`):
+   the card names both sides' runs (the reuse note for ROCm, "streams4 measured DATE; source" for Vulkan and Gufo). `fleet/regen.py`
+   does this, and refuses a job with nothing to ingest.
    **Vulkan baseline** (every card, one job each; the same workloads and `llama_spec` as the ROCm baseline): job fields
    `llamacpp_vulkan: "b12211"`, variant `{"name": "card"}`, steps `llama@vulkan.np1:2 llama@vulkan.np1:2:long llamac4@vulkan.perslot.nodraft llamac4@vulkan` (the same drafting choice as ROCm on 1-stream rows; 4 streams both ways)
    (stored ROCm and Loom rows are reused while their inputs are unchanged, rule 17); at the card's own `memory_bytes`. Ingest:
@@ -130,8 +136,9 @@ card update never re-runs what a job on the same programs already measured, stag
    that picked the build). It prints, per item (func, kernel tests, gates, profile, short and long rows, 4 streams, llama.cpp), where
    the evidence is or `MISSING`, the `--fetched-programs` file to ingest a job's evidence with (`programs_sha256_<V>.txt` for a
    variant built in the job, `programs_sha256.txt` for the job's own card), and `ADD longout` when the package raised `max_tokens`.
-   Stored llama.cpp and vLLM rows are kept for the build they were measured with; a fill job never re-measures a reference engine,
-   except a llama.cpp 4-stream row measured one way only (methodology rule 4 measures it with and without drafting).
+   Stored llama.cpp and vLLM rows are kept for the build they were measured with (methodology rule 17); a fill job re-measures only a
+   stale or missing load, e.g. a 4-stream row measured one way only (rule 4 measures llama.cpp's and Gufo's with and without drafting),
+   and never re-runs another engine's row only to have it in the same job.
 3. Ingest what jobs already measured (step 3 above, with that `--fetched-programs`), publish the card, then dispatch only the rest:
    `device_jobs.py --device GPU --preset fill --have HAVE.json SLUG` (or `ab_jobs.py ... --preset fill --have HAVE.json`). A job with
    nothing left is not written. `device_jobs.py --build` measures a package before it is staged, device preset included (the
@@ -145,7 +152,8 @@ card update never re-runs what a job on the same programs already measured, stag
    `differs`, adding `--c4-llama-drafted c4_gufo_drafted.txt` beside `--c4-llama c4_gufo.txt`: Gufo's 4-stream row is its faster
    load (rule 4). When `gufoc4d` SKIPs (`speculative` off) leave the flag off; when it ERRORs (Gufo refuses to draft 4 sessions) pass
    `--c4-llama-drafted "unsupported:REASON"` with its message. A fill job that measured only Gufo's 4 streams (`gufoc4` + `gufoc4d`)
-   is ingested with `--merge-rows --metrics streams4` and no `--llama-jsonl` (as a Vulkan fill above), so the stored 1-stream rows stay.
+   is ingested with `--merge-rows --metrics streams4` and no `--llama-jsonl` (as a Vulkan fill above), so the stored 1-stream rows stay;
+   an entry `differs` line replaces Gufo's one stored line on its topic (`engine: ...`). `fleet/regen.py` ingests Gufo's files this way.
 
 ## Regeneration safety
 
