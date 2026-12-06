@@ -1,7 +1,7 @@
 {
  "key": {
   "build": "b1397",
-  "config": "thinking=off;mods=;kv=//auto;spec=--spec-type draft-mtp --spec-draft-model {drafter} -ngl 99",
+  "config": "thinking=off;mods=;kv=//auto;extra=;spec=--spec-type draft-mtp --spec-draft-model {drafter} -ngl 99",
   "device": "strix",
   "engine": "llama.cpp-rocm",
   "model": "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf:c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8,Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf:419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4,mmproj-BF16.gguf:db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e,mtp-Qwen4-35B-A3B-Q8_0.gguf:397b01d27efe1fc0f3f53bafb33f9d4f065cb1c22d7e4b5d042823e03b571f89",

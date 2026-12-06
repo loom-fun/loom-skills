@@ -599,19 +599,17 @@ def cmd_build(a):
         if ev.get("serve"):   # how this GPU serves the package: {"memory_bytes", "served_context"}
             st["meta"].update({k: v for k, v in ev["serve"].items() if v is not None})
         if perf.get("backend"):   # a further llama.cpp backend (make_info.py perf --backend): kept apart from the sessions
-            sess = dict(session, source=sources.add(session["source"]))
+            sess = session_ids(session, sources)
             prev = st["baselines"].get(perf["backend"])
             if perf.get("merge") and prev:   # perf --metrics on a further backend: those rows replace the stored session's, each naming its job
-                rows = {k: dict(m, baseline_from={"date": sess["date"], "source": sess["source"]}) for k, m in sess["metrics"].items()}
+                rows = {k: dict(m, baseline_from=m.get("baseline_from") or {"date": sess["date"], "source": sess["source"]}) for k, m in sess["metrics"].items()}
                 differs = merged_differs(prev["baseline"].get("differs") or [], perf["baseline"].get("differs") or [])
                 st["baselines"][perf["backend"]] = {"baseline": dict(prev["baseline"], **({"differs": differs} if differs else {})),
                                                     "session": dict(prev["session"], metrics={**prev["session"]["metrics"], **rows})}
             else:
-                sess["metrics"] = {k: (dict(m, baseline_from=dict(m["baseline_from"], source=sources.add(m["baseline_from"]["source"])))
-                                       if m.get("baseline_from") else m) for k, m in sess["metrics"].items()}   # rows restored from the baseline cache
                 st["baselines"][perf["backend"]] = {"baseline": perf["baseline"], "session": sess}
         elif perf.get("merge"):   # the main baseline's rows re-measured alone (perf --merge-rows)
-            merge_baseline_rows(st, perf, dict(session, source=sources.add(session["source"])), path)
+            merge_baseline_rows(st, perf, session_ids(session, sources), path)
         else:
             if perf and xsj_enabled(gpu):
                 st["baseline"] = merge_xsj_rocm_baseline(st["baseline"], st["sessions"],
@@ -1123,6 +1121,13 @@ def merged_differs(stored, new):
     return out
 
 
+def session_ids(session, sources):
+    """SESSION with its source (and the source of each row restored from the baseline cache) interned as source ids."""
+    return dict(session, source=sources.add(session["source"]),
+                metrics={k: (dict(m, baseline_from=dict(m["baseline_from"], source=sources.add(m["baseline_from"]["source"])))
+                             if isinstance((m.get("baseline_from") or {}).get("source"), dict) else m) for k, m in session["metrics"].items()})
+
+
 def merge_baseline_rows(st, perf, sess, path):
     """make_info.py perf --merge-rows of the main baseline (llama.cpp ROCm, or vLLM): each row's value replaces the baseline of the session
     the card shows for that row (its Loom value stays, from its own job), recording this job as baseline_from (the card's reuse note names
@@ -1138,7 +1143,7 @@ def merge_baseline_rows(st, perf, sess, path):
         row = {f: v for f, v in st["sessions"][i]["metrics"][k].items()
                if f not in ("baseline", "baseline_runs", "baseline_drafting", "baseline_alternative", "baseline_from")}
         row.update({f: m[f] for f in ("baseline", "baseline_runs", "baseline_drafting", "baseline_alternative") if m.get(f) is not None},
-                   baseline_from={"date": sess["date"], "source": sess["source"]})
+                   baseline_from=m.get("baseline_from") or {"date": sess["date"], "source": sess["source"]})   # a row restored from the baseline cache names its cached run
         st["sessions"][i] = dict(st["sessions"][i], metrics={**st["sessions"][i]["metrics"], k: row})
 
 
@@ -1153,10 +1158,20 @@ def cached_baseline_from(metrics, hits_path, engine):
     for k, m in metrics.items():
         if m.get("baseline") is None:
             continue
+        sampled = k in SAMPLED_KEYS
         c4 = GREEDY_OF.get(k, k) == "streams4"
         long = k in LONG_ROWS
-        pick = [h for h in hits if (h["key"]["workload"].startswith(("llamac4", "gufoc4")) == c4)
-                and (c4 or h["key"]["workload"].endswith(":long") == long)]
+
+        def covers(h):   # the hit measured this row: same sampling, same kind of step, the same load (drafted or not) for the 4-stream row
+            w = h["key"]["workload"]
+            if (h["key"].get("sampling", "greedy") == "greedy") == sampled:
+                return False
+            if w.startswith(("llamac4", "gufoc4")) != c4:
+                return False
+            if c4:   # rule 4: the row is the baseline's faster load; the hit must be that load
+                return (w.startswith("gufoc4d") or (w.startswith("llamac4") and ".nodraft" not in w)) == (m.get("baseline_drafting") == "drafted")
+            return w.endswith(":long") == long
+        pick = [h for h in hits if covers(h)]
         if not pick:
             continue
         h = max(pick, key=lambda x: (x["date"], x["run_id"]))

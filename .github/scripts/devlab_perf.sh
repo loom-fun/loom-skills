@@ -709,8 +709,20 @@ bc_key() {   # bc_key ENGINE BUILD MODEL CONFIG -> BCA (the cache key arguments 
   [ -n "${2:-}" ] && [ "$2" != - ] && [ -n "${3:-}" ] || return 1
   BCA=(--engine "$1" --build "$2" --model "$3" --device "$RUNNER" --workload "${s/+s/}" --config "$4" --sampling "${SN:-greedy}"); BCOK=1
 }
-bc_try() {   # bc_try -> a hit restores the rows into out/ and sets BCMSG; else fails (a refresh never hits)
-  [ "$BCOK" = 1 ] && [ "${BASELINE_REFRESH:-0}" != 1 ] && BCMSG=$("$T" -I "$B/baseline_cache.py" get "${BCA[@]}" --into "$out")
+bc_try() {   # bc_try -> BCRES (the step's result) and success when the step is settled: a hit restores the rows into out/ ("CACHED ..."), an empty or
+  # corrupt entry is an ERROR (never re-measured over it); a miss (or a refresh) fails: the step measures. Every miss is a line of the job summary.
+  local rc
+  [ "$BCOK" = 1 ] || { echo "baseline cache: $s is not cacheable (build or GGUF not identified): measuring"; return 1; }
+  if [ "${BASELINE_REFRESH:-0}" = 1 ]; then bc_note "baseline cache REFRESH: $s measured again"; return 1; fi
+  BCMSG=$("$T" -I "$B/baseline_cache.py" get "${BCA[@]}" --into "$out" 2>&1); rc=$?
+  case $rc in
+    0) BCRES="CACHED $BCMSG"; echo "$BCMSG"; return 0;;
+    3) BCRES="ERROR (baseline cache entry unusable: $BCMSG)"; echo "$BCRES"; bc_note "$BCRES"; return 0;;
+    *) bc_note "$BCMSG"; return 1;;
+  esac
+}
+bc_note() {   # a line in the Actions job summary (and the log) for what the baseline cache did not serve
+  echo "$1"; [ -n "${GITHUB_STEP_SUMMARY:-}" ] && echo "- $1" >> "$GITHUB_STEP_SUMMARY"; return 0
 }
 bc_snap() {   # bc_snap FILE... : the line count of each appended file before the step measures
   local f; for f in "$@"; do BCN0[$f]=$(wc -l < "$out/$f" 2>/dev/null || echo 0); done
@@ -728,15 +740,25 @@ bc_save() {   # bc_save APPENDED_FILE... -- WHOLE_FILE... : this step's new rows
 }
 declare -A BCN0=()
 bc_llama() {   # bc_llama [N_MAX] -> the step's cache key (engine llama.cpp-BACKEND): build, the card's GGUFs by sha256, the server's drafting and slots
-  local b=$tag spec m=; [ "$BK" = vulkan ] && b=$vtag
+  local b=$tag spec m= kvp ex=${LLAMACPP_EXTRA_ARGS:-} h
+  [ "$BK" = vulkan ] && b=$vtag
+  kvp=$(q "print(j.get('vulkan_kv') or e.get('vulkan_kv') or 'auto')")   # the job's setting (not the global vkv: the vllm step reuses that name)
   [ -n "$gguf" ] && [ -z "$safetensors" ] && m=$("$T" -I "$B/baseline_cache.py" lock-model "$card")   # the GGUFs by sha256 (the card revision does not matter: only the weights do)
   spec=$(llama_spec_raw "${1:-}") || { BCOK=0; return 1; }
-  bc_key "llama.cpp-$BK" "$b" "$m" "thinking=$TH;mods=$MODS;kv=$lkv/$lvkv/$vkv;spec=$spec"
+  # a drafter named {hf:OWNER/REPO/FILE} moves with the repo: only the pinned form {hf:OWNER/REPO@40HEX/FILE#64HEXSHA256} identifies its bytes
+  for h in $(grep -oE '\{hf:[^}]*\}' <<< "$spec"); do
+    [[ $h =~ ^\{hf:[^@}]+@[0-9a-f]{40}/[^#}]+#[0-9a-f]{64}\}$ ]] || { echo "baseline cache: $h is not pinned to a revision and sha256: not cacheable"; BCOK=0; return 1; }
+  done
+  bc_key "llama.cpp-$BK" "$b" "$m" "thinking=$TH;mods=$MODS;kv=$lkv/$lvkv/$kvp;extra=$ex;spec=$spec"
 }
-bc_gufo() {   # bc_gufo MODE -> the step's cache key (engine gufo): the release image digest, the GGUFs at their revisions, the drafting
+bc_gufo() {   # bc_gufo MODE -> the step's cache key (engine gufo): the release image digest, the GGUFs at their commits, the drafting
   local g img m; g=$(q "import json; print(json.dumps(j.get('gufo') or e.get('gufo') or {}))")
   img=$("$T" -c "import json,sys; print(json.loads(sys.argv[1]).get('image') or '-')" "$g")
-  m=$("$T" -c "import json,sys; g=json.loads(sys.argv[1]); print(g['model'] if '@' in g.get('model','') else '')" "$g")   # an unpinned model moves: not identified
+  # model, draft and projector are OWNER/REPO@COMMIT_SHA/FILE: a branch name or no revision moves, so it is not identified
+  m=$("$T" -c "
+import json, re, sys
+g = json.loads(sys.argv[1]); pin = re.compile(r'^[^/@]+/[^/@]+@[0-9a-f]{40}/.+')
+print(g['model'] if all(pin.match(g.get(f) or '') for f in ('model', 'draft', 'projector') if g.get(f) or f == 'model') else '')" "$g")
   [[ $img == *@sha256:* ]] || img=-
   bc_key gufo "$img" "$m" "thinking=$TH;mode=$1;gufo=$g"
 }
@@ -1056,7 +1078,7 @@ import json; r=json.loads(open('$out/${capture_kind}_${p1}_$sc.req.json').read()
       echo "{\"session_end\": \"$p1\"}" >> "$out/$cf"   # one serve session ends
       res[$s]=$("$T" -c "import json,statistics as st; print('$p1 c4$([ "$cn" = 4 ] || echo " n$cn") median', st.median(r['agg_tps'] for l in open('$out/$cf') if 'agg_tps' in (r := json.loads(l))))");;
     llama)   # llama:N[:long|-][:N_MAX]
-      bc_llama "${p3:-}"; bc_try && { res[$s]="CACHED $BCMSG"; continue; }
+      bc_llama "${p3:-}"; bc_try && { res[$s]=$BCRES; continue; }
       llama_up "${p3:-}" || { res[$s]=ERROR; continue; }
       nm=$(echo "$LSPEC" | grep -oE "n-max [0-9]+" | grep -oE "[0-9]+"); nm=${nm:-0}; lf=${SD}perf_llamacpp${bkt}_n$nm.jsonl
       bc_snap "$lf" "tps_llamacpp${bkt}_n$nm.jsonl"
@@ -1074,10 +1096,10 @@ k='decode_tps_32k' if '${p2:-}' else 'decode_tps'
 print('llamacpp$bkt n-max $nm', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v), 2) if (v := [x[k] for x in r if x.get(k)]) else 'n/a (no row served: beyond the served context)')");;
     vllm)   # vllm:N[:long]: the vLLM baseline of a safetensors card, N serve-session-less runs on one server (the card's drafting config), perf.py --kind vllm
       vllm_up on || { res[$s]=ERROR; echo "vllm: $(tail -2 "$out/vllm_serve_on.log" 2>/dev/null | tr '\n' ' ' | cut -c1-300)" > "$out/vllm_error.txt"; continue; }
-      vkv=$(grep -o "cache size: [0-9][0-9,]* tokens" "$out/vllm_kv_on.txt" 2>/dev/null | grep -o "[0-9][0-9,]*" | tr -d ',')
-      if [ -n "${p2:-}" ] && [ -n "$vkv" ] && [ "$vkv" -lt 40000 ]; then   # the long rows (8k/16k/32k documents, decode after 32k) can never finish: vLLM would wait for KV blocks forever
-        echo "vLLM's KV cache holds $vkv tokens: the 8k/16k/32k rows are not measured" | tee "$out/vllm_note.txt"
-        res[$s]="SKIP (vLLM KV cache $vkv tokens)"; continue
+      vllmkv=$(grep -o "cache size: [0-9][0-9,]* tokens" "$out/vllm_kv_on.txt" 2>/dev/null | grep -o "[0-9][0-9,]*" | tr -d ',')
+      if [ -n "${p2:-}" ] && [ -n "$vllmkv" ] && [ "$vllmkv" -lt 40000 ]; then   # the long rows (8k/16k/32k documents, decode after 32k) can never finish: vLLM would wait for KV blocks forever
+        echo "vLLM's KV cache holds $vllmkv tokens: the 8k/16k/32k rows are not measured" | tee "$out/vllm_note.txt"
+        res[$s]="SKIP (vLLM KV cache $vllmkv tokens)"; continue
       fi
       step "vllm perf x $p1 ${p2:-} (thinking $TH${SN:+, sampling $SN})"
       for i in $(seq 1 "$p1"); do
@@ -1098,7 +1120,7 @@ print('vllm', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
       echo "{\"session_end\": \"vllm\"}" >> "$out/${SD}c4_vllm_n$cn.txt"
       res[$s]=$("$T" -c "import json,statistics as st; print('vllm c4 median', st.median(r['agg_tps'] for l in open('$out/${SD}c4_vllm_n$cn.txt') if 'agg_tps' in (r := json.loads(l))))");;
     gufoperf)   # gufoperf:N[:long]: Gufo serving its own model with its drafting, perf.py --kind gufo N times on one server (each run a session, as llama.cpp's)
-      bc_gufo on; bc_try && { res[$s]="CACHED $BCMSG"; continue; }
+      bc_gufo on; bc_try && { res[$s]=$BCRES; continue; }
       gufo_up on || { res[$s]=ERROR; continue; }
       bc_snap "${SD}perf_gufo.jsonl"
       step "gufo perf x $p1 ${p2:-} (thinking $TH${SN:+, sampling $SN})"
@@ -1114,7 +1136,7 @@ import json,statistics as st; r=[json.loads(l) for l in open('$out/${SD}perf_guf
 k='decode_tps_32k' if '${p2:-}' else 'decode_tps'
 print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v), 2) if (v := [x[k] for x in r if x.get(k)]) else 'n/a')");;
     gufoc4)   # gufoc4[:N]: 4 streams on Gufo without drafting (4 sessions), N (default 3) runs of c4_steady.py
-      bc_gufo off; bc_try && { res[$s]="CACHED $BCMSG"; continue; }
+      bc_gufo off; bc_try && { res[$s]=$BCRES; continue; }
       gufo_up off || { res[$s]=ERROR; continue; }
       bc_snap "${SD}c4_gufo.txt"
       step "gufo c4"
@@ -1125,7 +1147,7 @@ print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
       res[$s]=$("$T" -c "import json,statistics as st; print('gufo c4 median', st.median(r['agg_tps'] for l in open('$out/${SD}c4_gufo.txt') if 'agg_tps' in (r := json.loads(l))))");;
     gufoc4d)   # gufoc4d[:N]: 4 streams on Gufo with its drafting (4 sessions), N (default 3) runs of c4_steady.py
       [ "$(q "print((j.get('gufo') or e.get('gufo') or {}).get('speculative') or 'off')")" != off ] || { res[$s]="SKIP (gufo speculative off: no drafted load)"; continue; }
-      bc_gufo c4on; bc_try && { res[$s]="CACHED $BCMSG"; continue; }
+      bc_gufo c4on; bc_try && { res[$s]=$BCRES; continue; }
       gufo_up c4on || { res[$s]=ERROR; continue; }
       bc_snap "${SD}c4_gufo_drafted.txt"
       step "gufo c4 drafted"
@@ -1135,7 +1157,7 @@ print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
       bc_save "${SD}c4_gufo_drafted.txt" -- gufo_args_c4on.txt gufo_version.txt gufo_model.txt
       res[$s]=$("$T" -c "import json,statistics as st; print('gufo c4 drafted median', st.median(r['agg_tps'] for l in open('$out/${SD}c4_gufo_drafted.txt') if 'agg_tps' in (r := json.loads(l))))");;
     llamac4)   # llamac4[:N_MAX]
-      bc_llama "${p1:-}"; bc_try && { res[$s]="CACHED $BCMSG"; continue; }
+      bc_llama "${p1:-}"; bc_try && { res[$s]=$BCRES; continue; }
       llama_up "${p1:-}" || { res[$s]=ERROR; continue; }
       nm=$(echo "$LSPEC" | grep -oE "n-max [0-9]+" | grep -oE "[0-9]+"); nm=${nm:-0}   # 0: no drafting
       bc_snap "${SD}c4_llamacpp${bkt}_n$nm.txt"

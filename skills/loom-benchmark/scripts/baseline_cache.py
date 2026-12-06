@@ -14,7 +14,8 @@ A baseline engine's numbers do not depend on the Loom build, so a job that measu
 and its provenance: run id, runner, date, number of repeats (sessions). A different build, GGUF, device, workload or sampling is another key
 (a miss: nothing stale is served). Store: .github/devlab/baseline_cache/<engine>/<key hash>.json.
 
-  get   KEY... --into OUT        hit: writes the rows into OUT (once per job) and records the hit in OUT/baseline_cache_hits.json, exit 0; miss: exit 1
+  get   KEY... --into OUT        hit: writes the rows into OUT (once per job) and records the hit in OUT/baseline_cache_hits.json, exit 0; miss: prints a MISS line, exit 1;
+                                 an empty or corrupt entry: exit 3 (the step is an ERROR); an unidentified key: exit 2
   put   KEY... --out OUT --file NAME --rows FILE   miss: adds the rows (a step's new lines) to OUT/baseline_cache_new/ (the job's artifact: commit it)
   lock-model CARD_DIR            the card's GGUFs with their sha256 (model.json.lock): the llama.cpp key's model
   merge DIR...                   adds the entries of artifact dirs (OUT/baseline_cache_new) to the store; a refreshed key replaces its entry
@@ -31,6 +32,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), 
 STORE = os.path.join(ROOT, ".github", "devlab", "baseline_cache")
 FIELDS = ("engine", "build", "model", "device", "workload", "config", "sampling")
 HITS, NEW = "baseline_cache_hits.json", "baseline_cache_new"
+EXIT_CORRUPT = 3   # get: a stored entry is empty or corrupt (a miss is 1, an uncacheable key 2)
 
 
 def make_key(engine, build, model, device, workload, config="", sampling="greedy"):
@@ -59,11 +61,43 @@ def repeats(rows):
     return sum(t.count('"session_end"') for t in rows.values())
 
 
+class CorruptEntry(Exception):
+    """A stored entry that cannot stand for its key (unreadable, no rows, no repeats, a row file missing): a hard failure, never a miss."""
+
+
+def _row_prefix(workload):
+    """The file-name prefix of the rows a workload's step writes (perf.py rows or c4_steady.py rows)."""
+    return "c4_" if workload.startswith(("llamac4", "gufoc4")) else "perf_"
+
+
+def validate(e, path="entry"):
+    try:
+        rows, pv, key = e["rows"], e["provenance"], e["key"]
+        problems = []
+        if not isinstance(rows, dict) or not rows or not all(isinstance(v, str) and v.strip() for v in rows.values()):
+            problems.append("no rows (an empty row file)")
+        elif not any(os.path.basename(n).startswith(_row_prefix(key["workload"])) for n in rows):
+            problems.append(f"no {_row_prefix(key['workload'])}* row file for workload {key['workload']}")
+        if not (isinstance(pv.get("repeats"), int) and pv["repeats"] > 0) or pv["repeats"] != repeats(rows if isinstance(rows, dict) else {}):
+            problems.append(f"repeats {pv.get('repeats')!r} (must be > 0 and the rows' sessions)")
+        if not (pv.get("run_id") and pv.get("runner") and pv.get("date")):
+            problems.append("provenance incomplete")
+    except (KeyError, TypeError, AttributeError) as x:
+        problems = [f"malformed ({x!r})"]
+    if problems:
+        raise CorruptEntry(f"{path}: {'; '.join(problems)}")
+
+
 def lookup(key, store=STORE):
+    """The entry of KEY, None on a plain miss; CorruptEntry when a stored entry exists but cannot be used (never served, never silently re-measured)."""
     p = entry_path(key, store)
     if not os.path.exists(p):
         return None
-    e = _load(p)
+    try:
+        e = _load(p)
+    except (ValueError, OSError) as x:
+        raise CorruptEntry(f"{p}: unreadable ({x})")
+    validate(e, p)
     return e if {f: e["key"].get(f) for f in FIELDS} == {f: key[f] for f in FIELDS} else None   # the hash names the file; the key is compared whole
 
 
@@ -157,8 +191,13 @@ def main(argv=None):
         print(e, file=sys.stderr)
         return 2   # not cacheable: the caller measures and records nothing
     if a.cmd == "get":
-        if not get(key, a.into, a.store):
-            return 1
+        try:
+            if not get(key, a.into, a.store):
+                print(f"baseline cache MISS: {a.engine} {a.workload} ({a.sampling}, {a.device}, build {a.build}): measuring")
+                return 1
+        except CorruptEntry as x:
+            print(f"baseline cache ERROR: {x}", file=sys.stderr)
+            return EXIT_CORRUPT
         h = lookup(key, a.store)["provenance"]
         print(f"baseline cache hit: {a.engine} {a.workload} ({h['repeats']} sessions) measured in run {h['run_id']} on {h['runner']}, {h['date']}")
         return 0

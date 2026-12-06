@@ -761,17 +761,26 @@ assert od['baseline'] == pd['baseline'], 'the baseline block (build, arguments) 
 # baseline cache (methodology rule 17): a job that restored its llama.cpp rows from the cache (out/baseline_cache_hits.json) -> perf --baseline-cache-hits
 # marks those rows (baseline_from: the cached run and date, cached: true); the card footnotes them and says the engines ran in different jobs
 cat > "$tmp/hits.json" <<'EOF'
-[{"id": "a", "key": {"engine": "llama.cpp-rocm", "workload": "llama@rocm.np1:3"}, "run_id": "47683490344", "runner": "r", "date": "2026-12-06", "repeats": 3, "files": []},
- {"id": "b", "key": {"engine": "llama.cpp-rocm", "workload": "llamac4@rocm"}, "run_id": "47683490344", "runner": "r", "date": "2026-12-06", "repeats": 3, "files": []},
- {"id": "c", "key": {"engine": "gufo", "workload": "gufoperf:1"}, "run_id": "1", "runner": "r", "date": "2026-01-01", "repeats": 3, "files": []}]
+[{"id": "a", "key": {"engine": "llama.cpp-rocm", "workload": "llama@rocm.np1:3", "sampling": "greedy"}, "run_id": "47683490344", "runner": "r", "date": "2026-12-06", "repeats": 3, "files": []},
+ {"id": "b", "key": {"engine": "llama.cpp-rocm", "workload": "llamac4@rocm.nodraft", "sampling": "greedy"}, "run_id": "47683490344", "runner": "r", "date": "2026-12-06", "repeats": 3, "files": []},
+ {"id": "c", "key": {"engine": "gufo", "workload": "gufoperf:1", "sampling": "greedy"}, "run_id": "1", "runner": "r", "date": "2026-01-01", "repeats": 3, "files": []},
+ {"id": "d", "key": {"engine": "llama.cpp-rocm", "workload": "llamac4@rocm", "sampling": "greedy"}, "run_id": "2", "runner": "r", "date": "2026-01-02", "repeats": 3, "files": []}]
 EOF
+# the sampled 4-stream logs of the same job: measured by it (no sampled hit), so only the greedy 4-stream row may be marked; the drafted-load hit (d) is not the row's load
+for w in loom llama; do py -c "import json, sys
+for l in open(sys.argv[1]):
+    if l.startswith('{'):
+        r = json.loads(l); r.update(sampling='t1_p0.95_k20') if 'agg_tps' in r else None; print(json.dumps(r))" "$F/evidence/c4_${w}_runs.txt" > "$tmp/c4_${w}_s.txt"; done
 py "$C/make_info.py" perf --loom-jsonl "$F/evidence/loom.jsonl" --llama-jsonl "$F/evidence/llama.jsonl" --c4-loom "$F/evidence/c4_loom_runs.txt" \
-  --c4-llama "$F/evidence/c4_llama_runs.txt" --baseline-version b1355 --baseline-cache-hits "$tmp/hits.json" \
+  --c4-llama "$F/evidence/c4_llama_runs.txt" --c4-loom-sampled "$tmp/c4_loom_s.txt" --c4-llama-sampled "$tmp/c4_llama_s.txt" \
+  --baseline-version b1355 --baseline-cache-hits "$tmp/hits.json" \
   --date 2026-12-07 "${SRC[@]}" --run 3006 -o "$tmp/perf_cache.json" 2>/dev/null
 py -c "import json, sys; m = json.load(open(sys.argv[1]))['performance']['session']['metrics']
 cached = {k for k, r in m.items() if r.get('baseline_from')}
 assert cached and all(m[k]['baseline_from']['cached'] and m[k]['baseline_from']['date'] == '2026-12-06' and m[k]['baseline_from']['source']['run'] == '47683490344' for k in cached), m
 assert 'streams4' in cached and 'decode' in cached, cached   # the c4 hit and the short-step hit
+assert 'streams4_sampled' in m and m['streams4_sampled'].get('baseline') is not None and 'streams4_sampled' not in cached, 'a sampled row is measured by this job: not marked'
+assert m['streams4']['baseline_from']['source']['run'] == '47683490344', 'the undrafted-load hit, not the drafted one (run 2)'
 assert not (cached & {'decode_32k', 'prefill_8k', 'prefill_32k'}), 'a long row has no long-step hit: measured in this job'" "$tmp/perf_cache.json" \
   && echo "OK   baseline cache: rows with a hit record the cached run and date, others stay unmarked, other engines' hits are ignored" \
   || { echo "FAIL baseline cache: perf --baseline-cache-hits"; bad=1; }

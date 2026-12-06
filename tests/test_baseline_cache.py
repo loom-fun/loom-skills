@@ -116,6 +116,135 @@ class Cache(unittest.TestCase):
         self.assertIn("BASELINE_REFRESH", sh)
 
 
+class Hard(unittest.TestCase):
+    """An empty or corrupt entry is a hard failure (exit 3, the step is an ERROR), never a miss that measures over it."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store, self.job, self.out = (os.path.join(self.tmp.name, n) for n in ("store", "job", "out"))
+        for d in (self.store, self.job, self.out):
+            os.makedirs(d)
+        self.k = key()
+        bc.put(self.k, self.job, "perf_gufo.jsonl", SESSION % 80, "1", "r", "2026-12-06")
+        bc.merge([self.job], self.store)
+        self.path = bc.entry_path(self.k, self.store)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def edit(self, fn):
+        e = bc._load(self.path)
+        fn(e)
+        json.dump(e, open(self.path, "w"))
+
+    def test_valid_entry_is_a_hit(self):
+        self.assertTrue(bc.get(self.k, self.out, self.store))
+
+    def test_every_corruption_raises(self):
+        cases = {"empty rows": lambda e: e.update(rows={}), "empty row file": lambda e: e["rows"].update({"perf_gufo.jsonl": " \n"}),
+                 "zero repeats": lambda e: e["provenance"].update(repeats=0), "repeats not the sessions": lambda e: e["provenance"].update(repeats=5),
+                 "row file missing (only an arguments file)": lambda e: e.update(rows={"gufo_args_on.txt": "x\n"}),
+                 "no provenance": lambda e: e.pop("provenance")}
+        for name, fn in cases.items():
+            self.setUp()
+            self.edit(fn)
+            with self.assertRaises(bc.CorruptEntry, msg=name):
+                bc.get(self.k, self.out, self.store)
+        self.setUp()
+        open(self.path, "w").write("{not json")
+        with self.assertRaises(bc.CorruptEntry):
+            bc.lookup(self.k, self.store)
+
+    def test_cli_codes_and_visible_miss(self):
+        cli = [sys.executable, "-I", os.path.join(ROOT, "skills", "loom-benchmark", "scripts", "baseline_cache.py"), "get", "--engine", "gufo",
+               "--build", self.k["build"], "--model", self.k["model"], "--device", "strix", "--config", "thinking=off", "--store", self.store, "--into", self.out]
+        r = subprocess.run(cli + ["--workload", "gufoperf:1"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = subprocess.run(cli + ["--workload", "gufoperf:1:long"], capture_output=True, text=True)
+        self.assertEqual((r.returncode, "baseline cache MISS" in r.stdout), (1, True))
+        self.edit(lambda e: e["provenance"].update(repeats=0))
+        r = subprocess.run(cli + ["--workload", "gufoperf:1"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, bc.EXIT_CORRUPT)
+        self.assertIn("baseline cache ERROR", r.stderr)
+
+    def test_harness_turns_a_corrupt_entry_into_a_step_error(self):
+        sh = open(os.path.join(ROOT, ".github", "scripts", "devlab_perf.sh")).read()
+        self.assertIn('3) BCRES="ERROR (baseline cache entry unusable', sh)
+        self.assertEqual(sh.count("bc_try && { res[$s]=$BCRES; continue; }"), 5)
+
+
+def bash_keys(env, job, body):
+    """Runs the harness's own bc_* key functions on a job JSON; prints BCOK and the key's build/model/config."""
+    sh = open(os.path.join(ROOT, ".github", "scripts", "devlab_perf.sh")).read()
+    funcs = "\n".join(sh[sh.index(n + "() {"):].split("\n}\n", 1)[0] + "\n}" for n in ("bc_key", "bc_gufo", "bc_llama"))
+    with tempfile.TemporaryDirectory() as d:
+        json.dump({"jobs": [job]}, open(os.path.join(d, "e.json"), "w"))
+        script = f"""
+exp={d}/e.json; job=j; T=python3; B={ROOT}/skills/loom-benchmark/scripts; RUNNER=strix; TH=off; SN=; MODS=; BK=rocm; tag=b1397; vtag=-; lkv=; lvkv=
+gguf=x.gguf; safetensors=; card={d}; s=x
+q() {{ python3 -c "import json,sys; e=json.load(open('$exp')); j=next(j for j in e['jobs'] if j['name']=='$job'); $1"; }}
+llama_spec_raw() {{ echo "$SPEC"; }}
+{funcs}
+{body}
+echo "BCOK=$BCOK ${{BCA[*]:-}}"
+"""
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=dict(os.environ, **env)).stdout
+
+
+class KeyGaps(unittest.TestCase):
+    SHA = "a" * 40
+    LOCK = {"files": [{"origin": "@checkpoint/m.gguf", "sha256": "b" * 64}]}
+
+    def llama(self, spec, env=None, vk=None):
+        with tempfile.TemporaryDirectory() as d:
+            json.dump(self.LOCK, open(os.path.join(d, "model.json.lock"), "w"))
+            job = {"name": "j", "card": "o/r", **({"vulkan_kv": vk} if vk else {})}
+            return bash_keys({"SPEC": spec, **(env or {})}, job, f"card={d}; bc_llama ''")
+
+    def test_llama_key_includes_extra_args_and_job_kv(self):
+        a = self.llama("-ngl 99", {"LLAMACPP_EXTRA_ARGS": "--skip-chat-parsing"})
+        b = self.llama("-ngl 99", {})
+        self.assertIn("BCOK=1", a)
+        self.assertIn("extra=--skip-chat-parsing", a)
+        self.assertNotEqual(a, b)
+        self.assertIn("kv=//per-slot", self.llama("-ngl 99", vk="per-slot"))   # the job's vulkan_kv, whatever a step set the global to
+
+    def test_unpinned_hf_drafter_is_not_cacheable(self):
+        self.assertIn("BCOK=0", self.llama("--spec-draft-model {hf:o/r/f.gguf}"))
+        self.assertIn("BCOK=0", self.llama("--spec-draft-model {hf:o/r@main/f.gguf#" + "c" * 64 + "}"))
+        self.assertIn("BCOK=1", self.llama("--spec-draft-model {hf:o/r@" + self.SHA + "/f.gguf#" + "c" * 64 + "}"))
+
+    def gufo(self, **kw):
+        g = {"image": "i@sha256:" + "d" * 64, "model": f"o/r@{self.SHA}/f.gguf", "draft": f"o/r@{self.SHA}/f.gguf", "speculative": "mtp", **kw}
+        return bash_keys({}, {"name": "j", "gufo": g}, "bc_gufo on")
+
+    def test_gufo_models_need_a_commit_sha(self):
+        self.assertIn("BCOK=1", self.gufo())
+        self.assertIn("BCOK=0", self.gufo(model="o/r@main/f.gguf"))
+        self.assertIn("BCOK=0", self.gufo(model="o/r/f.gguf"))
+        self.assertIn("BCOK=0", self.gufo(draft="o/r@main/d.gguf"))
+        self.assertIn("BCOK=0", self.gufo(projector="o/r@v1/p.gguf"))
+        self.assertIn("BCOK=1", self.gufo(projector=f"o/r@{self.SHA}/p.gguf"))
+
+    def test_vllm_step_leaves_the_vulkan_kv_setting_alone(self):
+        sh = open(os.path.join(ROOT, ".github", "scripts", "devlab_perf.sh")).read()
+        blk = sh.split("    vllm)   #", 1)[1].split("    vllmc4)   #", 1)[0]
+        self.assertNotIn("vkv=", blk.replace("vllmkv=", ""))
+
+
+class RegenPassesTheHits(unittest.TestCase):
+    def test_with_sampled_adds_the_hits_file_of_the_job_dir(self):
+        sys.path.insert(0, os.path.join(ROOT, "fleet"))
+        import regen
+        with tempfile.TemporaryDirectory() as d:
+            args = ["perf", "--llama-jsonl", os.path.join(d, "perf_x.jsonl")]
+            self.assertNotIn("--baseline-cache-hits", regen.with_sampled(args))
+            open(os.path.join(d, "baseline_cache_hits.json"), "w").write("[]")
+            out = regen.with_sampled(args)
+            self.assertEqual(out[-2:], ["--baseline-cache-hits", os.path.join(d, "baseline_cache_hits.json")])
+            self.assertIn("--baseline-cache-hits", regen.with_sampled([*args, "--merge-rows"]))
+
+
 class Committed(unittest.TestCase):
     def test_store_entries(self):
         n = 0
