@@ -137,8 +137,9 @@
 #          kl:V[:decode|prefill[:S]]  V's next-token distributions at the reference's positions (kl_dump through the Gufo bundle), scored:
 #                               mean / p99 KL, top-1, PPL; the reference is KL_REF_DIR, else this job's klref output, else .github/devlab/kl/<card repo name>
 #          klllama[:LABEL]      llama.cpp ROCm (the card's build) scored the same way; env KL_LLAMA_ARGS: its other legitimate numerics
-#          klverdict:V[:BASE]   the KL gate: V's decode scores vs BASE's (default card) within the tolerances (kl_ref.py TOL_*); exports KL_VERDICT,
-#                               so a later gates step turns a near-tie-rule divergence inside the reference's context into KL-INFO
+#          klverdict:V          the KL gate: V (a built variant) vs the job's card on the committed f32 reference and its reference.json
+#                               (tolerances, baseline); needs kl:card:decode, kl:card:prefill, kl:V:decode, kl:V:prefill first; exports
+#                               KL_VERDICT, so a later gates step runs the `kl` gate and may record covered divergences as KL-INFO
 #          gufo:V               Gufo conformance on V's package served with --loom-logits=on (validation/devlab/run_conformance.sh: conformance.py
 #                               --logits + gufo's logits_check.py); conformance_V.json (gate `gufo`), the raw files in out/gufo_V/
 #          vllmdet:V            (safetensors card, or env REFERENCE_CHECKPOINT=ORG/REPO on a GGUF card) vLLM's run-to-run determinism: the dev golden set recorded twice
@@ -1499,15 +1500,16 @@ PY
       fi
       tail -4 "$kf"
       res[$s]=$(grep -h "^KL \|FAIL" "$kf" | tail -1 | cut -c1-400); [ -n "${res[$s]}" ] || res[$s]="ERROR rc=$rc";;
-    klverdict)   # klverdict:V[:BASE]  the KL gate on V (after kl:V:decode and kl:BASE:decode, BASE default card): kl_ref.py verdict; exports
-      # KL_VERDICT for the later steps of the job (gates: a near-tie-rule divergence inside the reference's context becomes KL-INFO)
-      b0=${p2:-card}; vf=$out/klverdict_$p1.json
-      krd=${KL_REF_DIR:-}; [ -n "$krd" ] || { ls "$out"/ref_shard*.npz >/dev/null 2>&1 && krd=$out || krd=$here/.github/devlab/kl/$(basename "${repo_ref%@*}"); }
-      step "kl verdict $p1 vs $b0"
-      KL_REF_DIR=$krd KL_WORK=$D/kl "$B/kl/kl_job.sh" verdict "$out/kl_${p1}_decode1.npz" "$out/kl_${b0}_decode1.npz" "$D/$p1/pkg" "$b0" "$vf" > "$out/klverdict_$p1.out" 2>&1; rc=$?
+    klverdict)   # klverdict:V  the KL gate on V vs the job's card: needs kl:card:decode, kl:card:prefill, kl:V:decode, kl:V:prefill earlier in
+      # the job, all on the committed reference (.github/devlab/kl/<card repo name>, with its reference.json); exports KL_VERDICT for later steps
+      vf=$out/klverdict_$p1.json; krd=$here/.github/devlab/kl/$(basename "${repo_ref%@*}")
+      if [ "$p1" = card ] || [ -n "$(qv "$p1" "print(v.get('card') or '')")" ]; then res[$s]="ERROR: klverdict judges a built variant against the job's card, not a card"; echo "RESULT $job $s: ${res[$s]}"; continue; fi
+      step "kl verdict $p1 vs the card"
+      KL_REF_DIR=$krd KL_WORK=$D/kl "$B/kl/kl_job.sh" verdict "$out/kl_${p1}_decode1.npz" "$out/kl_card_decode1.npz" "$out/kl_${p1}_prefill32.npz" \
+        "$out/kl_card_prefill32.npz" "$D/$p1/pkg" "${repo_ref}" "$vf" > "$out/klverdict_$p1.out" 2>&1; rc=$?
       cat "$out/klverdict_$p1.out"
       [ -s "$vf" ] && export KL_VERDICT=$vf
-      res[$s]=$(grep -h "^KLGATE\|FAIL" "$out/klverdict_$p1.out" | tail -1); [ -n "${res[$s]}" ] || res[$s]="ERROR rc=$rc";;
+      res[$s]=$(grep -h "^KLGATE\|FAIL" "$out/klverdict_$p1.out" | tail -1 | cut -c1-400); [ -n "${res[$s]}" ] || res[$s]="ERROR rc=$rc";;
     *) echo "unknown step $s"; res[$s]=ERROR;;
   esac
   echo "RESULT $job $s: ${res[$s]}"

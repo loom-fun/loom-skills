@@ -475,7 +475,9 @@ def main():
                     rec["golden_match"], rec["near_tie"], rec["unpublished"] = False, False, [len(loom_ids), u["completion_tokens"]]
             golden_ok = rec.get("golden_match", True) or rec.get("near_tie", False)
             if not golden_ok and rec.get("diverge_at") is not None and isinstance(rec.get("gap"), float) and not rec.get("unpublished"):
-                waived, why = kl_waiver(a.pkg, len(ids) + rec["diverge_at"])   # the KL gate decides a divergence it covers
+                marker = P.chat.get("call_marker") or ""
+                calls_turn = bool(m.get("tool_calls")) or bool(marker and marker in P.tok.decode(gids, skip_special_tokens=False))
+                waived, why = kl_waiver(a.pkg, len(ids) + rec["diverge_at"], calls_turn)   # the KL gate decides a divergence it covers
                 if waived:
                     golden_ok, rec["kl_info"] = True, why
             ok = rec["render_ok"] and rec["reuse_ok"] and rec["calls_ok"] and golden_ok and rec["serialization_ok"]

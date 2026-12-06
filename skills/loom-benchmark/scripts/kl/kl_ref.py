@@ -17,23 +17,24 @@ the K ids so the bucket's share is visible.
   kl_ref.py cand-loom REF.npz IN.bin DUMP.bin OUT.npz        kl_dump's output -> candidate npz
   kl_ref.py cand-llama REF.npz BASE.bin OUT.npz              another llama-perplexity base file (same tokens) -> candidate npz
   kl_ref.py score REF.npz CAND.npz [--base CAND0.npz] [--json OUT.json] [--label L]
-  kl_ref.py verdict REF.npz CAND.npz --base CARD.npz --out V.json [--pkg PKG]   the gate: PASS / FAIL (exit 0 / 1)
+  kl_ref.py calibrate REF_DIR --llama L.npz ... --llama-settings "A;B;..." --card-decode D.npz --card-prefill P.npz ...
+                                                             REF_DIR/reference.json: the card's tolerances and baseline
+  kl_ref.py verdict REF_DIR CAND_DECODE CARD_DECODE CAND_PREFILL CARD_PREFILL --pkg PKG --gguf-sha H --card-label L --out V.json
+                                                             the gate: PASS / FAIL (exit 0 / 1)
 """
 import argparse
+import hashlib
 import json
 import math
 import os
+import re
 import struct
 import sys
 
 import numpy as np
 
 
-# The gate's tolerances (loom-kb topic benchmark, "KL accuracy gate"): the largest moves of llama.cpp's own mean and p99 KL
-# across its legitimate numerics (max - min over its default, -fa off, -ub 128, -ub 2048 -b 2048), measured against the f32
-# reference on the 2048-context corpus (Qwen4-35B-A3B Q4_K_M, llama.cpp b1397 ROCm: mean 0.01421-0.01565, p99 0.1356-0.1405).
-TOL_MEAN = 0.0014
-TOL_P99 = 0.0049
+PREFILL_STRIDE = 32   # the prefill path is scored at every 32nd position of each chunk
 
 # ---------------------------------------------------------------- llama-perplexity base file
 
@@ -90,29 +91,60 @@ def pack(a):
         lpn.append(next_lp(lp, tokens[c, p + 1]).astype(np.float32))
         print(f"pack: chunk {c + 1}/{n_chunk}", file=sys.stderr, flush=True)
     np.savez_compressed(a.out, n_ctx=n_ctx, first=first, n_vocab=n_vocab, tokens=tokens, ids=np.concatenate(ids),
-                        lp=np.concatenate(lps), chunk=np.concatenate(chunk), pos=np.concatenate(pos), lp_next=np.concatenate(lpn))
+                        lp=np.concatenate(lps), chunk=np.concatenate(chunk), pos=np.concatenate(pos), lp_next=np.concatenate(lpn),
+                        kind=np.array(a.kind))
     r = np.load(a.out)
     rest = 1 - np.exp(r["lp"].astype(np.float64)).sum(1)
     print(f"pack: {len(r['pos'])} positions, K {K}; mass outside the top K: mean {rest.mean():.2e}, p99 {np.quantile(rest, .99):.2e}, max {rest.max():.2e}")
 
 
 def merge(a):
-    parts = [dict(np.load(p)) for p in a.parts]
-    out = {k: parts[0][k] for k in ("n_ctx", "first") if k in parts[0]}
-    if "n_vocab" in parts[0]:
-        out["n_vocab"] = parts[0]["n_vocab"]
+    if a.refs:   # candidates scored shard by shard: each part against its shard, the result stamped with the merged reference
+        if len(a.refs) != len(a.parts):
+            raise SystemExit("merge --refs: one reference shard per part, in the same order")
+        for part, ref in zip(a.parts, a.refs):
+            if str(np.load(part)["ref_id"]) != ref_id(np.load(ref)):
+                raise SystemExit(f"merge: {part} was not scored against {ref}")
+        out = merge_parts(a.parts, drop=("ref_id",))
+        out["ref_id"] = np.array(ref_id(merge_parts(a.refs)))
+    else:
+        out = merge_parts(a.parts)
+    np.savez_compressed(a.out, **out)
+    print(f"merge: {len(a.parts)} parts, {len(np.unique(out['chunk']))} chunks, {len(out['pos'])} positions")
+
+
+SCALARS = ("n_ctx", "first", "n_vocab", "kind", "ref_id")
+
+
+def merge_parts(paths, drop=()):
+    parts = [{k: v for k, v in np.load(p).items() if k not in drop} for p in paths]
+    out = {}
+    for k in SCALARS:   # equal in every part (a reference's context and kind; the reference a candidate was scored against)
+        vals = {str(p[k]) if k in p else None for p in parts}
+        if len(vals) != 1:
+            raise SystemExit(f"merge: parts differ in {k}: {sorted(map(str, vals))}")
+        if k in parts[0]:
+            out[k] = parts[0][k]
     off = 0
     cat = {}
     for p in parts:
         nch = p["tokens"].shape[0] if "tokens" in p else int(p["chunk"].max()) + 1
         for k, v in p.items():
-            if k in ("n_ctx", "first", "n_vocab"):
+            if k in SCALARS:
                 continue
             cat.setdefault(k, []).append(v + off if k == "chunk" else v)
         off += nch
     out.update({k: np.concatenate(v) for k, v in cat.items()})
-    np.savez_compressed(a.out, **out)
-    print(f"merge: {len(a.parts)} parts, {off} chunks, {len(out['pos'])} positions")
+    return out
+
+
+def ref_id(r):
+    """The identity of a reference's scored positions and token ids: a candidate carries it, so it is only ever scored
+    against the reference whose ids it was dumped at."""
+    h = hashlib.sha256()
+    for k in ("chunk", "pos", "ids"):
+        h.update(np.ascontiguousarray(r[k], dtype=np.int32).tobytes())
+    return h.hexdigest()[:16]
 
 
 # ---------------------------------------------------------------- candidates
@@ -147,7 +179,8 @@ def cand_loom(a):
     key = {(int(c), int(p)): i for i, (c, p) in enumerate(zip(r["chunk"], r["pos"]))}
     idx = np.array([key[(int(c), int(p))] for c, p in rec[:, :2]])
     np.savez_compressed(a.out, chunk=r["chunk"][idx], pos=r["pos"][idx], lq=d[:, :K], lq_rest=d[:, K],
-                        argmax=d[:, K + 1].view(np.int32), lq_next=np.maximum(d[:, K + 2], d[:, K + 3] - 16.0), lq_max=d[:, K + 3])
+                        argmax=d[:, K + 1].view(np.int32), lq_next=np.maximum(d[:, K + 2], d[:, K + 3] - 16.0), lq_max=d[:, K + 3],
+                        ref_id=np.array(ref_id(r)))
     print(f"cand-loom: {n_pos} positions")
 
 
@@ -169,7 +202,7 @@ def cand_llama(a):
         p = r["pos"][m]
         ln.append(next_lp(lp, tokens[c, p + 1]).astype(np.float32))
     np.savez_compressed(a.out, chunk=r["chunk"], pos=r["pos"], lq=np.concatenate(lq), lq_rest=np.concatenate(lr),
-                        argmax=np.concatenate(am), lq_next=np.concatenate(ln), lq_max=np.concatenate(lm))
+                        argmax=np.concatenate(am), lq_next=np.concatenate(ln), lq_max=np.concatenate(lm), ref_id=np.array(ref_id(r)))
     print(f"cand-llama: {len(r['pos'])} positions")
 
 
@@ -238,45 +271,165 @@ def score(a):
         json.dump(s, open(a.json, "w"), indent=1)
 
 
-def verdict(a):
-    """The gate (loom-kb topic benchmark, "KL accuracy gate"): PASS when the candidate's mean and p99 KL exceed the base's (the current card) by no more than
-    the measured noise (--tol-mean, --tol-p99: the calibration's rounding-only spread), on the same positions."""
-    from pkg_identity import pkg_hash   # the build identity gates.sh uses
-    r, c, b = np.load(a.ref), np.load(a.cand), np.load(a.base)
-    kc, _, _, _, _, _ = per_position(r, c)
-    kb, _, _, _, _, _ = per_position(r, b)
+# ---------------------------------------------------------------- the gate
+
+GATED = {"decode": ("kl_mean", "kl_p99", "kl_p999"), "prefill": ("kl_mean", "kl_p99")}   # prefill has ~30x fewer positions
+
+
+def metrics(kl):
+    return {"kl_mean": float(kl.mean()), "kl_p99": float(np.quantile(kl, .99)), "kl_p999": float(np.quantile(kl, .999)),
+            "kl_max": float(kl.max()), "positions": int(len(kl))}
+
+
+def load_ref_dir(d):
+    """A committed reference: its shards, checked against SHA256SUMS, merged in shard order."""
+    sums = {}
+    for line in open(os.path.join(d, "SHA256SUMS")):
+        h, name = line.split()
+        sums[name.lstrip("*")] = h
+    shards = sorted((f for f in os.listdir(d) if f.startswith("ref_shard") and f.endswith(".npz")),
+                    key=lambda f: int(re.sub(r"\D", "", f) or 0))
+    if not shards:
+        raise ValueError(f"{d}: no ref_shard*.npz")
+    for f in shards:
+        if sums.get(f) != hashlib.sha256(open(os.path.join(d, f), "rb").read()).hexdigest():
+            raise ValueError(f"{d}/{f}: sha256 differs from SHA256SUMS (or not listed)")
+    r = merge_parts([os.path.join(d, f) for f in shards])
+    if str(r.get("kind", "")) != "f32-cpu":
+        raise ValueError(f"{d}: reference kind {str(r.get('kind', 'unknown'))!r}, not f32-cpu (only the f32 CPU reference can decide)")
+    return r
+
+
+def check_candidate(r, c, stride, what):
+    """Problems that make a candidate unusable: scored against another reference, not every position, not normalized."""
+    p = []
+    if str(c.get("ref_id", "")) != ref_id(r):
+        p.append(f"{what}: scored against another reference (ref_id {str(c.get('ref_id', 'none'))})")
+    sel = select(r, stride)
+    want = set(zip(r["chunk"][sel].tolist(), r["pos"][sel].tolist()))
+    got = list(zip(c["chunk"].tolist(), c["pos"].tolist()))
+    if len(got) != len(want) or set(got) != want:
+        p.append(f"{what}: {len(set(got) & want)} of the reference's {len(want)} positions (stride {stride})")
+    s = np.exp(c["lq"].astype(np.float64)).sum(1) + np.exp(c["lq_rest"].astype(np.float64))
+    if np.abs(s - 1).max() > 1e-3:
+        p.append(f"{what}: distributions not normalized (sum off by up to {np.abs(s - 1).max():.1e})")
+    return p
+
+
+def aligned_kl(r, c, b):
+    kc = per_position(r, c)[0]
+    kb = per_position(r, b)[0]
     bk = {(int(x), int(y)): i for i, (x, y) in enumerate(zip(b["chunk"], b["pos"]))}
-    j = np.array([bk[(int(x), int(y))] for x, y in zip(c["chunk"], c["pos"])])
-    kb = kb[j]
-    dm, dp = float(kc.mean() - kb.mean()), float(np.quantile(kc, .99) - np.quantile(kb, .99))
-    ok = dm <= a.tol_mean and dp <= a.tol_p99
-    v = {"verdict": "PASS" if ok else "FAIL", "pkg_hash": pkg_hash(a.pkg) if a.pkg else None, "ctx": int(r["n_ctx"]),
-         "base": a.base_label or a.base, "positions": int(len(kc)), "kl_mean": float(kc.mean()), "kl_p99": float(np.quantile(kc, .99)),
-         "base_kl_mean": float(kb.mean()), "base_kl_p99": float(np.quantile(kb, .99)), "d_kl_mean": dm, "d_kl_p99": dp,
-         "tol_mean": a.tol_mean, "tol_p99": a.tol_p99}
+    return kc, kb[np.array([bk[(int(x), int(y))] for x, y in zip(c["chunk"], c["pos"])])]
+
+
+def calibrate(a):
+    """reference.json for a committed reference: tolerance = llama.cpp's spread (max - min of each metric over its legitimate
+    numerics), baseline = the card's own scores at calibration (the drift anchor)."""
+    r = load_ref_dir(a.ref_dir) if os.path.exists(os.path.join(a.ref_dir, "SHA256SUMS")) else None
+    if r is None:
+        raise SystemExit("calibrate: REF_DIR needs SHA256SUMS")
+    p = np.exp(r["lp"].astype(np.float64)).sum(1)
+    settings = a.llama_settings.split(";")
+    if len(settings) != len(a.llama):
+        raise SystemExit("calibrate: one --llama-settings entry (';'-separated) per --llama file")
+    per = {}
+    for name, f in zip(settings, a.llama):
+        c = dict(np.load(f))
+        bad = check_candidate(r, c, 1, name)
+        if bad:
+            raise SystemExit("calibrate: " + "; ".join(bad))
+        per[name] = metrics(per_position(r, c)[0])
+    tol = {m: max(v[m] for v in per.values()) - min(v[m] for v in per.values()) for m in GATED["decode"]}
+    base = {}
+    for path, f, stride in (("decode", a.card_decode, 1), ("prefill", a.card_prefill, PREFILL_STRIDE)):
+        c = dict(np.load(f))
+        bad = check_candidate(r, c, stride, f"card {path}")
+        if bad:
+            raise SystemExit("calibrate: " + "; ".join(bad))
+        base[path] = metrics(per_position(r, c)[0])
+    meta = {"kind": "f32-cpu", "ctx": int(r["n_ctx"]), "first": int(r["first"]), "positions": int(len(r["pos"])),
+            "k": int(r["ids"].shape[1]), "ref_id": ref_id(r), "max_ref_mass": float(p.max()),
+            "gguf": a.gguf, "gguf_sha256": a.gguf_sha, "gguf_source": a.gguf_source, "llamacpp": a.llamacpp,
+            "prefill_stride": PREFILL_STRIDE, "tolerance": tol, "tolerance_from": per,
+            "baseline": {"label": a.card_label, **base}}
+    json.dump(meta, open(os.path.join(a.ref_dir, "reference.json"), "w"), indent=1)
+    print("calibrate: tolerance " + ", ".join(f"{k} {v:.4g}" for k, v in tol.items()))
+
+
+def verdict(a):
+    """The gate (loom-kb topic benchmark, "KL accuracy gate"). PASS when, on the decode path (every scored position) and on the
+    prefill path (every PREFILL_STRIDE-th), each gated metric of the candidate is no more than the reference's tolerance
+    above (1) the current card's, paired on the same positions, and (2) the baseline recorded with the reference (so
+    small moves cannot add up over promotions). Anything that makes the comparison unsound is a FAIL."""
+    from pkg_identity import pkg_hash   # the build identity gates.sh uses
+    v = {"verdict": "FAIL", "reasons": [], "pkg_hash": pkg_hash(a.pkg), "card": a.card_label, "ref_dir": a.ref_dir}
+    try:
+        r = load_ref_dir(a.ref_dir)
+        meta = json.load(open(os.path.join(a.ref_dir, "reference.json")))
+    except (OSError, ValueError) as e:
+        v["reasons"].append(f"no calibrated f32 reference: {e}")
+        meta, r = None, None
+    if meta is not None:
+        v.update(ref_kind=meta.get("kind"), ctx=meta["ctx"], first=meta["first"], tolerance=meta.get("tolerance"),
+                 baseline=meta.get("baseline"))
+        if meta.get("kind") != "f32-cpu" or not meta.get("tolerance") or not meta.get("baseline"):
+            v["reasons"].append("reference.json lacks kind f32-cpu, a tolerance or a baseline")
+        if meta.get("ref_id") != ref_id(r):
+            v["reasons"].append("reference.json was calibrated on other shards")
+        if a.gguf_sha != meta.get("gguf_sha256"):
+            v["reasons"].append(f"the package's GGUF sha256 {a.gguf_sha[:12]} is not the reference's {str(meta.get('gguf_sha256'))[:12]}")
+        if np.exp(r["lp"].astype(np.float64)).sum(1).max() > 1 + 1e-3:
+            v["reasons"].append("reference distributions sum above 1")
+    if not v["reasons"]:
+        tol = meta["tolerance"]
+        for path, cf, bf, stride in (("decode", a.cand_decode, a.card_decode, 1), ("prefill", a.cand_prefill, a.card_prefill, meta["prefill_stride"])):
+            c, b = dict(np.load(cf)), dict(np.load(bf))
+            bad = check_candidate(r, c, stride, f"candidate {path}") + check_candidate(r, b, stride, f"card {path}")
+            if bad:
+                v["reasons"] += bad
+                continue
+            kc, kb = aligned_kl(r, c, b)
+            mc, mb = metrics(kc), metrics(kb)
+            v[path] = {"candidate": mc, "card": mb}
+            for m in GATED[path]:
+                t = tol[m]
+                if mc[m] - mb[m] > t:
+                    v["reasons"].append(f"{path} {m} {mc[m]:.4g} is {mc[m] - mb[m]:+.3g} over the card's (tolerance {t:.3g})")
+                anchor = meta["baseline"][path][m]
+                if mc[m] - anchor > t:
+                    v["reasons"].append(f"{path} {m} {mc[m]:.4g} is {mc[m] - anchor:+.3g} over the baseline's (tolerance {t:.3g})")
+        v["verdict"] = "FAIL" if v["reasons"] else "PASS"
     json.dump(v, open(a.out, "w"), indent=1)
-    print(f"KLGATE {v['verdict']} d_mean {dm:+.2e} (tol {a.tol_mean:.1e}) d_p99 {dp:+.2e} (tol {a.tol_p99:.1e}) vs {v['base']}")
-    return 0 if ok else 1
+    d = v.get("decode", {})
+    print(f"KLGATE {v['verdict']}" + (f" decode mean {d['candidate']['kl_mean']:.5f} (card {d['card']['kl_mean']:.5f})" if d else "")
+          + ("; " + "; ".join(v["reasons"]) if v["reasons"] else ""))
+    return 0 if v["verdict"] == "PASS" else 1
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
     sp = ap.add_subparsers(dest="cmd", required=True)
     p = sp.add_parser("pack"); p.add_argument("base"); p.add_argument("out"); p.add_argument("--k", type=int, default=128)
-    p = sp.add_parser("merge"); p.add_argument("out"); p.add_argument("parts", nargs="+")
+    p.add_argument("--kind", required=True, choices=("f32-cpu", "llama-gpu"))
+    p = sp.add_parser("merge"); p.add_argument("out"); p.add_argument("parts", nargs="+"); p.add_argument("--refs", nargs="+")
     p = sp.add_parser("loom-input"); p.add_argument("ref"); p.add_argument("out"); p.add_argument("--stride", type=int, default=1)
     p = sp.add_parser("cand-loom"); p.add_argument("ref"); p.add_argument("inp"); p.add_argument("dump"); p.add_argument("out")
     p = sp.add_parser("cand-llama"); p.add_argument("ref"); p.add_argument("base"); p.add_argument("out")
     p = sp.add_parser("score"); p.add_argument("ref"); p.add_argument("cand"); p.add_argument("--base"); p.add_argument("--json")
     p.add_argument("--label"); p.add_argument("--base-label")
-    p = sp.add_parser("verdict"); p.add_argument("ref"); p.add_argument("cand"); p.add_argument("--base", required=True)
-    p.add_argument("--pkg"); p.add_argument("--out", required=True); p.add_argument("--base-label")
-    p.add_argument("--tol-mean", type=float, default=TOL_MEAN); p.add_argument("--tol-p99", type=float, default=TOL_P99)
+    p = sp.add_parser("calibrate"); p.add_argument("ref_dir"); p.add_argument("--llama", nargs="+", required=True)
+    p.add_argument("--llama-settings", required=True); p.add_argument("--card-decode", required=True); p.add_argument("--card-prefill", required=True)
+    p.add_argument("--card-label", required=True); p.add_argument("--gguf", required=True); p.add_argument("--gguf-sha", required=True)
+    p.add_argument("--gguf-source", required=True); p.add_argument("--llamacpp", required=True)
+    p = sp.add_parser("verdict"); p.add_argument("ref_dir"); p.add_argument("cand_decode"); p.add_argument("card_decode")
+    p.add_argument("cand_prefill"); p.add_argument("card_prefill"); p.add_argument("--pkg", required=True)
+    p.add_argument("--gguf-sha", required=True); p.add_argument("--card-label", required=True); p.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     if a.cmd == "verdict":
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
         sys.exit(verdict(a))
-    {"pack": pack, "merge": merge, "loom-input": loom_input, "cand-loom": cand_loom, "cand-llama": cand_llama, "score": score}[a.cmd](a)
+    {"calibrate": calibrate, "pack": pack, "merge": merge, "loom-input": loom_input, "cand-loom": cand_loom, "cand-llama": cand_llama, "score": score}[a.cmd](a)
 
 
 if __name__ == "__main__":
