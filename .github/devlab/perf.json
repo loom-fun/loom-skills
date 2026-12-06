@@ -7,7 +7,7 @@
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "ud-q4xl-r97samp",
+   "name": "ud-q4xl-r97ktest",
    "runner": "r9700",
    "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@11bee5642a5d02d7831eccfa9cb22aeffed7d024",
    "llama_kv_rocm": 40960,
@@ -32,7 +32,7 @@
     }
    ],
    "steps": [
-    "gates:nodraft:full"
+    "ktest:nodraft"
    ]
   }
  ],
