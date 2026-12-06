@@ -1,13 +1,12 @@
 {
- "_comment": "End-to-end capability check: Terminal-Bench-Local Core-19 at the recommended thinking sampling, 3 seeds, old card / live card / a KL-passing rounding change",
+ "_comment": "End-to-end capability check: AIME 2025, BFCL simple+multiple, multi-key needles 32k/64k at the recommended thinking sampling, 3 seeds",
  "memory_bytes": 83000000000,
  "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@d61ea9636e8f689e3545c5ecce8a4d7d7f04b667",
  "kit": null,
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "tb-c042-1",
-   "group": "tbg-c042-1",
+   "name": "ev-c042-1",
    "runner": "strix",
    "variants": [
     {
@@ -16,25 +15,11 @@
     }
    ],
    "steps": [
-    "tbench:c042:1:4"
+    "evals:c042:1"
    ]
   },
   {
-   "name": "tb-c042-1-host",
-   "group": "tbg-c042-1",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "hostcheck"
-   ]
-  },
-  {
-   "name": "tb-c042-2",
-   "group": "tbg-c042-2",
+   "name": "ev-c042-2",
    "runner": "strix",
    "variants": [
     {
@@ -43,25 +28,11 @@
     }
    ],
    "steps": [
-    "tbench:c042:2:4"
+    "evals:c042:2"
    ]
   },
   {
-   "name": "tb-c042-2-host",
-   "group": "tbg-c042-2",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "hostcheck"
-   ]
-  },
-  {
-   "name": "tb-c042-3",
-   "group": "tbg-c042-3",
+   "name": "ev-c042-3",
    "runner": "strix",
    "variants": [
     {
@@ -70,25 +41,11 @@
     }
    ],
    "steps": [
-    "tbench:c042:3:4"
+    "evals:c042:3"
    ]
   },
   {
-   "name": "tb-c042-3-host",
-   "group": "tbg-c042-3",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "hostcheck"
-   ]
-  },
-  {
-   "name": "tb-card188-1",
-   "group": "tbg-card188-1",
+   "name": "ev-card188-1",
    "runner": "strix",
    "variants": [
     {
@@ -97,25 +54,11 @@
     }
    ],
    "steps": [
-    "tbench:card188:1:4"
+    "evals:card188:1"
    ]
   },
   {
-   "name": "tb-card188-1-host",
-   "group": "tbg-card188-1",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "hostcheck"
-   ]
-  },
-  {
-   "name": "tb-card188-2",
-   "group": "tbg-card188-2",
+   "name": "ev-card188-2",
    "runner": "strix",
    "variants": [
     {
@@ -124,25 +67,11 @@
     }
    ],
    "steps": [
-    "tbench:card188:2:4"
+    "evals:card188:2"
    ]
   },
   {
-   "name": "tb-card188-2-host",
-   "group": "tbg-card188-2",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "hostcheck"
-   ]
-  },
-  {
-   "name": "tb-card188-3",
-   "group": "tbg-card188-3",
+   "name": "ev-card188-3",
    "runner": "strix",
    "variants": [
     {
@@ -151,25 +80,11 @@
     }
    ],
    "steps": [
-    "tbench:card188:3:4"
+    "evals:card188:3"
    ]
   },
   {
-   "name": "tb-card188-3-host",
-   "group": "tbg-card188-3",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "hostcheck"
-   ]
-  },
-  {
-   "name": "tb-rebuild-1",
-   "group": "tbg-rebuild-1",
+   "name": "ev-rebuild-1",
    "runner": "strix",
    "variants": [
     {
@@ -197,25 +112,11 @@
     }
    ],
    "steps": [
-    "tbench:rebuild:1:4"
+    "evals:rebuild:1"
    ]
   },
   {
-   "name": "tb-rebuild-1-host",
-   "group": "tbg-rebuild-1",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "hostcheck"
-   ]
-  },
-  {
-   "name": "tb-rebuild-2",
-   "group": "tbg-rebuild-2",
+   "name": "ev-rebuild-2",
    "runner": "strix",
    "variants": [
     {
@@ -243,25 +144,11 @@
     }
    ],
    "steps": [
-    "tbench:rebuild:2:4"
+    "evals:rebuild:2"
    ]
   },
   {
-   "name": "tb-rebuild-2-host",
-   "group": "tbg-rebuild-2",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "hostcheck"
-   ]
-  },
-  {
-   "name": "tb-rebuild-3",
-   "group": "tbg-rebuild-3",
+   "name": "ev-rebuild-3",
    "runner": "strix",
    "variants": [
     {
@@ -289,20 +176,7 @@
     }
    ],
    "steps": [
-    "tbench:rebuild:3:4"
-   ]
-  },
-  {
-   "name": "tb-rebuild-3-host",
-   "group": "tbg-rebuild-3",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "hostcheck"
+    "evals:rebuild:3"
    ]
   }
  ]

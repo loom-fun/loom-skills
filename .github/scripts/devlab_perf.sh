@@ -1384,6 +1384,15 @@ print(f"TB {sum(bool(r.get('passed')) for r in rs)}/{len(rs)} passed; median {m[
       f"failed: {' '.join(r['task'] for r in rs if not r.get('passed')) or '-'}")
 PY
 );;
+    evals)   # evals:V:SEED[:SUITES]  (experiment) task_evals.py (AIME 2025, BFCL simple + multiple, multi-key needles at 32k/64k) against V served
+      # alone at the maker's recommended thinking sampling, seeded per request from SEED; out/evals_V_SEED.json
+      serve_alone "$p1" || { res[$s]=ERROR; continue; }
+      sd=${p2:-1}; ed=$D/evaldata; mkdir -p "$ed"; cp "$here"/.github/devlab/evals/* "$here/skills/loom-benchmark/data/doc_32000.txt" "$ed/"
+      step "evals $p1 seed $sd ${p3:-math,tools,long}"
+      python3 "$here/.github/scripts/task_evals.py" "$url" "$ed" "$out/evals_${p1}_$sd.json" --seed "$sd" --suites "${p3:-math,tools,long}" \
+        > "$out/evals_${p1}_$sd.log" 2>&1; rc=$?
+      cat "$out/evals_${p1}_$sd.log"
+      res[$s]=$(grep "^EVAL" "$out/evals_${p1}_$sd.log" | tr '\n' ' ' | cut -c1-300); [ -n "${res[$s]}" ] || res[$s]="ERROR rc=$rc";;
     *) echo "unknown step $s"; res[$s]=ERROR;;
   esac
   echo "RESULT $job $s: ${res[$s]}"
