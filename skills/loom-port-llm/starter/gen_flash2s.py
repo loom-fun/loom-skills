@@ -86,7 +86,7 @@ LANES = 32 * WAVES
 SEG_N = 16 if WAVES >= 16 else 8
 if KT == 16:
     SEG_N = 2 * SEG_N
-SEG_MIN = 4 if (D == 256 and B_MODE != "2" and os.environ.get("FLASH2_NG256") and KT == 32) else 8   # 4-wave workgroups at 32-key tiles: 64-dim segments
+SEG_MIN = 4 if (D == 256 and B_MODE != "2" and os.environ.get("FLASH2_NG256")) else 8   # few-wave workgroups (NG256 groups): down to 64-dim segments
 while KT * SEG_N > LANES and SEG_N > SEG_MIN and B_MODE != "2":   # FLASH2_NG256 groups: fewer lanes, wider segments
     SEG_N //= 2
 SEG_W = D // SEG_N
