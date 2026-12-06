@@ -85,6 +85,9 @@ KV_PF = _on(os.environ.get("QSA_ATTEND_KVPF", "0"))
 # exactly 1.0 in every lane) skips the online-softmax rescale of the O accumulators (x 1.0 is the identity): bit-identical. The
 # rescale is ~200 of the loop's ~1100 VALU instructions per key tile, and the kernel is VALU-bound.
 LAZY = _on(os.environ.get("QSA_ATTEND_LAZY", "0"))
+# choice qsa.attend.wg8 (gfx11 qsa_attend_tiles, PACK 4 with KT 16 only): an 8-wave workgroup with the S, softmax and PV phases
+# split over the waves and S of tile j + 1 beside PV of tile j (gen_qsa_wg8.py). Same union order and arithmetic: bit-identical.
+WG8 = _on(os.environ.get("QSA_ATTEND_WG8", "0"))
 # choice qsa.select.score_wave (gfx11 qsa_score_tiles_split): wave w stages and multiplies only rows 16 w .. 16 w + 15 of the
 # staged keys and scores, so the round loop's workgroup barriers become subgroup barriers and each wave stores its own 16 blocks'
 # scores (a half-wave per token pair, 16 consecutive blocks per row: 64-byte segments); the 4 waves run their rounds unsynchronized.
@@ -3029,6 +3032,10 @@ def flash_tiles(geo, arch):
     if SALIAS and PACK == 16:
         t = salias(t, arch)
     t = pack_tiles(geo, t) if PACK < 16 else t
+    if WG8 and arch == "rdna3":
+        assert PACK == 4 and PACK_KT == 16 and not LAZY and not KV_PF, "qsa.attend.wg8: PACK 4, KT 16, no lazy_rescale / kv_prefetch"
+        import gen_qsa_wg8
+        return gen_qsa_wg8.wg8_tiles(geo, t, PACK, PACK_KT)
     t = lazy_rescale(t) if LAZY and arch == "rdna3" else t
     return kv_prefetch(t) if KV_PF and arch == "rdna3" else t
 
