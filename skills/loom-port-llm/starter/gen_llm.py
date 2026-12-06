@@ -6718,6 +6718,7 @@ MOE_R = _moe_rows_per_workgroup()
 MOE_Q8 = os.environ.get("MOE_Q8", "1") == "1"
 USED_MOEQ = set()   # (fmt, K, N, mode) of the int8 expert matvecs; USED_MOEF: the f32 ones (USED_MOE: the grouped GEMMs)
 USED_MOEF = set()
+USED_MOEW = set()   # (fmt, K, N, mode) of the f16 WMMA decode expert kernels (choice moe.decode.wmma, gen_moe_wmma)
 
 
 def moe_iq(gu, fd, x):
@@ -6773,8 +6774,10 @@ def moe_routed(i, b, x="%h", rx="%h", out="%y"):
     USED_MOE.add((gu, H, FE, "gu")); USED_MOE.add((fd, FE, H, "dn"))
     R = MOE_R
     iq = moe_iq(gu, fd, x)
-    for key, ok in (((gu, H, FE, "gu"), iq), ((fd, FE, H, "dn"), iq)):
-        (USED_MOEQ if ok else USED_MOEF).add(key)
+    import gen_moe_wmma as _GW
+    wm_g, wm_d = (iq and not fused and _GW.on("gu", gu)), (iq and _GW.on("dn", fd))   # choice moe.decode.wmma
+    for key, ok, wm in (((gu, H, FE, "gu"), iq, wm_g), ((fd, FE, H, "dn"), iq, wm_d)):
+        (USED_MOEW if wm else USED_MOEQ if ok else USED_MOEF).add(key)
     q8 = "_q8" if iq else ""
     xa = f"{x}16q" if iq else x
     quant_act = (f"    kernel.launch @g_quant_q8[%ta, %nFE](%ta, %nFE, %act, %actq) : [index, index](index, index, buffer, buffer)\n" if iq else "")
@@ -6824,6 +6827,10 @@ def moe_routed(i, b, x="%h", rx="%h", out="%y"):
         if moe_route_fused():
             route_pf = (f"    kernel.launch @g_moe_route_topk_live[%t](%t, %h16, %router_{i}, %s_h, %ids, %wts, %info) : "
                         f"[index](index, buffer, view<{E * H}x{rty}>, buffer, buffer, buffer, buffer)\n")
+    gu_dec = (f"    kernel.launch @{_GW.name('gu', gu, H)}[%nFE, %ta](%nFE, %ta, %ids, {x}, %wge_{i}, {wu}, %act, %info) : [index, index](index, index, buffer, buffer, view<{sg}xi8>, view<{su}xi8>, buffer, buffer)\n" if wm_g else
+              f"    kernel.launch @g_moe_gu_{gun}{q8}_k{H}_r{R}{lv_g[0]}[%nFE, %ta](%nFE, %ta, %ids, {xa}, %wge_{i}, {wu}{gu_b}, %act{lv_g[1]}) : [index, index](index, index, buffer, buffer, view<{sg}xi8>, view<{su}xi8>{gu_bt}, buffer{lv_g[2]})\n")
+    dn_dec = (f"    kernel.launch @{_GW.name('dn', fd, FE)}[%nH, %ta](%nH, %ta, %ids, %act, %wde_{i}, %ys, %info) : [index, index](index, index, buffer, buffer, view<{sd}xi8>, buffer, buffer)\n" if wm_d else
+              f"    kernel.launch @g_moe_dn_{fd}{q8}_k{FE}_r{R}{lv_d[0]}[%nH, %ta](%nH, %ta, %ids, {actd}, %wde_{i}{dn_b}, %ys{lv_d[1]}) : [index, index](index, index, buffer, buffer, view<{sd}xi8>{dn_bt}, buffer{lv_d[2]})\n")
     wsdc = ws and ws_down_combine() and SHGATE and bool(FS)   # choice moe.prefill.ws128.down_combine: the gated combine in wsdc
     if wsdc:
         experts_pf = f"""    kernel.launch @g_moe_ws_records_z[%t](%t, %ws_rcap, %info, %ids, %ws_recs, %pos, %ws_cnt) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
@@ -6850,9 +6857,7 @@ def moe_routed(i, b, x="%h", rx="%h", out="%y"):
 {route_pf}{wsc}{experts_pf}    kernel.launch @g_moe_combine_sorted{c16}[%t](%t, %max_rows, %ys_sorted, %pos, %wts, {sgarg}{out}) : [index](index, index, buffer, buffer, buffer, {sgty}buffer)
   }} else {{
     kernel.launch @g_moe_route[%t](%t, {rx}, %router_{i}, {bias}, %ids, %wts) : [index](index, buffer, view<{E * H}x{rty}>, {bias_ty}, buffer, buffer)
-{wsc}{hq}    kernel.launch @g_moe_gu_{gun}{q8}_k{H}_r{R}{lv_g[0]}[%nFE, %ta](%nFE, %ta, %ids, {xa}, %wge_{i}, {wu}{gu_b}, %act{lv_g[1]}) : [index, index](index, index, buffer, buffer, view<{sg}xi8>, view<{su}xi8>{gu_bt}, buffer{lv_g[2]})
-{quant_act}    kernel.launch @g_moe_dn_{fd}{q8}_k{FE}_r{R}{lv_d[0]}[%nH, %ta](%nH, %ta, %ids, {actd}, %wde_{i}{dn_b}, %ys{lv_d[1]}) : [index, index](index, index, buffer, buffer, view<{sd}xi8>{dn_bt}, buffer{lv_d[2]})
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, {sgarg}{out}) : [index](index, buffer, buffer, {sgty}buffer)
+{wsc}{hq}{gu_dec}{"" if wm_d else quant_act}{dn_dec}    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, {sgarg}{out}) : [index](index, buffer, buffer, {sgty}buffer)
   }}
 """
 
@@ -6972,10 +6977,13 @@ def moe_kernels(row_scale, gemm_fn):
     xb = dict(bias=True, act=act) if MOE.get("expert_bias") else dict(act=act) if act else {}
     for fmt, K, N, mode in sorted(USED_MOE):
       key = (fmt, K, N, mode)
-      for iqf in ([None] if key in USED_MOEF or key not in USED_MOEQ else []) + ([(iq_decode, iq_dot, iq_load)] if key in USED_MOEQ else []):
+      for iqf in ([None] if key in USED_MOEF or key not in USED_MOEQ | USED_MOEW else []) + ([(iq_decode, iq_dot, iq_load)] if key in USED_MOEQ else []):
         mv = GM.expert_mv(fmt, K, N, MOE["experts"], MOE["used"], MOE_R, mode, fused=bool(MOE.get("gate_up_fused")) and mode == "gu", iq=iqf, **xb)
         # GEGLU experts: the expert matvec's scalar silu, the grouped GEMM's vector silu, as gelu-tanh
         parts.append(mv.replace("    %silu = scalar.siluf<afn> %t0 : f32\n", gelu_scalar("silu", "t0", "    ") + "\n") if GELU else mv)
+    if USED_MOEW:
+        import gen_moe_wmma
+        parts.append(gen_moe_wmma.kernels(USED_MOEW, MOE["experts"], MOE["used"]))
     comb, comb_s = GM.combine(H, MOE["used"], acc=bool(FS)), GM.combine_sorted(H, MOE["used"], acc=bool(FS))
     if SHGATE:
         comb, comb_s = GM.shared_gated(comb), GM.shared_gated(comb_s)
@@ -8142,6 +8150,7 @@ if __name__ == "__main__":
             gfacts.update(assist=acfg, QH=QH, KVH=KVH, KVH_G=CFG.get("kv_heads_global") or KVH, V=V, EFMT=EFMT, row_bytes=row_bytes, FMT=FMT, SB=SB,
                           afmt=lambda n: AT[n]["type"], asize=asize,
                           assist_attention=gen_assist.target_attention(program, L, L - 2, L - 1))
+        gfacts["prop_rows"] = PHEAD_ROWS[2] if PHEAD_ROWS and PHEAD_ROWS[2] < V else V   # the proposal head's rows (draft.mtp.conf_stop)
         spec = [gen_draft.advance_program(program, gfacts), gen_draft.verify_program(program, gfacts)]
         if MTP_LAYER is not None:
             spec.append(gen_draft.mtp_programs(gfacts))
@@ -8609,6 +8618,8 @@ if __name__ == "__main__":
     if gen_xpad.pad():
         text, _nxp, _kxp = gen_xpad.rewrite(text, gen_xpad.pad())
         print("xpad launches:", _nxp, "kernels:", len(_kxp))
+    if gen_draft.enabled() and gen_draft.MTP_CONF and os.environ.get("MTP_CONF_DEAD", "1") != "0":   # choice draft.mtp.conf_stop
+        text = gen_draft.dead_route_skip(text)
     from formats import lift_context_cap   # choice context.kernel_max: the position / context bounds above 262144 (default: unchanged)
     text = lift_context_cap(text)
     out =os.path.join(out_dir, "model.loom")
