@@ -37,13 +37,35 @@ def enabled():
     return os.environ.get("MOE_WS128", "0").strip().lower() not in ("", "0", "false", "no", "off")
 
 
+def down_combine():
+    """choice moe.prefill.ws128.down_combine (MOE_WS_DNCMB, opt-in): the MoE combine in the down kernel's epilogue (g_moe_wsdc_*):
+    after a route's f16 row slice is stored, its workgroup adds 1 to a per-(token, 128-column tile) arrival counter; the 8th
+    arriver of a token sums the token's 8 slices in route order k = 0..7 exactly as g_moe_combine_sorted16 (gated form:
+    y = sg * y + sum_k w_k ys_k, f32 fma chain) and writes y. The DRAM-bound combine pass runs inside the compute-bound down grid
+    and its launch goes away. Counters are zeroed by g_moe_ws_records_z. Bit-identical to wsdn + combine."""
+    return os.environ.get("MOE_WS_DNCMB", "0").strip().lower() not in ("", "0", "false", "no", "off")
+
+
+def down_slab():
+    """choice moe.prefill.ws128.down_combine_order (MOE_WS_DNCMB_ORDER=slab, opt-in, with down_combine): g_moe_wsdcs_*, the
+    combining down launched record-fastest (grid x = record, y = 128-column tile) instead of tile-fastest, so the workgroups in
+    flight cover one column slab of every record: a token's 8 route slices of that slab (T x 8 x 256 B, 4.5 MB at 2208 tokens)
+    are written close together in time and the last arriver reads them from the 32 MB MALL instead of DRAM. Same math."""
+    return os.environ.get("MOE_WS_DNCMB_ORDER", "").strip().lower() == "slab"
+
+
 def supports(gu_fmt, dn_fmts, H, FE, E):
     return gu_fmt == "q4_k" and set(dn_fmts) <= set(FMT_B) and H % 256 == 0 and FE % 256 == 0 and E <= 256 and H % 128 == 0
 
 
-def rcap_expr(E):
-    """Command-program lines computing %ws_rcap = E + t*KU/128 (an upper bound of the record count) and the records buffer."""
-    return f"""  %ws_c128 = index.constant {REC} : index
+def rcap_expr(E, H=None):
+    """Command-program lines computing %ws_rcap = E + t*KU/128 (an upper bound of the record count) and the records buffer
+    (down_combine: also %ws_cnt, the [t] x H/128 i32 arrival counters of g_moe_wsdc_*)."""
+    cnt = f"""  %ws_cnt_b = index.constant {(H // 128) * 4} : offset
+  %ws_cnt_sz = index.scale %t, %ws_cnt_b : index, offset -> offset
+  %ws_cnt = buffer.alloca<global> align(256) %ws_cnt_sz : buffer
+""" if down_combine() and H else ""
+    return cnt + f"""  %ws_c128 = index.constant {REC} : index
   %ws_full = index.div %ta, %ws_c128 : index
   %ws_cE = index.constant {E} : index
   %ws_rcap = index.add %ws_full, %ws_cE : index
@@ -214,15 +236,30 @@ func.def inline @g_ws_q6k_dec(%ql2: vector<2x4xi32>, %qh: vector<4xi32>, %sc8: v
 """
 
 
-def records(E, KU, info_words=4, live_word=2):
-    """g_moe_ws_records: one workgroup of 256 lanes (one per expert)."""
+def records(E, KU, info_words=4, live_word=2, zero_tiles=0):
+    """g_moe_ws_records: one workgroup of 256 lanes (one per expert). zero_tiles > 0: g_moe_ws_records_z, which also zeroes the
+    [tokens] x zero_tiles i32 arrival counters of g_moe_wsdc_* (extra last argument %cnt)."""
     assert E <= 256
+    nm = "g_moe_ws_records_z" if zero_tiles else "g_moe_ws_records"
+    zarg = ", %cnt: buffer" if zero_tiles else ""
+    zcode = f"""  %cnt_words = index.constant {zero_tiles} : index
+  %cnt_n0 = index.mul %tokens, %cnt_words : index
+  %c4z = index.constant 4 : index
+  %cnt_q = index.div %cnt_n0, %c4z : index
+  %cnt_v = buffer.view %cnt[%zero] : buffer -> view<[%cnt_q]x4xi32>
+  %zero4i = vector.splati 0 : vector<4xi32>
+  scf.for %zq = [%lane to %cnt_q step %c256] {{
+    %zqb = index.assume %zq [lt(%zq, %cnt_q)] : index
+    vector.store %zero4i, %cnt_v[%zqb, 0] : vector<4xi32>, view<[%cnt_q]x4xi32>
+  }}
+""" if zero_tiles else ""
+    assert zero_tiles % 4 == 0
     return f"""
-kernel.def export("g_moe_ws_records") @g_moe_ws_records(%tokens: index) {{
+kernel.def export("{nm}") @{nm}(%tokens: index) {{
   %c1 = index.constant 1 : index
   %c256 = index.constant 256 : index
   kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
-}} launch(%tokens_arg: index, %rcap_arg: index, %info: buffer, %ids: buffer, %recs: buffer, %pos: buffer) {{
+}} launch(%tokens_arg: index, %rcap_arg: index, %info: buffer, %ids: buffer, %recs: buffer, %pos: buffer{zarg}) {{
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
   %rcap = index.assume %rcap_arg [range(%rcap_arg, 1, {max_rcap(E, KU)})] : index
   %lane_id = kernel.workitem.id<x> : index
@@ -255,7 +292,7 @@ kernel.def export("g_moe_ws_records") @g_moe_ws_records(%tokens: index) {{
   %cursor_view = buffer.view %lds[%cur_o] : buffer -> view<256xi32>
   %base_o = index.constant 2048 : offset
   %base_view = buffer.view %lds[%base_o] : buffer -> view<256xi32>
-  view.store %c0_i32, %count_view[%lane] : i32, view<256xi32>
+{zcode}  view.store %c0_i32, %count_view[%lane] : i32, view<256xi32>
   view.store %c0_i32, %cursor_view[%lane] : i32, view<256xi32>
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
   scf.for %a = [%lane to %assignments step %c256] {{
@@ -470,7 +507,7 @@ def _kloop(fmt, K, groups, in_rows, in_view, in_ty, tid_vec):
     return "\n".join(body) + "\n"
 
 
-def _common(K, tiles_name, ctiles, E, KU):
+def _common(K, tiles_name, ctiles, E, KU, slab=False):
     consts = "".join(f"  %c{v} = index.constant {v} : index\n" for v in (0, 1, 2, 3, 4, 8, 16, 32, 64, 128))
     return consts + f"""  %cs0 = index.constant 0 : index
   %cs1 = index.constant 1 : index
@@ -497,9 +534,9 @@ def _common(K, tiles_name, ctiles, E, KU):
   %rcap = index.assume %rcap_arg [range(%rcap_arg, 1, {max_rcap(E, KU)})] : index
   %cKU = index.constant {KU} : index
   %ta = index.mul %tokens, %cKU : index
-  %tile_id = kernel.workgroup.id<x> : index
+  %tile_id = kernel.workgroup.id<{"y" if slab else "x"}> : index
   %tile = index.assume %tile_id [range(%tile_id, 0, {ctiles - 1})] : index
-  %rec_id = kernel.workgroup.id<y> : index
+  %rec_id = kernel.workgroup.id<{"x" if slab else "y"}> : index
   %rec = index.assume %rec_id [lt(%rec_id, %rcap)] : index
   %head_view = buffer.view %recs[%origin] : buffer -> view<1xi32>
   %count32 = view.load %head_view[0] : view<1xi32> -> i32
@@ -682,12 +719,81 @@ kernel.def export("{name}") @{name}(%rcap: index) {{
 """
 
 
-def down(fmt, FE, H, E, KU):
-    """g_moe_wsdn_<fmt>_k<FE>: f16 expert rows ys16[route] = f16(act16[route] . W_e^T) (the f16 chain's down GEMM)."""
+def _combine_tail(H, KU, g):
+    """g_moe_wsdc_* epilogue after a 64-row half's slice stores: release, one arrival per (row's token, column tile), and the
+    8th arriver's combine of the token's 8 slices (8 columns per lane, the same op order as g_moe_combine_sorted16 gated)."""
+    ks = []
+    for k in range(KU):
+        ks.append(f"""          %w{k} = view.load %w_view[%tk, {k}] : view<[%tokens]x{KU}xf32> -> f32
+          %p{k} = view.load %pos_view[%tk, {k}] : view<[%tokens]x{KU}xi32> -> i32
+          %okk{k} = scalar.cmpi sge, %p{k}, %c0_i32 : i32
+          %wv{k} = vector.splat %w{k} : vector<8xf32>
+          %pc{k} = scalar.maxsi %p{k}, %c0_i32 : i32
+          %pb{k} = scalar.assume %pc{k} [range(%pc{k}, 0, 1048575)] : i32
+          %pi{k} = index.cast %pb{k} : i32 to index
+          %pr{k} = index.assume %pi{k} [lt(%pi{k}, %ta)] : index
+          %vh{k} = vector.load %out_v[%pr{k}, %ocol{g}] : view<[%ta]x{H}xf16> -> vector<8xf16>
+          %vx{k} = vector.extf %vh{k} : vector<8xf16> to vector<8xf32>
+          %vf{k} = scf.select %okk{k}, %vx{k}, %zero8f : vector<8xf32>
+          %a{k} = vector.fmaf %wv{k}, %vf{k}, {"%ys0" if k == 0 else f"%a{k - 1}"} : vector<8xf32>
+""")
+    return f"""      buffer.fence scope(device) ordering(release)
+      scf.for %rd = [%c0 to %c4 step %c1] unroll schedule(linear) {{
+        %sr_v = index.madd %rd, %c16, %orb : index
+        %sr = index.assume %sr_v [range(%sr_v, 0, 63)] : index
+        %row = index.add %hrb, %sr : index
+        %ok = index.cmp ult, %row, %live : index
+        %lead0 = index.cmp eq, %och, %c0 : index
+        %lead = scalar.andi %ok, %lead0 : i1
+        %slot_v = index.add %row, %c4 : index
+        %slot_s = scf.select %ok, %slot_v, %c4 : index
+        %slot = index.assume %slot_s [range(%slot_s, 4, {RW - 1})] : index
+        %rw = view.load %records[%rec, %slot] : view<[%rcap]x{RW}xi32> -> i32
+        %rw_lo = scalar.maxsi %rw, %c0_i32 : i32
+        %tk32 = scalar.divui %rw_lo, %cKU32 : i32
+        %tkv = index.cast %tk32 : i32 to index
+        %tk = index.assume %tkv [lt(%tkv, %tokens)] : index
+        %old = scf.if %lead -> (i32) {{
+          %o = view.atomic.rmw<addi> %c1_i32, %cnt_v[%tk, %tile] {{ordering = acq_rel, scope = device}} : i32, view<[%tokens]x{H // 128}xi32> -> i32
+          %o1 = scalar.addi %o, %c1_i32 : i32
+          scf.yield %o1 : i32
+        }} else {{
+          scf.yield %c0_i32 : i32
+        }}
+        %b1, %b1ok = kernel.subgroup.shuffle<xor> %old, %c1s, %sw32 : i32, i32, i32
+        %s1 = scalar.addi %old, %b1 : i32
+        %b2, %b2ok = kernel.subgroup.shuffle<xor> %s1, %c2s, %sw32 : i32, i32, i32
+        %s2 = scalar.addi %s1, %b2 : i32
+        %b4, %b4ok = kernel.subgroup.shuffle<xor> %s2, %c4s, %sw32 : i32, i32, i32
+        %s4 = scalar.addi %s2, %b4 : i32
+        %b8, %b8ok = kernel.subgroup.shuffle<xor> %s4, %c8s, %sw32 : i32, i32, i32
+        %arrived = scalar.addi %s4, %b8 : i32
+        %am = scalar.andi %arrived, %c7_i32 : i32
+        %amz = scalar.cmpi eq, %am, %c0_i32 : i32
+        %anz = scalar.cmpi ne, %arrived, %c0_i32 : i32
+        %last0 = scalar.andi %amz, %anz : i1
+        %last = scalar.andi %last0, %ok : i1
+        scf.if %last {{
+          buffer.fence scope(device) ordering(acquire)
+          %sg_t = view.load %sg_view[%tk] : view<[%tokens]xf32> -> f32
+          %sg_v = vector.splat %sg_t : vector<8xf32>
+          %yo = vector.load %y_view[%tk, %ocol{g}] : view<[%tokens]x{H}xf32> -> vector<8xf32>
+          %ys0 = vector.mulf %yo, %sg_v : vector<8xf32>
+""" + "".join(ks) + f"""          vector.store %a{KU - 1}, %y_view[%tk, %ocol{g}] : vector<8xf32>, view<[%tokens]x{H}xf32>
+        }}
+      }}
+"""
+
+
+def down(fmt, FE, H, E, KU, cmb=False, slab=False):
+    """g_moe_wsdn_<fmt>_k<FE>: f16 expert rows ys16[route] = f16(act16[route] . W_e^T) (the f16 chain's down GEMM).
+    cmb: g_moe_wsdc_<fmt>_k<FE> (choice moe.prefill.ws128.down_combine): the same rows, then the gated combine into y (_combine_tail)."""
     NG = _ng()
+    assert not cmb or NG == 1
     rb = FE // 256 * FMT_B[fmt]
     ctiles = H // (128 * NG)
-    name = f"g_moe_wsdn_{fmt}_k{FE}"
+    assert cmb or not slab
+    name = f"g_moe_wsdc{'s' if slab else ''}_{fmt}_k{FE}" if cmb else f"g_moe_wsdn_{fmt}_k{FE}"
     acc = (lambda g: "%accumulators") if NG == 1 else (lambda g: f"%accumulators_{g}")
     worig = f"""  %c_tw = index.constant {128 * NG} : index
 """ + "".join(f"""  %col_base{g}_0 = index.mul %tile, %c_tw : index
@@ -741,18 +847,33 @@ def down(fmt, FE, H, E, KU):
           vector.store %pk, %out_v[%rt, %ocol{g}] : vector<8xf16>, view<[%ta]x{H}xf16>
         }}
       }}
-      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+""" + (_combine_tail(H, KU, g) if cmb else "") + f"""      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
     }}
   }}
 """)
+    cargs = ", %pos: buffer, %wts: buffer, %sg: buffer, %yc: buffer, %cnt: buffer" if cmb else ""
+    cpro = f"""  %pos_view = buffer.view %pos[%origin] : buffer -> view<[%tokens]x{KU}xi32>
+  %w_view = buffer.view %wts[%origin] : buffer -> view<[%tokens]x{KU}xf32>
+  %sg_view = buffer.view %sg[%origin] : buffer -> view<[%tokens]xf32>
+  %y_view = buffer.view %yc[%origin] : buffer -> view<[%tokens]x{H}xf32>
+  %cnt_v = buffer.view %cnt[%origin] : buffer -> view<[%tokens]x{H // 128}xi32>
+  %cKU32 = scalar.constant {KU} : i32
+  %c7_i32 = scalar.constant 7 : i32
+  %c1s = scalar.constant 1 : i32
+  %c2s = scalar.constant 2 : i32
+  %c4s = scalar.constant 4 : i32
+  %c8s = scalar.constant 8 : i32
+  %sw32 = scalar.constant 32 : i32
+  %zero8f = vector.splatf 0.0 : vector<8xf32>
+""" if cmb else ""
     return f"""
 kernel.def export("{name}") @{name}(%rcap: index) {{
   %c1 = index.constant 1 : index
   %c256 = index.constant 256 : index
   %ct = index.constant {ctiles} : index
-  kernel.launch.config workgroups(%ct, %rcap, %c1) workgroup_size(%c256, %c1, %c1) : index
-}} launch(%tokens_arg: index, %rcap_arg: index, %x: buffer, %recs: buffer, %w: buffer, %y: buffer) {{
-""" + _common(FE, "ctiles", ctiles, E, KU) + f"""  %arena_bytes = index.constant 17408 : offset
+  kernel.launch.config workgroups({"%rcap, %ct" if slab else "%ct, %rcap"}, %c1) workgroup_size(%c256, %c1, %c1) : index
+}} launch(%tokens_arg: index, %rcap_arg: index, %x: buffer, %recs: buffer, %w: buffer, %y: buffer{cargs}) {{
+""" + _common(FE, "ctiles", ctiles, E, KU, slab) + cpro + f"""  %arena_bytes = index.constant 17408 : offset
   %arena = buffer.alloca<workgroup> align(16) %arena_bytes : buffer
   %op_v = buffer.view %arena[%origin] : buffer -> view<8x129x8xf16>
   %st_v = buffer.view %arena[%origin] : buffer -> view<64x136xf16>
@@ -772,5 +893,11 @@ kernel.def export("{name}") @{name}(%rcap: index) {{
 """
 
 
-def kernels(gu_fmt, dn_fmts, H, FE, E, KU):
-    return helpers() + records(E, KU) + gate_up(gu_fmt, H, FE, E, KU) + "".join(down(f, FE, H, E, KU) for f in sorted(set(dn_fmts)))
+def kernels(gu_fmt, dn_fmts, H, FE, E, KU, dncmb=None, slabs=None):
+    dncmb = down_combine() if dncmb is None else dncmb
+    slabs = (down_slab(),) if slabs is None else slabs
+    t = helpers() + records(E, KU) + gate_up(gu_fmt, H, FE, E, KU) + "".join(down(f, FE, H, E, KU) for f in sorted(set(dn_fmts)))
+    if dncmb:   # choice moe.prefill.ws128.down_combine: the records kernel that zeroes the arrival counters + the combining down
+        t += records(E, KU, zero_tiles=H // 128) + "".join(down(f, FE, H, E, KU, cmb=True, slab=sl) for sl in slabs
+                                                           for f in sorted(set(dn_fmts)))
+    return t

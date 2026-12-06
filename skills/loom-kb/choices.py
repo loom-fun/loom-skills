@@ -744,7 +744,7 @@ CHOICE("moe.route.prefill_overlap", "int", 0, "MOE_ROUTE_OVERLAP", from_pr="qwen
        kernels=["g_moe_route_topk_live", "g_moe_route_gemm_live*", "g_moe_topk_live"], rows=ROWS_PREFILL,
        doc="Schedule-only (1): in llm_advance, each MoE layer's prefill (%gemm) router + top-k launches run in command.concurrent with the "
            "shared expert (gate/up, down, shared gate), which reads the same rows and writes disjoint buffers; decode keeps its order. "
-           "=2: the ws128 records and routed expert GEMMs join the router chain. Same kernels and numerics (gen_llm.moe_route_overlap).")
+           "=2: the ws128 records and routed expert GEMMs join the router chain. Same kernels and numerics (gen_llm.moe_route_overlap). With moe.prefill.ws128.down_combine the combining down (g_moe_wsdc_*) runs after the join: it reads the shared expert's y and gate.")
 CHOICE("moe.route.prefill_a32", "bool", False, "MOE_ROUTE_A32", from_pr="qwen4-strix-rtc2",
        kernels=["g_moe_route_gemm_a32", "g_moe_route_gemm_live*", "g_moe_topk_live"], rows=ROWS_PREFILL,
        doc="Prefill (%gemm) router GEMM as one WMMA kernel per 32 tokens x 256 experts (gen_moe.route_gemm_a32, 8 waves of 32 "
@@ -768,6 +768,18 @@ CHOICE("moe.prefill.ws128.fence", "bool", True, "MOE_WS_FENCE", kernels=["g_moe_
        from_pr="qwen4-strix-moepf",
        doc="moe.prefill.ws128 down tiles: an scf.schedule.fence between the register loads of the next K step and the current MMAs, "
            "so the compiler keeps the loads ahead of the WMMA chain. Scheduling only: bit-identical either way.")
+CHOICE("moe.prefill.ws128.down_combine", "bool", False, "MOE_WS_DNCMB", kernels=["g_moe_ws_records_z", "g_moe_wsdc_*", "g_moe_combine_sorted16*"],
+       rows=ROWS_PREFILL, from_pr="qwen4-strix-pfexp",
+       doc="moe.prefill.ws128 with the gated shared expert: the routed combine runs in the down kernel's epilogue (g_moe_wsdc_*): each "
+           "route's 128-column f16 slice is stored, then a device-scope arrival counter per (token, column tile) picks the 8th arriver, "
+           "which sums the token's slices in route order exactly as g_moe_combine_sorted16 (y = sg * y + sum_k w_k ys_k). The "
+           "DRAM-bound combine overlaps the compute-bound down grid; one launch per layer fewer; g_moe_ws_records_z zeroes the "
+           "counters. Bit-identical.")
+CHOICE("moe.prefill.ws128.down_combine_order", "str", "", "MOE_WS_DNCMB_ORDER", kernels=["g_moe_wsdcs_*"], rows=ROWS_PREFILL,
+       from_pr="qwen4-strix-pfexp",
+       doc="With moe.prefill.ws128.down_combine: 'slab' launches the combining down record-fastest (g_moe_wsdcs_*: grid x = record, "
+           "y = 128-column tile) so the workgroups in flight cover one column slab of every record and the last arriver reads the "
+           "token's 8 slices from the MALL instead of DRAM. Same math: bit-identical.")
 CHOICE("moe.prefill.ws128.ng", "int", 1, "MOE_WS_NG", kernels=["g_moe_ws_*", "g_moe_wsgu_*"], rows=ROWS_PREFILL, from_pr="qwen4-strix-moepf",
        doc="moe.prefill.ws128 gate+up: 16-column weight groups per wave (1 or 2; 2: each A fragment read from LDS feeds two groups' "
            "MMAs and the workgroup covers twice the columns). Same f32 WMMA chain per output: bit-identical.")
