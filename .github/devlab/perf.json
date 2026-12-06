@@ -2,14 +2,14 @@
  "_comment": "UD-Q4_K_XL: the live card vs the staged package (depth 2, depth 3), interleaved decode in one loom-serve, greedy and the recommended sampling (T 1.0, top_p 0.95, top_k 20, seed 7) set explicitly on every request, thinking off and on.",
  "memory_bytes": 84000000000,
  "llama_spec": "matched",
- "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@205ee102b2a10417961fd0493a898f93454ad214",
+ "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@2bbcfbcb22a89e86a6d834532a657f828fd6a7bc",
  "kit": null,
  "llamacpp": "b1397",
  "jobs": [
   {
    "name": "ud-q4xl-live-samp",
    "runner": "strix",
-   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@205ee102b2a10417961fd0493a898f93454ad214",
+   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@2bbcfbcb22a89e86a6d834532a657f828fd6a7bc",
    "memory_bytes": 110000000000,
    "kit": null,
    "llamacpp": "b1397",
