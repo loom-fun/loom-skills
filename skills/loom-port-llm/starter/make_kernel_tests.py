@@ -17,6 +17,10 @@ from gguf.quants import dequantize
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kb_choices  # noqa: E402  the choices the model's kernels were generated with (resolved.env of the package, else resolved here)
 kb_choices.apply_for_tests(json.load(open(sys.argv[1])))
+# The target family the package was generated for (resolved.devices): a gfx11-only package (rdna3) was built with LOOM_RDNA4=0, and
+# the generators' gfx11-only choices (e.g. decode.spec.gdn_lazy_fold) read it, so the cases must too when the caller did not set it.
+if "LOOM_RDNA4" not in os.environ and (json.load(open(sys.argv[1])).get("resolved") or {}).get("devices") == ["rdna3"]:
+    os.environ["LOOM_RDNA4"] = "0"
 from formats import kernel_context as _kernel_context, KERNEL_CONTEXT_DEFAULT as _KC0, rope_inv_freq_f32  # noqa: E402  choice context.kernel_max
 from mv_rows import pick_r, iq_r, flash2_deep_from  # noqa: E402
 from gen_gemm import HELPER as GEMM_HELPER, IQ4_NATIVE as _IQ4_NATIVE, Q3_K_NATIVE as _Q3_K_NATIVE  # noqa: E402
