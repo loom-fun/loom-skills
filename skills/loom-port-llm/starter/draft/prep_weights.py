@@ -120,12 +120,12 @@ def _copy_q8_0():
 """
 
 
-# The value of largest magnitude. Default (legacy): the positive one when the largest positive and the largest negative value
-# have the same magnitude. PREP_FIRST_MAX=1 (choice prep.quant.first_max): as llama.cpp's quantize_row_q4_0_ref / q5_0_ref pick
-# it (`if (amax < fabsf(v))`: the first such value in the block); on such a tie the legacy rule flips d and every code of the block.
+# The value of largest magnitude. Default (choice prep.quant.first_max): as llama.cpp's quantize_row_q4_0_ref / q5_0_ref pick it
+# (`if (amax < fabsf(v))`: the first such value in the block). PREP_FIRST_MAX=0: the positive one when the largest positive and the
+# largest negative value have the same magnitude, which flips d and every code of such a block.
 def first_max():
     import os
-    return os.environ.get("PREP_FIRST_MAX", "0") not in ("", "0")
+    return os.environ.get("PREP_FIRST_MAX", "1") not in ("", "0")
 
 
 _POS_MAX = """    %nlo = scalar.negf %lo : f32
