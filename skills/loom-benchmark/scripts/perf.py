@@ -45,8 +45,9 @@ Loom numbers are client-side (streaming TTFT and token arrival). llama.cpp
 numbers come from its server-side `timings` (excludes HTTP and tokenization),
 which slightly favours llama.cpp.
 --sampling NAME   the decode rows under a sampling setting instead of greedy (methodology rule 19: the model's recommended sampling,
-                    e.g. t1_p0.95_k20 = temperature 1.0, top_p 0.95, top_k 20; bench_common.sampling's syntax, also ab_decode.py's), every
-                    request with the fixed seed bench_common.SAMPLING_SEED, the same fields on every engine. The row is tagged
+                    e.g. t1_p0.95_k20 = temperature 1.0, top_p 0.95, top_k 20; sampling_setting.sampling's syntax, also ab_decode.py's),
+                    every request with the fixed seed sampling_setting.SAMPLING_SEED, the same setting on every engine (each under the
+                    engine's own field names: vLLM's repetition_penalty). The row is tagged
                     "sampling": NAME (make_info.py perf ingests its decode rows as decode_sampled, decode_2k_sampled, decode_32k_sampled)
                     and measures no prefill (sampling does not change it). Needs --no-campaign (a card row, not a campaign target).
 --thinking off|on|template (default off): every request sends the same chat_template_kwargs.enable_thinking to
@@ -106,7 +107,7 @@ SAMP = {}
 if a.sampling:
     from sampling_setting import sampling
     try:
-        SAMP = sampling(a.sampling)
+        SAMP = sampling(a.sampling, engine=a.kind)
     except ValueError as e:
         ap.error(str(e))
 TH = {**thinking_extra(a.thinking), **SAMP}   # every request's extra fields: thinking, and the sampling setting when given

@@ -57,7 +57,8 @@ byte-identical files.
       Sampled rows (methodology rule 19): --loom-jsonl-sampled / --llama-jsonl-sampled (perf.py --sampling rows), --c4-loom-sampled /
       --c4-llama-sampled / --c4-llama-drafted-sampled (c4_steady.py --sampling runs; devlab_perf.sh writes them under out/sampled/ with the
       greedy names) give decode_sampled, decode_2k_sampled, decode_32k_sampled and streams4_sampled, by the same rules as their greedy
-      rows (acceptance, rule 4's faster baseline load); a row tagged "sampling" in a greedy file goes to its sampled row too. Every sampled
+      rows (acceptance, rule 4's faster baseline load); a row tagged "sampling" in a greedy perf.py file goes to its sampled row too, a sampled
+      run in a greedy 4-stream log is refused. Every sampled
       row of the session must share one setting, recorded as the session's "sampling". --baseline-model records the engine's GGUF quant
       (--baseline-model-quant, default read from the file name): the card shows that engine only with the card's own quant (rule 20).
       --backend B --merge-rows: this session's rows of the further backend replace those rows of the stored session at build (its other
@@ -1182,7 +1183,8 @@ def measurement_identity(a):
 def sampled_inputs(a):
     """The sampled inputs of make_info.py perf (methodology rule 19): {"loom": rows, "llama": rows, "name": the setting}. Every row of a
     --*-jsonl-sampled file and every run of a --c4-*-sampled log carries "sampling" (perf.py / c4_steady.py --sampling); all of them, and the
-    tagged rows of the greedy files, share ONE setting (a session compares the engines under the same sampling)."""
+    tagged rows of the greedy perf.py files, share ONE setting (a session compares the engines under the same sampling). A greedy 4-stream log
+    (--c4-loom, --c4-llama, --c4-llama-drafted) holding a sampled run is refused: c4_steady.py writes one setting per file."""
     out = {"loom": perf_rows(a.loom_jsonl_sampled) if a.loom_jsonl_sampled else [],
            "llama": perf_rows(a.llama_jsonl_sampled) if a.llama_jsonl_sampled else []}
     names = set()
@@ -1201,6 +1203,9 @@ def sampled_inputs(a):
         if any(not r.get("sampling") for r in runs):
             sys.exit(f"{flag} {path}: a run without \"sampling\" (a greedy c4_steady.py run): sampled runs come from c4_steady.py --sampling")
         names |= {r["sampling"] for r in runs}
+    for flag, path in (("--c4-loom", a.c4_loom), ("--c4-llama", a.c4_llama), ("--c4-llama-drafted", drafted_file(a.c4_llama_drafted))):
+        if any(r.get("sampling") for r in (read_rows(path) if path else []) if "agg_tps" in r):
+            sys.exit(f"{flag} {path}: a run tagged \"sampling\" (c4_steady.py --sampling) in a greedy 4-stream log: give it with {flag}-sampled")
     if len(names) > 1:
         sys.exit(f"sampled rows under several settings ({', '.join(sorted(names))}): one session compares the engines under one sampling")
     out["name"] = next(iter(names), None)
