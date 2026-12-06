@@ -19,7 +19,6 @@ import urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "skills", "loom-benchmark", "scripts"))
 from bench_common import stream  # noqa: E402
-from sampling_setting import sampling  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("url")
@@ -30,6 +29,19 @@ ap.add_argument("--max-tokens", type=int, default=300)
 ap.add_argument("--sampling", default="")
 ap.add_argument("--log")
 a = ap.parse_args()
+FIELDS = {"t": "temperature", "p": "top_p", "k": "top_k", "m": "min_p", "pp": "presence_penalty", "fp": "frequency_penalty",
+          "rp": "repeat_penalty"}
+
+
+def sampling(name):
+    """t0.7_k20 -> {"temperature": 0.7, "top_k": 20, "seed": 7}."""
+    out = {}
+    for part in name.split("_"):
+        key = part.rstrip("0123456789.-")
+        out[FIELDS[key]] = (int if key == "k" else float)(part[len(key):])
+    if out.get("temperature", 0) > 0:
+        out["seed"] = 7
+    return out
 P = "Write a detailed 300-word essay about the history of the printing press."
 
 

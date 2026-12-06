@@ -64,13 +64,6 @@ def iq_r(n, K, TG, sw=False):
     short = int(os.environ.get("MV_Q8_SHORT_K_R", "0") or 0)
     if short and TG == 4 and K <= 256 and n and n % short == 0 and sw != 2:
         R = short
-    # MV_Q8_K512_R=R (choice decode.mv.q8_k512_rows, default 0 = off): 4-token int8 matvecs over K = 512 rows (the shared expert's
-    # down projection) take R rows per workgroup instead of the adaptive 1 (one 16-group wave per row). Same results (R is free).
-    # Qwen4-35B-A3B 2048x512 t4, cold weights, Strix Halo 85 W: Q4_K R1 5.40 -> R2 4.50 us (R4 4.79, R8 6.11), Q6_K 7.04 -> 5.92
-    # (R4 6.46, R8 7.81); the same sweep left K = 2048 x 512 rows and K = 4096 x 2048 rows best at R1.
-    k512 = int(os.environ.get("MV_Q8_K512_R", "0") or 0)
-    if k512 and TG == 4 and K == 512 and n and n % k512 == 0 and sw != 2:
-        R = k512
     many = int(os.environ.get("MV_Q8_MANY_WG", "0") or 0)
     if many and TG >= 8 and n and sw != 2:
         floor = 4 if K >= 8192 else 1

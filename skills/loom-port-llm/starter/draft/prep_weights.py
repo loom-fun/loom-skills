@@ -21,7 +21,7 @@ one: one lane per 32-value block, llama.cpp's quantize_row_q8_0 / quantize_row_q
 SRC = {"bf16": 64, "f16": 64, "q8_0": 34, "q8_0c": 34, "bf16e": 2, "f16e": 2, "f32e": 4}   # bytes per 32 values of a source the converter reads (bf16e, f16e, f32e: per element; q8_0c: Q8_0 blocks copied as they are)
 DST = {"q8_0": 34, "q4_0": 18, "q5_0": 22, "q6_k": 210, "f32_copy": 4, "f32_add1": 4, "f32_negexp": 4,   # ... of a prepared format (f32_*: per element)
        "f32_32": 128, "bf16_copy": 2}   # f32_32: a 32-value block as F32 (bf16r rows -> f32); bf16_copy: per element (f32e -> bf16)
-SRC_SUPER = {"q6_k": 210, "bf16r": 512, "f16r": 512}   # bytes per 256 values of a source with a row subset (see subset_entry); bf16r / f16r: a BF16 / F16 head (32-value units)
+SRC_SUPER = {"q6_k": 210, "bf16r": 512, "f16r": 512, "q8_0r": 272}   # bytes per 256 values of a source with a row subset (see subset_entry); bf16r / f16r / q8_0r: a BF16 / F16 / Q8_0 head (32-value units)
 
 # Elementwise bf16 -> f32 conversions of a safetensors checkpoint's small tensors (one lane per element; safetensors.py's name map
 # says which tensor takes which op): copy (conv1d, dt_bias, the gated norm), add1 (the zero-centred RMSNorm weights: w + 1 is
@@ -49,8 +49,9 @@ def subset_entry(src, dst, N, base, V, H):
     """A policy entry (src, dst, out blocks, extra) of a row-subset copy: extra = (source bytes, split block, skip blocks); bf16r:
     (bytes of the head-rows range, split block, 0, byte offset of the tail range, its bytes)."""
     n, tail, rows = subset_rows(N, base, V)
-    if src in ("bf16r", "f16r"):   # BF16 / F16 rows are staged as two ranges (head rows, tail rows): (bytes of the first, split, 0, offset and bytes of the second)
-        return (src, dst, rows * H // 32, (n * H * 2, n * H // 32, 0, tail * H * 2, (V - tail) * H * 2))
+    if src in ("bf16r", "f16r", "q8_0r"):   # BF16 / F16 / Q8_0 rows are staged as two ranges (head rows, tail rows): (bytes of the first, split, 0, offset and bytes of the second)
+        rb = {"q8_0r": H // 32 * 34}.get(src, H * 2)   # bytes per row
+        return (src, dst, rows * H // 32, (n * rb, n * H // 32, 0, tail * rb, (V - tail) * rb))
     unit = 256 if dst == src else 32   # a same-format copy moves whole superblocks
     split = n * H // unit
     skip = tail * H // unit - split
@@ -120,12 +121,12 @@ def _copy_q8_0():
 """
 
 
-# The value of largest magnitude. Default (choice prep.quant.first_max): as llama.cpp's quantize_row_q4_0_ref / q5_0_ref pick it
-# (`if (amax < fabsf(v))`: the first such value in the block). PREP_FIRST_MAX=0: the positive one when the largest positive and the
-# largest negative value have the same magnitude, which flips d and every code of such a block.
+# The value of largest magnitude. Default (legacy): the positive one when the largest positive and the largest negative value
+# have the same magnitude. PREP_FIRST_MAX=1 (choice prep.quant.first_max): as llama.cpp's quantize_row_q4_0_ref / q5_0_ref pick
+# it (`if (amax < fabsf(v))`: the first such value in the block); on such a tie the legacy rule flips d and every code of the block.
 def first_max():
     import os
-    return os.environ.get("PREP_FIRST_MAX", "1") not in ("", "0")
+    return os.environ.get("PREP_FIRST_MAX", "0") not in ("", "0")
 
 
 _POS_MAX = """    %nlo = scalar.negf %lo : f32
@@ -443,7 +444,7 @@ command.def public @llm_prep_{n}() launch(%output: buffer, %input: buffer) {{
 
 def kernel(src, dst):
     """g_prep_<src>_<dst> (one lane per 32-value block; per element for bf16e / f16e) and its stage program llm_prep_<src>_<dst>."""
-    if src in ("bf16r", "f16r"):
+    if src in ("bf16r", "f16r", "q8_0r"):
         return _kernel_bf16r(dst, src[:-1])
     if src in SRC_SUPER:
         return _kernel_super(src, dst)
@@ -493,12 +494,11 @@ def _rows_entry(dst, key, row0, rows, width):
 
 def _rows_entry_src(sfmt, dst, key, row0, rows, width):
     """_rows_entry for a source tensor of format sfmt: BF16 (bf16r), or Q8_0 (an MTP sidecar that stores the mixers as Q8_0): its
-    rows are staged from byte row0 * width / 32 * 34; to a q8_0 copy they are copied byte for byte (q8_0c), to F32 dequantized,
-    to q4_0 (hc.weights q4_0) dequantized and requantized (quantize_row_q4_0 of the Q8_0 values)."""
+    rows are staged from byte row0 * width / 32 * 34; to a q8_0 copy they are copied byte for byte (q8_0c), to F32 dequantized."""
     if sfmt == "bf16":
         return _rows_entry(dst, key, row0, rows, width)
     assert sfmt == "q8_0" and width % 32 == 0, f"{key}: {sfmt} rows (bf16 or q8_0)"
-    assert dst in ("q8_0", "q4_0", "f32_32"), f"{key}: q8_0 rows -> {dst}"
+    assert dst in ("q8_0", "f32_32"), f"{key}: q8_0 rows -> {dst}"
     n = rows * width
     return ("q8_0c" if dst == "q8_0" else "q8_0", dst, n // 32, (n // 32 * 34, n // 32, 0, 0, 0, row0 * width // 32 * 34, key))
 
@@ -619,7 +619,7 @@ def policy(entries, what):
 """ + (f"""      %spk{j} = global.load @split_key : buffer
       %skk{j} = global.load @skip_key : buffer
       func.call @config_i64(%stage{j}, %spk{j}, %split_{N}) : (i32, buffer, i64)
-      func.call @config_i64(%stage{j}, %skk{j}, {"%second" if pairs[j][0] in ("bf16r", "f16r") else "%skip_" + str(N)}) : (i32, buffer, i64)
+      func.call @config_i64(%stage{j}, %skk{j}, {"%second" if pairs[j][0] in ("bf16r", "f16r", "q8_0r") else "%skip_" + str(N)}) : (i32, buffer, i64)
 """ if pairs[j][0] in SRC_SUPER else "") + "    }\n")
     second = f"""    %has2 = scalar.cmpi ne, %len2_{N}, %zero : i64
     %second = scf.if %has2 -> (i64) {{

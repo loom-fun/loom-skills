@@ -1,8 +1,7 @@
 #!/bin/bash
 # One job of a DevLab performance experiment (.github/workflows/devlab-perf.yml): fetch a published loom-fun card,
 # build package variants from this checkout (or another ref), and compare them with each other and with llama.cpp
-# ON THIS RUNNER (runners differ from each other and from a dev machine: Loom variants are compared within one job; the baseline engines llama.cpp
-# and Gufo are measured once and cached: .github/devlab/baseline_cache/, methodology rule 17, owner ruling 2026-12-06).
+# ON THIS RUNNER (runners differ from each other and from a dev machine: only same-job numbers are compared).
 # This is the single source of card performance: the card variant (active wait) and llama.cpp on the same runner,
 # ingested with make_info.py perf --source-kind devlab (loom-fleet reference/publish.md step 3).
 #
@@ -68,13 +67,6 @@
 #            (LOOM_ACTIVE_WAIT=0 in serve.sh) instead of the active wait every other variant gets.
 # Job/experiment "env": {"NAME": "value"}: environment for every step.
 # Job "thinking": off (default) | on: chat_template_kwargs.enable_thinking sent to BOTH engines in every step.
-# Sampled rows (methodology rule 19): "+s" after the kind of a perf, c4, llama, llamac4, vllm, vllmc4, gufoperf, gufoc4 or gufoc4d step runs
-#   that step again under the model's recommended sampling (perf.py / c4_steady.py --sampling NAME, fixed seeds, the same request fields on
-#   every engine), e.g. perf+s:card:3, perf+s:card:3:long, c4+s:card, llama@rocm.np1+s:3, llamac4@rocm.nodraft+s, gufoperf+s:3, gufoc4+s.
-#   Its rows go to out/sampled/ under the greedy step's file names (make_info.py perf --loom-jsonl-sampled, --c4-loom-sampled ...); a sampled
-#   perf step measures the decode rows only (prefill does not sample). NAME: the card's recommended sampling (model.json's first preset
-#   options.sampling), else job or experiment "sampling" (sampling_setting.py's syntax, t1_p0.95_k20 = temperature 1.0, top_p 0.95,
-#   top_k 20); neither: the step fails. Greedy steps (no "+s") are unchanged.
 # Steps S: ab:R[:on|off][:SAMP]  every variant in ONE loom-serve (small context), ab_decode.py R interleaved rounds; SAMP: ab_decode.py
 #                               --sampling list (t0,t0.7,t0.7_k20,...: the rounds once per seeded sampling setting)
 #          image:R              image TTFT (image_ttft.py) of every variant in ONE loom-serve (small context), R interleaved rounds
@@ -345,6 +337,7 @@ for n, v in p.items():
       done
     fi
     curl -fsSL --retry 3 "$bs/llm_config.json" -o "$CARD_DIR/llm_config.json" || exit 1
+    [ -e "$CARD_DIR/llm_config_r9700.json" ] || curl -fsSL --retry 3 "$bs/llm_config_r9700.json" -o "$CARD_DIR/llm_config_r9700.json" 2>/dev/null || rm -f "$CARD_DIR/llm_config_r9700.json"   # a card's R9700 program set config (absent on most cards)
     if [ "${LOCAL_HF_CACHE:-0}" != 1 ]; then
       find "$CARD_DIR" -type l | while read -r l; do
         t=$(readlink -f "$l"); case "$t" in "$WORK/fetch-cache"/*|"$WORK/hf-home"/*) cp --remove-destination "$t" "$l" || exit 1;; esac
@@ -359,7 +352,11 @@ echo "$repo@$CARD_REV" > "$out/card_revision.txt"   # the commit of the job's ca
 python3 - "$card" <<'EOF' || { echo "FAIL: the fetched card's model.json and llm_config.json disagree (a stale fetch?)"; exit 1; }
 import json, os, sys
 m = json.load(open(os.path.join(sys.argv[1], "model.json"))); c = json.load(open(os.path.join(sys.argv[1], "llm_config.json")))
-depth = next(iter(m["presets"].values()))["execution"].get("draft_depth", 0)
+first = next(iter(m["presets"]))   # a device preset (<first>-r9700) serves its own program set, whose config is llm_config_r9700.json
+dev = os.path.join(sys.argv[1], "llm_config_" + first.rsplit("-", 1)[-1] + ".json") if "-" in first else ""
+if dev and os.path.exists(dev):
+    c = json.load(open(dev))
+depth = m["presets"][first]["execution"].get("draft_depth", 0)
 want = (c.get("draft") or {}).get("depth", 0)
 sys.exit(0 if depth == want else f"model.json draft_depth {depth} != llm_config.json draft depth {want}")
 EOF
@@ -554,9 +551,10 @@ if rules:
     open(p, "w").write("\n".join(out)); print(f"ablation: doubled {n} launches")
 EOF
   "$T" - "$pkg/model.json" "$(qv "$v" "print(json.dumps(v.get('execution') or {}))")" "$cardid-$v" "$(qv "$v" "print(json.dumps(v.get('cap_pool')))")" "$(qv "$v" "print(json.dumps(v.get('preset_execution')))")" \
-    "$(qv "$v" "print(json.dumps(v.get('gpu_preset') if 'build' in v else None))")" "$here/skills/loom-benchmark/scripts/card" "$RDEV" "$RSUF" <<'EOF' || exit 1
+    "$(qv "$v" "print(json.dumps(v.get('gpu_preset') if 'build' in v else None))")" "$here/skills/loom-benchmark/scripts/card" "$RDEV" "$cardid" <<'EOF' || exit 1
 import copy, json, sys
 m = json.load(open(sys.argv[1]))
+m.setdefault("model", {})["id"] = sys.argv[9]   # one served model id for every variant: a variant of another card ("card": ORG/REPO) keeps the job's id, the id every step requests
 gp = json.loads(sys.argv[6])   # "gpu_preset" (device_jobs.py --build): {"row": fit row, "ctx": served context}, the preset the card will carry
 if gp is not None:
     assert sys.argv[8], "gpu_preset on a runner without a device preset"
@@ -580,11 +578,10 @@ for pr in m["presets"].values():   # the overrides apply to every preset (build.
         pr["execution"]["pool_capacity"] = cap
         pr["execution"]["context_capacity"] = min(pr["execution"]["context_capacity"], cap)
 json.dump(m, open(sys.argv[1], "w"), indent=1)
-# a small-context copy with its own model id, for several packages in one loom-serve (ab steps); it keeps only the preset this runner
-# serves (pkg_preset: the device's <first><suffix> when present, else the first), as loom-serve cannot pick one of several for a package
-names = list(m["presets"]); keep = names[0] + sys.argv[9] if sys.argv[8] and names[0] + sys.argv[9] in names else names[0]
-m["presets"] = {keep: m["presets"][keep]}; ex = m["presets"][keep]["execution"]
+# a small-context copy with its own model id, for several packages in one loom-serve (ab steps)
 m["model"]["id"] = sys.argv[3]; ex["context_capacity"] = 16384
+first = next(iter(m["presets"]))   # one preset (the default, with ex): a multi-preset card otherwise fails "select a preset explicitly"
+m["presets"] = {first: m["presets"][first]}
 if "pool_capacity" in ex:   # a v0.1 card; a v0.2 card has none (the server derives the pool from --memory_bytes)
     ex["pool_capacity"] = 32768
 json.dump(m, open(sys.argv[1].replace("model.json", "model_ab.json"), "w"), indent=1)
@@ -701,71 +698,14 @@ gufo_bundle() {   # gufo_bundle -> exports GUFO_BUNDLE (the experiment's/job's "
 }
 free_gpu() { for f in "$LOOM_SERVE_STATE"/*.pid; do [ -f "$f" ] && "$SV/stop.sh" "$(basename "$f" .pid)" >/dev/null 2>&1; done; "$B/llamacpp_server.sh" --stop "$LLAMA_PORT" >/dev/null 2>&1; }
 LSPEC=""
-# Baseline perf cache (owner ruling 2026-12-06; skills/loom-benchmark/scripts/baseline_cache.py): llama.cpp and Gufo rows are recorded once per
-# (engine build, GGUF, device, workload, sampling) in .github/devlab/baseline_cache/ and reused: a hit restores the rows and launches no engine; a miss
-# (or BASELINE_REFRESH=1 / job "baseline_refresh": true) measures and writes the entry to out/baseline_cache_new/ (the artifact: commit it; jobs cannot push).
-bc_key() {   # bc_key ENGINE BUILD MODEL CONFIG -> BCA (the cache key arguments of the step $s), BCOK=1; refused (BCOK=0) when the build or GGUF is not identified
-  BCOK=0; [ "${BASELINE_CACHE:-1}" = 0 ] && return 1
-  [ -n "${2:-}" ] && [ "$2" != - ] && [ -n "${3:-}" ] || return 1
-  BCA=(--engine "$1" --build "$2" --model "$3" --device "$RUNNER" --workload "${s/+s/}" --config "$4" --sampling "${SN:-greedy}"); BCOK=1
-}
-bc_try() {   # bc_try -> BCRES (the step's result) and success when the step is settled: a hit restores the rows into out/ ("CACHED ..."), an empty or
-  # corrupt entry is an ERROR (never re-measured over it); a miss (or a refresh) fails: the step measures. Every miss is a line of the job summary.
-  local rc
-  [ "$BCOK" = 1 ] || { echo "baseline cache: $s is not cacheable (build or GGUF not identified): measuring"; return 1; }
-  if [ "${BASELINE_REFRESH:-0}" = 1 ]; then bc_note "baseline cache REFRESH: $s measured again"; return 1; fi
-  BCMSG=$("$T" -I "$B/baseline_cache.py" get "${BCA[@]}" --into "$out" 2>&1); rc=$?
-  case $rc in
-    0) BCRES="CACHED $BCMSG"; echo "$BCMSG"; return 0;;
-    3) BCRES="ERROR (baseline cache entry unusable: $BCMSG)"; echo "$BCRES"; bc_note "$BCRES"; return 0;;
-    *) bc_note "$BCMSG"; return 1;;
-  esac
-}
-bc_note() {   # a line in the Actions job summary (and the log) for what the baseline cache did not serve
-  echo "$1"; [ -n "${GITHUB_STEP_SUMMARY:-}" ] && echo "- $1" >> "$GITHUB_STEP_SUMMARY"; return 0
-}
-bc_snap() {   # bc_snap FILE... : the line count of each appended file before the step measures
-  local f; for f in "$@"; do BCN0[$f]=$(wc -l < "$out/$f" 2>/dev/null || echo 0); done
-}
-bc_save() {   # bc_save APPENDED_FILE... -- WHOLE_FILE... : this step's new rows (and the files that name the build / arguments) into the pending entry
-  [ "$BCOK" = 1 ] || return 0
-  local f w=0 tmp; tmp=$(mktemp)
-  for f in "$@"; do
-    [ "$f" = -- ] && { w=1; continue; }
-    [ -f "$out/$f" ] || continue
-    if [ $w = 1 ]; then cp "$out/$f" "$tmp"; else tail -n +$((BCN0[$f] + 1)) "$out/$f" > "$tmp"; fi
-    "$T" -I "$B/baseline_cache.py" put "${BCA[@]}" --out "$out" --file "$f" --rows "$tmp" $([ $w = 1 ] && echo --replace) --run-id "${GITHUB_RUN_ID:-local}" --runner "${RUNNER_NAME:-$(hostname)}"
-  done
-  rm -f "$tmp"
-}
-declare -A BCN0=()
-bc_llama() {   # bc_llama [N_MAX] -> the step's cache key (engine llama.cpp-BACKEND): build, the card's GGUFs by sha256, the server's drafting and slots
-  local b=$tag spec m= kvp ex=${LLAMACPP_EXTRA_ARGS:-} h
-  [ "$BK" = vulkan ] && b=$vtag
-  kvp=$(q "print(j.get('vulkan_kv') or e.get('vulkan_kv') or 'auto')")   # the job's setting (not the global vkv: the vllm step reuses that name)
-  [ -n "$gguf" ] && [ -z "$safetensors" ] && m=$("$T" -I "$B/baseline_cache.py" lock-model "$card")   # the GGUFs by sha256 (the card revision does not matter: only the weights do)
-  spec=$(llama_spec_raw "${1:-}") || { BCOK=0; return 1; }
-  # a drafter named {hf:OWNER/REPO/FILE} moves with the repo: only the pinned form {hf:OWNER/REPO@40HEX/FILE#64HEXSHA256} identifies its bytes
-  for h in $(grep -oE '\{hf:[^}]*\}' <<< "$spec"); do
-    [[ $h =~ ^\{hf:[^@}]+@[0-9a-f]{40}/[^#}]+#[0-9a-f]{64}\}$ ]] || { echo "baseline cache: $h is not pinned to a revision and sha256: not cacheable"; BCOK=0; return 1; }
-  done
-  bc_key "llama.cpp-$BK" "$b" "$m" "thinking=$TH;mods=$MODS;kv=$lkv/$lvkv/$kvp;extra=$ex;spec=$spec"
-}
-bc_gufo() {   # bc_gufo MODE -> the step's cache key (engine gufo): the release image digest, the GGUFs at their commits, the drafting
-  local g img m; g=$(q "import json; print(json.dumps(j.get('gufo') or e.get('gufo') or {}))")
-  img=$("$T" -c "import json,sys; print(json.loads(sys.argv[1]).get('image') or '-')" "$g")
-  # model, draft and projector are OWNER/REPO@COMMIT_SHA/FILE: a branch name or no revision moves, so it is not identified
-  m=$("$T" -c "
-import json, re, sys
-g = json.loads(sys.argv[1]); pin = re.compile(r'^[^/@]+/[^/@]+@[0-9a-f]{40}/.+')
-print(g['model'] if all(pin.match(g.get(f) or '') for f in ('model', 'draft', 'projector') if g.get(f) or f == 'model') else '')" "$g")
-  [[ $img == *@sha256:* ]] || img=-
-  bc_key gufo "$img" "$m" "thinking=$TH;mode=$1;gufo=$g"
-}
-llama_spec_raw() {   # llama_spec_raw [N_MAX] -> the llama.cpp drafting arguments of this step before the runner paths are filled in (also the cache key's config)
+llama_up() {   # llama_up [N_MAX]: llama.cpp with the experiment's llama_spec (n-max overridden), restarted on change
+  for f in "$LOOM_SERVE_STATE"/*.pid; do [ -f "$f" ] && "$SV/stop.sh" "$(basename "$f" .pid)" >/dev/null 2>&1; done
+  # llama_spec absent or "matched": the package's own drafting (matched_spec.py: same method, same drafter GGUF, n-max = Loom's
+  # depth; none when the package does not draft). Any other value is an explicit override (a drafter the card doesn't ship...).
   local spec; spec=$(q "print(j['llama_spec'] if 'llama_spec' in j else e.get('llama_spec') or 'matched')")
   [ "$BK" = vulkan ] && { local vs; vs=$(q "print(j.get('llama_spec_vulkan') or e.get('llama_spec_vulkan') or '')"); [ -n "$vs" ] && spec=$vs; }
-  [ "$spec" = matched ] && { spec=$("$T" -I "$here/skills/loom-benchmark/scripts/card/matched_spec.py" "$repo") || { echo "FAIL: $repo is not in data/drafting_classification.json" >&2; return 1; }; }
+  [ "$spec" = matched ] && { spec=$("$T" -I "$here/skills/loom-benchmark/scripts/card/matched_spec.py" "$repo") || { echo "FAIL: $repo is not in data/drafting_classification.json"; return 1; }; }
+  spec=${spec//'{drafter}'/$drafter}
   [[ $MODS == *nodraft* ]] && spec=""   # .nodraft: a 4-stream server without drafting (methodology rule 4 measures llama.cpp's 4 streams both ways)
   [[ $MODS == *mmap* ]] && spec="$spec -lm mmap"   # .mmap: memory-mapped weights (a per-layer embedding table stays file-backed, read on demand; default load mode "none" copies it into RAM)
   # N_MAX (the step's last parameter): a number sets --spec-draft-n-max (adding it when the spec has none), "d" = llama.cpp's
@@ -774,14 +714,6 @@ llama_spec_raw() {   # llama_spec_raw [N_MAX] -> the llama.cpp drafting argument
     spec=$(echo "$spec" | sed -E "s/ ?--spec-draft-n-max [0-9]+//")
     [ "$1" = d ] || spec="$spec --spec-draft-n-max $1"
   fi
-  echo "$spec"
-}
-llama_up() {   # llama_up [N_MAX]: llama.cpp with the experiment's llama_spec (n-max overridden), restarted on change
-  for f in "$LOOM_SERVE_STATE"/*.pid; do [ -f "$f" ] && "$SV/stop.sh" "$(basename "$f" .pid)" >/dev/null 2>&1; done
-  # llama_spec absent or "matched": the package's own drafting (matched_spec.py: same method, same drafter GGUF, n-max = Loom's
-  # depth; none when the package does not draft). Any other value is an explicit override (a drafter the card doesn't ship...).
-  local spec; spec=$(llama_spec_raw "${1:-}") || return 1
-  spec=${spec//'{drafter}'/$drafter}
   spec=$(hf_sub "$spec") || return 1   # {hf:OWNER/REPO/FILE}, fetched once per runner
   spec="$BK$MODS|$spec"   # the backend and its modifiers are part of what runs
   [ "$spec" = "$LSPEC" ] && curl -sf "$lurl/health" >/dev/null 2>&1 && return 0
@@ -918,17 +850,8 @@ gufo_up() {   # gufo_up on|off|c4on: Gufo's OpenAI server (gufo serve llm) in it
   done
   echo "gufo did not come up in 15 min"; return 1
 }
-[ "${POWER_LOG:-0}" = 1 ] && BASELINE_CACHE=0   # a power-mode job measures its own baselines (methodology rule 18)
-[ "$(q "print(j.get('baseline_refresh') or e.get('baseline_refresh') or '')")" = True ] && BASELINE_REFRESH=1   # re-measure the baseline engines and write new cache entries
 TH=$(q "print(j.get('thinking') or 'off')")   # chat_template_kwargs.enable_thinking sent to both engines
 echo "thinking: $TH (sent to both engines)"
-SAMP=$(q "print(j.get('sampling') or e.get('sampling') or '')")   # the "+s" steps' sampling NAME when the card records none (methodology rule 19)
-samp_name() {   # the card's recommended sampling (its first preset's options.sampling), else the job's "sampling", else nothing
-  local c
-  c=$("$T" -c "import json, sys; sys.path.insert(0, sys.argv[2]); from sampling_setting import sampling_name
-p = json.load(open(sys.argv[1]))['presets']; print(sampling_name((p[next(iter(p))].get('options') or {}).get('sampling')) or '')" "$out/model_card.json" "$B" 2>/dev/null)
-  echo "${c:-$SAMP}"
-}
 declare -A res
 if [ "${POWER_LOG:-0}" = 1 ]; then   # local evidence of the power mode: package W and GPU clock through every step
   hw=$(ls -d /sys/class/drm/card*/device/hwmon/hwmon* 2>/dev/null | while read -r h; do [ "$(cat "$h/name" 2>/dev/null)" = amdgpu ] && [ -e "$h/freq1_input" ] && echo "$h"; done | head -1)
@@ -950,15 +873,6 @@ while [ "$qi" -lt "${#queue[@]}" ]; do
   [ -n "${sprev:-}" ] && printf '%s\t%s\t%s\n' "$sprev" "$st0" "$(date +%s.%N)" >> "$out/step_times.tsv"   # the previous step's span (also one that ended on an error)
   s=${queue[$qi]}; qi=$((qi + 1)); st0=$(date +%s.%N); sprev=$s
   IFS=: read -r kind p1 p2 p3 <<< "$s"
-  SA=(); SD=; SN=   # a "+s" step: the same step under the sampling setting (SA: the scripts' flag), its rows under out/sampled/ (SD)
-  if [[ $kind == *+s* ]]; then
-    kind=${kind/+s/}
-    case ${kind%%@*} in perf|c4|llama|llamac4|vllm|vllmc4|gufoperf|gufoc4|gufoc4d) ;;
-      *) echo "$s: +s (sampled rows) is a modifier of perf, c4, llama, llamac4, vllm, vllmc4, gufoperf, gufoc4 and gufoc4d"; res[$s]=ERROR; continue;; esac
-    SN=$(samp_name)
-    [ -n "$SN" ] || { echo "$s: no sampling setting (the card's options.sampling, or job \"sampling\")"; res[$s]=ERROR; continue; }
-    SA=(--sampling "$SN"); SD=sampled/; mkdir -p "$out/sampled"
-  fi
   bt=${BASE_IF_FAIL[$s]:-}
   if [ -n "$bt" ] && [[ "${res[$bt]:-}" =~ ^((GATES|LOGITS)\ )?(PASS|pass)([^A-Za-z]|$) ]]; then
     res[$s]="SKIP (baseline not needed: $bt passed)"; echo "RESULT $job $s: ${res[$s]}"; continue
@@ -999,7 +913,7 @@ while [ "$qi" -lt "${#queue[@]}" ]; do
       echo "$(echo "$more" | tr '\n' ' ')" > "$out/extended_steps.txt";;
     perf)
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
-      step "perf $p1 x $p2 ${p3:-} (thinking $TH${SN:+, sampling $SN})"
+      step "perf $p1 x $p2 ${p3:-} (thinking $TH)"
       for i in $(seq 1 "$p2"); do
         # An uplift pairs sessions: the k-th session of every variant decodes the same prompts (perf.py --seed), so
         # drafting acceptance compares one text on both SDKs instead of the spread of fresh nonces.
@@ -1008,12 +922,12 @@ while [ "$qi" -lt "${#queue[@]}" ]; do
           skey="${p1}:${p3:-short}"; pseeds[$skey]=$(( ${pseeds[$skey]:-0} + 1 ))
           seedargs=(--seed "uplift-${p3:-short}-${pseeds[$skey]}-$i")   # 128-token 32k decode: the card's llama.cpp rows use the same workload
         fi
-        (cd "$out" && "$T" "$B/perf.py" "$url" "$p1" --model "$cardid" --no-campaign --thinking "$TH" --repeat-rows "$rrows" --log "${SD}perf_$p1.jsonl" "${seedargs[@]}" "${SA[@]}" $([ "${p3:-}" = ctx ] && echo --decode-ctx 16000,124000 || echo ${p3:+--long}) | tail -1)
+        (cd "$out" && "$T" "$B/perf.py" "$url" "$p1" --model "$cardid" --no-campaign --thinking "$TH" --repeat-rows "$rrows" --log "perf_$p1.jsonl" "${seedargs[@]}" $([ "${p3:-}" = ctx ] && echo --decode-ctx 16000,124000 || echo ${p3:+--long}) | tail -1)
       done
-      echo "{\"session_end\": \"$p1\"}" >> "$out/${SD}perf_$p1.jsonl"   # one serve session ends (strix_ab_compare.py: per-session medians)
-      "$T" "$here/.github/scripts/ab_decode.py" "$url" "$cardid" --rounds 2 --think "$TH" ${SN:+--sampling "$SN"} --log "$out/${SD}tps_$p1.jsonl" | grep SUMMARY
+      echo "{\"session_end\": \"$p1\"}" >> "$out/perf_$p1.jsonl"   # one serve session ends (strix_ab_compare.py: per-session medians)
+      "$T" "$here/.github/scripts/ab_decode.py" "$url" "$cardid" --rounds 2 --think "$TH" --log "$out/tps_$p1.jsonl" | grep SUMMARY
       res[$s]=$("$T" -c "
-import json,statistics as st; r=[json.loads(l) for l in open('$out/${SD}perf_$p1.jsonl')]
+import json,statistics as st; r=[json.loads(l) for l in open('$out/perf_$p1.jsonl')]
 k='decode_tps_124k' if '${p3:-}' == 'ctx' else 'decode_tps_32k' if '${p3:-}' else 'decode_tps'
 print('$p1', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v), 2) if (v := [x[k] for x in r if x.get(k)]) else 'n/a (no row served: beyond the served context)')");;
     profile|trace|observe)   # profile:V[:SCENARIOS] (comma list of probe,pf1k,pf2k,pf8k,pf16k,pf32k,dec; default all but probe): V served alone per scenario with --print_device_statistics (the HAL's
@@ -1072,100 +986,85 @@ import json; r=json.loads(open('$out/${capture_kind}_${p1}_$sc.req.json').read()
       res[$s]="$(wc -l < "$out/probe_$p1.jsonl") requests";;
     c4)
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
-      step "c4 $p1${SN:+ (sampling $SN)}"
-      cn=${p2:-4}; cf=${SD}c4_$p1$([ "$cn" = 4 ] || echo "_n$cn").txt   # c4:V[:N] N concurrent streams (default 4)
-      (cd "$out" && "$T" "$B/c4_steady.py" "$url" "$cn" --model "$cardid" --thinking "$TH" "${SA[@]}" --runs 3 | grep --line-buffered '^{' | tee -a "$cf")   # one warm-up, 3 timed runs
+      step "c4 $p1"
+      cn=${p2:-4}; cf=c4_$p1$([ "$cn" = 4 ] || echo "_n$cn").txt   # c4:V[:N] N concurrent streams (default 4)
+      (cd "$out" && "$T" "$B/c4_steady.py" "$url" "$cn" --model "$cardid" --thinking "$TH" --runs 3 | grep --line-buffered '^{' | tee -a "$cf")   # one warm-up, 3 timed runs
       echo "{\"session_end\": \"$p1\"}" >> "$out/$cf"   # one serve session ends
       res[$s]=$("$T" -c "import json,statistics as st; print('$p1 c4$([ "$cn" = 4 ] || echo " n$cn") median', st.median(r['agg_tps'] for l in open('$out/$cf') if 'agg_tps' in (r := json.loads(l))))");;
     llama)   # llama:N[:long|-][:N_MAX]
-      bc_llama "${p3:-}"; bc_try && { res[$s]=$BCRES; continue; }
       llama_up "${p3:-}" || { res[$s]=ERROR; continue; }
-      nm=$(echo "$LSPEC" | grep -oE "n-max [0-9]+" | grep -oE "[0-9]+"); nm=${nm:-0}; lf=${SD}perf_llamacpp${bkt}_n$nm.jsonl
-      bc_snap "$lf" "tps_llamacpp${bkt}_n$nm.jsonl"
+      nm=$(echo "$LSPEC" | grep -oE "n-max [0-9]+" | grep -oE "[0-9]+"); nm=${nm:-0}; lf=perf_llamacpp${bkt}_n$nm.jsonl
       cp "$out/llamacpp_args$bkt.txt" "$out/llamacpp_args$bkt.n$nm.txt" 2>/dev/null   # the arguments of THIS n-max (the plain file is overwritten per server start)
-      step "llama.cpp$bkt n-max $nm perf x $p1 ${p2:-} (thinking $TH${SN:+, sampling $SN})"
+      step "llama.cpp$bkt n-max $nm perf x $p1 ${p2:-} (thinking $TH)"
       for i in $(seq 1 "$p1"); do
-        (cd "$out" && "$T" "$B/perf.py" "$lurl" "llamacpp${bkt}-n$nm" --kind llama --no-campaign --thinking "$TH" --repeat-rows "$rrows" --log "$lf" "${SA[@]}" ${p2:+--long} | tail -1)
+        (cd "$out" && "$T" "$B/perf.py" "$lurl" "llamacpp${bkt}-n$nm" --kind llama --no-campaign --thinking "$TH" --repeat-rows "$rrows" --log "$lf" ${p2:+--long} | tail -1)
         echo "{\"session_end\": \"llamacpp$bkt-n$nm\"}" >> "$out/$lf"   # each llama.cpp run is a session (the server stays up): make_info.py perf takes the median of the runs
       done
-      [ -z "${p2:-}" ] && [ -z "$SN" ] && "$T" "$here/.github/scripts/llama_decode.py" "$lurl" 2 --think "$TH" --log "$out/tps_llamacpp${bkt}_n$nm.jsonl"
-      bc_save "$lf" "tps_llamacpp${bkt}_n$nm.jsonl" -- "llamacpp_args$bkt.n$nm.txt" "llamacpp_release$bkt.sha256"
+      [ -z "${p2:-}" ] && "$T" "$here/.github/scripts/llama_decode.py" "$lurl" 2 --think "$TH" --log "$out/tps_llamacpp${bkt}_n$nm.jsonl"
       res[$s]=$("$T" -c "
 import json,statistics as st; r=[json.loads(l) for l in open('$out/$lf')]
 k='decode_tps_32k' if '${p2:-}' else 'decode_tps'
 print('llamacpp$bkt n-max $nm', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v), 2) if (v := [x[k] for x in r if x.get(k)]) else 'n/a (no row served: beyond the served context)')");;
     vllm)   # vllm:N[:long]: the vLLM baseline of a safetensors card, N serve-session-less runs on one server (the card's drafting config), perf.py --kind vllm
       vllm_up on || { res[$s]=ERROR; echo "vllm: $(tail -2 "$out/vllm_serve_on.log" 2>/dev/null | tr '\n' ' ' | cut -c1-300)" > "$out/vllm_error.txt"; continue; }
-      vllmkv=$(grep -o "cache size: [0-9][0-9,]* tokens" "$out/vllm_kv_on.txt" 2>/dev/null | grep -o "[0-9][0-9,]*" | tr -d ',')
-      if [ -n "${p2:-}" ] && [ -n "$vllmkv" ] && [ "$vllmkv" -lt 40000 ]; then   # the long rows (8k/16k/32k documents, decode after 32k) can never finish: vLLM would wait for KV blocks forever
-        echo "vLLM's KV cache holds $vllmkv tokens: the 8k/16k/32k rows are not measured" | tee "$out/vllm_note.txt"
-        res[$s]="SKIP (vLLM KV cache $vllmkv tokens)"; continue
+      vkv=$(grep -o "cache size: [0-9][0-9,]* tokens" "$out/vllm_kv_on.txt" 2>/dev/null | grep -o "[0-9][0-9,]*" | tr -d ',')
+      if [ -n "${p2:-}" ] && [ -n "$vkv" ] && [ "$vkv" -lt 40000 ]; then   # the long rows (8k/16k/32k documents, decode after 32k) can never finish: vLLM would wait for KV blocks forever
+        echo "vLLM's KV cache holds $vkv tokens: the 8k/16k/32k rows are not measured" | tee "$out/vllm_note.txt"
+        res[$s]="SKIP (vLLM KV cache $vkv tokens)"; continue
       fi
-      step "vllm perf x $p1 ${p2:-} (thinking $TH${SN:+, sampling $SN})"
+      step "vllm perf x $p1 ${p2:-} (thinking $TH)"
       for i in $(seq 1 "$p1"); do
-        (cd "$out" && timeout 3600 "$T" "$B/perf.py" "$vurl" vllm --kind vllm --model vllm-card --no-campaign --thinking "$TH" --repeat-rows "$rrows" --log "${SD}perf_vllm_n$p1.jsonl" "${SA[@]}" ${p2:+--long} | tail -1)
-        echo "{\"session_end\": \"vllm\"}" >> "$out/${SD}perf_vllm_n$p1.jsonl"
+        (cd "$out" && timeout 3600 "$T" "$B/perf.py" "$vurl" vllm --kind vllm --model vllm-card --no-campaign --thinking "$TH" --repeat-rows "$rrows" --log "perf_vllm_n$p1.jsonl" ${p2:+--long} | tail -1)
+        echo "{\"session_end\": \"vllm\"}" >> "$out/perf_vllm_n$p1.jsonl"
       done
       res[$s]=$("$T" -c "
-import json,statistics as st; r=[json.loads(l) for l in open('$out/${SD}perf_vllm_n$p1.jsonl') if l.startswith('{\"label')]
+import json,statistics as st; r=[json.loads(l) for l in open('$out/perf_vllm_n$p1.jsonl') if l.startswith('{\"label')]
 k='decode_tps_32k' if '${p2:-}' else 'decode_tps'
 print('vllm', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v), 2) if (v := [x[k] for x in r if x.get(k)]) else 'n/a')");;
     vllmc4)   # vllmc4:N: 4 streams on vLLM without drafting (its drafted load is not measured: the card says so), N runs of c4_steady.py
       vllm_up off || { res[$s]=ERROR; echo "vllm: $(tail -2 "$out/vllm_serve_off.log" 2>/dev/null | tr '\n' ' ' | cut -c1-300)" > "$out/vllm_error.txt"; continue; }
       step "vllm c4"
       cn=${p1:-3}
-      (cd "$out" && timeout $((1800 * cn)) "$T" "$B/c4_steady.py" "$vurl" 4 --model vllm-card --kind vllm --thinking "$TH" "${SA[@]}" --runs "$cn" 2> "c4_vllm_err.txt" | grep --line-buffered '^{' | tee -a "${SD}c4_vllm_n$cn.txt")   # one warm-up, cn timed runs
+      (cd "$out" && timeout $((1800 * cn)) "$T" "$B/c4_steady.py" "$vurl" 4 --model vllm-card --thinking "$TH" --runs "$cn" 2> "c4_vllm_err.txt" | grep --line-buffered '^{' | tee -a "c4_vllm_n$cn.txt")   # one warm-up, cn timed runs
       # 4 streams that never decode together (the engine serves fewer at a time: KV / state blocks): the engine's own message is the card's note
-      grep -q agg_tps "$out/${SD}c4_vllm_n$cn.txt" 2>/dev/null || { echo "vLLM could not run 4 concurrent streams: $(tail -1 "$out/c4_vllm_err.txt" | cut -c1-200)" > "$out/vllm_note_c4.txt"; res[$s]="no 4-stream rate (vllm_note_c4.txt)"; vllm_down; continue; }
-      echo "{\"session_end\": \"vllm\"}" >> "$out/${SD}c4_vllm_n$cn.txt"
-      res[$s]=$("$T" -c "import json,statistics as st; print('vllm c4 median', st.median(r['agg_tps'] for l in open('$out/${SD}c4_vllm_n$cn.txt') if 'agg_tps' in (r := json.loads(l))))");;
+      grep -q agg_tps "$out/c4_vllm_n$cn.txt" 2>/dev/null || { echo "vLLM could not run 4 concurrent streams: $(tail -1 "$out/c4_vllm_err.txt" | cut -c1-200)" > "$out/vllm_note_c4.txt"; res[$s]="no 4-stream rate (vllm_note_c4.txt)"; vllm_down; continue; }
+      echo "{\"session_end\": \"vllm\"}" >> "$out/c4_vllm_n$cn.txt"
+      res[$s]=$("$T" -c "import json,statistics as st; print('vllm c4 median', st.median(r['agg_tps'] for l in open('$out/c4_vllm_n$cn.txt') if 'agg_tps' in (r := json.loads(l))))");;
     gufoperf)   # gufoperf:N[:long]: Gufo serving its own model with its drafting, perf.py --kind gufo N times on one server (each run a session, as llama.cpp's)
-      bc_gufo on; bc_try && { res[$s]=$BCRES; continue; }
       gufo_up on || { res[$s]=ERROR; continue; }
-      bc_snap "${SD}perf_gufo.jsonl"
-      step "gufo perf x $p1 ${p2:-} (thinking $TH${SN:+, sampling $SN})"
+      step "gufo perf x $p1 ${p2:-} (thinking $TH)"
       for i in $(seq 1 "$p1"); do
-        (cd "$out" && timeout 3600 "$T" "$B/perf.py" "$gurl" gufo --kind gufo --model gufo-card --no-campaign --thinking "$TH" --repeat-rows "$rrows" --log "${SD}perf_gufo.jsonl" "${SA[@]}" ${p2:+--long} | tail -1)
-        echo "{\"session_end\": \"gufo\"}" >> "$out/${SD}perf_gufo.jsonl"
+        (cd "$out" && timeout 3600 "$T" "$B/perf.py" "$gurl" gufo --kind gufo --model gufo-card --no-campaign --thinking "$TH" --repeat-rows "$rrows" --log "perf_gufo.jsonl" ${p2:+--long} | tail -1)
+        echo "{\"session_end\": \"gufo\"}" >> "$out/perf_gufo.jsonl"
         curl -sf "$gurl/metrics" > "$out/gufo_metrics_on_$(date +%s).txt" 2>/dev/null
       done
       docker logs "$GCONT" > "$out/gufo_serve_on.log" 2>&1
-      bc_save "${SD}perf_gufo.jsonl" -- gufo_args_on.txt gufo_version.txt gufo_model.txt
       res[$s]=$("$T" -c "
-import json,statistics as st; r=[json.loads(l) for l in open('$out/${SD}perf_gufo.jsonl') if l.startswith('{\"label')]
+import json,statistics as st; r=[json.loads(l) for l in open('$out/perf_gufo.jsonl') if l.startswith('{\"label')]
 k='decode_tps_32k' if '${p2:-}' else 'decode_tps'
 print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v), 2) if (v := [x[k] for x in r if x.get(k)]) else 'n/a')");;
     gufoc4)   # gufoc4[:N]: 4 streams on Gufo without drafting (4 sessions), N (default 3) runs of c4_steady.py
-      bc_gufo off; bc_try && { res[$s]=$BCRES; continue; }
       gufo_up off || { res[$s]=ERROR; continue; }
-      bc_snap "${SD}c4_gufo.txt"
       step "gufo c4"
-      (cd "$out" && timeout $((1800 * ${p1:-3})) "$T" "$B/c4_steady.py" "$gurl" 4 --model gufo-card --thinking "$TH" "${SA[@]}" --runs "${p1:-3}" | grep --line-buffered '^{' | tee -a "${SD}c4_gufo.txt")   # one warm-up, N timed runs
-      echo "{\"session_end\": \"gufo\"}" >> "$out/${SD}c4_gufo.txt"
+      (cd "$out" && timeout $((1800 * ${p1:-3})) "$T" "$B/c4_steady.py" "$gurl" 4 --model gufo-card --thinking "$TH" --runs "${p1:-3}" | grep --line-buffered '^{' | tee -a "c4_gufo.txt")   # one warm-up, N timed runs
+      echo "{\"session_end\": \"gufo\"}" >> "$out/c4_gufo.txt"
       docker logs "$GCONT" > "$out/gufo_serve_off.log" 2>&1
-      bc_save "${SD}c4_gufo.txt" -- gufo_args_off.txt gufo_version.txt gufo_model.txt
-      res[$s]=$("$T" -c "import json,statistics as st; print('gufo c4 median', st.median(r['agg_tps'] for l in open('$out/${SD}c4_gufo.txt') if 'agg_tps' in (r := json.loads(l))))");;
+      res[$s]=$("$T" -c "import json,statistics as st; print('gufo c4 median', st.median(r['agg_tps'] for l in open('$out/c4_gufo.txt') if 'agg_tps' in (r := json.loads(l))))");;
     gufoc4d)   # gufoc4d[:N]: 4 streams on Gufo with its drafting (4 sessions), N (default 3) runs of c4_steady.py
       [ "$(q "print((j.get('gufo') or e.get('gufo') or {}).get('speculative') or 'off')")" != off ] || { res[$s]="SKIP (gufo speculative off: no drafted load)"; continue; }
-      bc_gufo c4on; bc_try && { res[$s]=$BCRES; continue; }
       gufo_up c4on || { res[$s]=ERROR; continue; }
-      bc_snap "${SD}c4_gufo_drafted.txt"
       step "gufo c4 drafted"
-      (cd "$out" && timeout $((1800 * ${p1:-3})) "$T" "$B/c4_steady.py" "$gurl" 4 --model gufo-card --thinking "$TH" "${SA[@]}" --runs "${p1:-3}" | grep --line-buffered '^{' | tee -a "${SD}c4_gufo_drafted.txt")   # one warm-up, N timed runs
-      echo "{\"session_end\": \"gufo\"}" >> "$out/${SD}c4_gufo_drafted.txt"
+      (cd "$out" && timeout $((1800 * ${p1:-3})) "$T" "$B/c4_steady.py" "$gurl" 4 --model gufo-card --thinking "$TH" --runs "${p1:-3}" | grep --line-buffered '^{' | tee -a "c4_gufo_drafted.txt")   # one warm-up, N timed runs
+      echo "{\"session_end\": \"gufo\"}" >> "$out/c4_gufo_drafted.txt"
       docker logs "$GCONT" > "$out/gufo_serve_c4on.log" 2>&1
-      bc_save "${SD}c4_gufo_drafted.txt" -- gufo_args_c4on.txt gufo_version.txt gufo_model.txt
-      res[$s]=$("$T" -c "import json,statistics as st; print('gufo c4 drafted median', st.median(r['agg_tps'] for l in open('$out/${SD}c4_gufo_drafted.txt') if 'agg_tps' in (r := json.loads(l))))");;
+      res[$s]=$("$T" -c "import json,statistics as st; print('gufo c4 drafted median', st.median(r['agg_tps'] for l in open('$out/c4_gufo_drafted.txt') if 'agg_tps' in (r := json.loads(l))))");;
     llamac4)   # llamac4[:N_MAX]
-      bc_llama "${p1:-}"; bc_try && { res[$s]=$BCRES; continue; }
       llama_up "${p1:-}" || { res[$s]=ERROR; continue; }
       nm=$(echo "$LSPEC" | grep -oE "n-max [0-9]+" | grep -oE "[0-9]+"); nm=${nm:-0}   # 0: no drafting
-      bc_snap "${SD}c4_llamacpp${bkt}_n$nm.txt"
-      step "llama.cpp$bkt n-max $nm c4${SN:+ (sampling $SN)}"
-      (cd "$out" && "$T" "$B/c4_steady.py" "$lurl" 4 --thinking "$TH" "${SA[@]}" --runs 3 | grep --line-buffered '^{' | tee -a "${SD}c4_llamacpp${bkt}_n$nm.txt")   # one warm-up, 3 timed runs
-      echo "{\"session_end\": \"llamacpp$bkt-n$nm\"}" >> "$out/${SD}c4_llamacpp${bkt}_n$nm.txt"
-      bc_save "${SD}c4_llamacpp${bkt}_n$nm.txt" -- "llamacpp_args$bkt.txt" "llamacpp_release$bkt.sha256"
-      res[$s]=$("$T" -c "import json,statistics as st; print('llamacpp$bkt n-max $nm c4 median', st.median(r['agg_tps'] for l in open('$out/${SD}c4_llamacpp${bkt}_n$nm.txt') if 'agg_tps' in (r := json.loads(l))))");;
+      step "llama.cpp$bkt n-max $nm c4"
+      (cd "$out" && "$T" "$B/c4_steady.py" "$lurl" 4 --thinking "$TH" --runs 3 | grep --line-buffered '^{' | tee -a "c4_llamacpp${bkt}_n$nm.txt")   # one warm-up, 3 timed runs
+      echo "{\"session_end\": \"llamacpp$bkt-n$nm\"}" >> "$out/c4_llamacpp${bkt}_n$nm.txt"
+      res[$s]=$("$T" -c "import json,statistics as st; print('llamacpp$bkt n-max $nm c4 median', st.median(r['agg_tps'] for l in open('$out/c4_llamacpp${bkt}_n$nm.txt') if 'agg_tps' in (r := json.loads(l))))");;
     textmatch)   # textmatch:V: first 50 generated tokens of perf.py's prompts, Loom V then llama.cpp (one at a time)
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       "$T" "$B/text_match.py" save "$url" "$out/text_$p1.json" --model "$cardid" --tokenizer "$card/tokenizer.json" --thinking "$TH" | tail -1
@@ -1353,7 +1252,7 @@ PY
     fullctx)   # fullctx:V[:TOKENS]: one request of ~the served context that must finish (ctx_admit.py --complete): the card's context is a measured one
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "full-context request $p1 ${p2:-}"
-      (cd "$out" && "$T" "$B/ctx_admit.py" "$D/$p1/pkg" "$url" ${p2:+--tokens "$p2"} --complete 2>&1 | tee "fullctx_${p1}${p2:+_$p2}.txt" | tail -3)
+      (cd "$out" && LOOM_PRESET=${SERVED_PRESET:-} "$T" "$B/ctx_admit.py" "$D/$p1/pkg" "$url" ${p2:+--tokens "$p2"} --complete 2>&1 | tee "fullctx_${p1}${p2:+_$p2}.txt" | tail -3)
       res[$s]=$(tail -1 "$out/fullctx_${p1}${p2:+_$p2}.txt" | cut -c1-200);;
     coldcapacity)   # explicitly selected experimental step; all ordinary serve/gate/perf paths are unchanged
       capdir="$out/coldcapacity_$p1"

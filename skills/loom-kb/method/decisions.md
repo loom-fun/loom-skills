@@ -166,7 +166,7 @@ bucket; implementation effort or complexity; a correctness failure or garbage ou
 |---|---|
 | A shared runner pool (DevLab) serves the device | Every GPU job runs on the pool: kernel tests, debugging probes, smoke tests, A/Bs, profiles, gates and every performance number. A short iteration time is never a reason to go local; run the CPU and symbolic rungs first, then batch the hypotheses that still need a GPU into one pool job (section 3). CPU-only work (builds, ISA dumps) runs anywhere. |
 | A user's own workstation GPU | Used only when the user asks for it in that task, or when no runner pool serves the device. Then one job at a time with nothing else on the GPU, kept busy with agent-in-the-loop work and never idle waiting on the pool; card numbers only from the measurement the methodology names (rule 5). A device whose only lab option is XSJ: topic `xsj`. |
-| Any comparison | Loom against Loom: within one job on one runner, ABBA; never across runners or GPUs. Baseline engines (llama.cpp, Gufo) are cached, not re-measured per job (methodology rule 17). |
+| Any comparison | Within one job on one runner, ABBA; never across runners or GPUs. |
 | Model size on a workstation or a shared box (other sessions or a desktop use its RAM) | One model at a time and nothing above 35B parameters (MoE: total, not active): an OOM there kills every session on the box. Pick a smaller target yourself without asking. A larger model runs only on dedicated runners, and only when its weights + KV pool fit the `loom` hard rules for RAM. |
 | A DevLab job fails downloading a new large file | Re-run the same job until it gets past the download; never bypass the runners' mirror, never escalate it (loom-fleet `campaign.md` "DevLab"). |
 | Correctness work (gates, kernel tests, a text match) | Once per GPU type, on one machine of that type (the rows above say which): its result follows the programs, model files, SDK and GPU type. Never repeat it on another machine of the same type (local Strix Halo, then a DevLab Strix Halo runner), except to rerun a degraded or infra-failed runner (methodology rule 13) or to tell a machine-specific failure (driver, firmware, memory) from a program bug. Performance is per runner job and power mode (methodology rules 5, 17 and 18). |
@@ -197,7 +197,7 @@ bucket; implementation effort or complexity; a correctness failure or garbage ou
 - **Record every technique tried, win or loss**: `perf.py` with a label (`--reverted` for a discarded build), `bench/decisions.jsonl`
   with the rejected options and their numbers; in a campaign, one row of the technique log, with the energy and GPU-time savings beside the speed. Facts go to the KB node they were
   measured at (topic `kb-authoring`): the lesson and its evidence, not the diary.
-- **Report per row**: Loom, the leader (source, date, workload), the baseline engine (its cached run and date, methodology rule 17), the roof and target (with
+- **Report per row**: Loom, the leader (source, date, workload), the baseline engine measured in the same job, the roof and target (with
   each revision and its reason), % of the roof, met or not, and the stop reason when not, with the gate summary; numbers from one machine, one checkpoint and the same
   workloads (`loom-benchmark`). Report outcomes against the real targets (native context, all gates, target perf), not the stopgaps
   passed on the way; list only what is still open. Add the calibration row to the device's roofline node (topic `roofline`).

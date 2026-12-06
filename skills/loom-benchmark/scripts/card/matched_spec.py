@@ -115,7 +115,8 @@ def drafter_file(cfg):
     for k in ("drafter", "assistant"):
         if isinstance(cfg.get(k), dict) and cfg[k].get("gguf"):
             return cfg[k]["gguf"]
-    return (cfg.get("draft") or {}).get("gguf")
+    d = cfg.get("draft") or {}
+    return d.get("gguf") or d.get("block_gguf")   # block_gguf: an MTP sidecar in its own parameter scope (build.py)
 
 
 if __name__ == "__main__":
