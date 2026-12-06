@@ -318,7 +318,7 @@ def job_document(request, model, cfg, info, lock, bundle_run=None, shared_preset
     job["base_if_fail"] = {"func:fun": "func:staging", "ktest:fun": "ktest:staging", "gates:fun:full": "gates:staging:full",
                            "logits:fun": "logits:staging"}
     request["metric_sessions"] = sum(step == "perf:staging:1" for step in job["steps"])
-    request["streams4_sessions"] = sum(step == "c4:stagingnd" for step in job["steps"])
+    request["streams4_sessions"] = sum(step == "c4:staging" for step in job["steps"])   # 4 streams as shipped (methodology rule 4)
     if new_gpu:
         # No baseline on this GPU: measure the candidate alone (its own variants and steps).
         job["variants"] = [v for v in job["variants"] if v["name"] not in BASELINE_VARIANTS]
@@ -449,8 +449,12 @@ def read_gates(out, variant, results):
 
 
 def read_metrics(out, variant):
+    """The variant's throughput and acceptance per row; streams4 from the package as shipped (c4_V.txt, methodology rule 4), or the
+    undrafted variant's run (c4_Vnd.txt) of a job written before the rule."""
     perf = out / f"perf_{variant}.jsonl"
-    c4 = out / f"c4_{variant}nd.txt"
+    c4 = out / f"c4_{variant}.txt"
+    if not c4.exists():
+        c4 = out / f"c4_{variant}nd.txt"
     throughput, _, acceptance = loom_sessions(read_rows(perf) if perf.exists() else [], str(c4) if c4.exists() else None)
     return throughput, acceptance
 
