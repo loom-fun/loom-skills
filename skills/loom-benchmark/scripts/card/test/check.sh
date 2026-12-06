@@ -383,6 +383,33 @@ assert g['baseline_alternative'] == {'drafting': 'undrafted', 'baseline': 102.0,
   && echo "OK   streams4: Gufo's 4-stream row is its faster load, the slower kept as the alternative" \
   || { echo "FAIL streams4: Gufo's drafted and undrafted 4-stream loads"; bad=1; }
 py "$C/make_info.py" build "$tmp/vk" --generator-commit $GEN --from-info "$tmp/vk/info.json" --evidence "$tmp/s4.json" "$tmp/s4vk.json" -o "$tmp/vk/info.json" 2>/dev/null
+# a Gufo row re-measured in a later job (--merge-rows) names its own job on the Gufo source line, as a llama.cpp backend's does
+cp -r "$tmp/vk" "$tmp/gf"
+py "$C/make_info.py" perf --c4-llama "$tmp/c4g_dr.txt" --c4-llama-drafted "$tmp/c4g_und.txt" --backend gufo --merge-rows --baseline-name Gufo \
+  --baseline-version "0.40.0 (37f2000)" --baseline-model unsloth/Q-GGUF/q.gguf --baseline-label "Gufo (UD-Q4_K_XL)" --metrics streams4 \
+  --date 2026-11-10 --source-kind devlab --run 5008 --device none --hrx-loom none --package "$F/pkg" -o "$tmp/s4gf2.json" 2>/dev/null
+py "$C/make_info.py" build "$tmp/gf" --generator-commit $GEN --from-info "$tmp/gf/info.json" --evidence "$tmp/s4gf.json" -o "$tmp/gf/info.json" 2>/dev/null \
+  && py "$C/make_info.py" build "$tmp/gf" --generator-commit $GEN --from-info "$tmp/gf/info.json" --evidence "$tmp/s4gf2.json" -o "$tmp/gf/info.json" 2>/dev/null \
+  && py "$C/render_card.py" "$tmp/gf" >/dev/null 2>&1 \
+  && grep -q '^- Gufo (UD-Q4_K_XL): Gufo .*measured 2026-11-09; source: DevLab Dispatch run 5007.*; streams4 measured 2026-11-10; source: DevLab Dispatch run 5008' "$tmp/gf/README.md" \
+  && echo "OK   streams4: a merged Gufo row names its own job" \
+  || { echo "FAIL streams4: a Gufo row re-measured in a later job does not name its job"; bad=1; }
+# a device preset drafting at another depth than the first preset: its roofline and methodology use its own depth, the feature row names it
+py -c "import sys; sys.path.insert(0, sys.argv[1]); import card_lib as c
+p = {'chat': {'execution': {'draft_depth': 2}}, 'chat-r9700': {'execution': {'draft_depth': 3}}}
+d = c.spec_depths(p, 'chat', ('mtp', 2))
+assert d == {'radeon-r9700': 3}, d
+assert c.spec_depths({'chat': {'execution': {'draft_depth': 3}}, 'chat-r9700': {'execution': {'draft_depth': 3}}}, 'chat', ('mtp', 3)) == {}
+f = {'spec': ('mtp', 2), 'spec_by_gpu': d}
+assert c.gpu_spec(f, 'radeon-r9700') == ('mtp', 3) and c.gpu_spec(f, 'strix-halo') == ('mtp', 2) and c.gpu_spec({'spec': None}, 'radeon-r9700') is None
+x = c.with_gpu_depths({'speculative_decoding': {'status': 'yes', 'value': {'method': 'mtp', 'depth': 2}}}, d)
+assert x['speculative_decoding']['value']['depth_by_gpu'] == {'radeon-r9700': 3}, x
+import render_card as r
+t = r.gpu_depths_text(d)
+assert t == ' (depth 3 on ' + c.GPUS['radeon-r9700']['short'] + ')' and r.gpu_depths_text(None) == '', t
+assert r.feature_detail('speculative_decoding', x['speculative_decoding']).endswith(t), r.feature_detail('speculative_decoding', x['speculative_decoding'])" "$C" \
+  && echo "OK   draft depth per device preset (roofline, methodology, feature row)" \
+  || { echo "FAIL draft depth per device preset"; bad=1; }
 py "$C/render_card.py" "$tmp/vk" 2>/dev/null
 py -c "import sys, types; sys.path.insert(0, sys.argv[1]); import card_lib as c, make_info as mi
 ev, evu, vk = (c.load_json(f) for f in sys.argv[2:5])
@@ -418,7 +445,7 @@ old = os.path.join(t, 'old.txt'); open(old, 'w').write(json.dumps({'agg_tps': 15
 assert (mi.c4_drafted(sys.argv[6]), mi.c4_drafted(und), mi.c4_drafted(old)) == (True, False, None)
 assert mi.gate_finding(sys.argv[6], und, 0.04) is None and 'slower 4-stream load' in mi.gate_finding(old.replace('old', 'und'), sys.argv[6], 0.04)
 md = open(sys.argv[5]).read()
-assert 'each engine drafts at 4 streams when that is faster. Loom serves its shipped preset; its drafting gate decides: it drafted there (acceptance 61 %)' in md, 'Loom 4-stream load'
+assert '4 parallel requests, aggregate tokens per second. Loom serves its shipped preset; its drafting gate decides: it drafted there (acceptance 61 %)' in md, 'Loom 4-stream load'
 assert 'llama.cpp ROCm drafted, the faster of its two loads on 4 slots (the undrafted one: 101.0 tok/s)' in md, 'llama.cpp ROCm 4-stream load'
 assert 'streams4 measured 2026-11-09; source: DevLab Dispatch run 5006' in md, 'the merged Vulkan row names its job'" \
   "$C" "$tmp/s4.json" "$tmp/s4u.json" "$tmp/vk/info.json" "$tmp/vk/README.md" "$tmp/c4d_loom.txt" \
