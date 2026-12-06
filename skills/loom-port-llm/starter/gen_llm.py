@@ -3908,7 +3908,9 @@ def kv_prefetch(text, P):
     for m in loop.finditer(k):
         ind, fin, step, args, types, bind = m.groups()
         n += 1
-        pre = f"{ind}%kbf_lo{n} = index.min %lo_al, %position : index\n{ind}%kbf_first{n} = {ofs(f'%kbf_lo{n}')}\n"
+        # min(lo_al, position) as compare + select: gfx11's index.min lowering rejected it here (TARGET/004 low_register_unit_count)
+        pre = (f"{ind}%kbf_lc{n} = index.cmp ult, %lo_al, %position : index\n{ind}%kbf_lo{n} = scf.select %kbf_lc{n}, %lo_al, %position : index\n"
+               f"{ind}%kbf_first{n} = {ofs(f'%kbf_lo{n}')}\n")
         head = (f"{ind}{fin}, %kbf_unused{n} = scf.for %j = [%lo_al to %hi_abs step {step}]({args}, %kb_off = %kbf_first{n} : offset)"
                 f" -> ({types}, offset) {{\n")
         nxt = (f"{bind}%kbf_jr = index.add %j, {step} : index\n{bind}%kbf_ok = index.cmp ult, %kbf_jr, %hi_abs : index\n"
@@ -7209,6 +7211,30 @@ def with_heads(h, gen):
 NARROW_KERNELS = r"@(g_qk_rope_store(?:_swa)?|g_attention_flash2|g16_attention_split_listed|g16_attention_combine_listed|g_attention_split|g_attention_combine|g_gate_heads)\["
 
 
+def rope_spread(text, ng):
+    """choice decode.attn.rope_spread = NG: g_qk_rope_store (and its _qg / _swa twins) on a (token, NG) grid: workgroup y takes heads
+    y * 8 + wave, y * 8 + wave + 8 NG, ... instead of one workgroup per token walking every head (2-3 heads per wave at 16 + 2 heads,
+    a verify's 4 workgroups on 4 CUs). Each head's arithmetic is unchanged (bit-identical)."""
+    n = 0
+    for name in ("g_qk_rope_store", "g_qk_rope_store_qg", "g_qk_rope_store_swa"):
+        key = f'kernel.def export("{name}") @{name}('
+        if key not in text:
+            continue
+        a = text.index(key); b = text.index("\nkernel.def", a) if "\nkernel.def" in text[a:] else len(text)
+        k = text[a:b]
+        old_cfg = "  kernel.launch.config workgroups(%tokens, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index"
+        assert k.count(old_cfg) == 1, (name, k.count(old_cfg))
+        k = k.replace(old_cfg, f"  %c_rs = index.constant {ng} : index\n  kernel.launch.config workgroups(%tokens, %c_rs, %c1) workgroup_size(%c256, %c1, %c1) : index")
+        old_loop = "  scf.for %head = [%wave to %call step %c8] {"
+        assert k.count(old_loop) == 1, (name, k.count(old_loop))
+        k = k.replace(old_loop, f"""  %rs_y = kernel.workgroup.id<y> : index
+  %rs_step = index.constant {8 * ng} : index
+  %rs_first = index.madd %rs_y, %c8, %wave : index
+  scf.for %head = [%rs_first to %call step %rs_step] {{""")
+        text = text[:a] + k + text[b:]; n += 1
+    return text, n
+
+
 def qk_rope_swa():
     """g_qk_rope_store_swa: g_qk_rope_store with the sliding layers' rotary dims and base (SWA_ROPE), without the
     frequency factors (llama.cpp lfm3: rope_freqs belongs to the global layers) or YaRN (llama.cpp's swa rope is
@@ -8317,6 +8343,10 @@ if __name__ == "__main__":
         text, _nqgd = _rope_qg(text)
         assert _nqgd == _nsplit, (_nqgd, _nsplit)
         print("rope_qg decode layers:", _nqgd)
+    if int(os.environ.get("ROPE_SPREAD", "1") or 1) > 1 and \
+            os.environ.get("LOOM_RDNA4", "1").strip().lower() in ("0", "off", "no", "false"):   # choice decode.attn.rope_spread (gfx11 sets)
+        text, _nrs = rope_spread(text, int(os.environ["ROPE_SPREAD"]))
+        print("rope_spread kernels:", _nrs)
     if os.environ.get("MV_CAT", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice decode.mv.cat (mv_rows.cat_fuse)
         from mv_rows import cat_fuse as _mv_cat
         text, _ncat = _mv_cat(text)

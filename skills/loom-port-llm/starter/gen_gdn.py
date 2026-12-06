@@ -1048,6 +1048,16 @@ def _defer_env():
         os.environ.get("GDN_FOLD", "").strip().lower() not in ("", "0", "false", "no", "off")
 
 
+def lazy_enabled():
+    """decode.spec.gdn_lazy_fold (GDN_LAZY_FOLD, needs decode.spec.gdn_fold_defer; gfx11 program sets): a drafted verification whose
+    reader is its writer slot keeps the slot's state as it is and appends its accepted steps to the slot's pending fold while the
+    pending steps plus the span still fit FOLD_W; it writes the folded state (and the pending fold restarts) only when they do not,
+    at a fork, or from a fresh slot. The same folds in the same order (bit-identical); one 2 MiB state write per layer every few
+    verifications instead of every one (the write was ~6 us of g_gdn_recurrence_rec's ~27 us on Strix Halo)."""
+    g11 = os.environ.get("LOOM_RDNA4", "1").strip().lower() in ("", "0", "false", "no", "off")
+    return g11 and _defer_env() and os.environ.get("GDN_LAZY_FOLD", "").strip().lower() not in ("", "0", "false", "no", "off")
+
+
 def defer_enabled(G=None):
     """decode.spec.gdn_fold_defer (GDN_FOLD_DEFER, needs GDN_FOLD): the fold of a drafted verification is not applied after acceptance;
     the accepted steps' factors are stored in the writer slot as its pending fold (g_gdn_pend), and the next reader applies them:
@@ -1413,13 +1423,42 @@ def _defer_rows(text, G, CW, RL):
                       f"    %dfr_sd{j} = vector.mulf %dfr_s{j}, %dfr_decv : {VR}\n"
                       f"    %dfr_n{j} = vector.fmaf %dfr_kv, %dfr_dkv{j}, %dfr_sd{j} : {VR}\n" for j in J)
             + f"    scf.yield {', '.join(f'%dfr_n{j}' for j in J)} : {V}\n  }}\n"
-            "  scf.if %rank_spec {\n"
+            + (_lazy_rec(G) + "  scf.if %dfr_wr {\n" if lazy_enabled() else "  scf.if %rank_spec {\n")
             + "".join(f"    vector.store %pinit{j}, %next_view[%si{j}]{nt} : {VR}, view<{NS}xf32>\n" for j in J)
             + "  }\n")
     sub(anchor, code + anchor)
     for j in J:
         sub(f"%s{j} = %init{j} : {VR}", f"%s{j} = %pinit{j} : {VR}")
     return text
+
+
+def _lazy_rec(G):
+    """decode.spec.gdn_lazy_fold in g_gdn_recurrence_rec: %dfr_wr (write the folded state) = speculative and not lazy, lazy = rank_ok,
+    not fresh, reader == writer and pending + span length <= FOLD_W; the writer's pending header [1] = the pending steps kept (lazy) or 0,
+    for g_gdn_pend (one lane of the span's first workgroup; header [0] is read by this launch, [1] only by g_gdn_pend)."""
+    return (_pend_views(G, "writer", "dfw")
+            + "  %lz_t = scalar.constant true : i1\n"
+            "  %lz_stale = scalar.xori %fresh, %lz_t : i1\n"
+            "  %lz_same = index.cmp eq, %reader, %writer : offset\n"
+            "  %lz_tot = index.add %dfr_n, %length : index\n"
+            f"  %lz_cw = index.constant {FOLD_W} : index\n"
+            "  %lz_fit = index.cmp ule, %lz_tot, %lz_cw : index\n"
+            "  %lz_a = scalar.andi %lz_stale, %lz_same : i1\n"
+            "  %lz_b = scalar.andi %lz_a, %lz_fit : i1\n"
+            "  %lz = scalar.andi %lz_b, %rank_ok : i1\n"
+            "  %lz_not = scalar.xori %lz, %lz_t : i1\n"
+            "  %dfr_wr = scalar.andi %rank_spec, %lz_not : i1\n"
+            "  %lz_h0 = index.cmp eq, %vh, %c0 : index\n"
+            "  %lz_t0 = index.cmp eq, %tile, %c0 : index\n"
+            "  %lz_l0 = index.cmp eq, %lane, %c0 : index\n"
+            "  %lz_ht = scalar.andi %lz_h0, %lz_t0 : i1\n"
+            "  %lz_hl = scalar.andi %lz_ht, %lz_l0 : i1\n"
+            "  %lz_one = scalar.andi %lz_hl, %rank_spec : i1\n"
+            "  scf.if %lz_one {\n"
+            "    %lz_z32 = scalar.constant 0 : i32\n"
+            "    %lz_base = scf.select %lz, %dfr_nb, %lz_z32 : i32\n"
+            "    view.store %lz_base, %dfw_hdr[1] : i32, view<4xi32>\n"
+            "  }\n")
 
 
 def defer_kernels(G, NG):
@@ -1464,6 +1503,16 @@ def defer_kernels(G, NG):
         vector.store %{dst}_v, %{dst}[%step, %{dst}_eb] : vector<4xf32>, view<{FOLD_W}x{width}xf32>
       }}
 """
+    LAZY_BASE = (f"""    %lzb_raw = view.load %pw_hdr[1] : view<4xi32> -> i32
+    %lzb_z = scalar.constant 0 : i32
+    %lzb32 = scf.select %rank_in, %lzb_raw, %lzb_z : i32
+    %lzb_b = scalar.assume %lzb32 [range(%lzb32, 0, {FOLD_W})] : i32
+    %base = index.cast %lzb_b : i32 to index
+""" if lazy_enabled() else "")
+    DSTROW = "" if not lazy_enabled() else f"""    %dst_row_v = index.add %base, %step : index
+    %dst_row = index.assume %dst_row_v [range(%dst_row_v, 0, {FOLD_W - 1})] : index
+"""
+    DROW = "[%dst_row, " if lazy_enabled() else "[%step, "
     pend = f"""
 // decode.spec.gdn_fold_defer: the accepted steps' fold factors of every speculative span into its writer slot's pending fold (gen_gdn.defer_kernels).
 kernel.def export("g_gdn_pend") @g_gdn_pend(%spans: index, %layers: index) {{
@@ -1493,14 +1542,14 @@ kernel.def export("g_gdn_pend") @g_gdn_pend(%spans: index, %layers: index) {{
     %s0 = index.cmp eq, %step, %c0 : index
     %l0 = index.cmp eq, %lane, %c0 : index
     %first_lane = scalar.andi %s0, %l0 : i1
-    scf.if %first_lane {{
-      %n_i = index.cast %n : index to i32
+{LAZY_BASE}    scf.if %first_lane {{
+{"      %tot = index.add %base, %n : index" + chr(10) + "      %n_i = index.cast %tot : index to i32" if lazy_enabled() else "      %n_i = index.cast %n : index to i32"}
       view.store %n_i, %pw_hdr[0] : i32, view<4xi32>
     }}
     %in = index.cmp ult, %step, %n : index
     scf.if %in {{
-{chr(10).join("    " + l for l in (_bank_view("bk_view", "bankk", KW) + _bank_view("bd_view", "bankd", DW, False) + _bank_row("br", "%rank", "%step", "%bank_rows")).rstrip(chr(10)).split(chr(10)))}
-{copy("bk_view", "pw_k", KW, "%br")}{copy("bd_view", "pw_d", DW, "%br")}    }}
+{DSTROW}{chr(10).join("    " + l for l in (_bank_view("bk_view", "bankk", KW) + _bank_view("bd_view", "bankd", DW, False) + _bank_row("br", "%rank", "%step", "%bank_rows")).rstrip(chr(10)).split(chr(10)))}
+{copy("bk_view", "pw_k", KW, "%br").replace("[%step, ", DROW)}{copy("bd_view", "pw_d", DW, "%br").replace("[%step, ", DROW)}    }}
   }}
   kernel.return
 }}

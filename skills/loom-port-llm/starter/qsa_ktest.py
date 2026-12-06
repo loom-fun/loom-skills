@@ -181,6 +181,207 @@ def gemv_case(cfg, out, ks):
 """
 
 
+def gemv_lds_case(cfg, out, ks):
+    """qsa_index_k_gl (choice qsa.decode.gemv_lds: the GEMV path with every weight load issued first and the pass's x rows staged
+    in LDS) against the package's qsa_index_k (its GEMV path) on the same inputs: passes of 1, 3 (one padding token, live 0) and
+    GL rows at a permuted page map, M-RoPE metadata when the model has it. Bit-identical arenas (atol 0, rtol 0); the
+    _negcontrol case expects the new kernel's arena to equal its zero fill (it must fail)."""
+    geo = gen_qsa.Geo(cfg)
+    ID, H, GL = geo.ID, geo.H, gen_qsa.GL
+    rng = np.random.default_rng(23)
+    ctx = pool = 64
+    pages = rng.permutation(pool // 16).astype(np.int32)
+    orig = np.zeros(10 + ctx // 16, np.int32)
+    orig[8] = 40
+    orig[10:] = pages
+    nbytes = 2 * pool * geo.POS_BYTES
+    w = rng.standard_normal((ID, H)).astype(np.float32)
+    wb16 = (w.view(np.uint32) >> 16).astype(np.uint16)
+    passes = [[12], [20, 21, None], list(range(32, 32 + GL))]
+    sv = lambda n, a: np.save(os.path.join(out, n + ks + ".npy"), a)
+    body = []
+    for j, ps in enumerate(passes):
+        t = len(ps)
+        sv(f"ql_x{j}", rng.standard_normal((t, H)).astype(np.float32))
+        sv(f"ql_info{j}", np.array([[0, p or 0, int(p is not None), 0] for p in ps], np.int32))
+        decl, args, types = _thw_args(geo, t, str(j))
+        decl = decl.replace('"qk_meta.npy"', f'"ql_meta{ks}.npy"')
+        sig = (f"[index](index, index, index, index, index, tensor<{t}x{H}xf32>, tensor<{ID * H * 2}xi8>, tensor<{t}x4xi32>, "
+               f"tensor<{orig.size}xi32>, tensor<{nbytes // 2}xf16>{types})")
+        body.append(f"""  %t{j} = check.literal value({t}) : index
+  %x{j} = check.file.read.npy path("ql_x{j}{ks}.npy") : tensor<{t}x{H}xf32>
+  %info{j} = check.file.read.npy path("ql_info{j}{ks}.npy") : tensor<{t}x4xi32>
+{decl}  kernel.launch @qsa_index_k[%t{j}](%t{j}, %ctx, %pool, %iplane, %ihalf, %x{j}, %w, %info{j}, %orig, %a_old{args}) : {sig}
+  kernel.launch @qsa_index_k_gl[%t{j}](%t{j}, %ctx, %pool, %iplane, %ihalf, %x{j}, %w, %info{j}, %orig, %a_new{args}) : {sig}
+""")
+    sv("ql_orig", orig); sv("ql_w", wb16.view(np.int8).reshape(-1))
+    if geo.MROPE:
+        sv("ql_meta", np.array([1] + [0] * 15, np.int32))
+    na = nbytes // 2
+
+    def one(name, expect):
+        return f"""check.case public @{name} {{
+  %ctx = check.literal value({ctx}) : index
+  %pool = check.literal value({pool}) : index
+  %iplane = check.literal value(1) : index
+  %ihalf = check.literal value(1) : index
+  %w = check.file.read.npy path("ql_w{ks}.npy") : tensor<{ID * H * 2}xi8>
+  %orig = check.file.read.npy path("ql_orig{ks}.npy") : tensor<{orig.size}xi32>
+  %a_old = check.generate.fill value(0.0) : tensor<{na}xf16>
+  %a_new = check.generate.fill value(0.0) : tensor<{na}xf16>
+  %a_zero = check.generate.fill value(0.0) : tensor<{na}xf16>
+{"".join(body)}  check.expect.close actual(%a_new) expected({expect}) atol(0.0) rtol(0.0) nan(different) : tensor<{na}xf16>
+  check.return
+}}
+"""
+    return [one("qsa_index_k_gemv_lds", "%a_old"), one("qsa_index_k_gemv_lds_negcontrol", "%a_zero")]
+
+
+def _count_copy(lib, name):
+    """kt_NAME: a copy of a (%count_buffer, %context_h) kernel taking the count as an index."""
+    t = ktest_variants.kernel_text(lib, name)
+    if not t:
+        return None
+    t2 = re.sub(r"\(%count_buffer: buffer, %context_h: index\) \{\n  %origin_c = .*?\n  %count = index\.cast %bounded : i32 to index\n",
+                "(%count: index, %context_h: index) {\n", t, count=1, flags=re.S)
+    return ktest_variants._as_copy(t2, name) if t2 != t else None
+
+
+def score_sh_case(cfg, out, ks, lib):
+    """qsa_score_sh (choice qsa.decode.score_shared) against the package's qsa_score_chunk on the same inputs: passes of 4 tokens
+    of one row (a drafted verification), of 3 tokens over two rows with permuted page maps (2 on the split list, 1 on the whole
+    list) and of 1 token, past NSEL, a context of 2400 positions (partial last page, nv not a multiple of the page's blocks).
+    Every score row equal (bit-identical); the _negcontrol case expects the new scores to equal their -1 fill (it must fail)."""
+    geo = gen_qsa.Geo(cfg)
+    a, b = _count_copy(lib, "qsa_score_chunk"), _count_copy(lib, "qsa_score_sh")
+    if not (a and b):
+        return []
+    KP, NQ, GSEL = geo.KP, geo.IH * geo.ID, gen_qsa.GSEL
+    rng = np.random.default_rng(29)
+    ctx, pool = 2400, 4096
+    nrow = 2
+    maps = [rng.permutation(pool // 16)[:(ctx + 15) // 16].astype(np.int32) for _ in range(nrow)]
+    orig = np.zeros(10 * nrow + nrow * ((ctx + 15) // 16), np.int32)
+    for r, m in enumerate(maps):
+        at = 10 * nrow + r * ((ctx + 15) // 16)
+        orig[10 * r + 8] = 4 * at
+        orig[at:at + m.size] = m
+    arena = (0.5 * rng.standard_normal(pool * geo.POS_BYTES // 2)).astype(np.float16)
+    nbm = ctx // KP + 1
+    passes = [([(0, 2390 + i) for i in range(4)], 4), ([(0, 2101), (1, 2399), (1, 2060)], 2), ([(1, 2222)], 1)]
+    sv = lambda n, x: np.save(os.path.join(out, n + ks + ".npy"), x)
+    sv("ssh_orig", orig); sv("ssh_arena", arena)
+    body = []
+    for j, (toks, n1) in enumerate(passes):
+        t = len(toks)
+        info = np.array([[r, p, 1, 0] for r, p in toks], np.int32)
+        lists = np.zeros((3, t), np.int32)
+        lists[1, :n1] = np.arange(n1)
+        lists[2, :t - n1] = np.arange(n1, t)
+        counts = np.array([t, n1, t - n1, 0], np.int32)
+        for n, x in [("info", info), ("lists", lists), ("counts", counts), ("q", rng.standard_normal((t, NQ)).astype(np.float32))]:
+            sv(f"ssh_{n}{j}", x)
+        sig = (f"[index, index](index, index, index, index, index, tensor<4xi32>, tensor<{3 * t}xi32>, tensor<{t}x{NQ}xf32>, tensor<{t}x4xi32>, "
+               f"tensor<{orig.size}xi32>, tensor<{arena.size}xf16>, tensor<{GSEL * nbm}xi32>)")
+        f = lambda n: f'path("ssh_{n}{j}{ks}.npy")'
+        body.append(f"""  %t{j} = check.literal value({t}) : index
+  %counts{j} = check.file.read.npy {f("counts")} : tensor<4xi32>
+  %lists{j} = check.file.read.npy {f("lists")} : tensor<{3 * t}xi32>
+  %q{j} = check.file.read.npy {f("q")} : tensor<{t}x{NQ}xf32>
+  %info{j} = check.file.read.npy {f("info")} : tensor<{t}x4xi32>
+  %so{j} = check.generate.fill value(-1) : tensor<{GSEL * nbm}xi32>
+  %sn{j} = check.generate.fill value(-1) : tensor<{GSEL * nbm}xi32>
+  %sf{j} = check.generate.fill value(-1) : tensor<{GSEL * nbm}xi32>
+  kernel.launch @kt_qsa_score_chunk[%t{j}, %ctx](%t{j}, %ctx, %pool, %iplane, %ihalf, %counts{j}, %lists{j}, %q{j}, %info{j}, %orig, %arena, %so{j}) : {sig}
+  kernel.launch @kt_qsa_score_sh[%t{j}, %ctx](%t{j}, %ctx, %pool, %iplane, %ihalf, %counts{j}, %lists{j}, %q{j}, %info{j}, %orig, %arena, %sn{j}) : {sig}
+""")
+
+    def one(name, neg):
+        checks = "".join(f"  check.expect.equal actual(%sn{j}) expected(%{'sf' if neg else 'so'}{j}) : tensor<{GSEL * nbm}xi32>\n"
+                         for j in range(len(passes)))
+        return f"""check.case public @{name} {{
+  %ctx = check.literal value({ctx}) : index
+  %pool = check.literal value({pool}) : index
+  %iplane = check.literal value(0) : index
+  %ihalf = check.literal value(1) : index
+  %orig = check.file.read.npy path("ssh_orig{ks}.npy") : tensor<{orig.size}xi32>
+  %arena = check.file.read.npy path("ssh_arena{ks}.npy") : tensor<{arena.size}xf16>
+{"".join(body)}{checks}  check.return
+}}
+"""
+    return [a, b, one("qsa_score_shared", False), one("qsa_score_shared_negcontrol", True)]
+
+
+def attend_table_case(cfg, out, ks, lib):
+    """qsa_attend_split with its unit lookups in an LDS table (choice qsa.decode.attend_table: the package's kernel) against the
+    kernel without it (generated here, ref_*) on the same inputs: 6 split-list tokens over two rows with permuted page maps (a
+    4-token verification at 2400..2403, positions whose tail is empty / 1 / 2 / 3 keys), random ascending selections. Every
+    partial (acc, m, l) bit-identical; the _negcontrol case expects the new partials to equal their zero fill (it must fail)."""
+    geo = gen_qsa.Geo(cfg)
+    new = ktest_variants.listed_copy(lib, "qsa_attend_split")
+    if not new:
+        return []
+    keep = gen_qsa.ATT_TAB
+    gen_qsa.ATT_TAB = False
+    try:
+        ref = gen_qsa.k_attend(geo, True, False).replace('export("qsa_attend_split_kt") @qsa_attend_split_kt(',
+                                                        'export("ref_qsa_attend_split") @ref_qsa_attend_split(', 1)
+    finally:
+        gen_qsa.ATT_TAB = keep
+    QH, DL, TOPB, KP, S = geo.QH, geo.DL, geo.TOPB, geo.KP, gen_qsa.SPLITS
+    rng = np.random.default_rng(31)
+    ctx, pool, nrow = 3072, 4096, 2
+    maps = [rng.permutation(pool // 16)[:ctx // 16].astype(np.int32) for _ in range(nrow)]
+    orig = np.zeros(10 * nrow + nrow * (ctx // 16), np.int32)
+    for r, m in enumerate(maps):
+        at = 10 * nrow + r * (ctx // 16)
+        orig[10 * r + 8] = 4 * at
+        orig[at:at + m.size] = m
+    arena = (0.5 * rng.standard_normal(2 * pool * geo.POS_BYTES // 2)).astype(np.float16)
+    toks = [(0, 2400), (0, 2401), (0, 2402), (0, 2403), (1, 3071), (1, 2101)]
+    t = len(toks)
+    info = np.array([[r, p, 1, 0] for r, p in toks], np.int32)
+    sel = np.stack([np.sort(rng.choice((p + 1) // KP, TOPB, replace=False)) for _, p in toks]).astype(np.int32)
+    lists = np.zeros((3, t), np.int32)
+    lists[1] = np.arange(t)
+    counts = np.array([t, t, 0, 0], np.int32)
+    q = rng.standard_normal((t, QH * 32 * DL)).astype(np.float32)
+    sv = lambda n, x: np.save(os.path.join(out, n + ks + ".npy"), x)
+    for n, x in [("orig", orig), ("arena", arena), ("info", info), ("sel", sel), ("lists", lists), ("counts", counts), ("q", q)]:
+        sv(f"atab_{n}", x)
+    NA, NM = t * QH * S * 32 * DL, t * QH * S * 2
+    sig = (f"[index](index, index, index, index, tensor<4xi32>, tensor<{3 * t}xi32>, tensor<{t}x{TOPB}xi32>, tensor<{t}x{QH * 32 * DL}xf32>, "
+           f"tensor<{t}x4xi32>, tensor<{orig.size}xi32>, tensor<{arena.size}xf16>, tensor<{NA}xf32>, tensor<{NM}xf32>)")
+    f = lambda n: f'path("atab_{n}{ks}.npy")'
+
+    def one(name, neg):
+        return f"""check.case public @{name} {{
+  %t = check.literal value({t}) : index
+  %ctx = check.literal value({ctx}) : index
+  %pool = check.literal value({pool}) : index
+  %layer = check.literal value(0) : index
+  %counts = check.file.read.npy {f("counts")} : tensor<4xi32>
+  %lists = check.file.read.npy {f("lists")} : tensor<{3 * t}xi32>
+  %sel = check.file.read.npy {f("sel")} : tensor<{t}x{TOPB}xi32>
+  %q = check.file.read.npy {f("q")} : tensor<{t}x{QH * 32 * DL}xf32>
+  %info = check.file.read.npy {f("info")} : tensor<{t}x4xi32>
+  %orig = check.file.read.npy {f("orig")} : tensor<{orig.size}xi32>
+  %arena = check.file.read.npy {f("arena")} : tensor<{arena.size}xf16>
+  %ra = check.generate.fill value(0.0) : tensor<{NA}xf32>
+  %rm = check.generate.fill value(0.0) : tensor<{NM}xf32>
+  %na = check.generate.fill value(0.0) : tensor<{NA}xf32>
+  %nm = check.generate.fill value(0.0) : tensor<{NM}xf32>
+  %za = check.generate.fill value(0.0) : tensor<{NA}xf32>
+  kernel.launch @ref_qsa_attend_split[%t](%t, %ctx, %pool, %layer, %counts, %lists, %sel, %q, %info, %orig, %arena, %ra, %rm) : {sig}
+  kernel.launch @kt_qsa_attend_split[%t](%t, %ctx, %pool, %layer, %counts, %lists, %sel, %q, %info, %orig, %arena, %na, %nm) : {sig}
+  check.expect.close actual(%na) expected({"%za" if neg else "%ra"}) atol(0.0) rtol(0.0) nan(different) : tensor<{NA}xf32>
+  check.expect.close actual(%nm) expected(%rm) atol(0.0) rtol(0.0) nan(different) : tensor<{NM}xf32>
+  check.return
+}}
+"""
+    return [new, ref, one("qsa_attend_table", False), one("qsa_attend_table_negcontrol", True)]
+
+
 def _split(geo, out, ks, name, ctx, pool, maps, arena_plane, tiles, compact, sfx="_rdna4"):
     """One split-selection case: MAPS (a page map per row), ARENA_PLANE (the random F16 indexer plane), TILES [(row, first position,
     zero queries)]. The split pair in cohorts of SPLIT_COHORT tiles as index_launches emits them vs kt_qsa_select_tiles_rdna4."""
@@ -287,6 +488,12 @@ def kernel_cases(cfg, cases, out, ks="", lib=None):
         cases = cases + [compact_case(cfg, out, ks)]
     if 'export("qsa_index_k")' in lib and "@qsa_cache_group" not in lib and "%gstep = index.constant" in lib:   # qsa.decode.gemv_unroll
         cases = cases + [gemv_case(cfg, out, ks)]
+    if 'export("qsa_index_k_gl")' in lib and "@qsa_cache_group" not in lib:   # qsa.decode.gemv_lds
+        cases = cases + gemv_lds_case(cfg, out, ks)
+    if "%tab_kb" in (ktest_variants.kernel_text(lib, "qsa_attend_split") or ""):   # qsa.decode.attend_table
+        cases = cases + attend_table_case(cfg, out, ks, lib)
+    if 'export("qsa_score_sh")' in lib and "@qsa_cache_group" not in lib:   # qsa.decode.score_shared
+        cases = cases + score_sh_case(cfg, out, ks, lib)
     if 'export("qsa_score_tiles_split_rdna4")' in lib:
         cases = cases + split_case(cfg, out, ks, lib)
     if 'export("qsa_score_tiles_split")' in lib:   # the gfx11 pair (a gfx11-only program set)
