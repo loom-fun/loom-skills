@@ -1,79 +1,44 @@
 {
- "_comment": "f32 KL reference of the UD-Q4_K_XL GGUF (kl_job.sh ref, split GGUF merged first), for the R9700 vs Strix KL comparison",
+ "_comment": "KL of the R9700 and Strix Halo program sets of one package against the f32 reference of its GGUF (run 47705682460), and llama.cpp ROCm on each device",
  "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@11bee5642a5d02d7831eccfa9cb22aeffed7d024",
  "kit": null,
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "udkl-ref-0",
-   "runner": "strix",
+   "name": "udkl-r9700",
+   "runner": "r9700",
+   "env": {
+    "KL_PRESET": "chat-r9700"
+   },
    "variants": [
     {
      "name": "card"
     }
    ],
+   "bundle": {
+    "run": "46554793632"
+   },
    "steps": [
-    "klref:0"
+    "kl:card:decode",
+    "kl:card:prefill",
+    "klllama"
    ]
   },
   {
-   "name": "udkl-ref-1",
+   "name": "udkl-strix",
    "runner": "strix",
    "variants": [
     {
      "name": "card"
     }
    ],
+   "bundle": {
+    "run": "46554793632"
+   },
    "steps": [
-    "klref:1"
-   ]
-  },
-  {
-   "name": "udkl-ref-2",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "klref:2"
-   ]
-  },
-  {
-   "name": "udkl-ref-3",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "klref:3"
-   ]
-  },
-  {
-   "name": "udkl-ref-4",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "klref:4"
-   ]
-  },
-  {
-   "name": "udkl-ref-5",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "klref:5"
+    "kl:card:decode",
+    "kl:card:prefill",
+    "klllama"
    ]
   }
  ]
