@@ -317,8 +317,8 @@ CHOICE("decode.mv.q8_short_k_rows", "int", 0, "MV_Q8_SHORT_K_R", from_pr="qwen4-
        "8192x256 t4, cold weights, Strix Halo 123 W: R2 15.0-15.4 us -> R8 12.8-13.3 (R4 14.6-14.8, R16 14.6-14.8).", **_MV)
 CHOICE("decode.mv.q8_k512_rows", "int", 0, "MV_Q8_K512_R", from_pr="qwen4-strix-dechc",
        doc="Rows per workgroup of the 4-token int8 matvecs over K = 512 rows (the shared expert's down projection; mv_rows.iq_r). "
-       "Same results (a row's arithmetic does not depend on R). 0: off (the adaptive rule, R = 1 for 2048 rows). Qwen4-35B-A3B "
-       "2048x512 t4, cold weights, Strix Halo 85 W: Q4_K 5.40 -> 4.50 us, Q6_K 7.04 -> 5.92 us at R2 (R4 / R8 slower).", **_MV)
+       "Same results (a row's arithmetic does not depend on R; kernel case mv_k512_rows_<fmt> with a negative control). 0: off "
+       "(the adaptive rule, R = 1 for 2048 rows).", **_MV)
 CHOICE("decode.spec.gdn_copy_split", "int", 1, "GDN_COPY_SPLIT", kernels=["g_gdn_capture*", "g_gdn_restore*"], rows=ROWS_DECODE, devices=["rdna4"], per_target=True,
        doc="Workgroups per token of the gated delta-net capture / restore copies of a drafted step (gfx12 twin; 1 = the one-workgroup-per-token "
            "kernel on both targets). R9700 Qwen3.8-27B MTP 3: 8 = -0.8 ms of a 40 ms step.")
@@ -811,17 +811,14 @@ CHOICE("moe.prefill.ws128.down_combine", "bool", False, "MOE_WS_DNCMB", kernels=
        doc="moe.prefill.ws128 with the gated shared expert: the routed combine runs in the down kernel's epilogue (g_moe_wsdc_*): each "
            "route's 128-column f16 slice is stored, then a device-scope arrival counter per (token, column tile) picks the 8th arriver, "
            "which sums the token's slices in route order exactly as g_moe_combine_sorted16 (y = sg * y + sum_k w_k ys_k). The "
-           "combine launch goes away; g_moe_ws_records_z zeroes the counters. Bit-identical. Measured slower (Strix Halo, one layer "
-           "at 2208 tokens: q6_k down+combine 2222 -> 2370 us, q4_k 2004 -> 2119; pf2k -1.1 %, pf8k -2.6 % end to end): the down "
-           "kernel and the combine both run at 81-87 % of DRAM bandwidth, so folding the combine removes no bytes and its "
-           "gathers stall the down workgroups (arrival bookkeeping alone +41 us).")
+           "combine launch goes away; g_moe_ws_records_z zeroes the counters. Bit-identical. Slower where the down kernel and the "
+           "combine are both DRAM-bound: folding the combine removes no bytes and its gathers stall the down workgroups.")
 CHOICE("moe.prefill.ws128.down_combine_order", "str", "", "MOE_WS_DNCMB_ORDER", kernels=["g_moe_wsdcs_*"], rows=ROWS_PREFILL,
        from_pr="qwen4-strix-pfexp",
        doc="With moe.prefill.ws128.down_combine: 'slab' launches the combining down record-fastest (g_moe_wsdcs_*: grid x = record, "
            "y = 128-column tile) so the workgroups in flight cover one column slab of every record and the last arriver reads the "
-           "token's 8 slices from the MALL instead of DRAM. Same math: bit-identical. Measured 5x slower (12.1 ms vs 2.3 ms per layer "
-           "at 2208 tokens): the activations of a prefill chunk (36 MB at 2208 tokens) exceed the 32 MB MALL, so every column "
-           "slab re-streams them from DRAM.")
+           "token's 8 slices from the MALL instead of DRAM. Same math: bit-identical. Slower when a prefill "
+           "chunk's activations exceed the MALL: every column slab then re-streams them from DRAM.")
 CHOICE("moe.prefill.ws128.weight_prefetch", "str", "0", "MOE_WS_PF", kernels=["g_moe_wsgu_*", "g_moe_wsdn_*", "g_moe_wsdc_*"],
        rows=ROWS_PREFILL, from_pr="qwen4-strix-pfexp",
        doc="moe.prefill.ws128 K loops: superblock sb+1's weight registers loaded during sb (1: all at the top of the iteration; 2: each "
@@ -1173,10 +1170,8 @@ CHOICE("hc.weights", "str", "q8_0", "HC_WEIGHTS", kits=None, kernels=["g_mv_*", 
        doc="Hyper-connection models (cfg hc, qwen4exp): the format of the prepared mixer matrices (blk.L.hc_*_down / up, the output "
            "and NextN head mixers), converted at load from the GGUF's BF16 (draft/prep_weights.hc_prep_entries). q8_0 or q4_0 (the "
            "hand-built package's form). prefill.hc.fused_gemm and decode.hc.fused 2 / 4 run in either format (a Q8_0 MTP sidecar's mixers "
-           "are requantized). q4_0 moves numerics (relative weight error ~0.10 vs q8_0's ~0.007 of the BF16 values): Strix Halo drafted "
-           "decode HC mixers 3.19 -> 2.31 ms/step, but the full gates FAIL on Qwen4-35B-A3B (DevLab run 47618345189: compare 2 non-near-tie "
-           "divergences, median matched 19 vs 41 of 64 tokens; vision 2 of 6; agent first token) and decode is flat (-1.3 % short, "
-           "+2.3 % 32k): keep q8_0.")
+           "are requantized). q4_0 moves numerics (relative weight error ~0.10 vs q8_0's ~0.007 of the BF16 values) and fails the "
+           "full gates on a measured model (its scope evidence): keep q8_0 unless a model's gates pass with q4_0.")
 CHOICE("decode.hc.fused", "int", 0, "HC_DECODE_FUSED", kernels=["g_hc_fd*", "g_hc_fx*", "g_hc_dna*", "g_hc_upm*"], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-hcdec",
        doc="Hyper-connection models (cfg hc, HC = 4, hidden = 8 x rank): the decode-shaped trunk mixers (packets of at most 4 tokens) "
            "as gen_hc_fused.py's fused mixer: 1 = one launch of rank/4 workgroups with two grid barriers (device counter, zeroed per "
