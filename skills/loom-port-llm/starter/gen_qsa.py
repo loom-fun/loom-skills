@@ -87,7 +87,8 @@ CHUNK_SPAN = _on(os.environ.get("QSA_CHUNK_SPAN", "0")) and CHUNK_LISTED
 # the listed QSA kernels with count = the pass's tokens (host-known) instead of the indirect dispatch's count word: no SDK launch-count
 # dispatch per kernel (~70 per verification); the kernels already skip slots past the count words (same bodies: bit-identical)
 FIXED = _on(os.environ.get("QSA_FIXED_GRID", "0")) and _G11   # gfx11 program sets (measured there)
-_FXK = ("qsa_index_q", "qsa_qprep", "qsa_score_chunk", "qsa_topk", "qsa_attend_split", "qsa_attend_combine", "qsa_attend_whole")
+# 2 = the same without qsa_index_q (its GEMV runs whole even with no sparse row: every decode below NSEL)
+_FXK = (() if os.environ.get("QSA_FIXED_GRID", "0").strip() == "2" else ("qsa_index_q",)) + ("qsa_qprep", "qsa_score_chunk", "qsa_topk", "qsa_attend_split", "qsa_attend_combine", "qsa_attend_whole")
 # choice qsa.decode.gemv_unroll: qsa_index_k / qsa_index_q's GEMV path (at most GT rows) issues U column-chunks' loads before their
 # FMAs (same per-lane FMA order and reduction: bit-identical); 1 = one chunk per loop trip (64 dependent load rounds at hidden 2048)
 GEMV_U = int(os.environ.get("QSA_GEMV_U", "1") or 1)
