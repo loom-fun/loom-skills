@@ -50,7 +50,7 @@ def split_parts(path):
 
 
 # The files a config names: (block, key) pairs, None = the top level (llm_config.json, cfg.json).
-PATH_KEYS = ((None, "gguf"), ("vision", "mmproj"), ("draft", "gguf"), ("drafter", "gguf"), ("assistant", "gguf"), ("mtp", "gguf"))
+PATH_KEYS = ((None, "gguf"), ("vision", "mmproj"), ("draft", "gguf"), ("draft", "block_gguf"), ("drafter", "gguf"), ("assistant", "gguf"), ("mtp", "gguf"))
 
 
 def portable_config(cfg):
