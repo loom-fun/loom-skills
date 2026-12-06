@@ -244,6 +244,8 @@ def _count_copy(lib, name):
         return None
     t2 = re.sub(r"\(%count_buffer: buffer, %context_h: index\) \{\n  %origin_c = .*?\n  %count = index\.cast %bounded : i32 to index\n",
                 "(%count: index, %context_h: index) {\n", t, count=1, flags=re.S)
+    t2 = re.sub(r"  %counts8_c = .*?%span_cx = index\.min %span_i_cx, %context_h : index\n",
+                "  %span_cx = index.min %context_h, %context_h : index\n", t2, count=1, flags=re.S)   # qsa.decode.chunk_span
     return ktest_variants._as_copy(t2, name) if t2 != t else None
 
 
@@ -279,7 +281,7 @@ def score_sh_case(cfg, out, ks, lib):
         lists[1, :n1] = np.arange(n1)
         lists[2, :t - n1] = np.arange(n1, t)
         counts = np.array([t, n1, t - n1, 0], np.int32)
-        for n, x in [("info", info), ("lists", lists), ("counts", counts), ("q", rng.standard_normal((t, NQ)).astype(np.float32))]:
+        for n, x in [("info", info), ("lists", lists.reshape(-1)), ("counts", counts), ("q", rng.standard_normal((t, NQ)).astype(np.float32))]:
             sv(f"ssh_{n}{j}", x)
         sig = (f"[index, index](index, index, index, index, index, tensor<4xi32>, tensor<{3 * t}xi32>, tensor<{t}x{NQ}xf32>, tensor<{t}x4xi32>, "
                f"tensor<{orig.size}xi32>, tensor<{arena.size}xf16>, tensor<{GSEL * nbm}xi32>)")
@@ -312,22 +314,22 @@ def score_sh_case(cfg, out, ks, lib):
     return [a, b, one("qsa_score_shared", False), one("qsa_score_shared_negcontrol", True)]
 
 
-def attend_table_case(cfg, out, ks, lib):
-    """qsa_attend_split with its unit lookups in an LDS table (choice qsa.decode.attend_table: the package's kernel) against the
-    kernel without it (generated here, ref_*) on the same inputs: 6 split-list tokens over two rows with permuted page maps (a
+def attend_table_case(cfg, out, ks, lib, name="qsa_attend_table"):
+    """qsa_attend_split with its unit lookups in an LDS table (choice qsa.decode.attend_table) or its K/V rows staged once per
+    workgroup in LDS (qsa.decode.attend_kvonce; NAME qsa_attend_kvonce): the package's kernel against the kernel without either (generated here, ref_*) on the same inputs: 6 split-list tokens over two rows with permuted page maps (a
     4-token verification at 2400..2403, positions whose tail is empty / 1 / 2 / 3 keys), random ascending selections. Every
     partial (acc, m, l) bit-identical; the _negcontrol case expects the new partials to equal their zero fill (it must fail)."""
     geo = gen_qsa.Geo(cfg)
     new = ktest_variants.listed_copy(lib, "qsa_attend_split")
     if not new:
         return []
-    keep = gen_qsa.ATT_TAB
-    gen_qsa.ATT_TAB = False
+    keep = gen_qsa.ATT_TAB, gen_qsa.ATT_KV1
+    gen_qsa.ATT_TAB = gen_qsa.ATT_KV1 = False
     try:
         ref = gen_qsa.k_attend(geo, True, False).replace('export("qsa_attend_split_kt") @qsa_attend_split_kt(',
                                                         'export("ref_qsa_attend_split") @ref_qsa_attend_split(', 1)
     finally:
-        gen_qsa.ATT_TAB = keep
+        gen_qsa.ATT_TAB, gen_qsa.ATT_KV1 = keep
     QH, DL, TOPB, KP, S = geo.QH, geo.DL, geo.TOPB, geo.KP, gen_qsa.SPLITS
     rng = np.random.default_rng(31)
     ctx, pool, nrow = 3072, 4096, 2
@@ -347,7 +349,7 @@ def attend_table_case(cfg, out, ks, lib):
     counts = np.array([t, t, 0, 0], np.int32)
     q = rng.standard_normal((t, QH * 32 * DL)).astype(np.float32)
     sv = lambda n, x: np.save(os.path.join(out, n + ks + ".npy"), x)
-    for n, x in [("orig", orig), ("arena", arena), ("info", info), ("sel", sel), ("lists", lists), ("counts", counts), ("q", q)]:
+    for n, x in [("orig", orig), ("arena", arena), ("info", info), ("sel", sel), ("lists", lists.reshape(-1)), ("counts", counts), ("q", q)]:
         sv(f"atab_{n}", x)
     NA, NM = t * QH * S * 32 * DL, t * QH * S * 2
     sig = (f"[index](index, index, index, index, tensor<4xi32>, tensor<{3 * t}xi32>, tensor<{t}x{TOPB}xi32>, tensor<{t}x{QH * 32 * DL}xf32>, "
@@ -379,7 +381,7 @@ def attend_table_case(cfg, out, ks, lib):
   check.return
 }}
 """
-    return [new, ref, one("qsa_attend_table", False), one("qsa_attend_table_negcontrol", True)]
+    return [new, ref, one(name, False), one(name + "_negcontrol", True)]
 
 
 def _split(geo, out, ks, name, ctx, pool, maps, arena_plane, tiles, compact, sfx="_rdna4"):
@@ -481,6 +483,37 @@ def split_case(cfg, out, ks, lib, sfx="_rdna4"):
     return cases
 
 
+def plan_span_case(cfg, out, ks):
+    """qsa_plan with choice qsa.decode.chunk_span: qsa_counts word 4 = the pass's largest sparse position + 1 (the span
+    qsa_score_chunk's grid covers). A pass of 6 tokens: three of a verification past NSEL, one below NSEL (dense), one not live
+    at a larger position, one of another row past NSEL; counts [4, 4, 0, 0, 3334, 0, 0, 0]. The _negcontrol case expects word 4
+    to stay 0 (it must fail)."""
+    geo = gen_qsa.Geo(cfg)
+    toks = [(0, 2400, 1), (0, 2401, 1), (0, 2402, 1), (1, 1000, 1), (2, 5000, 0), (1, 3333, 1)]
+    assert geo.NSEL <= 2400 and geo.NSEL > 1000
+    t = len(toks)
+    info = np.array([[r, p, lv, 0] for r, p, lv in toks], np.int32)
+    np.save(os.path.join(out, "pspan_info" + ks + ".npy"), info)
+    sig = f"[index](index, tensor<{t}x4xi32>, tensor<{t}x4xi32>, tensor<{3 * t}xi32>, tensor<8xi32>, tensor<{t}xi32>)"
+
+    def one(name, neg):
+        np.save(os.path.join(out, f"pspan_want{int(neg)}{ks}.npy"), np.array([4, 4, 0, 0, 0 if neg else 3334, 0, 0, 0], np.int32))
+        return f"""check.case public @{name} {{
+  %t = check.literal value({t}) : index
+  %info = check.file.read.npy path("pspan_info{ks}.npy") : tensor<{t}x4xi32>
+  %qinfo = check.generate.fill value(0) : tensor<{t}x4xi32>
+  %lists = check.generate.fill value(0) : tensor<{3 * t}xi32>
+  %counts = check.generate.fill value(0) : tensor<8xi32>
+  %tiles = check.generate.fill value(0) : tensor<{t}xi32>
+  kernel.launch @qsa_plan[%t](%t, %info, %qinfo, %lists, %counts, %tiles) : {sig}
+  %want = check.file.read.npy path("pspan_want{int(neg)}{ks}.npy") : tensor<8xi32>
+  check.expect.equal actual(%counts) expected(%want) : tensor<8xi32>
+  check.return
+}}
+"""
+    return [one("qsa_chunk_span", False), one("qsa_chunk_span_negcontrol", True)]
+
+
 def kernel_cases(cfg, cases, out, ks="", lib=None):
     """The cases above for the kernels LIB (the package's llm.loom text) has."""
     lib = lib or ""
@@ -492,6 +525,10 @@ def kernel_cases(cfg, cases, out, ks="", lib=None):
         cases = cases + gemv_lds_case(cfg, out, ks)
     if "%tab_kb" in (ktest_variants.kernel_text(lib, "qsa_attend_split") or ""):   # qsa.decode.attend_table
         cases = cases + attend_table_case(cfg, out, ks, lib)
+    elif "%kvs = " in (ktest_variants.kernel_text(lib, "qsa_attend_split") or ""):   # qsa.decode.attend_kvonce
+        cases = cases + attend_table_case(cfg, out, ks, lib, "qsa_attend_kvonce")
+    if "view.atomic.rmw<maxsi> %pos1_32" in lib:   # qsa.decode.chunk_span
+        cases = cases + plan_span_case(cfg, out, ks)
     if 'export("qsa_score_sh")' in lib and "@qsa_cache_group" not in lib:   # qsa.decode.score_shared
         cases = cases + score_sh_case(cfg, out, ks, lib)
     if 'export("qsa_score_tiles_split_rdna4")' in lib:

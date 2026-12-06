@@ -357,6 +357,10 @@ CHOICE("decode.spec.gdn_lazy_fold", "bool", False, "GDN_LAZY_FOLD", enc=("1", No
            "slot's state and appends its accepted steps to the slot's pending fold while the pending steps plus the span fit the 8-step "
            "block; it writes the folded state only when they do not, at a fork or from a fresh slot. The same folds in the same order "
            "(bit-identical); one 2 MiB state write per layer every few verifications instead of every one.")
+CHOICE("decode.spec.gdn_fold_unroll", "int", 1, "GDN_FOLD_U", kernels=["g_gdn_recurrence_rec*"], rows=ROWS_DECODE, devices=["rdna3"],
+       from_pr="qwen4-strix-decattn",
+       doc="gfx11 program sets with decode.spec.gdn_fold_defer: the pending-fold loop of the recurrence takes 2 steps per trip (both "
+           "steps' rows loaded first; the second step's result kept only when it exists). Same folds in the same order: bit-identical.")
 CHOICE("decode.mv.pair_proj", "str", "qg", "PAIR_PROJ", kernels=["g_mv*_pair"], rows=ROWS_DECODE + ROWS_STREAMS,
        doc="Paired projections: qg (q + gate), kv (k + v), 1 (both), 0 (off). k + v measured no faster end to end.")
 
@@ -1213,6 +1217,12 @@ CHOICE("qsa.decode.chunk_listed", "bool", False, "QSA_CHUNK_LISTED", enc=("1", N
        doc="qsa_score_chunk's grid x = min(the pass's sparse tokens, 64), read from qsa_counts (indirect dispatch), instead of 64: a "
            "decode / verify pass below position 2051 (no sparse token) launches no workgroup instead of 64 x context / 4096 empty ones "
            "(1M context: 16384 workgroups, ~25 us per QSA layer). Same kernel body: bit-identical.")
+CHOICE("qsa.decode.chunk_span", "bool", False, "QSA_CHUNK_SPAN", enc=("1", None), kernels=["qsa_plan", "qsa_score_chunk", "program"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-decattn",
+       doc="With qsa.decode.chunk_listed: qsa_plan writes the pass's largest sparse position + 1 to qsa_counts word 4 (32-byte "
+           "qsa_counts) and qsa_score_chunk's grid y covers that span instead of the program's context, the served capacity (1M: "
+           "256 chunks of which a 2k verification needs one; every empty workgroup still staged its query and hit a barrier). Same "
+           "kernel body: bit-identical.")
 CHOICE("qsa.decode.gemv_unroll", "int", 1, "QSA_GEMV_U", kernels=["qsa_index_k", "qsa_index_q"], rows=ROWS_DECODE + ROWS_STREAMS,
        from_pr="qwen4-strix-gdndec",
        doc="Column chunks per loop trip of qsa_index_k / qsa_index_q's GEMV path (passes of at most 8 rows): every chunk's loads are "
@@ -1229,8 +1239,13 @@ CHOICE("qsa.decode.attend_table", "bool", False, "QSA_ATTEND_TABLE", enc=("1", N
 CHOICE("qsa.decode.score_shared", "bool", False, "QSA_SCORE_SHARED", enc=("1", None), kernels=["qsa_score*", "program"],
        rows=ROWS_DECODE + ROWS_STREAMS, devices=["rdna3"], from_pr="qwen4-strix-decattn",
        doc="gfx11 program sets: passes of at most 4 tokens score the indexer blocks in qsa_score_sh (one lane per block over the "
-           "whole context, 64-lane workgroups, the pass's queries in LDS, the tokens in a loop) instead of qsa_score_chunk's (token, "
-           "1024-block chunk) grid (4 workgroups at a 2k context). Same products in the same order: bit-identical scores.")
+           "whole context on 128 persistent 64-lane workgroups, the pass's queries in LDS, each key row loaded once for every token of "
+           "the same row) instead of qsa_score_chunk's (token, 1024-block chunk) grid (4 workgroups at a 2k context). Same products in "
+           "the same order: bit-identical scores.")
+CHOICE("qsa.decode.attend_kvonce", "bool", False, "QSA_ATTEND_KVONCE", enc=("1", None), kernels=["qsa_attend_split"],
+       rows=ROWS_DECODE + ROWS_STREAMS, devices=["rdna3"], from_pr="qwen4-strix-decattn",
+       doc="gfx11 program sets: qsa_attend_split stages each iteration's 16 keys' K and V rows of the KV head in LDS once per "
+           "workgroup instead of every query head's wave loading them. Same keys and arithmetic order: bit-identical partials.")
 CHOICE("qsa.select.split_cohort", "int", 0, "QSA_SPLIT_COHORT", kernels=["qsa_select_tiles", "program"], rows=ROWS_PREFILL, devices=["rdna3"],
        from_pr="qwen4-strix-attn",
        doc="gfx11 program sets with qsa.select.split (qsa_score_tiles_split / qsa_select_scored_tiles): 16-token tiles per launch pair "

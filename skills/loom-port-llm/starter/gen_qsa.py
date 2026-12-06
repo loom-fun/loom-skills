@@ -79,6 +79,10 @@ SPLIT_SHARD = 4096    # positions per score workgroup of qsa_score_tiles_split_r
 # choice qsa.decode.chunk_listed: qsa_score_chunk's grid x = min(sparse tokens, CAPD) read from qsa_counts (indirect dispatch) instead
 # of CAPD: a pass with no sparse token (every decode / verify below NSEL) launches no workgroup instead of CAPD x context / 4096 empty ones
 CHUNK_LISTED = _on(os.environ.get("QSA_CHUNK_LISTED", "0"))
+# choice qsa.decode.chunk_span (with chunk_listed): qsa_plan writes the pass's largest sparse position + 1 to qsa_counts word 4 and
+# qsa_score_chunk's grid y covers that span instead of the program's context (the served capacity: 256 chunks at 1M, of which a
+# 2k verification needs 1); the kernel body is unchanged (bit-identical scores)
+CHUNK_SPAN = _on(os.environ.get("QSA_CHUNK_SPAN", "0")) and CHUNK_LISTED
 # choice qsa.decode.gemv_unroll: qsa_index_k / qsa_index_q's GEMV path (at most GT rows) issues U column-chunks' loads before their
 # FMAs (same per-lane FMA order and reduction: bit-identical); 1 = one chunk per loop trip (64 dependent load rounds at hidden 2048)
 GEMV_U = int(os.environ.get("QSA_GEMV_U", "1") or 1)
@@ -472,6 +476,20 @@ def bounds(ind="  "):
 
 
 def k_plan(geo):
+    span_lds = span_init = span_max = span_out = ""
+    if CHUNK_SPAN:   # qsa.decode.chunk_span: the largest sparse position + 1 (LDS word after the tile flags) -> qsa_counts word 4
+        span_lds = f"""
+  %span_off = index.constant {16 + 4 * (MAX_T // 16)} : offset
+  %span_l = buffer.view %lds[%span_off] : buffer -> view<4xi32>"""
+        span_init = "\n    view.store %c0_i32, %span_l[%c0] : i32, view<4xi32>"
+        span_max = """
+      %pos1_32 = scalar.addi %pos32, %c1_i32 : i32
+      %span_old = view.atomic.rmw<maxsi> %pos1_32, %span_l[%c0] {ordering = relaxed, scope = workgroup} : i32, view<4xi32> -> i32"""
+        span_out = """
+    %span_v = view.load %span_l[%c0] : view<4xi32> -> i32
+    %counts8 = buffer.view %counts[%zero] : buffer -> view<8xi32>
+    %c4_s = index.constant 4 : index
+    view.store %span_v, %counts8[%c4_s] : i32, view<8xi32>"""
     return f"""// QSA pass plan: qsa_info = info with the tokens at position >= {geo.NSEL} not live (the dense kernels attend the rest,
 // unchanged), and those tokens in lists[0] (all), lists[1] (short runs: split-K), lists[2] (long runs: whole), counts
 // [all, split, whole, tiles]. Tiles: the aligned 16-token groups (token indices 16 k .. 16 k + 15) of one row at consecutive
@@ -488,9 +506,9 @@ kernel.def export("qsa_plan") @qsa_plan(%tokens: index) {{
 {common()}
   %c256 = index.constant 256 : index
   %nsel = scalar.constant {geo.NSEL} : i32
-  %lds_bytes = index.constant {16 + 4 * (MAX_T // 16)} : offset
+  %lds_bytes = index.constant {16 + 4 * (MAX_T // 16) + (16 if CHUNK_SPAN else 0)} : offset
   %lds = buffer.alloca<workgroup> align(16) %lds_bytes : buffer
-  %ctr = buffer.view %lds[%zero] : buffer -> view<4xi32>
+  %ctr = buffer.view %lds[%zero] : buffer -> view<4xi32>{span_lds}
   %tq_off = index.constant 16 : offset
   %tq = buffer.view %lds[%tq_off] : buffer -> view<{MAX_T // 16}xi32>
   %first = index.cmp eq, %lane, %c0 : index
@@ -498,7 +516,7 @@ kernel.def export("qsa_plan") @qsa_plan(%tokens: index) {{
     view.store %c0_i32, %ctr[%c0] : i32, view<4xi32>
     view.store %c0_i32, %ctr[%c1] : i32, view<4xi32>
     view.store %c0_i32, %ctr[%c2] : i32, view<4xi32>
-    view.store %c0_i32, %ctr[%c3] : i32, view<4xi32>
+    view.store %c0_i32, %ctr[%c3] : i32, view<4xi32>{span_init}
   }}
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
   %info_view = buffer.view %info[%zero] : buffer -> view<[%tokens]x4xi32>
@@ -564,7 +582,7 @@ kernel.def export("qsa_plan") @qsa_plan(%tokens: index) {{
       %slot_b = scalar.assume %slot32 [range(%slot32, 0, {MAX_T - 1})] : i32
       %slot_i = index.cast %slot_b : i32 to index
       %slot = index.assume %slot_i [lt(%slot_i, %tokens)] : index
-      view.store %token32, %list_view[%c0, %slot] : i32, view<3x[%tokens]xi32>
+      view.store %token32, %list_view[%c0, %slot] : i32, view<3x[%tokens]xi32>{span_max}
       %long = func.call @qsa_run_long(%info, %tokens, %token) : (buffer, index, index) -> (i1)
       %which = scf.select %long, %c2, %c1 : index
       %tk = index.div %token, %c16 : index
@@ -595,7 +613,7 @@ kernel.def export("qsa_plan") @qsa_plan(%tokens: index) {{
     view.store %n2, %counts_view[%c2] : i32, view<4xi32>
     %n3 = view.load %ctr[%c3] : view<4xi32> -> i32
     view.store %n3, %counts_view[%c3] : i32, view<4xi32>
-    view.store %n3, %tiles_view[%c0] : i32, view<[%tokens]xi32>
+    view.store %n3, %tiles_view[%c0] : i32, view<[%tokens]xi32>{span_out}
   }}
   kernel.return
 }}
@@ -1348,6 +1366,85 @@ def bfly_consts(ind="  "):
 ATT_TAB = _on(os.environ.get("QSA_ATTEND_TABLE", "0")) and _G11
 
 
+# choice qsa.decode.attend_kvonce (QSA_ATTEND_KVONCE, gfx11 program sets): qsa_attend_split stages each iteration's 16 keys' K / V rows
+# of its KV head once into LDS (the workgroup's 256 lanes, 64 bytes each), and its G waves (one per query head) read them there
+# instead of each loading the same rows from memory (G x the L2 -> L1 traffic). Same values, same arithmetic (bit-identical).
+ATT_KV1 = _on(os.environ.get("QSA_ATTEND_KVONCE", "0")) and _G11
+
+
+def _attend_kvonce(geo, t):
+    """qsa.decode.attend_kvonce: T (k_attend's split text) with the K / V rows staged in LDS per iteration."""
+    KVH, DL, KP, U, UPI, G = geo.KVH, geo.DL, geo.KP, geo.UK, geo.UPI, geo.G
+    RB = 32 * DL * 2                    # bytes of one key's row of a KV head
+    NCH = 2 * U * 32                    # 16-byte chunks per iteration (K and V)
+    assert DL == 8 and 32 * G == 256 and NCH % 256 == 0
+    stage = ["      // K / V rows of the iteration's keys into LDS: chunk c = lane + 256 r: plane c / (U 32), key (c / 32) % U, lane slot c % 32"]
+    for r in range(NCH // 256):
+        stage.append(f"""      %sc{r}_o = index.constant {256 * r} : index
+      %sc{r} = index.add %tid, %sc{r}_o : index
+      %sv{r}_c = index.constant {U * 32} : index
+      %sv{r} = index.cmp uge, %sc{r}, %sv{r}_c : index
+      %sw{r} = index.rem %sc{r}, %sv{r}_c : index
+      %sk{r}_v = index.div %sw{r}, %c32k : index
+      %sk{r} = index.assume %sk{r}_v [range(%sk{r}_v, 0, {U - 1})] : index
+      %sl{r}_v = index.rem %sw{r}, %c32k : index
+      %sl{r} = index.assume %sl{r}_v [range(%sl{r}_v, 0, 31)] : index
+      %su{r} = index.div %sk{r}, %ckp : index
+      %sm{r} = index.rem %sk{r}, %ckp : index""")
+        kb = "%kb0"
+        for i in range(1, UPI):
+            stage.append(f"""      %su{r}_{i}c = index.constant {i} : index
+      %su{r}_{i} = index.cmp eq, %su{r}, %su{r}_{i}c : index
+      %skb{r}_{i} = scf.select %su{r}_{i}, %kb{i}, {kb} : offset""")
+            kb = f"%skb{r}_{i}"
+        stage.append(f"""      %smo{r} = index.scale %sm{r}, %kv_rowb : index, offset -> offset
+      %sko{r} = index.add {kb}, %smo{r} : offset
+      %svo{r}_v = index.add %sko{r}, %plane_stride : offset
+      %sat{r} = scf.select %sv{r}, %svo{r}_v, %sko{r} : offset
+      %sview{r} = buffer.view %arena[%sat{r}] : buffer -> view<{KVH}x32x{DL}xf16>
+      %sx{r} = vector.load %sview{r}[%kv_head, %sl{r}, %c0] : view<{KVH}x32x{DL}xf16> -> vector<{DL}xf16>
+      %spl{r} = scf.select %sv{r}, %c1, %c0 : index
+      vector.store %sx{r}, %kvs[%spl{r}, %sk{r}, %sl{r}, %c0] : vector<{DL}xf16>, view<2x{U}x32x{DL}xf16>""")
+    stage.append("      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
+    # reorder the loop body: every unit's lookup (to %kb{i}), then the staging, then the keys
+    look, keys = [], []
+    pos = t.index("      %ui0c = index.constant 0 : index\n")
+    for i in range(UPI):
+        k0 = t.index(f"      %kc{i * KP}c = index.constant 0 : index\n", pos)
+        nxt = t.index(f"      %ui{i + 1}c = index.constant {i + 1} : index\n", k0) if i + 1 < UPI else t.index("      // ", k0) if False else None
+        if nxt is None:
+            nxt = k0 + t[k0:].index("\n", t[k0:].index(f"%part{U - 1} = vector.reduce<addf>")) + 1
+        look.append(t[pos:k0]); keys.append(t[k0:nxt]); end = nxt; pos = nxt
+    start = t.index("      %ui0c = index.constant 0 : index\n")
+    t = t[:start] + "".join(look) + "\n".join(stage) + "\n" + "".join(keys) + t[end:]
+    for j in range(U):
+        a = f"      %kh{j} = vector.load %kcv{j}[%kv_head, %lane, %c0] : view<{KVH}x32x{DL}xf16> -> vector<{DL}xf16>\n"
+        b = f"      %kh{j} = vector.load %kvs[%c0, %c{j}u, %lane, %c0] : view<2x{U}x32x{DL}xf16> -> vector<{DL}xf16>\n"
+        assert t.count(a) == 1
+        t = t.replace(a, b)
+        a = f"      %vh{j} = vector.load %vcv{j}[%kv_head, %lane, %c0] : view<{KVH}x32x{DL}xf16> -> vector<{DL}xf16>\n"
+        b = f"      %vh{j} = vector.load %kvs[%c1, %c{j}u, %lane, %c0] : view<2x{U}x32x{DL}xf16> -> vector<{DL}xf16>\n"
+        assert t.count(a) == 1
+        t = t.replace(a, b)
+    # the loop's end: every wave is done with the staged rows before the next iteration overwrites them
+    a = "      scf.yield {mx}, {la}, {aa} : f32, f32, vector<{DL}xf32>"
+    import re as _re
+    m = _re.search(r"(      scf\.yield %mx\d+, %la\d+, %aa\d+ : f32, f32, vector<\d+xf32>\n    \})", t)
+    assert m
+    t = t.replace(m.group(1), "      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n" + m.group(1), 1)
+    a = "  %head_v = index.madd %kv_head, %cg, %wave : index\n"
+    assert t.count(a) == 1
+    t = t.replace(a, f"""  %kvs_bytes = index.constant {2 * U * 32 * DL * 2} : offset
+  %kvs_buf = buffer.alloca<workgroup> align(16) %kvs_bytes : buffer
+  %kvs = buffer.view %kvs_buf[%zero] : buffer -> view<2x{U}x32x{DL}xf16>
+  %tid_k = kernel.workitem.id<x> : index
+  %tid = index.assume %tid_k [range(%tid_k, 0, 255)] : index
+  %c32k = index.constant 32 : index
+  %kv_rowb = index.constant {geo.POS_BYTES} : offset
+""" + "".join(f"  %c{j}u = index.constant {j} : index\n" for j in range(U)) + a)
+    return t
+
+
 def _attend_table(geo, t):
     """qsa.decode.attend_table: T (k_attend's split text) with the unit lookups hoisted into an LDS table."""
     KP, TOPB, UPI = geo.KP, geo.TOPB, geo.UPI
@@ -1578,9 +1675,12 @@ def k_attend(geo, split, listed):
     %out_view = buffer.view %out[%zero] : buffer -> view<[%tokens]x{QH}x32x{DL}xf32>
     vector.store %result, %out_view[%token, %head, %lane, %c0] : vector<{DL}xf32>, view<[%tokens]x{QH}x32x{DL}xf32>""")
     t.append("  }\n  kernel.return\n}\n")
+    text = "\n".join(t)
     if split and ATT_TAB:
-        return _attend_table(geo, "\n".join(t))
-    return "\n".join(t)
+        text = _attend_table(geo, text)
+    if split and ATT_KV1:
+        text = _attend_kvonce(geo, text)
+    return text
 
 
 def k_combine(geo, listed):
@@ -1861,7 +1961,12 @@ def k_score_chunk(geo):
   %c1 = index.constant 1 : index
   %ccap_n = index.constant {CAPD} : index
   %ccap = index.min %count, %ccap_n : index
-"""
+""" + (f"""  %counts8_c = buffer.view %count_buffer[%origin_c] : buffer -> view<8xi32>
+  %span32_cx = view.load %counts8_c[4] : view<8xi32> -> i32
+  %span_b_cx = scalar.assume %span32_cx [range(%span32_cx, 0, {MAX_CTX})] : i32
+  %span_i_cx = index.cast %span_b_cx : i32 to index
+  %span_cx = index.min %span_i_cx, %context_h : index
+""" if CHUNK_SPAN else "")
     else:
         hdr = f"""kernel.def export("qsa_score_chunk") @qsa_score_chunk(%context_h: index) {{
   %c1 = index.constant 1 : index
@@ -1870,7 +1975,7 @@ def k_score_chunk(geo):
     return hdr + f"""  %cchb = index.constant {CHB * geo.KP} : index
   %cchb1 = index.constant {CHB * geo.KP - 1} : index
   %c256 = index.constant 256 : index
-  %ch_a = index.add %context_h, %cchb1 : index
+  %ch_a = index.add {"%span_cx" if CHUNK_SPAN else "%context_h"}, %cchb1 : index
   %chunks = index.div %ch_a, %cchb : index
   kernel.launch.config workgroups(%ccap, %chunks, %c1) workgroup_size(%c256, %c1, %c1) : index
 }} launch(%tokens_arg: index, %context_arg: index, %pool_arg: index, %iplane: index, %ihalf: index, %counts: buffer, %lists: buffer,
@@ -1989,58 +2094,99 @@ def k_score_sh(geo):
   %cshb_k = index.constant {SHB} : index
   %b0 = index.madd %wg, %cshb_k, %tid : index
   %cstride = index.constant {SHB * SHP} : index
-  %nv_max = scf.for %slot_v = [%c0 to %n_sh step %c1](%nvm = %c0 : index) -> (index) {{
-    %slot = index.assume %slot_v [range(%slot_v, 0, {GS - 1}), lt(%slot_v, %tokens)] : index
-{token_un()}
-    %nvm1 = index.max %nvm, %nv : index
-    scf.yield %nvm1 : index
-  }}
-  scf.for %b = [%b0 to %nv_max step %cstride] {{
-  scf.for %slot_v = [%c0 to %n_sh step %c1] {{
-    %slot = index.assume %slot_v [range(%slot_v, 0, {GS - 1}), lt(%slot_v, %tokens)] : index
-{token_un()}
-    %live = index.cmp ult, %b, %nv : index
-    scf.if %live {{
-{map_code("      ")}
-      %bb = index.assume %b [lt(%b, %nv)] : index
-      %pg_v = index.div %bb, %cbpp : index
-      %pgb = index.assume %pg_v [lt(%pg_v, %blocks)] : index
-      %bj = index.rem %bb, %cbpp : index
-      %phys32 = view.load %map_view[%pgb] : view<[%blocks]xi32> -> i32
-      %phys_b = scalar.assume %phys32 [range(%phys32, 0, 134217727)] : i32
-      %phys = index.cast %phys_b : i32 to index
-      %pslot0 = {"index.mul %phys, %c16" if COMPACT else "index.madd %phys, %c16, %ibase"} : index
-      %ckp1 = index.constant {KP - 1} : index
-      %wc = index.madd %bj, %ckp, %ckp1 : index
-      %ps = index.add %pslot0, %wc : index
-      %pbytes = {"func.call @qsa_cache_group(%index_base, %ps) : (offset, index) -> (offset)" if COMPACT else "index.scale %ps, %posb : index, offset -> offset"}
-      %ko = {"func.call @qsa_pooled_key(%pbytes) : (offset) -> (offset)" if COMPACT else "index.add %pbytes, %key_at : offset"}
-      %kv = buffer.view %arena[%ko] : buffer -> view<{NCH}x8xf16>""")
-    ind = "      "
-    for h in range(IH):
-        t.append(f"{ind}%acc{h}_0 = vector.splat %zero_f : vector<8xf32>")
-    for c in range(NCH):
-        t.append(f"""{ind}%kh{c} = vector.load %kv[%c{c}_k, %c0] : view<{NCH}x8xf16> -> vector<8xf16>
-{ind}%kf{c} = vector.extf %kh{c} : vector<8xf16> to vector<8xf32>""")
+  %has = index.cmp ugt, %n_sh, %c0 : index
+  scf.if %has {{
+  %n_last = index.sub %n_sh, %c1 : index""")
+    # every slot's token, row, visible blocks and page map once, before the block loop (slots past the pass clamp to its last one:
+    # their loads stay in bounds, their scores are not stored); then per block all slots' map and key loads in straight-line code
+    def sfx(text, k):
+        names = set(re.findall(r"(?m)^\s*(%\w+)(?:, %\w+)* =", text)) | set(re.findall(r"(?m)^\s*%\w+, (%\w+) =", text))
+        for n in sorted(names, key=len, reverse=True):
+            text = re.sub(re.escape(n) + r"(?![\w])", n + f"_s{k}", text)
+        return text
+    nvm = "%c0"
+    for k in range(GS):
+        setup = (f"""  %slot_v = index.constant {k} : index
+  %slot_c = index.min %slot_v, %n_last : index
+  %slot = index.assume %slot_c [range(%slot_c, 0, {GS - 1}), lt(%slot_c, %tokens)] : index
+{token_un("  ")}
+{map_code("  ")}""")
+        setup = sfx(setup, k)
+        t.append(setup)
+        t.append(f"  %ok_s{k} = index.cmp ult, %slot_v_s{k}, %n_sh : index\n  %okn_s{k} = scalar.xori %ok_s{k}, %true_c : i1\n"
+                 f"  %nvm_s{k} = index.max {nvm}, %nv_s{k} : index")
+        nvm = f"%nvm_s{k}"
+    # one row (a sequence's verification): every slot reads the same page map, so a block's pooled key is loaded once for all of them
+    same = "%true_c"
+    for k in range(1, GS):
+        t.append(f"  %rs_s{k} = index.cmp eq, %row_s{k}, %row_s0 : index\n  %rq_s{k} = scalar.ori %rs_s{k}, %okn_s{k} : i1\n"
+                 f"  %same_s{k} = scalar.andi {same}, %rq_s{k} : i1")
+        same = f"%same_s{k}"
+    t.append(f"  scf.for %b = [%b0 to {nvm} step %cstride] {{\n  scf.if {same} {{")
+
+    def key_addr(k, o, ind, nv=None):
+        """Block %b's pooled-key view %kv{o} in slot k's page map (b clamped below the slot's visible blocks: %bb{o})."""
+        return f"""{ind}%nv1{o} = index.max {nv or "%nv_s" + str(k)}, %c1 : index
+{ind}%nvl{o} = index.sub %nv1{o}, %c1 : index
+{ind}%bc{o} = index.min %b, %nvl{o} : index
+{ind}%bb{o} = index.assume %bc{o} [range(%bc{o}, 0, {MAX_CTX // 4}), lt(%bc{o}, %nb_max)] : index
+{ind}%pg_v{o} = index.div %bb{o}, %cbpp : index
+{ind}%pgb{o} = index.assume %pg_v{o} [lt(%pg_v{o}, %blocks)] : index
+{ind}%bj{o} = index.rem %bb{o}, %cbpp : index
+{ind}%phys32{o} = view.load %map_view_s{k}[%pgb{o}] : view<[%blocks]xi32> -> i32
+{ind}%phys_b{o} = scalar.assume %phys32{o} [range(%phys32{o}, 0, 134217727)] : i32
+{ind}%phys{o} = index.cast %phys_b{o} : i32 to index
+{ind}%pslot0{o} = {"index.mul %phys" + o + ", %c16" if COMPACT else "index.madd %phys" + o + ", %c16, %ibase"} : index
+{ind}%ckp1{o} = index.constant {KP - 1} : index
+{ind}%wc{o} = index.madd %bj{o}, %ckp, %ckp1{o} : index
+{ind}%ps{o} = index.add %pslot0{o}, %wc{o} : index
+{ind}%pbytes{o} = {"func.call @qsa_cache_group(%index_base, %ps" + o + ") : (offset, index) -> (offset)" if COMPACT else "index.scale %ps" + o + ", %posb : index, offset -> offset"}
+{ind}%ko{o} = {"func.call @qsa_pooled_key(%pbytes" + o + ") : (offset) -> (offset)" if COMPACT else "index.add %pbytes" + o + ", %key_at : offset"}
+{ind}%kv{o} = buffer.view %arena[%ko{o}] : buffer -> view<{NCH}x8xf16>"""
+
+    def score(k, kv, ind, sfx, bb):
+        o = []
         for h in range(IH):
-            t.append(f"""{ind}%qc{h}_{c} = vector.load %qsl[%slot, %c{h}_h, %c{8 * c}_d] : view<{GS}x{IH}x{ID}xf32> -> vector<8xf32>
-{ind}%acc{h}_{c + 1} = vector.fmaf %qc{h}_{c}, %kf{c}, %acc{h}_{c} : vector<8xf32>""")
-    sc = "%zero_f"
-    for h in range(IH):
-        t.append(f"""{ind}%dot{h} = vector.reduce<addf> %acc{h}_{NCH}, %zero_f : vector<8xf32>, f32
-{ind}%pos{h} = scalar.cmpf ogt, %dot{h}, %zero_f : f32
-{ind}%relu{h} = scf.select %pos{h}, %dot{h}, %zero_f : f32
-{ind}%wr{h} = scalar.mulf %relu{h}, %w_head : f32
-{ind}%sc{h} = scalar.addf {sc}, %wr{h} : f32""")
-        sc = f"%sc{h}"
-    t.append(f"""{ind}%bits = scalar.bitcast {sc} : f32 to i32
-{ind}%srow = index.assume %slot [range(%slot, 0, {GS - 1})] : index
-{ind}view.store %bits, %sc_view[%srow, %bb] : i32, view<{GSEL}x[%nb_max]xi32>
-    }}
-  }}
-  }}
+            o.append(f"{ind}%acc{h}_0{sfx} = vector.splat %zero_f : vector<8xf32>")
+        for c in range(NCH):
+            o.append(f"""{ind}%kh{c}{sfx} = vector.load {kv}[%c{c}_k, %c0] : view<{NCH}x8xf16> -> vector<8xf16>
+{ind}%kf{c}{sfx} = vector.extf %kh{c}{sfx} : vector<8xf16> to vector<8xf32>""")
+            for h in range(IH):
+                o.append(f"""{ind}%qc{h}_{c}{sfx} = vector.load %qsl[%slot_s{k}, %c{h}_h, %c{8 * c}_d] : view<{GS}x{IH}x{ID}xf32> -> vector<8xf32>
+{ind}%acc{h}_{c + 1}{sfx} = vector.fmaf %qc{h}_{c}{sfx}, %kf{c}{sfx}, %acc{h}_{c}{sfx} : vector<8xf32>""")
+        sc = "%zero_f"
+        for h in range(IH):
+            o.append(f"""{ind}%dot{h}{sfx} = vector.reduce<addf> %acc{h}_{NCH}{sfx}, %zero_f : vector<8xf32>, f32
+{ind}%pos{h}{sfx} = scalar.cmpf ogt, %dot{h}{sfx}, %zero_f : f32
+{ind}%relu{h}{sfx} = scf.select %pos{h}{sfx}, %dot{h}{sfx}, %zero_f : f32
+{ind}%wr{h}{sfx} = scalar.mulf %relu{h}{sfx}, %w_head : f32
+{ind}%sc{h}{sfx} = scalar.addf {sc}, %wr{h}{sfx} : f32""")
+            sc = f"%sc{h}{sfx}"
+        o.append(f"""{ind}%bits{sfx} = scalar.bitcast {sc} : f32 to i32
+{ind}%srow{sfx} = index.assume %slot_v_s{k} [range(%slot_v_s{k}, 0, {GS - 1})] : index
+{ind}view.store %bits{sfx}, %sc_view[%srow{sfx}, {bb}] : i32, view<{GSEL}x[%nb_max]xi32>""")
+        return "\n".join(o)
+    # same row: the key of block b once (slot 0's map; every slot's block index b where it is visible)
+    t.append(key_addr(0, "_f", "    ", nvm))   # clamped below the slots' largest visible count (one row: one map)
+    for k in range(GS):
+        t.append(f"""    %in_s{k} = index.cmp ult, %b, %nv_s{k} : index
+    %st_s{k} = scalar.andi %in_s{k}, %ok_s{k} : i1
+    scf.if %st_s{k} {{""")
+        t.append(score(k, "%kv_f", "      ", f"_f{k}", "%b"))
+        t.append("    }")
+    t.append("  } else {")
+    for k in range(GS):
+        t.append(f"""    %in_t{k} = index.cmp ult, %b, %nv_s{k} : index
+    %st_t{k} = scalar.andi %in_t{k}, %ok_s{k} : i1
+    scf.if %st_t{k} {{""")
+        t.append(key_addr(k, f"_t{k}", "      "))
+        t.append(score(k, f"%kv_t{k}", "      ", f"_g{k}", "%b"))
+        t.append("    }")
+    t.append("  }")
+    t.append("""  }
+  }
   kernel.return
-}}
+}
 """)
     return "\n".join(t)
 
@@ -3192,7 +3338,7 @@ def buffers(geo, tp="%tp", context="%context", ind="  "):
                 f"{ind}%{name} = buffer.alloca<global> align(256) %{name}_size : buffer"]
     return "\n".join(
         per("qsa_info", 16) + per("qsa_lists", 12) +
-        [f"{ind}%qsa_counts_size = index.constant 16 : offset",
+        [f"{ind}%qsa_counts_size = index.constant {32 if CHUNK_SPAN else 16} : offset",
          f"{ind}%qsa_counts = buffer.alloca<global> align(256) %qsa_counts_size : buffer"] +
         per("qsa_tiles", 4) + per("qsa_qraw", geo.IH * geo.ID * 4) + per("qsa_sel", geo.TOPB * 4) +
         # whole 16-token tiles, rounded up: a drafting program's epochs (a few tokens) still get one, and its maximum stays positive

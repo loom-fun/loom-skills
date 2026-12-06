@@ -1426,10 +1426,50 @@ def _defer_rows(text, G, CW, RL):
             + (_lazy_rec(G) + "  scf.if %dfr_wr {\n" if lazy_enabled() else "  scf.if %rank_spec {\n")
             + "".join(f"    vector.store %pinit{j}, %next_view[%si{j}]{nt} : {VR}, view<{NS}xf32>\n" for j in J)
             + "  }\n")
+    if fold_unroll() == 2:
+        code = _fold_u2(code, G, CW, VR, V, J)
     sub(anchor, code + anchor)
     for j in J:
         sub(f"%s{j} = %init{j} : {VR}", f"%s{j} = %pinit{j} : {VR}")
     return text
+
+
+def fold_unroll():
+    """decode.spec.gdn_fold_unroll (GDN_FOLD_U, gfx11 program sets): 2 = the pending-fold loop of g_gdn_recurrence_rec takes two steps
+    per trip with both steps' loads issued first (the second step's result selected only when it is pending: exact)."""
+    g11 = os.environ.get("LOOM_RDNA4", "1").strip().lower() in ("", "0", "false", "no", "off")
+    return int(os.environ.get("GDN_FOLD_U", "1") or 1) if g11 and _defer_env() else 1
+
+
+def _fold_u2(code, G, CW, VR, V, J):
+    """The pending-fold loop of _defer_rows, two steps per trip (fold_unroll)."""
+    HK, DK, VD, HV = G["HK"], G["DK"], G["VD"], G["HV"]
+    i = code.index(f"  {', '.join(f'%pinit{j}' for j in J)} = scf.for %dfr_p = ")
+    e = code.index(f"    scf.yield {', '.join(f'%dfr_n{j}' for j in J)} : {V}\n  }}\n") + len(f"    scf.yield {', '.join(f'%dfr_n{j}' for j in J)} : {V}\n  }}\n")
+
+    def ld(x, row):
+        return (f"    %dfr_kv{x} = vector.load %dfr_k[{row}, %q_row] : view<{FOLD_W}x{HK * DK}xf32> -> {VR}\n"
+                f"    %dfr_dec{x} = view.load %dfr_d[{row}, %dfr_dc] : view<{FOLD_W}x{VD + HV}xf32> -> f32\n"
+                f"    %dfr_decv{x} = vector.splat %dfr_dec{x} : {VR}\n"
+                + "".join(f"    %dfr_dk{x}{j} = view.load %dfr_d[{row}, %dfr_c{j}] : view<{FOLD_W}x{VD + HV}xf32> -> f32\n"
+                          f"    %dfr_dkv{x}{j} = vector.splat %dfr_dk{x}{j} : {VR}\n" for j in J))
+    new = (f"  %dfr_n1 = index.add %dfr_n, %c1i : index\n  %dfr_c2u = index.constant 2 : index\n"
+           f"  %dfr_nh = index.div %dfr_n1, %dfr_c2u : index\n  %dfr_cl = index.constant {FOLD_W - 1} : index\n"
+           f"  {', '.join(f'%pinit{j}' for j in J)} = scf.for %dfr_h = [%c0 to %dfr_nh step %c1i]({', '.join(f'%dfr_s{j} = %init{j} : {VR}' for j in J)}) -> ({V}) {{\n"
+           "    %dfr_pa_v = index.mul %dfr_h, %dfr_c2u : index\n"
+           f"    %dfr_pa = index.assume %dfr_pa_v [range(%dfr_pa_v, 0, {FOLD_W - 1})] : index\n"
+           "    %dfr_pb_v = index.add %dfr_pa, %c1i : index\n"
+           "    %dfr_pb_ok = index.cmp ult, %dfr_pb_v, %dfr_n : index\n"
+           "    %dfr_pb_c = index.min %dfr_pb_v, %dfr_cl : index\n"
+           f"    %dfr_pbb = index.assume %dfr_pb_c [range(%dfr_pb_c, 0, {FOLD_W - 1})] : index\n"
+           + ld("a", "%dfr_pa") + ld("b", "%dfr_pbb")
+           + "".join(f"    %dfr_sa{j} = vector.mulf %dfr_s{j}, %dfr_decva : {VR}\n"
+                     f"    %dfr_na{j} = vector.fmaf %dfr_kva, %dfr_dkva{j}, %dfr_sa{j} : {VR}\n"
+                     f"    %dfr_sb{j} = vector.mulf %dfr_na{j}, %dfr_decvb : {VR}\n"
+                     f"    %dfr_nb{j} = vector.fmaf %dfr_kvb, %dfr_dkvb{j}, %dfr_sb{j} : {VR}\n"
+                     f"    %dfr_n{j} = scf.select %dfr_pb_ok, %dfr_nb{j}, %dfr_na{j} : {VR}\n" for j in J)
+           + f"    scf.yield {', '.join(f'%dfr_n{j}' for j in J)} : {V}\n  }}\n")
+    return code[:i] + new + code[e:]
 
 
 def _lazy_rec(G):
