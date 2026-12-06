@@ -190,13 +190,18 @@ else:
     GGUF_PARTS = split_parts(os.path.abspath(cfg["gguf"]))   # a split GGUF: every part is a parameter file
     if (cfg.get("mtp") or {}).get("gguf"):   # an MTP head in its own GGUF (qwen4exp sidecar): one more parameter file of the model
         _side = os.path.abspath(cfg["mtp"]["gguf"])
-        # A checkpoint that embeds the NextN block too (unsloth UD) holds the head's names twice: the runtime's parameter index
-        # returns a name's first entry, so the sidecar the program was generated for goes first (gen_qwen4exp takes its formats).
+        # A checkpoint that embeds the NextN block too (unsloth UD) holds the head's names twice, and the sidecar also carries
+        # its own token_embd / output copies (other formats than the trunk's): one scope would resolve a name to one file only
+        # (its first entry). So the sidecar becomes the "draft" parameter scope, from which only the NextN block's roots bind
+        # (draft/build_draft.py root_sources); the trunk's embedding and head stay the model scope's.
         import gguf as _gguf
         _heads = tuple(f"blk.{m}." for m in cfg["mtp"]["layers"])
         _embedded = any(t.name.startswith(_heads) for p in GGUF_PARTS for t in _gguf.GGUFReader(p).tensors)
-        GGUF_PARTS = [_side] + GGUF_PARTS if _embedded else GGUF_PARTS + [_side]
-    weights_bytes = sum(os.path.getsize(p) for p in GGUF_PARTS)
+        if _embedded and DRAFT and DRAFT["kind"] == "mtp":
+            DRAFT["block_gguf"] = _side
+        else:
+            GGUF_PARTS = GGUF_PARTS + [_side]
+    weights_bytes = sum(os.path.getsize(p) for p in GGUF_PARTS) + (os.path.getsize(DRAFT["block_gguf"]) if DRAFT and DRAFT.get("block_gguf") else 0)
 if DRAFT and DRAFT["kind"] in ("dflash", "assist"):
     weights_bytes += os.path.getsize(DRAFT["gguf"])
 if os.path.isfile((cfg.get("vision") or {}).get("mmproj") or ""):   # the image component's projector, while it encodes
