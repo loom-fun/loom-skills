@@ -1,11 +1,14 @@
 """Functional checks of one served card (devlab_perf.sh step func:V): the Loom features a card claims, on the runner.
 
 usage: python r9700_func.py URL MODEL OUT.json [--info info.json] [--vision] [--tools]
-       python r9700_func.py URL MODEL OUT.json --max-tokens N [--only max_output_tokens]     (devlab_perf.sh step longout:V)
+       python r9700_func.py URL MODEL OUT.json --max-tokens N [--default-max-tokens D] [--only max_output_tokens,default_output_tokens]
+                                                                                             (devlab_perf.sh step longout:V)
 
 chat (always), tool calling (when the card's info.json claims it, or --tools), image input (the package ships a vision
 tower, or --vision), max output tokens (--max-tokens N: one greedy request asking for far more text than N, with max_tokens N,
-must be accepted and stop only at the cap (finish_reason length); the check of a changed max_tokens setting). Same checks as the Windows red-team
+must be accepted and stop only at the cap (finish_reason length); the check of a changed max_tokens setting), the default output
+length (--default-max-tokens D, the served preset's max_tokens: the same request with NO max_tokens must run to D tokens and stop
+there; a stop anywhere earlier, at an old default or a natural end, fails). Same checks as the Windows red-team
 harness (wincheck.py, branch wincheck/r9700). --only NAME,...: just those checks. Exit 0 when every check that applies passed;
 OUT.json = {"checks": {name: {"ok", "detail"}}, "verdict": "pass" | "fail: ..."}.
 """
@@ -28,6 +31,7 @@ ap.add_argument("--info")
 ap.add_argument("--vision", action="store_true")
 ap.add_argument("--tools", action="store_true")
 ap.add_argument("--max-tokens", type=int, help="check that a request of this many output tokens is served to the end (max_output_tokens)")
+ap.add_argument("--default-max-tokens", type=int, help="check that a request without max_tokens runs to this default (default_output_tokens)")
 ap.add_argument("--only", help="comma-separated checks to run (default: every check that applies)")
 a = ap.parse_args()
 ONLY = set(a.only.split(",")) if a.only else None
@@ -45,8 +49,10 @@ NOTHINK = {"chat_template_kwargs": {"enable_thinking": False}}
 R = {"model": a.model, "claimed": features, "checks": {}}
 
 
-def chat(messages, max_tokens=256, **extra):
-    body = {"model": a.model, "messages": messages, "max_tokens": max_tokens, "temperature": 0, **extra}
+def chat(messages, max_tokens=256, **extra):   # max_tokens None: the request sets none (the served preset's default applies)
+    body = {"model": a.model, "messages": messages, "temperature": 0, **extra}
+    if max_tokens is not None:
+        body["max_tokens"] = max_tokens
     req = urllib.request.Request(a.url + "/v1/chat/completions", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
     # a server that has just started answers 503 "model is unavailable" until the model (and the image component, read lazily from a cold
@@ -55,7 +61,9 @@ def chat(messages, max_tokens=256, **extra):
     deadline = time.time() + LOAD_WAIT
     while True:
         try:
-            with urllib.request.urlopen(req, timeout=900) as r:
+            # a non-streamed answer arrives whole: the read waits for the entire generation, so the timeout scales with its length
+            # (at least 900 s; 60 ms per token, a decode rate of ~17 tok/s, for the long-output checks)
+            with urllib.request.urlopen(req, timeout=max(900, 3 * (max_tokens or a.default_max_tokens or 0) / 50)) as r:
                 return json.loads(r.read())
         except urllib.error.HTTPError as e:
             if e.code != 503 or time.time() > deadline or b"unavailable" not in (body_ := e.read()):
@@ -121,6 +129,18 @@ def c_long_output():
                                                      "s": round(time.time() - t, 1)}
 
 
+def c_default_output():
+    """The same request with no max_tokens: it runs to the served default D and stops there (an earlier stop, e.g. at an old 4096 default
+    or a natural end, fails)."""
+    t = time.time()
+    r = chat([{"role": "user", "content": "Count from 1 to 1000000, one number per line, digits only. Do not stop early."}],
+             None, **NOTHINK)
+    got, why = (r.get("usage") or {}).get("completion_tokens"), r["choices"][0].get("finish_reason")
+    d = a.default_max_tokens
+    return why == "length" and d - 1 <= (got or 0) <= d, {"default_max_tokens": d, "completion_tokens": got, "finish_reason": why,
+                                                       "s": round(time.time() - t, 1)}
+
+
 check("chat", c_chat)
 if features.get("tool_calling") == "yes" or a.tools:
     check("tool_calling", c_tools)
@@ -128,6 +148,8 @@ if features.get("image_input") == "yes" or a.vision:
     check("image_input", c_image)
 if a.max_tokens:
     check("max_output_tokens", c_long_output)
+if a.default_max_tokens:
+    check("default_output_tokens", c_default_output)
 bad = [k for k, v in R["checks"].items() if not v["ok"]]
 R["verdict"] = "fail: " + ", ".join(bad) if bad else "pass"
 json.dump(R, open(a.out, "w"), indent=1)
