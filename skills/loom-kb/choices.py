@@ -310,6 +310,10 @@ CHOICE("decode.mv.q8_short_k_rows", "int", 0, "MV_Q8_SHORT_K_R", from_pr="qwen4-
        doc="Rows per workgroup of the 4-token int8 matvecs over short rows (K <= 256: the hyper-connection up projections; "
        "mv_rows.iq_r). Same results (a row's arithmetic does not depend on R). 0: off (the adaptive rule). Qwen4-35B-A3B "
        "8192x256 t4, cold weights, Strix Halo 123 W: R2 15.0-15.4 us -> R8 12.8-13.3 (R4 14.6-14.8, R16 14.6-14.8).", **_MV)
+CHOICE("decode.mv.q8_k512_rows", "int", 0, "MV_Q8_K512_R", from_pr="qwen4-strix-dechc",
+       doc="Rows per workgroup of the 4-token int8 matvecs over K = 512 rows (the shared expert's down projection; mv_rows.iq_r). "
+       "Same results (a row's arithmetic does not depend on R). 0: off (the adaptive rule, R = 1 for 2048 rows). Qwen4-35B-A3B "
+       "2048x512 t4, cold weights, Strix Halo 85 W: Q4_K 5.40 -> 4.50 us, Q6_K 7.04 -> 5.92 us at R2 (R4 / R8 slower).", **_MV)
 CHOICE("decode.spec.gdn_copy_split", "int", 1, "GDN_COPY_SPLIT", kernels=["g_gdn_capture*", "g_gdn_restore*"], rows=ROWS_DECODE, devices=["rdna4"], per_target=True,
        doc="Workgroups per token of the gated delta-net capture / restore copies of a drafted step (gfx12 twin; 1 = the one-workgroup-per-token "
            "kernel on both targets). R9700 Qwen3.8-27B MTP 3: 8 = -0.8 ms of a 40 ms step.")
@@ -1094,7 +1098,7 @@ CHOICE("hc.weights", "str", "q8_0", "HC_WEIGHTS", kits=None, kernels=["g_mv_*", 
        doc="Hyper-connection models (cfg hc, qwen4exp): the format of the prepared mixer matrices (blk.L.hc_*_down / up, the output "
            "and NextN head mixers), converted at load from the GGUF's BF16 (draft/prep_weights.hc_prep_entries). q8_0 or q4_0 (the "
            "hand-built package's form). prefill.hc.fused_gemm runs in either format.")
-CHOICE("decode.hc.fused", "int", 0, "HC_DECODE_FUSED", kernels=["g_hc_fd*", "g_hc_fx*"], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-hcdec",
+CHOICE("decode.hc.fused", "int", 0, "HC_DECODE_FUSED", kernels=["g_hc_fd*", "g_hc_fx*", "g_hc_dna*", "g_hc_upm*"], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-hcdec",
        doc="Hyper-connection models (cfg hc, HC = 4, hidden = 8 x rank): the decode-shaped trunk mixers (packets of at most 4 tokens) "
            "as gen_hc_fused.py's fused mixer: 1 = one launch of rank/4 workgroups with two grid barriers (device counter, zeroed per "
            "command), 3 = three launches (combine + int8 rows, down + inject, up + mix); every workgroup loads its weight slice before "
@@ -1102,7 +1106,9 @@ CHOICE("decode.hc.fused", "int", 0, "HC_DECODE_FUSED", kernels=["g_hc_fd*", "g_h
            "(int8 codes of x * norm before 1/rms; f32 down output into the up projection's int8 rows). 2 = gen_hc_exact.py: one "
            "launch, bit-identical to the chain (the pre kernel's and the down matvec's text inlined, the up / act / mix arithmetic "
            "in the chain's order), down weights loaded at kernel start under the pre kernel, up weights between the second "
-           "barrier's arrive and wait; needs rank 256.")
+           "barrier's arrive and wait; needs rank 256. 4 = gen_hc_epi.py: three launches, bit-identical to the chain (the pre "
+           "kernel, the down matvec + g_hc_act_q8 and the up matvec + g_hc_mix_q8 as last-arriver epilogues per 32 columns; no "
+           "co-residency needed).")
 CHOICE("prefill.hc.fused_gemm", "bool", True, "HC_FUSED_GEMM", kernels=["g_hcks_*", "g_hcmx_*"], rows=ROWS_PREFILL, from_pr="qwen4-35b-support",
        doc="Hyper-connection models with HC = 4 and whole tiles (hc.weights q8_0 or q4_0): the mixer's down projection and the stream "
            "mixing run as fused m256 GEMMs (gen_hc_gemm.py) instead of the generic GEMM chain.")

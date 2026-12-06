@@ -4842,8 +4842,10 @@ if cfg.get("hc") and _HCFD in (1, 3):
 # tokens: every output (residual, hn and its int8 rows, inject partials, hdr, h and its int8 rows) bitwise equal. The negative
 # control hcfx_negrev launches a test-only copy of the kernel whose down phase sums its 8 wave partials in reverse order (the bug
 # class this kernel must not have: a reordered sum) and must FAIL the same bitwise check.
-if cfg.get("hc") and _HCFD == 2:
-    import gen_hc as _ghc, gen_hc_exact as _ghx, hc_llm as _hcl
+# decode.hc.fused = 4 (gen_hc_epi.py): the same cases with the pre kernel + g_hc_dna_q8 + g_hc_upm_q8 as the new side (also the int8
+# act rows and hm bitwise); hcfx_negrev_negcontrol launches g_hc_dna_q8_negrev (each lane reads its neighbour's columns).
+if cfg.get("hc") and _HCFD in (2, 4):
+    import gen_hc as _ghc, gen_hc_exact as _ghx, gen_hc_epi as _ghe, hc_llm as _hcl
     _hcx = _hcl.HC(cfg)
     if _ghx.geo_ok(_hcx.geo):
         _HC, _R = _hcx.HC, _hcx.R; _W = _HC * H
@@ -4865,7 +4867,8 @@ if cfg.get("hc") and _HCFD == 2:
         for n_, a_ in (("hcfx_wd", _wdb), ("hcfx_wu", _wub), ("hcfx_norm", _nm), ("hcfx_iw", _iw.reshape(-1))): save(n_, a_)
         TW, TU, TN, TI = ty(_wdb), ty(_wub), f"tensor<{_W}xf32>", f"tensor<{_HC * _W}xf32>"
         _shortk = int((_hcx.cfg.get("resolved", {}).get("env") or {}).get("MV_Q8_SHORT_K_R", 0) or os.environ.get("MV_Q8_SHORT_K_R", "0") or 0)
-        cases.append(_ghx.emit("g_hc_fx_q8_post_x16", _hcx.geo, lambda K, R: _kdef(f"g_mv_q8_0_k{K}_t4_q8_r{R}"), neg=True))
+        _mvk = lambda K, R: _kdef(f"g_mv_q8_0_k{K}_t4_q8_r{R}")
+        cases.append(_ghx.emit("g_hc_fx_q8_post_x16", _hcx.geo, _mvk, neg=True) if _HCFD == 2 else _ghe.emit("g_hc_dna_q8_negrev", _hcx.geo, _mvk))
         for post in (True, False):
             for t in (1, 2, 3, 4):
                 hrng = np.random.default_rng(7300 + 10 * t + post)
@@ -4885,6 +4888,7 @@ if cfg.get("hc") and _HCFD == 2:
                         f'  %y = check.file.read.npy path("{tag}_y.npy") : {TY}\n  %pin = check.file.read.npy path("{tag}_pin.npy") : {TP}\n'
                         f"  %hd = check.generate.fill value(0.0) : {TDR}\n  %hdq = check.generate.fill value(0) : {TQR}\n"
                         f"  %hm = check.generate.fill value(0.0) : {THN}\n  %sync = check.generate.fill value(0) : tensor<64xi32>\n"
+                        f"  %hdq_n = check.generate.fill value(0) : {TQR}\n  %hm_n = check.generate.fill value(0.0) : {THN}\n"
                         + "".join(f"  %{n}_{sd} = check.generate.fill value({'0.0' if 'f32' in tt else '0'}) : {tt}\n" for sd in "on" for n, tt in outs))
                 old = ((f"  kernel.launch @g_hc_pp_post_q8_x16[%t](%t, %y, %pin, %x_o, %w, %iw, %hn_o, %hq_o, %p_o) : [index](index, {TY}, {TP}, {TX}, {TN}, {TI}, {THN}, {TQW}, {TP})\n")
                        if post else (f"  kernel.launch @g_hc_pp_q8_x16[%t](%t, %x_o, %w, %iw, %hn_o, %hq_o, %p_o) : [index](index, {TX}, {TN}, {TI}, {THN}, {TQW}, {TP})\n"))
@@ -4898,12 +4902,23 @@ if cfg.get("hc") and _HCFD == 2:
                 pa, pt = ("%y, %pin, ", f"{TY}, {TP}, ") if post else ("", "")
                 new = (f"  kernel.launch @g_hc_fx_q8_{sfx}_x16[%t](%t, {pa}%x_n, %w, %iw, %hn_n, %hq_n, %p_n, %wd, %hdr_n, %wu, %h_n, %hh_n, %sync) : "
                        f"[index](index, {pt}{TX}, {TN}, {TI}, {THN}, {TQW}, {TP}, {TW}, {TDR}, {TU}, {TY}, {TQH}, tensor<64xi32>)\n")
+                if _HCFD == 4:
+                    new = (old.split("\n")[0].replace("_o,", "_n,").replace("_o)", "_n)").replace("%x_o", "%x_n") + "\n"
+                           "  kernel.launch @g_hc_fd_zero[%t](%t, %sync) : [index](index, tensor<64xi32>)\n"
+                           f"  kernel.launch @g_hc_dna_q8[%nRD, %t](%nRD, %t, %acc, %hq_n, %wd, %hdr_n, %hdq_n, %sync) : [index, index](index, index, i32, {TQW}, {TW}, {TDR}, {TQR}, tensor<64xi32>)\n"
+                           f"  kernel.launch @g_hc_upm_q8[%nW, %t](%nW, %t, %acc, %hdq_n, %wu, %hm_n, %hn_n, %h_n, %hh_n, %sync) : [index, index](index, index, i32, {TQR}, {TU}, {THN}, {THN}, {TY}, {TQH}, tensor<64xi32>)\n")
                 chk = "".join(f"  check.expect.bitwise actual(%{n}_n) expected(%{n}_o) : {tt}\n" for n, tt in outs)
+                if _HCFD == 4:
+                    chk += f"  check.expect.bitwise actual(%hdq_n) expected(%hdq) : {TQR}\n  check.expect.bitwise actual(%hm_n) expected(%hm) : {THN}\n"
                 chk += f"  check.expect.bitwise actual(%x_n) expected(%x_o) : {TX}\n"
                 cases.append(f"check.case public @{tag} {{\n{decl}{old}{new}{chk}  check.return\n}}\n")
                 if post and t == 4:
-                    cases.append(f"check.case public @hcfx_negrev_negcontrol {{\n{decl}{old}{new.replace('_x16[', '_x16_negrev[')}"
-                                 f"  check.expect.bitwise actual(%hdr_n) expected(%hdr_o) : {TDR}\n  check.return\n}}\n")
+                    if _HCFD == 4:
+                        cases.append(f"check.case public @hcfx_negrev_negcontrol {{\n{decl}{old}{new.replace('@g_hc_dna_q8[', '@g_hc_dna_q8_negrev[')}"
+                                     f"  check.expect.bitwise actual(%hdq_n) expected(%hdq) : {TQR}\n  check.return\n}}\n")
+                    else:
+                        cases.append(f"check.case public @hcfx_negrev_negcontrol {{\n{decl}{old}{new.replace('_x16[', '_x16_negrev[')}"
+                                     f"  check.expect.bitwise actual(%hdr_n) expected(%hdr_o) : {TDR}\n  check.return\n}}\n")
 # 8. Coverage: every matvec the package launches gets a case, not only the variant of the first tensor of each (format, K) above.
 # The launched kernels come from the package's llm.loom (commands, templates, funcs); a g_mv_* kernel no case launches yet gets
 # one on a tensor of its format and K (trunk or MTP block) whose output width the generator's rows-per-workgroup rule maps to
