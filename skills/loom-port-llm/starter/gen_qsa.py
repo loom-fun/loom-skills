@@ -88,6 +88,10 @@ LAZY = _on(os.environ.get("QSA_ATTEND_LAZY", "0"))
 # choice qsa.attend.wg8 (gfx11 qsa_attend_tiles, PACK 4 with KT 16 only): an 8-wave workgroup with the S, softmax and PV phases
 # split over the waves and S of tile j + 1 beside PV of tile j (gen_qsa_wg8.py). Same union order and arithmetic: bit-identical.
 WG8 = _on(os.environ.get("QSA_ATTEND_WG8", "0"))
+# choice qsa.attend.tile16 (gfx11 qsa_attend_tiles, PACK 4 with KT 16 only): one 16-wave workgroup per (16-token tile, KV head);
+# each round stages the distinct union blocks of its subtiles' next key tiles once (gen_qsa_t16.py). Same key tiles, order and
+# arithmetic per subtile: bit-identical.
+T16 = _on(os.environ.get("QSA_ATTEND_T16", "0"))
 # choice qsa.attend.kv_inner (QSA_ATTEND_KVX=1, with qsa.attend.pack < 16, gfx11): the attend grid's x is the KV head and y the
 # subtile, so the two KV heads of a subtile launch side by side (their K / V rows share each position's cache row: L2 / MALL
 # and DRAM-page reuse, as Gufo orders its launch). Same work per workgroup: bit-identical.
@@ -3232,7 +3236,11 @@ def flash_tiles(geo, arch):
     if SALIAS and PACK == 16:
         t = salias(t, arch)
     t = pack_tiles(geo, t) if PACK < 16 else t
-    t = kv_inner(t) if KVX and PACK < 16 and arch == "rdna3" and not WG8 else t
+    t = kv_inner(t) if KVX and PACK < 16 and arch == "rdna3" and not WG8 and not T16 else t
+    if T16 and arch == "rdna3" and PACK < 16:   # gfx11 program sets (PACK applies there only)
+        assert PACK == 4 and PACK_KT == 16 and not (LAZY or KV_PF or WG8 or KVX), "qsa.attend.tile16: PACK 4, KT 16 alone"
+        import gen_qsa_t16
+        return gen_qsa_t16.t16_tiles(geo, t, PACK, PACK_KT)
     if WG8 and arch == "rdna3" and PACK < 16:   # gfx11 program sets (PACK applies there only)
         assert PACK == 4 and PACK_KT == 16 and not LAZY and not KV_PF, "qsa.attend.wg8: PACK 4, KT 16, no lazy_rescale / kv_prefetch"
         import gen_qsa_wg8
