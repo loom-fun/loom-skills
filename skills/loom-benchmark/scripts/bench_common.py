@@ -142,6 +142,11 @@ class Package:
         from tokenizers import Tokenizer
         self.path = path
         self.cfg = json.load(open(os.path.join(path, "llm_config.json")))
+        try:   # the starter's: llm_config.json names its files, the package holds them in parameter/ (a kit older than that: as written)
+            from formats import local_config
+            self.cfg = local_config(self.cfg, os.path.join(path, "llm_config.json"))
+        except ImportError:
+            pass
         self.chat = self.cfg["chat"]
         self.model_id = self.cfg["model_id"]
         self.tok = no_dummy_prefix(Tokenizer.from_file(os.path.join(path, "tokenizer.json")))

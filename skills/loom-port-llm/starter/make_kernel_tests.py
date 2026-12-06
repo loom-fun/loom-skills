@@ -41,6 +41,8 @@ def q8_ref(xs):
 
 
 cfg = json.load(open(sys.argv[1])); out = sys.argv[2]; os.makedirs(out, exist_ok=True)
+from formats import local_config  # noqa: E402
+cfg = local_config(cfg, sys.argv[1])   # a package's llm_config.json names its files (parameter/<name>)
 from qwen4exp import gen_qwen4exp  # noqa: E402
 if cfg.get("arch") == gen_qwen4exp.ARCH and not gen_qwen4exp.applies(cfg):   # the generic generator's keys, as build.py fills them
     gen_qwen4exp.generic(cfg)   # (gdn.output_gate "sigmoid", qkv_gate, hc, ...): the references follow the built kernels

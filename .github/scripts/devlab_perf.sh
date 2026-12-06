@@ -1137,7 +1137,7 @@ print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
       export VISION_TEST_DIR=$vt VENV=${VENV:-$root/.venv} PY=$T; [ -n "$RDEV" ] && export VISION_TEST_RDNA4=1   # gfx12: the kernel cases launch the K_rdna4 twins
       ( cd "${KIT[$p1]}/vision/tests" && bash run_tests.sh ) > "$out/vtest_$p1.log" 2>&1; rc=$?
       # the whole encoder: a safetensors package reads the checkpoint's tensors (CFG.json CHECKPOINT), a GGUF package its mmproj
-      eargs=$("$T" -c "import json,sys; c=json.load(open(sys.argv[1])); v=c['vision']; print(sys.argv[1] + ' ' + c['weights']['files'][0] if v.get('source') == 'safetensors' else v['mmproj'])" "$D/$p1/pkg/llm_config.json")
+      eargs=$(c="$D/$p1/pkg/llm_config.json"; if [ "$("$T" "$B/pkg_file.py" "$c" vision.source)" = safetensors ]; then echo "$c $("$T" "$B/pkg_file.py" "$c" weights.files.0)"; else "$T" "$B/pkg_file.py" "$c" vision.mmproj; fi)
       venv_env=$("$T" -c "import json,sys; print(' '.join(f'{k}={v}' for k, v in (json.load(open(sys.argv[1])).get('resolved') or {}).get('env', {}).items() if k.startswith('VISION_')))" "$D/$p1/pkg/llm_config.json")
       vbenv=$(qv "$p1" "print(' '.join(f'{k}={x}' for k, x in (v.get('build') or {}).items() if k.startswith('VISION_')))")   # and the variant's build env (an A/B of a vision choice)
       ( cd "${KIT[$p1]}/vision" && env $venv_env $vbenv "$T" test_encoder.py --nowrite $eargs "${vh%x*}" "${vh#*x}" ) > "$out/vtest_encoder_$p1.log" 2>&1   # the package's resolved vision choices

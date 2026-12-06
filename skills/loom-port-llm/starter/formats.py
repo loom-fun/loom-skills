@@ -49,6 +49,45 @@ def split_parts(path):
     return [f"{path[:m.start()]}-{i:05d}-of-{n:05d}.gguf" for i in range(1, n + 1)]
 
 
+# The files a config names: (block, key) pairs, None = the top level (llm_config.json, cfg.json).
+PATH_KEYS = ((None, "gguf"), ("vision", "mmproj"), ("draft", "gguf"), ("drafter", "gguf"), ("assistant", "gguf"), ("mtp", "gguf"))
+
+
+def portable_config(cfg):
+    """A copy of cfg that names its files by base name only (a package's llm_config*.json: build.py writes it, publish_package.py
+    checks it): no build-machine path is published. The files are the package's parameter/<name> (local_config reads them back)."""
+    import copy
+    cfg = copy.deepcopy(cfg)
+    for blk, k in PATH_KEYS:
+        d = cfg if blk is None else cfg.get(blk)
+        if isinstance(d, dict) and isinstance(d.get(k), str):
+            d[k] = _os.path.basename(d[k])
+    dev = (cfg.get("mtp") or {}).get("gguf_device") if isinstance(cfg.get("mtp"), dict) else None
+    if isinstance(dev, dict):   # per-device MTP heads: a bare name sits beside mtp.gguf (build.py)
+        cfg["mtp"]["gguf_device"] = {g: _os.path.basename(f) for g, f in dev.items()}
+    if isinstance(cfg.get("weights"), dict) and isinstance(cfg["weights"].get("files"), list):   # a safetensors package
+        cfg["weights"] = dict(cfg["weights"], files=[_os.path.basename(f) for f in cfg["weights"]["files"]])
+    return cfg
+
+
+def local_config(cfg, cfg_path):
+    """cfg with each bare file name (portable_config) that is not a file here pointed at parameter/<name> beside cfg_path (a
+    package's llm_config.json); absolute paths and names that are not there stay as they are."""
+    par = _os.path.join(_os.path.dirname(_os.path.abspath(cfg_path)), "parameter")
+    def loc(f):
+        if not isinstance(f, str) or not f or _os.path.isabs(f) or _os.path.exists(f):
+            return f
+        p = _os.path.join(par, _os.path.basename(f))
+        return p if _os.path.exists(p) else f
+    for blk, k in PATH_KEYS:
+        d = cfg if blk is None else cfg.get(blk)
+        if isinstance(d, dict) and k in d:
+            d[k] = loc(d[k])
+    if isinstance(cfg.get("weights"), dict) and isinstance(cfg["weights"].get("files"), list):
+        cfg["weights"]["files"] = [loc(f) for f in cfg["weights"]["files"]]
+    return cfg
+
+
 def memory_cap():
     """(bytes, description, reserved bytes): the GPU memory a package may plan for (build.py's budget, pick_gguf.py's
     fit). LOOM_MEMORY_CAP_GIB when set (a runner whose GPU budget is known, e.g. DevLab's 100 GiB GTT), else 60 % of
