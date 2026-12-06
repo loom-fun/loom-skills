@@ -263,6 +263,9 @@ def sblk(fmt, rows, K):
     return "".join(L)
 
 
+DYN = os.environ.get("MOE_WMMA_DYN", "0") == "1"   # choice moe.decode.wmma_dyn (opt-in)
+
+
 def kernel(fmt, K, N, E, KU, mode):
     """g_moe_wgu_<fmt>_k<K> (mode gu: K = hidden, N = ffn) or g_moe_wdn_<fmt>_k<K> (mode dn: K = ffn, N = hidden); launch
     [%n, %tokens](%n, %tokens = assignments, %ids, %x f32 rows, %w (, %w2), %y f32 [assignments, N], %info)."""
@@ -329,6 +332,19 @@ kernel.def export("{nm}") @{nm}(%n: index, %tokens: index) {{
   %cMM_i32 = scalar.constant {MM} : i32"""]
     L += GM.dd_scan(MM, True)
     xb = R * K * 2
+    if DYN:   # moe.decode.wmma_dyn: %mcount broadcast through workgroup memory; the chunk loop runs ceil(mcount / R) passes
+        L.append("""  %mcs_bytes = index.constant 16 : offset
+  %mcs = buffer.alloca<workgroup> align(16) %mcs_bytes : buffer
+  %mcs_v = buffer.view %mcs[%zero] : buffer -> view<4xi32>
+  %mcs_t0 = index.cmp eq, %tid, %c0 : index
+  scf.if %mcs_t0 {
+    %mcs_w = index.cast %mcount : index to i32
+    view.store %mcs_w, %mcs_v[0] : i32, view<4xi32>
+  }
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %mcu32 = view.load %mcs_v[0] : view<4xi32> -> i32
+  %mcu_b = scalar.assume %mcu32 [range(%mcu32, 0, 64)] : i32
+  %mcu = index.cast %mcu_b : i32 to index""")
     L.append(f"""  // every workgroup runs the chunk loop (its barriers need uniform control); a chunk past %mcount does no work
     %x_bytes = index.constant {xb} : offset
     %x_lds = buffer.alloca<workgroup> align(16) %x_bytes : buffer
@@ -356,7 +372,7 @@ kernel.def export("{nm}") @{nm}(%n: index, %tokens: index) {{
     %k_step = index.constant 512 : index
     %sbs = index.constant {K // 256} : index
     %sb_bytes = index.constant {SBB[fmt]} : offset
-    scf.for %cb = [%c0 to %cMM step %cR] {{
+    scf.for %cb = [%c0 to {'%mcu' if DYN else '%cMM'} step %cR] {{
       %has = index.cmp ult, %cb, %mcount : index
       %mc_hi = index.max %mcount, %cb : index
       %crem = index.sub %mc_hi, %cb : index
