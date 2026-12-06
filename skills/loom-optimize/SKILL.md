@@ -68,13 +68,19 @@ are in the other KB nodes at the most specific level; write what you learn back 
    change. Correctness: `ab_kernel.py` with serving-shaped cases ("Step 4"). Timing: the kernel alone, interleaved with the old one
    (`devlab-kbench`, or a local GPU the user assigned: decision rules, section 7).
 6. **Perf-only rounds.** End-to-end A/B of base vs variant(s), interleaved ABBA: on DevLab the `iterate` preset, or `ab_perf.py` on one
-   loom-serve on a local GPU the user assigned ("Fast iteration"). Profile the winner (step 2) before the next design.
+   loom-serve on a local GPU the user assigned ("Fast iteration"). In a local round where the speed rows tie, 6+ sessions per build
+   also measure the resources the change can free (decision rules, section 3, "What an end-to-end A/B measures" and "Does a change save energy or GPU time?"): `res_probe.py`
+   per session with one `--nonce` for both sides, then `res_probe.py --judge` over the session files. GPU busy ms per step comes
+   from HAL profiles (step 2) taken in separate sessions; never judge tok/s or energy per token from a profiled session (the
+   profiler slows it). Give their `profile_stats.py --json` files to `--judge` as `--prof-base` / `--prof-vs`. Profile the winner
+   (step 2) before the next design.
 7. **Gates** on every build you intend to keep, numerics-moving variants as soon as they win (decision rules, section 5): `LEVEL=dev
    gates.sh` locally for a build that stays a loop check, the `final` preset on DevLab for a build headed to a card (its gate
    evidence comes from DevLab); never both on one GPU type (section 7). Against the cached references ("Step 5"). A failure is
    debugged, not parked (method and tools, cheapest rung first: topic `kernel-debug`).
 8. **Record every technique, wins and losses**: `perf.py` with a label (`--reverted` for a discarded build), `bench/decisions.jsonl`
-   ("Step 6"); in a campaign, one row per technique in its technique log; facts to the KB node they were measured at (topic
+   ("Step 6"); in a campaign, one row per technique in its technique log, with the resource columns of step 6 beside the rows
+   (base -> variant); facts to the KB node they were measured at (topic
    `kb-authoring`).
 
 Repeat from step 2, revising the targets at the events section 1 names, until section 6 ends the row, then the lane. Report as section 9 says.

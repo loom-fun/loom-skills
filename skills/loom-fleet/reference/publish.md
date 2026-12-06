@@ -132,6 +132,11 @@ card update never re-runs what a job on the same programs already measured, stag
    `device_jobs.py --device GPU --preset fill --have HAVE.json SLUG` (or `ab_jobs.py ... --preset fill --have HAVE.json`). A job with
    nothing left is not written. `device_jobs.py --build` measures a package before it is staged, device preset included (the
    built variant gets the preset `make_info.py build --fit` writes), so staging never has to come first.
+4. A card with a Gufo column records its setup in its `nightly-models.json` entry, `gufo` per GPU (the job field `gufo` of the
+   `devlab_perf.sh` header, plus `label` and `differs` for the ingest). `ab_jobs.py --baselines` and `device_jobs.py` then add the
+   field and `gufoperf:1` / `gufoperf:1:long` after each of the new variant's rows and `gufoc4` after its 4-stream rows to every
+   full and fill job; stored Gufo rows count for the Gufo release they were measured with (`gufoperf:VERSION`). Ingest them as the
+   local recipe below does, with the entry's `label` and `differs`.
 
 ## Regeneration safety
 
