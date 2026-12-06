@@ -1,62 +1,1078 @@
 {
- "_comment": "Qwen4-35B-A3B on the R9700 at 262144 context, follow-up of run 47463598210 (func, ktest, vtest, ABBA perf vs the live set, long rows, 4 streams and full gates of the generated package; programs b04f2881): kernel tests with the windowed-histogram and tie cases of the split selection (programs unchanged), a full-context completion at the R9700 preset's context (the first run's fullctx took the default preset's), and full gates of the live hand-made R9700 set (live, 0d30b911) for the agent gates' attribution. Strix Halo is carried over (its program set does not change).",
- "memory_bytes": 72000000000,
+ "_comment": "prep.quant.first_max as the fleet default: sampled A/B (fleet/sample_plan.py strata; one representative each, Ornith-1.5-122B left out by the 35B load limit, MiniCPM-V-4.7-1B Strix Halo only: no R9700 fit), base be91b29c vs head 00229b58 rebuilt per variant, gates dev + kernel tests + text match on the head, perf ABBA. Strix Halo and R9700.",
+ "runner": "strix",
+ "memory_bytes": 69000000000,
  "llama_spec": "matched",
- "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
+ "card": "loom-fun-staging/ggml-org-Flint-loom",
  "kit": null,
- "llamacpp": "b1397",
- "llamacpp_vulkan": "b12973",
+ "llamacpp": "b1374",
  "jobs": [
   {
-   "name": "qwen4-35b-a3b-r9700-256k-ktest",
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
-   "require_preset_r9700": true,
-   "kit": null,
-   "llamacpp": "b1397",
-   "llamacpp_vulkan": "b12973",
-   "memory_bytes_r9700": 34000000000,
-   "served_context": 262144,
+   "name": "sab-ggml-org-flint-loom",
+   "runner": "strix",
+   "repeat_rows": 3,
+   "card": "loom-fun-staging/ggml-org-Flint-loom",
+   "memory_bytes": 69000000000,
+   "kit": "flint",
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
    "variants": [
     {
-     "name": "gen",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74"
-     },
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80"
-     ],
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ]
+     "name": "fun",
+     "build": {},
+     "ref": "be91b29c42dad96f13736e15c83529c5327ace8d"
     },
     {
-     "name": "live",
-     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@0d30b911492509dbda5bb6534ab5c82f6a3e7096",
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ]
+     "name": "staging",
+     "build": {},
+     "ref": "00229b58"
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "00229b58",
+     "execution": {
+      "draft_depth": 0
+     }
     }
    ],
    "steps": [
-    "ktest:gen",
-    "fullctx:gen:262056",
-    "gates:live:full"
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:fun",
+    "c4:staging",
+    "c4:staging",
+    "c4:fun",
+    "c4:fun",
+    "c4:staging",
+    "c4:staging",
+    "c4:fun",
+    "c4:stagingnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "func:staging",
+    "ktest:staging",
+    "gates:staging:dev"
    ],
-   "runner": "r9700"
+   "llama_spec": "matched"
+  },
+  {
+   "name": "sab-nvidia-nvidia-nemotron-3-5-bolt-e4b-",
+   "runner": "strix",
+   "card": "loom-fun-staging/nvidia-NVIDIA-Nemotron-3.5-Bolt-E4B-4GB-loom",
+   "memory_bytes": 36000000000,
+   "kit": "gemma4",
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "be91b29c42dad96f13736e15c83529c5327ace8d"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "00229b58"
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "00229b58",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:fun",
+    "c4:staging",
+    "c4:staging",
+    "c4:fun",
+    "c4:stagingnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "func:staging",
+    "ktest:staging",
+    "gates:staging:dev"
+   ],
+   "llama_spec": "matched"
+  },
+  {
+   "name": "sab-unsloth-gemma-4-e2b-it-loom",
+   "runner": "strix",
+   "repeat_rows": 3,
+   "card": "loom-fun-staging/unsloth-gemma-4-E2B-it-loom",
+   "memory_bytes": 16000000000,
+   "kit": "gemma4",
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "be91b29c42dad96f13736e15c83529c5327ace8d",
+     "execution": {
+      "prefill_capacity": 2048
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "00229b58",
+     "execution": {
+      "prefill_capacity": 2048
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "00229b58",
+     "execution": {
+      "prefill_capacity": 2048,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:fun",
+    "c4:staging",
+    "c4:staging",
+    "c4:fun",
+    "c4:fun",
+    "c4:staging",
+    "c4:staging",
+    "c4:fun",
+    "c4:stagingnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "func:staging",
+    "ktest:staging",
+    "gates:staging:dev"
+   ],
+   "llama_spec": "matched"
+  },
+  {
+   "name": "sab-ggml-org-muse-glimmer-30b-loom",
+   "runner": "strix",
+   "card": "loom-fun-staging/ggml-org-Muse-Glimmer-30B-loom",
+   "memory_bytes": 44000000000,
+   "kit": "glimmer",
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "be91b29c42dad96f13736e15c83529c5327ace8d"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "00229b58"
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "00229b58",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:fun",
+    "c4:staging",
+    "c4:staging",
+    "c4:fun",
+    "c4:stagingnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "func:staging",
+    "ktest:staging",
+    "gates:staging:dev"
+   ],
+   "llama_spec": "matched"
+  },
+  {
+   "name": "sab-ggml-org-qwen3-6-35b-a3b-loom",
+   "runner": "strix",
+   "card": "loom-fun-staging/ggml-org-Qwen3.6-35B-A3B-loom",
+   "memory_bytes": 48000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "be91b29c42dad96f13736e15c83529c5327ace8d"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "00229b58"
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "00229b58",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:fun",
+    "c4:staging",
+    "c4:staging",
+    "c4:fun",
+    "c4:stagingnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "func:staging",
+    "ktest:staging",
+    "gates:staging:dev"
+   ],
+   "llama_spec": "matched"
+  },
+  {
+   "name": "sab-amd-qwen3-8-27b-quark-awq-mxfp4-loom",
+   "runner": "strix",
+   "card": "loom-fun-staging/amd-Qwen3.8-27B-Quark-AWQ-MXFP4-loom",
+   "memory_bytes": 51000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "be91b29c42dad96f13736e15c83529c5327ace8d"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "00229b58"
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "00229b58",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:fun",
+    "c4:staging",
+    "c4:staging",
+    "c4:fun",
+    "c4:stagingnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "func:staging",
+    "ktest:staging",
+    "gates:staging:dev"
+   ],
+   "llama_spec": "matched"
+  },
+  {
+   "name": "sab-ggml-org-qwen3-coder-30b-a3b-instruc",
+   "runner": "strix",
+   "card": "loom-fun-staging/ggml-org-Qwen3-Coder-30B-A3B-Instruct-loom",
+   "memory_bytes": 62000000000,
+   "kit": null,
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "be91b29c42dad96f13736e15c83529c5327ace8d"
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "00229b58"
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "00229b58",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:fun",
+    "c4:staging",
+    "c4:staging",
+    "c4:fun",
+    "c4:stagingnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "func:staging",
+    "ktest:staging",
+    "gates:staging:dev"
+   ],
+   "llama_spec": "matched"
+  },
+  {
+   "name": "sab-openbmb-minicpm-v-4-7-1b-f16-loom",
+   "runner": "strix",
+   "repeat_rows": 3,
+   "card": "loom-fun-staging/openbmb-MiniCPM-V-4.7-1B-F16-loom",
+   "memory_bytes": 21000000000,
+   "kit": null,
+   "llamacpp": "b1397",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "be91b29c42dad96f13736e15c83529c5327ace8d",
+     "execution": {
+      "prefill_capacity": 4096
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "00229b58",
+     "execution": {
+      "prefill_capacity": 4096
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "00229b58",
+     "execution": {
+      "prefill_capacity": 4096,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:fun",
+    "c4:staging",
+    "c4:staging",
+    "c4:fun",
+    "c4:fun",
+    "c4:staging",
+    "c4:staging",
+    "c4:fun",
+    "c4:stagingnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "func:staging",
+    "ktest:staging",
+    "gates:staging:dev"
+   ],
+   "llama_spec": "matched"
+  },
+  {
+   "llama_kv_rocm": 40960,
+   "name": "rab-ggml-org-flint-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun-staging/ggml-org-Flint-loom",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 36864,
+   "kit": "flint",
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "be91b29c42dad96f13736e15c83529c5327ace8d",
+     "context": 36864,
+     "cap_pool": 48128,
+     "execution": {
+      "context_capacity": 36864,
+      "cache_target_bytes": 536870912
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "00229b58",
+     "context": 36864,
+     "cap_pool": 48128,
+     "execution": {
+      "context_capacity": 36864,
+      "cache_target_bytes": 536870912
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "00229b58",
+     "context": 36864,
+     "cap_pool": 48128,
+     "execution": {
+      "context_capacity": 36864,
+      "cache_target_bytes": 536870912,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:fun",
+    "c4:staging",
+    "c4:staging",
+    "c4:fun",
+    "c4:fun",
+    "c4:staging",
+    "c4:staging",
+    "c4:fun",
+    "c4:stagingnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "func:staging",
+    "ktest:staging",
+    "gates:staging:dev"
+   ],
+   "memory_bytes": 34000000000,
+   "llama_spec": "matched"
+  },
+  {
+   "name": "rab-nvidia-nvidia-nemotron-3-5-bolt-e4b-",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun-staging/nvidia-NVIDIA-Nemotron-3.5-Bolt-E4B-4GB-loom",
+   "memory_bytes_r9700": 34000000000,
+   "kit": "gemma4",
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "be91b29c42dad96f13736e15c83529c5327ace8d",
+     "cap_pool": 187392
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "00229b58",
+     "cap_pool": 187392
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "00229b58",
+     "cap_pool": 187392,
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:fun",
+    "c4:staging",
+    "c4:staging",
+    "c4:fun",
+    "c4:fun",
+    "c4:staging",
+    "c4:staging",
+    "c4:fun",
+    "c4:stagingnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "func:staging",
+    "ktest:staging",
+    "gates:staging:dev"
+   ],
+   "memory_bytes": 34000000000,
+   "llama_spec": "matched"
+  },
+  {
+   "name": "rab-unsloth-gemma-4-e2b-it-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun-staging/unsloth-gemma-4-E2B-it-loom",
+   "memory_bytes_r9700": 16000000000,
+   "kit": "gemma4",
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "be91b29c42dad96f13736e15c83529c5327ace8d",
+     "cap_pool": 588800,
+     "execution": {
+      "prefill_capacity": 4096
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "00229b58",
+     "cap_pool": 588800,
+     "execution": {
+      "prefill_capacity": 4096
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "00229b58",
+     "cap_pool": 588800,
+     "execution": {
+      "prefill_capacity": 4096,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:fun",
+    "c4:staging",
+    "c4:staging",
+    "c4:fun",
+    "c4:fun",
+    "c4:staging",
+    "c4:staging",
+    "c4:fun",
+    "c4:stagingnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "func:staging",
+    "ktest:staging",
+    "gates:staging:dev"
+   ],
+   "memory_bytes": 34000000000,
+   "llama_spec": "matched"
+  },
+  {
+   "llama_kv_rocm": 45056,
+   "name": "rab-ggml-org-muse-glimmer-30b-loom",
+   "runner": "r9700",
+   "card": "loom-fun-staging/ggml-org-Muse-Glimmer-30B-loom",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 32768,
+   "kit": "glimmer",
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "be91b29c42dad96f13736e15c83529c5327ace8d",
+     "context": 32768,
+     "cap_pool": 55296,
+     "execution": {
+      "context_capacity": 32768,
+      "cache_target_bytes": 536870912
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "00229b58",
+     "context": 32768,
+     "cap_pool": 55296,
+     "execution": {
+      "context_capacity": 32768,
+      "cache_target_bytes": 536870912
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "00229b58",
+     "context": 32768,
+     "cap_pool": 55296,
+     "execution": {
+      "context_capacity": 32768,
+      "cache_target_bytes": 536870912,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:fun",
+    "c4:staging",
+    "c4:staging",
+    "c4:fun",
+    "c4:stagingnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "func:staging",
+    "ktest:staging",
+    "gates:staging:dev"
+   ],
+   "memory_bytes": 34000000000,
+   "llama_spec": "matched"
+  },
+  {
+   "name": "rab-ggml-org-qwen3-6-35b-a3b-loom",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun-staging/ggml-org-Qwen3.6-35B-A3B-loom",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 84992,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "be91b29c42dad96f13736e15c83529c5327ace8d",
+     "context": 84992,
+     "cap_pool": 117760,
+     "execution": {
+      "context_capacity": 84992,
+      "prefill_capacity": 2048
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "00229b58",
+     "context": 84992,
+     "cap_pool": 117760,
+     "execution": {
+      "context_capacity": 84992,
+      "prefill_capacity": 2048
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "00229b58",
+     "context": 84992,
+     "cap_pool": 117760,
+     "execution": {
+      "context_capacity": 84992,
+      "prefill_capacity": 2048,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:fun",
+    "c4:staging",
+    "c4:staging",
+    "c4:fun",
+    "c4:fun",
+    "c4:staging",
+    "c4:staging",
+    "c4:fun",
+    "c4:stagingnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "func:staging",
+    "ktest:staging",
+    "gates:staging:dev"
+   ],
+   "memory_bytes": 34000000000,
+   "llama_spec": "matched"
+  },
+  {
+   "name": "rab-amd-qwen3-8-27b-quark-awq-mxfp4-loom",
+   "runner": "r9700",
+   "card": "loom-fun-staging/amd-Qwen3.8-27B-Quark-AWQ-MXFP4-loom",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 110592,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "be91b29c42dad96f13736e15c83529c5327ace8d",
+     "context": 110592,
+     "cap_pool": 113664,
+     "execution": {
+      "context_capacity": 110592,
+      "prefill_capacity": 1024
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "00229b58",
+     "context": 110592,
+     "cap_pool": 113664,
+     "execution": {
+      "context_capacity": 110592,
+      "prefill_capacity": 1024
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "00229b58",
+     "context": 110592,
+     "cap_pool": 113664,
+     "execution": {
+      "context_capacity": 110592,
+      "prefill_capacity": 1024,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "c4:fun",
+    "c4:staging",
+    "c4:staging",
+    "c4:fun",
+    "c4:stagingnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "func:staging",
+    "ktest:staging",
+    "gates:staging:dev"
+   ],
+   "memory_bytes": 34000000000,
+   "llama_spec": "matched"
+  },
+  {
+   "name": "rab-ggml-org-qwen3-coder-30b-a3b-instruc",
+   "runner": "r9700",
+   "repeat_rows": 3,
+   "card": "loom-fun-staging/ggml-org-Qwen3-Coder-30B-A3B-Instruct-loom",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 94208,
+   "kit": null,
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "be91b29c42dad96f13736e15c83529c5327ace8d",
+     "context": 94208,
+     "cap_pool": 106496,
+     "execution": {
+      "context_capacity": 94208,
+      "prefill_capacity": 2048
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "00229b58",
+     "context": 94208,
+     "cap_pool": 106496,
+     "execution": {
+      "context_capacity": 94208,
+      "prefill_capacity": 2048
+     }
+    },
+    {
+     "name": "stagingnd",
+     "build": {},
+     "ref": "00229b58",
+     "context": 94208,
+     "cap_pool": 106496,
+     "execution": {
+      "context_capacity": 94208,
+      "prefill_capacity": 2048,
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:fun:1",
+    "perf:staging:1",
+    "perf:staging:1",
+    "perf:fun:1",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "perf:staging:1:long",
+    "perf:fun:1:long",
+    "perf:fun:1:long",
+    "perf:staging:1:long",
+    "c4:fun",
+    "c4:staging",
+    "c4:staging",
+    "c4:fun",
+    "c4:fun",
+    "c4:staging",
+    "c4:staging",
+    "c4:fun",
+    "c4:stagingnd",
+    "textmatch:fun",
+    "textmatch:staging",
+    "func:staging",
+    "ktest:staging",
+    "gates:staging:dev"
+   ],
+   "memory_bytes": 34000000000,
+   "llama_spec": "matched"
   }
  ]
 }
