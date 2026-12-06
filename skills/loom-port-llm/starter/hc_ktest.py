@@ -422,7 +422,8 @@ def kl_cases(cfg, cases, out, lib=None):
     # the m256 _kl (prefill.hc.mix_tail) and/or the m128 _kl (prefill.hc.mix_tile128): whichever the package has. A padding
     # 128-row tile of the m128 kernel writes nothing where the m256 kernel's live 256-row tile writes h = 0: the m128 side's h
     # starts at 0 on the rows of live 256-row tiles, at the old side's fill elsewhere
-    kls = [(tag, k) for tag, k in (("", f"g_hcmx_{fmt}_m256_kl"), ("128", f"g_hcmx_{fmt}_m128_kl")) if f'export("{k}")' in lib]
+    kls = [(tag, k) for tag, k in (("", f"g_hcmx_{fmt}_m256_kl"), ("128", f"g_hcmx_{fmt}_m128_kl"), ("z", f"g_hcmx_{fmt}_m256_klz"),
+                                   ("z128", f"g_hcmx_{fmt}_m128_klz")) if f'export("{k}")' in lib]
     for k in (kt, "g_row_scale_f16_live_lv"):
         assert f'export("{k}")' in lib, f"hc_ktest kl: the package has no {k}"
     rng = np.random.default_rng(97)
@@ -447,7 +448,7 @@ def kl_cases(cfg, cases, out, lib=None):
             arrs = dict(hd=hd, sc=sc, hn=hn.reshape(t, W // KT, KT).transpose(1, 0, 2).copy(), info=_info(t, live.astype(np.int32)))
             T = dict(hd=_ty((t, R), "f16"), sc=_ty((t, 2), "f32"), hn=_ty((W // KT, t, KT), "f16"), info=_ty((t, 4), "i32"),
                      h=_ty((t, H), "f32"), h16=_ty((t, H), "f16"), fl=_ty((t, H // 32), "i32"))
-            if tag:   # rows of live 256-row tiles 0 (the m256 kernel writes h = 0 on their padding rows), others 3 (both skip)
+            if tag.endswith("128"):   # rows of live 256-row tiles 0 (the m256 kernel writes h = 0 on their padding rows), others 3 (both skip)
                 lt = np.repeat(live.reshape(-1, 256).any(1), 256)
                 np.save(os.path.join(out, f"hckl128_h0_{t}.npy"), np.repeat(np.where(lt, 0.0, 3.0).astype(np.float32)[:, None], H, 1))
             for n, a in arrs.items():
@@ -458,7 +459,7 @@ def kl_cases(cfg, cases, out, lib=None):
                      f'  %w = check.file.read.npy path("hckl_w.npy") : {tw}']
                 L += [f'  %{"hin" if n == "hn" else n} = check.file.read.npy path("hckl_{n}{t}.npy") : {T[n]}' for n in arrs]   # %hn: the new h
                 for s_ in ("o", "n"):
-                    L += [(f'  %h{s_} = check.file.read.npy path("hckl128_h0_{t}.npy") : {T["h"]}' if tag and s_ == "n" else f"  %h{s_} = check.generate.fill value(3.0) : {T['h']}"), f"  %h16{s_} = check.generate.fill value(5.0) : {T['h16']}",
+                    L += [(f'  %h{s_} = check.file.read.npy path("hckl128_h0_{t}.npy") : {T["h"]}' if tag.endswith("128") and s_ == "n" else f"  %h{s_} = check.generate.fill value(3.0) : {T['h']}"), f"  %h16{s_} = check.generate.fill value(5.0) : {T['h16']}",
                           f"  %sh{s_} = check.generate.fill value(7.0) : {T['sc']}"]
                 L.append(f"  %fl = check.generate.fill value(9) : {T['fl']}")
                 L.append(f"  kernel.launch @{kt}[%t, %nW](%t, %nR, %nW, %hd, %sc, %w, %hin, %ho) : [index, index](index, index, index, "
@@ -535,12 +536,12 @@ def dfr_cases(cfg, cases, out, lib=None):
 
 def dskt_cases(cfg, cases, out, lib=None):
     """choice prefill.hc.dead_tile: hc_dskt_<t> runs the %huge mixer chain (post kernel -> g_hcks_*_kt -> g_hc_act_ks_f16_lv ->
-    the package's up GEMM + mix tail -> g_hc_fx16) with the dead-row post kernel g_hc_pp_post_h16_live_kt_dsk_x16 against its
+    the package's _klz up GEMM + mix tail -> g_hc_fx16) with the dead-row post kernel g_hc_pp_post_h16_live_kt_dsk_x16 against its
     _dskt form, which stores no hn row inside a 256-row tile without a live row. hn starts as NaN on both sides, so a skipped
     row any kernel reads shows up in the outputs: residual, inject partials, hn row scales, the mixed row h, its f16 operand
-    and row scales compare bit-equal over every row. Rows: 4096 with 2209 live and a dead gap inside a live tile; 300 with
-    the last 40 dead (a live tile with dead rows). hc_dskt_300_negcontrol: a _dskt kernel that never stores the zero rows
-    (the tile test always false) must fail."""
+    and row scales compare bit-equal over every row. Rows: 4096 with 2209 live and a dead gap inside a live tile; 512 with a
+    dead gap and the rows from 300 dead (a live tile with dead rows). hc_dskt_512_negcontrol: a _dskt kernel that never stores the zero rows
+    (the tile test always false: the down GEMM reads the dead rows of a live tile) must fail."""
     f, ref = "g_hc_pp_post_h16_live_kt_dskt_x16", "g_hc_pp_post_h16_live_kt_dsk_x16"
     if not lib or f'export("{f}")' not in lib:
         return cases
@@ -548,7 +549,7 @@ def dskt_cases(cfg, cases, out, lib=None):
     H, HC, R, fmt = hc.H, hc.HC, hc.R, hc.fmt
     W, KT, KS = H * HC, gen_hc_gemm.KT, gen_hc_gemm.KS
     ks, act = f"g_hcks_{fmt}_m256_ks{KS}_kt", "g_hc_act_ks_f16_lv"
-    mx = next(k for k in (f"g_hcmx_{fmt}_m128_kl", f"g_hcmx_{fmt}_m256_kl") if f'export("{k}")' in lib)
+    mx = next(k for k in (f"g_hcmx_{fmt}_m128_klz", f"g_hcmx_{fmt}_m256_klz") if f'export("{k}")' in lib)
     for k in (ks, act, "g_hc_fx16"):
         assert f'export("{k}")' in lib, f"hc_ktest dskt: the package has no {k}"
     start = lib.rfind("kernel.def", 0, lib.index(f'export("{f}")'))
@@ -557,6 +558,9 @@ def dskt_cases(cfg, cases, out, lib=None):
     XW = int(re.search(r"%x_view = .*?\[%tokens\]x(\d+)xf16>", body).group(1))
     if f'export("{ref}")' not in lib:   # the package launches _dskt only: the reference is the generator's _dsk
         cases.append(gen_hc.emit(ref, dict(hc.geo, x16_pad=XW - W)))
+    mxo = mx.replace("_klz", "_kl")   # the reference chain's mix tail (reads every hn row it mixes)
+    if f'export("{mxo}")' not in lib:
+        cases.append(re.sub(r"kernel\.def target\(@\w+\) ", "kernel.def ", gen_hc_gemm._kernel(mxo, hc.ggeo), count=1))
     nk = body.replace(f, f + "_negc").replace("%dt_live = scalar.cmpi ne, %dt_sum, %ds_i0", "%dt_live = scalar.cmpi ne, %dt_sum, %dt_sum")
     assert nk != body.replace(f, f + "_negc")
     cases.append(re.sub(r"kernel\.def target\(@\w+\) ", "kernel.def ", nk, count=1))
@@ -565,11 +569,11 @@ def dskt_cases(cfg, cases, out, lib=None):
     wu = (_q8_0 if fmt == "q8_0" else _q4_0)((0.05 * rng.standard_normal((W, R))).astype(np.float32))
     np.save(os.path.join(out, "hcdskt_wd.npy"), wd); np.save(os.path.join(out, "hcdskt_wu.npy"), wu)
     tw = _ty((wd.size,), "i8")
-    for t in (300, 4096):
+    for t in (512, 4096):
         rng = np.random.default_rng(t + 61)
         dead = np.zeros(t, bool)
-        if t == 300:
-            dead[-40:] = True
+        if t == 512:
+            dead[100:107] = True; dead[300:] = True
         else:
             dead[700:709] = True; dead[2209:] = True
         x = rng.standard_normal((t, XW)).astype(np.float16); x[dead] = 0
@@ -582,7 +586,7 @@ def dskt_cases(cfg, cases, out, lib=None):
                  hd16=_ty((t, R), "f16"), h=_ty((t, H), "f32"), h16=_ty((t, H), "f16"), fl=_ty((t, H // 32), "i32"))
         for n, a in arrs.items():
             np.save(os.path.join(out, f"hcdskt_{n}{t}.npy"), a)
-        for neg in ((False, True) if t == 300 else (False,)):
+        for neg in ((False, True) if t == 512 else (False,)):
             L = [f"  %t = check.literal value({t}) : index", f"  %nW = check.literal value({W}) : index",
                  f"  %nR = check.literal value({R}) : index", f"  %nH = check.literal value({H}) : index",
                  f'  %wd = check.file.read.npy path("hcdskt_wd.npy") : {tw}', f'  %wu = check.file.read.npy path("hcdskt_wu.npy") : {tw}']
@@ -596,13 +600,13 @@ def dskt_cases(cfg, cases, out, lib=None):
                       f"  %h{s_} = check.generate.fill value(3.0) : {T['h']}", f"  %h16{s_} = check.generate.fill value(5.0) : {T['h16']}",
                       f"  %sh{s_} = check.generate.fill value(7.0) : {T['sc']}", f"  %fl{s_} = check.generate.fill value(9) : {T['fl']}"]
             tp = _ty((t, HC, HC), "f32")
-            for s_, k in (("o", ref), ("n", f + "_negc" if neg else f)):
+            for s_, k, mk in (("o", ref, mxo), ("n", f + "_negc" if neg else f, mx)):
                 L.append(f"  kernel.launch @{k}[%t](%t, %y, %pin, %x{s_}, %w, %iw, %hn{s_}, %po{s_}, %sn{s_}, %info) : [index](index, "
                          f"{T['y']}, {tp}, {T['x']}, {T['w']}, {T['iw']}, {T['hn0']}, {tp}, {T['sc']}, {T['info']})")
                 L.append(f"  kernel.launch @{ks}[%t, %nR](%t, %nW, %nR, %hn{s_}, %sn{s_}, %wd, %hdp{s_}) : [index, index](index, index, index, "
                          f"{T['hn0']}, {T['sc']}, {tw}, {T['hdp']})")
                 L.append(f"  kernel.launch @{act}[%t](%t, %hdp{s_}, %sd{s_}, %hd{s_}, %info) : [index](index, {T['hdp']}, {T['sc']}, {T['hd16']}, {T['info']})")
-                L.append(f"  kernel.launch @{mx}[%t, %nW](%t, %nR, %nW, %hd{s_}, %sd{s_}, %wu, %hn{s_}, %h{s_}, %info, %h16{s_}, %fl{s_}) : [index, index]"
+                L.append(f"  kernel.launch @{mk}[%t, %nW](%t, %nR, %nW, %hd{s_}, %sd{s_}, %wu, %hn{s_}, %h{s_}, %info, %h16{s_}, %fl{s_}) : [index, index]"
                          f"(index, index, index, {T['hd16']}, {T['sc']}, {tw}, {T['hn0']}, {T['h']}, {T['info']}, {T['h16']}, {T['fl']})")
                 L.append(f"  kernel.launch @g_hc_fx16[%t, %nH](%t, %nH, %info, %fl{s_}, %h{s_}, %sh{s_}, %h16{s_}) : [index, index](index, index, "
                          f"{T['info']}, {T['fl']}, {T['h']}, {T['sc']}, {T['h16']})")

@@ -75,6 +75,9 @@ class HC:
         # values rounded to f16 at the same points); -16 KiB of residual writes per row and layer, +8 KiB of y reads.
         self.defer = self.fused and not self.rebuild and os.environ.get("HC_PF_DEFER", "0") not in ("", "0")
         self._dfr_next = None
+        # choice prefill.hc.dead_tile (HC_PF_DTILE, gen_llm swaps the post kernels to _dskt): the up GEMM + mix tail is the _klz
+        # form, which mixes 0 for a dead row's hn instead of reading the zero row the post kernel no longer stores in a dead tile
+        self.dtile = self.mixtail and os.environ.get("HC_PF_DTILE", "0") not in ("", "0")
         self.ggeo = dict(self.geo, prove_bounds=True)   # hrx-loom 0.3.0 compiles the k-split GEMM only with the extra assumes
         # choice decode.hc.fused (HC_DECODE_FUSED): the decode-shaped mixers of the trunk (packets of at most 4 tokens, f16
         # streams, not the head) as one launch with grid barriers (1) or three launches (3) of gen_hc_fused.py; 0: five launches
@@ -264,7 +267,7 @@ class HC:
                 T.append(f"  scf.if %hc_mm {{\n    scf.if %huge {{\n    }} else {{\n      {rs}\n    }}\n  }}\n")
             mx = (f"    kernel.launch @g_hcmx_{self.fmt}_m256_xr[%t, %nW](%t, %nRP, %nW, %hd16, %s_hd, %{tag}_up, %x16, %hir, %{tag}_norm, %h, %h16, %s_h) : [index, index](index, index, index, buffer, buffer, {wv}, buffer, buffer, {vn}, buffer, buffer, buffer)\n"
                   if xr else
-                  f"    kernel.launch @g_hcmx_{self.fmt}_{self.mixtile}_kl[%t, %nW](%t, %nRP, %nW, %hd16, %s_hd, %{tag}_up, %hn16, %h, %info, %h16, %hfl) : [index, index](index, index, index, buffer, buffer, {wv}, buffer, buffer, buffer, buffer, buffer)\n"
+                  f"    kernel.launch @g_hcmx_{self.fmt}_{self.mixtile}_{'klz' if self.dtile else 'kl'}[%t, %nW](%t, %nRP, %nW, %hd16, %s_hd, %{tag}_up, %hn16, %h, %info, %h16, %hfl) : [index, index](index, index, index, buffer, buffer, {wv}, buffer, buffer, buffer, buffer, buffer)\n"
                   if self.mixtail and not f32 and not head else
                   f"    kernel.launch @g_hcmx_{self.fmt}_m256_kt[%t, %nW](%t, %nRP, %nW, %hd16, %s_hd, %{tag}_up, %hn16, %h) : [index, index](index, index, index, buffer, buffer, {wv}, buffer, buffer)\n")
             T.append(f"  scf.if %huge {{\n" + mx + f"  }} else {{\n{ind('  ' + upl)}\n  }}\n")
