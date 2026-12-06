@@ -4860,15 +4860,28 @@ if cfg.get("hc") and _HCFD in (2, 4):
             q = np.round(np.divide(g, d[..., None], out=np.zeros_like(g), where=d[..., None] > 0)).astype(np.int8); dh = d.astype(np.float16)
             blk = np.zeros(g.shape[:2] + (34,), np.uint8); blk[..., :2] = dh.view(np.uint8).reshape(g.shape[:2] + (2,)); blk[..., 2:] = q.view(np.uint8)
             return blk.reshape(-1).view(np.int8)
+        def _q4_0x(m):   # llama.cpp quantize_row_q4_0_ref: d = (signed max-|x| value) / -8, codes x / d + 8.5 clamped to 15
+            g = m.reshape(m.shape[0], -1, 32).astype(np.float32); mx = np.take_along_axis(g, np.abs(g).argmax(-1)[..., None], -1)[..., 0]
+            d = mx / -8; idv = np.divide(1.0, d, out=np.zeros_like(d), where=d != 0)
+            q = np.minimum(15, (g * idv[..., None] + 8.5).astype(np.int8)).astype(np.uint8); dh = d.astype(np.float16)
+            blk = np.zeros(g.shape[:2] + (18,), np.uint8); blk[..., :2] = dh.view(np.uint8).reshape(g.shape[:2] + (2,))
+            blk[..., 2:] = q[..., :16] | (q[..., 16:] << 4)
+            return blk.reshape(-1).view(np.int8)
+        _F = _hcx.fmt   # choice hc.weights: the chain's and the fused kernels' weight format
+        _qx = _q4_0x if _F == "q4_0" else _q8_0x
         _L = min(5, cfg["layers"] - 1)
         _di = deq(f"blk.{_L}.hc_ffn_down_inject.weight"); _up = deq(f"blk.{_L}.hc_ffn_up.weight")
         _nm = np.asarray(T[f"blk.{_L}.hc_ffn_norm.weight"].data, np.float32).reshape(-1)
-        _wdb = _q8_0x(_di[:_R]); _wub = _q8_0x(_up); _iw = np.ascontiguousarray(_di[_R:].astype(np.float32))
+        _wdb = _qx(_di[:_R]); _wub = _qx(_up); _iw = np.ascontiguousarray(_di[_R:].astype(np.float32))
         for n_, a_ in (("hcfx_wd", _wdb), ("hcfx_wu", _wub), ("hcfx_norm", _nm), ("hcfx_iw", _iw.reshape(-1))): save(n_, a_)
         TW, TU, TN, TI = ty(_wdb), ty(_wub), f"tensor<{_W}xf32>", f"tensor<{_HC * _W}xf32>"
         import mv_rows as _mvr   # the 4-token up matvec the package launches (decode.mv.q8_short_k_rows applies here)
         _upr = _mvr.iq_r(_W, _R, 4)
-        _mvk = lambda K, R: _kdef(f"g_mv_q8_0_k{K}_t4_q8_r{R}")
+        _mvk = lambda K, R: _kdef(f"g_mv_{_F}_k{K}_t4_q8_r{R}")
+        def _t1(K):   # the 1-token matvec the package launches for this (format, K)
+            m = sorted(set(re.findall(r"@(g_mv_" + _F + r"_k" + str(K) + r"_q8(?:_r\d+)?)\[", _pt)))
+            assert len(m) == 1, f"7c: 1-token {_F} K={K} matvecs {m}"
+            return m[0]
         cases.append(_ghx.emit("g_hc_fx_q8_post_x16", _hcx.geo, _mvk, neg=True) if _HCFD == 2 else _ghe.emit("g_hc_dna_q8_negrev", _hcx.geo, _mvk))
         for post in (True, False):
             for t in (1, 2, 3, 4):
@@ -4893,8 +4906,8 @@ if cfg.get("hc") and _HCFD in (2, 4):
                         + "".join(f"  %{n}_{sd} = check.generate.fill value({'0.0' if 'f32' in tt else '0'}) : {tt}\n" for sd in "on" for n, tt in outs))
                 old = ((f"  kernel.launch @g_hc_pp_post_q8_x16[%t](%t, %y, %pin, %x_o, %w, %iw, %hn_o, %hq_o, %p_o) : [index](index, {TY}, {TP}, {TX}, {TN}, {TI}, {THN}, {TQW}, {TP})\n")
                        if post else (f"  kernel.launch @g_hc_pp_q8_x16[%t](%t, %x_o, %w, %iw, %hn_o, %hq_o, %p_o) : [index](index, {TX}, {TN}, {TI}, {THN}, {TQW}, {TP})\n"))
-                mvd = f"g_mv_q8_0_k{_W}_q8_r1" if t == 1 else f"g_mv_q8_0_k{_W}_t4_q8_r1"
-                mvu = f"g_mv_q8_0_k{_R}_q8_r2" if t == 1 else f"g_mv_q8_0_k{_R}_t4_q8_r{_upr}"
+                mvd = _t1(_W) if t == 1 else f"g_mv_{_F}_k{_W}_t4_q8_r{_mvr.iq_r(_R, _W, 4)}"
+                mvu = _t1(_R) if t == 1 else f"g_mv_{_F}_k{_R}_t4_q8_r{_upr}"
                 old += (f"  kernel.launch @{mvd}[%nRD, %t](%nRD, %t, %acc, %hq_o, %wd, %hdr_o) : [index, index](index, index, i32, {TQW}, {TW}, {TDR})\n"
                         f"  kernel.launch @g_hc_act_q8[%t](%t, %hdr_o, %hd, %hdq) : [index](index, {TDR}, {TDR}, {TQR})\n"
                         f"  kernel.launch @{mvu}[%nW, %t](%nW, %t, %acc, %hdq, %wu, %hm) : [index, index](index, index, i32, {TQR}, {TU}, {THN})\n"
