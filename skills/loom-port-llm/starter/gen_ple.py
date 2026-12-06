@@ -61,6 +61,10 @@ VEC = 4             # f32 vector width
 QK = 32             # Q5_0 block size: elements per block = lanes of the Strix embed workgroup
 Q5_BLOCK = 22       # Q5_0 block bytes: f16 d, u32 qh, 16 x u8 qs
 Q5_QH_AT, Q5_QS_AT = 2, 6
+# Table formats g_ple_embed decodes (geo ple_table_fmt): block bytes of 32 values. Anything else stops the build: a package
+# that read another format with these offsets would serve garbage embeddings without an error.
+TABLE_BLOCK = {"q5_0": Q5_BLOCK, "iq4_nl": 18, "q8_0": 34}
+IQ4_NL_KVALUES = (-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113)   # ggml kvalues_iq4nl
 TOKENS_MAX = 8192   # main's epoch token / span ceiling (index.assume ranges)
 HIST_SKIP = 64      # bytes before the conv history in the PLE arena slot: the last ngram-1 token ids (+1, 0 = none)
 QUADS = 4           # R9700 embed: threads per Q5_0 block (each does 4 low + 4 high elements)
@@ -121,6 +125,10 @@ def geometry(cfg, arena_base=None):
     geo = dict(QWEN4_35B)
     if "ple_ngram" in cfg:
         p = cfg["ple_ngram"]
+        # the table's format: ple_ngram "quant" (gen_qwen4exp.generic records it), else the tensor table
+        fmt = p.get("quant") or ((cfg.get("tensors") or {}).get("per_layer_token_embd.weight") or {}).get("type")
+        if fmt and fmt != "q5_0":   # the Q5_0 geometry keeps its old key set
+            geo["ple_table_fmt"] = fmt
         geo.update(hidden=cfg["hidden"], eps=cfg["rms_eps"], layers=cfg["layers"],
                    ple_ngram=p["ngram_size"], ple_heads_per_ngram=p["heads_per_ngram"], ple_head_dim=p["head_dim"],
                    ple_conv_kernel=p["conv_kernel"], ple_eos=p["eos_token_id"], ple_multipliers=list(p["multipliers"]),
@@ -175,7 +183,11 @@ def _d(geo):
     g["ple_dim"] = g["n_heads"] * g["ple_head_dim"]
     g["hch"] = HC * H
     g["blocks"] = g["ple_head_dim"] // QK
-    g["row_bytes"] = g["blocks"] * Q5_BLOCK
+    g.setdefault("ple_table_fmt", "q5_0")
+    assert g["ple_table_fmt"] in TABLE_BLOCK, (f"PLE table format {g['ple_table_fmt']!r}: g_ple_embed decodes only "
+                                               f"{sorted(TABLE_BLOCK)} (add its decode to gen_ple.py)")
+    g["block_bytes"] = TABLE_BLOCK[g["ple_table_fmt"]]
+    g["row_bytes"] = g["blocks"] * g["block_bytes"]
     g["hist"] = (g["ple_conv_kernel"] - 1) * g["ple_ngram"]
     g["used_rows"] = max(o + v for o, v in zip(g["ple_head_offsets"], g["ple_head_vocab"]))
     g.setdefault("vision", False)
@@ -185,7 +197,7 @@ def _d(geo):
     assert g["ple_ngram"] == 3, "PLE kernels hard-code the fork's 3-gram context (two predecessor ids t1, t2)"
     assert len(g["ple_multipliers"]) == g["ple_ngram"], "one hash multiplier per n-gram position"
     assert len(g["ple_head_offsets"]) == len(g["ple_head_vocab"]) == g["n_heads"], "per-head offsets/vocab sizes"
-    assert g["ple_head_dim"] % QK == 0, "PLE head_dim must be whole Q5_0 blocks (32)"
+    assert g["ple_head_dim"] % QK == 0, "PLE head_dim must be whole table blocks (32 values)"
     assert g["ple_dim"] == H, "the fork writes emb into the H-wide %h buffer and runs ple_key/ple_value with K = H"
     assert g["hch"] % WG == 0, "HC*H must be a multiple of the 256-thread conv/commit workgroup"
     assert H % VEC == 0, "H must be a multiple of the vector width 4"
@@ -369,35 +381,39 @@ def _embed_strix(g):
           f"    %hb_idx = index.assume %hb_idx_v [range(%hb_idx_v, 0, {QK // 8 - 1})] : index\n"
           "    %hb_rem = index.rem %lane, %c8 : index\n"
           "    %hb_sh = index.cast %hb_rem : index to i32\n")
-    for j in range(g["blocks"]):
-        s += (f"    %bo_{j} = index.constant {j * Q5_BLOCK} : offset\n"
-              f"    %ba_{j} = index.add %row_off, %bo_{j} : offset\n"
-              f"    %dv_{j} = buffer.view %hbuf[%ba_{j}] : buffer -> view<1xf16>\n"
-              f"    %dh_{j} = view.load %dv_{j}[0] : view<1xf16> -> f16\n"
-              f"    %df_{j} = scalar.extf %dh_{j} : f16 to f32\n"
-              f"    %qha_{j} = index.add %ba_{j}, %two_off : offset\n"
-              f"    %qhv_{j} = buffer.view %hbuf[%qha_{j}] : buffer -> view<4xi8>\n"
-              f"    %qhb_{j} = view.load %qhv_{j}[%hb_idx] : view<4xi8> -> i8\n"
-              f"    %qhi_{j} = scalar.extui %qhb_{j} : i8 to i32\n"
-              f"    %qhs_{j} = scalar.shrui %qhi_{j}, %hb_sh : i32\n"
-              f"    %qhbit_{j} = scalar.andi %qhs_{j}, %c1_i32 : i32\n"
-              f"    %qh16_{j} = scalar.shli %qhbit_{j}, %c4_i32 : i32\n"
-              f"    %qa_{j} = index.add %ba_{j}, %six_off : offset\n"
-              f"    %qv_{j} = buffer.view %hbuf[%qa_{j}] : buffer -> view<16xi8>\n"
-              f"    %qb_{j} = view.load %qv_{j}[%bidx] : view<16xi8> -> i8\n"
-              f"    %qi_{j} = scalar.extui %qb_{j} : i8 to i32\n"
-              f"    %qu_{j} = scalar.andi %qi_{j}, %c255_i32 : i32\n"
-              f"    %ql_{j} = scalar.andi %qu_{j}, %c15_i32 : i32\n"
-              f"    %qh_{j} = scalar.shrui %qu_{j}, %c4_i32 : i32\n"
-              f"    %qn_{j} = scf.select %is_hi, %qh_{j}, %ql_{j} : i32\n"
-              f"    %q5_{j} = scalar.ori %qn_{j}, %qh16_{j} : i32\n"
-              f"    %qs_{j} = scalar.subi %q5_{j}, %c16_i32 : i32\n"
-              f"    %qf_{j} = scalar.sitofp %qs_{j} : i32 to f32\n"
-              f"    %val_{j} = scalar.mulf %qf_{j}, %df_{j} : f32\n"
-              f"    %eo_{j} = index.constant {j * QK} : index\n"
-              f"    %ec_{j} = index.add %emb_col0, %eo_{j} : index\n"
-              f"    %ec_b{j} = index.assume %ec_{j} [range(%ec_{j}, 0, {D - 1})] : index\n"
-              f"    view.store %val_{j}, %emb_view[%token, %ec_b{j}] : f32, view<[%tokens]x{D}xf32>\n")
+    fmt = g["ple_table_fmt"]
+    if fmt != "q5_0":
+        s += _strix_other(g, fmt)
+    else:
+        for j in range(g["blocks"]):
+            s += (f"    %bo_{j} = index.constant {j * Q5_BLOCK} : offset\n"
+                  f"    %ba_{j} = index.add %row_off, %bo_{j} : offset\n"
+                  f"    %dv_{j} = buffer.view %hbuf[%ba_{j}] : buffer -> view<1xf16>\n"
+                  f"    %dh_{j} = view.load %dv_{j}[0] : view<1xf16> -> f16\n"
+                  f"    %df_{j} = scalar.extf %dh_{j} : f16 to f32\n"
+                  f"    %qha_{j} = index.add %ba_{j}, %two_off : offset\n"
+                  f"    %qhv_{j} = buffer.view %hbuf[%qha_{j}] : buffer -> view<4xi8>\n"
+                  f"    %qhb_{j} = view.load %qhv_{j}[%hb_idx] : view<4xi8> -> i8\n"
+                  f"    %qhi_{j} = scalar.extui %qhb_{j} : i8 to i32\n"
+                  f"    %qhs_{j} = scalar.shrui %qhi_{j}, %hb_sh : i32\n"
+                  f"    %qhbit_{j} = scalar.andi %qhs_{j}, %c1_i32 : i32\n"
+                  f"    %qh16_{j} = scalar.shli %qhbit_{j}, %c4_i32 : i32\n"
+                  f"    %qa_{j} = index.add %ba_{j}, %six_off : offset\n"
+                  f"    %qv_{j} = buffer.view %hbuf[%qa_{j}] : buffer -> view<16xi8>\n"
+                  f"    %qb_{j} = view.load %qv_{j}[%bidx] : view<16xi8> -> i8\n"
+                  f"    %qi_{j} = scalar.extui %qb_{j} : i8 to i32\n"
+                  f"    %qu_{j} = scalar.andi %qi_{j}, %c255_i32 : i32\n"
+                  f"    %ql_{j} = scalar.andi %qu_{j}, %c15_i32 : i32\n"
+                  f"    %qh_{j} = scalar.shrui %qu_{j}, %c4_i32 : i32\n"
+                  f"    %qn_{j} = scf.select %is_hi, %qh_{j}, %ql_{j} : i32\n"
+                  f"    %q5_{j} = scalar.ori %qn_{j}, %qh16_{j} : i32\n"
+                  f"    %qs_{j} = scalar.subi %q5_{j}, %c16_i32 : i32\n"
+                  f"    %qf_{j} = scalar.sitofp %qs_{j} : i32 to f32\n"
+                  f"    %val_{j} = scalar.mulf %qf_{j}, %df_{j} : f32\n"
+                  f"    %eo_{j} = index.constant {j * QK} : index\n"
+                  f"    %ec_{j} = index.add %emb_col0, %eo_{j} : index\n"
+                  f"    %ec_b{j} = index.assume %ec_{j} [range(%ec_{j}, 0, {D - 1})] : index\n"
+                  f"    view.store %val_{j}, %emb_view[%token, %ec_b{j}] : f32, view<[%tokens]x{D}xf32>\n")
     s += "  } else {\n"
     nb = range(g["blocks"])
     s += "".join(f"    %eo{j} = index.constant {j * QK} : index\n" for j in nb)
@@ -406,6 +422,44 @@ def _embed_strix(g):
     s += "".join(f"    view.store %zero_f, %emb_view[%token, %zb{j}] : f32, view<[%tokens]x{D}xf32>\n" for j in nb)
     s += "  }\n  kernel.return\n}\n"
     assert tbytes > 0
+    return s
+
+
+def _strix_other(g, fmt):
+    """g_ple_embed (Strix) for an IQ4_NL or Q8_0 table: lane = value index in each 32-value block of the head's row.
+    IQ4_NL (18-byte blocks: f16 d, 16 bytes of nibbles): value = f32(d) * kvalues[qs[lane % 16] >> (4 * (lane >= 16)) & 15];
+    Q8_0 (34-byte blocks: f16 d, 32 x i8): value = f32(d) * qs[lane]. Both as llama.cpp's dequantize_row_*: f32 products."""
+    D, bb = g["ple_dim"], g["block_bytes"]
+    s = "    %tq_off = index.constant 2 : offset\n"
+    if fmt == "iq4_nl":
+        s += _nl_book("    ")
+    for j in range(g["blocks"]):
+        s += (f"    %bo_{j} = index.constant {j * bb} : offset\n"
+              f"    %ba_{j} = index.add %row_off, %bo_{j} : offset\n"
+              f"    %dv_{j} = buffer.view %hbuf[%ba_{j}] : buffer -> view<1xf16>\n"
+              f"    %dh_{j} = view.load %dv_{j}[0] : view<1xf16> -> f16\n"
+              f"    %df_{j} = scalar.extf %dh_{j} : f16 to f32\n"
+              f"    %qa_{j} = index.add %ba_{j}, %tq_off : offset\n")
+        if fmt == "iq4_nl":
+            s += (f"    %qv_{j} = buffer.view %hbuf[%qa_{j}] : buffer -> view<16xi8>\n"
+                  f"    %qb_{j} = view.load %qv_{j}[%bidx] : view<16xi8> -> i8\n"
+                  f"    %qi_{j} = scalar.extui %qb_{j} : i8 to i32\n"
+                  f"    %qu_{j} = scalar.andi %qi_{j}, %c255_i32 : i32\n"
+                  f"    %ql_{j} = scalar.andi %qu_{j}, %c15_i32 : i32\n"
+                  f"    %qh_{j} = scalar.shrui %qu_{j}, %c4_i32 : i32\n"
+                  f"    %qn_{j} = scf.select %is_hi, %qh_{j}, %ql_{j} : i32\n"
+                  f"    %qx_{j} = index.cast %qn_{j} : i32 to index\n"
+                  f"    %qxb_{j} = index.assume %qx_{j} [range(%qx_{j}, 0, 15)] : index\n"
+                  f"    %qc_{j} = vector.extract %nl_book[%qxb_{j}] : vector<16xi8> -> i8\n")
+        else:
+            s += (f"    %qv_{j} = buffer.view %hbuf[%qa_{j}] : buffer -> view<{QK}xi8>\n"
+                  f"    %qc_{j} = view.load %qv_{j}[%lane] : view<{QK}xi8> -> i8\n")
+        s += (f"    %qf_{j} = scalar.sitofp %qc_{j} : i8 to f32\n"
+              f"    %val_{j} = scalar.mulf %qf_{j}, %df_{j} : f32\n"
+              f"    %eo_{j} = index.constant {j * QK} : index\n"
+              f"    %ec_{j} = index.add %emb_col0, %eo_{j} : index\n"
+              f"    %ec_b{j} = index.assume %ec_{j} [range(%ec_{j}, 0, {D - 1})] : index\n"
+              f"    view.store %val_{j}, %emb_view[%token, %ec_b{j}] : f32, view<[%tokens]x{D}xf32>\n")
     return s
 
 
@@ -889,7 +943,7 @@ def _embed_r9700(g):
           f"    %sm = view.load %smap_v[%slot_tok_b] : view<{smap}xi32> -> i32\n"
           "    %in_cache = scalar.cmpi sge, %sm, %c0_i32 : i32\n"
           f"    %h_bytes = index.constant {g['row_bytes']} : offset\n"
-          f"    %blk_bytes = index.constant {Q5_BLOCK} : offset\n"
+          f"    %blk_bytes = index.constant {g['block_bytes']} : offset\n"
           f"    %two_off = index.constant {Q5_QH_AT} : offset\n"
           f"    %six_off = index.constant {Q5_QS_AT} : offset\n"
           "    %row_base = scf.if %in_cache -> (offset) {\n"
@@ -906,7 +960,7 @@ def _embed_r9700(g):
           "      %s_abs = index.add %s_orig, %s_add : offset\n"
           "      scf.yield %s_abs : offset\n"
           "    }\n")
-    s += _R_DEQUANT + ("    vector.store %lo_v, %out_view[%token, %lo_col] : vector<4xf32>, view<[%tokens]xDxf32>\n"
+    s += {"q5_0": _R_DEQUANT, "iq4_nl": _nl_book("    ") + _R_DEQUANT_IQ4_NL, "q8_0": _R_DEQUANT_Q8_0}[g["ple_table_fmt"]] + ("    vector.store %lo_v, %out_view[%token, %lo_col] : vector<4xf32>, view<[%tokens]xDxf32>\n"
                        "    vector.store %hi_v, %out_view[%token, %hi_col] : vector<4xf32>, view<[%tokens]xDxf32>\n"
                        "  } else {\n"
                        "    %z4 = vector.splatf 0.0 : vector<4xf32>\n"
@@ -972,6 +1026,67 @@ _R_DEQUANT = """    %b_off = index.scale %blk, %blk_bytes : index, offset -> off
     %hi_s = vector.subi %hi_u, %c16i : vector<4xi32>
     %lo_f = vector.sitofp %lo_s : vector<4xi32> to vector<4xf32>
     %hi_f = vector.sitofp %hi_s : vector<4xi32> to vector<4xf32>
+    %lo_v = vector.mulf %lo_f, %dv : vector<4xf32>
+    %hi_v = vector.mulf %hi_f, %dv : vector<4xf32>
+"""
+
+
+# The same thread mapping for an IQ4_NL block (f16 d, 16 bytes of nibbles at b_orig + 2): the low nibbles of bytes q*4 .. q*4+3
+# are values q*4 .., their high nibbles values 16 + q*4 ..; value = f32(d) * kvalues[nibble] (llama.cpp dequantize_row_iq4_nl).
+_R_DEQUANT_IQ4_NL = ("""    %b_off = index.scale %blk, %blk_bytes : index, offset -> offset
+    %b_orig = index.add %row_base, %b_off : offset
+    %d_view = buffer.view %staged[%b_orig] : buffer -> view<1xf16>
+    %dh = view.load %d_view[0] : view<1xf16> -> f16
+    %d = scalar.extf %dh : f16 to f32
+    %dv = vector.splat %d : vector<4xf32>
+    %q_orig = index.add %b_orig, %two_off : offset
+    %q_view = buffer.view %staged[%q_orig] : buffer -> view<16xi8>
+    %bytes4 = vector.load %q_view[%q4b] : view<16xi8> -> vector<4xi8>
+    %nl255 = scalar.constant 255 : i32
+    %nl15 = scalar.constant 15 : i32
+    %nl4 = scalar.constant 4 : i32
+""" + "".join(f"""    %nb{k} = vector.extract %bytes4[{k}] : vector<4xi8> -> i8
+    %nw{k}_s = scalar.extui %nb{k} : i8 to i32
+    %nw{k} = scalar.andi %nw{k}_s, %nl255 : i32
+    %nlo{k}_i = scalar.andi %nw{k}, %nl15 : i32
+    %nhi{k}_i = scalar.shrui %nw{k}, %nl4 : i32
+    %nlo{k}_x = index.cast %nlo{k}_i : i32 to index
+    %nhi{k}_x = index.cast %nhi{k}_i : i32 to index
+    %nlo{k} = index.assume %nlo{k}_x [range(%nlo{k}_x, 0, 15)] : index
+    %nhi{k} = index.assume %nhi{k}_x [range(%nhi{k}_x, 0, 15)] : index
+    %clo{k} = vector.extract %nl_book[%nlo{k}] : vector<16xi8> -> i8
+    %chi{k} = vector.extract %nl_book[%nhi{k}] : vector<16xi8> -> i8
+""" for k in range(4)) + """    %lo_c = vector.from_elements %clo0, %clo1, %clo2, %clo3 : vector<4xi8>
+    %hi_c = vector.from_elements %chi0, %chi1, %chi2, %chi3 : vector<4xi8>
+    %lo_f = vector.sitofp %lo_c : vector<4xi8> to vector<4xf32>
+    %hi_f = vector.sitofp %hi_c : vector<4xi8> to vector<4xf32>
+    %lo_v = vector.mulf %lo_f, %dv : vector<4xf32>
+    %hi_v = vector.mulf %hi_f, %dv : vector<4xf32>
+""")
+
+
+def _nl_book(ind):
+    """%nl_book: ggml's kvalues_iq4nl as a vector<16xi8> (index = the 4-bit code)."""
+    return ("".join(f"{ind}%nlk{i} = scalar.constant {v} : i8\n" for i, v in enumerate(IQ4_NL_KVALUES))
+            + f"{ind}%nl_book = vector.from_elements " + ", ".join(f"%nlk{i}" for i in range(16)) + " : vector<16xi8>\n")
+
+
+# Q8_0 (f16 d, 32 x i8 at b_orig + 2): values q*4 .. and 16 + q*4 .. are bytes q*4 .. and 16 + q*4 ..
+_R_DEQUANT_Q8_0 = """    %b_off = index.scale %blk, %blk_bytes : index, offset -> offset
+    %b_orig = index.add %row_base, %b_off : offset
+    %d_view = buffer.view %staged[%b_orig] : buffer -> view<1xf16>
+    %dh = view.load %d_view[0] : view<1xf16> -> f16
+    %d = scalar.extf %dh : f16 to f32
+    %dv = vector.splat %d : vector<4xf32>
+    %q_orig = index.add %b_orig, %two_off : offset
+    %q_view = buffer.view %staged[%q_orig] : buffer -> view<32xi8>
+    %c16_q = index.constant 16 : index
+    %q4h_r = index.add %q4b, %c16_q : index
+    %q4h = index.assume %q4h_r [range(%q4h_r, 16, 28), multiple_of(%q4h_r, 4)] : index
+    %lo_c = vector.load %q_view[%q4b] : view<32xi8> -> vector<4xi8>
+    %hi_c = vector.load %q_view[%q4h] : view<32xi8> -> vector<4xi8>
+    %lo_f = vector.sitofp %lo_c : vector<4xi8> to vector<4xf32>
+    %hi_f = vector.sitofp %hi_c : vector<4xi8> to vector<4xf32>
     %lo_v = vector.mulf %lo_f, %dv : vector<4xf32>
     %hi_v = vector.mulf %hi_f, %dv : vector<4xf32>
 """
@@ -1243,11 +1358,30 @@ def dequant_q5_0_row(raw):
     return (q.astype(np.float32) * d[:, None]).reshape(-1)
 
 
+def dequant_iq4_nl_row(raw):
+    """raw: uint8 [n_blocks * 18] -> f32 [n_blocks * 32] (d * kvalues[nibble]; low nibbles first, then high)."""
+    b = np.asarray(raw, np.uint8).reshape(-1, 18)
+    d = b[:, :2].copy().view(np.float16).astype(np.float32)[:, 0]
+    qs = b[:, 2:18].astype(np.int32)
+    k = np.asarray(IQ4_NL_KVALUES, np.float32)
+    return (np.concatenate([k[qs & 15], k[qs >> 4]], 1) * d[:, None]).reshape(-1)
+
+
+def dequant_q8_0_row(raw):
+    """raw: uint8 [n_blocks * 34] -> f32 [n_blocks * 32] (d * q)."""
+    b = np.asarray(raw, np.uint8).reshape(-1, 34)
+    d = b[:, :2].copy().view(np.float16).astype(np.float32)[:, 0]
+    return (b[:, 2:34].copy().view(np.int8).astype(np.float32) * d[:, None]).reshape(-1)
+
+
+DEQUANT_ROW = {"q5_0": dequant_q5_0_row, "iq4_nl": dequant_iq4_nl_row, "q8_0": dequant_q8_0_row}
+
+
 def ref_g_ple_embed(tokens, first, prev, fresh, live, table, geo, image=None):
     """g_ple_embed (Strix, resident table). Inputs per token t of the epoch: tokens[t] (tok_ids), first[t] (the span's
     first token index: metadata packet word 4), prev[t] = (ctx0, ctx1) the span's stored predecessor ids (arena slot
     header at %ple_base, stored +1, 0 = none -> eos), fresh[t] (span start position 0), live[t] (info[t, 2]).
-    table: uint8 [rows, row_bytes] Q5_0 rows of per_layer_token_embd. Output emb f32 [T, n_heads * head_dim]
+    table: uint8 [rows, row_bytes] rows of per_layer_token_embd in geo's ple_table_fmt (Q5_0 by default). Output emb f32 [T, n_heads * head_dim]
     (head-major, as llama.cpp build_inp_ple's get_rows + reshape); dead tokens are zero."""
     g = _d(geo)
     ctx = ple_context(tokens, first, prev, fresh, g["ple_eos"], image, g["ple_image_token"])
@@ -1255,7 +1389,7 @@ def ref_g_ple_embed(tokens, first, prev, fresh, live, table, geo, image=None):
     out = np.zeros((len(tokens), g["ple_dim"]), np.float32)
     for t in range(len(tokens)):
         if live[t]:
-            out[t] = np.concatenate([dequant_q5_0_row(table[r]) for r in rows[t]])
+            out[t] = np.concatenate([DEQUANT_ROW[g["ple_table_fmt"]](table[r]) for r in rows[t]])
     return out
 
 
@@ -1268,7 +1402,7 @@ def ref_g_ple_embed_r9700(live_rows, smap, cache_rows, staging, geo):
     out = np.zeros((T, g["ple_dim"]), np.float32)
     for t in range(T):
         if live_rows[t] >= 0:
-            out[t] = np.concatenate([dequant_q5_0_row(cache_rows[smap[t, h]] if smap[t, h] >= 0
+            out[t] = np.concatenate([DEQUANT_ROW[g["ple_table_fmt"]](cache_rows[smap[t, h]] if smap[t, h] >= 0
                                                       else staging[t * g["n_heads"] + h]) for h in range(g["n_heads"])])
     return out
 
