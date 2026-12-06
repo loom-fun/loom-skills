@@ -52,7 +52,12 @@ def rcap_expr(E):
   %ws_hdr = index.constant {HDR} : offset
   %ws_rsz = index.add %ws_rsz0, %ws_hdr : offset
   %ws_recs = buffer.alloca<global> align(256) %ws_rsz : buffer
-"""
+""" + (f"""  %ws_spad = index.constant {SYNC_PAD} : index
+  %ws_sn = index.add %ws_rcap, %ws_spad : index
+  %ws_s4 = index.constant 4 : offset
+  %ws_ssz = index.scale %ws_sn, %ws_s4 : index, offset -> offset
+  %ws_sync = buffer.alloca<global> align(256) %ws_ssz : buffer
+""" if flow() else "")
 
 
 def max_rcap(E, KU):
@@ -772,5 +777,181 @@ kernel.def export("{name}") @{name}(%rcap: index) {{
 """
 
 
-def kernels(gu_fmt, dn_fmts, H, FE, E, KU):
-    return helpers() + records(E, KU) + gate_up(gu_fmt, H, FE, E, KU) + "".join(down(f, FE, H, E, KU) for f in sorted(set(dn_fmts)))
+def flow():
+    """choice moe.prefill.ws128.flow (MOE_WS_FLOW, opt-in; =D sets the lag, default 4): gate/up and down of the routed experts as ONE
+    ticketed dataflow launch (g_moe_wsflow_<gu>_<dn>), so the down kernel's weight stream (DRAM-bound at prefill) runs beside the
+    gate/up kernel's decode + WMMA issue instead of after it. Workgroups take tickets from a device counter in dispatch order;
+    ticket block b (24 tickets) runs gate/up of record b (8 column tiles) and down of record b - D (16 column tiles); a down
+    workgroup waits until the 8 gate/up workgroups of its record have published act16 (per-record counter, release / acquire).
+    A ticket is only taken by a running workgroup, and every gate/up ticket of record r precedes the down tickets of r, so the
+    wait cannot deadlock without co-residency guarantees. The role bodies are the unchanged gate_up() / down() kernel texts
+    (SSA names prefixed, workgroup ids replaced by the ticket's tile and record, LDS carved from one arena): bit-identical
+    to wsgu + wsdn. Counters live in a small global buffer zeroed by g_moe_ws_records_z (records + zeroing, one launch)."""
+    v = os.environ.get("MOE_WS_FLOW", "0").strip().lower()
+    if v in ("", "0", "false", "no", "off"):
+        return 0
+    return 4 if v in ("1", "true", "on", "yes") else int(v)
+
+
+SYNC_PAD = 8      # sync words: [0] ticket counter, [1 + r] record r's gate/up arrivals
+
+
+def records_z(E, KU):
+    """g_moe_ws_records_z: g_moe_ws_records plus zeroing of the flow's sync words (rcap + SYNC_PAD) before the records."""
+    t = records(E, KU).replace('export("g_moe_ws_records") @g_moe_ws_records(', 'export("g_moe_ws_records_z") @g_moe_ws_records_z(')
+    t = t.replace("%recs: buffer, %pos: buffer) {", "%recs: buffer, %pos: buffer, %sync: buffer) {")
+    k = "  view.store %c0_i32, %count_view[%lane] : i32, view<256xi32>\n"
+    assert t.count(k) == 1
+    z = f"""  %z_pad = index.constant {SYNC_PAD} : index
+  %z_n = index.add %rcap, %z_pad : index
+  %z_v = buffer.view %sync[%zero] : buffer -> view<[%z_n]xi32>
+  scf.for %zi = [%lane to %z_n step %c256] {{
+    view.store %c0_i32, %z_v[%zi] : i32, view<[%z_n]xi32>
+  }}
+"""
+    return t.replace(k, z + k)
+
+
+def _role(tag, text, binds, ids, lds):
+    """The launch body of a generated kernel as one role of the flow kernel: SSA names prefixed with tag, parameters bound to the
+    flow kernel's (binds), the hardware workgroup ids replaced (ids: {'x': ssa, 'y': ssa}), workgroup LDS allocations carved
+    from %F_lds at the offsets in lds ({alloca ssa: byte offset})."""
+    import re
+    i = text.index("} launch(")
+    j = text.index(") {\n", i)
+    params = [p.strip().split(": ")[0][1:] for p in text[i + len("} launch("):j].split(",")]
+    body = text[j + 4:]
+    body = body[:body.rindex("  kernel.return\n")]
+    assert "kernel.return" not in body and set(params) <= set(binds), (tag, params)
+    for d, v in ids.items():
+        body = body.replace(f"kernel.workgroup.id<{d}> : index", f"index.add {v}, %F_c0 : index")
+    out = []
+    for l in body.splitlines(True):
+        m = re.match(r"  (%\w+) = buffer\.alloca<workgroup> align\(\d+\) %\w+ : buffer\n", l)
+        if m:
+            assert m.group(1) in lds, (tag, m.group(1))
+            continue
+        m = re.match(r"( *)(%\w+) = buffer\.view (%\w+)\[(%\w+)\]", l)
+        if m and m.group(3) in lds:
+            ind, v, a, o = m.groups()
+            out.append(f"{ind}{v}_lo = index.add {o}, %F_lds_{a[1:]} : offset\n")
+            l = l.replace(f"buffer.view {a}[{o}]", "buffer.view %F_lds[" + v + "_lo]", 1)
+        out.append(l)
+    body = "".join(out)
+    keep = {**{p: binds[p] for p in params}, **{v[1:]: v for v in ids.values()}}
+    body = re.sub(r"%([A-Za-z0-9_]+)", lambda m: keep.get(m.group(1), m.group(0) if m.group(1).startswith("F_") else f"%{tag}_{m.group(1)}"), body)
+    consts = "".join(f"  %F_lds_{a[1:]} = index.constant {o} : offset\n" for a, o in lds.items())
+    return consts.replace("%F_lds_", f"%F_lds_") + body
+
+
+def gu_dn_flow(gu_fmt, dn_fmt, H, FE, E, KU, D):
+    """g_moe_wsflow_<gu>_<dn>_k<H>: see flow()."""
+    gt, dt = FE // 64, H // 128
+    nb = gt + dt
+    name = f"g_moe_wsflow_{gu_fmt}_{dn_fmt}_k{H}"
+    gu = gate_up(gu_fmt, H, FE, E, KU)
+    dn = down(dn_fmt, FE, H, E, KU)
+    gub = _role("G", gu, dict(tokens_arg="%tokens_arg", rcap_arg="%rcap_arg", x="%x", scales="%scales", recs="%recs", wg="%wg",
+                              wu="%wu", y="%act"), {"x": "%F_gtile", "y": "%F_grec"}, {"%arena": 0, "%inv_lds": 18432})
+    dnb = _role("N", dn, dict(tokens_arg="%tokens_arg", rcap_arg="%rcap_arg", x="%act", recs="%recs", w="%wd", y="%y"),
+                {"x": "%F_dtile", "y": "%F_drec"}, {"%arena": 0})
+    gub = gub.replace("%F_lds_inv_lds", "%F_lds_inv").replace("%F_lds_arena", "%F_lds_ga")
+    dnb = dnb.replace("%F_lds_arena", "%F_lds_da")
+    gub = gub.replace("  %F_lds_ga = index.constant 0 : offset\n", "").replace("  %F_lds_inv = index.constant 18432 : offset\n", "")
+    dnb = dnb.replace("  %F_lds_da = index.constant 0 : offset\n", "")
+    return f"""
+kernel.def export("{name}") @{name}(%rcap: index) {{
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  %cnb = index.constant {nb} : index
+  %cD = index.constant {D} : index
+  %blocks = index.add %rcap, %cD : index
+  %n = index.mul %blocks, %cnb : index
+  kernel.launch.config workgroups(%n, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+}} launch(%tokens_arg: index, %rcap_arg: index, %x: buffer, %scales: buffer, %recs: buffer, %wg: buffer, %wu: buffer, %act: buffer, %wd: buffer, %y: buffer, %sync: buffer) {{
+  %F_c0 = index.constant 0 : index
+  %F_c1 = index.constant 1 : index
+  %F_zero = index.constant 0 : offset
+  %F_one = scalar.constant 1 : i32
+  %F_need = scalar.constant {gt} : i32
+  %F_rcap = index.assume %rcap_arg [range(%rcap_arg, 1, {max_rcap(E, KU)})] : index
+  %F_pad = index.constant {SYNC_PAD} : index
+  %F_sn = index.add %F_rcap, %F_pad : index
+  %F_syncv = buffer.view %sync[%F_zero] : buffer -> view<[%F_sn]xi32>
+  %F_ldsb = index.constant 18944 : offset
+  %F_lds = buffer.alloca<workgroup> align(16) %F_ldsb : buffer
+  %F_lds_ga = index.constant 0 : offset
+  %F_lds_inv = index.constant 18432 : offset
+  %F_lds_da = index.constant 0 : offset
+  %F_tkb = index.constant 16 : offset
+  %F_tk = buffer.alloca<workgroup> align(16) %F_tkb : buffer
+  %F_tkv = buffer.view %F_tk[%F_zero] : buffer -> view<4xi32>
+  %F_lane_id = kernel.workitem.id<x> : index
+  %F_l0 = index.cmp eq, %F_lane_id, %F_c0 : index
+  scf.if %F_l0 {{
+    %F_t0 = view.atomic.rmw<addi> %F_one, %F_syncv[%F_c0] {{ordering = relaxed, scope = device}} : i32, view<[%F_sn]xi32> -> i32
+    view.store %F_t0, %F_tkv[%F_c0] : i32, view<4xi32>
+  }}
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %F_ti = view.load %F_tkv[%F_c0] : view<4xi32> -> i32
+  %F_tc = scalar.assume %F_ti [range(%F_ti, 0, {nb * (max_rcap(E, KU) + D) - 1})] : i32
+  %F_tix = index.cast %F_tc : i32 to index
+  %F_cnb = index.constant {nb} : index
+  %F_cgt = index.constant {gt} : index
+  %F_cD = index.constant {D} : index
+  %F_b = index.div %F_tix, %F_cnb : index
+  %F_w = index.rem %F_tix, %F_cnb : index
+  %F_isgu = index.cmp ult, %F_w, %F_cgt : index
+  scf.if %F_isgu {{
+    %F_gin = index.cmp ult, %F_b, %F_rcap : index
+    scf.if %F_gin {{
+      %F_grec = index.assume %F_b [lt(%F_b, %F_rcap)] : index
+      %F_gtile = index.assume %F_w [range(%F_w, 0, {gt - 1})] : index
+{_indent(gub, 6)}      buffer.fence scope(device) ordering(release)
+      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+      scf.if %F_l0 {{
+        %F_slot0 = index.add %F_grec, %F_c1 : index
+        %F_slot = index.assume %F_slot0 [range(%F_slot0, 1, {max_rcap(E, KU)})] : index
+        %F_dn = view.atomic.rmw<addi> %F_one, %F_syncv[%F_slot] {{ordering = acq_rel, scope = device}} : i32, view<[%F_sn]xi32> -> i32
+      }}
+    }}
+  }} else {{
+    %F_dok = index.cmp uge, %F_b, %F_cD : index
+    %F_dr0 = index.sub %F_b, %F_cD : index
+    %F_dlt = index.cmp ult, %F_dr0, %F_rcap : index
+    %F_din = scalar.andi %F_dok, %F_dlt : i1
+    scf.if %F_din {{
+      %F_drec = index.assume %F_dr0 [lt(%F_dr0, %F_rcap)] : index
+      %F_dt0 = index.sub %F_w, %F_cgt : index
+      %F_dtile = index.assume %F_dt0 [range(%F_dt0, 0, {dt - 1})] : index
+      %F_wslot0 = index.add %F_drec, %F_c1 : index
+      %F_wslot = index.assume %F_wslot0 [range(%F_wslot0, 1, {max_rcap(E, KU)})] : index
+      scf.if %F_l0 {{
+        %F_wt = scf.while(%F_wc = %F_one : i32) -> (i32) {{
+          %F_wv = view.atomic.load %F_syncv[%F_wslot] {{ordering = acquire, scope = device}} : view<[%F_sn]xi32> -> i32
+          %F_wlt = scalar.cmpi slt, %F_wv, %F_need : i32
+          scf.condition %F_wlt, %F_wv : i1, i32
+        }} do(%F_wb: i32) {{
+          scf.yield %F_wb : i32
+        }}
+      }}
+      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+      buffer.fence scope(device) ordering(acquire)
+{_indent(dnb, 6)}    }}
+  }}
+  kernel.return
+}}
+"""
+
+
+def _indent(body, n):
+    pad = " " * (n - 2)
+    return "".join(pad + l if l.strip() else l for l in body.splitlines(True))
+
+
+def kernels(gu_fmt, dn_fmts, H, FE, E, KU, flow_lag=None):
+    D = flow() if flow_lag is None else flow_lag
+    t = helpers() + records(E, KU) + gate_up(gu_fmt, H, FE, E, KU) + "".join(down(f, FE, H, E, KU) for f in sorted(set(dn_fmts)))
+    if D:
+        t += records_z(E, KU) + "".join(gu_dn_flow(gu_fmt, f, H, FE, E, KU, D) for f in sorted(set(dn_fmts)))
+    return t

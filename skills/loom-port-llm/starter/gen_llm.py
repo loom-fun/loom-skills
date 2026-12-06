@@ -6730,7 +6730,11 @@ def moe_routed(i, b, x="%h", rx="%h", out="%y"):
         if moe_route_fused():
             route_pf = (f"    kernel.launch @g_moe_route_topk_live[%t](%t, %h16, %router_{i}, %s_h, %ids, %wts, %info) : "
                         f"[index](index, buffer, view<{E * H}x{rty}>, buffer, buffer, buffer, buffer)\n")
-    if ws:
+    if ws and __import__("gen_moe_ws128").flow():   # choice moe.prefill.ws128.flow: gate/up || down as one ticketed launch
+        experts_pf = f"""    kernel.launch @g_moe_ws_records_z[%t](%t, %ws_rcap, %info, %ids, %ws_recs, %pos, %ws_sync) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+{x16}    kernel.launch @g_moe_wsflow_{gun}_{fd}_k{H}[%ws_rcap](%t, %ws_rcap, %h16, %s_h, %ws_recs, %wge_{i}, {wu}, %act16, %wde_{i}, %ys_sorted, %ws_sync) : [index](index, index, buffer, buffer, buffer, view<{sg}xi8>, view<{su}xi8>, buffer, view<{sd}xi8>, buffer, buffer)
+"""
+    elif ws:
         experts_pf = f"""    kernel.launch @g_moe_ws_records[%t](%t, %ws_rcap, %info, %ids, %ws_recs, %pos) : [index](index, index, buffer, buffer, buffer, buffer)
 {x16}    kernel.launch @g_moe_wsgu_{gun}_k{H}[%ws_rcap](%t, %ws_rcap, %h16, %s_h, %ws_recs, %wge_{i}, {wu}, %act16) : [index](index, index, buffer, buffer, buffer, view<{sg}xi8>, view<{su}xi8>, buffer)
     kernel.launch @g_moe_wsdn_{fd}_k{FE}[%ws_rcap](%t, %ws_rcap, %act16, %ws_recs, %wde_{i}, %ys_sorted) : [index](index, index, buffer, buffer, view<{sd}xi8>, buffer)

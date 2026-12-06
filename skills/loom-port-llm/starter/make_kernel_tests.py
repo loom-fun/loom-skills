@@ -4575,6 +4575,27 @@ if cfg.get("moe") and 'export("g_moe_ws_records")' in _ws_t and _ws_cs and os.en
 }}
 """)
         print(f"moe_ws128 layer {li}: {fg}/{fd} (vs the f16 chain, bit-identical)")
+        if f'export("g_moe_wsflow_{fg}_{fd}_k{H}")' in _ws_t:   # choice moe.prefill.ws128.flow: one ticketed launch == wsgu + wsdn, bit for bit
+            sn8 = rc8 + _WS.SYNC_PAD
+            if "ws_ids_neg" not in seen8:
+                seen8.add("ws_ids_neg"); idn8 = ids8.copy(); idn8[[0, 1]] = idn8[[1, 0]]; save("ws_ids_neg", idn8)
+            for nm, idf in (("", "ws_ids"), ("_negcontrol", "ws_ids_neg")):
+                flw = f"""  %ids_f = check.file.read.npy path("{idf}.npy") : tensor<{t8}x{KU8}xi32>
+  %recs_f = check.generate.fill value(0) : tensor<{rw8}xi32>
+  %pos_f = check.generate.fill value(7) : tensor<{ta8}xi32>
+  %act_f = check.generate.fill value(0.0) : tensor<{ta8}x{FE8}xf16>
+  %ys_f = check.generate.fill value(0.0) : tensor<{ta8}x{H}xf16>
+  %sync_f = check.generate.fill value(5) : tensor<{sn8}xi32>
+  kernel.launch @g_moe_ws_records_z[%t](%t, %rcap, %info, %ids_f, %recs_f, %pos_f, %sync_f) : [index](index, index, tensor<{t8}x4xi32>, tensor<{t8}x{KU8}xi32>, tensor<{rw8}xi32>, tensor<{ta8}xi32>, tensor<{sn8}xi32>)
+  kernel.launch @g_moe_wsflow_{fg}_{fd}_k{H}[%rcap](%t, %rcap, %h16, %s_h, %recs_f, %wg, %wu, %act_f, %wd, %ys_f, %sync_f) : [index](index, index, tensor<{t8}x{H}xf16>, tensor<{t8}x2xf32>, tensor<{rw8}xi32>, {gt8}, {ut8}, tensor<{ta8}x{FE8}xf16>, {dt8}, tensor<{ta8}x{H}xf16>, tensor<{sn8}xi32>)
+"""
+                cases.append(f"""check.case public @moe_ws128_flow{nm}_{li} {{
+{new}{flw}  check.expect.close actual(%act_f) expected(%act_n) atol(0.0) rtol(0.0) nan(different) : tensor<{ta8}x{FE8}xf16>
+  check.expect.close actual(%ys_f) expected(%ys_n) atol(0.0) rtol(0.0) nan(different) : tensor<{ta8}x{H}xf16>
+  check.return
+}}
+""")
+            print(f"moe_ws128 flow layer {li}: {fg}/{fd} (vs wsgu + wsdn, bit-identical; negcontrol: two tokens' experts swapped)")
 # choice moe.decode.dedup (gen_moe.expert_mv_dd: the int8 decode expert matvecs under their usual names, one workgroup per
 # distinct expert): rows that share experts, serving-shaped: a verify step (4 rows: one with row 0's experts in another order,
 # one sharing 4, one sharing none), 4 streams x 4 rows (16 rows, every other one with row 0's experts) and 40 rows that all
