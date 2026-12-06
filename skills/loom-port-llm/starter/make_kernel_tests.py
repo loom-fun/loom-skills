@@ -4869,8 +4869,17 @@ if cfg.get("hc") and _HCFD in (2, 4):
             blk = np.zeros(g.shape[:2] + (18,), np.uint8); blk[..., :2] = dh.view(np.uint8).reshape(g.shape[:2] + (2,))
             blk[..., 2:] = q[..., :16] | (q[..., 16:] << 4)
             return blk.reshape(-1).view(np.int8)
+        def _q5_0x(m):   # llama.cpp quantize_row_q5_0_ref: d = (signed max-|x| value) / -16, codes x / d + 16.5 clamped to 31
+            g = m.reshape(m.shape[0], -1, 32).astype(np.float32); mx = np.take_along_axis(g, np.abs(g).argmax(-1)[..., None], -1)[..., 0]
+            d = mx / -16; idv = np.divide(1.0, d, out=np.zeros_like(d), where=d != 0)
+            q = np.minimum(31, (g * idv[..., None] + 16.5).astype(np.int8)).astype(np.uint32); dh = d.astype(np.float16)
+            qh = ((q[..., :16] >> 4) << np.arange(16, dtype=np.uint32)).sum(-1) | (((q[..., 16:] >> 4) << np.arange(16, 32, dtype=np.uint32)).sum(-1))
+            blk = np.zeros(g.shape[:2] + (22,), np.uint8); blk[..., :2] = dh.view(np.uint8).reshape(g.shape[:2] + (2,))
+            blk[..., 2:6] = qh.astype(np.uint32).view(np.uint8).reshape(g.shape[:2] + (4,))
+            blk[..., 6:] = ((q[..., :16] & 15) | ((q[..., 16:] & 15) << 4)).astype(np.uint8)
+            return blk.reshape(-1).view(np.int8)
         _F = _hcx.fmt   # choice hc.weights: the chain's and the fused kernels' weight format
-        _qx = _q4_0x if _F == "q4_0" else _q8_0x
+        _qx = {"q4_0": _q4_0x, "q5_0": _q5_0x, "q8_0": _q8_0x}[_F]
         _L = min(5, cfg["layers"] - 1)
         _di = deq(f"blk.{_L}.hc_ffn_down_inject.weight"); _up = deq(f"blk.{_L}.hc_ffn_up.weight")
         _nm = np.asarray(T[f"blk.{_L}.hc_ffn_norm.weight"].data, np.float32).reshape(-1)

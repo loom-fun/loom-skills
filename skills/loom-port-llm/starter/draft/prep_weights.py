@@ -467,7 +467,7 @@ def _rows_entry_src(sfmt, dst, key, row0, rows, width):
     if sfmt == "bf16":
         return _rows_entry(dst, key, row0, rows, width)
     assert sfmt == "q8_0" and width % 32 == 0, f"{key}: {sfmt} rows (bf16 or q8_0)"
-    assert dst in ("q8_0", "q4_0", "f32_32"), f"{key}: q8_0 rows -> {dst}"
+    assert dst in ("q8_0", "q4_0", "q5_0", "f32_32"), f"{key}: q8_0 rows -> {dst}"
     n = rows * width
     return ("q8_0c" if dst == "q8_0" else "q8_0", dst, n // 32, (n // 32 * 34, n // 32, 0, 0, 0, row0 * width // 32 * 34, key))
 

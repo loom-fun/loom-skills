@@ -32,6 +32,7 @@ import gen_hc_exact  # noqa: E402
 import gen_hc_epi  # noqa: E402
 
 QK, Q4B, Q8B = 32, 18, 34
+FMT_BYTES = {"q4_0": (32, 18), "q5_0": (32, 22), "q6_k": (256, 210), "q8_0": (32, 34)}   # values, bytes per block
 
 
 class HC:
@@ -47,11 +48,12 @@ class HC:
                         ssm_state=g.get("head_k", 128), ssm_groups=g.get("k_heads", 16), ssm_inner=g.get("inner", 4096))
         # choice hc.weights (HC_WEIGHTS): the format of the prepared mixer matrices (down / up, from the GGUF's BF16). q8_0 (default)
         # or q4_0 (the hand-built package's). The fused prefill GEMMs (gen_hc_gemm.py) exist for both; HC_FUSED_GEMM=0 turns them off
+        # q5_0 / q6_k (measurement forms): the generic matvecs and GEMMs, no fused prefill GEMMs (gen_hc_gemm has q4_0 / q8_0 only)
         self.fmt = os.environ.get("HC_WEIGHTS", "q8_0")
-        assert self.fmt in ("q4_0", "q8_0"), f"HC_WEIGHTS={self.fmt}: q4_0 or q8_0"
+        assert self.fmt in ("q4_0", "q5_0", "q6_k", "q8_0"), f"HC_WEIGHTS={self.fmt}: q4_0, q5_0, q6_k or q8_0"
         try:   # the fused prefill GEMMs need HC = 4 and whole tiles (gen_hc_gemm._check)
             gen_hc_gemm._check(self.geo)
-            self.fused = os.environ.get("HC_FUSED_GEMM", "1") != "0"
+            self.fused = os.environ.get("HC_FUSED_GEMM", "1") != "0" and self.fmt in ("q4_0", "q8_0")
         except AssertionError:
             self.fused = False
         # choice prefill.hc.rebuild (HC_PF_REBUILD): the %huge mixer stores no normalized rows. The pre kernel writes the combined
@@ -94,7 +96,7 @@ class HC:
         return T
 
     def bytes_of(self, fmt, n):
-        return n * 4 if fmt == "f32" else n // QK * {"q4_0": Q4B, "q8_0": Q8B}[fmt]
+        return n * 4 if fmt == "f32" else n // FMT_BYTES[fmt][0] * FMT_BYTES[fmt][1]
 
     # ------------------------------------------------------------------ prologue
     def prologue(self):
