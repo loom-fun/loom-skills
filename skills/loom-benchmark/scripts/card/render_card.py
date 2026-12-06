@@ -228,9 +228,10 @@ def has_baseline_values(perf_metrics_):
 def baseline_reuse_note(base, cross):
     when = lambda ds: "; ".join(f"{text(d)} ({src_text(s)})" for d, s in ds)
     same = cross.get("same_job") or []
-    return (f"- {base['name']} measured on {when(cross['llama'])}, Loom on {when([cross['loom']])}: same runner type, different jobs "
-            + (f"({base['name']} was not re-measured for this package)." if not same else
-               f"({base['name']} was not re-measured for this package, except {', '.join(same)}: both engines in the same job)."))
+    later = min(d or "" for d, _ in cross["llama"]) > max(d or "" for d, _ in cross["loom"])   # a baseline row re-measured after Loom's (a fill)
+    why = f"{base['name']} re-measured in a later job" if later else f"{base['name']} was not re-measured for this package"
+    return (f"- {base['name']} measured on {when(cross['llama'])}, Loom on {when(cross['loom'])}: same runner type, different jobs "
+            + (f"({why})." if not same else f"({why}, except {', '.join(same)}: both engines in the same job)."))
 
 
 S4_OLD = "- 4 streams: both engines loaded with drafting off, 4 parallel requests, aggregate tokens per second."
@@ -383,7 +384,7 @@ def methodology(base, extra, spec, drafter, values, runs_c4, machine=False, cros
                 s4=None):
     """The card's methodology: the same short template on every card, filled from the card's own data (baseline server
     arguments, drafting setting, runs). Anything that differs between the engines is stated as it is, not smoothed over.
-    cross: {"llama": [(date, source)], "loom": (date, source)} when the llama.cpp rows were measured in another job than the Loom rows (a Loom-only
+    cross: {"llama": [(date, source)], "loom": [(date, source)] (the sessions of those rows)} when the llama.cpp rows were measured in another job than the Loom rows (a Loom-only
     job; the row's baseline_from): the card says so instead of "the same job".
     s4: {"loom": the shown streams4 metric, ENGINE NAME: that engine's streams4 metric} (streams4_line)."""
     if base["name"] != "llama.cpp":
@@ -836,7 +837,9 @@ def perf_section(L, info, facts, feats, d, g, here, ctx):
     loom_timed = any(k != "spec_acceptance" and m.get("loom") is not None for k, (m, _) in rows.items())
     bfs = sorted({(m["baseline_from"]["date"] or "", m["baseline_from"]["source"]) for m, _ in rows.values() if m.get("baseline_from")})
     cross = {"llama": [(d or None, sources[sid]) for d, sid in bfs],
-             "loom": (sessions[primary]["date"], sources[sessions[primary]["source"]]),
+             # the Loom side of those rows: their own sessions (a Loom row re-measured alone, e.g. a 4-stream fill, names its job)
+             "loom": [(d, sources[sid]) for d, sid in sorted({(sessions[i]["date"] or "", sessions[i]["source"]) for m, i in rows.values()
+                                                               if m.get("baseline_from")})],
              "same_job": [k for k, (m, _) in rows.items() if m.get("baseline") is not None and not m.get("baseline_from")]} if bfs and primary is not None else None
     s4m = (rows.get("streams4") or ({}, None))[0]
     s4 = {"loom": s4m, f"{base['name']} ROCm": s4m,

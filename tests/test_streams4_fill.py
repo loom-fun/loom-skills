@@ -1,7 +1,7 @@
-"""The 4-stream row comes from one job (methodology rules 4 and 5), end to end on the Qwen4 Strix Halo card: its fill with Gufo's 4 streams
-missing (job_presets.apply re-runs every engine's 4-stream steps with Loom's), the job's files ingested by regen.py ingest_full as one
-4-stream-only session (make_info.py perf --metrics streams4; Vulkan and Gufo --merge-rows), and the card built and rendered from them: every
-engine's 4-stream value names that one job."""
+"""A fill re-measures only the stale or missing 4-stream loads (methodology rule 17: never a row re-run only to share a job), end to end on
+the Strix Halo card with a Gufo column: the fill job generated, its files ingested by regen.py ingest_full (each engine's row merged on its
+own: Vulkan and Gufo --merge-rows, llama.cpp ROCm --merge-rows into the row the card shows, Loom alone with --baseline-from-info), and the
+card built and rendered: it names each side's job."""
 import json
 import os
 import re
@@ -16,6 +16,8 @@ from unittest import mock
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(ROOT, "fleet"))
 sys.path.insert(0, os.path.join(ROOT, ".github", "scripts"))
+sys.path.insert(0, os.path.join(ROOT, "skills", "loom-benchmark", "scripts", "card"))
+import make_info  # noqa: E402
 import regen  # noqa: E402
 from test_ab_jobs import run_script  # noqa: E402
 
@@ -34,10 +36,13 @@ def c4_log(path, rates, tag):
         f.write(json.dumps({"session_end": tag}) + "\n")
 
 
-# the files each step of the fill leaves in the job's output (devlab_perf.sh): Loom 140, llama.cpp ROCm 90 / 95 drafted, Vulkan 70 / 72,
+# the files each step of the fill leaves in the job's output (devlab_perf.sh): Loom 140 (the old package 130, undrafted 120), llama.cpp ROCm
+# 90 / 95 drafted, Vulkan 70 / 72,
 # Gufo 100 / 120 drafted
 STEP_FILES = {
     "c4:staging": lambda d: c4_log(f"{d}/c4_staging.txt", [139.0, 140.0, 141.0], "staging"),
+    "c4:fun": lambda d: c4_log(f"{d}/c4_fun.txt", [129.0, 130.0, 131.0], "fun"),
+    "c4:stagingnd": lambda d: c4_log(f"{d}/c4_stagingnd.txt", [119.0, 120.0, 121.0], "stagingnd"),
     "gufoc4": lambda d: c4_log(f"{d}/c4_gufo.txt", [99.0, 100.0, 101.0], "gufo"),
     "gufoc4d": lambda d: c4_log(f"{d}/c4_gufo_drafted.txt", [119.0, 120.0, 121.0], "gufo"),
     "llamac4@rocm.nodraft": lambda d: c4_log(f"{d}/c4_llamacpp-rocm.nodraft_n3.txt", [89.0, 90.0, 91.0], "llamacpp-rocm.nodraft-n3"),
@@ -54,19 +59,19 @@ def tool(*args, cwd=None):
         raise AssertionError(" ".join(map(str, args))[:200] + "\n" + r.stderr[-1500:])
 
 
-class GufoMissingFill(unittest.TestCase):
+class StaleLoadFill(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
         os.environ.setdefault("LOOM_CARD_UPSTREAM", "none")
         os.environ.setdefault("LOOM_DEVICE_RESULTS", "none")
 
-    def fill_job(self):
-        """Qwen4's Strix fill: every row stored except Gufo's 4 streams (gufo_c4)"""
+    def fill_job(self, missing):
+        """the card's Strix fill: every row stored except MISSING (evidence_fill.py classes)"""
         have = os.path.join(self.tmp, "have.json")
         rows = ["func", "ktest", "gates:dev", "perf", "perf_long", "c4", "llama_rocm:b1397", "llama_vulkan:b12211", "llama_rocm_c4:b1397",
-                "llama_vulkan_c4:b12211", "gufoperf:0.40.0 (37f2000)"]
-        json.dump({QWEN4: {DEV: {"have": rows, "add": []}}}, open(have, "w"))
+                "llama_vulkan_c4:b12211", "gufoperf:0.40.0 (37f2000)", "gufo_c4:0.40.0 (37f2000)"]
+        json.dump({QWEN4: {DEV: {"have": [r for r in rows if r.split(":")[0] not in missing], "add": []}}}, open(have, "w"))
         return json.loads(run_script("strix_ab_jobs.py", ["--baselines", "--preset", "fill", "--have", have, QWEN4]))["jobs"][0]
 
     def published_card(self):
@@ -126,50 +131,77 @@ class GufoMissingFill(unittest.TestCase):
         tool(f"{C}/render_card.py", out)
         return out, calls
 
-    def test_the_fill_is_ingested_as_one_job(self):
-        j = self.fill_job()
-        self.assertEqual(j["steps"], ["c4:staging"] * 2 + ["gufoc4", "gufoc4d", "llamac4@rocm.nodraft", "llamac4@rocm",
-                                                              "llamac4@vulkan.perslot.nodraft", "llamac4@vulkan"])
+    def filled(self, missing, steps):
+        j = self.fill_job(missing)
+        self.assertEqual(j["steps"], steps)   # only the stale or missing loads (rule 17)
         out, calls = self.ingest(self.job_dir(j["steps"]), self.published_card())
-        perf = [c for c in calls if os.path.basename(c[0]) == "make_info.py" and c[1] == "perf"]
-        self.assertEqual(len(perf), 3)   # one session per engine table: Loom with llama.cpp ROCm, Vulkan, Gufo
-        for c in perf:
-            self.assertEqual(c[c.index("--metrics") + 1], "streams4")
-            self.assertEqual(c[c.index("--run") + 1], RUN)
-        self.assertNotIn("--merge-rows", perf[0])
-        self.assertIn("--merge-rows", perf[1])
-        self.assertIn("--merge-rows", perf[2])
         info = json.load(open(os.path.join(out, "info.json"), encoding="utf-8"))
-        p = info["devices"][DEV]["performance"]
-        srcs = info["sources"]
-        rocm = [s for s in p["sessions"] if "streams4" in s["metrics"]][-1]   # the row's latest Loom / llama.cpp ROCm session
-        self.assertEqual((rocm["metrics"]["streams4"]["loom"], rocm["metrics"]["streams4"]["baseline"]), (140.0, 95.0))
-        names = {rocm["source"]}
-        for b, want in (("vulkan", 72.0), ("gufo", 120.0)):
-            m = p["baselines"][b]["session"]["metrics"]
-            self.assertEqual(m["streams4"]["baseline"], want)   # each engine's faster load (rule 4)
-            names.add(m["streams4"]["baseline_from"]["source"])
-            self.assertNotIn("baseline_from", m["decode"])   # the stored 1-stream rows stay
-        # the 4-stream row names one job (a baseline-only session is its own source entry of the same run: no device identity)
-        self.assertEqual({(srcs[n]["run"], srcs[n]["url"]) for n in names}, {(RUN, f"https://github.com/loom-fun/loom-skills/actions/runs/{RUN}/job/1")})
-        self.assertEqual(p["baseline"]["version"], "llamacpp-rocm/b1397")   # the card's own build (nightly-models.json llamacpp)
-        g = p["baselines"]["gufo"]["baseline"]
-        self.assertEqual([x for x in g["differs"] if x.startswith("engine:")],   # the entry's engine line replaces the stored one
-                         [x for x in regen.gufo_pin(QWEN4, DEV)["differs"] if x.startswith("engine:")])
         readme = open(os.path.join(out, "README.md"), encoding="utf-8").read()
-        job = rf"\[DevLab Dispatch run {RUN}\]\(https://github.com/loom-fun/loom-skills/actions/runs/{RUN}/job/1\)"
-        self.assertRegex(readme, r"\| 4 streams, aggregate decode tok/s \| 140\.0 ¹ \|")   # Loom's and llama.cpp ROCm's value: the footnote's job
-        self.assertRegex(readme, rf"\n- ¹ Measured 2026-12-06; .*source: {job}\.\n")
-        for label in ("llama.cpp Vulkan", "Gufo (UD-Q4_K_XL)"):
-            line = next(x for x in readme.split("\n") if x.startswith(f"- {label}: "))
-            self.assertRegex(line, rf"; streams4 measured 2026-12-06; source: {job}")
-        self.assertEqual(set(re.findall(r"streams4 measured (\S+); source: \[([^]]+)\]", readme)), {("2026-12-06", f"DevLab Dispatch run {RUN}")})
+        perf = [c for c in calls if os.path.basename(c[0]) == "make_info.py" and c[1] == "perf"]
+        return info, info["devices"][DEV]["performance"], readme, perf, calls
 
+    def src(self, info, sid):
+        s = info["sources"][sid]
+        return s["run"]
 
-    def test_a_fill_missing_an_engine_is_refused(self):
-        steps = [s for s in self.fill_job()["steps"] if not s.startswith("gufoc4")]   # an older fill: Gufo's 4 streams not re-run
-        with self.assertRaisesRegex(RuntimeError, r"every engine of the 4-stream row .*Gufo"):
-            self.ingest(self.job_dir(steps), self.published_card())
+    def test_gufo_only_fill_merges_gufo_alone(self):
+        info, p, readme, perf, calls = self.filled({"gufo_c4"}, ["gufoc4", "gufoc4d"])
+        self.assertEqual(len(perf), 1)
+        self.assertEqual(perf[0][perf[0].index("--backend") + 1], "gufo")
+        self.assertIn("--merge-rows", perf[0])
+        self.assertFalse([c for c in calls if c[1:2] == ["roofline"]])   # no Loom row measured: the card's roofline stays
+        m = p["baselines"]["gufo"]["session"]["metrics"]
+        self.assertEqual((m["streams4"]["baseline"], m["streams4"]["baseline_drafting"]), (120.0, "drafted"))   # its faster load (rule 4)
+        self.assertEqual(self.src(info, m["streams4"]["baseline_from"]["source"]), RUN)
+        self.assertNotIn("baseline_from", m["decode"])   # its 1-stream rows stay
+        rocm = p["sessions"][-1]
+        self.assertEqual((self.src(info, rocm["source"]), "baseline_from" in rocm["metrics"]["streams4"]), ("5001", False))   # Loom and ROCm stay
+        self.assertNotIn("baseline_from", p["baselines"]["vulkan"]["session"]["metrics"]["streams4"])
+        engine = [x for x in p["baselines"]["gufo"]["baseline"]["differs"] if x.startswith("engine:")]   # the entry's line replaced the stored one
+        self.assertEqual(engine, [x for x in regen.gufo_pin(QWEN4, DEV)["differs"] if x.startswith("engine:")])
+        line = next(x for x in readme.split("\n") if x.startswith("- Gufo (UD-Q4_K_XL): "))   # the card names both jobs
+        self.assertRegex(line, r"measured 2026-11-20; source: DevLab Dispatch run 5003; streams4 measured 2026-12-06; source: "
+                               rf"\[DevLab Dispatch run {RUN}\]")
+
+    def test_llama_rocm_fill_replaces_the_rows_baseline(self):
+        info, p, readme, perf, _ = self.filled({"llama_rocm_c4"}, ["llamac4@rocm.nodraft", "llamac4@rocm"])
+        self.assertEqual(len(perf), 1)
+        self.assertIn("--merge-rows", perf[0])
+        self.assertNotIn("--backend", perf[0])
+        self.assertEqual(perf[0][perf[0].index("--baseline-version") + 1], "llamacpp-rocm/b1397")   # the card's own build
+        self.assertEqual(len(p["sessions"]), 1)   # no new session: the row the card shows gets the baseline
+        m = p["sessions"][0]["metrics"]["streams4"]
+        self.assertEqual((m["baseline"], m["baseline_drafting"], m["loom"]), (95.0, "drafted", 134.2))
+        self.assertEqual(self.src(info, m["baseline_from"]["source"]), RUN)
+        self.assertNotIn("baseline_from", p["sessions"][0]["metrics"]["decode"])
+        self.assertRegex(readme, rf"\n- llama\.cpp measured on 2026-12-06 \(\[DevLab Dispatch run {RUN}\].*\), Loom on 2026-11-20 "
+                                 r"\(DevLab Dispatch run 5001\)")   # the reuse note names both jobs
+
+    def test_loom_fill_reuses_the_baselines(self):
+        info, p, readme, perf, _ = self.filled({"c4"}, ["c4:fun", "c4:staging", "c4:staging", "c4:fun", "c4:stagingnd"])   # an A/B: old and new package
+        self.assertEqual(len(perf), 1)
+        self.assertIn("--baseline-from-info", perf[0])
+        self.assertEqual(perf[0][perf[0].index("--metrics") + 1], "streams4")
+        m = p["sessions"][-1]["metrics"]["streams4"]
+        self.assertEqual((self.src(info, p["sessions"][-1]["source"]), m["loom"]), (RUN, 140.0))
+        self.assertEqual(self.src(info, m["baseline_from"]["source"]), "5001")
+        self.assertRegex(readme, rf"\n- llama\.cpp measured on 2026-11-20 \(DevLab Dispatch run 5001\), Loom on 2026-12-06 \(\[DevLab Dispatch run {RUN}\]")
+
+    def test_a_4_stream_fill_makes_the_table(self):   # not the A/B's within-the-band line (ingest_strix)
+        d = self.job_dir(["gufoc4", "gufoc4d"])
+        self.assertTrue(regen.full_ingest("ab", d))
+        c4_log(f"{d}/c4_staging.txt", [1.0], "staging")
+        open(f"{d}/perf_staging.jsonl", "w").write("{}\n")   # an A/B's 1-stream rows
+        self.assertFalse(regen.full_ingest("ab", d))
+
+    def test_a_job_without_rows_is_refused(self):
+        with self.assertRaisesRegex(RuntimeError, "nothing to ingest"):
+            self.ingest(self.job_dir(["longout:staging"]), self.published_card())
+
+    def test_differs_replace_one_line_of_the_engine(self):
+        stored = ["model: a", "engine: old", "engine: second note"]
+        self.assertEqual(make_info.merged_differs(stored, ["engine: new", "drafting: x"]),
+                         ["model: a", "engine: new", "engine: second note", "drafting: x"])
 
 
 if __name__ == "__main__":

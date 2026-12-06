@@ -941,6 +941,13 @@ def gufo_perf(d, dev, pin, prev_gufo, src, fetched, out):
             "--device", "none", "--hrx-loom", "none", "-o", "ev_gufo.json"]
 
 
+def full_ingest(mode, d):
+    """Whether job D makes this device's table (ingest_full) rather than a within-the-band line (ingest_strix): a per-model or SDK job, a job
+    with the baselines, or a fill that measured only 4-stream loads (no 1-stream rows)."""
+    fill4 = not glob.glob(os.path.join(d, "perf_*.jsonl")) and bool(glob.glob(os.path.join(d, "c4_*.txt")))
+    return mode in ("card", *SDK_MODES) or fill4 or bool(glob.glob(os.path.join(d, "perf_llamacpp-rocm.np1_n*.jsonl")))
+
+
 def ingest_full(st, name, e, W):
     """The card's performance, gates and roofline of this device from the job (REGEN_RECIPE: ingest the NEW package)."""
     d, dev, slug = e["dir"], e["device"], e["slug"]
@@ -973,45 +980,51 @@ def ingest_full(st, name, e, W):
     c4m = (["--c4-loom", f"{d}/c4_{V}.txt", "--c4-loom-load", "preset"] if os.path.exists(f"{d}/c4_{V}.txt") else
            ["--c4-loom", f"{d}/c4_{ND}.txt", "--c4-loom-nodraft"] if os.path.exists(f"{d}/c4_{ND}.txt") else [])
     gc4 = f"{d}/c4_gufo.txt" if has_rate(f"{d}/c4_gufo.txt") else None   # Gufo's 4 streams (devlab_perf.sh gufoc4; gufoc4d its drafted load)
-    if not c4m and (c4l or c4v or gc4) and not loom_only:   # a baseline-only 4-stream session would become the row's latest without Loom's value
-        raise RuntimeError("the job measured a baseline engine's 4 streams but not Loom's (c4:" + V + "): methodology rule 4 takes every engine's "
-                           "4-stream row from one job; a fill re-runs c4:" + V + " with them (job_presets.apply)")
     vl, c4vl = g("perf_vllm_n*.jsonl"), g("c4_vllm_n*.txt")   # a safetensors card: vLLM ROCm is the baseline engine (devlab_perf.sh vllm: steps)
     st_card = (json.load(open(os.path.join(ROOT, "fleet", slug, "llm_config.json"))).get("source") or {}).get("kind") == "safetensors"
+    c4vl = [f for f in c4vl if has_rate(f)]   # a c4 file without a rate (the engine served too few streams) is not a baseline
     perf_prev = card_lib.gpu_view(prev, dev).get("performance") or {}
     pin = gufo_pin(slug, dev)
     prev_gufo = (perf_prev.get("baselines") or {}).get("gufo")
-    # a job that measured the 4-stream row only (a fill): ONE streams4 session per engine, every engine of the row from this job (methodology
-    # rules 4 and 5; job_presets.apply re-runs every engine's 4-stream steps together), the stored 1-stream rows stay
+    baseline = card_lib.registry.methodology()["baselines"][dev]
+    fetched = rd("programs_sha256_staging.txt" if sdk else "programs_sha256.txt")
+    # a fill that re-measured only stale or missing 4-stream loads (methodology rule 17: never a row re-run only to share a job): each engine's
+    # row is merged into the card on its own and names its job; the stored rows of the other engines and the 1-stream rows stay
     c4only = not loom_only and (not vl and not os.path.exists(f"{d}/perf_{V}.jsonl") if st_card else not llm)
-    if c4only:
-        want = {"Loom (c4:" + V + ")": c4m, ("vLLM (vllmc4)" if st_card else "llama.cpp ROCm (llamac4@rocm)"): [f for f in c4vl if has_rate(f)] if st_card else c4l}
-        if not st_card and (perf_prev.get("baselines") or {}).get("vulkan"):
-            want["llama.cpp Vulkan (llamac4@vulkan)"] = c4v
-        if pin and prev_gufo:
-            want["Gufo (gufoc4)"] = gc4
-        if [k for k, v in want.items() if not v]:
-            raise RuntimeError("a 4-stream-only job re-measures every engine of the 4-stream row (methodology rule 5: one job); this one has no "
-                               + ", ".join(k for k, v in want.items() if not v) + ": dispatch the fill again (job_presets.apply pairs them)")
-    if loom_only:   # the job measured Loom alone: the baseline rows (llama.cpp ROCm and Vulkan, or vLLM) are the previous card's, with their own run and date
-        run_tool([f"{S}/make_info.py", "perf", "--gpu", dev, "--loom-jsonl", f"{d}/perf_{V}.jsonl", *c4m,
-                  "--baseline-from-info", "info_prev.json", "--package", out, *src, "--device", "dev.json", "--hrx-loom", "hrx.json",
-                  "--fetched-programs", rd("programs_sha256_staging.txt"), "-o", "ev_perf.json"], W)
-    else:
+    c4b = (c4vl if st_card else c4l)[:1]   # the main baseline engine's 4 streams (vLLM, or llama.cpp ROCm)
+    if c4only and not (c4m or c4b or c4v or gc4):
+        raise RuntimeError("the job measured neither the card's rows nor any engine's 4 streams: nothing to ingest")
+    vllm_base = lambda pb: ["--baseline-name", "vLLM", "--baseline-version",
+                            ("vllm/" + rd("vllm_version.txt").strip()) if os.path.exists(os.path.join(d, "vllm_version.txt")) else pb.get("version"),
+                            "--baseline-args", rd("vllm_args_on.txt") if vl else pb.get("args", "")]
+    # the card's llama.cpp server arguments are the 1-stream server's (the 4-slot ones differ only in -kvu -np 4): a 4-stream-only job keeps the card's
+    rocm_base = lambda: ["--baseline-version", "llamacpp-rocm/" + rocm_build(slug, baseline["rocm"]),
+                         "--baseline-args", rd("llamacpp_args-rocm.np1.txt") if llm else (perf_prev.get("baseline") or {}).get("args", "")]
+    ev = []
+    if loom_only or (c4only and c4m and not c4b):
+        # the job measured Loom alone (a Loom-only sweep, or a fill of Loom's 4 streams after a package change): the baseline values are the
+        # previous card's, each with its own run and date (baseline_from: the card's reuse note)
+        run_tool([f"{S}/make_info.py", "perf", "--gpu", dev, *(["--loom-jsonl", f"{d}/perf_{V}.jsonl"] if not c4only else []), *c4m,
+                  *(["--metrics", "streams4"] if c4only else []), "--baseline-from-info", "info_prev.json", "--package", out, *src,
+                  "--device", "dev.json", "--hrx-loom", "hrx.json", "--fetched-programs", rd("programs_sha256_staging.txt") if loom_only else fetched,
+                  "-o", "ev_perf.json"], W)
+        ev.append("ev_perf.json")
+    elif c4only and c4b and not c4m:
+        # the main baseline engine's 4 streams alone (a load measured one way only): its value replaces the row's baseline, naming this job
+        pb = perf_prev.get("baseline") or {}
+        run_tool([f"{S}/make_info.py", "perf", "--gpu", dev, "--merge-rows", "--metrics", "streams4", "--c4-llama", c4b[0],
+                  *(["--c4-llama-drafted", c4ld] if c4ld and not st_card else []), *(vllm_base(pb) if st_card else rocm_base()),
+                  "--package", out, *src, "--device", "none", "--hrx-loom", "none", "--fetched-programs", fetched, "-o", "ev_rocm.json"], W)
+        ev.append("ev_rocm.json")
+    elif not c4only or c4m:
         if not st_card and not c4l:
             raise RuntimeError("the job has no llama.cpp ROCm files (a job without --baselines cannot make this device's table)")
-        baseline = card_lib.registry.methodology()["baselines"][dev]
         perf = [f"{S}/make_info.py", "perf", "--gpu", dev, *(["--loom-jsonl", f"{d}/perf_{V}.jsonl"] if os.path.exists(f"{d}/perf_{V}.jsonl") else []),
                 *c4m, *(["--metrics", "streams4"] if c4only else []), "--package", out, *src,
-                "--device", "dev.json", "--hrx-loom", "hrx.json", "--fetched-programs", rd("programs_sha256_staging.txt" if sdk else "programs_sha256.txt"),
-                "-o", "ev_perf.json"]
+                "--device", "dev.json", "--hrx-loom", "hrx.json", "--fetched-programs", fetched, "-o", "ev_perf.json"]
         if st_card:   # no llama.cpp: the baseline column is vLLM ROCm on the same runner when the job measured it, else none (the card says so)
-            c4vl = [f for f in c4vl if "agg_tps" in open(f).read()]   # a c4 file without a rate (the engine served too few streams) is not a baseline
-            if vl or c4only:   # a 4-stream-only job keeps the card's vLLM version and arguments where the job wrote none
-                pb = perf_prev.get("baseline") or {}
-                perf += [*(["--llama-jsonl", *vl] if vl else []), *(["--c4-llama", c4vl[0]] if c4vl else []), "--baseline-name", "vLLM",
-                         "--baseline-version", ("vllm/" + rd("vllm_version.txt").strip()) if os.path.exists(os.path.join(d, "vllm_version.txt")) else pb.get("version"),
-                         "--baseline-args", rd("vllm_args_on.txt") if vl else pb.get("args", "")]
+            if vl or c4b:
+                perf += [*(["--llama-jsonl", *vl] if vl else []), *(["--c4-llama", c4vl[0]] if c4vl else []), *vllm_base(perf_prev.get("baseline") or {})]
                 if os.path.exists(os.path.join(d, "vllm_note.txt")):   # rows vLLM could not serve on this GPU (never silent)
                     kv = (" (vLLM reports: " + "; ".join(x for x in rd("vllm_kv_on.txt").split("\n") if x.strip()) + ")") if os.path.exists(os.path.join(d, "vllm_kv_on.txt")) else ""
                     perf += ["--differs", rd("vllm_note.txt").strip().rstrip(".") + kv]
@@ -1022,12 +1035,9 @@ def ingest_full(st, name, e, W):
                     else "not measured on this card yet (llama.cpp cannot read the safetensors checkpoint)"
                 perf += ["--baseline-name", "vLLM", "--differs", why]
         else:
-            # the card's server arguments are the 1-stream server's (the 4-slot ones differ only in -kvu -np 4): a 4-stream-only job keeps the card's
-            args = rd("llamacpp_args-rocm.np1.txt") if llm else (perf_prev.get("baseline") or {}).get("args", "")
-            perf += [*(["--llama-jsonl", *llm] if llm else []), "--c4-llama", c4l[0], *(["--c4-llama-drafted", c4ld] if c4ld else []),
-                     "--baseline-version", "llamacpp-rocm/" + rocm_build(slug, baseline["rocm"]), "--baseline-args", args]
+            perf += [*(["--llama-jsonl", *llm] if llm else []), "--c4-llama", c4l[0], *(["--c4-llama-drafted", c4ld] if c4ld else []), *rocm_base()]
         run_tool(perf, W)
-    ev = ["ev_perf.json"]
+        ev.append("ev_perf.json")
     if c4v and not loom_only and not st_card:
         # a job without the Vulkan 1-stream rows (a 4-stream fill): merge its streams4 row into the stored Vulkan session (--merge-rows), never replace it
         vkb = ((perf_prev.get("baselines") or {}).get("vulkan") or {}).get("baseline") or {}
@@ -1035,20 +1045,21 @@ def ingest_full(st, name, e, W):
         run_tool([f"{S}/make_info.py", "perf", "--gpu", dev, "--backend", "vulkan", *(["--llama-jsonl", *vk] if vk else ["--merge-rows", "--metrics", "streams4"]),
                   "--c4-llama", c4v[0], *(["--c4-llama-drafted", c4vd] if c4vd else []),
                   "--baseline-version", baseline["vulkan"]["build"], "--baseline-args", rd("llamacpp_args-vulkan.np1.txt") if vk else vkb.get("args", ""),
-                  "--baseline-sha256", rd(vrel), "--fetched-programs", rd("programs_sha256_staging.txt" if sdk else "programs_sha256.txt"), "--package", out,
+                  "--baseline-sha256", rd(vrel), "--fetched-programs", fetched, "--package", out,
                   *src, "--device", "none", "--hrx-loom", "none", "-o", "ev_vulkan.json"], W)
         ev.append("ev_vulkan.json")
     if gc4 and pin and not loom_only:   # Gufo's column (the card's nightly-models.json "gufo" pin for this device)
-        run_tool([f"{S}/make_info.py", *gufo_perf(d, dev, pin, prev_gufo, src, rd("programs_sha256_staging.txt" if sdk else "programs_sha256.txt"), out)], W)
+        run_tool([f"{S}/make_info.py", *gufo_perf(d, dev, pin, prev_gufo, src, fetched, out)], W)
         ev.append("ev_gufo.json")
     gfiles = [f for f in (f"{d}/gates_{V}/gates.json", f"{d}/ktest_{V}.log") if os.path.exists(f)]
     if gfiles:
         run_tool([f"{S}/make_info.py", "gates", "--gpu", dev, "--time", end, *gfiles, "--package", out, *src, "--device", "dev.json", "--hrx-loom", "hrx.json",
                   "-o", "ev_gates.json"], W)
         ev.append("ev_gates.json")
-    run_tool([f"{S}/make_info.py", "roofline", "--gpu", dev, "--device", card_lib.registry.device(dev)["roofline"]["default"], "--package", out,
-              "--evidence", "ev_perf.json", "-o", "ev_roof.json"], W)
-    ev.append("ev_roof.json")
+    if "ev_perf.json" in ev:   # Loom's rows measured: their roofline (a job without Loom's keeps the card's)
+        run_tool([f"{S}/make_info.py", "roofline", "--gpu", dev, "--device", card_lib.registry.device(dev)["roofline"]["default"], "--package", out,
+                  "--evidence", "ev_perf.json", "-o", "ev_roof.json"], W)
+        ev.append("ev_roof.json")
     gpus = [x for x in card_lib.registry.devices() if x in (prev.get("devices") or {}) or x == dev]
     fit = card_lib.registry.device(dev).get("fit_table")
     build = [f"{S}/make_info.py", "build", out, "--org", st.d["opts"]["new_org"], "--gpus", ",".join(gpus)]
@@ -1124,9 +1135,7 @@ def cmd_ingest(a):
         shutil.rmtree(W, ignore_errors=True)
         os.makedirs(W)
         try:
-            # a job with the baselines (or a fill that re-measured the 4-stream row: every engine's c4 files) makes this device's table
-            full = st.d["mode"] in ("card", *SDK_MODES) or bool(glob.glob(os.path.join(e["dir"], "perf_llamacpp-rocm.np1_n*.jsonl"))
-                                                                 or glob.glob(os.path.join(e["dir"], "c4_llamacpp-rocm.nodraft_n*.txt")))
+            full = full_ingest(st.d["mode"], e["dir"])
             out, parent, msg = (ingest_full if full else ingest_strix)(st, name, e, W)
             run_tool([f"{CARD}/render_card.py", out], W) if full else None
             for f in (".loom-fetch.lock",):

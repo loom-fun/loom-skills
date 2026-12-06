@@ -21,7 +21,6 @@ PRESETS = ("full", "iterate", "final", "fill")
 PROFILE_RUNNERS = ("r9700",)   # runner keys whose final jobs carry profile:NEW
 GATE_LEVELS = ("dev", "fast", "quick", "full")   # gates.sh LEVEL, weakest first (make_info.py GATE_LEVELS)
 ROW_CLASSES = ("perf", "perf_long", "c4", "llama_rocm", "llama_vulkan", "llama_rocm_c4", "llama_vulkan_c4", "vllm", "gufoperf", "gufo_c4")   # step classes that produce a card's performance rows
-STREAMS4_CLASSES = ("c4", "llama_rocm_c4", "llama_vulkan_c4", "gufo_c4")   # the 4-stream row's step classes (vLLM's is its vllmc4 step: streams4_step)
 GUFO_STEPS = ("gufoperf", "gufoc4", "gufoc4d")   # devlab_perf.sh's Gufo engine steps (not `gufo:V`, the conformance check of a Loom package)
 GUFO_KEYS = ("image", "model", "draft", "speculative", "projector", "context")   # the job field "gufo" devlab_perf.sh reads
 
@@ -45,12 +44,6 @@ def step_class(step):
     if kind.startswith("vllm"):
         return "vllm"
     return kind
-
-
-def streams4_step(step):
-    """Whether STEP measures an engine's 4 streams: Loom's c4, llama.cpp's llamac4 (both backends, both loads), Gufo's gufoc4 / gufoc4d,
-    vLLM's vllmc4."""
-    return step_class(step) in STREAMS4_CLASSES or step.split(":")[0] == "vllmc4"
 
 
 def covered(step, have):
@@ -86,12 +79,7 @@ def apply(preset, steps, new, gates="dev", runner=None, have=(), add=()):
         return final
     if preset == "fill":
         rest = [s for s in steps if step_class(s) not in ("func", "ktest", "gates", "profile", "smoke")]
-        # any engine's 4 streams re-measured: the whole 4-stream row is re-measured in this job, Loom's (the new variant's shipped preset,
-        # c4:NEW) and every baseline engine's (llama.cpp both backends and loads, Gufo both loads, vLLM), so the row comes from one job
-        # and the job is ingested as one 4-stream session (methodology rules 4 and 5; regen.py ingest_full)
-        row = any(streams4_step(s) and not covered(s, have) for s in rest)
-        out = [s for s in final + rest if not covered(s, have)
-               or (row and (s == f"c4:{new}" or (streams4_step(s) and step_class(s) != "c4")))]
+        out = [s for s in final + rest if not covered(s, have)]
         return out + [f"{k}:{new}" for k in add if f"{k}:{new}" not in out]
     raise ValueError(f"unknown preset {preset!r}: {', '.join(PRESETS)}")
 

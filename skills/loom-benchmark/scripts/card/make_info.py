@@ -55,8 +55,10 @@ byte-identical files.
       "loom_drafted": whether the run drafted, from its acceptance and per-stream counts); --c4-llama the baseline engine undrafted and --c4-llama-drafted with its drafting flags (or
       unsupported:REASON): the faster is the row's baseline ("baseline_drafting"), the slower kept as "baseline_alternative".
       --backend B --merge-rows: this session's rows of the further backend replace those rows of the stored session at build (its other
-      rows stay; each replaced row records its job as "baseline_from"; a --differs line replaces the stored line on its topic, the text
-      before ": "); without it the session replaces the stored one.
+      rows stay; each replaced row records its job as "baseline_from"; a --differs line replaces that engine's one stored line on its topic,
+      the text before ": "); without it the session replaces the stored one. --merge-rows without --backend (the main baseline, its files
+      only): each row's value replaces the baseline of the session the card shows for that row, naming this job (baseline_from; the card's
+      reuse note names both jobs, methodology rule 17); refused for a build other than the card's.
       --baseline-from-info OLD.json (instead of --llama-jsonl): a Loom-only job. Each row's llama.cpp value (and its runs) is the one OLD.json's card shows for
       --gpu, and the row records where it was measured (metric "baseline_from": the old session's date and source, which build puts into sources): the card
       says Loom and llama.cpp come from different jobs on the same runner type, never "same job".
@@ -591,15 +593,13 @@ def cmd_build(a):
             prev = st["baselines"].get(perf["backend"])
             if perf.get("merge") and prev:   # perf --metrics on a further backend: those rows replace the stored session's, each naming its job
                 rows = {k: dict(m, baseline_from={"date": sess["date"], "source": sess["source"]}) for k, m in sess["metrics"].items()}
-                # this job's differs lines: one on the same topic ("engine: ...") replaces the stored line, others are added
-                topic = lambda t: t.split(": ", 1)[0] if ": " in t else None
-                new = perf["baseline"].get("differs") or []
-                differs = [d for d in prev["baseline"].get("differs") or [] if not (topic(d) and topic(d) in {topic(n) for n in new})]
-                differs += [d for d in new if d not in differs]
+                differs = merged_differs(prev["baseline"].get("differs") or [], perf["baseline"].get("differs") or [])
                 st["baselines"][perf["backend"]] = {"baseline": dict(prev["baseline"], **({"differs": differs} if differs else {})),
                                                     "session": dict(prev["session"], metrics={**prev["session"]["metrics"], **rows})}
             else:
                 st["baselines"][perf["backend"]] = {"baseline": perf["baseline"], "session": sess}
+        elif perf.get("merge"):   # the main baseline's rows re-measured alone (perf --merge-rows)
+            merge_baseline_rows(st, perf, dict(session, source=sources.add(session["source"])), path)
         else:
             if perf and xsj_enabled(gpu):
                 st["baseline"] = merge_xsj_rocm_baseline(st["baseline"], st["sessions"],
@@ -1077,6 +1077,43 @@ def c4_sessions_values(path):
     return [statistics.median(v) for v, _ in sess], [len(v) for v, _ in sess]
 
 
+def merged_differs(stored, new):
+    """The differs lines of an engine after a merged job: each NEW line replaces the one stored line of this engine on its topic (the text
+    before ": ", e.g. "engine"), the first such line only; a line on a topic not stored is added."""
+    out, used = list(stored), set()
+    topic = lambda t: t.split(": ", 1)[0] if ": " in t else None
+    for n in new:
+        if n in out:
+            continue
+        i = next((j for j, d in enumerate(out) if j not in used and topic(n) and topic(d) == topic(n)), None)
+        if i is None:
+            out.append(n)
+            used.add(len(out) - 1)
+        else:
+            out[i] = n
+            used.add(i)
+    return out
+
+
+def merge_baseline_rows(st, perf, sess, path):
+    """make_info.py perf --merge-rows of the main baseline (llama.cpp ROCm, or vLLM): each row's value replaces the baseline of the session
+    the card shows for that row (its Loom value stays, from its own job), recording this job as baseline_from (the card's reuse note names
+    both jobs, methodology rule 17). Refused for a row no session shows or a build other than the card's."""
+    base = st.get("baseline") or {}
+    want = (perf.get("baseline") or {}).get("version")
+    if want and base.get("version") and want != base["version"]:
+        sys.exit(f"{path}: the rows were measured on {want}, the card's baseline is {base['version']}: a merged row needs the card's build")
+    for k, m in sess["metrics"].items():
+        i = next((j for j in range(len(st["sessions"]) - 1, -1, -1) if k in st["sessions"][j]["metrics"]), None)
+        if i is None:
+            sys.exit(f"{path}: no stored session shows {k}: a merged baseline row needs the card's Loom row")
+        row = {f: v for f, v in st["sessions"][i]["metrics"][k].items()
+               if f not in ("baseline", "baseline_runs", "baseline_drafting", "baseline_alternative", "baseline_from")}
+        row.update({f: m[f] for f in ("baseline", "baseline_runs", "baseline_drafting", "baseline_alternative") if m.get(f) is not None},
+                   baseline_from={"date": sess["date"], "source": sess["source"]})
+        st["sessions"][i] = dict(st["sessions"][i], metrics={**st["sessions"][i]["metrics"], k: row})
+
+
 def copy_baselines(metrics, old, gpu):
     """Sets each metric's llama.cpp value (baseline, baseline_runs) from the card OLD's value of GPU (card_metrics: the last session that measured the row)
     and records where that value was measured: baseline_from = {"date", "source": the source block}, the original provenance of the value (a value that
@@ -1144,11 +1181,14 @@ def cmd_perf(a):
     extra = a.backend != "rocm"   # a further llama.cpp backend: a baseline-only session (no Loom values)
     if extra and (loom_rows or a.c4_loom):
         sys.exit(f"perf --backend {a.backend}: the session holds the {a.backend} engine's runs only (no Loom files)")
+    rows_only = extra or a.merge_rows   # the main baseline's rows re-measured alone (--merge-rows): baseline values only, merged at build
+    if a.merge_rows and not extra and (loom_rows or a.c4_loom or a.baseline_from_info):
+        sys.exit("perf --merge-rows (the main baseline): the baseline engine's files only; Loom's rows go in a session of their own")
     metrics = {}
     for k in keep:
         if k not in ls and k not in bs:
             continue
-        m = {"baseline": summary(k, bs.get(k))} if extra else {"loom": summary(k, ls.get(k)), "baseline": summary(k, bs.get(k))}
+        m = {"baseline": summary(k, bs.get(k))} if rows_only else {"loom": summary(k, ls.get(k)), "baseline": summary(k, bs.get(k))}
         if ls.get(k):
             m["loom_runs"] = runs_of(k, ls, a.c4_loom)
         if bs.get(k):
@@ -1164,7 +1204,7 @@ def cmd_perf(a):
         if load:
             metrics["streams4"]["loom_load"] = load
     if a.c4_llama_drafted and "streams4" in keep:
-        metrics.setdefault("streams4", {"baseline": None} if extra else {"loom": None, "baseline": None})
+        metrics.setdefault("streams4", {"baseline": None} if rows_only else {"loom": None, "baseline": None})
         faster_streams4(metrics, a.c4_llama_drafted)
     if a.baseline_from_info:
         if extra or llama_rows:
@@ -1172,11 +1212,11 @@ def cmd_perf(a):
         if not a.gpu:
             sys.exit("--baseline-from-info needs --gpu (whose table's llama.cpp rows are copied)")
         copy_baselines(metrics, load_info(a.baseline_from_info), a.gpu)
-    if extra:
+    if rows_only:
         ls, lcount = bs, bcount   # the runs counted are the baseline engine's
     dp = [len(ls[k]) for k in keep if k in ls and k != "streams4"]
     runs = {"decode_prefill": max(dp) if dp else None,
-            "streams4": (len((metrics.get("streams4") or {}).get("baseline_runs") or []) or None) if extra and "streams4" in keep else
+            "streams4": (len((metrics.get("streams4") or {}).get("baseline_runs") or []) or None) if rows_only and "streams4" in keep else
                         len(runs_of("streams4", ls, a.c4_loom)) if "streams4" in keep and ls.get("streams4") else None}
     rep = {k: max(lcount[k]) for k in keep if k in lcount and k != "streams4" and max(lcount[k]) > 1}
     if rep:
@@ -1220,8 +1260,10 @@ def cmd_perf(a):
             perf["baseline"]["model"] = {"file": a.baseline_model, "sha256": a.baseline_model_sha256, "label": a.baseline_label}
         elif a.baseline_label:   # the same engine in another configuration (llama.cpp -lm mmap): its own column header
             perf["baseline"]["label"] = a.baseline_label
-    elif a.baseline_model or a.merge_rows:
-        sys.exit("--baseline-model and --merge-rows are for a further baseline engine (--backend NAME other than rocm)")
+    elif a.baseline_model:
+        sys.exit("--baseline-model is for a further baseline engine (--backend NAME other than rocm)")
+    elif a.merge_rows:   # the main baseline's rows re-measured alone: build puts each into the row the card shows (baseline_from: this job)
+        perf["merge"] = True
     if a.differs and "baseline" in perf:   # the main baseline too: a Loom-side note or a cell llama.cpp cannot run (rule: never silent)
         perf["baseline"]["differs"] = a.differs
     write_json(a.o, {"evidence": EVIDENCE_ID, **gpu_key(a, session["source"]), "performance": perf})
@@ -1738,8 +1780,8 @@ def main(argv=None):
                    "it differs from --package's, i.e. the card was republished after the run fetched it")
     p.add_argument("--baseline-args", help="the baseline server's exact arguments, model path, host and port left out")
     p.add_argument("--metrics", help="comma-separated metrics this session provides (default: all it measured)")
-    p.add_argument("--merge-rows", action="store_true", help="--backend other than rocm: merge these rows into the stored session of that "
-                   "backend at build (each row names its job) instead of replacing the session")
+    p.add_argument("--merge-rows", action="store_true", help="merge these rows at build instead of adding a session (each row names its job): "
+                   "--backend other than rocm into that backend's stored session; the main baseline into the row the card shows")
     p.add_argument("--command", action="append", help="a measuring command, for REPORT.md (repeat)")
     p.add_argument("--commands-file", help="measuring commands, one per line")
     p.add_argument("--date", help="YYYY-MM-DD (default: the latest Loom row's time)")
