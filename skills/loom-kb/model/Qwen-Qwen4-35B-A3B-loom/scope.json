@@ -141,6 +141,17 @@
     ]
    },
    "set": {
+    "moe.decode.dedup_live": true
+   },
+   "evidence": "qwen4-strix-accept lane, local Strix Halo, on the s13 stack (4d8f4059). Depth 2's 3-row verify runs as a 4-row epoch; the padding row's route cost the dedup expert kernels as much as a live row (the card's Strix depth is fleet/manifest.json build.draft_depth, 3 -> 2 with this) (gate/up 147 us at depth 2 vs 123 at depth 3). The _lv kernels drop padding assignments (HAL dec, interleaved x2: gate/up 147 -> 98 us, down Q6_K 118 -> 82, Q4_K 79 -> 64, experts 14.8 -> 10.3 ms per verify step; depth 3 down Q4_K +5 us). End to end, one server per config, interleaved x2, vs the stack at depth 3: decode 83.6 -> 89.0 tok/s, decode_2k 89.4 -> 94.7, decode_32k 71.9 -> 77.3, c4_steady 186.9 -> 188.2; draft/tune.py's request set: essay +6.8 %, code +3.2 %, tool call +7.9 %, reasoning +6.4 %, code edit -2.4 %, 32k +7.9 %, 4 streams -1.2 %. Depth 1 on the same build: decode 87.3, decode_2k 88.2, code edit -13.5 %. spec_check (16 requests incl. images): depths 1/2/3 identical to depth 0 of the same package, and depth 0 identical to the stack's; the stack without it differs from its own depth 0 on 2 of 16 at depth 2 and faulted (DATA_LOSS gpu.event_wait) on the first image request at depth 3. Kernel tests moe_dedup_live_* with a negative control (every row live) that fails. Keyed to Strix Halo: the R9700 program set is not measured with it."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
     "decode.spec.gdn_fold": true,
     "hybrid.gdn.row_lanes": 8,
     "hybrid.gdn.cols": 2,
