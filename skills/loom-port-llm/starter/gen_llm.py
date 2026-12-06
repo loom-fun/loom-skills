@@ -8231,6 +8231,11 @@ if __name__ == "__main__":
         print("rope_qg launches:", _nqg)
     if os.environ.get("LIVE_ROW_SKIP", "1") != "0":   # =0 A/B it off
         text = live_row_skip(text)
+    if GDN:   # choice prefill.gdn.ab_live (gen_ab_live.py): alpha/beta matvecs skip all-padding token groups
+        import gen_ab_live
+        if gen_ab_live.on():
+            text, _nal = gen_ab_live.apply(text)
+            print("ab_live launches:", _nal)
     if qkvz_split_on():   # choice prefill.gdn.qkvz_split
         text, _nqz = qkvz_split(text)
         print("qkvz split launches:", _nqz)

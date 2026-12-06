@@ -703,6 +703,9 @@ CHOICE("prefill.gdn.ab_ksplit", "bool", False, "GDN_AB_KSPLIT", from_pr="qwen4-s
        doc="prefill.gdn.ab_rows 16 with 64 stacked rows (2 x 32 value heads) needs 4 of the kernel's 8 waves: waves 4-7 repeated waves "
        "0-3's tiles. On, they take the second 32 columns of each 64-wide K step and the two halves add through LDS before the store "
        "(half the MMAs per wave; another summation order than ab_rows alone).")
+CHOICE("prefill.gdn.ab_live", "bool", False, "GDN_AB_LIVE", from_pr="qwen4-strix-pfgemm", kernels=["g_mv_*_k*_t4_lv"], rows=ROWS_PREFILL,
+       doc="GEMM-epoch alpha/beta matvecs (g_mv_<fmt>_k<H>_t4, one workgroup per 4 tokens) skip all-padding token groups (gen_ab_live): "
+       "live_row_skip covers only one-workgroup-per-row kernels, so these ran every padding row of a power-of-two epoch. Exact on live rows.")
 CHOICE("prefill.gdn.o16", "bool", False, "GDN_O16", from_pr="q38pf-fuse2", devices=["rdna3"], kernels=["g_gdn_chunk_o16", "g_gdn_norm_gate_s_o16", "g_row_scale*"],
        rows=ROWS_PREFILL, doc="GEMM epochs (with the gated chunk kernel): the GDN output written as f16 with unit row scales by its producers; "
        "no g_row_scale_f16_live pass (gen_llm.gdn_o16).")
