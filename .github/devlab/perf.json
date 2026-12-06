@@ -1,24 +1,25 @@
 {
- "_comment": "Qwen4-35B-A3B on the R9700 at 262144 context, follow-up of run 47463598210 (func, ktest, vtest, ABBA perf vs the live set, long rows, 4 streams and full gates of the generated package; programs b04f2881): kernel tests with the windowed-histogram and tie cases of the split selection (programs unchanged), a full-context completion at the R9700 preset's context (the first run's fullctx took the default preset's), and full gates of the live hand-made R9700 set (live, 0d30b911) for the agent gates' attribution. Strix Halo is carried over (its program set does not change).",
- "memory_bytes": 72000000000,
+ "_comment": "dechc: q5_0 HC mixer weights (hc.weights=q5_0) vs the exact epilogue mixer (decode.hc.fused 4 + decode.mv.q8_k512_rows 2, the branch's strix-halo scope), both built from qwen4-strix-dechc-r4 5dede16c (on main 13f41987). Same steps as run 47618345189 (q4_0): kernel tests, func, full gates of both (references from the s15 job), host-logits checks vs llama.cpp, text match; then perf short and long and 4 streams ABBA x3, profiles.",
+ "memory_bytes": 83000000000,
  "llama_spec": "matched",
- "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
+ "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
  "kit": null,
  "llamacpp": "b1397",
- "llamacpp_vulkan": "b12973",
  "jobs": [
   {
-   "name": "qwen4-35b-a3b-r9700-256k-ktest",
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
-   "require_preset_r9700": true,
+   "runner": "strix",
+   "group": "dcq5",
+   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
+   "memory_bytes": 83000000000,
    "kit": null,
    "llamacpp": "b1397",
-   "llamacpp_vulkan": "b12973",
-   "memory_bytes_r9700": 34000000000,
-   "served_context": 262144,
+   "name": "dcq5-gates",
+   "reference_cache": ".github/devlab/qwen4_s15_llama_b1397_refs.tgz",
+   "bundle": {
+    "run": "46554793632"
+   },
    "variants": [
     {
-     "name": "gen",
      "build": {
       "LOOM_MEMORY_CAP_GIB": "74"
      },
@@ -33,30 +34,127 @@
       "--memory-gib",
       "80"
      ],
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ]
+     "ref": "5dede16c54c7a10d7a8154e21effa58fb1c4e6a6",
+     "name": "ep"
     },
     {
-     "name": "live",
-     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@0d30b911492509dbda5bb6534ab5c82f6a3e7096",
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ]
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74",
+      "HC_WEIGHTS": "q5_0"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80"
+     ],
+     "ref": "5dede16c54c7a10d7a8154e21effa58fb1c4e6a6",
+     "name": "q5"
     }
    ],
    "steps": [
-    "ktest:gen",
-    "fullctx:gen:262056",
-    "gates:live:full"
+    "ktest:q5",
+    "func:q5",
+    "gates:ep:full",
+    "gates:q5:full",
+    "logits:ep",
+    "logits:q5",
+    "textmatch:ep",
+    "textmatch:q5"
+   ]
+  },
+  {
+   "runner": "strix",
+   "group": "dcq5",
+   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
+   "memory_bytes": 83000000000,
+   "kit": null,
+   "llamacpp": "b1397",
+   "name": "dcq5-perf",
+   "variants": [
+    {
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80"
+     ],
+     "ref": "5dede16c54c7a10d7a8154e21effa58fb1c4e6a6",
+     "name": "ep"
+    },
+    {
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74",
+      "HC_WEIGHTS": "q5_0"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80"
+     ],
+     "ref": "5dede16c54c7a10d7a8154e21effa58fb1c4e6a6",
+     "name": "q5"
+    }
    ],
-   "runner": "r9700"
+   "steps": [
+    "perf:ep:1",
+    "perf:q5:1",
+    "perf:q5:1",
+    "perf:ep:1",
+    "perf:ep:1",
+    "perf:q5:1",
+    "perf:q5:1",
+    "perf:ep:1",
+    "perf:ep:1",
+    "perf:q5:1",
+    "perf:q5:1",
+    "perf:ep:1",
+    "perf:ep:1:long",
+    "perf:q5:1:long",
+    "perf:q5:1:long",
+    "perf:ep:1:long",
+    "perf:ep:1:long",
+    "perf:q5:1:long",
+    "perf:q5:1:long",
+    "perf:ep:1:long",
+    "perf:ep:1:long",
+    "perf:q5:1:long",
+    "perf:q5:1:long",
+    "perf:ep:1:long",
+    "c4:ep",
+    "c4:q5",
+    "c4:q5",
+    "c4:ep",
+    "c4:ep",
+    "c4:q5",
+    "c4:q5",
+    "c4:ep",
+    "c4:ep",
+    "c4:q5",
+    "c4:q5",
+    "c4:ep",
+    "profile:ep",
+    "profile:q5"
+   ]
   }
  ]
 }
