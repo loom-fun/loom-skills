@@ -110,7 +110,7 @@ Both are fixed by building the roof from the data flow and revising it with what
 | Situation | Do |
 |---|---|
 | Wins its target row, no other row below its band | Keep it (a numerics-moving change once its gates pass, section 5) and re-profile so the next design starts from the new budget. |
-| Ties on speed but saves energy or GPU time (the row above) | Keep it as an optional switch and record how much it saves (GPU milliseconds per step and in which kernels, or joules per token). When a later change speeds up the kernels that compete for the same resource, compare it once more. It becomes the default only if that comparison wins a speed row by its band and it passes the correctness gates (section 5, "Correctness"). Otherwise it stays optional, with both results recorded. |
+| Ties on speed but saves energy or GPU time (section 3, "Does a change save energy or GPU time?") | Keep it as an optional switch and record how much it saves (GPU milliseconds per step and in which kernels, or joules per token). When a later change speeds up the kernels that compete for the same resource, compare it once more. It becomes the default only if that comparison wins a speed row by its band and it passes the correctness gates (section 5, "Correctness"). Otherwise it stays optional, with both results recorded. |
 | Ties on speed and saves nothing | Not the default; the switch stays selectable, the result is recorded, move on. |
 | Loses its row or costs another beyond its band | The default stays the old path; record the numbers and what bound the loser (ablate it), and design the next variant from that. A lost design is not a stop reason. |
 | Wins in isolation, ties end to end | Re-price: the share was smaller than assumed. Not a stop reason by itself. |
