@@ -104,8 +104,17 @@ def _down_phase(src, R, neg=False, merge=False, heads=False):
                           f"        {ww.group(1)} = index.assume %D{j}_wwr [range(%D{j}_wwr, 0, 7)] : index\n")
         if heads:
             k = b.index(f"  %D{j}_part_bytes = ")
-            hd += b[:k]
-            b = b[k:]
+            h, b = b[:k], b[k:]
+            if j:   # the activation loads are copy 0's (same tokens, same lane block): drop copy j's, read copy 0's values
+                blk = re.findall(rf"  %D{j}_q(\d+), %D{j}_da\1, %D{j}_xs\1 = scf\.if [^\n]*\n(?:    [^\n]*\n)*  \}} else \{{\n(?:    [^\n]*\n)*  \}}\n", h)
+                for m in re.finditer(rf"  %D{j}_q(\d+), %D{j}_da\1, %D{j}_xs\1 = scf\.if [^\n]*\n(?:    [^\n]*\n)*  \}} else \{{\n(?:    [^\n]*\n)*  \}}\n", h):
+                    h = h.replace(m.group(0), "")
+                assert len(blk) == 4, (j, len(blk))
+                for tk in range(4):
+                    for v in ("q", "da", "xs"):
+                        b = re.sub(rf"%D{j}_{v}{tk}\b", f"%D0_{v}{tk}", b)
+                        assert not re.search(rf"%D{j}_{v}{tk}\b", h)
+            hd += h
         if merge:
             bar = "  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n"
             assert b.count(bar) == 1, "gen_hc_exact: one workgroup barrier in the down body"
