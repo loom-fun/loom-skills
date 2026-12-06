@@ -1,5 +1,5 @@
 {
- "_comment": "udport: UD-Q4_K_XL rebuilt from qwen4-ud 5bf0bb41 (the MTP sidecar as the draft parameter scope: the staged package read the sidecar's Q8_0 token_embd/output, garbage output; chat thinking-toggle fix). R9700: kernel tests, func, perf drafted/undrafted, profile, 4 streams, full gates, full context. Strix Halo: func, kernel tests, full gates, perf x3 short/long, 4 streams.",
+ "_comment": "udport smoke (coordinator rule: a cheap check before any full job): UD-Q4_K_XL rebuilt from qwen4-ud 5bf0bb41, one func pass and one short perf row per GPU: coherent text and draft acceptance in 0.1-0.9. full_steps = the full jobs that follow when it passes.",
  "memory_bytes": 84000000000,
  "llama_spec": "matched",
  "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@639b9819fc0cf99c8882415d0b02956b08f69a7c",
@@ -145,14 +145,8 @@
     }
    ],
    "steps": [
-    "ktest:fix",
     "func:fix",
-    "perf:fix:1",
-    "perf:fixnd:1",
-    "profile:fix",
-    "c4:fix",
-    "gates:fix:full",
-    "fullctx:fix"
+    "perf:fix:1"
    ]
   },
   {
@@ -280,18 +274,34 @@
    ],
    "steps": [
     "func:fix",
-    "ktest:fix",
-    "gates:fix:full",
-    "perf:fix:1",
-    "perf:fix:1",
-    "perf:fix:1",
-    "perf:fix:1:long",
-    "perf:fix:1:long",
-    "perf:fix:1:long",
-    "c4:fix",
-    "c4:fixnd"
+    "perf:fix:1"
    ],
    "memory_bytes": 84000000000
   }
- ]
+ ],
+ "full_steps": {
+  "ud-q4xl-r97fix": [
+   "ktest:fix",
+   "func:fix",
+   "perf:fix:1",
+   "perf:fixnd:1",
+   "profile:fix",
+   "c4:fix",
+   "gates:fix:full",
+   "fullctx:fix"
+  ],
+  "ud-q4xl-sfix": [
+   "func:fix",
+   "ktest:fix",
+   "gates:fix:full",
+   "perf:fix:1",
+   "perf:fix:1",
+   "perf:fix:1",
+   "perf:fix:1:long",
+   "perf:fix:1:long",
+   "perf:fix:1:long",
+   "c4:fix",
+   "c4:fixnd"
+  ]
+ }
 }
