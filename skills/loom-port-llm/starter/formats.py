@@ -5,7 +5,7 @@ gets its dequant helper. Standard library only (pick_gguf.py runs before anythin
 FMT = {  # bytes per superblock of SB[fmt] values
     "q4_k": 144, "q5_k": 176, "q6_k": 210, "q8_0": 34, "f32": 128,
     # low-bit formats of unsloth UD / bartowski quants (helpers in quant_values.loom, appended when used)
-    "q4_0": 18, "iq4_nl": 18, "iq4_xs": 136, "q3_k": 110, "iq3_s": 110,
+    "q4_0": 18, "iq4_nl": 18, "iq4_xs": 136, "q3_k": 110, "iq3_s": 110, "q2_k": 84,
     "q5_0": 22,  # projections whose rows aren't a multiple of 256 in llama.cpp Q4_K_M quants: gen_llm.Q5_0, emitted when used
     "f16": 64,   # small F16 projections of unsloth UD quants (Qwen3.5 ssm_alpha/beta): @g_f16_values, emitted when used
     "bf16": 64,  # BF16 matrices (vendor drafters published only in BF16, used as-is): @g_bf16_values, emitted when used
@@ -16,8 +16,8 @@ FMT = {  # bytes per superblock of SB[fmt] values
     "mxfp4s": 16,
 }
 SB = {"q4_k": 256, "q5_k": 256, "q6_k": 256, "q8_0": 32, "f32": 32,
-      "q4_0": 32, "iq4_nl": 32, "iq4_xs": 256, "q3_k": 256, "iq3_s": 256, "q5_0": 32, "f16": 32, "bf16": 32, "mxfp4": 32, "mxfp4s": 32}
-LOWBIT = {"q4_0", "iq4_nl", "iq4_xs", "q3_k", "iq3_s"}
+      "q4_0": 32, "iq4_nl": 32, "iq4_xs": 256, "q3_k": 256, "iq3_s": 256, "q2_k": 256, "q5_0": 32, "f16": 32, "bf16": 32, "mxfp4": 32, "mxfp4s": 32}
+LOWBIT = {"q4_0", "iq4_nl", "iq4_xs", "q3_k", "iq3_s", "q2_k"}
 # Formats whose decode matvecs and head take int8 activations (ACT_Q8): gen_llm.py has their @g_<fmt>_icodes.
 import os as _os
 # MXFP4 split planes (choice decode.mxfp4s.act_q8, env MXFP4S_Q8): opt-in per model, gen_mxfp4s.mxfp4s_icodes.
