@@ -1426,8 +1426,8 @@ def _defer_rows(text, G, CW, RL):
             + (_lazy_rec(G) + "  scf.if %dfr_wr {\n" if lazy_enabled() else "  scf.if %rank_spec {\n")
             + "".join(f"    vector.store %pinit{j}, %next_view[%si{j}]{nt} : {VR}, view<{NS}xf32>\n" for j in J)
             + "  }\n")
-    if fold_unroll() == 2:
-        code = _fold_u2(code, G, CW, VR, V, J)
+    if fold_unroll() > 1:
+        code = (_fold_u2(code, G, CW, VR, V, J) if fold_unroll() == 2 else _fold_un(code, G, CW, VR, V, J, fold_unroll()))
     sub(anchor, code + anchor)
     for j in J:
         sub(f"%s{j} = %init{j} : {VR}", f"%s{j} = %pinit{j} : {VR}")
@@ -1435,10 +1435,12 @@ def _defer_rows(text, G, CW, RL):
 
 
 def fold_unroll():
-    """decode.spec.gdn_fold_unroll (GDN_FOLD_U, gfx11 program sets): 2 = the pending-fold loop of g_gdn_recurrence_rec takes two steps
-    per trip with both steps' loads issued first (the second step's result selected only when it is pending: exact)."""
+    """decode.spec.gdn_fold_unroll (GDN_FOLD_U, gfx11 program sets): N (2, 4, 8) = the pending-fold loop of g_gdn_recurrence_rec takes N
+    steps per trip with every step's loads issued first (a step's result selected only when it is pending: exact)."""
     g11 = os.environ.get("LOOM_RDNA4", "1").strip().lower() in ("", "0", "false", "no", "off")
-    return int(os.environ.get("GDN_FOLD_U", "1") or 1) if g11 and _defer_env() else 1
+    u = int(os.environ.get("GDN_FOLD_U", "1") or 1) if g11 and _defer_env() else 1
+    assert u in (1, 2, 4, 8), u
+    return u
 
 
 def _fold_u2(code, G, CW, VR, V, J):
@@ -1469,6 +1471,46 @@ def _fold_u2(code, G, CW, VR, V, J):
                      f"    %dfr_nb{j} = vector.fmaf %dfr_kvb, %dfr_dkvb{j}, %dfr_sb{j} : {VR}\n"
                      f"    %dfr_n{j} = scf.select %dfr_pb_ok, %dfr_nb{j}, %dfr_na{j} : {VR}\n" for j in J)
            + f"    scf.yield {', '.join(f'%dfr_n{j}' for j in J)} : {V}\n  }}\n")
+    return code[:i] + new + code[e:]
+
+
+def _fold_un(code, G, CW, VR, V, J, N):
+    """The pending-fold loop of _defer_rows, N steps per trip (fold_unroll): every step's factors loaded first (rows past the
+    pending count clamped in bounds), then the steps in order, step i's result kept only when it is pending (exact)."""
+    HK, DK, VD, HV = G["HK"], G["DK"], G["VD"], G["HV"]
+    i = code.index(f"  {', '.join(f'%pinit{j}' for j in J)} = scf.for %dfr_p = ")
+    e = code.index(f"    scf.yield {', '.join(f'%dfr_n{j}' for j in J)} : {V}\n  }}\n") + len(f"    scf.yield {', '.join(f'%dfr_n{j}' for j in J)} : {V}\n  }}\n")
+
+    def ld(x, row):
+        return (f"    %dfr_kv{x} = vector.load %dfr_k[{row}, %q_row] : view<{FOLD_W}x{HK * DK}xf32> -> {VR}\n"
+                f"    %dfr_dec{x} = view.load %dfr_d[{row}, %dfr_dc] : view<{FOLD_W}x{VD + HV}xf32> -> f32\n"
+                f"    %dfr_decv{x} = vector.splat %dfr_dec{x} : {VR}\n"
+                + "".join(f"    %dfr_dk{x}{j} = view.load %dfr_d[{row}, %dfr_c{j}] : view<{FOLD_W}x{VD + HV}xf32> -> f32\n"
+                          f"    %dfr_dkv{x}{j} = vector.splat %dfr_dk{x}{j} : {VR}\n" for j in J))
+    new = (f"  %dfr_cun = index.constant {N} : index\n  %dfr_cun1 = index.constant {N - 1} : index\n"
+           f"  %dfr_nn = index.add %dfr_n, %dfr_cun1 : index\n"
+           f"  %dfr_nh = index.div %dfr_nn, %dfr_cun : index\n  %dfr_cl = index.constant {FOLD_W - 1} : index\n"
+           f"  {', '.join(f'%pinit{j}' for j in J)} = scf.for %dfr_h = [%c0 to %dfr_nh step %c1i]({', '.join(f'%dfr_s{j} = %init{j} : {VR}' for j in J)}) -> ({V}) {{\n"
+           "    %dfr_p0_v = index.mul %dfr_h, %dfr_cun : index\n")
+    for x in range(N):
+        new += (f"    %dfr_cx{x} = index.constant {x} : index\n"
+                f"    %dfr_px{x}_v = index.add %dfr_p0_v, %dfr_cx{x} : index\n"
+                f"    %dfr_ok{x} = index.cmp ult, %dfr_px{x}_v, %dfr_n : index\n"
+                f"    %dfr_pc{x} = index.min %dfr_px{x}_v, %dfr_cl : index\n"
+                f"    %dfr_pr{x} = index.assume %dfr_pc{x} [range(%dfr_pc{x}, 0, {FOLD_W - 1})] : index\n")
+    for x in range(N):
+        new += ld(f"x{x}", f"%dfr_pr{x}")
+    prev = {j: f"%dfr_s{j}" for j in J}
+    for x in range(N):
+        for j in J:
+            new += (f"    %dfr_sx{x}_{j} = vector.mulf {prev[j]}, %dfr_decvx{x} : {VR}\n"
+                    f"    %dfr_nx{x}_{j} = vector.fmaf %dfr_kvx{x}, %dfr_dkvx{x}{j}, %dfr_sx{x}_{j} : {VR}\n")
+            if x == 0:   # trip h has at least one pending step
+                prev[j] = f"%dfr_nx{x}_{j}"
+            else:
+                new += f"    %dfr_kx{x}_{j} = scf.select %dfr_ok{x}, %dfr_nx{x}_{j}, {prev[j]} : {VR}\n"
+                prev[j] = f"%dfr_kx{x}_{j}"
+    new += f"    scf.yield {', '.join(prev[j] for j in J)} : {V}\n  }}\n"
     return code[:i] + new + code[e:]
 
 

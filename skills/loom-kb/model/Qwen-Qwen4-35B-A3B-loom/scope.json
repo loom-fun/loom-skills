@@ -317,6 +317,20 @@
     "prep.quant.first_max": true
    },
    "evidence": "Kernel case propose_head_rows (the Q4_0 copy of the real Q6_K head, PROPOSE_HEAD=q4_0) on Strix Halo, DevLab run 47605853027 and local: element 140720 1.3563 vs 1.2209 expected (atol 0.1186). A GPU dump of the prepared copy: row 8880 has 2 blocks whose largest positive and negative values tie in magnitude (block 32: -0.05603 at 6, +0.05603 at 30); the legacy rule took the positive one, so d had the wrong sign and every code of the block differed; the head matvec on the GPU's copy gives the GPU's value exactly. With first_max the case passes on the same data (and on fresh data). Exact against llama.cpp's quantize_row_q4_0_ref. Both program sets: the R9700 set prepares the same head copy."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "decode.attn.rope_spread": 3,
+    "decode.spec.gdn_lazy_fold": true,
+    "decode.spec.gdn_fold_unroll": 2,
+    "qsa.decode.attend_kvonce": true
+   },
+   "evidence": "qwen4-strix-decattn lane, local Strix Halo, on the s15 head be91b29c (draft depth 2, dedup_live, prep first_max). All four bit-exact: GPU kernel tests with real weights qk_rope x3, gdn_fold_defer (+ _recqk), qsa_attend_kvonce, with negative controls gdn_lazy_fold_negcontrol and qsa_attend_kvonce_negcontrol that fail (8/8); greedy acceptance identical to the base in every run (0.500 / 0.679 / 0.512). HAL (depth 3, s13 stack): g_gdn_recurrence_rec 27.5 -> 24.4 us short, 28.0 -> 25.0 at 2k, 28.1 -> 24.7 at 32k (lazy fold: the 2 MiB state write only when the pending steps no longer fit 8; unroll 2: both steps' loads first; unroll 8 is slower, 26.4 us); qsa_attend_split 80.7 -> 68.9 us at 2k, 87.5 -> 71.7 at 32k (each iteration's K / V rows staged in LDS once per workgroup); g_qk_rope_store 8.0 -> 6.6 us. End to end at depth 2 vs the s15 head, perf.sh seed 7, one server per config, interleaved base / new / new / base: decode 90.65 -> 91.50 tok/s (+0.9 %), decode_2k 95.98 -> 97.62 (+1.7 %), decode_32k 78.04 -> 79.62 (+2.0 %), c4_steady 189.0 -> 196.8 (inside its run-to-run band). gfx11 program sets only (the R9700 programs are byte-identical)."
   }
  ]
 }
