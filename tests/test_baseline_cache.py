@@ -191,6 +191,7 @@ echo "BCOK=$BCOK ${{BCA[*]:-}}"
         return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=dict(os.environ, **env)).stdout
 
 
+@unittest.skipUnless(sys.platform.startswith("linux"), "DevLab shell runs only on Linux")
 class KeyGaps(unittest.TestCase):
     SHA = "a" * 40
     LOCK = {"files": [{"origin": "@checkpoint/m.gguf", "sha256": "b" * 64}]}
