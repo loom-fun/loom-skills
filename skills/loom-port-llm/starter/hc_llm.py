@@ -379,7 +379,7 @@ class HC:
         """Kernel defs of every g_hc_* / g_hcks / g_hcmx / g_split_qkv_gate / g_mtp_hc_* launch in TEXT (base names: live_row_skip
         makes the _lv copies), the fused GEMMs with their gfx12 twins when RDNA4 twins are on."""
         used = set(re.findall(r"@(g_hc_\w+|g_split_qkv_gate|g_mtp_hc_\w+|g_spec_rmsnorm_w)\[", text))
-        out = [gen_hc_exact.emit(n, self.geo, self.mv_src) if n.startswith("g_hc_fx") else
+        out = [gen_hc_exact.emit(n, self.geo, self.mv_src) if n.startswith("g_hc_fx_") else
                gen_hc_epi.emit(n, self.geo, self.mv_src) if n.startswith(("g_hc_dna", "g_hc_upm")) else
                gen_hc_fused.emit(n, self.geo) if n.startswith("g_hc_fd") else gen_hc.emit(n, self.geo) for n in sorted(used)]
         for n in sorted(set(re.findall(r"@(g_hc(?:ks|mx)_\w+)\[", text))):
