@@ -367,6 +367,17 @@
     "prefill.hc.mix_tile128": true
    },
    "evidence": "Lane pfhc (qwen4-strix-pfhc), local Strix Halo 123 W, on top of prefill.hc.mix_tail; bit-exact (kernel tests hc_kl128_256/512/4096 + _xp twins at atol 0 on h, h16, row scales, incl. a padding 128-row tile inside a live 256-row tile; negcontrol without g_hc_fx16 fails). Chain bench (4096-row epoch, 2209 live, batch 32): up+mix 466-489 -> 433-438 us per launch. HAL pf2k: up+mix 18.7 -> 16.4 us/token, busy 344.3 -> 339.8; pf8k (back to back) up+mix 19.0 -> 15.5, busy 326.4 -> 310.2. ABAB x2 seed-7 perf.py vs mix_tail alone: pf1k/2k 2651/3005 -> 2671/3026, pf8k/16k/32k 3235/3024/2865 -> 3245/3041/2893 (+0.3..1.0 %, every row on the mean; sessions overlap), decode, decode_2k, decode_32k, c4 tie; greedy reply to a 3.1k prompt identical. R9700 not measured."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "prefill.hc.dead_tile": true
+   },
+   "evidence": "Lane pfhc (qwen4-strix-pfhc), local Strix Halo 123 W, on top of prefill.hc.mix_tail + mix_tile128; bit-exact (kernel tests hc_dskt_512/4096, hc_klz128_256/512/4096 at atol 0; negcontrols hc_dskt_512_negcontrol and hc_klz128_256_negcontrol fail). Programs differ only in %huge prefill launches (78 post dsk -> dskt, 160 mix kl -> klz); decode and verify programs identical. HAL pf2k busy 338.5/341.6 -> 332.7/330.6 us/token, HC bucket 71.1 -> 64.1. Two sessions per build, perf.sh seed 7: pf1k 2717 -> 2736 (+0.7 %), pf2k 3020 -> 3074 (+1.8 %, separated), pf8k 3203 -> 3220 (+0.5 %), pf16k 3003 -> 3041 (+1.3 %, separated), pf32k 2861 -> 2888 (+0.9 %, separated); decode -0.9 %, decode_2k -0.8 %, decode_32k tie, c4 -0.6 % (identical decode programs: noise). R9700 not measured."
   }
  ]
 }
