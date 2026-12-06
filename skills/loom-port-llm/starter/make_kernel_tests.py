@@ -4196,6 +4196,36 @@ if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1":
   check.return
 }}
 """)
+        import gen_moe as _GMk
+        def route_lg_lines(t, skip_lg=False):
+            """choice moe.route.decode_lg: g_moe_route_xt + g_moe_route_xk(_sg) beside g_moe_route (+ g_moe_shared_gate): ids, weights and
+            (sg) the shared gate bit-equal. skip_lg (negative control): the top-k reads never-written logits, so the equalities must fail."""
+            sgk = _GMk.route_lg_sg() and SHG and sty == "f32"
+            return f"""  %ids_lg = check.generate.fill value(0) : tensor<{t}x{KU}xi32>
+  %wts_lg = check.generate.fill value(0.0) : tensor<{t}x{KU}xf32>
+  %rlg_lg = check.generate.fill value(0.0) : tensor<{t}x{E_}xf32>
+""" + ("" if skip_lg else f"""  kernel.launch @g_moe_route_xt[%t](%t, %h, %wr, %rlg_lg) : [index](index, tensor<{t}x{H}xf32>, {wr_t}, tensor<{t}x{E_}xf32>)
+""") + (f"""  %sg_lg = check.generate.fill value(0.0) : tensor<{t}xf32>
+  kernel.launch @g_moe_route_xk_sg[%t](%t, %h, %wr, %b, %ids_lg, %wts_lg, %rlg_lg, %wsg, %sg_lg) : [index](index, tensor<{t}x{H}xf32>, {wr_t}, tensor<{E_}xf32>, tensor<{t}x{KU}xi32>, tensor<{t}x{KU}xf32>, tensor<{t}x{E_}xf32>, {wsg_t}, tensor<{t}xf32>)
+  check.expect.equal actual(%sg_lg) expected(%sg) : tensor<{t}xf32>
+""" if sgk else f"""  kernel.launch @g_moe_route_xk[%t](%t, %h, %wr, %b, %ids_lg, %wts_lg, %rlg_lg) : [index](index, tensor<{t}x{H}xf32>, {wr_t}, tensor<{E_}xf32>, tensor<{t}x{KU}xi32>, tensor<{t}x{KU}xf32>, tensor<{t}x{E_}xf32>)
+""") + f"""  check.expect.equal actual(%ids_lg) expected(%ids) : tensor<{t}x{KU}xi32>
+  check.expect.equal actual(%wts_lg) expected(%wts) : tensor<{t}x{KU}xf32>
+"""
+        if _GMk.route_lg():   # the token-shared router at the verify-step token counts (+ a 6-token step), and its negative control
+            for tt in (1, 4, 6):
+                chain(tt, f"_g{tt}")
+                cases.append(f"""check.case public @moe_route_xt_{li}_t{tt} {{
+{common(tt, f"_g{tt}")}  kernel.launch @g_moe_route[%t](%t, %h, %wr, %b, %ids, %wts) : [index](index, tensor<{tt}x{H}xf32>, {wr_t}, tensor<{E_}xf32>, tensor<{tt}x{KU}xi32>, tensor<{tt}x{KU}xf32>)
+  check.expect.equal actual(%ids) expected(%eids) : tensor<{tt}x{KU}xi32>
+{route_lg_lines(tt)}  check.return
+}}
+""")
+            cases.append(f"""check.case public @moe_route_xt_{li}_t4_negcontrol {{
+{common(4, "_g4")}  kernel.launch @g_moe_route[%t](%t, %h, %wr, %b, %ids, %wts) : [index](index, tensor<4x{H}xf32>, {wr_t}, tensor<{E_}xf32>, tensor<4x{KU}xi32>, tensor<4x{KU}xf32>)
+{route_lg_lines(4, skip_lg=True)}  check.return
+}}
+""")
         # prefill chain: 70 live tokens (two 64-row GEMM tiles' worth of rows per busy expert, partial tiles)
         t = 70; chain(t, "_p")
         SGT = f"tensor<{t}xf32>, " if SHG else ""

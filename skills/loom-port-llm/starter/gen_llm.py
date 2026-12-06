@@ -801,6 +801,94 @@ kernel.def export("g_quant_q8") @g_quant_q8(%rows: index, %width: index) {
 """
 
 
+def quant_q8_lanes(common):   # applied to ICODES (g_quant_q8 lives there)
+    """choice decode.quant.q8_lanes (QUANT_Q8_LANES=8, opt-in): g_quant_q8 with 8 lanes per 32-value group (4 values each,
+    256-thread workgroups of 32 groups) instead of one lane per group. Same arithmetic per value (amax by xor-shuffle max,
+    d = amax / 127, q = round(x / d), F16-rounded d, the codes' sum added as exact small integers), so the same bytes; the
+    one-lane form ran a serial chain of 32 divides per lane (~4 us per launch in a decode step for 2048-4096 values)."""
+    a = common.index('kernel.def export("g_quant_q8") @g_quant_q8(')
+    b = common.index("\n}\n", common.index("kernel.return", a)) + 3
+    xs = lambda v, p, op: "".join(f"""    %{p}_s{d}, %{p}_u{d} = kernel.subgroup.shuffle<xor> {v if d == 1 else f"%{p}_r{d // 2}"}, %qd{d}, %qw32 : f32, i32, i32
+    %{p}_r{d} = scalar.{op} {v if d == 1 else f"%{p}_r{d // 2}"}, %{p}_s{d} : f32
+""" for d in (1, 2, 4))
+    k = f"""kernel.def export("g_quant_q8") @g_quant_q8(%rows: index, %width: index) {{
+  %c1 = index.constant 1 : index
+  %c32 = index.constant 32 : index
+  %c31 = index.constant 31 : index
+  %c256 = index.constant 256 : index
+  %groups = index.div %width, %c32 : index
+  %gp = index.add %groups, %c31 : index
+  %wgs = index.div %gp, %c32 : index
+  kernel.launch.config workgroups(%wgs, %rows, %c1) workgroup_size(%c256, %c1, %c1) : index
+}} launch(%rows_arg: index, %width_arg: index, %x: buffer, %xq: buffer) {{
+  %rows = index.assume %rows_arg [range(%rows_arg, 1, 8192)] : index
+  %width = index.assume %width_arg [range(%width_arg, 32, 262144), multiple_of(%width_arg, 32)] : index
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c8 = index.constant 8 : index
+  %c32 = index.constant 32 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %c127 = scalar.constant 127.0 : f32
+  %zero_i = scalar.constant 0 : i32
+  %zero4 = vector.splatf 0.0 : vector<4xf32>
+  %qd1 = scalar.constant 1 : i32
+  %qd2 = scalar.constant 2 : i32
+  %qd4 = scalar.constant 4 : i32
+  %qw32 = scalar.constant 32 : i32
+  %groups = index.div %width, %c32 : index
+  %wg = kernel.workgroup.id<x> : index
+  %row_id = kernel.workgroup.id<y> : index
+  %row = index.assume %row_id [lt(%row_id, %rows)] : index
+  %t0 = kernel.workitem.id<x> : index
+  %tid = index.assume %t0 [range(%t0, 0, 255)] : index
+  %lg = index.div %tid, %c8 : index
+  %sub0 = index.rem %tid, %c8 : index
+  %sub = index.assume %sub0 [range(%sub0, 0, 7)] : index
+  %gbase = index.mul %wg, %c32 : index
+  %gi = index.add %gbase, %lg : index
+  %ok = index.cmp ult, %gi, %groups : index
+  // lanes of a group past the row keep shuffling (every lane of the wave takes part) on group 0's values, and store nothing
+  %gc = scf.select %ok, %gi, %c0 : index
+  %g = index.assume %gc [lt(%gc, %groups)] : index
+  %x_view = buffer.view %x[%zero] : buffer -> view<[%rows]x[%groups]x8x4xf32>
+  %q_view = buffer.view %xq[%zero] : buffer -> view<[%rows]x[%groups]x8xi32>
+  %m_bytes = index.cast %width : index to offset
+  %m_off = index.scale %rows, %m_bytes : index, offset -> offset
+  %m_view = buffer.view %xq[%m_off] : buffer -> view<[%rows]x[%groups]x2xf32>
+  %v = vector.load %x_view[%row, %g, %sub, %c0] : view<[%rows]x[%groups]x8x4xf32> -> vector<4xf32>
+  %a = vector.absf %v : vector<4xf32>
+  %am = vector.reduce<maxnumf> %a, %zero_f : vector<4xf32>, f32
+{xs("%am", "qam", "maxnumf")}  %d = scalar.divf %qam_r4, %c127 : f32
+  %nz = scalar.cmpf one, %qam_r4, %zero_f : f32
+  %dv = vector.splat %d : vector<4xf32>
+  %sc = vector.divf %v, %dv : vector<4xf32>
+  %rd = vector.roundf %sc : vector<4xf32>
+  %nzv = vector.splat %nz : vector<4xi1>
+  %rs = vector.select %nzv, %rd, %zero4 : vector<4xf32>
+  %q = vector.fptosi %rs : vector<4xf32> to vector<4xi8>
+  %qw = vector.bitcast %q : vector<4xi8> to vector<1xi32>
+  %qi = vector.fptosi %rs : vector<4xf32> to vector<4xi32>
+  %qs = vector.reduce<addi> %qi, %zero_i : vector<4xi32>, i32
+  %qsf0 = scalar.sitofp %qs : i32 to f32
+{xs("%qsf0", "qsm", "addf")}  %dh = scalar.fptrunc %d : f32 to f16
+  %da = scalar.extf %dh : f16 to f32
+  scf.if %ok {{
+    vector.store %qw, %q_view[%row, %g, %sub] : vector<1xi32>, view<[%rows]x[%groups]x8xi32>
+    %first = index.cmp eq, %sub, %c0 : index
+    scf.if %first {{
+      %meta = vector.from_elements %da, %qsm_r4 : vector<2xf32>
+      vector.store %meta, %m_view[%row, %g, %c0] : vector<2xf32>, view<[%rows]x[%groups]x2xf32>
+    }}
+  }}
+  kernel.return
+}}
+"""
+    return common[:a] + k + common[b:]
+
+
+if int(os.environ.get("QUANT_Q8_LANES", "0") or 0) == 8:   # choice decode.quant.q8_lanes
+    ICODES = quant_q8_lanes(ICODES)
+
 # choice decode.q6k.swar (env Q6K_SWAR=1): @g_q6_k_icodes assembles the signed codes on 32-bit words (four codes per
 # operation) instead of vector<32xi8> shifts / masks / subtracts, which lower to one VALU operation per byte or byte pair
 # (v_bfe / v_perm / v_pk_lshrrev_b16: about 3x the VALU work of Q4_K, the bound of the Q6_K expert down matvec on gfx1151
@@ -6832,6 +6920,8 @@ def moe_kernels(row_scale, gemm_fn):
     rty = TENS[f"blk.{MOE['leading_dense']}.ffn_gate_inp.weight"]["type"]
     a = (H, MOE["experts"], MOE["used"], MOE["gating"], MOE["norm_weights"], MOE["probs_bias"] or MOE.get("router_bias", False), rty)
     parts = [GM.route(*a, scale=MOE.get("scale", 1.0)), GM.route_prefill_live(*a, scale=MOE.get("scale", 1.0)), GM.row_scale_tiles(row_scale)]
+    if GM.route_lg():   # choice moe.route.decode_lg (the launches: the post-pass in __main__)
+        parts.append(GM.route_lg_kernels(*a, scale=MOE.get("scale", 1.0)))
     if moe_route_gemm():
         import gen_gemm_rdna4 as _r4
         if _r4.enabled():
@@ -8233,8 +8323,48 @@ if __name__ == "__main__":
         from rope_qg import fuse as _rope_qg
         text, _nqg = _rope_qg(text)
         print("rope_qg launches:", _nqg)
+    if __import__("gen_moe").route_lg():   # choice moe.route.decode_lg: each decode router launch -> token-shared logits + top-k
+        _sgx = __import__("gen_moe").route_lg_sg()   # (+ the shared-expert gate, MOE_ROUTE_LG_SG)
+        def _xt(mm):
+            ind, rx, rt, bias, wty, bty = mm.groups()
+            li = rt[len("%router_"):]
+            sg = _sgx and rx == "%h" and re.search(rf'%wsg_{li} = command\.parameter %weights, "[^"]+" : view<{H}xf32>', text)
+            return (f"{ind}kernel.launch @g_moe_route_xt[%t](%t, {rx}, {rt}, %rt_slg) : [index](index, buffer, {wty}, buffer)\n"
+                    f"{ind}kernel.launch @g_moe_route_xk{'_sg' if sg else ''}[%t](%t, {rx}, {rt}, {bias}, %ids, %wts, %rt_slg"
+                    + (f", %wsg_{li}, %sg" if sg else "") + f") : [index](index, buffer, {wty}, {bty}, buffer, buffer, buffer"
+                    + (f", view<{H}xf32>, buffer" if sg else "") + ")\n")
+        text, _nxt = re.subn(r"(?m)^( *)kernel\.launch @g_moe_route\[%t\]\(%t, (%\w+), (%router_\d+), (%\w+), %ids, %wts\) : "
+                             r"\[index\]\(index, buffer, (view<\d+x\w+>), ([^,]+), buffer, buffer\)\n", _xt, text)
+        def _al(mm):   # rows: the token count %ids is sized by
+            tv = re.findall(r"%ids_size = index\.scale (%\w+),", text[:mm.start()])[-1]
+            return f"""  %rt_slg_bytes = index.constant {MOE["experts"] * 4} : offset
+  %rt_slg_size = index.scale {tv}, %rt_slg_bytes : index, offset -> offset
+  %rt_slg = buffer.alloca<global> align(256) %rt_slg_size : buffer
+""" + mm.group(0)
+        text, _nal = re.subn(r"(?m)^  %wts = buffer\.alloca<global> align\(256\) %ids_size : buffer\n", _al, text)
+        assert _nxt and _nal and "@g_moe_route[" not in text, ("route_lg", _nxt, _nal)
+        print("route_lg: decode router launches split:", _nxt)
     if os.environ.get("LIVE_ROW_SKIP", "1") != "0":   # =0 A/B it off
         text = live_row_skip(text)
+    if __import__("gen_moe").route_lg_sg():   # choice moe.route.decode_lg (MOE_ROUTE_LG_SG): g_moe_route_xk_sg writes sg in decode
+        # epochs, so the non-gemm branch of each `scf.if %gemm {shared_gate_f32_lv} else {shared_gate_f32}` goes
+        text, _nsg = re.subn(r"(?m)^( *)\} else \{\n *kernel\.launch @g_moe_shared_gate_f32\[%t\]\(%t, %h, %wsg_\w+, %sg\) : [^\n]*\n\1\}\n", r"\1}\n", text)
+        # elsewhere (the verify / proposal programs) the gate launch precedes `scf.if %gemm {..sorted combine..} else {..route_tk_sg..}`:
+        # it runs in the gemm branch only
+        _nw = 0
+        def _wrap(mm):
+            nonlocal_n = mm.end()
+            nxt = text[nonlocal_n:nonlocal_n + 20000].split("kernel.launch @g_moe_combine[", 1)[0]
+            if re.search(r"kernel\.launch @g_moe_route_xk_sg\[%t\]\(%t, %h, [^\n]*, " + re.escape(mm.group(2)) + r", %sg\)", nxt):
+                _wrapped.append(1)
+                return f"{mm.group(1)}scf.if %gemm {{\n{mm.group(1)}  {mm.group(0).strip()}\n{mm.group(1)}}}\n"
+            return mm.group(0)
+        _wrapped = []
+        text = re.sub(r"(?m)^( *)kernel\.launch @g_moe_shared_gate_f32\[%t\]\(%t, %h, (%wsg_\w+), %sg\) : [^\n]*\n", _wrap, text)
+        _nw = len(_wrapped)
+        _left = text.count("@g_moe_shared_gate_f32[") - _nw
+        assert _nsg + _nw and not _left, ("route_lg_sg: decode shared gate launches left", _nsg, _nw, _left)
+        print("route_lg_sg: decode shared-gate launches folded:", _nsg)
     if GDN:   # choice prefill.gdn.ab_live (gen_ab_live.py): alpha/beta matvecs skip all-padding token groups
         import gen_ab_live
         if gen_ab_live.on():
