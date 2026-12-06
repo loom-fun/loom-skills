@@ -1,24 +1,172 @@
 {
- "_comment": "Qwen4-35B-A3B on the R9700 at 262144 context, follow-up of run 47463598210 (func, ktest, vtest, ABBA perf vs the live set, long rows, 4 streams and full gates of the generated package; programs b04f2881): kernel tests with the windowed-histogram and tie cases of the split selection (programs unchanged), a full-context completion at the R9700 preset's context (the first run's fullctx took the default preset's), and full gates of the live hand-made R9700 set (live, 0d30b911) for the agent gates' attribution. Strix Halo is carried over (its program set does not change).",
- "memory_bytes": 72000000000,
- "llama_spec": "matched",
- "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
+ "_comment": "KL accuracy gate calibration + s17 candidates vs the committed f32 reference (.github/devlab/kl)",
+ "memory_bytes": 83000000000,
+ "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@d61ea9636e8f689e3545c5ecce8a4d7d7f04b667",
  "kit": null,
  "llamacpp": "b1397",
- "llamacpp_vulkan": "b12973",
  "jobs": [
   {
-   "name": "qwen4-35b-a3b-r9700-256k-ktest",
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
-   "require_preset_r9700": true,
-   "kit": null,
-   "llamacpp": "b1397",
-   "llamacpp_vulkan": "b12973",
-   "memory_bytes_r9700": 34000000000,
-   "served_context": 262144,
+   "name": "kl-card",
+   "runner": "strix",
    "variants": [
     {
-     "name": "gen",
+     "name": "card"
+    }
+   ],
+   "bundle": {
+    "run": "46554793632"
+   },
+   "steps": [
+    "kl:card:decode",
+    "kl:card:prefill:32"
+   ]
+  },
+  {
+   "name": "kl-card188",
+   "runner": "strix",
+   "variants": [
+    {
+     "name": "card188",
+     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@188cdd6ee83641cf248080c2b1416e972eba8a24"
+    }
+   ],
+   "bundle": {
+    "run": "46554793632"
+   },
+   "steps": [
+    "kl:card188:decode",
+    "kl:card188:prefill:32"
+   ]
+  },
+  {
+   "name": "kl-c042",
+   "runner": "strix",
+   "variants": [
+    {
+     "name": "c042",
+     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@042b260035d9b598e5c0e3a1bd9759220150d1cd"
+    }
+   ],
+   "bundle": {
+    "run": "46554793632"
+   },
+   "steps": [
+    "kl:c042:decode",
+    "kl:c042:prefill:32"
+   ]
+  },
+  {
+   "name": "kl-s16",
+   "runner": "strix",
+   "variants": [
+    {
+     "name": "s16",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80",
+      "--draft-depth",
+      "2",
+      "--max-tokens",
+      "65536"
+     ],
+     "ref": "c3f4090e6db17e9a46acacc6eb1a48f3b74f71f6"
+    }
+   ],
+   "bundle": {
+    "run": "46554793632"
+   },
+   "steps": [
+    "kl:s16:decode",
+    "kl:s16:prefill:32"
+   ]
+  },
+  {
+   "name": "kl-rebuild",
+   "runner": "strix",
+   "variants": [
+    {
+     "name": "rebuild",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74",
+      "HC_PF_REBUILD": "1"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80",
+      "--draft-depth",
+      "2",
+      "--max-tokens",
+      "65536"
+     ],
+     "ref": "3e5fdff04973dca4fe849702de956343b4aa98e7"
+    }
+   ],
+   "bundle": {
+    "run": "46554793632"
+   },
+   "steps": [
+    "kl:rebuild:decode",
+    "kl:rebuild:prefill:32"
+   ]
+  },
+  {
+   "name": "kl-s16b",
+   "runner": "strix",
+   "variants": [
+    {
+     "name": "s16b",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80",
+      "--draft-depth",
+      "2",
+      "--max-tokens",
+      "65536"
+     ],
+     "ref": "3e5fdff04973dca4fe849702de956343b4aa98e7"
+    }
+   ],
+   "bundle": {
+    "run": "46554793632"
+   },
+   "steps": [
+    "kl:s16b:decode",
+    "kl:s16b:prefill:32"
+   ]
+  },
+  {
+   "name": "kl-q4ep",
+   "runner": "strix",
+   "variants": [
+    {
+     "name": "q4ep",
      "build": {
       "LOOM_MEMORY_CAP_GIB": "74"
      },
@@ -33,30 +181,324 @@
       "--memory-gib",
       "80"
      ],
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ]
-    },
+     "ref": "7501bf0c11f26f7a91364e2a570af24e09700d83"
+    }
+   ],
+   "bundle": {
+    "run": "46554793632"
+   },
+   "steps": [
+    "kl:q4ep:decode",
+    "kl:q4ep:prefill:32"
+   ]
+  },
+  {
+   "name": "kl-q4",
+   "runner": "strix",
+   "variants": [
     {
-     "name": "live",
-     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@0d30b911492509dbda5bb6534ab5c82f6a3e7096",
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ]
+     "name": "q4",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74",
+      "HC_WEIGHTS": "q4_0"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80"
+     ],
+     "ref": "7501bf0c11f26f7a91364e2a570af24e09700d83"
+    }
+   ],
+   "bundle": {
+    "run": "46554793632"
+   },
+   "steps": [
+    "kl:q4:decode",
+    "kl:q4:prefill:32"
+   ]
+  },
+  {
+   "name": "kl-q5",
+   "runner": "strix",
+   "variants": [
+    {
+     "name": "q5",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74",
+      "HC_WEIGHTS": "q5_0"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80"
+     ],
+     "ref": "5dede16c54c7a10d7a8154e21effa58fb1c4e6a6"
+    }
+   ],
+   "bundle": {
+    "run": "46554793632"
+   },
+   "steps": [
+    "kl:q5:decode",
+    "kl:q5:prefill:32"
+   ]
+  },
+  {
+   "name": "kl-pfrax",
+   "runner": "strix",
+   "variants": [
+    {
+     "name": "pfrax",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80",
+      "--draft-depth",
+      "2",
+      "--max-tokens",
+      "65536"
+     ],
+     "ref": "30f773095f11599caff2c3e22cdcac8307a8b62a"
+    }
+   ],
+   "bundle": {
+    "run": "46554793632"
+   },
+   "steps": [
+    "kl:pfrax:decode",
+    "kl:pfrax:prefill:32"
+   ]
+  },
+  {
+   "name": "kl-pack4",
+   "runner": "strix",
+   "variants": [
+    {
+     "name": "pack4",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80",
+      "--draft-depth",
+      "2",
+      "--max-tokens",
+      "65536"
+     ],
+     "ref": "435905b09046d95b5b00f2d674c1f203c65245e4"
+    }
+   ],
+   "bundle": {
+    "run": "46554793632"
+   },
+   "steps": [
+    "kl:pack4:decode",
+    "kl:pack4:prefill:32"
+   ]
+  },
+  {
+   "name": "kl-wmma",
+   "runner": "strix",
+   "variants": [
+    {
+     "name": "wmma",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74",
+      "QSA_PROJ_WMMA": "1"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80",
+      "--draft-depth",
+      "2",
+      "--max-tokens",
+      "65536"
+     ],
+     "ref": "435905b09046d95b5b00f2d674c1f203c65245e4"
+    }
+   ],
+   "bundle": {
+    "run": "46554793632"
+   },
+   "steps": [
+    "kl:wmma:decode",
+    "kl:wmma:prefill:32"
+   ]
+  },
+  {
+   "name": "kl-gdnx",
+   "runner": "strix",
+   "variants": [
+    {
+     "name": "gdnx",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74",
+      "GDN_CHUNK11_WS": "prep2"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80",
+      "--draft-depth",
+      "2",
+      "--max-tokens",
+      "65536"
+     ],
+     "ref": "51f10bb2b01b653eb49ba152fc1a567d0926c480"
+    }
+   ],
+   "bundle": {
+    "run": "46554793632"
+   },
+   "steps": [
+    "kl:gdnx:decode",
+    "kl:gdnx:prefill:32"
+   ]
+  },
+  {
+   "name": "kl-gdnn",
+   "runner": "strix",
+   "variants": [
+    {
+     "name": "gdnn",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74",
+      "GDN_CHUNK11_WS": "prep2",
+      "GDN_CHUNK11_GATE": "1",
+      "GDN_SKIP_LONG": "1",
+      "GDN_O16": "1"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80",
+      "--draft-depth",
+      "2",
+      "--max-tokens",
+      "65536"
+     ],
+     "ref": "51f10bb2b01b653eb49ba152fc1a567d0926c480"
+    }
+   ],
+   "bundle": {
+    "run": "46554793632"
+   },
+   "steps": [
+    "kl:gdnn:decode",
+    "kl:gdnn:prefill:32"
+   ]
+  },
+  {
+   "name": "kl-card-r2",
+   "runner": "strix",
+   "variants": [
+    {
+     "name": "card"
+    }
+   ],
+   "bundle": {
+    "run": "46554793632"
+   },
+   "steps": [
+    "kl:card:decode",
+    "kl:card:prefill:32"
+   ]
+  },
+  {
+   "name": "kl-s16-r2",
+   "runner": "strix",
+   "variants": [
+    {
+     "name": "s16",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80",
+      "--draft-depth",
+      "2",
+      "--max-tokens",
+      "65536"
+     ],
+     "ref": "c3f4090e6db17e9a46acacc6eb1a48f3b74f71f6"
+    }
+   ],
+   "bundle": {
+    "run": "46554793632"
+   },
+   "steps": [
+    "kl:s16:decode",
+    "kl:s16:prefill:32"
+   ]
+  },
+  {
+   "name": "kl-llama",
+   "runner": "strix",
+   "variants": [
+    {
+     "name": "card"
     }
    ],
    "steps": [
-    "ktest:gen",
-    "fullctx:gen:262056",
-    "gates:live:full"
-   ],
-   "runner": "r9700"
+    "klllama"
+   ]
   }
  ]
 }
