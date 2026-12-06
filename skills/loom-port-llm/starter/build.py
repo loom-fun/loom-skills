@@ -189,7 +189,13 @@ if SAFETENSORS:   # an HF safetensors checkpoint (inspect_safetensors.py): the f
 else:
     GGUF_PARTS = split_parts(os.path.abspath(cfg["gguf"]))   # a split GGUF: every part is a parameter file
     if (cfg.get("mtp") or {}).get("gguf"):   # an MTP head in its own GGUF (qwen4exp sidecar): one more parameter file of the model
-        GGUF_PARTS.append(os.path.abspath(cfg["mtp"]["gguf"]))
+        _side = os.path.abspath(cfg["mtp"]["gguf"])
+        # A checkpoint that embeds the NextN block too (unsloth UD) holds the head's names twice: the runtime's parameter index
+        # returns a name's first entry, so the sidecar the program was generated for goes first (gen_qwen4exp takes its formats).
+        import gguf as _gguf
+        _heads = tuple(f"blk.{m}." for m in cfg["mtp"]["layers"])
+        _embedded = any(t.name.startswith(_heads) for p in GGUF_PARTS for t in _gguf.GGUFReader(p).tensors)
+        GGUF_PARTS = [_side] + GGUF_PARTS if _embedded else GGUF_PARTS + [_side]
     weights_bytes = sum(os.path.getsize(p) for p in GGUF_PARTS)
 if DRAFT and DRAFT["kind"] in ("dflash", "assist"):
     weights_bytes += os.path.getsize(DRAFT["gguf"])
