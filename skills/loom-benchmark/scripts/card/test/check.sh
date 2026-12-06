@@ -374,7 +374,7 @@ py "$C/make_info.py" perf --c4-llama "$tmp/c4d_dr.txt" --c4-llama-drafted "$tmp/
 printf '%s\n' '{"streams": 4, "window_s": 8, "agg_tps": 100.0}' '{"streams": 4, "window_s": 8, "agg_tps": 102.0}' '{"streams": 4, "window_s": 8, "agg_tps": 104.0}' '{"session_end": "gufo"}' > "$tmp/c4g_und.txt"
 printf '%s\n' '{"streams": 4, "window_s": 8, "agg_tps": 130.0}' '{"streams": 4, "window_s": 8, "agg_tps": 131.0}' '{"streams": 4, "window_s": 8, "agg_tps": 129.0}' '{"session_end": "gufo"}' > "$tmp/c4g_dr.txt"
 py "$C/make_info.py" perf --c4-llama "$tmp/c4g_und.txt" --c4-llama-drafted "$tmp/c4g_dr.txt" --backend gufo --baseline-name Gufo --baseline-version "0.40.0 (37f2000)" \
-  --baseline-model unsloth/Q-GGUF/q.gguf --baseline-label "Gufo (UD-Q4_K_XL)" --differs "drafting: Gufo's built-in MTP head" --metrics streams4 \
+  --baseline-model unsloth/Q-GGUF/Q-Q4_K_M.gguf --baseline-label "Gufo (Q4_K_M)" --differs "drafting: Gufo's built-in MTP head" --metrics streams4 \
   --date 2026-11-09 --source-kind devlab --run 5007 --device none --hrx-loom none --package "$F/pkg" -o "$tmp/s4gf.json" 2>/dev/null
 py -c "import sys; sys.path.insert(0, sys.argv[1]); import card_lib as c
 g = c.load_json(sys.argv[2])['performance']['session']['metrics']['streams4']
@@ -386,14 +386,84 @@ py "$C/make_info.py" build "$tmp/vk" --generator-commit $GEN --from-info "$tmp/v
 # a Gufo row re-measured in a later job (--merge-rows) names its own job on the Gufo source line, as a llama.cpp backend's does
 cp -r "$tmp/vk" "$tmp/gf"
 py "$C/make_info.py" perf --c4-llama "$tmp/c4g_dr.txt" --c4-llama-drafted "$tmp/c4g_und.txt" --backend gufo --merge-rows --baseline-name Gufo \
-  --baseline-version "0.40.0 (37f2000)" --baseline-model unsloth/Q-GGUF/q.gguf --baseline-label "Gufo (UD-Q4_K_XL)" --metrics streams4 \
+  --baseline-version "0.40.0 (37f2000)" --baseline-model unsloth/Q-GGUF/Q-Q4_K_M.gguf --baseline-label "Gufo (Q4_K_M)" --metrics streams4 \
   --date 2026-11-10 --source-kind devlab --run 5008 --device none --hrx-loom none --package "$F/pkg" -o "$tmp/s4gf2.json" 2>/dev/null
 py "$C/make_info.py" build "$tmp/gf" --generator-commit $GEN --from-info "$tmp/gf/info.json" --evidence "$tmp/s4gf.json" -o "$tmp/gf/info.json" 2>/dev/null \
   && py "$C/make_info.py" build "$tmp/gf" --generator-commit $GEN --from-info "$tmp/gf/info.json" --evidence "$tmp/s4gf2.json" -o "$tmp/gf/info.json" 2>/dev/null \
   && py "$C/render_card.py" "$tmp/gf" >/dev/null 2>&1 \
-  && grep -q '^- Gufo (UD-Q4_K_XL): Gufo .*measured 2026-11-09; source: DevLab Dispatch run 5007.*; streams4 measured 2026-11-10; source: DevLab Dispatch run 5008' "$tmp/gf/README.md" \
+  && grep -q '^- Gufo (Q4_K_M): Gufo .*measured 2026-11-09; source: DevLab Dispatch run 5007.*; streams4 measured 2026-11-10; source: DevLab Dispatch run 5008' "$tmp/gf/README.md" \
   && echo "OK   streams4: a merged Gufo row names its own job" \
   || { echo "FAIL streams4: a Gufo row re-measured in a later job does not name its job"; bad=1; }
+# like-for-like engines (methodology rule 20): an engine running its own model file shows only with the card's GGUF quant (the Q4_K_M
+# Gufo above shows on this Q4_K_M card); a UD-Q4_K_XL Gufo does not (its raw session stays in REPORT.md), and evidence whose file name
+# holds no quant shows nothing
+py -c "import json, sys; q = json.load(open(sys.argv[1]))['performance']['baseline']['model']['quant']; assert q == 'Q4_K_M', q" "$tmp/s4gf.json" \
+  && echo "OK   leaders: make_info.py perf records the GGUF quant the engine ran" || { echo "FAIL leaders: the engine's quant is not recorded"; bad=1; }
+cp -r "$tmp/vk" "$tmp/gfq"
+py "$C/make_info.py" perf --c4-llama "$tmp/c4g_und.txt" --c4-llama-drafted "$tmp/c4g_dr.txt" --backend gufo --baseline-name Gufo --baseline-version "0.40.0 (37f2000)" \
+  --baseline-model unsloth/Q-GGUF/Q-UD-Q4_K_XL.gguf --baseline-label "Gufo (UD-Q4_K_XL)" --metrics streams4 \
+  --date 2026-11-09 --source-kind devlab --run 5007 --device none --hrx-loom none --package "$F/pkg" -o "$tmp/s4gfq.json" 2>/dev/null
+py "$C/make_info.py" build "$tmp/gfq" --generator-commit $GEN --from-info "$tmp/gfq/info.json" --evidence "$tmp/s4gfq.json" -o "$tmp/gfq/info.json" 2>/dev/null \
+  && py "$C/render_card.py" "$tmp/gfq" >/dev/null 2>&1 \
+  && ! grep -q 'Gufo' "$tmp/gfq/README.md" && grep -q '^## Gufo' "$tmp/gfq/REPORT.md" && grep -q 'margin vs Gufo (Q4_K_M)' "$tmp/gf/README.md" \
+  && echo "OK   leaders: an engine on another quant than the card's has no column or line on the card, the same quant does" \
+  || { echo "FAIL leaders: the like-for-like rule (an engine shows only with the card's quant)"; bad=1; }
+py -c "import sys; sys.path.insert(0, sys.argv[1]); import card_lib as c
+ck = {'file': 'M-Q4_K_M.gguf', 'quant': 'Q4_K_M', 'sha256': 'aa'}
+assert c.like_for_like({'name': 'llama.cpp'}, ck) and c.like_for_like({'name': 'vLLM'}, ck), 'the card own weights'
+assert c.like_for_like({'name': 'Gufo', 'model': {'file': 'o/r/M-Q4_K_M.gguf'}}, ck), 'same quant, read from an old file name'
+assert c.like_for_like({'name': 'Gufo', 'model': {'file': 'o/r/m.gguf', 'sha256': 'aa'}}, ck), 'the same file'
+assert not c.like_for_like({'name': 'Gufo', 'model': {'file': 'o/r/M-UD-Q4_K_XL.gguf'}}, ck), 'another quant'
+assert not c.like_for_like({'name': 'Gufo', 'model': {'file': 'o/r/m.gguf'}}, ck), 'an old file name without a quant'
+assert c.like_for_like({'name': 'Gufo', 'model': {'file': 'o/r/m.gguf', 'quant': 'Q4_K_M'}}, ck), 'the recorded quant'
+assert not c.like_for_like({'name': 'Gufo', 'model': {'file': 'o/r/M-Q4_K_M.gguf'}}, {'file': 'model.safetensors'}), 'a safetensors card'" "$C" \
+  && echo "OK   leaders: like_for_like (same file, same quant; unknown quant or a safetensors card: not shown)" \
+  || { echo "FAIL leaders: like_for_like"; bad=1; }
+# sampled rows (methodology rule 19): perf.py / c4_steady.py --sampling rows ingest as decode_sampled ... streams4_sampled with the greedy rows'
+# session rule and acceptance; the card shows each above its greedy twin (labelled greedy) with the setting; a card without them is unchanged
+py -c "import json, sys
+t = lambda s, h: {'time': f'2026-11-11 1{s}:0{h}:00', 'sampling': 't1_p0.95_k20', 'thinking': 'on'}
+loom, llama, c4l, c4b = [], [], [], []
+for s in range(3):
+    loom += [dict(t(s, 0), label='card', kind='loom', decode_tps=80.0 + s, decode_tps_2k=70.0 + s, acceptance={'decode_tps': 0.4 + s / 100, 'decode_tps_2k': 0.38}), {'session_end': 'card'}]
+    llama += [dict(t(s, 1), label='llamacpp-rocm.np1-n3', kind='llama', decode_tps=60.0 + s, decode_tps_2k=55.0 + s), {'session_end': 'llamacpp'}]
+c4l = [dict(t(0, i), streams=4, window_s=8, agg_tps=150.0 + i, acceptance=0.35) for i in range(3)] + [{'session_end': 'card'}]
+c4b = [dict(t(1, i), streams=4, window_s=8, agg_tps=110.0 + i) for i in range(3)] + [{'session_end': 'l'}]
+for name, rows in (('smp_loom.jsonl', loom), ('smp_llama.jsonl', llama), ('smp_c4l.txt', c4l), ('smp_c4b.txt', c4b)):
+    open(sys.argv[1] + '/' + name, 'w').write(''.join(json.dumps(r) + '\n' for r in rows))
+open(sys.argv[1] + '/smp_other.jsonl', 'w').write(''.join(json.dumps(dict(r, sampling='t0.7')) + '\n' for r in llama))" "$tmp"
+SMP=(--baseline-version b1355 --baseline-args "-ngl 99 -cram 0 --spec-type draft-dflash --spec-draft-model ~/drafter.gguf --spec-draft-n-max 3 -ngld 99 -c 65536 -kvu -np 4"
+     "${SRC[@]}" --source-kind devlab --run 3010)
+py "$C/make_info.py" perf --loom-jsonl-sampled "$tmp/smp_loom.jsonl" --llama-jsonl-sampled "$tmp/smp_llama.jsonl" --c4-loom-sampled "$tmp/smp_c4l.txt" \
+  --c4-llama-sampled "$tmp/smp_c4b.txt" "${SMP[@]}" -o "$tmp/smp.json" 2>/dev/null
+cp -r "$tmp/vk" "$tmp/smp"
+py "$C/make_info.py" build "$tmp/smp" --generator-commit $GEN --from-info "$tmp/smp/info.json" --evidence "$tmp/smp.json" -o "$tmp/smp/info.json" 2>/dev/null \
+  && py "$C/render_card.py" "$tmp/smp" >/dev/null 2>&1 \
+  && py -c "import sys; sys.path.insert(0, sys.argv[1]); import card_lib as c
+info = c.load_json(sys.argv[2] + '/info.json'); assert c.validate(info) == [], c.validate(info)
+s = c.normalize(info)['devices']['strix-halo']['performance']['sessions'][-1]
+assert s['sampling'] == 't1_p0.95_k20' and set(s['metrics']) == {'decode_sampled', 'decode_2k_sampled', 'streams4_sampled'}, s
+d = s['metrics']['decode_sampled']; f = s['metrics']['streams4_sampled']
+assert (d['loom'], d['baseline'], d['loom_runs'], d['acceptance']) == (81.0, 61.0, [80.0, 81.0, 82.0], 0.41), d
+assert (f['loom'], f['baseline'], f['loom_runs'], f['acceptance']) == (151.0, 111.0, [150.0, 151.0, 152.0], 0.35), f
+assert s['runs'] == {'decode_prefill': 3, 'streams4': None}, s['runs']
+r = open(sys.argv[2] + '/README.md').read().splitlines()
+i = next(n for n, l in enumerate(r) if l.startswith('| decode tok/s, short prompt, recommended sampling |'))
+assert r[i + 1].startswith('| decode tok/s, short prompt, greedy |') and '+33 %' in r[i], r[i:i + 2]
+assert any(l.startswith('| 4 streams, aggregate decode tok/s, recommended sampling | 151.0') for l in r), 'streams4_sampled'
+assert any(l.startswith('| prefill tok/s, 1k document |') for l in r) and not any('prefill' in l and 'sampling' in l for l in r if l.startswith('|')), 'prefill: one row'
+assert any('Rows marked recommended sampling' in l and '\`temperature 1.0, top_p 0.95, top_k 20\`' in l for l in r), 'methodology line'
+p = open(sys.argv[2] + '/REPORT.md').read()
+assert '| decode tok/s, short prompt, recommended sampling | Loom | 80.0, 81.0, 82.0 | 81.0 (41 % of drafted tokens accepted) |' in p, 'acceptance'
+v = open(sys.argv[3] + '/README.md').read()
+assert 'recommended sampling' not in v and ', greedy |' not in v, 'a card without sampled rows'" "$C" "$tmp/smp" "$tmp/vk" \
+  && echo "OK   sampled rows: ingested with the session rule and acceptance, shown above their greedy rows with the setting" \
+  || { echo "FAIL sampled rows: ingest or render"; bad=1; }
+py "$C/make_info.py" perf --loom-jsonl-sampled "$tmp/dl_loom.jsonl" "${SMP[@]}" -o "$tmp/smp_bad.json" 2>/dev/null \
+  && { echo "FAIL sampled rows: greedy rows were accepted as sampled"; bad=1; } \
+  || { py "$C/make_info.py" perf --loom-jsonl-sampled "$tmp/smp_loom.jsonl" --llama-jsonl-sampled "$tmp/smp_other.jsonl" "${SMP[@]}" -o "$tmp/smp_bad.json" 2>/dev/null \
+       && { echo "FAIL sampled rows: two sampling settings in one session were accepted"; bad=1; } \
+       || echo "OK   sampled rows: greedy rows as sampled and two settings in one session are refused"; }
 # a device preset drafting at another depth than the first preset: its roofline and methodology use its own depth, the feature row names it
 py -c "import sys; sys.path.insert(0, sys.argv[1]); import card_lib as c
 p = {'chat': {'execution': {'draft_depth': 2}}, 'chat-r9700': {'execution': {'draft_depth': 3}}}
@@ -403,7 +473,11 @@ assert c.spec_depths({'chat': {'execution': {'draft_depth': 3}}, 'chat-r9700': {
 f = {'spec': ('mtp', 2), 'spec_by_gpu': d}
 assert c.gpu_spec(f, 'radeon-r9700') == ('mtp', 3) and c.gpu_spec(f, 'strix-halo') == ('mtp', 2) and c.gpu_spec({'spec': None}, 'radeon-r9700') is None
 x = c.with_gpu_depths({'speculative_decoding': {'status': 'yes', 'value': {'method': 'mtp', 'depth': 2}}}, d)
-assert x['speculative_decoding']['value']['depth_by_gpu'] == {'radeon-r9700': 3}, x" "$C" \
+assert x['speculative_decoding']['value']['depth_by_gpu'] == {'radeon-r9700': 3}, x
+import render_card as r
+t = r.gpu_depths_text(d)
+assert t == ' (depth 3 on ' + c.GPUS['radeon-r9700']['short'] + ')' and r.gpu_depths_text(None) == '', t
+assert r.feature_detail('speculative_decoding', x['speculative_decoding']).endswith(t), r.feature_detail('speculative_decoding', x['speculative_decoding'])" "$C" \
   && echo "OK   draft depth per device preset (roofline, methodology, feature row)" \
   || { echo "FAIL draft depth per device preset"; bad=1; }
 py "$C/render_card.py" "$tmp/vk" 2>/dev/null
@@ -684,6 +758,42 @@ assert od['baseline'] == pd['baseline'], 'the baseline block (build, arguments) 
   || { echo "FAIL loomonly: the Loom-only card does not carry the previous card's llama.cpp rows"; bad=1; }
 ! py "$C/make_info.py" perf --gpu radeon-r9700 --loom-jsonl "$F/evidence/loom.jsonl" --baseline-from-info "$tmp/flint/info.json" "${SRC[@]}" --run 3005 -o "$tmp/lo_none.json" 2>/dev/null \
   && echo "OK   loomonly: a device the previous card has no table for stops" || { echo "FAIL loomonly: perf --baseline-from-info accepted a device without a table"; bad=1; }
+# baseline cache (methodology rule 17): a job that restored its llama.cpp rows from the cache (out/baseline_cache_hits.json) -> perf --baseline-cache-hits
+# marks those rows (baseline_from: the cached run and date, cached: true); the card footnotes them and says the engines ran in different jobs
+cat > "$tmp/hits.json" <<'EOF'
+[{"id": "a", "key": {"engine": "llama.cpp-rocm", "workload": "llama@rocm.np1:3", "sampling": "greedy"}, "run_id": "47683490344", "runner": "r", "date": "2026-12-06", "repeats": 3, "files": []},
+ {"id": "b", "key": {"engine": "llama.cpp-rocm", "workload": "llamac4@rocm.nodraft", "sampling": "greedy"}, "run_id": "47683490344", "runner": "r", "date": "2026-12-06", "repeats": 3, "files": []},
+ {"id": "c", "key": {"engine": "gufo", "workload": "gufoperf:1", "sampling": "greedy"}, "run_id": "1", "runner": "r", "date": "2026-01-01", "repeats": 3, "files": []},
+ {"id": "d", "key": {"engine": "llama.cpp-rocm", "workload": "llamac4@rocm", "sampling": "greedy"}, "run_id": "2", "runner": "r", "date": "2026-01-02", "repeats": 3, "files": []}]
+EOF
+# the sampled 4-stream logs of the same job: measured by it (no sampled hit), so only the greedy 4-stream row may be marked; the drafted-load hit (d) is not the row's load
+for w in loom llama; do py -c "import json, sys
+for l in open(sys.argv[1]):
+    if l.startswith('{'):
+        r = json.loads(l); r.update(sampling='t1_p0.95_k20') if 'agg_tps' in r else None; print(json.dumps(r))" "$F/evidence/c4_${w}_runs.txt" > "$tmp/c4_${w}_s.txt"; done
+py "$C/make_info.py" perf --loom-jsonl "$F/evidence/loom.jsonl" --llama-jsonl "$F/evidence/llama.jsonl" --c4-loom "$F/evidence/c4_loom_runs.txt" \
+  --c4-llama "$F/evidence/c4_llama_runs.txt" --c4-loom-sampled "$tmp/c4_loom_s.txt" --c4-llama-sampled "$tmp/c4_llama_s.txt" \
+  --baseline-version b1355 --baseline-cache-hits "$tmp/hits.json" \
+  --date 2026-12-07 "${SRC[@]}" --run 3006 -o "$tmp/perf_cache.json" 2>/dev/null
+py -c "import json, sys; m = json.load(open(sys.argv[1]))['performance']['session']['metrics']
+cached = {k for k, r in m.items() if r.get('baseline_from')}
+assert cached and all(m[k]['baseline_from']['cached'] and m[k]['baseline_from']['date'] == '2026-12-06' and m[k]['baseline_from']['source']['run'] == '47683490344' for k in cached), m
+assert 'streams4' in cached and 'decode' in cached, cached   # the c4 hit and the short-step hit
+assert 'streams4_sampled' in m and m['streams4_sampled'].get('baseline') is not None and 'streams4_sampled' not in cached, 'a sampled row is measured by this job: not marked'
+assert m['streams4']['baseline_from']['source']['run'] == '47683490344', 'the undrafted-load hit, not the drafted one (run 2)'
+assert not (cached & {'decode_32k', 'prefill_8k', 'prefill_32k'}), 'a long row has no long-step hit: measured in this job'" "$tmp/perf_cache.json" \
+  && echo "OK   baseline cache: rows with a hit record the cached run and date, others stay unmarked, other engines' hits are ignored" \
+  || { echo "FAIL baseline cache: perf --baseline-cache-hits"; bad=1; }
+mkdir -p "$tmp/cachecard"; cp -r "$F/pkg/." "$tmp/cachecard/"
+py "$C/make_info.py" build "$tmp/cachecard" --repo loom-fun/ggml-org-Flint-loom --generator-commit $GEN --output flint \
+  --evidence "$tmp/gates.json" "$tmp/perf_cache.json" -o "$tmp/cachecard/info.json" 2>/dev/null
+py "$C/render_card.py" "$tmp/cachecard" 2>/dev/null
+py -c "import sys; sys.path.insert(0, sys.argv[1]); import card_lib as c
+o = c.load_json(sys.argv[2] + '/info.json'); assert c.validate(o) == [], c.validate(o)
+r = open(sys.argv[2] + '/README.md').read()
+assert '*llama.cpp ' in r and ' measured once on ' in r and '47683490344' in r and ', reused.*' in r, 'footnote'
+assert r.index(', reused.*') < r.index('**Methodology**') and 'different jobs' in r" "$C" "$tmp/cachecard" \
+  && echo "OK   baseline cache: the card footnotes the cached run and date" || { echo "FAIL baseline cache: footnote missing"; bad=1; }
 for n in flint d1 ratchet r9700_two r9700_none r9700_staging r9700_preset r9700_exec gpus4 sdk02 sdk02_presets loomonly; do
   files="info.json README.md REPORT.md"; [ "$n" = flint ] && files="$files flags.json roofline_rows.json"
   py "$C/render_card.py" "$tmp/$n" 2>/dev/null

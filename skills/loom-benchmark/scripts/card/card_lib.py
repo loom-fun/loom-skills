@@ -22,6 +22,7 @@ from datetime import datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "loom-kb"))   # skills/loom-kb: devices, quants, methodology as data
+sys.path.insert(0, os.path.join(HERE, ".."))   # skills/loom-benchmark/scripts: sampling_setting (the sampling NAME syntax)
 import registry  # noqa: E402
 sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "loom-setup", "scripts"))
 from sdk_pin import PRELOAD_FLAG, compatible_serve_args, uses_legacy_preload  # noqa: E402
@@ -44,6 +45,13 @@ METRICS = [
     ("spec_acceptance", "speculative decoding, drafted tokens accepted"),
 ]
 METRIC_KEYS = [k for k, _ in METRICS]
+# Sampled rows (methodology rule 19): the decode rows and the 4-stream row measured again under the model's recommended sampling
+# (perf.py / c4_steady.py --sampling, fixed seeds), the same sessions rule as the greedy row. A card shows each one, when measured,
+# above its greedy row (what a user gets by default). Not part of METRICS: a card without them renders as before, and the
+# fleet's greedy-row checks (methodology.json rows, org_status) are unchanged.
+SAMPLED = {"decode": "decode_sampled", "decode_2k": "decode_2k_sampled", "decode_32k": "decode_32k_sampled", "streams4": "streams4_sampled"}
+GREEDY_OF = {v: k for k, v in SAMPLED.items()}
+SAMPLED_KEYS = list(SAMPLED.values())
 # Sampling rule (methodology.md rule 5): every card value is the MEDIAN over sessions of each session's median sample. A fast model
 # (published or expected decode above FAST_DECODE_TPS tok/s: its rate is bimodal per serve session) gets SESSIONS_FAST sessions and
 # REPEAT_FAST samples per session of decode_2k, decode_32k and prefill_8k (perf.py --repeat-rows); the others SESSIONS sessions.
@@ -113,6 +121,7 @@ ROOFLINE_METRIC = {"decode": "decode_tps", "decode_2k": "decode_tps_2k", "decode
 # decode context (tokens of KV read per decoded token) and streams of the drafted rows: speculative decoding commits
 # several tokens per verify pass, so their ceiling is the pass rate x the expected tokens per pass
 DRAFTED_ROWS = {"decode": (0, 1), "decode_2k": (2000, 1), "decode_32k": (32000, 1), "streams4": (600, 4)}
+DRAFTED_ROWS.update({SAMPLED[k]: v for k, v in list(DRAFTED_ROWS.items())})   # a sampled row drafts as its greedy row (its own acceptance)
 # Performance guardrails (loom-fleet org_status.py). Far from roofline (calibrated in loom-fleet reference/populate-org.md, "Far from
 # roofline: how the threshold was set"): Loom below FAR_FRACTION x the efficiency tuned Loom ports have demonstrated
 # for the metric kind
@@ -122,7 +131,7 @@ FAR_FRACTION = 0.5
 # session that measured it is the card's value, judged against the roofline. spec_acceptance (drafted-token
 # acceptance) is a drafting statistic of model, drafter and text, not a timing; its session's programs_sha256 decides
 # whether it is stale like any other card value.
-TIMED = set(ROOFLINE_METRIC)
+TIMED = set(ROOFLINE_METRIC) | set(SAMPLED_KEYS)
 LOCAL_POWER_SOURCE = "local"   # a local machine at a named non-default power mode (perf_source_ok)
 
 
@@ -212,6 +221,7 @@ DEFAULT_GPU = "strix-halo"   # a card of loom-card/2 and evidence that names no 
 # "doesn't fit" (the user's rule: an accepted outcome, not a failure).
 METRIC_CONTEXT = {"decode_2k": 2000, "decode_32k": 32000, "prefill_1k": 1000, "prefill_2k": 2000, "prefill_8k": 8000,
                   "prefill_16k": 16000, "prefill_32k": 32000}
+METRIC_CONTEXT.update({SAMPLED[k]: v for k, v in list(METRIC_CONTEXT.items()) if k in SAMPLED})
 GATE_CONTEXT = {"golden": 32000}   # golden's longest document
 SERVE_HEADROOM = 2_000_000_000   # bytes beyond weights and KV cache a GPU needs (the fit table's reserve)
 
@@ -235,11 +245,11 @@ def load_json(path):
         return json.load(f)
 
 
-_QUANT = r"(?<![A-Za-z0-9])((?:UD-)?I?Q[0-9]%s|BF16|F16|F32)(?![a-z0-9])"
+_QUANT = r"(?<![A-Za-z0-9])((?:UD-)?I?Q[0-9]%s|MXFP4(?:_MOE)?|BF16|F16|F32)(?![a-z0-9])"
 
 
 def quant_of(filename):
-    """The quantization in a GGUF file name (Q4_K_M, UD-Q5_K_M, Q8_0, BF16, ...), or None. A name written entirely in
+    """The quantization in a GGUF file name (Q4_K_M, UD-Q5_K_M, Q8_0, MXFP4, MXFP4_MOE, BF16, ...), or None. A name written entirely in
     lower case (gguf-my-repo: q4_k_m) is read as upper case, its quant needing an underscore part (q4-k-m is none)."""
     stem = os.path.basename(filename)
     stem = stem[:-5] if stem.lower().endswith(".gguf") else stem
@@ -247,6 +257,28 @@ def quant_of(filename):
     if not found and stem == stem.lower():
         found = re.findall(_QUANT % r"(?:_[0-9A-Z]+)+", stem.upper())
     return found[-1] if found else None
+
+
+def engine_quant(baseline):
+    """The GGUF quant a baseline engine ran with its own model file (baseline.model: Gufo): the quant make_info.py perf recorded, else
+    read from the file name (a session with no recorded quant); None when the engine has no model block or the name holds no quant."""
+    mdl = (baseline or {}).get("model") or {}
+    return mdl.get("quant") or (quant_of(mdl["file"]) if mdl.get("file") else None)
+
+
+def like_for_like(baseline, checkpoint):
+    """Methodology rule 20 (owner rule): whether a baseline engine's values show on the card. An engine without a model block runs the
+    card's own weights (llama.cpp's GGUF, vLLM's checkpoint): yes. An engine running its own model file (Gufo): yes when that file is the
+    card's (same sha256) or its GGUF quant is the card's (CHECKPOINT: package_facts' checkpoint, its "quant"); a quant unknown on either
+    side is no: an evidence file whose model name holds no quant does not show."""
+    mdl = (baseline or {}).get("model")
+    if not mdl:
+        return True
+    ck = checkpoint or {}
+    if mdl.get("sha256") and mdl["sha256"] == ck.get("sha256"):
+        return True
+    q, cq = engine_quant(baseline), ck.get("quant") or (quant_of(ck["file"]) if ck.get("file") else None)
+    return bool(q and cq and q.upper() == cq.upper())
 
 
 def build_tag(text):
@@ -659,6 +691,8 @@ def over_context(info, native):
 
 
 def metric_applies(key, kind, feats, info=None, context=None):
+    if key in GREEDY_OF:   # a sampled row applies where its greedy row does (a document refused or beyond the context: both rows)
+        return metric_applies(GREEDY_OF[key], kind, feats, info, context)
     if kind == "decision" and key in ("decode", "decode_2k", "decode_32k", "streams4", "spec_acceptance"):
         return False   # a decision model answers in one forward pass: no decode
     if key == "spec_acceptance":
@@ -932,25 +966,6 @@ def recorded_quick_start(info, facts, gpu):
     if recorded:
         return {**recorded, "args": compatible_serve_args(recorded["args"], facts.get("sdk"))}
     return quick_start(info, facts, gpu)
-
-
-POOL_FLAGS = ("--pool_backing=", "--memory_bytes=")   # the flags a preset's own serve args replace
-
-
-def preset_serve(facts):
-    """llm_config.json serve.presets: {preset: {"args": [...], "gpus": [...]}}, the presets served with their own loom-serve pool flags
-    (e.g. a 1M-context preset on the elastic pool beside a fixed-pool default whose commitment the GPU's memory check refuses at 1M).
-    "gpus" defaults to [DEFAULT_GPU]."""
-    return (facts.get("serve") or {}).get("presets") or {}
-
-
-def preset_quick_start(info, facts, gpu, preset):
-    """How the card serves one of preset_serve's presets on a GPU: the GPU's Quick start with that preset (named: --preset=NAME), its pool
-    flags (--pool_backing / --memory_bytes) replaced by the preset's args."""
-    base = quick_start(info, facts, gpu)
-    own = compatible_serve_args(preset_serve(facts)[preset].get("args") or [], facts.get("sdk"))
-    return {"preset": preset, "device": base["device"],
-            "args": [f"--preset={preset}"] + [a for a in base["args"] if not a.startswith(POOL_FLAGS + ("--preset=",))] + own}
 
 
 def package_weight_bytes(model, lock):
