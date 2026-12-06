@@ -59,6 +59,13 @@ if (cfg.get("source") or {}).get("kind") == "safetensors":   # an HF checkpoint 
         return v.reshape(int(t.shape[1]), int(t.shape[0])) if len(t.shape) == 2 else np.asarray(v, dtype=np.float32)
 else:
     T = {t.name: t for p in split_parts(cfg["gguf"]) for t in GGUFReader(p).tensors}
+    # An MTP sidecar (cfg mtp.gguf) holds the NextN block the program was generated for; a checkpoint that also embeds that
+    # block (Unsloth UD files: blk.40 in other formats) must not shadow it (the runtime reads a name's first entry: the sidecar).
+    _mg = (cfg.get("mtp") or {}).get("gguf") if isinstance(cfg.get("mtp"), dict) else None
+    _mg = _mg if not _mg or os.path.isabs(_mg) else os.path.join(os.path.dirname(os.path.abspath(split_parts(cfg["gguf"])[0])), _mg)
+    if _mg and os.path.exists(_mg):
+        _ml = tuple(f"blk.{li}." for li in cfg["mtp"].get("layers", []))   # only its NextN block: its own token_embd / output copies
+        T.update({t.name: t for t in GGUFReader(_mg).tensors if t.name.startswith(_ml)})   # are not what the trunk's kernels read
     def raw(name): return np.asarray(T[name].data).view(np.int8).reshape(-1)
     def deq(name):
         t = T[name]; return dequantize(np.asarray(t.data), t.tensor_type).reshape(int(t.shape[1]), int(t.shape[0])) if len(t.shape) == 2 else np.asarray(t.data, dtype=np.float32)
@@ -3442,6 +3449,41 @@ def mtp_block_cases():
 mtp_block_cases()
 
 
+def element_prep_cases():
+    """Per-element load-time conversions (draft/prep_weights.element_entries) of the package: g_prep_{bf16e,f16e}_f32_copy on
+    the checkpoint's own PLE conv1d bytes (the conv1d's own GGUF type, BF16 or F16) vs the exact F32 values,
+    plus a negative control (the other element type's decode must not match)."""
+    t = _pkg_llm_text()
+    if not t or KS or (cfg.get("source") or {}).get("kind") == "safetensors":   # KS: a narrower-heads child run, the parent has them
+        return
+    for nm, tt in T.items():
+        et = tt.tensor_type.name.lower()
+        if not nm.endswith("ple_conv1d.weight") or et not in ("bf16", "f16") or f'export("g_prep_{et}e_f32_copy")' not in t:
+            continue
+        raw = np.asarray(tt.data).view(np.uint16).reshape(-1)
+        n = raw.size
+        exp = (raw.astype(np.uint32) << 16).view(np.float32) if et == "bf16" else raw.view(np.float16).astype(np.float32)
+        other = raw.view(np.float16).astype(np.float32) if et == "bf16" else (raw.astype(np.uint32) << 16).view(np.float32)
+        tag = f"eprep_{et}"
+        save(tag + "_w", raw.view(np.int8)); save(tag + "_e", exp); save(tag + "_x", other)
+        for case, ef in ((tag, "e"), (tag + "_negcontrol", "x")):
+            cases.append(f"""check.case public @{case} {{
+  %b = check.literal value({n}) : index
+  %o = check.literal value(0) : i64
+  %w = check.file.read.npy path("{tag}_w.npy") : tensor<{2 * n}xi8>
+  %e = check.file.read.npy path("{tag}_{ef}.npy") : tensor<{n}xf32>
+  %y = check.generate.fill value(0.0) : tensor<{n}xf32>
+  kernel.launch @g_prep_{et}e_f32_copy[%b](%b, %o, %y, %w) : [index](index, i64, tensor<{n}xf32>, tensor<{2 * n}xi8>)
+  check.expect.close actual(%y) expected(%e) atol(0.0) rtol(0.0) nan(different) : tensor<{n}xf32>
+  check.return
+}}
+""")
+        break
+
+
+element_prep_cases()
+
+
 def dflash_attention_case():
     """DFlash v1 draft attention, split-K (draft/gen_dflash.py: g_dfl_ctx_split + g_dfl_attention): three spans of
     three rows (context 701, 5 and 0 keys; 11, 16 and 4 block tokens, so 8-token chunks end mid-span) and a dead
@@ -4106,7 +4148,9 @@ if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1":
                 y[i] += wts[i, k] * (Wd[e] @ a + (bd[e] if EB else 0))
         return y
     done = set()
-    for li in range(M["leading_dense"], cfg["layers"]):
+    # the trunk's MoE layers, then the MTP block's (KT_LAYERS): its experts can have formats no trunk layer has (an Unsloth
+    # UD Q8_0 sidecar on a Q4_K / Q5_K trunk), and every drafted step launches those kernels
+    for li in [l for l in KT_LAYERS if l >= M["leading_dense"] and f"blk.{l}.ffn_down_exps.weight" in T]:
         b = f"blk.{li}."; fd = T[b + "ffn_down_exps.weight"].tensor_type.name.lower(); fg = T[b + GN].tensor_type.name.lower()
         fu = T[b + UN].tensor_type.name.lower(); gun = (fg if fg == fu else f"{fg}_{fu}") + ("_fused" if FUSED else "")   # gate+up formats (gen_moe)
         if (fd, gun) in done: continue
