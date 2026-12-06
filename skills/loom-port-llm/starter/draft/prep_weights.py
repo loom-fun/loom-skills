@@ -18,7 +18,7 @@ one: one lane per 32-value block, llama.cpp's quantize_row_q8_0 / quantize_row_q
 #   restricted to rows [0, N) plus every row of the added tokens (ids >= the tokenizer's base vocabulary): a reduced draft
 #   vocabulary (FR-Spec / EAGLE-3 style). The converter dequantizes Q6_K (llama.cpp's dequantize_row_q6_K) and re-encodes
 #   Q4_0; the output block g reads input block g (g < split) or g + skip (the tail), so one pass copies both segments.
-SRC = {"bf16": 64, "f16": 64, "q8_0": 34, "q8_0c": 34, "bf16e": 2, "f32e": 4}   # bytes per 32 values of a source the converter reads (bf16e, f32e: per element; q8_0c: Q8_0 blocks copied as they are)
+SRC = {"bf16": 64, "f16": 64, "q8_0": 34, "q8_0c": 34, "bf16e": 2, "f16e": 2, "f32e": 4}   # bytes per 32 values of a source the converter reads (bf16e, f16e, f32e: per element; q8_0c: Q8_0 blocks copied as they are)
 DST = {"q8_0": 34, "q4_0": 18, "q5_0": 22, "q6_k": 210, "f32_copy": 4, "f32_add1": 4, "f32_negexp": 4,   # ... of a prepared format (f32_*: per element)
        "f32_32": 128, "bf16_copy": 2}   # f32_32: a 32-value block as F32 (bf16r rows -> f32); bf16_copy: per element (f32e -> bf16)
 SRC_SUPER = {"q6_k": 210, "bf16r": 512, "f16r": 512}   # bytes per 256 values of a source with a row subset (see subset_entry); bf16r / f16r: a BF16 / F16 head (32-value units)
@@ -283,14 +283,15 @@ def _encode(dst):
 """
 
 
-def _element_decode_encode(dst):
+def _element_decode_encode(dst, et="bf16"):
+    """One BF16 (bf16e) or F16 (f16e) element -> dst (exact for f32_copy)."""
     return f"""    %zero_f = scalar.constant 0.0 : f32
     %ib = index.constant 2 : offset
     %io = index.scale %g, %ib : index, offset -> offset
     %ia = index.add %in_origin, %io : offset
-    %src_view = buffer.view %input[%ia] : buffer -> view<1xbf16>
-    %raw = view.load %src_view[0] : view<1xbf16> -> bf16
-    %v = scalar.extf %raw : bf16 to f32
+    %src_view = buffer.view %input[%ia] : buffer -> view<1x{et}>
+    %raw = view.load %src_view[0] : view<1x{et}> -> {et}
+    %v = scalar.extf %raw : {et} to f32
 {ELEMENT_OPS[dst]}    %ob = index.constant 4 : offset
     %oo = index.scale %g, %ob : index, offset -> offset
     %o_view = buffer.view %output[%oo] : buffer -> view<1xf32>
@@ -441,7 +442,7 @@ command.def public @llm_prep_{n}() launch(%output: buffer, %input: buffer) {{
 
 
 def kernel(src, dst):
-    """g_prep_<src>_<dst> (one lane per 32-value block; per element for bf16e) and its stage program llm_prep_<src>_<dst>."""
+    """g_prep_<src>_<dst> (one lane per 32-value block; per element for bf16e / f16e) and its stage program llm_prep_<src>_<dst>."""
     if src in ("bf16r", "f16r"):
         return _kernel_bf16r(dst, src[:-1])
     if src in SRC_SUPER:
@@ -468,7 +469,7 @@ kernel.def export("g_prep_{n}") @g_prep_{n}(%blocks: index) {{
   %g = index.add %base, %lane : index
   %live = index.cmp ult, %g, %blocks : index
   scf.if %live {{
-{_element_decode_encode(dst) if src == "bf16e" else _element_f32e(dst) if src == "f32e" else _copy_q8_0() if src == "q8_0c" else _decode(src) + _encode(dst)}  }}
+{_element_decode_encode(dst, src[:-1]) if src in ("bf16e", "f16e") else _element_f32e(dst) if src == "f32e" else _copy_q8_0() if src == "q8_0c" else _decode(src) + _encode(dst)}  }}
   kernel.return
 }}
 
@@ -721,6 +722,12 @@ def ref_g_prep_bf16r(raw, dst, row0, rows, width):
 def ref_g_prep_bf16e_f32_copy(raw):
     """g_prep_bf16e_f32_copy: BF16 elements (uint16 bit patterns) -> F32 (exact)."""
     return _bf16_to_f32(raw)
+
+
+def ref_g_prep_f16e_f32_copy(raw):
+    """g_prep_f16e_f32_copy: F16 elements (uint16 bit patterns) -> F32 (exact)."""
+    import numpy as np
+    return np.asarray(raw, np.uint16).view(np.float16).astype(np.float32)
 
 
 def ref_g_prep_f32e_bf16_copy(x):
