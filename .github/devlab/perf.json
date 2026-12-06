@@ -1,5 +1,5 @@
 {
- "_comment": "UD-Q4_K_XL decode lane round 1: expert dedup (+ live, half-wave down) extended to the Q5_K expert kernels, depth 2 and 3, against the live card in the same job.",
+ "_comment": "UD-Q4_K_XL decode lane round 2: f16 WMMA decode expert kernels (moe.decode.wmma) at draft depth 2/3/4, gate/up-only and down-only splits, against the live card in the same job. Loom only.",
  "memory_bytes": 84000000000,
  "llama_spec": "matched",
  "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@205ee102b2a10417961fd0493a898f93454ad214",
@@ -7,7 +7,7 @@
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "ud-q4xl-mv1",
+   "name": "ud-q4xl-mv2a",
    "runner": "strix",
    "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@205ee102b2a10417961fd0493a898f93454ad214",
    "memory_bytes": 84000000000,
@@ -23,61 +23,133 @@
      "build": {}
     },
     {
-     "name": "dd5",
+     "name": "wm",
      "build": {
-      "MOE_DD": "gu:q4_k,gu:q5_k,dn:q6_k,dn:q4_k,dn:q5_k",
-      "MOE_DD_HALF": "q6_k,q5_k"
+      "MOE_WMMA": "1"
      }
     },
     {
-     "name": "dd5d3",
+     "name": "wmd3",
      "build": {
-      "MOE_DD": "gu:q4_k,gu:q5_k,dn:q6_k,dn:q4_k,dn:q5_k",
-      "MOE_DD_HALF": "q6_k,q5_k"
+      "MOE_WMMA": "1"
      },
      "execution": {
       "draft_depth": 3
      }
     },
     {
-     "name": "dd5nh",
+     "name": "wmd4",
      "build": {
-      "MOE_DD": "gu:q4_k,gu:q5_k,dn:q6_k,dn:q4_k,dn:q5_k",
-      "MOE_DD_HALF": "q6_k"
+      "MOE_WMMA": "1"
+     },
+     "execution": {
+      "draft_depth": 4
      }
     }
    ],
    "steps": [
-    "ktest:dd5",
+    "ktest:wm",
     "smoke:live",
     "smoke:base",
-    "smoke:dd5",
-    "smoke:dd5d3",
+    "smoke:wm",
+    "smoke:wmd3",
+    "smoke:wmd4",
     "perf:live:1",
     "perf:base:1",
-    "perf:dd5:1",
-    "perf:dd5d3:1",
-    "perf:dd5nh:1",
-    "perf:dd5nh:1",
-    "perf:dd5d3:1",
-    "perf:dd5:1",
+    "perf:wm:1",
+    "perf:wmd3:1",
+    "perf:wmd4:1",
+    "perf:wmd4:1",
+    "perf:wmd3:1",
+    "perf:wm:1",
     "perf:base:1",
     "perf:live:1",
     "perf:live:1",
     "perf:base:1",
-    "perf:dd5:1",
-    "perf:dd5d3:1",
-    "perf:dd5nh:1",
+    "perf:wm:1",
+    "perf:wmd3:1",
+    "perf:wmd4:1",
     "perf:live:1:long",
-    "perf:base:1:long",
-    "perf:dd5:1:long",
-    "perf:dd5d3:1:long",
+    "perf:wm:1:long",
+    "perf:wmd3:1:long",
     "perf:live:1:long",
-    "perf:base:1:long",
-    "perf:dd5:1:long",
-    "perf:dd5d3:1:long",
-    "profile:dd5:dec",
-    "profile:dd5d3:dec"
+    "perf:wm:1:long",
+    "perf:wmd3:1:long",
+    "profile:wm:dec",
+    "profile:wmd3:dec"
+   ]
+  },
+  {
+   "name": "ud-q4xl-mv2b",
+   "runner": "strix",
+   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@205ee102b2a10417961fd0493a898f93454ad214",
+   "memory_bytes": 84000000000,
+   "kit": null,
+   "llamacpp": "b1397",
+   "variants": [
+    {
+     "name": "live",
+     "card": "loom-fun/Qwen4-35B-A3B-UD-Q4_K_XL-loom@c69b59dccf839ca512d7c9d7dbda2a24893cc1d1"
+    },
+    {
+     "name": "wm",
+     "build": {
+      "MOE_WMMA": "1"
+     }
+    },
+    {
+     "name": "wmg",
+     "build": {
+      "MOE_DD": "gu:q4_k,gu:q5_k,dn:q6_k,dn:q4_k,dn:q5_k",
+      "MOE_DD_HALF": "q6_k,q5_k",
+      "MOE_WMMA": "gu"
+     }
+    },
+    {
+     "name": "wmdn",
+     "build": {
+      "MOE_DD": "gu:q4_k,gu:q5_k,dn:q6_k,dn:q4_k,dn:q5_k",
+      "MOE_DD_HALF": "q6_k,q5_k",
+      "MOE_WMMA": "dn"
+     }
+    },
+    {
+     "name": "wmd3",
+     "build": {
+      "MOE_WMMA": "1"
+     },
+     "execution": {
+      "draft_depth": 3
+     }
+    }
+   ],
+   "steps": [
+    "ktest:wmg",
+    "smoke:live",
+    "smoke:wm",
+    "smoke:wmg",
+    "smoke:wmdn",
+    "smoke:wmd3",
+    "perf:live:1",
+    "perf:wm:1",
+    "perf:wmg:1",
+    "perf:wmdn:1",
+    "perf:wmd3:1",
+    "perf:wmd3:1",
+    "perf:wmdn:1",
+    "perf:wmg:1",
+    "perf:wm:1",
+    "perf:live:1",
+    "perf:live:1",
+    "perf:wm:1",
+    "perf:wmg:1",
+    "perf:wmdn:1",
+    "perf:wmd3:1",
+    "perf:live:1:long",
+    "perf:wmd3:1:long",
+    "perf:live:1:long",
+    "perf:wmd3:1:long",
+    "profile:live:dec"
    ]
   }
  ]
