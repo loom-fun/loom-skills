@@ -991,8 +991,11 @@ def ingest_full(st, name, e, W):
     # a job without the main baseline's 1-stream rows (a fill: only stale or missing rows, methodology rule 17, never a row re-run only to share
     # a job): each engine's rows go in on their own and name their job; the stored rows of the other engines stay
     loom_rows = os.path.exists(f"{d}/perf_{V}.jsonl")
-    # (a safetensors card's Loom rows without vLLM's are a job whose vLLM step failed: the full path says why)
-    c4only = not loom_only and (not vl and not loom_rows if st_card else not llm)
+    # A safetensors card's Loom rows without vLLM's go the same way while the card shows vLLM values to keep; the full path states why the
+    # column is empty only when the job's vLLM step ran and failed (devlab_perf.sh vllm_error.txt) or the card never had vLLM values.
+    vllm_kept = st_card and any(m.get("baseline") is not None for m, _ in card_lib.card_metrics(card_lib.gpu_view(prev, dev)).values())
+    vllm_failed = st_card and os.path.exists(os.path.join(d, "vllm_error.txt"))
+    c4only = not loom_only and not (vl if st_card else llm) and not (st_card and (vllm_failed or not vllm_kept))
     c4b = (c4vl if st_card else c4l)[:1]   # the main baseline engine's 4 streams (vLLM, or llama.cpp ROCm)
     if c4only and not (loom_rows or c4m or c4b or c4v or gc4):
         raise RuntimeError("the job measured neither the card's rows nor any engine's 4 streams: nothing to ingest")

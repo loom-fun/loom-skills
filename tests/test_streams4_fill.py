@@ -27,6 +27,9 @@ DEV = "strix-halo"
 C = os.path.join(ROOT, "skills", "loom-benchmark", "scripts", "card")
 F = os.path.join(C, "test", "flint")   # a hermetic package and its evidence (check.sh)
 RUN = "6001"
+ST_SLUG = "amd-Qwen3.8-27B-Quark-AWQ-MXFP4-loom"   # a safetensors card (vLLM baseline) on the R9700
+R9 = "radeon-r9700"
+R9F = os.path.join(C, "test", "r9700", "evidence")
 
 
 def c4_log(path, rates, tag):
@@ -118,9 +121,9 @@ class StaleLoadFill(unittest.TestCase):
         open(f"{d}/gufo_args_c4on.txt", "w").write("--model /hf/hub/m-00001-of-00002.gguf --speculative mtp --sessions 4\n")
         return d
 
-    def ingest(self, d, card):
-        st = types.SimpleNamespace(d={"mode": "ab", "opts": {"new_org": "loom-fun-staging"}})
-        e = {"dir": d, "device": DEV, "slug": QWEN4, "card_revision": f"loom-fun-staging/{QWEN4}@" + "c" * 40, "run": RUN,
+    def ingest(self, d, card, mode="ab", slug=QWEN4, dev=DEV, ev=os.path.join(F, "evidence"), render=True):
+        st = types.SimpleNamespace(d={"mode": mode, "opts": {"new_org": "loom-fun-staging"}})
+        e = {"dir": d, "device": dev, "slug": slug, "card_revision": f"loom-fun-staging/{slug}@" + "c" * 40, "run": RUN,
              "job_url": f"https://github.com/loom-fun/loom-skills/actions/runs/{RUN}/job/1", "completed": "2026-12-06T12:00:00Z"}
         W = os.path.join(self.tmp, "W")
         os.makedirs(W)
@@ -130,16 +133,17 @@ class StaleLoadFill(unittest.TestCase):
             calls.append([str(a) for a in args])
             name = os.path.basename(str(args[0]))
             if name == "pull_devlab.py":   # the runner's identity (offline: the fixture's)
-                shutil.copy(f"{F}/evidence/device.json", os.path.join(cwd, "dev.json"))
-                shutil.copy(f"{F}/evidence/hrx_loom.json", os.path.join(cwd, "hrx.json"))
+                shutil.copy(f"{ev}/device.json", os.path.join(cwd, "dev.json"))
+                shutil.copy(f"{ev}/hrx_loom.json", os.path.join(cwd, "hrx.json"))
             elif name == "make_info.py" and args[1] == "roofline":   # needs the GGUF: the fixture's roofline evidence
-                shutil.copy(f"{F}/evidence/roofline.json", os.path.join(cwd, "ev_roof.json"))
+                shutil.copy(f"{ev}/roofline.json", os.path.join(cwd, "ev_roof.json"))
             else:
                 tool(*args, cwd=cwd)
         with mock.patch.object(regen, "hf_snapshot", lambda repo, rev, out: shutil.copytree(card, out)), \
                 mock.patch.object(regen, "hf_head", lambda r: "h" * 40), mock.patch.object(regen, "run_tool", run_tool):
             out, _, _ = regen.ingest_full(st, "job", e, W)
-        tool(f"{C}/render_card.py", out)
+        if render:
+            tool(f"{C}/render_card.py", out)
         return out, calls
 
     def filled(self, missing, steps):
@@ -238,6 +242,60 @@ class StaleLoadFill(unittest.TestCase):
         self.assertEqual(self.src(info, rows1["source"]), RUN)
         self.assertEqual(self.src(info, rows1["metrics"]["decode"]["baseline_from"]["source"]), "5001")
         self.assertNotIn("streams4", rows1["metrics"])
+
+    def safetensors_card(self):
+        """a safetensors card on the R9700 (modelled on ST_SLUG): its baseline engine is vLLM ROCm (methodology rule 15), run 5001"""
+        pkg = os.path.join(self.tmp, "st_card")
+        shutil.copytree(os.path.join(F, "pkg"), pkg)
+        tool(f"{C}/make_info.py", "perf", "--loom-jsonl", f"{R9F}/loom.jsonl", "--llama-jsonl", f"{R9F}/llama.jsonl", "--c4-loom", f"{R9F}/c4_loom_runs.txt",
+             "--c4-llama", f"{R9F}/c4_llama_runs.txt", "--baseline-name", "vLLM", "--baseline-version", "vllm/0.11.0", "--baseline-args", "--max-model-len 32768",
+             "--device", f"{R9F}/device.json", "--hrx-loom", f"{R9F}/hrx_loom.json", "--package", f"{F}/pkg", "--gpu", R9, "--source-kind", "devlab",
+             "--date", "2026-11-20", "--run", "5001", "-o", f"{self.tmp}/st_perf.json")
+        tool(f"{C}/make_info.py", "build", pkg, "--repo", f"loom-fun-staging/{ST_SLUG}", "--gpus", R9, "--memory-bytes", "30000000000",
+             "--evidence", f"{self.tmp}/st_perf.json", f"{R9F}/roofline.json", "-o", f"{pkg}/info.json")
+        return pkg
+
+    def st_job(self, failed=False):
+        have = os.path.join(self.tmp, "have.json")   # the package changed: Loom's rows re-measured; vLLM's stored rows are current (rule 17)
+        json.dump({ST_SLUG: {R9: {"have": ["func", "ktest", "gates:dev", "vllm:0.11.0"], "add": []}}}, open(have, "w"))
+        j = json.loads(run_script("device_jobs.py", ["--device", R9, "--preset", "fill", "--have", have, ST_SLUG]))["jobs"][0]
+        self.assertFalse([x for x in j["steps"] if x.startswith("vllm")])
+        self.assertIn("perf:card:1", j["steps"])
+        d = os.path.join(self.tmp, "job")
+        os.makedirs(d)
+        open(f"{d}/perf_card.jsonl", "w", encoding="utf-8").write(
+            re.sub(r'"time": "\d{4}-\d\d-\d\d', '"time": "2026-12-06', open(f"{R9F}/loom.jsonl", encoding="utf-8").read()))
+        c4_log(f"{d}/c4_card.txt", [139.0, 140.0, 141.0], "card")
+        open(f"{d}/programs_sha256.txt", "w").write(regen.card_lib.programs_sha256(os.path.join(F, "pkg")) + "\n")
+        if failed:   # devlab_perf.sh: the vLLM server did not start
+            open(f"{d}/vllm_error.txt", "w").write("vLLM server exited: out of memory\n")
+        return d
+
+    def test_safetensors_package_change_keeps_the_vllm_rows(self):
+        # (not rendered: the device's fit table names the real card's served context, which the fixture package does not have)
+        out, calls = self.ingest(self.st_job(), self.safetensors_card(), mode="card", slug=ST_SLUG, dev=R9, ev=R9F, render=False)
+        perf = [c for c in calls if os.path.basename(c[0]) == "make_info.py" and c[1] == "perf"]
+        self.assertEqual(len(perf), 1)
+        self.assertIn("--loom-jsonl", perf[0])
+        self.assertIn("--baseline-from-info", perf[0])
+        self.assertNotIn("--differs", perf[0])
+        info = json.load(open(os.path.join(out, "info.json"), encoding="utf-8"))
+        p = info["devices"][R9]["performance"]
+        self.assertEqual((p["baseline"]["name"], p["baseline"]["version"]), ("vLLM", "vllm/0.11.0"))   # the stored column stays
+        new = p["sessions"][-1]
+        self.assertEqual(info["sources"][new["source"]]["run"], RUN)
+        for k in ("decode", "streams4"):
+            self.assertIsNotNone(new["metrics"][k]["baseline"])
+            self.assertEqual(info["sources"][new["metrics"][k]["baseline_from"]["source"]]["run"], "5001")
+        self.assertFalse([x for x in p["baseline"].get("differs") or [] if "not measured" in x or "failed" in x])
+        old = p["sessions"][0]
+        self.assertEqual((info["sources"][old["source"]]["run"], old["metrics"]["decode"]["baseline"] is not None), ("5001", True))
+
+    def test_safetensors_failed_vllm_step_says_so(self):   # the job's vLLM step ran and failed: the full route states why, as on main
+        _, calls = self.ingest(self.st_job(failed=True), self.safetensors_card(), mode="card", slug=ST_SLUG, dev=R9, ev=R9F, render=False)
+        perf = next(c for c in calls if os.path.basename(c[0]) == "make_info.py" and c[1] == "perf")
+        self.assertNotIn("--baseline-from-info", perf)
+        self.assertIn("the job's vLLM step failed: vLLM server exited: out of memory", perf[perf.index("--differs") + 1])
 
     def test_a_4_stream_fill_makes_the_table(self):   # not the A/B's within-the-band line (ingest_strix)
         d = self.job_dir(["gufoc4", "gufoc4d"])
