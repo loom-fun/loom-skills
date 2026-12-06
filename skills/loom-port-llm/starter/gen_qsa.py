@@ -88,11 +88,24 @@ LAZY = _on(os.environ.get("QSA_ATTEND_LAZY", "0"))
 # choice qsa.attend.wg8 (gfx11 qsa_attend_tiles, PACK 4 with KT 16 only): an 8-wave workgroup with the S, softmax and PV phases
 # split over the waves and S of tile j + 1 beside PV of tile j (gen_qsa_wg8.py). Same union order and arithmetic: bit-identical.
 WG8 = _on(os.environ.get("QSA_ATTEND_WG8", "0"))
+# choice qsa.attend.kv_inner (QSA_ATTEND_KVX=1, with qsa.attend.pack < 16, gfx11): the attend grid's x is the KV head and y the
+# subtile, so the two KV heads of a subtile launch side by side (their K / V rows share each position's cache row: L2 / MALL
+# and DRAM-page reuse, as Gufo orders its launch). Same work per workgroup: bit-identical.
+KVX = _on(os.environ.get("QSA_ATTEND_KVX", "0"))
 # choice qsa.select.score_wave (gfx11 qsa_score_tiles_split): wave w stages and multiplies only rows 16 w .. 16 w + 15 of the
 # staged keys and scores, so the round loop's workgroup barriers become subgroup barriers and each wave stores its own 16 blocks'
 # scores (a half-wave per token pair, 16 consecutive blocks per row: 64-byte segments); the 4 waves run their rounds unsynchronized.
 # Same MMA operands, order and head sum: bit-identical scores.
 SCORE_WAVE = _on(os.environ.get("QSA_SCORE_WAVE", "0"))
+# choice qsa.select.score_qpad (gfx11 qsa_score_tiles_split, the score_wave form): the query rows in LDS padded by 16 bytes
+# (unpadded, the 16 lanes of each query fragment load hit one bank: 16-way conflicts), the shard's page entries staged in LDS
+# once, and round r + 1's keys loaded into registers during round r. Same products, k order and head sum: bit-identical.
+SCORE_QPAD = _on(os.environ.get("QSA_SCORE_QPAD", "0"))
+SCORE_QPAD_SWAP = _on(os.environ.get("QSA_SCORE_QPAD_SWAP", "0"))   # queries lhs, scores stored from the accumulators
+SCORE_QPAD_U = int(os.environ.get("QSA_SCORE_QPAD_U", "1") or 1)   # rounds per loop trip (SWAP: their scores stored together)
+# ReLU as maxnum(x, +0) instead of select(x > 0, x, +0): they differ only in the sign of a zero (NaN gives +0 in both),
+# and a zero's sign cannot change the head sum (it starts at +0 + w0, and x + -0 = x): bit-identical scores
+SCORE_QPAD_MAX = _on(os.environ.get("QSA_SCORE_QPAD_MAX", "0"))
 assert PACK in (2, 4, 8, 16), PACK
 SPLIT_COHORT = 8      # tiles per split launch pair: 8 x 16 score rows of context / KP i32 fit the qsa_scores scratch (GSEL rows)
 SPLIT_SHARD = 4096    # positions per score workgroup of qsa_score_tiles_split_rdna4 (16 rounds of 64 blocks at KP 4)
@@ -3032,6 +3045,7 @@ def flash_tiles(geo, arch):
     if SALIAS and PACK == 16:
         t = salias(t, arch)
     t = pack_tiles(geo, t) if PACK < 16 else t
+    t = kv_inner(t) if KVX and PACK < 16 and arch == "rdna3" and not WG8 else t
     if WG8 and arch == "rdna3" and PACK < 16:   # gfx11 program sets (PACK applies there only)
         assert PACK == 4 and PACK_KT == 16 and not LAZY and not KV_PF, "qsa.attend.wg8: PACK 4, KT 16, no lazy_rescale / kv_prefetch"
         import gen_qsa_wg8
@@ -3124,6 +3138,16 @@ def salias(t, arch):
     s1 = re.search(r"\n    vector\.fragment\.store<result> %s1_\d+, %s_view\[[^\n]*", t).group(0)
     t = t.replace(s0, "", 1)
     t = t.replace(s1, "\n    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)" + s0 + s1, 1)
+    return t
+
+
+def kv_inner(t):
+    """choice qsa.attend.kv_inner: pack_tiles' grid (subtiles, KV heads) launched as (KV heads, subtiles)."""
+    for a, b in (("workgroups(%subs, %ckv, %c1)", "workgroups(%ckv, %subs, %c1)"),
+                 ("  %sub_id = kernel.workgroup.id<x> : index\n", "  %sub_id = kernel.workgroup.id<y> : index\n"),
+                 ("  %kv_id = kernel.workgroup.id<y> : index\n", "  %kv_id = kernel.workgroup.id<x> : index\n")):
+        assert t.count(a) == 1, a
+        t = t.replace(a, b)
     return t
 
 
