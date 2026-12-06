@@ -12,7 +12,13 @@
    },
    "variants": [
     {
-     "name": "card"
+     "name": "card",
+     "memory_bytes": 33800000000,
+     "serve_args": [
+      "--pool_backing=elastic",
+      "--state_slab_bytes=8mib",
+      "--weight_slab_bytes=64mib"
+     ]
     }
    ],
    "bundle": {
@@ -22,24 +28,12 @@
     "kl:card:decode",
     "kl:card:prefill",
     "klllama"
-   ]
-  },
-  {
-   "name": "udkl-strix",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "card"
-    }
    ],
-   "bundle": {
-    "run": "46554793632"
-   },
-   "steps": [
-    "kl:card:decode",
-    "kl:card:prefill",
-    "klllama"
-   ]
+   "memory_bytes_r9700": 33800000000,
+   "require_preset_r9700": true,
+   "served_context": 196608,
+   "llama_kv_rocm": 40960,
+   "memory_bytes": 33800000000
   }
  ]
 }
