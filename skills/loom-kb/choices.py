@@ -784,6 +784,14 @@ CHOICE("moe.prefill.ws128.down_combine_order", "str", "", "MOE_WS_DNCMB_ORDER", 
            "token's 8 slices from the MALL instead of DRAM. Same math: bit-identical. Measured 5x slower (12.1 ms vs 2.3 ms per layer "
            "at 2208 tokens): the activations of a prefill chunk (36 MB at 2208 tokens) exceed the 32 MB MALL, so every column "
            "slab re-streams them from DRAM.")
+CHOICE("moe.prefill.ws128.weight_prefetch", "str", "0", "MOE_WS_PF", kernels=["g_moe_wsgu_*", "g_moe_wsdn_*", "g_moe_wsdc_*"],
+       rows=ROWS_PREFILL, from_pr="qwen4-strix-pfexp",
+       doc="moe.prefill.ws128 K loops: superblock sb+1's weight registers loaded during sb (1: all at the top of the iteration; 2: each "
+           "stage's packet right after that stage of sb is decoded, register-neutral). Bit-identical (kernel test vs the plain "
+           "kernels, a mutant that prefetches the current superblock fails). Measured slower on Strix Halo (one layer, 2208 tok): "
+           "gu 2346 -> 2481 (1) / 2360 -> 2572 (2), down q6_k 1677 -> 1784 / 1682 -> 1718; 1 costs registers (gu 168 -> 192, "
+           "down q6_k 176 -> 208 VGPRs), 2 puts weight loads between the activation-panel prefetches that the in-order vmcnt "
+           "waits have to drain.")
 CHOICE("moe.prefill.ws128.ng", "int", 1, "MOE_WS_NG", kernels=["g_moe_ws_*", "g_moe_wsgu_*"], rows=ROWS_PREFILL, from_pr="qwen4-strix-moepf",
        doc="moe.prefill.ws128 gate+up: 16-column weight groups per wave (1 or 2; 2: each A fragment read from LDS feeds two groups' "
            "MMAs and the workgroup covers twice the columns). Same f32 WMMA chain per output: bit-identical.")

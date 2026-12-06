@@ -46,6 +46,16 @@ def down_combine():
     return os.environ.get("MOE_WS_DNCMB", "0").strip().lower() not in ("", "0", "false", "no", "off")
 
 
+def weight_prefetch():
+    """choice moe.prefill.ws128.weight_prefetch (MOE_WS_PF, opt-in): the ws128 gate/up and down K loops load superblock sb+1's
+    weight registers at the top of iteration sb (software pipeline, one superblock ahead; the last iteration reloads its own),
+    so the weight stream's DRAM latency overlaps the decode and MMAs of sb. Same loads, same math: bit-identical.
+    =1 (full): all of sb+1's registers at the top (one extra superblock of live registers); =2 (roll): each stage's packet of
+    sb+1 is loaded right after the same stage of sb is decoded, into the registers it frees (register-neutral)."""
+    v = os.environ.get("MOE_WS_PF", "0").strip().lower()
+    return "" if v in ("", "0", "false", "no", "off") else ("roll" if v in ("2", "roll") else "full")
+
+
 def down_slab():
     """choice moe.prefill.ws128.down_combine_order (MOE_WS_DNCMB_ORDER=slab, opt-in, with down_combine): g_moe_wsdcs_*, the
     combining down launched record-fastest (grid x = record, y = 128-column tile) instead of tile-fastest, so the workgroups in
@@ -396,16 +406,24 @@ def _kloop(fmt, K, groups, in_rows, in_view, in_ty, tid_vec):
     fence = "        scf.schedule.fence\n" if os.environ.get("MOE_WS_FENCE", "1") not in ("", "0") else ""
     A8 = "vector<8x8xf32>"
 
-    def load(g):
+    PF = weight_prefetch()
+
+    def load(g, sb="%sb", sfx=""):
         wb, wo = groups[g]
         if fmt == "q4_k":
-            return f"""      %hdr{g}, %pkts{g} = func.call @g_ws_q4k_load(%{wb}, %{wo}, %sb, %half) : (buffer, offset, index, index) -> (vector<4xi32>, vector<4x4xi32>)
+            return f"""      %hdr{g}{sfx}, %pkts{g}{sfx} = func.call @g_ws_q4k_load(%{wb}, %{wo}, {sb}, %half) : (buffer, offset, index, index) -> (vector<4xi32>, vector<4x4xi32>)
 """
-        return f"""      %sb_rel{g} = index.scale %sb, %b210 : index, offset -> offset
-      %sb_orig{g} = index.add %{wo}, %sb_rel{g} : offset
-      %ql2a{g}, %qha{g}, %sc8a{g}, %dha{g} = func.call @g_ws_q6k_load(%{wb}, %sb_orig{g}, %c0, %half) : (buffer, offset, index, index) -> (vector<2x4xi32>, vector<4xi32>, vector<8xi8>, f16)
-      %ql2b{g}, %qhb{g}, %sc8b{g}, %dhb{g} = func.call @g_ws_q6k_load(%{wb}, %sb_orig{g}, %c1, %half) : (buffer, offset, index, index) -> (vector<2x4xi32>, vector<4xi32>, vector<8xi8>, f16)
+        return f"""      %sb_rel{g}{sfx} = index.scale {sb}, %b210 : index, offset -> offset
+      %sb_orig{g}{sfx} = index.add %{wo}, %sb_rel{g}{sfx} : offset
+      %ql2a{g}{sfx}, %qha{g}{sfx}, %sc8a{g}{sfx}, %dha{g}{sfx} = func.call @g_ws_q6k_load(%{wb}, %sb_orig{g}{sfx}, %c0, %half) : (buffer, offset, index, index) -> (vector<2x4xi32>, vector<4xi32>, vector<8xi8>, f16)
+      %ql2b{g}{sfx}, %qhb{g}{sfx}, %sc8b{g}{sfx}, %dhb{g}{sfx} = func.call @g_ws_q6k_load(%{wb}, %sb_orig{g}{sfx}, %c1, %half) : (buffer, offset, index, index) -> (vector<2x4xi32>, vector<4xi32>, vector<8xi8>, f16)
 """
+
+    def wvals(g, sfx=""):   # (name, type) of one group's loaded superblock registers
+        if fmt == "q4_k":
+            return [(f"%hdr{g}{sfx}", "vector<4xi32>"), (f"%pkts{g}{sfx}", "vector<4x4xi32>")]
+        return [(f"%{n}{h}{g}{sfx}", t) for h in "ab" for n, t in (("ql2", "vector<2x4xi32>"), ("qh", "vector<4xi32>"),
+                                                                    ("sc8", "vector<8xi8>"), ("dh", "f16"))]
 
     def dec(g, stage, part):
         if fmt == "q4_k":
@@ -418,7 +436,54 @@ def _kloop(fmt, K, groups, in_rows, in_view, in_ty, tid_vec):
     outs = "%accumulators" if NG == 1 else ", ".join(f"%accumulators_{g}" for g in range(NG))
     accs0 = ", ".join(f"%o_acc{g} = %acc_seed : {A8}" for g in range(NG))
     atys = ", ".join(A8 for _ in range(NG))
-    body = [head, f"""    {outs}, %acc_in_unused = scf.for %sb = [%c0 to %c_sbs step %c1]({accs0}, %o_in = %fi : vector<4x8xf16>) -> ({atys}, vector<4x8xf16>) {{
+    def roll(stage):   # PF roll: sb+1's registers of this stage, into the ones its decode just freed
+        t = ""
+        for g in range(NG):
+            wb, wo = groups[g]
+            if fmt == "q4_k":
+                t += f"""      %rl{g}_{stage}_o0 = index.scale %sb_n, %b144r : index, offset -> offset
+      %rl{g}_{stage}_o1 = index.add %{wo}, %rl{g}_{stage}_o0 : offset
+      %rl{g}_{stage}_o2 = index.add %rl{g}_{stage}_o1, %rl_q{stage} : offset
+      %rl{g}_{stage}_o3 = index.add %rl{g}_{stage}_o2, %rl_hh : offset
+      %rl{g}_{stage}_v = buffer.view %{wb}[%rl{g}_{stage}_o3] : buffer -> view<4xi32>
+      %rl{g}_{stage} = vector.load %rl{g}_{stage}_v[0] : view<4xi32> -> vector<4xi32>
+"""
+                if stage == 3:
+                    t += f"""      %rlh{g}_v = buffer.view %{wb}[%rl{g}_{stage}_o1] : buffer -> view<4xi32>
+      %hdr{g}_nx = vector.load %rlh{g}_v[0] : view<4xi32> -> vector<4xi32>
+      %pk{g}_a = vector.insert %rl{g}_0 into %pkts{g}[0] : vector<4xi32>, vector<4x4xi32>
+      %pk{g}_b = vector.insert %rl{g}_1 into %pk{g}_a[1] : vector<4xi32>, vector<4x4xi32>
+      %pk{g}_c = vector.insert %rl{g}_2 into %pk{g}_b[2] : vector<4xi32>, vector<4x4xi32>
+      %pkts{g}_nx = vector.insert %rl{g}_3 into %pk{g}_c[3] : vector<4xi32>, vector<4x4xi32>
+"""
+            elif stage in (1, 3):
+                h = "a" if stage == 1 else "b"
+                t += f"""      %rl{g}_{stage}_o0 = index.scale %sb_n, %b210 : index, offset -> offset
+      %rl{g}_{stage}_o1 = index.add %{wo}, %rl{g}_{stage}_o0 : offset
+      %ql2{h}{g}_nx, %qh{h}{g}_nx, %sc8{h}{g}_nx, %dh{h}{g}_nx = func.call @g_ws_q6k_load(%{wb}, %rl{g}_{stage}_o1, %c{0 if h == "a" else 1}, %half) : (buffer, offset, index, index) -> (vector<2x4xi32>, vector<4xi32>, vector<8xi8>, f16)
+"""
+        return t
+
+    if PF:   # choice moe.prefill.ws128.weight_prefetch: superblock sb+1's weight registers load while sb is decoded and multiplied
+        wv = [v for g in range(NG) for v in wvals(g)]
+        pre = "".join(load(g, "%c0", "_p0") for g in range(NG))
+        wcar = "".join(f", {n} = {n}_p0 : {t}" for n, t in wv)
+        wres = "".join(f", {n}_unused" for n, _ in wv)
+        wtys = "".join(f", {t}" for _, t in wv)
+        nxt = ("""      %sb_n0 = index.add %sb, %c1 : index
+      %sb_nh = index.cmp ult, %sb_n0, %c_sbs : index
+      %sb_n = scf.select %sb_nh, %sb_n0, %sb : index
+""" + ("".join(load(g, "%sb_n", "_nx") for g in range(NG)) if PF == "full" else
+       "      %b144r = index.constant 144 : offset\n" + "".join(
+           f"      %rl_q{st} = index.constant {16 + 32 * st} : offset\n" for st in range(4))
+       + "      %rl_hb = index.constant 16 : offset\n      %rl_hh = index.scale %half, %rl_hb : index, offset -> offset\n"))
+        body = [head + pre, f"""    {outs}, %acc_in_unused{wres} = scf.for %sb = [%c0 to %c_sbs step %c1]({accs0}, %o_in = %fi : vector<4x8xf16>{wcar}) -> ({atys}, vector<4x8xf16>{wtys}) {{
+""" + nxt + """      %st_base = index.mul %sb, %c4 : index
+"""]
+        wyield = "".join(f", {n}_nx" for n, _ in wv)
+    else:
+        wtys = wyield = ""
+        body = [head, f"""    {outs}, %acc_in_unused = scf.for %sb = [%c0 to %c_sbs step %c1]({accs0}, %o_in = %fi : vector<4x8xf16>) -> ({atys}, vector<4x8xf16>) {{
 """ + "".join(load(g) for g in range(NG)) + """      %st_base = index.mul %sb, %c4 : index
 """]
     cur = [f"%o_acc{g}" for g in range(NG)]
@@ -461,7 +526,7 @@ def _kloop(fmt, K, groups, in_rows, in_view, in_ty, tid_vec):
       }} else {{
         scf.yield %in_seed : vector<4x8xf16>
       }}
-""" + "".join(f"      %{p}_g{g}_n1 = {dec(g, stage, 1)}\n" for g in range(NG)))
+""" + "".join(f"      %{p}_g{g}_n1 = {dec(g, stage, 1)}\n" for g in range(NG)) + (roll(stage) if PF == "roll" else ""))
         for part in range(2):
             q = f"{p}{part}"
             for g in range(NG):
@@ -503,7 +568,7 @@ def _kloop(fmt, K, groups, in_rows, in_view, in_ty, tid_vec):
             cur = [f"%{q}_acc{g}" for g in range(NG)]
         body.append("      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
         cur_in = f"%{p}_in"
-    body.append(f"      scf.yield {', '.join(cur)}, {cur_in} : {atys}, vector<4x8xf16>\n    }}")
+    body.append(f"      scf.yield {', '.join(cur)}, {cur_in}{wyield} : {atys}, vector<4x8xf16>{wtys}\n    }}")
     return "\n".join(body) + "\n"
 
 
