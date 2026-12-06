@@ -3083,9 +3083,9 @@ def _phead_params():
 
 
 # a Q6_K head (GGUF) or a BF16 head (safetensors, prep_weights "bf16r"); the package's llm.loom says whether the copy exists
-_PH = _phead_params() if ((HEAD_Q8 and HEAD_FMT == "q6_k" and H % 256 == 0 or ACT_Q8 and HEAD_FMT in ("bf16", "f16") and H % 32 == 0)
+_PH = _phead_params() if ((HEAD_Q8 and HEAD_FMT == "q6_k" and H % 256 == 0 or ACT_Q8 and HEAD_FMT in ("bf16", "f16", "q8_0") and H % 32 == 0)
                           and (cfg.get("mtp") or cfg.get("drafter"))) else None
-PSRC = {"bf16": "bf16r", "f16": "f16r"}.get(HEAD_FMT, "q6_k")   # f16r: an F16 GGUF head's rows (the DSpark proposals)
+PSRC = {"bf16": "bf16r", "f16": "f16r", "q8_0": "q8_0r"}.get(HEAD_FMT, "q6_k")   # f16r: an F16 GGUF head's rows (the DSpark proposals); q8_0r: a Q8_0 GGUF head
 if _PH:
     split_rows, shift, SAME = _PH                        # SAME: the copy keeps the Q6_K rows (PROPOSE_HEAD=q6_k), else Q4_0
     PSUF = "_pq6" if SAME else "_p40"
@@ -3117,7 +3117,8 @@ if _PH:
     unit = 256 if SAME else 32
     mt, ht, w4t = f"tensor<{hm.size}xi32>", f"tensor<{S}x{H}xf32>", f"tensor<{nb * (210 if SAME else 18)}xi8>"
     tol = (2.0e-3 if SAME else 3.0e-2) * float(np.abs(lp).max())
-    skip_blocks = base_tok * H * 2 if PSRC in ("bf16r", "f16r") else (base_tok - split_rows) * H // unit   # bf16r / f16r: the tail range's byte origin in the one buffer
+    skip_blocks = (base_tok * H // 32 * 34 if PSRC == "q8_0r" else base_tok * H * 2 if PSRC in ("bf16r", "f16r")
+                   else (base_tok - split_rows) * H // unit)   # bf16r / f16r / q8_0r: the tail range's byte origin in the one buffer
     def prl(k, tag):
         return (f"  %p{tag} = check.generate.fill value(0) : tensor<{S * CHp * 2}xi32>\n  %l{tag} = check.generate.fill value(0.0) : tensor<{S * CHP}xf32>\n"
                 f"  kernel.launch @{k}[%spans](%spans, %t, %meta, %hq, %w4, %p{tag}, %l{tag}) : [index](index, index, {mt}, tensor<{S}x{2 * H}xi8>, {w4t}, tensor<{S * CHp * 2}xi32>, tensor<{S * CHP}xf32>)\n")
@@ -3203,7 +3204,7 @@ if _RSK and not SAME:
   %h = check.file.read.npy path("prs_h.npy") : {_ht}
   %w = check.file.read.npy path("hd_w.npy") : {hwt}
   %w4 = check.generate.fill value(0) : {w4t}
-  kernel.launch @g_prep_q6_k_q4_0[%b](%b, %o, %sp, %sk, %w4, %w) : [index](index, i64, i64, i64, {w4t}, {hwt})
+  kernel.launch @g_prep_{PSRC}_q4_0[%b](%b, %o, %sp, %sk, %w4, %w) : [index](index, i64, i64, i64, {w4t}, {hwt})
   %hk = check.literal value({H}) : index
   %hq = check.generate.fill value(0) : tensor<{_S2}x{2 * H}xi8>
   kernel.launch @g_quant_q8[%t, %hk](%t, %hk, %h, %hq) : [index, index](index, index, {_ht}, tensor<{_S2}x{2 * H}xi8>)
