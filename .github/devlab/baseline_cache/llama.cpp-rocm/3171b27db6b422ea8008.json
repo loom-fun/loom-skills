@@ -1,0 +1,21 @@
+{
+ "key": {
+  "build": "b1397",
+  "config": "thinking=off;mods=.np1;kv=//auto;spec=--spec-type draft-mtp --spec-draft-model {drafter} -ngl 99",
+  "device": "strix",
+  "engine": "llama.cpp-rocm",
+  "model": "Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf:078773c03d4bbedf5461189204de507bb064c3b6e4cfab6b5b3a24a6d53e7b8d,Qwen4-35B-A3B-UD-Q6_K_XL-00002-of-00002.gguf:537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e,mmproj-BF16.gguf:db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e,mtp-Qwen4-35B-A3B-Q8_0.gguf:397b01d27efe1fc0f3f53bafb33f9d4f065cb1c22d7e4b5d042823e03b571f89",
+  "sampling": "greedy",
+  "workload": "llama@rocm.np1:3:long"
+ },
+ "provenance": {
+  "date": "2026-12-06",
+  "repeats": 3,
+  "run_id": "47683490344",
+  "runner": "X2-LA03-S03-D08"
+ },
+ "rows": {
+  "llamacpp_args-rocm.np1.n0.txt": "-ngl 99 -cram 0 --spec-type draft-mtp --spec-draft-model card:parameter/mtp-Qwen4-35B-A3B-Q8_0.gguf -ngl 99 -c 65536 -np 1\n",
+  "perf_llamacpp-rocm.np1_n0.jsonl": "{\"label\": \"llamacpp-rocm.np1-n0\", \"kind\": \"llama\", \"time\": \"2026-12-06 19:11:27\", \"thinking\": \"off\", \"warmup_decode_tps\": 45.28, \"prefill_long\": [{\"prompt_tokens\": 8189, \"prefill_tps\": 980.1}, {\"prompt_tokens\": 16623, \"prefill_tps\": 924.5}, {\"prompt_tokens\": 33417, \"prefill_tps\": 825.3}], \"nonce\": \"1796584287.6858146\", \"completion_tokens\": {\"decode_tps_32k\": [128]}, \"decode_tps_32k\": 42.6}\n{\"session_end\": \"llamacpp-rocm.np1-n0\"}\n{\"label\": \"llamacpp-rocm.np1-n0\", \"kind\": \"llama\", \"time\": \"2026-12-06 19:13:25\", \"thinking\": \"off\", \"warmup_decode_tps\": 47.42, \"prefill_long\": [{\"prompt_tokens\": 8189, \"prefill_tps\": 980.7}, {\"prompt_tokens\": 16623, \"prefill_tps\": 924.2}, {\"prompt_tokens\": 33417, \"prefill_tps\": 824.7}], \"nonce\": \"1796584405.3409634\", \"completion_tokens\": {\"decode_tps_32k\": [128]}, \"decode_tps_32k\": 38.07}\n{\"session_end\": \"llamacpp-rocm.np1-n0\"}\n{\"label\": \"llamacpp-rocm.np1-n0\", \"kind\": \"llama\", \"time\": \"2026-12-06 19:15:23\", \"thinking\": \"off\", \"warmup_decode_tps\": 45.27, \"prefill_long\": [{\"prompt_tokens\": 8189, \"prefill_tps\": 979.7}, {\"prompt_tokens\": 16623, \"prefill_tps\": 923.5}, {\"prompt_tokens\": 33417, \"prefill_tps\": 824.4}], \"nonce\": \"1796584523.1568065\", \"completion_tokens\": {\"decode_tps_32k\": [128]}, \"decode_tps_32k\": 38.0}\n{\"session_end\": \"llamacpp-rocm.np1-n0\"}\n"
+ }
+}
