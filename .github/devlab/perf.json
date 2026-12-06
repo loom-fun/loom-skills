@@ -1,12 +1,12 @@
 {
- "_comment": "KL accuracy gate: f32 reference shards (CPU) + a pipeline smoke with a GPU stand-in reference",
+ "_comment": "KL gate lane: runner host check for a sandboxed agent benchmark",
  "memory_bytes": 83000000000,
  "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@d61ea9636e8f689e3545c5ecce8a4d7d7f04b667",
  "kit": null,
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "klref-0",
+   "name": "hostcheck-strix",
    "runner": "strix",
    "variants": [
     {
@@ -14,88 +14,7 @@
     }
    ],
    "steps": [
-    "klref:0"
-   ]
-  },
-  {
-   "name": "klref-1",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "klref:1"
-   ]
-  },
-  {
-   "name": "klref-2",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "klref:2"
-   ]
-  },
-  {
-   "name": "klref-3",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "klref:3"
-   ]
-  },
-  {
-   "name": "klref-4",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "klref:4"
-   ]
-  },
-  {
-   "name": "klref-5",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "klref:5"
-   ]
-  },
-  {
-   "name": "klsmoke",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "bundle": {
-    "run": "46554793632"
-   },
-   "env": {
-    "KL_REF_GPU": "1"
-   },
-   "steps": [
-    "klref:5",
-    "klllama",
-    "kl:card:decode",
-    "kl:card:prefill:64"
+    "hostcheck"
    ]
   }
  ]

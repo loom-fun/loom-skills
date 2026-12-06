@@ -1317,6 +1317,13 @@ PY
       echo "references: $nref0 cached before gates, $(( nref1 - nref0 )) recorded in this job, vLLM loaded: $vl" | tee "$out/gates_$p1/reference_cache.txt"
       res[$s]=$(grep -h "^GATES" "$out/gates_$p1.out" | tail -1 | cut -c1-300); [ -n "${res[$s]}" ] || res[$s]="rc=$rc"
       [ -f "$out/gates_$p1/reference_cache.txt" ] && res[$s]="${res[$s]} [$(cat "$out/gates_$p1/reference_cache.txt")]";;
+    hostcheck)   # hostcheck  (experiment only) what the runner offers a sandboxed agent benchmark: docker / podman / compose, a test container, disk, CPU
+      { for c in docker podman docker-compose podman-compose uv tmux; do printf '%s: %s\n' "$c" "$(command -v "$c" || echo missing)"; done
+        docker version --format '{{.Server.Version}}' 2>&1 | head -2; docker compose version 2>&1 | head -1
+        id; groups; timeout 300 docker run --rm hello-world 2>&1 | head -3
+        df -Ph "$WORK" /var/lib/docker 2>&1; nproc; free -g; } > "$out/hostcheck.txt" 2>&1
+      cat "$out/hostcheck.txt"
+      res[$s]=$(grep -q "Hello from Docker" "$out/hostcheck.txt" && echo "docker runs containers" || echo "no working docker");;
     klref)   # klref:SHARD  the KL gate's f32 reference of corpus shard SHARD (CPU only: kl/kl_job.sh ref; out/ref_shardN.npz)
       free_gpu
       LLAMACPP_DIR=${LLAMACPP_DIR:-$("$B/fetch_llamacpp.sh" "$WORK/llamacpp" "$tag" | tail -1)}; export LLAMACPP_DIR

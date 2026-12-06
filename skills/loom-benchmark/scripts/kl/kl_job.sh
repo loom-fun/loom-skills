@@ -62,7 +62,7 @@ case $mode in
       > "$out/kl_$label.log" 2>&1 || { tail -5 "$out/kl_$label.log"; echo "KL FAIL: kl_dump rc $?"; exit 1; }
     tail -2 "$out/kl_$label.log"; echo "kl_dump $(( $(date +%s) - t )) s"
     "$PY" "$here/kl_ref.py" cand-loom "$W/ref.npz" "$W/in_$label.bin" "$W/dump_$label.bin" "$out/kl_$label.npz" >/dev/null || { echo "FAIL: cand-loom"; exit 1; }
-    "$PY" "$here/kl_ref.py" score "$W/ref.npz" "$out/kl_$label.npz" --json "$out/kl_$label.json" --label "$label" | sed 's/^/KL /'
+    "$PY" "$here/kl_ref.py" score "$W/ref.npz" "$out/kl_$label.npz" --json "$out/kl_$label.json" --label "$label"
     rm -f "$W/dump_$label.bin" "$W/in_$label.bin";;
   llama)
     out=$1; venv; lib
@@ -76,6 +76,6 @@ case $mode in
     done
     "$PY" "$here/kl_ref.py" merge "$W/ref.npz" $(ls "$KL_REF_DIR"/ref_shard*.npz | sort -V) >/dev/null
     "$PY" "$here/kl_ref.py" merge "$out/kl_llama.npz" "${parts[@]}" >/dev/null
-    "$PY" "$here/kl_ref.py" score "$W/ref.npz" "$out/kl_llama.npz" --json "$out/kl_llama.json" --label llama | sed 's/^/KL /';;
+    "$PY" "$here/kl_ref.py" score "$W/ref.npz" "$out/kl_llama.npz" --json "$out/kl_llama.json" --label llama;;
   *) echo "usage: kl_job.sh ref|loom|llama ..."; exit 2;;
 esac

@@ -21,6 +21,7 @@ the K ids so the bucket's share is visible.
 import argparse
 import json
 import math
+import os
 import struct
 import sys
 
@@ -230,6 +231,27 @@ def score(a):
         json.dump(s, open(a.json, "w"), indent=1)
 
 
+def verdict(a):
+    """The gate (kl_gate.md): PASS when the candidate's mean and p99 KL exceed the base's (the current card) by no more than
+    the measured noise (--tol-mean, --tol-p99: the calibration's rounding-only spread), on the same positions."""
+    import bench_common   # pkg_hash: the build identity gates.sh uses
+    r, c, b = np.load(a.ref), np.load(a.cand), np.load(a.base)
+    kc, _, _, _, _, _ = per_position(r, c)
+    kb, _, _, _, _, _ = per_position(r, b)
+    bk = {(int(x), int(y)): i for i, (x, y) in enumerate(zip(b["chunk"], b["pos"]))}
+    j = np.array([bk[(int(x), int(y))] for x, y in zip(c["chunk"], c["pos"])])
+    kb = kb[j]
+    dm, dp = float(kc.mean() - kb.mean()), float(np.quantile(kc, .99) - np.quantile(kb, .99))
+    ok = dm <= a.tol_mean and dp <= a.tol_p99
+    v = {"verdict": "PASS" if ok else "FAIL", "pkg_hash": bench_common.pkg_hash(a.pkg) if a.pkg else None, "ctx": int(r["n_ctx"]),
+         "base": a.base_label or a.base, "positions": int(len(kc)), "kl_mean": float(kc.mean()), "kl_p99": float(np.quantile(kc, .99)),
+         "base_kl_mean": float(kb.mean()), "base_kl_p99": float(np.quantile(kb, .99)), "d_kl_mean": dm, "d_kl_p99": dp,
+         "tol_mean": a.tol_mean, "tol_p99": a.tol_p99}
+    json.dump(v, open(a.out, "w"), indent=1)
+    print(f"KLGATE {v['verdict']} d_mean {dm:+.2e} (tol {a.tol_mean:.1e}) d_p99 {dp:+.2e} (tol {a.tol_p99:.1e}) vs {v['base']}")
+    return 0 if ok else 1
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     sp = ap.add_subparsers(dest="cmd", required=True)
@@ -240,7 +262,13 @@ def main(argv=None):
     p = sp.add_parser("cand-llama"); p.add_argument("ref"); p.add_argument("base"); p.add_argument("out")
     p = sp.add_parser("score"); p.add_argument("ref"); p.add_argument("cand"); p.add_argument("--base"); p.add_argument("--json")
     p.add_argument("--label"); p.add_argument("--base-label")
+    p = sp.add_parser("verdict"); p.add_argument("ref"); p.add_argument("cand"); p.add_argument("--base", required=True)
+    p.add_argument("--pkg"); p.add_argument("--out", required=True); p.add_argument("--base-label")
+    p.add_argument("--tol-mean", type=float, required=True); p.add_argument("--tol-p99", type=float, required=True)
     a = ap.parse_args(argv)
+    if a.cmd == "verdict":
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+        sys.exit(verdict(a))
     {"pack": pack, "merge": merge, "loom-input": loom_input, "cand-loom": cand_loom, "cand-llama": cand_llama, "score": score}[a.cmd](a)
 
 
