@@ -29,9 +29,13 @@ class ProfileRequests(unittest.TestCase):
                         decode_tps=40, total=8, text='fixture')
 
         counters = iter({'draft_proposed_tokens': value} for value in (3, 9, 15))
+        epochs = iter((100, 140))
+
+        def server_draft_counters(url, model=None, fields=None):
+            return {'completed_epochs': next(epochs)} if model else next(counters)
         bench = types.SimpleNamespace(doc=lambda n: 'doc', stream=stream,
                                       thinking_extra=lambda mode: {},
-                                      server_draft_counters=lambda url: next(counters))
+                                      server_draft_counters=server_draft_counters)
         output = io.StringIO()
         with patch.dict(sys.modules, {'bench_common': bench}), patch.object(sys, 'argv',
                 [str(SCRIPT), 'http://fixture', 'model', 'dec', *args]), \
@@ -66,6 +70,7 @@ class ProfileRequests(unittest.TestCase):
         self.assertNotEqual(calls[1][0], ESSAY)
         self.assertEqual(calls[1][2], 300.0)
         self.assertNotIn('stream_chunk_gaps_s', result['requests'][0])
+        self.assertEqual(result['completed_epochs'], 40)
 
 
 @unittest.skipIf(os.name == 'nt', 'DevLab Bash runs on Linux')

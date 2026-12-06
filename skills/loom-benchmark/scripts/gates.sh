@@ -53,7 +53,7 @@ if [ "${REFERENCE_ALT:-}" = record ]; then
 fi
 defer=0
 # A package with image input: llama-server also loads its projector (MMPROJ), for the vision gate.
-MMPROJ=${MMPROJ:-$("$T" -c "import json; print((json.load(open('$pkg/llm_config.json')).get('vision') or {}).get('mmproj', ''))" 2>/dev/null)}; export MMPROJ
+MMPROJ=${MMPROJ:-$("$T" "$S/pkg_file.py" "$pkg/llm_config.json" vision.mmproj 2>/dev/null)}; export MMPROJ
 safetensors=$("$T" -c "import json; print(1 if (json.load(open('$pkg/llm_config.json')).get('source') or {}).get('kind') == 'safetensors' else '')" 2>/dev/null)
 # REFERENCE_CHECKPOINT=ORG/REPO: use vLLM on that checkpoint for a GGUF package (checks of the adapter itself on a small model)
 [ -n "${REFERENCE_CHECKPOINT:-}" ] && { safetensors=1; }

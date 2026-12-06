@@ -40,6 +40,8 @@ class PrepareKeepsDeclaredOrigins(unittest.TestCase):
             tmp = Path(tmp)
             pkg = self.make_pkg(tmp, rev)
             (pkg / "gen").mkdir()
+            (pkg / "llm_config_r9700.json").write_text(json.dumps({   # another program set's config: stripped too
+                "gguf": str(pkg / "parameter/q-00001-of-00001.gguf"), "mtp": {"gguf": str(tmp / "mtp.gguf")}}))
             (pkg / "gen/flash2_cfg.json").write_text(json.dumps({
                 "gguf": str(pkg / "parameter/q-00001-of-00001.gguf"), "head_dim": 512,
                 "weights": {"format": "safetensors", "files": [str(tmp / "model.safetensors")]}}))
@@ -59,6 +61,8 @@ class PrepareKeepsDeclaredOrigins(unittest.TestCase):
             saved = json.loads((out / "gen/flash2_cfg.json").read_text())
             self.assertEqual(saved, {"gguf": "q-00001-of-00001.gguf", "head_dim": 512,
                                     "weights": {"format": "safetensors", "files": ["model.safetensors"]}})
+            self.assertEqual(json.loads((out / "llm_config_r9700.json").read_text()),
+                             {"gguf": "q-00001-of-00001.gguf", "mtp": {"gguf": "mtp.gguf"}})
             self.assertEqual((out / "program/a.loom").read_text(), "x")
             self.assertFalse((out / ".loom-fetch.lock").exists())
 

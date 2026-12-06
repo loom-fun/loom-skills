@@ -384,7 +384,7 @@ VENV=$venv "$K/run_kernel_tests.sh" pkg ktest | tee ktest.log | tail -3
 grep -q "^FAIL\|Traceback" ktest.log && { echo "STOP: kernel tests failed (ktest.log); see the bring-up debugging order in SKILL.md"; exit 5; }
 fi
 vmm=$("$T" -c "import json; print((json.load(open('cfg.json')).get('vision') or {}).get('mmproj', ''))")
-[ -z "$family" ] || vmm=$("$T" -c "import json; print((json.load(open('pkg/llm_config.json')).get('vision') or {}).get('mmproj', ''))")
+[ -z "$family" ] || vmm=$("$T" "$here/../loom-benchmark/scripts/pkg_file.py" pkg/llm_config.json vision.mmproj)
 if [ -n "$vmm" ] && [ -z "$family" ]; then   # vision kernels (the starter's encoder; a family generator's templates carry their own) vs NumPy, then the whole encoder vs ref_vit.py at a small size
   # H W: a square of 4 x 4 merged patches; anyres (granite4_vision): a 4:3 source image (an overview + 2 x 2 tiles, unpadded rows)
   hw=$("$T" -c "import sys; sys.path.insert(0, '$K/vision'); import encoder, preprocess as P; c = encoder.config('$vmm'); s = 4 * c['patch'] * P.FAMILY[c['family']]['merge'] if c['family'] in P.FAMILY else 0; print(f'{s} {s}' if s else '480 640')")
