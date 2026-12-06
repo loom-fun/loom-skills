@@ -111,7 +111,7 @@ class StrixCard(unittest.TestCase):
         for args in ([QWEN4], ["--baselines", "--preset", "iterate", QWEN4], ["--baselines", "--preset", "final", QWEN4]):
             j = strix(*args)
             self.assertNotIn("gufo", j)
-            self.assertFalse([x for x in j["steps"] if job_presets.step_class(x) == "gufoperf"])
+            self.assertFalse([x for x in j["steps"] if job_presets.step_class(x) in ("gufoperf", "gufo_c4")])
 
     def test_other_cards_unchanged(self):
         self.assertNotIn("gufo", strix("--baselines", "ggml-org-Qwen3-4B-loom"))

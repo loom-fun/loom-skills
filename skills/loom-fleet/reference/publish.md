@@ -144,7 +144,8 @@ card update never re-runs what a job on the same programs already measured, stag
    ways when the entry's `speculative` is not off). Ingest them as the local recipe below does, with the entry's `label` and
    `differs`, adding `--c4-llama-drafted c4_gufo_drafted.txt` beside `--c4-llama c4_gufo.txt`: Gufo's 4-stream row is its faster
    load (rule 4). When `gufoc4d` SKIPs (`speculative` off) leave the flag off; when it ERRORs (Gufo refuses to draft 4 sessions) pass
-   `--c4-llama-drafted "unsupported:REASON"` with its message.
+   `--c4-llama-drafted "unsupported:REASON"` with its message. A fill job that measured only Gufo's 4 streams (`gufoc4` + `gufoc4d`)
+   is ingested with `--merge-rows --metrics streams4` and no `--llama-jsonl` (as a Vulkan fill above), so the stored 1-stream rows stay.
 
 ## Regeneration safety
 

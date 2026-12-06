@@ -410,7 +410,8 @@ def loom_only(doc):
 def gufo_jobs(doc, a):
     """--baselines with the full or fill preset: a model whose nightly-models.json entry has a "gufo" block for the device also measures Gufo
     in its job (job field "gufo", the steps interleaved with the new package's rows: job_presets.with_gufo). Runs before fill_jobs, which
-    drops the Gufo steps when the card already shows Gufo rows (evidence_fill.py "gufoperf:VERSION")."""
+    drops the Gufo steps when the card already shows Gufo rows (evidence_fill.py "gufoperf:VERSION", and "gufo_c4:VERSION" for its
+    4 streams measured both ways)."""
     if not a.baselines or a.preset not in ("full", "fill"):
         return doc
     models = {m["repo"].split("/")[-1]: m for m in json.load(open(NIGHTLY))["models"]}
