@@ -44,7 +44,7 @@ class GufoPath(unittest.TestCase):
 
     def test_steps_exist(self):
         s = SCRIPT.read_text()
-        for k in ("    gufoperf)", "    gufoc4)", "perf.py\" \"$gurl\" gufo --kind gufo", "--speculative off --sessions 4"):
+        for k in ("    gufoperf)", "    gufoc4)", "    gufoc4d)", "--sessions $ns", "perf.py\" \"$gurl\" gufo --kind gufo", "--speculative off --sessions 4"):
             self.assertIn(k, s)
 
 

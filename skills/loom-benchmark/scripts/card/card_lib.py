@@ -354,6 +354,31 @@ def drafter_setting(cfg, execution):
     return draft.get("kind") or "draft", int(depth)
 
 
+def spec_depths(presets, first, spec):
+    """{gpu: draft depth} of every device preset (`<first><preset_suffix>`) that drafts at another depth than the first preset."""
+    out = {}
+    for g, dev in GPUS.items():
+        name = f"{first}{dev['preset_suffix']}" if spec and first and dev.get("preset_suffix") else None
+        d = ((presets.get(name) or {}).get("execution") or {}).get("draft_depth") if name else None
+        if d and int(d) != spec[1]:
+            out[g] = int(d)
+    return out
+
+
+def with_gpu_depths(features, spec_by_gpu):
+    """The speculative_decoding feature with the depth of each device preset that differs (value.depth_by_gpu)."""
+    sd = features.get("speculative_decoding") or {}
+    if spec_by_gpu and (sd.get("value") or {}).get("method"):
+        sd["value"]["depth_by_gpu"] = dict(spec_by_gpu)
+    return features
+
+
+def gpu_spec(facts, gpu):
+    """(method, depth) of the speculative decoding GPU's own preset serves (facts["spec"] with that preset's depth), or None."""
+    spec, d = facts.get("spec"), (facts.get("spec_by_gpu") or {}).get(gpu)
+    return (spec[0], d) if spec and d else spec
+
+
 def package_facts(pkg_files, upstream=None):
     """Everything the card shows that the package's own files determine."""
     model, lock, cfg = pkg_files["model"], pkg_files["lock"], pkg_files["cfg"]
@@ -367,6 +392,7 @@ def package_facts(pkg_files, upstream=None):
     if "model" not in srcs:
         raise SystemExit("model.json has no checkpoint file with an @origin (parameters.model)")
     spec = drafter_setting(cfg, execution) if kind == "chat" else None
+    spec_by_gpu = spec_depths(presets, preset_name, spec)
     ckpt = srcs["model"]
     return {"kind": kind, "execution": execution, "preset": preset_name if len(presets) > 1 else None, "presets": list(presets),
             "checkpoint": ckpt, "drafter": srcs.get("draft"), "projector": srcs.get("vision"), "spec": spec,
@@ -376,7 +402,8 @@ def package_facts(pkg_files, upstream=None):
             "memory_bytes": execution.get("memory_bytes"), "weight_bytes": package_weight_bytes(model, lock),
             "generator": cfg.get("generator"), "serve": cfg.get("serve"), "sdk": cfg.get("sdk"),
             "logits": declares_logits(model),   # model.json declares the host logits readback capability (llm.logits)
-            "features": derive_features(model, cfg, kind, execution, srcs, spec, upstream)}
+            "spec_by_gpu": spec_by_gpu,
+            "features": with_gpu_depths(derive_features(model, cfg, kind, execution, srcs, spec, upstream), spec_by_gpu)}
 
 
 def declares_logits(model):

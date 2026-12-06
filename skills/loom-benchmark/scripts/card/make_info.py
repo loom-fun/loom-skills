@@ -39,7 +39,7 @@ byte-identical files.
       written into model.json. --device-results DIR (none: ignore the files; default $LOOM_DEVICE_RESULTS, else fleet/devices).
   make_info.py devices [DIR]: validate the device results files and summarize them.
 
-  make_info.py perf [--gpu GPU] --loom-jsonl LOOM.jsonl --llama-jsonl LLAMA.jsonl [--c4-loom F] [--c4-llama F]
+  make_info.py perf [--gpu GPU] --loom-jsonl LOOM.jsonl --llama-jsonl LLAMA.jsonl [--c4-loom F] [--c4-llama F] [--c4-llama-drafted F]
                     --baseline-version llamacpp-rocm/bNNNN [--baseline-args "ARGS"] [--metrics decode,...]
                     [--command CMD ...] [--package PKG] [--date YYYY-MM-DD] [SOURCE] -o perf_evidence.json
       perf.py logs (one engine per file; or --perf-log perf_log.jsonl with finalize.sh's labels final /
@@ -50,6 +50,15 @@ byte-identical files.
       some rows). --package records which programs were measured (card_lib.programs_sha256). Rows that carry the
       drafted-token acceptance of their decode requests (perf.py "acceptance", c4_steady.py JSON lines) give each
       drafted metric its session's "acceptance" (median over the sessions).
+      streams4 (methodology rule 4: drafting when it is faster): --c4-loom is the shipped preset's c4 (its drafting gate decides; a drafted
+      run's acceptance is the row's; "loom_load": --c4-loom-load preset|nodraft, preset by default for a run that drafted, unstated for an older log;
+      "loom_drafted": whether the run drafted, from its acceptance and per-stream counts); --c4-llama the baseline engine undrafted and --c4-llama-drafted with its drafting flags (or
+      unsupported:REASON): the faster is the row's baseline ("baseline_drafting"), the slower kept as "baseline_alternative".
+      --backend B --merge-rows: this session's rows of the further backend replace those rows of the stored session at build (its other
+      rows stay; each replaced row records its job as "baseline_from"; a --differs line replaces that engine's one stored line on its topic,
+      the text before ": "); without it the session replaces the stored one. --merge-rows without --backend (the main baseline, its files
+      only): each row's value replaces the baseline of the session the card shows for that row, naming this job (baseline_from; the card's
+      reuse note names both jobs, methodology rule 17); refused for a build other than the card's.
       --baseline-from-info OLD.json (instead of --llama-jsonl): a Loom-only job. Each row's llama.cpp value (and its runs) is the one OLD.json's card shows for
       --gpu, and the row records where it was measured (metric "baseline_from": the old session's date and source, which build puts into sources): the card
       says Loom and llama.cpp come from different jobs on the same runner type, never "same job".
@@ -122,10 +131,10 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(HERE))
-from card_lib import (DEFAULT_GPU, DRAFTED_ROWS, EVIDENCE_ID, GPUS, METRIC_KEYS, PERF_SOURCE_KINDS, perf_source_ok,  # noqa: E402
+from card_lib import (DEFAULT_GPU, DRAFTED_ROWS, EVIDENCE_ID, GPUS, gpu_spec, METRIC_KEYS, PERF_SOURCE_KINDS, perf_source_ok,  # noqa: E402
                       HF, RETIRED_GATES, ROOFLINE_METRIC, SCHEMA_ID, build_tag, card_metrics, derived_tags, dumps, gate_applies, gpu_from_device,
                       gpu_view, load_info, load_json, load_package, metric_applies, native_context, over_context, package_facts,
-                      programs_sha256, require_valid, gpu_preset_name, with_fit_preset, served_context, fit_served_context, upstream_facts, with_gate_features, write_json,
+                      programs_sha256, require_valid, gpu_preset, gpu_preset_name, with_fit_preset, served_context, fit_served_context, upstream_facts, with_gate_features, write_json,
                       SERVE_HEADROOM, registry, fit_rows, non_targets, load_device_results, validate_device_results, with_device_preset, DEVICE_RESULTS_ID, card_serve_args, quick_start, serves,
                       historical_xsj_gate, xsj_enabled, xsj_evidence_errors, xsj_measurement_errors, xsj_vulkan_comparison_errors,
                       CAVEAT_MAX, DEVICE_RESULTS_DIR, text_errors)
@@ -535,7 +544,9 @@ def cmd_build(a):
         perf = json.loads(json.dumps(dev["performance"]))
         st["baseline"] = perf["baseline"]
         st["sessions"] = [dict(s, source=osrc(s["source"])) for s in perf["sessions"]]
-        st["baselines"] = {b: dict(x, session=dict(x["session"], source=osrc(x["session"]["source"]))) for b, x in (perf.get("baselines") or {}).items()}
+        st["baselines"] = {b: dict(x, session=dict(x["session"], source=osrc(x["session"]["source"]), metrics={
+            k: dict(m, baseline_from=dict(m["baseline_from"], source=osrc(m["baseline_from"]["source"]))) if m.get("baseline_from") else m
+            for k, m in x["session"]["metrics"].items()})) for b, x in (perf.get("baselines") or {}).items()}
     # fleet/devices data files: a GPU with no DevLab runner shows only where its file has data for this card's model (fits true); the
     # entry's evidence applies after the --evidence files, like any evidence
     slug = (a.repo or "").split("/")[-1]
@@ -579,7 +590,16 @@ def cmd_build(a):
             st["meta"].update({k: v for k, v in ev["serve"].items() if v is not None})
         if perf.get("backend"):   # a further llama.cpp backend (make_info.py perf --backend): kept apart from the sessions
             sess = dict(session, source=sources.add(session["source"]))
-            st["baselines"][perf["backend"]] = {"baseline": perf["baseline"], "session": sess}
+            prev = st["baselines"].get(perf["backend"])
+            if perf.get("merge") and prev:   # perf --metrics on a further backend: those rows replace the stored session's, each naming its job
+                rows = {k: dict(m, baseline_from={"date": sess["date"], "source": sess["source"]}) for k, m in sess["metrics"].items()}
+                differs = merged_differs(prev["baseline"].get("differs") or [], perf["baseline"].get("differs") or [])
+                st["baselines"][perf["backend"]] = {"baseline": dict(prev["baseline"], **({"differs": differs} if differs else {})),
+                                                    "session": dict(prev["session"], metrics={**prev["session"]["metrics"], **rows})}
+            else:
+                st["baselines"][perf["backend"]] = {"baseline": perf["baseline"], "session": sess}
+        elif perf.get("merge"):   # the main baseline's rows re-measured alone (perf --merge-rows)
+            merge_baseline_rows(st, perf, dict(session, source=sources.add(session["source"])), path)
         else:
             if perf and xsj_enabled(gpu):
                 st["baseline"] = merge_xsj_rocm_baseline(st["baseline"], st["sessions"],
@@ -771,6 +791,8 @@ def cmd_build(a):
     used |= {m["baseline_from"]["source"] for d in devices.values() for s in (d.get("performance") or {}).get("sessions", [])
              for m in s["metrics"].values() if m.get("baseline_from")}
     used |= {b["session"]["source"] for d in devices.values() for b in ((d.get("performance") or {}).get("baselines") or {}).values()}
+    used |= {m["baseline_from"]["source"] for d in devices.values() for b in ((d.get("performance") or {}).get("baselines") or {}).values()
+             for m in b["session"]["metrics"].values() if m.get("baseline_from")}
     used |= {g["source"] for d in devices.values() for g in (d.get("gates") or {}).values()}
     for d in devices.values():
         r = d.get("remeasure")
@@ -985,6 +1007,113 @@ def runs_of(key, sessions, c4_path):
     return c4_samples(c4_path) if key == "streams4" and c4_path else sessions[key]
 
 
+def drafted_file(spec):
+    """The c4_steady.py log of --c4-llama-drafted (None for unsupported:REASON)."""
+    return None if not spec or spec.startswith("unsupported:") else spec
+
+
+def faster_streams4(metrics, drafted):
+    """Methodology rule 4: the baseline engine's 4 streams count with its faster load. metrics["streams4"] holds the undrafted
+    load (--c4-llama, may be absent); DRAFTED is the drafted load's c4_steady.py log, or unsupported:REASON. Sets baseline /
+    baseline_runs to the faster load, baseline_drafting to which, and keeps the other as baseline_alternative (diagnostic)."""
+    m = metrics["streams4"]
+    und = {"drafting": "undrafted", "baseline": m.get("baseline"), "baseline_runs": m.get("baseline_runs")}
+    if drafted.startswith("unsupported:"):
+        dr = {"drafting": "drafted", "baseline": None, "reason": drafted.split(":", 1)[1].strip()}
+    else:
+        vals, _ = c4_sessions_values(drafted)
+        dr = {"drafting": "drafted", "baseline": summary("streams4", vals), "baseline_runs": c4_samples(drafted)}
+    loads = [x for x in (dr, und) if x["baseline"] is not None]
+    if not loads:
+        sys.exit(f"--c4-llama-drafted {drafted}: no 4-stream rate with or without drafting")
+    win = max(loads, key=lambda x: x["baseline"])
+    other = und if win is dr else dr
+    m["baseline"], m["baseline_drafting"] = win["baseline"], win["drafting"]
+    if win.get("baseline_runs"):
+        m["baseline_runs"] = win["baseline_runs"]
+    else:
+        m.pop("baseline_runs", None)
+    if other["baseline"] is not None or other.get("reason"):
+        m["baseline_alternative"] = {k: v for k, v in other.items() if v is not None or k == "baseline"}
+
+
+def c4_drafted(path):
+    """Whether a c4_steady.py log's server drafted: True when a run reports acceptance, False when every run decoded one token per
+    event on every stream (no drafted token accepted or proposed), None when the log cannot tell (an older log without the counts)."""
+    runs = []
+    for line in open(path, encoding="utf-8", errors="replace"):
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(r, dict) and "agg_tps" in r:
+            runs.append(r)
+    if any(r.get("acceptance") is not None for r in runs):
+        return True
+    if runs and all(r.get("per_stream_events") and r.get("per_stream_events") == r.get("per_stream_tokens") for r in runs):
+        return False
+    return None
+
+
+def gate_finding(preset_c4, nodraft_c4, band):
+    """Methodology rule 4's check of the shipped preset's drafting gate at 4 streams: a sentence when the draft_depth 0 diagnostic run
+    (NODRAFT_C4) beats the preset's (PRESET_C4) by more than BAND (the gate picked the slower load: a finding to report, never a reason to
+    show the other load), else None. Either log missing or without a rate: None."""
+    if not (preset_c4 and nodraft_c4 and os.path.exists(preset_c4) and os.path.exists(nodraft_c4)):
+        return None
+    p, n = c4_sessions_values(preset_c4)[0], c4_sessions_values(nodraft_c4)[0]
+    if not p or not n:
+        return None
+    p, n = statistics.median(p), statistics.median(n)
+    if n > p * (1 + band):
+        return (f"the drafting gate picked the slower 4-stream load: shipped preset {p:.1f} tok/s, drafting off {n:.1f} tok/s "
+                f"({(n / p - 1) * 100:+.1f} %)")
+    return None
+
+
+def c4_sessions_values(path):
+    """([per-session median], [per-session run counts]) of a c4_steady.py log, as loom_sessions reads it."""
+    sess = c4_sessions(path)
+    return [statistics.median(v) for v, _ in sess], [len(v) for v, _ in sess]
+
+
+def merged_differs(stored, new):
+    """The differs lines of an engine after a merged job: each NEW line replaces the one stored line of this engine on its topic (the text
+    before ": ", e.g. "engine"), the first such line only; a line on a topic not stored is added."""
+    out, used = list(stored), set()
+    topic = lambda t: t.split(": ", 1)[0] if ": " in t else None
+    for n in new:
+        if n in out:
+            continue
+        i = next((j for j, d in enumerate(out) if j not in used and topic(n) and topic(d) == topic(n)), None)
+        if i is None:
+            out.append(n)
+            used.add(len(out) - 1)
+        else:
+            out[i] = n
+            used.add(i)
+    return out
+
+
+def merge_baseline_rows(st, perf, sess, path):
+    """make_info.py perf --merge-rows of the main baseline (llama.cpp ROCm, or vLLM): each row's value replaces the baseline of the session
+    the card shows for that row (its Loom value stays, from its own job), recording this job as baseline_from (the card's reuse note names
+    both jobs, methodology rule 17). Refused for a row no session shows or a build other than the card's."""
+    base = st.get("baseline") or {}
+    want = (perf.get("baseline") or {}).get("version")
+    if want and base.get("version") and want != base["version"]:
+        sys.exit(f"{path}: the rows were measured on {want}, the card's baseline is {base['version']}: a merged row needs the card's build")
+    for k, m in sess["metrics"].items():
+        i = next((j for j in range(len(st["sessions"]) - 1, -1, -1) if k in st["sessions"][j]["metrics"]), None)
+        if i is None:
+            sys.exit(f"{path}: no stored session shows {k}: a merged baseline row needs the card's Loom row")
+        row = {f: v for f, v in st["sessions"][i]["metrics"][k].items()
+               if f not in ("baseline", "baseline_runs", "baseline_drafting", "baseline_alternative", "baseline_from")}
+        row.update({f: m[f] for f in ("baseline", "baseline_runs", "baseline_drafting", "baseline_alternative") if m.get(f) is not None},
+                   baseline_from={"date": sess["date"], "source": sess["source"]})
+        st["sessions"][i] = dict(st["sessions"][i], metrics={**st["sessions"][i]["metrics"], k: row})
+
+
 def copy_baselines(metrics, old, gpu):
     """Sets each metric's llama.cpp value (baseline, baseline_runs) from the card OLD's value of GPU (card_metrics: the last session that measured the row)
     and records where that value was measured: baseline_from = {"date", "source": the source block}, the original provenance of the value (a value that
@@ -1001,6 +1130,9 @@ def copy_baselines(metrics, old, gpu):
         m["baseline"] = row["baseline"]
         if row.get("baseline_runs"):
             m["baseline_runs"] = row["baseline_runs"]
+        for f in ("baseline_drafting", "baseline_alternative"):   # streams4: which load the value is (methodology rule 4)
+            if row.get(f) is not None:
+                m[f] = row[f]
         bf = row.get("baseline_from") or {"date": sessions[i]["date"], "source": sessions[i]["source"]}
         m["baseline_from"] = {"date": bf["date"], "source": old["sources"][bf["source"]]}
         n += 1
@@ -1049,32 +1181,47 @@ def cmd_perf(a):
     extra = a.backend != "rocm"   # a further llama.cpp backend: a baseline-only session (no Loom values)
     if extra and (loom_rows or a.c4_loom):
         sys.exit(f"perf --backend {a.backend}: the session holds the {a.backend} engine's runs only (no Loom files)")
+    rows_only = extra or a.merge_rows   # the main baseline's rows re-measured alone (--merge-rows): baseline values only, merged at build
+    if a.merge_rows and not extra and (loom_rows or a.c4_loom or a.baseline_from_info):
+        sys.exit("perf --merge-rows (the main baseline): the baseline engine's files only; Loom's rows go in a session of their own")
     metrics = {}
     for k in keep:
         if k not in ls and k not in bs:
             continue
-        m = {"baseline": summary(k, bs.get(k))} if extra else {"loom": summary(k, ls.get(k)), "baseline": summary(k, bs.get(k))}
+        m = {"baseline": summary(k, bs.get(k))} if rows_only else {"loom": summary(k, ls.get(k)), "baseline": summary(k, bs.get(k))}
         if ls.get(k):
             m["loom_runs"] = runs_of(k, ls, a.c4_loom)
         if bs.get(k):
             m["baseline_runs"] = runs_of(k, bs, a.c4_llama)
         metrics[k] = m
     with_acceptance(metrics, lacc)
+    if a.c4_loom and "streams4" in metrics and not extra:   # which Loom load the 4-stream row is (methodology rule 4: the shipped preset)
+        drafted = c4_drafted(a.c4_loom)
+        if drafted is not None:
+            metrics["streams4"]["loom_drafted"] = drafted
+        # stated by the caller; a run with acceptance can only be a drafting load, i.e. the preset; an older undrafted log stays unlabelled
+        load = a.c4_loom_load or ("nodraft" if a.c4_loom_nodraft else "preset" if drafted else None)
+        if load:
+            metrics["streams4"]["loom_load"] = load
+    if a.c4_llama_drafted and "streams4" in keep:
+        metrics.setdefault("streams4", {"baseline": None} if rows_only else {"loom": None, "baseline": None})
+        faster_streams4(metrics, a.c4_llama_drafted)
     if a.baseline_from_info:
         if extra or llama_rows:
             sys.exit("--baseline-from-info replaces the llama.cpp logs: give a Loom-only job's files")
         if not a.gpu:
             sys.exit("--baseline-from-info needs --gpu (whose table's llama.cpp rows are copied)")
         copy_baselines(metrics, load_info(a.baseline_from_info), a.gpu)
-    if extra:
+    if rows_only:
         ls, lcount = bs, bcount   # the runs counted are the baseline engine's
     dp = [len(ls[k]) for k in keep if k in ls and k != "streams4"]
     runs = {"decode_prefill": max(dp) if dp else None,
-            "streams4": len(runs_of("streams4", ls, a.c4_llama if extra else a.c4_loom)) if "streams4" in keep and ls.get("streams4") else None}
+            "streams4": (len((metrics.get("streams4") or {}).get("baseline_runs") or []) or None) if rows_only and "streams4" in keep else
+                        len(runs_of("streams4", ls, a.c4_loom)) if "streams4" in keep and ls.get("streams4") else None}
     rep = {k: max(lcount[k]) for k in keep if k in lcount and k != "streams4" and max(lcount[k]) > 1}
     if rep:
         runs["samples"] = rep   # rows measured several times per session (perf.py --repeat-rows): samples per session
-    c4_rows = [r for f in (a.c4_loom, a.c4_llama) if f for r in read_rows(f)]   # c4_steady.py lines carry their time
+    c4_rows = [r for f in (a.c4_loom, a.c4_llama, drafted_file(a.c4_llama_drafted)) if f for r in read_rows(f)]   # c4_steady.py lines carry their time
     date = a.date or max([r["time"][:10] for r in loom_rows + llama_rows + c4_rows if r.get("time")] or [None], key=lambda x: x or "")
     if not date:   # a session without a day renders as "Measured not recorded" on the card
         sys.exit("perf: no row carries a time (an older c4_steady.py log): give --date YYYY-MM-DD, the job's day")
@@ -1104,6 +1251,8 @@ def cmd_perf(a):
                             "args": a.baseline_args}
     if extra:
         perf["backend"] = a.backend
+        if a.merge_rows:   # some rows of this backend re-measured: build merges them into the stored session (each row names its job)
+            perf["merge"] = True
         perf["baseline"] = dict(perf.get("baseline") or {"name": a.baseline_name, "version": None, "args": None})
         if a.baseline_sha256:
             perf["baseline"]["sha256"] = a.baseline_sha256
@@ -1113,6 +1262,8 @@ def cmd_perf(a):
             perf["baseline"]["label"] = a.baseline_label
     elif a.baseline_model:
         sys.exit("--baseline-model is for a further baseline engine (--backend NAME other than rocm)")
+    elif a.merge_rows:   # the main baseline's rows re-measured alone: build puts each into the row the card shows (baseline_from: this job)
+        perf["merge"] = True
     if a.differs and "baseline" in perf:   # the main baseline too: a Loom-side note or a cell llama.cpp cannot run (rule: never silent)
         perf["baseline"]["differs"] = a.differs
     write_json(a.o, {"evidence": EVIDENCE_ID, **gpu_key(a, session["source"]), "performance": perf})
@@ -1377,9 +1528,28 @@ def remote_gguf(ck, workdir):
     return first
 
 
-def roofline_block(facts, m, acceptance, R, bw, flops, tool, checkpoint, row_acceptance=None, skip=(), compute=None):
+def streams4_depth(cfg, spec, pkg=None, gpu=None):
+    """The drafts per stream a verify pass checks at 4 streams on GPU: the occupancy gate's reduced depth (choice draft.gate.occ_depth)
+    of the program set that GPU's preset serves (model.json preset "programs": llm_config_<programs>.json when the package has one,
+    else CFG), else that preset's draft_depth, else the package's draft depth."""
+    depth = spec[1] if spec else None
+    if pkg and gpu:
+        mp = os.path.join(pkg, "model.json")
+        model = load_json(mp) if os.path.exists(mp) else {}
+        name = gpu_preset({"presets": list(model.get("presets") or {}), "preset": next(iter(model.get("presets") or {}), None)}, gpu)
+        pre = (model.get("presets") or {}).get(name) or {}
+        own = os.path.join(pkg, f"llm_config_{pre['programs']}.json") if pre.get("programs") not in (None, "source") else None
+        if own and os.path.exists(own):
+            cfg = load_json(own)
+        depth = (pre.get("execution") or {}).get("draft_depth") or depth
+    occ = ((((cfg or {}).get("resolved") or {}).get("choices") or {}).get("draft.gate.occ_depth") or {}).get("value")
+    return int(occ) if occ else depth
+
+
+def roofline_block(facts, m, acceptance, R, bw, flops, tool, checkpoint, row_acceptance=None, skip=(), compute=None, c4_depth=None):
     """info.json "roofline" from roofline.py's model shape m (R: the roofline module). A drafted row's ceiling counts
-    row_acceptance[metric] (measured in the row's own session) when given, else `acceptance` (the spec gate's)."""
+    row_acceptance[metric] (measured in the row's own session) when given, else `acceptance` (the spec gate's).
+    c4_depth: the drafts per stream at 4 streams (streams4_depth; default the preset's depth)."""
     ceil = R.ceilings(m, bw, flops, (1000, 2000, 8000, 16000, 32000))
     spec = facts["spec"]
     tpp = round(1 + acceptance * spec[1], 3) if spec and acceptance is not None else None
@@ -1396,15 +1566,23 @@ def roofline_block(facts, m, acceptance, R, bw, flops, tool, checkpoint, row_acc
         row = {"ceiling": round(c, 1), "efficiency": round(R.efficiency(m, rk, c, compute=compute), 3)}
         if basis:
             row["basis"] = basis
-        # benchmark rule: 4 streams are loaded without drafting, so that row's ceiling is always the plain one. A drafted row counts the
-        # acceptance measured in the row's own session on THIS package; with none (or 0) the row shows the single-pass ceiling.
-        if spec and key in DRAFTED_ROWS and key != "streams4":
+        # A drafted row (4 streams too, when the shipped preset drafts there: methodology rule 4) counts the acceptance measured in the
+        # row's own session on THIS package; with none (or 0: an undrafted 4-stream run) the row shows the single-pass ceiling.
+        if spec and key in DRAFTED_ROWS:
             acc = (row_acceptance or {}).get(key)
+            depth = (c4_depth or spec[1]) if key == "streams4" else spec[1]
             if acc:
-                t = round(1 + acc * spec[1], 3)
-                d = R.drafted_row_ceiling(m, rk, spec[1], acc, bw)
+                t = round(1 + acc * depth, 3)
+                if key == "streams4":
+                    # a hard bound never below the row's own undrafted one: the single-pass 4-stream bound (MoE: shared experts) times the
+                    # tokens per verify pass at the measured acceptance and the depth the 4 streams run
+                    d = max(c * t, R.drafted_row_ceiling(m, rk, depth, acc, bw)) if not basis else c * t
+                else:
+                    d = R.drafted_row_ceiling(m, rk, depth, acc, bw)
                 row.update(ceiling=round(d, 1), efficiency=round(R.efficiency(m, rk, d, tokens_per_pass=t), 3),
                            acceptance=acc, acceptance_from="session", tokens_per_pass=t, single_pass=round(c, 1))
+                if depth != spec[1]:
+                    row["depth"] = depth
         metrics[key] = row
     preset = next((d["name"] for d in R.DEVICES.values() if d["bw"] == bw and any(p["flops"] == flops for p in d["power_modes"].values())), None)
     dev = {"name": preset or f"{R.DEVICE}, overridden", "bandwidth_bytes_per_s": bw, "peak_flops": flops}
@@ -1504,7 +1682,9 @@ def cmd_roofline(a):
     elif shape is None:
         shape = R.model_shape(gguf, cfg)
     shape = screened_head(shape, cfg)
-    block = roofline_block(facts, shape, acc, R, a.bw, a.flops, tool, facts["checkpoint"]["file"] if st else os.path.basename(gguf), row_acc, skip, comp)
+    facts = dict(facts, spec=gpu_spec(facts, gpu))   # the depth GPU's own preset drafts at
+    block = roofline_block(facts, shape, acc, R, a.bw, a.flops, tool, facts["checkpoint"]["file"] if st else os.path.basename(gguf), row_acc, skip, comp,
+                           streams4_depth(cfg, facts["spec"], a.package, gpu))
     write_json(a.o, {"evidence": EVIDENCE_ID, "gpu": gpu, "roofline": block})
     print(f"wrote {a.o}: " + ", ".join(f"{k} {r['ceiling']}" for k, r in block["metrics"].items())
           + "".join(f"; {k} acceptance {r['acceptance']} ({r['acceptance_from']})" for k, r in block["metrics"].items()
@@ -1574,7 +1754,15 @@ def main(argv=None):
     p.add_argument("--loom-jsonl")
     p.add_argument("--llama-jsonl")
     p.add_argument("--c4-loom")
-    p.add_argument("--c4-llama")
+    p.add_argument("--c4-loom-nodraft", action="store_true", help="--c4-loom is the draft_depth 0 variant's run (devlab_perf.sh c4:nodraft), "
+                   "not the shipped preset's: recorded as streams4 loom_load nodraft (a diagnostic load; the row measures the shipped preset)")
+    p.add_argument("--c4-loom-load", choices=["preset", "nodraft"], help="which Loom load --c4-loom ran (devlab_perf.sh c4:card / c4:staging: "
+                   "preset); default: preset when its runs drafted (acceptance), else unstated (a log written before methodology rule 4)")
+    p.add_argument("--c4-llama", help="the baseline engine's 4 streams without drafting (llamac4@BACKEND.nodraft)")
+    p.add_argument("--c4-llama-drafted", metavar="FILE|unsupported:REASON",
+                   help="the baseline engine's 4 streams with its drafting flags (llamac4@BACKEND): with --c4-llama the faster load is the "
+                   "streams4 baseline (methodology rule 4) and the slower one is kept as baseline_alternative; unsupported:REASON when the "
+                   "server cannot draft with 4 slots (the row stays undrafted and says why)")
     p.add_argument("--baseline-from-info", help="a Loom-only job: the llama.cpp rows are the ones this published info.json shows for --gpu (see the module docstring)")
     p.add_argument("--baseline-name", default="llama.cpp")
     p.add_argument("--baseline-version", help="the baseline build, e.g. llamacpp-rocm/b1355 (a bare bNNNN tag is expanded)")
@@ -1593,6 +1781,8 @@ def main(argv=None):
                    "it differs from --package's, i.e. the card was republished after the run fetched it")
     p.add_argument("--baseline-args", help="the baseline server's exact arguments, model path, host and port left out")
     p.add_argument("--metrics", help="comma-separated metrics this session provides (default: all it measured)")
+    p.add_argument("--merge-rows", action="store_true", help="merge these rows at build instead of adding a session (each row names its job): "
+                   "--backend other than rocm into that backend's stored session; the main baseline into the row the card shows")
     p.add_argument("--command", action="append", help="a measuring command, for REPORT.md (repeat)")
     p.add_argument("--commands-file", help="measuring commands, one per line")
     p.add_argument("--date", help="YYYY-MM-DD (default: the latest Loom row's time)")

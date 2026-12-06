@@ -356,6 +356,97 @@ assert c.perf_flags(vk, programs=p) == c.perf_flags(base, programs=p) and \
 py "$C/make_info.py" perf --llama-jsonl "$tmp/vk_llama.jsonl" "${VK[@]}" --fetched-programs 0000 -o "$tmp/vk_bad.json" 2>/dev/null \
   && { echo "FAIL vulkan: a run that fetched other programs than the package was accepted"; bad=1; } \
   || echo "OK   vulkan: a run that fetched other programs than the package is refused"
+# streams4 drafts when that is faster (methodology rule 4): Loom's c4 is the shipped preset's (its acceptance marks a drafted run); llama.cpp
+# is measured with and without its drafting at 4 slots and the faster counts (the slower kept as baseline_alternative; a server that cannot
+# draft with 4 slots stays undrafted with the reason); a further backend's --merge-rows session replaces only its rows; a drafted 4-stream
+# roofline row counts its session's acceptance at the occupancy depth; the card's 4-stream bullet names each engine's load
+printf '%s\n' '{"streams": 4, "window_s": 8, "agg_tps": 190.0, "acceptance": 0.6, "time": "2026-11-08 10:00:00"}' \
+  '{"streams": 4, "window_s": 8, "agg_tps": 192.0, "acceptance": 0.62, "time": "2026-11-08 10:00:09"}' '{"session_end": "card"}' > "$tmp/c4d_loom.txt"
+printf '%s\n' '{"streams": 4, "window_s": 8, "agg_tps": 100.0}' '{"streams": 4, "window_s": 8, "agg_tps": 102.0}' '{"session_end": "l"}' > "$tmp/c4d_und.txt"
+printf '%s\n' '{"streams": 4, "window_s": 8, "agg_tps": 120.0}' '{"streams": 4, "window_s": 8, "agg_tps": 122.0}' '{"session_end": "l"}' > "$tmp/c4d_dr.txt"
+S4=(--metrics streams4 --baseline-version b1355 --baseline-args "-ngl 99 -cram 0 -c 65536 -kvu -np 4" "${SRC[@]}" --run 3005)
+py "$C/make_info.py" perf --c4-loom "$tmp/c4d_loom.txt" --c4-llama "$tmp/c4d_und.txt" --c4-llama-drafted "$tmp/c4d_dr.txt" "${S4[@]}" -o "$tmp/s4.json" 2>/dev/null
+py "$C/make_info.py" perf --c4-loom "$tmp/c4d_loom.txt" --c4-llama "$tmp/c4d_und.txt" --c4-llama-drafted "unsupported:the server refuses -np 4 with drafting" \
+  "${S4[@]}" -o "$tmp/s4u.json" 2>/dev/null
+py "$C/make_info.py" perf --c4-llama "$tmp/c4d_dr.txt" --c4-llama-drafted "$tmp/c4d_und.txt" --merge-rows --backend vulkan --baseline-version b12211 \
+  --baseline-args "-ngl 99 -c 36864 -np 4" --metrics streams4 --date 2026-11-09 --source-kind devlab --run 5006 --device none --hrx-loom none --package "$F/pkg" -o "$tmp/s4vk.json" 2>/dev/null
+# Gufo's 4 streams count its faster load too (devlab_perf.sh gufoc4 + gufoc4d in one job, make_info.py perf --backend gufo)
+printf '%s\n' '{"streams": 4, "window_s": 8, "agg_tps": 100.0}' '{"streams": 4, "window_s": 8, "agg_tps": 102.0}' '{"streams": 4, "window_s": 8, "agg_tps": 104.0}' '{"session_end": "gufo"}' > "$tmp/c4g_und.txt"
+printf '%s\n' '{"streams": 4, "window_s": 8, "agg_tps": 130.0}' '{"streams": 4, "window_s": 8, "agg_tps": 131.0}' '{"streams": 4, "window_s": 8, "agg_tps": 129.0}' '{"session_end": "gufo"}' > "$tmp/c4g_dr.txt"
+py "$C/make_info.py" perf --c4-llama "$tmp/c4g_und.txt" --c4-llama-drafted "$tmp/c4g_dr.txt" --backend gufo --baseline-name Gufo --baseline-version "0.40.0 (37f2000)" \
+  --baseline-model unsloth/Q-GGUF/q.gguf --baseline-label "Gufo (UD-Q4_K_XL)" --differs "drafting: Gufo's built-in MTP head" --metrics streams4 \
+  --date 2026-11-09 --source-kind devlab --run 5007 --device none --hrx-loom none --package "$F/pkg" -o "$tmp/s4gf.json" 2>/dev/null
+py -c "import sys; sys.path.insert(0, sys.argv[1]); import card_lib as c
+g = c.load_json(sys.argv[2])['performance']['session']['metrics']['streams4']
+assert (g['baseline'], g['baseline_drafting'], g['baseline_runs']) == (130.0, 'drafted', [130.0, 131.0, 129.0]), g
+assert g['baseline_alternative'] == {'drafting': 'undrafted', 'baseline': 102.0, 'baseline_runs': [100.0, 102.0, 104.0]}, g" "$C" "$tmp/s4gf.json" \
+  && echo "OK   streams4: Gufo's 4-stream row is its faster load, the slower kept as the alternative" \
+  || { echo "FAIL streams4: Gufo's drafted and undrafted 4-stream loads"; bad=1; }
+py "$C/make_info.py" build "$tmp/vk" --generator-commit $GEN --from-info "$tmp/vk/info.json" --evidence "$tmp/s4.json" "$tmp/s4vk.json" -o "$tmp/vk/info.json" 2>/dev/null
+# a Gufo row re-measured in a later job (--merge-rows) names its own job on the Gufo source line, as a llama.cpp backend's does
+cp -r "$tmp/vk" "$tmp/gf"
+py "$C/make_info.py" perf --c4-llama "$tmp/c4g_dr.txt" --c4-llama-drafted "$tmp/c4g_und.txt" --backend gufo --merge-rows --baseline-name Gufo \
+  --baseline-version "0.40.0 (37f2000)" --baseline-model unsloth/Q-GGUF/q.gguf --baseline-label "Gufo (UD-Q4_K_XL)" --metrics streams4 \
+  --date 2026-11-10 --source-kind devlab --run 5008 --device none --hrx-loom none --package "$F/pkg" -o "$tmp/s4gf2.json" 2>/dev/null
+py "$C/make_info.py" build "$tmp/gf" --generator-commit $GEN --from-info "$tmp/gf/info.json" --evidence "$tmp/s4gf.json" -o "$tmp/gf/info.json" 2>/dev/null \
+  && py "$C/make_info.py" build "$tmp/gf" --generator-commit $GEN --from-info "$tmp/gf/info.json" --evidence "$tmp/s4gf2.json" -o "$tmp/gf/info.json" 2>/dev/null \
+  && py "$C/render_card.py" "$tmp/gf" >/dev/null 2>&1 \
+  && grep -q '^- Gufo (UD-Q4_K_XL): Gufo .*measured 2026-11-09; source: DevLab Dispatch run 5007.*; streams4 measured 2026-11-10; source: DevLab Dispatch run 5008' "$tmp/gf/README.md" \
+  && echo "OK   streams4: a merged Gufo row names its own job" \
+  || { echo "FAIL streams4: a Gufo row re-measured in a later job does not name its job"; bad=1; }
+# a device preset drafting at another depth than the first preset: its roofline and methodology use its own depth, the feature row names it
+py -c "import sys; sys.path.insert(0, sys.argv[1]); import card_lib as c
+p = {'chat': {'execution': {'draft_depth': 2}}, 'chat-r9700': {'execution': {'draft_depth': 3}}}
+d = c.spec_depths(p, 'chat', ('mtp', 2))
+assert d == {'radeon-r9700': 3}, d
+assert c.spec_depths({'chat': {'execution': {'draft_depth': 3}}, 'chat-r9700': {'execution': {'draft_depth': 3}}}, 'chat', ('mtp', 3)) == {}
+f = {'spec': ('mtp', 2), 'spec_by_gpu': d}
+assert c.gpu_spec(f, 'radeon-r9700') == ('mtp', 3) and c.gpu_spec(f, 'strix-halo') == ('mtp', 2) and c.gpu_spec({'spec': None}, 'radeon-r9700') is None
+x = c.with_gpu_depths({'speculative_decoding': {'status': 'yes', 'value': {'method': 'mtp', 'depth': 2}}}, d)
+assert x['speculative_decoding']['value']['depth_by_gpu'] == {'radeon-r9700': 3}, x" "$C" \
+  && echo "OK   draft depth per device preset (roofline, methodology, feature row)" \
+  || { echo "FAIL draft depth per device preset"; bad=1; }
+py "$C/render_card.py" "$tmp/vk" 2>/dev/null
+py -c "import sys, types; sys.path.insert(0, sys.argv[1]); import card_lib as c, make_info as mi
+ev, evu, vk = (c.load_json(f) for f in sys.argv[2:5])
+m = ev['performance']['session']['metrics']['streams4']
+assert (m['loom'], m['acceptance'], m['baseline'], m['baseline_drafting'], m['baseline_runs']) == (191.0, 0.61, 121.0, 'drafted', [120.0, 122.0]), m
+assert m['baseline_alternative'] == {'drafting': 'undrafted', 'baseline': 101.0, 'baseline_runs': [100.0, 102.0]}, m
+u = evu['performance']['session']['metrics']['streams4']
+assert (u['baseline'], u['baseline_drafting'], u['baseline_alternative']) == (101.0, 'undrafted', {'drafting': 'drafted', 'baseline': None, 'reason': 'the server refuses -np 4 with drafting'}), u
+assert c.validate(vk) == [], c.validate(vk)
+v = c.normalize(vk)['devices']['strix-halo']['performance']['baselines']['vulkan']['session']
+assert v['metrics']['decode']['baseline'] == 56.5 and 'baseline_from' not in v['metrics']['decode'], 'a merged session lost its other rows'
+assert (v['metrics']['streams4']['baseline'], v['metrics']['streams4']['baseline_drafting']) == (121.0, 'undrafted'), v['metrics']['streams4']
+assert v['metrics']['streams4']['baseline_from']['source'] in vk['sources'], v['metrics']['streams4']
+assert mi.streams4_depth({'resolved': {'choices': {'draft.gate.occ_depth': {'value': 1}}}}, ('mtp', 3)) == 1 and mi.streams4_depth({}, ('mtp', 3)) == 3
+R = types.SimpleNamespace(ceilings=lambda *a: {'decode_tps': 100.0, 'c4_steady': 300.0, 'c4_steady_shared': 400.0},
+                          efficiency=lambda *a, **k: 0.5, drafted_row_ceiling=lambda m, rk, d, acc, bw: 1000.0 * (1 + acc * d), DEVICES={}, DEVICE='stub')
+facts = {'spec': ('mtp', 3), 'kind': 'chat', 'features': {'context': {'value': {'native': 32768}}}}
+mi.ROOFLINE_METRIC, keep = {'decode': 'decode_tps', 'streams4': 'c4_steady'}, mi.ROOFLINE_METRIC
+r = mi.roofline_block(facts, {}, 0.5, R, 1, 1, {}, 'x', {'streams4': 0.6}, compute=None, c4_depth=1)['metrics']['streams4']
+mi.ROOFLINE_METRIC = keep
+assert (r['ceiling'], r['tokens_per_pass'], r['depth'], r['single_pass'], r['acceptance_from'], r.get('basis')) == (640.0, 1.6, 1, 400.0, 'session', 'shared-experts'), r
+R.ceilings = lambda *a: {'decode_tps': 100.0, 'c4_steady': 300.0}   # a dense model: never below the undrafted bound x tokens per pass
+mi.ROOFLINE_METRIC = {'decode': 'decode_tps', 'streams4': 'c4_steady'}
+r = mi.roofline_block(facts, {}, 0.5, R, 1, 1, {}, 'x', {'streams4': 0.6}, compute=None, c4_depth=1)['metrics']['streams4']
+mi.ROOFLINE_METRIC = keep
+assert (r['ceiling'], r['single_pass'], 'basis' in r) == (1600.0, 300.0, False), r
+assert (m['loom_load'], m['loom_drafted']) == ('preset', True), m   # a run with acceptance can only be the preset's drafting load
+import os, tempfile
+t = tempfile.mkdtemp()
+import json
+und = os.path.join(t, 'und.txt'); open(und, 'w').write(json.dumps({'agg_tps': 150.0, 'per_stream_events': [9, 9], 'per_stream_tokens': [9, 9]}) + chr(10))
+old = os.path.join(t, 'old.txt'); open(old, 'w').write(json.dumps({'agg_tps': 150.0}) + chr(10))
+assert (mi.c4_drafted(sys.argv[6]), mi.c4_drafted(und), mi.c4_drafted(old)) == (True, False, None)
+assert mi.gate_finding(sys.argv[6], und, 0.04) is None and 'slower 4-stream load' in mi.gate_finding(old.replace('old', 'und'), sys.argv[6], 0.04)
+md = open(sys.argv[5]).read()
+assert '4 parallel requests, aggregate tokens per second. Loom serves its shipped preset; its drafting gate decides: it drafted there (acceptance 61 %)' in md, 'Loom 4-stream load'
+assert 'llama.cpp ROCm drafted, the faster of its two loads on 4 slots (the undrafted one: 101.0 tok/s)' in md, 'llama.cpp ROCm 4-stream load'
+assert 'streams4 measured 2026-11-09; source: DevLab Dispatch run 5006' in md, 'the merged Vulkan row names its job'" \
+  "$C" "$tmp/s4.json" "$tmp/s4u.json" "$tmp/vk/info.json" "$tmp/vk/README.md" "$tmp/c4d_loom.txt" \
+  && echo "OK   streams4: each engine drafts when faster (Loom's preset, llama.cpp's faster load), merged backend rows, drafted 4-stream ceiling" \
+  || { echo "FAIL streams4: the faster-load rule, the merged backend row or the drafted 4-stream ceiling"; bad=1; }
 # ---- two GPUs (loom-card/3): Strix Halo (gfx1151) and the AMD Radeon AI PRO R9700 (gfx1201, 32 GB). The R9700 fixture
 # (test/r9700) is a Qwen3-0.6B package with MADE-UP R9700 numbers: a test fixture, not a measurement; only its roofline is
 # computed (roofline.py --device radeon-r9700s).
@@ -742,16 +833,17 @@ cls = json.load(open(m.DATA)); assert len(cls) == len(nightly) and set(cls) == {
 assert all(c['choice'] in ('mtp', 'dflash', 'assist', 'none') and 'ngram' not in c['llama_spec'] for c in cls.values()), 'ngram in the classification'
 r = next(k for k, c in cls.items() if c['choice'] == 'dflash'); n = next(k for k, c in cls.items() if c['choice'] == 'none')
 spec = cls[r]['llama_spec']; rows = m.row_states(r)
-assert rows['streams4'] is False and rows['decode'] is True and m.row_states(n)['decode'] is False
-assert m.rule_violations(r, {'draft': {'kind': 'dflash'}}, {'rocm': spec, 'vulkan': spec}, {k: {'loom': v, 'llama': v} for k, v in rows.items()}) == []
+assert rows['streams4'] is None and rows['decode'] is True and m.row_states(n)['decode'] is False and m.row_states(n)['streams4'] is False
+assert m.rule_violations(r, {'draft': {'kind': 'dflash'}}, {'rocm': spec, 'vulkan': spec}, {k: {'loom': bool(v), 'llama': bool(v)} for k, v in rows.items()}) == []
 assert m.rule_violations(r, {'draft': {'kind': 'ngram'}}), 'a package drafting with n-gram'
 assert m.rule_violations(n, {'draft': {'kind': 'dflash'}}), 'a package drafting where the rule says none (a drafter for another model)'
 assert m.rule_violations(r, None, {'vulkan': '--spec-type ngram-simple'}), 'llama.cpp n-gram'
 assert m.rule_violations(r, None, {'rocm': ''}), 'llama.cpp not drafting where the rule says drafting'
 assert m.rule_violations(n, None, {'rocm': spec}), 'llama.cpp drafting where the rule says none'
-assert m.rule_violations(r, None, None, {'streams4': {'loom': True}}), 'streams4 drafted'
+assert m.rule_violations(r, None, None, {'streams4': {'loom': True, 'llama': False}}) == [], 'streams4 drafts when faster, per engine'
+assert m.rule_violations(n, None, None, {'streams4': {'loom': True}}), 'streams4 drafted on a card without drafting'
 assert m.rule_violations(r, None, None, {'decode_32k': {'llama': False}}), 'a per-row toggle'" "$C" \
-  && echo "OK   methodology rule: tie band, outcome counts, drafting rule (no n-gram, one choice, per-row loads)" \
+  && echo "OK   methodology rule: tie band, outcome counts, drafting rule (no n-gram, one choice, per-row loads, streams4 drafted when faster)" \
   || { echo "FAIL methodology rule: matched_spec constants/checks"; bad=1; }
 # card text: free text is one short factual caveat; rendered cards (README.md, REPORT.md) carry no narrative (first person,
 # history, what was tried, ideas, run/PR chatter, local paths) outside code spans and links

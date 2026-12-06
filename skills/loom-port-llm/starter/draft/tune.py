@@ -86,8 +86,8 @@ MIN_GAIN = registry.methodology()["draft_tuning"]["min_gain"]   # a drafter must
 # drafting off from this causal position on, so short context keeps the drafting gain (Ornith-1.5-35B depth 3: short rows
 # 118 vs 62 tok/s, 16k 44.9 vs 53.5). Below the long row's prompt, above the short rows'. TUNE_CTX_MAX=0 skips the retry.
 CTX_GATE = int(os.environ.get("TUNE_CTX_MAX", "3500"))   # runtime-adaptive, so allowed by the benchmark rule
-# Benchmark rule (Nov 13; loom-benchmark): 4 streams run undrafted on every engine, so tune never tries ungated 4-stream
-# drafting (occ_min stays 2). A no-draft package is fine when llama.cpp is also fastest undrafted; when it isn't, the card is
+# Benchmark rule (methodology rule 4): 4 streams draft where that is faster; tune keeps the occupancy gate (occ_min 2) and a
+# measured per-GPU 4-stream depth (draft.gate.occ_depth) comes from a scope rule, not from tune. A no-draft package is fine when llama.cpp is also fastest undrafted; when it isn't, the card is
 # rebuilt with TUNE_REQUIRE_DRAFT=1: tune then ships its best drafter (never "none" while one passes the exact and concurrency
 # checks).
 RULE = os.environ.get("TUNE_REQUIRE_DRAFT", "0") == "1"

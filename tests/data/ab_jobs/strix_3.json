@@ -20,19 +20,6 @@
     },
     {
      "name": "staging"
-    },
-    {
-     "name": "funnd",
-     "card": "loom-fun-x/unsloth-Qwen3-0.6B-loom",
-     "execution": {
-      "draft_depth": 0
-     }
-    },
-    {
-     "name": "stagingnd",
-     "execution": {
-      "draft_depth": 0
-     }
     }
    ],
    "steps": [
@@ -60,14 +47,14 @@
     "perf:fun:1:long",
     "perf:fun:1:long",
     "perf:staging:1:long",
-    "c4:funnd",
-    "c4:stagingnd",
-    "c4:stagingnd",
-    "c4:funnd",
-    "c4:funnd",
-    "c4:stagingnd",
-    "c4:stagingnd",
-    "c4:funnd",
+    "c4:fun",
+    "c4:staging",
+    "c4:staging",
+    "c4:fun",
+    "c4:fun",
+    "c4:staging",
+    "c4:staging",
+    "c4:fun",
     "textmatch:fun",
     "textmatch:staging",
     "func:staging",

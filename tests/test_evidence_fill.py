@@ -1,5 +1,6 @@
 """evidence_fill.py: evidence a job measured on a build with the package's programs counts for the card (same served settings and SDK);
-a raised max_tokens keeps it and adds the long-output check; drafted 4-stream rows, other settings or other programs do not count."""
+a raised max_tokens keeps it and adds the long-output check; 4 streams count from the package as shipped (methodology rule 4: the undrafted
+variant's run only for a package that does not draft); other settings or other programs do not count."""
 import contextlib
 import io
 import json
@@ -66,7 +67,7 @@ class EvidenceFill(unittest.TestCase):
     def test_prestage_build_counts(self):
         e = self.plan(self.job())
         self.assertEqual(e["programs_sha256"], self.programs)
-        self.assertEqual(e["have"], ["func", "gates:dev", "ktest", "perf", "perf_long", "profile"])   # c4 was drafted: not the card's row
+        self.assertEqual(e["have"], ["c4", "func", "gates:dev", "ktest", "perf", "perf_long", "profile"])   # c4 of the shipped preset: the card's row
         self.assertEqual(e["add"], [])
 
     def test_raised_max_tokens_keeps_the_evidence_and_adds_its_check(self):
@@ -86,9 +87,14 @@ class EvidenceFill(unittest.TestCase):
         write(os.path.join(j, "sdk_s13.json"), {"hrx_loom": "9.9.8", "wheel_sha256": "cd"})
         self.assertEqual(self.plan(j)["have"], [])
 
-    def test_undrafted_c4_counts(self):
+    def test_undrafted_c4_counts_only_without_drafting(self):
         j = self.job("nd", ex={**EX, "draft_depth": 0})
-        self.assertIn("c4", self.plan(j)["have"])
+        self.assertIn("c4", self.plan(j)["have"])   # a card that does not draft (not classified: no drafting): the same load
+        orig = evidence_fill.matched_spec.drafts
+        evidence_fill.matched_spec.drafts = lambda repo: True   # a drafting card (matched_spec.drafts: its classified choice)
+        self.addCleanup(setattr, evidence_fill.matched_spec, "drafts", orig)
+        self.assertNotIn("c4", self.plan(j)["have"])   # its 4-stream row is the shipped preset's
+        self.assertIn("c4", self.plan(self.job())["have"])
 
     def test_card_evidence_on_the_same_programs(self):
         info = card_lib.load_info(os.path.join(ROOT, "skills", "loom-benchmark", "scripts", "card", "test", "r9700_preset", "expected", "info.json"))
@@ -99,6 +105,44 @@ class EvidenceFill(unittest.TestCase):
         self.assertIn("perf", got)
         self.assertIn("llama_rocm:b1374", got)
         self.assertEqual(evidence_fill.from_info(info, "radeon-r9700", "0" * 64, 2).keys() - {"llama_rocm:b1374", "llama_vulkan:b12211"}, set())
+
+
+    def test_gufo_4_streams_count_once_measured_both_ways(self):
+        """Gufo's 4-stream row (gufo_c4:VERSION) counts only when its session ran drafted and undrafted (methodology rule 4), or Gufo
+        does not draft; its 1-stream rows (gufoperf:VERSION) count either way."""
+        import copy
+        info = card_lib.load_info(os.path.join(ROOT, "skills", "loom-benchmark", "scripts", "card", "test", "r9700_preset", "expected", "info.json"))
+        perf = info["devices"]["radeon-r9700"]["performance"]
+        sha = perf["sessions"][0]["programs_sha256"]
+        gufo = {"baseline": {"name": "Gufo", "version": "0.40.0 (37f2000)"},
+                "session": {"metrics": {"decode": {"baseline": 50.0}, "streams4": {"baseline": 100.0}}}}
+        perf.setdefault("baselines", {})["gufo"] = gufo
+        got = evidence_fill.from_info(info, "radeon-r9700", sha, 2)
+        self.assertIn("gufoperf:0.40.0 (37f2000)", got)
+        self.assertNotIn("gufo_c4:0.40.0 (37f2000)", got)   # undrafted only
+        self.assertIn("gufo_c4:0.40.0 (37f2000)", evidence_fill.from_info(info, "radeon-r9700", sha, 2, gufo_drafts=False))
+        both = copy.deepcopy(info)
+        both["devices"]["radeon-r9700"]["performance"]["baselines"]["gufo"]["session"]["metrics"]["streams4"]["baseline_drafting"] = "drafted"
+        self.assertIn("gufo_c4:0.40.0 (37f2000)", evidence_fill.from_info(both, "radeon-r9700", sha, 2))
+    def test_stored_vllm_rows_count_for_their_release(self):
+        """A safetensors card's vLLM rows (its baseline engine, methodology rule 15) stay valid for the vLLM release they ran (rule 17):
+        a fill does not re-run vLLM while they are on the card."""
+        info = card_lib.load_info(os.path.join(ROOT, "skills", "loom-benchmark", "scripts", "card", "test", "r9700_preset", "expected", "info.json"))
+        perf = info["devices"]["radeon-r9700"]["performance"]
+        sha = perf["sessions"][0]["programs_sha256"]
+        perf["baseline"] = {"name": "vLLM", "version": "vllm/0.11.0", "args": "--max-model-len 32768"}
+        got = evidence_fill.from_info(info, "radeon-r9700", sha, 2)
+        self.assertIn("vllm:0.11.0", got)
+        self.assertNotIn("llama_rocm:b1374", got)
+        have, _ = evidence_fill.job_presets.have_for({"have": sorted(got)})
+        self.assertIn("vllm", have)
+        steps = ["func:card", "perf:card:1", "vllm:3", "vllm:3:long", "c4:card", "vllmc4:3"]
+        fill = lambda h: [x for x in evidence_fill.job_presets.apply("fill", steps, "card", have=h) if x.startswith("vllm")]
+        self.assertEqual(fill(have - {"c4"}), [])   # Loom's 4 streams re-measured, vLLM's kept (never re-run only to share a job)
+        self.assertEqual(fill(have - {"vllm"}), ["vllm:3", "vllm:3:long", "vllmc4:3"])
+        for m, _ in card_lib.card_metrics(info["devices"]["radeon-r9700"]).values():   # no vLLM value on the card: nothing to keep
+            m.pop("baseline", None)
+        self.assertNotIn("vllm:0.11.0", evidence_fill.from_info(info, "radeon-r9700", sha, 2))
 
 
 if __name__ == "__main__":

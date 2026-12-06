@@ -20,16 +20,19 @@ list, so full and fill jobs measure it; it is a baseline engine like llama.cpp (
 PRESETS = ("full", "iterate", "final", "fill")
 PROFILE_RUNNERS = ("r9700",)   # runner keys whose final jobs carry profile:NEW
 GATE_LEVELS = ("dev", "fast", "quick", "full")   # gates.sh LEVEL, weakest first (make_info.py GATE_LEVELS)
-ROW_CLASSES = ("perf", "perf_long", "c4", "llama_rocm", "llama_vulkan", "vllm", "gufoperf")   # step classes that produce a card's performance rows
-GUFO_STEPS = ("gufoperf", "gufoc4")   # devlab_perf.sh's Gufo engine steps (not `gufo:V`, the conformance check of a Loom package)
+ROW_CLASSES = ("perf", "perf_long", "c4", "llama_rocm", "llama_vulkan", "llama_rocm_c4", "llama_vulkan_c4", "vllm", "gufoperf", "gufo_c4")   # step classes that produce a card's performance rows
+GUFO_STEPS = ("gufoperf", "gufoc4", "gufoc4d")   # devlab_perf.sh's Gufo engine steps (not `gufo:V`, the conformance check of a Loom package)
 GUFO_KEYS = ("image", "model", "draft", "speculative", "projector", "context")   # the job field "gufo" devlab_perf.sh reads
 
 
 def step_class(step):
     """The evidence a step produces, as evidence_fill.py names it: func, ktest, gates, profile, perf (the short rows; an A/B's text match and
-    extension go with them), perf_long, c4, llama_rocm, llama_vulkan, vllm, gufoperf (every Gufo row: gufoperf short and long, gufoc4); any
-    other step kind is its own class (smoke, coldrepeat, longout ...)."""
+    extension go with them), perf_long, c4, llama_rocm, llama_vulkan (the 1-stream rows), llama_rocm_c4, llama_vulkan_c4 (4 streams, with
+    and without drafting: methodology rule 4), vllm, gufoperf (Gufo's 1-stream rows, gufoperf short and long), gufo_c4 (Gufo's 4 streams,
+    gufoc4 and gufoc4d: with and without drafting); any other step kind is its own class (smoke, coldrepeat, longout ...)."""
     kind = step.split(":")[0]
+    if kind in ("gufoc4", "gufoc4d"):
+        return "gufo_c4"
     if kind in GUFO_STEPS:
         return "gufoperf"
     if kind == "perf":
@@ -37,7 +40,7 @@ def step_class(step):
     if kind in ("textmatch", "extend"):
         return "perf"
     if kind.startswith("llama"):
-        return "llama_vulkan" if "@vulkan" in kind else "llama_rocm"
+        return ("llama_vulkan" if "@vulkan" in kind else "llama_rocm") + ("_c4" if kind.startswith("llamac4") else "")
     if kind.startswith("vllm"):
         return "vllm"
     return kind
@@ -96,7 +99,8 @@ def gufo_version(entry, gpu):
 
 def with_gufo(steps, new):
     """The full list STEPS with Gufo interleaved into the NEW variant's rows: gufoperf:1 after every perf:NEW:1, gufoperf:1:long after
-    every perf:NEW:1:long (one Gufo session per Loom session), gufoc4 after the last c4 step (at the end without one)."""
+    every perf:NEW:1:long (one Gufo session per Loom session), gufoc4 and gufoc4d (its drafted 4-stream load: methodology rule 4) after the
+    last c4 step (at the end without one)."""
     out = []
     for s in steps:
         out.append(s)
@@ -105,22 +109,26 @@ def with_gufo(steps, new):
         elif s == f"perf:{new}:1:long":
             out.append("gufoperf:1:long")
     c4 = [i for i, s in enumerate(out) if s.split(":")[0] == "c4"]
-    out.insert(c4[-1] + 1 if c4 else len(out), "gufoc4")
+    at = c4[-1] + 1 if c4 else len(out)
+    out[at:at] = ["gufoc4", "gufoc4d"]
     return out
 
 
 def have_for(entry, gufo=None):
-    """(have, add) of one evidence_fill.py entry ({"have": [...], "add": [...]}). A stored llama.cpp row ("llama_rocm:BUILD") stays valid for
-    the build it was measured with (methodology rule 17), so a fill job never re-measures it, even when the device's pinned build is newer:
+    """(have, add) of one evidence_fill.py entry ({"have": [...], "add": [...]}). A stored llama.cpp row ("llama_rocm:BUILD"; vLLM's,
+    "vllm:VERSION", likewise) stays valid for
+    the build it was measured with (methodology rule 17), so a fill job never re-measures it (its 4 streams, "llama_rocm_c4:BUILD", only
+    once measured with and without drafting, methodology rule 4), even when the device's pinned build is newer:
     moving a card to another baseline build is its own decision, made with the full preset. Stored Gufo rows ("gufoperf:VERSION") count
-    only for the Gufo release GUFO the card's nightly-models.json entry pins (gufo_version): a changed pin re-measures the column."""
+    only for the Gufo release GUFO the card's nightly-models.json entry pins (gufo_version): a changed pin re-measures the column; its
+    4 streams ("gufo_c4:VERSION") likewise, once measured with and without Gufo's drafting (methodology rule 4)."""
     have = set()
     for h in (entry or {}).get("have") or []:
-        if h.startswith(("llama_rocm:", "llama_vulkan:")):
+        if h.startswith(("llama_rocm:", "llama_vulkan:", "llama_rocm_c4:", "llama_vulkan_c4:", "vllm:")):
             have.add(h.split(":", 1)[0])
-        elif h.startswith("gufoperf:"):
+        elif h.startswith(("gufoperf:", "gufo_c4:")):
             if gufo is not None and h.split(":", 1)[1] == gufo:
-                have.add("gufoperf")
+                have.add(h.split(":", 1)[0])
         else:
             have.add(h)
     return have, list((entry or {}).get("add") or [])
@@ -135,7 +143,7 @@ def trim_variants(job):
 
 
 def drop_unused_gufo(job):
-    """JOB without its "gufo" field when no Gufo step (class gufoperf) is left in it."""
-    if not any(step_class(s) == "gufoperf" for s in job["steps"]):
+    """JOB without its "gufo" field when no Gufo step (class gufoperf or gufo_c4) is left in it."""
+    if not any(step_class(s) in ("gufoperf", "gufo_c4") for s in job["steps"]):
         job.pop("gufo", None)
     return job
