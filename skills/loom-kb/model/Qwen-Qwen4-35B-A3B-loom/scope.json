@@ -299,6 +299,17 @@
     "draft.gate.occ_depth": 1
    },
    "evidence": "DevLab R9700 run 47605853027 (job s15-r9700-qwen4), the R9700 preset (4 rows, 262144 context, elastic), c4_steady 4 streams interleaved s15d/s15 (s15d = s15 built with SPEC_OCC_DEPTH=1): gated, anchors only at 4 streams, 326.5-332.9 tok/s (12 runs, median 328.6); draft.gate.occ_depth 1 (4 spans x 2 tokens, MTP proposals one round) 368.4-376.6 (9 runs, median 372.0, acceptance 0.61-0.65), +13 %. The live card 7b187d51 in the same job: 324.3-329.9. Exact: the verify pass keeps every accepted token (the Strix Halo rule's evidence: 4 concurrent greedy streams give the gated build's text token for token); single-stream programs unchanged by occ_depth."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "prefill.hc.mix_tile128": true
+   },
+   "evidence": "Lane pfhc (qwen4-strix-pfhc), local Strix Halo 123 W, on top of prefill.hc.mix_tail; bit-exact (kernel tests hc_kl128_256/512/4096 + _xp twins at atol 0 on h, h16, row scales, incl. a padding 128-row tile inside a live 256-row tile; negcontrol without g_hc_fx16 fails). Chain bench (4096-row epoch, 2209 live, batch 32): up+mix 466-489 -> 433-438 us per launch. HAL pf2k: up+mix 18.7 -> 16.4 us/token, busy 344.3 -> 339.8; pf8k (back to back) up+mix 19.0 -> 15.5, busy 326.4 -> 310.2. ABAB x2 seed-7 perf.py vs mix_tail alone: pf1k/2k 2651/3005 -> 2671/3026, pf8k/16k/32k 3235/3024/2865 -> 3245/3041/2893 (+0.3..1.0 %, every row on the mean; sessions overlap), decode, decode_2k, decode_32k, c4 tie; greedy reply to a 3.1k prompt identical. R9700 not measured."
   }
  ]
 }
