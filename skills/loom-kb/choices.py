@@ -792,6 +792,14 @@ CHOICE("moe.prefill.ws128.weight_prefetch", "str", "0", "MOE_WS_PF", kernels=["g
            "gu 2346 -> 2481 (1) / 2360 -> 2572 (2), down q6_k 1677 -> 1784 / 1682 -> 1718; 1 costs registers (gu 168 -> 192, "
            "down q6_k 176 -> 208 VGPRs), 2 puts weight loads between the activation-panel prefetches that the in-order vmcnt "
            "waits have to drain.")
+CHOICE("moe.prefill.ws128.lane_parity", "bool", False, "MOE_WS_PAR", kernels=["g_moe_wsgu_*"], rows=ROWS_PREFILL,
+       from_pr="qwen4-strix-pfexp",
+       doc="moe.prefill.ws128 gate+up with the decoded weights as the WMMA A operand and the activations as B. gfx11 reads A row r "
+           "from lane r when r is even and from lane r+16 when r is odd, so the lane pair decodes the two 16-value halves of a "
+           "32-group by (half-wave xor row parity), swaps once and needs no select; gate and up rows land in the same lane, so "
+           "SwiGLU needs no exchange. B has no such shortcut: kept on B, the same decode fails the kernel test. Bit-identical "
+           "(kernel test vs the plain kernel, a mutant without the parity fails). Measured on Strix Halo (one layer, 2208 tok): "
+           "gu 2367 -> 2318 us min of 6 rounds, median of round minima 2425 -> 2343 (-3.4 %).")
 CHOICE("moe.prefill.ws128.ng", "int", 1, "MOE_WS_NG", kernels=["g_moe_ws_*", "g_moe_wsgu_*"], rows=ROWS_PREFILL, from_pr="qwen4-strix-moepf",
        doc="moe.prefill.ws128 gate+up: 16-column weight groups per wave (1 or 2; 2: each A fragment read from LDS feeds two groups' "
            "MMAs and the workgroup covers twice the columns). Same f32 WMMA chain per output: bit-identical.")

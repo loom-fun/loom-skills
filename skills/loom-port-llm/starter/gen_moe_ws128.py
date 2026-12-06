@@ -26,6 +26,7 @@ q4_moe_down_q5k; their record layout, K64 activation panel and xor-16 fragment p
 formulas and epilogue.
 """
 import os
+import re
 
 REC = 128          # routes per record
 RW = REC + 4       # record stride in i32 words: [expert, live, pad, pad, route ids...] (16-byte aligned rows)
@@ -54,6 +55,15 @@ def weight_prefetch():
     sb+1 is loaded right after the same stage of sb is decoded, into the registers it frees (register-neutral)."""
     v = os.environ.get("MOE_WS_PF", "0").strip().lower()
     return "" if v in ("", "0", "false", "no", "off") else ("roll" if v in ("2", "roll") else "full")
+
+
+def lane_parity():
+    """choice moe.prefill.ws128.lane_parity (MOE_WS_PAR, opt-in): the weight (B) fragment of a gfx11 WMMA is read for column c
+    from lane c when c is even and lane c+16 when c is odd; the other copy is ignored. So the lane pair (c, c+16) decodes the two
+    16-value halves of a 32-group with the half chosen by (half-wave xor column parity), swaps once, and keeps (own, peer) as
+    (values 0-15, values 16-31) with no select: the read lane always holds them in order, the ignored lane holds them swapped.
+    Same decode, same products: bit-identical when the hardware reads as described (the kernel tests check it)."""
+    return os.environ.get("MOE_WS_PAR", "0").strip().lower() not in ("", "0", "false", "no", "off")
 
 
 def down_slab():
@@ -91,6 +101,26 @@ def max_rcap(E, KU):
     return 8192 * KU // REC + E
 
 
+_FRAG_PAR = """// lane-parity pair (MOE_WS_PAR): the lane that the WMMA reads already decoded values 0-15; the peer brings 16-31.
+func.def inline @g_ws_frag_par(%own: vector<8xi32>) -> (vector<8xi32>, vector<8xi32>) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c8 = index.constant 8 : index
+  %xor16 = scalar.constant 16 : i32
+  %w32 = scalar.constant 32 : i32
+  %z = vector.splati 0 : vector<8xi32>
+  %peer = scf.for %i = [%c0 to %c8 step %c1](%acc = %z : vector<8xi32>) -> (vector<8xi32>) unroll schedule(linear) {
+    %v = vector.extract %own[%i] : vector<8xi32> -> i32
+    %p, %pok = kernel.subgroup.shuffle<xor> %v, %xor16, %w32 : i32, i32, i32
+    %u = vector.insert %p into %acc[%i] : i32, vector<8xi32>
+    scf.yield %u : vector<8xi32>
+  }
+  func.return %own, %peer : vector<8xi32>, vector<8xi32>
+}
+
+"""
+
+
 def helpers():
     """Shared funcs: the xor-16 fragment pair, the Q4_K / Q6_K register loaders and 16-value decoders."""
     return f"""
@@ -114,7 +144,7 @@ func.def inline @g_ws_frag_pair(%own: vector<8xi32>, %second_half: i1) -> (vecto
   func.return %w0, %w1 : vector<8xi32>, vector<8xi32>
 }}
 
-// One Q4_K superblock (144 B) of a weight row, the half-wave's half: header + 4 x 16 code bytes (values 16h..16h+15 of each
+""" + (_FRAG_PAR if lane_parity() else "") + f"""// One Q4_K superblock (144 B) of a weight row, the half-wave's half: header + 4 x 16 code bytes (values 16h..16h+15 of each
 // 32-byte page).
 func.def inline @g_ws_q4k_load(%w: buffer, %row_origin: offset, %sb: index, %half: index) -> (vector<4xi32>, vector<4x4xi32>) {{
   %c0 = index.constant 0 : index
@@ -388,7 +418,7 @@ kernel.def export("{nm}") @{nm}(%tokens: index) {{
 """
 
 
-def _kloop(fmt, K, groups, in_rows, in_view, in_ty, tid_vec):
+def _kloop(fmt, K, groups, in_rows, in_view, in_ty, tid_vec, flip=False):
     """The K loop: K64 activation panels in LDS (prefetched one panel ahead), weights in registers. groups: one (weight buffer,
     row origin) per 16-column weight group of the wave (each A fragment read from LDS feeds every group's MMAs). Yields
     %accumulators (one group) or %accumulators_<g>."""
@@ -407,6 +437,16 @@ def _kloop(fmt, K, groups, in_rows, in_view, in_ty, tid_vec):
     A8 = "vector<8x8xf32>"
 
     PF = weight_prefetch()
+    PAR = flip  # lane-parity decode with the weights as the A (lhs) operand (gate/up only)
+    WF, AF = ("lhs", "rhs") if PAR else ("rhs", "lhs")
+
+    def mm_ops(a, w):
+        return f"{w}, {a}" if PAR else f"{a}, {w}"
+
+    def pair_call(qg):
+        if PAR:
+            return f"func.call @g_ws_frag_par(%{qg}_pck) : (vector<8xi32>) -> (vector<8xi32>, vector<8xi32>)"
+        return f"func.call @g_ws_frag_pair(%{qg}_pck, %second_half) : (vector<8xi32>, i1) -> (vector<8xi32>, vector<8xi32>)"
 
     def load(g, sb="%sb", sfx=""):
         wb, wo = groups[g]
@@ -532,17 +572,17 @@ def _kloop(fmt, K, groups, in_rows, in_view, in_ty, tid_vec):
             for g in range(NG):
                 qg = f"{q}g{g}"
                 body.append(f"""      %{qg}_pck = vector.bitcast %{p}_g{g}_n{part} : vector<16xf16> to vector<8xi32>
-      %{qg}_w0, %{qg}_w1 = func.call @g_ws_frag_pair(%{qg}_pck, %second_half) : (vector<8xi32>, i1) -> (vector<8xi32>, vector<8xi32>)
+      %{qg}_w0, %{qg}_w1 = {pair_call(qg)}
       %{qg}_h0 = vector.bitcast %{qg}_w0 : vector<8xi32> to vector<16xf16>
       %{qg}_h1 = vector.bitcast %{qg}_w1 : vector<8xi32> to vector<16xf16>
-      %{qg}_r0 = vector.fragment<rhs> %{qg}_h0 shape [%c16, %c16] : vector<16xf16>
-      %{qg}_r1 = vector.fragment<rhs> %{qg}_h1 shape [%c16, %c16] : vector<16xf16>""")
+      %{qg}_r0 = vector.fragment<{WF}> %{qg}_h0 shape [%c16, %c16] : vector<16xf16>
+      %{qg}_r1 = vector.fragment<{WF}> %{qg}_h1 shape [%c16, %c16] : vector<16xf16>""")
             res = ", ".join(f"%{q}_acc{g}" for g in range(NG))
             iters = ", ".join(f"%tl{g} = {cur[g]} : {A8}" for g in range(NG))
             olds = "".join(f"        %old{g} = vector.extract %tl{g}[%frag] : {A8} -> vector<8xf32>\n" for g in range(NG))
             mm = "".join(f"""          %pr{g} = vector.fragment<init> %old{g} shape [%c16, %c16] : vector<8xf32>
-          %d0g{g} = vector.mma %l0, %{q}g{g}_r0, %pr{g} : vector<16xf16>, vector<16xf16>, vector<8xf32>
-          %d1g{g} = vector.mma %l1, %{q}g{g}_r1, %d0g{g} : vector<16xf16>, vector<16xf16>, vector<8xf32>
+          %d0g{g} = vector.mma {mm_ops("%l0", f"%{q}g{g}_r0")}, %pr{g} : vector<16xf16>, vector<16xf16>, vector<8xf32>
+          %d1g{g} = vector.mma {mm_ops("%l1", f"%{q}g{g}_r1")}, %d0g{g} : vector<16xf16>, vector<16xf16>, vector<8xf32>
 """ for g in range(NG))
             vt = ", ".join("vector<8xf32>" for _ in range(NG))
             nws = ", ".join(f"%nw{g}" for g in range(NG))
@@ -557,8 +597,8 @@ def _kloop(fmt, K, groups, in_rows, in_view, in_ty, tid_vec):
           %q3 = vector.load %op_v[%cf{part}3, %row, 0] : view<8x129x8xf16> -> vector<8xf16>
           %i0 = vector.concat<0> %q0, %q1 : vector<8xf16>, vector<8xf16> -> vector<16xf16>
           %i1 = vector.concat<0> %q2, %q3 : vector<8xf16>, vector<8xf16> -> vector<16xf16>
-          %l0 = vector.fragment<lhs> %i0 shape [%c16, %c16] : vector<16xf16>
-          %l1 = vector.fragment<lhs> %i1 shape [%c16, %c16] : vector<16xf16>
+          %l0 = vector.fragment<{AF}> %i0 shape [%c16, %c16] : vector<16xf16>
+          %l1 = vector.fragment<{AF}> %i1 shape [%c16, %c16] : vector<16xf16>
 {mm}          scf.yield {", ".join(f"%d1g{g}" for g in range(NG))} : {vt}
         }} else {{
           scf.yield {", ".join(f"%old{g}" for g in range(NG))} : {vt}
@@ -569,7 +609,8 @@ def _kloop(fmt, K, groups, in_rows, in_view, in_ty, tid_vec):
         body.append("      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
         cur_in = f"%{p}_in"
     body.append(f"      scf.yield {', '.join(cur)}, {cur_in}{wyield} : {atys}, vector<4x8xf16>{wtys}\n    }}")
-    return "\n".join(body) + "\n"
+    out = "\n".join(body) + "\n"
+    return re.sub(r"%half\b", "%dhalf", out) if PAR else out
 
 
 def _common(K, tiles_name, ctiles, E, KU, slab=False):
@@ -633,7 +674,10 @@ def _common(K, tiles_name, ctiles, E, KU, slab=False):
   %lane_col = index.rem %lane, %c16 : index
   %half = index.div %lane, %c16 : index
   %second_half = index.cmp ne, %half, %c0 : index
-  %row_base = index.div %thread, %c8 : index
+""" + ("""  %lpar = index.rem %lane_col, %c2 : index
+  %lhp = index.add %half, %lpar : index
+  %dhalf = index.rem %lhp, %c2 : index
+""" if lane_parity() else "") + f"""  %row_base = index.div %thread, %c8 : index
   %chunk = index.rem %thread, %c8 : index
   %local_k = index.mul %chunk, %c8 : index
   %ids_seed = vector.splati 0 : vector<4xi32>
@@ -664,6 +708,8 @@ def gate_up(fmt, H, FE, E, KU):
     """g_moe_wsgu_<fmt>_k<H>: f16 SwiGLU rows act16[route] (f16 chain form: silu(g * inv) * (u * inv), inv = 1 / row scale)."""
     assert fmt == "q4_k"
     NG = _ng()
+    PARG = lane_parity()
+    assert not (PARG and NG != 1)
     rb = H // 256 * FMT_B[fmt]
     ctiles = FE // (64 * NG)
     name = f"g_moe_wsgu_{fmt}_k{H}"
@@ -679,6 +725,48 @@ def gate_up(fmt, H, FE, E, KU):
 """ for g in range(NG))
     epi = []
     for g in range(NG):
+        if PARG:  # D[weight column 2v+half][token lane_col]: gate v, up v+4 in the same lane
+            epi.append(f"""  scf.for %frag = [%c0 to %c8 step %c1] unroll schedule(linear) {{
+    %rbf = index.mul %frag, %c16 : index
+    %act = index.cmp ult, %rbf, %live : index
+    scf.if %act {{
+      %dv = vector.extract {acc(g)}[%frag] : vector<8x8xf32> -> vector<8xf32>
+      %prow_v = index.add %rbf, %lane_col : index
+      %prow = index.assume %prow_v [range(%prow_v, 0, 127)] : index
+      %iv = view.load %inv_v[%prow] : view<128xf32> -> f32
+      scf.for %v = [%c0 to %c4 step %c1] unroll schedule(linear) {{
+        %vu = index.add %v, %c4 : index
+        %gv = vector.extract %dv[%v] : vector<8xf32> -> f32
+        %uv = vector.extract %dv[%vu] : vector<8xf32> -> f32
+        %g0 = scalar.mulf %gv, %iv : f32
+        %u0 = scalar.mulf %uv, %iv : f32
+        %gvec = vector.splat %g0 : vector<1xf32>
+        %sgv = vector.siluf<afn> %gvec : vector<1xf32>
+        %sg0 = vector.extract %sgv[%c0] : vector<1xf32> -> f32
+        %a0 = scalar.mulf %sg0, %u0 : f32
+        %ah = scalar.fptrunc %a0 : f32 to f16
+        %pc0 = index.madd %v, %c2, %half : index
+        %pc = index.add %w_base, %pc0 : index
+        view.store %ah, %res_v[%prow, %pc] : f16, view<128x72xf16>
+      }}
+    }}
+  }}
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %ocol0_{g} = index.add %ch_base{g}, %oco : index
+  %ocol{g} = index.assume %ocol0_{g} [range(%ocol0_{g}, 0, {FE - 8}), multiple_of(%ocol0_{g}, 8)] : index
+  scf.for %rd = [%c0 to %c4 step %c1] unroll schedule(linear) {{
+    %row = index.madd %rd, %c32, %row_base : index
+    %ok = index.cmp ult, %row, %live : index
+    scf.if %ok {{
+      %rw = vector.extract %rids[%rd] : vector<4xi32> -> i32
+      %rv = index.cast %rw : i32 to index
+      %rt = index.assume %rv [lt(%rv, %ta)] : index
+      %pk = vector.load %res_v[%row, %oco] : view<128x72xf16> -> vector<8xf16>
+      vector.store %pk, %out_v[%rt, %ocol{g}] : vector<8xf16>, view<[%ta]x{FE}xf16>
+    }}
+  }}
+""")
+            continue
         epi.append(f"""  scf.for %frag = [%c0 to %c8 step %c1] unroll schedule(linear) {{
     %rbf = index.mul %frag, %c16 : index
     %act = index.cmp ult, %rbf, %live : index
@@ -773,7 +861,7 @@ kernel.def export("{name}") @{name}(%rcap: index) {{
   %cFE = index.constant {FE} : index
   %e_rows = index.mul %expert, %cFE : index
   %row_bytes = index.constant {rb} : offset
-{worig}""" + _kloop(fmt, H, [("wsel", f"w_orig{g}") for g in range(NG)], "tokens", "in_v", f"view<[%tokens]x{H}xf16>", "tids") + f"""  %xor8 = scalar.constant 8 : i32
+{worig}""" + _kloop(fmt, H, [("wsel", f"w_orig{g}") for g in range(NG)], "tokens", "in_v", f"view<[%tokens]x{H}xf16>", "tids", flip=PARG) + f"""  %xor8 = scalar.constant 8 : i32
   %sw32 = scalar.constant 32 : i32
   %ch_loc = index.add %w_base, %ch_in_w : index
   %zero8 = vector.splatf 0.0 : vector<8xf32>
