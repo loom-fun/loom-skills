@@ -250,18 +250,22 @@ def emit(name, geo, mv_src, neg=False, layout=None):
       "u"  as "a", but the up loads are issued right after barrier 1 (they stream under the down compute and barrier 2)
       "s"  rank/4 + 4 TMAX workgroups: the last 4 TMAX run only pp (publish, arrive, exit); the first rank/4 load their down rows
            at once, arrive without a fence (they publish nothing yet), wait for the pp workgroups, load their up rows, then
-           down, barrier 2 (their own counter), act, up, mix. pp leaves the down workgroups' critical path."""
+           down, barrier 2 (their own counter), act, up, mix. pp leaves the down workgroups' critical path.
+      "c"  2 rank/4 workgroups, two concurrent weight streams: the first rank/4 ("down") load their down rows, run pp (w < 4 t),
+           barrier 1 among themselves, the down rows, then arrive at barrier 2 and exit; the other rank/4 ("up") load their up
+           rows at once, arrive at barrier 2 without a fence, wait for the down workgroups, then act, up, mix. Barrier 1,
+           pp and the down compute run under the up stream."""
     if name == "g_hc_fd_zero":
         return F.emit(name, geo)
     layout = layout or "a"
-    assert layout in ("a", "u", "s"), layout
+    assert layout in ("a", "u", "s", "c"), layout
     m = re.fullmatch(r"g_hc_fx_q8_(post|pp)_x16", name)
     assert m, name
     post = m.group(1) == "post"
     H, HC, R, _ = F._g(geo)
     W = HC * H
     nwg = R // 4
-    nall = nwg + (4 * TMAX if layout == "s" else 0)
+    nall = nwg + (4 * TMAX if layout == "s" else nwg if layout == "c" else 0)
     ppn = "g_hc_pp_post_q8_x16" if post else "g_hc_pp_q8_x16"
     pp_src = gen_hc.emit(ppn, geo)
     dn_src = mv_src(W, 1)
@@ -277,7 +281,16 @@ def emit(name, geo, mv_src, neg=False, layout=None):
     binds = {"tokens_arg": "%tokens_arg", "x": "%x", "w": "%w", "iw": "%iw", "hn": "%hn", "hq": "%hq", "pout": "%pout"}
     if post:
         binds.update(y="%y", pin="%pin")
-    if layout == "s":
+    if layout == "c":
+        pp = _inline(pp_src, "P_", binds, {"kernel.workgroup.id<x> : index": "index.add %wg, %c0x : index"})
+        t += f"  %C_up = index.cmp uge, %wg, %c{nwg}x : index\n  scf.if %C_up {{\n    %wgu = index.sub %wg, %c{nwg}x : index\n"
+        ub = _up_prefetch(H, R) + _arrive(4, 16, nall, fence=False) + _wait(4, 16) + _act_phase(H, HC, R) + _up_phase(H, R) + _mix_phase(H, HC, W)
+        t += _ind(re.sub(r"%wg\b", "%wgu", ub), 2) + "  } else {\n"
+        db = _down_prefetch(R, W) + ("  %P_n = index.mul %tokens, %c4x : index\n  %P_on = index.cmp ult, %wg, %P_n : index\n"
+                                     "  scf.if %P_on {\n" + _ind(pp, 2) + "  }\n")
+        db += _arrive(1, 0, nwg) + _wait(1, 0) + _down_phase(dn_src, R, neg) + _arrive(2, 16, nall)
+        t += _ind(db, 2) + "  }\n"
+    elif layout == "s":
         pp = _inline(pp_src, "P_", binds, {"kernel.workgroup.id<x> : index": "index.sub %wg, %c" + str(nwg) + "x : index"})
         t += (f"  %S_pp = index.cmp uge, %wg, %c{nwg}x : index\n  scf.if %S_pp {{\n"
               f"    %P_n0 = index.mul %tokens, %c4x : index\n    %P_n = index.add %P_n0, %c{nwg}x : index\n"
