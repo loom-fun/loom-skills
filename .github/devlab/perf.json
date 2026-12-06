@@ -1,24 +1,21 @@
 {
- "_comment": "Qwen4-35B-A3B on the R9700 at 262144 context, follow-up of run 47463598210 (func, ktest, vtest, ABBA perf vs the live set, long rows, 4 streams and full gates of the generated package; programs b04f2881): kernel tests with the windowed-histogram and tie cases of the split selection (programs unchanged), a full-context completion at the R9700 preset's context (the first run's fullctx took the default preset's), and full gates of the live hand-made R9700 set (live, 0d30b911) for the agent gates' attribution. Strix Halo is carried over (its program set does not change).",
- "memory_bytes": 72000000000,
+ "_comment": "pfra s17 candidate: qwen4-strix-pfra 5e5b16f6 = s16 head c3f4090e + two Strix scope rules (exact: fallback_live, score_wave, score_qpad; numerics-moving: qsa.attend.pack 4, kt 16, kv_inner). Gates job on exp/qwen4-strix-pfra-gates after the first-token probe. Perf: 3 parallel repeat jobs, s16 vs p17 interleaved. Not for merge. Prof: HAL per-kernel pf8k / pf32k of both (the attention + QSA bucket).",
+ "memory_bytes": 83000000000,
  "llama_spec": "matched",
- "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
+ "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
  "kit": null,
  "llamacpp": "b1397",
- "llamacpp_vulkan": "b12973",
  "jobs": [
   {
-   "name": "qwen4-35b-a3b-r9700-256k-ktest",
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
-   "require_preset_r9700": true,
+   "name": "pfra17-perf-r1",
+   "runner": "strix",
+   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
+   "memory_bytes": 83000000000,
    "kit": null,
    "llamacpp": "b1397",
-   "llamacpp_vulkan": "b12973",
-   "memory_bytes_r9700": 34000000000,
-   "served_context": 262144,
    "variants": [
     {
-     "name": "gen",
+     "name": "s16",
      "build": {
       "LOOM_MEMORY_CAP_GIB": "74"
      },
@@ -31,32 +28,229 @@
       "--pool",
       "1114112",
       "--memory-gib",
-      "80"
+      "80",
+      "--draft-depth",
+      "2"
      ],
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ]
+     "ref": "c3f4090e6db17e9a46acacc6eb1a48f3b74f71f6"
     },
     {
-     "name": "live",
-     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@0d30b911492509dbda5bb6534ab5c82f6a3e7096",
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ]
+     "name": "p17",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80",
+      "--draft-depth",
+      "2"
+     ],
+     "ref": "5e5b16f612fd96fd42a70c2ba0a8d95f3a8760ad"
     }
    ],
    "steps": [
-    "ktest:gen",
-    "fullctx:gen:262056",
-    "gates:live:full"
+    "perf:s16:1",
+    "perf:p17:1",
+    "perf:p17:1",
+    "perf:s16:1",
+    "perf:s16:1:long",
+    "perf:p17:1:long",
+    "perf:p17:1:long",
+    "perf:s16:1:long",
+    "c4:s16",
+    "c4:p17",
+    "c4:p17",
+    "c4:s16"
+   ]
+  },
+  {
+   "name": "pfra17-perf-r2",
+   "runner": "strix",
+   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
+   "memory_bytes": 83000000000,
+   "kit": null,
+   "llamacpp": "b1397",
+   "variants": [
+    {
+     "name": "s16",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80",
+      "--draft-depth",
+      "2"
+     ],
+     "ref": "c3f4090e6db17e9a46acacc6eb1a48f3b74f71f6"
+    },
+    {
+     "name": "p17",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80",
+      "--draft-depth",
+      "2"
+     ],
+     "ref": "5e5b16f612fd96fd42a70c2ba0a8d95f3a8760ad"
+    }
    ],
-   "runner": "r9700"
+   "steps": [
+    "perf:s16:1",
+    "perf:p17:1",
+    "perf:p17:1",
+    "perf:s16:1",
+    "perf:s16:1:long",
+    "perf:p17:1:long",
+    "perf:p17:1:long",
+    "perf:s16:1:long",
+    "c4:s16",
+    "c4:p17",
+    "c4:p17",
+    "c4:s16"
+   ]
+  },
+  {
+   "name": "pfra17-perf-r3",
+   "runner": "strix",
+   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
+   "memory_bytes": 83000000000,
+   "kit": null,
+   "llamacpp": "b1397",
+   "variants": [
+    {
+     "name": "s16",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80",
+      "--draft-depth",
+      "2"
+     ],
+     "ref": "c3f4090e6db17e9a46acacc6eb1a48f3b74f71f6"
+    },
+    {
+     "name": "p17",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80",
+      "--draft-depth",
+      "2"
+     ],
+     "ref": "5e5b16f612fd96fd42a70c2ba0a8d95f3a8760ad"
+    }
+   ],
+   "steps": [
+    "perf:s16:1",
+    "perf:p17:1",
+    "perf:p17:1",
+    "perf:s16:1",
+    "perf:s16:1:long",
+    "perf:p17:1:long",
+    "perf:p17:1:long",
+    "perf:s16:1:long",
+    "c4:s16",
+    "c4:p17",
+    "c4:p17",
+    "c4:s16"
+   ]
+  },
+  {
+   "name": "pfra17-prof",
+   "runner": "strix",
+   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
+   "memory_bytes": 83000000000,
+   "kit": null,
+   "llamacpp": "b1397",
+   "variants": [
+    {
+     "name": "s16",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80",
+      "--draft-depth",
+      "2"
+     ],
+     "ref": "c3f4090e6db17e9a46acacc6eb1a48f3b74f71f6"
+    },
+    {
+     "name": "p17",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80",
+      "--draft-depth",
+      "2"
+     ],
+     "ref": "5e5b16f612fd96fd42a70c2ba0a8d95f3a8760ad"
+    }
+   ],
+   "steps": [
+    "profile:s16:pf8k,pf32k",
+    "profile:p17:pf8k,pf32k"
+   ]
   }
  ]
 }
