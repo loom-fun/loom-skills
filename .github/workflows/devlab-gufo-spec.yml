@@ -1,0 +1,44 @@
+name: devlab-gufo-spec
+# Experiment (do not merge): Gufo's MTP speculative sampling acceptance on one DevLab Strix Halo runner
+# (.github/scripts/devlab_gufo_spec.sh): Gufo as shipped and Gufo with its draft length fixed at 2, greedy and sampled.
+on:
+  pull_request:
+    types: [labeled, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: devlab-gufo-spec-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  run:
+    if: contains(github.event.pull_request.labels.*.name, 'devlab-gufo-sdk') && (github.event.action != 'labeled' || github.event.label.name == 'devlab-gufo-sdk')
+    runs-on: [strix-halo, devlab-dispatch, Linux, self-hosted]
+    timeout-minutes: 600
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: work dir
+        run: mkdir -p "$GITHUB_WORKSPACE/../gufo-spec" && echo "WORK=$(cd "$GITHUB_WORKSPACE/../gufo-spec" && pwd)" >> "$GITHUB_ENV"
+      - name: build and measure
+        run: VARIANTS=stock bash .github/scripts/devlab_gufo_spec.sh
+      - name: summary
+        if: always()
+        run: cat "$WORK/out/summary.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+      - name: upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gufo-spec
+          path: ${{ env.WORK }}/out
+          retention-days: 14
+      - name: clean up
+        if: always()
+        run: |
+          docker kill gufo-spec-serve 2>/dev/null || true
+          docker run --rm -v "$WORK":"$WORK" nixos/nix:latest rm -rf "$WORK/out" "$WORK/src" || true

@@ -1,23 +1,42 @@
 {
- "_comment": "Qwen3.8-Flash-Next rebuilt by the qwen4exp family generator (starter/qwen4exp, hrx-loom 0.3.0) from the published card's config: a probe (one request, GTT, dmesg) and the full gate set against llama.cpp b1371 (Loom and llama.cpp take turns: the GGUF is 104 GiB).",
- "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom",
- "memory_bytes": 100000000000,
+ "_comment": "Discussion 9 replay: the user's three-turn chat (Hey / make an svg of a cat / yes do all that), no system prompt, no sampling fields (greedy at the card's default thinking, twice), then 16 seeded conversations at the authors' thinking settings, on three card revisions (one runner each).",
+ "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom",
+ "memory_bytes": 83000000000,
  "kit": null,
- "llamacpp": "b1371",
+ "llamacpp": null,
  "variants": [
   {
-   "name": "gen030-probe",
-   "build": {},
-   "memory_bytes": "none",
-   "serve_args": ["--pool_backing=fixed"],
-   "steps": ["ktest", "probe"]
+   "name": "c042",
+   "revision": "042b260035d9b598e5c0e3a1bd9759220150d1cd",
+   "env": {
+    "CAT_DEFAULTS": "2",
+    "CAT_SAMPLED": "16"
+   },
+   "steps": [
+    "script:.github/devlab/hf9/cat.py"
+   ]
   },
   {
-   "name": "gen030-gates",
-   "build": {},
-   "memory_bytes": "none",
-   "serve_args": ["--pool_backing=fixed"],
-   "steps": ["probe", "gates:full"]
+   "name": "s15",
+   "revision": "d61ea9636e8f689e3545c5ecce8a4d7d7f04b667",
+   "env": {
+    "CAT_DEFAULTS": "2",
+    "CAT_SAMPLED": "16"
+   },
+   "steps": [
+    "script:.github/devlab/hf9/cat.py"
+   ]
+  },
+  {
+   "name": "s16",
+   "revision": "188cdd6ee83641cf248080c2b1416e972eba8a24",
+   "env": {
+    "CAT_DEFAULTS": "2",
+    "CAT_SAMPLED": "16"
+   },
+   "steps": [
+    "script:.github/devlab/hf9/cat.py"
+   ]
   }
  ]
 }
