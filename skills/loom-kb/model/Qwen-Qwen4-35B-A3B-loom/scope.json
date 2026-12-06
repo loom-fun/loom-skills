@@ -346,6 +346,17 @@
     "decode.attn.rope_qg": true
    },
    "evidence": "qwen4-strix-decattn lane, local Strix Halo, on the s15 head be91b29c (draft depth 2, dedup_live, prep first_max). All four bit-exact: GPU kernel tests with real weights qk_rope x3, gdn_fold_defer (+ _recqk), qsa_attend_kvonce, with negative controls gdn_lazy_fold_negcontrol and qsa_attend_kvonce_negcontrol that fail (8/8); greedy acceptance identical to the base in every run (0.500 / 0.679 / 0.512). HAL (depth 3, s13 stack): g_gdn_recurrence_rec 27.5 -> 24.4 us short, 28.0 -> 25.0 at 2k, 28.1 -> 24.7 at 32k (lazy fold: the 2 MiB state write only when the pending steps no longer fit 8; unroll 2: both steps' loads first; unroll 8 is slower, 26.4 us); qsa_attend_split 80.7 -> 68.9 us at 2k, 87.5 -> 71.7 at 32k (each iteration's K / V rows staged in LDS once per workgroup); g_qk_rope_store 8.0 -> 6.6 us. End to end at depth 2 vs the s15 head, perf.sh seed 7, one server per config, interleaved base / new / new / base: decode 90.65 -> 91.50 tok/s (+0.9 %), decode_2k 95.98 -> 97.62 (+1.7 %), decode_32k 78.04 -> 79.62 (+2.0 %), c4_steady 189.0 -> 196.8 (inside its run-to-run band). gfx11 program sets only (the R9700 programs are byte-identical). qsa.decode.chunk_span (aa754bee, the lane's c7 set): grid from the pass's bounded span, same kernel body, bit-identical. decode.attn.rope_qg: exact on Strix Halo (-0.088 ms per verify step at depth 3, local HAL) and on the R9700 program set (DevLab run 47621117575: kernel tests 117/117, A/B greedy texts byte-identical, decode +0.6 %); keyed to Strix Halo here."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "prefill.hc.mix_tile128": true
+   },
+   "evidence": "Lane pfhc (qwen4-strix-pfhc), local Strix Halo 123 W, on top of prefill.hc.mix_tail; bit-exact (kernel tests hc_kl128_256/512/4096 + _xp twins at atol 0 on h, h16, row scales, incl. a padding 128-row tile inside a live 256-row tile; negcontrol without g_hc_fx16 fails). Chain bench (4096-row epoch, 2209 live, batch 32): up+mix 466-489 -> 433-438 us per launch. HAL pf2k: up+mix 18.7 -> 16.4 us/token, busy 344.3 -> 339.8; pf8k (back to back) up+mix 19.0 -> 15.5, busy 326.4 -> 310.2. ABAB x2 seed-7 perf.py vs mix_tail alone: pf1k/2k 2651/3005 -> 2671/3026, pf8k/16k/32k 3235/3024/2865 -> 3245/3041/2893 (+0.3..1.0 %, every row on the mean; sessions overlap), decode, decode_2k, decode_32k, c4 tie; greedy reply to a 3.1k prompt identical. R9700 not measured."
   }
  ]
 }

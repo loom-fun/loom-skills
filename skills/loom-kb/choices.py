@@ -1160,6 +1160,24 @@ CHOICE("prefill.hc.mix_tail", "bool", False, "HC_PF_MIXTAIL", kernels=["g_hcmx_*
            "first 16-row band's loads issued before the K loop), writes the block input's f16 operand on live rows and a per "
            "(row, 32-column) flag where the |h| sum reaches 2^14; g_hc_fx16 then writes the row scales and redoes g_row_scale_f16 "
            "only on flagged rows. Same values in the same order as g_hcmx_*_kt + g_row_scale_f16_live: bit-exact.")
+CHOICE("prefill.hc.mix_tile128", "bool", False, "HC_PF_MIX128", kernels=["g_hcmx_*_m128_kl*"], rows=ROWS_PREFILL, from_pr="qwen4-strix-pfhc",
+       doc="With prefill.hc.mix_tail: the up GEMM + mix runs on 128-row tiles (g_hcmx_*_m128_kl, from gen_gemm's m128 kernel): its "
+           "K-step stages, the row-scale tile and the epilogue's sigmoid band share one 36 KiB LDS buffer, so 3 workgroups fit a "
+           "WGP (the m256 kernel: 2) and one workgroup's DRAM-bound mix epilogue overlaps another's GEMM. Same per-element "
+           "WMMA order and epilogue arithmetic: bit-exact; a padding 128-row tile writes nothing.")
+CHOICE("prefill.hc.defer_res", "bool", False, "HC_PF_DEFER", kernels=["g_hc_pp_post_h16_live_kt_nox*", "g_hc_pp_post_h16_live_kt_dfr*"],
+       rows=ROWS_PREFILL, from_pr="qwen4-strix-pfhc",
+       doc="Hyper-connection models with prefill.hc.fused_gemm, not prefill.hc.rebuild nor moe.prefill.hc_combine: in whole 256-row "
+           "epochs the f16 residual is stored once per trunk layer. The attention mixer's post kernel (_nox) skips its residual "
+           "store and writes its per-stream inject weights; the FFN mixer's post kernel (_dfr) redoes that update in registers from "
+           "the MoE output, which the FFN block keeps in its own buffer (%ym), then applies its own. Same f32 values rounded to f16 "
+           "at the same points: bit-exact. Per live row and layer: 16 KiB fewer residual writes, 8 KiB more y reads.")
+CHOICE("prefill.hc.dead_tile", "bool", False, "HC_PF_DTILE", kernels=["g_hc_pp_post_h16_live_kt*_dskt_x16"], rows=ROWS_PREFILL,
+       from_pr="qwen4-strix-pfhc",
+       doc="With prefill.hc.post_skip and the fused prefill GEMMs (not prefill.hc.rebuild): a dead row of the %huge post kernel "
+           "stores its zero hn row only when its 256-row tile has a live row (_dskt). The fused GEMMs skip a whole dead tile "
+           "(all row scales 0) without reading its hn rows, so the padding rows of an epoch (t=4096 with 2209 live: 1887 rows, "
+           "31 MB per mixer) are no longer written. Bit-exact.")
 CHOICE("prefill.hc.post_tok", "bool", False, "HC_POST_TOK", kernels=["g_hc_pt_post_*", "g_hc_pp_post_*inv_live_x16"],
        rows=ROWS_PREFILL, from_pr="qwen4-strix-m2",
        doc="With prefill.hc.rebuild (HC=4): the live x16 inv post kernel (and its moe.prefill.hc_combine form) runs one workgroup per "
