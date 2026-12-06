@@ -1,5 +1,5 @@
 {
- "_comment": "udport smoke (coordinator rule: a cheap check before any full job): UD-Q4_K_XL (both GPUs), UD-Q6_K_XL and UD-Q8_K_XL (Strix Halo) rebuilt from qwen4-ud 5bf0bb41, one func pass and one short perf row per GPU: coherent text and draft acceptance in 0.1-0.9. full_steps = the full jobs that follow when it passes.",
+ "_comment": "udport smoke (coordinator rule: a cheap check before any full job): UD-Q4_K_XL (both GPUs), UD-Q6_K_XL and UD-Q8_K_XL (Strix Halo) rebuilt from qwen4-ud the F16 PLE conv1d fix + 5bf0bb41, one func pass and one short perf row per GPU: coherent text and draft acceptance in 0.1-0.9. full_steps = the full jobs that follow when it passes.",
  "memory_bytes": 84000000000,
  "llama_spec": "matched",
  "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@639b9819fc0cf99c8882415d0b02956b08f69a7c",
