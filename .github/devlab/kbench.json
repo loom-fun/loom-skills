@@ -447,15 +447,20 @@
       "suite": "dechc_lay",
       "dir": "dechc_lay",
       "files": [
-        "bench.loom",
+        "bench_a0.loom",
+        "bench_a.loom",
+        "bench_u.loom",
+        "bench_s.loom",
         "bench_c.loom"
       ],
       "case_timing": true,
       "config": [],
-      "repeats": 5,
+      "repeats": 4,
       "tests": [
-        "test_c.loom",
-        "test_neg_c.loom"
+        "test_a.loom",
+        "test_u.loom",
+        "test_s.loom",
+        "test_c.loom"
       ],
       "args": [
         "--measure=dispatch_complete",

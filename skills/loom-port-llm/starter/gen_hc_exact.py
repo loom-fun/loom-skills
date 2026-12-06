@@ -237,9 +237,13 @@ def _arrive(k, slot, nwg, fence=True):
 
 
 def _wait(k, slot):
+    """Split grid barrier, second half: lane 0 spins on RELAXED device-scope loads of %sync[slot] until it reaches the target,
+    then the workgroup acquires once (gen_hc_fused's wait spins on acquire loads: each poll then waits for every outstanding
+    load and invalidates GL1 + GL0, which stalls the weight stream of every workgroup on that shader array)."""
     w = F._grid_wait(None, k)
-    assert w.count(f"%sync_w{k}[0]") == 1
-    return w.replace(f"%sync_w{k}[0]", f"%sync_w{k}[{slot}]")
+    a = f"%sync_w{k}[0] {{ordering = acquire, scope = device}}"
+    assert w.count(a) == 1
+    return w.replace(a, f"%sync_w{k}[{slot}] {{ordering = relaxed, scope = device}}")
 
 
 def emit(name, geo, mv_src, neg=False, layout=None):
@@ -305,11 +309,11 @@ def emit(name, geo, mv_src, neg=False, layout=None):
         pp = _inline(pp_src, "P_", binds, {"kernel.workgroup.id<x> : index": "index.add %wg, %c0x : index"})
         t += ("  %P_n = index.mul %tokens, %c4x : index\n  %P_on = index.cmp ult, %wg, %P_n : index\n"
               "  scf.if %P_on {\n" + _ind(pp, 2) + "  }\n")
-        t += F._grid_arrive(geo, 1) + F._grid_wait(geo, 1)
+        t += F._grid_arrive(geo, 1) + _wait(1, 0)
         if layout == "u":
-            t += _up_prefetch(H, R) + _down_phase(dn_src, R, neg) + F._grid_arrive(geo, 2) + F._grid_wait(geo, 2)
+            t += _up_prefetch(H, R) + _down_phase(dn_src, R, neg) + F._grid_arrive(geo, 2) + _wait(2, 0)
         else:
-            t += _down_phase(dn_src, R, neg) + F._grid_arrive(geo, 2) + _up_prefetch(H, R) + F._grid_wait(geo, 2)
+            t += _down_phase(dn_src, R, neg) + F._grid_arrive(geo, 2) + _up_prefetch(H, R) + _wait(2, 0)
         t += _act_phase(H, HC, R) + _up_phase(H, R) + _mix_phase(H, HC, W)
     t += "  kernel.return\n}\n"
     if neg:

@@ -4182,7 +4182,7 @@ kernel.def export("g_hc_fx_q8_post_x16") @g_hc_fx_q8_post_x16(%tokens: index) {
   scf.if %gb1_l0 {
     %sync_w1 = buffer.view %sync[%zero] : buffer -> view<64xi32>
     %gfin1 = scf.while(%gcur1 = %zi : i32) -> (i32) {
-      %gv1 = view.atomic.load %sync_w1[0] {ordering = acquire, scope = device} : view<64xi32> -> i32
+      %gv1 = view.atomic.load %sync_w1[0] {ordering = relaxed, scope = device} : view<64xi32> -> i32
       %gdf1 = scalar.subi %gv1, %gtgt1 : i32
       %gwait1 = scalar.cmpi slt, %gdf1, %zi : i32
       scf.condition %gwait1, %gv1 : i1, i32
@@ -4192,6 +4192,33 @@ kernel.def export("g_hc_fx_q8_post_x16") @g_hc_fx_q8_post_x16(%tokens: index) {
   }
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
   buffer.fence scope(device) ordering(acquire)
+  %U_rl = index.div %lane, %c8x : index
+  %U_g = index.rem %lane, %c8x : index
+  %U_rbytes = index.constant 272 : offset
+  %U_bbytes = index.constant 34 : offset
+  %U_ba = index.scale %U_g, %U_bbytes : index, offset -> offset
+  %U_wf = index.mul %wg, %c32x : index
+  %U_rw = index.add %U_wf, %U_rl : index
+  %U_sb0 = index.constant 0 : index
+  %U_row0 = index.add %U_rw, %U_sb0 : index
+  %U_ro0 = index.scale %U_row0, %U_rbytes : index, offset -> offset
+  %U_o0 = index.add %U_ro0, %U_ba : offset
+  %U_wq0, %U_sc0 = func.call @g_q8_0_icodes(%wu, %U_o0, %c0x) : (buffer, offset, index) -> (vector<32xi8>, f32)
+  %U_sb1 = index.constant 2048 : index
+  %U_row1 = index.add %U_rw, %U_sb1 : index
+  %U_ro1 = index.scale %U_row1, %U_rbytes : index, offset -> offset
+  %U_o1 = index.add %U_ro1, %U_ba : offset
+  %U_wq1, %U_sc1 = func.call @g_q8_0_icodes(%wu, %U_o1, %c0x) : (buffer, offset, index) -> (vector<32xi8>, f32)
+  %U_sb2 = index.constant 4096 : index
+  %U_row2 = index.add %U_rw, %U_sb2 : index
+  %U_ro2 = index.scale %U_row2, %U_rbytes : index, offset -> offset
+  %U_o2 = index.add %U_ro2, %U_ba : offset
+  %U_wq2, %U_sc2 = func.call @g_q8_0_icodes(%wu, %U_o2, %c0x) : (buffer, offset, index) -> (vector<32xi8>, f32)
+  %U_sb3 = index.constant 6144 : index
+  %U_row3 = index.add %U_rw, %U_sb3 : index
+  %U_ro3 = index.scale %U_row3, %U_rbytes : index, offset -> offset
+  %U_o3 = index.add %U_ro3, %U_ba : offset
+  %U_wq3, %U_sc3 = func.call @g_q8_0_icodes(%wu, %U_o3, %c0x) : (buffer, offset, index) -> (vector<32xi8>, f32)
   %X_n = index.constant 256 : index
   %X_acc = scalar.constant 0 : i32
   // ---- down rows 4 w + 0 (the down matvec's body)
@@ -5401,37 +5428,10 @@ kernel.def export("g_hc_fx_q8_post_x16") @g_hc_fx_q8_post_x16(%tokens: index) {
   } else {
     scf.yield %zi : i32
   }
-  %U_rl = index.div %lane, %c8x : index
-  %U_g = index.rem %lane, %c8x : index
-  %U_rbytes = index.constant 272 : offset
-  %U_bbytes = index.constant 34 : offset
-  %U_ba = index.scale %U_g, %U_bbytes : index, offset -> offset
-  %U_wf = index.mul %wg, %c32x : index
-  %U_rw = index.add %U_wf, %U_rl : index
-  %U_sb0 = index.constant 0 : index
-  %U_row0 = index.add %U_rw, %U_sb0 : index
-  %U_ro0 = index.scale %U_row0, %U_rbytes : index, offset -> offset
-  %U_o0 = index.add %U_ro0, %U_ba : offset
-  %U_wq0, %U_sc0 = func.call @g_q8_0_icodes(%wu, %U_o0, %c0x) : (buffer, offset, index) -> (vector<32xi8>, f32)
-  %U_sb1 = index.constant 2048 : index
-  %U_row1 = index.add %U_rw, %U_sb1 : index
-  %U_ro1 = index.scale %U_row1, %U_rbytes : index, offset -> offset
-  %U_o1 = index.add %U_ro1, %U_ba : offset
-  %U_wq1, %U_sc1 = func.call @g_q8_0_icodes(%wu, %U_o1, %c0x) : (buffer, offset, index) -> (vector<32xi8>, f32)
-  %U_sb2 = index.constant 4096 : index
-  %U_row2 = index.add %U_rw, %U_sb2 : index
-  %U_ro2 = index.scale %U_row2, %U_rbytes : index, offset -> offset
-  %U_o2 = index.add %U_ro2, %U_ba : offset
-  %U_wq2, %U_sc2 = func.call @g_q8_0_icodes(%wu, %U_o2, %c0x) : (buffer, offset, index) -> (vector<32xi8>, f32)
-  %U_sb3 = index.constant 6144 : index
-  %U_row3 = index.add %U_rw, %U_sb3 : index
-  %U_ro3 = index.scale %U_row3, %U_rbytes : index, offset -> offset
-  %U_o3 = index.add %U_ro3, %U_ba : offset
-  %U_wq3, %U_sc3 = func.call @g_q8_0_icodes(%wu, %U_o3, %c0x) : (buffer, offset, index) -> (vector<32xi8>, f32)
   scf.if %gb2_l0 {
     %sync_w2 = buffer.view %sync[%zero] : buffer -> view<64xi32>
     %gfin2 = scf.while(%gcur2 = %zi : i32) -> (i32) {
-      %gv2 = view.atomic.load %sync_w2[0] {ordering = acquire, scope = device} : view<64xi32> -> i32
+      %gv2 = view.atomic.load %sync_w2[0] {ordering = relaxed, scope = device} : view<64xi32> -> i32
       %gdf2 = scalar.subi %gv2, %gtgt2 : i32
       %gwait2 = scalar.cmpi slt, %gdf2, %zi : i32
       scf.condition %gwait2, %gv2 : i1, i32
@@ -6477,7 +6477,7 @@ kernel.def export("g_hc_fx_q8_pp_x16") @g_hc_fx_q8_pp_x16(%tokens: index) {
   scf.if %gb1_l0 {
     %sync_w1 = buffer.view %sync[%zero] : buffer -> view<64xi32>
     %gfin1 = scf.while(%gcur1 = %zi : i32) -> (i32) {
-      %gv1 = view.atomic.load %sync_w1[0] {ordering = acquire, scope = device} : view<64xi32> -> i32
+      %gv1 = view.atomic.load %sync_w1[0] {ordering = relaxed, scope = device} : view<64xi32> -> i32
       %gdf1 = scalar.subi %gv1, %gtgt1 : i32
       %gwait1 = scalar.cmpi slt, %gdf1, %zi : i32
       scf.condition %gwait1, %gv1 : i1, i32
@@ -6487,6 +6487,33 @@ kernel.def export("g_hc_fx_q8_pp_x16") @g_hc_fx_q8_pp_x16(%tokens: index) {
   }
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
   buffer.fence scope(device) ordering(acquire)
+  %U_rl = index.div %lane, %c8x : index
+  %U_g = index.rem %lane, %c8x : index
+  %U_rbytes = index.constant 272 : offset
+  %U_bbytes = index.constant 34 : offset
+  %U_ba = index.scale %U_g, %U_bbytes : index, offset -> offset
+  %U_wf = index.mul %wg, %c32x : index
+  %U_rw = index.add %U_wf, %U_rl : index
+  %U_sb0 = index.constant 0 : index
+  %U_row0 = index.add %U_rw, %U_sb0 : index
+  %U_ro0 = index.scale %U_row0, %U_rbytes : index, offset -> offset
+  %U_o0 = index.add %U_ro0, %U_ba : offset
+  %U_wq0, %U_sc0 = func.call @g_q8_0_icodes(%wu, %U_o0, %c0x) : (buffer, offset, index) -> (vector<32xi8>, f32)
+  %U_sb1 = index.constant 2048 : index
+  %U_row1 = index.add %U_rw, %U_sb1 : index
+  %U_ro1 = index.scale %U_row1, %U_rbytes : index, offset -> offset
+  %U_o1 = index.add %U_ro1, %U_ba : offset
+  %U_wq1, %U_sc1 = func.call @g_q8_0_icodes(%wu, %U_o1, %c0x) : (buffer, offset, index) -> (vector<32xi8>, f32)
+  %U_sb2 = index.constant 4096 : index
+  %U_row2 = index.add %U_rw, %U_sb2 : index
+  %U_ro2 = index.scale %U_row2, %U_rbytes : index, offset -> offset
+  %U_o2 = index.add %U_ro2, %U_ba : offset
+  %U_wq2, %U_sc2 = func.call @g_q8_0_icodes(%wu, %U_o2, %c0x) : (buffer, offset, index) -> (vector<32xi8>, f32)
+  %U_sb3 = index.constant 6144 : index
+  %U_row3 = index.add %U_rw, %U_sb3 : index
+  %U_ro3 = index.scale %U_row3, %U_rbytes : index, offset -> offset
+  %U_o3 = index.add %U_ro3, %U_ba : offset
+  %U_wq3, %U_sc3 = func.call @g_q8_0_icodes(%wu, %U_o3, %c0x) : (buffer, offset, index) -> (vector<32xi8>, f32)
   %X_n = index.constant 256 : index
   %X_acc = scalar.constant 0 : i32
   // ---- down rows 4 w + 0 (the down matvec's body)
@@ -7696,37 +7723,10 @@ kernel.def export("g_hc_fx_q8_pp_x16") @g_hc_fx_q8_pp_x16(%tokens: index) {
   } else {
     scf.yield %zi : i32
   }
-  %U_rl = index.div %lane, %c8x : index
-  %U_g = index.rem %lane, %c8x : index
-  %U_rbytes = index.constant 272 : offset
-  %U_bbytes = index.constant 34 : offset
-  %U_ba = index.scale %U_g, %U_bbytes : index, offset -> offset
-  %U_wf = index.mul %wg, %c32x : index
-  %U_rw = index.add %U_wf, %U_rl : index
-  %U_sb0 = index.constant 0 : index
-  %U_row0 = index.add %U_rw, %U_sb0 : index
-  %U_ro0 = index.scale %U_row0, %U_rbytes : index, offset -> offset
-  %U_o0 = index.add %U_ro0, %U_ba : offset
-  %U_wq0, %U_sc0 = func.call @g_q8_0_icodes(%wu, %U_o0, %c0x) : (buffer, offset, index) -> (vector<32xi8>, f32)
-  %U_sb1 = index.constant 2048 : index
-  %U_row1 = index.add %U_rw, %U_sb1 : index
-  %U_ro1 = index.scale %U_row1, %U_rbytes : index, offset -> offset
-  %U_o1 = index.add %U_ro1, %U_ba : offset
-  %U_wq1, %U_sc1 = func.call @g_q8_0_icodes(%wu, %U_o1, %c0x) : (buffer, offset, index) -> (vector<32xi8>, f32)
-  %U_sb2 = index.constant 4096 : index
-  %U_row2 = index.add %U_rw, %U_sb2 : index
-  %U_ro2 = index.scale %U_row2, %U_rbytes : index, offset -> offset
-  %U_o2 = index.add %U_ro2, %U_ba : offset
-  %U_wq2, %U_sc2 = func.call @g_q8_0_icodes(%wu, %U_o2, %c0x) : (buffer, offset, index) -> (vector<32xi8>, f32)
-  %U_sb3 = index.constant 6144 : index
-  %U_row3 = index.add %U_rw, %U_sb3 : index
-  %U_ro3 = index.scale %U_row3, %U_rbytes : index, offset -> offset
-  %U_o3 = index.add %U_ro3, %U_ba : offset
-  %U_wq3, %U_sc3 = func.call @g_q8_0_icodes(%wu, %U_o3, %c0x) : (buffer, offset, index) -> (vector<32xi8>, f32)
   scf.if %gb2_l0 {
     %sync_w2 = buffer.view %sync[%zero] : buffer -> view<64xi32>
     %gfin2 = scf.while(%gcur2 = %zi : i32) -> (i32) {
-      %gv2 = view.atomic.load %sync_w2[0] {ordering = acquire, scope = device} : view<64xi32> -> i32
+      %gv2 = view.atomic.load %sync_w2[0] {ordering = relaxed, scope = device} : view<64xi32> -> i32
       %gdf2 = scalar.subi %gv2, %gtgt2 : i32
       %gwait2 = scalar.cmpi slt, %gdf2, %zi : i32
       scf.condition %gwait2, %gv2 : i1, i32
@@ -10552,7 +10552,7 @@ kernel.def export("g_hc_fx_q8_post_x16_negrev") @g_hc_fx_q8_post_x16_negrev(%tok
   scf.if %gb1_l0 {
     %sync_w1 = buffer.view %sync[%zero] : buffer -> view<64xi32>
     %gfin1 = scf.while(%gcur1 = %zi : i32) -> (i32) {
-      %gv1 = view.atomic.load %sync_w1[0] {ordering = acquire, scope = device} : view<64xi32> -> i32
+      %gv1 = view.atomic.load %sync_w1[0] {ordering = relaxed, scope = device} : view<64xi32> -> i32
       %gdf1 = scalar.subi %gv1, %gtgt1 : i32
       %gwait1 = scalar.cmpi slt, %gdf1, %zi : i32
       scf.condition %gwait1, %gv1 : i1, i32
@@ -10562,6 +10562,33 @@ kernel.def export("g_hc_fx_q8_post_x16_negrev") @g_hc_fx_q8_post_x16_negrev(%tok
   }
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
   buffer.fence scope(device) ordering(acquire)
+  %U_rl = index.div %lane, %c8x : index
+  %U_g = index.rem %lane, %c8x : index
+  %U_rbytes = index.constant 272 : offset
+  %U_bbytes = index.constant 34 : offset
+  %U_ba = index.scale %U_g, %U_bbytes : index, offset -> offset
+  %U_wf = index.mul %wg, %c32x : index
+  %U_rw = index.add %U_wf, %U_rl : index
+  %U_sb0 = index.constant 0 : index
+  %U_row0 = index.add %U_rw, %U_sb0 : index
+  %U_ro0 = index.scale %U_row0, %U_rbytes : index, offset -> offset
+  %U_o0 = index.add %U_ro0, %U_ba : offset
+  %U_wq0, %U_sc0 = func.call @g_q8_0_icodes(%wu, %U_o0, %c0x) : (buffer, offset, index) -> (vector<32xi8>, f32)
+  %U_sb1 = index.constant 2048 : index
+  %U_row1 = index.add %U_rw, %U_sb1 : index
+  %U_ro1 = index.scale %U_row1, %U_rbytes : index, offset -> offset
+  %U_o1 = index.add %U_ro1, %U_ba : offset
+  %U_wq1, %U_sc1 = func.call @g_q8_0_icodes(%wu, %U_o1, %c0x) : (buffer, offset, index) -> (vector<32xi8>, f32)
+  %U_sb2 = index.constant 4096 : index
+  %U_row2 = index.add %U_rw, %U_sb2 : index
+  %U_ro2 = index.scale %U_row2, %U_rbytes : index, offset -> offset
+  %U_o2 = index.add %U_ro2, %U_ba : offset
+  %U_wq2, %U_sc2 = func.call @g_q8_0_icodes(%wu, %U_o2, %c0x) : (buffer, offset, index) -> (vector<32xi8>, f32)
+  %U_sb3 = index.constant 6144 : index
+  %U_row3 = index.add %U_rw, %U_sb3 : index
+  %U_ro3 = index.scale %U_row3, %U_rbytes : index, offset -> offset
+  %U_o3 = index.add %U_ro3, %U_ba : offset
+  %U_wq3, %U_sc3 = func.call @g_q8_0_icodes(%wu, %U_o3, %c0x) : (buffer, offset, index) -> (vector<32xi8>, f32)
   %X_n = index.constant 256 : index
   %X_acc = scalar.constant 0 : i32
   // ---- down rows 4 w + 0 (the down matvec's body)
@@ -11775,37 +11802,10 @@ kernel.def export("g_hc_fx_q8_post_x16_negrev") @g_hc_fx_q8_post_x16_negrev(%tok
   } else {
     scf.yield %zi : i32
   }
-  %U_rl = index.div %lane, %c8x : index
-  %U_g = index.rem %lane, %c8x : index
-  %U_rbytes = index.constant 272 : offset
-  %U_bbytes = index.constant 34 : offset
-  %U_ba = index.scale %U_g, %U_bbytes : index, offset -> offset
-  %U_wf = index.mul %wg, %c32x : index
-  %U_rw = index.add %U_wf, %U_rl : index
-  %U_sb0 = index.constant 0 : index
-  %U_row0 = index.add %U_rw, %U_sb0 : index
-  %U_ro0 = index.scale %U_row0, %U_rbytes : index, offset -> offset
-  %U_o0 = index.add %U_ro0, %U_ba : offset
-  %U_wq0, %U_sc0 = func.call @g_q8_0_icodes(%wu, %U_o0, %c0x) : (buffer, offset, index) -> (vector<32xi8>, f32)
-  %U_sb1 = index.constant 2048 : index
-  %U_row1 = index.add %U_rw, %U_sb1 : index
-  %U_ro1 = index.scale %U_row1, %U_rbytes : index, offset -> offset
-  %U_o1 = index.add %U_ro1, %U_ba : offset
-  %U_wq1, %U_sc1 = func.call @g_q8_0_icodes(%wu, %U_o1, %c0x) : (buffer, offset, index) -> (vector<32xi8>, f32)
-  %U_sb2 = index.constant 4096 : index
-  %U_row2 = index.add %U_rw, %U_sb2 : index
-  %U_ro2 = index.scale %U_row2, %U_rbytes : index, offset -> offset
-  %U_o2 = index.add %U_ro2, %U_ba : offset
-  %U_wq2, %U_sc2 = func.call @g_q8_0_icodes(%wu, %U_o2, %c0x) : (buffer, offset, index) -> (vector<32xi8>, f32)
-  %U_sb3 = index.constant 6144 : index
-  %U_row3 = index.add %U_rw, %U_sb3 : index
-  %U_ro3 = index.scale %U_row3, %U_rbytes : index, offset -> offset
-  %U_o3 = index.add %U_ro3, %U_ba : offset
-  %U_wq3, %U_sc3 = func.call @g_q8_0_icodes(%wu, %U_o3, %c0x) : (buffer, offset, index) -> (vector<32xi8>, f32)
   scf.if %gb2_l0 {
     %sync_w2 = buffer.view %sync[%zero] : buffer -> view<64xi32>
     %gfin2 = scf.while(%gcur2 = %zi : i32) -> (i32) {
-      %gv2 = view.atomic.load %sync_w2[0] {ordering = acquire, scope = device} : view<64xi32> -> i32
+      %gv2 = view.atomic.load %sync_w2[0] {ordering = relaxed, scope = device} : view<64xi32> -> i32
       %gdf2 = scalar.subi %gv2, %gtgt2 : i32
       %gwait2 = scalar.cmpi slt, %gdf2, %zi : i32
       scf.condition %gwait2, %gv2 : i1, i32
@@ -12590,46 +12590,6 @@ kernel.def export("g_hc_fx_q8_post_x16_negrev") @g_hc_fx_q8_post_x16_negrev(%tok
   }
   kernel.return
 }
-check.case public @b_chain_t4 {
-  %t = check.literal value(4) : index
-  %nRD = check.literal value(256) : index
-  %nW = check.literal value(8192) : index
-  %acc = check.literal value(0) : i32
-  %wd = check.generate.fill value(0) : tensor<2228224xi8>
-  %wu = check.generate.fill value(0) : tensor<2228224xi8>
-  %norm = check.generate.fill value(0.0) : tensor<8192xf32>
-  %iw = check.generate.fill value(0.0) : tensor<32768xf32>
-  %x_o = check.generate.fill value(0.0) : tensor<4x8192xf16>
-  %x_n = check.generate.fill value(0.0) : tensor<4x8192xf16>
-  %y = check.generate.fill value(0.0) : tensor<4x2048xf32>
-  %pin = check.generate.fill value(0.0) : tensor<4x4x4xf32>
-  %hn_o = check.generate.fill value(0.0) : tensor<4x8192xf32>
-  %hq_o = check.generate.fill value(0) : tensor<65536xi8>
-  %p_o = check.generate.fill value(0.0) : tensor<4x4x4xf32>
-  %hdr_o = check.generate.fill value(0.0) : tensor<4x256xf32>
-  %h_o = check.generate.fill value(0.0) : tensor<4x2048xf32>
-  %hq16_o = check.generate.fill value(0) : tensor<16384xi8>
-  %hn_n = check.generate.fill value(0.0) : tensor<4x8192xf32>
-  %hq_n = check.generate.fill value(0) : tensor<65536xi8>
-  %p_n = check.generate.fill value(0.0) : tensor<4x4x4xf32>
-  %hdr_n = check.generate.fill value(0.0) : tensor<4x256xf32>
-  %h_n = check.generate.fill value(0.0) : tensor<4x2048xf32>
-  %hq16_n = check.generate.fill value(0) : tensor<16384xi8>
-  %hd = check.generate.fill value(0.0) : tensor<4x256xf32>
-  %hdq = check.generate.fill value(0) : tensor<2048xi8>
-  %hm = check.generate.fill value(0.0) : tensor<4x8192xf32>
-  %sync = check.generate.fill value(0) : tensor<64xi32>
-  %xq = check.generate.fill value(0) : tensor<36864xi8>
-  %part = check.generate.fill value(0.0) : tensor<8192xf32>
-  %lo = check.generate.fill value(0.0) : tensor<1024xf32>
-  kernel.launch @g_hc_pp_post_q8_x16[%t](%t, %y, %pin, %x_o, %norm, %iw, %hn_o, %hq_o, %p_o) : [index](index, tensor<4x2048xf32>, tensor<4x4x4xf32>, tensor<4x8192xf16>, tensor<8192xf32>, tensor<32768xf32>, tensor<4x8192xf32>, tensor<65536xi8>, tensor<4x4x4xf32>)
-  kernel.launch @g_mv_q8_0_k8192_t4_q8_r1[%nRD, %t](%nRD, %t, %acc, %hq_o, %wd, %hdr_o) : [index, index](index, index, i32, tensor<65536xi8>, tensor<2228224xi8>, tensor<4x256xf32>)
-  kernel.launch @g_hc_act_q8[%t](%t, %hdr_o, %hd, %hdq) : [index](index, tensor<4x256xf32>, tensor<4x256xf32>, tensor<2048xi8>)
-  kernel.launch @g_mv_q8_0_k256_t4_q8_r8[%nW, %t](%nW, %t, %acc, %hdq, %wu, %hm) : [index, index](index, index, i32, tensor<2048xi8>, tensor<2228224xi8>, tensor<4x8192xf32>)
-  kernel.launch @g_hc_mix_q8[%t](%t, %hm, %hn_o, %h_o, %hq16_o) : [index](index, tensor<4x8192xf32>, tensor<4x8192xf32>, tensor<4x2048xf32>, tensor<16384xi8>)
-  check.return
-}
-check.benchmark<@b_chain_t4> @b_chain_t4_bm
 check.case public @b_fx_t4 {
   %t = check.literal value(4) : index
   %nRD = check.literal value(256) : index
@@ -12666,46 +12626,6 @@ check.case public @b_fx_t4 {
   check.return
 }
 check.benchmark<@b_fx_t4> @b_fx_t4_bm
-check.case public @b_chain_t1 {
-  %t = check.literal value(1) : index
-  %nRD = check.literal value(256) : index
-  %nW = check.literal value(8192) : index
-  %acc = check.literal value(0) : i32
-  %wd = check.generate.fill value(0) : tensor<2228224xi8>
-  %wu = check.generate.fill value(0) : tensor<2228224xi8>
-  %norm = check.generate.fill value(0.0) : tensor<8192xf32>
-  %iw = check.generate.fill value(0.0) : tensor<32768xf32>
-  %x_o = check.generate.fill value(0.0) : tensor<1x8192xf16>
-  %x_n = check.generate.fill value(0.0) : tensor<1x8192xf16>
-  %y = check.generate.fill value(0.0) : tensor<1x2048xf32>
-  %pin = check.generate.fill value(0.0) : tensor<1x4x4xf32>
-  %hn_o = check.generate.fill value(0.0) : tensor<1x8192xf32>
-  %hq_o = check.generate.fill value(0) : tensor<16384xi8>
-  %p_o = check.generate.fill value(0.0) : tensor<1x4x4xf32>
-  %hdr_o = check.generate.fill value(0.0) : tensor<1x256xf32>
-  %h_o = check.generate.fill value(0.0) : tensor<1x2048xf32>
-  %hq16_o = check.generate.fill value(0) : tensor<4096xi8>
-  %hn_n = check.generate.fill value(0.0) : tensor<1x8192xf32>
-  %hq_n = check.generate.fill value(0) : tensor<16384xi8>
-  %p_n = check.generate.fill value(0.0) : tensor<1x4x4xf32>
-  %hdr_n = check.generate.fill value(0.0) : tensor<1x256xf32>
-  %h_n = check.generate.fill value(0.0) : tensor<1x2048xf32>
-  %hq16_n = check.generate.fill value(0) : tensor<4096xi8>
-  %hd = check.generate.fill value(0.0) : tensor<1x256xf32>
-  %hdq = check.generate.fill value(0) : tensor<512xi8>
-  %hm = check.generate.fill value(0.0) : tensor<1x8192xf32>
-  %sync = check.generate.fill value(0) : tensor<64xi32>
-  %xq = check.generate.fill value(0) : tensor<36864xi8>
-  %part = check.generate.fill value(0.0) : tensor<8192xf32>
-  %lo = check.generate.fill value(0.0) : tensor<1024xf32>
-  kernel.launch @g_hc_pp_post_q8_x16[%t](%t, %y, %pin, %x_o, %norm, %iw, %hn_o, %hq_o, %p_o) : [index](index, tensor<1x2048xf32>, tensor<1x4x4xf32>, tensor<1x8192xf16>, tensor<8192xf32>, tensor<32768xf32>, tensor<1x8192xf32>, tensor<16384xi8>, tensor<1x4x4xf32>)
-  kernel.launch @g_mv_q8_0_k8192_q8_r1[%nRD, %t](%nRD, %t, %acc, %hq_o, %wd, %hdr_o) : [index, index](index, index, i32, tensor<16384xi8>, tensor<2228224xi8>, tensor<1x256xf32>)
-  kernel.launch @g_hc_act_q8[%t](%t, %hdr_o, %hd, %hdq) : [index](index, tensor<1x256xf32>, tensor<1x256xf32>, tensor<512xi8>)
-  kernel.launch @g_mv_q8_0_k256_q8_r2[%nW, %t](%nW, %t, %acc, %hdq, %wu, %hm) : [index, index](index, index, i32, tensor<512xi8>, tensor<2228224xi8>, tensor<1x8192xf32>)
-  kernel.launch @g_hc_mix_q8[%t](%t, %hm, %hn_o, %h_o, %hq16_o) : [index](index, tensor<1x8192xf32>, tensor<1x8192xf32>, tensor<1x2048xf32>, tensor<4096xi8>)
-  check.return
-}
-check.benchmark<@b_chain_t1> @b_chain_t1_bm
 check.case public @b_fx_t1 {
   %t = check.literal value(1) : index
   %nRD = check.literal value(256) : index
