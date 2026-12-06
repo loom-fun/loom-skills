@@ -128,7 +128,8 @@ card update never re-runs what a job on the same programs already measured, stag
    that picked the build). It prints, per item (func, kernel tests, gates, profile, short and long rows, 4 streams, llama.cpp), where
    the evidence is or `MISSING`, the `--fetched-programs` file to ingest a job's evidence with (`programs_sha256_<V>.txt` for a
    variant built in the job, `programs_sha256.txt` for the job's own card), and `ADD longout` when the package raised `max_tokens`.
-   Stored llama.cpp and vLLM rows are kept for the build they were measured with; a fill job never re-measures a reference engine.
+   Stored llama.cpp and vLLM rows are kept for the build they were measured with; a fill job never re-measures a reference engine,
+   except a llama.cpp 4-stream row measured one way only (methodology rule 4 measures it with and without drafting).
 3. Ingest what jobs already measured (step 3 above, with that `--fetched-programs`), publish the card, then dispatch only the rest:
    `device_jobs.py --device GPU --preset fill --have HAVE.json SLUG` (or `ab_jobs.py ... --preset fill --have HAVE.json`). A job with
    nothing left is not written. `device_jobs.py --build` measures a package before it is staged, device preset included (the
