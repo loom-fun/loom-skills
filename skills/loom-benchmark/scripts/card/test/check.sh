@@ -758,6 +758,33 @@ assert od['baseline'] == pd['baseline'], 'the baseline block (build, arguments) 
   || { echo "FAIL loomonly: the Loom-only card does not carry the previous card's llama.cpp rows"; bad=1; }
 ! py "$C/make_info.py" perf --gpu radeon-r9700 --loom-jsonl "$F/evidence/loom.jsonl" --baseline-from-info "$tmp/flint/info.json" "${SRC[@]}" --run 3005 -o "$tmp/lo_none.json" 2>/dev/null \
   && echo "OK   loomonly: a device the previous card has no table for stops" || { echo "FAIL loomonly: perf --baseline-from-info accepted a device without a table"; bad=1; }
+# baseline cache (methodology rule 17): a job that restored its llama.cpp rows from the cache (out/baseline_cache_hits.json) -> perf --baseline-cache-hits
+# marks those rows (baseline_from: the cached run and date, cached: true); the card footnotes them and says the engines ran in different jobs
+cat > "$tmp/hits.json" <<'EOF'
+[{"id": "a", "key": {"engine": "llama.cpp-rocm", "workload": "llama@rocm.np1:3"}, "run_id": "47683490344", "runner": "r", "date": "2026-12-06", "repeats": 3, "files": []},
+ {"id": "b", "key": {"engine": "llama.cpp-rocm", "workload": "llamac4@rocm"}, "run_id": "47683490344", "runner": "r", "date": "2026-12-06", "repeats": 3, "files": []},
+ {"id": "c", "key": {"engine": "gufo", "workload": "gufoperf:1"}, "run_id": "1", "runner": "r", "date": "2026-01-01", "repeats": 3, "files": []}]
+EOF
+py "$C/make_info.py" perf --loom-jsonl "$F/evidence/loom.jsonl" --llama-jsonl "$F/evidence/llama.jsonl" --c4-loom "$F/evidence/c4_loom_runs.txt" \
+  --c4-llama "$F/evidence/c4_llama_runs.txt" --baseline-version b1355 --baseline-cache-hits "$tmp/hits.json" \
+  --date 2026-12-07 "${SRC[@]}" --run 3006 -o "$tmp/perf_cache.json" 2>/dev/null
+py -c "import json, sys; m = json.load(open(sys.argv[1]))['performance']['session']['metrics']
+cached = {k for k, r in m.items() if r.get('baseline_from')}
+assert cached and all(m[k]['baseline_from']['cached'] and m[k]['baseline_from']['date'] == '2026-12-06' and m[k]['baseline_from']['source']['run'] == '47683490344' for k in cached), m
+assert 'streams4' in cached and 'decode' in cached, cached   # the c4 hit and the short-step hit
+assert not (cached & {'decode_32k', 'prefill_8k', 'prefill_32k'}), 'a long row has no long-step hit: measured in this job'" "$tmp/perf_cache.json" \
+  && echo "OK   baseline cache: rows with a hit record the cached run and date, others stay unmarked, other engines' hits are ignored" \
+  || { echo "FAIL baseline cache: perf --baseline-cache-hits"; bad=1; }
+mkdir -p "$tmp/cachecard"; cp -r "$F/pkg/." "$tmp/cachecard/"
+py "$C/make_info.py" build "$tmp/cachecard" --repo loom-fun/ggml-org-Flint-loom --generator-commit $GEN --output flint \
+  --evidence "$tmp/gates.json" "$tmp/perf_cache.json" -o "$tmp/cachecard/info.json" 2>/dev/null
+py "$C/render_card.py" "$tmp/cachecard" 2>/dev/null
+py -c "import sys; sys.path.insert(0, sys.argv[1]); import card_lib as c
+o = c.load_json(sys.argv[2] + '/info.json'); assert c.validate(o) == [], c.validate(o)
+r = open(sys.argv[2] + '/README.md').read()
+assert '*llama.cpp ' in r and ' measured once on ' in r and '47683490344' in r and ', reused.*' in r, 'footnote'
+assert r.index(', reused.*') < r.index('**Methodology**') and 'different jobs' in r" "$C" "$tmp/cachecard" \
+  && echo "OK   baseline cache: the card footnotes the cached run and date" || { echo "FAIL baseline cache: footnote missing"; bad=1; }
 for n in flint d1 ratchet r9700_two r9700_none r9700_staging r9700_preset r9700_exec gpus4 sdk02 sdk02_presets loomonly; do
   files="info.json README.md REPORT.md"; [ "$n" = flint ] && files="$files flags.json roofline_rows.json"
   py "$C/render_card.py" "$tmp/$n" 2>/dev/null

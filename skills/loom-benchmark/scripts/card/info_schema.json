@@ -133,7 +133,7 @@
                               "loom_load": {"enum": ["preset", "nodraft"], "description": "streams4: the Loom load measured: the shipped preset (methodology rule 4; its drafting gate decides per stream count) or the draft_depth 0 variant (devlab_perf.sh c4:nodraft). Absent: not recorded (a run measured before the rule)"},
     "loom_drafted": {"type": "boolean", "description": "streams4: whether the Loom run drafted (acceptance reported, or one token per event on every stream). Absent: the log cannot tell"},
     "baseline_drafting": {"$ref": "#/$defs/baseline_drafting"}, "baseline_alternative": {"$ref": "#/$defs/baseline_alternative"},
-                              "baseline_from": {"type": "object", "required": ["date", "source"], "description": "Present when this row's llama.cpp value was measured in another job than the Loom value (a Loom-only job, make_info.py perf --baseline-from-info): the date and source id of the session that measured it. Absent: both come from this session (the same job).", "properties": {"date": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}, "source": {"type": "string"}}}}
+                              "baseline_from": {"type": "object", "required": ["date", "source"], "description": "Present when this row's llama.cpp value was measured in another job than the Loom value (a Loom-only job, make_info.py perf --baseline-from-info): the date and source id of the session that measured it. Absent: both come from this session (the same job).", "properties": {"date": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}, "source": {"type": "string"}, "cached": {"type": "boolean", "description": "true: the value was restored from the baseline cache (methodology rule 17): measured once in that run, reused"}}}}
               }
              }
             }
@@ -267,7 +267,7 @@
     "baseline_from": {
      "type": "object", "required": ["date", "source"],
      "description": "Present when this row's llama.cpp value was measured in another job than the Loom value (a Loom-only job, make_info.py perf --baseline-from-info): the date and source id of the session that measured it. Absent: both come from this session (the same job).",
-     "properties": {"date": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}, "source": {"type": "string"}}
+     "properties": {"date": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}, "source": {"type": "string"}, "cached": {"type": "boolean", "description": "true: the value was restored from the baseline cache (methodology rule 17): measured once in that run, reused"}}
     },
     "loom_load": {"enum": ["preset", "nodraft"], "description": "streams4: the Loom load measured: the shipped preset (methodology rule 4; its drafting gate decides per stream count) or the draft_depth 0 variant (devlab_perf.sh c4:nodraft). Absent: not recorded (a run measured before the rule)"},
     "loom_drafted": {"type": "boolean", "description": "streams4: whether the Loom run drafted (acceptance reported, or one token per event on every stream). Absent: the log cannot tell"},

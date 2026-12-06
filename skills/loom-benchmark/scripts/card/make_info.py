@@ -70,6 +70,9 @@ byte-identical files.
       --gpu, and the row records where it was measured (metric "baseline_from": the old session's date and source, which build puts into sources): the card
       says Loom and llama.cpp come from different jobs on the same runner type, never "same job".
 
+      --baseline-cache-hits HITS.json: the job restored some baseline rows from the baseline cache (methodology rule 17; out/baseline_cache_hits.json):
+      those rows (of the engine this session holds) record baseline_from = {date, source: the cached run, cached: true}; the card footnotes them.
+
   make_info.py gates [--gpu GPU] FILE [FILE ...] [--time YYYY-MM-DDTHH:MM:SS] [--level L] [--spec-log F] [--package PKG]
                      [SOURCE] -o gates_evidence.json
       gates.sh's gates.json (verdicts, level, ts), a gates.out with its "GATES ..." line, or a kernel test
@@ -604,6 +607,8 @@ def cmd_build(a):
                 st["baselines"][perf["backend"]] = {"baseline": dict(prev["baseline"], **({"differs": differs} if differs else {})),
                                                     "session": dict(prev["session"], metrics={**prev["session"]["metrics"], **rows})}
             else:
+                sess["metrics"] = {k: (dict(m, baseline_from=dict(m["baseline_from"], source=sources.add(m["baseline_from"]["source"])))
+                                       if m.get("baseline_from") else m) for k, m in sess["metrics"].items()}   # rows restored from the baseline cache
                 st["baselines"][perf["backend"]] = {"baseline": perf["baseline"], "session": sess}
         elif perf.get("merge"):   # the main baseline's rows re-measured alone (perf --merge-rows)
             merge_baseline_rows(st, perf, dict(session, source=sources.add(session["source"])), path)
@@ -1137,6 +1142,30 @@ def merge_baseline_rows(st, perf, sess, path):
         st["sessions"][i] = dict(st["sessions"][i], metrics={**st["sessions"][i]["metrics"], k: row})
 
 
+LONG_ROWS = {"decode_32k", "decode_32k_sampled", "prefill_8k", "prefill_16k", "prefill_32k"}   # measured by the long step of devlab_perf.sh
+
+
+def cached_baseline_from(metrics, hits_path, engine):
+    """perf --baseline-cache-hits FILE (devlab_perf.sh's out/baseline_cache_hits.json): each baseline row that the job restored from the baseline
+    cache (methodology rule 17) records where it was measured: baseline_from = {"date", "source": the run, "cached": true}. ENGINE is the cache
+    key's engine (llama.cpp-rocm, llama.cpp-vulkan, gufo); a row no hit of that engine covers was measured by this job and stays unmarked."""
+    hits = [h for h in load_json(hits_path) if h["key"]["engine"] == engine]
+    for k, m in metrics.items():
+        if m.get("baseline") is None:
+            continue
+        c4 = GREEDY_OF.get(k, k) == "streams4"
+        long = k in LONG_ROWS
+        pick = [h for h in hits if (h["key"]["workload"].startswith(("llamac4", "gufoc4")) == c4)
+                and (c4 or h["key"]["workload"].endswith(":long") == long)]
+        if not pick:
+            continue
+        h = max(pick, key=lambda x: (x["date"], x["run_id"]))
+        repo = os.environ.get("GITHUB_REPOSITORY", "loom-fun/loom-skills")
+        url = f"https://github.com/{repo}/actions/runs/{h['run_id']}" if str(h["run_id"]).isdigit() else None
+        m["baseline_from"] = {"date": h["date"], "cached": True,
+                              "source": {"kind": "devlab", "run": str(h["run_id"]), "url": url, "device": None, "hrx_loom": None}}
+
+
 def copy_baselines(metrics, old, gpu):
     """Sets each metric's llama.cpp value (baseline, baseline_runs) from the card OLD's value of GPU (card_metrics: the last session that measured the row)
     and records where that value was measured: baseline_from = {"date", "source": the source block}, the original provenance of the value (a value that
@@ -1272,6 +1301,8 @@ def cmd_perf(a):
         if not a.gpu:
             sys.exit("--baseline-from-info needs --gpu (whose table's llama.cpp rows are copied)")
         copy_baselines(metrics, load_info(a.baseline_from_info), a.gpu)
+    if a.baseline_cache_hits:
+        cached_baseline_from(metrics, a.baseline_cache_hits, "gufo" if a.baseline_model else "llama.cpp-" + a.backend.split("-")[0])
     if rows_only:
         ls, lcount = bs, bcount   # the runs counted are the baseline engine's
     dp = [len(ls[k]) for k in keep if k in ls and k not in ("streams4", "streams4_sampled")]
@@ -1836,6 +1867,8 @@ def main(argv=None):
     p.add_argument("--c4-llama-sampled", help="the baseline engine's undrafted c4_steady.py --sampling runs (llamac4+s ...)")
     p.add_argument("--c4-llama-drafted-sampled", metavar="FILE|unsupported:REASON", help="as --c4-llama-drafted, for streams4_sampled")
     p.add_argument("--baseline-from-info", help="a Loom-only job: the llama.cpp rows are the ones this published info.json shows for --gpu (see the module docstring)")
+    p.add_argument("--baseline-cache-hits", help="out/baseline_cache_hits.json of the job (the baseline rows it restored from the cache, methodology rule 17): "
+                   "those rows record their cached run and date as baseline_from")
     p.add_argument("--baseline-name", default="llama.cpp")
     p.add_argument("--baseline-version", help="the baseline build, e.g. llamacpp-rocm/b1355 (a bare bNNNN tag is expanded)")
     p.add_argument("--backend", default="rocm", help="the llama.cpp backend measured: rocm (the card's baseline, with Loom) "
