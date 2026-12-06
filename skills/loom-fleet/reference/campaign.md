@@ -15,6 +15,7 @@ Narrow changes inside a campaign are [targeted fixes](targeted-fix.md).
 - Baselines, quant, models, gates
 - Publishing and reporting
 - Hygiene: disk, memory, gh
+- Lanes: hand-back, staffing, no unworked row
 - Velocity and the next-campaign dry run
 - Working style
 
@@ -180,8 +181,9 @@ For devices whose only measurement backend is leased XSJ hardware, run `kb.py ro
     the model loads and answers) instead of func. About 15 minutes instead of 95.
   - **Gates on the builds to keep** (which ones, and what to do on a failure: decision rules, section 5). The `final` preset: func +
     ktest + `gates:V:dev` on the new variant, no perf (the iterations measured it); the unchanged base is not built or gated (its
-    stored pass stands), except in a debug job for the one gate that failed when no stored base result on the same references exists. Hand-written experiment files follow the same two shapes. `full` (the generators' default; `regen.py` always uses it,
-    a card needs every step) stays for card regeneration.
+    stored pass stands), except in a debug job for the one gate that failed when no stored base result on the same references exists. Hand-written experiment files follow the same two shapes. `full` (the generators' default; `regen.py` always uses it)
+    is a card's first measurement; a card update runs `fill` (only what the card lacks on the package's programs: `publish.md`,
+    "Fill missing evidence").
   - **Reference engines are invariant inputs: cached, not loaded** (methodology rule 16; the vLLM baseline rows are measured at campaign
     start and in the final card job only, iteration rounds never run vLLM or llama.cpp). A package's gates restore the references recorded
     once per engine version + checkpoint revision + request from the committed `.github/devlab/reference_cache/<org>__<repo>__<ENGINE>.tgz`
@@ -247,6 +249,23 @@ or check depends on (tool dialect, vocab size, draft kind, dense/MoE, model size
 - `gh` quirks here: labels and base changes via REST; `gh issue view` fails (use `gh api repos/OWNER/REPO/issues/N`); PRs with merge
   conflicts get no CI runs; do not use `gh run watch`.
 - Regenerable outputs (anything a generator or build reproduces) do not belong in commits: verify regeneration byte for byte first.
+
+## Lanes: hand-back, staffing, no unworked row
+
+- **Hand-back acceptance.** A lane that hands back with its bucket still over budget carries either a wall (decisions.md section 1
+  "Lowering a target": the measured cost that cannot be removed, why no design removes it, the alternatives priced) or the next design, derived from
+  what limited the losing one. "Design X lost" alone is rejected and the lane restarted; the tech lead never accepts it as an end.
+- **Staffing follows ms over budget.** Give each bucket (a group of kernels with one time budget) lanes in proportion to its share
+  of the milliseconds it is over budget, summed over all rows (decisions.md section 2 "Which lever first"); each round the tech lead
+  posts that table beside the running lanes in `log.md`.
+- **No unworked row.** Every row below its target keeps at least one running lane on its bucket furthest over budget at all times. When a
+  lane ends, its replacement is dispatched in the same round.
+- **Speed-ups that change numbers.** When a speed-up changes the model's output numbers (even slightly), immediately start a second
+  attempt at the same speed-up that keeps the numbers exactly the same, so the gain isn't stuck while we work out whether the change
+  is acceptable. If a test failure caused by a numeric change isn't explained within a day, bring it to the owner with the evidence.
+- **Investigation and publication are concurrent.** The tech lead keeps ranking the areas with the most improvement left and keeps
+  lanes on them. Periodically it bundles the improvements that have passed the correctness gates into one stack (a checkpoint) and publishes it. Checkpointing,
+  staging and publishing never pause the lanes; they share devices only through the normal lock/queue (section "DevLab").
 
 ## Velocity and the next-campaign dry run
 

@@ -1,5 +1,5 @@
 {
- "_comment": "Published loom-fun cards the nightly gates run on (.github/workflows/nightly-gates.yml). memory_bytes is the card's own loom-serve --memory_bytes (nightly_gates.sh prefers the value in the card's README, so a republished card that changes it still serves); kit is the reference example whose chat_probe the gates need (LOOM_KIT), or null for the starter's; llamacpp is the lemonade-sdk/llamacpp-rocm release the card was measured against (b1355 letterboxes Gemma 4 images: gemma4 needs b1368 or newer). features is what the card's model.json and llm_config.json declare.",
+ "_comment": "Published loom-fun cards the nightly gates run on (.github/workflows/nightly-gates.yml). memory_bytes is the card's own loom-serve --memory_bytes (nightly_gates.sh prefers the value in the card's README, so a republished card that changes it still serves); kit is the reference example whose chat_probe the gates need (LOOM_KIT), or null for the starter's; llamacpp is the lemonade-sdk/llamacpp-rocm release the card was measured against (b1355 letterboxes Gemma 4 images: gemma4 needs b1368 or newer). features is what the card's model.json and llm_config.json declare. bench (optional, per GPU): where the card's performance rows are measured, {\"where\": \"local\", \"machine\", \"power_mode\", \"notes\"}; a GPU it does not name is measured on DevLab at its default power (Strix Halo 85 W). make_info.py build stamps it into info.json, render_card.py states it above the table, and card_lib.validate refuses rows from another setup (methodology rule 18).",
  "models": [
   {
    "repo": "loom-fun/bartowski-Qwen3.8-27B-loom",
@@ -532,7 +532,15 @@
     "vision",
     "draft",
     "thinking-toggle"
-   ]
+   ],
+   "bench": {
+    "strix-halo": {
+     "where": "local",
+     "machine": "GMKtec EVO-X2",
+     "power_mode": "123w",
+     "notes": "BIOS performance mode; stop other GPU servers (lemonade) first so MemAvailable stays above 40 GB (MIN_MEMAVAIL_GB=40)"
+    }
+   }
   },
   {
    "repo": "loom-fun/amd-Qwen3.8-27B-Quark-AWQ-MXFP4-loom",

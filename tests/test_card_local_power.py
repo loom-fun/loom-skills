@@ -20,11 +20,14 @@ POWER = {"mode": "123w", "sampler": "hwmon", "busy_w": 40, "band": [120, 125], "
                      "gufo": {"median_w": 121.9, "median_ghz": 2.5}}}
 
 
+SETUP = {"where": "local", "machine": "GMKtec EVO-X2", "power_mode": "123w", "notes": "stop other GPU servers first"}
+
+
 def info():
     src = {"kind": "local", "run": "q38-123w", "url": None, "device": {"cpu": "AMD RYZEN AI MAX+ 395 (GMKtec EVO-X2)", "os": "Linux"},
            "hrx_loom": None, "power_mode": "123w", "power": POWER}
     return {"sources": {"local-q38-123w": src, "local-q38-123w-2": dict(src)},
-            "devices": {"strix-halo": {"performance": {
+            "devices": {"strix-halo": {"bench_setup": SETUP, "performance": {
                 "baseline": {"name": "llama.cpp", "version": "llamacpp-rocm/b1374", "args": None},
                 "sessions": [{"source": "local-q38-123w", "date": "2026-11-20", "runs": {"decode_prefill": 3, "streams4": 3},
                               "aggregate": "median", "metrics": {"prefill_8k": {"loom": 660.0, "baseline": 300.0}}}],
@@ -49,6 +52,7 @@ class LocalPowerCard(unittest.TestCase):
         card = card_lib.load_info(CARD / "test/flint/expected/info.json")
         perf = local["devices"]["strix-halo"]["performance"]
         card["devices"]["strix-halo"]["performance"] = perf
+        card["devices"]["strix-halo"]["bench_setup"] = SETUP
         devlab_id = next(sid for sid, src in card["sources"].items() if src["kind"] == "devlab")
         card["sources"].update(local["sources"])
         session = perf["sessions"][0]
@@ -62,6 +66,8 @@ class LocalPowerCard(unittest.TestCase):
         self.assertTrue(any("cannot mix" in error for error in card_lib.validate(card)))
 
         del metric["baseline_from"]
+        self.assertTrue(any("benchmark setup" in error for error in card_lib.validate(card)))   # DevLab rows on a card set up for 123 W
+        del card["devices"]["strix-halo"]["bench_setup"]
         self.assertEqual(card_lib.validate(card), [])
 
         perf["baselines"]["vulkan"] = {"baseline": perf["baseline"], "session": gufo}
@@ -76,6 +82,7 @@ class LocalPowerCard(unittest.TestCase):
         local = info()
         perf = local["devices"]["strix-halo"]["performance"]
         card["devices"]["strix-halo"]["performance"] = perf
+        card["devices"]["strix-halo"]["bench_setup"] = SETUP
         card["sources"].update(local["sources"])
         for sid in ("local-q38-123w", "local-q38-123w-2"):
             card["sources"][sid]["run"] = None
@@ -117,7 +124,8 @@ class LocalPowerCard(unittest.TestCase):
         feats = {"context": {"value": {"native": 262144}}, "speculative_decoding": {"status": "no"}}
         render_card.perf_section(lines, card, {"kind": "chat", "drafter": None, "spec": None}, feats, None, "strix-halo", "a" * 64, 262144)
         text = "\n".join(lines)
-        self.assertIn("Strix Halo at the 123 W power limit (DevLab Strix Halo runners are 85 W):", text)
+        self.assertIn("Benchmark setup: GMKtec EVO-X2 (a local machine), Strix Halo at the 123 W power limit (the DevLab Strix Halo runners run at 85 W):", text)
+        self.assertNotIn("stop other GPU servers", text)   # notes are for whoever measures, not the card
         self.assertIn(f"| metric | Loom | margin vs best llama.cpp | Loom % of roofline | margin vs {label} | margin vs Gufo (UD-Q4_K_XL) |", text)
         self.assertIn("| prefill tok/s, 8k document | 660.0 | +120 % | — | +200 % | -27 % |", text)
         self.assertIn(f"- {label}, ROCm: measured", text)
@@ -133,6 +141,38 @@ class LocalPowerCard(unittest.TestCase):
         self.assertIn("running this card's GGUF, the same file `unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-Q4_K_XL.gguf`", text)
         self.assertNotIn("OWN model file", text)
         self.assertIn("| prefill tok/s, 8k document | 660.0 | +120 % | — | -27 % |", text)
+
+    def test_bench_setup_must_match_the_rows(self):
+        card = info()
+        perf, sources = card["devices"]["strix-halo"]["performance"], card["sources"]
+        at = "info.devices.strix-halo.performance"
+        self.assertEqual(card_lib.bench_setup_errors(SETUP, perf, sources, at), [])
+        self.assertTrue(card_lib.bench_setup_errors({**SETUP, "power_mode": "85w"}, perf, sources, at))          # another power limit
+        self.assertTrue(card_lib.bench_setup_errors({**SETUP, "machine": "another box"}, perf, sources, at))     # another machine
+        devlab = card_lib.bench_setup(None, "strix-halo")
+        self.assertEqual(devlab, {"where": "devlab", "power_mode": "85w"})                                       # the default when absent
+        self.assertTrue(any("benchmark setup is DevLab" in e for e in card_lib.bench_setup_errors(devlab, perf, sources, at)))
+        self.assertEqual(card_lib.bench_setup(None, "radeon-r9700"), {"where": "devlab", "power_mode": None})
+
+    def test_render_devlab_setup_line(self):
+        card = card_lib.load_info(CARD / "test/flint/expected/info.json")
+        lines = []
+        feats = {"context": {"value": {"native": 262144}}, "speculative_decoding": {"status": "no"}}
+        render_card.perf_section(lines, card, {"kind": "chat", "drafter": None, "spec": None}, feats, None, "strix-halo", "a" * 64, 262144)
+        self.assertIn("Benchmark setup: AMD DevLab Dispatch Strix Halo runners at the 85 W power limit:", lines)
+
+    def test_registry_entries(self):
+        """Every bench entry of .github/nightly-models.json is a valid setup; the 123 W local card is recorded there."""
+        import make_info
+        models = json.load(open(ROOT / ".github/nightly-models.json"))["models"]
+        for m in models:
+            for gpu, st in (m.get("bench") or {}).items():
+                self.assertIn(gpu, card_lib.GPUS, m["repo"])
+                self.assertEqual(st["where"], "local", m["repo"])
+                self.assertIn(st["power_mode"], card_lib.registry.roofline_presets()[card_lib.GPUS[gpu]["roofline"]]["power_modes"], m["repo"])
+        got = make_info.card_bench_setups(str(ROOT / ".github/nightly-models.json"), "loom-fun/unsloth-Qwen3.8-Flash-Next-loom")
+        self.assertEqual((got["strix-halo"]["machine"], got["strix-halo"]["power_mode"]), ("GMKtec EVO-X2", "123w"))
+        self.assertEqual(make_info.card_bench_setups(str(ROOT / ".github/nightly-models.json"), "loom-fun/Qwen-Qwen4-35B-A3B-loom"), {})
 
     def test_perf_local_requires_power(self):
         with tempfile.TemporaryDirectory() as t:

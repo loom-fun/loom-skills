@@ -89,8 +89,8 @@ For DevLab-backed devices, use the elastic pool to sweep cards' gates and perfor
      repo comes from info.json, the generator commit from the checkout), `render_card.py DIR`, and
      `publish_package.py upload DIR --repo loom-fun/REPO --card-only --parent-commit $sha` (fails if another worker
      published since: re-read and rebuild).
-3. A DevLab-backed device with metrics missing or measured on other programs (`sweep`, `remeasure`): one `devlab-perf` job per card
-   (omit llama.cpp steps when the card's stored llama.cpp rows are reusable, methodology rule 17) (`.github/devlab/perf.json`: card, memory_bytes, kit and llamacpp from `nightly-models.json`,
+3. A DevLab-backed device with metrics missing or measured on other programs (`sweep`, `remeasure`): measure only what is missing
+   ("Fill missing evidence" below); a card with nothing stored gets one `devlab-perf` job per card (`.github/devlab/perf.json`: card, memory_bytes, kit and llamacpp from `nightly-models.json`,
    llama_spec omitted = `matched`: llama.cpp gets the card's classified drafting choice (same method and drafter, its documented n-max;
    none if the classification says none; `../../loom-benchmark/reference/methodology.md`), an explicit `llama_spec` only overrides it (`{drafter}` = the
    card's drafter, `{hf:OWNER/REPO/FILE}` a Hub file, e.g. an MTP head the card doesn't ship); variant `{"name": "card"}`, steps `perf:card:1` x3 (6 for a fast model, decode > ~100 tok/s: also job field `"repeat_rows": 3`, perf.py `--repeat-rows`), the same count of `perf:card:1:long`, `c4:card`, `llama@rocm.np1:3 llama@rocm.np1:3:long` (6 for a fast model)
@@ -113,6 +113,25 @@ For DevLab-backed devices, use the elastic pool to sweep cards' gates and perfor
    engines by ratios, not across runners. KV layout (`vulkan_kv`, default auto): per-slot caches, except unified (as ROCm) for DFlash servers, where b12211 aborts on per-slot caches; the unified pool makes b12211 Vulkan attend with a dense mask (no GPU fused flash attention over K/V rows), so record that as a `--differs` line too. Every server argument that differs from the ROCm baseline, or that the Vulkan
    server could not run, goes in as `--differs "setting: reason"` (shown on the card), never changed silently. Nothing in `org_status` reads it.
 4. For a DevLab-backed device, use the job in step 3 to fill missing standard measurements.
+
+## Fill missing evidence (every card update)
+
+Evidence counts by the package's programs and served settings, not by the job that measured it (methodology rule 17), so a
+card update never re-runs what a job on the same programs already measured, staged or not:
+
+1. Read the card's setup: `.github/nightly-models.json` `bench` per GPU (absent: DevLab at the device's default power; methodology
+   rule 18). A GPU set up on a local machine is measured there ("Performance on DevLab-backed devices" below), never on DevLab; a
+   DevLab GPU never gets a local bench.
+2. Per GPU, list what is already there: `.github/scripts/evidence_fill.py --package PKG --gpu GPU --job JOBDIR ... -o HAVE.json`
+   (PKG: the package to publish, with its device preset; JOBDIR: each downloaded job artifact that ran on that GPU, e.g. the round
+   that picked the build). It prints, per item (func, kernel tests, gates, profile, short and long rows, 4 streams, llama.cpp), where
+   the evidence is or `MISSING`, the `--fetched-programs` file to ingest a job's evidence with (`programs_sha256_<V>.txt` for a
+   variant built in the job, `programs_sha256.txt` for the job's own card), and `ADD longout` when the package raised `max_tokens`.
+   Stored llama.cpp and vLLM rows are kept for the build they were measured with; a fill job never re-measures a reference engine.
+3. Ingest what jobs already measured (step 3 above, with that `--fetched-programs`), publish the card, then dispatch only the rest:
+   `device_jobs.py --device GPU --preset fill --have HAVE.json SLUG` (or `ab_jobs.py ... --preset fill --have HAVE.json`). A job with
+   nothing left is not written. `device_jobs.py --build` measures a package before it is staged, device preset included (the
+   built variant gets the preset `make_info.py build --fit` writes), so staging never has to come first.
 
 ## Regeneration safety
 
@@ -144,9 +163,10 @@ same runner). The DevLab runners' SMU firmware (BIOS 1.12, SMU 0x0a640600) lower
 `amdgpu://?completion_spin_ns=4294967295`; `LOOM_ACTIVE_WAIT=0` opts out, for A/B only). Local runs are for development only (the optimize/port loop, kernel A/B, quick checks), and
 a Loom number measured without the active wait is not comparable with a card's.
 
-**Exception: a card measured at a non-default power mode** (methodology rule 18). The DevLab Strix Halo
-runners run at 85 W; a card that states another power mode (the local GMKtec EVO-X2 in BIOS performance mode, ~123 W) comes from
-ONE local job that measures every engine of that GPU's table at that power, interleaved:
+**Exception: a card whose `bench` entry names a local machine** (`.github/nightly-models.json`, methodology rule 18). The DevLab
+Strix Halo runners run at 85 W; a card set up on a local machine at another power mode (the GMKtec EVO-X2 in BIOS performance mode,
+`123w`; follow the entry's `notes` before starting) comes from ONE local job on that machine that measures every engine of that GPU's
+table at that power, interleaved:
 `WORK=DIR LOCAL_HF_CACHE=1 POWER_LOG=1 POWER_BAND="120 125" MIN_MEMAVAIL_GB=40 flock GPU.lock .github/scripts/devlab_perf.sh EXP.json JOB`
 with the card's normal steps (`perf:card:1` x3 short and long, `c4:nodraft`, `llama@rocm.np1:1` / `llama@vulkan.np1:1` rounds,
 `llamac4@rocm.nodraft`, `llamac4@vulkan.perslot.nodraft`) in ABBA rounds, plus `gufoperf:1[:long]` / `gufoc4` when the card shows

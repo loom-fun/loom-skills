@@ -24,7 +24,7 @@ import shlex
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from card_lib import (DEFAULT_GPU, FEATURES, GATE_NAMES, GATES, GPUS, HF, LOOM_URL, METHOD, METRIC_KEYS, METRICS, SCHEMA_ID, SKILLS_URL,  # noqa: E402
+from card_lib import (DEFAULT_GPU, bench_setup, power_limit_text, FEATURES, GATE_NAMES, GATES, GPUS, HF, LOOM_URL, METHOD, METRIC_KEYS, METRICS, SCHEMA_ID, SKILLS_URL,  # noqa: E402
                       TIMED, PRELOAD_FLAG, preload_mode, card_gpus, card_metrics, derived_tags, beyond_context, gate_applies, generator_commit, gpu_context, gpu_memory, recorded_quick_start, serves,
                       gpu_view, has_results, has_runner, load_info, load_json, load_package, metric_applies, native_context, over_context,
                       package_facts, programs_sha256, require_valid, stale_metrics, with_gate_features, historical_xsj_gate, xsj_enabled)
@@ -313,6 +313,15 @@ def xsj_baseline_notes(engine, baseline):
         line = note if note.startswith("Loom:") else f"{engine}: {note}"
         lines.append(f"- {line}" + ("" if line.endswith((".", "!", "?")) else "."))
     return lines
+
+
+def bench_setup_line(setup, g):
+    """The line above a GPU's table: where its rows were measured and at what power limit (card_lib.bench_setup)."""
+    runner = GPUS[g]["runner"]
+    if setup["where"] == "local":
+        return (f"Benchmark setup: {setup['machine']} (a local machine), {GPUS[g]['short']} at the {power_limit_text(setup['power_mode'])} power limit "
+                f"(the DevLab {runner} runners run at {power_limit_text(bench_setup(None, g)['power_mode'])}):")   # notes are for the measurer only
+    return f"Benchmark setup: AMD DevLab Dispatch {runner} runners at the {power_limit_text(setup['power_mode'])} power limit:"
 
 
 def local_power_line(psrc, g):
@@ -683,9 +692,9 @@ def perf_section(L, info, facts, feats, d, g, here, ctx):
         headers.append(f"margin vs {bname}")
     headers.extend(f"margin vs {lb}" for lb in configs)
     headers.extend(f"margin vs {xnames[b]}" for b in others)
-    psrc0 = sources[sessions[primary]["source"]] if primary is not None else None
-    if psrc0 and psrc0["kind"] == "local" and psrc0.get("power_mode"):   # a local machine at a named power mode (rule 18)
-        L += [f"{GPUS[g]['short']} at the {psrc0['power_mode'].replace('w', ' W')} power limit (DevLab {GPUS[g]['runner']} runners are 85 W):", ""]
+    setup = bench_setup((info.get("devices") or {}).get(g, {}).get("bench_setup"), g)   # the card's benchmark setup (methodology rule 18)
+    if setup and rows:
+        L += [bench_setup_line(setup, g), ""]
     L += ["| " + " | ".join(headers) + " |", "|" + "---|" * len(headers)]
 
     def marked(key, v, i, stale_keys):

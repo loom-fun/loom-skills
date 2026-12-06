@@ -60,6 +60,8 @@
 #            is built and stamped by it; without it the tools come from the job card's own pin. A card is always fetched with the SDK it pins.
 #            The single-server `ab` step hosts all its variants in one loom-serve, so it refuses variants whose SDKs differ.
 # Job "require_preset_r9700": true (r9700_jobs.py, a package with a fit-row r9700_execution): serving fails unless the card has its <first>-r9700 preset.
+#            "gpu_preset": {"row": FIT_ROW, "ctx": N} (a built variant, device_jobs.py --build): the device's <first><suffix> preset is added to the
+#            built model.json with card_lib.with_fit_preset (what make_info.py build --fit writes), so the job serves what the card will.
 #            serve_args: extra loom-serve flags; execution: model.json overrides (every preset); double: ablation (each kernel.launch in PROGRAM matching REGEX twice).
 #            {"name": "parked", "active_wait": false}: the card's programs served with the SDK's default completion wait
 #            (LOOM_ACTIVE_WAIT=0 in serve.sh) instead of the active wait every other variant gets.
@@ -103,6 +105,9 @@
 #   MIN_MEMAVAIL_GB=N  refuse to start any server while MemAvailable is below N GB (a 27B server next to a leftover one OOMs a 128 GB machine).
 #          fullctx:V[:TOKENS]   ctx_admit.py --complete: a request of ~the served context (or TOKENS) is prefilled to the end and answered (fullctx_V*.txt)
 #          coldcapacity:V      opt-in experiment: cold sampled memory, exact full-context completion and structured overflow rejection
+#          longout:V[:N]        V served alone: one greedy request with max_tokens N (default: the served preset's max_tokens) is accepted and stops only
+#                               at the cap (r9700_func.py --max-tokens; longout_V.json): the check of a changed max_tokens setting
+#                               ; a second request with NO max_tokens must run to the served preset's max_tokens (--default-max-tokens)
 #          func:V               V served alone: the functional checks the card claims (chat, tool calling, image input;
 #                               r9700_func.py: the same checks as the Windows red-team harness), out/func_V.json
 #          logits:V[:N]         host logits readback (loom-skills#736): V's package through the Gufo bundle (loom-gufo-extension
@@ -538,9 +543,16 @@ if rules:
             out.append(ln); n += 1
     open(p, "w").write("\n".join(out)); print(f"ablation: doubled {n} launches")
 EOF
-  "$T" - "$pkg/model.json" "$(qv "$v" "print(json.dumps(v.get('execution') or {}))")" "$cardid-$v" "$(qv "$v" "print(json.dumps(v.get('cap_pool')))")" "$(qv "$v" "print(json.dumps(v.get('preset_execution')))")" <<'EOF' || exit 1
+  "$T" - "$pkg/model.json" "$(qv "$v" "print(json.dumps(v.get('execution') or {}))")" "$cardid-$v" "$(qv "$v" "print(json.dumps(v.get('cap_pool')))")" "$(qv "$v" "print(json.dumps(v.get('preset_execution')))")" \
+    "$(qv "$v" "print(json.dumps(v.get('gpu_preset') if 'build' in v else None))")" "$here/skills/loom-benchmark/scripts/card" "$RDEV" <<'EOF' || exit 1
 import copy, json, sys
-m = json.load(open(sys.argv[1])); ex = next(iter(m["presets"].values()))["execution"]
+m = json.load(open(sys.argv[1]))
+gp = json.loads(sys.argv[6])   # "gpu_preset" (device_jobs.py --build): {"row": fit row, "ctx": served context}, the preset the card will carry
+if gp is not None:
+    assert sys.argv[8], "gpu_preset on a runner without a device preset"
+    sys.path.insert(0, sys.argv[7]); import card_lib
+    m = card_lib.with_fit_preset(m, gp["row"], gp.get("ctx"), sys.argv[8]) or m   # what make_info.py build --fit writes
+ex = next(iter(m["presets"].values()))["execution"]
 presets = json.loads(sys.argv[5])
 if presets:
     default = next(iter(m["presets"]))
@@ -1176,6 +1188,16 @@ PY
       "$T" "$B/ctx_admit.py" "$D/$p1/pkg" "$url" --preset "$(pkg_preset "$D/$p1/pkg/model.json")" \
         --over-capacity --out "$out/overcapacity_$p1.json" > "$out/overcapacity_$p1.log" 2>&1
       res[$s]=$([ $? = 0 ] && echo PASS || echo FAIL);;
+    longout)   # longout:V[:N]: one request of N output tokens (default: the served preset's max_tokens) runs to the cap (r9700_func.py --max-tokens)
+      serve_alone "$p1" || { res[$s]=ERROR; continue; }
+      step "long output $p1"
+      dm=$("$T" -c "import json,sys; m=json.load(open(sys.argv[1])); p=sys.argv[2] or next(iter(m['presets'])); print(m['presets'][p]['execution'].get('max_tokens') or '')" "$D/$p1/pkg/model.json" "$SERVED_PRESET")
+      lo=${p2:-$dm}
+      [ -n "$lo" ] || { res[$s]="ERROR: the served preset sets no max_tokens: give longout:$p1:N"; continue; }
+      # the preset's default too: a request without max_tokens runs to it (a package without a preset max_tokens has no default to check)
+      "$T" "$here/.github/scripts/r9700_func.py" "$url" "$cardid" "$out/longout_$p1.json" --max-tokens "$lo" ${dm:+--default-max-tokens "$dm"} \
+        --only max_output_tokens,default_output_tokens 2>&1 | tee "$out/longout_$p1.log"
+      res[$s]="$(tail -1 "$out/longout_$p1.log") (max_tokens $lo${dm:+, default $dm}${dm:-, no preset default})";;
     func)
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "functional checks $p1"
