@@ -8,12 +8,13 @@ One job per model on ONE runner of the device: the old package (variant "fun") a
 after the other with the same prompts and settings, in an ABBA order so a runner's drift cancels:
   perf:fun:1 perf:staging:1 perf:staging:1 perf:fun:1 ... (N serve sessions each, ABBA), the same with :long
                                                                      decode, decode_2k, decode_32k, prefill 1k/2k/8k/16k/32k (+ acceptance)
-  c4:funnd c4:stagingnd c4:stagingnd c4:funnd                        4 streams, undrafted (the card's streams4 rule)
+  c4:fun c4:staging c4:staging c4:fun c4:stagingnd                   4 streams as each package ships (methodology rule 4: its preset's
+                                                                     drafting gate decides), then the new package undrafted (diagnostic)
   textmatch:fun, textmatch:staging                                   greedy text of both (text_fun.json vs text_staging.json)
   func:staging, ktest:staging, gates:staging:LEVEL                  the new package's functional checks, kernel tests and gates
   (--baselines) llama@rocm.np1 (+long), llamac4@rocm.nodraft, @vulkan  the card's llama.cpp baselines on the same runner, matched drafting
-  (--baselines, a "gufo" block for the device in nightly-models.json) gufoperf:1 after each perf:staging:1 (and :long), gufoc4 after the
-                                                                     c4 rounds, job field "gufo": the card's Gufo column (job_presets.gufo_setup)
+  (--baselines, a "gufo" block for the device in nightly-models.json) gufoperf:1 after each perf:staging:1 (and :long), gufoc4 and gufoc4d
+                                                                     (undrafted, drafted) after the c4 rounds, job field "gufo": the card's Gufo column (job_presets.gufo_setup)
 Variant names stay fun (old) and staging (new), so strix_ab_compare.py reads every job unchanged.
 
 Which package is "old" / "new": ORG/SLUG at main, or pinned to a card revision ORG/SLUG@REV (devlab_perf.sh fetches that commit and
@@ -55,13 +56,14 @@ An A/A run (a package against itself, e.g. old = staging@REV, new = staging at m
   devlab_perf.sh's. A model whose weights do not fit gets no job.
 
 Ingest the NEW package's card rows from one job (JOB = the downloaded artifact dir, OUT = the package dir holding the card to update, RUN/URL = the
-run and the job page; the new variant's files are perf_staging.jsonl / c4_stagingnd.txt, the baselines' the same as r9700_jobs.py's):
+run and the job page; the new variant's files are perf_staging.jsonl / c4_staging.txt, the baselines' the same as device_jobs.py's):
   S=skills/loom-benchmark/scripts/card
   pull_devlab.py --identity $JOB --gpu GPU --device-out dev.json --hrx-out hrx.json
-  make_info.py perf --gpu GPU --loom-jsonl $JOB/perf_staging.jsonl --llama-jsonl $JOB/perf_llamacpp-rocm.np1_n*.jsonl --c4-loom $JOB/c4_stagingnd.txt \
-      --c4-llama $JOB/c4_llamacpp-rocm.nodraft_n0.txt --package $OUT --source-kind devlab --run RUN --url URL --device dev.json --hrx-loom hrx.json \
+  make_info.py perf --gpu GPU --loom-jsonl $JOB/perf_staging.jsonl --llama-jsonl $JOB/perf_llamacpp-rocm.np1_n*.jsonl --c4-loom $JOB/c4_staging.txt \
+      --c4-llama $JOB/c4_llamacpp-rocm.nodraft_n0.txt --c4-llama-drafted $JOB/c4_llamacpp-rocm_n*.txt --package $OUT --source-kind devlab --run RUN --url URL --device dev.json --hrx-loom hrx.json \
       --baseline-version llamacpp-rocm/b1375 --baseline-args "$(cat $JOB/llamacpp_args-rocm.np1.txt)" --fetched-programs "$(cat $JOB/programs_sha256.txt)" -o ev_perf.json
   make_info.py perf --gpu GPU --backend vulkan --llama-jsonl $JOB/perf_llamacpp-vulkan.np1_n*.jsonl --c4-llama $JOB/c4_llamacpp-vulkan.perslot.nodraft_n0.txt \
+      --c4-llama-drafted $JOB/c4_llamacpp-vulkan_n*.txt \
       --baseline-version b12211 --baseline-args "$(cat $JOB/llamacpp_args-vulkan.np1.txt)" --baseline-sha256 "$(cat $JOB/llamacpp_release-vulkan.np1.sha256)" \
       --fetched-programs "$(cat $JOB/programs_sha256.txt)" --package $OUT --source-kind devlab --run RUN --url URL --device none --hrx-loom none -o ev_vulkan.json
   make_info.py gates --gpu GPU --time JOB_END_UTC $JOB/gates_staging/gates.json $JOB/ktest_staging.log --package $OUT --source-kind devlab --run RUN --url URL \
@@ -84,6 +86,7 @@ ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 NIGHTLY = os.path.join(ROOT, ".github", "nightly-models.json")   # the cards and their measurement settings
 sys.path.insert(0, os.path.join(ROOT, "skills", "loom-benchmark", "scripts", "card"))
 import card_lib  # noqa: E402
+import matched_spec  # noqa: E402
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "skills", "loom-setup", "scripts"))
 import sdk_pin  # noqa: E402
@@ -175,7 +178,7 @@ def build_refs(a, dev, models, refs, steps_of):
             sfx = a.suffix + (f"-r{replica}" if replica > 1 else "")
             name = (dev["prefix"] + slug.lower().replace(".", "-"))[:40 - len(sfx)] + sfx
             ext = [f"extend:{card_lib.registry.methodology()['sequential']['extend_to']}:{n}:{rot}"] if seq else []
-            steps = steps_of(n, nc, lr, rot, ext)
+            steps = steps_of(n, nc, lr, rot, ext, slug)
 
             def variant(vname, card, execution, ref_, extra=None, o=None):
                 return {"name": vname, **({} if a.build else {"card": card}), **({"build": {}, "ref": ref_} if a.build else {}),
@@ -215,16 +218,20 @@ def build(a, sampling_decode=None, extra_models=None, published_memory=None):
     models = {m["repo"].split("/")[-1]: m for m in json.load(open(NIGHTLY))["models"]}
     models.update(extra_models or {})
 
-    def steps_of(n, nc, lr, rot=0, ext=()):
+    def steps_of(n, nc, lr, rot=0, ext=(), slug=None):
         # fill: the full list here; fill_jobs() drops what each model's card already has (it needs the slug)
-        return job_presets.apply("full" if a.preset == "fill" else a.preset, full_steps(n, nc, lr, rot, ext), "staging", a.gates, dev["runner"])
+        full = full_steps(n, nc, lr, rot, ext)
+        if slug and not matched_spec.drafts(f"loom-fun/{slug}"):   # no drafting: the undrafted run and llama.cpp's drafted load are the same loads
+            full = [s for s in full if s not in ("c4:stagingnd", "llamac4@rocm", "llamac4@vulkan")]
+        return job_presets.apply("full" if a.preset == "fill" else a.preset, full, "staging", a.gates, dev["runner"])
 
     def full_steps(n, nc, lr, rot=0, ext=()):
         return ([f"perf:{v}:1" for v in abba(n, start=rot)] + [f"perf:{v}:1:long" for v in abba(n, start=1 + rot)]
-                + [f"c4:{v}nd" for v in abba(nc, start=rot)] + list(ext) + ["textmatch:fun", "textmatch:staging",
+                + [f"c4:{v}" for v in abba(nc, start=rot)] + ["c4:stagingnd"] + list(ext) + ["textmatch:fun", "textmatch:staging",
                  "func:staging", "ktest:staging", *([f"gates:staging:{a.gates}"] if a.gates else []),
-                 *([] if not a.baselines else [f"llama@rocm.np1:{lr}", f"llama@rocm.np1:{lr}:long", "llamac4@rocm.nodraft",
-                                              f"llama@vulkan.np1:{lr}", f"llama@vulkan.np1:{lr}:long", "llamac4@vulkan.perslot.nodraft"])])
+                 *([] if not a.baselines else [f"llama@rocm.np1:{lr}", f"llama@rocm.np1:{lr}:long", "llamac4@rocm.nodraft", "llamac4@rocm",
+                                              f"llama@vulkan.np1:{lr}", f"llama@vulkan.np1:{lr}:long", "llamac4@vulkan.perslot.nodraft",
+                                              "llamac4@vulkan"])])
     if a.base_ref or a.head_ref:
         if not (a.base_ref and a.head_ref):
             sys.exit("--base-ref and --head-ref go together")
@@ -269,7 +276,7 @@ def build(a, sampling_decode=None, extra_models=None, published_memory=None):
         sfx = a.suffix + (f"-r{replica}" if replica > 1 else "")
         name = (dev["prefix"] + slug.lower().replace(".", "-"))[:40 - len(sfx)] + sfx
         ext = [f"extend:{card_lib.registry.methodology()['sequential']['extend_to']}:{n}:{rot}"] if seq else []
-        steps = steps_of(n, nc, lr, rot, ext)
+        steps = steps_of(n, nc, lr, rot, ext, slug)
         if not r9700:
             jobs.append({
                 "name": name, "runner": dev["runner"], **({"replica": replica} if replica > 1 else {}), **({"repeat_rows": rr} if rr > 1 else {}),
@@ -363,6 +370,8 @@ def sdk_ab(doc, old_sdk, new_sdk, key):
         j["sdk"] = new_sdk
         by = {v["name"]: v for v in j["variants"]}
         for old, new in (("fun", "staging"), ("funnd", "stagingnd")):
+            if old not in by or new not in by:   # a job that serves no undrafted pair (job_presets.trim_variants)
+                continue
             o, n = by[old], by[new]
             n.update({k: v for k, v in o.items() if k not in ("name", "card", "execution")})   # context, cap_pool, ...: the same serving
             n["execution"] = dict(o.get("execution") or {})
@@ -401,7 +410,8 @@ def loom_only(doc):
 def gufo_jobs(doc, a):
     """--baselines with the full or fill preset: a model whose nightly-models.json entry has a "gufo" block for the device also measures Gufo
     in its job (job field "gufo", the steps interleaved with the new package's rows: job_presets.with_gufo). Runs before fill_jobs, which
-    drops the Gufo steps when the card already shows Gufo rows (evidence_fill.py "gufoperf:VERSION")."""
+    drops the Gufo steps when the card already shows Gufo rows (evidence_fill.py "gufoperf:VERSION", and "gufo_c4:VERSION" for its
+    4 streams measured both ways)."""
     if not a.baselines or a.preset not in ("full", "fill"):
         return doc
     models = {m["repo"].split("/")[-1]: m for m in json.load(open(NIGHTLY))["models"]}
@@ -423,7 +433,7 @@ def local_setup_jobs(doc, a):
         slug = j["card"].split("/")[-1].split("@")[0]
         setup = card_lib.bench_setup(bench.get(slug, {}).get(a.device), a.device)
         if setup and setup["where"] == "local":
-            drop = job_presets.ROW_CLASSES if a.preset == "fill" else ("llama_rocm", "llama_vulkan", "vllm", "gufoperf")
+            drop = job_presets.ROW_CLASSES if a.preset == "fill" else ("llama_rocm", "llama_vulkan", "vllm", "gufoperf", "gufo_c4")
             j["steps"] = [x for x in j["steps"] if job_presets.step_class(x) not in drop]
             print(f"{slug}: the card's {a.device} rows come from {setup['machine']} at {card_lib.power_limit_text(setup['power_mode'])} "
                   "(nightly-models.json bench; loom-fleet publish.md), not from this job", file=sys.stderr)
@@ -485,6 +495,8 @@ def build_replicas(a):
             loom_only(doc)
     elif a.loom_only:
         sys.exit("--loom-only is a form of --sdk-ab")
+    for j in doc["jobs"]:   # a variant no step serves (the old package undrafted: the 4-stream rows serve each package as shipped) is not installed
+        job_presets.trim_variants(j)
     if a.replicas > 1:
         doc["_comment"] += f" {a.replicas} replicas per model (jobs ...-r2 ...): independent runs on different runners (the ratchet's confirming run)."
     return doc

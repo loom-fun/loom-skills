@@ -227,11 +227,49 @@ def has_baseline_values(perf_metrics_):
 
 def baseline_reuse_note(base, cross):
     when = lambda ds: "; ".join(f"{text(d)} ({src_text(s)})" for d, s in ds)
+    same = cross.get("same_job") or []
     return (f"- {base['name']} measured on {when(cross['llama'])}, Loom on {when([cross['loom']])}: same runner type, different jobs "
-            f"({base['name']} was not re-measured for this package).")
+            + (f"({base['name']} was not re-measured for this package)." if not same else
+               f"({base['name']} was not re-measured for this package, except {', '.join(same)}: both engines in the same job)."))
 
 
-def methodology_other(base, spec, drafter, values, runs_c4, measured, cross=None):
+S4_OLD = "- 4 streams: both engines loaded with drafting off, 4 parallel requests, aggregate tokens per second."
+
+
+def streams4_line(spec, s4, engines):
+    """The 4-stream methodology bullet (methodology rule 4: each engine drafts at 4 streams when that is faster). s4: {"loom": the
+    shown streams4 metric, ENGINE NAME: that baseline engine's streams4 metric}; engines: [(name, baseline block)]. A row measured
+    before the rule (no baseline_drafting on any engine, no Loom acceptance) keeps the bullet it was measured under."""
+    s4 = s4 or {}
+    loom = s4.get("loom") or {}
+    measured = {n: s4.get(n) or {} for n, _ in engines}
+    if not spec or not (loom.get("loom_load") == "preset" or any(m.get("baseline_drafting") for m in measured.values())):
+        return S4_OLD
+    drafted = loom.get("loom_drafted")
+    out = ("- 4 streams: 4 parallel requests, aggregate tokens per second; each engine drafts at 4 streams when that is faster. "
+           + ("Loom is loaded with drafting off (draft_depth 0)." if loom.get("loom_load") == "nodraft" else
+              "Loom: no record of which load ran." if loom.get("loom_load") != "preset" else
+              "Loom serves its shipped preset; its drafting gate decides"
+              + ((f": it drafted there (acceptance {pct_of(loom['acceptance'])})" if loom.get("acceptance") else ": it drafted there")
+                 if drafted else ": it did not draft there" if drafted is False else "") + "."))
+    parts = []
+    for n, m in measured.items():
+        alt = m.get("baseline_alternative") or {}
+        if not m.get("baseline_drafting"):
+            parts.append(f"{n} undrafted only (its drafted load not measured)" if m.get("baseline") is not None else f"{n} not measured")
+        elif alt.get("reason"):
+            parts.append(f"{n} {m['baseline_drafting']} (its drafting is not supported with 4 slots)")
+        elif alt.get("baseline") is not None:
+            parts.append(f"{n} {m['baseline_drafting']}, the faster of its two loads on 4 slots (the {alt['drafting']} one: "
+                         f"{num('streams4', alt['baseline'])} tok/s)")
+        else:
+            parts.append(f"{n} {m['baseline_drafting']}")
+    if parts:
+        out += " Baseline 4-stream load: " + "; ".join(parts) + "."
+    return out
+
+
+def methodology_other(base, spec, drafter, values, runs_c4, measured, cross=None, s4=None):
     """The methodology of a card whose baseline engine is not llama.cpp (a safetensors checkpoint llama.cpp cannot read): vLLM ROCm on the
     same runner, same requests, timed by the client on both engines; or no baseline at all (measured False) with the reason."""
     name = f"{base['name']} ROCm"
@@ -257,7 +295,7 @@ def methodology_other(base, spec, drafter, values, runs_c4, measured, cross=None
                f"- Out of the box on both engines: Loom serves the preset shipped in this package; {name} runs its defaults plus only the server "
                "arguments listed below. No tuning sweep on either engine.",
                f"- Drafting, 1-stream rows (decode, decode_2k, decode_32k, prefill): {draft}. Each engine is loaded once for all these rows.",
-               "- 4 streams: both engines loaded with drafting off, 4 parallel requests, aggregate tokens per second.",
+               streams4_line(spec, s4, [(name, base)]),
                "- Rows: decode = short-context decode; decode_2k / decode_32k = decode after a ~2k / ~32k-token context; "
                "prefill_Nk = prompt processing of an N k-token prompt; streams4 = 4-stream aggregate decode. A margin within "
                f"+-{round(TIE_BAND * 100)} % (the measured same-runner noise) is a tie.",
@@ -340,13 +378,15 @@ def local_power_line(psrc, g):
     return out
 
 
-def methodology(base, extra, spec, drafter, values, runs_c4, machine=False, cross=None, measured=True, repo=None, local=False, xsj=False, loom_timed=True):
+def methodology(base, extra, spec, drafter, values, runs_c4, machine=False, cross=None, measured=True, repo=None, local=False, xsj=False, loom_timed=True,
+                s4=None):
     """The card's methodology: the same short template on every card, filled from the card's own data (baseline server
     arguments, drafting setting, runs). Anything that differs between the engines is stated as it is, not smoothed over.
     cross: {"llama": [(date, source)], "loom": (date, source)} when the llama.cpp rows were measured in another job than the Loom rows (a Loom-only
-    job; the row's baseline_from): the card says so instead of "the same job"."""
+    job; the row's baseline_from): the card says so instead of "the same job".
+    s4: {"loom": the shown streams4 metric, ENGINE NAME: that engine's streams4 metric} (streams4_line)."""
     if base["name"] != "llama.cpp":
-        return methodology_other(base, spec, drafter, values, runs_c4, measured, cross)
+        return methodology_other(base, spec, drafter, values, runs_c4, measured, cross, s4)
     vk = next((x["baseline"] for b, x in extra.items() if b == "vulkan"), None)
     engines = [(base["name"] + " ROCm", base)] + ([(base["name"] + " Vulkan", vk)] if vk else [])
     ver = ", ".join(f"{n} `{b['version']}`" if b.get("version") else f"{n} (build not recorded)" for n, b in engines)
@@ -380,10 +420,11 @@ def methodology(base, extra, spec, drafter, values, runs_c4, machine=False, cros
     out = [summary,
            "- Out of the box on both engines: Loom serves the preset shipped in this package; llama.cpp runs its build defaults "
            "plus only the server arguments listed below (" + ("offload, context and slots, and on the 1-stream rows the drafting flags "
-           "that match Loom's drafting" if any(m for _, m, _ in ll) else "offload, context and slots") + "). No tuning sweep on either engine.",
+           "that match Loom's drafting" + (", and on 4 streams where they are faster" if any(((s4 or {}).get(n) or {}).get("baseline_drafting") == "drafted" for n, _ in engines) else "")
+           if any(m for _, m, _ in ll) else "offload, context and slots") + "). No tuning sweep on either engine.",
            f"- Drafting, 1-stream rows (decode, decode_2k, decode_32k, prefill): {draft}{depth}. Each engine is loaded once for "
            "all these rows.",
-           "- 4 streams: both engines loaded with drafting off, 4 parallel requests, aggregate tokens per second.",
+           streams4_line(spec, s4, [(n, b) for n, b in engines] + [(n, None) for n in (s4 or {}) if n != "loom" and n not in dict(engines)]),
            "- Rows: decode = short-context decode; decode_2k / decode_32k = decode after a ~2k / ~32k-token context; "
            "prefill_Nk = prompt processing of an N k-token prompt; streams4 = 4-stream aggregate decode. A margin within "
            f"+-{round(TIE_BAND * 100)} % (the measured same-runner noise) is a tie."]
@@ -396,6 +437,8 @@ def methodology(base, extra, spec, drafter, values, runs_c4, machine=False, cros
             out.extend(xsj_baseline_notes(n, b))
     else:
         ns = [u if u.startswith("Loom:") else f"{n}: {u}" for n, b in engines for u in (b.get("differs") or [])]
+        ns += [f"{n}: 4 streams with drafting: {r}" for n, _ in engines
+               if (r := (((s4 or {}).get(n) or {}).get("baseline_alternative") or {}).get("reason"))]
         if ns:
             out.append("- Not supported / not measured: " + "; ".join(ns) + ".")
     return out
@@ -495,11 +538,21 @@ def row_acceptance(dr, row):
     return dr.get("acceptance"), "gate"
 
 
-def drafted_note(dr, metrics):
+def s4_drafted_ceiling(view):
+    """Whether the roofline's 4-stream row is the drafted one of methodology rule 4: the shown streams4 row measured the shipped preset
+    (loom_load preset) and its ceiling counts that session's acceptance. A card measured before the rule keeps its old text."""
+    m = (card_metrics(view).get("streams4") or ({}, None))[0]
+    return m.get("loom_load") == "preset" and ((((view.get("roofline") or {}).get("metrics") or {}).get("streams4") or {}).get("acceptance_from") == "session")
+
+
+def drafted_note(dr, metrics, s4_drafted=False):
     """How the drafted rows' ceilings count speculative decoding: per row, the acceptance measured in the row's own session on this
-    package; a row without one shows the single-pass ceiling. 4 streams run without drafting (the benchmark rule)."""
+    package; a row without one shows the single-pass ceiling. 4 streams draft when the shipped preset drafts there (methodology rule 4):
+    a drafted 4-stream row is its single-pass bound times the tokens per verify pass at its own session's acceptance and the depth its
+    verify passes check, so it never sits below the undrafted bound."""
     drafted = {k: m for k, m in metrics.items() if k in SHORT and k != "streams4" and m.get("acceptance_from") == "session"}
     single = [k for k in SHORT if k in metrics and k != "streams4" and k not in drafted]
+    c4 = metrics.get("streams4") or {}
     out = ""
     if drafted:
         out += (f"; decode rows with speculative decoding: verify passes × (1 + acceptance × depth {dr['depth']}) tokens per pass, "
@@ -507,6 +560,10 @@ def drafted_note(dr, metrics):
                 + ", ".join(f"{SHORT[k]} {pct_of(m['acceptance'])}" for k, m in drafted.items()))
     if single:
         out += ("; " if out else "; ") + "single-pass ceiling (no acceptance measured on this package) for " + ", ".join(SHORT[k] for k in single)
+    if s4_drafted and c4.get("acceptance_from") == "session":
+        return out + (f"; 4 streams drafted (the shipped preset drafts there): the single-pass 4-stream bound × (1 + acceptance "
+                      f"{pct_of(c4['acceptance'])} × depth {c4.get('depth', dr['depth'])}) tokens per stream per verify pass, the drafter's cost not "
+                      "counted, the acceptance measured in the row's own session")
     return out + "; 4 streams run without drafting, so its ceiling is single-pass"
 
 
@@ -532,7 +589,7 @@ def roofline_note(info):
                f"and {d['peak_flops'] / 1e12:.0f} TFLOP/s{power_note(d)}, from loom-roofline `roofline.py` (loom-skills {commit}"
                + (", with local changes" if t.get("dirty") else "") + ")")
         if dr:
-            out += drafted_note(dr, r["metrics"])
+            out += drafted_note(dr, r["metrics"], s4_drafted_ceiling(info))
         out += basis_note(r["metrics"]) + "."
     else:
         out = "Roofline: not computed."
@@ -778,9 +835,16 @@ def perf_section(L, info, facts, feats, d, g, here, ctx):
     loom_timed = any(k != "spec_acceptance" and m.get("loom") is not None for k, (m, _) in rows.items())
     bfs = sorted({(m["baseline_from"]["date"] or "", m["baseline_from"]["source"]) for m, _ in rows.values() if m.get("baseline_from")})
     cross = {"llama": [(d or None, sources[sid]) for d, sid in bfs],
-             "loom": (sessions[primary]["date"], sources[sessions[primary]["source"]])} if bfs and primary is not None else None
+             "loom": (sessions[primary]["date"], sources[sessions[primary]["source"]]),
+             "same_job": [k for k, (m, _) in rows.items() if m.get("baseline") is not None and not m.get("baseline_from")]} if bfs and primary is not None else None
+    s4m = (rows.get("streams4") or ({}, None))[0]
+    s4 = {"loom": s4m, f"{base['name']} ROCm": s4m,
+          **{f"{base['name']} {b.capitalize()}": x["session"]["metrics"].get("streams4") or {} for b, x in extra.items() if b == "vulkan"},
+          **{column_name(b, x): x["session"]["metrics"]["streams4"] for b, x in extra.items()   # a further engine's column (Gufo): its 4-stream load too
+             if x["baseline"]["name"] != "llama.cpp" and (x["session"]["metrics"].get("streams4") or {}).get("baseline") is not None}}
     L += ["", "**Methodology**", "", *methodology(base, extra, facts["spec"], drafter, values_of(tps_keys), runs_of(["streams4"], True), machine, cross,
-                                                        has_baseline_values(m for m, _ in (shown[k] for k, _ in METRICS if k in shown)), info.get("repo"), local, xsj, loom_timed),
+                                                        has_baseline_values(m for m, _ in (shown[k] for k, _ in METRICS if k in shown)), info.get("repo"), local, xsj, loom_timed,
+                                                        s4),
           (local_power_line(psrc, g) if local else
            "- Measurement sources record the XSJ lab run ID and leased host."
            if xsj else
@@ -827,8 +891,13 @@ def perf_section(L, info, facts, feats, d, g, here, ctx):
             for u in xb.get("differs") or []:
                 L.append(f"  - {u}")
             continue
-        L.append(f"- {xnames[b]}: measured {text(xs['date'])}; source: {src_text(src)}{provenance}."
-                 + (f" Archive sha256 {short(xb['sha256'])}." if xb.get("sha256") else ""))
+        later = {}   # rows re-measured in a later job (make_info.py perf --backend B --metrics ...): each names its own job
+        for k, xm in xs["metrics"].items():
+            if xm.get("baseline_from"):
+                later.setdefault((xm["baseline_from"]["date"], xm["baseline_from"]["source"]), []).append(k)
+        L.append(f"- {xnames[b]}: measured {text(xs['date'])}; source: {src_text(src)}{provenance}"
+                 + "".join(f"; {', '.join(ks)} measured {text(d)}; source: {src_text(sources[sid])}" for (d, sid), ks in sorted(later.items()))
+                 + "." + (f" Archive sha256 {short(xb['sha256'])}." if xb.get("sha256") else ""))
         for u in (xb.get("differs") or []) if xb.get("label") else []:   # a further configuration (-lm mmap): what differs from the defaults
             L.append(f"  - {u}")
     for sha in sorted(set(stale.values())):
@@ -1263,7 +1332,8 @@ def report_gpu(L, info, facts, g, here, h, single):
         if dr:
             L.append(f"- Speculative decoding: {METHOD.get(dr['method'], dr['method'])}, depth {dr['depth']}; a drafted row's "
                      "ceiling counts the acceptance measured in its own session on this package; a row without one shows the single-pass "
-                     "ceiling; 4 streams run without drafting.")
+                     "ceiling; 4 streams " + ("draft as the shipped preset does there." if s4_drafted_ceiling(view)
+                                              else "run without drafting."))
         L += ["", "| metric | ceiling | without drafting | " + ("acceptance | " if dr else "") + "demonstrated efficiency |",
               "|---|---|---|" + ("---|" if dr else "") + "---|"]
         for k, row in sorted(r["metrics"].items(), key=lambda kv: [x for x, _ in METRICS].index(kv[0])

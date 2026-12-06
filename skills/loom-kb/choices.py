@@ -798,6 +798,12 @@ CHOICE("moe.decode.dedup", "str", "0", "MOE_DD", kernels=["g_moe_gu_*_q8_*", "g_
            "UD-XL le15 expert kernels' dedup by sawansri): the workgroups of later assignments of an expert exit, the first decodes "
            "its weight rows once and contracts every assignment of it (verify rows and concurrent streams share experts). "
            "1 = every int8 expert matvec, else a comma list of modes or mode:format (gu, dn, gu:q4_k, dn:q6_k).")
+CHOICE("moe.decode.dedup_live", "bool", False, "MOE_DD_LIVE", kernels=["g_moe_gu_*_q8_*", "g_moe_dn_*_q8_*"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-accept",
+       doc="The decode launches of the moe.decode.dedup kernels run their _lv copies, given the epoch's %info: a padding row's "
+           "assignments are left out of the dedup scan and own nothing, its workgroups read a cached expert (gen_moe.expert_mv_dd "
+           "live). A 3-row verify (draft depth 2) runs as a 4-row epoch: Strix Halo depth 2 gate/up 147 -> 98 us, experts "
+           "14.8 -> 10.3 ms per step; depth 3 down Q4_K +5 us. Live rows: same values.")
 CHOICE("moe.decode.dedup_early", "str", "", "MOE_DD_EARLY", kernels=["g_moe_gu_*_q8_*", "g_moe_dn_*_q8_*"], rows=ROWS_DECODE + ROWS_STREAMS,
        from_pr="qwen4-strix-expdec",
        doc="Modes (gu, dn) whose dedup kernels load their weight rows before the dedup scan, in every workgroup (the duplicates "
@@ -1074,6 +1080,9 @@ CHOICE("draft.propose.head", "str", "q4_0", "PROPOSE_HEAD", doc="q4_0: the propo
 CHOICE("draft.propose.head_rows", "int", 0, "PROPOSE_HEAD_ROWS", kernels=["g_prep_*", "g_head_mv*_p40", "g_head_select_p"], rows=ROWS_DECODE + ROWS_STREAMS,
        doc="MTP proposals over a reduced draft vocabulary (0: off, the target's own head): the proposals' head pass reads a load-time Q4_0 "
        "copy of a Q6_K or BF16 head's rows [0, N) plus every added-token row (draft/prep_weights.py); verification keeps the head, so only acceptance moves.", **{})
+CHOICE("prep.quant.first_max", "bool", False, "PREP_FIRST_MAX", kernels=["g_prep_*_q4_0", "g_prep_*_q5_0"], rows=ROWS_DECODE + ROWS_STREAMS,
+       from_pr="qwen4-strix-s15",
+       doc="Load-time Q4_0 / Q5_0 conversions (starter/draft/prep_weights.py) pick the block's first value of largest magnitude, as llama.cpp's quantize_row_q4_0_ref / q5_0_ref do; legacy picks the positive one when the largest positive and negative values tie in magnitude, which flips the block's d and every code (a Q4_0 proposal-head row off by 0.135 against the 0.119 kernel-test tolerance). Exact against llama.cpp's numerics.")
 CHOICE("draft.propose.rescore", "int", 0, "PROPOSE_RESCORE", kernels=["g_head_pick_p", "g_head_mv_q8_pq6g", "g_head_select_pg", "program"],
        rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-gdndec-r3",
        doc="C > 0 (MTP, PROPOSE_HEAD=q4_0 with PROPOSE_HEAD_ROWS over a Q6_K head): the Q4_0 row copy is only a screen; the C chunks "

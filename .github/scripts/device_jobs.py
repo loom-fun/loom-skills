@@ -12,13 +12,15 @@ supplies the runner key, the memory pool, the serve flags (pool backing), the pr
 the R9700 in the original wording; the R9700's jobs are byte-identical to what r9700_jobs.py always wrote.
 
 One job per model, on ONE runner of the device, exactly as skills/loom-benchmark/reference/methodology.md requires:
-  * Loom: variant "card" (the package as published, drafting as shipped) and variant "nodraft" (draft_depth 0, the 4-stream
-    rows); --build rebuilds both from this branch (the dual-target package: use it before the package is on staging).
+  * Loom: variant "card" (the package as published, drafting as shipped: every row, 4 streams included, methodology rule 4) and, for a
+    drafting card, variant "nodraft" (draft_depth 0: a diagnostic 4-stream run beside the shipped preset's, which shows whether the
+    preset's drafting gate picks the faster load); --build rebuilds both from this branch (the dual-target package: use it before the package is on staging).
   * steps: func:card (the functional checks the card claims), ktest:card (the kernel tests, the K_rdna4 twins on gfx12),
     optionally gates:card:LEVEL (--gates dev: golden/consistency against llama.cpp), perf:card:3 + perf:card:3:long (decode, decode_2k, decode_32k,
-    prefill 1k/2k/8k/16k/32k), c4:nodraft (4 streams), then llama.cpp ROCm and Vulkan (the device's pinned builds, methodology.json "baselines")
-    with the package's matched drafting on the same runner: llama@rocm.np1:3 / :3:long, llamac4@rocm.nodraft, llama@vulkan.np1:3 /
-    :3:long, llamac4@vulkan.perslot.nodraft.
+    prefill 1k/2k/8k/16k/32k), c4:card (4 streams; c4:nodraft after it for a drafting card), then llama.cpp ROCm and Vulkan (the device's
+    pinned builds, methodology.json "baselines") with the package's matched drafting on the same runner: llama@rocm.np1:3 / :3:long,
+    llamac4@rocm.nodraft (+ llamac4@rocm with the drafting flags: the faster counts), llama@vulkan.np1:3 / :3:long,
+    llamac4@vulkan.perslot.nodraft (+ llamac4@vulkan).
   * a package whose fit row has "<runner key>_execution" (r9700: "r9700_execution") is served from its `<first><preset suffix>` preset
     (model.json, written by make_info.py build --fit); the job carries "require_preset_<runner key>": devlab_perf.sh fails unless the fetched
     card has that preset, so func, gates, perf and c4 measure exactly what the card's Quick start for the device serves.
@@ -33,7 +35,8 @@ One job per model, on ONE runner of the device, exactly as skills/loom-benchmark
     gates once on the card variant, plus profile on the R9700, no perf; fill --have HAVE.json: only the steps whose evidence the card lacks on the
     package's programs, evidence_fill.py).
   * a card whose .github/nightly-models.json entry has a "gufo" block for the device also measures Gufo (job field "gufo"; gufoperf:1 after
-    each perf:card:1 and :long, gufoc4 after c4:nodraft: job_presets.with_gufo) in the full and fill presets.
+    each perf:card:1 and :long, gufoc4 and gufoc4d (4 streams undrafted and drafted) after the last c4 step: job_presets.with_gufo) in the
+    full and fill presets.
   * a card whose .github/nightly-models.json "bench" names a local machine for the device (card_lib.bench_setup) gets no performance steps
     here: its rows come from that machine at its power mode (loom-fleet publish.md); func, ktest and gates still run on DevLab.
   * --build with a device preset: the rebuilt variants get "gpu_preset" (the fit row and served context): devlab_perf.sh adds the <first><suffix>
@@ -187,8 +190,10 @@ def main(argv=None, device=None, tool="device_jobs.py"):
                 card["gpu_preset"] = nodraft["gpu_preset"] = {"row": f, **({"ctx": ctx} if ctx else {})}
         st = reference_only(slug)   # None: a GGUF card (llama.cpp baselines); else a safetensors card: Loom rows only, gates where vLLM is the reference
         base = {} if st is not None else {"llamacpp": BASE["rocm"]["build"], "llamacpp_vulkan": BASE["vulkan"]["build"]}
-        llama = [] if st is not None else [f"llama@rocm.np1:{n}", f"llama@rocm.np1:{n}:long", "llamac4@rocm.nodraft",
-                                           f"llama@vulkan.np1:{n}", f"llama@vulkan.np1:{n}:long", "llamac4@vulkan.perslot.nodraft"]
+        drafts = matched_spec.drafts(f"loom-fun/{slug}")
+        llama = [] if st is not None else [f"llama@rocm.np1:{n}", f"llama@rocm.np1:{n}:long", "llamac4@rocm.nodraft", *(["llamac4@rocm"] if drafts else []),
+                                           f"llama@vulkan.np1:{n}", f"llama@vulkan.np1:{n}:long", "llamac4@vulkan.perslot.nodraft",
+                                           *(["llamac4@vulkan"] if drafts else [])]
         gates = [f"gates:card:{a.gates}"] if a.gates and (st is None or st) else []
         if st:   # vLLM ROCm is the baseline engine of a safetensors card, where the reference engine's install helper exists: same runner, out of the box
             llama = [f"vllm:{n}", f"vllm:{n}:long", f"vllmc4:{n}"]
@@ -196,7 +201,7 @@ def main(argv=None, device=None, tool="device_jobs.py"):
             sys.exit(f"{slug}: no {GPU} entry in {a.have} (evidence_fill.py --package PKG --gpu {GPU} ... -o {a.have})")
         have, add = job_presets.have_for((HAVE.get(slug) or {}).get(GPU), job_presets.gufo_version(m, GPU))
         gufo = job_presets.gufo_setup(m, GPU) if st is None and a.preset in ("full", "fill") else None
-        full = ["func:card", "ktest:card", *gates, *["perf:card:1"] * n, *["perf:card:1:long"] * n, "c4:nodraft", *llama]
+        full = ["func:card", "ktest:card", *gates, *["perf:card:1"] * n, *["perf:card:1:long"] * n, "c4:card", *(["c4:nodraft"] if drafts else []), *llama]
         jobs.append({
             **({"llama_kv_rocm": jf["llama_kv_rocm"]} if "llama_kv_rocm" in jf and st is None else {}),
             **({"vllm_spec": spec} if st and (spec := matched_spec.vllm_spec(f"loom-fun/{slug}")) else {}),
@@ -204,7 +209,7 @@ def main(argv=None, device=None, tool="device_jobs.py"):
             "name": slug.lower().replace(".", "-")[:40], **({"repeat_rows": rr} if rr > 1 else {}),
             "card": f"{a.card_org}/{slug}", **({f"require_preset_{K}": True} if preset else {}), "kit": m["kit"], **base, **({"gufo": gufo} if gufo else {}),
             f"memory_bytes_{K}": jf[f"memory_bytes_{K}"], **({"served_context": ctx} if ctx else {}),
-            "variants": [card, nodraft],
+            "variants": [card, nodraft] if drafts else [card],
             "steps": job_presets.apply(a.preset, job_presets.with_gufo(full, "card") if gufo else full, "card", a.gates or "dev", K, have, add)})
         setup = card_lib.bench_setup((m.get("bench") or {}).get(GPU), GPU)
         if setup and setup["where"] == "local":   # the card's rows on this GPU come from its local machine (nightly-models.json "bench"), never DevLab
