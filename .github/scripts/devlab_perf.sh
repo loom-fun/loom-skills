@@ -105,7 +105,7 @@
 #   MIN_MEMAVAIL_GB=N  refuse to start any server while MemAvailable is below N GB (a 27B server next to a leftover one OOMs a 128 GB machine).
 #          fullctx:V[:TOKENS]   ctx_admit.py --complete: a request of ~the served context (or TOKENS) is prefilled to the end and answered (fullctx_V*.txt)
 #          coldcapacity:V      opt-in experiment: cold sampled memory, exact full-context completion and structured overflow rejection
-#          longout:V[:N]        V served alone: one greedy request with max_tokens N (default: the served preset's max_tokens) is accepted and stops only
+#          longout:V[:N]        V served alone: one greedy request with max_tokens N (default: the served preset's max_tokens, at most 8192) is accepted and stops only
 #                               at the cap (r9700_func.py --max-tokens; longout_V.json): the check of a changed max_tokens setting
 #                               ; a second request with NO max_tokens must run to the served preset's max_tokens (--default-max-tokens)
 #          func:V               V served alone: the functional checks the card claims (chat, tool calling, image input;
@@ -1188,11 +1188,12 @@ PY
       "$T" "$B/ctx_admit.py" "$D/$p1/pkg" "$url" --preset "$(pkg_preset "$D/$p1/pkg/model.json")" \
         --over-capacity --out "$out/overcapacity_$p1.json" > "$out/overcapacity_$p1.log" 2>&1
       res[$s]=$([ $? = 0 ] && echo PASS || echo FAIL);;
-    longout)   # longout:V[:N]: one request of N output tokens (default: the served preset's max_tokens) runs to the cap (r9700_func.py --max-tokens)
+    longout)   # longout:V[:N]: one request of N output tokens (default: the served preset's max_tokens, at most 8192) runs to the cap (r9700_func.py --max-tokens)
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "long output $p1"
       dm=$("$T" -c "import json,sys; m=json.load(open(sys.argv[1])); p=sys.argv[2] or next(iter(m['presets'])); print(m['presets'][p]['execution'].get('max_tokens') or '')" "$D/$p1/pkg/model.json" "$SERVED_PRESET")
-      lo=${p2:-$dm}
+      lo=${p2:-$(( ${dm:-0} < 8192 ? ${dm:-0} : 8192 ))}   # the explicit request: N, or the default capped at 8192 (a request a model writes past; a natural end before N fails)
+      [ "$lo" = 0 ] && lo=
       [ -n "$lo" ] || { res[$s]="ERROR: the served preset sets no max_tokens: give longout:$p1:N"; continue; }
       # the preset's default too: a request without max_tokens runs to it (a package without a preset max_tokens has no default to check)
       "$T" "$here/.github/scripts/r9700_func.py" "$url" "$cardid" "$out/longout_$p1.json" --max-tokens "$lo" ${dm:+--default-max-tokens "$dm"} \
