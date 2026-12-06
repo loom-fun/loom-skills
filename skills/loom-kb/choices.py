@@ -1266,6 +1266,11 @@ CHOICE("qsa.proj.wmma", "bool", False, "QSA_PROJ_WMMA", kernels=["qsa_index_k", 
        doc="With qsa.proj.tile64: the indexer projections' 64 x 64 tiles run on BF16 WMMA; x is split into three BF16 terms "
            "(hi, mid, lo) and the products accumulate lo, mid, hi per 16-wide k half in f32. Numerics-moving (about 1e-3 absolute "
            "on the f16 keys): it can flip near-tie block selections, so it needs the gates; the exact twin is the FMA kernel.")
+CHOICE("qsa.attend.kv_inner", "bool", False, "QSA_ATTEND_KVX", kernels=["qsa_attend_tiles"], rows=ROWS_PREFILL, devices=["rdna3"],
+       from_pr="qwen4-strix-pfra",
+       doc="With qsa.attend.pack < 16 (gfx11): the attend grid's x is the KV head and y the subtile, so the two KV heads of a "
+           "subtile launch side by side and share each position's K / V cache rows in L2 / MALL (Gufo's launch order). Same "
+           "work per workgroup: bit-identical.")
 CHOICE("qsa.proj.prefetch", "bool", False, "QSA_PROJ_PF", kernels=["qsa_index_k", "qsa_index_q"], rows=ROWS_PREFILL,
        devices=["rdna3"], from_pr="qwen4-strix-pfra",
        doc="With qsa.proj.tile64: the indexer projections' next 32-wide k step (8 x and 8 W values per lane) is loaded into "
