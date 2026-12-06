@@ -455,6 +455,11 @@ def methodology(base, extra, spec, drafter, values, runs_c4, machine=False, cros
     return out
 
 
+def gpu_depths_text(depths):
+    """' (depth D on <GPU>)' for each device preset that drafts at another depth than the first preset."""
+    return "".join(f" (depth {d} on {GPUS[g]['short'] if g in GPUS else g})" for g, d in sorted((depths or {}).items()))
+
+
 def drafting(spec):
     return f"on ({METHOD.get(spec[0], spec[0])}, depth {spec[1]})" if spec else "off"
 
@@ -487,7 +492,7 @@ def feature_detail(key, f):
         return f"available, disabled ({', '.join(v.get('available') or [])})"
     if key == "speculative_decoding":
         out = f"{METHOD.get(v.get('method'), v.get('method'))}, depth {v.get('depth')}, on by default"
-        out += "".join(f" (depth {d} on {GPUS[g]['short'] if g in GPUS else g})" for g, d in sorted((v.get("depth_by_gpu") or {}).items()))
+        out += gpu_depths_text(v.get("depth_by_gpu"))
         return out + (f"; drafter {hf(v['drafter'])}" if v.get("drafter") else "")
     if key == "image_input":
         return f"OpenAI-style `image_url` parts; projector `{v.get('projector')}`"
@@ -1407,7 +1412,9 @@ def render_report(d):
     if facts["drafter"]:
         x = facts["drafter"]
         L.append(f"- Drafter: {hf(x['repo'])}" + (f" @ `{x['revision']}`" if x["revision"] else "") + f", `{x['file']}`; "
-                 f"Loom speculative decoding {drafting(facts['spec'])}.")
+                 f"Loom speculative decoding {drafting(facts['spec'])}"
+                 + gpu_depths_text(facts.get("spec_by_gpu"))
+                 + ".")
     if solo:
         perf = gpu_view(info, live[0]).get("performance") or {"baseline": {"name": "llama.cpp", "version": None, "args": None}}
         L.append(base_line(perf["baseline"]))

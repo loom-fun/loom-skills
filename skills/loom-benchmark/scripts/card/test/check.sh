@@ -403,7 +403,11 @@ assert c.spec_depths({'chat': {'execution': {'draft_depth': 3}}, 'chat-r9700': {
 f = {'spec': ('mtp', 2), 'spec_by_gpu': d}
 assert c.gpu_spec(f, 'radeon-r9700') == ('mtp', 3) and c.gpu_spec(f, 'strix-halo') == ('mtp', 2) and c.gpu_spec({'spec': None}, 'radeon-r9700') is None
 x = c.with_gpu_depths({'speculative_decoding': {'status': 'yes', 'value': {'method': 'mtp', 'depth': 2}}}, d)
-assert x['speculative_decoding']['value']['depth_by_gpu'] == {'radeon-r9700': 3}, x" "$C" \
+assert x['speculative_decoding']['value']['depth_by_gpu'] == {'radeon-r9700': 3}, x
+import render_card as r
+t = r.gpu_depths_text(d)
+assert t == ' (depth 3 on ' + c.GPUS['radeon-r9700']['short'] + ')' and r.gpu_depths_text(None) == '', t
+assert r.feature_detail('speculative_decoding', x['speculative_decoding']).endswith(t), r.feature_detail('speculative_decoding', x['speculative_decoding'])" "$C" \
   && echo "OK   draft depth per device preset (roofline, methodology, feature row)" \
   || { echo "FAIL draft depth per device preset"; bad=1; }
 py "$C/render_card.py" "$tmp/vk" 2>/dev/null
