@@ -1,38 +1,77 @@
 {
- "_comment": "Qwen4-35B-A3B on the R9700 at 262144 context, follow-up of run 47463598210 (func, ktest, vtest, ABBA perf vs the live set, long rows, 4 streams and full gates of the generated package; programs b04f2881): kernel tests with the windowed-histogram and tie cases of the split selection (programs unchanged), a full-context completion at the R9700 preset's context (the first run's fullctx took the default preset's), and full gates of the live hand-made R9700 set (live, 0d30b911) for the agent gates' attribution. Strix Halo is carried over (its program set does not change).",
- "memory_bytes": 72000000000,
+ "_comment": "udport smoke (coordinator rule: a cheap check before any full job): UD-Q4_K_XL (both GPUs), UD-Q6_K_XL and UD-Q8_K_XL (Strix Halo) rebuilt from qwen4-ud the F16 PLE conv1d fix + 5bf0bb41, one func pass and one short perf row per GPU: coherent text and draft acceptance in 0.1-0.9. full_steps = the full jobs that follow when it passes.",
+ "memory_bytes": 84000000000,
  "llama_spec": "matched",
- "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
+ "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@639b9819fc0cf99c8882415d0b02956b08f69a7c",
  "kit": null,
  "llamacpp": "b1397",
- "llamacpp_vulkan": "b12973",
  "jobs": [
   {
-   "name": "qwen4-35b-a3b-r9700-256k-ktest",
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
+   "name": "ud-q4xl-r97fix",
+   "runner": "r9700",
+   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@639b9819fc0cf99c8882415d0b02956b08f69a7c",
+   "llama_kv_rocm": 40960,
+   "repeat_rows": 3,
    "require_preset_r9700": true,
+   "memory_bytes_r9700": 33800000000,
+   "served_context": 131072,
    "kit": null,
    "llamacpp": "b1397",
-   "llamacpp_vulkan": "b12973",
-   "memory_bytes_r9700": 34000000000,
-   "served_context": 262144,
    "variants": [
     {
-     "name": "gen",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74"
-     },
+     "name": "fix",
+     "build": {},
      "config": {
-      "arch": "qwen4exp"
+      "chat": {
+       "bos": "",
+       "system_prefix": "<|im_start|>system\n",
+       "suffix": "<|im_end|>\n",
+       "user_prefix": "<|im_start|>user\n",
+       "assistant_prefix": "<|im_start|>assistant\n",
+       "default_system": "",
+       "system_lead": "Reasoning effort is set to ",
+       "system_lead_separator": "<|im_end|>\n<|im_start|>system\n",
+       "reasoning_instructions": {
+        "low": "low.",
+        "high": "high.",
+        "xhigh": "xhigh."
+       },
+       "reasoning_separator": "",
+       "reasoning_after_lead": true,
+       "reasoning_effort_default": "high",
+       "trim_content": true,
+       "think_open": "<think>",
+       "think_close": "</think>",
+       "history_think": "always",
+       "history_think_scope": "all",
+       "generation_prompt": "<|im_start|>assistant\n<think>",
+       "generation_prompt_plain": "<|im_start|>assistant\n<think></think>",
+       "thinking": "toggle",
+       "thinking_default": true,
+       "starts_in_reasoning": true,
+       "think_end": "</think>",
+       "tools_function_only": false,
+       "tool_line_prefix": "\n",
+       "tool_separator": "",
+       "tools_after_system": false,
+       "tools_prefix": "\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>",
+       "tools_system_separator": "<|im_end|>\n<|im_start|>system\n",
+       "tools_suffix": "\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call>",
+       "call_format": "qwen_xml",
+       "calls_open": "",
+       "calls_close": "",
+       "call_end": "",
+       "call_marker": "<tool_call>",
+       "content_call_separator": "",
+       "call_separator": "",
+       "tool_turn_prefix": "",
+       "tool_item_prefix": "<|im_start|>tool\n",
+       "tool_item_suffix": "\n<|im_end|>\n",
+       "tool_turn_suffix": "",
+       "terminal": "<|im_end|>",
+       "reasoning_off_text": "off."
+      }
      },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80"
-     ],
      "memory_bytes": 33800000000,
      "serve_args": [
       "--pool_backing=elastic",
@@ -41,8 +80,62 @@
      ]
     },
     {
-     "name": "live",
-     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@0d30b911492509dbda5bb6534ab5c82f6a3e7096",
+     "name": "fixnd",
+     "build": {},
+     "config": {
+      "chat": {
+       "bos": "",
+       "system_prefix": "<|im_start|>system\n",
+       "suffix": "<|im_end|>\n",
+       "user_prefix": "<|im_start|>user\n",
+       "assistant_prefix": "<|im_start|>assistant\n",
+       "default_system": "",
+       "system_lead": "Reasoning effort is set to ",
+       "system_lead_separator": "<|im_end|>\n<|im_start|>system\n",
+       "reasoning_instructions": {
+        "low": "low.",
+        "high": "high.",
+        "xhigh": "xhigh."
+       },
+       "reasoning_separator": "",
+       "reasoning_after_lead": true,
+       "reasoning_effort_default": "high",
+       "trim_content": true,
+       "think_open": "<think>",
+       "think_close": "</think>",
+       "history_think": "always",
+       "history_think_scope": "all",
+       "generation_prompt": "<|im_start|>assistant\n<think>",
+       "generation_prompt_plain": "<|im_start|>assistant\n<think></think>",
+       "thinking": "toggle",
+       "thinking_default": true,
+       "starts_in_reasoning": true,
+       "think_end": "</think>",
+       "tools_function_only": false,
+       "tool_line_prefix": "\n",
+       "tool_separator": "",
+       "tools_after_system": false,
+       "tools_prefix": "\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>",
+       "tools_system_separator": "<|im_end|>\n<|im_start|>system\n",
+       "tools_suffix": "\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call>",
+       "call_format": "qwen_xml",
+       "calls_open": "",
+       "calls_close": "",
+       "call_end": "",
+       "call_marker": "<tool_call>",
+       "content_call_separator": "",
+       "call_separator": "",
+       "tool_turn_prefix": "",
+       "tool_item_prefix": "<|im_start|>tool\n",
+       "tool_item_suffix": "\n<|im_end|>\n",
+       "tool_turn_suffix": "",
+       "terminal": "<|im_end|>",
+       "reasoning_off_text": "off."
+      }
+     },
+     "execution": {
+      "draft_depth": 0
+     },
      "memory_bytes": 33800000000,
      "serve_args": [
       "--pool_backing=elastic",
@@ -52,11 +145,303 @@
     }
    ],
    "steps": [
-    "ktest:gen",
-    "fullctx:gen:262056",
-    "gates:live:full"
+    "func:fix",
+    "perf:fix:1"
+   ]
+  },
+  {
+   "name": "ud-q4xl-sfix",
+   "runner": "strix",
+   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@639b9819fc0cf99c8882415d0b02956b08f69a7c",
+   "kit": null,
+   "llamacpp": "b1397",
+   "variants": [
+    {
+     "name": "fix",
+     "build": {},
+     "config": {
+      "chat": {
+       "bos": "",
+       "system_prefix": "<|im_start|>system\n",
+       "suffix": "<|im_end|>\n",
+       "user_prefix": "<|im_start|>user\n",
+       "assistant_prefix": "<|im_start|>assistant\n",
+       "default_system": "",
+       "system_lead": "Reasoning effort is set to ",
+       "system_lead_separator": "<|im_end|>\n<|im_start|>system\n",
+       "reasoning_instructions": {
+        "low": "low.",
+        "high": "high.",
+        "xhigh": "xhigh."
+       },
+       "reasoning_separator": "",
+       "reasoning_after_lead": true,
+       "reasoning_effort_default": "high",
+       "trim_content": true,
+       "think_open": "<think>",
+       "think_close": "</think>",
+       "history_think": "always",
+       "history_think_scope": "all",
+       "generation_prompt": "<|im_start|>assistant\n<think>",
+       "generation_prompt_plain": "<|im_start|>assistant\n<think></think>",
+       "thinking": "toggle",
+       "thinking_default": true,
+       "starts_in_reasoning": true,
+       "think_end": "</think>",
+       "tools_function_only": false,
+       "tool_line_prefix": "\n",
+       "tool_separator": "",
+       "tools_after_system": false,
+       "tools_prefix": "\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>",
+       "tools_system_separator": "<|im_end|>\n<|im_start|>system\n",
+       "tools_suffix": "\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call>",
+       "call_format": "qwen_xml",
+       "calls_open": "",
+       "calls_close": "",
+       "call_end": "",
+       "call_marker": "<tool_call>",
+       "content_call_separator": "",
+       "call_separator": "",
+       "tool_turn_prefix": "",
+       "tool_item_prefix": "<|im_start|>tool\n",
+       "tool_item_suffix": "\n<|im_end|>\n",
+       "tool_turn_suffix": "",
+       "terminal": "<|im_end|>",
+       "reasoning_off_text": "off."
+      }
+     },
+     "memory_bytes": 84000000000
+    },
+    {
+     "name": "fixnd",
+     "build": {},
+     "config": {
+      "chat": {
+       "bos": "",
+       "system_prefix": "<|im_start|>system\n",
+       "suffix": "<|im_end|>\n",
+       "user_prefix": "<|im_start|>user\n",
+       "assistant_prefix": "<|im_start|>assistant\n",
+       "default_system": "",
+       "system_lead": "Reasoning effort is set to ",
+       "system_lead_separator": "<|im_end|>\n<|im_start|>system\n",
+       "reasoning_instructions": {
+        "low": "low.",
+        "high": "high.",
+        "xhigh": "xhigh."
+       },
+       "reasoning_separator": "",
+       "reasoning_after_lead": true,
+       "reasoning_effort_default": "high",
+       "trim_content": true,
+       "think_open": "<think>",
+       "think_close": "</think>",
+       "history_think": "always",
+       "history_think_scope": "all",
+       "generation_prompt": "<|im_start|>assistant\n<think>",
+       "generation_prompt_plain": "<|im_start|>assistant\n<think></think>",
+       "thinking": "toggle",
+       "thinking_default": true,
+       "starts_in_reasoning": true,
+       "think_end": "</think>",
+       "tools_function_only": false,
+       "tool_line_prefix": "\n",
+       "tool_separator": "",
+       "tools_after_system": false,
+       "tools_prefix": "\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>",
+       "tools_system_separator": "<|im_end|>\n<|im_start|>system\n",
+       "tools_suffix": "\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call>",
+       "call_format": "qwen_xml",
+       "calls_open": "",
+       "calls_close": "",
+       "call_end": "",
+       "call_marker": "<tool_call>",
+       "content_call_separator": "",
+       "call_separator": "",
+       "tool_turn_prefix": "",
+       "tool_item_prefix": "<|im_start|>tool\n",
+       "tool_item_suffix": "\n<|im_end|>\n",
+       "tool_turn_suffix": "",
+       "terminal": "<|im_end|>",
+       "reasoning_off_text": "off."
+      }
+     },
+     "execution": {
+      "draft_depth": 0
+     },
+     "memory_bytes": 84000000000
+    }
    ],
-   "runner": "r9700"
+   "steps": [
+    "func:fix",
+    "perf:fix:1"
+   ],
+   "memory_bytes": 84000000000
+  },
+  {
+   "name": "ud-q6xl-smoke",
+   "runner": "strix",
+   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q6_K_XL-loom@846792f00fb86357c167d5544aa6a7a8e3b94692",
+   "kit": null,
+   "llamacpp": "b1397",
+   "variants": [
+    {
+     "name": "fix",
+     "build": {},
+     "config": {
+      "chat": {
+       "bos": "",
+       "system_prefix": "<|im_start|>system\n",
+       "suffix": "<|im_end|>\n",
+       "user_prefix": "<|im_start|>user\n",
+       "assistant_prefix": "<|im_start|>assistant\n",
+       "default_system": "",
+       "system_lead": "Reasoning effort is set to ",
+       "system_lead_separator": "<|im_end|>\n<|im_start|>system\n",
+       "reasoning_instructions": {
+        "low": "low.",
+        "high": "high.",
+        "xhigh": "xhigh."
+       },
+       "reasoning_separator": "",
+       "reasoning_after_lead": true,
+       "reasoning_effort_default": "high",
+       "trim_content": true,
+       "think_open": "<think>",
+       "think_close": "</think>",
+       "history_think": "always",
+       "history_think_scope": "all",
+       "generation_prompt": "<|im_start|>assistant\n<think>",
+       "generation_prompt_plain": "<|im_start|>assistant\n<think></think>",
+       "thinking": "toggle",
+       "thinking_default": true,
+       "starts_in_reasoning": true,
+       "think_end": "</think>",
+       "tools_function_only": false,
+       "tool_line_prefix": "\n",
+       "tool_separator": "",
+       "tools_after_system": false,
+       "tools_prefix": "\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>",
+       "tools_system_separator": "<|im_end|>\n<|im_start|>system\n",
+       "tools_suffix": "\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call>",
+       "call_format": "qwen_xml",
+       "calls_open": "",
+       "calls_close": "",
+       "call_end": "",
+       "call_marker": "<tool_call>",
+       "content_call_separator": "",
+       "call_separator": "",
+       "tool_turn_prefix": "",
+       "tool_item_prefix": "<|im_start|>tool\n",
+       "tool_item_suffix": "\n<|im_end|>\n",
+       "tool_turn_suffix": "",
+       "terminal": "<|im_end|>",
+       "reasoning_off_text": "off."
+      }
+     },
+     "memory_bytes": 100000000000
+    }
+   ],
+   "steps": [
+    "func:fix",
+    "perf:fix:1"
+   ],
+   "memory_bytes": 100000000000
+  },
+  {
+   "name": "ud-q8xl-smoke",
+   "runner": "strix",
+   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q8_K_XL-loom@615a2f44aca8ae565dbb1cd62fa4e7bf61eddb93",
+   "kit": null,
+   "llamacpp": "b1397",
+   "variants": [
+    {
+     "name": "fix",
+     "build": {},
+     "config": {
+      "chat": {
+       "bos": "",
+       "system_prefix": "<|im_start|>system\n",
+       "suffix": "<|im_end|>\n",
+       "user_prefix": "<|im_start|>user\n",
+       "assistant_prefix": "<|im_start|>assistant\n",
+       "default_system": "",
+       "system_lead": "Reasoning effort is set to ",
+       "system_lead_separator": "<|im_end|>\n<|im_start|>system\n",
+       "reasoning_instructions": {
+        "low": "low.",
+        "high": "high.",
+        "xhigh": "xhigh."
+       },
+       "reasoning_separator": "",
+       "reasoning_after_lead": true,
+       "reasoning_effort_default": "high",
+       "trim_content": true,
+       "think_open": "<think>",
+       "think_close": "</think>",
+       "history_think": "always",
+       "history_think_scope": "all",
+       "generation_prompt": "<|im_start|>assistant\n<think>",
+       "generation_prompt_plain": "<|im_start|>assistant\n<think></think>",
+       "thinking": "toggle",
+       "thinking_default": true,
+       "starts_in_reasoning": true,
+       "think_end": "</think>",
+       "tools_function_only": false,
+       "tool_line_prefix": "\n",
+       "tool_separator": "",
+       "tools_after_system": false,
+       "tools_prefix": "\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>",
+       "tools_system_separator": "<|im_end|>\n<|im_start|>system\n",
+       "tools_suffix": "\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call>",
+       "call_format": "qwen_xml",
+       "calls_open": "",
+       "calls_close": "",
+       "call_end": "",
+       "call_marker": "<tool_call>",
+       "content_call_separator": "",
+       "call_separator": "",
+       "tool_turn_prefix": "",
+       "tool_item_prefix": "<|im_start|>tool\n",
+       "tool_item_suffix": "\n<|im_end|>\n",
+       "tool_turn_suffix": "",
+       "terminal": "<|im_end|>",
+       "reasoning_off_text": "off."
+      }
+     },
+     "memory_bytes": 86000000000
+    }
+   ],
+   "steps": [
+    "func:fix",
+    "perf:fix:1"
+   ],
+   "memory_bytes": 86000000000
   }
- ]
+ ],
+ "full_steps": {
+  "ud-q4xl-r97fix": [
+   "ktest:fix",
+   "func:fix",
+   "perf:fix:1",
+   "perf:fixnd:1",
+   "profile:fix",
+   "c4:fix",
+   "gates:fix:full",
+   "fullctx:fix"
+  ],
+  "ud-q4xl-sfix": [
+   "func:fix",
+   "ktest:fix",
+   "gates:fix:full",
+   "perf:fix:1",
+   "perf:fix:1",
+   "perf:fix:1",
+   "perf:fix:1:long",
+   "perf:fix:1:long",
+   "perf:fix:1:long",
+   "c4:fix",
+   "c4:fixnd"
+  ]
+ }
 }
