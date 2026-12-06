@@ -221,43 +221,83 @@ def _mix_phase(H, HC, W):
     return re.sub(r"%(token|cc|o)\b", r"%m\1", t + q) + "  }\n"
 
 
-def emit(name, geo, mv_src, neg=False):
+def _arrive(k, slot, nwg, fence=True):
+    """Split grid barrier, first half, on counter %sync[slot] with nwg arrivals per generation (lane 0 keeps the target).
+    fence=False: a workgroup that published nothing adds itself without the release fence (which would wait for its
+    outstanding weight loads)."""
+    t = ("  buffer.fence scope(device) ordering(release)\n" if fence else "") + "  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n"
+    order = "acq_rel" if fence else "relaxed"
+    return t + (f"  %gb{k}_l0 = index.cmp eq, %lane, %c0 : index\n"
+                f"  %gtgt{k} = scf.if %gb{k}_l0 -> (i32) {{\n"
+                f"    %sync_v{k} = buffer.view %sync[%zero] : buffer -> view<64xi32>\n    %gone{k} = scalar.constant 1 : i32\n"
+                f"    %gold{k} = view.atomic.rmw<addi> %gone{k}, %sync_v{k}[{slot}] {{ordering = {order}, scope = device}} : i32, view<64xi32> -> i32\n"
+                f"    %gnwg{k} = scalar.constant {nwg} : i32\n    %gq{k} = scalar.divsi %gold{k}, %gnwg{k} : i32\n"
+                f"    %gq1{k} = scalar.addi %gq{k}, %gone{k} : i32\n    %gt{k} = scalar.muli %gq1{k}, %gnwg{k} : i32\n"
+                f"    scf.yield %gt{k} : i32\n  }} else {{\n    scf.yield %zi : i32\n  }}\n")
+
+
+def _wait(k, slot):
+    w = F._grid_wait(None, k)
+    assert w.count(f"%sync_w{k}[0]") == 1
+    return w.replace(f"%sync_w{k}[0]", f"%sync_w{k}[{slot}]")
+
+
+def emit(name, geo, mv_src, neg=False, layout=None):
     """mv_src(K, R): text of the build's 4-token Q8_0 int8 matvec g_mv_q8_0_k{K}_t4_q8_r{R} (gen_llm.mv).
-    neg: the kernel-test negative control (named NAME_negrev): the down phase sums its wave partials in reverse order."""
+    neg: the kernel-test negative control (named NAME_negrev): the down phase sums its wave partials in reverse order.
+    layout (the same bits in every layout; the launch shape and the load schedule differ):
+      "a"  rank/4 workgroups; pp in workgroups w < 4 t after the down loads; up loads after barrier 2 arrives
+      "u"  as "a", but the up loads are issued right after barrier 1 (they stream under the down compute and barrier 2)
+      "s"  rank/4 + 4 TMAX workgroups: the last 4 TMAX run only pp (publish, arrive, exit); the first rank/4 load their down rows
+           at once, arrive without a fence (they publish nothing yet), wait for the pp workgroups, load their up rows, then
+           down, barrier 2 (their own counter), act, up, mix. pp leaves the down workgroups' critical path."""
     if name == "g_hc_fd_zero":
         return F.emit(name, geo)
+    layout = layout or "a"
+    assert layout in ("a", "u", "s"), layout
     m = re.fullmatch(r"g_hc_fx_q8_(post|pp)_x16", name)
     assert m, name
     post = m.group(1) == "post"
     H, HC, R, _ = F._g(geo)
     W = HC * H
     nwg = R // 4
+    nall = nwg + (4 * TMAX if layout == "s" else 0)
     ppn = "g_hc_pp_post_q8_x16" if post else "g_hc_pp_q8_x16"
     pp_src = gen_hc.emit(ppn, geo)
     dn_src = mv_src(W, 1)
     params = (("%y: buffer, %pin: buffer, " if post else "") + "%x: buffer, %w: buffer, %iw: buffer, %hn: buffer, %hq: buffer, "
               "%pout: buffer, %wd: buffer, %hdr: buffer, %wu: buffer, %h: buffer, %hq16: buffer, %sync: buffer")
-    t = F._head(name, params, nwg)
+    t = F._head(name, params, nall)
     t += ("  %zero = index.constant 0 : offset\n  %c0 = index.constant 0 : index\n  %zi = scalar.constant 0 : i32\n"
           "  %wg_id = kernel.workgroup.id<x> : index\n"
-          f"  %wg = index.assume %wg_id [range(%wg_id, 0, {nwg - 1})] : index\n"
+          f"  %wg = index.assume %wg_id [range(%wg_id, 0, {nall - 1})] : index\n"
           "  %lane_id = kernel.workitem.id<x> : index\n"
           f"  %lane = index.assume %lane_id [range(%lane_id, 0, {WG - 1})] : index\n")
     t += gen_hc._q8_consts(R).split("  %q8_mbytes")[0]   # the int8-row constants (%q8_*), not its global views
-    # phase A
-    t += _down_prefetch(R, W)
     binds = {"tokens_arg": "%tokens_arg", "x": "%x", "w": "%w", "iw": "%iw", "hn": "%hn", "hq": "%hq", "pout": "%pout"}
     if post:
         binds.update(y="%y", pin="%pin")
-    pp = _inline(pp_src, "P_", binds, {"kernel.workgroup.id<x> : index": "index.add %wg, %c0x : index"})
-    t += ("  %P_n = index.mul %tokens, %c4x : index\n  %P_on = index.cmp ult, %wg, %P_n : index\n"
-          "  scf.if %P_on {\n" + _ind(pp, 2) + "  }\n")
-    t += F._grid_arrive(geo, 1) + F._grid_wait(geo, 1)
-    # phase B
-    t += _down_phase(dn_src, R, neg)
-    t += F._grid_arrive(geo, 2) + _up_prefetch(H, R) + F._grid_wait(geo, 2)
-    # phase C
-    t += _act_phase(H, HC, R) + _up_phase(H, R) + _mix_phase(H, HC, W)
+    if layout == "s":
+        pp = _inline(pp_src, "P_", binds, {"kernel.workgroup.id<x> : index": "index.sub %wg, %c" + str(nwg) + "x : index"})
+        t += (f"  %S_pp = index.cmp uge, %wg, %c{nwg}x : index\n  scf.if %S_pp {{\n"
+              f"    %P_n0 = index.mul %tokens, %c4x : index\n    %P_n = index.add %P_n0, %c{nwg}x : index\n"
+              "    %P_on = index.cmp ult, %wg, %P_n : index\n    scf.if %P_on {\n" + _ind(pp, 4) + "    }\n"
+              + _ind(_arrive(1, 0, nall), 2) + "  } else {\n")
+        body = _down_prefetch(R, W) + _arrive(3, 0, nall, fence=False) + _wait(3, 0) + _up_prefetch(H, R)
+        body += _down_phase(dn_src, R, neg) + _arrive(2, 16, nwg) + _wait(2, 16)
+        body += _act_phase(H, HC, R) + _up_phase(H, R) + _mix_phase(H, HC, W)
+        t += _ind(body, 2) + "  }\n"
+    else:
+        t += _down_prefetch(R, W)
+        pp = _inline(pp_src, "P_", binds, {"kernel.workgroup.id<x> : index": "index.add %wg, %c0x : index"})
+        t += ("  %P_n = index.mul %tokens, %c4x : index\n  %P_on = index.cmp ult, %wg, %P_n : index\n"
+              "  scf.if %P_on {\n" + _ind(pp, 2) + "  }\n")
+        t += F._grid_arrive(geo, 1) + F._grid_wait(geo, 1)
+        if layout == "u":
+            t += _up_prefetch(H, R) + _down_phase(dn_src, R, neg) + F._grid_arrive(geo, 2) + F._grid_wait(geo, 2)
+        else:
+            t += _down_phase(dn_src, R, neg) + F._grid_arrive(geo, 2) + _up_prefetch(H, R) + F._grid_wait(geo, 2)
+        t += _act_phase(H, HC, R) + _up_phase(H, R) + _mix_phase(H, HC, W)
     t += "  kernel.return\n}\n"
     if neg:
         t = t.replace(f'export("{name}") @{name}(', f'export("{name}_negrev") @{name}_negrev(', 1)

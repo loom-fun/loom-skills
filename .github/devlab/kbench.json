@@ -442,6 +442,30 @@
         "--input-ring-count=32",
         "--profile-final-batch=true"
       ]
+    },
+    {
+      "suite": "dechc_lay",
+      "dir": "dechc_lay",
+      "files": [
+        "bench.loom",
+        "bench_u.loom",
+        "bench_s.loom"
+      ],
+      "case_timing": true,
+      "config": [],
+      "repeats": 4,
+      "tests": [
+        "test_u.loom",
+        "test_s.loom",
+        "test_neg_u.loom",
+        "test_neg_s.loom"
+      ],
+      "args": [
+        "--measure=dispatch_complete",
+        "--batch-size=32",
+        "--max-batches=40",
+        "--input-ring-count=32"
+      ]
     }
   ]
 }
