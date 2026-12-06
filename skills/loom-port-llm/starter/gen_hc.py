@@ -377,7 +377,7 @@ def hc_mix(geo, h16=False, q8=False):
 # ======================================================================================================================
 # g_hc_pp[_post][_ni][_h16|_q8][_live][_kt][_x16|_x16o]: [combine] + per-stream rmsnorm + [inject partials]
 # ======================================================================================================================
-PP_FLAGS = ("post", "cmb", "ni", "h16", "q8", "inv", "live", "kt", "x16", "x16o")
+PP_FLAGS = ("post", "cmb", "ni", "h16", "q8", "inv", "live", "kt", "nox", "dfr", "x16", "x16o")
 
 
 def _cmb_lines(k, KU, H):
@@ -394,10 +394,11 @@ def _cmb_lines(k, KU, H):
     return s + f"  %y{k} = scf.select %cb_live, {prev}, %cb_yo{k} : vector<4xf32>\n"
 
 
-def pp_name(post=False, ni=False, h16=False, q8=False, live=False, kt=False, x16=False, x16o=False, inv=False, cmb=False):
+def pp_name(post=False, ni=False, h16=False, q8=False, live=False, kt=False, x16=False, x16o=False, inv=False, cmb=False, nox=False, dfr=False):
     return ("g_hc_pp" + ("_post" if post else "") + ("_cmb" if cmb else "") + ("_ni" if ni else "") + ("_h16" if h16 else "") + ("_q8" if q8 else "")
             + ("_inv" if inv else "")
-            + ("_live" if live else "") + ("_kt" if kt else "") + ("_x16" if x16 else "") + ("_x16o" if x16o else ""))
+            + ("_live" if live else "") + ("_kt" if kt else "") + ("_nox" if nox else "") + ("_dfr" if dfr else "")
+            + ("_x16" if x16 else "") + ("_x16o" if x16o else ""))
 
 
 def _post_gate(HC, inv, two, z, sg, g):
@@ -417,13 +418,18 @@ def _post_gate(HC, inv, two, z, sg, g):
     return s
 
 
-def hc_pp(geo, post=False, ni=False, h16=False, q8=False, live=False, kt=False, x16=False, x16o=False, inv=False, cmb=False):
+def hc_pp(geo, post=False, ni=False, h16=False, q8=False, live=False, kt=False, x16=False, x16o=False, inv=False, cmb=False, nox=False,
+          dfr=False):
     """inv (prefill.hc.rebuild): no normalized row is stored; the kernel writes the per-stream 1/rms (ir[t, s], 0 on a dead
     row: the fused GEMMs' liveness) and the inject partials only. The g_hc*_xr GEMMs rebuild x_s * ir_s * w from the f16
     residual. Same combine / sum of squares / inject arithmetic as the h16 kernels.
     cmb (choice moe.prefill.hc_combine): the layer's MoE output row is not read from y but combined here, exactly as
     g_moe_combine_sorted16_lv (gated): y = sg[t] * y_shared + sum_k w[t, k] * ys[pos[t, k]] (f16 expert rows, fma chain in k
-    order; a dead token keeps y_shared); extra launch args (rows, ys, pos, wts, sg). geo["moe_used"]: k."""
+    order; a dead token keeps y_shared); extra launch args (rows, ys, pos, wts, sg). geo["moe_used"]: k.
+    nox / dfr (choice prefill.hc.defer_res): the residual is stored once per layer. nox (the attention mixer's post kernel)
+    skips the x16 store and writes its inject weight g[t, s] (extra arg gout); dfr (the FFN mixer's) first redoes that update,
+    x16 = f16(x16 + y2 * g2[t, s]) in registers (extra args y2, g2: the nox kernel's y and gout), then its own. Same values
+    in the same order as two plain post kernels."""
     H, HC, R, eps = _g(geo)
     assert not inv or (live and x16 and not (h16 or q8 or kt or ni)), "gen_hc: inv is the live x16 form with no hn store"
     assert not (h16 and q8), "gen_hc: hn is either f16 (h16) or f32 + int8 rows (q8)"
@@ -434,11 +440,13 @@ def hc_pp(geo, post=False, ni=False, h16=False, q8=False, live=False, kt=False, 
     W = HC * H
     inj = not ni
     assert not cmb or (post and live), "gen_hc: cmb folds the MoE combine into the live post kernels"
-    name = pp_name(post, ni, h16, q8, live, kt, x16, x16o, inv, cmb)
+    assert not (nox or dfr) or (post and x16 and not (nox and dfr) and not cmb and not ni), "gen_hc: nox / dfr are x16 post forms"
+    name = pp_name(post, ni, h16, q8, live, kt, x16, x16o, inv, cmb, nox, dfr)
     params = ("%y: buffer, %pin: buffer, " if post else "") + "%x: buffer, " + ("%xout: buffer, " if x16o else "") + "%w: buffer, "
     params += ("%iw: buffer, " if inj else "") + ("%ir: buffer" if inv else "%hn: buffer") + (", %hq: buffer" if q8 else "") + (", %pout: buffer" if inj else "")
     params += (", %scales: buffer" if h16 else "") + (", %info: buffer" if live else "")
     params += ", %cb_rows_arg: index, %ys: buffer, %pos: buffer, %wts: buffer, %sg: buffer" if cmb else ""
+    params += ", %gout: buffer" if nox else ", %y2: buffer, %g2: buffer" if dfr else ""
     xt = "f16" if (x16 or x16o) else "f32"
     t = (_head_stream(name, params, HC)
          + "  %zero = index.constant 0 : offset\n  %zero_f = scalar.constant 0.0 : f32\n"
@@ -460,6 +468,16 @@ def hc_pp(geo, post=False, ni=False, h16=False, q8=False, live=False, kt=False, 
           f"  %eps = scalar.constant {eps} : f32\n")
     if post:
         t += f"  %y_view = buffer.view %y[%zero] : buffer -> view<[%tokens]x{H}xf32>\n" + _post_gate(HC, "inv_ns_in", "two_in", "zin", "sin", "gin")
+    if nox:
+        t += ("  %gx_c0 = index.constant 0 : index\n  %gx_first = index.cmp eq, %lane, %gx_c0 : index\n"
+              "  scf.if %gx_first {\n"
+              f"    %gx_view = buffer.view %gout[%zero] : buffer -> view<[%tokens]x{HC}xf32>\n"
+              f"    view.store %gin, %gx_view[%token, %s] : f32, view<[%tokens]x{HC}xf32>\n  }}\n")
+    if dfr:
+        t += (f"  %y2_view = buffer.view %y2[%zero] : buffer -> view<[%tokens]x{H}xf32>\n"
+              f"  %g2_view = buffer.view %g2[%zero] : buffer -> view<[%tokens]x{HC}xf32>\n"
+              f"  %g2s = view.load %g2_view[%token, %s] : view<[%tokens]x{HC}xf32> -> f32\n"
+              "  %g2v = vector.splat %g2s : vector<4xf32>\n")
     if cmb:
         KU = int(geo["moe_used"])
         t += (f"  %cb_rows = index.assume %cb_rows_arg [range(%cb_rows_arg, 1, 1048576)] : index\n"
@@ -491,7 +509,17 @@ def hc_pp(geo, post=False, ni=False, h16=False, q8=False, live=False, kt=False, 
         ss_prev = "%zero_f" if k == 0 else f"%ss{k - 1}"
         t += f"  %o{k} = index.constant {off} : index\n  %ci{k}_raw = index.add %base, %o{k} : index\n"
         b = f"  %ci{k} = index.assume %ci{k}_raw [range(%ci{k}_raw, 0, {W - VEC}), multiple_of(%ci{k}_raw, {VEC})] : index\n"
-        if x16 or x16o:
+        if dfr:   # the attention mixer's deferred update first (its y and gate), rounded to f16 as its store would have been
+            b += (f"  %x{k}_d_h = vector.load %x_view[%token, %ci{k}] : view<[%tokens]x{W}xf16> -> vector<4xf16>\n"
+                  f"  %x{k}_d = vector.extf %x{k}_d_h : vector<4xf16> to vector<4xf32>\n"
+                  f"  %y2c{k}_raw = index.add %first, %o{k} : index\n"
+                  f"  %y2c{k} = index.assume %y2c{k}_raw [range(%y2c{k}_raw, 0, {H - VEC}), multiple_of(%y2c{k}_raw, {VEC})] : index\n"
+                  f"  %y2{k} = vector.load %y2_view[%token, %y2c{k}] : view<[%tokens]x{H}xf32> -> vector<4xf32>\n"
+                  f"  %iy2{k} = vector.mulf %y2{k}, %g2v : vector<4xf32>\n"
+                  f"  %xd{k} = vector.addf %x{k}_d, %iy2{k} : vector<4xf32>\n"
+                  f"  %x{k}_in_h = vector.fptrunc %xd{k} : vector<4xf32> to vector<4xf16>\n"
+                  f"  %x{k}_in = vector.extf %x{k}_in_h : vector<4xf16> to vector<4xf32>\n")
+        elif x16 or x16o:
             b += (f"  %x{k}_in_h = vector.load %x_view[%token, %ci{k}] : view<[%tokens]x{W}xf16> -> vector<4xf16>\n"
                   f"  %x{k}_in = vector.extf %x{k}_in_h : vector<4xf16> to vector<4xf32>\n")
         else:
@@ -503,7 +531,9 @@ def hc_pp(geo, post=False, ni=False, h16=False, q8=False, live=False, kt=False, 
                      _cmb_lines(k, int(geo["moe_used"]), H))
                   + f"  %iy{k} = vector.mulf %y{k}, %gv : vector<4xf32>\n"
                   f"  %x{k} = vector.addf %x{k}_in, %iy{k} : vector<4xf32>\n")
-            if x16:
+            if x16 and nox:   # prefill.hc.defer_res: the FFN mixer's dfr kernel stores this update
+                pass
+            elif x16:
                 b += (f"  %x{k}_h = vector.fptrunc %x{k} : vector<4xf32> to vector<4xf16>\n"
                       f"  vector.store %x{k}_h, %x_view[%token, %ci{k}] : vector<4xf16>, view<[%tokens]x{W}xf16>\n")
             elif x16o:
@@ -944,6 +974,7 @@ PP_VARIANTS += [{"post": 1, "ni": 1}, {"post": 1, "ni": 1, "h16": 1}, {"post": 1
                 {"post": 1, "ni": 1, "h16": 1, "live": 1, "x16o": 1}, {"post": 1, "ni": 1, "h16": 1, "x16o": 1},
                 {"post": 1, "ni": 1, "q8": 1}, {"post": 1, "ni": 1, "q8": 1, "x16o": 1}]
 PP_VARIANTS += [{"inv": 1, "live": 1, "x16": 1}, {"post": 1, "inv": 1, "live": 1, "x16": 1}]   # prefill.hc.rebuild
+PP_VARIANTS += [{"post": 1, "h16": 1, "live": 1, "kt": 1, d: 1, "x16": 1} for d in ("nox", "dfr")]   # prefill.hc.defer_res
 
 OTHER = ["g_hc_spread", "g_hc_spread_x16", "g_hc_spread_lv", "g_hc_spread_lv_x16",
          "g_hc_act", "g_hc_act_lv", "g_hc_act_ks", "g_hc_act_q8", "g_hc_act_ks_f16",
@@ -1069,7 +1100,7 @@ def emit(name, geo):
     return text
 
 
-def _dead_skip(text, name, HC, per_token, h16=None):
+def _dead_skip(text, name, HC, per_token, h16=None, tile=0):
     """choice prefill.hc.post_skip (_dsk): a dead row (info word 2 == 0: a finished or padding row of the chunk) writes only its
     1/rms = 0 (the fused GEMMs' liveness) and zero inject partials, and skips the residual update and both reductions.
     h16 = (H, kt) for the h16 live post kernels (prefill.hc.rebuild off): a dead row writes what the full kernel's live mask
@@ -1113,6 +1144,21 @@ def _dead_skip(text, name, HC, per_token, h16=None):
                        f"    vector.store %ds_zh, %ds_hn[%ds_kc{k}, %token, %ds_ko{k}] : vector<4xf16>, view<{W // KT}x[%tokens]x{KT}xf16>\n")
             else:
                 hz += f"    vector.store %ds_zh, %ds_hn[%token, %ds_ci{k}] : vector<4xf16>, view<[%tokens]x{W}xf16>\n"
+    if h16 and tile:   # choice prefill.hc.dead_tile (_dskt): the zero hn row only inside a tile-row block with a live row; the
+        # fused GEMMs skip a whole dead tile (all row scales 0) without reading its hn rows
+        assert tile == WG, "gen_hc: one lane per row of the tile"
+        hz = ("    %dt_ct = index.constant " + str(tile) + " : index\n    %dt_tile = index.div %token, %dt_ct : index\n"
+              "    %dt_r0 = index.mul %dt_tile, %dt_ct : index\n    %dt_r = index.add %dt_r0, %lane : index\n"
+              "    %dt_in = index.cmp ult, %dt_r, %tokens : index\n    %dt_i1 = scalar.constant 1 : i32\n"
+              "    %dt_w = scf.if %dt_in -> (i32) {\n"
+              "      %dt_rr = index.assume %dt_r [lt(%dt_r, %tokens)] : index\n"
+              "      %dt_v = view.load %ds_info[%dt_rr, 2] : view<[%tokens]x4xi32> -> i32\n"
+              "      %dt_nz = scalar.cmpi ne, %dt_v, %ds_i0 : i32\n"
+              "      %dt_f = scf.select %dt_nz, %dt_i1, %ds_i0 : i32\n      scf.yield %dt_f : i32\n"
+              "    } else {\n      scf.yield %ds_i0 : i32\n    }\n"
+              "    %dt_sum = kernel.workgroup.reduce<addi> %dt_w : i32\n"
+              "    %dt_live = scalar.cmpi ne, %dt_sum, %ds_i0 : i32\n    scf.if %dt_live {\n"
+              + "".join(("  " + l) if l.strip() else l for l in hz.splitlines(True)) + "    }\n")
     els = ("  } else {\n    %ds_c0 = index.constant 0 : index\n    %ds_first = index.cmp eq, %lane, %ds_c0 : index\n"
            "    scf.if %ds_first {\n      %ds_zf = scalar.constant 0.0 : f32\n"
            + ("" if h16 else f"      %ds_ir = buffer.view %ir[%ds_zero] : buffer -> view<[%tokens]x{HC}xf32>\n")
@@ -1122,13 +1168,17 @@ def _dead_skip(text, name, HC, per_token, h16=None):
 
 
 def _emit(name, geo):
+    if "_dskt_" in name:   # choice prefill.hc.dead_tile: the h16 kt dead-row form that skips hn rows of whole dead 256-row tiles
+        base = name.replace("_dskt_", "_", 1)
+        assert re.fullmatch(r"g_hc_pp_post(_cmb)?_h16_live_kt(_nox|_dfr)?_x16", base), name
+        return _dead_skip(_emit(base, geo), name, int(geo["hc"]), False, h16=(int(geo["hidden"]), True), tile=WG)
     if "_dsk_" in name:   # choice prefill.hc.post_skip: the dead-row early-out form of an inv post kernel
         base = name.replace("_dsk_", "_", 1)
-        if re.fullmatch(r"g_hc_pp_post(_cmb)?_h16_live(_kt)?_x16", base):   # prefill.hc.rebuild off: the h16 live post kernels
+        if re.fullmatch(r"g_hc_pp_post(_cmb)?_h16_live(_kt)?(_nox|_dfr)?_x16", base):   # prefill.hc.rebuild off: the h16 live post kernels
             return _dead_skip(_emit(base, geo), name, int(geo["hc"]), False, h16=(int(geo["hidden"]), "_kt_" in base))
         assert re.fullmatch(r"g_hc_p[pt]_post(_cmb)?_inv_live_x16", base), name
         return _dead_skip(_emit(base, geo), name, int(geo["hc"]), base.startswith("g_hc_pt"))
-    m = re.fullmatch(r"g_hc_pp((?:_(?:post|cmb|ni|h16|q8|inv|live|kt|x16o|x16))*)", name)
+    m = re.fullmatch(r"g_hc_pp((?:_(?:post|cmb|ni|h16|q8|inv|live|kt|nox|dfr|x16o|x16))*)", name)
     if m:
         flags = m.group(1).split("_")[1:]
         assert len(set(flags)) == len(flags) and set(flags) <= set(PP_FLAGS), name
