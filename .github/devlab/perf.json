@@ -1,5 +1,5 @@
 {
- "_comment": "Penalized MTP proposals (draft.propose.penalize) vs s16: kernel tests, the dev gates with the spec gate's penalized requests, and the decode A/B (tokens/step, tok/s) at the thinking-off and thinking-on sampled settings.",
+ "_comment": "Penalized MTP proposals vs s16 decode A/B on Strix, one package per server (the two-package ab server faulted): tokens/step and tok/s at thinking-off greedy / presence 1.5 and thinking-on sampled with / without presence. Gates passed in run 47684904888.",
  "memory_bytes": 83000000000,
  "llama_spec": "matched",
  "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
@@ -7,7 +7,7 @@
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "pp-strix-ab",
+   "name": "pp-strix-ab-s16",
    "runner": "strix",
    "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
    "memory_bytes": 83000000000,
@@ -33,7 +33,23 @@
       "2"
      ],
      "ref": "5b2fb956d75ac6bf2474139fa87cfd9f66fb42ff"
-    },
+    }
+   ],
+   "steps": [
+    "ab:4:off:t0,t0.7_p0.8_k20_pp1.5",
+    "ab:4:on:t1_p0.95_k20,t1_p0.95_k20_pp1.5",
+    "ab:4:off:t0,t0.7_p0.8_k20_pp1.5",
+    "ab:4:on:t1_p0.95_k20,t1_p0.95_k20_pp1.5"
+   ]
+  },
+  {
+   "name": "pp-strix-ab-pp",
+   "runner": "strix",
+   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
+   "memory_bytes": 83000000000,
+   "kit": null,
+   "llamacpp": "b1397",
+   "variants": [
     {
      "name": "pp",
      "build": {
@@ -61,91 +77,6 @@
     "ab:4:on:t1_p0.95_k20,t1_p0.95_k20_pp1.5",
     "ab:4:off:t0,t0.7_p0.8_k20_pp1.5",
     "ab:4:on:t1_p0.95_k20,t1_p0.95_k20_pp1.5"
-   ]
-  },
-  {
-   "name": "pp-strix-gates",
-   "runner": "strix",
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
-   "memory_bytes": 83000000000,
-   "kit": null,
-   "llamacpp": "b1397",
-   "env": {
-    "SPEC_PENALTIES": "1"
-   },
-   "variants": [
-    {
-     "name": "pp",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74",
-      "PROPOSE_PENALIZE": "1"
-     },
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80",
-      "--draft-depth",
-      "2"
-     ],
-     "ref": "7f2e0e27b1b0bdda738f15d16c5722061fd03161"
-    }
-   ],
-   "steps": [
-    "ktest:pp",
-    "gates:pp:dev"
-   ]
-  },
-  {
-   "name": "pp-r9700-gates",
-   "runner": "r9700",
-   "llama_kv_rocm": 40960,
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
-   "require_preset_r9700": true,
-   "memory_bytes_r9700": 33800000000,
-   "served_context": 262144,
-   "kit": null,
-   "llamacpp": "b1397",
-   "env": {
-    "SPEC_PENALTIES": "1"
-   },
-   "variants": [
-    {
-     "name": "pp",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74",
-      "PROPOSE_PENALIZE": "1"
-     },
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80",
-      "--draft-depth",
-      "2"
-     ],
-     "ref": "7f2e0e27b1b0bdda738f15d16c5722061fd03161",
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ]
-    }
-   ],
-   "steps": [
-    "ktest:pp",
-    "gates:pp:dev"
    ]
   }
  ]
