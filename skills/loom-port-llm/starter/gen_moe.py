@@ -252,6 +252,213 @@ kernel.def export("g_moe_route") @g_moe_route(%tokens: index) {{
 """
 
 
+def _wave_topk_tail(tail, E, KU):
+    """g_moe_route_xk's top-k in one wave: the softmax stays a workgroup reduction (same max and sum, so the same probabilities
+    bit for bit), the probabilities go to LDS and wave 0 runs the KU rounds with subgroup reductions only (lane l holds experts
+    l*NL .. l*NL+NL-1; per round the largest probability, ties to the lowest expert index, as g_moe_route's workgroup rounds pick
+    them). The weight sum adds the winners' probabilities in round order from 0 (g_moe_route's per-round sum of one non-zero value
+    is that value exactly), so ids and weights match g_moe_route exactly."""
+    NL = E // 32
+    cut = "  %ids_view = buffer.view %ids[%zero]"
+    a = tail.index(cut)
+    head = tail[:a]
+    assert "%score0 = scf.select %in_range, %prob, %removed : f32" in head
+    T = [head + f"""  scf.if %in_range {{
+    %pe = index.assume %tb [range(%tb, 0, {E - 1})] : index
+    view.store %score0, %lg_view[%pe] : f32, view<{E}xf32>
+  }}
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %ids_view = buffer.view %ids[%zero] : buffer -> view<[%tokens]x{KU}xi32>
+  %wts_view = buffer.view %wts[%zero] : buffer -> view<[%tokens]x{KU}xf32>
+  %wz = index.cmp eq, %wave, %c0 : index
+  scf.if %wz {{
+  %cNL = index.constant {NL} : index
+  %lb = index.mul %lane, %cNL : index
+  %lb32 = index.cast %lb : index to i32
+  %big_id = scalar.constant 1000000 : i32
+  %minus_inf = scalar.constant -3.0e38 : f32
+"""]
+    for j in range(NL):
+        T.append(f"""  %ej{j}_r = index.add %lb, %c{j}_nl : index
+  %ej{j} = index.assume %ej{j}_r [range(%ej{j}_r, 0, {E - 1})] : index
+  %v{j}_0 = view.load %lg_view[%ej{j}] : view<{E}xf32> -> f32
+""".replace(f"%c{j}_nl", f"%cnl{j}"))
+        T.insert(-1, f"  %cnl{j} = index.constant {j} : index\n")
+    T.append("  %sum_0 = scalar.addf %zero_f, %zero_f : f32\n  %mw_0 = scalar.addf %zero_f, %zero_f : f32\n")
+    for r in range(KU):
+        # lane-local best, ties to the lowest slot (strictly greater replaces)
+        T.append(f"  %bs{r}_0 = scalar.addf %v0_{r}, %zero_f : f32\n  %bj{r}_0 = scalar.constant 0 : i32\n")
+        for j in range(1, NL):
+            T.append(f"""  %gt{r}_{j} = scalar.cmpf ogt, %v{j}_{r}, %bs{r}_{j - 1} : f32
+  %bs{r}_{j} = scf.select %gt{r}_{j}, %v{j}_{r}, %bs{r}_{j - 1} : f32
+  %jc{r}_{j} = scalar.constant {j} : i32
+  %bj{r}_{j} = scf.select %gt{r}_{j}, %jc{r}_{j}, %bj{r}_{j - 1} : i32
+""")
+        L = NL - 1
+        T.append(f"""  %best{r} = kernel.subgroup.reduce<maxnumf> %bs{r}_{L} : f32
+  %isb{r} = scalar.cmpf oeq, %bs{r}_{L}, %best{r} : f32
+  %myid{r} = scalar.addi %lb32, %bj{r}_{L} : i32
+  %cand{r} = scf.select %isb{r}, %myid{r}, %big_id : i32
+  %win{r} = kernel.subgroup.reduce<minsi> %cand{r} : i32
+  %won{r} = scalar.cmpi eq, %win{r}, %cand{r} : i32
+  %rc{r} = index.constant {r} : index
+  %isr{r} = index.cmp eq, %lane, %rc{r} : index
+  scf.if %isr{r} {{
+    view.store %win{r}, %ids_view[%token, %rc{r}] : i32, view<[%tokens]x{KU}xi32>
+  }}
+  %mw_{r + 1} = scf.select %isr{r}, %best{r}, %mw_{r} : f32
+  %sum_{r + 1} = scalar.addf %sum_{r}, %best{r} : f32
+""")
+        for j in range(NL):
+            T.append(f"""  %jk{r}_{j} = scalar.constant {j} : i32
+  %hit{r}_{j}a = scalar.cmpi eq, %bj{r}_{L}, %jk{r}_{j} : i32
+  %hit{r}_{j} = scalar.andi %hit{r}_{j}a, %won{r} : i1
+  %v{j}_{r + 1} = scf.select %hit{r}_{j}, %minus_inf, %v{j}_{r} : f32
+""")
+    T.append(f"""  %min_sum = scalar.constant 6.103515625e-05 : f32
+  %wsum = scalar.maxnumf %sum_{KU}, %min_sum : f32
+  %cKUw = index.constant {KU} : index
+  %wl = index.cmp ult, %lane, %cKUw : index
+  scf.if %wl {{
+    %lk = index.assume %lane [range(%lane, 0, {KU - 1})] : index
+    %wn = scalar.divf %mw_{KU}, %wsum : f32
+    view.store %wn, %wts_view[%token, %lk] : f32, view<[%tokens]x{KU}xf32>
+  }}
+  }}
+""")
+    return "".join(T)
+
+
+def route_lg():
+    """choice moe.route.decode_lg (MOE_ROUTE_LG=W, opt-in, 0 = off): the decode router as two launches, g_moe_route_xt (logits:
+    E / W workgroups of W waves, one expert per wave, each wave's weight row read once for all tokens of the step) and
+    g_moe_route_xk (one 256-thread workgroup per token: g_moe_route's softmax and top-k on the stored logits; with
+    MOE_ROUTE_LG_SG=1 also the shared-expert gate g_moe_shared_gate_f32 computes)."""
+    return int(os.environ.get("MOE_ROUTE_LG", "0") or 0)
+
+
+def route_lg_sg():
+    return bool(route_lg()) and os.environ.get("MOE_ROUTE_LG_SG", "0").strip().lower() not in ("", "0", "false", "no", "off")
+
+
+def route_lg_kernels(H, E, KU, gating, norm, bias, wty="f32", scale=1.0):
+    """choice moe.route.decode_lg: g_moe_route_xt + g_moe_route_xk[_sg] (gen_llm.moe_kernels adds them; its post-pass rewires
+    the decode router launches)."""
+    return route_decode_lg(H, E, wty, route_lg()) + route_decode_tk(H, E, KU, gating, norm, bias, wty, scale, sg=route_lg_sg())
+
+
+def route_decode_lg(H, E, wty="f32", W=2):
+    """g_moe_route_xt: rlg[t, e] = h[t] . Wr[e] for every token of a decode step, the arithmetic of g_moe_route's logit
+    (lane l sums dot(chunk l) + dot(chunk l + 32) + ... from 0, then the wave sum), so the same bits. Workgroup = W waves,
+    wave = one expert: its weight chunks are loaded once (all at kernel start) and dotted with each token's h chunks (L2)."""
+    HG = H // 32
+    NI = HG // 32
+    assert HG % 32 == 0 and E % W == 0
+    ld = lambda i: (f"""  %wr{i} = vector.load %w_view[%e, %bg{i}, %c0] : view<{E}x{HG}x32xbf16> -> vector<32xbf16>
+  %wv{i} = vector.extf %wr{i} : vector<32xbf16> to vector<32xf32>""" if wty == "bf16" else
+                    f"""  %wv{i} = vector.load %w_view[%e, %bg{i}, %c0] : view<{E}x{HG}x32xf32> -> vector<32xf32>""")
+    body = "".join(f"""  %gi{i} = index.constant {32 * i} : index
+  %gr{i} = index.add %lane, %gi{i} : index
+  %bg{i} = index.assume %gr{i} [range(%gr{i}, 0, {HG - 1})] : index
+{ld(i)}
+""" for i in range(NI))
+    dots = "".join(f"""    %xv{i} = vector.load %x_view[%tok, %bg{i}, %c0] : view<[%tokens]x{HG}x32xf32> -> vector<32xf32>
+    %d{i} = vector.dotf<reassoc|contract> %wv{i}, %xv{i}, %zero_f : vector<32xf32>, vector<32xf32>, f32
+    %a{i} = scalar.addf {"%zero_f" if i == 0 else f"%a{i - 1}"}, %d{i} : f32
+""" for i in range(NI))
+    return f"""
+// Router logits for all tokens of a decode step: wave = expert (weights read once), lane = 32-value chunks (g_moe_route's order).
+kernel.def export("g_moe_route_xt") @g_moe_route_xt(%tokens: index) {{
+  %c1 = index.constant 1 : index
+  %cwg = index.constant {E // W} : index
+  %cth = index.constant {32 * W} : index
+  kernel.launch.config workgroups(%cwg, %c1, %c1) workgroup_size(%cth, %c1, %c1) : index
+}} launch(%tokens_arg: index, %x: buffer, %w: buffer, %rlg: buffer) {{
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
+  %wg_id = kernel.workgroup.id<x> : index
+  %wg = index.assume %wg_id [range(%wg_id, 0, {E // W - 1})] : index
+  %wave_id = kernel.subgroup.id : index
+  %wave = index.assume %wave_id [range(%wave_id, 0, {W - 1})] : index
+  %lane_id = kernel.subgroup.lane.id : index
+  %lane = index.assume %lane_id [range(%lane_id, 0, 31)] : index
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %cW = index.constant {W} : index
+  %zero_f = scalar.constant 0.0 : f32
+  %e_raw = index.madd %wg, %cW, %wave : index
+  %e = index.assume %e_raw [range(%e_raw, 0, {E - 1})] : index
+  %x_view = buffer.view %x[%zero] : buffer -> view<[%tokens]x{HG}x32xf32>
+  %w_view = buffer.view %w[%zero] : buffer -> view<{E}x{HG}x32x{wty}>
+  %rlg_view = buffer.view %rlg[%zero] : buffer -> view<[%tokens]x{E}xf32>
+  %first = index.cmp eq, %lane, %c0 : index
+{body}  scf.for %tt = [%c0 to %tokens step %c1] {{
+    %tok = index.assume %tt [lt(%tt, %tokens)] : index
+{dots}    %logit = kernel.subgroup.reduce<addf> %a{NI - 1} : f32
+    scf.if %first {{
+      view.store %logit, %rlg_view[%tok, %e] : f32, view<[%tokens]x{E}xf32>
+    }}
+  }}
+  kernel.return
+}}
+"""
+
+
+def route_decode_tk(H, E, KU, gating, norm, bias, wty="f32", scale=1.0, sg=False):
+    """g_moe_route_xk: g_moe_route with its logits read from rlg (g_moe_route_xt) instead of computed: one 256-thread
+    workgroup per token, the same softmax and top-k text (same experts, order and weights). sg: g_moe_shared_gate_f32's
+    body first (threads 0..HG-1 one 32-value chunk each, the same workgroup sum and sigmoid: the same sg bits)."""
+    T = route_decode(H, E, KU, gating, norm, bias, wty, scale)
+    name = "g_moe_route_xk" + ("_sg" if sg else "")
+    T = _rep1(T, 'kernel.def export("g_moe_route") @g_moe_route(', f'kernel.def export("{name}") @{name}(')
+    T = _rep1(T, "%ids: buffer, %wts: buffer) {", "%ids: buffer, %wts: buffer, %rlg: buffer" + (", %wsg: buffer, %sg: buffer" if sg else "") + ") {")
+    a = T.index("  %cU = index.constant ")
+    head = """  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %t0 = kernel.workitem.id<x> : index
+  %tb = index.assume %t0 [range(%t0, 0, 255)] : index
+  %in_range = index.cmp ult, %tb, %cE : index
+"""
+    b = T.index(head)
+    HG = H // 32
+    sgt = f"""  %sg_t0 = kernel.workitem.id<x> : index
+  %sg_tid = index.assume %sg_t0 [range(%sg_t0, 0, 255)] : index
+  %sg_c256 = index.constant 256 : index
+  %sg_w_view = buffer.view %wsg[%zero] : buffer -> view<{HG}x32xf32>
+  %sg_part = scf.for %sg_g = [%sg_tid to %cHG step %sg_c256](%sg_acc = %zero_f : f32) -> (f32) {{
+    %sg_bg = index.assume %sg_g [range(%sg_g, 0, {HG - 1})] : index
+    %sg_xv = vector.load %x_view[%token, %sg_bg, %c0] : view<[%tokens]x{HG}x32xf32> -> vector<32xf32>
+    %sg_wv = vector.load %sg_w_view[%sg_bg, %c0] : view<{HG}x32xf32> -> vector<32xf32>
+    %sg_d = vector.dotf<reassoc|contract> %sg_wv, %sg_xv, %zero_f : vector<32xf32>, vector<32xf32>, f32
+    %sg_nx = scalar.addf %sg_acc, %sg_d : f32
+    scf.yield %sg_nx : f32
+  }}
+  %sg_dot = kernel.workgroup.reduce<addf> %sg_part : f32
+  %sg_first = index.cmp eq, %sg_tid, %c0 : index
+  scf.if %sg_first {{
+    %sg_gate = scalar.logisticf<afn> %sg_dot : f32
+    %sg_view = buffer.view %sg[%zero] : buffer -> view<[%tokens]xf32>
+    view.store %sg_gate, %sg_view[%token] : f32, view<[%tokens]xf32>
+  }}
+""" if sg else ""
+    load = f"""  %rl_t0 = kernel.workitem.id<x> : index
+  %rl_tb = index.assume %rl_t0 [range(%rl_t0, 0, 255)] : index
+  %rl_in = index.cmp ult, %rl_tb, %cE : index
+  %rlg_view = buffer.view %rlg[%zero] : buffer -> view<[%tokens]x{E}xf32>
+  scf.if %rl_in {{
+    %rl_e = index.assume %rl_tb [range(%rl_tb, 0, {E - 1})] : index
+    %rl_v = view.load %rlg_view[%token, %rl_e] : view<[%tokens]x{E}xf32> -> f32
+    view.store %rl_v, %lg_view[%rl_e] : f32, view<{E}xf32>
+  }}
+"""
+    T = T[:a] + sgt + load + T[b:]
+    if gating == 1 and norm and not bias and scale == 1.0 and E % 32 == 0:
+        c = T.index(head) + len(head)
+        tail = T[c:]
+        assert tail.endswith("  kernel.return\n}\n")
+        T = T[:c] + _wave_topk_tail(tail[:-len("  kernel.return\n}\n")], E, KU) + "  kernel.return\n}\n"
+    return T
+
+
 def route_prefill(H, E, KU, gating, norm, bias, wty="f32", scale=1.0):
     """g_moe_route_tr, for prefill epochs (t >= 64; decode keeps g_moe_route: one token per workgroup, wide loads in
     flight, was 34 % faster per decode step). Router logits (f32 or bf16 weights) into LDS, then the top-k per token.
