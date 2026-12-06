@@ -1,20 +1,20 @@
 {
- "_comment": "UD-Q4_K_XL R9700 preset at 196608 positions (262144 refused its full-context request at 33.8e9): func, full context, perf, 4 streams.",
+ "_comment": "UD-Q4_K_XL R9700 preset at 229376 positions (196608 completes, 262144 refused at 33.8e9).",
  "memory_bytes": 84000000000,
  "llama_spec": "matched",
- "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@11bee5642a5d02d7831eccfa9cb22aeffed7d024",
+ "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@20e938f9cae3641aa441c706594421d0c97ba931",
  "kit": null,
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "ud-q4xl-r97c196",
+   "name": "ud-q4xl-r97c229",
    "runner": "r9700",
-   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@11bee5642a5d02d7831eccfa9cb22aeffed7d024",
+   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@20e938f9cae3641aa441c706594421d0c97ba931",
    "llama_kv_rocm": 40960,
    "repeat_rows": 3,
    "require_preset_r9700": true,
    "memory_bytes_r9700": 33800000000,
-   "served_context": 196608,
+   "served_context": 229376,
    "kit": null,
    "llamacpp": "b1397",
    "variants": [
@@ -44,13 +44,8 @@
     "func:card",
     "fullctx:card",
     "perf:card:1",
-    "perf:card:1",
-    "perf:card:1",
     "perf:card:1:long",
-    "perf:card:1:long",
-    "perf:card:1:long",
-    "c4:card",
-    "c4:nodraft"
+    "c4:card"
    ]
   }
  ],
