@@ -51,7 +51,8 @@ byte-identical files.
       drafted-token acceptance of their decode requests (perf.py "acceptance", c4_steady.py JSON lines) give each
       drafted metric its session's "acceptance" (median over the sessions).
       streams4 (methodology rule 4: drafting when it is faster): --c4-loom is the shipped preset's c4 (its drafting gate decides; a drafted
-      run's acceptance is the row's; "loom_load": "preset", or "nodraft" with --c4-loom-nodraft for the draft_depth 0 variant's run); --c4-llama the baseline engine undrafted and --c4-llama-drafted with its drafting flags (or
+      run's acceptance is the row's; "loom_load": --c4-loom-load preset|nodraft, preset by default for a run that drafted, unstated for an older log;
+      "loom_drafted": whether the run drafted, from its acceptance and per-stream counts); --c4-llama the baseline engine undrafted and --c4-llama-drafted with its drafting flags (or
       unsupported:REASON): the faster is the row's baseline ("baseline_drafting"), the slower kept as "baseline_alternative".
       --backend B --merge-rows: this session's rows of the further backend replace those rows of the stored session at build (its other
       rows stay; each replaced row records its job as "baseline_from"); without it the session replaces the stored one.
@@ -130,7 +131,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 from card_lib import (DEFAULT_GPU, DRAFTED_ROWS, EVIDENCE_ID, GPUS, METRIC_KEYS, PERF_SOURCE_KINDS, perf_source_ok,  # noqa: E402
                       HF, RETIRED_GATES, ROOFLINE_METRIC, SCHEMA_ID, build_tag, card_metrics, derived_tags, dumps, gate_applies, gpu_from_device,
                       gpu_view, load_info, load_json, load_package, metric_applies, native_context, over_context, package_facts,
-                      programs_sha256, require_valid, gpu_preset_name, with_fit_preset, served_context, fit_served_context, upstream_facts, with_gate_features, write_json,
+                      programs_sha256, require_valid, gpu_preset, gpu_preset_name, with_fit_preset, served_context, fit_served_context, upstream_facts, with_gate_features, write_json,
                       SERVE_HEADROOM, registry, fit_rows, non_targets, load_device_results, validate_device_results, with_device_preset, DEVICE_RESULTS_ID, card_serve_args, quick_start, serves,
                       historical_xsj_gate, xsj_enabled, xsj_evidence_errors, xsj_measurement_errors, xsj_vulkan_comparison_errors,
                       CAVEAT_MAX, DEVICE_RESULTS_DIR, text_errors)
@@ -1032,6 +1033,40 @@ def faster_streams4(metrics, drafted):
         m["baseline_alternative"] = {k: v for k, v in other.items() if v is not None or k == "baseline"}
 
 
+def c4_drafted(path):
+    """Whether a c4_steady.py log's server drafted: True when a run reports acceptance, False when every run decoded one token per
+    event on every stream (no drafted token accepted or proposed), None when the log cannot tell (an older log without the counts)."""
+    runs = []
+    for line in open(path, encoding="utf-8", errors="replace"):
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(r, dict) and "agg_tps" in r:
+            runs.append(r)
+    if any(r.get("acceptance") is not None for r in runs):
+        return True
+    if runs and all(r.get("per_stream_events") and r.get("per_stream_events") == r.get("per_stream_tokens") for r in runs):
+        return False
+    return None
+
+
+def gate_finding(preset_c4, nodraft_c4, band):
+    """Methodology rule 4's check of the shipped preset's drafting gate at 4 streams: a sentence when the draft_depth 0 diagnostic run
+    (NODRAFT_C4) beats the preset's (PRESET_C4) by more than BAND (the gate picked the slower load: a finding to report, never a reason to
+    show the other load), else None. Either log missing or without a rate: None."""
+    if not (preset_c4 and nodraft_c4 and os.path.exists(preset_c4) and os.path.exists(nodraft_c4)):
+        return None
+    p, n = c4_sessions_values(preset_c4)[0], c4_sessions_values(nodraft_c4)[0]
+    if not p or not n:
+        return None
+    p, n = statistics.median(p), statistics.median(n)
+    if n > p * (1 + band):
+        return (f"the drafting gate picked the slower 4-stream load: shipped preset {p:.1f} tok/s, drafting off {n:.1f} tok/s "
+                f"({(n / p - 1) * 100:+.1f} %)")
+    return None
+
+
 def c4_sessions_values(path):
     """([per-session median], [per-session run counts]) of a c4_steady.py log, as loom_sessions reads it."""
     sess = c4_sessions(path)
@@ -1117,7 +1152,13 @@ def cmd_perf(a):
         metrics[k] = m
     with_acceptance(metrics, lacc)
     if a.c4_loom and "streams4" in metrics and not extra:   # which Loom load the 4-stream row is (methodology rule 4: the shipped preset)
-        metrics["streams4"]["loom_load"] = "nodraft" if a.c4_loom_nodraft else "preset"
+        drafted = c4_drafted(a.c4_loom)
+        if drafted is not None:
+            metrics["streams4"]["loom_drafted"] = drafted
+        # stated by the caller; a run with acceptance can only be a drafting load, i.e. the preset; an older undrafted log stays unlabelled
+        load = a.c4_loom_load or ("nodraft" if a.c4_loom_nodraft else "preset" if drafted else None)
+        if load:
+            metrics["streams4"]["loom_load"] = load
     if a.c4_llama_drafted and "streams4" in keep:
         metrics.setdefault("streams4", {"baseline": None} if extra else {"loom": None, "baseline": None})
         faster_streams4(metrics, a.c4_llama_drafted)
@@ -1441,11 +1482,22 @@ def remote_gguf(ck, workdir):
     return first
 
 
-def streams4_depth(cfg, spec):
-    """The drafts per stream a verify pass checks at 4 streams: the occupancy gate's reduced depth (choice draft.gate.occ_depth)
-    when the package resolves one, else the preset's draft depth."""
+def streams4_depth(cfg, spec, pkg=None, gpu=None):
+    """The drafts per stream a verify pass checks at 4 streams on GPU: the occupancy gate's reduced depth (choice draft.gate.occ_depth)
+    of the program set that GPU's preset serves (model.json preset "programs": llm_config_<programs>.json when the package has one,
+    else CFG), else that preset's draft_depth, else the package's draft depth."""
+    depth = spec[1] if spec else None
+    if pkg and gpu:
+        mp = os.path.join(pkg, "model.json")
+        model = load_json(mp) if os.path.exists(mp) else {}
+        name = gpu_preset({"presets": list(model.get("presets") or {}), "preset": next(iter(model.get("presets") or {}), None)}, gpu)
+        pre = (model.get("presets") or {}).get(name) or {}
+        own = os.path.join(pkg, f"llm_config_{pre['programs']}.json") if pre.get("programs") not in (None, "source") else None
+        if own and os.path.exists(own):
+            cfg = load_json(own)
+        depth = (pre.get("execution") or {}).get("draft_depth") or depth
     occ = ((((cfg or {}).get("resolved") or {}).get("choices") or {}).get("draft.gate.occ_depth") or {}).get("value")
-    return int(occ) if occ else (spec[1] if spec else None)
+    return int(occ) if occ else depth
 
 
 def roofline_block(facts, m, acceptance, R, bw, flops, tool, checkpoint, row_acceptance=None, skip=(), compute=None, c4_depth=None):
@@ -1475,10 +1527,14 @@ def roofline_block(facts, m, acceptance, R, bw, flops, tool, checkpoint, row_acc
             depth = (c4_depth or spec[1]) if key == "streams4" else spec[1]
             if acc:
                 t = round(1 + acc * depth, 3)
-                d = R.drafted_row_ceiling(m, rk, depth, acc, bw)
+                if key == "streams4":
+                    # a hard bound never below the row's own undrafted one: the single-pass 4-stream bound (MoE: shared experts) times the
+                    # tokens per verify pass at the measured acceptance and the depth the 4 streams run
+                    d = max(c * t, R.drafted_row_ceiling(m, rk, depth, acc, bw)) if not basis else c * t
+                else:
+                    d = R.drafted_row_ceiling(m, rk, depth, acc, bw)
                 row.update(ceiling=round(d, 1), efficiency=round(R.efficiency(m, rk, d, tokens_per_pass=t), 3),
                            acceptance=acc, acceptance_from="session", tokens_per_pass=t, single_pass=round(c, 1))
-                row.pop("basis", None)   # the drafted ceiling counts the distinct experts of the verify pass's tokens, as the 1-stream rows
                 if depth != spec[1]:
                     row["depth"] = depth
         metrics[key] = row
@@ -1581,7 +1637,7 @@ def cmd_roofline(a):
         shape = R.model_shape(gguf, cfg)
     shape = screened_head(shape, cfg)
     block = roofline_block(facts, shape, acc, R, a.bw, a.flops, tool, facts["checkpoint"]["file"] if st else os.path.basename(gguf), row_acc, skip, comp,
-                           streams4_depth(cfg, facts["spec"]))
+                           streams4_depth(cfg, facts["spec"], a.package, gpu))
     write_json(a.o, {"evidence": EVIDENCE_ID, "gpu": gpu, "roofline": block})
     print(f"wrote {a.o}: " + ", ".join(f"{k} {r['ceiling']}" for k, r in block["metrics"].items())
           + "".join(f"; {k} acceptance {r['acceptance']} ({r['acceptance_from']})" for k, r in block["metrics"].items()
@@ -1653,6 +1709,8 @@ def main(argv=None):
     p.add_argument("--c4-loom")
     p.add_argument("--c4-loom-nodraft", action="store_true", help="--c4-loom is the draft_depth 0 variant's run (devlab_perf.sh c4:nodraft), "
                    "not the shipped preset's: recorded as streams4 loom_load nodraft (a diagnostic load; the row measures the shipped preset)")
+    p.add_argument("--c4-loom-load", choices=["preset", "nodraft"], help="which Loom load --c4-loom ran (devlab_perf.sh c4:card / c4:staging: "
+                   "preset); default: preset when its runs drafted (acceptance), else unstated (a log written before methodology rule 4)")
     p.add_argument("--c4-llama", help="the baseline engine's 4 streams without drafting (llamac4@BACKEND.nodraft)")
     p.add_argument("--c4-llama-drafted", metavar="FILE|unsupported:REASON",
                    help="the baseline engine's 4 streams with its drafting flags (llamac4@BACKEND): with --c4-llama the faster load is the "

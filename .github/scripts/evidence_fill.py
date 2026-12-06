@@ -30,6 +30,7 @@ ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 NIGHTLY = os.path.join(ROOT, ".github", "nightly-models.json")   # each card's Gufo pin (job_presets.gufo_version)
 sys.path.insert(0, os.path.join(ROOT, "skills", "loom-benchmark", "scripts", "card"))
 import card_lib  # noqa: E402
+import matched_spec  # noqa: E402
 sys.path.insert(0, HERE)
 import job_presets  # noqa: E402
 
@@ -206,10 +207,10 @@ def main(argv=None):
     cfg = os.path.join(a.package, "llm_config.json")
     pkg_cfg = json.load(open(cfg)) if os.path.exists(cfg) else {}
     pkg_sdk = pkg_cfg.get("sdk") or {}
-    drafts = bool(pkg_cfg.get("draft") or pkg_cfg.get("drafter"))
     info_path = a.info or os.path.join(a.package, "info.json")
     info = card_lib.load_info(info_path) if os.path.exists(info_path) else None
     slug = a.slug or (info or {}).get("repo", "").split("/")[-1] or os.path.basename(os.path.normpath(a.package))
+    drafts = matched_spec.drafts(slug)   # the card's drafting choice (the one definition the job generators use)
 
     have, add, notes = {}, [], []
     if info:

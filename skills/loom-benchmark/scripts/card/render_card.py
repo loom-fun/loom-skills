@@ -245,15 +245,18 @@ def streams4_line(spec, s4, engines):
     measured = {n: s4.get(n) or {} for n, _ in engines}
     if not spec or not (loom.get("loom_load") == "preset" or any(m.get("baseline_drafting") for m in measured.values())):
         return S4_OLD
+    drafted = loom.get("loom_drafted")
     out = ("- 4 streams: 4 parallel requests, aggregate tokens per second; each engine drafts at 4 streams when that is faster. "
-           + ("Loom is loaded with drafting off (draft_depth 0)." if loom.get("loom_load") != "preset" else
-              "Loom serves its shipped preset, " + (f"which drafts there (acceptance {pct_of(loom['acceptance'])})" if loom.get("acceptance")
-                                                    else "whose drafting gate turns drafting off there") + "."))
+           + ("Loom is loaded with drafting off (draft_depth 0)." if loom.get("loom_load") == "nodraft" else
+              "Loom: no record of which load ran." if loom.get("loom_load") != "preset" else
+              "Loom serves its shipped preset; its drafting gate decides"
+              + ((f": it drafted there (acceptance {pct_of(loom['acceptance'])})" if loom.get("acceptance") else ": it drafted there")
+                 if drafted else ": it did not draft there" if drafted is False else "") + "."))
     parts = []
     for n, m in measured.items():
         alt = m.get("baseline_alternative") or {}
         if not m.get("baseline_drafting"):
-            parts.append(f"{n} undrafted (its drafted load not measured)" if m.get("baseline") is not None else f"{n} not measured")
+            parts.append(f"{n} undrafted only (its drafted load not measured)" if m.get("baseline") is not None else f"{n} not measured")
         elif alt.get("reason"):
             parts.append(f"{n} {m['baseline_drafting']} (its drafting is not supported with 4 slots)")
         elif alt.get("baseline") is not None:
@@ -421,7 +424,7 @@ def methodology(base, extra, spec, drafter, values, runs_c4, machine=False, cros
            if any(m for _, m, _ in ll) else "offload, context and slots") + "). No tuning sweep on either engine.",
            f"- Drafting, 1-stream rows (decode, decode_2k, decode_32k, prefill): {draft}{depth}. Each engine is loaded once for "
            "all these rows.",
-           streams4_line(spec, s4, [(n, b) for n, b in engines]),
+           streams4_line(spec, s4, [(n, b) for n, b in engines] + [(n, None) for n in (s4 or {}) if n != "loom" and n not in dict(engines)]),
            "- Rows: decode = short-context decode; decode_2k / decode_32k = decode after a ~2k / ~32k-token context; "
            "prefill_Nk = prompt processing of an N k-token prompt; streams4 = 4-stream aggregate decode. A margin within "
            f"+-{round(TIE_BAND * 100)} % (the measured same-runner noise) is a tie."]
@@ -535,10 +538,18 @@ def row_acceptance(dr, row):
     return dr.get("acceptance"), "gate"
 
 
-def drafted_note(dr, metrics):
+def s4_drafted_ceiling(view):
+    """Whether the roofline's 4-stream row is the drafted one of methodology rule 4: the shown streams4 row measured the shipped preset
+    (loom_load preset) and its ceiling counts that session's acceptance. A card measured before the rule keeps its old text."""
+    m = (card_metrics(view).get("streams4") or ({}, None))[0]
+    return m.get("loom_load") == "preset" and ((((view.get("roofline") or {}).get("metrics") or {}).get("streams4") or {}).get("acceptance_from") == "session")
+
+
+def drafted_note(dr, metrics, s4_drafted=False):
     """How the drafted rows' ceilings count speculative decoding: per row, the acceptance measured in the row's own session on this
     package; a row without one shows the single-pass ceiling. 4 streams draft when the shipped preset drafts there (methodology rule 4):
-    a drafted 4-stream row counts its own session's acceptance, at the depth its verify passes check."""
+    a drafted 4-stream row is its single-pass bound times the tokens per verify pass at its own session's acceptance and the depth its
+    verify passes check, so it never sits below the undrafted bound."""
     drafted = {k: m for k, m in metrics.items() if k in SHORT and k != "streams4" and m.get("acceptance_from") == "session"}
     single = [k for k in SHORT if k in metrics and k != "streams4" and k not in drafted]
     c4 = metrics.get("streams4") or {}
@@ -549,9 +560,10 @@ def drafted_note(dr, metrics):
                 + ", ".join(f"{SHORT[k]} {pct_of(m['acceptance'])}" for k, m in drafted.items()))
     if single:
         out += ("; " if out else "; ") + "single-pass ceiling (no acceptance measured on this package) for " + ", ".join(SHORT[k] for k in single)
-    if c4.get("acceptance_from") == "session":
-        return out + (f"; 4 streams drafted (the shipped preset drafts there): verify passes × (1 + acceptance {pct_of(c4['acceptance'])} × depth "
-                      f"{c4.get('depth', dr['depth'])}) tokens per stream, the acceptance measured in the row's own session")
+    if s4_drafted and c4.get("acceptance_from") == "session":
+        return out + (f"; 4 streams drafted (the shipped preset drafts there): the single-pass 4-stream bound × (1 + acceptance "
+                      f"{pct_of(c4['acceptance'])} × depth {c4.get('depth', dr['depth'])}) tokens per stream per verify pass, the drafter's cost not "
+                      "counted, the acceptance measured in the row's own session")
     return out + "; 4 streams run without drafting, so its ceiling is single-pass"
 
 
@@ -577,7 +589,7 @@ def roofline_note(info):
                f"and {d['peak_flops'] / 1e12:.0f} TFLOP/s{power_note(d)}, from loom-roofline `roofline.py` (loom-skills {commit}"
                + (", with local changes" if t.get("dirty") else "") + ")")
         if dr:
-            out += drafted_note(dr, r["metrics"])
+            out += drafted_note(dr, r["metrics"], s4_drafted_ceiling(info))
         out += basis_note(r["metrics"]) + "."
     else:
         out = "Roofline: not computed."
@@ -827,7 +839,9 @@ def perf_section(L, info, facts, feats, d, g, here, ctx):
              "same_job": [k for k, (m, _) in rows.items() if m.get("baseline") is not None and not m.get("baseline_from")]} if bfs and primary is not None else None
     s4m = (rows.get("streams4") or ({}, None))[0]
     s4 = {"loom": s4m, f"{base['name']} ROCm": s4m,
-          **{f"{base['name']} {b.capitalize()}": x["session"]["metrics"].get("streams4") or {} for b, x in extra.items() if b == "vulkan"}}
+          **{f"{base['name']} {b.capitalize()}": x["session"]["metrics"].get("streams4") or {} for b, x in extra.items() if b == "vulkan"},
+          **{column_name(b, x): x["session"]["metrics"]["streams4"] for b, x in extra.items()   # a further engine's column (Gufo): its 4-stream load too
+             if x["baseline"]["name"] != "llama.cpp" and (x["session"]["metrics"].get("streams4") or {}).get("baseline") is not None}}
     L += ["", "**Methodology**", "", *methodology(base, extra, facts["spec"], drafter, values_of(tps_keys), runs_of(["streams4"], True), machine, cross,
                                                         has_baseline_values(m for m, _ in (shown[k] for k, _ in METRICS if k in shown)), info.get("repo"), local, xsj, loom_timed,
                                                         s4),
@@ -1318,7 +1332,7 @@ def report_gpu(L, info, facts, g, here, h, single):
         if dr:
             L.append(f"- Speculative decoding: {METHOD.get(dr['method'], dr['method'])}, depth {dr['depth']}; a drafted row's "
                      "ceiling counts the acceptance measured in its own session on this package; a row without one shows the single-pass "
-                     "ceiling; 4 streams " + ("draft as the shipped preset does there." if ((r["metrics"].get("streams4") or {}).get("acceptance_from") == "session")
+                     "ceiling; 4 streams " + ("draft as the shipped preset does there." if s4_drafted_ceiling(view)
                                               else "run without drafting."))
         L += ["", "| metric | ceiling | without drafting | " + ("acceptance | " if dr else "") + "demonstrated efficiency |",
               "|---|---|---|" + ("---|" if dr else "") + "---|"]

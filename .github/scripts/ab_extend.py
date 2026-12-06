@@ -9,7 +9,7 @@ Called by devlab_perf.sh at the step `extend:TO:HAVE:ROT` after the first HAVE s
 (sessions HAVE..TO-1, the same rotation ROT as ab_jobs.py):
   perf:V:1      for short rows (decode, decode_2k, prefill_1k, prefill_2k)      when one of them is within `extend_within` (0.02) of its reject threshold
   perf:V:1:long for long rows (decode_32k, prefill_8k/16k/32k)                   the same
-  c4:Vnd        for streams4
+  c4:V          for streams4 (the shipped preset: methodology rule 4)
 A row whose ratio is clear of its threshold (either side) adds nothing: no third run is queued for it. stderr: the ratios and the reason.
 """
 import argparse
@@ -67,7 +67,7 @@ def steps(near, to, have, rot):
         if g not in near:
             continue
         for v in abba(to, start)[2 * have:]:
-            out.append({"short": f"perf:{v}:1", "long": f"perf:{v}:1:long", "c4": f"c4:{v}nd"}[g])
+            out.append({"short": f"perf:{v}:1", "long": f"perf:{v}:1:long", "c4": f"c4:{v}"}[g])
     return out
 
 

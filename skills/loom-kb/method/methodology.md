@@ -59,8 +59,8 @@ Drafting (rules 1-2); which configuration each row runs (3-6); reading the resul
 8. **Correct means every required gate passed on the live programs (`programs_sha256`).** A gate stamped with another build renders
    "not re-run on this package", never as a pass. A card with a failing gate is published as such; gates are never loosened.
 9. **Roofline.** Acceptance counts only from the displayed session on the current programs; missing or 0 acceptance gives the
-   single-pass ceiling for that row; a drafted streams4 row counts its own session's acceptance at the depth its verify passes check
-   (the occupancy gate's), an undrafted one is single-pass; MoE undrafted streams4 uses the shared-experts bound; no ceilings for rows
+   single-pass ceiling for that row; streams4's single-pass bound is the shared-experts one for MoE; a drafted streams4 row is
+   that bound × (1 + its own session's acceptance × the depth its verify passes check, the occupancy gate's), so it never sits below it; no ceilings for rows
    beyond the native context; a value above its ceiling gets a footnote, never a tuned number (`loom-roofline`).
 
 ## Card text and publishing

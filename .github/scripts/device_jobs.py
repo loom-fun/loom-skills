@@ -190,7 +190,7 @@ def main(argv=None, device=None, tool="device_jobs.py"):
         st = reference_only(slug)   # None: a GGUF card (llama.cpp baselines); else a safetensors card: Loom rows only, gates where vLLM is the reference
         base = {} if st is not None else {"llamacpp": BASE["rocm"]["build"], "llamacpp_vulkan": BASE["vulkan"]["build"]}
         drafts = matched_spec.drafts(f"loom-fun/{slug}")
-        llama = [] if st is not None else [f"llama@rocm.np1:{n}", f"llama@rocm.np1:{n}:long", "llamac4@rocm.nodraft", *(["llamac4@rocm"] if drafts and st is None else []),
+        llama = [] if st is not None else [f"llama@rocm.np1:{n}", f"llama@rocm.np1:{n}:long", "llamac4@rocm.nodraft", *(["llamac4@rocm"] if drafts else []),
                                            f"llama@vulkan.np1:{n}", f"llama@vulkan.np1:{n}:long", "llamac4@vulkan.perslot.nodraft",
                                            *(["llamac4@vulkan"] if drafts else [])]
         gates = [f"gates:card:{a.gates}"] if a.gates and (st is None or st) else []

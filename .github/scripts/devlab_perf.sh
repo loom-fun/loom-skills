@@ -17,10 +17,9 @@
 #   BENCHMARK RULE (skills/loom-benchmark/reference/methodology.md): one drafting choice per model, identical on Loom and llama.cpp (ROCm, Vulkan), from
 #   data/drafting_classification.json (MTP head in the GGUF > exact-model DFlash/assistant drafter > none; never ngram): "matched"
 #   (the default) = that choice as llama.cpp arguments (card/matched_spec.py); Loom keeps its tuned depth, llama.cpp the drafter's
-#   recommended n-max. The 1-stream rows load each engine once with it (llama@rocm.np1 / llama@vulkan.np1); streams4 drafts where that
-#   is faster: Loom serves the shipped preset (c4:card; its drafting gate decides; c4:nodraft = variant {"name": "nodraft", "execution":
-#   {"draft_depth": 0}} is a diagnostic), llama.cpp runs both llamac4@rocm (its drafting flags, 4 slots) and llamac4@rocm.nodraft (the
-#   same for @vulkan) and the card takes the faster. A server that cannot run the drafter fails its step = "not supported", never replaced.
+#   recommended n-max. The 1-stream rows load each engine once with it (llama@rocm.np1 / llama@vulkan.np1); streams4 follows methodology
+#   rule 4 with the steps c4:card (the shipped preset), c4:nodraft (variant {"name": "nodraft", "execution": {"draft_depth": 0}}, a
+#   diagnostic), llamac4@rocm and llamac4@rocm.nodraft (the same for @vulkan). A server that cannot run the drafter fails its step.
 #   n-max sweep (DIAGNOSTIC, not a card input: the card uses the documented n-max or the default): llama@rocm.np1:3:-:N /
 #   llama@vulkan.np1:3:-:N (and the :long form), N in 1 2 3 4 d (d = llama.cpp default); card/pick_nmax.py tabulates it.
 #   "llama_spec_vulkan": a Vulkan-only override, for a drafter the Vulkan build cannot run (record it with --differs).

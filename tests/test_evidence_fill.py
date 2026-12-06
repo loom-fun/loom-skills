@@ -89,9 +89,11 @@ class EvidenceFill(unittest.TestCase):
 
     def test_undrafted_c4_counts_only_without_drafting(self):
         j = self.job("nd", ex={**EX, "draft_depth": 0})
-        self.assertIn("c4", self.plan(j)["have"])   # a package that does not draft: the same load
-        write(os.path.join(self.pkg, "llm_config.json"), {"sdk": SDK, "draft": {"kind": "mtp", "depth": 3}})
-        self.assertNotIn("c4", self.plan(j)["have"])   # a drafting package: its 4-stream row is the shipped preset's
+        self.assertIn("c4", self.plan(j)["have"])   # a card that does not draft (not classified: no drafting): the same load
+        orig = evidence_fill.matched_spec.drafts
+        evidence_fill.matched_spec.drafts = lambda repo: True   # a drafting card (matched_spec.drafts: its classified choice)
+        self.addCleanup(setattr, evidence_fill.matched_spec, "drafts", orig)
+        self.assertNotIn("c4", self.plan(j)["have"])   # its 4-stream row is the shipped preset's
         self.assertIn("c4", self.plan(self.job())["have"])
 
     def test_card_evidence_on_the_same_programs(self):

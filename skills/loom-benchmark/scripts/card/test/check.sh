@@ -391,12 +391,25 @@ facts = {'spec': ('mtp', 3), 'kind': 'chat', 'features': {'context': {'value': {
 mi.ROOFLINE_METRIC, keep = {'decode': 'decode_tps', 'streams4': 'c4_steady'}, mi.ROOFLINE_METRIC
 r = mi.roofline_block(facts, {}, 0.5, R, 1, 1, {}, 'x', {'streams4': 0.6}, compute=None, c4_depth=1)['metrics']['streams4']
 mi.ROOFLINE_METRIC = keep
-assert (r['ceiling'], r['tokens_per_pass'], r['depth'], r['single_pass'], r['acceptance_from'], 'basis' in r) == (1600.0, 1.6, 1, 400.0, 'session', False), r
+assert (r['ceiling'], r['tokens_per_pass'], r['depth'], r['single_pass'], r['acceptance_from'], r.get('basis')) == (640.0, 1.6, 1, 400.0, 'session', 'shared-experts'), r
+R.ceilings = lambda *a: {'decode_tps': 100.0, 'c4_steady': 300.0}   # a dense model: never below the undrafted bound x tokens per pass
+mi.ROOFLINE_METRIC = {'decode': 'decode_tps', 'streams4': 'c4_steady'}
+r = mi.roofline_block(facts, {}, 0.5, R, 1, 1, {}, 'x', {'streams4': 0.6}, compute=None, c4_depth=1)['metrics']['streams4']
+mi.ROOFLINE_METRIC = keep
+assert (r['ceiling'], r['single_pass'], 'basis' in r) == (1600.0, 300.0, False), r
+assert (m['loom_load'], m['loom_drafted']) == ('preset', True), m   # a run with acceptance can only be the preset's drafting load
+import os, tempfile
+t = tempfile.mkdtemp()
+import json
+und = os.path.join(t, 'und.txt'); open(und, 'w').write(json.dumps({'agg_tps': 150.0, 'per_stream_events': [9, 9], 'per_stream_tokens': [9, 9]}) + chr(10))
+old = os.path.join(t, 'old.txt'); open(old, 'w').write(json.dumps({'agg_tps': 150.0}) + chr(10))
+assert (mi.c4_drafted(sys.argv[6]), mi.c4_drafted(und), mi.c4_drafted(old)) == (True, False, None)
+assert mi.gate_finding(sys.argv[6], und, 0.04) is None and 'slower 4-stream load' in mi.gate_finding(old.replace('old', 'und'), sys.argv[6], 0.04)
 md = open(sys.argv[5]).read()
-assert 'each engine drafts at 4 streams when that is faster. Loom serves its shipped preset, which drafts there (acceptance 61 %)' in md, 'Loom 4-stream load'
+assert 'each engine drafts at 4 streams when that is faster. Loom serves its shipped preset; its drafting gate decides: it drafted there (acceptance 61 %)' in md, 'Loom 4-stream load'
 assert 'llama.cpp ROCm drafted, the faster of its two loads on 4 slots (the undrafted one: 101.0 tok/s)' in md, 'llama.cpp ROCm 4-stream load'
 assert 'streams4 measured 2026-11-09; source: DevLab Dispatch run 5006' in md, 'the merged Vulkan row names its job'" \
-  "$C" "$tmp/s4.json" "$tmp/s4u.json" "$tmp/vk/info.json" "$tmp/vk/README.md" \
+  "$C" "$tmp/s4.json" "$tmp/s4u.json" "$tmp/vk/info.json" "$tmp/vk/README.md" "$tmp/c4d_loom.txt" \
   && echo "OK   streams4: each engine drafts when faster (Loom's preset, llama.cpp's faster load), merged backend rows, drafted 4-stream ceiling" \
   || { echo "FAIL streams4: the faster-load rule, the merged backend row or the drafted 4-stream ceiling"; bad=1; }
 # ---- two GPUs (loom-card/3): Strix Halo (gfx1151) and the AMD Radeon AI PRO R9700 (gfx1201, 32 GB). The R9700 fixture

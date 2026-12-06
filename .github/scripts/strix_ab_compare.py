@@ -22,7 +22,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), 
 sys.path.insert(0, os.path.join(ROOT, "skills", "loom-benchmark", "scripts", "card"))
 import card_lib  # noqa: E402
 from card_lib import registry  # noqa: E402
-from make_info import loom_sessions, read_rows  # noqa: E402
+from make_info import c4_drafted, gate_finding, loom_sessions, read_rows  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("out")
@@ -62,6 +62,10 @@ card = {}
 if a.fun_info:
     info = card_lib.load_info(a.fun_info)
     card = {k: m.get("loom") for k, (m, _) in card_lib.card_metrics(card_lib.gpu_view(info, a.gpu)).items()}
+    s4 = (card_lib.card_metrics(card_lib.gpu_view(info, a.gpu)).get("streams4") or ({}, None))[0]
+    nc4 = os.path.join(o, "c4_staging.txt")
+    if card.get("streams4") and s4.get("loom_load") != "preset" and os.path.exists(nc4) and c4_drafted(nc4):
+        card.pop("streams4")   # the card's row is an undrafted load, the new one drafted (methodology rule 4): no like-for-like card value
 
 metrics = {}
 for k in card_lib.METRIC_KEYS:
@@ -128,6 +132,9 @@ res = {"job": summ and json.load(open(os.path.join(o, "summary.json")))["job"], 
        "worst_metric": worst[1] if worst else None, "worst_ratio": worst[2] if worst else None,
        # acceptance rows are informational (techlead 17:02, methodology): reported in out_of_band, never a reason to re-run
        "verdict": "gate_fail" if fails else ("rerun" if degraded else "rerun" if any(not k.startswith("acceptance:") for k in outs) else "pass")}
+findings = [f for f in (gate_finding(os.path.join(o, f"c4_{v}.txt"), os.path.join(o, f"c4_{v}nd.txt"), band_of("streams4")) for v in ("staging",)) if f]
+if findings:   # reported, never a verdict (methodology rule 4: the preset's gate is what has to be right)
+    res["findings"] = findings
 if a.prev:   # the stop rule: re-run once; still outside the band in the same direction = OUT OF MARGIN
     p = json.load(open(a.prev))
     def sides(x):
@@ -154,5 +161,7 @@ for k, e in metrics.items():
 for k, e in acc.items():
     print(f"{'acc ' + k:14} {e['old']!s:>9} {e['new']!s:>9} {e['ratio'] or '-':>8} {e['status']}")
 print("text:", text)
+for f in res.get("findings") or []:
+    print("FINDING:", f)
 for k, v in gates.items():
     print(f"{gate_status[k]:5} {k}: {v[:160]}")

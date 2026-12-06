@@ -687,16 +687,25 @@ def sdk_loom_decide(st, name, e, cmp_path):
     return "promote", reasons, perf, rows
 
 
+def diagnostic_step(k):
+    """A step whose failure never holds a card (methodology rule 4): the draft_depth 0 run (c4:nodraft / c4:stagingnd) is a diagnostic, and
+    llama.cpp's drafted 4-slot load (llamac4@BACKEND without .nodraft) is one of its two loads: the card shows the other and says why."""
+    return k in ("c4:nodraft", "c4:stagingnd", "c4:funnd") or (k.startswith("llamac4@") and "nodraft" not in k)
+
+
 def card_mode_verdict(d, e):
-    """Card mode (a new device): no old package; every step must have run and the gates / kernel tests pass."""
+    """Card mode (a new device): no old package; every step must have run and the gates / kernel tests pass (diagnostic_step failures are
+    reported, never a hold)."""
     s = json.load(open(os.path.join(d, "summary.json"))).get("results", {})
-    bad = {k: v for k, v in s.items() if str(v).lower().startswith(("fail", "error")) or "FAIL" in str(v)[:40]}
+    failed = {k: v for k, v in s.items() if str(v).lower().startswith(("fail", "error")) or "FAIL" in str(v)[:40]}
+    bad = {k: v for k, v in failed.items() if not diagnostic_step(k)}
+    notes = [f"{k} failed (diagnostic, reported): {str(v)[:120]}" for k, v in failed.items() if diagnostic_step(k)]
     need = [k for k in ("perf:card:1", "func:card", "ktest:card") if k not in s] + ([] if "c4:card" in s or "c4:nodraft" in s else ["c4:card"])
     if bad:
-        return "hold", [f"{k}: {str(v)[:120]}" for k, v in bad.items()]
+        return "hold", [f"{k}: {str(v)[:120]}" for k, v in bad.items()] + notes
     if need:
-        return "rerun", ["missing steps: " + ", ".join(need)]
-    return "promote", []
+        return "rerun", ["missing steps: " + ", ".join(need)] + notes
+    return "promote", notes
 
 
 def collect_one(st, name, e):
@@ -730,6 +739,13 @@ def collect_one(st, name, e):
         decision, reasons = logits_verdict(d, e)
     else:
         decision, reasons = card_mode_verdict(d, e)
+    if mode in VARIANT:   # methodology rule 4: the preset's drafting gate is what has to be right; a slower pick is reported, never a verdict
+        from make_info import gate_finding
+        V, ND = VARIANT[mode]
+        f = gate_finding(os.path.join(d, f"c4_{V}.txt"), os.path.join(d, f"c4_{ND}.txt"), card_lib.registry.band("streams4"))
+        if f:
+            e["finding"] = f
+            reasons = list(reasons) + [f"finding: {f}"]
     e["decision"], e["reason"] = decision, "; ".join(reasons)
     if mode in SDK_MODES and e.get("perf"):
         e["reason"] = e["reason"] or "perf " + " ".join(f"{k} {v:+.1f}%" for k, v in e["perf"].items() if v is not None)
@@ -850,18 +866,28 @@ def card_message(e, dev, run, loom_only, sdk):
     return msg
 
 
+# llama.cpp's own refusals of speculative decoding with several slots (its server log): only these make the drafted 4-slot load "not supported".
+# Anything else (out of memory, the memory guard, a runner fault) is an error of that run: the load is "not measured", never "not supported".
+NO_MULTISLOT_DRAFT = re.compile(r"(speculative|draft)[^\n]*(not supported|unsupported|only supported|requires)[^\n]*(n_parallel|parallel|slots?|-np|single sequence|n_seq)"
+                                r"|(n_parallel|parallel|slots?|-np)[^\n]*(not supported|unsupported)[^\n]*(speculative|draft)", re.I)
+MULTISLOT_DRAFT_REASON = "llama.cpp refuses speculative decoding with 4 slots"   # the card's fixed text (never a raw log line)
+
+
 def drafted_c4(d, backend):
-    """make_info.py perf --c4-llama-drafted for a job's llamac4@BACKEND step (llama.cpp's drafting flags on 4 slots): its c4_steady.py log,
-    "unsupported:REASON" when the step ran and produced no rate (the server's last log line), None when the job did not run it."""
+    """make_info.py perf --c4-llama-drafted for a job's llamac4@BACKEND step (llama.cpp's drafting flags on 4 slots): its c4_steady.py log;
+    "unsupported:<fixed reason>" only when the server log shows llama.cpp refusing drafting with several slots (NO_MULTISLOT_DRAFT); None
+    when the job did not run it or the run failed otherwise (the card then says the drafted load was not measured)."""
     files = sorted(glob.glob(os.path.join(d, f"c4_llamacpp-{backend}_n*.txt")))
     if files and any("agg_tps" in line for line in open(files[0], encoding="utf-8", errors="replace")):
         return files[0]
-    ran = (json.load(open(os.path.join(d, "summary.json"))).get("results") or {}).get(f"llamac4@{backend}") if os.path.exists(os.path.join(d, "summary.json")) else None
-    if not files and ran is None:
-        return None
-    log = os.path.join(d, f"llamacpp_start-{backend}.log")
-    last = [x.strip() for x in open(log, encoding="utf-8", errors="replace")] if os.path.exists(log) else []
-    return "unsupported:" + ((last[-1] if last and last[-1] else "the server served no 4-stream run with drafting")[:200])
+    logs = [os.path.join(d, f"llamacpp_start-{backend}.log")] + sorted(glob.glob(os.path.join(d, "llamacpp-*.log")))
+    for log in logs:
+        if os.path.exists(log) and NO_MULTISLOT_DRAFT.search(open(log, encoding="utf-8", errors="replace").read()):
+            return "unsupported:" + MULTISLOT_DRAFT_REASON
+    if files or os.path.exists(os.path.join(d, f"llamacpp_args-{backend}.txt")):
+        print(f"{d}: llamac4@{backend} produced no 4-stream rate and no refusal of multi-slot drafting: an error, not 'not supported'; "
+              "the drafted load is left unmeasured", file=sys.stderr)
+    return None
 
 
 def ingest_full(st, name, e, W):
@@ -893,7 +919,7 @@ def ingest_full(st, name, e, W):
     c4l, c4v = g("c4_llamacpp-rocm.nodraft_n*.txt"), g("c4_llamacpp-vulkan.perslot.nodraft_n*.txt")
     c4ld, c4vd = drafted_c4(d, "rocm"), drafted_c4(d, "vulkan")   # llama.cpp's 4 streams with its drafting (methodology rule 4)
     # Loom's 4 streams: the package as shipped (methodology rule 4); a job written before the rule ran only the undrafted variant
-    c4m = ["--c4-loom", f"{d}/c4_{V}.txt"] if os.path.exists(f"{d}/c4_{V}.txt") else ["--c4-loom", f"{d}/c4_{ND}.txt", "--c4-loom-nodraft"]
+    c4m = ["--c4-loom", f"{d}/c4_{V}.txt", "--c4-loom-load", "preset"] if os.path.exists(f"{d}/c4_{V}.txt") else ["--c4-loom", f"{d}/c4_{ND}.txt", "--c4-loom-nodraft"]
     vl, c4vl = g("perf_vllm_n*.jsonl"), g("c4_vllm_n*.txt")   # a safetensors card: vLLM ROCm is the baseline engine (devlab_perf.sh vllm: steps)
     st_card = (json.load(open(os.path.join(ROOT, "fleet", slug, "llm_config.json"))).get("source") or {}).get("kind") == "safetensors"
     if loom_only:   # the job measured Loom alone: the baseline rows (llama.cpp ROCm and Vulkan, or vLLM) are the previous card's, with their own run and date
@@ -901,10 +927,12 @@ def ingest_full(st, name, e, W):
                   "--baseline-from-info", "info_prev.json", "--package", out, *src, "--device", "dev.json", "--hrx-loom", "hrx.json",
                   "--fetched-programs", rd("programs_sha256_staging.txt"), "-o", "ev_perf.json"], W)
     else:
-        if not st_card and not (llm and c4l):
+        if not st_card and not c4l:
             raise RuntimeError("the job has no llama.cpp ROCm files (a job without --baselines cannot make this device's table)")
         baseline = card_lib.registry.methodology()["baselines"][dev]
-        perf = [f"{S}/make_info.py", "perf", "--gpu", dev, "--loom-jsonl", f"{d}/perf_{V}.jsonl", *c4m, "--package", out, *src,
+        c4only = not st_card and not llm   # a fill job that measured the 4-stream rows only: a streams4 session, the stored 1-stream rows stay
+        perf = [f"{S}/make_info.py", "perf", "--gpu", dev, *(["--loom-jsonl", f"{d}/perf_{V}.jsonl"] if os.path.exists(f"{d}/perf_{V}.jsonl") else []),
+                *c4m, *(["--metrics", "streams4"] if c4only else []), "--package", out, *src,
                 "--device", "dev.json", "--hrx-loom", "hrx.json", "--fetched-programs", rd("programs_sha256_staging.txt" if sdk else "programs_sha256.txt"),
                 "-o", "ev_perf.json"]
         if st_card:   # no llama.cpp: the baseline column is vLLM ROCm on the same runner when the job measured it, else none (the card says so)
@@ -922,15 +950,20 @@ def ingest_full(st, name, e, W):
                     else "not measured on this card yet (llama.cpp cannot read the safetensors checkpoint)"
                 perf += ["--baseline-name", "vLLM", "--differs", why]
         else:
-            perf += ["--llama-jsonl", *llm, "--c4-llama", c4l[0], *(["--c4-llama-drafted", c4ld] if c4ld else []), "--baseline-version", "llamacpp-rocm/" + baseline["rocm"]["build"],
-                     "--baseline-args", rd("llamacpp_args-rocm.np1.txt")]
+            # the card's server arguments are the 1-stream server's (the 4-slot ones differ only in -kvu -np 4): a 4-stream-only job keeps the card's
+            args = rd("llamacpp_args-rocm.np1.txt") if llm else ((card_lib.gpu_view(prev, dev).get("performance") or {}).get("baseline") or {}).get("args", "")
+            perf += [*(["--llama-jsonl", *llm] if llm else []), "--c4-llama", c4l[0], *(["--c4-llama-drafted", c4ld] if c4ld else []),
+                     "--baseline-version", "llamacpp-rocm/" + baseline["rocm"]["build"], "--baseline-args", args]
         run_tool(perf, W)
     ev = ["ev_perf.json"]
-    if vk and c4v and not loom_only and not st_card:
-        run_tool([f"{S}/make_info.py", "perf", "--gpu", dev, "--backend", "vulkan", "--llama-jsonl", *vk, "--c4-llama", c4v[0],
-                  *(["--c4-llama-drafted", c4vd] if c4vd else []),
-                  "--baseline-version", baseline["vulkan"]["build"], "--baseline-args", rd("llamacpp_args-vulkan.np1.txt"),
-                  "--baseline-sha256", rd("llamacpp_release-vulkan.np1.sha256"), "--fetched-programs", rd("programs_sha256_staging.txt" if sdk else "programs_sha256.txt"), "--package", out,
+    if c4v and not loom_only and not st_card:
+        # a job without the Vulkan 1-stream rows (a 4-stream fill): merge its streams4 row into the stored Vulkan session (--merge-rows), never replace it
+        vkb = (((card_lib.gpu_view(prev, dev).get("performance") or {}).get("baselines") or {}).get("vulkan") or {}).get("baseline") or {}
+        vrel = "llamacpp_release-vulkan.np1.sha256" if vk else "llamacpp_release-vulkan.perslot.nodraft.sha256"
+        run_tool([f"{S}/make_info.py", "perf", "--gpu", dev, "--backend", "vulkan", *(["--llama-jsonl", *vk] if vk else ["--merge-rows", "--metrics", "streams4"]),
+                  "--c4-llama", c4v[0], *(["--c4-llama-drafted", c4vd] if c4vd else []),
+                  "--baseline-version", baseline["vulkan"]["build"], "--baseline-args", rd("llamacpp_args-vulkan.np1.txt") if vk else vkb.get("args", ""),
+                  "--baseline-sha256", rd(vrel), "--fetched-programs", rd("programs_sha256_staging.txt" if sdk else "programs_sha256.txt"), "--package", out,
                   *src, "--device", "none", "--hrx-loom", "none", "-o", "ev_vulkan.json"], W)
         ev.append("ev_vulkan.json")
     gfiles = [f for f in (f"{d}/gates_{V}/gates.json", f"{d}/ktest_{V}.log") if os.path.exists(f)]
