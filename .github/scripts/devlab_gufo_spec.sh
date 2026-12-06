@@ -6,7 +6,8 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd); repo_root=$(cd "$here/../.." && pwd)
 W=${WORK:?WORK}; O=$W/out; mkdir -p "$O" "$W/src" "$W/hf"
 REV=${GUFO_REV:-bf79d7141767a2722f0e429d487e0784806f9d23}
-MODEL=${MODEL_FILE:-loom-fun/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q4_K_M.gguf}
+# loom-fun Q4_K_M fails to load in Gufo (token_embd.weight Q4_K unsupported): Gufo's own target, unsloth UD-Q4_K_XL (2 shards)
+MODEL=${MODEL_FILE:-unsloth/Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf}
 MTP=${MTP_FILE:-ggml-org/Qwen4-35B-A3B-GGUF/mtp-Qwen4-35B-A3B-Q8_0.gguf}
 VOL=gufo-sdk-nix; port=18742
 NIXCONF='experimental-features = nix-command flakes
@@ -30,11 +31,13 @@ docker volume create "$VOL" >/dev/null
 docker run --rm -v "$W":"$W" nixos/nix:latest chown -R "$(id -u):$(id -g)" "$W" 2>/dev/null || true
 { date -Is; uname -r; grep -m1 "model name" /proc/cpuinfo; free -g | head -2; } > "$O/runner.txt"
 mf=$(fetch "$MODEL") || { echo "FAIL: fetch $MODEL"; exit 1; }
+[[ $MODEL == *-00001-of-00002.gguf ]] && { fetch "${MODEL/-00001-of-/-00002-of-}" >/dev/null || { echo "FAIL: fetch shard 2"; exit 1; }; }
 df=$(fetch "$MTP") || { echo "FAIL: fetch $MTP"; exit 1; }
 { echo "model $MODEL $(sha256sum "$mf" | cut -c1-16)"; echo "mtp $MTP $(sha256sum "$df" | cut -c1-16)"; } > "$O/files.txt"
 
 for v in stock fixed2; do
-  src=$W/src/$v; rm -rf "$src"; git clone -q https://github.com/gufo-org/gufo "$src" && git -C "$src" checkout -q --force "$REV" || { echo "clone failed"; exit 1; }
+  src=$W/src/$v
+  rm -rf "$src"; git clone -q https://github.com/gufo-org/gufo "$src" && git -C "$src" checkout -q --force "$REV" || { echo "clone failed"; exit 1; }
   if [ $v = fixed2 ]; then
     e=$src/src/families/qwen/qwen4exp_engine
     sed -i 's/\.max_draft_tokens = 7,/.max_draft_tokens = 2,/' "$src/src/models/qwen4_35b_a3b/provider.cpp"
@@ -63,4 +66,4 @@ for v in stock fixed2; do
   else echo "SERVE FAILED: $v"; tail -30 "$d/serve.log"; fi
   docker kill gufo-spec-serve >/dev/null 2>&1; wait $spid 2>/dev/null; sleep 5
 done
-python3 "$repo_root/.github/scripts/gufo_spec_probe.py" --summary "$O"/*/probe.json > "$O/summary.md"; cat "$O/summary.md"
+ls "$O"/*/probe.json >/dev/null 2>&1 && python3 "$repo_root/.github/scripts/gufo_spec_probe.py" --summary "$O"/*/probe.json > "$O/summary.md"; cat "$O/summary.md"
