@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Resource probe of one served package, and the verdict over an A/B's sessions: the measurements beside tok/s that decide a tie
-(loom-kb method/decisions.md section 3, "What an end-to-end A/B measures" and "Is a resource freed?").
+(loom-kb method/decisions.md section 3, "What an end-to-end A/B measures" and "Does a change save energy or GPU time?").
 
 usage: res_probe.py URL MODEL [--scenarios dec,dec2k,c4] [--tokens 400] [--nonce TEXT] [--out res.json] [--power PATH | --pci ADDR]
        res_probe.py --judge BASE.json... --vs VARIANT.json... [--json OUT.json]
