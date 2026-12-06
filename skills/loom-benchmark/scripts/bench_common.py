@@ -15,6 +15,8 @@ import sys
 import time
 
 import requests
+
+from pkg_identity import pkg_hash  # noqa: F401  (gates.sh's build identity; the KL gate's verdict carries it)
 from shell_command import bash_command
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -427,18 +429,9 @@ def gap_noise(tops, gold_id, loom_id):
     return min(max(exact) - min(exact), NOISE_CAP) if exact else 0.0
 
 
-def pkg_hash(pkg_dir):
-    """gates.sh's build identity: sha256 of model.json and the program/*.loom files, first 12 hex digits."""
-    h = hashlib.sha256()
-    for f in [os.path.join(pkg_dir, "model.json")] + sorted(glob.glob(os.path.join(pkg_dir, "program", "*.loom"))):
-        if os.path.exists(f):
-            h.update(open(f, "rb").read())
-    return h.hexdigest()[:12]
-
-
 def kl_waiver(pkg_dir, context_tokens):
     """(waived, why) for a golden / agent divergence that is not a near-tie, at a position with context_tokens of context.
-    Waived only when $KL_VERDICT names a KL gate verdict (kl_ref.py verdict; methodology "KL accuracy gate") that PASSED for
+    Waived only when $KL_VERDICT names a KL gate verdict (kl_ref.py verdict; loom-kb topic benchmark, "KL accuracy gate") that PASSED for
     this exact build (pkg_hash) and the position lies inside the context the KL reference covers: there the f32 reference
     has shown that this build's next-token distributions are no further from the model's exact math than the card's, so
     disagreeing with llama.cpp (itself not exact) on one token is a near-tie of the model, not a Loom error. The divergence is

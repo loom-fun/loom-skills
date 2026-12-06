@@ -1,4 +1,4 @@
-// Loom's next-token distributions on fixed tokens, teacher-forced, for the KL accuracy gate (kl_gate.md).
+// Loom's next-token distributions on fixed tokens, teacher-forced, for the KL accuracy gate (loom-kb topic benchmark, "KL accuracy gate").
 //   kl_dump PACKAGE_DIR PRESET IN.bin OUT.bin MODE
 // built against libloom_text_embed (loom-gufo-extension, ABI 2 logits readback) and run through the Gufo bundle's loader.
 // IN.bin (kl_ref.py loom-input): int32 n_chunk, n_ctx, first, K, n_pos; int32 tokens[n_chunk][n_ctx];

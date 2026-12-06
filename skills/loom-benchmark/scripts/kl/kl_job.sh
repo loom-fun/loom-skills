@@ -1,9 +1,10 @@
 #!/bin/bash
-# DevLab driver of the KL accuracy gate (kl_gate.md), called by devlab_perf.sh's steps klref / kl / klllama.
+# DevLab driver of the KL accuracy gate (loom-kb topic benchmark, "KL accuracy gate"), called by devlab_perf.sh's steps klref / kl / klllama.
 #   kl_job.sh ref SHARD|all OUT_DIR        f32 reference of corpus shard SHARD (data/kl/shardN.txt): GGUF -> f32 GGUF (kl_f32.py),
 #                                          llama-perplexity on the CPU backend, kl_ref.py pack -> OUT_DIR/ref_shardN.npz
 #   kl_job.sh loom PKG PRESET MODE STRIDE LABEL OUT_DIR   Loom's distributions (kl_dump, through the Gufo bundle) at the reference's
 #                                          positions, scored: OUT_DIR/kl_LABEL.{npz,json}
+#   kl_job.sh verdict CAND.npz BASE.npz PKG BASE_LABEL OUT.json   the gate (kl_ref.py verdict) on two scored candidates of this reference
 #   kl_job.sh llama OUT_DIR [LABEL]        llama.cpp (GPU, the card's build, the GGUF as published) on every shard, scored: OUT_DIR/kl_LABEL.{npz,json}
 #                                          (LABEL default llama; KL_LLAMA_ARGS: extra llama-perplexity options, e.g. llama.cpp's other
 #                                          legitimate numerics -fa on / -ub 512, for llama.cpp's own variation)
@@ -80,5 +81,9 @@ case $mode in
     "$PY" "$here/kl_ref.py" merge "$W/ref.npz" $(ls "$KL_REF_DIR"/ref_shard*.npz | sort -V) >/dev/null
     "$PY" "$here/kl_ref.py" merge "$out/kl_$lab.npz" "${parts[@]}" >/dev/null
     "$PY" "$here/kl_ref.py" score "$W/ref.npz" "$out/kl_$lab.npz" --json "$out/kl_$lab.json" --label "$lab";;
-  *) echo "usage: kl_job.sh ref|loom|llama ..."; exit 2;;
+  verdict)
+    venv
+    "$PY" "$here/kl_ref.py" merge "$W/ref.npz" $(ls "$KL_REF_DIR"/ref_shard*.npz | sort -V) >/dev/null || { echo "FAIL: merge"; exit 1; }
+    "$PY" "$here/kl_ref.py" verdict "$W/ref.npz" "$1" --base "$2" --pkg "$3" --base-label "$4" --out "$5";;
+  *) echo "usage: kl_job.sh ref|loom|llama|verdict ..."; exit 2;;
 esac

@@ -1347,6 +1347,43 @@ PY
       fi
       tail -4 "$kf"
       res[$s]=$(grep -h "^KL \|FAIL" "$kf" | tail -1 | cut -c1-400); [ -n "${res[$s]}" ] || res[$s]="ERROR rc=$rc";;
+    klverdict)   # klverdict:V[:BASE]  the KL gate on V (after kl:V:decode and kl:BASE:decode, BASE default card): kl_ref.py verdict; exports
+      # KL_VERDICT for the later steps of the job (gates: a near-tie-rule divergence inside the reference's context becomes KL-INFO)
+      b0=${p2:-card}; vf=$out/klverdict_$p1.json
+      krd=${KL_REF_DIR:-}; [ -n "$krd" ] || { ls "$out"/ref_shard*.npz >/dev/null 2>&1 && krd=$out || krd=$here/.github/devlab/kl; }
+      step "kl verdict $p1 vs $b0"
+      KL_REF_DIR=$krd KL_WORK=$D/kl "$B/kl/kl_job.sh" verdict "$out/kl_${p1}_decode1.npz" "$out/kl_${b0}_decode1.npz" "$D/$p1/pkg" "$b0" "$vf" > "$out/klverdict_$p1.out" 2>&1; rc=$?
+      cat "$out/klverdict_$p1.out"
+      [ -s "$vf" ] && export KL_VERDICT=$vf
+      res[$s]=$(grep -h "^KLGATE\|FAIL" "$out/klverdict_$p1.out" | tail -1); [ -n "${res[$s]}" ] || res[$s]="ERROR rc=$rc";;
+    tbench)   # tbench:V:SEED[:CONC]  (experiment) Terminal-Bench-Local Core-19 (kyuz0/terminal-bench-mini, Harbor's Terminus-2 agent in Docker)
+      # against V served alone, through sampling_proxy.py (the maker's recommended sampling, seeded per request from SEED), CONC tasks
+      # at once (default 4), one attempt per task, the suite's own agent timeout; out/tb_V_SEED/ holds its results and transcripts
+      serve_alone "$p1" || { res[$s]=ERROR; continue; }
+      sd=${p2:-1}; tc=${p3:-4}; tbd=$WORK/tbench; tbr=$out/tb_${p1}_$sd
+      step "tbench $p1 seed $sd conc $tc"
+      if [ ! -x "$tbd/venv/bin/uv" ]; then python3 -m venv "$tbd/venv" && "$tbd/venv/bin/pip" -q install uv >/dev/null || { res[$s]="ERROR: uv"; continue; }; fi
+      if [ ! -d "$tbd/src/.git" ]; then git clone -q https://github.com/kyuz0/terminal-bench-mini "$tbd/src" || { res[$s]="ERROR: clone"; continue; }; fi
+      git -C "$tbd/src" checkout -q "${TB_REV:-673537217295574e68cbdd4a2c56f531a12c26b0}" || { res[$s]="ERROR: checkout"; continue; }
+      python3 "$here/.github/scripts/sampling_proxy.py" "$url" 8199 --seed "$sd" ${TB_SAMPLING:---temperature 1.0 --top-p 0.95 --top-k 20 --presence-penalty 0} \
+        --log "$out/tb_proxy_${p1}_$sd.jsonl" > "$out/tb_proxy_${p1}_$sd.err" 2>&1 & pxp=$!
+      sleep 2
+      t0=$(date +%s)
+      ( cd "$tbd/src" && PATH=$tbd/venv/bin:$PATH python3 terminal_bench.py run --endpoint http://127.0.0.1:8199/v1 --context-length "${TB_CONTEXT:-262144}" \
+          --suite core19 --tier full --results-dir "$tbr" --platform strix-halo --model-name "${TB_MODEL_NAME:-$p1}" --engine loom --backend rocm \
+          --tag "seed$sd" --attempts 1 --concurrency "$tc" --job-name "tb-$p1-$sd" ) > "$out/tb_${p1}_$sd.log" 2>&1; rc=$?
+      kill $pxp 2>/dev/null
+      tail -15 "$out/tb_${p1}_$sd.log"
+      res[$s]=$(python3 - "$tbr" "$(( $(date +%s) - t0 ))" <<'PY'
+import glob, json, sys
+rs = [json.load(open(f)) for f in glob.glob(sys.argv[1] + "/**/results-*.json", recursive=True)]
+if not rs:
+    print("ERROR: no results"); sys.exit()
+m = sorted(r.get("duration_ms", 0) / 60000 for r in rs)
+print(f"TB {sum(bool(r.get('passed')) for r in rs)}/{len(rs)} passed; median {m[len(m) // 2]:.0f} min per task; wall {int(sys.argv[2]) // 60} min; "
+      f"failed: {' '.join(r['task'] for r in rs if not r.get('passed')) or '-'}")
+PY
+);;
     *) echo "unknown step $s"; res[$s]=ERROR;;
   esac
   echo "RESULT $job $s: ${res[$s]}"

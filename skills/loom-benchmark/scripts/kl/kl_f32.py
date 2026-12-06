@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A GGUF's weights dequantized to 32-bit floats, for the f32 reference of the KL accuracy gate (kl_gate.md).
+"""A GGUF's weights dequantized to 32-bit floats, for the f32 reference of the KL accuracy gate (loom-kb topic benchmark, "KL accuracy gate").
 
 Every tensor a matmul reads becomes F32 (the exact dequantized values: the CPU backend then multiplies in f32, with no
 8-bit activation rounding, since an F32 weight's dot type is F32). Tensors read only by a row lookup (token_embd,

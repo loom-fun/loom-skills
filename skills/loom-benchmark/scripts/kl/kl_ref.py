@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""KL accuracy gate: the f32 reference, the candidates' distributions at the same positions, and the scores (kl_gate.md).
+"""KL accuracy gate: the f32 reference, the candidates' distributions at the same positions, and the scores (loom-kb topic benchmark, "KL accuracy gate").
 
 The reference is llama.cpp's CPU backend on the GGUF's weights dequantized to f32 (kl_f32.py), f32 KV cache, no flash
 attention: the quantized model's own math without an engine's rounding. llama-perplexity --kl-divergence-base writes its
@@ -17,6 +17,7 @@ the K ids so the bucket's share is visible.
   kl_ref.py cand-loom REF.npz IN.bin DUMP.bin OUT.npz        kl_dump's output -> candidate npz
   kl_ref.py cand-llama REF.npz BASE.bin OUT.npz              another llama-perplexity base file (same tokens) -> candidate npz
   kl_ref.py score REF.npz CAND.npz [--base CAND0.npz] [--json OUT.json] [--label L]
+  kl_ref.py verdict REF.npz CAND.npz --base CARD.npz --out V.json [--pkg PKG]   the gate: PASS / FAIL (exit 0 / 1)
 """
 import argparse
 import json
@@ -27,6 +28,11 @@ import sys
 
 import numpy as np
 
+
+# The gate's tolerances (loom-kb topic benchmark, "KL accuracy gate"): the largest moves of llama.cpp's own mean and p99 KL
+# across its legitimate numerics, measured against the f32 reference (2048 context, decode path).
+TOL_MEAN = 0.002
+TOL_P99 = 0.02
 
 # ---------------------------------------------------------------- llama-perplexity base file
 
@@ -232,9 +238,9 @@ def score(a):
 
 
 def verdict(a):
-    """The gate (kl_gate.md): PASS when the candidate's mean and p99 KL exceed the base's (the current card) by no more than
+    """The gate (loom-kb topic benchmark, "KL accuracy gate"): PASS when the candidate's mean and p99 KL exceed the base's (the current card) by no more than
     the measured noise (--tol-mean, --tol-p99: the calibration's rounding-only spread), on the same positions."""
-    import bench_common   # pkg_hash: the build identity gates.sh uses
+    from pkg_identity import pkg_hash   # the build identity gates.sh uses
     r, c, b = np.load(a.ref), np.load(a.cand), np.load(a.base)
     kc, _, _, _, _, _ = per_position(r, c)
     kb, _, _, _, _, _ = per_position(r, b)
@@ -243,7 +249,7 @@ def verdict(a):
     kb = kb[j]
     dm, dp = float(kc.mean() - kb.mean()), float(np.quantile(kc, .99) - np.quantile(kb, .99))
     ok = dm <= a.tol_mean and dp <= a.tol_p99
-    v = {"verdict": "PASS" if ok else "FAIL", "pkg_hash": bench_common.pkg_hash(a.pkg) if a.pkg else None, "ctx": int(r["n_ctx"]),
+    v = {"verdict": "PASS" if ok else "FAIL", "pkg_hash": pkg_hash(a.pkg) if a.pkg else None, "ctx": int(r["n_ctx"]),
          "base": a.base_label or a.base, "positions": int(len(kc)), "kl_mean": float(kc.mean()), "kl_p99": float(np.quantile(kc, .99)),
          "base_kl_mean": float(kb.mean()), "base_kl_p99": float(np.quantile(kb, .99)), "d_kl_mean": dm, "d_kl_p99": dp,
          "tol_mean": a.tol_mean, "tol_p99": a.tol_p99}
@@ -264,7 +270,7 @@ def main(argv=None):
     p.add_argument("--label"); p.add_argument("--base-label")
     p = sp.add_parser("verdict"); p.add_argument("ref"); p.add_argument("cand"); p.add_argument("--base", required=True)
     p.add_argument("--pkg"); p.add_argument("--out", required=True); p.add_argument("--base-label")
-    p.add_argument("--tol-mean", type=float, required=True); p.add_argument("--tol-p99", type=float, required=True)
+    p.add_argument("--tol-mean", type=float, default=TOL_MEAN); p.add_argument("--tol-p99", type=float, default=TOL_P99)
     a = ap.parse_args(argv)
     if a.cmd == "verdict":
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
