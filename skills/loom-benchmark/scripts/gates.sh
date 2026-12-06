@@ -18,6 +18,8 @@
 #               probe (below).
 #   NO_LLAMA=1  no llama.cpp runs this model: reference-free checks only (consistency, agent rendering/
 #               reuse/calls, sampling semantics); report correctness as unverified.
+#   SPEC_STRICT=1  the spec gate demands identical drafted and undrafted output (no near-tie acceptance) and proposals
+#               > 0: for packages whose drafting is exact by design (spec_check.py compare --strict).
 #   LEVEL=full  (default; the final build, once): quick. QUICK=1 is an alias for LEVEL=quick.
 # Context admission (quick and full; a check, not a gate: no gate row, no card row): ctx_admit.py sends one request of
 # ~the package's native context_capacity and cancels it once the server has accepted it (seconds, no long prefill). A
@@ -140,7 +142,9 @@ spec_gate() {
   loom_argv=("${orig[@]/model.json/model_target.json}"); loom_up || return 1
   "$T" "$S/spec_check.py" record "$url" "$model" spec_target.jsonl "${lean[@]}"; rc=$?
   loom_down; loom_argv=("${orig[@]}"); loom_up || return 1
-  [ $rc = 0 ] && "$T" "$S/spec_check.py" compare spec_target.jsonl spec_draft.jsonl --metrics-file spec_metrics.txt --pkg "$pkg" ${L:+--llama "$L"}
+  # SPEC_STRICT=1: drafting is exact by design for this package (verify and decode share arithmetic): every
+  # completion identical, no near-tie acceptance, and the drafting run must have proposed tokens.
+  [ $rc = 0 ] && "$T" "$S/spec_check.py" compare spec_target.jsonl spec_draft.jsonl --metrics-file spec_metrics.txt --pkg "$pkg" ${L:+--llama "$L"} $([ "${SPEC_STRICT:-0}" = 1 ] && echo --strict)
 }
 drafting=$("$T" -c "import json; print(1 if json.load(open('$pkg/llm_config.json')).get('draft') else '')") || exit 2
 toggle=$("$T" -c "import json; print(1 if json.load(open('$pkg/llm_config.json')).get('chat', {}).get('thinking') == 'toggle' else '')") || exit 2
