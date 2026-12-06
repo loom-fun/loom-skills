@@ -934,6 +934,25 @@ def recorded_quick_start(info, facts, gpu):
     return quick_start(info, facts, gpu)
 
 
+POOL_FLAGS = ("--pool_backing=", "--memory_bytes=")   # the flags a preset's own serve args replace
+
+
+def preset_serve(facts):
+    """llm_config.json serve.presets: {preset: {"args": [...], "gpus": [...]}}, the presets served with their own loom-serve pool flags
+    (e.g. a 1M-context preset on the elastic pool beside a fixed-pool default whose commitment the GPU's memory check refuses at 1M).
+    "gpus" defaults to [DEFAULT_GPU]."""
+    return (facts.get("serve") or {}).get("presets") or {}
+
+
+def preset_quick_start(info, facts, gpu, preset):
+    """How the card serves one of preset_serve's presets on a GPU: the GPU's Quick start with that preset (named: --preset=NAME), its pool
+    flags (--pool_backing / --memory_bytes) replaced by the preset's args."""
+    base = quick_start(info, facts, gpu)
+    own = compatible_serve_args(preset_serve(facts)[preset].get("args") or [], facts.get("sdk"))
+    return {"preset": preset, "device": base["device"],
+            "args": [f"--preset={preset}"] + [a for a in base["args"] if not a.startswith(POOL_FLAGS + ("--preset=",))] + own}
+
+
 def package_weight_bytes(model, lock):
     """Bytes of every parameter file model.json loads (model, drafter, projector ...; each origin once), from model.json.lock sizes; None when a size is missing."""
     locked = {f["origin"]: f.get("size") for f in (lock or {}).get("files", [])}

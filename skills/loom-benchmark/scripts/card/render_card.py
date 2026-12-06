@@ -979,8 +979,8 @@ def render(d):
     # Keep explicit copy for legacy pins and builds from other sources.
     fetch_materialization = [] if sdk_at_least(pin, (0, 3)) and pin.get("source", "pypi") == "pypi" else ["--materialize=copy"]
 
-    def fetch_for(g):   # the fetch command of a GPU: its preset (the R9700's own when the package has one)
-        pr = recorded_quick_start(info, facts, g)["preset"]   # always named: a preset added later must not break a published command
+    def fetch_for(g, pr=None):   # the fetch command of a GPU: its preset (the R9700's own when the package has one), or the preset pr
+        pr = pr or recorded_quick_start(info, facts, g)["preset"]   # always named: a preset added later must not break a published command
         if sdk02(pin):   # SDK 0.2: SOURCE is PROVIDER:OWNER/REPO[:PRESET]; the revision is resolved and pinned by loom-fetch
             source = [f"huggingface:{info['repo']}" + (f":{pr}" if pr else "")]
         else:
@@ -1034,6 +1034,31 @@ def render(d):
         return (f"{'On this GPU' if here else 'On the ' + GPUS[g]['name']}, the Quick start fetches the `{pr}` preset of `model.json`: the default preset with "
                 + ", ".join(f"`{k}` {v:,}" if isinstance(v, int) and not isinstance(v, bool) else f"`{k}` {v}" for k, v in sorted(diff.items()))
                 + f" for its {GPUS[g]['memory'] or 'memory'}. The programs, weights and tokenizer are the same.")
+    def own_preset_lines(g):   # presets served with their own pool flags (info devices.<gpu>.presets): commands and their own measured rows
+        out = []
+        model = f"--model={output}" if bare else f"--model={output}/model.json"
+        for name, e in (info["devices"][g].get("presets") or {}).items():
+            qs = e["quick_start"]
+            pool = next((a for a in qs["args"] if a.startswith("--pool_backing=")), None)
+            out += [f"The `{name}` preset serves up to {e['context']:,} tokens per request" + (f" with `{pool}`" if pool else "") + ":", "",
+                    "```bash", fetch_for(g, name),
+                    " ".join(["loom-serve", model] + [shlex.quote(a) for a in [f"--device={qs['device']}"] + qs["args"]]), "```", ""]
+            metrics = (e.get("session") or {}).get("metrics") or {}
+            rows = [f"{label} {num(k, metrics[k]['loom'])}" + ("" if k == "spec_acceptance" else " tok/s")
+                    for k, label in (("decode", "decode"), ("decode_32k", "decode at 32k context"), ("streams4", "4 streams"),
+                                     ("spec_acceptance", "drafted tokens accepted"))
+                    if (metrics.get(k) or {}).get("loom") is not None]
+            said = []
+            if rows:
+                said.append(f"measured on this preset ({src_text(info['sources'].get(e['session']['source']))}): " + ", ".join(rows))
+            fc = e.get("full_context")
+            if fc:
+                said.append(f"a {fc['tokens']:,}-token request of its {fc['context']:,}-token context completed in {fc['seconds']:.0f} s "
+                            f"({src_text(info['sources'].get(fc['source']))})")
+            if said:
+                line = "; ".join(said)
+                out += [line[0].upper() + line[1:] + ".", ""]
+        return out
     def stock_line(g):   # a GPU whose host copy of the weights does not fit beside its memory keeps the default parameter mode (device.json card.preload_max_weight_bytes)
         if (preload_mode(g, facts.get("weight_bytes"), pin) is None or "serve_args" in (info["devices"].get(g) or {})
                 or PRELOAD_FLAG in recorded_quick_start(info, facts, g)["args"]):   # the recorded Quick start preloads: no memlock limit to work around
@@ -1054,6 +1079,7 @@ def render(d):
         L += quickstart_flag_notes(fetch_for(serving[0]), serve_command(info, facts, feats, serving[0], output, bare)) + [""]
         if stock_line(serving[0]):
             L += [stock_line(serving[0]), ""]
+        L += own_preset_lines(serving[0])
     else:   # one collapsed block per GPU, each self-contained: install, fetch with that GPU's preset, serve with that GPU's flags
         L += ["To run with `loom-serve` directly, open your GPU and copy its commands:" if lemonade else "Open your GPU and copy its commands.", ""]
         for g in serving:
@@ -1063,6 +1089,7 @@ def render(d):
             for line in (served_context_line(g, True), stock_line(g)):   # GPU-specific startup notes precede the request example
                 if line:
                     L += [line, ""]
+            L += own_preset_lines(g)
             L += ["</details>", ""]
     if request:
         L += ["## Send a request", "", *request]
