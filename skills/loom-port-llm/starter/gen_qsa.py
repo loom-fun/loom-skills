@@ -83,6 +83,11 @@ CHUNK_LISTED = _on(os.environ.get("QSA_CHUNK_LISTED", "0"))
 # qsa_score_chunk's grid y covers that span instead of the program's context (the served capacity: 256 chunks at 1M, of which a
 # 2k verification needs 1); the kernel body is unchanged (bit-identical scores)
 CHUNK_SPAN = _on(os.environ.get("QSA_CHUNK_SPAN", "0")) and CHUNK_LISTED
+# choice qsa.decode.fixed_grid: passes of at most GT tokens (decode, a drafted verification) launch scalar-count copies (_fx) of
+# the listed QSA kernels with count = the pass's tokens (host-known) instead of the indirect dispatch's count word: no SDK launch-count
+# dispatch per kernel (~70 per verification); the kernels already skip slots past the count words (same bodies: bit-identical)
+FIXED = _on(os.environ.get("QSA_FIXED_GRID", "0")) and _G11   # gfx11 program sets (measured there)
+_FXK = ("qsa_index_q", "qsa_qprep", "qsa_score_chunk", "qsa_topk", "qsa_attend_split", "qsa_attend_combine", "qsa_attend_whole")
 # choice qsa.decode.gemv_unroll: qsa_index_k / qsa_index_q's GEMV path (at most GT rows) issues U column-chunks' loads before their
 # FMAs (same per-lane FMA order and reduction: bit-identical); 1 = one chunk per loop trip (64 dependent load rounds at hidden 2048)
 GEMV_U = int(os.environ.get("QSA_GEMV_U", "1") or 1)
@@ -1946,12 +1951,19 @@ def k_qprep(geo, listed):
     return "\n".join(t)
 
 
-def k_score_chunk(geo):
+def k_score_chunk(geo, fx=False):
     """Small passes (at most CAPD sparse tokens: decode, verify): scores on a (list slot, chunk of CHB blocks) grid into scratch
     row = slot, so a few tokens still spread over the GPU. Passes with more tokens leave it to qsa_topk (same per-block
     arithmetic: the scores, hence the selections, are identical either way)."""
     IH, ID = geo.IH, geo.ID
-    if CHUNK_LISTED:   # grid x = min(qsa_counts word 0 (every sparse token: the untiled ones are among them), CAPD); y as below
+    if fx:   # qsa.decode.fixed_grid: grid x = min(the pass's tokens, CAPD), given by the host
+        hdr = f"""kernel.def export("qsa_score_chunk_fx") @qsa_score_chunk_fx(%count_arg: index, %context_h: index) {{
+  %count = index.assume %count_arg [range(%count_arg, 0, {MAX_T})] : index
+  %c1 = index.constant 1 : index
+  %ccap_n = index.constant {CAPD} : index
+  %ccap = index.min %count, %ccap_n : index
+"""
+    elif CHUNK_LISTED:   # grid x = min(qsa_counts word 0 (every sparse token: the untiled ones are among them), CAPD); y as below
         hdr = f"""kernel.def export("qsa_score_chunk") @qsa_score_chunk(%count_buffer: buffer, %context_h: index) {{
   %origin_c = index.constant 0 : offset
   %counts_c = buffer.view %count_buffer[%origin_c] : buffer -> view<4xi32>
@@ -1974,7 +1986,7 @@ def k_score_chunk(geo):
     return hdr + f"""  %cchb = index.constant {CHB * geo.KP} : index
   %cchb1 = index.constant {CHB * geo.KP - 1} : index
   %c256 = index.constant 256 : index
-  %ch_a = index.add {"%span_cx" if CHUNK_SPAN else "%context_h"}, %cchb1 : index
+  %ch_a = index.add {"%span_cx" if CHUNK_SPAN and not fx else "%context_h"}, %cchb1 : index
   %chunks = index.div %ch_a, %cchb : index
   kernel.launch.config workgroups(%ccap, %chunks, %c1) workgroup_size(%c256, %c1, %c1) : index
 }} launch(%tokens_arg: index, %context_arg: index, %pool_arg: index, %iplane: index, %ihalf: index, %counts: buffer, %lists: buffer,
@@ -3319,6 +3331,10 @@ def kernels(geo, tests=False, archs=("rdna3", "rdna4")):
                     if SPLIT and listed and tuple(archs) == ("rdna3",) else []),
                   _gb(k_union(geo, listed)),
                   k_attend(geo, True, listed), k_attend(geo, False, listed), k_combine(geo, listed)]
+    if FIXED:   # qsa.decode.fixed_grid: the scalar-count copies, named _fx
+        fx = "\n".join([k_proj(geo, "q", False), k_qprep(geo, False), _gb(k_topk(geo, False)), k_attend(geo, True, False),
+                        k_attend(geo, False, False), k_combine(geo, False)])
+        parts += [re.sub(r'export\("(\w+)_kt"\) @\1_kt\(', r'export("\1_fx") @\1_fx(', fx), k_score_chunk(geo, fx=True)]
     return "\n".join(parts)
 
 
@@ -3404,7 +3420,7 @@ def index_launches(geo, slot, x, wk, wq, kn, qn, t="%t", info="%info", ind="  ",
     ]) + [
         f"{ind}kernel.launch @qsa_index_pool[{t}]({t}, %context, %pool, {ip}_abs, {ih}, {kn}, {info}, %origins, %arena{mr}{ck}) : "
         f"[index](index, index, index, index, index, {tkn}, buffer, buffer, buffer{mrt}{ckt})",
-    ] + ([] if keys_only else [
+    ] + ([] if keys_only else _fx_block(ind, t, [
         f"{ind}kernel.launch @qsa_index_q[%qsa_counts]({t}, %qsa_counts, %qsa_lists, {x}, {wq}, %qsa_qraw) : "
         f"[buffer](index, buffer, buffer, buffer, {twq}, buffer)",
         f"{ind}kernel.launch @qsa_qprep[%qsa_counts]({t}, %qsa_counts, %qsa_lists, {info}, {qn}, %qsa_qraw{mr}) : "
@@ -3412,11 +3428,32 @@ def index_launches(geo, slot, x, wk, wq, kn, qn, t="%t", info="%info", ind="  ",
         *(_sh_launch(ind, t, sc, sct) if SCORE_SH else [(f"{ind}kernel.launch @qsa_score_chunk[%qsa_counts, %context]{sc}) : [buffer, index]({sct})" if CHUNK_LISTED else
          f"{ind}kernel.launch @qsa_score_chunk[%context]{sc}) : [index]({sct})")]),
         f"{ind}kernel.launch @qsa_topk[%qsa_counts]{sc}, %qsa_sel) : [buffer]({sct}, buffer)",
-    ] + sel))
+    ]) + sel))
 
 
 _GL_IDS = [0]
 _SH_IDS = [0]
+_FX_IDS = [0]
+
+
+def _fx_block(ind, t, lines):
+    """qsa.decode.fixed_grid: LINES (launches, some of the listed _FXK kernels) as they are when the pass has more than GT tokens, else
+    with those launches on the _fx copies (count = T)."""
+    if not FIXED:
+        return lines
+    def fx(l):
+        for k in _FXK:
+            if f"kernel.launch @{k}[%qsa_counts, %context]" in l:
+                return l.replace(f"@{k}[%qsa_counts, %context]", f"@{k}_fx[{t}, %context]").replace(" : [buffer, index](", " : [index, index](")
+            if f"kernel.launch @{k}[%qsa_counts]" in l:
+                return l.replace(f"@{k}[%qsa_counts]", f"@{k}_fx[{t}]").replace(" : [buffer](", " : [index](")
+        return l
+    new = [fx(l) for l in lines]
+    if new == lines:
+        return lines
+    n = _FX_IDS[0]; _FX_IDS[0] += 1
+    return ([f"{ind}%qfx_c_{n} = index.constant {GT} : index", f"{ind}%qfx_{n} = index.cmp ule, {t}, %qfx_c_{n} : index",
+             f"{ind}scf.if %qfx_{n} {{"] + ["  " + l for l in new] + [f"{ind}}} else {{"] + ["  " + l for l in lines] + [f"{ind}}}"])
 
 
 def _sh_launch(ind, t, sc, sct):
@@ -3461,13 +3498,13 @@ def attend_launches(layer, q="%q", gate="%gate", o="%o", t="%t", info="%info", t
     program's dual-target symbol of qsa_attend_tiles / qsa_attend_tiles_rdna4 (gen_llm's template pair)."""
     sig = "[buffer](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)"
     n = layer.lstrip("%")
-    return "\n".join([
+    return "\n".join(_fx_block(ind, t, [
         f"{ind}kernel.launch @qsa_attend_split[%qsa_counts]({t}, %context, %pool, {layer}, %qsa_counts, %qsa_lists, %qsa_sel, {q}, "
         f"{info}, %origins, %arena, %pacc, %pml) : {sig}",
         f"{ind}kernel.launch @qsa_attend_combine[%qsa_counts]({t}, %qsa_counts, %qsa_lists, %pacc, %pml, {gate}, {o}) : "
         f"[buffer](index, buffer, buffer, buffer, buffer, buffer, buffer)",
         f"{ind}kernel.launch @qsa_attend_whole[%qsa_counts]({t}, %context, %pool, {layer}, %qsa_counts, %qsa_lists, %qsa_sel, {q}, "
-        f"{info}, %origins, %arena, {gate}, {o}) : {sig}",
+        f"{info}, %origins, %arena, {gate}, {o}) : {sig}"]) + [
         # tiles: whole 16-token tiles, so only a pass of 16+ tokens has any (the WMMA kernel's launch assumes it: a drafter's
         # one-token pass, whose %t is a constant, would fail its target check)
         f"{ind}%qsa_tc16_{n} = index.constant 16 : index",

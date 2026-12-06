@@ -359,8 +359,8 @@ CHOICE("decode.spec.gdn_lazy_fold", "bool", False, "GDN_LAZY_FOLD", enc=("1", No
            "(bit-identical); one 2 MiB state write per layer every few verifications instead of every one.")
 CHOICE("decode.spec.gdn_fold_unroll", "int", 1, "GDN_FOLD_U", kernels=["g_gdn_recurrence_rec*"], rows=ROWS_DECODE, devices=["rdna3"],
        from_pr="qwen4-strix-decattn",
-       doc="gfx11 program sets with decode.spec.gdn_fold_defer: the pending-fold loop of the recurrence takes 2 steps per trip (both "
-           "steps' rows loaded first; the second step's result kept only when it exists). Same folds in the same order: bit-identical.")
+       doc="gfx11 program sets with decode.spec.gdn_fold_defer: the pending-fold loop of the recurrence takes N (2, 4, 8) steps per trip "
+           "(every step's rows loaded first; a step's result kept only when it is pending). 8 measured slower than 2 (more registers). Same folds in the same order: bit-identical.")
 CHOICE("decode.mv.pair_proj", "str", "qg", "PAIR_PROJ", kernels=["g_mv*_pair"], rows=ROWS_DECODE + ROWS_STREAMS,
        doc="Paired projections: qg (q + gate), kv (k + v), 1 (both), 0 (off). k + v measured no faster end to end.")
 
@@ -1232,6 +1232,13 @@ CHOICE("qsa.decode.chunk_span", "bool", False, "QSA_CHUNK_SPAN", enc=("1", None)
            "qsa_counts) and qsa_score_chunk's grid y covers that span instead of the program's context, the served capacity (1M: "
            "256 chunks of which a 2k verification needs one; every empty workgroup still staged its query and hit a barrier). Same "
            "kernel body: bit-identical.")
+CHOICE("qsa.decode.fixed_grid", "bool", False, "QSA_FIXED_GRID", enc=("1", None),
+       kernels=["qsa_index_q", "qsa_qprep", "qsa_score_chunk", "qsa_topk", "qsa_attend_*", "program"], rows=ROWS_DECODE + ROWS_STREAMS,
+       devices=["rdna3"], from_pr="qwen4-strix-decattn",
+       doc="gfx11 program sets: a pass of at most 8 tokens (decode, a drafted verification) launches scalar-count copies (_fx) of the "
+           "listed QSA kernels with the pass's token count from the host instead of the indirect dispatch's count word, so no SDK "
+           "launch-count dispatch runs per kernel (7 per QSA layer). The kernels already skip slots past the count words: same bodies, "
+           "bit-identical.")
 CHOICE("qsa.decode.gemv_unroll", "int", 1, "QSA_GEMV_U", kernels=["qsa_index_k", "qsa_index_q"], rows=ROWS_DECODE + ROWS_STREAMS,
        from_pr="qwen4-strix-gdndec",
        doc="Column chunks per loop trip of qsa_index_k / qsa_index_q's GEMV path (passes of at most 8 rows): every chunk's loads are "
