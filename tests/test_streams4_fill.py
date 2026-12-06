@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.join(ROOT, "fleet"))
 sys.path.insert(0, os.path.join(ROOT, ".github", "scripts"))
 sys.path.insert(0, os.path.join(ROOT, "skills", "loom-benchmark", "scripts", "card"))
 import make_info  # noqa: E402
+import render_card  # noqa: E402,F401
 import regen  # noqa: E402
 from test_ab_jobs import run_script  # noqa: E402
 
@@ -51,6 +52,16 @@ STEP_FILES = {
     "llamac4@vulkan": lambda d: c4_log(f"{d}/c4_llamacpp-vulkan_n3.txt", [71.0, 72.0, 73.0], "v"),
     "longout:staging": lambda d: None,
 }
+
+
+def loom_rows(d):
+    """perf_staging.jsonl: Loom's 1-stream rows of the new package (the fixture's, measured on the job's day)"""
+    if not os.path.exists(f"{d}/perf_staging.jsonl"):
+        rows = open(os.path.join(F, "evidence", "loom.jsonl"), encoding="utf-8").read()
+        open(f"{d}/perf_staging.jsonl", "w", encoding="utf-8").write(re.sub(r'"time": "\d{4}-\d\d-\d\d', '"time": "2026-12-06', rows))
+
+
+STEP_FILES.update({"perf:staging:1": loom_rows, "perf:staging:1:long": loom_rows})   # the old package's and text-match steps leave nothing used
 
 
 def tool(*args, cwd=None):
@@ -100,7 +111,7 @@ class StaleLoadFill(unittest.TestCase):
         d = os.path.join(self.tmp, "job")
         os.makedirs(d)
         for s in steps:
-            STEP_FILES[s](d)
+            STEP_FILES.get(s, lambda d: None)(d)
         open(f"{d}/programs_sha256.txt", "w").write(regen.card_lib.programs_sha256(os.path.join(F, "pkg")) + "\n")
         open(f"{d}/llamacpp_release-vulkan.perslot.nodraft.sha256", "w").write("ab" * 32 + "\n")
         open(f"{d}/gufo_args_off.txt", "w").write("--model /hf/hub/m-00001-of-00002.gguf --speculative off --sessions 4\n")
@@ -175,7 +186,7 @@ class StaleLoadFill(unittest.TestCase):
         self.assertEqual(self.src(info, m["baseline_from"]["source"]), RUN)
         self.assertNotIn("baseline_from", p["sessions"][0]["metrics"]["decode"])
         self.assertRegex(readme, rf"\n- llama\.cpp measured on 2026-12-06 \(\[DevLab Dispatch run {RUN}\].*\), Loom on 2026-11-20 "
-                                 r"\(DevLab Dispatch run 5001\)")   # the reuse note names both jobs
+                                 r"\(DevLab Dispatch run 5001\): same runner type, different jobs \(llama\.cpp re-measured in a later job, except ")   # the reuse note names both jobs
 
     def test_loom_fill_reuses_the_baselines(self):
         info, p, readme, perf, _ = self.filled({"c4"}, ["c4:fun", "c4:staging", "c4:staging", "c4:fun", "c4:stagingnd"])   # an A/B: old and new package
@@ -187,6 +198,45 @@ class StaleLoadFill(unittest.TestCase):
         self.assertEqual(self.src(info, m["baseline_from"]["source"]), "5001")
         self.assertRegex(readme, rf"\n- llama\.cpp measured on 2026-11-20 \(DevLab Dispatch run 5001\), Loom on 2026-12-06 \(\[DevLab Dispatch run {RUN}\]")
 
+    PACKAGE = ["perf:fun:1", "perf:staging:1", "perf:staging:1", "perf:fun:1", "perf:fun:1", "perf:staging:1", "perf:staging:1:long",
+               "perf:fun:1:long", "perf:fun:1:long", "perf:staging:1:long", "perf:staging:1:long", "perf:fun:1:long", "c4:fun", "c4:staging",
+               "c4:staging", "c4:fun", "c4:stagingnd", "textmatch:fun", "textmatch:staging"]   # an A/B of Loom's rows: old and new package
+
+    def test_package_change_keeps_loom_rows_and_reuses_the_baselines(self):
+        info, p, readme, perf, _ = self.filled({"perf", "perf_long", "c4"}, self.PACKAGE)
+        self.assertEqual(len(perf), 1)
+        self.assertIn("--loom-jsonl", perf[0])   # Loom's new 1-stream rows are ingested, not dropped
+        self.assertIn("--baseline-from-info", perf[0])
+        self.assertNotIn("--metrics", perf[0])
+        new = p["sessions"][-1]
+        self.assertEqual(self.src(info, new["source"]), RUN)
+        for k in ("decode", "streams4"):
+            self.assertIsNotNone(new["metrics"][k]["loom"])
+            self.assertEqual(self.src(info, new["metrics"][k]["baseline_from"]["source"]), "5001")
+        self.assertRegex(readme, rf"\n- llama\.cpp measured on 2026-11-20 \(DevLab Dispatch run 5001\), Loom on 2026-12-06 \(\[DevLab Dispatch run {RUN}\]")
+
+    def test_package_change_with_llama_4_streams(self):
+        info, p, readme, perf, _ = self.filled({"perf", "perf_long", "c4", "llama_rocm_c4"},
+                                               self.PACKAGE + ["llamac4@rocm.nodraft", "llamac4@rocm"])
+        self.assertEqual(len(perf), 2)
+        rows, c4 = perf
+        self.assertIn("--loom-jsonl", rows)
+        self.assertIn("--baseline-from-info", rows)
+        self.assertNotIn("--c4-loom", rows)   # Loom's 4 streams go with llama.cpp's, measured in this job
+        self.assertNotIn("--metrics", rows)
+        self.assertEqual(c4[c4.index("--metrics") + 1], "streams4")
+        self.assertIn("--c4-loom", c4)
+        self.assertIn("--c4-llama", c4)
+        self.assertNotIn("--loom-jsonl", c4)
+        s4 = p["sessions"][-1]
+        self.assertEqual((self.src(info, s4["source"]), list(s4["metrics"])), (RUN, ["streams4"]))
+        self.assertEqual((s4["metrics"]["streams4"]["loom"], s4["metrics"]["streams4"]["baseline"]), (140.0, 95.0))
+        self.assertNotIn("baseline_from", s4["metrics"]["streams4"])   # both engines in this job
+        rows1 = p["sessions"][-2]
+        self.assertEqual(self.src(info, rows1["source"]), RUN)
+        self.assertEqual(self.src(info, rows1["metrics"]["decode"]["baseline_from"]["source"]), "5001")
+        self.assertNotIn("streams4", rows1["metrics"])
+
     def test_a_4_stream_fill_makes_the_table(self):   # not the A/B's within-the-band line (ingest_strix)
         d = self.job_dir(["gufoc4", "gufoc4d"])
         self.assertTrue(regen.full_ingest("ab", d))
@@ -197,6 +247,15 @@ class StaleLoadFill(unittest.TestCase):
     def test_a_job_without_rows_is_refused(self):
         with self.assertRaisesRegex(RuntimeError, "nothing to ingest"):
             self.ingest(self.job_dir(["longout:staging"]), self.published_card())
+
+    def test_the_reuse_note_orders_jobs_by_run(self):   # a same-day fill, and rows reused one way and the other
+        dl = lambda run: {"kind": "devlab", "run": run}
+        self.assertTrue(render_card.later_job(dl("6001"), "2026-11-20", dl("5001"), "2026-11-20"))
+        self.assertFalse(render_card.later_job(dl("5001"), "2026-11-20", dl("6001"), "2026-11-20"))
+        cross = {"llama": [("2026-11-20", dl("5001")), ("2026-11-20", dl("6001"))], "loom": [("2026-11-20", dl("5001")), ("2026-11-20", dl("6002"))],
+                 "reused": ["decode", "streams4"], "later": ["streams4"], "same_job": []}
+        self.assertIn("(llama.cpp re-measured in a later job for streams4, not re-measured for this package for the other rows).",
+                      render_card.baseline_reuse_note({"name": "llama.cpp"}, cross))
 
     def test_differs_replace_one_line_of_the_engine(self):
         stored = ["model: a", "engine: old", "engine: second note"]

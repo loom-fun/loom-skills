@@ -225,11 +225,20 @@ def has_baseline_values(perf_metrics_):
     return any((m or {}).get("baseline") is not None for m in perf_metrics_)
 
 
+def later_job(src, date, loom_src, loom_date):
+    """Whether a row's baseline job SRC ran after its Loom job LOOM_SRC: by run identity (DevLab run ids grow with time), else by date."""
+    runs = [str((x or {}).get("run") or "") for x in (src, loom_src)]
+    if all(r.isdigit() for r in runs):
+        return int(runs[0]) > int(runs[1])
+    return (date or "") > (loom_date or "")
+
+
 def baseline_reuse_note(base, cross):
     when = lambda ds: "; ".join(f"{text(d)} ({src_text(s)})" for d, s in ds)
     same = cross.get("same_job") or []
-    later = min(d or "" for d, _ in cross["llama"]) > max(d or "" for d, _ in cross["loom"])   # a baseline row re-measured after Loom's (a fill)
-    why = f"{base['name']} re-measured in a later job" if later else f"{base['name']} was not re-measured for this package"
+    later, n = cross.get("later") or [], len(cross.get("reused") or [])   # rows whose baseline came from a later job than Loom's (a fill)
+    why = (f"{base['name']} was not re-measured for this package" if not later else f"{base['name']} re-measured in a later job" if len(later) == n
+           else f"{base['name']} re-measured in a later job for {', '.join(later)}, not re-measured for this package for the other rows")
     return (f"- {base['name']} measured on {when(cross['llama'])}, Loom on {when(cross['loom'])}: same runner type, different jobs "
             + (f"({why})." if not same else f"({why}, except {', '.join(same)}: both engines in the same job)."))
 
@@ -840,6 +849,9 @@ def perf_section(L, info, facts, feats, d, g, here, ctx):
              # the Loom side of those rows: their own sessions (a Loom row re-measured alone, e.g. a 4-stream fill, names its job)
              "loom": [(d, sources[sid]) for d, sid in sorted({(sessions[i]["date"] or "", sessions[i]["source"]) for m, i in rows.values()
                                                                if m.get("baseline_from")})],
+             "reused": [k for k, (m, _) in rows.items() if m.get("baseline_from")],
+             "later": [k for k, (m, i) in rows.items() if m.get("baseline_from") and later_job(sources[m["baseline_from"]["source"]], m["baseline_from"]["date"],
+                                                                                             sources[sessions[i]["source"]], sessions[i]["date"])],
              "same_job": [k for k, (m, _) in rows.items() if m.get("baseline") is not None and not m.get("baseline_from")]} if bfs and primary is not None else None
     s4m = (rows.get("streams4") or ({}, None))[0]
     s4 = {"loom": s4m, f"{base['name']} ROCm": s4m,
