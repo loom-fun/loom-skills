@@ -24,8 +24,8 @@ the same prompts (each session's fresh loom-serve has no prefix cache to defeat)
 
 --judge: per scenario and metric, the session medians, the base sessions' spread ((max - min) / median), the band
 (methodology.json "resources"; tps: the row's band), and FREED / WINS, COSTS or TIE: a variant beats the base only beyond
-max(band, spread) and with at least "resources_sessions" sessions per side (fewer: TIE, marked). Lower is better for every metric
-but tok_per_step and tps.
+max(band, spread) and with at least "resources_sessions" sessions per side (fewer: TIE, marked). Lower is better for j_per_tok,
+higher for tps. rows_per_step and tok_per_step are printed as "info": they explain a change and decide nothing.
 """
 import argparse
 import glob
@@ -179,17 +179,24 @@ def judge(base_files, var_files):
                 continue
             mb, mv = statistics.median(b), statistics.median(v)
             spread = (max(b) - min(b)) / mb if mb else 0.0
-            band = bands[k]["band"] if k in bands else registry.band(ROW[sc])
-            thr = max(band, spread)
+            if k in ("rows_per_step", "tok_per_step"):   # explain a change, decide nothing (decisions.md section 3)
+                band = None
+            else:
+                band = bands[k]["band"] if k in bands else registry.band(ROW[sc])
+            thr = max(band, spread) if band is not None else None
             gain = (mv / mb - 1) * (1 if k in HIGHER_BETTER else -1) if mb else 0.0
-            verdict = ("WINS" if k in HIGHER_BETTER else "FREED") if gain > thr else ("COSTS" if gain < -thr else "TIE")
-            if verdict != "TIE" and (len(b) < need or len(v) < need):
+            if thr is None:
+                verdict = "info"
+            else:
+                verdict = ("WINS" if k in HIGHER_BETTER else "FREED") if gain > thr else ("COSTS" if gain < -thr else "TIE")
+            if verdict not in ("TIE", "info") and (len(b) < need or len(v) < need):
                 verdict = f"TIE ({len(b)}+{len(v)} sessions < {need}+{need})"
             row = {"base_median": round(mb, 4), "var_median": round(mv, 4), "change": round(mv / mb - 1, 4) if mb else None,
-                   "base_spread": round(spread, 4), "band": band, "threshold": round(thr, 4), "verdict": verdict,
+                   "base_spread": round(spread, 4), "band": band, "threshold": thr and round(thr, 4), "verdict": verdict,
                    "base": b, "var": v}
             verdicts[f"{sc}.{k}"] = row
-            print(f"{sc:6s} {k:14s} {mb:9.4f} -> {mv:9.4f} ({row['change']:+.1%}) threshold {thr:.1%}  {verdict}")
+            print(f"{sc:6s} {k:14s} {mb:9.4f} -> {mv:9.4f} ({row['change']:+.1%}) "
+                  f"{'threshold ' + format(thr, '.1%') if thr is not None else 'explains only'}  {verdict}")
     return verdicts
 
 

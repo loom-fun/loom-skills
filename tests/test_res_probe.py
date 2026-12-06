@@ -30,11 +30,11 @@ class Judge(unittest.TestCase):
     def test_identical_sessions_tie(self):
         s = [(4.0, 1.6 + 0.01 * i) for i in range(6)]
         v = self.verdicts(s, s)
-        self.assertTrue(all(r["verdict"] == "TIE" for r in v.values()))
+        self.assertTrue(all(r["verdict"] in ("TIE", "info") for r in v.values()))
 
     def test_freed_beyond_band_and_spread_with_six_sessions(self):
         v = self.verdicts([(4.0, 1.70)] * 6, [(3.7, 1.55)] * 6)
-        self.assertEqual(v["dec.rows_per_step"]["verdict"], "FREED")
+        self.assertEqual(v["dec.rows_per_step"]["verdict"], "info")
         self.assertEqual(v["dec.j_per_tok"]["verdict"], "FREED")
 
     def test_inside_the_base_spread_is_a_tie(self):
@@ -44,7 +44,7 @@ class Judge(unittest.TestCase):
 
     def test_too_few_sessions_never_frees(self):
         v = self.verdicts([(4.0, 1.70)] * 2, [(3.7, 1.55)] * 2)
-        self.assertTrue(v["dec.rows_per_step"]["verdict"].startswith("TIE ("))
+        self.assertTrue(v["dec.j_per_tok"]["verdict"].startswith("TIE ("))
 
     def test_a_cost_is_reported(self):
         v = self.verdicts([(4.0, 1.60)] * 6, [(4.0, 1.80)] * 6)
