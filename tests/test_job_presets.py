@@ -68,13 +68,16 @@ class Presets(unittest.TestCase):
         self.assertEqual(job_presets.apply("fill", full, "staging", "dev"),   # nothing covered: final + every row
                          ["func:staging", "ktest:staging", "gates:staging:dev", "perf:fun:1", "perf:staging:1", "c4:stagingnd", "textmatch:fun",
                           "llama@rocm.np1:3", "llamac4@rocm.nodraft", "vllm:3", "vllmc4:3", "perf:staging:1:long", "llama@vulkan.np1:3"])
-        have = {"func", "ktest", "gates:quick", "perf", "perf_long", "c4", "llama_rocm", "llama_vulkan", "vllm", "profile"}
+        have = {"func", "ktest", "gates:quick", "perf", "perf_long", "c4", "llama_rocm", "llama_rocm_c4", "llama_vulkan", "vllm", "profile"}
         self.assertEqual(job_presets.apply("fill", full, "staging", "dev", "r9700", have), [])
         self.assertEqual(job_presets.apply("fill", full, "staging", "dev", "r9700", have, ["longout"]), ["longout:staging"])
         self.assertEqual(job_presets.apply("fill", full, "staging", "full", "r9700", have - {"llama_vulkan"}),   # quick gates do not cover full
                          ["gates:staging:full", "llama@vulkan.np1:3"])
         self.assertEqual(job_presets.have_for({"have": ["llama_rocm:b1397", "gates:dev"], "add": ["longout"]}),
                          ({"llama_rocm", "gates:dev"}, ["longout"]))
+        self.assertEqual(job_presets.apply("fill", full, "staging", "dev", "r9700", have - {"llama_rocm_c4"}),   # 4 streams both ways (rule 4)
+                         ["llamac4@rocm.nodraft"])
+        self.assertEqual(job_presets.have_for({"have": ["llama_rocm_c4:b1397"]}), ({"llama_rocm_c4"}, []))
 
     def test_fill_generators(self):
         d = tempfile.mkdtemp()
@@ -82,10 +85,10 @@ class Presets(unittest.TestCase):
         have = os.path.join(d, "have.json")
         json.dump({SLUG: {R9: {"have": ["func", "ktest", "gates:dev", "perf", "perf_long", "vllm"], "add": ["longout"]}}}, open(have, "w"))
         c = gen("device_jobs.py", "--preset", "fill", "--have", have, SLUG)
-        self.assertEqual(c["steps"], ["profile:card", "c4:nodraft", "longout:card"])
+        self.assertEqual(c["steps"], ["profile:card", "c4:card", "c4:nodraft", "longout:card"])   # 4 streams as shipped, then undrafted (diagnostic)
         self.assertEqual([v["name"] for v in c["variants"]], ["card", "nodraft"])
         ab = gen("ab_jobs.py", "--preset", "fill", "--have", have, "--old-org", "loom-fun-staging", SLUG)
-        self.assertEqual(ab["steps"], ["profile:staging", "c4:funnd", "c4:stagingnd", "c4:stagingnd", "c4:funnd", "longout:staging"])
+        self.assertEqual(ab["steps"], ["profile:staging", "c4:fun", "c4:staging", "c4:staging", "c4:fun", "c4:stagingnd", "longout:staging"])
 
     def test_build_carries_the_device_preset(self):
         c = gen("device_jobs.py", "--build", SLUG)   # the built variant gets the preset make_info.py build --fit writes

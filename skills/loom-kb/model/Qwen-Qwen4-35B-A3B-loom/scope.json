@@ -141,6 +141,17 @@
     ]
    },
    "set": {
+    "moe.decode.dedup_live": true
+   },
+   "evidence": "qwen4-strix-accept lane, local Strix Halo, on the s13 stack (4d8f4059). Depth 2's 3-row verify runs as a 4-row epoch; the padding row's route cost the dedup expert kernels as much as a live row (the card's Strix depth is fleet/manifest.json build.draft_depth, 3 -> 2 with this) (gate/up 147 us at depth 2 vs 123 at depth 3). The _lv kernels drop padding assignments (HAL dec, interleaved x2: gate/up 147 -> 98 us, down Q6_K 118 -> 82, Q4_K 79 -> 64, experts 14.8 -> 10.3 ms per verify step; depth 3 down Q4_K +5 us). End to end, one server per config, interleaved x2, vs the stack at depth 3: decode 83.6 -> 89.0 tok/s, decode_2k 89.4 -> 94.7, decode_32k 71.9 -> 77.3, c4_steady 186.9 -> 188.2; draft/tune.py's request set: essay +6.8 %, code +3.2 %, tool call +7.9 %, reasoning +6.4 %, code edit -2.4 %, 32k +7.9 %, 4 streams -1.2 %. Depth 1 on the same build: decode 87.3, decode_2k 88.2, code edit -13.5 %. spec_check (16 requests incl. images): depths 1/2/3 identical to depth 0 of the same package, and depth 0 identical to the stack's; the stack without it differs from its own depth 0 on 2 of 16 at depth 2 and faulted (DATA_LOSS gpu.event_wait) on the first image request at depth 3. Kernel tests moe_dedup_live_* with a negative control (every row live) that fails. Keyed to Strix Halo: the R9700 program set is not measured with it."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
     "decode.spec.gdn_fold": true,
     "hybrid.gdn.row_lanes": 8,
     "hybrid.gdn.cols": 2,
@@ -288,6 +299,24 @@
     "prefill.gdn.ab_live": true
    },
    "evidence": "Lane pfgemm (qwen4-strix-pfgemm e095e734), local Strix Halo 123 W, perf.sh short+long interleaved vs the s13 stack (4d8f4059; 2 clean base runs, 4 ab_live runs): pf1k 2526/2550 -> 2568-2625 (+2 %), pf2k 2882/2893 -> 2893-2952 (+1.5 %), pf8k 3067/3066 -> 3087-3120 (+1.3 %), pf16k +0.9 %, pf32k +0.3 %; decode, decode_2k, decode_32k unchanged (decode epochs keep the plain kernels). HAL pf2k: g_mv_f32_k2048_t4 7.51 -> 4.43 us/token, device busy 357.1 -> 351.6 us/token. Exact: kernel case mv_ab_live bit-equal to the plain kernel (301 tokens: an all-dead group, a dead row in a live group, a mixed tail); mv_ab_live_negcontrol fails. R9700 not keyed: unmeasured."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "draft.gate.occ_depth": 1
+   },
+   "evidence": "DevLab R9700 run 47605853027 (job s15-r9700-qwen4), the R9700 preset (4 rows, 262144 context, elastic), c4_steady 4 streams interleaved s15d/s15 (s15d = s15 built with SPEC_OCC_DEPTH=1): gated, anchors only at 4 streams, 326.5-332.9 tok/s (12 runs, median 328.6); draft.gate.occ_depth 1 (4 spans x 2 tokens, MTP proposals one round) 368.4-376.6 (9 runs, median 372.0, acceptance 0.61-0.65), +13 %. The live card 7b187d51 in the same job: 324.3-329.9. Exact: the verify pass keeps every accepted token (the Strix Halo rule's evidence: 4 concurrent greedy streams give the gated build's text token for token); single-stream programs unchanged by occ_depth."
+  },
+  {
+   "when": {},
+   "set": {
+    "prep.quant.first_max": true
+   },
+   "evidence": "Kernel case propose_head_rows (the Q4_0 copy of the real Q6_K head, PROPOSE_HEAD=q4_0) on Strix Halo, DevLab run 47605853027 and local: element 140720 1.3563 vs 1.2209 expected (atol 0.1186). A GPU dump of the prepared copy: row 8880 has 2 blocks whose largest positive and negative values tie in magnitude (block 32: -0.05603 at 6, +0.05603 at 30); the legacy rule took the positive one, so d had the wrong sign and every code of the block differed; the head matvec on the GPU's copy gives the GPU's value exactly. With first_max the case passes on the same data (and on fresh data). Exact against llama.cpp's quantize_row_q4_0_ref. Both program sets: the R9700 set prepares the same head copy."
   }
  ]
 }

@@ -30,10 +30,10 @@ class ClassificationTests(unittest.TestCase):
         self.assertEqual(matched_spec("loom-fun/InternScience-Sage-A1.5-loom"), "--spec-type draft-mtp")
         self.assertEqual(matched_spec("loom-fun/bartowski-Qwen2.5-7B-Instruct-loom"), "")
 
-    def test_rows_streams4_never_drafts(self):
+    def test_rows_streams4_drafts_when_faster(self):
         r = row_states("loom-fun/InternScience-Sage-A1.5-loom")
         self.assertTrue(all(v for k, v in r.items() if k != "streams4"))
-        self.assertFalse(r["streams4"])
+        self.assertIsNone(r["streams4"])   # decided by speed (Loom's preset gate; llama.cpp's faster load), not by the table
         self.assertFalse(any(row_states("loom-fun/bartowski-Qwen2.5-7B-Instruct-loom").values()))
 
     def test_violations_compare_the_package_with_the_classification(self):

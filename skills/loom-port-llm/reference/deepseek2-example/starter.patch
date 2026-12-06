@@ -826,17 +826,17 @@
      hq = "    // moe-hq: %h16q beside the gemm-gap (see gen_draft.small_gemm)\n" if iq else ""
 -    actd = "%actq" if iq else "%act"
 +    actd = "%actq" if iq and not MV_QIN else "%act"
-     rty = TENS[b + "ffn_gate_inp.weight"]["type"]
-     sgarg, sgty = ("%sg, ", "buffer, ") if SHGATE else ("", "")
-     bias = f"%ebias_{i}" if MOE["probs_bias"] else "%wts"
-@@ -6835,13 +7138,48 @@
+     # choice moe.decode.dedup_live: the dedup kernels' _lv copies, given %info, skip the padding rows' assignments
+     lv_on = lambda mode, f: iq and _GMl.dedup_live() and _GMl.dedup_on(mode, f) and not fused and "+" not in f
+     import gen_moe as _GMl
+@@ -6839,13 +7142,48 @@
  """ + ("" if fused else f"""  %wue_{i} = command.parameter %weights, "{un}" : view<{su}xi8>
  """) + f"""  %wde_{i} = command.parameter %weights, "{b}ffn_down_exps.weight" : view<{sd}xi8>
    scf.if %gemm {{
 -{route_pf}{wsc}{experts_pf}    kernel.launch @g_moe_combine_sorted{c16}[%t](%t, %max_rows, %ys_sorted, %pos, %wts, {sgarg}{out}) : [index](index, index, buffer, buffer, buffer, {sgty}buffer)
 -  }} else {{
 -    kernel.launch @g_moe_route[%t](%t, {rx}, %router_{i}, {bias}, %ids, %wts) : [index](index, buffer, view<{E * H}x{rty}>, {bias_ty}, buffer, buffer)
--{wsc}{hq}    kernel.launch @g_moe_gu_{gun}{q8}_k{H}_r{R}[%nFE, %ta](%nFE, %ta, %ids, {xa}, %wge_{i}, {wu}{gu_b}, %act) : [index, index](index, index, buffer, buffer, view<{sg}xi8>, view<{su}xi8>{gu_bt}, buffer)
+-{wsc}{hq}    kernel.launch @g_moe_gu_{gun}{q8}_k{H}_r{R}{lv_g[0]}[%nFE, %ta](%nFE, %ta, %ids, {xa}, %wge_{i}, {wu}{gu_b}, %act{lv_g[1]}) : [index, index](index, index, buffer, buffer, view<{sg}xi8>, view<{su}xi8>{gu_bt}, buffer{lv_g[2]})
 +    kernel.launch @{_route_name()}[%t](%t, {rx}, %router_{i}, {bias}, %ids, %wts, %info) : [index](index, buffer, view<{E * H}x{rty}>, {bias_ty}, buffer, buffer, buffer)
 +{wsc}{x16}""" + "".join((f"""    {pre}scf.if %moe128 {{
 +""" if t128 else "") + f"""    {pre}kernel.launch @g_moe_bucket{t128}[%t](%t, %max_tiles{t128}, %info, %ids, %tile_info, %rowmap, %pos) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
@@ -851,8 +851,8 @@
 +""" if MOE_ROUTE_FUSE else f"""    kernel.launch @g_moe_route_lg[%t](%t, {rx}, %router_{i}, %rlg) : [index](index, buffer, view<{E * H}x{rty}>, buffer)
 +    kernel.launch @g_moe_route_tk[%t](%t, %rlg, {bias}, %ids, %wts) : [index](index, buffer, {bias_ty}, buffer, buffer)
 +""" if MOE_ROUTE_SPLIT else f"""    kernel.launch @g_moe_route[%t](%t, {rx}, %router_{i}, {bias}, %ids, %wts) : [index](index, buffer, view<{E * H}x{rty}>, {bias_ty}, buffer, buffer)
-+""") + f"""""" + (f"""{wsc}{hq}    kernel.launch @g_moe_gu_{gun}{q8}_k{H}_r{R}[%nFE, %ta](%nFE, %ta, %ids, {xa}, %wge_{i}, {wu}{gu_b}, %act) : [index, index](index, index, buffer, buffer, view<{sg}xi8>, view<{su}xi8>{gu_bt}, buffer)
- {quant_act}    kernel.launch @g_moe_dn_{fd}{q8}_k{FE}_r{R}[%nH, %ta](%nH, %ta, %ids, {actd}, %wde_{i}{dn_b}, %ys) : [index, index](index, index, buffer, buffer, view<{sd}xi8>{dn_bt}, buffer)
++""") + f"""""" + (f"""{wsc}{hq}    kernel.launch @g_moe_gu_{gun}{q8}_k{H}_r{R}{lv_g[0]}[%nFE, %ta](%nFE, %ta, %ids, {xa}, %wge_{i}, {wu}{gu_b}, %act{lv_g[1]}) : [index, index](index, index, buffer, buffer, view<{sg}xi8>, view<{su}xi8>{gu_bt}, buffer{lv_g[2]})
+ {quant_act}    kernel.launch @g_moe_dn_{fd}{q8}_k{FE}_r{R}{lv_d[0]}[%nH, %ta](%nH, %ta, %ids, {actd}, %wde_{i}{dn_b}, %ys{lv_d[1]}) : [index, index](index, index, buffer, buffer, view<{sd}xi8>{dn_bt}, buffer{lv_d[2]})
      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, {sgarg}{out}) : [index](index, buffer, buffer, {sgty}buffer)
    }}
 +""" if not shared else shslot_launches(i, gun, fd, R, sg, su, sd, wu, out, shared))
@@ -882,7 +882,7 @@
  """
  
  
-@@ -6874,11 +7212,23 @@
+@@ -6878,11 +7216,23 @@
    %rt_size = index.scale %rt_rows, %rt_row_bytes : index, offset -> offset
    %rt_lg = buffer.alloca<global> align(256) %rt_size : buffer
  """ if moe_route_gemm() else "") + f"""  %wts = buffer.alloca<global> align(256) %ids_size : buffer
@@ -908,7 +908,7 @@
    %ys_size = index.scale %t, %ys_bytes : index, offset -> offset
    %ys = buffer.alloca<global> align(256) %ys_size : buffer
    %c64m = index.constant 64 : index
-@@ -6886,24 +7236,32 @@
+@@ -6890,24 +7240,32 @@
    %ta_tiles = index.div %ta, %c64m : index
    %max_tiles = index.add %ta_tiles, %cEm : index
    %max_rows = index.mul %max_tiles, %c64m : index
@@ -947,7 +947,7 @@
    %ys_sorted = buffer.alloca<global> align(256) %yss_size : buffer
  """ + ("""  %sg_size = index.scale %t, %b4 : index, offset -> offset
    %sg = buffer.alloca<global> align(256) %sg_size : buffer
-@@ -6929,15 +7287,25 @@
+@@ -6933,15 +7291,25 @@
          else:   # gfx11-only program set: the gfx11 router GEMM without its target attribute, no twin
              parts.append(GM.route_gemm_live(H, MOE["experts"], rty, "rdna3", True).replace(" target(@rdna3)", "", 1) + "\n"
                           + GM.topk_live(MOE["experts"], MOE["used"], True))
@@ -974,7 +974,7 @@
      comb, comb_s = GM.combine(H, MOE["used"], acc=bool(FS)), GM.combine_sorted(H, MOE["used"], acc=bool(FS))
      if SHGATE:
          comb, comb_s = GM.shared_gated(comb), GM.shared_gated(comb_s)
-@@ -6946,6 +7314,9 @@
+@@ -6950,6 +7318,9 @@
                           .replace('export("g_moe_shared_gate")', f'export("g_moe_shared_gate_{sty}")'))
      if GM.f16_chain() and not MOE.get("expert_bias") and not MOE.get("act"):
          parts.append(GM.combine_sorted16_chain(H, MOE["used"], acc=bool(FS), gated=SHGATE))
@@ -984,7 +984,7 @@
      parts += [comb, GM.bucket(MOE["experts"], MOE["used"]), comb_s] + ([GM.wscale(MOE["experts"], MOE["used"])] if MOE.get("down_scale") else [])
      if USED_MOEWS:
          import gen_moe_ws128 as WS
-@@ -6955,6 +7326,10 @@
+@@ -6959,6 +7330,10 @@
          gg = GM.grouped_gemm(fmt, "swiglu" if mode == "gu" else "store", N, K, MOE["experts"], MOE["used"], gemm_fn,
                               fused=bool(MOE.get("gate_up_fused")) and mode == "gu", **xb)
          parts.append(gelu_vectors(gg) if GELU else gg)
@@ -995,7 +995,7 @@
      return "".join(parts)
  
  
-@@ -7575,6 +7950,146 @@
+@@ -7579,6 +7954,146 @@
      return (head + sizes + "  scf.if %outsel {\n" + gather + comp + scatter + "  } else {\n" + tail + "  }\n")
  
  
@@ -1142,7 +1142,7 @@
  MODEL_PARTS = {}   # model() records its pieces here for the speculative-decoding programs (draft/gen_draft.py)
  
  
-@@ -7692,14 +8207,18 @@
+@@ -7696,14 +8211,18 @@
    %c_never = index.constant 1000000 : index
    %c128 = index.constant 128 : index
    %prefill_shape = index.cmp uge, %t, {"%c_never" if os.environ.get("NO_GEMM") else "%c64"} : index
@@ -1165,7 +1165,7 @@
    %pacc = buffer.alloca<global> align(256) %pacc_size : buffer
    %pml = buffer.alloca<global> align(256) %pml_size : buffer
    %gemm = index.cmp uge, %t, {"%c_never" if os.environ.get("NO_GEMM") else "%c64"} : index
-@@ -7761,6 +8280,16 @@
+@@ -7765,6 +8284,16 @@
      if HCW:   # the residual streams: %x holds HC rows of H f32 per token (the head mixer's output, the MTP drafter's carried hidden)
          L_[0] = L_[0].replace("  %x = buffer.alloca<global> align(256) %x_size : buffer\n", "", 1)
          L_.append(HCW.prologue() + X_HC_ALLOCA)
@@ -1182,7 +1182,7 @@
      if MOE:   # its own part: the MTP drafter programs reuse the prologue (all parts but the last), MoE layer included
          L_.append("\n" + moe_alloc())
      if QSA:   # the QSA scratch (gen_qsa.buffers), in the prologue: the MTP programs allocate it too
-@@ -7775,7 +8304,7 @@
+@@ -7779,7 +8308,7 @@
    scf.if %gemm {{
      kernel.launch @g_attention_fallback_list[%t](%t, %info, %flash_tiles, %fallback_list, %fallback_count) : [index](index, buffer, buffer, buffer, buffer)
    }}
@@ -1191,7 +1191,7 @@
  """ + (HCW.embed(esize, VISION) if HCW else f"""  %first_norm = command.parameter %weights, "blk.0.attn_norm.weight" : view<{H}xf32>
    kernel.launch @g_embed[%t](%t, %tokens{", %metadata, %info" if VISION else ""}, %embedding, %first_norm, %x, %h) : [index](index, buffer{", buffer, buffer" if VISION else ""}, view<{esize}xi8>, view<{H}xf32>, buffer, buffer)
    %output_norm = command.parameter %weights, "output_norm.weight" : view<{H}xf32>
-@@ -7838,11 +8367,13 @@
+@@ -7842,11 +8371,13 @@
              T.append(par("sinks", "attn_sinks", f"view<{QH}xf32>"))
          if i in RECUR:
              T.append(gdn_layer(i, b, nm, sz, par))
@@ -1206,7 +1206,7 @@
              pass
          elif GATE and not FUSED_Q:
              T.append(par("wg", "attn_gate"))
-@@ -7858,7 +8389,7 @@
+@@ -7862,7 +8393,7 @@
          # same format and size: one dual-weight launch at 8/16 tokens (PAIR_PROJ)
          same = lambda a, b: fmt_of(nm(a)) == fmt_of(nm(b)) and sz(a) == sz(b)
          qg = GATE and not FUSED_Q and not HEAD_GATE and not QKV_FUSED and i not in RECUR and same("attn_q", "attn_gate") and PAIR_PROJ in ("1", "qg")
@@ -1215,7 +1215,7 @@
              pass
          elif QKV_FUSED:
              T.append("  " + lin(fmt_of(nm("attn_qkv")), "%h", "%s_h", f"%wqkv_{i}", sz("attn_qkv"), "%qkv", "%nH", "%nQKV", H) + "\n")
-@@ -7867,7 +8398,7 @@
+@@ -7871,7 +8402,7 @@
              T.append("  " + lin2(fmt_of(nm("attn_q")), "%h", "%s_h", f"%wq_{i}", f"%wg_{i}", sz("attn_q"), "%q", "%gate", "%nH", "%nQ", H) + "\n")
          else:
              T.append("  " + lin(fmt_of(nm("attn_q")), "%h", "%s_h", f"%wq_{i}", sz("attn_q"), "%q", "%nH", nq, H) + "\n")
@@ -1224,7 +1224,7 @@
            pass
          elif same("attn_k", "attn_v") and PAIR_PROJ in ("1", "kv"):
            T.append("  " + lin2(fmt_of(nm("attn_k")), "%h", "%s_h", f"%wk_{i}", f"%wv_{i}", sz("attn_k"), "%k", "%v", "%nH", "%nKV", H) + "\n")
-@@ -7882,7 +8413,7 @@
+@@ -7886,7 +8417,7 @@
          qn, kn = (f"%q_norm_{i}", f"%k_norm_{i}") if QK_NORM else ("%no_norm", "%no_norm")
          gate, gty = (f"%sinks_{i}", f"view<{QH}xf32>") if SINKS else (gate0, "buffer")
          nty = f"view<{D}xf32>" if QK_NORM else "buffer"
@@ -1233,7 +1233,7 @@
            rope_k = "g_qk_rope_store_swa" if SWA_ROPE and i in sliding else "g_qk_rope_store"
            T.append(f"""  kernel.launch @{rope_k}[%t](%t, %layer_{i}, %rope_{i}, %context, %pool, %q, %k, %v, {qn}, {kn}, %info, %origins, %arena{", %metadata, %tokens" if MROPE else ""}{bias_args}) : [index](index, index, i32, index, index, buffer, buffer, buffer, {nty}, {nty}, buffer, buffer, buffer{", buffer, buffer" if MROPE else ""}{bias_types})
    scf.if %gemm {{
-@@ -7900,7 +8431,7 @@
+@@ -7904,7 +8435,7 @@
  
          if i in QSA_SLOT or (i >= L and QSA_MTP):
              T[-1] = qsa_layer(i, T[-1], gate)
@@ -1242,7 +1242,7 @@
            T.append("  " + lin(fmt_of(nm("attn_output")), "%o", "%s_o", f"%wo_{i}", sz("attn_output"), "%y", nq, "%nH", qd) + "\n")
            if OUT_BIAS:   # attention output projection bias (gpt-oss attn_output.bias)
              T.append(f'  %bo_{i} = command.parameter %weights, "{b}attn_output.bias" : view<{H}xf32>\n'
-@@ -8133,7 +8664,7 @@
+@@ -8137,7 +8668,7 @@
      if HCW:
          program = hc_llm.mm_cond(program)
      if USED_MVQ or USED_MOEQ or PH_ONLY:   # ACT_Q8: int8-activation matvecs, their weight-code helpers and g_quant_q8
@@ -1251,7 +1251,7 @@
              COMMON += IQ4_ICODES
          COMMON += ICODES + "".join(mv(fmt, K, R=R, TG=TG, swiglu=sw == 1, pair=sw == 2, suffix=f"_r{R}" if R != 16 else "", iq=True)
                                     for fmt, K, sw, R, TG in sorted(USED_MVQ))
-@@ -8203,8 +8734,21 @@
+@@ -8207,8 +8738,21 @@
              parts.append(mv(fmt, K, TG=TG, swiglu=sw))
      for fmt, K, sw, R, TG in sorted(USED_MV_R):
          parts.append(mv(fmt, K, R=R, TG=TG, swiglu=sw, suffix=f"_r{R}"))
@@ -1274,7 +1274,7 @@
      if FUSED_Q:
          parts.append(split_qgate(QH, D))
      if SWA_ROPE:
-@@ -8292,8 +8836,9 @@
+@@ -8296,8 +8840,9 @@
      parts.append(open(os.path.join(here, "tile_uniform.loom")).read())
      if not NO_FLASH:
          flash2 = os.path.join(out_dir, "flash2.loom")
@@ -1873,8 +1873,8 @@
 +    assert not shared or (not iq and not fmt2 and not bias and not fused), "shared slot: one format, f32 activations, no biases"
      assert iq is None or (not fmt2 and not bias), "int8 expert matvecs: one weight format, no biases"
      if iq and dedup_on(mode, fmt):   # choice moe.decode.dedup: same kernel name and signature, one workgroup per distinct expert
-         return expert_mv_dd(fmt, K, N, E, KU, R, mode, fused=fused, iq=iq)
-@@ -766,24 +1292,40 @@
+         return expert_mv_dd(fmt, K, N, E, KU, R, mode, fused=fused, iq=iq) + (
+@@ -767,24 +1293,40 @@
      half = bool(iq) and (mode == "dn" and groups == 16 and R % 2 == 0 and hv not in ("", "0")
                           and (hv == "1" or fmt in {x.strip() for x in hv.split(",")}))
      RH = R // 2 if half else R
@@ -1921,7 +1921,7 @@
    %workitem_id = kernel.workitem.id<x> : index
    %workitem = index.assume %workitem_id [range(%workitem_id, 0, {lanes - 1})] : index
    %wave_id = kernel.subgroup.id : index
-@@ -804,25 +1346,38 @@
+@@ -805,25 +1347,38 @@
    %c0_i32 = scalar.constant 0 : i32
    %cE1_i32 = scalar.constant {E - 1} : i32
    %ids_view = buffer.view %ids[%zero] : buffer -> view<[%tokens]xi32>
@@ -1965,7 +1965,7 @@
      L.append(f"""{xview}
    %row_base = index.mul %group_id, %rows_per : index
    %ok = index.cmp ult, %workitem, %groups_c : index""".replace("%groups_c", "%lanes_c" if half else "%cgroups"))
-@@ -899,6 +1454,24 @@
+@@ -900,6 +1455,24 @@
      %qm{wi} = scalar.mulf %mn{wi}, %xs : f32
      %qs{wi} = scalar.mulf %qd{wi}, %sc{wi} : f32
      %d{wi} = scalar.subf %qs{wi}, %qm{wi} : f32""")
@@ -1990,7 +1990,7 @@
          elif fold:
              L.append(f"""    %wv{wi} = scf.if %ok -> (vector<32xf32>) {{
        %v = func.call @g_{fw}_values(%{w}, {o}, {within}) : (buffer, offset, index) -> (vector<32xf32>)
-@@ -961,12 +1534,35 @@
+@@ -962,12 +1535,35 @@
      else:
          L.append(f"    %value = scalar.addf {t0}, %zero_f : f32")
      L.append("""    %out_row = index.add %row_base, %rr : index
@@ -2028,7 +2028,7 @@
  
  
  def dedup():
-@@ -1283,6 +1879,46 @@
+@@ -1333,6 +1929,46 @@
  """
  
  
@@ -2075,7 +2075,7 @@
  def shared_gated(text):
      """A combine kernel (combine / combine_sorted with acc=True) that scales the shared experts' output already in y
      by the token's gate sg[t] (g_moe_shared_gate) before adding the routed experts: y = sg * y + sum_k w_k ys_k."""
-@@ -1347,9 +1983,16 @@
+@@ -1397,9 +2033,16 @@
  TILE = 64
  
  
@@ -2094,7 +2094,7 @@
      return f"""
  kernel.def export("g_moe_bucket") @g_moe_bucket(%tokens: index) {{
    %c1 = index.constant 1 : index
-@@ -1364,12 +2007,12 @@
+@@ -1414,12 +2057,12 @@
    %c0 = index.constant 0 : index
    %c1 = index.constant 1 : index
    %cKU = index.constant {KU} : index
@@ -2110,7 +2110,7 @@
    %minus_one = scalar.constant -1 : i32
    %cEm1 = scalar.constant {E - 1} : i32
    %cE = index.constant {E} : index
-@@ -1689,6 +2332,14 @@
+@@ -1739,6 +2382,14 @@
      fused (swiglu): one gate_up tensor as both weights (expert_mv's layout).
      bias / act: as expert_mv (per-expert output biases, the gate/up activation)."""
      import gen_gemm
@@ -2125,7 +2125,7 @@
      fmt, _, fmt2 = fmt.partition("+")
      rb = N and (K // SB[fmt] * FMT[fmt])
      eb = rb * N
-@@ -1789,6 +2440,89 @@
+@@ -1839,6 +2490,89 @@
      return text + "\n" + gen_gemm_rdna4.twin(text) if gen_gemm_rdna4.enabled() else text   # the gfx12 twin K_rdna4 beside K
  
  
@@ -2215,7 +2215,7 @@
  def combine_sorted(H, KU, acc=False):
      """y[t] (+)= sum_k w[t, k] ys[pos[t, k]], one workgroup per token looping over 256-channel blocks, so a token's
      KU expert rows are read whole and at once (with a workgroup per (token, block) and tokens fastest, each row was
-@@ -2680,3 +3414,200 @@
+@@ -2730,3 +3464,200 @@
      import numpy as np
      zz = (np.asarray(h16, np.float16).astype(np.float32) @ np.asarray(w, np.float32)) * np.asarray(inv_s, np.float32)
      return (1 / (1 + np.exp(-zz))).astype(np.float32)
@@ -2514,7 +2514,7 @@
                     ("attn_qkv", H), ("attn_gate", H), ("ssm_alpha", H), ("ssm_out", VD),
                     ("ffn_gate_shexp", H), ("ffn_down_shexp", (cfg.get("moe") or {}).get("shared_ffn", 0)), ("nextn.eh_proj", 2 * H)]:
          name = f"blk.{li}.{nm_}.weight"
-@@ -548,6 +557,12 @@
+@@ -549,6 +558,12 @@
    check.return
  }}
  """)
@@ -2527,7 +2527,7 @@
  # 3. qk norm + rope on q (live = 0: no KV store)
  t = 4; pos = np.array([0, 1, 7, 300])
  A0 = next(i for i in range(cfg["layers"]) if i not in set(cfg.get("recurrent_layers", [])))
-@@ -576,7 +591,7 @@
+@@ -577,7 +592,7 @@
      c, s = np.cos(ang)[:, None] * msc, np.sin(ang)[:, None] * msc
      if cfg["rope_type"] == "neox":
          a1, a2 = a[..., :RD // 2], a[..., RD // 2:RD]; return np.concatenate([a1 * c - a2 * s, a2 * c + a1 * s, a[..., RD:]], -1)
@@ -2536,7 +2536,7 @@
  # attention projection biases (cfg "attn_bias", qwen2): g_qk_rope_store adds them to q/k/v before the norm and RoPE
  BIAS = cfg.get("attn_bias") or []
  BW = {"q": QH * D, "k": KVH * D, "v": KVH * D}
-@@ -3995,6 +4010,10 @@
+@@ -3996,6 +4011,10 @@
      cases += [invariance_case(s, st) for s in ((0, 1) if WIN else (0,)) for st in (5, 0, 'zero')]
      cases += [order_case(s) for s in ((0, 1) if WIN else (0,))]
  
@@ -2547,7 +2547,7 @@
  # 6. MoE (gen_moe.py) on real tensors, one layer per expert-down format: the decode chain (router -> top-k ->
  # gate/up -> down -> combine, plus the prefill router with padding tokens) and the prefill chain (prefill router ->
  # bucket by expert -> grouped WMMA gate/up GEMM -> tile row scale -> grouped down GEMM -> combine of the sorted rows),
-@@ -4037,7 +4056,9 @@
+@@ -4038,7 +4057,9 @@
              wts = wts / np.maximum(wts.sum(-1, keepdims=True), 6.103515625e-05)
          wts = wts * M.get("scale", 1.0)
          ss = np.sort(sel, -1)[:, ::-1]
@@ -2558,7 +2558,7 @@
          return ids, wts, rel
      def clear_tokens(t):
          """t random rows whose k-th and (k+1)-th scores differ by > 0.2 %: f32 kernels pick the same experts as the
-@@ -4077,7 +4098,7 @@
+@@ -4078,7 +4099,7 @@
          fu = T[b + UN].tensor_type.name.lower(); gun = (fg if fg == fu else f"{fg}_{fu}") + ("_fused" if FUSED else "")   # gate+up formats (gen_moe)
          if (fd, gun) in done: continue
          done.add((fd, gun))
@@ -2567,7 +2567,7 @@
                and H // 32 <= 1024 and FE // 32 <= 1024 and not EB)   # gen_llm.moe_iq
          # gen_llm.moe_iq also needs the router input as the experts' input (gemma4's experts read %h2): the package says which it built
          MQ = MQ and (_pkg_llm_text() is None or f'"g_moe_gu_{gun}_q8_k{H}_' in _pkg_llm_text())
-@@ -4164,10 +4185,24 @@
+@@ -4165,10 +4186,24 @@
          SGA, SGT = ("%sg, ", f"tensor<{t}xf32>, ") if SHG else ("", "")
          GUB, GUBT = (", %bg, %bu", f", tensor<{E_ * FE}xf32>, tensor<{E_ * FE}xf32>") if EB else ("", "")
          DNB, DNBT = (", %bd", f", tensor<{E_ * H}xf32>") if EB else ("", "")
@@ -2592,7 +2592,7 @@
          save(tag + "_info", info_l); save(tag + "_ids_l", np.where(np.arange(t)[:, None] >= 4, 0, ids).astype(np.int32))
          save(tag + "_wts_l", np.where(np.arange(t)[:, None] >= 4, 0, wts).astype(np.float32))
          cases.append(f"""check.case public @moe_chain_{li} {{
-@@ -4185,7 +4220,7 @@
+@@ -4186,7 +4221,7 @@
    kernel.launch @g_moe_route_tr_live[%t](%t, %h, %wr, %b, %ids_l, %wts_l, %info_l) : [index](index, tensor<{t}x{H}xf32>, {wr_t}, tensor<{E_}xf32>, tensor<{t}x{KU}xi32>, tensor<{t}x{KU}xf32>, tensor<{t}x4xi32>)
    check.expect.equal actual(%ids_l) expected(%eids_l) : tensor<{t}x{KU}xi32>
    check.expect.close actual(%wts_l) expected(%ewts_l) atol(1.0e-5) rtol(1.0e-4) nan(different) : tensor<{t}x{KU}xf32>
@@ -2601,7 +2601,7 @@
    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, {SGA}%y) : [index](index, tensor<{t * KU}x{H}xf32>, tensor<{t}x{KU}xf32>, {SGT}tensor<{t}x{H}xf32>)
    check.expect.equal actual(%ids) expected(%eids) : tensor<{t}x{KU}xi32>
    check.expect.equal actual(%ids_tr) expected(%eids) : tensor<{t}x{KU}xi32>
-@@ -4244,12 +4279,12 @@
+@@ -4245,12 +4280,12 @@
    %act16 = check.generate.fill value(0.0) : tensor<{mr}x{FE}xf16>
    %ys_sorted = check.generate.fill value(0.0) : tensor<{mr}x{H}xf32>
    kernel.launch @g_row_scale_f16[%t](%t, %nH, %h, %s_h, %h16) : [index](index, index, tensor<{t}x{H}xf32>, tensor<{t}x2xf32>, tensor<{t}x{H}xf16>)
@@ -2616,7 +2616,7 @@
    check.expect.equal actual(%ids) expected(%eids) : tensor<{t}x{KU}xi32>
    check.expect.close actual(%wts) expected({EW}) atol(1.0e-5) rtol(1.0e-4) nan(different) : tensor<{t}x{KU}xf32>
    check.expect.close actual(%y) expected(%ey) atol({0.05 * routed_scale["_p"]:.3g}) rtol(5.0e-2) nan(different) : tensor<{t}x{H}xf32>
-@@ -4470,8 +4505,9 @@
+@@ -4471,8 +4506,9 @@
          for r in np.flatnonzero(live):
              e = tile_exp[tile_of[r]]
              ys_ref[r] = (wds[e] @ a16[r].astype(np.float64)) * sr[r, 1].astype(np.float64)
@@ -2627,7 +2627,7 @@
              save(tg + n, a)
          for n, a in [("_wg", raw(b + "ffn_gate_exps.weight")), ("_wu", raw(b + "ffn_up_exps.weight")), ("_wd", raw(b + "ffn_down_exps.weight"))]:
              save(tg + n, a)
-@@ -4491,13 +4527,13 @@
+@@ -4492,13 +4528,13 @@
    %eact = check.file.read.npy path("{tg}_act.npy") : tensor<{mr}x{FE7}xf32>
    %a16 = check.file.read.npy path("{tg}_a16.npy") : tensor<{mr}x{FE7}xf16>
    %sr = check.file.read.npy path("{tg}_sr.npy") : tensor<{mr}x2xf32>
@@ -2645,7 +2645,7 @@
    check.return
  }}
  """)
-@@ -4966,7 +5002,7 @@
+@@ -5021,7 +5057,7 @@
  
      def rule(n):
          return iq_r(n, K, tg, sw) if q8 else pick_r(n, K, tg)
