@@ -4359,6 +4359,12 @@ if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1":
   check.return
 }}
 """)
+            if t == 33:   # negative control: the router rows shifted by one expert (a kernel reading the wrong weight row) must fail
+                wneg = (np.roll(wbits.reshape(E_, H), 1, 0) if rbf else np.roll(wq, 1, 0)).reshape(-1)
+                save(tag + "_rtk_wneg", wneg)
+                cases.append(cases[-1].replace(f"@moe_route_{'a32' if _a32 else 'topk_live'}_{li}_{t} {{",
+                                               f"@moe_route_{'a32' if _a32 else 'topk_live'}_{li}_{t}_negcontrol {{")
+                             .replace(f'path("{tag}_rtk_w.npy")', f'path("{tag}_rtk_wneg.npy")'))
 # 7. The grouped MoE GEMMs alone (g_moe_ggu_* gate/up with a gathered A, g_moe_gdn_* down on sorted rows), launched with a
 # hand-made tile table: a full 64-row tile, a partial one, an unused tile (expert -1) and a 5-row tile, three experts, on the
 # real expert tensors. Needed where a kit has no prefill router in its tests (lfm2moe) and cheap everywhere else; plain
