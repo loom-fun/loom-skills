@@ -4908,6 +4908,27 @@ kernel.def export("g_attention_fallback_list") @g_attention_fallback_list(%token
   kernel.return
 }
 """
+# choice prefill.attn.fallback_live (FALLBACK_LIVE=1): g_attention_fallback_list lists only the live tokens of its info. The listed
+# kernels (g16_attention_split_listed / g16_attention_combine_listed) do nothing for a token that is not live there, so dropping
+# those entries is bit-identical; on a QSA layer's qsa_info every sparse token (r >= NSEL) is not live, so a long prompt's later
+# passes launched count x 2 x 16 split and count x 16 combine workgroups that only exited.
+if os.environ.get("FALLBACK_LIVE", "0").strip().lower() not in ("", "0", "false", "no", "off"):
+    # a token that is not live stays a "short" one (never the partial list's): only its list entry is dropped
+    _fl_old = """    scf.if %short {
+      %slot32 = view.atomic.rmw<addi> %c1_i32, %scratch_view[%c256_slot] {ordering = relaxed, scope = workgroup} : i32, view<260xi32> -> i32
+      %slot_bound = scalar.assume %slot32 [range(%slot32, 0, 8191)] : i32
+      %slot_value = index.cast %slot_bound : i32 to index
+      %slot = index.assume %slot_value [lt(%slot_value, %tokens)] : index
+      %token32 = index.cast %token : index to i32
+      view.store %token32, %list_view[%slot] : i32, view<[%tokens]xi32>
+    } else {"""
+    assert FALLBACK.count(_fl_old) == 1
+    _fl_body = _fl_old.split("\n")[1:-1]
+    FALLBACK = FALLBACK.replace(_fl_old, "\n".join(
+        ["    scf.if %short {",
+         "      %fl_live32 = view.load %info_view[%token, %c2] : view<[%tokens]x4xi32> -> i32",
+         "      %fl_live = scalar.cmpi ne, %fl_live32, %c0_i32 : i32",
+         "      scf.if %fl_live {"] + ["  " + l for l in _fl_body] + ["      }", "    } else {"]))
 
 
 CHUNKS = (V + 127) // 128

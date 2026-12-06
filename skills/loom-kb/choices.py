@@ -317,8 +317,8 @@ CHOICE("decode.mv.q8_short_k_rows", "int", 0, "MV_Q8_SHORT_K_R", from_pr="qwen4-
        "8192x256 t4, cold weights, Strix Halo 123 W: R2 15.0-15.4 us -> R8 12.8-13.3 (R4 14.6-14.8, R16 14.6-14.8).", **_MV)
 CHOICE("decode.mv.q8_k512_rows", "int", 0, "MV_Q8_K512_R", from_pr="qwen4-strix-dechc",
        doc="Rows per workgroup of the 4-token int8 matvecs over K = 512 rows (the shared expert's down projection; mv_rows.iq_r). "
-       "Same results (a row's arithmetic does not depend on R; kernel case mv_k512_rows_<fmt> with a negative control). 0: off "
-       "(the adaptive rule, R = 1 for 2048 rows).", **_MV)
+       "Same results (a row's arithmetic does not depend on R). 0: off (the adaptive rule, R = 1 for 2048 rows). Qwen4-35B-A3B "
+       "2048x512 t4, cold weights, Strix Halo 85 W: Q4_K 5.40 -> 4.50 us, Q6_K 7.04 -> 5.92 us at R2 (R4 / R8 slower).", **_MV)
 CHOICE("decode.spec.gdn_copy_split", "int", 1, "GDN_COPY_SPLIT", kernels=["g_gdn_capture*", "g_gdn_restore*"], rows=ROWS_DECODE, devices=["rdna4"], per_target=True,
        doc="Workgroups per token of the gated delta-net capture / restore copies of a drafted step (gfx12 twin; 1 = the one-workgroup-per-token "
            "kernel on both targets). R9700 Qwen3.8-27B MTP 3: 8 = -0.8 ms of a 40 ms step.")
@@ -811,14 +811,17 @@ CHOICE("moe.prefill.ws128.down_combine", "bool", False, "MOE_WS_DNCMB", kernels=
        doc="moe.prefill.ws128 with the gated shared expert: the routed combine runs in the down kernel's epilogue (g_moe_wsdc_*): each "
            "route's 128-column f16 slice is stored, then a device-scope arrival counter per (token, column tile) picks the 8th arriver, "
            "which sums the token's slices in route order exactly as g_moe_combine_sorted16 (y = sg * y + sum_k w_k ys_k). The "
-           "combine launch goes away; g_moe_ws_records_z zeroes the counters. Bit-identical. Slower where the down kernel and the "
-           "combine are both DRAM-bound: folding the combine removes no bytes and its gathers stall the down workgroups.")
+           "combine launch goes away; g_moe_ws_records_z zeroes the counters. Bit-identical. Measured slower (Strix Halo, one layer "
+           "at 2208 tokens: q6_k down+combine 2222 -> 2370 us, q4_k 2004 -> 2119; pf2k -1.1 %, pf8k -2.6 % end to end): the down "
+           "kernel and the combine both run at 81-87 % of DRAM bandwidth, so folding the combine removes no bytes and its "
+           "gathers stall the down workgroups (arrival bookkeeping alone +41 us).")
 CHOICE("moe.prefill.ws128.down_combine_order", "str", "", "MOE_WS_DNCMB_ORDER", kernels=["g_moe_wsdcs_*"], rows=ROWS_PREFILL,
        from_pr="qwen4-strix-pfexp",
        doc="With moe.prefill.ws128.down_combine: 'slab' launches the combining down record-fastest (g_moe_wsdcs_*: grid x = record, "
            "y = 128-column tile) so the workgroups in flight cover one column slab of every record and the last arriver reads the "
-           "token's 8 slices from the MALL instead of DRAM. Same math: bit-identical. Slower when a prefill "
-           "chunk's activations exceed the MALL: every column slab then re-streams them from DRAM.")
+           "token's 8 slices from the MALL instead of DRAM. Same math: bit-identical. Measured 5x slower (12.1 ms vs 2.3 ms per layer "
+           "at 2208 tokens): the activations of a prefill chunk (36 MB at 2208 tokens) exceed the 32 MB MALL, so every column "
+           "slab re-streams them from DRAM.")
 CHOICE("moe.prefill.ws128.weight_prefetch", "str", "0", "MOE_WS_PF", kernels=["g_moe_wsgu_*", "g_moe_wsdn_*", "g_moe_wsdc_*"],
        rows=ROWS_PREFILL, from_pr="qwen4-strix-pfexp",
        doc="moe.prefill.ws128 K loops: superblock sb+1's weight registers loaded during sb (1: all at the top of the iteration; 2: each "
@@ -1129,9 +1132,9 @@ CHOICE("draft.propose.head", "str", "q4_0", "PROPOSE_HEAD", doc="q4_0: the propo
 CHOICE("draft.propose.head_rows", "int", 0, "PROPOSE_HEAD_ROWS", kernels=["g_prep_*", "g_head_mv*_p40", "g_head_select_p"], rows=ROWS_DECODE + ROWS_STREAMS,
        doc="MTP proposals over a reduced draft vocabulary (0: off, the target's own head): the proposals' head pass reads a load-time Q4_0 "
        "copy of a Q6_K or BF16 head's rows [0, N) plus every added-token row (draft/prep_weights.py); verification keeps the head, so only acceptance moves.", **{})
-CHOICE("prep.quant.first_max", "bool", True, "PREP_FIRST_MAX", kernels=["g_prep_*_q4_0", "g_prep_*_q5_0"], rows=ROWS_ALL,
+CHOICE("prep.quant.first_max", "bool", False, "PREP_FIRST_MAX", kernels=["g_prep_*_q4_0", "g_prep_*_q5_0"], rows=ROWS_DECODE + ROWS_STREAMS,
        from_pr="qwen4-strix-s15",
-       doc="Load-time Q4_0 / Q5_0 conversions (starter/draft/prep_weights.py) pick the block's first value of largest magnitude, as llama.cpp's quantize_row_q4_0_ref / q5_0_ref do (the default); False picks the positive one when the largest positive and negative values tie in magnitude, which flips the block's d and every code (measured case: the Qwen4-35B-A3B scope rule's evidence). Exact against llama.cpp's numerics.")
+       doc="Load-time Q4_0 / Q5_0 conversions (starter/draft/prep_weights.py) pick the block's first value of largest magnitude, as llama.cpp's quantize_row_q4_0_ref / q5_0_ref do; legacy picks the positive one when the largest positive and negative values tie in magnitude, which flips the block's d and every code (measured case: the Qwen4-35B-A3B scope rule's evidence). Exact against llama.cpp's numerics.")
 CHOICE("draft.propose.rescore", "int", 0, "PROPOSE_RESCORE", kernels=["g_head_pick_p", "g_head_mv_q8_pq6g", "g_head_select_pg", "program"],
        rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-gdndec-r3",
        doc="C > 0 (MTP, PROPOSE_HEAD=q4_0 with PROPOSE_HEAD_ROWS over a Q6_K head): the Q4_0 row copy is only a screen; the C chunks "
@@ -1170,8 +1173,10 @@ CHOICE("hc.weights", "str", "q8_0", "HC_WEIGHTS", kits=None, kernels=["g_mv_*", 
        doc="Hyper-connection models (cfg hc, qwen4exp): the format of the prepared mixer matrices (blk.L.hc_*_down / up, the output "
            "and NextN head mixers), converted at load from the GGUF's BF16 (draft/prep_weights.hc_prep_entries). q8_0 or q4_0 (the "
            "hand-built package's form). prefill.hc.fused_gemm and decode.hc.fused 2 / 4 run in either format (a Q8_0 MTP sidecar's mixers "
-           "are requantized). q4_0 moves numerics (relative weight error ~0.10 vs q8_0's ~0.007 of the BF16 values) and fails the "
-           "full gates on a measured model (its scope evidence): keep q8_0 unless a model's gates pass with q4_0.")
+           "are requantized). q4_0 moves numerics (relative weight error ~0.10 vs q8_0's ~0.007 of the BF16 values): Strix Halo drafted "
+           "decode HC mixers 3.19 -> 2.31 ms/step, but the full gates FAIL on Qwen4-35B-A3B (DevLab run 47618345189: compare 2 non-near-tie "
+           "divergences, median matched 19 vs 41 of 64 tokens; vision 2 of 6; agent first token) and decode is flat (-1.3 % short, "
+           "+2.3 % 32k): keep q8_0.")
 CHOICE("decode.hc.fused", "int", 0, "HC_DECODE_FUSED", kernels=["g_hc_fd*", "g_hc_fx*", "g_hc_dna*", "g_hc_upm*"], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-hcdec",
        doc="Hyper-connection models (cfg hc, HC = 4, hidden = 8 x rank): the decode-shaped trunk mixers (packets of at most 4 tokens) "
            "as gen_hc_fused.py's fused mixer: 1 = one launch of rank/4 workgroups with two grid barriers (device counter, zeroed per "
@@ -1362,6 +1367,55 @@ CHOICE("qsa.proj.tile64", "bool", False, "QSA_PROJ_TILE64", kernels=["qsa_index_
        doc="QSA indexer projections (qsa_index_k / qsa_index_q, prefill path above 8 rows) in 64-token x 64-column tiles: 4 x 4 "
            "outputs per lane from two 16-byte LDS reads per k instead of 2 x 2 from four 4-byte reads. Every output's F32 FMA chain "
            "over k keeps its operands and order: bit-identical keys and queries (the selection cannot move). gfx11 program sets only.")
+CHOICE("qsa.attend.salias", "bool", False, "QSA_ATTEND_SALIAS", kernels=["qsa_attend_tiles"], rows=ROWS_PREFILL, devices=["rdna3"],
+       from_pr="qwen4-strix-pfra",
+       doc="qsa_attend_tiles (qsa.attend.pack 16): the S^T exchange slots alias the K tile's workgroup memory (one extra barrier "
+           "after both key blocks' S^T MMAs, then the stores): 54 -> 37.6 KB of workgroup memory, 3 workgroups per WGP instead of 2 "
+           "(LDS was the occupancy limit). Same arithmetic: bit-identical.")
+CHOICE("qsa.select.score_wave", "bool", False, "QSA_SCORE_WAVE", kernels=["qsa_select_tiles"], rows=ROWS_PREFILL, devices=["rdna3"],
+       from_pr="qwen4-strix-pfra",
+       doc="qsa_score_tiles_split (gfx11 qsa.select.split): each wave stages, multiplies and stores only its own 16 blocks, so the "
+           "round loop's workgroup barriers become subgroup barriers and the 4 waves run their rounds unsynchronized; the scores "
+           "are stored a half-wave per token row (64-byte segments). Same MMA operands, order and head sum: bit-identical.")
+CHOICE("qsa.attend.kv_prefetch", "bool", False, "QSA_ATTEND_KVPF", kernels=["qsa_attend_tiles"], rows=ROWS_PREFILL, devices=["rdna3"],
+       from_pr="qwen4-strix-pfra",
+       doc="qsa_attend_tiles (gfx11, any qsa.attend.pack): the next key tile's union entries and K / V rows are loaded into registers "
+           "right after this tile's staging barrier and stored to workgroup memory at the top of the next trip, so the gather latency "
+           "hides behind this tile's S, softmax and PV (Gufo's WmmaCausalAttentionKernel does the same). Same keys and arithmetic: "
+           "bit-identical to the kernel without it.")
+CHOICE("qsa.attend.lazy_rescale", "bool", False, "QSA_ATTEND_LAZY", kernels=["qsa_attend_tiles"], rows=ROWS_PREFILL,
+       devices=["rdna3"], from_pr="qwen4-strix-pfra",
+       doc="qsa_attend_tiles (gfx11, any qsa.attend.pack): the running output is rescaled by exp(m - m_new) only when some row's "
+           "running max rose in this key tile (a subgroup max-reduce of the per-row flag picks the branch); otherwise alpha is "
+           "exactly 1 and the multiply is skipped. Bit-identical to the kernel without it.")
+CHOICE("qsa.proj.wmma", "bool", False, "QSA_PROJ_WMMA", kernels=["qsa_index_k", "qsa_index_q"], rows=ROWS_PREFILL,
+       devices=["rdna3"], from_pr="qwen4-strix-pfra",
+       doc="With qsa.proj.tile64: the indexer projections' 64 x 64 tiles run on BF16 WMMA; x is split into three BF16 terms "
+           "(hi, mid, lo) and the products accumulate lo, mid, hi per 16-wide k half in f32. Numerics-moving (about 1e-3 absolute "
+           "on the f16 keys): it can flip near-tie block selections, so it needs the gates; the exact twin is the FMA kernel.")
+CHOICE("qsa.attend.kv_inner", "bool", False, "QSA_ATTEND_KVX", kernels=["qsa_attend_tiles"], rows=ROWS_PREFILL, devices=["rdna3"],
+       from_pr="qwen4-strix-pfra",
+       doc="With qsa.attend.pack < 16 (gfx11): the attend grid's x is the KV head and y the subtile, so the two KV heads of a "
+           "subtile launch side by side and share each position's K / V cache rows in L2 / MALL (Gufo's launch order). Same "
+           "work per workgroup: bit-identical.")
+CHOICE("qsa.select.score_qpad", "bool", False, "QSA_SCORE_QPAD", kernels=["qsa_score_tiles_split"], rows=ROWS_PREFILL,
+       devices=["rdna3"], from_pr="qwen4-strix-pfra",
+       doc="With qsa.select.score_wave (gfx11): qsa_score_tiles_split pads the query rows in workgroup memory to 520 halves "
+           "(the 1024-byte stride made every query fragment load a 16-way bank conflict), stages the shard's page entries once, "
+           "prefetches the next round's keys into registers, runs the queries as the MMA lhs and stores the scores from the "
+           "accumulators. Same products, rounding and head order: bit-identical scores and selections.")
+CHOICE("qsa.proj.prefetch", "bool", False, "QSA_PROJ_PF", kernels=["qsa_index_k", "qsa_index_q"], rows=ROWS_PREFILL,
+       devices=["rdna3"], from_pr="qwen4-strix-pfra",
+       doc="With qsa.proj.tile64: the indexer projections' next 32-wide k step (8 x and 8 W values per lane) is loaded into "
+           "registers before the current step's FMA loop (one step ahead), so the global latency hides behind the FMAs instead of "
+           "stalling every step (qsa_index_k runs only 2 column tiles x tokens / 64 workgroups). LDS staging, operands and every "
+           "output's FMA order unchanged: bit-identical.")
+CHOICE("prefill.attn.fallback_live", "bool", False, "FALLBACK_LIVE", kernels=["g_attention_fallback_list"], rows=ROWS_PREFILL,
+       from_pr="qwen4-strix-pfra",
+       doc="g_attention_fallback_list lists only the live tokens of its info for g16_attention_split_listed / "
+           "g16_attention_combine_listed, which do nothing for a token that is not live (bit-identical). On QSA layers the dense "
+           "kernels read qsa_info, where every sparse token (position >= NSEL) is not live: a long prompt's later passes launched "
+           "count x 32 split and count x 16 combine workgroups that only exited (~1.4 ms per layer per 4096-token pass).")
 CHOICE("vision.attn.wmma", "bool", False, "VISION_ATTN_WMMA", **_VK,
        doc="Encoder attention on WMMA (attention_seg_wmma): granite4_vision tiles 3.1 -> 1.2 ms per layer; full-image layers of "
            "the other families (non-windowed).")
