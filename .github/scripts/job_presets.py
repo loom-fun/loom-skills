@@ -83,10 +83,15 @@ def apply(preset, steps, new, gates="dev", runner=None, have=(), add=()):
 
 def gufo_setup(entry, gpu):
     """The job field "gufo" of a .github/nightly-models.json ENTRY on GPU, or None: its "gufo" block for GPU pins the Gufo release container
-    (image@sha256), Gufo's model file and drafting, projector and context (devlab_perf.sh header); its "label" and "differs" are the card
-    column's make_info.py perf --baseline-label / --differs and stay out of the job."""
+    (image@sha256), Gufo's model file and drafting, projector and context (devlab_perf.sh header); its "version" (the make_info.py perf
+    --baseline-version the card shows), "label" and "differs" are the card column's and stay out of the job."""
     g = ((entry or {}).get("gufo") or {}).get(gpu)
     return {k: g[k] for k in GUFO_KEYS if k in g} if g else None
+
+
+def gufo_version(entry, gpu):
+    """The Gufo release the ENTRY's "gufo" block for GPU pins ("version", e.g. "0.40.0 (37f2000)"), or None."""
+    return (((entry or {}).get("gufo") or {}).get(gpu) or {}).get("version")
 
 
 def with_gufo(steps, new):
@@ -104,11 +109,20 @@ def with_gufo(steps, new):
     return out
 
 
-def have_for(entry):
+def have_for(entry, gufo=None):
     """(have, add) of one evidence_fill.py entry ({"have": [...], "add": [...]}). A stored llama.cpp row ("llama_rocm:BUILD") stays valid for
     the build it was measured with (methodology rule 17), so a fill job never re-measures it, even when the device's pinned build is newer:
-    moving a card to another baseline build is its own decision, made with the full preset. Stored Gufo rows ("gufoperf:VERSION") the same."""
-    have = {h.split(":", 1)[0] if h.startswith(("llama_rocm:", "llama_vulkan:", "gufoperf:")) else h for h in (entry or {}).get("have") or []}
+    moving a card to another baseline build is its own decision, made with the full preset. Stored Gufo rows ("gufoperf:VERSION") count
+    only for the Gufo release GUFO the card's nightly-models.json entry pins (gufo_version): a changed pin re-measures the column."""
+    have = set()
+    for h in (entry or {}).get("have") or []:
+        if h.startswith(("llama_rocm:", "llama_vulkan:")):
+            have.add(h.split(":", 1)[0])
+        elif h.startswith("gufoperf:"):
+            if gufo is not None and h.split(":", 1)[1] == gufo:
+                have.add("gufoperf")
+        else:
+            have.add(h)
     return have, list((entry or {}).get("add") or [])
 
 
@@ -117,6 +131,11 @@ def trim_variants(job):
     field when no Gufo step is left."""
     used = {s.split(":")[1] for s in job["steps"] if s.count(":") >= 1 and s.split(":")[0] not in GUFO_STEPS}
     job["variants"] = [v for v in job["variants"] if v["name"] in used]
+    return drop_unused_gufo(job)
+
+
+def drop_unused_gufo(job):
+    """JOB without its "gufo" field when no Gufo step (class gufoperf) is left in it."""
     if not any(step_class(s) == "gufoperf" for s in job["steps"]):
         job.pop("gufo", None)
     return job

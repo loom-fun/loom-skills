@@ -27,6 +27,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
+NIGHTLY = os.path.join(ROOT, ".github", "nightly-models.json")   # each card's Gufo pin (job_presets.gufo_version)
 sys.path.insert(0, os.path.join(ROOT, "skills", "loom-benchmark", "scripts", "card"))
 import card_lib  # noqa: E402
 sys.path.insert(0, HERE)
@@ -213,9 +214,14 @@ def main(argv=None):
     add = sorted(set(add))
     entry = {"programs_sha256": programs, "have": sorted(have), "add": add, "sources": dict(sorted(have.items()))}
     print(f"{slug} on {a.gpu}, programs {programs[:12]}:", file=sys.stderr)
-    for k in ("func", "ktest", "gates", "profile", "perf", "perf_long", "c4", "llama_rocm", "llama_vulkan", "gufoperf"):
+    card = next((m for m in json.load(open(NIGHTLY))["models"] if m["repo"].split("/")[-1] == slug), None)
+    gufo = job_presets.gufo_version(card, a.gpu)
+    for k in ("func", "ktest", "gates", "profile", "perf", "perf_long", "c4", "llama_rocm", "llama_vulkan") + (("gufoperf",) if gufo else ()):
         got = [h for h in have if h == k or h.startswith(k + ":")]
-        print(f"  {k:13} " + ("; ".join(have[h] for h in got) if got else "MISSING"), file=sys.stderr)
+        line = "; ".join(have[h] for h in got) if got else "MISSING"
+        if k == "gufoperf" and f"gufoperf:{gufo}" not in have:   # rows of another release do not count (job_presets.have_for)
+            line = (line + "; " if got else "") + f"MISSING for the pinned Gufo {gufo}"
+        print(f"  {k:13} {line}", file=sys.stderr)
     for k in add:
         print(f"  {k:13} ADD (a changed setting: {', '.join(BEHAVIOUR_ONLY)})", file=sys.stderr)
     for n in notes:

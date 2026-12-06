@@ -14,6 +14,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SCRIPTS = os.path.join(ROOT, ".github", "scripts")
 sys.path.insert(0, SCRIPTS)
 import job_presets  # noqa: E402
+import ab_jobs  # noqa: E402
 import device_jobs  # noqa: E402
 import evidence_fill  # noqa: E402
 from test_ab_jobs import run_script  # noqa: E402
@@ -21,7 +22,7 @@ from test_ab_jobs import run_script  # noqa: E402
 QWEN4 = "Qwen-Qwen4-35B-A3B-loom"
 GUFO = {"image": "ghcr.io/o/gufo-runtime@sha256:" + "a" * 64, "model": "o/r@" + "b" * 40 + "/m-00001-of-00002.gguf",
         "draft": "o/r@" + "b" * 40 + "/m-00001-of-00002.gguf", "speculative": "mtp", "projector": "o/r@" + "b" * 40 + "/mmproj.gguf",
-        "context": 65536, "label": "Gufo (Q4)", "differs": ["model: its own file"]}
+        "context": 65536, "version": "0.40.0 (37f2000)", "label": "Gufo (Q4)", "differs": ["model: its own file"]}
 
 
 def strix(*args):
@@ -52,7 +53,11 @@ class Helpers(unittest.TestCase):
         self.assertEqual(job_presets.apply("iterate", full, "card"), ["smoke:card", "ktest:card", "perf:card:1", "c4:nodraft"])
         self.assertEqual(job_presets.apply("fill", full, "card", have={"func", "ktest", "gates:dev", "perf", "c4"}), ["gufoperf:1", "gufoc4"])
         self.assertEqual(job_presets.apply("fill", full, "card", have={"func", "ktest", "gates:dev", "perf", "c4", "gufoperf"}), [])
-        self.assertEqual(job_presets.have_for({"have": ["gufoperf:0.40.0 (37f2000)"]}), ({"gufoperf"}, []))
+        rows = {"have": ["gufoperf:0.40.0 (37f2000)"]}
+        self.assertEqual(job_presets.have_for(rows, "0.40.0 (37f2000)"), ({"gufoperf"}, []))   # the pinned release: kept
+        self.assertEqual(job_presets.have_for(rows, "0.41.0 (1234567)"), (set(), []))   # the pin moved on: re-measured
+        self.assertEqual(job_presets.have_for(rows), (set(), []))   # no pin: no Gufo column to keep
+        self.assertEqual(job_presets.gufo_version({"gufo": {"strix-halo": GUFO}}, "strix-halo"), "0.40.0 (37f2000)")
 
     def test_trim_drops_the_field_without_gufo_steps(self):
         job = {"gufo": GUFO, "variants": [{"name": "card"}], "steps": ["gufoperf:1"]}
@@ -61,6 +66,8 @@ class Helpers(unittest.TestCase):
         job["steps"] = ["func:card"]
         job_presets.trim_variants(job)
         self.assertNotIn("gufo", job)
+        job = {"gufo": GUFO, "steps": ["perf:card:1"]}
+        self.assertNotIn("gufo", job_presets.drop_unused_gufo(job))
 
 
 class StrixCard(unittest.TestCase):
@@ -73,6 +80,7 @@ class StrixCard(unittest.TestCase):
         for k in ("model", "draft", "projector"):
             self.assertRegex(g[k], r"^[^/@]+/[^/@]+@[0-9a-f]{40}/.+\.gguf$")
         self.assertEqual(g["speculative"], "mtp")
+        self.assertRegex(g["version"], r"^\d+\.\d+\.\d+ \([0-9a-f]{7}\)$")
         self.assertTrue(g["label"] and g["differs"])
 
     def test_full_job(self):
@@ -105,9 +113,36 @@ class StrixCard(unittest.TestCase):
         self.assertEqual(j["steps"], ["gufoperf:1"] * 3 + ["gufoperf:1:long"] * 3 + ["gufoc4"])
         self.assertIn("gufo", j)
         json.dump({QWEN4: {"strix-halo": {"have": loom + ["gufoperf:0.40.0 (37f2000)"], "add": ["longout"]}}}, open(have, "w"))
-        j = strix("--baselines", "--preset", "fill", "--have", have, QWEN4)
+        j = strix("--baselines", "--preset", "fill", "--have", have, QWEN4)   # Gufo rows of the pinned release: kept
         self.assertEqual(j["steps"], ["longout:staging"])
         self.assertNotIn("gufo", j)
+        json.dump({QWEN4: {"strix-halo": {"have": loom + ["gufoperf:0.35.0 (0260e11)"], "add": []}}}, open(have, "w"))
+        j = strix("--baselines", "--preset", "fill", "--have", have, QWEN4)   # an older release's rows: the column is re-measured
+        self.assertEqual(j["steps"], ["gufoperf:1"] * 3 + ["gufoperf:1:long"] * 3 + ["gufoc4"])
+        self.assertIn("gufo", j)
+
+
+class LocalBench(unittest.TestCase):
+    """A card whose Strix rows come from a local machine ("bench") gets no Gufo step on DevLab, even with a "gufo" block."""
+
+    def test_full_ab_job_has_no_gufo(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        doc = json.load(open(ab_jobs.NIGHTLY))
+        for m in doc["models"]:
+            if m["repo"].endswith("/" + QWEN4):
+                m["bench"] = {"strix-halo": {"where": "local", "machine": "GMKtec EVO-X2", "power_mode": "123w", "notes": "n"}}
+        path = os.path.join(d, "nightly.json")
+        json.dump(doc, open(path, "w"))
+        old = ab_jobs.NIGHTLY
+        ab_jobs.NIGHTLY = path
+        try:
+            j = strix("--baselines", QWEN4)
+        finally:
+            ab_jobs.NIGHTLY = old
+        self.assertFalse([x for x in j["steps"] if x.split(":")[0] in job_presets.GUFO_STEPS])
+        self.assertNotIn("gufo", j)
+        self.assertIn("perf:staging:1", j["steps"])   # the A/B's Loom rows stay
 
 
 class DeviceJobs(unittest.TestCase):
@@ -159,6 +194,26 @@ class EvidenceFill(unittest.TestCase):
         finally:
             evidence_fill.card_lib.gpu_view = old
         self.assertIn("gufoperf:0.40.0 (37f2000)", got)
+
+    def report(self, slug):
+        """evidence_fill.py's stderr report for a package of SLUG on Strix Halo with nothing stored."""
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        old = (evidence_fill.card_lib.programs_sha256, evidence_fill.served_execution)
+        evidence_fill.card_lib.programs_sha256 = lambda pkg: "p" * 64
+        evidence_fill.served_execution = lambda model, gpu: {}
+        json.dump({"presets": {}}, open(os.path.join(d, "model.json"), "w"))
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                evidence_fill.main(["--package", d, "--gpu", "strix-halo", "--slug", slug])
+        finally:
+            evidence_fill.card_lib.programs_sha256, evidence_fill.served_execution = old
+        return err.getvalue()
+
+    def test_gufo_line_only_for_cards_with_a_gufo_block(self):
+        self.assertIn("gufoperf      MISSING for the pinned Gufo 0.40.0 (37f2000)", self.report(QWEN4))
+        self.assertNotIn("gufoperf", self.report("ggml-org-Qwen3-4B-loom"))
 
 
 if __name__ == "__main__":

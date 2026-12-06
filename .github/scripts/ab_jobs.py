@@ -81,6 +81,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
+NIGHTLY = os.path.join(ROOT, ".github", "nightly-models.json")   # the cards and their measurement settings
 sys.path.insert(0, os.path.join(ROOT, "skills", "loom-benchmark", "scripts", "card"))
 import card_lib  # noqa: E402
 sys.path.insert(0, HERE)
@@ -139,7 +140,7 @@ def snapshot(ref, slugs, dest):
 def settings_from_root(device, slug, root, models=None, fit_path=None):
     """(job fields, new-variant execution, old-variant fields, served context) of SLUG on DEVICE from the checkout ROOT: its fit table's sizing
     and its scope rules' serving settings (r9700_fields of that root's row), or None when the weights do not fit."""
-    models = models or {m["repo"].split("/")[-1]: m for m in json.load(open(os.path.join(ROOT, ".github", "nightly-models.json")))["models"]}
+    models = models or {m["repo"].split("/")[-1]: m for m in json.load(open(NIGHTLY))["models"]}
     pool = card_lib.GPUS[device]["memory_bytes"]
     fit = card_lib.fit_rows(fit_path or os.path.join(root, card_lib.registry.fit_table(device)), device, root)
     return r9700_fields(slug, fit[slug], models[slug], pool, device)
@@ -211,7 +212,7 @@ def build_refs(a, dev, models, refs, steps_of):
 def build(a, sampling_decode=None, extra_models=None, published_memory=None):
     dev = DEVICES[a.device]
     refs = json.load(open(a.refs)) if a.refs else {}
-    models = {m["repo"].split("/")[-1]: m for m in json.load(open(os.path.join(ROOT, ".github", "nightly-models.json")))["models"]}
+    models = {m["repo"].split("/")[-1]: m for m in json.load(open(NIGHTLY))["models"]}
     models.update(extra_models or {})
 
     def steps_of(n, nc, lr, rot=0, ext=()):
@@ -403,7 +404,7 @@ def gufo_jobs(doc, a):
     drops the Gufo steps when the card already shows Gufo rows (evidence_fill.py "gufoperf:VERSION")."""
     if not a.baselines or a.preset not in ("full", "fill"):
         return doc
-    models = {m["repo"].split("/")[-1]: m for m in json.load(open(os.path.join(ROOT, ".github", "nightly-models.json")))["models"]}
+    models = {m["repo"].split("/")[-1]: m for m in json.load(open(NIGHTLY))["models"]}
     for j in doc["jobs"]:
         g = job_presets.gufo_setup(models.get(j["card"].split("/")[-1].split("@")[0]), a.device)
         if g:
@@ -416,7 +417,7 @@ def local_setup_jobs(doc, a):
     """A card whose .github/nightly-models.json "bench" puts the device's rows on a local machine (card_lib.bench_setup): its DevLab jobs measure
     no baseline engine (the card's baselines come from that machine's job, methodology rule 18), and a fill job no rows at all; an A/B's Loom
     rows still compare old and new within the job. A job with nothing left is dropped."""
-    bench = {m["repo"].split("/")[-1]: m.get("bench") or {} for m in json.load(open(os.path.join(ROOT, ".github", "nightly-models.json")))["models"]}
+    bench = {m["repo"].split("/")[-1]: m.get("bench") or {} for m in json.load(open(NIGHTLY))["models"]}
     keep = []
     for j in doc["jobs"]:
         slug = j["card"].split("/")[-1].split("@")[0]
@@ -429,7 +430,7 @@ def local_setup_jobs(doc, a):
             if not j["steps"]:
                 continue
             job_presets.trim_variants(j)
-        keep.append(j)
+        keep.append(job_presets.drop_unused_gufo(j))
     doc["jobs"] = keep
     return doc
 
@@ -442,13 +443,14 @@ def fill_jobs(doc, a):
     if not a.have:
         sys.exit("--preset fill needs --have HAVE.json (evidence_fill.py)")
     have_doc = json.load(open(a.have))
+    models = {m["repo"].split("/")[-1]: m for m in json.load(open(NIGHTLY))["models"]}
     keep = []
     for j in doc["jobs"]:
         slug = j["card"].split("/")[-1].split("@")[0]
         entry = (have_doc.get(slug) or {}).get(a.device)
         if entry is None:
             sys.exit(f"{slug}: no {a.device} entry in {a.have} (evidence_fill.py --package PKG --gpu {a.device} ... -o {a.have})")
-        have, add = job_presets.have_for(entry)
+        have, add = job_presets.have_for(entry, job_presets.gufo_version(models.get(slug), a.device))
         j["steps"] = job_presets.apply("fill", j["steps"], "staging", a.gates, j.get("runner"), have, add)
         if j["steps"]:
             keep.append(job_presets.trim_variants(j))

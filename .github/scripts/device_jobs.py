@@ -194,7 +194,7 @@ def main(argv=None, device=None, tool="device_jobs.py"):
             llama = [f"vllm:{n}", f"vllm:{n}:long", f"vllmc4:{n}"]
         if a.preset == "fill" and GPU not in (HAVE.get(slug) or {}):
             sys.exit(f"{slug}: no {GPU} entry in {a.have} (evidence_fill.py --package PKG --gpu {GPU} ... -o {a.have})")
-        have, add = job_presets.have_for((HAVE.get(slug) or {}).get(GPU))
+        have, add = job_presets.have_for((HAVE.get(slug) or {}).get(GPU), job_presets.gufo_version(m, GPU))
         gufo = job_presets.gufo_setup(m, GPU) if st is None and a.preset in ("full", "fill") else None
         full = ["func:card", "ktest:card", *gates, *["perf:card:1"] * n, *["perf:card:1:long"] * n, "c4:nodraft", *llama]
         jobs.append({
@@ -213,6 +213,7 @@ def main(argv=None, device=None, tool="device_jobs.py"):
                   "(nightly-models.json bench; loom-fleet publish.md): this job holds no performance steps", file=sys.stderr)
         if a.preset in ("final", "fill") or (setup and setup["where"] == "local"):
             job_presets.trim_variants(jobs[-1])
+        job_presets.drop_unused_gufo(jobs[-1])
         if not jobs[-1]["steps"]:
             complete.append(jobs.pop()["card"])
     if not jobs and complete:
