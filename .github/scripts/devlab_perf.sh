@@ -1371,7 +1371,7 @@ PY
         gufo_bundle || { res[$s]="not supported (no gufo bundle)"; echo "RESULT $job $s: ${res[$s]}"; continue; }
         km=${p2:-decode}; ks=${p3:-1}; [ "$km" = prefill ] && [ -z "$p3" ] && ks=32
         step "kl $p1 $km stride $ks"; kf=$out/kl_${p1}_$km$ks.out
-        KL_REF_DIR=$krd KL_WORK=$D/kl "$B/kl/kl_job.sh" loom "$D/$p1/pkg" "$(pkg_preset "$D/$p1/pkg/model.json")" "$km" "$ks" "${p1}_$km$ks" "$out" > "$kf" 2>&1; rc=$?
+        KL_REF_DIR=$krd KL_WORK=$D/kl "$B/kl/kl_job.sh" loom "$D/$p1/pkg" "${KL_PRESET:-$(pkg_preset "$D/$p1/pkg/model.json")}" "$km" "$ks" "${p1}_$km$ks" "$out" > "$kf" 2>&1; rc=$?
       fi
       tail -4 "$kf"
       res[$s]=$(grep -h "^KL \|FAIL" "$kf" | tail -1 | cut -c1-400); [ -n "${res[$s]}" ] || res[$s]="ERROR rc=$rc";;
