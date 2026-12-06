@@ -81,10 +81,11 @@ def _down_prefetch(R, K):
     return t
 
 
-def _down_phase(src, R, neg=False):
+def _down_phase(src, R, neg=False, merge=False):
     """Four copies of the down matvec body (rows 4 w + j); its in-loop block load is replaced by the phase-A registers.
-    neg (kernel-test negative control only): the 8 wave partials of each row are summed in reverse order (a reordering bug)."""
-    t = ""
+    neg (kernel-test negative control only): the 8 wave partials of each row are summed in reverse order (a reordering bug).
+    merge: the four copies' partial sums first, ONE workgroup barrier, then the four wave sums (each copy keeps its own LDS)."""
+    t, posts = "", ""
     for j in range(4):
         b = _inline(src, f"D{j}_", {"n_arg": "%X_n", "tokens_arg": "%tokens_arg", "accumulate": "%X_acc", "x": "%hq", "w": "%wd", "y": "%hdr"},
                     {"kernel.workgroup.id<y> : index": f"index.add %X_r{j}, %c0x : index",
@@ -99,7 +100,14 @@ def _down_phase(src, R, neg=False):
             assert ww, "gen_hc_exact: the down body's wave-sum loop"
             b = b.replace(ww.group(0), f"%D{j}_wwr = index.sub %c7x, {ww.group(2)} : index\n"
                           f"        {ww.group(1)} = index.assume %D{j}_wwr [range(%D{j}_wwr, 0, 7)] : index\n")
+        if merge:
+            bar = "  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n"
+            assert b.count(bar) == 1, "gen_hc_exact: one workgroup barrier in the down body"
+            b, post = b.split(bar)
+            posts += post
         t += f"  // ---- down rows 4 w + {j} (the down matvec's body)\n" + b
+    if merge:
+        t += "  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n" + posts
     return "  %X_n = index.constant " + str(R) + " : index\n  %X_acc = scalar.constant 0 : i32\n" + t
 
 
@@ -185,6 +193,41 @@ def _up_phase(H, R):
     return t + "  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n"
 
 
+def _mix_prefetch(H, HC, W):
+    """The mix lanes' hn vectors (4 streams), loaded into registers right after barrier 1 (pp wrote hn before it), so the
+    mix after barrier 2 makes no global round trip for them."""
+    t = ("  %M_tk = index.div %lane, %c8x : index\n  %M_k = index.rem %lane, %c8x : index\n"
+         "  %M_in = index.cmp ult, %lane, %c32x : index\n  %M_tl = index.cmp ult, %M_tk, %tokens : index\n"
+         "  %M_live = scalar.andi %M_in, %M_tl : i1\n  %MP_z4 = vector.splatf 0.0 : vector<4xf32>\n"
+         f"  %MP_hn = buffer.view %hn[%zero] : buffer -> view<[%tokens]x{W}xf32>\n"
+         + "  " + ", ".join(f"%MPh{s}" for s in range(HC)) + " = scf.if %M_live -> (" + ", ".join(["vector<4xf32>"] * HC) + ") {\n"
+         "    %MP_token = index.assume %M_tk [lt(%M_tk, %tokens)] : index\n"
+         "    %MP_k4 = index.mul %M_k, %c4x : index\n    %MP_f0 = index.mul %wg, %c32x : index\n    %MP_f = index.add %MP_f0, %MP_k4 : index\n"
+         f"    %MP_cc = index.assume %MP_f [range(%MP_f, 0, {H - 4}), multiple_of(%MP_f, 4)] : index\n")
+    for s in range(HC):
+        t += (f"    %MP_off{s} = index.constant {s * H} : index\n    %MP_cs{s}_raw = index.add %MP_cc, %MP_off{s} : index\n"
+              f"    %MP_cs{s} = index.assume %MP_cs{s}_raw [range(%MP_cs{s}_raw, {s * H}, {s * H + H - 4}), multiple_of(%MP_cs{s}_raw, 4)] : index\n"
+              f"    %MP_hv{s} = vector.load %MP_hn[%MP_token, %MP_cs{s}] : view<[%tokens]x{W}xf32> -> vector<4xf32>\n")
+    t += ("    scf.yield " + ", ".join(f"%MP_hv{s}" for s in range(HC)) + " : " + ", ".join(["vector<4xf32>"] * HC) + "\n  } else {\n"
+          "    scf.yield " + ", ".join(["%MP_z4"] * HC) + " : " + ", ".join(["vector<4xf32>"] * HC) + "\n  }\n")
+    return t
+
+
+def _mix_phase_pre(H, HC, W):
+    """_mix_phase with hn from _mix_prefetch's registers."""
+    t = _mix_phase(H, HC, W)
+    head = ("  %M_tk = index.div %lane, %c8x : index\n  %M_k = index.rem %lane, %c8x : index\n"
+            "  %M_in = index.cmp ult, %lane, %c32x : index\n  %M_tl = index.cmp ult, %M_tk, %tokens : index\n"
+            "  %M_live = scalar.andi %M_in, %M_tl : i1\n")
+    assert t.startswith(head)
+    t = t[len(head):]
+    for s in range(HC):
+        ld = re.search(rf"    %hv{s} = vector\.load %m_hn\[[^\n]*\n", t)
+        assert ld, s
+        t = t.replace(ld.group(0), "").replace(f"%hv{s}", f"%MPh{s}")
+    return t
+
+
 def _mix_phase(H, HC, W):
     """g_hc_mix_q8's arithmetic for features 32 w .. 32 w + 31 (lane = 8 token + k: features 32 w + 4 k .. + 3): gate from LDS,
     hn from global memory; h f32 and its int8 group (the chain's _q8_lines on the same lanes-per-group layout)."""
@@ -258,11 +301,13 @@ def emit(name, geo, mv_src, neg=False, layout=None):
       "c"  2 rank/4 workgroups, two concurrent weight streams: the first rank/4 ("down") load their down rows, run pp (w < 4 t),
            barrier 1 among themselves, the down rows, then arrive at barrier 2 and exit; the other rank/4 ("up") load their up
            rows at once, arrive at barrier 2 without a fence, wait for the down workgroups, then act, up, mix. Barrier 1,
-           pp and the down compute run under the up stream."""
+           pp and the down compute run under the up stream.
+      "m"  as "a", plus: the mix lanes load their hn vectors right after barrier 1, and the four down rows share one
+           workgroup barrier between their partial sums and their wave sums."""
     if name == "g_hc_fd_zero":
         return F.emit(name, geo)
     layout = layout or "a"
-    assert layout in ("a", "u", "s", "c"), layout
+    assert layout in ("a", "u", "s", "c", "m"), layout
     m = re.fullmatch(r"g_hc_fx_q8_(post|pp)_x16", name)
     assert m, name
     post = m.group(1) == "post"
@@ -310,6 +355,13 @@ def emit(name, geo, mv_src, neg=False, layout=None):
         t += ("  %P_n = index.mul %tokens, %c4x : index\n  %P_on = index.cmp ult, %wg, %P_n : index\n"
               "  scf.if %P_on {\n" + _ind(pp, 2) + "  }\n")
         t += F._grid_arrive(geo, 1) + _wait(1, 0)
+        if layout == "m":
+            t += _mix_prefetch(H, HC, W) + _down_phase(dn_src, R, neg, merge=True) + F._grid_arrive(geo, 2) + _up_prefetch(H, R) + _wait(2, 0)
+            t += _act_phase(H, HC, R) + _up_phase(H, R) + _mix_phase_pre(H, HC, W)
+            t += "  kernel.return\n}\n"
+            if neg:
+                t = t.replace(f'export("{name}") @{name}(', f'export("{name}_negrev") @{name}_negrev(', 1)
+            return F._fix(t, geo)
         if layout == "u":
             t += _up_prefetch(H, R) + _down_phase(dn_src, R, neg) + F._grid_arrive(geo, 2) + _wait(2, 0)
         else:

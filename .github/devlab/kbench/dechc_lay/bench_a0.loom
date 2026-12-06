@@ -4182,7 +4182,7 @@ kernel.def export("g_hc_fx_q8_post_x16") @g_hc_fx_q8_post_x16(%tokens: index) {
   scf.if %gb1_l0 {
     %sync_w1 = buffer.view %sync[%zero] : buffer -> view<64xi32>
     %gfin1 = scf.while(%gcur1 = %zi : i32) -> (i32) {
-      %gv1 = view.atomic.load %sync_w1[0] {ordering = acquire, scope = device} : view<64xi32> -> i32
+      %gv1 = view.atomic.load %sync_w1[0] {ordering = relaxed, scope = device} : view<64xi32> -> i32
       %gdf1 = scalar.subi %gv1, %gtgt1 : i32
       %gwait1 = scalar.cmpi slt, %gdf1, %zi : i32
       scf.condition %gwait1, %gv1 : i1, i32
@@ -5431,7 +5431,7 @@ kernel.def export("g_hc_fx_q8_post_x16") @g_hc_fx_q8_post_x16(%tokens: index) {
   scf.if %gb2_l0 {
     %sync_w2 = buffer.view %sync[%zero] : buffer -> view<64xi32>
     %gfin2 = scf.while(%gcur2 = %zi : i32) -> (i32) {
-      %gv2 = view.atomic.load %sync_w2[0] {ordering = acquire, scope = device} : view<64xi32> -> i32
+      %gv2 = view.atomic.load %sync_w2[0] {ordering = relaxed, scope = device} : view<64xi32> -> i32
       %gdf2 = scalar.subi %gv2, %gtgt2 : i32
       %gwait2 = scalar.cmpi slt, %gdf2, %zi : i32
       scf.condition %gwait2, %gv2 : i1, i32
@@ -6477,7 +6477,7 @@ kernel.def export("g_hc_fx_q8_pp_x16") @g_hc_fx_q8_pp_x16(%tokens: index) {
   scf.if %gb1_l0 {
     %sync_w1 = buffer.view %sync[%zero] : buffer -> view<64xi32>
     %gfin1 = scf.while(%gcur1 = %zi : i32) -> (i32) {
-      %gv1 = view.atomic.load %sync_w1[0] {ordering = acquire, scope = device} : view<64xi32> -> i32
+      %gv1 = view.atomic.load %sync_w1[0] {ordering = relaxed, scope = device} : view<64xi32> -> i32
       %gdf1 = scalar.subi %gv1, %gtgt1 : i32
       %gwait1 = scalar.cmpi slt, %gdf1, %zi : i32
       scf.condition %gwait1, %gv1 : i1, i32
@@ -7726,7 +7726,7 @@ kernel.def export("g_hc_fx_q8_pp_x16") @g_hc_fx_q8_pp_x16(%tokens: index) {
   scf.if %gb2_l0 {
     %sync_w2 = buffer.view %sync[%zero] : buffer -> view<64xi32>
     %gfin2 = scf.while(%gcur2 = %zi : i32) -> (i32) {
-      %gv2 = view.atomic.load %sync_w2[0] {ordering = acquire, scope = device} : view<64xi32> -> i32
+      %gv2 = view.atomic.load %sync_w2[0] {ordering = relaxed, scope = device} : view<64xi32> -> i32
       %gdf2 = scalar.subi %gv2, %gtgt2 : i32
       %gwait2 = scalar.cmpi slt, %gdf2, %zi : i32
       scf.condition %gwait2, %gv2 : i1, i32
@@ -10552,7 +10552,7 @@ kernel.def export("g_hc_fx_q8_post_x16_negrev") @g_hc_fx_q8_post_x16_negrev(%tok
   scf.if %gb1_l0 {
     %sync_w1 = buffer.view %sync[%zero] : buffer -> view<64xi32>
     %gfin1 = scf.while(%gcur1 = %zi : i32) -> (i32) {
-      %gv1 = view.atomic.load %sync_w1[0] {ordering = acquire, scope = device} : view<64xi32> -> i32
+      %gv1 = view.atomic.load %sync_w1[0] {ordering = relaxed, scope = device} : view<64xi32> -> i32
       %gdf1 = scalar.subi %gv1, %gtgt1 : i32
       %gwait1 = scalar.cmpi slt, %gdf1, %zi : i32
       scf.condition %gwait1, %gv1 : i1, i32
@@ -11805,7 +11805,7 @@ kernel.def export("g_hc_fx_q8_post_x16_negrev") @g_hc_fx_q8_post_x16_negrev(%tok
   scf.if %gb2_l0 {
     %sync_w2 = buffer.view %sync[%zero] : buffer -> view<64xi32>
     %gfin2 = scf.while(%gcur2 = %zi : i32) -> (i32) {
-      %gv2 = view.atomic.load %sync_w2[0] {ordering = acquire, scope = device} : view<64xi32> -> i32
+      %gv2 = view.atomic.load %sync_w2[0] {ordering = relaxed, scope = device} : view<64xi32> -> i32
       %gdf2 = scalar.subi %gv2, %gtgt2 : i32
       %gwait2 = scalar.cmpi slt, %gdf2, %zi : i32
       scf.condition %gwait2, %gv2 : i1, i32
