@@ -244,7 +244,7 @@ def _count_copy(lib, name):
         return None
     t2 = re.sub(r"\(%count_buffer: buffer, %context_h: index\) \{\n  %origin_c = .*?\n  %count = index\.cast %bounded : i32 to index\n",
                 "(%count: index, %context_h: index) {\n", t, count=1, flags=re.S)
-    t2 = re.sub(r"  %counts8_c = .*?%span_cx = index\.min %span_i_cx, %context_h : index\n",
+    t2 = re.sub(r"  %counts8_c = .*?%span_cx = index\.cast %span_b_cx : i32 to index\n",
                 "  %span_cx = index.min %context_h, %context_h : index\n", t2, count=1, flags=re.S)   # qsa.decode.chunk_span
     return ktest_variants._as_copy(t2, name) if t2 != t else None
 

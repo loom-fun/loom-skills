@@ -1964,8 +1964,7 @@ def k_score_chunk(geo):
 """ + (f"""  %counts8_c = buffer.view %count_buffer[%origin_c] : buffer -> view<8xi32>
   %span32_cx = view.load %counts8_c[4] : view<8xi32> -> i32
   %span_b_cx = scalar.assume %span32_cx [range(%span32_cx, 0, {MAX_CTX})] : i32
-  %span_i_cx = index.cast %span_b_cx : i32 to index
-  %span_cx = index.min %span_i_cx, %context_h : index
+  %span_cx = index.cast %span_b_cx : i32 to index
 """ if CHUNK_SPAN else "")
     else:
         hdr = f"""kernel.def export("qsa_score_chunk") @qsa_score_chunk(%context_h: index) {{
