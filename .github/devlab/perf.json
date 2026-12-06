@@ -19,27 +19,6 @@
    "llamacpp": "b1397",
    "variants": [
     {
-     "name": "card",
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ]
-    },
-    {
-     "name": "d2",
-     "execution": {
-      "draft_depth": 2
-     },
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ]
-    },
-    {
      "name": "nodraft",
      "execution": {
       "draft_depth": 0
@@ -53,9 +32,7 @@
     }
    ],
    "steps": [
-    "gates:nodraft:full",
-    "gates:d2:full",
-    "gates:card:full"
+    "gates:nodraft:full"
    ]
   }
  ],

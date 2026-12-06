@@ -331,6 +331,17 @@ def repeat_reference(a, P, rids, ask_loom, plain_repeat):
               f"({gap:.2f} nats)")
         checks = []
     else:
+        try:   # DEBUG (exp branch only): the divergence in detail
+            print("DEBUG prompt ids", list(rids))
+            print("DEBUG ref gen ids", list(rgen))
+            print("DEBUG loom text", repr(repeat))
+            print("DEBUG loom token at", at, loom_token_at(P, repeat, rgen, at))
+            for k in range(max(0, at - 2), min(len(rcp), at + 2)):
+                print("DEBUG ref top", k, rgen[k] if k < len(rgen) else None, [(t["id"], round(t["logprob"], 3)) for t in rcp[k]["top_logprobs"][:8]])
+            for v2 in (1.0, 1.1, 1.3):
+                print("DEBUG loom at", v2, repr(ask_loom(v2)[:200]))
+        except Exception as e:
+            print("DEBUG failed", e)
         checks = [(f"repeat_penalty {value} greedy == reference ({at} of {len(rgen)} tokens"
                    + (f", gap {gap:.2f} nats" if gap is not None else "") + f"): loom {repeat[:80]!r}", at == len(rgen))]
     return checks + [(f"repeat_penalty {value} changes a repetitive greedy completion (as the reference's does)", repeat != plain_repeat)]
