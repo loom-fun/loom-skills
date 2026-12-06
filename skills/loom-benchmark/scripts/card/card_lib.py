@@ -245,11 +245,11 @@ def load_json(path):
         return json.load(f)
 
 
-_QUANT = r"(?<![A-Za-z0-9])((?:UD-)?I?Q[0-9]%s|BF16|F16|F32)(?![a-z0-9])"
+_QUANT = r"(?<![A-Za-z0-9])((?:UD-)?I?Q[0-9]%s|MXFP4(?:_MOE)?|BF16|F16|F32)(?![a-z0-9])"
 
 
 def quant_of(filename):
-    """The quantization in a GGUF file name (Q4_K_M, UD-Q5_K_M, Q8_0, BF16, ...), or None. A name written entirely in
+    """The quantization in a GGUF file name (Q4_K_M, UD-Q5_K_M, Q8_0, MXFP4, MXFP4_MOE, BF16, ...), or None. A name written entirely in
     lower case (gguf-my-repo: q4_k_m) is read as upper case, its quant needing an underscore part (q4-k-m is none)."""
     stem = os.path.basename(filename)
     stem = stem[:-5] if stem.lower().endswith(".gguf") else stem
@@ -261,8 +261,7 @@ def quant_of(filename):
 
 def engine_quant(baseline):
     """The GGUF quant a baseline engine ran with its own model file (baseline.model: Gufo): the quant make_info.py perf recorded, else
-    read from the file name (an evidence file written before the quant was recorded); None when the engine has no model block or the
-    name holds no quant."""
+    read from the file name (a session with no recorded quant); None when the engine has no model block or the name holds no quant."""
     mdl = (baseline or {}).get("model") or {}
     return mdl.get("quant") or (quant_of(mdl["file"]) if mdl.get("file") else None)
 

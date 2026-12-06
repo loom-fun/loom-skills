@@ -129,7 +129,8 @@ Drafting (rules 1-2); which configuration each row runs (3-6); reading the resul
 20. **Like-for-like engines (owner rule).** A baseline engine's column and lines show on a card only when the engine ran the card's own
     weights: the same file (sha256), or a GGUF of the same quant (`card_lib.like_for_like`). llama.cpp (every backend) and vLLM run the
     card's own file. An engine on its own model file (Gufo) records the quant it ran (`make_info.py perf --baseline-model-quant`, default
-    read from the file name); evidence recorded before that is read from its file name, and a name with no readable quant does not show.
+    read from the file name); a session with no recorded quant takes it from its model file's name, and an engine whose quant is unknown
+    (neither recorded nor readable from the name) does not show.
     So a Gufo measured on a UD quant shows on the cards of that UD quant and not on a Q4_K_M card. The engine's session stays in
     `info.json` and REPORT.md (provenance), never in the card's table. *Why: a margin against another quant compares two models.*
 

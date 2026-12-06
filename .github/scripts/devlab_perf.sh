@@ -1048,7 +1048,7 @@ print('vllm', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
       vllm_up off || { res[$s]=ERROR; echo "vllm: $(tail -2 "$out/vllm_serve_off.log" 2>/dev/null | tr '\n' ' ' | cut -c1-300)" > "$out/vllm_error.txt"; continue; }
       step "vllm c4"
       cn=${p1:-3}
-      (cd "$out" && timeout $((1800 * cn)) "$T" "$B/c4_steady.py" "$vurl" 4 --model vllm-card --thinking "$TH" "${SA[@]}" --runs "$cn" 2> "c4_vllm_err.txt" | grep --line-buffered '^{' | tee -a "${SD}c4_vllm_n$cn.txt")   # one warm-up, cn timed runs
+      (cd "$out" && timeout $((1800 * cn)) "$T" "$B/c4_steady.py" "$vurl" 4 --model vllm-card --kind vllm --thinking "$TH" "${SA[@]}" --runs "$cn" 2> "c4_vllm_err.txt" | grep --line-buffered '^{' | tee -a "${SD}c4_vllm_n$cn.txt")   # one warm-up, cn timed runs
       # 4 streams that never decode together (the engine serves fewer at a time: KV / state blocks): the engine's own message is the card's note
       grep -q agg_tps "$out/${SD}c4_vllm_n$cn.txt" 2>/dev/null || { echo "vLLM could not run 4 concurrent streams: $(tail -1 "$out/c4_vllm_err.txt" | cut -c1-200)" > "$out/vllm_note_c4.txt"; res[$s]="no 4-stream rate (vllm_note_c4.txt)"; vllm_down; continue; }
       echo "{\"session_end\": \"vllm\"}" >> "$out/${SD}c4_vllm_n$cn.txt"

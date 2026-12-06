@@ -9,12 +9,16 @@ repeat penalty). perf.py, c4_steady.py and ab_decode.py take --sampling NAME; ma
 SAMPLING_FIELDS = {"t": "temperature", "p": "top_p", "k": "top_k", "m": "min_p", "pp": "presence_penalty", "fp": "frequency_penalty",
                    "rp": "repeat_penalty"}
 SAMPLING_SEED = 7
+# An engine's own name for a field: vLLM reads repetition_penalty (repeat_penalty is not its field); llama.cpp, Loom and Gufo
+# (gufo serve llm, src/serving/text/sampling_request.hpp) read repeat_penalty.
+ENGINE_FIELDS = {"vllm": {"repeat_penalty": "repetition_penalty"}}
 
 
-def sampling(name, seed=SAMPLING_SEED):
-    """A sampling setting NAME as request fields, the same on every engine: t0.7_k20 -> {"temperature": 0.7, "top_k": 20, "seed": 7}
+def sampling(name, seed=SAMPLING_SEED, engine=None):
+    """A sampling setting NAME as request fields, the same setting on every engine: t0.7_k20 -> {"temperature": 0.7, "top_k": 20, "seed": 7}
     (t temperature, p top_p, k top_k, m min_p, pp / fp / rp presence / frequency / repeat penalty). A setting with a temperature
-    above 0 gets the fixed `seed`, so two runs of one prompt decode the same text on an engine whose sampler is unchanged."""
+    above 0 gets the fixed `seed`, so two runs of one prompt decode the same text on an engine whose sampler is unchanged. ENGINE
+    (perf.py's --kind: loom, llama, vllm, gufo) renames a field that engine knows by another name (ENGINE_FIELDS)."""
     out = {}
     for part in name.split("_"):
         key = part.rstrip("0123456789.-")
@@ -23,7 +27,8 @@ def sampling(name, seed=SAMPLING_SEED):
         out[SAMPLING_FIELDS[key]] = (int if key == "k" else float)(part[len(key):])
     if out.get("temperature", 0) > 0:
         out["seed"] = seed
-    return out
+    names = ENGINE_FIELDS.get(engine, {})
+    return {names.get(k, k): v for k, v in out.items()}
 
 
 def sampling_name(fields):

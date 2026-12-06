@@ -60,6 +60,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, ".."))
 CARD = os.path.join(ROOT, "skills", "loom-benchmark", "scripts", "card")
 SCRIPTS = os.path.join(ROOT, ".github", "scripts")
+NIGHTLY = os.path.join(ROOT, ".github", "nightly-models.json")   # each card's measurement settings and Gufo pins
 for p in (HERE, CARD, os.path.join(ROOT, "skills", "loom-kb"), os.path.join(ROOT, "skills", "loom-setup", "scripts")):
     if p not in sys.path:
         sys.path.insert(0, p)
@@ -911,7 +912,7 @@ def drafted_c4(d, backend):
 
 def nightly_entry(slug):
     """The card's .github/nightly-models.json entry ({} when it has none)."""
-    return next((m for m in json.load(open(os.path.join(ROOT, ".github", "nightly-models.json")))["models"] if m["repo"].split("/")[-1] == slug), {})
+    return next((m for m in json.load(open(NIGHTLY))["models"] if m["repo"].split("/")[-1] == slug), {})
 
 
 def gufo_pin(slug, dev):
