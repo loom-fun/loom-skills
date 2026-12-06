@@ -337,6 +337,7 @@ for n, v in p.items():
       done
     fi
     curl -fsSL --retry 3 "$bs/llm_config.json" -o "$CARD_DIR/llm_config.json" || exit 1
+    [ -e "$CARD_DIR/llm_config_r9700.json" ] || curl -fsSL --retry 3 "$bs/llm_config_r9700.json" -o "$CARD_DIR/llm_config_r9700.json" 2>/dev/null || rm -f "$CARD_DIR/llm_config_r9700.json"   # a card's R9700 program set config (absent on most cards)
     if [ "${LOCAL_HF_CACHE:-0}" != 1 ]; then
       find "$CARD_DIR" -type l | while read -r l; do
         t=$(readlink -f "$l"); case "$t" in "$WORK/fetch-cache"/*|"$WORK/hf-home"/*) cp --remove-destination "$t" "$l" || exit 1;; esac
@@ -351,7 +352,11 @@ echo "$repo@$CARD_REV" > "$out/card_revision.txt"   # the commit of the job's ca
 python3 - "$card" <<'EOF' || { echo "FAIL: the fetched card's model.json and llm_config.json disagree (a stale fetch?)"; exit 1; }
 import json, os, sys
 m = json.load(open(os.path.join(sys.argv[1], "model.json"))); c = json.load(open(os.path.join(sys.argv[1], "llm_config.json")))
-depth = next(iter(m["presets"].values()))["execution"].get("draft_depth", 0)
+first = next(iter(m["presets"]))   # a device preset (<first>-r9700) serves its own program set, whose config is llm_config_r9700.json
+dev = os.path.join(sys.argv[1], "llm_config_" + first.rsplit("-", 1)[-1] + ".json") if "-" in first else ""
+if dev and os.path.exists(dev):
+    c = json.load(open(dev))
+depth = m["presets"][first]["execution"].get("draft_depth", 0)
 want = (c.get("draft") or {}).get("depth", 0)
 sys.exit(0 if depth == want else f"model.json draft_depth {depth} != llm_config.json draft depth {want}")
 EOF
