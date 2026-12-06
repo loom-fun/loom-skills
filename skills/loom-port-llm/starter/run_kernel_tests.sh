@@ -38,6 +38,9 @@ if ls cases_used.*.loom-test >/dev/null 2>&1; then
   done
 else
   cat "$pkg/program/llm.loom" cases_used.loom-test > combined.loom
+  # the cases' own encoding kernels (reference twins, kt_ copies) sit after the whole library: past hrx-loom's 16-bit encoding
+  # value ids in a deep library (ENCODING/004). dual_target.encodings_first moves every encoding kernel to the front, as build.py does.
+  "$bin/python" -c 'import sys; sys.path.insert(0, sys.argv[1]); import dual_target as d; t = open(sys.argv[2]).read(); o = d.encodings_first(t); o == t or open(sys.argv[2], "w").write(o)' "$(dirname "$0")" combined.loom || exit 1
   run_file combined.loom out.json err.txt
 fi
 "$bin/python" - <<'PY'
