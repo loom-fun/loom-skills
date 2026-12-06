@@ -1,5 +1,5 @@
 {
- "_comment": "UD-Q4_K_XL R9700 preset at 196608 positions (262144 refused its full-context request at 33.8e9): func, full context, perf, 4 streams.",
+ "_comment": "UD-Q4_K_XL R9700: the sampling gate (repeat_penalty 1.5 vs llama.cpp) at MTP depth 3 (the preset), 2 and 0, to tell a drafting cause from a target one.",
  "memory_bytes": 84000000000,
  "llama_spec": "matched",
  "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@11bee5642a5d02d7831eccfa9cb22aeffed7d024",
@@ -7,7 +7,7 @@
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "ud-q4xl-r97c196",
+   "name": "ud-q4xl-r97samp",
    "runner": "r9700",
    "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@11bee5642a5d02d7831eccfa9cb22aeffed7d024",
    "llama_kv_rocm": 40960,
@@ -20,6 +20,18 @@
    "variants": [
     {
      "name": "card",
+     "memory_bytes": 33800000000,
+     "serve_args": [
+      "--pool_backing=elastic",
+      "--state_slab_bytes=8mib",
+      "--weight_slab_bytes=64mib"
+     ]
+    },
+    {
+     "name": "d2",
+     "execution": {
+      "draft_depth": 2
+     },
      "memory_bytes": 33800000000,
      "serve_args": [
       "--pool_backing=elastic",
@@ -41,16 +53,9 @@
     }
    ],
    "steps": [
-    "func:card",
-    "fullctx:card",
-    "perf:card:1",
-    "perf:card:1",
-    "perf:card:1",
-    "perf:card:1:long",
-    "perf:card:1:long",
-    "perf:card:1:long",
-    "c4:card",
-    "c4:nodraft"
+    "gates:nodraft:full",
+    "gates:d2:full",
+    "gates:card:full"
    ]
   }
  ],
