@@ -280,13 +280,12 @@ def _arrive(k, slot, nwg, fence=True):
 
 
 def _wait(k, slot):
-    """Split grid barrier, second half: lane 0 spins on RELAXED device-scope loads of %sync[slot] until it reaches the target,
-    then the workgroup acquires once (gen_hc_fused's wait spins on acquire loads: each poll then waits for every outstanding
-    load and invalidates GL1 + GL0, which stalls the weight stream of every workgroup on that shader array)."""
+    """Split grid barrier, second half, on counter %sync[slot] (gen_hc_fused's wait: lane 0 spins on acquire loads). Polling
+    with relaxed loads and one acquire fence measured the same (34.6-34.8 vs 34.5-35.1 us per mixer) and the CPU
+    interpreter's race model does not credit a fence-acquire after a relaxed poll."""
     w = F._grid_wait(None, k)
-    a = f"%sync_w{k}[0] {{ordering = acquire, scope = device}}"
-    assert w.count(a) == 1
-    return w.replace(a, f"%sync_w{k}[{slot}] {{ordering = relaxed, scope = device}}")
+    assert w.count(f"%sync_w{k}[0]") == 1
+    return w.replace(f"%sync_w{k}[0]", f"%sync_w{k}[{slot}]")
 
 
 def emit(name, geo, mv_src, neg=False, layout=None):
