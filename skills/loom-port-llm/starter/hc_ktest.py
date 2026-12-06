@@ -411,58 +411,67 @@ def kl_cases(cfg, cases, out, lib=None):
     and the row scales bit-equal over every row. Serving shapes: 256 rows with 65 live (a partial live tile), 512 rows with
     a dead gap and a dead last tile, 4096 rows with 2209 live. Three live rows carry hn near f16 range (|h| >= 2^14: the
     g_row_scale_f16 scale != 1, g_hc_fx16's slow path). hc_kl_256_negcontrol: the new tail without g_hc_fx16 (the flagged
-    rows keep h16 = f16(h) and a fill as scales) must fail."""
+    rows keep h16 = f16(h) and a fill as scales) must fail. hc_kl128_*: the same with the m128 _kl (prefill.hc.mix_tile128);
+    its 256-row case has a padding 128-row tile inside a live 256-row tile."""
     if not lib or 'export("g_hc_fx16")' not in lib:
         return cases
     hc = hc_llm.HC(cfg)
     H, HC, R, fmt = hc.H, hc.HC, hc.R, hc.fmt
     W, KT = H * HC, gen_hc_gemm.KT
-    kt, kl = f"g_hcmx_{fmt}_m256_kt", f"g_hcmx_{fmt}_m256_kl"
+    kt = f"g_hcmx_{fmt}_m256_kt"
+    # the m256 _kl (prefill.hc.mix_tail) and/or the m128 _kl (prefill.hc.mix_tile128): whichever the package has. A padding
+    # 128-row tile of the m128 kernel writes nothing where the m256 kernel's live 256-row tile writes h = 0: the m128 side's h
+    # starts at 0 on the rows of live 256-row tiles, at the old side's fill elsewhere
+    kls = [(tag, k) for tag, k in (("", f"g_hcmx_{fmt}_m256_kl"), ("128", f"g_hcmx_{fmt}_m128_kl")) if f'export("{k}")' in lib]
     for k in (kt, "g_row_scale_f16_live_lv"):
         assert f'export("{k}")' in lib, f"hc_ktest kl: the package has no {k}"
     rng = np.random.default_rng(97)
     wq = (_q8_0 if fmt == "q8_0" else _q4_0)((0.05 * rng.standard_normal((W, R))).astype(np.float32))
     np.save(os.path.join(out, "hckl_w.npy"), wq)
     tw = _ty((wq.size,), "i8")
-    for t in (256, 512, 4096):
-        rng = np.random.default_rng(t + 5)
-        live = np.ones(t, bool)
-        if t == 256:
-            live[65:] = False
-        elif t == 512:
-            live[100:140] = False; live[300:] = False
-        else:
-            live[2209:] = False
-        hd = (rng.standard_normal((t, R)) * 0.5).astype(np.float16); hd[~live] = 0
-        sc = np.repeat(live[:, None], 2, 1).astype(np.float32)
-        hn = (rng.standard_normal((t, W)) * 2).astype(np.float16); hn[~live] = 0
-        big = [3, 17, 64]
-        hn[big] = (rng.standard_normal((len(big), W)) * 30000).clip(-65000, 65000).astype(np.float16)
-        arrs = dict(hd=hd, sc=sc, hn=hn.reshape(t, W // KT, KT).transpose(1, 0, 2).copy(), info=_info(t, live.astype(np.int32)))
-        T = dict(hd=_ty((t, R), "f16"), sc=_ty((t, 2), "f32"), hn=_ty((W // KT, t, KT), "f16"), info=_ty((t, 4), "i32"),
-                 h=_ty((t, H), "f32"), h16=_ty((t, H), "f16"), fl=_ty((t, H // 32), "i32"))
-        for n, a in arrs.items():
-            np.save(os.path.join(out, f"hckl_{n}{t}.npy"), a)
-        for neg in ((False, True) if t == 256 else (False,)):
-            L = [f"  %t = check.literal value({t}) : index", f"  %nW = check.literal value({W}) : index",
-                 f"  %nR = check.literal value({R}) : index", f"  %nH = check.literal value({H}) : index",
-                 f'  %w = check.file.read.npy path("hckl_w.npy") : {tw}']
-            L += [f'  %{"hin" if n == "hn" else n} = check.file.read.npy path("hckl_{n}{t}.npy") : {T[n]}' for n in arrs]   # %hn: the new h
-            for s_ in ("o", "n"):
-                L += [f"  %h{s_} = check.generate.fill value(3.0) : {T['h']}", f"  %h16{s_} = check.generate.fill value(5.0) : {T['h16']}",
-                      f"  %sh{s_} = check.generate.fill value(7.0) : {T['sc']}"]
-            L.append(f"  %fl = check.generate.fill value(9) : {T['fl']}")
-            L.append(f"  kernel.launch @{kt}[%t, %nW](%t, %nR, %nW, %hd, %sc, %w, %hin, %ho) : [index, index](index, index, index, "
-                     f"{T['hd']}, {T['sc']}, {tw}, {T['hn']}, {T['h']})")
-            L.append(f"  kernel.launch @g_row_scale_f16_live_lv[%t](%t, %info, %nH, %ho, %sho, %h16o) : [index](index, {T['info']}, index, "
-                     f"{T['h']}, {T['sc']}, {T['h16']})")
-            L.append(f"  kernel.launch @{kl}[%t, %nW](%t, %nR, %nW, %hd, %sc, %w, %hin, %hn, %info, %h16n, %fl) : [index, index](index, index, "
-                     f"index, {T['hd']}, {T['sc']}, {tw}, {T['hn']}, {T['h']}, {T['info']}, {T['h16']}, {T['fl']})")
-            if not neg:
-                L.append(f"  kernel.launch @g_hc_fx16[%t, %nH](%t, %nH, %info, %fl, %hn, %shn, %h16n) : [index, index](index, index, "
-                         f"{T['info']}, {T['fl']}, {T['h']}, {T['sc']}, {T['h16']})")
-            for n, tt in (("h", T["h"]), ("h16", T["h16"]), ("sh", T["sc"])):
-                L.append(f"  check.expect.approximate actual(%{n}n) expected(%{n}o) atol(0.0) rtol(0.0) nan(different) : {tt}, {tt}")
-            body = "\n".join(L)
-            cases.append(f"check.case public @hc_kl_{t}{'_negcontrol' if neg else ''} {{\n" + body + "\n  check.return\n}\n")
+    for tag, kl in kls:
+        for t in (256, 512, 4096):
+            rng = np.random.default_rng(t + 5)
+            live = np.ones(t, bool)
+            if t == 256:
+                live[65:] = False
+            elif t == 512:
+                live[100:140] = False; live[300:] = False
+            else:
+                live[2209:] = False
+            hd = (rng.standard_normal((t, R)) * 0.5).astype(np.float16); hd[~live] = 0
+            sc = np.repeat(live[:, None], 2, 1).astype(np.float32)
+            hn = (rng.standard_normal((t, W)) * 2).astype(np.float16); hn[~live] = 0
+            big = [3, 17, 64]
+            hn[big] = (rng.standard_normal((len(big), W)) * 30000).clip(-65000, 65000).astype(np.float16)
+            arrs = dict(hd=hd, sc=sc, hn=hn.reshape(t, W // KT, KT).transpose(1, 0, 2).copy(), info=_info(t, live.astype(np.int32)))
+            T = dict(hd=_ty((t, R), "f16"), sc=_ty((t, 2), "f32"), hn=_ty((W // KT, t, KT), "f16"), info=_ty((t, 4), "i32"),
+                     h=_ty((t, H), "f32"), h16=_ty((t, H), "f16"), fl=_ty((t, H // 32), "i32"))
+            if tag:   # rows of live 256-row tiles 0 (the m256 kernel writes h = 0 on their padding rows), others 3 (both skip)
+                lt = np.repeat(live.reshape(-1, 256).any(1), 256)
+                np.save(os.path.join(out, f"hckl128_h0_{t}.npy"), np.repeat(np.where(lt, 0.0, 3.0).astype(np.float32)[:, None], H, 1))
+            for n, a in arrs.items():
+                np.save(os.path.join(out, f"hckl_{n}{t}.npy"), a)
+            for neg in ((False, True) if t == 256 else (False,)):
+                L = [f"  %t = check.literal value({t}) : index", f"  %nW = check.literal value({W}) : index",
+                     f"  %nR = check.literal value({R}) : index", f"  %nH = check.literal value({H}) : index",
+                     f'  %w = check.file.read.npy path("hckl_w.npy") : {tw}']
+                L += [f'  %{"hin" if n == "hn" else n} = check.file.read.npy path("hckl_{n}{t}.npy") : {T[n]}' for n in arrs]   # %hn: the new h
+                for s_ in ("o", "n"):
+                    L += [(f'  %h{s_} = check.file.read.npy path("hckl128_h0_{t}.npy") : {T["h"]}' if tag and s_ == "n" else f"  %h{s_} = check.generate.fill value(3.0) : {T['h']}"), f"  %h16{s_} = check.generate.fill value(5.0) : {T['h16']}",
+                          f"  %sh{s_} = check.generate.fill value(7.0) : {T['sc']}"]
+                L.append(f"  %fl = check.generate.fill value(9) : {T['fl']}")
+                L.append(f"  kernel.launch @{kt}[%t, %nW](%t, %nR, %nW, %hd, %sc, %w, %hin, %ho) : [index, index](index, index, index, "
+                         f"{T['hd']}, {T['sc']}, {tw}, {T['hn']}, {T['h']})")
+                L.append(f"  kernel.launch @g_row_scale_f16_live_lv[%t](%t, %info, %nH, %ho, %sho, %h16o) : [index](index, {T['info']}, index, "
+                         f"{T['h']}, {T['sc']}, {T['h16']})")
+                L.append(f"  kernel.launch @{kl}[%t, %nW](%t, %nR, %nW, %hd, %sc, %w, %hin, %hn, %info, %h16n, %fl) : [index, index](index, index, "
+                         f"index, {T['hd']}, {T['sc']}, {tw}, {T['hn']}, {T['h']}, {T['info']}, {T['h16']}, {T['fl']})")
+                if not neg:
+                    L.append(f"  kernel.launch @g_hc_fx16[%t, %nH](%t, %nH, %info, %fl, %hn, %shn, %h16n) : [index, index](index, index, "
+                             f"{T['info']}, {T['fl']}, {T['h']}, {T['sc']}, {T['h16']})")
+                for n, tt in (("h", T["h"]), ("h16", T["h16"]), ("sh", T["sc"])):
+                    L.append(f"  check.expect.approximate actual(%{n}n) expected(%{n}o) atol(0.0) rtol(0.0) nan(different) : {tt}, {tt}")
+                body = "\n".join(L)
+                cases.append(f"check.case public @hc_kl{tag}_{t}{'_negcontrol' if neg else ''} {{\n" + body + "\n  check.return\n}\n")
     return cases

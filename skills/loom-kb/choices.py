@@ -1120,6 +1120,11 @@ CHOICE("prefill.hc.mix_tail", "bool", False, "HC_PF_MIXTAIL", kernels=["g_hcmx_*
            "first 16-row band's loads issued before the K loop), writes the block input's f16 operand on live rows and a per "
            "(row, 32-column) flag where the |h| sum reaches 2^14; g_hc_fx16 then writes the row scales and redoes g_row_scale_f16 "
            "only on flagged rows. Same values in the same order as g_hcmx_*_kt + g_row_scale_f16_live: bit-exact.")
+CHOICE("prefill.hc.mix_tile128", "bool", False, "HC_PF_MIX128", kernels=["g_hcmx_*_m128_kl*"], rows=ROWS_PREFILL, from_pr="qwen4-strix-pfhc",
+       doc="With prefill.hc.mix_tail: the up GEMM + mix runs on 128-row tiles (g_hcmx_*_m128_kl, from gen_gemm's m128 kernel): its "
+           "K-step stages, the row-scale tile and the epilogue's sigmoid band share one 36 KiB LDS buffer, so 3 workgroups fit a "
+           "WGP (the m256 kernel: 2) and one workgroup's DRAM-bound mix epilogue overlaps another's GEMM. Same per-element "
+           "WMMA order and epilogue arithmetic: bit-exact; a padding 128-row tile writes nothing.")
 CHOICE("prefill.hc.post_tok", "bool", False, "HC_POST_TOK", kernels=["g_hc_pt_post_*", "g_hc_pp_post_*inv_live_x16"],
        rows=ROWS_PREFILL, from_pr="qwen4-strix-m2",
        doc="With prefill.hc.rebuild (HC=4): the live x16 inv post kernel (and its moe.prefill.hc_combine form) runs one workgroup per "
