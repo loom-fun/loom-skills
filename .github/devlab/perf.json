@@ -1,5 +1,5 @@
 {
- "_comment": "KL of the R9700 and Strix Halo program sets of one package against the f32 reference of its GGUF (run 47705682460), and llama.cpp ROCm on each device",
+ "_comment": "KL of the R9700 and Strix Halo program sets of one package against the f32 reference of its GGUF (run 47705682460), and llama.cpp ROCm on each device; rerun: Loom KL on the R9700 with the elastic budget (kl_dump KL_MEMORY_BYTES; the fixed chat-r9700 pool does not fit), llama.cpp R9700 KL from run 47713499999",
  "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@11bee5642a5d02d7831eccfa9cb22aeffed7d024",
  "kit": null,
  "llamacpp": "b1397",
@@ -8,7 +8,8 @@
    "name": "udkl-r9700",
    "runner": "r9700",
    "env": {
-    "KL_PRESET": "chat-r9700"
+    "KL_PRESET": "chat-r9700",
+    "KL_MEMORY_BYTES": "33800000000"
    },
    "variants": [
     {
@@ -26,8 +27,7 @@
    },
    "steps": [
     "kl:card:decode",
-    "kl:card:prefill",
-    "klllama"
+    "kl:card:prefill"
    ],
    "memory_bytes_r9700": 33800000000,
    "require_preset_r9700": true,
