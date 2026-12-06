@@ -310,6 +310,13 @@
     "draft.gate.occ_depth": 1
    },
    "evidence": "DevLab R9700 run 47605853027 (job s15-r9700-qwen4), the R9700 preset (4 rows, 262144 context, elastic), c4_steady 4 streams interleaved s15d/s15 (s15d = s15 built with SPEC_OCC_DEPTH=1): gated, anchors only at 4 streams, 326.5-332.9 tok/s (12 runs, median 328.6); draft.gate.occ_depth 1 (4 spans x 2 tokens, MTP proposals one round) 368.4-376.6 (9 runs, median 372.0, acceptance 0.61-0.65), +13 %. The live card 7b187d51 in the same job: 324.3-329.9. Exact: the verify pass keeps every accepted token (the Strix Halo rule's evidence: 4 concurrent greedy streams give the gated build's text token for token); single-stream programs unchanged by occ_depth."
+  },
+  {
+   "when": {},
+   "set": {
+    "prep.quant.first_max": true
+   },
+   "evidence": "Kernel case propose_head_rows (the Q4_0 copy of the real Q6_K head, PROPOSE_HEAD=q4_0) on Strix Halo, DevLab run 47605853027 and local: element 140720 1.3563 vs 1.2209 expected (atol 0.1186). A GPU dump of the prepared copy: row 8880 has 2 blocks whose largest positive and negative values tie in magnitude (block 32: -0.05603 at 6, +0.05603 at 30); the legacy rule took the positive one, so d had the wrong sign and every code of the block differed; the head matvec on the GPU's copy gives the GPU's value exactly. With first_max the case passes on the same data (and on fresh data). Exact against llama.cpp's quantize_row_q4_0_ref. Both program sets: the R9700 set prepares the same head copy."
   }
  ]
 }
