@@ -849,9 +849,13 @@ SAMPLED_FLAGS = {"--loom-jsonl": "--loom-jsonl-sampled", "--llama-jsonl": "--lla
 def with_sampled(args):
     """make_info.py perf ARGS plus the job's sampled rows: each greedy input file whose step also ran sampled (the same file name under the
     job's sampled/ directory) is given as its --*-sampled twin. A --merge-rows session stays greedy (a merged row needs the card's stored row)."""
-    if "--merge-rows" in args:
-        return list(args)
     out = list(args)
+    for flag, path in zip(args, args[1:]):   # the job restored baseline rows from the cache (methodology rule 17): those rows cite their cached run and date
+        hits = os.path.join(os.path.dirname(path), "baseline_cache_hits.json") if flag in SAMPLED_FLAGS and isinstance(path, str) else None
+        if hits and os.path.exists(hits) and "--baseline-cache-hits" not in out:
+            out += ["--baseline-cache-hits", hits]
+    if "--merge-rows" in args:
+        return out
     for flag, path in zip(args, args[1:]):
         twin = SAMPLED_FLAGS.get(flag)
         if twin and twin not in out and isinstance(path, str) and not path.startswith("unsupported:"):
@@ -1046,9 +1050,9 @@ def ingest_full(st, name, e, W):
         ev.append("ev_perf_c4.json")
     elif c4only and c4b and not loom_only:
         # the main baseline engine's 4 streams alone (a load measured one way only): its value replaces the row's baseline, naming this job
-        run_tool([f"{S}/make_info.py", "perf", "--gpu", dev, "--merge-rows", "--metrics", "streams4", "--c4-llama", c4b[0],
+        run_tool(with_sampled([f"{S}/make_info.py", "perf", "--gpu", dev, "--merge-rows", "--metrics", "streams4", "--c4-llama", c4b[0],
                   *(["--c4-llama-drafted", c4ld] if c4ld and not st_card else []), *main_base(),
-                  "--package", out, *src, "--device", "none", "--hrx-loom", "none", "--fetched-programs", fetched, "-o", "ev_rocm.json"], W)
+                  "--package", out, *src, "--device", "none", "--hrx-loom", "none", "--fetched-programs", fetched, "-o", "ev_rocm.json"]), W)
         ev.append("ev_rocm.json")
     if not c4only and not loom_only:   # the job with the main baseline's 1-stream rows: one session of both engines
         if not st_card and not c4l:

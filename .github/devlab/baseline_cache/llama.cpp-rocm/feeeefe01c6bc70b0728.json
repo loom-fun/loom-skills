@@ -1,0 +1,21 @@
+{
+ "key": {
+  "build": "b1397",
+  "config": "thinking=off;mods=.nodraft;kv=//auto;extra=;spec=",
+  "device": "strix",
+  "engine": "llama.cpp-rocm",
+  "model": "Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf:078773c03d4bbedf5461189204de507bb064c3b6e4cfab6b5b3a24a6d53e7b8d,Qwen4-35B-A3B-UD-Q6_K_XL-00002-of-00002.gguf:537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e,mmproj-BF16.gguf:db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e,mtp-Qwen4-35B-A3B-Q8_0.gguf:397b01d27efe1fc0f3f53bafb33f9d4f065cb1c22d7e4b5d042823e03b571f89",
+  "sampling": "greedy",
+  "workload": "llamac4@rocm.nodraft"
+ },
+ "provenance": {
+  "date": "2026-12-06",
+  "repeats": 1,
+  "run_id": "47683490344",
+  "runner": "X2-LA03-S03-D08"
+ },
+ "rows": {
+  "c4_llamacpp-rocm.nodraft_n0.txt": "{\"time\": \"2026-12-06 19:18:35\", \"streams\": 4, \"thinking\": \"off\", \"window_s\": 15.31, \"agg_tps\": 103.9, \"per_stream_events\": [400, 400, 400, 400], \"per_stream_tokens\": [400, 400, 400, 400], \"warmup_agg_tps\": [109.4, 103.7, 103.9]}\n{\"time\": \"2026-12-06 19:18:50\", \"streams\": 4, \"thinking\": \"off\", \"window_s\": 15.24, \"agg_tps\": 104.6, \"per_stream_events\": [400, 400, 400, 400], \"per_stream_tokens\": [400, 400, 400, 400]}\n{\"time\": \"2026-12-06 19:19:07\", \"streams\": 4, \"thinking\": \"off\", \"window_s\": 15.47, \"agg_tps\": 102.8, \"per_stream_events\": [400, 400, 400, 400], \"per_stream_tokens\": [400, 400, 400, 400]}\n{\"session_end\": \"llamacpp-rocm.nodraft-n0\"}\n",
+  "llamacpp_args-rocm.nodraft.txt": "-ngl 99 -cram 0 -c 65536 -kvu -np 4\n"
+ }
+}

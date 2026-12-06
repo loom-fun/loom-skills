@@ -881,6 +881,10 @@ def perf_section(L, info, facts, feats, d, g, here, ctx):
           **{f"{base['name']} {b.capitalize()}": x["session"]["metrics"].get("streams4") or {} for b, x in extra.items() if b == "vulkan"},
           **{column_name(b, x): x["session"]["metrics"]["streams4"] for b, x in extra.items()   # a further engine's column (Gufo): its 4-stream load too
              if x["baseline"]["name"] != "llama.cpp" and (x["session"]["metrics"].get("streams4") or {}).get("baseline") is not None}}
+    cached = sorted({(m["baseline_from"]["date"] or "", m["baseline_from"]["source"]) for m, _ in rows.values() if (m.get("baseline_from") or {}).get("cached")})
+    if cached:   # baseline rows measured once and reused (methodology rule 17)
+        L += ["", f"*{base['name']}" + (f" {base['version']}" if base.get("version") else "") + " measured once on "
+              + "; ".join(f"{text(d)} ({src_text(sources[sid])})" for d, sid in cached) + ", reused.*"]
     L += ["", "**Methodology**", "", *methodology(base, extra, gpu_spec(facts, g), drafter, values_of(tps_keys), runs_of(["streams4", "streams4_sampled"], True), machine, cross,
                                                         has_baseline_values(m for m, _ in (shown[k] for k, _ in METRICS if k in shown)), info.get("repo"), local, xsj, loom_timed,
                                                         s4),

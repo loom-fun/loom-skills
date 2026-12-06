@@ -260,7 +260,7 @@ $T "$S/c4_steady.py" http://127.0.0.1:8160 4 --model <id>;  $T "$S/c4_steady.py"
 Rules:
 - A DevLab-backed device's standard card numbers come from `devlab-perf` jobs: Loom (card programs, active wait: `serve.sh` serves
   `--device=amdgpu` as `amdgpu://?completion_spin_ns=4294967295`, `LOOM_ACTIVE_WAIT=0` opts out for A/B only) and
-  llama.cpp on the same runner (`loom-fleet` publish.md step 3). An XSJ-only device uses the
+  llama.cpp and Gufo rows from the baseline cache (methodology rule 17; measured once per engine build, GGUF, device and workload, `loom-fleet` publish.md step 3). An XSJ-only device uses the
   [leased XSJ workflow](../loom-kb/topic/xsj.md) and the same comparison rules.
 - Stored rows are reused while their inputs are unchanged (methodology rule 17): a Loom-only change re-measures Loom only,
   and the card names each side's run.

@@ -107,7 +107,8 @@ For DevLab-backed devices, use the elastic pool to sweep cards' gates and perfor
    `make_info.py perf --loom-jsonl perf_card.jsonl --llama-jsonl perf_llamacpp-rocm.np1_nN.jsonl --c4-loom c4_card.txt --c4-loom-load preset
    --c4-llama c4_llamacpp-rocm.nodraft_n0.txt --c4-llama-drafted c4_llamacpp-rocm_nN.txt --package DIR --source-kind devlab --run ID --url JOB_URL --device JOB_DEVICE.json
    --hrx-loom JOB_HRX.json --baseline-version llamacpp-rocm/BUILD --baseline-args "$(cat llamacpp_args.txt)"
-   --fetched-programs "$(cat programs_sha256.txt)"` on the job's artifact (write JOB_DEVICE.json and JOB_HRX.json with
+   --fetched-programs "$(cat programs_sha256.txt)"` (+ `--baseline-cache-hits baseline_cache_hits.json` whenever the job's artifact has that file: the
+   baseline rows it restored from the cache cite their cached run and date, methodology rule 17; `fleet/regen.py` passes it) on the job's artifact (write JOB_DEVICE.json and JOB_HRX.json with
    `card/pull_devlab.py --identity JOBDIR --device-out JOB_DEVICE.json --hrx-out JOB_HRX.json`: the runner and the SDK
    the job recorded; `none` if absent; `--source-kind devlab` is perf's default, `--source-kind local` is refused except for a power-mode card, below), and
    rebuild the card as above. Sampled rows (methodology rule 19): the same steps with `+s` (`perf+s:card:1`, `c4+s:card`, `llama@rocm.np1+s:3`,
