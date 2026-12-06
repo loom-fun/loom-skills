@@ -18,10 +18,10 @@ def serve(handler):
     return s
 
 
-def run(port, wait):
+def run(port, wait, *args):
     with tempfile.TemporaryDirectory() as t:
         out = os.path.join(t, "o.json")
-        r = subprocess.run([sys.executable, FUNC, f"http://127.0.0.1:{port}", "m", out], capture_output=True, text=True, timeout=60,
+        r = subprocess.run([sys.executable, FUNC, f"http://127.0.0.1:{port}", "m", out, *args], capture_output=True, text=True, timeout=60,
                            env=dict(os.environ, R9700_FUNC_RETRY_S="0.05", R9700_FUNC_LOAD_WAIT=str(wait)))
         return r, json.load(open(out)) if os.path.exists(out) else None
 
@@ -80,6 +80,49 @@ class FuncWait(unittest.TestCase):
         r, res = run(s.server_port, 0.5)
         self.assertFalse(res["checks"]["chat"]["ok"])
         self.assertIn("unavailable", res["checks"]["chat"]["detail"])
+
+
+def length_server(default, natural=None, seen=None):
+    """A server whose answer stops at the request's max_tokens, or at DEFAULT when the request sets none; NATURAL: the model ends there
+    first (finish_reason stop). SEEN collects the request bodies."""
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+            if seen is not None:
+                seen.append(body)
+            cap = body.get("max_tokens", default)
+            n, why = (natural, "stop") if natural is not None and natural < cap else (cap, "length")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"choices": [{"message": {"content": "1"}, "finish_reason": why}],
+                                         "usage": {"completion_tokens": n}}).encode())
+
+        def log_message(self, *a):
+            pass
+    return serve(H)
+
+
+class DefaultOutput(unittest.TestCase):
+    ARGS = ("--max-tokens", "12000", "--default-max-tokens", "65536", "--only", "max_output_tokens,default_output_tokens")
+
+    def test_runs_to_the_preset_default_without_max_tokens(self):
+        seen = []
+        r, res = run(length_server(65536, seen=seen).server_port, 5, *self.ARGS)
+        self.assertEqual(res["verdict"], "pass", r.stdout + r.stderr)
+        self.assertEqual(res["checks"]["default_output_tokens"]["detail"]["completion_tokens"], 65536)
+        self.assertEqual(sorted("max_tokens" in b for b in seen), [False, True])   # one request sets none
+
+    def test_a_stream_that_stops_at_4096_fails(self):
+        r, res = run(length_server(4096).server_port, 5, *self.ARGS)
+        self.assertTrue(res["checks"]["max_output_tokens"]["ok"])   # an explicit max_tokens was never capped at the default
+        self.assertFalse(res["checks"]["default_output_tokens"]["ok"])
+        self.assertEqual(r.returncode, 1)
+
+    def test_a_natural_stop_before_the_default_fails(self):
+        r, res = run(length_server(65536, natural=3000).server_port, 5, *self.ARGS)
+        self.assertFalse(res["checks"]["default_output_tokens"]["ok"])
+        self.assertEqual(res["checks"]["default_output_tokens"]["detail"]["finish_reason"], "stop")
 
 
 if __name__ == "__main__":

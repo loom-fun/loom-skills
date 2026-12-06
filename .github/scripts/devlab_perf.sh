@@ -107,6 +107,7 @@
 #          coldcapacity:V      opt-in experiment: cold sampled memory, exact full-context completion and structured overflow rejection
 #          longout:V[:N]        V served alone: one greedy request with max_tokens N (default: the served preset's max_tokens) is accepted and stops only
 #                               at the cap (r9700_func.py --max-tokens; longout_V.json): the check of a changed max_tokens setting
+#                               ; a second request with NO max_tokens must run to the served preset's max_tokens (--default-max-tokens)
 #          func:V               V served alone: the functional checks the card claims (chat, tool calling, image input;
 #                               r9700_func.py: the same checks as the Windows red-team harness), out/func_V.json
 #          logits:V[:N]         host logits readback (loom-skills#736): V's package through the Gufo bundle (loom-gufo-extension
@@ -1190,10 +1191,13 @@ PY
     longout)   # longout:V[:N]: one request of N output tokens (default: the served preset's max_tokens) runs to the cap (r9700_func.py --max-tokens)
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "long output $p1"
-      lo=${p2:-$("$T" -c "import json,sys; m=json.load(open(sys.argv[1])); p=sys.argv[2] or next(iter(m['presets'])); print(m['presets'][p]['execution'].get('max_tokens') or '')" "$D/$p1/pkg/model.json" "$SERVED_PRESET")}
+      dm=$("$T" -c "import json,sys; m=json.load(open(sys.argv[1])); p=sys.argv[2] or next(iter(m['presets'])); print(m['presets'][p]['execution'].get('max_tokens') or '')" "$D/$p1/pkg/model.json" "$SERVED_PRESET")
+      lo=${p2:-$dm}
       [ -n "$lo" ] || { res[$s]="ERROR: the served preset sets no max_tokens: give longout:$p1:N"; continue; }
-      "$T" "$here/.github/scripts/r9700_func.py" "$url" "$cardid" "$out/longout_$p1.json" --max-tokens "$lo" --only max_output_tokens 2>&1 | tee "$out/longout_$p1.log"
-      res[$s]="$(tail -1 "$out/longout_$p1.log") (max_tokens $lo)";;
+      # the preset's default too: a request without max_tokens runs to it (a package without a preset max_tokens has no default to check)
+      "$T" "$here/.github/scripts/r9700_func.py" "$url" "$cardid" "$out/longout_$p1.json" --max-tokens "$lo" ${dm:+--default-max-tokens "$dm"} \
+        --only max_output_tokens,default_output_tokens 2>&1 | tee "$out/longout_$p1.log"
+      res[$s]="$(tail -1 "$out/longout_$p1.log") (max_tokens $lo${dm:+, default $dm})";;
     func)
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "functional checks $p1"
