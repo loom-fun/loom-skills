@@ -1231,6 +1231,23 @@ CHOICE("qsa.proj.tile64", "bool", False, "QSA_PROJ_TILE64", kernels=["qsa_index_
        doc="QSA indexer projections (qsa_index_k / qsa_index_q, prefill path above 8 rows) in 64-token x 64-column tiles: 4 x 4 "
            "outputs per lane from two 16-byte LDS reads per k instead of 2 x 2 from four 4-byte reads. Every output's F32 FMA chain "
            "over k keeps its operands and order: bit-identical keys and queries (the selection cannot move). gfx11 program sets only.")
+CHOICE("qsa.attend.salias", "bool", False, "QSA_ATTEND_SALIAS", kernels=["qsa_attend_tiles"], rows=ROWS_PREFILL, devices=["rdna3"],
+       from_pr="qwen4-strix-pfra",
+       doc="qsa_attend_tiles (qsa.attend.pack 16): the S^T exchange slots alias the K tile's workgroup memory (one extra barrier "
+           "after both key blocks' S^T MMAs, then the stores): 54 -> 37.6 KB of workgroup memory, 3 workgroups per WGP instead of 2 "
+           "(LDS was the occupancy limit). Same arithmetic: bit-identical.")
+CHOICE("qsa.proj.prefetch", "bool", False, "QSA_PROJ_PF", kernels=["qsa_index_k", "qsa_index_q"], rows=ROWS_PREFILL,
+       devices=["rdna3"], from_pr="qwen4-strix-pfra",
+       doc="With qsa.proj.tile64: the indexer projections' next 32-wide k step (8 x and 8 W values per lane) is loaded into "
+           "registers before the current step's FMA loop (one step ahead), so the global latency hides behind the FMAs instead of "
+           "stalling every step (qsa_index_k runs only 2 column tiles x tokens / 64 workgroups). LDS staging, operands and every "
+           "output's FMA order unchanged: bit-identical.")
+CHOICE("prefill.attn.fallback_live", "bool", False, "FALLBACK_LIVE", kernels=["g_attention_fallback_list"], rows=ROWS_PREFILL,
+       from_pr="qwen4-strix-pfra",
+       doc="g_attention_fallback_list lists only the live tokens of its info for g16_attention_split_listed / "
+           "g16_attention_combine_listed, which do nothing for a token that is not live (bit-identical). On QSA layers the dense "
+           "kernels read qsa_info, where every sparse token (position >= NSEL) is not live: a long prompt's later passes launched "
+           "count x 32 split and count x 16 combine workgroups that only exited (~1.4 ms per layer per 4096-token pass).")
 CHOICE("vision.attn.wmma", "bool", False, "VISION_ATTN_WMMA", **_VK,
        doc="Encoder attention on WMMA (attention_seg_wmma): granite4_vision tiles 3.1 -> 1.2 ms per layer; full-image layers of "
            "the other families (non-windowed).")

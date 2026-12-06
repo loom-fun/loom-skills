@@ -73,6 +73,10 @@ SPLIT = _on(os.environ.get("QSA_SPLIT_SELECT", "0"))
 _G11 = os.environ.get("LOOM_RDNA4", "1").strip().lower() in ("", "0", "false", "no", "off")
 PACK = int(os.environ.get("QSA_ATTEND_PACK", "16") or 16) if _G11 else 16
 PACK_KT = int(os.environ.get("QSA_ATTEND_KT", "0") or 0)
+# choice qsa.attend.salias (PACK 16, gfx11): qsa_attend_tiles' S^T exchange slots live in the K tile's workgroup memory instead of
+# their own 16 KiB; every wave's S^T MMAs of both key blocks finish, a barrier ends the K reads, then the partials are stored.
+# 54 -> 37.6 KB of workgroup memory: 3 workgroups per WGP instead of 2 (the LDS was the occupancy limit). Same arithmetic.
+SALIAS = _on(os.environ.get("QSA_ATTEND_SALIAS", "0"))
 assert PACK in (2, 4, 8, 16), PACK
 SPLIT_COHORT = 8      # tiles per split launch pair: 8 x 16 score rows of context / KP i32 fit the qsa_scores scratch (GSEL rows)
 SPLIT_SHARD = 4096    # positions per score workgroup of qsa_score_tiles_split_rdna4 (16 rounds of 64 blocks at KP 4)
@@ -602,6 +606,10 @@ GT = 8   # index_k / index_q: at most GT rows (decode, MTP verify) take the GEMV
 # 16-byte LDS reads per k (the 32 x 32 path: 2 x 2 from four 4-byte reads); every output's FMA chain over k is unchanged
 # (same operands, same order): bit-identical results
 PROJ64 = _on(os.environ.get("QSA_PROJ_TILE64", "0")) and _G11   # gfx11 program sets (measured there)
+# choice qsa.proj.prefetch (with qsa.proj.tile64): the next 32-wide k step's x and W values are loaded into registers before the
+# current step's FMAs (software pipeline, one step ahead), so their global latency hides behind the FMA loop instead of stalling
+# every step; the LDS staging, the operands and every output's FMA order are unchanged (bit-identical keys and queries)
+PROJ_PF = _on(os.environ.get("QSA_PROJ_PF", "0")) and PROJ64
 
 
 def proj64(geo, kind, N, H, small_rows, gemv_text):
@@ -649,6 +657,41 @@ def proj64(geo, kind, N, H, small_rows, gemv_text):
   %p_t4 = index.mul %lt, %c4p : index
   %p_c4 = index.mul %lc, %c4p : index
   %ck = index.constant {H} : index"""]
+    if PROJ_PF:
+        out = _proj64_pf(geo, kind, N, H, out, tok, q)
+    else:
+        out = _proj64_loop(geo, N, H, out, tok)
+    for j in range(1, 4):
+        out.append(f"  %cj{j} = index.constant {j} : index\n  %col{j} = index.add %col0, %cj{j} : index")
+    for i in range(4):
+        out.append(f"  %ti{i} = index.constant {i} : index\n  %te{i} = index.add %p_t4, %ti{i} : index")
+        if kind == "k":
+            out.append(f"""{tok(f"%te{i}", f"o{i}", "  ")}
+  %o{i}_live32 = view.load %info_view[%o{i}_tok, %c2] : view<[%tokens]x4xi32> -> i32
+  %o{i}_live = scalar.cmpi ne, %o{i}_live32, %c0_i32 : i32
+  %o{i}_store = scalar.andi %o{i}_ok, %o{i}_live : i1
+  scf.if %o{i}_store {{
+    %o{i}_row32 = view.load %info_view[%o{i}_tok, %c0] : view<[%tokens]x4xi32> -> i32
+    %o{i}_pos32 = view.load %info_view[%o{i}_tok, %c1] : view<[%tokens]x4xi32> -> i32
+    %o{i}_row_b = scalar.assume %o{i}_row32 [range(%o{i}_row32, 0, 2147483646)] : i32
+    %o{i}_row = index.cast %o{i}_row_b : i32 to index
+    %o{i}_pos_b = scalar.assume %o{i}_pos32 [range(%o{i}_pos32, 0, {MAX_CTX - 1})] : i32
+    %o{i}_pos = index.cast %o{i}_pos_b : i32 to index
+{raw_key_store(geo, f"o{i}", "    ", [f"%o{i}_h{j} = scalar.fptrunc %a{i}{j} : f32 to f16" for j in range(4)],
+               [(f"%o{i}_h{j}", f"%col{j}") for j in range(4)])}
+  }}""")
+        else:
+            out.append(f"""{tok(f"%te{i}", f"o{i}", "  ")}
+  scf.if %o{i}_ok {{
+    %o{i}_q = buffer.view %qraw[%zero] : buffer -> view<[%tokens]x{N}xf32>""" + "".join(f"""
+    view.store %a{i}{j}, %o{i}_q[%o{i}_tok, %col{j}] : f32, view<[%tokens]x{N}xf32>""" for j in range(4)) + """
+  }""")
+    return "\n".join(out)
+
+
+def _proj64_loop(geo, N, H, out, tok):
+    """proj64's k loop (choice qsa.proj.tile64 without qsa.proj.prefetch)."""
+    KS = 68
     loads = []
     for i in range(8):
         loads.append(f"""    %e{i}_c = index.constant {8 * i} : index
@@ -693,32 +736,76 @@ def proj64(geo, kind, N, H, small_rows, gemv_text):
     scf.yield {", ".join(rr)} : {f16}
   }}
   %col0 = index.madd %ct, %c64p, %p_c4 : index""")
-    for j in range(1, 4):
-        out.append(f"  %cj{j} = index.constant {j} : index\n  %col{j} = index.add %col0, %cj{j} : index")
+    return out
+
+
+def _proj64_pf(geo, kind, N, H, out, tok, q):
+    """proj64 (choice qsa.proj.tile64) with choice qsa.proj.prefetch: step k0's 8 x and 8 W values per lane (the same
+    elements and LDS slots as proj64) come from registers loaded during step k0 - 32's FMA loop; the last step's prefetch
+    re-reads step H - 32 (clamped, never used). Same FMA operands and order per output as proj64."""
+    KS = 68
+
+    def lds(kv, pfx, ind):
+        r = []
+        for i in range(8):
+            r.append(f"""{ind}%{pfx}e{i}_c = index.constant {8 * i} : index
+{ind}%{pfx}e{i} = index.add %ld_r, %{pfx}e{i}_c : index
+{tok(f"%{pfx}e{i}", f"{pfx}x{i}", ind)}
+{ind}%{pfx}kx{i} = index.add {kv}, %ld_kk : index
+{ind}%{pfx}xr{i} = view.load %x_view[%{pfx}x{i}_tok, %{pfx}kx{i}] : view<[%tokens]x{H}xf32> -> f32
+{ind}%{pfx}xv{i} = scf.select %{pfx}x{i}_ok, %{pfx}xr{i}, %zero_f : f32
+{ind}%{pfx}wn{i} = index.madd %ct, %c64p, %{pfx}e{i} : index
+{ind}%{pfx}wn{i}_b = index.assume %{pfx}wn{i} [range(%{pfx}wn{i}, 0, {N - 1})] : index
+{ind}%{pfx}wb{i} = view.load %w_view[%{pfx}wn{i}_b, %{pfx}kx{i}] : view<{N}x{H}xbf16> -> bf16
+{ind}%{pfx}wf{i} = scalar.extf %{pfx}wb{i} : bf16 to f32""")
+        return "\n".join(r)
+    acc = [f"%s{i}{j}" for i in range(4) for j in range(4)]
+    res = [f"%a{i}{j}" for i in range(4) for j in range(4)]
+    pp = [f"%p{i}{j}" for i in range(4) for j in range(4)]
+    rr = [f"%r{i}{j}" for i in range(4) for j in range(4)]
+    cx = [f"%cx{i}" for i in range(8)]
+    cw = [f"%cw{i}" for i in range(8)]
+    f16 = ", ".join(["f32"] * 16)
+    f32x32 = ", ".join(["f32"] * 32)
+    fm = []
     for i in range(4):
-        out.append(f"  %ti{i} = index.constant {i} : index\n  %te{i} = index.add %p_t4, %ti{i} : index")
-        if kind == "k":
-            out.append(f"""{tok(f"%te{i}", f"o{i}", "  ")}
-  %o{i}_live32 = view.load %info_view[%o{i}_tok, %c2] : view<[%tokens]x4xi32> -> i32
-  %o{i}_live = scalar.cmpi ne, %o{i}_live32, %c0_i32 : i32
-  %o{i}_store = scalar.andi %o{i}_ok, %o{i}_live : i1
-  scf.if %o{i}_store {{
-    %o{i}_row32 = view.load %info_view[%o{i}_tok, %c0] : view<[%tokens]x4xi32> -> i32
-    %o{i}_pos32 = view.load %info_view[%o{i}_tok, %c1] : view<[%tokens]x4xi32> -> i32
-    %o{i}_row_b = scalar.assume %o{i}_row32 [range(%o{i}_row32, 0, 2147483646)] : i32
-    %o{i}_row = index.cast %o{i}_row_b : i32 to index
-    %o{i}_pos_b = scalar.assume %o{i}_pos32 [range(%o{i}_pos32, 0, {MAX_CTX - 1})] : i32
-    %o{i}_pos = index.cast %o{i}_pos_b : i32 to index
-{raw_key_store(geo, f"o{i}", "    ", [f"%o{i}_h{j} = scalar.fptrunc %a{i}{j} : f32 to f16" for j in range(4)],
-               [(f"%o{i}_h{j}", f"%col{j}") for j in range(4)])}
-  }}""")
-        else:
-            out.append(f"""{tok(f"%te{i}", f"o{i}", "  ")}
-  scf.if %o{i}_ok {{
-    %o{i}_q = buffer.view %qraw[%zero] : buffer -> view<[%tokens]x{N}xf32>""" + "".join(f"""
-    view.store %a{i}{j}, %o{i}_q[%o{i}_tok, %col{j}] : f32, view<[%tokens]x{N}xf32>""" for j in range(4)) + """
-  }""")
-    return "\n".join(out)
+        fm.append(f"      %xa{i} = vector.extract %xv[%c{i}e] : vector<4xf32> -> f32")
+    for j in range(4):
+        fm.append(f"      %wa{j} = vector.extract %wv[%c{j}e] : vector<4xf32> -> f32")
+    for i in range(4):
+        for j in range(4):
+            fm.append(f"      %q{i}{j} = scalar.fmaf %xa{i}, %wa{j}, %p{i}{j} : f32")
+    st = []
+    for i in range(8):
+        st.append(f"""    %se{i}_c = index.constant {8 * i} : index
+    %se{i} = index.add %ld_r, %se{i}_c : index
+    view.store %cx{i}, %xs[%ld_kk, %se{i}] : f32, view<32x{KS}xf32>
+    view.store %cw{i}, %ws[%ld_kk, %se{i}] : f32, view<32x{KS}xf32>""")
+    nx = [f"%nxv{i}" for i in range(8)]
+    nw = [f"%nwf{i}" for i in range(8)]
+    out.append(f"""  %c0e = index.constant 0 : index
+  %c1e = index.constant 1 : index
+  %c2e = index.constant 2 : index
+  %c3e = index.constant 3 : index
+  %pf_last = index.constant {H - 32} : index
+{lds("%c0", "z", "  ")}
+  {", ".join(res + ["%fx" + str(i) for i in range(8)] + ["%fw" + str(i) for i in range(8)])} = scf.for %k0 = [%c0 to %ck step %c32]({", ".join([f"{a} = %zero_f : f32" for a in acc] + [f"{c} = %zxv{i} : f32" for i, c in enumerate(cx)] + [f"{c} = %zwf{i} : f32" for i, c in enumerate(cw)])}) -> ({f32x32}) {{
+{chr(10).join(st)}
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    %k1_v = index.add %k0, %c32 : index
+    %k1 = index.min %k1_v, %pf_last : index
+{lds("%k1", "n", "    ")}
+    {", ".join(rr)} = scf.for %kk = [%c0 to %c32 step %c1]({", ".join(f"{p} = {a} : f32" for p, a in zip(pp, acc))}) -> ({f16}) {{
+      %xv = vector.load %xs[%kk, %p_t4] : view<32x{KS}xf32> -> vector<4xf32>
+      %wv = vector.load %ws[%kk, %p_c4] : view<32x{KS}xf32> -> vector<4xf32>
+{chr(10).join(fm)}
+      scf.yield {", ".join(f"%q{i}{j}" for i in range(4) for j in range(4))} : {f16}
+    }}
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    scf.yield {", ".join(rr + nx + nw)} : {f32x32}
+  }}
+  %col0 = index.madd %ct, %c64p, %p_c4 : index""")
+    return out
 
 
 def _proj32(geo, kind, N, NCT, H, t, gemv, token_of, small_rows):
@@ -2788,7 +2875,25 @@ def flash_tiles(geo, arch):
         rep(f"    %valid{n} = vector.andi %causal{n}, %winok{n} : vector<8xi1>", f"    %valid{n} = vector.andi %causal{n}, %member{n} : vector<8xi1>")
         rep(f"    %need{n} = scalar.andi %nb_diag_live{n}, %nb_live{n} : i1", f"    %need{n} = scalar.constant false : i1")
     t = t.replace("@g_kv_offset(", "@qsa_kv_offset(")
+    if SALIAS and PACK == 16:
+        t = salias(t, arch)
     return pack_tiles(geo, t) if PACK < 16 else t
+
+
+def salias(t, arch):
+    """choice qsa.attend.salias: the S^T partials in the K tile's workgroup memory (see SALIAS)."""
+    m = re.search(r"  %s_bytes = index.constant (\d+) : offset\n  %s_tile = buffer.alloca<workgroup> align\(16\) %s_bytes : buffer\n"
+                  r"  %s_view = buffer.view %s_tile\[%origin\] : buffer -> (view<\d+x16xf32>)\n", t)
+    kb = re.search(r"  %k_bytes = index.constant (\d+) : offset\n", t)
+    assert m and kb and int(m.group(1)) <= int(kb.group(1)), (arch, "salias: S partials must fit the K tile")
+    t = t.replace(m.group(0), f"  %s_view = buffer.view %k_tile[%origin] : buffer -> {m.group(2)}\n", 1)
+    st = re.findall(r"\n    vector\.fragment\.store<result> %s(\d)_\d+, %s_view\[[^\n]*", t)
+    assert st == ["0", "1"], (arch, st)
+    s0 = re.search(r"\n    vector\.fragment\.store<result> %s0_\d+, %s_view\[[^\n]*", t).group(0)
+    s1 = re.search(r"\n    vector\.fragment\.store<result> %s1_\d+, %s_view\[[^\n]*", t).group(0)
+    t = t.replace(s0, "", 1)
+    t = t.replace(s1, "\n    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)" + s0 + s1, 1)
+    return t
 
 
 def pack_tiles(geo, t):

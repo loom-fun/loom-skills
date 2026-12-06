@@ -4818,6 +4818,21 @@ kernel.def export("g_attention_fallback_list") @g_attention_fallback_list(%token
   kernel.return
 }
 """
+# choice prefill.attn.fallback_live (FALLBACK_LIVE=1): g_attention_fallback_list lists only the live tokens of its info. The listed
+# kernels (g16_attention_split_listed / g16_attention_combine_listed) do nothing for a token that is not live there, so dropping
+# those entries is bit-identical; on a QSA layer's qsa_info every sparse token (r >= NSEL) is not live, so a long prompt's later
+# passes launched count x 2 x 16 split and count x 16 combine workgroups that only exited.
+if os.environ.get("FALLBACK_LIVE", "0").strip().lower() not in ("", "0", "false", "no", "off"):
+    _fl_old = """    %long = func.call @g_run_qualifies(%info, %tokens, %token) : (buffer, index, index) -> (i1)
+    %short = scalar.xori %long, %true : i1
+    scf.if %short {"""
+    assert FALLBACK.count(_fl_old) == 1
+    FALLBACK = FALLBACK.replace(_fl_old, """    %long = func.call @g_run_qualifies(%info, %tokens, %token) : (buffer, index, index) -> (i1)
+    %short_any = scalar.xori %long, %true : i1
+    %fl_live32 = view.load %info_view[%token, %c2] : view<[%tokens]x4xi32> -> i32
+    %fl_live = scalar.cmpi ne, %fl_live32, %c0_i32 : i32
+    %short = scalar.andi %short_any, %fl_live : i1
+    scf.if %short {""")
 
 
 CHUNKS = (V + 127) // 128
