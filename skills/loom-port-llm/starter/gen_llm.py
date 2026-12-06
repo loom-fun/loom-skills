@@ -6750,7 +6750,6 @@ def moe_routed(i, b, x="%h", rx="%h", out="%y"):
 {x16}    kernel.launch @g_moe_ggu_{gun}_k{H}{f16o}[%max_rows, %nFE](%max_rows, %nH, %nFE, %t, %tile_info, %rowmap, %h16, %s_h, %wge_{i}, {wu}{gu_b}, {gu_out}) : [index, index](index, index, index, index, buffer, buffer, buffer, buffer, view<{sg}xi8>, view<{su}xi8>{gu_bt}, buffer)
 {rs_tiles}    kernel.launch @g_moe_gdn_{fd}_k{FE}{f16o}[%max_rows, %nH](%max_rows, %nFE, %nH, %max_rows, %tile_info, %rowmap, %act16, %s_rows, %wde_{i}{dn_b}, %ys_sorted) : [index, index](index, index, index, index, buffer, buffer, buffer, buffer, view<{sd}xi8>{dn_bt}, buffer)
 """
-    cmb_use = "" if wsdc else f"    kernel.launch @g_moe_combine_sorted{c16}[%t](%t, %max_rows, %ys_sorted, %pos, %wts, {sgarg}{out}) : [index](index, index, buffer, buffer, buffer, {sgty}buffer)\n"
     return f"""  %router_{i} = command.parameter %weights, "{b}ffn_gate_inp.weight" : view<{E * H}x{rty}>
 """ + (f"""  %ebias_{i} = command.parameter %weights, "{b}exp_probs_b.bias" : view<{E}xf32>
 """ if MOE["probs_bias"] else "") + rbias + "".join(eb.values()) + (f"""  %dsc_{i} = command.parameter %weights, "{b}ffn_down_exps.scale" : view<{E}xf32>
@@ -6758,7 +6757,8 @@ def moe_routed(i, b, x="%h", rx="%h", out="%y"):
 """ + ("" if fused else f"""  %wue_{i} = command.parameter %weights, "{un}" : view<{su}xi8>
 """) + f"""  %wde_{i} = command.parameter %weights, "{b}ffn_down_exps.weight" : view<{sd}xi8>
   scf.if %gemm {{
-{route_pf}{wsc}{experts_pf}{cmb_use}  }} else {{
+{route_pf}{wsc}{experts_pf}    kernel.launch @g_moe_combine_sorted{c16}[%t](%t, %max_rows, %ys_sorted, %pos, %wts, {sgarg}{out}) : [index](index, index, buffer, buffer, buffer, {sgty}buffer)
+  }} else {{
     kernel.launch @g_moe_route[%t](%t, {rx}, %router_{i}, {bias}, %ids, %wts) : [index](index, buffer, view<{E * H}x{rty}>, {bias_ty}, buffer, buffer)
 {wsc}{hq}    kernel.launch @g_moe_gu_{gun}{q8}_k{H}_r{R}{lv_g[0]}[%nFE, %ta](%nFE, %ta, %ids, {xa}, %wge_{i}, {wu}{gu_b}, %act{lv_g[1]}) : [index, index](index, index, buffer, buffer, view<{sg}xi8>, view<{su}xi8>{gu_bt}, buffer{lv_g[2]})
 {quant_act}    kernel.launch @g_moe_dn_{fd}{q8}_k{FE}_r{R}{lv_d[0]}[%nH, %ta](%nH, %ta, %ids, {actd}, %wde_{i}{dn_b}, %ys{lv_d[1]}) : [index, index](index, index, buffer, buffer, view<{sd}xi8>{dn_bt}, buffer{lv_d[2]})
@@ -6771,6 +6771,20 @@ def moe_ws128():
     """choice moe.prefill.ws128 (MOE_WS128, opt-in): gen_moe_ws128's weight-stationary expert prefill (with moe.prefill.f16_chain)."""
     import gen_moe_ws128
     return gen_moe_ws128.enabled()
+
+
+def ws_drop_combine(program):
+    """choice moe.prefill.ws128.down_combine: g_moe_wsdc_* already combined into the layer output, so the g_moe_combine_sorted launch
+    that moe_routed's template puts after the experts goes (a pass over the program, so the template line stays as the examples'
+    starter patches expect it)."""
+    out, after = [], False
+    for ln in program.split("\n"):
+        if after and "kernel.launch @g_moe_combine_sorted" in ln:
+            after = False
+            continue
+        after = after or "kernel.launch @g_moe_wsdc" in ln
+        out.append(ln)
+    return "\n".join(out)
 
 
 def ws_down_combine():
@@ -7915,6 +7929,7 @@ if __name__ == "__main__":
     TRUNK_Q8 = bool(USED_MVQ or USED_MOEQ)   # the trunk (verified path) has int8-activation matvecs; MTP_BLOCK_PREP / the bf16 proposal head add them to the MTP programs alone
     program = deepstack_wiring(program) if DEEPSTACK else program
     program = last_out_select_program(program) if LAST_OUT else program
+    program = ws_drop_combine(program) if ws_down_combine() else program
     spec_kernels = ""
     MTP_ONLY_Q8 = False
     if gen_draft.enabled():   # before the kernel list is emitted: these programs record mv / GEMM variants too
