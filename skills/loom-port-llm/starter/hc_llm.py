@@ -28,6 +28,7 @@ sys.path.insert(0, os.path.join(HERE, "draft"))
 import gen_hc  # noqa: E402
 import gen_hc_gemm  # noqa: E402
 import gen_hc_fused  # noqa: E402
+import gen_hc_exact  # noqa: E402
 
 QK, Q4B, Q8B = 32, 18, 34
 
@@ -63,11 +64,13 @@ class HC:
             self.geo["x16_pad"] = gen_hc.X16_PAD
         self.ggeo = dict(self.geo, prove_bounds=True)   # hrx-loom 0.3.0 compiles the k-split GEMM only with the extra assumes
         # choice decode.hc.fused (HC_DECODE_FUSED): the decode-shaped mixers of the trunk (packets of at most 4 tokens, f16
-        # streams, not the head) as one launch with grid barriers (1) or three launches (3) of gen_hc_fused.py; 0: five launches
+        # streams, not the head) as one launch with grid barriers (1) or three launches (3) of gen_hc_fused.py, or as
+        # gen_hc_exact.py's one launch bit-identical to the chain (2); 0: five launches
         self.dfused = int(os.environ.get("HC_DECODE_FUSED", "0") or 0)
-        assert self.dfused in (0, 1, 3), f"HC_DECODE_FUSED={self.dfused}: 0, 1 or 3"
-        if self.dfused and not gen_hc_fused.geo_ok(self.geo):
+        assert self.dfused in (0, 1, 2, 3), f"HC_DECODE_FUSED={self.dfused}: 0, 1, 2 or 3"
+        if self.dfused and not (gen_hc_exact.geo_ok(self.geo) if self.dfused == 2 else gen_hc_fused.geo_ok(self.geo)):
             self.dfused = 0
+        self.mv_src = None   # gen_llm sets it (K, R) -> its 4-token int8 Q8_0 matvec text: gen_hc_exact inlines the down matvec
 
     # ------------------------------------------------------------------ tensors
     def tensors(self, layers, mtp_layers, recurrent, hv):
@@ -128,9 +131,11 @@ class HC:
             return ""
         xq, part, lo, sync = gen_hc_fused.scratch_bytes(self.geo)
         t = "  %hfd_c4 = index.constant 4 : index\n  %hfd_on = index.cmp ule, %t, %hfd_c4 : index\n"
-        for n, b in (("xq", xq), ("part", part), ("lo", lo)) + ((("sync", sync),) if self.dfused == 1 else (("xwb", gen_hc_fused.TMAX * self.W * 4),)):
+        bufs = (("sync", sync),) if self.dfused == 2 else (("xq", xq), ("part", part), ("lo", lo)) + (
+            (("sync", sync),) if self.dfused == 1 else (("xwb", gen_hc_fused.TMAX * self.W * 4),))
+        for n, b in bufs:
             t += f"  %hfd_{n}_b = index.constant {b} : offset\n  %hfd_{n} = buffer.alloca<global> align(256) %hfd_{n}_b : buffer\n"
-        if self.dfused == 1:   # the grid-barrier counter starts at 0 in every command execution
+        if self.dfused in (1, 2):   # the grid-barrier counter starts at 0 in every command execution
             t += "  kernel.launch @g_hc_fd_zero[%t](%t, %hfd_sync) : [index](index, buffer)\n"
         return t
 
@@ -252,6 +257,10 @@ class HC:
         pa, pt = (["%y", a], ["buffer", "buffer"]) if post else ([], [])
         wv = f"view<{wb}xi8>"
         sfx = "post" if post else "pp"
+        if self.dfused == 2:   # bit-identical to the five launches: same scratch outputs (hn, its int8 rows, hdr) except hd / hm
+            args = pa + ["%x16", f"%{tag}_norm", f"%{tag}_inj", "%hn", "%hn16q", b, f"%{tag}_down", "%hdr", f"%{tag}_up", "%h", "%h16q", "%hfd_sync"]
+            tys = pt + ["buffer", vn, vi, "buffer", "buffer", "buffer", wv, "buffer", wv, "buffer", "buffer", "buffer"]
+            return f"    kernel.launch @g_hc_fx_q8_{sfx}_x16[%t](%t, {', '.join(args)}) : [index](index, {', '.join(tys)})\n"
         if self.dfused == 1:
             args = pa + ["%x16", f"%{tag}_norm", f"%{tag}_inj", f"%{tag}_down", f"%{tag}_up", "%h", "%h16q", b,
                          "%hfd_xq", "%hfd_part", "%hfd_lo", "%hfd_sync"]
@@ -344,7 +353,8 @@ class HC:
         """Kernel defs of every g_hc_* / g_hcks / g_hcmx / g_split_qkv_gate / g_mtp_hc_* launch in TEXT (base names: live_row_skip
         makes the _lv copies), the fused GEMMs with their gfx12 twins when RDNA4 twins are on."""
         used = set(re.findall(r"@(g_hc_\w+|g_split_qkv_gate|g_mtp_hc_\w+|g_spec_rmsnorm_w)\[", text))
-        out = [gen_hc_fused.emit(n, self.geo) if n.startswith("g_hc_fd") else gen_hc.emit(n, self.geo) for n in sorted(used)]
+        out = [gen_hc_exact.emit(n, self.geo, self.mv_src) if n.startswith("g_hc_fx") else
+               gen_hc_fused.emit(n, self.geo) if n.startswith("g_hc_fd") else gen_hc.emit(n, self.geo) for n in sorted(used)]
         for n in sorted(set(re.findall(r"@(g_hc(?:ks|mx)_\w+)\[", text))):
             k = gen_hc_gemm.emit(n, self.ggeo)
             if rdna4:

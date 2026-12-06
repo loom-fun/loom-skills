@@ -8152,6 +8152,7 @@ if __name__ == "__main__":
         print("hc post dead-row skip:", _nsk)
     if HCW:   # hyper-connection mixers, the fused prefill GEMMs, the n-gram embedding (hc_llm.py, gen_hc*.py, gen_ple.py)
         from gen_gemm_rdna4 import enabled as _r4_on
+        HCW.mv_src = lambda K, R: mv("q8_0", K, R=R, TG=4, suffix=f"_r{R}" if R != 16 else "", iq=True)   # gen_hc_exact (decode.hc.fused 2)
         parts.append(HCW.kernels(program, _r4_on()))
         if PLE_NG:
             import gen_ple

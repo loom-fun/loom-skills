@@ -389,6 +389,42 @@
         "--profile-final-batch=true"
       ],
       "repeats": 2
+    },
+    {
+      "dir": "dechc_hcx",
+      "files": [
+        "bench.loom"
+      ],
+      "case_timing": true,
+      "config": [],
+      "repeats": 3,
+      "suite": "dechc_hcx",
+      "tests": [
+        "test.loom",
+        "test_neg.loom"
+      ],
+      "args": [
+        "--measure=dispatch_complete",
+        "--batch-size=32",
+        "--max-batches=40",
+        "--input-ring-count=32"
+      ]
+    },
+    {
+      "dir": "dechc_hcx",
+      "files": [
+        "bench.loom"
+      ],
+      "case_timing": true,
+      "config": [],
+      "repeats": 3,
+      "suite": "dechc_hcx_r1",
+      "args": [
+        "--measure=dispatch_complete",
+        "--batch-size=32",
+        "--max-batches=40",
+        "--input-ring-count=1"
+      ]
     }
   ]
 }
