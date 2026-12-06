@@ -62,6 +62,7 @@ class Counters(unittest.TestCase):
             self.assertEqual(res_probe.counters("http://x", "A"), {"decode_tokens": 100.0, "completed_epochs": 50.0})
 
 
+@unittest.skipUnless(sys.platform.startswith("linux"), "the amdgpu hwmon sensor is a Linux sysfs path (PCI addresses hold colons)")
 class Sensor(unittest.TestCase):
     def test_several_gpus_need_a_pci_address(self):
         with tempfile.TemporaryDirectory() as d:
