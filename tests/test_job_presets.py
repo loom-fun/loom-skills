@@ -2,7 +2,9 @@
 full (the default, unchanged), profile on R9700 final jobs; the R9700 runner count comes from device.json."""
 import json
 import os
+import shutil
 import sys
+import tempfile
 import unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -60,6 +62,37 @@ class Presets(unittest.TestCase):
         c_fin = gen("device_jobs.py", "--preset", "final", SLUG)
         self.assertEqual(c_fin["steps"], ["func:card", "ktest:card", "gates:card:dev", "profile:card"])
         self.assertEqual([v["name"] for v in c_fin["variants"]], ["card"])
+
+    def test_fill_drops_what_the_card_has(self):
+        full = self.FULL + ["perf:staging:1:long", "llama@vulkan.np1:3"]
+        self.assertEqual(job_presets.apply("fill", full, "staging", "dev"),   # nothing covered: final + every row
+                         ["func:staging", "ktest:staging", "gates:staging:dev", "perf:fun:1", "perf:staging:1", "c4:stagingnd", "textmatch:fun",
+                          "llama@rocm.np1:3", "llamac4@rocm.nodraft", "vllm:3", "vllmc4:3", "perf:staging:1:long", "llama@vulkan.np1:3"])
+        have = {"func", "ktest", "gates:quick", "perf", "perf_long", "c4", "llama_rocm", "llama_vulkan", "vllm", "profile"}
+        self.assertEqual(job_presets.apply("fill", full, "staging", "dev", "r9700", have), [])
+        self.assertEqual(job_presets.apply("fill", full, "staging", "dev", "r9700", have, ["longout"]), ["longout:staging"])
+        self.assertEqual(job_presets.apply("fill", full, "staging", "full", "r9700", have - {"llama_vulkan"}),   # quick gates do not cover full
+                         ["gates:staging:full", "llama@vulkan.np1:3"])
+        self.assertEqual(job_presets.have_for({"have": ["llama_rocm:b1397", "gates:dev"], "add": ["longout"]}),
+                         ({"llama_rocm", "gates:dev"}, ["longout"]))
+
+    def test_fill_generators(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        have = os.path.join(d, "have.json")
+        json.dump({SLUG: {R9: {"have": ["func", "ktest", "gates:dev", "perf", "perf_long", "vllm"], "add": ["longout"]}}}, open(have, "w"))
+        c = gen("device_jobs.py", "--preset", "fill", "--have", have, SLUG)
+        self.assertEqual(c["steps"], ["profile:card", "c4:nodraft", "longout:card"])
+        self.assertEqual([v["name"] for v in c["variants"]], ["card", "nodraft"])
+        ab = gen("ab_jobs.py", "--preset", "fill", "--have", have, "--old-org", "loom-fun-staging", SLUG)
+        self.assertEqual(ab["steps"], ["profile:staging", "c4:funnd", "c4:stagingnd", "c4:stagingnd", "c4:funnd", "longout:staging"])
+
+    def test_build_carries_the_device_preset(self):
+        c = gen("device_jobs.py", "--build", SLUG)   # the built variant gets the preset make_info.py build --fit writes
+        v = {x["name"]: x for x in c["variants"]}
+        self.assertTrue(c["require_preset_r9700"])
+        self.assertIn("r9700_execution", v["card"]["gpu_preset"]["row"])
+        self.assertEqual(v["card"]["gpu_preset"], v["nodraft"]["gpu_preset"])
 
     def test_runner_count_is_the_measured_one(self):
         d = json.load(open(os.path.join(ROOT, "skills", "loom-kb", "device", "rdna4", "radeon-r9700", "device.json")))

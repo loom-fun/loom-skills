@@ -38,7 +38,8 @@ card job's session count), c4 on stagingnd, func, ktest and gates. No llama.cpp 
 from the card's published Loom rows by the caller; a targeted ABBA confirmation is this tool's normal --sdk-ab job.
 
 --preset (job_presets.py): full (default; what regen.py and a card regeneration need) | iterate (build + ktest + perf + c4 + text match, NO gates, one
-smoke request instead of func: the loop of an optimization) | final (func + ktest + gates:LEVEL once on `staging`, plus profile on the R9700; no perf, the unchanged base not built).
+smoke request instead of func: the loop of an optimization) | final (func + ktest + gates:LEVEL once on `staging`, plus profile on the R9700; no perf, the unchanged base not built)
+| fill --have HAVE.json (a card update: only the steps whose evidence the card lacks on the package's programs, evidence_fill.py; the old side only with the perf rows it pairs with).
 
 An A/A run (a package against itself, e.g. old = staging@REV, new = staging at main) measures the runner's own noise.
 
@@ -212,7 +213,8 @@ def build(a, sampling_decode=None, extra_models=None, published_memory=None):
     models.update(extra_models or {})
 
     def steps_of(n, nc, lr, rot=0, ext=()):
-        return job_presets.apply(a.preset, full_steps(n, nc, lr, rot, ext), "staging", a.gates, dev["runner"])
+        # fill: the full list here; fill_jobs() drops what each model's card already has (it needs the slug)
+        return job_presets.apply("full" if a.preset == "fill" else a.preset, full_steps(n, nc, lr, rot, ext), "staging", a.gates, dev["runner"])
 
     def full_steps(n, nc, lr, rot=0, ext=()):
         return ([f"perf:{v}:1" for v in abba(n, start=rot)] + [f"perf:{v}:1:long" for v in abba(n, start=1 + rot)]
@@ -324,7 +326,8 @@ def parser(device=None):
         ap.set_defaults(device=device)
     ap.add_argument("--gates", default="dev")
     ap.add_argument("--preset", choices=job_presets.PRESETS, default="full",
-                    help="step list: full (func, ktest, gates, perf, c4: the default), iterate (no gates, smoke instead of func), final (func + ktest + gates once, new variant only; plus profile on the R9700)")
+                    help="step list: full (func, ktest, gates, perf, c4: the default), iterate (no gates, smoke instead of func), final (func + ktest + gates once, new variant only; plus profile on the R9700), fill (only what --have says the card lacks)")
+    ap.add_argument("--have", help="evidence_fill.py output (SLUG -> GPU -> have/add): with --preset fill, the steps whose evidence the card already has are left out")
     ap.add_argument("--reps", type=int, default=None, help="serve sessions per side for the 1-stream rows (default: 3; 6 for a fast model, which also gets --repeat-rows 3)")
     ap.add_argument("--fast-tps", type=float, default=100, help="a model whose published target-GPU decode is above this gets 6 short-row sessions and 4 c4 sessions per side")
     ap.add_argument("--old-org", default="loom-fun")
@@ -392,6 +395,54 @@ def loom_only(doc):
     return doc
 
 
+def local_setup_jobs(doc, a):
+    """A card whose .github/nightly-models.json "bench" puts the device's rows on a local machine (card_lib.bench_setup): its DevLab jobs measure
+    no baseline engine (the card's baselines come from that machine's job, methodology rule 18), and a fill job no rows at all; an A/B's Loom
+    rows still compare old and new within the job. A job with nothing left is dropped."""
+    bench = {m["repo"].split("/")[-1]: m.get("bench") or {} for m in json.load(open(os.path.join(ROOT, ".github", "nightly-models.json")))["models"]}
+    keep = []
+    for j in doc["jobs"]:
+        slug = j["card"].split("/")[-1].split("@")[0]
+        setup = card_lib.bench_setup(bench.get(slug, {}).get(a.device), a.device)
+        if setup and setup["where"] == "local":
+            drop = job_presets.ROW_CLASSES if a.preset == "fill" else ("llama_rocm", "llama_vulkan", "vllm")
+            j["steps"] = [x for x in j["steps"] if job_presets.step_class(x) not in drop]
+            print(f"{slug}: the card's {a.device} rows come from {setup['machine']} at {card_lib.power_limit_text(setup['power_mode'])} "
+                  "(nightly-models.json bench; loom-fleet publish.md), not from this job", file=sys.stderr)
+            if not j["steps"]:
+                continue
+            job_presets.trim_variants(j)
+        keep.append(j)
+    doc["jobs"] = keep
+    return doc
+
+
+def fill_jobs(doc, a):
+    """--preset fill: each job keeps only the steps whose evidence its model's card lacks on the device (--have, evidence_fill.py), plus the
+    checks of a changed setting; the A/B's old side goes with the perf rows it pairs with. A job with nothing left is dropped."""
+    if a.preset != "fill":
+        return doc
+    if not a.have:
+        sys.exit("--preset fill needs --have HAVE.json (evidence_fill.py)")
+    have_doc = json.load(open(a.have))
+    keep = []
+    for j in doc["jobs"]:
+        slug = j["card"].split("/")[-1].split("@")[0]
+        entry = (have_doc.get(slug) or {}).get(a.device)
+        if entry is None:
+            sys.exit(f"{slug}: no {a.device} entry in {a.have} (evidence_fill.py --package PKG --gpu {a.device} ... -o {a.have})")
+        have, add = job_presets.have_for(entry)
+        j["steps"] = job_presets.apply("fill", j["steps"], "staging", a.gates, j.get("runner"), have, add)
+        if j["steps"]:
+            keep.append(job_presets.trim_variants(j))
+        else:
+            print(f"{slug}: every step's evidence is on the card already: no job", file=sys.stderr)
+    doc["jobs"] = keep
+    if not keep:
+        sys.exit("no job: every step's evidence is on the cards already")
+    return doc
+
+
 def build_replicas(a):
     """build(a) for replica 1 alone (--replicas 1: the document as before, byte for byte); more replicas append the other replicas' jobs
     (same runner, perf.json order: all replica 1 jobs, then replica 2, ...) to the one document."""
@@ -400,12 +451,15 @@ def build_replicas(a):
     if a.preset == "final":
         for j in doc["jobs"]:
             job_presets.trim_variants(j)
+    local_setup_jobs(fill_jobs(doc, a), a)
     for r in range(2, a.replicas + 1):
         a.replica = r
         more = build(a)["jobs"]
         if a.preset == "final":
             more = [job_presets.trim_variants(j) for j in more]
-        doc["jobs"] += more
+        doc["jobs"] += local_setup_jobs(fill_jobs({"jobs": more}, a), a)["jobs"]
+    if not doc["jobs"]:
+        sys.exit("no job: nothing left to measure on DevLab")
     if a.sdk_ab:
         sdk_ab(doc, a.old_sdk, a.new_sdk, card_lib.registry.device(a.device)["runner"]["key"])
         if a.loom_only:

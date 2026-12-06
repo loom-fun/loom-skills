@@ -1,10 +1,13 @@
 """Functional checks of one served card (devlab_perf.sh step func:V): the Loom features a card claims, on the runner.
 
 usage: python r9700_func.py URL MODEL OUT.json [--info info.json] [--vision] [--tools]
+       python r9700_func.py URL MODEL OUT.json --max-tokens N [--only max_output_tokens]     (devlab_perf.sh step longout:V)
 
 chat (always), tool calling (when the card's info.json claims it, or --tools), image input (the package ships a vision
-tower, or --vision). Same checks as the Windows red-team harness (wincheck.py, branch wincheck/r9700). Exit 0 when every
-check that applies passed; OUT.json = {"checks": {name: {"ok", "detail"}}, "verdict": "pass" | "fail: ..."}.
+tower, or --vision), max output tokens (--max-tokens N: one greedy request asking for far more text than N, with max_tokens N,
+must be accepted and stop only at the cap (finish_reason length); the check of a changed max_tokens setting). Same checks as the Windows red-team
+harness (wincheck.py, branch wincheck/r9700). --only NAME,...: just those checks. Exit 0 when every check that applies passed;
+OUT.json = {"checks": {name: {"ok", "detail"}}, "verdict": "pass" | "fail: ..."}.
 """
 import argparse
 import base64
@@ -24,7 +27,10 @@ ap.add_argument("out")
 ap.add_argument("--info")
 ap.add_argument("--vision", action="store_true")
 ap.add_argument("--tools", action="store_true")
+ap.add_argument("--max-tokens", type=int, help="check that a request of this many output tokens is served to the end (max_output_tokens)")
+ap.add_argument("--only", help="comma-separated checks to run (default: every check that applies)")
 a = ap.parse_args()
+ONLY = set(a.only.split(",")) if a.only else None
 
 features = {}
 if a.info:
@@ -59,6 +65,8 @@ def chat(messages, max_tokens=256, **extra):
 
 
 def check(name, fn):
+    if ONLY is not None and name not in ONLY:
+        return
     try:
         ok, detail = fn()
     except Exception as e:
@@ -103,11 +111,23 @@ def c_image():
     return "red" in text, {"content": (msg.get("content") or "")[:200]}
 
 
+def c_long_output():
+    """A request that cannot finish before N tokens (count far past what N tokens hold): accepted, and stopped by the cap alone."""
+    t = time.time()
+    r = chat([{"role": "user", "content": "Count from 1 to 1000000, one number per line, digits only. Do not stop early."}],
+             a.max_tokens, **NOTHINK)
+    got, why = (r.get("usage") or {}).get("completion_tokens"), r["choices"][0].get("finish_reason")
+    return why == "length" and (got or 0) >= a.max_tokens - 1, {"max_tokens": a.max_tokens, "completion_tokens": got, "finish_reason": why,
+                                                     "s": round(time.time() - t, 1)}
+
+
 check("chat", c_chat)
 if features.get("tool_calling") == "yes" or a.tools:
     check("tool_calling", c_tools)
 if features.get("image_input") == "yes" or a.vision:
     check("image_input", c_image)
+if a.max_tokens:
+    check("max_output_tokens", c_long_output)
 bad = [k for k, v in R["checks"].items() if not v["ok"]]
 R["verdict"] = "fail: " + ", ".join(bad) if bad else "pass"
 json.dump(R, open(a.out, "w"), indent=1)

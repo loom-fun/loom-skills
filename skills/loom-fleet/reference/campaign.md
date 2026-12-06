@@ -181,8 +181,9 @@ For devices whose only measurement backend is leased XSJ hardware, run `kb.py ro
     the model loads and answers) instead of func. About 15 minutes instead of 95.
   - **Gates on the builds to keep** (which ones, and what to do on a failure: decision rules, section 5). The `final` preset: func +
     ktest + `gates:V:dev` on the new variant, no perf (the iterations measured it); the unchanged base is not built or gated (its
-    stored pass stands), except in a debug job for the one gate that failed when no stored base result on the same references exists. Hand-written experiment files follow the same two shapes. `full` (the generators' default; `regen.py` always uses it,
-    a card needs every step) stays for card regeneration.
+    stored pass stands), except in a debug job for the one gate that failed when no stored base result on the same references exists. Hand-written experiment files follow the same two shapes. `full` (the generators' default; `regen.py` always uses it)
+    is a card's first measurement; a card update runs `fill` (only what the card lacks on the package's programs: `publish.md`,
+    "Fill missing evidence").
   - **Reference engines are invariant inputs: cached, not loaded** (methodology rule 16; the vLLM baseline rows are measured at campaign
     start and in the final card job only, iteration rounds never run vLLM or llama.cpp). A package's gates restore the references recorded
     once per engine version + checkpoint revision + request from the committed `.github/devlab/reference_cache/<org>__<repo>__<ENGINE>.tgz`

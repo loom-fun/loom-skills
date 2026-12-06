@@ -47,6 +47,8 @@ AMD Radeon AI PRO R9700 (gfx1201, 32 GB): this package does not fit its 32 GB (i
 
 ## Performance vs llama.cpp
 
+Benchmark setup: AMD DevLab Dispatch Strix Halo runners at the 85 W power limit:
+
 | metric | Loom | margin vs best llama.cpp | Loom % of roofline |
 |---|---|---|---|
 | decode tok/s, short prompt | 330.3 | +5 % | 60 % |

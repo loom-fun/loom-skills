@@ -69,6 +69,8 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 
 ### Strix Halo (gfx1151)
 
+Benchmark setup: AMD DevLab Dispatch Strix Halo runners at the 85 W power limit:
+
 | metric | Loom | margin vs best llama.cpp | Loom % of roofline |
 |---|---|---|---|
 | decode tok/s, short prompt | 330.3 | +5 % | 60 % |
@@ -100,6 +102,8 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 - — not measured; n/a not applicable.
 
 ### Radeon AI PRO R9700 (gfx1201, 32 GB)
+
+Benchmark setup: AMD DevLab Dispatch R9700 runners at the board's default power limit:
 
 | metric | Loom | margin vs best llama.cpp | Loom % of roofline |
 |---|---|---|---|

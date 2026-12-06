@@ -114,6 +114,8 @@ AMD Ryzen AI Max+ 395 "Strix Halo" (gfx1151): the results for this package are n
 
 ### Radeon AI PRO R9700 / gfx1201 16 GB (gfx1201, 32 GB / 16 GB)
 
+Benchmark setup: AMD DevLab Dispatch R9700 runners at the board's default power limit:
+
 | metric | Loom | margin vs best llama.cpp | Loom % of roofline |
 |---|---|---|---|
 | decode tok/s, short prompt | 1023.4 | +31 % | 67 % |
