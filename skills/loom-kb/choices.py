@@ -1053,6 +1053,12 @@ CHOICE("hybrid.gdn.chunk11_gate", "bool", False, "GDN_CHUNK11_GATE", devices=["r
 CHOICE("hybrid.gdn.chunk11_cn", "int", 32, "GDN_CHUNK11_CN", devices=["rdna3"], rows=ROWS_PREFILL, kernels=["g_gdn_chunk"], from_pr="q38pf gdn",
        doc="With hybrid.gdn.chunk11 (plain kernel, not fuse / gate): g_gdn_chunk's chunk length, 16 or 32 (default). 16: 240 VGPR and 25.9 KB "
            "LDS (32: 253 / 53.7 KB), so 3 workgroups fit a WGP and the 48 head workgroups of a 27B span run in one round; a 16-row serial solve.")
+CHOICE("hybrid.gdn.chunk11_ws", "str", "", "GDN_CHUNK11_WS", devices=["rdna3"], rows=ROWS_PREFILL, kernels=["g_gdn_chunk"], from_pr="qwen4-strix-gdnpf2",
+       doc="With hybrid.gdn.chunk11 in group mode (plain or gated kernel, chunk11_cn 16, opt kbo): g_gdn_chunk as a wave-specialized software "
+           "pipeline (gen_gdn_chunk_ws.py): waves 0-7 run chunk c's state products while the prep wave(s) derive chunk c + 1 (prefix sum, "
+           "tiles, solve, Kd^T) and chunk c + 2's rows load; double-buffered LDS, two barriers per chunk, the O tile stored as rows. "
+           "'1': one prep wave (9 waves); 'prep2': two (10 waves: K K^T + solve | Q K^T + Kd^T). Bit-identical outputs and state to the "
+           "kernel it replaces. Strix 2048-token span: 1170 -> 750 us per launch (prep2).")
 CHOICE("hybrid.gdn.chunk11_alias", "bool", False, "GDN_CHUNK11_ALIAS", devices=["rdna3"], rows=ROWS_PREFILL, kernels=["g_gdn_chunk"],
        from_pr="q38pf gdn", doc="With hybrid.gdn.chunk11: K^T exp(G - gc) lives in Q's LDS rows (-9 KB LDS at CN 32).")
 CHOICE("hybrid.gdn.chunk11_opt", "str", "", "GDN_CHUNK11_OPT", devices=["rdna3"], rows=ROWS_PREFILL, kernels=["g_gdn_chunk"], from_pr="q38pf gdn",
@@ -1400,6 +1406,7 @@ CHOICE("draft.assist.head_q5", "bool", False, "ASSIST_HEAD_Q5", **_AS,
 # ======================================================================================================================
 NOT("kbench experiment options of the gfx12 flash kernels (flash_r9700 suite; the shipped variants are choices)", "FLASH2_B2_OPTS", "FLASH2_G6_OPTS")
 NOT("timing-only ablations of the gfx11 chunked GDN kernel (kbench; wrong results)", "GDN_CHUNK11_ABL")
+NOT("timing-only ablations of the wave-specialized gfx11 chunked GDN kernel gen_gdn_chunk_ws.py (kbench; wrong results)", "GDN_WS_ABL")
 NOT("timing-only ablations of the gfx11 wave-specialised m256 GEMM (kbench; wrong results)", "GEMM_M256_WS_ABL")
 NOT("input path or file selection (not a model-affecting knob)", "CATALOG", "LOOM_SKILLS", "LOOM_KB_ROOT", "LOOM_ROOT", "VENV", "HF", "HF_HOME",
     "HF_HUB_CACHE", "LD_LIBRARY_PATH", "LOOM_SERVE_STATE", "VISION_TEST_DIR", "FLASH2_OUT", "LLM_OUT")
