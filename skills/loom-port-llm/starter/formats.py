@@ -71,11 +71,11 @@ def portable_config(cfg):
 
 
 def local_config(cfg, cfg_path):
-    """cfg with each bare file name (portable_config) that is not a file here pointed at parameter/<name> beside cfg_path (a
-    package's llm_config.json); absolute paths and names that are not there stay as they are."""
+    """cfg (changed in place, and returned) with each bare file name (portable_config) pointed at parameter/<name> beside
+    cfg_path (a package's llm_config.json) when that file is there; absolute paths and other names stay as they are."""
     par = _os.path.join(_os.path.dirname(_os.path.abspath(cfg_path)), "parameter")
     def loc(f):
-        if not isinstance(f, str) or not f or _os.path.isabs(f) or _os.path.exists(f):
+        if not isinstance(f, str) or not f or _os.path.isabs(f):
             return f
         p = _os.path.join(par, _os.path.basename(f))
         return p if _os.path.exists(p) else f

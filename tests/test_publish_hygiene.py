@@ -69,6 +69,37 @@ class PortableConfig(unittest.TestCase):
             self.assertEqual(run("assistant.gguf"), "")
 
 
+class ShellReaders(unittest.TestCase):
+    # nightly_gates.sh rewrites the fetched config's names to absolute paths (fix()) before it reads them
+    ALLOWED = {".github/scripts/nightly_gates.sh"}
+
+    def test_shell_scripts_read_package_paths_through_pkg_file(self):
+        """A shell script that reads a file path out of a package's llm_config*.json gets a bare name now: pkg_file.py resolves it."""
+        import re
+        pat = re.compile(r"json\.load\(open\([^)]*llm_config[^)]*\)\).*(\['gguf'\]|mmproj|\['weights'\])")
+        bad = []
+        for p in sorted(REPO.rglob("*.sh")):
+            rel = str(p.relative_to(REPO))
+            if rel in self.ALLOWED:
+                continue
+            bad += [f"{rel}:{n}" for n, ln in enumerate(p.read_text(errors="replace").splitlines(), 1) if pat.search(ln)]
+        self.assertEqual(bad, [])
+
+    def test_bench_common_package_resolves(self):
+        import types
+        from unittest import mock
+        sys.path.insert(0, str(REPO / "skills/loom-benchmark/scripts"))
+        import bench_common
+        fake = types.SimpleNamespace(Tokenizer=types.SimpleNamespace(from_file=lambda f: None))
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp)
+            (pkg / "parameter").mkdir(); (pkg / "parameter/m.gguf").write_bytes(b"")
+            (pkg / "llm_config.json").write_text(json.dumps(dict(formats.portable_config(BUILT), chat={}, model_id="m")))
+            with mock.patch.dict(sys.modules, tokenizers=fake), mock.patch.object(bench_common, "no_dummy_prefix", lambda t: t):
+                cfg = bench_common.Package(str(pkg)).cfg
+            self.assertEqual(cfg["gguf"], str(pkg / "parameter/m.gguf"))
+
+
 class UploadRefuses(unittest.TestCase):
     def pkg(self, tmp):
         out = Path(tmp)

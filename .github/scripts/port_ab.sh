@@ -31,7 +31,7 @@ q() { "$T" -c "import json,sys; e=json.load(open('$ab')); $1"; }
 names=$(q "print(' '.join(v['name'] for v in e['variants']))"); base=${names%% *}
 ctx=$(q "print(e.get('context') or '')")
 gguf=$(ls "$W"/gguf/*.gguf | grep -v -i mmproj | head -1)
-mmproj=$("$T" -c "import json; print((json.load(open('$W/pkg/llm_config.json')).get('vision') or {}).get('mmproj', ''))" 2>/dev/null)
+mmproj=$("$T" "$B/pkg_file.py" "$W/pkg/llm_config.json" vision.mmproj 2>/dev/null)
 for f in "${LOOM_SERVE_STATE:-$HOME/.cache/loom-serve}"/*.pid; do [ -f "$f" ] && "$SV/stop.sh" "$(basename "$f" .pid)" >/dev/null 2>&1; done   # port.sh's server (PORT_AB_ONLY) or finalize's
 
 declare -A MEM
