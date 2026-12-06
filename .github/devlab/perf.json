@@ -1,62 +1,273 @@
 {
- "_comment": "Qwen4-35B-A3B on the R9700 at 262144 context, follow-up of run 47463598210 (func, ktest, vtest, ABBA perf vs the live set, long rows, 4 streams and full gates of the generated package; programs b04f2881): kernel tests with the windowed-histogram and tie cases of the split selection (programs unchanged), a full-context completion at the R9700 preset's context (the first run's fullctx took the default preset's), and full gates of the live hand-made R9700 set (live, 0d30b911) for the agent gates' attribution. Strix Halo is carried over (its program set does not change).",
- "memory_bytes": 72000000000,
- "llama_spec": "matched",
- "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
- "kit": null,
- "llamacpp": "b1397",
- "llamacpp_vulkan": "b12973",
- "jobs": [
-  {
-   "name": "qwen4-35b-a3b-r9700-256k-ktest",
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
-   "require_preset_r9700": true,
-   "kit": null,
-   "llamacpp": "b1397",
-   "llamacpp_vulkan": "b12973",
-   "memory_bytes_r9700": 34000000000,
-   "served_context": 262144,
-   "variants": [
+  "_comment": "Standard speculative sampling (draft.accept.standard) vs the s17 baseline (penalized proposals): decode A/B one package per server (tokens/step, tok/s; thinking off and on; greedy, sampled, sampled + presence 1.5) on Strix and R9700; kernel tests and the spec gate alone in distribution mode (Loom only, no llama.cpp).",
+  "memory_bytes": 83000000000,
+  "llama_spec": "matched",
+  "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
+  "kit": null,
+  "llamacpp": "b1397",
+  "jobs": [
     {
-     "name": "gen",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74"
-     },
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80"
-     ],
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ]
+      "name": "std-strix-ab-base",
+      "runner": "strix",
+      "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
+      "kit": null,
+      "llamacpp": "b1397",
+      "variants": [
+        {
+          "name": "base",
+          "build": {
+            "LOOM_MEMORY_CAP_GIB": "74",
+            "PROPOSE_PENALIZE": "1"
+          },
+          "config": {
+            "arch": "qwen4exp"
+          },
+          "build_args": [
+            "--context",
+            "1048576",
+            "--pool",
+            "1114112",
+            "--memory-gib",
+            "80",
+            "--draft-depth",
+            "2"
+          ],
+          "ref": "7f2e0e27b1b0bdda738f15d16c5722061fd03161"
+        }
+      ],
+      "steps": [
+        "ab:16:off:t0,t0.7_p0.8_k20,t0.7_p0.8_k20_pp1.5",
+        "ab:16:on:t0,t1_p0.95_k20,t1_p0.95_k20_pp1.5"
+      ],
+      "memory_bytes": 83000000000,
+      "env": {
+        "AB_VARY_SEED": "1"
+      }
     },
     {
-     "name": "live",
-     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@0d30b911492509dbda5bb6534ab5c82f6a3e7096",
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ]
+      "name": "std-strix-ab-std",
+      "runner": "strix",
+      "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
+      "kit": null,
+      "llamacpp": "b1397",
+      "variants": [
+        {
+          "name": "std",
+          "build": {
+            "LOOM_MEMORY_CAP_GIB": "74",
+            "PROPOSE_PENALIZE": "1",
+            "SPEC_STANDARD": "1"
+          },
+          "config": {
+            "arch": "qwen4exp"
+          },
+          "build_args": [
+            "--context",
+            "1048576",
+            "--pool",
+            "1114112",
+            "--memory-gib",
+            "80",
+            "--draft-depth",
+            "2"
+          ],
+          "ref": "6a3043a1d5c733af563918d5bfb4fa428b9b8469"
+        }
+      ],
+      "steps": [
+        "ab:16:off:t0,t0.7_p0.8_k20,t0.7_p0.8_k20_pp1.5",
+        "ab:16:on:t0,t1_p0.95_k20,t1_p0.95_k20_pp1.5"
+      ],
+      "memory_bytes": 83000000000,
+      "env": {
+        "AB_VARY_SEED": "1"
+      }
+    },
+    {
+      "name": "std-strix-gates",
+      "runner": "strix",
+      "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
+      "kit": null,
+      "llamacpp": "b1397",
+      "env": {
+        "SPEC_PENALTIES": "1",
+        "SPEC_DIST": "1",
+        "SPEC_ONLY": "1"
+      },
+      "variants": [
+        {
+          "name": "std",
+          "build": {
+            "LOOM_MEMORY_CAP_GIB": "74",
+            "PROPOSE_PENALIZE": "1",
+            "SPEC_STANDARD": "1"
+          },
+          "config": {
+            "arch": "qwen4exp"
+          },
+          "build_args": [
+            "--context",
+            "1048576",
+            "--pool",
+            "1114112",
+            "--memory-gib",
+            "80",
+            "--draft-depth",
+            "2"
+          ],
+          "ref": "6a3043a1d5c733af563918d5bfb4fa428b9b8469"
+        }
+      ],
+      "steps": [
+        "ktest:std",
+        "gates:std:dev"
+      ],
+      "memory_bytes": 83000000000
+    },
+    {
+      "name": "std-r9700-ab-base",
+      "runner": "r9700",
+      "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
+      "kit": null,
+      "llamacpp": "b1397",
+      "variants": [
+        {
+          "name": "base",
+          "build": {
+            "LOOM_MEMORY_CAP_GIB": "74",
+            "PROPOSE_PENALIZE": "1"
+          },
+          "config": {
+            "arch": "qwen4exp"
+          },
+          "build_args": [
+            "--context",
+            "1048576",
+            "--pool",
+            "1114112",
+            "--memory-gib",
+            "80",
+            "--draft-depth",
+            "2"
+          ],
+          "ref": "7f2e0e27b1b0bdda738f15d16c5722061fd03161",
+          "memory_bytes": 33800000000,
+          "serve_args": [
+            "--pool_backing=elastic",
+            "--state_slab_bytes=8mib",
+            "--weight_slab_bytes=64mib"
+          ]
+        }
+      ],
+      "steps": [
+        "ab:16:off:t0,t0.7_p0.8_k20,t0.7_p0.8_k20_pp1.5",
+        "ab:16:on:t0,t1_p0.95_k20,t1_p0.95_k20_pp1.5"
+      ],
+      "llama_kv_rocm": 40960,
+      "require_preset_r9700": true,
+      "memory_bytes_r9700": 33800000000,
+      "served_context": 262144,
+      "env": {
+        "AB_VARY_SEED": "1"
+      }
+    },
+    {
+      "name": "std-r9700-ab-std",
+      "runner": "r9700",
+      "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
+      "kit": null,
+      "llamacpp": "b1397",
+      "variants": [
+        {
+          "name": "std",
+          "build": {
+            "LOOM_MEMORY_CAP_GIB": "74",
+            "PROPOSE_PENALIZE": "1",
+            "SPEC_STANDARD": "1"
+          },
+          "config": {
+            "arch": "qwen4exp"
+          },
+          "build_args": [
+            "--context",
+            "1048576",
+            "--pool",
+            "1114112",
+            "--memory-gib",
+            "80",
+            "--draft-depth",
+            "2"
+          ],
+          "ref": "6a3043a1d5c733af563918d5bfb4fa428b9b8469",
+          "memory_bytes": 33800000000,
+          "serve_args": [
+            "--pool_backing=elastic",
+            "--state_slab_bytes=8mib",
+            "--weight_slab_bytes=64mib"
+          ]
+        }
+      ],
+      "steps": [
+        "ab:16:off:t0,t0.7_p0.8_k20,t0.7_p0.8_k20_pp1.5",
+        "ab:16:on:t0,t1_p0.95_k20,t1_p0.95_k20_pp1.5"
+      ],
+      "llama_kv_rocm": 40960,
+      "require_preset_r9700": true,
+      "memory_bytes_r9700": 33800000000,
+      "served_context": 262144,
+      "env": {
+        "AB_VARY_SEED": "1"
+      }
+    },
+    {
+      "name": "std-r9700-gates",
+      "runner": "r9700",
+      "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
+      "kit": null,
+      "llamacpp": "b1397",
+      "env": {
+        "SPEC_PENALTIES": "1",
+        "SPEC_DIST": "1",
+        "SPEC_ONLY": "1"
+      },
+      "variants": [
+        {
+          "name": "std",
+          "build": {
+            "LOOM_MEMORY_CAP_GIB": "74",
+            "PROPOSE_PENALIZE": "1",
+            "SPEC_STANDARD": "1"
+          },
+          "config": {
+            "arch": "qwen4exp"
+          },
+          "build_args": [
+            "--context",
+            "1048576",
+            "--pool",
+            "1114112",
+            "--memory-gib",
+            "80",
+            "--draft-depth",
+            "2"
+          ],
+          "ref": "6a3043a1d5c733af563918d5bfb4fa428b9b8469",
+          "memory_bytes": 33800000000,
+          "serve_args": [
+            "--pool_backing=elastic",
+            "--state_slab_bytes=8mib",
+            "--weight_slab_bytes=64mib"
+          ]
+        }
+      ],
+      "steps": [
+        "ktest:std",
+        "gates:std:dev"
+      ],
+      "llama_kv_rocm": 40960,
+      "require_preset_r9700": true,
+      "memory_bytes_r9700": 33800000000,
+      "served_context": 262144
     }
-   ],
-   "steps": [
-    "ktest:gen",
-    "fullctx:gen:262056",
-    "gates:live:full"
-   ],
-   "runner": "r9700"
-  }
- ]
+  ]
 }
