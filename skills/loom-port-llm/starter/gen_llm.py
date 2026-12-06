@@ -1477,28 +1477,6 @@ kernel.def export("{name}") @{name}(%n: index, %tokens: index) {{
     return "\n".join(L)
 
 
-def mv_unroll_rows(text):
-    """The row loop of an int8 matvec (`scf.for %r` over %rows_per) unrolled, every row's weight decode (its global loads) issued
-    before any row's dot products: with R rows per workgroup the loads of all rows are in flight together instead of one row's
-    at a time. Each row keeps its own arithmetic and its own partial slot, so every output is bit-identical to the loop
-    (choice decode.mv.q8_unroll, MV_Q8_UNROLL)."""
-    o = "  scf.for %r = [%c0 to %rows_per step %c1] {\n"
-    a = text.index(o)
-    b = text.index("\n  }\n", a) + 1
-    body = text[a + len(o):b]
-    R = int(re.search(r"^  %rows_per = index\.constant (\d+) : index$", text, re.M).group(1))
-    lines = body.splitlines(True)
-    i = next(k for k, ln in enumerate(lines) if re.match(r"    %wq0, ", ln))
-    j = next(k for k in range(i + 1, len(lines)) if lines[k] == "    }\n")
-    head, tail = "".join(lines[:j + 1]), "".join(lines[j + 1:])
-    defs = set(re.findall(r"(%[A-Za-z_][\w]*)(?=(?:, %[\w]+)* = )", body)) | {"%r"}
-    def ren(t, k):
-        return re.sub(r"%[A-Za-z_][\w]*", lambda m: m.group(0) + f"_u{k}" if m.group(0) in defs else m.group(0), t)
-    out = "".join(f"    %r_u{k} = index.constant {k} : index\n" + ren(head, k) for k in range(R)) + "".join(ren(tail, k) for k in range(R))
-    out = "".join(ln[2:] if ln.startswith("    ") else ln for ln in out.splitlines(True))   # one level less: no loop
-    return text[:a] + out + text[b + len("  }\n"):]
-
-
 def mv(fmt, K, R=16, TG=1, swiglu=False, suffix="", iq=False, pair=False):
     """_mv(), plus a gfx12 twin `<name>_rdna4` where gfx12 must differ. A full 1024-lane workgroup (K of 31745..32768)
     must fit 8 waves per SIMD (<=192 VGPRs); the 16-token int8 kernel needs 207-208, which gfx1201 rejects
