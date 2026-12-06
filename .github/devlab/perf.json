@@ -1,5 +1,5 @@
 {
- "_comment": "s16 fill: the raised max_tokens (65536) checked on both GPUs (longout), the s16 build with the staged package's --max-tokens.",
+ "_comment": "s16 sampled vs greedy decode: ab_decode.py seeded rounds, greedy and the recommended settings per thinking mode, one loom-serve per GPU.",
  "memory_bytes": 83000000000,
  "llama_spec": "matched",
  "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
@@ -7,7 +7,7 @@
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "s16l-strix-qwen4",
+   "name": "s16s-strix-qwen4",
    "runner": "strix",
    "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
    "memory_bytes": 83000000000,
@@ -30,19 +30,18 @@
       "--memory-gib",
       "80",
       "--draft-depth",
-      "2",
-      "--max-tokens",
-      "65536"
+      "2"
      ],
      "ref": "c3f4090e6db17e9a46acacc6eb1a48f3b74f71f6"
     }
    ],
    "steps": [
-    "longout:s16"
+    "ab:6:on:t0,t1_p0.95_k20",
+    "ab:6:off:t0,t0.7_p0.8_k20_pp1.5"
    ]
   },
   {
-   "name": "s16l-r9700-qwen4",
+   "name": "s16s-r9700-qwen4",
    "runner": "r9700",
    "llama_kv_rocm": 40960,
    "repeat_rows": 3,
@@ -69,9 +68,7 @@
       "--memory-gib",
       "80",
       "--draft-depth",
-      "2",
-      "--max-tokens",
-      "65536"
+      "2"
      ],
      "ref": "c3f4090e6db17e9a46acacc6eb1a48f3b74f71f6",
      "memory_bytes": 33800000000,
@@ -83,7 +80,8 @@
     }
    ],
    "steps": [
-    "longout:s16"
+    "ab:6:on:t0,t1_p0.95_k20",
+    "ab:6:off:t0,t0.7_p0.8_k20_pp1.5"
    ]
   }
  ]
