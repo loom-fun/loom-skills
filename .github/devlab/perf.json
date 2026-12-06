@@ -1,5 +1,5 @@
 {
- "_comment": "s15 fill: Gufo's 4 streams undrafted and drafted in one job (the final round's runner script predated the drafted step).",
+ "_comment": "s15 fill: the raised max_tokens (65536) checked on both GPUs (longout), the s15 build with the staged package's --max-tokens.",
  "memory_bytes": 83000000000,
  "llama_spec": "matched",
  "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
@@ -7,28 +7,83 @@
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "s15f-strix-gufoc4",
+   "name": "s15l-strix-qwen4",
    "runner": "strix",
    "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
    "memory_bytes": 83000000000,
    "kit": null,
    "llamacpp": "b1397",
-   "gufo": {
-    "image": "ghcr.io/gufo-org/toolboxes/gufo-runtime@sha256:5879bce86eafb25d8fcd2e60098461487b44084f5d31fd932ebf772038e7afec",
-    "model": "unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
-    "draft": "unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
-    "speculative": "mtp",
-    "projector": "unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/mmproj-BF16.gguf",
-    "context": 65536
-   },
    "variants": [
     {
-     "name": "fun"
+     "name": "s15",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80",
+      "--draft-depth",
+      "2",
+      "--max-tokens",
+      "65536"
+     ],
+     "ref": "be91b29c42dad96f13736e15c83529c5327ace8d"
     }
    ],
    "steps": [
-    "gufoc4",
-    "gufoc4d"
+    "longout:s15"
+   ]
+  },
+  {
+   "name": "s15l-r9700-qwen4",
+   "runner": "r9700",
+   "llama_kv_rocm": 40960,
+   "repeat_rows": 3,
+   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
+   "require_preset_r9700": true,
+   "memory_bytes_r9700": 33800000000,
+   "served_context": 262144,
+   "kit": null,
+   "llamacpp": "b1397",
+   "variants": [
+    {
+     "name": "s15",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80",
+      "--draft-depth",
+      "2",
+      "--max-tokens",
+      "65536"
+     ],
+     "ref": "be91b29c42dad96f13736e15c83529c5327ace8d",
+     "memory_bytes": 33800000000,
+     "serve_args": [
+      "--pool_backing=elastic",
+      "--state_slab_bytes=8mib",
+      "--weight_slab_bytes=64mib"
+     ]
+    }
+   ],
+   "steps": [
+    "longout:s15"
    ]
   }
  ]
