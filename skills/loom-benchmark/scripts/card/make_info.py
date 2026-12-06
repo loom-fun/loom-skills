@@ -54,6 +54,13 @@ byte-identical files.
       run's acceptance is the row's; "loom_load": --c4-loom-load preset|nodraft, preset by default for a run that drafted, unstated for an older log;
       "loom_drafted": whether the run drafted, from its acceptance and per-stream counts); --c4-llama the baseline engine undrafted and --c4-llama-drafted with its drafting flags (or
       unsupported:REASON): the faster is the row's baseline ("baseline_drafting"), the slower kept as "baseline_alternative".
+      Sampled rows (methodology rule 19): --loom-jsonl-sampled / --llama-jsonl-sampled (perf.py --sampling rows), --c4-loom-sampled /
+      --c4-llama-sampled / --c4-llama-drafted-sampled (c4_steady.py --sampling runs; devlab_perf.sh writes them under out/sampled/ with the
+      greedy names) give decode_sampled, decode_2k_sampled, decode_32k_sampled and streams4_sampled, by the same rules as their greedy
+      rows (acceptance, rule 4's faster baseline load); a row tagged "sampling" in a greedy perf.py file goes to its sampled row too, a sampled
+      run in a greedy 4-stream log is refused. Every sampled
+      row of the session must share one setting, recorded as the session's "sampling". --baseline-model records the engine's GGUF quant
+      (--baseline-model-quant, default read from the file name): the card shows that engine only with the card's own quant (rule 20).
       --backend B --merge-rows: this session's rows of the further backend replace those rows of the stored session at build (its other
       rows stay; each replaced row records its job as "baseline_from"; a --differs line replaces that engine's one stored line on its topic,
       the text before ": "); without it the session replaces the stored one. --merge-rows without --backend (the main baseline, its files
@@ -62,6 +69,9 @@ byte-identical files.
       --baseline-from-info OLD.json (instead of --llama-jsonl): a Loom-only job. Each row's llama.cpp value (and its runs) is the one OLD.json's card shows for
       --gpu, and the row records where it was measured (metric "baseline_from": the old session's date and source, which build puts into sources): the card
       says Loom and llama.cpp come from different jobs on the same runner type, never "same job".
+
+      --baseline-cache-hits HITS.json: the job restored some baseline rows from the baseline cache (methodology rule 17; out/baseline_cache_hits.json):
+      those rows (of the engine this session holds) record baseline_from = {date, source: the cached run, cached: true}; the card footnotes them.
 
   make_info.py gates [--gpu GPU] FILE [FILE ...] [--time YYYY-MM-DDTHH:MM:SS] [--level L] [--spec-log F] [--package PKG]
                      [SOURCE] -o gates_evidence.json
@@ -131,11 +141,11 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(HERE))
-from card_lib import (DEFAULT_GPU, DRAFTED_ROWS, EVIDENCE_ID, GPUS, gpu_spec, METRIC_KEYS, PERF_SOURCE_KINDS, perf_source_ok,  # noqa: E402
+from card_lib import (DEFAULT_GPU, DRAFTED_ROWS, EVIDENCE_ID, GREEDY_OF, SAMPLED, SAMPLED_KEYS, quant_of, GPUS, gpu_spec, METRIC_KEYS, PERF_SOURCE_KINDS, perf_source_ok,  # noqa: E402
                       HF, RETIRED_GATES, ROOFLINE_METRIC, SCHEMA_ID, build_tag, card_metrics, derived_tags, dumps, gate_applies, gpu_from_device,
                       gpu_view, load_info, load_json, load_package, metric_applies, native_context, over_context, package_facts,
                       programs_sha256, require_valid, gpu_preset, gpu_preset_name, with_fit_preset, served_context, fit_served_context, upstream_facts, with_gate_features, write_json,
-                      SERVE_HEADROOM, registry, fit_rows, non_targets, load_device_results, validate_device_results, with_device_preset, DEVICE_RESULTS_ID, card_serve_args, quick_start, serves, preset_serve, preset_quick_start,
+                      SERVE_HEADROOM, registry, fit_rows, non_targets, load_device_results, validate_device_results, with_device_preset, DEVICE_RESULTS_ID, card_serve_args, quick_start, serves,
                       historical_xsj_gate, xsj_enabled, xsj_evidence_errors, xsj_measurement_errors, xsj_vulkan_comparison_errors,
                       CAVEAT_MAX, DEVICE_RESULTS_DIR, text_errors)
 
@@ -478,7 +488,7 @@ def cmd_build(a):
 
     def gpu_state(gpu):
         return G.setdefault(gpu, {"baseline": None, "sessions": [], "gates": {}, "baselines": {}, "roofline": None, "meta": {}, "data": False,
-                                  "remeasure": None, "presets": {}})
+                                  "remeasure": None})
     card_features = {}   # evidence-established feature statuses (import_card.py: greedy-only sampling)
     sources = Sources()
     if a.from_info:   # a published card: its data first, then the new evidence on top
@@ -504,7 +514,6 @@ def cmd_build(a):
             st = gpu_state(gpu)
             st["meta"] = {k: dev[k] for k in ("state", "required_bytes", "reason", "memory_bytes", "served_context", "serve_args", "shares_section_with") if k in dev}
             st["data"] = "state" not in dev
-            st["presets"] = {p: {k: v for k, v in e.items() if k in ("session", "full_context")} for p, e in (dev.get("presets") or {}).items()}
             if dev.get("performance"):
                 keep_baselines = not (a.reset_performance and xsj_enabled(gpu))
                 if keep_baselines:
@@ -583,11 +592,6 @@ def cmd_build(a):
         if xsj_enabled(gpu):
             validate_xsj_baseline_notes(perf.get("baseline"), f"{path}.performance.baseline")
         st = gpu_state(gpu)
-        if perf.get("preset"):   # rows of a preset served with its own pool flags (perf --preset): that preset's, apart from the card's table
-            fc = perf.get("full_context")
-            st["presets"][perf["preset"]] = {"session": dict(session, source=sources.add(session["source"])),
-                                             **({"full_context": dict(fc, source=sources.add(fc["source"]))} if fc else {})}
-            continue
         # Package feature/version metadata alone is not a device measurement.
         # Gates and rooflines mark their own source GPU below.
         if session:
@@ -595,17 +599,17 @@ def cmd_build(a):
         if ev.get("serve"):   # how this GPU serves the package: {"memory_bytes", "served_context"}
             st["meta"].update({k: v for k, v in ev["serve"].items() if v is not None})
         if perf.get("backend"):   # a further llama.cpp backend (make_info.py perf --backend): kept apart from the sessions
-            sess = dict(session, source=sources.add(session["source"]))
+            sess = session_ids(session, sources)
             prev = st["baselines"].get(perf["backend"])
             if perf.get("merge") and prev:   # perf --metrics on a further backend: those rows replace the stored session's, each naming its job
-                rows = {k: dict(m, baseline_from={"date": sess["date"], "source": sess["source"]}) for k, m in sess["metrics"].items()}
+                rows = {k: dict(m, baseline_from=m.get("baseline_from") or {"date": sess["date"], "source": sess["source"]}) for k, m in sess["metrics"].items()}
                 differs = merged_differs(prev["baseline"].get("differs") or [], perf["baseline"].get("differs") or [])
                 st["baselines"][perf["backend"]] = {"baseline": dict(prev["baseline"], **({"differs": differs} if differs else {})),
                                                     "session": dict(prev["session"], metrics={**prev["session"]["metrics"], **rows})}
             else:
                 st["baselines"][perf["backend"]] = {"baseline": perf["baseline"], "session": sess}
         elif perf.get("merge"):   # the main baseline's rows re-measured alone (perf --merge-rows)
-            merge_baseline_rows(st, perf, dict(session, source=sources.add(session["source"])), path)
+            merge_baseline_rows(st, perf, session_ids(session, sources), path)
         else:
             if perf and xsj_enabled(gpu):
                 st["baseline"] = merge_xsj_rocm_baseline(st["baseline"], st["sessions"],
@@ -787,19 +791,6 @@ def cmd_build(a):
     served = package_facts(load_package(a.pkg))   # model.json as written above, with the GPU presets added
     for gpu in [g for g in devices if serves(info, g)] or [g for g in devices if g == DEFAULT_GPU]:
         devices[gpu]["quick_start"] = quick_start(info, served, gpu)
-    model_presets = load_package(a.pkg)["model"].get("presets") or {}
-    for name, spec in preset_serve(served).items():   # presets served with their own pool flags (llm_config.json serve.presets)
-        if name not in model_presets:
-            sys.exit(f"llm_config.json serve.presets.{name}: model.json has no preset {name}")
-        for gpu in spec.get("gpus") or [DEFAULT_GPU]:
-            if "quick_start" not in devices.get(gpu, {}):
-                continue
-            measured = (G.get(gpu) or {}).get("presets", {}).get(name) or {}
-            devices[gpu].setdefault("presets", {})[name] = {"context": model_presets[name]["execution"]["context_capacity"],
-                                                            "quick_start": preset_quick_start(info, served, gpu, name), **measured}
-    orphan = [f"{g}:{p}" for g, st in G.items() for p in st.get("presets", {}) if p not in (devices.get(g, {}).get("presets") or {})]
-    if orphan:
-        sys.exit(f"perf --preset evidence for presets llm_config.json serve.presets does not serve: {', '.join(orphan)}")
     if a.report:
         info["report"] = a.report
     if a.status and a.status != "active":
@@ -813,7 +804,6 @@ def cmd_build(a):
     used |= {m["baseline_from"]["source"] for d in devices.values() for b in ((d.get("performance") or {}).get("baselines") or {}).values()
              for m in b["session"]["metrics"].values() if m.get("baseline_from")}
     used |= {g["source"] for d in devices.values() for g in (d.get("gates") or {}).values()}
-    used |= {e[k]["source"] for d in devices.values() for e in (d.get("presets") or {}).values() for k in ("session", "full_context") if k in e}
     for d in devices.values():
         r = d.get("remeasure")
         while r:   # a chained re-measure (identical on top of a re-measured build) keeps its previous blocks' sources
@@ -869,9 +859,17 @@ def metric_samples(rows):
         if r.get("agg_tps") is not None:
             one.setdefault("streams4", []).append(r["agg_tps"])
         one.update({m: v for m, v in (r.get("samples") or {}).items() if v})
-        for m, v in one.items():
+        for m, v in sampled_keys(r, one).items():
             out.setdefault(m, []).extend(v)
     return out
+
+
+def sampled_keys(row, values):
+    """VALUES {card metric: x} of perf.py / c4_steady.py ROW under its sampled names when the row was measured with --sampling
+    (decode -> decode_sampled ...; a prefill or other row has no sampled name and is dropped: sampling does not change it), else as given."""
+    if not row.get("sampling"):
+        return values
+    return {SAMPLED[m]: v for m, v in values.items() if m in SAMPLED}
 
 
 def split_sessions(rows):
@@ -926,10 +924,11 @@ def acceptance_samples(rows, c4_path=None):
     for r in rows:
         for k, m in DECODE:
             if (r.get("acceptance") or {}).get(k) is not None:
-                out.setdefault(m, []).append(r["acceptance"][k])
+                out.setdefault(SAMPLED[m] if r.get("sampling") else m, []).append(r["acceptance"][k])
     for line in open(c4_path, encoding="utf-8") if c4_path else []:
         if line.strip().startswith("{") and json.loads(line).get("acceptance") is not None:
-            out.setdefault("streams4", []).append(json.loads(line)["acceptance"])
+            r = json.loads(line)
+            out.setdefault("streams4_sampled" if r.get("sampling") else "streams4", []).append(r["acceptance"])
     return out
 
 
@@ -941,29 +940,31 @@ def with_acceptance(metrics, acc):
     return metrics
 
 
-def loom_sessions(rows, c4_path=None):
+def loom_sessions(rows, c4_path=None, c4_sampled=None):
     """The Loom (or one llama.cpp engine's) measurement as per-session values: ({metric: [per-session median]},
     {metric: [per-session sample counts]}, {metric: [per-session median acceptance]}); streams4 from the c4_steady.py log
     (a session = one serve session of its runs; the value of a session is the median of its runs). One function for
-    the cards (cmd_perf) and the Strix A/B (strix_ab_compare.py)."""
+    the cards (cmd_perf) and the Strix A/B (strix_ab_compare.py). Rows measured with --sampling give the sampled rows (decode_sampled ...);
+    C4_SAMPLED, c4_steady.py --sampling runs, streams4_sampled."""
     vals, counts = session_values(rows)
     acc, _ = session_values(rows, acceptance_samples)
-    if c4_path:
-        sess = c4_sessions(c4_path)
+    for key, path, sampled in (("streams4", c4_path, False), ("streams4_sampled", c4_sampled, True)):
+        sess = c4_sessions(path, sampled) if path else []
         if sess:
-            vals["streams4"] = [statistics.median(v) for v, _ in sess]
-            counts["streams4"] = [len(v) for v, _ in sess]
+            vals[key] = [statistics.median(v) for v, _ in sess]
+            counts[key] = [len(v) for v, _ in sess]
         a4 = [statistics.median(a) for _, a in sess if a]
         if a4:
-            acc["streams4"] = a4
+            acc[key] = a4
     return vals, counts, acc
 
 
-def c4_sessions(path):
+def c4_sessions(path, sampled=False):
     """The aggregate rates of c4_steady.py's runs (its JSON lines, or one number per line), per serve session
     ({"session_end": V} markers; a file without any is one session). A run that measured nothing (a rate <= 0, or a
-    window <= 0 s: every stream failed) is skipped, with a note: a crash, not data."""
-    rows = read_rows(path)
+    window <= 0 s: every stream failed) is skipped, with a note: a crash, not data. SAMPLED: the runs tagged "sampling"
+    (c4_steady.py --sampling) instead of the greedy ones; the others are never mixed in."""
+    rows = [r for r in read_rows(path) if "session_end" in r or bool(r.get("sampling")) == sampled]
     out = []
     for rs in (split_sessions(rows) if any("session_end" in r for r in rows) else [rows]):
         vals = []
@@ -979,9 +980,9 @@ def c4_sessions(path):
     return out
 
 
-def c4_samples(path):
+def c4_samples(path, sampled=False):
     """All the runs of c4_sessions, flat."""
-    return [v for vals, _ in c4_sessions(path) for v in vals]
+    return [v for vals, _ in c4_sessions(path, sampled) for v in vals]
 
 
 def summary(key, vals):
@@ -1021,10 +1022,14 @@ def refused_tokens(rows, package, measured):
     return out
 
 
-def runs_of(key, sessions, c4_path):
-    """The per-run values a card metric records: the per-session medians; streams4: its runs (c4_steady.py), whose median
-    is also the median of the session medians when the job had one session."""
-    return c4_samples(c4_path) if key == "streams4" and c4_path else sessions[key]
+def runs_of(key, sessions, c4_path, c4_sampled=None):
+    """The per-run values a card metric records: the per-session medians; streams4 (streams4_sampled: C4_SAMPLED): its runs
+    (c4_steady.py), whose median is also the median of the session medians when the job had one session."""
+    if key == "streams4" and c4_path:
+        return c4_samples(c4_path)
+    if key == "streams4_sampled" and c4_sampled:
+        return c4_samples(c4_sampled, True)
+    return sessions[key]
 
 
 def drafted_file(spec):
@@ -1032,17 +1037,18 @@ def drafted_file(spec):
     return None if not spec or spec.startswith("unsupported:") else spec
 
 
-def faster_streams4(metrics, drafted):
-    """Methodology rule 4: the baseline engine's 4 streams count with its faster load. metrics["streams4"] holds the undrafted
+def faster_streams4(metrics, drafted, key="streams4"):
+    """Methodology rule 4: the baseline engine's 4 streams count with its faster load. metrics[KEY] holds the undrafted
     load (--c4-llama, may be absent); DRAFTED is the drafted load's c4_steady.py log, or unsupported:REASON. Sets baseline /
-    baseline_runs to the faster load, baseline_drafting to which, and keeps the other as baseline_alternative (diagnostic)."""
-    m = metrics["streams4"]
+    baseline_runs to the faster load, baseline_drafting to which, and keeps the other as baseline_alternative (diagnostic).
+    KEY streams4_sampled: the sampled runs of the logs (c4_steady.py --sampling)."""
+    m, sampled = metrics[key], key == "streams4_sampled"
     und = {"drafting": "undrafted", "baseline": m.get("baseline"), "baseline_runs": m.get("baseline_runs")}
     if drafted.startswith("unsupported:"):
         dr = {"drafting": "drafted", "baseline": None, "reason": drafted.split(":", 1)[1].strip()}
     else:
-        vals, _ = c4_sessions_values(drafted)
-        dr = {"drafting": "drafted", "baseline": summary("streams4", vals), "baseline_runs": c4_samples(drafted)}
+        vals, _ = c4_sessions_values(drafted, sampled)
+        dr = {"drafting": "drafted", "baseline": summary(key, vals), "baseline_runs": c4_samples(drafted, sampled)}
     loads = [x for x in (dr, und) if x["baseline"] is not None]
     if not loads:
         sys.exit(f"--c4-llama-drafted {drafted}: no 4-stream rate with or without drafting")
@@ -1091,9 +1097,9 @@ def gate_finding(preset_c4, nodraft_c4, band):
     return None
 
 
-def c4_sessions_values(path):
+def c4_sessions_values(path, sampled=False):
     """([per-session median], [per-session run counts]) of a c4_steady.py log, as loom_sessions reads it."""
-    sess = c4_sessions(path)
+    sess = c4_sessions(path, sampled)
     return [statistics.median(v) for v, _ in sess], [len(v) for v, _ in sess]
 
 
@@ -1115,6 +1121,13 @@ def merged_differs(stored, new):
     return out
 
 
+def session_ids(session, sources):
+    """SESSION with its source (and the source of each row restored from the baseline cache) interned as source ids."""
+    return dict(session, source=sources.add(session["source"]),
+                metrics={k: (dict(m, baseline_from=dict(m["baseline_from"], source=sources.add(m["baseline_from"]["source"])))
+                             if isinstance((m.get("baseline_from") or {}).get("source"), dict) else m) for k, m in session["metrics"].items()})
+
+
 def merge_baseline_rows(st, perf, sess, path):
     """make_info.py perf --merge-rows of the main baseline (llama.cpp ROCm, or vLLM): each row's value replaces the baseline of the session
     the card shows for that row (its Loom value stays, from its own job), recording this job as baseline_from (the card's reuse note names
@@ -1130,8 +1143,42 @@ def merge_baseline_rows(st, perf, sess, path):
         row = {f: v for f, v in st["sessions"][i]["metrics"][k].items()
                if f not in ("baseline", "baseline_runs", "baseline_drafting", "baseline_alternative", "baseline_from")}
         row.update({f: m[f] for f in ("baseline", "baseline_runs", "baseline_drafting", "baseline_alternative") if m.get(f) is not None},
-                   baseline_from={"date": sess["date"], "source": sess["source"]})
+                   baseline_from=m.get("baseline_from") or {"date": sess["date"], "source": sess["source"]})   # a row restored from the baseline cache names its cached run
         st["sessions"][i] = dict(st["sessions"][i], metrics={**st["sessions"][i]["metrics"], k: row})
+
+
+LONG_ROWS = {"decode_32k", "decode_32k_sampled", "prefill_8k", "prefill_16k", "prefill_32k"}   # measured by the long step of devlab_perf.sh
+
+
+def cached_baseline_from(metrics, hits_path, engine):
+    """perf --baseline-cache-hits FILE (devlab_perf.sh's out/baseline_cache_hits.json): each baseline row that the job restored from the baseline
+    cache (methodology rule 17) records where it was measured: baseline_from = {"date", "source": the run, "cached": true}. ENGINE is the cache
+    key's engine (llama.cpp-rocm, llama.cpp-vulkan, gufo); a row no hit of that engine covers was measured by this job and stays unmarked."""
+    hits = [h for h in load_json(hits_path) if h["key"]["engine"] == engine]
+    for k, m in metrics.items():
+        if m.get("baseline") is None:
+            continue
+        sampled = k in SAMPLED_KEYS
+        c4 = GREEDY_OF.get(k, k) == "streams4"
+        long = k in LONG_ROWS
+
+        def covers(h):   # the hit measured this row: same sampling, same kind of step, the same load (drafted or not) for the 4-stream row
+            w = h["key"]["workload"]
+            if (h["key"].get("sampling", "greedy") == "greedy") == sampled:
+                return False
+            if w.startswith(("llamac4", "gufoc4")) != c4:
+                return False
+            if c4:   # rule 4: the row is the baseline's faster load; the hit must be that load
+                return (w.startswith("gufoc4d") or (w.startswith("llamac4") and ".nodraft" not in w)) == (m.get("baseline_drafting") == "drafted")
+            return w.endswith(":long") == long
+        pick = [h for h in hits if covers(h)]
+        if not pick:
+            continue
+        h = max(pick, key=lambda x: (x["date"], x["run_id"]))
+        repo = os.environ.get("GITHUB_REPOSITORY", "loom-fun/loom-skills")
+        url = f"https://github.com/{repo}/actions/runs/{h['run_id']}" if str(h["run_id"]).isdigit() else None
+        m["baseline_from"] = {"date": h["date"], "cached": True,
+                              "source": {"kind": "devlab", "run": str(h["run_id"]), "url": url, "device": None, "hrx_loom": None}}
 
 
 def copy_baselines(metrics, old, gpu):
@@ -1177,6 +1224,38 @@ def measurement_identity(a):
     return src, digest
 
 
+def sampled_inputs(a):
+    """The sampled inputs of make_info.py perf (methodology rule 19): {"loom": rows, "llama": rows, "name": the setting}. Every row of a
+    --*-jsonl-sampled file and every run of a --c4-*-sampled log carries "sampling" (perf.py / c4_steady.py --sampling); all of them, and the
+    tagged rows of the greedy perf.py files, share ONE setting (a session compares the engines under the same sampling). A greedy 4-stream log
+    (--c4-loom, --c4-llama, --c4-llama-drafted) holding a sampled run is refused: c4_steady.py writes one setting per file."""
+    out = {"loom": perf_rows(a.loom_jsonl_sampled) if a.loom_jsonl_sampled else [],
+           "llama": perf_rows(a.llama_jsonl_sampled) if a.llama_jsonl_sampled else []}
+    names = set()
+    for flag, rows in (("--loom-jsonl-sampled", out["loom"]), ("--llama-jsonl-sampled", out["llama"])):
+        for r in rows:
+            if "session_end" in r:
+                continue
+            if not r.get("sampling"):
+                sys.exit(f"{flag}: a row without \"sampling\" (a greedy perf.py run): sampled rows come from perf.py --sampling")
+            names.add(r["sampling"])
+    for path in (a.loom_jsonl, a.llama_jsonl, a.perf_log):
+        names |= {r["sampling"] for r in (perf_rows(path) if path else []) if r.get("sampling")}
+    for flag, path in (("--c4-loom-sampled", a.c4_loom_sampled), ("--c4-llama-sampled", a.c4_llama_sampled),
+                       ("--c4-llama-drafted-sampled", drafted_file(a.c4_llama_drafted_sampled))):
+        runs = [r for r in (read_rows(path) if path else []) if "agg_tps" in r]
+        if any(not r.get("sampling") for r in runs):
+            sys.exit(f"{flag} {path}: a run without \"sampling\" (a greedy c4_steady.py run): sampled runs come from c4_steady.py --sampling")
+        names |= {r["sampling"] for r in runs}
+    for flag, path in (("--c4-loom", a.c4_loom), ("--c4-llama", a.c4_llama), ("--c4-llama-drafted", drafted_file(a.c4_llama_drafted))):
+        if any(r.get("sampling") for r in (read_rows(path) if path else []) if "agg_tps" in r):
+            sys.exit(f"{flag} {path}: a run tagged \"sampling\" (c4_steady.py --sampling) in a greedy 4-stream log: give it with {flag}-sampled")
+    if len(names) > 1:
+        sys.exit(f"sampled rows under several settings ({', '.join(sorted(names))}): one session compares the engines under one sampling")
+    out["name"] = next(iter(names), None)
+    return out
+
+
 def cmd_perf(a):
     if a.source_kind == "local" and not (a.power_mode and a.power_evidence):
         sys.exit("perf --source-kind local: a card's performance comes from AMD DevLab Dispatch (a devlab-perf job: loom-fleet "
@@ -1195,9 +1274,13 @@ def cmd_perf(a):
     else:
         loom_rows = perf_rows(a.loom_jsonl) if a.loom_jsonl else []
         llama_rows = perf_rows(a.llama_jsonl) if a.llama_jsonl else []
-    ls, lcount, lacc = loom_sessions(loom_rows, a.c4_loom)
-    bs, bcount, _ = loom_sessions(llama_rows, a.c4_llama)
+    samp = sampled_inputs(a)
+    loom_rows += samp["loom"]
+    llama_rows += samp["llama"]
+    ls, lcount, lacc = loom_sessions(loom_rows, a.c4_loom, a.c4_loom_sampled)
+    bs, bcount, _ = loom_sessions(llama_rows, a.c4_llama, a.c4_llama_sampled)
     keep = a.metrics.split(",") if a.metrics else METRIC_KEYS
+    keep = keep + [SAMPLED[k] for k in keep if k in SAMPLED and SAMPLED[k] not in keep]   # a row's sampled twin goes with it
     extra = a.backend != "rocm"   # a further llama.cpp backend: a baseline-only session (no Loom values)
     if extra and (loom_rows or a.c4_loom):
         sys.exit(f"perf --backend {a.backend}: the session holds the {a.backend} engine's runs only (no Loom files)")
@@ -1210,9 +1293,9 @@ def cmd_perf(a):
             continue
         m = {"baseline": summary(k, bs.get(k))} if rows_only else {"loom": summary(k, ls.get(k)), "baseline": summary(k, bs.get(k))}
         if ls.get(k):
-            m["loom_runs"] = runs_of(k, ls, a.c4_loom)
+            m["loom_runs"] = runs_of(k, ls, a.c4_loom, a.c4_loom_sampled)
         if bs.get(k):
-            m["baseline_runs"] = runs_of(k, bs, a.c4_llama)
+            m["baseline_runs"] = runs_of(k, bs, a.c4_llama, a.c4_llama_sampled)
         metrics[k] = m
     with_acceptance(metrics, lacc)
     if a.c4_loom and "streams4" in metrics and not extra:   # which Loom load the 4-stream row is (methodology rule 4: the shipped preset)
@@ -1223,25 +1306,29 @@ def cmd_perf(a):
         load = a.c4_loom_load or ("nodraft" if a.c4_loom_nodraft else "preset" if drafted else None)
         if load:
             metrics["streams4"]["loom_load"] = load
-    if a.c4_llama_drafted and "streams4" in keep:
-        metrics.setdefault("streams4", {"baseline": None} if rows_only else {"loom": None, "baseline": None})
-        faster_streams4(metrics, a.c4_llama_drafted)
+    for key, drafted in (("streams4", a.c4_llama_drafted), ("streams4_sampled", a.c4_llama_drafted_sampled)):
+        if drafted and key in keep:
+            metrics.setdefault(key, {"baseline": None} if rows_only else {"loom": None, "baseline": None})
+            faster_streams4(metrics, drafted, key)
     if a.baseline_from_info:
         if extra or llama_rows:
             sys.exit("--baseline-from-info replaces the llama.cpp logs: give a Loom-only job's files")
         if not a.gpu:
             sys.exit("--baseline-from-info needs --gpu (whose table's llama.cpp rows are copied)")
         copy_baselines(metrics, load_info(a.baseline_from_info), a.gpu)
+    if a.baseline_cache_hits:
+        cached_baseline_from(metrics, a.baseline_cache_hits, "gufo" if a.baseline_model else "llama.cpp-" + a.backend.split("-")[0])
     if rows_only:
         ls, lcount = bs, bcount   # the runs counted are the baseline engine's
-    dp = [len(ls[k]) for k in keep if k in ls and k != "streams4"]
+    dp = [len(ls[k]) for k in keep if k in ls and k not in ("streams4", "streams4_sampled")]
     runs = {"decode_prefill": max(dp) if dp else None,
             "streams4": (len((metrics.get("streams4") or {}).get("baseline_runs") or []) or None) if rows_only and "streams4" in keep else
                         len(runs_of("streams4", ls, a.c4_loom)) if "streams4" in keep and ls.get("streams4") else None}
-    rep = {k: max(lcount[k]) for k in keep if k in lcount and k != "streams4" and max(lcount[k]) > 1}
+    rep = {k: max(lcount[k]) for k in keep if k in lcount and k not in ("streams4", "streams4_sampled") and max(lcount[k]) > 1}
     if rep:
         runs["samples"] = rep   # rows measured several times per session (perf.py --repeat-rows): samples per session
-    c4_rows = [r for f in (a.c4_loom, a.c4_llama, drafted_file(a.c4_llama_drafted)) if f for r in read_rows(f)]   # c4_steady.py lines carry their time
+    c4_rows = [r for f in (a.c4_loom, a.c4_llama, drafted_file(a.c4_llama_drafted), a.c4_loom_sampled, a.c4_llama_sampled,
+                           drafted_file(a.c4_llama_drafted_sampled)) if f for r in read_rows(f)]   # c4_steady.py lines carry their time
     date = a.date or max([r["time"][:10] for r in loom_rows + llama_rows + c4_rows if r.get("time")] or [None], key=lambda x: x or "")
     if not date:   # a session without a day renders as "Measured not recorded" on the card
         sys.exit("perf: no row carries a time (an older c4_steady.py log): give --date YYYY-MM-DD, the job's day")
@@ -1260,23 +1347,14 @@ def cmd_perf(a):
         src.update(power_mode=a.power_mode, power=pw)
     session = {"date": date, "source": src, "runs": runs, "aggregate": "median", "metrics": metrics,
                "programs_sha256": psha}
+    if samp["name"] and any(k in metrics for k in SAMPLED_KEYS):
+        session["sampling"] = samp["name"]   # the one setting of the session's sampled rows (methodology rule 19)
     if not extra:
         session["commands"] = commands
     over = refused_tokens(loom_rows, a.package, set(ls))
     if over and not extra:   # perf.py: the Loom server refused these documents as over its context (card_lib.over_context)
         session["over_context"] = over
     perf = {"session": session}
-    if a.preset:   # the rows of a preset served with its own pool flags (llm_config.json serve.presets): the card shows them under that preset
-        if extra or a.merge_rows:
-            sys.exit("--preset: Loom rows of the main baseline's session only (no --backend, no --merge-rows)")
-        perf["preset"] = a.preset
-        if a.fullctx_log:
-            m = re.search(r"COMPLETED (\d+) tokens of a (\d+)-token context in (\d+(?:\.\d+)?)s", open(a.fullctx_log).read())
-            if not m:
-                sys.exit(f"{a.fullctx_log}: no completed full-context request (ctx_admit.py 'COMPLETED N tokens of a C-token context in Ss')")
-            perf["full_context"] = {"tokens": int(m[1]), "context": int(m[2]), "seconds": float(m[3]), "source": session["source"]}
-    elif a.fullctx_log:
-        sys.exit("--fullctx-log goes with --preset")
     if a.baseline_version or a.baseline_args or a.baseline_name != "llama.cpp" or (a.source_kind == "xsj" and a.differs):
         perf["baseline"] = {"name": a.baseline_name, "version": baseline_version(a.baseline_version, a.backend) if a.baseline_version else None,
                             "args": a.baseline_args}
@@ -1288,7 +1366,9 @@ def cmd_perf(a):
         if a.baseline_sha256:
             perf["baseline"]["sha256"] = a.baseline_sha256
         if a.baseline_model:   # another engine running ITS OWN model file (Gufo): named on the card, never the margin's baseline
-            perf["baseline"]["model"] = {"file": a.baseline_model, "sha256": a.baseline_model_sha256, "label": a.baseline_label}
+            perf["baseline"]["model"] = {"file": a.baseline_model, "sha256": a.baseline_model_sha256, "label": a.baseline_label,
+                                         # its GGUF quant: the card shows the engine only with its own quant (methodology rule 20)
+                                         "quant": a.baseline_model_quant or quant_of(a.baseline_model)}
         elif a.baseline_label:   # the same engine in another configuration (llama.cpp -lm mmap): its own column header
             perf["baseline"]["label"] = a.baseline_label
     elif a.baseline_model:
@@ -1577,22 +1657,23 @@ def streams4_depth(cfg, spec, pkg=None, gpu=None):
     return int(occ) if occ else depth
 
 
-def roofline_block(facts, m, acceptance, R, bw, flops, tool, checkpoint, row_acceptance=None, skip=(), compute=None, c4_depth=None):
+def roofline_block(facts, m, acceptance, R, bw, flops, tool, checkpoint, row_acceptance=None, skip=(), compute=None, c4_depth=None, sampled=()):
     """info.json "roofline" from roofline.py's model shape m (R: the roofline module). A drafted row's ceiling counts
     row_acceptance[metric] (measured in the row's own session) when given, else `acceptance` (the spec gate's).
-    c4_depth: the drafts per stream at 4 streams (streams4_depth; default the preset's depth)."""
+    c4_depth: the drafts per stream at 4 streams (streams4_depth; default the preset's depth). SAMPLED: the sampled rows the card
+    measured (decode_sampled ...): each gets its greedy row's ceiling, drafted with its own session's acceptance."""
     ceil = R.ceilings(m, bw, flops, (1000, 2000, 8000, 16000, 32000))
     spec = facts["spec"]
     tpp = round(1 + acceptance * spec[1], 3) if spec and acceptance is not None else None
     metrics = {}
-    for key, rk in ROOFLINE_METRIC.items():
+    for key, rk in [*ROOFLINE_METRIC.items(), *((SAMPLED[g], ROOFLINE_METRIC[g]) for g in SAMPLED if SAMPLED[g] in sampled)]:
         if not metric_applies(key, facts["kind"], facts["features"]):
             continue
-        if key in skip:   # a document longer than the model's native context was never measured: no ceiling to show
+        if GREEDY_OF.get(key, key) in skip:   # a document longer than the model's native context was never measured: no ceiling to show
             continue
         c = ceil[rk]
         basis = None
-        if key == "streams4" and ceil.get("c4_steady_shared"):   # MoE: the 4 streams' experts overlap; the ceiling a run may not exceed
+        if rk == "c4_steady" and ceil.get("c4_steady_shared"):   # MoE: the 4 streams' experts overlap; the ceiling a run may not exceed
             c, basis = ceil["c4_steady_shared"], "shared-experts"
         row = {"ceiling": round(c, 1), "efficiency": round(R.efficiency(m, rk, c, compute=compute), 3)}
         if basis:
@@ -1601,10 +1682,10 @@ def roofline_block(facts, m, acceptance, R, bw, flops, tool, checkpoint, row_acc
         # row's own session on THIS package; with none (or 0: an undrafted 4-stream run) the row shows the single-pass ceiling.
         if spec and key in DRAFTED_ROWS:
             acc = (row_acceptance or {}).get(key)
-            depth = (c4_depth or spec[1]) if key == "streams4" else spec[1]
+            depth = (c4_depth or spec[1]) if rk == "c4_steady" else spec[1]
             if acc:
                 t = round(1 + acc * depth, 3)
-                if key == "streams4":
+                if rk == "c4_steady":
                     # a hard bound never below the row's own undrafted one: the single-pass 4-stream bound (MoE: shared experts) times the
                     # tokens per verify pass at the measured acceptance and the depth the 4 streams run
                     d = max(c * t, R.drafted_row_ceiling(m, rk, depth, acc, bw)) if not basis else c * t
@@ -1715,7 +1796,8 @@ def cmd_roofline(a):
     shape = screened_head(shape, cfg)
     facts = dict(facts, spec=gpu_spec(facts, gpu))   # the depth GPU's own preset drafts at
     block = roofline_block(facts, shape, acc, R, a.bw, a.flops, tool, facts["checkpoint"]["file"] if st else os.path.basename(gguf), row_acc, skip, comp,
-                           streams4_depth(cfg, facts["spec"], a.package, gpu))
+                           streams4_depth(cfg, facts["spec"], a.package, gpu),
+                           sampled=[k for k in SAMPLED_KEYS if k in card_metrics({"performance": {"sessions": all_sessions}})])
     write_json(a.o, {"evidence": EVIDENCE_ID, "gpu": gpu, "roofline": block})
     print(f"wrote {a.o}: " + ", ".join(f"{k} {r['ceiling']}" for k, r in block["metrics"].items())
           + "".join(f"; {k} acceptance {r['acceptance']} ({r['acceptance_from']})" for k, r in block["metrics"].items()
@@ -1794,7 +1876,14 @@ def main(argv=None):
                    help="the baseline engine's 4 streams with its drafting flags (llamac4@BACKEND): with --c4-llama the faster load is the "
                    "streams4 baseline (methodology rule 4) and the slower one is kept as baseline_alternative; unsupported:REASON when the "
                    "server cannot draft with 4 slots (the row stays undrafted and says why)")
+    p.add_argument("--loom-jsonl-sampled", help="Loom's perf.py --sampling rows (devlab_perf.sh perf+s: out/sampled/perf_V.jsonl): the sampled rows")
+    p.add_argument("--llama-jsonl-sampled", help="the baseline engine's perf.py --sampling rows (llama+s, vllm+s, gufoperf+s)")
+    p.add_argument("--c4-loom-sampled", help="Loom's c4_steady.py --sampling runs (c4+s): streams4_sampled")
+    p.add_argument("--c4-llama-sampled", help="the baseline engine's undrafted c4_steady.py --sampling runs (llamac4+s ...)")
+    p.add_argument("--c4-llama-drafted-sampled", metavar="FILE|unsupported:REASON", help="as --c4-llama-drafted, for streams4_sampled")
     p.add_argument("--baseline-from-info", help="a Loom-only job: the llama.cpp rows are the ones this published info.json shows for --gpu (see the module docstring)")
+    p.add_argument("--baseline-cache-hits", help="out/baseline_cache_hits.json of the job (the baseline rows it restored from the cache, methodology rule 17): "
+                   "those rows record their cached run and date as baseline_from")
     p.add_argument("--baseline-name", default="llama.cpp")
     p.add_argument("--baseline-version", help="the baseline build, e.g. llamacpp-rocm/b1355 (a bare bNNNN tag is expanded)")
     p.add_argument("--backend", default="rocm", help="the llama.cpp backend measured: rocm (the card's baseline, with Loom) "
@@ -1806,6 +1895,7 @@ def main(argv=None):
     p.add_argument("--baseline-model", help="--backend other than rocm: the model FILE the engine ran when it is not the card's GGUF "
                    "(e.g. Gufo on its own OWNER/REPO/FILE): shown on the card, the column is then never the margin's baseline")
     p.add_argument("--baseline-model-sha256")
+    p.add_argument("--baseline-model-quant", help="the GGUF quant of --baseline-model (default: read from its file name, card_lib.quant_of)")
     p.add_argument("--baseline-label", help="the column header of that engine (default its name; a llama.cpp backend: \"llama.cpp BACKEND\")")
     p.add_argument("--differs", action="append", help="a server setting that differs from the main baseline's or that this backend could not run, with the reason, one line (repeat)")
     p.add_argument("--fetched-programs", help="programs_sha256 captured by the job (its programs_sha256.txt): refused if "
@@ -1817,9 +1907,6 @@ def main(argv=None):
     p.add_argument("--command", action="append", help="a measuring command, for REPORT.md (repeat)")
     p.add_argument("--commands-file", help="measuring commands, one per line")
     p.add_argument("--date", help="YYYY-MM-DD (default: the latest Loom row's time)")
-    p.add_argument("--preset", help="the session measured this model.json preset, one llm_config.json serve.presets serves with its own pool flags "
-                   "(e.g. a 1M preset on the elastic pool): the card shows its rows under that preset, not in the main table")
-    p.add_argument("--fullctx-log", help="with --preset: the job's ctx_admit.py log of a request that filled the preset's context")
     add_source_args(p, "devlab", xsj=True)
     p.add_argument("-o", required=True)
     g = sub.add_parser("gates")

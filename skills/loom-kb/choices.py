@@ -882,6 +882,13 @@ CHOICE("decode.q6k.swar", "bool", False, "Q6K_SWAR", kernels=["g_mv_q6_k_*_q8*",
        doc="Same codes: @g_q6_k_icodes assembles the signed Q6_K codes on 32-bit words (four per operation); the vector<32xi8> "
            "shifts, masks and subtract lower to one VALU operation per byte or byte pair, about 2.5x the VALU of the int8 "
            "Q6_K matvecs (the bound of the Q6_K expert down kernel).")
+CHOICE("moe.decode.wmma", "str", "0", "MOE_WMMA", kernels=["g_moe_wgu_*", "g_moe_wdn_*"], rows=ROWS_DECODE + ROWS_STREAMS,
+       from_pr="qwen4-ud-mv",
+       doc="Decode expert matvecs of Q4_K / Q5_K / Q6_K / Q8_0 weights run as f16 WMMA (gen_moe_wmma.py; port of the UD-XL package's "
+           "qwen4_moe_{gate,down}_0ulp kernels, sawansri): the activation rows staged f16 in workgroup memory, weights decoded to f16, "
+           "16x16x16 WMMA with each half-wave on its own 16 rows; gate/up two waves per 32 columns with silu(g)*u fused, down 64 "
+           "columns; live-row dedup scan of moe.decode.dedup. f16 operands instead of int8 activations: numerics move. 1 = every such "
+           "kernel, else a comma list of modes or mode:format (gu, dn, gu:q5_k). gfx12 (gen_gemm_rdna4) keeps its own kernels.")
 CHOICE("moe.decode.act_q8", "bool", True, "MOE_Q8", doc="Decode expert matvecs read int8 activations (with decode.mv.act_q8).", **_MO)
 CHOICE("moe.route.unroll", "int", 4, "MOE_ROUTE_U", doc="Experts per wave scored together in the router.", **_MO)
 CHOICE("moe.route.tokens_per_wg", "int", 0, "ROUTE_TR", doc="Router tokens per workgroup (0: the largest of 1/2/4/8 whose LDS fits 48 KiB).",
@@ -1135,6 +1142,33 @@ CHOICE("draft.gate.occ_depth", "int", 0, "SPEC_OCC_DEPTH", kernels=["g_dfl_prepa
            "next span's slots and 4-stream output was garbage). 0: anchors only.")
 CHOICE("draft.propose.head", "str", "q4_0", "PROPOSE_HEAD", doc="q4_0: the proposals' head pass reads a load-time Q4_0 copy of the "
        "target's head (off: the head itself; q6_k: with PROPOSE_HEAD_ROWS the subset's rows stay Q6_K).", **_SP)
+CHOICE("draft.mtp.conf_stop", "str", None, "MTP_CONF", kernels=["g_mtp_conf", "g_mtp_advance_c", "g_moe_route_dl", "g_moe_*_dl"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-ngram",
+       doc="MTP proposals stop per span at the drafter's confidence (the threshold, e.g. 0.85; None: off): after each propose round "
+       "g_mtp_conf takes the drafter's top probability and a draft below the threshold emits its token and stops, cutting its target "
+       "span to round + 2 rows (g_mtp_advance_c; UD-XL's advance_confident, sawansri). With draft.mtp.conf_dead the verify MoE skips "
+       "the cut rows, so a shorter span costs less; output is unchanged (the cut rows were never sampled).")
+CHOICE("draft.mtp.couple", "str", None, "MTP_COUPLE", kernels=["g_mtp_sample_p", "g_mtp_prepare"], rows=ROWS_DECODE + ROWS_STREAMS,
+       from_pr="qwen4-ud-mv",
+       doc="Sampled requests' MTP proposals draw instead of taking the drafter's argmax (gen_mtp_couple.py; the value is alpha, None: "
+           "off): temperature alpha x the request's, its top-k / top-p, and the target's own uniform u(seed, position), so drafter and "
+           "target pick the same token wherever their distributions agree around u (the UD-XL package's coupled draft sampling, "
+           "sawansri: Gumbel-max, alpha 0.55). Greedy spans keep the greedy proposal; verification is unchanged, so the output is.")
+CHOICE("draft.mtp.conf_cum", "bool", False, "MTP_CONF_CUM", kernels=["g_mtp_advance_c"], rows=ROWS_DECODE + ROWS_STREAMS,
+       from_pr="qwen4-strix-ngram",
+       doc="With draft.mtp.conf_stop: the stop compares the running product of the drafter's probabilities along the chain (its "
+       "estimate that every draft so far is accepted) with the threshold, instead of the last draft's own probability.")
+CHOICE("draft.mtp.conf_max_spans", "int", 0, "MTP_CONF_SPANS", kernels=["g_mtp_advance_c"], rows=ROWS_DECODE + ROWS_STREAMS,
+       from_pr="qwen4-strix-ngram",
+       doc="With draft.mtp.conf_stop: the stop cuts only in epochs of at most this many drafted spans (0: any). With several "
+       "streams the verify step's routed experts are shared between rows, so a cut row saves little and its lost tokens cost.")
+CHOICE("draft.mtp.conf_skip", "bool", False, "MTP_CONF_SKIP", kernels=[], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-ngram",
+       doc="With draft.mtp.conf_stop: a propose round runs only while a draft is still live (the previous round's live count, read by "
+       "the command program). Control glue only.")
+CHOICE("draft.mtp.conf_dead", "bool", True, "MTP_CONF_DEAD", kernels=["g_moe_route_dl", "g_moe_*_dl"], rows=ROWS_DECODE + ROWS_STREAMS,
+       from_pr="qwen4-strix-ngram",
+       doc="With draft.mtp.conf_stop: the verify program's decode MoE skips dead rows (gen_draft.dead_route_skip): g_moe_route_dl marks "
+       "their routes -1 and the _dl expert matvecs return early. Live routes bit-identical.")
 CHOICE("draft.propose.head_rows", "int", 0, "PROPOSE_HEAD_ROWS", kernels=["g_prep_*", "g_head_mv*_p40", "g_head_select_p"], rows=ROWS_DECODE + ROWS_STREAMS,
        doc="MTP proposals over a reduced draft vocabulary (0: off, the target's own head): the proposals' head pass reads a load-time Q4_0 "
        "copy of a Q6_K or BF16 head's rows [0, N) plus every added-token row (draft/prep_weights.py); verification keeps the head, so only acceptance moves.", **{})
