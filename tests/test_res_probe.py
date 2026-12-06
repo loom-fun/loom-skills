@@ -91,6 +91,42 @@ class Counters(unittest.TestCase):
             self.assertEqual(res_probe.counters("http://x", "A"), {"decode_tokens": 100.0, "completed_epochs": 50.0})
 
 
+class Probe(unittest.TestCase):
+    def test_counters_span_all_first_tokens_to_the_first_finish(self):
+        import threading
+        import time
+        import types
+        import bench_common
+        reads, lock = [], threading.Lock()
+
+        def counters(url, model):
+            with lock:
+                reads.append(threading.current_thread() is threading.main_thread())
+                k = len(reads)
+            return {"decode_tokens": 100.0 * k, "completed_epochs": 40.0 * k, "draft_proposed_tokens": 80.0 * k}
+
+        def stream(url, model, messages, tokens, extra=None, on_token=None):
+            lag = 0.01 * (hash(messages[0]["content"]) % 3)
+            for _ in range(5):
+                time.sleep(0.01 + lag)
+                on_token(time.perf_counter())
+            return {"status": 200, "tokens": 5, "decode_tps": 50.0}
+
+        with tempfile.TemporaryDirectory() as d:
+            power = os.path.join(d, "power1_input")
+            open(power, "w").write("50000000\n")
+            a = types.SimpleNamespace(url="http://x", model="A", nonce="n", power=power, pci=None, tokens=5,
+                                      scenarios="c4", out=os.path.join(d, "res.json"))
+            with mock.patch.object(res_probe, "counters", counters), mock.patch.object(bench_common, "stream", stream), \
+                    mock.patch("time.sleep", side_effect=lambda s: None if s >= 1 else threading.Event().wait(s)), \
+                    redirect_stdout(io.StringIO()):
+                res_probe.probe(a)
+            r = json.load(open(a.out))["c4"]
+        self.assertTrue(all(reads))                      # snapshots on the main thread, not in a token callback
+        self.assertEqual(r["steps"], 40)                 # one delta: last first token to first finish
+        self.assertEqual(r["rows_per_step"], 1.5)        # 1 + 80 drafted / 40 steps / 4 streams
+
+
 @unittest.skipUnless(sys.platform.startswith("linux"), "the amdgpu hwmon sensor is a Linux sysfs path (PCI addresses hold colons)")
 class Sensor(unittest.TestCase):
     def test_several_gpus_need_a_pci_address(self):

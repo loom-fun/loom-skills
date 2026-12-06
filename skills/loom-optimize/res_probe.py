@@ -34,7 +34,7 @@ import statistics
 import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "loom-benchmark", "scripts"))
@@ -90,33 +90,32 @@ def probe(a):
             time.sleep(0.02)
 
     def run(contents):
-        """Streams every content concurrently. Counter snapshots: when the last stream gets its first token, and when the
-        first stream finishes."""
+        """Streams every content concurrently. The token callback only records arrival times; this thread takes the counter
+        snapshots: when the last stream has its first token, and when the first stream finishes."""
         n = len(contents)
         arrivals = [[] for _ in range(n)]
-        started, start, end, lock = [0], {}, {}, threading.Lock()
+        all_started = threading.Event()
 
         def on_token(i, t):
-            first = not arrivals[i]
             arrivals[i].append(t)
-            if first:
-                with lock:
-                    started[0] += 1
-                    if started[0] == n:
-                        start.update(counters(a.url, a.model))
+            if len(arrivals[i]) == 1 and all(arrivals):
+                all_started.set()
 
         def one(i):
             s = stream(a.url, a.model, [{"role": "user", "content": contents[i]}], a.tokens, extra=th,
                        on_token=lambda t: on_token(i, t))
-            with lock:
-                if not end:
-                    end.update(counters(a.url, a.model))
             if s["status"] != 200 or not arrivals[i]:
                 raise SystemExit(f"HTTP {s['status']}: {s.get('error')}")
             return s
 
         with ThreadPoolExecutor(n) as ex:
-            out = list(ex.map(one, range(n)))
+            futs = [ex.submit(one, i) for i in range(n)]
+            while not all_started.wait(0.005) and not any(f.done() for f in futs):
+                pass
+            start = counters(a.url, a.model) if not any(f.done() for f in futs) else {}
+            wait(futs, return_when=FIRST_COMPLETED)
+            end = counters(a.url, a.model)
+            out = [f.result() for f in futs]
         return out, arrivals, start, end
 
     threading.Thread(target=sampler, daemon=True).start()
@@ -135,7 +134,8 @@ def probe(a):
             raise SystemExit(f"unknown scenario {sc}")
         out, arr, start, end = run(contents)
         if "completed_epochs" not in start or "completed_epochs" not in end:
-            raise SystemExit(f"res_probe: {a.url}/metrics has no completed_epochs counter for model {a.model}")
+            raise SystemExit(f"res_probe: {sc}: no completed_epochs counter for model {a.model} in {a.url}/metrics, "
+                             "or a stream finished before every stream had its first token")
         d = {k: end.get(k, 0) - start.get(k, 0) for k in end}
         steps = d["completed_epochs"]
         if steps <= 0:
