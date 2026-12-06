@@ -160,7 +160,7 @@ for g in json.load(open(a.golden)):
     bad = not near
     kl_info = None
     if bad and isinstance(gap, float):   # a real divergence (not an error, not unpublished output): the KL gate may decide it
-        waived, why = kl_waiver(a.package, (g.get("prompt_tokens") or 0) + n)
+        waived, why = kl_waiver(a.package, len(ids_p) + n)
         if waived:
             bad, kl_info = False, why
     rows.append({"kl_info": kl_info, "prompt": g["prompt"][:80], "prompt_tokens": g.get("prompt_tokens"), "golden_tokens": len(gold), "matched": n,
