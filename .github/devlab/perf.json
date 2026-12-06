@@ -1,62 +1,179 @@
 {
- "_comment": "Qwen4-35B-A3B on the R9700 at 262144 context, follow-up of run 47463598210 (func, ktest, vtest, ABBA perf vs the live set, long rows, 4 streams and full gates of the generated package; programs b04f2881): kernel tests with the windowed-histogram and tie cases of the split selection (programs unchanged), a full-context completion at the R9700 preset's context (the first run's fullctx took the default preset's), and full gates of the live hand-made R9700 set (live, 0d30b911) for the agent gates' attribution. Strix Halo is carried over (its program set does not change).",
- "memory_bytes": 72000000000,
+ "_comment": "UD-Q4_K_XL: the live loom-fun card vs the staged package (MTP depth 2 as built, 3 as the live card), one Strix job, every row greedy and under the recommended sampling (t1_p0.95_k20, fixed seeds, the same on both), thinking off on both; 512k elastic and fixed, 32k presets. Second job: the same rows with thinking on (the UD cards' default), live and staged alike.",
+ "memory_bytes": 84000000000,
  "llama_spec": "matched",
- "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
+ "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@2bbcfbcb22a89e86a6d834532a657f828fd6a7bc",
  "kit": null,
  "llamacpp": "b1397",
- "llamacpp_vulkan": "b12973",
  "jobs": [
   {
-   "name": "qwen4-35b-a3b-r9700-256k-ktest",
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
-   "require_preset_r9700": true,
+   "name": "ud-q4xl-live-ab",
+   "runner": "strix",
+   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@2bbcfbcb22a89e86a6d834532a657f828fd6a7bc",
+   "memory_bytes": 84000000000,
    "kit": null,
    "llamacpp": "b1397",
-   "llamacpp_vulkan": "b12973",
-   "memory_bytes_r9700": 34000000000,
-   "served_context": 262144,
    "variants": [
     {
-     "name": "gen",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74"
+     "name": "live",
+     "card": "loom-fun/Qwen4-35B-A3B-UD-Q4_K_XL-loom@c69b59dccf839ca512d7c9d7dbda2a24893cc1d1"
+    },
+    {
+     "name": "card"
+    },
+    {
+     "name": "d3",
+     "execution": {
+      "draft_depth": 3
+     }
+    },
+    {
+     "name": "c512k",
+     "execution": {
+      "context_capacity": 524288
      },
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80"
-     ],
-     "memory_bytes": 33800000000,
+     "memory_bytes": 56000000000,
      "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
+      "--pool_backing=elastic"
      ]
     },
     {
-     "name": "live",
-     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@0d30b911492509dbda5bb6534ab5c82f6a3e7096",
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ]
+     "name": "c512kf",
+     "execution": {
+      "context_capacity": 524288
+     },
+     "memory_bytes": 70000000000
+    },
+    {
+     "name": "c32k",
+     "execution": {
+      "context_capacity": 32768
+     },
+     "memory_bytes": 40000000000
     }
    ],
    "steps": [
-    "ktest:gen",
-    "fullctx:gen:262056",
-    "gates:live:full"
+    "func:live",
+    "func:card",
+    "func:c512k",
+    "func:c32k",
+    "perf:c32k:1",
+    "perf:live:1",
+    "perf:card:1",
+    "perf:d3:1",
+    "perf:live:1",
+    "perf:card:1",
+    "perf:d3:1",
+    "perf:live:1",
+    "perf:card:1",
+    "perf:d3:1",
+    "perf:live:1:long",
+    "perf:card:1:long",
+    "perf:d3:1:long",
+    "perf:live:1:long",
+    "perf:card:1:long",
+    "perf:d3:1:long",
+    "perf:live:1:long",
+    "perf:card:1:long",
+    "perf:d3:1:long",
+    "perf+s:live:1",
+    "perf+s:card:1",
+    "perf+s:d3:1",
+    "perf+s:live:1",
+    "perf+s:card:1",
+    "perf+s:d3:1",
+    "perf+s:live:1",
+    "perf+s:card:1",
+    "perf+s:d3:1",
+    "perf+s:live:1:long",
+    "perf+s:card:1:long",
+    "perf+s:d3:1:long",
+    "perf+s:live:1:long",
+    "perf+s:card:1:long",
+    "perf+s:d3:1:long",
+    "perf+s:live:1:long",
+    "perf+s:card:1:long",
+    "perf+s:d3:1:long",
+    "c4:live",
+    "c4:card",
+    "c4:d3",
+    "c4+s:live",
+    "c4+s:card",
+    "c4+s:d3",
+    "fullctx:c512k",
+    "fullctx:c512kf"
    ],
-   "runner": "r9700"
+   "sampling": "t1_p0.95_k20",
+   "thinking": "off"
+  },
+  {
+   "name": "ud-q4xl-live-ab-on",
+   "runner": "strix",
+   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@2bbcfbcb22a89e86a6d834532a657f828fd6a7bc",
+   "memory_bytes": 84000000000,
+   "kit": null,
+   "llamacpp": "b1397",
+   "variants": [
+    {
+     "name": "live",
+     "card": "loom-fun/Qwen4-35B-A3B-UD-Q4_K_XL-loom@c69b59dccf839ca512d7c9d7dbda2a24893cc1d1"
+    },
+    {
+     "name": "card"
+    },
+    {
+     "name": "d3",
+     "execution": {
+      "draft_depth": 3
+     }
+    }
+   ],
+   "steps": [
+    "perf:live:1",
+    "perf:card:1",
+    "perf:d3:1",
+    "perf:live:1",
+    "perf:card:1",
+    "perf:d3:1",
+    "perf:live:1",
+    "perf:card:1",
+    "perf:d3:1",
+    "perf:live:1:long",
+    "perf:card:1:long",
+    "perf:d3:1:long",
+    "perf:live:1:long",
+    "perf:card:1:long",
+    "perf:d3:1:long",
+    "perf:live:1:long",
+    "perf:card:1:long",
+    "perf:d3:1:long",
+    "perf+s:live:1",
+    "perf+s:card:1",
+    "perf+s:d3:1",
+    "perf+s:live:1",
+    "perf+s:card:1",
+    "perf+s:d3:1",
+    "perf+s:live:1",
+    "perf+s:card:1",
+    "perf+s:d3:1",
+    "perf+s:live:1:long",
+    "perf+s:card:1:long",
+    "perf+s:d3:1:long",
+    "perf+s:live:1:long",
+    "perf+s:card:1:long",
+    "perf+s:d3:1:long",
+    "perf+s:live:1:long",
+    "perf+s:card:1:long",
+    "perf+s:d3:1:long",
+    "c4:live",
+    "c4:card",
+    "c4:d3",
+    "c4+s:live",
+    "c4+s:card",
+    "c4+s:d3"
+   ],
+   "sampling": "t1_p0.95_k20",
+   "thinking": "on"
   }
  ]
 }

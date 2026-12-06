@@ -7,7 +7,7 @@ two or three lines; if they disagree with this file, this file wins and the othe
 
 ## Contents
 
-Drafting (rules 1-2); which configuration each row runs (3-6); reading the result (7-9); card text and publishing (10-12); A/B verdicts and evidence (13-14); safetensors cards (15); reference engines are invariant inputs (16); unchanged inputs keep their measurements (17); a non-default power mode re-measures every engine (18).
+Drafting (rules 1-2); which configuration each row runs (3-6); reading the result (7-9); card text and publishing (10-12); A/B verdicts and evidence (13-14); safetensors cards (15); reference engines are invariant inputs (16); unchanged inputs keep their measurements (17); a non-default power mode re-measures every engine (18); sampled rows (19); like-for-like engines (20).
 
 ## Drafting (one choice per model)
 
@@ -114,6 +114,25 @@ Drafting (rules 1-2); which configuration each row runs (3-6); reading the resul
 17. **Unchanged inputs keep their measurements (owner rule).** A stored row stays valid, and is reused, while every input it measured is unchanged, on the same GPU type (`strix-halo`, `radeon-r9700`, ...; any runner of that type): the model files (the GGUF, its drafter or MTP head, and for Loom the package programs), the engine binary (the llama.cpp build tag per backend, ROCm and Vulkan; the hrx-loom version), and the run configuration (llama.cpp server flags and drafting classification, Loom preset and wait mode). Never re-run a row only to have it "in the same job". An SDK or package change re-measures Loom only, never llama.cpp; a card reuses its stored llama.cpp rows; an old-vs-new A/B compares against the old package's stored rows and runs a same-runner ABBA job (rule 13) only to confirm a row that moved beyond its band (`methodology.json` `rows`). The card names each side's run and date, so a cross-job comparison is stated. Re-measure only when an input changed, the stored row came from a `degraded_runner`, or the row was never measured. Loom rows and gates are keyed by the package's programs (`programs_sha256`) and the settings the GPU serves them with, not by the job or the org: a row or gate measured in any DevLab job on a build with the same programs, served settings and SDK counts for the card, including a build measured before the package was staged, and a card update measures only what the card still lacks (loom-fleet `publish.md`, "Fill missing evidence"). A changed setting that no measured request depends on (a higher `max_tokens`) keeps every row and gate; only the check of that setting runs.
 
 18. **Each card measures its rows in one recorded setup, and a card measured at a non-default power mode re-measures every baseline at that power, in the same job (owner rule).** Where a card's rows are measured is recorded per card and GPU in `.github/nightly-models.json` `bench` (a named local machine, its power mode, notes for whoever measures); a GPU it does not name is measured on DevLab at the device's default power. Every update re-measures in that setup and no other (a DevLab card never gets a local bench, a 123 W card is never filled with DevLab rows); `make_info.py build` stamps it into `info.json`, the card states it above the table, and `card_lib.validate` refuses a row from another setup. Changing a card's setup is the owner's decision. The platform power mode is an input of every row (rule 17): a Strix Halo in BIOS performance mode (~123 W sustained, local GMKtec EVO-X2) is not the DevLab runners' 85 W mode, so no row measured at another power (a stored DevLab llama.cpp row, an older Loom session) may sit in that GPU's table. The one job (`devlab_perf.sh` with `LOCAL_HF_CACHE=1 POWER_LOG=1`) measures Loom, llama.cpp ROCm and Vulkan (and any further engine shown, e.g. Gufo on its own model) interleaved, logs package power and GPU clock through every step (`power_steps.py`: median W / GHz per engine; steps outside the band are stated), and is ingested with `make_info.py perf --source-kind local --power-mode MODE --power-evidence power_steps.json` (refused without them). The card names the machine, the power mode, each engine's measured power and the DevLab runners' mode; the roofline of that GPU uses the same mode (`make_info.py roofline --power MODE`, spec peak shown). Other GPUs' rows keep their DevLab sources.
+
+
+19. **Speed rows under the model's recommended sampling (owner rule).** decode, decode_2k, decode_32k and streams4 are measured twice:
+    greedy (the rows of rules 3-5) and under the model's recommended sampling (`decode_sampled`, `decode_2k_sampled`, `decode_32k_sampled`,
+    `streams4_sampled`). The setting is the card's own recommended sampling (`model.json` first preset `options.sampling`), else the job's
+    `"sampling"` (`sampling_setting.py` syntax: `t1_p0.95_k20` = temperature 1.0, top_p 0.95, top_k 20), with fixed seeds, the same request
+    fields on every engine in the same job (`devlab_perf.sh` `+s` steps: `perf+s`, `c4+s`, `llama+s`, `llamac4+s`, `vllm+s`, `gufoperf+s`,
+    `gufoc4+s`, ...), and the sessions rule of rule 5 and the faster-load rule 4 as the greedy rows. One session holds one setting
+    (`make_info.py perf` refuses two). The card shows each sampled row above its greedy row, which is then labelled greedy; each sampled
+    row's drafting acceptance is its own (roofline and REPORT.md). Prefill stays one row: sampling does not change it. *Why: the sampled
+    rows are what a user gets by default; greedy rows stay beside them as the reproducible reference.*
+
+20. **Like-for-like engines (owner rule).** A baseline engine's column and lines show on a card only when the engine ran the card's own
+    weights: the same file (sha256), or a GGUF of the same quant (`card_lib.like_for_like`). llama.cpp (every backend) and vLLM run the
+    card's own file. An engine on its own model file (Gufo) records the quant it ran (`make_info.py perf --baseline-model-quant`, default
+    read from the file name); a session with no recorded quant takes it from its model file's name, and an engine whose quant is unknown
+    (neither recorded nor readable from the name) does not show.
+    So a Gufo measured on a UD quant shows on the cards of that UD quant and not on a Q4_K_M card. The engine's session stays in
+    `info.json` and REPORT.md (provenance), never in the card's table. *Why: a margin against another quant compares two models.*
 
 Local qualification (`qualify.sh`, `llama_spec_tune.py`, `tune.py`) is a development loop: its tables guide the optimizer, are
 not card numbers, and may try configurations the card rule excludes. Audit a card with `matched_spec.rule_violations`.
