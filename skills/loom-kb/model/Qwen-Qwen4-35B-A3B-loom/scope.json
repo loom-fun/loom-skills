@@ -330,6 +330,22 @@
     "decode.quant.q8_lanes": 8
    },
    "evidence": "qwen4-strix-decprod2 lane, local Strix Halo, on qwen4-strix-s15 be91b29c (draft depth 2, dedup_live, first_max). Exact: kernel tests moe_route_xt t1/t4/t6 on layers 0 and 5 (real weights) give g_moe_route's ids and weights and g_moe_shared_gate_f32's sg at atol 0, negative control (no xt launch) fails; moe_chain_0/5 pass with the 8-lane g_quant_q8; g_quant_q8 old-vs-new A/B bit-exact on 8 shapes (4x512 .. 4x8192, 3x64), negative control fails. HAL dec profile at depth 3 (s15 cb9aec60): router 19.76 us + shared gate 2.04 us -> g_moe_route_xt 9.94 + g_moe_route_xk_sg 7.49 us per MoE layer (router bucket 0.94 -> 0.77 ms per verify step); g_quant_q8 3.3-4.7 -> 1.2-1.9 us per launch (0.44 -> 0.19 ms per step). End to end at depth 2, one server per config, ABBA + BAAB (perf.sh both + c4_steady, seed 7), medians base -> new: decode 90.35 -> 93.15 tok/s (+3.0 %), decode_2k 96.0 -> 98.2 (+2.4 %), decode_32k 78.0 -> 79.4 (+1.8 %), c4_steady 189.6 -> 189.8 (+0.1 %), prefill 1k..32k -0.9 .. 0 %. At depth 3 (cb9aec60, ABBA): decode +3.8 %, decode_2k +3.2 %, decode_32k +2.0 %, c4 +3.2 %. Keyed to Strix Halo: the R9700 program set is not measured with them."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "decode.attn.rope_spread": 3,
+    "decode.spec.gdn_lazy_fold": true,
+    "decode.spec.gdn_fold_unroll": 2,
+    "qsa.decode.attend_kvonce": true,
+    "qsa.decode.chunk_span": true,
+    "decode.attn.rope_qg": true
+   },
+   "evidence": "qwen4-strix-decattn lane, local Strix Halo, on the s15 head be91b29c (draft depth 2, dedup_live, prep first_max). All four bit-exact: GPU kernel tests with real weights qk_rope x3, gdn_fold_defer (+ _recqk), qsa_attend_kvonce, with negative controls gdn_lazy_fold_negcontrol and qsa_attend_kvonce_negcontrol that fail (8/8); greedy acceptance identical to the base in every run (0.500 / 0.679 / 0.512). HAL (depth 3, s13 stack): g_gdn_recurrence_rec 27.5 -> 24.4 us short, 28.0 -> 25.0 at 2k, 28.1 -> 24.7 at 32k (lazy fold: the 2 MiB state write only when the pending steps no longer fit 8; unroll 2: both steps' loads first; unroll 8 is slower, 26.4 us); qsa_attend_split 80.7 -> 68.9 us at 2k, 87.5 -> 71.7 at 32k (each iteration's K / V rows staged in LDS once per workgroup); g_qk_rope_store 8.0 -> 6.6 us. End to end at depth 2 vs the s15 head, perf.sh seed 7, one server per config, interleaved base / new / new / base: decode 90.65 -> 91.50 tok/s (+0.9 %), decode_2k 95.98 -> 97.62 (+1.7 %), decode_32k 78.04 -> 79.62 (+2.0 %), c4_steady 189.0 -> 196.8 (inside its run-to-run band). gfx11 program sets only (the R9700 programs are byte-identical). qsa.decode.chunk_span (aa754bee, the lane's c7 set): grid from the pass's bounded span, same kernel body, bit-identical. decode.attn.rope_qg: exact on Strix Halo (-0.088 ms per verify step at depth 3, local HAL) and on the R9700 program set (DevLab run 47621117575: kernel tests 117/117, A/B greedy texts byte-identical, decode +0.6 %); keyed to Strix Halo here."
   }
  ]
 }

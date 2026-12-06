@@ -1943,6 +1943,10 @@ if cfg.get("recurrent_layers") and cfg.get("draft") and _defer_on(gdn_geometry(c
     AW = ((2 * len([0, 1, 2])) * LBd + Gd["pend_base"] + _PH + _FW * (HK * DK + VD + HV) * 4 + 255) // 256 * 64   # f32 words of the arena
     r1 = [(4, 10, 2, True), (4, 20, 4, False), (3, 30, 1, False)]   # (length, start, accepted, at the fork)
     r2 = [(4, 3), (3, 1), (4, 4)]                                      # (length, accepted) of the second verification
+    from gen_gdn import lazy_enabled as _lazy_on
+    LZ = _lazy_on()   # decode.spec.gdn_lazy_fold: the second verification's middle span (4 pending + 5 > FOLD_W) writes, the others append
+    if LZ:
+        r2 = [(5, 2), (3, 1), (3, 3)]
     ns = len(r1); t = sum(L for L, _, _, _ in r1); assert t == sum(L for L, _ in r2)
     qkv1 = rng.standard_normal((t, C)).astype(np.float32); qkv2 = rng.standard_normal((t, C)).astype(np.float32)
     al1, be1, al2, be2 = (rng.standard_normal((t, HV)).astype(np.float32) for _ in range(4))
@@ -1956,7 +1960,7 @@ if cfg.get("recurrent_layers") and cfg.get("draft") and _defer_on(gdn_geometry(c
         m[0] = ns
     m3[0] = ns + 1
     i1 = np.zeros((t, 4), np.int32); i2 = np.zeros((t, 4), np.int32)
-    raw2 = np.zeros((t, HV, DV)); f1 = f2 = 0
+    raw2 = np.zeros((t, HV, DV)); raw2n = np.zeros((t, HV, DV)); f1 = f2 = 0
     for si, ((L1, p0, a1, fork), (L2, a2)) in enumerate(zip(r1, r2)):
         rd, wr = 2 * si * LBd, (2 * si + 1) * LBd
         origins[si] = [rd, wr, 0, p0, 0] if fork else [rd, rd, 0, 0, 0]
@@ -1970,24 +1974,28 @@ if cfg.get("recurrent_layers") and cfg.get("draft") and _defer_on(gdn_geometry(c
         # numpy: the second verification's outputs from the state after the first one's accepted steps
         full = np.concatenate([h0, qkv1[f1:f1 + a1], qkv2[f2:f2 + L2]], 0).astype(np.float64)
         rows = [(qkv1, al1, be1, f1 + i) for i in range(a1)] + [(qkv2, al2, be2, f2 + i) for i in range(L2)]
-        S = S0.astype(np.float64)
-        for n, (_, al, be, ti) in enumerate(rows):
-            cv = (full[n:n + K] * conv_w.T).sum(0); sv = cv / (1 + np.exp(-cv))
-            qs_, ks_, vs_ = sv[:HK * DK].reshape(HK, DK), sv[HK * DK:2 * HK * DK].reshape(HK, DK), sv[2 * HK * DK:].reshape(HV, DV)
-            qs_ = qs_ / np.sqrt((qs_ ** 2).sum(-1, keepdims=True) + eps) / np.sqrt(DK); ks_ = ks_ / np.sqrt((ks_ ** 2).sum(-1, keepdims=True) + eps)
-            for h in range(HV):
-                kh = (h // (HV // HK) if G_GROUPED else h % HK)
-                St = S[h] * np.exp(np.log1p(np.exp(float(al[ti, h]) + dt[h])) * a_log[h])
-                d = (vs_[h] - St @ ks_[kh]) / (1 + np.exp(-float(be[ti, h])))
-                S[h] = St + np.outer(d, ks_[kh])
-                if n >= a1:
-                    raw2[ti, h] = S[h] @ qs_[kh]
+        for neg in (False, True):   # neg: without the first verification's accepted steps (a dropped pending fold)
+          S = S0.astype(np.float64)
+          for n, (_, al, be, ti) in enumerate(rows):
+              if neg and n < a1:
+                  continue
+              cv = (full[n:n + K] * conv_w.T).sum(0); sv = cv / (1 + np.exp(-cv))
+              qs_, ks_, vs_ = sv[:HK * DK].reshape(HK, DK), sv[HK * DK:2 * HK * DK].reshape(HK, DK), sv[2 * HK * DK:].reshape(HV, DV)
+              qs_ = qs_ / np.sqrt((qs_ ** 2).sum(-1, keepdims=True) + eps) / np.sqrt(DK); ks_ = ks_ / np.sqrt((ks_ ** 2).sum(-1, keepdims=True) + eps)
+              for h in range(HV):
+                  kh = (h // (HV // HK) if G_GROUPED else h % HK)
+                  St = S[h] * np.exp(np.log1p(np.exp(float(al[ti, h]) + dt[h])) * a_log[h])
+                  d = (vs_[h] - St @ ks_[kh]) / (1 + np.exp(-float(be[ti, h])))
+                  S[h] = St + np.outer(d, ks_[kh])
+                  if n >= a1:
+                      (raw2n if neg else raw2)[ti, h] = S[h] @ qs_[kh]
         f1 += L1; f2 += L2
     w0, pr = origins[0][1], r1[0][1] + r1[0][2] + r2[0][1]
     origins[ns] = [w0, 2 * ns * LBd, 0, pr, 0]; m3[4 + 9 * ns:4 + 9 * ns + 9] = [1, pr, 0, ns, 0, 0, 0, 0, 0]
     for n, a in [("gd_m1", m1), ("gd_c1", c1), ("gd_m2", m2), ("gd_c2", c2), ("gd_m2p", m2p), ("gd_m3", m3), ("gd_orig", origins.reshape(-1).view(np.int32)),
                  ("gd_i1", i1), ("gd_i2", i2), ("gd_arena", arena), ("gd_q1", qkv1), ("gd_q2", qkv2), ("gd_al1", al1), ("gd_be1", be1),
-                 ("gd_al2", al2), ("gd_be2", be2), ("gd_raw2", raw2.reshape(t, VD).astype(np.float32))]:
+                 ("gd_al2", al2), ("gd_be2", be2), ("gd_raw2", raw2.reshape(t, VD).astype(np.float32)),
+                 ("gd_raw2n", raw2n.reshape(t, VD).astype(np.float32))]:
         save(n, a)
     from gen_gdn import FOLD_W as _FW
     AT = f"tensor<{AW}xf32>"; MT = f"tensor<{4 + 9 * ns}xi32>"; OT = f"tensor<{10 * (ns + 1)}xi32>"; IT = f"tensor<{t}x4xi32>"
@@ -2020,6 +2028,11 @@ if cfg.get("recurrent_layers") and cfg.get("draft") and _defer_on(gdn_geometry(c
         return s
     fin = lambda ar: (f"  kernel.launch @g_gdn_flush[%spans3, %layers](%t, %spans3, %m3, %orig, {ar}) : {TWO}, {M3}, {OT}, {AT})\n"
                       f"  kernel.launch @g_gdn_pend_clear[%spans3, %layers](%t, %spans3, %m3, %orig, {ar}) : {TWO}, {M3}, {OT}, {AT})\n")
+    # lazy: the pending blocks differ by design (the eager rounds clear them), so the final states are compared through a replay of the
+    # second verification after the flush (its outputs read every slot's final state), bit-exact
+    LZ3 = (rnd("%ae", "%m2", "%c2", "%i2", "%q2", "%al2", "%be2", "e3", False, None)
+           + rnd("%ad", "%m2", "%c2", "%i2", "%q2", "%al2", "%be2", "d3", False, None)) if LZ else ""
+    LZEQ = (f"  check.expect.equal actual(%rd3) expected(%re3) : {VT}\n" if LZ else f"  check.expect.equal actual(%ad) expected(%ae) : {AT}\n")
     cases.append(f"""check.case public @gdn_fold_defer {{
   %t = check.literal value({t}) : index
   %spans = check.literal value({ns}) : index
@@ -2038,9 +2051,28 @@ if cfg.get("recurrent_layers") and cfg.get("draft") and _defer_on(gdn_geometry(c
   %w = check.file.read.npy path("g_conv_w.npy") : tensor<{C * K}xf32>
   %a = check.file.read.npy path("g_a.npy") : tensor<{HV}xf32>
   %dt = check.file.read.npy path("g_dt.npy") : tensor<{HV}xf32>
-{rnd("%ae", "%m1", "%c1", "%i1", "%q1", "%al1", "%be1", "e1", True, "%m2p")}{rnd("%ae", "%m2", "%c2", "%i2", "%q2", "%al2", "%be2", "e2", True, "%m3")}{fin("%ae")}{rnd("%ad", "%m1", "%c1", "%i1", "%q1", "%al1", "%be1", "d1", False, None)}{rnd("%ad", "%m2", "%c2", "%i2", "%q2", "%al2", "%be2", "d2", False, None)}{fin("%ad")}  check.expect.equal actual(%rd2) expected(%re2) : {VT}
-  check.expect.equal actual(%ad) expected(%ae) : {AT}
-  check.expect.close actual(%rd2) expected(%eraw2) atol(1.0e-4) rtol(2.0e-3) nan(different) : {VT}
+{rnd("%ae", "%m1", "%c1", "%i1", "%q1", "%al1", "%be1", "e1", True, "%m2p")}{rnd("%ae", "%m2", "%c2", "%i2", "%q2", "%al2", "%be2", "e2", True, "%m3")}{fin("%ae")}{rnd("%ad", "%m1", "%c1", "%i1", "%q1", "%al1", "%be1", "d1", False, None)}{rnd("%ad", "%m2", "%c2", "%i2", "%q2", "%al2", "%be2", "d2", False, None)}{fin("%ad")}{LZ3}  check.expect.equal actual(%rd2) expected(%re2) : {VT}
+{LZEQ}  check.expect.close actual(%rd2) expected(%eraw2) atol(1.0e-4) rtol(2.0e-3) nan(different) : {VT}
+  check.return
+}}
+""")
+    if LZ:   # negative control: the lazy outputs against the outputs without the first verification's accepted steps (must FAIL)
+        cases.append(f"""check.case public @gdn_lazy_fold_negcontrol {{
+  %t = check.literal value({t}) : index
+  %spans = check.literal value({ns}) : index
+  %layer = check.literal value(0) : index
+  %layers = check.literal value(1) : index
+{"".join(f'  %{n} = check.file.read.npy path("gd_{n}.npy") : {MT}{chr(10)}' for n in ("m1", "c1", "m2", "c2"))}  %orig = check.file.read.npy path("gd_orig.npy") : {OT}
+  %i1 = check.file.read.npy path("gd_i1.npy") : {IT}
+  %i2 = check.file.read.npy path("gd_i2.npy") : {IT}
+  %ad = check.file.read.npy path("gd_arena.npy") : {AT}
+  %q1 = check.file.read.npy path("gd_q1.npy") : {XT}
+  %q2 = check.file.read.npy path("gd_q2.npy") : {XT}
+{"".join(f'  %{n} = check.file.read.npy path("gd_{n}.npy") : {HT}{chr(10)}' for n in ("al1", "be1", "al2", "be2"))}  %nraw2 = check.file.read.npy path("gd_raw2n.npy") : {VT}
+  %w = check.file.read.npy path("g_conv_w.npy") : tensor<{C * K}xf32>
+  %a = check.file.read.npy path("g_a.npy") : tensor<{HV}xf32>
+  %dt = check.file.read.npy path("g_dt.npy") : tensor<{HV}xf32>
+{rnd("%ad", "%m1", "%c1", "%i1", "%q1", "%al1", "%be1", "d1", False, None)}{rnd("%ad", "%m2", "%c2", "%i2", "%q2", "%al2", "%be2", "d2", False, None)}  check.expect.close actual(%rd2) expected(%nraw2) atol(1.0e-4) rtol(2.0e-3) nan(different) : {VT}
   check.return
 }}
 """)
