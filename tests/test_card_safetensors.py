@@ -54,7 +54,7 @@ class SafetensorsCard(unittest.TestCase):
         base = {"name": "vLLM", "version": "vllm/0.18.0", "args": None}
         old = {"kind": "devlab", "run": "43920731237", "url": "https://example.com/old"}
         new = {"kind": "devlab", "run": "44162729495", "url": "https://example.com/new"}
-        cross = {"llama": [("2026-11-16", old)], "loom": ("2026-11-17", new)}
+        cross = {"llama": [("2026-11-16", old)], "loom": [("2026-11-17", new)]}
         lines = "\n".join(render_card.methodology(base, {}, None, None, "Values are the median of 3 sessions", 3, cross=cross))
         self.assertIn("same DevLab runner type, different jobs", lines)
         self.assertIn("vLLM was not re-measured for this package", lines)
