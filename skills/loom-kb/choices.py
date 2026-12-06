@@ -1236,6 +1236,11 @@ CHOICE("qsa.attend.salias", "bool", False, "QSA_ATTEND_SALIAS", kernels=["qsa_at
        doc="qsa_attend_tiles (qsa.attend.pack 16): the S^T exchange slots alias the K tile's workgroup memory (one extra barrier "
            "after both key blocks' S^T MMAs, then the stores): 54 -> 37.6 KB of workgroup memory, 3 workgroups per WGP instead of 2 "
            "(LDS was the occupancy limit). Same arithmetic: bit-identical.")
+CHOICE("qsa.select.score_wave", "bool", False, "QSA_SCORE_WAVE", kernels=["qsa_select_tiles"], rows=ROWS_PREFILL, devices=["rdna3"],
+       from_pr="qwen4-strix-pfra",
+       doc="qsa_score_tiles_split (gfx11 qsa.select.split): each wave stages, multiplies and stores only its own 16 blocks, so the "
+           "round loop's workgroup barriers become subgroup barriers and the 4 waves run their rounds unsynchronized; the scores "
+           "are stored a half-wave per token row (64-byte segments). Same MMA operands, order and head sum: bit-identical.")
 CHOICE("qsa.proj.prefetch", "bool", False, "QSA_PROJ_PF", kernels=["qsa_index_k", "qsa_index_q"], rows=ROWS_PREFILL,
        devices=["rdna3"], from_pr="qwen4-strix-pfra",
        doc="With qsa.proj.tile64: the indexer projections' next 32-wide k step (8 x and 8 W values per lane) is loaded into "

@@ -77,6 +77,11 @@ PACK_KT = int(os.environ.get("QSA_ATTEND_KT", "0") or 0)
 # their own 16 KiB; every wave's S^T MMAs of both key blocks finish, a barrier ends the K reads, then the partials are stored.
 # 54 -> 37.6 KB of workgroup memory: 3 workgroups per WGP instead of 2 (the LDS was the occupancy limit). Same arithmetic.
 SALIAS = _on(os.environ.get("QSA_ATTEND_SALIAS", "0"))
+# choice qsa.select.score_wave (gfx11 qsa_score_tiles_split): wave w stages and multiplies only rows 16 w .. 16 w + 15 of the
+# staged keys and scores, so the round loop's workgroup barriers become subgroup barriers and each wave stores its own 16 blocks'
+# scores (a half-wave per token pair, 16 consecutive blocks per row: 64-byte segments); the 4 waves run their rounds unsynchronized.
+# Same MMA operands, order and head sum: bit-identical scores.
+SCORE_WAVE = _on(os.environ.get("QSA_SCORE_WAVE", "0"))
 assert PACK in (2, 4, 8, 16), PACK
 SPLIT_COHORT = 8      # tiles per split launch pair: 8 x 16 score rows of context / KP i32 fit the qsa_scores scratch (GSEL rows)
 SPLIT_SHARD = 4096    # positions per score workgroup of qsa_score_tiles_split_rdna4 (16 rounds of 64 blocks at KP 4)
@@ -2532,6 +2537,8 @@ def split_scores(t, score_round, R, NW, TOPB, KP, lds, off_lds, shard=SPLIT_SHAR
     t[1] = s
     t[1] = t[1].replace("  %cround = index.constant", f"  %c{16 // NW}_t = index.constant {16 // NW} : index\n  %cround = index.constant", 1)
     t[1] = t[1].replace("  %cround = index.constant", f"  %c{R // 8}_n = index.constant {R // 8} : index\n  %c{R // 8 - 1}_n1 = index.constant {R // 8 - 1} : index\n  %cround = index.constant", 1)
+    if SCORE_WAVE:
+        return _score_wave(t, score_round, R)
     t.append(f"""    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
     scf.for %r = [%round_begin to %round_end step %c1] {{
 {score_round(0)}
@@ -2549,6 +2556,39 @@ def split_scores(t, score_round, R, NW, TOPB, KP, lds, off_lds, shard=SPLIT_SHAR
           %block = index.assume %block_i [lt(%block_i, %nb_ctx)] : index
           %bits = view.load %svi[%within, %query] : view<{R}x16xi32> -> i32
           view.store %bits, %score_rows[%scratch_row, %block] : i32, view<[%scratch_rows]x[%nb_ctx]xi32>
+        }}
+      }}
+    }}
+    }}
+  }}
+  kernel.return
+}}
+""")
+    return "\n".join(t)
+
+
+def _score_wave(t, score_round, R):
+    """split_scores with choice qsa.select.score_wave: subgroup barriers in the round loop, each wave stores its own rows."""
+    rnd = score_round(0)
+    wg = "kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)"
+    assert rnd.count(wg) == 3
+    rnd = rnd.replace(wg, "kernel.barrier<workgroup> scope(subgroup) ordering(acq_rel)")
+    t.append(f"""    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    %sw_within_i = index.add %my_row0, %lane_col : index
+    %sw_within = index.assume %sw_within_i [range(%sw_within_i, 0, {R - 1})] : index
+    scf.for %r = [%round_begin to %round_end step %c1] {{
+{rnd}
+      %sw_block_i = index.madd %r, %cround, %sw_within : index
+      %sw_valid = index.cmp ult, %sw_block_i, %nvmax : index
+      scf.if %sw_valid {{
+        %sw_block = index.assume %sw_block_i [lt(%sw_block_i, %nb_ctx)] : index
+        scf.for %i = [%c0 to %c8 step %c1] {{
+          %sw_query_i = index.madd %i, %c2, %lane_half : index
+          %sw_query = index.assume %sw_query_i [range(%sw_query_i, 0, 15)] : index
+          %sw_row_i = index.madd %local_tile, %c16, %sw_query : index
+          %sw_row = index.assume %sw_row_i [lt(%sw_row_i, %scratch_rows)] : index
+          %sw_bits = view.load %svi[%sw_within, %sw_query] : view<{R}x16xi32> -> i32
+          view.store %sw_bits, %score_rows[%sw_row, %sw_block] : i32, view<[%scratch_rows]x[%nb_ctx]xi32>
         }}
       }}
     }}
