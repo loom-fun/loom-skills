@@ -25,13 +25,8 @@
     ]
    },
    "set": {
-<<<<<<< HEAD
-    "exec.context_capacity": 262144,
-    "exec.pool_capacity": 262144,
-=======
     "exec.context_capacity": 196608,
     "exec.pool_capacity": 196608,
->>>>>>> origin/qwen4-ud
     "exec.prefill_capacity": 1024,
     "exec.rows": 4,
     "exec.draft_depth": 3,
