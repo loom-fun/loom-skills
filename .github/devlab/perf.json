@@ -1,120 +1,15 @@
 {
- "_comment": "UD quants of Qwen4-35B-A3B (lane udport): one job per quant and GPU on the staged packages: func, kernel tests, full gates, perf short/long x3, 4 streams (card + nodraft), llama.cpp ROCm on the same GGUF (matched MTP drafting); Gufo on the same UD quant (Strix UD-Q4, UD-Q6); full-context completion on the R9700 preset.",
+ "_comment": "UD quants: the UD-Q6 full job on the restaged package (sampling defaults, context presets, effort off); UD-Q8 1M (fixed and elastic backing) vs 262144 in one job with Gufo on UD-Q8 tried, and full gates on both Q8 builds.",
  "memory_bytes": 84000000000,
  "llama_spec": "matched",
- "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@205ee102b2a10417961fd0493a898f93454ad214",
+ "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q6_K_XL-loom@1a0f798ca3c0a9cafe8dcde9696456c990e324e5",
  "kit": null,
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "ud-q4xl-strix",
-   "runner": "strix",
-   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@205ee102b2a10417961fd0493a898f93454ad214",
-   "memory_bytes": 84000000000,
-   "kit": null,
-   "llamacpp": "b1397",
-   "gufo": {
-    "image": "ghcr.io/gufo-org/toolboxes/gufo-runtime@sha256:5879bce86eafb25d8fcd2e60098461487b44084f5d31fd932ebf772038e7afec",
-    "model": "unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
-    "draft": "unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
-    "speculative": "mtp",
-    "projector": "unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/mmproj-BF16.gguf",
-    "context": 65536
-   },
-   "variants": [
-    {
-     "name": "card"
-    },
-    {
-     "name": "nodraft",
-     "execution": {
-      "draft_depth": 0
-     }
-    }
-   ],
-   "steps": [
-    "func:card",
-    "ktest:card",
-    "gates:card:full",
-    "perf:card:1",
-    "gufoperf:1",
-    "perf:card:1",
-    "gufoperf:1",
-    "perf:card:1",
-    "gufoperf:1",
-    "perf:card:1:long",
-    "gufoperf:1:long",
-    "perf:card:1:long",
-    "gufoperf:1:long",
-    "perf:card:1:long",
-    "gufoperf:1:long",
-    "c4:card",
-    "c4:nodraft",
-    "gufoc4",
-    "gufoc4d",
-    "llama@rocm.np1:3",
-    "llama@rocm.np1:3:long",
-    "llamac4@rocm.nodraft",
-    "llamac4@rocm"
-   ]
-  },
-  {
-   "name": "ud-q4xl-r9700",
-   "runner": "r9700",
-   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@205ee102b2a10417961fd0493a898f93454ad214",
-   "llama_kv_rocm": 40960,
-   "repeat_rows": 3,
-   "require_preset_r9700": true,
-   "memory_bytes_r9700": 33800000000,
-   "served_context": 131072,
-   "kit": null,
-   "llamacpp": "b1397",
-   "variants": [
-    {
-     "name": "card",
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ]
-    },
-    {
-     "name": "nodraft",
-     "execution": {
-      "draft_depth": 0
-     },
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ]
-    }
-   ],
-   "steps": [
-    "func:card",
-    "ktest:card",
-    "gates:card:full",
-    "perf:card:1",
-    "perf:card:1",
-    "perf:card:1",
-    "perf:card:1:long",
-    "perf:card:1:long",
-    "perf:card:1:long",
-    "c4:card",
-    "c4:nodraft",
-    "llama@rocm.np1:3",
-    "llama@rocm.np1:3:long",
-    "llamac4@rocm.nodraft",
-    "llamac4@rocm",
-    "fullctx:card"
-   ]
-  },
-  {
    "name": "ud-q6xl-strix",
    "runner": "strix",
-   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q6_K_XL-loom@dec0f78c393a41ca07f0e9a36df0d264afbb0770",
+   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q6_K_XL-loom@1a0f798ca3c0a9cafe8dcde9696456c990e324e5",
    "memory_bytes": 100000000000,
    "kit": null,
    "llamacpp": "b1397",
@@ -162,6 +57,127 @@
     "projector": "unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/mmproj-BF16.gguf",
     "context": 65536
    }
+  },
+  {
+   "runner": "strix",
+   "kit": null,
+   "llamacpp": "b1397",
+   "name": "ud-q8xl-ctx",
+   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q8_K_XL-loom@33d49838520318297d4748f12372a6a3be088e93",
+   "memory_bytes": 110000000000,
+   "gufo": {
+    "image": "ghcr.io/gufo-org/toolboxes/gufo-runtime@sha256:5879bce86eafb25d8fcd2e60098461487b44084f5d31fd932ebf772038e7afec",
+    "model": "unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf",
+    "draft": "unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf",
+    "speculative": "mtp",
+    "projector": "unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/mmproj-BF16.gguf",
+    "context": 65536
+   },
+   "variants": [
+    {
+     "name": "card"
+    },
+    {
+     "name": "el",
+     "serve_args": [
+      "--pool_backing=elastic"
+     ]
+    },
+    {
+     "name": "nodraft",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "c262",
+     "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q8_K_XL-loom@08a295f9f0489643db911a41c9405b76fe1989e3",
+     "memory_bytes": 86000000000
+    },
+    {
+     "name": "c262nd",
+     "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q8_K_XL-loom@08a295f9f0489643db911a41c9405b76fe1989e3",
+     "memory_bytes": 86000000000,
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "func:card",
+    "func:c262",
+    "perf:card:1",
+    "perf:el:1",
+    "perf:c262:1",
+    "gufoperf:1",
+    "perf:card:1",
+    "perf:el:1",
+    "perf:c262:1",
+    "gufoperf:1",
+    "perf:card:1",
+    "perf:el:1",
+    "perf:c262:1",
+    "gufoperf:1",
+    "perf:card:1:long",
+    "perf:el:1:long",
+    "perf:c262:1:long",
+    "gufoperf:1:long",
+    "perf:card:1:long",
+    "perf:el:1:long",
+    "perf:c262:1:long",
+    "gufoperf:1:long",
+    "perf:card:1:long",
+    "perf:el:1:long",
+    "perf:c262:1:long",
+    "gufoperf:1:long",
+    "c4:card",
+    "c4:el",
+    "c4:c262",
+    "c4:nodraft",
+    "c4:c262nd",
+    "gufoc4",
+    "gufoc4d",
+    "fullctx:card",
+    "fullctx:el",
+    "llama@rocm.np1:3",
+    "llama@rocm.np1:3:long",
+    "llamac4@rocm.nodraft",
+    "llamac4@rocm"
+   ]
+  },
+  {
+   "runner": "strix",
+   "kit": null,
+   "llamacpp": "b1397",
+   "name": "ud-q8xl-gates1m",
+   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q8_K_XL-loom@33d49838520318297d4748f12372a6a3be088e93",
+   "memory_bytes": 110000000000,
+   "variants": [
+    {
+     "name": "card"
+    }
+   ],
+   "steps": [
+    "ktest:card",
+    "gates:card:full"
+   ]
+  },
+  {
+   "runner": "strix",
+   "kit": null,
+   "llamacpp": "b1397",
+   "name": "ud-q8xl-gates262",
+   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q8_K_XL-loom@08a295f9f0489643db911a41c9405b76fe1989e3",
+   "memory_bytes": 86000000000,
+   "variants": [
+    {
+     "name": "card"
+    }
+   ],
+   "steps": [
+    "ktest:card",
+    "gates:card:full"
+   ]
   }
  ]
 }
