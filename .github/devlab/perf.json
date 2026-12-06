@@ -1,16 +1,16 @@
 {
- "_comment": "UD quants of Qwen4-35B-A3B (lane udport), the third package: func, kernel tests, full gates, perf short/long x3, 4 streams (card + nodraft), llama.cpp ROCm on the same GGUF (matched MTP drafting).",
- "memory_bytes": 110000000000,
+ "_comment": "udport, third UD package: the 262144-context staging package (fixed backing; 1M fixed committed 102 GiB and every request hit RESOURCE_EXHAUSTED in run 47665365665) with full steps, plus the 1M package (d728ab1a) served elastic at 110e9 (func, perf, full-context completion) to settle whether 1M fits elastic.",
+ "memory_bytes": 86000000000,
  "llama_spec": "matched",
- "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q8_K_XL-loom@d728ab1a78475b1697a90660b85849c4727a7e95",
+ "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q8_K_XL-loom@615a2f44aca8ae565dbb1cd62fa4e7bf61eddb93",
  "kit": null,
  "llamacpp": "b1397",
  "jobs": [
   {
    "name": "ud-q8xl-strix",
    "runner": "strix",
-   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q8_K_XL-loom@d728ab1a78475b1697a90660b85849c4727a7e95",
-   "memory_bytes": 110000000000,
+   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q8_K_XL-loom@615a2f44aca8ae565dbb1cd62fa4e7bf61eddb93",
+   "memory_bytes": 86000000000,
    "kit": null,
    "llamacpp": "b1397",
    "variants": [
@@ -22,6 +22,14 @@
      "execution": {
       "draft_depth": 0
      }
+    },
+    {
+     "name": "m1e",
+     "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q8_K_XL-loom@d728ab1a78475b1697a90660b85849c4727a7e95",
+     "memory_bytes": 110000000000,
+     "serve_args": [
+      "--pool_backing=elastic"
+     ]
     }
    ],
    "steps": [
@@ -36,6 +44,10 @@
     "perf:card:1:long",
     "c4:card",
     "c4:nodraft",
+    "func:m1e",
+    "perf:m1e:1",
+    "perf:m1e:1:long",
+    "fullctx:m1e",
     "llama@rocm.np1:3",
     "llama@rocm.np1:3:long",
     "llamac4@rocm.nodraft",
