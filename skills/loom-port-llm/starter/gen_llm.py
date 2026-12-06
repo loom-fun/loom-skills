@@ -2277,7 +2277,7 @@ def moe_route_overlap(text, cmd="@llm_advance", routed=False):
     b = text.find("\ncommand.def ", a + 1)
     b = len(text) if b < 0 else b
     body = text[a:b].split("\n")
-    route = re.compile(r"^ *kernel\.launch @g_moe_(route_topk_live|route_gemm_live\w*|route_gemm_a32|topk_live" + (r"|ws_records|wsgu_\w+|wsdn_\w+" if routed else "") + r")\[")
+    route = re.compile(r"^ *kernel\.launch @g_moe_(route_topk_live|route_gemm_live\w*|route_gemm_a32|topk_live" + (r"|ws_records\w*|wsgu_\w+|wsdn_\w+" if routed else "") + r")\[")
     out, i, n = [], 0, 0
     while i < len(body):
         m = re.match(r"^( *)%w_gsh_(\d+) = command\.parameter ", body[i])
@@ -6824,7 +6824,13 @@ def moe_routed(i, b, x="%h", rx="%h", out="%y"):
         if moe_route_fused():
             route_pf = (f"    kernel.launch @g_moe_route_topk_live[%t](%t, %h16, %router_{i}, %s_h, %ids, %wts, %info) : "
                         f"[index](index, buffer, view<{E * H}x{rty}>, buffer, buffer, buffer, buffer)\n")
-    if ws:
+    wsdc = ws and ws_down_combine() and SHGATE and bool(FS)   # choice moe.prefill.ws128.down_combine: the gated combine in wsdc
+    if wsdc:
+        experts_pf = f"""    kernel.launch @g_moe_ws_records_z[%t](%t, %ws_rcap, %info, %ids, %ws_recs, %pos, %ws_cnt) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+{x16}    kernel.launch @g_moe_wsgu_{gun}_k{H}[%ws_rcap](%t, %ws_rcap, %h16, %s_h, %ws_recs, %wge_{i}, {wu}, %act16) : [index](index, index, buffer, buffer, buffer, view<{sg}xi8>, view<{su}xi8>, buffer)
+    kernel.launch @g_moe_{"wsdcs" if ws_down_slab() else "wsdc"}_{fd}_k{FE}[%ws_rcap](%t, %ws_rcap, %act16, %ws_recs, %wde_{i}, %ys_sorted, %pos, %wts, %sg, {out}, %ws_cnt) : [index](index, index, buffer, buffer, view<{sd}xi8>, buffer, buffer, buffer, buffer, buffer, buffer)
+"""
+    elif ws:
         experts_pf = f"""    kernel.launch @g_moe_ws_records[%t](%t, %ws_rcap, %info, %ids, %ws_recs, %pos) : [index](index, index, buffer, buffer, buffer, buffer)
 {x16}    kernel.launch @g_moe_wsgu_{gun}_k{H}[%ws_rcap](%t, %ws_rcap, %h16, %s_h, %ws_recs, %wge_{i}, {wu}, %act16) : [index](index, index, buffer, buffer, buffer, view<{sg}xi8>, view<{su}xi8>, buffer)
     kernel.launch @g_moe_wsdn_{fd}_k{FE}[%ws_rcap](%t, %ws_rcap, %act16, %ws_recs, %wde_{i}, %ys_sorted) : [index](index, index, buffer, buffer, view<{sd}xi8>, buffer)
@@ -6855,6 +6861,32 @@ def moe_ws128():
     """choice moe.prefill.ws128 (MOE_WS128, opt-in): gen_moe_ws128's weight-stationary expert prefill (with moe.prefill.f16_chain)."""
     import gen_moe_ws128
     return gen_moe_ws128.enabled()
+
+
+def ws_drop_combine(program):
+    """choice moe.prefill.ws128.down_combine: g_moe_wsdc_* already combined into the layer output, so the g_moe_combine_sorted launch
+    that moe_routed's template puts after the experts goes (a pass over the program, so the template line stays as the examples'
+    starter patches expect it)."""
+    out, after = [], False
+    for ln in program.split("\n"):
+        if after and "kernel.launch @g_moe_combine_sorted" in ln:
+            after = False
+            continue
+        after = after or "kernel.launch @g_moe_wsdc" in ln
+        out.append(ln)
+    return "\n".join(out)
+
+
+def ws_down_combine():
+    """choice moe.prefill.ws128.down_combine (MOE_WS_DNCMB, opt-in): the gated MoE combine in the ws128 down epilogue (g_moe_wsdc_*)."""
+    import gen_moe_ws128
+    return gen_moe_ws128.down_combine()
+
+
+def ws_down_slab():
+    """choice moe.prefill.ws128.down_combine_order (MOE_WS_DNCMB_ORDER=slab): the combining down launched record-fastest (g_moe_wsdcs_*)."""
+    import gen_moe_ws128
+    return gen_moe_ws128.down_slab()
 
 
 USED_MOEWS = set()   # (gate/up fmt, down fmt) of the gen_moe_ws128 expert prefill kernels
@@ -6913,7 +6945,7 @@ def moe_alloc():
   %ys_sorted = buffer.alloca<global> align(256) %yss_size : buffer
 """ + ("""  %sg_size = index.scale %t, %b4 : index, offset -> offset
   %sg = buffer.alloca<global> align(256) %sg_size : buffer
-""" if SHGATE else "") + (gen_moe_ws128.rcap_expr(MOE["experts"]) if moe_ws128() else "")
+""" if SHGATE else "") + (gen_moe_ws128.rcap_expr(MOE["experts"], H) if moe_ws128() else "")
 
 
 def moe_kernels(row_scale, gemm_fn):
@@ -8017,6 +8049,7 @@ if __name__ == "__main__":
     TRUNK_Q8 = bool(USED_MVQ or USED_MOEQ)   # the trunk (verified path) has int8-activation matvecs; MTP_BLOCK_PREP / the bf16 proposal head add them to the MTP programs alone
     program = deepstack_wiring(program) if DEEPSTACK else program
     program = last_out_select_program(program) if LAST_OUT else program
+    program = ws_drop_combine(program) if ws_down_combine() else program
     spec_kernels = ""
     MTP_ONLY_Q8 = False
     if gen_draft.enabled():   # before the kernel list is emitted: these programs record mv / GEMM variants too

@@ -115,6 +115,17 @@
     ]
    },
    "set": {
+    "moe.prefill.ws128.lane_parity": true
+   },
+   "evidence": "qwen4-strix-pfexp lane, local Strix Halo: ws128 gate/up with the expert weights as the WMMA A operand and the lane-parity Q4_K decode (no xor-16 select, SwiGLU in-lane). Exact: variant vs default wsgu/wsdn on real layer weights atol 0 PASS, the mutant without the parity FAILS; package kernel tests with MOE_WS_PAR=1 7/7 incl. moe_ws128_negcontrol; fleet 0 of 58 programs touched. Kernel A/B, 2208 tokens, 6 interleaved rounds: median of round minima 2425 -> 2343 us (-3.4 %). perf.py seed 7, 8+8 interleaved ABBA (s+l, c4), medians base -> par: prefill 1k/2k/8k/16k/32k 2564/2874/3052/2864/2732 -> 2594/2907/3100/2911/2774 (+1.2/+1.2/+1.6/+1.6/+1.5 %), paired per round +0.6..+1.0 %; decode 83.5 -> 83.3, decode_2k 89.6 -> 89.1, decode_32k 71.3 -> 71.7, 4 streams 188.9 -> 187.5 (noise: the kernel runs in prefill only). The R9700 program set is not keyed."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
     "prefill.fuse.qg_split": true,
     "prefill.gdn.conv_qkn": true,
     "prefill.gdn.qz_conv": true

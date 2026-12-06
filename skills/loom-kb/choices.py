@@ -778,7 +778,7 @@ CHOICE("moe.route.prefill_overlap", "int", 0, "MOE_ROUTE_OVERLAP", from_pr="qwen
        kernels=["g_moe_route_topk_live", "g_moe_route_gemm_live*", "g_moe_topk_live"], rows=ROWS_PREFILL,
        doc="Schedule-only (1): in llm_advance, each MoE layer's prefill (%gemm) router + top-k launches run in command.concurrent with the "
            "shared expert (gate/up, down, shared gate), which reads the same rows and writes disjoint buffers; decode keeps its order. "
-           "=2: the ws128 records and routed expert GEMMs join the router chain. Same kernels and numerics (gen_llm.moe_route_overlap).")
+           "=2: the ws128 records and routed expert GEMMs join the router chain. Same kernels and numerics (gen_llm.moe_route_overlap). With moe.prefill.ws128.down_combine the combining down (g_moe_wsdc_*) runs after the join: it reads the shared expert's y and gate.")
 CHOICE("moe.route.prefill_a32", "bool", False, "MOE_ROUTE_A32", from_pr="qwen4-strix-rtc2",
        kernels=["g_moe_route_gemm_a32", "g_moe_route_gemm_live*", "g_moe_topk_live"], rows=ROWS_PREFILL,
        doc="Prefill (%gemm) router GEMM as one WMMA kernel per 32 tokens x 256 experts (gen_moe.route_gemm_a32, 8 waves of 32 "
@@ -802,6 +802,38 @@ CHOICE("moe.prefill.ws128.fence", "bool", True, "MOE_WS_FENCE", kernels=["g_moe_
        from_pr="qwen4-strix-moepf",
        doc="moe.prefill.ws128 down tiles: an scf.schedule.fence between the register loads of the next K step and the current MMAs, "
            "so the compiler keeps the loads ahead of the WMMA chain. Scheduling only: bit-identical either way.")
+CHOICE("moe.prefill.ws128.down_combine", "bool", False, "MOE_WS_DNCMB", kernels=["g_moe_ws_records_z", "g_moe_wsdc_*", "g_moe_combine_sorted16*"],
+       rows=ROWS_PREFILL, from_pr="qwen4-strix-pfexp",
+       doc="moe.prefill.ws128 with the gated shared expert: the routed combine runs in the down kernel's epilogue (g_moe_wsdc_*): each "
+           "route's 128-column f16 slice is stored, then a device-scope arrival counter per (token, column tile) picks the 8th arriver, "
+           "which sums the token's slices in route order exactly as g_moe_combine_sorted16 (y = sg * y + sum_k w_k ys_k). The "
+           "combine launch goes away; g_moe_ws_records_z zeroes the counters. Bit-identical. Measured slower (Strix Halo, one layer "
+           "at 2208 tokens: q6_k down+combine 2222 -> 2370 us, q4_k 2004 -> 2119; pf2k -1.1 %, pf8k -2.6 % end to end): the down "
+           "kernel and the combine both run at 81-87 % of DRAM bandwidth, so folding the combine removes no bytes and its "
+           "gathers stall the down workgroups (arrival bookkeeping alone +41 us).")
+CHOICE("moe.prefill.ws128.down_combine_order", "str", "", "MOE_WS_DNCMB_ORDER", kernels=["g_moe_wsdcs_*"], rows=ROWS_PREFILL,
+       from_pr="qwen4-strix-pfexp",
+       doc="With moe.prefill.ws128.down_combine: 'slab' launches the combining down record-fastest (g_moe_wsdcs_*: grid x = record, "
+           "y = 128-column tile) so the workgroups in flight cover one column slab of every record and the last arriver reads the "
+           "token's 8 slices from the MALL instead of DRAM. Same math: bit-identical. Measured 5x slower (12.1 ms vs 2.3 ms per layer "
+           "at 2208 tokens): the activations of a prefill chunk (36 MB at 2208 tokens) exceed the 32 MB MALL, so every column "
+           "slab re-streams them from DRAM.")
+CHOICE("moe.prefill.ws128.weight_prefetch", "str", "0", "MOE_WS_PF", kernels=["g_moe_wsgu_*", "g_moe_wsdn_*", "g_moe_wsdc_*"],
+       rows=ROWS_PREFILL, from_pr="qwen4-strix-pfexp",
+       doc="moe.prefill.ws128 K loops: superblock sb+1's weight registers loaded during sb (1: all at the top of the iteration; 2: each "
+           "stage's packet right after that stage of sb is decoded, register-neutral). Bit-identical (kernel test vs the plain "
+           "kernels, a mutant that prefetches the current superblock fails). Measured slower on Strix Halo (one layer, 2208 tok): "
+           "gu 2346 -> 2481 (1) / 2360 -> 2572 (2), down q6_k 1677 -> 1784 / 1682 -> 1718; 1 costs registers (gu 168 -> 192, "
+           "down q6_k 176 -> 208 VGPRs), 2 puts weight loads between the activation-panel prefetches that the in-order vmcnt "
+           "waits have to drain.")
+CHOICE("moe.prefill.ws128.lane_parity", "bool", False, "MOE_WS_PAR", kernels=["g_moe_wsgu_*"], rows=ROWS_PREFILL,
+       from_pr="qwen4-strix-pfexp",
+       doc="moe.prefill.ws128 gate+up with the decoded weights as the WMMA A operand and the activations as B. gfx11 reads A row r "
+           "from lane r when r is even and from lane r+16 when r is odd, so the lane pair decodes the two 16-value halves of a "
+           "32-group by (half-wave xor row parity), swaps once and needs no select; gate and up rows land in the same lane, so "
+           "SwiGLU needs no exchange. B has no such shortcut: kept on B, the same decode fails the kernel test. Bit-identical "
+           "(kernel test vs the plain kernel, a mutant without the parity fails). Measured on Strix Halo (one layer, 2208 tok): "
+           "gu 2367 -> 2318 us min of 6 rounds, median of round minima 2425 -> 2343 (-3.4 %).")
 CHOICE("moe.prefill.ws128.ng", "int", 1, "MOE_WS_NG", kernels=["g_moe_ws_*", "g_moe_wsgu_*"], rows=ROWS_PREFILL, from_pr="qwen4-strix-moepf",
        doc="moe.prefill.ws128 gate+up: 16-column weight groups per wave (1 or 2; 2: each A fragment read from LDS feeds two groups' "
            "MMAs and the workgroup covers twice the columns). Same f32 WMMA chain per output: bit-identical.")

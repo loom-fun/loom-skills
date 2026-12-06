@@ -4457,6 +4457,12 @@ if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1":
   check.return
 }}
 """)
+            if t == 33:   # negative control: the router rows shifted by one expert (a kernel reading the wrong weight row) must fail
+                wneg = (np.roll(wbits.reshape(E_, H), 1, 0) if rbf else np.roll(wq, 1, 0)).reshape(-1)
+                save(tag + "_rtk_wneg", wneg)
+                cases.append(cases[-1].replace(f"@moe_route_{'a32' if _a32 else 'topk_live'}_{li}_{t} {{",
+                                               f"@moe_route_{'a32' if _a32 else 'topk_live'}_{li}_{t}_negcontrol {{")
+                             .replace(f'path("{tag}_rtk_w.npy")', f'path("{tag}_rtk_wneg.npy")'))
 # 7. The grouped MoE GEMMs alone (g_moe_ggu_* gate/up with a gathered A, g_moe_gdn_* down on sorted rows), launched with a
 # hand-made tile table: a full 64-row tile, a partial one, an unused tile (expert -1) and a 5-row tile, three experts, on the
 # real expert tensors. Needed where a kit has no prefill router in its tests (lfm2moe) and cheap everywhere else; plain
@@ -4638,6 +4644,44 @@ if cfg.get("moe") and 'export("g_moe_ws_records")' in _ws_t and _ws_cs and os.en
 }}
 """)
         print(f"moe_ws128 layer {li}: {fg}/{fd} (vs the f16 chain, bit-identical)")
+        for dcv in [v for v in ("wsdc", "wsdcs") if f'export("g_moe_{v}_{fd}_k{FE8}")' in _ws_t]:
+          lv8 = 'export("g_moe_combine_sorted16_lv")' in _ws_t   # a down_combine package launches no combine: no _lv copy
+          if SG8 and 'export("g_moe_ws_records_z")' in _ws_t and (lv8 or 'export("g_moe_combine_sorted16")' in _ws_t):
+              # choice moe.prefill.ws128.down_combine: records_z -> wsgu -> wsdc (combine in the down epilogue, last arriver per
+              # (token, 128-column tile)) against records -> wsgu -> wsdn -> combine_sorted16_lv (the prefill launch: padding tokens
+              # keep y), from a random shared-expert y and gate: bit-identical. Negative control: arrival counters left at 3 (not zeroed), so the 5th arriver combines before the
+              # other slices exist; it must not match.
+              nct8 = H // 128
+              if not globals().get("_WS_DC_SAVED"):
+                  _WS_DC_SAVED = True
+                  save("ws_ysh", (rng8.standard_normal((t8, H)) * 0.7).astype(np.float32))
+                  save("ws_sg", rng8.random(t8).astype(np.float32))
+                  save("ws_info_live", np.ascontiguousarray(np.concatenate([info8[:, :2], np.ones((t8, 1), np.int32), info8[:, 3:]], 1)))
+              pre = new[:new.index("  kernel.launch @g_moe_ws_records[")]
+              pre = pre.replace(f'  %sg = check.generate.fill value(1.0) : tensor<{t8}xf32>\n', f'  %sg = check.file.read.npy path("ws_sg.npy") : tensor<{t8}xf32>\n')
+              if not lv8:   # reference g_moe_combine_sorted16 (the package has no _lv form): every token live, so both forms agree
+                  pre = pre.replace('path("ws_info.npy")', 'path("ws_info_live.npy")')
+              dcl = lambda rec, cnt: (f"""  %y_d = check.file.read.npy path("ws_ysh.npy") : tensor<{t8}x{H}xf32>
+  %y_r = check.file.read.npy path("ws_ysh.npy") : tensor<{t8}x{H}xf32>
+  %cnt = check.generate.fill value({cnt}) : tensor<{t8}x{nct8}xi32>
+  %recs2 = check.generate.fill value(0) : tensor<{rw8}xi32>
+  %pos2 = check.generate.fill value(7) : tensor<{ta8}xi32>
+  %act2 = check.generate.fill value(0.0) : tensor<{ta8}x{FE8}xf16>
+  %ys2 = check.generate.fill value(0.0) : tensor<{ta8}x{H}xf16>
+""" + (f"  kernel.launch @g_moe_ws_records_z[%t](%t, %rcap, %info, %ids, %recs2, %pos2, %cnt) : [index](index, index, tensor<{t8}x4xi32>, tensor<{t8}x{KU8}xi32>, tensor<{rw8}xi32>, tensor<{ta8}xi32>, tensor<{t8}x{nct8}xi32>)\n"
+       if rec == "z" else f"  kernel.launch @g_moe_ws_records[%t](%t, %rcap, %info, %ids, %recs2, %pos2) : [index](index, index, tensor<{t8}x4xi32>, tensor<{t8}x{KU8}xi32>, tensor<{rw8}xi32>, tensor<{ta8}xi32>)\n")
+                  + f"""  kernel.launch @g_moe_wsgu_{fg}_k{H}[%rcap](%t, %rcap, %h16, %s_h, %recs2, %wg, %wu, %act2) : [index](index, index, tensor<{t8}x{H}xf16>, tensor<{t8}x2xf32>, tensor<{rw8}xi32>, {gt8}, {ut8}, tensor<{ta8}x{FE8}xf16>)
+  kernel.launch @g_moe_{dcv}_{fd}_k{FE8}[%rcap](%t, %rcap, %act2, %recs2, %wd, %ys2, %pos2, %wts, %sg, %y_d, %cnt) : [index](index, index, tensor<{ta8}x{FE8}xf16>, tensor<{rw8}xi32>, {dt8}, tensor<{ta8}x{H}xf16>, tensor<{ta8}xi32>, tensor<{t8}x{KU8}xf32>, tensor<{t8}xf32>, tensor<{t8}x{H}xf32>, tensor<{t8}x{nct8}xi32>)
+  kernel.launch @g_moe_ws_records[%t](%t, %rcap, %info, %ids, %recs, %pos_n) : [index](index, index, tensor<{t8}x4xi32>, tensor<{t8}x{KU8}xi32>, tensor<{rw8}xi32>, tensor<{ta8}xi32>)
+  kernel.launch @g_moe_wsgu_{fg}_k{H}[%rcap](%t, %rcap, %h16, %s_h, %recs, %wg, %wu, %act_n) : [index](index, index, tensor<{t8}x{H}xf16>, tensor<{t8}x2xf32>, tensor<{rw8}xi32>, {gt8}, {ut8}, tensor<{ta8}x{FE8}xf16>)
+  kernel.launch @g_moe_wsdn_{fd}_k{FE8}[%rcap](%t, %rcap, %act_n, %recs, %wd, %ys_n) : [index](index, index, tensor<{ta8}x{FE8}xf16>, tensor<{rw8}xi32>, {dt8}, tensor<{ta8}x{H}xf16>)
+  kernel.launch @g_moe_combine_sorted16{"_lv" if lv8 else ""}[%t](%t, %rcap, %ys_n, %pos_n, %wts, %sg, %y_r{", %info" if lv8 else ""}) : [index](index, index, tensor<{ta8}x{H}xf16>, tensor<{ta8}xi32>, tensor<{t8}x{KU8}xf32>, tensor<{t8}xf32>, tensor<{t8}x{H}xf32>{f", tensor<{t8}x4xi32>" if lv8 else ""})
+  check.expect.close actual(%y_d) expected(%y_r) atol(0.0) rtol(0.0) nan(different) : tensor<{t8}x{H}xf32>
+""")
+              cases.append(f"check.case public @moe_ws128_{dcv[2:]}_{li} {{\n{pre}{dcl('z', 0)}  check.return\n}}\n")
+              cases.append(f"check.case public @moe_ws128_{dcv[2:]}_negcontrol_{li} {{\n{pre}{dcl('n', 3)}  check.return\n}}\n")
+              print(f"moe_ws128 down_combine layer {li}: {dcv} {fd} (vs wsdn + combine_sorted16, bit-identical; + negcontrol)")
+
 # choice moe.decode.dedup (gen_moe.expert_mv_dd: the int8 decode expert matvecs under their usual names, one workgroup per
 # distinct expert): rows that share experts, serving-shaped: a verify step (4 rows: one with row 0's experts in another order,
 # one sharing 4, one sharing none), 4 streams x 4 rows (16 rows, every other one with row 0's experts) and 40 rows that all
