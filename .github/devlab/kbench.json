@@ -490,10 +490,8 @@
       ],
       "case_timing": true,
       "config": [],
-      "repeats": 6,
-      "tests": [
-        "test_epi.loom"
-      ],
+      "repeats": 8,
+      "tests": [],
       "args": [
         "--measure=dispatch_complete",
         "--batch-size=32",
