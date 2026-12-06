@@ -76,13 +76,15 @@ class ShellReaders(unittest.TestCase):
     def test_shell_scripts_read_package_paths_through_pkg_file(self):
         """A shell script that reads a file path out of a package's llm_config*.json gets a bare name now: pkg_file.py resolves it."""
         import re
-        pat = re.compile(r"json\.load\(open\([^)]*llm_config[^)]*\)\).*(\['gguf'\]|mmproj|\['weights'\])")
+        # a python one-liner that loads a config (inline path or argv) and takes a file key out of it, on a line naming llm_config
+        pat = re.compile(r"json\.load\(.*(\['gguf'\]|mmproj|\['weights'\])")
         bad = []
         for p in sorted(REPO.rglob("*.sh")):
             rel = str(p.relative_to(REPO))
             if rel in self.ALLOWED:
                 continue
-            bad += [f"{rel}:{n}" for n, ln in enumerate(p.read_text(errors="replace").splitlines(), 1) if pat.search(ln)]
+            bad += [f"{rel}:{n}" for n, ln in enumerate(p.read_text(errors="replace").splitlines(), 1)
+                    if "llm_config" in ln and pat.search(ln)]
         self.assertEqual(bad, [])
 
     def test_bench_common_package_resolves(self):
