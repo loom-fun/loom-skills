@@ -285,7 +285,7 @@ def _encode(dst):
 
 
 def _element_decode_encode(dst, et="bf16"):
-    """One BF16 (bf16e) or F16 (f16e: an Unsloth UD PLE conv1d) element -> dst (exact for f32_copy)."""
+    """One BF16 (bf16e) or F16 (f16e) element -> dst (exact for f32_copy)."""
     return f"""    %zero_f = scalar.constant 0.0 : f32
     %ib = index.constant 2 : offset
     %io = index.scale %g, %ib : index, offset -> offset
