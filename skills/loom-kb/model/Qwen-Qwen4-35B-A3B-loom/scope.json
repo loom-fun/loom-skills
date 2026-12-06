@@ -15,17 +15,6 @@
    "evidence": "Carried from the hand-built package of this model published on the staging Hugging Face org (generator dirty_choices draft.propose.head_rows, PROPOSE_HEAD_ROWS=65536 on both GPUs): MTP proposals read a Q4_0 copy of head rows [0, 65536) plus the 276 added-token rows (65812 rows, 76 MB per proposal round instead of the 417 MB Q6_K head); verification keeps the head. That card measured decode 77.0 tok/s (Strix Halo) and 166.25 (R9700) with it. Same value as the bartowski-Qwen3.8-27B-loom sweep's knee region (64k-80k rows)."
   },
   {
-   "when": {
-    "devices": [
-     "strix-halo"
-    ]
-   },
-   "set": {
-    "draft.propose.head": "q6_k"
-   },
-   "evidence": "With the Q8_0 MTP sidecar (ggml-org/Qwen4-35B-A3B-GGUF mtp-Qwen4-35B-A3B-Q8_0.gguf; tensor data identical to unsloth's MTP/ copy, which was measured), the proposals' head rows [0, 65536) + added tokens stay native Q6_K instead of a Q4_0 copy: local Strix Halo 123 W ABAB vs the Q4_K_M sidecar + Q4_0 rows: decode 72.9 vs 71.3 tok/s, decode_2k 79.7 vs 76.2 (acceptance 0.49 vs 0.44), decode_32k 66.7 vs 60.7; prefill tie; greedy text identical. Q8_0 sidecar alone: decode_2k 78.2."
-  },
-  {
    "when": {},
    "set": {
     "moe.decode.rows_per_wg": 4
@@ -276,6 +265,18 @@
     "prefill.hc.mix_tail": true
    },
    "evidence": "Lane pfhc (qwen4-strix-pfhc), local Strix Halo 123 W vs the s13 stack (4d8f4059), bit-exact (kernel tests hc_kl_256/512/4096 + _xp twins at atol 0 on h, h16, row scales; negcontrol without g_hc_fx16 fails): ABAB x2 seed-7 perf.py prefill pf1k/2k 2573/2882 -> 2687/3035 tok/s, pf8k/16k/32k 3094/2896/2768 -> 3234/3047/2895 (+4.4..5.3 %, every variant session above every base session); decode, decode_2k, decode_32k, c4 tie. HAL pf2k busy 364.8 -> 349.2 us/token (HC up+mix 33.7 -> 19.0, its row scales 5.7 -> 0.3), pf8k 331.6 -> 318.6; prefill energy 42.4 -> 40.6 mJ per prompt token (3.1k prompts, 3+3 sessions). R9700 not measured."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "draft.propose.head": "q4_0",
+    "draft.propose.rescore": 8
+   },
+   "evidence": "qwen4-strix-gdndec lane, local Strix Halo 123 W, perf.sh interleaved base/new/base/new: round 4 (rescore 0e8b9ad0) on the shipped card's base ef50e7ed: decode +2.0 %, decode_2k +2.2 %, c4 tie, proposal head 1.650 -> 1.344 ms/step; round 3 vs the earlier stack: decode +2.9 %, decode_2k +2.8 %, c4 +1.2 %, prefill tie; acceptance identical (0.356 / 0.495). HAL decode profile: proposal head g_head_mv_q8_pq6 543.6 us x 3 rounds -> g_head_mv_q8_p40 431 + pick 7 + g_head_mv_q8_pq6g 20 + select 2 us; head bytes per verify step 332 -> 233 MB. Exact: the re-scored rows use the Q6_K proposal kernel's arithmetic (kernel case propose_rescore, negcontrol fails), greedy text identical. Device memory: a 75.8 MB Q4_0 row copy for the screen. A 49152-row screen lost acceptance (decode_2k 0.495 -> 0.457). R9700 not keyed: unmeasured. Replaces the Strix Halo rule that kept the proposal rows Q6_K (draft.propose.head q6_k: With the Q8_0 MTP sidecar (ggml-org/Qwen4-35B-A3B-GGUF mtp-Qwen4-35B-A3B-Q8_0.gguf; tensor data identical to unsloth's MTP/ copy, which was measured), the proposals' head rows [0, 65536) + added tokens stay native Q6_K instead of a Q4_0 copy: local Strix Halo 123 W ABAB vs the Q4_K_M sidecar + Q4_0 rows: decode 72.9 vs 71.3 tok/s, decode_2k 79.7 vs 76.2 (acceptance 0.49 vs 0.44), decode_32k 66.7 vs 60.7; prefill tie; greedy text identical. Q8_0 sidecar alone: decode_2k 78.2.)"
   }
  ]
 }
