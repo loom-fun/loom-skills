@@ -627,7 +627,7 @@
      "version": "0.40.0 (37f2000)",
      "label": "Gufo (UD-Q4_K_XL)",
      "differs": [
-      "model: Gufo's own GGUF, unsloth/Qwen4-35B-A3B-GGUF UD-Q4_K_XL (revision 85a51187, the upload gufo 0.40.0 pins; shard 1 sha256 c70ce391, shard 2 419b9385); gufo 0.40.0 does not load the card's Q4_K_M (its Q4_K embedding and attention and Q5_0 per-layer table are formats Gufo's loader refuses)",
+      "model: Gufo's own GGUF, unsloth/Qwen4-35B-A3B-GGUF UD-Q4_K_XL @85a51187 (shard sha256 c70ce391, 419b9385); gufo 0.40.0 cannot load the card's Q4_K_M (Q4_K embedding and attention, Q5_0 per-layer table)",
       "drafting: Gufo's built-in MTP head (blk.40 of its own GGUF, Q5_K re-encoded to Q8_0 at load; --mtp-model = shard 1), not the card's Q4_K_M MTP sidecar",
       "engine: gufo release container 0.40.0, image sha256 5879bce8; 4 streams undrafted with --sessions 4"
      ]

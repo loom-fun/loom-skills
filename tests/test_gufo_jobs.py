@@ -83,6 +83,14 @@ class StrixCard(unittest.TestCase):
         self.assertRegex(g["version"], r"^\d+\.\d+\.\d+ \([0-9a-f]{7}\)$")
         self.assertTrue(g["label"] and g["differs"])
 
+    def test_every_caveat_passes_the_card_text_check(self):   # make_info.py rejects a caveat the card cannot show (card_lib.CAVEAT_MAX)
+        sys.path.insert(0, os.path.join(ROOT, "skills", "loom-benchmark", "scripts", "card"))
+        import card_lib
+        for m in json.load(open(os.path.join(ROOT, ".github", "nightly-models.json")))["models"]:
+            for gpu, g in (m.get("gufo") or {}).items():
+                for i, x in enumerate(g.get("differs") or []):
+                    self.assertEqual(card_lib.text_errors(f"{m['repo']} {gpu} differs[{i}]", x, card_lib.CAVEAT_MAX), [])
+
     def test_full_job(self):
         j = strix("--baselines", QWEN4)
         self.assertEqual(set(j["gufo"]), set(job_presets.GUFO_KEYS))
