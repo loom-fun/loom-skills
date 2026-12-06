@@ -4517,6 +4517,11 @@ if cfg.get("moe") and 'export("g_moe_ws_records")' in _ws_t and _ws_cs and os.en
         if fd in seen8 or fg != fu or f'export("g_moe_wsdn_{fd}_k{FE8}")' not in _ws_t or f'export("g_moe_wsgu_{fg}_k{H}")' not in _ws_t:
             continue
         seen8.add(fd); tg = f"ws{li}"
+        def _ws_p256(fg):   # choice moe.prefill.ws128.pair256: the 256-route launch of the paired records
+            if f'export("g_moe_wsgu_{fg}_k{H}_p256")' not in _ws_t:
+                return ""
+            return (f"  kernel.launch @g_moe_wsgu_{fg}_k{H}_p256[%rcap](%t, %rcap, %h16, %s_h, %recs, %wg, %wu, %act_n) : [index](index, index, "
+                    f"tensor<{t8}x{H}xf16>, tensor<{t8}x2xf32>, tensor<{rw8}xi32>, {gt8}, {ut8}, tensor<{ta8}x{FE8}xf16>)\n")
         wg8, wu8, wd8 = raw(b + "ffn_gate_exps.weight"), raw(b + "ffn_up_exps.weight"), raw(b + "ffn_down_exps.weight")
         for n, a in (("_wg", wg8), ("_wu", wu8), ("_wd", wd8)):
             save(tg + n, a)
@@ -4540,7 +4545,7 @@ if cfg.get("moe") and 'export("g_moe_ws_records")' in _ws_t and _ws_cs and os.en
   %y_n = check.generate.fill value(0.0) : tensor<{t8}x{H}xf32>
   kernel.launch @g_moe_ws_records[%t](%t, %rcap, %info, %ids, %recs, %pos_n) : [index](index, index, tensor<{t8}x4xi32>, tensor<{t8}x{KU8}xi32>, tensor<{rw8}xi32>, tensor<{ta8}xi32>)
   kernel.launch @g_moe_wsgu_{fg}_k{H}[%rcap](%t, %rcap, %h16, %s_h, %recs, %wg, %wu, %act_n) : [index](index, index, tensor<{t8}x{H}xf16>, tensor<{t8}x2xf32>, tensor<{rw8}xi32>, {gt8}, {ut8}, tensor<{ta8}x{FE8}xf16>)
-  kernel.launch @g_moe_wsdn_{fd}_k{FE8}[%rcap](%t, %rcap, %act_n, %recs, %wd, %ys_n) : [index](index, index, tensor<{ta8}x{FE8}xf16>, tensor<{rw8}xi32>, {dt8}, tensor<{ta8}x{H}xf16>)
+{_ws_p256(fg)}  kernel.launch @g_moe_wsdn_{fd}_k{FE8}[%rcap](%t, %rcap, %act_n, %recs, %wd, %ys_n) : [index](index, index, tensor<{ta8}x{FE8}xf16>, tensor<{rw8}xi32>, {dt8}, tensor<{ta8}x{H}xf16>)
   kernel.launch @g_moe_combine_sorted16[%t](%t, %rcap, %ys_n, %pos_n, %wts, {SGA}%y_n) : [index](index, index, tensor<{ta8}x{H}xf16>, tensor<{ta8}xi32>, tensor<{t8}x{KU8}xf32>, {SGT}tensor<{t8}x{H}xf32>)
 """
         old = f"""  %max_tiles = check.literal value({mt8}) : index
@@ -4612,7 +4617,7 @@ if cfg.get("moe") and 'export("g_moe_ws_records")' in _ws_t and _ws_cs and os.en
   kernel.launch @g_moe_{dcv}_{fd}_k{FE8}[%rcap](%t, %rcap, %act2, %recs2, %wd, %ys2, %pos2, %wts, %sg, %y_d, %cnt) : [index](index, index, tensor<{ta8}x{FE8}xf16>, tensor<{rw8}xi32>, {dt8}, tensor<{ta8}x{H}xf16>, tensor<{ta8}xi32>, tensor<{t8}x{KU8}xf32>, tensor<{t8}xf32>, tensor<{t8}x{H}xf32>, tensor<{t8}x{nct8}xi32>)
   kernel.launch @g_moe_ws_records[%t](%t, %rcap, %info, %ids, %recs, %pos_n) : [index](index, index, tensor<{t8}x4xi32>, tensor<{t8}x{KU8}xi32>, tensor<{rw8}xi32>, tensor<{ta8}xi32>)
   kernel.launch @g_moe_wsgu_{fg}_k{H}[%rcap](%t, %rcap, %h16, %s_h, %recs, %wg, %wu, %act_n) : [index](index, index, tensor<{t8}x{H}xf16>, tensor<{t8}x2xf32>, tensor<{rw8}xi32>, {gt8}, {ut8}, tensor<{ta8}x{FE8}xf16>)
-  kernel.launch @g_moe_wsdn_{fd}_k{FE8}[%rcap](%t, %rcap, %act_n, %recs, %wd, %ys_n) : [index](index, index, tensor<{ta8}x{FE8}xf16>, tensor<{rw8}xi32>, {dt8}, tensor<{ta8}x{H}xf16>)
+{_ws_p256(fg)}  kernel.launch @g_moe_wsdn_{fd}_k{FE8}[%rcap](%t, %rcap, %act_n, %recs, %wd, %ys_n) : [index](index, index, tensor<{ta8}x{FE8}xf16>, tensor<{rw8}xi32>, {dt8}, tensor<{ta8}x{H}xf16>)
   kernel.launch @g_moe_combine_sorted16{"_lv" if lv8 else ""}[%t](%t, %rcap, %ys_n, %pos_n, %wts, %sg, %y_r{", %info" if lv8 else ""}) : [index](index, index, tensor<{ta8}x{H}xf16>, tensor<{ta8}xi32>, tensor<{t8}x{KU8}xf32>, tensor<{t8}xf32>, tensor<{t8}x{H}xf32>{f", tensor<{t8}x4xi32>" if lv8 else ""})
   check.expect.close actual(%y_d) expected(%y_r) atol(0.0) rtol(0.0) nan(different) : tensor<{t8}x{H}xf32>
 """)

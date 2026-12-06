@@ -6743,7 +6743,7 @@ def moe_routed(i, b, x="%h", rx="%h", out="%y"):
     elif ws:
         experts_pf = f"""    kernel.launch @g_moe_ws_records[%t](%t, %ws_rcap, %info, %ids, %ws_recs, %pos) : [index](index, index, buffer, buffer, buffer, buffer)
 {x16}    kernel.launch @g_moe_wsgu_{gun}_k{H}[%ws_rcap](%t, %ws_rcap, %h16, %s_h, %ws_recs, %wge_{i}, {wu}, %act16) : [index](index, index, buffer, buffer, buffer, view<{sg}xi8>, view<{su}xi8>, buffer)
-    kernel.launch @g_moe_wsdn_{fd}_k{FE}[%ws_rcap](%t, %ws_rcap, %act16, %ws_recs, %wde_{i}, %ys_sorted) : [index](index, index, buffer, buffer, view<{sd}xi8>, buffer)
+{_ws_pair_launch(gun, H, i, wu, sg, su)}    kernel.launch @g_moe_wsdn_{fd}_k{FE}[%ws_rcap](%t, %ws_rcap, %act16, %ws_recs, %wde_{i}, %ys_sorted) : [index](index, index, buffer, buffer, view<{sd}xi8>, buffer)
 """
     else:
         experts_pf = f"""    kernel.launch @g_moe_bucket[%t](%t, %max_tiles, %info, %ids, %tile_info, %rowmap, %pos) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
@@ -6765,6 +6765,15 @@ def moe_routed(i, b, x="%h", rx="%h", out="%y"):
     kernel.launch @g_moe_combine[%t](%t, %ys, %wts, {sgarg}{out}) : [index](index, buffer, buffer, {sgty}buffer)
   }}
 """
+
+
+def _ws_pair_launch(gun, H, i, wu, sg, su):
+    """choice moe.prefill.ws128.pair256: the 256-route gate/up workgroups of the paired records (after the 128-route launch)."""
+    import gen_moe_ws128
+    if not gen_moe_ws128.pair256():
+        return ""
+    return (f"    kernel.launch @g_moe_wsgu_{gun}_k{H}_p256[%ws_rcap](%t, %ws_rcap, %h16, %s_h, %ws_recs, %wge_{i}, {wu}, %act16) : "
+            f"[index](index, index, buffer, buffer, buffer, view<{sg}xi8>, view<{su}xi8>, buffer)\n")
 
 
 def moe_ws128():

@@ -66,6 +66,145 @@ def lane_parity():
     return os.environ.get("MOE_WS_PAR", "0").strip().lower() not in ("", "0", "false", "no", "off")
 
 
+def pair256():
+    """choice moe.prefill.ws128.pair256 (MOE_WS_PAIR, opt-in): an expert's records are paired (0,1), (2,3), ... and each pair
+    runs as one 256-route workgroup of g_moe_wsgu_<fmt>_k<H>_p256 (16 accumulator fragments: the expert's gate/up weights are
+    streamed and decoded once per 256 routes instead of once per 128); g_moe_wsgu_<fmt>_k<H> then skips the paired records.
+    The records builder writes each record's role in word 2 (0 single, 1 pair head, 2 pair tail), the pair count in header
+    word 1 and pair p's head record in word 3 of record row p. Every route row is the same f32 WMMA chain over K in either
+    kernel: outputs are bit-identical. Down is unchanged (it reads the same 128-route records)."""
+    return os.environ.get("MOE_WS_PAIR", "0").strip().lower() not in ("", "0", "false", "no", "off")
+
+
+def _rep(t, a, b, n=1):
+    assert t.count(a) == n, (a[:160], t.count(a), n)
+    return t.replace(a, b)
+
+
+def _pair_records(t, E, KU):
+    """The records builder of pair256: roles in word 2, the pair count in header word 1, pair p's head record in row p word 3."""
+    t = _rep(t, """  scf.if %is0 {
+    view.store %total32, %head_view[0] : i32, view<1xi32>
+  }
+""", """  scf.if %is0 {
+    view.store %total32, %head_view[0] : i32, view<1xi32>
+  }
+  %np32 = scalar.shrui %nrec32, %c1_i32 : i32
+  %pbase32 = kernel.workgroup.scan<addi> %np32 {direction = forward, mode = exclusive} : i32
+  %ptot32 = kernel.workgroup.reduce<addi> %np32 : i32
+  %np2_32 = scalar.addi %np32, %np32 : i32
+  %pair_head_view = buffer.view %recs[%zero] : buffer -> view<2xi32>
+  scf.if %is0 {
+    view.store %ptot32, %pair_head_view[1] : i32, view<2xi32>
+  }
+""")
+    return _rep(t, f"""    view.store %lv32, %rec_view[%r, 1] : i32, view<[%rcap]x{RW}xi32>
+""", f"""    view.store %lv32, %rec_view[%r, 1] : i32, view<[%rcap]x{RW}xi32>
+    %j32 = index.cast %j : index to i32
+    %inpair = scalar.cmpi ult, %j32, %np2_32 : i32
+    %odd = scalar.andi %j32, %c1_i32 : i32
+    %role1 = scalar.addi %odd, %c1_i32 : i32
+    %role = scf.select %inpair, %role1, %c0_i32 : i32
+    view.store %role, %rec_view[%r, 2] : i32, view<[%rcap]x{RW}xi32>
+    %phead = scalar.cmpi eq, %role, %c1_i32 : i32
+    scf.if %phead {{
+      %jh = scalar.shrui %j32, %c1_i32 : i32
+      %p32 = scalar.addi %pbase32, %jh : i32
+      %p_b = scalar.assume %p32 [range(%p32, 0, {max_rcap(E, KU)})] : i32
+      %p_v = index.cast %p_b : i32 to index
+      %pr = index.assume %p_v [lt(%p_v, %rcap)] : index
+      %r32 = index.cast %r : index to i32
+      view.store %r32, %rec_view[%pr, 3] : i32, view<[%rcap]x{RW}xi32>
+    }}
+""")
+
+
+_LIVE_END = "  %live = index.cast %l_b : i32 to index\n"
+
+
+def _pair_light(t):
+    """wsgu of pair256: a record whose role (word 2) is not 0 belongs to a pair and is skipped."""
+    t = _rep(t, _LIVE_END, _LIVE_END + """  %prole = view.load %records[%rec, 2] : view<[%rcap]x""" + str(RW) + """xi32> -> i32
+  %solo = scalar.cmpi eq, %prole, %c0_i32 : i32
+  scf.if %solo {
+""")
+    return _rep(t, "  }\n  kernel.return\n}\n", "  }\n  }\n  kernel.return\n}\n")
+
+
+def _pair_heavy(t, E, KU):
+    """g_moe_wsgu_<fmt>_k<H>_p256 from the 128-route wsgu text: workgroup y = pair p (head record h = row p word 3, rows 0-127
+    from record h, rows 128-255 from record h + 1), 256-row activation panel / result tile / row scales, 16 accumulator
+    fragments; the same per-row op sequence."""
+    import re
+    a = t.index('kernel.def export("g_moe_wsgu_'); n0 = t.index('"', a + 19); name = t[a + 19:n0]
+    t = t.replace(name, name + "_p256")
+    t = _rep(t, "  kernel.launch.config workgroups(%ct, %rcap, %c1)",
+             "  %c2 = index.constant 2 : index\n  %rh = index.div %rcap, %c2 : index\n  %rh1 = index.add %rh, %c1 : index\n"
+             "  kernel.launch.config workgroups(%ct, %rh1, %c1)")
+    i0 = t.index("  %rec = index.assume %rec_id"); i1 = t.index(_LIVE_END) + len(_LIVE_END)
+    hdr = f"""  %pid = index.assume %rec_id [lt(%rec_id, %rcap)] : index
+  %head_view = buffer.view %recs[%origin] : buffer -> view<2xi32>
+  %count32 = view.load %head_view[1] : view<2xi32> -> i32
+  %count_b = scalar.assume %count32 [range(%count32, 0, {max_rcap(E, KU)})] : i32
+  %count = index.cast %count_b : i32 to index
+  %active_rec = index.cmp ult, %pid, %count : index
+  scf.if %active_rec {{
+  %records = buffer.view %recs[%hdr_b] : buffer -> view<[%rcap]x{RW}xi32>
+  %c0_i32 = scalar.constant 0 : i32
+  %c1_i32 = scalar.constant 1 : i32
+  %cEm1 = scalar.constant {E - 1} : i32
+  %c128_i32 = scalar.constant 128 : i32
+  %c256_i32 = scalar.constant 256 : i32
+  %c256r = index.constant 256 : index
+  %hw = view.load %records[%pid, 3] : view<[%rcap]x{RW}xi32> -> i32
+  %hw_lo = scalar.maxsi %hw, %c0_i32 : i32
+  %hw_b = scalar.assume %hw_lo [range(%hw_lo, 0, {max_rcap(E, KU)})] : i32
+  %hw_v = index.cast %hw_b : i32 to index
+  %rec = index.assume %hw_v [lt(%hw_v, %rcap)] : index
+  %rec1_v = index.add %rec, %c1 : index
+  %rec1 = index.assume %rec1_v [lt(%rec1_v, %rcap)] : index
+  %ew = view.load %records[%rec, 0] : view<[%rcap]x{RW}xi32> -> i32
+  %lw1 = view.load %records[%rec1, 1] : view<[%rcap]x{RW}xi32> -> i32
+  %lw = scalar.addi %lw1, %c128_i32 : i32
+  %e_lo = scalar.maxsi %ew, %c0_i32 : i32
+  %e_hi = scalar.minsi %e_lo, %cEm1 : i32
+  %e_b = scalar.assume %e_hi [range(%e_hi, 0, {E - 1})] : i32
+  %expert = index.cast %e_b : i32 to index
+  %l_lo = scalar.maxsi %lw, %c1_i32 : i32
+  %l_hi = scalar.minsi %l_lo, %c256_i32 : i32
+  %l_b = scalar.assume %l_hi [range(%l_hi, 1, 256)] : i32
+  %live = index.cast %l_b : i32 to index
+"""
+    t = t[:i0] + hdr + t[i1:]
+    for slot, sr, rw in (("slot", "sr", "rw"), ("islot", "isr", "irw")):
+        old = f"""    %{slot}_v = index.add %{sr}, %c4 : index
+    %{slot} = index.assume %{slot}_v [range(%{slot}_v, 4, {RW - 1})] : index
+    %{rw} = view.load %records[%rec, %{slot}] : view<[%rcap]x{RW}xi32> -> i32
+"""
+        new = f"""    %{slot}_q = index.div %{sr}, %c128 : index
+    %{slot}_m = index.rem %{sr}, %c128 : index
+    %{slot}_rv = index.add %rec, %{slot}_q : index
+    %{slot}_r = index.assume %{slot}_rv [lt(%{slot}_rv, %rcap)] : index
+    %{slot}_v = index.add %{slot}_m, %c4 : index
+    %{slot} = index.assume %{slot}_v [range(%{slot}_v, 4, {RW - 1})] : index
+    %{rw} = view.load %records[%{slot}_r, %{slot}] : view<[%rcap]x{RW}xi32> -> i32
+"""
+        t = _rep(t, old, new)
+    t = _rep(t, "%inv_writer = index.cmp ult, %thread, %c128 : index", "%inv_writer = index.cmp ult, %thread, %c256r : index")
+    t = _rep(t, "%ir = index.assume %thread [range(%thread, 0, 127)] : index", "%ir = index.assume %thread [range(%thread, 0, 255)] : index")
+    t = _rep(t, "%arena_bytes = index.constant 18432 : offset", "%arena_bytes = index.constant 36864 : offset")
+    t = _rep(t, "%inv_bytes = index.constant 512 : offset", "%inv_bytes = index.constant 1024 : offset")
+    t = re.sub(r"scf\.for %rd = \[%c0 to %c4 step %c1\]", "scf.for %rd = [%c0 to %c8 step %c1]", t)
+    t = t.replace("scf.for %frag = [%c0 to %c8 step %c1]", "scf.for %frag = [%c0 to %c16 step %c1]")
+    t = t.replace("vector<4x8xf16>", "vector<8x8xf16>").replace("vector<8x8xf32>", "vector<16x8xf32>")
+    t = t.replace("view<8x129x8xf16>", "view<8x257x8xf16>").replace("view<128x72xf16>", "view<256x72xf16>")
+    t = t.replace("view<128xf32>", "view<256xf32>")
+    t = re.sub(r"\[range\(%(row_v|prow_v), 0, 127\)\]", r"[range(%\1, 0, 255)]", t)
+    t = "\n".join(re.sub(r"vector<4xi32>", "vector<8xi32>", ln) if re.search(r"%(ids_seed|ids|rids|tids|nids)\b", ln) else ln
+                  for ln in t.split("\n"))
+    return t
+
+
 def down_slab():
     """choice moe.prefill.ws128.down_combine_order (MOE_WS_DNCMB_ORDER=slab, opt-in, with down_combine): g_moe_wsdcs_*, the
     combining down launched record-fastest (grid x = record, y = 128-column tile) instead of tile-fastest, so the workgroups in
@@ -1065,7 +1204,13 @@ kernel.def export("{name}") @{name}(%rcap: index) {{
 def kernels(gu_fmt, dn_fmts, H, FE, E, KU, dncmb=None, slabs=None):
     dncmb = down_combine() if dncmb is None else dncmb
     slabs = (down_slab(),) if slabs is None else slabs
-    t = helpers() + records(E, KU) + gate_up(gu_fmt, H, FE, E, KU) + "".join(down(f, FE, H, E, KU) for f in sorted(set(dn_fmts)))
+    if pair256():   # choice moe.prefill.ws128.pair256
+        assert not dncmb, "moe.prefill.ws128.pair256 is not wired for down_combine's records kernel"
+        gu = gate_up(gu_fmt, H, FE, E, KU)
+        t = (helpers() + _pair_records(records(E, KU), E, KU) + _pair_light(gu) + _pair_heavy(gu, E, KU)
+             + "".join(down(f, FE, H, E, KU) for f in sorted(set(dn_fmts))))
+    else:
+        t = helpers() + records(E, KU) + gate_up(gu_fmt, H, FE, E, KU) + "".join(down(f, FE, H, E, KU) for f in sorted(set(dn_fmts)))
     if dncmb:   # choice moe.prefill.ws128.down_combine: the records kernel that zeroes the arrival counters + the combining down
         t += records(E, KU, zero_tiles=H // 128) + "".join(down(f, FE, H, E, KU, cmb=True, slab=sl) for sl in slabs
                                                            for f in sorted(set(dn_fmts)))

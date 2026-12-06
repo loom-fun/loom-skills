@@ -803,6 +803,13 @@ CHOICE("moe.prefill.ws128.lane_parity", "bool", False, "MOE_WS_PAR", kernels=["g
            "SwiGLU needs no exchange. B has no such shortcut: kept on B, the same decode fails the kernel test. Bit-identical "
            "(kernel test vs the plain kernel, a mutant without the parity fails). Measured on Strix Halo (one layer, 2208 tok): "
            "gu 2367 -> 2318 us min of 6 rounds, median of round minima 2425 -> 2343 (-3.4 %).")
+CHOICE("moe.prefill.ws128.pair256", "bool", False, "MOE_WS_PAIR", kernels=["g_moe_ws_records", "g_moe_wsgu_*"], rows=ROWS_PREFILL,
+       from_pr="qwen4-strix-pfexp",
+       doc="moe.prefill.ws128 gate+up for experts with more than 128 routes in a chunk: the records builder pairs an expert's "
+           "records (0,1), (2,3), ... and each pair runs as one 256-route workgroup (g_moe_wsgu_*_p256, 16 accumulator "
+           "fragments), so the expert's gate/up weights are streamed and decoded once per 256 routes; the 128-route kernel "
+           "skips the paired records. Bit-identical (each route row is the same f32 WMMA chain over K). Down is unchanged. "
+           "Not wired with moe.prefill.ws128.down_combine.")
 CHOICE("moe.prefill.ws128.ng", "int", 1, "MOE_WS_NG", kernels=["g_moe_ws_*", "g_moe_wsgu_*"], rows=ROWS_PREFILL, from_pr="qwen4-strix-moepf",
        doc="moe.prefill.ws128 gate+up: 16-column weight groups per wave (1 or 2; 2: each A fragment read from LDS feeds two groups' "
            "MMAs and the workgroup covers twice the columns). Same f32 WMMA chain per output: bit-identical.")
