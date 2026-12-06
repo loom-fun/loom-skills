@@ -1,5 +1,5 @@
 {
- "_comment": "s15 round: the live card's stack (main b2be126f) plus three exact Strix Halo choices: draft.propose.rescore 8 with the Q4_0 proposal screen, prefill.hc.mix_tail, prefill.gdn.ab_live; built from qwen4-strix-s15 cb9aec60, vs the live card 7b187d51. The R9700 kernels are unchanged (its prepare.loom names the shared head policy file). Strix Halo: kernel tests, interleaved perf short and long, 4 streams, full gates, cold-repeat, profile. R9700: kernel tests, func, full gates, perf ABBA, 4 streams, cold-repeat.",
+ "_comment": "s15 round: the live card's stack (main b2be126f) plus three exact Strix Halo choices: draft.propose.rescore 8 with the Q4_0 proposal screen, prefill.hc.mix_tail, prefill.gdn.ab_live; built from qwen4-strix-s15 cb9aec60, vs the live card 7b187d51. The R9700 kernels are unchanged (its prepare.loom names the shared head policy file). Strix Halo: kernel tests, interleaved perf short and long, 4 streams, full gates, cold-repeat, profile. R9700: kernel tests, func, full gates, perf ABBA, 4 streams, cold-repeat. R9700 also: s15d = s15 with draft.gate.occ_depth 1 (SPEC_OCC_DEPTH=1: drafting at 4 streams, exact), c4 interleaved vs s15.",
  "memory_bytes": 83000000000,
  "llama_spec": "matched",
  "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@7b187d51b2105ab9a289cfb90668c7beb14df071",
@@ -110,6 +110,31 @@
       "--state_slab_bytes=8mib",
       "--weight_slab_bytes=64mib"
      ]
+    },
+    {
+     "name": "s15d",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74",
+      "SPEC_OCC_DEPTH": "1"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80"
+     ],
+     "ref": "cb9aec60d6b52feb7bfbaed07fdb0e0f8cd60410",
+     "memory_bytes": 33800000000,
+     "serve_args": [
+      "--pool_backing=elastic",
+      "--state_slab_bytes=8mib",
+      "--weight_slab_bytes=64mib"
+     ]
     }
    ],
    "steps": [
@@ -127,6 +152,11 @@
     "c4:s15",
     "c4:s15",
     "c4:fun",
+    "c4:s15d",
+    "c4:s15",
+    "c4:s15d",
+    "c4:s15",
+    "c4:s15d",
     "gates:s15:full",
     "coldrepeat:s15"
    ]
