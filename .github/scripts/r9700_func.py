@@ -68,8 +68,7 @@ def chat(messages, max_tokens=256, **extra):   # max_tokens None: the request se
             with urllib.request.urlopen(req, timeout=max(900, 3 * (max_tokens or a.default_max_tokens or 0) / 50)) as r:
                 return json.loads(r.read())
         except urllib.error.HTTPError as e:
-            body_ = e.read()
-            if e.code != 503 or time.time() > deadline or b"unavailable" not in body_:
+            if e.code != 503 or time.time() > deadline or b"unavailable" not in (body_ := e.read()):
                 e.msg = f"{e.msg}: {body_[:300].decode('utf-8', 'replace')}"
                 raise
             time.sleep(RETRY_S)
