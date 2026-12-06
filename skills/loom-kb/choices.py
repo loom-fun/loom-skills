@@ -1241,6 +1241,12 @@ CHOICE("qsa.select.score_wave", "bool", False, "QSA_SCORE_WAVE", kernels=["qsa_s
        doc="qsa_score_tiles_split (gfx11 qsa.select.split): each wave stages, multiplies and stores only its own 16 blocks, so the "
            "round loop's workgroup barriers become subgroup barriers and the 4 waves run their rounds unsynchronized; the scores "
            "are stored a half-wave per token row (64-byte segments). Same MMA operands, order and head sum: bit-identical.")
+CHOICE("qsa.attend.kv_prefetch", "bool", False, "QSA_ATTEND_KVPF", kernels=["qsa_attend_tiles"], rows=ROWS_PREFILL, devices=["rdna3"],
+       from_pr="qwen4-strix-pfra",
+       doc="qsa_attend_tiles (gfx11, any qsa.attend.pack): the next key tile's union entries and K / V rows are loaded into registers "
+           "right after this tile's staging barrier and stored to workgroup memory at the top of the next trip, so the gather latency "
+           "hides behind this tile's S, softmax and PV (Gufo's WmmaCausalAttentionKernel does the same). Same keys and arithmetic: "
+           "bit-identical to the kernel without it.")
 CHOICE("qsa.proj.prefetch", "bool", False, "QSA_PROJ_PF", kernels=["qsa_index_k", "qsa_index_q"], rows=ROWS_PREFILL,
        devices=["rdna3"], from_pr="qwen4-strix-pfra",
        doc="With qsa.proj.tile64: the indexer projections' next 32-wide k step (8 x and 8 W values per lane) is loaded into "

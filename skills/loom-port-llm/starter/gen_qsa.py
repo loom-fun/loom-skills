@@ -77,6 +77,10 @@ PACK_KT = int(os.environ.get("QSA_ATTEND_KT", "0") or 0)
 # their own 16 KiB; every wave's S^T MMAs of both key blocks finish, a barrier ends the K reads, then the partials are stored.
 # 54 -> 37.6 KB of workgroup memory: 3 workgroups per WGP instead of 2 (the LDS was the occupancy limit). Same arithmetic.
 SALIAS = _on(os.environ.get("QSA_ATTEND_SALIAS", "0"))
+# choice qsa.attend.kv_prefetch (gfx11 qsa_attend_tiles, any PACK): the next key tile's union entries, K and V rows are loaded into
+# registers right after this tile's staging barrier, so their global latency hides behind this tile's S, softmax and PV; the
+# registers are stored to workgroup memory at the top of the next trip. Same keys, slots and arithmetic: bit-identical.
+KV_PF = _on(os.environ.get("QSA_ATTEND_KVPF", "0"))
 # choice qsa.select.score_wave (gfx11 qsa_score_tiles_split): wave w stages and multiplies only rows 16 w .. 16 w + 15 of the
 # staged keys and scores, so the round loop's workgroup barriers become subgroup barriers and each wave stores its own 16 blocks'
 # scores (a half-wave per token pair, 16 consecutive blocks per row: 64-byte segments); the 4 waves run their rounds unsynchronized.
@@ -2917,7 +2921,59 @@ def flash_tiles(geo, arch):
     t = t.replace("@g_kv_offset(", "@qsa_kv_offset(")
     if SALIAS and PACK == 16:
         t = salias(t, arch)
-    return pack_tiles(geo, t) if PACK < 16 else t
+    t = pack_tiles(geo, t) if PACK < 16 else t
+    return kv_prefetch(t) if KV_PF and arch == "rdna3" else t
+
+
+def kv_prefetch(t):
+    """choice qsa.attend.kv_prefetch: software-pipeline qsa_attend_tiles' key loop one tile ahead (see KV_PF)."""
+    hdr = re.search(r"\n  (%m_final, [^=]+) = scf\.for %kt = \[%c0 to %key_tiles step %c1\]\(([^)]*)\) -> \(([^)]*)\) \{\n", t)
+    assert hdr, "key loop"
+    body0 = hdr.end()
+    tf = "    %tile_first = index.madd %kt, %ckt, %key_low : index\n    scf.if %st_live {\n"
+    assert t[body0:].startswith(tf), t[body0:body0 + 200]
+    st_begin = body0 + len(tf)
+    bar = "\n    }\n    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n"
+    st_end = t.index(bar, st_begin)
+    stage = t[st_begin:st_end]                       # the staging body (6-space indented)
+    i_seg = stage.index("      %qsa_seg0 = index.cmp eq, %st_seg_value, %c0 : index\n")
+    i_kv = stage.index("      %kvals, %vvals = scf.if %key_valid")
+    i_st = stage.index("      vector.store %kvals, %k_view")
+    load = stage[:i_seg] + stage[i_kv:i_st]
+    seg = stage[i_seg:i_kv]
+    store = stage[i_st:]
+    m = re.search(r"%qsa_kp32 = index\.cast %key_pos : index to i32\n", seg); assert m
+    m2 = re.search(r"%qsa_mk = scf\.select %key_valid, %qsa_um32, %c0_i32 : i32\n", seg); assert m2
+    load += "      %qsa_kp32 = index.cast %key_pos : index to i32\n      %qsa_mk = scf.select %key_valid, %qsa_um32, %c0_i32 : i32\n"
+    seg = seg.replace("        " + m.group(0), "").replace("        " + m2.group(0), "")
+    defs = {n.strip() for l in load.split("\n") if " = " in l for n in l.split(" = ", 1)[0].split(",")}
+    assert all(d.startswith("%") for d in defs), defs
+    ty = "vector<32xf16>, vector<32xf16>, i32, i32"
+
+    def loadtext(kt, sfx):
+        x = load.replace("%kt,", kt + ",")
+        for d in sorted(defs, key=len, reverse=True):
+            x = re.sub(re.escape(d) + r"\b", d + sfx, x)
+        x = "\n".join("  " + l if l else l for l in x.split("\n"))
+        return (f"    %pf_k{sfx}, %pf_v{sfx}, %pf_p{sfx}, %pf_m{sfx} = scf.if %st_live -> ({ty}) {{\n{x}"
+                f"        scf.yield %kvals{sfx}, %vvals{sfx}, %qsa_kp32{sfx}, %qsa_mk{sfx} : {ty}\n"
+                f"    }} else {{\n      scf.yield %kz, %kz, %c0_i32, %c0_i32 : {ty}\n    }}\n")
+    use = (seg.replace("%qsa_kp32", "%cur_p").replace("%qsa_mk", "%cur_m")
+           + store.replace("%kvals", "%cur_k").replace("%vvals", "%cur_v"))
+    pre = loadtext("%c0", "_p0")
+    nxt = ("    %pf_nv = index.add %kt, %c1 : index\n    %pf_nin = index.cmp ult, %pf_nv, %key_tiles : index\n"
+           "    %pf_nk = scf.select %pf_nin, %pf_nv, %kt : index\n" + loadtext("%pf_nk", "_pn"))
+    new_hdr = (f"\n{pre}  {hdr.group(1)}, %pf_kf, %pf_vf, %pf_pf, %pf_mf = scf.for %kt = [%c0 to %key_tiles step %c1]({hdr.group(2)}, "
+               f"%cur_k = %pf_k_p0 : vector<32xf16>, %cur_v = %pf_v_p0 : vector<32xf16>, %cur_p = %pf_p_p0 : i32, %cur_m = %pf_m_p0 : i32) "
+               f"-> ({hdr.group(3)}, {ty}) {{\n")
+    loop_end = t.index("\n  }\n", st_end)
+    yl = t.rindex("\n    scf.yield ", st_end, loop_end) + 1
+    ye = t.index("\n", yl)
+    yline = t[yl:ye]
+    names, types = yline.split(" : ", 1)
+    yline = f"{names}, %pf_k_pn, %pf_v_pn, %pf_p_pn, %pf_m_pn : {types}, {ty}"
+    out = (t[:hdr.start()] + new_hdr + tf + use + bar + nxt + t[st_end + len(bar):yl] + yline + t[ye:])
+    return out
 
 
 def salias(t, arch):
