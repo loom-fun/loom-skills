@@ -26,6 +26,7 @@ q4_moe_down_q5k; their record layout, K64 activation panel and xor-16 fragment p
 formulas and epilogue.
 """
 import os
+import re
 
 REC = 128          # routes per record
 RW = REC + 4       # record stride in i32 words: [expert, live, pad, pad, route ids...] (16-byte aligned rows)
@@ -37,13 +38,54 @@ def enabled():
     return os.environ.get("MOE_WS128", "0").strip().lower() not in ("", "0", "false", "no", "off")
 
 
+def down_combine():
+    """choice moe.prefill.ws128.down_combine (MOE_WS_DNCMB, opt-in): the MoE combine in the down kernel's epilogue (g_moe_wsdc_*):
+    after a route's f16 row slice is stored, its workgroup adds 1 to a per-(token, 128-column tile) arrival counter; the 8th
+    arriver of a token sums the token's 8 slices in route order k = 0..7 exactly as g_moe_combine_sorted16 (gated form:
+    y = sg * y + sum_k w_k ys_k, f32 fma chain) and writes y. The DRAM-bound combine pass runs inside the compute-bound down grid
+    and its launch goes away. Counters are zeroed by g_moe_ws_records_z. Bit-identical to wsdn + combine."""
+    return os.environ.get("MOE_WS_DNCMB", "0").strip().lower() not in ("", "0", "false", "no", "off")
+
+
+def weight_prefetch():
+    """choice moe.prefill.ws128.weight_prefetch (MOE_WS_PF, opt-in): the ws128 gate/up and down K loops load superblock sb+1's
+    weight registers at the top of iteration sb (software pipeline, one superblock ahead; the last iteration reloads its own),
+    so the weight stream's DRAM latency overlaps the decode and MMAs of sb. Same loads, same math: bit-identical.
+    =1 (full): all of sb+1's registers at the top (one extra superblock of live registers); =2 (roll): each stage's packet of
+    sb+1 is loaded right after the same stage of sb is decoded, into the registers it frees (register-neutral)."""
+    v = os.environ.get("MOE_WS_PF", "0").strip().lower()
+    return "" if v in ("", "0", "false", "no", "off") else ("roll" if v in ("2", "roll") else "full")
+
+
+def lane_parity():
+    """choice moe.prefill.ws128.lane_parity (MOE_WS_PAR, opt-in): the weight (B) fragment of a gfx11 WMMA is read for column c
+    from lane c when c is even and lane c+16 when c is odd; the other copy is ignored. So the lane pair (c, c+16) decodes the two
+    16-value halves of a 32-group with the half chosen by (half-wave xor column parity), swaps once, and keeps (own, peer) as
+    (values 0-15, values 16-31) with no select: the read lane always holds them in order, the ignored lane holds them swapped.
+    Same decode, same products: bit-identical when the hardware reads as described (the kernel tests check it)."""
+    return os.environ.get("MOE_WS_PAR", "0").strip().lower() not in ("", "0", "false", "no", "off")
+
+
+def down_slab():
+    """choice moe.prefill.ws128.down_combine_order (MOE_WS_DNCMB_ORDER=slab, opt-in, with down_combine): g_moe_wsdcs_*, the
+    combining down launched record-fastest (grid x = record, y = 128-column tile) instead of tile-fastest, so the workgroups in
+    flight cover one column slab of every record: a token's 8 route slices of that slab (T x 8 x 256 B, 4.5 MB at 2208 tokens)
+    are written close together in time and the last arriver reads them from the 32 MB MALL instead of DRAM. Same math."""
+    return os.environ.get("MOE_WS_DNCMB_ORDER", "").strip().lower() == "slab"
+
+
 def supports(gu_fmt, dn_fmts, H, FE, E):
     return gu_fmt == "q4_k" and set(dn_fmts) <= set(FMT_B) and H % 256 == 0 and FE % 256 == 0 and E <= 256 and H % 128 == 0
 
 
-def rcap_expr(E):
-    """Command-program lines computing %ws_rcap = E + t*KU/128 (an upper bound of the record count) and the records buffer."""
-    return f"""  %ws_c128 = index.constant {REC} : index
+def rcap_expr(E, H=None):
+    """Command-program lines computing %ws_rcap = E + t*KU/128 (an upper bound of the record count) and the records buffer
+    (down_combine: also %ws_cnt, the [t] x H/128 i32 arrival counters of g_moe_wsdc_*)."""
+    cnt = f"""  %ws_cnt_b = index.constant {(H // 128) * 4} : offset
+  %ws_cnt_sz = index.scale %t, %ws_cnt_b : index, offset -> offset
+  %ws_cnt = buffer.alloca<global> align(256) %ws_cnt_sz : buffer
+""" if down_combine() and H else ""
+    return cnt + f"""  %ws_c128 = index.constant {REC} : index
   %ws_full = index.div %ta, %ws_c128 : index
   %ws_cE = index.constant {E} : index
   %ws_rcap = index.add %ws_full, %ws_cE : index
@@ -57,6 +99,26 @@ def rcap_expr(E):
 
 def max_rcap(E, KU):
     return 8192 * KU // REC + E
+
+
+_FRAG_PAR = """// lane-parity pair (MOE_WS_PAR): the lane that the WMMA reads already decoded values 0-15; the peer brings 16-31.
+func.def inline @g_ws_frag_par(%own: vector<8xi32>) -> (vector<8xi32>, vector<8xi32>) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c8 = index.constant 8 : index
+  %xor16 = scalar.constant 16 : i32
+  %w32 = scalar.constant 32 : i32
+  %z = vector.splati 0 : vector<8xi32>
+  %peer = scf.for %i = [%c0 to %c8 step %c1](%acc = %z : vector<8xi32>) -> (vector<8xi32>) unroll schedule(linear) {
+    %v = vector.extract %own[%i] : vector<8xi32> -> i32
+    %p, %pok = kernel.subgroup.shuffle<xor> %v, %xor16, %w32 : i32, i32, i32
+    %u = vector.insert %p into %acc[%i] : i32, vector<8xi32>
+    scf.yield %u : vector<8xi32>
+  }
+  func.return %own, %peer : vector<8xi32>, vector<8xi32>
+}
+
+"""
 
 
 def helpers():
@@ -82,7 +144,7 @@ func.def inline @g_ws_frag_pair(%own: vector<8xi32>, %second_half: i1) -> (vecto
   func.return %w0, %w1 : vector<8xi32>, vector<8xi32>
 }}
 
-// One Q4_K superblock (144 B) of a weight row, the half-wave's half: header + 4 x 16 code bytes (values 16h..16h+15 of each
+""" + (_FRAG_PAR if lane_parity() else "") + f"""// One Q4_K superblock (144 B) of a weight row, the half-wave's half: header + 4 x 16 code bytes (values 16h..16h+15 of each
 // 32-byte page).
 func.def inline @g_ws_q4k_load(%w: buffer, %row_origin: offset, %sb: index, %half: index) -> (vector<4xi32>, vector<4x4xi32>) {{
   %c0 = index.constant 0 : index
@@ -214,15 +276,30 @@ func.def inline @g_ws_q6k_dec(%ql2: vector<2x4xi32>, %qh: vector<4xi32>, %sc8: v
 """
 
 
-def records(E, KU, info_words=4, live_word=2):
-    """g_moe_ws_records: one workgroup of 256 lanes (one per expert)."""
+def records(E, KU, info_words=4, live_word=2, zero_tiles=0):
+    """g_moe_ws_records: one workgroup of 256 lanes (one per expert). zero_tiles > 0: g_moe_ws_records_z, which also zeroes the
+    [tokens] x zero_tiles i32 arrival counters of g_moe_wsdc_* (extra last argument %cnt)."""
     assert E <= 256
+    nm = "g_moe_ws_records_z" if zero_tiles else "g_moe_ws_records"
+    zarg = ", %cnt: buffer" if zero_tiles else ""
+    zcode = f"""  %cnt_words = index.constant {zero_tiles} : index
+  %cnt_n0 = index.mul %tokens, %cnt_words : index
+  %c4z = index.constant 4 : index
+  %cnt_q = index.div %cnt_n0, %c4z : index
+  %cnt_v = buffer.view %cnt[%zero] : buffer -> view<[%cnt_q]x4xi32>
+  %zero4i = vector.splati 0 : vector<4xi32>
+  scf.for %zq = [%lane to %cnt_q step %c256] {{
+    %zqb = index.assume %zq [lt(%zq, %cnt_q)] : index
+    vector.store %zero4i, %cnt_v[%zqb, 0] : vector<4xi32>, view<[%cnt_q]x4xi32>
+  }}
+""" if zero_tiles else ""
+    assert zero_tiles % 4 == 0
     return f"""
-kernel.def export("g_moe_ws_records") @g_moe_ws_records(%tokens: index) {{
+kernel.def export("{nm}") @{nm}(%tokens: index) {{
   %c1 = index.constant 1 : index
   %c256 = index.constant 256 : index
   kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
-}} launch(%tokens_arg: index, %rcap_arg: index, %info: buffer, %ids: buffer, %recs: buffer, %pos: buffer) {{
+}} launch(%tokens_arg: index, %rcap_arg: index, %info: buffer, %ids: buffer, %recs: buffer, %pos: buffer{zarg}) {{
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
   %rcap = index.assume %rcap_arg [range(%rcap_arg, 1, {max_rcap(E, KU)})] : index
   %lane_id = kernel.workitem.id<x> : index
@@ -255,7 +332,7 @@ kernel.def export("g_moe_ws_records") @g_moe_ws_records(%tokens: index) {{
   %cursor_view = buffer.view %lds[%cur_o] : buffer -> view<256xi32>
   %base_o = index.constant 2048 : offset
   %base_view = buffer.view %lds[%base_o] : buffer -> view<256xi32>
-  view.store %c0_i32, %count_view[%lane] : i32, view<256xi32>
+{zcode}  view.store %c0_i32, %count_view[%lane] : i32, view<256xi32>
   view.store %c0_i32, %cursor_view[%lane] : i32, view<256xi32>
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
   scf.for %a = [%lane to %assignments step %c256] {{
@@ -341,7 +418,7 @@ kernel.def export("g_moe_ws_records") @g_moe_ws_records(%tokens: index) {{
 """
 
 
-def _kloop(fmt, K, groups, in_rows, in_view, in_ty, tid_vec):
+def _kloop(fmt, K, groups, in_rows, in_view, in_ty, tid_vec, flip=False):
     """The K loop: K64 activation panels in LDS (prefetched one panel ahead), weights in registers. groups: one (weight buffer,
     row origin) per 16-column weight group of the wave (each A fragment read from LDS feeds every group's MMAs). Yields
     %accumulators (one group) or %accumulators_<g>."""
@@ -359,16 +436,34 @@ def _kloop(fmt, K, groups, in_rows, in_view, in_ty, tid_vec):
     fence = "        scf.schedule.fence\n" if os.environ.get("MOE_WS_FENCE", "1") not in ("", "0") else ""
     A8 = "vector<8x8xf32>"
 
-    def load(g):
+    PF = weight_prefetch()
+    PAR = flip  # lane-parity decode with the weights as the A (lhs) operand (gate/up only)
+    WF, AF = ("lhs", "rhs") if PAR else ("rhs", "lhs")
+
+    def mm_ops(a, w):
+        return f"{w}, {a}" if PAR else f"{a}, {w}"
+
+    def pair_call(qg):
+        if PAR:
+            return f"func.call @g_ws_frag_par(%{qg}_pck) : (vector<8xi32>) -> (vector<8xi32>, vector<8xi32>)"
+        return f"func.call @g_ws_frag_pair(%{qg}_pck, %second_half) : (vector<8xi32>, i1) -> (vector<8xi32>, vector<8xi32>)"
+
+    def load(g, sb="%sb", sfx=""):
         wb, wo = groups[g]
         if fmt == "q4_k":
-            return f"""      %hdr{g}, %pkts{g} = func.call @g_ws_q4k_load(%{wb}, %{wo}, %sb, %half) : (buffer, offset, index, index) -> (vector<4xi32>, vector<4x4xi32>)
+            return f"""      %hdr{g}{sfx}, %pkts{g}{sfx} = func.call @g_ws_q4k_load(%{wb}, %{wo}, {sb}, %half) : (buffer, offset, index, index) -> (vector<4xi32>, vector<4x4xi32>)
 """
-        return f"""      %sb_rel{g} = index.scale %sb, %b210 : index, offset -> offset
-      %sb_orig{g} = index.add %{wo}, %sb_rel{g} : offset
-      %ql2a{g}, %qha{g}, %sc8a{g}, %dha{g} = func.call @g_ws_q6k_load(%{wb}, %sb_orig{g}, %c0, %half) : (buffer, offset, index, index) -> (vector<2x4xi32>, vector<4xi32>, vector<8xi8>, f16)
-      %ql2b{g}, %qhb{g}, %sc8b{g}, %dhb{g} = func.call @g_ws_q6k_load(%{wb}, %sb_orig{g}, %c1, %half) : (buffer, offset, index, index) -> (vector<2x4xi32>, vector<4xi32>, vector<8xi8>, f16)
+        return f"""      %sb_rel{g}{sfx} = index.scale {sb}, %b210 : index, offset -> offset
+      %sb_orig{g}{sfx} = index.add %{wo}, %sb_rel{g}{sfx} : offset
+      %ql2a{g}{sfx}, %qha{g}{sfx}, %sc8a{g}{sfx}, %dha{g}{sfx} = func.call @g_ws_q6k_load(%{wb}, %sb_orig{g}{sfx}, %c0, %half) : (buffer, offset, index, index) -> (vector<2x4xi32>, vector<4xi32>, vector<8xi8>, f16)
+      %ql2b{g}{sfx}, %qhb{g}{sfx}, %sc8b{g}{sfx}, %dhb{g}{sfx} = func.call @g_ws_q6k_load(%{wb}, %sb_orig{g}{sfx}, %c1, %half) : (buffer, offset, index, index) -> (vector<2x4xi32>, vector<4xi32>, vector<8xi8>, f16)
 """
+
+    def wvals(g, sfx=""):   # (name, type) of one group's loaded superblock registers
+        if fmt == "q4_k":
+            return [(f"%hdr{g}{sfx}", "vector<4xi32>"), (f"%pkts{g}{sfx}", "vector<4x4xi32>")]
+        return [(f"%{n}{h}{g}{sfx}", t) for h in "ab" for n, t in (("ql2", "vector<2x4xi32>"), ("qh", "vector<4xi32>"),
+                                                                    ("sc8", "vector<8xi8>"), ("dh", "f16"))]
 
     def dec(g, stage, part):
         if fmt == "q4_k":
@@ -381,7 +476,54 @@ def _kloop(fmt, K, groups, in_rows, in_view, in_ty, tid_vec):
     outs = "%accumulators" if NG == 1 else ", ".join(f"%accumulators_{g}" for g in range(NG))
     accs0 = ", ".join(f"%o_acc{g} = %acc_seed : {A8}" for g in range(NG))
     atys = ", ".join(A8 for _ in range(NG))
-    body = [head, f"""    {outs}, %acc_in_unused = scf.for %sb = [%c0 to %c_sbs step %c1]({accs0}, %o_in = %fi : vector<4x8xf16>) -> ({atys}, vector<4x8xf16>) {{
+    def roll(stage):   # PF roll: sb+1's registers of this stage, into the ones its decode just freed
+        t = ""
+        for g in range(NG):
+            wb, wo = groups[g]
+            if fmt == "q4_k":
+                t += f"""      %rl{g}_{stage}_o0 = index.scale %sb_n, %b144r : index, offset -> offset
+      %rl{g}_{stage}_o1 = index.add %{wo}, %rl{g}_{stage}_o0 : offset
+      %rl{g}_{stage}_o2 = index.add %rl{g}_{stage}_o1, %rl_q{stage} : offset
+      %rl{g}_{stage}_o3 = index.add %rl{g}_{stage}_o2, %rl_hh : offset
+      %rl{g}_{stage}_v = buffer.view %{wb}[%rl{g}_{stage}_o3] : buffer -> view<4xi32>
+      %rl{g}_{stage} = vector.load %rl{g}_{stage}_v[0] : view<4xi32> -> vector<4xi32>
+"""
+                if stage == 3:
+                    t += f"""      %rlh{g}_v = buffer.view %{wb}[%rl{g}_{stage}_o1] : buffer -> view<4xi32>
+      %hdr{g}_nx = vector.load %rlh{g}_v[0] : view<4xi32> -> vector<4xi32>
+      %pk{g}_a = vector.insert %rl{g}_0 into %pkts{g}[0] : vector<4xi32>, vector<4x4xi32>
+      %pk{g}_b = vector.insert %rl{g}_1 into %pk{g}_a[1] : vector<4xi32>, vector<4x4xi32>
+      %pk{g}_c = vector.insert %rl{g}_2 into %pk{g}_b[2] : vector<4xi32>, vector<4x4xi32>
+      %pkts{g}_nx = vector.insert %rl{g}_3 into %pk{g}_c[3] : vector<4xi32>, vector<4x4xi32>
+"""
+            elif stage in (1, 3):
+                h = "a" if stage == 1 else "b"
+                t += f"""      %rl{g}_{stage}_o0 = index.scale %sb_n, %b210 : index, offset -> offset
+      %rl{g}_{stage}_o1 = index.add %{wo}, %rl{g}_{stage}_o0 : offset
+      %ql2{h}{g}_nx, %qh{h}{g}_nx, %sc8{h}{g}_nx, %dh{h}{g}_nx = func.call @g_ws_q6k_load(%{wb}, %rl{g}_{stage}_o1, %c{0 if h == "a" else 1}, %half) : (buffer, offset, index, index) -> (vector<2x4xi32>, vector<4xi32>, vector<8xi8>, f16)
+"""
+        return t
+
+    if PF:   # choice moe.prefill.ws128.weight_prefetch: superblock sb+1's weight registers load while sb is decoded and multiplied
+        wv = [v for g in range(NG) for v in wvals(g)]
+        pre = "".join(load(g, "%c0", "_p0") for g in range(NG))
+        wcar = "".join(f", {n} = {n}_p0 : {t}" for n, t in wv)
+        wres = "".join(f", {n}_unused" for n, _ in wv)
+        wtys = "".join(f", {t}" for _, t in wv)
+        nxt = ("""      %sb_n0 = index.add %sb, %c1 : index
+      %sb_nh = index.cmp ult, %sb_n0, %c_sbs : index
+      %sb_n = scf.select %sb_nh, %sb_n0, %sb : index
+""" + ("".join(load(g, "%sb_n", "_nx") for g in range(NG)) if PF == "full" else
+       "      %b144r = index.constant 144 : offset\n" + "".join(
+           f"      %rl_q{st} = index.constant {16 + 32 * st} : offset\n" for st in range(4))
+       + "      %rl_hb = index.constant 16 : offset\n      %rl_hh = index.scale %half, %rl_hb : index, offset -> offset\n"))
+        body = [head + pre, f"""    {outs}, %acc_in_unused{wres} = scf.for %sb = [%c0 to %c_sbs step %c1]({accs0}, %o_in = %fi : vector<4x8xf16>{wcar}) -> ({atys}, vector<4x8xf16>{wtys}) {{
+""" + nxt + """      %st_base = index.mul %sb, %c4 : index
+"""]
+        wyield = "".join(f", {n}_nx" for n, _ in wv)
+    else:
+        wtys = wyield = ""
+        body = [head, f"""    {outs}, %acc_in_unused = scf.for %sb = [%c0 to %c_sbs step %c1]({accs0}, %o_in = %fi : vector<4x8xf16>) -> ({atys}, vector<4x8xf16>) {{
 """ + "".join(load(g) for g in range(NG)) + """      %st_base = index.mul %sb, %c4 : index
 """]
     cur = [f"%o_acc{g}" for g in range(NG)]
@@ -424,23 +566,23 @@ def _kloop(fmt, K, groups, in_rows, in_view, in_ty, tid_vec):
       }} else {{
         scf.yield %in_seed : vector<4x8xf16>
       }}
-""" + "".join(f"      %{p}_g{g}_n1 = {dec(g, stage, 1)}\n" for g in range(NG)))
+""" + "".join(f"      %{p}_g{g}_n1 = {dec(g, stage, 1)}\n" for g in range(NG)) + (roll(stage) if PF == "roll" else ""))
         for part in range(2):
             q = f"{p}{part}"
             for g in range(NG):
                 qg = f"{q}g{g}"
                 body.append(f"""      %{qg}_pck = vector.bitcast %{p}_g{g}_n{part} : vector<16xf16> to vector<8xi32>
-      %{qg}_w0, %{qg}_w1 = func.call @g_ws_frag_pair(%{qg}_pck, %second_half) : (vector<8xi32>, i1) -> (vector<8xi32>, vector<8xi32>)
+      %{qg}_w0, %{qg}_w1 = {pair_call(qg)}
       %{qg}_h0 = vector.bitcast %{qg}_w0 : vector<8xi32> to vector<16xf16>
       %{qg}_h1 = vector.bitcast %{qg}_w1 : vector<8xi32> to vector<16xf16>
-      %{qg}_r0 = vector.fragment<rhs> %{qg}_h0 shape [%c16, %c16] : vector<16xf16>
-      %{qg}_r1 = vector.fragment<rhs> %{qg}_h1 shape [%c16, %c16] : vector<16xf16>""")
+      %{qg}_r0 = vector.fragment<{WF}> %{qg}_h0 shape [%c16, %c16] : vector<16xf16>
+      %{qg}_r1 = vector.fragment<{WF}> %{qg}_h1 shape [%c16, %c16] : vector<16xf16>""")
             res = ", ".join(f"%{q}_acc{g}" for g in range(NG))
             iters = ", ".join(f"%tl{g} = {cur[g]} : {A8}" for g in range(NG))
             olds = "".join(f"        %old{g} = vector.extract %tl{g}[%frag] : {A8} -> vector<8xf32>\n" for g in range(NG))
             mm = "".join(f"""          %pr{g} = vector.fragment<init> %old{g} shape [%c16, %c16] : vector<8xf32>
-          %d0g{g} = vector.mma %l0, %{q}g{g}_r0, %pr{g} : vector<16xf16>, vector<16xf16>, vector<8xf32>
-          %d1g{g} = vector.mma %l1, %{q}g{g}_r1, %d0g{g} : vector<16xf16>, vector<16xf16>, vector<8xf32>
+          %d0g{g} = vector.mma {mm_ops("%l0", f"%{q}g{g}_r0")}, %pr{g} : vector<16xf16>, vector<16xf16>, vector<8xf32>
+          %d1g{g} = vector.mma {mm_ops("%l1", f"%{q}g{g}_r1")}, %d0g{g} : vector<16xf16>, vector<16xf16>, vector<8xf32>
 """ for g in range(NG))
             vt = ", ".join("vector<8xf32>" for _ in range(NG))
             nws = ", ".join(f"%nw{g}" for g in range(NG))
@@ -455,8 +597,8 @@ def _kloop(fmt, K, groups, in_rows, in_view, in_ty, tid_vec):
           %q3 = vector.load %op_v[%cf{part}3, %row, 0] : view<8x129x8xf16> -> vector<8xf16>
           %i0 = vector.concat<0> %q0, %q1 : vector<8xf16>, vector<8xf16> -> vector<16xf16>
           %i1 = vector.concat<0> %q2, %q3 : vector<8xf16>, vector<8xf16> -> vector<16xf16>
-          %l0 = vector.fragment<lhs> %i0 shape [%c16, %c16] : vector<16xf16>
-          %l1 = vector.fragment<lhs> %i1 shape [%c16, %c16] : vector<16xf16>
+          %l0 = vector.fragment<{AF}> %i0 shape [%c16, %c16] : vector<16xf16>
+          %l1 = vector.fragment<{AF}> %i1 shape [%c16, %c16] : vector<16xf16>
 {mm}          scf.yield {", ".join(f"%d1g{g}" for g in range(NG))} : {vt}
         }} else {{
           scf.yield {", ".join(f"%old{g}" for g in range(NG))} : {vt}
@@ -466,11 +608,12 @@ def _kloop(fmt, K, groups, in_rows, in_view, in_ty, tid_vec):
             cur = [f"%{q}_acc{g}" for g in range(NG)]
         body.append("      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
         cur_in = f"%{p}_in"
-    body.append(f"      scf.yield {', '.join(cur)}, {cur_in} : {atys}, vector<4x8xf16>\n    }}")
-    return "\n".join(body) + "\n"
+    body.append(f"      scf.yield {', '.join(cur)}, {cur_in}{wyield} : {atys}, vector<4x8xf16>{wtys}\n    }}")
+    out = "\n".join(body) + "\n"
+    return re.sub(r"%half\b", "%dhalf", out) if PAR else out
 
 
-def _common(K, tiles_name, ctiles, E, KU):
+def _common(K, tiles_name, ctiles, E, KU, slab=False):
     consts = "".join(f"  %c{v} = index.constant {v} : index\n" for v in (0, 1, 2, 3, 4, 8, 16, 32, 64, 128))
     return consts + f"""  %cs0 = index.constant 0 : index
   %cs1 = index.constant 1 : index
@@ -497,9 +640,9 @@ def _common(K, tiles_name, ctiles, E, KU):
   %rcap = index.assume %rcap_arg [range(%rcap_arg, 1, {max_rcap(E, KU)})] : index
   %cKU = index.constant {KU} : index
   %ta = index.mul %tokens, %cKU : index
-  %tile_id = kernel.workgroup.id<x> : index
+  %tile_id = kernel.workgroup.id<{"y" if slab else "x"}> : index
   %tile = index.assume %tile_id [range(%tile_id, 0, {ctiles - 1})] : index
-  %rec_id = kernel.workgroup.id<y> : index
+  %rec_id = kernel.workgroup.id<{"x" if slab else "y"}> : index
   %rec = index.assume %rec_id [lt(%rec_id, %rcap)] : index
   %head_view = buffer.view %recs[%origin] : buffer -> view<1xi32>
   %count32 = view.load %head_view[0] : view<1xi32> -> i32
@@ -531,7 +674,10 @@ def _common(K, tiles_name, ctiles, E, KU):
   %lane_col = index.rem %lane, %c16 : index
   %half = index.div %lane, %c16 : index
   %second_half = index.cmp ne, %half, %c0 : index
-  %row_base = index.div %thread, %c8 : index
+""" + ("""  %lpar = index.rem %lane_col, %c2 : index
+  %lhp = index.add %half, %lpar : index
+  %dhalf = index.rem %lhp, %c2 : index
+""" if lane_parity() else "") + f"""  %row_base = index.div %thread, %c8 : index
   %chunk = index.rem %thread, %c8 : index
   %local_k = index.mul %chunk, %c8 : index
   %ids_seed = vector.splati 0 : vector<4xi32>
@@ -562,6 +708,8 @@ def gate_up(fmt, H, FE, E, KU):
     """g_moe_wsgu_<fmt>_k<H>: f16 SwiGLU rows act16[route] (f16 chain form: silu(g * inv) * (u * inv), inv = 1 / row scale)."""
     assert fmt == "q4_k"
     NG = _ng()
+    PARG = lane_parity()
+    assert not (PARG and NG != 1)
     rb = H // 256 * FMT_B[fmt]
     ctiles = FE // (64 * NG)
     name = f"g_moe_wsgu_{fmt}_k{H}"
@@ -577,6 +725,48 @@ def gate_up(fmt, H, FE, E, KU):
 """ for g in range(NG))
     epi = []
     for g in range(NG):
+        if PARG:  # D[weight column 2v+half][token lane_col]: gate v, up v+4 in the same lane
+            epi.append(f"""  scf.for %frag = [%c0 to %c8 step %c1] unroll schedule(linear) {{
+    %rbf = index.mul %frag, %c16 : index
+    %act = index.cmp ult, %rbf, %live : index
+    scf.if %act {{
+      %dv = vector.extract {acc(g)}[%frag] : vector<8x8xf32> -> vector<8xf32>
+      %prow_v = index.add %rbf, %lane_col : index
+      %prow = index.assume %prow_v [range(%prow_v, 0, 127)] : index
+      %iv = view.load %inv_v[%prow] : view<128xf32> -> f32
+      scf.for %v = [%c0 to %c4 step %c1] unroll schedule(linear) {{
+        %vu = index.add %v, %c4 : index
+        %gv = vector.extract %dv[%v] : vector<8xf32> -> f32
+        %uv = vector.extract %dv[%vu] : vector<8xf32> -> f32
+        %g0 = scalar.mulf %gv, %iv : f32
+        %u0 = scalar.mulf %uv, %iv : f32
+        %gvec = vector.splat %g0 : vector<1xf32>
+        %sgv = vector.siluf<afn> %gvec : vector<1xf32>
+        %sg0 = vector.extract %sgv[%c0] : vector<1xf32> -> f32
+        %a0 = scalar.mulf %sg0, %u0 : f32
+        %ah = scalar.fptrunc %a0 : f32 to f16
+        %pc0 = index.madd %v, %c2, %half : index
+        %pc = index.add %w_base, %pc0 : index
+        view.store %ah, %res_v[%prow, %pc] : f16, view<128x72xf16>
+      }}
+    }}
+  }}
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %ocol0_{g} = index.add %ch_base{g}, %oco : index
+  %ocol{g} = index.assume %ocol0_{g} [range(%ocol0_{g}, 0, {FE - 8}), multiple_of(%ocol0_{g}, 8)] : index
+  scf.for %rd = [%c0 to %c4 step %c1] unroll schedule(linear) {{
+    %row = index.madd %rd, %c32, %row_base : index
+    %ok = index.cmp ult, %row, %live : index
+    scf.if %ok {{
+      %rw = vector.extract %rids[%rd] : vector<4xi32> -> i32
+      %rv = index.cast %rw : i32 to index
+      %rt = index.assume %rv [lt(%rv, %ta)] : index
+      %pk = vector.load %res_v[%row, %oco] : view<128x72xf16> -> vector<8xf16>
+      vector.store %pk, %out_v[%rt, %ocol{g}] : vector<8xf16>, view<[%ta]x{FE}xf16>
+    }}
+  }}
+""")
+            continue
         epi.append(f"""  scf.for %frag = [%c0 to %c8 step %c1] unroll schedule(linear) {{
     %rbf = index.mul %frag, %c16 : index
     %act = index.cmp ult, %rbf, %live : index
@@ -671,7 +861,7 @@ kernel.def export("{name}") @{name}(%rcap: index) {{
   %cFE = index.constant {FE} : index
   %e_rows = index.mul %expert, %cFE : index
   %row_bytes = index.constant {rb} : offset
-{worig}""" + _kloop(fmt, H, [("wsel", f"w_orig{g}") for g in range(NG)], "tokens", "in_v", f"view<[%tokens]x{H}xf16>", "tids") + f"""  %xor8 = scalar.constant 8 : i32
+{worig}""" + _kloop(fmt, H, [("wsel", f"w_orig{g}") for g in range(NG)], "tokens", "in_v", f"view<[%tokens]x{H}xf16>", "tids", flip=PARG) + f"""  %xor8 = scalar.constant 8 : i32
   %sw32 = scalar.constant 32 : i32
   %ch_loc = index.add %w_base, %ch_in_w : index
   %zero8 = vector.splatf 0.0 : vector<8xf32>
@@ -682,12 +872,87 @@ kernel.def export("{name}") @{name}(%rcap: index) {{
 """
 
 
-def down(fmt, FE, H, E, KU):
-    """g_moe_wsdn_<fmt>_k<FE>: f16 expert rows ys16[route] = f16(act16[route] . W_e^T) (the f16 chain's down GEMM)."""
+def _combine_tail(H, KU, g):
+    """g_moe_wsdc_* epilogue after a 64-row half's slice stores (64 routes x 128 columns): one release fence, one relaxed
+    device-scope arrival per (row's token, column tile) by 64 lanes at once (one row each), the 8th arrivers' tokens appended
+    to an LDS list, one barrier and acquire fence, then the listed tokens combined 16 at a time (16 lanes x 8 columns per
+    token, the same op order as g_moe_combine_sorted16 gated): one load latency chain per half instead of one per row group."""
+    ks = []
+    for k in range(KU):
+        ks.append(f"""            %w{k} = view.load %w_view[%tk, {k}] : view<[%tokens]x{KU}xf32> -> f32
+            %p{k} = view.load %pos_view[%tk, {k}] : view<[%tokens]x{KU}xi32> -> i32
+            %okk{k} = scalar.cmpi sge, %p{k}, %c0_i32 : i32
+            %wv{k} = vector.splat %w{k} : vector<8xf32>
+            %pc{k} = scalar.maxsi %p{k}, %c0_i32 : i32
+            %pb{k} = scalar.assume %pc{k} [range(%pc{k}, 0, 1048575)] : i32
+            %pi{k} = index.cast %pb{k} : i32 to index
+            %pr{k} = index.assume %pi{k} [lt(%pi{k}, %ta)] : index
+            %vh{k} = vector.load %out_v[%pr{k}, %ocol{g}] : view<[%ta]x{H}xf16> -> vector<8xf16>
+            %vx{k} = vector.extf %vh{k} : vector<8xf16> to vector<8xf32>
+            %vf{k} = scf.select %okk{k}, %vx{k}, %zero8f : vector<8xf32>
+            %a{k} = vector.fmaf %wv{k}, %vf{k}, {"%ys0" if k == 0 else f"%a{k - 1}"} : vector<8xf32>
+""")
+    return f"""      buffer.fence scope(device) ordering(release)
+      %arow = index.add %hrb, %thread : index
+      %a64 = index.cmp ult, %thread, %c64 : index
+      %alv = index.cmp ult, %arow, %live : index
+      %lead = scalar.andi %a64, %alv : i1
+      scf.if %lead {{
+        %slot_v = index.add %arow, %c4 : index
+        %slot = index.assume %slot_v [range(%slot_v, 4, {RW - 1})] : index
+        %rw = view.load %records[%rec, %slot] : view<[%rcap]x{RW}xi32> -> i32
+        %rw_lo = scalar.maxsi %rw, %c0_i32 : i32
+        %tk32 = scalar.divui %rw_lo, %cKU32 : i32
+        %tkv = index.cast %tk32 : i32 to index
+        %tk = index.assume %tkv [lt(%tkv, %tokens)] : index
+        %o = view.atomic.rmw<addi> %c1_i32, %cnt_v[%tk, %tile] {{ordering = relaxed, scope = device}} : i32, view<[%tokens]x{H // 128}xi32> -> i32
+        %om = scalar.andi %o, %c7_i32 : i32
+        %last = scalar.cmpi eq, %om, %c7_i32 : i32
+        scf.if %last {{
+          %li = view.atomic.rmw<addi> %c1_i32, %cl_cnt[%ho] {{ordering = relaxed, scope = workgroup}} : i32, view<2xi32> -> i32
+          %liv = index.cast %li : i32 to index
+          %lix = index.assume %liv [range(%liv, 0, 63)] : index
+          view.store %tk32, %cl_list[%ho, %lix] : i32, view<2x64xi32>
+        }}
+      }}
+      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+      %ncl32 = view.load %cl_cnt[%ho] : view<2xi32> -> i32
+      %ncl_v = index.cast %ncl32 : i32 to index
+      %ncl = index.assume %ncl_v [range(%ncl_v, 0, 64)] : index
+      %any_cl = index.cmp ugt, %ncl, %c0 : index
+      scf.if %any_cl {{
+        buffer.fence scope(device) ordering(acquire)
+        %ncl15 = index.add %ncl, %c15 : index
+        %npass = index.div %ncl15, %c16 : index
+        scf.for %ps = [%c0 to %npass step %c1] {{
+          %it = index.madd %ps, %c16, %orb : index
+          %itok = index.cmp ult, %it, %ncl : index
+          scf.if %itok {{
+            %itx = index.assume %it [range(%it, 0, 63)] : index
+            %tl32 = view.load %cl_list[%ho, %itx] : view<2x64xi32> -> i32
+            %tk32 = scalar.maxsi %tl32, %c0_i32 : i32
+            %tkv = index.cast %tk32 : i32 to index
+            %tk = index.assume %tkv [lt(%tkv, %tokens)] : index
+            %sg_t = view.load %sg_view[%tk] : view<[%tokens]xf32> -> f32
+            %sg_v = vector.splat %sg_t : vector<8xf32>
+            %yo = vector.load %y_view[%tk, %ocol{g}] : view<[%tokens]x{H}xf32> -> vector<8xf32>
+            %ys0 = vector.mulf %yo, %sg_v : vector<8xf32>
+""" + "".join(ks) + f"""            vector.store %a{KU - 1}, %y_view[%tk, %ocol{g}] : vector<8xf32>, view<[%tokens]x{H}xf32>
+          }}
+        }}
+      }}
+"""
+
+
+def down(fmt, FE, H, E, KU, cmb=False, slab=False):
+    """g_moe_wsdn_<fmt>_k<FE>: f16 expert rows ys16[route] = f16(act16[route] . W_e^T) (the f16 chain's down GEMM).
+    cmb: g_moe_wsdc_<fmt>_k<FE> (choice moe.prefill.ws128.down_combine): the same rows, then the gated combine into y (_combine_tail)."""
     NG = _ng()
+    assert not cmb or NG == 1
     rb = FE // 256 * FMT_B[fmt]
     ctiles = H // (128 * NG)
-    name = f"g_moe_wsdn_{fmt}_k{FE}"
+    assert cmb or not slab
+    name = f"g_moe_wsdc{'s' if slab else ''}_{fmt}_k{FE}" if cmb else f"g_moe_wsdn_{fmt}_k{FE}"
     acc = (lambda g: "%accumulators") if NG == 1 else (lambda g: f"%accumulators_{g}")
     worig = f"""  %c_tw = index.constant {128 * NG} : index
 """ + "".join(f"""  %col_base{g}_0 = index.mul %tile, %c_tw : index
@@ -741,18 +1006,43 @@ def down(fmt, FE, H, E, KU):
           vector.store %pk, %out_v[%rt, %ocol{g}] : vector<8xf16>, view<[%ta]x{H}xf16>
         }}
       }}
-      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+""" + (_combine_tail(H, KU, g) if cmb else "") + f"""      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
     }}
   }}
 """)
+    cargs = ", %pos: buffer, %wts: buffer, %sg: buffer, %yc: buffer, %cnt: buffer" if cmb else ""
+    cpro = f"""  %pos_view = buffer.view %pos[%origin] : buffer -> view<[%tokens]x{KU}xi32>
+  %w_view = buffer.view %wts[%origin] : buffer -> view<[%tokens]x{KU}xf32>
+  %sg_view = buffer.view %sg[%origin] : buffer -> view<[%tokens]xf32>
+  %y_view = buffer.view %yc[%origin] : buffer -> view<[%tokens]x{H}xf32>
+  %cnt_v = buffer.view %cnt[%origin] : buffer -> view<[%tokens]x{H // 128}xi32>
+  %cKU32 = scalar.constant {KU} : i32
+  %c7_i32 = scalar.constant 7 : i32
+  %c1s = scalar.constant 1 : i32
+  %c2s = scalar.constant 2 : i32
+  %c4s = scalar.constant 4 : i32
+  %c8s = scalar.constant 8 : i32
+  %sw32 = scalar.constant 32 : i32
+  %zero8f = vector.splatf 0.0 : vector<8xf32>
+  %c15 = index.constant 15 : index
+  %cl_bytes = index.constant 528 : offset
+  %cl_arena = buffer.alloca<workgroup> align(16) %cl_bytes : buffer
+  %cl_list_off = index.constant 16 : offset
+  %cl_cnt = buffer.view %cl_arena[%origin] : buffer -> view<2xi32>
+  %cl_list = buffer.view %cl_arena[%cl_list_off] : buffer -> view<2x64xi32>
+  %cl_z = index.cmp ult, %thread, %c2 : index
+  scf.if %cl_z {{
+    view.store %c0_i32, %cl_cnt[%thread] : i32, view<2xi32>
+  }}
+""" if cmb else ""
     return f"""
 kernel.def export("{name}") @{name}(%rcap: index) {{
   %c1 = index.constant 1 : index
   %c256 = index.constant 256 : index
   %ct = index.constant {ctiles} : index
-  kernel.launch.config workgroups(%ct, %rcap, %c1) workgroup_size(%c256, %c1, %c1) : index
-}} launch(%tokens_arg: index, %rcap_arg: index, %x: buffer, %recs: buffer, %w: buffer, %y: buffer) {{
-""" + _common(FE, "ctiles", ctiles, E, KU) + f"""  %arena_bytes = index.constant 17408 : offset
+  kernel.launch.config workgroups({"%rcap, %ct" if slab else "%ct, %rcap"}, %c1) workgroup_size(%c256, %c1, %c1) : index
+}} launch(%tokens_arg: index, %rcap_arg: index, %x: buffer, %recs: buffer, %w: buffer, %y: buffer{cargs}) {{
+""" + _common(FE, "ctiles", ctiles, E, KU, slab) + cpro + f"""  %arena_bytes = index.constant 17408 : offset
   %arena = buffer.alloca<workgroup> align(16) %arena_bytes : buffer
   %op_v = buffer.view %arena[%origin] : buffer -> view<8x129x8xf16>
   %st_v = buffer.view %arena[%origin] : buffer -> view<64x136xf16>
@@ -772,5 +1062,11 @@ kernel.def export("{name}") @{name}(%rcap: index) {{
 """
 
 
-def kernels(gu_fmt, dn_fmts, H, FE, E, KU):
-    return helpers() + records(E, KU) + gate_up(gu_fmt, H, FE, E, KU) + "".join(down(f, FE, H, E, KU) for f in sorted(set(dn_fmts)))
+def kernels(gu_fmt, dn_fmts, H, FE, E, KU, dncmb=None, slabs=None):
+    dncmb = down_combine() if dncmb is None else dncmb
+    slabs = (down_slab(),) if slabs is None else slabs
+    t = helpers() + records(E, KU) + gate_up(gu_fmt, H, FE, E, KU) + "".join(down(f, FE, H, E, KU) for f in sorted(set(dn_fmts)))
+    if dncmb:   # choice moe.prefill.ws128.down_combine: the records kernel that zeroes the arrival counters + the combining down
+        t += records(E, KU, zero_tiles=H // 128) + "".join(down(f, FE, H, E, KU, cmb=True, slab=sl) for sl in slabs
+                                                           for f in sorted(set(dn_fmts)))
+    return t

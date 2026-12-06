@@ -115,6 +115,17 @@
     ]
    },
    "set": {
+    "moe.prefill.ws128.lane_parity": true
+   },
+   "evidence": "qwen4-strix-pfexp lane, local Strix Halo: ws128 gate/up with the expert weights as the WMMA A operand and the lane-parity Q4_K decode (no xor-16 select, SwiGLU in-lane). Exact: variant vs default wsgu/wsdn on real layer weights atol 0 PASS, the mutant without the parity FAILS; package kernel tests with MOE_WS_PAR=1 7/7 incl. moe_ws128_negcontrol; fleet 0 of 58 programs touched. Kernel A/B, 2208 tokens, 6 interleaved rounds: median of round minima 2425 -> 2343 us (-3.4 %). perf.py seed 7, 8+8 interleaved ABBA (s+l, c4), medians base -> par: prefill 1k/2k/8k/16k/32k 2564/2874/3052/2864/2732 -> 2594/2907/3100/2911/2774 (+1.2/+1.2/+1.6/+1.6/+1.5 %), paired per round +0.6..+1.0 %; decode 83.5 -> 83.3, decode_2k 89.6 -> 89.1, decode_32k 71.3 -> 71.7, 4 streams 188.9 -> 187.5 (noise: the kernel runs in prefill only). The R9700 program set is not keyed."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
     "prefill.fuse.qg_split": true,
     "prefill.gdn.conv_qkn": true,
     "prefill.gdn.qz_conv": true
@@ -143,7 +154,7 @@
    "set": {
     "moe.decode.dedup_live": true
    },
-   "evidence": "qwen4-strix-accept lane, local Strix Halo, on the s13 stack (4d8f4059). Depth 2's 3-row verify runs as a 4-row epoch; the padding row's route cost the dedup expert kernels as much as a live row (the card's Strix depth is fleet/manifest.json build.draft_depth, 3 -> 2 with this) (gate/up 147 us at depth 2 vs 123 at depth 3). The _lv kernels drop padding assignments (HAL dec, interleaved x2: gate/up 147 -> 98 us, down Q6_K 118 -> 82, Q4_K 79 -> 64, experts 14.8 -> 10.3 ms per verify step; depth 3 down Q4_K +5 us). End to end, one server per config, interleaved x2, vs the stack at depth 3: decode 83.6 -> 89.0 tok/s, decode_2k 89.4 -> 94.7, decode_32k 71.9 -> 77.3, c4_steady 186.9 -> 188.2; draft/tune.py's request set: essay +6.8 %, code +3.2 %, tool call +7.9 %, reasoning +6.4 %, code edit -2.4 %, 32k +7.9 %, 4 streams -1.2 %. Depth 1 on the same build: decode 87.3, decode_2k 88.2, code edit -13.5 %. spec_check (16 requests incl. images): depths 1/2/3 identical to depth 0 of the same package, and depth 0 identical to the stack's; the stack without it differs from its own depth 0 on 2 of 16 at depth 2 and faulted (DATA_LOSS gpu.event_wait) on the first image request at depth 3. Kernel tests moe_dedup_live_* with a negative control (every row live) that fails. Keyed to Strix Halo: the R9700 program set is not measured with it."
+   "evidence": "qwen4-strix-accept lane, local Strix Halo, on the s13 stack (4d8f4059). Depth 2's 3-row verify runs as a 4-row epoch; the padding row's route cost the dedup expert kernels as much as a live row; the Strix Halo build drafts at depth 2 (gate/up 147 us at depth 2 vs 123 at depth 3). The _lv kernels drop padding assignments (HAL dec, interleaved x2: gate/up 147 -> 98 us, down Q6_K 118 -> 82, Q4_K 79 -> 64, experts 14.8 -> 10.3 ms per verify step; depth 3 down Q4_K +5 us). End to end, one server per config, interleaved x2, vs the stack at depth 3: decode 83.6 -> 89.0 tok/s, decode_2k 89.4 -> 94.7, decode_32k 71.9 -> 77.3, c4_steady 186.9 -> 188.2; draft/tune.py's request set: essay +6.8 %, code +3.2 %, tool call +7.9 %, reasoning +6.4 %, code edit -2.4 %, 32k +7.9 %, 4 streams -1.2 %. Depth 1 on the same build: decode 87.3, decode_2k 88.2, code edit -13.5 %. spec_check (16 requests incl. images): depths 1/2/3 identical to depth 0 of the same package, and depth 0 identical to the stack's; the stack without it differs from its own depth 0 on 2 of 16 at depth 2 and faulted (DATA_LOSS gpu.event_wait) on the first image request at depth 3. Kernel tests moe_dedup_live_* with a negative control (every row live) that fails. Keyed to Strix Halo: the R9700 program set is not measured with it."
   },
   {
    "when": {
@@ -287,7 +298,7 @@
     "draft.propose.head": "q4_0",
     "draft.propose.rescore": 8
    },
-   "evidence": "qwen4-strix-gdndec lane, local Strix Halo 123 W, perf.sh interleaved base/new/base/new: round 4 (rescore 0e8b9ad0) on the shipped card's base ef50e7ed: decode +2.0 %, decode_2k +2.2 %, c4 tie, proposal head 1.650 -> 1.344 ms/step; round 3 vs the earlier stack: decode +2.9 %, decode_2k +2.8 %, c4 +1.2 %, prefill tie; acceptance identical (0.356 / 0.495). HAL decode profile: proposal head g_head_mv_q8_pq6 543.6 us x 3 rounds -> g_head_mv_q8_p40 431 + pick 7 + g_head_mv_q8_pq6g 20 + select 2 us; head bytes per verify step 332 -> 233 MB. Exact: the re-scored rows use the Q6_K proposal kernel's arithmetic (kernel case propose_rescore, negcontrol fails), greedy text identical. Device memory: a 75.8 MB Q4_0 row copy for the screen. A 49152-row screen lost acceptance (decode_2k 0.495 -> 0.457). R9700 not keyed: unmeasured. Replaces the Strix Halo rule that kept the proposal rows Q6_K (draft.propose.head q6_k: With the Q8_0 MTP sidecar (ggml-org/Qwen4-35B-A3B-GGUF mtp-Qwen4-35B-A3B-Q8_0.gguf; tensor data identical to unsloth's MTP/ copy, which was measured), the proposals' head rows [0, 65536) + added tokens stay native Q6_K instead of a Q4_0 copy: local Strix Halo 123 W ABAB vs the Q4_K_M sidecar + Q4_0 rows: decode 72.9 vs 71.3 tok/s, decode_2k 79.7 vs 76.2 (acceptance 0.49 vs 0.44), decode_32k 66.7 vs 60.7; prefill tie; greedy text identical. Q8_0 sidecar alone: decode_2k 78.2.)"
+   "evidence": "qwen4-strix-gdndec lane, local Strix Halo 123 W, perf.sh interleaved base/new/base/new: on the card's base ef50e7ed, Q6_K proposal rows vs Q4_0 screen + rescore 8: decode +2.0 %, decode_2k +2.2 %, c4 tie, proposal head 1.650 -> 1.344 ms/step; acceptance identical (0.356 / 0.495). HAL decode profile: proposal head g_head_mv_q8_pq6 543.6 us x 3 rounds -> g_head_mv_q8_p40 431 + pick 7 + g_head_mv_q8_pq6g 20 + select 2 us; head bytes per verify step 332 -> 233 MB. Exact: the re-scored rows use the Q6_K proposal kernel's arithmetic (kernel case propose_rescore, negcontrol fails), greedy text identical. Device memory: a 75.8 MB Q4_0 row copy for the screen. A 49152-row screen lost acceptance (decode_2k 0.495 -> 0.457). R9700 not keyed: unmeasured."
   },
   {
    "when": {
@@ -309,14 +320,81 @@
    "set": {
     "draft.gate.occ_depth": 1
    },
-   "evidence": "DevLab R9700 run 47605853027 (job s15-r9700-qwen4), the R9700 preset (4 rows, 262144 context, elastic), c4_steady 4 streams interleaved s15d/s15 (s15d = s15 built with SPEC_OCC_DEPTH=1): gated, anchors only at 4 streams, 326.5-332.9 tok/s (12 runs, median 328.6); draft.gate.occ_depth 1 (4 spans x 2 tokens, MTP proposals one round) 368.4-376.6 (9 runs, median 372.0, acceptance 0.61-0.65), +13 %. The live card 7b187d51 in the same job: 324.3-329.9. Exact: the verify pass keeps every accepted token (the Strix Halo rule's evidence: 4 concurrent greedy streams give the gated build's text token for token); single-stream programs unchanged by occ_depth."
+   "evidence": "DevLab R9700 run 47605853027 (job s15-r9700-qwen4), the R9700 preset (4 rows, 262144 context, elastic), c4_steady 4 streams interleaved s15d/s15 (s15d = s15 built with SPEC_OCC_DEPTH=1): gated, anchors only at 4 streams, 326.5-332.9 tok/s (12 runs, median 328.6); draft.gate.occ_depth 1 (4 spans x 2 tokens, MTP proposals one round) 368.4-376.6 (9 runs, median 372.0, acceptance 0.61-0.65), +13 %. The live card 7b187d51 in the same job: 324.3-329.9. Exact: the verify pass keeps every accepted token (the Strix Halo rule's evidence: 4 concurrent greedy streams give the gated build's text token for token; on the R9700, DevLab run 47614551473 job s15f-r9700-qwen4 with occ_depth 1: spec gate 16/16 completions identical to depth 0, 0 near-tie, full gates PASS); single-stream programs unchanged by occ_depth."
   },
   {
-   "when": {},
+   "when": {
+    "devices": [
+     "strix-halo",
+     "radeon-r9700"
+    ]
+   },
    "set": {
     "prep.quant.first_max": true
    },
-   "evidence": "Kernel case propose_head_rows (the Q4_0 copy of the real Q6_K head, PROPOSE_HEAD=q4_0) on Strix Halo, DevLab run 47605853027 and local: element 140720 1.3563 vs 1.2209 expected (atol 0.1186). A GPU dump of the prepared copy: row 8880 has 2 blocks whose largest positive and negative values tie in magnitude (block 32: -0.05603 at 6, +0.05603 at 30); the legacy rule took the positive one, so d had the wrong sign and every code of the block differed; the head matvec on the GPU's copy gives the GPU's value exactly. With first_max the case passes on the same data (and on fresh data). Exact against llama.cpp's quantize_row_q4_0_ref. Both program sets: the R9700 set prepares the same head copy."
+   "evidence": "Kernel case propose_head_rows (the Q4_0 copy of the real Q6_K head, PROPOSE_HEAD=q4_0) on Strix Halo, DevLab run 47605853027 and local: element 140720 1.3563 vs 1.2209 expected (atol 0.1186). A GPU dump of the prepared copy: row 8880 has 2 blocks whose largest positive and negative values tie in magnitude (block 32: -0.05603 at 6, +0.05603 at 30); the legacy rule took the positive one, so d had the wrong sign and every code of the block differed; the head matvec on the GPU's copy gives the GPU's value exactly. With first_max the case passes on the same data (and on fresh data). Exact against llama.cpp's quantize_row_q4_0_ref. On the R9700 program set the same head copy is prepared: DevLab run 47614551473 job s15f-r9700-qwen4, propose_head_rows PASS (kernel tests 116/116)."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "moe.route.decode_lg": 2,
+    "moe.route.decode_lg_sg": true,
+    "decode.quant.q8_lanes": 8
+   },
+   "evidence": "qwen4-strix-decprod2 lane, local Strix Halo, on qwen4-strix-s15 be91b29c (draft depth 2, dedup_live, first_max). Exact: kernel tests moe_route_xt t1/t4/t6 on layers 0 and 5 (real weights) give g_moe_route's ids and weights and g_moe_shared_gate_f32's sg at atol 0, negative control (no xt launch) fails; moe_chain_0/5 pass with the 8-lane g_quant_q8; g_quant_q8 old-vs-new A/B bit-exact on 8 shapes (4x512 .. 4x8192, 3x64), negative control fails. HAL dec profile at depth 3 (s15 cb9aec60): router 19.76 us + shared gate 2.04 us -> g_moe_route_xt 9.94 + g_moe_route_xk_sg 7.49 us per MoE layer (router bucket 0.94 -> 0.77 ms per verify step); g_quant_q8 3.3-4.7 -> 1.2-1.9 us per launch (0.44 -> 0.19 ms per step). End to end at depth 2, one server per config, ABBA + BAAB (perf.sh both + c4_steady, seed 7), medians base -> new: decode 90.35 -> 93.15 tok/s (+3.0 %), decode_2k 96.0 -> 98.2 (+2.4 %), decode_32k 78.0 -> 79.4 (+1.8 %), c4_steady 189.6 -> 189.8 (+0.1 %), prefill 1k..32k -0.9 .. 0 %. At depth 3 (cb9aec60, ABBA): decode +3.8 %, decode_2k +3.2 %, decode_32k +2.0 %, c4 +3.2 %. Keyed to Strix Halo: the R9700 program set is not measured with them."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "decode.attn.rope_spread": 3,
+    "decode.spec.gdn_lazy_fold": true,
+    "decode.spec.gdn_fold_unroll": 2,
+    "qsa.decode.attend_kvonce": true,
+    "decode.attn.rope_qg": true
+   },
+   "evidence": "qwen4-strix-decattn lane, local Strix Halo, on the s15 head be91b29c (draft depth 2, dedup_live, prep first_max). All four bit-exact: GPU kernel tests with real weights qk_rope x3, gdn_fold_defer (+ _recqk), qsa_attend_kvonce, with negative controls gdn_lazy_fold_negcontrol and qsa_attend_kvonce_negcontrol that fail (8/8); greedy acceptance identical to the base in every run (0.500 / 0.679 / 0.512). HAL (depth 3, s13 stack): g_gdn_recurrence_rec 27.5 -> 24.4 us short, 28.0 -> 25.0 at 2k, 28.1 -> 24.7 at 32k (lazy fold: the 2 MiB state write only when the pending steps no longer fit 8; unroll 2: both steps' loads first; unroll 8 is slower, 26.4 us); qsa_attend_split 80.7 -> 68.9 us at 2k, 87.5 -> 71.7 at 32k (each iteration's K / V rows staged in LDS once per workgroup); g_qk_rope_store 8.0 -> 6.6 us. End to end at depth 2 vs the s15 head, perf.sh seed 7, one server per config, interleaved base / new / new / base: decode 90.65 -> 91.50 tok/s (+0.9 %), decode_2k 95.98 -> 97.62 (+1.7 %), decode_32k 78.04 -> 79.62 (+2.0 %), c4_steady 189.0 -> 196.8 (inside its run-to-run band). gfx11 program sets only (the R9700 programs are byte-identical). decode.attn.rope_qg: exact on Strix Halo (-0.088 ms per verify step at depth 3, local HAL) and on the R9700 program set (DevLab run 47621117575: kernel tests 117/117, A/B greedy texts byte-identical, decode +0.6 %); keyed to Strix Halo here."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "prefill.hc.mix_tile128": true
+   },
+   "evidence": "Lane pfhc (qwen4-strix-pfhc), local Strix Halo 123 W, on top of prefill.hc.mix_tail; bit-exact (kernel tests hc_kl128_256/512/4096 + _xp twins at atol 0 on h, h16, row scales, incl. a padding 128-row tile inside a live 256-row tile; negcontrol without g_hc_fx16 fails). Chain bench (4096-row epoch, 2209 live, batch 32): up+mix 466-489 -> 433-438 us per launch. HAL pf2k: up+mix 18.7 -> 16.4 us/token, busy 344.3 -> 339.8; pf8k (back to back) up+mix 19.0 -> 15.5, busy 326.4 -> 310.2. ABAB x2 seed-7 perf.py vs mix_tail alone: pf1k/2k 2651/3005 -> 2671/3026, pf8k/16k/32k 3235/3024/2865 -> 3245/3041/2893 (+0.3..1.0 %, every row on the mean; sessions overlap), decode, decode_2k, decode_32k, c4 tie; greedy reply to a 3.1k prompt identical. R9700 not measured."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "prefill.hc.dead_tile": true
+   },
+   "evidence": "Lane pfhc (qwen4-strix-pfhc), local Strix Halo 123 W, on top of prefill.hc.mix_tail + mix_tile128; bit-exact (kernel tests hc_dskt_512/4096, hc_klz128_256/512/4096 at atol 0; negcontrols hc_dskt_512_negcontrol and hc_klz128_256_negcontrol fail). Programs differ only in %huge prefill launches (78 post dsk -> dskt, 160 mix kl -> klz); decode and verify programs identical. HAL pf2k busy 338.5/341.6 -> 332.7/330.6 us/token, HC bucket 71.1 -> 64.1. Two sessions per build, perf.sh seed 7: pf1k 2717 -> 2736 (+0.7 %), pf2k 3020 -> 3074 (+1.8 %, separated), pf8k 3203 -> 3220 (+0.5 %), pf16k 3003 -> 3041 (+1.3 %, separated), pf32k 2861 -> 2888 (+0.9 %, separated); decode -0.9 %, decode_2k -0.8 %, decode_32k tie, c4 -0.6 % (identical decode programs: noise). R9700 not measured."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "decode.hc.fused": 4,
+    "decode.mv.q8_k512_rows": 2
+   },
+   "evidence": "qwen4-strix-dechc lane, local Strix Halo 123 W, two rounds interleaved base/new/new/base vs the same branch with both off: decode 83.77 -> 84.44 (+0.8 %), decode_2k 89.69 -> 90.15 (+0.5 %), decode_32k 71.93 -> 72.30 (+0.5 %), c4 187.5 -> 184.8 (noise: 4-stream packets exceed 4 tokens and run the chain; per-run 173-191). HAL drafted decode: busy 26.31 -> 25.86 ms/step, HC mixers 3.02 -> 2.85 ms/step (g_hc_dna_q8 13.8 us vs down 12.5 + act 2.1; g_hc_upm_q8 14.8 vs up 13.1 + mix 2.9), shared-expert down 329 -> 304 us/step, 1540 -> 1381 dispatches/step. Exact: kernel cases hcfx_{post,pp}_t1..t4 bitwise against the chain on a real mixer, hcfx_negrev_negcontrol FAILs, shexp down cases PASS; greedy text identical. The R9700 set is not keyed: unmeasured there. At draft depth 2 on the s15 stack (merged 168bdee2 vs both keys off, local Strix Halo, one ABAB round, perf.sh C4=1): decode 91.08 -> 91.30, decode_2k 96.93 -> 96.57 (tie, per-run spread about 1.5 %), decode_32k 76.85 -> 78.25 (+1.8 %), c4 189.1 -> 191.6 (+1.3 %); HAL drafted decode HC mixers 4.75 -> 4.60 ms/step; kernel tests hcfx_post_t1..t4, hcfx_pp_t1..t4 bitwise, hcfx_negrev_negcontrol fails; greedy text identical."
   },
   {
    "when": {
@@ -326,9 +404,10 @@
    },
    "set": {
     "prefill.attn.fallback_live": true,
-    "qsa.select.score_wave": true
+    "qsa.select.score_wave": true,
+    "qsa.select.score_qpad": true
    },
-   "evidence": "pfra lane, local Strix Halo 123 W, one ABBA round (perf.py seed 7 short + long + 4 streams; each leg on a quiet machine, no package build running) of s15's final head 772b6ee9 with and without the two choices, means of two legs: prefill 1k/2k/8k/16k/32k 2697/3062/3259/3033/2883 -> 2725/3075/3242/3071/2917 tok/s (+1.0/+0.4/-0.5/+1.3/+1.2 %); decode / 2k / 32k 84.98/90.84/72.83 -> 83.58/89.67/71.97 (-1.6/-1.3/-1.2 %, within noise, both B legs low); 4 streams 189.2 -> 190.3. Both kernels are bit-exact (kernel tests with negative controls; greedy text identical on 4 prompts of 60 to 80k characters). HAL pf32k: split_listed + combine_listed 3.1 -> ~0 us/token (fallback_live), score_tiles_split 10.8 -> 9.4 (score_wave)."
+   "evidence": "pfra lane. Exact: kernel tests bit-equal with negative controls (fallback_live: combine_listed; score_wave and score_qpad: score tensors and selections equal, sanitizer clean). DevLab run 47665221544 (PR #2138, Strix Halo, interleaved vs s15 head 772b6ee9): fallback_live + score_wave, 3 repeat jobs: prefill +0.5..+4.5 %, pf32k +0.9/+1.1/+1.2 %, decode +1.7/+3.9/-0.1 %; + score_qpad, 2 jobs: pf8k +2.3/+2.5, pf16k +1.9/+2.0, pf32k +2.4/+2.4 %, c4 tie. HAL pf32k: split/combine_listed 3.1 -> ~0 us/token, score_tiles_split 10.8 -> 9.4 (wave) -> ~4.3 (qpad kernel 147 -> 68 us)."
   }
  ]
 }

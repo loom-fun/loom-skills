@@ -62,13 +62,14 @@ def _check(geo):
     return H, HC, R
 
 
-@functools.lru_cache(maxsize=2)
-def main_m256(fmt="q4_0"):
-    """main's g_gemm_<fmt>_store_m256 gfx11 text (untagged), exactly as gen_llm's gen_gemm.py subprocess emits it."""
+@functools.lru_cache(maxsize=4)
+def main_m256(fmt="q4_0", tile=256):
+    """main's g_gemm_<fmt>_store_m<tile> gfx11 text (untagged), exactly as gen_llm's gen_gemm.py subprocess emits it
+    (tile 256: 8 waves of 64 x 64; tile 128: 8 waves of 32 x 64, 36 KiB of K-step stages)."""
     env = {k: v for k, v in os.environ.items() if k not in _ENV_OFF and not k.startswith("GEMM_")}
     env.update(_ENV)
     env.update(_ENV_FMT[fmt])
-    base = f"g_gemm_{fmt}_store_m256"
+    base = f"g_gemm_{fmt}_store_m{tile}"
     out = subprocess.run([sys.executable, os.path.join(HERE, "gen_gemm.py")], capture_output=True, text=True,
                          check=True, env=env).stdout
     for part in re.split(r"(?m)^(?=kernel\.def )", out):
@@ -82,8 +83,8 @@ def _sub(text, old, new, count=1):
     return text.replace(old, new)
 
 
-def _rename(text, new, fmt="q4_0"):
-    base = f"g_gemm_{fmt}_store_m256"
+def _rename(text, new, fmt="q4_0", tile=256):
+    base = f"g_gemm_{fmt}_store_m{tile}"
     return _sub(text, f'kernel.def export("{base}") @{base}(', f'kernel.def export("{new}") @{new}(')
 
 
@@ -217,16 +218,33 @@ def _row(r):
     return "%wave_row" if r == 0 else f"%wave_row{r}"
 
 
-def hcmx(geo, kt, fmt="q4_0", xr=False, kl=False):
+def hcmx(geo, kt, fmt="q4_0", xr=False, kl=False, m128=False, klz=False):
     """gfx11 text of g_hcmx_q4_0_m256[_kt|_xr] (untagged). _xr: hn is rebuilt from the f16 residual (row-major) as
     x[t, s*H + c] * ir[t, s] * g[s*H + c] in f32, and the kernel also writes the f16 copy of y and its row scales (1, 1) on a
     live row, (0, 0) on a dead one (= g_row_scale_f16_live's result while |y| < 2^14)."""
     H, HC, _ = _check(geo)
     W = HC * H
     CT = TN // HC   # hidden columns per output tile (32)
-    assert not (kt and xr) and not (kl and (xr or not kt))
-    name = f"g_hcmx_{fmt}_m256" + ("_kl" if kl else "_kt" if kt else "") + ("_xr" if xr else "")
-    t = _rename(main_m256(fmt), name, fmt)
+    assert not (kt and xr) and not (kl and (xr or not kt)) and not (m128 and not kl)
+    tile = 128 if m128 else 256
+    assert not klz or kl
+    name = f"g_hcmx_{fmt}_m{tile}" + ("_klz" if klz else "_kl" if kl else "_kt" if kt else "") + ("_xr" if xr else "")
+    t = _rename(main_m256(fmt, tile), name, fmt, tile)
+    if m128:   # _kl on the 128-row tile (choice prefill.hc.mix_tile128): its x and w K-step stages in one 36 KiB buffer that the
+        # epilogue's [64][HC*CT+4] f32 sigmoid band and the row-scale tile reuse (both after the K loop's closing barrier), so a
+        # workgroup holds 36 KiB of LDS: 3 workgroups per WGP instead of the m256 kernel's 2 (55 KiB)
+        t = _sub(t, """  %x_bytes = index.constant 18432 : offset
+  %x_stage = buffer.alloca<workgroup> align(16) %x_bytes : buffer
+""", """  %x_bytes = index.constant 36864 : offset
+  %x_stage = buffer.alloca<workgroup> align(16) %x_bytes : buffer
+""")
+        t = _sub(t, """  %w_bytes = index.constant 18432 : offset
+  %w_stage = buffer.alloca<workgroup> align(16) %w_bytes : buffer
+  %w_stage_view = buffer.view %w_stage[%origin] : buffer""", """  %w_bytes = index.constant 18432 : offset
+  %w_stage_view = buffer.view %x_stage[%w_bytes] : buffer""")
+        t = _sub(t, """  %inv_bytes = index.constant 8192 : offset
+  %inv_tile = buffer.alloca<workgroup> align(16) %inv_bytes : buffer
+  %inv_view = buffer.view %inv_tile[%origin] : buffer""", """  %inv_view = buffer.view %x_stage[%origin] : buffer""")
     t = _sub(t, ", %w: buffer, %y: buffer) {", ", %w: buffer, %hn: buffer, %ir: buffer, %g: buffer, %y: buffer, %h16: buffer, %sh: buffer) {"
              if xr else ", %w: buffer, %hn: buffer, %y: buffer, %info: buffer, %h16: buffer, %fl: buffer) {" if kl
              else ", %w: buffer, %hn: buffer, %y: buffer) {")
@@ -304,7 +322,7 @@ def hcmx(geo, kt, fmt="q4_0", xr=False, kl=False):
     if xr:   # _xr epilogue: see _xr_epilogue
         return t[:start] + _xr_epilogue(geo, RF) + "\n" + t[end:]
     if kl:   # _kl epilogue: see _kl_epilogue (its first band's hn loads are issued before the K loop)
-        pre, epi = _kl_epilogue(geo, RF)
+        pre, epi = _kl_epilogue(geo, RF, mask=klz)
         loop = re.search(r"(?m)^  %o0r0c0, .* = scf\.for %step = ", t[:start]).start()
         return t[:loop] + pre + "\n" + t[loop:start] + epi + "\n" + t[end:]
     lay = "%mx_kl" if kt else "%mx_nl"
@@ -415,9 +433,12 @@ def _xr_epilogue(geo, RF):
 # Strix Halo, 4096-row epoch / 2209 live, us per launch: 0 -> 579-597, 1 -> 509-546, 2 -> 514-557, 4 -> 552-829
 # (4 spills 168 B; old per-band loads 647-668).
 KL_PF = 1
+# The m128 _kl (2 bands, 168-184 VGPR): both bands before the K loop. In-chain bench, same epoch: m256 KL_PF=1 466-489 us;
+# m128 0 bands 458-463, 1 band 451-479, 2 bands 433-438 (no spill, 6 subgroups per SIMD).
+KL_PF128 = 2
 
 
-def _kl_epilogue(geo, RF):
+def _kl_epilogue(geo, RF, mask=False):
     """g_hcmx_*_kl epilogue (choice prefill.hc.mix_tail): the _kt kernel's arithmetic on the same values in the same order
     (v = gate * row scale + 0, s = sigmoid(v), a = ((0 + s_0 hn_0) + s_1 hn_1) + ..., h = a / HC), with the _xr epilogue's data
     movement: per 16-row band r every wave writes sigmoid(gate) of its fragments to LDS ([64][HC*CT] f32), then each lane mixes
@@ -425,11 +446,13 @@ def _kl_epilogue(geo, RF):
     the WMMA result layout). It also writes the block input's f16 operand h16 = f16(h) on a live row (info word 2 != 0) and, per
     (row, 32-column tile), a flag fl[row, tile] = 1 when the tile's |h| sum over the row reaches 2^14 (or is NaN / inf): there
     g_row_scale_f16 would pick a scale != 1, and g_hc_fx16 redoes that row exactly; elsewhere its scale is 1 and h16 = f16(h * 1). The hn loads of the first KL_PF bands
-    are issued before the K loop so they overlap the GEMM; more bands spill."""
+    are issued before the K loop so they overlap the GEMM; more bands spill.
+    mask (_klz, choice prefill.hc.dead_tile): a dead row (info word 2 == 0) mixes 0 in place of its hn values, so the result does
+    not depend on hn rows the post kernel no longer stores (the same values where they are stored as zeros)."""
     H, HC = geo["hidden"], geo["hc"]
     CT = TN // HC
     W = HC * H
-    assert H % CT == 0 and CT % 8 == 0 and RF == 4 and KT % CT == 0 and H % KT == 0
+    assert H % CT == 0 and CT % 8 == 0 and RF in (2, 4) and KT % CT == 0 and H % KT == 0
     BR = 4 * FRAG
     LP = HC * CT + 4
     NT = H // CT                # 32-column tiles of a row (flag slots)
@@ -442,7 +465,7 @@ def _kl_epilogue(geo, RF):
   %eb_c8 = index.mul %eb_cj, %c8 : index
   %eb_rg = index.div %eb_row, %c{FRAG} : index
   %eb_ri = index.rem %eb_row, %c{FRAG} : index
-  %eb_rg64 = index.mul %eb_rg, %c64 : index
+  %eb_rg64 = index.mul %eb_rg, %c{RF * FRAG} : index
   %eb_trb = index.add %eb_rg64, %eb_ri : index
   %eb_og = index.assume %out_group [lt(%out_group, {NT})] : index
   %eb_kpt = index.constant {KT // CT} : index
@@ -480,7 +503,7 @@ def _kl_epilogue(geo, RF):
   %eb_gr{r}0 = index.add %row_origin, %eb_tr{r} : index
   %eb_gr{r} = index.assume %eb_gr{r}0 [lt(%eb_gr{r}0, %rows)] : index""")
         for s_ in range(HC):   # bands below KL_PF: loaded before the K loop; the rest at the epilogue's start
-            (P if r < KL_PF else L).append(f"""  %eb_xh{r}{s_} = vector.load %eb_xv[%eb_kc{s_}, %eb_gr{r}, %eb_ko] : view<{W // KT}x[%rows]x{KT}xf16> -> vector<8xf16>""")
+            (P if r < (KL_PF if RF == 4 else KL_PF128) else L).append(f"""  %eb_xh{r}{s_} = vector.load %eb_xv[%eb_kc{s_}, %eb_gr{r}, %eb_ko] : view<{W // KT}x[%rows]x{KT}xf16> -> vector<8xf16>""")
     for r in range(RF):
         for s_ in range(HC):
             L.append(f"""  %eb_u{r}{s_} = vector.mulf %o0r{r}c{s_}, %inv{r} : vector<8xf32>
@@ -489,10 +512,15 @@ def _kl_epilogue(geo, RF):
   vector.fragment.store<result> %eb_s{r}{s_}, %eb_lds[%eb_wr, %eb_lc{s_}] shape [%c{FRAG}, %c{FRAG}] : vector<8xf32>, view<{BR}x{LP}xf32>""")
         L.append("  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
         acc = "%zero8"
+        if mask:
+            L.append(f"""  %eb_mw{r} = view.load %eb_inf[%eb_gr{r}, 2] : view<[%rows]x4xi32> -> i32
+  %eb_ml{r} = scalar.cmpi ne, %eb_mw{r}, %eb_i0 : i32""")
         for s_ in range(HC):
+            xf = f"%eb_xm{r}{s_}" if mask else f"%eb_xf{r}{s_}"
             L.append(f"""  %eb_sg{r}{s_} = vector.load %eb_lds[%eb_row, %eb_ec{s_}] : view<{BR}x{LP}xf32> -> vector<8xf32>
-  %eb_xf{r}{s_} = vector.extf %eb_xh{r}{s_} : vector<8xf16> to vector<8xf32>
-  %eb_p{r}{s_} = vector.mulf %eb_sg{r}{s_}, %eb_xf{r}{s_} : vector<8xf32>
+  %eb_xf{r}{s_} = vector.extf %eb_xh{r}{s_} : vector<8xf16> to vector<8xf32>""" + (f"""
+  %eb_xm{r}{s_} = scf.select %eb_ml{r}, %eb_xf{r}{s_}, %zero8 : vector<8xf32>""" if mask else "") + f"""
+  %eb_p{r}{s_} = vector.mulf %eb_sg{r}{s_}, {xf} : vector<8xf32>
   %eb_a{r}{s_} = vector.addf {acc}, %eb_p{r}{s_} : vector<8xf32>""")
             acc = f"%eb_a{r}{s_}"
         L.append(f"""  %eb_o{r} = vector.mulf {acc}, %eb_q : vector<8xf32>
@@ -519,7 +547,7 @@ def _kl_epilogue(geo, RF):
     return "\n".join(P), "\n".join(L)
 
 
-_NAME = re.compile(rf"^g_(hcks)_(q4_0|q8_0)_m256_ks{KS}(_kt|_xr)?(_rdna4)?$|^g_(hcmx)_(q4_0|q8_0)_m256(_kt|_xr|_kl)?(_rdna4)?$")
+_NAME = re.compile(rf"^g_(hcks)_(q4_0|q8_0)_m256_ks{KS}(_kt|_xr)?(_rdna4)?$|^g_(hcmx)_(q4_0|q8_0)_m(256|128)(_kt|_xr|_klz|_kl)?(_rdna4)?$")
 
 
 def _parse(name):
@@ -527,13 +555,14 @@ def _parse(name):
     assert m, f"unknown kernel {name}"
     if m.group(1):
         return "hcks", m.group(2), m.group(3) or "", bool(m.group(4))
-    return "hcmx", m.group(6), m.group(7) or "", bool(m.group(8))
+    assert m.group(7) == "256" or m.group(8) in ("_kl", "_klz"), f"{name}: the 128-row tile exists only as _kl / _klz"
+    return "hcmx", m.group(6), (m.group(8) or "") + ("_128" if m.group(7) == "128" else ""), bool(m.group(9))
 
 
 def _kernel(name, geo):
     fam, fmt, lay, r4 = _parse(name)
-    if lay == "_kl":   # choice prefill.hc.mix_tail
-        g11 = hcmx(geo, True, fmt, kl=True)
+    if lay.startswith("_kl"):   # choice prefill.hc.mix_tail (_kl_128: prefill.hc.mix_tile128; _klz: prefill.hc.dead_tile)
+        g11 = hcmx(geo, True, fmt, kl=True, m128=lay.endswith("_128"), klz=lay.startswith("_klz"))
     else:
         g11 = (hcks if fam == "hcks" else hcmx)(geo, lay == "_kt", fmt, xr=lay == "_xr")
     if r4:
