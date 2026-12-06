@@ -3538,10 +3538,10 @@ mtp_block_cases()
 
 def element_prep_cases():
     """Per-element load-time conversions (draft/prep_weights.element_entries) of the package: g_prep_{bf16e,f16e}_f32_copy on
-    the checkpoint's own PLE conv1d bytes (BF16 in Qwen4-35B-A3B Q4_K_M, F16 in Unsloth UD files) vs the exact F32 values,
+    the checkpoint's own PLE conv1d bytes (the conv1d's own GGUF type, BF16 or F16) vs the exact F32 values,
     plus a negative control (the other element type's decode must not match)."""
     t = _pkg_llm_text()
-    if not t or (cfg.get("source") or {}).get("kind") == "safetensors":
+    if not t or KS or (cfg.get("source") or {}).get("kind") == "safetensors":   # KS: a narrower-heads child run, the parent has them
         return
     for nm, tt in T.items():
         et = tt.tensor_type.name.lower()
