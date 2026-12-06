@@ -1331,14 +1331,14 @@ PY
       GGUF=$gguf KL_WORK=$D/kl "$B/kl/kl_job.sh" ref "$p1" "$out" > "$out/klref_$p1.out" 2>&1; rc=$?
       tail -8 "$out/klref_$p1.out"
       res[$s]=$(grep -h "^KLREF\|^FAIL" "$out/klref_$p1.out" | tail -1); [ -n "${res[$s]}" ] || res[$s]="ERROR rc=$rc";;
-    kl|klllama)   # kl:V[:decode|prefill[:STRIDE]]  V's distributions vs the f32 reference, via the Gufo bundle; klllama: llama.cpp (the card's build, GPU)
+    kl|klllama)   # kl:V[:decode|prefill[:STRIDE]]  V's distributions vs the f32 reference, via the Gufo bundle; klllama[:LABEL]: llama.cpp (the card's build, GPU; KL_LLAMA_ARGS)
       # the reference: KL_REF_DIR, else shards this job made (klref steps), else the committed ones (.github/devlab/kl)
       krd=${KL_REF_DIR:-}; [ -n "$krd" ] || { ls "$out"/ref_shard*.npz >/dev/null 2>&1 && krd=$out || krd=$here/.github/devlab/kl; }
       free_gpu
       if [ "$kind" = klllama ]; then
         LLAMACPP_DIR=${LLAMACPP_DIR:-$("$B/fetch_llamacpp.sh" "$WORK/llamacpp" "$tag" | tail -1)}; export LLAMACPP_DIR
-        step "kl llama.cpp"; kf=$out/kl_llama.out
-        GGUF=$gguf KL_REF_DIR=$krd KL_WORK=$D/kl "$B/kl/kl_job.sh" llama "$out" > "$kf" 2>&1; rc=$?
+        step "kl llama.cpp ${p1:-llama} ${KL_LLAMA_ARGS:-}"; kf=$out/kl_${p1:-llama}.out
+        GGUF=$gguf KL_REF_DIR=$krd KL_WORK=$D/kl "$B/kl/kl_job.sh" llama "$out" "${p1:-llama}" > "$kf" 2>&1; rc=$?
       else
         gufo_bundle || { res[$s]="not supported (no gufo bundle)"; echo "RESULT $job $s: ${res[$s]}"; continue; }
         km=${p2:-decode}; ks=${p3:-1}; [ "$km" = prefill ] && [ -z "$p3" ] && ks=32

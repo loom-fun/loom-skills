@@ -1,10 +1,12 @@
 #!/bin/bash
 # DevLab driver of the KL accuracy gate (kl_gate.md), called by devlab_perf.sh's steps klref / kl / klllama.
-#   kl_job.sh ref SHARD OUT_DIR            f32 reference of corpus shard SHARD (data/kl/shardN.txt): GGUF -> f32 GGUF (kl_f32.py),
+#   kl_job.sh ref SHARD|all OUT_DIR        f32 reference of corpus shard SHARD (data/kl/shardN.txt): GGUF -> f32 GGUF (kl_f32.py),
 #                                          llama-perplexity on the CPU backend, kl_ref.py pack -> OUT_DIR/ref_shardN.npz
 #   kl_job.sh loom PKG PRESET MODE STRIDE LABEL OUT_DIR   Loom's distributions (kl_dump, through the Gufo bundle) at the reference's
 #                                          positions, scored: OUT_DIR/kl_LABEL.{npz,json}
-#   kl_job.sh llama OUT_DIR                llama.cpp (GPU, the card's build, the GGUF as published) on every shard, scored: OUT_DIR/kl_llama.{npz,json}
+#   kl_job.sh llama OUT_DIR [LABEL]        llama.cpp (GPU, the card's build, the GGUF as published) on every shard, scored: OUT_DIR/kl_LABEL.{npz,json}
+#                                          (LABEL default llama; KL_LLAMA_ARGS: extra llama-perplexity options, e.g. llama.cpp's other
+#                                          legitimate numerics -fa on / -ub 512, for llama.cpp's own variation)
 # Environment: GGUF (the card's GGUF), LLAMACPP_DIR (llama.cpp build), KL_REF_DIR (the shard references: ref_shard*.npz),
 # GUFO_BUNDLE (loom), KL_WORK (scratch, big: the f32 GGUF is ~4x the Q4 file), KL_THREADS.
 set -uo pipefail
@@ -20,9 +22,10 @@ lib() { export LD_LIBRARY_PATH=$LLAMACPP_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH
 case $mode in
   ref)
     shard=$1; out=$2; venv; lib
-    f32=$W/f32.gguf
+    f32=$W/f32.gguf; txt=$data/shard$shard.txt
+    if [ "$shard" = all ]; then cat $(ls "$data"/shard[0-9]*.txt | sort -V) > "$W/shardall.txt"; txt=$W/shardall.txt; fi   # long contexts (KL_CTX 8192+)
     if [ "${KL_REF_GPU:-0}" = 1 ]; then   # a stand-in reference for pipeline tests only: the GGUF as is, on the GPU
-      "$LLAMACPP_DIR/llama-perplexity" -m "$GGUF" -f "$data/shard$shard.txt" -c "$CTX" -ngl 999 --kl-divergence-base "$W/base$shard.bin" > "$out/kl_ref_shard$shard.log" 2>&1 \
+      "$LLAMACPP_DIR/llama-perplexity" -m "$GGUF" -f "$txt" -c "$CTX" -ngl 999 --kl-divergence-base "$W/base$shard.bin" > "$out/kl_ref_shard$shard.log" 2>&1 \
         || { tail -5 "$out/kl_ref_shard$shard.log"; echo "FAIL: llama-perplexity GPU"; exit 1; }
       "$PY" "$here/kl_ref.py" pack "$W/base$shard.bin" "$out/ref_shard$shard.npz" --k "${KL_K:-128}" 2>/dev/null || { echo "FAIL: pack"; exit 1; }
       rm -f "$W/base$shard.bin"; echo "KLREF PASS shard $shard (GPU stand-in, not a reference)"; exit 0
@@ -37,7 +40,7 @@ case $mode in
     # the CPU backend only (no GPU device, no op offload), f32 KV cache, no flash attention; the model's f16 storage options are
     # GPU-only already (llama.cpp resolves them off on CPU layers) and are switched off explicitly too
     LLAMA_HC_NORM_F16=0 LLAMA_HC_GATE_F16=0 LLAMA_HC_MIX_F16=0 LLAMA_MOE_F16=0 LLAMA_GDN_NORM_F16=0 LLAMA_BF16_TWINS=0 \
-    /usr/bin/time -v "$LLAMACPP_DIR/llama-perplexity" -m "$f32" -f "$data/shard$shard.txt" -c "$CTX" -b $((2 * CTX)) -ub $((2 * CTX)) \
+    /usr/bin/time -v "$LLAMACPP_DIR/llama-perplexity" -m "$f32" -f "$txt" -c "$CTX" -b $((2 * CTX)) -ub $((2 * CTX)) \
       --device none -ngl 0 -t "${KL_THREADS:-$(nproc)}" -ctk f32 -ctv f32 -fa off --kl-divergence-base "$W/base$shard.bin" \
       > "$out/kl_ref_shard$shard.log" 2>&1 || { tail -20 "$out/kl_ref_shard$shard.log"; echo "FAIL: llama-perplexity"; exit 1; }
     grep -E "seconds per pass|Final estimate|Maximum resident|Elapsed" "$out/kl_ref_shard$shard.log"
@@ -65,17 +68,17 @@ case $mode in
     "$PY" "$here/kl_ref.py" score "$W/ref.npz" "$out/kl_$label.npz" --json "$out/kl_$label.json" --label "$label"
     rm -f "$W/dump_$label.bin" "$W/in_$label.bin";;
   llama)
-    out=$1; venv; lib
+    out=$1; lab=${2:-llama}; venv; lib
     parts=()
     for r in $(ls "$KL_REF_DIR"/ref_shard*.npz | sort -V); do
       n=$(basename "$r" .npz); n=${n#ref_shard}
-      "$LLAMACPP_DIR/llama-perplexity" -m "$GGUF" -f "$data/shard$n.txt" -c "$CTX" -ngl 999 --kl-divergence-base "$W/lbase$n.bin" > "$out/kl_llama_shard$n.log" 2>&1 \
-        || { tail -5 "$out/kl_llama_shard$n.log"; echo "FAIL: llama-perplexity GPU shard $n"; exit 1; }
+      "$LLAMACPP_DIR/llama-perplexity" -m "$GGUF" -f "$data/shard$n.txt" -c "$CTX" -ngl 999 ${KL_LLAMA_ARGS:-} --kl-divergence-base "$W/lbase$n.bin" > "$out/kl_${lab}_shard$n.log" 2>&1 \
+        || { tail -5 "$out/kl_${lab}_shard$n.log"; echo "FAIL: llama-perplexity GPU shard $n"; exit 1; }
       "$PY" "$here/kl_ref.py" cand-llama "$r" "$W/lbase$n.bin" "$W/lc$n.npz" >/dev/null || { echo "FAIL: cand-llama $n"; exit 1; }
       rm -f "$W/lbase$n.bin"; parts+=("$W/lc$n.npz")
     done
     "$PY" "$here/kl_ref.py" merge "$W/ref.npz" $(ls "$KL_REF_DIR"/ref_shard*.npz | sort -V) >/dev/null
-    "$PY" "$here/kl_ref.py" merge "$out/kl_llama.npz" "${parts[@]}" >/dev/null
-    "$PY" "$here/kl_ref.py" score "$W/ref.npz" "$out/kl_llama.npz" --json "$out/kl_llama.json" --label llama;;
+    "$PY" "$here/kl_ref.py" merge "$out/kl_$lab.npz" "${parts[@]}" >/dev/null
+    "$PY" "$here/kl_ref.py" score "$W/ref.npz" "$out/kl_$lab.npz" --json "$out/kl_$lab.json" --label "$lab";;
   *) echo "usage: kl_job.sh ref|loom|llama ..."; exit 2;;
 esac
