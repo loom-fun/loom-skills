@@ -360,11 +360,94 @@ command.def public @llm_prep_{n}() launch(%output: buffer, %input: buffer) {{
 """
 
 
+
+def _q6_k_super(base="bf16"):
+    """One lane per 256-value superblock (%tg in the staged range, %g the output superblock): a BF16 / F16 superblock -> one Q6_K
+    block (ql[128], qh[64], int8 scales[16], f16 d; llama.cpp block_q6_K layout and dequantize_row_q6_K numerics). Scales:
+    per 16 values s = (signed max-|x| value) / -32, d = max |s| / 127, scale = round(s / d); codes min(63, max(0, floor(x / (d
+    scale) + 32.5))). Not llama.cpp's RMSE-searched quantize_row_q6_K_ref (hc.weights q6_k is a measurement form)."""
+    T = ["    %K_zf = scalar.constant 0.0 : f32\n    %K_ninf = scalar.constant -3.0e38 : f32\n    %K_pinf = scalar.constant 3.0e38 : f32\n"
+         "    %K_cm32 = scalar.constant -32.0 : f32\n    %K_c127 = scalar.constant 127.0 : f32\n    %K_one = scalar.constant 1.0 : f32\n"
+         "    %K_sb = index.constant 512 : offset\n    %K_so = index.scale %tg, %K_sb : index, offset -> offset\n"
+         "    %K_ia = index.add %in_origin, %K_so : offset\n"]
+    if base == "q8_0":   # a Q8_0 source (an MTP sidecar's mixers): superblock tg = Q8_0 blocks 8 tg .. 8 tg + 7
+        T[0] = T[0].replace("index.constant 512 : offset", "index.constant 272 : offset")
+    for k in range(8):
+        if base == "q8_0":
+            T.append(f"    %K_go{k} = index.constant {34 * k} : offset\n    %K_ga{k} = index.add %K_ia, %K_go{k} : offset\n"
+                     f"    %K_dv{k}v = buffer.view %input[%K_ga{k}] : buffer -> view<1xf16>\n"
+                     f"    %K_dq{k}h = view.load %K_dv{k}v[0] : view<1xf16> -> f16\n    %K_dq{k} = scalar.extf %K_dq{k}h : f16 to f32\n"
+                     f"    %K_two{k} = index.constant 2 : offset\n    %K_qa{k} = index.add %K_ga{k}, %K_two{k} : offset\n"
+                     f"    %K_qv{k} = buffer.view %input[%K_qa{k}] : buffer -> view<32xi8>\n"
+                     f"    %K_qq{k} = vector.load %K_qv{k}[0] : view<32xi8> -> vector<32xi8>\n"
+                     f"    %K_qf{k} = vector.sitofp %K_qq{k} : vector<32xi8> to vector<32xf32>\n"
+                     f"    %K_ds{k} = vector.splat %K_dq{k} : vector<32xf32>\n    %K_v{k} = vector.mulf %K_qf{k}, %K_ds{k} : vector<32xf32>\n")
+            continue
+        T.append(f"    %K_go{k} = index.constant {64 * k} : offset\n    %K_ga{k} = index.add %K_ia, %K_go{k} : offset\n"
+                 f"    %K_gv{k} = buffer.view %input[%K_ga{k}] : buffer -> view<32x{base}>\n"
+                 f"    %K_gr{k} = vector.load %K_gv{k}[0] : view<32x{base}> -> vector<32x{base}>\n"
+                 f"    %K_v{k} = vector.extf %K_gr{k} : vector<32x{base}> to vector<32xf32>\n")
+        for h in range(2):
+            i = 2 * k + h
+            T.append(f"    %K_x{i} = vector.slice %K_v{k}[{16 * h}] : vector<32xf32> -> vector<16xf32>\n"
+                     f"    %K_hi{i} = vector.reduce<maxnumf> %K_x{i}, %K_ninf : vector<16xf32>, f32\n"
+                     f"    %K_lo{i} = vector.reduce<minnumf> %K_x{i}, %K_pinf : vector<16xf32>, f32\n"
+                     f"    %K_nlo{i} = scalar.negf %K_lo{i} : f32\n    %K_pos{i} = scalar.cmpf oge, %K_hi{i}, %K_nlo{i} : f32\n"
+                     f"    %K_m{i} = scf.select %K_pos{i}, %K_hi{i}, %K_lo{i} : f32\n    %K_s{i} = scalar.divf %K_m{i}, %K_cm32 : f32\n"
+                     f"    %K_as{i} = scalar.absf %K_s{i} : f32\n")
+    acc = "%K_zf"
+    for i in range(16):
+        T.append(f"    %K_mx{i} = scalar.maxnumf {acc}, %K_as{i} : f32\n")
+        acc = f"%K_mx{i}"
+    T.append(f"    %K_d = scalar.divf {acc}, %K_c127 : f32\n    %K_dh = scalar.fptrunc %K_d : f32 to f16\n    %K_de = scalar.extf %K_dh : f16 to f32\n"
+             "    %K_dnz = scalar.cmpf one, %K_de, %K_zf : f32\n    %K_dinv = scalar.divf %K_one, %K_de : f32\n"
+             "    %K_did = scf.select %K_dnz, %K_dinv, %K_zf : f32\n"
+             "    %K_ob = index.constant 210 : offset\n    %K_oo = index.scale %g, %K_ob : index, offset -> offset\n"
+             "    %K_scoff = index.constant 192 : offset\n    %K_sca = index.add %K_oo, %K_scoff : offset\n"
+             "    %K_scv = buffer.view %output[%K_sca] : buffer -> view<16xi8>\n"
+             "    %K_doff = index.constant 208 : offset\n    %K_da = index.add %K_oo, %K_doff : offset\n"
+             "    %K_dv = buffer.view %output[%K_da] : buffer -> view<1xf16>\n    view.store %K_dh, %K_dv[0] : f16, view<1xf16>\n"
+             "    %K_off = vector.splatf 32.5 : vector<16xf32>\n    %K_top = vector.splatf 63.0 : vector<16xf32>\n"
+             "    %K_bot = vector.splatf 0.0 : vector<16xf32>\n")
+    for i in range(16):   # scale i: round(s / d) in [-127, 127]; codes of its 16 values
+        T.append(f"    %K_r{i} = scalar.mulf %K_s{i}, %K_did : f32\n    %K_rv{i} = vector.from_elements %K_r{i} : vector<1xf32>\n"
+                 f"    %K_rr{i} = vector.roundf %K_rv{i} : vector<1xf32>\n    %K_sc{i} = vector.fptosi %K_rr{i} : vector<1xf32> to vector<1xi8>\n"
+                 f"    %K_scf{i} = vector.sitofp %K_sc{i} : vector<1xi8> to vector<1xf32>\n"
+                 f"    %K_c{i} = index.constant {i} : index\n    %K_sce{i} = vector.extract %K_sc{i}[0] : vector<1xi8> -> i8\n"
+                 f"    view.store %K_sce{i}, %K_scv[%K_c{i}] : i8, view<16xi8>\n"
+                 f"    %K_scs{i} = vector.extract %K_scf{i}[0] : vector<1xf32> -> f32\n"
+                 f"    %K_di{i} = scalar.mulf %K_de, %K_scs{i} : f32\n    %K_inz{i} = scalar.cmpf one, %K_di{i}, %K_zf : f32\n"
+                 f"    %K_iv{i} = scalar.divf %K_one, %K_di{i} : f32\n    %K_id{i} = scf.select %K_inz{i}, %K_iv{i}, %K_zf : f32\n"
+                 f"    %K_idv{i} = vector.splat %K_id{i} : vector<16xf32>\n    %K_y{i} = vector.fmaf %K_x{i}, %K_idv{i}, %K_off : vector<16xf32>\n"
+                 f"    %K_yl{i} = vector.maxnumf %K_y{i}, %K_bot : vector<16xf32>\n    %K_yc{i} = vector.minnumf %K_yl{i}, %K_top : vector<16xf32>\n"
+                 f"    %K_q{i} = vector.fptosi %K_yc{i} : vector<16xf32> to vector<16xi8>\n")
+    T.append("    %K_msk = vector.splati 15 : vector<16xi8>\n    %K_f4 = vector.splati 4 : vector<16xi8>\n"
+             "    %K_f2 = vector.splati 2 : vector<16xi8>\n    %K_f6 = vector.splati 6 : vector<16xi8>\n")
+    for n in range(2):   # half n: value groups 4n .. 4n + 3 (32 values each); piece i = 16-value slice (group i // 2, half i % 2)
+        for h in range(2):
+            P = [2 * (4 * n + j) + h for j in range(4)]   # pieces of groups G0..G3 at this 16-slice
+            t = f"{n}{h}"
+            T.append(f"    %K_la{t} = vector.andi %K_q{P[0]}, %K_msk : vector<16xi8>\n    %K_lb{t} = vector.andi %K_q{P[2]}, %K_msk : vector<16xi8>\n"
+                     f"    %K_lbs{t} = vector.shli %K_lb{t}, %K_f4 : vector<16xi8>\n    %K_l0{t} = vector.ori %K_la{t}, %K_lbs{t} : vector<16xi8>\n"
+                     f"    %K_lc{t} = vector.andi %K_q{P[1]}, %K_msk : vector<16xi8>\n    %K_ld{t} = vector.andi %K_q{P[3]}, %K_msk : vector<16xi8>\n"
+                     f"    %K_lds{t} = vector.shli %K_ld{t}, %K_f4 : vector<16xi8>\n    %K_l1{t} = vector.ori %K_lc{t}, %K_lds{t} : vector<16xi8>\n"
+                     f"    %K_h0{t} = vector.shrui %K_q{P[0]}, %K_f4 : vector<16xi8>\n    %K_h1{t} = vector.shrui %K_q{P[1]}, %K_f4 : vector<16xi8>\n"
+                     f"    %K_h2{t} = vector.shrui %K_q{P[2]}, %K_f4 : vector<16xi8>\n    %K_h3{t} = vector.shrui %K_q{P[3]}, %K_f4 : vector<16xi8>\n"
+                     f"    %K_h1s{t} = vector.shli %K_h1{t}, %K_f2 : vector<16xi8>\n    %K_h2s{t} = vector.shli %K_h2{t}, %K_f4 : vector<16xi8>\n"
+                     f"    %K_h3s{t} = vector.shli %K_h3{t}, %K_f6 : vector<16xi8>\n    %K_ha{t} = vector.ori %K_h0{t}, %K_h1s{t} : vector<16xi8>\n"
+                     f"    %K_hb{t} = vector.ori %K_h2s{t}, %K_h3s{t} : vector<16xi8>\n    %K_hh{t} = vector.ori %K_ha{t}, %K_hb{t} : vector<16xi8>\n")
+            for nm, off in ((f"%K_l0{t}", 64 * n + 16 * h), (f"%K_l1{t}", 64 * n + 32 + 16 * h), (f"%K_hh{t}", 128 + 32 * n + 16 * h)):
+                v = nm[1:]
+                T.append(f"    %{v}_o = index.constant {off} : offset\n    %{v}_a = index.add %K_oo, %{v}_o : offset\n"
+                         f"    %{v}_w = buffer.view %output[%{v}_a] : buffer -> view<16xi8>\n"
+                         f"    vector.store {nm}, %{v}_w[0] : vector<16xi8>, view<16xi8>\n")
+    return "".join(T)
+
 def _kernel_bf16r(dst, base="bf16"):
     """g_prep_bf16r_<dst> (g_prep_f16r_<dst>: base f16, an F16 GGUF head): a row subset of a BF16 tensor staged as two ranges (the head rows [0, N) at llm.prep_input, the added-token
     rows at the origin llm.prep_skip carries): output block g reads block g of the first range below llm.prep_split, block g - split of
     the second from there on. Only the bytes the copy needs are staged (0.85 GB of the 2.54 GB head at N = 81920)."""
-    n = f"{base}r_{dst}"
+    n = f"{base}r_{dst}"   # dst q6_k: one lane per 256-value superblock (blocks, split in superblocks; _q6_k_super)
     return f"""
 // Load-time weight preparation (draft/prep_weights.py): rows [0, N) and the tail rows of a staged {base.upper()} tensor (two staged ranges:
 // input + llm.prep_input, and the origin in llm.prep_skip) -> {dst.upper()} in output, one lane per 32-value block.
@@ -394,7 +477,7 @@ kernel.def export("g_prep_{n}") @g_prep_{n}(%blocks: index) {{
     %tg = scf.select %in_tail, %rel, %g : index
     %o64 = scf.select %in_tail, %in2_bound, %in_bound : i64
     %in_origin = index.cast %o64 : i64 to offset
-{_decode(base, "%tg") + _encode(dst)}  }}
+{_q6_k_super(base) if dst == "q6_k" else _decode(base, "%tg") + _encode(dst)}  }}
   kernel.return
 }}
 
@@ -437,8 +520,10 @@ kernel.def export("g_prep_{n}") @g_prep_{n}(%blocks: index) {{
   %base = index.mul %wg, %c64 : index
   %g = index.add %base, %lane : index
   %live = index.cmp ult, %g, %blocks : index
+  %c0x = index.constant 0 : index
   scf.if %live {{
-{_element_decode_encode(dst) if src == "bf16e" else _element_f32e(dst) if src == "f32e" else _copy_q8_0() if src == "q8_0c" else _decode(src) + _encode(dst)}  }}
+    %tg = index.add %g, %c0x : index
+{_q6_k_super("q8_0") if (src, dst) == ("q8_0", "q6_k") else _element_decode_encode(dst) if src == "bf16e" else _element_f32e(dst) if src == "f32e" else _copy_q8_0() if src == "q8_0c" else _decode(src) + _encode(dst)}  }}
   kernel.return
 }}
 
@@ -457,7 +542,8 @@ def _rows_entry(dst, key, row0, rows, width):
     range at byte row0 * width * 2, an explicit source key (the entry's parameter key need not be a checkpoint tensor)."""
     assert width % 32 == 0, f"{key}: row width {width} is not a multiple of 32"
     n = rows * width
-    return ("bf16r", dst, n // 32, (n * 2, n // 32, 0, 0, 0, row0 * width * 2, key))
+    u = 256 if dst == "q6_k" else 32   # a q6_k entry's blocks are superblocks (_q6_k_super)
+    return ("bf16r", dst, n // u, (n * 2, n // u, 0, 0, 0, row0 * width * 2, key))
 
 
 def _rows_entry_src(sfmt, dst, key, row0, rows, width):
@@ -467,9 +553,10 @@ def _rows_entry_src(sfmt, dst, key, row0, rows, width):
     if sfmt == "bf16":
         return _rows_entry(dst, key, row0, rows, width)
     assert sfmt == "q8_0" and width % 32 == 0, f"{key}: {sfmt} rows (bf16 or q8_0)"
-    assert dst in ("q8_0", "q4_0", "q5_0", "f32_32"), f"{key}: q8_0 rows -> {dst}"
+    assert dst in ("q8_0", "q4_0", "q5_0", "q6_k", "f32_32"), f"{key}: q8_0 rows -> {dst}"
     n = rows * width
-    return ("q8_0c" if dst == "q8_0" else "q8_0", dst, n // 32, (n // 32 * 34, n // 32, 0, 0, 0, row0 * width // 32 * 34, key))
+    u = 256 if dst == "q6_k" else 32   # q6_k: one lane per superblock (_q6_k_super)
+    return ("q8_0c" if dst == "q8_0" else "q8_0", dst, n // u, (n // 32 * 34, n // u, 0, 0, 0, row0 * width // 32 * 34, key))
 
 
 def hc_prep_entries(geo, fmt="q8_0", src_fmt=None):

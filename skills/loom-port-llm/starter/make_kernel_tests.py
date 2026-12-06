@@ -4878,8 +4878,20 @@ if cfg.get("hc") and _HCFD in (2, 4):
             blk[..., 2:6] = qh.astype(np.uint32).view(np.uint8).reshape(g.shape[:2] + (4,))
             blk[..., 6:] = ((q[..., :16] & 15) | ((q[..., 16:] & 15) << 4)).astype(np.uint8)
             return blk.reshape(-1).view(np.int8)
+        def _q6_kx(m):   # prep_weights._q6_k_super's numbers (block_q6_K layout: ql[128], qh[64], int8 scales[16], f16 d)
+            g = m.reshape(m.shape[0], -1, 16, 16).astype(np.float32); mx = np.take_along_axis(g, np.abs(g).argmax(-1)[..., None], -1)[..., 0]
+            sc = mx / -32; d = (np.abs(sc).max(-1) / 127).astype(np.float16); de = d.astype(np.float32)
+            isc = np.round(sc * np.divide(1.0, de, out=np.zeros_like(de), where=de != 0)[..., None]).astype(np.int8)
+            di = de[..., None] * isc.astype(np.float32); idv = np.divide(1.0, di, out=np.zeros_like(di), where=di != 0)
+            q = np.clip(g * idv[..., None] + 32.5, 0, 63).astype(np.uint8).reshape(g.shape[0], g.shape[1], 2, 4, 32)   # [half][group]
+            ql = np.concatenate([(q[:, :, :, 0] & 15) | ((q[:, :, :, 2] & 15) << 4), (q[:, :, :, 1] & 15) | ((q[:, :, :, 3] & 15) << 4)], -1)
+            qh = (q[:, :, :, 0] >> 4) | ((q[:, :, :, 1] >> 4) << 2) | ((q[:, :, :, 2] >> 4) << 4) | ((q[:, :, :, 3] >> 4) << 6)
+            blk = np.zeros(g.shape[:2] + (210,), np.uint8)
+            blk[..., :128] = ql.reshape(g.shape[:2] + (128,)); blk[..., 128:192] = qh.reshape(g.shape[:2] + (64,))
+            blk[..., 192:208] = isc.view(np.uint8); blk[..., 208:] = d.view(np.uint8).reshape(g.shape[:2] + (2,))
+            return blk.reshape(-1).view(np.int8)
         _F = _hcx.fmt   # choice hc.weights: the chain's and the fused kernels' weight format
-        _qx = {"q4_0": _q4_0x, "q5_0": _q5_0x, "q8_0": _q8_0x}[_F]
+        _qx = {"q4_0": _q4_0x, "q5_0": _q5_0x, "q6_k": _q6_kx, "q8_0": _q8_0x}[_F]
         _L = min(5, cfg["layers"] - 1)
         _di = deq(f"blk.{_L}.hc_ffn_down_inject.weight"); _up = deq(f"blk.{_L}.hc_ffn_up.weight")
         _nm = np.asarray(T[f"blk.{_L}.hc_ffn_norm.weight"].data, np.float32).reshape(-1)
