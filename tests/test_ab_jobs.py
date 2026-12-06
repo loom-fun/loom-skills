@@ -67,7 +67,10 @@ class R9700(unittest.TestCase):
             ab = self.jobs(slug)["jobs"][0]
             v = {x["name"]: x for x in ab["variants"]}
             self.assertEqual(v["staging"], {**ref["variants"][0], "name": "staging"}, slug)
-            self.assertEqual(v["stagingnd"], {**ref["variants"][1], "name": "stagingnd"}, slug)
+            if len(ref["variants"]) > 1:   # a drafting card: the undrafted diagnostic variant
+                self.assertEqual(v["stagingnd"], {**ref["variants"][1], "name": "stagingnd"}, slug)
+            else:
+                self.assertNotIn("stagingnd", v, slug)
             for k in ("require_preset_r9700", "memory_bytes_r9700", "served_context", "llama_kv_rocm", "card", "kit", "llamacpp", "llamacpp_vulkan"):
                 self.assertEqual(ab.get(k), ref.get(k), (slug, k))
 
@@ -77,7 +80,7 @@ class R9700(unittest.TestCase):
         self.assertEqual(j["card"], f"loom-fun-staging/{FAST}@def")
         self.assertEqual(v["fun"]["card"], f"loom-fun/{FAST}@abc")
         self.assertEqual(v["fun"]["execution"], {"prefill_capacity": 4096})
-        self.assertEqual(v["funnd"]["execution"], {"prefill_capacity": 4096, "draft_depth": 0})
+        self.assertNotIn("funnd", v)   # 4 streams serve each package as shipped (methodology rule 4); a card without drafting has no undrafted run
         self.assertGreater(v["fun"]["cap_pool"], 0)
         self.assertNotIn("require_preset_r9700", v["fun"])
         self.assertIn("llama@vulkan.np1:6", j["steps"])   # fast model: 6 sessions, llama.cpp as many runs
@@ -114,20 +117,20 @@ class SdkAb(unittest.TestCase):
         j = self.jobs("strix-halo")
         v = {x["name"]: x for x in j["variants"]}
         self.assertEqual(j["sdk"], CUR)
-        self.assertEqual((v["fun"]["sdk"], v["funnd"]["sdk"]), ("0.1.0", "0.1.0"))
-        self.assertEqual((v["staging"]["sdk"], v["stagingnd"]["sdk"]), (CUR, CUR))
+        self.assertEqual(v["fun"]["sdk"], "0.1.0")
+        self.assertEqual(v["staging"]["sdk"], CUR)
+        self.assertFalse({"funnd", "stagingnd"} & set(v))   # no drafting on this card: no undrafted diagnostic run
         self.assertEqual(v["fun"]["card"], f"loom-fun-staging/{FAST}@abc")
-        for n in ("staging", "stagingnd"):
+        for n in ("staging",):
             self.assertEqual(v[n]["build"], {})
             self.assertEqual(v[n]["build_args"], ["--memory-gib", "4096"])
             self.assertNotIn("card", v[n])
-        self.assertEqual(v["stagingnd"]["execution"], {"draft_depth": 0})
 
     def test_abba_order_of_old_and_new_sessions(self):
         steps = self.jobs("strix-halo")["steps"]
         self.assertEqual(steps[:4], ["perf:fun:1", "perf:staging:1", "perf:staging:1", "perf:fun:1"])
         c4 = [s for s in steps if s.startswith("c4:")]
-        self.assertEqual(c4[:4], ["c4:funnd", "c4:stagingnd", "c4:stagingnd", "c4:funnd"])
+        self.assertEqual(c4[:4], ["c4:fun", "c4:staging", "c4:staging", "c4:fun"])   # each package as shipped (methodology rule 4)
         self.assertIn("gates:staging:dev", steps)
         self.assertIn("llama@rocm.np1:6", steps)   # the card's own baselines in the same job
         self.assertFalse([s for s in steps if s.startswith("ab:")])   # the one-server step cannot host two SDKs
@@ -136,7 +139,7 @@ class SdkAb(unittest.TestCase):
         j = self.jobs("radeon-r9700", "--fit", os.path.join(ROOT, ".github", "devlab", "r9700_fit.json"))
         v = {x["name"]: x for x in j["variants"]}
         self.assertTrue(j["require_preset_r9700"])
-        for old, new in (("fun", "staging"), ("funnd", "stagingnd")):
+        for old, new in (("fun", "staging"),):
             self.assertEqual(v[new]["execution"], v[old]["execution"])
             self.assertEqual(v[new]["cap_pool"], v[old]["cap_pool"])
             self.assertIs(v[new]["require_preset_r9700"], False)   # a rebuilt package carries no <first>-r9700 preset
@@ -154,11 +157,11 @@ class SdkAb(unittest.TestCase):
     def test_loom_only_serves_the_new_package_alone(self):
         for device in ("strix-halo", "radeon-r9700"):
             j = self.loom_only(device)
-            self.assertEqual({v["name"] for v in j["variants"]}, {"staging", "stagingnd"})
+            self.assertEqual({v["name"] for v in j["variants"]}, {"staging"})
             self.assertEqual(j["sdk"], CUR)
             steps = j["steps"]
             self.assertEqual([s for s in steps if s.startswith("perf:") and ":long" not in s], ["perf:staging:1"] * 6)   # the fast model's 6 sessions, as the ABBA job
-            self.assertEqual([s for s in steps if s.startswith("c4:")], ["c4:stagingnd"] * 4)
+            self.assertEqual([s for s in steps if s.startswith("c4:")], ["c4:staging"] * 4)
             fields = [f for x in steps for f in x.split(":")]
             for gone in ("fun", "funnd", "textmatch", "extend"):
                 self.assertNotIn(gone, fields, (device, steps))

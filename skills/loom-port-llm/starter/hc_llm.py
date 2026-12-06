@@ -63,6 +63,11 @@ class HC:
         self.rebuild = self.fused and os.environ.get("HC_PF_REBUILD", "0") not in ("", "0")
         if self.rebuild:
             self.geo["x16_pad"] = gen_hc.X16_PAD
+        # choice prefill.hc.mix_tail (HC_PF_MIXTAIL): the %huge trunk mixer's up GEMM + mix (g_hcmx_*_kl) also writes the block
+        # input's f16 operand and per-tile range flags, and g_hc_fx16 writes its row scales (redoing g_row_scale_f16 only on a
+        # flagged row) instead of g_row_scale_f16 re-reading the f32 row; the mix epilogue loads hn 16 bytes at a time through
+        # LDS. Same values in the same order as g_hcmx_*_kt + g_row_scale_f16_live (bit-exact). Not with prefill.hc.rebuild.
+        self.mixtail = self.fused and not self.rebuild and os.environ.get("HC_PF_MIXTAIL", "0") not in ("", "0")
         self.ggeo = dict(self.geo, prove_bounds=True)   # hrx-loom 0.3.0 compiles the k-split GEMM only with the extra assumes
         # choice decode.hc.fused (HC_DECODE_FUSED): the decode-shaped mixers of the trunk (packets of at most 4 tokens, f16
         # streams, not the head) as one launch with grid barriers (1) or three launches (3) of gen_hc_fused.py, or as
@@ -126,7 +131,12 @@ class HC:
                 f"  %pp_bytes = index.constant {HC * HC * 4} : offset\n"
                 "  %pp_size = index.scale %t, %pp_bytes : index, offset -> offset\n"
                 "  %injA = buffer.alloca<global> align(256) %pp_size : buffer\n"
-                "  %injB = buffer.alloca<global> align(256) %pp_size : buffer\n" + self._dfused_prologue())
+                "  %injB = buffer.alloca<global> align(256) %pp_size : buffer\n"
+                + (f"  %hfl_bytes = index.constant {H // 32 * 4} : offset\n  %hfl_size = index.scale %t, %hfl_bytes : index, offset -> offset\n"
+                   "  %hfl = buffer.alloca<global> align(256) %hfl_size : buffer\n"
+                   "  %hfl_c0 = index.constant 0 : index\n  %hfl_t = index.cmp eq, %hfl_c0, %hfl_c0 : index\n"
+                   "  %hfl_f = index.cmp ne, %hfl_c0, %hfl_c0 : index\n  %hfl_nh = scf.select %huge, %hfl_f, %hfl_t : i1\n" if self.mixtail else "")
+                + self._dfused_prologue())
 
     def _dfused_prologue(self):
         if not self.dfused:
@@ -236,6 +246,8 @@ class HC:
                 T.append(f"  scf.if %hc_mm {{\n    scf.if %huge {{\n    }} else {{\n      {rs}\n    }}\n  }}\n")
             mx = (f"    kernel.launch @g_hcmx_{self.fmt}_m256_xr[%t, %nW](%t, %nRP, %nW, %hd16, %s_hd, %{tag}_up, %x16, %hir, %{tag}_norm, %h, %h16, %s_h) : [index, index](index, index, index, buffer, buffer, {wv}, buffer, buffer, {vn}, buffer, buffer, buffer)\n"
                   if xr else
+                  f"    kernel.launch @g_hcmx_{self.fmt}_m256_kl[%t, %nW](%t, %nRP, %nW, %hd16, %s_hd, %{tag}_up, %hn16, %h, %info, %h16, %hfl) : [index, index](index, index, index, buffer, buffer, {wv}, buffer, buffer, buffer, buffer, buffer)\n"
+                  if self.mixtail and not f32 and not head else
                   f"    kernel.launch @g_hcmx_{self.fmt}_m256_kt[%t, %nW](%t, %nRP, %nW, %hd16, %s_hd, %{tag}_up, %hn16, %h) : [index, index](index, index, index, buffer, buffer, {wv}, buffer, buffer)\n")
             T.append(f"  scf.if %huge {{\n" + mx + f"  }} else {{\n{ind('  ' + upl)}\n  }}\n")
         else:
@@ -250,6 +262,12 @@ class HC:
             T.append("  scf.if %hc_mm {\n    scf.if %huge {\n    } else {\n"
                      "      kernel.launch @g_row_scale_f16[%t](%t, %nH, %h, %s_h, %h16) : [index](index, index, buffer, buffer, buffer)\n"
                      "    }\n  } else {\n  }\n")
+        elif not head and self.mixtail and self.fused and not f32:   # prefill.hc.mix_tail: the %huge mix wrote h16; row scales here
+            T.append("  scf.if %hc_mm {\n    scf.if %huge {\n"
+                     "      kernel.launch @g_hc_fx16[%t, %nH](%t, %nH, %info, %hfl, %h, %s_h, %h16) : [index, index](index, index, buffer, buffer, buffer, buffer, buffer)\n"
+                     "    } else {\n    }\n    scf.if %hfl_nh {\n"
+                     "      kernel.launch @g_row_scale_f16[%t](%t, %nH, %h, %s_h, %h16) : [index](index, index, buffer, buffer, buffer)\n"
+                     "    } else {\n    }\n  } else {\n  }\n")
         elif not head:
             T.append("  scf.if %hc_mm {\n    kernel.launch @g_row_scale_f16[%t](%t, %nH, %h, %s_h, %h16) : [index](index, index, buffer, buffer, buffer)\n"
                      "  } else {\n  }\n")

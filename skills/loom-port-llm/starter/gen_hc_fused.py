@@ -1,8 +1,7 @@
 """Fused decode hyper-connection mixer (choice decode.hc.fused, HC_DECODE_FUSED): the whole decode-shaped mixer of a qwen4exp
 trunk layer (gen_hc.py's g_hc_pp[_post]_q8_x16 + down matvec + g_hc_act_q8 + up matvec + g_hc_mix_q8, five launches) for
 packets of at most 4 tokens, as one launch of R/4 workgroups with two grid-wide barriers (HC_DECODE_FUSED=1), or as three
-launches split at those barriers (HC_DECODE_FUSED=3). Technique after Gufo's HcMixQ8Fused (one grid, phases) and the UD-XL
-package's three-launch decode mixer (sawansri): the grid barriers are split (arrive, then wait), and every workgroup issues
+launches split at those barriers (HC_DECODE_FUSED=3). The grid barriers are split (arrive, then wait), and every workgroup issues
 the loads of its slice of the next phase's weights in between, so they stream while the slowest workgroup arrives; the
 mixer streams its 4.4 MB of Q8_0 weights once.
 

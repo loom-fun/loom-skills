@@ -120,6 +120,42 @@ def _copy_q8_0():
 """
 
 
+# The value of largest magnitude. Default (legacy): the positive one when the largest positive and the largest negative value
+# have the same magnitude. PREP_FIRST_MAX=1 (choice prep.quant.first_max): as llama.cpp's quantize_row_q4_0_ref / q5_0_ref pick
+# it (`if (amax < fabsf(v))`: the first such value in the block); on such a tie the legacy rule flips d and every code of the block.
+def first_max():
+    import os
+    return os.environ.get("PREP_FIRST_MAX", "0") not in ("", "0")
+
+
+_POS_MAX = """    %nlo = scalar.negf %lo : f32
+    %pos = scalar.cmpf oge, %hi, %nlo : f32
+    %m = scf.select %pos, %hi, %lo : f32
+"""
+_FIRST_MAX = """    %nlo = scalar.negf %lo : f32
+    %fm_zero_i = scalar.constant 0 : i32
+    %fm_one_i = scalar.constant 1 : i32
+    %fm_lane_i = vector.iota %fm_zero_i step %fm_one_i : vector<32xi32>
+    %fm_lane = vector.sitofp %fm_lane_i : vector<32xi32> to vector<32xf32>
+    %fm_far_s = scalar.constant 64.0 : f32
+    %fm_far = vector.splat %fm_far_s : vector<32xf32>
+    %fm_hiv = vector.splat %hi : vector<32xf32>
+    %fm_lov = vector.splat %lo : vector<32xf32>
+    %fm_at_hi = vector.cmpf oeq, %v, %fm_hiv : vector<32xf32> -> vector<32xi1>
+    %fm_at_lo = vector.cmpf oeq, %v, %fm_lov : vector<32xf32> -> vector<32xi1>
+    %fm_ih_v = vector.select %fm_at_hi, %fm_lane, %fm_far : vector<32xf32>
+    %fm_il_v = vector.select %fm_at_lo, %fm_lane, %fm_far : vector<32xf32>
+    %fm_ih = vector.reduce<minnumf> %fm_ih_v, %fm_far_s : vector<32xf32>, f32
+    %fm_il = vector.reduce<minnumf> %fm_il_v, %fm_far_s : vector<32xf32>, f32
+    %fm_gt = scalar.cmpf ogt, %hi, %nlo : f32
+    %fm_tie = scalar.cmpf oeq, %hi, %nlo : f32
+    %fm_first = scalar.cmpf olt, %fm_ih, %fm_il : f32
+    %fm_tie_hi = scalar.andi %fm_tie, %fm_first : i1
+    %pos = scalar.ori %fm_gt, %fm_tie_hi : i1
+    %m = scf.select %pos, %hi, %lo : f32
+"""
+
+
 def _encode(dst):
     if dst == "f32_32":   # the block's 32 values as F32 (exact for a BF16 source)
         return """    %ob = index.constant 128 : offset
@@ -161,10 +197,7 @@ def _encode(dst):
     %four_i = scalar.constant 4 : i32
     %hi = vector.reduce<maxnumf> %v, %ninf : vector<32xf32>, f32
     %lo = vector.reduce<minnumf> %v, %pinf : vector<32xf32>, f32
-    %nlo = scalar.negf %lo : f32
-    %pos = scalar.cmpf oge, %hi, %nlo : f32
-    %m = scf.select %pos, %hi, %lo : f32
-    %d = scalar.divf %m, %cm16 : f32
+""" + (_FIRST_MAX if first_max() else _POS_MAX) + """    %d = scalar.divf %m, %cm16 : f32
     %nz = scalar.cmpf one, %d, %zero_f : f32
     %inv = scalar.divf %one_f, %d : f32
     %id = scf.select %nz, %inv, %zero_f : f32
@@ -223,10 +256,7 @@ def _encode(dst):
     %one_f = scalar.constant 1.0 : f32
     %hi = vector.reduce<maxnumf> %v, %ninf : vector<32xf32>, f32
     %lo = vector.reduce<minnumf> %v, %pinf : vector<32xf32>, f32
-    %nlo = scalar.negf %lo : f32
-    %pos = scalar.cmpf oge, %hi, %nlo : f32
-    %m = scf.select %pos, %hi, %lo : f32
-    %d = scalar.divf %m, %cm8 : f32
+""" + (_FIRST_MAX if first_max() else _POS_MAX) + """    %d = scalar.divf %m, %cm8 : f32
     %nz = scalar.cmpf one, %d, %zero_f : f32
     %inv = scalar.divf %one_f, %d : f32
     %id = scf.select %nz, %inv, %zero_f : f32
@@ -664,11 +694,12 @@ def ref_quant_q8_0(x):
 
 
 def ref_quant_q4_0(x):
-    """llama.cpp quantize_row_q4_0_ref: per 32 values m = the value of largest magnitude, d = m / -8, q = min(15, trunc(x / d + 8.5));
+    """llama.cpp quantize_row_q4_0_ref: per 32 values m = the value of largest magnitude (first_max), d = m / -8, q = min(15, trunc(x / d + 8.5));
     block = f16 d + 16 bytes (byte j: value j low nibble, value j + 16 high nibble) (18 B)."""
     import numpy as np
     g = np.asarray(x, np.float32).reshape(-1, 32)
-    m = np.where(g.max(-1) >= -g.min(-1), g.max(-1), g.min(-1))
+    m = (g[np.arange(len(g)), np.abs(g).argmax(-1)] if first_max()   # the first value of largest magnitude (llama.cpp: amax < fabsf(v))
+         else np.where(g.max(-1) >= -g.min(-1), g.max(-1), g.min(-1)))   # legacy: the positive one on a tie
     d = m / np.float32(-8)
     with np.errstate(divide="ignore", invalid="ignore"):
         idv = np.where(d != 0, np.float32(1) / d, np.float32(0)).astype(np.float32)

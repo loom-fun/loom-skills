@@ -216,7 +216,8 @@ def build(a, cfg, cdir, tokenizer, cat=None, port_files=None, key="catalog", pos
                                      f"family generator {cfg.get('arch')}: template programs, no starter generator choices")
     if post:
         post(pkg, card, bench)
-    json.dump({k: v for k, v in bench.items() if v is not None}, open(os.path.join(pkg, "llm_config.json"), "w"), indent=1)
+    from formats import portable_config  # noqa: E402
+    json.dump(portable_config({k: v for k, v in bench.items() if v is not None}), open(os.path.join(pkg, "llm_config.json"), "w"), indent=1)
 
     print("package:", os.path.join(pkg, "model.json"), f"(model id {model_id!r}; {'catalog' if key else 'generated'} variant {variant}, preset {pname})")
     print("speculative decoding:", f"mtp, depth {depth}" if kind == "mtp" else "off")

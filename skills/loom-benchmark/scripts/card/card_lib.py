@@ -354,6 +354,31 @@ def drafter_setting(cfg, execution):
     return draft.get("kind") or "draft", int(depth)
 
 
+def spec_depths(presets, first, spec):
+    """{gpu: draft depth} of every device preset (`<first><preset_suffix>`) that drafts at another depth than the first preset."""
+    out = {}
+    for g, dev in GPUS.items():
+        name = f"{first}{dev['preset_suffix']}" if spec and first and dev.get("preset_suffix") else None
+        d = ((presets.get(name) or {}).get("execution") or {}).get("draft_depth") if name else None
+        if d and int(d) != spec[1]:
+            out[g] = int(d)
+    return out
+
+
+def with_gpu_depths(features, spec_by_gpu):
+    """The speculative_decoding feature with the depth of each device preset that differs (value.depth_by_gpu)."""
+    sd = features.get("speculative_decoding") or {}
+    if spec_by_gpu and (sd.get("value") or {}).get("method"):
+        sd["value"]["depth_by_gpu"] = dict(spec_by_gpu)
+    return features
+
+
+def gpu_spec(facts, gpu):
+    """(method, depth) of the speculative decoding GPU's own preset serves (facts["spec"] with that preset's depth), or None."""
+    spec, d = facts.get("spec"), (facts.get("spec_by_gpu") or {}).get(gpu)
+    return (spec[0], d) if spec and d else spec
+
+
 def package_facts(pkg_files, upstream=None):
     """Everything the card shows that the package's own files determine."""
     model, lock, cfg = pkg_files["model"], pkg_files["lock"], pkg_files["cfg"]
@@ -367,6 +392,7 @@ def package_facts(pkg_files, upstream=None):
     if "model" not in srcs:
         raise SystemExit("model.json has no checkpoint file with an @origin (parameters.model)")
     spec = drafter_setting(cfg, execution) if kind == "chat" else None
+    spec_by_gpu = spec_depths(presets, preset_name, spec)
     ckpt = srcs["model"]
     return {"kind": kind, "execution": execution, "preset": preset_name if len(presets) > 1 else None, "presets": list(presets),
             "checkpoint": ckpt, "drafter": srcs.get("draft"), "projector": srcs.get("vision"), "spec": spec,
@@ -376,7 +402,8 @@ def package_facts(pkg_files, upstream=None):
             "memory_bytes": execution.get("memory_bytes"), "weight_bytes": package_weight_bytes(model, lock),
             "generator": cfg.get("generator"), "serve": cfg.get("serve"), "sdk": cfg.get("sdk"),
             "logits": declares_logits(model),   # model.json declares the host logits readback capability (llm.logits)
-            "features": derive_features(model, cfg, kind, execution, srcs, spec, upstream)}
+            "spec_by_gpu": spec_by_gpu,
+            "features": with_gpu_depths(derive_features(model, cfg, kind, execution, srcs, spec, upstream), spec_by_gpu)}
 
 
 def declares_logits(model):
@@ -1033,6 +1060,23 @@ def gpu_preset_execution(row, served_ctx=None, gpu="radeon-r9700"):
     return out
 
 
+def with_fit_preset(model, row, ctx, gpu="radeon-r9700"):
+    """model.json's document with the GPU's preset as make_info.py build --fit writes it from the fit row ROW (its "<runner>_execution"
+    settings, the served context CTX, the pool a fixed-backing server holds), or None when the row sets nothing. devlab_perf.sh applies the
+    same to a variant built in the job (device_jobs.py --build: "gpu_preset"), so a build measured before staging serves the card's preset."""
+    ex = gpu_preset_execution(row, ctx, gpu) or {}
+    if ctx and "context_capacity" not in ex:   # a served context below the native one (fit ctx_cap or memory): the preset serves it
+        ex.update(context_capacity=ctx)
+    # the R9700 is served with fixed state backing (GPUS "serve_args"): the pool is committed eagerly, so a default preset
+    # whose pool is larger than the GPU holds beside the weights gets a smaller one (a native context that fits always fits it)
+    base = next(iter(model["presets"].values()))["execution"]
+    cap = fixed_pool_capacity(row, gpu=gpu)
+    pool = ex.get("context_capacity") or base.get("context_capacity")   # SDK 0.2: the pool is sized by context_capacity (+ memory_bytes)
+    if cap is not None and pool and pool > cap:
+        ex["context_capacity"] = cap
+    return with_gpu_preset(model, ex, gpu) if ex else None
+
+
 def with_gpu_preset(model, execution, gpu="radeon-r9700"):
     """model.json's document with the GPU's `<first>-r9700` preset: a copy of the first preset (or of the preset a build already
     made, e.g. build.py --prefill-r9700) with `execution` over its execution. The programs, weights and the default preset
@@ -1289,8 +1333,8 @@ def xsj_vulkan_comparison_errors(sessions, vulkan, at):
     return errs
 
 
-def local_power_comparison_errors(performance, sources, at):
-    """Every timing in a local power-mode table must come from the same job."""
+def shown_timing_sources(performance, at):
+    """{source id: where it is cited} of every timing a GPU's table shows (Loom and baseline values, carried baselines, other backends)."""
     timings = {}
     sessions = performance.get("sessions", [])
     for key, (metric, i) in card_metrics({"performance": performance}).items():
@@ -1307,6 +1351,12 @@ def local_power_comparison_errors(performance, sources, at):
         session = entry["session"]
         if any(key in TIMED and metric.get("baseline") is not None for key, metric in session["metrics"].items()):
             timings.setdefault(session["source"], f"{at}.baselines.{backend}.session.source")
+    return timings
+
+
+def local_power_comparison_errors(performance, sources, at):
+    """Every timing in a local power-mode table must come from the same job."""
+    timings = shown_timing_sources(performance, at)
 
     def local_job(sid):
         src = sources.get(sid) or {}
@@ -1321,6 +1371,44 @@ def local_power_comparison_errors(performance, sources, at):
     return [f"{loc}: cannot mix source {sid!r} with local performance from {run!r} at {mode}. "
             "Use timing results from one local job, or replace the local results with DevLab measurements."
             for sid, loc in timings.items() if local_job(sid) != job]
+
+
+def bench_setup(stored, gpu):
+    """Where GPU's performance rows are measured: STORED (a card entry's .github/nightly-models.json "bench"[gpu], or info.json
+    devices[gpu].bench_setup: {"where": "local", "machine", "power_mode", "notes"}), else the default: AMD DevLab Dispatch runners at the
+    device's default power mode ({"where": "devlab", "power_mode": "85w"} on Strix Halo; None = the board's own limit). None for a device
+    without a DevLab runner and nothing stored."""
+    if stored:
+        return dict(stored)
+    if not registry.device(gpu)["runner"]["labels"]:
+        return None
+    d = registry.roofline_presets()[GPUS[gpu]["roofline"]]
+    pm = d.get("power_default")
+    return {"where": "devlab", "power_mode": pm if pm in (d.get("power_modes") or {}) else None}
+
+
+def power_limit_text(mode):
+    """'123 W' for a power mode label '123w'; "board's default" for None (runners that run at the board's own limit)."""
+    return mode.replace("w", " W") if mode else "board's default"
+
+
+def bench_setup_errors(setup, performance, sources, at):
+    """Every timing the table shows must come from the card's benchmark setup: a local setup only from local sessions at its power mode on its
+    machine; the DevLab default never from a local session (methodology rule 18)."""
+    if not setup:
+        return []
+    errs = []
+    for sid, loc in shown_timing_sources(performance, at).items():
+        src = sources.get(sid) or {}
+        local = src.get("kind") == LOCAL_POWER_SOURCE and bool(src.get("power_mode"))
+        if setup["where"] == "local":
+            if not local or src["power_mode"] != setup["power_mode"] or setup["machine"] not in json.dumps(src.get("device") or {}):
+                errs.append(f"{loc}: source {sid!r} ({src.get('kind')}, {src.get('power_mode') or 'default power'}) is not the card's benchmark "
+                            f"setup ({setup['machine']} at {power_limit_text(setup['power_mode'])}, .github/nightly-models.json \"bench\"): re-measure there")
+        elif local:
+            errs.append(f"{loc}: source {sid!r} was measured locally at {power_limit_text(src['power_mode'])}, but the card's benchmark setup is "
+                        "DevLab (no \"bench\" entry in .github/nightly-models.json): use the DevLab rows, or record the local setup there first")
+    return errs
 
 
 def validate(info, programs=None):
@@ -1378,6 +1466,8 @@ def validate(info, programs=None):
             if b == "vulkan" and xsj_enabled(gpu) and p["baseline"]["name"] == "llama.cpp":
                 errs += xsj_vulkan_comparison_errors(p["sessions"], session, loc)
         errs += local_power_comparison_errors(p, sources, f"{at}.performance")
+        if gpu in GPUS:
+            errs += bench_setup_errors(bench_setup(dev.get("bench_setup"), gpu), p, sources, f"{at}.performance")
         rm = dev.get("remeasure")
         if rm and xsj_enabled(gpu):
             errs.append(f"{at}.remeasure: XSJ performance requires measurements of the package's programs")

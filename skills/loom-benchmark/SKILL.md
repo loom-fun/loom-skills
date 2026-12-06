@@ -312,7 +312,7 @@ standard workloads and say so.
 
 **Benchmark methodology (normative: [`reference/methodology.md`](reference/methodology.md)).** One drafting choice per model, the same on
 Loom and llama.cpp ROCm + Vulkan (MTP head in the card's GGUF > exact-model DFlash/assistant drafter > none; never n-gram; from
-`data/drafting_classification.json`); each engine loaded once for the 1-stream rows, both undrafted for streams4; win/tie/loss at +-3 %
+`data/drafting_classification.json`); each engine loaded once for the 1-stream rows; streams4 by methodology rule 4; win/tie/loss at +-3 %
 vs the better backend. `card/matched_spec.py` derives the llama.cpp arguments and checks the rule (`rule_violations`). To rebuild a
 package whose drafting differs from its classification: `TUNE_KIND=<choice> TUNE_REQUIRE_DRAFT=1` (or `SPEC=off`). References never draft.
 
