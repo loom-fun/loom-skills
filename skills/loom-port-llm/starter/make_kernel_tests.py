@@ -1944,7 +1944,10 @@ if cfg.get("recurrent_layers") and cfg.get("draft") and _defer_on(gdn_geometry(c
     r1 = [(4, 10, 2, True), (4, 20, 4, False), (3, 30, 1, False)]   # (length, start, accepted, at the fork)
     r2 = [(4, 3), (3, 1), (4, 4)]                                      # (length, accepted) of the second verification
     from gen_gdn import lazy_enabled as _lazy_on
-    LZ = _lazy_on()   # decode.spec.gdn_lazy_fold: the second verification's middle span (4 pending + 5 > FOLD_W) writes, the others append
+    # decode.spec.gdn_lazy_fold: the second verification's middle span (4 pending + 5 > FOLD_W) writes, the others append. The package's
+    # own program says whether its recurrence is lazy (gfx11 sets only: a dual-target build's tests run without LOOM_RDNA4=0)
+    _lz_txt = _pkg_llm_text()
+    LZ = ("%lz_stale = " in _lz_txt) if _lz_txt else _lazy_on()
     if LZ:
         r2 = [(5, 2), (3, 1), (3, 3)]
     ns = len(r1); t = sum(L for L, _, _, _ in r1); assert t == sum(L for L, _ in r2)
