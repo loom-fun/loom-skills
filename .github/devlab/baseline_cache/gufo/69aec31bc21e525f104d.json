@@ -1,0 +1,23 @@
+{
+ "key": {
+  "build": "ghcr.io/gufo-org/toolboxes/gufo-runtime@sha256:5879bce86eafb25d8fcd2e60098461487b44084f5d31fd932ebf772038e7afec",
+  "config": "thinking=off;mode=on;gufo={\"image\": \"ghcr.io/gufo-org/toolboxes/gufo-runtime@sha256:5879bce86eafb25d8fcd2e60098461487b44084f5d31fd932ebf772038e7afec\", \"model\": \"unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf\", \"draft\": \"unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf\", \"speculative\": \"mtp\", \"projector\": \"unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/mmproj-BF16.gguf\", \"context\": 65536}",
+  "device": "strix",
+  "engine": "gufo",
+  "model": "unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+  "sampling": "greedy",
+  "workload": "gufoperf:1:long"
+ },
+ "provenance": {
+  "date": "2026-12-06",
+  "repeats": 3,
+  "run_id": "47683490344",
+  "runner": "X2-LA03-S04-D01"
+ },
+ "rows": {
+  "gufo_args_on.txt": "--model hf:unsloth/Qwen4-35B-A3B-GGUF/85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --served-model-name gufo-card --context 65536 --mmproj hf:unsloth/Qwen4-35B-A3B-GGUF/85a51187d937d87d799be9a10fa30732ee31432c/mmproj-BF16.gguf --speculative mtp --mtp-model hf:unsloth/Qwen4-35B-A3B-GGUF/85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --sessions 1\n",
+  "gufo_model.txt": "model unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf sha256 c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8\nshard 2 sha256 419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4\ndraft unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf sha256 c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8\nprojector unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/mmproj-BF16.gguf sha256 db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e\n",
+  "gufo_version.txt": "image ghcr.io/gufo-org/toolboxes/gufo-runtime@sha256:5879bce86eafb25d8fcd2e60098461487b44084f5d31fd932ebf772038e7afec\n\ngufo version 0.40.0 (37f2000)\nExtension API: 0.3.67\nExtension selection: discovery\n",
+  "perf_gufo.jsonl": "{\"label\": \"gufo\", \"kind\": \"gufo\", \"time\": \"2026-12-06 19:01:48\", \"thinking\": \"off\", \"warmup_decode_tps\": 85.19, \"prefill_long\": [{\"prompt_tokens\": 8189, \"prefill_tps\": 2705.1}, {\"prompt_tokens\": 16623, \"prefill_tps\": 2800.8}, {\"prompt_tokens\": 33417, \"prefill_tps\": 2779.7}], \"nonce\": \"1796583708.9543355\", \"completion_tokens\": {\"decode_tps_32k\": [128]}, \"decode_tps_32k\": 80.5}\n{\"session_end\": \"gufo\"}\n{\"label\": \"gufo\", \"kind\": \"gufo\", \"time\": \"2026-12-06 19:04:16\", \"thinking\": \"off\", \"warmup_decode_tps\": 87.96, \"prefill_long\": [{\"prompt_tokens\": 8189, \"prefill_tps\": 2681.8}, {\"prompt_tokens\": 16623, \"prefill_tps\": 2811.5}, {\"prompt_tokens\": 33417, \"prefill_tps\": 2785.8}], \"nonce\": \"1796583856.2295582\", \"completion_tokens\": {\"decode_tps_32k\": [128]}, \"decode_tps_32k\": 53.7}\n{\"session_end\": \"gufo\"}\n{\"label\": \"gufo\", \"kind\": \"gufo\", \"time\": \"2026-12-06 19:06:41\", \"thinking\": \"off\", \"warmup_decode_tps\": 69.12, \"prefill_long\": [{\"prompt_tokens\": 8188, \"prefill_tps\": 2693.4}, {\"prompt_tokens\": 16622, \"prefill_tps\": 2813.3}, {\"prompt_tokens\": 33416, \"prefill_tps\": 2786.4}], \"nonce\": \"1796584001.603909\", \"completion_tokens\": {\"decode_tps_32k\": [128]}, \"decode_tps_32k\": 74.91}\n{\"session_end\": \"gufo\"}\n"
+ }
+}
