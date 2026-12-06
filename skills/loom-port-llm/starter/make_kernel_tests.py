@@ -2150,6 +2150,12 @@ if cfg.get("recurrent_layers") and _chunk:
         # each span (fresh 130, continuing 5, continuing 64, continuing 1, fresh 97, continuing 63) must be run by exactly one of them
         _chunk_case("gdn_chunk_mixed", "gm", [(130, 0, False), (5, 10, True), (64, 10, True), (1, 7, True), (97, 0, False), (63, 3, True)],
                     ["g_gdn_recurrence", _ck], seed=51)
+    from gen_gdn import chunk11_ws as _cws11
+    if _c11 == "group" and _cws11(gdn_geometry(cfg)) and not (_fz or _gt):
+        # hybrid.gdn.chunk11_ws: the software pipeline over many steps (a 1000-token span: 63 chunks, both buffer sets, an 8-row tail), a continuing
+        # span with a 1-row tail and a fresh one; the negative control expects the stored state unchanged and must FAIL
+        _chunk_case("gdn_chunk_ws_long", "gw", [(1000, 0, False), (65, 200, True), (97, 0, False)], [_ck], seed=53)
+        cases.append(cases[-1].replace("@gdn_chunk_ws_long {", "@gdn_chunk_ws_long_negcontrol {", 1).replace('path("gw_expect.npy")', 'path("gw_arena.npy")'))
 # 4c'. hybrid.gdn.chunk11_fuse: the whole GDN chain of a serving-shaped epoch as the program runs it (g_gdn_conv and g_gdn_qk_norm for the spans
 # under 64, g_gdn_recurrence, g_gdn_chunk with its own conv + norms on the raw projection, the history commit, g_gdn_norm_gate) against float64:
 # spans fresh 130, continuing 5, continuing 64, continuing 1, fresh 97, continuing 63 (continuing spans start from a stored state AND conv history).

@@ -606,6 +606,11 @@ kernel.def export("g_gdn_recurrence") @g_gdn_recurrence(%spans: index) {{
                                        regnorm=os.environ.get("GDN_FUSED11_REGNORM", "") not in ("", "0", "off", "no", "false")))
                 if rdna4_twins():
                     T.append(fused_kernels(G, NG, LB, eps, _V_GROUPED[0], _V_GROUPED[1], guard_open, guard_close, rank=False, span_min=PF_SPAN))
+            elif chunk11_ws(G):   # the pipelined form of the plain kernel (bit-identical): CN 16, kb-outer, no fuse / gate
+                assert not fz and chunk11_cn(G) == 16 and chunk11_opts(G) == ("kbo",) and not chunk11_alias(G), \
+                    "hybrid.gdn.chunk11_ws is the chunk11 kernel at cn 16 with opt kbo (no fuse)"
+                from gen_gdn_chunk_ws import ws_kernel
+                T.append(ws_kernel(G, NG, LB, guard_open, guard_close, gate=gt, eps=eps, prep2=chunk11_ws(G) == "prep2"))
             else:
                 T.append(chunk_kernel(G, NG, LB, guard_open, guard_close, arch="rdna3", fuse=fz, eps=eps, gate=gt, cn=chunk11_cn(G), alias=chunk11_alias(G), opts=chunk11_opts(G),
                                       abl=tuple(x for x in os.environ.get("GDN_CHUNK11_ABL", "").split(",") if x)))
@@ -872,6 +877,15 @@ def chunk11_cn(G):
     a 16-row serial solve per chunk, twice the chunks)."""
     v = os.environ.get("GDN_CHUNK11_CN", "32")
     return int(v) if v in ("16", "32") and chunk11_mode(G) == "group" else None
+
+
+def chunk11_ws(G):
+    """hybrid.gdn.chunk11_ws (GDN_CHUNK11_WS, with hybrid.gdn.chunk11 in group mode): g_gdn_chunk as the 9-wave software pipeline of
+    gen_gdn_chunk_ws.py (chunk c's state products beside chunk c + 1's prep and chunk c + 2's loads); bit-identical to the plain kernel."""
+    v = os.environ.get("GDN_CHUNK11_WS", "")
+    if chunk11_mode(G) != "group" or v in ("", "0", "off", "no", "false"):
+        return False
+    return "prep2" if v == "prep2" else True   # prep2: two prep waves (10 waves; the S-independent work split in two)
 
 
 def chunk11_alias(G):
