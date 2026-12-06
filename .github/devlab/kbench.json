@@ -448,13 +448,13 @@
       "dir": "dechc_lay",
       "files": [
         "bench_a0.loom",
-        "bench_m.loom"
+        "bench_v.loom"
       ],
       "case_timing": true,
       "config": [],
       "repeats": 6,
       "tests": [
-        "test_m.loom"
+        "test_v.loom"
       ],
       "args": [
         "--measure=dispatch_complete",
