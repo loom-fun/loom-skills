@@ -110,7 +110,8 @@
              "args": {"type": ["string", "null"], "description": "The exact server arguments (model path, host and port left out)"},
              "sha256": {"type": ["string", "null"], "description": "sha256 of the release archive the measurement ran"},
              "model": {"type": "object", "required": ["file"], "description": "Another engine running ITS OWN model file (not the card's GGUF), e.g. Gufo on unsloth UD-Q4_K_XL: shown on the card; such a column is never the margin's baseline",
-                       "properties": {"file": {"type": "string"}, "sha256": {"type": ["string", "null"]}, "label": {"type": ["string", "null"]}}},
+                       "properties": {"file": {"type": "string"}, "sha256": {"type": ["string", "null"]}, "label": {"type": ["string", "null"]},
+                                      "quant": {"type": ["string", "null"], "description": "the GGUF quant of the file (make_info.py perf --baseline-model-quant, default from the file name); absent: read from the file name. The card shows the engine only when it is the card's quant (methodology rule 20, card_lib.like_for_like)"}}},
              "label": {"type": ["string", "null"], "description": "The column header of a further configuration of the same engine (llama.cpp -lm mmap, make_info.py perf --baseline-label); never the margin's baseline"},
              "differs": {"type": "array", "items": {"type": "string"}, "description": "Server settings that differ from the main baseline's or that this backend could not run, with the reason, one line each (never silently changed)"}
             }
@@ -248,6 +249,7 @@
       "samples": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 2}, "description": "metric -> samples per session, for the rows measured several times within a session (perf.py --repeat-rows); the other rows have one"}
      }
     },
+    "sampling": {"type": "string", "pattern": "^[a-z]+-?[0-9.]+(_[a-z]+-?[0-9.]+)*$", "description": "the sampling setting of the session's sampled rows (decode_sampled, decode_2k_sampled, decode_32k_sampled, streams4_sampled; methodology rule 19), sampling_setting.py's NAME (t1_p0.95_k20), the same on every engine of the session. Absent: no sampled rows"},
     "aggregate": {"const": "median", "description": "how the session's values were made: the MEDIAN over serve sessions (rounds) of each session's median sample (methodology rule 5). Absent: the session was measured as the mean of runs.decode_prefill rounds (4 streams: median of runs.streams4); never relabelled"},
     "commands": {"type": "array", "items": {"type": "string"}, "description": "The measuring commands, for REPORT.md"},
     "programs_sha256": {"type": ["string", "null"], "description": "card_lib.programs_sha256 of the package measured"},

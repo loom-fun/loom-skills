@@ -1,11 +1,11 @@
 """Throughput on fixed workloads, for Loom or llama.cpp (same prompts both sides).
 
 usage: python perf.py URL LABEL [--kind loom|llama|vllm|gufo] [--model MODEL_ID] [--long] [--log perf_log.jsonl] [--reverted]
-                     [--no-campaign] [--repeat-rows N] [--seed S] [--decode-32k-tokens N]
+                     [--no-campaign] [--repeat-rows N] [--seed S] [--decode-32k-tokens N] [--sampling NAME]
 Every run appends one row to --log (also with --no-campaign, which only skips the optimization campaign's
 requirements and tracking: make_info.py perf and devlab_perf.sh read those rows).
 
-Metrics (all greedy, real-text documents, each prompt starts with a nonce so no
+Metrics (greedy unless --sampling, real-text documents, each prompt starts with a nonce so no
 prefix cache can help):
   decode_tps        300-token essay from a short prompt
   prefill[]         ~1k and ~2k-token documents, max_tokens=4: prompt_tokens / TTFT,
@@ -44,6 +44,12 @@ get the same warm-up.
 Loom numbers are client-side (streaming TTFT and token arrival). llama.cpp
 numbers come from its server-side `timings` (excludes HTTP and tokenization),
 which slightly favours llama.cpp.
+--sampling NAME   the decode rows under a sampling setting instead of greedy (methodology rule 19: the model's recommended sampling,
+                    e.g. t1_p0.95_k20 = temperature 1.0, top_p 0.95, top_k 20; sampling_setting.sampling's syntax, also ab_decode.py's),
+                    every request with the fixed seed sampling_setting.SAMPLING_SEED, the same setting on every engine (each under the
+                    engine's own field names: vLLM's repetition_penalty). The row is tagged
+                    "sampling": NAME (make_info.py perf ingests its decode rows as decode_sampled, decode_2k_sampled, decode_32k_sampled)
+                    and measures no prefill (sampling does not change it). Needs --no-campaign (a card row, not a campaign target).
 --thinking off|on|template (default off): every request sends the same chat_template_kwargs.enable_thinking to
 both engines, so they decode the same kind of text. llama-server turns thinking on by default while a Loom
 package follows its chat template (off for Nemotron-3.5-Bolt): with nothing sent, the two engines decoded
@@ -93,8 +99,18 @@ ap.add_argument("--thinking", default="off", choices=["off", "on", "template"],
                 help="chat_template_kwargs.enable_thinking sent to BOTH engines (template: send nothing)")
 ap.add_argument("--seed", default=None, help="fixed prompt nonces (default: the clock): same seed, same prompts")
 ap.add_argument("--decode-32k-tokens", type=int, default=128, help="tokens generated after the 32k document (default 128)")
+ap.add_argument("--sampling", default=None, help="decode under this sampling setting (t1_p0.95_k20), fixed seed; default greedy")
 a = ap.parse_args()
-TH = thinking_extra(a.thinking)
+if a.sampling and not a.no_campaign:
+    ap.error("--sampling measures card rows (decode_sampled ...), not campaign targets: add --no-campaign")
+SAMP = {}
+if a.sampling:
+    from sampling_setting import sampling
+    try:
+        SAMP = sampling(a.sampling, engine=a.kind)
+    except ValueError as e:
+        ap.error(str(e))
+TH = {**thinking_extra(a.thinking), **SAMP}   # every request's extra fields: thinking, and the sampling setting when given
 U, M = a.url, a.model
 if not a.no_campaign:  # required steps fail loudly instead of warning (warnings get ignored)
     from campaign import require
@@ -129,6 +145,8 @@ def run(content, max_tokens):
 
 ESSAY = "Write a detailed 300-word essay about the history of the printing press."
 out = {"label": a.label, "kind": a.kind, "time": time.strftime("%Y-%m-%d %H:%M:%S"), "thinking": a.thinking}
+if a.sampling:
+    out["sampling"] = a.sampling
 nonce = f"seed {a.seed}" if a.seed is not None else str(time.time())
 # warm-up (untimed): the first timed request's own shape, another nonce (no prefix-cache hit on the timed prompt)
 out["warmup_decode_tps"] = round(run(f"[warm-up {nonce}] " + ESSAY, 300)[2], 2)
@@ -204,7 +222,7 @@ if a.decode_ctx:
         print(k, out[k], flush=True)
 elif a.long:
     out["prefill_long"], out["nonce"] = [], nonce
-    for n in (8000, 16000, 32000):
+    for n in () if a.sampling else (8000, 16000, 32000):   # a sampled row: decode only (prefill does not sample)
         k = f"prefill_{n}"
         tag = lambda i: nonce if i == 0 else f"{nonce}.{i}"
         reps = a.repeat_rows if n == 8000 else 1
@@ -226,8 +244,9 @@ elif a.long:
         out["decode_tps_32k"] = round(out["decode_tps_32k"], 2)
 else:
     out["decode_tps"] = decode("decode_tps", ESSAY, 300)
-    out["prefill"] = []
-    for n in (1000, 2000):  # short prefills are noisy (scheduling, clocks): median of a.repeats fresh-nonce runs
+    if not a.sampling:
+        out["prefill"] = []
+    for n in () if a.sampling else (1000, 2000):  # short prefills are noisy (scheduling, clocks): median of a.repeats fresh-nonce runs
         # n in the tag: doc(1000) is a byte prefix of doc(2000), so with a fixed --seed the 1k and 2k prompts of one i
         # would share ~1000 tokens a prefix cache could serve to the 2k request
         samples = [run(f"[{nonce} {n} {i} {random.random() if a.seed is None else ''}] Summarize this documentation in one sentence.\n\n" + doc(n), 4) for i in range(a.repeats)]

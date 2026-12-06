@@ -3091,7 +3091,7 @@ def _q6k_pack(codes, sc, d):
 
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "draft"))
-import prep_weights as _pw_fm  # noqa: E402
+import prep_weights as _pw_fm  # noqa: E402  (also the head-pieces cases' reference)
 if _pw_fm.first_max() and "@g_prep_q6_k_q4_0(" in (_pkg_llm_text() or ""):
     rng_fm = np.random.default_rng(32)   # its own stream: the shared rng's draws stay as without the choice
     NS = 4; G = NS * 8
@@ -3124,6 +3124,48 @@ if _pw_fm.first_max() and "@g_prep_q6_k_q4_0(" in (_pkg_llm_text() or ""):
   check.return
 }}
 """)
+# 3a-k512. decode.mv.q8_k512_rows (mv_rows.iq_r, MV_Q8_K512_R=R): the 4-token int8 matvec over K = 512 rows (the shared expert's
+# down projection) at R rows per workgroup must give exactly what the 1-token kernel (one row per workgroup) gives on each of the
+# same 4 tokens, on the real weight of every format the package launches it for. Negative control (_negcontrol): the R-row kernel
+# reads the weight with rows 0 and 1 swapped (a row mapping off by one inside the workgroup); it must FAIL.
+def _k512_cases():
+    import re
+    t = _pkg_llm_text() or ""
+    for fmt, R in sorted(set(re.findall(r"@g_mv_(\w+?)_k512_t4_q8_r(\d+)\[", t))):
+        if int(R) < 2 or f"@g_mv_{fmt}_k512_q8_r1[" not in t:
+            continue
+        name = next((f"blk.{li}.ffn_down_shexp.weight" for li in KT_LAYERS if f"blk.{li}.ffn_down_shexp.weight" in T
+                     and T[f"blk.{li}.ffn_down_shexp.weight"].tensor_type.name.lower() == fmt
+                     and int(T[f"blk.{li}.ffn_down_shexp.weight"].shape[0]) == 512), None)
+        if name is None:
+            continue
+        w = raw(name); n = int(T[name].shape[1])
+        if n % int(R):
+            continue
+        rows = w.reshape(n, -1).copy(); rows[[0, 1]] = rows[[1, 0]]
+        tag = f"k512r_{fmt}"
+        xs = np.random.default_rng(512).standard_normal((4, 512)).astype(np.float32)
+        save(tag + "_w", w); save(tag + "_wx", rows.reshape(-1)); save(tag + "_x", xs)
+        for cn, wn in (("", "w"), ("_negcontrol", "wx")):
+            cases.append(f"""check.case public @mv_k512_rows_{fmt}{cn} {{
+  %n = check.literal value({n}) : index
+  %t = check.literal value(4) : index
+  %k = check.literal value(512) : index
+  %acc = check.literal value(0) : i32
+  %w = check.file.read.npy path("{tag}_w.npy") : {ty(w)}
+  %wr = check.file.read.npy path("{tag}_{wn}.npy") : {ty(w)}
+  %x = check.file.read.npy path("{tag}_x.npy") : tensor<4x512xf32>
+  %xq = check.generate.fill value(0) : tensor<4x1024xi8>
+  %y = check.generate.fill value(0.0) : tensor<4x{n}xf32>
+  %y1 = check.generate.fill value(0.0) : tensor<4x{n}xf32>
+  kernel.launch @g_quant_q8[%t, %k](%t, %k, %x, %xq) : [index, index](index, index, tensor<4x512xf32>, tensor<4x1024xi8>)
+  kernel.launch @g_mv_{fmt}_k512_t4_q8_r{R}[%n, %t](%n, %t, %acc, %xq, %wr, %y) : [index, index](index, index, i32, tensor<4x1024xi8>, {ty(w)}, tensor<4x{n}xf32>)
+  kernel.launch @g_mv_{fmt}_k512_q8_r1[%n, %t](%n, %t, %acc, %xq, %w, %y1) : [index, index](index, index, i32, tensor<4x1024xi8>, {ty(w)}, tensor<4x{n}xf32>)
+  check.expect.close actual(%y) expected(%y1) atol(0.0) rtol(0.0) nan(different) : tensor<4x{n}xf32>
+  check.return
+}}
+""")
+_k512_cases()
 # 3a'''. MTP proposals over a reduced draft vocabulary (draft/prep_weights.py, PROPOSE_HEAD_ROWS=N): g_prep_q6_k_q4_0 converts rows
 # [0, N) + the added-token rows of the Q6_K head to Q4_0 (llama.cpp dequantize_row_q6_K numerics, then quantize_row_q4_0), the int8
 # head runs over the copy (logits vs numpy), and g_head_select_p maps a winning row back to its token id (synthetic partials: a head
@@ -3278,8 +3320,7 @@ if _RSK and not SAME:
 # is prepared from its own source rows of the BF16 head (g_prep_bf16r_<fmt> at the piece's offsets, the ranges its policy entry stages) and
 # its _pc<LC> kernels write the whole head's chunks: logits and partials bit-identical to the whole copy's kernel (1 and 4 spans).
 for _pfx, _rows, _P, _n, _fmt, _suf, _root in HEAD_PIECE_SETS:
-    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "draft"))
-    import prep_weights as _pw
+    _pw = _pw_fm   # draft/prep_weights.py, imported for the first_max case
     V_ = cfg["vocab"]
     _N, _base = (_PH[0], _PH[0] + _PH[1]) if (_root == "%w_phead" and _PH) else (V_, V_)
     _ents, _sizes = _pw.piece_entries(_fmt, "k", _N, _base, V_, H, _P, "p")
@@ -3493,6 +3534,41 @@ def mtp_block_cases():
 
 
 mtp_block_cases()
+
+
+def element_prep_cases():
+    """Per-element load-time conversions (draft/prep_weights.element_entries) of the package: g_prep_{bf16e,f16e}_f32_copy on
+    the checkpoint's own PLE conv1d bytes (the conv1d's own GGUF type, BF16 or F16) vs the exact F32 values,
+    plus a negative control (the other element type's decode must not match)."""
+    t = _pkg_llm_text()
+    if not t or KS or (cfg.get("source") or {}).get("kind") == "safetensors":   # KS: a narrower-heads child run, the parent has them
+        return
+    for nm, tt in T.items():
+        et = tt.tensor_type.name.lower()
+        if not nm.endswith("ple_conv1d.weight") or et not in ("bf16", "f16") or f'export("g_prep_{et}e_f32_copy")' not in t:
+            continue
+        raw = np.asarray(tt.data).view(np.uint16).reshape(-1)
+        n = raw.size
+        exp = (raw.astype(np.uint32) << 16).view(np.float32) if et == "bf16" else raw.view(np.float16).astype(np.float32)
+        other = raw.view(np.float16).astype(np.float32) if et == "bf16" else (raw.astype(np.uint32) << 16).view(np.float32)
+        tag = f"eprep_{et}"
+        save(tag + "_w", raw.view(np.int8)); save(tag + "_e", exp); save(tag + "_x", other)
+        for case, ef in ((tag, "e"), (tag + "_negcontrol", "x")):
+            cases.append(f"""check.case public @{case} {{
+  %b = check.literal value({n}) : index
+  %o = check.literal value(0) : i64
+  %w = check.file.read.npy path("{tag}_w.npy") : tensor<{2 * n}xi8>
+  %e = check.file.read.npy path("{tag}_{ef}.npy") : tensor<{n}xf32>
+  %y = check.generate.fill value(0.0) : tensor<{n}xf32>
+  kernel.launch @g_prep_{et}e_f32_copy[%b](%b, %o, %y, %w) : [index](index, i64, tensor<{n}xf32>, tensor<{2 * n}xi8>)
+  check.expect.close actual(%y) expected(%e) atol(0.0) rtol(0.0) nan(different) : tensor<{n}xf32>
+  check.return
+}}
+""")
+        break
+
+
+element_prep_cases()
 
 
 def dflash_attention_case():

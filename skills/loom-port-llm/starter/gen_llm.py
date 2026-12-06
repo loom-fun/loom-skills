@@ -187,9 +187,9 @@ if CFG.get("hc"):
     HC_PREP = _pw.hc_prep_entries(dict(hidden=H, hc=HCW.HC, rank=HCW.R, layers=L, recurrent_layers=CFG.get("recurrent_layers", []),
                                        v_heads=CFG["gdn"]["v_heads"], mtp_layers=len(_mtpl)), fmt=HCW.fmt,
                                   src_fmt=lambda n: _hc_src.get(n, "bf16"))
-    for _n, _t in list(TENS.items()):   # small BF16 tensors read as F32 (the PLE conv1d)
-        if _t["type"] == "bf16" and _n.endswith("ple_conv1d.weight"):
-            HC_PREP.update(_pw.element_entries({_n: ("bf16e", "f32_copy", _t["shape"])}))
+    for _n, _t in list(TENS.items()):   # small BF16 / F16 tensors read as F32 (the PLE conv1d: F16 in Unsloth UD files)
+        if _t["type"] in ("bf16", "f16") and _n.endswith("ple_conv1d.weight"):
+            HC_PREP.update(_pw.element_entries({_n: (_t["type"] + "e", "f32_copy", _t["shape"])}))
             TENS[_n] = dict(_t, type="f32")
 # choice moe.route.bf16_copy (MOE_ROUTE_BF16, opt-in): an F32 router (ffn_gate_inp.weight) is read as a BF16 copy converted at load
 # (prep f32e -> bf16_copy, round to nearest even): every router kernel (g_moe_route*, g_moe_route_gemm_live) reads half the bytes.
