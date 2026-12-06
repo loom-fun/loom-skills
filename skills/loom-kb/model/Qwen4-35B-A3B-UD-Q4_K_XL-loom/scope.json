@@ -25,8 +25,8 @@
     ]
    },
    "set": {
-    "exec.context_capacity": 131072,
-    "exec.pool_capacity": 131072,
+    "exec.context_capacity": 262144,
+    "exec.pool_capacity": 262144,
     "exec.prefill_capacity": 1024,
     "exec.rows": 4,
     "exec.draft_depth": 3,

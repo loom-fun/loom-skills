@@ -1,38 +1,25 @@
 {
- "_comment": "Qwen4-35B-A3B on the R9700 at 262144 context, follow-up of run 47463598210 (func, ktest, vtest, ABBA perf vs the live set, long rows, 4 streams and full gates of the generated package; programs b04f2881): kernel tests with the windowed-histogram and tie cases of the split selection (programs unchanged), a full-context completion at the R9700 preset's context (the first run's fullctx took the default preset's), and full gates of the live hand-made R9700 set (live, 0d30b911) for the agent gates' attribution. Strix Halo is carried over (its program set does not change).",
- "memory_bytes": 72000000000,
+ "_comment": "UD-Q4_K_XL R9700 preset at 229376 positions (196608 completes, 262144 refused at 33.8e9).",
+ "memory_bytes": 84000000000,
  "llama_spec": "matched",
- "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
+ "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@20e938f9cae3641aa441c706594421d0c97ba931",
  "kit": null,
  "llamacpp": "b1397",
- "llamacpp_vulkan": "b12973",
  "jobs": [
   {
-   "name": "qwen4-35b-a3b-r9700-256k-ktest",
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
+   "name": "ud-q4xl-r97c229",
+   "runner": "r9700",
+   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@20e938f9cae3641aa441c706594421d0c97ba931",
+   "llama_kv_rocm": 40960,
+   "repeat_rows": 3,
    "require_preset_r9700": true,
+   "memory_bytes_r9700": 33800000000,
+   "served_context": 229376,
    "kit": null,
    "llamacpp": "b1397",
-   "llamacpp_vulkan": "b12973",
-   "memory_bytes_r9700": 34000000000,
-   "served_context": 262144,
    "variants": [
     {
-     "name": "gen",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74"
-     },
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80"
-     ],
+     "name": "card",
      "memory_bytes": 33800000000,
      "serve_args": [
       "--pool_backing=elastic",
@@ -41,8 +28,10 @@
      ]
     },
     {
-     "name": "live",
-     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@0d30b911492509dbda5bb6534ab5c82f6a3e7096",
+     "name": "nodraft",
+     "execution": {
+      "draft_depth": 0
+     },
      "memory_bytes": 33800000000,
      "serve_args": [
       "--pool_backing=elastic",
@@ -52,11 +41,37 @@
     }
    ],
    "steps": [
-    "ktest:gen",
-    "fullctx:gen:262056",
-    "gates:live:full"
-   ],
-   "runner": "r9700"
+    "func:card",
+    "fullctx:card",
+    "perf:card:1",
+    "perf:card:1:long",
+    "c4:card"
+   ]
   }
- ]
+ ],
+ "full_steps": {
+  "ud-q4xl-r97fix": [
+   "ktest:fix",
+   "func:fix",
+   "perf:fix:1",
+   "perf:fixnd:1",
+   "profile:fix",
+   "c4:fix",
+   "gates:fix:full",
+   "fullctx:fix"
+  ],
+  "ud-q4xl-sfix": [
+   "func:fix",
+   "ktest:fix",
+   "gates:fix:full",
+   "perf:fix:1",
+   "perf:fix:1",
+   "perf:fix:1",
+   "perf:fix:1:long",
+   "perf:fix:1:long",
+   "perf:fix:1:long",
+   "c4:fix",
+   "c4:fixnd"
+  ]
+ }
 }
