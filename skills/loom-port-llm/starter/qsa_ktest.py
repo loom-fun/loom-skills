@@ -310,7 +310,7 @@ def union_sync_case(cfg, out, ks, lib):
     default so a plain test run passes."""
     geo = gen_qsa.Geo(cfg)
     ku = ktest_variants.listed_copy(lib, "qsa_union")
-    if not ku or gen_qsa.PACK != 16:
+    if not ku or gen_qsa.PACK != 16 or "%cpk = index.constant" in ku:   # a packed union (the package's, not this process's env)
         return []
     KP, TOPB = geo.KP, geo.TOPB
     rng = np.random.default_rng(21)
