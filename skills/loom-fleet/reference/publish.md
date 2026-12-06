@@ -28,7 +28,8 @@ distinct quant labels among the source's `.gguf` files (shards are one file; mmp
 one quant gives `Qwen4-35B-A3B-loom`. Over 96 characters the model name is cut, never the quant or the suffix. Cards named before
 this rule (`Qwen-Qwen4-35B-A3B-loom`, `unsloth-gemma-4-E2B-it-loom`) keep their names, slugs, `fleet/<slug>`, `model/<slug>` nodes and
 pins, and the factory updates the source's old-style card in place instead of creating a second one (two cards that match are
-refused). `.github/scripts/loom_factory.py` derives it (`target_name`), for an explicit checkpoint and for the automatic pick.
+refused). With several quants the old-style card is reused only when it holds the picked quant (read from its `model.json.lock`; an
+unreadable lock is refused); another quant gets the new `<model>-<quant>-loom` name. `.github/scripts/loom_factory.py` derives it (`target_name`), for an explicit checkpoint and for the automatic pick.
 
 The worker publishes the package and its generated card (`loom-benchmark` "Hugging Face model card"; never
 hand-written): `card/publish_package.py prepare PKG DIR --source REPO` (the GGUF repo), then `make_info.py build`

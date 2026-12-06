@@ -12,8 +12,8 @@ _spec.loader.exec_module(lf)
 TWO = ["Qwen4-35B-A3B-UD-Q4_K_XL.gguf", "Qwen4-35B-A3B-UD-Q6_K_XL.gguf"]
 
 
-def name(source, bases=None, picked=None, files=()):
-    return lf.target_name(source, "loom-fun", bases or {}, picked, lf.quant_labels(files, lf.source_name(source)))
+def name(source, bases=None, picked=None, files=(), held=None):
+    return lf.target_name(source, "loom-fun", bases or {}, picked, lf.quant_labels(files, lf.source_name(source)), held)
 
 
 class Quant(unittest.TestCase):
@@ -60,9 +60,36 @@ class OldStyle(unittest.TestCase):
     def test_old_style_card_is_updated_in_place(self):
         self.assertEqual(name("unsloth/Foo-GGUF", self.OLD), ("loom-fun/unsloth-Foo-loom", None))
 
-    def test_old_style_card_is_found_when_a_file_is_named(self):
-        files = ["Foo-Q4_K_M.gguf", "Foo-Q8_0.gguf"]
-        self.assertEqual(name("unsloth/Foo-GGUF", self.OLD, files[0], files), ("loom-fun/unsloth-Foo-loom", None))
+    FILES = ["Foo-Q4_K_M.gguf", "Foo-Q8_0.gguf"]
+
+    def test_old_style_card_holding_the_picked_quant_is_updated_in_place(self):
+        held = {"loom-fun/unsloth-Foo-loom": "q4_k_m"}
+        self.assertEqual(name("unsloth/Foo-GGUF", self.OLD, self.FILES[0], self.FILES, held), ("loom-fun/unsloth-Foo-loom", None))
+
+    def test_old_style_card_holding_another_quant_is_left_alone(self):
+        held = {"loom-fun/unsloth-Foo-loom": "q8_0"}
+        self.assertEqual(name("unsloth/Foo-GGUF", self.OLD, self.FILES[0], self.FILES, held), ("loom-fun/Foo-Q4_K_M-loom", None))
+
+    def test_old_style_card_with_an_unreadable_lock_is_refused_by_name(self):
+        _, problem = name("unsloth/Foo-GGUF", self.OLD, self.FILES[0], self.FILES, {"loom-fun/unsloth-Foo-loom": None})
+        self.assertIn("loom-fun/unsloth-Foo-loom", problem)
+
+    def test_single_quant_source_reuses_its_old_card_without_a_lock(self):
+        self.assertEqual(name("unsloth/Foo-GGUF", self.OLD, self.FILES[0], self.FILES[:1]), ("loom-fun/unsloth-Foo-loom", None))
+
+    def test_old_quants_reads_the_lock_once_per_card_and_only_for_several_quants(self):
+        calls, keep = [], lf.get
+        lock = {"files": [{"origin": "@checkpoint/Foo-Q8_0.gguf"}, {"origin": "@checkpoint/mmproj-F16.gguf"}]}
+        lf.get = lambda url, token=None: (calls.append(url), (lock, None))[1]
+        try:
+            labels = lf.quant_labels(self.FILES, "Foo")
+            self.assertEqual(lf.old_quants("unsloth/Foo-GGUF", "loom-fun", self.OLD, self.FILES[0], labels, None), {"loom-fun/unsloth-Foo-loom": "q8_0"})
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(lf.old_quants("unsloth/Foo-GGUF", "loom-fun", self.OLD, self.FILES[0], labels[:1], None), {})
+            lf.get = lambda *x: 1 / 0
+            self.assertEqual(lf.old_quants("unsloth/Foo-GGUF", "loom-fun", self.OLD, self.FILES[0], labels, None), {"loom-fun/unsloth-Foo-loom": None})
+        finally:
+            lf.get = keep
 
     def test_new_style_card_with_the_same_quant_is_the_target(self):
         files = ["Foo-Q4_K_M.gguf", "Foo-Q8_0.gguf"]
@@ -76,7 +103,7 @@ class OldStyle(unittest.TestCase):
     def test_two_matching_cards_are_refused_not_picked_by_order(self):
         files = ["Foo-Q4_K_M.gguf", "Foo-Q8_0.gguf"]
         bases = {"loom-fun/unsloth-Foo-loom": ["unsloth/Foo-GGUF"], "loom-fun/Foo-Q4_K_M-loom": ["unsloth/Foo-GGUF"]}
-        _, problem = name("unsloth/Foo-GGUF", bases, files[0], files)
+        _, problem = name("unsloth/Foo-GGUF", bases, files[0], files, {"loom-fun/unsloth-Foo-loom": "q4_k_m"})
         self.assertIn("unsloth-Foo-loom", problem)
         self.assertIn("Foo-Q4_K_M-loom", problem)
 

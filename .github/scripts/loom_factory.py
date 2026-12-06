@@ -115,7 +115,32 @@ def quant_labels(paths, name):
     return sorted({quant_label(p, name).lower() for p in paths if p.lower().endswith(".gguf") and not is_sidecar(p)})
 
 
-def target_name(source, org, bases, picked=None, labels=()):
+def old_style_name(source):
+    """The repo name a card of SOURCE had before the rule: `<owner>-<model>-loom`, cut to 96 characters as then."""
+    return f"{source.split('/')[0]}-{source_name(source)}{SUFFIX}"[:96]
+
+
+def old_quants(source, org, bases, picked, labels, token):
+    """{repo: quant label (lower case) or None if unreadable} of the old-style cards of SOURCE, read from each card's model.json.lock
+    (`files[].origin` is `@checkpoint/<file>.gguf`; one fetch per card). Empty unless the source offers several quants (a single-quant
+    source reuses its old-style card whatever the lock says, no fetch) and a file is picked."""
+    if not picked or len(set(labels)) < 2:
+        return {}
+    name, out = source_name(source), {}
+    for repo, b in sorted(bases.items()):
+        if repo.split("/", 1)[-1].lower() != old_style_name(source).lower() or source.lower() not in {x.lower() for x in b}:
+            continue
+        try:
+            lock = get(f"{HF}/{repo}/resolve/main/model.json.lock", token)[0]
+            held = {quant_label(f["origin"], name).lower() for f in lock["files"]
+                    if f["origin"].lower().endswith(".gguf") and not is_sidecar(f["origin"])}
+        except Exception:
+            held = set()
+        out[repo] = next(iter(held)) if len(held) == 1 else None
+    return out
+
+
+def target_name(source, org, bases, picked=None, labels=(), held=None):
     """(`org/<model>-loom`, problem): the repo a new card of SOURCE is published to, and why it must not be, if so.
 
     No publisher prefix. The quant joins the name (`org/<model>-<quant>-loom`) when the source repo offers several quants, that is when
@@ -123,15 +148,29 @@ def target_name(source, org, bases, picked=None, labels=()):
     A source with one quant gives `<model>-loom`. A name over Hugging Face's 96 characters cuts the model name, never the quant or the suffix.
     Cards named before the rule (`<publisher>-<model>-loom`) keep their names: the old-style card of SOURCE, or the card already at the
     new name, is the target (the card updates in place instead of being duplicated); both existing is refused, so is another source at
-    the final name (publishing there would replace that package).
+    the final name (publishing there would replace that package). For a source with several quants the old-style card is reused only when
+    it holds the picked quant: HELD is {old-style repo: its quant label} (old_quants, read from the card's model.json.lock); another quant
+    gets the new name, and a card whose quant is unknown (None) is refused.
     """
-    owner, name = source.split("/")[0], source_name(source)
+    name = source_name(source)
     quant = quant_label(picked, name) if picked and len(set(labels)) > 1 else ""
     tail = f"-{quant}" if quant else ""
     final = f"{name[:96 - len(SUFFIX) - len(tail)]}{tail}{SUFFIX}"
-    old = f"{owner}-{name}{SUFFIX}"[:96]   # the name before the rule (cut to 96 characters as then)
+    old = old_style_name(source)
     mine = sorted(r for r, b in bases.items() if r.split("/", 1)[-1].lower() in (final.lower(), old.lower())
                   and source.lower() in {x.lower() for x in b})
+    if quant:
+        keep = []
+        for r in mine:
+            if r.split("/", 1)[-1].lower() != old.lower():
+                keep.append(r)
+                continue
+            q = (held or {}).get(r)
+            if q is None:
+                return f"{org}/{final}", f"{r}: its model.json.lock does not say which quant it holds, so it is neither reused nor left beside a new card; check the card"
+            if q == quant.lower():
+                keep.append(r)
+        mine = keep
     if len(mine) > 1:
         return f"{org}/{final}", f"{', '.join(mine)} all hold the Loom package of {source}; name the one to update"
     target = mine[0] if mine else f"{org}/{final}"
@@ -183,7 +222,7 @@ def explicit(a, token):
         print(f"warning: {rid} is gated; the HF_LOOM_FACTORY account must have accepted its license")
     approved = rid.split("/")[0].lower() in {p.lower() for p in PUBLISHERS}
     bases = published(a.org, token)
-    target, problem = target_name(rid, a.org, bases, w[1][0], w[3])
+    target, problem = target_name(rid, a.org, bases, w[1][0], w[3], old_quants(rid, a.org, bases, w[1][0], w[3], token))
     if problem:
         sys.exit(problem)
     sources = {s.lower() for b in bases.values() for s in b}
@@ -232,7 +271,7 @@ def cmd_select(a):
             elif w[2] > a.max_gib * GIB:
                 why = f"{w[0]} is {w[2] / GIB:.1f} GiB > {a.max_gib} GiB"
         if not why:
-            target, why = target_name(rid, a.org, bases, w[1][0], w[3])
+            target, why = target_name(rid, a.org, bases, w[1][0], w[3], old_quants(rid, a.org, bases, w[1][0], w[3], token))
         if why:
             skipped.append({"repo": rid, "trending": m.get("trendingScore"), "reason": why})
             continue
