@@ -1,5 +1,5 @@
 {
- "_comment": "UD-Q4_K_XL decode lane round 4: thinking on (the UD cards' default), greedy and sampled rows, WMMA experts at depth 3 with and without the confidence-gated chain, against the live card. Loom only.",
+ "_comment": "UD-Q4_K_XL decode lane round 5: coupled sampled MTP proposals (draft.mtp.couple) on the WMMA expert build, thinking on, sampled and greedy rows, against the live card. Loom only.",
  "memory_bytes": 84000000000,
  "llama_spec": "matched",
  "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@205ee102b2a10417961fd0493a898f93454ad214",
@@ -7,7 +7,7 @@
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "ud-q4xl-mv4",
+   "name": "ud-q4xl-mv5",
    "runner": "strix",
    "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@205ee102b2a10417961fd0493a898f93454ad214",
    "memory_bytes": 84000000000,
@@ -20,82 +20,100 @@
      "card": "loom-fun/Qwen4-35B-A3B-UD-Q4_K_XL-loom@c69b59dccf839ca512d7c9d7dbda2a24893cc1d1"
     },
     {
-     "name": "wmd3",
+     "name": "wm",
      "build": {
       "MOE_WMMA": "1"
      },
      "execution": {
-      "draft_depth": 3
+      "draft_depth": 2
      }
     },
     {
-     "name": "c85d3",
+     "name": "cp55",
      "build": {
       "MOE_WMMA": "1",
-      "MTP_CONF": "0.85",
-      "MTP_CONF_DEAD": "0"
+      "MTP_COUPLE": "0.55"
+     },
+     "execution": {
+      "draft_depth": 2
+     }
+    },
+    {
+     "name": "cp80",
+     "build": {
+      "MOE_WMMA": "1",
+      "MTP_COUPLE": "0.8"
+     },
+     "execution": {
+      "draft_depth": 2
+     }
+    },
+    {
+     "name": "cp55d3",
+     "build": {
+      "MOE_WMMA": "1",
+      "MTP_COUPLE": "0.55"
      },
      "execution": {
       "draft_depth": 3
      }
     },
     {
-     "name": "c85d4",
+     "name": "cp55m1",
      "build": {
       "MOE_WMMA": "1",
-      "MTP_CONF": "0.85",
-      "MTP_CONF_DEAD": "0"
+      "MTP_COUPLE": "0.55",
+      "MTP_COUPLE_POS": "-1"
      },
      "execution": {
-      "draft_depth": 4
+      "draft_depth": 2
      }
     }
    ],
    "steps": [
+    "ktest:cp55",
     "smoke:live",
-    "smoke:wmd3",
-    "smoke:c85d3",
-    "smoke:c85d4",
-    "perf:live:1",
-    "perf:wmd3:1",
-    "perf:c85d3:1",
-    "perf:c85d4:1",
-    "perf:c85d4:1",
-    "perf:c85d3:1",
-    "perf:wmd3:1",
-    "perf:live:1",
-    "perf:live:1",
-    "perf:wmd3:1",
-    "perf:c85d3:1",
-    "perf:c85d4:1",
+    "smoke:wm",
+    "smoke:cp55",
+    "smoke:cp80",
+    "smoke:cp55d3",
+    "smoke:cp55m1",
     "perf+s:live:1",
-    "perf+s:wmd3:1",
-    "perf+s:c85d3:1",
-    "perf+s:c85d4:1",
-    "perf+s:c85d4:1",
-    "perf+s:c85d3:1",
-    "perf+s:wmd3:1",
+    "perf+s:wm:1",
+    "perf+s:cp55:1",
+    "perf+s:cp80:1",
+    "perf+s:cp55d3:1",
+    "perf+s:cp55m1:1",
+    "perf+s:cp55m1:1",
+    "perf+s:cp55d3:1",
+    "perf+s:cp80:1",
+    "perf+s:cp55:1",
+    "perf+s:wm:1",
     "perf+s:live:1",
     "perf+s:live:1",
-    "perf+s:wmd3:1",
-    "perf+s:c85d3:1",
-    "perf+s:c85d4:1",
-    "perf:live:1:long",
-    "perf:wmd3:1:long",
-    "perf:c85d3:1:long",
-    "perf:c85d4:1:long",
-    "perf:live:1:long",
-    "perf:wmd3:1:long",
-    "perf:c85d3:1:long",
-    "perf:c85d4:1:long",
-    "c4:live",
-    "c4:wmd3",
-    "c4:c85d3",
-    "c4:c85d4",
+    "perf+s:wm:1",
+    "perf+s:cp55:1",
+    "perf+s:cp80:1",
+    "perf+s:cp55d3:1",
+    "perf+s:cp55m1:1",
+    "perf:live:1",
+    "perf:wm:1",
+    "perf:cp55:1",
+    "perf:cp80:1",
+    "perf:cp55d3:1",
+    "perf:cp55m1:1",
+    "perf:cp55m1:1",
+    "perf:cp55d3:1",
+    "perf:cp80:1",
+    "perf:cp55:1",
+    "perf:wm:1",
+    "perf:live:1",
     "c4+s:live",
-    "c4+s:wmd3",
-    "c4+s:c85d3",
-    "c4+s:c85d4"
+    "c4+s:wm",
+    "c4+s:cp55",
+    "c4+s:cp80",
+    "c4+s:cp55d3",
+    "c4+s:cp55m1"
    ]
   }
  ]
