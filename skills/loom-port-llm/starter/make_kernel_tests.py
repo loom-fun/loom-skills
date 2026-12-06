@@ -4866,7 +4866,8 @@ if cfg.get("hc") and _HCFD in (2, 4):
         _wdb = _q8_0x(_di[:_R]); _wub = _q8_0x(_up); _iw = np.ascontiguousarray(_di[_R:].astype(np.float32))
         for n_, a_ in (("hcfx_wd", _wdb), ("hcfx_wu", _wub), ("hcfx_norm", _nm), ("hcfx_iw", _iw.reshape(-1))): save(n_, a_)
         TW, TU, TN, TI = ty(_wdb), ty(_wub), f"tensor<{_W}xf32>", f"tensor<{_HC * _W}xf32>"
-        _shortk = int((_hcx.cfg.get("resolved", {}).get("env") or {}).get("MV_Q8_SHORT_K_R", 0) or os.environ.get("MV_Q8_SHORT_K_R", "0") or 0)
+        import mv_rows as _mvr   # the 4-token up matvec the package launches (decode.mv.q8_short_k_rows applies here)
+        _upr = _mvr.iq_r(_W, _R, 4)
         _mvk = lambda K, R: _kdef(f"g_mv_q8_0_k{K}_t4_q8_r{R}")
         cases.append(_ghx.emit("g_hc_fx_q8_post_x16", _hcx.geo, _mvk, neg=True) if _HCFD == 2 else _ghe.emit("g_hc_dna_q8_negrev", _hcx.geo, _mvk))
         for post in (True, False):
@@ -4893,7 +4894,7 @@ if cfg.get("hc") and _HCFD in (2, 4):
                 old = ((f"  kernel.launch @g_hc_pp_post_q8_x16[%t](%t, %y, %pin, %x_o, %w, %iw, %hn_o, %hq_o, %p_o) : [index](index, {TY}, {TP}, {TX}, {TN}, {TI}, {THN}, {TQW}, {TP})\n")
                        if post else (f"  kernel.launch @g_hc_pp_q8_x16[%t](%t, %x_o, %w, %iw, %hn_o, %hq_o, %p_o) : [index](index, {TX}, {TN}, {TI}, {THN}, {TQW}, {TP})\n"))
                 mvd = f"g_mv_q8_0_k{_W}_q8_r1" if t == 1 else f"g_mv_q8_0_k{_W}_t4_q8_r1"
-                mvu = f"g_mv_q8_0_k{_R}_q8_r2" if t == 1 else f"g_mv_q8_0_k{_R}_t4_q8_r{_shortk or 2}"
+                mvu = f"g_mv_q8_0_k{_R}_q8_r2" if t == 1 else f"g_mv_q8_0_k{_R}_t4_q8_r{_upr}"
                 old += (f"  kernel.launch @{mvd}[%nRD, %t](%nRD, %t, %acc, %hq_o, %wd, %hdr_o) : [index, index](index, index, i32, {TQW}, {TW}, {TDR})\n"
                         f"  kernel.launch @g_hc_act_q8[%t](%t, %hdr_o, %hd, %hdq) : [index](index, {TDR}, {TDR}, {TQR})\n"
                         f"  kernel.launch @{mvu}[%nW, %t](%nW, %t, %acc, %hdq, %wu, %hm) : [index, index](index, index, i32, {TQR}, {TU}, {THN})\n"
