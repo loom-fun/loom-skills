@@ -2,9 +2,9 @@
 """A GGUF's weights dequantized to 32-bit floats, for the f32 reference of the KL accuracy gate (loom-kb topic benchmark, "KL accuracy gate").
 
 Every tensor a matmul reads becomes F32 (the exact dequantized values: the CPU backend then multiplies in f32, with no
-8-bit activation rounding, since an F32 weight's dot type is F32). Tensors read only by a row lookup (token_embd,
-per_layer_token_embd: get_rows dequantizes them exactly) keep their bytes, so a per-layer-embedding table does not
-grow 6x. F32 tensors are copied. The metadata is copied unchanged except general.file_type.
+8-bit activation rounding, since an F32 weight's dot type is F32). Tensors read only by a row lookup keep their bytes
+(get_rows dequantizes them exactly): per_layer_token_embd, which would grow 6x, and token_embd unless the model has no
+output.weight (a tied head reads it as a matmul, so it becomes F32). F32 tensors are copied. The metadata is copied unchanged except general.file_type.
 
   kl_f32.py IN.gguf OUT.gguf [--keep REGEX ...] [--jobs N]
 
