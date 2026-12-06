@@ -51,6 +51,8 @@ if mode == "quality":
     run(g, "greedy.jsonl", 4)
     s = [(k, p, {**THINK, "seed": 100 + i, **cap}) for i in range(30) for k, p in (("svg", SVG.format("cat")), ("rec", REC.format(*TRIPLES[0])))]
     run(s, "sampled.jsonl", 4)
+elif mode == "defaults":   # no sampling fields, no seed: the package's own defaults, 30 times
+    run([("svg", SVG.format("cat"), {"max_tokens": 8192}) for _ in range(30)], "defaults.jsonl", 4)
 else:
     ps = ["Write a short poem about the sea.", SVG.format("cat"), REC.format(*TRIPLES[0]), "Explain how a hash map works."]
     cfgs = [{"temperature": 0}, THINK, {**THINK, "presence_penalty": 1.5}, {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "repeat_penalty": 1.1, "min_p": 0.05}]

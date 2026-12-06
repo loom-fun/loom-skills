@@ -167,7 +167,9 @@ EOF
 fi
 "$T" - "$pkg/model.json" "$(q "print(json.dumps(v.get('execution') or {}))")" <<'EOF'
 import json, sys
-m = json.load(open(sys.argv[1])); ex = next(iter(m["presets"].values()))["execution"]; ex.update(json.loads(sys.argv[2]))
+m = json.load(open(sys.argv[1])); pr = next(iter(m["presets"].values())); ex = pr["execution"]; ov = json.loads(sys.argv[2])
+if "options" in ov: pr.setdefault("options", {}).update(ov.pop("options")); print("options", pr["options"])   # "execution": {"options": {...}}: preset options (e.g. sampling defaults)
+ex.update(ov)
 json.dump(m, open(sys.argv[1], "w"), indent=1); print("execution", ex)
 EOF
 cp "$pkg/model.json" "$out/model.json"; sha256sum "$pkg"/program/*.loom > "$out/programs.sha256"

@@ -5,14 +5,159 @@
  "kit": null,
  "llamacpp": null,
  "variants": [
-  {"name": "old", "group": "gold", "revision": "042b260035d9b598e5c0e3a1bd9759220150d1cd", "env": {"HF9_MODE": "quality"}, "steps": ["script:.github/devlab/hf9/probe.py"]},
-  {"name": "old_spec", "group": "gold", "revision": "042b260035d9b598e5c0e3a1bd9759220150d1cd", "env": {"HF9_MODE": "spec"}, "steps": ["script:.github/devlab/hf9/probe.py"]},
-  {"name": "old_d0", "group": "gold", "revision": "042b260035d9b598e5c0e3a1bd9759220150d1cd", "execution": {"draft_depth": 0}, "env": {"HF9_MODE": "spec"}, "steps": ["script:.github/devlab/hf9/probe.py"]},
-  {"name": "new", "group": "gnew", "revision": "d61ea9636e8f689e3545c5ecce8a4d7d7f04b667", "env": {"HF9_MODE": "quality"}, "steps": ["script:.github/devlab/hf9/probe.py"]},
-  {"name": "new_spec", "group": "gnew", "revision": "d61ea9636e8f689e3545c5ecce8a4d7d7f04b667", "env": {"HF9_MODE": "spec"}, "steps": ["script:.github/devlab/hf9/probe.py"]},
-  {"name": "new_d0", "group": "gnew", "revision": "d61ea9636e8f689e3545c5ecce8a4d7d7f04b667", "execution": {"draft_depth": 0}, "env": {"HF9_MODE": "spec"}, "steps": ["script:.github/devlab/hf9/probe.py"]},
-  {"name": "new_d1", "group": "gnewd", "revision": "d61ea9636e8f689e3545c5ecce8a4d7d7f04b667", "execution": {"draft_depth": 1}, "env": {"HF9_MODE": "spec"}, "steps": ["script:.github/devlab/hf9/probe.py"]},
-  {"name": "new_d3", "group": "gnewd", "revision": "d61ea9636e8f689e3545c5ecce8a4d7d7f04b667", "execution": {"draft_depth": 3}, "env": {"HF9_MODE": "spec"}, "steps": ["script:.github/devlab/hf9/probe.py"]},
-  {"name": "new_d0q", "group": "gnewd", "revision": "d61ea9636e8f689e3545c5ecce8a4d7d7f04b667", "execution": {"draft_depth": 0}, "env": {"HF9_MODE": "quality"}, "steps": ["script:.github/devlab/hf9/probe.py"]}
+  {
+   "name": "old",
+   "group": "gold",
+   "revision": "042b260035d9b598e5c0e3a1bd9759220150d1cd",
+   "env": {
+    "HF9_MODE": "quality"
+   },
+   "steps": [
+    "script:.github/devlab/hf9/probe.py"
+   ]
+  },
+  {
+   "name": "old_spec",
+   "group": "gold",
+   "revision": "042b260035d9b598e5c0e3a1bd9759220150d1cd",
+   "env": {
+    "HF9_MODE": "spec"
+   },
+   "steps": [
+    "script:.github/devlab/hf9/probe.py"
+   ]
+  },
+  {
+   "name": "old_d0",
+   "group": "gold",
+   "revision": "042b260035d9b598e5c0e3a1bd9759220150d1cd",
+   "execution": {
+    "draft_depth": 0
+   },
+   "env": {
+    "HF9_MODE": "spec"
+   },
+   "steps": [
+    "script:.github/devlab/hf9/probe.py"
+   ]
+  },
+  {
+   "name": "new",
+   "group": "gnew",
+   "revision": "d61ea9636e8f689e3545c5ecce8a4d7d7f04b667",
+   "env": {
+    "HF9_MODE": "quality"
+   },
+   "steps": [
+    "script:.github/devlab/hf9/probe.py"
+   ]
+  },
+  {
+   "name": "new_spec",
+   "group": "gnew",
+   "revision": "d61ea9636e8f689e3545c5ecce8a4d7d7f04b667",
+   "env": {
+    "HF9_MODE": "spec"
+   },
+   "steps": [
+    "script:.github/devlab/hf9/probe.py"
+   ]
+  },
+  {
+   "name": "new_d0",
+   "group": "gnew",
+   "revision": "d61ea9636e8f689e3545c5ecce8a4d7d7f04b667",
+   "execution": {
+    "draft_depth": 0
+   },
+   "env": {
+    "HF9_MODE": "spec"
+   },
+   "steps": [
+    "script:.github/devlab/hf9/probe.py"
+   ]
+  },
+  {
+   "name": "new_d1",
+   "group": "gnewd",
+   "revision": "d61ea9636e8f689e3545c5ecce8a4d7d7f04b667",
+   "execution": {
+    "draft_depth": 1
+   },
+   "env": {
+    "HF9_MODE": "spec"
+   },
+   "steps": [
+    "script:.github/devlab/hf9/probe.py"
+   ]
+  },
+  {
+   "name": "new_d3",
+   "group": "gnewd",
+   "revision": "d61ea9636e8f689e3545c5ecce8a4d7d7f04b667",
+   "execution": {
+    "draft_depth": 3
+   },
+   "env": {
+    "HF9_MODE": "spec"
+   },
+   "steps": [
+    "script:.github/devlab/hf9/probe.py"
+   ]
+  },
+  {
+   "name": "new_d0q",
+   "group": "gnewd",
+   "revision": "d61ea9636e8f689e3545c5ecce8a4d7d7f04b667",
+   "execution": {
+    "draft_depth": 0
+   },
+   "env": {
+    "HF9_MODE": "quality"
+   },
+   "steps": [
+    "script:.github/devlab/hf9/probe.py"
+   ]
+  },
+  {
+   "name": "new_opt",
+   "group": "gopt",
+   "revision": "d61ea9636e8f689e3545c5ecce8a4d7d7f04b667",
+   "execution": {
+    "options": {
+     "sampling": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": 20
+     }
+    }
+   },
+   "env": {
+    "HF9_MODE": "defaults"
+   },
+   "steps": [
+    "script:.github/devlab/hf9/probe.py"
+   ]
+  },
+  {
+   "name": "new_opt_spec",
+   "group": "gopt",
+   "revision": "d61ea9636e8f689e3545c5ecce8a4d7d7f04b667",
+   "execution": {
+    "options": {
+     "sampling": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": 20
+     }
+    }
+   },
+   "env": {
+    "HF9_MODE": "spec"
+   },
+   "steps": [
+    "script:.github/devlab/hf9/probe.py"
+   ]
+  }
  ]
 }
