@@ -17,9 +17,9 @@
 #   BENCHMARK RULE (skills/loom-benchmark/reference/methodology.md): one drafting choice per model, identical on Loom and llama.cpp (ROCm, Vulkan), from
 #   data/drafting_classification.json (MTP head in the GGUF > exact-model DFlash/assistant drafter > none; never ngram): "matched"
 #   (the default) = that choice as llama.cpp arguments (card/matched_spec.py); Loom keeps its tuned depth, llama.cpp the drafter's
-#   recommended n-max. The 1-stream rows load each engine once with it (llama@rocm.np1 / llama@vulkan.np1); streams4 loads both
-#   without drafting (llamac4@rocm.nodraft / llamac4@vulkan.perslot.nodraft; Loom: variant {"name": "nodraft", "execution":
-#   {"draft_depth": 0}}, step c4:nodraft). A server that cannot run the drafter fails its step = "not supported", never replaced.
+#   recommended n-max. The 1-stream rows load each engine once with it (llama@rocm.np1 / llama@vulkan.np1); streams4 follows methodology
+#   rule 4 with the steps c4:card (the shipped preset), c4:nodraft (variant {"name": "nodraft", "execution": {"draft_depth": 0}}, a
+#   diagnostic), llamac4@rocm and llamac4@rocm.nodraft (the same for @vulkan). A server that cannot run the drafter fails its step.
 #   n-max sweep (DIAGNOSTIC, not a card input: the card uses the documented n-max or the default): llama@rocm.np1:3:-:N /
 #   llama@vulkan.np1:3:-:N (and the :long form), N in 1 2 3 4 d (d = llama.cpp default); card/pick_nmax.py tabulates it.
 #   "llama_spec_vulkan": a Vulkan-only override, for a drafter the Vulkan build cannot run (record it with --differs).
@@ -696,7 +696,7 @@ llama_up() {   # llama_up [N_MAX]: llama.cpp with the experiment's llama_spec (n
   [ "$BK" = vulkan ] && { local vs; vs=$(q "print(j.get('llama_spec_vulkan') or e.get('llama_spec_vulkan') or '')"); [ -n "$vs" ] && spec=$vs; }
   [ "$spec" = matched ] && { spec=$("$T" -I "$here/skills/loom-benchmark/scripts/card/matched_spec.py" "$repo") || { echo "FAIL: $repo is not in data/drafting_classification.json"; return 1; }; }
   spec=${spec//'{drafter}'/$drafter}
-  [[ $MODS == *nodraft* ]] && spec=""   # .nodraft: the streams4 servers (benchmark rule: 4 streams run undrafted on every engine, Loom's occ_min gate too)
+  [[ $MODS == *nodraft* ]] && spec=""   # .nodraft: a 4-stream server without drafting (methodology rule 4 measures llama.cpp's 4 streams both ways)
   [[ $MODS == *mmap* ]] && spec="$spec -lm mmap"   # .mmap: memory-mapped weights (a per-layer embedding table stays file-backed, read on demand; default load mode "none" copies it into RAM)
   # N_MAX (the step's last parameter): a number sets --spec-draft-n-max (adding it when the spec has none), "d" = llama.cpp's
   # default (the flag removed). Diagnostic n-max sweep only (llama@rocm.np1:3:-:N); card runs use no N.
@@ -1009,7 +1009,7 @@ print('llamacpp$bkt n-max $nm', k, [x.get(k) for x in r if x.get(k)], 'median', 
 import json,statistics as st; r=[json.loads(l) for l in open('$out/perf_vllm_n$p1.jsonl') if l.startswith('{\"label')]
 k='decode_tps_32k' if '${p2:-}' else 'decode_tps'
 print('vllm', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v), 2) if (v := [x[k] for x in r if x.get(k)]) else 'n/a')");;
-    vllmc4)   # vllmc4:N: 4 streams on vLLM without drafting (the same load-time exception as Loom's c4), N runs of c4_steady.py
+    vllmc4)   # vllmc4:N: 4 streams on vLLM without drafting (its drafted load is not measured: the card says so), N runs of c4_steady.py
       vllm_up off || { res[$s]=ERROR; echo "vllm: $(tail -2 "$out/vllm_serve_off.log" 2>/dev/null | tr '\n' ' ' | cut -c1-300)" > "$out/vllm_error.txt"; continue; }
       step "vllm c4"
       cn=${p1:-3}

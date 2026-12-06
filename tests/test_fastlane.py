@@ -92,6 +92,15 @@ class Sequential(unittest.TestCase):
         self.assertEqual(first4 + st, full)
         self.assertEqual(ab_extend.steps({}, 6, 2, 0), [])
 
+    def test_extension_c4_steps_name_variants_the_job_builds(self):
+        # 4 streams extend with the shipped preset's sessions (methodology rule 4): c4:fun / c4:staging, never the trimmed nd variants
+        st = ab_extend.steps({"c4": ["streams4"]}, to=6, have=2, rot=0)
+        self.assertEqual(st, [f"c4:{v}" for v in ab_jobs.abba(6)[4:]])
+        for dev in ("strix-halo", "radeon-r9700"):
+            j = gen(["--device", dev, "--sequential", VL])["jobs"][0]
+            names = {v["name"] for v in j["variants"]}
+            self.assertTrue(all(x.split(":")[1] in names for x in st), (dev, names))
+
     def test_devlab_perf_parses_and_has_the_extend_step(self):
         sh = os.path.join(SCRIPTS, "devlab_perf.sh")
         if sys.platform != "win32":   # the runner's bash is a Linux one

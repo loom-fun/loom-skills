@@ -1,5 +1,6 @@
 """evidence_fill.py: evidence a job measured on a build with the package's programs counts for the card (same served settings and SDK);
-a raised max_tokens keeps it and adds the long-output check; drafted 4-stream rows, other settings or other programs do not count."""
+a raised max_tokens keeps it and adds the long-output check; 4 streams count from the package as shipped (methodology rule 4: the undrafted
+variant's run only for a package that does not draft); other settings or other programs do not count."""
 import contextlib
 import io
 import json
@@ -66,7 +67,7 @@ class EvidenceFill(unittest.TestCase):
     def test_prestage_build_counts(self):
         e = self.plan(self.job())
         self.assertEqual(e["programs_sha256"], self.programs)
-        self.assertEqual(e["have"], ["func", "gates:dev", "ktest", "perf", "perf_long", "profile"])   # c4 was drafted: not the card's row
+        self.assertEqual(e["have"], ["c4", "func", "gates:dev", "ktest", "perf", "perf_long", "profile"])   # c4 of the shipped preset: the card's row
         self.assertEqual(e["add"], [])
 
     def test_raised_max_tokens_keeps_the_evidence_and_adds_its_check(self):
@@ -86,9 +87,14 @@ class EvidenceFill(unittest.TestCase):
         write(os.path.join(j, "sdk_s13.json"), {"hrx_loom": "9.9.8", "wheel_sha256": "cd"})
         self.assertEqual(self.plan(j)["have"], [])
 
-    def test_undrafted_c4_counts(self):
+    def test_undrafted_c4_counts_only_without_drafting(self):
         j = self.job("nd", ex={**EX, "draft_depth": 0})
-        self.assertIn("c4", self.plan(j)["have"])
+        self.assertIn("c4", self.plan(j)["have"])   # a card that does not draft (not classified: no drafting): the same load
+        orig = evidence_fill.matched_spec.drafts
+        evidence_fill.matched_spec.drafts = lambda repo: True   # a drafting card (matched_spec.drafts: its classified choice)
+        self.addCleanup(setattr, evidence_fill.matched_spec, "drafts", orig)
+        self.assertNotIn("c4", self.plan(j)["have"])   # its 4-stream row is the shipped preset's
+        self.assertIn("c4", self.plan(self.job())["have"])
 
     def test_card_evidence_on_the_same_programs(self):
         info = card_lib.load_info(os.path.join(ROOT, "skills", "loom-benchmark", "scripts", "card", "test", "r9700_preset", "expected", "info.json"))
