@@ -524,6 +524,42 @@ def ensure_llama(url):
         raise SystemExit(f"could not start llama-server: {cmd}")
 
 
+SAMPLING_PROFILES = {
+    "unsloth-think": {"temperature": 1.0, "top_p": 0.95, "top_k": 20},
+    "unsloth-nothink": {"temperature": 0.7, "top_p": 0.80, "top_k": 20},
+    "greedy": {"temperature": 0.0, "top_p": 1.0, "top_k": 0},
+}
+
+
+def sampling_extra(temperature=None, top_p=None, top_k=None, seed=None, profile=None, env_prefix="LOOM_PERF_"):
+    """Explicit request sampling fields from CLI flags or LOOM_PERF_* env vars.
+    When no flag or env var is set, returns {} (preserving existing callers).
+    When set, returns explicit temperature/top_p/top_k/seed so both engines run identical
+    sampling and never depend on package defaults (unsloth-think: 1.0/0.95/20;
+    unsloth-nothink: 0.7/0.80/20; greedy: 0.0/1.0/0)."""
+    prof = profile if profile is not None else os.environ.get(f"{env_prefix}SAMPLING_PROFILE") or None
+    out = dict(SAMPLING_PROFILES[prof]) if prof else {}
+    def _env_f(k):
+        v = os.environ.get(f"{env_prefix}{k}")
+        return float(v) if v not in (None, "") else None
+    def _env_i(k):
+        v = os.environ.get(f"{env_prefix}{k}")
+        return int(v) if v not in (None, "") else None
+    t = temperature if temperature is not None else _env_f("TEMPERATURE")
+    p = top_p if top_p is not None else _env_f("TOP_P")
+    k = top_k if top_k is not None else _env_i("TOP_K")
+    s = seed if seed is not None else _env_i("SEED")
+    if t is not None:
+        out["temperature"] = float(t)
+    if p is not None:
+        out["top_p"] = float(p)
+    if k is not None:
+        out["top_k"] = int(k)
+    if s is not None:
+        out["seed"] = int(s)
+    return out
+
+
 def thinking_extra(mode):
     """Request fields that select thinking identically on Loom and llama.cpp: on / off send
     chat_template_kwargs.enable_thinking; template sends nothing (each engine's own default, and they differ:
