@@ -12,17 +12,26 @@
   fill     a card update: the final preset's steps plus the full list's rows and baselines, minus every step whose evidence the card
            already has on the package's programs (HAVE: evidence_fill.py), plus the checks of a changed setting (ADD, e.g. longout).
            Nothing covered: the same as full with the gates. Everything covered: an empty job (do not submit it).
+
+Gufo: a card whose .github/nightly-models.json entry has a "gufo" block for the job's GPU (gufo_setup) shows a Gufo column there; the
+generators add the job field "gufo" (devlab_perf.sh) and interleave the Gufo steps with the new variant's rows (with_gufo) in the full
+list, so full and fill jobs measure it; it is a baseline engine like llama.cpp (iterate drops it, final has no rows).
 """
 PRESETS = ("full", "iterate", "final", "fill")
 PROFILE_RUNNERS = ("r9700",)   # runner keys whose final jobs carry profile:NEW
 GATE_LEVELS = ("dev", "fast", "quick", "full")   # gates.sh LEVEL, weakest first (make_info.py GATE_LEVELS)
-ROW_CLASSES = ("perf", "perf_long", "c4", "llama_rocm", "llama_vulkan", "vllm")   # step classes that produce a card's performance rows
+ROW_CLASSES = ("perf", "perf_long", "c4", "llama_rocm", "llama_vulkan", "vllm", "gufoperf")   # step classes that produce a card's performance rows
+GUFO_STEPS = ("gufoperf", "gufoc4")   # devlab_perf.sh's Gufo engine steps (not `gufo:V`, the conformance check of a Loom package)
+GUFO_KEYS = ("image", "model", "draft", "speculative", "projector", "context")   # the job field "gufo" devlab_perf.sh reads
 
 
 def step_class(step):
     """The evidence a step produces, as evidence_fill.py names it: func, ktest, gates, profile, perf (the short rows; an A/B's text match and
-    extension go with them), perf_long, c4, llama_rocm, llama_vulkan, vllm; any other step kind is its own class (smoke, coldrepeat, longout ...)."""
+    extension go with them), perf_long, c4, llama_rocm, llama_vulkan, vllm, gufoperf (every Gufo row: gufoperf short and long, gufoc4); any
+    other step kind is its own class (smoke, coldrepeat, longout ...)."""
     kind = step.split(":")[0]
+    if kind in GUFO_STEPS:
+        return "gufoperf"
     if kind == "perf":
         return "perf_long" if step.endswith(":long") else "perf"
     if kind in ("textmatch", "extend"):
@@ -57,7 +66,7 @@ def apply(preset, steps, new, gates="dev", runner=None, have=(), add=()):
         for s in steps:
             if s == f"func:{new}":
                 out.append(f"smoke:{new}")
-            elif s.startswith("gates:") or s.startswith("vllm") or s.startswith("llama"):
+            elif s.startswith("gates:") or s.startswith("vllm") or s.startswith("llama") or s.split(":")[0] in GUFO_STEPS:
                 continue   # gates and the baseline engines are not part of an iteration (a baseline is measured once, on the final job)
             else:
                 out.append(s)
@@ -72,16 +81,42 @@ def apply(preset, steps, new, gates="dev", runner=None, have=(), add=()):
     raise ValueError(f"unknown preset {preset!r}: {', '.join(PRESETS)}")
 
 
+def gufo_setup(entry, gpu):
+    """The job field "gufo" of a .github/nightly-models.json ENTRY on GPU, or None: its "gufo" block for GPU pins the Gufo release container
+    (image@sha256), Gufo's model file and drafting, projector and context (devlab_perf.sh header); its "label" and "differs" are the card
+    column's make_info.py perf --baseline-label / --differs and stay out of the job."""
+    g = ((entry or {}).get("gufo") or {}).get(gpu)
+    return {k: g[k] for k in GUFO_KEYS if k in g} if g else None
+
+
+def with_gufo(steps, new):
+    """The full list STEPS with Gufo interleaved into the NEW variant's rows: gufoperf:1 after every perf:NEW:1, gufoperf:1:long after
+    every perf:NEW:1:long (one Gufo session per Loom session), gufoc4 after the last c4 step (at the end without one)."""
+    out = []
+    for s in steps:
+        out.append(s)
+        if s == f"perf:{new}:1":
+            out.append("gufoperf:1")
+        elif s == f"perf:{new}:1:long":
+            out.append("gufoperf:1:long")
+    c4 = [i for i, s in enumerate(out) if s.split(":")[0] == "c4"]
+    out.insert(c4[-1] + 1 if c4 else len(out), "gufoc4")
+    return out
+
+
 def have_for(entry):
     """(have, add) of one evidence_fill.py entry ({"have": [...], "add": [...]}). A stored llama.cpp row ("llama_rocm:BUILD") stays valid for
     the build it was measured with (methodology rule 17), so a fill job never re-measures it, even when the device's pinned build is newer:
-    moving a card to another baseline build is its own decision, made with the full preset."""
-    have = {h.split(":", 1)[0] if h.startswith(("llama_rocm:", "llama_vulkan:")) else h for h in (entry or {}).get("have") or []}
+    moving a card to another baseline build is its own decision, made with the full preset. Stored Gufo rows ("gufoperf:VERSION") the same."""
+    have = {h.split(":", 1)[0] if h.startswith(("llama_rocm:", "llama_vulkan:", "gufoperf:")) else h for h in (entry or {}).get("have") or []}
     return have, list((entry or {}).get("add") or [])
 
 
 def trim_variants(job):
-    """Drop the variants no step uses (the final preset serves only the new variant: the unchanged base is not built)."""
-    used = {s.split(":")[1] for s in job["steps"] if s.count(":") >= 1}
+    """Drop the variants no step uses (the final preset serves only the new variant: the unchanged base is not built), and the "gufo"
+    field when no Gufo step is left."""
+    used = {s.split(":")[1] for s in job["steps"] if s.count(":") >= 1 and s.split(":")[0] not in GUFO_STEPS}
     job["variants"] = [v for v in job["variants"] if v["name"] in used]
+    if not any(step_class(s) == "gufoperf" for s in job["steps"]):
+        job.pop("gufo", None)
     return job

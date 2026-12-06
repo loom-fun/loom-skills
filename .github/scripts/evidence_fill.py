@@ -5,7 +5,7 @@ jobs that measured the same programs before staging, so a publish job runs only 
 usage: evidence_fill.py --package PKG --gpu GPU [--info INFO.json] [--job JOBDIR ...] [--sessions N] [--slug SLUG] [-o HAVE.json]
   PKG      the package to publish (model.json with the GPU's preset, program/): its programs_sha256 and served settings are the key
   INFO     the card's evidence so far (default PKG/info.json): gates and sessions whose programs_sha256 is the package's count; stored
-           llama.cpp rows count for the build they were measured with (methodology rule 17)
+           llama.cpp and Gufo rows count for the build they were measured with (methodology rule 17)
   JOBDIR   a downloaded devlab-perf job artifact (gh run download RUN -D DIR; DIR/devlab-perf-JOB) run on GPU: every variant whose
            programs_sha256_<V>.txt is the package's, served with the same settings and SDK, gives the evidence its files hold
            (func_V.json, ktest_V.log, gates_V/gates.json, perf_V.jsonl, c4_V.txt undrafted, profile_V_*.md)
@@ -87,6 +87,9 @@ def from_info(info, gpu, programs, need_sessions):
     vk = (perf.get("baselines") or {}).get("vulkan") or {}
     if (vk.get("baseline") or {}).get("version") and vk.get("session", {}).get("metrics"):
         out["llama_vulkan:" + vk["baseline"]["version"].split("/")[-1]] = f"card: llama.cpp {vk['baseline']['version']} rows (rule 17)"
+    gf = (perf.get("baselines") or {}).get("gufo") or {}   # the Gufo column: its rows stand for the Gufo release they were measured with
+    if (gf.get("baseline") or {}).get("version") and (gf.get("session") or {}).get("metrics"):
+        out["gufoperf:" + gf["baseline"]["version"]] = f"card: Gufo {gf['baseline']['version']} rows (rule 17)"
     return out
 
 
@@ -210,7 +213,7 @@ def main(argv=None):
     add = sorted(set(add))
     entry = {"programs_sha256": programs, "have": sorted(have), "add": add, "sources": dict(sorted(have.items()))}
     print(f"{slug} on {a.gpu}, programs {programs[:12]}:", file=sys.stderr)
-    for k in ("func", "ktest", "gates", "profile", "perf", "perf_long", "c4", "llama_rocm", "llama_vulkan"):
+    for k in ("func", "ktest", "gates", "profile", "perf", "perf_long", "c4", "llama_rocm", "llama_vulkan", "gufoperf"):
         got = [h for h in have if h == k or h.startswith(k + ":")]
         print(f"  {k:13} " + ("; ".join(have[h] for h in got) if got else "MISSING"), file=sys.stderr)
     for k in add:
