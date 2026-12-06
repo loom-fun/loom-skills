@@ -14,12 +14,21 @@
 Arithmetic is the 4-wave kernel's, element by element: the same union order, S = (lo half + hi half) * scale, the same
 masking, maxnumf / expf<afn> / sequential f32 sums of the same 8 keys per lane plus the xor-16 partner, l * alpha + sum,
 f16 P, O * alpha then one WMMA per (dim tile, key tile), and the same gated per-element epilogue."""
+import os
 import re
+
+# staging threads: 128 (waves 0-3, the S waves, idle in the softmax phase; 32 dims per thread) or 256 (every wave, 16 dims).
+ST = int(os.environ.get("QSA_WG8_ST", "128") or 128)
 
 
 def wg8_tiles(geo, t, pack, kt):
     assert pack == 4 and kt == 16 and geo.D == 256 and geo.G == 8, (pack, kt, geo.D, geo.G)
     QD = geo.QH * geo.D
+    assert ST in (128, 256), ST
+    NSEG = ST // 16
+    DW = 256 // NSEG
+    VT = f"vector<{DW}xf16>"
+    VW = f"vector<{DW // 2}xi32>"
 
     def rep(a, b):
         nonlocal t
@@ -104,23 +113,29 @@ def wg8_tiles(geo, t, pack, kt):
   %my_s = index.madd %swave, %c32, %lane : index
   // Staging: key = workitem % 16 (lane ^ 1 = key pair partner), 16-dim segment = workitem / 16.
   %st_key = index.rem %workitem, %c16 : index
-  %st_seg = index.div %workitem, %c16 : index
-  %st_dim_value = index.mul %st_seg, %c16 : index
-  %st_dim = index.assume %st_dim_value [range(%st_dim_value, 0, 240)] : index
+  %st_seg_v = index.div %workitem, %c16 : index
+  %cnseg = index.constant {NSEG} : index
+  %st_seg = index.rem %st_seg_v, %cnseg : index
+  %cdw = index.constant {DW} : index
+  %st_dim_value = index.mul %st_seg, %cdw : index
+  %st_dim = index.assume %st_dim_value [range(%st_dim_value, 0, {256 - DW})] : index
+  %cst = index.constant {ST} : index
+  %is_st = {"scalar.andi %is_s, %is_s : i1" if ST == 128 else "scalar.constant true : i1"}
   %qsa_su = index.div %st_key, %c4q : index
   %qsa_mem = index.rem %st_key, %c4q : index
   %st_odd_i = index.rem %st_key, %c2 : index
   %st_odd = index.cmp ne, %st_odd_i, %c0 : index
   %st_kp_v = index.sub %st_key, %st_odd_i : index
   %st_kp = index.assume %st_kp_v [range(%st_kp_v, 0, 14)] : index
-  %kz16 = vector.splatf 0.0 : vector<16xf16>
+  %zoff = index.constant 0 : offset
+  %kz16 = vector.splatf 0.0 : vector<{DW}xf16>
   %st_kp2 = index.div %st_kp, %c2 : index
   %lo_mask = scalar.constant 65535 : i32
   %hi_mask = scalar.constant -65536 : i32
   %sh16 = scalar.constant 16 : i32
-  %lo_mask_v = vector.splat %lo_mask : vector<8xi32>
-  %hi_mask_v = vector.splat %hi_mask : vector<8xi32>
-  %sh16_v = vector.splat %sh16 : vector<8xi32>
+  %lo_mask_v = vector.splat %lo_mask : vector<{DW // 2}xi32>
+  %hi_mask_v = vector.splat %hi_mask : vector<{DW // 2}xi32>
+  %sh16_v = vector.splat %sh16 : vector<{DW // 2}xi32>
   %plane_bytes_i = index.mul %pool, %c1 : index
   %pos_bytes = index.constant 1024 : offset
   %v_plane_delta = index.scale %plane_bytes_i, %pos_bytes : index, offset -> offset
@@ -153,38 +168,36 @@ def wg8_tiles(geo, t, pack, kt):
 """
 
     def load(kind, off, ok, s, ind):
-        """K or V row segment (16 dims) at %off, zero unless %ok."""
-        vo = f"{ind}  %vo{s} = index.add {off}, %v_plane_delta : offset\n" if kind == "v" else ""
-        src = f"%vo{s}" if kind == "v" else off
-        return f"""{ind}%{kind}r{s} = scf.if {ok} -> (vector<16xf16>) {{
-{vo}{ind}  %{kind}c{s} = buffer.view %arena[{src}] : buffer -> view<2x256xf16>
-{ind}  %{kind}h{s} = vector.load %{kind}c{s}[%kv, %st_dim] : view<2x256xf16> -> vector<16xf16>
-{ind}  scf.yield %{kind}h{s} : vector<16xf16>
-{ind}}} else {{
-{ind}  scf.yield %kz16 : vector<16xf16>
-{ind}}}
+        """K or V row segment (DW dims) at %off. A key past the list or the subtile reads the row's position 0 (a real
+        cache row; %off is clamped there): its K only meets masked scores and its V only P = 0."""
+        if kind == "k":
+            return f"""{ind}%kc{s} = buffer.view %arena[{off}] : buffer -> view<2x256xf16>
+{ind}%kr{s} = vector.load %kc{s}[%kv, %st_dim] : view<2x256xf16> -> {VT}
+"""
+        return f"""{ind}%vo{s} = index.add {off}, %v_plane_delta : offset
+{ind}%vc{s} = buffer.view %arena[%vo{s}] : buffer -> view<2x256xf16>
+{ind}%vr{s} = vector.load %vc{s}[%kv, %st_dim] : view<2x256xf16> -> {VT}
 """
 
     def store_k(kr, ind):
-        return f"{ind}vector.store {kr}, %k_view[%st_key, %st_dim] : vector<16xf16>, view<16x264xf16>\n"
+        return f"{ind}vector.store {kr}, %k_view[%st_key, %st_dim] : {VT}, view<16x264xf16>\n"
 
     def store_v(vr, s, ind):
         """V^T: lanes key, key ^ 1 swap their 16-dim segments; the even lane stores (key, key + 1) at even dims, the odd
         lane at odd dims, as 32-bit pairs."""
-        x = [f"""{ind}%vw{s} = vector.bitcast {vr} : vector<16xf16> to vector<8xi32>
-{ind}%vpw{s}, %vpu{s} = kernel.subgroup.shuffle<xor> %vw{s}, %one_i32, %width : vector<8xi32>, i32, i32
-{ind}%vp{s} = vector.bitcast %vpw{s} : vector<8xi32> to vector<16xf16>
+        x = [f"""{ind}%vw{s} = vector.bitcast {vr} : {VT} to {VW}
+{ind}%vpw{s}, %vpu{s} = kernel.subgroup.shuffle<xor> %vw{s}, %one_i32, %width : {VW}, i32, i32
 """]
-        x.append(f"""{ind}%vlo_e{s} = vector.andi %vw{s}, %lo_mask_v : vector<8xi32>
-{ind}%vhi_e{s} = vector.shli %vpw{s}, %sh16_v : vector<8xi32>
-{ind}%vlo_o{s} = vector.shrui %vpw{s}, %sh16_v : vector<8xi32>
-{ind}%vhi_o{s} = vector.andi %vw{s}, %hi_mask_v : vector<8xi32>
-{ind}%vlo{s} = scf.select %st_odd, %vlo_o{s}, %vlo_e{s} : vector<8xi32>
-{ind}%vhi{s} = scf.select %st_odd, %vhi_o{s}, %vhi_e{s} : vector<8xi32>
-{ind}%vpr{s} = vector.ori %vlo{s}, %vhi{s} : vector<8xi32>
+        x.append(f"""{ind}%vlo_e{s} = vector.andi %vw{s}, %lo_mask_v : {VW}
+{ind}%vhi_e{s} = vector.shli %vpw{s}, %sh16_v : {VW}
+{ind}%vlo_o{s} = vector.shrui %vpw{s}, %sh16_v : {VW}
+{ind}%vhi_o{s} = vector.andi %vw{s}, %hi_mask_v : {VW}
+{ind}%vlo{s} = scf.select %st_odd, %vlo_o{s}, %vlo_e{s} : {VW}
+{ind}%vhi{s} = scf.select %st_odd, %vhi_o{s}, %vhi_e{s} : {VW}
+{ind}%vpr{s} = vector.ori %vlo{s}, %vhi{s} : {VW}
 """)
-        for w in range(8):
-            x.append(f"""{ind}%vpe{s}_{w} = vector.extract %vpr{s}[%e{w}] : vector<8xi32> -> i32
+        for w in range(DW // 2):
+            x.append(f"""{ind}%vpe{s}_{w} = vector.extract %vpr{s}[%e{w}] : {VW} -> i32
 {ind}%vrow{s}_{w}_v = index.add %st_dim, %vd{w} : index
 {ind}%vrow{s}_{w}_o = index.add %vrow{s}_{w}_v, %st_odd_i : index
 {ind}%vrow{s}_{w} = index.assume %vrow{s}_{w}_o [range(%vrow{s}_{w}_o, 0, 255)] : index
@@ -310,12 +323,14 @@ def wg8_tiles(geo, t, pack, kt):
             x = re.sub(re.escape(n) + r"\b", n + s, x)
         return x
 
-    a("".join(f"  %vd{w} = index.constant {2 * w} : index\n" for w in range(8)))
+    a("".join(f"  %vd{w} = index.constant {2 * w} : index\n" for w in range(16)))
     a("".join(f"  %e{i} = index.constant {i} : index\n" for i in range(8, 16)))
     # prologue: tile 0 to LDS, tile 1 to registers; S(0); softmax(0), K(1) to LDS, K(2) loading.
-    a(addr("%c0", "_a", "  ") + load("k", "%off_a", "%ok_a", "_a", "  ") + load("v", "%off_a", "%ok_a", "_a", "  "))
-    a(store_k("%kr_a", "  ") + store_v("%vr_a", "_a", "  "))
-    a(addr("%c1", "_b", "  ") + load("k", "%off_b", "%ok_b", "_b", "  ") + load("v", "%off_b", "%ok_b", "_b", "  "))
+    a(f"  %kr_b, %vr_b = scf.if %is_st -> ({VT}, {VT}) {{\n"
+      + addr("%c0", "_a", "    ") + load("k", "%off_a", "%ok_a", "_a", "    ") + load("v", "%off_a", "%ok_a", "_a", "    ")
+      + store_k("%kr_a", "    ") + store_v("%vr_a", "_a", "    ")
+      + addr("%c1", "_b", "    ") + load("k", "%off_b", "%ok_b", "_b", "    ") + load("v", "%off_b", "%ok_b", "_b", "    ")
+      + f"    scf.yield %kr_b, %vr_b : {VT}, {VT}\n  }} else {{\n    scf.yield %kz16, %kz16 : {VT}, {VT}\n  }}\n")
     a("  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n")
     a("  scf.if %is_s {\n" + uniq(s_phase("    "), "_p") + "  }\n")
     a("  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n")
@@ -327,12 +342,13 @@ def wg8_tiles(geo, t, pack, kt):
       + uniq(ufetch("%c1", "    "), "_f1")
       + f"    scf.yield %m_new_p, %l_new_p, {', '.join(ents('_f1'))} : f32, f32, {E}\n  }} else {{\n"
       + f"    scf.yield %neg_big, %zero_f, {', '.join(['%c0_i32'] * 8)} : f32, f32, {E}\n  }}\n")
-    a(store_k("%kr_b", "  "))
-    a(addr("%c2", "_c", "  ") + load("k", "%off_c", "%ok_c", "_c", "  "))
-    a("  %ok_c32 = scf.select %ok_c, %one_i32, %c0_i32 : i32\n")
+    a(f"  %kr_c, %off_c, %ok_c32 = scf.if %is_st -> ({VT}, offset, i32) {{\n" + store_k("%kr_b", "    ")
+      + addr("%c2", "_c", "    ") + load("k", "%off_c", "%ok_c", "_c", "    ")
+      + f"    %ok_c32 = scf.select %ok_c, %one_i32, %c0_i32 : i32\n    scf.yield %kr_c, %off_c, %ok_c32 : {VT}, offset, i32\n"
+      + f"  }} else {{\n    scf.yield %kz16, %zoff, %c0_i32 : {VT}, offset, i32\n  }}\n")
     a("  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)\n")
     v8 = ", ".join(["vector<8xf32>"] * 4)
-    a(f"""  %m_final, %l_final, %o0, %o1, %o2, %o3, %kr_f, %vr_f, %off_f, %ok_f, {', '.join(f'%uf{i}' for i in range(8))} = scf.for %kt = [%c0 to %key_tiles step %c1](%m = %m0 : f32, %l = %l0 : f32, %a0 = %init : vector<8xf32>, %a1 = %init : vector<8xf32>, %a2 = %init : vector<8xf32>, %a3 = %init : vector<8xf32>, %kreg = %kr_c : vector<16xf16>, %vreg = %vr_b : vector<16xf16>, %coff = %off_c : offset, %cok = %ok_c32 : i32, {', '.join(f'%ue{i} = %ue{i}_0 : i32' for i in range(8))}) -> (f32, f32, {v8}, vector<16xf16>, vector<16xf16>, offset, i32, {E}) {{
+    a(f"""  %m_final, %l_final, %o0, %o1, %o2, %o3, %kr_f, %vr_f, %off_f, %ok_f, {', '.join(f'%uf{i}' for i in range(8))} = scf.for %kt = [%c0 to %key_tiles step %c1](%m = %m0 : f32, %l = %l0 : f32, %a0 = %init : vector<8xf32>, %a1 = %init : vector<8xf32>, %a2 = %init : vector<8xf32>, %a3 = %init : vector<8xf32>, %kreg = %kr_c : {VT}, %vreg = %vr_b : {VT}, %coff = %off_c : offset, %cok = %ok_c32 : i32, {', '.join(f'%ue{i} = %ue{i}_0 : i32' for i in range(8))}) -> (f32, f32, {v8}, {VT}, {VT}, offset, i32, {E}) {{
     %kt2 = index.add %kt, %c2 : index
     %kt1 = index.add %kt, %c1 : index
     %kt3 = index.add %kt, %c3 : index
@@ -347,10 +363,15 @@ def wg8_tiles(geo, t, pack, kt):
     }} else {{
       scf.yield %m, %l, {', '.join(f'%ue{i}' for i in range(8))} : f32, f32, {E}
     }}
-{store_v("%vreg", "_l", "    ")}{store_k("%kreg", "    ")}    %cok_b = scalar.cmpi ne, %cok, %c0_i32 : i32
-{load("v", "%coff", "%cok_b", "_n", "    ")}{addr("%kt3", "_n", "    ")}{load("k", "%off_n", "%ok_n", "_n", "    ")}    %ok_n32 = scf.select %ok_n, %one_i32, %c0_i32 : i32
+    %kr_n, %vr_n, %off_n, %ok_n32 = scf.if %is_st -> ({VT}, {VT}, offset, i32) {{
+{store_v("%vreg", "_l", "      ")}{store_k("%kreg", "      ")}      %cok_b = scalar.cmpi ne, %cok, %c0_i32 : i32
+{load("v", "%coff", "%cok_b", "_n", "      ")}{addr("%kt3", "_n", "      ")}{load("k", "%off_n", "%ok_n", "_n", "      ")}      %ok_n32 = scf.select %ok_n, %one_i32, %c0_i32 : i32
+      scf.yield %kr_n, %vr_n, %off_n, %ok_n32 : {VT}, {VT}, offset, i32
+    }} else {{
+      scf.yield %kreg, %vreg, %coff, %cok : {VT}, {VT}, offset, i32
+    }}
     kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
-    scf.yield %m_next, %l_next, %n0, %n1, %n2, %n3, %kr_n, %vr_n, %off_n, %ok_n32, {', '.join(f'%un{i}' for i in range(8))} : f32, f32, {v8}, vector<16xf16>, vector<16xf16>, offset, i32, {E}
+    scf.yield %m_next, %l_next, %n0, %n1, %n2, %n3, %kr_n, %vr_n, %off_n, %ok_n32, {', '.join(f'%un{i}' for i in range(8))} : f32, f32, {v8}, {VT}, {VT}, offset, i32, {E}
   }}
   scf.if %is_sm {{
     view.store %l_final, %al_view[%c1, %sm_col] : f32, view<2x32xf32>
