@@ -394,6 +394,22 @@ py "$C/make_info.py" build "$tmp/gf" --generator-commit $GEN --from-info "$tmp/g
   && grep -q '^- Gufo (UD-Q4_K_XL): Gufo .*measured 2026-11-09; source: DevLab Dispatch run 5007.*; streams4 measured 2026-11-10; source: DevLab Dispatch run 5008' "$tmp/gf/README.md" \
   && echo "OK   streams4: a merged Gufo row names its own job" \
   || { echo "FAIL streams4: a Gufo row re-measured in a later job does not name its job"; bad=1; }
+# a device preset drafting at another depth than the first preset: its roofline and methodology use its own depth, the feature row names it
+py -c "import sys; sys.path.insert(0, sys.argv[1]); import card_lib as c
+p = {'chat': {'execution': {'draft_depth': 2}}, 'chat-r9700': {'execution': {'draft_depth': 3}}}
+d = c.spec_depths(p, 'chat', ('mtp', 2))
+assert d == {'radeon-r9700': 3}, d
+assert c.spec_depths({'chat': {'execution': {'draft_depth': 3}}, 'chat-r9700': {'execution': {'draft_depth': 3}}}, 'chat', ('mtp', 3)) == {}
+f = {'spec': ('mtp', 2), 'spec_by_gpu': d}
+assert c.gpu_spec(f, 'radeon-r9700') == ('mtp', 3) and c.gpu_spec(f, 'strix-halo') == ('mtp', 2) and c.gpu_spec({'spec': None}, 'radeon-r9700') is None
+x = c.with_gpu_depths({'speculative_decoding': {'status': 'yes', 'value': {'method': 'mtp', 'depth': 2}}}, d)
+assert x['speculative_decoding']['value']['depth_by_gpu'] == {'radeon-r9700': 3}, x
+import render_card as r
+t = r.gpu_depths_text(d)
+assert t == ' (depth 3 on ' + c.GPUS['radeon-r9700']['short'] + ')' and r.gpu_depths_text(None) == '', t
+assert r.feature_detail('speculative_decoding', x['speculative_decoding']).endswith(t), r.feature_detail('speculative_decoding', x['speculative_decoding'])" "$C" \
+  && echo "OK   draft depth per device preset (roofline, methodology, feature row)" \
+  || { echo "FAIL draft depth per device preset"; bad=1; }
 py "$C/render_card.py" "$tmp/vk" 2>/dev/null
 py -c "import sys, types; sys.path.insert(0, sys.argv[1]); import card_lib as c, make_info as mi
 ev, evu, vk = (c.load_json(f) for f in sys.argv[2:5])

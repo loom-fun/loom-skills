@@ -544,7 +544,8 @@ def expert_mv(fmt, K, N, E, KU, R, mode, fused=False, bias=False, act=None, iq=N
     fmt, _, fmt2 = fmt.partition("+")
     assert iq is None or (not fmt2 and not bias), "int8 expert matvecs: one weight format, no biases"
     if iq and dedup_on(mode, fmt):   # choice moe.decode.dedup: same kernel name and signature, one workgroup per distinct expert
-        return expert_mv_dd(fmt, K, N, E, KU, R, mode, fused=fused, iq=iq)
+        return expert_mv_dd(fmt, K, N, E, KU, R, mode, fused=fused, iq=iq) + (
+            expert_mv_dd(fmt, K, N, E, KU, R, mode, fused=fused, iq=iq, live=True) if dedup_live() else "")
     groups = K // 32
     lanes = (groups + 31) // 32 * 32
     waves = lanes // 32
@@ -789,11 +790,60 @@ def dedup_on(mode, fmt):
     return mode in items or f"{mode}:{fmt}" in items
 
 
+def dedup_live():
+    """choice moe.decode.dedup_live (MOE_DD_LIVE, opt-in): the decode launches of the dedup expert matvecs take %info and
+    run their `_lv` copy (expert_mv_dd live=True), which drops the assignments of padding rows (info word 2 = 0): a 3-row
+    verify (draft depth 2) runs as a 4-row epoch, and its padding row's 8 experts cost as much as a live row's. A padding
+    row's workgroup reads row 0's first expert (cached) instead of its own: the loads keep their predicates (predicating
+    them on the live word cost the early-load gate/up 20 us at 4 live rows on Qwen4-35B-A3B, Strix Halo). Measurements:
+    the Qwen4-35B-A3B scope rule's evidence.
+    Nothing reads a padding row's expert outputs (its own combine row only), so the live rows' values are unchanged."""
+    return os.environ.get("MOE_DD_LIVE", "0").strip().lower() not in ("", "0", "false", "no", "off")
+
+
 DEDUP_M = int(os.environ.get("MOE_DD_M", "16"))   # assignments one workgroup contracts per weight read (more: the next chunk's owner)
 DEDUP_T = 64   # tokens one dedup launch covers: the decode expert matvecs run below the 64-token GEMM epochs (gen_llm %gemm)
 
 
-def expert_mv_dd(fmt, K, N, E, KU, R, mode, fused=False, iq=None):
+def _live_tok(ps):
+    """expert_mv_dd live: scan token %pt<ps> counts only when it is a live row (%info word 2 != 0)."""
+    return f"""  %plv{ps} = scf.if %pin{ps}_r -> (i1) {{
+    %pti{ps} = index.assume %pt{ps} [lt(%pt{ps}, %ntok)] : index
+    %plw{ps} = view.load %info_view[%pti{ps}, 2] : view<[%ntok]x4xi32> -> i32
+    %plk{ps} = scalar.cmpi ne, %plw{ps}, %c0_i32 : i32
+    scf.yield %plk{ps} : i1
+  }} else {{
+    %plf{ps} = scalar.constant false : i1
+    scf.yield %plf{ps} : i1
+  }}
+  %pin{ps} = scalar.andi %pin{ps}_r, %plv{ps} : i1
+"""
+
+
+def _live_head(E):
+    """expert_mv_dd live: the row's live word; a padding row's workgroup reads the weights of row 0's first expert
+    (another workgroup's, so from cache) instead of its own: the loads keep their predicates, only the address moves."""
+    return f"""  %info_view = buffer.view %info[%zero] : buffer -> view<[%ntok]x4xi32>
+  %my_tokb = index.assume %my_tok [lt(%my_tok, %ntok)] : index
+  %my_lw = view.load %info_view[%my_tokb, 2] : view<[%ntok]x4xi32> -> i32
+  %my_live = scalar.cmpi ne, %my_lw, %c0_i32 : i32
+  %e0id = view.load %ids_view[%c0] : view<[%tokens]xi32> -> i32
+  %e0lo = scalar.maxsi %e0id, %c0_i32 : i32
+  %e0hi = scalar.minsi %e0lo, %cE1_i32 : i32
+  %e0s = scf.select %my_live, %eb32, %e0hi : i32
+  %e0r = scalar.assume %e0s [range(%e0s, 0, {E - 1})] : i32
+  %el = index.cast %e0r : i32 to index
+  %e_offl = index.scale %el, %expert_bytes : index, offset -> offset
+"""
+
+
+def _live_own():
+    """expert_mv_dd live: a workgroup of a padding row's assignment owns nothing (its outputs stay unwritten)."""
+    return """  %own_l = scalar.andi %own, %my_live : i1
+  %mcount = scf.select %own_l, %mcount_o, %c0 : index"""
+
+
+def expert_mv_dd(fmt, K, N, E, KU, R, mode, fused=False, iq=None, live=False):
     """expert_mv's int8 kernel with expert dedup (choice moe.decode.dedup, see dedup()), under expert_mv's name.
     Workgroup (a, row group): rank = the assignments before a with a's expert; it owns ranks [rank, rank + M) when rank % M == 0
     (M = DEDUP_M), lists them in LDS, decodes the R x (gate, up | down) weight groups once and loops over the listed
@@ -820,7 +870,7 @@ def expert_mv_dd(fmt, K, N, E, KU, R, mode, fused=False, iq=None):
   %hf = index.div %workitem, %c16h : index
   %cRH = index.constant """ + str(RH) + """ : index
 """) if half else "  %g_c = index.min %workitem, %g_last : index\n"
-    name = f"g_moe_{mode}_{fmt}{'_fused' if fused else ''}_q8_k{K}_r{R}"
+    name = f"g_moe_{mode}_{fmt}{'_fused' if fused else ''}_q8_k{K}_r{R}" + ("_lv" if live else "")
     wargs = "%w: buffer, %w2: buffer" if nw == 2 else "%w: buffer"
     xrows = "%xrows" if mode == "gu" else "%tokens"
     outs = R * MM
@@ -831,7 +881,7 @@ kernel.def export("{name}") @{name}(%n: index, %tokens: index) {{
   %rows_per = index.constant {R} : index
   %row_groups = index.div %n, %rows_per : index
   kernel.launch.config workgroups(%tokens, %row_groups, %c1) workgroup_size(%lanes, %c1, %c1) : index
-}} launch(%n_arg: index, %tokens_arg: index, %ids: buffer, %x: buffer, {wargs}, %y: buffer) {{
+}} launch(%n_arg: index, %tokens_arg: index, %ids: buffer, %x: buffer, {wargs}, %y: buffer{", %info: buffer" if live else ""}) {{
   %n = index.assume %n_arg [range(%n_arg, {R}, 262144), multiple_of(%n_arg, {R})] : index
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 65536)] : index
   %group_id = kernel.workgroup.id<y> : index
@@ -869,7 +919,7 @@ kernel.def export("{name}") @{name}(%n: index, %tokens: index) {{
   %ntok_v = index.div %tokens, %cKU : index
   %ntok = index.assume %ntok_v [range(%ntok_v, 0, 8191)] : index
   %my_tok = index.div %a, %cKU : index
-  %wave0 = index.cmp eq, %wave, %c0 : index
+{_live_head(E) if live else ""}  %wave0 = index.cmp eq, %wave, %c0 : index
   %cm1_i32 = scalar.constant -1 : i32
   %c1_i32 = scalar.constant 1 : i32
   %cMM_i32 = scalar.constant {MM} : i32"""]
@@ -880,8 +930,8 @@ kernel.def export("{name}") @{name}(%n: index, %tokens: index) {{
     for ps in range(DEDUP_T // 32):
         L.append(f"""  %pt{ps}_c = index.constant {32 * ps} : index
   %pt{ps} = index.add %lane, %pt{ps}_c : index
-  %pin{ps} = index.cmp ult, %pt{ps}, %ntok : index
-  %pslot{ps} = scf.if %pin{ps} -> (i32) {{
+  %pin{ps}{"_r" if live else ""} = index.cmp ult, %pt{ps}, %ntok : index
+{_live_tok(ps) if live else ""}  %pslot{ps} = scf.if %pin{ps} -> (i32) {{
     %ptb{ps} = index.assume %pt{ps} [range(%pt{ps}, 0, {32 * ps + 31})] : index
     %pbase{ps} = index.mul %ptb{ps}, %cKU : index
     %pf{ps} = scf.for %s = [%c0 to %cKU step %c1](%fs = %cm1_i32 : i32) -> (i32) unroll {{
@@ -926,7 +976,7 @@ kernel.def export("{name}") @{name}(%n: index, %tokens: index) {{
   %cnt_i = index.cast {carry_c} : i32 to index
   %cntb = index.assume %cnt_i [range(%cnt_i, 0, 65535)] : index
   %mcount_o = index.min %cntb, %cMM : index
-  %mcount = scf.select %own, %mcount_o, %c0 : index
+{_live_own() if live else "  %mcount = scf.select %own, %mcount_o, %c0 : index"}
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)""")
     i_setup = len(L)
     if mode == "gu":
@@ -960,7 +1010,7 @@ kernel.def export("{name}") @{name}(%n: index, %tokens: index) {{
   %row{r} = index.assume %row_v{r} [lt(%row_v{r}, %n)] : index
   %ro{r} = index.scale %row{r}, %row_bytes : index, offset -> offset
   %o0_{r} = index.add %ro{r}, %ba : offset
-  %o_{r} = index.add %o0_{r}, %e_off : offset""")
+  %o_{r} = index.add %o0_{r}, {"%e_offl" if live else "%e_off"} : offset""")
         if fused and nw == 2:
             L.append(f"""  %up_bytes{r} = index.constant {eb} : offset
   %ou_{r} = index.add %o_{r}, %up_bytes{r} : offset""")

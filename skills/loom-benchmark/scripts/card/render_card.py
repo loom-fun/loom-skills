@@ -24,7 +24,7 @@ import shlex
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from card_lib import (DEFAULT_GPU, bench_setup, power_limit_text, FEATURES, GATE_NAMES, GATES, GPUS, HF, LOOM_URL, METHOD, METRIC_KEYS, METRICS, SCHEMA_ID, SKILLS_URL,  # noqa: E402
+from card_lib import (DEFAULT_GPU, gpu_spec, bench_setup, power_limit_text, FEATURES, GATE_NAMES, GATES, GPUS, HF, LOOM_URL, METHOD, METRIC_KEYS, METRICS, SCHEMA_ID, SKILLS_URL,  # noqa: E402
                       TIMED, PRELOAD_FLAG, preload_mode, card_gpus, card_metrics, derived_tags, beyond_context, gate_applies, generator_commit, gpu_context, gpu_memory, recorded_quick_start, serves,
                       gpu_view, has_results, has_runner, load_info, load_json, load_package, metric_applies, native_context, over_context,
                       package_facts, programs_sha256, require_valid, stale_metrics, with_gate_features, historical_xsj_gate, xsj_enabled)
@@ -455,6 +455,11 @@ def methodology(base, extra, spec, drafter, values, runs_c4, machine=False, cros
     return out
 
 
+def gpu_depths_text(depths):
+    """' (depth D on <GPU>)' for each device preset that drafts at another depth than the first preset."""
+    return "".join(f" (depth {d} on {GPUS[g]['short'] if g in GPUS else g})" for g, d in sorted((depths or {}).items()))
+
+
 def drafting(spec):
     return f"on ({METHOD.get(spec[0], spec[0])}, depth {spec[1]})" if spec else "off"
 
@@ -487,6 +492,7 @@ def feature_detail(key, f):
         return f"available, disabled ({', '.join(v.get('available') or [])})"
     if key == "speculative_decoding":
         out = f"{METHOD.get(v.get('method'), v.get('method'))}, depth {v.get('depth')}, on by default"
+        out += gpu_depths_text(v.get("depth_by_gpu"))
         return out + (f"; drafter {hf(v['drafter'])}" if v.get("drafter") else "")
     if key == "image_input":
         return f"OpenAI-style `image_url` parts; projector `{v.get('projector')}`"
@@ -858,7 +864,7 @@ def perf_section(L, info, facts, feats, d, g, here, ctx):
           **{f"{base['name']} {b.capitalize()}": x["session"]["metrics"].get("streams4") or {} for b, x in extra.items() if b == "vulkan"},
           **{column_name(b, x): x["session"]["metrics"]["streams4"] for b, x in extra.items()   # a further engine's column (Gufo): its 4-stream load too
              if x["baseline"]["name"] != "llama.cpp" and (x["session"]["metrics"].get("streams4") or {}).get("baseline") is not None}}
-    L += ["", "**Methodology**", "", *methodology(base, extra, facts["spec"], drafter, values_of(tps_keys), runs_of(["streams4"], True), machine, cross,
+    L += ["", "**Methodology**", "", *methodology(base, extra, gpu_spec(facts, g), drafter, values_of(tps_keys), runs_of(["streams4"], True), machine, cross,
                                                         has_baseline_values(m for m, _ in (shown[k] for k, _ in METRICS if k in shown)), info.get("repo"), local, xsj, loom_timed,
                                                         s4),
           (local_power_line(psrc, g) if local else
@@ -1406,7 +1412,9 @@ def render_report(d):
     if facts["drafter"]:
         x = facts["drafter"]
         L.append(f"- Drafter: {hf(x['repo'])}" + (f" @ `{x['revision']}`" if x["revision"] else "") + f", `{x['file']}`; "
-                 f"Loom speculative decoding {drafting(facts['spec'])}.")
+                 f"Loom speculative decoding {drafting(facts['spec'])}"
+                 + gpu_depths_text(facts.get("spec_by_gpu"))
+                 + ".")
     if solo:
         perf = gpu_view(info, live[0]).get("performance") or {"baseline": {"name": "llama.cpp", "version": None, "args": None}}
         L.append(base_line(perf["baseline"]))
