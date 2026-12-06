@@ -217,18 +217,22 @@ def _row(r):
     return "%wave_row" if r == 0 else f"%wave_row{r}"
 
 
-def hcmx(geo, kt, fmt="q4_0", xr=False):
-    """gfx11 text of g_hcmx_q4_0_m256[_kt|_xr] (untagged). _xr: hn is rebuilt from the f16 residual (row-major) as
+def hcmx(geo, kt, fmt="q4_0", xr=False, h16=False):
+    """gfx11 text of g_hcmx_q4_0_m256[_kt|_xr|_kt_h16] (untagged). _xr: hn is rebuilt from the f16 residual (row-major) as
     x[t, s*H + c] * ir[t, s] * g[s*H + c] in f32, and the kernel also writes the f16 copy of y and its row scales (1, 1) on a
-    live row, (0, 0) on a dead one (= g_row_scale_f16_live's result while |y| < 2^14)."""
+    live row, (0, 0) on a dead one (= g_row_scale_f16_live's result while |y| < 2^14).
+    _kt_h16 (choice prefill.hc.mx_h16): the _kt kernel also writes f16(y) to h16 [rows][H] (row-major; gen_xpad pads it) and
+    the workgroup's max |y| to tmax [rows/256][H/CT] (every launched tile, written whole: nothing to clear). Its row scales
+    come from g_row_scale_f16_mxfix (gen_llm): (1, 1) when the row's tile max is < 2^14 (then g_row_scale_f16 picks scale 1
+    and its f16 row is exactly f16(y)), else the full g_row_scale_f16 of the f32 row: bit-exact either way."""
     H, HC, _ = _check(geo)
     W = HC * H
     CT = TN // HC   # hidden columns per output tile (32)
-    assert not (kt and xr)
-    name = f"g_hcmx_{fmt}_m256" + ("_kt" if kt else "") + ("_xr" if xr else "")
+    assert not (kt and xr) and not (h16 and not kt)
+    name = f"g_hcmx_{fmt}_m256" + ("_kt" if kt else "") + ("_xr" if xr else "") + ("_h16" if h16 else "")
     t = _rename(main_m256(fmt), name, fmt)
     t = _sub(t, ", %w: buffer, %y: buffer) {", ", %w: buffer, %hn: buffer, %ir: buffer, %g: buffer, %y: buffer, %h16: buffer, %sh: buffer) {"
-             if xr else ", %w: buffer, %hn: buffer, %y: buffer) {")
+             if xr else ", %w: buffer, %hn: buffer, %y: buffer, %h16: buffer, %tmax: buffer) {" if h16 else ", %w: buffer, %hn: buffer, %y: buffer) {")
     if xr:   # the f16 row scales of y: written for every row of the tile by the first column group, live or not
         anchor = "  %tile_abs = scalar.absf %tile_scale : f32\n"
         t = _sub(t, anchor, anchor + """  %sh_c0 = index.constant 0 : index
@@ -327,6 +331,31 @@ def hcmx(geo, kt, fmt="q4_0", xr=False):
   %mx_a{rs} = vector.addf {prev}, %mx_p{rs} : vector<8xf32>""")
         L.append(f"""  %mx_o{r} = vector.mulf %mx_a{r}{HC - 1}, %mx_scale : vector<8xf32>
   vector.fragment.store<result> %mx_o{r}, %mx_hv[{_row(r)}, %mx_wc] shape [%c{FRAG}, %c{FRAG}] : vector<8xf32>, view<{TILE_ROWS}x{CT}xf32, %mx_hl>""")
+        if h16:
+            prev = "%mx_m0" if r == 0 else f"%mx_mx{r - 1}"
+            L.append(f"""  %mx_q{r} = vector.fptrunc %mx_o{r} : vector<8xf32> to vector<8xf16>
+  %mx_gr{r}0 = index.add %row_origin, {_row(r)} : index
+  %mx_gr{r} = index.assume %mx_gr{r}0 [lt(%mx_gr{r}0, %rows)] : index
+  vector.fragment.store<result> %mx_q{r}, %mx_h16v[%mx_gr{r}, %mx_gc] shape [%c{FRAG}, %c{FRAG}] : vector<8xf16>, view<[%rows]x{H}xf16>
+  %mx_ab{r} = vector.absf %mx_o{r} : vector<8xf32>
+  %mx_mx{r} = vector.reduce<maxnumf> %mx_ab{r}, {prev} : vector<8xf32>, f32""")
+    if h16:
+        L.insert(1, f"""  %mx_hz = index.constant 0 : offset
+  %mx_h16v = buffer.view %h16[%mx_hz] : buffer -> view<[%rows]x{H}xf16>
+  %mx_gc0 = index.add %mx_c0, %mx_wc : index
+  %mx_gc = index.assume %mx_gc0 [lt(%mx_gc0, {H})] : index
+  %mx_m0 = scalar.constant 0.0 : f32""")
+        L.append(f"""  %mx_wmax = kernel.workgroup.reduce<maxnumf> %mx_mx{RF - 1} : f32
+  %mx_c256 = index.constant {TILE_ROWS} : index
+  %mx_nt = index.div %rows, %mx_c256 : index
+  %mx_tg0 = index.div %row_origin, %mx_c256 : index
+  %mx_tg = index.assume %mx_tg0 [lt(%mx_tg0, %mx_nt)] : index
+  %mx_ogb = index.assume %out_group [lt(%out_group, {H // CT})] : index
+  %mx_tv = buffer.view %tmax[%mx_hz] : buffer -> view<[%mx_nt]x{H // CT}xf32>
+  %mx_t0 = index.cmp eq, %workitem, %c0 : index
+  scf.if %mx_t0 {{
+    view.store %mx_wmax, %mx_tv[%mx_tg, %mx_ogb] : f32, view<[%mx_nt]x{H // CT}xf32>
+  }}""")
     return t[:start] + "\n".join(L) + "\n" + t[end:]
 
 
@@ -406,7 +435,7 @@ def _xr_epilogue(geo, RF):
     return "\n".join(L)
 
 
-_NAME = re.compile(rf"^g_(hcks)_(q4_0|q8_0)_m256_ks{KS}(_kt|_xr)?(_rdna4)?$|^g_(hcmx)_(q4_0|q8_0)_m256(_kt|_xr)?(_rdna4)?$")
+_NAME = re.compile(rf"^g_(hcks)_(q4_0|q8_0)_m256_ks{KS}(_kt|_xr)?(_rdna4)?$|^g_(hcmx)_(q4_0|q8_0)_m256(_kt_h16|_kt|_xr)?(_rdna4)?$")
 
 
 def _parse(name):
@@ -419,7 +448,8 @@ def _parse(name):
 
 def _kernel(name, geo):
     fam, fmt, lay, r4 = _parse(name)
-    g11 = (hcks if fam == "hcks" else hcmx)(geo, lay == "_kt", fmt, xr=lay == "_xr")
+    g11 = (hcks(geo, lay == "_kt", fmt, xr=lay == "_xr") if fam == "hcks" else
+           hcmx(geo, lay in ("_kt", "_kt_h16"), fmt, xr=lay == "_xr", h16=lay == "_kt_h16"))
     if r4:
         return _rdna4.twin(g11)
     return g11.replace("kernel.def export(", f"kernel.def target(@{_dual.BASE}) export(", 1)   # dual_target's tag

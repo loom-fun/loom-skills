@@ -403,3 +403,78 @@ def _dsk_h16_cases(cfg, cases, out, lib):
                     L.append(f"  check.expect.approximate actual(%{n}n) expected(%{n}o) atol(0.0) rtol(0.0) nan(different) : {tt}, {tt}")
                 cases.append(f"check.case public @hc_dsk_{tag}_{t}{'_negcontrol' if neg else ''} {{\n" + "\n".join(L) + "\n  check.return\n}\n")
     return cases
+
+
+def mxh_cases(cfg, cases, out, lib=None):
+    """choice prefill.hc.mx_h16: hc_mxh_<t> runs the package's %huge trunk chain end g_hcmx_<fmt>_m256_kt_h16[_xp] +
+    g_row_scale_f16_mxfix_live_lv[_xp] against g_hcmx_<fmt>_m256_kt + g_row_scale_f16_live_lv[_xp] on the same input (random
+    q8_0/q4_0 up weights, rank-wide f16 rows, K-tiled f16 normalized streams): the f32 mixed row, its f16 copy (padded rows when
+    the package pads) and the row scales bit-equal over every row. Dead rows carry zero streams (the old chain leaves their f16 row
+    untouched = 0; the new GEMM writes f16(0)). t = 512 (a dead gap, a partial live tile) and 4096 (a dead gap, a dead last tile,
+    and rows of tile 3 whose |h| >= 2^14, so the fix kernel must run the full row scale there). hc_mxh_4096_negcontrol: the fix
+    kernel fed zero tile maxima (scales (1, 1) on the big rows) must fail."""
+    hc = hc_llm.HC(cfg)
+    fmt = hc.fmt
+    sfx = lambda n: next((n + s for s in ("_xp", "") if lib and f'export("{n}{s}")' in lib), None)
+    mx_new, fx_new, mx_old = sfx(f"g_hcmx_{fmt}_m256_kt_h16"), sfx("g_row_scale_f16_mxfix_live_lv"), sfx(f"g_hcmx_{fmt}_m256_kt")
+    if not (mx_new and fx_new and mx_old) or 'export("g_row_scale_f16_live")' not in lib or mx_new.endswith("_xp") != fx_new.endswith("_xp"):
+        return cases
+    # the reference row scale: the package's g_row_scale_f16_live (padding rows: zero f16 row, scales 0 = what the _lv kernels
+    # leave in zero-filled buffers), padded by gen_xpad's own transform when the package pads the f16 rows
+    import gen_xpad
+    k0 = lib.index('export("g_row_scale_f16_live")'); k0 = lib.rindex("kernel.def", 0, k0)
+    rs_def = lib[k0:lib.index("kernel.return\n}\n", k0) + len("kernel.return\n}\n")]
+    rs_def = re.sub(r"^kernel\.def target\(@\w+\) ", "kernel.def ", rs_def)
+    pad = 0
+    if fx_new.endswith("_xp"):
+        k = lib[lib.index(f'export("{fx_new}")'):]
+        pad = 4 * int(re.search(r"%xs_c0 = index\.constant (\d+) : index", k).group(1))
+        rs_old = "g_row_scale_f16_live_xp"
+        assert f'export("{rs_old}")' not in lib
+        cases.append(gen_xpad.xp_kernel(rs_def, "g_row_scale_f16_live", ["%x16"], pad))
+    else:
+        rs_old = "g_row_scale_f16_live"
+    H, HC, R = hc.H, hc.HC, hc.R
+    W = H * HC
+    HS = H + pad
+    rng = np.random.default_rng(11)
+    qz = _q8_0 if fmt == "q8_0" else _q4_0
+    wu = qz((rng.standard_normal((W, R)) * 0.05).astype(np.float32))
+    np.save(os.path.join(out, "hcmxh_wu.npy"), wu)
+    for t in (512, 4096):
+        live = np.ones(t, np.int32)
+        if t == 512:
+            live[100:109] = 0; live[300:] = 0
+        else:
+            live[1500:1509] = 0; live[t - 256:] = 0
+        info = _info(t, live)
+        dead = live == 0
+        hd16 = (rng.standard_normal((t, R)) * 0.5).astype(np.float16); hd16[dead] = 0
+        shd = np.repeat((~dead).astype(np.float32)[:, None], 2, 1)
+        hn = (rng.standard_normal((t, W)) * 2).astype(np.float16); hn[dead] = 0
+        if t == 4096:   # tile 3: rows whose mixed value passes 2^14 (f16 streams near their max, gates mostly open)
+            hn[800:803] = np.float16(60000)
+            hd16[800:803] = np.float16(4)
+        hnk = hn.reshape(t, W // 64, 64).transpose(1, 0, 2).copy()   # the K-tiled layout [W/64][t][64]
+        for n, a in (("hd16", hd16), ("shd", shd), ("hnk", hnk), ("info", info)):
+            np.save(os.path.join(out, f"hcmxh_{n}_{t}.npy"), a)
+        ti, t2, tr, tk = _ty((t, 4), "i32"), _ty((t, 2), "f32"), _ty((t, R), "f16"), _ty((W // 64, t, 64), "f16")
+        th, th16, tw, tm = _ty((t, H), "f32"), _ty((t, HS), "f16"), _ty((len(wu),), "i8"), _ty((t // 256, H // (gen_hc_gemm.TN // HC)), "f32")
+        rd = lambda v, n: f'  %{v} = check.file.read.npy path("hcmxh_{n}_{t}.npy") : ' + {"hd16": tr, "shd": t2, "hnk": tk, "info": ti}[n] + "\n"
+        z = lambda v, typ: f"  %{v} = check.generate.fill value(0.0) : {typ}\n"
+        decl = (f"  %t = check.literal value({t}) : index\n  %nW = check.literal value({W}) : index\n"
+                f"  %nR = check.literal value({R}) : index\n  %nH = check.literal value({H}) : index\n"
+                + rd("hd16", "hd16") + rd("shd", "shd") + rd("hnk", "hnk") + rd("info", "info")
+                + f'  %wu = check.file.read.npy path("hcmxh_wu.npy") : {tw}\n'
+                + z("ho", th) + z("h16o", th16) + z("sho", t2) + z("hn", th) + z("h16n", th16) + z("shn", t2) + z("tm", tm) + z("tz", tm)
+                + f"  kernel.launch @{mx_old}[%t, %nW](%t, %nR, %nW, %hd16, %shd, %wu, %hnk, %ho) : [index, index](index, index, index, {tr}, {t2}, {tw}, {tk}, {th})\n"
+                f"  kernel.launch @{rs_old}[%t](%t, %info, %nH, %ho, %sho, %h16o) : [index](index, {ti}, index, {th}, {t2}, {th16})\n"
+                f"  kernel.launch @{mx_new}[%t, %nW](%t, %nR, %nW, %hd16, %shd, %wu, %hnk, %hn, %h16n, %tm) : [index, index](index, index, index, {tr}, {t2}, {tw}, {tk}, {th}, {th16}, {tm})\n")
+        fx = lambda tmv: f"  kernel.launch @{fx_new}[%t](%t, %info, %nH, %hn, %shn, %h16n, %{tmv}) : [index](index, {ti}, index, {th}, {t2}, {th16}, {tm})\n"
+        E = lambda a, b, typ: f"  check.expect.approximate actual(%{a}) expected(%{b}) atol(0.0) rtol(0.0) nan(different) : {typ}, {typ}\n"
+        cases.append(f"check.case public @hc_mxh_{t} {{\n  // ktest: gfx11-only\n{decl}{fx('tm')}" + E("hn", "ho", th) + E("h16n", "h16o", th16)
+                     + E("shn", "sho", t2) + "  check.return\n}\n")
+        if t == 4096:
+            cases.append(f"check.case public @hc_mxh_{t}_negcontrol {{\n  // ktest: gfx11-only\n{decl}{fx('tz')}" + E("shn", "sho", t2)
+                         + "  check.return\n}\n")
+    return cases

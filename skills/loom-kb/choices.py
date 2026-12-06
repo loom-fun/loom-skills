@@ -703,6 +703,9 @@ CHOICE("prefill.gdn.ab_ksplit", "bool", False, "GDN_AB_KSPLIT", from_pr="qwen4-s
        doc="prefill.gdn.ab_rows 16 with 64 stacked rows (2 x 32 value heads) needs 4 of the kernel's 8 waves: waves 4-7 repeated waves "
        "0-3's tiles. On, they take the second 32 columns of each 64-wide K step and the two halves add through LDS before the store "
        "(half the MMAs per wave; another summation order than ab_rows alone).")
+CHOICE("prefill.gdn.ab_live", "bool", False, "GDN_AB_LIVE", from_pr="qwen4-strix-pfgemm", kernels=["g_mv_*_k*_t4_lv"], rows=ROWS_PREFILL,
+       doc="GEMM-epoch alpha/beta matvecs (g_mv_<fmt>_k<H>_t4, one workgroup per 4 tokens) skip all-padding token groups (gen_ab_live): "
+       "live_row_skip covers only one-workgroup-per-row kernels, so these ran every padding row of a power-of-two epoch. Exact on live rows.")
 CHOICE("prefill.gdn.o16", "bool", False, "GDN_O16", from_pr="q38pf-fuse2", devices=["rdna3"], kernels=["g_gdn_chunk_o16", "g_gdn_norm_gate_s_o16", "g_row_scale*"],
        rows=ROWS_PREFILL, doc="GEMM epochs (with the gated chunk kernel): the GDN output written as f16 with unit row scales by its producers; "
        "no g_row_scale_f16_live pass (gen_llm.gdn_o16).")
@@ -1110,6 +1113,12 @@ CHOICE("prefill.hc.rebuild", "bool", False, "HC_PF_REBUILD", kernels=["g_hc_pp*"
            "residual (w in its weight tile, 1/rms as the split's row scale: g_hcks_*_xr) and the up + mix GEMM rebuilds it in f32 "
            "and also writes the block input's f16 operand and row scales (g_hcmx_*_xr, no g_row_scale_f16). The f16 residual's "
            "rows get a 64-value pad (a 16 KiB row stride made the GEMM's row reads 2.4x slower).")
+CHOICE("prefill.hc.mx_h16", "bool", False, "HC_MX_H16", kernels=["g_hcmx_*_m256_kt_h16*", "g_row_scale_f16_mxfix*"],
+       rows=ROWS_PREFILL, from_pr="qwen4-strix-pfgemm",
+       doc="Hyper-connection models with prefill.hc.fused_gemm and without prefill.hc.rebuild: the %huge trunk mixer's up + mix GEMM "
+           "also writes the block input's f16 operand f16(h) and its workgroup maxima |h| (g_hcmx_*_kt_h16), and the row scale after "
+           "it (g_row_scale_f16_mxfix) stores only the scales (1, 1) where its 256-row tile's maxima are < 2^14 (the plain row "
+           "scale's own choice there), else runs the plain row scale: no second pass over the f32 row. Bit-exact.")
 CHOICE("prefill.hc.post_tok", "bool", False, "HC_POST_TOK", kernels=["g_hc_pt_post_*", "g_hc_pp_post_*inv_live_x16"],
        rows=ROWS_PREFILL, from_pr="qwen4-strix-m2",
        doc="With prefill.hc.rebuild (HC=4): the live x16 inv post kernel (and its moe.prefill.hc_combine form) runs one workgroup per "

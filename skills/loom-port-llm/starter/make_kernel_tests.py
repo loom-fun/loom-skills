@@ -366,6 +366,39 @@ for li in range(cfg["layers"]):
   check.return
 }}
 """)
+# 2''. choice prefill.gdn.ab_live (gen_ab_live): the alpha/beta matvec g_mv_f32_k<H>_t4_lv vs the plain kernel, bit-exact. The build stores
+# alpha/beta as f32 (ggml_prep splits ssm_beta_alpha), so the case uses random f32 weights of the model's shape (v_heads x hidden).
+# 301 tokens (a partial last group); dead rows: one all-dead group (100-103), a dead row inside a live group (205), and the tail
+# from 210 (a mixed group 208-211, then all-dead groups). Rows of all-dead groups carry h = 0, so the plain kernel writes 0 there
+# and the _lv kernel (which writes nothing) must match it exactly; the _negcontrol keeps random h on those rows, so the plain
+# kernel's values differ from the untouched zeros: it must FAIL.
+import gen_ab_live
+if cfg.get("gdn") and gen_ab_live.on():
+    n, K, tl = cfg["gdn"]["v_heads"], H, 301
+    wv = rng.standard_normal((n, K)).astype(np.float32).view(np.int8).reshape(-1); wt = ty(wv)
+    live = np.ones(tl, bool); live[100:104] = False; live[205] = False; live[210:] = False
+    grp = np.array([live[g:g + 4].any() for g in range(0, tl, 4)])
+    hx = rng.standard_normal((tl, K)).astype(np.float32); h0 = hx.copy()
+    for gi in np.flatnonzero(~grp):
+        h0[4 * gi:4 * gi + 4] = 0
+    info = np.zeros((tl, 4), np.int32); info[live, 2] = 1
+    save("ab_live_w", wv); save("ab_live_h0", h0); save("ab_live_hx", hx); save("ab_live_info", info)
+    for cn, hn in (("", "h0"), ("_negcontrol", "hx")):
+        cases.append(f"""check.case public @mv_ab_live{cn} {{
+  %n = check.literal value({n}) : index
+  %t = check.literal value({tl}) : index
+  %acc = check.literal value(0) : i32
+  %w = check.file.read.npy path("ab_live_w.npy") : {wt}
+  %x = check.file.read.npy path("ab_live_{hn}.npy") : tensor<{tl}x{K}xf32>
+  %info = check.file.read.npy path("ab_live_info.npy") : tensor<{tl}x4xi32>
+  %yb = check.generate.fill value(0.0) : tensor<{tl}x{n}xf32>
+  %yn = check.generate.fill value(0.0) : tensor<{tl}x{n}xf32>
+  kernel.launch @g_mv_f32_k{K}_t4[%n, %t](%n, %t, %acc, %x, %w, %yb) : [index, index](index, index, i32, tensor<{tl}x{K}xf32>, {wt}, tensor<{tl}x{n}xf32>)
+  kernel.launch @g_mv_f32_k{K}_t4_lv[%n, %t](%n, %t, %acc, %x, %w, %yn, %info) : [index, index](index, index, i32, tensor<{tl}x{K}xf32>, {wt}, tensor<{tl}x{n}xf32>, tensor<{tl}x4xi32>)
+  check.expect.approximate actual(%yn) expected(%yb) atol(0.0) rtol(0.0) nan(different) : tensor<{tl}x{n}xf32>, tensor<{tl}x{n}xf32>
+  check.return
+}}
+""")
 # 2a. per-head attention gate (cfg attn_gate "per_head"): n = heads rows, run by gen_llm.lin_mv on f32 activations at
 # every token count: the 1-token and 4-token kernels at the decode R, and the 4-token R=16 kernel prefill takes
 if cfg.get("attn_gate") == "per_head":
@@ -5276,6 +5309,7 @@ if cfg.get("hc") and not KS:   # choice prefill.hc.rebuild: the %huge HC mixer c
     cases = hc_ktest.cmb_cases(cfg, cases, out, _pkg_llm_text())   # choice moe.prefill.hc_combine
     cases = hc_ktest.pt_cases(cfg, cases, out, _pkg_llm_text())   # choice prefill.hc.post_tok
     cases = hc_ktest.dsk_cases(cfg, cases, out, _pkg_llm_text())   # choice prefill.hc.post_skip
+    cases = hc_ktest.mxh_cases(cfg, cases, out, _pkg_llm_text())   # choice prefill.hc.mx_h16
 if not KS and "// gen_xpad " in (_pkg_llm_text() or ""):   # choice prefill.gemm.xpad: the padded-row copies (gen_xpad.py)
     import xpad_ktest  # noqa: E402
     cases = xpad_ktest.kernel_cases(cases, out, _pkg_llm_text())

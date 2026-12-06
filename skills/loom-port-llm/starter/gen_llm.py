@@ -2042,6 +2042,65 @@ ROW_SCALE_LIVE = (ROW_SCALE
 assert ROW_SCALE_LIVE.count("%row_live") == 5, ROW_SCALE_LIVE.count("%row_live")
 
 
+def _mxfix(text, name, live):
+    """choice prefill.hc.mx_h16: `name` = the row-scale kernel `text` (ROW_SCALE or ROW_SCALE_LIVE) for a row whose f16 copy
+    g_hcmx_*_kt_h16 already wrote as f16(x) (scale 1) and whose tile maxima |x| it wrote to %tmax [rows/256][64]: when every
+    maximum of the row's 256-row tile is < 2^14 the row's own max is too, so g_row_scale_f16 would pick scale 1 and write exactly
+    those f16 values: only the scales (1, 1) are stored (a padding row of the live form: (0, 0)). Otherwise (or on NaN) the whole
+    g_row_scale_f16 runs on the f32 row. Bit-exact with the plain kernel either way."""
+    t = text[text.index(f'kernel.def export("{"g_row_scale_f16_live" if live else "g_row_scale_f16"}")'):]
+    t = t.replace(f'export("{"g_row_scale_f16_live" if live else "g_row_scale_f16"}") @{"g_row_scale_f16_live" if live else "g_row_scale_f16"}(',
+                  f'export("{name}") @{name}(', 1)
+    t = t.replace("%scales: buffer, %x16: buffer) {", "%scales: buffer, %x16: buffer, %tmax: buffer) {", 1)
+    loop = "  %local = scf.for %c = [%lane to %k4 step %c256](%m = %zero_f : f32) -> (f32) {\n"
+    store = """  %first = index.cmp eq, %lane, %c0 : index
+  scf.if %first {
+    %s_view = buffer.view %scales[%zero] : buffer -> view<[%rows]x2xf32>
+    view.store %scale, %s_view[%row, %c0] : f32, view<[%rows]x2xf32>
+    view.store %inverse, %s_view[%row, %c1] : f32, view<[%rows]x2xf32>
+  }
+"""
+    assert t.count(loop) == 1 and t.count(store) == 1, name
+    one = ("  %fx_one = scalar.constant 1.0 : f32\n  %fx_s = scf.select %row_live, %fx_one, %zero_f : f32\n" if live else
+           "  %fx_s = scalar.constant 1.0 : f32\n")
+    pre = f"""  %fx_c256 = index.constant 256 : index
+  %fx_c64 = index.constant 64 : index
+  %fx_c255 = index.constant 255 : index
+  %fx_r255 = index.add %rows, %fx_c255 : index
+  %fx_nt = index.div %fx_r255, %fx_c256 : index
+  %fx_t0 = index.div %row, %fx_c256 : index
+  %fx_t = index.assume %fx_t0 [lt(%fx_t0, %fx_nt)] : index
+  %fx_view = buffer.view %tmax[%zero] : buffer -> view<[%fx_nt]x64xf32>
+  %fx_in = index.cmp ult, %lane, %fx_c64 : index
+  %fx_l = index.min %lane, %fx_c64 : index
+  %fx_lb = index.assume %fx_l [lt(%fx_l, 64)] : index
+  %fx_v = scf.if %fx_in -> (f32) {{
+    %fx_x = view.load %fx_view[%fx_t, %fx_lb] : view<[%fx_nt]x64xf32> -> f32
+    scf.yield %fx_x : f32
+  }} else {{
+    scf.yield %zero_f : f32
+  }}
+  %fx_max = kernel.workgroup.reduce<maxnumf> %fx_v : f32
+  %fx_lim = scalar.constant 16384.0 : f32
+  %fx_need = scalar.cmpf uge, %fx_max, %fx_lim : f32
+  scf.if %fx_need {{
+"""
+    a = t.index(loop); b = t.index(store) + len(store)
+    tail = f"""  }} else {{
+{one}    %fx_first = index.cmp eq, %lane, %c0 : index
+    scf.if %fx_first {{
+      %fx_sv = buffer.view %scales[%zero] : buffer -> view<[%rows]x2xf32>
+      view.store %fx_s, %fx_sv[%row, %c0] : f32, view<[%rows]x2xf32>
+      view.store %fx_s, %fx_sv[%row, %c1] : f32, view<[%rows]x2xf32>
+    }}
+  }}
+"""
+    return t[:a] + pre + t[a:b] + tail + t[b:]
+
+
+ROW_SCALE_MXFIX = _mxfix(ROW_SCALE, "g_row_scale_f16_mxfix", False) + "\n" + _mxfix(ROW_SCALE_LIVE, "g_row_scale_f16_mxfix_live", True)
+
+
 def live_row_scale(program):
     """In @llm_advance (prefill; the drafting programs keep g_row_scale_f16: their draft-block rows are not live but
     are computed), the epoch's token-row scales (g_row_scale_f16[%t]) take %info, so padding rows get scale 0."""
@@ -2051,6 +2110,8 @@ def live_row_scale(program):
         if p.startswith("command.def public @llm_advance("):
             parts[n] = _re.sub(r"kernel\.launch @g_row_scale_f16\[%t\]\(%t, (.*?)\) : \[index\]\(index, index, buffer, buffer, buffer\)",
                                r"kernel.launch @g_row_scale_f16_live[%t](%t, %info, \1) : [index](index, buffer, index, buffer, buffer, buffer)", p)
+            parts[n] = _re.sub(r"kernel\.launch @g_row_scale_f16_mxfix\[%t\]\(%t, (.*?)\) : \[index\]\(index, index, buffer, buffer, buffer, buffer\)",
+                               r"kernel.launch @g_row_scale_f16_mxfix_live[%t](%t, %info, \1) : [index](index, buffer, index, buffer, buffer, buffer, buffer)", parts[n])
     return "".join(parts)
 
 # Live-row skip (prefill padding). An epoch runs at its power-of-two shape, so a 1026-token prompt at prefill chunk
@@ -8078,6 +8139,8 @@ if __name__ == "__main__":
     if os.environ.get("ROW_SCALE_LIVE", "1") != "0":   # after quant_wiring (it matches g_row_scale_f16); =0 A/B it off
         program = live_row_scale(program)
         COMMON += ROW_SCALE_LIVE
+    if "@g_row_scale_f16_mxfix" in program:   # choice prefill.hc.mx_h16 (hc_llm)
+        COMMON += ROW_SCALE_MXFIX
     if os.environ.get("POST_ADD_ROW_SCALE", "1") != "0":   # after live_row_scale; =0 A/B it off
         program, _fused = fuse_post_add_row_scale(program)
         COMMON += _fused
@@ -8231,6 +8294,11 @@ if __name__ == "__main__":
         print("rope_qg launches:", _nqg)
     if os.environ.get("LIVE_ROW_SKIP", "1") != "0":   # =0 A/B it off
         text = live_row_skip(text)
+    if GDN:   # choice prefill.gdn.ab_live (gen_ab_live.py): alpha/beta matvecs skip all-padding token groups
+        import gen_ab_live
+        if gen_ab_live.on():
+            text, _nal = gen_ab_live.apply(text)
+            print("ab_live launches:", _nal)
     if qkvz_split_on():   # choice prefill.gdn.qkvz_split
         text, _nqz = qkvz_split(text)
         print("qkvz split launches:", _nqz)

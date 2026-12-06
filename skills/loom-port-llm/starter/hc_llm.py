@@ -61,6 +61,10 @@ class HC:
         self.rebuild = self.fused and os.environ.get("HC_PF_REBUILD", "0") not in ("", "0")
         if self.rebuild:
             self.geo["x16_pad"] = gen_hc.X16_PAD
+        # choice prefill.hc.mx_h16 (HC_MX_H16): without the rebuild, the %huge trunk mixer's up + mix GEMM also writes the block
+        # input's f16 operand and its tile maxima |h| (g_hcmx_*_kt_h16); the row scale after it becomes g_row_scale_f16_mxfix,
+        # which only stores the scales (1, 1) where the tile maxima are < 2^14 and else runs the plain row scale. Bit-exact.
+        self.mxh16 = self.fused and not self.rebuild and os.environ.get("HC_MX_H16", "0") not in ("", "0")
         self.ggeo = dict(self.geo, prove_bounds=True)   # hrx-loom 0.3.0 compiles the k-split GEMM only with the extra assumes
         # choice decode.hc.fused (HC_DECODE_FUSED): the decode-shaped mixers of the trunk (packets of at most 4 tokens, f16
         # streams, not the head) as one launch with grid barriers (1) or three launches (3) of gen_hc_fused.py; 0: five launches
@@ -118,7 +122,8 @@ class HC:
                 "  %hd16 = buffer.alloca<global> align(256) %rp16_size : buffer\n"
                 "  %s_hd = buffer.alloca<global> align(256) %scale_size : buffer\n"
                 "  %xe = buffer.alloca<global> align(256) %x_size : buffer\n"
-                f"  %pp_bytes = index.constant {HC * HC * 4} : offset\n"
+                + ("  %hmx = buffer.alloca<global> align(256) %scale_size : buffer\n" if self.mxh16 else "")   # tile maxima: t/4 f32 used
+                + f"  %pp_bytes = index.constant {HC * HC * 4} : offset\n"
                 "  %pp_size = index.scale %t, %pp_bytes : index, offset -> offset\n"
                 "  %injA = buffer.alloca<global> align(256) %pp_size : buffer\n"
                 "  %injB = buffer.alloca<global> align(256) %pp_size : buffer\n" + self._dfused_prologue())
@@ -228,6 +233,8 @@ class HC:
                 T.append(f"  scf.if %hc_mm {{\n    scf.if %huge {{\n    }} else {{\n      {rs}\n    }}\n  }}\n")
             mx = (f"    kernel.launch @g_hcmx_{self.fmt}_m256_xr[%t, %nW](%t, %nRP, %nW, %hd16, %s_hd, %{tag}_up, %x16, %hir, %{tag}_norm, %h, %h16, %s_h) : [index, index](index, index, index, buffer, buffer, {wv}, buffer, buffer, {vn}, buffer, buffer, buffer)\n"
                   if xr else
+                  f"    kernel.launch @g_hcmx_{self.fmt}_m256_kt_h16[%t, %nW](%t, %nRP, %nW, %hd16, %s_hd, %{tag}_up, %hn16, %h, %h16, %hmx) : [index, index](index, index, index, buffer, buffer, {wv}, buffer, buffer, buffer, buffer)\n"
+                  if self.mxh16 and not head else
                   f"    kernel.launch @g_hcmx_{self.fmt}_m256_kt[%t, %nW](%t, %nRP, %nW, %hd16, %s_hd, %{tag}_up, %hn16, %h) : [index, index](index, index, index, buffer, buffer, {wv}, buffer, buffer)\n")
             T.append(f"  scf.if %huge {{\n" + mx + f"  }} else {{\n{ind('  ' + upl)}\n  }}\n")
         else:
@@ -240,6 +247,12 @@ class HC:
         # the mixed row's f16 operand (the block's GEMMs); its int8 copy came from g_hc_mix_q8 (quant_wiring adds none: the else exists)
         if not head and xr:   # the %huge mix wrote h16 and its scales
             T.append("  scf.if %hc_mm {\n    scf.if %huge {\n    } else {\n"
+                     "      kernel.launch @g_row_scale_f16[%t](%t, %nH, %h, %s_h, %h16) : [index](index, index, buffer, buffer, buffer)\n"
+                     "    }\n  } else {\n  }\n")
+        elif not head and self.mxh16 and self.fused:   # the %huge mix wrote h16 and the tile maxima
+            T.append("  scf.if %hc_mm {\n    scf.if %huge {\n"
+                     "      kernel.launch @g_row_scale_f16_mxfix[%t](%t, %nH, %h, %s_h, %h16, %hmx) : [index](index, index, buffer, buffer, buffer, buffer)\n"
+                     "    } else {\n"
                      "      kernel.launch @g_row_scale_f16[%t](%t, %nH, %h, %s_h, %h16) : [index](index, index, buffer, buffer, buffer)\n"
                      "    }\n  } else {\n  }\n")
         elif not head:
