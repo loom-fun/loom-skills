@@ -1271,6 +1271,12 @@ CHOICE("qsa.attend.kv_inner", "bool", False, "QSA_ATTEND_KVX", kernels=["qsa_att
        doc="With qsa.attend.pack < 16 (gfx11): the attend grid's x is the KV head and y the subtile, so the two KV heads of a "
            "subtile launch side by side and share each position's K / V cache rows in L2 / MALL (Gufo's launch order). Same "
            "work per workgroup: bit-identical.")
+CHOICE("qsa.select.score_qpad", "bool", False, "QSA_SCORE_QPAD", kernels=["qsa_score_tiles_split"], rows=ROWS_PREFILL,
+       devices=["rdna3"], from_pr="qwen4-strix-pfra",
+       doc="With qsa.select.score_wave (gfx11): qsa_score_tiles_split pads the query rows in workgroup memory to 520 halves "
+           "(the 1024-byte stride made every query fragment load a 16-way bank conflict), stages the shard's page entries once, "
+           "prefetches the next round's keys into registers, runs the queries as the MMA lhs and stores the scores from the "
+           "accumulators. Same products, rounding and head order: bit-identical scores and selections.")
 CHOICE("qsa.proj.prefetch", "bool", False, "QSA_PROJ_PF", kernels=["qsa_index_k", "qsa_index_q"], rows=ROWS_PREFILL,
        devices=["rdna3"], from_pr="qwen4-strix-pfra",
        doc="With qsa.proj.tile64: the indexer projections' next 32-wide k step (8 x and 8 W values per lane) is loaded into "
