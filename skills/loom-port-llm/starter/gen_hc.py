@@ -969,6 +969,98 @@ def x16_stride(text, W, pad):
                      for l in text.split("\n"))
 
 
+def hc_fx16(geo):
+    """g_hc_fx16 (choice prefill.hc.mix_tail): the row scales of the block input after g_hcmx_*_kl, with
+    g_row_scale_f16_live's result on every row. One lane per row (grid rows / 256). A dead row (info word 2 == 0): scales
+    (0, 0). A live row with no flag set by the mix (fl[row, *] == 0: |h| < 2^14 everywhere, so the exponent code gives
+    e = 0): scales (1, 1); the mix already stored h16 = f16(h * 1). A flagged live row: g_row_scale_f16's arithmetic on
+    the f32 row h (max |h| -> e -> scale, inverse; h16 = f16(h * scale)), run by that one lane (rare: only rows with
+    |h| near f16 range). launch [rows, k] (rows, k, info, fl, x = h f32 [rows][k], scales [rows][2], x16 = h16 [rows][k])."""
+    H = int(geo["hidden"])
+    NT = H // 32
+    return f"""kernel.def export("g_hc_fx16") @g_hc_fx16(%rows: index, %kk: index) {{
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  %wg = index.div %rows, %c256 : index
+  kernel.launch.config workgroups(%wg, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+}} launch(%rows_arg: index, %k_arg: index, %info: buffer, %fl: buffer, %x: buffer, %scales: buffer, %x16: buffer) {{
+  %rows = index.assume %rows_arg [range(%rows_arg, 256, 2097152), multiple_of(%rows_arg, 256)] : index
+  %k = index.assume %k_arg [range(%k_arg, 256, 65536), multiple_of(%k_arg, 256)] : index
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c4 = index.constant 4 : index
+  %c256 = index.constant 256 : index
+  %wg_id = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  %row0 = index.madd %wg_id, %c256, %lane : index
+  %row = index.assume %row0 [lt(%row0, %rows)] : index
+  %zero_f = scalar.constant 0.0 : f32
+  %one_f = scalar.constant 1.0 : f32
+  %i0 = scalar.constant 0 : i32
+  %live_view = buffer.view %info[%zero] : buffer -> view<[%rows]x4xi32>
+  %live_word = view.load %live_view[%row, 2] : view<[%rows]x4xi32> -> i32
+  %row_live = scalar.cmpi ne, %live_word, %i0 : i32
+  %fl_view = buffer.view %fl[%zero] : buffer -> view<[%rows]x{NT // 4}x4xi32>
+  %fn = index.constant {NT // 4} : index
+  %fsum = scf.for %c = [%c0 to %fn step %c1](%fa = %i0 : i32) -> (i32) {{
+    %fc = index.assume %c [lt(%c, {NT // 4})] : index
+    %fv = vector.load %fl_view[%row, %fc, %c0] : view<[%rows]x{NT // 4}x4xi32> -> vector<4xi32>
+    %fr = vector.reduce<addi> %fv, %fa : vector<4xi32>, i32
+    scf.yield %fr : i32
+  }}
+  %flagged = scalar.cmpi ne, %fsum, %i0 : i32
+  %redo = scalar.andi %row_live, %flagged : i1
+  %s_view = buffer.view %scales[%zero] : buffer -> view<[%rows]x2xf32>
+  scf.if %redo {{
+    %k4 = index.div %k, %c4 : index
+    %x4_view = buffer.view %x[%zero] : buffer -> view<[%rows]x[%k4]x4xf32>
+    %h4_view = buffer.view %x16[%zero] : buffer -> view<[%rows]x[%k4]x4xf16>
+    %maximum = scf.for %c = [%c0 to %k4 step %c1](%m = %zero_f : f32) -> (f32) {{
+      %bc = index.assume %c [lt(%c, %k4)] : index
+      %v = vector.load %x4_view[%row, %bc, %c0] : view<[%rows]x[%k4]x4xf32> -> vector<4xf32>
+      %a = vector.absf %v : vector<4xf32>
+      %n = vector.reduce<maxnumf> %a, %m : vector<4xf32>, f32
+      scf.yield %n : f32
+    }}
+    %bits = scalar.bitcast %maximum : f32 to i32
+    %c23 = scalar.constant 23 : i32
+    %c255 = scalar.constant 255 : i32
+    %shifted = scalar.shrui %bits, %c23 : i32
+    %biased = scalar.andi %shifted, %c255 : i32
+    %c127 = scalar.constant 127 : i32
+    %c13 = scalar.constant 13 : i32
+    %c100 = scalar.constant 100 : i32
+    %unbiased = scalar.subi %biased, %c127 : i32
+    %raw_e = scalar.subi %unbiased, %c13 : i32
+    %positive = scalar.maxsi %raw_e, %i0 : i32
+    %e = scalar.minsi %positive, %c100 : i32
+    %scale_exp = scalar.subi %c127, %e : i32
+    %inverse_exp = scalar.addi %c127, %e : i32
+    %scale_bits = scalar.shli %scale_exp, %c23 : i32
+    %inverse_bits = scalar.shli %inverse_exp, %c23 : i32
+    %scale = scalar.bitcast %scale_bits : i32 to f32
+    %inverse = scalar.bitcast %inverse_bits : i32 to f32
+    %scale4 = vector.splat %scale : vector<4xf32>
+    scf.for %c = [%c0 to %k4 step %c1] {{
+      %bc = index.assume %c [lt(%c, %k4)] : index
+      %v = vector.load %x4_view[%row, %bc, %c0] : view<[%rows]x[%k4]x4xf32> -> vector<4xf32>
+      %sv = vector.mulf %v, %scale4 : vector<4xf32>
+      %hv = vector.fptrunc %sv : vector<4xf32> to vector<4xf16>
+      vector.store %hv, %h4_view[%row, %bc, %c0] : vector<4xf16>, view<[%rows]x[%k4]x4xf16>
+    }}
+    view.store %scale, %s_view[%row, %c0] : f32, view<[%rows]x2xf32>
+    view.store %inverse, %s_view[%row, %c1] : f32, view<[%rows]x2xf32>
+  }} else {{
+    %sc = scf.select %row_live, %one_f, %zero_f : f32
+    view.store %sc, %s_view[%row, %c0] : f32, view<[%rows]x2xf32>
+    view.store %sc, %s_view[%row, %c1] : f32, view<[%rows]x2xf32>
+  }}
+  kernel.return
+}}
+"""
+
+
 def emit(name, geo):
     """Full kernel.def text of the kernel `name` for geometry `geo` (flags parsed from the name)."""
     text = _emit(name, geo)
@@ -1075,6 +1167,8 @@ def _emit(name, geo):
         return _lv(split_qkv_gate(geo), "g_split_qkv_gate")
     if name == "g_spec_rmsnorm_w":
         return spec_rmsnorm_w(geo)
+    if name == "g_hc_fx16":   # choice prefill.hc.mix_tail
+        return hc_fx16(geo)
     raise KeyError(f"gen_hc: unknown kernel {name}")
 
 

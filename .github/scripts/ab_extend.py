@@ -4,12 +4,12 @@
 usage: ab_extend.py JOB_OUT_DIR --to 6 --have 2 --rot 0
 
 Called by devlab_perf.sh at the step `extend:TO:HAVE:ROT` after the first HAVE sessions per side have run. Reads the sessions measured so far
-(perf_fun.jsonl / perf_staging.jsonl, c4_funnd.txt / c4_stagingnd.txt), computes each row's new/old ratio exactly as strix_ab_compare.py does
+(perf_fun.jsonl / perf_staging.jsonl, c4_fun.txt / c4_staging.txt), computes each row's new/old ratio exactly as strix_ab_compare.py does
 (median of the per-session medians), and prints on stdout the steps to run next, one per line, in the ABBA order the first sessions used
 (sessions HAVE..TO-1, the same rotation ROT as ab_jobs.py):
   perf:V:1      for short rows (decode, decode_2k, prefill_1k, prefill_2k)      when one of them is within `extend_within` (0.02) of its reject threshold
   perf:V:1:long for long rows (decode_32k, prefill_8k/16k/32k)                   the same
-  c4:Vnd        for streams4
+  c4:V          for streams4 (the shipped preset: methodology rule 4)
 A row whose ratio is clear of its threshold (either side) adds nothing: no third run is queued for it. stderr: the ratios and the reason.
 """
 import argparse
@@ -36,7 +36,9 @@ def abba(k, start=0):
 def ratios(out_dir):
     """{row: new/old} from the sessions in OUT_DIR (a row missing on a side is absent)"""
     def side(v, nd):
-        p, c4 = os.path.join(out_dir, f"perf_{v}.jsonl"), os.path.join(out_dir, f"c4_{nd}.txt")
+        p, c4 = os.path.join(out_dir, f"perf_{v}.jsonl"), os.path.join(out_dir, f"c4_{v}.txt")   # 4 streams as shipped (methodology rule 4)
+        if not os.path.exists(c4):   # a job written before the rule: the undrafted variant's run
+            c4 = os.path.join(out_dir, f"c4_{nd}.txt")
         return loom_sessions(read_rows(p) if os.path.exists(p) else [], c4 if os.path.exists(c4) else None)[0]
     old, new = side("fun", "funnd"), side("staging", "stagingnd")
     out = {}
@@ -65,7 +67,7 @@ def steps(near, to, have, rot):
         if g not in near:
             continue
         for v in abba(to, start)[2 * have:]:
-            out.append({"short": f"perf:{v}:1", "long": f"perf:{v}:1:long", "c4": f"c4:{v}nd"}[g])
+            out.append({"short": f"perf:{v}:1", "long": f"perf:{v}:1:long", "c4": f"c4:{v}"}[g])
     return out
 
 

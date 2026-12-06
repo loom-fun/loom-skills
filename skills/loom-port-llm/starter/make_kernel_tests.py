@@ -41,6 +41,8 @@ def q8_ref(xs):
 
 
 cfg = json.load(open(sys.argv[1])); out = sys.argv[2]; os.makedirs(out, exist_ok=True)
+from formats import local_config  # noqa: E402
+cfg = local_config(cfg, sys.argv[1])   # a package's llm_config.json names its files (parameter/<name>)
 from qwen4exp import gen_qwen4exp  # noqa: E402
 if cfg.get("arch") == gen_qwen4exp.ARCH and not gen_qwen4exp.applies(cfg):   # the generic generator's keys, as build.py fills them
     gen_qwen4exp.generic(cfg)   # (gdn.output_gate "sigmoid", qkv_gate, hc, ...): the references follow the built kernels
@@ -363,6 +365,40 @@ for li in range(cfg["layers"]):
   %y = check.generate.fill value(0.0) : tensor<4x{n}xf32>
   kernel.launch @g_mv_{fmt}_k{K}_t4[%n, %t](%n, %t, %acc, %x, %w{sa}, %y) : [index, index](index, index, i32, tensor<4x{K}xf32>, {wt}{st}, tensor<4x{n}xf32>)
   check.expect.close actual(%y) expected(%e) atol(2.0e-3) rtol(2.0e-3) nan(different) : tensor<4x{n}xf32>
+  check.return
+}}
+""")
+# 2''. choice prefill.gdn.ab_live (gen_ab_live): the alpha/beta matvec g_mv_f32_k<H>_t4_lv vs the plain kernel, bit-exact. The build stores
+# alpha/beta as f32 (ggml_prep splits ssm_beta_alpha), so the case uses random f32 weights of the model's shape (v_heads x hidden).
+# 301 tokens (a partial last group); dead rows: one all-dead group (100-103), a dead row inside a live group (205), and the tail
+# from 210 (a mixed group 208-211, then all-dead groups). Rows of all-dead groups carry h = 0, so the plain kernel writes 0 there
+# and the _lv kernel (which writes nothing) must match it exactly; the _negcontrol keeps random h on those rows, so the plain
+# kernel's values differ from the untouched zeros: it must FAIL.
+import gen_ab_live
+if cfg.get("gdn") and gen_ab_live.on():
+    n, K, tl = cfg["gdn"]["v_heads"], H, 301
+    rng_al = np.random.default_rng(301)   # its own stream: the shared rng's draws (every later case's data) stay as without the choice
+    wv = rng_al.standard_normal((n, K)).astype(np.float32).view(np.int8).reshape(-1); wt = ty(wv)
+    live = np.ones(tl, bool); live[100:104] = False; live[205] = False; live[210:] = False
+    grp = np.array([live[g:g + 4].any() for g in range(0, tl, 4)])
+    hx = rng_al.standard_normal((tl, K)).astype(np.float32); h0 = hx.copy()
+    for gi in np.flatnonzero(~grp):
+        h0[4 * gi:4 * gi + 4] = 0
+    info = np.zeros((tl, 4), np.int32); info[live, 2] = 1
+    save("ab_live_w", wv); save("ab_live_h0", h0); save("ab_live_hx", hx); save("ab_live_info", info)
+    for cn, hn in (("", "h0"), ("_negcontrol", "hx")):
+        cases.append(f"""check.case public @mv_ab_live{cn} {{
+  %n = check.literal value({n}) : index
+  %t = check.literal value({tl}) : index
+  %acc = check.literal value(0) : i32
+  %w = check.file.read.npy path("ab_live_w.npy") : {wt}
+  %x = check.file.read.npy path("ab_live_{hn}.npy") : tensor<{tl}x{K}xf32>
+  %info = check.file.read.npy path("ab_live_info.npy") : tensor<{tl}x4xi32>
+  %yb = check.generate.fill value(0.0) : tensor<{tl}x{n}xf32>
+  %yn = check.generate.fill value(0.0) : tensor<{tl}x{n}xf32>
+  kernel.launch @g_mv_f32_k{K}_t4[%n, %t](%n, %t, %acc, %x, %w, %yb) : [index, index](index, index, i32, tensor<{tl}x{K}xf32>, {wt}, tensor<{tl}x{n}xf32>)
+  kernel.launch @g_mv_f32_k{K}_t4_lv[%n, %t](%n, %t, %acc, %x, %w, %yn, %info) : [index, index](index, index, i32, tensor<{tl}x{K}xf32>, {wt}, tensor<{tl}x{n}xf32>, tensor<{tl}x4xi32>)
+  check.expect.approximate actual(%yn) expected(%yb) atol(0.0) rtol(0.0) nan(different) : tensor<{tl}x{n}xf32>, tensor<{tl}x{n}xf32>
   check.return
 }}
 """)
@@ -4617,11 +4653,14 @@ if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1" and not cfg["moe"]
         for n_, nm_ in (("wg", "ffn_gate_exps"), ("wu", "ffn_up_exps"), ("wd", "ffn_down_exps")):
             save(f"{tg}_{n_}", raw(b + nm_ + ".weight"))
         gt_, dt_d = ty(raw(b + "ffn_gate_exps.weight")), ty(raw(b + "ffn_down_exps.weight"))
-        for kind, t in (("v", 4), ("c", 16), ("a", 40)):
+        # v2 / v3: 2- and 3-row verify rows (draft depth 1 / 2)
+        for kind, t in (("v", 4), ("v2", 2), ("v3", 3), ("c", 16), ("a", 40)):
             ids = np.stack([rng.choice(_Ed, _KUd, replace=False) for _ in range(t)]).astype(np.int32)
-            if kind == "v":
-                ids[1] = ids[0][::-1]; ids[2, :_KUd // 2] = ids[0, _KUd // 2:]
-                if len(set(ids[2].tolist())) < _KUd:
+            if kind[0] == "v":
+                ids[1] = ids[0][::-1]
+                if t > 2:
+                    ids[2, :_KUd // 2] = ids[0, _KUd // 2:]
+                if t > 2 and len(set(ids[2].tolist())) < _KUd:
                     ids[2] = np.roll(ids[0], _KUd // 2)
             elif kind == "c":
                 ids[::2] = ids[0][None, ::-1]
@@ -4668,9 +4707,60 @@ if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1" and not cfg["moe"]
   check.return
 }}
 """)
-            if kind == "v":   # negative control: the dedup gate/up output against zeros must FAIL
-                _c = cases[-1].replace(f"@moe_dedup_v_{li} {{", f"@moe_dedup_negcontrol_{li} {{\n  %zact = check.generate.fill value(0.0) : tensor<{ta}x{_FEd}xf32>", 1)
+            if kind in ("v", "v3"):   # negative control: the dedup gate/up output against zeros must FAIL
+                _c = cases[-1].replace(f"@moe_dedup_{kind}_{li} {{", f"@moe_dedup_{kind}_negcontrol_{li} {{\n  %zact = check.generate.fill value(0.0) : tensor<{ta}x{_FEd}xf32>", 1)
                 cases.append(_c.replace("expected(%eact)", "expected(%zact)", 1))
+        # choice moe.decode.dedup_live: the _lv copies on a 3-row verify padded to 4 rows (%info word 2 = 0 on row 3, whose
+        # route repeats row 0's experts, so a padding assignment would share their owners). Live assignments: the float64
+        # reference; padding ones: never written (the zero fill). Negative control: every row live must FAIL (row 3 written).
+        lvn = [n_ + "_lv" for n_ in (gname, dname)]
+        if all(f'kernel.def export("{n_}")' in _pkg_llm_text() for n_ in lvn):
+            t, ta = 4, 4 * _KUd
+            ids = np.stack([rng.choice(_Ed, _KUd, replace=False) for _ in range(t)]).astype(np.int32)
+            ids[1] = ids[0][::-1]; ids[3] = ids[0]
+            hx = rng.standard_normal((t, H)).astype(np.float32); hq = q8_ref(hx).astype(np.float64)
+            W = {e: (_exp(b + "ffn_gate_exps.weight", e, _FEd), _exp(b + "ffn_up_exps.weight", e, _FEd),
+                     _exp(b + "ffn_down_exps.weight", e, H)) for e in set(ids.reshape(-1).tolist())}
+            act = np.zeros((ta, _FEd)); ys = np.zeros((ta, H))
+            for a in range(3 * _KUd):
+                wg_, wu_, _ = W[int(ids.reshape(-1)[a])]
+                g = wg_ @ hq[a // _KUd]; u = wu_ @ hq[a // _KUd]
+                act[a] = g / (1 + np.exp(-g)) * u
+            aq = q8_ref(act.astype(np.float32)).astype(np.float64)
+            for a in range(3 * _KUd):
+                ys[a] = W[int(ids.reshape(-1)[a])][2] @ aq[a]
+            info = np.zeros((t, 4), np.int32); info[:3, 2] = 1; info_all = info.copy(); info_all[:, 2] = 1
+            sx = f"{tg}_p"
+            for n_, a_ in (("h", hx), ("ids", ids), ("act", act.astype(np.float32)), ("ys", ys.astype(np.float32)),
+                           ("info", info), ("info_all", info_all)):
+                save(f"{sx}_{n_}", a_)
+            for cname, inf in ((f"moe_dedup_live_{li}", "info"), (f"moe_dedup_live_negcontrol_{li}", "info_all")):
+                cases.append(f"""check.case public @{cname} {{
+  %t = check.literal value({t}) : index
+  %ta = check.literal value({ta}) : index
+  %nFE = check.literal value({_FEd}) : index
+  %nH = check.literal value({H}) : index
+  %h = check.file.read.npy path("{sx}_h.npy") : tensor<{t}x{H}xf32>
+  %ids = check.file.read.npy path("{sx}_ids.npy") : tensor<{t}x{_KUd}xi32>
+  %info = check.file.read.npy path("{sx}_{inf}.npy") : tensor<{t}x4xi32>
+  %wg = check.file.read.npy path("{tg}_wg.npy") : {gt_}
+  %wu = check.file.read.npy path("{tg}_wu.npy") : {gt_}
+  %wd = check.file.read.npy path("{tg}_wd.npy") : {dt_d}
+  %eact = check.file.read.npy path("{sx}_act.npy") : tensor<{ta}x{_FEd}xf32>
+  %eys = check.file.read.npy path("{sx}_ys.npy") : tensor<{ta}x{H}xf32>
+  %hq = check.generate.fill value(0) : tensor<{t}x{2 * H}xi8>
+  %act = check.generate.fill value(0.0) : tensor<{ta}x{_FEd}xf32>
+  %actq = check.generate.fill value(0) : tensor<{ta}x{2 * _FEd}xi8>
+  %ys = check.generate.fill value(0.0) : tensor<{ta}x{H}xf32>
+  kernel.launch @g_quant_q8[%t, %nH](%t, %nH, %h, %hq) : [index, index](index, index, tensor<{t}x{H}xf32>, tensor<{t}x{2 * H}xi8>)
+  kernel.launch @{lvn[0]}[%nFE, %ta](%nFE, %ta, %ids, %hq, %wg, %wu, %act, %info) : [index, index](index, index, tensor<{t}x{_KUd}xi32>, tensor<{t}x{2 * H}xi8>, {gt_}, {gt_}, tensor<{ta}x{_FEd}xf32>, tensor<{t}x4xi32>)
+  kernel.launch @g_quant_q8[%ta, %nFE](%ta, %nFE, %eact, %actq) : [index, index](index, index, tensor<{ta}x{_FEd}xf32>, tensor<{ta}x{2 * _FEd}xi8>)
+  kernel.launch @{lvn[1]}[%nH, %ta](%nH, %ta, %ids, %actq, %wd, %ys, %info) : [index, index](index, index, tensor<{t}x{_KUd}xi32>, tensor<{ta}x{2 * _FEd}xi8>, {dt_d}, tensor<{ta}x{H}xf32>, tensor<{t}x4xi32>)
+  check.expect.close actual(%act) expected(%eact) atol({2e-3 * float(np.abs(act).mean()):.3g}) rtol(2.0e-3) nan(different) : tensor<{ta}x{_FEd}xf32>
+  check.expect.close actual(%ys) expected(%eys) atol({5e-3 * float(np.abs(ys).mean()):.3g}) rtol(5.0e-3) nan(different) : tensor<{ta}x{H}xf32>
+  check.return
+}}
+""")
         print(f"moe dedup layer {li}: {gname} dedup={_moe_dd_kernel(gname)}, {dname} dedup={_moe_dd_kernel(dname)}")
 # decode.verify.fuse (gen_pstep.py): every g_pmv_* kernel of this build on synthetic split planes (MXFP4 nibbles "pairs" order + E8M0
 # scales), float64 references over llama.cpp's q8_1 activations of the kernel's own producer (f32 rows, silu(f) * u, rmsnorm(x) * w).
@@ -5320,6 +5410,7 @@ if cfg.get("hc") and not KS:   # choice prefill.hc.rebuild: the %huge HC mixer c
     cases = hc_ktest.cmb_cases(cfg, cases, out, _pkg_llm_text())   # choice moe.prefill.hc_combine
     cases = hc_ktest.pt_cases(cfg, cases, out, _pkg_llm_text())   # choice prefill.hc.post_tok
     cases = hc_ktest.dsk_cases(cfg, cases, out, _pkg_llm_text())   # choice prefill.hc.post_skip
+    cases = hc_ktest.kl_cases(cfg, cases, out, _pkg_llm_text())   # choice prefill.hc.mix_tail
 if not KS and "// gen_xpad " in (_pkg_llm_text() or ""):   # choice prefill.gemm.xpad: the padded-row copies (gen_xpad.py)
     import xpad_ktest  # noqa: E402
     cases = xpad_ktest.kernel_cases(cases, out, _pkg_llm_text())

@@ -32,7 +32,7 @@ class LogitsJobs(unittest.TestCase):
     def test_strix(self):
         j = jobs("--device", "strix-halo", "--ref", "origin/x", "--bundle", "https://e/x.tgz", "ab" * 32, SLUG)["jobs"][0]
         v = {x["name"]: x for x in j["variants"]}
-        self.assertEqual((v["staging"]["ref"], v["stagingnd"]["ref"], "ref" in v["fun"], "build" in v["fun"]), ("origin/x", "origin/x", False, False))
+        self.assertEqual((v["staging"]["ref"], "ref" in v["fun"], "build" in v["fun"]), ("origin/x", False, False))
         self.assertEqual(j["steps"][-2:], ["logits:staging", "gufo:staging"])
         self.assertIn("perf:fun:1", j["steps"])
         self.assertEqual(j["bundle"], {"url": "https://e/x.tgz", "sha256": "ab" * 32})

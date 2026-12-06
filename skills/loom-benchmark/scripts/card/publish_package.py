@@ -89,17 +89,28 @@ def refuse_dirty(cfgp, allow=False):
                  f"(scope.json / llm_config choices), or pass --allow-dirty")
 
 
-def portable_config(cfg):
-    """Strip build-machine checkpoint paths from package and saved generator configs."""
-    def base(d, k):
-        if isinstance(d, dict) and isinstance(d.get(k), str):
-            d[k] = os.path.basename(d[k])
-    base(cfg, "gguf"); base(cfg.get("vision"), "mmproj")
-    if isinstance(cfg.get("weights"), dict):   # a safetensors package (inspect_safetensors.py): the file names only
-        cfg["weights"] = {"format": cfg["weights"]["format"], "files": [os.path.basename(p) for p in cfg["weights"]["files"]]}
-    for k in ("draft", "drafter", "assistant", "mtp"):
-        base(cfg.get(k), "gguf")
-    return cfg
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "loom-port-llm", "starter"))
+from formats import portable_config  # noqa: E402  (build.py writes llm_config*.json through it too)
+
+# A build-machine path in a file the repo would hold (a config naming /home/<user>/... or /tmp/...): never published.
+LOCAL_PATH = re.compile(r"(?<![\w.~-])/(?:home|tmp)/")
+TEXT = (".json", ".md", ".loom", ".txt", ".jinja", ".lock")
+
+
+def publish_problems(out, files):
+    """Why the files of OUT about to be uploaded may not be published: weights (parameter/, *.gguf: loom-fetch gets them from
+    their origins) or a build-machine path in a text file. [] = none."""
+    bad = []
+    for f in sorted(files):
+        if SKIP.match(f):
+            bad.append(f"{f}: weights and build leftovers are not uploaded (publish_package.py prepare leaves them out)")
+        elif f.endswith(TEXT):
+            with open(os.path.join(out, f), encoding="utf-8", errors="replace") as fh:
+                for n, line in enumerate(fh, 1):
+                    if LOCAL_PATH.search(line):
+                        bad.append(f"{f}:{n}: a build-machine path ({LOCAL_PATH.search(line).group(0)}...): rerun prepare, or rebuild")
+                        break
+    return bad
 
 
 def cmd_prepare(a):
@@ -143,7 +154,7 @@ def cmd_prepare(a):
         json.dump(card, f, indent=1)
         f.write("\n")
     # Saved generator configs are shipped too; none should retain build-machine paths.
-    cfg_paths = [os.path.join(out, "llm_config.json"),
+    cfg_paths = [*sorted(glob.glob(os.path.join(out, "llm_config*.json"))),   # every program set's (llm_config_r9700.json)
                  *sorted(glob.glob(os.path.join(out, "gen", "*cfg.json")))]
     for cfgp in cfg_paths:
         with open(cfgp, encoding="utf-8") as f:
@@ -302,6 +313,9 @@ def cmd_upload(a):
     xsj_programs = check_card_text(a.out, a.repo)
     write_stats_marker(a.out)
     local = {os.path.relpath(os.path.join(r, f), a.out).replace(os.sep, "/") for r, _, fs in os.walk(a.out) for f in fs}
+    bad = publish_problems(a.out, [f for f in local if not a.card_only or f in CARD or f == "model.json"])
+    if bad:
+        sys.exit("refusing to upload " + a.out + ":\n  " + "\n  ".join(bad))
     if a.dry_run:
         files = sorted(f for f in local if not a.card_only or f in CARD)
         print(f"dry run: would upload {len(files)} files to https://huggingface.co/{a.repo}"

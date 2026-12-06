@@ -49,6 +49,7 @@ def _xp_case(case, xp, out, neg=False):
     if not pads:
         return None
     outs = set(re.findall(r"actual\((%\w+)\)", case))
+    exps = set(re.findall(r"expected\((%\w+)\)", case)) & set(pads)   # a padded output compared with another one
     ren = {}   # an input (read from a file) that other launches take unpadded: the xp launches take a padded copy, %<name>_xpc
     for i, k, args, tys in launches:   # every launch that takes a padded output must take it padded
         for j, a in enumerate(args):
@@ -80,7 +81,7 @@ def _xp_case(case, xp, out, neg=False):
             a = np.full((rows, inner), float(mg.group(1)), np.float16)
         else:
             return None
-        fill = SENTINEL if v in outs else np.nan
+        fill = SENTINEL if v in outs or v in exps else np.nan
         fn = f"{name}_xp_{v[1:]}"
         np.save(os.path.join(out, fn + ".npy"), np.concatenate([a, np.full((rows, p), fill, np.float16)], 1))
         lines[d[0]] = f'{l[:len(l) - len(l.lstrip())]}{ren.get(v, v)} = check.file.read.npy path("{fn}.npy") : {new_ty[v]}'
@@ -90,6 +91,9 @@ def _xp_case(case, xp, out, neg=False):
                 if not me:
                     continue
                 e = me.group(1)
+                if e in pads:   # the expected value is another padded output of the case (two kernels compared): its pad keeps the sentinel too
+                    lines[i] = re.sub(r" : [^:]*$", lambda m_: " : " + ", ".join([new_ty[v]] * m_.group(0).count("tensor<")), x)
+                    continue
                 de = [j for j, y in enumerate(lines) if re.match(r'\s*%s = check\.file\.read\.npy path\("([^"]+)\.npy"\)' % re.escape(e), y)]
                 if len(de) != 1:
                     return None
