@@ -21,13 +21,6 @@
      "name": "staging"
     },
     {
-     "name": "funnd",
-     "card": "loom-fun/ggml-org-Qwen3-4B-loom",
-     "execution": {
-      "draft_depth": 0
-     }
-    },
-    {
      "name": "stagingnd",
      "execution": {
       "draft_depth": 0
@@ -51,10 +44,11 @@
     "perf:fun:1:long",
     "perf:fun:1:long",
     "perf:staging:1:long",
-    "c4:funnd",
+    "c4:fun",
+    "c4:staging",
+    "c4:staging",
+    "c4:fun",
     "c4:stagingnd",
-    "c4:stagingnd",
-    "c4:funnd",
     "textmatch:fun",
     "textmatch:staging",
     "func:staging",
@@ -63,9 +57,11 @@
     "llama@rocm.np1:3",
     "llama@rocm.np1:3:long",
     "llamac4@rocm.nodraft",
+    "llamac4@rocm",
     "llama@vulkan.np1:3",
     "llama@vulkan.np1:3:long",
-    "llamac4@vulkan.perslot.nodraft"
+    "llamac4@vulkan.perslot.nodraft",
+    "llamac4@vulkan"
    ]
   }
  ],

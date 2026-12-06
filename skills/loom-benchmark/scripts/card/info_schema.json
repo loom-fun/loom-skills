@@ -128,7 +128,10 @@
               "type": "object",
               "additionalProperties": {
                "type": "object", "required": ["baseline"],
-               "properties": {"baseline": {"type": ["number", "null"]}, "baseline_runs": {"type": "array", "items": {"type": "number"}}}
+               "properties": {"baseline": {"type": ["number", "null"]}, "baseline_runs": {"type": "array", "items": {"type": "number"}},
+                              "loom_load": {"enum": ["preset", "nodraft"], "description": "streams4: the Loom load measured: the shipped preset (methodology rule 4; its drafting gate decides per stream count) or the draft_depth 0 variant (devlab_perf.sh c4:nodraft). Absent: measured before the rule recorded it (the draft_depth 0 variant)"},
+    "baseline_drafting": {"$ref": "#/$defs/baseline_drafting"}, "baseline_alternative": {"$ref": "#/$defs/baseline_alternative"},
+                              "baseline_from": {"type": "object", "required": ["date", "source"], "description": "Present when this row's llama.cpp value was measured in another job than the Loom value (a Loom-only job, make_info.py perf --baseline-from-info): the date and source id of the session that measured it. Absent: both come from this session (the same job).", "properties": {"date": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}, "source": {"type": "string"}}}}
               }
              }
             }
@@ -263,9 +266,14 @@
      "description": "Present when this row's llama.cpp value was measured in another job than the Loom value (a Loom-only job, make_info.py perf --baseline-from-info): the date and source id of the session that measured it. Absent: both come from this session (the same job).",
      "properties": {"date": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}, "source": {"type": "string"}}
     },
+    "loom_load": {"enum": ["preset", "nodraft"], "description": "streams4: the Loom load measured: the shipped preset (methodology rule 4; its drafting gate decides per stream count) or the draft_depth 0 variant (devlab_perf.sh c4:nodraft). Absent: measured before the rule recorded it (the draft_depth 0 variant)"},
+    "baseline_drafting": {"$ref": "#/$defs/baseline_drafting"},
+    "baseline_alternative": {"$ref": "#/$defs/baseline_alternative"},
     "acceptance": {"type": "number", "minimum": 0, "maximum": 1, "description": "speculative decoding: accepted / proposed drafted tokens of this metric's own Loom requests (median over the sessions of each session's median, mean of the runs in a session without aggregate; perf.py, c4_steady.py), the acceptance its roofline ceiling counts"}
    }
   },
+  "baseline_drafting": {"enum": ["drafted", "undrafted"], "description": "streams4: the load of the baseline engine whose value this is (methodology rule 4: measured with and without its drafting at 4 slots, the faster counts; make_info.py perf --c4-llama-drafted). Absent: measured undrafted only"},
+  "baseline_alternative": {"type": "object", "required": ["drafting", "baseline"], "description": "streams4: the slower load of the baseline engine (diagnostic; not the card's value), or the drafted load the engine could not run (baseline null, reason)", "properties": {"drafting": {"enum": ["drafted", "undrafted"]}, "baseline": {"type": ["number", "null"]}, "baseline_runs": {"type": "array", "items": {"type": "number"}}, "reason": {"type": "string"}}},
   "gate": {
    "type": "object", "required": ["status", "level", "date", "source", "detail"],
    "properties": {
@@ -286,6 +294,7 @@
     "acceptance": {"type": "number", "minimum": 0, "maximum": 1, "description": "drafted rows: the acceptance this ceiling counts"},
     "acceptance_from": {"enum": ["session", "spec_gate"], "description": "session: measured in the same session as the card's value of this row; spec_gate: the spec gate's (its text can accept more or less than the row's)"},
     "tokens_per_pass": {"type": "number", "description": "drafted rows: 1 + acceptance x depth"},
+    "depth": {"type": "integer", "minimum": 1, "description": "a drafted 4-stream row whose verify passes check fewer drafts per stream than the preset's depth (the occupancy gate's draft.gate.occ_depth): the depth its tokens_per_pass counts"},
     "basis": {"enum": ["shared-experts"], "description": "mixture-of-experts 4-stream row: the ceiling assumes the four streams route to the same experts (the hard bound a run may not exceed)"}
    }
   },

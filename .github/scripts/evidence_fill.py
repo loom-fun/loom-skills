@@ -8,7 +8,7 @@ usage: evidence_fill.py --package PKG --gpu GPU [--info INFO.json] [--job JOBDIR
            llama.cpp and Gufo rows count for the build they were measured with (methodology rule 17)
   JOBDIR   a downloaded devlab-perf job artifact (gh run download RUN -D DIR; DIR/devlab-perf-JOB) run on GPU: every variant whose
            programs_sha256_<V>.txt is the package's, served with the same settings and SDK, gives the evidence its files hold
-           (func_V.json, ktest_V.log, gates_V/gates.json, perf_V.jsonl, c4_V.txt undrafted, profile_V_*.md)
+           (func_V.json, ktest_V.log, gates_V/gates.json, perf_V.jsonl, c4_V.txt of the shipped preset, profile_V_*.md)
   -o       merged into HAVE.json as {SLUG: {GPU: {"programs_sha256", "have": [...], "add": [...], "sources": {...}}}}, which
            device_jobs.py / ab_jobs.py --preset fill --have read
 
@@ -55,8 +55,9 @@ def compare(pkg_ex, got_ex, ignore=()):
     return False, sorted(diff)
 
 
-def from_info(info, gpu, programs, need_sessions):
-    """{class: why} the card's evidence covers on GPU for PROGRAMS."""
+def from_info(info, gpu, programs, need_sessions, drafts=True):
+    """{class: why} the card's evidence covers on GPU for PROGRAMS. DRAFTS: the package drafts (llm_config.json draft): its 4-stream
+    row measures the shipped preset (methodology rule 4), so a stored row of the draft_depth 0 variant does not stand for it."""
     view = card_lib.gpu_view(info, gpu)
     out = {}
     gates = view.get("gates") or {}
@@ -79,15 +80,20 @@ def from_info(info, gpu, programs, need_sessions):
         out["perf"] = "card: short rows on these programs"
     if rows(LONG):
         out["perf_long"] = "card: long rows on these programs"
-    if "streams4" in shown and "streams4" not in stale and shown["streams4"][0].get("loom") is not None:
-        out["c4"] = "card: streams4 on these programs"
+    s4 = shown.get("streams4", ({}, None))[0]
+    if "streams4" not in stale and s4.get("loom") is not None and (s4.get("loom_load") == "preset" or not drafts):
+        out["c4"] = "card: streams4 on these programs (the shipped preset)"
     base = perf.get("baseline") or {}
     # a stored baseline session stands for every row it ran (a cell it could not run, e.g. beyond llama.cpp's context, stays as recorded)
     if base.get("name") == "llama.cpp" and base.get("version") and any(m.get("baseline") is not None for m, _ in shown.values()):
         out["llama_rocm:" + base["version"].split("/")[-1]] = f"card: llama.cpp {base['version']} rows (rule 17)"
+    if base.get("name") == "llama.cpp" and base.get("version") and (s4.get("baseline_drafting") or not drafts):   # 4 streams both ways (rule 4)
+        out["llama_rocm_c4:" + base["version"].split("/")[-1]] = f"card: llama.cpp {base['version']} 4 streams (rule 4)"
     vk = (perf.get("baselines") or {}).get("vulkan") or {}
     if (vk.get("baseline") or {}).get("version") and vk.get("session", {}).get("metrics"):
         out["llama_vulkan:" + vk["baseline"]["version"].split("/")[-1]] = f"card: llama.cpp {vk['baseline']['version']} rows (rule 17)"
+        if vk["session"]["metrics"].get("streams4", {}).get("baseline_drafting") or not drafts:
+            out["llama_vulkan_c4:" + vk["baseline"]["version"].split("/")[-1]] = f"card: llama.cpp {vk['baseline']['version']} 4 streams (rule 4)"
     gf = (perf.get("baselines") or {}).get("gufo") or {}   # the Gufo column: its rows stand for the Gufo release they were measured with
     if (gf.get("baseline") or {}).get("version") and (gf.get("session") or {}).get("metrics"):
         out["gufoperf:" + gf["baseline"]["version"]] = f"card: Gufo {gf['baseline']['version']} rows (rule 17)"
@@ -125,7 +131,7 @@ def perf_sessions(path):
     return short, long_
 
 
-def from_job(job, gpu, programs, pkg_ex, pkg_sdk, need_sessions):
+def from_job(job, gpu, programs, pkg_ex, pkg_sdk, need_sessions, drafts=True):
     """({class: why}, add, notes) a job artifact directory covers for the package (same programs, settings and SDK)."""
     out, add, notes = {}, [], []
     for f in sorted(glob.glob(os.path.join(job, "programs_sha256_*.txt"))):
@@ -147,10 +153,11 @@ def from_job(job, gpu, programs, pkg_ex, pkg_sdk, need_sessions):
             continue
         tag = f"job {os.path.basename(os.path.normpath(job))} variant {v}"
         notes.append(f"{job}: variant {v} measured these programs: ingest with make_info.py ... --fetched-programs \"$(cat {stamp})\"")
-        same, extra = compare(pkg_ex, got_ex, ignore=("draft_depth",))
-        undrafted = (got_ex.get("draft_depth") or 0) == 0
-        if same and undrafted and read(os.path.join(job, f"c4_{v}.txt")):
-            out["c4"] = f"{tag}: c4_{v}.txt (undrafted)"
+        # 4 streams measure the shipped preset (methodology rule 4): a variant serving the package's settings; the draft_depth 0 variant
+        # only for a package that does not draft (the same load)
+        same, extra = compare(pkg_ex, got_ex, ignore=() if drafts else ("draft_depth",))
+        if same and read(os.path.join(job, f"c4_{v}.txt")):
+            out["c4"] = f"{tag}: c4_{v}.txt (the shipped preset)"
             add += extra
         same, extra = compare(pkg_ex, got_ex)
         if not same:
@@ -197,16 +204,18 @@ def main(argv=None):
     model = json.load(open(os.path.join(a.package, "model.json")))
     pkg_ex = served_execution(model, a.gpu)
     cfg = os.path.join(a.package, "llm_config.json")
-    pkg_sdk = (json.load(open(cfg)).get("sdk") or {}) if os.path.exists(cfg) else {}
+    pkg_cfg = json.load(open(cfg)) if os.path.exists(cfg) else {}
+    pkg_sdk = pkg_cfg.get("sdk") or {}
+    drafts = bool(pkg_cfg.get("draft") or pkg_cfg.get("drafter"))
     info_path = a.info or os.path.join(a.package, "info.json")
     info = card_lib.load_info(info_path) if os.path.exists(info_path) else None
     slug = a.slug or (info or {}).get("repo", "").split("/")[-1] or os.path.basename(os.path.normpath(a.package))
 
     have, add, notes = {}, [], []
     if info:
-        have.update(from_info(info, a.gpu, programs, a.sessions))
+        have.update(from_info(info, a.gpu, programs, a.sessions, drafts))
     for job in a.job:
-        got, extra, n = from_job(job, a.gpu, programs, pkg_ex, pkg_sdk, a.sessions)
+        got, extra, n = from_job(job, a.gpu, programs, pkg_ex, pkg_sdk, a.sessions, drafts)
         for k, why in got.items():
             have.setdefault(k, why)
         add += extra
@@ -216,7 +225,8 @@ def main(argv=None):
     print(f"{slug} on {a.gpu}, programs {programs[:12]}:", file=sys.stderr)
     card = next((m for m in json.load(open(NIGHTLY))["models"] if m["repo"].split("/")[-1] == slug), None)
     gufo = job_presets.gufo_version(card, a.gpu)
-    for k in ("func", "ktest", "gates", "profile", "perf", "perf_long", "c4", "llama_rocm", "llama_vulkan") + (("gufoperf",) if gufo else ()):
+    for k in ("func", "ktest", "gates", "profile", "perf", "perf_long", "c4", "llama_rocm", "llama_vulkan", "llama_rocm_c4", "llama_vulkan_c4") \
+            + (("gufoperf",) if gufo else ()):
         got = [h for h in have if h == k or h.startswith(k + ":")]
         line = "; ".join(have[h] for h in got) if got else "MISSING"
         if k == "gufoperf" and f"gufoperf:{gufo}" not in have:   # rows of another release do not count (job_presets.have_for)

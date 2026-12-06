@@ -117,6 +117,11 @@ class StrixCard(unittest.TestCase):
         have = os.path.join(d, "have.json")
         loom = ["func", "ktest", "gates:dev", "perf", "perf_long", "c4", "llama_rocm:b1397", "llama_vulkan:b12211"]
         json.dump({QWEN4: {"strix-halo": {"have": loom, "add": []}}}, open(have, "w"))
+        j = strix("--baselines", "--preset", "fill", "--have", have, QWEN4)   # llama.cpp's 4 streams not yet measured both ways (rule 4)
+        self.assertEqual(j["steps"], ["gufoperf:1"] * 3 + ["gufoperf:1:long"] * 3 + ["gufoc4", "llamac4@rocm.nodraft", "llamac4@rocm",
+                                                                                     "llamac4@vulkan.perslot.nodraft", "llamac4@vulkan"])
+        loom += ["llama_rocm_c4:b1397", "llama_vulkan_c4:b12211"]
+        json.dump({QWEN4: {"strix-halo": {"have": loom, "add": []}}}, open(have, "w"))
         j = strix("--baselines", "--preset", "fill", "--have", have, QWEN4)
         self.assertEqual(j["steps"], ["gufoperf:1"] * 3 + ["gufoperf:1:long"] * 3 + ["gufoc4"])
         self.assertIn("gufo", j)

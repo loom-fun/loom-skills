@@ -4,7 +4,8 @@
 The choice comes from skills/loom-benchmark/data/drafting_classification.json (work/baselines/CLASSIFICATION.md has the provenance):
 MTP head in the card's GGUF > DFlash/assistant drafter published for this exact model (maker or Z-Lab) > no drafting. Never n-gram,
 never a drafter trained for another model, never "whatever is faster". Loom keeps its tuned depth; llama.cpp uses the drafter's
-upstream-recommended n-max, else its own default. streams4 is loaded without drafting on both engines.
+upstream-recommended n-max, else its own default. streams4 drafts when that is faster: Loom serves its shipped preset (whose
+drafting gate decides per stream count), llama.cpp is measured with and without its drafting at 4 slots and the faster counts.
 
   matched_spec.py LOOM-FUN/REPO       the llama.cpp server arguments ("{drafter}" = the card's drafter GGUF; empty: no drafting)
   matched_spec.py LOOM-FUN/REPO --choice    mtp | dflash | assist | none
@@ -41,15 +42,25 @@ def vllm_spec(repo):
 
 
 # THE per-row drafting table (final rule): the 1-stream rows (decode, decode_2k, decode_32k, prefill_*) load each engine once with
-# the card's drafting choice; streams4 is loaded without drafting on every engine (the one allowed load-time exception).
+# the card's drafting choice; streams4 drafts when that is faster (None: decided by speed, not by the table): Loom serves its shipped
+# preset, whose drafting gate decides; llama.cpp is measured with and without its drafting flags at 4 slots, the faster one counts.
 ROWS = {"decode": 1, "decode_2k": 1, "decode_32k": 1, "prefill_1k": 1, "prefill_2k": 1, "prefill_4k": 1, "prefill_8k": 1,
         "prefill_16k": 1, "prefill_32k": 1, "streams4": 4}   # row -> concurrent streams
 
 
+def drafts(repo):
+    """Whether the card drafts (its classified choice is not "none"); a card not classified: no."""
+    try:
+        return classification(repo)["choice"] != "none"
+    except KeyError:
+        return False
+
+
 def row_states(repo):
-    """{row: True|False}: whether drafting is loaded for that row, for BOTH engines."""
+    """{row: True|False|None}: whether drafting is loaded for that row, for BOTH engines; None (streams4 of a drafting card): drafting
+    when it is faster (either load complies). A card without drafting loads none anywhere."""
     on = classification(repo)["choice"] != "none"
-    return {row: on and streams == 1 for row, streams in ROWS.items()}
+    return {row: (None if on else False) if streams > 1 else on for row, streams in ROWS.items()}
 
 
 def violations(repo, cfg):
@@ -75,7 +86,7 @@ def rule_violations(repo, cfg=None, llama_args=None, row_loads=None):
             out.append(f"llama.cpp {bk} spec type {have or 'none'}, the classification says {stype or 'none'}")
     for row, load in (row_loads or {}).items():
         for eng, on in load.items():
-            if on != row_states(repo)[row]:
+            if row_states(repo)[row] is not None and on != row_states(repo)[row]:
                 out.append(f"{eng} loaded {'with' if on else 'without'} drafting for {row} (the rule says {'with' if row_states(repo)[row] else 'without'}: no per-row toggles)")
     return out
 
