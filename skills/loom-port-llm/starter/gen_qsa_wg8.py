@@ -22,6 +22,9 @@ import re
 # QSA_WG8_ST=128: only waves 0-3 store (32 dims of a key per thread; waves 4-7 load the same rows, unused), so the
 # softmax waves (4, 5) store nothing in their phase.
 ST = int(os.environ.get("QSA_WG8_ST", "256") or 256)
+# bench-only probes (wrong results): "load" drops S, softmax and PV (the K/V gather floor); "compute" reads every key
+# from position 0 (cache-resident rows: the compute floor).
+PROBE = os.environ.get("QSA_WG8_PROBE", "")
 # which staged rows of keys past the list / subtile are zeroed (as the 4-wave kernel does): "kv", "v" or "" (none).
 # (K rows of such keys only meet masked scores; V rows meet P = 0, but WMMA rounding still sees them: zero V.)
 ZERO = os.environ.get("QSA_WG8_ZERO", "v")
@@ -210,7 +213,7 @@ def wg8_tiles(geo, t, pack, kt):
 {ind}%uin{s} = scalar.cmpi ne, {uin}, %c0_i32 : i32
 {ind}%ok{s} = scalar.andi %uin{s}, %le{s} : i1
 {ind}%ok32{s} = scf.select %ok{s}, %one_i32, %c0_i32 : i32
-{ind}%kpc{s} = scf.select %ok{s}, %kpos{s}, %c0 : index
+{ind}%kpc{s} = scf.select %ok{s}, {"%c0" if PROBE == "compute" else f"%kpos{s}"}, %c0 : index
 {ind}%kp{s} = index.assume %kpc{s} [range(%kpc{s}, 0, 1048575)] : index
 {ind}%pg_v{s} = index.div %kp{s}, %c16 : index
 {ind}%pg{s} = index.assume %pg_v{s} [range(%pg_v{s}, 0, %kv_last), lt(%pg_v{s}, %blocks)] : index
@@ -372,6 +375,8 @@ def wg8_tiles(geo, t, pack, kt):
 
     def pv(accs, outs, ind):
         """PV(j) of this wave's 4 accumulators: [slot 0 tile w, slot 0 tile w + 8, slot 1 tile w, slot 1 tile w + 8]."""
+        if PROBE == "load":
+            return "".join(f"{ind}{o} = vector.addf {i}, %zero8 : vector<8xf32>\n" for i, o in zip(accs, outs))
         x = []
         for s, col in ((0, "%lane_col"), (1, "%pv_c1")):
             x.append(f"""{ind}%pal{s} = view.load %al_view[%c0, {col}] : view<2x32xf32> -> f32
@@ -439,8 +444,11 @@ def wg8_tiles(geo, t, pack, kt):
     %kt1 = index.add %kt, %c1 : index
     %kt4 = index.add %kt, %c4w : index
     %has_next = index.cmp ult, %kt1, %key_tiles : index
-    %do_s = scalar.andi %is_s, %has_next : i1
-    %do_sm = scalar.andi %is_sm, %has_next : i1
+    %do_s0 = scalar.andi %is_s, %has_next : i1
+    %do_sm0 = scalar.andi %is_sm, %has_next : i1
+    %probe_off = scalar.constant {"false" if PROBE == "load" else "true"} : i1
+    %do_s = scalar.andi %do_s0, %probe_off : i1
+    %do_sm = scalar.andi %do_sm0, %probe_off : i1
 {kaddr2("%cph", "%ckp", "_k", "    ")}{load("k", "%off_k", "_k", "    ")}{load("v", "%coff", "_v", "    ")}    view.store %cok, %okf_view[%workitem] : i32, view<256xi32>
 {kaddr1("%cub", "%cuin", "_m", "    ")}{uload("%kt4", "_n", "    ")}    scf.if %do_s {{
 {uniq(s_phase("      "), "_l")}    }}
