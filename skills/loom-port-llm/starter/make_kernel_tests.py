@@ -377,10 +377,11 @@ for li in range(cfg["layers"]):
 import gen_ab_live
 if cfg.get("gdn") and gen_ab_live.on():
     n, K, tl = cfg["gdn"]["v_heads"], H, 301
-    wv = rng.standard_normal((n, K)).astype(np.float32).view(np.int8).reshape(-1); wt = ty(wv)
+    rng_al = np.random.default_rng(301)   # its own stream: the shared rng's draws (every later case's data) stay as without the choice
+    wv = rng_al.standard_normal((n, K)).astype(np.float32).view(np.int8).reshape(-1); wt = ty(wv)
     live = np.ones(tl, bool); live[100:104] = False; live[205] = False; live[210:] = False
     grp = np.array([live[g:g + 4].any() for g in range(0, tl, 4)])
-    hx = rng.standard_normal((tl, K)).astype(np.float32); h0 = hx.copy()
+    hx = rng_al.standard_normal((tl, K)).astype(np.float32); h0 = hx.copy()
     for gi in np.flatnonzero(~grp):
         h0[4 * gi:4 * gi + 4] = 0
     info = np.zeros((tl, 4), np.int32); info[live, 2] = 1
