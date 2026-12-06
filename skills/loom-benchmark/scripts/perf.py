@@ -63,7 +63,6 @@ import time
 import requests
 
 from bench_common import acceptance_between, doc, long_prompt, perf_metrics, server_draft_counters, stream, thinking_extra
-from sampling_setting import sampling
 
 
 def decode_context_sizes(value):
@@ -103,10 +102,13 @@ ap.add_argument("--sampling", default=None, help="decode under this sampling set
 a = ap.parse_args()
 if a.sampling and not a.no_campaign:
     ap.error("--sampling measures card rows (decode_sampled ...), not campaign targets: add --no-campaign")
-try:
-    SAMP = sampling(a.sampling) if a.sampling else {}
-except ValueError as e:
-    ap.error(str(e))
+SAMP = {}
+if a.sampling:
+    from sampling_setting import sampling
+    try:
+        SAMP = sampling(a.sampling)
+    except ValueError as e:
+        ap.error(str(e))
 TH = {**thinking_extra(a.thinking), **SAMP}   # every request's extra fields: thinking, and the sampling setting when given
 U, M = a.url, a.model
 if not a.no_campaign:  # required steps fail loudly instead of warning (warnings get ignored)
