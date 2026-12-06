@@ -3032,7 +3032,7 @@ def flash_tiles(geo, arch):
     if SALIAS and PACK == 16:
         t = salias(t, arch)
     t = pack_tiles(geo, t) if PACK < 16 else t
-    if WG8 and arch == "rdna3":
+    if WG8 and arch == "rdna3" and PACK < 16:   # gfx11 program sets (PACK applies there only)
         assert PACK == 4 and PACK_KT == 16 and not LAZY and not KV_PF, "qsa.attend.wg8: PACK 4, KT 16, no lazy_rescale / kv_prefetch"
         import gen_qsa_wg8
         return gen_qsa_wg8.wg8_tiles(geo, t, PACK, PACK_KT)
