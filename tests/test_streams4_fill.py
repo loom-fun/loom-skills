@@ -174,9 +174,7 @@ class StaleLoadFill(unittest.TestCase):
         self.assertNotIn("baseline_from", p["baselines"]["vulkan"]["session"]["metrics"]["streams4"])
         engine = [x for x in p["baselines"]["gufo"]["baseline"]["differs"] if x.startswith("engine:")]   # the entry's line replaced the stored one
         self.assertEqual(engine, [x for x in regen.gufo_pin(QWEN4, DEV)["differs"] if x.startswith("engine:")])
-        line = next(x for x in readme.split("\n") if x.startswith("- Gufo (UD-Q4_K_XL): "))   # the card names both jobs
-        self.assertRegex(line, r"measured 2026-11-20; source: DevLab Dispatch run 5003; streams4 measured 2026-12-06; source: "
-                               rf"\[DevLab Dispatch run {RUN}\]")
+        self.assertNotIn("Gufo", readme)   # methodology rule 20: Gufo ran UD-Q4_K_XL, this card's GGUF is Q4_K_M
 
     def test_llama_rocm_fill_replaces_the_rows_baseline(self):
         info, p, readme, perf, _ = self.filled({"llama_rocm_c4"}, ["llamac4@rocm.nodraft", "llamac4@rocm"])

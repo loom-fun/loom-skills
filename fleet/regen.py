@@ -840,6 +840,26 @@ def run_tool(args, cwd):
     return r.stdout
 
 
+# make_info.py perf's greedy inputs -> their sampled twins (methodology rule 19: devlab_perf.sh's "+s" steps write out/sampled/<the same name>)
+SAMPLED_FLAGS = {"--loom-jsonl": "--loom-jsonl-sampled", "--llama-jsonl": "--llama-jsonl-sampled", "--c4-loom": "--c4-loom-sampled",
+                 "--c4-llama": "--c4-llama-sampled", "--c4-llama-drafted": "--c4-llama-drafted-sampled"}
+
+
+def with_sampled(args):
+    """make_info.py perf ARGS plus the job's sampled rows: each greedy input file whose step also ran sampled (the same file name under the
+    job's sampled/ directory) is given as its --*-sampled twin. A --merge-rows session stays greedy (a merged row needs the card's stored row)."""
+    if "--merge-rows" in args:
+        return list(args)
+    out = list(args)
+    for flag, path in zip(args, args[1:]):
+        twin = SAMPLED_FLAGS.get(flag)
+        if twin and twin not in out and isinstance(path, str) and not path.startswith("unsupported:"):
+            p = os.path.join(os.path.dirname(path), "sampled", os.path.basename(path))
+            if os.path.exists(p):
+                out += [twin, p]
+    return out
+
+
 def job_facts(st, e):
     """(run id, job URL, job end UTC) of a collected job."""
     return e["run"], e["job_url"], (e.get("completed") or now())[:19]
@@ -933,12 +953,12 @@ def gufo_perf(d, dev, pin, prev_gufo, src, fetched, out):
     drafted = os.path.join(d, "c4_gufo_drafted.txt")
     if os.path.exists(drafted) and not has_rate(drafted):
         print(f"{d}: gufoc4d produced no 4-stream rate: Gufo's drafted load is left unmeasured", file=sys.stderr)
-    return ["perf", "--gpu", dev, "--backend", "gufo", *(["--llama-jsonl", rows] if os.path.exists(rows) else ["--merge-rows", "--metrics", "streams4"]),
+    return with_sampled(["perf", "--gpu", dev, "--backend", "gufo", *(["--llama-jsonl", rows] if os.path.exists(rows) else ["--merge-rows", "--metrics", "streams4"]),
             "--c4-llama", os.path.join(d, "c4_gufo.txt"), *(["--c4-llama-drafted", drafted] if has_rate(drafted) else []),
             "--baseline-name", "Gufo", "--baseline-version", pin["version"], "--baseline-model", model,
             *(["--baseline-model-sha256", sha] if sha else []), "--baseline-label", pin.get("label") or "Gufo", "--baseline-args", args,
             *[x for t in pin.get("differs") or [] for x in ("--differs", t)], "--fetched-programs", fetched, "--package", out, *src,
-            "--device", "none", "--hrx-loom", "none", "-o", "ev_gufo.json"]
+            "--device", "none", "--hrx-loom", "none", "-o", "ev_gufo.json"])
 
 
 def full_ingest(mode, d):
@@ -1012,16 +1032,16 @@ def ingest_full(st, name, e, W):
         # card's, each with its own run and date (baseline_from: the card's reuse note). Loom's 4 streams go in with them unless the job also
         # re-measured the baseline's 4 streams (then both engines' row is one session of this job, below)
         lc4 = c4m if (loom_only or not c4b) else []
-        run_tool([f"{S}/make_info.py", "perf", "--gpu", dev, *(["--loom-jsonl", f"{d}/perf_{V}.jsonl"] if loom_rows else []), *lc4,
+        run_tool(with_sampled([f"{S}/make_info.py", "perf", "--gpu", dev, *(["--loom-jsonl", f"{d}/perf_{V}.jsonl"] if loom_rows else []), *lc4,
                   *(["--metrics", "streams4"] if not loom_rows else []), "--baseline-from-info", "info_prev.json", "--package", out, *src,
                   "--device", "dev.json", "--hrx-loom", "hrx.json", "--fetched-programs", rd("programs_sha256_staging.txt") if loom_only else fetched,
-                  "-o", "ev_perf.json"], W)
+                  "-o", "ev_perf.json"]), W)
         ev.append("ev_perf.json")
     if c4only and c4b and c4m and not loom_only:
         # both engines' 4 streams re-measured (both stale): the row is one 4-stream session of this job
-        run_tool([f"{S}/make_info.py", "perf", "--gpu", dev, *c4m, "--metrics", "streams4", "--c4-llama", c4b[0],
+        run_tool(with_sampled([f"{S}/make_info.py", "perf", "--gpu", dev, *c4m, "--metrics", "streams4", "--c4-llama", c4b[0],
                   *(["--c4-llama-drafted", c4ld] if c4ld and not st_card else []), *main_base(), "--package", out, *src,
-                  "--device", "dev.json", "--hrx-loom", "hrx.json", "--fetched-programs", fetched, "-o", "ev_perf_c4.json"], W)
+                  "--device", "dev.json", "--hrx-loom", "hrx.json", "--fetched-programs", fetched, "-o", "ev_perf_c4.json"]), W)
         ev.append("ev_perf_c4.json")
     elif c4only and c4b and not loom_only:
         # the main baseline engine's 4 streams alone (a load measured one way only): its value replaces the row's baseline, naming this job
@@ -1048,17 +1068,17 @@ def ingest_full(st, name, e, W):
                 perf += ["--baseline-name", "vLLM", "--differs", why]
         else:
             perf += ["--llama-jsonl", *llm, "--c4-llama", c4l[0], *(["--c4-llama-drafted", c4ld] if c4ld else []), *rocm_base()]
-        run_tool(perf, W)
+        run_tool(with_sampled(perf), W)
         ev.append("ev_perf.json")
     if c4v and not loom_only and not st_card:
         # a job without the Vulkan 1-stream rows (a 4-stream fill): merge its streams4 row into the stored Vulkan session (--merge-rows), never replace it
         vkb = ((perf_prev.get("baselines") or {}).get("vulkan") or {}).get("baseline") or {}
         vrel = "llamacpp_release-vulkan.np1.sha256" if vk else "llamacpp_release-vulkan.perslot.nodraft.sha256"
-        run_tool([f"{S}/make_info.py", "perf", "--gpu", dev, "--backend", "vulkan", *(["--llama-jsonl", *vk] if vk else ["--merge-rows", "--metrics", "streams4"]),
+        run_tool(with_sampled([f"{S}/make_info.py", "perf", "--gpu", dev, "--backend", "vulkan", *(["--llama-jsonl", *vk] if vk else ["--merge-rows", "--metrics", "streams4"]),
                   "--c4-llama", c4v[0], *(["--c4-llama-drafted", c4vd] if c4vd else []),
                   "--baseline-version", baseline["vulkan"]["build"], "--baseline-args", rd("llamacpp_args-vulkan.np1.txt") if vk else vkb.get("args", ""),
                   "--baseline-sha256", rd(vrel), "--fetched-programs", fetched, "--package", out,
-                  *src, "--device", "none", "--hrx-loom", "none", "-o", "ev_vulkan.json"], W)
+                  *src, "--device", "none", "--hrx-loom", "none", "-o", "ev_vulkan.json"]), W)
         ev.append("ev_vulkan.json")
     if gc4 and pin and not loom_only:   # Gufo's column (the card's nightly-models.json "gufo" pin for this device)
         run_tool([f"{S}/make_info.py", *gufo_perf(d, dev, pin, prev_gufo, src, fetched, out)], W)
