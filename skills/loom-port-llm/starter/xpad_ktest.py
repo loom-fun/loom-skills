@@ -50,6 +50,8 @@ def _xp_case(case, xp, out, neg=False):
         return None
     outs = set(re.findall(r"actual\((%\w+)\)", case))
     exps = set(re.findall(r"expected\((%\w+)\)", case)) & set(pads)   # a padded output compared with another one
+    if neg and exps:   # both sides of the comparison run the original kernels on the same padded data: no failure to show
+        return None
     ren = {}   # an input (read from a file) that other launches take unpadded: the xp launches take a padded copy, %<name>_xpc
     for i, k, args, tys in launches:   # every launch that takes a padded output must take it padded
         for j, a in enumerate(args):
