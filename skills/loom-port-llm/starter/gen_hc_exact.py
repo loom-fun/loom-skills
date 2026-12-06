@@ -35,7 +35,7 @@ def geo_ok(geo):
 
 
 def names():
-    return ["g_hc_fd_zero", "g_hc_fx_q8_post_x16", "g_hc_fx_q8_pp_x16"]
+    return ["g_hc_fd_zero", "g_hc_fx_q8_post_x16", "g_hc_fx_q8_pp_x16", "g_hc_fxb_q8"]
 
 
 def _split(text):
@@ -70,13 +70,16 @@ def _ind(body, n):
     return "".join((" " * n + ln) if ln.strip() else ln for ln in body.splitlines(True))
 
 
-def _down_prefetch(R, K):
+def _down_rows():
+    return "".join(f"  %X_r{j}a = index.mul %wg, %c4x : index\n  %X_r{j} = index.add %X_r{j}a, %c{j}x : index\n" for j in range(4))
+
+
+def _down_prefetch(R, K, rows=True):
     """Lane = block (the down matvec's g = workitem: one 34-B block per lane per row), rows 4 w + j."""
     rb = K // 32 * Q8B
-    t = f"  %X_rb = index.constant {rb} : offset\n  %X_bb = index.constant {Q8B} : offset\n  %X_ba = index.scale %lane, %X_bb : index, offset -> offset\n"
+    t = (_down_rows() if rows else "") + f"  %X_rb = index.constant {rb} : offset\n  %X_bb = index.constant {Q8B} : offset\n  %X_ba = index.scale %lane, %X_bb : index, offset -> offset\n"
     for j in range(4):
-        t += (f"  %X_r{j}a = index.mul %wg, %c4x : index\n  %X_r{j} = index.add %X_r{j}a, %c{j}x : index\n"
-              f"  %X_ro{j} = index.scale %X_r{j}, %X_rb : index, offset -> offset\n  %X_o{j} = index.add %X_ro{j}, %X_ba : offset\n"
+        t += (f"  %X_ro{j} = index.scale %X_r{j}, %X_rb : index, offset -> offset\n  %X_o{j} = index.add %X_ro{j}, %X_ba : offset\n"
               f"  %X_q{j}, %X_s{j} = func.call @g_q8_0_icodes(%wd, %X_o{j}, %c0x) : (buffer, offset, index) -> (vector<32xi8>, f32)\n")
     return t
 
@@ -101,6 +104,55 @@ def _down_phase(src, R, neg=False):
                           f"        {ww.group(1)} = index.assume %D{j}_wwr [range(%D{j}_wwr, 0, 7)] : index\n")
         t += f"  // ---- down rows 4 w + {j} (the down matvec's body)\n" + b
     return "  %X_n = index.constant " + str(R) + " : index\n  %X_acc = scalar.constant 0 : i32\n" + t
+
+
+def _stmts(text):
+    """Top-level statements (2-space indent; a region's lines and its closing braces belong to the statement)."""
+    out, cur = [], []
+    for ln in text.splitlines(True):
+        top = ln.startswith("  ") and not ln.startswith("   ") and not ln.startswith("  }")
+        if top and cur:
+            out.append("".join(cur)); cur = []
+        cur.append(ln)
+    if cur:
+        out.append("".join(cur))
+    return out
+
+
+def _down_phase_shared(dn):
+    """dn: _down_phase text (4 copies D0_..D3_). Returns (head, rest): head = copy 0's statements before its partial-sum LDS
+    (the activation loads, constants, views), to be issued before the weight loads; rest = the copies with every head
+    statement of copy j > 0 that equals copy 0's (same text up to the prefix, same-valued operands) dropped and its names
+    read from copy 0."""
+    parts = re.split(r"(?=  // ---- down rows 4 w \+ \d)", dn)
+    pre, copies = parts[0], parts[1:]
+    assert len(copies) == 4
+    head, rest = "", ""
+    for j, c in enumerate(copies):
+        k = c.index(f"  %D{j}_part_bytes = ")
+        h, tl = c[:k], c[k:]
+        if j == 0:
+            head = pre + h
+            rest += tl
+            continue
+        same, keep = {}, ""
+        for s in _stmts(h):
+            if s.lstrip().startswith("//"):
+                continue
+            defs = re.findall(rf"%D{j}_(\w+)", s.split("=")[0]) if re.match(r"  %", s) else []
+            inner = set(re.findall(rf"%D{j}_(\w+) =", s)) | set(re.findall(rf"%D{j}_(\w+), ", s))
+            refs = set(re.findall(rf"%D{j}_(\w+)", s)) - inner - set(defs)
+            norm = re.sub(rf"%D{j}_", "%D0_", s)
+            if defs and all(r in same for r in refs) and norm in head:
+                for d in defs:
+                    same[d] = True
+            else:
+                keep += s
+        tl = keep + tl
+        for d in sorted(same, key=len, reverse=True):
+            tl = re.sub(rf"%D{j}_{d}\b", f"%D0_{d}", tl)
+        rest += tl
+    return head, rest
 
 
 def _up_prefetch(H, R):
@@ -261,6 +313,8 @@ def emit(name, geo, mv_src, neg=False, layout=None):
            pp and the down compute run under the up stream."""
     if name == "g_hc_fd_zero":
         return F.emit(name, geo)
+    if name == "g_hc_fxb_q8":
+        return _emit_b(name, geo, mv_src, neg)
     layout = layout or "a"
     assert layout in ("a", "u", "s", "c"), layout
     m = re.fullmatch(r"g_hc_fx_q8_(post|pp)_x16", name)
@@ -315,6 +369,31 @@ def emit(name, geo, mv_src, neg=False, layout=None):
         else:
             t += _down_phase(dn_src, R, neg) + F._grid_arrive(geo, 2) + _up_prefetch(H, R) + _wait(2, 0)
         t += _act_phase(H, HC, R) + _up_phase(H, R) + _mix_phase(H, HC, W)
+    t += "  kernel.return\n}\n"
+    if neg:
+        t = t.replace(f'export("{name}") @{name}(', f'export("{name}_negrev") @{name}_negrev(', 1)
+    return F._fix(t, geo)
+
+
+def _emit_b(name, geo, mv_src, neg=False):
+    """g_hc_fxb_q8: down + act + up + mix of the mixer after the chain's own pp kernel (two launches, one grid barrier).
+    Every workgroup issues its activation loads (the pp kernel's int8 rows), then its 4 down rows' and its 4 up rows'
+    weights at once; down (the down matvec's text), barrier, act, up, mix as in g_hc_fx. Nothing latency-bound runs under
+    the weight stream: pp ran before the launch."""
+    H, HC, R, _ = F._g(geo)
+    W = HC * H
+    nwg = R // 4
+    params = "%hn: buffer, %hq: buffer, %wd: buffer, %hdr: buffer, %wu: buffer, %h: buffer, %hq16: buffer, %sync: buffer"
+    t = F._head(name, params, nwg)
+    t += ("  %zero = index.constant 0 : offset\n  %c0 = index.constant 0 : index\n  %zi = scalar.constant 0 : i32\n"
+          "  %wg_id = kernel.workgroup.id<x> : index\n"
+          f"  %wg = index.assume %wg_id [range(%wg_id, 0, {nwg - 1})] : index\n"
+          "  %lane_id = kernel.workitem.id<x> : index\n"
+          f"  %lane = index.assume %lane_id [range(%lane_id, 0, {WG - 1})] : index\n")
+    t += gen_hc._q8_consts(R).split("  %q8_mbytes")[0]
+    head, rest = _down_phase_shared(_down_phase(mv_src(W, 1), R, neg))
+    t += _down_rows() + head + _down_prefetch(R, W, rows=False) + _up_prefetch(H, R) + rest
+    t += _arrive(2, 0, nwg) + _wait(2, 0) + _act_phase(H, HC, R) + _up_phase(H, R) + _mix_phase(H, HC, W)
     t += "  kernel.return\n}\n"
     if neg:
         t = t.replace(f'export("{name}") @{name}(', f'export("{name}_negrev") @{name}_negrev(', 1)

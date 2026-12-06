@@ -449,18 +449,13 @@
       "files": [
         "bench_a0.loom",
         "bench_a.loom",
-        "bench_u.loom",
-        "bench_s.loom",
-        "bench_c.loom"
+        "bench_b.loom"
       ],
       "case_timing": true,
       "config": [],
-      "repeats": 4,
+      "repeats": 5,
       "tests": [
-        "test_a.loom",
-        "test_u.loom",
-        "test_s.loom",
-        "test_c.loom"
+        "test_b.loom"
       ],
       "args": [
         "--measure=dispatch_complete",
