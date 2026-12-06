@@ -880,10 +880,9 @@ def drafted_c4(d, backend):
     files = sorted(glob.glob(os.path.join(d, f"c4_llamacpp-{backend}_n*.txt")))
     if files and any("agg_tps" in line for line in open(files[0], encoding="utf-8", errors="replace")):
         return files[0]
-    logs = [os.path.join(d, f"llamacpp_start-{backend}.log")] + sorted(glob.glob(os.path.join(d, "llamacpp-*.log")))
-    for log in logs:
-        if os.path.exists(log) and NO_MULTISLOT_DRAFT.search(open(log, encoding="utf-8", errors="replace").read()):
-            return "unsupported:" + MULTISLOT_DRAFT_REASON
+    log = os.path.join(d, f"llamacpp_start-{backend}.log")   # devlab_perf.sh keeps the log of a llama.cpp server that failed to start
+    if os.path.exists(log) and NO_MULTISLOT_DRAFT.search(open(log, encoding="utf-8", errors="replace").read()):
+        return "unsupported:" + MULTISLOT_DRAFT_REASON
     if files or os.path.exists(os.path.join(d, f"llamacpp_args-{backend}.txt")):
         print(f"{d}: llamac4@{backend} produced no 4-stream rate and no refusal of multi-slot drafting: an error, not 'not supported'; "
               "the drafted load is left unmeasured", file=sys.stderr)
@@ -919,7 +918,11 @@ def ingest_full(st, name, e, W):
     c4l, c4v = g("c4_llamacpp-rocm.nodraft_n*.txt"), g("c4_llamacpp-vulkan.perslot.nodraft_n*.txt")
     c4ld, c4vd = drafted_c4(d, "rocm"), drafted_c4(d, "vulkan")   # llama.cpp's 4 streams with its drafting (methodology rule 4)
     # Loom's 4 streams: the package as shipped (methodology rule 4); a job written before the rule ran only the undrafted variant
-    c4m = ["--c4-loom", f"{d}/c4_{V}.txt", "--c4-loom-load", "preset"] if os.path.exists(f"{d}/c4_{V}.txt") else ["--c4-loom", f"{d}/c4_{ND}.txt", "--c4-loom-nodraft"]
+    c4m = (["--c4-loom", f"{d}/c4_{V}.txt", "--c4-loom-load", "preset"] if os.path.exists(f"{d}/c4_{V}.txt") else
+           ["--c4-loom", f"{d}/c4_{ND}.txt", "--c4-loom-nodraft"] if os.path.exists(f"{d}/c4_{ND}.txt") else [])
+    if not c4m and (c4l or c4v) and not loom_only:   # a llama.cpp-only 4-stream session would become the row's latest without Loom's value
+        raise RuntimeError("the job measured llama.cpp's 4 streams but not Loom's (c4:" + V + "): methodology rule 4 takes both engines' "
+                           "4-stream rows from one job; a fill re-runs c4:" + V + " with them (job_presets.apply)")
     vl, c4vl = g("perf_vllm_n*.jsonl"), g("c4_vllm_n*.txt")   # a safetensors card: vLLM ROCm is the baseline engine (devlab_perf.sh vllm: steps)
     st_card = (json.load(open(os.path.join(ROOT, "fleet", slug, "llm_config.json"))).get("source") or {}).get("kind") == "safetensors"
     if loom_only:   # the job measured Loom alone: the baseline rows (llama.cpp ROCm and Vulkan, or vLLM) are the previous card's, with their own run and date

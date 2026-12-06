@@ -134,7 +134,7 @@ card update never re-runs what a job on the same programs already measured, stag
    except a llama.cpp 4-stream row measured one way only (methodology rule 4 measures it with and without drafting).
 3. Ingest what jobs already measured (step 3 above, with that `--fetched-programs`), publish the card, then dispatch only the rest:
    `device_jobs.py --device GPU --preset fill --have HAVE.json SLUG` (or `ab_jobs.py ... --preset fill --have HAVE.json`). A job with
-   nothing left is not written. `device_jobs.py --build` measures a package before it is staged, device preset included (the
+   nothing left is not written. A job that re-measures llama.cpp's 4 streams also re-runs Loom's (`c4:NEW`): both engines of the row from one job. `device_jobs.py --build` measures a package before it is staged, device preset included (the
    built variant gets the preset `make_info.py build --fit` writes), so staging never has to come first.
 4. A card with a Gufo column records its setup in its `nightly-models.json` entry, `gufo` per GPU (the job field `gufo` of the
    `devlab_perf.sh` header, plus `label` and `differs` for the ingest). `ab_jobs.py --baselines` and `device_jobs.py` then add the
