@@ -32,6 +32,8 @@ One job per model, on ONE runner of the device, exactly as skills/loom-benchmark
   * --preset full (default) | iterate | final | fill: .github/scripts/job_presets.py (iterate: no gates, smoke instead of func, no baseline engines; final: func + ktest +
     gates once on the card variant, plus profile on the R9700, no perf; fill --have HAVE.json: only the steps whose evidence the card lacks on the
     package's programs, evidence_fill.py).
+  * a card whose .github/nightly-models.json entry has a "gufo" block for the device also measures Gufo (job field "gufo"; gufoperf:1 after
+    each perf:card:1 and :long, gufoc4 after c4:nodraft: job_presets.with_gufo) in the full and fill presets.
   * a card whose .github/nightly-models.json "bench" names a local machine for the device (card_lib.bench_setup) gets no performance steps
     here: its rows come from that machine at its power mode (loom-fleet publish.md); func, ktest and gates still run on DevLab.
   * --build with a device preset: the rebuilt variants get "gpu_preset" (the fit row and served context): devlab_perf.sh adds the <first><suffix>
@@ -45,6 +47,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
+NIGHTLY = os.path.join(ROOT, ".github", "nightly-models.json")   # the cards and their measurement settings
 sys.path.insert(0, os.path.join(ROOT, "skills", "loom-benchmark", "scripts", "card"))
 import card_lib  # noqa: E402
 import matched_spec  # noqa: E402
@@ -151,7 +154,7 @@ def main(argv=None, device=None, tool="device_jobs.py"):
     fit_path = a.fit or os.path.join(ROOT, registry.fit_table(GPU))
     if not os.path.exists(fit_path):
         sys.exit(f"{fit_path}: no fit table for {GPU} (fit.py --device {GPU} writes it)")
-    models = {m["repo"].split("/")[-1]: m for m in json.load(open(os.path.join(ROOT, ".github", "nightly-models.json")))["models"]}
+    models = {m["repo"].split("/")[-1]: m for m in json.load(open(NIGHTLY))["models"]}
     fit = card_lib.fit_rows(fit_path, GPU, ROOT)   # sizing + verdict from the table, the serving settings from the scope rules (exec.*)
     slugs = sorted(m for m in models if fit.get(m, {}).get("verdict", "").startswith("fits")) if a.all else a.slugs
     jobs, complete = [], []   # complete: fill jobs with nothing left to measure
@@ -191,17 +194,18 @@ def main(argv=None, device=None, tool="device_jobs.py"):
             llama = [f"vllm:{n}", f"vllm:{n}:long", f"vllmc4:{n}"]
         if a.preset == "fill" and GPU not in (HAVE.get(slug) or {}):
             sys.exit(f"{slug}: no {GPU} entry in {a.have} (evidence_fill.py --package PKG --gpu {GPU} ... -o {a.have})")
-        have, add = job_presets.have_for((HAVE.get(slug) or {}).get(GPU))
+        have, add = job_presets.have_for((HAVE.get(slug) or {}).get(GPU), job_presets.gufo_version(m, GPU))
+        gufo = job_presets.gufo_setup(m, GPU) if st is None and a.preset in ("full", "fill") else None
+        full = ["func:card", "ktest:card", *gates, *["perf:card:1"] * n, *["perf:card:1:long"] * n, "c4:nodraft", *llama]
         jobs.append({
             **({"llama_kv_rocm": jf["llama_kv_rocm"]} if "llama_kv_rocm" in jf and st is None else {}),
             **({"vllm_spec": spec} if st and (spec := matched_spec.vllm_spec(f"loom-fun/{slug}")) else {}),
             **({"vllm_max_len": VLLM_MAX_LEN} if st else {}),
             "name": slug.lower().replace(".", "-")[:40], **({"repeat_rows": rr} if rr > 1 else {}),
-            "card": f"{a.card_org}/{slug}", **({f"require_preset_{K}": True} if preset else {}), "kit": m["kit"], **base,
+            "card": f"{a.card_org}/{slug}", **({f"require_preset_{K}": True} if preset else {}), "kit": m["kit"], **base, **({"gufo": gufo} if gufo else {}),
             f"memory_bytes_{K}": jf[f"memory_bytes_{K}"], **({"served_context": ctx} if ctx else {}),
             "variants": [card, nodraft],
-            "steps": job_presets.apply(a.preset, ["func:card", "ktest:card", *gates, *["perf:card:1"] * n, *["perf:card:1:long"] * n, "c4:nodraft", *llama], "card",
-                                       a.gates or "dev", K, have, add)})
+            "steps": job_presets.apply(a.preset, job_presets.with_gufo(full, "card") if gufo else full, "card", a.gates or "dev", K, have, add)})
         setup = card_lib.bench_setup((m.get("bench") or {}).get(GPU), GPU)
         if setup and setup["where"] == "local":   # the card's rows on this GPU come from its local machine (nightly-models.json "bench"), never DevLab
             jobs[-1]["steps"] = [s for s in jobs[-1]["steps"] if job_presets.step_class(s) not in job_presets.ROW_CLASSES]
@@ -209,6 +213,7 @@ def main(argv=None, device=None, tool="device_jobs.py"):
                   "(nightly-models.json bench; loom-fleet publish.md): this job holds no performance steps", file=sys.stderr)
         if a.preset in ("final", "fill") or (setup and setup["where"] == "local"):
             job_presets.trim_variants(jobs[-1])
+        job_presets.drop_unused_gufo(jobs[-1])
         if not jobs[-1]["steps"]:
             complete.append(jobs.pop()["card"])
     if not jobs and complete:
