@@ -14,14 +14,15 @@ accumulator element i is activation row i's dot product in both halves (4 rows p
 Assignments that share an expert run once per weight read: gen_moe.dd_scan's dedup (MOE_DD_M per owner), padding rows of the
 verify epoch (%info word 2 = 0) own nothing (moe.decode.dedup_live). Inputs: gate/up the f32 hidden rows %h (no int8 quantize),
 down the f32 gate/up output %act. Numerics move against the int8 path (f16 weights and activations, f32 accumulation in
-k-ascending 16-wide WMMA steps). Formats: q4_k, q5_k, q6_k. MOE_WMMA=1: every such kernel; else a comma list of modes or
+k-ascending 16-wide WMMA steps). Formats: q4_k, q5_k, q6_k, q8_0 (8 blocks of f16 d + 32 int8 per 256 values; the codes are
+only 2-byte aligned, read as view<16xi8> like gen_gemm's iq4_nl). MOE_WMMA=1: every such kernel; else a comma list of modes or
 mode:format entries (gu, dn, gu:q5_k)."""
 import os
 
 import gen_moe as GM
 
-FMTS = ("q4_k", "q5_k", "q6_k")
-SBB = {"q4_k": 144, "q5_k": 176, "q6_k": 210}   # superblock bytes (256 values)
+FMTS = ("q4_k", "q5_k", "q6_k", "q8_0")
+SBB = {"q4_k": 144, "q5_k": 176, "q6_k": 210, "q8_0": 272}   # bytes per 256 values (q8_0: 8 blocks of 34)
 ROWS = {"gu": 4, "dn": 8}   # activation rows per WMMA pass
 
 
@@ -133,6 +134,39 @@ def sblk(fmt, rows, K):
         consts = "".join(f"  %c{16 * j}_k = index.constant {16 * j} : index\n" for j in range(1, 4)) + "  %c0_k = index.constant 0 : index\n"
         L.append("\n".join("  " + ln if ln else ln for ln in (consts + "".join(body)).split("\n")))
         L.append("""    scf.yield %d3 : vector<8xf32>
+  }
+  func.return %res : vector<8xf32>
+}
+""")
+        return "".join(L)
+    if fmt == "q8_0":   # 8 blocks [d f16, 32 x i8]; block b, half h: values 32b + 16h .. +15, codes at 34b + 2 + 16h
+        L = [head, """  %b2 = index.constant 2 : offset
+  %b18 = index.constant 18 : offset
+  %b34 = index.constant 34 : offset
+  %c8 = index.constant 8 : index
+  %c32 = index.constant 32 : index
+  %res = scf.for %bk = [%c0 to %c8 step %c1](%sa = %acc : vector<8xf32>) -> (vector<8xf32>) unroll schedule(linear) {
+    %bk_add = index.scale %bk, %b34 : index, offset -> offset
+    %bk_o = index.add %bo, %bk_add : offset
+    %q0_o = index.add %bk_o, %b2 : offset
+    %q1_o = index.add %bk_o, %b18 : offset
+    %dv = buffer.view %w[%bk_o] : buffer -> view<1xf16>
+    %vq0 = buffer.view %w[%q0_o] : buffer -> view<16xi8>
+    %vq1 = buffer.view %w[%q1_o] : buffer -> view<16xi8>
+    %dh = view.load %dv[0] : view<1xf16> -> f16
+    %q0 = vector.load %vq0[0] : view<16xi8> -> vector<16xi8>
+    %q1 = vector.load %vq1[0] : view<16xi8> -> vector<16xi8>
+    %dsv = vector.splat %dh : vector<16xf16>
+    %kb = index.madd %bk, %c32, %k_sb : index
+    %k1 = index.add %kb, %c16 : index
+    %cf0 = vector.sitofp %q0 : vector<16xi8> to vector<16xf16>
+    %cf1 = vector.sitofp %q1 : vector<16xi8> to vector<16xf16>
+    %w0 = vector.mulf %cf0, %dsv : vector<16xf16>
+    %w1 = vector.mulf %cf1, %dsv : vector<16xf16>
+"""]
+        body = _wmma(rows, K, "%xr", "%kb", "%w0", "%sa", "d0") + _wmma(rows, K, "%xr", "%k1", "%w1", "%d0", "d1")
+        L.append("\n".join("  " + ln if ln else ln for ln in body.split("\n")))
+        L.append("""    scf.yield %d1 : vector<8xf32>
   }
   func.return %res : vector<8xf32>
 }

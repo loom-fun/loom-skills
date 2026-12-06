@@ -5150,9 +5150,12 @@ if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1" and "export(\"g_mo
         _seen_wm.add((fg, fd))
         def _expw(name, e, n):   # expert e's [n, K] rows as the kernel's f16 weights (gen_moe_wmma.sblk: f16(code * s + b), s and b f16)
             d = np.asarray(T[name].data).reshape(_Ew, -1)[e].view(np.uint8)
-            fmt_ = T[name].tensor_type.name.lower(); sbb = {"q4_k": 144, "q5_k": 176, "q6_k": 210}[fmt_]
+            fmt_ = T[name].tensor_type.name.lower(); sbb = {"q4_k": 144, "q5_k": 176, "q6_k": 210, "q8_0": 34}[fmt_]
             b_ = d.reshape(-1, sbb)
-            if fmt_ == "q6_k":
+            if fmt_ == "q8_0":   # f16(code * d): code exact in f16, d f16, no offset
+                code = b_[:, 2:].view(np.int8).astype(np.int32)
+                s16 = np.repeat(b_[:, 0:2].copy().view(np.float16), 32, 1); b16 = np.zeros_like(s16)
+            elif fmt_ == "q6_k":
                 ql, qh = b_[:, :128].astype(np.int32), b_[:, 128:192].astype(np.int32)
                 sc = b_[:, 192:208].view(np.int8).astype(np.float32); dd = b_[:, 208:210].copy().view(np.float16).astype(np.float32)
                 code = np.zeros((b_.shape[0], 256), np.int32)
