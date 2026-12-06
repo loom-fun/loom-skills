@@ -3,6 +3,7 @@
 ## Contents
 
 - How golden.py and compare.py work, and how to read a divergence
+- KL accuracy gate (numerics-moving changes)
 - Hugging Face model card (loom-fun repos)
 
 ## How golden.py and compare.py work, and how to read a divergence
@@ -95,6 +96,60 @@
 - 503 errors on long prompts mean `--memory_bytes` is too small for the KV pool plus the prefill scratch
   (loom-kb `porting` topic, bring-up debugging order step 5; even on a fresh server, whatever the message says about retained state),
   not a model bug.
+
+## KL accuracy gate (numerics-moving changes)
+
+The golden rule above judges one token against llama.cpp, which is not exact either: on Qwen4-35B-A3B Q4_K_M llama.cpp
+ROCm's own next-token distribution is a mean KL of 0.016 from the model's exact math, and its top-1 differs from the
+exact math's at 5 % of positions. A change that moves rounding (another summation order, a fused rebuild) moves Loom's
+near-ties too, so a first-token mismatch alone cannot tell a rounding move from an accuracy loss. The KL gate measures
+the distribution over a fixed text set against an f32 reference instead.
+
+- **Reference** (`scripts/kl/kl_job.sh ref`, devlab step `klref:SHARD`): the card's GGUF dequantized to F32
+  (`kl_f32.py`: every matmul weight as F32, bit-equal to `llama-quantize F32`; the get_rows-only tables stay as stored)
+  run by llama.cpp's CPU backend with an f32 KV cache and no flash attention (`--device none -ngl 0 -ctk f32 -ctv f32
+  -fa off`, the model's f16 storage options off), `llama-perplexity --kl-divergence-base` at 2048 context over
+  `data/kl/shard*.txt` (the real-text document plus the gate prompts and their answers: 24 chunks, 24,552 scored
+  positions). `kl_ref.py pack` keeps the top 128 tokens of each position plus the rest as one bucket; that KL can only
+  under-count the full one (measured: 2.4 % on the mean, 0.5 % on p99, top-1 identical). The reference is invariant for
+  a GGUF: committed per card (`.github/devlab/kl/`, with `SHA256SUMS`); a CPU shard costs ~11 min and 127 GB RSS on a
+  Strix Halo runner (the F32 file is ~4x the Q4 one).
+- **Candidate** (`kl_dump.c` through the Gufo bundle's `libloom_text_embed` logits readback; step `kl:V[:decode|prefill[:S]]`):
+  Loom's log-softmax at the reference's positions, teacher-forced. `decode` runs the decode kernels position by position
+  (the path every generated token takes); `prefill:S` a fresh prefill ending at every S-th position. Loom is
+  deterministic: repeats on other runners are bit-identical, so the only noise is numerics.
+- **Scores** (`kl_ref.py score`): mean KL, p99 KL, top-1 agreement and perplexity, with 95 % intervals that resample
+  chunks, and with `--base` the paired difference to another build on the same positions.
+- **The rule** (`kl_ref.py verdict`, devlab step `klverdict:V`): a numerics-moving change passes when its mean and its p99
+  KL are no worse than the current card's by more than llama.cpp's own variation: `d_mean <= TOL_MEAN` and
+  `d_p99 <= TOL_P99` (decode path, paired on the same positions). The tolerances are the largest moves of llama.cpp's
+  own mean and p99 KL across its legitimate numerics (the near-tie section's re-recording settings), measured against the
+  same reference (Qwen4-35B-A3B Q4_K_M, llama.cpp b1397 ROCm, 2048 context; `kl_ref.py` `TOL_MEAN` 0.0014, `TOL_P99` 0.0049):
+
+  | Build | mean KL | p99 KL | top-1 | PPL | Δmean vs card [95 %] | Δp99 vs card |
+  |---|---|---|---|---|---|---|
+  | llama.cpp default (`-ub 512`; `-fa on`, its f16 options off: identical) | 0.0157 | 0.141 | 94.9 % | 4.589 | | |
+  | llama.cpp `-fa off` | 0.0156 | 0.137 | 94.9 % | 4.588 | | |
+  | llama.cpp `-ub 128` | 0.0142 | 0.136 | 95.6 % | 4.595 | | |
+  | llama.cpp `-ub 2048 -b 2048` | 0.0151 | 0.136 | 95.1 % | 4.589 | | |
+  | the card (three revisions and a regenerated build: bit-identical) | 0.0172 | 0.156 | 95.0 % | 4.580 | 0 | 0 |
+  | prefill.hc.rebuild (rounding only) | 0.0174 | 0.158 | 95.0 % | 4.576 | +0.0002 [-0.0002, +0.0007] | +0.002 |
+  | HC weights q5_0 (rejected) | 0.0426 | 0.396 | 91.9 % | 4.646 | +0.025 [+0.023, +0.028] | +0.24 |
+  | HC weights q4_0 (rejected) | 0.0672 | 0.582 | 89.9 % | 4.697 | +0.050 [+0.045, +0.055] | +0.43 |
+
+  (f32 reference PPL 4.590.) The tolerances are the llama.cpp spread: mean 0.0014, p99 0.0049.
+
+  Mutants still fail: the q4_0 and q5_0 HC weights (an accuracy loss rejected by their text) exceed the tolerances by
+  18x or more on the mean and 49x on p99, and a broken GDN epilogue by 400x. A rounding-only rebuild passes, at 2k and at 8k.
+- **How the gates apply it** (the rule: `method/decisions.md` section 5 "What counts as a failure"). `klverdict:V` exports
+  `KL_VERDICT` (the verdict JSON); `bench_common.kl_waiver` honours it only for a PASS of the exact build (`pkg_hash`) and a
+  divergence inside the reference's context, in `compare.py` and `agent_golden.py`; the row is kept with `kl_info` and printed
+  as `KL-INFO`. Not covered, so unchanged: the agent gate's rendering, tool-call and history checks, `spec`, consistency,
+  sampling, the vision gate, and any divergence beyond the reference's context. A FAIL verdict waives nothing.
+- **Limits.** 2048 context: QSA-style block selection (Qwen4: above 2,051 keys) and long-context kernels are not
+  exercised there. For those, score at 8k against a llama.cpp ROCm reference (`KL_REF_GPU=1 KL_CTX=8192`, step
+  `klref:all`): paired differences to the card stay meaningful, absolute KL then includes llama.cpp's own rounding.
+  The reference is only as good as llama.cpp's CPU implementation of the architecture.
 
 ## Hugging Face model card (loom-fun repos)
 

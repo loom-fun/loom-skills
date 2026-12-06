@@ -1,0 +1,4 @@
+KL accuracy gate reference (loom-kb topic benchmark, "KL accuracy gate"); kl_job.sh ref per shard of skills/loom-benchmark/data/kl.
+GGUF: Qwen4-35B-A3B-Q4_K_M.gguf, the @checkpoint of loom-fun/Qwen-Qwen4-35B-A3B-loom @ d61ea9636e8f689e3545c5ecce8a4d7d7f04b667,
+dequantized to F32 (kl_f32.py); llama.cpp b1397 CPU backend, f32 KV cache, no flash attention; context 2048; top 128 ids per position.
+Valid for every card revision on the same GGUF; a new GGUF needs a new reference.
