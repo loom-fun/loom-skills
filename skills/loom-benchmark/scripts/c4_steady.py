@@ -4,7 +4,9 @@ produced by all streams inside the window where every stream is decoding
 With a drafting Loom server the JSON line also gives "acceptance": accepted / proposed drafted tokens over the N
 streams (loom-serve's /metrics counters around them), the roofline's acceptance for the 4-stream row.
 
-usage: python c4_steady.py URL [N=4] [--model MODEL_ID] [--runs R]   (omit --model for llama.cpp)
+usage: python c4_steady.py URL [N=4] [--model MODEL_ID] [--runs R] [--sampling NAME] [--kind vllm]   (omit --model for llama.cpp)
+--sampling NAME: every stream decodes under that sampling setting (perf.py's flag, sampling_setting.sampling), stream i with the fixed seed
+SAMPLING_SEED + i; each JSON line is tagged "sampling": NAME (make_info.py perf: the streams4_sampled row). Default greedy.
 --runs R: R timed passes after ONE warm-up, one JSON line each (a serve session's runs: the server stays warm between them, so
 warming it again before every run only burns GPU time; the warm-up rates are on the first line).
 Loom needs execution.rows >= N in the package preset; llama-server needs -np N.
@@ -37,7 +39,25 @@ ap.add_argument("--warmup-tol", type=float, default=0.10)
 ap.add_argument("--runs", type=int, default=1,
                 help="timed passes after the one warm-up, one JSON line each (devlab_perf.sh: a session's 3 runs); a failed pass "
                      "is reported on stderr and skipped, the exit code is 1 only when no pass measured")
+ap.add_argument("--sampling", default=None, help="decode every stream under this sampling setting (t1_p0.95_k20), fixed seeds; default greedy")
+ap.add_argument("--kind", default="loom", choices=["loom", "llama", "vllm", "gufo"],
+                help="the engine (perf.py's flag): the sampling fields under its own names (vllm: repetition_penalty)")
 a = ap.parse_args()
+if a.sampling:
+    from sampling_setting import SAMPLING_SEED, sampling
+    try:
+        sampling(a.sampling)
+    except ValueError as e:
+        ap.error(str(e))
+if a.sampling and a.label:
+    ap.error("--sampling measures a card row (streams4_sampled), not a campaign or roofline baseline: drop --label")
+
+
+def extra(i):
+    """Stream i's request fields: thinking, and the sampling setting with its own fixed seed."""
+    return {**thinking_extra(a.thinking), **(sampling(a.sampling, SAMPLING_SEED + i, a.kind) if a.sampling else {})}
+
+
 def one_pass():
     """N concurrent streams; (agg_tps, window_s, tokens per stream, events per stream, acceptance), or exits 1 with the reason."""
     events = [[] for _ in range(a.n)]
@@ -47,7 +67,7 @@ def one_pass():
     def run(i):
         try:
             r = stream(a.url, a.model, [{"role": "user", "content": f"[{time.time()} {i}] Write a very long, detailed essay about the history of lighthouses."}],
-                       a.max_tokens, extra=thinking_extra(a.thinking), on_token=events[i].append)
+                       a.max_tokens, extra=extra(i), on_token=events[i].append)
         except Exception as e:  # noqa: BLE001  (e.g. requests' ChunkedEncodingError: the stream broke)
             errors[i] = f"{type(e).__name__}: {e}"[:300]
             return
@@ -95,7 +115,8 @@ for _ in range(a.runs):
         print(e, file=sys.stderr)
         continue
     measured += 1
-    print(json.dumps({"time": time.strftime("%Y-%m-%d %H:%M:%S"), "streams": a.n, "thinking": a.thinking, "window_s": round(window, 2),
+    print(json.dumps({"time": time.strftime("%Y-%m-%d %H:%M:%S"), "streams": a.n, "thinking": a.thinking,
+                      **({"sampling": a.sampling} if a.sampling else {}), "window_s": round(window, 2),
                       "agg_tps": round(rate, 1),
                       "per_stream_events": [len(e) for e in events], "per_stream_tokens": tokens,
                       **({"warmup_agg_tps": warm} if warm and measured == 1 else {}),
