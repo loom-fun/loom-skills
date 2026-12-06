@@ -475,3 +475,57 @@ def kl_cases(cfg, cases, out, lib=None):
                 body = "\n".join(L)
                 cases.append(f"check.case public @hc_kl{tag}_{t}{'_negcontrol' if neg else ''} {{\n" + body + "\n  check.return\n}\n")
     return cases
+
+
+def dfr_cases(cfg, cases, out, lib=None):
+    """choice prefill.hc.defer_res: hc_dfr_<t> runs one trunk layer's two post kernels as shipped without it (the attention
+    mixer's g_hc_pp_post_h16_live_kt_dsk_x16 on the MoE output, then the FFN mixer's on the attention output) against the
+    deferred pair (_nox_dsk: no residual store, writes its inject weights; _dfr_dsk: redoes that update from the kept MoE output,
+    then its own) on serving-shaped input with dead rows in the middle and at the end. The residual after the pair, both
+    mixers' hn rows, row scales and inject partials compare bit-equal over every row. hc_dfr_300_negcontrol: the _dfr kernel
+    fed the attention output as the deferred update's y (a swapped buffer) must fail."""
+    nox, dfr = "g_hc_pp_post_h16_live_kt_nox_dsk_x16", "g_hc_pp_post_h16_live_kt_dfr_dsk_x16"
+    if not lib or f'export("{nox}")' not in lib or f'export("{dfr}")' not in lib:
+        return cases
+    hc = hc_llm.HC(cfg)
+    H, HC = hc.H, hc.HC
+    W = H * HC
+    ref = "g_hc_pp_post_h16_live_kt_dsk_x16"
+    _k = lib[lib.index(f'export("{nox}")'):]
+    XW = int(re.search(r"%x_view = .*?\[%tokens\]x(\d+)xf16>", _k[:_k.find("\nkernel.def", 10)]).group(1))
+    if f'export("{ref}")' not in lib:
+        cases.append(gen_hc.emit(ref, dict(hc.geo, x16_pad=XW - W)))
+    for t in (300, 2209):
+        rng = np.random.default_rng(t + 41)
+        dead = np.zeros(t, bool); dead[t // 3: t // 3 + 7] = True; dead[-40:] = True
+        x = rng.standard_normal((t, XW)).astype(np.float16); x[dead] = 0
+        arrs = dict(pin=(rng.standard_normal((t, HC, HC)) * 0.3).astype(np.float32), x=x,
+                    ym=rng.standard_normal((t, H)).astype(np.float32), ya=rng.standard_normal((t, H)).astype(np.float32),
+                    w1=(1 + 0.1 * rng.standard_normal(W)).astype(np.float32), w2=(1 + 0.1 * rng.standard_normal(W)).astype(np.float32),
+                    iw1=(0.05 * rng.standard_normal((HC, W))).astype(np.float32), iw2=(0.05 * rng.standard_normal((HC, W))).astype(np.float32),
+                    info=_info(t, (~dead).astype(np.int32)))
+        arrs["ym"][dead] = 0; arrs["ya"][dead] = 0
+        ty = dict(pin=_ty((t, HC, HC), "f32"), x=_ty((t, XW), "f16"), ym=_ty((t, H), "f32"), ya=_ty((t, H), "f32"),
+                  w1=_ty((W,), "f32"), w2=_ty((W,), "f32"), iw1=_ty((HC, W), "f32"), iw2=_ty((HC, W), "f32"), info=_ty((t, 4), "i32"))
+        for n, a in arrs.items():
+            np.save(os.path.join(out, f"hcdfr_{n}{t}.npy"), a)
+        th, tp, tsc, tg = _ty((W // gen_hc.KT, t, gen_hc.KT), "f16"), _ty((t, HC, HC), "f32"), _ty((t, 2), "f32"), _ty((t, HC), "f32")
+        base = f"(index, {ty['ym']}, {tp}, {ty['x']}, {ty['w1']}, {ty['iw1']}, {th}, {tp}, {tsc}, {ty['info']}"
+        for neg in ((False, True) if t == 300 else (False,)):
+            L = [f"  %t = check.literal value({t}) : index"]
+            L += [f'  %{n} = check.file.read.npy path("hcdfr_{n}{t}.npy") : {ty[n]}' for n in ("pin", "ym", "ya", "w1", "w2", "iw1", "iw2", "info")]
+            for s_ in ("o", "n"):
+                L += [f'  %x{s_} = check.file.read.npy path("hcdfr_x{t}.npy") : {ty["x"]}']
+                for m in ("A", "B"):
+                    L += [f"  %h{m}{s_} = check.generate.fill value(0.5) : {th}", f"  %p{m}{s_} = check.generate.fill value(0.0) : {tp}",
+                          f"  %s{m}{s_} = check.generate.fill value(7.0) : {tsc}"]
+            L.append(f"  %g = check.generate.fill value(0.0) : {tg}")
+            L.append(f"  kernel.launch @{ref}[%t](%t, %ym, %pin, %xo, %w1, %iw1, %hAo, %pAo, %sAo, %info) : [index]{base})")
+            L.append(f"  kernel.launch @{ref}[%t](%t, %ya, %pAo, %xo, %w2, %iw2, %hBo, %pBo, %sBo, %info) : [index]{base})")
+            L.append(f"  kernel.launch @{nox}[%t](%t, %ym, %pin, %xn, %w1, %iw1, %hAn, %pAn, %sAn, %info, %g) : [index]{base}, {tg})")
+            y2 = "%ya" if neg else "%ym"
+            L.append(f"  kernel.launch @{dfr}[%t](%t, %ya, %pAn, %xn, %w2, %iw2, %hBn, %pBn, %sBn, %info, {y2}, %g) : [index]{base}, {ty['ym']}, {tg})")
+            for n, tt in (("x", ty["x"]), ("hA", th), ("hB", th), ("pA", tp), ("pB", tp), ("sA", tsc), ("sB", tsc)):
+                L.append(f"  check.expect.approximate actual(%{n}n) expected(%{n}o) atol(0.0) rtol(0.0) nan(different) : {tt}, {tt}")
+            cases.append(f"check.case public @hc_dfr_{t}{'_negcontrol' if neg else ''} {{\n" + "\n".join(L) + "\n  check.return\n}\n")
+    return cases

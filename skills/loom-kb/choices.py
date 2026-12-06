@@ -1122,6 +1122,13 @@ CHOICE("prefill.hc.mix_tile128", "bool", False, "HC_PF_MIX128", kernels=["g_hcmx
            "K-step stages, the row-scale tile and the epilogue's sigmoid band share one 36 KiB LDS buffer, so 3 workgroups fit a "
            "WGP (the m256 kernel: 2) and one workgroup's DRAM-bound mix epilogue overlaps another's GEMM. Same per-element "
            "WMMA order and epilogue arithmetic: bit-exact; a padding 128-row tile writes nothing.")
+CHOICE("prefill.hc.defer_res", "bool", False, "HC_PF_DEFER", kernels=["g_hc_pp_post_h16_live_kt_nox*", "g_hc_pp_post_h16_live_kt_dfr*"],
+       rows=ROWS_PREFILL, from_pr="qwen4-strix-pfhc",
+       doc="Hyper-connection models with prefill.hc.fused_gemm, not prefill.hc.rebuild nor moe.prefill.hc_combine: in whole 256-row "
+           "epochs the f16 residual is stored once per trunk layer. The attention mixer's post kernel (_nox) skips its residual "
+           "store and writes its per-stream inject weights; the FFN mixer's post kernel (_dfr) redoes that update in registers from "
+           "the MoE output, which the FFN block keeps in its own buffer (%ym), then applies its own. Same f32 values rounded to f16 "
+           "at the same points: bit-exact. Per live row and layer: 16 KiB fewer residual writes, 8 KiB more y reads.")
 CHOICE("prefill.hc.post_tok", "bool", False, "HC_POST_TOK", kernels=["g_hc_pt_post_*", "g_hc_pp_post_*inv_live_x16"],
        rows=ROWS_PREFILL, from_pr="qwen4-strix-m2",
        doc="With prefill.hc.rebuild (HC=4): the live x16 inv post kernel (and its moe.prefill.hc_combine form) runs one workgroup per "

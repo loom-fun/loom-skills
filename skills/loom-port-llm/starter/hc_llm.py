@@ -69,6 +69,12 @@ class HC:
         # choice prefill.hc.mix_tile128 (HC_PF_MIX128): with prefill.hc.mix_tail, g_hcmx_*_m128_kl (128-row tiles, 36 KiB of LDS:
         # 3 workgroups per WGP, so one workgroup's DRAM-bound mix epilogue overlaps another's GEMM) instead of the m256 _kl
         self.mixtile = "m128" if self.mixtail and os.environ.get("HC_PF_MIX128", "0") not in ("", "0") else "m256"
+        # choice prefill.hc.defer_res (HC_PF_DEFER): in %huge epochs the residual is stored once per trunk layer. The attention
+        # mixer's post kernel (_nox) skips its x16 store and writes its inject weights (%hgx); the FFN mixer's (_dfr) redoes that
+        # update from the MoE output it kept (%ym: the FFN block writes %ym instead of %y) before its own. Bit-exact (same f32
+        # values rounded to f16 at the same points); -16 KiB of residual writes per row and layer, +8 KiB of y reads.
+        self.defer = self.fused and not self.rebuild and os.environ.get("HC_PF_DEFER", "0") not in ("", "0")
+        self._dfr_next = None
         self.ggeo = dict(self.geo, prove_bounds=True)   # hrx-loom 0.3.0 compiles the k-split GEMM only with the extra assumes
         # choice decode.hc.fused (HC_DECODE_FUSED): the decode-shaped mixers of the trunk (packets of at most 4 tokens, f16
         # streams, not the head) as one launch with grid barriers (1) or three launches (3) of gen_hc_fused.py; 0: five launches
@@ -130,6 +136,9 @@ class HC:
                 "  %pp_size = index.scale %t, %pp_bytes : index, offset -> offset\n"
                 "  %injA = buffer.alloca<global> align(256) %pp_size : buffer\n"
                 "  %injB = buffer.alloca<global> align(256) %pp_size : buffer\n"
+                + ("  %ym = buffer.alloca<global> align(256) %x_size : buffer\n"
+                   f"  %hgx_bytes = index.constant {HC * 4} : offset\n  %hgx_size = index.scale %t, %hgx_bytes : index, offset -> offset\n"
+                   "  %hgx = buffer.alloca<global> align(256) %hgx_size : buffer\n" if self.defer else "")
                 + (f"  %hfl_bytes = index.constant {H // 32 * 4} : offset\n  %hfl_size = index.scale %t, %hfl_bytes : index, offset -> offset\n"
                    "  %hfl = buffer.alloca<global> align(256) %hfl_size : buffer\n"
                    "  %hfl_c0 = index.constant 0 : index\n  %hfl_t = index.cmp eq, %hfl_c0, %hfl_c0 : index\n"
@@ -171,23 +180,33 @@ class HC:
         if inj:
             T.append(f'  %{tag}_inj = command.parameter %weights, "{inj}" : {vi}\n')
         kind, a, b = pre
+        # prefill.hc.defer_res: the MoE output is %ym (read by the next attention mixer and the trunk's head mixer); the
+        # attention mixer of a post layer defers its residual store to the same layer's FFN mixer (%huge epochs)
+        yin = "%ym" if self.defer and not f32 and (tag.startswith("hca") or tag == "hco") else "%y"
+        dmode = None
+        if self.defer and not f32 and not head and kind == "post" and tag.startswith("hca"):
+            dmode, self._dfr_next = "nox", "hcf" + tag[3:]
+        elif self.defer and not f32 and not head and kind == "post" and tag == self._dfr_next:
+            dmode, self._dfr_next = "dfr", None
+        elif tag.startswith("hca"):
+            self._dfr_next = None
         fd = bool(self.dfused) and not f32 and not head and kind in ("pp", "post")
         if fd:   # the fused decode mixer for packets of at most 4 tokens; the five-launch text below stays the else branch
             T.append("  scf.if %hfd_on {\n" + self._dfused_launch(tag, kind, a, b, wb, vn, vi) + "  } else {\n")
             mark = len(T)
 
-        def pp(var):   # var: "h16_live", "h16_live_kt", "q8"
+        def pp(var, d=None):   # var: "h16_live", "h16_live_kt", "q8"; d: prefill.hc.defer_res form ("nox" / "dfr")
             q8 = var == "q8"
             if kind == "pp":
                 nm, args, tys = "g_hc_pp", [res, f"%{tag}_norm", f"%{tag}_inj"], ["buffer", vn, vi]
             elif kind == "post":
-                nm, args, tys = "g_hc_pp_post", ["%y", a, res, f"%{tag}_norm", f"%{tag}_inj"], ["buffer", "buffer", "buffer", vn, vi]
+                nm, args, tys = "g_hc_pp_post", [yin, a, res, f"%{tag}_norm", f"%{tag}_inj"], ["buffer", "buffer", "buffer", vn, vi]
             else:
-                nm, args, tys = "g_hc_pp_post_ni", ["%y", a] + (["%x"] if f32 else ["%x16", "%x"]) + [f"%{tag}_norm"], ["buffer"] * (3 if f32 else 4) + [vn]
+                nm, args, tys = "g_hc_pp_post_ni", [yin, a] + (["%x"] if f32 else ["%x16", "%x"]) + [f"%{tag}_norm"], ["buffer"] * (3 if f32 else 4) + [vn]
             if f32:
                 var = var.replace("_live", "")
             else:
-                nm += "_" + var + ("_x16o" if kind == "ni" else "_x16")
+                nm += "_" + var + (f"_{d}" if d else "") + ("_x16o" if kind == "ni" else "_x16")
             if f32:
                 nm += "_" + var
             if q8:
@@ -202,6 +221,10 @@ class HC:
             if not q8:
                 args += ["%s_hn"] if f32 else ["%s_hn", "%info"]
                 tys += ["buffer"] if f32 else ["buffer", "buffer"]
+            if d:
+                ex = ["%hgx"] if d == "nox" else ["%ym", "%hgx"]
+                args += ex
+                tys += ["buffer"] * len(ex)
             return f"kernel.launch @{nm}[%t](%t, {', '.join(args)}) : [index](index, {', '.join(tys)})"
 
         xr = self.rebuild and not f32 and kind != "ni"
@@ -213,7 +236,7 @@ class HC:
             T.append(f"  scf.if %hc_mm {{\n    scf.if %huge {{\n      {pinv}\n    }} else {{\n      {pp('h16_live')}\n    }}\n"
                      f"  }} else {{\n    {pp('q8')}\n  }}\n")
         elif self.fused:
-            T.append(f"  scf.if %hc_mm {{\n    scf.if %huge {{\n      {pp('h16_live_kt')}\n    }} else {{\n      {pp('h16_live')}\n    }}\n"
+            T.append(f"  scf.if %hc_mm {{\n    scf.if %huge {{\n      {pp('h16_live_kt', dmode)}\n    }} else {{\n      {pp('h16_live')}\n    }}\n"
                      f"  }} else {{\n    {pp('q8')}\n  }}\n")
         else:
             T.append(f"  scf.if %hc_mm {{\n    {pp('h16_live')}\n  }} else {{\n    {pp('q8')}\n  }}\n")
@@ -270,7 +293,7 @@ class HC:
 
     def _dfused_launch(self, tag, kind, a, b, wb, vn, vi):
         post = kind == "post"
-        pa, pt = (["%y", a], ["buffer", "buffer"]) if post else ([], [])
+        pa, pt = (["%ym" if self.defer and tag.startswith("hca") else "%y", a], ["buffer", "buffer"]) if post else ([], [])
         wv = f"view<{wb}xi8>"
         sfx = "post" if post else "pp"
         if self.dfused == 1:
@@ -302,7 +325,7 @@ class HC:
         vw = f"view<{W}xf32>"
         cw = size(b + "ple_conv1d.weight") // 4
         return (f"  // ---- layer {i} PLE (n-gram per-layer embedding)\n"
-                "  kernel.launch @g_hc_post_pin_x16[%t](%t, %y, %injB, %x16) : [index](index, buffer, buffer, buffer)\n"
+                f"  kernel.launch @g_hc_post_pin_x16[%t](%t, {'%ym' if self.defer else '%y'}, %injB, %x16) : [index](index, buffer, buffer, buffer)\n"
                 + ("" if stream else f'  %ple_tbl_{i} = command.parameter %weights, "per_layer_token_embd.weight" : view<{tb}xi8>\n')
                 + f'  %ple_kp_{i} = command.parameter %weights, "{kn}" : view<{size(kn)}xi8>\n'
                 f'  %ple_vp_{i} = command.parameter %weights, "{vn}" : view<{size(vn)}xi8>\n'

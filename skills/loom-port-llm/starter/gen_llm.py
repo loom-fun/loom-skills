@@ -7817,6 +7817,7 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
                      f"  kernel.launch @g_bias_add[%t](%t, %nH, %y, %bo_{i}) : [index](index, index, buffer, view<{H}xf32>)\n")
         if HCW:   # the attention output joins the streams (inject of the attention mixer, %injA) in the FFN mixer's pre kernel
             T.append(HCW.block(i, "ffn", ("post", "%injA", "%injB"), lin, f32=i >= L))
+            _ffn_at = len(T)   # prefill.hc.defer_res: the FFN block's output is %ym (hc_llm.HC.defer)
         else:
             pa = f"%post_attn_{i}" if POST_NORM else f"%ffn_norm_{i}"
             T.append(f"  kernel.launch @g_post_add_norm[%t](%t, %y, {pa}, %x, %ffn_norm_{i}, %h) : [index](index, buffer, view<{H}xf32>, buffer, view<{H}xf32>, buffer)\n")
@@ -7855,6 +7856,9 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
             nn = f"%next_norm_{i}"
         if not HCW:
             T.append(f"  kernel.launch @g_post_add_norm[%t](%t, %y, {pf}, %x, {nn}, %h) : [index](index, buffer, view<{H}xf32>, buffer, view<{H}xf32>, buffer)\n")
+        if HCW and HCW.defer and i < L:
+            import re as _re_y
+            T[_ffn_at:] = [_re_y.sub(r"%y\b", "%ym", t_) for t_ in T[_ffn_at:]]
         text = "".join(T).replace("\n    %", "\n  %").replace("\n      ", "\n    ")
         if LH[i] != QH:   # this layer's attention kernels: the variants for its head count
             import re
@@ -8132,6 +8136,7 @@ if __name__ == "__main__":
         from gen_gemm_rdna4 import enabled as _r4_q
         parts.append(gen_qsa.kernels(QGEO, archs=("rdna3", "rdna4") if _r4_q() else ("rdna3",)))
     if HCW and MOE and os.environ.get("MOE_HC_CMB", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice moe.prefill.hc_combine
+        assert not HCW.defer, "prefill.hc.defer_res keeps the MoE output row (%ym); moe.prefill.hc_combine folds it away"
         program, _ncmb = moe_hc_combine(program)
         HCW.geo["moe_used"] = MOE["used"]
         print("moe combine folded into the HC post:", _ncmb)
@@ -8146,7 +8151,8 @@ if __name__ == "__main__":
         _a = program.index("command.def public @llm_advance("); _b = program.find("\ncommand.def ", _a + 1); _b = len(program) if _b < 0 else _b
         _adv = program[_a:_b]
         for _k in ("g_hc_pp_post_inv_live", "g_hc_pp_post_cmb_inv_live", "g_hc_pt_post_inv_live", "g_hc_pt_post_cmb_inv_live",
-                   "g_hc_pp_post_h16_live", "g_hc_pp_post_h16_live_kt", "g_hc_pp_post_cmb_h16_live", "g_hc_pp_post_cmb_h16_live_kt"):
+                   "g_hc_pp_post_h16_live", "g_hc_pp_post_h16_live_kt", "g_hc_pp_post_cmb_h16_live", "g_hc_pp_post_cmb_h16_live_kt",
+                   "g_hc_pp_post_h16_live_kt_nox", "g_hc_pp_post_h16_live_kt_dfr"):
             _nsk += _adv.count(f"@{_k}_x16["); _adv = _adv.replace(f"@{_k}_x16[", f"@{_k}_dsk_x16[")
         program = program[:_a] + _adv + program[_b:]
         print("hc post dead-row skip:", _nsk)
