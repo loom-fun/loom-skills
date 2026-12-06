@@ -481,6 +481,25 @@
         "--max-batches=40",
         "--input-ring-count=32"
       ]
+    },
+    {
+      "suite": "dechc_epi",
+      "dir": "dechc_epi",
+      "files": [
+        "bench_epi.loom"
+      ],
+      "case_timing": true,
+      "config": [],
+      "repeats": 6,
+      "tests": [
+        "test_epi.loom"
+      ],
+      "args": [
+        "--measure=dispatch_complete",
+        "--batch-size=32",
+        "--max-batches=40",
+        "--input-ring-count=32"
+      ]
     }
   ]
 }
