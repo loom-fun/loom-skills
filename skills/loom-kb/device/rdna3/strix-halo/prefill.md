@@ -47,3 +47,17 @@ Register-only 16x16x16 MMA loop (2560 workgroups x 8 waves x 256 steps x 16 MMAs
   reported clock): it does not move with loop overhead, occupancy, operand reuse or the power limit. Best sustained
   random-data WMMA at 123 W: 48.4 TFLOP/s (`roofline.py --power 123w`); 85 W: 43.8 (`--power 85w`, the default).
   Variants: gen_peak.py's kernel with the A/B fragment counts, unroll, waves per workgroup and workgroup count varied.
+
+## Dense m256 GEMM at the 123 W cap (Qwen4-35B-A3B Q4_K_M, s13 stack, 2048 rows, padded X)
+
+- **Where the time goes.** Kernels run 30-33 TFLOP/s (62-67 % of 48.4). Sustained 20 s runs with hwmon sampling: the GEMM
+  sits at the ~120 W cap at 2.53-2.67 GHz, the clock the register-only WMMA peak also holds (2.56). So the loss is per
+  clock (out4: 11.3 TFLOP/s per GHz = 55 % of 40 x 512), not a lower clock. Per-clock gains come back partly as clock:
+  the no-X-stage ablation ran +25 % per clock and +19 % in time (2.67 -> 2.54 GHz).
+- **Ablations** (qkv4 2048x12288 / q4 2048x8192 / out4 4096x2048, timing only): no A fragment reads -9..-13 %, no B fragment
+  reads -7 %, X straight from registers (no X stage, no A reads) -8..-19 %, no dequant -6..-11 %, no output DRAM writes
+  0..-5 %, no MMA leaves 43 % of the time. No single cost dominates; MMA-only equals the WMMA peak.
+- **Tried, tie:** A fragments loaded straight from global X on padded rows (per-slice, or with the next step's first slice
+  loop-carried; exact, 5-6 waves/SIMD, 36 KB LDS): -2..+6 %. Padding removed the unpadded -7 % (`GEMM_M256_XG` above), but the
+  global A loads cost what the LDS A path cost. `GEMM_M256_A32` in the model (HAL pf2k): q6_k qzc -1.3 %, other GEMMs within
+  +-1 %, prefill rows a tie (an isolated q6_k kbench showed -20 % in a noisy window; the in-model profile did not).
