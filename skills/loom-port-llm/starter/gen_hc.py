@@ -377,11 +377,25 @@ def hc_mix(geo, h16=False, q8=False):
 # ======================================================================================================================
 # g_hc_pp[_post][_ni][_h16|_q8][_live][_kt][_x16|_x16o]: [combine] + per-stream rmsnorm + [inject partials]
 # ======================================================================================================================
-PP_FLAGS = ("post", "ni", "h16", "q8", "inv", "live", "kt", "x16", "x16o")
+PP_FLAGS = ("post", "cmb", "ni", "h16", "q8", "inv", "live", "kt", "x16", "x16o")
 
 
-def pp_name(post=False, ni=False, h16=False, q8=False, live=False, kt=False, x16=False, x16o=False, inv=False):
-    return ("g_hc_pp" + ("_post" if post else "") + ("_ni" if ni else "") + ("_h16" if h16 else "") + ("_q8" if q8 else "")
+def _cmb_lines(k, KU, H):
+    """hc_pp cmb: the combined MoE row of pass k (g_moe_combine_sorted16 gated arithmetic)."""
+    s = (f"  %cb_yo{k} = vector.load %y_view[%token, %yc{k}] : view<[%tokens]x{H}xf32> -> vector<4xf32>\n"
+         f"  %cb_s{k} = vector.mulf %cb_yo{k}, %cb_sg4 : vector<4xf32>\n")
+    prev = f"%cb_s{k}"
+    for j in range(KU):
+        s += (f"  %cb_vh{k}_{j} = vector.load %cb_ys[%cb_pr{j}, %yc{k}] : view<[%cb_rows]x{H}xf16> -> vector<4xf16>\n"
+              f"  %cb_vx{k}_{j} = vector.extf %cb_vh{k}_{j} : vector<4xf16> to vector<4xf32>\n"
+              f"  %cb_vf{k}_{j} = scf.select %cb_ok{j}, %cb_vx{k}_{j}, %cb_z4 : vector<4xf32>\n"
+              f"  %cb_a{k}_{j} = vector.fmaf %cb_wv{j}, %cb_vf{k}_{j}, {prev} : vector<4xf32>\n")
+        prev = f"%cb_a{k}_{j}"
+    return s + f"  %y{k} = scf.select %cb_live, {prev}, %cb_yo{k} : vector<4xf32>\n"
+
+
+def pp_name(post=False, ni=False, h16=False, q8=False, live=False, kt=False, x16=False, x16o=False, inv=False, cmb=False):
+    return ("g_hc_pp" + ("_post" if post else "") + ("_cmb" if cmb else "") + ("_ni" if ni else "") + ("_h16" if h16 else "") + ("_q8" if q8 else "")
             + ("_inv" if inv else "")
             + ("_live" if live else "") + ("_kt" if kt else "") + ("_x16" if x16 else "") + ("_x16o" if x16o else ""))
 
@@ -403,10 +417,13 @@ def _post_gate(HC, inv, two, z, sg, g):
     return s
 
 
-def hc_pp(geo, post=False, ni=False, h16=False, q8=False, live=False, kt=False, x16=False, x16o=False, inv=False):
+def hc_pp(geo, post=False, ni=False, h16=False, q8=False, live=False, kt=False, x16=False, x16o=False, inv=False, cmb=False):
     """inv (prefill.hc.rebuild): no normalized row is stored; the kernel writes the per-stream 1/rms (ir[t, s], 0 on a dead
     row: the fused GEMMs' liveness) and the inject partials only. The g_hc*_xr GEMMs rebuild x_s * ir_s * w from the f16
-    residual. Same combine / sum of squares / inject arithmetic as the h16 kernels."""
+    residual. Same combine / sum of squares / inject arithmetic as the h16 kernels.
+    cmb (choice moe.prefill.hc_combine): the layer's MoE output row is not read from y but combined here, exactly as
+    g_moe_combine_sorted16_lv (gated): y = sg[t] * y_shared + sum_k w[t, k] * ys[pos[t, k]] (f16 expert rows, fma chain in k
+    order; a dead token keeps y_shared); extra launch args (rows, ys, pos, wts, sg). geo["moe_used"]: k."""
     H, HC, R, eps = _g(geo)
     assert not inv or (live and x16 and not (h16 or q8 or kt or ni)), "gen_hc: inv is the live x16 form with no hn store"
     assert not (h16 and q8), "gen_hc: hn is either f16 (h16) or f32 + int8 rows (q8)"
@@ -416,10 +433,12 @@ def hc_pp(geo, post=False, ni=False, h16=False, q8=False, live=False, kt=False, 
     assert not x16o or post, "gen_hc: x16o writes the combined residual (needs post)"
     W = HC * H
     inj = not ni
-    name = pp_name(post, ni, h16, q8, live, kt, x16, x16o, inv)
+    assert not cmb or (post and live), "gen_hc: cmb folds the MoE combine into the live post kernels"
+    name = pp_name(post, ni, h16, q8, live, kt, x16, x16o, inv, cmb)
     params = ("%y: buffer, %pin: buffer, " if post else "") + "%x: buffer, " + ("%xout: buffer, " if x16o else "") + "%w: buffer, "
     params += ("%iw: buffer, " if inj else "") + ("%ir: buffer" if inv else "%hn: buffer") + (", %hq: buffer" if q8 else "") + (", %pout: buffer" if inj else "")
     params += (", %scales: buffer" if h16 else "") + (", %info: buffer" if live else "")
+    params += ", %cb_rows_arg: index, %ys: buffer, %pos: buffer, %wts: buffer, %sg: buffer" if cmb else ""
     xt = "f16" if (x16 or x16o) else "f32"
     t = (_head_stream(name, params, HC)
          + "  %zero = index.constant 0 : offset\n  %zero_f = scalar.constant 0.0 : f32\n"
@@ -441,6 +460,29 @@ def hc_pp(geo, post=False, ni=False, h16=False, q8=False, live=False, kt=False, 
           f"  %eps = scalar.constant {eps} : f32\n")
     if post:
         t += f"  %y_view = buffer.view %y[%zero] : buffer -> view<[%tokens]x{H}xf32>\n" + _post_gate(HC, "inv_ns_in", "two_in", "zin", "sin", "gin")
+    if cmb:
+        KU = int(geo["moe_used"])
+        t += (f"  %cb_rows = index.assume %cb_rows_arg [range(%cb_rows_arg, 1, 1048576)] : index\n"
+              f"  %cb_ys = buffer.view %ys[%zero] : buffer -> view<[%cb_rows]x{H}xf16>\n"
+              f"  %cb_pos = buffer.view %pos[%zero] : buffer -> view<[%tokens]x{KU}xi32>\n"
+              f"  %cb_w = buffer.view %wts[%zero] : buffer -> view<[%tokens]x{KU}xf32>\n"
+              f"  %cb_sgv = buffer.view %sg[%zero] : buffer -> view<[%tokens]xf32>\n"
+              f"  %cb_sg = view.load %cb_sgv[%token] : view<[%tokens]xf32> -> f32\n"
+              f"  %cb_sg4 = vector.splat %cb_sg : vector<4xf32>\n"
+              f"  %cb_i0 = scalar.constant 0 : i32\n"
+              f"  %cb_z4 = vector.splatf 0.0 : vector<4xf32>\n"
+              f"  %cb_info = buffer.view %info[%zero] : buffer -> view<[%tokens]x4xi32>\n"
+              f"  %cb_word = view.load %cb_info[%token, 2] : view<[%tokens]x4xi32> -> i32\n"
+              f"  %cb_live = scalar.cmpi ne, %cb_word, %cb_i0 : i32\n")
+        for j in range(KU):
+            t += (f"  %cb_w{j} = view.load %cb_w[%token, {j}] : view<[%tokens]x{KU}xf32> -> f32\n"
+                  f"  %cb_p{j} = view.load %cb_pos[%token, {j}] : view<[%tokens]x{KU}xi32> -> i32\n"
+                  f"  %cb_ok{j} = scalar.cmpi sge, %cb_p{j}, %cb_i0 : i32\n"
+                  f"  %cb_wv{j} = vector.splat %cb_w{j} : vector<4xf32>\n"
+                  f"  %cb_pc{j} = scalar.maxsi %cb_p{j}, %cb_i0 : i32\n"
+                  f"  %cb_pb{j} = scalar.assume %cb_pc{j} [range(%cb_pc{j}, 0, 1048575)] : i32\n"
+                  f"  %cb_pi{j} = index.cast %cb_pb{j} : i32 to index\n"
+                  f"  %cb_pr{j} = index.assume %cb_pi{j} [lt(%cb_pi{j}, %cb_rows)] : index\n")
     passes = _pass_lines("%first", H)
     if any(r is not None for _, _, r in passes):
         t += "  %zero4t = vector.splatf 0.0 : vector<4xf32>\n"
@@ -457,8 +499,9 @@ def hc_pp(geo, post=False, ni=False, h16=False, q8=False, live=False, kt=False, 
         if post:
             b += (f"  %yc{k}_raw = index.add %first, %o{k} : index\n"
                   f"  %yc{k} = index.assume %yc{k}_raw [range(%yc{k}_raw, 0, {H - VEC}), multiple_of(%yc{k}_raw, {VEC})] : index\n"
-                  f"  %y{k} = vector.load %y_view[%token, %yc{k}] : view<[%tokens]x{H}xf32> -> vector<4xf32>\n"
-                  f"  %iy{k} = vector.mulf %y{k}, %gv : vector<4xf32>\n"
+                  + (f"  %y{k} = vector.load %y_view[%token, %yc{k}] : view<[%tokens]x{H}xf32> -> vector<4xf32>\n" if not cmb else
+                     _cmb_lines(k, int(geo["moe_used"]), H))
+                  + f"  %iy{k} = vector.mulf %y{k}, %gv : vector<4xf32>\n"
                   f"  %x{k} = vector.addf %x{k}_in, %iy{k} : vector<4xf32>\n")
             if x16:
                 b += (f"  %x{k}_h = vector.fptrunc %x{k} : vector<4xf32> to vector<4xf16>\n"
@@ -562,6 +605,126 @@ def hc_pp(geo, post=False, ni=False, h16=False, q8=False, live=False, kt=False, 
             t += f"    view.store %tot{j}, %pout_view[%token, %s, {j}] : f32, view<[%tokens]x{HC}x{HC}xf32>\n"
         t += "  }\n"
     return t + "  kernel.return\n}\n"
+
+
+def hc_pt(geo, cmb=False):
+    """g_hc_pt_post[_cmb]_inv_live_x16 (choice prefill.hc.post_tok): the live x16 inv post kernel with one workgroup per token
+    instead of per (token, stream). Same launch arguments as g_hc_pp_post[_cmb]_inv_live_x16; every lane owns the same columns
+    of each stream in the same pass order, so the residual is bit-identical and the per-lane sums of squares / inject partials
+    accumulate in the same order (the four streams' totals go through one vector<4> workgroup reduce each). y (or, with cmb, the
+    token's expert rows) is read once per token instead of once per stream, and a token takes 5 workgroup reductions instead of
+    20 (4 workgroups x 5)."""
+    H, HC, R, eps = _g(geo)
+    W = HC * H
+    assert HC == 4 and H % (WG * VEC) == 0, "gen_hc: hc_pt is the HC=4, H % 1024 == 0 form"
+    name = "g_hc_pt_post" + ("_cmb" if cmb else "") + "_inv_live_x16"
+    params = "%y: buffer, %pin: buffer, %x: buffer, %w: buffer, %iw: buffer, %ir: buffer, %pout: buffer, %info: buffer"
+    params += ", %cb_rows_arg: index, %ys: buffer, %pos: buffer, %wts: buffer, %sg: buffer" if cmb else ""
+    P = H // (WG * VEC)
+    t = (f'kernel.def export("{name}") @{name}(%tokens: index) {{\n'
+         f"  %c1 = index.constant 1 : index\n  %cL = index.constant {WG} : index\n"
+         f"  kernel.launch.config workgroups(%tokens, %c1, %c1) workgroup_size(%cL, %c1, %c1) : index\n"
+         f"}} launch(%tokens_arg: index, {params}) {{\n"
+         f"  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, {MAX_TOKENS})] : index\n"
+         f"  %token_id = kernel.workgroup.id<x> : index\n"
+         f"  %token = index.assume %token_id [lt(%token_id, %tokens)] : index\n"
+         f"  %lane_id = kernel.workitem.id<x> : index\n"
+         f"  %lane = index.assume %lane_id [range(%lane_id, 0, {WG - 1})] : index\n"
+         f"  %zero = index.constant 0 : offset\n  %zero_f = scalar.constant 0.0 : f32\n"
+         f"  %c{VEC} = index.constant {VEC} : index\n  %first = index.mul %lane, %c{VEC} : index\n"
+         f"  %x_view = buffer.view %x[%zero] : buffer -> view<[%tokens]x{W}xf16>\n"
+         f"  %ir_view = buffer.view %ir[%zero] : buffer -> view<[%tokens]x{HC}xf32>\n"
+         f"  %w_view = buffer.view %w[%zero] : buffer -> view<{W}xf32>\n"
+         f"  %iw_view = buffer.view %iw[%zero] : buffer -> view<{HC}x{W}xf32>\n"
+         f"  %count = scalar.constant {_f(H)} : f32\n  %eps = scalar.constant {eps} : f32\n"
+         f"  %y_view = buffer.view %y[%zero] : buffer -> view<[%tokens]x{H}xf32>\n"
+         f"  %pin_view = buffer.view %pin[%zero] : buffer -> view<[%tokens]x{HC}x{HC}xf32>\n"
+         f"  %inv_ns_in = scalar.constant {_f(1.0 / HC)} : f32\n  %two_in = scalar.constant 2.0 : f32\n")
+    for s_ in range(HC):   # the inject gate of stream s (as _post_gate)
+        acc = "%zero_f"
+        for k in range(HC):
+            t += (f"  %pi{s_}_{k} = view.load %pin_view[%token, {k}, {s_}] : view<[%tokens]x{HC}x{HC}xf32> -> f32\n"
+                  f"  %ps{s_}_{k} = scalar.addf {acc}, %pi{s_}_{k} : f32\n")
+            acc = f"%ps{s_}_{k}"
+        t += (f"  %zin{s_} = scalar.mulf {acc}, %inv_ns_in : f32\n  %sin{s_} = scalar.logisticf<afn> %zin{s_} : f32\n"
+              f"  %gin{s_} = scalar.mulf %sin{s_}, %two_in : f32\n  %gv{s_} = vector.splat %gin{s_} : vector<4xf32>\n")
+    if cmb:
+        KU = int(geo["moe_used"])
+        t += (f"  %cb_rows = index.assume %cb_rows_arg [range(%cb_rows_arg, 1, 1048576)] : index\n"
+              f"  %cb_ys = buffer.view %ys[%zero] : buffer -> view<[%cb_rows]x{H}xf16>\n"
+              f"  %cb_pos = buffer.view %pos[%zero] : buffer -> view<[%tokens]x{KU}xi32>\n"
+              f"  %cb_w = buffer.view %wts[%zero] : buffer -> view<[%tokens]x{KU}xf32>\n"
+              f"  %cb_sgv = buffer.view %sg[%zero] : buffer -> view<[%tokens]xf32>\n"
+              f"  %cb_sg = view.load %cb_sgv[%token] : view<[%tokens]xf32> -> f32\n"
+              f"  %cb_sg4 = vector.splat %cb_sg : vector<4xf32>\n  %cb_i0 = scalar.constant 0 : i32\n"
+              f"  %cb_z4 = vector.splatf 0.0 : vector<4xf32>\n"
+              f"  %cb_info = buffer.view %info[%zero] : buffer -> view<[%tokens]x4xi32>\n"
+              f"  %cb_word = view.load %cb_info[%token, 2] : view<[%tokens]x4xi32> -> i32\n"
+              f"  %cb_live = scalar.cmpi ne, %cb_word, %cb_i0 : i32\n")
+        for j in range(KU):
+            t += (f"  %cb_w{j} = view.load %cb_w[%token, {j}] : view<[%tokens]x{KU}xf32> -> f32\n"
+                  f"  %cb_p{j} = view.load %cb_pos[%token, {j}] : view<[%tokens]x{KU}xi32> -> i32\n"
+                  f"  %cb_ok{j} = scalar.cmpi sge, %cb_p{j}, %cb_i0 : i32\n"
+                  f"  %cb_wv{j} = vector.splat %cb_w{j} : vector<4xf32>\n"
+                  f"  %cb_pc{j} = scalar.maxsi %cb_p{j}, %cb_i0 : i32\n"
+                  f"  %cb_pb{j} = scalar.assume %cb_pc{j} [range(%cb_pc{j}, 0, 1048575)] : i32\n"
+                  f"  %cb_pi{j} = index.cast %cb_pb{j} : i32 to index\n"
+                  f"  %cb_pr{j} = index.assume %cb_pi{j} [lt(%cb_pi{j}, %cb_rows)] : index\n")
+    # ---- phase 1: y once per pass, then the four streams' residual update and sums of squares
+    for k in range(P):
+        off = k * WG * VEC
+        t += (f"  %o{k} = index.constant {off} : index\n  %yc{k}_raw = index.add %first, %o{k} : index\n"
+              f"  %yc{k} = index.assume %yc{k}_raw [range(%yc{k}_raw, 0, {H - VEC}), multiple_of(%yc{k}_raw, {VEC})] : index\n")
+        t += (f"  %y{k} = vector.load %y_view[%token, %yc{k}] : view<[%tokens]x{H}xf32> -> vector<4xf32>\n" if not cmb
+              else _cmb_lines(k, int(geo["moe_used"]), H))
+        for s_ in range(HC):
+            ss_prev = "%zero_f" if k == 0 else f"%ss{k - 1}_{s_}"
+            t += (f"  %sb{k}_{s_} = index.constant {s_ * H} : index\n  %ci{k}_{s_}_raw = index.add %yc{k}, %sb{k}_{s_} : index\n"
+                  f"  %ci{k}_{s_} = index.assume %ci{k}_{s_}_raw [range(%ci{k}_{s_}_raw, 0, {W - VEC}), multiple_of(%ci{k}_{s_}_raw, {VEC})] : index\n"
+                  f"  %xi{k}_{s_}_h = vector.load %x_view[%token, %ci{k}_{s_}] : view<[%tokens]x{W}xf16> -> vector<4xf16>\n"
+                  f"  %xi{k}_{s_} = vector.extf %xi{k}_{s_}_h : vector<4xf16> to vector<4xf32>\n"
+                  f"  %iy{k}_{s_} = vector.mulf %y{k}, %gv{s_} : vector<4xf32>\n"
+                  f"  %x{k}_{s_} = vector.addf %xi{k}_{s_}, %iy{k}_{s_} : vector<4xf32>\n"
+                  f"  %x{k}_{s_}_h = vector.fptrunc %x{k}_{s_} : vector<4xf32> to vector<4xf16>\n"
+                  f"  vector.store %x{k}_{s_}_h, %x_view[%token, %ci{k}_{s_}] : vector<4xf16>, view<[%tokens]x{W}xf16>\n"
+                  f"  %q{k}_{s_} = vector.mulf %x{k}_{s_}, %x{k}_{s_} : vector<4xf32>\n"
+                  f"  %ss{k}_{s_} = vector.reduce<addf> %q{k}_{s_}, {ss_prev} : vector<4xf32>, f32\n")
+    L = P - 1
+    t += (f"  %ssv = vector.from_elements {', '.join(f'%ss{L}_{s_}' for s_ in range(HC))} : vector<4xf32>\n"
+          f"  %sumv = kernel.workgroup.reduce<addf> %ssv : vector<4xf32>\n"
+          f"  %lv_view = buffer.view %info[%zero] : buffer -> view<[%tokens]x4xi32>\n"
+          f"  %lv_word = view.load %lv_view[%token, 2] : view<[%tokens]x4xi32> -> i32\n"
+          f"  %lv_dead = scalar.constant 0 : i32\n  %row_live = scalar.cmpi ne, %lv_word, %lv_dead : i32\n"
+          f"  %c0s = index.constant 0 : index\n  %lane_first = index.cmp eq, %lane, %c0s : index\n")
+    for s_ in range(HC):
+        t += (f"  %sum{s_} = vector.extract %sumv[{s_}] : vector<4xf32> -> f32\n"
+              f"  %mean{s_} = scalar.divf %sum{s_}, %count : f32\n  %stable{s_} = scalar.addf %mean{s_}, %eps : f32\n"
+              f"  %inv{s_} = scalar.rsqrtf %stable{s_} : f32\n  %invv{s_} = vector.splat %inv{s_} : vector<4xf32>\n"
+              f"  %ir_out{s_} = scf.select %row_live, %inv{s_}, %zero_f : f32\n")
+    t += "  scf.if %lane_first {\n" + "".join(
+        f"    view.store %ir_out{s_}, %ir_view[%token, {s_}] : f32, view<[%tokens]x{HC}xf32>\n" for s_ in range(HC)) + "  }\n"
+    # ---- phase 2: inject partials a[s][j] = sum h_s * iw[j] (per-lane order as hc_pp)
+    for k in range(P):
+        for s_ in range(HC):
+            ci = f"%ci{k}_{s_}"
+            t += (f"  %wv{k}_{s_} = vector.load %w_view[{ci}] : view<{W}xf32> -> vector<4xf32>\n"
+                  f"  %n{k}_{s_} = vector.mulf %x{k}_{s_}, %invv{s_} : vector<4xf32>\n"
+                  f"  %h{k}_{s_} = vector.mulf %n{k}_{s_}, %wv{k}_{s_} : vector<4xf32>\n")
+            for j in range(HC):
+                ap = "%zero_f" if k == 0 else f"%a{k - 1}_{s_}_{j}"
+                t += (f"  %iw{k}_{s_}_{j} = vector.load %iw_view[{j}, {ci}] : view<{HC}x{W}xf32> -> vector<4xf32>\n"
+                      f"  %p{k}_{s_}_{j} = vector.mulf %h{k}_{s_}, %iw{k}_{s_}_{j} : vector<4xf32>\n"
+                      f"  %a{k}_{s_}_{j} = vector.reduce<addf> %p{k}_{s_}_{j}, {ap} : vector<4xf32>, f32\n")
+    t += f"  %pout_view = buffer.view %pout[%zero] : buffer -> view<[%tokens]x{HC}x{HC}xf32>\n"
+    for s_ in range(HC):
+        t += (f"  %av{s_} = vector.from_elements {', '.join(f'%a{L}_{s_}_{j}' for j in range(HC))} : vector<4xf32>\n"
+              f"  %tv{s_} = kernel.workgroup.reduce<addf> %av{s_} : vector<4xf32>\n")
+    t += "  scf.if %lane_first {\n"
+    for s_ in range(HC):
+        for j in range(HC):
+            t += (f"    %tt{s_}_{j} = vector.extract %tv{s_}[{j}] : vector<4xf32> -> f32\n"
+                  f"    view.store %tt{s_}_{j}, %pout_view[%token, {s_}, {j}] : f32, view<[%tokens]x{HC}x{HC}xf32>\n")
+    return t + "  }\n  kernel.return\n}\n"
 
 
 # ======================================================================================================================
@@ -814,8 +977,66 @@ def emit(name, geo):
     return text
 
 
+def _dead_skip(text, name, HC, per_token, h16=None):
+    """choice prefill.hc.post_skip (_dsk): a dead row (info word 2 == 0: a finished or padding row of the chunk) writes only its
+    1/rms = 0 (the fused GEMMs' liveness) and zero inject partials, and skips the residual update and both reductions.
+    h16 = (H, kt) for the h16 live post kernels (prefill.hc.rebuild off): a dead row writes what the full kernel's live mask
+    makes of it (its f16 hn row zero, both row scales 0) plus zero inject partials, without reading x, y or the weights."""
+    head, rest = text.split(" launch(", 1)
+    head = head.replace(re.search(r'export\("(\w+)"\)', head).group(1), name)
+    anchor = re.search(r"  %lane = index\.assume [^\n]*\n", rest)
+    cut = anchor.end()
+    body = rest[cut:]
+    assert body.count("  kernel.return\n}\n") == 1 and body.endswith("  kernel.return\n}\n"), name
+    body = body[:-len("  kernel.return\n}\n")]
+    streams = range(HC) if per_token else ["%s"]
+    st = "".join(("" if h16 else f"      view.store %ds_zf, %ds_ir[%token, {s_}] : f32, view<[%tokens]x{HC}xf32>\n")
+                 + "".join(f"      view.store %ds_zf, %ds_po[%token, {s_}, {j}] : f32, view<[%tokens]x{HC}x{HC}xf32>\n" for j in range(HC))
+                 for s_ in streams)
+    guard = ("  %ds_zero = index.constant 0 : offset\n"
+             "  %ds_info = buffer.view %info[%ds_zero] : buffer -> view<[%tokens]x4xi32>\n"
+             "  %ds_word = view.load %ds_info[%token, 2] : view<[%tokens]x4xi32> -> i32\n"
+             "  %ds_i0 = scalar.constant 0 : i32\n  %ds_live = scalar.cmpi ne, %ds_word, %ds_i0 : i32\n  scf.if %ds_live {\n")
+    if h16:
+        H, kt = h16
+        W = HC * H
+        assert H % SPAN == 0 and not per_token, "gen_hc: the h16 dead-row skip is the per-(token, stream), H % 1024 == 0 form"
+        st += ("      %ds_s0 = index.cmp eq, %s, %ds_c0 : index\n      scf.if %ds_s0 {\n"
+               "        %ds_c1 = index.constant 1 : index\n"
+               "        %ds_sv = buffer.view %scales[%ds_zero] : buffer -> view<[%tokens]x2xf32>\n"
+               "        view.store %ds_zf, %ds_sv[%token, %ds_c0] : f32, view<[%tokens]x2xf32>\n"
+               "        view.store %ds_zf, %ds_sv[%token, %ds_c1] : f32, view<[%tokens]x2xf32>\n      }\n")
+        hz = ("    %ds_z4 = vector.splatf 0.0 : vector<4xf32>\n    %ds_zh = vector.fptrunc %ds_z4 : vector<4xf32> to vector<4xf16>\n"
+              f"    %ds_cv = index.constant {VEC} : index\n    %ds_fc = index.mul %lane, %ds_cv : index\n"
+              f"    %ds_nh = index.constant {H} : index\n    %ds_sb = index.mul %s, %ds_nh : index\n"
+              "    %ds_base = index.add %ds_sb, %ds_fc : index\n")
+        hz += (f"    %ds_hn = buffer.view %hn[%ds_zero] : buffer -> view<{W // KT}x[%tokens]x{KT}xf16>\n    %ds_ckt = index.constant {KT} : index\n"
+               if kt else f"    %ds_hn = buffer.view %hn[%ds_zero] : buffer -> view<[%tokens]x{W}xf16>\n")
+        for k, off, _ in _pass_lines("%ds_fc", H):
+            hz += (f"    %ds_o{k} = index.constant {off} : index\n    %ds_ci{k}_raw = index.add %ds_base, %ds_o{k} : index\n"
+                   f"    %ds_ci{k} = index.assume %ds_ci{k}_raw [range(%ds_ci{k}_raw, 0, {W - VEC}), multiple_of(%ds_ci{k}_raw, {VEC})] : index\n")
+            if kt:
+                hz += (f"    %ds_kc{k} = index.div %ds_ci{k}, %ds_ckt : index\n    %ds_ko{k}_raw = index.rem %ds_ci{k}, %ds_ckt : index\n"
+                       f"    %ds_ko{k} = index.assume %ds_ko{k}_raw [range(%ds_ko{k}_raw, 0, {KT - VEC}), multiple_of(%ds_ko{k}_raw, {VEC})] : index\n"
+                       f"    vector.store %ds_zh, %ds_hn[%ds_kc{k}, %token, %ds_ko{k}] : vector<4xf16>, view<{W // KT}x[%tokens]x{KT}xf16>\n")
+            else:
+                hz += f"    vector.store %ds_zh, %ds_hn[%token, %ds_ci{k}] : vector<4xf16>, view<[%tokens]x{W}xf16>\n"
+    els = ("  } else {\n    %ds_c0 = index.constant 0 : index\n    %ds_first = index.cmp eq, %lane, %ds_c0 : index\n"
+           "    scf.if %ds_first {\n      %ds_zf = scalar.constant 0.0 : f32\n"
+           + ("" if h16 else f"      %ds_ir = buffer.view %ir[%ds_zero] : buffer -> view<[%tokens]x{HC}xf32>\n")
+           + f"      %ds_po = buffer.view %pout[%ds_zero] : buffer -> view<[%tokens]x{HC}x{HC}xf32>\n" + st + "    }\n"
+           + (hz if h16 else "") + "  }\n")
+    return head + " launch(" + rest[:cut] + guard + body + els + "  kernel.return\n}\n"
+
+
 def _emit(name, geo):
-    m = re.fullmatch(r"g_hc_pp((?:_(?:post|ni|h16|q8|inv|live|kt|x16o|x16))*)", name)
+    if "_dsk_" in name:   # choice prefill.hc.post_skip: the dead-row early-out form of an inv post kernel
+        base = name.replace("_dsk_", "_", 1)
+        if re.fullmatch(r"g_hc_pp_post(_cmb)?_h16_live(_kt)?_x16", base):   # prefill.hc.rebuild off: the h16 live post kernels
+            return _dead_skip(_emit(base, geo), name, int(geo["hc"]), False, h16=(int(geo["hidden"]), "_kt_" in base))
+        assert re.fullmatch(r"g_hc_p[pt]_post(_cmb)?_inv_live_x16", base), name
+        return _dead_skip(_emit(base, geo), name, int(geo["hc"]), base.startswith("g_hc_pt"))
+    m = re.fullmatch(r"g_hc_pp((?:_(?:post|cmb|ni|h16|q8|inv|live|kt|x16o|x16))*)", name)
     if m:
         flags = m.group(1).split("_")[1:]
         assert len(set(flags)) == len(flags) and set(flags) <= set(PP_FLAGS), name
@@ -823,6 +1044,8 @@ def _emit(name, geo):
         canon = re.search(r'export\("(\w+)"\)', text).group(1)
         assert canon == name, f"gen_hc: flag order of {name} (expected {canon})"
         return text
+    if name in ("g_hc_pt_post_inv_live_x16", "g_hc_pt_post_cmb_inv_live_x16"):
+        return hc_pt(geo, cmb="_cmb_" in name)
     if name in ("g_hc_spread", "g_hc_spread_x16"):
         return hc_spread(geo, x16=name.endswith("_x16"))
     if name == "g_hc_spread_lv":
