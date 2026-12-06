@@ -546,7 +546,7 @@ if rules:
     open(p, "w").write("\n".join(out)); print(f"ablation: doubled {n} launches")
 EOF
   "$T" - "$pkg/model.json" "$(qv "$v" "print(json.dumps(v.get('execution') or {}))")" "$cardid-$v" "$(qv "$v" "print(json.dumps(v.get('cap_pool')))")" "$(qv "$v" "print(json.dumps(v.get('preset_execution')))")" \
-    "$(qv "$v" "print(json.dumps(v.get('gpu_preset') if 'build' in v else None))")" "$here/skills/loom-benchmark/scripts/card" "$RDEV" <<'EOF' || exit 1
+    "$(qv "$v" "print(json.dumps(v.get('gpu_preset') if 'build' in v else None))")" "$here/skills/loom-benchmark/scripts/card" "$RDEV" "$RSUF" <<'EOF' || exit 1
 import copy, json, sys
 m = json.load(open(sys.argv[1]))
 gp = json.loads(sys.argv[6])   # "gpu_preset" (device_jobs.py --build): {"row": fit row, "ctx": served context}, the preset the card will carry
@@ -572,7 +572,10 @@ for pr in m["presets"].values():   # the overrides apply to every preset (build.
         pr["execution"]["pool_capacity"] = cap
         pr["execution"]["context_capacity"] = min(pr["execution"]["context_capacity"], cap)
 json.dump(m, open(sys.argv[1], "w"), indent=1)
-# a small-context copy with its own model id, for several packages in one loom-serve (ab steps)
+# a small-context copy with its own model id, for several packages in one loom-serve (ab steps); it keeps only the preset this runner
+# serves (pkg_preset: the device's <first><suffix> when present, else the first), as loom-serve cannot pick one of several for a package
+names = list(m["presets"]); keep = names[0] + sys.argv[9] if sys.argv[8] and names[0] + sys.argv[9] in names else names[0]
+m["presets"] = {keep: m["presets"][keep]}; ex = m["presets"][keep]["execution"]
 m["model"]["id"] = sys.argv[3]; ex["context_capacity"] = 16384
 if "pool_capacity" in ex:   # a v0.1 card; a v0.2 card has none (the server derives the pool from --memory_bytes)
     ex["pool_capacity"] = 32768
