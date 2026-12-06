@@ -1144,6 +1144,13 @@ CHOICE("draft.propose.penalize", "bool", False, "PROPOSE_PENALIZE", kernels=["g_
        "window (ring before the anchor, then the anchor and the chain's earlier drafts) before the select. Without it a penalized "
        "request's drafts are the unpenalized argmax, which the verifier often rejects (presence 1.5 lowers accepted tokens per step). "
        "Only acceptance moves: every committed token is still the verifier's (spec gate).")
+CHOICE("draft.accept.standard", "bool", False, "SPEC_STANDARD", kernels=["g_head_sample_p", "g_head_select_v", "g_spec_rows", "g_mtp_prepare", "program"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-spec-standard",
+       doc="Standard speculative sampling for MTP drafts over a reduced head (gen_spec_std.py): a sampled request's drafts are drawn "
+       "from the proposal head's top candidates (the request's temperature, top_k, top_p, min_p; integer masses of 2^-24) with q kept "
+       "in the target slot after the penalty ring; the verifier accepts a draft when u q(x) < p(x) and otherwise draws from "
+       "max(0, p - q). The output distribution is the target's (spec gate, distribution mode); greedy output stays token-identical. "
+       "Without it a sampled draft is the argmax and is accepted only with probability p(argmax).")
 CHOICE("draft.propose.block", "str", None, "MTP_BLOCK_PREP", kernels=["g_prep_*", "g_mv_*_q8*"], rows=ROWS_DECODE + ROWS_STREAMS,
        doc="MTP proposals of a safetensors checkpoint whose NextN block is BF16: the block's matrices (eh_proj, attention, FFN) are read from a "
        "load-time Q8_0 or Q4_0 copy (q8_0 | q4_0; empty: as stored). The block feeds proposals only (verification never reads it), so only "

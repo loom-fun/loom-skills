@@ -205,6 +205,7 @@ if cfg.get("shortconv_layers"):  # LFM2 short-conv history lives in the recurren
 # The penalty window's token ring (loom-skills#1797) follows the recurrent state in every slot (gen_llm.py RING_OFFSET; the
 # memory budget below leaves its 512 bytes per slot out, so pool sizes are unchanged).
 RING_BYTES = 512
+SPEC_Q_BYTES = 3840   # draft.accept.standard (gen_spec_std.Q_BYTES): the drafts' q records after the ring
 
 
 def ring_offset(state_bytes):
@@ -876,7 +877,7 @@ if call_format not in CALL_FORMATS:
         sys.exit(f"chat format {call_format!r} has no local kit controller")
 subs = {
     "@@POS_BYTES@@": str(pos_bytes), "@@PLANES@@": str(2 * kv_layers + qsa_planes(cfg)), "@@BLOCK_BYTES@@": str(16 * pos_bytes),
-    "@@RECURRENT_BYTES@@": str(ring_offset(recurrent_bytes) + RING_BYTES),   # recurrent state, then the penalty window's token ring
+    "@@RECURRENT_BYTES@@": str(ring_offset(recurrent_bytes) + RING_BYTES + (SPEC_Q_BYTES if os.environ.get("SPEC_STANDARD", "0") == "1" else 0)),   # recurrent state, then the penalty window's token ring
     "@@LOGIT_REGION@@": "32768", "@@LOGIT_ROW_BYTES@@": str(((cfg["vocab"] + 127) // 128) * 512),   # gen_llm.LOGITS_OFFSET / CHUNKS * 512
     "@@MAX_CONTEXT@@": str(a.context), "@@TERMINAL@@": chat["terminal"], "@@HEX_TERMINAL@@": hx(chat["terminal"]),
     "@@HEX_UNSUPPORTED@@": hx(f"llm requires pooled epochs without MTP, at most 128 shapes and a context of at most {a.context}"),

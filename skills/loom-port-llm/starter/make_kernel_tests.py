@@ -3434,6 +3434,179 @@ if _PPK:
                      '  %b = check.file.read.npy path("ppn_bind.npy") : tensor<1xi32>\n'
                      '  %w = check.file.read.npy path("ppn_bind_want.npy") : tensor<1xi32>\n'
                      '  check.expect.equal actual(%b) expected(%w) : tensor<1xi32>\n  check.return\n}\n')
+# 3a-std. draft.accept.standard (gen_spec_std.py): g_head_sample_p draws each sampled draft row's x ~ q from the proposal partials
+# and keeps q in the row's target slot (round 0 and round 1 launches); g_head_topk + g_head_select_v then verify rows that read
+# those records: accept when u q(x) < p(x), else the residual max(0, p - q). Rows: 0..11 fresh (accepts and rejects at three
+# sampling settings), 12 stale (its position differs: the match rule's draw), 13 greedy with the draft bit (argmax), 14 the bonus
+# row (no bit: the usual draw), 15 a draft row that is not selected (no proposal, no record: the usual draw). Seeds whose draws
+# land within a small margin of a boundary are replaced (the kernels' expf is approximate). A numpy Monte Carlo first checks
+# that the reference rule reproduces p. Negative control: the verify outputs of the match rule (no standard path) must FAIL.
+_SPK = _re_rs.search(r'export\("g_head_sample_p"\).*?%n = index\.constant (\d+) : index', _pkg_llm_text() or "", _re_rs.S) if _PH else None
+def _spec_std_case():   # a function: the case's names stay local (this script's globals are shared by every section)
+    import gen_spec_std as _gss
+    M32 = 0xFFFFFFFF
+    _sn = int(_SPK.group(1))
+    _r = np.random.default_rng(2240)
+    _rng_mc = np.random.default_rng(7)
+    # the reference rule is distribution-exact (Monte Carlo over one p, q pair)
+    _pp = _rng_mc.dirichlet(np.ones(12)); _qq = _rng_mc.dirichlet(np.ones(12) * 0.7)
+    _xs = _rng_mc.choice(12, 400000, p=_qq); _u = _rng_mc.random(400000)
+    _acc = _u * _qq[_xs] < _pp[_xs]
+    _res = np.maximum(_pp - _qq, 0); _res /= _res.sum()
+    _out = np.where(_acc, _xs, _rng_mc.choice(12, 400000, p=_res))
+    assert np.abs(np.bincount(_out, minlength=12) / 400000 - _pp).max() < 4e-3, "standard rule reference is not exact"
+    def _u24(seed, pos):
+        return int(round(draw_u(seed & M32, pos) * 2 ** 24))
+    def _kept(lv, T, top_p):
+        w = np.exp((lv - lv[0]) / T)
+        total = w.sum(); mass = (min(top_p, 1.0) if top_p > 0 else 1.0) * total
+        acc, keep = 0.0, []
+        for wi in w:
+            acc += wi; keep.append(wi)
+            if acc >= mass:
+                break
+        return np.array(keep)
+    D = 16
+    toks = _r.choice(np.arange(min(split_rows, rows_p)), 48, replace=False)   # shared candidate tokens (rows below the split)
+    tok_of = lambda row: row + shift if row >= split_rows else row
+    # drafter partials: the shared tokens near the top, other rows far below
+    dpart = np.zeros((D, _sn, 2), np.int32)
+    vlog = np.full((D, CH * 128), -30.0, np.float32); vlog[:, cfg["vocab"]:] = -3.0e38
+    base_d = (np.round(_r.standard_normal((D, 48)) * 4) / 4).astype(np.float32)
+    for r in range(D):
+        others = _r.choice(np.setdiff1d(np.arange(min(split_rows, rows_p)), toks), _sn - 48, replace=False)
+        rows = np.concatenate([toks, others])
+        vals = np.concatenate([base_d[r], (-20.0 - _r.random(_sn - 48) * 5).astype(np.float32)]).astype(np.float32)
+        perm = _r.permutation(_sn)
+        dpart[r, :, 0] = vals[perm].view(np.int32); dpart[r, :, 1] = rows[perm]
+        vlog[r, toks] = base_d[r] + (np.round(_r.standard_normal(48) * 2) / 4).astype(np.float32)
+        vlog[r, others[:20]] = -12.0
+    settings = [(1.0, 0.95, 20), (0.7, 0.8, 20), (1.0, 1.0, 0)]
+    dmeta0 = np.zeros(4 + 9 * D, np.int32); dmeta0[0] = D; dmeta0[1] = cfg["eos_id"]
+    vmeta = np.zeros(4 + 9 * D, np.int32); vmeta[0] = D; vmeta[1] = cfg["eos_id"]
+    q_off = ring_off() + 512
+    SLOT = (q_off + _gss.Q_BYTES + 255) // 256 * 256
+    orig = np.zeros((D, 5), np.int64); orig[:, 0] = orig[:, 1] = np.arange(D) * SLOT
+    arena = np.zeros(D * SLOT // 4, np.int32)
+    want_d = np.full(D, -5, np.int32); want_v = np.zeros(D, np.int32); old_v = np.zeros(D, np.int32)
+    vpart = _r.integers(-1000, 1000, (D, CH, 2)).astype(np.int32)
+    rounds = [r % 2 for r in range(D)]
+    def mapped(t):
+        return cfg["eos_id"] if t in eos else t
+    for r in range(D):
+        T, tp, tk = settings[r % 3]
+        rnd = rounds[r]
+        vstart = 200 + 10 * r
+        pos = vstart + rnd + 1
+        greedy_v = r == 13
+        draft_sel = r != 15
+        draft_T = 0.0 if r == 13 else T
+        seed = 31 + r
+        for _try in range(400):
+            ok = True
+            # drafter reference
+            vals = dpart[r, :, 0].view(np.float32).astype(np.float64); rows = dpart[r, :, 1]
+            order = np.lexsort((rows, -vals))
+            K = min(tk, 64) if tk > 0 else 64
+            cv, ci = vals[order[:K]], rows[order[:K]]
+            x = None
+            if draft_sel and draft_T > 0:
+                w = _kept(cv, draft_T, tp)
+                fr = w / w.sum()
+                mass = np.floor(fr * 2 ** 24).astype(np.int64); mass[0] += 2 ** 24 - mass.sum()
+                cum = np.cumsum(mass)
+                d24 = _u24(seed ^ _gss.DRAFT_SALT, vstart + rnd + 1)
+                if np.min(np.abs(cum - d24)) < 2048:
+                    ok = False
+                pick = int(np.argmax(cum > d24))
+                x = tok_of(int(ci[pick])); qx = mass[pick] / 2 ** 24
+                qmap = {tok_of(int(ci[i])): mass[i] / 2 ** 24 for i in range(len(mass))}
+            # verify reference
+            row = vlog[r, :cfg["vocab"]].astype(np.float64)
+            vorder = np.lexsort((np.arange(cfg["vocab"]), -row))
+            vK = min(tk, 64) if tk > 0 else 64
+            vc = vorder[:vK]; vl = row[vc]
+            if greedy_v:
+                tok_v = int(vorder[0]); tok_old = tok_v
+            else:
+                tok_old, margin = sample_ref(vlog[r], T, tp, tk, seed, vstart + rnd + 1)
+                if margin < 1e-3:
+                    ok = False
+                tok_v = tok_old
+                fresh = x is not None and r not in (12, 14, 15)
+                if fresh:
+                    w = _kept(vl, T, tp); Kt = w.sum(); kept_ids = vc[:len(w)]
+                    wx = w[list(kept_ids).index(x)] if x in kept_ids else 0.0
+                    u2 = draw_u((seed ^ _gss.ACCEPT_SALT) & M32, vstart + rnd + 1)
+                    lhs = u2 * qx * Kt
+                    if abs(lhs - wx) < 1e-3 * max(wx, 1e-9) + 1e-6 * Kt:
+                        ok = False
+                    if lhs < wx:
+                        tok_v = x
+                    else:
+                        rv = np.array([max(0.0, wi / Kt - qmap.get(int(t), 0.0)) for wi, t in zip(w, kept_ids)])
+                        R = rv.sum(); cum = np.cumsum(rv); tgt = draw_u(seed, vstart + rnd + 1) * R
+                        if R <= 0 or np.min(np.abs(cum - tgt)) < 1e-3 * R:
+                            ok = False
+                        else:
+                            tok_v = int(kept_ids[int(np.argmax((cum > tgt) & (rv > 0)))])
+            if ok:
+                break
+            seed += 1
+        assert ok, f"spec_std row {r}: no seed with margins"
+        b = 4 + 9 * r
+        dmeta0[b:b + 9] = [1, vstart + rnd, np.float32(draft_T).view(np.int32), r, r, np.float32(tp).view(np.int32), 1 if draft_sel else 0, tk, seed]
+        vflags = 1 | (0 if r == 14 else 64)
+        vs = vstart + (5 if r == 12 else 0)
+        vmeta[b:b + 9] = [rnd + 1, vs, np.float32(0.0 if greedy_v else T).view(np.int32), r, 0, np.float32(tp).view(np.int32), vflags, tk, seed]
+        if r == 12:   # stale: the verify row's own position, its usual draw
+            tok_old, margin = sample_ref(vlog[r], T, tp, tk, seed, vs + rnd + 1)
+            tok_v = tok_old
+        if greedy_v:
+            ch = vlog[r].reshape(CH, 128)
+            vpart[r, :, 0] = ch.max(1).view(np.int32); vpart[r, :, 1] = np.arange(CH) * 128 + ch.argmax(1)
+        if x is not None:
+            want_d[r] = mapped(x)
+        want_v[r] = mapped(tok_v); old_v[r] = mapped(tok_old)
+    assert (want_v != old_v).sum() >= 3, "spec_std: the standard rule must change some outputs"
+    assert (want_v[:12] == want_d[:12]).sum() >= 2 and (want_v[:12] != want_d[:12]).sum() >= 2, "spec_std: need accepts and rejects"
+    print(f"3a-std: {(want_v[:12] == want_d[:12]).sum()} of 12 fresh drafts accepted, {(want_v != old_v).sum()} rows differ from the match rule")
+    dm_r0 = dmeta0.copy(); dm_r1 = dmeta0.copy()
+    for r in range(D):
+        (dm_r1 if rounds[r] == 0 else dm_r0)[4 + 9 * r + 6] = 0
+    for n_, a_ in (("sd_m0", dm_r0), ("sd_m1", dm_r1), ("sd_part", dpart.reshape(-1)), ("sd_orig", orig.reshape(-1)), ("sd_arena", arena),
+                   ("sd_vmeta", vmeta), ("sd_vlog", vlog), ("sd_vpart", vpart.reshape(-1)), ("sd_wd", want_d), ("sd_wv", want_v), ("sd_old", old_v)):
+        save(n_, a_)
+    for _nm, _w in (("spec_standard", "sd_wv"), ("spec_standard_negcontrol", "sd_old")):
+        cases.append(f"""check.case public @{_nm} {{
+  %spans = check.literal value({D}) : index
+  %r0 = check.literal value(0) : index
+  %r1 = check.literal value(1) : index
+  %m0 = check.file.read.npy path("sd_m0.npy") : tensor<{dmeta0.size}xi32>
+  %m1 = check.file.read.npy path("sd_m1.npy") : tensor<{dmeta0.size}xi32>
+  %part = check.file.read.npy path("sd_part.npy") : tensor<{dpart.size}xi32>
+  %orig = check.file.read.npy path("sd_orig.npy") : tensor<{orig.size}xi64>
+  %arena = check.file.read.npy path("sd_arena.npy") : tensor<{arena.size}xi32>
+  %prop = check.generate.fill value(-5) : tensor<{D}xi32>
+  %vmeta = check.file.read.npy path("sd_vmeta.npy") : tensor<{vmeta.size}xi32>
+  %vlog = check.file.read.npy path("sd_vlog.npy") : tensor<{D}x{CH * 128}xf32>
+  %vpart = check.file.read.npy path("sd_vpart.npy") : tensor<{vpart.size}xi32>
+  %out = check.generate.fill value(-5) : tensor<{D}xi32>
+  %wd = check.file.read.npy path("sd_wd.npy") : tensor<{D}xi32>
+  %wv = check.file.read.npy path("{_w}.npy") : tensor<{D}xi32>
+  kernel.launch @g_head_sample_p[%spans](%spans, %r0, %m0, %part, %prop, %orig, %arena) : [index](index, index, tensor<{dmeta0.size}xi32>, tensor<{dpart.size}xi32>, tensor<{D}xi32>, tensor<{orig.size}xi64>, tensor<{arena.size}xi32>)
+  kernel.launch @g_head_sample_p[%spans](%spans, %r1, %m1, %part, %prop, %orig, %arena) : [index](index, index, tensor<{dmeta0.size}xi32>, tensor<{dpart.size}xi32>, tensor<{D}xi32>, tensor<{orig.size}xi64>, tensor<{arena.size}xi32>)
+  kernel.launch @g_head_topk[%spans](%spans, %vmeta, %vlog, %vpart) : [index](index, tensor<{vmeta.size}xi32>, tensor<{D}x{CH * 128}xf32>, tensor<{vpart.size}xi32>)
+  kernel.launch @g_head_select_v[%spans](%spans, %vmeta, %vpart, %vlog, %out, %orig, %arena) : [index](index, tensor<{vmeta.size}xi32>, tensor<{vpart.size}xi32>, tensor<{D}x{CH * 128}xf32>, tensor<{D}xi32>, tensor<{orig.size}xi64>, tensor<{arena.size}xi32>)
+  check.expect.equal actual(%prop) expected(%wd) : tensor<{D}xi32>
+  check.expect.equal actual(%out) expected(%wv) : tensor<{D}xi32>
+  check.return
+}}
+""")
+
+
+if _SPK and CH >= 64:
+    _spec_std_case()
 # 3a-p. Heads read as several load-time prepared tensors (gen_llm HEAD_PIECES: decode.head.verify, draft.propose.head_pieces): each piece
 # is prepared from its own source rows of the BF16 head (g_prep_bf16r_<fmt> at the piece's offsets, the ranges its policy entry stages) and
 # its _pc<LC> kernels write the whole head's chunks: logits and partials bit-identical to the whole copy's kernel (1 and 4 spans).

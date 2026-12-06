@@ -101,9 +101,16 @@ kernel.def export("g_spec_rows") @g_spec_rows() {
         }
         %j32 = index.cast %j : index to i32
         %len_j = scalar.addi %j32, %c1_i32 : i32
+        %std_more = scalar.cmpi slt, %len_j, %n32 : i32
+        %std_row = scalar.andi %std_more, %spec : i1
+        %std_on = scalar.constant @@STD@@ : i1
+        %std_take = scalar.andi %std_row, %std_on : i1
+        %std_c64 = scalar.constant 64 : i32
+        %std_bit = scf.select %std_take, %std_c64, %c0_i32 : i32
         %len_row = scf.select %spec, %len_j, %length32 : i32
         view.store %len_row, %out[%rb, 0] : i32, view<[%rows]x9xi32>
-        %row_flags = scalar.ori %c1_i32, %pen_bit : i32
+        %row_flags0 = scalar.ori %c1_i32, %pen_bit : i32
+        %row_flags = scalar.ori %row_flags0, %std_bit : i32
         view.store %row_flags, %out[%rb, 6] : i32, view<[%rows]x9xi32>
       }
       %rn = index.add %rr, %c1 : index
@@ -377,7 +384,7 @@ kernel.def export("g_spec_rmsnorm") @g_spec_rmsnorm(%tokens: index) {{
         T.append(replay_kernels(W))
     if DRAFT and DRAFT.get("kind") == "mtp":
         T.append(mtp_kernels(dict(g, H=g["hc"].W, HG=g["hc"].W // 32) if g.get("hc") else g))
-    return "\n".join(T)
+    return "\n".join(T).replace("@@STD@@", "true" if spec_standard() else "false")
 
 
 def gdn_copy_kernels(G, NG):
@@ -475,6 +482,12 @@ def propose_penalize():
     """Choice draft.propose.penalize (PROPOSE_PENALIZE=1): proposals take the request's presence / frequency / repeat penalties
     (gen_llm.propose_penalize_kernel); g_mtp_prepare keeps the span's penalty bit and copies its penalty record."""
     return os.environ.get("PROPOSE_PENALIZE", "0") == "1"
+
+
+def spec_standard():
+    """Choice draft.accept.standard (SPEC_STANDARD=1, gen_spec_std.py): sampled MTP drafts with their q kept in the target slot,
+    verified with the standard rule (u q(x) < p(x), else the residual); the propose stage takes the target's origins and state."""
+    return os.environ.get("SPEC_STANDARD", "0") == "1"
 
 
 def _prep_flags():
@@ -708,8 +721,7 @@ kernel.def export("g_mtp_prepare") @g_mtp_prepare() {{
       }}
       %k32 = index.cast %kb : index to i32
       view.store %c1_i32, %out[%kb, 0] : i32, view<[%drafts]x9xi32>
-      view.store %c0_i32, %out[%kb, 2] : i32, view<[%drafts]x9xi32>
-      view.store %k32, %out[%kb, 4] : i32, view<[%drafts]x9xi32>
+{"" if spec_standard() else "      view.store %c0_i32, %out[%kb, 2] : i32, view<[%drafts]x9xi32>" + chr(10)}      view.store %k32, %out[%kb, 4] : i32, view<[%drafts]x9xi32>
 {_prep_flags()}      %cursor32 = view.load %records[%sb, 4] : view<[%spans]x9xi32> -> i32
       %cursor_b = scalar.assume %cursor32 [range(%cursor32, 0, 8191)] : i32
       %cursor = index.cast %cursor_b : i32 to index
@@ -1285,7 +1297,7 @@ command.def public @llm_mtp_warm() launch(%w_embed: buffer, %weights: buffer, %t
     propose = (f"""
 // MTP proposals: draft_depth autoregressive rounds of the NextN block for the PROPOSE spans; each round's
 // greedy token goes straight into the verifier's input slot and feeds the next round.
-command.def public @llm_mtp_propose() launch(%w_embed: buffer, {head_root}%weights: buffer{phead_root}, %epoch: buffer, %target_tokens: buffer, %origins: buffer, %arena: buffer, %carry: buffer{', %target_origins: buffer, %target_state: buffer' if propose_penalize() else ''}) {{
+command.def public @llm_mtp_propose() launch(%w_embed: buffer, {head_root}%weights: buffer{phead_root}, %epoch: buffer, %target_tokens: buffer, %origins: buffer, %arena: buffer, %carry: buffer{', %target_origins: buffer, %target_state: buffer' if propose_penalize() or spec_standard() else ''}) {{
 {Pp}  %owners = index.constant 1 : index
   %epoch_spans = config.get @llm.epoch_spans : index
   %epoch_tokens = config.get @llm.epoch_tokens : index

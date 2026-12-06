@@ -13,10 +13,16 @@ usage:
                                             --lean (gates.sh LEVEL=dev): 5 requests (6 with images) of at most 128 tokens (greedy, seeded,
                                             tool call, thinking, one image when the package takes images);
                                             SPEC_PENALTIES=1 adds 12 penalized requests (penalized_set)
+                                            SPEC_DIST=1 (draft.accept.standard): + dist_set, SPEC_DIST_N seeds per prompt (default 200)
   spec_check.py compare TARGET.jsonl DRAFT.jsonl [--metrics URL | --metrics-file FILE] [--pkg PKG --llama URL]
                                          -> exit 1 unless every completion is identical or (with --llama) every
                                             greedy divergence is a near-tie; prints acceptance if --metrics
 gates.sh / port.sh run: record on the drafting server, stop it, serve model_target.json, record, compare.
+Distribution mode (SPEC_DIST=1, packages with draft.accept.standard): a sampled request's drafted output is the target's
+distribution but not its token sequence, so sampled requests are not compared token by token; instead dist_set's short
+sampled completions (many seeds per prompt) of the two servers must not differ in distribution: a two-sample chi-square test
+on the completions' first 1, 2, 3, 4 and 6 words per prompt, failing below a family-wise 1 % (Bonferroni). Greedy requests
+stay token-identical.
 A difference is either a bug (verification, acceptance or state replay) or a near-tie flipped by rounding: wide
 verification (more than 4 tokens per epoch) takes the f16 WMMA GEMM where 1-token decode takes the f32 matvec,
 the same mixed-epoch effect consistency.py documents. With --pkg/--llama a greedy divergence passes when llama.cpp
@@ -106,6 +112,19 @@ def penalized_set(model):
             for i, p in enumerate(PROMPTS[:4]) for j, s in enumerate(sets)]
 
 
+DIST_PROMPTS = ["Write one sentence about a city you like.", "Name an animal and say one thing about it.",
+                "Start a short story with a single sentence."]
+
+
+def dist_set(model):
+    """SPEC_DIST=1: short sampled completions (16 tokens, thinking off, the authors' settings) of three open prompts, SPEC_DIST_N seeds each."""
+    if os.environ.get("SPEC_DIST") != "1":
+        return []
+    n = int(os.environ.get("SPEC_DIST_N", "200"))
+    return [{"model": model, "messages": [{"role": "user", "content": p}], "max_tokens": 16, "temperature": 1.0, "top_p": 0.95, "top_k": 20,
+             "seed": 5000 + s, "chat_template_kwargs": {"enable_thinking": False}} for p in DIST_PROMPTS for s in range(n)]
+
+
 def record(url, model, path, lean=False):
     with open(path, "w") as f:
         for i, body in enumerate((lean_set if lean else requests_set)(model, has_images(url)) + penalized_set(model)):
@@ -116,6 +135,87 @@ def record(url, model, path, lean=False):
                                 "content": m.get("content"), "reasoning": m.get("reasoning_content"),
                                 "calls": [(t["function"]["name"], t["function"]["arguments"]) for t in m.get("tool_calls") or []]}) + "\n")
             f.flush()
+        for body in dist_set(model):
+            r = post(url, body)
+            f.write(json.dumps({"dist": True, "prompt": body["messages"][0]["content"], "seed": body["seed"],
+                                "content": r["choices"][0]["message"].get("content") or ""}) + "\n")
+        f.flush()
+
+
+def chi2_sf(x, df):
+    """P(chi-square with df degrees of freedom >= x): the regularized upper incomplete gamma Q(df / 2, x / 2)."""
+    import math
+    a, z = df / 2.0, x / 2.0
+    if z <= 0:
+        return 1.0
+    if z < a + 1:   # series for P, then 1 - P
+        term = total = 1.0 / a
+        n = a
+        for _ in range(1000):
+            n += 1
+            term *= z / n
+            total += term
+            if abs(term) < abs(total) * 1e-15:
+                break
+        return max(0.0, 1.0 - total * math.exp(-z + a * math.log(z) - math.lgamma(a)))
+    b, c, d = z + 1 - a, 1e300, 1.0 / (z + 1 - a)   # continued fraction for Q
+    h = d
+    for i in range(1, 1000):
+        an = -i * (i - a)
+        b += 2
+        d = an * d + b
+        d = 1.0 / (d if abs(d) > 1e-300 else 1e-300)
+        c = b + an / c
+        c = c if abs(c) > 1e-300 else 1e-300
+        delta = d * c
+        h *= delta
+        if abs(delta - 1) < 1e-15:
+            break
+    return math.exp(-z + a * math.log(z) - math.lgamma(a)) * h
+
+
+def two_sample_chi2(xs, ys):
+    """(statistic, df, p) of a two-sample chi-square test of categorical samples; categories with an expected count below 5 pooled."""
+    from collections import Counter
+    cx, cy = Counter(xs), Counter(ys)
+    nx, ny = len(xs), len(ys)
+    cats, other = [], [0, 0]
+    for k in set(cx) | set(cy):
+        tot = cx[k] + cy[k]
+        if min(tot * nx, tot * ny) / (nx + ny) < 5:
+            other[0] += cx[k]; other[1] += cy[k]
+        else:
+            cats.append((cx[k], cy[k]))
+    if sum(other):
+        cats.append(tuple(other))
+    if len(cats) < 2:
+        return 0.0, 0, 1.0
+    stat = 0.0
+    for a, b in cats:
+        t = a + b
+        ea, eb = t * nx / (nx + ny), t * ny / (nx + ny)
+        stat += (a - ea) ** 2 / ea + (b - eb) ** 2 / eb
+    df = len(cats) - 1
+    return stat, df, chi2_sf(stat, df)
+
+
+def dist_compare(a, b, alpha=0.01):
+    """Distribution mode: no prefix-length / prompt shows a difference at the family-wise level alpha. Returns failures."""
+    tests = []
+    for prompt in DIST_PROMPTS:
+        xa = [r["content"].split() for r in a if r.get("prompt") == prompt]
+        xb = [r["content"].split() for r in b if r.get("prompt") == prompt]
+        if not xa or not xb:
+            continue
+        for nw in (1, 2, 3, 4, 6):
+            stat, df, p = two_sample_chi2([" ".join(w[:nw]) for w in xa], [" ".join(w[:nw]) for w in xb])
+            tests.append((prompt, nw, stat, df, p, len(xa), len(xb)))
+    bad = 0
+    for prompt, nw, stat, df, p, na, nb in tests:
+        flag = p < alpha / max(1, len(tests))
+        bad += flag
+        print(f"DIST {'FAIL' if flag else 'ok  '} {prompt[:40]!r} first {nw} words: chi2 {stat:.1f} df {df} p {p:.3g} (n {na} / {nb})")
+    return bad, len(tests)
 
 
 def card(pkg):
@@ -150,7 +250,11 @@ def near_tie_divergence(x, y, pkg, llama):
 def compare(a_path, b_path, metrics=None, pkg=None, llama=None):
     a = [json.loads(l) for l in open(a_path)]
     b = [json.loads(l) for l in open(b_path)]
+    da, db = [r for r in a if r.get("dist")], [r for r in b if r.get("dist")]
+    dist = bool(da or db)
+    a, b = [r for r in a if not r.get("dist")], [r for r in b if not r.get("dist")]
     bad = ties = 0
+    dist_skipped = 0
     greedy_ok = {}
     for x, y in zip(a, b):
         same = all(x[k] == y[k] for k in ("content", "reasoning", "calls", "n"))
@@ -160,6 +264,9 @@ def compare(a_path, b_path, metrics=None, pkg=None, llama=None):
         image = any(isinstance(m.get("content"), list) for m in req.get("messages") or [])   # judged exact (no llama.cpp near-tie)
         if same:
             greedy_ok.setdefault(key, True)
+            continue
+        if dist and not greedy:   # distribution mode: a sampled request is judged by dist_compare, not token by token
+            dist_skipped += 1
             continue
         s1, s2 = (x["reasoning"] or "") + (x["content"] or ""), (y["reasoning"] or "") + (y["content"] or "")
         k = next((j for j, (c1, c2) in enumerate(zip(s1, s2)) if c1 != c2), min(len(s1), len(s2)))
@@ -185,7 +292,12 @@ def compare(a_path, b_path, metrics=None, pkg=None, llama=None):
         vals = draft_counters(text)
         if vals.get("draft_proposed_tokens"):
             acc = f", acceptance {vals['draft_accepted_inputs'] / vals['draft_proposed_tokens']:.0%} of {int(vals['draft_proposed_tokens'])} proposals"
-    print(f"SPEC_CHECK {'PASS' if not bad else 'FAIL'}: {len(a) - bad - ties}/{len(a)} completions identical, {ties} near-tie{acc}")
+    dmsg = ""
+    if dist:
+        dbad, dn = dist_compare(da, db)
+        bad += dbad
+        dmsg = f"; distribution mode: {dist_skipped} sampled requests not compared token by token, {dn - dbad}/{dn} distribution tests pass ({len(da)} / {len(db)} samples)"
+    print(f"SPEC_CHECK {'PASS' if not bad else 'FAIL'}: {len(a) - bad - ties - dist_skipped}/{len(a)} completions identical, {ties} near-tie{acc}{dmsg}")
     return 0 if not bad else 1
 
 

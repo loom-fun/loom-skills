@@ -4969,6 +4969,11 @@ def ring_offset():
     return (b + 255) // 256 * 256
 
 
+def spec_q_offset():
+    """Byte offset of draft.accept.standard's q records in a recurrent slot: after the penalty ring (build.py adds their bytes)."""
+    return ring_offset() + RING * 4
+
+
 PENALTY_RECORD = """
 // The 16-byte penalty record {presence, frequency, repeat, min_p} of span `span` of a `count`-span packet: after the
 // 36-byte plan records and their 4-byte table (control.loom encode_epoch, draft g_spec_rows).
@@ -8435,6 +8440,13 @@ if __name__ == "__main__":
                 _pn = _rsc * gen_phead_rescore.S_SPLIT if _rsc else (PHEAD_ROWS[2] + 127) // 128
                 program, _pp_k = propose_penalize_wiring(program, _pn, PHEAD_ROWS[0], PHEAD_ROWS[1])
                 COMMON += _pp_k
+            if gen_draft.spec_standard():   # choice draft.accept.standard: sampled drafts + the standard acceptance (gen_spec_std.py)
+                import gen_spec_std
+                assert PHEAD_ROWS and PHEAD_ROWS[2] < V and gen_draft.DRAFT["kind"] == "mtp" and not _SC and not CFG.get("logit_divisor"), \
+                    "SPEC_STANDARD: MTP proposals over a reduced head (PROPOSE_HEAD_ROWS, g_head_select_p / _pg), logits in sampling space"
+                _sn = _rsc * gen_phead_rescore.S_SPLIT if _rsc else (PHEAD_ROWS[2] + 127) // 128
+                program = gen_spec_std.propose_wiring(program)
+                COMMON += gen_spec_std.sample_kernel(_sn, PHEAD_ROWS[0], PHEAD_ROWS[1], spec_q_offset(), eos_text())
     if os.environ.get("ROW_SCALE_LIVE", "1") != "0":   # after quant_wiring (it matches g_row_scale_f16); =0 A/B it off
         program = live_row_scale(program)
         COMMON += ROW_SCALE_LIVE
@@ -8475,6 +8487,9 @@ if __name__ == "__main__":
         parts.append(mv(fmt, K, R=R, TG=TG, swiglu=sw, suffix=f"_r{R}"))
     parts += [NORMS, ROW_SCALE, qk_rope(), attention().replace("%not_uniform = scalar.xori %uniform, %true : i1", "%not_uniform = scalar.ori %uniform, %true : i1") if NO_FLASH else attention(),
               head(), head_mv(1, head_fmt), head_mv(4, head_fmt)] + ([head_topk()] if topk_parallel() else []) + [penalty_kernels()]
+    if gen_draft and gen_draft.enabled() and gen_draft.spec_standard():   # draft.accept.standard: @llm_verify's sampler
+        import gen_spec_std
+        parts.append(gen_spec_std.verify_select(head().replace(PENALTY_RECORD, "", 1), spec_q_offset()))
     if FUSED_Q:
         parts.append(split_qgate(QH, D))
     if SWA_ROPE:
@@ -8583,6 +8598,9 @@ if __name__ == "__main__":
     if topk_parallel():
         program = topk_wiring(program)
     program = penalty_wiring(program)
+    if gen_draft and gen_draft.enabled() and gen_draft.spec_standard():
+        import gen_spec_std
+        program = gen_spec_std.verify_wiring(program)
     parts.append(program)
     text = "\n".join(parts)
     if "_attention_flash2_partial\")" in text:   # the blocks a run covers in part: their kernel after each launch
