@@ -5368,3 +5368,231 @@ check.case public @b_epi_t1 {
   check.return
 }
 check.benchmark<@b_epi_t1> @b_epi_t1_bm
+check.case public @b_kdn_t4 {
+  %t = check.literal value(4) : index
+  %nRD = check.literal value(256) : index
+  %nW = check.literal value(8192) : index
+  %acc = check.literal value(0) : i32
+  %wd = check.generate.fill value(0) : tensor<2228224xi8>
+  %wu = check.generate.fill value(0) : tensor<2228224xi8>
+  %norm = check.generate.fill value(0.0) : tensor<8192xf32>
+  %iw = check.generate.fill value(0.0) : tensor<32768xf32>
+  %x_o = check.generate.fill value(0.0) : tensor<4x8192xf16>
+  %x_n = check.generate.fill value(0.0) : tensor<4x8192xf16>
+  %y = check.generate.fill value(0.0) : tensor<4x2048xf32>
+  %pin = check.generate.fill value(0.0) : tensor<4x4x4xf32>
+  %hn_o = check.generate.fill value(0.0) : tensor<4x8192xf32>
+  %hq_o = check.generate.fill value(0) : tensor<65536xi8>
+  %p_o = check.generate.fill value(0.0) : tensor<4x4x4xf32>
+  %hdr_o = check.generate.fill value(0.0) : tensor<4x256xf32>
+  %h_o = check.generate.fill value(0.0) : tensor<4x2048xf32>
+  %hq16_o = check.generate.fill value(0) : tensor<16384xi8>
+  %hn_n = check.generate.fill value(0.0) : tensor<4x8192xf32>
+  %hq_n = check.generate.fill value(0) : tensor<65536xi8>
+  %p_n = check.generate.fill value(0.0) : tensor<4x4x4xf32>
+  %hdr_n = check.generate.fill value(0.0) : tensor<4x256xf32>
+  %h_n = check.generate.fill value(0.0) : tensor<4x2048xf32>
+  %hq16_n = check.generate.fill value(0) : tensor<16384xi8>
+  %hd = check.generate.fill value(0.0) : tensor<4x256xf32>
+  %hdq = check.generate.fill value(0) : tensor<2048xi8>
+  %hm = check.generate.fill value(0.0) : tensor<4x8192xf32>
+  %sync = check.generate.fill value(0) : tensor<64xi32>
+  %hdq_n = check.generate.fill value(0) : tensor<2048xi8>
+  %hm_n = check.generate.fill value(0.0) : tensor<4x8192xf32>
+  %xq = check.generate.fill value(0) : tensor<36864xi8>
+  %part = check.generate.fill value(0.0) : tensor<8192xf32>
+  %lo = check.generate.fill value(0.0) : tensor<1024xf32>
+  kernel.launch @g_mv_q8_0_k8192_t4_q8_r1[%nRD, %t](%nRD, %t, %acc, %hq_o, %wd, %hdr_o) : [index, index](index, index, i32, tensor<65536xi8>, tensor<2228224xi8>, tensor<4x256xf32>)
+  check.return
+}
+check.benchmark<@b_kdn_t4> @b_kdn_t4_bm
+check.case public @b_kact_t4 {
+  %t = check.literal value(4) : index
+  %nRD = check.literal value(256) : index
+  %nW = check.literal value(8192) : index
+  %acc = check.literal value(0) : i32
+  %wd = check.generate.fill value(0) : tensor<2228224xi8>
+  %wu = check.generate.fill value(0) : tensor<2228224xi8>
+  %norm = check.generate.fill value(0.0) : tensor<8192xf32>
+  %iw = check.generate.fill value(0.0) : tensor<32768xf32>
+  %x_o = check.generate.fill value(0.0) : tensor<4x8192xf16>
+  %x_n = check.generate.fill value(0.0) : tensor<4x8192xf16>
+  %y = check.generate.fill value(0.0) : tensor<4x2048xf32>
+  %pin = check.generate.fill value(0.0) : tensor<4x4x4xf32>
+  %hn_o = check.generate.fill value(0.0) : tensor<4x8192xf32>
+  %hq_o = check.generate.fill value(0) : tensor<65536xi8>
+  %p_o = check.generate.fill value(0.0) : tensor<4x4x4xf32>
+  %hdr_o = check.generate.fill value(0.0) : tensor<4x256xf32>
+  %h_o = check.generate.fill value(0.0) : tensor<4x2048xf32>
+  %hq16_o = check.generate.fill value(0) : tensor<16384xi8>
+  %hn_n = check.generate.fill value(0.0) : tensor<4x8192xf32>
+  %hq_n = check.generate.fill value(0) : tensor<65536xi8>
+  %p_n = check.generate.fill value(0.0) : tensor<4x4x4xf32>
+  %hdr_n = check.generate.fill value(0.0) : tensor<4x256xf32>
+  %h_n = check.generate.fill value(0.0) : tensor<4x2048xf32>
+  %hq16_n = check.generate.fill value(0) : tensor<16384xi8>
+  %hd = check.generate.fill value(0.0) : tensor<4x256xf32>
+  %hdq = check.generate.fill value(0) : tensor<2048xi8>
+  %hm = check.generate.fill value(0.0) : tensor<4x8192xf32>
+  %sync = check.generate.fill value(0) : tensor<64xi32>
+  %hdq_n = check.generate.fill value(0) : tensor<2048xi8>
+  %hm_n = check.generate.fill value(0.0) : tensor<4x8192xf32>
+  %xq = check.generate.fill value(0) : tensor<36864xi8>
+  %part = check.generate.fill value(0.0) : tensor<8192xf32>
+  %lo = check.generate.fill value(0.0) : tensor<1024xf32>
+  kernel.launch @g_hc_act_q8[%t](%t, %hdr_o, %hd, %hdq) : [index](index, tensor<4x256xf32>, tensor<4x256xf32>, tensor<2048xi8>)
+  check.return
+}
+check.benchmark<@b_kact_t4> @b_kact_t4_bm
+check.case public @b_kup_t4 {
+  %t = check.literal value(4) : index
+  %nRD = check.literal value(256) : index
+  %nW = check.literal value(8192) : index
+  %acc = check.literal value(0) : i32
+  %wd = check.generate.fill value(0) : tensor<2228224xi8>
+  %wu = check.generate.fill value(0) : tensor<2228224xi8>
+  %norm = check.generate.fill value(0.0) : tensor<8192xf32>
+  %iw = check.generate.fill value(0.0) : tensor<32768xf32>
+  %x_o = check.generate.fill value(0.0) : tensor<4x8192xf16>
+  %x_n = check.generate.fill value(0.0) : tensor<4x8192xf16>
+  %y = check.generate.fill value(0.0) : tensor<4x2048xf32>
+  %pin = check.generate.fill value(0.0) : tensor<4x4x4xf32>
+  %hn_o = check.generate.fill value(0.0) : tensor<4x8192xf32>
+  %hq_o = check.generate.fill value(0) : tensor<65536xi8>
+  %p_o = check.generate.fill value(0.0) : tensor<4x4x4xf32>
+  %hdr_o = check.generate.fill value(0.0) : tensor<4x256xf32>
+  %h_o = check.generate.fill value(0.0) : tensor<4x2048xf32>
+  %hq16_o = check.generate.fill value(0) : tensor<16384xi8>
+  %hn_n = check.generate.fill value(0.0) : tensor<4x8192xf32>
+  %hq_n = check.generate.fill value(0) : tensor<65536xi8>
+  %p_n = check.generate.fill value(0.0) : tensor<4x4x4xf32>
+  %hdr_n = check.generate.fill value(0.0) : tensor<4x256xf32>
+  %h_n = check.generate.fill value(0.0) : tensor<4x2048xf32>
+  %hq16_n = check.generate.fill value(0) : tensor<16384xi8>
+  %hd = check.generate.fill value(0.0) : tensor<4x256xf32>
+  %hdq = check.generate.fill value(0) : tensor<2048xi8>
+  %hm = check.generate.fill value(0.0) : tensor<4x8192xf32>
+  %sync = check.generate.fill value(0) : tensor<64xi32>
+  %hdq_n = check.generate.fill value(0) : tensor<2048xi8>
+  %hm_n = check.generate.fill value(0.0) : tensor<4x8192xf32>
+  %xq = check.generate.fill value(0) : tensor<36864xi8>
+  %part = check.generate.fill value(0.0) : tensor<8192xf32>
+  %lo = check.generate.fill value(0.0) : tensor<1024xf32>
+  kernel.launch @g_mv_q8_0_k256_t4_q8_r8[%nW, %t](%nW, %t, %acc, %hdq, %wu, %hm) : [index, index](index, index, i32, tensor<2048xi8>, tensor<2228224xi8>, tensor<4x8192xf32>)
+  check.return
+}
+check.benchmark<@b_kup_t4> @b_kup_t4_bm
+check.case public @b_kmix_t4 {
+  %t = check.literal value(4) : index
+  %nRD = check.literal value(256) : index
+  %nW = check.literal value(8192) : index
+  %acc = check.literal value(0) : i32
+  %wd = check.generate.fill value(0) : tensor<2228224xi8>
+  %wu = check.generate.fill value(0) : tensor<2228224xi8>
+  %norm = check.generate.fill value(0.0) : tensor<8192xf32>
+  %iw = check.generate.fill value(0.0) : tensor<32768xf32>
+  %x_o = check.generate.fill value(0.0) : tensor<4x8192xf16>
+  %x_n = check.generate.fill value(0.0) : tensor<4x8192xf16>
+  %y = check.generate.fill value(0.0) : tensor<4x2048xf32>
+  %pin = check.generate.fill value(0.0) : tensor<4x4x4xf32>
+  %hn_o = check.generate.fill value(0.0) : tensor<4x8192xf32>
+  %hq_o = check.generate.fill value(0) : tensor<65536xi8>
+  %p_o = check.generate.fill value(0.0) : tensor<4x4x4xf32>
+  %hdr_o = check.generate.fill value(0.0) : tensor<4x256xf32>
+  %h_o = check.generate.fill value(0.0) : tensor<4x2048xf32>
+  %hq16_o = check.generate.fill value(0) : tensor<16384xi8>
+  %hn_n = check.generate.fill value(0.0) : tensor<4x8192xf32>
+  %hq_n = check.generate.fill value(0) : tensor<65536xi8>
+  %p_n = check.generate.fill value(0.0) : tensor<4x4x4xf32>
+  %hdr_n = check.generate.fill value(0.0) : tensor<4x256xf32>
+  %h_n = check.generate.fill value(0.0) : tensor<4x2048xf32>
+  %hq16_n = check.generate.fill value(0) : tensor<16384xi8>
+  %hd = check.generate.fill value(0.0) : tensor<4x256xf32>
+  %hdq = check.generate.fill value(0) : tensor<2048xi8>
+  %hm = check.generate.fill value(0.0) : tensor<4x8192xf32>
+  %sync = check.generate.fill value(0) : tensor<64xi32>
+  %hdq_n = check.generate.fill value(0) : tensor<2048xi8>
+  %hm_n = check.generate.fill value(0.0) : tensor<4x8192xf32>
+  %xq = check.generate.fill value(0) : tensor<36864xi8>
+  %part = check.generate.fill value(0.0) : tensor<8192xf32>
+  %lo = check.generate.fill value(0.0) : tensor<1024xf32>
+  kernel.launch @g_hc_mix_q8[%t](%t, %hm, %hn_o, %h_o, %hq16_o) : [index](index, tensor<4x8192xf32>, tensor<4x8192xf32>, tensor<4x2048xf32>, tensor<16384xi8>)
+  check.return
+}
+check.benchmark<@b_kmix_t4> @b_kmix_t4_bm
+check.case public @b_kdna_t4 {
+  %t = check.literal value(4) : index
+  %nRD = check.literal value(256) : index
+  %nW = check.literal value(8192) : index
+  %acc = check.literal value(0) : i32
+  %wd = check.generate.fill value(0) : tensor<2228224xi8>
+  %wu = check.generate.fill value(0) : tensor<2228224xi8>
+  %norm = check.generate.fill value(0.0) : tensor<8192xf32>
+  %iw = check.generate.fill value(0.0) : tensor<32768xf32>
+  %x_o = check.generate.fill value(0.0) : tensor<4x8192xf16>
+  %x_n = check.generate.fill value(0.0) : tensor<4x8192xf16>
+  %y = check.generate.fill value(0.0) : tensor<4x2048xf32>
+  %pin = check.generate.fill value(0.0) : tensor<4x4x4xf32>
+  %hn_o = check.generate.fill value(0.0) : tensor<4x8192xf32>
+  %hq_o = check.generate.fill value(0) : tensor<65536xi8>
+  %p_o = check.generate.fill value(0.0) : tensor<4x4x4xf32>
+  %hdr_o = check.generate.fill value(0.0) : tensor<4x256xf32>
+  %h_o = check.generate.fill value(0.0) : tensor<4x2048xf32>
+  %hq16_o = check.generate.fill value(0) : tensor<16384xi8>
+  %hn_n = check.generate.fill value(0.0) : tensor<4x8192xf32>
+  %hq_n = check.generate.fill value(0) : tensor<65536xi8>
+  %p_n = check.generate.fill value(0.0) : tensor<4x4x4xf32>
+  %hdr_n = check.generate.fill value(0.0) : tensor<4x256xf32>
+  %h_n = check.generate.fill value(0.0) : tensor<4x2048xf32>
+  %hq16_n = check.generate.fill value(0) : tensor<16384xi8>
+  %hd = check.generate.fill value(0.0) : tensor<4x256xf32>
+  %hdq = check.generate.fill value(0) : tensor<2048xi8>
+  %hm = check.generate.fill value(0.0) : tensor<4x8192xf32>
+  %sync = check.generate.fill value(0) : tensor<64xi32>
+  %hdq_n = check.generate.fill value(0) : tensor<2048xi8>
+  %hm_n = check.generate.fill value(0.0) : tensor<4x8192xf32>
+  %xq = check.generate.fill value(0) : tensor<36864xi8>
+  %part = check.generate.fill value(0.0) : tensor<8192xf32>
+  %lo = check.generate.fill value(0.0) : tensor<1024xf32>
+  kernel.launch @g_hc_dna_q8[%nRD, %t](%nRD, %t, %acc, %hq_n, %wd, %hdr_n, %hdq_n, %sync) : [index, index](index, index, i32, tensor<65536xi8>, tensor<2228224xi8>, tensor<4x256xf32>, tensor<2048xi8>, tensor<64xi32>)
+  check.return
+}
+check.benchmark<@b_kdna_t4> @b_kdna_t4_bm
+check.case public @b_kupm_t4 {
+  %t = check.literal value(4) : index
+  %nRD = check.literal value(256) : index
+  %nW = check.literal value(8192) : index
+  %acc = check.literal value(0) : i32
+  %wd = check.generate.fill value(0) : tensor<2228224xi8>
+  %wu = check.generate.fill value(0) : tensor<2228224xi8>
+  %norm = check.generate.fill value(0.0) : tensor<8192xf32>
+  %iw = check.generate.fill value(0.0) : tensor<32768xf32>
+  %x_o = check.generate.fill value(0.0) : tensor<4x8192xf16>
+  %x_n = check.generate.fill value(0.0) : tensor<4x8192xf16>
+  %y = check.generate.fill value(0.0) : tensor<4x2048xf32>
+  %pin = check.generate.fill value(0.0) : tensor<4x4x4xf32>
+  %hn_o = check.generate.fill value(0.0) : tensor<4x8192xf32>
+  %hq_o = check.generate.fill value(0) : tensor<65536xi8>
+  %p_o = check.generate.fill value(0.0) : tensor<4x4x4xf32>
+  %hdr_o = check.generate.fill value(0.0) : tensor<4x256xf32>
+  %h_o = check.generate.fill value(0.0) : tensor<4x2048xf32>
+  %hq16_o = check.generate.fill value(0) : tensor<16384xi8>
+  %hn_n = check.generate.fill value(0.0) : tensor<4x8192xf32>
+  %hq_n = check.generate.fill value(0) : tensor<65536xi8>
+  %p_n = check.generate.fill value(0.0) : tensor<4x4x4xf32>
+  %hdr_n = check.generate.fill value(0.0) : tensor<4x256xf32>
+  %h_n = check.generate.fill value(0.0) : tensor<4x2048xf32>
+  %hq16_n = check.generate.fill value(0) : tensor<16384xi8>
+  %hd = check.generate.fill value(0.0) : tensor<4x256xf32>
+  %hdq = check.generate.fill value(0) : tensor<2048xi8>
+  %hm = check.generate.fill value(0.0) : tensor<4x8192xf32>
+  %sync = check.generate.fill value(0) : tensor<64xi32>
+  %hdq_n = check.generate.fill value(0) : tensor<2048xi8>
+  %hm_n = check.generate.fill value(0.0) : tensor<4x8192xf32>
+  %xq = check.generate.fill value(0) : tensor<36864xi8>
+  %part = check.generate.fill value(0.0) : tensor<8192xf32>
+  %lo = check.generate.fill value(0.0) : tensor<1024xf32>
+  kernel.launch @g_hc_upm_q8[%nW, %t](%nW, %t, %acc, %hdq_n, %wu, %hm_n, %hn_n, %h_n, %hq16_n, %sync) : [index, index](index, index, i32, tensor<2048xi8>, tensor<2228224xi8>, tensor<4x8192xf32>, tensor<4x8192xf32>, tensor<4x2048xf32>, tensor<16384xi8>, tensor<64xi32>)
+  check.return
+}
+check.benchmark<@b_kupm_t4> @b_kupm_t4_bm
