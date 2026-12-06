@@ -1,55 +1,111 @@
 {
- "_comment": "s13 decode_2k check: 6+6 interleaved short perf sessions (decode, decode_2k, prefill 1k/2k), live card 4ef7fcac vs s13 built from 4d8f4059 with the card's build settings; acceptance per session recorded.",
+ "_comment": "Qwen4-35B-A3B card update fill jobs (staging ffc13dd6, programs 8523f04e): only evidence not yet bound to these programs (evidence_fill.py) + longout (max_tokens 65536, explicit 12000 and the preset default) + the Strix Gufo column (gufoperf x3 short/long, gufoc4) interleaved with Loom sessions.",
  "memory_bytes": 83000000000,
  "llama_spec": "matched",
- "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@4ef7fcac558deaac63cc4f259f904dd5e8be29a7",
+ "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@ffc13dd6064b6f398d8f40c6ea14b6e0beca0aca",
  "kit": null,
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "s13-strix-dec2k",
+   "name": "fill-strix-qwen4",
    "runner": "strix",
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@4ef7fcac558deaac63cc4f259f904dd5e8be29a7",
+   "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@ffc13dd6064b6f398d8f40c6ea14b6e0beca0aca",
    "memory_bytes": 83000000000,
    "kit": null,
    "llamacpp": "b1397",
    "llamacpp_vulkan": "b12211",
    "variants": [
     {
-     "name": "fun"
+     "name": "staging"
     },
     {
-     "name": "s13",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74"
-     },
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80"
-     ],
-     "ref": "4d8f4059f9581c9a3819bc2f1cd138eedddebb0e"
+     "name": "funnd",
+     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@4ef7fcac558deaac63cc4f259f904dd5e8be29a7",
+     "execution": {
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "stagingnd",
+     "execution": {
+      "draft_depth": 0
+     }
     }
    ],
    "steps": [
-    "perf:fun:1",
-    "perf:s13:1",
-    "perf:s13:1",
-    "perf:fun:1",
-    "perf:s13:1",
-    "perf:fun:1",
-    "perf:fun:1",
-    "perf:s13:1",
-    "perf:fun:1",
-    "perf:s13:1",
-    "perf:s13:1",
-    "perf:fun:1"
+    "func:staging",
+    "ktest:staging",
+    "gufoperf:1",
+    "perf:staging:1:long",
+    "gufoperf:1:long",
+    "c4:funnd",
+    "c4:stagingnd",
+    "gufoc4:3",
+    "perf:staging:1:long",
+    "gufoperf:1",
+    "gufoperf:1:long",
+    "c4:stagingnd",
+    "c4:funnd",
+    "gufoperf:1:long",
+    "gufoperf:1",
+    "perf:staging:1:long",
+    "longout:staging:12000"
+   ],
+   "gufo": {
+    "image": "ghcr.io/gufo-org/toolboxes/gufo-runtime@sha256:5879bce86eafb25d8fcd2e60098461487b44084f5d31fd932ebf772038e7afec",
+    "model": "unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+    "draft": "unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+    "speculative": "mtp",
+    "projector": "unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/mmproj-BF16.gguf",
+    "context": 65536
+   }
+  },
+  {
+   "name": "fill-r9700-qwen4",
+   "runner": "r9700",
+   "llama_kv_rocm": 40960,
+   "repeat_rows": 3,
+   "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@ffc13dd6064b6f398d8f40c6ea14b6e0beca0aca",
+   "require_preset_r9700": true,
+   "memory_bytes_r9700": 33800000000,
+   "served_context": 262144,
+   "kit": null,
+   "llamacpp": "b1397",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "card",
+     "memory_bytes": 33800000000,
+     "serve_args": [
+      "--pool_backing=elastic",
+      "--state_slab_bytes=8mib",
+      "--weight_slab_bytes=64mib"
+     ],
+     "require_preset_r9700": true
+    },
+    {
+     "name": "nodraft",
+     "execution": {
+      "draft_depth": 0
+     },
+     "memory_bytes": 33800000000,
+     "serve_args": [
+      "--pool_backing=elastic",
+      "--state_slab_bytes=8mib",
+      "--weight_slab_bytes=64mib"
+     ],
+     "require_preset_r9700": true
+    }
+   ],
+   "steps": [
+    "perf:card:1:long",
+    "perf:card:1:long",
+    "perf:card:1:long",
+    "perf:card:1:long",
+    "perf:card:1:long",
+    "perf:card:1:long",
+    "c4:nodraft",
+    "longout:card:12000"
    ]
   }
  ]
