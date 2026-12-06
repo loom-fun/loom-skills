@@ -99,6 +99,8 @@
 #                               container under docker), perf.py --kind gufo N times (client-timed like Loom): perf_gufo.jsonl, gufo_args_on.txt,
 #                               gufo_version.txt, gufo_model.txt (file + sha256), gufo_metrics_on_*.txt (its /metrics after each session: drafted acceptance)
 #          gufoc4[:N]           4 streams on Gufo without drafting (--speculative off --sessions 4), N (default 3) runs of c4_steady.py: c4_gufo.txt
+#          gufoc4d[:N]          4 streams on Gufo with its drafting (the job's speculative/draft, --sessions 4), N (default 3) runs: c4_gufo_drafted.txt
+#                               (methodology rule 4: the card counts Gufo's faster load, make_info.py perf --c4-llama-drafted; SKIP when "speculative" is off)
 # Local-machine evidence (a dev machine measuring a card at a non-default power mode, make_info.py perf --source-kind local):
 #   POWER_LOG=1      out/power.tsv (epoch, package W, GPU MHz every 0.2 s from the amdgpu hwmon) and out/step_times.tsv (step, start, end);
 #                    at the end power_steps.py writes out/power_steps.json (per step and per engine: median W and GHz of the busy samples).
@@ -791,8 +793,9 @@ gufo_path() {   # gufo_path OWNER/REPO[@REV]/FILE -> a local file: the user's HF
   done
   echo "$dst"
 }
-gufo_up() {   # gufo_up on|off: Gufo's OpenAI server (gufo serve llm) in its release container, serving the job's "gufo" model; on = its drafting
-  # (--speculative dflash2 with the draft, 1 session), off = no drafting, 4 sessions (the streams4 rule). Reused while up in the same mode.
+gufo_up() {   # gufo_up on|off|c4on: Gufo's OpenAI server (gufo serve llm) in its release container, serving the job's "gufo" model; on = its drafting
+  # (--speculative dflash2 with the draft, 1 session), off = no drafting, 4 sessions, c4on = its drafting with 4 sessions (the streams4 rule:
+  # both 4-stream loads are measured). Reused while up in the same mode.
   [ "${GUFO_MODE:-}" = "$1" ] && curl -sf "$gurl/v1/models" >/dev/null 2>&1 && return 0
   gufo_down; vllm_down
   for f in "$LOOM_SERVE_STATE"/*.pid; do [ -f "$f" ] && "$SV/stop.sh" "$(basename "$f" .pid)" >/dev/null 2>&1; done
@@ -806,9 +809,10 @@ gufo_up() {   # gufo_up on|off: Gufo's OpenAI server (gufo serve llm) in its rel
   mf=$(gufo_path "$model") || { echo "FAIL: gufo model $model"; return 1; }
   args="--model $mf --served-model-name gufo-card --context $ctx"
   if [ -n "$proj" ]; then pf=$(gufo_path "$proj") || { echo "FAIL: gufo projector $proj"; return 1; }; args="$args --mmproj $pf"; fi
-  if [ "$1" = on ] && [ "$spec" != off ]; then
+  if [ "$1" != off ] && [ "$spec" != off ]; then
+    local ns=1; [ "$1" = c4on ] && ns=4
     df=$(gufo_path "$draft") || { echo "FAIL: gufo draft $draft"; return 1; }
-    if [ "$spec" = mtp ]; then args="$args --speculative mtp --mtp-model $df --sessions 1"; else args="$args --speculative $spec --dflash-model $df --sessions 1"; fi
+    if [ "$spec" = mtp ]; then args="$args --speculative mtp --mtp-model $df --sessions $ns"; else args="$args --speculative $spec --dflash-model $df --sessions $ns"; fi
   else args="$args --speculative off --sessions 4"; fi
   # read-only mounts at the same paths, so the server keeps the file names (a split GGUF finds its other shards beside the first):
   # the whole HF hub for cache files (snapshot entries link into blobs/, which may link on into a deduplicating store), else each file's directory
@@ -1038,6 +1042,14 @@ print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
       echo "{\"session_end\": \"gufo\"}" >> "$out/c4_gufo.txt"
       docker logs "$GCONT" > "$out/gufo_serve_off.log" 2>&1
       res[$s]=$("$T" -c "import json,statistics as st; print('gufo c4 median', st.median(r['agg_tps'] for l in open('$out/c4_gufo.txt') if 'agg_tps' in (r := json.loads(l))))");;
+    gufoc4d)   # gufoc4d[:N]: 4 streams on Gufo with its drafting (4 sessions), N (default 3) runs of c4_steady.py
+      [ "$(q "print((j.get('gufo') or e.get('gufo') or {}).get('speculative') or 'off')")" != off ] || { res[$s]="SKIP (gufo speculative off: no drafted load)"; continue; }
+      gufo_up c4on || { res[$s]=ERROR; continue; }
+      step "gufo c4 drafted"
+      (cd "$out" && timeout $((1800 * ${p1:-3})) "$T" "$B/c4_steady.py" "$gurl" 4 --model gufo-card --thinking "$TH" --runs "${p1:-3}" | grep --line-buffered '^{' | tee -a "c4_gufo_drafted.txt")   # one warm-up, N timed runs
+      echo "{\"session_end\": \"gufo\"}" >> "$out/c4_gufo_drafted.txt"
+      docker logs "$GCONT" > "$out/gufo_serve_c4on.log" 2>&1
+      res[$s]=$("$T" -c "import json,statistics as st; print('gufo c4 drafted median', st.median(r['agg_tps'] for l in open('$out/c4_gufo_drafted.txt') if 'agg_tps' in (r := json.loads(l))))");;
     llamac4)   # llamac4[:N_MAX]
       llama_up "${p1:-}" || { res[$s]=ERROR; continue; }
       nm=$(echo "$LSPEC" | grep -oE "n-max [0-9]+" | grep -oE "[0-9]+"); nm=${nm:-0}   # 0: no drafting

@@ -41,17 +41,17 @@ class Helpers(unittest.TestCase):
                 "c4:funnd", "c4:stagingnd", "func:staging", "llama@rocm.np1:2"]
         self.assertEqual(job_presets.with_gufo(full, "staging"),
                          ["perf:fun:1", "perf:staging:1", "gufoperf:1", "perf:staging:1", "gufoperf:1", "perf:fun:1", "perf:fun:1:long",
-                          "perf:staging:1:long", "gufoperf:1:long", "c4:funnd", "c4:stagingnd", "gufoc4", "func:staging", "llama@rocm.np1:2"])
-        self.assertEqual(job_presets.with_gufo(["perf:card:1"], "card"), ["perf:card:1", "gufoperf:1", "gufoc4"])
+                          "perf:staging:1:long", "gufoperf:1:long", "c4:funnd", "c4:stagingnd", "gufoc4", "gufoc4d", "func:staging", "llama@rocm.np1:2"])
+        self.assertEqual(job_presets.with_gufo(["perf:card:1"], "card"), ["perf:card:1", "gufoperf:1", "gufoc4", "gufoc4d"])
 
     def test_class_and_presets(self):
-        for s in ("gufoperf:1", "gufoperf:1:long", "gufoc4", "gufoc4:3"):
+        for s in ("gufoperf:1", "gufoperf:1:long", "gufoc4", "gufoc4:3", "gufoc4d", "gufoc4d:3"):
             self.assertEqual(job_presets.step_class(s), "gufoperf")
         self.assertEqual(job_presets.step_class("gufo:card"), "gufo")   # the conformance check of a Loom package is not a Gufo row
         self.assertIn("gufoperf", job_presets.ROW_CLASSES)
         full = job_presets.with_gufo(["func:card", "ktest:card", "perf:card:1", "c4:nodraft"], "card")
         self.assertEqual(job_presets.apply("iterate", full, "card"), ["smoke:card", "ktest:card", "perf:card:1", "c4:nodraft"])
-        self.assertEqual(job_presets.apply("fill", full, "card", have={"func", "ktest", "gates:dev", "perf", "c4"}), ["gufoperf:1", "gufoc4"])
+        self.assertEqual(job_presets.apply("fill", full, "card", have={"func", "ktest", "gates:dev", "perf", "c4"}), ["gufoperf:1", "gufoc4", "gufoc4d"])
         self.assertEqual(job_presets.apply("fill", full, "card", have={"func", "ktest", "gates:dev", "perf", "c4", "gufoperf"}), [])
         rows = {"have": ["gufoperf:0.40.0 (37f2000)"]}
         self.assertEqual(job_presets.have_for(rows, "0.40.0 (37f2000)"), ({"gufoperf"}, []))   # the pinned release: kept
@@ -98,6 +98,7 @@ class StrixCard(unittest.TestCase):
         self.assertEqual(s.count("gufoperf:1"), s.count("perf:staging:1"))
         self.assertEqual(s.count("gufoperf:1:long"), s.count("perf:staging:1:long"))
         self.assertEqual(s.count("gufoc4"), 1)
+        self.assertEqual(s[s.index("gufoc4") + 1], "gufoc4d")   # the drafted load beside it (methodology rule 4)
         for i, x in enumerate(s):
             if x.startswith("gufoperf"):
                 self.assertEqual(s[i - 1], "perf:staging:1" + x[len("gufoperf:1"):])
@@ -118,12 +119,12 @@ class StrixCard(unittest.TestCase):
         loom = ["func", "ktest", "gates:dev", "perf", "perf_long", "c4", "llama_rocm:b1397", "llama_vulkan:b12211"]
         json.dump({QWEN4: {"strix-halo": {"have": loom, "add": []}}}, open(have, "w"))
         j = strix("--baselines", "--preset", "fill", "--have", have, QWEN4)   # llama.cpp's 4 streams not yet measured both ways (rule 4)
-        self.assertEqual(j["steps"], ["gufoperf:1"] * 3 + ["gufoperf:1:long"] * 3 + ["gufoc4", "llamac4@rocm.nodraft", "llamac4@rocm",
+        self.assertEqual(j["steps"], ["gufoperf:1"] * 3 + ["gufoperf:1:long"] * 3 + ["gufoc4", "gufoc4d", "llamac4@rocm.nodraft", "llamac4@rocm",
                                                                                      "llamac4@vulkan.perslot.nodraft", "llamac4@vulkan"])
         loom += ["llama_rocm_c4:b1397", "llama_vulkan_c4:b12211"]
         json.dump({QWEN4: {"strix-halo": {"have": loom, "add": []}}}, open(have, "w"))
         j = strix("--baselines", "--preset", "fill", "--have", have, QWEN4)
-        self.assertEqual(j["steps"], ["gufoperf:1"] * 3 + ["gufoperf:1:long"] * 3 + ["gufoc4"])
+        self.assertEqual(j["steps"], ["gufoperf:1"] * 3 + ["gufoperf:1:long"] * 3 + ["gufoc4", "gufoc4d"])
         self.assertIn("gufo", j)
         json.dump({QWEN4: {"strix-halo": {"have": loom + ["gufoperf:0.40.0 (37f2000)"], "add": ["longout"]}}}, open(have, "w"))
         j = strix("--baselines", "--preset", "fill", "--have", have, QWEN4)   # Gufo rows of the pinned release: kept
@@ -131,7 +132,7 @@ class StrixCard(unittest.TestCase):
         self.assertNotIn("gufo", j)
         json.dump({QWEN4: {"strix-halo": {"have": loom + ["gufoperf:0.35.0 (0260e11)"], "add": []}}}, open(have, "w"))
         j = strix("--baselines", "--preset", "fill", "--have", have, QWEN4)   # an older release's rows: the column is re-measured
-        self.assertEqual(j["steps"], ["gufoperf:1"] * 3 + ["gufoperf:1:long"] * 3 + ["gufoc4"])
+        self.assertEqual(j["steps"], ["gufoperf:1"] * 3 + ["gufoperf:1:long"] * 3 + ["gufoc4", "gufoc4d"])
         self.assertIn("gufo", j)
 
 

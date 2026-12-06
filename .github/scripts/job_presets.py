@@ -21,7 +21,7 @@ PRESETS = ("full", "iterate", "final", "fill")
 PROFILE_RUNNERS = ("r9700",)   # runner keys whose final jobs carry profile:NEW
 GATE_LEVELS = ("dev", "fast", "quick", "full")   # gates.sh LEVEL, weakest first (make_info.py GATE_LEVELS)
 ROW_CLASSES = ("perf", "perf_long", "c4", "llama_rocm", "llama_vulkan", "llama_rocm_c4", "llama_vulkan_c4", "vllm", "gufoperf")   # step classes that produce a card's performance rows
-GUFO_STEPS = ("gufoperf", "gufoc4")   # devlab_perf.sh's Gufo engine steps (not `gufo:V`, the conformance check of a Loom package)
+GUFO_STEPS = ("gufoperf", "gufoc4", "gufoc4d")   # devlab_perf.sh's Gufo engine steps (not `gufo:V`, the conformance check of a Loom package)
 GUFO_KEYS = ("image", "model", "draft", "speculative", "projector", "context")   # the job field "gufo" devlab_perf.sh reads
 
 
@@ -97,7 +97,8 @@ def gufo_version(entry, gpu):
 
 def with_gufo(steps, new):
     """The full list STEPS with Gufo interleaved into the NEW variant's rows: gufoperf:1 after every perf:NEW:1, gufoperf:1:long after
-    every perf:NEW:1:long (one Gufo session per Loom session), gufoc4 after the last c4 step (at the end without one)."""
+    every perf:NEW:1:long (one Gufo session per Loom session), gufoc4 and gufoc4d (its drafted 4-stream load: methodology rule 4) after the
+    last c4 step (at the end without one)."""
     out = []
     for s in steps:
         out.append(s)
@@ -106,7 +107,8 @@ def with_gufo(steps, new):
         elif s == f"perf:{new}:1:long":
             out.append("gufoperf:1:long")
     c4 = [i for i, s in enumerate(out) if s.split(":")[0] == "c4"]
-    out.insert(c4[-1] + 1 if c4 else len(out), "gufoc4")
+    at = c4[-1] + 1 if c4 else len(out)
+    out[at:at] = ["gufoc4", "gufoc4d"]
     return out
 
 
