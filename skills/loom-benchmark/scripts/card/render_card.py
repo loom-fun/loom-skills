@@ -1037,7 +1037,7 @@ def render(d):
     def own_preset_lines(g):   # presets served with their own pool flags (info devices.<gpu>.presets): commands and their own measured rows
         out = []
         model = f"--model={output}" if bare else f"--model={output}/model.json"
-        for name, e in (info["devices"][g].get("presets") or {}).items():
+        for name, e in ((info["devices"].get(g) or {}).get("presets") or {}).items():
             qs = e["quick_start"]
             pool = next((a for a in qs["args"] if a.startswith("--pool_backing=")), None)
             out += [f"The `{name}` preset serves up to {e['context']:,} tokens per request" + (f" with `{pool}`" if pool else "") + ":", "",
