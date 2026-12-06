@@ -4572,13 +4572,19 @@ if cfg.get("moe") and 'export("g_moe_ws_records")' in _ws_t and _ws_cs and os.en
     ta8 = t8 * KU8; mt8 = ta8 // 64 + E8; mr8 = mt8 * 64; rc8 = ta8 // _WS.REC + E8; rw8 = (_WS.HDR + rc8 * _WS.RW * 4) // 4
     SGD = f'  %sg = check.generate.fill value(1.0) : tensor<{t8}xf32>\n' if SG8 else ""
     SGA, SGT = ("%sg, ", f"tensor<{t8}xf32>, ") if SG8 else ("", "")
-    seen8 = set()
+    seen8, seen_fmt8 = set(), set()
+    WS_BASE8 = {"q4_k", "q6_k"}
+    # bytes a decode must read, per format: (block bytes, [(start, end)]) corrupted by the format negative control
+    WS_CORRUPT8 = {"q5_k": (176, [(16, 48)]), "q8_0": (34, [(18, 34)]), "q6_k": (210, [(128, 192)]), "q4_k": (144, [(16, 144)])}
     for li in range(M8["leading_dense"], cfg["layers"]):
         b = f"blk.{li}."; fd = T[b + "ffn_down_exps.weight"].tensor_type.name.lower()
         fg = T[b + "ffn_gate_exps.weight"].tensor_type.name.lower(); fu = T[b + "ffn_up_exps.weight"].tensor_type.name.lower()
-        if fd in seen8 or fg != fu or f'export("g_moe_wsdn_{fd}_k{FE8}")' not in _ws_t or f'export("g_moe_wsgu_{fg}_k{H}")' not in _ws_t:
+        # one layer per down format, and per (gate/up, down) pair of a checkpoint with mixed expert formats (unsloth UD)
+        if (fd in seen8 and (fg in WS_BASE8 or (fg, fd) in seen8)) or fg != fu \
+                or f'export("g_moe_wsdn_{fd}_k{FE8}")' not in _ws_t or f'export("g_moe_wsgu_{fg}_k{H}")' not in _ws_t:
             continue
-        seen8.add(fd); tg = f"ws{li}"
+        new_fmt8 = bool({fg, fd} - WS_BASE8 - seen_fmt8)   # a format outside Q4_K / Q6_K seen for the first time: its own f64 reference
+        seen8.add(fd); seen8.add((fg, fd)); seen_fmt8.update((fg, fd)); tg = f"ws{li}"
         wg8, wu8, wd8 = raw(b + "ffn_gate_exps.weight"), raw(b + "ffn_up_exps.weight"), raw(b + "ffn_down_exps.weight")
         for n, a in (("_wg", wg8), ("_wu", wu8), ("_wd", wd8)):
             save(tg + n, a)
@@ -4624,7 +4630,23 @@ if cfg.get("moe") and 'export("g_moe_ws_records")' in _ws_t and _ws_cs and os.en
   check.return
 }}
 """)
-        if len(seen8) == 1:
+        if new_fmt8:   # format negative control: the ws kernels on weights whose format-specific bytes (Q5_K qh, Q8_0 codes 16-31)
+            # are flipped must NOT match the f16 chain on the true weights: a decode that ignores those bytes passes the A/B only by luck
+            def bad8(a, fmt):
+                bb, spans = WS_CORRUPT8[fmt]; v = a.reshape(-1).view(np.uint8).copy().reshape(-1, bb)
+                for s0, s1 in spans:
+                    v[:, s0:s1] ^= np.uint8(0x5A)
+                return v.reshape(a.shape).view(a.dtype)
+            nf8 = sorted({fg, fd} - WS_BASE8)[0]
+            for n, a, f in (("_wgx", wg8, fg), ("_wux", wu8, fu), ("_wdx", wd8, fd)):
+                save(tg + n, bad8(a, f) if f == nf8 else a)
+            newx = new.replace(f'"{tg}_wg.npy"', f'"{tg}_wgx.npy"').replace(f'"{tg}_wu.npy"', f'"{tg}_wux.npy"').replace(f'"{tg}_wd.npy"', f'"{tg}_wdx.npy"')
+            cases.append(f"""check.case public @moe_ws128_fmt_negcontrol_{li} {{
+{newx}{old}  check.expect.close actual(%y_n) expected(%y_o) atol(0.0) rtol(0.0) nan(different) : tensor<{t8}x{H}xf32>
+  check.return
+}}
+""")
+        if len(seen8) == 2 or new_fmt8:
             hr = h8.astype(np.float64) * s8[:, 1:2]; y8 = np.zeros((t8, H))
             for e in sorted(set(ids8[:t8 - dead8].reshape(-1).tolist())):
                 tok, k = np.nonzero(ids8[:t8 - dead8] == e)
@@ -4637,6 +4659,7 @@ if cfg.get("moe") and 'export("g_moe_ws_records")' in _ws_t and _ws_cs and os.en
   check.return
 }}
 """)
+        if len(seen8) == 2:
             cases.append(f"""check.case public @moe_ws128_negcontrol_{li} {{
 {new}  %zeros = check.generate.fill value(0.0) : tensor<{t8}x{H}xf32>
   check.expect.close actual(%y_n) expected(%zeros) atol(0.0) rtol(0.0) nan(different) : tensor<{t8}x{H}xf32>

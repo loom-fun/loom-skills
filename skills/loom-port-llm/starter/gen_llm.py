@@ -6987,8 +6987,8 @@ def moe_kernels(row_scale, gemm_fn):
     parts += [comb, GM.bucket(MOE["experts"], MOE["used"]), comb_s] + ([GM.wscale(MOE["experts"], MOE["used"])] if MOE.get("down_scale") else [])
     if USED_MOEWS:
         import gen_moe_ws128 as WS
-        parts.append(WS.kernels(sorted({g for g, _ in USED_MOEWS})[0], sorted({d for _, d in USED_MOEWS}), H, MOE["ffn"], MOE["experts"], MOE["used"]))
-        assert len({g for g, _ in USED_MOEWS}) == 1, USED_MOEWS
+        gus = sorted({g for g, _ in USED_MOEWS})   # mixed expert formats (unsloth UD): one gate/up kernel per format
+        parts.append(WS.kernels(gus[0] if len(gus) == 1 else gus, sorted({d for _, d in USED_MOEWS}), H, MOE["ffn"], MOE["experts"], MOE["used"]))
     for fmt, K, N, mode in sorted(USED_MOE):
         gg = GM.grouped_gemm(fmt, "swiglu" if mode == "gu" else "store", N, K, MOE["experts"], MOE["used"], gemm_fn,
                              fused=bool(MOE.get("gate_up_fused")) and mode == "gu", **xb)

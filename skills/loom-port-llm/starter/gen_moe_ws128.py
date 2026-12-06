@@ -31,7 +31,8 @@ import re
 REC = 128          # routes per record
 RW = REC + 4       # record stride in i32 words: [expert, live, pad, pad, route ids...] (16-byte aligned rows)
 HDR = 16           # bytes before the first record (word 0 = record count)
-FMT_B = {"q4_k": 144, "q6_k": 210}
+FMT_B = {"q4_k": 144, "q6_k": 210, "q5_k": 176, "q8_0": 272}   # bytes per 256 values (Q8_0: eight 34-byte blocks)
+PF_FMTS = {"q4_k", "q6_k"}   # formats with the weight_prefetch register forms
 
 
 def enabled():
@@ -74,8 +75,16 @@ def down_slab():
     return os.environ.get("MOE_WS_DNCMB_ORDER", "").strip().lower() == "slab"
 
 
+def more_formats():
+    """choice moe.prefill.ws128.formats (MOE_WS_FMTS, opt-in): Q5_K and Q8_0 expert weights (gate/up and down) take the
+    weight-stationary kernels too; off, those layers keep the f16 chain's grouped GEMMs (as before)."""
+    return os.environ.get("MOE_WS_FMTS", "0").strip().lower() not in ("", "0", "false", "no", "off")
+
+
 def supports(gu_fmt, dn_fmts, H, FE, E):
-    return gu_fmt == "q4_k" and set(dn_fmts) <= set(FMT_B) and H % 256 == 0 and FE % 256 == 0 and E <= 256 and H % 128 == 0
+    fmts = set(FMT_B) if more_formats() else {"q4_k", "q6_k"}
+    gus = fmts if more_formats() else {"q4_k"}
+    return gu_fmt in gus and set(dn_fmts) <= fmts and H % 256 == 0 and FE % 256 == 0 and E <= 256 and H % 128 == 0
 
 
 def rcap_expr(E, H=None):
@@ -121,8 +130,115 @@ func.def inline @g_ws_frag_par(%own: vector<8xi32>) -> (vector<8xi32>, vector<8x
 """
 
 
-def helpers():
-    """Shared funcs: the xor-16 fragment pair, the Q4_K / Q6_K register loaders and 16-value decoders."""
+_Q5K = """
+// One Q5_K superblock (176 B) of a weight row, the half-wave's half: header, the 16 qh bytes of values 16h..16h+15 (bit g of
+// byte l = the fifth bit of value l of group g) and 4 x 16 code bytes (as Q4_K's, from byte 48).
+func.def inline @g_ws_q5k_load(%w: buffer, %row_origin: offset, %sb: index, %half: index) -> (vector<4xi32>, vector<4xi32>, vector<4x4xi32>) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c4 = index.constant 4 : index
+  %b176 = index.constant 176 : offset
+  %b16 = index.constant 16 : offset
+  %b32 = index.constant 32 : offset
+  %b48 = index.constant 48 : offset
+  %rel = index.scale %sb, %b176 : index, offset -> offset
+  %bo = index.add %row_origin, %rel : offset
+  %hv = buffer.view %w[%bo] : buffer -> view<4xi32>
+  %hdr = vector.load %hv[0] : view<4xi32> -> vector<4xi32>
+  %half_b = index.scale %half, %b16 : index, offset -> offset
+  %qh0 = index.add %bo, %b16 : offset
+  %qh_o = index.add %qh0, %half_b : offset
+  %qhv = buffer.view %w[%qh_o] : buffer -> view<4xi32>
+  %qh = vector.load %qhv[0] : view<4xi32> -> vector<4xi32>
+  %q0 = index.add %bo, %b48 : offset
+  %q_base = index.add %q0, %half_b : offset
+  %seed = vector.splati 0 : vector<4x4xi32>
+  %pkts = scf.for %st = [%c0 to %c4 step %c1](%acc = %seed : vector<4x4xi32>) -> (vector<4x4xi32>) unroll schedule(linear) {
+    %so = index.scale %st, %b32 : index, offset -> offset
+    %po = index.add %q_base, %so : offset
+    %qv = buffer.view %w[%po] : buffer -> view<4xi32>
+    %qw = vector.load %qv[0] : view<4xi32> -> vector<4xi32>
+    %nu = vector.insert %qw into %acc[%st] : vector<4xi32>, vector<4x4xi32>
+    scf.yield %nu : vector<4x4xi32>
+  }
+  func.return %hdr, %qh, %pkts : vector<4xi32>, vector<4xi32>, vector<4x4xi32>
+}
+
+// 16 f16 weights: group 2*stage+part, the half-wave's half (gen_gemm.dequant16 Q5_K formula).
+func.def inline @g_ws_q5k_dec(%hdr: vector<4xi32>, %qh: vector<4xi32>, %pkts: vector<4x4xi32>, %stage: index, %part: index) -> (vector<16xf16>) {
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %grp_v = index.madd %stage, %c2, %part : index
+  %grp = index.assume %grp_v [range(%grp_v, 0, 7)] : index
+  %scale, %minimum = func.call @g_k_metadata(%hdr, %grp) : (vector<4xi32>, index) -> (f32, f32)
+  %packed = vector.extract %pkts[%stage] : vector<4x4xi32> -> vector<4xi32>
+  %shift_bits = index.mul %part, %c4 : index
+  %shift_i32 = index.cast %shift_bits : index to i32
+  %shift = vector.splat %shift_i32 : vector<4xi32>
+  %nibble_mask = vector.splati 252645135 : vector<4xi32>
+  %shifted = vector.shrui %packed, %shift : vector<4xi32>
+  %low = vector.andi %shifted, %nibble_mask : vector<4xi32>
+  %g32 = index.cast %grp : index to i32
+  %gv = vector.splat %g32 : vector<4xi32>
+  %one = vector.splati 16843009 : vector<4xi32>
+  %four = vector.splati 4 : vector<4xi32>
+  %hb_s = vector.shrui %qh, %gv : vector<4xi32>
+  %hb = vector.andi %hb_s, %one : vector<4xi32>
+  %hi = vector.shli %hb, %four : vector<4xi32>
+  %bw = vector.ori %low, %hi : vector<4xi32>
+  %bytes = vector.bitcast %bw : vector<4xi32> to vector<16xi8>
+  %codes = vector.uitofp %bytes : vector<16xi8> to vector<16xf16>
+  %scale_h = scalar.fptrunc %scale : f32 to f16
+  %neg_min = scalar.negf %minimum : f32
+  %neg_min_h = scalar.fptrunc %neg_min : f32 to f16
+  %scales = vector.splat %scale_h : vector<16xf16>
+  %minima = vector.splat %neg_min_h : vector<16xf16>
+  %out = vector.fmaf %codes, %scales, %minima : vector<16xf16>
+  func.return %out : vector<16xf16>
+}
+
+"""
+
+_Q80 = """
+// One Q8_0 block (34 B) of a weight row, the half-wave's half: d and the 16 codes of values 16h..16h+15.
+func.def inline @g_ws_q80_load(%w: buffer, %row_origin: offset, %sb: index, %blk: index, %half: index) -> (f16, vector<16xi8>) {
+  %b272 = index.constant 272 : offset
+  %b34 = index.constant 34 : offset
+  %b16 = index.constant 16 : offset
+  %b2 = index.constant 2 : offset
+  %rel = index.scale %sb, %b272 : index, offset -> offset
+  %so = index.add %row_origin, %rel : offset
+  %brel = index.scale %blk, %b34 : index, offset -> offset
+  %bo = index.add %so, %brel : offset
+  %dv = buffer.view %w[%bo] : buffer -> view<1xf16>
+  %d = view.load %dv[0] : view<1xf16> -> f16
+  %half_b = index.scale %half, %b16 : index, offset -> offset
+  %c0o = index.add %bo, %b2 : offset
+  %co = index.add %c0o, %half_b : offset
+  %cv = buffer.view %w[%co] : buffer -> view<16xi8>
+  %codes = vector.load %cv[0] : view<16xi8> -> vector<16xi8>
+  func.return %d, %codes : f16, vector<16xi8>
+}
+
+// 16 f16 weights of a Q8_0 half block (gen_gemm.dequant16 Q8_0 formula: one f16 multiply, exact as f32 math + fptrunc).
+func.def inline @g_ws_q80_dec(%d: f16, %codes: vector<16xi8>) -> (vector<16xf16>) {
+  %values = vector.sitofp %codes : vector<16xi8> to vector<16xf16>
+  %scales = vector.splat %d : vector<16xf16>
+  %out = vector.mulf %values, %scales : vector<16xf16>
+  func.return %out : vector<16xf16>
+}
+
+"""
+
+
+def helpers(fmts=("q4_k", "q6_k")):
+    """Shared funcs: the xor-16 fragment pair, the Q4_K / Q6_K register loaders and 16-value decoders (+ Q5_K / Q8_0 when used)."""
+    assert set(fmts) <= set(FMT_B), f"gen_moe_ws128: no weight-stationary decode for {sorted(set(fmts) - set(FMT_B))}"
+    extra = (_Q5K if "q5_k" in fmts else "") + (_Q80 if "q8_0" in fmts else "")
+    return _helpers() + extra
+
+
+def _helpers():
     return f"""
 // xor-16 pair: lanes 0-15 decoded values 0-15 of a 32-group, lanes 16-31 values 16-31; both half-waves get both halves.
 func.def inline @g_ws_frag_pair(%own: vector<8xi32>, %second_half: i1) -> (vector<8xi32>, vector<8xi32>) {{
@@ -448,8 +564,18 @@ def _kloop(fmt, K, groups, in_rows, in_view, in_ty, tid_vec, flip=False):
             return f"func.call @g_ws_frag_par(%{qg}_pck) : (vector<8xi32>) -> (vector<8xi32>, vector<8xi32>)"
         return f"func.call @g_ws_frag_pair(%{qg}_pck, %second_half) : (vector<8xi32>, i1) -> (vector<8xi32>, vector<8xi32>)"
 
+    assert fmt in FMT_B, f"gen_moe_ws128: no weight-stationary decode for {fmt}"
+    assert not PF or fmt in PF_FMTS, f"gen_moe_ws128: weight_prefetch has no {fmt} register form"
+
     def load(g, sb="%sb", sfx=""):
         wb, wo = groups[g]
+        if fmt == "q5_k":
+            return f"""      %hdr{g}{sfx}, %qh{g}{sfx}, %pkts{g}{sfx} = func.call @g_ws_q5k_load(%{wb}, %{wo}, {sb}, %half) : (buffer, offset, index, index) -> (vector<4xi32>, vector<4xi32>, vector<4x4xi32>)
+"""
+        if fmt == "q8_0":
+            return "".join(f"""      %cb{b}g{g}{sfx} = index.constant {b} : index
+      %d8_{b}g{g}{sfx}, %q8_{b}g{g}{sfx} = func.call @g_ws_q80_load(%{wb}, %{wo}, {sb}, %cb{b}g{g}{sfx}, %half) : (buffer, offset, index, index, index) -> (f16, vector<16xi8>)
+""" for b in range(8))
         if fmt == "q4_k":
             return f"""      %hdr{g}{sfx}, %pkts{g}{sfx} = func.call @g_ws_q4k_load(%{wb}, %{wo}, {sb}, %half) : (buffer, offset, index, index) -> (vector<4xi32>, vector<4x4xi32>)
 """
@@ -466,6 +592,11 @@ def _kloop(fmt, K, groups, in_rows, in_view, in_ty, tid_vec, flip=False):
                                                                     ("sc8", "vector<8xi8>"), ("dh", "f16"))]
 
     def dec(g, stage, part):
+        if fmt == "q5_k":
+            return f"func.call @g_ws_q5k_dec(%hdr{g}, %qh{g}, %pkts{g}, %cs{stage}, %c{part}) : (vector<4xi32>, vector<4xi32>, vector<4x4xi32>, index, index) -> (vector<16xf16>)"
+        if fmt == "q8_0":
+            b = 2 * stage + part
+            return f"func.call @g_ws_q80_dec(%d8_{b}g{g}, %q8_{b}g{g}) : (f16, vector<16xi8>) -> (vector<16xf16>)"
         if fmt == "q4_k":
             return f"func.call @g_ws_q4k_dec(%hdr{g}, %pkts{g}, %cs{stage}, %c{part}) : (vector<4xi32>, vector<4x4xi32>, index, index) -> (vector<16xf16>)"
         hv = "a" if stage < 2 else "b"
@@ -706,7 +837,7 @@ def _ng():
 
 def gate_up(fmt, H, FE, E, KU):
     """g_moe_wsgu_<fmt>_k<H>: f16 SwiGLU rows act16[route] (f16 chain form: silu(g * inv) * (u * inv), inv = 1 / row scale)."""
-    assert fmt == "q4_k"
+    assert fmt in FMT_B, f"gen_moe_ws128: no weight-stationary gate/up for {fmt}"
     NG = _ng()
     PARG = lane_parity()
     assert not (PARG and NG != 1)
@@ -1063,9 +1194,12 @@ kernel.def export("{name}") @{name}(%rcap: index) {{
 
 
 def kernels(gu_fmt, dn_fmts, H, FE, E, KU, dncmb=None, slabs=None):
+    """gu_fmt: one gate/up format or a list of them (a checkpoint with mixed expert formats)."""
     dncmb = down_combine() if dncmb is None else dncmb
     slabs = (down_slab(),) if slabs is None else slabs
-    t = helpers() + records(E, KU) + gate_up(gu_fmt, H, FE, E, KU) + "".join(down(f, FE, H, E, KU) for f in sorted(set(dn_fmts)))
+    gus = sorted({gu_fmt} if isinstance(gu_fmt, str) else set(gu_fmt))
+    t = (helpers(set(gus) | set(dn_fmts)) + records(E, KU) + "".join(gate_up(g, H, FE, E, KU) for g in gus)
+         + "".join(down(f, FE, H, E, KU) for f in sorted(set(dn_fmts))))
     if dncmb:   # choice moe.prefill.ws128.down_combine: the records kernel that zeroes the arrival counters + the combining down
         t += records(E, KU, zero_tiles=H // 128) + "".join(down(f, FE, H, E, KU, cmb=True, slab=sl) for sl in slabs
                                                            for f in sorted(set(dn_fmts)))
