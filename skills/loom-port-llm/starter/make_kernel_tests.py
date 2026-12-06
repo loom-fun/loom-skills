@@ -3434,6 +3434,194 @@ if _PPK:
                      '  %b = check.file.read.npy path("ppn_bind.npy") : tensor<1xi32>\n'
                      '  %w = check.file.read.npy path("ppn_bind_want.npy") : tensor<1xi32>\n'
                      '  check.expect.equal actual(%b) expected(%w) : tensor<1xi32>\n  check.return\n}\n')
+# Choice draft.mtp.conf_stop (gen_draft.conf_kernels): g_mtp_conf (the drafter's softmax max over the proposal head's rows, padding
+# -3e38 past them) and g_mtp_advance_c over three rounds of three drafts in three target spans (width 4): a live draft writes its
+# token at cursor + round + 1; below the threshold before the last round its span's length becomes round + 2 and later rounds leave
+# it alone; the live count is the drafts still going.
+_ptc = _pkg_llm_text()
+if _ptc and "@g_mtp_conf(" in _ptc:
+    import re as _re_c
+    _ci = _ptc.index('export("g_mtp_conf")')
+    CROWS = int(_re_c.search(r"%rows = index\.constant (\d+) : index", _ptc[_ci:]).group(1)); CSTR = (CROWS + 127) // 128 * 128
+    S = 5
+    lg = np.full((S, CSTR), -3.0e38, np.float32)
+    lg[:, :CROWS] = (rng.standard_normal((S, CROWS)) * np.array([1.0, 3.0, 6.0, 0.2, 2.0])[:, None]).astype(np.float32)
+    lg[0, 17] = 30.0; lg[2, CROWS - 1] = 25.0; lg[4, 5] = 12.0
+    l64 = lg[:, :CROWS].astype(np.float64)
+    pc = (1.0 / np.exp(l64 - l64.max(1, keepdims=True)).sum(1)).astype(np.float32)
+    save("mc_l", lg.reshape(-1)); save("mc_p", pc)
+    cases.append(f"""check.case public @mtp_conf {{
+  %t = check.literal value({S}) : index
+  %l = check.file.read.npy path("mc_l.npy") : tensor<{S * CSTR}xf32>
+  %want = check.file.read.npy path("mc_p.npy") : tensor<{S}xf32>
+  %got = check.generate.fill value(0.0) : tensor<{S}xf32>
+  kernel.launch @g_mtp_conf[%t](%t, %l, %got) : [index](index, tensor<{S * CSTR}xf32>, tensor<{S}xf32>)
+  check.expect.close actual(%got) expected(%want) atol(1.0e-6) rtol(2.0e-4) nan(different) : tensor<{S}xf32>
+  check.return
+}}
+""")
+    WD = 3 + 1
+    _ai = _ptc.index('export("g_mtp_advance_c")'); _adv = _ptc[_ai:_ptc.index("kernel.return", _ai)]
+    _fm = _re.search(r"%few_max = index.constant (\d+)", _adv); FEW = int(_fm.group(1)) if _fm else 0
+    CUM = "mulf %prev" in _adv
+    # draft.mtp.conf_cum: one confidence tensor of 2 x NS (the second half carries the running product between rounds), a
+    # draft's probability the same every round (0.6 stops at round 1 only on the product; 0.4 at round 0; 0.95 never).
+    # draft.mtp.conf_max_spans: 3 drafts (above the limit: no cut) and 1 draft (cuts).
+    props = [[11, 22, 33], [44, 55, 66], [77, 88, 99]]
+    confs = [[0.6, 0.4, 0.95]] * 3 if CUM else [[0.9, 0.5, 0.95], [0.1, 0.1, 0.99], [0.2, 0.2, 0.2]]
+    THR, LAST = (0.5 if CUM else 0.85), 2
+    for NS in ((3, 1) if FEW else (3,)):
+        tg = f"ma{NS}"
+        tm = np.zeros(4 + 9 * NS, np.int32); tm[0] = NS; tm[1] = 7
+        dm = np.zeros(4 + 9 * NS, np.int32); dm[0] = NS
+        for j in range(NS):
+            tm[4 + 9 * j + 0] = WD; tm[4 + 9 * j + 1] = 100 + j; tm[4 + 9 * j + 4] = WD * j; tm[4 + 9 * j + 6] = 4 | 2 | 1
+            dm[4 + 9 * j + 0] = 1; dm[4 + 9 * j + 1] = 100 + j; dm[4 + 9 * j + 4] = j
+        save(f"{tg}_tm", tm); save(f"{tg}_dm", dm); save(f"{tg}_slots", (WD * np.arange(NS)).astype(np.int32))
+        for r in range(3):
+            save(f"{tg}_p{r}", np.array(props[r][:NS], np.int32))
+            save(f"{tg}_c{r}", np.array(confs[r][:NS] + ([0.0] * NS if CUM else []), np.float32))
+        etm, edm, eids = tm.copy(), dm.copy(), np.zeros(NS * WD, np.int32)
+        stop, cum = [0] * NS, [1.0] * NS
+        for r in range(3):   # the kernel's rule, in float32
+            for k in range(NS):
+                if stop[k]:
+                    continue
+                cum[k] = float(np.float32(cum[k]) * np.float32(confs[r][k])) if CUM else confs[r][k]
+                eids[WD * k + r + 1] = props[r][k]; edm[4 + 9 * k + 1] += 1
+                if np.float32(cum[k]) < np.float32(THR) and r != LAST and (not FEW or NS <= FEW):
+                    stop[k] = 1; etm[4 + 9 * k] = min(etm[4 + 9 * k], r + 2)
+        save(f"{tg}_etm", etm); save(f"{tg}_edm", edm); save(f"{tg}_ids", eids)
+        save(f"{tg}_live", np.array([NS - sum(stop)], np.int32)); save(f"{tg}_stop", np.array(stop, np.int32))
+        T_, D_, C_ = f"tensor<{tm.size}xi32>", f"tensor<{NS}xi32>", f"tensor<{NS * (2 if CUM else 1)}xf32>"
+        rounds = (f'  %c0 = check.file.read.npy path("{tg}_c0.npy") : {C_}\n' if CUM else "")
+        for r in range(3):
+            rounds += f'  %r{r} = check.literal value({r}) : index\n  %p{r} = check.file.read.npy path("{tg}_p{r}.npy") : {D_}\n'
+            if not CUM:
+                rounds += f'  %c{r} = check.file.read.npy path("{tg}_c{r}.npy") : {C_}\n'
+            rounds += (f"  kernel.launch @g_mtp_advance_c(%r{r}, %last, %n, %tok, %n, %thr, %tm, %dm, %slots, %p{r}, %dids, %ids, "
+                       f"%c{0 if CUM else r}, %stop, %live) : (index, index, index, index, index, f32, {T_}, {T_}, {D_}, {D_}, {D_}, "
+                       f"tensor<{NS * WD}xi32>, {C_}, {D_}, tensor<1xi32>)\n")
+        name = "mtp_advance_conf" + ("_cum" if CUM else "") + ("" if NS == 3 else f"_{NS}")
+        cases.append(f"""check.case public @{name} {{
+  %n = check.literal value({NS}) : index
+  %tok = check.literal value({NS * WD}) : index
+  %last = check.literal value({LAST}) : index
+  %thr = check.literal value({THR}) : f32
+  %tm = check.file.read.npy path("{tg}_tm.npy") : {T_}
+  %dm = check.file.read.npy path("{tg}_dm.npy") : {T_}
+  %slots = check.file.read.npy path("{tg}_slots.npy") : {D_}
+  %dids = check.generate.fill value(0) : {D_}
+  %ids = check.generate.fill value(0) : tensor<{NS * WD}xi32>
+  %stop = check.generate.fill value(0) : {D_}
+  %live = check.generate.fill value(0) : tensor<1xi32>
+{rounds}  %etm = check.file.read.npy path("{tg}_etm.npy") : {T_}
+  %edm = check.file.read.npy path("{tg}_edm.npy") : {T_}
+  %eids = check.file.read.npy path("{tg}_ids.npy") : tensor<{NS * WD}xi32>
+  %elive = check.file.read.npy path("{tg}_live.npy") : tensor<1xi32>
+  %estop = check.file.read.npy path("{tg}_stop.npy") : {D_}
+  check.expect.equal actual(%tm) expected(%etm) : {T_}
+  check.expect.equal actual(%dm) expected(%edm) : {T_}
+  check.expect.equal actual(%ids) expected(%eids) : tensor<{NS * WD}xi32>
+  check.expect.equal actual(%live) expected(%elive) : tensor<1xi32>
+  check.expect.equal actual(%stop) expected(%estop) : {D_}
+  check.return
+}}
+""")
+# Choice draft.mtp.couple (gen_mtp_couple.py): g_mtp_sample_p over a reduced-vocabulary head's Q4_0-screen logits and chunk
+# maxima. Spans: greedy (temperature 0) and unselected spans keep the preset proposal; sampled spans draw the reference's token
+# (numpy over the same candidates: rows of chunks at or above max(k-th chunk maximum, max - 16 T), value desc / row asc, first k,
+# softmax at T, top-p prefix, inverse CDF at the target's u(seed, position)); a tail row maps to row + shift, an end-of-turn id
+# to the metadata's eos. Seeds are chosen so no cumulative weight lies within 1e-3 of the draw. Negative control: the sampled
+# spans' tokens + 1 must FAIL.
+_ptm = _pkg_llm_text()
+if _ptm and 'export("g_mtp_sample_p")' in _ptm:
+    import re as _re_m
+    _mi = _ptm.index('export("g_mtp_sample_p")')
+    _mk = _ptm[_mi:_ptm.index("\n  kernel.return\n}\n", _mi)]
+    MCH = int(_re_m.search(r"%chunks = index\.constant (\d+) : index", _mk).group(1)); MW = MCH * 128
+    MROWS = int(_re_m.search(r"%rows_n = index\.constant (\d+) : index", _mk).group(1))
+    MSPL = int(_re_m.search(r"%split = scalar\.constant (-?\d+) : i32", _mk).group(1))
+    MSH = int(_re_m.search(r"%shift = scalar\.constant (-?\d+) : i32", _mk).group(1))
+    MPS = int(_re_m.search(r"%pshift = scalar\.constant (-?\d+) : i32", _mk).group(1))
+    _eos_ids = list(cfg.get("extra_eos_ids", [])); _eosv = cfg["eos_id"]
+    def _u(seed, pos):
+        M = 0xFFFFFFFF
+        h = (seed * 0x9E3779B9) & M; p = (pos * (0x85EBCA6B)) & M   # -1640531527, -2048144789 as u32
+        h ^= p; h ^= h >> 16; h = (h * 0x7FEB352D) & M; h ^= h >> 15; h = (h * 0x846CA68B) & M; h ^= h >> 16
+        return np.float32(np.float32(h >> 8) * np.float32(5.9604644775390625e-08))
+    def _draw(lg, T, top_k, top_p, seed, pos):
+        cmax = np.array([lg[c * 128:min((c + 1) * 128, MROWS)].max() for c in range(MCH)], np.float32)
+        k = min(top_k, 64) if top_k > 0 else 64
+        kth = np.sort(cmax)[::-1][k - 1]
+        thr = max(kth, np.float32(cmax.max() - np.float32(16.0) * np.float32(T)))
+        rows = [r for c in range(MCH) if cmax[c] >= thr for r in range(c * 128, min((c + 1) * 128, MROWS)) if lg[r] >= thr]
+        rows.sort(key=lambda r: (-lg[r], r)); rows = rows[:k]
+        v = lg[rows].astype(np.float64); w = np.exp((v - v[0]) / np.float64(np.float32(T)))
+        tp = min(top_p, 1.0) if top_p > 0 else 1.0
+        kept = np.searchsorted(np.cumsum(w), tp * w.sum() * (1 - 1e-9)) + 1
+        cw = np.cumsum(w[:kept]); u = float(_u(seed, pos + MPS)); tgt = u * cw[-1]
+        margin = np.min(np.abs(cw - tgt)) / cw[-1]
+        r = rows[int(np.searchsorted(cw, tgt, side="right"))] if tgt < cw[-1] else rows[0]
+        tok = r if r < MSPL else r + MSH
+        return (_eosv if tok in _eos_ids else tok), margin, kept
+    _r = np.random.default_rng(47)
+    MS = 6
+    _lg = np.full((MS, MW), -3.0e38, np.float32)
+    _lg[:, :MROWS] = (_r.standard_normal((MS, MROWS)) * 1.5).astype(np.float32)
+    _hot = [[], [10, 200, 4000, 4100, 30000], list(_r.choice(MROWS, 30, replace=False)), [MSPL + 5, MSPL + 9, 7, MROWS - 1], [3, 9], []]
+    for j, hs in enumerate(_hot):
+        for n, rr in enumerate(hs):
+            _lg[j, rr] = np.float32(14.0 - 0.6 * n)
+    _eos_rows = [e - MSH for e in _eos_ids if e - MSH >= MSPL and e - MSH < MROWS]
+    _er = _eos_rows[0] if _eos_rows else 11
+    _lg[5, _er] = np.float32(15.0); _lg[5, 123] = np.float32(14.8)
+    _par = [(0.0, 20, 0.95), (0.33, 20, 0.95), (0.6, 0, 1.0), (0.4, 20, 0.8), (0.5, 20, 0.95), (0.5, 20, 0.95)]
+    _flags = [1, 1, 1, 1, 0, 1]
+    _pos = [50, 100, 2000, 777, 12, 400]
+    _preset = np.array([901, 902, 903, 904, 905, 906], np.int32)
+    _want = _preset.copy(); _seeds = []
+    for j in range(MS):
+        _T, _tk, _tp = _par[j]
+        seed = 1000 + j
+        if _T > 0 and _flags[j]:
+            while True:
+                tok, margin, kept = _draw(_lg[j, :MROWS], _T, _tk, _tp, seed, _pos[j] + 1)
+                if margin > 1e-3:
+                    break
+                seed += 17
+            _want[j] = tok
+        _seeds.append(seed)
+    _pm = np.zeros((MS, MCH, 2), np.int32)
+    for j in range(MS):
+        for c in range(MCH):
+            seg = _lg[j, c * 128:min((c + 1) * 128, MROWS)]
+            _pm[j, c, 0] = seg.max().view(np.int32); _pm[j, c, 1] = c * 128 + int(seg.argmax())
+    _sm = np.zeros(4 + 9 * MS, np.int32); _sm[0] = MS; _sm[1] = _eosv
+    for j in range(MS):
+        _T, _tk, _tp = _par[j]
+        b = 4 + 9 * j
+        _sm[b + 0] = 1; _sm[b + 1] = _pos[j]; _sm[b + 2] = np.float32(_T).view(np.int32); _sm[b + 4] = j
+        _sm[b + 5] = np.float32(_tp).view(np.int32); _sm[b + 6] = _flags[j]; _sm[b + 7] = _tk; _sm[b + 8] = _seeds[j]
+    _bad = _want.copy()
+    for j in range(MS):
+        if _par[j][0] > 0 and _flags[j]:
+            _bad[j] += 1
+    save("cp_meta", _sm); save("cp_part", _pm.reshape(-1)); save("cp_lg", _lg.reshape(-1)); save("cp_pre", _preset)
+    save("cp_want", _want); save("cp_bad", _bad)
+    for _nm, _wf in (("mtp_couple", "cp_want"), ("mtp_couple_negcontrol", "cp_bad")):
+        cases.append(f"""check.case public @{_nm} {{
+  %spans = check.literal value({MS}) : index
+  %meta = check.file.read.npy path("cp_meta.npy") : tensor<{_sm.size}xi32>
+  %part = check.file.read.npy path("cp_part.npy") : tensor<{_pm.size}xi32>
+  %lg = check.file.read.npy path("cp_lg.npy") : tensor<{MS * MW}xf32>
+  %got = check.file.read.npy path("cp_pre.npy") : tensor<{MS}xi32>
+  %want = check.file.read.npy path("{_wf}.npy") : tensor<{MS}xi32>
+  kernel.launch @g_mtp_sample_p[%spans](%spans, %meta, %part, %lg, %got) : [index](index, tensor<{_sm.size}xi32>, tensor<{_pm.size}xi32>, tensor<{MS * MW}xf32>, tensor<{MS}xi32>)
+  check.expect.equal actual(%got) expected(%want) : tensor<{MS}xi32>
+  check.return
+}}
+""")
 # 3a-p. Heads read as several load-time prepared tensors (gen_llm HEAD_PIECES: decode.head.verify, draft.propose.head_pieces): each piece
 # is prepared from its own source rows of the BF16 head (g_prep_bf16r_<fmt> at the piece's offsets, the ranges its policy entry stages) and
 # its _pc<LC> kernels write the whole head's chunks: logits and partials bit-identical to the whole copy's kernel (1 and 4 spans).
