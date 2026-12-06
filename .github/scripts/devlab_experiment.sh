@@ -57,12 +57,14 @@ trap cleanup EXIT
 
 # 1. Loom SDK + tools venv: the SDK the card pins in its llm_config.json (ensure_sdk.sh), else the default
 step "Loom SDK"
-curl -fsSL --retry 3 "https://huggingface.co/$repo/resolve/main/llm_config.json" -o "$out/llm_config.json" || { echo "FAIL: no llm_config.json in $repo"; exit 1; }
+crev=$(f revision); [ "$crev" != - ] || crev=main
+curl -fsSL --retry 3 "https://huggingface.co/$repo/resolve/$crev/llm_config.json" -o "$out/llm_config.json" || { echo "FAIL: no llm_config.json in $repo"; exit 1; }
 root=$("$SV/ensure_sdk.sh" "${LOOM_ROOT:-$WORK/loom}" "$out/llm_config.json") || exit 1
 export LOOM_ROOT=$root VENV=$root/.venv; T=$root/.tools/bin/python
 
 # 2. The card (shared by the variants of one runner: fetched once into WORK/card)
 card=$WORK/_card_$(echo "$repo" | tr "/" "_"); rev=$(curl -fsS --retry 3 "https://huggingface.co/api/models/$repo/revision/main" | python3 -c 'import json,sys; print(json.load(sys.stdin)["sha"])') || rev=main
+[ "$crev" = main ] || rev=$crev   # "revision": a pinned card commit (bisecting cards)
 # the files are fetched at one commit (resolve/main can serve an older revision for a while after a publish), and a card
 # directory left by an earlier job on this runner is reused only when it holds that commit
 base=https://huggingface.co/$repo/resolve/$rev
@@ -289,6 +291,12 @@ for s in $steps; do
       curl -s "$url/v1/status" > "$out/probe_status.json"; head -c 600 "$out/probe_reply.json"; echo
       { echo "http $code"; echo "gtt_used $(cat /sys/class/drm/card*/device/mem_info_gtt_used 2>/dev/null | tr '\n' ' ')"; free -g | head -2; dmesg 2>/dev/null | tail -25; } >> "$out/probe.txt"; tail -12 "$out/probe.txt"
       res[$s]="http $code: $(head -c 160 "$out/probe_reply.json" | tr '\n' ' ')";;
+    script)
+      # script:FILE  python3 FILE URL MODEL OUT (a probe in .github/devlab/, e.g. a sampling study) against the running server
+      curl -sf "$url/v1/models" >/dev/null || { step serve; serve || { res[$s]=ERROR; continue; }; }
+      step "script $p1"
+      "$T" "$here/$p1" "$url" "$model" "$out" > "$out/script_$(basename "$p1" .py).log" 2>&1; rc=$?
+      tail -20 "$out/script_$(basename "$p1" .py).log" | cut -c1-300; res[$s]="rc=$rc";;
     *) echo "unknown step $s"; res[$s]=ERROR;;
   esac
   echo "RESULT $name $s: ${res[$s]}"
