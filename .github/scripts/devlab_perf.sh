@@ -1197,7 +1197,7 @@ PY
       # the preset's default too: a request without max_tokens runs to it (a package without a preset max_tokens has no default to check)
       "$T" "$here/.github/scripts/r9700_func.py" "$url" "$cardid" "$out/longout_$p1.json" --max-tokens "$lo" ${dm:+--default-max-tokens "$dm"} \
         --only max_output_tokens,default_output_tokens 2>&1 | tee "$out/longout_$p1.log"
-      res[$s]="$(tail -1 "$out/longout_$p1.log") (max_tokens $lo${dm:+, default $dm})";;
+      res[$s]="$(tail -1 "$out/longout_$p1.log") (max_tokens $lo${dm:+, default $dm}${dm:-, no preset default})";;
     func)
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "functional checks $p1"

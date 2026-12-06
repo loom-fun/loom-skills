@@ -61,7 +61,9 @@ def chat(messages, max_tokens=256, **extra):   # max_tokens None: the request se
     deadline = time.time() + LOAD_WAIT
     while True:
         try:
-            with urllib.request.urlopen(req, timeout=900) as r:
+            # a non-streamed answer arrives whole: the read waits for the entire generation, so the timeout scales with its length
+            # (at least 900 s; 60 ms per token, a decode rate of ~17 tok/s, for the long-output checks)
+            with urllib.request.urlopen(req, timeout=max(900, 3 * (max_tokens or a.default_max_tokens or 0) / 50)) as r:
                 return json.loads(r.read())
         except urllib.error.HTTPError as e:
             if e.code != 503 or time.time() > deadline or b"unavailable" not in (body_ := e.read()):

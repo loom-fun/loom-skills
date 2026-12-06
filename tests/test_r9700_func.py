@@ -82,16 +82,16 @@ class FuncWait(unittest.TestCase):
         self.assertIn("unavailable", res["checks"]["chat"]["detail"])
 
 
-def length_server(default, natural=None, seen=None):
+def length_server(default, natural=None, seen=None, reason=None):
     """A server whose answer stops at the request's max_tokens, or at DEFAULT when the request sets none; NATURAL: the model ends there
-    first (finish_reason stop). SEEN collects the request bodies."""
+    first (finish_reason stop); REASON: the finish_reason of an answer that reaches the cap. SEEN collects the request bodies."""
     class H(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
             if seen is not None:
                 seen.append(body)
             cap = body.get("max_tokens", default)
-            n, why = (natural, "stop") if natural is not None and natural < cap else (cap, "length")
+            n, why = (natural, "stop") if natural is not None and natural < cap else (cap, reason or "length")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -113,7 +113,7 @@ class DefaultOutput(unittest.TestCase):
         self.assertEqual(res["checks"]["default_output_tokens"]["detail"]["completion_tokens"], 65536)
         self.assertEqual(sorted("max_tokens" in b for b in seen), [False, True])   # one request sets none
 
-    def test_a_stream_that_stops_at_4096_fails(self):
+    def test_an_answer_that_stops_at_4096_fails(self):
         r, res = run(length_server(4096).server_port, 5, *self.ARGS)
         self.assertTrue(res["checks"]["max_output_tokens"]["ok"])   # an explicit max_tokens was never capped at the default
         self.assertFalse(res["checks"]["default_output_tokens"]["ok"])
@@ -123,6 +123,11 @@ class DefaultOutput(unittest.TestCase):
         r, res = run(length_server(65536, natural=3000).server_port, 5, *self.ARGS)
         self.assertFalse(res["checks"]["default_output_tokens"]["ok"])
         self.assertEqual(res["checks"]["default_output_tokens"]["detail"]["finish_reason"], "stop")
+
+    def test_the_default_length_with_finish_stop_fails(self):   # the cap must be what stopped it, not a natural end at that length
+        r, res = run(length_server(65536, reason="stop").server_port, 5, *self.ARGS)
+        self.assertEqual(res["checks"]["default_output_tokens"]["detail"]["completion_tokens"], 65536)
+        self.assertFalse(res["checks"]["default_output_tokens"]["ok"])
 
 
 if __name__ == "__main__":
