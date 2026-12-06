@@ -1232,13 +1232,14 @@ CHOICE("qsa.decode.chunk_span", "bool", False, "QSA_CHUNK_SPAN", enc=("1", None)
            "qsa_counts) and qsa_score_chunk's grid y covers that span instead of the program's context, the served capacity (1M: "
            "256 chunks of which a 2k verification needs one; every empty workgroup still staged its query and hit a barrier). Same "
            "kernel body: bit-identical.")
-CHOICE("qsa.decode.fixed_grid", "bool", False, "QSA_FIXED_GRID", enc=("1", None),
+CHOICE("qsa.decode.fixed_grid", "int", 0, "QSA_FIXED_GRID",
        kernels=["qsa_index_q", "qsa_qprep", "qsa_score_chunk", "qsa_topk", "qsa_attend_*", "program"], rows=ROWS_DECODE + ROWS_STREAMS,
        devices=["rdna3"], from_pr="qwen4-strix-decattn",
        doc="gfx11 program sets: a pass of at most 8 tokens (decode, a drafted verification) launches scalar-count copies (_fx) of the "
            "listed QSA kernels with the pass's token count from the host instead of the indirect dispatch's count word, so no SDK "
            "launch-count dispatch runs per kernel (7 per QSA layer). The kernels already skip slots past the count words: same bodies, "
-           "bit-identical.")
+           "bit-identical. 1: all seven; 2: all but qsa_index_q, whose GEMV runs whole with no sparse row (decode below position 2051: "
+           "1 cost short decode 1.3 %).")
 CHOICE("qsa.decode.gemv_unroll", "int", 1, "QSA_GEMV_U", kernels=["qsa_index_k", "qsa_index_q"], rows=ROWS_DECODE + ROWS_STREAMS,
        from_pr="qwen4-strix-gdndec",
        doc="Column chunks per loop trip of qsa_index_k / qsa_index_q's GEMV path (passes of at most 8 rows): every chunk's loads are "
