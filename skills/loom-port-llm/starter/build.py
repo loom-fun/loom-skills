@@ -639,6 +639,21 @@ def patch_history_close(text):
                "          %open_value = global.load @think_open : buffer\n          %open = scf.select %has_thought, %open_value, %empty : buffer\n")
 
 
+def patch_thinking_off_efforts(text, names):
+    """control.loom for templates whose reasoning_effort values NAMES also turn thinking off, as "none" does
+    (chat.thinking_off_efforts, Qwen4: "off", "minimal"; the template renders them as its thinking-off prompt).
+    Without the field control.loom is unchanged."""
+    defs = "".join(f'\nglobal.rodata.def @effort_off_{i} = bytes("{hx(n)}")\n' for i, n in enumerate(names))
+    text = sub(text, 'global.rodata.def @effort_none = bytes("6e6f6e65")\n', 'global.rodata.def @effort_none = bytes("6e6f6e65")\n' + defs)
+    body = "      %is_none_0 = func.call @equal(%value, %none) : (buffer, buffer) -> (i1)\n"
+    for i in range(len(names)):
+        body += (f"      %off_{i} = global.load @effort_off_{i} : buffer\n"
+                 f"      %is_off_{i} = func.call @equal(%value, %off_{i}) : (buffer, buffer) -> (i1)\n"
+                 f"      %is_none_{i + 1} = scalar.ori %is_none_{i}, %is_off_{i} : i1\n")
+    body += f"      %is_none = scalar.ori %is_none_{len(names)}, %is_none_{len(names)} : i1\n"
+    return sub(text, "      %is_none = func.call @equal(%value, %none) : (buffer, buffer) -> (i1)\n", body)
+
+
 def patch_tools_compact(text):
     """control.loom for templates that print each tool definition as compact JSON (tojson with separators ',' ':';
     chat.tools_compact): tool_printed compacts it with the host json codec. Without the field control.loom is unchanged."""
@@ -930,6 +945,8 @@ for name in ("prepare", "control", "storage", "service"):
         text = patch_history_close(text)
     if name == "control" and chat.get("tools_compact"):
         text = patch_tools_compact(text)
+    if name == "control" and chat.get("thinking_off_efforts"):
+        text = patch_thinking_off_efforts(text, chat["thinking_off_efforts"])
     if name == "control" and chat.get("history_think_before") == "empty":
         text = patch_history_think_before(text)
     if name == "control" and "default_system_tools" in chat:
