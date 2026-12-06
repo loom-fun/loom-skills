@@ -4641,7 +4641,12 @@ if cfg.get("moe") and 'export("g_moe_ws_records")' in _ws_t and _ws_cs and os.en
             nf8 = sorted({fg, fd} - WS_BASE8)[0]
             for n, a, f in (("_wgx", wg8, fg), ("_wux", wu8, fu), ("_wdx", wd8, fd)):
                 save(tg + n, bad8(a, f) if f == nf8 else a)
-            newx = new.replace(f'"{tg}_wg.npy"', f'"{tg}_wgx.npy"').replace(f'"{tg}_wu.npy"', f'"{tg}_wux.npy"').replace(f'"{tg}_wd.npy"', f'"{tg}_wdx.npy"')
+            # the corrupted weights feed the ws kernels only; the f16 chain (old) keeps reading the true %wg / %wu / %wd
+            rd = (f'  %wgx = check.file.read.npy path("{tg}_wgx.npy") : {gt8}\n  %wux = check.file.read.npy path("{tg}_wux.npy") : {ut8}\n'
+                  f'  %wdx = check.file.read.npy path("{tg}_wdx.npy") : {dt8}\n')
+            newx = new.replace("%recs, %wg, %wu, %act_n)", "%recs, %wgx, %wux, %act_n)").replace("%recs, %wd, %ys_n)", "%recs, %wdx, %ys_n)")
+            assert newx.count("%wgx") == 1 and newx.count("%wdx") == 1, "moe_ws128_fmt_negcontrol: launch operands not found"
+            newx = rd + newx
             cases.append(f"""check.case public @moe_ws128_fmt_negcontrol_{li} {{
 {newx}{old}  check.expect.close actual(%y_n) expected(%y_o) atol(0.0) rtol(0.0) nan(different) : tensor<{t8}x{H}xf32>
   check.return
