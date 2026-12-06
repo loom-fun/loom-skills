@@ -59,6 +59,13 @@ if (cfg.get("source") or {}).get("kind") == "safetensors":   # an HF checkpoint 
         return v.reshape(int(t.shape[1]), int(t.shape[0])) if len(t.shape) == 2 else np.asarray(v, dtype=np.float32)
 else:
     T = {t.name: t for p in split_parts(cfg["gguf"]) for t in GGUFReader(p).tensors}
+    # An MTP sidecar (cfg mtp.gguf) holds the NextN block the program was generated for; a checkpoint that also embeds that
+    # block (Unsloth UD files: blk.40 in other formats) must not shadow it (the runtime reads a name's first entry: the sidecar).
+    _mg = (cfg.get("mtp") or {}).get("gguf") if isinstance(cfg.get("mtp"), dict) else None
+    _mg = _mg if not _mg or os.path.isabs(_mg) else os.path.join(os.path.dirname(os.path.abspath(split_parts(cfg["gguf"])[0])), _mg)
+    if _mg and os.path.exists(_mg):
+        _ml = tuple(f"blk.{li}." for li in cfg["mtp"].get("layers", []))   # only its NextN block: its own token_embd / output copies
+        T.update({t.name: t for t in GGUFReader(_mg).tensors if t.name.startswith(_ml)})   # are not what the trunk's kernels read
     def raw(name): return np.asarray(T[name].data).view(np.int8).reshape(-1)
     def deq(name):
         t = T[name]; return dequantize(np.asarray(t.data), t.tensor_type).reshape(int(t.shape[1]), int(t.shape[0])) if len(t.shape) == 2 else np.asarray(t.data, dtype=np.float32)
@@ -4106,7 +4113,9 @@ if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1":
                 y[i] += wts[i, k] * (Wd[e] @ a + (bd[e] if EB else 0))
         return y
     done = set()
-    for li in range(M["leading_dense"], cfg["layers"]):
+    # the trunk's MoE layers, then the MTP block's (KT_LAYERS): its experts can have formats no trunk layer has (an Unsloth
+    # UD Q8_0 sidecar on a Q4_K / Q5_K trunk), and every drafted step launches those kernels
+    for li in [l for l in KT_LAYERS if l >= M["leading_dense"] and f"blk.{l}.ffn_down_exps.weight" in T]:
         b = f"blk.{li}."; fd = T[b + "ffn_down_exps.weight"].tensor_type.name.lower(); fg = T[b + GN].tensor_type.name.lower()
         fu = T[b + UN].tensor_type.name.lower(); gun = (fg if fg == fu else f"{fg}_{fu}") + ("_fused" if FUSED else "")   # gate+up formats (gen_moe)
         if (fd, gun) in done: continue
