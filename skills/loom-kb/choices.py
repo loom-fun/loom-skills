@@ -1099,7 +1099,9 @@ CHOICE("hc.weights", "str", "q8_0", "HC_WEIGHTS", kits=None, kernels=["g_mv_*", 
            "and NextN head mixers), converted at load from the GGUF's BF16 (draft/prep_weights.hc_prep_entries). q8_0 or q4_0 (the "
            "hand-built package's form). prefill.hc.fused_gemm and decode.hc.fused 2 / 4 run in either format (a Q8_0 MTP sidecar's mixers "
            "are requantized). q4_0 moves numerics (relative weight error ~0.10 vs q8_0's ~0.007 of the BF16 values): Strix Halo drafted "
-           "decode -2 % device time per verify step (HC mixers 3.18 -> 2.35 ms/step), greedy text changes; needs the dev gates.")
+           "decode HC mixers 3.19 -> 2.31 ms/step, but the full gates FAIL on Qwen4-35B-A3B (DevLab run 47618345189: compare 2 non-near-tie "
+           "divergences, median matched 19 vs 41 of 64 tokens; vision 2 of 6; agent first token) and decode is flat (-1.3 % short, "
+           "+2.3 % 32k): keep q8_0.")
 CHOICE("decode.hc.fused", "int", 0, "HC_DECODE_FUSED", kernels=["g_hc_fd*", "g_hc_fx*", "g_hc_dna*", "g_hc_upm*"], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-hcdec",
        doc="Hyper-connection models (cfg hc, HC = 4, hidden = 8 x rank): the decode-shaped trunk mixers (packets of at most 4 tokens) "
            "as gen_hc_fused.py's fused mixer: 1 = one launch of rank/4 workgroups with two grid barriers (device counter, zeroed per "
