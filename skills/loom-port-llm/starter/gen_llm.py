@@ -8178,6 +8178,10 @@ if __name__ == "__main__":
             program = program[:_wm.start()] + _re.sub(r"%c5_mm = index\.constant \d+ : index", "%c5_mm = index.constant "
                       + os.environ.get("DRAFT_MM_FROM", "5") + " : index", _wm.group(0), count=1) + program[_wm.end():]
         spec_kernels = gen_draft.kernels(gfacts)
+        import gen_mtp_couple   # choice draft.mtp.couple (MTP_COUPLE): coupled sampled proposals
+        if gen_mtp_couple.alpha():
+            assert gen_draft.DRAFT["kind"] == "mtp" and PHEAD_ROWS and PHEAD_ROWS[2] < V, "MTP_COUPLE: MTP proposals over a reduced-vocabulary head copy (PROPOSE_HEAD_ROWS)"
+            spec_kernels = gen_mtp_couple.prepare_patch(spec_kernels)
         if gen_draft.DRAFT["kind"] == "mtp" and "phead" in gfacts:
             spec_kernels += prep_weights.library({e[:2] for e in HPREP.values()})
         if PHEAD_ROWS and PHEAD_ROWS[2] < V:   # a reduced vocabulary: its own select (row -> token id)
@@ -8241,6 +8245,9 @@ if __name__ == "__main__":
                 program, _rs_k = gen_phead_rescore.rewrite(program, spec_kernels, _rs_q6, _rsc, PHEAD_ROWS[2], PHEAD_ROWS[0],
                                                            PHEAD_ROWS[1] - PHEAD_ROWS[0], tensor_bytes(head_name))
                 COMMON += _rs_k
+            if gen_mtp_couple.alpha():
+                program = gen_mtp_couple.propose_patch(program)
+                COMMON += gen_mtp_couple.kernel(PHEAD_ROWS[2], PHEAD_ROWS[0], PHEAD_ROWS[1], eos_text())
     if os.environ.get("ROW_SCALE_LIVE", "1") != "0":   # after quant_wiring (it matches g_row_scale_f16); =0 A/B it off
         program = live_row_scale(program)
         COMMON += ROW_SCALE_LIVE

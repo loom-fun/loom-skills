@@ -3325,6 +3325,100 @@ if _ptc and "@g_mtp_conf(" in _ptc:
   check.return
 }}
 """)
+# Choice draft.mtp.couple (gen_mtp_couple.py): g_mtp_sample_p over a reduced-vocabulary head's Q4_0-screen logits and chunk
+# maxima. Spans: greedy (temperature 0) and unselected spans keep the preset proposal; sampled spans draw the reference's token
+# (numpy over the same candidates: rows of chunks at or above max(k-th chunk maximum, max - 16 T), value desc / row asc, first k,
+# softmax at T, top-p prefix, inverse CDF at the target's u(seed, position)); a tail row maps to row + shift, an end-of-turn id
+# to the metadata's eos. Seeds are chosen so no cumulative weight lies within 1e-3 of the draw. Negative control: the sampled
+# spans' tokens + 1 must FAIL.
+_ptm = _pkg_llm_text()
+if _ptm and 'export("g_mtp_sample_p")' in _ptm:
+    import re as _re_m
+    _mi = _ptm.index('export("g_mtp_sample_p")')
+    _mk = _ptm[_mi:_ptm.index("\n  kernel.return\n}\n", _mi)]
+    MCH = int(_re_m.search(r"%chunks = index\.constant (\d+) : index", _mk).group(1)); MW = MCH * 128
+    MROWS = int(_re_m.search(r"%rows_n = index\.constant (\d+) : index", _mk).group(1))
+    MSPL = int(_re_m.search(r"%split = scalar\.constant (-?\d+) : i32", _mk).group(1))
+    MSH = int(_re_m.search(r"%shift = scalar\.constant (-?\d+) : i32", _mk).group(1))
+    MPS = int(_re_m.search(r"%pshift = scalar\.constant (-?\d+) : i32", _mk).group(1))
+    _eos_ids = list(cfg.get("extra_eos_ids", [])); _eosv = cfg["eos_id"]
+    def _u(seed, pos):
+        M = 0xFFFFFFFF
+        h = (seed * 0x9E3779B9) & M; p = (pos * (0x85EBCA6B)) & M   # -1640531527, -2048144789 as u32
+        h ^= p; h ^= h >> 16; h = (h * 0x7FEB352D) & M; h ^= h >> 15; h = (h * 0x846CA68B) & M; h ^= h >> 16
+        return np.float32(np.float32(h >> 8) * np.float32(5.9604644775390625e-08))
+    def _draw(lg, T, top_k, top_p, seed, pos):
+        cmax = np.array([lg[c * 128:min((c + 1) * 128, MROWS)].max() for c in range(MCH)], np.float32)
+        k = min(top_k, 64) if top_k > 0 else 64
+        kth = np.sort(cmax)[::-1][k - 1]
+        thr = max(kth, np.float32(cmax.max() - np.float32(16.0) * np.float32(T)))
+        rows = [r for c in range(MCH) if cmax[c] >= thr for r in range(c * 128, min((c + 1) * 128, MROWS)) if lg[r] >= thr]
+        rows.sort(key=lambda r: (-lg[r], r)); rows = rows[:k]
+        v = lg[rows].astype(np.float64); w = np.exp((v - v[0]) / np.float64(np.float32(T)))
+        tp = min(top_p, 1.0) if top_p > 0 else 1.0
+        kept = np.searchsorted(np.cumsum(w), tp * w.sum() * (1 - 1e-9)) + 1
+        cw = np.cumsum(w[:kept]); u = float(_u(seed, pos + MPS)); tgt = u * cw[-1]
+        margin = np.min(np.abs(cw - tgt)) / cw[-1]
+        r = rows[int(np.searchsorted(cw, tgt, side="right"))] if tgt < cw[-1] else rows[0]
+        tok = r if r < MSPL else r + MSH
+        return (_eosv if tok in _eos_ids else tok), margin, kept
+    _r = np.random.default_rng(47)
+    MS = 6
+    _lg = np.full((MS, MW), -3.0e38, np.float32)
+    _lg[:, :MROWS] = (_r.standard_normal((MS, MROWS)) * 1.5).astype(np.float32)
+    _hot = [[], [10, 200, 4000, 4100, 30000], list(_r.choice(MROWS, 30, replace=False)), [MSPL + 5, MSPL + 9, 7, MROWS - 1], [3, 9], []]
+    for j, hs in enumerate(_hot):
+        for n, rr in enumerate(hs):
+            _lg[j, rr] = np.float32(14.0 - 0.6 * n)
+    _eos_rows = [e - MSH for e in _eos_ids if e - MSH >= MSPL and e - MSH < MROWS]
+    _er = _eos_rows[0] if _eos_rows else 11
+    _lg[5, _er] = np.float32(15.0); _lg[5, 123] = np.float32(14.8)
+    _par = [(0.0, 20, 0.95), (0.33, 20, 0.95), (0.6, 0, 1.0), (0.4, 20, 0.8), (0.5, 20, 0.95), (0.5, 20, 0.95)]
+    _flags = [1, 1, 1, 1, 0, 1]
+    _pos = [50, 100, 2000, 777, 12, 400]
+    _preset = np.array([901, 902, 903, 904, 905, 906], np.int32)
+    _want = _preset.copy(); _seeds = []
+    for j in range(MS):
+        _T, _tk, _tp = _par[j]
+        seed = 1000 + j
+        if _T > 0 and _flags[j]:
+            while True:
+                tok, margin, kept = _draw(_lg[j, :MROWS], _T, _tk, _tp, seed, _pos[j] + 1)
+                if margin > 1e-3:
+                    break
+                seed += 17
+            _want[j] = tok
+        _seeds.append(seed)
+    _pm = np.zeros((MS, MCH, 2), np.int32)
+    for j in range(MS):
+        for c in range(MCH):
+            seg = _lg[j, c * 128:min((c + 1) * 128, MROWS)]
+            _pm[j, c, 0] = seg.max().view(np.int32); _pm[j, c, 1] = c * 128 + int(seg.argmax())
+    _sm = np.zeros(4 + 9 * MS, np.int32); _sm[0] = MS; _sm[1] = _eosv
+    for j in range(MS):
+        _T, _tk, _tp = _par[j]
+        b = 4 + 9 * j
+        _sm[b + 0] = 1; _sm[b + 1] = _pos[j]; _sm[b + 2] = np.float32(_T).view(np.int32); _sm[b + 4] = j
+        _sm[b + 5] = np.float32(_tp).view(np.int32); _sm[b + 6] = _flags[j]; _sm[b + 7] = _tk; _sm[b + 8] = _seeds[j]
+    _bad = _want.copy()
+    for j in range(MS):
+        if _par[j][0] > 0 and _flags[j]:
+            _bad[j] += 1
+    save("cp_meta", _sm); save("cp_part", _pm.reshape(-1)); save("cp_lg", _lg.reshape(-1)); save("cp_pre", _preset)
+    save("cp_want", _want); save("cp_bad", _bad)
+    for _nm, _wf in (("mtp_couple", "cp_want"), ("mtp_couple_negcontrol", "cp_bad")):
+        cases.append(f"""check.case public @{_nm} {{
+  %spans = check.literal value({MS}) : index
+  %meta = check.file.read.npy path("cp_meta.npy") : tensor<{_sm.size}xi32>
+  %part = check.file.read.npy path("cp_part.npy") : tensor<{_pm.size}xi32>
+  %lg = check.file.read.npy path("cp_lg.npy") : tensor<{MS * MW}xf32>
+  %got = check.file.read.npy path("cp_pre.npy") : tensor<{MS}xi32>
+  %want = check.file.read.npy path("{_wf}.npy") : tensor<{MS}xi32>
+  kernel.launch @g_mtp_sample_p[%spans](%spans, %meta, %part, %lg, %got) : [index](index, tensor<{_sm.size}xi32>, tensor<{_pm.size}xi32>, tensor<{MS * MW}xf32>, tensor<{MS}xi32>)
+  check.expect.equal actual(%got) expected(%want) : tensor<{MS}xi32>
+  check.return
+}}
+""")
 # 3a-p. Heads read as several load-time prepared tensors (gen_llm HEAD_PIECES: decode.head.verify, draft.propose.head_pieces): each piece
 # is prepared from its own source rows of the BF16 head (g_prep_bf16r_<fmt> at the piece's offsets, the ranges its policy entry stages) and
 # its _pc<LC> kernels write the whole head's chunks: logits and partials bit-identical to the whole copy's kernel (1 and 4 spans).
