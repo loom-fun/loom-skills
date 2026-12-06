@@ -317,6 +317,18 @@
     "prep.quant.first_max": true
    },
    "evidence": "Kernel case propose_head_rows (the Q4_0 copy of the real Q6_K head, PROPOSE_HEAD=q4_0) on Strix Halo, DevLab run 47605853027 and local: element 140720 1.3563 vs 1.2209 expected (atol 0.1186). A GPU dump of the prepared copy: row 8880 has 2 blocks whose largest positive and negative values tie in magnitude (block 32: -0.05603 at 6, +0.05603 at 30); the legacy rule took the positive one, so d had the wrong sign and every code of the block differed; the head matvec on the GPU's copy gives the GPU's value exactly. With first_max the case passes on the same data (and on fresh data). Exact against llama.cpp's quantize_row_q4_0_ref. Both program sets: the R9700 set prepares the same head copy."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "prefill.attn.fallback_live": true,
+    "qsa.select.score_wave": true
+   },
+   "evidence": "pfra lane, local Strix Halo 123 W, one ABBA round (perf.py seed 7 short + long + 4 streams; each leg on a quiet machine, no package build running) of s15's final head 772b6ee9 with and without the two choices, means of two legs: prefill 1k/2k/8k/16k/32k 2697/3062/3259/3033/2883 -> 2725/3075/3242/3071/2917 tok/s (+1.0/+0.4/-0.5/+1.3/+1.2 %); decode / 2k / 32k 84.98/90.84/72.83 -> 83.58/89.67/71.97 (-1.6/-1.3/-1.2 %, within noise, both B legs low); 4 streams 189.2 -> 190.3. Both kernels are bit-exact (kernel tests with negative controls; greedy text identical on 4 prompts of 60 to 80k characters). HAL pf32k: split_listed + combine_listed 3.1 -> ~0 us/token (fallback_live), score_tiles_split 10.8 -> 9.4 (score_wave)."
   }
  ]
 }
