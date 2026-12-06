@@ -1110,6 +1110,13 @@ CHOICE("prefill.hc.rebuild", "bool", False, "HC_PF_REBUILD", kernels=["g_hc_pp*"
            "residual (w in its weight tile, 1/rms as the split's row scale: g_hcks_*_xr) and the up + mix GEMM rebuilds it in f32 "
            "and also writes the block input's f16 operand and row scales (g_hcmx_*_xr, no g_row_scale_f16). The f16 residual's "
            "rows get a 64-value pad (a 16 KiB row stride made the GEMM's row reads 2.4x slower).")
+CHOICE("prefill.hc.mix_tail", "bool", False, "HC_PF_MIXTAIL", kernels=["g_hcmx_*_kl*", "g_hc_fx16*", "g_row_scale_f16*"],
+       rows=ROWS_PREFILL, from_pr="qwen4-strix-pfhc",
+       doc="Hyper-connection models with prefill.hc.fused_gemm, not prefill.hc.rebuild: in whole 256-row epochs the trunk mixer's up "
+           "GEMM + mix (g_hcmx_*_kl) stages the sigmoids in LDS and mixes 8 contiguous columns per lane with 16-byte hn loads (the "
+           "first 16-row band's loads issued before the K loop), writes the block input's f16 operand on live rows and a per "
+           "(row, 32-column) flag where the |h| sum reaches 2^14; g_hc_fx16 then writes the row scales and redoes g_row_scale_f16 "
+           "only on flagged rows. Same values in the same order as g_hcmx_*_kt + g_row_scale_f16_live: bit-exact.")
 CHOICE("prefill.hc.post_tok", "bool", False, "HC_POST_TOK", kernels=["g_hc_pt_post_*", "g_hc_pp_post_*inv_live_x16"],
        rows=ROWS_PREFILL, from_pr="qwen4-strix-m2",
        doc="With prefill.hc.rebuild (HC=4): the live x16 inv post kernel (and its moe.prefill.hc_combine form) runs one workgroup per "
