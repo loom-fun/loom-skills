@@ -47,6 +47,8 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 
 ## Performance vs llama.cpp
 
+Benchmark setup: AMD DevLab Dispatch Strix Halo runners at the 85 W power limit:
+
 | metric | Loom | margin vs best llama.cpp | Loom % of roofline |
 |---|---|---|---|
 | decode tok/s, short prompt | 92.4 ¹ † | +31 % | 52 % |

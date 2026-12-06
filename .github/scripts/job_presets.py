@@ -1,6 +1,6 @@
 """Step-list presets of a DevLab job (ab_jobs.py, device_jobs.py --preset): what an experiment job runs at each stage.
 
-  full     (the default of the generators: a card regeneration needs every step; regen.py always uses it)
+  full     (the default of the generators: a card's first measurement needs every step; regen.py always uses it)
            func, ktest, [gates], perf rows, c4, [baselines]: the lists the generators always wrote.
   iterate  the loop of an optimization: build + ktest + perf + c4 (+ the A/B text match), NO gates, and no func beyond `smoke:V`
            (one served chat request). Measured on a typical 95-minute job (skills/loom-fleet/reference/campaign.md, DevLab): gates 72 %,
@@ -9,14 +9,47 @@
            unchanged base variant is not even built (a base that is already gated is never gated again). On a runner in
            PROFILE_RUNNERS it also takes profile:NEW (HAL per-kernel device time of prefill and one drafted decode step), so every
            card on that GPU carries a profile.
+  fill     a card update: the final preset's steps plus the full list's rows and baselines, minus every step whose evidence the card
+           already has on the package's programs (HAVE: evidence_fill.py), plus the checks of a changed setting (ADD, e.g. longout).
+           Nothing covered: the same as full with the gates. Everything covered: an empty job (do not submit it).
 """
-PRESETS = ("full", "iterate", "final")
+PRESETS = ("full", "iterate", "final", "fill")
 PROFILE_RUNNERS = ("r9700",)   # runner keys whose final jobs carry profile:NEW
+GATE_LEVELS = ("dev", "fast", "quick", "full")   # gates.sh LEVEL, weakest first (make_info.py GATE_LEVELS)
+ROW_CLASSES = ("perf", "perf_long", "c4", "llama_rocm", "llama_vulkan", "vllm")   # step classes that produce a card's performance rows
 
 
-def apply(preset, steps, new, gates="dev", runner=None):
+def step_class(step):
+    """The evidence a step produces, as evidence_fill.py names it: func, ktest, gates, profile, perf (the short rows; an A/B's text match and
+    extension go with them), perf_long, c4, llama_rocm, llama_vulkan, vllm; any other step kind is its own class (smoke, coldrepeat, longout ...)."""
+    kind = step.split(":")[0]
+    if kind == "perf":
+        return "perf_long" if step.endswith(":long") else "perf"
+    if kind in ("textmatch", "extend"):
+        return "perf"
+    if kind.startswith("llama"):
+        return "llama_vulkan" if "@vulkan" in kind else "llama_rocm"
+    if kind.startswith("vllm"):
+        return "vllm"
+    return kind
+
+
+def covered(step, have):
+    """Whether HAVE (classes; a gates entry is "gates:LEVEL") already holds the evidence STEP would produce. A gates step is covered by
+    gates at its level or a stronger one."""
+    cls = step_class(step)
+    if cls == "gates":
+        want = step.split(":")[2] if step.count(":") >= 2 else "dev"
+        got = [h.split(":", 1)[1] for h in have if h.startswith("gates:")]
+        rank = lambda lv: GATE_LEVELS.index(lv) if lv in GATE_LEVELS else -1
+        return any(rank(g) >= rank(want) for g in got)
+    return cls in have
+
+
+def apply(preset, steps, new, gates="dev", runner=None, have=(), add=()):
     """The step list of PRESET from the FULL list STEPS; NEW is the variant the change is in ("staging" for an A/B, "card" for a
-    per-model job); GATES the level of the final preset's gates step; RUNNER the job's runner key (PROFILE_RUNNERS)."""
+    per-model job); GATES the level of the final preset's gates step; RUNNER the job's runner key (PROFILE_RUNNERS); HAVE and ADD the
+    fill preset's covered classes and extra step kinds (evidence_fill.py)."""
     if preset == "full":
         return list(steps)
     if preset == "iterate":
@@ -29,9 +62,22 @@ def apply(preset, steps, new, gates="dev", runner=None):
             else:
                 out.append(s)
         return out
+    final = [f"func:{new}", f"ktest:{new}", f"gates:{new}:{gates or 'dev'}", *([f"profile:{new}"] if runner in PROFILE_RUNNERS else [])]
     if preset == "final":
-        return [f"func:{new}", f"ktest:{new}", f"gates:{new}:{gates or 'dev'}", *([f"profile:{new}"] if runner in PROFILE_RUNNERS else [])]
+        return final
+    if preset == "fill":
+        rest = [s for s in steps if step_class(s) not in ("func", "ktest", "gates", "profile", "smoke")]
+        out = [s for s in final + rest if not covered(s, have)]
+        return out + [f"{k}:{new}" for k in add if f"{k}:{new}" not in out]
     raise ValueError(f"unknown preset {preset!r}: {', '.join(PRESETS)}")
+
+
+def have_for(entry):
+    """(have, add) of one evidence_fill.py entry ({"have": [...], "add": [...]}). A stored llama.cpp row ("llama_rocm:BUILD") stays valid for
+    the build it was measured with (methodology rule 17), so a fill job never re-measures it, even when the device's pinned build is newer:
+    moving a card to another baseline build is its own decision, made with the full preset."""
+    have = {h.split(":", 1)[0] if h.startswith(("llama_rocm:", "llama_vulkan:")) else h for h in (entry or {}).get("have") or []}
+    return have, list((entry or {}).get("add") or [])
 
 
 def trim_variants(job):
