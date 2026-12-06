@@ -26,7 +26,7 @@ jobs:
       - name: work dir
         run: mkdir -p "$GITHUB_WORKSPACE/../gufo-spec" && echo "WORK=$(cd "$GITHUB_WORKSPACE/../gufo-spec" && pwd)" >> "$GITHUB_ENV"
       - name: build and measure
-        run: bash .github/scripts/devlab_gufo_spec.sh
+        run: VARIANTS=fixed2 bash .github/scripts/devlab_gufo_spec.sh
       - name: summary
         if: always()
         run: cat "$WORK/out/summary.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true

@@ -35,17 +35,18 @@ mf=$(fetch "$MODEL") || { echo "FAIL: fetch $MODEL"; exit 1; }
 df=$(fetch "$MTP") || { echo "FAIL: fetch $MTP"; exit 1; }
 { echo "model $MODEL $(sha256sum "$mf" | cut -c1-16)"; echo "mtp $MTP $(sha256sum "$df" | cut -c1-16)"; } > "$O/files.txt"
 
-for v in stock fixed2; do
+for v in ${VARIANTS:-stock fixed2}; do
   src=$W/src/$v
   rm -rf "$src"; git clone -q https://github.com/gufo-org/gufo "$src" && git -C "$src" checkout -q --force "$REV" || { echo "clone failed"; exit 1; }
   if [ $v = fixed2 ]; then
     e=$src/src/families/qwen/qwen4exp_engine
     sed -i 's/\.max_draft_tokens = 7,/.max_draft_tokens = 2,/' "$src/src/models/qwen4_35b_a3b/provider.cpp"
+    sed -i 's/std::uint32_t max_draft_tokens = kMaxMtpDraftTokens;/std::uint32_t max_draft_tokens = 2;/' "$e/engine.hpp"   # serve leaves ModelOptions at its default
     sed -i 's/pending->gated = true;/pending->gated = false;/' "$e/engine.cpp"
     sed -i 's/pending->lookup_cap = lookup_.Step(base) ? cap : 0;/pending->lookup_cap = 0;/' "$e/engine.cpp"
     sed -i 's/if (cap == 0 || state_.retry_tokens != 0) {/if (cap == 0) {/' "$e/mtp_policy.hpp"
     git -C "$src" diff > "$O/fixed2.patch"
-    [ "$(grep -c '^+' "$O/fixed2.patch")" -ge 7 ] || { cat "$O/fixed2.patch"; echo "FAIL: patch did not apply (4 edits expected)"; exit 1; }
+    [ "$(grep -c '^+' "$O/fixed2.patch")" -ge 9 ] || { cat "$O/fixed2.patch"; echo "FAIL: patch did not apply (5 edits expected)"; exit 1; }
     git -C "$src" -c user.email=x@y -c user.name=x commit -qam fixed2   # the flake reads committed sources
   fi
   echo "== build $v"; start=$(date +%s)
@@ -53,7 +54,7 @@ for v in stock fixed2; do
   echo "built $v in $(( $(date +%s) - start )) s"
 done
 
-for v in stock fixed2; do
+for v in ${VARIANTS:-stock fixed2}; do
   d=$O/$v; mkdir -p "$d"
   NAME=gufo-spec-serve nixrun 1 "$W/gufo-$v/bin/gufo serve llm --model $mf --speculative mtp --mtp-model $df --sessions 1 --context 32768 --host 127.0.0.1 --port $port --log-level=info --log-progress" > "$d/serve.log" 2>&1 &
   spid=$!; up=0
