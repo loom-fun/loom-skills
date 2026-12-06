@@ -8156,6 +8156,11 @@ if __name__ == "__main__":
             _nsk += _adv.count(f"@{_k}_x16["); _adv = _adv.replace(f"@{_k}_x16[", f"@{_k}_dsk_x16[")
         program = program[:_a] + _adv + program[_b:]
         print("hc post dead-row skip:", _nsk)
+        if os.environ.get("HC_PF_DTILE", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice prefill.hc.dead_tile
+            _ndt = 0
+            for _k in ("g_hc_pp_post_h16_live_kt", "g_hc_pp_post_h16_live_kt_nox", "g_hc_pp_post_h16_live_kt_dfr"):
+                _ndt += program.count(f"@{_k}_dsk_x16["); program = program.replace(f"@{_k}_dsk_x16[", f"@{_k}_dskt_x16[")
+            print("hc post dead-tile hn skip:", _ndt)
     if HCW:   # hyper-connection mixers, the fused prefill GEMMs, the n-gram embedding (hc_llm.py, gen_hc*.py, gen_ple.py)
         from gen_gemm_rdna4 import enabled as _r4_on
         parts.append(HCW.kernels(program, _r4_on()))

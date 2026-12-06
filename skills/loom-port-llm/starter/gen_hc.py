@@ -1100,7 +1100,7 @@ def emit(name, geo):
     return text
 
 
-def _dead_skip(text, name, HC, per_token, h16=None):
+def _dead_skip(text, name, HC, per_token, h16=None, tile=0):
     """choice prefill.hc.post_skip (_dsk): a dead row (info word 2 == 0: a finished or padding row of the chunk) writes only its
     1/rms = 0 (the fused GEMMs' liveness) and zero inject partials, and skips the residual update and both reductions.
     h16 = (H, kt) for the h16 live post kernels (prefill.hc.rebuild off): a dead row writes what the full kernel's live mask
@@ -1144,6 +1144,21 @@ def _dead_skip(text, name, HC, per_token, h16=None):
                        f"    vector.store %ds_zh, %ds_hn[%ds_kc{k}, %token, %ds_ko{k}] : vector<4xf16>, view<{W // KT}x[%tokens]x{KT}xf16>\n")
             else:
                 hz += f"    vector.store %ds_zh, %ds_hn[%token, %ds_ci{k}] : vector<4xf16>, view<[%tokens]x{W}xf16>\n"
+    if h16 and tile:   # choice prefill.hc.dead_tile (_dskt): the zero hn row only inside a tile-row block with a live row; the
+        # fused GEMMs skip a whole dead tile (all row scales 0) without reading its hn rows
+        assert tile == WG, "gen_hc: one lane per row of the tile"
+        hz = ("    %dt_ct = index.constant " + str(tile) + " : index\n    %dt_tile = index.div %token, %dt_ct : index\n"
+              "    %dt_r0 = index.mul %dt_tile, %dt_ct : index\n    %dt_r = index.add %dt_r0, %lane : index\n"
+              "    %dt_in = index.cmp ult, %dt_r, %tokens : index\n    %dt_i1 = scalar.constant 1 : i32\n"
+              "    %dt_w = scf.if %dt_in -> (i32) {\n"
+              "      %dt_rr = index.assume %dt_r [lt(%dt_r, %tokens)] : index\n"
+              "      %dt_v = view.load %ds_info[%dt_rr, 2] : view<[%tokens]x4xi32> -> i32\n"
+              "      %dt_nz = scalar.cmpi ne, %dt_v, %ds_i0 : i32\n"
+              "      %dt_f = scf.select %dt_nz, %dt_i1, %ds_i0 : i32\n      scf.yield %dt_f : i32\n"
+              "    } else {\n      scf.yield %ds_i0 : i32\n    }\n"
+              "    %dt_sum = kernel.workgroup.reduce<addi> %dt_w : i32\n"
+              "    %dt_live = scalar.cmpi ne, %dt_sum, %ds_i0 : i32\n    scf.if %dt_live {\n"
+              + "".join(("  " + l) if l.strip() else l for l in hz.splitlines(True)) + "    }\n")
     els = ("  } else {\n    %ds_c0 = index.constant 0 : index\n    %ds_first = index.cmp eq, %lane, %ds_c0 : index\n"
            "    scf.if %ds_first {\n      %ds_zf = scalar.constant 0.0 : f32\n"
            + ("" if h16 else f"      %ds_ir = buffer.view %ir[%ds_zero] : buffer -> view<[%tokens]x{HC}xf32>\n")
@@ -1153,6 +1168,10 @@ def _dead_skip(text, name, HC, per_token, h16=None):
 
 
 def _emit(name, geo):
+    if "_dskt_" in name:   # choice prefill.hc.dead_tile: the h16 kt dead-row form that skips hn rows of whole dead 256-row tiles
+        base = name.replace("_dskt_", "_", 1)
+        assert re.fullmatch(r"g_hc_pp_post(_cmb)?_h16_live_kt(_nox|_dfr)?_x16", base), name
+        return _dead_skip(_emit(base, geo), name, int(geo["hc"]), False, h16=(int(geo["hidden"]), True), tile=WG)
     if "_dsk_" in name:   # choice prefill.hc.post_skip: the dead-row early-out form of an inv post kernel
         base = name.replace("_dsk_", "_", 1)
         if re.fullmatch(r"g_hc_pp_post(_cmb)?_h16_live(_kt)?(_nox|_dfr)?_x16", base):   # prefill.hc.rebuild off: the h16 live post kernels

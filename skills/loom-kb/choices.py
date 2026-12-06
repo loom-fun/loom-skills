@@ -1129,6 +1129,12 @@ CHOICE("prefill.hc.defer_res", "bool", False, "HC_PF_DEFER", kernels=["g_hc_pp_p
            "store and writes its per-stream inject weights; the FFN mixer's post kernel (_dfr) redoes that update in registers from "
            "the MoE output, which the FFN block keeps in its own buffer (%ym), then applies its own. Same f32 values rounded to f16 "
            "at the same points: bit-exact. Per live row and layer: 16 KiB fewer residual writes, 8 KiB more y reads.")
+CHOICE("prefill.hc.dead_tile", "bool", False, "HC_PF_DTILE", kernels=["g_hc_pp_post_h16_live_kt*_dskt_x16"], rows=ROWS_PREFILL,
+       from_pr="qwen4-strix-pfhc",
+       doc="With prefill.hc.post_skip and the fused prefill GEMMs (not prefill.hc.rebuild): a dead row of the %huge post kernel "
+           "stores its zero hn row only when its 256-row tile has a live row (_dskt). The fused GEMMs skip a whole dead tile "
+           "(all row scales 0) without reading its hn rows, so the padding rows of an epoch (t=4096 with 2209 live: 1887 rows, "
+           "31 MB per mixer) are no longer written. Bit-exact.")
 CHOICE("prefill.hc.post_tok", "bool", False, "HC_POST_TOK", kernels=["g_hc_pt_post_*", "g_hc_pp_post_*inv_live_x16"],
        rows=ROWS_PREFILL, from_pr="qwen4-strix-m2",
        doc="With prefill.hc.rebuild (HC=4): the live x16 inv post kernel (and its moe.prefill.hc_combine form) runs one workgroup per "
