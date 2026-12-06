@@ -1097,7 +1097,9 @@ CHOICE("memory.ple_stream", "bool", False, "PLE_STREAM", kernels=["g_ple_prep", 
 CHOICE("hc.weights", "str", "q8_0", "HC_WEIGHTS", kits=None, kernels=["g_mv_*", "g_gemm_*"], rows=ROWS_ALL, from_pr="qwen4-35b-support",
        doc="Hyper-connection models (cfg hc, qwen4exp): the format of the prepared mixer matrices (blk.L.hc_*_down / up, the output "
            "and NextN head mixers), converted at load from the GGUF's BF16 (draft/prep_weights.hc_prep_entries). q8_0 or q4_0 (the "
-           "hand-built package's form). prefill.hc.fused_gemm runs in either format.")
+           "hand-built package's form). prefill.hc.fused_gemm and decode.hc.fused 2 / 4 run in either format (a Q8_0 MTP sidecar's mixers "
+           "are requantized). q4_0 moves numerics (relative weight error ~0.10 vs q8_0's ~0.007 of the BF16 values): Strix Halo drafted "
+           "decode -2 % device time per verify step (HC mixers 3.18 -> 2.35 ms/step), greedy text changes; needs the dev gates.")
 CHOICE("decode.hc.fused", "int", 0, "HC_DECODE_FUSED", kernels=["g_hc_fd*", "g_hc_fx*", "g_hc_dna*", "g_hc_upm*"], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-hcdec",
        doc="Hyper-connection models (cfg hc, HC = 4, hidden = 8 x rank): the decode-shaped trunk mixers (packets of at most 4 tokens) "
            "as gen_hc_fused.py's fused mixer: 1 = one launch of rank/4 workgroups with two grid barriers (device counter, zeroed per "
