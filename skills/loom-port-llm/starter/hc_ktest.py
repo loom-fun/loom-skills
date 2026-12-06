@@ -447,22 +447,22 @@ def kl_cases(cfg, cases, out, lib=None):
             L = [f"  %t = check.literal value({t}) : index", f"  %nW = check.literal value({W}) : index",
                  f"  %nR = check.literal value({R}) : index", f"  %nH = check.literal value({H}) : index",
                  f'  %w = check.file.read.npy path("hckl_w.npy") : {tw}']
-            L += [f'  %{n} = check.file.read.npy path("hckl_{n}{t}.npy") : {T[n]}' for n in arrs]
+            L += [f'  %{"hin" if n == "hn" else n} = check.file.read.npy path("hckl_{n}{t}.npy") : {T[n]}' for n in arrs]   # %hn: the new h
             for s_ in ("o", "n"):
                 L += [f"  %h{s_} = check.generate.fill value(3.0) : {T['h']}", f"  %h16{s_} = check.generate.fill value(5.0) : {T['h16']}",
                       f"  %sh{s_} = check.generate.fill value(7.0) : {T['sc']}"]
             L.append(f"  %fl = check.generate.fill value(9) : {T['fl']}")
-            L.append(f"  kernel.launch @{kt}[%t, %nW](%t, %nR, %nW, %hd, %sc, %w, %hn, %ho) : [index, index](index, index, index, "
+            L.append(f"  kernel.launch @{kt}[%t, %nW](%t, %nR, %nW, %hd, %sc, %w, %hin, %ho) : [index, index](index, index, index, "
                      f"{T['hd']}, {T['sc']}, {tw}, {T['hn']}, {T['h']})")
             L.append(f"  kernel.launch @g_row_scale_f16_live_lv[%t](%t, %info, %nH, %ho, %sho, %h16o) : [index](index, {T['info']}, index, "
                      f"{T['h']}, {T['sc']}, {T['h16']})")
-            L.append(f"  kernel.launch @{kl}[%t, %nW](%t, %nR, %nW, %hd, %sc, %w, %hn, %hn_h, %info, %h16n, %fl) : [index, index](index, index, "
+            L.append(f"  kernel.launch @{kl}[%t, %nW](%t, %nR, %nW, %hd, %sc, %w, %hin, %hn, %info, %h16n, %fl) : [index, index](index, index, "
                      f"index, {T['hd']}, {T['sc']}, {tw}, {T['hn']}, {T['h']}, {T['info']}, {T['h16']}, {T['fl']})")
             if not neg:
-                L.append(f"  kernel.launch @g_hc_fx16[%t, %nH](%t, %nH, %info, %fl, %hn_h, %shn, %h16n) : [index, index](index, index, "
+                L.append(f"  kernel.launch @g_hc_fx16[%t, %nH](%t, %nH, %info, %fl, %hn, %shn, %h16n) : [index, index](index, index, "
                          f"{T['info']}, {T['fl']}, {T['h']}, {T['sc']}, {T['h16']})")
             for n, tt in (("h", T["h"]), ("h16", T["h16"]), ("sh", T["sc"])):
                 L.append(f"  check.expect.approximate actual(%{n}n) expected(%{n}o) atol(0.0) rtol(0.0) nan(different) : {tt}, {tt}")
-            body = "\n".join(L).replace("%hn,", "%hn_in,").replace("%hn = check", "%hn_in = check").replace("%hn_h", "%hn")
+            body = "\n".join(L)
             cases.append(f"check.case public @hc_kl_{t}{'_negcontrol' if neg else ''} {{\n" + body + "\n  check.return\n}\n")
     return cases
