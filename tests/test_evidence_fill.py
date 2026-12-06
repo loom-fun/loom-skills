@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(ROOT, ".github", "scripts"))
 import card_lib  # noqa: E402
 import evidence_fill  # noqa: E402
 
-SDK = {"hrx_loom": "0.3.0", "wheel_sha256": "ab"}
+SDK = {"hrx_loom": "9.9.9", "wheel_sha256": "ab"}   # a dummy pin: only equality matters
 EX = {"rows": 4, "context_capacity": 262144, "prefill_capacity": 1024, "max_tokens": 4096, "draft_depth": 3}
 
 
@@ -83,7 +83,7 @@ class EvidenceFill(unittest.TestCase):
     def test_other_programs_or_sdk_do_not_count(self):
         self.assertEqual(self.plan(self.job(programs="0" * 64))["have"], [])
         j = self.job()
-        write(os.path.join(j, "sdk_s13.json"), {"hrx_loom": "0.2.0", "wheel_sha256": "cd"})
+        write(os.path.join(j, "sdk_s13.json"), {"hrx_loom": "9.9.8", "wheel_sha256": "cd"})
         self.assertEqual(self.plan(j)["have"], [])
 
     def test_undrafted_c4_counts(self):
