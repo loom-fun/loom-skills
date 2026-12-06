@@ -124,6 +124,26 @@ class EvidenceFill(unittest.TestCase):
         both = copy.deepcopy(info)
         both["devices"]["radeon-r9700"]["performance"]["baselines"]["gufo"]["session"]["metrics"]["streams4"]["baseline_drafting"] = "drafted"
         self.assertIn("gufo_c4:0.40.0 (37f2000)", evidence_fill.from_info(both, "radeon-r9700", sha, 2))
+    def test_stored_vllm_rows_count_for_their_release(self):
+        """A safetensors card's vLLM rows (its baseline engine, methodology rule 15) stay valid for the vLLM release they ran (rule 17):
+        a fill does not re-run vLLM while they are on the card."""
+        info = card_lib.load_info(os.path.join(ROOT, "skills", "loom-benchmark", "scripts", "card", "test", "r9700_preset", "expected", "info.json"))
+        perf = info["devices"]["radeon-r9700"]["performance"]
+        sha = perf["sessions"][0]["programs_sha256"]
+        perf["baseline"] = {"name": "vLLM", "version": "vllm/0.11.0", "args": "--max-model-len 32768"}
+        got = evidence_fill.from_info(info, "radeon-r9700", sha, 2)
+        self.assertIn("vllm:0.11.0", got)
+        self.assertNotIn("llama_rocm:b1374", got)
+        have, _ = evidence_fill.job_presets.have_for({"have": sorted(got)})
+        self.assertIn("vllm", have)
+        steps = ["func:card", "perf:card:1", "vllm:3", "vllm:3:long", "c4:card", "vllmc4:3"]
+        fill = lambda h: [x for x in evidence_fill.job_presets.apply("fill", steps, "card", have=h) if x.startswith("vllm")]
+        self.assertEqual(fill(have - {"c4"}), [])   # Loom's 4 streams re-measured, vLLM's kept (never re-run only to share a job)
+        self.assertEqual(fill(have - {"vllm"}), ["vllm:3", "vllm:3:long", "vllmc4:3"])
+        for m, _ in card_lib.card_metrics(info["devices"]["radeon-r9700"]).values():   # no vLLM value on the card: nothing to keep
+            m.pop("baseline", None)
+        self.assertNotIn("vllm:0.11.0", evidence_fill.from_info(info, "radeon-r9700", sha, 2))
+
 
 if __name__ == "__main__":
     unittest.main()

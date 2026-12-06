@@ -216,8 +216,10 @@ class StaleLoadFill(unittest.TestCase):
         self.assertRegex(readme, rf"\n- llama\.cpp measured on 2026-11-20 \(DevLab Dispatch run 5001\), Loom on 2026-12-06 \(\[DevLab Dispatch run {RUN}\]")
 
     def test_package_change_with_llama_4_streams(self):
-        info, p, readme, perf, _ = self.filled({"perf", "perf_long", "c4", "llama_rocm_c4"},
-                                               self.PACKAGE + ["llamac4@rocm.nodraft", "llamac4@rocm"])
+        info, p, readme, perf, calls = self.filled({"perf", "perf_long", "c4", "llama_rocm_c4"},
+                                                   self.PACKAGE + ["llamac4@rocm.nodraft", "llamac4@rocm"])
+        roof = next(c for c in calls if c[1:2] == ["roofline"])   # both Loom sessions: the drafted 4-stream ceiling needs the streams4 one
+        self.assertEqual(roof[roof.index("--evidence") + 1:roof.index("-o")], ["ev_perf.json", "ev_perf_c4.json"])
         self.assertEqual(len(perf), 2)
         rows, c4 = perf
         self.assertIn("--loom-jsonl", rows)

@@ -1065,10 +1065,10 @@ def ingest_full(st, name, e, W):
         run_tool([f"{S}/make_info.py", "gates", "--gpu", dev, "--time", end, *gfiles, "--package", out, *src, "--device", "dev.json", "--hrx-loom", "hrx.json",
                   "-o", "ev_gates.json"], W)
         ev.append("ev_gates.json")
-    loom_ev = next((x for x in ("ev_perf.json", "ev_perf_c4.json") if x in ev), None)
-    if loom_ev:   # Loom's rows measured: their roofline (a job without Loom's keeps the card's)
+    loom_ev = [x for x in ("ev_perf.json", "ev_perf_c4.json") if x in ev]   # every Loom session of the job (its 1-stream rows; its 4 streams)
+    if loom_ev:   # Loom's rows measured: their roofline, the drafted 4-stream ceiling included (a job without Loom's keeps the card's)
         run_tool([f"{S}/make_info.py", "roofline", "--gpu", dev, "--device", card_lib.registry.device(dev)["roofline"]["default"], "--package", out,
-                  "--evidence", loom_ev, "-o", "ev_roof.json"], W)
+                  "--evidence", *loom_ev, "-o", "ev_roof.json"], W)
         ev.append("ev_roof.json")
     gpus = [x for x in card_lib.registry.devices() if x in (prev.get("devices") or {}) or x == dev]
     fit = card_lib.registry.device(dev).get("fit_table")

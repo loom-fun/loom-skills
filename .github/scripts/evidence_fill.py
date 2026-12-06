@@ -90,6 +90,9 @@ def from_info(info, gpu, programs, need_sessions, drafts=True, gufo_drafts=True)
         out["llama_rocm:" + base["version"].split("/")[-1]] = f"card: llama.cpp {base['version']} rows (rule 17)"
     if base.get("name") == "llama.cpp" and base.get("version") and (s4.get("baseline_drafting") or not drafts):   # 4 streams both ways (rule 4)
         out["llama_rocm_c4:" + base["version"].split("/")[-1]] = f"card: llama.cpp {base['version']} 4 streams (rule 4)"
+    if base.get("name") == "vLLM" and base.get("version") and any(m.get("baseline") is not None for m, _ in shown.values()):
+        # a safetensors card's vLLM rows (1-stream and its undrafted 4 streams, methodology rule 15) stand for the vLLM release they ran
+        out["vllm:" + base["version"].split("/")[-1]] = f"card: vLLM {base['version']} rows (rule 17)"
     vk = (perf.get("baselines") or {}).get("vulkan") or {}
     if (vk.get("baseline") or {}).get("version") and vk.get("session", {}).get("metrics"):
         out["llama_vulkan:" + vk["baseline"]["version"].split("/")[-1]] = f"card: llama.cpp {vk['baseline']['version']} rows (rule 17)"
@@ -229,7 +232,7 @@ def main(argv=None):
     add = sorted(set(add))
     entry = {"programs_sha256": programs, "have": sorted(have), "add": add, "sources": dict(sorted(have.items()))}
     print(f"{slug} on {a.gpu}, programs {programs[:12]}:", file=sys.stderr)
-    for k in ("func", "ktest", "gates", "profile", "perf", "perf_long", "c4", "llama_rocm", "llama_vulkan", "llama_rocm_c4", "llama_vulkan_c4") \
+    for k in ("func", "ktest", "gates", "profile", "perf", "perf_long", "c4", "llama_rocm", "llama_vulkan", "llama_rocm_c4", "llama_vulkan_c4", "vllm") \
             + (("gufoperf", "gufo_c4") if gufo else ()):
         got = [h for h in have if h == k or h.startswith(k + ":")]
         line = "; ".join(have[h] for h in got) if got else "MISSING"
