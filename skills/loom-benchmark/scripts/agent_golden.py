@@ -30,7 +30,7 @@ import sys
 
 import requests
 
-from bench_common import Package, llama_greedy, near_tie, near_tie_at, text_divergence, top_logprobs
+from bench_common import Package, kl_waiver, llama_greedy, near_tie, near_tie_at, text_divergence, top_logprobs
 
 TOOLS = [
     {"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city (e.g. Z\u00fcrich, \u6771\u4eac) \u2014 in \u00b0C.",
@@ -468,6 +468,10 @@ def main():
                     # short reply is a prefix of any golden, so it is not a match.
                     rec["golden_match"], rec["near_tie"], rec["unpublished"] = False, False, [len(loom_ids), u["completion_tokens"]]
             golden_ok = rec.get("golden_match", True) or rec.get("near_tie", False)
+            if not golden_ok and rec.get("diverge_at") is not None and isinstance(rec.get("gap"), float) and not rec.get("unpublished"):
+                waived, why = kl_waiver(a.pkg, len(ids) + rec["diverge_at"])   # the KL gate decides a divergence it covers
+                if waived:
+                    golden_ok, rec["kl_info"] = True, why
             ok = rec["render_ok"] and rec["reuse_ok"] and rec["calls_ok"] and golden_ok and rec["serialization_ok"]
             failures += not ok
             print(("OK  " if ok else "FAIL"), json.dumps(rec), flush=True)
