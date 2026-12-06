@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""What a card update still has to measure on one GPU: the evidence already bound to the package's programs, from the card and from DevLab
+jobs that measured the same programs before staging, so a publish job runs only the rest (job_presets.py `fill`).
+
+usage: evidence_fill.py --package PKG --gpu GPU [--info INFO.json] [--job JOBDIR ...] [--sessions N] [--slug SLUG] [-o HAVE.json]
+  PKG      the package to publish (model.json with the GPU's preset, program/): its programs_sha256 and served settings are the key
+  INFO     the card's evidence so far (default PKG/info.json): gates and sessions whose programs_sha256 is the package's count; stored
+           llama.cpp rows count for the build they were measured with (methodology rule 17)
+  JOBDIR   a downloaded devlab-perf job artifact (gh run download RUN -D DIR; DIR/devlab-perf-JOB) run on GPU: every variant whose
+           programs_sha256_<V>.txt is the package's, served with the same settings and SDK, gives the evidence its files hold
+           (func_V.json, ktest_V.log, gates_V/gates.json, perf_V.jsonl, c4_V.txt undrafted, profile_V_*.md)
+  -o       merged into HAVE.json as {SLUG: {GPU: {"programs_sha256", "have": [...], "add": [...], "sources": {...}}}}, which
+           device_jobs.py / ab_jobs.py --preset fill --have read
+
+Same settings: the GPU's served preset (`<first><suffix>` when the package has it, else the first) has the same execution in both,
+except a max_tokens the package raised: no measured request depends on it (every perf, gate and func request sets its own, far
+below), so the evidence stands and the check of the new cap is added (`longout`, devlab_perf.sh). Any other difference, another SDK
+or a failed functional check leaves the item missing. A job's evidence is ingested with make_info.py ... --fetched-programs
+"$(cat JOBDIR/programs_sha256_<V>.txt)" (the printed lines).
+"""
+import argparse
+import glob
+import json
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
+sys.path.insert(0, os.path.join(ROOT, "skills", "loom-benchmark", "scripts", "card"))
+import card_lib  # noqa: E402
+sys.path.insert(0, HERE)
+import job_presets  # noqa: E402
+
+SHORT = ("decode", "decode_2k", "prefill_1k", "prefill_2k")
+LONG = ("decode_32k", "prefill_8k", "prefill_16k", "prefill_32k")
+BEHAVIOUR_ONLY = ("max_tokens",)   # execution fields no measured request depends on (raised only)
+
+
+def served_execution(model, gpu):
+    """The execution of the preset GPU serves (card_lib.gpu_preset_name when the package carries it, else the first)."""
+    presets = model["presets"]
+    name = card_lib.gpu_preset_name(model, gpu) if card_lib.GPUS[gpu].get("preset_suffix") else None
+    return dict(presets[name if name in presets else next(iter(presets))]["execution"])
+
+
+def compare(pkg_ex, got_ex, ignore=()):
+    """(same, add): whether evidence served with GOT_EX stands for a package serving PKG_EX, and the checks the difference needs."""
+    diff = {k for k in set(pkg_ex) | set(got_ex) if k not in ignore and pkg_ex.get(k) != got_ex.get(k)}
+    if not diff:
+        return True, []
+    if diff <= set(BEHAVIOUR_ONLY) and (pkg_ex.get("max_tokens") or 0) >= (got_ex.get("max_tokens") or 0):
+        return True, ["longout"]
+    return False, sorted(diff)
+
+
+def from_info(info, gpu, programs, need_sessions):
+    """{class: why} the card's evidence covers on GPU for PROGRAMS."""
+    view = card_lib.gpu_view(info, gpu)
+    out = {}
+    gates = view.get("gates") or {}
+    if (gates.get("kernel_tests") or {}).get("programs_sha256") == programs:
+        out["ktest"] = f"card: kernel_tests {gates['kernel_tests']['status']}"
+    golden = gates.get("golden") or {}
+    if golden.get("programs_sha256") == programs and golden.get("level") in job_presets.GATE_LEVELS:   # the gates run as one set: golden stands for it
+        out[f"gates:{golden['level']}"] = f"card: gates at {golden['level']} ({golden['status']})"
+    perf = view.get("performance") or {}
+    sessions = perf.get("sessions") or []
+    shown = card_lib.card_metrics(view)
+    stale = card_lib.stale_metrics(view, programs)
+    over = {k for s in sessions for k in (s.get("over_context") or {})}   # refused by the server at this GPU's context: nothing to measure
+
+    def rows(keys):
+        ok = [k for k in keys if k in shown and k not in stale and shown[k][0].get("loom") is not None
+              and (sessions[shown[k][1]].get("runs") or {}).get("decode_prefill", need_sessions) >= need_sessions]
+        return len([k for k in keys if k in ok or k in over]) == len(keys)
+    if rows(SHORT):
+        out["perf"] = "card: short rows on these programs"
+    if rows(LONG):
+        out["perf_long"] = "card: long rows on these programs"
+    if "streams4" in shown and "streams4" not in stale and shown["streams4"][0].get("loom") is not None:
+        out["c4"] = "card: streams4 on these programs"
+    base = perf.get("baseline") or {}
+    # a stored baseline session stands for every row it ran (a cell it could not run, e.g. beyond llama.cpp's context, stays as recorded)
+    if base.get("name") == "llama.cpp" and base.get("version") and any(m.get("baseline") is not None for m, _ in shown.values()):
+        out["llama_rocm:" + base["version"].split("/")[-1]] = f"card: llama.cpp {base['version']} rows (rule 17)"
+    vk = (perf.get("baselines") or {}).get("vulkan") or {}
+    if (vk.get("baseline") or {}).get("version") and vk.get("session", {}).get("metrics"):
+        out["llama_vulkan:" + vk["baseline"]["version"].split("/")[-1]] = f"card: llama.cpp {vk['baseline']['version']} rows (rule 17)"
+    return out
+
+
+def read(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def perf_sessions(path):
+    """(short sessions, long sessions) of a perf_V.jsonl: sessions end at {"session_end": V}."""
+    text = read(path)
+    if text is None:
+        return 0, 0
+    short = long_ = 0
+    cur = set()
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        r = json.loads(line)
+        if "session_end" in r:
+            short += "s" in cur
+            long_ += "l" in cur
+            cur = set()
+        elif r.get("kind", "loom") == "loom":
+            if r.get("decode_tps") is not None:
+                cur.add("s")
+            if r.get("decode_tps_32k") is not None or r.get("prefill_long"):
+                cur.add("l")
+    return short, long_
+
+
+def from_job(job, gpu, programs, pkg_ex, pkg_sdk, need_sessions):
+    """({class: why}, add, notes) a job artifact directory covers for the package (same programs, settings and SDK)."""
+    out, add, notes = {}, [], []
+    for f in sorted(glob.glob(os.path.join(job, "programs_sha256_*.txt"))):
+        v = os.path.basename(f)[len("programs_sha256_"):-4]
+        # a built variant's file hashes the whole built package; a fetched one installs only the served program set, so the job's own card
+        # (no build_V.log, no card_revision_V.txt) is identified by programs_sha256.txt, every set of the published revision
+        own_card = not os.path.exists(os.path.join(job, f"build_{v}.log")) and not os.path.exists(os.path.join(job, f"card_revision_{v}.txt"))
+        stamp = f if (read(f) or "").strip() == programs else os.path.join(job, "programs_sha256.txt") if own_card else None
+        if not stamp or (read(stamp) or "").strip() != programs:
+            continue
+        mpath = os.path.join(job, f"model_{v}.json")
+        if not os.path.exists(mpath):
+            notes.append(f"{job}: variant {v} has the programs but no model_{v}.json: skipped")
+            continue
+        got_ex = served_execution(json.load(open(mpath)), gpu)
+        sdk = json.load(open(os.path.join(job, f"sdk_{v}.json"))) if os.path.exists(os.path.join(job, f"sdk_{v}.json")) else {}
+        if pkg_sdk and sdk and (sdk.get("hrx_loom"), sdk.get("wheel_sha256")) != (pkg_sdk.get("hrx_loom"), pkg_sdk.get("wheel_sha256")):
+            notes.append(f"{job}: variant {v} served on hrx-loom {sdk.get('hrx_loom')}, the package pins {pkg_sdk.get('hrx_loom')}: skipped")
+            continue
+        tag = f"job {os.path.basename(os.path.normpath(job))} variant {v}"
+        notes.append(f"{job}: variant {v} measured these programs: ingest with make_info.py ... --fetched-programs \"$(cat {stamp})\"")
+        same, extra = compare(pkg_ex, got_ex, ignore=("draft_depth",))
+        undrafted = (got_ex.get("draft_depth") or 0) == 0
+        if same and undrafted and read(os.path.join(job, f"c4_{v}.txt")):
+            out["c4"] = f"{tag}: c4_{v}.txt (undrafted)"
+            add += extra
+        same, extra = compare(pkg_ex, got_ex)
+        if not same:
+            notes.append(f"{job}: variant {v} has the programs but serves other settings ({', '.join(extra)}): its rows and checks do not count")
+            continue
+        add += extra
+        func = os.path.join(job, f"func_{v}.json")
+        if os.path.exists(func):
+            verdict = json.load(open(func)).get("verdict")
+            if verdict == "pass":
+                out["func"] = f"{tag}: func pass"
+            else:
+                notes.append(f"{job}: func_{v}.json {verdict}: a feature the card claims failed (fix before publishing)")
+        m = re.search(r"^(\d+)/(\d+) passed", read(os.path.join(job, f"ktest_{v}.log")) or "", re.M)
+        if m:
+            out["ktest"] = f"{tag}: kernel tests {m.group(0)}"
+        g = os.path.join(job, f"gates_{v}", "gates.json")
+        if os.path.exists(g):
+            gj = json.load(open(g))
+            out[f"gates:{gj.get('level')}"] = f"{tag}: gates {gj.get('verdict')} at {gj.get('level')}"
+        short, long_ = perf_sessions(os.path.join(job, f"perf_{v}.jsonl"))
+        if short >= need_sessions:
+            out["perf"] = f"{tag}: {short} sessions of the short rows"
+        if long_ >= need_sessions:
+            out["perf_long"] = f"{tag}: {long_} sessions of the long rows"
+        if glob.glob(os.path.join(job, f"profile_{v}_*.md")):
+            out["profile"] = f"{tag}: profile"
+    return out, add, notes
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--package", required=True)
+    ap.add_argument("--gpu", required=True, choices=sorted(card_lib.GPUS))
+    ap.add_argument("--info", help="the card's info.json (default PKG/info.json, when present)")
+    ap.add_argument("--job", action="append", default=[], help="a downloaded devlab-perf job directory run on GPU (repeat)")
+    ap.add_argument("--sessions", type=int, default=card_lib.SESSIONS, help="sessions a perf row needs to count (methodology rule 5; a fast model: 6)")
+    ap.add_argument("--slug", help="the card repo name (default: info.json's repo, else the package directory's name)")
+    ap.add_argument("-o", help="HAVE.json to merge this entry into")
+    a = ap.parse_args(argv)
+    programs = card_lib.programs_sha256(a.package)
+    if not programs:
+        sys.exit(f"{a.package}: no programs")
+    model = json.load(open(os.path.join(a.package, "model.json")))
+    pkg_ex = served_execution(model, a.gpu)
+    cfg = os.path.join(a.package, "llm_config.json")
+    pkg_sdk = (json.load(open(cfg)).get("sdk") or {}) if os.path.exists(cfg) else {}
+    info_path = a.info or os.path.join(a.package, "info.json")
+    info = card_lib.load_info(info_path) if os.path.exists(info_path) else None
+    slug = a.slug or (info or {}).get("repo", "").split("/")[-1] or os.path.basename(os.path.normpath(a.package))
+
+    have, add, notes = {}, [], []
+    if info:
+        have.update(from_info(info, a.gpu, programs, a.sessions))
+    for job in a.job:
+        got, extra, n = from_job(job, a.gpu, programs, pkg_ex, pkg_sdk, a.sessions)
+        for k, why in got.items():
+            have.setdefault(k, why)
+        add += extra
+        notes += n
+    add = sorted(set(add))
+    entry = {"programs_sha256": programs, "have": sorted(have), "add": add, "sources": dict(sorted(have.items()))}
+    print(f"{slug} on {a.gpu}, programs {programs[:12]}:", file=sys.stderr)
+    for k in ("func", "ktest", "gates", "profile", "perf", "perf_long", "c4", "llama_rocm", "llama_vulkan"):
+        got = [h for h in have if h == k or h.startswith(k + ":")]
+        print(f"  {k:13} " + ("; ".join(have[h] for h in got) if got else "MISSING"), file=sys.stderr)
+    for k in add:
+        print(f"  {k:13} ADD (a changed setting: {', '.join(BEHAVIOUR_ONLY)})", file=sys.stderr)
+    for n in notes:
+        print(f"  note: {n}", file=sys.stderr)
+    if a.o:
+        doc = json.load(open(a.o)) if os.path.exists(a.o) else {}
+        doc.setdefault(slug, {})[a.gpu] = entry
+        with open(a.o, "w", encoding="utf-8") as f:
+            json.dump(doc, f, indent=1)
+            f.write("\n")
+    else:
+        json.dump({slug: {a.gpu: entry}}, sys.stdout, indent=1)
+        print()
+
+
+if __name__ == "__main__":
+    main()

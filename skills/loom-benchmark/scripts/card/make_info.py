@@ -125,7 +125,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 from card_lib import (DEFAULT_GPU, DRAFTED_ROWS, EVIDENCE_ID, GPUS, METRIC_KEYS, PERF_SOURCE_KINDS, perf_source_ok,  # noqa: E402
                       HF, RETIRED_GATES, ROOFLINE_METRIC, SCHEMA_ID, build_tag, card_metrics, derived_tags, dumps, gate_applies, gpu_from_device,
                       gpu_view, load_info, load_json, load_package, metric_applies, native_context, over_context, package_facts,
-                      programs_sha256, require_valid, fixed_pool_capacity, gpu_preset_execution, gpu_preset_name, with_gpu_preset, served_context, fit_served_context, upstream_facts, with_gate_features, write_json,
+                      programs_sha256, require_valid, gpu_preset_name, with_fit_preset, served_context, fit_served_context, upstream_facts, with_gate_features, write_json,
                       SERVE_HEADROOM, registry, fit_rows, non_targets, load_device_results, validate_device_results, with_device_preset, DEVICE_RESULTS_ID, card_serve_args, quick_start, serves,
                       historical_xsj_gate, xsj_enabled, xsj_evidence_errors, xsj_measurement_errors, xsj_vulkan_comparison_errors,
                       CAVEAT_MAX, DEVICE_RESULTS_DIR, text_errors)
@@ -275,19 +275,9 @@ def write_gpu_preset(pkg_dir, model, verdict_path, repo, ctx, gpu="radeon-r9700"
     settings give the same file); returns the execution the preset sets, or None when the row has no block (model.json is
     then left as it is, whatever presets a build gave it). The default preset, programs, weights and lock are untouched."""
     row = fit_rows(verdict_path, gpu).get(repo.split("/")[-1])   # the fit's sizing + the serving settings the scope rules give (exec.*)
-    ex = gpu_preset_execution(row, ctx, gpu) or {}
-    if ctx and "context_capacity" not in ex:   # a served context below the native one (fit ctx_cap or memory): the preset serves it
-        ex.update(context_capacity=ctx)
-    # the R9700 is served with fixed state backing (card_lib.GPUS "serve_args"): the pool is committed eagerly, so a default preset
-    # whose pool is larger than the GPU holds beside the weights gets a smaller one (a native context that fits always fits it)
-    base = next(iter(model["presets"].values()))["execution"]
-    cap = fixed_pool_capacity(row, gpu=gpu)
-    pool = ex.get("context_capacity") or base.get("context_capacity")   # SDK 0.2: the pool is sized by context_capacity (+ memory_bytes)
-    if cap is not None and pool and pool > cap:
-        ex["context_capacity"] = cap
-    if not ex:
+    doc = with_fit_preset(model, row, ctx, gpu)   # card_lib: devlab_perf.sh adds the same preset to a built variant (device_jobs.py --build)
+    if doc is None:
         return None
-    doc = with_gpu_preset(model, ex, gpu)
     with open(os.path.join(pkg_dir, "model.json"), "w", encoding="utf-8", newline="\n") as f:
         json.dump(doc, f, indent=1, ensure_ascii=False)
         f.write("\n")
@@ -443,6 +433,25 @@ def merge_xsj_rocm_baseline(previous, sessions, incoming, session, path, gpu):
     if notes == (main or {}).get("differs", []):
         return main
     return dict(main or dict(zip(("name", "version", "args"), descriptor(main))), differs=notes)
+
+
+NIGHTLY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "..", ".github", "nightly-models.json")
+
+
+def card_bench_setups(path, repo):
+    """{gpu: benchmark setup} of the card REPO from PATH (.github/nightly-models.json "bench": the one record of where a card's rows are
+    measured; a GPU it does not name uses DevLab at its default power, card_lib.bench_setup). {} when the file or the entry is absent."""
+    if not path or path == "none" or not os.path.exists(path) or not repo:
+        return {}
+    slug = repo.split("/")[-1]
+    for m in load_json(path).get("models", []):
+        if m["repo"].split("/")[-1] == slug:
+            bench = m.get("bench") or {}
+            bad = [g for g in bench if g not in GPUS]
+            if bad:
+                sys.exit(f"{path}: {slug} bench names unknown GPUs {bad}")
+            return bench
+    return {}
 
 
 def cmd_build(a):
@@ -674,6 +683,12 @@ def cmd_build(a):
         share = doc.get("share_section_with")
         if share and (share in G or share in (a.gpus or "").split(",")):
             gpu_state(gpu)["meta"]["shares_section_with"] = share
+    setups = card_bench_setups(a.nightly, a.repo)   # where each GPU's rows are measured: the card's repo-tracked entry, stamped every build
+    for gpu in sorted(set(G) | set(setups)):
+        m = gpu_state(gpu)["meta"]
+        m.pop("bench_setup", None)
+        if setups.get(gpu):
+            m["bench_setup"] = setups[gpu]
     gpus = [g for g in GPUS if g in G or g in (a.gpus or "").split(",")]
     for g in (a.gpus or "").split(",") if a.gpus else []:
         if g and g not in GPUS:
@@ -1527,6 +1542,8 @@ def main(argv=None):
     b.add_argument("--gpus", help="comma-separated GPU ids the card covers (card_lib.GPUS); one without evidence is not_measured")
     b.add_argument("--gpu-memory", action="append", metavar="GPU=BYTES", help="loom-serve --memory_bytes on that GPU (repeat)")
     b.add_argument("--served-context", action="append", metavar="GPU=TOKENS", help="tokens per request that GPU serves (repeat)")
+    b.add_argument("--nightly", default=NIGHTLY, help="the card registry whose \"bench\" entry says where each GPU's rows are measured "
+                   "(default: this checkout's .github/nightly-models.json; none: every GPU on DevLab)")
     b.add_argument("--fit", action="append", metavar="VERDICT.json", help="a fit table (repeat; GPU=PATH names the device): the device's memory_bytes, served context or "
                    "unsupported state. A path takes the device whose device.json fit_table has that file name, else radeon-r9700; 'auto' = the table of every "
                    "registry device that has one in this checkout")
