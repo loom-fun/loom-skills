@@ -49,7 +49,9 @@ def side(v, nd):
     """{metric: [per-session median]} and {metric: [per-session median acceptance]} of one package (user rule 2026-11-14 10:38:
     each metric is decided on the median of the sessions; a session's value is the median of its samples). The same function
     builds the cards' values (make_info.py perf)."""
-    p, c4 = os.path.join(o, f"perf_{v}.jsonl"), os.path.join(o, f"c4_{nd}.txt")
+    p, c4 = os.path.join(o, f"perf_{v}.jsonl"), os.path.join(o, f"c4_{v}.txt")   # 4 streams as shipped (methodology rule 4)
+    if not os.path.exists(c4):   # a job written before the rule: the undrafted variant's run
+        c4 = os.path.join(o, f"c4_{nd}.txt")
     out, _, acc = loom_sessions(read_rows(p) if os.path.exists(p) else [], c4 if os.path.exists(c4) else None)
     return out, acc
 

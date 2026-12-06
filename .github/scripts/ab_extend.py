@@ -4,7 +4,7 @@
 usage: ab_extend.py JOB_OUT_DIR --to 6 --have 2 --rot 0
 
 Called by devlab_perf.sh at the step `extend:TO:HAVE:ROT` after the first HAVE sessions per side have run. Reads the sessions measured so far
-(perf_fun.jsonl / perf_staging.jsonl, c4_funnd.txt / c4_stagingnd.txt), computes each row's new/old ratio exactly as strix_ab_compare.py does
+(perf_fun.jsonl / perf_staging.jsonl, c4_fun.txt / c4_staging.txt), computes each row's new/old ratio exactly as strix_ab_compare.py does
 (median of the per-session medians), and prints on stdout the steps to run next, one per line, in the ABBA order the first sessions used
 (sessions HAVE..TO-1, the same rotation ROT as ab_jobs.py):
   perf:V:1      for short rows (decode, decode_2k, prefill_1k, prefill_2k)      when one of them is within `extend_within` (0.02) of its reject threshold
@@ -36,7 +36,9 @@ def abba(k, start=0):
 def ratios(out_dir):
     """{row: new/old} from the sessions in OUT_DIR (a row missing on a side is absent)"""
     def side(v, nd):
-        p, c4 = os.path.join(out_dir, f"perf_{v}.jsonl"), os.path.join(out_dir, f"c4_{nd}.txt")
+        p, c4 = os.path.join(out_dir, f"perf_{v}.jsonl"), os.path.join(out_dir, f"c4_{v}.txt")   # 4 streams as shipped (methodology rule 4)
+        if not os.path.exists(c4):   # a job written before the rule: the undrafted variant's run
+            c4 = os.path.join(out_dir, f"c4_{nd}.txt")
         return loom_sessions(read_rows(p) if os.path.exists(p) else [], c4 if os.path.exists(c4) else None)[0]
     old, new = side("fun", "funnd"), side("staging", "stagingnd")
     out = {}
