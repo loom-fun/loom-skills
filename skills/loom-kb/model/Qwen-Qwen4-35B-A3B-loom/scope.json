@@ -265,6 +265,18 @@
     "qsa.sync.global_barrier": true
    },
    "evidence": "qwen4-qsa-barrier, local Strix Halo, fresh server per run, 160 greedy tokens, ABAB vs the shipped package: a cold ~16.9k-token prompt gave 4 different texts in 4 runs on ship and 1 text in 4 runs with the fix; the same 15k resumed from the 4096-token prefix checkpoint gave 2 texts in 4 runs on ship, 1 in 4 with the fix (a 6k request: 1 in 4 on both). Prefill pf2k/8k/16k/32k 2755/2870/2854/2698 -> 2757/2890/2857/2701 tok/s (within noise). The R9700 program set has the same qsa_union / qsa_topk with kernel.barrier<workgroup>; compiled for gfx1201 its s_barrier_signal has no s_wait_storecnt before it and its loads are unscoped (the fix adds both). view_lint BARRIER: 2 findings per program set on ship, 0 with the fix."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "decode.hc.fused": 4,
+    "decode.mv.q8_k512_rows": 2
+   },
+   "evidence": "qwen4-strix-dechc lane, local Strix Halo 123 W, two rounds interleaved base/new/new/base vs the same branch with both off: decode 83.77 -> 84.44 (+0.8 %), decode_2k 89.69 -> 90.15 (+0.5 %), decode_32k 71.93 -> 72.30 (+0.5 %), c4 187.5 -> 184.8 (noise: 4-stream packets exceed 4 tokens and run the chain; per-run 173-191). HAL drafted decode: busy 26.31 -> 25.86 ms/step, HC mixers 3.02 -> 2.85 ms/step (g_hc_dna_q8 13.8 us vs down 12.5 + act 2.1; g_hc_upm_q8 14.8 vs up 13.1 + mix 2.9), shared-expert down 329 -> 304 us/step, 1540 -> 1381 dispatches/step. Exact: kernel cases hcfx_{post,pp}_t1..t4 bitwise against the chain on a real mixer, hcfx_negrev_negcontrol FAILs, shexp down cases PASS; greedy text identical. The R9700 set is not keyed: unmeasured there."
   }
  ]
 }
