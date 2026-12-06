@@ -1343,6 +1343,73 @@ PY
       echo "references: $nref0 cached before gates, $(( nref1 - nref0 )) recorded in this job, vLLM loaded: $vl" | tee "$out/gates_$p1/reference_cache.txt"
       res[$s]=$(grep -h "^GATES" "$out/gates_$p1.out" | tail -1 | cut -c1-300); [ -n "${res[$s]}" ] || res[$s]="rc=$rc"
       [ -f "$out/gates_$p1/reference_cache.txt" ] && res[$s]="${res[$s]} [$(cat "$out/gates_$p1/reference_cache.txt")]";;
+    hostcheck)   # hostcheck  (experiment only) what the runner offers a sandboxed agent benchmark: docker / podman / compose, a test container, disk, CPU
+      { for c in docker podman docker-compose podman-compose uv tmux; do printf '%s: %s\n' "$c" "$(command -v "$c" || echo missing)"; done
+        docker version --format '{{.Server.Version}}' 2>&1 | head -2; docker compose version 2>&1 | head -1
+        id; groups; timeout 300 docker run --rm hello-world 2>&1 | head -3
+        df -Ph "$WORK" /var/lib/docker 2>&1; nproc; free -g; } > "$out/hostcheck.txt" 2>&1
+      cat "$out/hostcheck.txt"
+      res[$s]=$(grep -q "Hello from Docker" "$out/hostcheck.txt" && echo "docker runs containers" || echo "no working docker");;
+    klref)   # klref:SHARD  the KL gate's f32 reference of corpus shard SHARD (CPU only: kl/kl_job.sh ref; out/ref_shardN.npz)
+      free_gpu
+      LLAMACPP_DIR=${LLAMACPP_DIR:-$("$B/fetch_llamacpp.sh" "$WORK/llamacpp" "$tag" | tail -1)}; export LLAMACPP_DIR
+      step "klref shard $p1"
+      GGUF=$gguf KL_WORK=$D/kl "$B/kl/kl_job.sh" ref "$p1" "$out" > "$out/klref_$p1.out" 2>&1; rc=$?
+      tail -8 "$out/klref_$p1.out"
+      res[$s]=$(grep -h "^KLREF\|^FAIL" "$out/klref_$p1.out" | tail -1); [ -n "${res[$s]}" ] || res[$s]="ERROR rc=$rc";;
+    kl|klllama)   # kl:V[:decode|prefill[:STRIDE]]  V's distributions vs the f32 reference, via the Gufo bundle; klllama[:LABEL]: llama.cpp (the card's build, GPU; KL_LLAMA_ARGS)
+      # the reference: KL_REF_DIR, else shards this job made (klref steps), else the committed ones (.github/devlab/kl)
+      krd=${KL_REF_DIR:-}; [ -n "$krd" ] || { ls "$out"/ref_shard*.npz >/dev/null 2>&1 && krd=$out || krd=$here/.github/devlab/kl; }
+      free_gpu
+      if [ "$kind" = klllama ]; then
+        LLAMACPP_DIR=${LLAMACPP_DIR:-$("$B/fetch_llamacpp.sh" "$WORK/llamacpp" "$tag" | tail -1)}; export LLAMACPP_DIR
+        step "kl llama.cpp ${p1:-llama} ${KL_LLAMA_ARGS:-}"; kf=$out/kl_${p1:-llama}.out
+        GGUF=$gguf KL_REF_DIR=$krd KL_WORK=$D/kl "$B/kl/kl_job.sh" llama "$out" "${p1:-llama}" > "$kf" 2>&1; rc=$?
+      else
+        gufo_bundle || { res[$s]="not supported (no gufo bundle)"; echo "RESULT $job $s: ${res[$s]}"; continue; }
+        km=${p2:-decode}; ks=${p3:-1}; [ "$km" = prefill ] && [ -z "$p3" ] && ks=32
+        step "kl $p1 $km stride $ks"; kf=$out/kl_${p1}_$km$ks.out
+        KL_REF_DIR=$krd KL_WORK=$D/kl "$B/kl/kl_job.sh" loom "$D/$p1/pkg" "$(pkg_preset "$D/$p1/pkg/model.json")" "$km" "$ks" "${p1}_$km$ks" "$out" > "$kf" 2>&1; rc=$?
+      fi
+      tail -4 "$kf"
+      res[$s]=$(grep -h "^KL \|FAIL" "$kf" | tail -1 | cut -c1-400); [ -n "${res[$s]}" ] || res[$s]="ERROR rc=$rc";;
+    klverdict)   # klverdict:V[:BASE]  the KL gate on V (after kl:V:decode and kl:BASE:decode, BASE default card): kl_ref.py verdict; exports
+      # KL_VERDICT for the later steps of the job (gates: a near-tie-rule divergence inside the reference's context becomes KL-INFO)
+      b0=${p2:-card}; vf=$out/klverdict_$p1.json
+      krd=${KL_REF_DIR:-}; [ -n "$krd" ] || { ls "$out"/ref_shard*.npz >/dev/null 2>&1 && krd=$out || krd=$here/.github/devlab/kl; }
+      step "kl verdict $p1 vs $b0"
+      KL_REF_DIR=$krd KL_WORK=$D/kl "$B/kl/kl_job.sh" verdict "$out/kl_${p1}_decode1.npz" "$out/kl_${b0}_decode1.npz" "$D/$p1/pkg" "$b0" "$vf" > "$out/klverdict_$p1.out" 2>&1; rc=$?
+      cat "$out/klverdict_$p1.out"
+      [ -s "$vf" ] && export KL_VERDICT=$vf
+      res[$s]=$(grep -h "^KLGATE\|FAIL" "$out/klverdict_$p1.out" | tail -1); [ -n "${res[$s]}" ] || res[$s]="ERROR rc=$rc";;
+    tbench)   # tbench:V:SEED[:CONC]  (experiment) Terminal-Bench-Local Core-19 (kyuz0/terminal-bench-mini, Harbor's Terminus-2 agent in Docker)
+      # against V served alone, through sampling_proxy.py (the maker's recommended sampling, seeded per request from SEED), CONC tasks
+      # at once (default 4), one attempt per task, the suite's own agent timeout; out/tb_V_SEED/ holds its results and transcripts
+      serve_alone "$p1" || { res[$s]=ERROR; continue; }
+      sd=${p2:-1}; tc=${p3:-4}; tbd=$WORK/tbench; tbr=$out/tb_${p1}_$sd
+      step "tbench $p1 seed $sd conc $tc"
+      if [ ! -x "$tbd/venv/bin/uv" ]; then python3 -m venv "$tbd/venv" && "$tbd/venv/bin/pip" -q install uv >/dev/null || { res[$s]="ERROR: uv"; continue; }; fi
+      if [ ! -d "$tbd/src/.git" ]; then git clone -q https://github.com/kyuz0/terminal-bench-mini "$tbd/src" || { res[$s]="ERROR: clone"; continue; }; fi
+      git -C "$tbd/src" checkout -q "${TB_REV:-673537217295574e68cbdd4a2c56f531a12c26b0}" || { res[$s]="ERROR: checkout"; continue; }
+      python3 "$here/.github/scripts/sampling_proxy.py" "$url" 8199 --seed "$sd" ${TB_SAMPLING:---temperature 1.0 --top-p 0.95 --top-k 20 --presence-penalty 0} \
+        --log "$out/tb_proxy_${p1}_$sd.jsonl" > "$out/tb_proxy_${p1}_$sd.err" 2>&1 & pxp=$!
+      sleep 2
+      t0=$(date +%s)
+      ( cd "$tbd/src" && PATH=$tbd/venv/bin:$PATH python3 terminal_bench.py run --endpoint http://127.0.0.1:8199/v1 --context-length "${TB_CONTEXT:-262144}" \
+          --suite core19 --tier full --results-dir "$tbr" --platform strix-halo --model-name "${TB_MODEL_NAME:-$p1}" --engine loom --backend rocm \
+          --tag "seed$sd" --attempts 1 --concurrency "$tc" --job-name "tb-$p1-$sd" ) > "$out/tb_${p1}_$sd.log" 2>&1; rc=$?
+      kill $pxp 2>/dev/null
+      tail -15 "$out/tb_${p1}_$sd.log"
+      res[$s]=$(python3 - "$tbr" "$(( $(date +%s) - t0 ))" <<'PY'
+import glob, json, sys
+rs = [json.load(open(f)) for f in glob.glob(sys.argv[1] + "/**/results-*.json", recursive=True)]
+if not rs:
+    print("ERROR: no results"); sys.exit()
+m = sorted(r.get("duration_ms", 0) / 60000 for r in rs)
+print(f"TB {sum(bool(r.get('passed')) for r in rs)}/{len(rs)} passed; median {m[len(m) // 2]:.0f} min per task; wall {int(sys.argv[2]) // 60} min; "
+      f"failed: {' '.join(r['task'] for r in rs if not r.get('passed')) or '-'}")
+PY
+);;
     *) echo "unknown step $s"; res[$s]=ERROR;;
   esac
   echo "RESULT $job $s: ${res[$s]}"
