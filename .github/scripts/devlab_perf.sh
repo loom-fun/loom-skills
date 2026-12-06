@@ -579,6 +579,8 @@ for pr in m["presets"].values():   # the overrides apply to every preset (build.
 json.dump(m, open(sys.argv[1], "w"), indent=1)
 # a small-context copy with its own model id, for several packages in one loom-serve (ab steps)
 m["model"]["id"] = sys.argv[3]; ex["context_capacity"] = 16384
+first = next(iter(m["presets"]))   # one preset (the default, with ex): a multi-preset card otherwise fails "select a preset explicitly"
+m["presets"] = {first: m["presets"][first]}
 if "pool_capacity" in ex:   # a v0.1 card; a v0.2 card has none (the server derives the pool from --memory_bytes)
     ex["pool_capacity"] = 32768
 json.dump(m, open(sys.argv[1].replace("model.json", "model_ab.json"), "w"), indent=1)
