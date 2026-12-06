@@ -1,5 +1,5 @@
 {
- "_comment": "UD-Q4_K_XL: the live loom-fun card vs the staged package (MTP depth 2 as built, depth 3 as the live card), ABAB in one Strix job; smaller-context presets (512k at 56e9, 32k at 40e9) served.",
+ "_comment": "UD-Q4_K_XL: per-kernel device time (pf2k, pf8k, drafted decode) of the staged package and the live card, one Strix job.",
  "memory_bytes": 84000000000,
  "llama_spec": "matched",
  "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@2bbcfbcb22a89e86a6d834532a657f828fd6a7bc",
@@ -7,7 +7,7 @@
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "ud-q4xl-live-ab",
+   "name": "ud-q4xl-prof",
    "runner": "strix",
    "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@2bbcfbcb22a89e86a6d834532a657f828fd6a7bc",
    "memory_bytes": 84000000000,
@@ -20,67 +20,11 @@
     },
     {
      "name": "card"
-    },
-    {
-     "name": "d3",
-     "execution": {
-      "draft_depth": 3
-     }
-    },
-    {
-     "name": "c512k",
-     "execution": {
-      "context_capacity": 524288
-     },
-     "memory_bytes": 56000000000,
-     "serve_args": [
-      "--pool_backing=elastic"
-     ]
-    },
-    {
-     "name": "c512kf",
-     "execution": {
-      "context_capacity": 524288
-     },
-     "memory_bytes": 70000000000
-    },
-    {
-     "name": "c32k",
-     "execution": {
-      "context_capacity": 32768
-     },
-     "memory_bytes": 40000000000
     }
    ],
    "steps": [
-    "func:live",
-    "func:card",
-    "func:c512k",
-    "func:c32k",
-    "perf:c32k:1",
-    "perf:live:1",
-    "perf:card:1",
-    "perf:d3:1",
-    "perf:live:1",
-    "perf:card:1",
-    "perf:d3:1",
-    "perf:live:1",
-    "perf:card:1",
-    "perf:d3:1",
-    "perf:live:1:long",
-    "perf:card:1:long",
-    "perf:d3:1:long",
-    "perf:live:1:long",
-    "perf:card:1:long",
-    "perf:d3:1:long",
-    "perf:live:1:long",
-    "perf:card:1:long",
-    "perf:d3:1:long",
-    "c4:live",
-    "c4:card",
-    "c4:d3",
-    "fullctx:c512k",
-    "fullctx:c512kf"
+    "profile:card",
+    "profile:live"
    ]
   }
  ]
