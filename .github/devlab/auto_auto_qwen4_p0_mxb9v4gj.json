@@ -1,0 +1,78 @@
+{
+  "_comment": "Auto-dispatched qwen4 (strix) P0 gates (q4-dev33-gates, q4-dev34-gates, q4-dev35-gates). HF_TOKEN stripped & asserted unset.",
+  "runner": "strix",
+  "card": "loom-fun/Qwen4-35B-A3B-UD-Q4_K_XL-loom@9d3a5b77f8810e6deb4c1476f8d81c29836c0705",
+  "sdk": "0.3.0",
+  "memory_bytes": 55000000000,
+  "kit": null,
+  "carried": true,
+  "llamacpp": "b1397",
+  "jobs": [
+    {
+      "name": "sab-qwen4-q4-dev33-gates",
+      "runner": "strix",
+      "card": "loom-fun/Qwen4-35B-A3B-UD-Q4_K_XL-loom@9d3a5b77f8810e6deb4c1476f8d81c29836c0705",
+      "sdk": "0.3.0",
+      "memory_bytes": 55000000000,
+      "kit": null,
+      "carried": true,
+      "llamacpp": "b1397",
+      "variants": [
+        {
+          "name": "staging",
+          "card": "loom-fun/Qwen4-35B-A3B-UD-Q4_K_XL-loom@9d3a5b77f8810e6deb4c1476f8d81c29836c0705",
+          "sdk": "0.3.0"
+        }
+      ],
+      "steps": [
+        "func:staging",
+        "gates:staging:full",
+        "determinism:staging:4:5"
+      ]
+    },
+    {
+      "name": "sab-qwen4-q4-dev34-gates",
+      "runner": "strix",
+      "card": "loom-fun/Qwen4-35B-A3B-UD-Q4_K_XL-loom@28c89342c0020708fb936f444974994b10fe5d69",
+      "sdk": "0.3.0",
+      "memory_bytes": 55000000000,
+      "kit": null,
+      "carried": true,
+      "llamacpp": "b1397",
+      "variants": [
+        {
+          "name": "staging",
+          "card": "loom-fun/Qwen4-35B-A3B-UD-Q4_K_XL-loom@28c89342c0020708fb936f444974994b10fe5d69",
+          "sdk": "0.3.0"
+        }
+      ],
+      "steps": [
+        "func:staging",
+        "gates:staging:full",
+        "determinism:staging:4:5"
+      ]
+    },
+    {
+      "name": "sab-qwen4-q4-dev35-gates",
+      "runner": "strix",
+      "card": "loom-fun/Qwen4-35B-A3B-UD-Q4_K_XL-loom@66f45d3a07d645be0a20e92f98f4d8ace2908ae2",
+      "sdk": "0.3.0",
+      "memory_bytes": 55000000000,
+      "kit": null,
+      "carried": true,
+      "llamacpp": "b1397",
+      "variants": [
+        {
+          "name": "staging",
+          "card": "loom-fun/Qwen4-35B-A3B-UD-Q4_K_XL-loom@66f45d3a07d645be0a20e92f98f4d8ace2908ae2",
+          "sdk": "0.3.0"
+        }
+      ],
+      "steps": [
+        "func:staging",
+        "gates:staging:full",
+        "determinism:staging:4:5"
+      ]
+    }
+  ]
+}
