@@ -56,19 +56,26 @@ def ranked_gguf_repos(publishers, token, per_publisher):
     return sorted(repos, key=lambda m: -(m.get("trendingScore") or 0))
 
 
+def is_sidecar(path):
+    """Vision projectors, imatrix files and speculative-decoding draft heads are not the model."""
+    name = os.path.basename(path).lower()
+    return "mmproj" in name or "imatrix" in name or name.startswith("mtp") or "fastmtp" in name
+
+
 def pick_weights(repo, params, token):
-    """The preferred quant of `repo` as (quant, [files], total_bytes), or None. Shards are summed."""
+    """The preferred quant of `repo` as (quant, [files], total_bytes, labels), or None. Shards are summed.
+
+    labels: the distinct quant labels (quant_labels) of the repo's model files; the card name carries the quant when there are several."""
     files, url = [], f"{HF}/api/models/{repo}/tree/main?recursive=true"
     while url:
         page, url = get(url, token)
         files += [f for f in page if f.get("type") == "file" and f["path"].lower().endswith(".gguf")]
     groups = {}
     for f in files:
-        name = os.path.basename(f["path"]).lower()
-        # Vision projectors and speculative-decoding draft heads are not the model.
-        if "mmproj" in name or "imatrix" in name or name.startswith("mtp") or "fastmtp" in name:
+        if is_sidecar(f["path"]):
             continue
         groups.setdefault(SHARD.sub("", f["path"]), []).append(f)
+    labels = quant_labels([f["path"] for f in files], source_name(repo))
     # Below ~3.2 bits/param the file can't hold the whole model at any of QUANTS.
     floor = 0.4 * (params or 0)
     for quant in QUANTS:
@@ -79,40 +86,59 @@ def pick_weights(repo, params, token):
                       reverse=True)
         if hits:
             _, neg, _, g = hits[0]
-            return quant, sorted(f["path"] for f in g), -neg
+            return quant, sorted(f["path"] for f in g), -neg, labels
     return None
 
 
-SUFFIX = "-loom"   # every card's repo name ends so; new cards just carry no publisher prefix
+SUFFIX = "-loom"   # every card's repo name ends so; a new card just carries no publisher prefix
+QUANT_TAIL = re.compile(r"(?i)(?<![A-Za-z0-9])((?:UD-)?(?:i?q\d\w*|bf16|f16|f32|mxfp4\w*))$")
+
+
+def source_name(source):
+    """The model name of a source repo `owner/name`: the name without a -GGUF suffix."""
+    return re.sub(r"[-_.]?gguf$", "", source.split("/")[-1], flags=re.I)
 
 
 def quant_label(path, name):
-    """The quant part of a GGUF file name beyond the model name (`Qwen4-35B-A3B-UD-Q4_K_XL.gguf` -> `UD-Q4_K_XL`), or ''."""
+    """The quant of a GGUF file: its name beyond the model name (`Qwen4-35B-A3B-UD-Q4_K_XL.gguf` -> `UD-Q4_K_XL`); a file name that
+    does not start with the model name falls back to the quant it ends in (`gemma-4-31B-it-Q4_0.gguf` -> `Q4_0`), else its whole stem."""
     stem = re.sub(r"(?i)\.gguf$", "", SHARD.sub("", os.path.basename(path)))
-    stem = re.sub(r"(?i)^" + re.escape(name) + r"(?=[-_.]|$)", "", stem)
-    return stem.strip("-_.")
+    m = re.match(r"(?i)" + re.escape(name) + r"[-_.]+(.+)$", stem)
+    if m:
+        return m.group(1)
+    t = QUANT_TAIL.search(stem)
+    return t.group(1) if t else stem
 
 
-def target_name(source, org, bases, path=None):
-    """`org/<model>-loom`, or `org/<model>-<quant>-loom` when PATH names one GGUF file of a repo with several quants; and the different source already published there, if any.
+def quant_labels(paths, name):
+    """The distinct quant labels (case-insensitive) of the model files among PATHS (shards are one file; mmproj and MTP sidecars are not models)."""
+    return sorted({quant_label(p, name).lower() for p in paths if p.lower().endswith(".gguf") and not is_sidecar(p)})
 
-    No publisher prefix. Cards named before this rule (`<publisher>-<model>-loom`) keep their names.
-    Different sources can map to one name (`Foo-GGUF` and `Foo`, the same model from two publishers, truncation).
-    Publishing would overwrite that other package, so callers skip or refuse the model instead.
-    A source already published under another name (an old-style card) and no PATH: that repo, so the card updates in place.
+
+def target_name(source, org, bases, picked=None, labels=()):
+    """(`org/<model>-loom`, problem): the repo a new card of SOURCE is published to, and why it must not be, if so.
+
+    No publisher prefix. The quant joins the name (`org/<model>-<quant>-loom`) when the source repo offers several quants, that is when
+    LABELS (quant_labels of its .gguf files, mmproj and MTP sidecars excluded) holds more than one; PICKED is the chosen file.
+    A source with one quant gives `<model>-loom`. A name over Hugging Face's 96 characters cuts the model name, never the quant or the suffix.
+    Cards named before the rule (`<publisher>-<model>-loom`) keep their names: the old-style card of SOURCE, or the card already at the
+    new name, is the target (the card updates in place instead of being duplicated); both existing is refused, so is another source at
+    the final name (publishing there would replace that package).
     """
-    if not path:
-        old = sorted(repo for repo, b in bases.items() if repo.split("/")[0] == org and source.lower() in {x.lower() for x in b})
-        if old:
-            return old[0], None
-    name = re.sub(r"[-_.]?gguf$", "", source.split("/")[1], flags=re.I)
-    quant = quant_label(path, name) if path else ""
-    stem = f"{name}-{quant}" if quant else name
-    target = f"{org}/{stem[:96 - len(SUFFIX)]}{SUFFIX}"   # 96 characters at most; the suffix is never cut
+    owner, name = source.split("/")[0], source_name(source)
+    quant = quant_label(picked, name) if picked and len(set(labels)) > 1 else ""
+    tail = f"-{quant}" if quant else ""
+    final = f"{name[:96 - len(SUFFIX) - len(tail)]}{tail}{SUFFIX}"
+    old = f"{owner}-{name}{SUFFIX}"[:96]   # the name before the rule (cut to 96 characters as then)
+    mine = sorted(r for r, b in bases.items() if r.split("/", 1)[-1].lower() in (final.lower(), old.lower())
+                  and source.lower() in {x.lower() for x in b})
+    if len(mine) > 1:
+        return f"{org}/{final}", f"{', '.join(mine)} all hold the Loom package of {source}; name the one to update"
+    target = mine[0] if mine else f"{org}/{final}"
     # Hugging Face repo names are case-insensitive.
     taken = [s for repo, b in bases.items() if repo.lower() == target.lower() for s in b]
     clash = next((s for s in taken if s.lower() != source.lower()), None)
-    return target, clash
+    return target, (f"{target} already holds the Loom package of {clash}; publishing {source} there would replace it" if clash else None)
 
 
 def published(org, token):
@@ -146,7 +172,7 @@ def explicit(a, token):
         if not group:
             sys.exit(f"{path} not found in {rid}")
         quant = next((q for q in QUANTS if re.search(rf"(^|[-_./]){q}([-.]|$)", path, re.I)), "custom")
-        w = quant, sorted(f["path"] for f in group), sum(f["size"] for f in group)
+        w = quant, sorted(f["path"] for f in group), sum(f["size"] for f in group), quant_labels([f["path"] for f in files], source_name(rid))
     else:
         w = pick_weights(rid, g.get("total"), token)
         if not w:
@@ -157,9 +183,9 @@ def explicit(a, token):
         print(f"warning: {rid} is gated; the HF_LOOM_FACTORY account must have accepted its license")
     approved = rid.split("/")[0].lower() in {p.lower() for p in PUBLISHERS}
     bases = published(a.org, token)
-    target, clash = target_name(rid, a.org, bases, path or None)
-    if clash:
-        sys.exit(f"{target} already holds the Loom package of {clash}; publishing {rid} there would replace it")
+    target, problem = target_name(rid, a.org, bases, w[1][0], w[3])
+    if problem:
+        sys.exit(problem)
     sources = {s.lower() for b in bases.values() for s in b}
     note = "" if approved else ", publisher not on the approved list"
     return {"rank": 0, "repo": rid, "trending": m.get("trendingScore"), "downloads": m.get("downloads"),
@@ -206,9 +232,7 @@ def cmd_select(a):
             elif w[2] > a.max_gib * GIB:
                 why = f"{w[0]} is {w[2] / GIB:.1f} GiB > {a.max_gib} GiB"
         if not why:
-            target, clash = target_name(rid, a.org, bases)
-            if clash:
-                why = f"{target} already holds the Loom package of {clash}"
+            target, why = target_name(rid, a.org, bases, w[1][0], w[3])
         if why:
             skipped.append({"repo": rid, "trending": m.get("trendingScore"), "reason": why})
             continue
@@ -445,24 +469,29 @@ def serve_check(a, card, serve_args):
         log.close()
 
 
-ap = argparse.ArgumentParser()
-sub = ap.add_subparsers(dest="cmd", required=True)
-s = sub.add_parser("select")
-s.add_argument("--org", default="loom-fun")
-s.add_argument("--top", type=int, default=10)
-s.add_argument("--max-gib", type=float, default=48)
-s.add_argument("--per-publisher", type=int, default=50, help="most-downloaded GGUF repos to consider per publisher")
-s.add_argument("--max-attempts", type=int, default=2)
-s.add_argument("--attempts-file", help="artifact names of previous attempts, one per line")
-s.add_argument("--checkpoint", help="convert this org/repo[:file.gguf] instead of ranking")
-s.add_argument("--out", default="selection.json")
-p = sub.add_parser("publish")
-p.add_argument("--work", required=True, help="directory with pkg/, bench/, attempt.json, result.json and REPORT.md")
-p.add_argument("--source", required=True)
-p.add_argument("--target", required=True)
-p.add_argument("--quant", required=True)
-p.add_argument("--files", required=True, help="JSON list of the GGUF file paths in the source repo")
-p.add_argument("--private", action="store_true")
-p.add_argument("--loom-fetch", default="loom-fetch", help="loom-fetch executable that writes model.json.lock; loom-serve is taken from the same directory")
-a = ap.parse_args()
-{"select": cmd_select, "publish": cmd_publish}[a.cmd](a)
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("select")
+    s.add_argument("--org", default="loom-fun")
+    s.add_argument("--top", type=int, default=10)
+    s.add_argument("--max-gib", type=float, default=48)
+    s.add_argument("--per-publisher", type=int, default=50, help="most-downloaded GGUF repos to consider per publisher")
+    s.add_argument("--max-attempts", type=int, default=2)
+    s.add_argument("--attempts-file", help="artifact names of previous attempts, one per line")
+    s.add_argument("--checkpoint", help="convert this org/repo[:file.gguf] instead of ranking")
+    s.add_argument("--out", default="selection.json")
+    p = sub.add_parser("publish")
+    p.add_argument("--work", required=True, help="directory with pkg/, bench/, attempt.json, result.json and REPORT.md")
+    p.add_argument("--source", required=True)
+    p.add_argument("--target", required=True)
+    p.add_argument("--quant", required=True)
+    p.add_argument("--files", required=True, help="JSON list of the GGUF file paths in the source repo")
+    p.add_argument("--private", action="store_true")
+    p.add_argument("--loom-fetch", default="loom-fetch", help="loom-fetch executable that writes model.json.lock; loom-serve is taken from the same directory")
+    a = ap.parse_args()
+    {"select": cmd_select, "publish": cmd_publish}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    main()

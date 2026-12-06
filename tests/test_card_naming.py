@@ -1,33 +1,103 @@
-"""New card repo names (loom_factory.target_name): no org prefix, the quant when the card is one of several, and a `-loom` suffix. Cards named before the rule keep their names."""
-import os, re, sys, unittest
+"""New card repo names (loom_factory.target_name): no org prefix, the quant only when the source repo offers several, and a `-loom` suffix.
+Cards named before the rule (`<publisher>-<model>-loom`) keep their names and are updated in place, never duplicated."""
+import importlib.util
+import os
+import unittest
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
-SRC = open(os.path.join(ROOT, ".github", "scripts", "loom_factory.py"), encoding="utf-8").read()   # parses its arguments at import: run the naming part only
-NS = {"re": re, "os": os}
-exec(re.search(r"^SHARD = .*$", SRC, re.M).group(0), NS)
-exec(SRC[SRC.index("SUFFIX = "):SRC.index("def published(")], NS)
-target_name = NS["target_name"]
+_spec = importlib.util.spec_from_file_location("loom_factory", os.path.join(ROOT, ".github", "scripts", "loom_factory.py"))
+lf = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(lf)
+
+TWO = ["Qwen4-35B-A3B-UD-Q4_K_XL.gguf", "Qwen4-35B-A3B-UD-Q6_K_XL.gguf"]
 
 
-class Naming(unittest.TestCase):
-    def test_name_without_org_prefix_and_with_capital_suffix(self):
-        self.assertEqual(target_name("Qwen/Qwen4-35B-A3B-GGUF", "loom-fun", {}), ("loom-fun/Qwen4-35B-A3B-loom", None))
+def name(source, bases=None, picked=None, files=()):
+    return lf.target_name(source, "loom-fun", bases or {}, picked, lf.quant_labels(files, lf.source_name(source)))
 
-    def test_quant_of_a_named_file(self):
-        for f, want in (("Qwen4-35B-A3B-UD-Q4_K_XL.gguf", "Qwen4-35B-A3B-UD-Q4_K_XL-loom"), ("UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf", "Qwen4-35B-A3B-UD-Q6_K_XL-loom")):
-            self.assertEqual(target_name("unsloth/Qwen4-35B-A3B-GGUF", "loom-fun", {}, f)[0], "loom-fun/" + want)
 
-    def test_name_is_never_truncated_through_the_suffix(self):
-        t = target_name("a/" + "x" * 200, "loom-fun", {})[0]
-        self.assertTrue(t.endswith("-loom") and len(t.split("/")[1]) == 96)
+class Quant(unittest.TestCase):
+    def test_single_quant_source_has_no_quant_in_the_name(self):
+        self.assertEqual(name("Qwen/Qwen4-35B-A3B-GGUF", None, TWO[0], TWO[:1]), ("loom-fun/Qwen4-35B-A3B-loom", None))
+        self.assertEqual(name("Qwen/Qwen4-35B-A3B-GGUF"), ("loom-fun/Qwen4-35B-A3B-loom", None))
+
+    def test_several_quants_put_the_picked_one_in_the_name(self):
+        for f, want in zip(TWO, ("UD-Q4_K_XL", "UD-Q6_K_XL")):
+            self.assertEqual(name("unsloth/Qwen4-35B-A3B-GGUF", None, f, TWO)[0], f"loom-fun/Qwen4-35B-A3B-{want}-loom")
+
+    def test_sidecars_and_shards_are_not_quants(self):
+        files = [TWO[0], "mmproj-F16.gguf", "mtp-Q8_0.gguf", "UD/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", "UD/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"]
+        self.assertEqual(lf.quant_labels(files, "Qwen4-35B-A3B"), ["ud-q4_k_xl"])
+        self.assertEqual(name("unsloth/Qwen4-35B-A3B-GGUF", None, TWO[0], files)[0], "loom-fun/Qwen4-35B-A3B-loom")
+
+    def test_file_name_without_the_repo_name_falls_back_to_the_quant_it_ends_in(self):
+        self.assertEqual(lf.quant_label("gemma-4-31B-it-Q4_0.gguf", "gemma-4-31B-it-qat"), "Q4_0")
+        files = ["gemma-4-31B-it-Q4_0.gguf", "gemma-4-31B-it-Q8_0.gguf"]
+        self.assertEqual(name("unsloth/gemma-4-31B-it-qat-GGUF", None, files[0], files)[0], "loom-fun/gemma-4-31B-it-qat-Q4_0-loom")
+
+
+class Truncation(unittest.TestCase):
+    def test_long_name_cuts_the_model_name_and_keeps_quant_and_suffix(self):
+        files = ["x" * 200 + "-Q4_K_M.gguf", "x" * 200 + "-Q8_0.gguf"]
+        t = name("a/" + "x" * 200, None, files[0], files)[0].split("/")[1]
+        self.assertEqual(len(t), 96)
+        self.assertTrue(t.endswith("-Q4_K_M-loom"))
+
+    def test_clash_compares_the_final_names(self):
+        a, b = "a/" + "x" * 150 + "1", "b/" + "x" * 150 + "2"   # equal after the cut
+        bases = {"loom-fun/" + name(a)[0].split("/")[1]: [a]}
+        self.assertIn(a, name(b, bases)[1])
 
     def test_other_publisher_same_model_is_a_clash(self):
-        bases = {"loom-fun/Foo-loom": ["a/Foo-GGUF"]}
-        self.assertEqual(target_name("b/Foo-GGUF", "loom-fun", bases), ("loom-fun/Foo-loom", "a/Foo-GGUF"))
+        target, problem = name("b/Foo-GGUF", {"loom-fun/Foo-loom": ["a/Foo-GGUF"]})
+        self.assertEqual(target, "loom-fun/Foo-loom")
+        self.assertIn("a/Foo-GGUF", problem)
 
-    def test_source_with_an_old_style_card_updates_it_in_place(self):
-        bases = {"loom-fun/unsloth-Foo-loom": ["unsloth/Foo-GGUF"]}
-        self.assertEqual(target_name("unsloth/Foo-GGUF", "loom-fun", bases), ("loom-fun/unsloth-Foo-loom", None))
+
+class OldStyle(unittest.TestCase):
+    OLD = {"loom-fun/unsloth-Foo-loom": ["unsloth/Foo-GGUF"]}
+
+    def test_old_style_card_is_updated_in_place(self):
+        self.assertEqual(name("unsloth/Foo-GGUF", self.OLD), ("loom-fun/unsloth-Foo-loom", None))
+
+    def test_old_style_card_is_found_when_a_file_is_named(self):
+        files = ["Foo-Q4_K_M.gguf", "Foo-Q8_0.gguf"]
+        self.assertEqual(name("unsloth/Foo-GGUF", self.OLD, files[0], files), ("loom-fun/unsloth-Foo-loom", None))
+
+    def test_new_style_card_with_the_same_quant_is_the_target(self):
+        files = ["Foo-Q4_K_M.gguf", "Foo-Q8_0.gguf"]
+        bases = {"loom-fun/Foo-Q4_K_M-loom": ["unsloth/Foo-GGUF"], "loom-fun/Foo-Q8_0-loom": ["unsloth/Foo-GGUF"]}
+        self.assertEqual(name("unsloth/Foo-GGUF", bases, files[0], files), ("loom-fun/Foo-Q4_K_M-loom", None))
+
+    def test_a_card_of_another_quant_is_not_reused(self):
+        files = ["Foo-Q4_K_M.gguf", "Foo-Q8_0.gguf"]
+        self.assertEqual(name("unsloth/Foo-GGUF", {"loom-fun/Foo-Q8_0-loom": ["unsloth/Foo-GGUF"]}, files[0], files)[0], "loom-fun/Foo-Q4_K_M-loom")
+
+    def test_two_matching_cards_are_refused_not_picked_by_order(self):
+        files = ["Foo-Q4_K_M.gguf", "Foo-Q8_0.gguf"]
+        bases = {"loom-fun/unsloth-Foo-loom": ["unsloth/Foo-GGUF"], "loom-fun/Foo-Q4_K_M-loom": ["unsloth/Foo-GGUF"]}
+        _, problem = name("unsloth/Foo-GGUF", bases, files[0], files)
+        self.assertIn("unsloth-Foo-loom", problem)
+        self.assertIn("Foo-Q4_K_M-loom", problem)
+
+
+class AutoSelect(unittest.TestCase):
+    def test_select_names_the_picked_quant_when_the_source_offers_several(self):
+        import argparse, json, tempfile
+        repo = {"id": "unsloth/Foo-GGUF", "gguf": {"chat_template": "x", "architecture": "llama", "total": 8e9}, "trendingScore": 1}
+        w = ("Q4_K_M", ["Foo-Q4_K_M.gguf"], 4 * 2**30, ["q4_k_m", "q8_0"])
+        keep = (lf.ranked_gguf_repos, lf.pick_weights, lf.published, lf.report)
+        try:
+            lf.ranked_gguf_repos = lambda *x: [repo]
+            lf.pick_weights = lambda *x: w
+            lf.published = lambda *x: {}
+            lf.report = lambda *x: None
+            with tempfile.TemporaryDirectory() as t:
+                a = argparse.Namespace(org="loom-fun", top=1, max_gib=64, per_publisher=1, max_attempts=2, attempts_file=None, checkpoint=None, out=os.path.join(t, "s.json"))
+                lf.cmd_select(a)
+                self.assertEqual(json.load(open(a.out))["pick"]["target"], "loom-fun/Foo-Q4_K_M-loom")
+        finally:
+            lf.ranked_gguf_repos, lf.pick_weights, lf.published, lf.report = keep
 
 
 if __name__ == "__main__":
