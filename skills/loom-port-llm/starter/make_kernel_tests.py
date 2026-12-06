@@ -5276,6 +5276,7 @@ if cfg.get("hc") and not KS:   # choice prefill.hc.rebuild: the %huge HC mixer c
     cases = hc_ktest.cmb_cases(cfg, cases, out, _pkg_llm_text())   # choice moe.prefill.hc_combine
     cases = hc_ktest.pt_cases(cfg, cases, out, _pkg_llm_text())   # choice prefill.hc.post_tok
     cases = hc_ktest.dsk_cases(cfg, cases, out, _pkg_llm_text())   # choice prefill.hc.post_skip
+    cases = hc_ktest.kl_cases(cfg, cases, out, _pkg_llm_text())   # choice prefill.hc.mix_tail
 if not KS and "// gen_xpad " in (_pkg_llm_text() or ""):   # choice prefill.gemm.xpad: the padded-row copies (gen_xpad.py)
     import xpad_ktest  # noqa: E402
     cases = xpad_ktest.kernel_cases(cases, out, _pkg_llm_text())
