@@ -80,11 +80,21 @@ def penalized_divergence(pkg, prompt_ids, loom_text, llama_gen, llama_cp, presen
 
 
 def default_temperature(pkg):
-    """The temperature the package's controller uses when a request sets none (program/**/control.loom), 0.0 when greedy
+    """The temperature the package uses when a request sets none: the served preset's options.sampling (model.json; env PRESET,
+    else the first preset: loom-serve's request defaults), else the controller's (program/**/control.loom); 0.0 when greedy
     or not stated."""
     import glob
+    import json
     import os
     import re
+    try:
+        presets = json.load(open(os.path.join(pkg, "model.json"), encoding="utf-8")).get("presets") or {}
+    except (OSError, ValueError):
+        presets = {}
+    name = os.environ.get("PRESET") or next(iter(presets), None)
+    t = (((presets.get(name) or {}).get("options") or {}).get("sampling") or {}).get("temperature")
+    if t is not None:
+        return float(t)
     for path in sorted(glob.glob(os.path.join(pkg, "program", "**", "control.loom"), recursive=True)):
         m = re.search(r"(?m)^\s*%temperature = scalar\.constant ([-+0-9.eE]+) : f32$", open(path, encoding="utf-8").read())
         if m:
@@ -406,6 +416,8 @@ def main():
 
     fails = 0
     default_t = default_temperature(a.pkg)
+    print("DEBUG default_temperature", default_t, "PRESET", __import__("os").environ.get("PRESET"))
+    print("DEBUG default requests", [ask(seed=s0) for s0 in (11, 12, 13)], "greedy", ask(temperature=0))
     if default_t:
         # The package samples a request without sampling fields (the model's recommended defaults, e.g. temperature 1.0,
         # top_p 0.95, top_k 20 on the SDK 0.3.0 Qwen3.5-35B-A3B card): greedy is an explicit temperature 0.
