@@ -177,6 +177,8 @@ CHOICE("target.library.split", "str", "auto", "LOOM_LIBRARY_SPLIT", kernels=[], 
 # ======================================================================================================================
 # Execution settings of one (model, device) preset (model.json): resolved per device, never part of a program
 # ======================================================================================================================
+EXEC("exec.no_preset", "bool", "The package has no preset for this device: its weights do not fit it (a model with its own R9700 "
+     "program set, cfg ple_ngram, builds none when this is set for radeon-r9700; build.py OWN_R9700).", from_pr="qwen4-ud")
 EXEC("exec.prefill_capacity", "int", "Prefill chunk (tokens) of the device's preset; a larger chunk takes more scratch beside the weights "
      "(r9700 fit: 4096 for hidden <= 2048, 1024 for the 27B hybrids).", rows=ROWS_PREFILL, from_pr="#609 #617 #619 #630")
 EXEC("exec.context_capacity", "int", "Context tokens one request holds in the device's preset (below the native context where the "
@@ -826,6 +828,14 @@ CHOICE("moe.prefill.ws128.weight_prefetch", "str", "0", "MOE_WS_PF", kernels=["g
            "gu 2346 -> 2481 (1) / 2360 -> 2572 (2), down q6_k 1677 -> 1784 / 1682 -> 1718; 1 costs registers (gu 168 -> 192, "
            "down q6_k 176 -> 208 VGPRs), 2 puts weight loads between the activation-panel prefetches that the in-order vmcnt "
            "waits have to drain.")
+CHOICE("moe.prefill.ws128.formats", "bool", False, "MOE_WS_FMTS", kernels=["g_moe_wsgu_*", "g_moe_wsdn_*", "g_moe_wsdc*"],
+       rows=ROWS_PREFILL, from_pr="qwen4-ud",
+       doc="moe.prefill.ws128 for Q5_K and Q8_0 expert weights too (gate/up and down; Q6_K gate/up was always accepted), and a "
+           "gate/up kernel per format when the layers mix them (unsloth UD checkpoints: Q4_K / Q5_K gate+up, Q5_K / Q6_K / Q8_0 "
+           "down). Off: such layers keep the f16 chain's grouped GEMMs. The decode is gen_gemm.dequant16's per format (Q5_K: "
+           "Q4_K's with qh bit g moved to bit 4; Q8_0: one f16 multiply of the int8 code by d), so the output is bit-identical to "
+           "the f16 chain (kernel tests moe_ws128_<layer> per (gate/up, down) format pair, a float64 reference per new format, "
+           "and a format negative control on weights with the format's own bytes flipped that must fail)."),
 CHOICE("moe.prefill.ws128.lane_parity", "bool", False, "MOE_WS_PAR", kernels=["g_moe_wsgu_*"], rows=ROWS_PREFILL,
        from_pr="qwen4-strix-pfexp",
        doc="moe.prefill.ws128 gate+up with the decoded weights as the WMMA A operand and the activations as B. gfx11 reads A row r "

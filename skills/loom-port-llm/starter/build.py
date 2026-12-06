@@ -1174,10 +1174,14 @@ if a.sizing_json:
                "kv_bytes_per_position": kv_per_position, "context": a.context, "native_context": native, "pool": a.pool,
                "rows": a.rows, "draft": DRAFT["kind"] if DRAFT else None}, open(a.sizing_json, "w"), indent=1)
 if OWN_R9700:
-    import shutil
     _rs = kb_choices.load_resolver(kb_choices.find_kb_root())
     _ex = {k.split(".", 1)[1]: v["value"] for k, v in _rs.device_execution(cfg, "radeon-r9700", kb_choices.find_kb_root(), DRAFT["kind"],
                                                                            slug=a.slug).items()}
+    if _ex.get("no_preset"):   # exec.no_preset on radeon-r9700: the weights do not fit 32 GB, no R9700 program set
+        print("R9700 program set: none (exec.no_preset)")
+        OWN_R9700 = False
+if OWN_R9700:
+    import shutil
     if not {"context_capacity", "prefill_capacity"} <= set(_ex):
         sys.exit("the R9700 program set needs exec.context_capacity and exec.prefill_capacity for radeon-r9700 (a model node, skills/loom-kb/model/<slug>)")
     _sub = os.path.join(gen, "r9700")
