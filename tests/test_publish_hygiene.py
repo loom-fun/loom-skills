@@ -80,7 +80,7 @@ class ShellReaders(unittest.TestCase):
         pat = re.compile(r"json\.load\(.*(\['gguf'\]|mmproj|\['weights'\])")
         bad = []
         for p in sorted(REPO.rglob("*.sh")):
-            rel = str(p.relative_to(REPO))
+            rel = p.relative_to(REPO).as_posix()
             if rel in self.ALLOWED:
                 continue
             bad += [f"{rel}:{n}" for n, ln in enumerate(p.read_text(errors="replace").splitlines(), 1)
@@ -112,7 +112,7 @@ class UploadRefuses(unittest.TestCase):
         return out
 
     def problems(self, out, card_only=False):
-        local = [str(p.relative_to(out)) for p in out.rglob("*") if p.is_file()]
+        local = [p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file()]
         return pp.publish_problems(str(out), [f for f in local if not card_only or f in pp.CARD or f == "model.json"])
 
     def test_clean_package_passes(self):
