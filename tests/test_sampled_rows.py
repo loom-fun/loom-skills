@@ -108,8 +108,8 @@ class RegenTwins(unittest.TestCase):
             args = ["make_info.py", "perf", "--loom-jsonl", f"{d}/perf_card.jsonl", "--c4-loom", f"{d}/c4_card.txt",
                     "--c4-llama", f"{d}/c4_gufo.txt", "--c4-llama-drafted", "unsupported:no", "-o", "ev.json"]
             got = regen.with_sampled(args)
-            self.assertEqual(got[len(args):], ["--loom-jsonl-sampled", f"{d}/sampled/perf_card.jsonl",
-                                               "--c4-llama-sampled", f"{d}/sampled/c4_gufo.txt"])
+            self.assertEqual(got[len(args):], ["--loom-jsonl-sampled", os.path.join(d, "sampled", "perf_card.jsonl"),
+                                               "--c4-llama-sampled", os.path.join(d, "sampled", "c4_gufo.txt")])
             self.assertEqual(regen.with_sampled(args + ["--merge-rows"]), args + ["--merge-rows"])   # a merged row stays greedy
 
 

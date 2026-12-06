@@ -20,7 +20,6 @@ import threading
 import time
 
 from bench_common import acceptance_between, server_draft_counters, stream, thinking_extra
-from sampling_setting import SAMPLING_SEED, sampling
 
 ap = argparse.ArgumentParser()
 ap.add_argument("url")
@@ -42,10 +41,12 @@ ap.add_argument("--runs", type=int, default=1,
                      "is reported on stderr and skipped, the exit code is 1 only when no pass measured")
 ap.add_argument("--sampling", default=None, help="decode every stream under this sampling setting (t1_p0.95_k20), fixed seeds; default greedy")
 a = ap.parse_args()
-try:
-    sampling(a.sampling or "t0")
-except ValueError as e:
-    ap.error(str(e))
+if a.sampling:
+    from sampling_setting import SAMPLING_SEED, sampling
+    try:
+        sampling(a.sampling)
+    except ValueError as e:
+        ap.error(str(e))
 if a.sampling and a.label:
     ap.error("--sampling measures a card row (streams4_sampled), not a campaign or roofline baseline: drop --label")
 
