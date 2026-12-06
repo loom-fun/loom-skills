@@ -81,6 +81,10 @@ SALIAS = _on(os.environ.get("QSA_ATTEND_SALIAS", "0"))
 # registers right after this tile's staging barrier, so their global latency hides behind this tile's S, softmax and PV; the
 # registers are stored to workgroup memory at the top of the next trip. Same keys, slots and arithmetic: bit-identical.
 KV_PF = _on(os.environ.get("QSA_ATTEND_KVPF", "0"))
+# choice qsa.attend.lazy_rescale (gfx11 qsa_attend_tiles, any PACK): a key tile that raises no running max of the wave (alpha is
+# exactly 1.0 in every lane) skips the online-softmax rescale of the O accumulators (x 1.0 is the identity): bit-identical. The
+# rescale is ~200 of the loop's ~1100 VALU instructions per key tile, and the kernel is VALU-bound.
+LAZY = _on(os.environ.get("QSA_ATTEND_LAZY", "0"))
 # choice qsa.select.score_wave (gfx11 qsa_score_tiles_split): wave w stages and multiplies only rows 16 w .. 16 w + 15 of the
 # staged keys and scores, so the round loop's workgroup barriers become subgroup barriers and each wave stores its own 16 blocks'
 # scores (a half-wave per token pair, 16 consecutive blocks per row: 64-byte segments); the 4 waves run their rounds unsynchronized.
@@ -619,6 +623,10 @@ PROJ64 = _on(os.environ.get("QSA_PROJ_TILE64", "0")) and _G11   # gfx11 program 
 # current step's FMAs (software pipeline, one step ahead), so their global latency hides behind the FMA loop instead of stalling
 # every step; the LDS staging, the operands and every output's FMA order are unchanged (bit-identical keys and queries)
 PROJ_PF = _on(os.environ.get("QSA_PROJ_PF", "0")) and PROJ64
+# choice qsa.proj.wmma (with qsa.proj.tile64, gfx11): index_k / index_q's tiled path on BF16 WMMA: x splits exactly into three BF16
+# terms (hi + mid + lo carry all 24 bits of the F32 mantissa), W is BF16 already, so every product is exact and only the
+# summation order over k differs from the F32 FMA chain (moves numerics at the F32 rounding level; the keys are stored as F16).
+PROJ_WMMA = _on(os.environ.get("QSA_PROJ_WMMA", "0")) and PROJ64
 
 
 def proj64(geo, kind, N, H, small_rows, gemv_text):
@@ -666,7 +674,9 @@ def proj64(geo, kind, N, H, small_rows, gemv_text):
   %p_t4 = index.mul %lt, %c4p : index
   %p_c4 = index.mul %lc, %c4p : index
   %ck = index.constant {H} : index"""]
-    if PROJ_PF:
+    if PROJ_WMMA:
+        out = _proj64_wmma(geo, N, H, out, tok)
+    elif PROJ_PF:
         out = _proj64_pf(geo, kind, N, H, out, tok, q)
     else:
         out = _proj64_loop(geo, N, H, out, tok)
@@ -696,6 +706,103 @@ def proj64(geo, kind, N, H, small_rows, gemv_text):
     view.store %a{i}{j}, %o{i}_q[%o{i}_tok, %col{j}] : f32, view<[%tokens]x{N}xf32>""" for j in range(4)) + """
   }""")
     return "\n".join(out)
+
+
+def _proj64_wmma(geo, N, H, out, tok):
+    """proj64's k loop on BF16 WMMA (choice qsa.proj.wmma): per 32-wide k step the 64 tokens' x (split hi / mid / lo BF16) and the
+    64 columns' W are staged [row][k] in LDS (thread: row tid / 4, k 8 (tid % 4) .. + 7, one 8-wide load each); wave w owns token
+    block w / 2 and column blocks 2 (w % 2) .. + 1 and accumulates lo, mid, hi products per 16-wide k half; after the loop the
+    4 x 4 result blocks go through LDS to proj64's lane layout."""
+    XS = 40
+    plane = 64 * XS * 2
+    loads = [f"""    %sx_k = index.add %k0, %sx_kq : index
+{tok("%sx_r", "x0", "    ")}
+    %xv_raw = vector.load %x_view[%x0_tok, %sx_k] : view<[%tokens]x{H}xf32> -> vector<8xf32>
+    %xz8 = vector.splatf 0.0 : vector<8xf32>
+    %xv = scf.select %x0_ok, %xv_raw, %xz8 : vector<8xf32>
+    %xh = vector.fptrunc %xv : vector<8xf32> to vector<8xbf16>
+    %xhf = vector.extf %xh : vector<8xbf16> to vector<8xf32>
+    %xr = vector.subf %xv, %xhf : vector<8xf32>
+    %xm = vector.fptrunc %xr : vector<8xf32> to vector<8xbf16>
+    %xmf = vector.extf %xm : vector<8xbf16> to vector<8xf32>
+    %xr2 = vector.subf %xr, %xmf : vector<8xf32>
+    %xl = vector.fptrunc %xr2 : vector<8xf32> to vector<8xbf16>
+    vector.store %xh, %xsh[%sx_r, %sx_kq] : vector<8xbf16>, view<64x{XS}xbf16>
+    vector.store %xm, %xsm[%sx_r, %sx_kq] : vector<8xbf16>, view<64x{XS}xbf16>
+    vector.store %xl, %xsl[%sx_r, %sx_kq] : vector<8xbf16>, view<64x{XS}xbf16>
+    %swn = index.madd %ct, %c64p, %sx_r : index
+    %swn_b = index.assume %swn [range(%swn, 0, {N - 1})] : index
+    %wv8 = vector.load %w_view[%swn_b, %sx_k] : view<{N}x{H}xbf16> -> vector<8xbf16>
+    vector.store %wv8, %wsb[%sx_r, %sx_kq] : vector<8xbf16>, view<64x{XS}xbf16>"""]
+    mm = []
+    for h in range(2):
+        mm.append(f"""      %kh{h} = index.constant {16 * h} : index
+      %fh{h} = vector.fragment.load<lhs> %xsh[%wm_r0, %kh{h}] shape [%c16w, %c16w] : view<64x{XS}xbf16> -> vector<16xbf16>
+      %fm{h} = vector.fragment.load<lhs> %xsm[%wm_r0, %kh{h}] shape [%c16w, %c16w] : view<64x{XS}xbf16> -> vector<16xbf16>
+      %fl{h} = vector.fragment.load<lhs> %xsl[%wm_r0, %kh{h}] shape [%c16w, %c16w] : view<64x{XS}xbf16> -> vector<16xbf16>""")
+        for c in range(2):
+            prev = f"%acc{c}" if h == 0 else f"%r{c}_{h - 1}_h"
+            mm.append(f"""      %wl{c}_{h} = vector.load %wsb[%wm_c{c}, %kh{h}] : view<64x{XS}xbf16> -> vector<16xbf16>
+      %wf{c}_{h} = vector.fragment<rhs> %wl{c}_{h} shape [%c16w, %c16w] : vector<16xbf16>
+      %r{c}_{h}_l = vector.mma %fl{h}, %wf{c}_{h}, {prev} : vector<16xbf16>, vector<16xbf16>, vector<8xf32>
+      %r{c}_{h}_m = vector.mma %fm{h}, %wf{c}_{h}, %r{c}_{h}_l : vector<16xbf16>, vector<16xbf16>, vector<8xf32>
+      %r{c}_{h}_h = vector.mma %fh{h}, %wf{c}_{h}, %r{c}_{h}_m : vector<16xbf16>, vector<16xbf16>, vector<8xf32>""")
+    lane_ld = []
+    for i in range(4):
+        for j in range(4):
+            lane_ld.append(f"""  %ar{i}{j} = index.add %p_t4, %c{i}e : index
+  %ac{i}{j} = index.add %p_c4, %c{j}e : index
+  %a{i}{j} = view.load %res[%ar{i}{j}, %ac{i}{j}] : view<64x68xf32> -> f32""")
+    out.append(f"""  %c0e = index.constant 0 : index
+  %c1e = index.constant 1 : index
+  %c2e = index.constant 2 : index
+  %c3e = index.constant 3 : index
+  %c16w = index.constant 16 : index
+  %sx_c4 = index.constant 4 : index
+  %sx_c8 = index.constant 8 : index
+  %sx_r_v = index.div %lane, %sx_c4 : index
+  %sx_r = index.assume %sx_r_v [range(%sx_r_v, 0, 63)] : index
+  %sx_q = index.rem %lane, %sx_c4 : index
+  %sx_kq = index.mul %sx_q, %sx_c8 : index
+  %wm_wave_id = kernel.subgroup.id : index
+  %wm_wave = index.assume %wm_wave_id [range(%wm_wave_id, 0, 7)] : index
+  %wm_lane_id = kernel.subgroup.lane.id : index
+  %wm_lane = index.assume %wm_lane_id [range(%wm_lane_id, 0, 31)] : index
+  %wm_lc = index.rem %wm_lane, %c16w : index
+  %wm_rb = index.div %wm_wave, %c2e : index
+  %wm_r0 = index.mul %wm_rb, %c16w : index
+  %wm_cp = index.rem %wm_wave, %c2e : index
+  %wm_c32 = index.constant 32 : index
+  %wm_cb = index.mul %wm_cp, %wm_c32 : index
+  %wm_c0 = index.add %wm_cb, %wm_lc : index
+  %wm_c1 = index.add %wm_c0, %c16w : index
+  %wm_cc0 = index.mul %wm_cp, %wm_c32 : index
+  %wm_cc1 = index.add %wm_cc0, %c16w : index
+  %wbytes = index.constant {4 * plane} : offset
+  %wlds = buffer.alloca<workgroup> align(16) %wbytes : buffer
+  %xsh = buffer.view %wlds[%zero] : buffer -> view<64x{XS}xbf16>
+  %xm_off = index.constant {plane} : offset
+  %xsm = buffer.view %wlds[%xm_off] : buffer -> view<64x{XS}xbf16>
+  %xl_off = index.constant {2 * plane} : offset
+  %xsl = buffer.view %wlds[%xl_off] : buffer -> view<64x{XS}xbf16>
+  %wb_off = index.constant {3 * plane} : offset
+  %wsb = buffer.view %wlds[%wb_off] : buffer -> view<64x{XS}xbf16>
+  %wz8 = vector.splatf 0.0 : vector<8xf32>
+  %winit = vector.fragment<init> %wz8 shape [%c16w, %c16w] : vector<8xf32>
+  %wacc0, %wacc1 = scf.for %k0 = [%c0 to %ck step %c32](%acc0 = %winit : vector<8xf32>, %acc1 = %winit : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) {{
+{chr(10).join(loads)}
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+{chr(10).join(mm)}
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    scf.yield %r0_1_h, %r1_1_h : vector<8xf32>, vector<8xf32>
+  }}
+  %res = buffer.view %wlds[%zero] : buffer -> view<64x68xf32>
+  vector.fragment.store<result> %wacc0, %res[%wm_r0, %wm_cc0] shape [%c16w, %c16w] : vector<8xf32>, view<64x68xf32>
+  vector.fragment.store<result> %wacc1, %res[%wm_r0, %wm_cc1] shape [%c16w, %c16w] : vector<8xf32>, view<64x68xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+{chr(10).join(lane_ld)}
+  %col0 = index.madd %ct, %c64p, %p_c4 : index""")
+    return out
 
 
 def _proj64_loop(geo, N, H, out, tok):
@@ -2922,7 +3029,28 @@ def flash_tiles(geo, arch):
     if SALIAS and PACK == 16:
         t = salias(t, arch)
     t = pack_tiles(geo, t) if PACK < 16 else t
+    t = lazy_rescale(t) if LAZY and arch == "rdna3" else t
     return kv_prefetch(t) if KV_PF and arch == "rdna3" else t
+
+
+def lazy_rescale(t):
+    """choice qsa.attend.lazy_rescale (see LAZY): the O rescale under a wave-uniform 'some max rose' branch."""
+    av = "    %alpha_v = vector.splat %alpha : vector<8xf32>\n"
+    assert t.count(av) == 1
+    rs = re.findall(r"    %os(\d+) = vector\.mulf %a\1, %alpha_v : vector<8xf32>\n", t)
+    n = len(rs)
+    assert n >= 1 and rs == [str(i) for i in range(n)], rs
+    for i in range(n):
+        t = t.replace(f"    %os{i} = vector.mulf %a{i}, %alpha_v : vector<8xf32>\n", "", 1)
+    v8 = ", ".join(["vector<8xf32>"] * n)
+    br = (av + "    %lz_rose = scalar.cmpf ogt, %m_new, %m : f32\n    %lz_one = scalar.constant 1.0 : f32\n"
+          "    %lz_zero = scalar.constant 0.0 : f32\n    %lz_f = scf.select %lz_rose, %lz_one, %lz_zero : f32\n"
+          "    %lz_any_f = kernel.subgroup.reduce<maxnumf> %lz_f : f32\n    %lz_any = scalar.cmpf ogt, %lz_any_f, %lz_zero : f32\n"
+          f"    {', '.join(f'%os{i}' for i in range(n))} = scf.if %lz_any -> ({v8}) {{\n"
+          + "".join(f"      %lz_o{i} = vector.mulf %a{i}, %alpha_v : vector<8xf32>\n" for i in range(n))
+          + f"      scf.yield {', '.join(f'%lz_o{i}' for i in range(n))} : {v8}\n    }} else {{\n"
+          f"      scf.yield {', '.join(f'%a{i}' for i in range(n))} : {v8}\n    }}\n")
+    return t.replace(av, br, 1)
 
 
 def kv_prefetch(t):

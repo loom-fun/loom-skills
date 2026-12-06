@@ -1247,6 +1247,16 @@ CHOICE("qsa.attend.kv_prefetch", "bool", False, "QSA_ATTEND_KVPF", kernels=["qsa
            "right after this tile's staging barrier and stored to workgroup memory at the top of the next trip, so the gather latency "
            "hides behind this tile's S, softmax and PV (Gufo's WmmaCausalAttentionKernel does the same). Same keys and arithmetic: "
            "bit-identical to the kernel without it.")
+CHOICE("qsa.attend.lazy_rescale", "bool", False, "QSA_ATTEND_LAZY", kernels=["qsa_attend_tiles"], rows=ROWS_PREFILL,
+       devices=["rdna3"], from_pr="qwen4-strix-pfra",
+       doc="qsa_attend_tiles (gfx11, any qsa.attend.pack): the running output is rescaled by exp(m - m_new) only when some row's "
+           "running max rose in this key tile (a subgroup max-reduce of the per-row flag picks the branch); otherwise alpha is "
+           "exactly 1 and the multiply is skipped. Bit-identical to the kernel without it.")
+CHOICE("qsa.proj.wmma", "bool", False, "QSA_PROJ_WMMA", kernels=["qsa_index_k", "qsa_index_q"], rows=ROWS_PREFILL,
+       devices=["rdna3"], from_pr="qwen4-strix-pfra",
+       doc="With qsa.proj.tile64: the indexer projections' 64 x 64 tiles run on BF16 WMMA; x is split into three BF16 terms "
+           "(hi, mid, lo) and the products accumulate lo, mid, hi per 16-wide k half in f32. Numerics-moving (about 1e-3 absolute "
+           "on the f16 keys): it can flip near-tie block selections, so it needs the gates; the exact twin is the FMA kernel.")
 CHOICE("qsa.proj.prefetch", "bool", False, "QSA_PROJ_PF", kernels=["qsa_index_k", "qsa_index_q"], rows=ROWS_PREFILL,
        devices=["rdna3"], from_pr="qwen4-strix-pfra",
        doc="With qsa.proj.tile64: the indexer projections' next 32-wide k step (8 x and 8 W values per lane) is loaded into "
