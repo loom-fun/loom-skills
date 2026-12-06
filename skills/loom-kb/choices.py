@@ -773,13 +773,17 @@ CHOICE("moe.prefill.ws128.down_combine", "bool", False, "MOE_WS_DNCMB", kernels=
        doc="moe.prefill.ws128 with the gated shared expert: the routed combine runs in the down kernel's epilogue (g_moe_wsdc_*): each "
            "route's 128-column f16 slice is stored, then a device-scope arrival counter per (token, column tile) picks the 8th arriver, "
            "which sums the token's slices in route order exactly as g_moe_combine_sorted16 (y = sg * y + sum_k w_k ys_k). The "
-           "DRAM-bound combine overlaps the compute-bound down grid; one launch per layer fewer; g_moe_ws_records_z zeroes the "
-           "counters. Bit-identical.")
+           "combine launch goes away; g_moe_ws_records_z zeroes the counters. Bit-identical. Measured slower (Strix Halo, one layer "
+           "at 2208 tokens: q6_k down+combine 2222 -> 2370 us, q4_k 2004 -> 2119; pf2k -1.1 %, pf8k -2.6 % end to end): the down "
+           "kernel and the combine both run at 81-87 % of DRAM bandwidth, so folding the combine removes no bytes and its "
+           "gathers stall the down workgroups (arrival bookkeeping alone +41 us).")
 CHOICE("moe.prefill.ws128.down_combine_order", "str", "", "MOE_WS_DNCMB_ORDER", kernels=["g_moe_wsdcs_*"], rows=ROWS_PREFILL,
        from_pr="qwen4-strix-pfexp",
        doc="With moe.prefill.ws128.down_combine: 'slab' launches the combining down record-fastest (g_moe_wsdcs_*: grid x = record, "
            "y = 128-column tile) so the workgroups in flight cover one column slab of every record and the last arriver reads the "
-           "token's 8 slices from the MALL instead of DRAM. Same math: bit-identical.")
+           "token's 8 slices from the MALL instead of DRAM. Same math: bit-identical. Measured 5x slower (12.1 ms vs 2.3 ms per layer "
+           "at 2208 tokens): the activations of a prefill chunk (36 MB at 2208 tokens) exceed the 32 MB MALL, so every column "
+           "slab re-streams them from DRAM.")
 CHOICE("moe.prefill.ws128.ng", "int", 1, "MOE_WS_NG", kernels=["g_moe_ws_*", "g_moe_wsgu_*"], rows=ROWS_PREFILL, from_pr="qwen4-strix-moepf",
        doc="moe.prefill.ws128 gate+up: 16-column weight groups per wave (1 or 2; 2: each A fragment read from LDS feeds two groups' "
            "MMAs and the workgroup covers twice the columns). Same f32 WMMA chain per output: bit-identical.")

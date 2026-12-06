@@ -720,66 +720,72 @@ kernel.def export("{name}") @{name}(%rcap: index) {{
 
 
 def _combine_tail(H, KU, g):
-    """g_moe_wsdc_* epilogue after a 64-row half's slice stores: release, one arrival per (row's token, column tile), and the
-    8th arriver's combine of the token's 8 slices (8 columns per lane, the same op order as g_moe_combine_sorted16 gated)."""
+    """g_moe_wsdc_* epilogue after a 64-row half's slice stores (64 routes x 128 columns): one release fence, one relaxed
+    device-scope arrival per (row's token, column tile) by 64 lanes at once (one row each), the 8th arrivers' tokens appended
+    to an LDS list, one barrier and acquire fence, then the listed tokens combined 16 at a time (16 lanes x 8 columns per
+    token, the same op order as g_moe_combine_sorted16 gated): one load latency chain per half instead of one per row group."""
     ks = []
     for k in range(KU):
-        ks.append(f"""          %w{k} = view.load %w_view[%tk, {k}] : view<[%tokens]x{KU}xf32> -> f32
-          %p{k} = view.load %pos_view[%tk, {k}] : view<[%tokens]x{KU}xi32> -> i32
-          %okk{k} = scalar.cmpi sge, %p{k}, %c0_i32 : i32
-          %wv{k} = vector.splat %w{k} : vector<8xf32>
-          %pc{k} = scalar.maxsi %p{k}, %c0_i32 : i32
-          %pb{k} = scalar.assume %pc{k} [range(%pc{k}, 0, 1048575)] : i32
-          %pi{k} = index.cast %pb{k} : i32 to index
-          %pr{k} = index.assume %pi{k} [lt(%pi{k}, %ta)] : index
-          %vh{k} = vector.load %out_v[%pr{k}, %ocol{g}] : view<[%ta]x{H}xf16> -> vector<8xf16>
-          %vx{k} = vector.extf %vh{k} : vector<8xf16> to vector<8xf32>
-          %vf{k} = scf.select %okk{k}, %vx{k}, %zero8f : vector<8xf32>
-          %a{k} = vector.fmaf %wv{k}, %vf{k}, {"%ys0" if k == 0 else f"%a{k - 1}"} : vector<8xf32>
+        ks.append(f"""            %w{k} = view.load %w_view[%tk, {k}] : view<[%tokens]x{KU}xf32> -> f32
+            %p{k} = view.load %pos_view[%tk, {k}] : view<[%tokens]x{KU}xi32> -> i32
+            %okk{k} = scalar.cmpi sge, %p{k}, %c0_i32 : i32
+            %wv{k} = vector.splat %w{k} : vector<8xf32>
+            %pc{k} = scalar.maxsi %p{k}, %c0_i32 : i32
+            %pb{k} = scalar.assume %pc{k} [range(%pc{k}, 0, 1048575)] : i32
+            %pi{k} = index.cast %pb{k} : i32 to index
+            %pr{k} = index.assume %pi{k} [lt(%pi{k}, %ta)] : index
+            %vh{k} = vector.load %out_v[%pr{k}, %ocol{g}] : view<[%ta]x{H}xf16> -> vector<8xf16>
+            %vx{k} = vector.extf %vh{k} : vector<8xf16> to vector<8xf32>
+            %vf{k} = scf.select %okk{k}, %vx{k}, %zero8f : vector<8xf32>
+            %a{k} = vector.fmaf %wv{k}, %vf{k}, {"%ys0" if k == 0 else f"%a{k - 1}"} : vector<8xf32>
 """)
     return f"""      buffer.fence scope(device) ordering(release)
-      scf.for %rd = [%c0 to %c4 step %c1] unroll schedule(linear) {{
-        %sr_v = index.madd %rd, %c16, %orb : index
-        %sr = index.assume %sr_v [range(%sr_v, 0, 63)] : index
-        %row = index.add %hrb, %sr : index
-        %ok = index.cmp ult, %row, %live : index
-        %lead0 = index.cmp eq, %och, %c0 : index
-        %lead = scalar.andi %ok, %lead0 : i1
-        %slot_v = index.add %row, %c4 : index
-        %slot_s = scf.select %ok, %slot_v, %c4 : index
-        %slot = index.assume %slot_s [range(%slot_s, 4, {RW - 1})] : index
+      %arow = index.add %hrb, %thread : index
+      %a64 = index.cmp ult, %thread, %c64 : index
+      %alv = index.cmp ult, %arow, %live : index
+      %lead = scalar.andi %a64, %alv : i1
+      scf.if %lead {{
+        %slot_v = index.add %arow, %c4 : index
+        %slot = index.assume %slot_v [range(%slot_v, 4, {RW - 1})] : index
         %rw = view.load %records[%rec, %slot] : view<[%rcap]x{RW}xi32> -> i32
         %rw_lo = scalar.maxsi %rw, %c0_i32 : i32
         %tk32 = scalar.divui %rw_lo, %cKU32 : i32
         %tkv = index.cast %tk32 : i32 to index
         %tk = index.assume %tkv [lt(%tkv, %tokens)] : index
-        %old = scf.if %lead -> (i32) {{
-          %o = view.atomic.rmw<addi> %c1_i32, %cnt_v[%tk, %tile] {{ordering = acq_rel, scope = device}} : i32, view<[%tokens]x{H // 128}xi32> -> i32
-          %o1 = scalar.addi %o, %c1_i32 : i32
-          scf.yield %o1 : i32
-        }} else {{
-          scf.yield %c0_i32 : i32
-        }}
-        %b1, %b1ok = kernel.subgroup.shuffle<xor> %old, %c1s, %sw32 : i32, i32, i32
-        %s1 = scalar.addi %old, %b1 : i32
-        %b2, %b2ok = kernel.subgroup.shuffle<xor> %s1, %c2s, %sw32 : i32, i32, i32
-        %s2 = scalar.addi %s1, %b2 : i32
-        %b4, %b4ok = kernel.subgroup.shuffle<xor> %s2, %c4s, %sw32 : i32, i32, i32
-        %s4 = scalar.addi %s2, %b4 : i32
-        %b8, %b8ok = kernel.subgroup.shuffle<xor> %s4, %c8s, %sw32 : i32, i32, i32
-        %arrived = scalar.addi %s4, %b8 : i32
-        %am = scalar.andi %arrived, %c7_i32 : i32
-        %amz = scalar.cmpi eq, %am, %c0_i32 : i32
-        %anz = scalar.cmpi ne, %arrived, %c0_i32 : i32
-        %last0 = scalar.andi %amz, %anz : i1
-        %last = scalar.andi %last0, %ok : i1
+        %o = view.atomic.rmw<addi> %c1_i32, %cnt_v[%tk, %tile] {{ordering = relaxed, scope = device}} : i32, view<[%tokens]x{H // 128}xi32> -> i32
+        %om = scalar.andi %o, %c7_i32 : i32
+        %last = scalar.cmpi eq, %om, %c7_i32 : i32
         scf.if %last {{
-          buffer.fence scope(device) ordering(acquire)
-          %sg_t = view.load %sg_view[%tk] : view<[%tokens]xf32> -> f32
-          %sg_v = vector.splat %sg_t : vector<8xf32>
-          %yo = vector.load %y_view[%tk, %ocol{g}] : view<[%tokens]x{H}xf32> -> vector<8xf32>
-          %ys0 = vector.mulf %yo, %sg_v : vector<8xf32>
-""" + "".join(ks) + f"""          vector.store %a{KU - 1}, %y_view[%tk, %ocol{g}] : vector<8xf32>, view<[%tokens]x{H}xf32>
+          %li = view.atomic.rmw<addi> %c1_i32, %cl_cnt[%ho] {{ordering = relaxed, scope = workgroup}} : i32, view<2xi32> -> i32
+          %liv = index.cast %li : i32 to index
+          %lix = index.assume %liv [range(%liv, 0, 63)] : index
+          view.store %tk32, %cl_list[%ho, %lix] : i32, view<2x64xi32>
+        }}
+      }}
+      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+      %ncl32 = view.load %cl_cnt[%ho] : view<2xi32> -> i32
+      %ncl_v = index.cast %ncl32 : i32 to index
+      %ncl = index.assume %ncl_v [range(%ncl_v, 0, 64)] : index
+      %any_cl = index.cmp ugt, %ncl, %c0 : index
+      scf.if %any_cl {{
+        buffer.fence scope(device) ordering(acquire)
+        %ncl15 = index.add %ncl, %c15 : index
+        %npass = index.div %ncl15, %c16 : index
+        scf.for %ps = [%c0 to %npass step %c1] {{
+          %it = index.madd %ps, %c16, %orb : index
+          %itok = index.cmp ult, %it, %ncl : index
+          scf.if %itok {{
+            %itx = index.assume %it [range(%it, 0, 63)] : index
+            %tl32 = view.load %cl_list[%ho, %itx] : view<2x64xi32> -> i32
+            %tk32 = scalar.maxsi %tl32, %c0_i32 : i32
+            %tkv = index.cast %tk32 : i32 to index
+            %tk = index.assume %tkv [lt(%tkv, %tokens)] : index
+            %sg_t = view.load %sg_view[%tk] : view<[%tokens]xf32> -> f32
+            %sg_v = vector.splat %sg_t : vector<8xf32>
+            %yo = vector.load %y_view[%tk, %ocol{g}] : view<[%tokens]x{H}xf32> -> vector<8xf32>
+            %ys0 = vector.mulf %yo, %sg_v : vector<8xf32>
+""" + "".join(ks) + f"""            vector.store %a{KU - 1}, %y_view[%tk, %ocol{g}] : vector<8xf32>, view<[%tokens]x{H}xf32>
+          }}
         }}
       }}
 """
@@ -865,6 +871,16 @@ def down(fmt, FE, H, E, KU, cmb=False, slab=False):
   %c8s = scalar.constant 8 : i32
   %sw32 = scalar.constant 32 : i32
   %zero8f = vector.splatf 0.0 : vector<8xf32>
+  %c15 = index.constant 15 : index
+  %cl_bytes = index.constant 528 : offset
+  %cl_arena = buffer.alloca<workgroup> align(16) %cl_bytes : buffer
+  %cl_list_off = index.constant 16 : offset
+  %cl_cnt = buffer.view %cl_arena[%origin] : buffer -> view<2xi32>
+  %cl_list = buffer.view %cl_arena[%cl_list_off] : buffer -> view<2x64xi32>
+  %cl_z = index.cmp ult, %thread, %c2 : index
+  scf.if %cl_z {{
+    view.store %c0_i32, %cl_cnt[%thread] : i32, view<2xi32>
+  }}
 """ if cmb else ""
     return f"""
 kernel.def export("{name}") @{name}(%rcap: index) {{
