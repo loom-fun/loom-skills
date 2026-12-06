@@ -13,8 +13,8 @@ after the other with the same prompts and settings, in an ABBA order so a runner
   textmatch:fun, textmatch:staging                                   greedy text of both (text_fun.json vs text_staging.json)
   func:staging, ktest:staging, gates:staging:LEVEL                  the new package's functional checks, kernel tests and gates
   (--baselines) llama@rocm.np1 (+long), llamac4@rocm.nodraft, @vulkan  the card's llama.cpp baselines on the same runner, matched drafting
-  (--baselines, a "gufo" block for the device in nightly-models.json) gufoperf:1 after each perf:staging:1 (and :long), gufoc4 after the
-                                                                     c4 rounds, job field "gufo": the card's Gufo column (job_presets.gufo_setup)
+  (--baselines, a "gufo" block for the device in nightly-models.json) gufoperf:1 after each perf:staging:1 (and :long), gufoc4 and gufoc4d
+                                                                     (undrafted, drafted) after the c4 rounds, job field "gufo": the card's Gufo column (job_presets.gufo_setup)
 Variant names stay fun (old) and staging (new), so strix_ab_compare.py reads every job unchanged.
 
 Which package is "old" / "new": ORG/SLUG at main, or pinned to a card revision ORG/SLUG@REV (devlab_perf.sh fetches that commit and
@@ -410,7 +410,8 @@ def loom_only(doc):
 def gufo_jobs(doc, a):
     """--baselines with the full or fill preset: a model whose nightly-models.json entry has a "gufo" block for the device also measures Gufo
     in its job (job field "gufo", the steps interleaved with the new package's rows: job_presets.with_gufo). Runs before fill_jobs, which
-    drops the Gufo steps when the card already shows Gufo rows (evidence_fill.py "gufoperf:VERSION")."""
+    drops the Gufo steps when the card already shows Gufo rows (evidence_fill.py "gufoperf:VERSION", and "gufo_c4:VERSION" for its
+    4 streams measured both ways)."""
     if not a.baselines or a.preset not in ("full", "fill"):
         return doc
     models = {m["repo"].split("/")[-1]: m for m in json.load(open(NIGHTLY))["models"]}
@@ -432,7 +433,7 @@ def local_setup_jobs(doc, a):
         slug = j["card"].split("/")[-1].split("@")[0]
         setup = card_lib.bench_setup(bench.get(slug, {}).get(a.device), a.device)
         if setup and setup["where"] == "local":
-            drop = job_presets.ROW_CLASSES if a.preset == "fill" else ("llama_rocm", "llama_vulkan", "vllm", "gufoperf")
+            drop = job_presets.ROW_CLASSES if a.preset == "fill" else ("llama_rocm", "llama_vulkan", "vllm", "gufoperf", "gufo_c4")
             j["steps"] = [x for x in j["steps"] if job_presets.step_class(x) not in drop]
             print(f"{slug}: the card's {a.device} rows come from {setup['machine']} at {card_lib.power_limit_text(setup['power_mode'])} "
                   "(nightly-models.json bench; loom-fleet publish.md), not from this job", file=sys.stderr)

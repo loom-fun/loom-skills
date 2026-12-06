@@ -35,7 +35,8 @@ One job per model, on ONE runner of the device, exactly as skills/loom-benchmark
     gates once on the card variant, plus profile on the R9700, no perf; fill --have HAVE.json: only the steps whose evidence the card lacks on the
     package's programs, evidence_fill.py).
   * a card whose .github/nightly-models.json entry has a "gufo" block for the device also measures Gufo (job field "gufo"; gufoperf:1 after
-    each perf:card:1 and :long, gufoc4 after the last c4 step: job_presets.with_gufo) in the full and fill presets.
+    each perf:card:1 and :long, gufoc4 and gufoc4d (4 streams undrafted and drafted) after the last c4 step: job_presets.with_gufo) in the
+    full and fill presets.
   * a card whose .github/nightly-models.json "bench" names a local machine for the device (card_lib.bench_setup) gets no performance steps
     here: its rows come from that machine at its power mode (loom-fleet publish.md); func, ktest and gates still run on DevLab.
   * --build with a device preset: the rebuilt variants get "gpu_preset" (the fit row and served context): devlab_perf.sh adds the <first><suffix>

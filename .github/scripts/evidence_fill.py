@@ -56,7 +56,7 @@ def compare(pkg_ex, got_ex, ignore=()):
     return False, sorted(diff)
 
 
-def from_info(info, gpu, programs, need_sessions, drafts=True):
+def from_info(info, gpu, programs, need_sessions, drafts=True, gufo_drafts=True):
     """{class: why} the card's evidence covers on GPU for PROGRAMS. DRAFTS: the package drafts (llm_config.json draft): its 4-stream
     row measures the shipped preset (methodology rule 4), so a stored row of the draft_depth 0 variant does not stand for it."""
     view = card_lib.gpu_view(info, gpu)
@@ -98,6 +98,8 @@ def from_info(info, gpu, programs, need_sessions, drafts=True):
     gf = (perf.get("baselines") or {}).get("gufo") or {}   # the Gufo column: its rows stand for the Gufo release they were measured with
     if (gf.get("baseline") or {}).get("version") and (gf.get("session") or {}).get("metrics"):
         out["gufoperf:" + gf["baseline"]["version"]] = f"card: Gufo {gf['baseline']['version']} rows (rule 17)"
+        if gf["session"]["metrics"].get("streams4", {}).get("baseline_drafting") or not gufo_drafts:   # 4 streams both ways (rule 4)
+            out["gufo_c4:" + gf["baseline"]["version"]] = f"card: Gufo {gf['baseline']['version']} 4 streams (rule 4)"
     return out
 
 
@@ -213,8 +215,11 @@ def main(argv=None):
     drafts = matched_spec.drafts(slug)   # the card's drafting choice (the one definition the job generators use)
 
     have, add, notes = {}, [], []
+    card = next((m for m in json.load(open(NIGHTLY))["models"] if m["repo"].split("/")[-1] == slug), None)
+    gufo = job_presets.gufo_version(card, a.gpu)
+    gufo_drafts = (job_presets.gufo_setup(card, a.gpu) or {}).get("speculative", "off") != "off"   # Gufo's 4 streams both ways (rule 4)
     if info:
-        have.update(from_info(info, a.gpu, programs, a.sessions, drafts))
+        have.update(from_info(info, a.gpu, programs, a.sessions, drafts, gufo_drafts))
     for job in a.job:
         got, extra, n = from_job(job, a.gpu, programs, pkg_ex, pkg_sdk, a.sessions, drafts)
         for k, why in got.items():
@@ -224,13 +229,11 @@ def main(argv=None):
     add = sorted(set(add))
     entry = {"programs_sha256": programs, "have": sorted(have), "add": add, "sources": dict(sorted(have.items()))}
     print(f"{slug} on {a.gpu}, programs {programs[:12]}:", file=sys.stderr)
-    card = next((m for m in json.load(open(NIGHTLY))["models"] if m["repo"].split("/")[-1] == slug), None)
-    gufo = job_presets.gufo_version(card, a.gpu)
     for k in ("func", "ktest", "gates", "profile", "perf", "perf_long", "c4", "llama_rocm", "llama_vulkan", "llama_rocm_c4", "llama_vulkan_c4") \
-            + (("gufoperf",) if gufo else ()):
+            + (("gufoperf", "gufo_c4") if gufo else ()):
         got = [h for h in have if h == k or h.startswith(k + ":")]
         line = "; ".join(have[h] for h in got) if got else "MISSING"
-        if k == "gufoperf" and f"gufoperf:{gufo}" not in have:   # rows of another release do not count (job_presets.have_for)
+        if k in ("gufoperf", "gufo_c4") and f"{k}:{gufo}" not in have:   # rows of another release do not count (job_presets.have_for)
             line = (line + "; " if got else "") + f"MISSING for the pinned Gufo {gufo}"
         print(f"  {k:13} {line}", file=sys.stderr)
     for k in add:

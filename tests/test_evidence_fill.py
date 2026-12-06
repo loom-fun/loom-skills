@@ -107,5 +107,23 @@ class EvidenceFill(unittest.TestCase):
         self.assertEqual(evidence_fill.from_info(info, "radeon-r9700", "0" * 64, 2).keys() - {"llama_rocm:b1374", "llama_vulkan:b12211"}, set())
 
 
+    def test_gufo_4_streams_count_once_measured_both_ways(self):
+        """Gufo's 4-stream row (gufo_c4:VERSION) counts only when its session ran drafted and undrafted (methodology rule 4), or Gufo
+        does not draft; its 1-stream rows (gufoperf:VERSION) count either way."""
+        import copy
+        info = card_lib.load_info(os.path.join(ROOT, "skills", "loom-benchmark", "scripts", "card", "test", "r9700_preset", "expected", "info.json"))
+        perf = info["devices"]["radeon-r9700"]["performance"]
+        sha = perf["sessions"][0]["programs_sha256"]
+        gufo = {"baseline": {"name": "Gufo", "version": "0.40.0 (37f2000)"},
+                "session": {"metrics": {"decode": {"baseline": 50.0}, "streams4": {"baseline": 100.0}}}}
+        perf.setdefault("baselines", {})["gufo"] = gufo
+        got = evidence_fill.from_info(info, "radeon-r9700", sha, 2)
+        self.assertIn("gufoperf:0.40.0 (37f2000)", got)
+        self.assertNotIn("gufo_c4:0.40.0 (37f2000)", got)   # undrafted only
+        self.assertIn("gufo_c4:0.40.0 (37f2000)", evidence_fill.from_info(info, "radeon-r9700", sha, 2, gufo_drafts=False))
+        both = copy.deepcopy(info)
+        both["devices"]["radeon-r9700"]["performance"]["baselines"]["gufo"]["session"]["metrics"]["streams4"]["baseline_drafting"] = "drafted"
+        self.assertIn("gufo_c4:0.40.0 (37f2000)", evidence_fill.from_info(both, "radeon-r9700", sha, 2))
+
 if __name__ == "__main__":
     unittest.main()
