@@ -1137,6 +1137,13 @@ CHOICE("draft.propose.rescore", "int", 0, "PROPOSE_RESCORE", kernels=["g_head_pi
        doc="C > 0 (MTP, PROPOSE_HEAD=q4_0 with PROPOSE_HEAD_ROWS over a Q6_K head): the Q4_0 row copy is only a screen; the C chunks "
        "with its largest maxima are re-scored from the target's Q6_K head with g_head_mv_q8_pq6's arithmetic (starter/gen_phead_rescore.py). "
        "The proposal is the Q6_K copy's whenever its argmax lies in those chunks, at the Q4_0 copy's bytes; only acceptance moves.")
+CHOICE("draft.propose.penalize", "bool", False, "PROPOSE_PENALIZE", kernels=["g_mtp_prepare", "g_head_penalize_p", "program"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-penalized-proposals",
+       doc="MTP proposals over a reduced head (draft.propose.head_rows) take the request's presence / frequency / repeat penalties: "
+       "g_mtp_prepare keeps the span's penalty bit and record, g_head_penalize_p changes the proposal partials of tokens in the 64-position "
+       "window (ring before the anchor, then the anchor and the chain's earlier drafts) before the select. Without it a penalized "
+       "request's drafts are the unpenalized argmax, which the verifier often rejects (presence 1.5 lowers accepted tokens per step). "
+       "Only acceptance moves: every committed token is still the verifier's (spec gate).")
 CHOICE("draft.propose.block", "str", None, "MTP_BLOCK_PREP", kernels=["g_prep_*", "g_mv_*_q8*"], rows=ROWS_DECODE + ROWS_STREAMS,
        doc="MTP proposals of a safetensors checkpoint whose NextN block is BF16: the block's matrices (eh_proj, attention, FFN) are read from a "
        "load-time Q8_0 or Q4_0 copy (q8_0 | q4_0; empty: as stored). The block feeds proposals only (verification never reads it), so only "
