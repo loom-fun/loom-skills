@@ -1,90 +1,15 @@
 {
- "_comment": "KL gate calibration 2: llama.cpp's own variation, gdnpf2 bisect, 8k context (QSA selection) vs a llama.cpp reference",
+ "_comment": "KL gate calibration 3: llama.cpp's own variation (micro-batch sizes: MMVQ vs MMQ, flash attention)",
  "memory_bytes": 83000000000,
  "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@d61ea9636e8f689e3545c5ecce8a4d7d7f04b667",
  "kit": null,
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "kl-gdnG",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "gdnG",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74",
-      "GDN_CHUNK11_WS": "prep2",
-      "GDN_CHUNK11_GATE": "1"
-     },
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80",
-      "--draft-depth",
-      "2",
-      "--max-tokens",
-      "65536"
-     ],
-     "ref": "51f10bb2b01b653eb49ba152fc1a567d0926c480"
-    }
-   ],
-   "bundle": {
-    "run": "46554793632"
-   },
-   "steps": [
-    "kl:gdnG:decode",
-    "kl:gdnG:prefill:32"
-   ]
-  },
-  {
-   "name": "kl-gdnGS",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "gdnGS",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74",
-      "GDN_CHUNK11_WS": "prep2",
-      "GDN_CHUNK11_GATE": "1",
-      "GDN_SKIP_LONG": "1"
-     },
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80",
-      "--draft-depth",
-      "2",
-      "--max-tokens",
-      "65536"
-     ],
-     "ref": "51f10bb2b01b653eb49ba152fc1a567d0926c480"
-    }
-   ],
-   "bundle": {
-    "run": "46554793632"
-   },
-   "steps": [
-    "kl:gdnGS:decode",
-    "kl:gdnGS:prefill:32"
-   ]
-  },
-  {
-   "name": "kl-llfa",
+   "name": "kl-llub8",
    "runner": "strix",
    "env": {
-    "KL_LLAMA_ARGS": "-fa on"
+    "KL_LLAMA_ARGS": "-ub 8"
    },
    "variants": [
     {
@@ -92,14 +17,14 @@
     }
    ],
    "steps": [
-    "klllama:llfa"
+    "klllama:llub8"
    ]
   },
   {
-   "name": "kl-llnofa",
+   "name": "kl-llub128",
    "runner": "strix",
    "env": {
-    "KL_LLAMA_ARGS": "-fa off"
+    "KL_LLAMA_ARGS": "-ub 128"
    },
    "variants": [
     {
@@ -107,14 +32,14 @@
     }
    ],
    "steps": [
-    "klllama:llnofa"
+    "klllama:llub128"
    ]
   },
   {
-   "name": "kl-llub512",
+   "name": "kl-llub2048",
    "runner": "strix",
    "env": {
-    "KL_LLAMA_ARGS": "-ub 512"
+    "KL_LLAMA_ARGS": "-ub 2048 -b 2048"
    },
    "variants": [
     {
@@ -122,19 +47,14 @@
     }
    ],
    "steps": [
-    "klllama:llub512"
+    "klllama:llub2048"
    ]
   },
   {
-   "name": "kl-llf32",
+   "name": "kl-llnofaub8",
    "runner": "strix",
    "env": {
-    "LLAMA_HC_NORM_F16": "0",
-    "LLAMA_HC_GATE_F16": "0",
-    "LLAMA_HC_MIX_F16": "0",
-    "LLAMA_MOE_F16": "0",
-    "LLAMA_GDN_NORM_F16": "0",
-    "LLAMA_BF16_TWINS": "0"
+    "KL_LLAMA_ARGS": "-fa off -ub 8"
    },
    "variants": [
     {
@@ -142,268 +62,7 @@
     }
    ],
    "steps": [
-    "klllama:llf32"
-   ]
-  },
-  {
-   "name": "kl8k-card",
-   "runner": "strix",
-   "env": {
-    "KL_REF_GPU": "1",
-    "KL_CTX": "8192"
-   },
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "bundle": {
-    "run": "46554793632"
-   },
-   "steps": [
-    "klref:all",
-    "kl:card:decode",
-    "kl:card:prefill:256"
-   ]
-  },
-  {
-   "name": "kl8k-pack4",
-   "runner": "strix",
-   "env": {
-    "KL_REF_GPU": "1",
-    "KL_CTX": "8192"
-   },
-   "variants": [
-    {
-     "name": "pack4",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74"
-     },
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80",
-      "--draft-depth",
-      "2",
-      "--max-tokens",
-      "65536"
-     ],
-     "ref": "435905b09046d95b5b00f2d674c1f203c65245e4"
-    }
-   ],
-   "bundle": {
-    "run": "46554793632"
-   },
-   "steps": [
-    "klref:all",
-    "kl:pack4:decode",
-    "kl:pack4:prefill:256"
-   ]
-  },
-  {
-   "name": "kl8k-pfrax",
-   "runner": "strix",
-   "env": {
-    "KL_REF_GPU": "1",
-    "KL_CTX": "8192"
-   },
-   "variants": [
-    {
-     "name": "pfrax",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74"
-     },
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80",
-      "--draft-depth",
-      "2",
-      "--max-tokens",
-      "65536"
-     ],
-     "ref": "30f773095f11599caff2c3e22cdcac8307a8b62a"
-    }
-   ],
-   "bundle": {
-    "run": "46554793632"
-   },
-   "steps": [
-    "klref:all",
-    "kl:pfrax:decode",
-    "kl:pfrax:prefill:256"
-   ]
-  },
-  {
-   "name": "kl8k-wmma",
-   "runner": "strix",
-   "env": {
-    "KL_REF_GPU": "1",
-    "KL_CTX": "8192"
-   },
-   "variants": [
-    {
-     "name": "wmma",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74",
-      "QSA_PROJ_WMMA": "1"
-     },
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80",
-      "--draft-depth",
-      "2",
-      "--max-tokens",
-      "65536"
-     ],
-     "ref": "435905b09046d95b5b00f2d674c1f203c65245e4"
-    }
-   ],
-   "bundle": {
-    "run": "46554793632"
-   },
-   "steps": [
-    "klref:all",
-    "kl:wmma:decode",
-    "kl:wmma:prefill:256"
-   ]
-  },
-  {
-   "name": "kl8k-rebuild",
-   "runner": "strix",
-   "env": {
-    "KL_REF_GPU": "1",
-    "KL_CTX": "8192"
-   },
-   "variants": [
-    {
-     "name": "rebuild",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74",
-      "HC_PF_REBUILD": "1"
-     },
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80",
-      "--draft-depth",
-      "2",
-      "--max-tokens",
-      "65536"
-     ],
-     "ref": "3e5fdff04973dca4fe849702de956343b4aa98e7"
-    }
-   ],
-   "bundle": {
-    "run": "46554793632"
-   },
-   "steps": [
-    "klref:all",
-    "kl:rebuild:decode",
-    "kl:rebuild:prefill:256"
-   ]
-  },
-  {
-   "name": "kl8k-gdnx",
-   "runner": "strix",
-   "env": {
-    "KL_REF_GPU": "1",
-    "KL_CTX": "8192"
-   },
-   "variants": [
-    {
-     "name": "gdnx",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74",
-      "GDN_CHUNK11_WS": "prep2"
-     },
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80",
-      "--draft-depth",
-      "2",
-      "--max-tokens",
-      "65536"
-     ],
-     "ref": "51f10bb2b01b653eb49ba152fc1a567d0926c480"
-    }
-   ],
-   "bundle": {
-    "run": "46554793632"
-   },
-   "steps": [
-    "klref:all",
-    "kl:gdnx:decode",
-    "kl:gdnx:prefill:256"
-   ]
-  },
-  {
-   "name": "kl8k-q5",
-   "runner": "strix",
-   "env": {
-    "KL_REF_GPU": "1",
-    "KL_CTX": "8192"
-   },
-   "variants": [
-    {
-     "name": "q5",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74",
-      "HC_WEIGHTS": "q5_0"
-     },
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80"
-     ],
-     "ref": "5dede16c54c7a10d7a8154e21effa58fb1c4e6a6"
-    }
-   ],
-   "bundle": {
-    "run": "46554793632"
-   },
-   "steps": [
-    "klref:all",
-    "kl:q5:decode",
-    "kl:q5:prefill:256"
+    "klllama:llnofaub8"
    ]
   }
  ]
