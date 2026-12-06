@@ -1157,7 +1157,8 @@ bench["sdk"] = sdk_pin()   # the SDK these programs need (loom-setup/scripts/sdk
 if RESOLVED["dirty"]:   # registered choices the caller set in the environment: not reproducible from the knowledge base
     bench["generator"]["dirty_choices"] = RESOLVED["dirty"]
 bench["resolved"] = {k: v for k, v in RESOLVED.items() if k != "dirty"}
-json.dump(bench, open(os.path.join(pkg, "llm_config.json"), "w"), indent=1)
+from formats import portable_config  # noqa: E402
+json.dump(portable_config(bench), open(os.path.join(pkg, "llm_config.json"), "w"), indent=1)   # file names only (parameter/<name>): no build-machine path
 kv = a.pool * kv_per_position
 need = weights_bytes + kv + workspace + 2 * a.rows * recurrent_bytes
 if a.sizing_json:

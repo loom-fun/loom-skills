@@ -175,7 +175,7 @@ llama_up() {   # the card's llama.cpp build on the card's GGUF (reference for ne
   [ "$tag" != - ] || { echo "EXPERIMENT.json has no llamacpp tag"; return 1; }
   curl -sf "http://127.0.0.1:$LLAMA_PORT/health" >/dev/null && return 0
   LLAMACPP_DIR=${LLAMACPP_DIR:-$("$B/fetch_llamacpp.sh" "$WORK/llamacpp" "$tag" | tail -1)}; export LLAMACPP_DIR LLAMA_CACHE_BUILD=$tag
-  "$B/llamacpp_server.sh" "$("$T" -c "import json; print(json.load(open('$pkg/llm_config.json'))['gguf'])")" "$LLAMA_PORT" 1 8192 | tail -1
+  "$B/llamacpp_server.sh" "$("$T" "$B/pkg_file.py" "$pkg/llm_config.json" gguf)" "$LLAMA_PORT" 1 8192 | tail -1
 }
 sargs=$(q "print(' '.join(v.get('serve_args') or []))")   # extra loom-serve flags (e.g. --pool_backing=fixed with memory_bytes "none")
 serve() { "$SV/serve.sh" "exp-$name" "$PORT" amdgpu "$mem" "$pkg/model.json" ${sargs:+--} $sargs | tail -2; curl -sf "$url/v1/models" >/dev/null; }
@@ -270,7 +270,7 @@ for s in $steps; do
       "$B/llamacpp_server.sh" --stop "$LLAMA_PORT" >/dev/null 2>&1
       LLAMACPP_DIR=${LLAMACPP_DIR:-$("$B/fetch_llamacpp.sh" "$WORK/llamacpp" "$tag" | tail -1)}; export LLAMACPP_DIR LLAMA_CACHE_BUILD=$tag
       step "gates LEVEL=$p1"
-      gguf=$("$T" -c "import json; print(json.load(open('$pkg/llm_config.json'))['gguf'])")
+      gguf=$("$T" "$B/pkg_file.py" "$pkg/llm_config.json" gguf)
       FORCE=1 LEVEL=$p1 "$B/gates.sh" "$pkg" "$url" "$gguf" "$D/bench" "$LLAMA_PORT" > "$out/gates.out" 2>&1; rc=$?
       cp "$D"/bench/gates.json "$D"/bench/gates_*.log "$out/" 2>/dev/null
       find "$D/bench" -maxdepth 1 -type f -size -4M \( -name "*.json" -o -name "*.jsonl" \) -exec cp {} "$out/" \; 2>/dev/null   # golden/compare recordings
