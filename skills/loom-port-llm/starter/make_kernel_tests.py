@@ -3536,6 +3536,41 @@ def mtp_block_cases():
 mtp_block_cases()
 
 
+def element_prep_cases():
+    """Per-element load-time conversions (draft/prep_weights.element_entries) of the package: g_prep_{bf16e,f16e}_f32_copy on
+    the checkpoint's own PLE conv1d bytes (BF16 in Qwen4-35B-A3B Q4_K_M, F16 in Unsloth UD files) vs the exact F32 values,
+    plus a negative control (the other element type's decode must not match)."""
+    t = _pkg_llm_text()
+    if not t or (cfg.get("source") or {}).get("kind") == "safetensors":
+        return
+    for nm, tt in T.items():
+        et = tt.tensor_type.name.lower()
+        if not nm.endswith("ple_conv1d.weight") or et not in ("bf16", "f16") or f'export("g_prep_{et}e_f32_copy")' not in t:
+            continue
+        raw = np.asarray(tt.data).view(np.uint16).reshape(-1)
+        n = raw.size
+        exp = (raw.astype(np.uint32) << 16).view(np.float32) if et == "bf16" else raw.view(np.float16).astype(np.float32)
+        other = raw.view(np.float16).astype(np.float32) if et == "bf16" else (raw.astype(np.uint32) << 16).view(np.float32)
+        tag = f"eprep_{et}"
+        save(tag + "_w", raw.view(np.int8)); save(tag + "_e", exp); save(tag + "_x", other)
+        for case, ef in ((tag, "e"), (tag + "_negcontrol", "x")):
+            cases.append(f"""check.case public @{case} {{
+  %b = check.literal value({n}) : index
+  %o = check.literal value(0) : i64
+  %w = check.file.read.npy path("{tag}_w.npy") : tensor<{2 * n}xi8>
+  %e = check.file.read.npy path("{tag}_{ef}.npy") : tensor<{n}xf32>
+  %y = check.generate.fill value(0.0) : tensor<{n}xf32>
+  kernel.launch @g_prep_{et}e_f32_copy[%b](%b, %o, %y, %w) : [index](index, i64, tensor<{n}xf32>, tensor<{2 * n}xi8>)
+  check.expect.close actual(%y) expected(%e) atol(0.0) rtol(0.0) nan(different) : tensor<{n}xf32>
+  check.return
+}}
+""")
+        break
+
+
+element_prep_cases()
+
+
 def dflash_attention_case():
     """DFlash v1 draft attention, split-K (draft/gen_dflash.py: g_dfl_ctx_split + g_dfl_attention): three spans of
     three rows (context 701, 5 and 0 keys; 11, 16 and 4 block tokens, so 8-token chunks end mid-span) and a dead
