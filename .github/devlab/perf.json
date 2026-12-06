@@ -1,5 +1,5 @@
 {
- "_comment": "gdnpf2 lane: wave-specialized pipelined GDN chunk kernel (hybrid.gdn.chunk11_ws prep2), both variants built from qwen4-strix-gdnpf2 51f10bb2 (base = defaults = s16 programs). Job 1: exact form vs base (ktest, interleaved perf short/long, 4 streams, profiles, text match). Job 2: + gated norm epilogue, skip_long, o16 (numerics-moving): full gates of both sides against the s15 final job's cached llama.cpp references, perf, profile.",
+ "_comment": "gdnpf2: (1) ws2o rebased on origin/main (s16 merged): kernel tests + func on Strix Halo. (2) The three cards whose rdna3 scope rules enable hybrid.gdn.chunk11_gate (+ chunk11_fuse, skip_long), built from origin/main: kernel tests (incl. gdn_chunkf_serve) + func, to prove the gated chain that failed on an unfused 35B-A3B build is sound where it ships.",
  "memory_bytes": 83000000000,
  "llama_spec": "matched",
  "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
@@ -7,7 +7,7 @@
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "gdnpf2-ws-strix",
+   "name": "gdnpf2-ws2o-ktest-strix",
    "runner": "strix",
    "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
    "memory_bytes": 83000000000,
@@ -15,10 +15,14 @@
    "llamacpp": "b1397",
    "variants": [
     {
-     "name": "base",
+     "name": "ws2o",
      "build": {
       "LOOM_MEMORY_CAP_GIB": "74"
      },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "ref": "5e38237f08370669275eff2a1f3a81de378f72f7",
      "build_args": [
       "--context",
       "1048576",
@@ -28,144 +32,66 @@
       "80",
       "--draft-depth",
       "2"
-     ],
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "ref": "51f10bb2b01b653eb49ba152fc1a567d0926c480"
-    },
-    {
-     "name": "ws2o",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74",
-      "GDN_CHUNK11_WS": "prep2"
-     },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80",
-      "--draft-depth",
-      "2"
-     ],
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "ref": "51f10bb2b01b653eb49ba152fc1a567d0926c480"
+     ]
     }
    ],
    "steps": [
     "ktest:ws2o",
-    "smoke:ws2o",
-    "perf:base:1",
-    "perf:ws2o:1",
-    "perf:ws2o:1",
-    "perf:base:1",
-    "perf:base:1",
-    "perf:ws2o:1",
-    "perf:ws2o:1",
-    "perf:base:1",
-    "perf:base:1:long",
-    "perf:ws2o:1:long",
-    "perf:ws2o:1:long",
-    "perf:base:1:long",
-    "perf:base:1:long",
-    "perf:ws2o:1:long",
-    "perf:ws2o:1:long",
-    "perf:base:1:long",
-    "c4:base",
-    "c4:ws2o",
-    "c4:ws2o",
-    "c4:base",
-    "profile:base:pf2k,pf8k",
-    "profile:ws2o:pf2k,pf8k",
-    "textmatch:base",
-    "textmatch:ws2o"
+    "func:ws2o"
    ]
   },
   {
-   "name": "gdnpf2-wsgo-strix",
+   "name": "gate-chain-bartowski-q38-strix",
    "runner": "strix",
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@83fd8dd66cf877ffd9d29b1795c1e82188487dcf",
-   "memory_bytes": 83000000000,
+   "card": "loom-fun/bartowski-Qwen3.8-27B-loom@ff5e23f9730c32e7f2b371c9dc58425367a3e8ee",
    "kit": null,
    "llamacpp": "b1397",
-   "reference_cache": ".github/devlab/gdnpf2_s15f_strix_llama_cache.tgz",
    "variants": [
     {
-     "name": "base",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74"
-     },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80",
-      "--draft-depth",
-      "2"
-     ],
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "ref": "51f10bb2b01b653eb49ba152fc1a567d0926c480"
-    },
-    {
-     "name": "ws2go",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74",
-      "GDN_CHUNK11_WS": "prep2",
-      "GDN_CHUNK11_GATE": "1",
-      "GDN_SKIP_LONG": "1",
-      "GDN_O16": "1"
-     },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80",
-      "--draft-depth",
-      "2"
-     ],
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "ref": "51f10bb2b01b653eb49ba152fc1a567d0926c480"
+     "name": "gen",
+     "build": {},
+     "ref": "8980c0f3d1833c10fbd18c70d80688247c3380ed"
     }
    ],
    "steps": [
-    "ktest:ws2go",
-    "gates:ws2go:full",
-    "gates:base:full",
-    "perf:base:1",
-    "perf:ws2go:1",
-    "perf:ws2go:1",
-    "perf:base:1",
-    "perf:base:1",
-    "perf:ws2go:1",
-    "perf:ws2go:1",
-    "perf:base:1",
-    "perf:base:1:long",
-    "perf:ws2go:1:long",
-    "perf:ws2go:1:long",
-    "perf:base:1:long",
-    "perf:base:1:long",
-    "perf:ws2go:1:long",
-    "perf:ws2go:1:long",
-    "perf:base:1:long",
-    "c4:base",
-    "c4:ws2go",
-    "c4:ws2go",
-    "c4:base",
-    "profile:ws2go:pf2k,pf8k",
-    "textmatch:base",
-    "textmatch:ws2go"
+    "ktest:gen",
+    "func:gen"
+   ]
+  },
+  {
+   "name": "gate-chain-unsloth-ud-strix",
+   "runner": "strix",
+   "card": "loom-fun/unsloth-Qwen3.8-27B-UD-Q4_K_XL@3939c15012552dab1dcff16b67dfa67be1b11328",
+   "kit": null,
+   "llamacpp": "b1397",
+   "variants": [
+    {
+     "name": "gen",
+     "build": {},
+     "ref": "8980c0f3d1833c10fbd18c70d80688247c3380ed"
+    }
+   ],
+   "steps": [
+    "ktest:gen",
+    "func:gen"
+   ]
+  },
+  {
+   "name": "gate-chain-openbmb-mcpm-strix",
+   "runner": "strix",
+   "card": "loom-fun/openbmb-MiniCPM-V-4.7-1B-F16-loom@aa28b5a33c6efb9841a93663dce774bd1c3230f3",
+   "kit": null,
+   "llamacpp": "b1397",
+   "variants": [
+    {
+     "name": "gen",
+     "build": {},
+     "ref": "8980c0f3d1833c10fbd18c70d80688247c3380ed"
+    }
+   ],
+   "steps": [
+    "ktest:gen",
+    "func:gen"
    ]
   }
  ]
