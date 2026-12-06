@@ -889,6 +889,10 @@ CHOICE("moe.decode.wmma", "str", "0", "MOE_WMMA", kernels=["g_moe_wgu_*", "g_moe
            "16x16x16 WMMA with each half-wave on its own 16 rows; gate/up two waves per 32 columns with silu(g)*u fused, down 64 "
            "columns; live-row dedup scan of moe.decode.dedup. f16 operands instead of int8 activations: numerics move. 1 = every such "
            "kernel, else a comma list of modes or mode:format (gu, dn, gu:q5_k). gfx12 (gen_gemm_rdna4) keeps its own kernels.")
+CHOICE("moe.decode.wmma_dyn", "bool", False, "MOE_WMMA_DYN", kernels=["g_moe_wgu_*", "g_moe_wdn_*"], rows=ROWS_DECODE + ROWS_STREAMS,
+       from_pr="qwen4-ud-mv",
+       doc="With moe.decode.wmma: the dedup count is broadcast through workgroup memory and bounds the chunk loop, so a workgroup "
+           "runs only the passes it has rows for (a non-owner none) instead of every pass predicated. Same arithmetic.")
 CHOICE("moe.decode.act_q8", "bool", True, "MOE_Q8", doc="Decode expert matvecs read int8 activations (with decode.mv.act_q8).", **_MO)
 CHOICE("moe.route.unroll", "int", 4, "MOE_ROUTE_U", doc="Experts per wave scored together in the router.", **_MO)
 CHOICE("moe.route.tokens_per_wg", "int", 0, "ROUTE_TR", doc="Router tokens per workgroup (0: the largest of 1/2/4/8 whose LDS fits 48 KiB).",
