@@ -53,6 +53,10 @@ def generate(n, engine, presence=0.0, frequency=0.0, repeat=1.0, history=()):
 
 
 class Tok:
+    @staticmethod
+    def id_to_token(i):
+        return f"w{i}"
+
     def decode(self, ids, skip_special_tokens=False):
         return "".join(("" if skip_special_tokens else "<e>") if i == EOS else f"w{i} " for i in ids)
 
