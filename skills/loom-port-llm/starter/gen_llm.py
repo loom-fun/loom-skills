@@ -6797,9 +6797,10 @@ def quant_wiring(program):
             return m.group(1)
         return (m.group(1) + f" else {{\n    kernel.launch @g_quant_q8[{rows}, {width}]({rows}, {width}, {x}, {x16}q) : [index, index](index, index, buffer, buffer)\n  }}")
     program = pat.sub(sub, program)
+    hcw = set(_re.findall(r"kernel\.launch @g_hc_\w*q8\w*\[[^\]]*\]\([^)]*?(%\w+16q)\b", program))   # written by the HC kernels
     program = _re.sub(r"(?m)^(\s*)(%\w+16) = buffer\.alloca<global> align\(256\) (%\w+) : buffer$",
                       lambda m: f"{m.group(0)}\n{m.group(1)}{m.group(2)}q = buffer.alloca<global> align(256) {m.group(3)} : buffer"
-                      if m.group(2) + "q" in read else m.group(0), program)
+                      if m.group(2) + "q" in read | hcw else m.group(0), program)
     read = set(_re.findall(r"kernel\.launch @(?:g_mv_\w*_q8\w*|g_moe_gu_\w*_q8_k\w*)\[[^\]]*\]\([^,]+, [^,]+, [^,]+, (%\w+),", program))
     made = set(_re.findall(r"kernel\.launch @g_quant_q8\[[^\]]*\]\([^,]+, [^,]+, [^,]+, (%\w+)\)", program))
     made |= set(_re.findall(r"kernel\.launch @g_hc_\w*q8\w*\[[^\]]*\]\([^)]*?(%\w+16q)\b", program))   # hc_llm: pre / act / mix kernels
