@@ -39,6 +39,18 @@
     "moe.decode.dedup": "gu:q4_k,gu:q6_k,dn:q6_k,dn:q4_k"
    },
    "evidence": "Q6_K gate/up joins the expert dedup (dedup_early gu from the family rule; exact by construction). DevLab Strix Halo run 47712430972 (PR #2171), Loom only, interleaved x3 vs the staged package: decode 75.84 -> 76.17 tok/s (tie), decode_32k 71.46 -> 75.88 (ranges 68.7-71.8 vs 75.8-76.1), c4 159.5 -> 157.6 (noise); kernel tests 167/167. The Q8_0 MTP block stays off (1-row draft loss, family rule evidence). The f16 WMMA expert kernels (moe.decode.wmma) lost here: run 47714382360 decode 75.74 -> 72.57, compare gap 1.34 -> 2.14."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "draft.mtp.couple": "0.55",
+    "draft.mtp.couple_mode": "gumbel"
+   },
+   "evidence": "Gumbel-coupled MTP proposals (mechanism, credits and both cards' A/B numbers: arch/llm/moe/qwen4exp/README.md, \"Sampled decode: Gumbel-coupled MTP proposals\"). This card on DevLab Strix Halo: A/B run 47778804348, sampled decode 68.8 -> 73.7 tok/s, sampled 2k 69.0 -> 72.2, 4 streams 155.5 -> 153.4 (inside its band), greedy 76.5 -> 76.7 at identical acceptance; the shipped build run 47789933449: kernel tests 187/187, sampling gate PASS (first-token TV 0.166, published card 0.089; penalized 0.071; bound 0.234), consistency / spec / golden / agent / agent_think_off / vision PASS. compare FAILs as on the published card (1 of 24 prompts differs from llama.cpp; the greedy path's programs are unchanged by this rule)."
   }
  ]
 }

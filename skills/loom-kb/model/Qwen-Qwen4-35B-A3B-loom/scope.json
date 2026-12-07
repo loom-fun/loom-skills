@@ -97,6 +97,18 @@
     "sampling.defaults": "{\"temperature\":1.0,\"top_p\":0.95,\"top_k\":20}"
    },
    "evidence": "Owner decision (2026-12-06): the authors' recommended sampling is the package default, not greedy. Qwen/Qwen4-35B-A3B recommends temperature 1.0, top_p 0.95, top_k 20, presence_penalty 0 with thinking (its generation_config: 1.0 / 0.95 / 20) and 0.7 / 0.8 / 20 / presence 1.5 without; one default cannot follow the thinking mode, so the package takes the thinking-on values (thinking is the template's default). Same defaults as the UD-Q4_K_XL card on the main org. The sampling gate and every greedy benchmark row send temperature 0 explicitly; the sampled rows send the setting."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "draft.mtp.couple": "0.55",
+    "draft.mtp.couple_mode": "gumbel"
+   },
+   "evidence": "Gumbel-coupled MTP proposals (mechanism, credits and both cards' A/B numbers: arch/llm/moe/qwen4exp/README.md, \"Sampled decode: Gumbel-coupled MTP proposals\"). This card on DevLab Strix Halo: paired A/B run 47768298275, sampled decode 84.2 -> 94.1 tok/s, sampled 2k 85.5 -> 90.2, 4 streams tie, greedy unchanged; the shipped build (23-bit uniform) run 47789933449: kernel tests 259/259, full gates PASS, sampling gate first-token TV 0.068, penalized 0.017 (bound 0.234). Strix Halo only until the R9700 sampling gate passes."
   }
  ]
 }
