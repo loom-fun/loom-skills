@@ -702,6 +702,6 @@ def src_cases(cfg, cases, out, lib=None):
              f'  %e = check.file.read.npy path("hcsrc_prep_e.npy") : {_ty((b * 64,), "i8")}',
              f"  %y = check.generate.fill value(0) : {_ty((b * 64,), 'i8')}",
              f"  kernel.launch @g_prep_bf16c_bf16[%b](%b, %o, %y, %s) : [index](index, i64, {_ty((b * 64,), 'i8')}, {_ty((src.size,), 'i8')})",
-             f"  check.expect.approximate actual(%y) expected(%e) atol(0) rtol(0) nan(different) : {_ty((b * 64,), 'i8')}, {_ty((b * 64,), 'i8')}"]
+             f"  check.expect.bitwise actual(%y) expected(%e) : {_ty((b * 64,), 'i8')}"]
         cases.append("check.case public @hc_src_prep {\n" + "\n".join(L) + "\n  check.return\n}\n")
     return cases
