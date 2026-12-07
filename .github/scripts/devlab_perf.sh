@@ -116,6 +116,9 @@
 #          fullctx:V[:TOKENS]   ctx_admit.py --complete: a request of ~the served context (or TOKENS) is prefilled to the end and answered (fullctx_V*.txt)
 #          fullctxf:V[:TOKENS]  the same with every feature the card advertises (ctx_admit.py --features: thinking, a tool definition, the image
 #                               and its question after the text; then the image question alone): fullctxf_V*.txt / fullctxf_V.json
+#          cancelreuse:V[:TOKENS] cancel_reuse.py: a conversation of ~TOKENS (default 31000) tokens (a long list prompt and its greedy reply)
+#                               cancelled, then a follow-up reusing its prompt cache must be answered and the server stay healthy
+#                               (PASS / FAIL / INCONCLUSIVE when a reply ends before the cancel point)
 #          coldcapacity:V      opt-in experiment: cold sampled memory, exact full-context completion and structured overflow rejection
 #          longout:V[:N]        V served alone: one greedy request with max_tokens N (default: the served preset's max_tokens, at most 8192) is accepted and stops only
 #                               at the cap (r9700_func.py --max-tokens; longout_V.json): the check of a changed max_tokens setting
@@ -1389,6 +1392,11 @@ PY
       step "full-context request with every feature $p1 ${p2:-}"
       (cd "$out" && LOOM_PRESET=${SERVED_PRESET:-} "$T" "$B/ctx_admit.py" "$D/$p1/pkg" "$url" ${p2:+--tokens "$p2"} --complete 3600 --features --out "fullctxf_${p1}.json" 2>&1 | tee "fullctxf_${p1}${p2:+_$p2}.txt" | tail -3)
       res[$s]=$(tail -1 "$out/fullctxf_${p1}${p2:+_$p2}.txt" | cut -c1-200);;
+    cancelreuse)   # cancelreuse:V[:TOKENS]: cancel_reuse.py: a conversation of ~TOKENS (default 31000) tokens cancelled, then a follow-up that reuses its prompt cache must be answered and the server stay healthy
+      serve_alone "$p1" || { res[$s]=ERROR; continue; }
+      step "cancel and reuse $p1 ${p2:-}"
+      (cd "$out" && "$T" "$B/cancel_reuse.py" "$D/$p1/pkg" "$url" ${p2:+--tokens "$p2"} --out "cancelreuse_${p1}.json" 2>&1 | tee "cancelreuse_${p1}.txt" | tail -3)
+      res[$s]=$(tail -1 "$out/cancelreuse_${p1}.txt" | cut -c1-200);;
     coldcapacity)   # explicitly selected experimental step; all ordinary serve/gate/perf paths are unchanged
       capdir="$out/coldcapacity_$p1"
       if COLD_CAPACITY_DIR="$capdir" serve_alone "$p1"; then
