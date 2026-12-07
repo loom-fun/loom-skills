@@ -147,7 +147,7 @@ from card_lib import (DEFAULT_GPU, DRAFTED_ROWS, EVIDENCE_ID, GREEDY_OF, SAMPLED
                       programs_sha256, require_valid, gpu_preset, gpu_preset_name, with_fit_preset, served_context, fit_served_context, upstream_facts, with_gate_features, sampling_gate_failures, write_json,
                       SERVE_HEADROOM, registry, fit_rows, non_targets, load_device_results, validate_device_results, with_device_preset, DEVICE_RESULTS_ID, card_serve_args, quick_start, serves, preset_serve, preset_quick_start,
                       historical_xsj_gate, xsj_enabled, xsj_evidence_errors, xsj_measurement_errors, xsj_vulkan_comparison_errors,
-                      CAVEAT_MAX, DEVICE_RESULTS_DIR, text_errors)
+                      CAVEAT_MAX, DEVICE_RESULTS_DIR, text_errors, GATE_NAMES, note_errors)
 
 
 # ---------------------------------------------------------------- sources
@@ -746,6 +746,8 @@ def cmd_build(a):
                    "source": sources.add(g["source"]), "detail": g.get("detail")}
             if g.get("programs_sha256"):
                 row["programs_sha256"] = g["programs_sha256"]
+            if g.get("note"):
+                row["note"] = g["note"]
             out[name] = row
         return out
     gate_out = {g: gate_rows(G[g]["gates"]) for g in G}
@@ -1037,7 +1039,7 @@ def refused_tokens(rows, package, measured):
             n = None
             if pkg and r.get("nonce"):
                 think = {"on": True, "off": False}.get(r.get("thinking"))
-                msgs = [{"role": "user", "content": long_prompt(k, r["nonce"])}]
+                msgs = [{"role": "user", "content": long_prompt(k, r["nonce"] if k.startswith("decode") else r.get("prefill_nonce", r["nonce"]))}]
                 n = len(pkg.ids(pkg.render_messages(msgs, None, think)))
             prev = out.get(card_key[k])
             out[card_key[k]] = n if prev is None else (prev if n is None else min(prev, n))
@@ -1494,8 +1496,34 @@ def cmd_devices(a):
         print("no device results files")
 
 
+def gate_notes(a):
+    """--note GATE=TEXT [--note-url GATE=URL]: {gate: {text, url}}, reviewed plain-language notes the card shows in the gates' result
+    cells (card_lib.note_errors: one factual sentence; the URL is the evidence behind it)."""
+    def pairs(opt, xs):
+        out = {}
+        for x in xs or []:
+            k, sep, v = x.partition("=")
+            if not sep or not k or not v:
+                sys.exit(f"{opt} {x!r}: expected GATE=VALUE")
+            if k not in GATE_NAMES:
+                sys.exit(f"{opt}: unknown gate {k!r}")
+            if k in out:
+                sys.exit(f"{opt}: {k} given twice")
+            out[k] = v
+        return out
+    texts, urls = pairs("--note", a.note), pairs("--note-url", a.note_url)
+    if set(urls) - set(texts):
+        sys.exit(f"--note-url {', '.join(sorted(set(urls) - set(texts)))}: no --note for that gate")
+    notes = {k: {"text": t, "url": urls.get(k)} for k, t in texts.items()}
+    errs = [e for k, n in notes.items() for e in note_errors(f"--note {k}", n)]
+    if errs:
+        sys.exit("; ".join(errs))
+    return notes
+
+
 def cmd_gates(a):
     src, psha = measurement_identity(a)
+    notes = gate_notes(a)
     out, spec_date, logs = [], None, [a.spec_log] if a.spec_log else []
     for path in a.files:
         gs, time, level = gates_from_file(path, a.time, a.level)
@@ -1503,12 +1531,15 @@ def cmd_gates(a):
             sys.exit(f"{path}: no timestamp in the file; pass --time")
         for n, st, detail in gs:
             out.append({"name": n, "status": st, "level": None if n == "kernel_tests" else level, "time": time,
-                        "source": src, "detail": detail, "programs_sha256": psha})
+                        "source": src, "detail": detail, "programs_sha256": psha, **({"note": notes[n]} if n in notes else {})})
             if n == "spec":
                 spec_date = time[:10]
         if not a.spec_log:
             d = os.path.dirname(os.path.abspath(path))
             logs += [os.path.join(d, "gates_spec.log"), path if path.endswith(".out") else os.path.join(d, "gates.out")]
+    missing = set(notes) - {g["name"] for g in out}
+    if missing:
+        sys.exit(f"--note: {', '.join(sorted(missing))} not in the gate files")
     ev = {"evidence": EVIDENCE_ID, **gpu_key(a, src), "gates": out}
     acc = acceptance(logs) if spec_date and a.source_kind in PERF_SOURCE_KINDS else None
     if acc is not None:
@@ -1969,6 +2000,8 @@ def main(argv=None):
     g.add_argument("--level")
     g.add_argument("--spec-log", help="the spec gate's log with 'acceptance N%% of M proposals' (default: next to FILE)")
     g.add_argument("--fetched-programs", help="programs_sha256 captured by the job (required for XSJ)")
+    g.add_argument("--note", action="append", metavar="GATE=TEXT", help="a plain-language note shown in GATE's result cell (one factual sentence)")
+    g.add_argument("--note-url", action="append", metavar="GATE=URL", help="the evidence link of GATE's note")
     add_source_args(g, "local", xsj=True)
     g.add_argument("-o", required=True)
     r = sub.add_parser("roofline")

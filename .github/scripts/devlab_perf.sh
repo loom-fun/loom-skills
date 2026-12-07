@@ -715,7 +715,9 @@ LSPEC=""
 bc_key() {   # bc_key ENGINE BUILD MODEL CONFIG -> BCA (the cache key arguments of the step $s), BCOK=1; refused (BCOK=0) when the build or GGUF is not identified
   BCOK=0; [ "${BASELINE_CACHE:-1}" = 0 ] && return 1
   [ -n "${2:-}" ] && [ "$2" != - ] && [ -n "${3:-}" ] || return 1
-  BCA=(--engine "$1" --build "$2" --model "$3" --device "$RUNNER" --workload "${s/+s/}" --config "$4" --sampling "${SN:-greedy}"); BCOK=1
+  # a perf.py workload names its prompt set (bench_common.PERF_PROMPT_SET; the 4-stream c4_steady.py steps do not use it): rows of another set miss and are measured once
+  local wl=${s/+s/}; case $wl in llamac4*|gufoc4*) ;; *) wl="$wl;prompts=$("$T" -I -c "import sys; sys.path.insert(0, sys.argv[1]); from bench_common import PERF_PROMPT_SET as p; print(p)" "$B")";; esac
+  BCA=(--engine "$1" --build "$2" --model "$3" --device "$RUNNER" --workload "$wl" --config "$4" --sampling "${SN:-greedy}"); BCOK=1
 }
 bc_try() {   # bc_try -> BCRES (the step's result) and success when the step is settled: a hit restores the rows into out/ ("CACHED ..."), an empty or
   # corrupt entry is an ERROR (never re-measured over it); a miss (or a refresh) fails: the step measures. Every miss is a line of the job summary.
