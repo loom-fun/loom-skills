@@ -5,7 +5,7 @@
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "q6-abl",
+   "name": "q6-base",
    "runner": "strix",
    "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q6_K_XL-loom@bce7cf0138eb7e7dda110cdee9a0e9625b5753fa",
    "memory_bytes": 76000000000,
@@ -16,7 +16,20 @@
      "name": "base",
      "build": {},
      "ref": "eca0fba4d27e3fca1b21a3ee71394174c3cfc29b"
-    },
+    }
+   ],
+   "steps": [
+    "toolsweep:base:3"
+   ]
+  },
+  {
+   "name": "q6-ws0",
+   "runner": "strix",
+   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q6_K_XL-loom@bce7cf0138eb7e7dda110cdee9a0e9625b5753fa",
+   "memory_bytes": 76000000000,
+   "kit": null,
+   "llamacpp": "b1397",
+   "variants": [
     {
      "name": "ws0",
      "build": {
@@ -24,21 +37,60 @@
       "GEMM_XPAD": "0"
      },
      "ref": "eca0fba4d27e3fca1b21a3ee71394174c3cfc29b"
-    },
+    }
+   ],
+   "steps": [
+    "toolsweep:ws0:3"
+   ]
+  },
+  {
+   "name": "q6-fbl",
+   "runner": "strix",
+   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q6_K_XL-loom@bce7cf0138eb7e7dda110cdee9a0e9625b5753fa",
+   "memory_bytes": 76000000000,
+   "kit": null,
+   "llamacpp": "b1397",
+   "variants": [
     {
      "name": "fbl",
      "build": {
       "FALLBACK_LIVE": "1"
      },
      "ref": "eca0fba4d27e3fca1b21a3ee71394174c3cfc29b"
-    },
+    }
+   ],
+   "steps": [
+    "toolsweep:fbl:3"
+   ]
+  },
+  {
+   "name": "q6-dd0",
+   "runner": "strix",
+   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q6_K_XL-loom@bce7cf0138eb7e7dda110cdee9a0e9625b5753fa",
+   "memory_bytes": 76000000000,
+   "kit": null,
+   "llamacpp": "b1397",
+   "variants": [
     {
      "name": "dd0",
      "build": {
       "MOE_DD": "gu:q4_k,dn:q6_k,dn:q4_k"
      },
      "ref": "eca0fba4d27e3fca1b21a3ee71394174c3cfc29b"
-    },
+    }
+   ],
+   "steps": [
+    "toolsweep:dd0:3"
+   ]
+  },
+  {
+   "name": "q6-xp0",
+   "runner": "strix",
+   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q6_K_XL-loom@bce7cf0138eb7e7dda110cdee9a0e9625b5753fa",
+   "memory_bytes": 76000000000,
+   "kit": null,
+   "llamacpp": "b1397",
+   "variants": [
     {
      "name": "xp0",
      "build": {
@@ -48,10 +100,6 @@
     }
    ],
    "steps": [
-    "toolsweep:base:3",
-    "toolsweep:ws0:3",
-    "toolsweep:fbl:3",
-    "toolsweep:dd0:3",
     "toolsweep:xp0:3"
    ]
   }
