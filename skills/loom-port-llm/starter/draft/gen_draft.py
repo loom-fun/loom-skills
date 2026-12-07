@@ -382,9 +382,9 @@ kernel.def export("g_spec_rmsnorm") @g_spec_rmsnorm(%tokens: index) {{
     return "\n".join(T)
 
 
-def _thr(name):
+def _thr(v):
     """A threshold choice's value: unset, 0 or off means off ("")."""
-    v = os.environ.get(name, "").strip()
+    v = v.strip()
     return "" if v.lower() in ("", "off", "false", "no") or float(v) == 0 else v
 
 
@@ -394,7 +394,7 @@ def _thr(name):
 # record's length word, which verification, acceptance and the SDK 0.3 proposal counts read), and later rounds leave
 # its slots alone. Output is unchanged (verification decides every token); the dead slots are padding rows.
 # Same rule as the UD-XL package's qwen38_mtp_proposal_advance_confident (0.85, emit then stop; by sawansri).
-MTP_CONF = _thr("MTP_CONF")
+MTP_CONF = _thr(os.environ.get("MTP_CONF", ""))
 # draft.mtp.conf_cum (MTP_CONF_CUM=1): the stop compares the chain's running product of the drafter's probabilities (the
 # drafter's estimate that every draft so far is accepted) instead of the last draft's own: one unsure draft followed by sure
 # ones keeps going. The product lives in the second half of the confidence buffer.
@@ -405,7 +405,7 @@ MTP_CONF_SPANS = int(os.environ.get("MTP_CONF_SPANS", "0") or 0)
 # draft.mtp.conf_last (MTP_CONF_LAST=q, with MTP_CONF; default off): the final round's draft is dropped when the drafter's
 # probability of it is below q: its span's verified length stops before it. Output is unchanged; the dropped slot is a
 # padding row.
-MTP_CONF_LAST = _thr("MTP_CONF_LAST")
+MTP_CONF_LAST = _thr(os.environ.get("MTP_CONF_LAST", ""))
 
 
 def conf_kernels(rows):

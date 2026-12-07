@@ -1538,6 +1538,7 @@ NOT("sub-knobs of qsa.select.score_qpad, qsa.attend.wg8 and qsa.attend.tile16 fo
     "measured best and no scope sets them", "QSA_SCORE_QPAD_SWAP", "QSA_SCORE_QPAD_D", "QSA_SCORE_QPAD_U", "QSA_SCORE_QPAD_MAX",
     "QSA_WG8_ST", "QSA_WG8_ZERO", "QSA_T16_CAP")
 NOT("timing-only probes of the 8-wave gfx11 attend kernel (kbench; wrong results)", "QSA_WG8_PROBE")
+NOT("diagnostic of draft.mtp.couple: shifts the position the coupled draw keys on (wrong acceptance; no scope sets it)", "MTP_COUPLE_POS")
 NOT("timing-only ablations of the wave-specialized gfx11 chunked GDN kernel gen_gdn_chunk_ws.py (kbench; wrong results)", "GDN_WS_ABL")
 NOT("timing-only ablations of the gfx11 wave-specialised m256 GEMM (kbench; wrong results)", "GEMM_M256_WS_ABL")
 NOT("input path or file selection (not a model-affecting knob)", "CATALOG", "LOOM_SKILLS", "LOOM_KB_ROOT", "LOOM_ROOT", "VENV", "HF", "HF_HOME",
