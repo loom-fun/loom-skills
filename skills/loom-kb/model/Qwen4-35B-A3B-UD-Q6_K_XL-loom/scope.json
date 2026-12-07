@@ -28,6 +28,17 @@
     "exec.no_preset": true
    },
    "evidence": "Owner decision (2026-12-05): Strix Halo only. The weights outside the streamed n-gram table exceed the R9700's 32 GB (UD-Q6_K_XL about 30 GB of 52.2 GB, UD-Q8_K_XL about 40 GB of 62.3 GB, before KV and scratch), so the package carries no R9700 program set."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "moe.decode.dedup": "gu:q4_k,gu:q6_k,dn:q6_k,dn:q4_k"
+   },
+   "evidence": "Q6_K gate/up joins the expert dedup (dedup_early gu from the family rule; exact by construction). DevLab Strix Halo run 47712430972 (PR #2171), Loom only, interleaved x3 vs the staged package: decode 75.84 -> 76.17 tok/s (tie), decode_32k 71.46 -> 75.88 (ranges 68.7-71.8 vs 75.8-76.1), c4 159.5 -> 157.6 (noise); kernel tests 167/167. The Q8_0 MTP block stays off (1-row draft loss, family rule evidence). The f16 WMMA expert kernels (moe.decode.wmma) lost here: run 47714382360 decode 75.74 -> 72.57, compare gap 1.34 -> 2.14."
   }
  ]
 }
