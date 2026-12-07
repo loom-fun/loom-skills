@@ -1469,6 +1469,47 @@ PY
       echo "references: $nref0 cached before gates, $(( nref1 - nref0 )) recorded in this job, vLLM loaded: $vl" | tee "$out/gates_$p1/reference_cache.txt"
       res[$s]=$(grep -h "^GATES" "$out/gates_$p1.out" | tail -1 | cut -c1-300); [ -n "${res[$s]}" ] || res[$s]="rc=$rc"
       [ -f "$out/gates_$p1/reference_cache.txt" ] && res[$s]="${res[$s]} [$(cat "$out/gates_$p1/reference_cache.txt")]";;
+    probegap)   # probegap:V[:DRAWS[:cpu]]  diagnostic (not for merge): the sampling gate's first-token probe prompts on Loom served, llama.cpp GPU,
+      # (cpu) llama.cpp CPU on the GGUF dequantized to f32 (the KL reference's setup), and Loom's prefill / decode logit rows (probe_dump via the Gufo bundle)
+      pst=$out/probe_gap.json; ppy=$here/skills/loom-benchmark/scripts/probe_gap.py
+      serve_alone "$p1" || { res[$s]=ERROR; continue; }
+      step "probegap loom served $p1"
+      "$T" "$ppy" loom "$D/$p1/pkg" "$url" "$pst" --draws "${p2:-1000}" > "$out/probegap_loom.log" 2>&1 || { tail -5 "$out/probegap_loom.log"; res[$s]="ERROR loom"; continue; }
+      tail -6 "$out/probegap_loom.log"
+      llama_up || { res[$s]="ERROR llama_up"; continue; }
+      step "probegap llama.cpp GPU"
+      "$T" "$ppy" llama "$lurl" "$pst" llama_gpu > "$out/probegap_llama.log" 2>&1 || { tail -5 "$out/probegap_llama.log"; res[$s]="ERROR llama"; continue; }
+      tail -6 "$out/probegap_llama.log"
+      free_gpu
+      if [ "${p3:-}" = cpu ]; then
+        step "probegap llama.cpp CPU f32"
+        kw=$D/kl; mkdir -p "$kw"
+        [ -x "$kw/venv/bin/python" ] || { python3 -m venv "$kw/venv" && "$kw/venv/bin/pip" -q install "gguf==0.19.0" "numpy>=2" >/dev/null; }
+        echo "free disk $(df -Ph "$kw" | awk 'NR==2 {print $4}'), MemAvailable $(awk '/MemAvailable/ {print int($2/1048576)}' /proc/meminfo) GiB"
+        t0=$(date +%s); "$kw/venv/bin/python" "$here/skills/loom-benchmark/scripts/kl/kl_f32.py" "$gguf" "$kw/f32.gguf" --jobs 8 > "$out/probegap_f32.log" 2>&1 \
+          || { tail -5 "$out/probegap_f32.log"; res[$s]="ERROR kl_f32"; continue; }
+        echo "kl_f32 $(( $(date +%s) - t0 )) s"; tail -1 "$out/probegap_f32.log"
+        LLAMACPP_DIR=${LLAMACPP_DIR:-$("$B/fetch_llamacpp.sh" "$WORK/llamacpp" "$tag" | tail -1)}; export LLAMACPP_DIR
+        LD_LIBRARY_PATH=$LLAMACPP_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} LLAMA_HC_NORM_F16=0 LLAMA_HC_GATE_F16=0 LLAMA_HC_MIX_F16=0 LLAMA_MOE_F16=0 LLAMA_GDN_NORM_F16=0 LLAMA_BF16_TWINS=0 \
+          "$LLAMACPP_DIR/llama-server" -m "$kw/f32.gguf" --port 8199 --host 127.0.0.1 -c 1024 -np 1 -b 1024 -ub 1024 --device none -ngl 0 -t "$(nproc)" \
+          -ctk f32 -ctv f32 -fa off --jinja > "$out/probegap_cpu_server.log" 2>&1 & cpid=$!
+        for _ in $(seq 1 720); do curl -sf http://127.0.0.1:8199/health >/dev/null 2>&1 && break; kill -0 $cpid 2>/dev/null || break; sleep 5; done
+        t0=$(date +%s); "$T" "$ppy" llama http://127.0.0.1:8199 "$pst" llama_cpu_f32 > "$out/probegap_cpu.log" 2>&1; crc=$?
+        echo "cpu f32 queries $(( $(date +%s) - t0 )) s rc $crc"; tail -6 "$out/probegap_cpu.log"
+        kill $cpid 2>/dev/null; wait $cpid 2>/dev/null; rm -f "$kw/f32.gguf"
+      fi
+      if gufo_bundle; then
+        step "probegap probe_dump $p1"
+        kw=$D/kl; mkdir -p "$kw"
+        ext=${KL_EXT:-loom-fun/loom-gufo-extension@45b2bc0062e73d9fcce8d3d71be9a85a2bfe448f}
+        curl -fsSL --retry 3 "https://raw.githubusercontent.com/${ext%@*}/${ext#*@}/loom-embed/loom_text_embed.h" -o "$kw/loom_text_embed.h" \
+          && cc -O2 -o "$kw/probe_dump" "$here/skills/loom-benchmark/scripts/kl/probe_dump.c" -I "$kw" -L "$GUFO_BUNDLE/lib" -l:libloom_text_embed.so -lm -Wl,--allow-shlib-undefined \
+          && "$T" "$ppy" dumpin "$pst" "$kw/probe_in.bin" \
+          && "$GUFO_BUNDLE/lib/ld-linux-x86-64.so.2" --library-path "$GUFO_BUNDLE/lib" "$kw/probe_dump" "$D/$p1/pkg" "$(pkg_preset "$D/$p1/pkg/model.json")" \
+               "$kw/probe_in.bin" "$out/probe_rows.bin" > "$out/probegap_dump.log" 2>&1
+        echo "probe_dump rc $?"; tail -3 "$out/probegap_dump.log"
+      else echo "probegap: no gufo bundle (no prefill rows)"; fi
+      res[$s]="PROBEGAP done: $(ls "$out"/probe_gap.json "$out"/probe_rows.bin 2>/dev/null | xargs -n1 basename | tr '\n' ' ')";;
     klref)   # klref:SHARD  the KL gate's f32 reference of corpus shard SHARD (CPU only: kl/kl_job.sh ref; out/ref_shardN.npz)
       free_gpu
       LLAMACPP_DIR=${LLAMACPP_DIR:-$("$B/fetch_llamacpp.sh" "$WORK/llamacpp" "$tag" | tail -1)}; export LLAMACPP_DIR

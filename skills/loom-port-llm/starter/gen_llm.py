@@ -8442,7 +8442,7 @@ if __name__ == "__main__":
                                    for fmt, K, sw, R, TG in sorted(USED_MVQ))
         program = (quant_wiring_mtp_only(program) if MTP_ONLY_Q8 else
                    quant_wiring_per_program(program) if os.environ.get("ACT_Q8_PER_PROGRAM", "0") == "1" else quant_wiring(program))
-        if head_fmt in IQ_FMTS:
+        if head_fmt in IQ_FMTS and os.environ.get("HEAD_Q8", "1") == "1":   # HEAD_Q8=0 (experiment): the verified head keeps f32 activations
             COMMON += "".join(head_mv(tg, head_fmt, iq=True) for tg in (1, 4, 8, 16))
             program = head_wiring(program)
         if spec_kernels and "phead" in gfacts and (head_fmt in IQ_FMTS or PH_ONLY):   # the proposals' head: the Q4_0 copy's variants
