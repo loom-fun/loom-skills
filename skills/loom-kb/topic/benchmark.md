@@ -3,6 +3,7 @@
 ## Contents
 
 - How golden.py and compare.py work, and how to read a divergence
+- KL accuracy gate (numerics-moving changes)
 - Hugging Face model card (loom-fun repos)
 
 ## How golden.py and compare.py work, and how to read a divergence
