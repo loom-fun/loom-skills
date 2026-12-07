@@ -1,11 +1,12 @@
 {
- "_comment": "UD-Q8 decode accuracy: the hyper-connection mixer matvecs with f32 activations (HC_DEC_F32, experiment) vs their int8 activations (the five-launch chain HC_DECODE_FUSED=0, bit-identical to the card's fused mixer), vs the f32 reference, shards 0 and 1",
+ "_comment": "UD-Q8: f32-activation HC mixers (HC_DEC_F32 + the five-launch chain): KL of the mixer weight format (q4_0 sensitivity), with f32 expert activations too, and decode speed vs the card",
  "card": "loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom@3eb8479006d73064fc588fe17e702dab8ee476b4",
  "kit": null,
  "llamacpp": "b1397",
+ "memory_bytes": 110000000000,
  "jobs": [
   {
-   "name": "q8hc-0",
+   "name": "q8hc2-kl0",
    "runner": "strix",
    "bundle": {
     "run": "46554793632"
@@ -15,9 +16,10 @@
      "name": "card"
     },
     {
-     "name": "hcchain",
+     "name": "hcf32",
      "build": {
-      "HC_DECODE_FUSED": "0"
+      "HC_DECODE_FUSED": "0",
+      "HC_DEC_F32": "1"
      },
      "build_args": [
       "--slug",
@@ -25,10 +27,23 @@
      ]
     },
     {
-     "name": "hcf32",
+     "name": "hcf32q4",
      "build": {
       "HC_DECODE_FUSED": "0",
-      "HC_DEC_F32": "1"
+      "HC_DEC_F32": "1",
+      "HC_WEIGHTS": "q4_0"
+     },
+     "build_args": [
+      "--slug",
+      "Qwen4-35B-A3B-UD-Q8_K_XL-loom"
+     ]
+    },
+    {
+     "name": "hcf32moe",
+     "build": {
+      "HC_DECODE_FUSED": "0",
+      "HC_DEC_F32": "1",
+      "MOE_Q8": "0"
      },
      "build_args": [
       "--slug",
@@ -38,31 +53,17 @@
    ],
    "steps": [
     "klref:0",
-    "kl:card:decode",
-    "kl:hcchain:decode",
     "kl:hcf32:decode",
-    "kl:hcf32:prefill"
+    "kl:hcf32q4:decode",
+    "kl:hcf32moe:decode"
    ]
   },
   {
-   "name": "q8hc-1",
+   "name": "q8hc2-perf",
    "runner": "strix",
-   "bundle": {
-    "run": "46554793632"
-   },
    "variants": [
     {
      "name": "card"
-    },
-    {
-     "name": "hcchain",
-     "build": {
-      "HC_DECODE_FUSED": "0"
-     },
-     "build_args": [
-      "--slug",
-      "Qwen4-35B-A3B-UD-Q8_K_XL-loom"
-     ]
     },
     {
      "name": "hcf32",
@@ -77,11 +78,20 @@
     }
    ],
    "steps": [
-    "klref:1",
-    "kl:card:decode",
-    "kl:hcchain:decode",
-    "kl:hcf32:decode",
-    "kl:hcf32:prefill"
+    "perf:card:1",
+    "perf:hcf32:1",
+    "perf:card:1",
+    "perf:hcf32:1",
+    "perf:card:1",
+    "perf:hcf32:1",
+    "perf:card:1:long",
+    "perf:hcf32:1:long",
+    "perf:card:1:long",
+    "perf:hcf32:1:long",
+    "c4:card",
+    "c4:hcf32",
+    "c4:card",
+    "c4:hcf32"
    ]
   }
  ]
