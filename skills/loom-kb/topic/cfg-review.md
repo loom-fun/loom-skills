@@ -48,8 +48,9 @@ recent llama.cpp; older trees have it in `src/llama-model.cpp`). Check these fie
     with thinking on, `reasoning_separator` before the tools text / system message): build.py advertises
     those efforts (plus none = thinking off) and `chat_begin` renders the request effort's text. A template that prints
     its lead with thinking off too (Qwen4: "Reasoning effort is set to off.") gets `reasoning_off_text` ("off."), and
-    every effort value that renders as thinking off gets `thinking_off_efforts` (["off"]); without them Qwen4 printed
-    "Reasoning effort is set to " and nothing after it, and the gates passed because llama.cpp was fed the same text.
+    every effort value that renders as thinking off gets `thinking_off_efforts` (["off"], top-level or in
+    `chat_template_kwargs`). The goldens feed llama.cpp the kit's rendering, so only `chat_probe --verify` (and
+    tests/test_qwen4_chat_render.py for Qwen4) sees a thinking-off line the kit gets wrong.
 
   **History reuse depends on the canonical rendering.** `complete_text` must store the turn as the
   template re-renders it, not as the model generated it. Two trials failed `reuse_ok` here: a model

@@ -10,7 +10,6 @@ import hashlib
 import json
 import math
 import os
-import re
 import subprocess
 import sys
 import time
@@ -138,40 +137,6 @@ def no_dummy_prefix(tok):
     return Tokenizer.from_str(json.dumps(spec)) if changed else tok
 
 
-CURRENT_DATE = re.compile(r"Current date: [^\n]*\n")
-
-
-def template_compare(T, chat, messages, tools=None, enable_thinking=None):
-    """(ok, detail): chat_probe.simulate vs the chat template T (chat_probe.Template) on one conversation, by chat_probe.compare
-    (the kit's: LOOM_KIT). simulate gets the messages as the client sent them; tool-call arguments go to the template parsed, as llama.cpp's server passes them, through the kit's
-    chat_probe.template_messages when it has one (gpt-oss: reasoning_content as thinking). The template's
-    "Current date: ..." line is left out when that alone differs (the control program has no clock: a deliberate deviation of
-    the glimmer and gpt-oss kits). ok None: a kit without compare, or the template refuses the request."""
-    if not hasattr(chat_probe, "compare"):
-        return None, "the kit's chat_probe has no compare()"
-    def parsed(m):
-        calls = [{**c, "function": {**c["function"], "arguments": json.loads(c["function"]["arguments"])}}
-                 if isinstance(c.get("function", {}).get("arguments"), str) else c for c in m.get("tool_calls") or []]
-        return {**m, "tool_calls": calls} if calls else m
-    to_template = getattr(chat_probe, "template_messages", lambda m: m)   # a kit whose llama.cpp handler rewrites them (gpt-oss)
-    class View:   # the template as llama.cpp renders it for the kit, optionally without its Current date line
-        def __init__(self, dateless):
-            self.dateless = dateless
-        def render(self, messages, *args, **kw):
-            text = T.render(to_template([parsed(m) for m in messages]), *args, **kw)
-            return CURRENT_DATE.sub("", text) if self.dateless else text
-    msgs, kw = messages, {} if enable_thinking is None else {"enable_thinking": enable_thinking}
-    try:
-        _, ok, detail = chat_probe.compare(View(False), chat, "", msgs, tools, kw)
-        if ok is False:
-            _, dateless, _ = chat_probe.compare(View(True), chat, "", msgs, tools, kw)
-            if dateless:
-                return True, "exact without the template's Current date line"
-    except Exception as e:   # noqa: BLE001 (the template's raise_exception, or jinja it cannot run)
-        return None, f"template refuses: {e}"
-    return ok, detail
-
-
 class Package:
     def __init__(self, path):
         from tokenizers import Tokenizer
@@ -201,30 +166,6 @@ class Package:
     def render_messages(self, messages, tools=None, enable_thinking=None):
         """control.loom's rendering of a conversation (chat_begin + messages + chat_end)."""
         return chat_probe.simulate(self.chat, messages, tools, gen=True, enable_thinking=enable_thinking)
-
-    def template(self):
-        """chat_probe.Template of the package GGUF's own tokenizer.chat_template: the reference render_messages models
-        (chat_probe.verify checked the model against it at port time, on the probe conversations only). None without a
-        GGUF, a template or the gguf package."""
-        if not hasattr(self, "_template"):
-            self._template = None
-            try:
-                import gguf
-                f = gguf.GGUFReader(self.cfg["gguf"]).fields.get("tokenizer.chat_template")
-                if f is not None:
-                    self._template = chat_probe.Template(f.contents(), self.chat.get("bos", ""), "")
-            except (ImportError, KeyError, OSError, ValueError):
-                pass
-        return self._template
-
-    def template_check(self, messages, tools=None, enable_thinking=None):
-        """(ok, detail): render_messages (what control.loom renders, and what the gates tokenize as the reference) vs the
-        GGUF's own chat template on this conversation (template_compare). ok None: nothing to compare with (no template)
-        or the template refuses the request."""
-        T = self.template()
-        if T is None:
-            return None, "no GGUF chat template to compare with"
-        return template_compare(T, self.chat, messages, tools, enable_thinking)
 
     def ids(self, text):
         return self.tok.encode(text, add_special_tokens=False).ids

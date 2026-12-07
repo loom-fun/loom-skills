@@ -3,8 +3,8 @@ template: chat_probe.simulate (the model of the generated control.loom) on each 
 jinja template from the package's GGUF dump, for reasoning_effort low / high / xhigh / off and enable_thinking on / off, on
 plain chat, multi-turn, tool-calling and image conversations.
 
-Thinking off once rendered "Reasoning effort is set to <|im_end|>" (no "off."): reasoning_instructions has no "off" entry, and
-control.loom printed nothing in its place. chat.reasoning_off_text is that text, and build.py prints it with thinking off.
+Thinking off is chat.reasoning_off_text ("off." after the lead "Reasoning effort is set to "): reasoning_instructions has no
+"off" entry, and build.py prints that text with thinking off.
 
 Image parts are modeled as gen_chat_vision.py renders them: img_begin + the image's tokens + img_end, text parts joined with a
 newline between two text parts and none next to an image (llama.cpp server). The template prints <|image_pad|> for the image;
@@ -99,27 +99,6 @@ class Qwen4ChatRender(unittest.TestCase):
             bad = [(n, d) for n, ok, d in self.cp.verify(gguf_stub.chat_template(slug), cfg["chat"], cfg["chat"].get("bos", ""), "")
                    if ok is False]
             self.assertEqual(bad, [], slug)
-
-    def test_gate_template_check(self):
-        """The agent and vision gates' template check (bench_common.template_compare) fails the old chat block (no
-        reasoning_off_text, the generator's rendering before this fix) with thinking off, and passes the fixed one on an
-        agent turn whose tool-call arguments are a JSON string, as the server returns them."""
-        sys.path.insert(0, str(ROOT / "skills/loom-benchmark/scripts"))
-        try:
-            import bench_common
-        except ModuleNotFoundError as e:
-            raise unittest.SkipTest(f"bench_common needs {e.name}")
-        msgs = [{"role": "system", "content": "Use the tools."}, {"role": "user", "content": "Weather in Paris?"},
-                {"role": "assistant", "content": "", "reasoning_content": "Need it.", "tool_calls": [
-                    {"id": "c0", "type": "function", "function": {"name": "get_weather", "arguments": '{"city": "Paris"}'}}]},
-                {"role": "tool", "tool_call_id": "c0", "content": '{"temp_c": 18}'}]
-        for slug in SLUGS:
-            cfg, T = self.pkgs[slug]
-            old = {k: v for k, v in cfg["chat"].items() if k != "reasoning_off_text"}
-            with self.subTest(slug=slug):
-                self.assertIs(bench_common.template_compare(T, old, msgs, self.cp.TOOLS, False)[0], False)
-                for thinking in (None, True, False):
-                    self.assertEqual(bench_common.template_compare(T, cfg["chat"], msgs, self.cp.TOOLS, thinking), (True, "exact"))
 
 
 if __name__ == "__main__":

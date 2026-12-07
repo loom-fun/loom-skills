@@ -328,14 +328,20 @@ def derive(template_text, bos="", eos=""):
     # with thinking on): the system-block probes below render with thinking off (kw0), where they vanish.
     efforts = reasoning_heads(T)
     off_effort = off_is_effort(T, efforts)
-    if efforts:   # reasoning_effort values the template renders as thinking off (Qwen4: "off", unsloth's also "minimal")
-        user1, offs = [{"role": "user", "content": "USERPROBE1"}], []
-        plain = T.render(user1, gen=True, enable_thinking=False)
+    user1, offs = [{"role": "user", "content": "USERPROBE1"}], []
+    plain = T.render(user1, gen=True, enable_thinking=False) if efforts else None
+    # reasoning_effort values the template renders exactly as thinking off (Qwen4: "off"); none when the template
+    # ignores enable_thinking (its default effort would render as "thinking off" too)
+    try:
+        toggles = efforts and plain != T.render(user1, gen=True, enable_thinking=True)
+    except (ProbeError, jinja2.TemplateError):
+        toggles = True
+    if toggles:
         for e in [*EFFORT_LEVELS, "off"]:
             try:
                 if e != "none" and T.render(user1, gen=True, reasoning_effort=e) == plain:
                     offs.append(e)
-            except ProbeError:
+            except (ProbeError, jinja2.TemplateError):
                 pass
         if offs:
             chat["thinking_off_efforts"] = offs

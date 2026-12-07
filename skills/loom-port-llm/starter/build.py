@@ -645,8 +645,8 @@ def patch_history_close(text):
 
 def patch_thinking_off_efforts(text, names):
     """control.loom for templates whose reasoning_effort values NAMES also turn thinking off, as "none" does
-    (chat.thinking_off_efforts, Qwen4: "off", "minimal"; the template renders them as its thinking-off prompt).
-    Without the field control.loom is unchanged."""
+    (chat.thinking_off_efforts, Qwen4: "off"; the template renders them as its thinking-off prompt), whether the request
+    sends reasoning_effort at the top level or in chat_template_kwargs. Without the field control.loom is unchanged."""
     defs = "".join(f'\nglobal.rodata.def @effort_off_{i} = bytes("{hx(n)}")\n' for i, n in enumerate(names))
     text = sub(text, 'global.rodata.def @effort_none = bytes("6e6f6e65")\n', 'global.rodata.def @effort_none = bytes("6e6f6e65")\n' + defs)
     body = "      %is_none_0 = func.call @equal(%value, %none) : (buffer, buffer) -> (i1)\n"
@@ -655,7 +655,22 @@ def patch_thinking_off_efforts(text, names):
                  f"      %is_off_{i} = func.call @equal(%value, %off_{i}) : (buffer, buffer) -> (i1)\n"
                  f"      %is_none_{i + 1} = scalar.ori %is_none_{i}, %is_off_{i} : i1\n")
     body += f"      %is_none = scalar.ori %is_none_{len(names)}, %is_none_{len(names)} : i1\n"
-    return sub(text, "      %is_none = func.call @equal(%value, %none) : (buffer, buffer) -> (i1)\n", body)
+    text = sub(text, "      %is_none = func.call @equal(%value, %none) : (buffer, buffer) -> (i1)\n", body)
+    # chat_template_kwargs.reasoning_effort selects thinking too (the template reads it as reasoning_effort; a top-level
+    # reasoning_effort still wins, as in @reasoning_instructions): "off" there turns thinking off.
+    return sub(text, KWARGS_EFFORT_ANCHOR, """  %think2e = scf.if %fk -> (i1) {
+    %f2e, %b2e, %l2e, %t2e = func.call @json_lookup(%request, %bk, %lk, %effort_key) : (buffer, i64, i64, buffer) -> (i1, i64, i64, i64)
+    %kwargs_effort_string = scalar.cmpi eq, %t2e, %string_type : i64
+    %use_kwargs_effort = scalar.andi %f2e, %kwargs_effort_string : i1
+    %value = func.call @thinking_value(%request, %use_kwargs_effort, %b2e, %l2e, %t2e, %true, %think2) : (buffer, i1, i64, i64, i64, i1, i1) -> (i1)
+    scf.yield %value : i1
+  } else {
+    scf.yield %think2 : i1
+  }
+""" + KWARGS_EFFORT_ANCHOR.replace("%true, %think2)", "%true, %think2e)"))
+
+
+KWARGS_EFFORT_ANCHOR = "  %think3 = func.call @thinking_value(%request, %use_effort, %be, %le, %te, %true, %think2) : (buffer, i1, i64, i64, i64, i1, i1) -> (i1)\n"
 
 
 def patch_tools_compact(text):
