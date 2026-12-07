@@ -60,11 +60,14 @@
     "served_context": {"type": "integer", "description": "Tokens per request this GPU serves when its memory budget holds less KV cache than the native context needs; the same package serves it, --memory_bytes bounds the pool. Absent: the native context."},
     "bench_setup": {"type": "object", "additionalProperties": false, "required": ["where", "machine", "power_mode"], "description": "Where this GPU's performance rows are measured, from the card's repo-tracked entry (.github/nightly-models.json \"bench\"), stamped by make_info.py build: a named local machine at a named power mode. Absent: AMD DevLab Dispatch runners at the device's default power mode. Every shown timing must come from this setup (card_lib.bench_setup_errors).", "properties": {"where": {"enum": ["local"]}, "machine": {"type": "string"}, "power_mode": {"type": "string"}, "notes": {"type": "string"}}},
     "serve_args": {"type": "array", "items": {"type": "string"}, "description": "The loom-serve flags this GPU is served with for this package (fleet/devices data file: its measured memory budget, state slab ...); they replace the GPU's registry flags in the Quick start. Present (even empty) on a GPU whose data file says the package fits, so the card shows its Quick start block before any performance row exists."},
-    "quick_start": {"type": "object", "required": ["preset", "device", "args"], "additionalProperties": false, "description": "How the card's Quick start serves the package on this GPU: the preset loom-fetch takes, the loom-serve --device URI and every other loom-serve flag after --model. Present on each GPU the card shows a Quick start for.",
-     "properties": {
-      "preset": {"type": ["string", "null"], "description": "The model.json preset to serve (loom-fetch REPO:PRESET, loom-serve --preset); null when the package has none"},
-      "device": {"type": "string", "description": "The loom-serve --device URI; a launcher that selects its own GPU keeps this URI's query (the completion wait the performance rows are measured with)"},
-      "args": {"type": "array", "items": {"type": "string"}, "description": "The loom-serve flags after --model and --device, in order, unquoted"}}},
+    "quick_start": {"$ref": "#/$defs/quick_start"},
+    "presets": {"type": "object", "description": "Presets of model.json this GPU serves with their own loom-serve pool flags (llm_config.json serve.presets.<name>, e.g. a 1M-context preset on the elastic pool beside a fixed-pool default), each with its Quick start and the rows measured on it (make_info.py perf --preset).",
+     "additionalProperties": {"type": "object", "required": ["context", "quick_start"], "additionalProperties": false, "properties": {
+      "context": {"type": "integer", "description": "The preset's context_capacity (tokens per request)"},
+      "quick_start": {"$ref": "#/$defs/quick_start"},
+      "session": {"$ref": "#/$defs/session"},
+      "full_context": {"type": "object", "required": ["tokens", "context", "seconds", "source"], "additionalProperties": false, "description": "A request that filled the preset's context completed (ctx_admit.py on DevLab, make_info.py perf --preset --fullctx-log)",
+       "properties": {"tokens": {"type": "integer"}, "context": {"type": "integer"}, "seconds": {"type": "number"}, "source": {"type": "string"}}}}}},
     "shares_section_with": {"type": "string", "description": "A GPU whose performance section this GPU shares (the same programs on the same silicon): the card prints one section headed with both names and no table of its own (fleet/devices flag share_section_with)."},
     "remeasure": {"type": "object", "required": ["date", "source", "band", "programs_sha256", "compared_programs", "result"], "additionalProperties": false,
      "description": "A same-runner A/B (make_info.py remeasure, from strix_ab_compare.py) that re-measured this GPU on this package against the build whose performance sessions the card shows: every card metric within +-band. Sessions measured on compared_programs then stand for programs_sha256 (not marked as another build); the card says so in one line. Optional key.",
@@ -133,7 +136,7 @@
                               "loom_load": {"enum": ["preset", "nodraft"], "description": "streams4: the Loom load measured: the shipped preset (methodology rule 4; its drafting gate decides per stream count) or the draft_depth 0 variant (devlab_perf.sh c4:nodraft). Absent: not recorded (a run measured before the rule)"},
     "loom_drafted": {"type": "boolean", "description": "streams4: whether the Loom run drafted (acceptance reported, or one token per event on every stream). Absent: the log cannot tell"},
     "baseline_drafting": {"$ref": "#/$defs/baseline_drafting"}, "baseline_alternative": {"$ref": "#/$defs/baseline_alternative"},
-                              "baseline_from": {"type": "object", "required": ["date", "source"], "description": "Present when this row's llama.cpp value was measured in another job than the Loom value (a Loom-only job, make_info.py perf --baseline-from-info): the date and source id of the session that measured it. Absent: both come from this session (the same job).", "properties": {"date": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}, "source": {"type": "string"}}}}
+                              "baseline_from": {"type": "object", "required": ["date", "source"], "description": "Present when this row's llama.cpp value was measured in another job than the Loom value (a Loom-only job, make_info.py perf --baseline-from-info): the date and source id of the session that measured it. Absent: both come from this session (the same job).", "properties": {"date": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}, "source": {"type": "string"}, "cached": {"type": "boolean", "description": "true: the value was restored from the baseline cache (methodology rule 17): measured once in that run, reused"}}}}
               }
              }
             }
@@ -236,6 +239,11 @@
     "basis": {"type": "string"}
    }
   },
+  "quick_start": {"type": "object", "required": ["preset", "device", "args"], "additionalProperties": false, "description": "How the card's Quick start serves the package on this GPU: the preset loom-fetch takes, the loom-serve --device URI and every other loom-serve flag after --model. Present on each GPU the card shows a Quick start for.",
+     "properties": {
+      "preset": {"type": ["string", "null"], "description": "The model.json preset to serve (loom-fetch REPO:PRESET, loom-serve --preset); null when the package has none"},
+      "device": {"type": "string", "description": "The loom-serve --device URI; a launcher that selects its own GPU keeps this URI's query (the completion wait the performance rows are measured with)"},
+      "args": {"type": "array", "items": {"type": "string"}, "description": "The loom-serve flags after --model and --device, in order, unquoted"}}},
   "session": {
    "type": "object", "required": ["date", "source", "runs", "metrics"],
    "properties": {
@@ -267,7 +275,7 @@
     "baseline_from": {
      "type": "object", "required": ["date", "source"],
      "description": "Present when this row's llama.cpp value was measured in another job than the Loom value (a Loom-only job, make_info.py perf --baseline-from-info): the date and source id of the session that measured it. Absent: both come from this session (the same job).",
-     "properties": {"date": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}, "source": {"type": "string"}}
+     "properties": {"date": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}, "source": {"type": "string"}, "cached": {"type": "boolean", "description": "true: the value was restored from the baseline cache (methodology rule 17): measured once in that run, reused"}}
     },
     "loom_load": {"enum": ["preset", "nodraft"], "description": "streams4: the Loom load measured: the shipped preset (methodology rule 4; its drafting gate decides per stream count) or the draft_depth 0 variant (devlab_perf.sh c4:nodraft). Absent: not recorded (a run measured before the rule)"},
     "loom_drafted": {"type": "boolean", "description": "streams4: whether the Loom run drafted (acceptance reported, or one token per event on every stream). Absent: the log cannot tell"},
@@ -286,6 +294,8 @@
     "date": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
     "source": {"type": "string"},
     "detail": {"type": ["string", "null"], "description": "a count from the gate's own output (e.g. 66/66), or null"},
+    "note": {"type": "object", "required": ["text", "url"], "additionalProperties": false, "description": "a reviewed plain-language note shown in the gate's result cell (make_info.py gates --note / --note-url)",
+     "properties": {"text": {"type": "string"}, "url": {"type": ["string", "null"]}}},
     "programs_sha256": {"type": ["string", "null"]}
    }
   },

@@ -9,6 +9,10 @@ prefill takes. A card must not claim a context its server refuses.
 usage: ctx_admit.py PKG LOOM_URL [--out FILE] [--wait 120] [--tokens N] [--complete [SECONDS]]
 (--tokens: a prompt of N tokens instead of the native context; --complete: do not cancel, wait for the one-token answer of the full prefill
 (default 1800 s) and print "COMPLETED ..." or the failure: a full-context request that really finishes, not only one that starts)
+--features (with --complete): the full-context request uses every feature the card advertises: the template's default thinking, a
+tool definition, and (a package with image input) the vision gate's "shapes" image and question after the text; it must finish
+with an answer about the image (vision_golden.about_shapes), then the image question alone on the same server must too.
+Every request is greedy (temperature 0): a package's sampling defaults do not apply.
 Prints "ADMITTED n tokens (...)" or "REFUSED n tokens: HTTP ...". Exit status 1 on a refusal or no answer.
 """
 import argparse
@@ -33,6 +37,7 @@ def main():
     ap.add_argument("--over-capacity", action="store_true", help="check rejection above capacity and a healthy follow-up")
     ap.add_argument("--wait", type=float, default=120, help="seconds to wait for an admission or a refusal")
     ap.add_argument("--complete", type=float, nargs="?", const=1800, default=None, help="wait this long (default 1800 s) for the request to finish instead of cancelling it")
+    ap.add_argument("--features", action="store_true", help="with --complete: thinking, a tool definition and the image (package with image input); the answer must be about the image")
     a = ap.parse_args()
     P = Package(a.pkg)
     card = json.load(open(os.path.join(a.pkg, "model.json")))
@@ -40,6 +45,11 @@ def main():
     context = (presets.get(a.preset) or next(iter(presets.values())))["execution"]["context_capacity"]
     thinking = False if P.chat.get("thinking") == "toggle" else None
     extra = {"chat_template_kwargs": {"enable_thinking": False}} if thinking is False else {}
+    extra["temperature"] = 0   # greedy whatever the package's sampling defaults
+    if a.features and a.complete is None:
+        ap.error("--features needs --complete")
+    if a.features:
+        sys.exit(features(a, P, card, context))
     overhead = len(P.ids(P.render_messages([{"role": "user", "content": "x"}], None, thinking)))
     n = context + 1000 if a.over_capacity else a.tokens or context - 1 - overhead - 64
     ids = P.ids(doc(32000))
@@ -121,6 +131,63 @@ def main():
     if a.out:
         json.dump({"admitted": admitted, "tokens": n, "context": context, "detail": msg}, open(a.out, "w"), indent=1)
     sys.exit(0 if admitted else 1)
+
+
+TOOL = {"type": "function", "function": {"name": "get_weather", "description": "Current weather of a city.",
+        "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}
+
+
+def features(a, P, card, context):
+    """--complete --features: one request of ~the served context with thinking (the template default), a tool definition and, when the
+    package takes images, the "shapes" image and question after the text. Exit status 0 when it finishes with an answer about the image
+    (a text-only package: any non-empty answer) and the image question alone then passes on the same server."""
+    image = bool((card.get("services") or {}) and any("image" in (s.get("components") or {}) for s in card["services"].values()))
+    if image:
+        import vision_golden as vg
+        im = vg.builtin_images()["shapes"]
+        im = im[0] if isinstance(im, tuple) else im
+        image_part = {"type": "image_url", "image_url": {"url": vg.data_url(im)}}
+        question, judge = vg.SHAPES_QUESTION, vg.about_shapes
+    else:
+        image_part, question, judge = None, "Answer in one sentence: what is the text above about?", lambda r: bool((r or "").strip())
+    max_tokens = 1024
+    reserve = 4096 + max_tokens   # the image's tokens, the tool definition and the template
+    n = a.tokens or context - reserve
+    ids = P.ids(doc(32000))
+    while len(ids) < n:
+        ids = ids + ids
+    filler = P.tok.decode(ids[:n])
+
+    def ask(parts, label):
+        t0 = time.time()
+        body = {"model": P.model_id, "messages": [{"role": "user", "content": parts}], "max_tokens": max_tokens, "temperature": 0,
+                "tools": [TOOL]}
+        try:
+            r = requests.post(a.url + "/v1/chat/completions", timeout=(30, a.wait + a.complete + 600), json=body)
+            j = r.json()
+        except Exception as e:
+            return False, f"{label}: no answer ({str(e)[:200]})"
+        if r.status_code != 200:
+            return False, f"{label}: HTTP {r.status_code} {str(j)[:200]}"
+        m = j["choices"][0]["message"]
+        reply = (m.get("reasoning_content") or "") + "\n" + (m.get("content") or "")
+        ok = judge(m.get("content") or "") or judge(reply)
+        usage = j.get("usage") or {}
+        return ok, (f"{label}: {'PASS' if ok else 'FAIL'} in {time.time() - t0:.0f}s, prompt {usage.get('prompt_tokens')} tokens, "
+                    f"finish {j['choices'][0].get('finish_reason')}, answer {(m.get('content') or '').strip()[:160]!r}")
+
+    text = filler + "\n\n" + question
+    parts = [{"type": "text", "text": filler + "\n\n"}, image_part, {"type": "text", "text": question}] if image else text
+    ok1, m1 = ask(parts, f"full context ({context}) with thinking, a tool definition{' and the image' if image else ''}")
+    print(m1, flush=True)
+    ok2, m2 = ask([image_part, {"type": "text", "text": question}] if image else question, "the question alone afterwards")
+    print(m2, flush=True)
+    ok = ok1 and ok2
+    msg = f"FEATURES {'COMPLETED' if ok else 'FAILED'} ~{n} text tokens of a {context}-token context (image {'yes' if image else 'no'})"
+    print(msg, flush=True)
+    if a.out:
+        json.dump({"completed": ok, "tokens": n, "context": context, "image": image, "detail": [m1, m2, msg]}, open(a.out, "w"), indent=1)
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

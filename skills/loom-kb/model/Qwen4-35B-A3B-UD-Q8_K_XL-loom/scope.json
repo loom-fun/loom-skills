@@ -1,0 +1,44 @@
+{
+ "scope": "model/Qwen4-35B-A3B-UD-Q8_K_XL-loom",
+ "match": {
+  "slug": [
+   "Qwen4-35B-A3B-UD-Q8_K_XL-loom"
+  ]
+ },
+ "owner": "kb",
+ "choices": [
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "moe.prefill.ws128.formats": true
+   },
+   "evidence": "The UD mixes put routed experts in Q5_K (UD-Q4_K_XL gate/up of layers 24-39, down of layers 0-15), Q6_K gate/up (UD-Q6_K_XL) and Q8_0 (UD-Q8_K_XL): without this choice those layers leave the ws128 weight-stationary prefill for the f16 chain, whose xpad build asserts. The ws128 Q5_K / Q8_0 decodes are gen_gemm.dequant16's formulas; kernel tests moe_ws128_* (against the f16 chain, bit-exact) and moe_ws128_fmt_negcontrol_* (corrupted format bytes must FAIL) on Strix Halo."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "exec.no_preset": true
+   },
+   "evidence": "Owner decision (2026-12-05): Strix Halo only. The weights outside the streamed n-gram table exceed the R9700's 32 GB (UD-Q6_K_XL about 30 GB of 52.2 GB, UD-Q8_K_XL about 40 GB of 62.3 GB, before KV and scratch), so the package carries no R9700 program set."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "moe.decode.dedup": "gu:q4_k,gu:q8_0,dn:q8_0,dn:q6_k,dn:q4_k"
+   },
+   "evidence": "Q8_0 gate/up and down join the expert dedup on the 4-row verify (exact by construction). DevLab Strix Halo run 47712430972 (PR #2171), Loom only, interleaved x3 vs the staged package: decode 52.46 -> 58.85 tok/s (+12.2 %), decode_32k 51.87 -> 59.46 (+14.6 %), c4 115.5 -> 127.2 (+10.1 %); kernel tests 155/155. The old 1-row MTP loss (86 -> 96 us) does not show end to end here. The f16 WMMA Q8_0 experts (moe.decode.wmma, branch qwen4-ud-wmma-q8) tie it on decode and lose decode_32k 61.68 -> 55.14 head to head (run 47723293854): not used."
+  }
+ ]
+}

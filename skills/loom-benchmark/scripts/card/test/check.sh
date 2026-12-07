@@ -758,6 +758,42 @@ assert od['baseline'] == pd['baseline'], 'the baseline block (build, arguments) 
   || { echo "FAIL loomonly: the Loom-only card does not carry the previous card's llama.cpp rows"; bad=1; }
 ! py "$C/make_info.py" perf --gpu radeon-r9700 --loom-jsonl "$F/evidence/loom.jsonl" --baseline-from-info "$tmp/flint/info.json" "${SRC[@]}" --run 3005 -o "$tmp/lo_none.json" 2>/dev/null \
   && echo "OK   loomonly: a device the previous card has no table for stops" || { echo "FAIL loomonly: perf --baseline-from-info accepted a device without a table"; bad=1; }
+# baseline cache (methodology rule 17): a job that restored its llama.cpp rows from the cache (out/baseline_cache_hits.json) -> perf --baseline-cache-hits
+# marks those rows (baseline_from: the cached run and date, cached: true); the card footnotes them and says the engines ran in different jobs
+cat > "$tmp/hits.json" <<'EOF'
+[{"id": "a", "key": {"engine": "llama.cpp-rocm", "workload": "llama@rocm.np1:3", "sampling": "greedy"}, "run_id": "47683490344", "runner": "r", "date": "2026-12-06", "repeats": 3, "files": []},
+ {"id": "b", "key": {"engine": "llama.cpp-rocm", "workload": "llamac4@rocm.nodraft", "sampling": "greedy"}, "run_id": "47683490344", "runner": "r", "date": "2026-12-06", "repeats": 3, "files": []},
+ {"id": "c", "key": {"engine": "gufo", "workload": "gufoperf:1", "sampling": "greedy"}, "run_id": "1", "runner": "r", "date": "2026-01-01", "repeats": 3, "files": []},
+ {"id": "d", "key": {"engine": "llama.cpp-rocm", "workload": "llamac4@rocm", "sampling": "greedy"}, "run_id": "2", "runner": "r", "date": "2026-01-02", "repeats": 3, "files": []}]
+EOF
+# the sampled 4-stream logs of the same job: measured by it (no sampled hit), so only the greedy 4-stream row may be marked; the drafted-load hit (d) is not the row's load
+for w in loom llama; do py -c "import json, sys
+for l in open(sys.argv[1]):
+    if l.startswith('{'):
+        r = json.loads(l); r.update(sampling='t1_p0.95_k20') if 'agg_tps' in r else None; print(json.dumps(r))" "$F/evidence/c4_${w}_runs.txt" > "$tmp/c4_${w}_s.txt"; done
+py "$C/make_info.py" perf --loom-jsonl "$F/evidence/loom.jsonl" --llama-jsonl "$F/evidence/llama.jsonl" --c4-loom "$F/evidence/c4_loom_runs.txt" \
+  --c4-llama "$F/evidence/c4_llama_runs.txt" --c4-loom-sampled "$tmp/c4_loom_s.txt" --c4-llama-sampled "$tmp/c4_llama_s.txt" \
+  --baseline-version b1355 --baseline-cache-hits "$tmp/hits.json" \
+  --date 2026-12-07 "${SRC[@]}" --run 3006 -o "$tmp/perf_cache.json" 2>/dev/null
+py -c "import json, sys; m = json.load(open(sys.argv[1]))['performance']['session']['metrics']
+cached = {k for k, r in m.items() if r.get('baseline_from')}
+assert cached and all(m[k]['baseline_from']['cached'] and m[k]['baseline_from']['date'] == '2026-12-06' and m[k]['baseline_from']['source']['run'] == '47683490344' for k in cached), m
+assert 'streams4' in cached and 'decode' in cached, cached   # the c4 hit and the short-step hit
+assert 'streams4_sampled' in m and m['streams4_sampled'].get('baseline') is not None and 'streams4_sampled' not in cached, 'a sampled row is measured by this job: not marked'
+assert m['streams4']['baseline_from']['source']['run'] == '47683490344', 'the undrafted-load hit, not the drafted one (run 2)'
+assert not (cached & {'decode_32k', 'prefill_8k', 'prefill_32k'}), 'a long row has no long-step hit: measured in this job'" "$tmp/perf_cache.json" \
+  && echo "OK   baseline cache: rows with a hit record the cached run and date, others stay unmarked, other engines' hits are ignored" \
+  || { echo "FAIL baseline cache: perf --baseline-cache-hits"; bad=1; }
+mkdir -p "$tmp/cachecard"; cp -r "$F/pkg/." "$tmp/cachecard/"
+py "$C/make_info.py" build "$tmp/cachecard" --repo loom-fun/ggml-org-Flint-loom --generator-commit $GEN --output flint \
+  --evidence "$tmp/gates.json" "$tmp/perf_cache.json" -o "$tmp/cachecard/info.json" 2>/dev/null
+py "$C/render_card.py" "$tmp/cachecard" 2>/dev/null
+py -c "import sys; sys.path.insert(0, sys.argv[1]); import card_lib as c
+o = c.load_json(sys.argv[2] + '/info.json'); assert c.validate(o) == [], c.validate(o)
+r = open(sys.argv[2] + '/README.md').read()
+assert '*llama.cpp ' in r and ' measured once on ' in r and '47683490344' in r and ', reused.*' in r, 'footnote'
+assert r.index(', reused.*') < r.index('**Methodology**') and 'different jobs' in r" "$C" "$tmp/cachecard" \
+  && echo "OK   baseline cache: the card footnotes the cached run and date" || { echo "FAIL baseline cache: footnote missing"; bad=1; }
 for n in flint d1 ratchet r9700_two r9700_none r9700_staging r9700_preset r9700_exec gpus4 sdk02 sdk02_presets loomonly; do
   files="info.json README.md REPORT.md"; [ "$n" = flint ] && files="$files flags.json roofline_rows.json"
   py "$C/render_card.py" "$tmp/$n" 2>/dev/null
@@ -919,6 +955,41 @@ assert m.rule_violations(n, None, None, {'streams4': {'loom': True}}), 'streams4
 assert m.rule_violations(r, None, None, {'decode_32k': {'llama': False}}), 'a per-row toggle'" "$C" \
   && echo "OK   methodology rule: tie band, outcome counts, drafting rule (no n-gram, one choice, per-row loads, streams4 drafted when faster)" \
   || { echo "FAIL methodology rule: matched_spec constants/checks"; bad=1; }
+# a preset that samples by default (options.sampling) whose sampling gate fails: the feature row says it samples, with the
+# default and the failure's reason (the log's FAIL line), and the correctness table keeps the failing gate; without a
+# default the same failure renders greedy-only; with the gate passing the row carries no failure text
+mkdir -p "$tmp/sdef/ev" "$tmp/sdef/on" "$tmp/sdef/off" "$tmp/sdef/pass"
+py -c "import json, sys
+g = json.load(open(sys.argv[1])); g.update(verdict='FAIL', ts='2026-11-08T07:39:40'); g['gates']['sampling']['pass'] = False
+json.dump(g, open(sys.argv[2] + '/gates.json', 'w'))
+open(sys.argv[2] + '/gates_sampling.log', 'w').write('OK   first-token distribution\nFAIL penalties cut repetition at presence 1.5, frequency 0.5 as llama.cpp\'s do: '
+    'cut 0 vs llama.cpp range 25..32 (the most repeated token in 48 tokens: Loom 48 -> 48, llama.cpp 48 -> 19; bar 24..33)\n')" \
+  "$F/evidence/gates.json" "$tmp/sdef/ev"
+py "$C/make_info.py" gates "$tmp/sdef/ev/gates.json" "${SRC[@]}" --source-kind devlab --run 3010 -o "$tmp/sdef/gates.json" 2>/dev/null
+py "$C/make_info.py" gates "$F/evidence/gates.json" "${SRC[@]}" --source-kind devlab --run 3011 -o "$tmp/sdef/gates_pass.json" 2>/dev/null
+for m in on off pass; do
+  cp -r "$F/pkg/." "$tmp/sdef/$m/"
+  [ $m != off ] && py -c "import json, sys; p = sys.argv[1] + '/model.json'; m = json.load(open(p))
+for s in m['services'].values(): s.setdefault('options', []).append('sampling')
+for pr in m['presets'].values(): pr.setdefault('options', {})['sampling'] = {'temperature': 1.0, 'top_p': 0.95, 'top_k': 20}
+json.dump(m, open(p, 'w'), indent=1)" "$tmp/sdef/$m"
+  g="$tmp/sdef/gates.json"; [ $m = pass ] && g="$tmp/sdef/gates_pass.json"
+  py "$C/make_info.py" build "$tmp/sdef/$m" --repo loom-fun/ggml-org-Flint-loom --generator-commit $GEN --memory-bytes 67000000000 \
+    --evidence "$tmp/perf.json" "$g" -o "$tmp/sdef/$m/info.json" 2>/dev/null
+  py "$C/render_card.py" "$tmp/sdef/$m" >/dev/null 2>&1
+done
+py -c "import sys
+on, off, ok = (open(sys.argv[1] + f'/{m}/README.md').read().splitlines() for m in ('on', 'off', 'pass'))
+row = lambda r: next(l for l in r if l.startswith('| sampling |'))
+assert row(on) == ('| sampling | ✅ | on by default (temperature 1.0, top_p 0.95, top_k 20); request fields \`temperature\`, \`top_p\`, \`top_k\`, \`seed\`; '
+    'the sampling gate fails on Strix Halo: penalties cut repetition, cut 0 vs llama.cpp 25..32 (correctness table) |'), row(on)
+assert row(off).startswith('| sampling | ❌ | greedy decoding only'), row(off)
+assert row(ok) == ('| sampling | ✅ | on by default (temperature 1.0, top_p 0.95, top_k 20); request fields \`temperature\`, \`top_p\`, '
+    '\`top_k\`, \`seed\` |'), row(ok)
+for r in (on, off):
+    assert any(l.startswith('| \`sampling\` |') and '❌ fail' in l for l in r), 'the correctness table keeps the failing gate'" "$tmp/sdef" \
+  && echo "OK   sampling by default: a failing sampling gate keeps the feature with its default and reason; the correctness table keeps the fail; a passing one has no failure text" \
+  || { echo "FAIL sampling by default: feature row or correctness table"; bad=1; }
 # card text: free text is one short factual caveat; rendered cards (README.md, REPORT.md) carry no narrative (first person,
 # history, what was tried, ideas, run/PR chatter, local paths) outside code spans and links
 py -c "import sys, re, glob; sys.path.insert(0, sys.argv[1]); import card_lib as c
@@ -940,6 +1011,30 @@ for p in glob.glob(sys.argv[3] + '/*/expected/README.md') + glob.glob(sys.argv[3
 sys.exit(bad)" "$C" "$tmp/flint" "$here" \
   && echo "OK   card text: caveats are short factual lines, rendered cards carry no narrative" \
   || { echo "FAIL card text: narrative in free text or in a rendered card"; bad=1; }
+# a gate note (make_info.py gates --note/--note-url): one plain sentence with its evidence link, shown in the gate's result cell and
+# kept by --from-info; a note of two sentences or with '|', a URL with ')', a URL without a note, a repeated note, a note on an unknown
+# gate or on a gate the files lack, and a note without '=' are refused
+mkdir -p "$tmp/gnote"; cp -r "$F/pkg/." "$tmp/gnote/"
+NOTE="1 of 24 prompts differs from llama.cpp; accuracy against a full-precision reference is slightly better than llama.cpp's"
+py "$C/make_info.py" gates "$F/evidence/gates.json" "${SRC[@]}" --source-kind devlab --run 3003 --note "compare=$NOTE" \
+  --note-url compare=https://example.org/run/1 -o "$tmp/gnote_gates.json" 2>/dev/null \
+  && py "$C/make_info.py" build "$tmp/gnote" --repo loom-fun/ggml-org-Flint-loom --generator-commit $GEN --memory-bytes 67000000000 \
+       --output flint --evidence "$tmp/perf.json" "$tmp/gnote_gates.json" -o "$tmp/gnote/info.json" 2>/dev/null \
+  && py "$C/make_info.py" build "$tmp/gnote" --generator-commit $GEN --from-info "$tmp/gnote/info.json" -o "$tmp/gnote_regen.json" 2>/dev/null \
+  && py "$C/render_card.py" "$tmp/gnote" >/dev/null 2>&1 \
+  && grep -q "^| \`compare\` |.*<br>$NOTE (\[evidence\](https://example.org/run/1)) |" "$tmp/gnote/README.md" \
+  && [ "$(grep -c "$NOTE" "$tmp/gnote/README.md")" = 1 ] \
+  && py -c "import json, sys; a, b = (json.load(open(p))['devices']['strix-halo']['gates']['compare']['note'] for p in sys.argv[1:3]); assert a == b" "$tmp/gnote/info.json" "$tmp/gnote_regen.json" \
+  && ! py "$C/make_info.py" gates "$F/evidence/gates.json" "${SRC[@]}" --note "compare=One fact. Another fact." -o "$tmp/gnote_bad.json" 2>/dev/null \
+  && ! py "$C/make_info.py" gates "$F/evidence/gates.json" "${SRC[@]}" --note-url compare=https://example.org -o "$tmp/gnote_bad.json" 2>/dev/null \
+  && ! py "$C/make_info.py" gates "$F/evidence/gates.json" "${SRC[@]}" --note "nosuch=A fact" -o "$tmp/gnote_bad.json" 2>/dev/null \
+  && ! py "$C/make_info.py" gates "$F/evidence/gates.json" "${SRC[@]}" --note "compare=x | y holds" -o "$tmp/gnote_bad.json" 2>/dev/null \
+  && ! py "$C/make_info.py" gates "$F/evidence/gates.json" "${SRC[@]}" --note "compare=A fact" --note-url "compare=https://e.org/a)b" -o "$tmp/gnote_bad.json" 2>/dev/null \
+  && ! py "$C/make_info.py" gates "$F/evidence/gates.json" "${SRC[@]}" --note "compare=A fact" --note "compare=B fact" -o "$tmp/gnote_bad.json" 2>/dev/null \
+  && ! py "$C/make_info.py" gates "$F/evidence/gates.json" "${SRC[@]}" --note "kernel_tests=A fact" -o "$tmp/gnote_bad.json" 2>/dev/null \
+  && ! py "$C/make_info.py" gates "$F/evidence/gates.json" "${SRC[@]}" --note "compare" -o "$tmp/gnote_bad.json" 2>/dev/null \
+  && echo "OK   gate note: shown once in the gate's result cell with its link, kept by --from-info; bad notes refused" \
+  || { echo "FAIL gate note: not shown, not kept or a bad note accepted"; bad=1; }
 # loom-dev's summarize_info.py (the website's reader, vendored in contract/ with its source commit) reads the golden cards
 py "$here/contract/run_contract.py" >"$tmp/contract.log" 2>&1 \
   && echo "OK   contract: loom-dev summarize_info.py reads the golden loom-card/2 and loom-card/3 cards ($(grep -c '^OK' "$tmp/contract.log") checks)" \

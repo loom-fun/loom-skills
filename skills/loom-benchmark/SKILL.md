@@ -220,15 +220,24 @@ $T "$S/sampling_check.py" $P http://127.0.0.1:8160 --llama http://127.0.0.1:8130
   reproduces, different seeds vary, and 200 temperature-1 draws of the first token
   match llama.cpp's probabilities on the same ids (total-variation distance within
   sampling noise; Qwen3-0.6B: 0.011). Packages with penalties: neutral values and
-  `min_p` 1 equal greedy, out-of-range values are an HTTP 400, presence / frequency / repeat change a
-  repetitive greedy completion, and the penalized greedy completion follows llama.cpp's (presence / frequency step up
-  1.5 / 0.5, 1.5 / 1, 2 / 2 until llama.cpp's text changes; Loom matches it at every step up to that one; no step that
-  changes it fails). Matching is token for token up to one near tie of the penalized logits, after which llama.cpp
-  scores Loom's own text position by position: each deficit against its penalized greedy choice must be under 1 nat,
-  and the deficits, counted + when Loom's token carries more penalty (too weak), - when less, 0 when the same
-  (numerics), must total under max(1, 0.5 * sqrt(their count)) nats. A dropped penalty or a scaled-down frequency
-  usually fails; a mildly weak presence alone, or a reply that ends soon after the tie, often passes. 200 penalized first-token
-  draws match llama.cpp's post-sampling probabilities.
+  `min_p` 1 equal greedy, out-of-range values are an HTTP 400, and the penalties must act as llama.cpp's do
+  (llama.cpp is the oracle for their behaviour, not for every penalized token: no word-for-word penalized comparison).
+  - **Repetition.** On a repetitive greedy completion, the cut is the drop in the count of the most repeated token from
+    each engine's unpenalized to its penalized text, at presence / frequency 1.5 / 0.5, 1.5 / 1, 2 / 2 and repeat 1.5,
+    2, 3, 5. Loom's cut must lie within llama.cpp's own range at 0.75-1.25x each setting's strength, plus one token. At
+    least one presence / frequency setting must be informative (llama.cpp's weakest cut 2 tokens or more) and one
+    discriminating (llama.cpp's cut at 2x strength outside the bar); otherwise the check fails. Loom's penalized greedy
+    text reproduces at each setting.
+  - **First-token probe.** Presence is a constant of at most 2 nats, which moves a repetitive completion only where its
+    margin is under 2 nats, so presence 2 alone and frequency 2 alone are also checked on two-option prompts whose first
+    option opens a line (in the penalty window, the same token id as the start of the reply). The statistic is the shift
+    of the log-odds of the window tokens' probability from 1000 unpenalized to 1000 penalized first-token draws (the
+    penalty itself for tokens seen once; independent of the unpenalized distribution, which the first-token check
+    covers). Loom's shift must be within 3 standard errors plus 0.25 nat of llama.cpp's, on the first probe where
+    llama.cpp's own shift clears twice that bar (none: a failure).
+  - Ignored, doubled, sign-flipped or swapped penalties, a dropped presence or frequency term, and a history that leaks between
+    requests each fail (`tests/test_sampling_check_behavior.py`). 200 penalized first-token draws (presence 1.5, repeat
+    1.3) match llama.cpp's post-sampling probabilities.
 - **ctx_admit.py** (the native-context admission check, not a gate): sends one streaming request whose prompt is about
   `context_capacity` tokens of real text (`max_tokens` 1; thinking off when the template allows) and watches
   `/v1/status`: admitted when the server answers 200 or shows an active request; refused on a 4xx/503. It then closes the
@@ -263,7 +272,7 @@ $T "$S/c4_steady.py" http://127.0.0.1:8160 4 --model <id>;  $T "$S/c4_steady.py"
 Rules:
 - A DevLab-backed device's standard card numbers come from `devlab-perf` jobs: Loom (card programs, active wait: `serve.sh` serves
   `--device=amdgpu` as `amdgpu://?completion_spin_ns=4294967295`, `LOOM_ACTIVE_WAIT=0` opts out for A/B only) and
-  llama.cpp on the same runner (`loom-fleet` publish.md step 3). An XSJ-only device uses the
+  llama.cpp and Gufo rows from the baseline cache (methodology rule 17; measured once per engine build, GGUF, device and workload, `loom-fleet` publish.md step 3). An XSJ-only device uses the
   [leased XSJ workflow](../loom-kb/topic/xsj.md) and the same comparison rules.
 - Stored rows are reused while their inputs are unchanged (methodology rule 17): a Loom-only change re-measures Loom only,
   and the card names each side's run.

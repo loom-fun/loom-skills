@@ -27,9 +27,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from card_lib import (DEFAULT_GPU, gpu_spec, bench_setup, power_limit_text, FEATURES, GATE_NAMES, GATES, GPUS, HF, LOOM_URL, METHOD, METRIC_KEYS, METRICS, SCHEMA_ID, SKILLS_URL,  # noqa: E402
                       TIMED, PRELOAD_FLAG, preload_mode, card_gpus, card_metrics, derived_tags, beyond_context, gate_applies, generator_commit, gpu_context, gpu_memory, recorded_quick_start, serves,
                       gpu_view, has_results, has_runner, load_info, load_json, load_package, metric_applies, native_context, over_context,
-                      package_facts, programs_sha256, require_valid, stale_metrics, with_gate_features, historical_xsj_gate, xsj_enabled,
+                      package_facts, programs_sha256, require_valid, stale_metrics, with_gate_features, sampling_gate_failures, historical_xsj_gate, xsj_enabled,
                       GREEDY_OF, SAMPLED, SAMPLED_KEYS, like_for_like)
-from sampling_setting import sampling_text  # noqa: E402
+from sampling_setting import sampling_name, sampling_text  # noqa: E402
 from matched_spec import TIE_BAND, classification  # noqa: E402
 from sdk_pin import sdk_at_least  # noqa: E402
 
@@ -501,7 +501,13 @@ def feature_detail(key, f):
     if key == "image_input":
         return f"OpenAI-style `image_url` parts; projector `{v.get('projector')}`"
     if key == "sampling":
-        return ", ".join(f"`{o}`" for o in (v.get("options") or ["temperature", "top_p", "top_k", "seed"]))
+        out = ", ".join(f"`{o}`" for o in (v.get("options") or ["temperature", "top_p", "top_k", "seed"]))
+        if v.get("default"):
+            out = f"on by default ({sampling_text(sampling_name(v['default']))}); request fields " + out
+        for x in v.get("failed") or []:
+            where = f" on {GPUS[x['gpu']]['short'] if x['gpu'] in GPUS else x['gpu']}" if x.get("gpu") else ""
+            out += f"; the sampling gate fails{where}" + (f": {x['detail']}" if x.get("detail") else "") + " (correctness table)"
+        return out
     if key == "context":
         return f"{count(v['tokens'])} tokens per request"
     if key == "concurrency":
@@ -522,7 +528,8 @@ def load(d, programs):
     facts = package_facts(load_package(d))
     feats = {k: dict(v) for k, v in facts["features"].items()}
     gates = all_gates(info, programs)
-    feats = with_gate_features(feats, facts["kind"], gates)
+    feats = with_gate_features(feats, facts["kind"], gates, sampling_gate_failures(
+        {g: {n: r for n, r in (info["devices"][g].get("gates") or {}).items() if not historical_xsj_gate(g, r, programs)} for g in card_gpus(info)}))
     historical_sampling = "sampling" not in gates and any(
         historical_xsj_gate(g, (d.get("gates") or {}).get("sampling"), programs) for g, d in info["devices"].items())
     for k, v in (info["card"].get("features") or {}).items():
@@ -881,6 +888,10 @@ def perf_section(L, info, facts, feats, d, g, here, ctx):
           **{f"{base['name']} {b.capitalize()}": x["session"]["metrics"].get("streams4") or {} for b, x in extra.items() if b == "vulkan"},
           **{column_name(b, x): x["session"]["metrics"]["streams4"] for b, x in extra.items()   # a further engine's column (Gufo): its 4-stream load too
              if x["baseline"]["name"] != "llama.cpp" and (x["session"]["metrics"].get("streams4") or {}).get("baseline") is not None}}
+    cached = sorted({(m["baseline_from"]["date"] or "", m["baseline_from"]["source"]) for m, _ in rows.values() if (m.get("baseline_from") or {}).get("cached")})
+    if cached:   # baseline rows measured once and reused (methodology rule 17)
+        L += ["", f"*{base['name']}" + (f" {base['version']}" if base.get("version") else "") + " measured once on "
+              + "; ".join(f"{text(d)} ({src_text(sources[sid])})" for d, sid in cached) + ", reused.*"]
     L += ["", "**Methodology**", "", *methodology(base, extra, gpu_spec(facts, g), drafter, values_of(tps_keys), runs_of(["streams4", "streams4_sampled"], True), machine, cross,
                                                         has_baseline_values(m for m, _ in (shown[k] for k, _ in METRICS if k in shown)), info.get("repo"), local, xsj, loom_timed,
                                                         s4),
@@ -1007,8 +1018,8 @@ def render(d):
     # Keep explicit copy for legacy pins and builds from other sources.
     fetch_materialization = [] if sdk_at_least(pin, (0, 3)) and pin.get("source", "pypi") == "pypi" else ["--materialize=copy"]
 
-    def fetch_for(g):   # the fetch command of a GPU: its preset (the R9700's own when the package has one)
-        pr = recorded_quick_start(info, facts, g)["preset"]   # always named: a preset added later must not break a published command
+    def fetch_for(g, pr=None):   # the fetch command of a GPU: its preset (the R9700's own when the package has one), or the preset pr
+        pr = pr or recorded_quick_start(info, facts, g)["preset"]   # always named: a preset added later must not break a published command
         if sdk02(pin):   # SDK 0.2: SOURCE is PROVIDER:OWNER/REPO[:PRESET]; the revision is resolved and pinned by loom-fetch
             source = [f"huggingface:{info['repo']}" + (f":{pr}" if pr else "")]
         else:
@@ -1062,6 +1073,31 @@ def render(d):
         return (f"{'On this GPU' if here else 'On the ' + GPUS[g]['name']}, the Quick start fetches the `{pr}` preset of `model.json`: the default preset with "
                 + ", ".join(f"`{k}` {v:,}" if isinstance(v, int) and not isinstance(v, bool) else f"`{k}` {v}" for k, v in sorted(diff.items()))
                 + f" for its {GPUS[g]['memory'] or 'memory'}. The programs, weights and tokenizer are the same.")
+    def own_preset_lines(g):   # presets served with their own pool flags (info devices.<gpu>.presets): commands and their own measured rows
+        out = []
+        model = f"--model={output}" if bare else f"--model={output}/model.json"
+        for name, e in ((info["devices"].get(g) or {}).get("presets") or {}).items():
+            qs = e["quick_start"]
+            pool = next((a for a in qs["args"] if a.startswith("--pool_backing=")), None)
+            out += [f"The `{name}` preset serves up to {e['context']:,} tokens per request" + (f" with `{pool}`" if pool else "") + ":", "",
+                    "```bash", fetch_for(g, name),
+                    " ".join(["loom-serve", model] + [shlex.quote(a) for a in [f"--device={qs['device']}"] + qs["args"]]), "```", ""]
+            metrics = (e.get("session") or {}).get("metrics") or {}
+            rows = [f"{label} {num(k, metrics[k]['loom'])}" + ("" if k == "spec_acceptance" else " tok/s")
+                    for k, label in (("decode", "decode"), ("decode_32k", "decode at 32k context"), ("streams4", "4 streams"),
+                                     ("spec_acceptance", "drafted tokens accepted"))
+                    if (metrics.get(k) or {}).get("loom") is not None]
+            said = []
+            if rows:
+                said.append(f"measured on this preset ({src_text(info['sources'].get(e['session']['source']))}): " + ", ".join(rows))
+            fc = e.get("full_context")
+            if fc:
+                said.append(f"a {fc['tokens']:,}-token request of its {fc['context']:,}-token context completed in {fc['seconds']:.0f} s "
+                            f"({src_text(info['sources'].get(fc['source']))})")
+            if said:
+                line = "; ".join(said)
+                out += [line[0].upper() + line[1:] + ".", ""]
+        return out
     def stock_line(g):   # a GPU whose host copy of the weights does not fit beside its memory keeps the default parameter mode (device.json card.preload_max_weight_bytes)
         if (preload_mode(g, facts.get("weight_bytes"), pin) is None or "serve_args" in (info["devices"].get(g) or {})
                 or PRELOAD_FLAG in recorded_quick_start(info, facts, g)["args"]):   # the recorded Quick start preloads: no memlock limit to work around
@@ -1082,6 +1118,7 @@ def render(d):
         L += quickstart_flag_notes(fetch_for(serving[0]), serve_command(info, facts, feats, serving[0], output, bare)) + [""]
         if stock_line(serving[0]):
             L += [stock_line(serving[0]), ""]
+        L += own_preset_lines(serving[0])
     else:   # one collapsed block per GPU, each self-contained: install, fetch with that GPU's preset, serve with that GPU's flags
         L += ["To run with `loom-serve` directly, open your GPU and copy its commands:" if lemonade else "Open your GPU and copy its commands.", ""]
         for g in serving:
@@ -1091,6 +1128,7 @@ def render(d):
             for line in (served_context_line(g, True), stock_line(g)):   # GPU-specific startup notes precede the request example
                 if line:
                     L += [line, ""]
+            L += own_preset_lines(g)
             L += ["</details>", ""]
     if request:
         L += ["## Send a request", "", *request]
@@ -1194,7 +1232,9 @@ def render(d):
         if key not in ev:
             ev.append(key)
         res = (f"{YES} pass" if gt["status"] == "pass" else f"{NO} fail")
-        return res + (f" ({gt['detail']})" if gt["detail"] else "") + f" {mark(ev.index(key) + 1)}"
+        note = gt.get("note")   # shown with a current pass or fail only: a stale cell says the gate was not re-run
+        return res + (f" ({gt['detail']})" if gt["detail"] else "") + f" {mark(ev.index(key) + 1)}" + (
+            f"<br>{note['text']}" + (f" ([evidence]({note['url']}))" if note.get("url") else "") if note else "")
     for name, desc in GATES:
         L.append(f"| `{name}` | {desc} | " + " | ".join(gate_cell(g, name, desc) for g in cols) + " |")
     L.append("")

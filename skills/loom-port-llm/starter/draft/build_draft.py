@@ -65,6 +65,12 @@ def _sub(text, old, new, count=1):
     return text.replace(old, new, count)
 
 
+def propose_penalize():
+    """Choice draft.propose.penalize (gen_draft.propose_penalize): the MTP propose stage also takes the target's %origins and
+    %state, where g_head_penalize_p reads each row's penalty ring."""
+    return os.environ.get("PROPOSE_PENALIZE", "0") == "1"
+
+
 # ---------------------------------------------------------------------------------------------------
 def root_sources(cfg, draft):
     """Parameter-root sources of the (propose, warm) stages: "model" (the target checkpoint) or "draft" (a
@@ -77,10 +83,13 @@ def root_sources(cfg, draft):
         qsa_m = (cfg.get("qsa") or {}).get("mode") == "sparse" and any(f"blk.{m}.indexer.k_proj.weight" in cfg.get("tensors", {}) for m in cfg["mtp"]["layers"])
         # gen_draft.warm_root_count: + the hyper-connection mixer's norm / down / up / inject (for attn_norm), QSA: the NextN indexer's k_proj, k_norm
         wsrc = ["model"] * (1 + 6 + (3 if cfg.get("hc") else 0) + (2 if cfg.get("qk_norm") else 0) + (2 if qsa_m else 0))
+        # the NextN block's roots: the "draft" scope when its sidecar is one (block_gguf: a checkpoint that embeds another copy)
+        blk = "draft" if draft.get("block_gguf") else "model"
+        wsrc = wsrc[:1] + [blk] * (len(wsrc) - 1)   # warm = [embedding, the block's tensors]
         if draft.get("head_policy") or draft.get("phead") == "main":   # PROPOSE_HEAD_ROWS: propose = [embedding, NextN block, the head's Q4_0 copy]; no head root
             # PROPOSE_RESCORE (gen_phead_rescore.py): + the target's head, whose re-scored chunks the proposals read
-            return ["model", "model", "phead"] + (["model"] if int(os.environ.get("PROPOSE_RESCORE", "0") or 0) else []), wsrc
-        return ["model"] + head + ["model"], wsrc
+            return ["model", blk, "phead"] + (["model"] if int(os.environ.get("PROPOSE_RESCORE", "0") or 0) else []), wsrc
+        return ["model"] + head + [blk], wsrc
     if draft["kind"] == "ngram":   # prompt lookup reads no weights
         return [], []
     if draft["kind"] == "assist":  # propose = [target embedding, assistant checkpoint]; warm reads no weights
@@ -802,7 +811,7 @@ func.def public @epoch(%control_state: buffer, %shape: i32, %proposes: i32, %ver
     %last = scalar.subi %levels, %c1 : i32
     %chosen = scalar.minui %level, %last : i32
 {red_pick}    %pstage = scalar.addi %{propose_base}, %chosen : i32
-{"    %proposal = func.call @execute_4(%pstage, %metadata, %tokens, %draft_origins, %draft_cache) : (i32, hal.buffer, hal.buffer, hal.buffer, hal.buffer) -> (i64)" if dflash else ("    %proposal = func.call @execute_5(%pstage, %metadata, %tokens, %origins, %state, %carry) : (i32, hal.buffer, hal.buffer, hal.buffer, hal.buffer, hal.buffer) -> (i64)" if draft["kind"] == "assist" else "    %proposal = func.call @execute_5(%pstage, %metadata, %tokens, %draft_origins, %draft_cache, %carry) : (i32, hal.buffer, hal.buffer, hal.buffer, hal.buffer, hal.buffer) -> (i64)")}
+{"    %proposal = func.call @execute_4(%pstage, %metadata, %tokens, %draft_origins, %draft_cache) : (i32, hal.buffer, hal.buffer, hal.buffer, hal.buffer) -> (i64)" if dflash else ("    %proposal = func.call @execute_5(%pstage, %metadata, %tokens, %origins, %state, %carry) : (i32, hal.buffer, hal.buffer, hal.buffer, hal.buffer, hal.buffer) -> (i64)" if draft["kind"] == "assist" else "    %proposal = func.call @execute_7(%pstage, %metadata, %tokens, %draft_origins, %draft_cache, %carry, %origins, %state) : (i32, hal.buffer, hal.buffer, hal.buffer, hal.buffer, hal.buffer, hal.buffer, hal.buffer) -> (i64)" if propose_penalize() else "    %proposal = func.call @execute_5(%pstage, %metadata, %tokens, %draft_origins, %draft_cache, %carry) : (i32, hal.buffer, hal.buffer, hal.buffer, hal.buffer, hal.buffer) -> (i64)")}
   }}
   %target = scf.if %verify -> (i64) {{
     %vstage_table = view.load %verify_view[%{eff}] : view<128xi32> -> i32
@@ -850,16 +859,17 @@ def card_execution(execution, draft):
 def card_drafter(card, pkg, draft):
     """DFlash: the drafter checkpoint is a second parameter scope ("draft") of the chat variant."""
     import os
-    if draft["kind"] not in ("dflash", "assist"):
+    if draft["kind"] not in ("dflash", "assist") and not draft.get("block_gguf"):   # MTP: only a sidecar in its own scope (build.py)
         return card
-    name = os.path.basename(draft["gguf"])
+    src = draft.get("block_gguf") or draft["gguf"]
+    name = os.path.basename(src)
     link = os.path.join(pkg, "parameter", name)
     if os.path.lexists(link):
         os.remove(link)
     try:
-        os.symlink(os.path.abspath(draft["gguf"]), link)
+        os.symlink(os.path.abspath(src), link)
     except OSError:
-        os.link(os.path.realpath(draft["gguf"]), link)
+        os.link(os.path.realpath(src), link)
     params = card["variants"]["gguf"]["services"]["chat"]["parameters"]
     params["draft"] = {"files": [{"path": f"parameter/{name}", "format": "gguf"}]}
     return card

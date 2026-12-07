@@ -1,0 +1,23 @@
+{
+ "key": {
+  "build": "ghcr.io/gufo-org/toolboxes/gufo-runtime@sha256:5879bce86eafb25d8fcd2e60098461487b44084f5d31fd932ebf772038e7afec",
+  "config": "thinking=off;mode=c4on;gufo={\"image\": \"ghcr.io/gufo-org/toolboxes/gufo-runtime@sha256:5879bce86eafb25d8fcd2e60098461487b44084f5d31fd932ebf772038e7afec\", \"model\": \"unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf\", \"draft\": \"unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf\", \"speculative\": \"mtp\", \"projector\": \"unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/mmproj-BF16.gguf\", \"context\": 65536}",
+  "device": "strix",
+  "engine": "gufo",
+  "model": "unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf",
+  "sampling": "greedy",
+  "workload": "gufoc4d"
+ },
+ "provenance": {
+  "date": "2026-12-06",
+  "repeats": 1,
+  "run_id": "47683490344",
+  "runner": "X2-LA03-S03-D08"
+ },
+ "rows": {
+  "c4_gufo_drafted.txt": "{\"time\": \"2026-12-06 19:08:08\", \"streams\": 4, \"thinking\": \"off\", \"window_s\": 12.76, \"agg_tps\": 121.2, \"per_stream_events\": [400, 400, 400, 400], \"per_stream_tokens\": [400, 400, 400, 400], \"warmup_agg_tps\": [126.1, 125.5, 125.3]}\n{\"time\": \"2026-12-06 19:08:22\", \"streams\": 4, \"thinking\": \"off\", \"window_s\": 12.17, \"agg_tps\": 125.8, \"per_stream_events\": [400, 400, 400, 400], \"per_stream_tokens\": [400, 400, 400, 400]}\n{\"time\": \"2026-12-06 19:08:36\", \"streams\": 4, \"thinking\": \"off\", \"window_s\": 12.81, \"agg_tps\": 121.7, \"per_stream_events\": [400, 400, 400, 400], \"per_stream_tokens\": [400, 400, 400, 400]}\n{\"session_end\": \"gufo\"}\n",
+  "gufo_args_c4on.txt": "--model hf:unsloth/Qwen4-35B-A3B-GGUF/85a51187d937d87d799be9a10fa30732ee31432c/UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf --served-model-name gufo-card --context 65536 --mmproj hf:unsloth/Qwen4-35B-A3B-GGUF/85a51187d937d87d799be9a10fa30732ee31432c/mmproj-BF16.gguf --speculative mtp --mtp-model hf:unsloth/Qwen4-35B-A3B-GGUF/85a51187d937d87d799be9a10fa30732ee31432c/UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf --sessions 4\n",
+  "gufo_model.txt": "model unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf sha256 078773c03d4bbedf5461189204de507bb064c3b6e4cfab6b5b3a24a6d53e7b8d\nshard 2 sha256 537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e\ndraft unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf sha256 078773c03d4bbedf5461189204de507bb064c3b6e4cfab6b5b3a24a6d53e7b8d\nprojector unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/mmproj-BF16.gguf sha256 db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e\n",
+  "gufo_version.txt": "image ghcr.io/gufo-org/toolboxes/gufo-runtime@sha256:5879bce86eafb25d8fcd2e60098461487b44084f5d31fd932ebf772038e7afec\n\ngufo version 0.40.0 (37f2000)\nExtension API: 0.3.67\nExtension selection: discovery\n"
+ }
+}

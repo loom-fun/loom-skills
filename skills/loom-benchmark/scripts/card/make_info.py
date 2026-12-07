@@ -70,6 +70,9 @@ byte-identical files.
       --gpu, and the row records where it was measured (metric "baseline_from": the old session's date and source, which build puts into sources): the card
       says Loom and llama.cpp come from different jobs on the same runner type, never "same job".
 
+      --baseline-cache-hits HITS.json: the job restored some baseline rows from the baseline cache (methodology rule 17; out/baseline_cache_hits.json):
+      those rows (of the engine this session holds) record baseline_from = {date, source: the cached run, cached: true}; the card footnotes them.
+
   make_info.py gates [--gpu GPU] FILE [FILE ...] [--time YYYY-MM-DDTHH:MM:SS] [--level L] [--spec-log F] [--package PKG]
                      [SOURCE] -o gates_evidence.json
       gates.sh's gates.json (verdicts, level, ts), a gates.out with its "GATES ..." line, or a kernel test
@@ -141,10 +144,10 @@ sys.path.insert(0, os.path.dirname(HERE))
 from card_lib import (DEFAULT_GPU, DRAFTED_ROWS, EVIDENCE_ID, GREEDY_OF, SAMPLED, SAMPLED_KEYS, quant_of, GPUS, gpu_spec, METRIC_KEYS, PERF_SOURCE_KINDS, perf_source_ok,  # noqa: E402
                       HF, RETIRED_GATES, ROOFLINE_METRIC, SCHEMA_ID, build_tag, card_metrics, derived_tags, dumps, gate_applies, gpu_from_device,
                       gpu_view, load_info, load_json, load_package, metric_applies, native_context, over_context, package_facts,
-                      programs_sha256, require_valid, gpu_preset, gpu_preset_name, with_fit_preset, served_context, fit_served_context, upstream_facts, with_gate_features, write_json,
-                      SERVE_HEADROOM, registry, fit_rows, non_targets, load_device_results, validate_device_results, with_device_preset, DEVICE_RESULTS_ID, card_serve_args, quick_start, serves,
+                      programs_sha256, require_valid, gpu_preset, gpu_preset_name, with_fit_preset, served_context, fit_served_context, upstream_facts, with_gate_features, sampling_gate_failures, write_json,
+                      SERVE_HEADROOM, registry, fit_rows, non_targets, load_device_results, validate_device_results, with_device_preset, DEVICE_RESULTS_ID, card_serve_args, quick_start, serves, preset_serve, preset_quick_start,
                       historical_xsj_gate, xsj_enabled, xsj_evidence_errors, xsj_measurement_errors, xsj_vulkan_comparison_errors,
-                      CAVEAT_MAX, DEVICE_RESULTS_DIR, text_errors)
+                      CAVEAT_MAX, DEVICE_RESULTS_DIR, text_errors, GATE_NAMES, note_errors)
 
 
 # ---------------------------------------------------------------- sources
@@ -485,7 +488,7 @@ def cmd_build(a):
 
     def gpu_state(gpu):
         return G.setdefault(gpu, {"baseline": None, "sessions": [], "gates": {}, "baselines": {}, "roofline": None, "meta": {}, "data": False,
-                                  "remeasure": None})
+                                  "remeasure": None, "presets": {}})
     card_features = {}   # evidence-established feature statuses (import_card.py: greedy-only sampling)
     sources = Sources()
     if a.from_info:   # a published card: its data first, then the new evidence on top
@@ -511,6 +514,7 @@ def cmd_build(a):
             st = gpu_state(gpu)
             st["meta"] = {k: dev[k] for k in ("state", "required_bytes", "reason", "memory_bytes", "served_context", "serve_args", "shares_section_with") if k in dev}
             st["data"] = "state" not in dev
+            st["presets"] = {p: {k: v for k, v in e.items() if k in ("session", "full_context")} for p, e in (dev.get("presets") or {}).items()}
             if dev.get("performance"):
                 keep_baselines = not (a.reset_performance and xsj_enabled(gpu))
                 if keep_baselines:
@@ -589,6 +593,11 @@ def cmd_build(a):
         if xsj_enabled(gpu):
             validate_xsj_baseline_notes(perf.get("baseline"), f"{path}.performance.baseline")
         st = gpu_state(gpu)
+        if perf.get("preset"):   # rows of a preset served with its own pool flags (perf --preset): that preset's, apart from the card's table
+            fc = perf.get("full_context")
+            st["presets"][perf["preset"]] = {"session": dict(session, source=sources.add(session["source"])),
+                                             **({"full_context": dict(fc, source=sources.add(fc["source"]))} if fc else {})}
+            continue
         # Package feature/version metadata alone is not a device measurement.
         # Gates and rooflines mark their own source GPU below.
         if session:
@@ -596,17 +605,17 @@ def cmd_build(a):
         if ev.get("serve"):   # how this GPU serves the package: {"memory_bytes", "served_context"}
             st["meta"].update({k: v for k, v in ev["serve"].items() if v is not None})
         if perf.get("backend"):   # a further llama.cpp backend (make_info.py perf --backend): kept apart from the sessions
-            sess = dict(session, source=sources.add(session["source"]))
+            sess = session_ids(session, sources)
             prev = st["baselines"].get(perf["backend"])
             if perf.get("merge") and prev:   # perf --metrics on a further backend: those rows replace the stored session's, each naming its job
-                rows = {k: dict(m, baseline_from={"date": sess["date"], "source": sess["source"]}) for k, m in sess["metrics"].items()}
+                rows = {k: dict(m, baseline_from=m.get("baseline_from") or {"date": sess["date"], "source": sess["source"]}) for k, m in sess["metrics"].items()}
                 differs = merged_differs(prev["baseline"].get("differs") or [], perf["baseline"].get("differs") or [])
                 st["baselines"][perf["backend"]] = {"baseline": dict(prev["baseline"], **({"differs": differs} if differs else {})),
                                                     "session": dict(prev["session"], metrics={**prev["session"]["metrics"], **rows})}
             else:
                 st["baselines"][perf["backend"]] = {"baseline": perf["baseline"], "session": sess}
         elif perf.get("merge"):   # the main baseline's rows re-measured alone (perf --merge-rows)
-            merge_baseline_rows(st, perf, dict(session, source=sources.add(session["source"])), path)
+            merge_baseline_rows(st, perf, session_ids(session, sources), path)
         else:
             if perf and xsj_enabled(gpu):
                 st["baseline"] = merge_xsj_rocm_baseline(st["baseline"], st["sessions"],
@@ -737,6 +746,8 @@ def cmd_build(a):
                    "source": sources.add(g["source"]), "detail": g.get("detail")}
             if g.get("programs_sha256"):
                 row["programs_sha256"] = g["programs_sha256"]
+            if g.get("note"):
+                row["note"] = g["note"]
             out[name] = row
         return out
     gate_out = {g: gate_rows(G[g]["gates"]) for g in G}
@@ -751,7 +762,9 @@ def cmd_build(a):
                 any_gates.setdefault(n, row)
     if "sampling" in card_features and "sampling" not in any_gates:
         feats["sampling"] = card_features["sampling"]
-    card["features"] = {**with_gate_features(feats, facts["kind"], any_gates), **{k: v for k, v in card_features.items() if k != "sampling"}}
+    fails = sampling_gate_failures({g: {n: r for n, r in (gate_out.get(g) or {}).items() if not historical_xsj_gate(g, r, measured_programs)}
+                                    for g in GPUS})
+    card["features"] = {**with_gate_features(feats, facts["kind"], any_gates, fails), **{k: v for k, v in card_features.items() if k != "sampling"}}
     devices = {}
     for gpu in gpus:
         st = G.get(gpu) or {"meta": {}, "sessions": [], "baselines": {}, "gates": {}, "baseline": None, "roofline": None, "data": False}
@@ -788,6 +801,19 @@ def cmd_build(a):
     served = package_facts(load_package(a.pkg))   # model.json as written above, with the GPU presets added
     for gpu in [g for g in devices if serves(info, g)] or [g for g in devices if g == DEFAULT_GPU]:
         devices[gpu]["quick_start"] = quick_start(info, served, gpu)
+    model_presets = load_package(a.pkg)["model"].get("presets") or {}
+    for name, spec in preset_serve(served).items():   # presets served with their own pool flags (llm_config.json serve.presets)
+        if name not in model_presets:
+            sys.exit(f"llm_config.json serve.presets.{name}: model.json has no preset {name}")
+        for gpu in spec.get("gpus") or [DEFAULT_GPU]:
+            if "quick_start" not in devices.get(gpu, {}):
+                continue
+            measured = (G.get(gpu) or {}).get("presets", {}).get(name) or {}
+            devices[gpu].setdefault("presets", {})[name] = {"context": model_presets[name]["execution"]["context_capacity"],
+                                                            "quick_start": preset_quick_start(info, served, gpu, name), **measured}
+    orphan = [f"{g}:{p}" for g, st in G.items() for p in st.get("presets", {}) if p not in (devices.get(g, {}).get("presets") or {})]
+    if orphan:
+        sys.exit(f"perf --preset evidence for presets llm_config.json serve.presets does not serve: {', '.join(orphan)}")
     if a.report:
         info["report"] = a.report
     if a.status and a.status != "active":
@@ -801,6 +827,7 @@ def cmd_build(a):
     used |= {m["baseline_from"]["source"] for d in devices.values() for b in ((d.get("performance") or {}).get("baselines") or {}).values()
              for m in b["session"]["metrics"].values() if m.get("baseline_from")}
     used |= {g["source"] for d in devices.values() for g in (d.get("gates") or {}).values()}
+    used |= {e[k]["source"] for d in devices.values() for e in (d.get("presets") or {}).values() for k in ("session", "full_context") if k in e}
     for d in devices.values():
         r = d.get("remeasure")
         while r:   # a chained re-measure (identical on top of a re-measured build) keeps its previous blocks' sources
@@ -1118,6 +1145,13 @@ def merged_differs(stored, new):
     return out
 
 
+def session_ids(session, sources):
+    """SESSION with its source (and the source of each row restored from the baseline cache) interned as source ids."""
+    return dict(session, source=sources.add(session["source"]),
+                metrics={k: (dict(m, baseline_from=dict(m["baseline_from"], source=sources.add(m["baseline_from"]["source"])))
+                             if isinstance((m.get("baseline_from") or {}).get("source"), dict) else m) for k, m in session["metrics"].items()})
+
+
 def merge_baseline_rows(st, perf, sess, path):
     """make_info.py perf --merge-rows of the main baseline (llama.cpp ROCm, or vLLM): each row's value replaces the baseline of the session
     the card shows for that row (its Loom value stays, from its own job), recording this job as baseline_from (the card's reuse note names
@@ -1133,8 +1167,42 @@ def merge_baseline_rows(st, perf, sess, path):
         row = {f: v for f, v in st["sessions"][i]["metrics"][k].items()
                if f not in ("baseline", "baseline_runs", "baseline_drafting", "baseline_alternative", "baseline_from")}
         row.update({f: m[f] for f in ("baseline", "baseline_runs", "baseline_drafting", "baseline_alternative") if m.get(f) is not None},
-                   baseline_from={"date": sess["date"], "source": sess["source"]})
+                   baseline_from=m.get("baseline_from") or {"date": sess["date"], "source": sess["source"]})   # a row restored from the baseline cache names its cached run
         st["sessions"][i] = dict(st["sessions"][i], metrics={**st["sessions"][i]["metrics"], k: row})
+
+
+LONG_ROWS = {"decode_32k", "decode_32k_sampled", "prefill_8k", "prefill_16k", "prefill_32k"}   # measured by the long step of devlab_perf.sh
+
+
+def cached_baseline_from(metrics, hits_path, engine):
+    """perf --baseline-cache-hits FILE (devlab_perf.sh's out/baseline_cache_hits.json): each baseline row that the job restored from the baseline
+    cache (methodology rule 17) records where it was measured: baseline_from = {"date", "source": the run, "cached": true}. ENGINE is the cache
+    key's engine (llama.cpp-rocm, llama.cpp-vulkan, gufo); a row no hit of that engine covers was measured by this job and stays unmarked."""
+    hits = [h for h in load_json(hits_path) if h["key"]["engine"] == engine]
+    for k, m in metrics.items():
+        if m.get("baseline") is None:
+            continue
+        sampled = k in SAMPLED_KEYS
+        c4 = GREEDY_OF.get(k, k) == "streams4"
+        long = k in LONG_ROWS
+
+        def covers(h):   # the hit measured this row: same sampling, same kind of step, the same load (drafted or not) for the 4-stream row
+            w = h["key"]["workload"]
+            if (h["key"].get("sampling", "greedy") == "greedy") == sampled:
+                return False
+            if w.startswith(("llamac4", "gufoc4")) != c4:
+                return False
+            if c4:   # rule 4: the row is the baseline's faster load; the hit must be that load
+                return (w.startswith("gufoc4d") or (w.startswith("llamac4") and ".nodraft" not in w)) == (m.get("baseline_drafting") == "drafted")
+            return w.endswith(":long") == long
+        pick = [h for h in hits if covers(h)]
+        if not pick:
+            continue
+        h = max(pick, key=lambda x: (x["date"], x["run_id"]))
+        repo = os.environ.get("GITHUB_REPOSITORY", "loom-fun/loom-skills")
+        url = f"https://github.com/{repo}/actions/runs/{h['run_id']}" if str(h["run_id"]).isdigit() else None
+        m["baseline_from"] = {"date": h["date"], "cached": True,
+                              "source": {"kind": "devlab", "run": str(h["run_id"]), "url": url, "device": None, "hrx_loom": None}}
 
 
 def copy_baselines(metrics, old, gpu):
@@ -1272,6 +1340,8 @@ def cmd_perf(a):
         if not a.gpu:
             sys.exit("--baseline-from-info needs --gpu (whose table's llama.cpp rows are copied)")
         copy_baselines(metrics, load_info(a.baseline_from_info), a.gpu)
+    if a.baseline_cache_hits:
+        cached_baseline_from(metrics, a.baseline_cache_hits, "gufo" if a.baseline_model else "llama.cpp-" + a.backend.split("-")[0])
     if rows_only:
         ls, lcount = bs, bcount   # the runs counted are the baseline engine's
     dp = [len(ls[k]) for k in keep if k in ls and k not in ("streams4", "streams4_sampled")]
@@ -1309,6 +1379,17 @@ def cmd_perf(a):
     if over and not extra:   # perf.py: the Loom server refused these documents as over its context (card_lib.over_context)
         session["over_context"] = over
     perf = {"session": session}
+    if a.preset:   # the rows of a preset served with its own pool flags (llm_config.json serve.presets): the card shows them under that preset
+        if extra or a.merge_rows:
+            sys.exit("--preset: Loom rows of the main baseline's session only (no --backend, no --merge-rows)")
+        perf["preset"] = a.preset
+        if a.fullctx_log:
+            m = re.search(r"COMPLETED (\d+) tokens of a (\d+)-token context in (\d+(?:\.\d+)?)s", open(a.fullctx_log).read())
+            if not m:
+                sys.exit(f"{a.fullctx_log}: no completed full-context request (ctx_admit.py 'COMPLETED N tokens of a C-token context in Ss')")
+            perf["full_context"] = {"tokens": int(m[1]), "context": int(m[2]), "seconds": float(m[3]), "source": session["source"]}
+    elif a.fullctx_log:
+        sys.exit("--fullctx-log goes with --preset")
     if a.baseline_version or a.baseline_args or a.baseline_name != "llama.cpp" or (a.source_kind == "xsj" and a.differs):
         perf["baseline"] = {"name": a.baseline_name, "version": baseline_version(a.baseline_version, a.backend) if a.baseline_version else None,
                             "args": a.baseline_args}
@@ -1350,6 +1431,26 @@ def power_block(path, mode):
 ACCEPT = re.compile(r"acceptance (\d+(?:\.\d+)?)% of (\d+) proposals")
 
 
+def log_fail_reason(log, limit=60):
+    """The first FAIL line of a gate's log (gates.sh writes it beside gates.json) as a card caveat (at most LIMIT characters):
+    the check's name (the text before its first " == ", " at ", ", " or " (") and the value it measured when the line states
+    one: a gap ("golden, gap 1.30 nats"), a cut against the reference's range ("penalties cut repetition, cut 0 vs llama.cpp
+    25..32") or a total variation against its bound ("penalty first-token probe, total variation 0.467 > 0.200"). None
+    when the log is absent or has no FAIL line."""
+    if not os.path.exists(log):
+        return None
+    line = next((l[4:].strip() for l in open(log, encoding="utf-8", errors="replace") if l.startswith("FAIL")), None)
+    if not line:
+        return None
+    head = re.split(r" == | at |, | \(|: ", line, maxsplit=1)[0].strip()
+    gap = re.search(r"\bgap (-?[0-9.]+ ?[a-z%]*)", line)
+    cut = re.search(r"\bcut (-?\d+ vs \S+) range (-?\d+\.\.-?\d+)", line)
+    tv = re.search(r"total variation ([0-9.]+) \(bound ([0-9.]+)", line)
+    out = (f"{head}, gap {gap.group(1).strip()}" if gap else f"{head}, cut {cut.group(1)} {cut.group(2)}" if cut
+           else f"{head}, total variation {tv.group(1)} > {tv.group(2)}" if tv else head)
+    return out if len(out) <= limit else out[:limit].rsplit(" ", 1)[0]
+
+
 def gates_from_file(path, time, level):
     text = open(path, encoding="utf-8").read()
     src_gates = []
@@ -1358,7 +1459,10 @@ def gates_from_file(path, time, level):
         time = time or g.get("ts")
         level = level or g.get("level")
         for n, x in g.get("gates", {}).items():
-            src_gates.append((n, "pass" if x.get("pass") else "fail", x.get("detail")))   # logits_V.json / conformance_V.json carry a detail
+            detail = x.get("detail")   # logits_V.json / conformance_V.json carry a detail
+            if not x.get("pass") and not detail and x.get("log"):
+                detail = log_fail_reason(os.path.join(os.path.dirname(path), x["log"]))
+            src_gates.append((n, "pass" if x.get("pass") else "fail", detail))
         return src_gates, time, level
     m = re.search(r"^GATES (PASS|FAIL) level=(\w+) \d+s (\{.*\})\s*$", text, re.M)
     if m:
@@ -1397,8 +1501,34 @@ def cmd_devices(a):
         print("no device results files")
 
 
+def gate_notes(a):
+    """--note GATE=TEXT [--note-url GATE=URL]: {gate: {text, url}}, reviewed plain-language notes the card shows in the gates' result
+    cells (card_lib.note_errors: one factual sentence; the URL is the evidence behind it)."""
+    def pairs(opt, xs):
+        out = {}
+        for x in xs or []:
+            k, sep, v = x.partition("=")
+            if not sep or not k or not v:
+                sys.exit(f"{opt} {x!r}: expected GATE=VALUE")
+            if k not in GATE_NAMES:
+                sys.exit(f"{opt}: unknown gate {k!r}")
+            if k in out:
+                sys.exit(f"{opt}: {k} given twice")
+            out[k] = v
+        return out
+    texts, urls = pairs("--note", a.note), pairs("--note-url", a.note_url)
+    if set(urls) - set(texts):
+        sys.exit(f"--note-url {', '.join(sorted(set(urls) - set(texts)))}: no --note for that gate")
+    notes = {k: {"text": t, "url": urls.get(k)} for k, t in texts.items()}
+    errs = [e for k, n in notes.items() for e in note_errors(f"--note {k}", n)]
+    if errs:
+        sys.exit("; ".join(errs))
+    return notes
+
+
 def cmd_gates(a):
     src, psha = measurement_identity(a)
+    notes = gate_notes(a)
     out, spec_date, logs = [], None, [a.spec_log] if a.spec_log else []
     for path in a.files:
         gs, time, level = gates_from_file(path, a.time, a.level)
@@ -1406,12 +1536,15 @@ def cmd_gates(a):
             sys.exit(f"{path}: no timestamp in the file; pass --time")
         for n, st, detail in gs:
             out.append({"name": n, "status": st, "level": None if n == "kernel_tests" else level, "time": time,
-                        "source": src, "detail": detail, "programs_sha256": psha})
+                        "source": src, "detail": detail, "programs_sha256": psha, **({"note": notes[n]} if n in notes else {})})
             if n == "spec":
                 spec_date = time[:10]
         if not a.spec_log:
             d = os.path.dirname(os.path.abspath(path))
             logs += [os.path.join(d, "gates_spec.log"), path if path.endswith(".out") else os.path.join(d, "gates.out")]
+    missing = set(notes) - {g["name"] for g in out}
+    if missing:
+        sys.exit(f"--note: {', '.join(sorted(missing))} not in the gate files")
     ev = {"evidence": EVIDENCE_ID, **gpu_key(a, src), "gates": out}
     acc = acceptance(logs) if spec_date and a.source_kind in PERF_SOURCE_KINDS else None
     if acc is not None:
@@ -1836,6 +1969,8 @@ def main(argv=None):
     p.add_argument("--c4-llama-sampled", help="the baseline engine's undrafted c4_steady.py --sampling runs (llamac4+s ...)")
     p.add_argument("--c4-llama-drafted-sampled", metavar="FILE|unsupported:REASON", help="as --c4-llama-drafted, for streams4_sampled")
     p.add_argument("--baseline-from-info", help="a Loom-only job: the llama.cpp rows are the ones this published info.json shows for --gpu (see the module docstring)")
+    p.add_argument("--baseline-cache-hits", help="out/baseline_cache_hits.json of the job (the baseline rows it restored from the cache, methodology rule 17): "
+                   "those rows record their cached run and date as baseline_from")
     p.add_argument("--baseline-name", default="llama.cpp")
     p.add_argument("--baseline-version", help="the baseline build, e.g. llamacpp-rocm/b1355 (a bare bNNNN tag is expanded)")
     p.add_argument("--backend", default="rocm", help="the llama.cpp backend measured: rocm (the card's baseline, with Loom) "
@@ -1859,6 +1994,9 @@ def main(argv=None):
     p.add_argument("--command", action="append", help="a measuring command, for REPORT.md (repeat)")
     p.add_argument("--commands-file", help="measuring commands, one per line")
     p.add_argument("--date", help="YYYY-MM-DD (default: the latest Loom row's time)")
+    p.add_argument("--preset", help="the session measured this model.json preset, one llm_config.json serve.presets serves with its own pool flags "
+                   "(e.g. a 1M preset on the elastic pool): the card shows its rows under that preset, not in the main table")
+    p.add_argument("--fullctx-log", help="with --preset: the job's ctx_admit.py log of a request that filled the preset's context")
     add_source_args(p, "devlab", xsj=True)
     p.add_argument("-o", required=True)
     g = sub.add_parser("gates")
@@ -1867,6 +2005,8 @@ def main(argv=None):
     g.add_argument("--level")
     g.add_argument("--spec-log", help="the spec gate's log with 'acceptance N%% of M proposals' (default: next to FILE)")
     g.add_argument("--fetched-programs", help="programs_sha256 captured by the job (required for XSJ)")
+    g.add_argument("--note", action="append", metavar="GATE=TEXT", help="a plain-language note shown in GATE's result cell (one factual sentence)")
+    g.add_argument("--note-url", action="append", metavar="GATE=URL", help="the evidence link of GATE's note")
     add_source_args(g, "local", xsj=True)
     g.add_argument("-o", required=True)
     r = sub.add_parser("roofline")

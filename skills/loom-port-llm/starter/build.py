@@ -189,8 +189,19 @@ if SAFETENSORS:   # an HF safetensors checkpoint (inspect_safetensors.py): the f
 else:
     GGUF_PARTS = split_parts(os.path.abspath(cfg["gguf"]))   # a split GGUF: every part is a parameter file
     if (cfg.get("mtp") or {}).get("gguf"):   # an MTP head in its own GGUF (qwen4exp sidecar): one more parameter file of the model
-        GGUF_PARTS.append(os.path.abspath(cfg["mtp"]["gguf"]))
-    weights_bytes = sum(os.path.getsize(p) for p in GGUF_PARTS)
+        _side = os.path.abspath(cfg["mtp"]["gguf"])
+        # A checkpoint that embeds the NextN block too (unsloth UD) holds the head's names twice, and the sidecar also carries
+        # its own token_embd / output copies (other formats than the trunk's): one scope would resolve a name to one file only
+        # (its first entry). So the sidecar becomes the "draft" parameter scope, from which only the NextN block's roots bind
+        # (draft/build_draft.py root_sources); the trunk's embedding and head stay the model scope's.
+        import gguf as _gguf
+        _heads = tuple(f"blk.{m}." for m in cfg["mtp"]["layers"])
+        _embedded = any(t.name.startswith(_heads) for p in GGUF_PARTS for t in _gguf.GGUFReader(p).tensors)
+        if _embedded and DRAFT and DRAFT["kind"] == "mtp":
+            DRAFT["block_gguf"] = _side
+        else:
+            GGUF_PARTS = GGUF_PARTS + [_side]
+    weights_bytes = sum(os.path.getsize(p) for p in GGUF_PARTS) + (os.path.getsize(DRAFT["block_gguf"]) if DRAFT and DRAFT.get("block_gguf") else 0)
 if DRAFT and DRAFT["kind"] in ("dflash", "assist"):
     weights_bytes += os.path.getsize(DRAFT["gguf"])
 if os.path.isfile((cfg.get("vision") or {}).get("mmproj") or ""):   # the image component's projector, while it encodes
@@ -628,6 +639,21 @@ def patch_history_close(text):
                "          %open_value = global.load @think_open : buffer\n          %open = scf.select %has_thought, %open_value, %empty : buffer\n")
 
 
+def patch_thinking_off_efforts(text, names):
+    """control.loom for templates whose reasoning_effort values NAMES also turn thinking off, as "none" does
+    (chat.thinking_off_efforts, Qwen4: "off", "minimal"; the template renders them as its thinking-off prompt).
+    Without the field control.loom is unchanged."""
+    defs = "".join(f'\nglobal.rodata.def @effort_off_{i} = bytes("{hx(n)}")\n' for i, n in enumerate(names))
+    text = sub(text, 'global.rodata.def @effort_none = bytes("6e6f6e65")\n', 'global.rodata.def @effort_none = bytes("6e6f6e65")\n' + defs)
+    body = "      %is_none_0 = func.call @equal(%value, %none) : (buffer, buffer) -> (i1)\n"
+    for i in range(len(names)):
+        body += (f"      %off_{i} = global.load @effort_off_{i} : buffer\n"
+                 f"      %is_off_{i} = func.call @equal(%value, %off_{i}) : (buffer, buffer) -> (i1)\n"
+                 f"      %is_none_{i + 1} = scalar.ori %is_none_{i}, %is_off_{i} : i1\n")
+    body += f"      %is_none = scalar.ori %is_none_{len(names)}, %is_none_{len(names)} : i1\n"
+    return sub(text, "      %is_none = func.call @equal(%value, %none) : (buffer, buffer) -> (i1)\n", body)
+
+
 def patch_tools_compact(text):
     """control.loom for templates that print each tool definition as compact JSON (tojson with separators ',' ':';
     chat.tools_compact): tool_printed compacts it with the host json codec. Without the field control.loom is unchanged."""
@@ -919,6 +945,8 @@ for name in ("prepare", "control", "storage", "service"):
         text = patch_history_close(text)
     if name == "control" and chat.get("tools_compact"):
         text = patch_tools_compact(text)
+    if name == "control" and chat.get("thinking_off_efforts"):
+        text = patch_thinking_off_efforts(text, chat["thinking_off_efforts"])
     if name == "control" and chat.get("history_think_before") == "empty":
         text = patch_history_think_before(text)
     if name == "control" and "default_system_tools" in chat:
@@ -1076,6 +1104,27 @@ for part in GGUF_PARTS:
             os.link(os.path.realpath(part), link)
         except OSError as e:
             sys.exit(f"cannot link {part} into {link} ({e}): enable Windows Developer Mode, or put the package on the GGUF's drive")
+
+
+def sampling_defaults(card):
+    """Choice sampling.defaults (SAMPLING_DEFAULTS, a JSON object of request sampling fields): every preset's options.sampling,
+    with every service declaring options ["sampling"] (hrx-loom refuses an undeclared preset option). Unset: the card is unchanged."""
+    raw = os.environ.get("SAMPLING_DEFAULTS", "")
+    if not raw:
+        return card
+    fields = json.loads(raw)
+    known = {"temperature", "top_p", "top_k", "min_p", "presence_penalty", "frequency_penalty", "repeat_penalty"}
+    if not isinstance(fields, dict) or not fields or set(fields) - known:
+        sys.exit(f"sampling.defaults {raw!r}: expected a JSON object of {sorted(known)}")
+    for svc in card["services"].values():
+        opts = svc.setdefault("options", [])
+        if "sampling" not in opts:
+            opts.append("sampling")
+    for preset in card["presets"].values():
+        preset.setdefault("options", {})["sampling"] = dict(fields)
+    return card
+
+
 card = {
     "schema_version": 1,
     "model": {"id": model_id, "name": f"{cfg.get('name', 'llm')} (Loom port, {'safetensors' if SAFETENSORS else 'GGUF'})"},
@@ -1143,7 +1192,7 @@ for _pf in sorted(glob.glob(os.path.join(pkg, "program", "*.loom"))):   # every 
 from kit_source import generator_stamp, sdk_pin, sdk_tools  # noqa: E402
 if proposal_counts.wanted(DRAFT, sdk_pin(), sdk_tools().sdk_at_least):
     proposal_counts.apply(os.path.join(pkg, "program"))
-json.dump(card, open(os.path.join(pkg, "model.json"), "w"), indent=1)
+json.dump(sampling_defaults(card), open(os.path.join(pkg, "model.json"), "w"), indent=1)
 # The benchmark scripts read the chat format and model id from here.
 bench = {k: v for k, v in cfg.items() if k != "tensors"}
 bench["model_id"] = card["model"]["id"]
@@ -1168,10 +1217,14 @@ if a.sizing_json:
                "kv_bytes_per_position": kv_per_position, "context": a.context, "native_context": native, "pool": a.pool,
                "rows": a.rows, "draft": DRAFT["kind"] if DRAFT else None}, open(a.sizing_json, "w"), indent=1)
 if OWN_R9700:
-    import shutil
     _rs = kb_choices.load_resolver(kb_choices.find_kb_root())
     _ex = {k.split(".", 1)[1]: v["value"] for k, v in _rs.device_execution(cfg, "radeon-r9700", kb_choices.find_kb_root(), DRAFT["kind"],
                                                                            slug=a.slug).items()}
+    if _ex.get("no_preset"):   # exec.no_preset on radeon-r9700: the weights do not fit 32 GB, no R9700 program set
+        print("R9700 program set: none (exec.no_preset)")
+        OWN_R9700 = False
+if OWN_R9700:
+    import shutil
     if not {"context_capacity", "prefill_capacity"} <= set(_ex):
         sys.exit("the R9700 program set needs exec.context_capacity and exec.prefill_capacity for radeon-r9700 (a model node, skills/loom-kb/model/<slug>)")
     _sub = os.path.join(gen, "r9700")
@@ -1244,7 +1297,7 @@ if OWN_R9700:
     card["presets"][_name] = dict(_sp, service=_name, programs="r9700")
     if _ex.get("cache_target_bytes") is not None:   # exec.cache_target_bytes of the R9700 preset (0: no automatic prefix/session caches)
         card["presets"][_name]["execution"] = dict(card["presets"][_name]["execution"], cache_target_bytes=_ex["cache_target_bytes"])
-    json.dump(card, open(os.path.join(pkg, "model.json"), "w"), indent=1)
+    json.dump(sampling_defaults(card), open(os.path.join(pkg, "model.json"), "w"), indent=1)
     for _f in sorted(os.listdir(os.path.join(_sub, "parameter"))):   # the set's own parameter files (a per-device MTP sidecar)
         if not os.path.lexists(os.path.join(pkg, "parameter", _f)):
             shutil.move(os.path.join(_sub, "parameter", _f), os.path.join(pkg, "parameter", _f))

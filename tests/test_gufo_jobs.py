@@ -89,9 +89,12 @@ class StrixCard(unittest.TestCase):
 
     def check_pin(self, g):
         self.assertRegex(g["image"], r"@sha256:[0-9a-f]{64}$")
-        for k in ("model", "draft", "projector"):
+        self.assertIn(g["speculative"], ("mtp", "off"))   # off: the Gufo release cannot draft this GGUF (its differs line says why)
+        for k in ("model", "projector", *(("draft",) if g["speculative"] == "mtp" else ())):
             self.assertRegex(g[k], r"^[^/@]+/[^/@]+@[0-9a-f]{40}/.+\.gguf$")
-        self.assertEqual(g["speculative"], "mtp")
+        if g["speculative"] == "off":
+            self.assertNotIn("draft", g)
+            self.assertTrue(any(d.startswith("undrafted: ") for d in g["differs"]))
         self.assertRegex(g["version"], r"^\d+\.\d+\.\d+ \([0-9a-f]{7}\)$")
         self.assertTrue(g["label"] and g["differs"])
 
