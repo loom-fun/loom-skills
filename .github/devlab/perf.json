@@ -1,5 +1,5 @@
 {
- "_comment": "Diagnostic (not for merge): the probe prompts' first-token rows on Q4_K_M builds with one activation-rounding lever switched off (ACT_Q8=0: all int8 activations; MOE_Q8=0: experts; HEAD_Q8=0: the output head), each against the same-branch base, plus decode/prefill speed. No drafting (the proposal head needs int8 activations); context 262144.",
+ "_comment": "Diagnostic (not for merge): the probe prompts' first-token rows on Q4_K_M builds with one activation-rounding lever switched off (ACT_Q8=0: all int8 activations; MOE_Q8=0: experts; HEAD_Q8=0: the output head), each against the same-branch base, plus decode/prefill speed. Drafting on with the proposals' head features off (PROPOSE_RESCORE/PROPOSE_HEAD_ROWS need the int8 head; a --draft none build of this kit leaves %mm undefined), in base and lever alike.",
  "memory_bytes": 72000000000,
  "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@ea7cc2233254d4ac4f5293c3a3bea6399f8ca5d6",
  "kit": null,
@@ -17,29 +17,20 @@
    "variants": [
     {
      "name": "base",
-     "build": {},
-     "build_args": [
-      "--context",
-      "262144",
-      "--pool",
-      "327680",
-      "--draft",
-      "none"
-     ]
+     "build": {
+      "PROPOSE_RESCORE": "0",
+      "PROPOSE_HEAD_ROWS": "0",
+      "PROPOSE_HEAD": "off"
+     }
     },
     {
      "name": "actf32",
      "build": {
+      "PROPOSE_RESCORE": "0",
+      "PROPOSE_HEAD_ROWS": "0",
+      "PROPOSE_HEAD": "off",
       "ACT_Q8": "0"
-     },
-     "build_args": [
-      "--context",
-      "262144",
-      "--pool",
-      "327680",
-      "--draft",
-      "none"
-     ]
+     }
     }
    ],
    "steps": [
@@ -63,29 +54,20 @@
    "variants": [
     {
      "name": "base",
-     "build": {},
-     "build_args": [
-      "--context",
-      "262144",
-      "--pool",
-      "327680",
-      "--draft",
-      "none"
-     ]
+     "build": {
+      "PROPOSE_RESCORE": "0",
+      "PROPOSE_HEAD_ROWS": "0",
+      "PROPOSE_HEAD": "off"
+     }
     },
     {
      "name": "moef32",
      "build": {
+      "PROPOSE_RESCORE": "0",
+      "PROPOSE_HEAD_ROWS": "0",
+      "PROPOSE_HEAD": "off",
       "MOE_Q8": "0"
-     },
-     "build_args": [
-      "--context",
-      "262144",
-      "--pool",
-      "327680",
-      "--draft",
-      "none"
-     ]
+     }
     }
    ],
    "steps": [
@@ -109,29 +91,20 @@
    "variants": [
     {
      "name": "base",
-     "build": {},
-     "build_args": [
-      "--context",
-      "262144",
-      "--pool",
-      "327680",
-      "--draft",
-      "none"
-     ]
+     "build": {
+      "PROPOSE_RESCORE": "0",
+      "PROPOSE_HEAD_ROWS": "0",
+      "PROPOSE_HEAD": "off"
+     }
     },
     {
      "name": "headf32",
      "build": {
+      "PROPOSE_RESCORE": "0",
+      "PROPOSE_HEAD_ROWS": "0",
+      "PROPOSE_HEAD": "off",
       "HEAD_Q8": "0"
-     },
-     "build_args": [
-      "--context",
-      "262144",
-      "--pool",
-      "327680",
-      "--draft",
-      "none"
-     ]
+     }
     }
    ],
    "steps": [
