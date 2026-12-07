@@ -43,11 +43,12 @@ CF = WAVE_COLS // FRAG   # 16-column fragments per wave (4)
 QK = 32           # Q4_0 block values
 QB = 18           # Q4_0 block bytes
 
-FMTS = ("q4_0", "q8_0")   # weight formats of the mixer matrices (hc.weights): q4_0 (the fork's) or q8_0 (the generic default)
+FMTS = ("q4_0", "q8_0", "bf16")   # weight formats of the mixer matrices (hc.weights): q4_0 (the fork's), q8_0 (the generic default), bf16 (hc.weights src)
 BASE = "g_gemm_q4_0_store_m256"   # the q4_0 source kernel (dual_target tags: _dual.BASE, not this)
 _ENV = dict(GEMM_SKIP_PADDING="1", GEMM_N_FASTEST="1", GEMM_M256="1", LOOM_RDNA4="1")
-_ENV_FMT = {"q4_0": dict(GEMM_FORMATS="q4_0:store", GEMM_Q4_0_NATIVE="1"), "q8_0": dict(GEMM_FORMATS="q8_0:store")}
-_QB = {"q4_0": 18, "q8_0": 34}
+_ENV_FMT = {"q4_0": dict(GEMM_FORMATS="q4_0:store", GEMM_Q4_0_NATIVE="1"), "q8_0": dict(GEMM_FORMATS="q8_0:store"),
+            "bf16": dict(GEMM_FORMATS="bf16:store")}
+_QB = {"q4_0": 18, "q8_0": 34, "bf16": 64}
 _ENV_OFF = ("GEMM_M256_DB", "GEMM_M256_G32", "GEMM_M256_A32", "GEMM_M256_XG", "GEMM_M256_WS", "GEMM_QGS_FMTS",
             "GEMM_M256_MIXED", "GEMM_F16O_ON", "GEMM_M256_F16O", "GEMM_M256_EDQ", "GEMM_M256_XCLAMP", "GEMM_M256_SWZ")
 
@@ -547,7 +548,7 @@ def _kl_epilogue(geo, RF, mask=False):
     return "\n".join(P), "\n".join(L)
 
 
-_NAME = re.compile(rf"^g_(hcks)_(q4_0|q8_0)_m256_ks{KS}(_kt|_xr)?(_rdna4)?$|^g_(hcmx)_(q4_0|q8_0)_m(256|128)(_kt|_xr|_klz|_kl)?(_rdna4)?$")
+_NAME = re.compile(rf"^g_(hcks)_(q4_0|q8_0|bf16)_m256_ks{KS}(_kt|_xr)?(_rdna4)?$|^g_(hcmx)_(q4_0|q8_0|bf16)_m(256|128)(_kt|_xr|_klz|_kl)?(_rdna4)?$")
 
 
 def _parse(name):
@@ -644,7 +645,13 @@ def dequant_q8_0(wbytes, n, k):
     return (q * d[:, :, None]).astype(np.float16).reshape(n, k)
 
 
-_DEQ = {"q4_0": dequant_q4_0, "q8_0": dequant_q8_0}
+def dequant_bf16(wbytes, n, k):
+    """BF16 [n][k] -> f16 [n, k] (the GEMM's dequant: the BF16 value widened, then rounded to f16)."""
+    u = np.frombuffer(bytes(wbytes), np.uint16).reshape(n, k).astype(np.uint32) << 16
+    return u.view(np.float32).astype(np.float16)
+
+
+_DEQ = {"q4_0": dequant_q4_0, "q8_0": dequant_q8_0, "bf16": dequant_bf16}
 
 
 def _untiled(x16, rows, k, kt):

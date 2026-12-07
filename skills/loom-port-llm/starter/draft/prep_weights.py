@@ -18,9 +18,9 @@ one: one lane per 32-value block, llama.cpp's quantize_row_q8_0 / quantize_row_q
 #   restricted to rows [0, N) plus every row of the added tokens (ids >= the tokenizer's base vocabulary): a reduced draft
 #   vocabulary (FR-Spec / EAGLE-3 style). The converter dequantizes Q6_K (llama.cpp's dequantize_row_q6_K) and re-encodes
 #   Q4_0; the output block g reads input block g (g < split) or g + skip (the tail), so one pass copies both segments.
-SRC = {"bf16": 64, "f16": 64, "q8_0": 34, "q8_0c": 34, "bf16e": 2, "f16e": 2, "f32e": 4}   # bytes per 32 values of a source the converter reads (bf16e, f16e, f32e: per element; q8_0c: Q8_0 blocks copied as they are)
+SRC = {"bf16": 64, "f16": 64, "q8_0": 34, "q8_0c": 34, "bf16c": 64, "bf16e": 2, "f16e": 2, "f32e": 4}   # bytes per 32 values of a source the converter reads (bf16e, f16e, f32e: per element; q8_0c: Q8_0 blocks copied as they are)
 DST = {"q8_0": 34, "q4_0": 18, "q5_0": 22, "q6_k": 210, "f32_copy": 4, "f32_add1": 4, "f32_negexp": 4,   # ... of a prepared format (f32_*: per element)
-       "f32_32": 128, "bf16_copy": 2}   # f32_32: a 32-value block as F32 (bf16r rows -> f32); bf16_copy: per element (f32e -> bf16)
+       "f32_32": 128, "bf16_copy": 2, "bf16": 64}   # f32_32: a 32-value block as F32 (bf16r rows -> f32); bf16_copy: per element (f32e -> bf16)
 SRC_SUPER = {"q6_k": 210, "bf16r": 512, "f16r": 512, "q8_0r": 272}   # bytes per 256 values of a source with a row subset (see subset_entry); bf16r / f16r / q8_0r: a BF16 / F16 / Q8_0 head (32-value units)
 
 # Elementwise bf16 -> f32 conversions of a safetensors checkpoint's small tensors (one lane per element; safetensors.py's name map
@@ -106,6 +106,18 @@ def _decode(src, g="%g", origin="%in_origin"):
     %sqf = vector.sitofp %sq : vector<32xi8> to vector<32xf32>
     %sdv = vector.splat %sd : vector<32xf32>
     %v = vector.mulf %sqf, %sdv : vector<32xf32>
+"""
+
+
+def _copy_bf16():
+    """bf16c -> bf16: the 32 BF16 values (64 bytes) as they are (hc.weights src)."""
+    return """    %ib = index.constant 64 : offset
+    %io = index.scale %g, %ib : index, offset -> offset
+    %ia = index.add %in_origin, %io : offset
+    %cb_in = buffer.view %input[%ia] : buffer -> view<64xi8>
+    %cb = vector.load %cb_in[0] : view<64xi8> -> vector<64xi8>
+    %cb_out = buffer.view %output[%io] : buffer -> view<64xi8>
+    vector.store %cb, %cb_out[0] : vector<64xi8>, view<64xi8>
 """
 
 
@@ -470,7 +482,7 @@ kernel.def export("g_prep_{n}") @g_prep_{n}(%blocks: index) {{
   %g = index.add %base, %lane : index
   %live = index.cmp ult, %g, %blocks : index
   scf.if %live {{
-{_element_decode_encode(dst, src[:-1]) if src in ("bf16e", "f16e") else _element_f32e(dst) if src == "f32e" else _copy_q8_0() if src == "q8_0c" else _decode(src) + _encode(dst)}  }}
+{_element_decode_encode(dst, src[:-1]) if src in ("bf16e", "f16e") else _element_f32e(dst) if src == "f32e" else _copy_q8_0() if src == "q8_0c" else _copy_bf16() if src == "bf16c" else _decode(src) + _encode(dst)}  }}
   kernel.return
 }}
 
@@ -496,6 +508,12 @@ def _rows_entry_src(sfmt, dst, key, row0, rows, width):
     """_rows_entry for a source tensor of format sfmt: BF16 (bf16r), or Q8_0 (an MTP sidecar that stores the mixers as Q8_0): its
     rows are staged from byte row0 * width / 32 * 34; to a q8_0 copy they are copied byte for byte (q8_0c), to F32 dequantized,
     to q4_0 (hc.weights q4_0) dequantized and requantized (quantize_row_q4_0 of the Q8_0 values)."""
+    if dst == "src":   # hc.weights src: the rows keep their format, copied byte for byte (BF16 or Q8_0)
+        assert sfmt in ("bf16", "q8_0") and width % 32 == 0, f"{key}: {sfmt} rows (bf16 or q8_0)"
+        n = rows * width
+        if sfmt == "bf16":
+            return ("bf16c", "bf16", n // 32, (n * 2, n // 32, 0, 0, 0, row0 * width * 2, key))
+        dst = "q8_0"
     if sfmt == "bf16":
         return _rows_entry(dst, key, row0, rows, width)
     assert sfmt == "q8_0" and width % 32 == 0, f"{key}: {sfmt} rows (bf16 or q8_0)"
