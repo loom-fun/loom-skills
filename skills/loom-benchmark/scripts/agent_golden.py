@@ -1,10 +1,11 @@
 """Agent-loop gate: multi-turn tool calling on Loom, checked turn by turn.
 
 For every assistant turn of a deterministic tool-using conversation it checks
-  1. rendering: Loom's /v1/chat/completions/input_tokens == the template-exact rendering
-     (chat_probe.simulate, which inspect_gguf verified against the model's Jinja template),
-     tokenized with HF. (usage.prompt_tokens of a turn that reuses retained history is one
-     lower: the previous turn's EOS is already in the row);
+  1. rendering: Loom's /v1/chat/completions/input_tokens == the kit's rendering (chat_probe.simulate, the model of
+     control.loom), tokenized with HF, and that rendering == the GGUF's own Jinja template on the same conversation
+     (Package.template_check: inspect_gguf verified simulate on its probe conversations only, and llama.cpp, fed the
+     kit's ids, cannot see a kit that renders differently from the template). (usage.prompt_tokens of a turn that reuses
+     retained history is one lower: the previous turn's EOS is already in the row);
   2. reuse: prompt_tokens_details.cached_tokens (the previous turn's history is retained);
   3. golden: Loom's greedy output vs llama.cpp's on the *same prompt ids* (log-prob gap at
      the first divergence; a near-tie by the compare rule, bench_common.near_tie), when --llama is given;
@@ -326,7 +327,12 @@ def main():
             rec = {"task": task[:40], "step": step, "prompt_tokens": counted.get("input_tokens"), "rendered_tokens": len(ids),
                    "cached": u.get("prompt_tokens_details", {}).get("cached_tokens", 0), "completion": u["completion_tokens"],
                    "finish": ch["finish_reason"], "calls": [c["function"]["name"] for c in m.get("tool_calls") or []]}
-            rec["render_ok"] = rec["prompt_tokens"] == rec["rendered_tokens"]
+            rec["template_ok"], template_detail = P.template_check(msgs, TOOLS, thinking)
+            rec["render_ok"] = rec["prompt_tokens"] == rec["rendered_tokens"] and rec["template_ok"] is not False
+            if rec["template_ok"] is False:
+                print("     rendering differs from the GGUF chat template:", template_detail)
+            elif rec["template_ok"] is None and not turns:
+                print("     note: rendering not compared with the GGUF chat template:", template_detail)
             # Serialization: the same request with compact JSON must give the same prompt and the same greedy reply.
             rec.update(check_serialization(a.url, dict(model=P.model_id, messages=msgs, tools=TOOLS, **extra), r, a.max_tokens, rec["prompt_tokens"]))
             # Inside a tool loop the previous turn's prompt + output is retained and must be reused.
@@ -506,7 +512,10 @@ def main():
     got = {"spaced": post(a.url, body, counts).get("input_tokens"), "compact": post(a.url, body, counts, compact=True).get("input_tokens"),
            "ascii": post(a.url, body, counts, ascii=True).get("input_tokens"),
            "ascii_compact": post(a.url, body, counts, compact=True, ascii=True).get("input_tokens")}
-    ok = all(v == want for v in got.values())
+    template_ok, template_detail = P.template_check(scripted, TOOLS, thinking)
+    ok = all(v == want for v in got.values()) and template_ok is not False
+    if template_ok is False:
+        print("     scripted history renders differently from the GGUF chat template:", template_detail)
     print(("OK   " if ok else "FAIL ") + json.dumps({"task": "scripted history, non-ASCII call arguments", "rendered_tokens": want, **got}), flush=True)
     failures += not ok
     print(f"{len(turns)} turns, {failures} failing; final answer: {(msgs[-1].get('content') or '')[:200]!r}")
