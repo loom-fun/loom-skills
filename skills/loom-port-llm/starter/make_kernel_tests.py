@@ -6238,6 +6238,7 @@ if cfg.get("hc") and not KS:   # choice prefill.hc.rebuild: the %huge HC mixer c
     cases = hc_ktest.kl_cases(cfg, cases, out, _pkg_llm_text())   # choice prefill.hc.mix_tail
     cases = hc_ktest.dfr_cases(cfg, cases, out, _pkg_llm_text())   # choice prefill.hc.defer_res
     cases = hc_ktest.dskt_cases(cfg, cases, out, _pkg_llm_text())   # choice prefill.hc.dead_tile
+    cases = hc_ktest.src_cases(cfg, cases, out, _pkg_llm_text())   # choice hc.weights src (BF16 mixer matrices)
 if not KS and "// gen_xpad " in (_pkg_llm_text() or ""):   # choice prefill.gemm.xpad: the padded-row copies (gen_xpad.py)
     import xpad_ktest  # noqa: E402
     cases = xpad_ktest.kernel_cases(cases, out, _pkg_llm_text())

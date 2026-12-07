@@ -2,7 +2,8 @@
  "scope": "model/Qwen4-35B-A3B-UD-Q8_K_XL-loom",
  "match": {
   "slug": [
-   "Qwen4-35B-A3B-UD-Q8_K_XL-loom"
+   "Qwen4-35B-A3B-UD-Q8_K_XL-loom",
+   "unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom"
   ]
  },
  "owner": "kb",
