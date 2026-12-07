@@ -42,6 +42,8 @@ def main():
     while filler and len(P.ids("\n".join(lines))) < filler:   # grow in blocks (tokenizing per line is slow)
         lines += [LINE.format(j) for j in range(i + 1, i + 201)]
         i += 200
+    while filler and len(lines) > 20 and len(P.ids("\n".join(lines))) > filler:   # back to the target (a block is ~3k tokens)
+        lines = lines[:-20]
     rounds, ok, short = [], True, False
     for k in range(a.rounds):
         t0 = time.time()
