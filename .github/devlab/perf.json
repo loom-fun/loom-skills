@@ -1,5 +1,5 @@
 {
- "_comment": "UD-Q6 tool-call failure, round 3: the failing greedy request (181-token prompt, pads 0..2) on builds from main with one UD-Q6-specific prefill/decode choice switched (ws128 formats off, fallback_live on, Q4_K_M's decode dedup), and on the restaged card at prefill capacities 180/176/160/128/96 (round 2: capacity 64 passes, 4096 fails).",
+ "_comment": "UD-Q6 tool-call failure, round 4: the failing greedy request (181-token prompt, pads 0..2) on builds from main with one UD-Q6-specific choice switched: ws128 formats off (with xpad 0: the f16 chain cannot take xpad), xpad 0 alone, fallback_live on, Q4_K_M's decode dedup. Round 3: one 181-token pass fails, 64/96/128-token chunks pass (160/176/180 are not valid chunk sizes).",
  "llama_spec": "matched",
  "kit": null,
  "llamacpp": "b1397",
@@ -20,7 +20,8 @@
     {
      "name": "ws0",
      "build": {
-      "MOE_WS_FMTS": "0"
+      "MOE_WS_FMTS": "0",
+      "GEMM_XPAD": "0"
      },
      "ref": "eca0fba4d27e3fca1b21a3ee71394174c3cfc29b"
     },
@@ -37,64 +38,21 @@
       "MOE_DD": "gu:q4_k,dn:q6_k,dn:q4_k"
      },
      "ref": "eca0fba4d27e3fca1b21a3ee71394174c3cfc29b"
+    },
+    {
+     "name": "xp0",
+     "build": {
+      "GEMM_XPAD": "0"
+     },
+     "ref": "eca0fba4d27e3fca1b21a3ee71394174c3cfc29b"
     }
    ],
    "steps": [
     "toolsweep:base:3",
     "toolsweep:ws0:3",
     "toolsweep:fbl:3",
-    "toolsweep:dd0:3"
-   ]
-  },
-  {
-   "name": "q6-pf",
-   "runner": "strix",
-   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q6_K_XL-loom@bce7cf0138eb7e7dda110cdee9a0e9625b5753fa",
-   "memory_bytes": 76000000000,
-   "kit": null,
-   "llamacpp": "b1397",
-   "variants": [
-    {
-     "name": "staging"
-    },
-    {
-     "name": "pf180",
-     "execution": {
-      "prefill_capacity": 180
-     }
-    },
-    {
-     "name": "pf176",
-     "execution": {
-      "prefill_capacity": 176
-     }
-    },
-    {
-     "name": "pf160",
-     "execution": {
-      "prefill_capacity": 160
-     }
-    },
-    {
-     "name": "pf128",
-     "execution": {
-      "prefill_capacity": 128
-     }
-    },
-    {
-     "name": "pf96",
-     "execution": {
-      "prefill_capacity": 96
-     }
-    }
-   ],
-   "steps": [
-    "toolsweep:staging:3",
-    "toolsweep:pf180:3",
-    "toolsweep:pf176:3",
-    "toolsweep:pf160:3",
-    "toolsweep:pf128:3",
-    "toolsweep:pf96:3"
+    "toolsweep:dd0:3",
+    "toolsweep:xp0:3"
    ]
   }
  ]
