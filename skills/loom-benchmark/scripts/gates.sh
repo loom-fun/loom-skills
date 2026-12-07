@@ -38,6 +38,8 @@ set -u
 . "$(dirname "$0")/_lib.sh"
 level=${LEVEL:-full}; [ "${QUICK:-0}" = 1 ] && level=quick
 case $level in dev|fast|quick|full) ;; *) echo "LEVEL must be dev, fast, quick or full"; exit 2;; esac
+[ -n "${SPEC_ONLY:-}" ] && [ -n "${SAMPLING_ONLY:-}" ] && { echo "SPEC_ONLY and SAMPLING_ONLY: one partial run at a time"; exit 2; }
+only=${SPEC_ONLY:+-spec-only}${SAMPLING_ONLY:+-sampling-only}   # a partial run's level suffix
 export LOOM_NO_AUDIT=1 LLAMA_CACHE=$bench/llama_cache
 # Long goldens that fit the context; the llama.cpp slot covers them.
 long=$("$T" -c "print(','.join(str(n) for n in (1000, 2000, 16000, 32000) if n + 2000 <= $ctx))")
@@ -98,7 +100,8 @@ declare -A result secs done
 order=()
 # A gate that already PASSED on this exact build (same model.json + program/*.loom) is not re-run:
 # the inputs are identical (llama.cpp references are cached too). FORCE=1 re-runs everything.
-# A LEVEL=dev pass counts only for LEVEL=dev (its gates are lighter versions under the same names).
+# A LEVEL=dev pass counts only for LEVEL=dev (its gates are lighter versions under the same names), and a pass of a partial run
+# (SPEC_ONLY / SAMPLING_ONLY: level <level>-spec-only, <level>-sampling-only) never stands in for a gate of a full-level run.
 pkg_hash=$(cat "$pkg/model.json" "$pkg"/program/*.loom 2>/dev/null | sha256sum | cut -c1-12)   # includes the vision programs
 passed_before() {  # passed_before NAME
   [ "${FORCE:-0}" = 1 ] && return 1
@@ -106,7 +109,9 @@ passed_before() {  # passed_before NAME
   "$T" - "$pkg_hash" "$1" "$level" <<'PY'
 import json, sys
 h, name, level = sys.argv[1], sys.argv[2], sys.argv[3]
-ok = any(r.get("pkg_hash") == h and r.get("gates", {}).get(name, {}).get("pass") and (level == "dev" or r.get("level") != "dev")
+lv = lambda r: r.get("level") or ""
+ok = any(r.get("pkg_hash") == h and r.get("gates", {}).get(name, {}).get("pass")
+         and (level == "dev" or not (lv(r).startswith("dev") or lv(r).endswith("-only")))
          for r in map(json.loads, open("gates_runs.jsonl")))
 sys.exit(0 if ok else 1)
 PY
@@ -202,6 +207,13 @@ all_gates() {
     if [ -n "$drafting" ]; then run spec spec_gate; else echo "SPEC_ONLY: the package does not draft"; result[spec]=1; order+=(spec); secs[spec]=0; done[spec]=1; fi
     return
   fi
+  # SAMPLING_ONLY=1: just the sampling gate at this level (a sampling-gate change re-checked on a published package); gates.json
+  # records the level as "<level>-sampling-only", so it never stands in for a full run.
+  if [ -n "${SAMPLING_ONLY:-}" ]; then
+    if [ "$level" = dev ]; then run sampling "$T" "$S/sampling_check.py" "$pkg" "$url" "${LL[@]}" --draws 0
+    else run sampling "$T" "$S/sampling_check.py" "$pkg" "$url" "${LL[@]}"; fi
+    return
+  fi
   [ "$level" = dev ] && { dev_gates; return; }
   if [ -n "$L" ]; then
     run golden "$T" "$S/golden.py" "$pkg" golden.json --llama "$L" --long "$long"
@@ -239,9 +251,9 @@ for round in 1 2 3 4 5; do
   loom_up || { echo "FAIL: could not restart Loom after the llama.cpp fill"; exit 1; }
 done
 for p in "${pending[@]}"; do result[$p]=1; order+=("$p"); echo "== $p: references still pending after 5 rounds (FAIL)"; done
-# Context admission probe (quick, full): the server is up here; a check, not a gate (see the header).
+# Context admission probe (quick, full; not in a SPEC_ONLY / SAMPLING_ONLY run): the server is up here; a check, not a gate (see the header).
 rm -f context_admit.json
-if [ "$level" = quick ] || [ "$level" = full ]; then
+if { [ "$level" = quick ] || [ "$level" = full ]; } && [ -z "$only" ]; then
   echo "== context admission"
   "$T" "$S/ctx_admit.py" "$pkg" "$url" --out context_admit.json > gates_context_admit.log 2>&1 || true
   [ -s context_admit.json ] || "$T" -c "import json; json.dump({'admitted': False, 'tokens': None, 'context': $ctx, 'detail': 'ctx_admit.py crashed (see gates_context_admit.log)'}, open('context_admit.json', 'w'))"
@@ -249,7 +261,7 @@ if [ "$level" = quick ] || [ "$level" = full ]; then
 fi
 args=()
 for n in "${order[@]}"; do args+=("$n" "${result[$n]}" "${secs[$n]}"); done
-"$T" - "$level${SPEC_ONLY:+-spec-only}" "$pkg_hash" $(( $(date +%s) - t_start )) "${args[@]}" <<'EOF'
+"$T" - "$level$only" "$pkg_hash" $(( $(date +%s) - t_start )) "${args[@]}" <<'EOF'
 import json, os, sys, time
 level, pkg_hash, total, rest = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4:]
 gates = {rest[i]: {"pass": rest[i + 1] == "0", "log": f"gates_{rest[i]}.log", "seconds": int(rest[i + 2])}
