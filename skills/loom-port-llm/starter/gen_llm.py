@@ -6993,7 +6993,8 @@ def moe_routed(i, b, x="%h", rx="%h", out="%y"):
     R = MOE_R
     iq = moe_iq(gu, fd, x)
     import gen_moe_wmma as _GW
-    wm_g, wm_d = (iq and not fused and _GW.on("gu", gu)), (iq and _GW.on("dn", fd))   # choice moe.decode.wmma
+    wact = "gelu" if GELU else MOE.get("act")
+    wm_g, wm_d = (iq and not fused and _GW.on("gu", gu, wact)), (iq and _GW.on("dn", fd, wact))   # choice moe.decode.wmma
     for key, ok, wm in (((gu, H, FE, "gu"), iq, wm_g), ((fd, FE, H, "dn"), iq, wm_d)):
         (USED_MOEW if wm else USED_MOEQ if ok else USED_MOEF).add(key)
     q8 = "_q8" if iq else ""
@@ -8850,7 +8851,7 @@ if __name__ == "__main__":
     if gen_xpad.pad():
         text, _nxp, _kxp = gen_xpad.rewrite(text, gen_xpad.pad())
         print("xpad launches:", _nxp, "kernels:", len(_kxp))
-    if gen_draft.enabled() and gen_draft.MTP_CONF and os.environ.get("MTP_CONF_DEAD", "1") != "0":   # choice draft.mtp.conf_stop
+    if gen_draft.enabled() and gen_draft.DRAFT.get("kind") == "mtp" and gen_draft.MTP_CONF and os.environ.get("MTP_CONF_DEAD", "1") != "0":   # choice draft.mtp.conf_stop
         text = gen_draft.dead_route_skip(text)
     from formats import lift_context_cap   # choice context.kernel_max: the position / context bounds above 262144 (default: unchanged)
     text = lift_context_cap(text)

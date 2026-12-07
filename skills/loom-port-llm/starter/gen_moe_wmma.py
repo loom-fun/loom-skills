@@ -26,16 +26,22 @@ SBB = {"q4_k": 144, "q5_k": 176, "q6_k": 210, "q8_0": 272}   # bytes per 256 val
 ROWS = {"gu": 4, "dn": 8}   # activation rows per WMMA pass
 
 
-def on(mode, fmt):
-    """Whether expert matvec (mode 'gu' / 'dn', weight format fmt) runs as the WMMA kernel."""
+def on(mode, fmt, act=None):
+    """Whether expert matvec (mode 'gu' / 'dn', weight format fmt) runs as the WMMA kernel. act: the experts' activation
+    (None / "silu", "gelu", or cfg moe.act); the gate/up kernel computes silu(gate) * up only."""
     import gen_gemm_rdna4
     v = os.environ.get("MOE_WMMA", "0").strip().lower()
     if v in ("", "0", "false", "no", "off") or fmt not in FMTS or gen_gemm_rdna4.enabled():   # the gfx11 half-wave B layout only
         return False
-    if v in ("1", "true", "yes", "on"):
-        return True
-    items = {x.strip() for x in v.split(",")}
-    return mode in items or f"{mode}:{fmt}" in items
+    if v not in ("1", "true", "yes", "on"):
+        items = {x.strip() for x in v.split(",")}
+        if mode not in items and f"{mode}:{fmt}" not in items:
+            return False
+    assert mode != "gu" or act in (None, "silu"), \
+        f"MOE_WMMA's gate/up kernel computes silu(gate) * up only; this model's expert activation is {act!r} (unset MOE_WMMA or use dn)"
+    # the dedup scan (gen_moe.dd_scan) covers DEDUP_T tokens: NO_GEMM keeps larger epochs on the matvecs, whose later tokens would go unwritten
+    assert not os.environ.get("NO_GEMM"), "MOE_WMMA needs the GEMM epochs at 64+ tokens (unset NO_GEMM or MOE_WMMA)"
+    return True
 
 
 def name(mode, fmt, K):

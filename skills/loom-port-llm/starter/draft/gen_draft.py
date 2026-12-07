@@ -382,13 +382,19 @@ kernel.def export("g_spec_rmsnorm") @g_spec_rmsnorm(%tokens: index) {{
     return "\n".join(T)
 
 
+def _thr(name):
+    """A threshold choice's value: unset, 0 or off means off ("")."""
+    v = os.environ.get(name, "").strip()
+    return "" if v.lower() in ("", "off", "false", "no") or float(v) == 0 else v
+
+
 # Choice draft.mtp.conf_stop (MTP_CONF=p, default off): adaptive draft length. After each proposal round the drafter's
 # probability of its own token (softmax max over the proposal head's rows) is measured; a draft below p is still
 # proposed, but the chain stops there: the span's verified length shrinks to the drafts proposed so far (the epoch
 # record's length word, which verification, acceptance and the SDK 0.3 proposal counts read), and later rounds leave
 # its slots alone. Output is unchanged (verification decides every token); the dead slots are padding rows.
 # Same rule as the UD-XL package's qwen38_mtp_proposal_advance_confident (0.85, emit then stop; by sawansri).
-MTP_CONF = os.environ.get("MTP_CONF", "")
+MTP_CONF = _thr("MTP_CONF")
 # draft.mtp.conf_cum (MTP_CONF_CUM=1): the stop compares the chain's running product of the drafter's probabilities (the
 # drafter's estimate that every draft so far is accepted) instead of the last draft's own: one unsure draft followed by sure
 # ones keeps going. The product lives in the second half of the confidence buffer.
@@ -397,9 +403,9 @@ MTP_CONF_CUM = os.environ.get("MTP_CONF_CUM", "0") == "1"
 # several streams the verify step's routed experts are shared between rows, so a cut row saves little and its lost tokens cost.
 MTP_CONF_SPANS = int(os.environ.get("MTP_CONF_SPANS", "0") or 0)
 # draft.mtp.conf_last (MTP_CONF_LAST=q, with MTP_CONF; default off): the final round's draft is dropped when the drafter's
-# probability of it is below q: its span's verified length stops before it (Gufo #1695 "alone-drop", 0.3; Gufo applies it to a
-# greedy request decoding alone). Output is unchanged; the dropped slot is a padding row.
-MTP_CONF_LAST = os.environ.get("MTP_CONF_LAST", "")
+# probability of it is below q: its span's verified length stops before it. Output is unchanged; the dropped slot is a
+# padding row.
+MTP_CONF_LAST = _thr("MTP_CONF_LAST")
 
 
 def conf_kernels(rows):
@@ -1600,10 +1606,14 @@ def dead_route_skip(text):
     vm = re.search(r"command\.def public @llm_verify\(\).*?\n\}\n", text, re.S)
     assert vm, "no @llm_verify"
     body = vm.group(0)
+    names = sorted(set(re.findall(r"kernel\.launch @(g_moe_(?:gu|dn)_\w+_r\d+)\[", body)))
+    if "kernel.launch @g_moe_route[%t](" not in body or not names:
+        # Nothing to rewrite: verify routes with another kernel (route_xt / route_gemm) or its experts run as WMMA GEMMs
+        # (moe.decode.wmma), which have no _dl form. Dead rows then run their routed experts; output is unchanged.
+        return text
     body, nr = re.subn(r"kernel\.launch @g_moe_route\[%t\]\(%t, ([^)]*)\) : \[index\]\(index, ([^)]*)\)\n",
                        r"kernel.launch @g_moe_route_dl[%t](%t, \1, %info) : [index](index, \2, buffer)\n", body)
-    names = sorted(set(re.findall(r"kernel\.launch @(g_moe_(?:gu|dn)_\w+_r\d+)\[", body)))
-    assert nr and names, (nr, names)
+    assert nr, "g_moe_route launch in @llm_verify not in the expected form"
     for n in names:
         body = body.replace(f"kernel.launch @{n}[", f"kernel.launch @{n}_dl[")
     # Every other reader of the routes must take the epoch's %info (the live-aware prefill path) or be a _dl kernel: a decode

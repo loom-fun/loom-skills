@@ -114,5 +114,7 @@ Drafted decode of the generated UD-Q4_K_XL package (hidden 2048, Q4_K / Q5_K / Q
   66 us for the card's kernels, while the two gate/up kernels tie in isolation (cold disjoint pools, random or 13-expert overlapping
   routes, local and DevLab Strix). A second launch of the same experts reads warm weights (gate/up about 50 us), so a run-twice
   ablation under-prices them. The in-situ difference is open.
-- At depth 2 on this build: confidence stop 0.3 / 0.5 and the final-draft drop tie or lose; coupled sampled proposals
-  (`draft.mtp.couple`, alpha 0.55 / 0.8) lose acceptance (0.52 vs 0.56).
+- At depth 2 on this build (WMMA experts, greedy, thinking on): confidence stop (`draft.mtp.conf_stop`) and the final-draft drop
+  tie or lose. Single-stream decode: no stop 87.1 tok/s, stop 0.3 86.8, stop 0.5 87.4, drop 0.3 85.6, drop 0.5 86.0 (the card
+  91.2). 4 streams, aggregate: no stop 185.8, stop 0.5 186.5, drop 0.3 188.7, drop 0.5 180.1 (the card 193.2). Coupled
+  sampled proposals (`draft.mtp.couple`, alpha 0.55 / 0.8) lose acceptance (0.52 vs 0.56).

@@ -889,7 +889,8 @@ CHOICE("moe.decode.wmma", "str", "0", "MOE_WMMA", kernels=["g_moe_wgu_*", "g_moe
            "qwen4_moe_{gate,down}_0ulp kernels, sawansri): the activation rows staged f16 in workgroup memory, weights decoded to f16, "
            "16x16x16 WMMA with each half-wave on its own 16 rows; gate/up two waves per 32 columns with silu(g)*u fused, down 64 "
            "columns; live-row dedup scan of moe.decode.dedup. f16 operands instead of int8 activations: numerics move. 1 = every such "
-           "kernel, else a comma list of modes or mode:format (gu, dn, gu:q5_k). gfx12 (gen_gemm_rdna4) keeps its own kernels.")
+           "kernel, else a comma list of modes or mode:format (gu, dn, gu:q5_k). gfx12 (gen_gemm_rdna4) keeps its own kernels. The "
+           "generator refuses gu with a non-silu expert activation (GELU, moe.act) and any mode with NO_GEMM.")
 CHOICE("moe.decode.wmma_dyn", "bool", False, "MOE_WMMA_DYN", kernels=["g_moe_wgu_*", "g_moe_wdn_*"], rows=ROWS_DECODE + ROWS_STREAMS,
        from_pr="qwen4-ud-mv",
        doc="With moe.decode.wmma: the dedup count is broadcast through workgroup memory and bounds the chunk loop, so a workgroup "
@@ -1155,7 +1156,7 @@ CHOICE("draft.propose.head", "str", "q4_0", "PROPOSE_HEAD", doc="q4_0: the propo
        "target's head (off: the head itself; q6_k: with PROPOSE_HEAD_ROWS the subset's rows stay Q6_K).", **_SP)
 CHOICE("draft.mtp.conf_stop", "str", None, "MTP_CONF", kernels=["g_mtp_conf", "g_mtp_advance_c", "g_moe_route_dl", "g_moe_*_dl"],
        rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-ngram",
-       doc="MTP proposals stop per span at the drafter's confidence (the threshold, e.g. 0.85; None: off): after each propose round "
+       doc="MTP proposals stop per span at the drafter's confidence (the threshold, e.g. 0.85; None or 0: off): after each propose round "
        "g_mtp_conf takes the drafter's top probability and a draft below the threshold emits its token and stops, cutting its target "
        "span to round + 2 rows (g_mtp_advance_c; UD-XL's advance_confident, sawansri). With draft.mtp.conf_dead the verify MoE skips "
        "the cut rows, so a shorter span costs less; output is unchanged (the cut rows were never sampled).")
@@ -1168,7 +1169,7 @@ CHOICE("draft.mtp.couple", "str", None, "MTP_COUPLE", kernels=["g_mtp_sample_p",
 CHOICE("draft.mtp.conf_last", "str", None, "MTP_CONF_LAST", kernels=["g_mtp_advance_c"], rows=ROWS_DECODE + ROWS_STREAMS,
        from_pr="qwen4-ud-mv",
        doc="With draft.mtp.conf_stop: the final round's draft is dropped when the drafter's probability of it is below this "
-           "value (None: off): its span's verified length stops before it (Gufo's drop of a lone low-confidence draft, 0.3). Output is unchanged; the dropped "
+           "value (None or 0: off): its span's verified length stops before it (Gufo's drop of a lone low-confidence draft, 0.3). Output is unchanged; the dropped "
            "slot is a padding row.")
 CHOICE("draft.mtp.conf_cum", "bool", False, "MTP_CONF_CUM", kernels=["g_mtp_advance_c"], rows=ROWS_DECODE + ROWS_STREAMS,
        from_pr="qwen4-strix-ngram",
@@ -1180,7 +1181,8 @@ CHOICE("draft.mtp.conf_max_spans", "int", 0, "MTP_CONF_SPANS", kernels=["g_mtp_a
        "streams the verify step's routed experts are shared between rows, so a cut row saves little and its lost tokens cost.")
 CHOICE("draft.mtp.conf_skip", "bool", False, "MTP_CONF_SKIP", kernels=[], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-ngram",
        doc="With draft.mtp.conf_stop: a propose round runs only while a draft is still live (the previous round's live count, read by "
-       "the command program). Control glue only.")
+       "the command program). Control glue only. loom-serve on SDK 0.3.0 refuses the package: the round's device read (view.load) "
+       "is not allowed in a portable command schedule.")
 CHOICE("draft.mtp.conf_dead", "bool", True, "MTP_CONF_DEAD", kernels=["g_moe_route_dl", "g_moe_*_dl"], rows=ROWS_DECODE + ROWS_STREAMS,
        from_pr="qwen4-strix-ngram",
        doc="With draft.mtp.conf_stop: the verify program's decode MoE skips dead rows (gen_draft.dead_route_skip): g_moe_route_dl marks "
