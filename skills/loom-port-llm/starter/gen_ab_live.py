@@ -2,7 +2,7 @@
 
 Why: an epoch runs at its power-of-two shape (a 2209-token prompt is a 4096-row epoch), and live_row_skip covers only kernels
 with one workgroup per token row. The alpha/beta matvec g_mv_<fmt>_k<H>_t4 runs one workgroup per 4 tokens x 16 outputs, so it
-computes every padding row: on Qwen4-35B-A3B, Strix Halo, at pf2k (54 % live rows) it costs 0.87 of its full-epoch time, 7.3 us/token.
+computed every padding row: at pf2k it cost 0.87 of its full-epoch time on 54 % live rows (rtc m2 finding, 7.3 us/token).
 
 How: `g_mv_<fmt>_k<H>_t4_lv` is the kernel with an extra %lv_info parameter (the epoch's %info, word 2 != 0 = live row) and its
 whole body after the token-group origin wrapped in `scf.if` (any of the group's 4 tokens live). A group with a live token

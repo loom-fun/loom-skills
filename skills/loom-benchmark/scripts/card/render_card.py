@@ -27,9 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from card_lib import (DEFAULT_GPU, gpu_spec, bench_setup, power_limit_text, FEATURES, GATE_NAMES, GATES, GPUS, HF, LOOM_URL, METHOD, METRIC_KEYS, METRICS, SCHEMA_ID, SKILLS_URL,  # noqa: E402
                       TIMED, PRELOAD_FLAG, preload_mode, card_gpus, card_metrics, derived_tags, beyond_context, gate_applies, generator_commit, gpu_context, gpu_memory, recorded_quick_start, serves,
                       gpu_view, has_results, has_runner, load_info, load_json, load_package, metric_applies, native_context, over_context,
-                      package_facts, programs_sha256, require_valid, stale_metrics, with_gate_features, historical_xsj_gate, xsj_enabled,
-                      GREEDY_OF, SAMPLED, SAMPLED_KEYS, like_for_like)
-from sampling_setting import sampling_text  # noqa: E402
+                      package_facts, programs_sha256, require_valid, stale_metrics, with_gate_features, historical_xsj_gate, xsj_enabled)
 from matched_spec import TIE_BAND, classification  # noqa: E402
 from sdk_pin import sdk_at_least  # noqa: E402
 
@@ -42,8 +40,6 @@ STALE = "†"   # a Loom value measured on programs other than this repository's
 LEMONADE_GPUS = ("strix-halo", "radeon-r9700", "gfx1201-16gb")   # the targets Lemonade's loom recipe maps a detected GPU to
 LEMONADE_INSTALL_URL = "https://lemonade-server.ai/docs/guide/install/"
 SHORT = {"decode": "decode", "decode_2k": "decode at 2k", "decode_32k": "decode at 32k", "streams4": "4 streams"}
-SHORT.update({SAMPLED[k]: f"{v}, sampled" for k, v in list(SHORT.items())})
-SAMPLED_LABEL = "recommended sampling"   # the label suffix of a sampled row (methodology rule 19); its greedy twin then reads "greedy"
 
 
 def mark(i):
@@ -459,11 +455,6 @@ def methodology(base, extra, spec, drafter, values, runs_c4, machine=False, cros
     return out
 
 
-def gpu_depths_text(depths):
-    """' (depth D on <GPU>)' for each device preset that drafts at another depth than the first preset."""
-    return "".join(f" (depth {d} on {GPUS[g]['short'] if g in GPUS else g})" for g, d in sorted((depths or {}).items()))
-
-
 def drafting(spec):
     return f"on ({METHOD.get(spec[0], spec[0])}, depth {spec[1]})" if spec else "off"
 
@@ -496,7 +487,7 @@ def feature_detail(key, f):
         return f"available, disabled ({', '.join(v.get('available') or [])})"
     if key == "speculative_decoding":
         out = f"{METHOD.get(v.get('method'), v.get('method'))}, depth {v.get('depth')}, on by default"
-        out += gpu_depths_text(v.get("depth_by_gpu"))
+        out += "".join(f" (depth {d} on {GPUS[g]['short'] if g in GPUS else g})" for g, d in sorted((v.get("depth_by_gpu") or {}).items()))
         return out + (f"; drafter {hf(v['drafter'])}" if v.get("drafter") else "")
     if key == "image_input":
         return f"OpenAI-style `image_url` parts; projector `{v.get('projector')}`"
@@ -571,8 +562,8 @@ def drafted_note(dr, metrics, s4_drafted=False):
     package; a row without one shows the single-pass ceiling. 4 streams draft when the shipped preset drafts there (methodology rule 4):
     a drafted 4-stream row is its single-pass bound times the tokens per verify pass at its own session's acceptance and the depth its
     verify passes check, so it never sits below the undrafted bound."""
-    drafted = {k: m for k, m in metrics.items() if k in SHORT and GREEDY_OF.get(k, k) != "streams4" and m.get("acceptance_from") == "session"}
-    single = [k for k in SHORT if k in metrics and GREEDY_OF.get(k, k) != "streams4" and k not in drafted]
+    drafted = {k: m for k, m in metrics.items() if k in SHORT and k != "streams4" and m.get("acceptance_from") == "session"}
+    single = [k for k in SHORT if k in metrics and k != "streams4" and k not in drafted]
     c4 = metrics.get("streams4") or {}
     out = ""
     if drafted:
@@ -581,10 +572,6 @@ def drafted_note(dr, metrics, s4_drafted=False):
                 + ", ".join(f"{SHORT[k]} {pct_of(m['acceptance'])}" for k, m in drafted.items()))
     if single:
         out += ("; " if out else "; ") + "single-pass ceiling (no acceptance measured on this package) for " + ", ".join(SHORT[k] for k in single)
-    c4s = metrics.get("streams4_sampled") or {}
-    if c4s.get("acceptance_from") == "session":   # the sampled 4-stream row's ceiling: its own session's acceptance
-        out += (f"; 4 streams with {SAMPLED_LABEL} drafted at acceptance {pct_of(c4s['acceptance'])} "
-                f"(depth {c4s.get('depth', dr['depth'])})")
     if s4_drafted and c4.get("acceptance_from") == "session":
         return out + (f"; 4 streams drafted (the shipped preset drafts there): the single-pass 4-stream bound × (1 + acceptance "
                       f"{pct_of(c4['acceptance'])} × depth {c4.get('depth', dr['depth'])}) tokens per stream per verify pass, the drafter's cost not "
@@ -743,7 +730,7 @@ def perf_section(L, info, facts, feats, d, g, here, ctx):
     base, sessions = perf["baseline"], perf["sessions"]
     bname = base["name"]
     shown = card_metrics(view)
-    rows = {k: shown[k] for k in [*METRIC_KEYS, *SAMPLED_KEYS] if k in shown and metric_applies(k, kind, feats, view, ctx)}
+    rows = {k: shown[k] for k, _ in METRICS if k in shown and metric_applies(k, kind, feats, view, ctx)}
     counts = {}
     for k, (_, i) in rows.items():
         counts[i] = counts.get(i, 0) + 1
@@ -754,8 +741,6 @@ def perf_section(L, info, facts, feats, d, g, here, ctx):
     stale = stale_metrics(view, here, kind, feats)
     # Additional llama.cpp backends contribute to the best llama.cpp margin. Other engines have their own margins.
     extra = dict(sorted((perf.get("baselines") or {}).items(), key=lambda kv: kv[1]["baseline"]["name"] != "llama.cpp"))   # llama.cpp backends first
-    # methodology rule 20: an engine shows only when it ran this card's weights (its own model file of the card's GGUF quant)
-    extra = {b: x for b, x in extra.items() if like_for_like(x["baseline"], facts.get("checkpoint"))}
     xnames = {b: column_name(b, x) for b, x in extra.items()}
     others = {b: x["session"]["metrics"] for b, x in extra.items() if x["baseline"]["name"] != "llama.cpp"
               and any(k != "spec_acceptance" and m.get("loom") is not None
@@ -791,14 +776,7 @@ def perf_section(L, info, facts, feats, d, g, here, ctx):
             out += f" {mark(notes.index(nk) + 1)}"
         return out + (f" {STALE}" if key in stale_keys else "")
     above = []
-    table = []   # (key, label): a measured sampled row above its greedy twin, the twin then labelled greedy (methodology rule 19)
     for key, label in METRICS:
-        sk = SAMPLED.get(key)
-        if sk in rows:
-            table += [(sk, f"{label}, {SAMPLED_LABEL}"), (key, f"{label}, greedy")]
-        else:
-            table.append((key, label))
-    for key, label in table:
         if not metric_applies(key, kind, feats, view, ctx):
             cell = FIT if beyond_context(view, key, ctx, native_context(feats)) else "n/a"
             L.append(f"| {label} |" + f" {cell} |" * (len(headers) - 1))
@@ -858,7 +836,7 @@ def perf_section(L, info, facts, feats, d, g, here, ctx):
         if not parts:
             return "Values are the mean of not recorded rounds"
         return "Values are " + (parts[0][0] if len(parts) == 1 else "; ".join(f"{t} for {', '.join(ks)}" for t, ks in parts))
-    tps_keys = [k for k in [*METRIC_KEYS, *SAMPLED_KEYS] if k not in ("streams4", "streams4_sampled", "spec_acceptance")]
+    tps_keys = [k for k, _ in METRICS if k not in ("streams4", "spec_acceptance")]
     psrc = sources[sessions[primary]["source"]] if primary is not None else None
     drafter = None
     if facts["drafter"]:
@@ -881,11 +859,7 @@ def perf_section(L, info, facts, feats, d, g, here, ctx):
           **{f"{base['name']} {b.capitalize()}": x["session"]["metrics"].get("streams4") or {} for b, x in extra.items() if b == "vulkan"},
           **{column_name(b, x): x["session"]["metrics"]["streams4"] for b, x in extra.items()   # a further engine's column (Gufo): its 4-stream load too
              if x["baseline"]["name"] != "llama.cpp" and (x["session"]["metrics"].get("streams4") or {}).get("baseline") is not None}}
-    cached = sorted({(m["baseline_from"]["date"] or "", m["baseline_from"]["source"]) for m, _ in rows.values() if (m.get("baseline_from") or {}).get("cached")})
-    if cached:   # baseline rows measured once and reused (methodology rule 17)
-        L += ["", f"*{base['name']}" + (f" {base['version']}" if base.get("version") else "") + " measured once on "
-              + "; ".join(f"{text(d)} ({src_text(sources[sid])})" for d, sid in cached) + ", reused.*"]
-    L += ["", "**Methodology**", "", *methodology(base, extra, gpu_spec(facts, g), drafter, values_of(tps_keys), runs_of(["streams4", "streams4_sampled"], True), machine, cross,
+    L += ["", "**Methodology**", "", *methodology(base, extra, gpu_spec(facts, g), drafter, values_of(tps_keys), runs_of(["streams4"], True), machine, cross,
                                                         has_baseline_values(m for m, _ in (shown[k] for k, _ in METRICS if k in shown)), info.get("repo"), local, xsj, loom_timed,
                                                         s4),
           (local_power_line(psrc, g) if local else
@@ -893,12 +867,6 @@ def perf_section(L, info, facts, feats, d, g, here, ctx):
            if xsj else
            f"- Measured on {device_text(psrc['device'])}, a named machine (this GPU has no DevLab runner); both engines ran on it."
            if machine else f"- Measured on AMD DevLab Dispatch {GPUS[g]['runner']} runners (`devlab-perf` jobs); runners differ between sessions.")]
-    samp = sorted({sessions[i].get("sampling") for k, (_, i) in rows.items() if k in GREEDY_OF} - {None})
-    if any(k in GREEDY_OF for k in rows):   # methodology rule 19: what the sampled rows ran, on every engine
-        L.append(f"- Rows marked {SAMPLED_LABEL}: the model's recommended sampling ("
-                 + ("; ".join(f"`{sampling_text(n)}`" for n in samp) or "setting not recorded")
-                 + "), fixed seeds, the same request fields on every engine and the same sessions rule as the greedy rows: what a user "
-                 "gets by default. Rows marked greedy decode with temperature 0; prefill does not depend on sampling.")
     if bname == "llama.cpp":
         L.append("- Margin vs best llama.cpp: (Loom / max(ROCm, Vulkan) - 1) × 100 %, using the available measured "
                  "tokens/s for each row on this GPU. With only one valid backend, that backend is used.")
@@ -1011,8 +979,8 @@ def render(d):
     # Keep explicit copy for legacy pins and builds from other sources.
     fetch_materialization = [] if sdk_at_least(pin, (0, 3)) and pin.get("source", "pypi") == "pypi" else ["--materialize=copy"]
 
-    def fetch_for(g):   # the fetch command of a GPU: its preset (the R9700's own when the package has one)
-        pr = recorded_quick_start(info, facts, g)["preset"]   # always named: a preset added later must not break a published command
+    def fetch_for(g, pr=None):   # the fetch command of a GPU: its preset (the R9700's own when the package has one), or the preset pr
+        pr = pr or recorded_quick_start(info, facts, g)["preset"]   # always named: a preset added later must not break a published command
         if sdk02(pin):   # SDK 0.2: SOURCE is PROVIDER:OWNER/REPO[:PRESET]; the revision is resolved and pinned by loom-fetch
             source = [f"huggingface:{info['repo']}" + (f":{pr}" if pr else "")]
         else:
@@ -1066,6 +1034,31 @@ def render(d):
         return (f"{'On this GPU' if here else 'On the ' + GPUS[g]['name']}, the Quick start fetches the `{pr}` preset of `model.json`: the default preset with "
                 + ", ".join(f"`{k}` {v:,}" if isinstance(v, int) and not isinstance(v, bool) else f"`{k}` {v}" for k, v in sorted(diff.items()))
                 + f" for its {GPUS[g]['memory'] or 'memory'}. The programs, weights and tokenizer are the same.")
+    def own_preset_lines(g):   # presets served with their own pool flags (info devices.<gpu>.presets): commands and their own measured rows
+        out = []
+        model = f"--model={output}" if bare else f"--model={output}/model.json"
+        for name, e in ((info["devices"].get(g) or {}).get("presets") or {}).items():
+            qs = e["quick_start"]
+            pool = next((a for a in qs["args"] if a.startswith("--pool_backing=")), None)
+            out += [f"The `{name}` preset serves up to {e['context']:,} tokens per request" + (f" with `{pool}`" if pool else "") + ":", "",
+                    "```bash", fetch_for(g, name),
+                    " ".join(["loom-serve", model] + [shlex.quote(a) for a in [f"--device={qs['device']}"] + qs["args"]]), "```", ""]
+            metrics = (e.get("session") or {}).get("metrics") or {}
+            rows = [f"{label} {num(k, metrics[k]['loom'])}" + ("" if k == "spec_acceptance" else " tok/s")
+                    for k, label in (("decode", "decode"), ("decode_32k", "decode at 32k context"), ("streams4", "4 streams"),
+                                     ("spec_acceptance", "drafted tokens accepted"))
+                    if (metrics.get(k) or {}).get("loom") is not None]
+            said = []
+            if rows:
+                said.append(f"measured on this preset ({src_text(info['sources'].get(e['session']['source']))}): " + ", ".join(rows))
+            fc = e.get("full_context")
+            if fc:
+                said.append(f"a {fc['tokens']:,}-token request of its {fc['context']:,}-token context completed in {fc['seconds']:.0f} s "
+                            f"({src_text(info['sources'].get(fc['source']))})")
+            if said:
+                line = "; ".join(said)
+                out += [line[0].upper() + line[1:] + ".", ""]
+        return out
     def stock_line(g):   # a GPU whose host copy of the weights does not fit beside its memory keeps the default parameter mode (device.json card.preload_max_weight_bytes)
         if (preload_mode(g, facts.get("weight_bytes"), pin) is None or "serve_args" in (info["devices"].get(g) or {})
                 or PRELOAD_FLAG in recorded_quick_start(info, facts, g)["args"]):   # the recorded Quick start preloads: no memlock limit to work around
@@ -1086,6 +1079,7 @@ def render(d):
         L += quickstart_flag_notes(fetch_for(serving[0]), serve_command(info, facts, feats, serving[0], output, bare)) + [""]
         if stock_line(serving[0]):
             L += [stock_line(serving[0]), ""]
+        L += own_preset_lines(serving[0])
     else:   # one collapsed block per GPU, each self-contained: install, fetch with that GPU's preset, serve with that GPU's flags
         L += ["To run with `loom-serve` directly, open your GPU and copy its commands:" if lemonade else "Open your GPU and copy its commands.", ""]
         for g in serving:
@@ -1095,6 +1089,7 @@ def render(d):
             for line in (served_context_line(g, True), stock_line(g)):   # GPU-specific startup notes precede the request example
                 if line:
                     L += [line, ""]
+            L += own_preset_lines(g)
             L += ["</details>", ""]
     if request:
         L += ["## Send a request", "", *request]
@@ -1324,7 +1319,7 @@ def report_gpu(L, info, facts, g, here, h, single):
         return f"sha256 `{sha}`{rel}"
     if xsj and base.get("differs"):
         L += xsj_baseline_notes(f"{base['name']} ROCm", base) + [""]
-    labels = {**dict(METRICS), **{SAMPLED[k]: f"{lb}, {SAMPLED_LABEL}" for k, lb in METRICS if k in SAMPLED}}
+    labels = dict(METRICS)
     for i, s in enumerate(perf["sessions"], 1):
         src = sources[s["source"]]
         L += [f"{h} Session {i}: {src_text(src)}, {text(s['date'])}", "",
@@ -1339,7 +1334,7 @@ def report_gpu(L, info, facts, g, here, h, single):
         if s.get("commands"):
             L += ["- Commands:", "", "```bash", *s["commands"], "```"]
         L += ["", "| metric | engine | runs | value |", "|---|---|---|---|"]
-        order = [*METRIC_KEYS, *SAMPLED_KEYS]
+        order = [x for x, _ in METRICS]
         for k, m in sorted(s["metrics"].items(), key=lambda kv: (order.index(kv[0]) if kv[0] in labels else len(order), kv[0])):
             for eng, v, runs in (("Loom", m.get("loom"), m.get("loom_runs")), (base["name"], m.get("baseline"), m.get("baseline_runs"))):
                 if v is None and not runs:
@@ -1365,7 +1360,7 @@ def report_gpu(L, info, facts, g, here, h, single):
         else:
             L += [f"- Differs from {base['name']}: {u}." for u in xb.get("differs") or []]
         L += ["", "| metric | runs | value |", "|---|---|---|"]
-        order = [*METRIC_KEYS, *SAMPLED_KEYS]
+        order = [k for k, _ in METRICS]
         for k, m in sorted(xs["metrics"].items(), key=lambda kv: (order.index(kv[0]) if kv[0] in labels else len(order), kv[0])):
             L.append(f"| {labels.get(k, k)} | {', '.join(str(v) for v in m.get('baseline_runs') or []) or MISSING} | {num(k, m.get('baseline'))} |")
         L.append("")
@@ -1385,8 +1380,8 @@ def report_gpu(L, info, facts, g, here, h, single):
                                               else "run without drafting."))
         L += ["", "| metric | ceiling | without drafting | " + ("acceptance | " if dr else "") + "demonstrated efficiency |",
               "|---|---|---|" + ("---|" if dr else "") + "---|"]
-        for k, row in sorted(r["metrics"].items(), key=lambda kv: [*METRIC_KEYS, *SAMPLED_KEYS].index(kv[0])
-                             if kv[0] in labels else len(METRIC_KEYS) + len(SAMPLED_KEYS)):
+        for k, row in sorted(r["metrics"].items(), key=lambda kv: [x for x, _ in METRICS].index(kv[0])
+                             if kv[0] in labels else len(METRICS)):
             if k in labels:
                 acc = ""
                 if dr:
@@ -1439,9 +1434,7 @@ def render_report(d):
     if facts["drafter"]:
         x = facts["drafter"]
         L.append(f"- Drafter: {hf(x['repo'])}" + (f" @ `{x['revision']}`" if x["revision"] else "") + f", `{x['file']}`; "
-                 f"Loom speculative decoding {drafting(facts['spec'])}"
-                 + gpu_depths_text(facts.get("spec_by_gpu"))
-                 + ".")
+                 f"Loom speculative decoding {drafting(facts['spec'])}.")
     if solo:
         perf = gpu_view(info, live[0]).get("performance") or {"baseline": {"name": "llama.cpp", "version": None, "args": None}}
         L.append(base_line(perf["baseline"]))

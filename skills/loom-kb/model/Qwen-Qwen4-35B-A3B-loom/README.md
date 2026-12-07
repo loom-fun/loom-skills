@@ -14,7 +14,8 @@ Two program sets in one package:
   `--devices radeon-r9700`; the table is streamed each epoch through a device row cache in the residual allocation
   (`gen_ple.stream_package`), image input with a 1024-token budget (`vision.r9700_set`, `vision.r9700_max_tokens`), the exec.* settings below.
 
-Rules (scope.json): MTP proposal head over 65536 rows (`draft.propose.head_rows`), expert matvec rows 4
+Rules (the arch node `arch/llm/moe/qwen4exp`, keyed `hidden: 2048`, so the UD quants' nodes share them; this node's scope.json keeps
+the R9700 preset, `vision.r9700_*` and the R9700 `draft.gate.occ_depth`): MTP proposal head over 65536 rows (`draft.propose.head_rows`), expert matvec rows 4
 (`moe.decode.rows_per_wg`; not per-target, so on both program sets), the R9700 preset (context 262144, prefill 1024, 4 rows, draft
 depth 3, no automatic caches: `exec.cache_target_bytes` 0) with the compact QSA indexer cache (`qsa.cache.compact`), the split tiled
 selection (`qsa.select.split`) and a 2 GiB projector reservation (`vision.projection_budget`), served elastic
