@@ -655,7 +655,23 @@
     "vision",
     "draft",
     "thinking-always"
-   ]
+   ],
+   "gufo": {
+    "strix-halo": {
+     "image": "ghcr.io/gufo-org/toolboxes/gufo-runtime@sha256:5879bce86eafb25d8fcd2e60098461487b44084f5d31fd932ebf772038e7afec",
+     "model": "unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf",
+     "projector": "unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/mmproj-BF16.gguf",
+     "context": 65536,
+     "version": "0.40.0 (37f2000)",
+     "label": "Gufo",
+     "draft": "unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf",
+     "speculative": "mtp",
+     "differs": [
+      "drafting: Gufo's built-in MTP head (blk.40 of the same GGUF), not the card's Q8_0 MTP sidecar",
+      "engine: gufo release container 0.40.0, image sha256 5879bce8; 4 streams with --sessions 4, the faster of its drafted and undrafted loads"
+     ]
+    }
+   }
   },
   {
    "repo": "loom-fun/Qwen4-35B-A3B-UD-Q8_K_XL-loom",
@@ -667,7 +683,22 @@
     "vision",
     "draft",
     "thinking-always"
-   ]
+   ],
+   "gufo": {
+    "strix-halo": {
+     "image": "ghcr.io/gufo-org/toolboxes/gufo-runtime@sha256:5879bce86eafb25d8fcd2e60098461487b44084f5d31fd932ebf772038e7afec",
+     "model": "unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf",
+     "projector": "unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/mmproj-BF16.gguf",
+     "context": 65536,
+     "version": "0.40.0 (37f2000)",
+     "label": "Gufo",
+     "speculative": "off",
+     "differs": [
+      "undrafted: Gufo 0.40.0 cannot load this GGUF's BF16 MTP block (blk.40); Gufo main #1679 adds UD-Q8_K_XL, so a later release may draft it",
+      "engine: gufo release container 0.40.0, image sha256 5879bce8; 4 streams with --sessions 4"
+     ]
+    }
+   }
   },
   {
    "repo": "loom-fun/openbmb-MiniCPM-V-4.7-1B-F16-loom",
