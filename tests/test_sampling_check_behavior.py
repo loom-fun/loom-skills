@@ -344,3 +344,37 @@ class RepeatReference(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipIf(sc is None, "sampling_check needs requests")
+class ProbeSelection(unittest.TestCase):
+    """Every probe `probe_usable` accepts fails a dropped and a doubled penalty in nearly every run, not just on average:
+    Loom's statistic is simulated from binomial draws, smoothed and barred exactly as penalty_probe does."""
+
+    @staticmethod
+    def pass_rate(m0, ref, engine_shift, n=sc.PROBE_DRAWS if sc else 1000, runs=4000):
+        rng = np.random.default_rng(int(m0 * 1000) * 7919 + int(ref * 100))
+        m1 = 1 / (1 + np.exp(engine_shift - sc.logit(m0)))
+        l0 = (rng.binomial(n, m0, runs) + 0.5) / (n + 1)
+        l1 = (rng.binomial(n, m1, runs) + 0.5) / (n + 1)
+        shift = np.log(l0 / (1 - l0)) - np.log(l1 / (1 - l1))
+        bar = 3 * np.sqrt(1 / (n * l0 * (1 - l0)) + 1 / (n * l1 * (1 - l1))) + sc.PROBE_MARGIN
+        return float(np.mean(np.abs(shift - ref) <= bar))
+
+    def test_accepted_probes_fail_dropped_and_doubled(self):
+        accepted = 0
+        for m0 in (0.1, 0.15, 0.2, 0.3, 0.5, 0.7, 0.85, 0.9):
+            for ref in (0.5, 0.8, 1.0, 1.3, 1.6, 2.0, 2.5, 3.0):
+                if not sc.probe_usable(m0, ref, sc.PROBE_DRAWS):
+                    continue
+                accepted += 1
+                with self.subTest(m0=m0, ref=ref):
+                    self.assertGreater(self.pass_rate(m0, ref, ref), 0.98)      # a working penalty passes
+                    self.assertLess(self.pass_rate(m0, ref, 0.0), 0.01)         # a dropped one fails
+                    self.assertLess(self.pass_rate(m0, ref, 2 * ref), 0.01)     # a doubled one fails
+        self.assertGreater(accepted, 10)
+
+    def test_marginal_probe_is_rejected(self):
+        # presence 2 at m0 0.15: the doubled mass is ~0.003, where a doubled penalty passed about half the time
+        self.assertFalse(sc.probe_usable(0.15, 2.0, sc.PROBE_DRAWS))
+        self.assertGreater(self.pass_rate(0.15, 2.0, 4.0), 0.2)

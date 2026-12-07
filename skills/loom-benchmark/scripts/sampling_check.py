@@ -246,6 +246,30 @@ def logit(m):
     return math.log(m / (1 - m))
 
 
+def logit_se(m, n):
+    """The standard error of logit(m) estimated from n draws."""
+    return math.sqrt(1 / (n * m * (1 - m)))
+
+
+def probe_usable(m0, shift, draws, z=3.0):
+    """Whether a probe with the reference's unpenalized window mass m0 (0.1..0.9) and shift tells a dropped and a doubled
+    penalty from a working one, from `draws` draws each way. A dropped penalty's statistic is about 0, a doubled one's about
+    2 x shift (exact for presence; for frequency on tokens seen more than once, a little less), at the window mass m2 the
+    doubled penalty leaves. Each must lie beyond the bar Loom would get there plus z of its own standard errors, so it falls
+    outside the bar in all but about 0.1 % of runs, not just on average (a sign-flipped one lies further out still). m2 must
+    hold 10 expected draws each way, where the standard error of a logit is still sound."""
+    if not 0.1 <= m0 <= 0.9 or shift <= 0:
+        return False
+    m2 = 1 / (1 + math.exp(2 * shift - logit(m0)))   # the window's mass under a doubled penalty
+    if draws * m2 * (1 - m2) < 10:
+        return False
+
+    def clear(m):   # the bar at masses (m0, m) plus z standard errors of the statistic there
+        s = math.hypot(logit_se(m0, draws), logit_se(m, draws))
+        return 3 * s + PROBE_MARGIN + z * s
+    return shift > max(clear(m0), clear(m2))
+
+
 def penalty_probe(a, P, probes, ask_first, draws):
     """Presence and frequency each shift the first-token distribution as llama.cpp's do -> checks, or None while llama.cpp's
     answer is pending. Presence is a constant of at most 2 nats, which moves a repetitive completion only where its margin
@@ -253,12 +277,11 @@ def penalty_probe(a, P, probes, ask_first, draws):
     rendered prompt ids). The statistic is the shift of the log-odds of the window's tokens (their total probability m)
     from the unpenalized to the penalized first token: logit(m0) - logit(m1), the penalty itself for tokens seen once. It
     does not depend on where the unpenalized distribution starts (the first-token distribution check covers that). For
-    each PROBE_SETTINGS setting, the first probe is used where llama.cpp's unpenalized m lies in 0.1..0.9 and its shift
-    exceeds the bar both of a dropped penalty (masses m0 and m0) and of a doubled one (m0 and the mass at twice the shift):
-    those two wrong engines then fall outside the bar by construction (a sign-flipped one, further still). Loom's shift
-    (`draws` first tokens each way, `ask_first(probe index, seed, **setting)` -> token id or None) must be within the bar
-    of llama.cpp's: 3 standard errors of Loom's estimate plus PROBE_MARGIN. The unpenalized and penalized draws use the
-    same seeds; the bar treats them as independent, which overstates the noise of the difference (a conservative bar). No
+    each PROBE_SETTINGS setting, the first probe where `probe_usable` accepts llama.cpp's unpenalized mass and shift is
+    used. Loom's shift (`draws` first tokens each way, `ask_first(probe index, seed, **setting)` -> token id or None) must
+    be within the bar of llama.cpp's: 3 standard errors of Loom's estimate plus PROBE_MARGIN. The unpenalized and
+    penalized draws use the same seeds; the bar treats them as independent. They are typically positively correlated, so
+    the bar overstates the noise of the difference: fewer false failures of a correct engine, a little less power. No
     usable probe: a failure (the check cannot tell a working penalty from none)."""
     bodies = [[first_token_body(ids)] + [first_token_body(ids, **s) for s in PROBE_SETTINGS] for ids in probes]
     answers = [[llama_completion(a.llama, b, P) for b in row] for row in bodies]   # all requests before any answer is read
@@ -273,8 +296,7 @@ def penalty_probe(a, P, probes, ask_first, draws):
         window = set(list(probes[i])[-PENALTY_WINDOW:])
         return sum(q for t, q in dist.items() if t in window)
 
-    def se(m, n):   # the standard error of logit(m) estimated from n draws
-        return math.sqrt(1 / (n * m * (1 - m)))
+    se = logit_se
     tables = [[probs(r) for r in row] for row in answers]
     checks, unpen = [], {}
 
@@ -289,16 +311,12 @@ def penalty_probe(a, P, probes, ask_first, draws):
             if not (t[0] and t[j + 1]) or not 0.1 <= mass(t[0], i) <= 0.9 or not 0.01 <= mass(t[j + 1], i) <= 0.99:
                 continue
             m0, shift = mass(t[0], i), logit(mass(t[0], i)) - logit(mass(t[j + 1], i))
-            m2 = 1 / (1 + math.exp(2 * shift - logit(m0)))   # the window's mass under a doubled penalty
-
-            def bar(x, y):
-                return 3 * math.hypot(se(x, draws), se(y, draws)) + PROBE_MARGIN
-            if shift > max(bar(m0, m0), bar(m0, m2)):
+            if probe_usable(m0, shift, draws):
                 pick, ref = i, shift
                 break
         if pick is None:
-            checks.append((f"penalty first-token probe at {label}: no probe prompt where llama.cpp's shift clears the bar of a dropped and of a doubled penalty "
-                           f"(cannot tell a working penalty from none)", False))
+            checks.append((f"penalty first-token probe at {label}: no probe prompt where a dropped and a doubled penalty "
+                           f"fall clear of the bar (cannot tell a working penalty from none)", False))
             continue
         if pick not in unpen:
             unpen[pick] = draw(pick)
