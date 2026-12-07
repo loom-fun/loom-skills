@@ -1365,6 +1365,16 @@ PY
         --only max_output_tokens,default_output_tokens 2>&1 | tee "$out/longout_$p1.log"
       if [ -n "$dm" ]; then lod=", default $dm"; else lod=", no preset default"; fi
       res[$s]="$(tail -1 "$out/longout_$p1.log") (max_tokens $lo$lod)";;
+    toolsweep)   # experiment: toolsweep:V:PADS greedy tool request with 0..PADS-1 pad words (V = llama: llama.cpp)
+      if [ "$p1" = llama ]; then llama_up || { res[$s]=ERROR; continue; }; tu=$lurl
+      else serve_alone "$p1" || { res[$s]=ERROR; continue; }; tu=$url; fi
+      "$T" "$here/.github/scripts/exp_toolrate.py" "$tu" "$cardid" "$out/toolsweep_${p1}.json" --pads "${p2:-32}" | tee -a "$out/toolrate.log"
+      res[$s]=$(tail -1 "$out/toolrate.log" | cut -c1-300);;
+    toolrate)   # experiment: toolrate:V:N[:SAMP] (V = llama: llama.cpp, greedy with logprobs when no SAMP)
+      if [ "$p1" = llama ]; then llama_up || { res[$s]=ERROR; continue; }; tu=$lurl; tl=$([ -z "${p3:-}" ] && echo --logprobs)
+      else serve_alone "$p1" || { res[$s]=ERROR; continue; }; tu=$url; tl=; fi
+      "$T" "$here/.github/scripts/exp_toolrate.py" "$tu" "$cardid" "$out/toolrate_${p1}_${p3:-greedy}.json" --n "${p2:-1}" ${p3:+--sampling "$p3"} $tl | tee -a "$out/toolrate.log"
+      res[$s]=$(tail -1 "$out/toolrate.log");;
     func)
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "functional checks $p1"
