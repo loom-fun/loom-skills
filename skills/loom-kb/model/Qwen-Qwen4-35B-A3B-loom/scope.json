@@ -421,6 +421,17 @@
     "qsa.attend.kv_inner": true
    },
    "evidence": "pfra lane (Gufo's packed attend: 4 queries x 8 GQA heads per WMMA block, 16-key tiles; KV heads innermost in the grid). Moves numerics (online-softmax grouping; pack vs 16-token pairs within atol 5e-5 / rtol 2e-3); kv_inner is bit-identical to pack 4 alone (kernel test + negative control). HAL pf32k attend_tiles 52.1 -> 39.0 us/token. DevLab run 47665221544 (vs s15 772b6ee9, with the exact stack): pf8k +2.3/+1.7, pf16k +4.1/+3.9, pf32k +6.8/+6.3 %, decode and c4 tie; dev gates pass except sampling (the repeat-penalty near-tie s15 already fails). kv_inner kernel A/B (pf32k shape, 4 ABABA runs): f10 x0.958-0.992, f50 x0.964-0.984. At s16 + both rules (qwen4-strix-pfra 5e5b16f6), DevLab run 47689538253: kernel tests 214/214, full gates pass except sampling (the same repeat-penalty near-tie, token 19 of 21, 0.39 nats); first-token probe vs the exact stack (200 seeded samples, agent + 12 compare prompts + 16k/32k docs): identical counts. Perf vs s16 c3f4090e, run 47685589257, 3 jobs: pf8k +2.3/+6.1/+3.1, pf16k +4.8/+7.1/+5.2, pf32k +8.3/+8.3/+8.5 %, decode +1.5/-0.1/-0.4 %, c4 tie; HAL pf32k attention + QSA 83.5 -> 54.8 us/token."
+   },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "hybrid.gdn.chunk11_ws": "prep2"
+   },
+   "evidence": "lane gdnpf2, DevLab run 47664886615 (Strix Halo, one runner, base vs ws2o from 51f10bb2, ABBA x2): prefill 1k/2k/8k/16k/32k +3.0/+1.6/+2.5/+1.9/+1.8 %, decode/c4 within noise, text identical; HAL pf2k g_gdn_chunk 18.75 -> 11.94 us/token, busy 352.7 -> 338.0 us/token. Bit-exact (GPU A/B atol 0, kernel tests)."
   }
  ]
 }

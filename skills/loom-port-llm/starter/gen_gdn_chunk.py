@@ -198,7 +198,13 @@ def chunk_kernel(G, NG, LB, guard_open="", guard_close="", target=True, dep=2, a
     P(f"    }}")
     bar()
     # ---- P2: S as rhs fragments; K S and Q S; this wave's tile of K K^T (waves 0-3) or Q K^T (waves 4-7)
-    if "kbo" in opts:   # each state fragment's rhs copy feeds its K S / Q S steps right away (one 8-VGPR copy live, not 64; same sums)
+    if "nokq" in abl:   # timing ablation: no K S / Q S products (zero results)
+        for nmx in ("zk", "zq"):
+            for mt in range(NT):
+                P(f"    %{nmx}l{mt}_a = vector.fragment.load<lhs> %kh_view[{ci(16 * mt)}, %k0] {SH} : view<{CN}x{KHS}xf16> -> {FH}")
+                P(f"    %{nmx}r{mt}_a = vector.fragment.load<rhs> %kh_t[%k0, %k0] {SH} : view<{KHS}x{CN}xf16, %kh_tl> -> {FH}")
+                P(f"    %{nmx}{mt}_7 = vector.mma %{nmx}l{mt}_a, %{nmx}r{mt}_a, %init : {FH}, {FH}, {vec8}")
+    elif "kbo" in opts:   # each state fragment's rhs copy feeds its K S / Q S steps right away (one 8-VGPR copy live, not 64; same sums)
         for kb in range(8):
             to_rhs(f"sf{kb}", f"%s{kb}", f"sh{kb}")
             for nmx, vw, sz in (("zk", "%kh_view", KHS), ("zq", "%q_view", QAS)):
@@ -234,6 +240,7 @@ def chunk_kernel(G, NG, LB, guard_open="", guard_close="", target=True, dep=2, a
     P(f"    %gcj = vector.splat %gcj_s : {vec8}")
     P(f"    %dg = vector.subf %gci, %gcj : {vec8}")
     P(f"    %dec = vector.expf<afn> %dg : {vec8}")
+    tile_start = len(out)
     P(f"    %is_kk = index.cmp ult, %wave, {ci(4)} : index")
     P(f"    scf.if %is_kk {{")
     prev = "%init"
@@ -261,6 +268,8 @@ def chunk_kernel(G, NG, LB, guard_open="", guard_close="", target=True, dep=2, a
     P(f"      %pv = vector.select %les, %qkd, %zero8 : {vec8}")
     P(f"      vector.fragment.store<result> %pv, %p_view[%tr, %tc] {SH} : {vec8}, view<{CN}x{PS}xf16>")
     P(f"    }}")
+    if "notile" in abl:   # timing ablation: no K K^T / Q K^T tiles (A and P keep whatever the LDS holds)
+        del out[tile_start:]
     bar()
     if XPF:   # the next chunk's rows (rows past the span's end load this chunk's first row: in bounds, masked next iteration)
         for tag, ch in (("a", "%pchqk"), ("b", "%pchv")):
@@ -418,7 +427,7 @@ def chunk_kernel(G, NG, LB, guard_open="", guard_close="", target=True, dep=2, a
         P(f"    %sdv{kb} = vector.mulf %s{kb}, %eg_v : {vec8}")
         P(f"    %sd{kb} = vector.fragment<init> %sdv{kb} {SH} : {vec8}")
         prev = f"%sd{kb}"
-        for kt in range(NT):
+        for kt in range(0 if "noupd" in abl else NT):
             P(f"    %ul{kb}_{kt} = vector.fragment.load<lhs> %kdt_view[{ci(16 * kb)}, {ci(16 * kt)}] {SH} : view<{DK}x{KDS}xf16> -> {FH}")
             P(f"    %un{kb}_{kt} = vector.mma %ul{kb}_{kt}, %df{kt}, {prev} : {FH}, {FH}, {vec8}")
             prev = f"%un{kb}_{kt}"
