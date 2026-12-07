@@ -76,8 +76,10 @@ def from_info(info, gpu, programs, need_sessions, drafts=True, gufo_drafts=True)
     sets = card_lib.row_prompt_sets(view)
     stale.update({k: f"prompt set {own}" for k, (own, _) in sets.items() if own != PERF_PROMPT_SET})
     # the main baseline (llama.cpp ROCm or vLLM) stands only when every such row with a Loom value has a value of the current set: a value
-    # of another set, or none (copy_baselines dropped it; a cache hit restores a cell the engine cannot run at no cost), is measured
-    main_ok = all(b == PERF_PROMPT_SET for k, (_, b) in sets.items() if shown[k][0].get("loom") is not None)
+    # of another set is measured, and so is a value copy_baselines dropped for its set (baseline_from.dropped); a cell the baseline engine
+    # itself could not run (beyond its context, out of memory) has no value and no such mark: it stays as recorded
+    main_ok = all(b == PERF_PROMPT_SET if b is not None else not (shown[k][0].get("baseline_from") or {}).get("dropped")
+                  for k, (_, b) in sets.items() if shown[k][0].get("loom") is not None)
 
     def set_ok(session):   # an additional backend's stored session (Vulkan, Gufo): its decode rows decoded the current set
         return (session.get("prompt_set") or "clock") == PERF_PROMPT_SET or not any(k in PROMPT_METRICS for k in session.get("metrics") or {})
@@ -108,6 +110,10 @@ def from_info(info, gpu, programs, need_sessions, drafts=True, gufo_drafts=True)
         out["llama_vulkan:" + vk["baseline"]["version"].split("/")[-1]] = f"card: llama.cpp {vk['baseline']['version']} rows (rule 17)"
         if vk["session"]["metrics"].get("streams4", {}).get("baseline_drafting") or not drafts:
             out["llama_vulkan_c4:" + vk["baseline"]["version"].split("/")[-1]] = f"card: llama.cpp {vk['baseline']['version']} 4 streams (rule 4)"
+    for b, x in (perf.get("baselines") or {}).items():   # a labelled llama.cpp configuration (its own column): no fill step measures it
+        if b not in ("vulkan", "gufo") and not set_ok(x.get("session") or {}):
+            print(f"evidence_fill: {gpu}: the {b} column's decode rows decoded another prompt set: its margins are not shown until it is "
+                  "measured again by hand", file=sys.stderr)
     gf = (perf.get("baselines") or {}).get("gufo") or {}   # the Gufo column: its rows stand for the Gufo release they were measured with
     if (gf.get("baseline") or {}).get("version") and (gf.get("session") or {}).get("metrics") and set_ok(gf["session"]):
         out["gufoperf:" + gf["baseline"]["version"]] = f"card: Gufo {gf['baseline']['version']} rows (rule 17)"

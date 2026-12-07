@@ -180,17 +180,28 @@ def margin(loom, base):
     return f"{round((loom / base - 1) * 100):+d} %"
 
 
+def reused_from(metric):
+    """The row's llama.cpp value came from another job (baseline_from), not a value copy_baselines dropped for its prompt set."""
+    bf = metric.get("baseline_from")
+    return bool(bf) and not bf.get("dropped")
+
+
+def same_set(session, sets):
+    """A stored baseline SESSION (an additional backend's) decoded the Loom row's prompt set (SETS: row_prompt_sets; None: no set check)."""
+    return not sets or (sets[0] != "mixed" and (session.get("prompt_set") or "clock") == sets[0])
+
+
 def margin_baseline(key, metric, base, extra, sets=None):
     """The displayed row's baseline; additional backends never replace its raw evidence. SETS: (Loom value's, baseline value's) perf.py
     prompt set of a row whose text depends on it (card_lib.row_prompt_sets): a baseline value of another set than the Loom row's is no margin."""
     value = metric.get("baseline")
-    if sets and sets[1] != sets[0]:
+    if sets and (sets[1] != sets[0] or sets[0] == "mixed"):   # a "mixed" session's rows pair with no single baseline set
         value = None
     if base["name"] != "llama.cpp":
         return value   # safetensors cards retain their vLLM baseline
     vulkan = extra.get("vulkan") or {}
     vk = ((vulkan.get("session") or {}).get("metrics") or {}).get(key, {}).get("baseline")
-    if sets and ((vulkan.get("session") or {}).get("prompt_set") or "clock") != sets[0]:
+    if not same_set(vulkan.get("session") or {}, sets):
         vk = None
     values = [v for v in (value, vk) if valid_rate(v)]
     return max(values, default=None)
@@ -770,7 +781,7 @@ def perf_section(L, info, facts, feats, d, g, here, ctx):
     # methodology rule 20: an engine shows only when it ran this card's weights (its own model file of the card's GGUF quant)
     extra = {b: x for b, x in extra.items() if like_for_like(x["baseline"], facts.get("checkpoint"))}
     xnames = {b: column_name(b, x) for b, x in extra.items()}
-    others = {b: x["session"]["metrics"] for b, x in extra.items() if x["baseline"]["name"] != "llama.cpp"
+    others = {b: x["session"] for b, x in extra.items() if x["baseline"]["name"] != "llama.cpp"
               and any(k != "spec_acceptance" and m.get("loom") is not None
                       and valid_rate(x["session"]["metrics"].get(k, {}).get("baseline")) for k, (m, _) in rows.items())}
     # A labelled llama.cpp configuration (-lm mmap) gets its own column, outside the best llama.cpp margin: the best of the
@@ -778,9 +789,9 @@ def perf_section(L, info, facts, feats, d, g, here, ctx):
     configs = {}
     for b, x in extra.items():
         if x["baseline"]["name"] == "llama.cpp" and x["baseline"].get("label"):
-            configs.setdefault(x["baseline"]["label"], []).append(x["session"]["metrics"])
-    configs = {lb: ms for lb, ms in configs.items() if any(k != "spec_acceptance" and m.get("loom") is not None
-               and any(valid_rate(x.get(k, {}).get("baseline")) for x in ms) for k, (m, _) in rows.items())}
+            configs.setdefault(x["baseline"]["label"], []).append(x["session"])
+    configs = {lb: ss for lb, ss in configs.items() if any(k != "spec_acceptance" and m.get("loom") is not None
+               and any(valid_rate(x["metrics"].get(k, {}).get("baseline")) for x in ss) for k, (m, _) in rows.items())}
     headers = ["metric", "Loom"]
     if bname == "llama.cpp":
         headers.append("margin vs best llama.cpp")
@@ -828,9 +839,12 @@ def perf_section(L, info, facts, feats, d, g, here, ctx):
             ratio = pct(m.get("loom"), ceiling) + (f" {ABOVE}" if over100 else "")
             comparison = margin(m.get("loom"), margin_baseline(key, m, base, extra, psets.get(key)))
             cells = [comparison, ratio] if bname == "llama.cpp" else [ratio, comparison]
-            cells.extend(margin(m.get("loom"), max((v for v in (x.get(key, {}).get("baseline") for x in ms) if valid_rate(v)), default=None))
-                         for ms in configs.values())
-            cells.extend(margin(m.get("loom"), metrics.get(key, {}).get("baseline")) for metrics in others.values())
+            # every other engine's margin uses only its values of the Loom row's prompt set (prompt_set.PROMPT_METRICS)
+            cells.extend(margin(m.get("loom"), max((v for v in (x["metrics"].get(key, {}).get("baseline") for x in ss if same_set(x, psets.get(key)))
+                                                    if valid_rate(v)), default=None))
+                         for ss in configs.values())
+            cells.extend(margin(m.get("loom"), sess["metrics"].get(key, {}).get("baseline") if same_set(sess, psets.get(key)) else None)
+                         for sess in others.values())
         L.append("| " + " | ".join([label, loom, *cells]) + " |")
 
     def runs_of(keys, med):
@@ -880,13 +894,13 @@ def perf_section(L, info, facts, feats, d, g, here, ctx):
     local = bool(psrc) and psrc["kind"] == "local" and bool(psrc.get("power_mode"))   # a local machine at a named power mode
     xsj = xsj_enabled(g)
     loom_timed = any(k != "spec_acceptance" and m.get("loom") is not None for k, (m, _) in rows.items())
-    bfs = sorted({(m["baseline_from"]["date"] or "", m["baseline_from"]["source"]) for m, _ in rows.values() if m.get("baseline_from")})
+    bfs = sorted({(m["baseline_from"]["date"] or "", m["baseline_from"]["source"]) for m, _ in rows.values() if reused_from(m)})
     cross = {"llama": [(d or None, sources[sid]) for d, sid in bfs],
              # the Loom side of those rows: their own sessions (a Loom row re-measured alone, e.g. a 4-stream fill, names its job)
              "loom": [(d, sources[sid]) for d, sid in sorted({(sessions[i]["date"] or "", sessions[i]["source"]) for m, i in rows.values()
-                                                               if m.get("baseline_from")})],
-             "reused": [k for k, (m, _) in rows.items() if m.get("baseline_from")],
-             "later": [k for k, (m, i) in rows.items() if m.get("baseline_from") and later_job(sources[m["baseline_from"]["source"]], m["baseline_from"]["date"],
+                                                               if reused_from(m)})],
+             "reused": [k for k, (m, _) in rows.items() if reused_from(m)],
+             "later": [k for k, (m, i) in rows.items() if reused_from(m) and later_job(sources[m["baseline_from"]["source"]], m["baseline_from"]["date"],
                                                                                              sources[sessions[i]["source"]], sessions[i]["date"])],
              "same_job": [k for k, (m, _) in rows.items() if m.get("baseline") is not None and not m.get("baseline_from")]} if bfs and primary is not None else None
     s4m = (rows.get("streams4") or ({}, None))[0]

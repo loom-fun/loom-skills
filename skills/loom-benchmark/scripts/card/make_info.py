@@ -1240,6 +1240,9 @@ def copy_baselines(metrics, old, gpu, prompt_set="clock"):
             continue
         if k in sets and sets[k][1] != prompt_set:
             print(f"copy_baselines: {k} not copied: the stored llama.cpp value decoded prompt set {sets[k][1]}, this session {prompt_set}")
+            bf = row.get("baseline_from") or {"date": sessions[i]["date"], "source": sessions[i]["source"]}
+            # the mark evidence_fill.py reads: the row's baseline was dropped for its set, so the next fill measures it
+            m["baseline_from"] = {"date": bf["date"], "source": old["sources"][bf["source"]], "prompt_set": sets[k][1], "dropped": True}
             continue
         m["baseline"] = row["baseline"]
         if row.get("baseline_runs"):

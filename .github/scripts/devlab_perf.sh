@@ -716,7 +716,7 @@ bc_key() {   # bc_key ENGINE BUILD MODEL CONFIG -> BCA (the cache key arguments 
   BCOK=0; [ "${BASELINE_CACHE:-1}" = 0 ] && return 1
   [ -n "${2:-}" ] && [ "$2" != - ] && [ -n "${3:-}" ] || return 1
   # a perf.py workload names its prompt set (prompt_set.py; the 4-stream c4_steady.py steps do not use it): rows of another set miss and are measured once
-  local wl=${s/+s/} ps; case $wl in llamac4*|gufoc4*) ;; *)
+  local wl=${s/+s/} ps; case $wl in llamac4*|gufoc4*|vllmc4*|c4*) ;; *)
     ps=$("$T" -I -c "import sys; sys.path.insert(0, sys.argv[1]); from prompt_set import PERF_PROMPT_SET as p; print(p)" "$B") && [ -n "$ps" ] \
       || { echo "baseline cache: the perf prompt set is unreadable: not cacheable"; return 1; }
     wl="$wl;prompts=$ps";; esac
@@ -1014,9 +1014,9 @@ while [ "$qi" -lt "${#queue[@]}" ]; do
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "perf $p1 x $p2 ${p3:-} (thinking $TH${SN:+, sampling $SN})"
       for i in $(seq 1 "$p2"); do
-        # Run i decodes perf.py's fixed prompts of run i (methodology rule 5). An uplift varies the texts per session instead (perf.py --seed):
+        # Every run decodes perf.py's fixed prompts (methodology rule 5). An uplift varies the texts per session instead (perf.py --seed):
         # the k-th session of every variant decodes the same prompts on both SDKs.
-        seedargs=(--run "$i")   # run i of one serve session: its own decode prompts (no prefix-cache reuse), paired with run i of every variant
+        seedargs=()
         if [ "$uplift" = 1 ]; then
           skey="${p1}:${p3:-short}"; pseeds[$skey]=$(( ${pseeds[$skey]:-0} + 1 ))
           seedargs=(--seed "uplift-${p3:-short}-${pseeds[$skey]}-$i")   # 128-token 32k decode: the card's llama.cpp rows use the same workload
@@ -1098,7 +1098,7 @@ import json; r=json.loads(open('$out/${capture_kind}_${p1}_$sc.req.json').read()
       cp "$out/llamacpp_args$bkt.txt" "$out/llamacpp_args$bkt.n$nm.txt" 2>/dev/null   # the arguments of THIS n-max (the plain file is overwritten per server start)
       step "llama.cpp$bkt n-max $nm perf x $p1 ${p2:-} (thinking $TH${SN:+, sampling $SN})"
       for i in $(seq 1 "$p1"); do
-        (cd "$out" && "$T" "$B/perf.py" "$lurl" "llamacpp${bkt}-n$nm" --kind llama --no-campaign --run "$i" --thinking "$TH" --repeat-rows "$rrows" --log "$lf" "${SA[@]}" ${p2:+--long} | tail -1)
+        (cd "$out" && "$T" "$B/perf.py" "$lurl" "llamacpp${bkt}-n$nm" --kind llama --no-campaign --thinking "$TH" --repeat-rows "$rrows" --log "$lf" "${SA[@]}" ${p2:+--long} | tail -1)
         echo "{\"session_end\": \"llamacpp$bkt-n$nm\"}" >> "$out/$lf"   # each llama.cpp run is a session (the server stays up): make_info.py perf takes the median of the runs
       done
       [ -z "${p2:-}" ] && [ -z "$SN" ] && "$T" "$here/.github/scripts/llama_decode.py" "$lurl" 2 --think "$TH" --log "$out/tps_llamacpp${bkt}_n$nm.jsonl"
@@ -1116,7 +1116,7 @@ print('llamacpp$bkt n-max $nm', k, [x.get(k) for x in r if x.get(k)], 'median', 
       fi
       step "vllm perf x $p1 ${p2:-} (thinking $TH${SN:+, sampling $SN})"
       for i in $(seq 1 "$p1"); do
-        (cd "$out" && timeout 3600 "$T" "$B/perf.py" "$vurl" vllm --kind vllm --model vllm-card --no-campaign --run "$i" --thinking "$TH" --repeat-rows "$rrows" --log "${SD}perf_vllm_n$p1.jsonl" "${SA[@]}" ${p2:+--long} | tail -1)
+        (cd "$out" && timeout 3600 "$T" "$B/perf.py" "$vurl" vllm --kind vllm --model vllm-card --no-campaign --thinking "$TH" --repeat-rows "$rrows" --log "${SD}perf_vllm_n$p1.jsonl" "${SA[@]}" ${p2:+--long} | tail -1)
         echo "{\"session_end\": \"vllm\"}" >> "$out/${SD}perf_vllm_n$p1.jsonl"
       done
       res[$s]=$("$T" -c "
@@ -1138,7 +1138,7 @@ print('vllm', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
       bc_snap "${SD}perf_gufo.jsonl"
       step "gufo perf x $p1 ${p2:-} (thinking $TH${SN:+, sampling $SN})"
       for i in $(seq 1 "$p1"); do
-        (cd "$out" && timeout 3600 "$T" "$B/perf.py" "$gurl" gufo --kind gufo --model gufo-card --no-campaign --run "$i" --thinking "$TH" --repeat-rows "$rrows" --log "${SD}perf_gufo.jsonl" "${SA[@]}" ${p2:+--long} | tail -1)
+        (cd "$out" && timeout 3600 "$T" "$B/perf.py" "$gurl" gufo --kind gufo --model gufo-card --no-campaign --thinking "$TH" --repeat-rows "$rrows" --log "${SD}perf_gufo.jsonl" "${SA[@]}" ${p2:+--long} | tail -1)
         echo "{\"session_end\": \"gufo\"}" >> "$out/${SD}perf_gufo.jsonl"
         curl -sf "$gurl/metrics" > "$out/gufo_metrics_on_$(date +%s).txt" 2>/dev/null
       done

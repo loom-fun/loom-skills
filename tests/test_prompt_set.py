@@ -23,7 +23,7 @@ FIXTURE = os.path.join(SCRIPTS, "card", "test", "r9700_preset", "expected", "inf
 
 
 class PerfPrompts(unittest.TestCase):
-    def run_perf(self, *extra):
+    def run_perf(self, *extra, quiet=True, cache_n=0):
         prompts = []
         bench = types.ModuleType("bench_common")
         bench.doc = lambda size: "x" * size
@@ -36,10 +36,18 @@ class PerfPrompts(unittest.TestCase):
             prompts.append(messages[0]["content"].split("]")[0] + "]")
             return {"status": 200, "prompt_tokens": 40, "cached_tokens": 3, "ttft": 1, "decode_tps": 50 + len(prompts), "tokens": max_tokens}
         bench.stream = stream
+        requests = types.ModuleType("requests")   # llama.cpp: its server-side timings
+
+        def post(url, headers, json):
+            prompts.append(json["messages"][0]["content"].split("]")[0] + "]")
+            t = {"prompt_n": 40, "prompt_per_second": 400.0, "predicted_per_second": 50.0, "cache_n": cache_n}
+            return types.SimpleNamespace(status_code=200, text="", json=lambda: {"timings": t, "usage": {"completion_tokens": json["max_tokens"]}})
+        requests.post = post
         with tempfile.TemporaryDirectory() as t:
             log = os.path.join(t, "p.jsonl")
             argv = [os.path.join(SCRIPTS, "perf.py"), "http://127.0.0.1:1", "t", "--log", log, "--no-campaign", "--repeats", "1", *extra]
-            with patch.dict(sys.modules, bench_common=bench), patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()):
+            with patch.dict(sys.modules, bench_common=bench, requests=requests), patch.object(sys, "argv", argv), \
+                    contextlib.redirect_stdout(io.StringIO()) if quiet else contextlib.nullcontext():
                 runpy.run_path(os.path.join(SCRIPTS, "perf.py"), run_name="__main__")
             return prompts, json.loads(open(log).read().splitlines()[-1])
 
@@ -56,24 +64,41 @@ class PerfPrompts(unittest.TestCase):
         self.assertIn("decode_2k", row["mean"])
         self.assertEqual(row["cached_tokens"]["decode_tps_2k"], [3] * PERF_2K_PROMPTS)
 
-    def test_run_k_has_its_own_texts(self):
-        p1, _ = self.run_perf()
-        p2, row = self.run_perf("--run", "2")
-        self.assertTrue(all(" r2 " in p for p in p2 if "ctx" in p), p2)
-        self.assertFalse(set(p for p in p1 if "ctx" in p) & set(p for p in p2 if "ctx" in p))
-        self.assertEqual(row["prompt_set"], PERF_PROMPT_SET)
-
-    def test_run_k_short_prompt_and_cache_warning(self):
-        p2, row = self.run_perf("--run", "2")
-        self.assertIn("[run 2]", p2[1])   # the short decode prompt (after the warm-up) of run 2 is its own
-        self.assertEqual(row["cached_tokens"]["decode_tps"], [3])
-
-    def test_baseline_engines_get_the_run_index(self):
+    def test_every_engine_of_a_full_job_decodes_the_same_texts(self):
+        """A generated full A/B job with baselines (ab_jobs.py): every perf step of every engine (Loom sessions, llama.cpp ROCm and
+        Vulkan with several runs on one server) passes perf.py no prompt-varying argument, so each run decodes the same fixed texts."""
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import test_ab_jobs
+        job = json.loads(test_ab_jobs.run_script("ab_jobs.py", ["--device", "strix-halo", "--baselines", test_ab_jobs.FAST]))["jobs"][0]
+        self.assertFalse(job.get("uplift"))
         sh = open(os.path.join(ROOT, ".github", "scripts", "devlab_perf.sh")).read()
-        for kind in ("--kind llama", "--kind vllm", "--kind gufo"):
+        runs = []
+        for step in job["steps"]:
+            head = step.split(":")[0]
+            if head == "perf":
+                runs += ["loom"] * int(step.split(":")[2])
+            elif head.startswith("llama@"):
+                runs += ["llama"] * int(step.split(":")[1])
+        self.assertEqual({"loom", "llama"}, set(runs))
+        self.assertGreater(len(runs), 4)
+        for kind in ("--kind llama", "--kind vllm", "--kind gufo", "seedargs"):
             line = next(x for x in sh.splitlines() if '"$B/perf.py"' in x and kind in x)
-            self.assertIn('--run "$i"', line, kind)
-        self.assertIn('seedargs=(--run "$i")', sh)
+            self.assertNotIn("--run", line, kind)
+            self.assertNotIn("--seed", line, kind)
+        self.assertIn("        seedargs=()\n", sh)   # outside an uplift, the Loom runs pass no seed
+        decode = lambda prompts: tuple(p for p in prompts if "ctx" in p or p.startswith("Write a detailed"))
+        texts = {decode(self.run_perf("--kind", "llama" if k == "llama" else "loom")[0]) for k in runs}
+        self.assertEqual(len(texts), 1, texts)
+
+    def test_llama_cache_warning_over_half_the_prompt(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            _, row = self.run_perf("--kind", "llama", quiet=False, cache_n=30)
+        self.assertEqual(row["cached_tokens"]["decode_tps_2k"], [30] * PERF_2K_PROMPTS)
+        self.assertIn("llama.cpp served 30 of 40 prompt tokens from its cache", buf.getvalue())
+        with contextlib.redirect_stdout(buf):
+            self.run_perf("--kind", "llama", quiet=False, cache_n=10)
+        self.assertEqual(buf.getvalue().count("from its cache"), PERF_2K_PROMPTS + 1)   # 10 of 40: no warning
 
     def test_clock_is_opt_in(self):
         _, row = self.run_perf("--seed", "clock")
@@ -114,10 +139,18 @@ class Margins(unittest.TestCase):
         extra["vulkan"]["session"]["prompt_set"] = "clock"
         self.assertIsNone(render_card.margin_baseline("decode_2k", m, base, extra, (PERF_PROMPT_SET, "clock")))
         self.assertEqual(render_card.margin_baseline("decode_2k", m, {"name": "vLLM"}, {}, ("clock", "clock")), 80.0)
+        self.assertIsNone(render_card.margin_baseline("decode_2k", m, {"name": "vLLM"}, {}, ("mixed", "mixed")))   # a mixed session: no margin
+        # the labelled-configuration and other-engine columns (Gufo) use the same check
+        self.assertTrue(render_card.same_set({"prompt_set": PERF_PROMPT_SET}, (PERF_PROMPT_SET, PERF_PROMPT_SET)))
+        self.assertFalse(render_card.same_set({}, (PERF_PROMPT_SET, PERF_PROMPT_SET)))
+        self.assertFalse(render_card.same_set({"prompt_set": "mixed"}, ("mixed", "mixed")))
+        self.assertTrue(render_card.same_set({}, None))   # a row whose text does not depend on the set
 
 
-class FillCountsADroppedBaseline(unittest.TestCase):
-    def test_missing_baseline_is_measured(self):
+class FillConverges(unittest.TestCase):
+    def test_a_dropped_baseline_is_measured_once(self):
+        """A fill re-measures a baseline copy_baselines dropped for its prompt set (baseline_from.dropped) and stops once the row holds a
+        value of the current set; a cell the engine itself could not run (no value, no mark) never asks for a measurement."""
         sys.path.insert(0, os.path.join(ROOT, ".github", "scripts"))
         import evidence_fill
         info = make_info.load_info(FIXTURE)
@@ -125,13 +158,16 @@ class FillCountsADroppedBaseline(unittest.TestCase):
         sha = view["performance"]["sessions"][0]["programs_sha256"]
         for s in view["performance"]["sessions"]:
             s["prompt_set"] = PERF_PROMPT_SET
-        self.assertIn("llama_rocm:b1374", evidence_fill.from_info(info, "radeon-r9700", sha, 2))
-        for s in view["performance"]["sessions"]:
-            if "decode_2k" in s["metrics"]:
-                s["metrics"]["decode_2k"]["baseline"] = None   # copy_baselines dropped it (another set)
-        got = evidence_fill.from_info(info, "radeon-r9700", sha, 2)
-        self.assertNotIn("llama_rocm:b1374", got)
-        self.assertIn("perf", got)
+        row = next(s["metrics"]["decode_2k"] for s in reversed(view["performance"]["sessions"]) if "decode_2k" in s["metrics"])
+        value, src = row["baseline"], view["performance"]["sessions"][0]["source"]
+        have = lambda: "llama_rocm:b1374" in evidence_fill.from_info(info, "radeon-r9700", sha, 2)
+        self.assertTrue(have())
+        row["baseline"] = None   # the engine could not run the cell: stays as recorded
+        self.assertTrue(have())
+        row["baseline_from"] = {"date": "2026-01-01", "source": src, "prompt_set": "clock", "dropped": True}
+        self.assertFalse(have())   # dropped for its set: the fill measures llama.cpp
+        row.update(baseline=value, baseline_from={"date": "2026-12-07", "source": src, "prompt_set": PERF_PROMPT_SET, "cached": True})
+        self.assertTrue(have())   # measured on the current set: the next fill has nothing to do
 
 
 if __name__ == "__main__":

@@ -130,7 +130,8 @@ class EvidenceFill(unittest.TestCase):
         gufo = {"baseline": {"name": "Gufo", "version": "0.40.0 (37f2000)"},
                 "session": {"metrics": {"decode": {"baseline": 50.0}, "streams4": {"baseline": 100.0}}}}
         perf.setdefault("baselines", {})["gufo"] = gufo
-        self.assertNotIn("gufoperf:0.40.0 (37f2000)", evidence_fill.from_info(info, "radeon-r9700", sha, 2))   # clock texts: measured again
+        gufo["session"]["metrics"]["decode_2k"] = {"baseline": 40.0}
+        self.assertNotIn("gufoperf:0.40.0 (37f2000)", evidence_fill.from_info(info, "radeon-r9700", sha, 2))   # a 2k row of clock texts: measured again
         gufo["session"]["prompt_set"] = evidence_fill.PERF_PROMPT_SET
         got = evidence_fill.from_info(info, "radeon-r9700", sha, 2)
         self.assertIn("gufoperf:0.40.0 (37f2000)", got)
