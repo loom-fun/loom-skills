@@ -518,6 +518,52 @@ def plan_span_case(cfg, out, ks):
     return [one("qsa_chunk_span", False), one("qsa_chunk_span_negcontrol", True)]
 
 
+def plan_fill_case(cfg, out, ks):
+    """qsa_plan's tiles buffer: [count, the listed tiles' first tokens..., then token 0 up to the pass's tile count]. qsa_attend_tiles
+    runs one workgroup per 16 tokens and reads its entry (and that token's info) before its listed check, so the entries past the
+    count must hold a valid token (0), never what the buffer held before (a stale or never-written index faulted the GPU). A pass of
+    64 tokens: tile 0 qualifies (16 live tokens of one row at consecutive positions past NSEL), tile 1 has a dead token, tile 2 a
+    position below NSEL, tile 3 a row change; the buffer starts filled with a poison index. Expected [1, 0, 0, 0, 0, poison...];
+    the _negcontrol case expects the poison left at entries 2-4 (it must fail)."""
+    geo = gen_qsa.Geo(cfg)
+    p0, t = geo.NSEL + 1000, 64
+    rows = []
+    for k in range(4):
+        for i in range(16):
+            r, p, lv = 0, p0 + 16 * k + i, 1
+            if k == 1 and i == 5:
+                lv = 0
+            if k == 2 and i == 0:
+                p = geo.NSEL - 8
+            if k == 3 and i == 9:
+                r = 1
+            rows.append([r, p, lv, 0])
+    np.save(os.path.join(out, "pfill_info" + ks + ".npy"), np.array(rows, np.int32))
+    poison = 0x3FFFFFF0
+    sig = f"[index](index, tensor<{t}x4xi32>, tensor<{t}x4xi32>, tensor<{3 * t}xi32>, tensor<8xi32>, tensor<{t}xi32>)"
+
+    def one(name, neg):
+        want = np.full(t, poison, np.int32)
+        want[:5] = [1, 0, 0, 0, 0]
+        if neg:
+            want[2:5] = poison
+        np.save(os.path.join(out, f"pfill_want{int(neg)}{ks}.npy"), want)
+        return f"""check.case public @{name} {{
+  %t = check.literal value({t}) : index
+  %info = check.file.read.npy path("pfill_info{ks}.npy") : tensor<{t}x4xi32>
+  %qinfo = check.generate.fill value(0) : tensor<{t}x4xi32>
+  %lists = check.generate.fill value(0) : tensor<{3 * t}xi32>
+  %counts = check.generate.fill value(0) : tensor<8xi32>
+  %tiles = check.generate.fill value({poison}) : tensor<{t}xi32>
+  kernel.launch @qsa_plan[%t](%t, %info, %qinfo, %lists, %counts, %tiles) : {sig}
+  %want = check.file.read.npy path("pfill_want{int(neg)}{ks}.npy") : tensor<{t}xi32>
+  check.expect.equal actual(%tiles) expected(%want) : tensor<{t}xi32>
+  check.return
+}}
+"""
+    return [one("qsa_plan_fill", False), one("qsa_plan_fill_negcontrol", True)]
+
+
 def kernel_cases(cfg, cases, out, ks="", lib=None):
     """The cases above for the kernels LIB (the package's llm.loom text) has."""
     lib = lib or ""
@@ -531,6 +577,8 @@ def kernel_cases(cfg, cases, out, ks="", lib=None):
         cases = cases + attend_table_case(cfg, out, ks, lib)
     elif "%kvs = " in (ktest_variants.kernel_text(lib, "qsa_attend_split") or ""):   # qsa.decode.attend_kvonce
         cases = cases + attend_table_case(cfg, out, ks, lib, "qsa_attend_kvonce")
+    if 'export("qsa_plan")' in lib and 'export("qsa_attend_tiles")' in lib:   # the tile list qsa_attend_tiles reads past its count
+        cases = cases + plan_fill_case(cfg, out, ks)
     if "view.atomic.rmw<maxsi> %pos1_32" in lib:   # qsa.decode.chunk_span
         cases = cases + plan_span_case(cfg, out, ks)
     if 'export("qsa_attend_split_fx")' in lib:   # qsa.decode.fixed_grid
