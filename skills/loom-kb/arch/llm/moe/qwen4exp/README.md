@@ -24,7 +24,8 @@ Math (llama.cpp `src/models/qwen4exp.cpp`; traps a reimplementation gets wrong):
   adds `2 * sigmoid(inject_s) * out`. No output norm: the head mixer is it. 97 mixers per token (~0.68 GB/token at Q8_0).
   Mixer matrices keep the GGUF's format (`hc.weights` src: BF16 in the Q4_K_M file and the UD-Q8 up matrices, Q8_0 in the
   UD-Q4 / UD-Q6 files). Re-quantizing BF16 mixers to Q8_0 cost UD-Q8 decode mean KL 0.0109 -> 0.0168 (shard 0, llama.cpp 0.0126)
-  and gave the Q4_K_M card a 10x first-token KL gap; BF16 mixers skip `decode.hc.fused` (Q8_0 only) and run the chain.
+  and gave the Q4_K_M card a 10x first-token KL gap. BF16 mixers decode through `decode.hc.bf16_mv` (gen_hc_mvb.py, fused act / mix
+  with `decode.hc.fused` 4); BF16 is twice Q8_0's bytes, so they stay slower than Q8_0 mixers (46 vs 26 us per mixer at 4 tokens).
 - PLE (layer 1 only, before its attention mixer): 16 rows x 160 (IQ4_NL) of a 26.8 GiB table, hashed from the token and
   its 2 predecessors (multipliers, xor, mod ~20M primes; an EOS 248044 in the window cuts older context), gated by a
   signed-sqrt sigmoid of key . query per stream, plus a depthwise conv (kernel 4, dilation 3, history 9 x 10240) and SiLU.

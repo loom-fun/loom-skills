@@ -178,6 +178,8 @@ HCW = None
 HC_PREP = {}
 X_HC_ALLOCA = "  %x = buffer.alloca<global> align(256) %xw_size : buffer\n"   # gen_draft.advance_program binds %x to the residual allocation instead
 PLE_NG = CFG.get("ple_ngram")             # n-gram per-layer embedding (gen_ple.py) at the layers PLE_NG["layers"]
+# choice decode.hc.bf16_mv (default on; HC_BF16_MV=0: the generic BF16 matvecs and the unfused chain for BF16 mixers)
+HC_BF16_MV = os.environ.get("HC_BF16_MV", "1").strip().lower() not in ("", "0", "false", "no", "off")
 if CFG.get("hc"):
     import hc_llm  # noqa: E402
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "draft"))
@@ -186,6 +188,7 @@ if CFG.get("hc"):
     _mtpl = list(CFG["mtp"]["layers"]) if MTP_LAYER is not None else []
     _hc_src = {_n: _t["type"] for _n, _t in TENS.items()}   # the checkpoint's formats (the prepared copies reuse some names: hc_*_up)
     HCW.src = _hc_src   # hc.weights src: each mixer matrix in its source's format
+    HCW.mvb_src = (lambda K: gen_hc_mvb.kernel(K, 4)) if HC_BF16_MV else None   # decode.hc.bf16_mv: fused BF16 mixers (decode.hc.fused 4)
     TENS.update(HCW.tensors(L, _mtpl, set(CFG.get("recurrent_layers", [])), CFG["gdn"]["v_heads"]))
     HC_PREP = _pw.hc_prep_entries(dict(hidden=H, hc=HCW.HC, rank=HCW.R, layers=L, recurrent_layers=CFG.get("recurrent_layers", []),
                                        v_heads=CFG["gdn"]["v_heads"], mtp_layers=len(_mtpl)), fmt="src" if HCW.src_mode else HCW.fmt,
@@ -6736,7 +6739,6 @@ def head_iq_body(TG, fmt, R, waves, rb, perm=False):
 
 
 USED_MVB = set()     # (K, TG) of the hyper-connection mixers' BF16 decode matvecs (decode.hc.bf16_mv, gen_hc_mvb.py)
-HC_BF16_MV = os.environ.get("HC_BF16_MV", "0").strip().lower() not in ("", "0", "false", "no", "off")
 USED_MV = set()      # (fmt, K, swiglu, TG) default-row (R=16) decode matrix-vector kernels the model launches
 USED_MV_R = set()    # (fmt, K, swiglu, R, TG) adaptive-row variants
 NVAL = {"%nQH": QH, "%nQKV": (QH + 2 * KVH) * D, "%nH": H, "%nFF": FF, **({} if FF_UNIFORM else {f"%nFF{w}": w for w in set(FFL)}), "%nKV": KVH * D, "%nQ": QH * D, "%nQ2": 2 * QH * D, "%nFS": FS}

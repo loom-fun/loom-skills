@@ -748,3 +748,80 @@ def mvb_cases(cfg, cases, out, lib=None):
 }}
 """)
     return cases
+
+
+def epi_bf16_cases(cfg, cases, out, lib=None):
+    """decode.hc.fused 4 over BF16 mixer matrices (gen_hc_epi: g_hc_dna_bf16 / g_hc_dna_q8_f32o + g_hc_upm_bf16): the chain as the
+    package launches it (pre kernel g_hc_pp_q8_x16, the down matvec: g_mvb_bf16 on the f32 hn or the Q8_0 int8 one on hn's int8
+    rows, g_hc_act_q8, g_mvb_bf16 up on the f32 hd, g_hc_mix_q8) and the fused pair on the same inputs (random weights in the
+    package's formats, f16 residual with outlier channels), 1 / 2 / 3 / 4 tokens: hdr, hd, hm, h and h's int8 rows bitwise equal.
+    hc_epib_negrev_negcontrol: the down kernel's act epilogue reads its neighbour lane's columns and must FAIL."""
+    if not lib:
+        return cases
+    m = re.search(r'export\("(g_hc_dna_(?:bf16|q8_f32o))"\)', lib)
+    if not m or 'export("g_hc_upm_bf16")' not in lib:
+        return cases
+    dna = m.group(1)
+    hc = hc_llm.HC(cfg)
+    H, HC, R = hc.H, hc.HC, hc.R
+    W = H * HC
+    fdn = "bf16" if dna == "g_hc_dna_bf16" else "q8_0"
+    _k = lib[lib.index('export("g_hc_pp_q8_x16")'):]
+    _m = re.search(r"%x_view = .*?\[%tokens\]x(\d+)xf16>", _k[:_k.find("\nkernel.def", 10)])
+    XS = int(_m.group(1)) if _m else W + hc.geo.get("x16_pad", 0)   # the package's residual row stride
+    def mvd(t):
+        if fdn == "bf16":
+            return gen_hc_mvb.name(W, 1 if t == 1 else 4)
+        pat = r"@(g_mv_q8_0_k" + str(W) + (r"_q8(?:_r\d+)?" if t == 1 else r"_t4_q8(?:_r\d+)?") + r")\["
+        ks = sorted(set(re.findall(pat, lib)))
+        assert len(ks) == 1, f"epi_bf16: Q8_0 down matvecs {ks}"
+        return ks[0]
+    import gen_hc_epi
+    def kdef(n):
+        return re.search(r'^kernel\.def export\("' + n + r'"\)(?:.|\n)*?^\}\n', lib, re.M).group(0)
+    cases.append(gen_hc_epi.emit(dna + "_negrev", hc.geo, lambda K, Rw: kdef(mvd(4)), lambda K: gen_hc_mvb.kernel(K, 4)))
+    rng = np.random.default_rng(613)
+    wd = _QZ[fdn]((0.05 * rng.standard_normal((R, W))).astype(np.float32))
+    wu = _bf16((0.05 * rng.standard_normal((W, R))).astype(np.float32))
+    nm = (1.0 + 0.1 * rng.standard_normal(W)).astype(np.float32)
+    iw = (0.05 * rng.standard_normal(HC * W)).astype(np.float32)
+    for n_, a_ in (("wd", wd), ("wu", wu), ("norm", nm), ("iw", iw)):
+        np.save(os.path.join(out, f"hcepib_{n_}.npy"), a_)
+    TW, TU, TN, TI = _ty((wd.size,), "i8"), _ty((wu.size,), "i8"), _ty((W,), "f32"), _ty((HC * W,), "f32")
+    for t in (1, 2, 3, 4):
+        r2 = np.random.default_rng(6130 + t)
+        x = (r2.standard_normal((t, W)) * 0.6).astype(np.float16)
+        x[:, r2.integers(0, W, 12)] = np.float16(9.0)
+        xs = np.zeros((t, XS), np.float16)
+        xs[:, :W] = x
+        np.save(os.path.join(out, f"hcepib_x{t}.npy"), xs)
+        TX, THN, TQW, TDR, TY = _ty((t, XS), "f16"), _ty((t, W), "f32"), _ty((t * W * 2,), "i8"), _ty((t, R), "f32"), _ty((t, H), "f32")
+        TQR, TQH, TP = _ty((t * R * 2,), "i8"), _ty((t * H * 2,), "i8"), _ty((t, HC, HC), "f32")
+        decl = (f"  %t = check.literal value({t}) : index\n  %nRD = check.literal value({R}) : index\n  %nW = check.literal value({W}) : index\n"
+                "  %acc = check.literal value(0) : i32\n"
+                f'  %wd = check.file.read.npy path("hcepib_wd.npy") : {TW}\n  %wu = check.file.read.npy path("hcepib_wu.npy") : {TU}\n'
+                f'  %w = check.file.read.npy path("hcepib_norm.npy") : {TN}\n  %iw = check.file.read.npy path("hcepib_iw.npy") : {TI}\n'
+                f'  %x = check.file.read.npy path("hcepib_x{t}.npy") : {TX}\n'
+                f"  %sync = check.generate.fill value(0) : tensor<64xi32>\n  %hdq = check.generate.fill value(0) : {TQR}\n"
+                + "".join(f"  %{n}_{sd} = check.generate.fill value({'0' if 'i8' in tt else '0.0'}) : {tt}\n"
+                          for sd in "on" for n, tt in (("hn", THN), ("hq", TQW), ("p", TP), ("hdr", TDR), ("hd", TDR), ("hm", THN), ("h", TY), ("hh", TQH))))
+        def pre(sd):
+            return (f"  kernel.launch @g_hc_pp_q8_x16[%t](%t, %x, %w, %iw, %hn_{sd}, %hq_{sd}, %p_{sd}) : "
+                    f"[index](index, {TX}, {TN}, {TI}, {THN}, {TQW}, {TP})\n")
+        xin, txin = ("%hn_o", THN) if fdn == "bf16" else ("%hq_o", TQW)
+        old = (pre("o")
+               + f"  kernel.launch @{mvd(t)}[%nRD, %t](%nRD, %t, %acc, {xin}, %wd, %hdr_o) : [index, index](index, index, i32, {txin}, {TW}, {TDR})\n"
+               f"  kernel.launch @g_hc_act_q8[%t](%t, %hdr_o, %hd_o, %hdq) : [index](index, {TDR}, {TDR}, {TQR})\n"
+               f"  kernel.launch @{gen_hc_mvb.name(R, 1 if t == 1 else 4)}[%nW, %t](%nW, %t, %acc, %hd_o, %wu, %hm_o) : [index, index](index, index, i32, {TDR}, {TU}, {THN})\n"
+               f"  kernel.launch @g_hc_mix_q8[%t](%t, %hm_o, %hn_o, %h_o, %hh_o) : [index](index, {THN}, {THN}, {TY}, {TQH})\n")
+        xn = xin.replace("_o", "_n")
+        new = (pre("n") + "  kernel.launch @g_hc_fd_zero[%t](%t, %sync) : [index](index, tensor<64xi32>)\n"
+               f"  kernel.launch @{dna}[%nRD, %t](%nRD, %t, %acc, {xn}, %wd, %hdr_n, %hd_n, %sync) : [index, index](index, index, i32, {txin}, {TW}, {TDR}, {TDR}, tensor<64xi32>)\n"
+               f"  kernel.launch @g_hc_upm_bf16[%nW, %t](%nW, %t, %acc, %hd_n, %wu, %hm_n, %hn_n, %h_n, %hh_n, %sync) : [index, index](index, index, i32, {TDR}, {TU}, {THN}, {THN}, {TY}, {TQH}, tensor<64xi32>)\n")
+        chk = "".join(f"  check.expect.bitwise actual(%{n}_n) expected(%{n}_o) : {tt}\n"
+                      for n, tt in (("hdr", TDR), ("hd", TDR), ("hm", THN), ("h", TY), ("hh", TQH)))
+        cases.append(f"check.case public @hc_epib_t{t} {{\n{decl}{old}{new}{chk}  check.return\n}}\n")
+        if t == 4:
+            cases.append(f"check.case public @hc_epib_negrev_negcontrol {{\n{decl}{old}{new.replace('@' + dna + '[', '@' + dna + '_negrev[')}"
+                         f"  check.expect.bitwise actual(%hd_n) expected(%hd_o) : {TDR}\n  check.return\n}}\n")
+    return cases

@@ -61,6 +61,8 @@ def kernel(K, TG, TEAM=None, V=8, RW=1, LANES=256):
   %wg_row0 = index.mul %group_id, %crw : index
   %team_r = index.mul %team, %cr : index
   %rowb = index.add %wg_row0, %team_r : index
+  %rows_per = index.constant {rows_wg} : index
+  %row_base = index.add %wg_row0, %c0 : index
   %tgb = index.constant {TG} : index
   %token0 = index.mul %tgroup_id, %tgb : index
   %x_view = buffer.view %x[%zero] : buffer -> view<[%tokens]x{K // V}x{V}xf32>
