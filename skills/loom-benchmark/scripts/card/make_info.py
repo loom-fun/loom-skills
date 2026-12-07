@@ -147,7 +147,7 @@ from card_lib import (DEFAULT_GPU, DRAFTED_ROWS, EVIDENCE_ID, GREEDY_OF, SAMPLED
                       programs_sha256, require_valid, gpu_preset, gpu_preset_name, with_fit_preset, served_context, fit_served_context, upstream_facts, with_gate_features, sampling_gate_failures, write_json,
                       SERVE_HEADROOM, registry, fit_rows, non_targets, load_device_results, validate_device_results, with_device_preset, DEVICE_RESULTS_ID, card_serve_args, quick_start, serves, preset_serve, preset_quick_start,
                       historical_xsj_gate, xsj_enabled, xsj_evidence_errors, xsj_measurement_errors, xsj_vulkan_comparison_errors,
-                      CAVEAT_MAX, DEVICE_RESULTS_DIR, text_errors)
+                      CAVEAT_MAX, DEVICE_RESULTS_DIR, text_errors, GATE_NAMES, NOTE_MAX)
 
 
 # ---------------------------------------------------------------- sources
@@ -746,6 +746,8 @@ def cmd_build(a):
                    "source": sources.add(g["source"]), "detail": g.get("detail")}
             if g.get("programs_sha256"):
                 row["programs_sha256"] = g["programs_sha256"]
+            if g.get("note"):
+                row["note"] = g["note"]
             out[name] = row
         return out
     gate_out = {g: gate_rows(G[g]["gates"]) for g in G}
@@ -1494,6 +1496,27 @@ def cmd_devices(a):
         print("no device results files")
 
 
+def gate_note(a, name):
+    """--note GATE=TEXT [--note-url GATE=URL]: a reviewed plain-language note the card shows in the gate's result cell (one factual
+    sentence, card_lib.NOTE_MAX characters; the URL is the evidence behind it)."""
+    texts = dict(x.split("=", 1) for x in a.note or [])
+    urls = dict(x.split("=", 1) for x in a.note_url or [])
+    for k in set(texts) | set(urls):
+        if k not in GATE_NAMES:
+            sys.exit(f"--note/--note-url: unknown gate {k!r}")
+    if name not in texts:
+        if name in urls:
+            sys.exit(f"--note-url {name}: no --note {name}=TEXT")
+        return {}
+    url = urls.get(name)
+    if url is not None and not re.fullmatch(r"https://\S+", url):
+        sys.exit(f"--note-url {name}: not an https URL")
+    errs = text_errors(f"--note {name}", texts[name], NOTE_MAX)
+    if errs:
+        sys.exit("; ".join(errs))
+    return {"note": {"text": texts[name], "url": url}}
+
+
 def cmd_gates(a):
     src, psha = measurement_identity(a)
     out, spec_date, logs = [], None, [a.spec_log] if a.spec_log else []
@@ -1503,7 +1526,7 @@ def cmd_gates(a):
             sys.exit(f"{path}: no timestamp in the file; pass --time")
         for n, st, detail in gs:
             out.append({"name": n, "status": st, "level": None if n == "kernel_tests" else level, "time": time,
-                        "source": src, "detail": detail, "programs_sha256": psha})
+                        "source": src, "detail": detail, "programs_sha256": psha, **gate_note(a, n)})
             if n == "spec":
                 spec_date = time[:10]
         if not a.spec_log:
@@ -1969,6 +1992,8 @@ def main(argv=None):
     g.add_argument("--level")
     g.add_argument("--spec-log", help="the spec gate's log with 'acceptance N%% of M proposals' (default: next to FILE)")
     g.add_argument("--fetched-programs", help="programs_sha256 captured by the job (required for XSJ)")
+    g.add_argument("--note", action="append", metavar="GATE=TEXT", help="a plain-language note shown in GATE's result cell (one factual sentence)")
+    g.add_argument("--note-url", action="append", metavar="GATE=URL", help="the evidence link of GATE's note")
     add_source_args(g, "local", xsj=True)
     g.add_argument("-o", required=True)
     r = sub.add_parser("roofline")

@@ -294,6 +294,8 @@
     "date": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
     "source": {"type": "string"},
     "detail": {"type": ["string", "null"], "description": "a count from the gate's own output (e.g. 66/66), or null"},
+    "note": {"type": "object", "required": ["text", "url"], "additionalProperties": false, "description": "a reviewed plain-language note shown in the gate's result cell (make_info.py gates --note / --note-url)",
+     "properties": {"text": {"type": "string"}, "url": {"type": ["string", "null"]}}},
     "programs_sha256": {"type": ["string", "null"]}
    }
   },

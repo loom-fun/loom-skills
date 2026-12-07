@@ -1006,6 +1006,24 @@ for p in glob.glob(sys.argv[3] + '/*/expected/README.md') + glob.glob(sys.argv[3
 sys.exit(bad)" "$C" "$tmp/flint" "$here" \
   && echo "OK   card text: caveats are short factual lines, rendered cards carry no narrative" \
   || { echo "FAIL card text: narrative in free text or in a rendered card"; bad=1; }
+# a gate note (make_info.py gates --note/--note-url): one plain sentence with its evidence link, shown in the gate's result cell and
+# kept by --from-info; a note of two sentences, a note URL without a note and a note on an unknown gate are refused
+mkdir -p "$tmp/gnote"; cp -r "$F/pkg/." "$tmp/gnote/"
+NOTE="1 of 24 prompts differs from llama.cpp; accuracy against a full-precision reference is slightly better than llama.cpp's"
+py "$C/make_info.py" gates "$F/evidence/gates.json" "${SRC[@]}" --source-kind devlab --run 3003 --note "compare=$NOTE" \
+  --note-url compare=https://example.org/run/1 -o "$tmp/gnote_gates.json" 2>/dev/null \
+  && py "$C/make_info.py" build "$tmp/gnote" --repo loom-fun/ggml-org-Flint-loom --generator-commit $GEN --memory-bytes 67000000000 \
+       --output flint --evidence "$tmp/perf.json" "$tmp/gnote_gates.json" -o "$tmp/gnote/info.json" 2>/dev/null \
+  && py "$C/make_info.py" build "$tmp/gnote" --generator-commit $GEN --from-info "$tmp/gnote/info.json" -o "$tmp/gnote_regen.json" 2>/dev/null \
+  && py "$C/render_card.py" "$tmp/gnote" >/dev/null 2>&1 \
+  && grep -q "^| \`compare\` |.*<br>$NOTE (\[evidence\](https://example.org/run/1)) |" "$tmp/gnote/README.md" \
+  && [ "$(grep -c "$NOTE" "$tmp/gnote/README.md")" = 1 ] \
+  && py -c "import json, sys; a, b = (json.load(open(p))['devices']['strix-halo']['gates']['compare']['note'] for p in sys.argv[1:3]); assert a == b" "$tmp/gnote/info.json" "$tmp/gnote_regen.json" \
+  && ! py "$C/make_info.py" gates "$F/evidence/gates.json" "${SRC[@]}" --note "compare=One fact. Another fact." -o "$tmp/gnote_bad.json" 2>/dev/null \
+  && ! py "$C/make_info.py" gates "$F/evidence/gates.json" "${SRC[@]}" --note-url compare=https://example.org -o "$tmp/gnote_bad.json" 2>/dev/null \
+  && ! py "$C/make_info.py" gates "$F/evidence/gates.json" "${SRC[@]}" --note "nosuch=A fact" -o "$tmp/gnote_bad.json" 2>/dev/null \
+  && echo "OK   gate note: shown once in the gate's result cell with its link, kept by --from-info; bad notes refused" \
+  || { echo "FAIL gate note: not shown, not kept or a bad note accepted"; bad=1; }
 # loom-dev's summarize_info.py (the website's reader, vendored in contract/ with its source commit) reads the golden cards
 py "$here/contract/run_contract.py" >"$tmp/contract.log" 2>&1 \
   && echo "OK   contract: loom-dev summarize_info.py reads the golden loom-card/2 and loom-card/3 cards ($(grep -c '^OK' "$tmp/contract.log") checks)" \

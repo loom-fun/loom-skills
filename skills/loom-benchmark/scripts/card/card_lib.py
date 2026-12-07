@@ -1264,7 +1264,7 @@ NARRATIVE = re.compile(
     r"|\bafter (?:we|the fix)\b|\bsince (?:then|we)\b|\bPR ?#?\d+|(?<![\w`])#\d+\b)",
     re.IGNORECASE)
 LOCAL_PATH = re.compile(r"/home/|/tmp/|~/")   # in free text only: the Quick start legitimately installs under ~/
-CAVEAT_MAX, STEP_MAX, DETAIL_MAX = 240, 140, 60
+CAVEAT_MAX, STEP_MAX, DETAIL_MAX, NOTE_MAX = 240, 140, 60, 240
 
 
 def narrative_hits(text):
@@ -1302,6 +1302,10 @@ def free_text_errors(info):
         for n, g in (dev.get("gates") or {}).items():
             if g.get("detail"):
                 errs += text_errors(f"{at}.gates.{n}.detail", g["detail"], DETAIL_MAX)
+            if g.get("note"):
+                errs += text_errors(f"{at}.gates.{n}.note.text", g["note"].get("text"), NOTE_MAX)
+                if g["note"].get("url") is not None and not re.fullmatch(r"https://\S+", g["note"]["url"]):
+                    errs.append(f"{at}.gates.{n}.note.url: not an https URL")
     steps = info.get("next_steps") or []
     if steps and info.get("status") != "paused":
         errs.append("info.next_steps: only a paused card (status: paused) shows next steps")
