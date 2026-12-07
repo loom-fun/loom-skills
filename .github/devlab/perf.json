@@ -1,107 +1,147 @@
 {
- "_comment": "Diagnostic: the sampling probe prompts' first-token distributions on Loom (served, prefill, decode), llama.cpp GPU and the f32 CPU reference; and the logits gate on the staged Q4_K_M card, Strix Halo and R9700.",
+ "_comment": "Diagnostic (not for merge): the probe prompts' first-token rows on Q4_K_M builds with one activation-rounding lever switched off (ACT_Q8=0: all int8 activations; MOE_Q8=0: experts; HEAD_Q8=0: the output head), each against the same-branch base, plus decode/prefill speed. No drafting (the proposal head needs int8 activations); context 262144.",
  "memory_bytes": 72000000000,
- "llama_spec": "matched",
  "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@ea7cc2233254d4ac4f5293c3a3bea6399f8ca5d6",
  "kit": null,
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "pg-strix",
+   "name": "abl-actf32",
    "runner": "strix",
    "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@ea7cc2233254d4ac4f5293c3a3bea6399f8ca5d6",
    "kit": null,
    "llamacpp": "b1397",
-   "steps": [
-    "probegap:card:1000:cpu"
-   ],
    "bundle": {
     "run": "46554793632"
    },
    "variants": [
     {
-     "name": "card"
-    }
-   ]
-  },
-  {
-   "name": "pg-r9700",
-   "runner": "r9700",
-   "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@ea7cc2233254d4ac4f5293c3a3bea6399f8ca5d6",
-   "kit": null,
-   "llamacpp": "b1397",
-   "steps": [
-    "probegap:card:1000"
-   ],
-   "bundle": {
-    "run": "46554793632"
-   },
-   "variants": [
+     "name": "base",
+     "build": {},
+     "build_args": [
+      "--context",
+      "262144",
+      "--pool",
+      "327680",
+      "--draft",
+      "none"
+     ]
+    },
     {
-     "name": "card",
-     "memory_bytes": 33800000000,
-     "require_preset_r9700": true,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
+     "name": "actf32",
+     "build": {
+      "ACT_Q8": "0"
+     },
+     "build_args": [
+      "--context",
+      "262144",
+      "--pool",
+      "327680",
+      "--draft",
+      "none"
      ]
     }
    ],
-   "require_preset_r9700": true,
-   "memory_bytes_r9700": 33800000000,
-   "served_context": 262144,
-   "llama_kv_rocm": 40960,
-   "env": {
-    "KL_MEMORY_BYTES": "33800000000"
-   }
+   "steps": [
+    "probegap:base:200",
+    "probegap:actf32:200",
+    "perf:base:3",
+    "perf:actf32:3",
+    "perf:base:3",
+    "perf:actf32:3"
+   ]
   },
   {
-   "name": "logits-strix",
+   "name": "abl-moef32",
    "runner": "strix",
    "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@ea7cc2233254d4ac4f5293c3a3bea6399f8ca5d6",
    "kit": null,
    "llamacpp": "b1397",
-   "steps": [
-    "logits:card"
-   ],
    "bundle": {
     "run": "46554793632"
    },
    "variants": [
     {
-     "name": "card"
-    }
-   ]
-  },
-  {
-   "name": "logits-r9700",
-   "runner": "r9700",
-   "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@ea7cc2233254d4ac4f5293c3a3bea6399f8ca5d6",
-   "kit": null,
-   "llamacpp": "b1397",
-   "steps": [
-    "logits:card"
-   ],
-   "bundle": {
-    "run": "46554793632"
-   },
-   "variants": [
+     "name": "base",
+     "build": {},
+     "build_args": [
+      "--context",
+      "262144",
+      "--pool",
+      "327680",
+      "--draft",
+      "none"
+     ]
+    },
     {
-     "name": "card",
-     "memory_bytes": 33800000000,
-     "require_preset_r9700": true,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
+     "name": "moef32",
+     "build": {
+      "MOE_Q8": "0"
+     },
+     "build_args": [
+      "--context",
+      "262144",
+      "--pool",
+      "327680",
+      "--draft",
+      "none"
      ]
     }
    ],
-   "require_preset_r9700": true,
-   "memory_bytes_r9700": 33800000000,
-   "served_context": 262144,
-   "llama_kv_rocm": 40960
+   "steps": [
+    "probegap:base:200",
+    "probegap:moef32:200",
+    "perf:base:3",
+    "perf:moef32:3",
+    "perf:base:3",
+    "perf:moef32:3"
+   ]
+  },
+  {
+   "name": "abl-headf32",
+   "runner": "strix",
+   "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@ea7cc2233254d4ac4f5293c3a3bea6399f8ca5d6",
+   "kit": null,
+   "llamacpp": "b1397",
+   "bundle": {
+    "run": "46554793632"
+   },
+   "variants": [
+    {
+     "name": "base",
+     "build": {},
+     "build_args": [
+      "--context",
+      "262144",
+      "--pool",
+      "327680",
+      "--draft",
+      "none"
+     ]
+    },
+    {
+     "name": "headf32",
+     "build": {
+      "HEAD_Q8": "0"
+     },
+     "build_args": [
+      "--context",
+      "262144",
+      "--pool",
+      "327680",
+      "--draft",
+      "none"
+     ]
+    }
+   ],
+   "steps": [
+    "probegap:base:200",
+    "probegap:headf32:200",
+    "perf:base:3",
+    "perf:headf32:3",
+    "perf:base:3",
+    "perf:headf32:3"
+   ]
   }
  ]
 }
