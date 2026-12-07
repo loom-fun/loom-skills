@@ -1479,6 +1479,9 @@ PY
       step "klprompt $p1"; kf=$out/klprompt_$p1.out
       cr=${cj%.json}_ref.json; cl=${cj%.json}_llama.json   # committed reference / llama.cpp results of an earlier job: reused (no klref needed)
       [ -x "$KPY" ] || { mkdir -p "$KW" && python3 -m venv "$KW/venv" && "$KW/venv/bin/pip" -q install "gguf==0.19.0" "numpy>=2" >/dev/null; }
+      if [ ! -f "${cj%.json}_ref.json" ] && [ ! -s "$KW/f32.gguf" ]; then   # no klref step in this job: the f32 GGUF alone (kl_f32.py)
+        "$KPY" "$B/kl/kl_f32.py" "$gguf" "$KW/f32.gguf" --jobs 8 > "$out/kl_f32.log" 2>&1 || { tail -5 "$out/kl_f32.log"; res[$s]="ERROR kl_f32"; continue; }
+      fi
       if [ ! -x "$KW/kl_dump" ]; then gufo_bundle && ext=loom-fun/loom-gufo-extension@45b2bc0062e73d9fcce8d3d71be9a85a2bfe448f \
         && curl -fsSL --retry 3 "https://raw.githubusercontent.com/${ext%@*}/${ext#*@}/loom-embed/loom_text_embed.h" -o "$KW/loom_text_embed.h" \
         && cc -O2 -o "$KW/kl_dump" "$B/kl/kl_dump.c" -I "$KW" -L "$GUFO_BUNDLE/lib" -l:libloom_text_embed.so -lm -Wl,--allow-shlib-undefined; fi

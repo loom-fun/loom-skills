@@ -1,127 +1,28 @@
 {
- "_comment": "UD-Q8 decode accuracy ablations vs the f32 reference: the card, a rebuild from main (base), and single choices switched to exact paths: f32 activations into the Q8_0 expert matvecs (MOE_Q8=0), f32 activations everywhere incl. the head (ACT_Q8=0), expert dedup off (MOE_DD=0)",
- "card": "loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom@3eb8479006d73064fc588fe17e702dab8ee476b4",
+ "_comment": "Q4_K_M staged card: the logits gate's failing positions (Strix: hash map step 19; R9700: hash map step 10, 17*23 step 16) scored against the f32 CPU reference, with llama.cpp ROCm and Loom's decode and prefill rows on Strix Halo.",
+ "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@ea7cc2233254d4ac4f5293c3a3bea6399f8ca5d6",
  "kit": null,
  "llamacpp": "b1397",
+ "memory_bytes": 72000000000,
  "jobs": [
   {
-   "name": "q8acc-a0",
+   "name": "lgdiag-strix",
    "runner": "strix",
+   "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@ea7cc2233254d4ac4f5293c3a3bea6399f8ca5d6",
+   "kit": null,
+   "llamacpp": "b1397",
    "bundle": {
     "run": "46554793632"
    },
    "variants": [
     {
      "name": "card"
-    },
-    {
-     "name": "base",
-     "build": {}
-    },
-    {
-     "name": "moef32",
-     "build": {
-      "MOE_Q8": "0"
-     }
-    },
-    {
-     "name": "nodd",
-     "build": {
-      "MOE_DD": "0"
-     }
     }
    ],
    "steps": [
-    "klref:0",
-    "kl:card:decode",
-    "klllama",
-    "kl:base:decode",
-    "kl:moef32:decode",
-    "kl:nodd:decode"
-   ]
-  },
-  {
-   "name": "q8acc-b0",
-   "runner": "strix",
-   "bundle": {
-    "run": "46554793632"
-   },
-   "variants": [
-    {
-     "name": "card"
-    },
-    {
-     "name": "actf32",
-     "build": {
-      "ACT_Q8": "0"
-     }
-    }
-   ],
-   "steps": [
-    "klref:0",
-    "kl:card:decode",
-    "klllama",
-    "kl:actf32:decode"
-   ]
-  },
-  {
-   "name": "q8acc-a1",
-   "runner": "strix",
-   "bundle": {
-    "run": "46554793632"
-   },
-   "variants": [
-    {
-     "name": "card"
-    },
-    {
-     "name": "base",
-     "build": {}
-    },
-    {
-     "name": "moef32",
-     "build": {
-      "MOE_Q8": "0"
-     }
-    },
-    {
-     "name": "nodd",
-     "build": {
-      "MOE_DD": "0"
-     }
-    }
-   ],
-   "steps": [
-    "klref:1",
-    "kl:card:decode",
-    "klllama",
-    "kl:base:decode",
-    "kl:moef32:decode",
-    "kl:nodd:decode"
-   ]
-  },
-  {
-   "name": "q8acc-b1",
-   "runner": "strix",
-   "bundle": {
-    "run": "46554793632"
-   },
-   "variants": [
-    {
-     "name": "card"
-    },
-    {
-     "name": "actf32",
-     "build": {
-      "ACT_Q8": "0"
-     }
-    }
-   ],
-   "steps": [
-    "klref:1",
-    "kl:card:decode",
-    "klllama",
-    "kl:actf32:decode"
+    "klprompt:lghash19",
+    "klprompt:lghash",
+    "klprompt:lgmul"
    ]
   }
  ]
