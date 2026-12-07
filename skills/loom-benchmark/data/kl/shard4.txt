@@ -1,0 +1,972 @@
+<|im_start|>system
+Reasoning effort is set to <|im_end|>
+<|im_start|>user
+Write the word apple twenty times, separated by spaces, and nothing else.<|im_end|>
+<|im_start|>assistant
+<think></think>apple apple apple apple apple apple apple apple apple apple apple apple apple appple...
+
+Let me correct that — here it
+
+<|im_start|>system
+Reasoning effort is set to <|im_end|>
+<|im_start|>user
+Write the word apple twenty times, separated by spaces, and nothing else.<|im_end|>
+<|im_start|>assistant
+<think></think>apple apple apple apple apple apple apple apple apple apple apple apple apple appple...
+
+Let me correct that — here it is properly:
+
+apple apples? No. Simply:
+
+apple ×20 below:
+
+
+
+<|im_start|>system
+Reasoning effort is set to <|im_end|>
+<|im_start|>user
+Write the word apple twenty times, separated by spaces, and nothing else.<|im_end|>
+<|im_start|>assistant
+<think></think>apple apple apple apple apple apple apple apple apple apple apple apple apple appple...
+
+Let me correct that — here it is properly:
+
+apple apples...
+
+<|im_start|>system
+Reasoning effort is set to <|im_end|>
+<|im_start|>user
+Write the word apple twenty times, separated by spaces, and nothing else.<|im_end|>
+<|im_start|>assistant
+<think></think>apple apple apple apple apple apple apple apple apple apple apple apple apple appple...
+
+Let me correct that — here it is properly:
+
+apple apples? No. Simply:
+
+apple ×20 below:
+
+**
+
+<|im_start|>system
+Reasoning effort is set to high.<|im_end|>
+<|im_start|>user
+What year did the first moon landing happen?<|im_end|>
+<|im_start|>assistant
+<think>The user is asking a simple factual question: what year did the first moon landing happen? The answer is 1969 — Apollo 11, July 20, 1969 (UTC), with Neil Armstrong and Buzz Aldrin walking on the Moon on July 21, 1
+
+<|im_start|>system
+Reasoning effort is set to <|im_end|>
+<|im_start|>user
+Write the word apple twenty times, separated by spaces, and nothing else.<|im_end|>
+<|im_start|>assistant
+<think></think>apple apple apple apple apple apple apple apple apple apple apple apple apple appple...
+
+Let me correct that — here it is properly:
+
+apple apples? No. Simply:
+
+<|im_start|>system
+Reasoning effort is set to high.
+
+# Tools
+
+You may call one or more functions to assist with the user query.
+
+You are provided with function signatures within <tools></tools> XML tags:
+<tools>
+{"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city (e.g. Zürich, 東京) — in °C.", "parameters": {"type": "object", "properties": {"city": {"type": "string", "description": "City name"}}, "required": ["city"]}}}
+{"type": "function", "function": {"name": "calculator", "description": "Evaluate an arithmetic expression, e.g. (24 - 12) × 3.5 — use * for ×.", "parameters": {"type": "object", "properties": {"expression": {"type": "string"}}, "required": ["expression"]}}}
+</tools>
+
+If you choose to call a function, use exactly this format:
+<tool_call>
+<function={function-name}>
+<parameter={parameter-name}>
+{parameter-value}
+</parameter>
+</function>
+</tool_call><|im_end|>
+<|im_start|>system
+You are a helpful assistant. Use the tools when they help.<|im_end|>
+<|im_start|>user
+What's the weather in Paris right now? Use the tool.<|im_end|>
+<|im_start|>assistant
+<think>Simple call.</think><tool_call>
+<function=get_weather>
+<parameter=city>
+Paris
+</parameter>
+</function>
+</tool_call><|im_end|>
+<|im_start|>tool
+{"temp_c": 18, "sky": "sunny"}
+<|im_end|>
+<|im_start|>assistant
+<think>It's currently **18°C and sunny** in Paris. ☀️ A lovely day — great weather for a stroll along the Seine!
+
+<|im_start|>system
+Reasoning effort is set to high.<|im_end|>
+<|im_start|>user
+Fix the bug: def add(a, b): return a - b<|im_end|>
+<|im_start|>assistant
+<think>The user wants me to fix a bug in a function. The function is named `add` but it performs subtraction. The fix is to change `-` to `+`.
+
+Let me provide the corrected code and a brief explanation. I should also consider formatting — this is a simple task, so a short response with
+
+<|im_start|>system
+Reasoning effort is set to high.<|im_end|>
+<|im_start|>user
+What is the difference between a process and a thread?<|im_end|>
+<|im_start|>assistant
+<think>The user is asking a straightforward technical question about operating systems / concurrent programming. I should give a clear, well-organized explanation. Let me think about what's most useful.
+
+Key points:
+- A process is an instance of a running program with its own isolated memory address space, resources (file descriptors, etc
+
+<|im_start|>system
+Reasoning effort is set to <|im_end|>
+<|im_start|>user
+Write the word apple twenty times, separated by spaces, and nothing else.<|im_end|>
+<|im_start|>assistant
+<think></think>apple apple apple apple apple apple apple apple apple apple apple apple apple appple...
+
+Let me correct that — here it is properly:
+
+apple apples? No. Simply:
+
+apple ×20 below:
+
+**apple** repeated
+
+<|im_start|>system
+Reasoning effort is set to <|im_end|>
+<|im_start|>user
+Write the word apple twenty times, separated by spaces, and nothing else.<|im_end|>
+<|im_start|>assistant
+<think></think>apple apple apple apple apple apple apple apple apple apple apple apple apple appple...
+
+Let me correct that — here it is properly:
+
+apple apples? No. Simply:
+
+apple ×20 =
+
+<|im_start|>system
+Reasoning effort is set to high.<|im_end|>
+<|im_start|>user
+Summarize the plot of Romeo and Juliet in one sentence.<|im_end|>
+<|im_start|>assistant
+<think>The user wants a one-sentence summary of Romeo and Juliet. Simple request.Two young Italians from feuding families in Verona fall in love and secretly marry, but a chain of misunderstandings and violent accidents leads both to their deaths, finally reconciling their warring families.
+
+<|im_start|>system
+Reasoning effort is set to high.<|im_end|>
+<|im_start|>user
+What is 17 * 23?<|im_end|>
+<|im_start|>assistant
+<think>The user asks a simple multiplication: 17 * 23.
+
+17 * 23 = 17 * 20 + 17 * 3 = 340 + 51 = 391.
+
+Just answer directly.17 × 23
+
+<|im_start|>system
+Reasoning effort is set to <|im_end|>
+<|im_start|>user
+Write the word apple twenty times, separated by spaces, and nothing else.<|im_end|>
+<|im_start|>assistant
+<think></think>apple apple apple apple apple apple apple apple apple apple apple apple apple appple...
+
+Let me correct that — here it is properly:
+
+apple apples? No. Simply:
+
+
+
+<|im_start|>system
+Reasoning effort is set to <|im_end|>
+<|im_start|>user
+Write the word apple twenty times, separated by spaces, and nothing else.<|im_end|>
+<|im_start|>assistant
+<think></think>apple apple apple apple apple apple apple apple apple apple apple apple apple appple...
+
+Let me correct that
+
+<|im_start|>system
+Reasoning effort is set to high.<|im_end|>
+<|im_start|>user
+What is a mixture-of-experts language model?<|im_end|>
+<|im_start|>assistant
+<think>The user is asking a factual question about mixture-of-experts (MoE) language models. This is a technical ML question. I should give a clear, informative explanation. Let me think about what I know.
+
+Mixture-of-experts is an architecture technique where instead of a single feed-forward network (FFN
+
+<|im_start|>system
+Reasoning effort is set to <|im_end|>
+<|im_start|>user
+Write the word apple twenty times, separated by spaces, and nothing else.<|im_end|>
+<|im_start|>assistant
+<think></think>apple apple apple apple apple apple apple apple apple apple apple apple apple appple...
+
+Let me correct that — here it is properly:
+
+
+
+<|im_start|>system
+Reasoning effort is set to <|im_end|>
+<|im_start|>user
+Write the word apple twenty times, separated by spaces, and nothing else.<|im_end|>
+<|im_start|>assistant
+<think></think>apple apple apple apple apple apple apple apple apple apple apple apple apple appple...
+
+Let me correct that — here it is properly:
+
+apple apples? No. Simply:
+
+apple ×2
+
+<|im_start|>system
+Reasoning effort is set to <|im_end|>
+<|im_start|>user
+Write the word apple twenty times, separated by spaces, and nothing else.<|im_end|>
+<|im_start|>assistant
+<think></think>apple apple apple apple apple apple apple apple apple apple apple apple apple appple...
+
+Let me correct that —
+
+<|im_start|>system
+Reasoning effort is set to high.
+
+# Tools
+
+You may call one or more functions to assist with the user query.
+
+You are provided with function signatures within <tools></tools> XML tags:
+<tools>
+{"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city (e.g. Zürich, 東京) — in °C.", "parameters": {"type": "object", "properties": {"city": {"type": "string", "description": "City name"}}, "required": ["city"]}}}
+{"type": "function", "function": {"name": "calculator", "description": "Evaluate an arithmetic expression, e.g. (24 - 12) × 3.5 — use * for ×.", "parameters": {"type": "object", "properties": {"expression": {"type": "string"}}, "required": ["expression"]}}}
+</tools>
+
+If you choose to call a function, use exactly this format:
+<tool_call>
+<function={function-name}>
+<parameter={parameter-name}>
+{parameter-value}
+</parameter>
+</function>
+</tool_call><|im_end|>
+<|im_start|>system
+You are a helpful assistant. Use the tools when they help.<|im_end|>
+<|im_start|>user
+What's the weather in Paris right now? Use the tool.<|im_end|>
+<|im_start|>assistant
+<think>Simple: call get_weather for Paris.
+<function=get_weather>
+<parameter=city>
+Paris
+</parameter>
+</
+
+<|im_start|>system
+Reasoning effort is set to high.
+
+# Tools
+
+You may call one or more functions to assist with the user query.
+
+You are provided with function signatures within <tools></tools> XML tags:
+<tools>
+{"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city (e.g. Zürich, 東京) — in °C.", "parameters": {"type": "object", "properties": {"city": {"type": "string", "description": "City name"}}, "required": ["city"]}}}
+{"type": "function", "function": {"name": "calculator", "description": "Evaluate an arithmetic expression, e.g. (24 - 12) × 3.5 — use * for ×.", "parameters": {"type": "object", "properties": {"expression": {"type": "string"}}, "required": ["expression"]}}}
+</tools>
+
+If you choose to call a function, use exactly this format:
+<tool_call>
+<function={function-name}>
+<parameter={parameter-name}>
+{parameter-value}
+</parameter>
+</function>
+</tool_call><|im_end|>
+<|im_start|>system
+You are a helpful assistant. Use the tools when they help.<|im_end|>
+<|im_start|>user
+What's the weather in Paris right now? Use the tool.<|im_end|>
+<|im_start|>assistant
+<think>Simple call.</think><tool_call>
+<function=get_weather>
+<parameter=city>
+Paris
+</parameter>
+</function>
+</tool_call><|im_end|>
+<|im_start|>tool
+{"temp_c": 18, "sky": "sunny"}
+<|im_end|>
+<|im_start|>assistant
+<think></think>It's currently **18°C and sunny** in Paris. ☀️ A lovely day — great weather for a stroll along the Seine!<|im_end|>
+<|im_start|>user
+Now check Tokyo and London too, then tell me which of the three cities is warmest.<|im_end|>
+<|im_start|>assistant
+<think>Independent calls — same block.</think><tool_call>
+<function=get_weather>
+<parameter=city>
+Tokyo
+</parameter>
+</function>
+</tool_call><tool_call>
+<function=get_weather>
+<parameter=city>
+London
+</parameter>
+</function>
+</tool_call><|im_end|>
+<|im_start|>tool
+{"temp_c": 24, "sky": "cloudy"}
+<|im_end|>
+<|im_start|>tool
+{"temp_c": 12, "sky": "rain"}
+<|im_end|>
+<|im_start|>assistant
+<think>Tokyo 24, Paris 18, London 12. Warmest: Tokyo.</think>Here's the current weather in all three cities:
+
+| City | Temp | Sky |
+|------|------|-----|
+| **Tokyo** | 24°C | ☁️ Cloudy |
+| **Paris** | 18°C | ☀️ Sunny |
+| **London** | 12°C | 🌧️ Rain |
+
+**Tokyo is the warmest at 24°C** — 6°C warmer than Paris and a full 12°C above rainy London. Though if you had to pick the nicest day overall, Paris's sunshine might edge out Tokyo's clouds despite the lower temperature!<|im_end|>
+<|im_start|>user
+What is (24 - 12) * 3.5? Use the calculator.<|im_end|>
+<|im_start|>assistant
+<think></think><tool_call>
+<function=calculator>
+<parameter=expression>
+(24 - 12) * 3.5
+</parameter>
+</function>
+</tool_call><|im_end|>
+<|im_start|>tool
+{"result": 42.0}
+<|im_end|>
+<|im_start|>assistant
+<think>42.0. Note the fun coincidence: Tokyo-London temp difference is 12, times 3.5 = 42.**(24 − 12) × 3.5 = 42**
+
+Fun coincidence: that's exactly the Tokyo–London temperature gap (12°C) multiplied by 3.5 — the answer to everything, and to this calculation. 🎉
+
+<|im_start|>system
+Reasoning effort is set to high.<|im_end|>
+<|im_start|>user
+Write a regular expression that matches an email address.<|im_end|>
+<|im_start|>assistant
+<think>The user wants a regex that matches an email address. I should provide a practical answer with explanation, caveats about full RFC 5322 compliance, and examples in a few languages.
+
+Let me give a good, useful answer.
+
+A commonly used practical regex:
+
+```
+^[A-Za-z0
+
+<|im_start|>system
+Reasoning effort is set to <|im_end|>
+<|im_start|>user
+Write the word apple twenty times, separated by spaces, and nothing else.<|im_end|>
+<|im_start|>assistant
+<think></think>apple apple apple apple apple apple apple apple apple apple apple apple apple appple...
+
+Let me correct that — here it is properly:
+
+apple apples? No
+
+<|im_start|>system
+Reasoning effort is set to 
+
+# Tools
+
+You may call one or more functions to assist with the user query.
+
+You are provided with function signatures within <tools></tools> XML tags:
+<tools>
+{"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city (e.g. Zürich, 東京) — in °C.", "parameters": {"type": "object", "properties": {"city": {"type": "string", "description": "City name"}}, "required": ["city"]}}}
+{"type": "function", "function": {"name": "calculator", "description": "Evaluate an arithmetic expression, e.g. (24 - 12) × 3.5 — use * for ×.", "parameters": {"type": "object", "properties": {"expression": {"type": "string"}}, "required": ["expression"]}}}
+</tools>
+
+If you choose to call a function, use exactly this format:
+<tool_call>
+<function={function-name}>
+<parameter={parameter-name}>
+{parameter-value}
+</parameter>
+</function>
+</tool_call><|im_end|>
+<|im_start|>system
+You are a helpful assistant. Use the tools when they help.<|im_end|>
+<|im_start|>user
+What's the weather in Paris right now? Use the tool.<|im_end|>
+<|im_start|>assistant
+<think></think><tool_call>
+<function=get_weather>
+<parameter=city>
+Paris
+</parameter>
+</function>
+</tool_call><|im_end|>
+<|im_start|>tool
+{"temp_c": 18, "sky": "sunny"}
+<|im_end|>
+<|im_start|>assistant
+<think></think>It's currently **18°C and sunny** in Paris. ☀️ A lovely day to be outside!
+
+<|im_start|>system
+Reasoning effort is set to <|im_end|>
+<|im_start|>user
+Write the word apple twenty times, separated by spaces, and nothing else.<|im_end|>
+<|im_start|>assistant
+<think></think>apple apple apple apple apple apple apple apple apple apple apple apple apple appple...
+
+Let me correct that — here it is properly:
+
+apple apples
+
+<|im_start|>system
+Reasoning effort is set to <|im_end|>
+<|im_start|>user
+Pick a random fruit: apple, banana, cherry or grape. Answer with just the fruit name in lowercase.<|im_end|>
+<|im_start|>assistant
+<think></think>ch
+
+<|im_start|>system
+Reasoning effort is set to <|im_end|>
+<|im_start|>user
+Write the word apple twenty times, separated by spaces, and nothing else.<|im_end|>
+<|im_start|>assistant
+<think></think>apple apple apple apple apple apple apple apple apple apple apple apple apple appple...
+
+Let me correct that — here it is properly:
+
+apple
+
+<|im_start|>system
+Reasoning effort is set to <|im_end|>
+<|im_start|>user
+Write the word apple twenty times, separated by spaces, and nothing else.<|im_end|>
+<|im_start|>assistant
+<think></think>apple apple apple apple apple apple apple apple apple apple apple apple apple appple...
+
+Let me correct that — here it is properly:
+
+<|im_start|>system
+Reasoning effort is set to high.
+
+# Tools
+
+You may call one or more functions to assist with the user query.
+
+You are provided with function signatures within <tools></tools> XML tags:
+<tools>
+{"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city (e.g. Zürich, 東京) — in °C.", "parameters": {"type": "object", "properties": {"city": {"type": "string", "description": "City name"}}, "required": ["city"]}}}
+{"type": "function", "function": {"name": "calculator", "description": "Evaluate an arithmetic expression, e.g. (24 - 12) × 3.5 — use * for ×.", "parameters": {"type": "object", "properties": {"expression": {"type": "string"}}, "required": ["expression"]}}}
+</tools>
+
+If you choose to call a function, use exactly this format:
+<tool_call>
+<function={function-name}>
+<parameter={parameter-name}>
+{parameter-value}
+</parameter>
+</function>
+</tool_call><|im_end|>
+<|im_start|>system
+You are a helpful assistant. Use the tools when they help.<|im_end|>
+<|im_start|>user
+What's the weather in Paris right now? Use the tool.<|im_end|>
+<|im_start|>assistant
+<think>Simple call.</think><tool_call>
+<function=get_weather>
+<parameter=city>
+Paris
+</parameter>
+</function>
+</tool_call><|im_end|>
+<|im_start|>tool
+{"temp_c": 18, "sky": "sunny"}
+<|im_end|>
+<|im_start|>assistant
+<think></think>It's currently **18°C and sunny** in Paris. ☀️ A lovely day — great weather for a stroll along the Seine!<|im_end|>
+<|im_start|>user
+Now check Tokyo and London too, then tell me which of the three cities is warmest.<|im_end|>
+<|im_start|>assistant
+<think>Independent calls — same block.</think><tool_call>
+<function=get_weather>
+<parameter=city>
+Tokyo
+</parameter>
+</function>
+</tool_call><tool_call>
+<function=get_weather>
+<parameter=city>
+London
+</parameter>
+</function>
+</tool_call><|im_end|>
+<|im_start|>tool
+{"temp_c": 24, "sky": "cloudy"}
+<|im_end|>
+<|im_start|>tool
+{"temp_c": 12, "sky": "rain"}
+<|im_end|>
+<|im_start|>assistant
+<think>Compare: Tokyo 24, Paris 18, London 12. Tokyo warmest.Here's the current weather in all three cities:
+
+| City | Temp | Sky |
+|------|------|-----|
+| **Tokyo** | 24°C | ☁️ Cloudy |
+| **Paris** | 18°C | ☀️ Sunny |
+| **London** | 12°C | 🌧️ Rain |
+
+**Tokyo is the warmest at 24°C** — 6°C warmer than Paris and a full 12°C warmer than rainy, chilly London. Though if you had to pick somewhere to sit outside, Paris's sunshine beats Tokyo's clouds despite the lower temperature!
+
+<|im_start|>system
+Reasoning effort is set to high.<|im_end|>
+<|im_start|>user
+What does the Unix command `grep -r` do?<|im_end|>
+<|im_start|>assistant
+<think>The user is asking a simple technical question about the Unix command `grep -r`. I should explain what it does clearly and concisely, with some useful details about behavior and options.
+
+Let me think about what I know:
+
+`grep` searches for patterns in text files and outputs lines matching.
+
+`
+
+<|im_start|>system
+Reasoning effort is set to high.<|im_end|>
+<|im_start|>user
+Write a bash one-liner to count lines in all .py files.<|im_end|>
+<|im_start|>assistant
+<think>The user wants a bash one-liner to count lines in all .py files. Simple request. Let me give a good answer with a few options.
+
+Basic:
+```bash
+wc -l *.py
+```
+
+But that only works in the current directory. For recursive:
+```bash
+find .
+
+<|im_start|>system
+Reasoning effort is set to <|im_end|>
+<|im_start|>user
+Write the word apple twenty times, separated by spaces, and nothing else.<|im_end|>
+<|im_start|>assistant
+<think></think>apple apple apple apple apple apple apple apple apple apple apple apple apple appple...
+
+Let me correct that — here it is properly:
+
+apple apples? No. Simply:
+
+apple
+
+<|im_start|>system
+Reasoning effort is set to <|im_end|>
+<|im_start|>user
+Write the word apple twenty times, separated by spaces, and nothing else.<|im_end|>
+<|im_start|>assistant
+<think></think>apple apple apple apple apple apple apple apple apple apple apple apple apple appple...
+
+Let me correct that — here it is properly:
+
+apple apples? No. Simply:
+
+apple ×
+
+<|im_start|>system
+Reasoning effort is set to high.<|im_end|>
+<|im_start|>user
+Translate 'good morning' into Spanish and German.<|im_end|>
+<|im_start|>assistant
+<think>The user wants a translation of "good morning" into Spanish and German. Simple task.
+
+Spanish: "buenos días"
+German: "guten Morgen"
+
+I could add a bit of context, like pronunciation or usage notes, but keep it concise.**Spanish:** *buenos días
+
+<|im_start|>system
+Reasoning effort is set to <|im_end|>
+<|im_start|>user
+Write the word apple twenty times, separated by spaces, and nothing else.<|im_end|>
+<|im_start|>assistant
+<think></think>apple apple apple apple apple apple apple apple apple apple apple apple apple appple...
+
+Let me correct that — here it is properly:
+
+apple apples? No. Simply:
+
+apple ×20 below:
+
+**apple**
+
+<|im_start|>system
+Reasoning effort is set to high.<|im_end|>
+<|im_start|>user
+Name the planets of the solar system in order.<|im_end|>
+<|im_start|>assistant
+<think>The user is asking a simple factual question: name the planets of the solar system in order. I should list them from the Sun outward: Mercury, Venus, Earth, Mars, Jupiter, Saturn, Uranus, Neptune. Maybe add brief notes about Pluto being a dwarf planet since 2006, and distances
+
+<|im_start|>system
+Reasoning effort is set to high.<|im_end|>
+<|im_start|>user
+Why is the sky blue? Keep it short.<|im_end|>
+<|im_start|>assistant
+<think>The user asks a simple science question and wants brevity. Give a concise explanation.
+
+Rayleigh scattering: shorter wavelengths (blue) scatter more off air molecules, ~1/λ⁴. Also mention why not violet — eye sensitivity and solar spectrum. Keep it short.Sunlight scattering off air molecules —
+
+<|im_start|>system
+Reasoning effort is set to <|im_end|>
+<|im_start|>user
+Write the word apple twenty times, separated by spaces, and nothing else.<|im_end|>
+<|im_start|>assistant
+<think></think>apple apple apple apple apple apple apple apple apple apple apple apple apple appple...
+
+Let me correct that — here it is properly:
+
+apple apples? No. Simply:
+
+apple ×20 below:
+
+**apple
+
+<|im_start|>system
+Reasoning effort is set to high.<|im_end|>
+<|im_start|>user
+Convert 100 degrees Fahrenheit to Celsius.<|im_end|>
+<|im_start|>assistant
+<think>The user wants to convert 100°F to Celsius.
+
+Formula: C = (F − 32) × 5/9
+
+100 − 32 = 68
+68 × 5/9 = 340/9 ≈ 37.78
+
+<|im_start|>system
+Reasoning effort is set to high.<|im_end|>
+<|im_start|>user
+List three prime numbers greater than 50.<|im_end|>
+<|im_start|>assistant
+<think>The user wants three prime numbers greater than 50. Simple. Let me pick some: 53, 59, 61. Verify: 53 is prime (not divisible by 2,3,5,7; 7²=49<53, 11
+
+<|im_start|>system
+Reasoning effort is set to high.<|im_end|>
+<|im_start|>user
+What is the time complexity of binary search?<|im_end|>
+<|im_start|>assistant
+<think>The user is asking a straightforward technical question about binary search time complexity. This is a factual CS question. I should give a clear, accurate answer with some useful context.
+
+Let me think about what's worth covering:
+- Time complexity: O(log n) for the standard iterative/recursive implementation on a sorted array
+
+<|im_start|>system
+Reasoning effort is set to high.<|im_end|>
+<|im_start|>user
+What is the capital of France? Answer in one word.<|im_end|>
+<|im_start|>assistant
+<think>The user asks a simple question: capital of France, answer in one word.Paris
+
+<|im_start|>system
+Reasoning effort is set to <|im_end|>
+<|im_start|>user
+Write the word apple twenty times, separated by spaces, and nothing else.<|im_end|>
+<|im_start|>assistant
+<think></think>apple apple apple apple apple apple apple apple apple apple apple apple apple appple...
+
+Let me correct that — here it is properly:
+
+apple apples? No.
+
+<|im_start|>system
+Reasoning effort is set to 
+
+# Tools
+
+You may call one or more functions to assist with the user query.
+
+You are provided with function signatures within <tools></tools> XML tags:
+<tools>
+{"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city (e.g. Zürich, 東京) — in °C.", "parameters": {"type": "object", "properties": {"city": {"type": "string", "description": "City name"}}, "required": ["city"]}}}
+{"type": "function", "function": {"name": "calculator", "description": "Evaluate an arithmetic expression, e.g. (24 - 12) × 3.5 — use * for ×.", "parameters": {"type": "object", "properties": {"expression": {"type": "string"}}, "required": ["expression"]}}}
+</tools>
+
+If you choose to call a function, use exactly this format:
+<tool_call>
+<function={function-name}>
+<parameter={parameter-name}>
+{parameter-value}
+</parameter>
+</function>
+</tool_call><|im_end|>
+<|im_start|>system
+You are a helpful assistant. Use the tools when they help.<|im_end|>
+<|im_start|>user
+What's the weather in Paris right now? Use the tool.<|im_end|>
+<|im_start|>assistant
+<think></think><tool_call>
+<function=get_weather>
+<parameter=city>
+Paris
+</parameter>
+</function>
+</tool_call><|im_end|>
+<|im_start|>tool
+{"temp_c": 18, "sky": "sunny"}
+<|im_end|>
+<|im_start|>assistant
+<think></think>It's currently **18°C and sunny** in Paris. ☀️ A lovely day — perfect for a stroll along the Seine!<|im_end|>
+<|im_start|>user
+Now check Tokyo and London too, then tell me which of the three cities is warmest.<|im_end|>
+<|im_start|>assistant
+<think></think><tool_call>
+<function=get_weather>
+<parameter=city>
+Tokyo
+</parameter>
+</function>
+</tool_call><tool_call>
+<function=get_weather>
+<parameter=city>
+London
+</parameter>
+</function>
+</tool_call><|im_end|>
+<|im_start|>tool
+{"temp_c": 24, "sky": "cloudy"}
+<|im_end|>
+<|im_start|>tool
+{"temp_c": 12, "sky": "rain"}
+<|im_end|>
+<|im_start|>assistant
+<think></think>Here's the full picture:
+
+| City | Temp | Sky |
+|------|------|-----|
+| **Tokyo** | 24°C | ☁️ Cloudy |
+| **Paris** | 18°C | ☀️ Sunny |
+| **London** | 12°C | 🌧️ Rain |
+
+**Tokyo is the warmest** at 24°C — a full 6°C warmer than Paris and 12°C warmer than rainy London. Though if you're after sunshine rather than just warmth, Paris takes the prize!<|im_end|>
+<|im_start|>user
+What is (24 - 12) * 3.5? Use the calculator.<|im_end|>
+<|im_start|>assistant
+<think></think>
+<function=calculator>
+<parameter=expression>
+(24 - 12) * 3.5
+</parameter>
+</function>
+
+
+<|im_start|>system
+Reasoning effort is set to <|im_end|>
+<|im_start|>user
+Write the word apple twenty times, separated by spaces, and nothing else.<|im_end|>
+<|im_start|>assistant
+<think></think>apple apple apple apple apple apple apple apple apple apple apple apple apple appple...
+
+Let me correct that — here it is properly
+
+<|im_start|>system
+Reasoning effort is set to <|im_end|>
+<|im_start|>user
+Write the word apple twenty times, separated by spaces, and nothing else.<|im_end|>
+<|im_start|>assistant
+<think></think>apple apple apple apple apple apple apple apple apple apple apple apple apple appple...
+
+Let me correct that — here it is properly:
+
+apple apples? No. Simply:
+
+apple ×20 below:
+
+**apple** (1
+
+<|im_start|>system
+Reasoning effort is set to high.<|im_end|>
+<|im_start|>user
+Give me a SQL query that counts rows in a table named users.<|im_end|>
+<|im_start|>assistant
+<think>The user wants a simple SQL query to count rows in a table named `users`. This is straightforward. I should give the query and maybe brief notes on variations (filtered counts, COUNT(*) vs COUNT(column)).
+
+Keep it concise but useful.```sql
+SELECT COUNT(*) FROM users;
+```
+
+That returns
+
+<|im_start|>system
+Reasoning effort is set to high.<|im_end|>
+<|im_start|>user
+What is the main command shown in this documentation?
+
+# Serving HTTP profiles
+
+All TCP and Unix listeners expose the same catalog and HTTP endpoints.
+Inference requests select a registered deployment through the `model` field
+in JSON or multipart form data. Names come from
+[model documents](model-documents.md), not checkpoint filenames or an inferred
+architecture. An absent model returns 404.
+
+The text, image, embedding, speech and transcription profiles use familiar
+OpenAI response shapes, but are not the entire OpenAI API. Supported fields are
+explicit; unsupported execution options reject rather than being silently
+ignored. The server has no built-in authentication or TLS termination.
+
+## Request framing
+
+Request bodies accept either `Content-Length` or HTTP/1.1
+`Transfer-Encoding: chunked`. Supplying both rejects. Chunked transfer is decoded
+incrementally into the same bounded request body; the complete request is
+validated before routing. `--request_body_bytes` bounds decoded body bytes,
+independently of bounded HTTP/chunk framing and multipart metadata. This permits
+upload clients that do not know the body length in advance; it does not turn an
+inference endpoint into a continuing microphone-input session.
+
+Multipart fields retain their names, ordering and binary contents through
+request ownership. Consumers use those parsed fields without interpreting MIME
+boundaries again. Part order does not control routing. Unsupported transfer
+encodings, ambiguous framing and malformed/truncated multipart bodies reject.
+`Expect: 100-continue` is unsupported; upload examples explicitly clear that
+header.
+
+## Discovery and administration
+
+| Method and path | Input or result |
+| --- | --- |
+| `GET /healthz`, `GET /readyz` | Server availability: `{"status":"ready"}`. |
+| `GET /v1/models` | Prepared deployments not being removed, with input/output modalities and a `loom` capability object. |
+| `GET /v1/status` | Every registration, progress/errors, admission, scheduler state and shared server resources. |
+| `POST /v1/models/register` | Complete model document, optionally with uploaded source files; HTTP 202 accepts registration intent. |
+| `POST /v1/models/drain`, `POST /v1/models/undrain` | `{"model":"name"}`; HTTP 200 acknowledges the gate change. |
+| `POST /v1/models/unregister` | `{"model":"name","mode":"drain"}`; mode may instead be `"abort"`; HTTP 202 accepts removal. |
+| `POST /v1/models/activate`, `POST /v1/models/deactivate` | `{"model":"name","component":"primary"}`; HTTP 202 accepts a residency operation on a healthy drained registration. |
+| `POST /v1/models/pin`, `POST /v1/models/unpin` | Same component selector; HTTP 200 changes parameter eviction policy. |
+| `GET /v1/models/variants` | Native executable inventory or one candidate's retained compilation diagnostics. |
+| `POST /v1/models/variants` | Stage native providers against a ready base without selecting them. |
+| `POST /v1/models/variants/select` | Select a ready candidate with expected-current protection. |
+| `POST /v1/models/variants/remove` | Remove an unused terminal candidate. |
+| `POST /v1/devices/trim` | `{"device":0,"target_bytes":0}`; HTTP 200 schedules eligible reclamation and returns current resource accounting. |
+| `GET /metrics` | Prometheus text counters and ownership gauges. |
+| `GET /logz`, `GET /logz/stream` | Bounded JSONL polling or SSE with independent cursors. |
+| `GET /v1/requests`, `GET /v1/sessions` | Bounded live owner inspection; sessions require a retained-text service. |
+
+Prepared but drained or weight-evicted models remain discoverable.
+`created` is the registration timestamp; `owned_by` is `"local"`.
+`loom.kind`, optional `loom.endpoint`, and `loom.tokenize` describe the deployment
+role, HTTP inference route, and loaded tokenizer. Native-only activity models
+omit `loom.endpoint`; HTTP inference requests to them return 404. Management and
+tokenizer utilities remain available according to their normal capabilities.
+Text also reports configured `context_length` and
+`limits.max_output_tokens`, not training context or total cache-pool capacity.
+`loom.input_tokens:true` advertises exact prepared-chat input counting.
+Capabilities do not establish learned quality or support for every optional field.
+
+Residency controls default to `component:"primary"`. A text deployment with an
+image-input component also accepts `component:"image"`; an image-generation
+deployment's normal computation is still `primary`. An undeclared component
+returns 404; an invalid selector returns 400. Drain and unregister apply to the
+whole registration and do not accept a component selector.
+
+[Operation](workflows/operate-model-server.md) specifies asynchronous control
+completion, conflict and overload behavior. [Observation](workflows/observe-model-server.md)
+specifies model selection, cursors, SSE resume and inspection pagination.
+
+### Native executable variants
+
+A prepared service supporting native updates reports
+`loom.variants:{"selected":12,"count":2}` in model discovery and status.
+Text, sequence, image, embedding and decision services enable this capability through
+nonzero `variant_capacity`. Disabled or custom services without the capability
+return 501. A registration must have a healthy prepared service; drained
+admission is permitted, removal is not.
+
+`GET /v1/models/variants` requires `X-Loom-Model: scout` and an empty body.
+It returns `object:"list"`, `model`, `selected`, `count`, `offset`, `data` and
+`next_offset`. Optional `X-Loom-Offset` selects a zero-based index; each page
+contains at most 64 entries in creation order. This is live inventory, not a
+stable snapshot across concurrent removals. Instead, `X-Loom-Variant: 13`
+selects one full record, including compilation diagnostics. The variant and
+offset headers are mutually exclusive.
+
+Staging accepts:
+
+```json
+{"model":"scout","base":12,"base_directory":"/srv/models/scout/candidate","sources":["config.loom","advance.loombc"],"wait":true}
+```
+
+`base` identifies a ready choice in this registration. It asserts that the
+new providers preserve its resource contract; it does not merge in the base's
+providers. `sources` supplies the complete native provider set. With a JSON
+request, relative paths require an absolute `base_directory`; otherwise paths
+must be absolute. Files are read by server-side compilation workers. A multipart
+request instead supplies an immutable source package, described below.
+`prepare`, `control` and other model fields reject.
+
+Omitted or true `wait` completes the HTTP request after JIT with 200 for ready
+or 422 for failed compilation. False returns 202 after accepting construction.
+Both responses contain `selected` and `variant`. A variant record contains
+`object:"variant"`, `id`, `base`, `phase` (`compiling`, `ready` or `failed`) and
+`users` (explicit consumer references). Terminal failures retain an `error`
+with code/message. Detailed records also include available `compilation`
+evidence. Staging never changes the preferred choice, including when JIT fails.
+
+Selection accepts `{"model":"scout","variant":13,"expected":12}`. The request
+completes at the service's safe execution boundary and returns
+`{"selected":13}`. A stale expected ID, pending selection, compiling/failed
+candidate or candidate from another registration rejects without switching.
+Selection failure leaves the previous preference intact. Query inventory after
+an error or interrupted connection to inspect the actual preference.
+
+Execution replacement preserves preparation/control VM programs, stage
+declarations and specialization values, parameter placement, and retained state.
+It can replace command programs and their reachable kernels, or direct-dispatch
+implementations including resident pipelines. It does not rerun weight
+preparation. Text selects between retired epochs; embedding and decision
+services select outside their active cohort; image services finish the whole
+image and CPU encoder before selection. Prepared but unsubmitted work may use
+the new execution because its request/result layout is unchanged. Image command
+part counts and transient requirements may change without relinking the control
+VM. Changing preserved model contracts requires a new registration.
+
+Removal accepts `{"model":"scout","variant":12}` and returns `{"removed":12}`.
+Compiling or consumer-retained entries cannot be removed. Missing entries return
+404; conflicts return 409; exhausted pool or management-observation credit
+returns 429. Unknown, duplicate or wrongly typed fields return 400.
+
+IDs never recycle within the server process, including after unregister/register.
+They are not persistent identifiers across restarts. Compilation results remain
+until explicit removal or model retirement. Disconnect withdraws the reader,
+not accepted compilation or selection. Unregister withdraws waiting compilation
+readers with 410 while still joining the compiler's actual model ownership.
+
+### Uploaded source packages
+
+Registration and native staging also accept `multipart/form-data`: exactly one
+`request` part contains the same JSON as the corresponding endpoint, and repeated
+`file` parts carry programs and metadata. Each file's `filename` is a
+case-sensitive UTF-8 path inside the package, not a server filesystem
+destination. The request filename defaults to
+`request.json`; its directory is the base for relative source references.
+
+For a local `candidate.json` containing
+`{"model":"scout","base":12,"sources":["config.loom","advance.loombc"]}`:
+
+```bash
+curl --fail-with-body -H 'Expect:' \
+  http://127.0.0.1:8080/v1/models/variants \
+  -F<|im_end|>
+<|im_start|>assistant
+<think>The user asks: "What is the main command shown in this documentation?" The documentation is about serving HTTP profiles. The only command shown is a `curl` command at the end (truncated). So the main command shown is a curl command used to upload a multipart source package to the native variants staging endpoint.
+
