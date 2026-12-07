@@ -1291,10 +1291,12 @@ def text_errors(label, s, limit):
 def note_errors(label, note):
     """Errors of a gate note {text, url}: one short factual sentence that fits a Markdown table cell (no '|', '<', '>'), and an
     https URL a Markdown link can hold."""
+    if not isinstance(note, dict):
+        return [f"{label}: not an object"]
     out = text_errors(f"{label}.text", note.get("text"), NOTE_MAX)
-    if re.search(r"[|<>]", note.get("text") or ""):
-        out.append(f"{label}.text: '|', '<' or '>' (a table cell holds plain text)")
-    if note.get("url") is not None and not re.fullmatch(r"https://[^\s()|<>]+", note["url"]):
+    if re.search(r"[|<>`]", note.get("text") or ""):
+        out.append(f"{label}.text: '|', '<', '>' or '`' (a table cell holds plain text)")
+    if note.get("url") is not None and not re.fullmatch(r"https://[^\s()|<>`]+", str(note["url"])):
         out.append(f"{label}.url: not a plain https URL")
     return out
 
