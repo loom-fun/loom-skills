@@ -120,6 +120,31 @@ Drafted decode of the generated UD-Q4_K_XL package (hidden 2048, Q4_K / Q5_K / Q
   91.2). 4 streams, aggregate: no stop 185.8, stop 0.5 186.5, drop 0.3 188.7, drop 0.5 180.1 (the card 193.2). Coupled
   sampled proposals (`draft.mtp.couple`, alpha 0.55 / 0.8) lose acceptance (0.52 vs 0.56).
 
+## Sampled decode: Gumbel-coupled MTP proposals
+
+- Condition: a generated package with MTP drafting over a reduced-vocabulary proposal head (`PROPOSE_HEAD_ROWS`), sampled
+  requests (the recommended t1_p0.95_k20), Strix Halo, SDK 0.3.0.
+- With greedy proposals, sampled acceptance falls by a quarter (Q4_K_M card: tokens per verify step 1.99 -> 1.77, short decode
+  95.7 -> 83.6 tok/s), while the UD-Q4_K_XL package (loom-fun @c69b59dc) keeps its greedy acceptance at T = 1. Its accept rule is
+  the same exact match. The difference is the sampler: the target draws by an exponential race keyed by (seed, position, token
+  id), and the drafter races its candidates at 0.55 T with bit-identical noise (order-invariant Gumbel-max coupling; credits
+  there: gufo-org/gufo#1340; Daliri, Musco, Suresh, arXiv:2408.07978; Rowan, Phan, Khisti, arXiv:2506.05632). The
+  inverse-CDF coupling (`draft.mtp.couple` alone) is order-sensitive and loses: sampled acceptance 0.524 at alpha 0.55 vs
+  0.557 with greedy proposals (Q4_K_M card, sampled short decode, thinking on).
+- `draft.mtp.couple` 0.55 with `draft.mtp.couple_mode` gumbel (the UD-Q4_K_XL package's design, sawansri) on the Q4_K_M card: sampled short
+  decode 84.2 -> 94.1 tok/s (+11.7 %, acceptance .385 -> .493), sampled decode_2k 85.5 -> 90.2 (+5.5 %), sampled 4 streams
+  tie, greedy unchanged (identical acceptance). alpha 0.8: 91.3 / 89.8 (paired prompts, ABBA sessions).
+  On the UD-Q6_K_XL card: sampled short decode 68.8 -> 73.7 (+7.2 %, acceptance .413 -> .484), sampled decode_2k 69.0 -> 72.2
+  (+4.6 %), sampled 4 streams 155.5 -> 153.4 (inside its band), greedy unchanged. Full gates on the Q4_K_M build pass on Strix
+  Halo, the sampling gate's first-token total variation included (0.068, penalized 0.017; bound 0.234).
+- The target's sampled tokens for a given seed change and their distribution does not: the race samples the softmax of the
+  same kept set (top-k, top-p, min_p, after the penalties). tests/test_mtp_gumbel.py checks the numpy reference
+  (gen_mtp_couple.race_reference) against that softmax and against make_kernel_tests' sampler; the GPU kernel is tied to the
+  reference by the kernel tests' token match (head_sampled, penalties, mtp_couple), and the full sampling gate checks the
+  served distribution. The uniform takes 23 hash bits so that u < 1 in f32 (24 bits round the top value to u = 1, an
+  infinite score).
+- The drafter's race keeps top-k and top-p but not min_p: with min_p set, acceptance can be lower; the output is unchanged.
+
 ## Offline link check (SDK 0.3.0)
 
 - `fleet/link_check.py` with hrx-loom 0.3.0's `loom-link` fails on every package of this family built from the generator

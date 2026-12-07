@@ -29,6 +29,7 @@ FF = max(FFL)
 FF_UNIFORM = len(set(FFL)) == 1
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "draft"))
 import gen_draft  # noqa: E402  speculative decoding (LLM_DRAFT, set by build.py): verify + drafter programs
+import gen_mtp_couple  # noqa: E402  choice draft.mtp.couple (MTP_COUPLE / MTP_COUPLE_MODE): coupled sampled proposals; gumbel mode patches g_head_select
 MTP_LAYER = None
 from gen_gdn import single_form  # noqa: E402
 single_form(gen_draft.DRAFT["kind"] if gen_draft.enabled() else None)
@@ -5778,6 +5779,15 @@ kernel.def export("g_head_select") @g_head_select(%spans: index) {{
   kernel.return
 }}
 """
+
+
+_head_select = head
+
+
+def head():
+    """g_head_select, with the sampled draw replaced by the Gumbel race under
+    draft.mtp.couple_mode gumbel (gen_mtp_couple.target_patch; unchanged otherwise)."""
+    return gen_mtp_couple.target_patch(_head_select())
 
 
 def base_vocab():
