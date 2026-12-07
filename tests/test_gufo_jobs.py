@@ -219,7 +219,8 @@ class DeviceJobs(unittest.TestCase):
 
 class EvidenceFill(unittest.TestCase):
     def test_card_gufo_rows_count_for_their_release(self):
-        gufo = {"baseline": {"name": "Gufo", "version": "0.40.0 (37f2000)"}, "session": {"metrics": {"decode": {"baseline": 80.0}}}}
+        gufo = {"baseline": {"name": "Gufo", "version": "0.40.0 (37f2000)"}, "session": {"metrics": {"decode": {"baseline": 80.0}},
+                                                                                         "prompt_set": evidence_fill.PERF_PROMPT_SET}}
         info = {"devices": {"strix-halo": {"performance": {"sessions": [], "baselines": {"gufo": gufo}}}}}
         old = evidence_fill.card_lib.gpu_view
         evidence_fill.card_lib.gpu_view = lambda info, gpu: info["devices"][gpu]

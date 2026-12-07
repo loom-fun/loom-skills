@@ -583,12 +583,12 @@ class GpuCoverageTests(unittest.TestCase):
 
     def test_perf_seed_fixes_the_prompts(self):
         text = (ROOT / "skills/loom-benchmark/scripts/perf.py").read_text()
-        self.assertIn('nonce = f"seed {a.seed}" if a.seed is not None else str(time.time())', text)
+        self.assertIn('nonce = str(time.time()) if CLOCK else f"seed {a.seed or PERF_PROMPT_SET}"', text)
         script = (ROOT / ".github/scripts/devlab_perf.sh").read_text()
-        self.assertIn('seedargs=(--seed "uplift-${p3:-short}-${pseeds[$skey]}-$i")', script)
+        self.assertNotIn("--seed", script.split("    perf)", 1)[1].split(";;", 1)[0])   # an uplift decodes the fixed prompt set too
         self.assertNotIn("--decode-32k-tokens 512", script)
         # Seeded prefill prompts of different sizes must not share a prefix (doc(1000) is a prefix of doc(2000)).
-        self.assertIn('f"[{nonce} {n} {i} ', text)
+        self.assertIn('f"[{pnonce} {n} {i} ', text)
 
 class CarriedCandidateTests(unittest.TestCase):
     """A package the kit of this commit cannot regenerate is uplifted with its own published programs."""

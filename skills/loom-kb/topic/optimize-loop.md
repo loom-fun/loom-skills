@@ -195,6 +195,6 @@ bench/llama_cache/`. If the user doesn't
   include the shortest size you report (a chunk size that won at 2k/8k lost 12 % at 1k on flint).
   Measure llama.cpp right next to the final Loom run, and say in the report that the GPU was shared.
 
-- **Prefix caching.** Start every timed prompt with a nonce, as `perf.py` does.
+- **Prefix caching.** Never time a prompt the server has already seen: methodology rule 5.
 - Lazy weight load, stale servers on the port, server- vs client-side timing and near-tie
   noise: see the `loom` hard rules and `loom-benchmark`.

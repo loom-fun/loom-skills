@@ -188,7 +188,6 @@ lvkv=$(q "v=j.get('llama_kv_vulkan'); assert v is None or (type(v) is int and v 
 # "repeat_rows": 3 on a job (a fast model, published decode > 100 tok/s: methodology rule 5): every perf.py run measures decode_2k,
 # decode_32k and prefill_8k that many times (perf.py --repeat-rows); a session's value is the median of its samples
 rrows=$(q "print(j.get('repeat_rows') or e.get('repeat_rows') or 1)")
-declare -A pseeds=()   # uplift: perf sessions per variant and mode (paired prompt seeds)
 RUNNER=$(q "print(j.get('runner') or e.get('runner') or 'strix')")
 # "env": {"NAME": "value"} on the experiment or a job: exported for every step (gates.sh switches; the job's wins)
 eval "$(q "import shlex; print('\n'.join(f'export {k}={shlex.quote(str(v))}' for k, v in {**(e.get('env') or {}), **(j.get('env') or {})}.items()))")"
@@ -715,7 +714,12 @@ LSPEC=""
 bc_key() {   # bc_key ENGINE BUILD MODEL CONFIG -> BCA (the cache key arguments of the step $s), BCOK=1; refused (BCOK=0) when the build or GGUF is not identified
   BCOK=0; [ "${BASELINE_CACHE:-1}" = 0 ] && return 1
   [ -n "${2:-}" ] && [ "$2" != - ] && [ -n "${3:-}" ] || return 1
-  BCA=(--engine "$1" --build "$2" --model "$3" --device "$RUNNER" --workload "${s/+s/}" --config "$4" --sampling "${SN:-greedy}"); BCOK=1
+  # a perf.py workload names its prompt set (prompt_set.py; the 4-stream c4_steady.py steps do not use it): rows of another set miss and are measured once
+  local wl=${s/+s/} ps; case $wl in llamac4*|gufoc4*|vllmc4*|c4*) ;; *)
+    ps=$("$T" -I -c "import sys; sys.path.insert(0, sys.argv[1]); from prompt_set import PERF_PROMPT_SET as p; print(p)" "$B") && [ -n "$ps" ] \
+      || { echo "baseline cache: the perf prompt set is unreadable: not cacheable"; return 1; }
+    wl="$wl;prompts=$ps";; esac
+  BCA=(--engine "$1" --build "$2" --model "$3" --device "$RUNNER" --workload "$wl" --config "$4" --sampling "${SN:-greedy}"); BCOK=1
 }
 bc_try() {   # bc_try -> BCRES (the step's result) and success when the step is settled: a hit restores the rows into out/ ("CACHED ..."), an empty or
   # corrupt entry is an ERROR (never re-measured over it); a miss (or a refresh) fails: the step measures. Every miss is a line of the job summary.
@@ -1009,14 +1013,10 @@ while [ "$qi" -lt "${#queue[@]}" ]; do
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "perf $p1 x $p2 ${p3:-} (thinking $TH${SN:+, sampling $SN})"
       for i in $(seq 1 "$p2"); do
-        # An uplift pairs sessions: the k-th session of every variant decodes the same prompts (perf.py --seed), so
-        # drafting acceptance compares one text on both SDKs instead of the spread of fresh nonces.
-        seedargs=()
-        if [ "$uplift" = 1 ]; then
-          skey="${p1}:${p3:-short}"; pseeds[$skey]=$(( ${pseeds[$skey]:-0} + 1 ))
-          seedargs=(--seed "uplift-${p3:-short}-${pseeds[$skey]}-$i")   # 128-token 32k decode: the card's llama.cpp rows use the same workload
-        fi
-        (cd "$out" && "$T" "$B/perf.py" "$url" "$p1" --model "$cardid" --no-campaign --thinking "$TH" --repeat-rows "$rrows" --log "${SD}perf_$p1.jsonl" "${seedargs[@]}" "${SA[@]}" $([ "${p3:-}" = ctx ] && echo --decode-ctx 16000,124000 || echo ${p3:+--long}) | tail -1)
+        # Every run (an uplift's too) decodes perf.py's fixed prompts (methodology rule 5): every variant, SDK and engine the same texts
+        # on a fresh server: a resumed prompt (a retained conversation, the prefix cache) recomputes its tail with other kernels
+        if [ "$i" -gt 1 ]; then serve_alone "$p1" || break; fi
+        (cd "$out" && "$T" "$B/perf.py" "$url" "$p1" --model "$cardid" --no-campaign --thinking "$TH" --repeat-rows "$rrows" --log "${SD}perf_$p1.jsonl" "${SA[@]}" $([ "${p3:-}" = ctx ] && echo --decode-ctx 16000,124000 || echo ${p3:+--long}) | tail -1)
       done
       echo "{\"session_end\": \"$p1\"}" >> "$out/${SD}perf_$p1.jsonl"   # one serve session ends (strix_ab_compare.py: per-session medians)
       "$T" "$here/.github/scripts/ab_decode.py" "$url" "$cardid" --rounds 2 --think "$TH" ${SN:+--sampling "$SN"} --log "$out/${SD}tps_$p1.jsonl" | grep SUMMARY
@@ -1093,6 +1093,9 @@ import json; r=json.loads(open('$out/${capture_kind}_${p1}_$sc.req.json').read()
       cp "$out/llamacpp_args$bkt.txt" "$out/llamacpp_args$bkt.n$nm.txt" 2>/dev/null   # the arguments of THIS n-max (the plain file is overwritten per server start)
       step "llama.cpp$bkt n-max $nm perf x $p1 ${p2:-} (thinking $TH${SN:+, sampling $SN})"
       for i in $(seq 1 "$p1"); do
+        # every run on a fresh server: perf.py decodes the same fixed texts each run (methodology rule 5), and a server's state from an
+        # earlier run (ngram-mod's n-gram pool persists across requests) would otherwise draft them from run 1's text
+        if [ "$i" -gt 1 ]; then LSPEC=; llama_up "${p3:-}" || break; fi
         (cd "$out" && "$T" "$B/perf.py" "$lurl" "llamacpp${bkt}-n$nm" --kind llama --no-campaign --thinking "$TH" --repeat-rows "$rrows" --log "$lf" "${SA[@]}" ${p2:+--long} | tail -1)
         echo "{\"session_end\": \"llamacpp$bkt-n$nm\"}" >> "$out/$lf"   # each llama.cpp run is a session (the server stays up): make_info.py perf takes the median of the runs
       done
@@ -1111,6 +1114,7 @@ print('llamacpp$bkt n-max $nm', k, [x.get(k) for x in r if x.get(k)], 'median', 
       fi
       step "vllm perf x $p1 ${p2:-} (thinking $TH${SN:+, sampling $SN})"
       for i in $(seq 1 "$p1"); do
+        if [ "$i" -gt 1 ]; then VLLM_MODE=; vllm_up on || break; fi   # every run on a fresh server (its prefix cache holds run 1's texts)
         (cd "$out" && timeout 3600 "$T" "$B/perf.py" "$vurl" vllm --kind vllm --model vllm-card --no-campaign --thinking "$TH" --repeat-rows "$rrows" --log "${SD}perf_vllm_n$p1.jsonl" "${SA[@]}" ${p2:+--long} | tail -1)
         echo "{\"session_end\": \"vllm\"}" >> "$out/${SD}perf_vllm_n$p1.jsonl"
       done
@@ -1133,6 +1137,7 @@ print('vllm', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
       bc_snap "${SD}perf_gufo.jsonl"
       step "gufo perf x $p1 ${p2:-} (thinking $TH${SN:+, sampling $SN})"
       for i in $(seq 1 "$p1"); do
+        if [ "$i" -gt 1 ]; then GUFO_MODE=; gufo_up on || break; fi   # every run on a fresh server (methodology rule 5: the same texts each run)
         (cd "$out" && timeout 3600 "$T" "$B/perf.py" "$gurl" gufo --kind gufo --model gufo-card --no-campaign --thinking "$TH" --repeat-rows "$rrows" --log "${SD}perf_gufo.jsonl" "${SA[@]}" ${p2:+--long} | tail -1)
         echo "{\"session_end\": \"gufo\"}" >> "$out/${SD}perf_gufo.jsonl"
         curl -sf "$gurl/metrics" > "$out/gufo_metrics_on_$(date +%s).txt" 2>/dev/null

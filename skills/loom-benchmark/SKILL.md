@@ -298,7 +298,7 @@ Rules:
 - With thinking models, llama.cpp's chat endpoint renders 2 fewer prompt tokens
   (no `<think>\n`) than Loom. That is negligible for throughput, and goldens are
   unaffected.
-- Every prompt carries a nonce, so prefix caching can't inflate prefill.
+- Prompts: `reference/methodology.md` rule 5 (`perf.py`, `prompt_set.py`).
 - Loom packages need `execution.rows ≥ 4` for the 4-stream numbers, and llama-server
   needs `-np 4`.
 - llama.cpp numbers use its server-side `timings`, which exclude HTTP and
