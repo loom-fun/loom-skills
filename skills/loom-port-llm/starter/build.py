@@ -371,15 +371,16 @@ def patch_reasoning_instructions(text):
     %text_{i} = global.load @reasoning_text_{i} : buffer
     %selected_{i} = scf.select %match_{i}, %text_{i}, %selected_{i - 1 if i else 'default'} : buffer
 """ for i in range(len(names)))
+    off = chat.get("reasoning_off_text")   # without it the thinking-off branch stays %empty (other packages unchanged)
+    off_rodata = f'\nglobal.rodata.def @reasoning_off = bytes("{hx(off)}")\n' if off else ""
+    off_yield = "    %off = global.load @reasoning_off : buffer\n    scf.yield %off : buffer" if off else "    scf.yield %empty : buffer"
     code = f"""
 // Reasoning instructions (the template's text per reasoning_effort): selected by the request's
 // reasoning_effort, else chat_template_kwargs.reasoning_effort, else the template's default effort.
 global.rodata.def @reasoning_separator = bytes("{hx(chat["reasoning_separator"])}")
 
 global.rodata.def @reasoning_default = bytes("{hx(instructions[chat["reasoning_effort_default"]])}")
-
-global.rodata.def @reasoning_off = bytes("{hx(chat.get("reasoning_off_text", ""))}")
-
+{off_rodata}
 {rodata}func.def @reasoning_instructions(%request: buffer, %thinking: i1) -> (buffer) {{
   %empty = global.load @empty : buffer
   %result = scf.if %thinking -> (buffer) {{
@@ -414,8 +415,7 @@ global.rodata.def @reasoning_off = bytes("{hx(chat.get("reasoning_off_text", "")
     %selected_default = global.load @reasoning_default : buffer
 {select}    scf.yield %selected_{len(names) - 1} : buffer
   }} else {{
-    %off = global.load @reasoning_off : buffer
-    scf.yield %off : buffer
+{off_yield}
   }}
   func.return %result : buffer
 }}
