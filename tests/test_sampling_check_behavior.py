@@ -106,9 +106,14 @@ PROBE_BASE = {0: np.array([12.0, 3.0, 2.0, 1.0]), 1: np.array([3.0, 1.5, 1.0, 0.
 PROBES = [[1, 40, 41], [1, 42, 43]]
 
 
+LOOM_PROBE_OFFSET = [0.0]   # Loom's logit of token 1 minus llama.cpp's on the probe (an unpenalized difference)
+
+
 def first_token_probs(prompt, engine, presence=0.0, frequency=0.0, history=()):
     lg = np.full(V, -30.0)
     lg[1:5] = PROBE_BASE[PROBES.index(prompt)] + np.random.default_rng(engine).normal(0, 0.05, 4)
+    if engine == LOOM:
+        lg[1] += LOOM_PROBE_OFFSET[0]
     for t, c in collections.Counter(list(history) + prompt).items():
         lg[t] -= c * frequency + (presence if c else 0.0)
     e = np.exp(lg - lg.max())
@@ -241,6 +246,18 @@ class PenaltyBehavior(unittest.TestCase):
         finally:
             sc.llama_greedy = old
         self.assertEqual(len(sent), 1 + 4 * len(sc.PENALTY_LADDER))   # every request before any answer is read
+
+    def test_probe_measures_the_shift_not_the_start(self):
+        """Loom's unpenalized distribution differs from llama.cpp's on the probe (token 1 1.3 nats lower): a correct penalty
+        still passes the probe, a dropped one still fails it."""
+        LOOM_PROBE_OFFSET[0] = -1.3
+        try:
+            ok = [ok for n, ok in checks_of(None) if n.startswith("penalty first-token probe")]
+            bad = [ok for n, ok in checks_of("nopres") if n.startswith("penalty first-token probe at presence 2.0")]
+        finally:
+            LOOM_PROBE_OFFSET[0] = 0.0
+        self.assertEqual(ok, [True, True])
+        self.assertEqual(bad, [False])
 
     def test_probe_uninformative_fails(self):
         """No probe prompt moves llama.cpp's distribution: the probe cannot tell a working penalty from none."""

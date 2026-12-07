@@ -226,10 +226,12 @@ $T "$S/sampling_check.py" $P http://127.0.0.1:8160 --llama http://127.0.0.1:8130
     discriminating (llama.cpp's cut at 2x strength outside the bar); otherwise the check fails. Loom's penalized greedy
     text reproduces at each setting.
   - **First-token probe.** Presence is a constant of at most 2 nats, which moves a repetitive completion only where its
-    margin is under 2 nats, so presence 2 alone and frequency 2 alone are also checked on prompts whose likely first answer token is
-    in the penalty window: Loom's 400 first-token draws must match llama.cpp's penalized post-sampling probabilities, on
-    the first probe prompt where llama.cpp's penalized and unpenalized distributions differ by 2x the sampling bound
-    (none: a failure).
+    margin is under 2 nats, so presence 2 alone and frequency 2 alone are also checked on two-option prompts whose first
+    option opens a line (in the penalty window, the same token id as the start of the reply). The statistic is the shift
+    of the log-odds of the window tokens' probability from 1000 unpenalized to 1000 penalized first-token draws (the
+    penalty itself for tokens seen once; independent of the unpenalized distribution, which the first-token check
+    covers). Loom's shift must be within 3 standard errors plus 0.25 nat of llama.cpp's, on the first probe where
+    llama.cpp's own shift clears twice that bar (none: a failure).
   - Ignored, doubled, sign-flipped or swapped penalties, a dropped presence or frequency term, and a history that leaks between
     requests each fail (`tests/test_sampling_check_behavior.py`). 200 penalized first-token draws (presence 1.5, repeat
     1.3) match llama.cpp's post-sampling probabilities.
