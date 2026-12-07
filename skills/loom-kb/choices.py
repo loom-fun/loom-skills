@@ -1256,6 +1256,13 @@ CHOICE("sampling.final_softcap", "bool", False, "FINAL_SOFTCAP", kernels=["g_hea
            "candidates (g_head_select) and the exported logits rows (g_logits_export) see cap * tanh(z / cap), as llama.cpp's gemma4 graph. "
            "Greedy tokens are unchanged (tanh is monotonic); without it temperature sampling and host logits use the uncapped, sharper "
            "distribution (logits gate: log-probs about 2x llama.cpp's, e.g. -19.6 vs -9.1).")
+CHOICE("sampling.defaults", "str", "", "SAMPLING_DEFAULTS", kernels=[], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-s17",
+       doc="The package's sampling defaults for a request that sets none, as a JSON object of request sampling fields "
+           "(temperature, top_p, top_k, min_p, presence_penalty, frequency_penalty, repeat_penalty): build.py writes it as "
+           "options.sampling on every preset and declares options [\"sampling\"] on every service (hrx-loom 0.3 refuses a preset "
+           "option its service does not declare). A request's own fields win; gates and greedy benchmark rows send temperature 0. "
+           "Empty: greedy (the controller's --temperature / --top-p / --top-k). One value for every request: it cannot follow the "
+           "request's thinking mode, so a model whose authors give per-mode settings takes the thinking-on ones.")
 CHOICE("feature.logits_export", "bool", True, "LLM_LOGITS", kernels=["g_logits_export"], rows=[], from_pr="loom-skills#736",
        doc="The package carries the opt-in logits readback (g_logits_export, a card-config-guarded tail of @llm_advance, a guarded larger "
            "outputs allocation). Off by default at load (card config llm.logits); False drops the code from the package.")
@@ -1412,6 +1419,16 @@ CHOICE("qsa.select.score_qpad", "bool", False, "QSA_SCORE_QPAD", kernels=["qsa_s
            "(the 1024-byte stride made every query fragment load a 16-way bank conflict), stages the shard's page entries once, "
            "prefetches the next round's keys into registers, runs the queries as the MMA lhs and stores the scores from the "
            "accumulators. Same products, rounding and head order: bit-identical scores and selections.")
+CHOICE("qsa.attend.wg8", "bool", False, "QSA_ATTEND_WG8", kernels=["qsa_attend_tiles"], rows=ROWS_PREFILL, devices=["rdna3"],
+       from_pr="qwen4-strix-pfra", experiment=True,
+       doc="With qsa.attend.pack 4 and qsa.attend.kt 16 (gfx11): an 8-wave attend workgroup (gen_qsa_wg8.py) with the S, softmax "
+           "and PV phases split over the waves and S of tile j + 1 beside PV of tile j. Same union order and arithmetic: "
+           "bit-identical. An experiment; no model ships it.")
+CHOICE("qsa.attend.tile16", "bool", False, "QSA_ATTEND_T16", kernels=["qsa_attend_tiles"], rows=ROWS_PREFILL, devices=["rdna3"],
+       from_pr="qwen4-strix-pfra", experiment=True,
+       doc="With qsa.attend.pack 4 and qsa.attend.kt 16 (gfx11): one 16-wave workgroup per (16-token tile, KV head) that stages "
+           "the distinct union blocks of its subtiles' next key tiles once per round (gen_qsa_t16.py). Same key tiles, order and "
+           "arithmetic per subtile: bit-identical. An experiment; no model ships it.")
 CHOICE("qsa.proj.prefetch", "bool", False, "QSA_PROJ_PF", kernels=["qsa_index_k", "qsa_index_q"], rows=ROWS_PREFILL,
        devices=["rdna3"], from_pr="qwen4-strix-pfra",
        doc="With qsa.proj.tile64: the indexer projections' next 32-wide k step (8 x and 8 W values per lane) is loaded into "
@@ -1462,6 +1479,10 @@ CHOICE("draft.assist.head_q5", "bool", False, "ASSIST_HEAD_Q5", **_AS,
 # ======================================================================================================================
 NOT("kbench experiment options of the gfx12 flash kernels (flash_r9700 suite; the shipped variants are choices)", "FLASH2_B2_OPTS", "FLASH2_G6_OPTS")
 NOT("timing-only ablations of the gfx11 chunked GDN kernel (kbench; wrong results)", "GDN_CHUNK11_ABL")
+NOT("sub-knobs of qsa.select.score_qpad, qsa.attend.wg8 and qsa.attend.tile16 for kernel benchmarks; their defaults are the "
+    "measured best and no scope sets them", "QSA_SCORE_QPAD_SWAP", "QSA_SCORE_QPAD_D", "QSA_SCORE_QPAD_U", "QSA_SCORE_QPAD_MAX",
+    "QSA_WG8_ST", "QSA_WG8_ZERO", "QSA_T16_CAP")
+NOT("timing-only probes of the 8-wave gfx11 attend kernel (kbench; wrong results)", "QSA_WG8_PROBE")
 NOT("timing-only ablations of the wave-specialized gfx11 chunked GDN kernel gen_gdn_chunk_ws.py (kbench; wrong results)", "GDN_WS_ABL")
 NOT("timing-only ablations of the gfx11 wave-specialised m256 GEMM (kbench; wrong results)", "GEMM_M256_WS_ABL")
 NOT("input path or file selection (not a model-affecting knob)", "CATALOG", "LOOM_SKILLS", "LOOM_KB_ROOT", "LOOM_ROOT", "VENV", "HF", "HF_HOME",
