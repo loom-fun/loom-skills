@@ -1,11 +1,11 @@
 {
- "_comment": "UD-Q8 decode accuracy ablations vs the f32 reference: the card, a rebuild from main (base), f32 activations into the Q8_0 expert matvecs (MOE_Q8=0), f32 activations everywhere incl. the head (ACT_Q8=0), expert dedup off (MOE_DD=0). Rebuilds take the model node's slug (the card of record's repo name does not match it yet).",
+ "_comment": "UD-Q8 decode accuracy: the hyper-connection mixer matvecs with f32 activations (HC_DEC_F32, experiment) vs their int8 activations (the five-launch chain HC_DECODE_FUSED=0, bit-identical to the card's fused mixer), vs the f32 reference, shards 0 and 1",
  "card": "loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom@3eb8479006d73064fc588fe17e702dab8ee476b4",
  "kit": null,
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "q8acc3-a0",
+   "name": "q8hc-0",
    "runner": "strix",
    "bundle": {
     "run": "46554793632"
@@ -15,17 +15,9 @@
      "name": "card"
     },
     {
-     "name": "base",
-     "build": {},
-     "build_args": [
-      "--slug",
-      "Qwen4-35B-A3B-UD-Q8_K_XL-loom"
-     ]
-    },
-    {
-     "name": "moef32",
+     "name": "hcchain",
      "build": {
-      "MOE_Q8": "0"
+      "HC_DECODE_FUSED": "0"
      },
      "build_args": [
       "--slug",
@@ -33,9 +25,10 @@
      ]
     },
     {
-     "name": "nodd",
+     "name": "hcf32",
      "build": {
-      "MOE_DD": "0"
+      "HC_DECODE_FUSED": "0",
+      "HC_DEC_F32": "1"
      },
      "build_args": [
       "--slug",
@@ -46,14 +39,13 @@
    "steps": [
     "klref:0",
     "kl:card:decode",
-    "klllama",
-    "kl:base:decode",
-    "kl:moef32:decode",
-    "kl:nodd:decode"
+    "kl:hcchain:decode",
+    "kl:hcf32:decode",
+    "kl:hcf32:prefill"
    ]
   },
   {
-   "name": "q8acc3-b0",
+   "name": "q8hc-1",
    "runner": "strix",
    "bundle": {
     "run": "46554793632"
@@ -63,46 +55,9 @@
      "name": "card"
     },
     {
-     "name": "actf32",
+     "name": "hcchain",
      "build": {
-      "ACT_Q8": "0",
-      "PROPOSE_HEAD_ROWS": "0"
-     },
-     "build_args": [
-      "--slug",
-      "Qwen4-35B-A3B-UD-Q8_K_XL-loom"
-     ]
-    }
-   ],
-   "steps": [
-    "klref:0",
-    "kl:card:decode",
-    "klllama",
-    "kl:actf32:decode"
-   ]
-  },
-  {
-   "name": "q8acc3-a1",
-   "runner": "strix",
-   "bundle": {
-    "run": "46554793632"
-   },
-   "variants": [
-    {
-     "name": "card"
-    },
-    {
-     "name": "base",
-     "build": {},
-     "build_args": [
-      "--slug",
-      "Qwen4-35B-A3B-UD-Q8_K_XL-loom"
-     ]
-    },
-    {
-     "name": "moef32",
-     "build": {
-      "MOE_Q8": "0"
+      "HC_DECODE_FUSED": "0"
      },
      "build_args": [
       "--slug",
@@ -110,9 +65,10 @@
      ]
     },
     {
-     "name": "nodd",
+     "name": "hcf32",
      "build": {
-      "MOE_DD": "0"
+      "HC_DECODE_FUSED": "0",
+      "HC_DEC_F32": "1"
      },
      "build_args": [
       "--slug",
@@ -123,39 +79,9 @@
    "steps": [
     "klref:1",
     "kl:card:decode",
-    "klllama",
-    "kl:base:decode",
-    "kl:moef32:decode",
-    "kl:nodd:decode"
-   ]
-  },
-  {
-   "name": "q8acc3-b1",
-   "runner": "strix",
-   "bundle": {
-    "run": "46554793632"
-   },
-   "variants": [
-    {
-     "name": "card"
-    },
-    {
-     "name": "actf32",
-     "build": {
-      "ACT_Q8": "0",
-      "PROPOSE_HEAD_ROWS": "0"
-     },
-     "build_args": [
-      "--slug",
-      "Qwen4-35B-A3B-UD-Q8_K_XL-loom"
-     ]
-    }
-   ],
-   "steps": [
-    "klref:1",
-    "kl:card:decode",
-    "klllama",
-    "kl:actf32:decode"
+    "kl:hcchain:decode",
+    "kl:hcf32:decode",
+    "kl:hcf32:prefill"
    ]
   }
  ]
