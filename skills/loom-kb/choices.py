@@ -1240,12 +1240,15 @@ CHOICE("memory.ple_stream", "bool", False, "PLE_STREAM", kernels=["g_ple_prep", 
            "slot, the controller reads the rows with parameters.file + experimental.hal.file read_indirect into a residual staging region "
            "and joins before the target stage. Saves the table's resident bytes (E2B 1.5, E4B 1.8, Bolt-E4B 2.8 GiB) for about 1-3 % "
            "decode and 1 % prefill. No effect on a config without ple.")
-CHOICE("hc.weights", "str", "q8_0", "HC_WEIGHTS", kits=None, kernels=["g_mv_*", "g_gemm_*"], rows=ROWS_ALL, from_pr="qwen4-35b-support",
+CHOICE("hc.weights", "str", "src", "HC_WEIGHTS", kits=None, kernels=["g_mv_*", "g_gemm_*", "g_hcks_*", "g_hcmx_*", "g_prep_*"], rows=ROWS_ALL, from_pr="qwen4-35b-support",
        doc="Hyper-connection models (cfg hc, qwen4exp): the format of the prepared mixer matrices (blk.L.hc_*_down / up, the output "
-           "and NextN head mixers), converted at load from the GGUF's BF16 (draft/prep_weights.hc_prep_entries). q8_0 or q4_0 (the "
-           "hand-built package's form). prefill.hc.fused_gemm and decode.hc.fused 2 / 4 run in either format (a Q8_0 MTP sidecar's mixers "
-           "are requantized). q4_0 moves numerics (relative weight error ~0.10 vs q8_0's ~0.007 of the BF16 values) and fails the "
-           "full gates on a measured model (its scope evidence): keep q8_0 unless a model's gates pass with q4_0.")
+           "and NextN head mixers), copied at load from the GGUF (draft/prep_weights.hc_prep_entries). src (default): each matrix "
+           "keeps its GGUF format (BF16 stays BF16, Q8_0 is copied byte for byte): the checkpoint's values, no re-rounding. "
+           "q8_0 / q4_0 are fallback values that re-quantize every matrix (q8_0's relative weight error ~0.007 of the BF16 values "
+           "moved decode mean KL vs the f32 reference by +0.006 on a measured UD-Q8 card and caused a 10x first-token KL gap on its "
+           "Q4_K_M sibling; q4_0, ~0.10, fails the full gates). decode.hc.fused runs only on mixers whose matrices are both Q8_0; "
+           "a BF16 mixer runs the five-launch chain with BF16 matvecs (about 8 % decode on a Q4_K_M card until a fused BF16 kernel "
+           "exists). prefill.hc.fused_gemm runs in every format.")
 CHOICE("decode.hc.fused", "int", 0, "HC_DECODE_FUSED", kernels=["g_hc_fd*", "g_hc_fx*", "g_hc_dna*", "g_hc_upm*"], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-hcdec",
        doc="Hyper-connection models (cfg hc, HC = 4, hidden = 8 x rank): the decode-shaped trunk mixers (packets of at most 4 tokens) "
            "as gen_hc_fused.py's fused mixer: 1 = one launch of rank/4 workgroups with two grid barriers (device counter, zeroed per "
@@ -1258,7 +1261,7 @@ CHOICE("decode.hc.fused", "int", 0, "HC_DECODE_FUSED", kernels=["g_hc_fd*", "g_h
            "kernel, the down matvec + g_hc_act_q8 and the up matvec + g_hc_mix_q8 as last-arriver epilogues per 32 columns; no "
            "co-residency needed).")
 CHOICE("prefill.hc.fused_gemm", "bool", True, "HC_FUSED_GEMM", kernels=["g_hcks_*", "g_hcmx_*"], rows=ROWS_PREFILL, from_pr="qwen4-35b-support",
-       doc="Hyper-connection models with HC = 4 and whole tiles (hc.weights q8_0 or q4_0): the mixer's down projection and the stream "
+       doc="Hyper-connection models with HC = 4 and whole tiles (any hc.weights format): the mixer's down projection and the stream "
            "mixing run as fused m256 GEMMs (gen_hc_gemm.py) instead of the generic GEMM chain.")
 CHOICE("prefill.hc.rebuild", "bool", False, "HC_PF_REBUILD", kernels=["g_hc_pp*", "g_hcks_*", "g_hcmx_*", "g_ple_*", "g_hc_spread*", "g_hc_post_pin*"],
        rows=ROWS_PREFILL, from_pr="qwen4-strix-hcpf",

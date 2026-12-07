@@ -12,7 +12,7 @@ The head mixer has no inject ("ni") and writes the f32 streams (%x, the MTP draf
 
 Kernels: gen_hc.py (pointwise), gen_hc_gemm.py (fused prefill GEMMs, %huge epochs: rows a multiple of 256), gen_ple.py (n-gram
 per-layer embedding). Prepared weights (draft/prep_weights.hc_prep_entries): the BF16 down_inject / up / ssm_beta_alpha tensors
-become copies at load: the mixers in the hc.weights format (HC_WEIGHTS, q8_0 or q4_0), the inject vectors and ssm_beta / alpha F32.
+become copies at load: the mixers in the hc.weights format (HC_WEIGHTS: src, q8_0 or q4_0), the inject vectors and ssm_beta / alpha F32.
 
 `%hc_mm` in the emitted text is the epoch-shape condition of the mixers' GEMM path: gen_llm replaces it with %mm when the drafting
 programs define it (gen_draft.small_gemm), else %gemm.
@@ -45,10 +45,17 @@ class HC:
         g = cfg.get("gdn") or {}
         self.geo = dict(hidden=self.H, hc=self.HC, rank=self.R, eps=cfg["rms_eps"], ks=gen_hc_gemm.KS,
                         ssm_state=g.get("head_k", 128), ssm_groups=g.get("k_heads", 16), ssm_inner=g.get("inner", 4096))
-        # choice hc.weights (HC_WEIGHTS): the format of the prepared mixer matrices (down / up, from the GGUF's BF16). q8_0 (default)
-        # or q4_0 (the hand-built package's). The fused prefill GEMMs (gen_hc_gemm.py) exist for both; HC_FUSED_GEMM=0 turns them off
-        self.fmt = os.environ.get("HC_WEIGHTS", "q8_0")
-        assert self.fmt in ("q4_0", "q8_0"), f"HC_WEIGHTS={self.fmt}: q4_0 or q8_0"
+        # choice hc.weights (HC_WEIGHTS): the format of the prepared mixer matrices (down / up). src (default): each matrix keeps its
+        # GGUF format (BF16 rows copied as BF16, Q8_0 rows byte for byte), no re-rounding of the checkpoint's values; self.src
+        # (gen_llm: GGUF name -> type) says which, and self.fmt stays q8_0 for the Q8_0-only kernels (decode.hc.fused runs only
+        # when both of a mixer's matrices are Q8_0). q8_0 / q4_0: every matrix re-quantized (fallback values; q4_0 is the
+        # hand-built package's form). The fused prefill GEMMs (gen_hc_gemm.py) exist for all three; HC_FUSED_GEMM=0 turns them off
+        self.fmt = os.environ.get("HC_WEIGHTS", "src")
+        assert self.fmt in ("q4_0", "q8_0", "src"), f"HC_WEIGHTS={self.fmt}: src, q8_0 or q4_0"
+        self.src_mode = self.fmt == "src"
+        if self.src_mode:
+            self.fmt = "q8_0"
+        self.src = {}
         try:   # the fused prefill GEMMs need HC = 4 and whole tiles (gen_hc_gemm._check)
             gen_hc_gemm._check(self.geo)
             self.fused = os.environ.get("HC_FUSED_GEMM", "1") != "0"
@@ -91,6 +98,20 @@ class HC:
             self.dfused = 0
         self.mv_src = None   # gen_llm sets it (K, R) -> its 4-token int8 Q8_0 matvec text: gen_hc_exact inlines the down matvec
 
+    _SRC_NAME = ((re.compile(r"^(blk\.\d+\.hc_(?:attn|ffn))_down\.weight$"), r"\1_down_inject.weight"),
+                 (re.compile(r"^(blk\.\d+\.hc_(?:attn|ffn))_up\.weight$"), r"\1_up.weight"),
+                 (re.compile(r"^hc_out_(down|up)\.weight$"), r"output_hc_\1.weight"),
+                 (re.compile(r"^(blk\.\d+\.nextn)\.hc_out_(down|up)\.weight$"), r"\1.hc_head_\2.weight"))
+
+    def fmt_of(self, name):
+        """The format of the prepared mixer matrix NAME: hc.weights, or with hc.weights src its GGUF source's (bf16 or q8_0)."""
+        if not self.src_mode:
+            return self.fmt
+        for pat, rep in self._SRC_NAME:
+            if pat.match(name):
+                return "bf16" if self.src.get(pat.sub(rep, name), "bf16") == "bf16" else "q8_0"
+        raise KeyError(f"hc.weights src: {name} is not a mixer matrix")
+
     # ------------------------------------------------------------------ tensors
     def tensors(self, layers, mtp_layers, recurrent, hv):
         """{name: {"type", "shape"}} of the prepared tensors the programs read (gen_llm adds them to TENS)."""
@@ -98,20 +119,20 @@ class HC:
         T = {}
         for L in list(range(layers)) + list(mtp_layers):
             for p in ("attn", "ffn"):
-                T[f"blk.{L}.hc_{p}_down.weight"] = {"type": self.fmt, "shape": [W, R]}
+                T[f"blk.{L}.hc_{p}_down.weight"] = {"type": self.fmt_of(f"blk.{L}.hc_{p}_down.weight"), "shape": [W, R]}
                 T[f"blk.{L}.hc_{p}_inject.weight"] = {"type": "f32", "shape": [W, HC]}
-                T[f"blk.{L}.hc_{p}_up.weight"] = {"type": self.fmt, "shape": [R, W]}
+                T[f"blk.{L}.hc_{p}_up.weight"] = {"type": self.fmt_of(f"blk.{L}.hc_{p}_up.weight"), "shape": [R, W]}
             if L in recurrent:
                 T[f"blk.{L}.ssm_alpha.weight"] = {"type": "f32", "shape": [H, hv]}   # the GGUF's BF16 values, exact
                 T[f"blk.{L}.ssm_beta.weight"] = {"type": "f32", "shape": [H, hv]}
         for io in ("down", "up"):
-            T[f"hc_out_{io}.weight"] = {"type": self.fmt, "shape": [W, R] if io == "down" else [R, W]}
+            T[f"hc_out_{io}.weight"] = {"type": self.fmt_of(f"hc_out_{io}.weight"), "shape": [W, R] if io == "down" else [R, W]}
             for L in mtp_layers:
-                T[f"blk.{L}.nextn.hc_out_{io}.weight"] = {"type": self.fmt, "shape": [W, R] if io == "down" else [R, W]}
+                T[f"blk.{L}.nextn.hc_out_{io}.weight"] = {"type": self.fmt_of(f"blk.{L}.nextn.hc_out_{io}.weight"), "shape": [W, R] if io == "down" else [R, W]}
         return T
 
     def bytes_of(self, fmt, n):
-        return n * 4 if fmt == "f32" else n // QK * {"q4_0": Q4B, "q8_0": Q8B}[fmt]
+        return n * 4 if fmt == "f32" else n * 2 if fmt == "bf16" else n // QK * {"q4_0": Q4B, "q8_0": Q8B}[fmt]
 
     # ------------------------------------------------------------------ prologue
     def prologue(self):
@@ -181,12 +202,14 @@ class HC:
         res = "%x" if f32 else "%x16"
         H, W, R, HC = self.H, self.W, self.R, self.HC
         norm, down, up, inj = names
-        wb = self.bytes_of(self.fmt, W * R)
+        fdn, fup = self.fmt_of(down), self.fmt_of(up)   # hc.weights src: a mixer's down and up may differ (UD-Q8: Q8_0 down, BF16 up)
+        wbd, wbu = self.bytes_of(fdn, W * R), self.bytes_of(fup, W * R)
+        wb = wbd
         vn, vi = f"view<{W}xf32>", f"view<{W * HC}xf32>"
         T = [f"  // ---- {comment}\n" if comment else "",
              f'  %{tag}_norm = command.parameter %weights, "{norm}" : {vn}\n',
-             f'  %{tag}_down = command.parameter %weights, "{down}" : view<{wb}xi8>\n',
-             f'  %{tag}_up = command.parameter %weights, "{up}" : view<{wb}xi8>\n']
+             f'  %{tag}_down = command.parameter %weights, "{down}" : view<{wbd}xi8>\n',
+             f'  %{tag}_up = command.parameter %weights, "{up}" : view<{wbu}xi8>\n']
         if inj:
             T.append(f'  %{tag}_inj = command.parameter %weights, "{inj}" : {vi}\n')
         kind, a, b = pre
@@ -200,7 +223,7 @@ class HC:
             dmode, self._dfr_next = "dfr", None
         elif tag.startswith("hca"):
             self._dfr_next = None
-        fd = bool(self.dfused) and not f32 and not head and kind in ("pp", "post")
+        fd = bool(self.dfused) and not f32 and not head and kind in ("pp", "post") and fdn == fup == self.fmt
 
         def pp(var, d=None):   # var: "h16_live", "h16_live_kt", "q8"; d: prefill.hc.defer_res form ("nox" / "dfr")
             q8 = var == "q8"
@@ -251,33 +274,33 @@ class HC:
                      f"  }} else {{\n    {pp('q8')}\n  }}\n")
         else:
             T.append(f"  scf.if %hc_mm {{\n    {pp('h16_live')}\n  }} else {{\n    {pp('q8')}\n  }}\n")
-        dn = (lin(self.fmt, "%hn", "%s_hn", f"%{tag}_down", wb, "%hdr", "%nW", "%nRD", W) + "\n"
+        dn = (lin(fdn, "%hn", "%s_hn", f"%{tag}_down", wbd, "%hdr", "%nW", "%nRD", W) + "\n"
               "  scf.if %hc_mm {\n    kernel.launch @g_hc_act[%t](%t, %hdr, %hd) : [index](index, buffer, buffer)\n  } else {\n"
               "    kernel.launch @g_hc_act_q8[%t](%t, %hdr, %hd, %hd16q) : [index](index, buffer, buffer, buffer)\n  }")
         rs = "kernel.launch @g_row_scale_f16[%t](%t, %nRP, %hd, %s_hd, %hd16) : [index](index, index, buffer, buffer, buffer)"
         mix_dec = ("kernel.launch @g_hc_mix[%t](%t, %hm, %hn, %h) : [index](index, buffer, buffer, buffer)" if head else
                    "kernel.launch @g_hc_mix_q8[%t](%t, %hm, %hn, %h, %h16q) : [index](index, buffer, buffer, buffer, buffer)")
-        upl = (lin(self.fmt, "%hd", "%s_hd", f"%{tag}_up", wb, "%hm", "%nRP", "%nW", R) + "\n"
+        upl = (lin(fup, "%hd", "%s_hd", f"%{tag}_up", wbu, "%hm", "%nRP", "%nW", R) + "\n"
                "  scf.if %hc_mm {\n    kernel.launch @g_hc_mix_h16[%t](%t, %hm, %hn16, %h) : [index](index, buffer, buffer, buffer)\n"
                f"  }} else {{\n    {mix_dec}\n  }}")
         ind = lambda t: "\n".join(("  " + l) if l.strip() else l for l in t.split("\n"))
         if self.fused:
-            wv = f"view<{wb}xi8>"
+            wv, wvu = f"view<{wbd}xi8>", f"view<{wbu}xi8>"
             act = ("    kernel.launch @g_hc_act_ks[%t](%t, %hdp, %hd) : [index](index, buffer, buffer)\n" if f32 else
                    "    kernel.launch @g_hc_act_ks_f16[%t](%t, %hdp, %s_hd, %hd16, %info) : [index](index, buffer, buffer, buffer, buffer)\n")
-            ks = (f"    kernel.launch @g_hcks_{self.fmt}_m256_ks{gen_hc_gemm.KS}_xr[%t, %nRD](%t, %nW, %nRD, %x16, %hir, %{tag}_norm, %{tag}_down, %hdp) : [index, index](index, index, index, buffer, buffer, {vn}, {wv}, buffer)\n"
+            ks = (f"    kernel.launch @g_hcks_{fdn}_m256_ks{gen_hc_gemm.KS}_xr[%t, %nRD](%t, %nW, %nRD, %x16, %hir, %{tag}_norm, %{tag}_down, %hdp) : [index, index](index, index, index, buffer, buffer, {vn}, {wv}, buffer)\n"
                   if xr else
-                  f"    kernel.launch @g_hcks_{self.fmt}_m256_ks{gen_hc_gemm.KS}_kt[%t, %nRD](%t, %nW, %nRD, %hn16, %s_hn, %{tag}_down, %hdp) : [index, index](index, index, index, buffer, buffer, {wv}, buffer)\n")
+                  f"    kernel.launch @g_hcks_{fdn}_m256_ks{gen_hc_gemm.KS}_kt[%t, %nRD](%t, %nW, %nRD, %hn16, %s_hn, %{tag}_down, %hdp) : [index, index](index, index, index, buffer, buffer, {wv}, buffer)\n")
             T.append(f"  scf.if %huge {{\n" + ks + act + f"  }} else {{\n{ind('  ' + dn)}\n  }}\n")
             if f32:
                 T.append(f"  scf.if %hc_mm {{\n    {rs}\n  }} else {{\n  }}\n")
             else:
                 T.append(f"  scf.if %hc_mm {{\n    scf.if %huge {{\n    }} else {{\n      {rs}\n    }}\n  }}\n")
-            mx = (f"    kernel.launch @g_hcmx_{self.fmt}_m256_xr[%t, %nW](%t, %nRP, %nW, %hd16, %s_hd, %{tag}_up, %x16, %hir, %{tag}_norm, %h, %h16, %s_h) : [index, index](index, index, index, buffer, buffer, {wv}, buffer, buffer, {vn}, buffer, buffer, buffer)\n"
+            mx = (f"    kernel.launch @g_hcmx_{fup}_m256_xr[%t, %nW](%t, %nRP, %nW, %hd16, %s_hd, %{tag}_up, %x16, %hir, %{tag}_norm, %h, %h16, %s_h) : [index, index](index, index, index, buffer, buffer, {wvu}, buffer, buffer, {vn}, buffer, buffer, buffer)\n"
                   if xr else
-                  f"    kernel.launch @g_hcmx_{self.fmt}_{self.mixtile}_{'klz' if self.dtile else 'kl'}[%t, %nW](%t, %nRP, %nW, %hd16, %s_hd, %{tag}_up, %hn16, %h, %info, %h16, %hfl) : [index, index](index, index, index, buffer, buffer, {wv}, buffer, buffer, buffer, buffer, buffer)\n"
+                  f"    kernel.launch @g_hcmx_{fup}_{self.mixtile}_{'klz' if self.dtile else 'kl'}[%t, %nW](%t, %nRP, %nW, %hd16, %s_hd, %{tag}_up, %hn16, %h, %info, %h16, %hfl) : [index, index](index, index, index, buffer, buffer, {wvu}, buffer, buffer, buffer, buffer, buffer)\n"
                   if self.mixtail and not f32 and not head else
-                  f"    kernel.launch @g_hcmx_{self.fmt}_m256_kt[%t, %nW](%t, %nRP, %nW, %hd16, %s_hd, %{tag}_up, %hn16, %h) : [index, index](index, index, index, buffer, buffer, {wv}, buffer, buffer)\n")
+                  f"    kernel.launch @g_hcmx_{fup}_m256_kt[%t, %nW](%t, %nRP, %nW, %hd16, %s_hd, %{tag}_up, %hn16, %h) : [index, index](index, index, index, buffer, buffer, {wvu}, buffer, buffer)\n")
             T.append(f"  scf.if %huge {{\n" + mx + f"  }} else {{\n{ind('  ' + upl)}\n  }}\n")
         else:
             T.append("  " + dn + "\n")

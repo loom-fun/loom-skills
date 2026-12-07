@@ -184,9 +184,10 @@ if CFG.get("hc"):
     HCW = hc_llm.HC(CFG)
     _mtpl = list(CFG["mtp"]["layers"]) if MTP_LAYER is not None else []
     _hc_src = {_n: _t["type"] for _n, _t in TENS.items()}   # the checkpoint's formats (the prepared copies reuse some names: hc_*_up)
+    HCW.src = _hc_src   # hc.weights src: each mixer matrix in its source's format
     TENS.update(HCW.tensors(L, _mtpl, set(CFG.get("recurrent_layers", [])), CFG["gdn"]["v_heads"]))
     HC_PREP = _pw.hc_prep_entries(dict(hidden=H, hc=HCW.HC, rank=HCW.R, layers=L, recurrent_layers=CFG.get("recurrent_layers", []),
-                                       v_heads=CFG["gdn"]["v_heads"], mtp_layers=len(_mtpl)), fmt=HCW.fmt,
+                                       v_heads=CFG["gdn"]["v_heads"], mtp_layers=len(_mtpl)), fmt="src" if HCW.src_mode else HCW.fmt,
                                   src_fmt=lambda n: _hc_src.get(n, "bf16"))
     for _n, _t in list(TENS.items()):   # small BF16 / F16 tensors read as F32 (the PLE conv1d: F16 in Unsloth UD files)
         if _t["type"] in ("bf16", "f16") and _n.endswith("ple_conv1d.weight"):
@@ -6791,6 +6792,20 @@ def head_wiring(program):
     return out
 
 
+def hc_q8_rows(program):
+    """The int8 rows (X16q) the hyper-connection kernels write (g_hc_*q8*: the pre kernel's normalized rows, act, mix)."""
+    return set(re.findall(r"kernel\.launch @g_hc_\w*q8\w*\[[^\]]*\]\([^)]*?(%\w+16q)\b", program))
+
+
+def alloc_q8_rows(program, names):
+    """Allocate each X16q of NAMES, and every one the hyper-connection kernels write, next to its X16 (same size). The HC
+    kernels write their int8 rows whether or not a matvec reads them (ACT_Q8=0; hc.weights src: a BF16 matvec reads the f32 rows)."""
+    names = set(names) | hc_q8_rows(program)
+    return re.sub(r"(?m)^(\s*)(%\w+16) = buffer\.alloca<global> align\(256\) (%\w+) : buffer$",
+                  lambda m: f"{m.group(0)}\n{m.group(1)}{m.group(2)}q = buffer.alloca<global> align(256) {m.group(3)} : buffer"
+                  if m.group(2) + "q" in names else m.group(0), program)
+
+
 def quant_wiring(program):
     """ACT_Q8: beside every `scf.if %gemm|%mm { g_row_scale_f16(rows, width, X, S, X16) }` launch g_quant_q8(X -> X16q)
     in the else branch (the decode path), and allocate each X16q next to X16 (same size: 2 bytes per value >= the
@@ -6804,10 +6819,7 @@ def quant_wiring(program):
         if x16 + "q" not in read:   # only f32 consumers (e.g. a DFlash feature projection wider than 32768)
             return m.group(1)
         return (m.group(1) + f" else {{\n    kernel.launch @g_quant_q8[{rows}, {width}]({rows}, {width}, {x}, {x16}q) : [index, index](index, index, buffer, buffer)\n  }}")
-    program = pat.sub(sub, program)
-    program = _re.sub(r"(?m)^(\s*)(%\w+16) = buffer\.alloca<global> align\(256\) (%\w+) : buffer$",
-                      lambda m: f"{m.group(0)}\n{m.group(1)}{m.group(2)}q = buffer.alloca<global> align(256) {m.group(3)} : buffer"
-                      if m.group(2) + "q" in read else m.group(0), program)
+    program = alloc_q8_rows(pat.sub(sub, program), read)
     read = set(_re.findall(r"kernel\.launch @(?:g_mv_\w*_q8\w*|g_moe_gu_\w*_q8_k\w*)\[[^\]]*\]\([^,]+, [^,]+, [^,]+, (%\w+),", program))
     made = set(_re.findall(r"kernel\.launch @g_quant_q8\[[^\]]*\]\([^,]+, [^,]+, [^,]+, (%\w+)\)", program))
     made |= set(_re.findall(r"kernel\.launch @g_hc_\w*q8\w*\[[^\]]*\]\([^)]*?(%\w+16q)\b", program))   # hc_llm: pre / act / mix kernels
@@ -8483,6 +8495,8 @@ if __name__ == "__main__":
                 _pn = _rsc * gen_phead_rescore.S_SPLIT if _rsc else (PHEAD_ROWS[2] + 127) // 128
                 program, _pp_k = propose_penalize_wiring(program, _pn, PHEAD_ROWS[0], PHEAD_ROWS[1])
                 COMMON += _pp_k
+    elif HCW:   # no int8 matvec (ACT_Q8=0): the HC kernels' int8 rows still need their allocations
+        program = alloc_q8_rows(program, ())
     if os.environ.get("ROW_SCALE_LIVE", "1") != "0":   # after quant_wiring (it matches g_row_scale_f16); =0 A/B it off
         program = live_row_scale(program)
         COMMON += ROW_SCALE_LIVE

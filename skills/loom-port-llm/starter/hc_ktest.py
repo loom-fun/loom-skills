@@ -48,6 +48,25 @@ def _q4_0(m):
     return blk.reshape(-1).view(np.int8)
 
 
+def _bf16(m):
+    """f32 -> BF16 bit patterns (round to nearest even), as int8 bytes: hc.weights src's BF16 mixer matrices."""
+    u = np.ascontiguousarray(m, np.float32).view(np.uint32).astype(np.uint64)
+    return ((u + 0x7FFF + ((u >> 16) & 1)) >> 16).astype(np.uint16).reshape(-1).view(np.int8)
+
+
+def _has(k, lib, cases):
+    """Kernel K is defined: exported by the package (LIB) or already appended to CASES (a second appender must not redefine it)."""
+    return f'export("{k}")' in lib or any(f'export("{k}")' in c for c in cases)
+
+
+_QZ = {"q8_0": _q8_0, "q4_0": _q4_0, "bf16": _bf16}   # the mixer matrix formats (hc.weights; src: bf16 or q8_0 per matrix)
+
+
+def _lib_fmts(lib, pat):
+    """The weight formats of the package's kernels matching PAT (a regex with one format group), sorted."""
+    return sorted(set(re.findall(pat, lib)))
+
+
 def _ty(shape, t):
     return "tensor<" + "x".join(map(str, shape)) + f"x{t}>"
 
@@ -416,19 +435,27 @@ def kl_cases(cfg, cases, out, lib=None):
     if not lib or 'export("g_hc_fx16")' not in lib:
         return cases
     hc = hc_llm.HC(cfg)
-    H, HC, R, fmt = hc.H, hc.HC, hc.R, hc.fmt
+    for fmt in _lib_fmts(lib, r'export\("g_hcmx_(\w+?)_m(?:256|128)_klz?"\)'):   # hc.weights src: the up format(s) the package has
+        cases = _kl_cases_fmt(hc, fmt, cases, out, lib)
+    return cases
+
+
+def _kl_cases_fmt(hc, fmt, cases, out, lib):
+    H, HC, R = hc.H, hc.HC, hc.R
     W, KT = H * HC, gen_hc_gemm.KT
     kt = f"g_hcmx_{fmt}_m256_kt"
+    sfx = "" if fmt == hc.fmt else f"_{fmt}"   # case and file names of a second format
     # the m256 _kl (prefill.hc.mix_tail) and/or the m128 _kl (prefill.hc.mix_tile128): whichever the package has. A padding
     # 128-row tile of the m128 kernel writes nothing where the m256 kernel's live 256-row tile writes h = 0: the m128 side's h
     # starts at 0 on the rows of live 256-row tiles, at the old side's fill elsewhere
     kls = [(tag, k) for tag, k in (("", f"g_hcmx_{fmt}_m256_kl"), ("128", f"g_hcmx_{fmt}_m128_kl"), ("z", f"g_hcmx_{fmt}_m256_klz"),
                                    ("z128", f"g_hcmx_{fmt}_m128_klz")) if f'export("{k}")' in lib]
-    for k in (kt, "g_row_scale_f16_live_lv"):
-        assert f'export("{k}")' in lib, f"hc_ktest kl: the package has no {k}"
+    assert 'export("g_row_scale_f16_live_lv")' in lib, "hc_ktest kl: the package has no g_row_scale_f16_live_lv"
+    if not _has(kt, lib, cases):   # hc.weights src: the package launches only the _kl form of this format; the reference is the generator's _kt
+        cases.append(re.sub(r"kernel\.def target\(@\w+\) ", "kernel.def ", gen_hc_gemm._kernel(kt, hc.ggeo), count=1))
     rng = np.random.default_rng(97)
-    wq = (_q8_0 if fmt == "q8_0" else _q4_0)((0.05 * rng.standard_normal((W, R))).astype(np.float32))
-    np.save(os.path.join(out, "hckl_w.npy"), wq)
+    wq = _QZ[fmt]((0.05 * rng.standard_normal((W, R))).astype(np.float32))
+    np.save(os.path.join(out, f"hckl{sfx}_w.npy"), wq)
     tw = _ty((wq.size,), "i8")
     for tag, kl in kls:
         for t in (256, 512, 4096):
@@ -456,7 +483,7 @@ def kl_cases(cfg, cases, out, lib=None):
             for neg in ((False, True) if t == 256 else (False,)):
                 L = [f"  %t = check.literal value({t}) : index", f"  %nW = check.literal value({W}) : index",
                      f"  %nR = check.literal value({R}) : index", f"  %nH = check.literal value({H}) : index",
-                     f'  %w = check.file.read.npy path("hckl_w.npy") : {tw}']
+                     f'  %w = check.file.read.npy path("hckl{sfx}_w.npy") : {tw}']
                 L += [f'  %{"hin" if n == "hn" else n} = check.file.read.npy path("hckl_{n}{t}.npy") : {T[n]}' for n in arrs]   # %hn: the new h
                 for s_ in ("o", "n"):
                     L += [(f'  %h{s_} = check.file.read.npy path("hckl128_h0_{t}.npy") : {T["h"]}' if tag.endswith("128") and s_ == "n" else f"  %h{s_} = check.generate.fill value(3.0) : {T['h']}"), f"  %h16{s_} = check.generate.fill value(5.0) : {T['h16']}",
@@ -474,7 +501,7 @@ def kl_cases(cfg, cases, out, lib=None):
                 for n, tt in (("h", T["h"]), ("h16", T["h16"]), ("sh", T["sc"])):
                     L.append(f"  check.expect.approximate actual(%{n}n) expected(%{n}o) atol(0.0) rtol(0.0) nan(different) : {tt}, {tt}")
                 body = "\n".join(L)
-                cases.append(f"check.case public @hc_kl{tag}_{t}{'_negcontrol' if neg else ''} {{\n" + body + "\n  check.return\n}\n")
+                cases.append(f"check.case public @hc_kl{tag}{sfx}_{t}{'_negcontrol' if neg else ''} {{\n" + body + "\n  check.return\n}\n")
     return cases
 
 
@@ -546,10 +573,13 @@ def dskt_cases(cfg, cases, out, lib=None):
     if not lib or f'export("{f}")' not in lib:
         return cases
     hc = hc_llm.HC(cfg)
-    H, HC, R, fmt = hc.H, hc.HC, hc.R, hc.fmt
+    H, HC, R = hc.H, hc.HC, hc.R
     W, KT, KS = H * HC, gen_hc_gemm.KT, gen_hc_gemm.KS
-    ks, act = f"g_hcks_{fmt}_m256_ks{KS}_kt", "g_hc_act_ks_f16_lv"
-    mx = next(k for k in (f"g_hcmx_{fmt}_m128_klz", f"g_hcmx_{fmt}_m256_klz") if f'export("{k}")' in lib)
+    # the trunk mixers' down / up formats (hc.weights src: a down and an up format may differ, e.g. Q8_0 down, BF16 up)
+    fdn = _lib_fmts(lib, rf'export\("g_hcks_(\w+?)_m256_ks{KS}_kt"\)')[0]
+    fup = _lib_fmts(lib, r'export\("g_hcmx_(\w+?)_m(?:128|256)_klz"\)')[0]
+    ks, act = f"g_hcks_{fdn}_m256_ks{KS}_kt", "g_hc_act_ks_f16_lv"
+    mx = next(k for k in (f"g_hcmx_{fup}_m128_klz", f"g_hcmx_{fup}_m256_klz") if f'export("{k}")' in lib)
     for k in (ks, act, "g_hc_fx16"):
         assert f'export("{k}")' in lib, f"hc_ktest dskt: the package has no {k}"
     start = lib.rfind("kernel.def", 0, lib.index(f'export("{f}")'))
@@ -565,10 +595,10 @@ def dskt_cases(cfg, cases, out, lib=None):
     assert nk != body.replace(f, f + "_negc")
     cases.append(re.sub(r"kernel\.def target\(@\w+\) ", "kernel.def ", nk, count=1))
     rng = np.random.default_rng(131)
-    wd = (_q8_0 if fmt == "q8_0" else _q4_0)((0.05 * rng.standard_normal((R, W))).astype(np.float32))
-    wu = (_q8_0 if fmt == "q8_0" else _q4_0)((0.05 * rng.standard_normal((W, R))).astype(np.float32))
+    wd = _QZ[fdn]((0.05 * rng.standard_normal((R, W))).astype(np.float32))
+    wu = _QZ[fup]((0.05 * rng.standard_normal((W, R))).astype(np.float32))
     np.save(os.path.join(out, "hcdskt_wd.npy"), wd); np.save(os.path.join(out, "hcdskt_wu.npy"), wu)
-    tw = _ty((wd.size,), "i8")
+    tw, twu = _ty((wd.size,), "i8"), _ty((wu.size,), "i8")
     for t in (512, 4096):
         rng = np.random.default_rng(t + 61)
         dead = np.zeros(t, bool)
@@ -589,7 +619,7 @@ def dskt_cases(cfg, cases, out, lib=None):
         for neg in ((False, True) if t == 512 else (False,)):
             L = [f"  %t = check.literal value({t}) : index", f"  %nW = check.literal value({W}) : index",
                  f"  %nR = check.literal value({R}) : index", f"  %nH = check.literal value({H}) : index",
-                 f'  %wd = check.file.read.npy path("hcdskt_wd.npy") : {tw}', f'  %wu = check.file.read.npy path("hcdskt_wu.npy") : {tw}']
+                 f'  %wd = check.file.read.npy path("hcdskt_wd.npy") : {tw}', f'  %wu = check.file.read.npy path("hcdskt_wu.npy") : {twu}']
             L += [f'  %{n} = check.file.read.npy path("hcdskt_{n}{t}.npy") : {T[n]}' for n in ("y", "pin", "w", "iw", "info")]
             for s_ in ("o", "n"):
                 L += [f'  %x{s_} = check.file.read.npy path("hcdskt_x{t}.npy") : {T["x"]}',
@@ -607,11 +637,71 @@ def dskt_cases(cfg, cases, out, lib=None):
                          f"{T['hn0']}, {T['sc']}, {tw}, {T['hdp']})")
                 L.append(f"  kernel.launch @{act}[%t](%t, %hdp{s_}, %sd{s_}, %hd{s_}, %info) : [index](index, {T['hdp']}, {T['sc']}, {T['hd16']}, {T['info']})")
                 L.append(f"  kernel.launch @{mk}[%t, %nW](%t, %nR, %nW, %hd{s_}, %sd{s_}, %wu, %hn{s_}, %h{s_}, %info, %h16{s_}, %fl{s_}) : [index, index]"
-                         f"(index, index, index, {T['hd16']}, {T['sc']}, {tw}, {T['hn0']}, {T['h']}, {T['info']}, {T['h16']}, {T['fl']})")
+                         f"(index, index, index, {T['hd16']}, {T['sc']}, {twu}, {T['hn0']}, {T['h']}, {T['info']}, {T['h16']}, {T['fl']})")
                 L.append(f"  kernel.launch @g_hc_fx16[%t, %nH](%t, %nH, %info, %fl{s_}, %h{s_}, %sh{s_}, %h16{s_}) : [index, index](index, index, "
                          f"{T['info']}, {T['fl']}, {T['h']}, {T['sc']}, {T['h16']})")
             for n, tt in (("x", T["x"]), ("po", tp), ("sn", T["sc"]), ("hdp", T["hdp"]), ("hd", T["hd16"]), ("sd", T["sc"]),
                           ("h", T["h"]), ("h16", T["h16"]), ("sh", T["sc"])):
                 L.append(f"  check.expect.approximate actual(%{n}n) expected(%{n}o) atol(0.0) rtol(0.0) nan(different) : {tt}, {tt}")
             cases.append(f"check.case public @hc_dskt_{t}{'_negcontrol' if neg else ''} {{\n" + "\n".join(L) + "\n  check.return\n}\n")
+    return cases
+
+
+def src_cases(cfg, cases, out, lib=None):
+    """choice hc.weights src: the mixer matrices the GGUF stores in BF16 stay BF16 (hc_llm.HC.fmt_of). hc_src_ks_<t> /
+    hc_src_mx_<t> run g_hcks_bf16_m256_ks4_kt (down, k-split partials) and g_hcmx_bf16_m256_kt (up + mix) on BF16 weights
+    against gen_hc_gemm's float64 references (ref_g_hcks_* / ref_g_hcmx_*, fmt bf16) at 512 rows with a dead 256-row tile
+    (its outputs keep their fill). The package's _kl / _klz tails are checked against these _kt kernels by kl_cases /
+    dskt_cases. hc_src_mx_negcontrol: the up GEMM fed the weight rows in reverse order must fail. hc_src_prep: g_prep_bf16c_bf16
+    (the load-time row copy) returns its input bytes."""
+    if not lib or not re.search(r'export\("g_hc(?:ks|mx)_bf16_', lib):
+        return cases
+    hc = hc_llm.HC(cfg)
+    H, HC, R = hc.H, hc.HC, hc.R
+    W, KT, KS = H * HC, gen_hc_gemm.KT, gen_hc_gemm.KS
+    ks, mx = f"g_hcks_bf16_m256_ks{KS}_kt", "g_hcmx_bf16_m256_kt"
+    for k in (ks, mx):
+        if not _has(k, lib, cases):
+            cases.append(re.sub(r"kernel\.def target\(@\w+\) ", "kernel.def ", gen_hc_gemm._kernel(k, hc.ggeo), count=1))
+    rng = np.random.default_rng(173)
+    t = 512
+    live = np.ones(t, bool); live[256:] = False
+    sc = np.stack([live.astype(np.float32), np.where(live, 1.0, 0.0).astype(np.float32)], 1)
+    wd = _bf16((0.05 * rng.standard_normal((R, W))).astype(np.float32))
+    wu = _bf16((0.05 * rng.standard_normal((W, R))).astype(np.float32))
+    wun = wu[::-1].copy()
+    hn = (rng.standard_normal((t, W)) * 2).astype(np.float16); hn[~live] = 0
+    hnk = hn.reshape(t, W // KT, KT).transpose(1, 0, 2).copy()
+    hd = (rng.standard_normal((t, R)) * 0.5).astype(np.float16); hd[~live] = 0
+    eks = gen_hc_gemm.ref_g_hcks_q4_0_m256_ks4(hnk, sc, wd.view(np.uint8), t, W, R, kt=True, y=np.full((t, KS, R), 1.0, np.float32), fmt="bf16")
+    emx = gen_hc_gemm.ref_g_hcmx_q4_0_m256(hd, sc, wu.view(np.uint8), hnk, t, R, W, hc=HC, kt=True, y=np.full((t, H), 3.0, np.float32), fmt="bf16")
+    for n, a in dict(wd=wd, wu=wu, wun=wun, hn=hnk, hd=hd, sc=sc, eks=eks.reshape(t, KS * R), emx=emx).items():
+        np.save(os.path.join(out, f"hcsrc_{n}.npy"), a)
+    T = dict(wd=_ty((wd.size,), "i8"), wu=_ty((wu.size,), "i8"), hn=_ty((W // KT, t, KT), "f16"), hd=_ty((t, R), "f16"),
+             sc=_ty((t, 2), "f32"), ks=_ty((t, KS * R), "f32"), mx=_ty((t, H), "f32"))
+    rd = lambda v, f, ty_: f'  %{v} = check.file.read.npy path("hcsrc_{f}.npy") : {ty_}'
+    head = [f"  %t = check.literal value({t}) : index", f"  %nW = check.literal value({W}) : index", f"  %nR = check.literal value({R}) : index"]
+    L = head + [rd("w", "wd", T["wd"]), rd("hn", "hn", T["hn"]), rd("sc", "sc", T["sc"]), rd("e", "eks", T["ks"]),
+                f"  %y = check.generate.fill value(1.0) : {T['ks']}",
+                f"  kernel.launch @{ks}[%t, %nR](%t, %nW, %nR, %hn, %sc, %w, %y) : [index, index](index, index, index, {T['hn']}, {T['sc']}, {T['wd']}, {T['ks']})",
+                f"  check.expect.close actual(%y) expected(%e) atol(2.0e-3) rtol(2.0e-3) nan(different) : {T['ks']}"]
+    cases.append("check.case public @hc_src_ks_512 {\n" + "\n".join(L) + "\n  check.return\n}\n")
+    for neg in (False, True):
+        L = head + [rd("w", "wun" if neg else "wu", T["wu"]), rd("hd", "hd", T["hd"]), rd("hn", "hn", T["hn"]), rd("sc", "sc", T["sc"]),
+                    rd("e", "emx", T["mx"]), f"  %y = check.generate.fill value(3.0) : {T['mx']}",
+                    f"  kernel.launch @{mx}[%t, %nW](%t, %nR, %nW, %hd, %sc, %w, %hn, %y) : [index, index](index, index, index, {T['hd']}, {T['sc']}, {T['wu']}, {T['hn']}, {T['mx']})",
+                    f"  check.expect.close actual(%y) expected(%e) atol(2.0e-3) rtol(2.0e-3) nan(different) : {T['mx']}"]
+        cases.append(f"check.case public @hc_src_mx_512{'_negcontrol' if neg else ''} {{\n" + "\n".join(L) + "\n  check.return\n}\n")
+    if 'export("g_prep_bf16c_bf16")' in lib:
+        b = 64
+        src = rng.integers(-128, 128, (b + 3) * 64, dtype=np.int8)
+        np.save(os.path.join(out, "hcsrc_prep.npy"), src)
+        np.save(os.path.join(out, "hcsrc_prep_e.npy"), src[3 * 64:].copy())
+        L = [f"  %b = check.literal value({b}) : index", "  %o = check.literal value(192) : i64",
+             f'  %s = check.file.read.npy path("hcsrc_prep.npy") : {_ty((src.size,), "i8")}',
+             f'  %e = check.file.read.npy path("hcsrc_prep_e.npy") : {_ty((b * 64,), "i8")}',
+             f"  %y = check.generate.fill value(0) : {_ty((b * 64,), 'i8')}",
+             f"  kernel.launch @g_prep_bf16c_bf16[%b](%b, %o, %y, %s) : [index](index, i64, {_ty((b * 64,), 'i8')}, {_ty((src.size,), 'i8')})",
+             f"  check.expect.bitwise actual(%y) expected(%e) : {_ty((b * 64,), 'i8')}"]
+        cases.append("check.case public @hc_src_prep {\n" + "\n".join(L) + "\n  check.return\n}\n")
     return cases
