@@ -202,6 +202,13 @@ all_gates() {
     if [ -n "$drafting" ]; then run spec spec_gate; else echo "SPEC_ONLY: the package does not draft"; result[spec]=1; order+=(spec); secs[spec]=0; done[spec]=1; fi
     return
   fi
+  # SAMPLING_ONLY=1: just the sampling gate at this level (a sampling-gate change re-checked on a published package); gates.json
+  # records the level as "<level>-sampling-only", so it never stands in for a full run.
+  if [ -n "${SAMPLING_ONLY:-}" ]; then
+    if [ "$level" = dev ]; then run sampling "$T" "$S/sampling_check.py" "$pkg" "$url" "${LL[@]}" --draws 0
+    else run sampling "$T" "$S/sampling_check.py" "$pkg" "$url" "${LL[@]}"; fi
+    return
+  fi
   [ "$level" = dev ] && { dev_gates; return; }
   if [ -n "$L" ]; then
     run golden "$T" "$S/golden.py" "$pkg" golden.json --llama "$L" --long "$long"
@@ -249,7 +256,7 @@ if [ "$level" = quick ] || [ "$level" = full ]; then
 fi
 args=()
 for n in "${order[@]}"; do args+=("$n" "${result[$n]}" "${secs[$n]}"); done
-"$T" - "$level${SPEC_ONLY:+-spec-only}" "$pkg_hash" $(( $(date +%s) - t_start )) "${args[@]}" <<'EOF'
+"$T" - "$level${SPEC_ONLY:+-spec-only}${SAMPLING_ONLY:+-sampling-only}" "$pkg_hash" $(( $(date +%s) - t_start )) "${args[@]}" <<'EOF'
 import json, os, sys, time
 level, pkg_hash, total, rest = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4:]
 gates = {rest[i]: {"pass": rest[i + 1] == "0", "log": f"gates_{rest[i]}.log", "seconds": int(rest[i + 2])}
