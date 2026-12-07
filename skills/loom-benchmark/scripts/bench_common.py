@@ -105,13 +105,6 @@ def doc(n):
     return (data if size is None else data[:size]).decode("utf-8")
 
 
-# perf.py's decode prompts are fixed by default: every run, engine, build and sampling mode decodes the same texts (the prompt set
-# below, a decode metric's nonce "seed p2"), so drafting acceptance compares like for like. A new prompt set is a new
-# baseline-cache workload (devlab_perf.sh bc_key): cached llama.cpp / Gufo perf rows of another set are re-measured once.
-PERF_PROMPT_SET = "p2"
-PERF_2K_PROMPTS = 4   # decode_2k prompts per run (texts: the 2k document after nonces "seed p2", ".1", ".2", ...): their mean ± SE
-
-
 # perf.py --long's requests, by roofline.json metric name: (prompt prefix, document size). make_info.py perf
 # re-renders a refused one with the package's tokenizer to count its tokens (perf.py logs the row's nonce).
 LONG = {"prefill_8000": ("Summarize this documentation in one sentence.", 8000),
@@ -551,6 +544,7 @@ def stream(url, model, messages, max_tokens, extra=None, timeout=None, on_token=
     t0 = time.perf_counter()
     first = finish = finished_at = None
     n = pt = chunks = 0
+    cached = None
     usage = False
     text = ""
     body = {"messages": messages, "max_tokens": max_tokens, "stream": True, "temperature": 0,
@@ -571,6 +565,7 @@ def stream(url, model, messages, max_tokens, extra=None, timeout=None, on_token=
                 usage = True
                 n = d["usage"]["completion_tokens"]
                 pt = d["usage"]["prompt_tokens"]
+                cached = (d["usage"].get("prompt_tokens_details") or {}).get("cached_tokens")
             for ch in d.get("choices", []):
                 dl = ch.get("delta", {})
                 piece = (dl.get("reasoning_content") or "") + (dl.get("content") or "")
@@ -590,5 +585,5 @@ def stream(url, model, messages, max_tokens, extra=None, timeout=None, on_token=
     n = n if usage else chunks
     if first is None and n == 1 and finish == "stop":
         first = finished_at
-    return dict(status=200, ttft=first, total=total, tokens=n, prompt_tokens=pt, text=text, finish=finish,
+    return dict(status=200, ttft=first, total=total, tokens=n, prompt_tokens=pt, cached_tokens=cached, text=text, finish=finish,
                 decode_tps=(n - 1) / (total - first) if n > 1 and first else None)

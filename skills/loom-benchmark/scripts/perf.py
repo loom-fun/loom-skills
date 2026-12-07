@@ -5,17 +5,17 @@ usage: python perf.py URL LABEL [--kind loom|llama|vllm|gufo] [--model MODEL_ID]
 Every run appends one row to --log (also with --no-campaign, which only skips the optimization campaign's
 requirements and tracking: make_info.py perf and devlab_perf.sh read those rows).
 
-Metrics (greedy unless --sampling, real-text documents). Decode prompts are FIXED by default (prompt set
-bench_common.PERF_PROMPT_SET): every run, session, engine and sampling mode decodes the same texts, so drafting
-acceptance compares like for like. Prefill prompts carry a fresh clock nonce, so no prefix cache can help them
-(a decode rate is timed from its first token, so a cached decode prompt changes nothing it measures):
+Metrics (greedy unless --sampling, real-text documents). Decode prompts are FIXED by default (prompt_set.py, methodology rule 5):
+the K-th run (--run K) of every engine, build and sampling mode decodes the same texts, so drafting acceptance compares like
+for like. Each run on one server has its own texts (no request repeats an earlier one, so no prefix cache serves a decode
+prompt; out["cached_tokens"] logs what the server reported reusing), and prefill prompts carry a fresh clock nonce:
   decode_tps        300-token essay from a short prompt
   prefill[]         ~1k and ~2k-token documents, max_tokens=4: prompt_tokens / TTFT,
                     median (and min/max) of --repeats runs; single samples vary up to 2x
   decode_tps_2k     256-token generation after a 2k document (decode with KV in use), on PERF_2K_PROMPTS (4) different
-                    fixed prompts per run (at least --repeat-rows): the row is their median; out["samples"]["decode_2k"]
-                    holds each, out["se"]["decode_2k"] their standard error and out["acceptance_samples"] each prompt's
-                    acceptance
+                    fixed prompts per run (at least --repeat-rows): the row is their median (rule 5); out["samples"]["decode_2k"]
+                    holds each, out["mean"] / out["se"]["decode_2k"] the mean across the prompts and the standard error of that
+                    mean, out["acceptance_samples"] each prompt's acceptance
   --long: prefill 8k/16k/32k documents and decode_tps_32k (128 tokens after 32k). A long request the server
                     refuses with HTTP 400 (its answer to a prompt over its context) is
                     skipped and logged in out["over_context"] (roofline.json metric names; out["nonce"] lets
@@ -39,8 +39,10 @@ Completion tokens: every timed decode request logs the tokens it generated (out[
                     same prompts, so an A/B of two builds of one model program compares the same texts. Greedy drafting
                     acceptance depends on the text: with clock nonces, 32k acceptance of one package spread 0.30-0.51 across
                     sessions on BOTH SDKs (SDK 0.3.0 uplift, Dec 2026) and a median of 3 flagged noise as a regression.
-                    An explicit S also fixes the prefill prompts (devlab_perf.sh uplift varies S per session). `--seed clock`:
-                    every prompt with a fresh clock nonce (opt-in; its rows pair with nothing).
+                    An explicit S also fixes the prefill prompts. `--seed clock`: every prompt with a fresh clock nonce (opt-in;
+                    its rows pair with nothing). A row logs its set in out["prompt_set"].
+--run K           the K-th perf.py run on one server (default 1; devlab_perf.sh passes its run index): run K's decode prompts
+                    carry " rK", so repeated runs never repeat a prompt while run K still pairs across engines and modes.
 --decode-32k-tokens N  tokens generated after the 32k document (default 128, the workload every card row and its
                     llama.cpp baseline use: a diagnostic only, a card row must keep 128)
 Warm-up (untimed, logged as warmup_decode_tps): the timed decode request itself with another nonce, so every path
@@ -65,15 +67,17 @@ nothing (each engine's default: the behaviour before this flag). The setting is 
 """
 import argparse
 import json
+import math
+import os
 import random
+import sys
 import time
 
 import requests
 
-import math
-
-from bench_common import (PERF_2K_PROMPTS, PERF_PROMPT_SET, acceptance_between, doc, long_prompt, perf_metrics, server_draft_counters,
-                          stream, thinking_extra)
+from bench_common import acceptance_between, doc, long_prompt, perf_metrics, server_draft_counters, stream, thinking_extra
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # prompt_set.py beside this script, also when run by path (runpy)
+from prompt_set import PERF_2K_PROMPTS, PERF_PROMPT_SET  # noqa: E402
 
 
 def decode_context_sizes(value):
@@ -107,7 +111,8 @@ ap.add_argument("--repeat-rows", type=int, default=1,
                      "row's value, every repeat is logged in out['samples']")
 ap.add_argument("--thinking", default="off", choices=["off", "on", "template"],
                 help="chat_template_kwargs.enable_thinking sent to BOTH engines (template: send nothing)")
-ap.add_argument("--seed", default=None, help="the decode prompts' nonce (default: bench_common.PERF_PROMPT_SET; clock: a fresh "
+ap.add_argument("--run", type=int, default=1, help="the K-th run on this server (its decode prompts carry ' rK' for K > 1)")
+ap.add_argument("--seed", default=None, help="the decode prompts' nonce (default: prompt_set.PERF_PROMPT_SET; clock: a fresh "
                 "clock nonce for every prompt); an explicit seed also fixes the prefill prompts")
 ap.add_argument("--decode-32k-tokens", type=int, default=128, help="tokens generated after the 32k document (default 128)")
 ap.add_argument("--sampling", default=None, help="decode under this sampling setting (t1_p0.95_k20), fixed seed; default greedy")
@@ -134,6 +139,9 @@ class OverContext(Exception):
     """The server refused the prompt with HTTP 400: longer than its context."""
 
 
+LAST_CACHED = [None]   # the last client-timed request's usage.prompt_tokens_details.cached_tokens (None: not reported)
+
+
 def run(content, max_tokens):
     """-> (prompt_tokens, prefill_tps, decode_tps, completion_tokens); raises OverContext on HTTP 400"""
     msgs = [{"role": "user", "content": content}]
@@ -148,6 +156,7 @@ def run(content, max_tokens):
     if status != 200:
         raise RuntimeError(f"HTTP {status}: {error}")
     if a.kind in CLIENT_TIMED:
+        LAST_CACHED[0] = s.get("cached_tokens")
         return s["prompt_tokens"], s["prompt_tokens"] / s["ttft"], s["decode_tps"], s["tokens"]
     d = r.json()
     t = d["timings"]
@@ -159,7 +168,7 @@ out = {"label": a.label, "kind": a.kind, "time": time.strftime("%Y-%m-%d %H:%M:%
 if a.sampling:
     out["sampling"] = a.sampling
 CLOCK = a.seed == "clock"
-nonce = str(time.time()) if CLOCK else f"seed {a.seed or PERF_PROMPT_SET}"   # the decode prompts' nonce
+nonce = str(time.time()) if CLOCK else f"seed {a.seed or PERF_PROMPT_SET}" + (f" r{a.run}" if a.run > 1 else "")   # the decode prompts' nonce
 pnonce = nonce if a.seed not in (None, "clock") else str(time.time())        # the prefill prompts': fresh unless --seed S fixes them
 out["prompt_set"] = "clock" if CLOCK else a.seed or PERF_PROMPT_SET
 # warm-up (untimed): the first timed request's own shape, another nonce (no prefix-cache hit on the timed prompt)
@@ -174,6 +183,8 @@ def decode(key, content, max_tokens):
         prompt = content if attempt == 0 else f"[retry {time.time() if CLOCK else nonce}] " + content
         before = server_draft_counters(U) if a.kind == "loom" else {}
         prompt_tokens, _, dtps, n = run(prompt, max_tokens)
+        if LAST_CACHED[0] is not None:
+            out.setdefault("cached_tokens", {}).setdefault(key, []).append(LAST_CACHED[0])
         after = server_draft_counters(U) if before else {}
         out.setdefault("completion_tokens", {}).setdefault(key, []).append(n)
         if a.decode_ctx:
@@ -206,8 +217,8 @@ def median(v):
 
 def repeats(key, metric, make, f, count=None):
     """f(make(i)) for i in range(count, default --repeat-rows) (repeat 0 is the plain run); the successful values' median, with
-    all of them in out["samples"][metric] and their standard error in out["se"][metric] when there are several. The drafted-token
-    acceptance of the repeats is averaged (each in out["acceptance_samples"][key])."""
+    all of them in out["samples"][metric] and their mean and the standard error of that mean in out["mean"] / out["se"][metric]
+    when there are several. The drafted-token acceptance of the repeats is averaged (each in out["acceptance_samples"][key])."""
     vals, accs = [], []
     for i in range(max(1, count or a.repeat_rows)):
         out.get("acceptance", {}).pop(key, None)
@@ -223,6 +234,7 @@ def repeats(key, metric, make, f, count=None):
     if len(vals) > 1:
         out.setdefault("samples", {})[metric] = vals
         mean = sum(vals) / len(vals)
+        out.setdefault("mean", {})[metric] = round(mean, 2)
         out.setdefault("se", {})[metric] = round(math.sqrt(sum((v - mean) ** 2 for v in vals) / (len(vals) - 1) / len(vals)), 2)
     return median(vals) if vals else None
 

@@ -30,6 +30,7 @@ ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 NIGHTLY = os.path.join(ROOT, ".github", "nightly-models.json")   # each card's Gufo pin (job_presets.gufo_version)
 sys.path.insert(0, os.path.join(ROOT, "skills", "loom-benchmark", "scripts", "card"))
 import card_lib  # noqa: E402
+from prompt_set import PERF_PROMPT_SET, PROMPT_METRICS  # noqa: E402 (card_lib puts skills/loom-benchmark/scripts on the path)
 import matched_spec  # noqa: E402
 sys.path.insert(0, HERE)
 import job_presets  # noqa: E402
@@ -71,6 +72,10 @@ def from_info(info, gpu, programs, need_sessions, drafts=True, gufo_drafts=True)
     sessions = perf.get("sessions") or []
     shown = card_lib.card_metrics(view)
     stale = card_lib.stale_metrics(view, programs)
+    # a decode row of another perf.py prompt set (prompt_set.py) is re-measured: its texts pair with nothing this job decodes
+    sets = card_lib.row_prompt_sets(view)
+    stale.update({k: f"prompt set {own}" for k, (own, _) in sets.items() if own != PERF_PROMPT_SET})
+    old_base = any(b != PERF_PROMPT_SET for k, (_, b) in sets.items() if (shown.get(k, ({}, None))[0].get("baseline") is not None))
     over = {k for s in sessions for k in (s.get("over_context") or {})}   # refused by the server at this GPU's context: nothing to measure
 
     def rows(keys):
@@ -86,7 +91,7 @@ def from_info(info, gpu, programs, need_sessions, drafts=True, gufo_drafts=True)
         out["c4"] = "card: streams4 on these programs (the shipped preset)"
     base = perf.get("baseline") or {}
     # a stored baseline session stands for every row it ran (a cell it could not run, e.g. beyond llama.cpp's context, stays as recorded)
-    if base.get("name") == "llama.cpp" and base.get("version") and any(m.get("baseline") is not None for m, _ in shown.values()):
+    if base.get("name") == "llama.cpp" and base.get("version") and not old_base and any(m.get("baseline") is not None for m, _ in shown.values()):
         out["llama_rocm:" + base["version"].split("/")[-1]] = f"card: llama.cpp {base['version']} rows (rule 17)"
     if base.get("name") == "llama.cpp" and base.get("version") and (s4.get("baseline_drafting") or not drafts):   # 4 streams both ways (rule 4)
         out["llama_rocm_c4:" + base["version"].split("/")[-1]] = f"card: llama.cpp {base['version']} 4 streams (rule 4)"
@@ -99,7 +104,9 @@ def from_info(info, gpu, programs, need_sessions, drafts=True, gufo_drafts=True)
         if vk["session"]["metrics"].get("streams4", {}).get("baseline_drafting") or not drafts:
             out["llama_vulkan_c4:" + vk["baseline"]["version"].split("/")[-1]] = f"card: llama.cpp {vk['baseline']['version']} 4 streams (rule 4)"
     gf = (perf.get("baselines") or {}).get("gufo") or {}   # the Gufo column: its rows stand for the Gufo release they were measured with
-    if (gf.get("baseline") or {}).get("version") and (gf.get("session") or {}).get("metrics"):
+    gf_set = (gf.get("session") or {}).get("prompt_set") or "clock"
+    if (gf.get("baseline") or {}).get("version") and (gf.get("session") or {}).get("metrics") and (
+            gf_set == PERF_PROMPT_SET or not any(k in PROMPT_METRICS for k in gf["session"]["metrics"])):
         out["gufoperf:" + gf["baseline"]["version"]] = f"card: Gufo {gf['baseline']['version']} rows (rule 17)"
         if gf["session"]["metrics"].get("streams4", {}).get("baseline_drafting") or not gufo_drafts:   # 4 streams both ways (rule 4)
             out["gufo_c4:" + gf["baseline"]["version"]] = f"card: Gufo {gf['baseline']['version']} 4 streams (rule 4)"

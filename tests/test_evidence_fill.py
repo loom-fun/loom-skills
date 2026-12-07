@@ -100,11 +100,24 @@ class EvidenceFill(unittest.TestCase):
         info = card_lib.load_info(os.path.join(ROOT, "skills", "loom-benchmark", "scripts", "card", "test", "r9700_preset", "expected", "info.json"))
         view = info["devices"]["radeon-r9700"]
         sha = view["performance"]["sessions"][0]["programs_sha256"]
+        # the fixture's sessions decoded clock-nonce texts: its 2k rows (both engines) are measured again on the current prompt set
         got = evidence_fill.from_info(info, "radeon-r9700", sha, 2)
         self.assertIn("gates:quick", got)
+        self.assertNotIn("perf", got)
+        self.assertNotIn("llama_rocm:b1374", got)
+        for s in view["performance"]["sessions"]:
+            s["prompt_set"] = evidence_fill.PERF_PROMPT_SET
+        got = evidence_fill.from_info(info, "radeon-r9700", sha, 2)
         self.assertIn("perf", got)
         self.assertIn("llama_rocm:b1374", got)
         self.assertEqual(evidence_fill.from_info(info, "radeon-r9700", "0" * 64, 2).keys() - {"llama_rocm:b1374", "llama_vulkan:b12211"}, set())
+        # a llama.cpp value copied from a job of another prompt set (baseline_from.prompt_set) is measured again, the Loom rows stand
+        for s in view["performance"]["sessions"]:
+            if "decode_2k" in s["metrics"]:
+                s["metrics"]["decode_2k"]["baseline_from"] = {"date": "2026-01-01", "source": s["source"], "prompt_set": "clock"}
+        got = evidence_fill.from_info(info, "radeon-r9700", sha, 2)
+        self.assertIn("perf", got)
+        self.assertNotIn("llama_rocm:b1374", got)
 
 
     def test_gufo_4_streams_count_once_measured_both_ways(self):

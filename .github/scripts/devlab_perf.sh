@@ -715,8 +715,11 @@ LSPEC=""
 bc_key() {   # bc_key ENGINE BUILD MODEL CONFIG -> BCA (the cache key arguments of the step $s), BCOK=1; refused (BCOK=0) when the build or GGUF is not identified
   BCOK=0; [ "${BASELINE_CACHE:-1}" = 0 ] && return 1
   [ -n "${2:-}" ] && [ "$2" != - ] && [ -n "${3:-}" ] || return 1
-  # a perf.py workload names its prompt set (bench_common.PERF_PROMPT_SET; the 4-stream c4_steady.py steps do not use it): rows of another set miss and are measured once
-  local wl=${s/+s/}; case $wl in llamac4*|gufoc4*) ;; *) wl="$wl;prompts=$("$T" -I -c "import sys; sys.path.insert(0, sys.argv[1]); from bench_common import PERF_PROMPT_SET as p; print(p)" "$B")";; esac
+  # a perf.py workload names its prompt set (prompt_set.py; the 4-stream c4_steady.py steps do not use it): rows of another set miss and are measured once
+  local wl=${s/+s/} ps; case $wl in llamac4*|gufoc4*) ;; *)
+    ps=$("$T" -I -c "import sys; sys.path.insert(0, sys.argv[1]); from prompt_set import PERF_PROMPT_SET as p; print(p)" "$B") && [ -n "$ps" ] \
+      || { echo "baseline cache: the perf prompt set is unreadable: not cacheable"; return 1; }
+    wl="$wl;prompts=$ps";; esac
   BCA=(--engine "$1" --build "$2" --model "$3" --device "$RUNNER" --workload "$wl" --config "$4" --sampling "${SN:-greedy}"); BCOK=1
 }
 bc_try() {   # bc_try -> BCRES (the step's result) and success when the step is settled: a hit restores the rows into out/ ("CACHED ..."), an empty or
@@ -1011,9 +1014,9 @@ while [ "$qi" -lt "${#queue[@]}" ]; do
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "perf $p1 x $p2 ${p3:-} (thinking $TH${SN:+, sampling $SN})"
       for i in $(seq 1 "$p2"); do
-        # An uplift pairs sessions: the k-th session of every variant decodes the same prompts (perf.py --seed), so
-        # drafting acceptance compares one text on both SDKs instead of the spread of fresh nonces.
-        seedargs=()
+        # Run i decodes perf.py's fixed prompts of run i (methodology rule 5). An uplift varies the texts per session instead (perf.py --seed):
+        # the k-th session of every variant decodes the same prompts on both SDKs.
+        seedargs=(--run "$i")   # run i of one serve session: its own decode prompts (no prefix-cache reuse), paired with run i of every variant
         if [ "$uplift" = 1 ]; then
           skey="${p1}:${p3:-short}"; pseeds[$skey]=$(( ${pseeds[$skey]:-0} + 1 ))
           seedargs=(--seed "uplift-${p3:-short}-${pseeds[$skey]}-$i")   # 128-token 32k decode: the card's llama.cpp rows use the same workload

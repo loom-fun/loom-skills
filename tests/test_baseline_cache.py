@@ -232,6 +232,16 @@ class KeyGaps(unittest.TestCase):
         blk = sh.split("    vllm)   #", 1)[1].split("    vllmc4)   #", 1)[0]
         self.assertNotIn("vkv=", blk.replace("vllmkv=", ""))
 
+    def test_perf_workloads_name_the_prompt_set(self):
+        """A perf.py step's key carries the prompt set (rows of another set miss); a 4-stream step's does not; an unreadable set is not cached."""
+        from prompt_set import PERF_PROMPT_SET
+        key = lambda step, env=None, b=None: bash_keys(env or {}, {"name": "j"}, (f"B={b}; " if b else "") + f"s='{step}'; bc_key llama.cpp-rocm b1 m c")
+        self.assertIn(f"--workload llama@rocm.np1:3:long;prompts={PERF_PROMPT_SET} ", key("llama@rocm.np1:3:long"))
+        self.assertIn(f"--workload gufoperf:1;prompts={PERF_PROMPT_SET} ", key("gufoperf:1+s"))
+        self.assertIn("--workload llamac4@rocm.nodraft ", key("llamac4@rocm.nodraft"))
+        self.assertIn("--workload gufoc4d ", key("gufoc4d"))
+        self.assertIn("BCOK=0", key("gufoperf:1", b="/nonexistent"))
+
 
 class RegenPassesTheHits(unittest.TestCase):
     def test_with_sampled_adds_the_hits_file_of_the_job_dir(self):

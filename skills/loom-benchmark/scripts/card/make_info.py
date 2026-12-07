@@ -147,7 +147,8 @@ from card_lib import (DEFAULT_GPU, DRAFTED_ROWS, EVIDENCE_ID, GREEDY_OF, SAMPLED
                       programs_sha256, require_valid, gpu_preset, gpu_preset_name, with_fit_preset, served_context, fit_served_context, upstream_facts, with_gate_features, sampling_gate_failures, write_json,
                       SERVE_HEADROOM, registry, fit_rows, non_targets, load_device_results, validate_device_results, with_device_preset, DEVICE_RESULTS_ID, card_serve_args, quick_start, serves, preset_serve, preset_quick_start,
                       historical_xsj_gate, xsj_enabled, xsj_evidence_errors, xsj_measurement_errors, xsj_vulkan_comparison_errors,
-                      CAVEAT_MAX, DEVICE_RESULTS_DIR, text_errors, GATE_NAMES, note_errors)
+                      CAVEAT_MAX, DEVICE_RESULTS_DIR, text_errors, GATE_NAMES, note_errors, row_prompt_sets)
+from prompt_set import PROMPT_METRICS, row_set  # noqa: E402
 
 
 # ---------------------------------------------------------------- sources
@@ -1164,6 +1165,10 @@ def merge_baseline_rows(st, perf, sess, path):
         i = next((j for j in range(len(st["sessions"]) - 1, -1, -1) if k in st["sessions"][j]["metrics"]), None)
         if i is None:
             sys.exit(f"{path}: no stored session shows {k}: a merged baseline row needs the card's Loom row")
+        if k in PROMPT_METRICS and (st["sessions"][i].get("prompt_set") or "clock") != (sess.get("prompt_set") or "clock"):
+            print(f"{path}: {k} not merged: the card's Loom value decoded prompt set {st['sessions'][i].get('prompt_set') or 'clock'}, "
+                  f"these rows {sess.get('prompt_set') or 'clock'} (re-measure Loom's row with them)")
+            continue
         row = {f: v for f, v in st["sessions"][i]["metrics"][k].items()
                if f not in ("baseline", "baseline_runs", "baseline_drafting", "baseline_alternative", "baseline_from")}
         row.update({f: m[f] for f in ("baseline", "baseline_runs", "baseline_drafting", "baseline_alternative") if m.get(f) is not None},
@@ -1194,7 +1199,7 @@ def cached_baseline_from(metrics, hits_path, engine):
                 return False
             if c4:   # rule 4: the row is the baseline's faster load; the hit must be that load
                 return (w.startswith("gufoc4d") or (w.startswith("llamac4") and ".nodraft" not in w)) == (m.get("baseline_drafting") == "drafted")
-            return w.endswith(":long") == long
+            return w.split(";")[0].endswith(":long") == long   # the workload without its ";prompts=SET"
         pick = [h for h in hits if covers(h)]
         if not pick:
             continue
@@ -1203,20 +1208,28 @@ def cached_baseline_from(metrics, hits_path, engine):
         url = f"https://github.com/{repo}/actions/runs/{h['run_id']}" if str(h["run_id"]).isdigit() else None
         m["baseline_from"] = {"date": h["date"], "cached": True,
                               "source": {"kind": "devlab", "run": str(h["run_id"]), "url": url, "device": None, "hrx_loom": None}}
+        if k in PROMPT_METRICS:   # the decode texts the cached row ran (its workload's ";prompts=SET"; none: clock)
+            m["baseline_from"]["prompt_set"] = dict(x.split("=", 1) for x in h["key"]["workload"].split(";")[1:] if "=" in x).get("prompts", "clock")
 
 
-def copy_baselines(metrics, old, gpu):
+def copy_baselines(metrics, old, gpu, prompt_set="clock"):
     """Sets each metric's llama.cpp value (baseline, baseline_runs) from the card OLD's value of GPU (card_metrics: the last session that measured the row)
-    and records where that value was measured: baseline_from = {"date", "source": the source block}, the original provenance of the value (a value that
-    OLD itself took from another job keeps its own). Rows OLD has no llama.cpp value for keep none. Stops when nothing could be copied."""
+    and records where that value was measured: baseline_from = {"date", "source": the source block, "prompt_set"}, the original provenance of the value
+    (a value that OLD itself took from another job keeps its own). Rows OLD has no llama.cpp value for keep none, and so does a row of
+    prompt_set.PROMPT_METRICS whose value decoded another prompt set than this session's PROMPT_SET (its texts are not the Loom row's: the
+    fill re-measures it, evidence_fill.py). Stops when nothing could be copied."""
     require_valid(old)
     view = gpu_view(old, gpu)
     sessions = (view.get("performance") or {}).get("sessions") or []
     shown = card_metrics(view)
+    sets = row_prompt_sets(view)
     n = 0
     for k, m in metrics.items():
         row, i = shown.get(k, (None, None))
         if not row or row.get("baseline") is None:
+            continue
+        if k in sets and sets[k][1] != prompt_set:
+            print(f"copy_baselines: {k} not copied: the stored llama.cpp value decoded prompt set {sets[k][1]}, this session {prompt_set}")
             continue
         m["baseline"] = row["baseline"]
         if row.get("baseline_runs"):
@@ -1226,6 +1239,8 @@ def copy_baselines(metrics, old, gpu):
                 m[f] = row[f]
         bf = row.get("baseline_from") or {"date": sessions[i]["date"], "source": sessions[i]["source"]}
         m["baseline_from"] = {"date": bf["date"], "source": old["sources"][bf["source"]]}
+        if k in sets:
+            m["baseline_from"]["prompt_set"] = sets[k][1]
         n += 1
     if not n:
         sys.exit(f"{old.get('repo')}: no llama.cpp value on {gpu} to copy: a Loom-only job needs the previous card's table")
@@ -1301,6 +1316,8 @@ def cmd_perf(a):
     samp = sampled_inputs(a)
     loom_rows += samp["loom"]
     llama_rows += samp["llama"]
+    psets = {row_set(r) for r in (loom_rows or llama_rows) if "session_end" not in r}   # the decode texts of the session's rows (prompt_set.py)
+    pset = psets.pop() if len(psets) == 1 else "mixed" if psets else "clock"
     ls, lcount, lacc = loom_sessions(loom_rows, a.c4_loom, a.c4_loom_sampled)
     bs, bcount, _ = loom_sessions(llama_rows, a.c4_llama, a.c4_llama_sampled)
     keep = a.metrics.split(",") if a.metrics else METRIC_KEYS
@@ -1339,7 +1356,7 @@ def cmd_perf(a):
             sys.exit("--baseline-from-info replaces the llama.cpp logs: give a Loom-only job's files")
         if not a.gpu:
             sys.exit("--baseline-from-info needs --gpu (whose table's llama.cpp rows are copied)")
-        copy_baselines(metrics, load_info(a.baseline_from_info), a.gpu)
+        copy_baselines(metrics, load_info(a.baseline_from_info), a.gpu, pset)
     if a.baseline_cache_hits:
         cached_baseline_from(metrics, a.baseline_cache_hits, "gufo" if a.baseline_model else "llama.cpp-" + a.backend.split("-")[0])
     if rows_only:
@@ -1371,6 +1388,8 @@ def cmd_perf(a):
         src.update(power_mode=a.power_mode, power=pw)
     session = {"date": date, "source": src, "runs": runs, "aggregate": "median", "metrics": metrics,
                "programs_sha256": psha}
+    if pset != "clock":
+        session["prompt_set"] = pset
     if samp["name"] and any(k in metrics for k in SAMPLED_KEYS):
         session["sampling"] = samp["name"]   # the one setting of the session's sampled rows (methodology rule 19)
     if not extra:
