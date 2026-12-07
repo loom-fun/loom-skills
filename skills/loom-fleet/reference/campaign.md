@@ -89,8 +89,6 @@ owner decision) and at most once per hour: diff against the last published state
 local HTML copy may update freely. Each publish carries counts, the log, an ETA and scope changes together. (The artifact service allows about
 200 publishes a day.)
 
-Every ETA in a status report or tracker publish comes from `scripts/campaign/eta.py` (measured median and p80 job durations per type and device, the live runner pool, a plan file per card), never from a guess; `eta.py history` prints the duration table.
-
 ## Communication
 
 - Write to a mailbox by appending a dated line to `inbox/<name>.md`. To wait for mail run ONE background command
