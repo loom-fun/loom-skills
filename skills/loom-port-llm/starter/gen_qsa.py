@@ -606,6 +606,26 @@ kernel.def export("qsa_plan") @qsa_plan(%tokens: index) {{
     }}
   }}
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  // The entries past the tile count are token 0 (as gen_llm's g_attention_fallback_list leaves its unused slots):
+  // qsa_attend_tiles reads its tile's entry, and that token's info, before its listed check. Its workgroups reach tile
+  // ntile when packed (qsa.attend.pack: tile = (token / PACK) / (16 / PACK), so a pass of 16 k + r tokens, r >= PACK, has
+  // a tile k = ntile), so the fill runs through entry ntile + 1 (at most tokens - 1). Left unwritten, a stale or
+  // never-written index there can fault the GPU (reported after a cancelled long reply whose prompt cache a follow-up
+  // reuses). Fix by prodbysimo (prodbysimo/Qwen4-35B-A3B-DFlash2-loom-r9700, MIT), extended to the packed grid.
+  %qf_n32 = view.load %ctr[%c3] : view<4xi32> -> i32
+  %qf_n_b = scalar.assume %qf_n32 [range(%qf_n32, 0, {MAX_T // 16})] : i32
+  %qf_n = index.cast %qf_n_b : i32 to index
+  %qf_from = index.add %qf_n, %lane : index
+  %qf_t1 = index.max %tokens, %c1 : index
+  %qf_tm1 = index.sub %qf_t1, %c1 : index
+  %qf_nt1 = index.add %ntile, %c1 : index
+  %qf_to = index.min %qf_nt1, %qf_tm1 : index
+  scf.for %qf_e = [%qf_from to %qf_to step %c256] {{
+    %qf_eb = index.assume %qf_e [range(%qf_e, 0, {MAX_T // 16}), lt(%qf_e, %qf_to)] : index
+    %qf_s_v = index.add %qf_eb, %c1 : index
+    %qf_s = index.assume %qf_s_v [lt(%qf_s_v, %tokens)] : index
+    view.store %c0_i32, %tiles_view[%qf_s] : i32, view<[%tokens]xi32>
+  }}
   %qinfo_view = buffer.view %qinfo[%zero] : buffer -> view<[%tokens]x4xi32>
   %list_view = buffer.view %lists[%zero] : buffer -> view<3x[%tokens]xi32>
   scf.for %t = [%lane to %tokens step %c256] {{
@@ -3816,7 +3836,8 @@ def pack_tiles(geo, t):
   %sub_id = kernel.workgroup.id<x> : index
   %sub = index.assume %sub_id [lt(%sub_id, %sub_count)] : index
   %tile_v = index.div %sub, %csub : index
-  %tile = index.assume %tile_v [lt(%tile_v, %tile_count)] : index
+  %tile_end = index.add %tile_count, %c1 : index
+  %tile = index.assume %tile_v [lt(%tile_v, %tile_end)] : index
   %sub_in = index.rem %sub, %csub : index
 """)
     rep(f"  %cng = index.constant {ng} : index\n", "  %cng = index.constant 1 : index\n")
