@@ -190,10 +190,15 @@ def spec_accept_case(save, rng, mrope, mixed, proposal_counts):
     return c.text()
 
 
-def mtp_prepare_case(save, rng, mrope, mixed):
+def mtp_prepare_case(save, rng, mrope, mixed, alpha=None):
+    """alpha (choice draft.mtp.couple): the draft rows keep alpha x the span's temperature (spans get real temperatures,
+    0 among them) instead of 0."""
     S, T, D, eos = 6, 30, 4, 5
     flags = np.array([2, 0, 2 | 1, 2, 2, 2], np.int32)   # five proposing spans for four drafts: the last is dropped
     meta, rec, ids, tab = _packet(rng, S, T, eos, mixed, mrope, flags=flags, lengths=np.array([3, 2, 4, 1, 5, 2]))
+    if alpha is not None:
+        rec[:, 2] = np.array([0.7, 0.0, 1.0, 0.0, 0.6, 0.3], np.float32).view(np.int32)
+        meta[4:4 + 9 * S] = rec.reshape(-1)
     stride = 8 if mixed else 1
     draft = np.full(4 + 9 * D + (D if mrope else 0), SENT, np.int32)
     dr = draft[4:4 + 9 * D].reshape(D, 9)
@@ -201,7 +206,7 @@ def mtp_prepare_case(save, rng, mrope, mixed):
     k = 0
     for s in range(S):
         if flags[s] & 2 and k < D:
-            dr[k] = rec[s]; dr[k, 0] = 1; dr[k, 2] = 0; dr[k, 4] = k; dr[k, 6] = 1
+            dr[k] = rec[s]; dr[k, 0] = 1; dr[k, 2] = 0 if alpha is None else (np.float32(rec[s, 2:3].view(np.float32)[0]) * np.float32(alpha)).view(np.int32); dr[k, 4] = k; dr[k, 6] = 1
             dids[k] = ids[rec[s, 4] * stride]; slots[k] = rec[s, 4]
             if mrope:
                 draft[4 + 9 * D + k] = tab[s]
@@ -329,7 +334,9 @@ def cases(lib, save, rng, ks="", proposal_counts=False):
         out += [spec_accept_case(save, rng, mrope, mixed, proposal_counts) for mixed in (False, True)]
     if has("g_mtp_prepare"):
         mrope = "%m_tv" in _def(lib, "g_mtp_prepare")
-        out += [mtp_prepare_case(save, rng, mrope, False), mtp_prepare_case(save, rng, mrope, True)]
+        _cpa = re.search(r"%cp_a = scalar\.constant ([0-9.eE+-]+) : f32", _def(lib, "g_mtp_prepare"))   # draft.mtp.couple
+        alpha = float(_cpa.group(1)) if _cpa else None
+        out += [mtp_prepare_case(save, rng, mrope, False, alpha), mtp_prepare_case(save, rng, mrope, True, alpha)]
     if _width(lib, "g_mtp_gather"):
         out.append(mtp_gather_case(save, rng, _width(lib, "g_mtp_gather")))
     if has("g_mtp_advance"):
