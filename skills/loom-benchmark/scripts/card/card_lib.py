@@ -1288,6 +1288,17 @@ def text_errors(label, s, limit):
     return out
 
 
+def note_errors(label, note):
+    """Errors of a gate note {text, url}: one short factual sentence that fits a Markdown table cell (no '|', '<', '>'), and an
+    https URL a Markdown link can hold."""
+    out = text_errors(f"{label}.text", note.get("text"), NOTE_MAX)
+    if re.search(r"[|<>]", note.get("text") or ""):
+        out.append(f"{label}.text: '|', '<' or '>' (a table cell holds plain text)")
+    if note.get("url") is not None and not re.fullmatch(r"https://[^\s()|<>]+", note["url"]):
+        out.append(f"{label}.url: not a plain https URL")
+    return out
+
+
 def free_text_errors(info):
     info = normalize(info)
     errs = []
@@ -1303,9 +1314,7 @@ def free_text_errors(info):
             if g.get("detail"):
                 errs += text_errors(f"{at}.gates.{n}.detail", g["detail"], DETAIL_MAX)
             if g.get("note"):
-                errs += text_errors(f"{at}.gates.{n}.note.text", g["note"].get("text"), NOTE_MAX)
-                if g["note"].get("url") is not None and not re.fullmatch(r"https://\S+", g["note"]["url"]):
-                    errs.append(f"{at}.gates.{n}.note.url: not an https URL")
+                errs += note_errors(f"{at}.gates.{n}.note", g["note"])
     steps = info.get("next_steps") or []
     if steps and info.get("status") != "paused":
         errs.append("info.next_steps: only a paused card (status: paused) shows next steps")

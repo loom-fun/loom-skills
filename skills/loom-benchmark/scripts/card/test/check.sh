@@ -1007,7 +1007,8 @@ sys.exit(bad)" "$C" "$tmp/flint" "$here" \
   && echo "OK   card text: caveats are short factual lines, rendered cards carry no narrative" \
   || { echo "FAIL card text: narrative in free text or in a rendered card"; bad=1; }
 # a gate note (make_info.py gates --note/--note-url): one plain sentence with its evidence link, shown in the gate's result cell and
-# kept by --from-info; a note of two sentences, a note URL without a note and a note on an unknown gate are refused
+# kept by --from-info; a note of two sentences or with '|', a URL with ')', a URL without a note, a repeated note, a note on an unknown
+# gate or on a gate the files lack, and a note without '=' are refused
 mkdir -p "$tmp/gnote"; cp -r "$F/pkg/." "$tmp/gnote/"
 NOTE="1 of 24 prompts differs from llama.cpp; accuracy against a full-precision reference is slightly better than llama.cpp's"
 py "$C/make_info.py" gates "$F/evidence/gates.json" "${SRC[@]}" --source-kind devlab --run 3003 --note "compare=$NOTE" \
@@ -1022,6 +1023,11 @@ py "$C/make_info.py" gates "$F/evidence/gates.json" "${SRC[@]}" --source-kind de
   && ! py "$C/make_info.py" gates "$F/evidence/gates.json" "${SRC[@]}" --note "compare=One fact. Another fact." -o "$tmp/gnote_bad.json" 2>/dev/null \
   && ! py "$C/make_info.py" gates "$F/evidence/gates.json" "${SRC[@]}" --note-url compare=https://example.org -o "$tmp/gnote_bad.json" 2>/dev/null \
   && ! py "$C/make_info.py" gates "$F/evidence/gates.json" "${SRC[@]}" --note "nosuch=A fact" -o "$tmp/gnote_bad.json" 2>/dev/null \
+  && ! py "$C/make_info.py" gates "$F/evidence/gates.json" "${SRC[@]}" --note "compare=x | y holds" -o "$tmp/gnote_bad.json" 2>/dev/null \
+  && ! py "$C/make_info.py" gates "$F/evidence/gates.json" "${SRC[@]}" --note "compare=A fact" --note-url "compare=https://e.org/a)b" -o "$tmp/gnote_bad.json" 2>/dev/null \
+  && ! py "$C/make_info.py" gates "$F/evidence/gates.json" "${SRC[@]}" --note "compare=A fact" --note "compare=B fact" -o "$tmp/gnote_bad.json" 2>/dev/null \
+  && ! py "$C/make_info.py" gates "$F/evidence/gates.json" "${SRC[@]}" --note "kernel_tests=A fact" -o "$tmp/gnote_bad.json" 2>/dev/null \
+  && ! py "$C/make_info.py" gates "$F/evidence/gates.json" "${SRC[@]}" --note "compare" -o "$tmp/gnote_bad.json" 2>/dev/null \
   && echo "OK   gate note: shown once in the gate's result cell with its link, kept by --from-info; bad notes refused" \
   || { echo "FAIL gate note: not shown, not kept or a bad note accepted"; bad=1; }
 # loom-dev's summarize_info.py (the website's reader, vendored in contract/ with its source commit) reads the golden cards

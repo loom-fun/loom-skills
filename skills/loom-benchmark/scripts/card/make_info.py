@@ -147,7 +147,7 @@ from card_lib import (DEFAULT_GPU, DRAFTED_ROWS, EVIDENCE_ID, GREEDY_OF, SAMPLED
                       programs_sha256, require_valid, gpu_preset, gpu_preset_name, with_fit_preset, served_context, fit_served_context, upstream_facts, with_gate_features, sampling_gate_failures, write_json,
                       SERVE_HEADROOM, registry, fit_rows, non_targets, load_device_results, validate_device_results, with_device_preset, DEVICE_RESULTS_ID, card_serve_args, quick_start, serves, preset_serve, preset_quick_start,
                       historical_xsj_gate, xsj_enabled, xsj_evidence_errors, xsj_measurement_errors, xsj_vulkan_comparison_errors,
-                      CAVEAT_MAX, DEVICE_RESULTS_DIR, text_errors, GATE_NAMES, NOTE_MAX)
+                      CAVEAT_MAX, DEVICE_RESULTS_DIR, text_errors, GATE_NAMES, note_errors)
 
 
 # ---------------------------------------------------------------- sources
@@ -1496,29 +1496,34 @@ def cmd_devices(a):
         print("no device results files")
 
 
-def gate_note(a, name):
-    """--note GATE=TEXT [--note-url GATE=URL]: a reviewed plain-language note the card shows in the gate's result cell (one factual
-    sentence, card_lib.NOTE_MAX characters; the URL is the evidence behind it)."""
-    texts = dict(x.split("=", 1) for x in a.note or [])
-    urls = dict(x.split("=", 1) for x in a.note_url or [])
-    for k in set(texts) | set(urls):
-        if k not in GATE_NAMES:
-            sys.exit(f"--note/--note-url: unknown gate {k!r}")
-    if name not in texts:
-        if name in urls:
-            sys.exit(f"--note-url {name}: no --note {name}=TEXT")
-        return {}
-    url = urls.get(name)
-    if url is not None and not re.fullmatch(r"https://\S+", url):
-        sys.exit(f"--note-url {name}: not an https URL")
-    errs = text_errors(f"--note {name}", texts[name], NOTE_MAX)
+def gate_notes(a):
+    """--note GATE=TEXT [--note-url GATE=URL]: {gate: {text, url}}, reviewed plain-language notes the card shows in the gates' result
+    cells (card_lib.note_errors: one factual sentence; the URL is the evidence behind it)."""
+    def pairs(opt, xs):
+        out = {}
+        for x in xs or []:
+            k, sep, v = x.partition("=")
+            if not sep or not k or not v:
+                sys.exit(f"{opt} {x!r}: expected GATE=VALUE")
+            if k not in GATE_NAMES:
+                sys.exit(f"{opt}: unknown gate {k!r}")
+            if k in out:
+                sys.exit(f"{opt}: {k} given twice")
+            out[k] = v
+        return out
+    texts, urls = pairs("--note", a.note), pairs("--note-url", a.note_url)
+    if set(urls) - set(texts):
+        sys.exit(f"--note-url {', '.join(sorted(set(urls) - set(texts)))}: no --note for that gate")
+    notes = {k: {"text": t, "url": urls.get(k)} for k, t in texts.items()}
+    errs = [e for k, n in notes.items() for e in note_errors(f"--note {k}", n)]
     if errs:
         sys.exit("; ".join(errs))
-    return {"note": {"text": texts[name], "url": url}}
+    return notes
 
 
 def cmd_gates(a):
     src, psha = measurement_identity(a)
+    notes = gate_notes(a)
     out, spec_date, logs = [], None, [a.spec_log] if a.spec_log else []
     for path in a.files:
         gs, time, level = gates_from_file(path, a.time, a.level)
@@ -1526,12 +1531,15 @@ def cmd_gates(a):
             sys.exit(f"{path}: no timestamp in the file; pass --time")
         for n, st, detail in gs:
             out.append({"name": n, "status": st, "level": None if n == "kernel_tests" else level, "time": time,
-                        "source": src, "detail": detail, "programs_sha256": psha, **gate_note(a, n)})
+                        "source": src, "detail": detail, "programs_sha256": psha, **({"note": notes[n]} if n in notes else {})})
             if n == "spec":
                 spec_date = time[:10]
         if not a.spec_log:
             d = os.path.dirname(os.path.abspath(path))
             logs += [os.path.join(d, "gates_spec.log"), path if path.endswith(".out") else os.path.join(d, "gates.out")]
+    missing = set(notes) - {g["name"] for g in out}
+    if missing:
+        sys.exit(f"--note: {', '.join(sorted(missing))} not in the gate files")
     ev = {"evidence": EVIDENCE_ID, **gpu_key(a, src), "gates": out}
     acc = acceptance(logs) if spec_date and a.source_kind in PERF_SOURCE_KINDS else None
     if acc is not None:

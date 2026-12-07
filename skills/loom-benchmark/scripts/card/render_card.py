@@ -1232,7 +1232,7 @@ def render(d):
         if key not in ev:
             ev.append(key)
         res = (f"{YES} pass" if gt["status"] == "pass" else f"{NO} fail")
-        note = gt.get("note")
+        note = gt.get("note")   # shown with a current pass or fail only: a stale cell says the gate was not re-run
         return res + (f" ({gt['detail']})" if gt["detail"] else "") + f" {mark(ev.index(key) + 1)}" + (
             f"<br>{note['text']}" + (f" ([evidence]({note['url']}))" if note.get("url") else "") if note else "")
     for name, desc in GATES:
