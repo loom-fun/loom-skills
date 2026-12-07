@@ -1,7 +1,7 @@
 """Throughput on fixed workloads, for Loom or llama.cpp (same prompts both sides).
 
 usage: python perf.py URL LABEL [--kind loom|llama|vllm|gufo] [--model MODEL_ID] [--long] [--log perf_log.jsonl] [--reverted]
-                     [--no-campaign] [--repeat-rows N] [--seed S] [--decode-32k-tokens N] [--sampling NAME]
+                     [--no-campaign] [--repeat-rows N] [--prompts-2k N] [--seed S] [--decode-32k-tokens N] [--sampling NAME]
 Every run appends one row to --log (also with --no-campaign, which only skips the optimization campaign's
 requirements and tracking: make_info.py perf and devlab_perf.sh read those rows).
 
@@ -9,13 +9,14 @@ Metrics (greedy unless --sampling, real-text documents). Decode prompts are FIXE
 every run, session, engine, build and sampling mode decodes the same texts, so drafting acceptance compares like for like.
 out["cached_tokens"] logs the prompt tokens a server reported reusing; a Loom / vLLM / Gufo decode request whose prompt the
 server served mostly from its cache (a second run on one server resends the same texts) is not counted (out["cache_hits"]):
-a resumed tail is recomputed with other kernels and can change the continuation. Prefill prompts carry a fresh clock nonce,
-so no cache serves them:
+a resumed tail is recomputed with other kernels and can change the continuation. Prefill prompts always carry a fresh clock nonce
+(also under --seed S), so no cache serves them:
   decode_tps        300-token essay from a short prompt
   prefill[]         ~1k and ~2k-token documents, max_tokens=4: prompt_tokens / TTFT,
                     median (and min/max) of --repeats runs; single samples vary up to 2x
-  decode_tps_2k     256-token generation after a 2k document (decode with KV in use), on PERF_2K_PROMPTS (4) different
-                    fixed prompts per run (at least --repeat-rows): the row is their median (rule 5); out["samples"]["decode_2k"]
+  decode_tps_2k     256-token generation after a 2k document (decode with KV in use), on --prompts-2k (default PERF_2K_PROMPTS, 4)
+                    fixed prompts per run, each a different document under a different instruction (prompt_set.DECODE_2K; at least
+                    --repeat-rows): the row is their median (rule 5); out["samples"]["decode_2k"]
                     holds each, out["mean"] / out["se"]["decode_2k"] the mean across the prompts and the standard error of that
                     mean, out["acceptance_samples"] each prompt's acceptance
   --long: prefill 8k/16k/32k documents and decode_tps_32k (128 tokens after 32k). A long request the server
@@ -41,8 +42,10 @@ Completion tokens: every timed decode request logs the tokens it generated (out[
                     same prompts, so an A/B of two builds of one model program compares the same texts. Greedy drafting
                     acceptance depends on the text: with clock nonces, 32k acceptance of one package spread 0.30-0.51 across
                     sessions on BOTH SDKs (SDK 0.3.0 uplift, Dec 2026) and a median of 3 flagged noise as a regression.
-                    An explicit S also fixes the prefill prompts. `--seed clock`: every prompt with a fresh clock nonce (opt-in;
+                    `--seed clock`: every prompt with a fresh clock nonce (opt-in;
                     its rows pair with nothing). A row logs its set in out["prompt_set"].
+--prompts-2k N    decode_2k prompts per run (default PERF_2K_PROMPTS): a slow model's job runs fewer (methodology rule 5, job
+                    "prompts_2k" from card_lib.sampling_plan), every engine of the job alike
 --decode-32k-tokens N  tokens generated after the 32k document (default 128, the workload every card row and its
                     llama.cpp baseline use: a diagnostic only, a card row must keep 128)
 Warm-up (untimed, logged as warmup_decode_tps): the timed decode request itself with another nonce, so every path
@@ -77,7 +80,7 @@ import requests
 
 from bench_common import acceptance_between, doc, long_prompt, perf_metrics, server_draft_counters, stream, thinking_extra
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # prompt_set.py beside this script, also when run by path (runpy)
-from prompt_set import PERF_2K_PROMPTS, PERF_PROMPT_SET  # noqa: E402
+from prompt_set import DECODE_2K, ESSAY, PERF_2K_PROMPTS, PERF_PROMPT_SET, decode_2k_prompt  # noqa: E402
 
 
 def decode_context_sizes(value):
@@ -111,11 +114,15 @@ ap.add_argument("--repeat-rows", type=int, default=1,
                      "row's value, every repeat is logged in out['samples']")
 ap.add_argument("--thinking", default="off", choices=["off", "on", "template"],
                 help="chat_template_kwargs.enable_thinking sent to BOTH engines (template: send nothing)")
+ap.add_argument("--prompts-2k", type=int, default=PERF_2K_PROMPTS, help="decode_2k prompts per run (default: prompt_set.PERF_2K_PROMPTS; "
+                "a slow model's job: fewer, methodology rule 5)")
 ap.add_argument("--seed", default=None, help="the decode prompts' nonce (default: prompt_set.PERF_PROMPT_SET; clock: a fresh "
-                "clock nonce for every prompt); an explicit seed also fixes the prefill prompts")
+                "clock nonce for every prompt); prefill prompts always carry a fresh clock nonce")
 ap.add_argument("--decode-32k-tokens", type=int, default=128, help="tokens generated after the 32k document (default 128)")
 ap.add_argument("--sampling", default=None, help="decode under this sampling setting (t1_p0.95_k20), fixed seed; default greedy")
 a = ap.parse_args()
+if a.prompts_2k < 1:
+    ap.error("--prompts-2k must be at least 1")
 if a.sampling and not a.no_campaign:
     ap.error("--sampling measures card rows (decode_sampled ...), not campaign targets: add --no-campaign")
 SAMP = {}
@@ -163,13 +170,12 @@ def run(content, max_tokens):
     return t["prompt_n"], t["prompt_per_second"], t["predicted_per_second"], d["usage"]["completion_tokens"]
 
 
-ESSAY = "Write a detailed 300-word essay about the history of the printing press."
 out = {"label": a.label, "kind": a.kind, "time": time.strftime("%Y-%m-%d %H:%M:%S"), "thinking": a.thinking}
 if a.sampling:
     out["sampling"] = a.sampling
 CLOCK = a.seed == "clock"
 nonce = str(time.time()) if CLOCK else f"seed {a.seed or PERF_PROMPT_SET}"   # the decode prompts' nonce
-pnonce = nonce if a.seed not in (None, "clock") else str(time.time())        # the prefill prompts': fresh unless --seed S fixes them
+pnonce = str(time.time())   # the prefill prompts': always fresh (a fixed prefill text would be served from a prefix cache)
 out["prompt_set"] = "clock" if CLOCK else a.seed or PERF_PROMPT_SET
 # warm-up (untimed): the first timed request's own shape, another nonce (no prefix-cache hit on the timed prompt)
 out["warmup_decode_tps"] = round(run(f"[warm-up {nonce}] " + ESSAY, 300)[2], 2)
@@ -288,15 +294,14 @@ else:
     if not a.sampling:
         out["prefill"] = []
     for n in () if a.sampling else (1000, 2000):  # short prefills are noisy (scheduling, clocks): median of a.repeats fresh-nonce runs
-        # n in the tag: doc(1000) is a byte prefix of doc(2000), so with a fixed --seed the 1k and 2k prompts of one i
-        # would share ~1000 tokens a prefix cache could serve to the 2k request
-        samples = [run(f"[{pnonce} {n} {i} {random.random() if a.seed in (None, 'clock') else ''}] Summarize this documentation in one sentence.\n\n" + doc(n), 4) for i in range(a.repeats)]
+        # n and a random number in the tag: doc(1000) is a byte prefix of doc(2000), so no two prompts share a cacheable prefix
+        samples = [run(f"[{pnonce} {n} {i} {random.random()}] Summarize this documentation in one sentence.\n\n" + doc(n), 4) for i in range(a.repeats)]
         pps = sorted(x[1] for x in samples)
         out["prefill"].append({"prompt_tokens": samples[0][0], "prefill_tps": round(pps[len(pps) // 2], 1),
                                "min": round(pps[0], 1), "max": round(pps[-1], 1), "n": len(pps)})
     out["decode_tps_2k"] = repeats("decode_tps_2k", "decode_2k",
-                                   lambda i: f"[{nonce} ctx{'' if i == 0 else i}] Write a long, detailed essay discussing this documentation.\n\n" + doc(2000),
-                                   lambda c: decode("decode_tps_2k", c, 256), max(PERF_2K_PROMPTS, a.repeat_rows))
+                                   lambda i: decode_2k_prompt(i % len(DECODE_2K), nonce if i < len(DECODE_2K) else f"{nonce}.{i // len(DECODE_2K)}", doc),
+                                   lambda c: decode("decode_tps_2k", c, 256), max(a.prompts_2k, a.repeat_rows))
     if out["decode_tps_2k"] is not None:
         out["decode_tps_2k"] = round(out["decode_tps_2k"], 2)
 for k, v in list(out.items()):

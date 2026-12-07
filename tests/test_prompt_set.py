@@ -2,6 +2,7 @@
 of another set is not copied beside a Loom row (make_info.py copy_baselines) and a cached row records the set its workload names."""
 import contextlib
 import copy
+import hashlib
 import io
 import json
 import os
@@ -17,16 +18,51 @@ SCRIPTS = os.path.join(ROOT, "skills", "loom-benchmark", "scripts")
 sys.path.insert(0, SCRIPTS)
 sys.path.insert(0, os.path.join(SCRIPTS, "card"))
 import make_info  # noqa: E402
-from prompt_set import PERF_2K_PROMPTS, PERF_PROMPT_SET  # noqa: E402
+import prompt_set  # noqa: E402
+from prompt_set import DECODE_2K, PERF_2K_PROMPTS, PERF_PROMPT_SET  # noqa: E402
 
 FIXTURE = os.path.join(SCRIPTS, "card", "test", "r9700_preset", "expected", "info.json")
+DATA = os.path.join(ROOT, "skills", "loom-benchmark", "data")
+
+
+def real_doc(n):
+    """bench_common.doc without importing it (the perf.py tests stub bench_common): the stored documents, a smaller size a prefix of 2k's."""
+    path = os.path.join(DATA, f"doc_{n}.txt")
+    return open(path, encoding="utf-8").read() if os.path.exists(path) else open(os.path.join(DATA, "doc_2000.txt"), encoding="utf-8").read()[:n * 4]
+
+
+# PERF_PROMPT_SET -> sha256 of every decode text the set renders (prompt_set.decode_prompts under the set's nonce). A new entry goes with a
+# new set name: change a text, an instruction, a document or the order and this fails until PERF_PROMPT_SET is bumped (and the entry added)
+PINNED = {"p4": "91b3a9a144b31f1c25c7f45a032cf828d8e99050242e5cb7f5a3239023060503"}
+
+
+def rendered_hash(nonce):
+    import bench_common
+    return hashlib.sha256("\x00".join(prompt_set.decode_prompts(nonce, bench_common.doc, bench_common.long_prompt)).encode()).hexdigest()
+
+
+class PromptTextPin(unittest.TestCase):
+    def test_the_set_name_pins_its_texts(self):
+        self.assertIn(PERF_PROMPT_SET, PINNED, "a new prompt set needs its PINNED entry")
+        self.assertEqual(rendered_hash(f"seed {PERF_PROMPT_SET}"), PINNED[PERF_PROMPT_SET],
+                         "the decode texts changed: bump prompt_set.PERF_PROMPT_SET and pin the new hash")
+
+    def test_the_2k_prompts_are_different_documents_and_instructions(self):
+        import bench_common
+        texts = [prompt_set.decode_2k_text(i, bench_common.doc) for i in range(len(DECODE_2K))]
+        self.assertGreaterEqual(len(DECODE_2K), PERF_2K_PROMPTS)
+        self.assertEqual(len({t[:200] for t in texts}), len(texts))   # different documents, not one text behind several nonces
+        self.assertEqual(len({i for i, _ in DECODE_2K}), len(DECODE_2K))   # and different instructions
+        size = len(bench_common.doc(2000))
+        for t in texts:
+            self.assertTrue(0.9 * size <= len(t) <= size, len(t))   # each ~2k tokens
 
 
 class PerfPrompts(unittest.TestCase):
     def run_perf(self, *extra, quiet=True, cache_n=0, cached=3):
-        prompts = []
+        prompts, self.texts = [], []
         bench = types.ModuleType("bench_common")
-        bench.doc = lambda size: "x" * size
+        bench.doc = real_doc
         bench.long_prompt = lambda metric, nonce: f"[{nonce}] long"
         bench.thinking_extra = lambda setting: {}
         bench.server_draft_counters = lambda url: {}
@@ -34,12 +70,14 @@ class PerfPrompts(unittest.TestCase):
 
         def stream(url, model, messages, max_tokens, extra):
             prompts.append(messages[0]["content"].split("]")[0] + "]")
+            self.texts.append(messages[0]["content"])
             return {"status": 200, "prompt_tokens": 40, "cached_tokens": cached, "ttft": 1, "decode_tps": 50 + len(prompts), "tokens": max_tokens}
         bench.stream = stream
         requests = types.ModuleType("requests")   # llama.cpp: its server-side timings
 
         def post(url, headers, json):
             prompts.append(json["messages"][0]["content"].split("]")[0] + "]")
+            self.texts.append(json["messages"][0]["content"])
             t = {"prompt_n": 40, "prompt_per_second": 400.0, "predicted_per_second": 50.0, "cache_n": cache_n}
             return types.SimpleNamespace(status_code=200, text="", json=lambda: {"timings": t, "usage": {"completion_tokens": json["max_tokens"]}})
         requests.post = post
@@ -93,8 +131,11 @@ class PerfPrompts(unittest.TestCase):
             self.assertNotIn("--run", line, kind)
             self.assertNotIn("--seed", line, kind)
         # each run of a multi-run step gets a fresh server (no state of run 1's identical texts: a prefix cache, ngram-mod's pool)
-        for restart in ('serve_alone "$p1" || break', 'LSPEC=; llama_up', 'VLLM_MODE=; vllm_up on', 'GUFO_MODE=; gufo_up on'):
-            self.assertIn(f'if [ "$i" -gt 1 ]; then {restart}', sh)
+        for restart in ('serve_alone "$p1"', 'LSPEC=; llama_up "${p3:-}"', 'VLLM_MODE=; vllm_up on', 'GUFO_MODE=; gufo_up on'):
+            self.assertIn(f'if [ "$i" -gt 1 ]; then {restart} || {{ rf=$i; break; }}; fi', sh)   # a failed restart: an ERROR, no cache entry
+        self.assertEqual(sh.count('[ -n "$rf" ] && {'), 4)
+        for line in (x for x in sh.splitlines() if '"$B/perf.py"' in x and "--repeat-rows" in x):
+            self.assertIn('${p2k:+--prompts-2k "$p2k"}', line)   # a slow model's prompt count, every engine alike
         decode = lambda prompts: tuple(p for p in prompts if "ctx" in p or p.startswith("Write a detailed"))
         texts = {decode(self.run_perf("--kind", "llama" if k == "llama" else "loom")[0]) for k in runs}
         self.assertEqual(len(texts), 1, texts)
@@ -108,6 +149,21 @@ class PerfPrompts(unittest.TestCase):
         with contextlib.redirect_stdout(buf):
             self.run_perf("--kind", "llama", quiet=False, cache_n=10)
         self.assertEqual(buf.getvalue().count("from its cache"), 2 * (PERF_2K_PROMPTS + 1))   # any cached token warns (cache_prompt is false)
+
+    def test_distinct_2k_prompts_and_the_slow_count(self):
+        self.run_perf()
+        dec = [t for t in self.texts if "ctx2k" in t]
+        self.assertEqual(len(set(dec)), PERF_2K_PROMPTS)
+        self.assertEqual(len({t.split("\n\n", 1)[1][:200] for t in dec}), PERF_2K_PROMPTS)   # different documents
+        _, row = self.run_perf("--prompts-2k", "2")
+        self.assertEqual(len(row["samples"]["decode_2k"]), 2)
+        self.assertEqual([t for t in self.texts if "ctx2k" in t], dec[:2])   # the set's first two: a prefix of the full set
+
+    def test_seed_keeps_prefill_fresh(self):
+        self.run_perf("--seed", "x")
+        a = [t for t in self.texts if "Summarize" in t]
+        self.run_perf("--seed", "x")
+        self.assertFalse(set(a) & {t for t in self.texts if "Summarize" in t})
 
     def test_clock_is_opt_in(self):
         _, row = self.run_perf("--seed", "clock")

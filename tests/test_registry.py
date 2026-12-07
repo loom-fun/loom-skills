@@ -200,6 +200,7 @@ class Methodology(unittest.TestCase):
         self.assertIn(f"`perf.py --repeat-rows {s['fast_repeat_rows']}`", self.MD)
         self.assertIn(f"every other model, and every other row, {s['normal']} sessions", self.MD.replace("\n   ", " "))
         self.assertEqual(s["repeat_rows"], ["decode_2k", "decode_32k", "prefill_8k"])
+        self.assertIn(f"published or expected decode below {s['slow_decode_tps']} tok/s: {s['slow_prompts_2k']}", self.MD.replace("\n   ", " "))
         self.assertIn("decode_2k, decode_32k and prefill_8k three times", self.MD.replace("\n   ", " "))
         self.assertIn(f"{self.M['sequential']['start_sessions_per_side']}+{self.M['sequential']['start_sessions_per_side']} sessions to "
                       f"{self.M['sequential']['extend_to']}+{self.M['sequential']['extend_to']}", self.MD)
@@ -214,6 +215,8 @@ class Methodology(unittest.TestCase):
         self.assertEqual((card_lib.FAST_DECODE_TPS, card_lib.SESSIONS, card_lib.SESSIONS_FAST, card_lib.REPEAT_FAST), (100, 3, 6, 3))
         self.assertEqual(card_lib.sampling_plan(150), (6, 3))
         self.assertEqual(card_lib.sampling_plan(50), (3, 1))
+        self.assertEqual((card_lib.SLOW_DECODE_TPS, card_lib.SLOW_PROMPTS_2K), (20, 2))
+        self.assertEqual([card_lib.prompts_2k(v) for v in (None, 0, 5, 19.9, 20, 150)], [None, None, 2, 2, None, None])
         self.assertEqual(registry.band("c4"), registry.band("streams4"))
         self.assertEqual(registry.band("prefill_32k"), 0.02)
         self.assertEqual(registry.band("something_new"), self.M["default_band"])

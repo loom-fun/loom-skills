@@ -78,6 +78,19 @@ class SamplingMetadata(unittest.TestCase):
         self.assertEqual(job['steps'].count('perf:fun:1'), 6)
         self.assertFalse(any(s.startswith('extend:') for s in job['steps']))
 
+    def test_slow_model_jobs_run_fewer_2k_prompts(self):
+        for main, gpu in ((ab_jobs.main, 'strix-halo'), (ab_jobs.main, 'radeon-r9700'), (device_jobs.main, 'radeon-r9700')):
+            for rate, want in ((10.0, card_lib.SLOW_PROMPTS_2K), (60.0, None)):
+                with self.subTest(generator=main.__module__, gpu=gpu, rate=rate):
+                    card = metadata(rate)
+                    card['devices']['radeon-r9700'] = card['devices']['strix-halo']
+                    output = io.StringIO()
+                    with mock.patch('urllib.request.urlopen', return_value=io.BytesIO(json.dumps(card).encode())), \
+                            contextlib.redirect_stdout(output):
+                        main(['--device', gpu, '--preset', 'iterate', SLUG])
+                    job, = json.loads(output.getvalue())['jobs']
+                    self.assertEqual(job.get('prompts_2k'), want)
+
     def test_actual_target_gpu_controls_classification(self):
         card = metadata(60.0)
         card['devices']['radeon-r9700'] = metadata(300.0)['devices']['strix-halo']
