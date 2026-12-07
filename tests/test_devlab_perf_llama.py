@@ -47,7 +47,7 @@ printf '%s\\n' "$@" > "$LLAMACPP_ARGS_FILE"
         shell='\n'.join(f'export {k}={shlex.quote(v)}' for k,v in values.items())+'\n'
         shell += line('q()')+'\n'+line('lkv=')+'\n'+line('lvkv=')+'\n'
         shell += 'step() { :; }\nhf_sub() { printf "%s\\n" "$1"; }\ngufo_down() { :; }\nmem_guard() { :; }\n'
-        shell += function('llama_up')+'\nllama_up\n'
+        shell += function('llama_spec_raw')+function('llama_up')+'\nllama_up\n'
         result = subprocess.run(['bash','-c',shell],capture_output=True,text=True)
         argv=(root/'argv').read_text().splitlines() if (root/'argv').exists() else None
         spec=(root/'spec').read_text().strip() if (root/'spec').exists() else None
@@ -112,7 +112,7 @@ for k in range(runs):
             env = dict(os.environ, T=sys.executable, B=tmp, out=tmp,
                        lurl='http://unused', TH='off', bkt='-vulkan.perslot.nodraft',
                        LSPEC='vulkan.perslot.nodraft|', p1='', s='llamac4')
-            script = 'declare -A res\nllama_up() { :; }\nstep() { :; }\n'
+            script = 'declare -A res\nllama_up() { :; }\nstep() { :; }\nbc_llama() { BCOK=0; }\nbc_try() { return 1; }\nbc_snap() { :; }\nbc_save() { :; }\n'
             script += 'for round in 1 2 3; do\ncase "$s" in\n' + fragment + 'esac\ndone\n'
             result = subprocess.run(['bash','-c',script],env=env,capture_output=True,text=True)
             self.assertEqual(result.returncode,0,result.stderr)

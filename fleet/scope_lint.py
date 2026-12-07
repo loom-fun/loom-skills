@@ -31,7 +31,7 @@ Checks (exit 1 and one precise message per violation):
   5 kb lint   `kb.py lint --base MB --head HEAD` on the head tree: structure, and the freshness of the skills/**.md lines the PR
               adds (no dates, run ids, history or unconditioned verdicts; skills/loom-kb/method/review.md)
 
---local: BASE = merge-base of HEAD with origin/refactor (else origin/r9700, else origin/main); HEAD = the working tree (HEAD plus uncommitted changes and new files); when
+--local: BASE = merge-base of HEAD with origin/main (pass --base for another branch); HEAD = the working tree (HEAD plus uncommitted changes and new files); when
 a change can affect programs and no --impact is given, builds the fleet at both (CPU, ~2 min) with fleet/build_fleet.py.
 Stdlib only (--local building the fleet needs gguf numpy jinja2 pyyaml: checked up front, fleet/preflight.py). Imports skills/loom-kb/resolve.py when the tree has it (the matcher of the router and the build), else a built-in
 copy of its documented match semantics.
@@ -598,10 +598,9 @@ def markdown(res):
 
 
 def local_base(repo):
-    for ref in ("origin/refactor", "origin/r9700", "origin/main"):
-        if subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "-q", ref], capture_output=True).returncode == 0:
-            return ref
-    raise SystemExit("--local: none of origin/refactor, origin/r9700, origin/main exists; pass --base")
+    if subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "-q", "origin/main"], capture_output=True).returncode == 0:
+        return "origin/main"
+    raise SystemExit("--local: origin/main does not exist; pass --base")
 
 
 def local_head(repo):

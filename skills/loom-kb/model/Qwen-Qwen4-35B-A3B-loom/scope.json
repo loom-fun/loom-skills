@@ -41,6 +41,18 @@
     "draft.gate.occ_depth": 1
    },
    "evidence": "DevLab R9700 run 47605853027 (job s15-r9700-qwen4), the R9700 preset (4 rows, 262144 context, elastic), c4_steady 4 streams interleaved s15d/s15 (s15d = s15 built with SPEC_OCC_DEPTH=1): gated, anchors only at 4 streams, 326.5-332.9 tok/s (12 runs, median 328.6); draft.gate.occ_depth 1 (4 spans x 2 tokens, MTP proposals one round) 368.4-376.6 (9 runs, median 372.0, acceptance 0.61-0.65), +13 %. The live card 7b187d51 in the same job: 324.3-329.9. Exact: the verify pass keeps every accepted token (the Strix Halo rule's evidence: 4 concurrent greedy streams give the gated build's text token for token); single-stream programs unchanged by occ_depth."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "decode.hc.fused": 4,
+    "decode.mv.q8_k512_rows": 2
+   },
+   "evidence": "qwen4-strix-dechc lane, local Strix Halo 123 W, two rounds interleaved base/new/new/base vs the same branch with both off: decode 83.77 -> 84.44 (+0.8 %), decode_2k 89.69 -> 90.15 (+0.5 %), decode_32k 71.93 -> 72.30 (+0.5 %), c4 187.5 -> 184.8 (noise: 4-stream packets exceed 4 tokens and run the chain; per-run 173-191). HAL drafted decode: busy 26.31 -> 25.86 ms/step, HC mixers 3.02 -> 2.85 ms/step (g_hc_dna_q8 13.8 us vs down 12.5 + act 2.1; g_hc_upm_q8 14.8 vs up 13.1 + mix 2.9), shared-expert down 329 -> 304 us/step, 1540 -> 1381 dispatches/step. Exact: kernel cases hcfx_{post,pp}_t1..t4 bitwise against the chain on a real mixer, hcfx_negrev_negcontrol FAILs, shexp down cases PASS; greedy text identical. The R9700 set is not keyed: unmeasured there. At draft depth 2 on the s15 stack (merged 168bdee2 vs both keys off, local Strix Halo, one ABAB round, perf.sh C4=1): decode 91.08 -> 91.30, decode_2k 96.93 -> 96.57 (tie, per-run spread about 1.5 %), decode_32k 76.85 -> 78.25 (+1.8 %), c4 189.1 -> 191.6 (+1.3 %); HAL drafted decode HC mixers 4.75 -> 4.60 ms/step; kernel tests hcfx_post_t1..t4, hcfx_pp_t1..t4 bitwise, hcfx_negrev_negcontrol fails; greedy text identical. Kernel (2048x512 t4, cold weights, Strix Halo 85 W): Q4_K 5.40 -> 4.50 us, Q6_K 7.04 -> 5.92 us at R2 (R4 / R8 slower; K = 2048 x 512 and K = 4096 x 2048 rows stay best at R1)."
   }
  ]
 }
