@@ -1,0 +1,57 @@
+{
+ "scope": "model/Qwen4-35B-A3B-UD-Q4_K_XL-loom",
+ "match": {
+  "slug": [
+   "Qwen4-35B-A3B-UD-Q4_K_XL-loom"
+  ]
+ },
+ "owner": "kb",
+ "choices": [
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "moe.prefill.ws128.formats": true
+   },
+   "evidence": "The UD mixes put routed experts in Q5_K (UD-Q4_K_XL gate/up of layers 24-39, down of layers 0-15), Q6_K gate/up (UD-Q6_K_XL) and Q8_0 (UD-Q8_K_XL): without this choice those layers leave the ws128 weight-stationary prefill for the f16 chain, whose xpad build asserts. The ws128 Q5_K / Q8_0 decodes are gen_gemm.dequant16's formulas; kernel tests moe_ws128_* (against the f16 chain, bit-exact) and moe_ws128_fmt_negcontrol_* (corrupted format bytes must FAIL) on Strix Halo."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "exec.context_capacity": 196608,
+    "exec.pool_capacity": 196608,
+    "exec.prefill_capacity": 1024,
+    "exec.rows": 4,
+    "exec.draft_depth": 3,
+    "exec.cache_target_bytes": 0
+   },
+   "evidence": "Sized on DevLab R9700 at --memory_bytes=33800000000, elastic (Q4_K_M's R9700 budget): the full-context request completes at 196608 positions (run 47691031915: 196520 tokens) and is refused with 503 'retained state leaves insufficient completion capacity' at 229376 (run 47692279620) and 262144 (run 47686466064). This mix holds 24.7 GB outside the streamed n-gram table against Q4_K_M's 21.9 GB (Q8_0 dense tensors, Q5_K/Q6_K experts), so it serves less than Q4_K_M's 262144. The rest of the design is that card's (streamed table, compact QSA cache, split selection, prefill 1024, 4 rows for the agent gate, no automatic caches)."
+  },
+  {
+   "when": {},
+   "set": {
+    "vision.r9700_set": true,
+    "vision.r9700_max_tokens": 1024
+   },
+   "evidence": "Image input on the R9700 program set. DevLab R9700 (memory_bytes 33.8e9 elastic, drafting, context 32768): the vision gate passes all 6 images on a fresh server (run 47385968057, also at 24576 / 16384 and without drafting). A 1024-token image budget (every gate image is at most 768 tokens) cuts the encoder scratch 2.08 -> 0.53 GiB. Under the full gate suite the elastic backing crashes the server (DATA_LOSS gpu.event_wait / memory_reservation_detach, run 47392126553, text-only too: ROCm/hrx-system#3624). Final run 47404774096 with this rule: every full gate passes at context 32768 (vision included), no crash."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "draft.gate.occ_depth": 1
+   },
+   "evidence": "DevLab R9700 run 47605853027 (job s15-r9700-qwen4), the R9700 preset (4 rows, 262144 context, elastic), c4_steady 4 streams interleaved s15d/s15 (s15d = s15 built with SPEC_OCC_DEPTH=1): gated, anchors only at 4 streams, 326.5-332.9 tok/s (12 runs, median 328.6); draft.gate.occ_depth 1 (4 spans x 2 tokens, MTP proposals one round) 368.4-376.6 (9 runs, median 372.0, acceptance 0.61-0.65), +13 %. The live card 7b187d51 in the same job: 324.3-329.9. Exact: the verify pass keeps every accepted token (the Strix Halo rule's evidence: 4 concurrent greedy streams give the gated build's text token for token); single-stream programs unchanged by occ_depth."
+  }
+ ]
+}
