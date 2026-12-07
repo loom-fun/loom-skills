@@ -45,7 +45,8 @@ Kept:
 - Fused GDN decode (`gdn_decode_rows` 4, `kernel/gdn_decode.loom`; conv, alpha/beta, recurrence and gated norm in one launch per GDN layer, packets of <= 4 rows): AR +1.9 %, MTP +1.1 %.
 - Draft depth 3 (depth 5 ties; 7 and 15 are slower).
 
-Round 3 kept (Strix Halo only: `devices: ["strix-halo"]` rules in the model's scope.json; several port sawansri's UD-XL card,
+Round 3 kept (Strix Halo only: `devices: ["strix-halo"]` rules in this node's scope.json, keyed `hidden: 2048` so every quant of
+Qwen4-35B-A3B takes them (the Q4_K_M and the unsloth UD-Q4_K_XL / UD-Q6_K_XL / UD-Q8_K_XL model nodes); several port sawansri's UD-XL card,
 credit Sawan Srivastava). Each passed a bit-exact kernel A/B with a failing negative control. Combined vs main, one DevLab 85 W job:
 pp1k 2112 -> 2479, pp2k 2294 -> 2700, pp8k 2494 -> 2940, pp32k 2172 -> 2665, MTP decode 71.3 -> 77.9, decode at 32k 64.1 -> 71.6,
 4 streams 143.6 -> 183.2 tok/s; the last levers add about +4 % decode locally.
