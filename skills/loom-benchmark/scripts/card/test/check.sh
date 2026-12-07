@@ -957,13 +957,13 @@ assert m.rule_violations(r, None, None, {'decode_32k': {'llama': False}}), 'a pe
   || { echo "FAIL methodology rule: matched_spec constants/checks"; bad=1; }
 # a preset that samples by default (options.sampling) whose sampling gate fails: the feature row says it samples, with the
 # default and the failure's reason (the log's FAIL line), and the correctness table keeps the failing gate; without a
-# default the same failure renders greedy-only; with the gate passing the row is the default alone
+# default the same failure renders greedy-only; with the gate passing the row carries no failure text
 mkdir -p "$tmp/sdef/ev" "$tmp/sdef/on" "$tmp/sdef/off" "$tmp/sdef/pass"
 py -c "import json, sys
 g = json.load(open(sys.argv[1])); g.update(verdict='FAIL', ts='2026-11-08T07:39:40'); g['gates']['sampling']['pass'] = False
 json.dump(g, open(sys.argv[2] + '/gates.json', 'w'))
-open(sys.argv[2] + '/gates_sampling.log', 'w').write('OK   first-token distribution\nFAIL penalties cut repetition as llama.cpp\'s do at presence 1.5, '
-    'frequency 0.5: Loom\'s most repeated token in 48 tokens 48 -> 48 times (cut 0); llama.cpp\'s 48 -> 19 (cut 29; 25..32 at 0.75-1.25x strength; bar 24..33)\n')" \
+open(sys.argv[2] + '/gates_sampling.log', 'w').write('OK   first-token distribution\nFAIL penalties cut repetition at presence 1.5, frequency 0.5 as llama.cpp\'s do: '
+    'cut 0 vs llama.cpp range 25..32 (the most repeated token in 48 tokens: Loom 48 -> 48, llama.cpp 48 -> 19; bar 24..33)\n')" \
   "$F/evidence/gates.json" "$tmp/sdef/ev"
 py "$C/make_info.py" gates "$tmp/sdef/ev/gates.json" "${SRC[@]}" --source-kind devlab --run 3010 -o "$tmp/sdef/gates.json" 2>/dev/null
 py "$C/make_info.py" gates "$F/evidence/gates.json" "${SRC[@]}" --source-kind devlab --run 3011 -o "$tmp/sdef/gates_pass.json" 2>/dev/null
@@ -981,13 +981,14 @@ done
 py -c "import sys
 on, off, ok = (open(sys.argv[1] + f'/{m}/README.md').read().splitlines() for m in ('on', 'off', 'pass'))
 row = lambda r: next(l for l in r if l.startswith('| sampling |'))
-assert row(on) == ('| sampling | ✅ | on by default (temperature 1.0, top_p 0.95, top_k 20); '
-    'the sampling gate fails on Strix Halo: penalties cut repetition as llama.cpp\'s do (correctness table) |'), row(on)
+assert row(on) == ('| sampling | ✅ | on by default (temperature 1.0, top_p 0.95, top_k 20); request fields \`temperature\`, \`top_p\`, \`top_k\`, \`seed\`; '
+    'the sampling gate fails on Strix Halo: penalties cut repetition, cut 0 vs llama.cpp 25..32 (correctness table) |'), row(on)
 assert row(off).startswith('| sampling | ❌ | greedy decoding only'), row(off)
-assert row(ok) == '| sampling | ✅ | on by default (temperature 1.0, top_p 0.95, top_k 20) |', row(ok)
+assert row(ok) == ('| sampling | ✅ | on by default (temperature 1.0, top_p 0.95, top_k 20); request fields \`temperature\`, \`top_p\`, '
+    '\`top_k\`, \`seed\` |'), row(ok)
 for r in (on, off):
     assert any(l.startswith('| \`sampling\` |') and '❌ fail' in l for l in r), 'the correctness table keeps the failing gate'" "$tmp/sdef" \
-  && echo "OK   sampling by default: a failing sampling gate keeps the feature with its default and reason; the correctness table keeps the fail; a passing one reads the default alone" \
+  && echo "OK   sampling by default: a failing sampling gate keeps the feature with its default and reason; the correctness table keeps the fail; a passing one has no failure text" \
   || { echo "FAIL sampling by default: feature row or correctness table"; bad=1; }
 # card text: free text is one short factual caveat; rendered cards (README.md, REPORT.md) carry no narrative (first person,
 # history, what was tried, ideas, run/PR chatter, local paths) outside code spans and links

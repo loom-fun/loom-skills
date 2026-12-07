@@ -217,15 +217,22 @@ $T "$S/sampling_check.py" $P http://127.0.0.1:8160 --llama http://127.0.0.1:8130
   reproduces, different seeds vary, and 200 temperature-1 draws of the first token
   match llama.cpp's probabilities on the same ids (total-variation distance within
   sampling noise; Qwen3-0.6B: 0.011). Packages with penalties: neutral values and
-  `min_p` 1 equal greedy, out-of-range values are an HTTP 400, and the penalties must cut repetition about as much
-  as llama.cpp's do (llama.cpp is the oracle for their behaviour, not for every penalized token: no word-for-word
-  penalized comparison). On a repetitive greedy completion, the cut is the drop in the count of the most
-  repeated token from each engine's unpenalized to its penalized text, at presence / frequency 1.5 / 0.5, 1.5 / 1, 2 / 2
-  and repeat 1.5, 2, 3, 5. Loom's cut must lie within llama.cpp's own range at 0.75-1.25x each setting's strength, plus
-  one token; at least one presence / frequency setting must cut llama.cpp's repetition by 2 tokens or more; Loom's
-  penalized greedy text reproduces at each setting. Ignored, doubled, sign-flipped or swapped penalties and a history
-  that leaks between requests fail (`tests/test_sampling_check_behavior.py`). 200 penalized first-token
-  draws match llama.cpp's post-sampling probabilities.
+  `min_p` 1 equal greedy, out-of-range values are an HTTP 400, and the penalties must act as llama.cpp's do
+  (llama.cpp is the oracle for their behaviour, not for every penalized token: no word-for-word penalized comparison).
+  - **Repetition.** On a repetitive greedy completion, the cut is the drop in the count of the most repeated token from
+    each engine's unpenalized to its penalized text, at presence / frequency 1.5 / 0.5, 1.5 / 1, 2 / 2 and repeat 1.5,
+    2, 3, 5. Loom's cut must lie within llama.cpp's own range at 0.75-1.25x each setting's strength, plus one token. At
+    least one presence / frequency setting must be informative (llama.cpp's weakest cut 2 tokens or more) and one
+    discriminating (llama.cpp's cut at 2x strength outside the bar); otherwise the check fails. Loom's penalized greedy
+    text reproduces at each setting.
+  - **First-token probe.** Presence is a constant of at most 2 nats, which moves a repetitive completion only where its
+    margin is under 2 nats, so presence 2 alone and frequency 2 alone are also checked on prompts whose likely first answer token is
+    in the penalty window: Loom's 400 first-token draws must match llama.cpp's penalized post-sampling probabilities, on
+    the first probe prompt where llama.cpp's penalized and unpenalized distributions differ by 2x the sampling bound
+    (none: a failure).
+  - Ignored, doubled, sign-flipped or swapped penalties, a dropped presence or frequency term, and a history that leaks between
+    requests each fail (`tests/test_sampling_check_behavior.py`). 200 penalized first-token draws (presence 1.5, repeat
+    1.3) match llama.cpp's post-sampling probabilities.
 - **ctx_admit.py** (the native-context admission check, not a gate): sends one streaming request whose prompt is about
   `context_capacity` tokens of real text (`max_tokens` 1; thinking off when the template allows) and watches
   `/v1/status`: admitted when the server answers 200 or shows an active request; refused on a 4xx/503. It then closes the

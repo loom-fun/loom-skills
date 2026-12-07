@@ -1,7 +1,9 @@
-"""sampling_check's penalty behaviour check: Loom's penalties must cut repetition about as much as
-llama.cpp's do, and a deliberately wrong Loom (penalties ignored, doubled, sign-flipped, presence and frequency swapped, a
-history that leaks from one request into the next) must fail. A numpy model of a repetitive greedy completion with
-llama.cpp's penalty arithmetic stands in for both servers; the two engines differ by a small numerics noise. No server."""
+"""sampling_check's penalty checks: Loom's penalties must cut repetition about as much as llama.cpp's do (`penalty_reference`,
+`repeat_reference`) and move the first-token distribution as llama.cpp's do (`penalty_probe`); a deliberately wrong Loom
+(penalties ignored, doubled, sign-flipped, presence and frequency swapped, presence or frequency dropped, a history that leaks
+from one request into the next) must fail. A numpy model with llama.cpp's penalty arithmetic stands in for both servers: a
+repetitive greedy completion, and a first-token distribution whose likely token is in the prompt; the two engines differ by a
+small numerics noise. No server."""
 import collections
 import sys
 import unittest
@@ -68,25 +70,45 @@ class Args:
     llama = "http://reference"
 
 
+MUTANTS = ("ignored", "doubled", "sign", "swapped", "nopres", "nofreq", "leak")
+
+
+def mutate(m, p, f, r):
+    """The penalties a mutant Loom applies when asked for presence p, frequency f, repeat r."""
+    return {"ignored": (0.0, 0.0, 1.0), "doubled": (2 * p, 2 * f, r * r), "sign": (-p, -f, 1 / r), "swapped": (f, p, r),
+            "nopres": (0.0, f, r), "nofreq": (p, 0.0, r)}.get(m, (p, f, r))
+
+
 class Loom:
-    """A Loom server under test: `mutant` None (correct), "ignored", "doubled", "sign", "swapped" or "leak"."""
+    """A Loom server under test: `mutant` None (correct) or one of MUTANTS."""
     def __init__(self, mutant=None):
         self.mutant, self.last = mutant, []
 
     def ask(self, presence_penalty=0.0, frequency_penalty=0.0, repeat_penalty=1.0):
-        p, f, r = presence_penalty, frequency_penalty, repeat_penalty
-        m = self.mutant
-        if m == "ignored":
-            p, f, r = 0.0, 0.0, 1.0
-        elif m == "doubled":
-            p, f, r = 2 * p, 2 * f, r * r
-        elif m == "sign":
-            p, f, r = -p, -f, 1 / r
-        elif m == "swapped":
-            p, f = f, p
-        out = generate(sc.PENALTY_TOKENS, LOOM, p, f, r, self.last if m == "leak" else ())
+        p, f, r = mutate(self.mutant, presence_penalty, frequency_penalty, repeat_penalty)
+        out = generate(sc.PENALTY_TOKENS, LOOM, p, f, r, self.last if self.mutant == "leak" else ())
         self.last = out
         return Tok().decode(out, skip_special_tokens=True)
+
+    def ask_first(self, i, seed, presence_penalty=0.0, frequency_penalty=0.0):
+        p, f, _ = mutate(self.mutant, presence_penalty, frequency_penalty, 1.0)
+        pr = first_token_probs(PROBES[i], LOOM, p, f, self.last if self.mutant == "leak" else ())
+        ids = sorted(pr)
+        return int(np.random.default_rng(seed).choice(ids, p=[pr[t] for t in ids]))
+
+
+# The probe: token 1 leads (p ~0.7) and is in the prompt; the rest are not. Probe 0 does not react (its token is far ahead).
+PROBE_BASE = {0: np.array([12.0, 3.0, 2.0, 1.0]), 1: np.array([3.0, 1.5, 1.0, 0.0])}
+PROBES = [[1, 40, 41], [1, 42, 43]]
+
+
+def first_token_probs(prompt, engine, presence=0.0, frequency=0.0, history=()):
+    lg = np.full(V, -30.0)
+    lg[1:5] = PROBE_BASE[PROBES.index(prompt)] + np.random.default_rng(engine).normal(0, 0.05, 4)
+    for t, c in collections.Counter(list(history) + prompt).items():
+        lg[t] -= c * frequency + (presence if c else 0.0)
+    e = np.exp(lg - lg.max())
+    return {t: float(x) for t, x in enumerate(e / e.sum()) if x > 1e-9}
 
 
 def fake_llama(sent):
@@ -95,6 +117,25 @@ def fake_llama(sent):
         g = generate(n, LLAMA, pen.get("presence_penalty", 0.0), pen.get("frequency_penalty", 0.0), pen.get("repeat_penalty", 1.0))
         return {}, g, []
     return llama_greedy
+
+
+def fake_llama_probs(body, *_):
+    pr = first_token_probs(body["prompt"], LLAMA, body["presence_penalty"], body["frequency_penalty"])
+    return {"completion_probabilities": [{"top_probs": [{"id": t, "prob": q} for t, q in pr.items()]}]}
+
+
+def checks_of(mutant):
+    """Every penalty check of the gate against the model -> [(name, ok)]."""
+    loom = Loom(mutant)
+    old = sc.llama_greedy, sc.llama_completion
+    sc.llama_greedy, sc.llama_completion = fake_llama([]), lambda url, body, pkg=None, *a: fake_llama_probs(body)
+    try:
+        checks = sc.penalty_reference(Args(), Pkg(), PROMPT, loom.ask, loom.ask())
+        checks += sc.repeat_reference(Args(), Pkg(), PROMPT, loom.ask, loom.ask())
+        checks += sc.penalty_probe(Args(), Pkg(), PROBES, loom.ask_first, sc.PROBE_DRAWS)
+    finally:
+        sc.llama_greedy, sc.llama_completion = old
+    return checks
 
 
 @unittest.skipIf(sc is None, "sampling_check needs requests")
@@ -110,49 +151,54 @@ class PenaltyBehavior(unittest.TestCase):
         self.sent = sent
         return checks
 
-    def presence_frequency(self, mutant=None):
-        return self.run_check(sc.penalty_reference, mutant)
+    def test_correct_loom_passes_every_check(self):
+        c = checks_of(None)
+        self.assertTrue(c and all(ok for _, ok in c), [n for n, ok in c if not ok])
 
-    def test_correct_loom_passes(self):
-        c = self.presence_frequency()
-        self.assertTrue(c and all(ok for _, ok in c), c)
-        self.assertEqual(len(self.sent), 1 + 3 * len(sc.PENALTY_LADDER))   # plain, then each setting at 1, 0.75 and 1.25x
-
-    def test_mutants_fail(self):
-        for mutant in ("ignored", "doubled", "sign", "swapped", "leak"):
+    def test_every_mutant_fails(self):
+        for mutant in MUTANTS:
             with self.subTest(mutant=mutant):
-                c = self.presence_frequency(mutant)
+                c = checks_of(mutant)
                 self.assertFalse(all(ok for _, ok in c), (mutant, c))
 
-    def test_repeat_correct_passes_and_ignored_fails(self):
-        c = self.run_check(sc.repeat_reference)   # 20 prompt tokens: the reference continues 44 inside the 64-token window
-        self.assertTrue(c and all(ok for _, ok in c), c)
-        for mutant in ("ignored", "sign", "doubled"):
+    def test_presence_and_frequency_dropped_fail_the_probe(self):
+        """A repetitive completion barely feels presence: the probe is what catches a dropped one (and a dropped frequency)."""
+        for mutant, setting in (("nopres", "presence 2.0, frequency 0.0"), ("nofreq", "presence 0.0, frequency 2.0")):
             with self.subTest(mutant=mutant):
-                self.assertFalse(all(ok for _, ok in self.run_check(sc.repeat_reference, mutant)), mutant)
+                c = checks_of(mutant)
+                self.assertIn(f"penalty first-token probe at {setting}", " ".join(n for n, ok in c if not ok))
 
-    def test_uninformative_reference_fails(self):
-        """A model llama.cpp's penalties barely move: the check cannot tell a working penalty from none."""
-        global BASE
-        saved = BASE.copy()
-        BASE[APPLE] = 80.0
+    def test_doubled_fails_by_design(self):
+        """At least one setting puts llama.cpp's own 2x cut outside the bar, and the doubled Loom fails there."""
+        out = None
+        old, sc.llama_greedy = sc.llama_greedy, fake_llama([])
         try:
-            c = self.presence_frequency()
-        finally:
-            BASE[:] = saved
-        self.assertFalse(all(ok for _, ok in c), c)
-        self.assertIn("cannot tell", " ".join(n for n, ok in c if not ok))
-
-    def test_pending_reference_defers(self):
-        def pending(url, ids, n, pkg, n_probs=5, **pen):
-            return {"_pending": True}, [], []
-        old, sc.llama_greedy = sc.llama_greedy, pending
-        try:
-            self.assertEqual(sc.penalty_reference(Args(), Pkg(), PROMPT, lambda **kw: self.fail("no Loom ask"), ""), [])
+            loom = Loom("doubled")
+            out = sc.penalty_behavior(Args.llama, Pkg(), PROMPT, loom.ask, loom.ask(),
+                                      [dict(presence_penalty=p, frequency_penalty=f) for p, f in sc.PENALTY_LADDER], sc.PENALTY_TOKENS, 20)
         finally:
             sc.llama_greedy = old
+        checks, _, discriminating = out
+        self.assertTrue(discriminating)
+        failed = [n for n, ok in checks if not ok]
+        self.assertTrue(any(label in " ".join(failed) for label in (sc.label_of(s) for s in discriminating)), failed)
 
-    def test_the_cached_central_requests_are_reused(self):
+    def test_no_discriminating_setting_fails(self):
+        """llama.cpp's cut saturates at every setting (2x strength cuts no more): a doubled penalty would pass, so the check fails."""
+        def flat(url, ids, n, pkg, n_probs=5, **pen):
+            return {}, ([1] * 4 + [2] * 44) if pen else [1] * 48, []
+        old, sc.llama_greedy = sc.llama_greedy, flat
+        try:
+            c = sc.penalty_reference(Args(), Pkg(), PROMPT, lambda **kw: "w1 w1 w1 w1 " + "w2 " * 44 if kw else "w1 " * 48, "w1 " * 48)
+        finally:
+            sc.llama_greedy = old
+        self.assertIn("doubled", " ".join(n for n, ok in c if not ok))
+
+    def test_mutant_failures_carry_the_measured_cut(self):
+        c = checks_of("ignored")
+        self.assertRegex(next(n for n, ok in c if not ok), r"cut -?\d+ vs llama\.cpp range -?\d+\.\.-?\d+")
+
+    def test_central_requests_are_reused(self):
         """The central settings go out exactly as the earlier gate sent them (n_probs 20), so the reference cache answers them."""
         seen = []
 
@@ -167,6 +213,91 @@ class PenaltyBehavior(unittest.TestCase):
         self.assertIn((sc.PENALTY_TOKENS, 0, {}), seen)
         for p, f in sc.PENALTY_LADDER:
             self.assertIn((sc.PENALTY_TOKENS, 20, {"presence_penalty": p, "frequency_penalty": f}), seen)
+        self.assertEqual(len(seen), 1 + 4 * len(sc.PENALTY_LADDER))   # plain, then each setting at 1, 0.75, 1.25 and 2x
+
+    def test_uninformative_reference_fails(self):
+        """A model llama.cpp's penalties barely move: the check cannot tell a working penalty from none."""
+        saved = BASE.copy()
+        BASE[APPLE] = 80.0
+        try:
+            c = self.run_check(sc.penalty_reference)
+        finally:
+            BASE[:] = saved
+        self.assertIn("cannot tell a working penalty from none", " ".join(n for n, ok in c if not ok))
+
+    def test_pending_reference_defers(self):
+        sent = []
+
+        def pending(url, ids, n, pkg, n_probs=5, **pen):
+            sent.append(pen)
+            return {"_pending": True}, [], []
+        old, sc.llama_greedy = sc.llama_greedy, pending
+        try:
+            self.assertEqual(sc.penalty_reference(Args(), Pkg(), PROMPT, lambda **kw: self.fail("no Loom ask"), ""), [])
+        finally:
+            sc.llama_greedy = old
+        self.assertEqual(len(sent), 1 + 4 * len(sc.PENALTY_LADDER))   # every request before any answer is read
+
+    def test_probe_uninformative_fails(self):
+        """No probe prompt moves llama.cpp's distribution: the probe cannot tell a working penalty from none."""
+        old = sc.llama_completion
+        sc.llama_completion = lambda url, body, pkg=None, *a: {"completion_probabilities": [{"top_probs": [{"id": 1, "prob": 1.0}]}]}
+        try:
+            c = sc.penalty_probe(Args(), Pkg(), PROBES, lambda i, seed, **kw: 1, 100)
+        finally:
+            sc.llama_completion = old
+        self.assertEqual(len(c), 2)
+        self.assertFalse(any(ok for _, ok in c))
+
+    def test_probe_pending_defers(self):
+        old = sc.llama_completion
+        sc.llama_completion = lambda url, body, pkg=None, *a: {"_pending": True}
+        try:
+            self.assertIsNone(sc.penalty_probe(Args(), Pkg(), PROBES, lambda *a, **k: self.fail("no Loom ask"), 100))
+        finally:
+            sc.llama_completion = old
+
+
+@unittest.skipIf(sc is None, "sampling_check needs requests")
+class RepeatReference(unittest.TestCase):
+    def run_with(self, llama, rids=PROMPT, loom=None, plain="w1 " * 44):
+        sent = []
+
+        def fake(url, ids, n, pkg, n_probs=5, **pen):
+            sent.append(pen)
+            return llama(n, **pen)
+        old, sc.llama_greedy = sc.llama_greedy, fake
+        try:
+            c = sc.repeat_reference(Args(), Pkg(), rids, loom or Loom().ask, plain)
+        finally:
+            sc.llama_greedy = old
+        self.sent = sent
+        return c
+
+    def test_short_window_keeps_the_change_check(self):
+        """A prompt of 57 or more tokens leaves under 8 inside the window: only "the penalty changes the text" is checked."""
+        c = self.run_with(lambda n, **pen: self.fail("no reference ask"), rids=list(range(60)), loom=lambda **kw: "w2 ", plain="w1 ")
+        self.assertEqual([ok for _, ok in c], [True])
+        c = self.run_with(lambda n, **pen: self.fail("no reference ask"), rids=list(range(60)), loom=lambda **kw: "w1 ", plain="w1 ")
+        self.assertEqual([ok for _, ok in c], [False])
+
+    def test_pending_asks_every_value_once_then_returns(self):
+        c = self.run_with(lambda n, **pen: ({"_pending": True}, [], []), loom=lambda **kw: self.fail("no Loom ask"))
+        self.assertEqual(c, [])
+        self.assertEqual(len(self.sent), 1 + 4 * len(sc.REPEAT_LADDER))
+
+    def test_empty_reference_fails(self):
+        c = self.run_with(lambda n, **pen: ({"error": "boom"}, [], []))
+        self.assertEqual([ok for _, ok in c], [False])
+        self.assertIn("boom", c[0][0])
+
+    def test_non_informative_reference_checks_cuts_without_failing(self):
+        """The reference repeats through every value: a Loom that also repeats passes (noted), one that cuts fails."""
+        same = lambda n, **pen: ({}, [1] * n, [])
+        c = self.run_with(same, loom=lambda **kw: "w1 " * 48)
+        self.assertTrue(c and all(ok for _, ok in c), c)
+        c = self.run_with(same, loom=lambda **kw: "w1 w2 w3 w4 w5 w6 " * 8)
+        self.assertFalse(all(ok for _, ok in c), c)
 
 
 if __name__ == "__main__":

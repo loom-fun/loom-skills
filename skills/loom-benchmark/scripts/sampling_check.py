@@ -5,16 +5,8 @@ Checks, on one short prompt with thinking off when the template allows it:
   2. the same seed reproduces the same completion; different seeds vary;
   3. the empirical first-token distribution at temperature 1 (N draws, distinct seeds) matches
      llama.cpp's probabilities for the same prompt ids (total-variation distance), when --llama is given;
-  4. penalties and min_p (loom-skills#1797): neutral values (presence 0, frequency 0, repeat 1, min_p 0) == greedy;
-     min_p 1 at temperature 1 == greedy; out-of-range values are refused with HTTP 400. With --llama, a behavioural check
-     (llama.cpp is the oracle for the penalties' behaviour, not for every penalized token): on a repetitive
-     greedy completion, the penalties must cut the count of the most repeated token about as much as llama.cpp's do, at
-     presence / frequency 1.5 / 0.5, 1.5 / 1, 2 / 2 and repeat 1.5, 2, 3, 5 (`penalty_behavior`: inside llama.cpp's own
-     range at 0.75-1.25x strength, plus one token); at least one presence / frequency setting must cut llama.cpp's
-     repetition by 2 tokens or more, and Loom's penalized greedy text reproduces at each setting. Without --llama (or with
-     a vLLM reference for presence / frequency, which counts generated tokens alone): the penalties change the text,
-     reproducibly. With draws, the first-token distribution under presence + repeat penalties matches llama.cpp's
-     post-sampling probabilities.
+  4. penalties and min_p (loom-skills#1797): the rules are the sampling_check.py entry of skills/loom-benchmark/SKILL.md
+     (`penalty_checks`, `penalty_behavior`, `penalty_probe`).
 
 usage: sampling_check.py PKG LOOM_URL [--llama URL] [--draws 200]
   --draws 0: checks 1-2 only (gates.sh LEVEL=dev); --llama then only decides whether check 2's
@@ -30,12 +22,20 @@ import requests
 from bench_common import Package, llama_completion, llama_greedy, reference_identity
 
 REPEAT_LADDER = (1.5, 2.0, 3.0, 5.0)
-# (presence, frequency): a model can repeat through 1.5 / 0.5 in llama.cpp too, so the check measures three strengths
-PENALTY_LADDER = ((1.5, 0.5), (1.5, 1.0), (2.0, 2.0))
-# llama.cpp's own spread: each setting is also sent at these multiples of its strength (repeat: of repeat - 1). Every bug the
-# check exists for moves the strength by x0, x2, x-1 or swaps presence and frequency; a quarter of the smallest such move
-# (x2) is far more than the numerics alone move it (a 0.4-nat near tie against penalties of several nats).
+PENALTY_LADDER = ((1.5, 0.5), (1.5, 1.0), (2.0, 2.0))   # (presence, frequency); one weak, one asymmetric, one strong
+# The bar for Loom's cut is llama.cpp's own range at these multiples of a setting's strength (repeat: of repeat - 1). Valid while
+# the bugs the check targets move the strength by x0, x2 or x-1 or swap the two terms (all outside 0.75-1.25x) and numerics move
+# a penalized logit by far less than 25 % of the penalty (sub-nat near ties against penalties of several nats).
 STRENGTH_BAND = (0.75, 1.25)
+DOUBLED = 2.0   # llama.cpp at 2x strength: at least one presence / frequency setting must put it outside the bar
+PROBE_SETTINGS = (dict(presence_penalty=2.0, frequency_penalty=0.0), dict(presence_penalty=0.0, frequency_penalty=2.0))
+# The penalty probe's prompts: the likely first answer token is at the start of a line in the prompt (the same token id as the
+# start of the reply), so it is in the penalty window; llama.cpp picks the first one it reacts to.
+PROBE_PROMPTS = ("Pick a random fruit: apple, banana, cherry or grape. Answer with just the fruit name in lowercase, like this:\ncherry",
+                 "Name a fruit. Answer with one word in lowercase, like this:\napple",
+                 "Name a color. Answer with one word in lowercase, like this:\nred",
+                 "Name an animal. Answer with one word in lowercase, like this:\ncat")
+PROBE_DRAWS = 400
 PROMPT = "Pick a random fruit: apple, banana, cherry or grape. Answer with just the fruit name in lowercase."
 REPEAT_PROMPT = "Write the word apple twenty times, separated by spaces, and nothing else."
 PENALTY_WINDOW = 64   # llama.cpp's penalty_last_n default
@@ -140,54 +140,63 @@ def label_of(setting):
     return ", ".join(f"{f.replace('_penalty', '')} {v}" for f, v in setting.items())
 
 
-def penalty_behavior(url, P, rids, ask_loom, plain_loom, settings, n, probs):
-    """Do Loom's penalties cut repetition about as much as llama.cpp's do? For each setting, the cut is the drop in the count
-    of the most repeated token (`repetition`, first n tokens of the repetitive greedy completion) from the engine's own
-    unpenalized text to its penalized text. llama.cpp is also asked at STRENGTH_BAND times each setting's strength; Loom's
-    cut passes when it lies inside the range of llama.cpp's cuts across those strengths, widened by one token (a near tie
-    flips one position). -> (checks, informative settings), or None while llama.cpp's answer is pending. A setting is
-    informative when even llama.cpp's weakest cut is 2 tokens or more: there a dropped or sign-flipped penalty fails.
-    `ask_loom(**setting)` -> Loom's raw text; the central requests are the ones earlier gates cached (n_probs `probs`). All
-    of llama.cpp's requests go out before any pending answer is read (one deferred fill round)."""
+def penalty_behavior(url, P, rids, ask_loom, plain_loom, settings, n, probs, ref="llama.cpp"):
+    """Do Loom's penalties cut repetition about as much as the reference's do? For each setting, the cut is the drop in the
+    count of the most repeated token (`repetition`, first n tokens of the repetitive greedy completion) from the engine's own
+    unpenalized text to its penalized text. The reference is also asked at STRENGTH_BAND times each setting's strength and at
+    DOUBLED times it; Loom's cut passes when it lies inside the range of the reference's cuts across STRENGTH_BAND, widened by
+    one token (a near tie flips one position). -> (checks, informative settings, discriminating settings), or None while the
+    reference's answer is pending. Informative: the reference's weakest cut is 2 tokens or more (a dropped or sign-flipped
+    penalty, cut 0 or less, falls outside the bar). Discriminating: the reference's cut at DOUBLED times the strength falls
+    outside the bar (doubled penalties fail there). `ask_loom(**setting)` -> Loom's raw text; the central requests are the
+    ones earlier gates cached (n_probs `probs`). All of the reference's requests go out before any pending answer is read
+    (one deferred fill round)."""
     pr, pgen, _ = llama_greedy(url, rids, n, P, n_probs=0)
     asked = [[llama_greedy(url, rids, n, P, n_probs=probs if k == 1 else 0, **scaled(s, k))
-              for k in (1,) + STRENGTH_BAND] for s in settings]
+              for k in (1,) + STRENGTH_BAND + (DOUBLED,)] for s in settings]
     if pr.get("_pending") or any(r.get("_pending") for row in asked for r, _, _ in row):
         return None
     if not pgen or not all(g for row in asked for _, g, _ in row):
         why = pr.get("error") or next((r.get("error") for row in asked for r, _, _ in row if r.get("error")), "") or ""
-        return [(f"penalties cut repetition as llama.cpp's do (llama.cpp returned no tokens: {why})", False)], []
+        return [(f"penalties cut repetition ({ref} returned no tokens: {why})", False)], [], []
 
     def text(gen):
         return P.tok.decode(list(gen), skip_special_tokens=True)
     ref0, loom0 = repetition(P, text(pgen), n), repetition(P, plain_loom, n)
-    checks, informative = [], []
+    checks, informative, discriminating = [], [], []
     for s, row in zip(settings, asked):
         cuts = [ref0 - repetition(P, text(g), n) for _, g, _ in row]
+        cuts, doubled = cuts[:-1], cuts[-1]
         lo, hi = min(cuts) - 1, max(cuts) + 1
         r = repetition(P, ask_loom(**s), n)
         cut = loom0 - r
         if min(cuts) >= 2:
             informative.append(s)
-        checks.append((f"penalties cut repetition as llama.cpp's do at {label_of(s)}: Loom's most repeated token in {n} tokens "
-                       f"{loom0} -> {r} times (cut {cut}); llama.cpp's {ref0} -> {ref0 - cuts[0]} (cut {cuts[0]}; {min(cuts)}..{max(cuts)} "
-                       f"at {STRENGTH_BAND[0]}-{STRENGTH_BAND[1]}x strength; bar {lo}..{hi})", lo <= cut <= hi))
-    return checks, informative
+        if not lo <= doubled <= hi:
+            discriminating.append(s)
+        checks.append((f"penalties cut repetition at {label_of(s)} as {ref}'s do: cut {cut} vs {ref} range {min(cuts)}..{max(cuts)} "
+                       f"(the most repeated token in {n} tokens: Loom {loom0} -> {r}, {ref} {ref0} -> {ref0 - cuts[0]}; {ref}'s range at "
+                       f"{STRENGTH_BAND[0]}-{STRENGTH_BAND[1]}x strength, bar {lo}..{hi}; at {DOUBLED}x it cuts {doubled})", lo <= cut <= hi))
+    return checks, informative, discriminating
 
 
 def penalty_reference(a, P, rids, ask_loom, plain_repeat):
-    """presence / frequency against llama.cpp -> checks: `penalty_behavior` at each PENALTY_LADDER setting, at least one of
-    them informative (none: the check cannot tell a working penalty from none, a failure), and Loom's penalized greedy
-    text reproduces at each setting (a penalty history that leaks from one request into the next changes it)."""
+    """presence / frequency against llama.cpp -> checks: `penalty_behavior` at each PENALTY_LADDER setting; at least one setting
+    informative and one discriminating (otherwise the check cannot tell a working penalty from a dropped or a doubled one: a
+    failure); Loom's penalized greedy text reproduces at each setting (a penalty history that leaks from one request into
+    the next changes it)."""
     settings = [dict(presence_penalty=p, frequency_penalty=f) for p, f in PENALTY_LADDER]
     out = penalty_behavior(a.llama, P, rids, ask_loom, plain_repeat, settings, PENALTY_TOKENS, 20)
     if out is None:   # deferred (LLAMA_DEFER): the re-run compares from the cache
-        print("SKIP penalties cut repetition as llama.cpp's do: llama.cpp's answer is pending")
+        print("SKIP penalties cut repetition: llama.cpp's answer is pending")
         return []
-    checks, informative = out
+    checks, informative, discriminating = out
     if not informative:
-        checks.append((f"penalties cut repetition (no setting of {PENALTY_LADDER} cuts llama.cpp's repetition by 2 tokens or more at "
-                       f"{STRENGTH_BAND[0]}x strength: the check cannot tell a working penalty from none)", False))
+        checks.append((f"penalties cut repetition: no setting of {PENALTY_LADDER} cuts llama.cpp's repetition by 2 tokens or more at "
+                       f"{STRENGTH_BAND[0]}x strength (cannot tell a working penalty from none)", False))
+    if not discriminating:
+        checks.append((f"penalties cut repetition: at no setting of {PENALTY_LADDER} does llama.cpp's cut at {DOUBLED}x strength leave "
+                       f"the bar (cannot tell a working penalty from a doubled one)", False))
     same = sum(ask_loom(**s) == ask_loom(**s) for s in settings)
     return checks + [(f"penalized greedy reproduces ({same} of {len(settings)} settings)", same == len(settings))]
 
@@ -199,19 +208,78 @@ def repeat_reference(a, P, rids, ask_loom, plain_repeat):
     to every value (no informative one) still has its cuts checked, but its silence is not a failure."""
     n = PENALTY_WINDOW - len(rids)
     if n < 8:
-        print(f"SKIP repeat_penalty cuts repetition as the reference's does: the prompt has {len(rids)} tokens (window {PENALTY_WINDOW})")
+        print(f"SKIP repeat_penalty cuts repetition: the prompt has {len(rids)} tokens (window {PENALTY_WINDOW})")
         return [("repeat_penalty changes a repetitive greedy completion", ask_loom(repeat_penalty=REPEAT_LADDER[0]) != plain_repeat)]
     probs = 20 if reference_identity(P.cfg) is None else 0   # the requests earlier gates cached
-    out = penalty_behavior(a.llama, P, rids, ask_loom, plain_repeat, [dict(repeat_penalty=v) for v in REPEAT_LADDER], n, probs)
+    out = penalty_behavior(a.llama, P, rids, ask_loom, plain_repeat, [dict(repeat_penalty=v) for v in REPEAT_LADDER], n, probs,
+                           ref="reference")
     if out is None:
-        print("SKIP repeat_penalty cuts repetition as the reference's does: the reference's answer is pending")
+        print("SKIP repeat_penalty cuts repetition: the reference's answer is pending")
         return []
-    checks, informative = out
+    checks, informative, discriminating = out
     if not informative:
         print(f"note: no repeat_penalty in {REPEAT_LADDER} cuts the reference's repetition by 2 tokens or more: a dropped "
               f"repeat_penalty cannot be told from a working one on this model")
-    return [(name.replace("penalties cut repetition as llama.cpp's do", "repeat_penalty cuts repetition as the reference's does")
-             .replace("llama.cpp's", "the reference's"), ok) for name, ok in checks]
+    if not discriminating:
+        print(f"note: at no repeat_penalty in {REPEAT_LADDER} does the reference's cut at {DOUBLED}x strength leave the bar: a "
+              f"doubled repeat_penalty cannot be told from a working one on this model")
+    return [(name.replace("penalties cut", "repeat_penalty cuts").replace("'s do:", "'s does:"), ok) for name, ok in checks]
+
+
+def first_token_body(ids, **pen):
+    """llama.cpp's post-sampling probabilities of the first token at temperature 1 with every truncation off."""
+    return dict(dict(prompt=list(ids), n_predict=1, n_probs=20, temperature=1.0, top_k=0, top_p=1.0, min_p=0.0, repeat_penalty=1.0,
+                     presence_penalty=0.0, frequency_penalty=0.0, post_sampling_probs=True, cache_prompt=False, return_tokens=True),
+                **pen)
+
+
+def tv_bound(probs, n):
+    """Sampling noise alone gives a total variation of about sqrt(k / n) (k: tokens above 1 %); 1.5x that plus a margin."""
+    return 3 * math.sqrt(max(2, len([q for q in probs.values() if q > 0.01])) / n) / 2 + 0.05
+
+
+def total_variation(p, q):
+    return 0.5 * sum(abs(p.get(t, 0.0) - q.get(t, 0.0)) for t in set(p) | set(q))
+
+
+def penalty_probe(a, P, probes, ask_first, draws):
+    """Presence and frequency each move the first-token distribution as llama.cpp's do -> checks, or None while llama.cpp's
+    answer is pending. Presence is a constant of at most 2 nats, which moves a repetitive completion only where its margin
+    is under 2 nats, so this probe uses prompts whose likely first answer token is in the penalty window
+    (`probes`: rendered prompt ids). For each PROBE_SETTINGS setting, the first probe where llama.cpp's penalized
+    distribution is at least 2x the sampling bound away from its unpenalized one is used: Loom's `draws` first tokens
+    (`ask_first(probe index, seed, **setting)` -> token id or None) must match llama.cpp's penalized probabilities within
+    the bound, so a dropped penalty (Loom drawing from the unpenalized distribution) fails. No informative probe: a
+    failure (the check cannot tell a working penalty from none)."""
+    bodies = [[first_token_body(ids)] + [first_token_body(ids, **s) for s in PROBE_SETTINGS] for ids in probes]
+    answers = [[llama_completion(a.llama, b, P) for b in row] for row in bodies]   # all requests before any answer is read
+    if any(r.get("_pending") for row in answers for r in row):
+        return None
+
+    def probs(r):
+        cp = r.get("completion_probabilities") or []
+        return {t["id"]: t["prob"] for t in cp[0]["top_probs"]} if cp else None
+    tables = [[probs(r) for r in row] for row in answers]
+    checks = []
+    for j, s in enumerate(PROBE_SETTINGS):
+        label = label_of(s)
+        pick = next((i for i, t in enumerate(tables) if t[0] and t[j + 1]
+                     and total_variation(t[0], t[j + 1]) >= 2 * tv_bound(t[j + 1], draws)), None)
+        if pick is None:
+            checks.append((f"penalty first-token probe at {label}: no probe prompt moves llama.cpp's distribution by 2x the sampling "
+                           f"bound (cannot tell a working penalty from none)", False))
+            continue
+        plain, ref = tables[pick][0], tables[pick][j + 1]
+        seen = collections.Counter(t for t in (ask_first(pick, 7000 + k, **s) for k in range(draws)) if t is not None)
+        n = sum(seen.values())
+        if not n:
+            print(f"SKIP penalty first-token probe at {label}: no draw produced a text token")
+            continue
+        loom = {t: c / n for t, c in seen.items()}
+        tv, bound = total_variation(loom, ref), tv_bound(ref, n)
+        checks.append((f"penalty first-token probe at {label}: total variation {tv:.3f} (bound {bound:.3f}; probe {pick}, llama.cpp "
+                       f"penalized vs unpenalized {total_variation(plain, ref):.3f})", tv <= bound))
+    return checks
 
 
 def penalized_first_token(a, P, ask, msgs, thinking):
@@ -309,6 +377,24 @@ def main():
     if a.llama and a.draws > 0:
         if penalties:
             fails += penalized_first_token(a, P, ask, msgs, thinking)
+        if penalties and reference_identity(P.cfg) is None:
+            probes = [[{"role": "user", "content": t}] for t in PROBE_PROMPTS]
+
+            def ask_first(i, seed, **pen):
+                r = requests.post(a.url + "/v1/chat/completions", timeout=600,
+                                  json={"model": P.model_id, "messages": probes[i], "max_tokens": 1, "temperature": 1.0,
+                                        "top_p": 1.0, "top_k": 0, "seed": seed, **extra, **pen}).json()
+                if "error" in r:
+                    raise SystemExit(f"Loom error: {r['error']}")
+                m = r["choices"][0]["message"]
+                ids = P.ids((m.get("reasoning_content") or "") + (m.get("content") or ""))
+                return ids[0] if ids else None
+            out = penalty_probe(a, P, [P.ids(P.render_messages(m, None, thinking)) for m in probes], ask_first, PROBE_DRAWS)
+            if out is None:
+                print("SKIP penalty first-token probe: llama.cpp's answer is pending")
+            for name, ok in out or []:
+                fails += not ok
+                print(("OK  " if ok else "FAIL"), name)
         first = collections.Counter()
         for s in range(a.draws):
             t1 = P.ids(ask(max_tokens=1, temperature=1.0, top_p=1.0, top_k=0, seed=1000 + s))

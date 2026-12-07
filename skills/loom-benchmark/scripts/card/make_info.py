@@ -1400,8 +1400,10 @@ ACCEPT = re.compile(r"acceptance (\d+(?:\.\d+)?)% of (\d+) proposals")
 
 def log_fail_reason(log, limit=60):
     """The first FAIL line of a gate's log (gates.sh writes it beside gates.json) as a card caveat (at most LIMIT characters):
-    the check's name (the text before its first " == ", " at ", ", " or " (") and its measured gap when the line states one
-    ("penalized greedy, gap 0.39 nats"). None when the log is absent or has no FAIL line."""
+    the check's name (the text before its first " == ", " at ", ", " or " (") and the value it measured when the line states
+    one: a gap ("golden, gap 1.30 nats"), a cut against the reference's range ("penalties cut repetition, cut 0 vs llama.cpp
+    25..32") or a total variation against its bound ("penalty first-token probe, total variation 0.467 > 0.200"). None
+    when the log is absent or has no FAIL line."""
     if not os.path.exists(log):
         return None
     line = next((l[4:].strip() for l in open(log, encoding="utf-8", errors="replace") if l.startswith("FAIL")), None)
@@ -1409,7 +1411,10 @@ def log_fail_reason(log, limit=60):
         return None
     head = re.split(r" == | at |, | \(|: ", line, maxsplit=1)[0].strip()
     gap = re.search(r"\bgap (-?[0-9.]+ ?[a-z%]*)", line)
-    out = f"{head}, gap {gap.group(1).strip()}" if gap else head
+    cut = re.search(r"\bcut (-?\d+ vs \S+) range (-?\d+\.\.-?\d+)", line)
+    tv = re.search(r"total variation ([0-9.]+) \(bound ([0-9.]+)", line)
+    out = (f"{head}, gap {gap.group(1).strip()}" if gap else f"{head}, cut {cut.group(1)} {cut.group(2)}" if cut
+           else f"{head}, total variation {tv.group(1)} > {tv.group(2)}" if tv else head)
     return out if len(out) <= limit else out[:limit].rsplit(" ", 1)[0]
 
 
