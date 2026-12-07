@@ -5,6 +5,8 @@ from one request into the next) must fail. A numpy model with llama.cpp's penalt
 repetitive greedy completion, and a first-token distribution whose likely token is in the prompt; the two engines differ by a
 small numerics noise. No server."""
 import collections
+import contextlib
+import io
 import sys
 import unittest
 import zlib
@@ -78,12 +80,16 @@ class Args:
 
 
 MUTANTS = ("ignored", "doubled", "sign", "swapped", "nopres", "nofreq", "leak")
+# repeat_penalty alone wrong (presence and frequency right): ignored, twice the strength (1 + 2 (r - 1), the gate's own 2x),
+# squared, and inverted (divides a negative logit, multiplies a positive one)
+REPEAT_MUTANTS = ("rignored", "rdoubled", "rsquared", "rsign")
 
 
 def mutate(m, p, f, r):
     """The penalties a mutant Loom applies when asked for presence p, frequency f, repeat r."""
     return {"ignored": (0.0, 0.0, 1.0), "doubled": (2 * p, 2 * f, r * r), "sign": (-p, -f, 1 / r), "swapped": (f, p, r),
-            "nopres": (0.0, f, r), "nofreq": (p, 0.0, r)}.get(m, (p, f, r))
+            "nopres": (0.0, f, r), "nofreq": (p, 0.0, r), "rignored": (p, f, 1.0), "rdoubled": (p, f, 1 + 2 * (r - 1)),
+            "rsquared": (p, f, r * r), "rsign": (p, f, 1 / r)}.get(m, (p, f, r))
 
 
 class Loom:
@@ -172,6 +178,18 @@ class PenaltyBehavior(unittest.TestCase):
             with self.subTest(mutant=mutant):
                 c = checks_of(mutant)
                 self.assertFalse(all(ok for _, ok in c), (mutant, c))
+
+    def test_repeat_only_mutants_fail_only_repeat_checks(self):
+        # the values each mutant leaves inside the reference's band: a weak repeat_penalty barely moves the toy's
+        # repetition, so an ignored or inverted one is caught at 3 and 5, a doubled or squared one at every value
+        expect = {"rignored": {3.0, 5.0}, "rsign": {3.0, 5.0}, "rdoubled": {1.5, 2.0, 3.0, 5.0}, "rsquared": {1.5, 2.0, 3.0, 5.0}}
+        for m in REPEAT_MUTANTS:
+            with self.subTest(mutant=m):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    checks = checks_of(m)
+                failed = [n for n, ok in checks if not ok]
+                self.assertTrue(failed and all(n.startswith("repeat_penalty cuts repetition at repeat ") for n in failed), failed)
+                self.assertEqual({float(n.split("at repeat ")[1].split()[0]) for n in failed}, expect[m])
 
     def test_presence_and_frequency_dropped_fail_the_probe(self):
         """A repetitive completion barely feels presence: the probe is what catches a dropped one (and a dropped frequency)."""
@@ -322,6 +340,41 @@ class RepeatReference(unittest.TestCase):
         self.assertTrue(c and all(ok for _, ok in c), c)
         c = self.run_with(same, loom=lambda **kw: "w1 w2 w3 w4 w5 w6 " * 8)
         self.assertFalse(all(ok for _, ok in c), c)
+
+
+
+@unittest.skipIf(sc is None, "sampling_check needs requests")
+class ProbeSelection(unittest.TestCase):
+    """Every probe `probe_usable` accepts fails a dropped and a doubled penalty in nearly every run, not just on average:
+    Loom's statistic is simulated from binomial draws, smoothed and barred exactly as penalty_probe does."""
+
+    @staticmethod
+    def pass_rate(m0, ref, engine_shift, n=sc.PROBE_DRAWS if sc else 1000, runs=4000):
+        rng = np.random.default_rng(int(m0 * 1000) * 7919 + int(ref * 100))
+        m1 = 1 / (1 + np.exp(engine_shift - sc.logit(m0)))
+        l0 = (rng.binomial(n, m0, runs) + 0.5) / (n + 1)
+        l1 = (rng.binomial(n, m1, runs) + 0.5) / (n + 1)
+        shift = np.log(l0 / (1 - l0)) - np.log(l1 / (1 - l1))
+        bar = 3 * np.sqrt(1 / (n * l0 * (1 - l0)) + 1 / (n * l1 * (1 - l1))) + sc.PROBE_MARGIN
+        return float(np.mean(np.abs(shift - ref) <= bar))
+
+    def test_accepted_probes_fail_dropped_and_doubled(self):
+        accepted = 0
+        for m0 in (0.1, 0.15, 0.2, 0.3, 0.5, 0.7, 0.85, 0.9):
+            for ref in (0.5, 0.8, 1.0, 1.3, 1.6, 2.0, 2.5, 3.0):
+                if not sc.probe_usable(m0, ref, sc.PROBE_DRAWS):
+                    continue
+                accepted += 1
+                with self.subTest(m0=m0, ref=ref):
+                    self.assertGreater(self.pass_rate(m0, ref, ref), 0.98)      # a working penalty passes
+                    self.assertLess(self.pass_rate(m0, ref, 0.0), 0.01)         # a dropped one fails
+                    self.assertLess(self.pass_rate(m0, ref, 2 * ref), 0.01)     # a doubled one fails
+        self.assertGreater(accepted, 10)
+
+    def test_marginal_probe_is_rejected(self):
+        # presence 2 at m0 0.15: the doubled mass is ~0.003, where a doubled penalty passes about half the time under the plain bar
+        self.assertFalse(sc.probe_usable(0.15, 2.0, sc.PROBE_DRAWS))
+        self.assertGreater(self.pass_rate(0.15, 2.0, 4.0), 0.2)
 
 
 if __name__ == "__main__":

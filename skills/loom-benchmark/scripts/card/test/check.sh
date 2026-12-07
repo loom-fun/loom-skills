@@ -990,6 +990,13 @@ for r in (on, off):
     assert any(l.startswith('| \`sampling\` |') and '❌ fail' in l for l in r), 'the correctness table keeps the failing gate'" "$tmp/sdef" \
   && echo "OK   sampling by default: a failing sampling gate keeps the feature with its default and reason; the correctness table keeps the fail; a passing one has no failure text" \
   || { echo "FAIL sampling by default: feature row or correctness table"; bad=1; }
+# a failing probe's reason keeps its measured shift beside llama.cpp's
+py -c "import sys, os; sys.path.insert(0, sys.argv[1]); import make_info as m
+p = os.path.join(sys.argv[2], 'gates_probe.log')
+open(p, 'w').write('FAIL penalty first-token probe at presence 2.0, frequency 0.0: shift 0.02 vs llama.cpp 1.99 nats (bar 0.56; window ...)\\n')
+r = m.log_fail_reason(p)
+assert r == 'penalty first-token probe, shift 0.02 vs llama.cpp 1.99 nats', r" "$C" "$tmp" \
+  && echo "OK   failure reason: the probe's shift vs llama.cpp's" || { echo "FAIL failure reason: probe shift"; bad=1; }
 # card text: free text is one short factual caveat; rendered cards (README.md, REPORT.md) carry no narrative (first person,
 # history, what was tried, ideas, run/PR chatter, local paths) outside code spans and links
 py -c "import sys, re, glob; sys.path.insert(0, sys.argv[1]); import card_lib as c

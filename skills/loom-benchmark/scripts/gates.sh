@@ -19,6 +19,11 @@
 #   NO_LLAMA=1  no llama.cpp runs this model: reference-free checks only (consistency, agent rendering/
 #               reuse/calls, sampling semantics); report correctness as unverified.
 #   LEVEL=full  (default; the final build, once): quick. QUICK=1 is an alias for LEVEL=quick.
+#   SPEC_ONLY=1      just the speculative-decoding equivalence gate at LEVEL (a drafter/depth sweep); SAMPLING_ONLY=1: just the
+#                    sampling gate at LEVEL (a changed sampling gate re-checked on a package). One at a time; the context
+#                    admission check is skipped. A partial run always runs its gate (an earlier pass on the same build is never
+#                    reused: the point is to re-check it) and records its level as "<LEVEL>-spec-only" / "<LEVEL>-sampling-only",
+#                    which never stands in for a full-level gate in a later run.
 # Context admission (quick and full; a check, not a gate: no gate row, no card row): ctx_admit.py sends one request of
 # ~the package's native context_capacity and cancels it once the server has accepted it (seconds, no long prefill). A
 # refusal (4xx/503: a KV pool or memory budget below the context) fails the run: gates.json "context_admit"
@@ -100,11 +105,11 @@ declare -A result secs done
 order=()
 # A gate that already PASSED on this exact build (same model.json + program/*.loom) is not re-run:
 # the inputs are identical (llama.cpp references are cached too). FORCE=1 re-runs everything.
-# A LEVEL=dev pass counts only for LEVEL=dev (its gates are lighter versions under the same names), and a pass of a partial run
-# (SPEC_ONLY / SAMPLING_ONLY: level <level>-spec-only, <level>-sampling-only) never stands in for a gate of a full-level run.
+# A LEVEL=dev pass counts only for LEVEL=dev (its gates are lighter versions under the same names); a partial run never reuses or stands in for a pass (header).
 pkg_hash=$(cat "$pkg/model.json" "$pkg"/program/*.loom 2>/dev/null | sha256sum | cut -c1-12)   # includes the vision programs
 passed_before() {  # passed_before NAME
   [ "${FORCE:-0}" = 1 ] && return 1
+  [ -n "$only" ] && return 1   # a partial run (header)
   [ -f gates_runs.jsonl ] || return 1
   "$T" - "$pkg_hash" "$1" "$level" <<'PY'
 import json, sys
@@ -200,15 +205,12 @@ all_gates() {
     [ -n "$MMPROJ" ] && [ -n "$L" ] && run vision "$T" "$S/vision_golden.py" "$pkg" --url "$url" --llama "$L" ${VISION_ARGS:-}
     return
   fi
-  # SPEC_ONLY=1: just the speculative-decoding equivalence gate at this level (a drafter/depth sweep on DevLab: every
-  # candidate checked without re-running the reference gates; the chosen package still runs the full level). gates.json
-  # records the level as "<level>-spec-only", so it never stands in for a full run; a package without drafting fails.
+  # SPEC_ONLY=1 (header): the chosen package still runs the full level; a package without drafting fails.
   if [ -n "${SPEC_ONLY:-}" ]; then
     if [ -n "$drafting" ]; then run spec spec_gate; else echo "SPEC_ONLY: the package does not draft"; result[spec]=1; order+=(spec); secs[spec]=0; done[spec]=1; fi
     return
   fi
-  # SAMPLING_ONLY=1: just the sampling gate at this level (a sampling-gate change re-checked on a published package); gates.json
-  # records the level as "<level>-sampling-only", so it never stands in for a full run.
+  # SAMPLING_ONLY=1 (header)
   if [ -n "${SAMPLING_ONLY:-}" ]; then
     if [ "$level" = dev ]; then run sampling "$T" "$S/sampling_check.py" "$pkg" "$url" "${LL[@]}" --draws 0
     else run sampling "$T" "$S/sampling_check.py" "$pkg" "$url" "${LL[@]}"; fi
