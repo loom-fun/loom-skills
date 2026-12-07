@@ -282,8 +282,8 @@ def main():
         rows.append({"case": name, "status": st, "detail": detail, "loom": got.get("reasoning", "") + got.get("content", ""),
                      "llama": refs[name].get("content", "")})
         if st == "FAIL":
-            bad.append(name)
-    print("VISION_RESULT " + json.dumps({"verdict": "FAIL" if bad else "PASS", "cases": len(rows), "failed": bad, "alt_stored": alt_stored, "alt_decided": alt_decided}))
+            bad += [name] if name not in bad else []
+    print("VISION_RESULT " + json.dumps({"verdict": "FAIL" if bad else "PASS", "cases": len(items), "failed": bad, "alt_stored": alt_stored, "alt_decided": alt_decided}))
     json.dump(rows, open("vision_golden.json", "w"), indent=1)
     sys.exit(1 if bad else 0)
 
