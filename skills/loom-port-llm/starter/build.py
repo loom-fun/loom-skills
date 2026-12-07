@@ -932,6 +932,7 @@ subs = {
     "@@HEX_GENERATION_PROMPT@@": hx(chat["generation_prompt"]),
     "@@HEX_GENERATION_PROMPT_PLAIN@@": hx(chat["generation_prompt_plain"]),
     "@@START_STATE@@": "1" if chat.get("starts_in_reasoning") else "0",
+    "@@CALL_SCALARS_PYTHON@@": B(chat.get("call_scalars_python")),
     "@@HEX_THINK_END@@": hx(chat.get("think_end", "</think>")),
     "@@HEX_DEFAULT_SYSTEM@@": hx(chat.get("default_system", "")), "@@HEX_BOS@@": hx(chat.get("bos", "")),
     "@@HEX_TOOLS_PREFIX@@": hx(chat["tools_prefix"]), "@@HEX_TOOLS_SUFFIX@@": hx(chat["tools_suffix"]),

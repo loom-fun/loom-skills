@@ -1101,13 +1101,17 @@ func.def public @render_tool(%name: buffer, %arguments: buffer, %ordinal: i64) -
   %empty = global.load @empty : buffer
   %separator = scf.select %has_prior, %separator_value, %empty : buffer
   %result = scf.if %is_hermes -> (buffer) {
-    // Arguments are printed as the client sent them (the template prints a
-    // string argument verbatim), so generated calls round-trip byte-exactly.
+    // The template prints `arguments | tojson` of the parsed object (llama.cpp
+    // parses a string first): spaced, UTF-8, whatever spacing or escapes the
+    // client sent.
     %open = global.load @hermes_open : buffer
     %middle = global.load @hermes_middle : buffer
     %close = global.load @hermes_close : buffer
+    %hermes_compact = func.call @compact(%arguments) : (buffer) -> (buffer)
+    %hermes_canonical = func.call @tool_canonical(%hermes_compact) : (buffer) -> (buffer)
+    %hermes_arguments = func.call @json_spaced(%hermes_canonical) : (buffer) -> (buffer)
     %head = func.call @join4(%separator, %open, %name, %middle) : (buffer, buffer, buffer, buffer) -> (buffer)
-    %value = func.call @join4(%head, %arguments, %close, %empty) : (buffer, buffer, buffer, buffer) -> (buffer)
+    %value = func.call @join4(%head, %hermes_arguments, %close, %empty) : (buffer, buffer, buffer, buffer) -> (buffer)
     scf.yield %value : buffer
   } else {
    %other = scf.if %is_pythonic -> (buffer) {
@@ -1207,8 +1211,24 @@ func.def public @render_tool(%name: buffer, %arguments: buffer, %ordinal: i64) -
         %decoded = func.call @json_key(%compacted, %value_begin, %value_length) : (buffer, i64, i64) -> (buffer)
         scf.yield %decoded : buffer
       } else {
+        // A nested object or list prints as the template's tojson (spaced, UTF-8).
         %raw = func.call @json_range(%compacted, %value_begin, %value_length) : (buffer, i64, i64) -> (buffer)
-        scf.yield %raw : buffer
+        %object_value = scalar.constant 2 : i64
+        %array_value = scalar.constant 3 : i64
+        %is_object_value = scalar.cmpi eq, %value_type, %object_value : i64
+        %is_array_value = scalar.cmpi eq, %value_type, %array_value : i64
+        %nested = scalar.ori %is_object_value, %is_array_value : i1
+        %printed = scf.if %nested -> (buffer) {
+          %spaced = func.call @json_spaced(%raw) : (buffer) -> (buffer)
+          scf.yield %spaced : buffer
+        } else {
+          // `| string` of a boolean or null (call_scalars_python): Python's True/False/None.
+          %python_scalars = scalar.constant @@CALL_SCALARS_PYTHON@@ : i1
+          %literal = func.call @py_literal(%raw) : (buffer) -> (buffer)
+          %scalar = scf.select %python_scalars, %literal, %raw : buffer
+          scf.yield %scalar : buffer
+        }
+        scf.yield %printed : buffer
       }
       %opened = func.call @join4(%text, %key_open, %key, %key_end) : (buffer, buffer, buffer, buffer) -> (buffer)
       %next = func.call @join4(%opened, %value, %value_end, %empty) : (buffer, buffer, buffer, buffer) -> (buffer)

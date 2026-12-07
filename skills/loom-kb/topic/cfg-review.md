@@ -34,7 +34,10 @@ recent llama.cpp; older trees have it in `src/llama-model.cpp`). Check these fie
   - `thinking`: `toggle` (Qwen3, Qwen3.5: `enable_thinking`), `always`, or `never`
     (`*-Instruct-2507`); `thinking_default` (Qwen3: on; Qwen3.5 small models: **off**);
   - `call_format`: `hermes` (Qwen2.5/Qwen3), `qwen_xml` (Qwen3.5/Qwen3-Coder), `glm`, `pythonic`
-    (LFM2: `<|tool_call_start|>[f(a='x', n=3)]<|tool_call_end|>`, parsed in control.loom);
+    (LFM2: `<|tool_call_start|>[f(a='x', n=3)]<|tool_call_end|>`, parsed in control.loom). A history call prints as
+    llama.cpp renders the template: tojson of the parsed arguments (spaced, UTF-8) whatever JSON the client sent;
+    `call_scalars_python` when a `qwen_xml`/`glm` template prints a boolean or null argument with `| string`
+    (Qwen3.5, Qwen3-Coder: `True`/`False`/`None`);
   - `default_system` (Qwen2.5 inserts "You are Qwen, created by Alibaba Cloud…"); `default_system_tools` when the
     template swaps in another default when tools are present (Nanbeige: a "tool-calling expert" prompt; the text
     beside the tools block, separator included; absent otherwise);
