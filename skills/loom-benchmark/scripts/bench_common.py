@@ -138,7 +138,7 @@ def no_dummy_prefix(tok):
     return Tokenizer.from_str(json.dumps(spec)) if changed else tok
 
 
-CURRENT_DATE = re.compile(r"Current date: [^\n]*\n")
+CURRENT_DATE = re.compile(r"Current date: [^\n]*\n")   # the system block's line: the first one only (count=1)
 
 
 class TemplateRefused(Exception):
@@ -169,7 +169,7 @@ def template_compare(T, chat, messages, tools=None, enable_thinking=None):
                 text = T.render(to_template([parsed(m) for m in messages]), *args, **kw)
             except (chat_probe.ProbeError, jinja2.TemplateError, ValueError) as e:   # ValueError: unparsable arguments
                 raise TemplateRefused(str(e)) from e
-            return CURRENT_DATE.sub("", text) if dateless else text
+            return CURRENT_DATE.sub("", text, count=1) if dateless else text
     kw = {} if enable_thinking is None else {"enable_thinking": enable_thinking}
     try:
         _, ok, detail = chat_probe.compare(View(), chat, "", messages, tools, kw)
@@ -214,9 +214,9 @@ class Package:
         GGUF, a template or the gguf package."""
         if not hasattr(self, "_template"):
             self._template = None
+            import jinja2
             try:
                 import gguf
-                import jinja2
                 f = gguf.GGUFReader(self.cfg["gguf"]).fields.get("tokenizer.chat_template")
                 if f is not None:
                     eos = self.tok.id_to_token(self.cfg["eos_id"]) if isinstance(self.cfg.get("eos_id"), int) else ""

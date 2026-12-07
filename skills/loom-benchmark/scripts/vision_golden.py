@@ -261,9 +261,8 @@ def main():
         if ok is False:
             print(f"FAIL {name} {size}: the package renders the question (no image, thinking off) differently from the GGUF chat "
                   f"template: {detail}", flush=True)
-            rows.append({"case": name, "status": "FAIL", "detail": "chat template: " + detail})
-            bad.append(name)
-            continue
+            rows.append({"case": name + " (chat template)", "status": "FAIL", "detail": "chat template: " + detail})
+            bad.append(name)   # the image request still runs: its result helps find the cause
         got = request(a.url, model, durl, q, a.tokens)
         def views_for(ref):   # llama.cpp's prefill views (default numerics, image encoder on the CPU) after the reference's tokens
             n = ref.get("tokens_evaluated") or (ref.get("timings") or {}).get("prompt_n")
