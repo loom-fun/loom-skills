@@ -6129,7 +6129,8 @@ def linear(fmt, x, s, w, wsize, y, k, n, kval, mode="store", gemm_only=False, wi
     if gemm_only:
         return gemm
     if HC_BF16_MV and fmt == "bf16" and mode == "store" and isinstance(w, str) and re.fullmatch(r"%hc\w*_(down|up)", w):
-        # choice decode.hc.bf16_mv: the hyper-connection mixers' BF16 decode matvecs (gen_hc_mvb.py)
+        # choice decode.hc.bf16_mv: the hyper-connection mixers' BF16 decode matvecs (gen_hc_mvb.py); hc_llm names every mixer
+        # matrix %hc*_down / %hc*_up and nothing else uses those names
         USED_MVB.update({(kval, 1), (kval, 4)})
         return f"""scf.if %gemm {{
       {gemm}

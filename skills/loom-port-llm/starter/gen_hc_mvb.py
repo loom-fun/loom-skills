@@ -12,10 +12,13 @@ partials in order through LDS): results match the generic kernel to rounding, no
 
 
 def pick(K):
-    """(TEAM, V, RW) of a K: the down matrix (K >= 4096) a 1024-lane team (at most K / 8 lanes), else one wave."""
-    if K >= 4096:
-        return min(1024, K // 8), 8, 1
-    return 32, 8, 1
+    """(TEAM, V, RW) of a K: the down matrix (K >= 4096) the largest team up to 1024 lanes that tiles K, else one wave."""
+    assert K % 256 == 0, f"gen_hc_mvb: K = {K} is not a multiple of 256 (32 lanes x 8 values)"
+    team = 32
+    if K >= 4096:   # the largest power-of-two team up to 1024 lanes whose chunks tile K
+        while team < 1024 and K % (2 * team * 8) == 0:
+            team *= 2
+    return team, 8, 1
 
 
 def name(K, TG):
