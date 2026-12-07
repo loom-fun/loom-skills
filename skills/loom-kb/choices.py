@@ -1166,6 +1166,14 @@ CHOICE("draft.mtp.couple", "str", None, "MTP_COUPLE", kernels=["g_mtp_sample_p",
            "off): temperature alpha x the request's, its top-k / top-p, and the target's own uniform u(seed, position), so drafter and "
            "target pick the same token wherever their distributions agree around u (the UD-XL package's coupled draft sampling, "
            "sawansri: Gumbel-max, alpha 0.55). Greedy spans keep the greedy proposal; verification is unchanged, so the output is.")
+CHOICE("draft.mtp.couple_mode", "str", "cdf", "MTP_COUPLE_MODE", kernels=["g_mtp_sample_p", "g_head_select"], rows=ROWS_DECODE + ROWS_STREAMS,
+       from_pr="mtp-gumbel",
+       doc="With draft.mtp.couple: the coupling (gen_mtp_couple.py). cdf (default): inverse CDF at one uniform per position (order-sensitive: "
+           "any mass shift above the sampled rank changes the token). gumbel: order-invariant Gumbel-max coupling, ported from the UD-Q4_K_XL "
+           "package (sawansri; gufo-org/gufo#1340, arXiv:2408.07978, arXiv:2506.05632): the target's sampled draw becomes an exponential "
+           "race over the same kept candidates (an exact softmax sample after top-k / top-p / min_p / penalties), and the drafter races its "
+           "candidates at alpha x T with the same noise u(seed, position, token id). The target's tokens for a given seed change; their "
+           "distribution does not.")
 CHOICE("draft.mtp.conf_last", "str", None, "MTP_CONF_LAST", kernels=["g_mtp_advance_c"], rows=ROWS_DECODE + ROWS_STREAMS,
        from_pr="qwen4-ud-mv",
        doc="With draft.mtp.conf_stop: the final round's draft is dropped when the drafter's probability of it is below this "

@@ -915,9 +915,15 @@ def sc_value(x):
     return np.where(np.abs(s) > PEN_FAR, np.sign(s) * (np.abs(s) - PEN_FAR), _sc * np.tanh(s))
 
 
+import gen_mtp_couple as _gmc   # noqa: E402  draft.mtp.couple_mode gumbel: g_head_select's sampled draw is the race
+GUMBEL = bool(_gmc.alpha()) and _gmc.mode() == "gumbel"
+
+
 def sample_ref(row, temperature, top_p, top_k, seed, position, min_p=0.0):
     """(token, margin): the old sampler on one logits row; margin = the draw's distance to the nearest boundary / total.
-    min_p (loom-skills#1797): the kept prefix also stops before the first candidate below max + log(min_p)."""
+    min_p (loom-skills#1797): the kept prefix also stops before the first candidate below max + log(min_p).
+    GUMBEL (draft.mtp.couple_mode gumbel): the exponential race over the same kept candidates; margin = the race's gap between
+    its two best scores."""
     V_ = cfg["vocab"]
     x = row[:V_].astype(np.float64)
     order = np.lexsort((np.arange(V_), -x))
@@ -934,6 +940,11 @@ def sample_ref(row, temperature, top_p, top_k, seed, position, min_p=0.0):
     last = int(np.argmax(cum >= p * cum[-1]))
     if min_p > 0:
         last = min(last, int(np.sum(lv - lv[0] >= np.log(min_p))) - 1)
+    if GUMBEL:
+        n = last + 1
+        score = (lv[:n] - lv[0]) / temperature - np.log(-np.log(_gmc.race_uniform(seed, position, cand[:n])))
+        top = np.argsort(-score)
+        return int(cand[top[0]]), float(score[top[0]] - score[top[1]]) if n > 1 else 1.0
     kept = cum[last]
     target = draw_u(seed, position) * kept
     pick = int(np.argmax(cum > target))
@@ -3461,6 +3472,13 @@ if _ptm and 'export("g_mtp_sample_p")' in _ptm:
         v = lg[rows].astype(np.float64); w = np.exp((v - v[0]) / np.float64(np.float32(T)))
         tp = min(top_p, 1.0) if top_p > 0 else 1.0
         kept = np.searchsorted(np.cumsum(w), tp * w.sum() * (1 - 1e-9)) + 1
+        if "%dr_pick" in _mk:   # draft.mtp.couple_mode gumbel: the race over the kept rows, noise keyed by each row's token id
+            toks = np.array([r if r < MSPL else r + MSH for r in rows[:kept]])
+            sc = (v[:kept] - v[0]) / np.float64(np.float32(T)) - np.log(-np.log(_gmc.race_uniform(seed, pos + MPS, toks)))
+            o = np.argsort(-sc)
+            r = rows[int(o[0])]
+            tok = r if r < MSPL else r + MSH
+            return (_eosv if tok in _eos_ids else tok), (float(sc[o[0]] - sc[o[1]]) if kept > 1 else 1.0), kept
         cw = np.cumsum(w[:kept]); u = float(_u(seed, pos + MPS)); tgt = u * cw[-1]
         margin = np.min(np.abs(cw - tgt)) / cw[-1]
         r = rows[int(np.searchsorted(cw, tgt, side="right"))] if tgt < cw[-1] else rows[0]

@@ -29,6 +29,7 @@ FF = max(FFL)
 FF_UNIFORM = len(set(FFL)) == 1
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "draft"))
 import gen_draft  # noqa: E402  speculative decoding (LLM_DRAFT, set by build.py): verify + drafter programs
+import gen_mtp_couple  # noqa: E402  choice draft.mtp.couple (MTP_COUPLE / MTP_COUPLE_MODE): coupled sampled proposals; gumbel mode patches g_head_select
 MTP_LAYER = None
 from gen_gdn import single_form  # noqa: E402
 single_form(gen_draft.DRAFT["kind"] if gen_draft.enabled() else None)
@@ -8512,7 +8513,7 @@ if __name__ == "__main__":
     for fmt, K, sw, R, TG in sorted(USED_MV_R):
         parts.append(mv(fmt, K, R=R, TG=TG, swiglu=sw, suffix=f"_r{R}"))
     parts += [NORMS, ROW_SCALE, qk_rope(), attention().replace("%not_uniform = scalar.xori %uniform, %true : i1", "%not_uniform = scalar.ori %uniform, %true : i1") if NO_FLASH else attention(),
-              head(), head_mv(1, head_fmt), head_mv(4, head_fmt)] + ([head_topk()] if topk_parallel() else []) + [penalty_kernels()]
+              gen_mtp_couple.target_patch(head()), head_mv(1, head_fmt), head_mv(4, head_fmt)] + ([head_topk()] if topk_parallel() else []) + [penalty_kernels()]
     if FUSED_Q:
         parts.append(split_qgate(QH, D))
     if SWA_ROPE:
