@@ -1367,12 +1367,12 @@ PY
     fullctx)   # fullctx:V[:TOKENS]: one request of ~the served context that must finish (ctx_admit.py --complete): the card's context is a measured one
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "full-context request $p1 ${p2:-}"
-      (cd "$out" && "$T" "$B/ctx_admit.py" "$D/$p1/pkg" "$url" ${p2:+--tokens "$p2"} --complete 2>&1 | tee "fullctx_${p1}${p2:+_$p2}.txt" | tail -3)
+      (cd "$out" && LOOM_PRESET=${SERVED_PRESET:-} "$T" "$B/ctx_admit.py" "$D/$p1/pkg" "$url" ${p2:+--tokens "$p2"} --complete 2>&1 | tee "fullctx_${p1}${p2:+_$p2}.txt" | tail -3)
       res[$s]=$(tail -1 "$out/fullctx_${p1}${p2:+_$p2}.txt" | cut -c1-200);;
     fullctxf)   # fullctxf:V[:TOKENS]: fullctx with every advertised feature (ctx_admit.py --complete --features: thinking, a tool, the image)
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "full-context request with every feature $p1 ${p2:-}"
-      (cd "$out" && "$T" "$B/ctx_admit.py" "$D/$p1/pkg" "$url" ${p2:+--tokens "$p2"} --complete 3600 --features --out "fullctxf_${p1}.json" 2>&1 | tee "fullctxf_${p1}${p2:+_$p2}.txt" | tail -3)
+      (cd "$out" && LOOM_PRESET=${SERVED_PRESET:-} "$T" "$B/ctx_admit.py" "$D/$p1/pkg" "$url" ${p2:+--tokens "$p2"} --complete 3600 --features --out "fullctxf_${p1}.json" 2>&1 | tee "fullctxf_${p1}${p2:+_$p2}.txt" | tail -3)
       res[$s]=$(tail -1 "$out/fullctxf_${p1}${p2:+_$p2}.txt" | cut -c1-200);;
     coldcapacity)   # explicitly selected experimental step; all ordinary serve/gate/perf paths are unchanged
       capdir="$out/coldcapacity_$p1"

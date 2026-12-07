@@ -1258,7 +1258,7 @@ CHOICE("sampling.final_softcap", "bool", False, "FINAL_SOFTCAP", kernels=["g_hea
            "distribution (logits gate: log-probs about 2x llama.cpp's, e.g. -19.6 vs -9.1).")
 CHOICE("sampling.defaults", "str", "", "SAMPLING_DEFAULTS", kernels=[], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-s17",
        doc="The package's sampling defaults for a request that sets none, as a JSON object of request sampling fields "
-           "(temperature, top_p, top_k, min_p, presence_penalty, frequency_penalty, repeat_penalty): build.py writes it as "
+           "(temperature, top_p, top_k, min_p, presence_penalty, frequency_penalty, repeat_penalty; no spaces: devlab_perf.sh passes the resolved choices as one space-separated env list): build.py writes it as "
            "options.sampling on every preset and declares options [\"sampling\"] on every service (hrx-loom 0.3 refuses a preset "
            "option its service does not declare). A request's own fields win; gates and greedy benchmark rows send temperature 0. "
            "Empty: greedy (the controller's --temperature / --top-p / --top-k). One value for every request: it cannot follow the "

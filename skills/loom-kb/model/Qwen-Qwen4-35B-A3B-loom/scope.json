@@ -436,7 +436,7 @@
   {
    "when": {},
    "set": {
-    "sampling.defaults": "{\"temperature\": 1.0, \"top_p\": 0.95, \"top_k\": 20}"
+    "sampling.defaults": "{\"temperature\":1.0,\"top_p\":0.95,\"top_k\":20}"
    },
    "evidence": "Owner decision (2026-12-06): the authors' recommended sampling is the package default, not greedy. Qwen/Qwen4-35B-A3B recommends temperature 1.0, top_p 0.95, top_k 20, presence_penalty 0 with thinking (its generation_config: 1.0 / 0.95 / 20) and 0.7 / 0.8 / 20 / presence 1.5 without; one default cannot follow the thinking mode, so the package takes the thinking-on values (thinking is the template's default). Same defaults as the UD-Q4_K_XL card on the main org. The sampling gate and every greedy benchmark row send temperature 0 explicitly; the sampled rows send the setting."
   }
