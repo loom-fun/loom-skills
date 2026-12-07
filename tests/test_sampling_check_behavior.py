@@ -342,9 +342,6 @@ class RepeatReference(unittest.TestCase):
         self.assertFalse(all(ok for _, ok in c), c)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 @unittest.skipIf(sc is None, "sampling_check needs requests")
 class ProbeSelection(unittest.TestCase):
@@ -375,6 +372,10 @@ class ProbeSelection(unittest.TestCase):
         self.assertGreater(accepted, 10)
 
     def test_marginal_probe_is_rejected(self):
-        # presence 2 at m0 0.15: the doubled mass is ~0.003, where a doubled penalty passed about half the time
+        # presence 2 at m0 0.15: the doubled mass is ~0.003, where a doubled penalty passes about half the time under the plain bar
         self.assertFalse(sc.probe_usable(0.15, 2.0, sc.PROBE_DRAWS))
         self.assertGreater(self.pass_rate(0.15, 2.0, 4.0), 0.2)
+
+
+if __name__ == "__main__":
+    unittest.main()

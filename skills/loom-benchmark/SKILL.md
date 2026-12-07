@@ -232,7 +232,7 @@ $T "$S/sampling_check.py" $P http://127.0.0.1:8160 --llama http://127.0.0.1:8130
     penalty itself for tokens seen once; independent of the unpenalized distribution, which the first-token check
     covers). Loom's shift must be within 3 standard errors plus 0.25 nat of llama.cpp's, on the first probe where
     a dropped and a doubled penalty would each land beyond their bar plus 3 of their own standard errors (`probe_usable`:
-    they fail in all but about 0.1 % of runs; none: a failure).
+    they pass in under 1 % of runs; none: a failure).
   - Ignored, doubled, sign-flipped or swapped penalties, a dropped presence or frequency term, and a history that leaks between
     requests each fail (`tests/test_sampling_check_behavior.py`). 200 penalized first-token draws (presence 1.5, repeat
     1.3) match llama.cpp's post-sampling probabilities.

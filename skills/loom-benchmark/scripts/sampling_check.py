@@ -254,10 +254,11 @@ def logit_se(m, n):
 def probe_usable(m0, shift, draws, z=3.0):
     """Whether a probe with the reference's unpenalized window mass m0 (0.1..0.9) and shift tells a dropped and a doubled
     penalty from a working one, from `draws` draws each way. A dropped penalty's statistic is about 0, a doubled one's about
-    2 x shift (exact for presence; for frequency on tokens seen more than once, a little less), at the window mass m2 the
-    doubled penalty leaves. Each must lie beyond the bar Loom would get there plus z of its own standard errors, so it falls
-    outside the bar in all but about 0.1 % of runs, not just on average (a sign-flipped one lies further out still). m2 must
-    hold 10 expected draws each way, where the standard error of a logit is still sound."""
+    2 x shift at the window mass m2 it leaves (exact for presence, and for frequency when the window's likely tokens are
+    each seen once, as these prompts' answer word is; less when they repeat). Each must lie beyond the bar Loom would get
+    there plus z of its own standard errors, so it passes in under 1 % of runs, not just half the time (0.1-0.2 % at the
+    acceptance boundary, up to about 1 % with a 0.3-nat numerics offset in the unpenalized logit; a sign-flipped one lies
+    further out still). m2 must satisfy draws * m2 * (1 - m2) >= 10, where the standard error of a logit is still sound."""
     if not 0.1 <= m0 <= 0.9 or shift <= 0:
         return False
     m2 = 1 / (1 + math.exp(2 * shift - logit(m0)))   # the window's mass under a doubled penalty

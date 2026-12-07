@@ -105,7 +105,7 @@ declare -A result secs done
 order=()
 # A gate that already PASSED on this exact build (same model.json + program/*.loom) is not re-run:
 # the inputs are identical (llama.cpp references are cached too). FORCE=1 re-runs everything.
-# A LEVEL=dev pass counts only for LEVEL=dev (its gates are lighter versions under the same names); a partial run's pass: header.
+# A LEVEL=dev pass counts only for LEVEL=dev (its gates are lighter versions under the same names); a partial run never reuses or stands in for a pass (header).
 pkg_hash=$(cat "$pkg/model.json" "$pkg"/program/*.loom 2>/dev/null | sha256sum | cut -c1-12)   # includes the vision programs
 passed_before() {  # passed_before NAME
   [ "${FORCE:-0}" = 1 ] && return 1
