@@ -554,9 +554,10 @@ if rules:
     open(p, "w").write("\n".join(out)); print(f"ablation: doubled {n} launches")
 EOF
   "$T" - "$pkg/model.json" "$(qv "$v" "print(json.dumps(v.get('execution') or {}))")" "$cardid-$v" "$(qv "$v" "print(json.dumps(v.get('cap_pool')))")" "$(qv "$v" "print(json.dumps(v.get('preset_execution')))")" \
-    "$(qv "$v" "print(json.dumps(v.get('gpu_preset') if 'build' in v else None))")" "$here/skills/loom-benchmark/scripts/card" "$RDEV" "$RSUF" <<'EOF' || exit 1
+    "$(qv "$v" "print(json.dumps(v.get('gpu_preset') if 'build' in v else None))")" "$here/skills/loom-benchmark/scripts/card" "$RDEV" "$RSUF" "$cardid" <<'EOF' || exit 1
 import copy, json, sys
 m = json.load(open(sys.argv[1]))
+m.setdefault("model", {})["id"] = sys.argv[10]   # one served model id for every variant: a variant of another card ("card": ORG/REPO) keeps the job's id, the id every step requests
 gp = json.loads(sys.argv[6])   # "gpu_preset" (device_jobs.py --build): {"row": fit row, "ctx": served context}, the preset the card will carry
 if gp is not None:
     assert sys.argv[8], "gpu_preset on a runner without a device preset"
