@@ -388,14 +388,18 @@ func.def @h_tools(%tools: buffer, %fields: buffer, %count: i64) -> (buffer) {
   func.return %result : buffer
 }
 
-// One call as history prints it (the template renders the first call of a turn only).
+// One call as history prints it (the template renders the first call of a turn only): the arguments as the template's
+// tojson of the parsed object (llama.cpp parses a string first), spaced and UTF-8 whatever the client sent.
 func.def public @render_tool(%name: buffer, %arguments: buffer, %ordinal: i64) -> (buffer, i64) {
   %zero64 = scalar.constant 0 : i64
   %empty = global.load @empty : buffer
   %open = global.load @h_call_open : buffer
   %mid = global.load @h_call_mid : buffer
   %close = global.load @h_call : buffer
-  %head = func.call @join4(%open, %name, %mid, %arguments) : (buffer, buffer, buffer, buffer) -> (buffer)
+  %compact_arguments = func.call @compact(%arguments) : (buffer) -> (buffer)
+  %canonical_arguments = func.call @tool_canonical(%compact_arguments) : (buffer) -> (buffer)
+  %printed_arguments = func.call @json_spaced(%canonical_arguments) : (buffer) -> (buffer)
+  %head = func.call @join4(%open, %name, %mid, %printed_arguments) : (buffer, buffer, buffer, buffer) -> (buffer)
   %call = func.call @join(%head, %close) : (buffer, buffer) -> (buffer)
   %first = scalar.cmpi eq, %ordinal, %zero64 : i64
   %result = scf.select %first, %call, %empty : buffer
