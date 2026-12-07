@@ -236,6 +236,7 @@ class Launch:
         self.lane = np.arange(n, dtype=np.int64)
         self.wg = self.lane // ws
         self.bar = np.zeros(n, np.int64)
+        self.sbar = np.zeros(n, np.int64)   # subgroup-scope barriers (kernel.barrier<...> scope(subgroup)) reached by each lane
         # global memory: barrier epochs are self.bar (one count per barrier, the same for every lane of a workgroup). A
         # lane releases its earlier accesses at a barrier it reaches after a release buffer.fence with no global store
         # since (relf), or at any kernel.barrier<global>; it acquires up to the epoch of its last acquire fence or
@@ -919,6 +920,9 @@ class Launch:
         self._scan(op, env, mask, self.wg_size)
 
     def op_kernel_barrier(self, op, env, mask):
+        if "scope(subgroup)" in op.rest:   # orders the accesses of the lanes of one subgroup (LDS and global) only
+            self.sbar[np.broadcast_to(mask, (self.N,))] += 1
+            return
         self._wg_barrier(op, mask)
         m = np.broadcast_to(mask, (self.N,))
         full = op.attr == "global" or BARRIER_ORDERS_ALL
@@ -1030,7 +1034,7 @@ class Launch:
         if lanes.size:
             self.access.append((buf, byte[lanes], nbytes, lanes, write, self.bar[lanes].copy(),
                                 self.arr_wg[self.wg[lanes]], self.vrow[lanes].copy(), line, atomic,
-                                self.acq_ep[lanes].copy()))
+                                self.acq_ep[lanes].copy(), self.sbar[lanes].copy()))
 
     def _gather(self, v, byte, nbytes, live, k):
         es = np.dtype(v.dt).itemsize
@@ -1323,10 +1327,10 @@ class Launch:
             buf = accs[0][0]
             if not any(a[4] for a in accs):
                 continue
-            cols = {k: [] for k in ("byte", "lane", "w", "bar", "arr", "wait", "line", "atom", "acq")}
-            for (b, byte, nb, lanes, w, bar, arr, wait, line, atom, acq) in accs:
+            cols = {k: [] for k in ("byte", "lane", "w", "bar", "arr", "wait", "line", "atom", "acq", "sbar")}
+            for (b, byte, nb, lanes, w, bar, arr, wait, line, atom, acq, sbar) in accs:
                 cols["byte"].append((byte[:, None] + np.arange(nb)).reshape(-1))
-                for key, arrv in (("lane", lanes), ("bar", bar), ("arr", arr), ("wait", wait), ("acq", acq)):
+                for key, arrv in (("lane", lanes), ("bar", bar), ("arr", arr), ("wait", wait), ("acq", acq), ("sbar", sbar)):
                     cols[key].append(np.repeat(arrv, nb))
                 cols["w"].append(np.full(len(lanes) * nb, w))
                 cols["line"].append(np.full(len(lanes) * nb, line))
@@ -1383,8 +1387,8 @@ class Launch:
             i, j = i[m], j[m]
             same = wg[i] == wg[j]
             # one subgroup's own global accesses are coherent among its lanes (wavefront scope: topic sdk); LDS keeps the
-            # barrier rule (a race on LDS inside one wave is still undefined in the IR)
-            wave = same & (c["lane"][i] // self.sg == c["lane"][j] // self.sg) & (buf.kind != "lds")
+            # barrier rule (a race on LDS inside one wave is still undefined in the IR) unless a subgroup-scope barrier orders it
+            wave = same & (c["lane"][i] // self.sg == c["lane"][j] // self.sg) & ((buf.kind != "lds") | (c["sbar"][i] != c["sbar"][j]))
             if buf.kind == "lds":
                 wg_ord = c["bar"][i] != c["bar"][j]
             else:

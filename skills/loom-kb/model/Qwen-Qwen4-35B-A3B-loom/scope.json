@@ -395,6 +395,50 @@
     "decode.mv.q8_k512_rows": 2
    },
    "evidence": "qwen4-strix-dechc lane, local Strix Halo 123 W, two rounds interleaved base/new/new/base vs the same branch with both off: decode 83.77 -> 84.44 (+0.8 %), decode_2k 89.69 -> 90.15 (+0.5 %), decode_32k 71.93 -> 72.30 (+0.5 %), c4 187.5 -> 184.8 (noise: 4-stream packets exceed 4 tokens and run the chain; per-run 173-191). HAL drafted decode: busy 26.31 -> 25.86 ms/step, HC mixers 3.02 -> 2.85 ms/step (g_hc_dna_q8 13.8 us vs down 12.5 + act 2.1; g_hc_upm_q8 14.8 vs up 13.1 + mix 2.9), shared-expert down 329 -> 304 us/step, 1540 -> 1381 dispatches/step. Exact: kernel cases hcfx_{post,pp}_t1..t4 bitwise against the chain on a real mixer, hcfx_negrev_negcontrol FAILs, shexp down cases PASS; greedy text identical. The R9700 set is not keyed: unmeasured there. At draft depth 2 on the s15 stack (merged 168bdee2 vs both keys off, local Strix Halo, one ABAB round, perf.sh C4=1): decode 91.08 -> 91.30, decode_2k 96.93 -> 96.57 (tie, per-run spread about 1.5 %), decode_32k 76.85 -> 78.25 (+1.8 %), c4 189.1 -> 191.6 (+1.3 %); HAL drafted decode HC mixers 4.75 -> 4.60 ms/step; kernel tests hcfx_post_t1..t4, hcfx_pp_t1..t4 bitwise, hcfx_negrev_negcontrol fails; greedy text identical. Kernel (2048x512 t4, cold weights, Strix Halo 85 W): Q4_K 5.40 -> 4.50 us, Q6_K 7.04 -> 5.92 us at R2 (R4 / R8 slower; K = 2048 x 512 and K = 4096 x 2048 rows stay best at R1)."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "prefill.attn.fallback_live": true,
+    "qsa.select.score_wave": true,
+    "qsa.select.score_qpad": true
+   },
+   "evidence": "pfra lane. Exact: kernel tests bit-equal with negative controls (fallback_live: combine_listed; score_wave and score_qpad: score tensors and selections equal, sanitizer clean). DevLab run 47665221544 (PR #2138, Strix Halo, interleaved vs s15 head 772b6ee9): fallback_live + score_wave, 3 repeat jobs: prefill +0.5..+4.5 %, pf32k +0.9/+1.1/+1.2 %, decode +1.7/+3.9/-0.1 %; + score_qpad, 2 jobs: pf8k +2.3/+2.5, pf16k +1.9/+2.0, pf32k +2.4/+2.4 %, c4 tie. HAL pf32k: split/combine_listed 3.1 -> ~0 us/token, score_tiles_split 10.8 -> 9.4 (wave) -> ~4.3 (qpad kernel 147 -> 68 us)."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "qsa.attend.pack": 4,
+    "qsa.attend.kt": 16,
+    "qsa.attend.kv_inner": true
+   },
+   "evidence": "pfra lane (Gufo's packed attend: 4 queries x 8 GQA heads per WMMA block, 16-key tiles; KV heads innermost in the grid). Moves numerics (online-softmax grouping; pack vs 16-token pairs within atol 5e-5 / rtol 2e-3); kv_inner is bit-identical to pack 4 alone (kernel test + negative control). HAL pf32k attend_tiles 52.1 -> 39.0 us/token. DevLab run 47665221544 (vs s15 772b6ee9, with the exact stack): pf8k +2.3/+1.7, pf16k +4.1/+3.9, pf32k +6.8/+6.3 %, decode and c4 tie; dev gates pass except sampling (the repeat-penalty near-tie s15 already fails). kv_inner kernel A/B (pf32k shape, 4 ABABA runs): f10 x0.958-0.992, f50 x0.964-0.984. At s16 + both rules (qwen4-strix-pfra 5e5b16f6), DevLab run 47689538253: kernel tests 214/214, full gates pass except sampling (the same repeat-penalty near-tie, token 19 of 21, 0.39 nats); first-token probe vs the exact stack (200 seeded samples, agent + 12 compare prompts + 16k/32k docs): identical counts. Perf vs s16 c3f4090e, run 47685589257, 3 jobs: pf8k +2.3/+6.1/+3.1, pf16k +4.8/+7.1/+5.2, pf32k +8.3/+8.3/+8.5 %, decode +1.5/-0.1/-0.4 %, c4 tie; HAL pf32k attention + QSA 83.5 -> 54.8 us/token."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "hybrid.gdn.chunk11_ws": "prep2"
+   },
+   "evidence": "lane gdnpf2, DevLab run 47664886615 (Strix Halo, one runner, base vs ws2o from 51f10bb2, ABBA x2): prefill 1k/2k/8k/16k/32k +3.0/+1.6/+2.5/+1.9/+1.8 %, decode/c4 within noise, text identical; HAL pf2k g_gdn_chunk 18.75 -> 11.94 us/token, busy 352.7 -> 338.0 us/token. Bit-exact (GPU A/B atol 0, kernel tests)."
+  },
+  {
+   "when": {},
+   "set": {
+    "sampling.defaults": "{\"temperature\":1.0,\"top_p\":0.95,\"top_k\":20}"
+   },
+   "evidence": "Owner decision (2026-12-06): the authors' recommended sampling is the package default, not greedy. Qwen/Qwen4-35B-A3B recommends temperature 1.0, top_p 0.95, top_k 20, presence_penalty 0 with thinking (its generation_config: 1.0 / 0.95 / 20) and 0.7 / 0.8 / 20 / presence 1.5 without; one default cannot follow the thinking mode, so the package takes the thinking-on values (thinking is the template's default). Same defaults as the UD-Q4_K_XL card on the main org. The sampling gate and every greedy benchmark row send temperature 0 explicitly; the sampled rows send the setting."
   }
  ]
 }

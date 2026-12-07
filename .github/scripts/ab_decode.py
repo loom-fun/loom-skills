@@ -30,6 +30,7 @@ ap.add_argument("--max-tokens", type=int, default=300)
 ap.add_argument("--sampling", default="")
 ap.add_argument("--log")
 a = ap.parse_args()
+VARY = os.environ.get("AB_VARY_SEED") == "1"   # seeded settings: round r uses seed 7 + r (both variants), for a tokens/step mean over trajectories
 P = "Write a detailed 300-word essay about the history of the printing press."
 
 
@@ -67,7 +68,7 @@ for name in a.sampling.split(",") if a.sampling else [""]:
     res = {m: [] for m in a.models}
     for r in range(a.rounds):
         for m in (a.models if r % 2 == 0 else a.models[::-1]):
-            x = one(m, samp)
+            x = one(m, dict(samp, seed=7 + r) if VARY and samp and "seed" in samp else samp)
             res[m].append(x)
             print(f"r{r} {m}{tag}: {x['tps']:.1f} tok/s  {x['ev']} ev  {x['tpe']:.2f} tok/ev  {x['ms']:.2f} ms/ev  n={x['n']} "
                   f"proposed={x['proposed']} accepted={x['accepted']} h={x['h']}", flush=True)
