@@ -831,7 +831,7 @@ CHOICE("moe.prefill.ws128.weight_prefetch", "str", "0", "MOE_WS_PF", kernels=["g
            "waits have to drain.")
 CHOICE("moe.prefill.ws128.formats", "bool", False, "MOE_WS_FMTS", kernels=["g_moe_wsgu_*", "g_moe_wsdn_*", "g_moe_wsdc*"],
        rows=ROWS_PREFILL, from_pr="qwen4-ud",
-       doc="moe.prefill.ws128 for Q5_K and Q8_0 expert weights too (gate/up and down; Q6_K gate/up was always accepted), and a "
+       doc="moe.prefill.ws128 for Q5_K and Q8_0 expert weights too and Q6_K gate/up (without it ws128 takes Q4_K gate/up and Q4_K / Q6_K down only), and a "
            "gate/up kernel per format when the layers mix them (unsloth UD checkpoints: Q4_K / Q5_K gate+up, Q5_K / Q6_K / Q8_0 "
            "down). Off: such layers keep the f16 chain's grouped GEMMs. The decode is gen_gemm.dequant16's per format (Q5_K: "
            "Q4_K's with qh bit g moved to bit 4; Q8_0: one f16 multiply of the int8 code by d), so the output is bit-identical to "

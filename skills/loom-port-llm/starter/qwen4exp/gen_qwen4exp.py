@@ -156,8 +156,8 @@ def generic(cfg):
         mtp_layers = set(cfg["mtp"]["layers"])
         for t in r.tensors:   # the head's own tensors (token_embd / output: the target's)
             # A checkpoint that also embeds the NextN block (unsloth UD: block_count 41, nextn 1) holds the same blk.<mtp> names:
-            # the sidecar's formats win, and build.py lists the sidecar first among the parameter files (the runtime's parameter
-            # index returns the first entry of a name), so the program reads the head it was generated for.
+            # the sidecar's formats win, and build.py binds the sidecar as the draft parameter scope (the checkpoint's embedded
+            # block stays in the model scope), so the program reads the head it was generated for.
             ours = t.name.startswith("blk.") and int(t.name.split(".")[1]) in mtp_layers
             if t.name not in T or ours:
                 T[t.name] = {"type": t.tensor_type.name.lower(), "shape": [int(x) for x in t.shape]}
