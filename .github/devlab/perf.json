@@ -1,5 +1,5 @@
 {
- "_comment": "KL gate review fixes, calibration 4 (phase 1): short-prompt f32 reference; the HC mixer fix (#2230) and the Q8_0-mixer mutant (short reference re-run: prompts trimmed to fit 1,100 tokens)",
+ "_comment": "KL gate review fixes, calibration 4 (phase 1): short-prompt f32 reference; the HC mixer fix (#2230) and the Q8_0-mixer mutant (short reference re-run: doc slices capped at about 3,700 characters)",
  "memory_bytes": 83000000000,
  "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@188cdd6ee83641cf248080c2b1416e972eba8a24",
  "kit": null,
