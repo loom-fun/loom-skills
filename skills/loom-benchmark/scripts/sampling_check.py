@@ -29,12 +29,13 @@ PENALTY_LADDER = ((1.5, 0.5), (1.5, 1.0), (2.0, 2.0))   # (presence, frequency);
 STRENGTH_BAND = (0.75, 1.25)
 DOUBLED = 2.0   # llama.cpp at 2x strength: at least one presence / frequency setting must put it outside the bar
 PROBE_SETTINGS = (dict(presence_penalty=2.0, frequency_penalty=0.0), dict(presence_penalty=0.0, frequency_penalty=2.0))
-# The penalty probe's prompts: the likely first answer token is at the start of a line in the prompt (the same token id as the
-# start of the reply), so it is in the penalty window; llama.cpp picks the first one it reacts to.
-PROBE_PROMPTS = ("Pick a random fruit: apple, banana, cherry or grape. Answer with just the fruit name in lowercase, like this:\ncherry",
-                 "Name a fruit. Answer with one word in lowercase, like this:\napple",
-                 "Name a color. Answer with one word in lowercase, like this:\nred",
-                 "Name an animal. Answer with one word in lowercase, like this:\ncat")
+# The penalty probe's prompts: the first option opens a line (the same token id as the start of the reply, so it is in the
+# penalty window), the others follow a space (other ids, outside it); each prompt puts another option first, and llama.cpp
+# picks the first prompt whose distribution it moves.
+PROBE_PROMPTS = tuple(f"Pick a random {kind} from this list and answer with just its name in lowercase:\n{first}, {b} or {c}"
+                      for kind, first, b, c in (("fruit", "cherry", "banana", "grape"), ("fruit", "banana", "grape", "cherry"),
+                                                ("fruit", "grape", "cherry", "banana"), ("color", "red", "blue", "green"),
+                                                ("color", "blue", "green", "red")))
 PROBE_DRAWS = 400
 PROMPT = "Pick a random fruit: apple, banana, cherry or grape. Answer with just the fruit name in lowercase."
 REPEAT_PROMPT = "Write the word apple twenty times, separated by spaces, and nothing else."
