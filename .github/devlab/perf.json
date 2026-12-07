@@ -25,7 +25,7 @@
   {
    "name": "th-q35",
    "runner": "strix",
-   "card": "loom-fun-staging/unsloth-Qwen3.5-2B-loom@fea023079264b8dca72b74d91c65cdc9aac4c903",
+   "card": "loom-fun/unsloth-Qwen3.5-2B-loom@9224b42d0321ede861d8a292965b8843ae726f3b",
    "kit": null,
    "llamacpp": "b1397",
    "memory_bytes": 40000000000,
@@ -42,7 +42,7 @@
   {
    "name": "th-flint",
    "runner": "strix",
-   "card": "loom-fun-staging/ggml-org-Flint-loom@0a831f1265695c387dcc33b200adec9fc521a440",
+   "card": "loom-fun/ggml-org-Flint-loom@8f0c925c9fa96bc5dcac2e60a030a691ba798647",
    "kit": "flint",
    "llamacpp": "b1397",
    "memory_bytes": 72000000000,
@@ -59,7 +59,7 @@
   {
    "name": "th-q3-8b",
    "runner": "strix",
-   "card": "loom-fun-staging/unsloth-Qwen3-8B-loom@6318d783577386bb9ebc8bbb5bad7b1d04ad11d9",
+   "card": "loom-fun/unsloth-Qwen3-8B-loom@adec508af841dbfec353a35a84629af4b266cb82",
    "kit": null,
    "llamacpp": "b1397",
    "memory_bytes": 40000000000,
@@ -76,7 +76,7 @@
   {
    "name": "th-flashnext",
    "runner": "strix",
-   "card": "loom-fun-staging/unsloth-Qwen3.8-Flash-Next-loom@0ecd0cf1ec7c048d9dbd1d2e70b760e0528fd663",
+   "card": "loom-fun/unsloth-Qwen3.8-Flash-Next-loom@400d4b0f9bd1b8b0a00ca8c9f0c38386de68b8c6",
    "kit": null,
    "llamacpp": "b1397",
    "memory_bytes": 110000000000,
@@ -93,7 +93,7 @@
   {
    "name": "th-gptoss",
    "runner": "strix",
-   "card": "loom-fun-staging/unsloth-gpt-oss-20b-loom@0510de3ecaeea5ffe4f0948f3b23eeb269ed37ce",
+   "card": "loom-fun/unsloth-gpt-oss-20b-loom@9628e75eb051994de77f328ce8f673edab9938a4",
    "kit": "gpt-oss",
    "llamacpp": "b1397",
    "memory_bytes": 50000000000,
