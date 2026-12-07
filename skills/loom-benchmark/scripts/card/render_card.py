@@ -502,8 +502,8 @@ def feature_detail(key, f):
         return f"OpenAI-style `image_url` parts; projector `{v.get('projector')}`"
     if key == "sampling":
         out = ", ".join(f"`{o}`" for o in (v.get("options") or ["temperature", "top_p", "top_k", "seed"]))
-        if v.get("default"):
-            out = f"on by default ({sampling_text(sampling_name(v['default']))}); request fields " + out
+        if v.get("default"):   # a package that samples by default: the setting says it; a failing gate adds its reason
+            out = f"on by default ({sampling_text(sampling_name(v['default']))})"
         for x in v.get("failed") or []:
             where = f" on {GPUS[x['gpu']]['short'] if x['gpu'] in GPUS else x['gpu']}" if x.get("gpu") else ""
             out += f"; the sampling gate fails{where}" + (f": {x['detail']}" if x.get("detail") else "") + " (correctness table)"

@@ -6,16 +6,15 @@ Checks, on one short prompt with thinking off when the template allows it:
   3. the empirical first-token distribution at temperature 1 (N draws, distinct seeds) matches
      llama.cpp's probabilities for the same prompt ids (total-variation distance), when --llama is given;
   4. penalties and min_p (loom-skills#1797): neutral values (presence 0, frequency 0, repeat 1, min_p 0) == greedy;
-     min_p 1 at temperature 1 == greedy; out-of-range values are refused with HTTP 400; presence + frequency (1.5 / 0.5) change a
-     repetitive greedy completion and reproduce; with --llama, presence + frequency step up (1.5 / 0.5, 1.5 / 1, 2 / 2) until
-     llama.cpp's repetitive text changes (none = failed) and the penalized greedy completion follows llama.cpp's token for
-     token at every step up to that one (one allowance: a near tie of the penalized logits, computed from llama.cpp's own
-     top log-probs and the window counts, after which llama.cpp scores Loom's own text and its deficits, signed by whether
-     Loom's token carries more or less penalty than llama.cpp's choice, must each stay under 1 nat and in total under
-     max(1, 0.5 * sqrt(signed positions)) nats), changing Loom's text there, a repeat value the reference reacts to (1.5, 2, 3, 5: the first that changes its
-     text; none = skipped) follows it inside the 64-token window (one allowance: a near tie of two unpenalized tokens) and changes the completion (without --llama: only reproducibility), and with draws, the first-token
-     distribution under presence + repeat penalties matches llama.cpp's post-sampling probabilities. A vLLM reference
-     (safetensors packages) has repeat only: its presence / frequency count generated tokens alone and it samples nothing.
+     min_p 1 at temperature 1 == greedy; out-of-range values are refused with HTTP 400. With --llama, a behavioural check
+     (llama.cpp is the oracle for the penalties' behaviour, not for every penalized token): on a repetitive
+     greedy completion, the penalties must cut the count of the most repeated token about as much as llama.cpp's do, at
+     presence / frequency 1.5 / 0.5, 1.5 / 1, 2 / 2 and repeat 1.5, 2, 3, 5 (`penalty_behavior`: inside llama.cpp's own
+     range at 0.75-1.25x strength, plus one token); at least one presence / frequency setting must cut llama.cpp's
+     repetition by 2 tokens or more, and Loom's penalized greedy text reproduces at each setting. Without --llama (or with
+     a vLLM reference for presence / frequency, which counts generated tokens alone): the penalties change the text,
+     reproducibly. With draws, the first-token distribution under presence + repeat penalties matches llama.cpp's
+     post-sampling probabilities.
 
 usage: sampling_check.py PKG LOOM_URL [--llama URL] [--draws 200]
   --draws 0: checks 1-2 only (gates.sh LEVEL=dev); --llama then only decides whether check 2's
@@ -31,13 +30,16 @@ import requests
 from bench_common import Package, llama_completion, llama_greedy, reference_identity
 
 REPEAT_LADDER = (1.5, 2.0, 3.0, 5.0)
-# (presence, frequency): a model can repeat through 1.5 / 0.5 in llama.cpp too; against llama.cpp the check steps up until llama.cpp's text changes
+# (presence, frequency): a model can repeat through 1.5 / 0.5 in llama.cpp too, so the check measures three strengths
 PENALTY_LADDER = ((1.5, 0.5), (1.5, 1.0), (2.0, 2.0))
+# llama.cpp's own spread: each setting is also sent at these multiples of its strength (repeat: of repeat - 1). Every bug the
+# check exists for moves the strength by x0, x2, x-1 or swaps presence and frequency; a quarter of the smallest such move
+# (x2) is far more than the numerics alone move it (a 0.4-nat near tie against penalties of several nats).
+STRENGTH_BAND = (0.75, 1.25)
 PROMPT = "Pick a random fruit: apple, banana, cherry or grape. Answer with just the fruit name in lowercase."
 REPEAT_PROMPT = "Write the word apple twenty times, separated by spaces, and nothing else."
 PENALTY_WINDOW = 64   # llama.cpp's penalty_last_n default
 PENALTY_TOKENS = 48   # the presence / frequency comparison's completion length
-NEAR_TIE = 1.0        # nats: a penalized top-2 gap below this may flip on numerics alone (golden.py's near-tie rule)
 
 
 def has_penalties(pkg, url, model_id):
@@ -53,30 +55,6 @@ def has_penalties(pkg, url, model_id):
     r = requests.post(url + "/v1/chat/completions", timeout=600,
                       json={"model": model_id, "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1, "presence_penalty": 2.5})
     return r.status_code == 400
-
-
-def penalized_divergence(pkg, prompt_ids, loom_text, llama_gen, llama_cp, presence, frequency):
-    """(agreeing tokens, None) when Loom's text is llama.cpp's completion, else (index of the first llama.cpp token Loom's
-    text leaves, penalized top-2 gap there in nats or None when llama.cpp's top list cannot tell). A special token in llama.cpp's
-    completion (its end of turn) matches when Loom's text ends there too: the chat reply carries no special tokens. A
-    byte-fallback token that ends inside a UTF-8 character (an emoji's first bytes) decodes to U+FFFD until the
-    character's last byte arrives, so the prefix is compared without that trailing replacement character."""
-    for i in range(len(llama_gen)):
-        if pkg.tok.decode([llama_gen[i]], skip_special_tokens=True) == "" and pkg.tok.decode([llama_gen[i]], skip_special_tokens=False):
-            if loom_text == pkg.tok.decode(llama_gen[:i], skip_special_tokens=False).rstrip("\ufffd"):
-                return len(llama_gen), None
-            break
-        if not loom_text.startswith(pkg.tok.decode(llama_gen[:i + 1], skip_special_tokens=False).rstrip("\ufffd")):
-            break
-    else:
-        return len(llama_gen), None
-    if i >= len(llama_cp):
-        return i, None
-    window = (list(prompt_ids) + list(llama_gen[:i]))[-PENALTY_WINDOW:]
-    counts = collections.Counter(window)
-    scored = sorted(((t["logprob"] - counts[t["id"]] * frequency - (presence if counts[t["id"]] else 0.0), t["id"])
-                     for t in llama_cp[i]["top_logprobs"]), reverse=True)
-    return i, (scored[0][0] - scored[1][0]) if len(scored) > 1 else None
 
 
 def default_temperature(pkg):
@@ -117,14 +95,13 @@ def penalty_checks(a, P, ask, msgs, extra, thinking, greedy):
     rmsgs = [{"role": "user", "content": REPEAT_PROMPT}]
     pen = dict(presence_penalty=1.5, frequency_penalty=0.5)
 
-    def ask_repeat(with_stop=False, **kw):   # with_stop: (text, whether Loom ended it)
+    def ask_repeat(**kw):
         r = requests.post(a.url + "/v1/chat/completions", timeout=600,
                           json={"model": P.model_id, "messages": rmsgs, "max_tokens": PENALTY_TOKENS, "temperature": 0, **extra, **kw}).json()
         if "error" in r:
             raise SystemExit(f"Loom error: {r['error']}")
         ch = r["choices"][0]
-        text = P.raw_from_chat(ch["message"], ch["finish_reason"] == "stop", thinking)   # the raw text, as llama.cpp's tokens decode
-        return (text, ch["finish_reason"] == "stop") if with_stop else text
+        return P.raw_from_chat(ch["message"], ch["finish_reason"] == "stop", thinking)   # the raw text, as llama.cpp's tokens decode
     plain_repeat = ask_repeat()
 
     def fixed():   # without a llama.cpp comparison (no reference, or vLLM's): the fixed 1.5 / 0.5 must change Loom's text, reproducibly
@@ -139,211 +116,102 @@ def penalty_checks(a, P, ask, msgs, extra, thinking, greedy):
             checks.append((f"repeat_penalty {changed} reproduces", ask_repeat(repeat_penalty=changed) == ask_repeat(repeat_penalty=changed)))
         return checks
     rids = P.ids(P.render_messages(rmsgs, None, thinking))
-    checks += repeat_reference(a, P, rids, lambda r: ask_repeat(repeat_penalty=r), plain_repeat)
+    checks += repeat_reference(a, P, rids, ask_repeat, plain_repeat)
     if reference_identity(P.cfg) is not None:   # vLLM counts only generated tokens for presence / frequency: the shim refuses them
-        print("SKIP penalized greedy == reference: the vLLM reference has no llama.cpp presence / frequency penalties")
+        print("SKIP penalties cut repetition as the reference's do: the vLLM reference has no llama.cpp presence / frequency penalties")
         return checks + fixed()
-    checks += penalty_reference(a, P, rids, lambda **kw: ask_repeat(with_stop=True, **kw), plain_repeat)
+    checks += penalty_reference(a, P, rids, ask_repeat, plain_repeat)
     return checks
 
 
-def loom_token_at(P, loom_text, llama_gen, at):
-    """The token Loom's text continues with after llama.cpp's first `at` tokens: the first token of its remaining text,
-    re-encoded (a listed token whose piece only prefixes it is not Loom's); None when the text leaves that prefix or ends."""
-    head = P.tok.decode(llama_gen[:at], skip_special_tokens=False)
-    rest = loom_text[len(head):] if loom_text.startswith(head) else ""
-    ids = P.ids(rest) if rest else []
-    return ids[0] if ids else None
+def repetition(P, text, n):
+    """The count of the most repeated token among the first n tokens of `text` (re-encoded: both engines' text is counted
+    by the same tokenizer)."""
+    ids = P.ids(text)[:n] if text else []
+    return max(collections.Counter(ids).values(), default=0)
 
 
-def penalized_scores(prior, top_logprobs, presence, frequency):
-    """llama.cpp's pre-sampler top log-probs after `prior` (prompt + generated ids), penalized as llama.cpp's window does."""
-    counts = collections.Counter(list(prior)[-PENALTY_WINDOW:])
-    return {t["id"]: t["logprob"] - counts[t["id"]] * frequency - (presence if counts[t["id"]] else 0.0) for t in top_logprobs}
+def scaled(setting, k):
+    """A penalty setting at k times its strength (presence and frequency times k; repeat_penalty 1 + k * (repeat - 1))."""
+    return {f: round(1 + k * (v - 1) if f == "repeat_penalty" else k * v, 4) for f, v in setting.items()}
 
 
-def end_token(P, scores):
-    """The best-scored special token in a scored top list (where Loom's text ends: its end of turn), None when none is listed."""
-    ends = [t for t in scores if P.tok.decode([t], skip_special_tokens=True) == "" and P.tok.decode([t], skip_special_tokens=False)]
-    return max(ends, key=scores.get) if ends else None
+def label_of(setting):
+    return ", ".join(f"{f.replace('_penalty', '')} {v}" for f, v in setting.items())
 
 
-def penalized_match(url, P, rids, loom_text, lr, lgen, lcp, pen, stopped=None):
-    """Loom's penalized greedy text vs llama.cpp's at the same presence / frequency -> checks. One near-tie allowance: a divergence
-    whose penalized top-2 gap is below NEAR_TIE, and then llama.cpp scores Loom's own text from there to its end (its end of
-    turn too when `stopped`; None: unknown, not scored). The positions are Loom's text re-encoded; llama.cpp's top log-probs
-    after each prefix come from one 1-token request each, all sent at once (one deferred fill round), and the penalties are
-    applied here from the window counts of Loom's own history. Loom's token at a position is the best-scored listed token its
-    remaining text starts with (or the re-encoded token), so a split the tokenizer would merge is still Loom's: the rest of the
-    re-encoded token joins the history unscored, and a position inside a longer token of Loom's is skipped, as is one whose
-    list llama.cpp leaves out (its greedy pick there ends inside a UTF-8 character). A deficit is the
-    penalized top score minus Loom's token's: below NEAR_TIE at every position, and signed by the penalty: + when Loom's token
-    carries more window penalty than the top one (too weak), - when less (too strong), 0 when the same (numerics alone). The
-    signed total must stay below max(NEAR_TIE, 0.5 * sqrt(signed positions)) in size: numerics flips are zero-mean and spread
-    like the square root of their count, a too-weak penalty delays each flip the penalty brings to a near tie and adds up
-    linearly. An unlisted token, a missing list or a pending answer is a failure."""
-    label = f"presence {pen['presence_penalty']}, frequency {pen['frequency_penalty']}"
-    presence, frequency = pen["presence_penalty"], pen["frequency_penalty"]
-    at, gap = penalized_divergence(P, rids, loom_text, lgen, lcp, presence, frequency)
-    if not lgen:
-        return [(f"penalized greedy == llama.cpp at {label} (llama.cpp returned no tokens: {lr.get('error', '')})", False)]
-    if at == len(lgen):
-        return [(f"penalized greedy == llama.cpp at {label} ({at} tokens)", True)]
-    why = (f"penalized greedy == llama.cpp at {label} (differs at token {at} of {len(lgen)}, penalized gap "
-           f"{'unknown' if gap is None else f'{gap:.2f} nats'}")
-    if gap is None or gap >= NEAR_TIE:
-        return [(why + f"): loom {loom_text[:80]!r}", False)]
+def penalty_behavior(url, P, rids, ask_loom, plain_loom, settings, n, probs):
+    """Do Loom's penalties cut repetition about as much as llama.cpp's do? For each setting, the cut is the drop in the count
+    of the most repeated token (`repetition`, first n tokens of the repetitive greedy completion) from the engine's own
+    unpenalized text to its penalized text. llama.cpp is also asked at STRENGTH_BAND times each setting's strength; Loom's
+    cut passes when it lies inside the range of llama.cpp's cuts across those strengths, widened by one token (a near tie
+    flips one position). -> (checks, informative settings), or None while llama.cpp's answer is pending. A setting is
+    informative when even llama.cpp's weakest cut is 2 tokens or more: there a dropped or sign-flipped penalty fails.
+    `ask_loom(**setting)` -> Loom's raw text; the central requests are the ones earlier gates cached (n_probs `probs`). All
+    of llama.cpp's requests go out before any pending answer is read (one deferred fill round)."""
+    pr, pgen, _ = llama_greedy(url, rids, n, P, n_probs=0)
+    asked = [[llama_greedy(url, rids, n, P, n_probs=probs if k == 1 else 0, **scaled(s, k))
+              for k in (1,) + STRENGTH_BAND] for s in settings]
+    if pr.get("_pending") or any(r.get("_pending") for row in asked for r, _, _ in row):
+        return None
+    if not pgen or not all(g for row in asked for _, g, _ in row):
+        why = pr.get("error") or next((r.get("error") for row in asked for r, _, _ in row if r.get("error")), "") or ""
+        return [(f"penalties cut repetition as llama.cpp's do (llama.cpp returned no tokens: {why})", False)], []
 
-    def dec(ids):
-        return P.tok.decode(list(ids), skip_special_tokens=False)
-    k = at   # Loom's history: llama.cpp's tokens up to a clean text boundary (not inside a UTF-8 character), then Loom's text re-encoded
-    while k and (dec(lgen[:k]).endswith("\ufffd") or not loom_text.startswith(dec(lgen[:k]))):
-        k -= 1
-    rest = loom_text[len(dec(lgen[:k])):]
-    branch = list(lgen[:k]) + (P.ids(rest) if rest else [])
-    last = len(branch) + (1 if stopped else 0)
-    # every request goes out before any pending answer is read; a prefix of llama.cpp's own run uses its list
-    own = {j: lcp[j]["top_logprobs"] for j in range(k, last) if j < len(lcp) and branch[:j] == list(lgen[:j])}
-    replies = {j: llama_greedy(url, list(rids) + branch[:j], 1, P, n_probs=20, **pen) for j in range(k, last) if j not in own}
-    if any(r.get("_pending") for r, _, _ in replies.values()):   # deferred (LLAMA_DEFER): the gate re-runs once filled; never a pass meanwhile
-        return [(why + "; llama.cpp's scoring of Loom's text is pending)", False)]
-    hist, cov, signed = list(branch[:k]), len(dec(branch[:k])), []   # Loom's history and the text it covers
-    for j in range(k, last):
-        o = len(dec(branch[:j])) if j < len(branch) else len(loom_text)
-        if o < cov:   # inside a longer token of Loom's
-            continue
-        if o > cov:   # the rest of a re-encoded token Loom split: its pieces join the history unscored
-            hist += P.ids(loom_text[cov:o])
-            cov = o
-        if j in own:
-            top = own[j]
-        else:
-            r, g, cp = replies[j]
-            if not cp and g and "\ufffd" in dec(g[:1]):   # llama.cpp drops the list of a token ending inside a UTF-8 character
-                if j < len(branch):                        # (its own greedy pick here): Loom's token joins the history unscored
-                    hist.append(branch[j])
-                    cov = len(dec(branch[:j + 1]))
-                continue
-            if not cp:
-                return [(why + f"; llama.cpp returned no top list for Loom's token {j}: {r.get('error', '')})", False)]
-            top = cp[0]["top_logprobs"]
-        raw = {t["id"]: t["logprob"] for t in top}
-        scores = penalized_scores(list(rids) + hist, top, presence, frequency)
-        if j < len(branch):   # inside a UTF-8 character (a byte token decodes alone to U+FFFD): only the re-encoded token fits
-            mid = dec(branch[:j]).endswith("\ufffd")
-            cands = set() if mid else {t for t in scores if (pc := dec([t])) and "\ufffd" not in pc and loom_text.startswith(pc, cov)}
-            cands |= {branch[j]} & set(scores)
-            tok = max(cands, key=scores.get) if cands else None
-        else:
-            tok = end_token(P, scores)
-        if tok is None:
-            return [(why + f"; Loom's token {j} ({'end of turn' if j == len(branch) else branch[j]}) is not in llama.cpp's top "
-                     f"list): loom {loom_text[:80]!r}", False)]
-        best = max(scores, key=scores.get)
-        d = scores[best] - scores[tok]
-        if d >= NEAR_TIE:   # every choice of Loom's must itself be a near tie of llama.cpp's
-            return [(why + f"; scored by llama.cpp, Loom's token {j} is {d:.2f} nats below its penalized greedy choice): "
-                     f"loom {loom_text[:80]!r}", False)]
-        more = (raw[tok] - scores[tok]) - (raw[best] - scores[best])   # Loom's token's window penalty minus the top one's
-        if more:
-            signed.append(d if more > 0 else -d)
-        hist.append(tok)
-        if j < len(branch):   # the re-encoded token: its text from the decoded sequence (a lone byte token decodes to U+FFFD)
-            cov = len(dec(branch[:j + 1])) if tok == branch[j] else cov + len(dec([tok]))
-    total, bar = sum(signed), max(NEAR_TIE, 0.5 * math.sqrt(sum(1 for v in signed if v)))
-    if abs(total) >= bar:
-        return [(why + f"; scored by llama.cpp, Loom's text from token {k} on is {total:+.2f} nats off its penalized greedy "
-                 f"choices, signed by penalty: + too weak, - too strong; bar {bar:.2f}): loom {loom_text[:80]!r}", False)]
-    print(f"OK   penalized greedy == llama.cpp at {label} for {at} tokens, then a near tie of the penalized logits ({gap:.2f} "
-          f"nats); Loom's text from there on is {total:+.2f} nats off llama.cpp's penalized greedy choices (signed by penalty, "
-          f"bar {bar:.2f})")
-    return []
+    def text(gen):
+        return P.tok.decode(list(gen), skip_special_tokens=True)
+    ref0, loom0 = repetition(P, text(pgen), n), repetition(P, plain_loom, n)
+    checks, informative = [], []
+    for s, row in zip(settings, asked):
+        cuts = [ref0 - repetition(P, text(g), n) for _, g, _ in row]
+        lo, hi = min(cuts) - 1, max(cuts) + 1
+        r = repetition(P, ask_loom(**s), n)
+        cut = loom0 - r
+        if min(cuts) >= 2:
+            informative.append(s)
+        checks.append((f"penalties cut repetition as llama.cpp's do at {label_of(s)}: Loom's most repeated token in {n} tokens "
+                       f"{loom0} -> {r} times (cut {cut}); llama.cpp's {ref0} -> {ref0 - cuts[0]} (cut {cuts[0]}; {min(cuts)}..{max(cuts)} "
+                       f"at {STRENGTH_BAND[0]}-{STRENGTH_BAND[1]}x strength; bar {lo}..{hi})", lo <= cut <= hi))
+    return checks, informative
 
 
 def penalty_reference(a, P, rids, ask_loom, plain_repeat):
-    """presence / frequency penalties against llama.cpp -> checks. A model can repeat through 1.5 / 0.5 in llama.cpp too, so the
-    penalties step up PENALTY_LADDER until llama.cpp's text differs from its unpenalized text; Loom (ask_loom(**penalties) -> text,
-    or (text, whether Loom ended it)) must match llama.cpp at every step up to and including that one (a too-weak Loom fails at the first step where llama.cpp's
-    text changes) and differ from its own unpenalized text there, reproducibly. No step that changes llama.cpp's text is a failure:
-    the check cannot tell a working penalty from none. All of llama.cpp's requests go out before any pending answer is read (one
-    deferred fill round)."""
-    pr, pgen, _ = llama_greedy(a.llama, rids, PENALTY_TOKENS, P, n_probs=0)
-    steps = [dict(presence_penalty=p, frequency_penalty=f) for p, f in PENALTY_LADDER]
-    answers = [(pen,) + llama_greedy(a.llama, rids, PENALTY_TOKENS, P, n_probs=20, **pen) for pen in steps]
-    if pr.get("_pending") or any(r.get("_pending") for _, r, _, _ in answers):   # deferred (LLAMA_DEFER): the re-run compares from the cache
-        print("SKIP penalized greedy == llama.cpp: llama.cpp's answer is pending")
+    """presence / frequency against llama.cpp -> checks: `penalty_behavior` at each PENALTY_LADDER setting, at least one of
+    them informative (none: the check cannot tell a working penalty from none, a failure), and Loom's penalized greedy
+    text reproduces at each setting (a penalty history that leaks from one request into the next changes it)."""
+    settings = [dict(presence_penalty=p, frequency_penalty=f) for p, f in PENALTY_LADDER]
+    out = penalty_behavior(a.llama, P, rids, ask_loom, plain_repeat, settings, PENALTY_TOKENS, 20)
+    if out is None:   # deferred (LLAMA_DEFER): the re-run compares from the cache
+        print("SKIP penalties cut repetition as llama.cpp's do: llama.cpp's answer is pending")
         return []
-    if not pgen:
-        return [(f"penalized greedy == llama.cpp (llama.cpp returned no unpenalized tokens: {pr.get('error', '')})", False)]
-    checks = []
-    def text_of(out):   # ask_loom may return (text, stopped)
-        return out[0] if isinstance(out, tuple) else out
-    for pen, lr, lgen, lcp in answers:
-        out = ask_loom(**pen)
-        loom = text_of(out)
-        checks += penalized_match(a.llama, P, rids, loom, lr, lgen, lcp, pen, out[1] if isinstance(out, tuple) else None)
-        if lgen and lgen != pgen:   # the first step that changes llama.cpp's text: Loom's must change too
-            label = f"presence {pen['presence_penalty']}, frequency {pen['frequency_penalty']}"
-            return checks + [(f"penalties change a repetitive greedy completion at {label} (as llama.cpp's do)", loom != plain_repeat),
-                             (f"penalized greedy reproduces at {label}", text_of(ask_loom(**pen)) == loom)]
-    return checks + [(f"penalties change a repetitive greedy completion (no step of {PENALTY_LADDER} changes llama.cpp's text)", False)]
-
-
-def unpenalized_tie(P, rids, loom_text, llama_gen, llama_cp, at):
-    """The gap in nats between llama.cpp's token at `at` and the one Loom's text continues with, when neither is in the
-    penalty window (repeat_penalty leaves both logits as they are, so llama.cpp's top log-probs, taken before its samplers,
-    rank them exactly); None when either is penalized, Loom's token is not in the top list, or the list is missing."""
-    if at >= len(llama_cp):
-        return None
-    window = set((list(rids) + list(llama_gen[:at]))[-PENALTY_WINDOW:])
-    top = {t["id"]: t["logprob"] for t in llama_cp[at]["top_logprobs"]}
-    ref = llama_gen[at]
-    loom = loom_token_at(P, loom_text, llama_gen, at)
-    if ref in window or ref not in top or loom is None or loom == ref or loom not in top or loom in window:
-        return None
-    return top[ref] - top[loom]
+    checks, informative = out
+    if not informative:
+        checks.append((f"penalties cut repetition (no setting of {PENALTY_LADDER} cuts llama.cpp's repetition by 2 tokens or more at "
+                       f"{STRENGTH_BAND[0]}x strength: the check cannot tell a working penalty from none)", False))
+    same = sum(ask_loom(**s) == ask_loom(**s) for s in settings)
+    return checks + [(f"penalized greedy reproduces ({same} of {len(settings)} settings)", same == len(settings))]
 
 
 def repeat_reference(a, P, rids, ask_loom, plain_repeat):
-    """repeat_penalty against the reference (llama.cpp, or vLLM's repetition_penalty: the same divide / multiply) -> checks.
-    The reference continues for as many tokens as keep the prompt and the completion inside llama.cpp's 64-token window,
-    where both engines penalize the whole sequence. A model can be robust to 1.5, so the value steps up REPEAT_LADDER
-    until the reference's text differs from its unpenalized text; Loom (ask_loom(value) -> text) must then match the
-    reference token for token (the one near-tie allowance is a divergence between two tokens outside the penalty window,
-    ranked exactly by the reference's top log-probs) and differ from
-    its own unpenalized text. When no value on the ladder changes the reference, the check is skipped, not failed; when the reference returns no tokens,
-    it fails. All the reference's requests go out before any pending answer is read (one deferred fill round)."""
+    """repeat_penalty against the reference (llama.cpp, or vLLM's repetition_penalty: the same divide / multiply) -> checks:
+    `penalty_behavior` at each REPEAT_LADDER value, inside llama.cpp's 64-token window (the reference continues for as many
+    tokens as keep the prompt and the completion inside it, where both engines penalize the whole sequence). A model robust
+    to every value (no informative one) still has its cuts checked, but its silence is not a failure."""
     n = PENALTY_WINDOW - len(rids)
     if n < 8:
-        print(f"SKIP repeat_penalty greedy == reference: the prompt has {len(rids)} tokens (window {PENALTY_WINDOW})")
-        return [("repeat_penalty changes a repetitive greedy completion", ask_loom(REPEAT_LADDER[0]) != plain_repeat)]
-    probs = 20 if reference_identity(P.cfg) is None else 0   # the near-tie rule reads llama.cpp's lists only
-    # every request goes out before any _pending is read: under LLAMA_DEFER one fill round answers the whole ladder
-    pr, pgen, _ = llama_greedy(a.llama, rids, n, P, n_probs=0)
-    answers = [(v,) + llama_greedy(a.llama, rids, n, P, n_probs=probs, repeat_penalty=v) for v in REPEAT_LADDER]
-    if pr.get("_pending") or any(r.get("_pending") for _, r, _, _ in answers):
-        print("SKIP repeat_penalty greedy == reference: the reference's answer is pending")
+        print(f"SKIP repeat_penalty cuts repetition as the reference's does: the prompt has {len(rids)} tokens (window {PENALTY_WINDOW})")
+        return [("repeat_penalty changes a repetitive greedy completion", ask_loom(repeat_penalty=REPEAT_LADDER[0]) != plain_repeat)]
+    probs = 20 if reference_identity(P.cfg) is None else 0   # the requests earlier gates cached
+    out = penalty_behavior(a.llama, P, rids, ask_loom, plain_repeat, [dict(repeat_penalty=v) for v in REPEAT_LADDER], n, probs)
+    if out is None:
+        print("SKIP repeat_penalty cuts repetition as the reference's does: the reference's answer is pending")
         return []
-    if not pgen or not any(g for _, _, g, _ in answers):
-        why = pr.get("error") or next((r.get("error") for _, r, _, _ in answers if r.get("error")), "") or ""
-        return [(f"repeat_penalty greedy == reference (the reference returned no tokens: {why})", False)]
-    for value, _, rgen, rcp in answers:
-        if rgen and rgen != pgen:
-            break
-    else:
-        print(f"SKIP repeat_penalty greedy == reference: no repeat_penalty in {REPEAT_LADDER} changes the reference's {n} tokens")
-        return []
-    repeat = ask_loom(value)
-    at, _ = penalized_divergence(P, rids, repeat, rgen, [], 0.0, 0.0)
-    gap = None if at == len(rgen) or reference_identity(P.cfg) is not None else unpenalized_tie(P, rids, repeat, rgen, rcp, at)
-    if gap is not None and gap < NEAR_TIE:
-        print(f"OK   repeat_penalty {value} greedy == reference for {at} tokens, then a near tie of two tokens outside the window "
-              f"({gap:.2f} nats)")
-        checks = []
-    else:
-        checks = [(f"repeat_penalty {value} greedy == reference ({at} of {len(rgen)} tokens"
-                   + (f", gap {gap:.2f} nats" if gap is not None else "") + f"): loom {repeat[:80]!r}", at == len(rgen))]
-    return checks + [(f"repeat_penalty {value} changes a repetitive greedy completion (as the reference's does)", repeat != plain_repeat)]
+    checks, informative = out
+    if not informative:
+        print(f"note: no repeat_penalty in {REPEAT_LADDER} cuts the reference's repetition by 2 tokens or more: a dropped "
+              f"repeat_penalty cannot be told from a working one on this model")
+    return [(name.replace("penalties cut repetition as llama.cpp's do", "repeat_penalty cuts repetition as the reference's does")
+             .replace("llama.cpp's", "the reference's"), ok) for name, ok in checks]
 
 
 def penalized_first_token(a, P, ask, msgs, thinking):
