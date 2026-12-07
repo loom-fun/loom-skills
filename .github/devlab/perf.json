@@ -1,11 +1,53 @@
 {
- "_comment": "UD-Q6 tool-call failure, round 2: the greedy functional tool request at 40 prompt lengths (0..39 pad words) on the restaged package, the previous control.loom, the published card, a 64-token prefill chunk and undrafted, and on llama.cpp (same GGUF); Q4_K_M staging and llama.cpp as a control.",
+ "_comment": "UD-Q6 tool-call failure, round 3: the failing greedy request (181-token prompt, pads 0..2) on builds from main with one UD-Q6-specific prefill/decode choice switched (ws128 formats off, fallback_live on, Q4_K_M's decode dedup), and on the restaged card at prefill capacities 180/176/160/128/96 (round 2: capacity 64 passes, 4096 fails).",
  "llama_spec": "matched",
  "kit": null,
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "q6-sweep",
+   "name": "q6-abl",
+   "runner": "strix",
+   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q6_K_XL-loom@bce7cf0138eb7e7dda110cdee9a0e9625b5753fa",
+   "memory_bytes": 76000000000,
+   "kit": null,
+   "llamacpp": "b1397",
+   "variants": [
+    {
+     "name": "base",
+     "build": {},
+     "ref": "eca0fba4d27e3fca1b21a3ee71394174c3cfc29b"
+    },
+    {
+     "name": "ws0",
+     "build": {
+      "MOE_WS_FMTS": "0"
+     },
+     "ref": "eca0fba4d27e3fca1b21a3ee71394174c3cfc29b"
+    },
+    {
+     "name": "fbl",
+     "build": {
+      "FALLBACK_LIVE": "1"
+     },
+     "ref": "eca0fba4d27e3fca1b21a3ee71394174c3cfc29b"
+    },
+    {
+     "name": "dd0",
+     "build": {
+      "MOE_DD": "gu:q4_k,dn:q6_k,dn:q4_k"
+     },
+     "ref": "eca0fba4d27e3fca1b21a3ee71394174c3cfc29b"
+    }
+   ],
+   "steps": [
+    "toolsweep:base:3",
+    "toolsweep:ws0:3",
+    "toolsweep:fbl:3",
+    "toolsweep:dd0:3"
+   ]
+  },
+  {
+   "name": "q6-pf",
    "runner": "strix",
    "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q6_K_XL-loom@bce7cf0138eb7e7dda110cdee9a0e9625b5753fa",
    "memory_bytes": 76000000000,
@@ -16,50 +58,43 @@
      "name": "staging"
     },
     {
-     "name": "oldctl",
-     "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q6_K_XL-loom@156811d5e2f28b408edf5f7b63adc6ecf9471a8b"
-    },
-    {
-     "name": "fun",
-     "card": "loom-fun/Qwen4-35B-A3B-UD-Q6_K_XL-loom"
-    },
-    {
-     "name": "pf64",
+     "name": "pf180",
      "execution": {
-      "prefill_capacity": 64
+      "prefill_capacity": 180
      }
     },
     {
-     "name": "nd",
+     "name": "pf176",
      "execution": {
-      "draft_depth": 0
+      "prefill_capacity": 176
+     }
+    },
+    {
+     "name": "pf160",
+     "execution": {
+      "prefill_capacity": 160
+     }
+    },
+    {
+     "name": "pf128",
+     "execution": {
+      "prefill_capacity": 128
+     }
+    },
+    {
+     "name": "pf96",
+     "execution": {
+      "prefill_capacity": 96
      }
     }
    ],
    "steps": [
-    "toolsweep:staging:40",
-    "toolsweep:oldctl:40",
-    "toolsweep:fun:40",
-    "toolsweep:pf64:40",
-    "toolsweep:nd:40",
-    "toolsweep:llama:40"
-   ]
-  },
-  {
-   "name": "q4-sweep",
-   "runner": "strix",
-   "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@c4e5cd008254db79203ad535509eb8b786825263",
-   "memory_bytes": 72000000000,
-   "kit": null,
-   "llamacpp": "b1397",
-   "variants": [
-    {
-     "name": "staging"
-    }
-   ],
-   "steps": [
-    "toolsweep:staging:40",
-    "toolsweep:llama:40"
+    "toolsweep:staging:3",
+    "toolsweep:pf180:3",
+    "toolsweep:pf176:3",
+    "toolsweep:pf160:3",
+    "toolsweep:pf128:3",
+    "toolsweep:pf96:3"
    ]
   }
  ]
