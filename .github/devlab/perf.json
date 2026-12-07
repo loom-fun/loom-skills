@@ -1,10 +1,10 @@
 {
- "_comment": "Loom-only A/B: f16 WMMA decode expert matvecs on Q8_0 experts (moe.decode.wmma q8_0). Q8 job: all experts Q8_0, vs the staged package. Q6 job: Q6_K WMMA plus Q8_0 WMMA on the MTP block vs Q6_K WMMA alone. Gates on each candidate (WMMA moves the numerics)",
+ "_comment": "UD-Q8 head to head: Q8_0 f16 WMMA experts (42f08a93, gates PASS in run 47715181670) vs the int8 experts with dedup on Q8_0 gate/up and down (b94a035d, run 47712430972). Loom only, interleaved x3.",
  "kit": null,
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "ud-q8xl-wmma8",
+   "name": "ud-q8xl-wm-vs-dd",
    "runner": "strix",
    "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q8_K_XL-loom@42f08a9319a87ef83dc24216c18b0df97884e12e",
    "memory_bytes": 86000000000,
@@ -16,12 +16,10 @@
     },
     {
      "name": "base",
-     "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q8_K_XL-loom@f47a9f76d06098bc24e52cf48e2f09105eec1e7f"
+     "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q8_K_XL-loom@b94a035d4a5182d1ab3a18f9319ccddc9aa04b60"
     }
    ],
    "steps": [
-    "func:card",
-    "ktest:card",
     "perf:base:1",
     "perf:card:1",
     "perf:base:1",
@@ -39,48 +37,7 @@
     "c4:base",
     "c4:card",
     "c4:base",
-    "c4:card",
-    "gates:card:full"
-   ]
-  },
-  {
-   "name": "ud-q6xl-wmma68",
-   "runner": "strix",
-   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q6_K_XL-loom@dfe059f0f6d6e3cd5d8deb60b28d00fcb845f193",
-   "memory_bytes": 76000000000,
-   "kit": null,
-   "llamacpp": "b1397",
-   "variants": [
-    {
-     "name": "card"
-    },
-    {
-     "name": "base",
-     "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q6_K_XL-loom@d1824b8db52adcdcdccd77ab5c519626721c1a96"
-    }
-   ],
-   "steps": [
-    "func:card",
-    "ktest:card",
-    "perf:base:1",
-    "perf:card:1",
-    "perf:base:1",
-    "perf:card:1",
-    "perf:base:1",
-    "perf:card:1",
-    "perf:base:1:long",
-    "perf:card:1:long",
-    "perf:base:1:long",
-    "perf:card:1:long",
-    "perf:base:1:long",
-    "perf:card:1:long",
-    "c4:base",
-    "c4:card",
-    "c4:base",
-    "c4:card",
-    "c4:base",
-    "c4:card",
-    "gates:card:full"
+    "c4:card"
    ]
   }
  ]
