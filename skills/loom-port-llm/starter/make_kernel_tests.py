@@ -59,6 +59,13 @@ if (cfg.get("source") or {}).get("kind") == "safetensors":   # an HF checkpoint 
         return v.reshape(int(t.shape[1]), int(t.shape[0])) if len(t.shape) == 2 else np.asarray(v, dtype=np.float32)
 else:
     T = {t.name: t for p in split_parts(cfg["gguf"]) for t in GGUFReader(p).tensors}
+    # An MTP sidecar (cfg mtp.gguf) holds the NextN block the program was generated for; a checkpoint that also embeds that
+    # block (Unsloth UD files: blk.40 in other formats) must not shadow it (the runtime reads a name's first entry: the sidecar).
+    _mg = (cfg.get("mtp") or {}).get("gguf") if isinstance(cfg.get("mtp"), dict) else None
+    _mg = _mg if not _mg or os.path.isabs(_mg) else os.path.join(os.path.dirname(os.path.abspath(split_parts(cfg["gguf"])[0])), _mg)
+    if _mg and os.path.exists(_mg):
+        _ml = tuple(f"blk.{li}." for li in cfg["mtp"].get("layers", []))   # only its NextN block: its own token_embd / output copies
+        T.update({t.name: t for t in GGUFReader(_mg).tensors if t.name.startswith(_ml)})   # are not what the trunk's kernels read
     def raw(name): return np.asarray(T[name].data).view(np.int8).reshape(-1)
     def deq(name):
         t = T[name]; return dequantize(np.asarray(t.data), t.tensor_type).reshape(int(t.shape[1]), int(t.shape[0])) if len(t.shape) == 2 else np.asarray(t.data, dtype=np.float32)
@@ -3179,9 +3186,9 @@ def _phead_params():
 
 
 # a Q6_K head (GGUF) or a BF16 head (safetensors, prep_weights "bf16r"); the package's llm.loom says whether the copy exists
-_PH = _phead_params() if ((HEAD_Q8 and HEAD_FMT == "q6_k" and H % 256 == 0 or ACT_Q8 and HEAD_FMT in ("bf16", "f16") and H % 32 == 0)
+_PH = _phead_params() if ((HEAD_Q8 and HEAD_FMT == "q6_k" and H % 256 == 0 or ACT_Q8 and HEAD_FMT in ("bf16", "f16", "q8_0") and H % 32 == 0)
                           and (cfg.get("mtp") or cfg.get("drafter"))) else None
-PSRC = {"bf16": "bf16r", "f16": "f16r"}.get(HEAD_FMT, "q6_k")   # f16r: an F16 GGUF head's rows (the DSpark proposals)
+PSRC = {"bf16": "bf16r", "f16": "f16r", "q8_0": "q8_0r"}.get(HEAD_FMT, "q6_k")   # f16r: an F16 GGUF head's rows (the DSpark proposals); q8_0r: a Q8_0 GGUF head
 if _PH:
     split_rows, shift, SAME = _PH                        # SAME: the copy keeps the Q6_K rows (PROPOSE_HEAD=q6_k), else Q4_0
     PSUF = "_pq6" if SAME else "_p40"
@@ -3213,7 +3220,8 @@ if _PH:
     unit = 256 if SAME else 32
     mt, ht, w4t = f"tensor<{hm.size}xi32>", f"tensor<{S}x{H}xf32>", f"tensor<{nb * (210 if SAME else 18)}xi8>"
     tol = (2.0e-3 if SAME else 3.0e-2) * float(np.abs(lp).max())
-    skip_blocks = base_tok * H * 2 if PSRC in ("bf16r", "f16r") else (base_tok - split_rows) * H // unit   # bf16r / f16r: the tail range's byte origin in the one buffer
+    skip_blocks = (base_tok * H // 32 * 34 if PSRC == "q8_0r" else base_tok * H * 2 if PSRC in ("bf16r", "f16r")
+                   else (base_tok - split_rows) * H // unit)   # bf16r / f16r / q8_0r: the tail range's byte origin in the one buffer
     def prl(k, tag):
         return (f"  %p{tag} = check.generate.fill value(0) : tensor<{S * CHp * 2}xi32>\n  %l{tag} = check.generate.fill value(0.0) : tensor<{S * CHP}xf32>\n"
                 f"  kernel.launch @{k}[%spans](%spans, %t, %meta, %hq, %w4, %p{tag}, %l{tag}) : [index](index, index, {mt}, tensor<{S}x{2 * H}xi8>, {w4t}, tensor<{S * CHp * 2}xi32>, tensor<{S * CHP}xf32>)\n")
@@ -3299,7 +3307,7 @@ if _RSK and not SAME:
   %h = check.file.read.npy path("prs_h.npy") : {_ht}
   %w = check.file.read.npy path("hd_w.npy") : {hwt}
   %w4 = check.generate.fill value(0) : {w4t}
-  kernel.launch @g_prep_q6_k_q4_0[%b](%b, %o, %sp, %sk, %w4, %w) : [index](index, i64, i64, i64, {w4t}, {hwt})
+  kernel.launch @g_prep_{PSRC}_q4_0[%b](%b, %o, %sp, %sk, %w4, %w) : [index](index, i64, i64, i64, {w4t}, {hwt})
   %hk = check.literal value({H}) : index
   %hq = check.generate.fill value(0) : tensor<{_S2}x{2 * H}xi8>
   kernel.launch @g_quant_q8[%t, %hk](%t, %hk, %h, %hq) : [index, index](index, index, {_ht}, tensor<{_S2}x{2 * H}xi8>)
@@ -4235,7 +4243,9 @@ if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1":
                 y[i] += wts[i, k] * (Wd[e] @ a + (bd[e] if EB else 0))
         return y
     done = set()
-    for li in range(M["leading_dense"], cfg["layers"]):
+    # the trunk's MoE layers, then the MTP block's (KT_LAYERS): its experts can have formats no trunk layer has (an Unsloth
+    # UD Q8_0 sidecar on a Q4_K / Q5_K trunk), and every drafted step launches those kernels
+    for li in [l for l in KT_LAYERS if l >= M["leading_dense"] and f"blk.{l}.ffn_down_exps.weight" in T]:
         b = f"blk.{li}."; fd = T[b + "ffn_down_exps.weight"].tensor_type.name.lower(); fg = T[b + GN].tensor_type.name.lower()
         fu = T[b + UN].tensor_type.name.lower(); gun = (fg if fg == fu else f"{fg}_{fu}") + ("_fused" if FUSED else "")   # gate+up formats (gen_moe)
         if (fd, gun) in done: continue
@@ -4702,13 +4712,19 @@ if cfg.get("moe") and 'export("g_moe_ws_records")' in _ws_t and _ws_cs and os.en
     ta8 = t8 * KU8; mt8 = ta8 // 64 + E8; mr8 = mt8 * 64; rc8 = ta8 // _WS.REC + E8; rw8 = (_WS.HDR + rc8 * _WS.RW * 4) // 4
     SGD = f'  %sg = check.generate.fill value(1.0) : tensor<{t8}xf32>\n' if SG8 else ""
     SGA, SGT = ("%sg, ", f"tensor<{t8}xf32>, ") if SG8 else ("", "")
-    seen8 = set()
+    seen8, seen_fmt8 = set(), set()
+    WS_BASE8 = {"q4_k", "q6_k"}
+    # bytes a decode must read, per format: (block bytes, [(start, end)]) corrupted by the format negative control
+    WS_CORRUPT8 = {"q5_k": (176, [(16, 48)]), "q8_0": (34, [(18, 34)]), "q6_k": (210, [(128, 192)]), "q4_k": (144, [(16, 144)])}
     for li in range(M8["leading_dense"], cfg["layers"]):
         b = f"blk.{li}."; fd = T[b + "ffn_down_exps.weight"].tensor_type.name.lower()
         fg = T[b + "ffn_gate_exps.weight"].tensor_type.name.lower(); fu = T[b + "ffn_up_exps.weight"].tensor_type.name.lower()
-        if fd in seen8 or fg != fu or f'export("g_moe_wsdn_{fd}_k{FE8}")' not in _ws_t or f'export("g_moe_wsgu_{fg}_k{H}")' not in _ws_t:
+        # one layer per down format, and per (gate/up, down) pair of a checkpoint with mixed expert formats (unsloth UD)
+        if (fd in seen8 and (fg in WS_BASE8 or (fg, fd) in seen8)) or fg != fu \
+                or f'export("g_moe_wsdn_{fd}_k{FE8}")' not in _ws_t or f'export("g_moe_wsgu_{fg}_k{H}")' not in _ws_t:
             continue
-        seen8.add(fd); tg = f"ws{li}"
+        new_fmt8 = bool({fg, fd} - WS_BASE8 - seen_fmt8)   # a format outside Q4_K / Q6_K seen for the first time: its own f64 reference
+        seen8.add(fd); seen8.add((fg, fd)); seen_fmt8.update((fg, fd)); tg = f"ws{li}"
         wg8, wu8, wd8 = raw(b + "ffn_gate_exps.weight"), raw(b + "ffn_up_exps.weight"), raw(b + "ffn_down_exps.weight")
         for n, a in (("_wg", wg8), ("_wu", wu8), ("_wd", wd8)):
             save(tg + n, a)
@@ -4754,7 +4770,28 @@ if cfg.get("moe") and 'export("g_moe_ws_records")' in _ws_t and _ws_cs and os.en
   check.return
 }}
 """)
-        if len(seen8) == 1:
+        if new_fmt8:   # format negative control: the ws kernels on weights whose format-specific bytes (Q5_K qh, Q8_0 codes 16-31)
+            # are flipped must NOT match the f16 chain on the true weights: a decode that ignores those bytes passes the A/B only by luck
+            def bad8(a, fmt):
+                bb, spans = WS_CORRUPT8[fmt]; v = a.reshape(-1).view(np.uint8).copy().reshape(-1, bb)
+                for s0, s1 in spans:
+                    v[:, s0:s1] ^= np.uint8(0x5A)
+                return v.reshape(a.shape).view(a.dtype)
+            nf8 = sorted({fg, fd} - WS_BASE8)[0]
+            for n, a, f in (("_wgx", wg8, fg), ("_wux", wu8, fu), ("_wdx", wd8, fd)):
+                save(tg + n, bad8(a, f) if f == nf8 else a)
+            # the corrupted weights feed the ws kernels only; the f16 chain (old) keeps reading the true %wg / %wu / %wd
+            rd = (f'  %wgx = check.file.read.npy path("{tg}_wgx.npy") : {gt8}\n  %wux = check.file.read.npy path("{tg}_wux.npy") : {ut8}\n'
+                  f'  %wdx = check.file.read.npy path("{tg}_wdx.npy") : {dt8}\n')
+            newx = new.replace("%recs, %wg, %wu, %act_n)", "%recs, %wgx, %wux, %act_n)").replace("%recs, %wd, %ys_n)", "%recs, %wdx, %ys_n)")
+            assert newx.count("%wgx") == 1 and newx.count("%wdx") == 1, "moe_ws128_fmt_negcontrol: launch operands not found"
+            newx = rd + newx
+            cases.append(f"""check.case public @moe_ws128_fmt_negcontrol_{li} {{
+{newx}{old}  check.expect.close actual(%y_n) expected(%y_o) atol(0.0) rtol(0.0) nan(different) : tensor<{t8}x{H}xf32>
+  check.return
+}}
+""")
+        if len(seen8) == 2 or new_fmt8:
             hr = h8.astype(np.float64) * s8[:, 1:2]; y8 = np.zeros((t8, H))
             for e in sorted(set(ids8[:t8 - dead8].reshape(-1).tolist())):
                 tok, k = np.nonzero(ids8[:t8 - dead8] == e)
@@ -4767,6 +4804,7 @@ if cfg.get("moe") and 'export("g_moe_ws_records")' in _ws_t and _ws_cs and os.en
   check.return
 }}
 """)
+        if len(seen8) == 2:
             cases.append(f"""check.case public @moe_ws128_negcontrol_{li} {{
 {new}  %zeros = check.generate.fill value(0.0) : tensor<{t8}x{H}xf32>
   check.expect.close actual(%y_n) expected(%zeros) atol(0.0) rtol(0.0) nan(different) : tensor<{t8}x{H}xf32>
@@ -5817,6 +5855,141 @@ if cfg.get("recurrent_layers") and not KS and 'export("g_split_qkv_gate")' in (_
         if _var == "t4_q8_r2":
             cases.append(f"check.case public @gdn_qz_store_negcontrol_{_fmt} {{\n{_head}  %zq = check.generate.fill value(0.0) : {QT}\n"
                          f"{_ex('%gq', '%zq', QT)}  check.return\n}}\n")
+# n-gram PLE table lookup (gen_ple g_ple_embed; cfg ple_ngram): the table's format decode on both variants (Strix: resident
+# table, R9700: streamed cache / staging rows), against gen_ple.ref_g_ple_embed(_r9700). The package's 160M-row table cannot be
+# a test file, so the cases launch g_ple_embed as gen_ple emits it for a test geometry with small per-head vocabularies (the same
+# generator text, other hash constants; checked against the package's own kernel below) over REAL rows of the package's table,
+# plus synthetic rows of every other format the kernel decodes. The negative control is the bug these cases target: a kernel
+# generated for another table format than the rows it reads (what a package built before the format check did).
+_ple_lib = _pkg_llm_text() if cfg.get("ple_ngram") else None
+if _ple_lib and 'export("g_ple_embed")' in _ple_lib:
+    import gen_ple
+    _pg_real = gen_ple.geometry(cfg)
+    _pfmt = gen_ple._d(_pg_real)["ple_table_fmt"]
+    _pk = re.search(r'kernel\.def export\("g_ple_embed"\).*?\n}\n', _ple_lib, re.S)
+    _pstream = "%staged: buffer" in _pk.group(0)
+    _pbm = re.search(r"%ple_base = index\.constant (\d+) : offset", _pk.group(0))
+    if not any(_pk.group(0).strip() == gen_ple.emit("g_ple_embed", dict(_pg_real, **_extra), "r9700" if _pstream else "strix").strip()
+               for _extra in ({}, {"ple_arena_base": int(_pbm.group(1))} if _pbm else {})):
+        print("coverage: the package's g_ple_embed is not this kit's gen_ple text for its geometry (another kit?): the cases test this kit's")
+    _pvocab = [61, 67, 71, 73, 79, 83, 89, 97, 101, 103, 107, 109, 113, 127, 131, 137][:len(_pg_real["ple_head_vocab"])]
+    _poffs = [int(x) for x in np.concatenate([[0], np.cumsum(_pvocab[:-1])])]
+    _PROWS = sum(_pvocab)
+    _PBASE = 256
+    _pgeo = dict(_pg_real, ple_head_vocab=_pvocab, ple_head_offsets=_poffs, ple_table_rows=_PROWS, ple_arena_base=_PBASE,
+                 stage_tokens=16, ple_smap_tokens=16, ple_cache_slots_log2=6, vision=bool(cfg.get("vision")))
+    _prng = np.random.default_rng(31)
+    _PBB = dict(gen_ple.TABLE_BLOCK)
+    _pnb = _pg_real["ple_head_dim"] // 32
+
+    def _ple_rows_of(fmt):
+        """[_PROWS, row_bytes] uint8: real rows of the package's table (head h's small range k -> real row offset_h + 997 k) for
+        its own format, synthetic rows (random scales and codes) for the others."""
+        if fmt == _pfmt:
+            tab = T["per_layer_token_embd.weight"].data
+            tab = np.asarray(tab).view(np.uint8).reshape(int(T["per_layer_token_embd.weight"].shape[1]), -1)
+            rr = [_pg_real["ple_head_offsets"][h] + 997 * k for h, v in enumerate(_pvocab) for k in range(v)]
+            return np.ascontiguousarray(tab[rr])
+        b = _prng.integers(0, 256, size=(_PROWS, _pnb, _PBB[fmt]), dtype=np.uint8)
+        d = (_prng.uniform(0.002, 0.05, size=(_PROWS, _pnb)) * _prng.choice([-1, 1], size=(_PROWS, _pnb))).astype(np.float16)
+        b[:, :, 0:2] = d[..., None].view(np.uint8).reshape(_PROWS, _pnb, 2)
+        return b.reshape(_PROWS, -1)
+
+    def _ple_kernel(fmt, variant, name):
+        text = gen_ple.emit("g_ple_embed", dict(_pgeo, ple_table_fmt=fmt), variant)
+        return text.replace('export("g_ple_embed") @g_ple_embed(', f'export("{name}") @{name}(', 1)
+
+    # Epoch: span 0 = tokens 0..3 of row 0 from position 0 (fresh; an EOS at token 1 cuts the trigram of token 3), span 1 = tokens
+    # 4..6 of row 1 from position 37 (context read from the row's arena slot: ids 11, 22), token 7 dead (padding: zero output).
+    _peos = _pg_real["ple_eos"]
+    _ptok = np.array([1000, _peos, 77, 248000 % cfg["vocab"], 5, 6, 123456 % cfg["vocab"], 9], np.int32)
+    _PT, _PS = len(_ptok), 2
+    _pfirst = np.array([0, 0, 0, 0, 4, 4, 4, 0]); _pfresh = np.array([1, 1, 1, 1, 0, 0, 0, 1], bool)
+    _plive = np.array([1] * 7 + [0], bool)
+    _pprev = [(_peos, _peos)] * 4 + [(11, 22)] * 3 + [(_peos, _peos)]
+    _pmeta = np.zeros(4 + _PS * 9, np.int32); _pmeta[0] = _PS
+    _pmeta[4:13] = [4, 0, 0, 0, 0, 0, 0, 0, 0]; _pmeta[13:22] = [3, 37, 0, 1, 4, 0, 0, 0, 0]
+    _pinfo = np.zeros((_PT, 4), np.int32); _pinfo[:, 2] = _plive; _pinfo[:, 3] = [0, 0, 0, 0, 1, 1, 1, 0]; _pinfo[:, 0] = np.where(_plive, 0, -1)
+    _SLOT = 4096
+    _porig = np.zeros((2, 5), np.int64); _porig[0, :2] = 0; _porig[1, :2] = _SLOT; _porig[:, 3] = -1
+    _parena = np.zeros(2 * _SLOT // 4, np.int32)
+    _parena[(_SLOT + _PBASE) // 4: (_SLOT + _PBASE) // 4 + 2] = [11 + 1, 22 + 1]   # stored +1 (older, newer); 0 = none (EOS)
+    _pgd = gen_ple._d(_pgeo)
+    _pD = _pgd["n_heads"] * _pgeo["ple_head_dim"]
+    for n, a in [("ple_tok", _ptok), ("ple_meta", _pmeta), ("ple_info", _pinfo), ("ple_orig", _porig.reshape(-1).view(np.int32)), ("ple_arena", _parena)]:
+        save(n, a)
+    _pctx = gen_ple.ple_context(_ptok, _pfirst, _pprev, _pfresh, _peos)
+    _prow = gen_ple.ple_rows(_pctx, _pgeo)
+    assert _prow.max() < _PROWS
+    _MAXRB = _pnb * max(_PBB.values())
+
+    def _ple_strix_case(case, fmt, kfmt, kname):
+        rows = _ple_rows_of(fmt)
+        exp = gen_ple.ref_g_ple_embed(_ptok, _pfirst, _pprev, _pfresh, _plive, rows, dict(_pgeo, ple_table_fmt=fmt))
+        tab = np.zeros(_PROWS * _MAXRB, np.uint8); tab[:rows.size] = rows.reshape(-1)   # padded: a wrong row stride stays in bounds
+        save(f"{case}_tab", tab.view(np.int8)); save(f"{case}_exp", exp)
+        TT, ET = f"tensor<{tab.size}xi8>", f"tensor<{_PT}x{_pD}xf32>"
+        return (_ple_kernel(kfmt, "strix", kname) + f"""
+check.case public @{case} {{
+  %t = check.literal value({_PT}) : index
+  %spans = check.literal value({_PS}) : index
+  %meta = check.file.read.npy path("ple_meta.npy") : tensor<{_pmeta.size}xi32>
+  %info = check.file.read.npy path("ple_info.npy") : tensor<{_PT}x4xi32>
+  %orig = check.file.read.npy path("ple_orig.npy") : tensor<20xi32>
+  %arena = check.file.read.npy path("ple_arena.npy") : tensor<{_parena.size}xi32>
+  %tok = check.file.read.npy path("ple_tok.npy") : tensor<{_PT}xi32>
+  %tab = check.file.read.npy path("{case}_tab.npy") : {TT}
+  %exp = check.file.read.npy path("{case}_exp.npy") : {ET}
+  %emb = check.generate.fill value(7.0) : {ET}
+  kernel.launch @{kname}[%t](%t, %spans, %meta, %info, %orig, %arena, %tok, %tab, %emb) : [index](index, index, tensor<{_pmeta.size}xi32>, tensor<{_PT}x4xi32>, tensor<20xi32>, tensor<{_parena.size}xi32>, tensor<{_PT}xi32>, {TT}, {ET})
+  check.expect.close actual(%emb) expected(%exp) atol(0.0) rtol(0.0) nan(different) : {ET}
+  check.return
+}}
+""")
+
+    _play = gen_ple.stream_layout(_pgeo)
+
+    def _ple_r9700_case(case, fmt, kfmt, kname):
+        rows = _ple_rows_of(fmt); rb = rows.shape[1]
+        g = dict(_pgeo, ple_table_fmt=kfmt); lay = gen_ple.stream_layout(g)
+        smap = np.full((_PT, _pgd["n_heads"]), -1, np.int32); slots = 1 << _pgeo["ple_cache_slots_log2"]
+        cache = np.zeros((slots, rb), np.uint8); stag = np.zeros((_PT * _pgd["n_heads"], rb), np.uint8)
+        for t in range(_PT):
+            for h in range(_pgd["n_heads"]):
+                r = _prow[t, h]
+                if (t + h) % 3:   # two of three (token, head) rows from the cache, one from the staging slot
+                    s = (t * _pgd["n_heads"] + h) % slots; smap[t, h] = s; cache[s] = rows[r]
+                else:
+                    stag[t * _pgd["n_heads"] + h] = rows[r]
+        exp = gen_ple.ref_g_ple_embed_r9700(_pinfo[:, 0], smap, cache, stag, dict(_pgeo, ple_table_fmt=fmt))
+        buf = np.zeros(lay["end"] + _PT * _pgd["n_heads"] * _MAXRB, np.uint8)   # the kernel's own layout (its row bytes)
+        st = lay["staging"]; ca = lay["rows"]
+        for i in range(stag.shape[0]):
+            buf[st + i * lay["row_bytes"]: st + i * lay["row_bytes"] + rb] = stag[i]
+        for i in range(slots):
+            buf[ca + i * lay["row_bytes"]: ca + i * lay["row_bytes"] + rb] = cache[i]
+        buf[lay["smap"]: lay["smap"] + smap.size * 4] = smap.reshape(-1).view(np.uint8)
+        save(f"{case}_st", buf.view(np.int8)); save(f"{case}_exp", exp)
+        BT, ET = f"tensor<{buf.size}xi8>", f"tensor<{_PT}x{_pD}xf32>"
+        return (_ple_kernel(kfmt, "r9700", kname) + f"""
+check.case public @{case} {{
+  %t = check.literal value({_PT}) : index
+  %info = check.file.read.npy path("ple_info.npy") : tensor<{_PT}x4xi32>
+  %st = check.file.read.npy path("{case}_st.npy") : {BT}
+  %exp = check.file.read.npy path("{case}_exp.npy") : {ET}
+  %out = check.generate.fill value(7.0) : {ET}
+  kernel.launch @{kname}[%t](%t, %info, %st, %out) : [index](index, tensor<{_PT}x4xi32>, {BT}, {ET})
+  check.expect.close actual(%out) expected(%exp) atol(0.0) rtol(0.0) nan(different) : {ET}
+  check.return
+}}
+""")
+
+    for _f in sorted(_PBB):
+        cases.append(_ple_strix_case(f"ple_embed_{_f}", _f, _f, f"g_ple_embed_kt_{_f}"))
+        cases.append(_ple_r9700_case(f"ple_embed_r9700_{_f}", _f, _f, f"g_ple_embed_kt_r9700_{_f}"))
+    _wrong = "q5_0" if _pfmt != "q5_0" else "iq4_nl"   # a kernel for another format over the package's rows: must FAIL
+    cases.append(_ple_strix_case("ple_embed_negcontrol", _pfmt, _wrong, "g_ple_embed_kt_neg"))
+    cases.append(_ple_r9700_case("ple_embed_r9700_negcontrol", _pfmt, _wrong, "g_ple_embed_kt_r9700_neg"))
 # hrx-loom 0.1.0: float comparison is check.expect.approximate with the actual and expected types.
 text = re.sub(r"check\.expect\.close (actual\(.*\)) : (.*)$", r"check.expect.approximate \1 : \2, \2", "\n".join(cases), flags=re.M)
 open(os.path.join(out, f"cases{KS}.loom-test"), "w", newline="\n").write(text)

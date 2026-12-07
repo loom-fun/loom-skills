@@ -345,6 +345,7 @@ for n, v in p.items():
       done
     fi
     curl -fsSL --retry 3 "$bs/llm_config.json" -o "$CARD_DIR/llm_config.json" || exit 1
+    [ -e "$CARD_DIR/llm_config_r9700.json" ] || curl -fsSL --retry 3 "$bs/llm_config_r9700.json" -o "$CARD_DIR/llm_config_r9700.json" 2>/dev/null || rm -f "$CARD_DIR/llm_config_r9700.json"   # a card's R9700 program set config (absent on most cards)
     if [ "${LOCAL_HF_CACHE:-0}" != 1 ]; then
       find "$CARD_DIR" -type l | while read -r l; do
         t=$(readlink -f "$l"); case "$t" in "$WORK/fetch-cache"/*|"$WORK/hf-home"/*) cp --remove-destination "$t" "$l" || exit 1;; esac
@@ -359,7 +360,11 @@ echo "$repo@$CARD_REV" > "$out/card_revision.txt"   # the commit of the job's ca
 python3 - "$card" <<'EOF' || { echo "FAIL: the fetched card's model.json and llm_config.json disagree (a stale fetch?)"; exit 1; }
 import json, os, sys
 m = json.load(open(os.path.join(sys.argv[1], "model.json"))); c = json.load(open(os.path.join(sys.argv[1], "llm_config.json")))
-depth = next(iter(m["presets"].values()))["execution"].get("draft_depth", 0)
+first = next(iter(m["presets"]))   # a device preset (<first>-r9700) serves its own program set, whose config is llm_config_r9700.json
+dev = os.path.join(sys.argv[1], "llm_config_" + first.rsplit("-", 1)[-1] + ".json") if "-" in first else ""
+if dev and os.path.exists(dev):
+    c = json.load(open(dev))
+depth = m["presets"][first]["execution"].get("draft_depth", 0)
 want = (c.get("draft") or {}).get("depth", 0)
 sys.exit(0 if depth == want else f"model.json draft_depth {depth} != llm_config.json draft depth {want}")
 EOF
@@ -554,9 +559,10 @@ if rules:
     open(p, "w").write("\n".join(out)); print(f"ablation: doubled {n} launches")
 EOF
   "$T" - "$pkg/model.json" "$(qv "$v" "print(json.dumps(v.get('execution') or {}))")" "$cardid-$v" "$(qv "$v" "print(json.dumps(v.get('cap_pool')))")" "$(qv "$v" "print(json.dumps(v.get('preset_execution')))")" \
-    "$(qv "$v" "print(json.dumps(v.get('gpu_preset') if 'build' in v else None))")" "$here/skills/loom-benchmark/scripts/card" "$RDEV" "$RSUF" <<'EOF' || exit 1
+    "$(qv "$v" "print(json.dumps(v.get('gpu_preset') if 'build' in v else None))")" "$here/skills/loom-benchmark/scripts/card" "$RDEV" "$RSUF" "$cardid" <<'EOF' || exit 1
 import copy, json, sys
 m = json.load(open(sys.argv[1]))
+m.setdefault("model", {})["id"] = sys.argv[10]   # one served model id for every variant: a variant of another card ("card": ORG/REPO) keeps the job's id, the id every step requests
 gp = json.loads(sys.argv[6])   # "gpu_preset" (device_jobs.py --build): {"row": fit row, "ctx": served context}, the preset the card will carry
 if gp is not None:
     assert sys.argv[8], "gpu_preset on a runner without a device preset"
@@ -1353,7 +1359,7 @@ PY
     fullctx)   # fullctx:V[:TOKENS]: one request of ~the served context that must finish (ctx_admit.py --complete): the card's context is a measured one
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "full-context request $p1 ${p2:-}"
-      (cd "$out" && "$T" "$B/ctx_admit.py" "$D/$p1/pkg" "$url" ${p2:+--tokens "$p2"} --complete 2>&1 | tee "fullctx_${p1}${p2:+_$p2}.txt" | tail -3)
+      (cd "$out" && LOOM_PRESET=${SERVED_PRESET:-} "$T" "$B/ctx_admit.py" "$D/$p1/pkg" "$url" ${p2:+--tokens "$p2"} --complete 2>&1 | tee "fullctx_${p1}${p2:+_$p2}.txt" | tail -3)
       res[$s]=$(tail -1 "$out/fullctx_${p1}${p2:+_$p2}.txt" | cut -c1-200);;
     coldcapacity)   # explicitly selected experimental step; all ordinary serve/gate/perf paths are unchanged
       capdir="$out/coldcapacity_$p1"
