@@ -1,7 +1,7 @@
 {
  "_comment": "Benchmark of the live UD-Q4_K_XL card (c69b59dc), shipped preset, one Strix runner: Loom decode/prefill/4 streams (drafted and undrafted) and llama.cpp ROCm on the same runner, current main benchmark (p4 prompts, fresh server per run). Experiment branch, not for merge.",
  "memory_bytes": 84000000000,
- "llama_spec": "matched",
+ "llama_spec": "--spec-type draft-mtp --spec-draft-model {hf:unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf#397b01d27efe1fc0f3f53bafb33f9d4f065cb1c22d7e4b5d042823e03b571f89} -ngl 99",
  "card": "loom-fun/Qwen4-35B-A3B-UD-Q4_K_XL-loom@c69b59dccf839ca512d7c9d7dbda2a24893cc1d1",
  "kit": null,
  "llamacpp": "b1397",
@@ -20,7 +20,8 @@
     {
      "name": "nodraft",
      "execution": {
-      "draft_depth": 0
+      "draft_depth": 0,
+      "continuation_epochs": 1
      }
     }
    ],
@@ -38,7 +39,8 @@
     "llama@rocm.np1:3:long",
     "llamac4@rocm.nodraft",
     "llamac4@rocm"
-   ]
+   ],
+   "llama_spec": "--spec-type draft-mtp --spec-draft-model {hf:unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf#397b01d27efe1fc0f3f53bafb33f9d4f065cb1c22d7e4b5d042823e03b571f89} -ngl 99"
   }
  ]
 }
