@@ -28,7 +28,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("pkg")
     ap.add_argument("url")
-    ap.add_argument("--tokens", type=int, default=31000, help="reply tokens before the cancel")
+    ap.add_argument("--tokens", type=int, default=31000, help="conversation tokens (prompt plus reply) at the cancel")
     ap.add_argument("--filler", type=int, default=None, help="user-turn list tokens (default: TOKENS - 2000)")
     ap.add_argument("--rounds", type=int, default=3)
     ap.add_argument("--out", default=None)
