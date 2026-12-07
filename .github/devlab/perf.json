@@ -1,91 +1,107 @@
 {
- "_comment": "KL gate end to end: verdict on the committed reference, then the dev gates with KL_VERDICT (a pass and a mutant)",
- "memory_bytes": 83000000000,
- "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@d61ea9636e8f689e3545c5ecce8a4d7d7f04b667",
+ "_comment": "Diagnostic: the sampling probe prompts' first-token distributions on Loom (served, prefill, decode), llama.cpp GPU and the f32 CPU reference; and the logits gate on the staged Q4_K_M card, Strix Halo and R9700.",
+ "memory_bytes": 72000000000,
+ "llama_spec": "matched",
+ "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@ea7cc2233254d4ac4f5293c3a3bea6399f8ca5d6",
  "kit": null,
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "kv-rebuild",
+   "name": "pg-strix",
    "runner": "strix",
-   "variants": [
-    {
-     "name": "card"
-    },
-    {
-     "name": "rebuild",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74",
-      "HC_PF_REBUILD": "1"
-     },
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80",
-      "--draft-depth",
-      "2",
-      "--max-tokens",
-      "65536"
-     ],
-     "ref": "3e5fdff04973dca4fe849702de956343b4aa98e7"
-    }
+   "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@ea7cc2233254d4ac4f5293c3a3bea6399f8ca5d6",
+   "kit": null,
+   "llamacpp": "b1397",
+   "steps": [
+    "probegap:card:1000:cpu"
    ],
    "bundle": {
     "run": "46554793632"
    },
-   "steps": [
-    "kl:card:decode",
-    "kl:card:prefill",
-    "kl:rebuild:decode",
-    "kl:rebuild:prefill",
-    "klverdict:rebuild",
-    "gates:rebuild:dev"
+   "variants": [
+    {
+     "name": "card"
+    }
    ]
   },
   {
-   "name": "kv-q5",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "card"
-    },
-    {
-     "name": "q5",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74",
-      "HC_WEIGHTS": "q5_0"
-     },
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80"
-     ],
-     "ref": "5dede16c54c7a10d7a8154e21effa58fb1c4e6a6"
-    }
+   "name": "pg-r9700",
+   "runner": "r9700",
+   "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@ea7cc2233254d4ac4f5293c3a3bea6399f8ca5d6",
+   "kit": null,
+   "llamacpp": "b1397",
+   "steps": [
+    "probegap:card:1000"
    ],
    "bundle": {
     "run": "46554793632"
    },
+   "variants": [
+    {
+     "name": "card",
+     "memory_bytes": 33800000000,
+     "require_preset_r9700": true,
+     "serve_args": [
+      "--pool_backing=elastic",
+      "--state_slab_bytes=8mib",
+      "--weight_slab_bytes=64mib"
+     ]
+    }
+   ],
+   "require_preset_r9700": true,
+   "memory_bytes_r9700": 33800000000,
+   "served_context": 262144,
+   "llama_kv_rocm": 40960,
+   "env": {
+    "KL_MEMORY_BYTES": "33800000000"
+   }
+  },
+  {
+   "name": "logits-strix",
+   "runner": "strix",
+   "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@ea7cc2233254d4ac4f5293c3a3bea6399f8ca5d6",
+   "kit": null,
+   "llamacpp": "b1397",
    "steps": [
-    "kl:card:decode",
-    "kl:card:prefill",
-    "kl:q5:decode",
-    "kl:q5:prefill",
-    "klverdict:q5",
-    "gates:q5:dev"
+    "logits:card"
+   ],
+   "bundle": {
+    "run": "46554793632"
+   },
+   "variants": [
+    {
+     "name": "card"
+    }
    ]
+  },
+  {
+   "name": "logits-r9700",
+   "runner": "r9700",
+   "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@ea7cc2233254d4ac4f5293c3a3bea6399f8ca5d6",
+   "kit": null,
+   "llamacpp": "b1397",
+   "steps": [
+    "logits:card"
+   ],
+   "bundle": {
+    "run": "46554793632"
+   },
+   "variants": [
+    {
+     "name": "card",
+     "memory_bytes": 33800000000,
+     "require_preset_r9700": true,
+     "serve_args": [
+      "--pool_backing=elastic",
+      "--state_slab_bytes=8mib",
+      "--weight_slab_bytes=64mib"
+     ]
+    }
+   ],
+   "require_preset_r9700": true,
+   "memory_bytes_r9700": 33800000000,
+   "served_context": 262144,
+   "llama_kv_rocm": 40960
   }
  ]
 }
