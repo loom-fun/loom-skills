@@ -1,47 +1,11 @@
 {
- "_comment": "UD-Q8 decode accuracy ablations vs the f32 reference: the card, a rebuild from main (base), and single choices switched to exact paths: f32 activations into the Q8_0 expert matvecs (MOE_Q8=0), f32 activations everywhere incl. the head (ACT_Q8=0), expert dedup off (MOE_DD=0)",
+ "_comment": "UD-Q8 decode accuracy ablation: f32 activations everywhere incl. the head (ACT_Q8=0; the draft-only proposal head subset off, it needs int8 activations) vs the card, shards 0 and 1",
  "card": "loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom@3eb8479006d73064fc588fe17e702dab8ee476b4",
  "kit": null,
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "q8acc-a0",
-   "runner": "strix",
-   "bundle": {
-    "run": "46554793632"
-   },
-   "variants": [
-    {
-     "name": "card"
-    },
-    {
-     "name": "base",
-     "build": {}
-    },
-    {
-     "name": "moef32",
-     "build": {
-      "MOE_Q8": "0"
-     }
-    },
-    {
-     "name": "nodd",
-     "build": {
-      "MOE_DD": "0"
-     }
-    }
-   ],
-   "steps": [
-    "klref:0",
-    "kl:card:decode",
-    "klllama",
-    "kl:base:decode",
-    "kl:moef32:decode",
-    "kl:nodd:decode"
-   ]
-  },
-  {
-   "name": "q8acc-b0",
+   "name": "q8acc2-b0",
    "runner": "strix",
    "bundle": {
     "run": "46554793632"
@@ -53,7 +17,8 @@
     {
      "name": "actf32",
      "build": {
-      "ACT_Q8": "0"
+      "ACT_Q8": "0",
+      "PROPOSE_HEAD_ROWS": "0"
      }
     }
    ],
@@ -65,43 +30,7 @@
    ]
   },
   {
-   "name": "q8acc-a1",
-   "runner": "strix",
-   "bundle": {
-    "run": "46554793632"
-   },
-   "variants": [
-    {
-     "name": "card"
-    },
-    {
-     "name": "base",
-     "build": {}
-    },
-    {
-     "name": "moef32",
-     "build": {
-      "MOE_Q8": "0"
-     }
-    },
-    {
-     "name": "nodd",
-     "build": {
-      "MOE_DD": "0"
-     }
-    }
-   ],
-   "steps": [
-    "klref:1",
-    "kl:card:decode",
-    "klllama",
-    "kl:base:decode",
-    "kl:moef32:decode",
-    "kl:nodd:decode"
-   ]
-  },
-  {
-   "name": "q8acc-b1",
+   "name": "q8acc2-b1",
    "runner": "strix",
    "bundle": {
     "run": "46554793632"
@@ -113,7 +42,8 @@
     {
      "name": "actf32",
      "build": {
-      "ACT_Q8": "0"
+      "ACT_Q8": "0",
+      "PROPOSE_HEAD_ROWS": "0"
      }
     }
    ],
