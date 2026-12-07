@@ -259,7 +259,12 @@ def penalty_probe(a, P, probes, ask_first, draws):
         cp = r.get("completion_probabilities") or []
         return {t["id"]: t["prob"] for t in cp[0]["top_probs"]} if cp else None
     tables = [[probs(r) for r in row] for row in answers]
-    checks = []
+    checks, unpen = [], {}
+
+    def draw(i, **pen):   # Loom's first-token frequencies on probe i
+        seen = collections.Counter(t for t in (ask_first(i, 7000 + k, **pen) for k in range(draws)) if t is not None)
+        n = sum(seen.values())
+        return {t: c / n for t, c in seen.items()}, n
     for j, s in enumerate(PROBE_SETTINGS):
         label = label_of(s)
         pick = next((i for i, t in enumerate(tables) if t[0] and t[j + 1]
@@ -269,18 +274,23 @@ def penalty_probe(a, P, probes, ask_first, draws):
                            f"bound (cannot tell a working penalty from none)", False))
             continue
         plain, ref = tables[pick][0], tables[pick][j + 1]
-        seen = collections.Counter(t for t in (ask_first(pick, 7000 + k, **s) for k in range(draws)) if t is not None)
-        n = sum(seen.values())
+        if pick not in unpen:   # Loom unpenalized on the same probe: the shift's starting point (and a check of its own)
+            unpen[pick] = draw(pick)
+            l0, n0 = unpen[pick]
+            if n0:
+                tv0, b0 = total_variation(l0, plain), tv_bound(plain, n0)
+                checks.append((f"penalty first-token probe unpenalized: total variation {tv0:.3f} (bound {b0:.3f}; probe {pick})", tv0 <= b0))
+        l0 = unpen[pick][0]
+        loom, n = draw(pick, **s)
         if not n:
             print(f"SKIP penalty first-token probe at {label}: no draw produced a text token")
             continue
-        loom = {t: c / n for t, c in seen.items()}
         tv, bound = total_variation(loom, ref), tv_bound(ref, n)
         top = sorted(set(plain) | set(ref) | set(loom), key=lambda t: -max(plain.get(t, 0), ref.get(t, 0), loom.get(t, 0)))[:5]
         checks.append((f"penalty first-token probe at {label}: total variation {tv:.3f} (bound {bound:.3f}; probe {pick}, llama.cpp "
                        f"penalized vs unpenalized {total_variation(plain, ref):.3f}; " + ", ".join(
-                           f"{P.tok.id_to_token(t)!r} llama {plain.get(t, 0):.2f} -> {ref.get(t, 0):.2f} loom {loom.get(t, 0):.2f}" for t in top)
-                       + ")", tv <= bound))
+                           f"{P.tok.id_to_token(t)!r} llama {plain.get(t, 0):.2f} -> {ref.get(t, 0):.2f}, loom {l0.get(t, 0):.2f} -> "
+                           f"{loom.get(t, 0):.2f}" for t in top) + ")", tv <= bound))
     return checks
 
 
