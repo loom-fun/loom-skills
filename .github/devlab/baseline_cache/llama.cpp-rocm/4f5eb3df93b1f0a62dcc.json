@@ -1,0 +1,22 @@
+{
+ "key": {
+  "build": "b1397",
+  "config": "thinking=off;mods=.np1;kv=//auto;extra=;spec=--spec-type draft-mtp --spec-draft-model {drafter} -ngl 99",
+  "device": "strix",
+  "engine": "llama.cpp-rocm",
+  "model": "Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf:fd55f4db710a8b485d1cbc9fdf251e3e66291c23b97c7215cd97f327687fa9c7,Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf:537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e,mmproj-BF16.gguf:db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e,mtp-Qwen4-35B-A3B-Q8_0.gguf:397b01d27efe1fc0f3f53bafb33f9d4f065cb1c22d7e4b5d042823e03b571f89",
+  "sampling": "greedy",
+  "workload": "llama@rocm.np1:3"
+ },
+ "provenance": {
+  "date": "2026-12-07",
+  "repeats": 3,
+  "run_id": "47728693157",
+  "runner": "ephemeral-devlab-x2-la03-s03-d01-146332869715"
+ },
+ "rows": {
+  "llamacpp_args-rocm.np1.n0.txt": "-ngl 99 -cram 0 --spec-type draft-mtp --spec-draft-model card:parameter/mtp-Qwen4-35B-A3B-Q8_0.gguf -ngl 99 -c 65536 -np 1\n",
+  "perf_llamacpp-rocm.np1_n0.jsonl": "{\"label\": \"llamacpp-rocm.np1-n0\", \"kind\": \"llama\", \"time\": \"2026-12-07 02:42:50\", \"thinking\": \"off\", \"warmup_decode_tps\": 31.16, \"completion_tokens\": {\"decode_tps\": [300], \"decode_tps_2k\": [256]}, \"decode_tps\": 28.94, \"prefill\": [{\"prompt_tokens\": 1158, \"prefill_tps\": 804.9, \"min\": 793.1, \"max\": 806.3, \"n\": 5}, {\"prompt_tokens\": 2234, \"prefill_tps\": 865.1, \"min\": 863.6, \"max\": 866.1, \"n\": 5}], \"decode_tps_2k\": 29.91}\n{\"session_end\": \"llamacpp-rocm.np1-n0\"}\n{\"label\": \"llamacpp-rocm.np1-n0\", \"kind\": \"llama\", \"time\": \"2026-12-07 02:43:43\", \"thinking\": \"off\", \"warmup_decode_tps\": 28.28, \"completion_tokens\": {\"decode_tps\": [300], \"decode_tps_2k\": [256]}, \"decode_tps\": 28.87, \"prefill\": [{\"prompt_tokens\": 1157, \"prefill_tps\": 804.3, \"min\": 796.1, \"max\": 807.1, \"n\": 5}, {\"prompt_tokens\": 2235, \"prefill_tps\": 865.0, \"min\": 863.5, \"max\": 867.6, \"n\": 5}], \"decode_tps_2k\": 30.7}\n{\"session_end\": \"llamacpp-rocm.np1-n0\"}\n{\"label\": \"llamacpp-rocm.np1-n0\", \"kind\": \"llama\", \"time\": \"2026-12-07 02:44:37\", \"thinking\": \"off\", \"warmup_decode_tps\": 28.98, \"completion_tokens\": {\"decode_tps\": [300], \"decode_tps_2k\": [256]}, \"decode_tps\": 28.5, \"prefill\": [{\"prompt_tokens\": 1157, \"prefill_tps\": 802.8, \"min\": 793.1, \"max\": 804.3, \"n\": 5}, {\"prompt_tokens\": 2235, \"prefill_tps\": 862.2, \"min\": 861.9, \"max\": 864.0, \"n\": 5}], \"decode_tps_2k\": 30.14}\n{\"session_end\": \"llamacpp-rocm.np1-n0\"}\n",
+  "tps_llamacpp-rocm.np1_n0.jsonl": "{\"think\": \"off\", \"prompt_n\": 40, \"predicted_n\": 300, \"decode_tps\": 28.67, \"draft_n\": 441, \"draft_n_accepted\": 151, \"steps\": 149, \"tok_per_step\": 2.013, \"ms_per_step\": 69.99, \"reasoning\": \"\", \"content\": \"# The History of the Printing Press\\n\\nThe story of the printing press is one of h\"}\n{\"think\": \"off\", \"prompt_n\": 40, \"predicted_n\": 300, \"decode_tps\": 29.83, \"draft_n\": 424, \"draft_n_accepted\": 157, \"steps\": 143, \"tok_per_step\": 2.098, \"ms_per_step\": 70.09, \"reasoning\": \"\", \"content\": \"# The History of the Printing Press\\n\\nLong before the clatter of industrial machi\"}\n"
+ }
+}

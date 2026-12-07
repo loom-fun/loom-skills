@@ -27,9 +27,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from card_lib import (DEFAULT_GPU, gpu_spec, bench_setup, power_limit_text, FEATURES, GATE_NAMES, GATES, GPUS, HF, LOOM_URL, METHOD, METRIC_KEYS, METRICS, SCHEMA_ID, SKILLS_URL,  # noqa: E402
                       TIMED, PRELOAD_FLAG, preload_mode, card_gpus, card_metrics, derived_tags, beyond_context, gate_applies, generator_commit, gpu_context, gpu_memory, recorded_quick_start, serves,
                       gpu_view, has_results, has_runner, load_info, load_json, load_package, metric_applies, native_context, over_context,
-                      package_facts, programs_sha256, require_valid, stale_metrics, with_gate_features, historical_xsj_gate, xsj_enabled,
+                      package_facts, programs_sha256, require_valid, stale_metrics, with_gate_features, sampling_gate_failures, historical_xsj_gate, xsj_enabled,
                       GREEDY_OF, SAMPLED, SAMPLED_KEYS, like_for_like)
-from sampling_setting import sampling_text  # noqa: E402
+from sampling_setting import sampling_name, sampling_text  # noqa: E402
 from matched_spec import TIE_BAND, classification  # noqa: E402
 from sdk_pin import sdk_at_least  # noqa: E402
 
@@ -501,7 +501,13 @@ def feature_detail(key, f):
     if key == "image_input":
         return f"OpenAI-style `image_url` parts; projector `{v.get('projector')}`"
     if key == "sampling":
-        return ", ".join(f"`{o}`" for o in (v.get("options") or ["temperature", "top_p", "top_k", "seed"]))
+        out = ", ".join(f"`{o}`" for o in (v.get("options") or ["temperature", "top_p", "top_k", "seed"]))
+        if v.get("default"):
+            out = f"on by default ({sampling_text(sampling_name(v['default']))}); request fields " + out
+        for x in v.get("failed") or []:
+            where = f" on {GPUS[x['gpu']]['short'] if x['gpu'] in GPUS else x['gpu']}" if x.get("gpu") else ""
+            out += f"; the sampling gate fails{where}" + (f": {x['detail']}" if x.get("detail") else "") + " (correctness table)"
+        return out
     if key == "context":
         return f"{count(v['tokens'])} tokens per request"
     if key == "concurrency":
@@ -522,7 +528,8 @@ def load(d, programs):
     facts = package_facts(load_package(d))
     feats = {k: dict(v) for k, v in facts["features"].items()}
     gates = all_gates(info, programs)
-    feats = with_gate_features(feats, facts["kind"], gates)
+    feats = with_gate_features(feats, facts["kind"], gates, sampling_gate_failures(
+        {g: {n: r for n, r in (info["devices"][g].get("gates") or {}).items() if not historical_xsj_gate(g, r, programs)} for g in card_gpus(info)}))
     historical_sampling = "sampling" not in gates and any(
         historical_xsj_gate(g, (d.get("gates") or {}).get("sampling"), programs) for g, d in info["devices"].items())
     for k, v in (info["card"].get("features") or {}).items():

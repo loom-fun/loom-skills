@@ -1104,6 +1104,27 @@ for part in GGUF_PARTS:
             os.link(os.path.realpath(part), link)
         except OSError as e:
             sys.exit(f"cannot link {part} into {link} ({e}): enable Windows Developer Mode, or put the package on the GGUF's drive")
+
+
+def sampling_defaults(card):
+    """Choice sampling.defaults (SAMPLING_DEFAULTS, a JSON object of request sampling fields): every preset's options.sampling,
+    with every service declaring options ["sampling"] (hrx-loom refuses an undeclared preset option). Unset: the card is unchanged."""
+    raw = os.environ.get("SAMPLING_DEFAULTS", "")
+    if not raw:
+        return card
+    fields = json.loads(raw)
+    known = {"temperature", "top_p", "top_k", "min_p", "presence_penalty", "frequency_penalty", "repeat_penalty"}
+    if not isinstance(fields, dict) or not fields or set(fields) - known:
+        sys.exit(f"sampling.defaults {raw!r}: expected a JSON object of {sorted(known)}")
+    for svc in card["services"].values():
+        opts = svc.setdefault("options", [])
+        if "sampling" not in opts:
+            opts.append("sampling")
+    for preset in card["presets"].values():
+        preset.setdefault("options", {})["sampling"] = dict(fields)
+    return card
+
+
 card = {
     "schema_version": 1,
     "model": {"id": model_id, "name": f"{cfg.get('name', 'llm')} (Loom port, {'safetensors' if SAFETENSORS else 'GGUF'})"},
@@ -1171,7 +1192,7 @@ for _pf in sorted(glob.glob(os.path.join(pkg, "program", "*.loom"))):   # every 
 from kit_source import generator_stamp, sdk_pin, sdk_tools  # noqa: E402
 if proposal_counts.wanted(DRAFT, sdk_pin(), sdk_tools().sdk_at_least):
     proposal_counts.apply(os.path.join(pkg, "program"))
-json.dump(card, open(os.path.join(pkg, "model.json"), "w"), indent=1)
+json.dump(sampling_defaults(card), open(os.path.join(pkg, "model.json"), "w"), indent=1)
 # The benchmark scripts read the chat format and model id from here.
 bench = {k: v for k, v in cfg.items() if k != "tensors"}
 bench["model_id"] = card["model"]["id"]
@@ -1276,7 +1297,7 @@ if OWN_R9700:
     card["presets"][_name] = dict(_sp, service=_name, programs="r9700")
     if _ex.get("cache_target_bytes") is not None:   # exec.cache_target_bytes of the R9700 preset (0: no automatic prefix/session caches)
         card["presets"][_name]["execution"] = dict(card["presets"][_name]["execution"], cache_target_bytes=_ex["cache_target_bytes"])
-    json.dump(card, open(os.path.join(pkg, "model.json"), "w"), indent=1)
+    json.dump(sampling_defaults(card), open(os.path.join(pkg, "model.json"), "w"), indent=1)
     for _f in sorted(os.listdir(os.path.join(_sub, "parameter"))):   # the set's own parameter files (a per-device MTP sidecar)
         if not os.path.lexists(os.path.join(pkg, "parameter", _f)):
             shutil.move(os.path.join(_sub, "parameter", _f), os.path.join(pkg, "parameter", _f))

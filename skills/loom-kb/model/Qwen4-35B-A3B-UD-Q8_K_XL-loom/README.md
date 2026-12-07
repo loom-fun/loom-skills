@@ -8,4 +8,5 @@ of that card that is exact for any quant lives in `arch/llm/moe/qwen4exp` (keyed
 Strix Halo only (owner decision): `exec.no_preset` on radeon-r9700, so build.py writes no R9700 program set.
 
 Rules (scope.json): `moe.prefill.ws128.formats` on Strix Halo (Q5_K / Q6_K gate-up / Q8_0 routed experts stay on the ws128
-weight-stationary prefill).
+weight-stationary prefill); `moe.decode.dedup` on Strix Halo adds the Q8_0 expert formats to the
+verify-row expert dedup.
