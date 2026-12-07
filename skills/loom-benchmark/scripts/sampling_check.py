@@ -29,14 +29,12 @@ PENALTY_LADDER = ((1.5, 0.5), (1.5, 1.0), (2.0, 2.0))   # (presence, frequency);
 STRENGTH_BAND = (0.75, 1.25)
 DOUBLED = 2.0   # llama.cpp at 2x strength: at least one presence / frequency setting must put it outside the bar
 PROBE_SETTINGS = (dict(presence_penalty=2.0, frequency_penalty=0.0), dict(presence_penalty=0.0, frequency_penalty=2.0))
-# The penalty probe's prompts: the first option opens a line (the same token id as the start of the reply, so it is in the
-# penalty window), the others follow a space (other ids, outside it); each prompt puts another option first, and llama.cpp
-# picks the first prompt whose distribution it moves.
-PROBE_PROMPTS = tuple(f"Pick a random {kind} from this list and answer with just its name in lowercase:\n{first}, {b} or {c}"
-                      for kind, first, b, c in (("fruit", "cherry", "banana", "grape"), ("fruit", "banana", "grape", "cherry"),
-                                                ("fruit", "grape", "cherry", "banana"), ("color", "red", "blue", "green"),
-                                                ("color", "blue", "green", "red")))
-PROBE_DRAWS = 400
+# The penalty probe's prompts: two options, the first opening a line (the same token id as the start of the reply, so it is in
+# the penalty window), the second after a space (another id, outside it); each pair in both orders, so the option the model
+# prefers is the windowed one in one of them. llama.cpp picks the first prompt whose distribution it moves.
+PROBE_PROMPTS = tuple(f"Pick one and answer with just its name in lowercase:\n{x} or {y}"
+                      for pair in (("cherry", "banana"), ("blue", "green"), ("cat", "dog")) for x, y in (pair, pair[::-1]))
+PROBE_DRAWS = 1000   # bound ~0.16 for five likely tokens: a probe moved by 2x that (0.31) shows a dropped penalty
 PROMPT = "Pick a random fruit: apple, banana, cherry or grape. Answer with just the fruit name in lowercase."
 REPEAT_PROMPT = "Write the word apple twenty times, separated by spaces, and nothing else."
 PENALTY_WINDOW = 64   # llama.cpp's penalty_last_n default
