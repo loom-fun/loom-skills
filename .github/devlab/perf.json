@@ -1,11 +1,11 @@
 {
- "_comment": "UD-Q6_K_XL staged card vs llama.cpp ROCm on the same GGUF, each against the f32 CPU reference of that GGUF: one corpus shard per job (klref then the card's decode/prefill KL and llama.cpp's on that shard), and the KL at the compare prompt that diverges at token 56 (klprompt)",
- "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q6_K_XL-loom@64600f31bac2e7b6d10c356bda1dd1b5f316778c",
+ "_comment": "UD-Q8 logits gate FAIL (run 47745139509): the two failing positions (Fibonacci step 11, hash-map step 19, thinking off) scored against the f32 CPU reference of the UD-Q8 GGUF: llama.cpp ROCm, Loom 1-row decode and Loom prefill; shard-0 corpus KL of Loom and llama.cpp for scale",
+ "card": "loom-fun/Qwen4-35B-A3B-UD-Q8_K_XL-loom@8f6bdf8f2ab83db42a479ca3a97a55819e42d351",
  "kit": null,
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "q6kl-0",
+   "name": "q8lg-kl",
    "runner": "strix",
    "variants": [
     {
@@ -17,97 +17,8 @@
    },
    "steps": [
     "klref:0",
-    "kl:card:decode",
-    "kl:card:prefill",
-    "klllama",
-    "klprompt:planets"
-   ]
-  },
-  {
-   "name": "q6kl-1",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "bundle": {
-    "run": "46554793632"
-   },
-   "steps": [
-    "klref:1",
-    "kl:card:decode",
-    "kl:card:prefill",
-    "klllama"
-   ]
-  },
-  {
-   "name": "q6kl-2",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "bundle": {
-    "run": "46554793632"
-   },
-   "steps": [
-    "klref:2",
-    "kl:card:decode",
-    "kl:card:prefill",
-    "klllama"
-   ]
-  },
-  {
-   "name": "q6kl-3",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "bundle": {
-    "run": "46554793632"
-   },
-   "steps": [
-    "klref:3",
-    "kl:card:decode",
-    "kl:card:prefill",
-    "klllama"
-   ]
-  },
-  {
-   "name": "q6kl-4",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "bundle": {
-    "run": "46554793632"
-   },
-   "steps": [
-    "klref:4",
-    "kl:card:decode",
-    "kl:card:prefill",
-    "klllama"
-   ]
-  },
-  {
-   "name": "q6kl-5",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "bundle": {
-    "run": "46554793632"
-   },
-   "steps": [
-    "klref:5",
+    "klprompt:q8fib",
+    "klprompt:q8hash",
     "kl:card:decode",
     "kl:card:prefill",
     "klllama"
