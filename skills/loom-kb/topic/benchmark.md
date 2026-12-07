@@ -112,10 +112,10 @@ exact math (an f32 reference), so it tells a rounding move from an accuracy loss
   - Short prompts (`kl_short.py`, step `klref:short`, in `short/`): `data/kl/short_prompts.json`, 64 chat prompts of about 32 to
     1,024 tokens under the card's own chat template (the sampling gate's 6 first-token probe prompts, short questions, tool
     requests, questions about a document slice; system prompt and thinking mixed), the same f32 model in llama-server on the
-    CPU: the first answer position and the next 3 of its greedy continuation (about 250 positions).
+    CPU: the first answer position and the next 3 of its greedy continuation (245 positions on Qwen4-35B-A3B; a reply that ends sooner gives fewer).
   - `kl_ref.py pack` keeps each position's top 128 tokens plus the rest as one bucket, which can only under-count the KL.
   - Cost: the f32 file of a 35B model needs about 127 GB of RAM; the long reference takes about 66 CPU-minutes on a Strix Halo
-    runner, the short set {short_ref_min} minutes. A model whose f32 file does not fit a 128 GB runner (above about 35B parameters)
+    runner, the short set about 25 minutes more. A model whose f32 file does not fit a 128 GB runner (above about 35B parameters)
     has no reference on DevLab and so no KL gate: its divergences are judged by the near-tie rule alone, and the card says so
     (no `kl` row evidence). `KL_REF_GPU=1` makes a llama.cpp ROCm stand-in for experiments: scores only, never a verdict.
 - **Candidate** (`kl_dump.c` through the Gufo bundle's logits readback; step `kl:V[:decode|prefill|short]`): Loom's log-softmax at
@@ -129,7 +129,7 @@ exact math (an f32 reference), so it tells a rounding move from an accuracy loss
   short set through llama-server), scored the same way. The **tolerance** of each metric is llama.cpp's own spread (max minus
   min across those settings); **llama.cpp's worst setting** is the anchor; the **baseline** is the card's own scores at
   calibration. The **waiver's cap** is the gap by which llama.cpp's choice of word falls below the f32 choice once in 1,000
-  long-document positions, worst setting ({gap_cap} nats on Qwen4-35B-A3B Q4_K_M; its single worst position is 8.7 nats, an
+  long-document positions, worst setting (1.18 nats on Qwen4-35B-A3B Q4_K_M; its single worst position is 8.7 nats, an
   outlier that would excuse anything).
 - **The rule** (`kl_ref.py verdict`, step `klverdict:V:B`): PASS when, on every path (decode: mean, p99, p99.9; prefill and short:
   mean, p99; p99.9 only where there are thousands of positions), the build is no more than the tolerance above each of (1) the

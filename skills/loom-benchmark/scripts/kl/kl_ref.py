@@ -419,7 +419,7 @@ def verdict(a):
     and (3) llama.cpp's worst setting (Loom is never allowed to be less accurate than llama.cpp). Anything that makes the
     comparison unsound is a FAIL."""
     from pkg_identity import pkg_hash   # the build identity gates.sh uses
-    v = {"verdict": "FAIL", "reasons": [], "pkg_hash": pkg_hash(a.pkg), "card": a.card_label, "ref_dir": a.ref_dir}
+    v = {"verdict": "FAIL", "reasons": [], "over": [], "pkg_hash": pkg_hash(a.pkg), "card": a.card_label, "ref_dir": a.ref_dir}
     try:
         refs = path_refs(a.ref_dir)
         meta = json.load(open(os.path.join(a.ref_dir, "reference.json")))
@@ -458,8 +458,10 @@ def verdict(a):
             v["positions"][path] = mc["positions"]
             for m in GATED[path]:
                 t = P["tolerance"][m]
-                for what, ref_v in (("the base build's", mb[m]), ("the baseline's", P["baseline"][m]), ("llama.cpp's worst setting's", P["llama_worst"][m])):
+                for key, what, ref_v in (("base", "the base build's", mb[m]), ("baseline", "the baseline's", P["baseline"][m]),
+                                         ("llama_worst", "llama.cpp's worst setting's", P["llama_worst"][m])):
                     if mc[m] - ref_v > t:
+                        v["over"].append({"path": path, "metric": m, "value": mc[m], "anchor": key, "anchor_value": ref_v, "tolerance": t})
                         v["reasons"].append(f"{path} {m} {mc[m]:.4g} is {mc[m] - ref_v:+.3g} over {what} {ref_v:.4g} (tolerance {t:.3g})")
         v["verdict"] = "FAIL" if v["reasons"] else "PASS"
     json.dump(v, open(a.out, "w"), indent=1)

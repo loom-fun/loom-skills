@@ -165,8 +165,11 @@ verdict(L.cand("m2_d", 0.30), L.cand("m2_p", 0.30, S), SH.cand("m2_s", 0.30))
 check("waiver: a FAIL verdict waives nothing", kl_waiver(pkg, FIRST + 50, CAP / 2)[0], False)
 worse = {"d": L.cand("w_d", 0.13), "p": L.cand("w_p", 0.13, S), "s": SH.cand("w_s", 0.13)}
 calibrate(worse)   # a card less accurate than llama.cpp: its own build fails, on the llama.cpp anchor alone
-v = verdict(worse["d"], worse["p"], worse["s"], base=worse)[0]
+v, vout = verdict(worse["d"], worse["p"], worse["s"], base=worse)
 check("a build less accurate than llama.cpp fails even when it is the card", (v["verdict"], all("llama.cpp" in r for r in v["reasons"])), ("FAIL", True))
+detail = kl_card_detail(vout, d)
+check("card cell on a FAIL: plain words with denominators, no metric names",
+      ("further from the model's exact math" in detail, f"{L.n_chunk * L.per:,}" in detail, "kl_" in detail), (True, True, False))
 calibrate()
 L.write("llama-gpu")
 check("a GPU stand-in reference never gives a verdict", verdict(card["d"], card["p"])[0]["verdict"], "FAIL")

@@ -484,13 +484,25 @@ def kl_card_detail(verdict_path, bench_dir="."):
     except (OSError, ValueError, TypeError):
         return None
     d, s = v.get("decode"), v.get("short")
-    if v.get("verdict") != "PASS":
-        r = (v.get("reasons") or ["no verdict"])[0]
-        return f"Loom's next-word probabilities are further from the model's exact math than allowed: {r}"
     pos = v.get("positions") or {}
+    if v.get("verdict") != "PASS":
+        o = (v.get("over") or [None])[0]
+        if not o:
+            return ("No accuracy verdict against the model's exact math: "
+                    + (v.get("reasons") or ["no verdict"])[0])
+        where = {"decode": "next-word predictions in 1,025-2,047-token documents",
+                 "prefill": "predictions at the end of a 1,025-2,047-token prompt",
+                 "short": "predictions in 64 short chat prompts"}[o["path"]]
+        what = {"kl_mean": "average distance", "kl_p99": "distance at its worst 1 in 100 predictions",
+                "kl_p999": "distance at its worst 1 in 1,000 predictions"}[o["metric"]]
+        anchor = {"base": "the live card's", "baseline": "the card's recorded baseline's",
+                  "llama_worst": "llama.cpp's (its least accurate setting)"}[o["anchor"]]
+        return (f"On {pos.get(o['path'], 0):,} {where}, Loom's next-word probabilities are further from the model's exact math "
+                f"(an f32 run of the same GGUF) than {anchor}: {what} {o['value']:.4f} vs {o['anchor_value']:.4f}, "
+                f"allowed {o['anchor_value'] + o['tolerance']:.4f}")
     txt = (f"On {pos.get('decode', 0):,} next-word predictions in 1,025-2,047-token documents"
            + (f" and {pos.get('short', 0):,} in 64 short chat prompts" if s else "")
-           + f", Loom's probabilities are as close to the model's exact math (an f32 run of the same GGUF) as llama.cpp's: average distance "
+           + f", Loom's probabilities are at least as close to the model's exact math (an f32 run of the same GGUF) as llama.cpp's: average distance "
            f"{d['candidate']['kl_mean']:.4f} vs llama.cpp's {d['llama_worst']['kl_mean']:.4f} (allowed {d['llama_worst']['kl_mean'] + d['tolerance']['kl_mean']:.4f})")
     notes = []
     for gates, what in ((("compare",), "golden prompts"), (("agent", "agent_think_off"), "tool-loop turns")):
