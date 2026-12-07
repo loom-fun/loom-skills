@@ -578,8 +578,8 @@ def kl_card_detail(verdict_path, bench_dir="."):
             notes.append(f"{sum(k['waived'] for k in ks)} of {sum(k['of'] for k in ks)} {what}")
     if notes:
         txt += (". " + " and ".join(notes) + " pick a different word than llama.cpp where both are close calls (at most "
-                f"{v.get('waive_gap_max', 0):.2f} nats apart, 1-2k tokens in); for a user that means the same answer quality, "
-                "with wording that can differ where the model was nearly undecided")
+                f"{v.get('waive_gap_max', 0):.2f} nats apart, 1-2k tokens in), so the wording can differ where the model was "
+                "nearly undecided")
     return txt
 
 

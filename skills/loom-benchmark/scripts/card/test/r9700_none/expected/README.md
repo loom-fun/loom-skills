@@ -102,6 +102,7 @@ Benchmark setup: AMD DevLab Dispatch Strix Halo runners at the 85 W power limit:
 | `kernel_tests` | Unit tests of the generated kernels against reference implementations | ✅ pass (59/59) ¹ |
 | `golden` | llama.cpp reference recorded on the same GGUF: greedy tokens and top-5 log-probs, short prompts and 1k-32k documents | ✅ pass ² |
 | `compare` | Greedy output vs the llama.cpp reference, token by token; every divergence is a near-tie | ✅ pass ² |
+| `kl` | How close Loom's next-word probabilities are to the model's exact math (an f32 run of the same GGUF), on thousands of next-word predictions in 1-2k-token documents and in short chat prompts: no further from it than llama.cpp, allowing llama.cpp's own variation across its settings. When it passes, a reply word where Loom picks a different word than llama.cpp, 1-2k tokens in and in a close call no wider than llama.cpp's own, is a note, not a failure (never in a tool call) | ❌ no evidence |
 | `vision` | Image input vs llama.cpp with the same projector: identical prompt tokens, replies equal up to near-ties | — not applicable |
 | `consistency` | Concurrent requests give the same output as the same requests run alone | ✅ pass ² |
 | `spec` | Speculative decoding on gives exactly the output of speculative decoding off | — not applicable |
