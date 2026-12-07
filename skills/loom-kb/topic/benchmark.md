@@ -3,6 +3,7 @@
 ## Contents
 
 - How golden.py and compare.py work, and how to read a divergence
+- KL accuracy gate (numerics-moving changes)
 - Hugging Face model card (loom-fun repos)
 
 ## How golden.py and compare.py work, and how to read a divergence
@@ -95,6 +96,66 @@
 - 503 errors on long prompts mean `--memory_bytes` is too small for the KV pool plus the prefill scratch
   (loom-kb `porting` topic, bring-up debugging order step 5; even on a fresh server, whatever the message says about retained state),
   not a model bug.
+
+## KL accuracy gate (numerics-moving changes)
+
+The golden rule above judges one token against llama.cpp, which is not exact either: on Qwen4-35B-A3B Q4_K_M (Strix Halo,
+llama.cpp b1397 ROCm) llama.cpp's next-token distribution is a mean KL of 0.016 from the model's exact math, and its top-1
+differs from the exact math's at 5 % of positions. The KL gate measures whole next-word distributions against the model's
+exact math (an f32 reference), so it tells a rounding move from an accuracy loss, and it holds Loom to llama.cpp's accuracy.
+
+- **Reference** (committed per card in `.github/devlab/kl/<card repo name>/`, `SHA256SUMS` checked on every use):
+  - Long documents (`scripts/kl/kl_job.sh ref`, step `klref:SHARD`): the card's GGUF dequantized to F32 (`kl_f32.py`, bit-equal
+    to `llama-quantize F32`), llama.cpp's CPU backend with an f32 KV cache and no flash attention, `llama-perplexity
+    --kl-divergence-base` at 2048 context over `data/kl/shard*.txt` (a real-text document and the gate prompts with their
+    answers). It scores the second half of every 2048-token chunk: 24,552 positions with 1,025 to 2,047 tokens of context.
+  - Short prompts (`kl_short.py`, step `klref:short`, in `short/`): `data/kl/short_prompts.json`, 64 chat prompts of about 32 to
+    1,024 tokens under the card's own chat template (the sampling gate's 6 first-token probe prompts, short questions, tool
+    requests, questions about a document slice; system prompt and thinking mixed), the same f32 model in llama-server on the
+    CPU: the first answer position and the next 3 of its greedy continuation (245 positions on Qwen4-35B-A3B; a reply that ends sooner gives fewer).
+  - `kl_ref.py pack` keeps each position's top 128 tokens plus the rest as one bucket, which can only under-count the KL.
+  - Cost: the f32 file of a 35B model needs about 127 GB of RAM; the long reference takes about 66 CPU-minutes on a Strix Halo
+    runner, the short set about 25 minutes more. A model whose f32 file does not fit a 128 GB runner (above about 35B parameters)
+    has no reference on DevLab and so no KL gate: its divergences are judged by the near-tie rule alone, and the card says so
+    (no `kl` row evidence). `KL_REF_GPU=1` makes a llama.cpp ROCm stand-in for experiments: scores only, never a verdict.
+- **Candidate** (`kl_dump.c` through the Gufo bundle's logits readback; step `kl:V[:decode|prefill|short]`): Loom's log-softmax at
+  the reference's positions, teacher-forced: the decode path (one token at a time, every long-document position), the prefill
+  path (a fresh prefill ending at every 32nd long-document position: 768) and the short set (a fresh prefill ending at each
+  position). Each file records which reference it was scored against. Loom is deterministic, so a build's scores are scored
+  once: they are committed in `scores/<pkg_hash>_<mode><stride>.npz` next to the reference (`short/scores/` for the short set) and reused while the build is unchanged
+  (re-score and re-commit when the card is promoted).
+- **Calibration** (`kl_ref.py calibrate`, the card's `reference.json`), per path, each from that path's own positions:
+  llama.cpp ROCm in each of its legitimate settings (flash attention on and off, micro-batches 8, 128, 512 and 2048; the
+  short set through llama-server), scored the same way. The **tolerance** of each metric is llama.cpp's own spread (max minus
+  min across those settings); **llama.cpp's worst setting** is the anchor; the **baseline** is the card's own scores at
+  calibration. The **waiver's cap** is the gap by which llama.cpp's choice of word falls below the f32 choice once in 1,000
+  long-document positions, worst setting (1.18 nats on Qwen4-35B-A3B Q4_K_M; its single worst position is 8.7 nats, an
+  outlier that would excuse anything).
+- **The rule** (`kl_ref.py verdict`, step `klverdict:V:B`): PASS when, on every path (decode: mean, p99, p99.9; prefill and short:
+  mean, p99; p99.9 only where there are thousands of positions), the build is no more than the tolerance above each of (1) the
+  base build B (the live card, paired on the same positions), (2) the baseline (so small moves cannot add up over promotions)
+  and (3) llama.cpp's worst setting (Loom may never be less accurate than llama.cpp). Anything that makes the comparison
+  unsound is a FAIL: another reference or GGUF, missing positions, unnormalized distributions, missing short-set scores.
+- **When it runs**: by default. `job_presets.with_kl` puts the KL steps right before the gates step of every A/B job of a card
+  with a reference calibrated on that GPU (`ab_jobs.py`, final and fill presets, and full with gates), against the live card;
+  `gates.sh` then runs the verdict as the gate `kl`, so a FAIL fails the run.
+- **What a pass decides** (`method/decisions.md` section 5 "What counts as a failure"; `bench_common.kl_waiver`): a golden or
+  agent divergence at any position of a reply, with 1,025 to 2,047 tokens of context before it and Loom's word at most the cap
+  below llama.cpp's choice, is a note, not a failure. Never a tool-call turn. The card's `kl` cell says, in plain words, how
+  far Loom is from the exact math against llama.cpp and how many golden prompts and tool-loop turns became notes, out of how
+  many (`bench_common.kl_card_detail`).
+- **Calibration evidence** (Qwen4-35B-A3B Q4_K_M, Strix Halo, llama.cpp b1397): {evidence}
+- **What the evidence does and does not show.** The real-world check is one build: a rounding-only rebuild that passes showed
+  no difference on AIME 2025, BFCL and long-context needles (3 seeds each, every confidence interval containing 0). That shows
+  a pass was safe once; it does not show that the tolerance tracks what users notice in general.
+- **Limits.**
+  - The decode path is scored one token at a time, never through speculative decoding's draft-and-verify (the `spec` gate
+    proves drafting changes no token; the verify pass's own numerics are not scored here).
+  - On the decode path nothing below 1,025 or above 2,047 tokens of context is scored; under 1,025 tokens only the short set's
+    prefill positions are; above 2,047 nothing is (long-context kernels such as QSA block selection, above 2,051 keys, are not
+    exercised). A divergence outside 1,025 to 2,047 tokens is judged by the near-tie rule alone.
+  - llama.cpp's scores come from its batched evaluation (`llama-perplexity`, llama-server prompts), not its one-token decode.
+  - The reference is only as good as llama.cpp's CPU implementation of the architecture.
 
 ## Hugging Face model card (loom-fun repos)
 

@@ -16,6 +16,8 @@ import sys
 import time
 
 import requests
+
+from pkg_identity import pkg_hash  # noqa: F401  (gates.sh's build identity; the KL gate's verdict carries it)
 from shell_command import bash_command
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -492,6 +494,93 @@ def gap_noise(tops, gold_id, loom_id):
     """llama.cpp's own noise at one position: how far the exact gap moves across its views, capped at NOISE_CAP."""
     exact = exact_gaps(tops, gold_id, loom_id)
     return min(max(exact) - min(exact), NOISE_CAP) if exact else 0.0
+
+
+def kl_gate_status(pkg_dir):
+    """(ok, why): the KL gate's verdict ($KL_VERDICT, kl_ref.py verdict; loom-kb topic benchmark, "KL accuracy gate") for this
+    exact build. ok only for a PASS on the f32 CPU reference whose pkg_hash is this package's."""
+    path = os.environ.get("KL_VERDICT")
+    if not path:
+        return False, "no KL verdict"
+    try:
+        v = json.load(open(path))
+    except (OSError, ValueError) as e:
+        return False, f"KL_VERDICT unreadable: {e}"
+    if v.get("verdict") != "PASS":
+        return False, f"KL gate {v.get('verdict')}: {'; '.join(v.get('reasons') or [])}"
+    if v.get("ref_kind") != "f32-cpu":
+        return False, f"KL verdict on a {v.get('ref_kind')} reference, not the f32 CPU one"
+    if v.get("pkg_hash") != pkg_hash(pkg_dir):
+        return False, "KL verdict is for another build"
+    return True, f"KL PASS vs {v.get('card', '?')}"
+
+
+def kl_waiver(pkg_dir, context_tokens, gap, tool_call_turn=False):
+    """(waived, why) for a golden / agent divergence that the near-tie rule rejects, at any position of the reply, where the
+    predicted token has context_tokens tokens of context and Loom's token is GAP nats below llama.cpp's choice (llama.cpp's
+    log-probs). Waived only when all hold: the KL gate PASSED for this exact build (kl_gate_status: on the f32 reference this
+    build's next-token distributions are no further from the model's exact math than llama.cpp's); the reference scored
+    positions with that much context (more than its `first`, less than its `ctx`); GAP is at most the verdict's waive_gap_max
+    (the gap llama.cpp's own settings reach against f32 once in 1,000 positions); and it is not a tool-call turn
+    (tool_call_turn: the reply or llama.cpp's continuation holds a call; the calls themselves must match). The divergence
+    stays recorded (kl_info) and counted on the card (kl_card_detail)."""
+    ok, why = kl_gate_status(pkg_dir)
+    if not ok:
+        return False, why
+    if tool_call_turn:
+        return False, "a tool-call turn: the KL gate never decides one"
+    v = json.load(open(os.environ["KL_VERDICT"]))
+    if context_tokens is None or not int(v.get("first", 0)) < context_tokens < int(v.get("ctx", 0)):
+        return False, f"{context_tokens} tokens of context: outside the reference's {v.get('first')}-{v.get('ctx')}"
+    cap = v.get("waive_gap_max")
+    if cap is None or not isinstance(gap, (int, float)) or gap > cap:
+        return False, f"gap {gap} nats: above the {cap} nats llama.cpp itself reaches against f32"
+    return True, f"{why}; gap {gap:.3f} <= {cap:.3f} nats at {context_tokens} tokens of context"
+
+
+def kl_info_record(gate, waived, of):
+    """compare.py / agent_golden.py: how many of their OF judged items the KL gate turned into a note (kl_card_detail reads it)."""
+    json.dump({"waived": int(waived), "of": int(of)}, open(f"kl_info_{gate}.json", "w"))
+
+
+def kl_card_detail(verdict_path, bench_dir="."):
+    """The `kl` gate's result cell on the card, in plain words with denominators: what the gate measured, against what, and how
+    many golden prompts / tool-loop turns it turned into notes."""
+    try:
+        v = json.load(open(verdict_path))
+    except (OSError, ValueError, TypeError):
+        return None
+    d, s = v.get("decode"), v.get("short")
+    pos = v.get("positions") or {}
+    if v.get("verdict") != "PASS":
+        o = (v.get("over") or [None])[0]
+        if not o:
+            return ("No accuracy verdict against the model's exact math: "
+                    + (v.get("reasons") or ["no verdict"])[0])
+        where = {"decode": "next-word predictions in 1,025-2,047-token documents",
+                 "prefill": "predictions at the end of a 1,025-2,047-token prompt",
+                 "short": "predictions in 64 short chat prompts"}[o["path"]]
+        what = {"kl_mean": "average distance", "kl_p99": "distance at its worst 1 in 100 predictions",
+                "kl_p999": "distance at its worst 1 in 1,000 predictions"}[o["metric"]]
+        anchor = {"base": "the live card's", "baseline": "the card's recorded baseline's",
+                  "llama_worst": "llama.cpp's (its least accurate setting)"}[o["anchor"]]
+        return (f"On {pos.get(o['path'], 0):,} {where}, Loom's next-word probabilities are further from the model's exact math "
+                f"(an f32 run of the same GGUF) than {anchor}: {what} {o['value']:.4f} vs {o['anchor_value']:.4f}, "
+                f"allowed {o['anchor_value'] + o['tolerance']:.4f}")
+    txt = (f"On {pos.get('decode', 0):,} next-word predictions in 1,025-2,047-token documents"
+           + (f" and {pos.get('short', 0):,} in 64 short chat prompts" if s else "")
+           + f", Loom's probabilities are at least as close to the model's exact math (an f32 run of the same GGUF) as llama.cpp's: average distance "
+           f"{d['candidate']['kl_mean']:.4f} vs llama.cpp's {d['llama_worst']['kl_mean']:.4f} (allowed {d['llama_worst']['kl_mean'] + d['tolerance']['kl_mean']:.4f})")
+    notes = []
+    for gates, what in ((("compare",), "golden prompts"), (("agent", "agent_think_off"), "tool-loop turns")):
+        ks = [json.load(open(f)) for f in (os.path.join(bench_dir, f"kl_info_{g}.json") for g in gates) if os.path.exists(f)]
+        if ks:
+            notes.append(f"{sum(k['waived'] for k in ks)} of {sum(k['of'] for k in ks)} {what}")
+    if notes:
+        txt += (". " + " and ".join(notes) + " pick a different word than llama.cpp where both are close calls (at most "
+                f"{v.get('waive_gap_max', 0):.2f} nats apart, 1-2k tokens in); for a user that means the same answer quality, "
+                "with wording that can differ where the model was nearly undecided")
+    return txt
 
 
 def near_tie(top, gold_id, loom_id, max_gap=1.0, views=()):

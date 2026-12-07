@@ -25,13 +25,14 @@ import argparse
 import difflib
 import importlib
 import json
+import os
 import struct
 import subprocess
 import sys
 
 import requests
 
-from bench_common import Package, llama_greedy, near_tie, near_tie_at, text_divergence, top_logprobs
+from bench_common import Package, kl_info_record, kl_waiver, llama_greedy, near_tie, near_tie_at, text_divergence, top_logprobs
 
 TOOLS = [
     {"type": "function", "function": {"name": "get_weather", "description": "Current weather for a city (e.g. Z\u00fcrich, \u6771\u4eac) \u2014 in \u00b0C.",
@@ -474,6 +475,12 @@ def main():
                     # short reply is a prefix of any golden, so it is not a match.
                     rec["golden_match"], rec["near_tie"], rec["unpublished"] = False, False, [len(loom_ids), u["completion_tokens"]]
             golden_ok = rec.get("golden_match", True) or rec.get("near_tie", False)
+            if not golden_ok and rec.get("diverge_at") is not None and isinstance(rec.get("gap"), float) and not rec.get("unpublished"):
+                marker = P.chat.get("call_marker") or ""
+                calls_turn = bool(m.get("tool_calls")) or bool(marker and marker in P.tok.decode(gids, skip_special_tokens=False))
+                waived, why = kl_waiver(a.pkg, len(ids) + rec["diverge_at"], rec["gap"], calls_turn)   # the KL gate decides a divergence it covers
+                if waived:
+                    golden_ok, rec["kl_info"] = True, why
             ok = rec["render_ok"] and rec["reuse_ok"] and rec["calls_ok"] and golden_ok and rec["serialization_ok"]
             failures += not ok
             print(("OK  " if ok else "FAIL"), json.dumps(rec), flush=True)
@@ -519,6 +526,8 @@ def main():
     print(("OK   " if ok else "FAIL ") + json.dumps({"task": "scripted history, non-ASCII call arguments", "rendered_tokens": want, **got}), flush=True)
     failures += not ok
     print(f"{len(turns)} turns, {failures} failing; final answer: {(msgs[-1].get('content') or '')[:200]!r}")
+    if os.environ.get("KL_VERDICT"):
+        kl_info_record("agent_think_off" if thinking is False else "agent", sum(bool(t.get("kl_info")) for t in turns), len(turns))
     if a.out:
         json.dump({"turns": turns, "messages": msgs}, open(a.out, "w"), indent=1)
     sys.exit(1 if failures else 0)

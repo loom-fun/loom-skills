@@ -58,10 +58,39 @@ def covered(step, have):
     return cls in have
 
 
-def apply(preset, steps, new, gates="dev", runner=None, have=(), add=()):
-    """The step list of PRESET from the FULL list STEPS; NEW is the variant the change is in ("staging" for an A/B, "card" for a
-    per-model job); GATES the level of the final preset's gates step; RUNNER the job's runner key (PROFILE_RUNNERS); HAVE and ADD the
-    fill preset's covered classes and extra step kinds (evidence_fill.py)."""
+KL_KINDS = ("kl", "klverdict")
+
+
+def kl_steps(new, base, short):
+    """The KL accuracy gate (loom-kb topic benchmark) of NEW against BASE (the live card): both builds' decode, prefill and (SHORT: the
+    reference has a short-prompt set) short-prompt scores, then the verdict, which the gates step after it runs as the gate `kl`.
+    A build whose scores are committed next to the reference is not scored again (devlab_perf.sh kl)."""
+    paths = ["decode", "prefill"] + (["short"] if short else [])
+    return [f"kl:{v}:{p}" for v in (base, new) for p in paths] + [f"klverdict:{new}:{base}"]
+
+
+def with_kl(steps, new, kl):
+    """STEPS with the KL gate's steps (kl_steps; KL = {"base": B, "short": bool}, or None for a card without a reference) right before
+    NEW's gates step: the KL gate runs whenever the gates do, never on its own and never twice."""
+    steps = [s for s in steps if s.split(":")[0] not in KL_KINDS]
+    if not kl:
+        return steps
+    out = []
+    for s in steps:
+        if s.startswith(f"gates:{new}"):
+            out += kl_steps(new, kl["base"], kl.get("short"))
+        out.append(s)
+    return out
+
+
+def apply(preset, steps, new, gates="dev", runner=None, have=(), add=(), kl=None):
+    """with_kl(the step list of PRESET from the FULL list STEPS); NEW is the variant the change is in ("staging" for an A/B, "card"
+    for a per-model job); GATES the level of the final preset's gates step; RUNNER the job's runner key (PROFILE_RUNNERS); HAVE and
+    ADD the fill preset's covered classes and extra step kinds (evidence_fill.py); KL the KL gate's base variant and short set."""
+    return with_kl(_apply(preset, steps, new, gates, runner, have, add), new, kl)
+
+
+def _apply(preset, steps, new, gates="dev", runner=None, have=(), add=()):
     if preset == "full":
         return list(steps)
     if preset == "iterate":

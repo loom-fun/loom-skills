@@ -113,6 +113,28 @@ def abba(k, start=0):
     return out
 
 
+def kl_gate(slug, device):
+    """The KL accuracy gate of an A/B on SLUG's card (job_presets.with_kl): {"base": "fun", "short": bool} when the card has an f32
+    reference calibrated on DEVICE (.github/devlab/kl/SLUG/reference.json "device": llama.cpp's own spread is measured per GPU),
+    else None (no reference on this GPU, no KL gate)."""
+    d = os.path.join(ROOT, ".github", "devlab", "kl", slug or "")
+    try:
+        meta = json.load(open(os.path.join(d, "reference.json")))
+    except (OSError, ValueError):
+        return None
+    if not slug or meta.get("device") != device:
+        return None
+    return {"base": "fun", "short": os.path.exists(os.path.join(d, "short", "SHA256SUMS"))}
+
+
+def with_kl_bundle(job):
+    """A job with KL steps gets the pinned Gufo bundle (kl_dump reads Loom's logits through it), built in the run once per pin."""
+    if any(s.split(":")[0] in job_presets.KL_KINDS for s in job.get("steps", [])) and not job.get("bundle"):
+        pins = json.load(open(os.path.join(ROOT, ".github", "devlab", "gufo_bundle.json")))
+        job["bundle"] = {"build": {"extension": pins["extension"], "gufo": pins["gufo"]}}
+    return job
+
+
 def ref(org, slug, rev=None):
     return f"{org}/{slug}" + (f"@{rev}" if rev else "")
 
@@ -224,7 +246,7 @@ def build(a, sampling_decode=None, extra_models=None, published_memory=None):
         full = full_steps(n, nc, lr, rot, ext)
         if slug and not matched_spec.drafts(f"loom-fun/{slug}"):   # no drafting: the undrafted run and llama.cpp's drafted load are the same loads
             full = [s for s in full if s not in ("c4:stagingnd", "llamac4@rocm", "llamac4@vulkan")]
-        return job_presets.apply("full" if a.preset == "fill" else a.preset, full, "staging", a.gates, dev["runner"])
+        return job_presets.apply("full" if a.preset == "fill" else a.preset, full, "staging", a.gates, dev["runner"], kl=kl_gate(slug, a.device))
 
     def full_steps(n, nc, lr, rot=0, ext=()):
         return ([f"perf:{v}:1" for v in abba(n, start=rot)] + [f"perf:{v}:1:long" for v in abba(n, start=1 + rot)]
@@ -463,7 +485,7 @@ def fill_jobs(doc, a):
         if entry is None:
             sys.exit(f"{slug}: no {a.device} entry in {a.have} (evidence_fill.py --package PKG --gpu {a.device} ... -o {a.have})")
         have, add = job_presets.have_for(entry, job_presets.gufo_version(models.get(slug), a.device))
-        j["steps"] = job_presets.apply("fill", j["steps"], "staging", a.gates, j.get("runner"), have, add)
+        j["steps"] = job_presets.apply("fill", j["steps"], "staging", a.gates, j.get("runner"), have, add, kl=kl_gate(slug, a.device))
         if j["steps"]:
             keep.append(job_presets.trim_variants(j))
         else:
@@ -498,7 +520,7 @@ def build_replicas(a):
     elif a.loom_only:
         sys.exit("--loom-only is a form of --sdk-ab")
     for j in doc["jobs"]:   # a variant no step serves (the old package undrafted: the 4-stream rows serve each package as shipped) is not installed
-        job_presets.trim_variants(j)
+        job_presets.trim_variants(with_kl_bundle(j))
     if a.replicas > 1:
         doc["_comment"] += f" {a.replicas} replicas per model (jobs ...-r2 ...): independent runs on different runners (the ratchet's confirming run)."
     return doc
