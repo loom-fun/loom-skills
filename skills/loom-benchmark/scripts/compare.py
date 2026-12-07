@@ -2,6 +2,11 @@
 
 usage: python compare.py PACKAGE GOLDEN.json [--url http://127.0.0.1:8160] [--out compare.json]
 
+Loom's reply is rebuilt from its parsed channels (bench_common.raw_from_chat) before it is tokenized, so a format
+whose reply carries its own channel headers (harmony) has them rebuilt too; a reply whose channels were dropped
+compares as "unpublished" or "not in golden top-5" (engine#3876). Loom itself is never asked for log-probs: every
+log-prob below is llama.cpp's.
+
 Per prompt: length of the token prefix matching the golden, and at the first
 divergence the golden log-prob gap  logp(golden token) - logp(loom token).
 Greedy decoding diverges at near-ties under any change of summation order, so
@@ -89,6 +94,7 @@ def match(got, g):
 alt = {k: strip_ws_after_think(v) for k, v in alt.items()}
 for g in json.load(open(a.golden)):
     g = strip_ws_after_think(g)
+    prompt = pkg.render(g["prompt"])   # raw_from_chat needs it to know whether the prompt already opened a channel
     t0 = time.perf_counter()
     r = requests.post(a.url + "/v1/chat/completions", headers={"Content-Type": "application/json"},
                       json={"model": pkg.model_id, "messages": [{"role": "user", "content": g["prompt"]}],
@@ -98,7 +104,7 @@ for g in json.load(open(a.golden)):
         rows.append({"prompt": g["prompt"][:80], "error": r.get("error"), "bad": True, "matched": 0, "full_match": False, "divergence_gap": None})
         continue
     ch = r["choices"][0]
-    text = pkg.raw_from_chat(ch["message"], ch["finish_reason"] == "stop")
+    text = pkg.raw_from_chat(ch["message"], ch["finish_reason"] == "stop", prompt=prompt)
     # Same rule on Loom's side: raw_from_chat re-adds think_close's trailing whitespace (Qwen: "\n</think>\n\n"),
     # which the golden no longer has, so every reasoning answer would diverge right after </think>.
     got = strip_ws_after_think({"ids": pkg.ids(text), "top": []})["ids"]
@@ -112,7 +118,7 @@ for g in json.load(open(a.golden)):
                                  "max_tokens": len(g["ids"]) + 12, "temperature": 0, **pkg.default_request()}).json()
         if "choices" in r2:
             ch2 = r2["choices"][0]
-            text2 = pkg.raw_from_chat(ch2["message"], ch2["finish_reason"] == "stop")
+            text2 = pkg.raw_from_chat(ch2["message"], ch2["finish_reason"] == "stop", prompt=prompt)
             got2 = strip_ws_after_think({"ids": pkg.ids(text2), "top": []})["ids"]
             if len(got2) + 4 >= (r2.get("usage") or {}).get("completion_tokens", 0):
                 r, ch, text, got, extended = r2, ch2, text2, got2, True
@@ -130,7 +136,7 @@ for g in json.load(open(a.golden)):
         n2, gap2, near2 = match(got, alt[g["prompt"]])
         if n2 > n:
             g, n, gap, near = alt[g["prompt"]], n2, gap2, near2
-    ids_p = pkg.ids(pkg.render(g["prompt"]))
+    ids_p = pkg.ids(prompt)
     near_first, alt_decided = near, False
     alt_stored = bool(a.llama) and cached(greedy_body(ids_p, g.get("n_predict", len(g["ids"]))), pkg, ALT_SALT_TEXT)
     if not near and a.llama and g["prompt"] not in alt:  # the second recording of this prompt: the store's (a cache hit), else recorded on demand
