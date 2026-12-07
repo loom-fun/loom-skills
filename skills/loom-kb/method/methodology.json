@@ -103,6 +103,8 @@
     "fast": 6,
     "fast_decode_tps": 100,
     "fast_repeat_rows": 3,
+    "slow_decode_tps": 20,
+    "slow_prompts_2k": 2,
     "repeat_rows": [
       "decode_2k",
       "decode_32k",

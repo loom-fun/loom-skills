@@ -57,11 +57,21 @@ SAMPLED_KEYS = list(SAMPLED.values())
 # REPEAT_FAST samples per session of decode_2k, decode_32k and prefill_8k (perf.py --repeat-rows); the others SESSIONS sessions.
 _S = registry.methodology()["sessions"]
 FAST_DECODE_TPS, SESSIONS, SESSIONS_FAST, REPEAT_FAST = _S["fast_decode_tps"], _S["normal"], _S["fast"], _S["fast_repeat_rows"]
+# A slow model (published decode below SLOW_DECODE_TPS tok/s; none published: not slow) decodes SLOW_PROMPTS_2K decode_2k prompts per perf.py run instead of
+# prompt_set.PERF_2K_PROMPTS (job "prompts_2k", perf.py --prompts-2k, every engine of the job alike; its rows' set is labelled "p4-2k2",
+# prompt_set.row_label): the 2k row's cost stays sane.
+SLOW_DECODE_TPS, SLOW_PROMPTS_2K = _S["slow_decode_tps"], _S["slow_prompts_2k"]
 
 
 def sampling_plan(decode_tps, fast_tps=FAST_DECODE_TPS):
     """(sessions per 1-stream row, perf.py --repeat-rows) for a model whose published/expected decode rate is decode_tps (None: unknown = not fast)."""
     return (SESSIONS_FAST, REPEAT_FAST) if (decode_tps or 0) > fast_tps else (SESSIONS, 1)
+
+
+def prompts_2k(decode_tps, slow_tps=SLOW_DECODE_TPS):
+    """decode_2k prompts per perf.py run for a model whose published decode rate is decode_tps: SLOW_PROMPTS_2K below slow_tps,
+    else None (perf.py's default, prompt_set.PERF_2K_PROMPTS; unknown = not slow)."""
+    return SLOW_PROMPTS_2K if decode_tps and decode_tps < slow_tps else None
 
 
 class SamplingMetadataError(ValueError):

@@ -645,5 +645,16 @@ class CarriedCandidateTests(unittest.TestCase):
                              "DevLab measurement stopped: AssertionError: preset chat-p1 needs another variant")
 
 
+class PromptSetTests(unittest.TestCase):
+    def test_rows_prompt_set(self):
+        with tempfile.TemporaryDirectory() as t:
+            perf = Path(t) / "perf_staging.jsonl"
+            self.assertIsNone(uplift.rows_prompt_set(perf))
+            perf.write_text('{"label": "a", "prompt_set": "p4"}\n{"session_end": "a"}\n{"label": "a", "prompt_set": "p4"}\n')
+            self.assertEqual(uplift.rows_prompt_set(perf), "p4")
+            perf.write_text('{"label": "a", "prompt_set": "p4"}\n{"label": "a"}\n')   # a clock row beside a p4 row
+            self.assertEqual(uplift.rows_prompt_set(perf), "mixed")
+
+
 if __name__ == "__main__":
     unittest.main()

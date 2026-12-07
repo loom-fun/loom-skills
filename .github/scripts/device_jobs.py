@@ -179,6 +179,7 @@ def main(argv=None, device=None, tool="device_jobs.py"):
         except card_lib.SamplingMetadataError as exc:
             raise SystemExit(str(exc)) from None
         n, rr = card_lib.sampling_plan(published, a.fast_tps)   # the one sampling rule, Loom and llama.cpp alike
+        p2 = card_lib.prompts_2k(published)   # a slow model: fewer decode_2k prompts per run (rule 5)
         n = a.reps or n
         v = lambda name, ex: {"name": name, **({"build": {}} if a.build else {}), **({"context": ctx} if ctx else {}),
                               **({"execution": ex} if ex else {})}
@@ -206,7 +207,7 @@ def main(argv=None, device=None, tool="device_jobs.py"):
             **({"llama_kv_rocm": jf["llama_kv_rocm"]} if "llama_kv_rocm" in jf and st is None else {}),
             **({"vllm_spec": spec} if st and (spec := matched_spec.vllm_spec(f"loom-fun/{slug}")) else {}),
             **({"vllm_max_len": VLLM_MAX_LEN} if st else {}),
-            "name": slug.lower().replace(".", "-")[:40], **({"repeat_rows": rr} if rr > 1 else {}),
+            "name": slug.lower().replace(".", "-")[:40], **({"repeat_rows": rr} if rr > 1 else {}), **({"prompts_2k": p2} if p2 else {}),
             "card": f"{a.card_org}/{slug}", **({f"require_preset_{K}": True} if preset else {}), "kit": m["kit"], **base, **({"gufo": gufo} if gufo else {}),
             f"memory_bytes_{K}": jf[f"memory_bytes_{K}"], **({"served_context": ctx} if ctx else {}),
             "variants": [card, nodraft] if drafts else [card],
