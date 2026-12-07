@@ -128,6 +128,15 @@
 #                               the device's token), gufo's host-sampled logprobs vs llama.cpp (same GGUF, undrafted), greedy text unchanged by
 #                               the capability; logits_V.json (gate `logits`, make_info.py gates). N prompts (default 6). Without a bundle
 #                               the step is "not supported" (never replaced by another path).
+#          klref:SHARD|all      the KL accuracy gate's reference (loom-kb topic benchmark): llama.cpp's CPU backend on the card's GGUF dequantized
+#                               to f32 (kl/kl_job.sh ref), data/kl/shardN.txt at KL_CTX (2048) -> out/ref_shardN.npz; env KL_REF_GPU=1: llama.cpp ROCm
+#                               instead (a stand-in, e.g. KL_CTX=8192 on every shard, "all", where the CPU cannot run the long-context kernels)
+#          kl:V[:decode|prefill[:S]]  V's next-token distributions at the reference's positions (kl_dump through the Gufo bundle), scored:
+#                               mean / p99 KL, top-1, PPL; the reference is KL_REF_DIR, else this job's klref output, else .github/devlab/kl/<card repo name>
+#          klllama[:LABEL]      llama.cpp ROCm (the card's build) scored the same way; env KL_LLAMA_ARGS: its other legitimate numerics
+#          klverdict:V          the KL gate: V (a built variant) vs the job's card on the committed f32 reference and its reference.json
+#                               (tolerances, baseline); needs kl:card:decode, kl:card:prefill, kl:V:decode, kl:V:prefill first; exports
+#                               KL_VERDICT, so a later gates step runs the `kl` gate and may record covered divergences as KL-INFO
 #          gufo:V               Gufo conformance on V's package served with --loom-logits=on (validation/devlab/run_conformance.sh: conformance.py
 #                               --logits + gufo's logits_check.py); conformance_V.json (gate `gufo`), the raw files in out/gufo_V/
 #          vllmdet:V            (safetensors card, or env REFERENCE_CHECKPOINT=ORG/REPO on a GGUF card) vLLM's run-to-run determinism: the dev golden set recorded twice
@@ -1460,6 +1469,80 @@ PY
       echo "references: $nref0 cached before gates, $(( nref1 - nref0 )) recorded in this job, vLLM loaded: $vl" | tee "$out/gates_$p1/reference_cache.txt"
       res[$s]=$(grep -h "^GATES" "$out/gates_$p1.out" | tail -1 | cut -c1-300); [ -n "${res[$s]}" ] || res[$s]="rc=$rc"
       [ -f "$out/gates_$p1/reference_cache.txt" ] && res[$s]="${res[$s]} [$(cat "$out/gates_$p1/reference_cache.txt")]";;
+    probegap)   # probegap:V[:DRAWS[:cpu]]  diagnostic (not for merge): the sampling gate's first-token probe prompts on Loom served, llama.cpp GPU,
+      # (cpu) llama.cpp CPU on the GGUF dequantized to f32 (the KL reference's setup), and Loom's prefill / decode logit rows (probe_dump via the Gufo bundle)
+      pst=$out/probe_gap.json; ppy=$here/skills/loom-benchmark/scripts/probe_gap.py
+      serve_alone "$p1" || { res[$s]=ERROR; continue; }
+      step "probegap loom served $p1"
+      "$T" "$ppy" loom "$D/$p1/pkg" "$url" "$pst" --draws "${p2:-1000}" > "$out/probegap_loom.log" 2>&1 || { tail -5 "$out/probegap_loom.log"; res[$s]="ERROR loom"; continue; }
+      tail -6 "$out/probegap_loom.log"
+      llama_up || { res[$s]="ERROR llama_up"; continue; }
+      step "probegap llama.cpp GPU"
+      "$T" "$ppy" llama "$lurl" "$pst" llama_gpu > "$out/probegap_llama.log" 2>&1 || { tail -5 "$out/probegap_llama.log"; res[$s]="ERROR llama"; continue; }
+      tail -6 "$out/probegap_llama.log"
+      free_gpu
+      if [ "${p3:-}" = cpu ]; then
+        step "probegap llama.cpp CPU f32"
+        kw=$D/kl; mkdir -p "$kw"
+        [ -x "$kw/venv/bin/python" ] || { python3 -m venv "$kw/venv" && "$kw/venv/bin/pip" -q install "gguf==0.19.0" "numpy>=2" >/dev/null; }
+        echo "free disk $(df -Ph "$kw" | awk 'NR==2 {print $4}'), MemAvailable $(awk '/MemAvailable/ {print int($2/1048576)}' /proc/meminfo) GiB"
+        t0=$(date +%s); "$kw/venv/bin/python" "$here/skills/loom-benchmark/scripts/kl/kl_f32.py" "$gguf" "$kw/f32.gguf" --jobs 8 > "$out/probegap_f32.log" 2>&1 \
+          || { tail -5 "$out/probegap_f32.log"; res[$s]="ERROR kl_f32"; continue; }
+        echo "kl_f32 $(( $(date +%s) - t0 )) s"; tail -1 "$out/probegap_f32.log"
+        LLAMACPP_DIR=${LLAMACPP_DIR:-$("$B/fetch_llamacpp.sh" "$WORK/llamacpp" "$tag" | tail -1)}; export LLAMACPP_DIR
+        LD_LIBRARY_PATH=$LLAMACPP_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} LLAMA_HC_NORM_F16=0 LLAMA_HC_GATE_F16=0 LLAMA_HC_MIX_F16=0 LLAMA_MOE_F16=0 LLAMA_GDN_NORM_F16=0 LLAMA_BF16_TWINS=0 \
+          "$LLAMACPP_DIR/llama-server" -m "$kw/f32.gguf" --port 8199 --host 127.0.0.1 -c 1024 -np 1 -b 1024 -ub 1024 --device none -ngl 0 -t "$(nproc)" \
+          -ctk f32 -ctv f32 -fa off --jinja > "$out/probegap_cpu_server.log" 2>&1 & cpid=$!
+        for _ in $(seq 1 720); do curl -sf http://127.0.0.1:8199/health >/dev/null 2>&1 && break; kill -0 $cpid 2>/dev/null || break; sleep 5; done
+        t0=$(date +%s); "$T" "$ppy" llama http://127.0.0.1:8199 "$pst" llama_cpu_f32 > "$out/probegap_cpu.log" 2>&1; crc=$?
+        echo "cpu f32 queries $(( $(date +%s) - t0 )) s rc $crc"; tail -6 "$out/probegap_cpu.log"
+        kill $cpid 2>/dev/null; wait $cpid 2>/dev/null; rm -f "$kw/f32.gguf"
+      fi
+      if gufo_bundle; then
+        step "probegap probe_dump $p1"
+        kw=$D/kl; mkdir -p "$kw"
+        ext=${KL_EXT:-loom-fun/loom-gufo-extension@45b2bc0062e73d9fcce8d3d71be9a85a2bfe448f}
+        curl -fsSL --retry 3 "https://raw.githubusercontent.com/${ext%@*}/${ext#*@}/loom-embed/loom_text_embed.h" -o "$kw/loom_text_embed.h" \
+          && cc -O2 -o "$kw/probe_dump" "$here/skills/loom-benchmark/scripts/kl/probe_dump.c" -I "$kw" -L "$GUFO_BUNDLE/lib" -l:libloom_text_embed.so -lm -Wl,--allow-shlib-undefined \
+          && "$T" "$ppy" dumpin "$pst" "$kw/probe_in.bin" \
+          && "$GUFO_BUNDLE/lib/ld-linux-x86-64.so.2" --library-path "$GUFO_BUNDLE/lib" "$kw/probe_dump" "$D/$p1/pkg" "$(pkg_preset "$D/$p1/pkg/model.json")" \
+               "$kw/probe_in.bin" "$out/probe_rows.bin" > "$out/probegap_dump.log" 2>&1
+        echo "probe_dump rc $?"; tail -3 "$out/probegap_dump.log"
+      else echo "probegap: no gufo bundle (no prefill rows)"; fi
+      res[$s]="PROBEGAP done: $(ls "$out"/probe_gap.json "$out"/probe_rows.bin 2>/dev/null | xargs -n1 basename | tr '\n' ' ')";;
+    klref)   # klref:SHARD  the KL gate's f32 reference of corpus shard SHARD (CPU only: kl/kl_job.sh ref; out/ref_shardN.npz)
+      free_gpu
+      LLAMACPP_DIR=${LLAMACPP_DIR:-$("$B/fetch_llamacpp.sh" "$WORK/llamacpp" "$tag" | tail -1)}; export LLAMACPP_DIR
+      step "klref shard $p1"
+      GGUF=$gguf KL_WORK=$D/kl "$B/kl/kl_job.sh" ref "$p1" "$out" > "$out/klref_$p1.out" 2>&1; rc=$?
+      tail -8 "$out/klref_$p1.out"
+      res[$s]=$(grep -h "^KLREF\|^FAIL" "$out/klref_$p1.out" | tail -1); [ -n "${res[$s]}" ] || res[$s]="ERROR rc=$rc";;
+    kl|klllama)   # kl:V[:decode|prefill[:STRIDE]]  V's distributions vs the f32 reference, via the Gufo bundle; klllama[:LABEL]: llama.cpp (the card's build, GPU; KL_LLAMA_ARGS)
+      # the reference: KL_REF_DIR, else shards this job made (klref steps), else the committed ones (.github/devlab/kl)
+      krd=${KL_REF_DIR:-}; [ -n "$krd" ] || { ls "$out"/ref_shard*.npz >/dev/null 2>&1 && krd=$out || krd=$here/.github/devlab/kl/$(basename "${repo_ref%@*}"); }
+      free_gpu
+      if [ "$kind" = klllama ]; then
+        LLAMACPP_DIR=${LLAMACPP_DIR:-$("$B/fetch_llamacpp.sh" "$WORK/llamacpp" "$tag" | tail -1)}; export LLAMACPP_DIR
+        step "kl llama.cpp ${p1:-llama} ${KL_LLAMA_ARGS:-}"; kf=$out/kl_${p1:-llama}.out
+        GGUF=$gguf KL_REF_DIR=$krd KL_WORK=$D/kl "$B/kl/kl_job.sh" llama "$out" "${p1:-llama}" > "$kf" 2>&1; rc=$?
+      else
+        gufo_bundle || { res[$s]="not supported (no gufo bundle)"; echo "RESULT $job $s: ${res[$s]}"; continue; }
+        km=${p2:-decode}; ks=${p3:-1}; [ "$km" = prefill ] && [ -z "$p3" ] && ks=32
+        step "kl $p1 $km stride $ks"; kf=$out/kl_${p1}_$km$ks.out
+        KL_REF_DIR=$krd KL_WORK=$D/kl "$B/kl/kl_job.sh" loom "$D/$p1/pkg" "$(pkg_preset "$D/$p1/pkg/model.json")" "$km" "$ks" "${p1}_$km$ks" "$out" > "$kf" 2>&1; rc=$?
+      fi
+      tail -4 "$kf"
+      res[$s]=$(grep -h "^KL \|FAIL" "$kf" | tail -1 | cut -c1-400); [ -n "${res[$s]}" ] || res[$s]="ERROR rc=$rc";;
+    klverdict)   # klverdict:V  the KL gate on V vs the job's card: needs kl:card:decode, kl:card:prefill, kl:V:decode, kl:V:prefill earlier in
+      # the job, all on the committed reference (.github/devlab/kl/<card repo name>, with its reference.json); exports KL_VERDICT for later steps
+      vf=$out/klverdict_$p1.json; krd=$here/.github/devlab/kl/$(basename "${repo_ref%@*}")
+      if [ "$p1" = card ] || [ -n "$(qv "$p1" "print(v.get('card') or '')")" ]; then res[$s]="ERROR: klverdict judges a built variant against the job's card, not a card"; echo "RESULT $job $s: ${res[$s]}"; continue; fi
+      step "kl verdict $p1 vs the card"
+      KL_REF_DIR=$krd KL_WORK=$D/kl "$B/kl/kl_job.sh" verdict "$out/kl_${p1}_decode1.npz" "$out/kl_card_decode1.npz" "$out/kl_${p1}_prefill32.npz" \
+        "$out/kl_card_prefill32.npz" "$D/$p1/pkg" "${repo_ref}" "$vf" > "$out/klverdict_$p1.out" 2>&1; rc=$?
+      cat "$out/klverdict_$p1.out"
+      [ -s "$vf" ] && export KL_VERDICT=$vf
+      res[$s]=$(grep -h "^KLGATE\|FAIL" "$out/klverdict_$p1.out" | tail -1 | cut -c1-400); [ -n "${res[$s]}" ] || res[$s]="ERROR rc=$rc";;
     *) echo "unknown step $s"; res[$s]=ERROR;;
   esac
   echo "RESULT $job $s: ${res[$s]}"
