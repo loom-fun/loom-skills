@@ -12,6 +12,7 @@ shard split, shard 4 = the PLE table); the card's Gufo engine column pins the sa
 
 - Optimization levers (Strix Halo, DevLab)
 - Generated UD-Q4_K_XL drafted decode
+- Offline link check (SDK 0.3.0)
 
 Math (llama.cpp `src/models/qwen4exp.cpp`; traps a reimplementation gets wrong):
 - 48 layers: layer l is full attention when (l+1) % 4 == 0 (12 layers, QSA), else gated delta-net (36). GDN value head h
@@ -118,3 +119,12 @@ Drafted decode of the generated UD-Q4_K_XL package (hidden 2048, Q4_K / Q5_K / Q
   tie or lose. Single-stream decode: no stop 87.1 tok/s, stop 0.3 86.8, stop 0.5 87.4, drop 0.3 85.6, drop 0.5 86.0 (the card
   91.2). 4 streams, aggregate: no stop 185.8, stop 0.5 186.5, drop 0.3 188.7, drop 0.5 180.1 (the card 193.2). Coupled
   sampled proposals (`draft.mtp.couple`, alpha 0.55 / 0.8) lose acceptance (0.52 vs 0.56).
+
+## Offline link check (SDK 0.3.0)
+
+- `fleet/link_check.py` with hrx-loom 0.3.0's `loom-link` fails on every package of this family built from the generator
+  (Q4_K_M, UD-Q4_K_XL, UD-Q6_K_XL, UD-Q8_K_XL): the joint link of the chat program set with every public function as a root
+  stops in `remap_payload.c` with `OUT_OF_RANGE; cannot store target value %74046..%103382 in a 16-bit SSA encoding reference`.
+  The failure does not depend on the opt-in decode choices: it is the same with every choice off.
+- The same packages load and serve on DevLab with the same SDK, so the check's verdict for this family says nothing about the
+  runtime link. A change to these programs is proven by a DevLab smoke, not by the offline link check.
