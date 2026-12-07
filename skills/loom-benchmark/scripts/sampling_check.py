@@ -276,8 +276,11 @@ def penalty_probe(a, P, probes, ask_first, draws):
             continue
         loom = {t: c / n for t, c in seen.items()}
         tv, bound = total_variation(loom, ref), tv_bound(ref, n)
+        top = sorted(set(plain) | set(ref) | set(loom), key=lambda t: -max(plain.get(t, 0), ref.get(t, 0), loom.get(t, 0)))[:5]
         checks.append((f"penalty first-token probe at {label}: total variation {tv:.3f} (bound {bound:.3f}; probe {pick}, llama.cpp "
-                       f"penalized vs unpenalized {total_variation(plain, ref):.3f})", tv <= bound))
+                       f"penalized vs unpenalized {total_variation(plain, ref):.3f}; " + ", ".join(
+                           f"{P.tok.id_to_token(t)!r} llama {plain.get(t, 0):.2f} -> {ref.get(t, 0):.2f} loom {loom.get(t, 0):.2f}" for t in top)
+                       + ")", tv <= bound))
     return checks
 
 
