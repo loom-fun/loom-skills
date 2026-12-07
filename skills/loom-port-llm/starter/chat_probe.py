@@ -134,8 +134,7 @@ def reasoning_heads(T):
 def off_is_effort(T, heads):
     """True when the template spells thinking off as one more reasoning_effort ("off") whose system text sits beside
     the other efforts' ("Reasoning effort is set to off."): the system block is then always printed and only the
-    effort word changes, which chat.reasoning_instructions cannot express for thinking off (Loom adds the instructions
-    with thinking on only). derive() then models the template with thinking always on (see lead_instructions)."""
+    effort word changes. lead_instructions models that word with thinking off as chat.reasoning_off_text."""
     if not heads:
         return False
     try:
@@ -242,7 +241,8 @@ def lead_instructions(chat, heads, notes, off_effort=False):
         return h[len(prefix) + len(skip):len(h) - len(cut)]
     if off_effort:
         # The system block is the effort sentence itself ("Reasoning effort is set to high."): the lead is what every
-        # effort's text starts with, the instructions the rest; thinking off ("... off.") is not modeled.
+        # effort's text starts with, the instructions the rest; thinking off ("... off.") prints its own word after the
+        # lead (chat.reasoning_off_text).
         texts = {e: body(h) for e, h in heads.items() if e not in ("off", "none")}
         common = os.path.commonprefix([t for e, t in texts.items() if e])
         while common and common[-1].isalnum():
@@ -251,8 +251,12 @@ def lead_instructions(chat, heads, notes, off_effort=False):
             raise ProbeError("reasoning efforts share no text: " + ", ".join(texts))
         chat["system_lead"] = common
         table = {e: t[len(common):] for e, t in texts.items() if e}
-        notes.append(f"the system block is {common!r} + the effort ({', '.join(table)}); the template's reasoning_effort=off "
-                     f"is not modeled: thinking stays on (thinking always)")
+        off = body(heads["off"])
+        if not off.startswith(common):
+            raise ProbeError(f"thinking off does not open with the efforts' common text {common!r}: {off!r}")
+        chat["reasoning_off_text"] = off[len(common):]
+        notes.append(f"the system block is {common!r} + the effort ({', '.join(table)}), with thinking off "
+                     f"{chat['reasoning_off_text']!r} (reasoning_off_text)")
         lead = common
     elif body(heads["off"]):
         raise ProbeError(f"thinking off changes the default system prompt: {body(heads['off'])!r}")
@@ -324,6 +328,18 @@ def derive(template_text, bos="", eos=""):
     # with thinking on): the system-block probes below render with thinking off (kw0), where they vanish.
     efforts = reasoning_heads(T)
     off_effort = off_is_effort(T, efforts)
+    if efforts:   # reasoning_effort values the template renders as thinking off (Qwen4: "off", unsloth's also "minimal")
+        user1, offs = [{"role": "user", "content": "USERPROBE1"}], []
+        plain = T.render(user1, gen=True, enable_thinking=False)
+        for e in [*EFFORT_LEVELS, "off"]:
+            try:
+                if e != "none" and T.render(user1, gen=True, reasoning_effort=e) == plain:
+                    offs.append(e)
+            except ProbeError:
+                pass
+        if offs:
+            chat["thinking_off_efforts"] = offs
+            notes.append(f"reasoning_effort {', '.join(offs)} turns thinking off (thinking_off_efforts)")
     kw0 = {"enable_thinking": False} if efforts and not off_effort else {}
     # Prefixes and suffix: an assistant turn before the last user query renders plainly.
     r = T.render([{"role": "system", "content": "SYSPROBE"}, {"role": "user", "content": "USERPROBE1"},
@@ -394,8 +410,6 @@ def derive(template_text, bos="", eos=""):
     user1 = [{"role": "user", "content": "USERPROBE1"}]
     gen = lambda **kw: T.render(user1, gen=True, **kw)[len(T.render(user1, **kw)):]
     g_default, g_on, g_off = gen(), gen(enable_thinking=True), gen(enable_thinking=False)
-    if off_effort:
-        g_on = g_off = g_default   # thinking off is not modeled (lead_instructions)
     # Reasoning in history (agent loop: assistant after the last user query, followed by a tool result).
     agent = lambda m, **kw: T.render([{"role": "user", "content": "USERPROBE1"}, m,
                                       {"role": "tool", "tool_call_id": "call_0", "content": "TOOLPROBE1"}], tools=TOOLS, **kw)
@@ -837,11 +851,13 @@ def simulate(chat, messages, tools=None, gen=False, enable_thinking=None, reason
     # Thinking: the default, then enable_thinking, then reasoning_effort ("none" turns it off).
     toggle = chat["thinking"] == "toggle"
     on = chat["thinking_default"] if enable_thinking is None or not toggle else enable_thinking
-    on = reasoning_effort != "none" if toggle and reasoning_effort is not None else on
+    off_efforts = ("none", *chat.get("thinking_off_efforts", ()))   # efforts the template renders as thinking off
+    on = reasoning_effort not in off_efforts if toggle and reasoning_effort is not None else on
     # Reasoning instructions (Qwen3.8) open the system block with thinking on; the block then also takes
     # the first system message when there are no tools.
     table = chat.get("reasoning_instructions") or {}
-    instr = table.get(reasoning_effort, table.get(chat.get("reasoning_effort_default"), "")) if on else ""
+    instr = table.get(reasoning_effort, table.get(chat.get("reasoning_effort_default"), "")) if on else \
+        chat.get("reasoning_off_text", "")
     instructed = lambda b: instr + chat["reasoning_separator"] + b if instr and b else instr or b
     preamble = "system_preamble" in chat   # Llama 3: the system block is always printed, opening with fixed text
     in_user = bool(tools) and chat.get("tools_in_user", False)   # Llama 3: tools open the first user message
@@ -1064,7 +1080,7 @@ def verify(template_text, chat, bos="", eos=""):
                 results.append((label, None, f"template refuses: {e}"))
         # Every other reasoning effort the template's instructions support (the default is covered above).
         table = chat.get("reasoning_instructions") or {}
-        for effort in [e for e in table if e != chat.get("reasoning_effort_default")]:
+        for effort in [e for e in table if e != chat.get("reasoning_effort_default")] + list(chat.get("thinking_off_efforts", ())):
             label = f"{name} (reasoning_effort={effort})"
             try:
                 results.append(compare(T, chat, label, msgs, tools, {"reasoning_effort": effort}))

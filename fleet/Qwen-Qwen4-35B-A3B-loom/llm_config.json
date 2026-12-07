@@ -74,7 +74,10 @@
   "tool_item_suffix": "\n<|im_end|>\n",
   "tool_turn_suffix": "",
   "terminal": "<|im_end|>",
-  "reasoning_off_text": "off."
+  "reasoning_off_text": "off.",
+  "thinking_off_efforts": [
+   "off"
+  ]
  },
  "rope_dims": 64,
  "recurrent_layers": [

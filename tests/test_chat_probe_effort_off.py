@@ -1,5 +1,6 @@
 """A template whose system block is always printed as "Reasoning effort is set to <effort>." with "off" one more effort
-(Qwen4-35B-A3B): chat_probe derives system_lead "Reasoning effort is set to " + per-effort sentences, thinking always."""
+(Qwen4-35B-A3B): chat_probe derives system_lead "Reasoning effort is set to " + per-effort sentences, thinking toggle,
+and thinking off as reasoning_off_text "off." (the off render prints the lead too) with "off" a thinking-off effort."""
 import sys
 import unittest
 from pathlib import Path
@@ -31,10 +32,15 @@ class EffortOff(unittest.TestCase):
         self.assertEqual(chat["system_lead"], "Reasoning effort is set to ")
         self.assertEqual(chat["reasoning_instructions"], {"low": "low.", "high": "high.", "xhigh": "xhigh."})
         self.assertEqual(chat["reasoning_effort_default"], "high")
-        self.assertEqual(chat["thinking"], "always")
+        self.assertEqual(chat["thinking"], "toggle")
+        self.assertEqual(chat["reasoning_off_text"], "off.")
+        self.assertEqual(chat["thinking_off_efforts"], ["off"])
+        self.assertEqual(chat["generation_prompt_plain"], "<|im_start|>assistant\n<think></think>")
         self.assertEqual(chat["generation_prompt"], "<|im_start|>assistant\n<think>")
-        bad = [(n, d) for n, ok, d in cp.verify(TEMPLATE, chat) if ok is False]
-        self.assertEqual(bad, [])
+        results = cp.verify(TEMPLATE, chat)
+        self.assertEqual([(n, d) for n, ok, d in results if ok is False], [])
+        self.assertTrue(any(ok for n, ok, _ in results if "enable_thinking=False" in n))
+        self.assertTrue(any(ok for n, ok, _ in results if "reasoning_effort=off" in n))
 
 
 if __name__ == "__main__":

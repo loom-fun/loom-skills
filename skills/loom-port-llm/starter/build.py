@@ -361,7 +361,8 @@ def sub(text, old, new):
 def patch_reasoning_instructions(text):
     """control.loom with the reasoning-instruction prefix (chat_probe.reasoning_instructions): chat_begin opens
     the system block with the request effort's instructions when thinking is on, merging the first system
-    message into that block. Without chat.reasoning_instructions control.loom is unchanged."""
+    message into that block; with thinking off, chat.reasoning_off_text when the template prints one (Qwen4: "off."
+    after "Reasoning effort is set to "). Without chat.reasoning_instructions control.loom is unchanged."""
     names = list(instructions)
     rodata = "".join(f'global.rodata.def @reasoning_name_{i} = bytes("{hx(e)}")\n\n'
                      f'global.rodata.def @reasoning_text_{i} = bytes("{hx(instructions[e])}")\n\n' for i, e in enumerate(names))
@@ -376,6 +377,8 @@ def patch_reasoning_instructions(text):
 global.rodata.def @reasoning_separator = bytes("{hx(chat["reasoning_separator"])}")
 
 global.rodata.def @reasoning_default = bytes("{hx(instructions[chat["reasoning_effort_default"]])}")
+
+global.rodata.def @reasoning_off = bytes("{hx(chat.get("reasoning_off_text", ""))}")
 
 {rodata}func.def @reasoning_instructions(%request: buffer, %thinking: i1) -> (buffer) {{
   %empty = global.load @empty : buffer
@@ -411,7 +414,8 @@ global.rodata.def @reasoning_default = bytes("{hx(instructions[chat["reasoning_e
     %selected_default = global.load @reasoning_default : buffer
 {select}    scf.yield %selected_{len(names) - 1} : buffer
   }} else {{
-    scf.yield %empty : buffer
+    %off = global.load @reasoning_off : buffer
+    scf.yield %off : buffer
   }}
   func.return %result : buffer
 }}
