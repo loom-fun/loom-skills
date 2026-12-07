@@ -1,6 +1,6 @@
 --- a/chat_probe.py
 +++ b/chat_probe.py
-@@ -1156,5 +1156,309 @@
+@@ -1156,5 +1156,315 @@
          json.dump(chat, open(sys.argv[2], "w"), indent=1, ensure_ascii=False)
  
  
@@ -283,6 +283,12 @@
 +                m.pop("content", None)
 +        out.append(m)
 +    return out
++
++
++# The gates' template check (bench_common.template_compare) hands the template these messages, as llama.cpp does,
++# and leaves out the system block's Current date line (the deliberate deviation above).
++template_messages = _h_template_messages
++TEMPLATE_DATELESS = True
 +
 +
 +def verify(template_text, chat, bos="", eos=""):  # noqa: F811

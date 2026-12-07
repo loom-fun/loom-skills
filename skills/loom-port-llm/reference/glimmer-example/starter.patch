@@ -1,6 +1,6 @@
 --- a/chat_probe.py
 +++ b/chat_probe.py
-@@ -1156,5 +1156,206 @@
+@@ -1156,5 +1156,207 @@
          json.dump(chat, open(sys.argv[2], "w"), indent=1, ensure_ascii=False)
  
  
@@ -11,6 +11,7 @@
 +# tool_call_id in an earlier message), so this model mirrors chat_begin + chat_end.
 +# Deliberate deviation: the template's optional "Current date: <strftime_now>" line in the
 +# default system block is never rendered (verify() renders the template without strftime_now).
++TEMPLATE_DATELESS = True   # the gates' template check (bench_common.template_compare) leaves that line out
 +ATEM_TOOL_HEAD = ("In this environment you have access to a set of tools you can use to answer the user's question.\n\n"
 +                  'You can invoke a function by writing a "<atem:function_calls>" block like the following:\n'
 +                  '<atem:function_calls>\n<atem:invoke name="$FUNCTION_NAME">\n<atem:parameter name="$PARAMETER_NAME">$PARAMETER_VALUE</atem:parameter>\n...\n</atem:invoke>\n</atem:function_calls>\n\n'
