@@ -36,9 +36,14 @@ case $mode in
       "$PY" "$here/kl_ref.py" pack "$W/base$shard.bin" "$out/ref_shard$shard.npz" --k "${KL_K:-128}" --kind llama-gpu 2>/dev/null || { echo "FAIL: pack"; exit 1; }
       rm -f "$W/base$shard.bin"; echo "KLREF PASS shard $shard (llama.cpp GPU stand-in: scores only, never a verdict)"; exit 0
     fi
+    src=$GGUF
+    if [[ "$GGUF" =~ -00001-of-[0-9]{5}\.gguf$ ]]; then   # a split GGUF: kl_f32.py reads one file, so merge the shards first
+      src=$W/merged.gguf
+      [ -s "$src" ] || "$LLAMACPP_DIR/llama-gguf-split" --merge "$GGUF" "$src" > "$out/kl_merge.log" 2>&1 || { tail -5 "$out/kl_merge.log"; echo "FAIL: gguf-split --merge"; exit 1; }
+    fi
     if [ ! -s "$f32.done" ]; then
-      echo "== kl ref: $GGUF -> f32 ($(df -Ph "$W" | awk 'NR==2 {print $4}') free)"; t=$(date +%s)
-      "$PY" "$here/kl_f32.py" "$GGUF" "$f32" --jobs 8 > "$out/kl_f32.log" 2>&1 || { tail -5 "$out/kl_f32.log"; echo "FAIL: kl_f32"; exit 1; }
+      echo "== kl ref: $src -> f32 ($(df -Ph "$W" | awk 'NR==2 {print $4}') free)"; t=$(date +%s)
+      "$PY" "$here/kl_f32.py" "$src" "$f32" --jobs 8 > "$out/kl_f32.log" 2>&1 || { tail -5 "$out/kl_f32.log"; echo "FAIL: kl_f32"; exit 1; }
       tail -1 "$out/kl_f32.log"; echo "$(( $(date +%s) - t )) s" > "$f32.done"
     fi
     echo "== kl ref: llama-perplexity CPU f32 on shard $shard ($(nproc) threads, MemAvailable $(awk '/MemAvailable/ {print int($2/1048576)}' /proc/meminfo) GiB)"

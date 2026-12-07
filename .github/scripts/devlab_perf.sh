@@ -1471,6 +1471,24 @@ PY
       fi
       tail -4 "$kf"
       res[$s]=$(grep -h "^KL \|FAIL" "$kf" | tail -1 | cut -c1-400); [ -n "${res[$s]}" ] || res[$s]="ERROR rc=$rc";;
+    klprompt)   # klprompt:CASE  (experiment) KL at one served prompt position (.github/devlab/kl_prompt/CASE.json): f32 CPU reference (this
+      # job's klref f32 GGUF), llama.cpp ROCm and the card (kl_dump decode + prefill), scored by kl/kl_prompt.py; needs klref and kl earlier
+      free_gpu; cj=$here/.github/devlab/kl_prompt/$p1.json; kp=$B/kl/kl_prompt.py; KW=$D/kl; KPY=$KW/venv/bin/python
+      LLAMACPP_DIR=${LLAMACPP_DIR:-$("$B/fetch_llamacpp.sh" "$WORK/llamacpp" "$tag" | tail -1)}; export LLAMACPP_DIR
+      export LD_LIBRARY_PATH=$LLAMACPP_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+      step "klprompt $p1"; kf=$out/klprompt_$p1.out
+      { "$KPY" "$kp" server "$LLAMACPP_DIR/llama-server" "$KW/f32.gguf" "$cj" "$out/klprompt_${p1}_ref.json" \
+        && "$KPY" "$kp" server "$LLAMACPP_DIR/llama-server" "$gguf" "$cj" "$out/klprompt_${p1}_llama.json" --gpu \
+        && "$KPY" "$kp" loom-input "$cj" "$out/klprompt_${p1}_ref.json" "$KW/kp_in.bin" \
+        && gufo_bundle \
+        && "$GUFO_BUNDLE/lib/ld-linux-x86-64.so.2" --library-path "$GUFO_BUNDLE/lib" "$KW/kl_dump" "$D/card/pkg" \
+             "$(pkg_preset "$D/card/pkg/model.json")" "$KW/kp_in.bin" "$out/klprompt_${p1}_decode.bin" decode \
+        && "$GUFO_BUNDLE/lib/ld-linux-x86-64.so.2" --library-path "$GUFO_BUNDLE/lib" "$KW/kl_dump" "$D/card/pkg" \
+             "$(pkg_preset "$D/card/pkg/model.json")" "$KW/kp_in.bin" "$out/klprompt_${p1}_prefill.bin" prefill \
+        && "$KPY" "$kp" score "$cj" "$out/klprompt_${p1}_ref.json" "$out/klprompt_$p1.json" --llama "$out/klprompt_${p1}_llama.json" \
+             --loom-decode "$out/klprompt_${p1}_decode.bin" --loom-prefill "$out/klprompt_${p1}_prefill.bin"; } > "$kf" 2>&1; rc=$?
+      tail -6 "$kf"
+      res[$s]=$(grep -h "^KLPROMPT\|FAIL" "$kf" | tail -1 | cut -c1-400); [ -n "${res[$s]}" ] || res[$s]="ERROR rc=$rc";;
     klverdict)   # klverdict:V  the KL gate on V vs the job's card: needs kl:card:decode, kl:card:prefill, kl:V:decode, kl:V:prefill earlier in
       # the job, all on the committed reference (.github/devlab/kl/<card repo name>, with its reference.json); exports KL_VERDICT for later steps
       vf=$out/klverdict_$p1.json; krd=$here/.github/devlab/kl/$(basename "${repo_ref%@*}")
