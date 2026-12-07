@@ -843,7 +843,9 @@ def client_serializations(tool):
 
 
 def simulate(chat, messages, tools=None, gen=False, enable_thinking=None, reasoning_effort=None):
-    """Python model of control.loom's rendering (chat_begin + chat_message + chat_end)."""
+    """Python model of control.loom's rendering (chat_begin + chat_message + chat_end). reasoning_effort is the effective
+    effort, from either place a request sends it: control.loom reads the top-level field first, then
+    chat_template_kwargs.reasoning_effort (thinking from the kwargs effort only with chat.thinking_off_efforts)."""
     tools = None if chat.get("call_format") == "none" else tools   # a chat-only block ignores tools, as its template does
     trim = (lambda s: s.strip()) if chat["trim_content"] else (lambda s: s)
     out = chat.get("bos", "")
