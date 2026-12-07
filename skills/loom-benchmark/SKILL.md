@@ -125,9 +125,11 @@ The native-context admission probe (`ctx_admit.py PKG URL [--tokens N]`, in `gat
 request of about the native context, treats "the server accepts it and starts" as admitted and a 4xx/503 as refused, then
 closes the connection (no long prefill, no generation).
 
-- **KL accuracy gate** (numerics-moving changes; `scripts/kl/`, devlab steps `klref`, `kl:V`, `klverdict:V`): Loom's next-token
-  distributions on a fixed text set against an f32 reference (llama.cpp's CPU backend on the GGUF dequantized to F32). What it
-  decides: `method/decisions.md` section 5 "What counts as a failure"; method and tolerances: `kb.py route --topic benchmark`.
+- **KL accuracy gate `kl`** (every gated A/B of a card with a calibrated reference; `scripts/kl/`, devlab steps `klref`, `kl:V`,
+  `klverdict:V:B`, added before the gates step by `job_presets.with_kl`): Loom's next-token distributions on a fixed text set and
+  64 short chat prompts against an f32 reference (llama.cpp's CPU backend on the GGUF dequantized to F32); no build may be further
+  from it than llama.cpp. What it decides: `method/decisions.md` section 5 "What counts as a failure"; method, tolerances and
+  limits: `kb.py route --topic benchmark`.
 - **Speculative-decoding gate `spec`** (packages that draft; `spec_check.py`): the package must produce exactly
   what the same package produces with `draft_depth 0` (`PKG/model_target.json`, same compiled program): greedy
   and seeded-sampling chat, a 1k-token prompt, a tool call, a reasoning answer. Any difference fails (drafting

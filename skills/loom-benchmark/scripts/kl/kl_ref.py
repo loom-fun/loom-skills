@@ -402,7 +402,7 @@ def calibrate(a):
     r = refs["decode"]
     meta = {"kind": "f32-cpu", "ctx": int(r["n_ctx"]), "first": int(r["first"]), "positions": int(len(r["pos"])),
             "k": int(r["ids"].shape[1]), "ref_id": ref_id(r), "max_ref_mass": float(np.exp(r["lp"].astype(np.float64)).sum(1).max()),
-            "gguf": a.gguf, "gguf_sha256": a.gguf_sha, "gguf_source": a.gguf_source, "llamacpp": a.llamacpp,
+            "gguf": a.gguf, "gguf_sha256": a.gguf_sha, "gguf_source": a.gguf_source, "llamacpp": a.llamacpp, "device": a.device,
             "llama_settings": settings, "baseline_label": a.card_label, "paths": paths,
             "waive_gap_max": max(gapq.values()), "waive_gap_from": gapq, "waive_gap_quantile": GAP_QUANTILE}
     json.dump(meta, open(os.path.join(a.ref_dir, "reference.json"), "w"), indent=1)
@@ -486,6 +486,7 @@ def main(argv=None):
     p.add_argument("--llama-settings", required=True); p.add_argument("--card-decode", required=True); p.add_argument("--card-prefill", required=True)
     p.add_argument("--card-label", required=True); p.add_argument("--gguf", required=True); p.add_argument("--gguf-sha", required=True)
     p.add_argument("--gguf-source", required=True); p.add_argument("--llamacpp", required=True)
+    p.add_argument("--device", required=True, help="the GPU llama.cpp's settings were measured on (card_lib.GPUS key, e.g. strix-halo)")
     p = sp.add_parser("verdict"); p.add_argument("ref_dir"); p.add_argument("cand_decode"); p.add_argument("card_decode")
     p.add_argument("cand_prefill"); p.add_argument("card_prefill"); p.add_argument("--cand-short"); p.add_argument("--card-short")
     p.add_argument("--pkg", required=True)

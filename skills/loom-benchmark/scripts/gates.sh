@@ -159,6 +159,7 @@ toggle=$("$T" -c "import json; print(1 if json.load(open('$pkg/llm_config.json')
 tools=$("$T" -c "import json, sys; sys.path.insert(0, '$S/card'); import card_lib; print(1 if card_lib.tool_calling(json.load(open('$pkg/llm_config.json')).get('chat') or {}) else '')") || exit 2
 [ -n "$tools" ] || echo "== agent: skipped, tool calling unsupported by the chat template (not applicable)"
 t_start=$(date +%s)
+rm -f kl_info_*.json   # this run's KL notes only (compare.py / agent_golden.py write them, the card's kl cell counts them)
 LL=(); [ -n "$L" ] && LL=(--llama "$L")
 # Tool calling + history reuse (every level but fast): reasoning on, and off when the template toggles it (the card
 # lists agent_think_off for such packages, card_lib.gate_applies). Nothing without tool calling (not applicable).
@@ -266,11 +267,17 @@ if { [ "$level" = quick ] || [ "$level" = full ]; } && [ -z "$only" ]; then
 fi
 args=()
 for n in "${order[@]}"; do args+=("$n" "${result[$n]}" "${secs[$n]}"); done
-"$T" - "$level$only" "$pkg_hash" $(( $(date +%s) - t_start )) "${args[@]}" <<'EOF'
+GATES_S=$S "$T" - "$level$only" "$pkg_hash" $(( $(date +%s) - t_start )) "${args[@]}" <<'EOF'
 import json, os, sys, time
 level, pkg_hash, total, rest = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4:]
 gates = {rest[i]: {"pass": rest[i + 1] == "0", "log": f"gates_{rest[i]}.log", "seconds": int(rest[i + 2])}
          for i in range(0, len(rest), 3)}
+if "kl" in gates and os.environ.get("KL_VERDICT"):   # the card's plain-language kl cell (bench_common.kl_card_detail)
+    sys.path.insert(0, os.environ["GATES_S"])
+    import bench_common
+    detail = bench_common.kl_card_detail(os.environ["KL_VERDICT"])
+    if detail:
+        gates["kl"]["detail"] = detail
 admit = json.load(open("context_admit.json")) if os.path.exists("context_admit.json") else None
 verdict = "PASS" if all(g["pass"] for g in gates.values()) and (admit is None or admit["admitted"]) else "FAIL"
 out = {"verdict": verdict, "level": level, "pkg_hash": pkg_hash, "seconds": total,

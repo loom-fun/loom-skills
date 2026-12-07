@@ -75,7 +75,7 @@ case $mode in
         || { echo "FAIL: cc kl_dump"; exit 1; }
     fi
     h=$("$PY" -c "import sys; sys.path.insert(0, sys.argv[1]); from pkg_identity import pkg_hash; print(pkg_hash(sys.argv[2]))" "$here/.." "$pkg")
-    cached=$KL_REF_DIR/scores/${h}_$m$stride.npz
+    cached=$KL_REF_DIR/scores/${h}_$m$stride.npz; echo "build $h (cached scores: $cached)"
     if [ -s "$cached" ] && "$PY" -c "import sys, numpy as np; sys.path.insert(0, sys.argv[1]); import kl_ref as k
 sys.exit(0 if str(np.load(sys.argv[2])['ref_id']) == k.ref_id(np.load(sys.argv[3])) else 1)" "$here" "$cached" "$W/ref.npz"; then
       echo "KL cached: build $h was scored before on this reference ($cached)"
