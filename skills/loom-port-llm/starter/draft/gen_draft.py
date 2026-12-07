@@ -377,7 +377,214 @@ kernel.def export("g_spec_rmsnorm") @g_spec_rmsnorm(%tokens: index) {{
         T.append(replay_kernels(W))
     if DRAFT and DRAFT.get("kind") == "mtp":
         T.append(mtp_kernels(dict(g, H=g["hc"].W, HG=g["hc"].W // 32) if g.get("hc") else g))
+        if MTP_CONF:
+            T.append(conf_kernels(g["prop_rows"]))
     return "\n".join(T)
+
+
+# Choice draft.mtp.conf_stop (MTP_CONF=p, default off): adaptive draft length. After each proposal round the drafter's
+# probability of its own token (softmax max over the proposal head's rows) is measured; a draft below p is still
+# proposed, but the chain stops there: the span's verified length shrinks to the drafts proposed so far (the epoch
+# record's length word, which verification, acceptance and the SDK 0.3 proposal counts read), and later rounds leave
+# its slots alone. Output is unchanged (verification decides every token); the dead slots are padding rows.
+# Same rule as the UD-XL package's qwen38_mtp_proposal_advance_confident (0.85, emit then stop; by sawansri).
+MTP_CONF = os.environ.get("MTP_CONF", "")
+# draft.mtp.conf_cum (MTP_CONF_CUM=1): the stop compares the chain's running product of the drafter's probabilities (the
+# drafter's estimate that every draft so far is accepted) instead of the last draft's own: one unsure draft followed by sure
+# ones keeps going. The product lives in the second half of the confidence buffer.
+MTP_CONF_CUM = os.environ.get("MTP_CONF_CUM", "0") == "1"
+# draft.mtp.conf_max_spans (MTP_CONF_SPANS=N, 0 = no limit): the stop cuts only in epochs of at most N drafted spans. With
+# several streams the verify step's routed experts are shared between rows, so a cut row saves little and its lost tokens cost.
+MTP_CONF_SPANS = int(os.environ.get("MTP_CONF_SPANS", "0") or 0)
+# draft.mtp.conf_last (MTP_CONF_LAST=q, with MTP_CONF; default off): the final round's draft is dropped when the drafter's
+# probability of it is below q: its span's verified length stops before it (Gufo #1695 "alone-drop", 0.3; Gufo applies it to a
+# greedy request decoding alone). Output is unchanged; the dropped slot is a padding row.
+MTP_CONF_LAST = os.environ.get("MTP_CONF_LAST", "")
+
+
+def conf_kernels(rows):
+    stride = (rows + 127) // 128 * 128
+    cum = ("""    %cum_off = index.scale %drafts, %c4w : index, offset -> offset
+    %cumv = buffer.view %conf[%cum_off] : buffer -> view<[%drafts]xf32>
+    %prev = scf.if %first_round -> (f32) {
+      scf.yield %one_f : f32
+    } else {
+      %q = view.load %cumv[%kb] : view<[%drafts]xf32> -> f32
+      scf.yield %q : f32
+    }
+    %p = scalar.mulf %prev, %p_own : f32
+    view.store %p, %cumv[%kb] : f32, view<[%drafts]xf32>
+""" if MTP_CONF_CUM else "")
+    spans_gate = (f"""  %few_max = index.constant {MTP_CONF_SPANS} : index
+  %few = index.cmp ule, %count, %few_max : index
+  %not_final_few = scalar.andi %not_final, %few : i1
+""" if MTP_CONF_SPANS else "")
+    cum_consts = "  %one_f = scalar.constant 1.0 : f32\n  %c4w = index.constant 4 : offset\n" if MTP_CONF_CUM else ""
+    drop = (f"""    %drop_thr = scalar.constant {float(MTP_CONF_LAST)!r} : f32
+    %drop_low = scalar.cmpf olt, %p, %drop_thr : f32
+    %drop_fin = scalar.andi %drop_low, %final_round : i1
+    %drop = scalar.andi %drop_fin, %live : i1
+    scf.if %drop {{
+      %kept_len = index.cast %step : index to i32
+      scf.for %s = [%c0 to %mcount step %c1i] {{
+        %dsb = index.assume %s [range(%s, 0, 2147483646), lt(%s, %spans)] : index
+        %dcursor = view.load %targets[%dsb, 4] : view<[%spans]x9xi32> -> i32
+        %dlength = view.load %targets[%dsb, 0] : view<[%spans]x9xi32> -> i32
+        %dmine = scalar.cmpi eq, %dcursor, %slot32 : i32
+        %dlonger = scalar.cmpi sgt, %dlength, %kept_len : i32
+        %dcut = scalar.andi %dmine, %dlonger : i1
+        scf.if %dcut {{
+          view.store %kept_len, %targets[%dsb, 0] : i32, view<[%spans]x9xi32>
+        }}
+      }}
+    }}
+""" if MTP_CONF_LAST else "")
+    return f"""
+// conf[k] = max softmax probability of draft k's proposal-head logits (rows [0, {rows}) of a {stride}-wide row).
+kernel.def export("g_mtp_conf") @g_mtp_conf(%tokens: index) {{
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%tokens, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+}} launch(%tokens_arg: index, %logits: buffer, %conf: buffer) {{
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
+  %k_id = kernel.workgroup.id<x> : index
+  %k = index.assume %k_id [range(%k_id, 0, 2147483646), lt(%k_id, %tokens)] : index
+  %lane_id = kernel.workitem.id<x> : index
+  %lane = index.assume %lane_id [range(%lane_id, 0, 255)] : index
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c256 = index.constant 256 : index
+  %rows = index.constant {rows} : index
+  %neg = scalar.constant -3.0e38 : f32
+  %zf = scalar.constant 0.0 : f32
+  %one = scalar.constant 1.0 : f32
+  %lv = buffer.view %logits[%zero] : buffer -> view<[%tokens]x{stride}xf32>
+  %m = scf.for %r = [%lane to %rows step %c256](%a = %neg : f32) -> (f32) {{
+    %rb = index.assume %r [range(%r, 0, {rows - 1})] : index
+    %v = view.load %lv[%k, %rb] : view<[%tokens]x{stride}xf32> -> f32
+    %b = scalar.maxnumf %a, %v : f32
+    scf.yield %b : f32
+  }}
+  %mx = kernel.workgroup.reduce<maxnumf> %m : f32
+  %s = scf.for %r = [%lane to %rows step %c256](%a = %zf : f32) -> (f32) {{
+    %rb = index.assume %r [range(%r, 0, {rows - 1})] : index
+    %v = view.load %lv[%k, %rb] : view<[%tokens]x{stride}xf32> -> f32
+    %d = scalar.subf %v, %mx : f32
+    %e = scalar.expf<afn> %d : f32
+    %b = scalar.addf %a, %e : f32
+    scf.yield %b : f32
+  }}
+  %sum = kernel.workgroup.reduce<addf> %s : f32
+  %first = index.cmp eq, %lane, %c0 : index
+  scf.if %first {{
+    %p = scalar.divf %one, %sum : f32
+    %cv = buffer.view %conf[%zero] : buffer -> view<[%tokens]xf32>
+    view.store %p, %cv[%k] : f32, view<[%tokens]xf32>
+  }}
+  kernel.return
+}}
+
+// g_mtp_advance with the confidence stop: a draft already stopped (stop[k], written every round from round 0) leaves its
+// slots alone; a live draft writes its token and, below %threshold before the last round, sets its target span's length
+// to round + 2 (anchor + the drafts so far) and stops.
+kernel.def export("g_mtp_advance_c") @g_mtp_advance_c() {{
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+}} launch(%round_arg: index, %last_arg: index, %drafts_arg: index, %tokens_arg: index, %spans_arg: index, %threshold: f32, %metadata: buffer, %draft: buffer, %slots: buffer, %proposals: buffer, %draft_ids: buffer, %ids: buffer, %conf: buffer, %stop: buffer, %live_count: buffer) {{
+  %round = index.assume %round_arg [range(%round_arg, 0, 7)] : index
+  %last = index.assume %last_arg [range(%last_arg, 0, 7)] : index
+  %drafts = index.assume %drafts_arg [range(%drafts_arg, 1, 8192)] : index
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
+  %spans = index.assume %spans_arg [range(%spans_arg, 1, 8192)] : index
+  %zero = index.constant 0 : offset
+  %c16 = index.constant 16 : offset
+  %c0 = index.constant 0 : index
+  %c1i = index.constant 1 : index
+  %c8 = index.constant 8 : index
+  %c0_i32 = scalar.constant 0 : i32
+  %c1_i32 = scalar.constant 1 : i32
+  %true_c = scalar.constant true : i1
+{cum_consts}  %mheader = buffer.view %metadata[%zero] : buffer -> view<4xi32>
+  %mixed_word = view.load %mheader[2] : view<4xi32> -> i32
+  %mixed = scalar.cmpi ne, %mixed_word, %c0_i32 : i32
+  %id_stride = scf.select %mixed, %c8, %c1i : index
+  %n_ids = index.mul %tokens, %id_stride : index
+  %ids_flat = buffer.view %ids[%zero] : buffer -> view<[%n_ids]xi32>
+  %mcount32 = view.load %mheader[0] : view<4xi32> -> i32
+  %mcount_b = scalar.assume %mcount32 [range(%mcount32, 0, 8192)] : i32
+  %mcount_v = index.cast %mcount_b : i32 to index
+  %mcount = index.min %mcount_v, %spans : index
+  %targets = buffer.view %metadata[%c16] : buffer -> view<[%spans]x9xi32>
+  %header = buffer.view %draft[%zero] : buffer -> view<4xi32>
+  %count32 = view.load %header[0] : view<4xi32> -> i32
+  %count_b = scalar.assume %count32 [range(%count32, 0, 8192)] : i32
+  %count_v = index.cast %count_b : i32 to index
+  %count = index.min %count_v, %drafts : index
+  %records = buffer.view %draft[%c16] : buffer -> view<[%drafts]x9xi32>
+  %slot_v = buffer.view %slots[%zero] : buffer -> view<[%drafts]xi32>
+  %prop = buffer.view %proposals[%zero] : buffer -> view<[%drafts]xi32>
+  %dids = buffer.view %draft_ids[%zero] : buffer -> view<[%drafts]xi32>
+  %cv = buffer.view %conf[%zero] : buffer -> view<[%drafts]xf32>
+  %sv = buffer.view %stop[%zero] : buffer -> view<[%drafts]xi32>
+  %step = index.add %round, %c1i : index
+  %first_round = index.cmp eq, %round, %c0 : index
+  %final_round = index.cmp eq, %round, %last : index
+  %not_final = scalar.xori %final_round, %true_c : i1
+  %length_next = index.add %step, %c1i : index
+  %new_length = index.cast %length_next : index to i32
+{spans_gate}  %going = scf.for %k = [%c0 to %count step %c1i](%n_live = %c0_i32 : i32) -> (i32) {{
+    %kb = index.assume %k [range(%k, 0, 2147483646), lt(%k, %drafts)] : index
+    %was = scf.if %first_round -> (i32) {{
+      scf.yield %c0_i32 : i32
+    }} else {{
+      %w = view.load %sv[%kb] : view<[%drafts]xi32> -> i32
+      scf.yield %w : i32
+    }}
+    %live = scalar.cmpi eq, %was, %c0_i32 : i32
+    %token = view.load %prop[%kb] : view<[%drafts]xi32> -> i32
+    %slot32 = view.load %slot_v[%kb] : view<[%drafts]xi32> -> i32
+    %{"p_own" if MTP_CONF_CUM else "p"} = view.load %cv[%kb] : view<[%drafts]xf32> -> f32
+{cum}    %low = scalar.cmpf olt, %p, %threshold : f32
+    %cut = scalar.andi %low, %{"not_final_few" if MTP_CONF_SPANS else "not_final"} : i1
+    %stops = scalar.andi %live, %cut : i1
+    %now = scf.select %live, %c0_i32, %c1_i32 : i32
+    %stop_word = scf.select %stops, %c1_i32, %now : i32
+    view.store %stop_word, %sv[%kb] : i32, view<[%drafts]xi32>
+    scf.if %live {{
+      %slot_b = scalar.assume %slot32 [range(%slot32, 0, 8191)] : i32
+      %slot0 = index.cast %slot_b : i32 to index
+      %slot = index.add %slot0, %step : index
+      %e0 = index.mul %slot, %id_stride : index
+      %e = index.assume %e0 [range(%e0, 0, 2147483646), lt(%e0, %n_ids)] : index
+      view.store %token, %ids_flat[%e] : i32, view<[%n_ids]xi32>
+      view.store %token, %dids[%kb] : i32, view<[%drafts]xi32>
+      %position = view.load %records[%kb, 1] : view<[%drafts]x9xi32> -> i32
+      %next_position = scalar.addi %position, %c1_i32 : i32
+      view.store %next_position, %records[%kb, 1] : i32, view<[%drafts]x9xi32>
+    }}
+    scf.if %stops {{
+      scf.for %s = [%c0 to %mcount step %c1i] {{
+        %sb = index.assume %s [range(%s, 0, 2147483646), lt(%s, %spans)] : index
+        %cursor = view.load %targets[%sb, 4] : view<[%spans]x9xi32> -> i32
+        %length = view.load %targets[%sb, 0] : view<[%spans]x9xi32> -> i32
+        %mine = scalar.cmpi eq, %cursor, %slot32 : i32
+        %longer = scalar.cmpi sgt, %length, %new_length : i32
+        %cut_span = scalar.andi %mine, %longer : i1
+        scf.if %cut_span {{
+          view.store %new_length, %targets[%sb, 0] : i32, view<[%spans]x9xi32>
+        }}
+      }}
+    }}
+{drop}    %still = scalar.cmpi eq, %stop_word, %c0_i32 : i32
+    %inc = scf.select %still, %c1_i32, %c0_i32 : i32
+    %n_next = scalar.addi %n_live, %inc : i32
+    scf.yield %n_next : i32
+  }}
+  %lc = buffer.view %live_count[%zero] : buffer -> view<1xi32>
+  view.store %going, %lc[0] : i32, view<1xi32>
+  kernel.return
+}}
+"""
 
 
 def gdn_copy_kernels(G, NG):
@@ -1284,6 +1491,33 @@ command.def public @llm_mtp_propose() launch(%w_embed: buffer, {head_root}%weigh
   command.return
 }}
 """)
+    if MTP_CONF:   # choice draft.mtp.conf_stop: the drafter's confidence ends a span's chain (conf_kernels)
+        thr = float(MTP_CONF)
+        a = "  %proposals = buffer.alloca<global> align(256) %word_size : buffer\n"
+        assert propose.count(a) == 1
+        propose = propose.replace(a, a + ("  %conf_ws = index.add %word_size, %word_size : offset\n  %conf = buffer.alloca<global> align(256) %conf_ws : buffer\n"
+                                          if MTP_CONF_CUM else "  %conf = buffer.alloca<global> align(256) %word_size : buffer\n") +
+                                  "  %mstop = buffer.alloca<global> align(256) %word_size : buffer\n"
+                                  "  %live_bytes = index.constant 4 : offset\n  %mlive = buffer.alloca<global> align(16) %live_bytes : buffer\n"
+                                  "  %last_round = index.sub %depth, %c1 : index\n"
+                                  f"  %conf_min = scalar.constant {thr!r} : f32\n", 1)
+        adv = "  kernel.launch @g_mtp_advance(%round, %t, %epoch_tokens, %epoch, %metadata, %slots, %proposals, %tokens, %target_tokens) : (index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)\n"
+        assert propose.count(adv) == 1
+        propose = propose.replace(adv, "  kernel.launch @g_mtp_conf[%t](%t, %logits, %conf) : [index](index, buffer, buffer)\n"
+                                  "  kernel.launch @g_mtp_advance_c(%round, %last_round, %t, %epoch_tokens, %epoch_spans, %conf_min, %epoch, %metadata, %slots, "
+                                  "%proposals, %tokens, %target_tokens, %conf, %mstop, %mlive) : (index, index, index, index, index, f32, buffer, buffer, buffer, "
+                                  "buffer, buffer, buffer, buffer, buffer, buffer)\n", 1)
+        if os.environ.get("MTP_CONF_SKIP", "0") == "1":   # a round after every chain stopped is not run (a device read per round: loom-serve refuses view.load in a portable command schedule, so off)
+            loop = "  scf.for %round = [%c0 to %depth step %c1] unroll {\n"
+            assert propose.count(loop) == 1 and propose.count("\n  }\n  command.return\n}\n") == 1
+            propose = propose.replace(loop, "  %live_at = index.constant 0 : offset\n  %live_none = scalar.constant 0 : i32\n" + loop +
+                                      "  %live_first = index.cmp eq, %round, %c0 : index\n"
+                                      "  %live_go = scf.if %live_first -> (i1) {\n    %live_yes = scalar.constant true : i1\n    scf.yield %live_yes : i1\n  } else {\n"
+                                      "    %live_view = buffer.view %mlive[%live_at] : buffer -> view<1xi32>\n"
+                                      "    %live_n = view.load %live_view[0] : view<1xi32> -> i32\n"
+                                      "    %live_some = scalar.cmpi ne, %live_n, %live_none : i32\n    scf.yield %live_some : i1\n  }\n"
+                                      "  scf.if %live_go {\n", 1)
+            propose = propose.replace("\n  }\n  command.return\n}\n", "\n  }\n  }\n  command.return\n}\n", 1)
     CG = HCm.W // 32 if HCm else g["HG"]   # the copied row: the carried width
     copy = f"""
 kernel.def export("g_mtp_copy") @g_mtp_copy(%tokens: index) {{
@@ -1313,3 +1547,58 @@ kernel.def export("g_mtp_copy") @g_mtp_copy(%tokens: index) {{
     decls = ("config.decl @llm.epoch_spans : %value: index where [range(%value, 1, 8192)]\n\n"
              "config.decl @llm.epoch_tokens : %value: index where [range(%value, 1, 8192)]\n")
     return decls + copy + warm + propose
+
+
+def _kernel_def(text, name):
+    """(start, end) of kernel `name`'s definition in text (through its closing brace line)."""
+    m = re.search(r'^kernel\.def (?:target\(@\w+\) )?export\("' + re.escape(name) + r'"\) @' + re.escape(name) + r'\(', text, re.M)
+    assert m, f"kernel {name} not found"
+    end = text.index("\n  kernel.return\n}\n", m.start()) + len("\n  kernel.return\n}\n")
+    return m.start(), end
+
+
+def dead_route_skip(text):
+    """Choice draft.mtp.conf_stop: verification skips the routed experts of dead rows. A span the confidence stop shortened
+    leaves padding rows inside the verify epoch (g_token_info: live 0); their decode-path routes get expert id -1
+    (g_moe_route_dl reads the epoch's %info) and the routed-expert matvecs (g_moe_gu_* / g_moe_dn_* _dl) skip a route with
+    id -1, so a step reads the experts of the verified rows only. Live rows are bit-identical (same kernels, same sums)."""
+    vm = re.search(r"command\.def public @llm_verify\(\).*?\n\}\n", text, re.S)
+    assert vm, "no @llm_verify"
+    body = vm.group(0)
+    body, nr = re.subn(r"kernel\.launch @g_moe_route\[%t\]\(%t, ([^)]*)\) : \[index\]\(index, ([^)]*)\)\n",
+                       r"kernel.launch @g_moe_route_dl[%t](%t, \1, %info) : [index](index, \2, buffer)\n", body)
+    names = sorted(set(re.findall(r"kernel\.launch @(g_moe_(?:gu|dn)_\w+_r\d+)\[", body)))
+    assert nr and names, (nr, names)
+    for n in names:
+        body = body.replace(f"kernel.launch @{n}[", f"kernel.launch @{n}_dl[")
+    # Every other reader of the routes must take the epoch's %info (the live-aware prefill path) or be a _dl kernel: a decode
+    # kernel that reads -1 as an expert id would fault. A new decode MoE kernel needs its own _dl form before it stacks with this.
+    ids = re.search(r"kernel\.launch @g_moe_route_dl\[%t\]\(%t, (?:[^,]*, ){3}(%\w+),", body).group(1)
+    bad = sorted({k for k, a in re.findall(r"kernel\.launch @(\w+)\[[^\]]*\]\(([^)]*)\)", body)
+                  if re.search(re.escape(ids) + r"\b", a) and not k.endswith("_dl") and "%info" not in a})
+    assert not bad, f"draft.mtp.conf_dead: verify reads the routes in {bad} without a dead-row form (set MTP_CONF_DEAD=0)"
+    text = text[:vm.start()] + body + text[vm.end():]
+    add = []
+    s, e = _kernel_def(text, "g_moe_route")
+    k = text[s:e].replace('export("g_moe_route") @g_moe_route(', 'export("g_moe_route_dl") @g_moe_route_dl(', 1)
+    k = k.replace("%ids: buffer, %wts: buffer) {\n", "%ids: buffer, %wts: buffer, %info: buffer) {\n", 1)
+    tok = "  %token = index.assume %token_id [lt(%token_id, %tokens)] : index\n"
+    assert k.count(tok) == 1
+    k = k.replace(tok, tok + "  %dl_zero = index.constant 0 : offset\n  %dl_info = buffer.view %info[%dl_zero] : buffer -> view<[%tokens]x4xi32>\n"
+                  "  %dl_word = view.load %dl_info[%token, 2] : view<[%tokens]x4xi32> -> i32\n  %dl_none = scalar.constant 0 : i32\n"
+                  "  %dl_dead = scalar.cmpi eq, %dl_word, %dl_none : i32\n  %dl_minus = scalar.constant -1 : i32\n", 1)
+    st = re.search(r"( *)view\.store %t32, %ids_view\[%token, %br\] : (i32, view<\[%tokens\]x\d+xi32>)\n", k)
+    assert st
+    k = k[:st.start()] + (f"{st.group(1)}%dl_id = scf.select %dl_dead, %dl_minus, %t32 : i32\n"
+                          f"{st.group(1)}view.store %dl_id, %ids_view[%token, %br] : {st.group(2)}\n") + k[st.end():]
+    add.append(k)
+    for n in names:
+        s, e = _kernel_def(text, n)
+        k = text[s:e].replace(f'export("{n}") @{n}(', f'export("{n}_dl") @{n}_dl(', 1)
+        ld = re.search(r"  %eid = view\.load %ids_view\[%a\] : view<\[%tokens\]xi32> -> i32\n", k)
+        assert ld and k.count("kernel.return") == 1, n
+        k = (k[:ld.end()] + "  %dl_alive = scalar.cmpi sge, %eid, %c0_i32 : i32\n  scf.if %dl_alive {\n" + k[ld.end():])
+        k = k.replace("\n  kernel.return\n}\n", "\n  }\n  kernel.return\n}\n")
+        add.append(k)
+    first = text.index("command.def ")
+    return text[:first] + "\n".join(add) + "\n" + text[first:]
