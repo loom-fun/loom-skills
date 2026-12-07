@@ -7,6 +7,9 @@ Like golden.py, llama.cpp gets the package's own rendering of the conversation (
 llama.cpp's media marker where the image goes) plus the image through /completion: both engines see the
 same prompt, and a template's moving parts (a current-date line) cannot make them differ. Loom gets the
 OpenAI chat request (an image_url part + a text part, greedy, thinking off). Per case:
+  - the package's rendering of each question with thinking off, image left out, must equal the GGUF's own chat template's
+    (Package.template_check): both engines get the package's rendering, so a kit that renders differently from the
+    template passes every other check here. The image part's markers are the token-count check's.
   - prompt tokens must match exactly. A mismatch means the image token count (resize rule, merge,
     min/max token limits), the image begin/end markers or the image request's chat rendering differ
     from the text path: a port bug, not a near-tie.
@@ -254,6 +257,12 @@ def main():
     model = requests.get(a.url + "/v1/models", timeout=30).json()["data"][0]["id"]
     bad = []; rows = []; alt_decided = []; alt_stored = [n for n, (d, q, _) in items.items() if cached(reference_body(pkg, d, q, a.tokens), pkg, ALT_SALT_VISION)]
     for name, (durl, q, size) in items.items():
+        ok, detail = pkg.template_check([{"role": "user", "content": q}], enable_thinking=False)
+        if ok is False:
+            print(f"FAIL {name} {size}: the package renders the question (no image, thinking off) differently from the GGUF chat "
+                  f"template: {detail}", flush=True)
+            rows.append({"case": name + " (chat template)", "status": "FAIL", "detail": "chat template: " + detail})
+            bad.append(name)   # the image request still runs: its result helps find the cause
         got = request(a.url, model, durl, q, a.tokens)
         def views_for(ref):   # llama.cpp's prefill views (default numerics, image encoder on the CPU) after the reference's tokens
             n = ref.get("tokens_evaluated") or (ref.get("timings") or {}).get("prompt_n")
@@ -273,8 +282,8 @@ def main():
         rows.append({"case": name, "status": st, "detail": detail, "loom": got.get("reasoning", "") + got.get("content", ""),
                      "llama": refs[name].get("content", "")})
         if st == "FAIL":
-            bad.append(name)
-    print("VISION_RESULT " + json.dumps({"verdict": "FAIL" if bad else "PASS", "cases": len(rows), "failed": bad, "alt_stored": alt_stored, "alt_decided": alt_decided}))
+            bad += [name] if name not in bad else []
+    print("VISION_RESULT " + json.dumps({"verdict": "FAIL" if bad else "PASS", "cases": len(items), "failed": bad, "alt_stored": alt_stored, "alt_decided": alt_decided}))
     json.dump(rows, open("vision_golden.json", "w"), indent=1)
     sys.exit(1 if bad else 0)
 

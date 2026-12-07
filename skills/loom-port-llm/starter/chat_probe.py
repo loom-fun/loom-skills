@@ -701,6 +701,18 @@ def derive(template_text, bos="", eos=""):
         start2 = two.index("<tool_call>", end1)
         chat["call_separator"] = two[end1:start2]
         end2 = two.index("</tool_call>", start2) + len("</tool_call>")
+    if chat["call_format"] in ("qwen_xml", "glm"):
+        # A boolean or null argument printed with `| string` (Qwen3.5, Qwen3-Coder) reads True/False/None, as llama.cpp prints
+        # it; tojson (Qwen4, GLM) prints true/false/null. call_scalars_python, present only then.
+        try:
+            typed = T.render([{"role": "user", "content": "USERPROBE1"},
+                              calls_msg("", [{"name": "get_weather", "arguments": {"city": "Paris", "days": True, "unit": None}}]),
+                              {"role": "tool", "tool_call_id": "call_0", "content": "TOOLPROBE1"}], tools=TOOLS)
+        except ProbeError:
+            typed = ""
+        if re.search(r"(>|\n)True(<|\n)", typed) and re.search(r"(>|\n)None(<|\n)", typed):
+            chat["call_scalars_python"] = True
+            notes.append("boolean and null call arguments print as Python's True/False/None (call_scalars_python)")
     if not chat.get("calls_drop_content"):
         # A turn with calls and EMPTY content (the agent loop): a template that frames the content slot itself (Granite: the
         # content's own "\n" before <tool_call>) still prints that framing, so the calls start after call_lead, not at
@@ -950,7 +962,7 @@ def render_calls(chat, tool_calls):
 def render_call(chat, call):
     args = call["arguments"]
     if chat["call_format"] == "hermes":
-        a = args if isinstance(args, str) else json.dumps(args, ensure_ascii=False)
+        a = json_spaced(canonical_text(compact_text(args if isinstance(args, str) else json.dumps(args, ensure_ascii=False))))
         return '<tool_call>\n{"name": "' + call["name"] + '", "arguments": ' + a + "}\n</tool_call>"
     if chat["call_format"] == "json":   # the arguments as an object (llama.cpp parses a string before rendering)
         a = json.dumps(json.loads(args) if isinstance(args, str) else args, ensure_ascii=False)
@@ -958,7 +970,9 @@ def render_call(chat, call):
     args = json.loads(args) if isinstance(args, str) else args
     if chat["call_format"] == "pythonic":
         return call["name"] + "(" + ", ".join(f"{k}={py_value(v)}" for k, v in args.items()) + ")"
-    val = lambda v: v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+    # tojson: nested values spaced; `| string` of a scalar: Python's True/False/None (call_scalars_python)
+    val = lambda v: v if isinstance(v, str) else py_value(v) if chat.get("call_scalars_python") and not isinstance(v, (dict, list)) \
+        else json.dumps(v, ensure_ascii=False)
     if chat["call_format"] == "qwen_xml":
         return ("<tool_call>\n<function=" + call["name"] + ">\n"
                 + "".join(f"<parameter={k}>\n{val(v)}\n</parameter>\n" for k, v in args.items())
@@ -1021,6 +1035,11 @@ def py_value(v):
 TYPED_CALL = {"name": "get_weather", "arguments": {"city": "O'Hare \\ \"x\"\nline", "days": 3, "ratio": 0.5, "flag": True,
                                                    "off": False, "none": None, "tags": ["a", 1], "opts": {"k": "v", "n": [1, 2]}}}
 
+# Nested values with non-ASCII text and JSON separators inside strings: history prints them as the template's tojson
+# (spaced, UTF-8) whatever JSON text the client sent (client_argument_results).
+NESTED_CALL = {"name": "search", "arguments": {"query": "Z\u00fcrich, a: b", "filters": {"cities": ["\u6771\u4eac", "a/b"], "near": {"lat": 1.5}},
+                                              "ids": [1, 2], "empty": {}}}
+
 # Strings holding the JSON separators, quotes, backslashes and non-ASCII text: the client's whitespace must not leak into
 # them and the re-spacing must not touch them (tojson prints them as is, ensure_ascii off).
 AWKWARD_TOOLS = [
@@ -1063,16 +1082,33 @@ def client_json_results(chat):
     return results
 
 
+def client_argument_results(T, chat):
+    """verify() entries: a history call prints like the template's tojson of the parsed arguments (what llama.cpp renders)
+    whatever JSON text the client sent them as. Generic call formats only (a kit's own format wraps simulate())."""
+    if chat["call_format"] not in ("hermes", "qwen_xml", "glm", "json", "pythonic"):
+        return []
+    msgs = lambda args: [{"role": "user", "content": "Search"}, calls_msg("", [{"name": NESTED_CALL["name"], "arguments": args}]),
+                         {"role": "tool", "tool_call_id": "call_0", "content": "ok"}]
+    want = T.render(msgs(NESTED_CALL["arguments"]), tools=TOOLS, gen=True)
+    think_open = chat.get("think_open", "") if chat["thinking"] != "never" else ""
+    bad = [i for i, ser in enumerate(client_serializations(NESTED_CALL["arguments"]))
+           if simulate(chat, msgs(ser), TOOLS, gen=True) not in (want, want + think_open)]   # compare(): the deliberate think_open
+    return [("call arguments from every client serialization", not bad, "exact" if not bad else f"serializations {bad} print differently")]
+
+
 def verify(template_text, chat, bos="", eos=""):
     """Returns [(name, ok, detail)]: template render vs simulate() for each conversation."""
     T = Template(template_text, bos, eos)
-    results = client_json_results(chat)
+    results = client_json_results(chat) + client_argument_results(T, chat)
     extra = [("typed arguments", [{"role": "user", "content": "Typed"}, calls_msg("", [TYPED_CALL, CALL2], reasoning="R"),
                                    {"role": "tool", "tool_call_id": "call_0", "content": "ok"}], TOOLS)] \
         if chat["call_format"] == "pythonic" else \
         [("typed arguments", [{"role": "user", "content": "Typed"}, calls_msg("", [TYPED_CALL]),
                               {"role": "tool", "tool_call_id": "call_0", "content": 'say "hi"\n\tback\\slash é'}], TOOLS)] \
-        if chat["call_format"] == "json" else []
+        if chat["call_format"] == "json" else \
+        [("typed arguments", [{"role": "user", "content": "Typed"}, calls_msg("", [TYPED_CALL, NESTED_CALL]),
+                              {"role": "tool", "tool_call_id": "call_0", "content": "ok"}], TOOLS)] \
+        if chat["call_format"] in ("hermes", "qwen_xml", "glm") else []
     if chat.get("user_prefix_parts") is not None:   # text-part list content (derive found it prints bare)
         extra.append(("part-list content", [{"role": "user", "content": [{"type": "text", "text": "Look at"}, {"type": "text", "text": " this"}]},
                                             {"role": "assistant", "content": [{"type": "text", "text": "Seen."}]},

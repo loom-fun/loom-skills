@@ -26,6 +26,7 @@
  "extra_eos_ids": [],
  "bos_id": 0,
  "chat": {
+  "call_scalars_python": true,
   "bos": "<|begin\u2581of\u2581sentence|>",
   "system_prefix": "",
   "suffix": "",

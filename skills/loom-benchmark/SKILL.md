@@ -158,6 +158,9 @@ closes the connection (no long prefill, no generation).
   the short prompts and the 1k/2k documents (prefill, KV paging, attention); the 16k golden document covers long
   context; the rest catch a feature that breaks outright. When you change the chat glue (`control.loom`), run
   `chat_probe --verify` first; `dev` then checks rendering, reuse and both thinking modes in the agent gate.
+  Golden and vision references are fed the kit's rendering, so they cannot see a kit that renders differently from the
+  template. The agent and vision gates therefore also compare each request's kit rendering with the GGUF's own chat
+  template (`bench_common.template_compare`).
 - The native-context admission probe costs seconds (it never prefills the whole prompt): it runs at `quick` and `full`.
 - Cheapest tool first: a failure that a CPU check (`chat_probe --verify`, `loom-opt`/ISA read), a kernel test
   (`run_kernel_tests.sh`, `ab_kernel.py`) or one short request can localize is localized there, not by re-running `gates.sh`;

@@ -321,7 +321,8 @@ func.def public @text_render_tool_v2(%name: buffer, %raw_arguments: buffer, %ord
   %overhead = index.scale %extent, %c64 : index, offset -> offset
   %framing = index.add %overhead, %c64 : offset
   %with_name = index.add %framing, %name_bytes : offset
-  %capacity = index.add %with_name, %argument_bytes : offset
+  %with_arguments = index.add %with_name, %argument_bytes : offset
+  %capacity = index.add %with_arguments, %argument_bytes : offset
   %output = buffer.alloca<private> align(1) %capacity : buffer
   %origin = index.constant 0 : offset
   %c0 = index.constant 0 : index
@@ -367,12 +368,26 @@ func.def public @text_render_tool_v2(%name: buffer, %raw_arguments: buffer, %ord
       %decoded = func.call @unescape(%arguments, %value_begin, %value_length, %output, %target_offset) : (buffer, i64, i64, buffer, i64) -> (i64)
       scf.yield %decoded : i64
     } else {
-      %value_offset = index.cast %value_begin : i64 to offset
-      %value_bytes = index.cast %value_length : i64 to offset
-      buffer.copy %arguments[%value_offset], %output[%value_position], %value_bytes
-      scf.yield %value_length : i64
+      // A nested object or list prints as the template's tojson (spaced).
+      %raw_value = func.call @chat_range(%arguments, %value_begin, %value_length) : (buffer, i64, i64) -> (buffer)
+      %object_value = scalar.constant 2 : i64
+      %array_value = scalar.constant 3 : i64
+      %is_object_value = scalar.cmpi eq, %value_type, %object_value : i64
+      %is_array_value = scalar.cmpi eq, %value_type, %array_value : i64
+      %nested = scalar.ori %is_object_value, %is_array_value : i1
+      %printed = scf.if %nested -> (buffer) {
+        %spaced = func.call @json_spaced(%raw_value) : (buffer) -> (buffer)
+        scf.yield %spaced : buffer
+      } else {
+        scf.yield %raw_value : buffer
+      }
+      %printed_bytes = buffer.length %printed
+      buffer.copy %printed[%origin], %output[%value_position], %printed_bytes
+      %printed_length = index.cast %printed_bytes : offset to i64
+      scf.yield %printed_length : i64
     }
-    // Unescaping cannot expand the raw UTF-8 string range.
+    // Unescaping cannot expand the raw UTF-8 string range; spacing at most
+    // doubles a nested value (capacity counts the arguments twice).
     %written_value = scalar.assume %written [range(%written, 0, 9223372036854775807)] : i64
     %written_bytes = index.cast %written_value : i64 to offset
     %after_value = index.add %value_position, %written_bytes : offset
