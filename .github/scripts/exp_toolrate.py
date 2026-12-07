@@ -17,6 +17,7 @@ ap.add_argument("out")
 ap.add_argument("--n", type=int, default=1)
 ap.add_argument("--sampling", default="")
 ap.add_argument("--logprobs", action="store_true")
+ap.add_argument("--pads", type=int, default=0, help="greedy sweep: pad the user turn with 0..PADS-1 extra words (one request each)")
 a = ap.parse_args()
 
 TOOLS = [{"type": "function", "function": {"name": "get_weather", "description": "Get the current weather for a city",
@@ -33,10 +34,10 @@ def samp(name):
 
 
 res = []
-for i in range(a.n):
+for i in range(a.pads or a.n):
     body = {"model": a.model, "max_tokens": 1024, "tools": TOOLS, "chat_template_kwargs": {"enable_thinking": False},
-            "messages": [{"role": "user", "content": "What is the weather in Paris right now? Use the tool."}]}
-    if a.sampling:
+            "messages": [{"role": "user", "content": "What is the weather in Paris right now? Use the tool." + " please" * (i if a.pads else 0)}]}
+    if a.sampling and not a.pads:
         body.update(samp(a.sampling), seed=1000 + i)
     else:
         body["temperature"] = 0
@@ -51,7 +52,7 @@ for i in range(a.n):
         m = ch["message"]
         tc = m.get("tool_calls") or []
         ok = any(c["function"]["name"] == "get_weather" and "city" in json.loads(c["function"]["arguments"] or "{}") for c in tc)
-        rec = {"i": i, "ok": ok, "content": m.get("content"), "tool_calls": tc, "finish": ch.get("finish_reason")}
+        rec = {"i": i, "ok": ok, "content": m.get("content"), "tool_calls": tc, "finish": ch.get("finish_reason"), "prompt_tokens": (j.get("usage") or {}).get("prompt_tokens")}
         if a.logprobs:
             rec["logprobs"] = (ch.get("logprobs") or {}).get("content", [])[:12]
     except urllib.error.HTTPError as e:
@@ -60,5 +61,6 @@ for i in range(a.n):
         rec = {"i": i, "ok": False, "error": f"{type(e).__name__}: {e}"}
     res.append(rec)
 npass = sum(r["ok"] for r in res)
-json.dump({"sampling": a.sampling or "greedy", "pass": npass, "n": a.n, "results": res}, open(a.out, "w"), indent=1)
-print(f"TOOLRATE {a.sampling or 'greedy'} {npass}/{a.n}")
+json.dump({"sampling": a.sampling or "greedy", "pads": a.pads, "pass": npass, "n": a.pads or a.n, "results": res}, open(a.out, "w"), indent=1)
+n = a.pads or a.n
+print(f"TOOLRATE {'pads' if a.pads else a.sampling or 'greedy'} {npass}/{n}" + (" fail at pads " + str([r["i"] for r in res if not r["ok"]]) if a.pads else ""))
