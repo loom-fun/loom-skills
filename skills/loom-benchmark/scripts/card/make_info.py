@@ -1039,7 +1039,7 @@ def refused_tokens(rows, package, measured):
             n = None
             if pkg and r.get("nonce"):
                 think = {"on": True, "off": False}.get(r.get("thinking"))
-                msgs = [{"role": "user", "content": long_prompt(k, r["nonce"])}]
+                msgs = [{"role": "user", "content": long_prompt(k, r["nonce"] if k.startswith("decode") else r.get("prefill_nonce", r["nonce"]))}]
                 n = len(pkg.ids(pkg.render_messages(msgs, None, think)))
             prev = out.get(card_key[k])
             out[card_key[k]] = n if prev is None else (prev if n is None else min(prev, n))
