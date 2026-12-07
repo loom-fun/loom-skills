@@ -253,11 +253,13 @@ def penalty_probe(a, P, probes, ask_first, draws):
     rendered prompt ids). The statistic is the shift of the log-odds of the window's tokens (their total probability m)
     from the unpenalized to the penalized first token: logit(m0) - logit(m1), the penalty itself for tokens seen once. It
     does not depend on where the unpenalized distribution starts (the first-token distribution check covers that). For
-    each PROBE_SETTINGS setting, the first probe where llama.cpp's unpenalized m lies in 0.1..0.9 and its shift is at least
-    twice the bar is used; Loom's shift (`draws` first tokens each way, `ask_first(probe index, seed, **setting)` -> token
-    id or None) must be within the bar of llama.cpp's: 3 standard errors of Loom's estimate plus PROBE_MARGIN. A dropped
-    penalty (shift 0), a doubled one (2x) or a sign-flipped one (negative) then falls outside it. No usable probe: a
-    failure (the check cannot tell a working penalty from none)."""
+    each PROBE_SETTINGS setting, the first probe is used where llama.cpp's unpenalized m lies in 0.1..0.9 and its shift
+    exceeds the bar both of a dropped penalty (masses m0 and m0) and of a doubled one (m0 and the mass at twice the shift):
+    those two wrong engines then fall outside the bar by construction (a sign-flipped one, further still). Loom's shift
+    (`draws` first tokens each way, `ask_first(probe index, seed, **setting)` -> token id or None) must be within the bar
+    of llama.cpp's: 3 standard errors of Loom's estimate plus PROBE_MARGIN. The unpenalized and penalized draws use the
+    same seeds; the bar treats them as independent, which overstates the noise of the difference (a conservative bar). No
+    usable probe: a failure (the check cannot tell a working penalty from none)."""
     bodies = [[first_token_body(ids)] + [first_token_body(ids, **s) for s in PROBE_SETTINGS] for ids in probes]
     answers = [[llama_completion(a.llama, b, P) for b in row] for row in bodies]   # all requests before any answer is read
     if any(r.get("_pending") for row in answers for r in row):
@@ -286,12 +288,16 @@ def penalty_probe(a, P, probes, ask_first, draws):
         for i, t in enumerate(tables):
             if not (t[0] and t[j + 1]) or not 0.1 <= mass(t[0], i) <= 0.9 or not 0.01 <= mass(t[j + 1], i) <= 0.99:
                 continue
-            m0, m1 = mass(t[0], i), mass(t[j + 1], i)
-            if logit(m0) - logit(m1) >= 2 * (3 * math.hypot(se(m0, draws), se(m1, draws)) + PROBE_MARGIN):
-                pick, ref = i, logit(m0) - logit(m1)
+            m0, shift = mass(t[0], i), logit(mass(t[0], i)) - logit(mass(t[j + 1], i))
+            m2 = 1 / (1 + math.exp(2 * shift - logit(m0)))   # the window's mass under a doubled penalty
+
+            def bar(x, y):
+                return 3 * math.hypot(se(x, draws), se(y, draws)) + PROBE_MARGIN
+            if shift > max(bar(m0, m0), bar(m0, m2)):
+                pick, ref = i, shift
                 break
         if pick is None:
-            checks.append((f"penalty first-token probe at {label}: no probe prompt where llama.cpp's shift clears twice the bar "
+            checks.append((f"penalty first-token probe at {label}: no probe prompt where llama.cpp's shift clears the bar of a dropped and of a doubled penalty "
                            f"(cannot tell a working penalty from none)", False))
             continue
         if pick not in unpen:

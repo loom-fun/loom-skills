@@ -19,6 +19,11 @@
 #   NO_LLAMA=1  no llama.cpp runs this model: reference-free checks only (consistency, agent rendering/
 #               reuse/calls, sampling semantics); report correctness as unverified.
 #   LEVEL=full  (default; the final build, once): quick. QUICK=1 is an alias for LEVEL=quick.
+#   SPEC_ONLY=1      just the speculative-decoding equivalence gate at LEVEL (a drafter/depth sweep); SAMPLING_ONLY=1: just the
+#                    sampling gate at LEVEL (a changed sampling gate re-checked on a package). One at a time; the context
+#                    admission check is skipped. A partial run always runs its gate (an earlier pass on the same build is never
+#                    reused: the point is to re-check it) and records its level as "<LEVEL>-spec-only" / "<LEVEL>-sampling-only",
+#                    which never stands in for a full-level gate in a later run.
 # Context admission (quick and full; a check, not a gate: no gate row, no card row): ctx_admit.py sends one request of
 # ~the package's native context_capacity and cancels it once the server has accepted it (seconds, no long prefill). A
 # refusal (4xx/503: a KV pool or memory budget below the context) fails the run: gates.json "context_admit"
@@ -105,6 +110,7 @@ order=()
 pkg_hash=$(cat "$pkg/model.json" "$pkg"/program/*.loom 2>/dev/null | sha256sum | cut -c1-12)   # includes the vision programs
 passed_before() {  # passed_before NAME
   [ "${FORCE:-0}" = 1 ] && return 1
+  [ -n "$only" ] && return 1   # a partial run (SPEC_ONLY / SAMPLING_ONLY) re-checks its gate: it never reuses an earlier pass
   [ -f gates_runs.jsonl ] || return 1
   "$T" - "$pkg_hash" "$1" "$level" <<'PY'
 import json, sys

@@ -231,7 +231,8 @@ $T "$S/sampling_check.py" $P http://127.0.0.1:8160 --llama http://127.0.0.1:8130
     of the log-odds of the window tokens' probability from 1000 unpenalized to 1000 penalized first-token draws (the
     penalty itself for tokens seen once; independent of the unpenalized distribution, which the first-token check
     covers). Loom's shift must be within 3 standard errors plus 0.25 nat of llama.cpp's, on the first probe where
-    llama.cpp's own shift clears twice that bar (none: a failure).
+    llama.cpp's own shift clears the bar a dropped and a doubled penalty would face, so both fail by construction (none: a
+    failure).
   - Ignored, doubled, sign-flipped or swapped penalties, a dropped presence or frequency term, and a history that leaks between
     requests each fail (`tests/test_sampling_check_behavior.py`). 200 penalized first-token draws (presence 1.5, repeat
     1.3) match llama.cpp's post-sampling probabilities.
