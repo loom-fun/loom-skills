@@ -1063,6 +1063,12 @@ CHOICE("hybrid.gdn.chunk11_gate", "bool", False, "GDN_CHUNK11_GATE", devices=["r
 CHOICE("hybrid.gdn.chunk11_cn", "int", 32, "GDN_CHUNK11_CN", devices=["rdna3"], rows=ROWS_PREFILL, kernels=["g_gdn_chunk"], from_pr="q38pf gdn",
        doc="With hybrid.gdn.chunk11 (plain kernel, not fuse / gate): g_gdn_chunk's chunk length, 16 or 32 (default). 16: 240 VGPR and 25.9 KB "
            "LDS (32: 253 / 53.7 KB), so 3 workgroups fit a WGP and the 48 head workgroups of a 27B span run in one round; a 16-row serial solve.")
+CHOICE("hybrid.gdn.chunk11_ws", "str", "", "GDN_CHUNK11_WS", devices=["rdna3"], rows=ROWS_PREFILL, kernels=["g_gdn_chunk"], from_pr="qwen4-strix-gdnpf2",
+       doc="With hybrid.gdn.chunk11 in group mode (plain or gated kernel, chunk11_cn 16, opt kbo): g_gdn_chunk as a wave-specialized software "
+           "pipeline (gen_gdn_chunk_ws.py): waves 0-7 run chunk c's state products while the prep wave(s) derive chunk c + 1 (prefix sum, "
+           "tiles, solve, Kd^T) and chunk c + 2's rows load; double-buffered LDS, two barriers per chunk, the O tile stored as rows. "
+           "'1': one prep wave (9 waves); 'prep2': two (10 waves: K K^T + solve | Q K^T + Kd^T). Bit-identical outputs and state to the "
+           "kernel it replaces. Strix 2048-token span: 1170 -> 750 us per launch (prep2).")
 CHOICE("hybrid.gdn.chunk11_alias", "bool", False, "GDN_CHUNK11_ALIAS", devices=["rdna3"], rows=ROWS_PREFILL, kernels=["g_gdn_chunk"],
        from_pr="q38pf gdn", doc="With hybrid.gdn.chunk11: K^T exp(G - gc) lives in Q's LDS rows (-9 KB LDS at CN 32).")
 CHOICE("hybrid.gdn.chunk11_opt", "str", "", "GDN_CHUNK11_OPT", devices=["rdna3"], rows=ROWS_PREFILL, kernels=["g_gdn_chunk"], from_pr="q38pf gdn",
@@ -1147,6 +1153,13 @@ CHOICE("draft.propose.rescore", "int", 0, "PROPOSE_RESCORE", kernels=["g_head_pi
        doc="C > 0 (MTP, PROPOSE_HEAD=q4_0 with PROPOSE_HEAD_ROWS over a Q6_K head): the Q4_0 row copy is only a screen; the C chunks "
        "with its largest maxima are re-scored from the target's Q6_K head with g_head_mv_q8_pq6's arithmetic (starter/gen_phead_rescore.py). "
        "The proposal is the Q6_K copy's whenever its argmax lies in those chunks, at the Q4_0 copy's bytes; only acceptance moves.")
+CHOICE("draft.propose.penalize", "bool", False, "PROPOSE_PENALIZE", kernels=["g_mtp_prepare", "g_head_penalize_p", "program"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-penalized-proposals",
+       doc="MTP proposals over a reduced head (draft.propose.head_rows) take the request's presence / frequency / repeat penalties: "
+       "g_mtp_prepare keeps the span's penalty bit and record, g_head_penalize_p changes the proposal partials of tokens in the 64-position "
+       "window (ring before the anchor, then the anchor and the chain's earlier drafts) before the select. Without it a penalized "
+       "request's drafts are the unpenalized argmax, which the verifier often rejects (presence 1.5 lowers accepted tokens per step). "
+       "Only acceptance moves: every committed token is still the verifier's (spec gate).")
 CHOICE("draft.propose.block", "str", None, "MTP_BLOCK_PREP", kernels=["g_prep_*", "g_mv_*_q8*"], rows=ROWS_DECODE + ROWS_STREAMS,
        doc="MTP proposals of a safetensors checkpoint whose NextN block is BF16: the block's matrices (eh_proj, attention, FFN) are read from a "
        "load-time Q8_0 or Q4_0 copy (q8_0 | q4_0; empty: as stored). The block feeds proposals only (verification never reads it), so only "
@@ -1253,6 +1266,13 @@ CHOICE("sampling.final_softcap", "bool", False, "FINAL_SOFTCAP", kernels=["g_hea
            "candidates (g_head_select) and the exported logits rows (g_logits_export) see cap * tanh(z / cap), as llama.cpp's gemma4 graph. "
            "Greedy tokens are unchanged (tanh is monotonic); without it temperature sampling and host logits use the uncapped, sharper "
            "distribution (logits gate: log-probs about 2x llama.cpp's, e.g. -19.6 vs -9.1).")
+CHOICE("sampling.defaults", "str", "", "SAMPLING_DEFAULTS", kernels=[], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-s17",
+       doc="The package's sampling defaults for a request that sets none, as a JSON object of request sampling fields "
+           "(temperature, top_p, top_k, min_p, presence_penalty, frequency_penalty, repeat_penalty; no spaces: devlab_perf.sh passes the resolved choices as one space-separated env list): build.py writes it as "
+           "options.sampling on every preset and declares options [\"sampling\"] on every service (hrx-loom 0.3 refuses a preset "
+           "option its service does not declare). A request's own fields win; gates and greedy benchmark rows send temperature 0. "
+           "Empty: greedy (the controller's --temperature / --top-p / --top-k). One value for every request: it cannot follow the "
+           "request's thinking mode, so a model whose authors give per-mode settings takes the thinking-on ones.")
 CHOICE("feature.logits_export", "bool", True, "LLM_LOGITS", kernels=["g_logits_export"], rows=[], from_pr="loom-skills#736",
        doc="The package carries the opt-in logits readback (g_logits_export, a card-config-guarded tail of @llm_advance, a guarded larger "
            "outputs allocation). Off by default at load (card config llm.logits); False drops the code from the package.")
@@ -1372,6 +1392,65 @@ CHOICE("qsa.proj.tile64", "bool", False, "QSA_PROJ_TILE64", kernels=["qsa_index_
        doc="QSA indexer projections (qsa_index_k / qsa_index_q, prefill path above 8 rows) in 64-token x 64-column tiles: 4 x 4 "
            "outputs per lane from two 16-byte LDS reads per k instead of 2 x 2 from four 4-byte reads. Every output's F32 FMA chain "
            "over k keeps its operands and order: bit-identical keys and queries (the selection cannot move). gfx11 program sets only.")
+CHOICE("qsa.attend.salias", "bool", False, "QSA_ATTEND_SALIAS", kernels=["qsa_attend_tiles"], rows=ROWS_PREFILL, devices=["rdna3"],
+       from_pr="qwen4-strix-pfra",
+       doc="qsa_attend_tiles (qsa.attend.pack 16): the S^T exchange slots alias the K tile's workgroup memory (one extra barrier "
+           "after both key blocks' S^T MMAs, then the stores): 54 -> 37.6 KB of workgroup memory, 3 workgroups per WGP instead of 2 "
+           "(LDS was the occupancy limit). Same arithmetic: bit-identical.")
+CHOICE("qsa.select.score_wave", "bool", False, "QSA_SCORE_WAVE", kernels=["qsa_select_tiles"], rows=ROWS_PREFILL, devices=["rdna3"],
+       from_pr="qwen4-strix-pfra",
+       doc="qsa_score_tiles_split (gfx11 qsa.select.split): each wave stages, multiplies and stores only its own 16 blocks, so the "
+           "round loop's workgroup barriers become subgroup barriers and the 4 waves run their rounds unsynchronized; the scores "
+           "are stored a half-wave per token row (64-byte segments). Same MMA operands, order and head sum: bit-identical.")
+CHOICE("qsa.attend.kv_prefetch", "bool", False, "QSA_ATTEND_KVPF", kernels=["qsa_attend_tiles"], rows=ROWS_PREFILL, devices=["rdna3"],
+       from_pr="qwen4-strix-pfra",
+       doc="qsa_attend_tiles (gfx11, any qsa.attend.pack): the next key tile's union entries and K / V rows are loaded into registers "
+           "right after this tile's staging barrier and stored to workgroup memory at the top of the next trip, so the gather latency "
+           "hides behind this tile's S, softmax and PV (Gufo's WmmaCausalAttentionKernel does the same). Same keys and arithmetic: "
+           "bit-identical to the kernel without it.")
+CHOICE("qsa.attend.lazy_rescale", "bool", False, "QSA_ATTEND_LAZY", kernels=["qsa_attend_tiles"], rows=ROWS_PREFILL,
+       devices=["rdna3"], from_pr="qwen4-strix-pfra",
+       doc="qsa_attend_tiles (gfx11, any qsa.attend.pack): the running output is rescaled by exp(m - m_new) only when some row's "
+           "running max rose in this key tile (a subgroup max-reduce of the per-row flag picks the branch); otherwise alpha is "
+           "exactly 1 and the multiply is skipped. Bit-identical to the kernel without it.")
+CHOICE("qsa.proj.wmma", "bool", False, "QSA_PROJ_WMMA", kernels=["qsa_index_k", "qsa_index_q"], rows=ROWS_PREFILL,
+       devices=["rdna3"], from_pr="qwen4-strix-pfra",
+       doc="With qsa.proj.tile64: the indexer projections' 64 x 64 tiles run on BF16 WMMA; x is split into three BF16 terms "
+           "(hi, mid, lo) and the products accumulate lo, mid, hi per 16-wide k half in f32. Numerics-moving (about 1e-3 absolute "
+           "on the f16 keys): it can flip near-tie block selections, so it needs the gates; the exact twin is the FMA kernel.")
+CHOICE("qsa.attend.kv_inner", "bool", False, "QSA_ATTEND_KVX", kernels=["qsa_attend_tiles"], rows=ROWS_PREFILL, devices=["rdna3"],
+       from_pr="qwen4-strix-pfra",
+       doc="With qsa.attend.pack < 16 (gfx11): the attend grid's x is the KV head and y the subtile, so the two KV heads of a "
+           "subtile launch side by side and share each position's K / V cache rows in L2 / MALL (Gufo's launch order). Same "
+           "work per workgroup: bit-identical.")
+CHOICE("qsa.select.score_qpad", "bool", False, "QSA_SCORE_QPAD", kernels=["qsa_score_tiles_split"], rows=ROWS_PREFILL,
+       devices=["rdna3"], from_pr="qwen4-strix-pfra",
+       doc="With qsa.select.score_wave (gfx11): qsa_score_tiles_split pads the query rows in workgroup memory to 520 halves "
+           "(the 1024-byte stride made every query fragment load a 16-way bank conflict), stages the shard's page entries once, "
+           "prefetches the next round's keys into registers, runs the queries as the MMA lhs and stores the scores from the "
+           "accumulators. Same products, rounding and head order: bit-identical scores and selections.")
+CHOICE("qsa.attend.wg8", "bool", False, "QSA_ATTEND_WG8", kernels=["qsa_attend_tiles"], rows=ROWS_PREFILL, devices=["rdna3"],
+       from_pr="qwen4-strix-pfra", experiment=True,
+       doc="With qsa.attend.pack 4 and qsa.attend.kt 16 (gfx11): an 8-wave attend workgroup (gen_qsa_wg8.py) with the S, softmax "
+           "and PV phases split over the waves and S of tile j + 1 beside PV of tile j. Same union order and arithmetic: "
+           "bit-identical. An experiment; no model ships it.")
+CHOICE("qsa.attend.tile16", "bool", False, "QSA_ATTEND_T16", kernels=["qsa_attend_tiles"], rows=ROWS_PREFILL, devices=["rdna3"],
+       from_pr="qwen4-strix-pfra", experiment=True,
+       doc="With qsa.attend.pack 4 and qsa.attend.kt 16 (gfx11): one 16-wave workgroup per (16-token tile, KV head) that stages "
+           "the distinct union blocks of its subtiles' next key tiles once per round (gen_qsa_t16.py). Same key tiles, order and "
+           "arithmetic per subtile: bit-identical. An experiment; no model ships it.")
+CHOICE("qsa.proj.prefetch", "bool", False, "QSA_PROJ_PF", kernels=["qsa_index_k", "qsa_index_q"], rows=ROWS_PREFILL,
+       devices=["rdna3"], from_pr="qwen4-strix-pfra",
+       doc="With qsa.proj.tile64: the indexer projections' next 32-wide k step (8 x and 8 W values per lane) is loaded into "
+           "registers before the current step's FMA loop (one step ahead), so the global latency hides behind the FMAs instead of "
+           "stalling every step (qsa_index_k runs only 2 column tiles x tokens / 64 workgroups). LDS staging, operands and every "
+           "output's FMA order unchanged: bit-identical.")
+CHOICE("prefill.attn.fallback_live", "bool", False, "FALLBACK_LIVE", kernels=["g_attention_fallback_list"], rows=ROWS_PREFILL,
+       from_pr="qwen4-strix-pfra",
+       doc="g_attention_fallback_list lists only the live tokens of its info for g16_attention_split_listed / "
+           "g16_attention_combine_listed, which do nothing for a token that is not live (bit-identical). On QSA layers the dense "
+           "kernels read qsa_info, where every sparse token (position >= NSEL) is not live: a long prompt's later passes launched "
+           "count x 32 split and count x 16 combine workgroups that only exited (~1.4 ms per layer per 4096-token pass).")
 CHOICE("vision.attn.wmma", "bool", False, "VISION_ATTN_WMMA", **_VK,
        doc="Encoder attention on WMMA (attention_seg_wmma): granite4_vision tiles 3.1 -> 1.2 ms per layer; full-image layers of "
            "the other families (non-windowed).")
@@ -1410,6 +1489,11 @@ CHOICE("draft.assist.head_q5", "bool", False, "ASSIST_HEAD_Q5", **_AS,
 # ======================================================================================================================
 NOT("kbench experiment options of the gfx12 flash kernels (flash_r9700 suite; the shipped variants are choices)", "FLASH2_B2_OPTS", "FLASH2_G6_OPTS")
 NOT("timing-only ablations of the gfx11 chunked GDN kernel (kbench; wrong results)", "GDN_CHUNK11_ABL")
+NOT("sub-knobs of qsa.select.score_qpad, qsa.attend.wg8 and qsa.attend.tile16 for kernel benchmarks; their defaults are the "
+    "measured best and no scope sets them", "QSA_SCORE_QPAD_SWAP", "QSA_SCORE_QPAD_D", "QSA_SCORE_QPAD_U", "QSA_SCORE_QPAD_MAX",
+    "QSA_WG8_ST", "QSA_WG8_ZERO", "QSA_T16_CAP")
+NOT("timing-only probes of the 8-wave gfx11 attend kernel (kbench; wrong results)", "QSA_WG8_PROBE")
+NOT("timing-only ablations of the wave-specialized gfx11 chunked GDN kernel gen_gdn_chunk_ws.py (kbench; wrong results)", "GDN_WS_ABL")
 NOT("timing-only ablations of the gfx11 wave-specialised m256 GEMM (kbench; wrong results)", "GEMM_M256_WS_ABL")
 NOT("input path or file selection (not a model-affecting knob)", "CATALOG", "LOOM_SKILLS", "LOOM_KB_ROOT", "LOOM_ROOT", "VENV", "HF", "HF_HOME",
     "HF_HUB_CACHE", "LD_LIBRARY_PATH", "LOOM_SERVE_STATE", "VISION_TEST_DIR", "FLASH2_OUT", "LLM_OUT")

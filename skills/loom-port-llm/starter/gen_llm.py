@@ -4908,6 +4908,27 @@ kernel.def export("g_attention_fallback_list") @g_attention_fallback_list(%token
   kernel.return
 }
 """
+# choice prefill.attn.fallback_live (FALLBACK_LIVE=1): g_attention_fallback_list lists only the live tokens of its info. The listed
+# kernels (g16_attention_split_listed / g16_attention_combine_listed) do nothing for a token that is not live there, so dropping
+# those entries is bit-identical; on a QSA layer's qsa_info every sparse token (r >= NSEL) is not live, so a long prompt's later
+# passes launched count x 2 x 16 split and count x 16 combine workgroups that only exited.
+if os.environ.get("FALLBACK_LIVE", "0").strip().lower() not in ("", "0", "false", "no", "off"):
+    # a token that is not live stays a "short" one (never the partial list's): only its list entry is dropped
+    _fl_old = """    scf.if %short {
+      %slot32 = view.atomic.rmw<addi> %c1_i32, %scratch_view[%c256_slot] {ordering = relaxed, scope = workgroup} : i32, view<260xi32> -> i32
+      %slot_bound = scalar.assume %slot32 [range(%slot32, 0, 8191)] : i32
+      %slot_value = index.cast %slot_bound : i32 to index
+      %slot = index.assume %slot_value [lt(%slot_value, %tokens)] : index
+      %token32 = index.cast %token : index to i32
+      view.store %token32, %list_view[%slot] : i32, view<[%tokens]xi32>
+    } else {"""
+    assert FALLBACK.count(_fl_old) == 1
+    _fl_body = _fl_old.split("\n")[1:-1]
+    FALLBACK = FALLBACK.replace(_fl_old, "\n".join(
+        ["    scf.if %short {",
+         "      %fl_live32 = view.load %info_view[%token, %c2] : view<[%tokens]x4xi32> -> i32",
+         "      %fl_live = scalar.cmpi ne, %fl_live32, %c0_i32 : i32",
+         "      scf.if %fl_live {"] + ["  " + l for l in _fl_body] + ["      }", "    } else {"]))
 
 
 CHUNKS = (V + 127) // 128
@@ -5844,6 +5865,203 @@ kernel.def export("g_head_select_p") @g_head_select_p(%spans: index) {{
   kernel.return
 }}
 """
+
+
+def propose_penalize_kernel(n, split, base):
+    """Choice draft.propose.penalize (PROPOSE_PENALIZE=1): g_head_penalize_p changes the proposal head's N partials of each
+    draft row in place, before g_head_select_p / g_head_select_pg pick the largest. A partial's value is the logit of its
+    argmax row (row -> token as g_head_select_p maps it); a token seen in the window of the draft's next position gets
+    llama.cpp's repeat (divide a positive logit, multiply a negative one), then minus count * frequency + presence. The window
+    is the PEN_WINDOW positions before the predicted one: positions before the anchor from the row's ring, the anchor and the
+    chain's earlier drafts from the verifier's input slots (cursor + position - anchor position; g_mtp_advance wrote them).
+    Only proposals move: a partial's runner-up row is not re-ranked, and the verifier decides every committed token, so the
+    output is exactly the undrafted output (spec gate). Draft records carry flags bit 32 and the penalty record only when the
+    span's do (gen_draft._prep_flags); others are untouched."""
+    assert not _SC and not CFG.get("logit_divisor"), "draft.propose.penalize: logits must be in llama.cpp's sampling space"
+    return f"""
+// Penalized MTP proposals (draft.propose.penalize): the {n} proposal partials of each draft row, changed in place.
+kernel.def export("g_head_penalize_p") @g_head_penalize_p(%spans: index) {{
+  %c1 = index.constant 1 : index
+  %c_lanes = index.constant {PEN_WINDOW} : index
+  kernel.launch.config workgroups(%spans, %c1, %c1) workgroup_size(%c_lanes, %c1, %c1) : index
+}} launch(%spans_arg: index, %round_arg: index, %tokens_arg: index, %metadata: buffer, %epoch: buffer, %ids: buffer, %slots: buffer, %origins: buffer, %arena: buffer, %partials: buffer) {{
+  %spans = index.assume %spans_arg [range(%spans_arg, 1, 8192)] : index
+  %round = index.assume %round_arg [range(%round_arg, 0, 7)] : index
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
+  %span_id = kernel.workgroup.id<x> : index
+  %span = index.assume %span_id [lt(%span_id, %spans)] : index
+  %lane_id = kernel.workitem.id<x> : index
+  %lane = index.assume %lane_id [range(%lane_id, 0, {PEN_WINDOW - 1})] : index
+  %zero = index.constant 0 : offset
+  %c16 = index.constant 16 : offset
+  %c40 = index.constant 40 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c8 = index.constant 8 : index
+  %c_window = index.constant {PEN_WINDOW} : index
+  %c_n = index.constant {n} : index
+  %c0_i32 = scalar.constant 0 : i32
+  %c1_i32 = scalar.constant 1 : i32
+  %c32_i32 = scalar.constant 32 : i32
+  %minus_one = scalar.constant -1 : i32
+  %ring_mask = scalar.constant {RING - 1} : i32
+  %zero_f = scalar.constant 0.0 : f32
+  %one_f = scalar.constant 1.0 : f32
+  %header = buffer.view %metadata[%zero] : buffer -> view<4xi32>
+  %count32 = view.load %header[0] : view<4xi32> -> i32
+  %count_bound = scalar.assume %count32 [range(%count32, 0, 8192)] : i32
+  %count = index.cast %count_bound : i32 to index
+  %live = index.cmp ult, %span, %count : index
+  %packets = buffer.view %metadata[%c16] : buffer -> view<[%spans]x9xi32>
+  %flags = scf.if %live -> (i32) {{
+    %f = view.load %packets[%span, 6] : view<[%spans]x9xi32> -> i32
+    scf.yield %f : i32
+  }} else {{
+    scf.yield %c0_i32 : i32
+  }}
+  %pen_bits = scalar.andi %flags, %c32_i32 : i32
+  %sel_bits = scalar.andi %flags, %c1_i32 : i32
+  %penalized = scalar.cmpi ne, %pen_bits, %c0_i32 : i32
+  %selected = scalar.cmpi ne, %sel_bits, %c0_i32 : i32
+  %marked = scalar.andi %penalized, %selected : i1
+  scf.if %marked {{
+    %plans = index.scale %spans, %c40 : index, offset -> offset
+    %pbase = index.add %c16, %plans : offset
+    %prec = index.scale %span, %c16 : index, offset -> offset
+    %pat = index.add %pbase, %prec : offset
+    %pview = buffer.view %metadata[%pat] : buffer -> view<4xf32>
+    %presence = view.load %pview[0] : view<4xf32> -> f32
+    %frequency = view.load %pview[1] : view<4xf32> -> f32
+    %repeat = view.load %pview[2] : view<4xf32> -> f32
+    %has_presence = scalar.cmpf one, %presence, %zero_f : f32
+    %has_frequency = scalar.cmpf one, %frequency, %zero_f : f32
+    %has_repeat = scalar.cmpf one, %repeat, %one_f : f32
+    %has_additive = scalar.ori %has_presence, %has_frequency : i1
+    %active = scalar.ori %has_additive, %has_repeat : i1
+    scf.if %active {{
+      %pos32 = view.load %packets[%span, 1] : view<[%spans]x9xi32> -> i32
+      %row32 = view.load %packets[%span, 3] : view<[%spans]x9xi32> -> i32
+      %round32 = index.cast %round : index to i32
+      %anchor_pos = scalar.subi %pos32, %round32 : i32
+      %slot_view = buffer.view %slots[%zero] : buffer -> view<[%spans]xi32>
+      %cursor32 = view.load %slot_view[%span] : view<[%spans]xi32> -> i32
+      %eheader = buffer.view %epoch[%zero] : buffer -> view<4xi32>
+      %mixed_word = view.load %eheader[2] : view<4xi32> -> i32
+      %mixed = scalar.cmpi ne, %mixed_word, %c0_i32 : i32
+      %id_stride = scf.select %mixed, %c8, %c1 : index
+      %n_ids = index.mul %tokens, %id_stride : index
+      %ids_flat = buffer.view %ids[%zero] : buffer -> view<[%n_ids]xi32>
+      %row_bound = scalar.assume %row32 [range(%row32, 0, 2147483646)] : i32
+      %row = index.cast %row_bound : i32 to index
+      %origin_stride = index.constant 40 : offset
+      %origin_at = index.scale %row, %origin_stride : index, offset -> offset
+      %origin_record = buffer.view %origins[%origin_at] : buffer -> view<5xi64>
+      %write64 = view.load %origin_record[1] : view<5xi64> -> i64
+      %writer_bound = scalar.assume %write64 [range(%write64, 0, 9223372036854775807)] : i64
+      %writer_base = index.cast %writer_bound : i64 to offset
+      %ring_offset = index.constant {ring_offset()} : offset
+      %ring_at = index.add %writer_base, %ring_offset : offset
+      %ring = buffer.view %arena[%ring_at] : buffer -> view<{RING}xi32>
+      // lane L: position x = pos + 1 - {PEN_WINDOW} + L (the window of the token predicted at pos + 1)
+      %lane32 = index.cast %lane : index to i32
+      %back = scalar.constant {PEN_WINDOW - 1} : i32
+      %wb = scalar.subi %pos32, %back : i32
+      %x = scalar.addi %wb, %lane32 : i32
+      %known = scalar.cmpi sge, %x, %c0_i32 : i32
+      %in_chain = scalar.cmpi sge, %x, %anchor_pos : i32
+      %token = scf.if %known -> (i32) {{
+        %t = scf.if %in_chain -> (i32) {{
+          %rel = scalar.subi %x, %anchor_pos : i32
+          %slot32 = scalar.addi %cursor32, %rel : i32
+          %slot_b = scalar.assume %slot32 [range(%slot32, 0, 8191)] : i32
+          %slot = index.cast %slot_b : i32 to index
+          %e0 = index.mul %slot, %id_stride : index
+          %ok = index.cmp ult, %e0, %n_ids : index
+          %ct = scf.if %ok -> (i32) {{
+            %e = index.assume %e0 [lt(%e0, %n_ids)] : index
+            %ci = view.load %ids_flat[%e] : view<[%n_ids]xi32> -> i32
+            scf.yield %ci : i32
+          }} else {{
+            scf.yield %minus_one : i32
+          }}
+          scf.yield %ct : i32
+        }} else {{
+          %ws32 = scalar.andi %x, %ring_mask : i32
+          %ws_b = scalar.assume %ws32 [range(%ws32, 0, {RING - 1})] : i32
+          %ws = index.cast %ws_b : i32 to index
+          %rt = view.load %ring[%ws] : view<{RING}xi32> -> i32
+          scf.yield %rt : i32
+        }}
+        scf.yield %t : i32
+      }} else {{
+        scf.yield %minus_one : i32
+      }}
+      %window_bytes = index.constant {PEN_WINDOW * 4} : offset
+      %window_buffer = buffer.alloca<workgroup> align(16) %window_bytes : buffer
+      %window = buffer.view %window_buffer[%zero] : buffer -> view<{PEN_WINDOW}xi32>
+      view.store %token, %window[%lane] : i32, view<{PEN_WINDOW}xi32>
+      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+      %pv = buffer.view %partials[%zero] : buffer -> view<[%spans]x{n}x2xi32>
+      %split = scalar.constant {split} : i32
+      %shift = scalar.constant {base - split} : i32
+      %vocab = scalar.constant {V} : i32
+      scf.for %c = [%lane to %c_n step %c_window] {{
+        %cb = index.assume %c [range(%c, 0, {n - 1})] : index
+        %bits = view.load %pv[%span, %cb, %c0] : view<[%spans]x{n}x2xi32> -> i32
+        %prow = view.load %pv[%span, %cb, %c1] : view<[%spans]x{n}x2xi32> -> i32
+        %in_tail = scalar.cmpi sge, %prow, %split : i32
+        %moved = scalar.addi %prow, %shift : i32
+        %ptok = scf.select %in_tail, %moved, %prow : i32
+        %nonneg = scalar.cmpi sge, %prow, %c0_i32 : i32
+        %below = scalar.cmpi slt, %ptok, %vocab : i32
+        %valid = scalar.andi %nonneg, %below : i1
+        %times = scf.for %q = [%c0 to %c_window step %c1](%acc = %c0_i32 : i32) -> (i32) {{
+          %qb = index.assume %q [range(%q, 0, {PEN_WINDOW - 1})] : index
+          %other = view.load %window[%qb] : view<{PEN_WINDOW}xi32> -> i32
+          %same = scalar.cmpi eq, %other, %ptok : i32
+          %same32 = scalar.extui %same : i1 to i32
+          %acc2 = scalar.addi %acc, %same32 : i32
+          scf.yield %acc2 : i32
+        }}
+        %seen = scalar.cmpi sgt, %times, %c0_i32 : i32
+        %change = scalar.andi %seen, %valid : i1
+        scf.if %change {{
+          %py = scalar.bitcast %bits : i32 to f32
+          %nonpositive = scalar.cmpf ole, %py, %zero_f : f32
+          %py_scaled = scalar.mulf %py, %repeat : f32
+          %py_divided = scalar.divf %py, %repeat : f32
+          %py1 = scf.select %nonpositive, %py_scaled, %py_divided : f32
+          %times_f = scalar.sitofp %times : i32 to f32
+          %by_frequency = scalar.mulf %times_f, %frequency : f32
+          %additive = scalar.addf %by_frequency, %presence : f32
+          %py2 = scalar.subf %py1, %additive : f32
+          %nbits = scalar.bitcast %py2 : f32 to i32
+          view.store %nbits, %pv[%span, %cb, %c0] : i32, view<[%spans]x{n}x2xi32>
+        }}
+      }}
+    }}
+  }}
+  kernel.return
+}}
+"""
+
+
+def propose_penalize_wiring(program, n, split, base):
+    """Before the propose program's g_head_select_p / g_head_select_pg: g_head_penalize_p over the same draft rows and partials."""
+    m = re.search(r"command\.def public @llm_mtp_propose\(\).*?\n\}\n", program, re.S)
+    assert m, "draft.propose.penalize: no MTP propose program"
+    p = m.group(0)
+    sel = re.search(r"(?m)^(\s*)kernel\.launch @g_head_select_pg?\[(%\w+)\]\((%\w+), (%\w+), (%\w+), ", p)
+    assert sel and len(re.findall(r"kernel\.launch @g_head_select_pg?\[", p)) == 1, "draft.propose.penalize: one proposal select expected"
+    # the penalty window's ring is in the TARGET's recurrent slots: %target_origins / %target_state (the epoch's %origins / %state,
+    # gen_draft / build_draft add them); the program's own %origins / %arena are the drafter's cache, where the ring is not
+    for v in ("%round", "%epoch_tokens", "%epoch", "%target_tokens", "%slots", "%target_origins", "%target_state"):
+        assert re.search(re.escape(v) + r"\b", p), f"draft.propose.penalize: {v} not in the propose program"
+    ind, sp, a_sp, meta, part = sel.groups()
+    line = (f"{ind}kernel.launch @g_head_penalize_p[{sp}]({a_sp}, %round, %epoch_tokens, {meta}, %epoch, %target_tokens, %slots, "
+            f"%target_origins, %target_state, {part}) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer)\n")
+    p2 = p[:sel.start()] + line + p[sel.start():]
+    return program[:m.start()] + p2 + program[m.end():], propose_penalize_kernel(n, split, base)
 
 
 from gen_gemm import HELPER as GEMM_HELPER   # noqa: E402  formats without a 128/256-row kernel of their own
@@ -8232,6 +8450,12 @@ if __name__ == "__main__":
                 program, _rs_k = gen_phead_rescore.rewrite(program, spec_kernels, _rs_q6, _rsc, PHEAD_ROWS[2], PHEAD_ROWS[0],
                                                            PHEAD_ROWS[1] - PHEAD_ROWS[0], tensor_bytes(head_name))
                 COMMON += _rs_k
+            if gen_draft.propose_penalize():   # choice draft.propose.penalize: proposals take the request's penalties
+                assert PHEAD_ROWS and PHEAD_ROWS[2] < V and gen_draft.DRAFT["kind"] == "mtp", \
+                    "PROPOSE_PENALIZE: MTP proposals over a reduced head (PROPOSE_HEAD_ROWS, g_head_select_p / _pg)"
+                _pn = _rsc * gen_phead_rescore.S_SPLIT if _rsc else (PHEAD_ROWS[2] + 127) // 128
+                program, _pp_k = propose_penalize_wiring(program, _pn, PHEAD_ROWS[0], PHEAD_ROWS[1])
+                COMMON += _pp_k
     if os.environ.get("ROW_SCALE_LIVE", "1") != "0":   # after quant_wiring (it matches g_row_scale_f16); =0 A/B it off
         program = live_row_scale(program)
         COMMON += ROW_SCALE_LIVE

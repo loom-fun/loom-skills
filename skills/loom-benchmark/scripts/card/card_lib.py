@@ -619,6 +619,9 @@ def derive_features(model, cfg, kind, execution, srcs, spec, upstream=None):
         f["sampling"] = dict(unknown)   # proven by the sampling gate (evidence); the fields the controller implements, when the build records them
         if cfg.get("sampling_options"):
             f["sampling"]["value"] = {"options": list(cfg["sampling_options"])}
+        default = preset_sampling_default(model)
+        if default:   # the preset samples by default (its options.sampling): requests without sampling fields get these
+            f["sampling"]["value"] = {**(f["sampling"].get("value") or {}), "default": default}
         mt = execution.get("max_tokens")
         f["max_output_tokens"] = {"status": "yes", "value": {"max_tokens": mt}} if mt else dict(unknown)
     audio = any(s.get("kind") in ("asr", "tts", "audio", "speech") for s in model.get("services", {}).values())
@@ -632,13 +635,35 @@ def derive_features(model, cfg, kind, execution, srcs, spec, upstream=None):
     return f
 
 
-def with_gate_features(feats, kind, gates):
-    """feats with the sampling feature the sampling gate proves (a chat model; no gate: the feature as it was)."""
+def preset_sampling_default(model):
+    """The first preset's (loom-fetch's default) options.sampling: the sampling fields a request without its own gets, or None."""
+    presets = model.get("presets") or {}
+    first = presets[next(iter(presets))] if presets else {}
+    return dict(((first.get("options") or {}).get("sampling")) or {}) or None
+
+
+def sampling_gate_failures(gates_by_gpu):
+    """[{"gpu", "detail"}] for each GPU whose sampling gate failed (gates_by_gpu: GPU -> {gate name: row}), in that order."""
+    return [{"gpu": g, "detail": ((gs or {}).get("sampling") or {}).get("detail")}
+            for g, gs in gates_by_gpu.items() if ((gs or {}).get("sampling") or {}).get("status") == "fail"]
+
+
+def with_gate_features(feats, kind, gates, failures=()):
+    """feats with the sampling feature the sampling gate proves (a chat model; no gate: the feature as it was). A package
+    whose preset samples by default (value.default) samples whatever the gate says, so a failure does not make it greedy:
+    the feature stays yes and lists FAILURES (sampling_gate_failures) with their reasons; the per-GPU correctness table
+    keeps each failing gate. Without a default, the gate decides yes or no."""
     feats = {k: dict(v) for k, v in feats.items()}
     sg = gates.get("sampling")
     if kind == "chat" and sg:
         v = (feats.get("sampling") or {}).get("value")
-        feats["sampling"] = {"status": "yes" if sg["status"] == "pass" else "no", "value": v if sg["status"] == "pass" else None}
+        if (v or {}).get("default"):
+            v = {k: x for k, x in v.items() if k != "failed"}
+            if failures or sg["status"] != "pass":
+                v["failed"] = [dict(x) for x in failures] or [{"gpu": None, "detail": sg.get("detail")}]
+            feats["sampling"] = {"status": "yes", "value": v}
+        else:
+            feats["sampling"] = {"status": "yes" if sg["status"] == "pass" else "no", "value": v if sg["status"] == "pass" else None}
     return feats
 
 
