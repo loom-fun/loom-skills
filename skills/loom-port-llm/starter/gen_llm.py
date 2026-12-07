@@ -184,9 +184,10 @@ if CFG.get("hc"):
     HCW = hc_llm.HC(CFG)
     _mtpl = list(CFG["mtp"]["layers"]) if MTP_LAYER is not None else []
     _hc_src = {_n: _t["type"] for _n, _t in TENS.items()}   # the checkpoint's formats (the prepared copies reuse some names: hc_*_up)
+    HCW.src = _hc_src   # hc.weights src: each mixer matrix in its source's format
     TENS.update(HCW.tensors(L, _mtpl, set(CFG.get("recurrent_layers", [])), CFG["gdn"]["v_heads"]))
     HC_PREP = _pw.hc_prep_entries(dict(hidden=H, hc=HCW.HC, rank=HCW.R, layers=L, recurrent_layers=CFG.get("recurrent_layers", []),
-                                       v_heads=CFG["gdn"]["v_heads"], mtp_layers=len(_mtpl)), fmt=HCW.fmt,
+                                       v_heads=CFG["gdn"]["v_heads"], mtp_layers=len(_mtpl)), fmt="src" if HCW.src_mode else HCW.fmt,
                                   src_fmt=lambda n: _hc_src.get(n, "bf16"))
     for _n, _t in list(TENS.items()):   # small BF16 / F16 tensors read as F32 (the PLE conv1d: F16 in Unsloth UD files)
         if _t["type"] in ("bf16", "f16") and _n.endswith("ple_conv1d.weight"):
@@ -6101,6 +6102,8 @@ def linear(fmt, x, s, w, wsize, y, k, n, kval, mode="store", gemm_only=False, wi
     x16 = {"%h": "%h16", "%o": "%o16", "%f": "%f16"}.get(x, x + "16")   # f16 copy of the activation (GEMM input)
     args = args.replace(f", {x}, {s},", f", {x16}, {s},")
     iq = ACT_Q8 and fmt in IQ_FMTS and kval // 32 <= 1024   # wider K (mv_wide: DFlash feature projections) stays f32
+    if os.environ.get("HC_DEC_F32") == "1" and isinstance(w, str) and re.fullmatch(r"%hc\w*_(down|up)", w):   # experiment: f32 rows into the HC mixer matvecs
+        iq = False
     if iq:   # int8 copy (g_quant_q8, launched beside the g_row_scale_f16 that makes x16): see quant_wiring()
         mv_args = mv_args.replace(f", %zero_i32, {x},", f", %zero_i32, {x16}q,")
     m128 = f"kernel.launch @g_gemm_{fmt}_{mode}_m128[%t, {n}]({args}) : [index, index]({types})"
@@ -6805,9 +6808,10 @@ def quant_wiring(program):
             return m.group(1)
         return (m.group(1) + f" else {{\n    kernel.launch @g_quant_q8[{rows}, {width}]({rows}, {width}, {x}, {x16}q) : [index, index](index, index, buffer, buffer)\n  }}")
     program = pat.sub(sub, program)
+    hcw = set(_re.findall(r"kernel\.launch @g_hc_\w*q8\w*\[[^\]]*\]\([^)]*?(%\w+16q)\b", program))   # written by the HC kernels
     program = _re.sub(r"(?m)^(\s*)(%\w+16) = buffer\.alloca<global> align\(256\) (%\w+) : buffer$",
                       lambda m: f"{m.group(0)}\n{m.group(1)}{m.group(2)}q = buffer.alloca<global> align(256) {m.group(3)} : buffer"
-                      if m.group(2) + "q" in read else m.group(0), program)
+                      if m.group(2) + "q" in read | hcw else m.group(0), program)
     read = set(_re.findall(r"kernel\.launch @(?:g_mv_\w*_q8\w*|g_moe_gu_\w*_q8_k\w*)\[[^\]]*\]\([^,]+, [^,]+, [^,]+, (%\w+),", program))
     made = set(_re.findall(r"kernel\.launch @g_quant_q8\[[^\]]*\]\([^,]+, [^,]+, [^,]+, (%\w+)\)", program))
     made |= set(_re.findall(r"kernel\.launch @g_hc_\w*q8\w*\[[^\]]*\]\([^)]*?(%\w+16q)\b", program))   # hc_llm: pre / act / mix kernels
@@ -8448,7 +8452,7 @@ if __name__ == "__main__":
                                    for fmt, K, sw, R, TG in sorted(USED_MVQ))
         program = (quant_wiring_mtp_only(program) if MTP_ONLY_Q8 else
                    quant_wiring_per_program(program) if os.environ.get("ACT_Q8_PER_PROGRAM", "0") == "1" else quant_wiring(program))
-        if head_fmt in IQ_FMTS:
+        if head_fmt in IQ_FMTS and os.environ.get("HEAD_Q8", "1") == "1":   # HEAD_Q8=0 (experiment): the verified head keeps f32 activations
             COMMON += "".join(head_mv(tg, head_fmt, iq=True) for tg in (1, 4, 8, 16))
             program = head_wiring(program)
         if spec_kernels and "phead" in gfacts and (head_fmt in IQ_FMTS or PH_ONLY):   # the proposals' head: the Q4_0 copy's variants
