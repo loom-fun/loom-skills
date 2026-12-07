@@ -1,5 +1,5 @@
 {
- "_comment": "UD-Q6 tool-call failure, round 4: the failing greedy request (181-token prompt, pads 0..2) on builds from main with one UD-Q6-specific choice switched: ws128 formats off (with xpad 0: the f16 chain cannot take xpad), xpad 0 alone, fallback_live on, Q4_K_M's decode dedup. Round 3: one 181-token pass fails, 64/96/128-token chunks pass (160/176/180 are not valid chunk sizes).",
+ "_comment": "UD-Q6 tool-call failure, round 5: round 4's env overrides were overridden by the scope's resolved exports (every variant built the same programs); here each choice is switched in the package config (cfg choices, the highest level): ws128 formats off (with xpad 0), xpad 0, fallback_live on, Q4_K_M's decode dedup; the 181-token prompt greedy (pads 0..2) and 20 seeded sampled requests.",
  "llama_spec": "matched",
  "kit": null,
  "llamacpp": "b1397",
@@ -19,7 +19,8 @@
     }
    ],
    "steps": [
-    "toolsweep:base:3"
+    "toolsweep:base:3",
+    "toolrate:base:20:t1_p0.95_k20"
    ]
   },
   {
@@ -32,15 +33,19 @@
    "variants": [
     {
      "name": "ws0",
-     "build": {
-      "MOE_WS_FMTS": "0",
-      "GEMM_XPAD": "0"
-     },
-     "ref": "eca0fba4d27e3fca1b21a3ee71394174c3cfc29b"
+     "build": {},
+     "ref": "eca0fba4d27e3fca1b21a3ee71394174c3cfc29b",
+     "config": {
+      "choices": {
+       "moe.prefill.ws128.formats": false,
+       "prefill.gemm.xpad": 0
+      }
+     }
     }
    ],
    "steps": [
-    "toolsweep:ws0:3"
+    "toolsweep:ws0:3",
+    "toolrate:ws0:20:t1_p0.95_k20"
    ]
   },
   {
@@ -53,14 +58,18 @@
    "variants": [
     {
      "name": "fbl",
-     "build": {
-      "FALLBACK_LIVE": "1"
-     },
-     "ref": "eca0fba4d27e3fca1b21a3ee71394174c3cfc29b"
+     "build": {},
+     "ref": "eca0fba4d27e3fca1b21a3ee71394174c3cfc29b",
+     "config": {
+      "choices": {
+       "prefill.attn.fallback_live": true
+      }
+     }
     }
    ],
    "steps": [
-    "toolsweep:fbl:3"
+    "toolsweep:fbl:3",
+    "toolrate:fbl:20:t1_p0.95_k20"
    ]
   },
   {
@@ -73,14 +82,18 @@
    "variants": [
     {
      "name": "dd0",
-     "build": {
-      "MOE_DD": "gu:q4_k,dn:q6_k,dn:q4_k"
-     },
-     "ref": "eca0fba4d27e3fca1b21a3ee71394174c3cfc29b"
+     "build": {},
+     "ref": "eca0fba4d27e3fca1b21a3ee71394174c3cfc29b",
+     "config": {
+      "choices": {
+       "moe.decode.dedup": "gu:q4_k,dn:q6_k,dn:q4_k"
+      }
+     }
     }
    ],
    "steps": [
-    "toolsweep:dd0:3"
+    "toolsweep:dd0:3",
+    "toolrate:dd0:20:t1_p0.95_k20"
    ]
   },
   {
@@ -93,14 +106,18 @@
    "variants": [
     {
      "name": "xp0",
-     "build": {
-      "GEMM_XPAD": "0"
-     },
-     "ref": "eca0fba4d27e3fca1b21a3ee71394174c3cfc29b"
+     "build": {},
+     "ref": "eca0fba4d27e3fca1b21a3ee71394174c3cfc29b",
+     "config": {
+      "choices": {
+       "prefill.gemm.xpad": 0
+      }
+     }
     }
    ],
    "steps": [
-    "toolsweep:xp0:3"
+    "toolsweep:xp0:3",
+    "toolrate:xp0:20:t1_p0.95_k20"
    ]
   }
  ]
