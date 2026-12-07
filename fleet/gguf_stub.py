@@ -17,6 +17,7 @@ usage: gguf_stub.py dump SOURCE OUT.json.gz [--blobs DIR]     SOURCE: file path,
 """
 import argparse
 import base64
+import glob
 import gzip
 import hashlib
 import json
@@ -202,6 +203,18 @@ def save(d, path):
 def load(path):
     with gzip.open(path, "rb") as fh:
         return json.loads(fh.read())
+
+
+def chat_template(slug, fleet=HERE, blobs=BLOBS):
+    """The chat template string of fleet/SLUG's main GGUF (its dump, not an mmproj, MTP or drafter part), or None."""
+    for path in sorted(glob.glob(os.path.join(fleet, slug, "gguf", "*.json.gz"))):
+        if any(k in os.path.basename(path).lower() for k in ("mmproj", "mtp", "drafter", "dflash")):
+            continue
+        e = next((e for e in load(path)["kv"] if e["key"] == "tokenizer.chat_template"), None)
+        if e:
+            raw = blob_get(e["blob"], blobs) if "blob" in e else base64.b64decode(e["raw"])
+            return raw[8:].decode()   # a GGUF string: u64 length + bytes
+    return None
 
 
 def main():

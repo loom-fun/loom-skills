@@ -14,7 +14,8 @@ BUILD = (STARTER / "build.py").read_text(encoding="utf-8")
 def patch():
     """patch_thinking_off_efforts and its helpers, compiled alone."""
     tree = ast.parse(BUILD)
-    fns = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("sub", "patch_thinking_off_efforts")]
+    fns = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("sub", "patch_thinking_off_efforts") or
+           isinstance(n, ast.Assign) and any(getattr(t, "id", "") == "KWARGS_EFFORT_ANCHOR" for t in n.targets)]
     ns = {"hx": lambda s: s.encode().hex()}
     exec(compile(ast.Module(body=fns, type_ignores=[]), "build.py", "exec"), ns)
     return ns["patch_thinking_off_efforts"]

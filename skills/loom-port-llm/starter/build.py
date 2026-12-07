@@ -361,7 +361,8 @@ def sub(text, old, new):
 def patch_reasoning_instructions(text):
     """control.loom with the reasoning-instruction prefix (chat_probe.reasoning_instructions): chat_begin opens
     the system block with the request effort's instructions when thinking is on, merging the first system
-    message into that block. Without chat.reasoning_instructions control.loom is unchanged."""
+    message into that block; with thinking off, chat.reasoning_off_text when the template prints one (Qwen4: "off."
+    after "Reasoning effort is set to "). Without chat.reasoning_instructions control.loom is unchanged."""
     names = list(instructions)
     rodata = "".join(f'global.rodata.def @reasoning_name_{i} = bytes("{hx(e)}")\n\n'
                      f'global.rodata.def @reasoning_text_{i} = bytes("{hx(instructions[e])}")\n\n' for i, e in enumerate(names))
@@ -370,13 +371,16 @@ def patch_reasoning_instructions(text):
     %text_{i} = global.load @reasoning_text_{i} : buffer
     %selected_{i} = scf.select %match_{i}, %text_{i}, %selected_{i - 1 if i else 'default'} : buffer
 """ for i in range(len(names)))
+    off = chat.get("reasoning_off_text")   # without it the thinking-off branch stays %empty (other packages unchanged)
+    off_rodata = f'\nglobal.rodata.def @reasoning_off = bytes("{hx(off)}")\n' if off else ""
+    off_yield = "    %off = global.load @reasoning_off : buffer\n    scf.yield %off : buffer" if off else "    scf.yield %empty : buffer"
     code = f"""
 // Reasoning instructions (the template's text per reasoning_effort): selected by the request's
 // reasoning_effort, else chat_template_kwargs.reasoning_effort, else the template's default effort.
 global.rodata.def @reasoning_separator = bytes("{hx(chat["reasoning_separator"])}")
 
 global.rodata.def @reasoning_default = bytes("{hx(instructions[chat["reasoning_effort_default"]])}")
-
+{off_rodata}
 {rodata}func.def @reasoning_instructions(%request: buffer, %thinking: i1) -> (buffer) {{
   %empty = global.load @empty : buffer
   %result = scf.if %thinking -> (buffer) {{
@@ -411,7 +415,7 @@ global.rodata.def @reasoning_default = bytes("{hx(instructions[chat["reasoning_e
     %selected_default = global.load @reasoning_default : buffer
 {select}    scf.yield %selected_{len(names) - 1} : buffer
   }} else {{
-    scf.yield %empty : buffer
+{off_yield}
   }}
   func.return %result : buffer
 }}
@@ -641,8 +645,8 @@ def patch_history_close(text):
 
 def patch_thinking_off_efforts(text, names):
     """control.loom for templates whose reasoning_effort values NAMES also turn thinking off, as "none" does
-    (chat.thinking_off_efforts, Qwen4: "off", "minimal"; the template renders them as its thinking-off prompt).
-    Without the field control.loom is unchanged."""
+    (chat.thinking_off_efforts, Qwen4: "off"; the template renders them as its thinking-off prompt), whether the request
+    sends reasoning_effort at the top level or in chat_template_kwargs. Without the field control.loom is unchanged."""
     defs = "".join(f'\nglobal.rodata.def @effort_off_{i} = bytes("{hx(n)}")\n' for i, n in enumerate(names))
     text = sub(text, 'global.rodata.def @effort_none = bytes("6e6f6e65")\n', 'global.rodata.def @effort_none = bytes("6e6f6e65")\n' + defs)
     body = "      %is_none_0 = func.call @equal(%value, %none) : (buffer, buffer) -> (i1)\n"
@@ -651,7 +655,22 @@ def patch_thinking_off_efforts(text, names):
                  f"      %is_off_{i} = func.call @equal(%value, %off_{i}) : (buffer, buffer) -> (i1)\n"
                  f"      %is_none_{i + 1} = scalar.ori %is_none_{i}, %is_off_{i} : i1\n")
     body += f"      %is_none = scalar.ori %is_none_{len(names)}, %is_none_{len(names)} : i1\n"
-    return sub(text, "      %is_none = func.call @equal(%value, %none) : (buffer, buffer) -> (i1)\n", body)
+    text = sub(text, "      %is_none = func.call @equal(%value, %none) : (buffer, buffer) -> (i1)\n", body)
+    # chat_template_kwargs.reasoning_effort selects thinking too (the template reads it as reasoning_effort; a top-level
+    # reasoning_effort still wins, as in @reasoning_instructions): "off" there turns thinking off.
+    return sub(text, KWARGS_EFFORT_ANCHOR, """  %think2e = scf.if %fk -> (i1) {
+    %f2e, %b2e, %l2e, %t2e = func.call @json_lookup(%request, %bk, %lk, %effort_key) : (buffer, i64, i64, buffer) -> (i1, i64, i64, i64)
+    %kwargs_effort_string = scalar.cmpi eq, %t2e, %string_type : i64
+    %use_kwargs_effort = scalar.andi %f2e, %kwargs_effort_string : i1
+    %value = func.call @thinking_value(%request, %use_kwargs_effort, %b2e, %l2e, %t2e, %true, %think2) : (buffer, i1, i64, i64, i64, i1, i1) -> (i1)
+    scf.yield %value : i1
+  } else {
+    scf.yield %think2 : i1
+  }
+""" + KWARGS_EFFORT_ANCHOR.replace("%true, %think2)", "%true, %think2e)"))
+
+
+KWARGS_EFFORT_ANCHOR = "  %think3 = func.call @thinking_value(%request, %use_effort, %be, %le, %te, %true, %think2) : (buffer, i1, i64, i64, i64, i1, i1) -> (i1)\n"
 
 
 def patch_tools_compact(text):
