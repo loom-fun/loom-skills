@@ -129,7 +129,8 @@ Drafted decode of the generated UD-Q4_K_XL package (hidden 2048, Q4_K / Q5_K / Q
   the same exact match. The difference is the sampler: the target draws by an exponential race keyed by (seed, position, token
   id), and the drafter races its candidates at 0.55 T with bit-identical noise (order-invariant Gumbel-max coupling; credits
   there: gufo-org/gufo#1340; Daliri, Musco, Suresh, arXiv:2408.07978; Rowan, Phan, Khisti, arXiv:2506.05632). The
-  inverse-CDF coupling (`draft.mtp.couple` alone) is order-sensitive and loses.
+  inverse-CDF coupling (`draft.mtp.couple` alone) is order-sensitive and loses: sampled acceptance 0.524 at alpha 0.55 vs
+  0.557 with greedy proposals (Q4_K_M card, sampled short decode, thinking on).
 - `draft.mtp.couple` 0.55 with `draft.mtp.couple_mode` gumbel (the UD-Q4_K_XL package's design, sawansri) on the Q4_K_M card: sampled short
   decode 84.2 -> 94.1 tok/s (+11.7 %, acceptance .385 -> .493), sampled decode_2k 85.5 -> 90.2 (+5.5 %), sampled 4 streams
   tie, greedy unchanged (identical acceptance). alpha 0.8: 91.3 / 89.8 (paired prompts, ABBA sessions).
@@ -137,7 +138,12 @@ Drafted decode of the generated UD-Q4_K_XL package (hidden 2048, Q4_K / Q5_K / Q
   (+4.6 %), sampled 4 streams 155.5 -> 153.4 (inside its band), greedy unchanged. Full gates on the Q4_K_M build pass on Strix
   Halo, the sampling gate's first-token total variation included (0.068, penalized 0.017; bound 0.234).
 - The target's sampled tokens for a given seed change and their distribution does not: the race samples the softmax of the
-  same kept set (top-k, top-p, min_p, after the penalties); tests/test_mtp_gumbel.py checks it empirically.
+  same kept set (top-k, top-p, min_p, after the penalties). tests/test_mtp_gumbel.py checks the numpy reference
+  (gen_mtp_couple.race_reference) against that softmax and against make_kernel_tests' sampler; the GPU kernel is tied to the
+  reference by the kernel tests' token match (head_sampled, penalties, mtp_couple), and the full sampling gate checks the
+  served distribution. The uniform takes 23 hash bits so that u < 1 in f32 (24 bits round the top value to u = 1, an
+  infinite score).
+- The drafter's race keeps top-k and top-p but not min_p: with min_p set, acceptance can be lower; the output is unchanged.
 
 ## Offline link check (SDK 0.3.0)
 

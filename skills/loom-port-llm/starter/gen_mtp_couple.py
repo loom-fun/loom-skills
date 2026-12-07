@@ -15,16 +15,12 @@ largest logit) and the rows of up to 64 chunks at or above max(that bound, max -
 the first k go through the target's draw (softmax at the draft temperature, top-p prefix, inverse CDF at u).
 MTP_COUPLE_POS (default 0) shifts the drawn position (a diagnostic for the position the drafter keys on).
 
-MTP_COUPLE_MODE=gumbel (with MTP_COUPLE=alpha): order-invariant Gumbel-max coupling instead of the inverse-CDF one. The target's
-sampled draw (g_head_select) becomes an exponential race over the same kept candidates (top-k, top-p prefix, min_p, after the
-penalties changed the logits): the winner is argmax over kept r of (l_r - max) / T - log(-log u(seed, position, id_r)), which is an
-exact sample of the softmax over the kept set (the Gumbel-max theorem; tests/test_mtp_gumbel.py checks the empirical distribution),
-so the output distribution is unchanged (the token stream of a given seed differs from the inverse-CDF draw). The drafter races its
-own candidates at alpha x T with the same u(seed, position, token id), so the two pick the same token whenever their race winners
-agree, whatever the order of the mass above them (an inverse-CDF coupling changes its token with any mass shift above the sampled
-rank). Ported from the UD-Q4_K_XL package's coupled MTP proposals (kernel/mtp_compact_head.loom, draft temperature 0.55 T);
-credits there: gufo-org/gufo#1340 (francescobozzo), Daliri, Musco and Suresh (arXiv:2408.07978), Rowan, Phan and Khisti
-(arXiv:2506.05632)."""
+MTP_COUPLE_MODE=gumbel (with MTP_COUPLE=alpha): order-invariant Gumbel-max coupling instead of the inverse-CDF one: g_head_select's
+sampled draw becomes an exponential race over its kept candidates and the drafter races its own candidates at alpha x T with the
+same noise u(seed, position, token id). Mechanism, exactness argument, measurements and credits (the technique is ported from the
+UD-Q4_K_XL package): skills/loom-kb/arch/llm/moe/qwen4exp/README.md, "Sampled decode: Gumbel-coupled MTP proposals". The drafter's
+race applies top-k and top-p but not min_p (its candidates come from the reduced-vocabulary head), so a request with min_p set can
+see lower acceptance; the output stays the target's."""
 import os
 import re
 
@@ -45,7 +41,7 @@ def race(n, vals, ids, kd, mx, inv_t, mass, log_min_p, seed, position, id_of=Non
     """IR (one lane): the exponential race over candidates 0..kd of (vals, ids), sorted by value descending. Candidate r is kept while
     the weight before it is below MASS (the top-p prefix) and its logit is at least max + LOG_MIN_P (the same set the inverse-CDF draw
     keeps); the winner %{n}_pick (its candidate id: a token id, the drafter's a row) maximizes (l - mx) * inv_t - log(-log u), u = hash(seed, position, token id) in
-    (0, 1). ID_OF(ind, id) -> (IR, token id SSA) maps a candidate id to the token id the noise keys on (the drafter's rows)."""
+    (0, 1) (uniform_of_hash). ID_OF(ind, id) -> (IR, token id SSA) maps a candidate id to the token id the noise keys on (the drafter's rows)."""
     ind = "          "
     m_ir, tok = id_of(ind, "%" + n + "_id") if id_of else ("", "%" + n + "_id")
     return f"""        %{n}_false = scalar.constant false : i1
@@ -58,9 +54,9 @@ def race(n, vals, ids, kd, mx, inv_t, mass, log_min_p, seed, position, id_of=Non
         %{n}_mix_d = scalar.constant {HASH['mix_d']} : i32
         %{n}_c15 = scalar.constant 15 : i32
         %{n}_c16 = scalar.constant 16 : i32
-        %{n}_c8 = scalar.constant 8 : i32
+        %{n}_c9 = scalar.constant 9 : i32
         %{n}_half = scalar.constant 0.5 : f32
-        %{n}_scale24 = scalar.constant 5.9604644775390625e-08 : f32
+        %{n}_scale23 = scalar.constant 1.1920928955078125e-07 : f32
         %{n}_zf = scalar.constant 0.0 : f32
         %{n}_hs = scalar.muli {seed}, %{n}_golden : i32
         %{n}_hp = scalar.muli {position}, %{n}_mix_a : i32
@@ -84,10 +80,11 @@ def race(n, vals, ids, kd, mx, inv_t, mass, log_min_p, seed, position, id_of=Non
           %h5 = scalar.muli %h4, %{n}_mix_c : i32
           %s3 = scalar.shrui %h5, %{n}_c16 : i32
           %h6 = scalar.xori %h5, %s3 : i32
-          %u24 = scalar.shrui %h6, %{n}_c8 : i32
-          %uf = scalar.uitofp %u24 : i32 to f32
+          // 23 bits: u23 + 0.5 and its product with 2^-23 are exact in f32, so u stays in (0, 1) (24 bits round to u = 1 at the top)
+          %u23 = scalar.shrui %h6, %{n}_c9 : i32
+          %uf = scalar.uitofp %u23 : i32 to f32
           %uh = scalar.addf %uf, %{n}_half : f32
-          %u = scalar.mulf %uh, %{n}_scale24 : f32
+          %u = scalar.mulf %uh, %{n}_scale23 : f32
           %lu = scalar.logf<afn> %u : f32
           %e = scalar.negf %lu : f32
           %noise = scalar.logf<afn> %e : f32
@@ -121,7 +118,13 @@ def race_uniform(seed, position, token):
         h = h ^ (h >> np.uint32(15))
         h = h * m(HASH["mix_c"])
         h = h ^ (h >> np.uint32(16))
-    return ((h >> np.uint32(8)).astype(np.float64) + 0.5) * 2.0 ** -24
+    return uniform_of_hash(h)
+
+
+def uniform_of_hash(h):
+    """u from the hash's top 23 bits: (u23 + 0.5) * 2^-23, exact in f32 (as race() computes it), in [2^-24, 1 - 2^-24]."""
+    import numpy as np
+    return ((np.asarray(h).astype(np.uint32) >> np.uint32(9)).astype(np.float64) + 0.5) * 2.0 ** -23
 
 
 def kept(logits, temperature, top_p, min_p=0.0):
@@ -209,6 +212,7 @@ def kernel(rows, split, base, eos_text):
     width = chunks * 128
     pos_shift = int(os.environ.get("MTP_COUPLE_POS", "0") or 0)
     if mode() == "gumbel":   # the race over the kept candidates, keyed by token id (a row maps to its token id first)
+        # (%kept_total below is then unused: the race recomputes the top-p prefix itself, so that loop is dead code there)
         def id_of(ind, row):
             return (f"{ind}%gm_in_tail = scalar.cmpi sge, {row}, %gm_split : i32\n{ind}%gm_moved = scalar.addi {row}, %gm_shift : i32\n"
                     f"{ind}%gm_tok = scf.select %gm_in_tail, %gm_moved, {row} : i32\n", "%gm_tok")
@@ -219,7 +223,47 @@ def kernel(rows, split, base, eos_text):
                   "        %unset_final = scalar.cmpi eq, %dr_pick, %dr_bigi : i32\n"
                   "        %row = scf.select %unset_final, %fallback, %dr_pick : i32\n")
     else:
-        draw = OLD_DRAW.replace("{{", "{").replace("}}", "}")
+        draw = """        %golden = scalar.constant -1640531527 : i32
+        %mix_a = scalar.constant -2048144789 : i32
+        %mix_b = scalar.constant 2146121005 : i32
+        %mix_c = scalar.constant -2073254261 : i32
+        %c15_i32 = scalar.constant 15 : i32
+        %c16_i32 = scalar.constant 16 : i32
+        %c8_i32 = scalar.constant 8 : i32
+        %h0 = scalar.muli %seed, %golden : i32
+        %p0 = scalar.muli %position, %mix_a : i32
+        %h1 = scalar.xori %h0, %p0 : i32
+        %s1 = scalar.shrui %h1, %c16_i32 : i32
+        %h2 = scalar.xori %h1, %s1 : i32
+        %h3 = scalar.muli %h2, %mix_b : i32
+        %s2 = scalar.shrui %h3, %c15_i32 : i32
+        %h4 = scalar.xori %h3, %s2 : i32
+        %h5 = scalar.muli %h4, %mix_c : i32
+        %s3 = scalar.shrui %h5, %c16_i32 : i32
+        %h6 = scalar.xori %h5, %s3 : i32
+        %u24 = scalar.shrui %h6, %c8_i32 : i32
+        %uf = scalar.uitofp %u24 : i32 to f32
+        %scale24 = scalar.constant 5.9604644775390625e-08 : f32
+        %u = scalar.mulf %uf, %scale24 : f32
+        %target = scalar.mulf %u, %kept_total : f32
+        %chosen, %picked = scf.for %r = [%c0 to %kd step %c1](%acc = %zero_f : f32, %pick = %big : i32) -> (f32, i32) {
+          %rr = index.assume %r [range(%r, 0, 63)] : index
+          %l = view.load %sv[%rr] : view<64xf32> -> f32
+          %id = view.load %si[%rr] : view<64xi32> -> i32
+          %d = scalar.subf %l, %mx : f32
+          %ds = scalar.mulf %d, %inv_t : f32
+          %w = scalar.expf<afn> %ds : f32
+          %next = scalar.addf %acc, %w : f32
+          %unset = scalar.cmpi eq, %pick, %big : i32
+          %hit = scalar.cmpf ogt, %next, %target : f32
+          %take = scalar.andi %unset, %hit : i1
+          %np = scf.select %take, %id, %pick : i32
+          scf.yield %next, %np : f32, i32
+        }
+        %fallback = view.load %si[0] : view<64xi32> -> i32
+        %unset_final = scalar.cmpi eq, %picked, %big : i32
+        %row = scf.select %unset_final, %fallback, %picked : i32
+"""
     return f"""
 // Choice draft.mtp.couple: coupled sampled proposals over the reduced-vocabulary head ({rows} rows, {chunks} chunks).
 kernel.def export("g_mtp_sample_p") @g_mtp_sample_p(%spans: index) {{
@@ -480,5 +524,3 @@ kernel.def export("g_mtp_sample_p") @g_mtp_sample_p(%spans: index) {{
 }}
 """
 
-
-OLD_DRAW = '        %golden = scalar.constant -1640531527 : i32\n        %mix_a = scalar.constant -2048144789 : i32\n        %mix_b = scalar.constant 2146121005 : i32\n        %mix_c = scalar.constant -2073254261 : i32\n        %c15_i32 = scalar.constant 15 : i32\n        %c16_i32 = scalar.constant 16 : i32\n        %c8_i32 = scalar.constant 8 : i32\n        %h0 = scalar.muli %seed, %golden : i32\n        %p0 = scalar.muli %position, %mix_a : i32\n        %h1 = scalar.xori %h0, %p0 : i32\n        %s1 = scalar.shrui %h1, %c16_i32 : i32\n        %h2 = scalar.xori %h1, %s1 : i32\n        %h3 = scalar.muli %h2, %mix_b : i32\n        %s2 = scalar.shrui %h3, %c15_i32 : i32\n        %h4 = scalar.xori %h3, %s2 : i32\n        %h5 = scalar.muli %h4, %mix_c : i32\n        %s3 = scalar.shrui %h5, %c16_i32 : i32\n        %h6 = scalar.xori %h5, %s3 : i32\n        %u24 = scalar.shrui %h6, %c8_i32 : i32\n        %uf = scalar.uitofp %u24 : i32 to f32\n        %scale24 = scalar.constant 5.9604644775390625e-08 : f32\n        %u = scalar.mulf %uf, %scale24 : f32\n        %target = scalar.mulf %u, %kept_total : f32\n        %chosen, %picked = scf.for %r = [%c0 to %kd step %c1](%acc = %zero_f : f32, %pick = %big : i32) -> (f32, i32) {{\n          %rr = index.assume %r [range(%r, 0, 63)] : index\n          %l = view.load %sv[%rr] : view<64xf32> -> f32\n          %id = view.load %si[%rr] : view<64xi32> -> i32\n          %d = scalar.subf %l, %mx : f32\n          %ds = scalar.mulf %d, %inv_t : f32\n          %w = scalar.expf<afn> %ds : f32\n          %next = scalar.addf %acc, %w : f32\n          %unset = scalar.cmpi eq, %pick, %big : i32\n          %hit = scalar.cmpf ogt, %next, %target : f32\n          %take = scalar.andi %unset, %hit : i1\n          %np = scf.select %take, %id, %pick : i32\n          scf.yield %next, %np : f32, i32\n        }}\n        %fallback = view.load %si[0] : view<64xi32> -> i32\n        %unset_final = scalar.cmpi eq, %picked, %big : i32\n        %row = scf.select %unset_final, %fallback, %picked : i32\n'
