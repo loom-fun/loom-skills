@@ -133,7 +133,7 @@ class PerfPrompts(unittest.TestCase):
         # each run of a multi-run step gets a fresh server (no state of run 1's identical texts: a prefix cache, ngram-mod's pool)
         for restart in ('serve_alone "$p1"', 'LSPEC=; llama_up "${p3:-}"', 'VLLM_MODE=; vllm_up on', 'GUFO_MODE=; gufo_up on'):
             self.assertIn(f'if [ "$i" -gt 1 ]; then {restart} || {{ rf=$i; break; }}; fi', sh)   # a failed restart: an ERROR, no cache entry
-        self.assertEqual(sh.count('[ -n "$rf" ] && {'), 4)
+        self.assertEqual(sh.count('step_failed "$out/'), 4)   # and the step's log loses the partial session
         for line in (x for x in sh.splitlines() if '"$B/perf.py"' in x and "--repeat-rows" in x):
             self.assertIn('${p2k:+--prompts-2k "$p2k"}', line)   # a slow model's prompt count, every engine alike
         decode = lambda prompts: tuple(p for p in prompts if "ctx" in p or p.startswith("Write a detailed"))
@@ -157,7 +157,17 @@ class PerfPrompts(unittest.TestCase):
         self.assertEqual(len({t.split("\n\n", 1)[1][:200] for t in dec}), PERF_2K_PROMPTS)   # different documents
         _, row = self.run_perf("--prompts-2k", "2")
         self.assertEqual(len(row["samples"]["decode_2k"]), 2)
+        self.assertEqual(row["prompt_set"], f"{PERF_PROMPT_SET}-2k2")   # another count, another label: pairs only with its own
         self.assertEqual([t for t in self.texts if "ctx2k" in t], dec[:2])   # the set's first two: a prefix of the full set
+
+    def test_perf_sends_the_pinned_texts(self):
+        """perf.py renders every decode text through prompt_set (what PromptTextPin hashes), not a copy of its own."""
+        self.run_perf()
+        short = [t for t in self.texts if t == prompt_set.ESSAY or "ctx2k" in t]
+        self.run_perf("--long", "--repeat-rows", "3")
+        long = [t for t in self.texts if t.endswith("] long") and t.startswith("[seed")]   # not the prefill rows (fresh nonces)
+        stub = lambda metric, nonce: f"[{nonce}] long"   # run_perf's bench_common.long_prompt
+        self.assertEqual(short + long, prompt_set.decode_prompts(f"seed {PERF_PROMPT_SET}", real_doc, stub))
 
     def test_seed_keeps_prefill_fresh(self):
         self.run_perf("--seed", "x")
@@ -241,6 +251,24 @@ class ABCompareCardValues(unittest.TestCase):
             m = json.load(open(out))["metrics"]
         self.assertIn("card", m["decode"])   # the short decode prompt is the same in every set
         self.assertNotIn("card", m["decode_2k"])   # the fixture card decoded clock texts
+
+    def test_card_value_pairs_only_with_the_jobs_label(self):
+        """A card measured with 4 decode_2k prompts and a slow model's job of 2 ("p4-2k2"): no card value for the 2k row."""
+        import subprocess
+        info = make_info.load_info(FIXTURE)
+        for sess in info["devices"]["radeon-r9700"]["performance"]["sessions"]:
+            sess["prompt_set"] = PERF_PROMPT_SET
+        with tempfile.TemporaryDirectory() as d:
+            card = os.path.join(d, "info.json")
+            json.dump(info, open(card, "w"))
+            for label, has in ((PERF_PROMPT_SET, True), (prompt_set.row_label(prompts_2k=2), False)):
+                row = {"label": "x", "kind": "loom", "prompt_set": label, "decode_tps": 50.0, "decode_tps_2k": 40.0}
+                for v in ("fun", "staging"):
+                    open(os.path.join(d, f"perf_{v}.jsonl"), "w").write(json.dumps(row) + "\n" + json.dumps({"session_end": v}) + "\n")
+                out = os.path.join(d, "r.json")
+                subprocess.run([sys.executable, os.path.join(ROOT, ".github", "scripts", "strix_ab_compare.py"), d, "--json", out,
+                                "--fun-info", card, "--gpu", "radeon-r9700"], check=True, capture_output=True)
+                self.assertEqual("card" in json.load(open(out))["metrics"]["decode_2k"], has, label)
 
 
 class FillConverges(unittest.TestCase):

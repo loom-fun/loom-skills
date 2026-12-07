@@ -200,7 +200,7 @@ class Methodology(unittest.TestCase):
         self.assertIn(f"`perf.py --repeat-rows {s['fast_repeat_rows']}`", self.MD)
         self.assertIn(f"every other model, and every other row, {s['normal']} sessions", self.MD.replace("\n   ", " "))
         self.assertEqual(s["repeat_rows"], ["decode_2k", "decode_32k", "prefill_8k"])
-        self.assertIn(f"published or expected decode below {s['slow_decode_tps']} tok/s: {s['slow_prompts_2k']}", self.MD.replace("\n   ", " "))
+        self.assertIn(f"published decode below {s['slow_decode_tps']} tok/s on the GPU: {s['slow_prompts_2k']}", self.MD.replace("\n   ", " "))
         self.assertIn("decode_2k, decode_32k and prefill_8k three times", self.MD.replace("\n   ", " "))
         self.assertIn(f"{self.M['sequential']['start_sessions_per_side']}+{self.M['sequential']['start_sessions_per_side']} sessions to "
                       f"{self.M['sequential']['extend_to']}+{self.M['sequential']['extend_to']}", self.MD)

@@ -22,7 +22,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), 
 sys.path.insert(0, os.path.join(ROOT, "skills", "loom-benchmark", "scripts", "card"))
 import card_lib  # noqa: E402
 from card_lib import registry  # noqa: E402
-from prompt_set import PERF_PROMPT_SET  # noqa: E402 (card_lib puts skills/loom-benchmark/scripts on the path)
+from prompt_set import is_current, row_set  # noqa: E402 (card_lib puts skills/loom-benchmark/scripts on the path)
 from make_info import c4_drafted, gate_finding, loom_sessions, read_rows  # noqa: E402
 
 ap = argparse.ArgumentParser()
@@ -65,8 +65,13 @@ if a.fun_info:
     card = {k: m.get("loom") for k, (m, _) in card_lib.card_metrics(card_lib.gpu_view(info, a.gpu)).items()}
     # a decode row of another perf.py prompt set decoded other texts (prompt_set.py): no like-for-like card value (a drafted 2k / 32k row
     # differs with its text, and sample_lib.degraded_rows would read that as a degraded runner)
+    # the label this job's rows logged (prompt_set.row_label: a slow model's "p4-2k2"): the card value pairs only with that label
+    job_sets = {row_set(r) for v in ("staging", "fun") if os.path.exists(f := os.path.join(o, f"perf_{v}.jsonl"))
+                for r in read_rows(f) if "session_end" not in r}
+    # several: no card value pairs; none (the job measured no decode row): a card value of the current set stands
+    keep = (lambda own: own in job_sets) if len(job_sets) == 1 else (lambda own: False) if job_sets else is_current
     for k, (own, _) in card_lib.row_prompt_sets(card_lib.gpu_view(info, a.gpu)).items():
-        if own != PERF_PROMPT_SET:
+        if not keep(own):
             card.pop(k, None)
     s4 = (card_lib.card_metrics(card_lib.gpu_view(info, a.gpu)).get("streams4") or ({}, None))[0]
     nc4 = os.path.join(o, "c4_staging.txt")

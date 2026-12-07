@@ -737,7 +737,10 @@ class SdkLoomTest(Base):
                 os.remove(os.path.join(d, f))
         p = os.path.join(d, "perf_staging.jsonl")   # drop the 32k rows: the job did not measure long context
         strip = lambda o: {k: strip(v) for k, v in o.items() if "32k" not in k} if isinstance(o, dict) else o
-        open(p, "w").write("".join(json.dumps(strip(json.loads(l))) + "\n" for l in open(p) if l.strip()))
+        # the job's rows decoded the current set too (strix_ab_compare pairs a card value only with the label the job's rows logged)
+        tag = lambda o: dict(o, prompt_set=PERF_PROMPT_SET) if "session_end" not in o else o
+        rows = [tag(strip(json.loads(l))) for l in open(p) if l.strip()]
+        open(p, "w").write("".join(json.dumps(r) + "\n" for r in rows))
         info = json.load(open(os.path.join(ROOT, "skills", "loom-benchmark", "scripts", "card", "test", "flint", "expected", "info.json")))
         for g in info.get("devices", {}).values():   # a card measured on the current prompt set: its decode rows are like for like
             for sess in (g.get("performance") or {}).get("sessions", []):

@@ -240,8 +240,8 @@ class KeyGaps(unittest.TestCase):
         self.assertIn(f"--workload gufoperf:1;prompts={PERF_PROMPT_SET} ", key("gufoperf:1+s"))
         self.assertIn("--workload llamac4@rocm.nodraft ", key("llamac4@rocm.nodraft"))
         slow = lambda step: bash_keys({}, {"name": "j"}, f"p2k=2; s='{step}'; bc_key llama.cpp-rocm b1 m c")   # a slow model's job
-        self.assertIn(f"--workload llama@rocm.np1:3;prompts={PERF_PROMPT_SET};prompts_2k=2 ", slow("llama@rocm.np1:3"))
-        self.assertIn(f"--workload llama@rocm.np1:3:long;prompts={PERF_PROMPT_SET} ", slow("llama@rocm.np1:3:long"))   # no 2k row
+        self.assertIn(f"--workload llama@rocm.np1:3;prompts={PERF_PROMPT_SET}-2k2 ", slow("llama@rocm.np1:3"))   # the label its rows log
+        self.assertIn(f"--workload gufoperf:1;prompts={PERF_PROMPT_SET} ", bash_keys({}, {"name": "j"}, "p2k=; rrows=3; s='gufoperf:1'; bc_key g b m c"))
         self.assertIn("--workload gufoc4d ", key("gufoc4d"))
         self.assertIn("BCOK=0", key("gufoperf:1", b="/nonexistent"))
 

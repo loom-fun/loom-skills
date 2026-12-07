@@ -45,7 +45,8 @@ Completion tokens: every timed decode request logs the tokens it generated (out[
                     `--seed clock`: every prompt with a fresh clock nonce (opt-in;
                     its rows pair with nothing). A row logs its set in out["prompt_set"].
 --prompts-2k N    decode_2k prompts per run (default PERF_2K_PROMPTS): a slow model's job runs fewer (methodology rule 5, job
-                    "prompts_2k" from card_lib.sampling_plan), every engine of the job alike
+                    "prompts_2k" from card_lib.prompts_2k), every engine of the job alike; the row's prompt_set
+                    names the count ("p4-2k2"): it pairs only with rows of that count
 --decode-32k-tokens N  tokens generated after the 32k document (default 128, the workload every card row and its
                     llama.cpp baseline use: a diagnostic only, a card row must keep 128)
 Warm-up (untimed, logged as warmup_decode_tps): the timed decode request itself with another nonce, so every path
@@ -80,7 +81,7 @@ import requests
 
 from bench_common import acceptance_between, doc, long_prompt, perf_metrics, server_draft_counters, stream, thinking_extra
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # prompt_set.py beside this script, also when run by path (runpy)
-from prompt_set import DECODE_2K, ESSAY, PERF_2K_PROMPTS, PERF_PROMPT_SET, decode_2k_prompt  # noqa: E402
+from prompt_set import DECODE_2K, ESSAY, PERF_2K_PROMPTS, PERF_PROMPT_SET, decode_2k_prompt, count_2k, decode_32k_prompt, row_label  # noqa: E402
 
 
 def decode_context_sizes(value):
@@ -176,7 +177,8 @@ if a.sampling:
 CLOCK = a.seed == "clock"
 nonce = str(time.time()) if CLOCK else f"seed {a.seed or PERF_PROMPT_SET}"   # the decode prompts' nonce
 pnonce = str(time.time())   # the prefill prompts': always fresh (a fixed prefill text would be served from a prefix cache)
-out["prompt_set"] = "clock" if CLOCK else a.seed or PERF_PROMPT_SET
+N2K = count_2k(a.prompts_2k, a.repeat_rows)   # decode_2k prompts of this run
+out["prompt_set"] = "clock" if CLOCK else row_label(a.seed or PERF_PROMPT_SET, a.prompts_2k, a.repeat_rows)   # "p4", or "p4-2k2" (2 prompts)
 # warm-up (untimed): the first timed request's own shape, another nonce (no prefix-cache hit on the timed prompt)
 out["warmup_decode_tps"] = round(run(f"[warm-up {nonce}] " + ESSAY, 300)[2], 2)
 
@@ -285,7 +287,7 @@ elif a.long:
                 out.setdefault("samples", {})["prefill_8k"] = [round(x, 1) for x in tps]
             print(out["prefill_long"][-1], flush=True)
     out["decode_tps_32k"] = long_request("decode_tps_32k", repeats, "decode_tps_32k", "decode_32k",
-                                         lambda i: long_prompt("decode_tps_32k", nonce if i == 0 else f"{nonce}.{i}"),
+                                         lambda i: decode_32k_prompt(i, nonce, long_prompt),
                                          lambda c: decode("decode_tps_32k", c, a.decode_32k_tokens))
     if out["decode_tps_32k"] is not None:
         out["decode_tps_32k"] = round(out["decode_tps_32k"], 2)
@@ -301,7 +303,7 @@ else:
                                "min": round(pps[0], 1), "max": round(pps[-1], 1), "n": len(pps)})
     out["decode_tps_2k"] = repeats("decode_tps_2k", "decode_2k",
                                    lambda i: decode_2k_prompt(i % len(DECODE_2K), nonce if i < len(DECODE_2K) else f"{nonce}.{i // len(DECODE_2K)}", doc),
-                                   lambda c: decode("decode_tps_2k", c, 256), max(a.prompts_2k, a.repeat_rows))
+                                   lambda c: decode("decode_tps_2k", c, 256), N2K)
     if out["decode_tps_2k"] is not None:
         out["decode_tps_2k"] = round(out["decode_tps_2k"], 2)
 for k, v in list(out.items()):

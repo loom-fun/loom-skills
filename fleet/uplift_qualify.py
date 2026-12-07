@@ -37,6 +37,13 @@ import sdk_package
 import sdk_pin
 
 
+def rows_prompt_set(perf):
+    """The prompt set the perf.py rows at PERF decoded (prompt_set.row_set): "mixed" for several (make_info.py's label for such a session:
+    its rows pair with no single set); None without rows."""
+    sets = {row_set(r) for r in read_rows(perf) if "session_end" not in r} if perf.exists() else set()
+    return None if not sets else sets.pop() if len(sets) == 1 else "mixed"
+
+
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
@@ -877,9 +884,8 @@ def cmd_collect(args):
         validate_preset(out, request)
         runner, gates, metrics = compare(request, out, args.job_dir)
         perf = out / "perf_staging.jsonl"   # the decode texts the candidate's rows decoded (prompt_set.py; a set uplift_publish.py records)
-        sets = {row_set(r) for r in read_rows(perf) if "session_end" not in r} if perf.exists() else set()
-        if sets:   # several: "mixed", the label make_info.py gives such a session (its rows pair with no single set)
-            request["prompt_set"] = sets.pop() if len(sets) == 1 else "mixed"
+        if (pset := rows_prompt_set(perf)) is not None:
+            request["prompt_set"] = pset
         candidate = args.job_dir / "staging/pkg"
         candidate_programs = (out / "programs_sha256_staging.txt").read_text(encoding="utf-8").strip()
         if card_lib.programs_sha256(candidate) != candidate_programs or not candidate_programs:

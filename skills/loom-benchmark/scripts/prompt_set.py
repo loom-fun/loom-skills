@@ -3,7 +3,8 @@ cache key), make_info.py (a session's prompt set; copy_baselines) and evidence_f
 
 A perf.py decode prompt is the fixed text of PERF_PROMPT_SET (its nonce "seed p4"), so every run of every
 engine, build, session and sampling mode decodes the same texts and drafting acceptance compares like for like (methodology rule 5).
-A row logs its set in "prompt_set"; a row without one (before the set existed) decoded a fresh clock-nonce text: "clock".
+A row logs its set in "prompt_set" (row_label: a run of fewer decode_2k prompts, a slow model's, is "p4-2k2", a set of its own that pairs
+only with rows of that count); a row without one (before the set existed) decoded a fresh clock-nonce text: "clock".
 The set's name is pinned to the texts it renders (tests/test_prompt_set.py PromptTextPin: a hash of decode_prompts()): change a text,
 an instruction, a document or the order, and the test fails until the name is bumped (stored rows of the old set are then re-measured).
 """
@@ -39,11 +40,33 @@ def decode_2k_prompt(i, nonce, doc):
     return f"[{nonce} ctx2k-{i}] {DECODE_2K[i][0]}\n\n" + decode_2k_text(i, doc)
 
 
+def decode_32k_prompt(i, nonce, long_prompt):
+    """decode_32k repeat i's prompt under NONCE (long_prompt: bench_common.long_prompt)."""
+    return long_prompt("decode_tps_32k", nonce if i == 0 else f"{nonce}.{i}")
+
+
 def decode_prompts(nonce, doc, long_prompt, repeats=3):
     """Every decode text of the set under NONCE, in order: the short prompt, the decode_2k prompts and the decode_32k prompts of REPEATS
-    repeats (perf.py's nonce, nonce.1, ...): what the set's name pins."""
+    repeats: what the set's name pins (perf.py renders each through these functions)."""
     return [ESSAY] + [decode_2k_prompt(i, nonce, doc) for i in range(len(DECODE_2K))] + \
-        [long_prompt("decode_tps_32k", nonce if i == 0 else f"{nonce}.{i}") for i in range(repeats)]
+        [decode_32k_prompt(i, nonce, long_prompt) for i in range(repeats)]
+
+
+def count_2k(prompts_2k=None, repeat_rows=1):
+    """decode_2k prompts of a perf.py run (--prompts-2k, default PERF_2K_PROMPTS; at least --repeat-rows)."""
+    return max(prompts_2k or PERF_2K_PROMPTS, repeat_rows or 1)
+
+
+def row_label(name=PERF_PROMPT_SET, prompts_2k=None, repeat_rows=1):
+    """The "prompt_set" a perf.py run logs (and its baseline cache key names): NAME, with "-2kN" when the run decodes N != PERF_2K_PROMPTS
+    decode_2k prompts (a median of another count is another statistic: it pairs only with rows of the same count)."""
+    n = count_2k(prompts_2k, repeat_rows)
+    return name if n == PERF_2K_PROMPTS else f"{name}-2k{n}"
+
+
+def is_current(label):
+    """LABEL is a row label of the current set (any decode_2k count): not stale, though it pairs only with its own label."""
+    return label == PERF_PROMPT_SET or (label or "").startswith(PERF_PROMPT_SET + "-2k")
 
 
 def row_set(row):
