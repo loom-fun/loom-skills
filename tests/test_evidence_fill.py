@@ -130,6 +130,8 @@ class EvidenceFill(unittest.TestCase):
         gufo = {"baseline": {"name": "Gufo", "version": "0.40.0 (37f2000)"},
                 "session": {"metrics": {"decode": {"baseline": 50.0}, "streams4": {"baseline": 100.0}}}}
         perf.setdefault("baselines", {})["gufo"] = gufo
+        self.assertNotIn("gufoperf:0.40.0 (37f2000)", evidence_fill.from_info(info, "radeon-r9700", sha, 2))   # clock texts: measured again
+        gufo["session"]["prompt_set"] = evidence_fill.PERF_PROMPT_SET
         got = evidence_fill.from_info(info, "radeon-r9700", sha, 2)
         self.assertIn("gufoperf:0.40.0 (37f2000)", got)
         self.assertNotIn("gufo_c4:0.40.0 (37f2000)", got)   # undrafted only
@@ -144,6 +146,10 @@ class EvidenceFill(unittest.TestCase):
         perf = info["devices"]["radeon-r9700"]["performance"]
         sha = perf["sessions"][0]["programs_sha256"]
         perf["baseline"] = {"name": "vLLM", "version": "vllm/0.11.0", "args": "--max-model-len 32768"}
+        got = evidence_fill.from_info(info, "radeon-r9700", sha, 2)
+        self.assertNotIn("vllm:0.11.0", got)   # the fixture's decode rows decoded clock texts: measured again
+        for s in perf["sessions"]:
+            s["prompt_set"] = evidence_fill.PERF_PROMPT_SET
         got = evidence_fill.from_info(info, "radeon-r9700", sha, 2)
         self.assertIn("vllm:0.11.0", got)
         self.assertNotIn("llama_rocm:b1374", got)

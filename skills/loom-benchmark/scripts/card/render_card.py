@@ -28,7 +28,7 @@ from card_lib import (DEFAULT_GPU, gpu_spec, bench_setup, power_limit_text, FEAT
                       TIMED, PRELOAD_FLAG, preload_mode, card_gpus, card_metrics, derived_tags, beyond_context, gate_applies, generator_commit, gpu_context, gpu_memory, recorded_quick_start, serves,
                       gpu_view, has_results, has_runner, load_info, load_json, load_package, metric_applies, native_context, over_context,
                       package_facts, programs_sha256, require_valid, stale_metrics, with_gate_features, sampling_gate_failures, historical_xsj_gate, xsj_enabled,
-                      GREEDY_OF, SAMPLED, SAMPLED_KEYS, like_for_like)
+                      GREEDY_OF, SAMPLED, SAMPLED_KEYS, like_for_like, row_prompt_sets)
 from sampling_setting import sampling_name, sampling_text  # noqa: E402
 from matched_spec import TIE_BAND, classification  # noqa: E402
 from sdk_pin import sdk_at_least  # noqa: E402
@@ -180,13 +180,18 @@ def margin(loom, base):
     return f"{round((loom / base - 1) * 100):+d} %"
 
 
-def margin_baseline(key, metric, base, extra):
-    """The displayed row's baseline; additional backends never replace its raw evidence."""
+def margin_baseline(key, metric, base, extra, sets=None):
+    """The displayed row's baseline; additional backends never replace its raw evidence. SETS: (Loom value's, baseline value's) perf.py
+    prompt set of a row whose text depends on it (card_lib.row_prompt_sets): a baseline value of another set than the Loom row's is no margin."""
     value = metric.get("baseline")
+    if sets and sets[1] != sets[0]:
+        value = None
     if base["name"] != "llama.cpp":
         return value   # safetensors cards retain their vLLM baseline
     vulkan = extra.get("vulkan") or {}
     vk = ((vulkan.get("session") or {}).get("metrics") or {}).get(key, {}).get("baseline")
+    if sets and ((vulkan.get("session") or {}).get("prompt_set") or "clock") != sets[0]:
+        vk = None
     values = [v for v in (value, vk) if valid_rate(v)]
     return max(values, default=None)
 
@@ -759,6 +764,7 @@ def perf_section(L, info, facts, feats, d, g, here, ctx):
     notes = []
     roof = (view.get("roofline") or {}).get("metrics") or {}
     stale = stale_metrics(view, here, kind, feats)
+    psets = row_prompt_sets(view)
     # Additional llama.cpp backends contribute to the best llama.cpp margin. Other engines have their own margins.
     extra = dict(sorted((perf.get("baselines") or {}).items(), key=lambda kv: kv[1]["baseline"]["name"] != "llama.cpp"))   # llama.cpp backends first
     # methodology rule 20: an engine shows only when it ran this card's weights (its own model file of the card's GGUF quant)
@@ -820,7 +826,7 @@ def perf_section(L, info, facts, feats, d, g, here, ctx):
             if over100 and ABOVE not in above:
                 above.append(ABOVE)
             ratio = pct(m.get("loom"), ceiling) + (f" {ABOVE}" if over100 else "")
-            comparison = margin(m.get("loom"), margin_baseline(key, m, base, extra))
+            comparison = margin(m.get("loom"), margin_baseline(key, m, base, extra, psets.get(key)))
             cells = [comparison, ratio] if bname == "llama.cpp" else [ratio, comparison]
             cells.extend(margin(m.get("loom"), max((v for v in (x.get(key, {}).get("baseline") for x in ms) if valid_rate(v)), default=None))
                          for ms in configs.values())

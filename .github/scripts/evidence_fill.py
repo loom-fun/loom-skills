@@ -75,7 +75,12 @@ def from_info(info, gpu, programs, need_sessions, drafts=True, gufo_drafts=True)
     # a decode row of another perf.py prompt set (prompt_set.py) is re-measured: its texts pair with nothing this job decodes
     sets = card_lib.row_prompt_sets(view)
     stale.update({k: f"prompt set {own}" for k, (own, _) in sets.items() if own != PERF_PROMPT_SET})
-    old_base = any(b != PERF_PROMPT_SET for k, (_, b) in sets.items() if (shown.get(k, ({}, None))[0].get("baseline") is not None))
+    # the main baseline (llama.cpp ROCm or vLLM) stands only when every such row with a Loom value has a value of the current set: a value
+    # of another set, or none (copy_baselines dropped it; a cache hit restores a cell the engine cannot run at no cost), is measured
+    main_ok = all(b == PERF_PROMPT_SET for k, (_, b) in sets.items() if shown[k][0].get("loom") is not None)
+
+    def set_ok(session):   # an additional backend's stored session (Vulkan, Gufo): its decode rows decoded the current set
+        return (session.get("prompt_set") or "clock") == PERF_PROMPT_SET or not any(k in PROMPT_METRICS for k in session.get("metrics") or {})
     over = {k for s in sessions for k in (s.get("over_context") or {})}   # refused by the server at this GPU's context: nothing to measure
 
     def rows(keys):
@@ -91,22 +96,20 @@ def from_info(info, gpu, programs, need_sessions, drafts=True, gufo_drafts=True)
         out["c4"] = "card: streams4 on these programs (the shipped preset)"
     base = perf.get("baseline") or {}
     # a stored baseline session stands for every row it ran (a cell it could not run, e.g. beyond llama.cpp's context, stays as recorded)
-    if base.get("name") == "llama.cpp" and base.get("version") and not old_base and any(m.get("baseline") is not None for m, _ in shown.values()):
+    if base.get("name") == "llama.cpp" and base.get("version") and main_ok and any(m.get("baseline") is not None for m, _ in shown.values()):
         out["llama_rocm:" + base["version"].split("/")[-1]] = f"card: llama.cpp {base['version']} rows (rule 17)"
     if base.get("name") == "llama.cpp" and base.get("version") and (s4.get("baseline_drafting") or not drafts):   # 4 streams both ways (rule 4)
         out["llama_rocm_c4:" + base["version"].split("/")[-1]] = f"card: llama.cpp {base['version']} 4 streams (rule 4)"
-    if base.get("name") == "vLLM" and base.get("version") and any(m.get("baseline") is not None for m, _ in shown.values()):
+    if base.get("name") == "vLLM" and base.get("version") and main_ok and any(m.get("baseline") is not None for m, _ in shown.values()):
         # a safetensors card's vLLM rows (1-stream and its undrafted 4 streams, methodology rule 15) stand for the vLLM release they ran
         out["vllm:" + base["version"].split("/")[-1]] = f"card: vLLM {base['version']} rows (rule 17)"
     vk = (perf.get("baselines") or {}).get("vulkan") or {}
-    if (vk.get("baseline") or {}).get("version") and vk.get("session", {}).get("metrics"):
+    if (vk.get("baseline") or {}).get("version") and vk.get("session", {}).get("metrics") and set_ok(vk["session"]):
         out["llama_vulkan:" + vk["baseline"]["version"].split("/")[-1]] = f"card: llama.cpp {vk['baseline']['version']} rows (rule 17)"
         if vk["session"]["metrics"].get("streams4", {}).get("baseline_drafting") or not drafts:
             out["llama_vulkan_c4:" + vk["baseline"]["version"].split("/")[-1]] = f"card: llama.cpp {vk['baseline']['version']} 4 streams (rule 4)"
     gf = (perf.get("baselines") or {}).get("gufo") or {}   # the Gufo column: its rows stand for the Gufo release they were measured with
-    gf_set = (gf.get("session") or {}).get("prompt_set") or "clock"
-    if (gf.get("baseline") or {}).get("version") and (gf.get("session") or {}).get("metrics") and (
-            gf_set == PERF_PROMPT_SET or not any(k in PROMPT_METRICS for k in gf["session"]["metrics"])):
+    if (gf.get("baseline") or {}).get("version") and (gf.get("session") or {}).get("metrics") and set_ok(gf["session"]):
         out["gufoperf:" + gf["baseline"]["version"]] = f"card: Gufo {gf['baseline']['version']} rows (rule 17)"
         if gf["session"]["metrics"].get("streams4", {}).get("baseline_drafting") or not gufo_drafts:   # 4 streams both ways (rule 4)
             out["gufo_c4:" + gf["baseline"]["version"]] = f"card: Gufo {gf['baseline']['version']} 4 streams (rule 4)"

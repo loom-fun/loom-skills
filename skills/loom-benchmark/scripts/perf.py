@@ -139,7 +139,7 @@ class OverContext(Exception):
     """The server refused the prompt with HTTP 400: longer than its context."""
 
 
-LAST_CACHED = [None]   # the last client-timed request's usage.prompt_tokens_details.cached_tokens (None: not reported)
+LAST_CACHED = [None]   # the last request's reused prompt tokens: usage.prompt_tokens_details.cached_tokens, llama.cpp timings.cache_n (None: not reported)
 
 
 def run(content, max_tokens):
@@ -160,10 +160,12 @@ def run(content, max_tokens):
         return s["prompt_tokens"], s["prompt_tokens"] / s["ttft"], s["decode_tps"], s["tokens"]
     d = r.json()
     t = d["timings"]
+    LAST_CACHED[0] = t.get("cache_n")   # llama.cpp: the prompt tokens its cache served
     return t["prompt_n"], t["prompt_per_second"], t["predicted_per_second"], d["usage"]["completion_tokens"]
 
 
 ESSAY = "Write a detailed 300-word essay about the history of the printing press."
+ESSAY_RUN = ESSAY if a.run == 1 else f"[run {a.run}] " + ESSAY   # the short decode prompt of run K: run 1 keeps the plain essay (every card's row)
 out = {"label": a.label, "kind": a.kind, "time": time.strftime("%Y-%m-%d %H:%M:%S"), "thinking": a.thinking}
 if a.sampling:
     out["sampling"] = a.sampling
@@ -185,6 +187,8 @@ def decode(key, content, max_tokens):
         prompt_tokens, _, dtps, n = run(prompt, max_tokens)
         if LAST_CACHED[0] is not None:
             out.setdefault("cached_tokens", {}).setdefault(key, []).append(LAST_CACHED[0])
+            if LAST_CACHED[0] > 0:
+                print(f"WARNING: {key}: the server reused {LAST_CACHED[0]} cached prompt tokens (the text may not be run {a.run}'s fresh decode)", flush=True)
         after = server_draft_counters(U) if before else {}
         out.setdefault("completion_tokens", {}).setdefault(key, []).append(n)
         if a.decode_ctx:
@@ -274,7 +278,7 @@ elif a.long:
     if out["decode_tps_32k"] is not None:
         out["decode_tps_32k"] = round(out["decode_tps_32k"], 2)
 else:
-    out["decode_tps"] = decode("decode_tps", ESSAY, 300)
+    out["decode_tps"] = decode("decode_tps", ESSAY_RUN, 300)
     if not a.sampling:
         out["prefill"] = []
     for n in () if a.sampling else (1000, 2000):  # short prefills are noisy (scheduling, clocks): median of a.repeats fresh-nonce runs

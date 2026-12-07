@@ -1098,7 +1098,7 @@ import json; r=json.loads(open('$out/${capture_kind}_${p1}_$sc.req.json').read()
       cp "$out/llamacpp_args$bkt.txt" "$out/llamacpp_args$bkt.n$nm.txt" 2>/dev/null   # the arguments of THIS n-max (the plain file is overwritten per server start)
       step "llama.cpp$bkt n-max $nm perf x $p1 ${p2:-} (thinking $TH${SN:+, sampling $SN})"
       for i in $(seq 1 "$p1"); do
-        (cd "$out" && "$T" "$B/perf.py" "$lurl" "llamacpp${bkt}-n$nm" --kind llama --no-campaign --thinking "$TH" --repeat-rows "$rrows" --log "$lf" "${SA[@]}" ${p2:+--long} | tail -1)
+        (cd "$out" && "$T" "$B/perf.py" "$lurl" "llamacpp${bkt}-n$nm" --kind llama --no-campaign --run "$i" --thinking "$TH" --repeat-rows "$rrows" --log "$lf" "${SA[@]}" ${p2:+--long} | tail -1)
         echo "{\"session_end\": \"llamacpp$bkt-n$nm\"}" >> "$out/$lf"   # each llama.cpp run is a session (the server stays up): make_info.py perf takes the median of the runs
       done
       [ -z "${p2:-}" ] && [ -z "$SN" ] && "$T" "$here/.github/scripts/llama_decode.py" "$lurl" 2 --think "$TH" --log "$out/tps_llamacpp${bkt}_n$nm.jsonl"
@@ -1116,7 +1116,7 @@ print('llamacpp$bkt n-max $nm', k, [x.get(k) for x in r if x.get(k)], 'median', 
       fi
       step "vllm perf x $p1 ${p2:-} (thinking $TH${SN:+, sampling $SN})"
       for i in $(seq 1 "$p1"); do
-        (cd "$out" && timeout 3600 "$T" "$B/perf.py" "$vurl" vllm --kind vllm --model vllm-card --no-campaign --thinking "$TH" --repeat-rows "$rrows" --log "${SD}perf_vllm_n$p1.jsonl" "${SA[@]}" ${p2:+--long} | tail -1)
+        (cd "$out" && timeout 3600 "$T" "$B/perf.py" "$vurl" vllm --kind vllm --model vllm-card --no-campaign --run "$i" --thinking "$TH" --repeat-rows "$rrows" --log "${SD}perf_vllm_n$p1.jsonl" "${SA[@]}" ${p2:+--long} | tail -1)
         echo "{\"session_end\": \"vllm\"}" >> "$out/${SD}perf_vllm_n$p1.jsonl"
       done
       res[$s]=$("$T" -c "
@@ -1138,7 +1138,7 @@ print('vllm', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
       bc_snap "${SD}perf_gufo.jsonl"
       step "gufo perf x $p1 ${p2:-} (thinking $TH${SN:+, sampling $SN})"
       for i in $(seq 1 "$p1"); do
-        (cd "$out" && timeout 3600 "$T" "$B/perf.py" "$gurl" gufo --kind gufo --model gufo-card --no-campaign --thinking "$TH" --repeat-rows "$rrows" --log "${SD}perf_gufo.jsonl" "${SA[@]}" ${p2:+--long} | tail -1)
+        (cd "$out" && timeout 3600 "$T" "$B/perf.py" "$gurl" gufo --kind gufo --model gufo-card --no-campaign --run "$i" --thinking "$TH" --repeat-rows "$rrows" --log "${SD}perf_gufo.jsonl" "${SA[@]}" ${p2:+--long} | tail -1)
         echo "{\"session_end\": \"gufo\"}" >> "$out/${SD}perf_gufo.jsonl"
         curl -sf "$gurl/metrics" > "$out/gufo_metrics_on_$(date +%s).txt" 2>/dev/null
       done

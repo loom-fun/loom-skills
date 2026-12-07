@@ -758,7 +758,8 @@ def card_metrics(info):
 
 def row_prompt_sets(info):
     """{metric: (Loom value's prompt set, baseline value's prompt set)} of the card values of prompt_set.PROMPT_METRICS (card_metrics): a session
-    without "prompt_set" decoded clock-nonce texts ("clock"); a baseline copied from another job carries its own (baseline_from.prompt_set)."""
+    without "prompt_set" decoded clock-nonce texts ("clock"); a baseline copied from another job carries its own (baseline_from.prompt_set);
+    None: the row has no baseline value."""
     from prompt_set import PROMPT_METRICS
     sessions = (single(info).get("performance") or {}).get("sessions", [])
     out = {}
@@ -766,7 +767,7 @@ def row_prompt_sets(info):
         if k in PROMPT_METRICS:
             own = sessions[i].get("prompt_set") or "clock"
             bf = m.get("baseline_from")
-            out[k] = (own, (bf.get("prompt_set") or "clock") if bf else own)
+            out[k] = (own, None if m.get("baseline") is None else (bf.get("prompt_set") or "clock") if bf else own)
     return out
 
 

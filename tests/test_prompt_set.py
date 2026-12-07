@@ -63,6 +63,18 @@ class PerfPrompts(unittest.TestCase):
         self.assertFalse(set(p for p in p1 if "ctx" in p) & set(p for p in p2 if "ctx" in p))
         self.assertEqual(row["prompt_set"], PERF_PROMPT_SET)
 
+    def test_run_k_short_prompt_and_cache_warning(self):
+        p2, row = self.run_perf("--run", "2")
+        self.assertIn("[run 2]", p2[1])   # the short decode prompt (after the warm-up) of run 2 is its own
+        self.assertEqual(row["cached_tokens"]["decode_tps"], [3])
+
+    def test_baseline_engines_get_the_run_index(self):
+        sh = open(os.path.join(ROOT, ".github", "scripts", "devlab_perf.sh")).read()
+        for kind in ("--kind llama", "--kind vllm", "--kind gufo"):
+            line = next(x for x in sh.splitlines() if '"$B/perf.py"' in x and kind in x)
+            self.assertIn('--run "$i"', line, kind)
+        self.assertIn('seedargs=(--run "$i")', sh)
+
     def test_clock_is_opt_in(self):
         _, row = self.run_perf("--seed", "clock")
         self.assertEqual(row["prompt_set"], "clock")
@@ -71,10 +83,10 @@ class PerfPrompts(unittest.TestCase):
 class CopyBaselines(unittest.TestCase):
     def test_another_sets_value_is_not_copied(self):
         old = make_info.load_info(FIXTURE)
-        metrics = {"decode": {"loom": 1.0}, "decode_2k": {"loom": 1.0}}
+        metrics = {"prefill_2k": {"loom": 1.0}, "decode_2k": {"loom": 1.0}}
         with contextlib.redirect_stdout(io.StringIO()) as out:
             make_info.copy_baselines(metrics, old, "radeon-r9700", PERF_PROMPT_SET)   # the fixture's sessions decoded clock texts
-        self.assertIsNotNone(metrics["decode"].get("baseline"))
+        self.assertIsNotNone(metrics["prefill_2k"].get("baseline"))
         self.assertIsNone(metrics["decode_2k"].get("baseline"))
         self.assertIn("decode_2k not copied", out.getvalue())
         same = {"decode_2k": {"loom": 1.0}}
@@ -89,6 +101,37 @@ class CopyBaselines(unittest.TestCase):
             metrics = {"decode_32k": {"loom": 1.0, "baseline": 2.0}}
             make_info.cached_baseline_from(metrics, hits, "llama.cpp-rocm")
             self.assertEqual(metrics["decode_32k"]["baseline_from"]["prompt_set"], PERF_PROMPT_SET)   # a long hit still covers the long row
+
+
+class Margins(unittest.TestCase):
+    def test_margin_uses_same_set_values_only(self):
+        import render_card
+        base = {"name": "llama.cpp"}
+        extra = {"vulkan": {"session": {"metrics": {"decode_2k": {"baseline": 90.0}}, "prompt_set": PERF_PROMPT_SET}}}
+        m = {"loom": 100.0, "baseline": 80.0}
+        self.assertEqual(render_card.margin_baseline("decode_2k", m, base, extra, (PERF_PROMPT_SET, PERF_PROMPT_SET)), 90.0)
+        self.assertEqual(render_card.margin_baseline("decode_2k", m, base, extra, (PERF_PROMPT_SET, "clock")), 90.0)   # ROCm of another set dropped
+        extra["vulkan"]["session"]["prompt_set"] = "clock"
+        self.assertIsNone(render_card.margin_baseline("decode_2k", m, base, extra, (PERF_PROMPT_SET, "clock")))
+        self.assertEqual(render_card.margin_baseline("decode_2k", m, {"name": "vLLM"}, {}, ("clock", "clock")), 80.0)
+
+
+class FillCountsADroppedBaseline(unittest.TestCase):
+    def test_missing_baseline_is_measured(self):
+        sys.path.insert(0, os.path.join(ROOT, ".github", "scripts"))
+        import evidence_fill
+        info = make_info.load_info(FIXTURE)
+        view = info["devices"]["radeon-r9700"]
+        sha = view["performance"]["sessions"][0]["programs_sha256"]
+        for s in view["performance"]["sessions"]:
+            s["prompt_set"] = PERF_PROMPT_SET
+        self.assertIn("llama_rocm:b1374", evidence_fill.from_info(info, "radeon-r9700", sha, 2))
+        for s in view["performance"]["sessions"]:
+            if "decode_2k" in s["metrics"]:
+                s["metrics"]["decode_2k"]["baseline"] = None   # copy_baselines dropped it (another set)
+        got = evidence_fill.from_info(info, "radeon-r9700", sha, 2)
+        self.assertNotIn("llama_rocm:b1374", got)
+        self.assertIn("perf", got)
 
 
 if __name__ == "__main__":

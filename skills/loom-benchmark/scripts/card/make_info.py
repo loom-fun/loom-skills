@@ -611,8 +611,15 @@ def cmd_build(a):
             if perf.get("merge") and prev:   # perf --metrics on a further backend: those rows replace the stored session's, each naming its job
                 rows = {k: dict(m, baseline_from=m.get("baseline_from") or {"date": sess["date"], "source": sess["source"]}) for k, m in sess["metrics"].items()}
                 differs = merged_differs(prev["baseline"].get("differs") or [], perf["baseline"].get("differs") or [])
-                st["baselines"][perf["backend"]] = {"baseline": dict(prev["baseline"], **({"differs": differs} if differs else {})),
-                                                    "session": dict(prev["session"], metrics={**prev["session"]["metrics"], **rows})}
+                merged = dict(prev["session"], metrics={**prev["session"]["metrics"], **rows})
+                # the session's prompt set covers its decode rows: rows of another set merged in make it "mixed" (evidence_fill re-measures it whole)
+                old_set, new_set = prev["session"].get("prompt_set") or "clock", sess.get("prompt_set") or "clock"
+                kept = [k for k in prev["session"]["metrics"] if k in PROMPT_METRICS and k not in rows]
+                pset = new_set if not kept else old_set if old_set == new_set or not any(k in PROMPT_METRICS for k in rows) else "mixed"
+                merged.pop("prompt_set", None)
+                if pset != "clock":
+                    merged["prompt_set"] = pset
+                st["baselines"][perf["backend"]] = {"baseline": dict(prev["baseline"], **({"differs": differs} if differs else {})), "session": merged}
             else:
                 st["baselines"][perf["backend"]] = {"baseline": perf["baseline"], "session": sess}
         elif perf.get("merge"):   # the main baseline's rows re-measured alone (perf --merge-rows)
@@ -1171,8 +1178,11 @@ def merge_baseline_rows(st, perf, sess, path):
             continue
         row = {f: v for f, v in st["sessions"][i]["metrics"][k].items()
                if f not in ("baseline", "baseline_runs", "baseline_drafting", "baseline_alternative", "baseline_from")}
+        bf = m.get("baseline_from") or {"date": sess["date"], "source": sess["source"]}   # a row restored from the baseline cache names its cached run
+        if k in PROMPT_METRICS and "prompt_set" not in bf:
+            bf = dict(bf, prompt_set=sess.get("prompt_set") or "clock")
         row.update({f: m[f] for f in ("baseline", "baseline_runs", "baseline_drafting", "baseline_alternative") if m.get(f) is not None},
-                   baseline_from=m.get("baseline_from") or {"date": sess["date"], "source": sess["source"]})   # a row restored from the baseline cache names its cached run
+                   baseline_from=bf)
         st["sessions"][i] = dict(st["sessions"][i], metrics={**st["sessions"][i]["metrics"], k: row})
 
 
@@ -1316,7 +1326,7 @@ def cmd_perf(a):
     samp = sampled_inputs(a)
     loom_rows += samp["loom"]
     llama_rows += samp["llama"]
-    psets = {row_set(r) for r in (loom_rows or llama_rows) if "session_end" not in r}   # the decode texts of the session's rows (prompt_set.py)
+    psets = {row_set(r) for r in loom_rows + llama_rows if "session_end" not in r}   # the decode texts of the session's rows (prompt_set.py)
     pset = psets.pop() if len(psets) == 1 else "mixed" if psets else "clock"
     ls, lcount, lacc = loom_sessions(loom_rows, a.c4_loom, a.c4_loom_sampled)
     bs, bcount, _ = loom_sessions(llama_rows, a.c4_llama, a.c4_llama_sampled)

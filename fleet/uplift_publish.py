@@ -167,6 +167,7 @@ def candidate_evidence(record):
         evidence["performance"] = {"session": {"date": timestamp[:10] if timestamp else None,
                                                 "source": source, "programs_sha256": digest,
                                                 "aggregate": "median", "metrics": metrics,
+                                                "prompt_set": "uplift",   # perf.py --seed per session (devlab_perf.sh uplift): not the card set
                                                 "runs": {"decode_prefill": record.get("metric_sessions"),
                                                          "streams4": record.get("streams4_sessions")}}}
     return evidence
