@@ -611,14 +611,12 @@ def cmd_build(a):
             if perf.get("merge") and prev:   # perf --metrics on a further backend: those rows replace the stored session's, each naming its job
                 rows = {k: dict(m, baseline_from=m.get("baseline_from") or {"date": sess["date"], "source": sess["source"]}) for k, m in sess["metrics"].items()}
                 differs = merged_differs(prev["baseline"].get("differs") or [], perf["baseline"].get("differs") or [])
-                merged = dict(prev["session"], metrics={**prev["session"]["metrics"], **rows})
-                # the session's prompt set covers its decode rows: rows of another set merged in make it "mixed" (evidence_fill re-measures it whole)
+                # the session's prompt set covers its decode rows: merged rows of another set replace the previous ones, and the previous
+                # session's decode rows of the old set are dropped (re-measured by the next fill), so a backend session never mixes two sets
                 old_set, new_set = prev["session"].get("prompt_set") or "clock", sess.get("prompt_set") or "clock"
-                kept = [k for k in prev["session"]["metrics"] if k in PROMPT_METRICS and k not in rows]
-                pset = new_set if not kept else old_set if old_set == new_set or not any(k in PROMPT_METRICS for k in rows) else "mixed"
-                merged.pop("prompt_set", None)
-                if pset != "clock":
-                    merged["prompt_set"] = pset
+                new_decode = any(k in PROMPT_METRICS for k in rows)
+                keep = {k: m for k, m in prev["session"]["metrics"].items() if not (new_decode and old_set != new_set and k in PROMPT_METRICS)}
+                merged = with_set(dict(prev["session"], metrics={**keep, **rows}), new_set if new_decode else old_set)
                 st["baselines"][perf["backend"]] = {"baseline": dict(prev["baseline"], **({"differs": differs} if differs else {})), "session": merged}
             else:
                 st["baselines"][perf["backend"]] = {"baseline": perf["baseline"], "session": sess}
@@ -1180,7 +1178,7 @@ def merge_baseline_rows(st, perf, sess, path):
                if f not in ("baseline", "baseline_runs", "baseline_drafting", "baseline_alternative", "baseline_from")}
         bf = m.get("baseline_from") or {"date": sess["date"], "source": sess["source"]}   # a row restored from the baseline cache names its cached run
         if k in PROMPT_METRICS and "prompt_set" not in bf:
-            bf = dict(bf, prompt_set=sess.get("prompt_set") or "clock")
+            bf = with_set(bf, sess.get("prompt_set"))
         row.update({f: m[f] for f in ("baseline", "baseline_runs", "baseline_drafting", "baseline_alternative") if m.get(f) is not None},
                    baseline_from=bf)
         st["sessions"][i] = dict(st["sessions"][i], metrics={**st["sessions"][i]["metrics"], k: row})
@@ -1219,7 +1217,13 @@ def cached_baseline_from(metrics, hits_path, engine):
         m["baseline_from"] = {"date": h["date"], "cached": True,
                               "source": {"kind": "devlab", "run": str(h["run_id"]), "url": url, "device": None, "hrx_loom": None}}
         if k in PROMPT_METRICS:   # the decode texts the cached row ran (its workload's ";prompts=SET"; none: clock)
-            m["baseline_from"]["prompt_set"] = dict(x.split("=", 1) for x in h["key"]["workload"].split(";")[1:] if "=" in x).get("prompts", "clock")
+            m["baseline_from"] = with_set(m["baseline_from"], dict(x.split("=", 1) for x in h["key"]["workload"].split(";")[1:] if "=" in x).get("prompts"))
+
+
+def with_set(d, pset):
+    """D with "prompt_set": PSET, or without the key for "clock" (absent = clock: the convention of every stored session and row)."""
+    d = {k: v for k, v in d.items() if k != "prompt_set"}
+    return d if (pset or "clock") == "clock" else dict(d, prompt_set=pset)
 
 
 def copy_baselines(metrics, old, gpu, prompt_set="clock"):
@@ -1236,13 +1240,17 @@ def copy_baselines(metrics, old, gpu, prompt_set="clock"):
     n = 0
     for k, m in metrics.items():
         row, i = shown.get(k, (None, None))
+        if row and row.get("baseline") is None and (row.get("baseline_from") or {}).get("dropped"):
+            bf = row["baseline_from"]   # still to re-measure: the mark carries over, so fills retry until the row is measured
+            m["baseline_from"] = dict(bf, source=old["sources"][bf["source"]])
+            continue
         if not row or row.get("baseline") is None:
             continue
         if k in sets and sets[k][1] != prompt_set:
             print(f"copy_baselines: {k} not copied: the stored llama.cpp value decoded prompt set {sets[k][1]}, this session {prompt_set}")
             bf = row.get("baseline_from") or {"date": sessions[i]["date"], "source": sessions[i]["source"]}
             # the mark evidence_fill.py reads: the row's baseline was dropped for its set, so the next fill measures it
-            m["baseline_from"] = {"date": bf["date"], "source": old["sources"][bf["source"]], "prompt_set": sets[k][1], "dropped": True}
+            m["baseline_from"] = with_set({"date": bf["date"], "source": old["sources"][bf["source"]], "dropped": True}, sets[k][1])
             continue
         m["baseline"] = row["baseline"]
         if row.get("baseline_runs"):
@@ -1253,7 +1261,7 @@ def copy_baselines(metrics, old, gpu, prompt_set="clock"):
         bf = row.get("baseline_from") or {"date": sessions[i]["date"], "source": sessions[i]["source"]}
         m["baseline_from"] = {"date": bf["date"], "source": old["sources"][bf["source"]]}
         if k in sets:
-            m["baseline_from"]["prompt_set"] = sets[k][1]
+            m["baseline_from"] = with_set(m["baseline_from"], sets[k][1])
         n += 1
     if not n:
         sys.exit(f"{old.get('repo')}: no llama.cpp value on {gpu} to copy: a Loom-only job needs the previous card's table")

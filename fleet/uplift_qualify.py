@@ -31,6 +31,7 @@ import card_lib
 import reference_model
 from build_fleet import normalize as normalize_program
 from make_info import acceptance as gate_acceptance, loom_sessions, read_rows
+from prompt_set import row_set
 from publish_package import portable_config
 import sdk_package
 import sdk_pin
@@ -875,6 +876,10 @@ def cmd_collect(args):
         validate_install(new_install, {"hrx_loom": request["candidate_sdk"], "source": "pypi"})
         validate_preset(out, request)
         runner, gates, metrics = compare(request, out, args.job_dir)
+        perf = out / "perf_staging.jsonl"   # the decode texts the candidate's rows decoded (prompt_set.py; a set uplift_publish.py records)
+        sets = {row_set(r) for r in read_rows(perf) if "session_end" not in r} if perf.exists() else set()
+        if len(sets) == 1:
+            request["prompt_set"] = sets.pop()
         candidate = args.job_dir / "staging/pkg"
         candidate_programs = (out / "programs_sha256_staging.txt").read_text(encoding="utf-8").strip()
         if card_lib.programs_sha256(candidate) != candidate_programs or not candidate_programs:

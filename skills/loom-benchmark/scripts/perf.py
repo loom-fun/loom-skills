@@ -7,9 +7,10 @@ requirements and tracking: make_info.py perf and devlab_perf.sh read those rows)
 
 Metrics (greedy unless --sampling, real-text documents). Decode prompts are FIXED by default (prompt_set.py, methodology rule 5):
 every run, session, engine, build and sampling mode decodes the same texts, so drafting acceptance compares like for like.
-A decode rate does not depend on a prefix-cache hit (client-timed rates start at the first token, llama.cpp's is its
-predicted_per_second); out["cached_tokens"] logs the prompt tokens a server reported reusing. Prefill prompts carry a fresh
-clock nonce, so no cache serves them:
+out["cached_tokens"] logs the prompt tokens a server reported reusing; a Loom / vLLM / Gufo decode request whose prompt the
+server served mostly from its cache (a second run on one server resends the same texts) is not counted (out["cache_hits"]):
+a resumed tail is recomputed with other kernels and can change the continuation. Prefill prompts carry a fresh clock nonce,
+so no cache serves them:
   decode_tps        300-token essay from a short prompt
   prefill[]         ~1k and ~2k-token documents, max_tokens=4: prompt_tokens / TTFT,
                     median (and min/max) of --repeats runs; single samples vary up to 2x
@@ -182,10 +183,18 @@ def decode(key, content, max_tokens):
         prompt = content if attempt == 0 else f"[retry {time.time() if CLOCK else nonce}] " + content
         before = server_draft_counters(U) if a.kind == "loom" else {}
         prompt_tokens, _, dtps, n = run(prompt, max_tokens)
-        if LAST_CACHED[0] is not None:
-            out.setdefault("cached_tokens", {}).setdefault(key, []).append(LAST_CACHED[0])
-            if a.kind == "llama" and LAST_CACHED[0] > prompt_tokens / 2:   # perf.py sends cache_prompt false: a server that cached anyway
-                print(f"WARNING: {key}: llama.cpp served {LAST_CACHED[0]} of {prompt_tokens} prompt tokens from its cache", flush=True)
+        cached = LAST_CACHED[0]
+        if cached is not None:
+            out.setdefault("cached_tokens", {}).setdefault(key, []).append(cached)
+            if a.kind == "llama" and cached > 0:   # perf.py sends cache_prompt false: a server that cached anyway
+                print(f"WARNING: {key}: llama.cpp served {cached} of {prompt_tokens} prompt tokens from its cache", flush=True)
+            elif a.kind != "llama" and cached > prompt_tokens / 2:
+                # the server resumed an earlier run's identical prompt (a retained conversation or the prefix cache): its tail was recomputed
+                # with other kernels, so the continuation (and drafting acceptance) may differ from a fresh prefill's. Not a sample.
+                out.setdefault("cache_hits", {}).setdefault(key, []).append(cached)
+                print(f"WARNING: {key}: the server reused {cached} of {prompt_tokens} prompt tokens: not counted (serve each perf.py run "
+                      "on a fresh server, as devlab_perf.sh's perf:V:1 sessions do)", flush=True)
+                return None
         after = server_draft_counters(U) if before else {}
         out.setdefault("completion_tokens", {}).setdefault(key, []).append(n)
         if a.decode_ctx:

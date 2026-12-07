@@ -22,6 +22,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), 
 sys.path.insert(0, os.path.join(ROOT, "skills", "loom-benchmark", "scripts", "card"))
 import card_lib  # noqa: E402
 from card_lib import registry  # noqa: E402
+from prompt_set import PERF_PROMPT_SET  # noqa: E402 (card_lib puts skills/loom-benchmark/scripts on the path)
 from make_info import c4_drafted, gate_finding, loom_sessions, read_rows  # noqa: E402
 
 ap = argparse.ArgumentParser()
@@ -62,6 +63,11 @@ card = {}
 if a.fun_info:
     info = card_lib.load_info(a.fun_info)
     card = {k: m.get("loom") for k, (m, _) in card_lib.card_metrics(card_lib.gpu_view(info, a.gpu)).items()}
+    # a decode row of another perf.py prompt set decoded other texts (prompt_set.py): no like-for-like card value (a drafted 2k / 32k row
+    # differs with its text, and sample_lib.degraded_rows would read that as a degraded runner)
+    for k, (own, _) in card_lib.row_prompt_sets(card_lib.gpu_view(info, a.gpu)).items():
+        if own != PERF_PROMPT_SET:
+            card.pop(k, None)
     s4 = (card_lib.card_metrics(card_lib.gpu_view(info, a.gpu)).get("streams4") or ({}, None))[0]
     nc4 = os.path.join(o, "c4_staging.txt")
     if card.get("streams4") and s4.get("loom_load") != "preset" and os.path.exists(nc4) and c4_drafted(nc4):

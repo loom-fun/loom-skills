@@ -76,8 +76,9 @@ def from_info(info, gpu, programs, need_sessions, drafts=True, gufo_drafts=True)
     sets = card_lib.row_prompt_sets(view)
     stale.update({k: f"prompt set {own}" for k, (own, _) in sets.items() if own != PERF_PROMPT_SET})
     # the main baseline (llama.cpp ROCm or vLLM) stands only when every such row with a Loom value has a value of the current set: a value
-    # of another set is measured, and so is a value copy_baselines dropped for its set (baseline_from.dropped); a cell the baseline engine
-    # itself could not run (beyond its context, out of memory) has no value and no such mark: it stays as recorded
+    # of another set is measured, and so is a value copy_baselines dropped for its set (baseline_from.dropped: the mark carries over
+    # Loom-only regens, so fills retry until measured); a cell the baseline engine itself could not run (beyond its context, out of
+    # memory) has no value and no such mark: it stays as recorded
     main_ok = all(b == PERF_PROMPT_SET if b is not None else not (shown[k][0].get("baseline_from") or {}).get("dropped")
                   for k, (_, b) in sets.items() if shown[k][0].get("loom") is not None)
 

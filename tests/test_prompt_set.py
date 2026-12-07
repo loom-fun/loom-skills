@@ -23,7 +23,7 @@ FIXTURE = os.path.join(SCRIPTS, "card", "test", "r9700_preset", "expected", "inf
 
 
 class PerfPrompts(unittest.TestCase):
-    def run_perf(self, *extra, quiet=True, cache_n=0):
+    def run_perf(self, *extra, quiet=True, cache_n=0, cached=3):
         prompts = []
         bench = types.ModuleType("bench_common")
         bench.doc = lambda size: "x" * size
@@ -34,7 +34,7 @@ class PerfPrompts(unittest.TestCase):
 
         def stream(url, model, messages, max_tokens, extra):
             prompts.append(messages[0]["content"].split("]")[0] + "]")
-            return {"status": 200, "prompt_tokens": 40, "cached_tokens": 3, "ttft": 1, "decode_tps": 50 + len(prompts), "tokens": max_tokens}
+            return {"status": 200, "prompt_tokens": 40, "cached_tokens": cached, "ttft": 1, "decode_tps": 50 + len(prompts), "tokens": max_tokens}
         bench.stream = stream
         requests = types.ModuleType("requests")   # llama.cpp: its server-side timings
 
@@ -50,6 +50,14 @@ class PerfPrompts(unittest.TestCase):
                     contextlib.redirect_stdout(io.StringIO()) if quiet else contextlib.nullcontext():
                 runpy.run_path(os.path.join(SCRIPTS, "perf.py"), run_name="__main__")
             return prompts, json.loads(open(log).read().splitlines()[-1])
+
+    def test_a_cache_served_decode_is_not_a_sample(self):
+        _, row = self.run_perf(cached=30)   # 30 of 40 prompt tokens: a resumed prompt
+        self.assertIsNone(row["decode_tps"])
+        self.assertIsNone(row["decode_tps_2k"])
+        self.assertEqual(row["cache_hits"]["decode_tps_2k"], [30] * PERF_2K_PROMPTS)
+        _, row = self.run_perf(cached=3)   # a short shared prefix: counted, logged
+        self.assertIsNotNone(row["decode_tps_2k"])
 
     def test_fixed_paired_texts(self):
         p1, row = self.run_perf()
@@ -70,7 +78,6 @@ class PerfPrompts(unittest.TestCase):
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import test_ab_jobs
         job = json.loads(test_ab_jobs.run_script("ab_jobs.py", ["--device", "strix-halo", "--baselines", test_ab_jobs.FAST]))["jobs"][0]
-        self.assertFalse(job.get("uplift"))
         sh = open(os.path.join(ROOT, ".github", "scripts", "devlab_perf.sh")).read()
         runs = []
         for step in job["steps"]:
@@ -81,11 +88,13 @@ class PerfPrompts(unittest.TestCase):
                 runs += ["llama"] * int(step.split(":")[1])
         self.assertEqual({"loom", "llama"}, set(runs))
         self.assertGreater(len(runs), 4)
-        for kind in ("--kind llama", "--kind vllm", "--kind gufo", "seedargs"):
+        for kind in ("--kind llama", "--kind vllm", "--kind gufo", '"$url" "$p1" --model "$cardid"'):
             line = next(x for x in sh.splitlines() if '"$B/perf.py"' in x and kind in x)
             self.assertNotIn("--run", line, kind)
             self.assertNotIn("--seed", line, kind)
-        self.assertIn("        seedargs=()\n", sh)   # outside an uplift, the Loom runs pass no seed
+        # each run of a multi-run step gets a fresh server (no state of run 1's identical texts: a prefix cache, ngram-mod's pool)
+        for restart in ('serve_alone "$p1" || break', 'LSPEC=; llama_up', 'VLLM_MODE=; vllm_up on', 'GUFO_MODE=; gufo_up on'):
+            self.assertIn(f'if [ "$i" -gt 1 ]; then {restart}', sh)
         decode = lambda prompts: tuple(p for p in prompts if "ctx" in p or p.startswith("Write a detailed"))
         texts = {decode(self.run_perf("--kind", "llama" if k == "llama" else "loom")[0]) for k in runs}
         self.assertEqual(len(texts), 1, texts)
@@ -98,7 +107,7 @@ class PerfPrompts(unittest.TestCase):
         self.assertIn("llama.cpp served 30 of 40 prompt tokens from its cache", buf.getvalue())
         with contextlib.redirect_stdout(buf):
             self.run_perf("--kind", "llama", quiet=False, cache_n=10)
-        self.assertEqual(buf.getvalue().count("from its cache"), PERF_2K_PROMPTS + 1)   # 10 of 40: no warning
+        self.assertEqual(buf.getvalue().count("from its cache"), 2 * (PERF_2K_PROMPTS + 1))   # any cached token warns (cache_prompt is false)
 
     def test_clock_is_opt_in(self):
         _, row = self.run_perf("--seed", "clock")
@@ -116,7 +125,20 @@ class CopyBaselines(unittest.TestCase):
         self.assertIn("decode_2k not copied", out.getvalue())
         same = {"decode_2k": {"loom": 1.0}}
         make_info.copy_baselines(same, copy.deepcopy(old), "radeon-r9700", "clock")
-        self.assertEqual(same["decode_2k"]["baseline_from"]["prompt_set"], "clock")
+        self.assertNotIn("prompt_set", same["decode_2k"]["baseline_from"])   # absent = clock (one convention)
+        self.assertTrue(metrics["decode_2k"]["baseline_from"]["dropped"])
+        self.assertNotIn("prompt_set", metrics["decode_2k"]["baseline_from"])   # dropped: its value decoded clock texts
+        # a Loom-only regen of a card whose row is still to re-measure keeps the mark (fills retry until measured)
+        card = copy.deepcopy(old)
+        view = card["devices"]["radeon-r9700"]
+        for sess in view["performance"]["sessions"]:
+            if "decode_2k" in sess["metrics"]:
+                sess["metrics"]["decode_2k"].update(baseline=None, baseline_from={"date": sess["date"], "source": sess["source"], "dropped": True})
+        again = {"decode_2k": {"loom": 1.0}, "prefill_2k": {"loom": 1.0}}
+        with contextlib.redirect_stdout(io.StringIO()):
+            make_info.copy_baselines(again, card, "radeon-r9700", PERF_PROMPT_SET)
+        self.assertTrue(again["decode_2k"]["baseline_from"]["dropped"])
+        self.assertIsNone(again["decode_2k"].get("baseline"))
 
     def test_cached_row_names_its_set(self):
         with tempfile.TemporaryDirectory() as t:
@@ -145,6 +167,24 @@ class Margins(unittest.TestCase):
         self.assertFalse(render_card.same_set({}, (PERF_PROMPT_SET, PERF_PROMPT_SET)))
         self.assertFalse(render_card.same_set({"prompt_set": "mixed"}, ("mixed", "mixed")))
         self.assertTrue(render_card.same_set({}, None))   # a row whose text does not depend on the set
+
+
+class ABCompareCardValues(unittest.TestCase):
+    def test_no_card_value_for_a_row_of_another_set(self):
+        """strix_ab_compare.py: a decode row the card measured on another prompt set gets no card value (its runner guard would read a
+        drafted 2k row's text difference as a degraded runner); the other rows keep theirs."""
+        import subprocess
+        with tempfile.TemporaryDirectory() as d:
+            row = {"label": "x", "kind": "loom", "prompt_set": PERF_PROMPT_SET, "decode_tps": 50.0, "decode_tps_2k": 40.0,
+                   "prefill": [{"prompt_tokens": 2000, "prefill_tps": 900.0}]}
+            for v in ("fun", "staging"):
+                open(os.path.join(d, f"perf_{v}.jsonl"), "w").write(json.dumps(row) + "\n" + json.dumps({"session_end": v}) + "\n")
+            out = os.path.join(d, "r.json")
+            subprocess.run([sys.executable, os.path.join(ROOT, ".github", "scripts", "strix_ab_compare.py"), d, "--json", out,
+                            "--fun-info", FIXTURE, "--gpu", "radeon-r9700"], check=True, capture_output=True)
+            m = json.load(open(out))["metrics"]
+        self.assertIn("card", m["decode"])   # the short decode prompt is the same in every set
+        self.assertNotIn("card", m["decode_2k"])   # the fixture card decoded clock texts
 
 
 class FillConverges(unittest.TestCase):
