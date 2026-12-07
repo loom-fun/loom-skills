@@ -293,6 +293,29 @@ class FillConverges(unittest.TestCase):
         row.update(baseline=value, baseline_from={"date": "2026-12-07", "source": src, "prompt_set": PERF_PROMPT_SET, "cached": True})
         self.assertTrue(have())   # measured on the current set: the next fill has nothing to do
 
+    def test_a_model_crossing_the_slow_threshold_converges(self):
+        """A card measured as a slow model ("p4-2k2" rows) whose decode is now fast: the fill job logs "p4", so the rows and the baseline
+        are re-measured once; once the card holds the label the fill's job logs, nothing is asked again (and the same the other way)."""
+        sys.path.insert(0, os.path.join(ROOT, ".github", "scripts"))
+        import evidence_fill
+        info = make_info.load_info(FIXTURE)
+        view = info["devices"]["radeon-r9700"]
+        sha = view["performance"]["sessions"][0]["programs_sha256"]
+        fill = lambda: evidence_fill.from_info(info, "radeon-r9700", sha, 2)
+        two = prompt_set.row_label(prompts_2k=2)
+        for label, want in ((two, False), (PERF_PROMPT_SET, True)):   # the fixture's decode is fast (> 20 tok/s): its jobs log "p4"
+            for sess in view["performance"]["sessions"]:
+                sess["prompt_set"] = label
+            self.assertEqual("perf" in fill() and "llama_rocm:b1374" in fill(), want, label)
+        for sess in view["performance"]["sessions"]:   # now slow: its jobs log "p4-2k2"
+            if "decode" in sess["metrics"]:
+                sess["metrics"]["decode"]["loom"] = 10.0
+        self.assertNotIn("perf", fill())
+        for sess in view["performance"]["sessions"]:
+            sess["prompt_set"] = two
+        self.assertIn("perf", fill())
+        self.assertIn("llama_rocm:b1374", fill())
+
 
 if __name__ == "__main__":
     unittest.main()
