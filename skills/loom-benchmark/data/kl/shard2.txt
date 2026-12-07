@@ -1,0 +1,748 @@
+## Effects are explicit commands
+
+A command program is not a pure function: launching a kernel and ordering work
+are its purpose. Those observable effects must nevertheless be represented by
+explicit command operations such as `kernel.launch`, `command.program.launch`,
+`command.serial`, and `command.concurrent`. Ordinary SSA computation around
+them is pure or deterministic read-only computation. Calls used to derive
+launch workloads carry the corresponding `pure` or `readonly` contract, just
+as calls in a kernel launch-configuration region do.
+
+The distinction keeps planning movable. The compiler can inline and fold
+pure shape arithmetic at its real caller-owned control-flow site. When a count
+must remain dynamic at issue time, an explicit device-side producer can write
+the indirect dispatch tuple without silently moving a memory observation or
+mutation. A `buffer.alloca` remains valid: it declares a fresh command-program
+storage identity for later scheduling rather than reading, writing, or
+synchronizing external state.
+
+The verifier enforces this at the source operation that violates the contract.
+An opaque ordinary call is rejected inside nested control flow instead of
+surviving until command outlining or schedule materialization.
+
+Schedule topology and parameter identity must be closed after planning.
+Launch-count expressions either fold to exact direct counts or terminate in
+explicit indirect-count storage. They cannot leave an unresolved source
+branch, dynamic parameter key, or free scalar result in the materialized
+command program.
+
+The launch-binding group is intentionally buffers only. Planning classifies
+roots used by `command.parameter` as fixed materialization resources and
+ordinary roots as rebindable issue-time resources. Scalar specializations do
+not silently become host callbacks or device push constants. A scalar used by
+varying device arithmetic must live in device-visible storage, while an exact
+scalar kernel argument may specialize away. The type checker rejects
+non-buffer launch bindings so a caller and a command program cannot silently
+disagree about which ABI carries a value.
+
+!!! note "Workloads and specializations are different"
+
+    A `kernel.launch @entry[%count](...)` workload configures that kernel's
+    physical launch without changing its device ABI. A
+    `command.program.launch @program[%variant](...)` specialization contributes
+    facts to the complete reachable subgraph. Exact facts may change which
+    kernels exist or make direct launch counts exact. Counts that intentionally
+    remain issue-time dynamic use explicit indirect storage.
+
+## Launch configuration stays with its caller
+
+Command planning does not open a selected kernel implementation. Linking
+projects only its logical contract and launch-configuration facet, then
+rewrites each workload-level launch at the same caller-owned CFG site:
+
+```loom
+%x, %y, %z = func.call pure @project_block$config(%element_count) : (index) -> (index, index, index)
+kernel.dispatch @project_block[%x, %y, %z](%weights, %input, %output) : [index, index, index](view<8xf32>, buffer, buffer)
+```
+
+Ordinary canonicalization, CSE, inlining, and folding optimize those calls
+before schedule construction. Equal calls with equal SSA inputs can collapse;
+calls in different branches or loop iterations retain the control-flow scope
+that gives their values meaning. There is no aggregate result function or
+command-specific memo table.
+
+A pure configuration call may move to the earliest scope that dominates its
+workloads. A read-only configuration call remains at its lexical launch so a
+storage producer cannot be crossed. Inlining preserves the same distinction:
+ordinary scalar arithmetic can fold freely, while loads retain their explicit
+buffer/view identities and schedule ordering.
+
+Exact scalar results become direct dispatch commands. An exact aligned
+`view<3xi32>` rooted in an immutable parameter becomes a static indirect
+dispatch, allowing the device to fetch counts early. Invocation buffers and
+transient command storage use dynamic indirect dispatch: the device reads the
+tuple immediately before issuing that dispatch. A count-producing kernel must
+precede its consumer in the command schedule. Invocation buffers may instead
+arrive initialized by the caller, so they can drive the first dispatch.
+
+Read-only launch expressions that still depend on device data become generated
+device kernels writing transient XYZ tuples. The command program orders those
+producers before their indirect consumers without a host readback.
+
+Each configured entry contributes one atomic executable-entry requirement.
+The embedding may satisfy it with a Loom-compiled executable, a cached object,
+or an externally supplied HIP or SPIR-V entry; command planning neither loads
+the kernel body nor chooses that compilation policy.
+
+## Turn named parameter content into typed views
+
+The layer example declares the kernel contract it uses, derives a
+typed view from one parameter root, and launches the kernel:
+
+**Source:** [`loom/docs/examples/guide/command-programs/layer.loom`](https://github.com/ROCm/hrx-system/blob/main/loom/docs/examples/guide/command-programs/layer.loom)
+
+```loom title="layer.loom"
+--8<-- "examples/guide/command-programs/layer.loom"
+```
+
+[`command.parameter`](../reference/dialects/command/ops/parameter.md) is a
+declarative association. It performs no string lookup, allocation, transfer,
+or synchronization at execution time. During command planning, each `{}` in
+the pattern receives one canonical decimal index substitution. The complete
+key and exact view footprint become a parameter requirement attached to the
+source buffer root.
+
+The model composition supplies exact layer constants. A `%layer` value of `12`
+therefore produces the key `blk.12.projection.weight`, while the forwarded
+`%element_count` remains a source specialization until a selected root fixes
+its launch. The `view<8xf32>` result states the exact 32-byte parameter block
+available to the kernel. `%element_count` independently selects a prefix from
+one through eight, so the view shape does not create one kernel version per
+active element count. Command lowering can place that content in a fixed
+resource range while `%input` and `%output` remain replaceable issue-time
+bindings.
+
+The substitutions must become exact nonnegative indices before the program is
+planned. The result type must also have an exact byte footprint. These are
+materialization contracts rather than runtime error cases: a program whose
+parameter identity or size remains unknown cannot describe an immutable
+command artifact.
+
+The kernel receives the typed view directly:
+
+**Source:** [`loom/docs/examples/guide/command-programs/kernels.loom`](https://github.com/ROCm/hrx-system/blob/main/loom/docs/examples/guide/command-programs/kernels.loom)
+
+```loom title="kernels.loom"
+--8<-- "examples/guide/command-programs/kernels.loom"
+```
+
+The view is more informative than an opaque pointer plus an offset. Its root,
+byte range, element type, and shape remain available while the kernel is
+specialized and compiled independently. The kernel can therefore use the same
+ordinary view and vector operations as a standalone kernel; it has no
+command-program-specific device implementation.
+
+## Expand model structure from configuration
+
+Model-level configuration can determine command topology without turning
+per-invocation shapes into global variants. This program resolves
+`@model.layer_count`, fully unrolls a source loop during command planning,
+and uses each exact induction value to select one layer's parameter block:
+
+**Source:** [`loom/docs/examples/guide/command-programs/stack.loom`](https://github.com/ROCm/hrx-system/blob/main/loom/docs/examples/guide/command-programs/stack.loom)
+
+```loom title="stack.loom"
+--8<-- "examples/guide/command-programs/stack.loom"
+```
+
+The `unroll` policy is part of the source contract. Command planning
+requires the layer count to resolve, expands the loop into a finite sequence,
+and then sees parameter keys such as `blk.0.projection.weight` and
+`blk.1.projection.weight`. The `%element_count` specialization remains a
+separate value that controls each kernel workload; it is not promoted to
+configuration merely because every layer consumes it. A host may keep the
+program parameterized in a source module, but it fixes that value before
+planning a direct portable command artifact.
+
+## Compose programs through exact contracts
+
+Command programs are symbols. A bodyless
+[`command.program.decl`](../reference/dialects/command/ops/program-decl.md)
+records the exact specialization and binding contract required by one source
+module. [`command.program.launch`](../reference/dialects/command/ops/program-launch.md)
+provides both groups explicitly at each call site.
+
+The model module depends on the layer library and composes it in two
+different ways:
+
+**Source:** [`loom/docs/examples/guide/command-programs/model.loom`](https://github.com/ROCm/hrx-system/blob/main/loom/docs/examples/guide/command-programs/model.loom)
+
+```loom title="model.loom"
+--8<-- "examples/guide/command-programs/model.loom"
+```
+
+The declaration does not keep a definition live and the linker does not guess
+which undeclared symbol a call intended. Linking the `model` module against
+the `layer` library resolves the exact declaration; omitting that dependency
+leaves an unresolved program symbol.
+
+Its Bazel target supplies the complete layer module. The exact declaration is
+resolved from the unique exported program definition in that explicit library
+universe.
+The [linking workflow](../workflows/link-and-package.md#link-transitive-dependencies-incrementally)
+shows the same model-to-layer-to-kernel shape across a standalone partial
+artifact.
+
+During command planning, reachable program launches are clone-inlined in
+callee-before-caller order. Each selected root becomes a closed command body,
+while independently selected roots and shared definitions remain ordinary
+symbols in the linked source. Recursive command composition is rejected
+because it cannot produce a finite materialized schedule.
+
+This is the same composition model used by motifs and kernels:
+
+```text
+kernel library      layer program       model program
+@project_block  <-  @project_layer  <-  @two_layer
+                         ^           <-  @two_branch
+                         |
+                   typed parameter view
+```
+
+Packaging boundaries stay source boundaries. They do not become routing
+layers in the application and they do not prevent specialization from seeing
+through the final linked closure.
+
+## State dependencies with structured schedules
+
+[`command.serial`](../reference/dialects/command/ops/serial.md) orders each
+child after the preceding child completes. In `@two_layer`, the first layer
+writes `%hidden` before the second layer consumes it.
+
+[`command.concurrent`](../reference/dialects/command/ops/concurrent.md) adds no
+dependency edge between sibling commands and joins all siblings on exit. In
+`@two_branch`, both projections may execute independently, but the command
+program cannot return until both have completed.
+
+These regions nest, so larger schedules can express serial chains, fork/join
+sections, and pipelines without flattening them into host callbacks. The two
+public roots in `model.loom` are the individual serial and concurrent building
+blocks; nesting those same regions preserves each region's entry and exit
+contract.
+
+The schedule structure owns ordering. Buffer identity or aliasing does not
+silently create dependency edges between concurrent siblings. If two commands
+have a read/write hazard, the source must place them in a serial relationship.
+This makes the schedule inspectable and keeps dependency analysis out of
+opaque device ABIs.
+
+## Specialize the subgraph as one program
+
+Planning one or more public command roots performs a bounded sequence of
+compiler operations:
+
+1. Link the dependency closure of the requested roots.
+2. Flatten reachable command-program composition.
+3. Project each referenced kernel's logical contract and deterministic launch
+   configuration without opening its implementation.
+4. Rewrite launches in caller IR, then specialize, inline, canonicalize, CSE,
+   and unroll the resulting ordinary dataflow.
+5. Resolve named parameters, physical dispatch counts, storage, and explicit
+   schedule waves.
+6. Optionally classify all reachable launch sites and stream one independent
+   source request per live semantic kernel class.
+7. Assign dense slots for distinct executable-entry requirements and lower
+   each closed root to portable command Low.
+
+The dependency kernels retain their ordinary target compilation paths. A
+command root can therefore lower to the portable `cmd.core` target while one
+kernel dependency lowers to AMDGPU ISA and another target configuration lowers
+the same source to SPIR-V. Command composition changes the unit of
+specialization; it does not create a command-only kernel language.
+
+Equivalent launch sites can share pure configuration computation through
+ordinary CSE when their SSA inputs match. Repeated entry uses also share one
+plan-wide executable-entry requirement while retaining root-local dense slots.
+Kernel specialization and cache policy remain an independent host workflow
+rather than a nested product of command compilation.
+
+Command planning has two independent ownership channels:
+
+| Owner | Responsibility |
+| --- | --- |
+| Command program plan | Portable roots, atomic entry requirements, parameter placements, rebindable bindings, transients, and explicit indirect-count storage. |
+| Optional request recipient | Immutable ordinary Loom bytecode requests specialized only by distinctions that change generated kernels. |
+
+The plan never retains a request, source provider, kernel body, or
+classification state. A request transfers to its recipient as it is published
+and can outlive the producer workspace; the parent operation's terminal result
+determines whether its provisional bindings are committed or cancelled.
+
+## Build one complete deployment transaction
+
+The public LoomC API plans and serializes selected command roots while
+publishing each live source-backed kernel request. Every request carries its
+exact parent requirement binding, so an embedding can enqueue compilation and
+bind the completed executable without rediscovering correspondence from names
+or files. Bodyless entries publish only binding requirements for executables
+the embedding already owns.
+
+Command construction and kernel request publication are one transaction.
+`loom-compile` deliberately does not expose a command output mode: separate
+invocations could emit bytes for both sides, but could not preserve the exact
+planner-owned correspondence between them. [Parallelize kernel JIT
+compilation](../integration/product-frontier.md) walks the LoomC lifecycle end
+to end.
+
+## Keep failures in their owning contract
+
+| Symptom | Contract to inspect |
+| --- | --- |
+| Source control flow remains in the planned schedule | Its condition did not specialize to an exact value; portable command topology must be closed. |
+| A direct dispatch count remains dynamic | Specialize it to an exact unsigned 32-bit value or produce an aligned `view<3xi32>` for indirect dispatch. |
+| A launch binding is rejected | The command ABI accepts buffer roots only. |
+| A parameter key cannot be resolved during planning | A `{}` substitution did not become an exact nonnegative index. |
+| A parameter view has unknown storage size | Its type does not provide an exact byte footprint. |
+| A child program remains unresolved | Its module omitted the exact declaration or library dependency. |
+| Two supposedly parallel commands race | The source placed a hazard inside `command.concurrent`. |
+| Composition planning reports a cycle | Reachable command programs recursively launch one another. |
+
+[Source modules and canonical text](source-modules.md) explains declaration
+and library ownership. [Facts and specialization](facts-and-specialization.md)
+shows how configuration, assumptions, and target facts constrain the values
+used here. [Parallelize kernel JIT
+compilation](../integration/product-frontier.md) follows local, linked,
+classified, and external kernels through one checked LoomC transaction.
+
+
+# Facts and specialization
+
+**Example files:** [`loom/docs/examples/elementwise-transform/`](https://github.com/ROCm/hrx-system/tree/main/loom/docs/examples/elementwise-transform) and [`loom/docs/examples/guide/command-programs/`](https://github.com/ROCm/hrx-system/tree/main/loom/docs/examples/guide/command-programs)
+
+Loom specializes from facts already present in the program. Constants, dynamic
+shape bindings, configuration contracts, control-flow conditions, storage
+assumptions, and target profiles all contribute knowledge to the same program
+instead of disappearing into separate graph, kernel, and backend layers.
+
+In this chapter, you will learn:
+
+- where facts originate and how they follow SSA values;
+- when to use configuration, workload arguments, assumptions, or executable
+  assertions;
+- how value predicates and target requirements select template providers;
+- why unknown facts are different from false requirements; and
+- how specialization removes alternatives without creating runtime dispatch.
+
+## Facts are inputs to compilation
+
+A fact is a compiler-visible statement about a value, storage root, execution
+scope, or target version. Common fact categories include:
+
+| Category | Examples |
+| --- | --- |
+| Scalar value | Exact constant, signed range, nonzero, power of two, known divisor, finite floating point. |
+| Shape and representation | Dynamic dimension binding, element type, vector footprint, encoding, address layout. |
+| Storage | Root identity, byte extent, alignment, memory space, alias scope. |
+| Execution | Lane-varying or uniform value, workitem and workgroup topology domains. |
+| Target | Subgroup size, resource limits, supported operations, ABI and artifact capabilities. |
+
+Operations publish facts for their results and transfer facts from operands.
+An exact constant stays exact through arithmetic that can be folded. Ranges and
+divisibility propagate through index calculations. A view preserves its buffer
+root and layout facts. Kernel coordinate queries carry their topology and
+uniformity domains.
+
+This analysis is always on. Authors add facts at boundaries where the compiler
+cannot derive them; they do not manually annotate every intermediate result.
+
+## Declare compile-time configuration
+
+[`config.decl`](../reference/dialects/config/ops/decl.md) names a value that a
+composition root must eventually supply. Its `where` clause constrains the
+value even before an exact definition is available:
+
+```loom
+config.decl @model.layer_count : %value: index where [range(%value, 1, 256)]
+config.decl @model.prefill_batch_size : %value: index where [range(%value, 64, 512), multiple_of(%value, 64), power_of_two(%value)]
+config.decl @model.weight_encoding : encoding<schema>
+```
+
+`range(%value, lo, hi)` is inclusive. `multiple_of(%value, 64)` records
+divisibility without performing multiplication. `power_of_two` records a
+power-of-two contract. Relational predicates such as `lt`, `le`, `eq`, and
+`ne` may relate a value to a literal or another SSA value.
+
+[`config.get`](../reference/dialects/config/ops/get.md) makes the dependency an
+ordinary symbol edge and exposes its typed facts in executable IR:
+
+```loom
+%layer_count = config.get @model.layer_count : index
+%prefill_batch_size = config.get @model.prefill_batch_size : index
+%weight_encoding = config.get @model.weight_encoding : encoding<schema>
+```
+
+A source [`config.def`](../reference/dialects/config/ops/def.md), a `--config`
+binding, a JSON/JSONC configuration object, or an embedding's `loomc` options
+can provide the exact value. Materialization replaces the declaration with a
+definition, validates its predicates, and lets ordinary canonicalization fold
+dependent code. Encoding-valued configuration can select a complete physical
+schema such as `#ggml.q4_0` without reducing that choice to an integer enum.
+
+Partial links may preserve reachable declarations. A final executable
+compilation requires every reachable `config.get` to resolve to exactly one
+definition. Bindings for keys that a selected root does not use are ignored,
+so one model configuration bag can serve several smaller compiled programs.
+
+The [linking workflow](../workflows/link-and-package.md) shows schema
+inspection, individual bindings, and resolved-config enforcement.
+
+## Keep per-launch values out of global configuration
+
+Configuration describes a compiled artifact version. A kernel workload
+describes one launch. The distinction matters when the same kernel appears
+several times in one command program or accepts many shapes without
+recompilation.
+
+| Value changes when... | Source boundary |
+| --- | --- |
+| Building or selecting an artifact version | `config.decl` / `config.get`. |
+| Evaluating one kernel launch | Kernel workload argument. |
+| Issuing one device dispatch | Kernel launch argument. |
+| Specializing one reusable command program | Command specialization argument. |
+| Binding weights, cache, input, or output storage | Command buffer binding. |
+
+A maximum supported row count can be configuration while the actual row count
+remains a workload and device argument. This preserves one reusable artifact
+and still gives the compiler a finite capacity for launch planning and bounds:
+
+```loom
+%row_capacity = config.get @model.row_capacity : index
+%bounded_rows = index.assume %row_count [range(%row_count, 1, 65535), le(%row_count, %row_capacity)] : index
+```
+
+Moving every dynamic value into configuration creates global variants and
+prevents one program from launching the same kernel with different workloads.
+Keep a value dynamic unless changing it genuinely defines a new artifact or
+specialization boundary.
+
+## Refine the value that carries a proven contract
+
+[`index.assume`](../reference/dialects/index/ops/assume.md) returns identity
+aliases with stronger predicates. Use it when a fact comes from a caller or
+storage producer and is not visible in the current control flow:
+
+```loom
+%expert_id_i32 = view.load %routing[%token] : view<[%token_count]xi32> -> i32
+%expert_id = index.cast %expert_id_i32 : i32 to index
+%bounded_expert_id = index.assume %expert_id [range(%expert_id, 0, 127)] : index
+```
+
+The result equals the operand, but only `%bounded_expert_id` carries the new fact
+edge. Memory accesses, casts, loop transforms, and provider selection that need
+the proof consume the refined value.
+
+Range endpoints may be SSA values when one dynamic quantity is bounded by
+another. Each endpoint contributes the interval facts already known for that
+value, so the count below is non-negative and no greater than the maximum
+possible row count without repeating that maximum:
+
+```loom
+%rows = index.assume %rows0 [range(%rows0, 1, 709)] : index
+%count = index.assume %count0 [range(%count0, 0, %rows)] : index
+```
+
+This form keeps the relationship to `%rows` as well as the finite interval. It
+is useful for routed expert counts, page-table lengths, ragged tile extents, and
+other loaded metadata whose capacity is already represented by an SSA value.
+
+[`scalar.assume`](../reference/dialects/scalar/ops/assume.md) provides the same
+contract for fixed-width integer and floating-point payloads:
+
+```loom
+%finite_scale = scalar.assume %scale [finite(%scale)] : f32
+%aligned_length = scalar.assume %length [multiple_of(%length, 16)] : i64
+```
+
+An assumption is not an executable check. It records a fact established by the
+surrounding program, caller contract, or dominating condition. If runtime input
+is untrusted, [`sanitizer.assert.value`](../reference/dialects/sanitizer/ops/assert-value.md)
+checks the predicates, aborts the execution path on failure, and returns
+refined aliases on success:
+
+```loom
+%checked_length = sanitizer.assert.value %length [range(%length, 0, 4096), multiple_of(%length, 16)] : index
+```
+
+The distinction is semantic: `assume` makes a promise to the compiler;
+`sanitizer.assert.value` enforces a promise at runtime.
+
+## Control flow contributes path facts
+
+A dominating structured condition can establish facts without repeating an
+assumption. Template selection and later analysis evaluate an application site
+in its control-flow context:
+
+```loom
+%tile_size_sixteen = index.constant 16 : index
+%is_tile_size_sixteen = index.cmp eq, %tile_size, %tile_size_sixteen : index
+%result = scf.if %is_tile_size_sixteen -> (i32) {
+  %specialized = template.apply<@guide.scale>(%tile_size, %value) : (index, i32) -> (i32)
+  scf.yield %specialized : i32
+} else {
+  %fallback = template.apply<@guide.scale>(%tile_size, %value) : (index, i32) -> (i32)
+  scf.yield %fallback : i32
+}
+```
+
+Inside the first region, `%tile_size == 16`; inside the second, it does not.
+The condition controls runtime execution and simultaneously gives each
+compile-time application site a stronger context. This lets a structured
+program preserve the reason a specialization is valid instead of cloning a
+function under an opaque generated name.
+
+The same path facts feed bounds proofs and explicit loop schedules. For
+example, a true `%remaining >= %tile_size` edge makes
+`index.min %remaining, %tile_size` exact inside that region, so an enclosed
+fixed-tile pipeline or full unroll needs no duplicate `index.assume`. The false
+region retains the complementary relation but still has a dynamic tail length.
+
+## A template family selects an implementation
+
+[`template.decl`](../reference/dialects/template/ops/decl.md) defines the
+stable family signature. [`template.apply`](../reference/dialects/template/ops/apply.md)
+requests an implementation of that family, and
+[`template.def`](../reference/dialects/template/ops/def.md) provides one
+candidate whose signature and predicates may satisfy that demand:
+
+```loom
+template.decl @guide.scale(%tile_size: index, %value: i32) -> (i32)
+
+template.def<@guide.scale> priority(20) @tile16_scale(%tile_size: index, %value: i32) -> (i32) where [eq(%tile_size, 16)] {
+  %result = scalar.addi %value, %value : i32
+  template.return %result : i32
+}
+
+template.def<@guide.scale> priority(1) @portable_scale(%tile_size: index, %value: i32) -> (i32) {
+  template.return %value : i32
+}
+```
+
+An explicitly supplied library makes providers visible. For every reachable
+apply, specialization evaluates candidates in this order:
+
+1. Family symbol and exact operand/result types must match.
+2. Calling context and any explicit target identity must be compatible.
+3. Value predicates in `where` must be proven at the application site.
+4. Typed target requirements in `requires` must be proven by the active
+   function-version target facts.
+5. The highest-priority proven provider wins.
+
+Selection rewrites the semantic demand to an inline exact call. Normal
+inlining and dead-code elimination then remove the selected boundary and every
+unreachable alternative. No per-invocation provider switch remains in the
+device program.
+
+Distinct providers tied at the best priority are ambiguous. File order,
+library order, and symbol spelling never become accidental tie breakers.
+
+## Requirements filter; they do not manufacture facts
+
+A target requirement states when a provider is valid:
+
+```loom
+template.def<@guide.elementwise_transform> requires [#target.subgroup.size<32>] priority(20) @wave32_elementwise_transform(%value: f32) -> (f32) {
+  %result = func.call @double(%value) : (f32) -> (f32)
+  template.return %result : f32
+}
+```
+
+`requires [#target.subgroup.size<32>]` does not force wave32, select AMDGPU, or
+teach the caller that subgroup size is 32. It filters this provider against the
+facts of the function version containing the `template.apply`.
+
+Use an exact `target(@symbol)` provider only when target identity itself is an
+applicability requirement. Most reusable providers stay targetless and name the
+narrow normalized capability they need. The same requirement can then match
+AMDGPU, SPIR-V, or another target family that establishes it.
+
+The composition example's motif contains both the wave32 provider and its
+portable fallback:
+
+**Source:** [`loom/docs/examples/elementwise-transform/motif.loom`](https://github.com/ROCm/hrx-system/blob/main/loom/docs/examples/elementwise-transform/motif.loom)
+
+```loom title="motif.loom"
+--8<-- "examples/elementwise-transform/motif.loom"
+```
+
+## Unknown is not false
+
+Target profiles may be exact, generic, partial, saved, synthetic, or projected
+from a live device. A requirement can therefore be proven true, proven false,
+or remain unknown.
+
+| Candidate state | Early specialization | Final selection |
+| --- | --- | --- |
+| Requirement proven true | Candidate can be selected. | Candidate competes by priority. |
+| Requirement proven false | Candidate is rejected. | Candidate is absent from the choice set. |
+| Requirement unknown | A potentially better candidate remains live. | The best proven fallback may be selected; otherwise compilation diagnoses missing facts. |
+
+This prevents an early generic link from prematurely erasing a provider that a
+later device profile could prove valid. It also prevents final executable
+lowering from carrying an unresolved semantic demand into target code.
+
+Target facts attach to function versions rather than becoming one mutable
+module-global mode. A compile invocation can specialize different entries for
+different profiles while sharing the same linked libraries and targetless
+helpers. The public [`loomc` target API](../reference/c-api/generated/target_8h.html)
+defines target environments, immutable profiles, and per-function
+specialization rows.
+
+## Diagnose the missing fact, not the selected assembly
+
+Provider selection emits structured report rows for selected, fallback,
+rejected, ambiguous, and missing-fact outcomes. A blocked selection names the
+contract, candidate, and unresolved value or target requirement. That is a
+better repair boundary than inspecting final assembly and guessing why a
+specialized implementation disappeared.
+
+Typical mistakes expose the missing ownership decision:
+
+| Symptom | Actual problem | Repair |
+| --- | --- | --- |
+| A specialized provider never matches | Its `where` predicate is not proven at the apply site. | Carry the relevant value or refined alias to the apply. |
+| A target provider remains unknown | The active function version lacks the required target fact. | Supply a more exact profile or a portable fallback. |
+| Two providers are ambiguous | They have equal priority and distinct implementations. | State the intended priority or make their predicates disjoint. |
+| A fallback disappears during partial linking | The provider library was not an explicit input. | Declare and supply the library dependency. |
+| The program recompiles for every shape | Per-launch workload was modeled as artifact configuration. | Move the value back to workload and launch signatures. |
+| An assumption fixes a runtime failure | The source asserted an unverified promise. | Establish the fact with control flow or an executable assertion. |
+
+[Read compile reports](../workflows/compile-reports.md) explains how to capture
+details, inspect row-level JSON paths, and compare selection and emitted-code
+evidence across configurations or targets.
+
+Continue with [Checks and benchmarks](checks-and-benchmarks.md): executable
+cases provide runtime values, configuration bindings, expected results, and
+named performance rows without creating a second representation of the
+program.
+
+
+# Functions and structured control flow
+
+**Example files:** [`loom/docs/examples/elementwise-transform/`](https://github.com/ROCm/hrx-system/tree/main/loom/docs/examples/elementwise-transform)
+
+Functions are typed callables that can execute on the host or device. Structured
+control flow keeps conditions, iteration domains, and carried values visible to
+verification, specialization, unrolling, distribution, and lowering.
+
+In this chapter, you will learn:
+
+- how definitions, declarations, exact calls, and returns compose;
+- how function modifiers state visibility, effects, placement, and inline policy;
+- how authored Low helpers control target instructions and their order;
+- how `scf.if` and `scf.for` produce SSA values;
+- why loop-carried state is explicit; and
+- when to request an implementation from a template family instead of naming
+  one function.
+
+## Define a typed callable
+
+A [`func.def`](../reference/dialects/func/ops/def.md) owns a symbol, signature,
+and body. Every exit uses [`func.return`](../reference/dialects/func/ops/return.md)
+with the declared result types:
+
+```loom
+func.def pure @affine(%value: f32, %scale: f32, %bias: f32) -> (f32) {
+  %scaled = scalar.mulf %value, %scale : f32
+  %result = scalar.addf %scaled, %bias : f32
+  func.return %result : f32
+}
+```
+
+Function bodies do not capture module-local SSA values. Arguments, globals,
+configuration, and target queries make every input source explicit. That
+isolation lets a linker move a function with its dependency closure and lets a
+specializer reason about one callable without hidden lexical state.
+
+Function arguments keep their initial values throughout an invocation. A
+dependent result such as `vector<[%width]xf32>` names the width supplied by the
+caller, and argument predicates describe those same inputs. Structured loops
+bind separate carried values. When authoring CFG directly, a separate loop
+header owns the changing block arguments; branches cannot target the function
+entry block. This contract also applies to template, kernel, and Low bodies.
+
+Functions may return several values. Results remain ordinary SSA values at the
+call site:
+
+```loom
+%minimum, %maximum = func.call @bounds(%values) : (vector<8xf32>) -> (f32, f32)
+```
+
+## Name exact dependencies
+
+[`func.call`](../reference/dialects/func/ops/call.md) asks for one exact symbol.
+The current module contains either its definition or a compatible
+[`func.decl`](../reference/dialects/func/ops/decl.md):
+
+```loom
+func.decl pure @affine(%value: f32, %scale: f32, %bias: f32) -> (f32)
+
+func.def @apply_affine(%value: f32, %scale: f32, %bias: f32) -> (f32) {
+  %result = func.call @affine(%value, %scale, %bias) : (f32, f32, f32) -> (f32)
+  func.return %result : f32
+}
+```
+
+The declaration records what this module requires. A linker can satisfy it from
+an explicitly supplied source or bytecode library. A missing declaration is a
+source verification error; a library search is never allowed to invent the
+dependency after seeing an unresolved call.
+
+The linker or embedding constructs the explicit library universe. A library
+definition must be exported to satisfy another module's declaration, and two
+eligible definitions with the same symbol are an error rather than an
+input-order choice.
+
+Exact calls are appropriate when identity is part of the algorithm: one bit
+decoder, one reference function, or one helper whose precise implementation the
+caller selected.
+
+## Function modifiers state contracts
+
+Modifiers sit on the definition or declaration whose behavior they constrain:
+
+| Modifier | Contract |
+| --- | --- |
+| `public` | The symbol is visible outside the module. Absence means private. |
+| `pure` | The function is deterministic and has no memory effects. |
+| `readonly` | The function may read memory deterministically but cannot write, order memory, allocate unique identities, converge, or produce independently observable effects. |
+| `host` / `device` | The calling convention and intended execution domain. |
+| `inline` | The current IR stage must remove the callable boundary. |
+| `noinline` | The current IR stage preserves the callable boundary. |
+| `hot` / `cold` | Execution-temperature evidence for downstream policy. |
+
+These are semantic inputs, not compiler folklore in comments. `inline` is not
+needed merely because a helper is small; it is used when the source contract
+requires the boundary to disappear at the current stage. Without an explicit
+policy, the consuming pass decides from target, call graph, and cost evidence.
+
+Effect modifiers are checked on definitions and carried by call sites. A
+`pure` call can target only a pure callable. A `readonly` call may target a
+pure or read-only callable, and retains its read effect so memory-aware passes
+cannot move it across an interfering write. An omitted effect modifier is
+conservative until canonicalization or another whole-module analysis proves a
+stronger contract.
+
+## Invoke an authored Low fragment
+
+[`low.invoke`](../reference/dialects/low/ops/invoke.md) lets a source function
+delegate part of its device implementation to an authored `low.func.def`.
+A helper can express a target instruction sequence while indexing, launch
+geometry, and the surrounding algorithm remain in source IR. On AMDGPU and
+x86, the compiler inlines these helpers before emission, and their instructions
+normally participate in scheduling and register allocation with the caller.
+The call's inline policy follows the same rules as other callable boundaries;
+`noinline` is rejected on targets that require Low calls to inline.
+
+The call site retains source types while the helper signature uses target-Low
+register types. Physical register classes are carrier-only: source semantic
+types are represented by the helper's predicates and facts rather than a
+second type inside the physical register carrier.
+
+```loom
+amdgpu.target<gfx11-generic> @schedule_target
+
+low.func.def target<amdgpu.gfx11.generic.core>(@schedule_target) @pack_pair(%even: reg<amdgpu.vgpr>, %odd: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %selector = s_mov_b32 0x05040100
+  %packed = v_perm_b32 %odd, %even, %selector
+  return %packed
+}

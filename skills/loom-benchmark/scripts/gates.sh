@@ -210,6 +210,9 @@ all_gates() {
     if [ -n "$drafting" ]; then run spec spec_gate; else echo "SPEC_ONLY: the package does not draft"; result[spec]=1; order+=(spec); secs[spec]=0; done[spec]=1; fi
     return
   fi
+  # The KL accuracy gate (loom-kb topic benchmark): with $KL_VERDICT set, its verdict for this exact build is a gate of its own,
+  # so a FAIL (or a verdict for another build or reference) fails the run; compare/agent use a PASS (bench_common.kl_waiver).
+  [ -n "${KL_VERDICT:-}" ] && run kl "$T" -c "import sys; sys.path.insert(0, sys.argv[1]); import bench_common as b; ok, why = b.kl_gate_status(sys.argv[2]); print('KL', 'PASS' if ok else 'FAIL', why); sys.exit(0 if ok else 1)" "$S" "$pkg"
   # SAMPLING_ONLY=1 (header)
   if [ -n "${SAMPLING_ONLY:-}" ]; then
     if [ "$level" = dev ]; then run sampling "$T" "$S/sampling_check.py" "$pkg" "$url" "${LL[@]}" --draws 0

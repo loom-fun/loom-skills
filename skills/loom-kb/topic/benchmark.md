@@ -3,6 +3,7 @@
 ## Contents
 
 - How golden.py and compare.py work, and how to read a divergence
+- KL accuracy gate (numerics-moving changes)
 - Hugging Face model card (loom-fun repos)
 
 ## How golden.py and compare.py work, and how to read a divergence
@@ -95,6 +96,43 @@
 - 503 errors on long prompts mean `--memory_bytes` is too small for the KV pool plus the prefill scratch
   (loom-kb `porting` topic, bring-up debugging order step 5; even on a fresh server, whatever the message says about retained state),
   not a model bug.
+
+## KL accuracy gate (numerics-moving changes)
+
+The golden rule above judges one token against llama.cpp, which is not exact either: on Qwen4-35B-A3B Q4_K_M (Strix Halo,
+llama.cpp b1397 ROCm) llama.cpp's next-token distribution is a mean KL of 0.016 from the model's exact math, and its top-1
+differs from the exact math's at 5 % of positions. A change that only moves rounding moves Loom's near-ties too. The KL
+gate tells a rounding move from an accuracy loss by measuring whole distributions over a fixed text against an f32 reference.
+
+- **Reference** (`scripts/kl/kl_job.sh ref`, devlab step `klref:SHARD`): the card's GGUF dequantized to F32 (`kl_f32.py`,
+  bit-equal to `llama-quantize F32`), run by llama.cpp's CPU backend with an f32 KV cache and no flash attention, through
+  `llama-perplexity --kl-divergence-base` at 2048 context over `data/kl/shard*.txt` (a real-text document and the gate
+  prompts with their answers). It scores the second half of every 2048-token chunk, so it covers contexts of 1025 to 2047
+  tokens. `kl_ref.py pack` keeps each position's top 128 tokens plus the rest as one bucket, which can only under-count the
+  KL. A card's reference is committed in `.github/devlab/kl/<card repo name>/`: the shards, `SHA256SUMS` (checked on every
+  use) and `reference.json` (the GGUF's sha256, the tolerances, the baseline). One CPU shard takes ~11 min and 127 GB RAM on a
+  Strix Halo runner. With `KL_REF_GPU=1` the step makes a llama.cpp ROCm stand-in instead (for example at 8k, where QSA
+  block selection runs): it gives scores to compare, never a verdict.
+- **Candidate** (`kl_dump.c` through the Gufo bundle's logits readback; step `kl:V[:decode|prefill[:S]]`): Loom's
+  log-softmax at the reference's positions, teacher-forced, on the decode path (every position) and on the prefill path
+  (a fresh prefill ending at every 32nd position). Each candidate file records which reference it was scored against.
+- **Tolerances and baseline** (`kl_ref.py calibrate`, written to the card's `reference.json`): the tolerance of each metric
+  is llama.cpp's own spread (max minus min) across its legitimate numerics (flash attention and micro-batch settings, listed
+  with their scores in `tolerance_from`), all scored on the same reference. The baseline is the card's own scores at calibration.
+  A card without a calibrated reference has no KL gate.
+- **The rule** (`kl_ref.py verdict`, step `klverdict:V`): PASS when, on the decode path, the mean, p99 and p99.9 KL, and on the
+  prefill path the mean and p99 KL, are each no more than the tolerance above the current card's (paired on the same
+  positions) and no more than the tolerance above the baseline (so small moves cannot add up over promotions). Anything
+  that makes the comparison unsound is a FAIL: another reference or GGUF, missing positions, unnormalized distributions.
+  `gates.sh` runs the verdict as the gate `kl`, so a FAIL fails the run. What a PASS decides: `method/decisions.md`
+  section 5 "What counts as a failure"; `bench_common.kl_waiver` applies it in `compare.py` and `agent_golden.py` (a waived
+  divergence stays recorded as `KL-INFO`).
+- **Calibration and mutants** (Qwen4-35B-A3B Q4_K_M, Strix Halo, llama.cpp b1397): three published card revisions and a
+  regenerated build gave bit-identical distributions on two runners. A rounding-only rebuild passed. The q4_0 and q5_0
+  hyper-connection weights (an accuracy loss) exceed the mean tolerance by 17x or more, and a broken GDN epilogue by 400x.
+- **Limits.** Contexts below 1025 and above 2047 tokens are not covered, so a divergence there is judged by the near-tie
+  rule alone. Long-context kernels (QSA selection starts above 2,051 keys) are not exercised. The reference is only as good
+  as llama.cpp's CPU implementation of the architecture.
 
 ## Hugging Face model card (loom-fun repos)
 

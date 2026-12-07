@@ -15,6 +15,8 @@ import sys
 import time
 
 import requests
+
+from pkg_identity import pkg_hash  # noqa: F401  (gates.sh's build identity; the KL gate's verdict carries it)
 from shell_command import bash_command
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -425,6 +427,43 @@ def gap_noise(tops, gold_id, loom_id):
     """llama.cpp's own noise at one position: how far the exact gap moves across its views, capped at NOISE_CAP."""
     exact = exact_gaps(tops, gold_id, loom_id)
     return min(max(exact) - min(exact), NOISE_CAP) if exact else 0.0
+
+
+def kl_gate_status(pkg_dir):
+    """(ok, why): the KL gate's verdict ($KL_VERDICT, kl_ref.py verdict; loom-kb topic benchmark, "KL accuracy gate") for this
+    exact build. ok only for a PASS on the f32 CPU reference whose pkg_hash is this package's."""
+    path = os.environ.get("KL_VERDICT")
+    if not path:
+        return False, "no KL verdict"
+    try:
+        v = json.load(open(path))
+    except (OSError, ValueError) as e:
+        return False, f"KL_VERDICT unreadable: {e}"
+    if v.get("verdict") != "PASS":
+        return False, f"KL gate {v.get('verdict')}: {'; '.join(v.get('reasons') or [])}"
+    if v.get("ref_kind") != "f32-cpu":
+        return False, f"KL verdict on a {v.get('ref_kind')} reference, not the f32 CPU one"
+    if v.get("pkg_hash") != pkg_hash(pkg_dir):
+        return False, "KL verdict is for another build"
+    return True, f"KL PASS vs {v.get('card', '?')}"
+
+
+def kl_waiver(pkg_dir, context_tokens, tool_call_turn=False):
+    """(waived, why) for a golden / agent divergence that the near-tie rule rejects, where the predicted token has
+    context_tokens tokens of context. Waived only when the KL gate PASSED for this exact build (kl_gate_status) and the
+    reference scored positions with that much context (more than its `first`, less than its `ctx`): there this build's
+    next-token distributions are shown to be no further from the model's exact math than the card's, so disagreeing with
+    llama.cpp (itself not exact) on one token is not a Loom error. Never for a tool-call turn (tool_call_turn: the reply
+    or llama.cpp's continuation holds a call): the calls themselves must match. The divergence stays recorded (kl_info)."""
+    ok, why = kl_gate_status(pkg_dir)
+    if not ok:
+        return False, why
+    if tool_call_turn:
+        return False, "a tool-call turn: the KL gate never decides one"
+    v = json.load(open(os.environ["KL_VERDICT"]))
+    if context_tokens is None or not int(v.get("first", 0)) < context_tokens < int(v.get("ctx", 0)):
+        return False, f"{context_tokens} tokens of context: outside the reference's {v.get('first')}-{v.get('ctx')}"
+    return True, why
 
 
 def near_tie(top, gold_id, loom_id, max_gap=1.0, views=()):

@@ -1,62 +1,98 @@
 {
- "_comment": "Qwen4-35B-A3B on the R9700 at 262144 context, follow-up of run 47463598210 (func, ktest, vtest, ABBA perf vs the live set, long rows, 4 streams and full gates of the generated package; programs b04f2881): kernel tests with the windowed-histogram and tie cases of the split selection (programs unchanged), a full-context completion at the R9700 preset's context (the first run's fullctx took the default preset's), and full gates of the live hand-made R9700 set (live, 0d30b911) for the agent gates' attribution. Strix Halo is carried over (its program set does not change).",
- "memory_bytes": 72000000000,
- "llama_spec": "matched",
- "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
+ "_comment": "UD-Q8: f32-activation HC mixers (HC_DEC_F32 + the five-launch chain): KL of the mixer weight format (q4_0 sensitivity), with f32 expert activations too, and decode speed vs the card",
+ "card": "loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom@3eb8479006d73064fc588fe17e702dab8ee476b4",
  "kit": null,
  "llamacpp": "b1397",
- "llamacpp_vulkan": "b12973",
+ "memory_bytes": 110000000000,
  "jobs": [
   {
-   "name": "qwen4-35b-a3b-r9700-256k-ktest",
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
-   "require_preset_r9700": true,
-   "kit": null,
-   "llamacpp": "b1397",
-   "llamacpp_vulkan": "b12973",
-   "memory_bytes_r9700": 34000000000,
-   "served_context": 262144,
+   "name": "q8hc2-kl0",
+   "runner": "strix",
+   "bundle": {
+    "run": "46554793632"
+   },
    "variants": [
     {
-     "name": "gen",
+     "name": "card"
+    },
+    {
+     "name": "hcf32",
      "build": {
-      "LOOM_MEMORY_CAP_GIB": "74"
-     },
-     "config": {
-      "arch": "qwen4exp"
+      "HC_DECODE_FUSED": "0",
+      "HC_DEC_F32": "1"
      },
      "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80"
-     ],
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
+      "--slug",
+      "Qwen4-35B-A3B-UD-Q8_K_XL-loom"
      ]
     },
     {
-     "name": "live",
-     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@0d30b911492509dbda5bb6534ab5c82f6a3e7096",
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
+     "name": "hcf32q4",
+     "build": {
+      "HC_DECODE_FUSED": "0",
+      "HC_DEC_F32": "1",
+      "HC_WEIGHTS": "q4_0"
+     },
+     "build_args": [
+      "--slug",
+      "Qwen4-35B-A3B-UD-Q8_K_XL-loom"
+     ]
+    },
+    {
+     "name": "hcf32moe",
+     "build": {
+      "HC_DECODE_FUSED": "0",
+      "HC_DEC_F32": "1",
+      "MOE_Q8": "0"
+     },
+     "build_args": [
+      "--slug",
+      "Qwen4-35B-A3B-UD-Q8_K_XL-loom"
      ]
     }
    ],
    "steps": [
-    "ktest:gen",
-    "fullctx:gen:262056",
-    "gates:live:full"
+    "klref:0",
+    "kl:hcf32:decode",
+    "kl:hcf32q4:decode",
+    "kl:hcf32moe:decode"
+   ]
+  },
+  {
+   "name": "q8hc2-perf",
+   "runner": "strix",
+   "variants": [
+    {
+     "name": "card"
+    },
+    {
+     "name": "hcf32",
+     "build": {
+      "HC_DECODE_FUSED": "0",
+      "HC_DEC_F32": "1"
+     },
+     "build_args": [
+      "--slug",
+      "Qwen4-35B-A3B-UD-Q8_K_XL-loom"
+     ]
+    }
    ],
-   "runner": "r9700"
+   "steps": [
+    "perf:card:1",
+    "perf:hcf32:1",
+    "perf:card:1",
+    "perf:hcf32:1",
+    "perf:card:1",
+    "perf:hcf32:1",
+    "perf:card:1:long",
+    "perf:hcf32:1:long",
+    "perf:card:1:long",
+    "perf:hcf32:1:long",
+    "c4:card",
+    "c4:hcf32",
+    "c4:card",
+    "c4:hcf32"
+   ]
   }
  ]
 }
