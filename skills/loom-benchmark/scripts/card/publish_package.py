@@ -155,7 +155,8 @@ def cmd_prepare(a):
         f.write("\n")
     # Saved generator configs are shipped too; none should retain build-machine paths.
     cfg_paths = [*sorted(glob.glob(os.path.join(out, "llm_config*.json"))),   # every program set's (llm_config_r9700.json)
-                 *sorted(glob.glob(os.path.join(out, "gen", "*cfg.json")))]
+                 *sorted(glob.glob(os.path.join(out, "gen", "*cfg.json"))),
+                 *sorted(glob.glob(os.path.join(out, "gen", "config*.json")))]   # build.py's resolved configs (config_generic.json, config_<set>.json)
     for cfgp in cfg_paths:
         with open(cfgp, encoding="utf-8") as f:
             cfg = portable_config(json.load(f))

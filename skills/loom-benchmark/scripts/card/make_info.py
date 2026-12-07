@@ -145,7 +145,7 @@ from card_lib import (DEFAULT_GPU, DRAFTED_ROWS, EVIDENCE_ID, GREEDY_OF, SAMPLED
                       HF, RETIRED_GATES, ROOFLINE_METRIC, SCHEMA_ID, build_tag, card_metrics, derived_tags, dumps, gate_applies, gpu_from_device,
                       gpu_view, load_info, load_json, load_package, metric_applies, native_context, over_context, package_facts,
                       programs_sha256, require_valid, gpu_preset, gpu_preset_name, with_fit_preset, served_context, fit_served_context, upstream_facts, with_gate_features, write_json,
-                      SERVE_HEADROOM, registry, fit_rows, non_targets, load_device_results, validate_device_results, with_device_preset, DEVICE_RESULTS_ID, card_serve_args, quick_start, serves,
+                      SERVE_HEADROOM, registry, fit_rows, non_targets, load_device_results, validate_device_results, with_device_preset, DEVICE_RESULTS_ID, card_serve_args, quick_start, serves, preset_serve, preset_quick_start,
                       historical_xsj_gate, xsj_enabled, xsj_evidence_errors, xsj_measurement_errors, xsj_vulkan_comparison_errors,
                       CAVEAT_MAX, DEVICE_RESULTS_DIR, text_errors)
 
@@ -488,7 +488,7 @@ def cmd_build(a):
 
     def gpu_state(gpu):
         return G.setdefault(gpu, {"baseline": None, "sessions": [], "gates": {}, "baselines": {}, "roofline": None, "meta": {}, "data": False,
-                                  "remeasure": None})
+                                  "remeasure": None, "presets": {}})
     card_features = {}   # evidence-established feature statuses (import_card.py: greedy-only sampling)
     sources = Sources()
     if a.from_info:   # a published card: its data first, then the new evidence on top
@@ -514,6 +514,7 @@ def cmd_build(a):
             st = gpu_state(gpu)
             st["meta"] = {k: dev[k] for k in ("state", "required_bytes", "reason", "memory_bytes", "served_context", "serve_args", "shares_section_with") if k in dev}
             st["data"] = "state" not in dev
+            st["presets"] = {p: {k: v for k, v in e.items() if k in ("session", "full_context")} for p, e in (dev.get("presets") or {}).items()}
             if dev.get("performance"):
                 keep_baselines = not (a.reset_performance and xsj_enabled(gpu))
                 if keep_baselines:
@@ -592,6 +593,11 @@ def cmd_build(a):
         if xsj_enabled(gpu):
             validate_xsj_baseline_notes(perf.get("baseline"), f"{path}.performance.baseline")
         st = gpu_state(gpu)
+        if perf.get("preset"):   # rows of a preset served with its own pool flags (perf --preset): that preset's, apart from the card's table
+            fc = perf.get("full_context")
+            st["presets"][perf["preset"]] = {"session": dict(session, source=sources.add(session["source"])),
+                                             **({"full_context": dict(fc, source=sources.add(fc["source"]))} if fc else {})}
+            continue
         # Package feature/version metadata alone is not a device measurement.
         # Gates and rooflines mark their own source GPU below.
         if session:
@@ -791,6 +797,19 @@ def cmd_build(a):
     served = package_facts(load_package(a.pkg))   # model.json as written above, with the GPU presets added
     for gpu in [g for g in devices if serves(info, g)] or [g for g in devices if g == DEFAULT_GPU]:
         devices[gpu]["quick_start"] = quick_start(info, served, gpu)
+    model_presets = load_package(a.pkg)["model"].get("presets") or {}
+    for name, spec in preset_serve(served).items():   # presets served with their own pool flags (llm_config.json serve.presets)
+        if name not in model_presets:
+            sys.exit(f"llm_config.json serve.presets.{name}: model.json has no preset {name}")
+        for gpu in spec.get("gpus") or [DEFAULT_GPU]:
+            if "quick_start" not in devices.get(gpu, {}):
+                continue
+            measured = (G.get(gpu) or {}).get("presets", {}).get(name) or {}
+            devices[gpu].setdefault("presets", {})[name] = {"context": model_presets[name]["execution"]["context_capacity"],
+                                                            "quick_start": preset_quick_start(info, served, gpu, name), **measured}
+    orphan = [f"{g}:{p}" for g, st in G.items() for p in st.get("presets", {}) if p not in (devices.get(g, {}).get("presets") or {})]
+    if orphan:
+        sys.exit(f"perf --preset evidence for presets llm_config.json serve.presets does not serve: {', '.join(orphan)}")
     if a.report:
         info["report"] = a.report
     if a.status and a.status != "active":
@@ -804,6 +823,7 @@ def cmd_build(a):
     used |= {m["baseline_from"]["source"] for d in devices.values() for b in ((d.get("performance") or {}).get("baselines") or {}).values()
              for m in b["session"]["metrics"].values() if m.get("baseline_from")}
     used |= {g["source"] for d in devices.values() for g in (d.get("gates") or {}).values()}
+    used |= {e[k]["source"] for d in devices.values() for e in (d.get("presets") or {}).values() for k in ("session", "full_context") if k in e}
     for d in devices.values():
         r = d.get("remeasure")
         while r:   # a chained re-measure (identical on top of a re-measured build) keeps its previous blocks' sources
@@ -1355,6 +1375,17 @@ def cmd_perf(a):
     if over and not extra:   # perf.py: the Loom server refused these documents as over its context (card_lib.over_context)
         session["over_context"] = over
     perf = {"session": session}
+    if a.preset:   # the rows of a preset served with its own pool flags (llm_config.json serve.presets): the card shows them under that preset
+        if extra or a.merge_rows:
+            sys.exit("--preset: Loom rows of the main baseline's session only (no --backend, no --merge-rows)")
+        perf["preset"] = a.preset
+        if a.fullctx_log:
+            m = re.search(r"COMPLETED (\d+) tokens of a (\d+)-token context in (\d+(?:\.\d+)?)s", open(a.fullctx_log).read())
+            if not m:
+                sys.exit(f"{a.fullctx_log}: no completed full-context request (ctx_admit.py 'COMPLETED N tokens of a C-token context in Ss')")
+            perf["full_context"] = {"tokens": int(m[1]), "context": int(m[2]), "seconds": float(m[3]), "source": session["source"]}
+    elif a.fullctx_log:
+        sys.exit("--fullctx-log goes with --preset")
     if a.baseline_version or a.baseline_args or a.baseline_name != "llama.cpp" or (a.source_kind == "xsj" and a.differs):
         perf["baseline"] = {"name": a.baseline_name, "version": baseline_version(a.baseline_version, a.backend) if a.baseline_version else None,
                             "args": a.baseline_args}
@@ -1907,6 +1938,9 @@ def main(argv=None):
     p.add_argument("--command", action="append", help="a measuring command, for REPORT.md (repeat)")
     p.add_argument("--commands-file", help="measuring commands, one per line")
     p.add_argument("--date", help="YYYY-MM-DD (default: the latest Loom row's time)")
+    p.add_argument("--preset", help="the session measured this model.json preset, one llm_config.json serve.presets serves with its own pool flags "
+                   "(e.g. a 1M preset on the elastic pool): the card shows its rows under that preset, not in the main table")
+    p.add_argument("--fullctx-log", help="with --preset: the job's ctx_admit.py log of a request that filled the preset's context")
     add_source_args(p, "devlab", xsj=True)
     p.add_argument("-o", required=True)
     g = sub.add_parser("gates")

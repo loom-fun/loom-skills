@@ -356,7 +356,7 @@
      i = tpl.rfind("add_generation_prompt")
 --- a/make_kernel_tests.py
 +++ b/make_kernel_tests.py
-@@ -228,10 +228,10 @@
+@@ -235,10 +235,10 @@
  # 2. matvec per (tensor) for t=1 and t=4 variants
  seen = set(); todo = []
  VD = cfg["gdn"]["inner"] if cfg.get("gdn") else 0
@@ -370,7 +370,7 @@
          name = f"blk.{li}.{nm_}.weight"
          if name not in T:
              continue
-@@ -551,7 +551,7 @@
+@@ -558,7 +558,7 @@
  """)
  # 3. qk norm + rope on q (live = 0: no KV store)
  t = 4; pos = np.array([0, 1, 7, 300])
@@ -379,7 +379,7 @@
  RD = cfg.get("rope_dims") or D
  qn = deq(f"blk.{A0}.attn_q_norm.weight") if cfg["qk_norm"] else np.ones(D, np.float32)
  kn = deq(f"blk.{A0}.attn_k_norm.weight") if cfg["qk_norm"] else np.ones(D, np.float32)
-@@ -4028,364 +4028,103 @@
+@@ -4166,366 +4166,103 @@
      cases += [invariance_case(s, st) for s in ((0, 1) if WIN else (0,)) for st in (5, 0, 'zero')]
      cases += [order_case(s) for s in ((0, 1) if WIN else (0,))]
  
@@ -462,7 +462,16 @@
 -        else:
 -            ex = np.exp(logit - logit.max(-1, keepdims=True)); prob = ex / ex.sum(-1, keepdims=True)
 -        sel = prob + (bias if M["gating"] != 3 else 0)
--        ids = np.argsort(-sel, -1, kind="stable")[:, :KU].astype(np.int32)
++    done = set()
++    for li in range(M["leading_dense"], cfg["layers"]):
++        b = f"blk.{li}."; fd = T[b + "ffn_down_exps.weight"].tensor_type.name.lower(); fg = T[b + "ffn_gate_exps.weight"].tensor_type.name.lower()
++        if fd in done: continue
++        done.add(fd)
++        t = 3
++        hx = rng.standard_normal((t, H)).astype(np.float32)
++        Wr = np.asarray(T[b + "ffn_gate_inp.weight"].data, np.float32).reshape(E_, H); bias = np.asarray(T[b + "exp_probs_b.bias"].data, np.float32)
++        logit = hx.astype(np.float64) @ Wr.T.astype(np.float64); prob = 1 / (1 + np.exp(-logit)); sel = prob + bias
+         ids = np.argsort(-sel, -1, kind="stable")[:, :KU].astype(np.int32)
 -        wts = np.take_along_axis(prob, ids, -1)
 -        if M["gating"] == 3:
 -            wts = np.exp(wts - wts.max(-1, keepdims=True)); wts = wts / wts.sum(-1, keepdims=True)
@@ -492,7 +501,11 @@
 -        if f16: hx = f16_rows(hx.astype(np.float64))
 -        if q8: hx = q8_ref(hx.astype(np.float32)).astype(np.float64)   # int8 expert matvecs (gen_llm MOE_Q8): h and the gate/up output are Q8_1-rounded
 -        for i in range(len(hx)):
--            for k in range(KU):
++        wts = np.take_along_axis(prob, ids, -1); wts = wts / np.maximum(wts.sum(-1, keepdims=True), 6.103515625e-05)
++        Wg, Wu, Wd = deq3(b + "ffn_gate_exps.weight"), deq3(b + "ffn_up_exps.weight"), deq3(b + "ffn_down_exps.weight")
++        yref = np.zeros((t, H))
++        for i in range(t):
+             for k in range(KU):
 -                e = ids[i, k]; g = Wg[e] @ hx[i]; u = Wu[e] @ hx[i]
 -                if EB: g, u = g + bg[e], u + bu[e]
 -                if OAI:   # ggml_swiglu_oai: x = min(g, limit), y = clamp(u, -limit, limit), x sigmoid(alpha x) (y + 1)
@@ -504,8 +517,10 @@
 -                if q8: a = q8_ref(a.astype(np.float32)[None])[0].astype(np.float64)
 -                y[i] += wts[i, k] * (Wd[e] @ a + (bd[e] if EB else 0))
 -        return y
-     done = set()
-     for li in range(M["leading_dense"], cfg["layers"]):
+-    done = set()
+-    # the trunk's MoE layers, then the MTP block's (KT_LAYERS): its experts can have formats no trunk layer has (an Unsloth
+-    # UD Q8_0 sidecar on a Q4_K / Q5_K trunk), and every drafted step launches those kernels
+-    for li in [l for l in KT_LAYERS if l >= M["leading_dense"] and f"blk.{l}.ffn_down_exps.weight" in T]:
 -        b = f"blk.{li}."; fd = T[b + "ffn_down_exps.weight"].tensor_type.name.lower(); fg = T[b + GN].tensor_type.name.lower()
 -        fu = T[b + UN].tensor_type.name.lower(); gun = (fg if fg == fu else f"{fg}_{fu}") + ("_fused" if FUSED else "")   # gate+up formats (gen_moe)
 -        if (fd, gun) in done: continue
@@ -524,19 +539,6 @@
 -        dsc = np.asarray(T[b + "ffn_down_exps.scale"].data, np.float32).reshape(-1) if DSC else np.ones(E_, np.float32)
 -        if SHG:
 -            Wsg, wsg_raw = f32w(b + "ffn_gate_inp_shexp.weight"); sty = T[b + "ffn_gate_inp_shexp.weight"].tensor_type.name.lower()
-+        b = f"blk.{li}."; fd = T[b + "ffn_down_exps.weight"].tensor_type.name.lower(); fg = T[b + "ffn_gate_exps.weight"].tensor_type.name.lower()
-+        if fd in done: continue
-+        done.add(fd)
-+        t = 3
-+        hx = rng.standard_normal((t, H)).astype(np.float32)
-+        Wr = np.asarray(T[b + "ffn_gate_inp.weight"].data, np.float32).reshape(E_, H); bias = np.asarray(T[b + "exp_probs_b.bias"].data, np.float32)
-+        logit = hx.astype(np.float64) @ Wr.T.astype(np.float64); prob = 1 / (1 + np.exp(-logit)); sel = prob + bias
-+        ids = np.argsort(-sel, -1, kind="stable")[:, :KU].astype(np.int32)
-+        wts = np.take_along_axis(prob, ids, -1); wts = wts / np.maximum(wts.sum(-1, keepdims=True), 6.103515625e-05)
-+        Wg, Wu, Wd = deq3(b + "ffn_gate_exps.weight"), deq3(b + "ffn_up_exps.weight"), deq3(b + "ffn_down_exps.weight")
-+        yref = np.zeros((t, H))
-+        for i in range(t):
-+            for k in range(KU):
 +                e = ids[i, k]; g = Wg[e] @ hx[i]; u = Wu[e] @ hx[i]; a = g / (1 + np.exp(-g)) * u
 +                yref[i] += wts[i, k] * (Wd[e] @ a)
          tag = f"m{li}"
