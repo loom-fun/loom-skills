@@ -40,6 +40,10 @@ def info():
                                                    "metrics": {"prefill_8k": {"baseline": 900.0}}}}}}}}}
 
 
+# a card on Gufo's own quant (another file of it): the Gufo column shows (methodology rule 20)
+FACTS = {"kind": "chat", "drafter": None, "spec": None, "checkpoint": {"file": "Qwen3.8-27B-UD-Q4_K_XL.gguf", "quant": "UD-Q4_K_XL"}}
+
+
 class LocalPowerCard(unittest.TestCase):
     def test_perf_source_ok(self):
         self.assertTrue(card_lib.perf_source_ok({"kind": "devlab"}))
@@ -95,7 +99,7 @@ class LocalPowerCard(unittest.TestCase):
     def test_render(self):
         lines = []
         feats = {"context": {"value": {"native": 262144}}, "speculative_decoding": {"status": "no"}}
-        render_card.perf_section(lines, info(), {"kind": "chat", "drafter": None, "spec": None}, feats, None, "strix-halo", "a" * 64, 262144)
+        render_card.perf_section(lines, info(), FACTS, feats, None, "strix-halo", "a" * 64, 262144)
         text = "\n".join(lines)
         self.assertIn("| metric | Loom | margin vs best llama.cpp | Loom % of roofline | margin vs Gufo (UD-Q4_K_XL) |", text)
         self.assertIn("| prefill tok/s, 8k document | 660.0 | +120 % | — | -27 % |", text)
@@ -122,7 +126,7 @@ class LocalPowerCard(unittest.TestCase):
                                                 "metrics": {"prefill_8k": {"baseline": v}}}}
         lines = []
         feats = {"context": {"value": {"native": 262144}}, "speculative_decoding": {"status": "no"}}
-        render_card.perf_section(lines, card, {"kind": "chat", "drafter": None, "spec": None}, feats, None, "strix-halo", "a" * 64, 262144)
+        render_card.perf_section(lines, card, FACTS, feats, None, "strix-halo", "a" * 64, 262144)
         text = "\n".join(lines)
         self.assertIn("Benchmark setup: GMKtec EVO-X2 (a local machine), Strix Halo at the 123 W power limit (the DevLab Strix Halo runners run at 85 W):", text)
         self.assertNotIn("stop other GPU servers", text)   # notes are for whoever measures, not the card
@@ -131,6 +135,16 @@ class LocalPowerCard(unittest.TestCase):
         self.assertIn(f"- {label}, ROCm: measured", text)
         self.assertIn(f"- {label}, Vulkan: measured", text)
         self.assertIn("  - memory: 0.9 GiB anon RSS", text)
+
+    def test_render_other_quant(self):
+        """Methodology rule 20: Gufo on its UD-Q4_K_XL file has no column or line on a Q4_K_M card (its evidence stays in info.json)."""
+        lines = []
+        feats = {"context": {"value": {"native": 262144}}, "speculative_decoding": {"status": "no"}}
+        facts = dict(FACTS, checkpoint={"file": "Qwen3.8-27B-Q4_K_M.gguf", "quant": "Q4_K_M", "sha256": "77" * 32})
+        render_card.perf_section(lines, info(), facts, feats, None, "strix-halo", "a" * 64, 262144)
+        text = "\n".join(lines)
+        self.assertNotIn("Gufo (UD-Q4_K_XL)", text)
+        self.assertIn("| prefill tok/s, 8k document | 660.0 | +120 % | — |\n", text + "\n")
 
     def test_render_same_gguf(self):
         lines = []

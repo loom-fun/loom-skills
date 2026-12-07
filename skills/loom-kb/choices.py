@@ -178,7 +178,7 @@ CHOICE("target.library.split", "str", "auto", "LOOM_LIBRARY_SPLIT", kernels=[], 
 # Execution settings of one (model, device) preset (model.json): resolved per device, never part of a program
 # ======================================================================================================================
 EXEC("exec.no_preset", "bool", "The package has no preset for this device: its weights do not fit it (a model with its own R9700 "
-     "program set, cfg ple_ngram, builds none when this is set for radeon-r9700; build.py OWN_R9700).", from_pr="qwen4-ud")
+     "program set, cfg ple_ngram, builds none when this is set for radeon-r9700; build.py OWN_R9700).", rows=ROWS_ALL, from_pr="qwen4-ud")
 EXEC("exec.prefill_capacity", "int", "Prefill chunk (tokens) of the device's preset; a larger chunk takes more scratch beside the weights "
      "(r9700 fit: 4096 for hidden <= 2048, 1024 for the 27B hybrids).", rows=ROWS_PREFILL, from_pr="#609 #617 #619 #630")
 EXEC("exec.context_capacity", "int", "Context tokens one request holds in the device's preset (below the native context where the "
@@ -317,6 +317,10 @@ CHOICE("decode.mv.q8_short_k_rows", "int", 0, "MV_Q8_SHORT_K_R", from_pr="qwen4-
        doc="Rows per workgroup of the 4-token int8 matvecs over short rows (K <= 256: the hyper-connection up projections; "
        "mv_rows.iq_r). Same results (a row's arithmetic does not depend on R). 0: off (the adaptive rule). Qwen4-35B-A3B "
        "8192x256 t4, cold weights, Strix Halo 123 W: R2 15.0-15.4 us -> R8 12.8-13.3 (R4 14.6-14.8, R16 14.6-14.8).", **_MV)
+CHOICE("decode.mv.q8_k512_rows", "int", 0, "MV_Q8_K512_R", from_pr="qwen4-strix-dechc",
+       doc="Rows per workgroup of the 4-token int8 matvecs over K = 512 rows (the shared expert's down projection; mv_rows.iq_r). "
+       "Same results (a row's arithmetic does not depend on R; kernel case mv_k512_rows_<fmt> with a negative control). 0: off "
+       "(the adaptive rule, R = 1 for 2048 rows).", **_MV)
 CHOICE("decode.spec.gdn_copy_split", "int", 1, "GDN_COPY_SPLIT", kernels=["g_gdn_capture*", "g_gdn_restore*"], rows=ROWS_DECODE, devices=["rdna4"], per_target=True,
        doc="Workgroups per token of the gated delta-net capture / restore copies of a drafted step (gfx12 twin; 1 = the one-workgroup-per-token "
            "kernel on both targets). R9700 Qwen3.8-27B MTP 3: 8 = -0.8 ms of a 40 ms step.")
@@ -722,7 +726,7 @@ CHOICE("prefill.gdn.ab_ksplit", "bool", False, "GDN_AB_KSPLIT", from_pr="qwen4-s
        "(half the MMAs per wave; another summation order than ab_rows alone).")
 CHOICE("prefill.gdn.ab_live", "bool", False, "GDN_AB_LIVE", from_pr="qwen4-strix-pfgemm", kernels=["g_mv_*_k*_t4_lv"], rows=ROWS_PREFILL,
        doc="GEMM-epoch alpha/beta matvecs (g_mv_<fmt>_k<H>_t4, one workgroup per 4 tokens) skip all-padding token groups (gen_ab_live): "
-       "live_row_skip covers only one-workgroup-per-row kernels, so these ran every padding row of a power-of-two epoch. Exact on live rows.")
+       "live_row_skip covers only one-workgroup-per-row kernels, so without it they run every padding row of a power-of-two epoch. Exact on live rows.")
 CHOICE("prefill.gdn.o16", "bool", False, "GDN_O16", from_pr="q38pf-fuse2", devices=["rdna3"], kernels=["g_gdn_chunk_o16", "g_gdn_norm_gate_s_o16", "g_row_scale*"],
        rows=ROWS_PREFILL, doc="GEMM epochs (with the gated chunk kernel): the GDN output written as f16 with unit row scales by its producers; "
        "no g_row_scale_f16_live pass (gen_llm.gdn_o16).")
@@ -809,17 +813,14 @@ CHOICE("moe.prefill.ws128.down_combine", "bool", False, "MOE_WS_DNCMB", kernels=
        doc="moe.prefill.ws128 with the gated shared expert: the routed combine runs in the down kernel's epilogue (g_moe_wsdc_*): each "
            "route's 128-column f16 slice is stored, then a device-scope arrival counter per (token, column tile) picks the 8th arriver, "
            "which sums the token's slices in route order exactly as g_moe_combine_sorted16 (y = sg * y + sum_k w_k ys_k). The "
-           "combine launch goes away; g_moe_ws_records_z zeroes the counters. Bit-identical. Measured slower (Strix Halo, one layer "
-           "at 2208 tokens: q6_k down+combine 2222 -> 2370 us, q4_k 2004 -> 2119; pf2k -1.1 %, pf8k -2.6 % end to end): the down "
-           "kernel and the combine both run at 81-87 % of DRAM bandwidth, so folding the combine removes no bytes and its "
-           "gathers stall the down workgroups (arrival bookkeeping alone +41 us).")
+           "combine launch goes away; g_moe_ws_records_z zeroes the counters. Bit-identical. Slower where the down kernel and the "
+           "combine are both DRAM-bound: folding the combine removes no bytes and its gathers stall the down workgroups.")
 CHOICE("moe.prefill.ws128.down_combine_order", "str", "", "MOE_WS_DNCMB_ORDER", kernels=["g_moe_wsdcs_*"], rows=ROWS_PREFILL,
        from_pr="qwen4-strix-pfexp",
        doc="With moe.prefill.ws128.down_combine: 'slab' launches the combining down record-fastest (g_moe_wsdcs_*: grid x = record, "
            "y = 128-column tile) so the workgroups in flight cover one column slab of every record and the last arriver reads the "
-           "token's 8 slices from the MALL instead of DRAM. Same math: bit-identical. Measured 5x slower (12.1 ms vs 2.3 ms per layer "
-           "at 2208 tokens): the activations of a prefill chunk (36 MB at 2208 tokens) exceed the 32 MB MALL, so every column "
-           "slab re-streams them from DRAM.")
+           "token's 8 slices from the MALL instead of DRAM. Same math: bit-identical. Slower when a prefill "
+           "chunk's activations exceed the MALL: every column slab then re-streams them from DRAM.")
 CHOICE("moe.prefill.ws128.weight_prefetch", "str", "0", "MOE_WS_PF", kernels=["g_moe_wsgu_*", "g_moe_wsdn_*", "g_moe_wsdc_*"],
        rows=ROWS_PREFILL, from_pr="qwen4-strix-pfexp",
        doc="moe.prefill.ws128 K loops: superblock sb+1's weight registers loaded during sb (1: all at the top of the iteration; 2: each "
@@ -860,8 +861,8 @@ CHOICE("moe.decode.dedup_live", "bool", False, "MOE_DD_LIVE", kernels=["g_moe_gu
        rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-accept",
        doc="The decode launches of the moe.decode.dedup kernels run their _lv copies, given the epoch's %info: a padding row's "
            "assignments are left out of the dedup scan and own nothing, its workgroups read a cached expert (gen_moe.expert_mv_dd "
-           "live). A 3-row verify (draft depth 2) runs as a 4-row epoch: Strix Halo depth 2 gate/up 147 -> 98 us, experts "
-           "14.8 -> 10.3 ms per step; depth 3 down Q4_K +5 us. Live rows: same values.")
+           "live). A 3-row verify (draft depth 2) runs as a 4-row epoch, whose padding row otherwise costs as much as a live row "
+           "(measurements: the model scope rule's evidence). Live rows: same values.")
 CHOICE("moe.decode.dedup_early", "str", "", "MOE_DD_EARLY", kernels=["g_moe_gu_*_q8_*", "g_moe_dn_*_q8_*"], rows=ROWS_DECODE + ROWS_STREAMS,
        from_pr="qwen4-strix-expdec",
        doc="Modes (gu, dn) whose dedup kernels load their weight rows before the dedup scan, in every workgroup (the duplicates "
@@ -1181,9 +1182,9 @@ CHOICE("draft.mtp.conf_dead", "bool", True, "MTP_CONF_DEAD", kernels=["g_moe_rou
 CHOICE("draft.propose.head_rows", "int", 0, "PROPOSE_HEAD_ROWS", kernels=["g_prep_*", "g_head_mv*_p40", "g_head_select_p"], rows=ROWS_DECODE + ROWS_STREAMS,
        doc="MTP proposals over a reduced draft vocabulary (0: off, the target's own head): the proposals' head pass reads a load-time Q4_0 "
        "copy of a Q6_K or BF16 head's rows [0, N) plus every added-token row (draft/prep_weights.py); verification keeps the head, so only acceptance moves.", **{})
-CHOICE("prep.quant.first_max", "bool", False, "PREP_FIRST_MAX", kernels=["g_prep_*_q4_0", "g_prep_*_q5_0"], rows=ROWS_DECODE + ROWS_STREAMS,
+CHOICE("prep.quant.first_max", "bool", True, "PREP_FIRST_MAX", kernels=["g_prep_*_q4_0", "g_prep_*_q5_0"], rows=ROWS_ALL,
        from_pr="qwen4-strix-s15",
-       doc="Load-time Q4_0 / Q5_0 conversions (starter/draft/prep_weights.py) pick the block's first value of largest magnitude, as llama.cpp's quantize_row_q4_0_ref / q5_0_ref do; legacy picks the positive one when the largest positive and negative values tie in magnitude, which flips the block's d and every code (a Q4_0 proposal-head row off by 0.135 against the 0.119 kernel-test tolerance). Exact against llama.cpp's numerics.")
+       doc="Load-time Q4_0 / Q5_0 conversions (starter/draft/prep_weights.py) pick the block's first value of largest magnitude, as llama.cpp's quantize_row_q4_0_ref / q5_0_ref do (the default); False picks the positive one when the largest positive and negative values tie in magnitude, which flips the block's d and every code (measured case: the Qwen4-35B-A3B scope rule's evidence). Exact against llama.cpp's numerics.")
 CHOICE("draft.propose.rescore", "int", 0, "PROPOSE_RESCORE", kernels=["g_head_pick_p", "g_head_mv_q8_pq6g", "g_head_select_pg", "program"],
        rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-gdndec-r3",
        doc="C > 0 (MTP, PROPOSE_HEAD=q4_0 with PROPOSE_HEAD_ROWS over a Q6_K head): the Q4_0 row copy is only a screen; the C chunks "
@@ -1221,13 +1222,20 @@ CHOICE("memory.ple_stream", "bool", False, "PLE_STREAM", kernels=["g_ple_prep", 
 CHOICE("hc.weights", "str", "q8_0", "HC_WEIGHTS", kits=None, kernels=["g_mv_*", "g_gemm_*"], rows=ROWS_ALL, from_pr="qwen4-35b-support",
        doc="Hyper-connection models (cfg hc, qwen4exp): the format of the prepared mixer matrices (blk.L.hc_*_down / up, the output "
            "and NextN head mixers), converted at load from the GGUF's BF16 (draft/prep_weights.hc_prep_entries). q8_0 or q4_0 (the "
-           "hand-built package's form). prefill.hc.fused_gemm runs in either format.")
-CHOICE("decode.hc.fused", "int", 0, "HC_DECODE_FUSED", kernels=["g_hc_fd*"], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-hcdec",
+           "hand-built package's form). prefill.hc.fused_gemm and decode.hc.fused 2 / 4 run in either format (a Q8_0 MTP sidecar's mixers "
+           "are requantized). q4_0 moves numerics (relative weight error ~0.10 vs q8_0's ~0.007 of the BF16 values) and fails the "
+           "full gates on a measured model (its scope evidence): keep q8_0 unless a model's gates pass with q4_0.")
+CHOICE("decode.hc.fused", "int", 0, "HC_DECODE_FUSED", kernels=["g_hc_fd*", "g_hc_fx*", "g_hc_dna*", "g_hc_upm*"], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="qwen4-strix-hcdec",
        doc="Hyper-connection models (cfg hc, HC = 4, hidden = 8 x rank): the decode-shaped trunk mixers (packets of at most 4 tokens) "
            "as gen_hc_fused.py's fused mixer: 1 = one launch of rank/4 workgroups with two grid barriers (device counter, zeroed per "
            "command), 3 = three launches (combine + int8 rows, down + inject, up + mix); every workgroup loads its weight slice before "
            "the activation work. 0 = the five-launch chain (g_hc_pp*_q8, matvec, g_hc_act_q8, matvec, g_hc_mix_q8). Numerics move "
-           "(int8 codes of x * norm before 1/rms; f32 down output into the up projection's int8 rows).")
+           "(int8 codes of x * norm before 1/rms; f32 down output into the up projection's int8 rows). 2 = gen_hc_exact.py: one "
+           "launch, bit-identical to the chain (the pre kernel's and the down matvec's text inlined, the up / act / mix arithmetic "
+           "in the chain's order), down weights loaded at kernel start under the pre kernel, up weights between the second "
+           "barrier's arrive and wait; needs rank 256. 4 = gen_hc_epi.py: three launches, bit-identical to the chain (the pre "
+           "kernel, the down matvec + g_hc_act_q8 and the up matvec + g_hc_mix_q8 as last-arriver epilogues per 32 columns; no "
+           "co-residency needed).")
 CHOICE("prefill.hc.fused_gemm", "bool", True, "HC_FUSED_GEMM", kernels=["g_hcks_*", "g_hcmx_*"], rows=ROWS_PREFILL, from_pr="qwen4-35b-support",
        doc="Hyper-connection models with HC = 4 and whole tiles (hc.weights q8_0 or q4_0): the mixer's down projection and the stream "
            "mixing run as fused m256 GEMMs (gen_hc_gemm.py) instead of the generic GEMM chain.")

@@ -1002,8 +1002,8 @@ def dedup_live():
     run their `_lv` copy (expert_mv_dd live=True), which drops the assignments of padding rows (info word 2 = 0): a 3-row
     verify (draft depth 2) runs as a 4-row epoch, and its padding row's 8 experts cost as much as a live row's. A padding
     row's workgroup reads row 0's first expert (cached) instead of its own: the loads keep their predicates (predicating
-    them on the live word cost the early-load gate/up 20 us at 4 live rows). Qwen4-35B-A3B Strix Halo, depth 2: gate/up
-    147 -> 98 us, down Q6_K 118 -> 82, Q4_K 79 -> 64, experts 14.8 -> 10.3 ms per step; depth 3: down Q4_K 67 -> 72 us.
+    them on the live word cost the early-load gate/up 20 us at 4 live rows on Qwen4-35B-A3B, Strix Halo). Measurements:
+    the Qwen4-35B-A3B scope rule's evidence.
     Nothing reads a padding row's expert outputs (its own combine row only), so the live rows' values are unchanged."""
     return os.environ.get("MOE_DD_LIVE", "0").strip().lower() not in ("", "0", "false", "no", "off")
 
