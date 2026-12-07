@@ -51,7 +51,8 @@ class PerfSampling(unittest.TestCase):
     def run_perf(self, extra_args, log, kind="loom"):
         bodies = []
         bench = types.ModuleType("bench_common")
-        bench.doc = lambda size: "x" * size
+        data = ROOT / "skills/loom-benchmark/data"   # the stored documents (decode_2k's prompts are sections of the 32k one)
+        bench.doc = lambda size: (data / f"doc_{size}.txt").read_text(encoding="utf-8") if (data / f"doc_{size}.txt").exists() else "x" * size
         bench.long_prompt = lambda metric, nonce: f"[{nonce}] long"
         bench.thinking_extra = lambda setting: {"chat_template_kwargs": {"enable_thinking": setting == "on"}}
         bench.server_draft_counters = lambda url: {}

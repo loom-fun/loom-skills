@@ -167,6 +167,8 @@ def candidate_evidence(record):
         evidence["performance"] = {"session": {"date": timestamp[:10] if timestamp else None,
                                                 "source": source, "programs_sha256": digest,
                                                 "aggregate": "median", "metrics": metrics,
+                                                # the decode texts of the job's rows (uplift_qualify.py; absent: clock)
+                                                **({"prompt_set": record["prompt_set"]} if record.get("prompt_set") not in (None, "clock") else {}),
                                                 "runs": {"decode_prefill": record.get("metric_sessions"),
                                                          "streams4": record.get("streams4_sessions")}}}
     return evidence
@@ -207,7 +209,7 @@ def restore_comparisons(old, info, record):
             session = before["sessions"][index]
             row["baseline"] = previous["baseline"]
             row["baseline_from"] = previous.get("baseline_from") or {
-                "source": session["source"], "date": session["date"]}
+                "source": session["source"], "date": session["date"], **({"prompt_set": session["prompt_set"]} if session.get("prompt_set") else {})}
             if "baseline_runs" in previous:
                 row["baseline_runs"] = previous["baseline_runs"]
         for key in ("baseline", "baselines"):

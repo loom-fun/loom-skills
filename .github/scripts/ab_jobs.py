@@ -167,6 +167,7 @@ def build_refs(a, dev, models, refs, steps_of):
             new = (refs.get(slug) or {}).get("new") or ref(a.new_org, slug, a.new_rev)
             dec = card_lib.published_decode(slug, a.old_org, gpu=a.device)
             n, rr = card_lib.sampling_plan(dec, a.fast_tps)
+            p2 = card_lib.prompts_2k(dec)   # a slow model: fewer decode_2k prompts per run (rule 5)
             n = a.reps or n
             nc = 4 if rr > 1 else 2
             lr = a.llama_reps or (n if pool is not None or a.sdk_ab else 2)
@@ -189,7 +190,7 @@ def build_refs(a, dev, models, refs, steps_of):
                 variants = [variant("fun", old, eb, a.base_ref), variant("staging", new, eh, a.head_ref),
                             variant("funnd", old, eb, a.base_ref, {"draft_depth": 0}), variant("stagingnd", new, eh, a.head_ref, {"draft_depth": 0})]
                 jobs.append({"name": name, "runner": dev["runner"], **({"replica": replica} if replica > 1 else {}),
-                             **({"repeat_rows": rr} if rr > 1 else {}), "card": new, "memory_bytes": m["memory_bytes"],
+                             **({"repeat_rows": rr} if rr > 1 else {}), **({"prompts_2k": p2} if p2 else {}), "card": new, "memory_bytes": m["memory_bytes"],
                              "kit": m["kit"], "llamacpp": m.get("llamacpp") or dev["llamacpp"], "llamacpp_vulkan": dev["vulkan"],
                              "variants": variants, "steps": steps})
                 continue
@@ -204,7 +205,7 @@ def build_refs(a, dev, models, refs, steps_of):
                         variant("funnd", old, o_b["execution"], a.base_ref, {"draft_depth": 0}, o_b),
                         variant("stagingnd", new, o_h["execution"], a.head_ref, {"draft_depth": 0}, o_h)]
             jobs.append({**{k: v for k, v in jf.items() if k == "llama_kv_rocm"}, "name": name, "runner": dev["runner"],
-                         **({"replica": replica} if replica > 1 else {}), **({"repeat_rows": rr} if rr > 1 else {}), "card": new,
+                         **({"replica": replica} if replica > 1 else {}), **({"repeat_rows": rr} if rr > 1 else {}), **({"prompts_2k": p2} if p2 else {}), "card": new,
                          **{k: v for k, v in jf.items() if k != "llama_kv_rocm" and k != f"require_preset_{key}"},
                          "kit": m["kit"], "llamacpp": dev["llamacpp"], "llamacpp_vulkan": dev["vulkan"], "variants": variants, "steps": steps})
     finally:
@@ -261,6 +262,7 @@ def build(a, sampling_decode=None, extra_models=None, published_memory=None):
         # a fast model's decode rate is bimodal per serve session (Qwen3-0.6B: ~297 or ~330 tok/s, both packages): more sessions per side
         dec = (sampling_decode if sampling_decode is not None else card_lib.published_decode)(slug, a.old_org, gpu=a.device)
         n, rr = card_lib.sampling_plan(dec, a.fast_tps)   # the sampling rule (methodology rule 5): fast: 6 sessions, 3 samples per session
+        p2 = card_lib.prompts_2k(dec)   # a slow model: fewer decode_2k prompts per run (rule 5)
         n = a.reps or n
         nc = 4 if rr > 1 else 2
         lr = a.llama_reps or (n if r9700 or a.sdk_ab else 2)   # llama.cpp runs follow the full session count, not the sequential start
@@ -279,7 +281,7 @@ def build(a, sampling_decode=None, extra_models=None, published_memory=None):
         steps = steps_of(n, nc, lr, rot, ext, slug)
         if not r9700:
             jobs.append({
-                "name": name, "runner": dev["runner"], **({"replica": replica} if replica > 1 else {}), **({"repeat_rows": rr} if rr > 1 else {}),
+                "name": name, "runner": dev["runner"], **({"replica": replica} if replica > 1 else {}), **({"repeat_rows": rr} if rr > 1 else {}), **({"prompts_2k": p2} if p2 else {}),
                 "card": new, "memory_bytes": m["memory_bytes"],
                 "kit": m["kit"], "llamacpp": m.get("llamacpp") or dev["llamacpp"], "llamacpp_vulkan": dev["vulkan"],
                 "variants": [{"name": "fun", "card": old}, {"name": "staging"},
@@ -310,7 +312,7 @@ def build(a, sampling_decode=None, extra_models=None, published_memory=None):
                                    "execution": {**o["execution"], **extra}}
         jobs.append({
             **{k: v for k, v in jf.items() if k == "llama_kv_rocm"},
-            "name": name, "runner": dev["runner"], **({"replica": replica} if replica > 1 else {}), **({"repeat_rows": rr} if rr > 1 else {}), "card": new,
+            "name": name, "runner": dev["runner"], **({"replica": replica} if replica > 1 else {}), **({"repeat_rows": rr} if rr > 1 else {}), **({"prompts_2k": p2} if p2 else {}), "card": new,
             **{k: v for k, v in jf.items() if k != "llama_kv_rocm"}, "kit": m["kit"], "llamacpp": dev["llamacpp"], "llamacpp_vulkan": dev["vulkan"],
             "variants": [ov("fun", {}), nv("staging", ex_ctx), ov("funnd", {"draft_depth": 0}), nv("stagingnd", {**ex_ctx, "draft_depth": 0})],
             "steps": steps})

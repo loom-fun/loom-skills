@@ -8,7 +8,8 @@ A baseline engine's numbers do not depend on the Loom build, so a job that measu
   build      the exact engine build: llama.cpp release tag, or the Gufo container image digest
   model      the GGUF: every .gguf of the card's model.json.lock with its sha256 (llama.cpp); HF repo@revision/file (Gufo)
   device     the runner's device class (devlab_perf.sh RUNNER: strix, r9700, ...)
-  workload   the step (llama@rocm.np1:3:long, gufoperf:1, gufoc4 ...) with the thinking mode and the server arguments (config)
+  workload   the step (llama@rocm.np1:3:long, gufoperf:1, gufoc4 ...), a perf.py step with its prompt set (";prompts=p4", prompt_set.PERF_PROMPT_SET; a slow model's job adds ";prompts_2k=N"),
+             with the thinking mode and the server arguments (config)
   sampling   greedy, or the sampling setting's name
 
 and its provenance: run id, runner, date, number of repeats (sessions). A different build, GGUF, device, workload or sampling is another key

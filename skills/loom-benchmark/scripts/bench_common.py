@@ -583,6 +583,7 @@ def stream(url, model, messages, max_tokens, extra=None, timeout=None, on_token=
     t0 = time.perf_counter()
     first = finish = finished_at = None
     n = pt = chunks = 0
+    cached = None
     usage = False
     text = ""
     body = {"messages": messages, "max_tokens": max_tokens, "stream": True, "temperature": 0,
@@ -603,6 +604,7 @@ def stream(url, model, messages, max_tokens, extra=None, timeout=None, on_token=
                 usage = True
                 n = d["usage"]["completion_tokens"]
                 pt = d["usage"]["prompt_tokens"]
+                cached = (d["usage"].get("prompt_tokens_details") or {}).get("cached_tokens")
             for ch in d.get("choices", []):
                 dl = ch.get("delta", {})
                 piece = (dl.get("reasoning_content") or "") + (dl.get("content") or "")
@@ -622,5 +624,5 @@ def stream(url, model, messages, max_tokens, extra=None, timeout=None, on_token=
     n = n if usage else chunks
     if first is None and n == 1 and finish == "stop":
         first = finished_at
-    return dict(status=200, ttft=first, total=total, tokens=n, prompt_tokens=pt, text=text, finish=finish,
+    return dict(status=200, ttft=first, total=total, tokens=n, prompt_tokens=pt, cached_tokens=cached, text=text, finish=finish,
                 decode_tps=(n - 1) / (total - first) if n > 1 and first else None)

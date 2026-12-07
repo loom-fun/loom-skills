@@ -30,6 +30,7 @@ ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 NIGHTLY = os.path.join(ROOT, ".github", "nightly-models.json")   # each card's Gufo pin (job_presets.gufo_version)
 sys.path.insert(0, os.path.join(ROOT, "skills", "loom-benchmark", "scripts", "card"))
 import card_lib  # noqa: E402
+from prompt_set import PERF_PROMPT_SET, PROMPT_METRICS, row_label  # noqa: E402 (card_lib puts skills/loom-benchmark/scripts on the path)
 import matched_spec  # noqa: E402
 sys.path.insert(0, HERE)
 import job_presets  # noqa: E402
@@ -71,6 +72,24 @@ def from_info(info, gpu, programs, need_sessions, drafts=True, gufo_drafts=True)
     sessions = perf.get("sessions") or []
     shown = card_lib.card_metrics(view)
     stale = card_lib.stale_metrics(view, programs)
+    # a decode row of another perf.py prompt set (prompt_set.py) is re-measured: its texts pair with nothing this job decodes
+    sets = card_lib.row_prompt_sets(view)
+    # the label a fill job of this card logs (prompt_set.row_label: the job generators' sampling plan from the card's published decode, which
+    # is this view's decode row): a row of another label, an older set or another decode_2k count (the model crossed the slow threshold), is
+    # re-measured, and the baselines pair with that label, so a fill converges
+    dec = (shown.get("decode") or ({}, None))[0].get("loom")
+    want = row_label(prompts_2k=card_lib.prompts_2k(dec), repeat_rows=card_lib.sampling_plan(dec)[1])
+    stale.update({k: f"prompt set {own}" for k, (own, _) in sets.items() if own != want})
+    # the main baseline (llama.cpp ROCm or vLLM) stands only when every such row with a Loom value has a value of its own label (the current set,
+    # the same decode_2k count: prompt_set.row_label): a value
+    # of another set is measured, and so is a value copy_baselines dropped for its set (baseline_from.dropped: the mark carries over
+    # Loom-only regens, so fills retry until measured); a cell the baseline engine itself could not run (beyond its context, out of
+    # memory) has no value and no such mark: it stays as recorded
+    main_ok = all(b == want if b is not None else not (shown[k][0].get("baseline_from") or {}).get("dropped")
+                  for k, (_, b) in sets.items() if shown[k][0].get("loom") is not None)
+
+    def set_ok(session):   # an additional backend's stored session (Vulkan, Gufo): its decode rows decoded the current set
+        return (session.get("prompt_set") or "clock") == want or not any(k in PROMPT_METRICS for k in session.get("metrics") or {})
     over = {k for s in sessions for k in (s.get("over_context") or {})}   # refused by the server at this GPU's context: nothing to measure
 
     def rows(keys):
@@ -86,20 +105,24 @@ def from_info(info, gpu, programs, need_sessions, drafts=True, gufo_drafts=True)
         out["c4"] = "card: streams4 on these programs (the shipped preset)"
     base = perf.get("baseline") or {}
     # a stored baseline session stands for every row it ran (a cell it could not run, e.g. beyond llama.cpp's context, stays as recorded)
-    if base.get("name") == "llama.cpp" and base.get("version") and any(m.get("baseline") is not None for m, _ in shown.values()):
+    if base.get("name") == "llama.cpp" and base.get("version") and main_ok and any(m.get("baseline") is not None for m, _ in shown.values()):
         out["llama_rocm:" + base["version"].split("/")[-1]] = f"card: llama.cpp {base['version']} rows (rule 17)"
     if base.get("name") == "llama.cpp" and base.get("version") and (s4.get("baseline_drafting") or not drafts):   # 4 streams both ways (rule 4)
         out["llama_rocm_c4:" + base["version"].split("/")[-1]] = f"card: llama.cpp {base['version']} 4 streams (rule 4)"
-    if base.get("name") == "vLLM" and base.get("version") and any(m.get("baseline") is not None for m, _ in shown.values()):
+    if base.get("name") == "vLLM" and base.get("version") and main_ok and any(m.get("baseline") is not None for m, _ in shown.values()):
         # a safetensors card's vLLM rows (1-stream and its undrafted 4 streams, methodology rule 15) stand for the vLLM release they ran
         out["vllm:" + base["version"].split("/")[-1]] = f"card: vLLM {base['version']} rows (rule 17)"
     vk = (perf.get("baselines") or {}).get("vulkan") or {}
-    if (vk.get("baseline") or {}).get("version") and vk.get("session", {}).get("metrics"):
+    if (vk.get("baseline") or {}).get("version") and vk.get("session", {}).get("metrics") and set_ok(vk["session"]):
         out["llama_vulkan:" + vk["baseline"]["version"].split("/")[-1]] = f"card: llama.cpp {vk['baseline']['version']} rows (rule 17)"
         if vk["session"]["metrics"].get("streams4", {}).get("baseline_drafting") or not drafts:
             out["llama_vulkan_c4:" + vk["baseline"]["version"].split("/")[-1]] = f"card: llama.cpp {vk['baseline']['version']} 4 streams (rule 4)"
+    for b, x in (perf.get("baselines") or {}).items():   # a labelled llama.cpp configuration (its own column): no fill step measures it
+        if b not in ("vulkan", "gufo") and not set_ok(x.get("session") or {}):
+            print(f"evidence_fill: {gpu}: the {b} column's decode rows decoded another prompt set: its margins are not shown until it is "
+                  "measured again by hand", file=sys.stderr)
     gf = (perf.get("baselines") or {}).get("gufo") or {}   # the Gufo column: its rows stand for the Gufo release they were measured with
-    if (gf.get("baseline") or {}).get("version") and (gf.get("session") or {}).get("metrics"):
+    if (gf.get("baseline") or {}).get("version") and (gf.get("session") or {}).get("metrics") and set_ok(gf["session"]):
         out["gufoperf:" + gf["baseline"]["version"]] = f"card: Gufo {gf['baseline']['version']} rows (rule 17)"
         if gf["session"]["metrics"].get("streams4", {}).get("baseline_drafting") or not gufo_drafts:   # 4 streams both ways (rule 4)
             out["gufo_c4:" + gf["baseline"]["version"]] = f"card: Gufo {gf['baseline']['version']} 4 streams (rule 4)"

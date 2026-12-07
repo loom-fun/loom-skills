@@ -18,6 +18,8 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(ROOT, "fleet"))
 import regen  # noqa: E402
 import sdk_package  # noqa: E402
+sys.path.insert(0, os.path.join(ROOT, "skills", "loom-benchmark", "scripts"))
+from prompt_set import PERF_PROMPT_SET  # noqa: E402
 
 DATA = os.path.join(ROOT, "tests", "data", "regen")
 JOB = "rab-unsloth-gemma-4-e2b-it-loom"
@@ -735,8 +737,16 @@ class SdkLoomTest(Base):
                 os.remove(os.path.join(d, f))
         p = os.path.join(d, "perf_staging.jsonl")   # drop the 32k rows: the job did not measure long context
         strip = lambda o: {k: strip(v) for k, v in o.items() if "32k" not in k} if isinstance(o, dict) else o
-        open(p, "w").write("".join(json.dumps(strip(json.loads(l))) + "\n" for l in open(p) if l.strip()))
-        info = os.path.join(ROOT, "skills", "loom-benchmark", "scripts", "card", "test", "flint", "expected", "info.json")
+        # the job's rows decoded the current set too (strix_ab_compare pairs a card value only with the label the job's rows logged)
+        tag = lambda o: dict(o, prompt_set=PERF_PROMPT_SET) if "session_end" not in o else o
+        rows = [tag(strip(json.loads(l))) for l in open(p) if l.strip()]
+        open(p, "w").write("".join(json.dumps(r) + "\n" for r in rows))
+        info = json.load(open(os.path.join(ROOT, "skills", "loom-benchmark", "scripts", "card", "test", "flint", "expected", "info.json")))
+        for g in info.get("devices", {}).values():   # a card measured on the current prompt set: its decode rows are like for like
+            for sess in (g.get("performance") or {}).get("sessions", []):
+                sess["prompt_set"] = PERF_PROMPT_SET
+        json.dump(info, open(os.path.join(self.tmp, "info.json"), "w"))
+        info = os.path.join(self.tmp, "info.json")
         out = os.path.join(self.tmp, "cmp.json")
         subprocess.run([sys.executable, os.path.join(ROOT, ".github", "scripts", "strix_ab_compare.py"), d, "--json", out, "--fun-info", info,
                         "--gpu", "strix-halo"], check=True, capture_output=True, text=True)

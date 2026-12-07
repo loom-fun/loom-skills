@@ -8,6 +8,12 @@ figures and the `loom-setup/sdk.json` pin. Port: `port.sh unsloth/Qwen3.8-Flash-
 revision `d96201194f10` (Unsloth's "UD 3.1" requant: same tensor formats and dims as the older `766911a6`, different quantized data and
 shard split, shard 4 = the PLE table); the card's Gufo engine column pins the same file, so that comparison is same-file.
 
+## Contents
+
+- Optimization levers (Strix Halo, DevLab)
+- Generated UD-Q4_K_XL drafted decode
+- Offline link check (SDK 0.3.0)
+
 Math (llama.cpp `src/models/qwen4exp.cpp`; traps a reimplementation gets wrong):
 - 48 layers: layer l is full attention when (l+1) % 4 == 0 (12 layers, QSA), else gated delta-net (36). GDN value head h
   reads key head h % 16 (tiled, not grouped); the GDN output gate is sigmoid (Qwen3.5: SiLU); attention is Qwen3.5's
@@ -95,3 +101,30 @@ DevLab measurement: on some Strix hosts the drafted and AR perf sessions stall (
 with loadavg 13-20 and IO pressure 55-80 while the NVMe sits idle. A same-prompt check (`ab_decode.py`) or another host resolves it.
 
 llama.cpp baseline memory: llama.cpp (b1371 ROCm, b12211 Vulkan) loads with load mode "none" by default on Strix Halo, so the 27.5 GB PLE table becomes a CPU buffer in RAM (anon RSS ~27 GB; MemAvailable fell to 5-8 GiB on a 128 GB machine); `--no-repack` does not change that. `-lm mmap` keeps the table file-backed and reads rows on demand, as Loom and Gufo do: anon RSS 0.3 GB, but 1.3-2 GB of NVMe reads per 300-token request and drafted decode 25-30 % slower (ROCm 30.6-33.6 to 23.8, Vulkan 35.6 to 27.1). Cards use llama.cpp's defaults for the margin and may show `-lm mmap` as a separate memory-matched column.
+
+## Generated UD-Q4_K_XL drafted decode
+
+Drafted decode of the generated UD-Q4_K_XL package (hidden 2048, Q4_K / Q5_K / Q6_K experts, MTP depth 2, Strix Halo DevLab, SDK
+0.3.0) against the hand-written UD-Q4_K_XL card (depth 3 with a confidence stop, two-epoch continuation):
+- `moe.decode.wmma` (f16 WMMA routed experts over the dedup scan) takes greedy decode from 75.8 to 85.0 tok/s; thinking off it ties
+  the card (84.9-87.3), thinking on it trails it (87 vs 93): 23.9 vs 21.9 ms per verify epoch at equal accepted tokens.
+- The epoch gap is not verify rows: a final-draft drop at 0.3 (`draft.mtp.conf_last`, 1.66 drafts per epoch, the card 1.69) runs
+  23.5 ms. Not continuation: the card at `continuation_epochs` 1 runs 22.1 ms per epoch (2: 21.9). Not launch count: 731 vs 531
+  launches per token, and the three-launch exact HC mixer (`decode.hc.fused` 4) ties (87.1 vs 87.2).
+- Routed experts are bound by cold weight reads in serving: per call at equal rows, Q4_K gate/up 93 vs 86 us and Q6_K down 76 vs
+  66 us for the card's kernels, while the two gate/up kernels tie in isolation (cold disjoint pools, random or 13-expert overlapping
+  routes, local and DevLab Strix). A second launch of the same experts reads warm weights (gate/up about 50 us), so a run-twice
+  ablation under-prices them. The in-situ difference is open.
+- At depth 2 on this build (WMMA experts, greedy, thinking on): confidence stop (`draft.mtp.conf_stop`) and the final-draft drop
+  tie or lose. Single-stream decode: no stop 87.1 tok/s, stop 0.3 86.8, stop 0.5 87.4, drop 0.3 85.6, drop 0.5 86.0 (the card
+  91.2). 4 streams, aggregate: no stop 185.8, stop 0.5 186.5, drop 0.3 188.7, drop 0.5 180.1 (the card 193.2). Coupled
+  sampled proposals (`draft.mtp.couple`, alpha 0.55 / 0.8) lose acceptance (0.52 vs 0.56).
+
+## Offline link check (SDK 0.3.0)
+
+- `fleet/link_check.py` with hrx-loom 0.3.0's `loom-link` fails on every package of this family built from the generator
+  (Q4_K_M, UD-Q4_K_XL, UD-Q6_K_XL, UD-Q8_K_XL): the joint link of the chat program set with every public function as a root
+  stops in `remap_payload.c` with `OUT_OF_RANGE; cannot store target value %74046..%103382 in a 16-bit SSA encoding reference`.
+  The failure does not depend on the opt-in decode choices: it is the same with every choice off.
+- The same packages load and serve on DevLab with the same SDK, so the check's verdict for this family says nothing about the
+  runtime link. A change to these programs is proven by a DevLab smoke, not by the offline link check.

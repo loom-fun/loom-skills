@@ -957,34 +957,46 @@ assert m.rule_violations(r, None, None, {'decode_32k': {'llama': False}}), 'a pe
   || { echo "FAIL methodology rule: matched_spec constants/checks"; bad=1; }
 # a preset that samples by default (options.sampling) whose sampling gate fails: the feature row says it samples, with the
 # default and the failure's reason (the log's FAIL line), and the correctness table keeps the failing gate; without a
-# default the same failure renders greedy-only
-mkdir -p "$tmp/sdef/ev" "$tmp/sdef/on" "$tmp/sdef/off"
+# default the same failure renders greedy-only; with the gate passing the row carries no failure text
+mkdir -p "$tmp/sdef/ev" "$tmp/sdef/on" "$tmp/sdef/off" "$tmp/sdef/pass"
 py -c "import json, sys
 g = json.load(open(sys.argv[1])); g.update(verdict='FAIL', ts='2026-11-08T07:39:40'); g['gates']['sampling']['pass'] = False
 json.dump(g, open(sys.argv[2] + '/gates.json', 'w'))
-open(sys.argv[2] + '/gates_sampling.log', 'w').write('OK   first-token distribution\nFAIL penalized greedy == llama.cpp at presence 1.5, frequency 0.5 '
-    '(differs at token 19 of 21, penalized gap 0.39 nats; scored by llama.cpp, more): loom \'apple apple\'\n')" "$F/evidence/gates.json" "$tmp/sdef/ev"
+open(sys.argv[2] + '/gates_sampling.log', 'w').write('OK   first-token distribution\nFAIL penalties cut repetition at presence 1.5, frequency 0.5 as llama.cpp\'s do: '
+    'cut 0 vs llama.cpp range 25..32 (the most repeated token in 48 tokens: Loom 48 -> 48, llama.cpp 48 -> 19; bar 24..33)\n')" \
+  "$F/evidence/gates.json" "$tmp/sdef/ev"
 py "$C/make_info.py" gates "$tmp/sdef/ev/gates.json" "${SRC[@]}" --source-kind devlab --run 3010 -o "$tmp/sdef/gates.json" 2>/dev/null
-for m in on off; do
+py "$C/make_info.py" gates "$F/evidence/gates.json" "${SRC[@]}" --source-kind devlab --run 3011 -o "$tmp/sdef/gates_pass.json" 2>/dev/null
+for m in on off pass; do
   cp -r "$F/pkg/." "$tmp/sdef/$m/"
-  [ $m = on ] && py -c "import json, sys; p = sys.argv[1] + '/model.json'; m = json.load(open(p))
+  [ $m != off ] && py -c "import json, sys; p = sys.argv[1] + '/model.json'; m = json.load(open(p))
 for s in m['services'].values(): s.setdefault('options', []).append('sampling')
 for pr in m['presets'].values(): pr.setdefault('options', {})['sampling'] = {'temperature': 1.0, 'top_p': 0.95, 'top_k': 20}
 json.dump(m, open(p, 'w'), indent=1)" "$tmp/sdef/$m"
+  g="$tmp/sdef/gates.json"; [ $m = pass ] && g="$tmp/sdef/gates_pass.json"
   py "$C/make_info.py" build "$tmp/sdef/$m" --repo loom-fun/ggml-org-Flint-loom --generator-commit $GEN --memory-bytes 67000000000 \
-    --evidence "$tmp/perf.json" "$tmp/sdef/gates.json" -o "$tmp/sdef/$m/info.json" 2>/dev/null
+    --evidence "$tmp/perf.json" "$g" -o "$tmp/sdef/$m/info.json" 2>/dev/null
   py "$C/render_card.py" "$tmp/sdef/$m" >/dev/null 2>&1
 done
 py -c "import sys
-on, off = (open(sys.argv[1] + f'/{m}/README.md').read().splitlines() for m in ('on', 'off'))
+on, off, ok = (open(sys.argv[1] + f'/{m}/README.md').read().splitlines() for m in ('on', 'off', 'pass'))
 row = lambda r: next(l for l in r if l.startswith('| sampling |'))
 assert row(on) == ('| sampling | ✅ | on by default (temperature 1.0, top_p 0.95, top_k 20); request fields \`temperature\`, \`top_p\`, \`top_k\`, \`seed\`; '
-    'the sampling gate fails on Strix Halo: penalized greedy, gap 0.39 nats (correctness table) |'), row(on)
+    'the sampling gate fails on Strix Halo: penalties cut repetition, cut 0 vs llama.cpp 25..32 (correctness table) |'), row(on)
 assert row(off).startswith('| sampling | ❌ | greedy decoding only'), row(off)
+assert row(ok) == ('| sampling | ✅ | on by default (temperature 1.0, top_p 0.95, top_k 20); request fields \`temperature\`, \`top_p\`, '
+    '\`top_k\`, \`seed\` |'), row(ok)
 for r in (on, off):
     assert any(l.startswith('| \`sampling\` |') and '❌ fail' in l for l in r), 'the correctness table keeps the failing gate'" "$tmp/sdef" \
-  && echo "OK   sampling by default: a failing sampling gate keeps the feature with its default and reason; the correctness table keeps the fail" \
+  && echo "OK   sampling by default: a failing sampling gate keeps the feature with its default and reason; the correctness table keeps the fail; a passing one has no failure text" \
   || { echo "FAIL sampling by default: feature row or correctness table"; bad=1; }
+# a failing probe's reason keeps its measured shift beside llama.cpp's
+py -c "import sys, os; sys.path.insert(0, sys.argv[1]); import make_info as m
+p = os.path.join(sys.argv[2], 'gates_probe.log')
+open(p, 'w').write('FAIL penalty first-token probe at presence 2.0, frequency 0.0: shift 0.02 vs llama.cpp 1.99 nats (bar 0.56; window ...)\\n')
+r = m.log_fail_reason(p)
+assert r == 'penalty first-token probe, shift 0.02 vs llama.cpp 1.99 nats', r" "$C" "$tmp" \
+  && echo "OK   failure reason: the probe's shift vs llama.cpp's" || { echo "FAIL failure reason: probe shift"; bad=1; }
 # card text: free text is one short factual caveat; rendered cards (README.md, REPORT.md) carry no narrative (first person,
 # history, what was tried, ideas, run/PR chatter, local paths) outside code spans and links
 py -c "import sys, re, glob; sys.path.insert(0, sys.argv[1]); import card_lib as c
