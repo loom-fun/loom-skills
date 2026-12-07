@@ -1,54 +1,27 @@
 {
- "_comment": "End-to-end capability check: Terminal-Bench-Local Core-19 at the recommended thinking sampling, 3 seeds, old card / live card / a KL-passing rounding change",
+ "_comment": "Terminal-Bench-Local Core-19 for the UD-Q4_K_XL and UD-Q8_K_XL cards at the recommended thinking sampling, 3 seeds",
  "memory_bytes": 83000000000,
  "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@d61ea9636e8f689e3545c5ecce8a4d7d7f04b667",
  "kit": null,
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "tb-c042-2",
-   "group": "tbg-c042-2",
+   "name": "tb-udq4-1",
+   "group": "tbg-udq4-1",
    "runner": "strix",
    "variants": [
     {
-     "name": "c042",
-     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@042b260035d9b598e5c0e3a1bd9759220150d1cd"
+     "name": "udq4",
+     "card": "loom-fun/Qwen4-35B-A3B-UD-Q4_K_XL-loom@c69b59dccf839ca512d7c9d7dbda2a24893cc1d1"
     }
    ],
    "steps": [
-    "tbench:c042:2:4"
+    "tbench:udq4:1:4"
    ]
   },
   {
-   "name": "tb-c042-2-host",
-   "group": "tbg-c042-2",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "hostcheck"
-   ]
-  },
-  {
-   "name": "tb-c042-3",
-   "group": "tbg-c042-3",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "c042",
-     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@042b260035d9b598e5c0e3a1bd9759220150d1cd"
-    }
-   ],
-   "steps": [
-    "tbench:c042:3:4"
-   ]
-  },
-  {
-   "name": "tb-c042-3-host",
-   "group": "tbg-c042-3",
+   "name": "tb-udq4-1-host",
+   "group": "tbg-udq4-1",
    "runner": "strix",
    "variants": [
     {
@@ -60,49 +33,22 @@
    ]
   },
   {
-   "name": "tb-card188-2",
-   "group": "tbg-card188-2",
+   "name": "tb-udq4-2",
+   "group": "tbg-udq4-2",
    "runner": "strix",
    "variants": [
     {
-     "name": "card188",
-     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@188cdd6ee83641cf248080c2b1416e972eba8a24"
+     "name": "udq4",
+     "card": "loom-fun/Qwen4-35B-A3B-UD-Q4_K_XL-loom@c69b59dccf839ca512d7c9d7dbda2a24893cc1d1"
     }
    ],
    "steps": [
-    "tbench:card188:2:4"
+    "tbench:udq4:2:4"
    ]
   },
   {
-   "name": "tb-card188-2-host",
-   "group": "tbg-card188-2",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "hostcheck"
-   ]
-  },
-  {
-   "name": "tb-card188-3",
-   "group": "tbg-card188-3",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "card188",
-     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@188cdd6ee83641cf248080c2b1416e972eba8a24"
-    }
-   ],
-   "steps": [
-    "tbench:card188:3:4"
-   ]
-  },
-  {
-   "name": "tb-card188-3-host",
-   "group": "tbg-card188-3",
+   "name": "tb-udq4-2-host",
+   "group": "tbg-udq4-2",
    "runner": "strix",
    "variants": [
     {
@@ -114,41 +60,22 @@
    ]
   },
   {
-   "name": "tb-rebuild-2",
-   "group": "tbg-rebuild-2",
+   "name": "tb-udq4-3",
+   "group": "tbg-udq4-3",
    "runner": "strix",
    "variants": [
     {
-     "name": "rebuild",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74",
-      "HC_PF_REBUILD": "1"
-     },
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80",
-      "--draft-depth",
-      "2",
-      "--max-tokens",
-      "65536"
-     ],
-     "ref": "3e5fdff04973dca4fe849702de956343b4aa98e7"
+     "name": "udq4",
+     "card": "loom-fun/Qwen4-35B-A3B-UD-Q4_K_XL-loom@c69b59dccf839ca512d7c9d7dbda2a24893cc1d1"
     }
    ],
    "steps": [
-    "tbench:rebuild:2:4"
+    "tbench:udq4:3:4"
    ]
   },
   {
-   "name": "tb-rebuild-2-host",
-   "group": "tbg-rebuild-2",
+   "name": "tb-udq4-3-host",
+   "group": "tbg-udq4-3",
    "runner": "strix",
    "variants": [
     {
@@ -160,41 +87,76 @@
    ]
   },
   {
-   "name": "tb-rebuild-3",
-   "group": "tbg-rebuild-3",
+   "name": "tb-udq8-1",
+   "group": "tbg-udq8-1",
    "runner": "strix",
    "variants": [
     {
-     "name": "rebuild",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74",
-      "HC_PF_REBUILD": "1"
-     },
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80",
-      "--draft-depth",
-      "2",
-      "--max-tokens",
-      "65536"
-     ],
-     "ref": "3e5fdff04973dca4fe849702de956343b4aa98e7"
+     "name": "udq8",
+     "card": "loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom@3eb8479006d73064fc588fe17e702dab8ee476b4"
     }
    ],
    "steps": [
-    "tbench:rebuild:3:4"
+    "tbench:udq8:1:4"
    ]
   },
   {
-   "name": "tb-rebuild-3-host",
-   "group": "tbg-rebuild-3",
+   "name": "tb-udq8-1-host",
+   "group": "tbg-udq8-1",
+   "runner": "strix",
+   "variants": [
+    {
+     "name": "card"
+    }
+   ],
+   "steps": [
+    "hostcheck"
+   ]
+  },
+  {
+   "name": "tb-udq8-2",
+   "group": "tbg-udq8-2",
+   "runner": "strix",
+   "variants": [
+    {
+     "name": "udq8",
+     "card": "loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom@3eb8479006d73064fc588fe17e702dab8ee476b4"
+    }
+   ],
+   "steps": [
+    "tbench:udq8:2:4"
+   ]
+  },
+  {
+   "name": "tb-udq8-2-host",
+   "group": "tbg-udq8-2",
+   "runner": "strix",
+   "variants": [
+    {
+     "name": "card"
+    }
+   ],
+   "steps": [
+    "hostcheck"
+   ]
+  },
+  {
+   "name": "tb-udq8-3",
+   "group": "tbg-udq8-3",
+   "runner": "strix",
+   "variants": [
+    {
+     "name": "udq8",
+     "card": "loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom@3eb8479006d73064fc588fe17e702dab8ee476b4"
+    }
+   ],
+   "steps": [
+    "tbench:udq8:3:4"
+   ]
+  },
+  {
+   "name": "tb-udq8-3-host",
+   "group": "tbg-udq8-3",
    "runner": "strix",
    "variants": [
     {
