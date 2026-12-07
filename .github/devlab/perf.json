@@ -1,5 +1,5 @@
 {
- "_comment": "The behavioural sampling gate (sampling_check.py: penalties cut repetition as llama.cpp's do) alone on the staged Qwen4-35B-A3B card, Strix Halo and R9700, full level (200 draws).",
+ "_comment": "The behavioural sampling gate (sampling_check.py: penalties cut repetition as llama.cpp's do) alone on the staged Qwen4-35B-A3B card, Strix Halo and R9700, full level (200 draws). Re-run of the R9700 job with the card's R9700 serve flags (elastic pool, small slabs); Strix passed in run 47739566569.",
  "memory_bytes": 72000000000,
  "llama_spec": "matched",
  "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@e9f07539435a9c5bd77d2b0067c9ac4a2b85f502",
@@ -12,25 +12,14 @@
    "llamacpp": "b1397",
    "variants": [
     {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "gates:card:full"
-   ],
-   "env": {
-    "SAMPLING_ONLY": "1"
-   },
-   "name": "samp-strix",
-   "runner": "strix"
-  },
-  {
-   "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@e9f07539435a9c5bd77d2b0067c9ac4a2b85f502",
-   "kit": null,
-   "llamacpp": "b1397",
-   "variants": [
-    {
-     "name": "card"
+     "name": "card",
+     "memory_bytes": 33800000000,
+     "require_preset_r9700": true,
+     "serve_args": [
+      "--pool_backing=elastic",
+      "--state_slab_bytes=8mib",
+      "--weight_slab_bytes=64mib"
+     ]
     }
    ],
    "steps": [
