@@ -676,7 +676,7 @@ def src_cases(cfg, cases, out, lib=None):
     hd = (rng.standard_normal((t, R)) * 0.5).astype(np.float16); hd[~live] = 0
     eks = gen_hc_gemm.ref_g_hcks_q4_0_m256_ks4(hnk, sc, wd.view(np.uint8), t, W, R, kt=True, y=np.full((t, KS, R), 1.0, np.float32), fmt="bf16")
     emx = gen_hc_gemm.ref_g_hcmx_q4_0_m256(hd, sc, wu.view(np.uint8), hnk, t, R, W, hc=HC, kt=True, y=np.full((t, H), 3.0, np.float32), fmt="bf16")
-    for n, a in dict(wd=wd, wu=wu, wun=wun, hn=hnk, hd=hd, sc=sc, eks=eks, emx=emx).items():
+    for n, a in dict(wd=wd, wu=wu, wun=wun, hn=hnk, hd=hd, sc=sc, eks=eks.reshape(t, KS * R), emx=emx).items():
         np.save(os.path.join(out, f"hcsrc_{n}.npy"), a)
     T = dict(wd=_ty((wd.size,), "i8"), wu=_ty((wu.size,), "i8"), hn=_ty((W // KT, t, KT), "f16"), hd=_ty((t, R), "f16"),
              sc=_ty((t, 2), "f32"), ks=_ty((t, KS * R), "f32"), mx=_ty((t, H), "f32"))
