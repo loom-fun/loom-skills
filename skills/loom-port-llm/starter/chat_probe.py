@@ -706,11 +706,11 @@ def derive(template_text, bos="", eos=""):
         # it; tojson (Qwen4, GLM) prints true/false/null. call_scalars_python, present only then.
         try:
             typed = T.render([{"role": "user", "content": "USERPROBE1"},
-                              calls_msg("", [{"name": "get_weather", "arguments": {"city": "Paris", "days": True}}]),
+                              calls_msg("", [{"name": "get_weather", "arguments": {"city": "Paris", "days": True, "unit": None}}]),
                               {"role": "tool", "tool_call_id": "call_0", "content": "TOOLPROBE1"}], tools=TOOLS)
         except ProbeError:
             typed = ""
-        if re.search(r"(>|\n)True(<|\n)", typed):
+        if re.search(r"(>|\n)True(<|\n)", typed) and re.search(r"(>|\n)None(<|\n)", typed):
             chat["call_scalars_python"] = True
             notes.append("boolean and null call arguments print as Python's True/False/None (call_scalars_python)")
     if not chat.get("calls_drop_content"):

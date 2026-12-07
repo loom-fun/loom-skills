@@ -1,7 +1,7 @@
 """A history tool call prints as the GGUF template prints it under llama.cpp b1397: the template's tojson of the parsed arguments
-(spaced, UTF-8) whatever JSON text the client sent. qwen_xml / glm print a nested value as tojson (it was compact) and, for a
-template that prints scalars with `| string` (Qwen3.5, Qwen3-Coder: call_scalars_python), booleans and null as True/False/None;
-hermes re-dumps the parsed arguments (it printed the client's text verbatim)."""
+(spaced, UTF-8) whatever JSON text the client sent. qwen_xml / glm print a nested value as tojson and, for a template that
+prints scalars with `| string` (Qwen3.5, Qwen3-Coder: call_scalars_python), booleans and null as True/False/None; hermes and
+the gpt-oss kit re-dump the parsed arguments."""
 import json
 import sys
 import unittest

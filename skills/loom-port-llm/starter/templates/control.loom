@@ -1103,7 +1103,9 @@ func.def public @render_tool(%name: buffer, %arguments: buffer, %ordinal: i64) -
   %result = scf.if %is_hermes -> (buffer) {
     // The template prints `arguments | tojson` of the parsed object (llama.cpp
     // parses a string first): spaced, UTF-8, whatever spacing or escapes the
-    // client sent.
+    // client sent. A generated call the model spelled otherwise re-renders, so
+    // the retained row's cache stops there, as it does in llama.cpp. Numbers
+    // keep the client's spelling (llama.cpp re-prints 1e5 as 100000.0).
     %open = global.load @hermes_open : buffer
     %middle = global.load @hermes_middle : buffer
     %close = global.load @hermes_close : buffer
