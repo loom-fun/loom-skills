@@ -3266,9 +3266,12 @@ if _ptc and "@g_mtp_conf(" in _ptc:
     # draft.mtp.conf_max_spans: 3 drafts (above the limit: no cut) and 1 draft (cuts).
     props = [[11, 22, 33], [44, 55, 66], [77, 88, 99]]
     confs = [[0.6, 0.4, 0.95]] * 3 if CUM else [[0.9, 0.5, 0.95], [0.1, 0.1, 0.99], [0.2, 0.2, 0.2]]
-    THR, LAST = (0.5 if CUM else 0.85), 2
-    for NS in ((3, 1) if FEW else (3,)):
-        tg = f"ma{NS}"
+    THR0, LAST = (0.5 if CUM else 0.85), 2
+    # draft.mtp.conf_last: the final round's draft below the baked drop threshold is dropped (span length round + 1); its own
+    # case runs with stop threshold 0 so every chain reaches the last round (0.2 drops at 0.3).
+    _dr = _re.search(r"%drop_thr = scalar\.constant ([0-9.eE+-]+) : f32", _adv); DROP = float(_dr.group(1)) if _dr else None
+    for NS, THR in [(n, THR0) for n in ((3, 1) if FEW else (3,))] + ([(3, 0.0)] if DROP is not None else []):
+        tg = f"ma{NS}" + ("d" if THR == 0.0 else "")
         tm = np.zeros(4 + 9 * NS, np.int32); tm[0] = NS; tm[1] = 7
         dm = np.zeros(4 + 9 * NS, np.int32); dm[0] = NS
         for j in range(NS):
@@ -3288,6 +3291,8 @@ if _ptc and "@g_mtp_conf(" in _ptc:
                 eids[WD * k + r + 1] = props[r][k]; edm[4 + 9 * k + 1] += 1
                 if np.float32(cum[k]) < np.float32(THR) and r != LAST and (not FEW or NS <= FEW):
                     stop[k] = 1; etm[4 + 9 * k] = min(etm[4 + 9 * k], r + 2)
+                if DROP is not None and r == LAST and np.float32(cum[k]) < np.float32(DROP):
+                    etm[4 + 9 * k] = min(etm[4 + 9 * k], r + 1)
         save(f"{tg}_etm", etm); save(f"{tg}_edm", edm); save(f"{tg}_ids", eids)
         save(f"{tg}_live", np.array([NS - sum(stop)], np.int32)); save(f"{tg}_stop", np.array(stop, np.int32))
         T_, D_, C_ = f"tensor<{tm.size}xi32>", f"tensor<{NS}xi32>", f"tensor<{NS * (2 if CUM else 1)}xf32>"
@@ -3299,7 +3304,7 @@ if _ptc and "@g_mtp_conf(" in _ptc:
             rounds += (f"  kernel.launch @g_mtp_advance_c(%r{r}, %last, %n, %tok, %n, %thr, %tm, %dm, %slots, %p{r}, %dids, %ids, "
                        f"%c{0 if CUM else r}, %stop, %live) : (index, index, index, index, index, f32, {T_}, {T_}, {D_}, {D_}, {D_}, "
                        f"tensor<{NS * WD}xi32>, {C_}, {D_}, tensor<1xi32>)\n")
-        name = "mtp_advance_conf" + ("_cum" if CUM else "") + ("" if NS == 3 else f"_{NS}")
+        name = "mtp_advance_conf" + ("_cum" if CUM else "") + ("" if NS == 3 else f"_{NS}") + ("_drop" if THR == 0.0 else "")
         cases.append(f"""check.case public @{name} {{
   %n = check.literal value({NS}) : index
   %tok = check.literal value({NS * WD}) : index

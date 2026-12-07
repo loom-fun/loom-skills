@@ -1158,6 +1158,11 @@ CHOICE("draft.mtp.couple", "str", None, "MTP_COUPLE", kernels=["g_mtp_sample_p",
            "off): temperature alpha x the request's, its top-k / top-p, and the target's own uniform u(seed, position), so drafter and "
            "target pick the same token wherever their distributions agree around u (the UD-XL package's coupled draft sampling, "
            "sawansri: Gumbel-max, alpha 0.55). Greedy spans keep the greedy proposal; verification is unchanged, so the output is.")
+CHOICE("draft.mtp.conf_last", "str", None, "MTP_CONF_LAST", kernels=["g_mtp_advance_c"], rows=ROWS_DECODE + ROWS_STREAMS,
+       from_pr="qwen4-ud-mv",
+       doc="With draft.mtp.conf_stop: the final round's draft is dropped when the drafter's probability of it is below this "
+           "value (None: off): its span's verified length stops before it (Gufo #1695, 0.3). Output is unchanged; the dropped "
+           "slot is a padding row.")
 CHOICE("draft.mtp.conf_cum", "bool", False, "MTP_CONF_CUM", kernels=["g_mtp_advance_c"], rows=ROWS_DECODE + ROWS_STREAMS,
        from_pr="qwen4-strix-ngram",
        doc="With draft.mtp.conf_stop: the stop compares the running product of the drafter's probabilities along the chain (its "

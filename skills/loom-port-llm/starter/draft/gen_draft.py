@@ -396,6 +396,10 @@ MTP_CONF_CUM = os.environ.get("MTP_CONF_CUM", "0") == "1"
 # draft.mtp.conf_max_spans (MTP_CONF_SPANS=N, 0 = no limit): the stop cuts only in epochs of at most N drafted spans. With
 # several streams the verify step's routed experts are shared between rows, so a cut row saves little and its lost tokens cost.
 MTP_CONF_SPANS = int(os.environ.get("MTP_CONF_SPANS", "0") or 0)
+# draft.mtp.conf_last (MTP_CONF_LAST=q, with MTP_CONF; default off): the final round's draft is dropped when the drafter's
+# probability of it is below q: its span's verified length stops before it (Gufo #1695 "alone-drop", 0.3; Gufo applies it to a
+# greedy request decoding alone). Output is unchanged; the dropped slot is a padding row.
+MTP_CONF_LAST = os.environ.get("MTP_CONF_LAST", "")
 
 
 def conf_kernels(rows):
@@ -416,6 +420,25 @@ def conf_kernels(rows):
   %not_final_few = scalar.andi %not_final, %few : i1
 """ if MTP_CONF_SPANS else "")
     cum_consts = "  %one_f = scalar.constant 1.0 : f32\n  %c4w = index.constant 4 : offset\n" if MTP_CONF_CUM else ""
+    drop = (f"""    %drop_thr = scalar.constant {float(MTP_CONF_LAST)!r} : f32
+    %drop_low = scalar.cmpf olt, %p, %drop_thr : f32
+    %drop_fin = scalar.andi %drop_low, %final_round : i1
+    %drop = scalar.andi %drop_fin, %live : i1
+    scf.if %drop {{
+      %kept_len = index.cast %step : index to i32
+      scf.for %s = [%c0 to %mcount step %c1i] {{
+        %dsb = index.assume %s [range(%s, 0, 2147483646), lt(%s, %spans)] : index
+        %dcursor = view.load %targets[%dsb, 4] : view<[%spans]x9xi32> -> i32
+        %dlength = view.load %targets[%dsb, 0] : view<[%spans]x9xi32> -> i32
+        %dmine = scalar.cmpi eq, %dcursor, %slot32 : i32
+        %dlonger = scalar.cmpi sgt, %dlength, %kept_len : i32
+        %dcut = scalar.andi %dmine, %dlonger : i1
+        scf.if %dcut {{
+          view.store %kept_len, %targets[%dsb, 0] : i32, view<[%spans]x9xi32>
+        }}
+      }}
+    }}
+""" if MTP_CONF_LAST else "")
     return f"""
 // conf[k] = max softmax probability of draft k's proposal-head logits (rows [0, {rows}) of a {stride}-wide row).
 kernel.def export("g_mtp_conf") @g_mtp_conf(%tokens: index) {{
@@ -552,7 +575,7 @@ kernel.def export("g_mtp_advance_c") @g_mtp_advance_c() {{
         }}
       }}
     }}
-    %still = scalar.cmpi eq, %stop_word, %c0_i32 : i32
+{drop}    %still = scalar.cmpi eq, %stop_word, %c0_i32 : i32
     %inc = scf.select %still, %c1_i32, %c0_i32 : i32
     %n_next = scalar.addi %n_live, %inc : i32
     scf.yield %n_next : i32
