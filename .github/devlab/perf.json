@@ -6,8 +6,8 @@
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "tb-c042-1",
-   "group": "tbg-c042-1",
+   "name": "tb-c042-2",
+   "group": "tbg-c042-2",
    "runner": "strix",
    "variants": [
     {
@@ -16,12 +16,12 @@
     }
    ],
    "steps": [
-    "tbench:c042:1:4"
+    "tbench:c042:2:4"
    ]
   },
   {
-   "name": "tb-c042-1-host",
-   "group": "tbg-c042-1",
+   "name": "tb-c042-2-host",
+   "group": "tbg-c042-2",
    "runner": "strix",
    "variants": [
     {
@@ -33,8 +33,35 @@
    ]
   },
   {
-   "name": "tb-card188-1",
-   "group": "tbg-card188-1",
+   "name": "tb-c042-3",
+   "group": "tbg-c042-3",
+   "runner": "strix",
+   "variants": [
+    {
+     "name": "c042",
+     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@042b260035d9b598e5c0e3a1bd9759220150d1cd"
+    }
+   ],
+   "steps": [
+    "tbench:c042:3:4"
+   ]
+  },
+  {
+   "name": "tb-c042-3-host",
+   "group": "tbg-c042-3",
+   "runner": "strix",
+   "variants": [
+    {
+     "name": "card"
+    }
+   ],
+   "steps": [
+    "hostcheck"
+   ]
+  },
+  {
+   "name": "tb-card188-2",
+   "group": "tbg-card188-2",
    "runner": "strix",
    "variants": [
     {
@@ -43,12 +70,12 @@
     }
    ],
    "steps": [
-    "tbench:card188:1:4"
+    "tbench:card188:2:4"
    ]
   },
   {
-   "name": "tb-card188-1-host",
-   "group": "tbg-card188-1",
+   "name": "tb-card188-2-host",
+   "group": "tbg-card188-2",
    "runner": "strix",
    "variants": [
     {
@@ -60,8 +87,35 @@
    ]
   },
   {
-   "name": "tb-rebuild-1",
-   "group": "tbg-rebuild-1",
+   "name": "tb-card188-3",
+   "group": "tbg-card188-3",
+   "runner": "strix",
+   "variants": [
+    {
+     "name": "card188",
+     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@188cdd6ee83641cf248080c2b1416e972eba8a24"
+    }
+   ],
+   "steps": [
+    "tbench:card188:3:4"
+   ]
+  },
+  {
+   "name": "tb-card188-3-host",
+   "group": "tbg-card188-3",
+   "runner": "strix",
+   "variants": [
+    {
+     "name": "card"
+    }
+   ],
+   "steps": [
+    "hostcheck"
+   ]
+  },
+  {
+   "name": "tb-rebuild-2",
+   "group": "tbg-rebuild-2",
    "runner": "strix",
    "variants": [
     {
@@ -89,12 +143,58 @@
     }
    ],
    "steps": [
-    "tbench:rebuild:1:4"
+    "tbench:rebuild:2:4"
    ]
   },
   {
-   "name": "tb-rebuild-1-host",
-   "group": "tbg-rebuild-1",
+   "name": "tb-rebuild-2-host",
+   "group": "tbg-rebuild-2",
+   "runner": "strix",
+   "variants": [
+    {
+     "name": "card"
+    }
+   ],
+   "steps": [
+    "hostcheck"
+   ]
+  },
+  {
+   "name": "tb-rebuild-3",
+   "group": "tbg-rebuild-3",
+   "runner": "strix",
+   "variants": [
+    {
+     "name": "rebuild",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74",
+      "HC_PF_REBUILD": "1"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80",
+      "--draft-depth",
+      "2",
+      "--max-tokens",
+      "65536"
+     ],
+     "ref": "3e5fdff04973dca4fe849702de956343b4aa98e7"
+    }
+   ],
+   "steps": [
+    "tbench:rebuild:3:4"
+   ]
+  },
+  {
+   "name": "tb-rebuild-3-host",
+   "group": "tbg-rebuild-3",
    "runner": "strix",
    "variants": [
     {
