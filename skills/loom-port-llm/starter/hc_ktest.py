@@ -54,6 +54,11 @@ def _bf16(m):
     return ((u + 0x7FFF + ((u >> 16) & 1)) >> 16).astype(np.uint16).reshape(-1).view(np.int8)
 
 
+def _has(k, lib, cases):
+    """Kernel K is defined: exported by the package (LIB) or already appended to CASES (a second appender must not redefine it)."""
+    return f'export("{k}")' in lib or any(f'export("{k}")' in c for c in cases)
+
+
 _QZ = {"q8_0": _q8_0, "q4_0": _q4_0, "bf16": _bf16}   # the mixer matrix formats (hc.weights; src: bf16 or q8_0 per matrix)
 
 
@@ -446,7 +451,7 @@ def _kl_cases_fmt(hc, fmt, cases, out, lib):
     kls = [(tag, k) for tag, k in (("", f"g_hcmx_{fmt}_m256_kl"), ("128", f"g_hcmx_{fmt}_m128_kl"), ("z", f"g_hcmx_{fmt}_m256_klz"),
                                    ("z128", f"g_hcmx_{fmt}_m128_klz")) if f'export("{k}")' in lib]
     assert 'export("g_row_scale_f16_live_lv")' in lib, "hc_ktest kl: the package has no g_row_scale_f16_live_lv"
-    if f'export("{kt}")' not in lib:   # hc.weights src: the package launches only the _kl form of this format; the reference is the generator's _kt
+    if not _has(kt, lib, cases):   # hc.weights src: the package launches only the _kl form of this format; the reference is the generator's _kt
         cases.append(re.sub(r"kernel\.def target\(@\w+\) ", "kernel.def ", gen_hc_gemm._kernel(kt, hc.ggeo), count=1))
     rng = np.random.default_rng(97)
     wq = _QZ[fmt]((0.05 * rng.standard_normal((W, R))).astype(np.float32))
@@ -656,7 +661,7 @@ def src_cases(cfg, cases, out, lib=None):
     W, KT, KS = H * HC, gen_hc_gemm.KT, gen_hc_gemm.KS
     ks, mx = f"g_hcks_bf16_m256_ks{KS}_kt", "g_hcmx_bf16_m256_kt"
     for k in (ks, mx):
-        if f'export("{k}")' not in lib:
+        if not _has(k, lib, cases):
             cases.append(re.sub(r"kernel\.def target\(@\w+\) ", "kernel.def ", gen_hc_gemm._kernel(k, hc.ggeo), count=1))
     rng = np.random.default_rng(173)
     t = 512
@@ -664,7 +669,7 @@ def src_cases(cfg, cases, out, lib=None):
     sc = np.stack([live.astype(np.float32), np.where(live, 1.0, 0.0).astype(np.float32)], 1)
     wd = _bf16((0.05 * rng.standard_normal((R, W))).astype(np.float32))
     wu = _bf16((0.05 * rng.standard_normal((W, R))).astype(np.float32))
-    wun = _bf16((0.05 * rng.standard_normal((W, R))).astype(np.float32)[::-1].copy())
+    wun = wu[::-1].copy()
     hn = (rng.standard_normal((t, W)) * 2).astype(np.float16); hn[~live] = 0
     hnk = hn.reshape(t, W // KT, KT).transpose(1, 0, 2).copy()
     hd = (rng.standard_normal((t, R)) * 0.5).astype(np.float16); hd[~live] = 0

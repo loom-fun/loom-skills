@@ -6799,7 +6799,7 @@ def hc_q8_rows(program):
 
 def alloc_q8_rows(program, names):
     """Allocate each X16q of NAMES, and every one the hyper-connection kernels write, next to its X16 (same size). The HC
-    kernels write their int8 rows whether or not a matvec reads them (ACT_Q8=0; hc.weights src: a BF16 matvec reads f16 rows)."""
+    kernels write their int8 rows whether or not a matvec reads them (ACT_Q8=0; hc.weights src: a BF16 matvec reads the f32 rows)."""
     names = set(names) | hc_q8_rows(program)
     return re.sub(r"(?m)^(\s*)(%\w+16) = buffer\.alloca<global> align\(256\) (%\w+) : buffer$",
                   lambda m: f"{m.group(0)}\n{m.group(1)}{m.group(2)}q = buffer.alloca<global> align(256) {m.group(3)} : buffer"
