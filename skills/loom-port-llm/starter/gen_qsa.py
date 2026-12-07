@@ -606,6 +606,20 @@ kernel.def export("qsa_plan") @qsa_plan(%tokens: index) {{
     }}
   }}
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  // The entries past the tile count are token 0 (as gen_llm's g_attention_fallback_list leaves its unused slots):
+  // qsa_attend_tiles runs one workgroup per 16 tokens and reads its entry, and that token's info, before its listed
+  // check. Left unwritten, a stale or never-written index there can fault the GPU (reported after a cancelled long
+  // reply whose prompt cache a follow-up reuses). Fix by prodbysimo (prodbysimo/Qwen4-35B-A3B-DFlash2-loom-r9700, MIT).
+  %qf_n32 = view.load %ctr[%c3] : view<4xi32> -> i32
+  %qf_n_b = scalar.assume %qf_n32 [range(%qf_n32, 0, {MAX_T // 16})] : i32
+  %qf_n = index.cast %qf_n_b : i32 to index
+  %qf_from = index.add %qf_n, %lane : index
+  scf.for %qf_e = [%qf_from to %ntile step %c256] {{
+    %qf_eb = index.assume %qf_e [range(%qf_e, 0, {MAX_T // 16 - 1}), lt(%qf_e, %ntile)] : index
+    %qf_s_v = index.add %qf_eb, %c1 : index
+    %qf_s = index.assume %qf_s_v [lt(%qf_s_v, %tokens)] : index
+    view.store %c0_i32, %tiles_view[%qf_s] : i32, view<[%tokens]xi32>
+  }}
   %qinfo_view = buffer.view %qinfo[%zero] : buffer -> view<[%tokens]x4xi32>
   %list_view = buffer.view %lists[%zero] : buffer -> view<3x[%tokens]xi32>
   scf.for %t = [%lane to %tokens step %c256] {{
