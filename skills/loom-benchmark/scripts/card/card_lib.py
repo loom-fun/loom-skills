@@ -175,6 +175,7 @@ GATES = [
     ("kernel_tests", "Unit tests of the generated kernels against reference implementations"),
     ("golden", "llama.cpp reference recorded on the same GGUF: greedy tokens and top-5 log-probs, short prompts and 1k-32k documents"),
     ("compare", "Greedy output vs the llama.cpp reference, token by token; every divergence is a near-tie"),
+    ("kl", "Next-token distributions vs an f32 reference of the same GGUF: mean, p99 and p99.9 KL no worse than the card's by more than llama.cpp's own variation; a first-token difference from llama.cpp it covers is a note, not a failure"),
     ("vision", "Image input vs llama.cpp with the same projector: identical prompt tokens, replies equal up to near-ties"),
     ("consistency", "Concurrent requests give the same output as the same requests run alone"),
     ("spec", "Speculative decoding on gives exactly the output of speculative decoding off"),
