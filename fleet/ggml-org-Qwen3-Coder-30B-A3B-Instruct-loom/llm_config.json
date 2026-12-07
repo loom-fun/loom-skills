@@ -28,6 +28,7 @@
  ],
  "bos_id": null,
  "chat": {
+  "call_scalars_python": true,
   "bos": "",
   "system_prefix": "<|im_start|>system\n",
   "suffix": "<|im_end|>\n",

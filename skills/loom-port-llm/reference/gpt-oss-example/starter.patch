@@ -130,7 +130,7 @@
 +
 +
 +def _h_args(args):
-+    return args if isinstance(args, str) else json.dumps(args, ensure_ascii=False)
++    return json_spaced(canonical_text(compact_text(args if isinstance(args, str) else json.dumps(args, ensure_ascii=False))))
 +
 +
 +def harmony_simulate(chat, messages, tools=None, gen=False, enable_thinking=None, reasoning_effort=None):
