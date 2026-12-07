@@ -1477,8 +1477,13 @@ PY
       LLAMACPP_DIR=${LLAMACPP_DIR:-$("$B/fetch_llamacpp.sh" "$WORK/llamacpp" "$tag" | tail -1)}; export LLAMACPP_DIR
       export LD_LIBRARY_PATH=$LLAMACPP_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
       step "klprompt $p1"; kf=$out/klprompt_$p1.out
-      { "$KPY" "$kp" server "$LLAMACPP_DIR/llama-server" "$KW/f32.gguf" "$cj" "$out/klprompt_${p1}_ref.json" \
-        && "$KPY" "$kp" server "$LLAMACPP_DIR/llama-server" "$gguf" "$cj" "$out/klprompt_${p1}_llama.json" --gpu \
+      cr=${cj%.json}_ref.json; cl=${cj%.json}_llama.json   # committed reference / llama.cpp results of an earlier job: reused (no klref needed)
+      [ -x "$KPY" ] || { mkdir -p "$KW" && python3 -m venv "$KW/venv" && "$KW/venv/bin/pip" -q install "gguf==0.19.0" "numpy>=2" >/dev/null; }
+      if [ ! -x "$KW/kl_dump" ]; then gufo_bundle && ext=loom-fun/loom-gufo-extension@45b2bc0062e73d9fcce8d3d71be9a85a2bfe448f \
+        && curl -fsSL --retry 3 "https://raw.githubusercontent.com/${ext%@*}/${ext#*@}/loom-embed/loom_text_embed.h" -o "$KW/loom_text_embed.h" \
+        && cc -O2 -o "$KW/kl_dump" "$B/kl/kl_dump.c" -I "$KW" -L "$GUFO_BUNDLE/lib" -l:libloom_text_embed.so -lm -Wl,--allow-shlib-undefined; fi
+      { { [ -f "$cr" ] && cp "$cr" "$out/klprompt_${p1}_ref.json" || "$KPY" "$kp" server "$LLAMACPP_DIR/llama-server" "$KW/f32.gguf" "$cj" "$out/klprompt_${p1}_ref.json"; } \
+        && { [ -f "$cl" ] && cp "$cl" "$out/klprompt_${p1}_llama.json" || "$KPY" "$kp" server "$LLAMACPP_DIR/llama-server" "$gguf" "$cj" "$out/klprompt_${p1}_llama.json" --gpu; } \
         && "$KPY" "$kp" loom-input "$cj" "$out/klprompt_${p1}_ref.json" "$KW/kp_in.bin" \
         && gufo_bundle \
         && "$GUFO_BUNDLE/lib/ld-linux-x86-64.so.2" --library-path "$GUFO_BUNDLE/lib" "$KW/kl_dump" "$D/card/pkg" \
