@@ -288,10 +288,8 @@ Rules:
 - With thinking models, llama.cpp's chat endpoint renders 2 fewer prompt tokens
   (no `<think>\n`) than Loom. That is negligible for throughput, and goldens are
   unaffected.
-- Decode prompts are fixed (`perf.py`'s prompt set `bench_common.PERF_PROMPT_SET`): every engine, build, session and
-  sampling mode decodes the same texts, so drafting acceptance compares like for like (one clock-nonce 2k prompt per
-  session spread acceptance 0.50-0.75 and swung the 2k row ~20 %). decode_2k runs 4 prompts per session and logs their
-  ± SE. Prefill prompts carry a fresh nonce, so prefix caching can't inflate prefill.
+- Prompts follow `reference/methodology.md` rule 5: `perf.py` decodes one fixed prompt set (decode_2k: 4 prompts, logged
+  with their ± SE) and gives every prefill prompt a fresh nonce.
 - Loom packages need `execution.rows ≥ 4` for the 4-stream numbers, and llama-server
   needs `-np 4`.
 - llama.cpp numbers use its server-side `timings`, which exclude HTTP and

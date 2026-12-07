@@ -15,7 +15,7 @@ acceptance compares like for like. Prefill prompts carry a fresh clock nonce, so
   decode_tps_2k     256-token generation after a 2k document (decode with KV in use), on PERF_2K_PROMPTS (4) different
                     fixed prompts per run (at least --repeat-rows): the row is their median; out["samples"]["decode_2k"]
                     holds each, out["se"]["decode_2k"] their standard error and out["acceptance_samples"] each prompt's
-                    acceptance (one clock-nonce 2k prompt per run spread acceptance 0.50-0.75 between runs, Dec 2026)
+                    acceptance
   --long: prefill 8k/16k/32k documents and decode_tps_32k (128 tokens after 32k). A long request the server
                     refuses with HTTP 400 (its answer to a prompt over its context) is
                     skipped and logged in out["over_context"] (roofline.json metric names; out["nonce"] lets
@@ -40,7 +40,7 @@ Completion tokens: every timed decode request logs the tokens it generated (out[
                     acceptance depends on the text: with clock nonces, 32k acceptance of one package spread 0.30-0.51 across
                     sessions on BOTH SDKs (SDK 0.3.0 uplift, Dec 2026) and a median of 3 flagged noise as a regression.
                     An explicit S also fixes the prefill prompts (devlab_perf.sh uplift varies S per session). `--seed clock`:
-                    the old behaviour, every prompt with a fresh clock nonce (opt-in; its rows pair with nothing).
+                    every prompt with a fresh clock nonce (opt-in; its rows pair with nothing).
 --decode-32k-tokens N  tokens generated after the 32k document (default 128, the workload every card row and its
                     llama.cpp baseline use: a diagnostic only, a card row must keep 128)
 Warm-up (untimed, logged as warmup_decode_tps): the timed decode request itself with another nonce, so every path
@@ -108,7 +108,7 @@ ap.add_argument("--repeat-rows", type=int, default=1,
 ap.add_argument("--thinking", default="off", choices=["off", "on", "template"],
                 help="chat_template_kwargs.enable_thinking sent to BOTH engines (template: send nothing)")
 ap.add_argument("--seed", default=None, help="the decode prompts' nonce (default: bench_common.PERF_PROMPT_SET; clock: a fresh "
-                "clock nonce for every prompt, the old behaviour); an explicit seed also fixes the prefill prompts")
+                "clock nonce for every prompt); an explicit seed also fixes the prefill prompts")
 ap.add_argument("--decode-32k-tokens", type=int, default=128, help="tokens generated after the 32k document (default 128)")
 ap.add_argument("--sampling", default=None, help="decode under this sampling setting (t1_p0.95_k20), fixed seed; default greedy")
 a = ap.parse_args()
