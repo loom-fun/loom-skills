@@ -11,10 +11,6 @@ Levers for the WMMA GEMMs, flash attention, chunk size and fusions. Numbers come
   are a multiple of 256 (`GEMM_M256=0` turns it off).
 - **Register prefetch** of the next K-step, guarded by `scf.if step+1 < k_steps`
   (without the guard the prover rejects the access).
-- `GEMM_N_FASTEST=1` puts output tiles on grid x, so consecutive workgroups reuse
-  the same A rows from L2. This is model dependent. It won on Flint and Glimmer
-  (large N, many experts), but on dense Qwen3-4B turning it off was 4–12 % faster
-  at 8k–16k prefill. A/B it per port; `GEMM_N_FASTEST=0` disables it.
 - `GEMM_SKIP_PADDING=1`: padding rows get scale 0 (`g_row_scale_f16_live`), and a tile whose
   rows all have scale 0 exits. Packed epochs have up to 50 % padding at odd lengths.
 - **Ceiling.** We reached 25–33 TFLOP/s of a ~59 peak (~40 from registers with real data). Unexplored: LDS double
@@ -29,7 +25,7 @@ Levers for the WMMA GEMMs, flash attention, chunk size and fusions. Numbers come
   one xor-16 shuffle. Pᵀ is assembled from the lane pair, then Oᵀ += Vᵀ·Pᵀ.
 - Q stays in registers (loaded straight from global memory), so no LDS is needed
   for Q or for softmax scratch.
-- Gains: 2.2× on Glimmer attention. 64-key tiles (`FLASH2_KT=64`) were *slower*.
+- Gains: 2.2× on Glimmer attention. 64-key tiles (`FLASH2_KT=64`) were *slower* (register pressure cut occupancy).
 - It only handles *uniform* tiles: all 16 tokens live, one row, consecutive
   positions (`g_tile_uniform`) that start at a position multiple of 16, so a tile depends on its own span, never on
   where the epoch packs it (epoch-aligned tiles made a token's path, and its rounding, depend on its neighbours: the
@@ -70,10 +66,10 @@ Levers for the WMMA GEMMs, flash attention, chunk size and fusions. Numbers come
 
 ## Tile order per port (`cfg["gemm_n_fastest"]`)
 
-- Columns fastest (the default) reuses each activation tile; rows fastest reuses each weight tile across
+- Columns fastest (the default, `GEMM_N_FASTEST=1`: output tiles on grid x) reuses each activation tile; rows fastest reuses each weight tile across
   the chunk's row tiles (gufo's activation-panel grouping is the same idea). It is shape dependent, so the
   reviewed cfg carries the winner: Muse-Glimmer-30B rows fastest +4 to +12 % (three server sessions: two wins,
-  one tie; never a loss); Qwen3.8-27B and Bolt tie; Flint -4 % at 8k. Repeat the A/B across sessions.
+  one tie; never a loss), dense Qwen3-4B rows fastest +4 to +12 % at 8k-16k; Qwen3.8-27B and Bolt tie; Flint -4 % at 8k. Repeat the A/B across sessions.
 
 ## Settled for starter ports (do not re-run these A/Bs under the same conditions)
 
@@ -85,7 +81,3 @@ reopen one for a new device, a larger model or a changed kernel.** On Qwen3.5-0.
 measured neutral) or on the long
 prefill path. Bigger or MoE models: the chunk size is worth one A/B measured at 1k too (4096 helped
 one MoE port; 2048 and 4096 both cost 12-18 % at 1k on flint).
-
-## Did not help (prefill)
-
-- **64-key flash tiles.** Register pressure; occupancy dropped (in the flash2 design measured on Glimmer).
