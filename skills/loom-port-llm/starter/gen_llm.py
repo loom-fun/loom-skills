@@ -7205,8 +7205,8 @@ def moe_kernels(row_scale, gemm_fn):
     parts += [comb, GM.bucket(MOE["experts"], MOE["used"]), comb_s] + ([GM.wscale(MOE["experts"], MOE["used"])] if MOE.get("down_scale") else [])
     if USED_MOEWS:
         import gen_moe_ws128 as WS
-        parts.append(WS.kernels(sorted({g for g, _ in USED_MOEWS})[0], sorted({d for _, d in USED_MOEWS}), H, MOE["ffn"], MOE["experts"], MOE["used"]))
-        assert len({g for g, _ in USED_MOEWS}) == 1, USED_MOEWS
+        gus = sorted({g for g, _ in USED_MOEWS})   # mixed expert formats (unsloth UD): one gate/up kernel per format
+        parts.append(WS.kernels(gus[0] if len(gus) == 1 else gus, sorted({d for _, d in USED_MOEWS}), H, MOE["ffn"], MOE["experts"], MOE["used"]))
     for fmt, K, N, mode in sorted(USED_MOE):
         gg = GM.grouped_gemm(fmt, "swiglu" if mode == "gu" else "store", N, K, MOE["experts"], MOE["used"], gemm_fn,
                              fused=bool(MOE.get("gate_up_fused")) and mode == "gu", **xb)
@@ -8286,9 +8286,9 @@ if __name__ == "__main__":
         HPREP, PHEAD_ROWS = {}, None
         if PROWS > 0 and gen_draft.DRAFT["kind"] in ("mtp", "dflash") and (gen_draft.DRAFT["kind"] == "dflash" or MTP_LAYER is not None):
             import prep_weights
-            PSRC = {"bf16": "bf16r", "f16": "f16r"}.get(src_fmt(head_name), src_fmt(head_name))   # bf16r / f16r: BF16 / F16 rows re-encoded
+            PSRC = {"bf16": "bf16r", "f16": "f16r", "q8_0": "q8_0r"}.get(src_fmt(head_name), src_fmt(head_name))   # bf16r / f16r / q8_0r: BF16 / F16 / Q8_0 rows re-encoded
             assert PSRC in prep_weights.SRC_SUPER and ACT_Q8 and H % 32 == 0, \
-                f"PROPOSE_HEAD_ROWS needs a Q6_K or BF16 head with int8 activations (head {src_fmt(head_name)}, ACT_Q8={ACT_Q8})"
+                f"PROPOSE_HEAD_ROWS needs a Q6_K, Q8_0 or BF16 head with int8 activations (head {src_fmt(head_name)}, ACT_Q8={ACT_Q8})"
             PBASE = base_vocab() or V
             PDST = "q6_k" if os.environ.get("PROPOSE_HEAD", "q4_0") == "q6_k" and PSRC == "q6_k" else "q4_0"   # q6_k: the rows kept as they are (no re-rounding)
             HPREP = {TENS[head_name].get("hf", head_name): prep_weights.subset_entry(PSRC, PDST, PROWS, PBASE, V, H)}
@@ -8436,9 +8436,9 @@ if __name__ == "__main__":
             import gen_phead_rescore   # choice draft.propose.rescore (PROPOSE_RESCORE): Q4_0 screen + exact Q6_K re-score of its best chunks
             _rsc = gen_phead_rescore.rescore_chunks()
             if _rsc:
-                assert _ps == "_p40" and PHEAD_ROWS and gen_draft.DRAFT["kind"] == "mtp" and fmt_of(head_name) == "q6_k", \
-                    "PROPOSE_RESCORE: MTP proposals over a Q4_0 row-subset copy (PROPOSE_HEAD=q4_0, PROPOSE_HEAD_ROWS) of a Q6_K head"
-                _rs_q6 = head_mv(1, "q6_k", iq=True, suffix="_pq6")
+                assert _ps == "_p40" and PHEAD_ROWS and gen_draft.DRAFT["kind"] == "mtp" and fmt_of(head_name) in ("q6_k", "q8_0"), \
+                    "PROPOSE_RESCORE: MTP proposals over a Q4_0 row-subset copy (PROPOSE_HEAD=q4_0, PROPOSE_HEAD_ROWS) of a Q6_K or Q8_0 head"
+                _rs_q6 = head_mv(1, fmt_of(head_name), iq=True, suffix="_pq6")   # the re-score reads the head in its own format (kernel name kept)
             V, CHUNKS = _V, _CH
             _pm = _re.search(r"command\.def public @llm_" + gen_draft.DRAFT["kind"] + r"_propose\(\).*?\n\}\n", program, _re.S)
             _pt = head_wiring(_pm.group(0)) if PH_ONLY else _pm.group(0)

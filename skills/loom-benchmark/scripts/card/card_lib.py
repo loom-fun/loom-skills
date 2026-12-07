@@ -993,6 +993,25 @@ def recorded_quick_start(info, facts, gpu):
     return quick_start(info, facts, gpu)
 
 
+POOL_FLAGS = ("--pool_backing=", "--memory_bytes=")   # the flags a preset's own serve args replace
+
+
+def preset_serve(facts):
+    """llm_config.json serve.presets: {preset: {"args": [...], "gpus": [...]}}, the presets served with their own loom-serve pool flags
+    (e.g. a 1M-context preset on the elastic pool beside a fixed-pool default whose commitment the GPU's memory check refuses at 1M).
+    "gpus" defaults to [DEFAULT_GPU]."""
+    return (facts.get("serve") or {}).get("presets") or {}
+
+
+def preset_quick_start(info, facts, gpu, preset):
+    """How the card serves one of preset_serve's presets on a GPU: the GPU's Quick start with that preset (named: --preset=NAME), its pool
+    flags (--pool_backing / --memory_bytes) replaced by the preset's args."""
+    base = quick_start(info, facts, gpu)
+    own = compatible_serve_args(preset_serve(facts)[preset].get("args") or [], facts.get("sdk"))
+    return {"preset": preset, "device": base["device"],
+            "args": [f"--preset={preset}"] + [a for a in base["args"] if not a.startswith(POOL_FLAGS + ("--preset=",))] + own}
+
+
 def package_weight_bytes(model, lock):
     """Bytes of every parameter file model.json loads (model, drafter, projector ...; each origin once), from model.json.lock sizes; None when a size is missing."""
     locked = {f["origin"]: f.get("size") for f in (lock or {}).get("files", [])}
@@ -1245,7 +1264,7 @@ NARRATIVE = re.compile(
     r"|\bafter (?:we|the fix)\b|\bsince (?:then|we)\b|\bPR ?#?\d+|(?<![\w`])#\d+\b)",
     re.IGNORECASE)
 LOCAL_PATH = re.compile(r"/home/|/tmp/|~/")   # in free text only: the Quick start legitimately installs under ~/
-CAVEAT_MAX, STEP_MAX, DETAIL_MAX = 240, 140, 60
+CAVEAT_MAX, STEP_MAX, DETAIL_MAX, NOTE_MAX = 240, 140, 60, 240
 
 
 def narrative_hits(text):
@@ -1269,6 +1288,19 @@ def text_errors(label, s, limit):
     return out
 
 
+def note_errors(label, note):
+    """Errors of a gate note {text, url}: one short factual sentence that fits a Markdown table cell (no '|', '<', '>'), and an
+    https URL a Markdown link can hold."""
+    if not isinstance(note, dict):
+        return [f"{label}: not an object"]
+    out = text_errors(f"{label}.text", note.get("text"), NOTE_MAX)
+    if re.search(r"[|<>`]", note.get("text") or ""):
+        out.append(f"{label}.text: '|', '<', '>' or '`' (a table cell holds plain text)")
+    if note.get("url") is not None and not re.fullmatch(r"https://[^\s()|<>`]+", str(note["url"])):
+        out.append(f"{label}.url: not a plain https URL")
+    return out
+
+
 def free_text_errors(info):
     info = normalize(info)
     errs = []
@@ -1283,6 +1315,8 @@ def free_text_errors(info):
         for n, g in (dev.get("gates") or {}).items():
             if g.get("detail"):
                 errs += text_errors(f"{at}.gates.{n}.detail", g["detail"], DETAIL_MAX)
+            if g.get("note"):
+                errs += note_errors(f"{at}.gates.{n}.note", g["note"])
     steps = info.get("next_steps") or []
     if steps and info.get("status") != "paused":
         errs.append("info.next_steps: only a paused card (status: paused) shows next steps")
