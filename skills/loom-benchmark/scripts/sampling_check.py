@@ -34,7 +34,8 @@ PROBE_SETTINGS = (dict(presence_penalty=2.0, frequency_penalty=0.0), dict(presen
 # prefers is the windowed one in one of them. llama.cpp picks the first prompt whose distribution it moves.
 PROBE_PROMPTS = tuple(f"Pick one and answer with just its name in lowercase:\n{x} or {y}"
                       for pair in (("cherry", "banana"), ("blue", "green"), ("cat", "dog")) for x, y in (pair, pair[::-1]))
-PROBE_DRAWS = 1000   # bound ~0.16 for five likely tokens: a probe moved by 2x that (0.31) shows a dropped penalty
+PROBE_DRAWS = 1000   # per setting and once unpenalized: the shift's standard error is about 0.1 nat where m is 0.2..0.8
+PROBE_MARGIN = 0.25  # nats beyond 3 standard errors: the shift cancels the shared logits, so numerics move it far less
 PROMPT = "Pick a random fruit: apple, banana, cherry or grape. Answer with just the fruit name in lowercase."
 REPEAT_PROMPT = "Write the word apple twenty times, separated by spaces, and nothing else."
 PENALTY_WINDOW = 64   # llama.cpp's penalty_last_n default
@@ -241,14 +242,21 @@ def total_variation(p, q):
     return 0.5 * sum(abs(p.get(t, 0.0) - q.get(t, 0.0)) for t in set(p) | set(q))
 
 
+def logit(m):
+    return math.log(m / (1 - m))
+
+
 def penalty_probe(a, P, probes, ask_first, draws):
-    """Presence and frequency each move the first-token distribution as llama.cpp's do -> checks, or None while llama.cpp's
+    """Presence and frequency each shift the first-token distribution as llama.cpp's do -> checks, or None while llama.cpp's
     answer is pending. Presence is a constant of at most 2 nats, which moves a repetitive completion only where its margin
-    is under 2 nats, so this probe uses prompts whose likely first answer token is in the penalty window
-    (`probes`: rendered prompt ids). For each PROBE_SETTINGS setting, the first probe where llama.cpp's penalized
-    distribution is at least 2x the sampling bound away from its unpenalized one is used: Loom's `draws` first tokens
-    (`ask_first(probe index, seed, **setting)` -> token id or None) must match llama.cpp's penalized probabilities within
-    the bound, so a dropped penalty (Loom drawing from the unpenalized distribution) fails. No informative probe: a
+    is under 2 nats, so this probe uses prompts whose likely first answer token is in the penalty window (`probes`:
+    rendered prompt ids). The statistic is the shift of the log-odds of the window's tokens (their total probability m)
+    from the unpenalized to the penalized first token: logit(m0) - logit(m1), the penalty itself for tokens seen once. It
+    does not depend on where the unpenalized distribution starts (the first-token distribution check covers that). For
+    each PROBE_SETTINGS setting, the first probe where llama.cpp's unpenalized m lies in 0.1..0.9 and its shift is at least
+    twice the bar is used; Loom's shift (`draws` first tokens each way, `ask_first(probe index, seed, **setting)` -> token
+    id or None) must be within the bar of llama.cpp's: 3 standard errors of Loom's estimate plus PROBE_MARGIN. A dropped
+    penalty (shift 0), a doubled one (2x) or a sign-flipped one (negative) then falls outside it. No usable probe: a
     failure (the check cannot tell a working penalty from none)."""
     bodies = [[first_token_body(ids)] + [first_token_body(ids, **s) for s in PROBE_SETTINGS] for ids in probes]
     answers = [[llama_completion(a.llama, b, P) for b in row] for row in bodies]   # all requests before any answer is read
@@ -258,39 +266,44 @@ def penalty_probe(a, P, probes, ask_first, draws):
     def probs(r):
         cp = r.get("completion_probabilities") or []
         return {t["id"]: t["prob"] for t in cp[0]["top_probs"]} if cp else None
+
+    def mass(dist, i):   # the probability of the tokens in probe i's penalty window
+        window = set(list(probes[i])[-PENALTY_WINDOW:])
+        return sum(q for t, q in dist.items() if t in window)
+
+    def se(m, n):   # the standard error of logit(m) estimated from n draws
+        return math.sqrt(1 / (n * m * (1 - m)))
     tables = [[probs(r) for r in row] for row in answers]
     checks, unpen = [], {}
 
-    def draw(i, **pen):   # Loom's first-token frequencies on probe i
-        seen = collections.Counter(t for t in (ask_first(i, 7000 + k, **pen) for k in range(draws)) if t is not None)
-        n = sum(seen.values())
-        return {t: c / n for t, c in seen.items()}, n
+    def draw(i, **pen):   # Loom's share of window tokens among its first tokens on probe i (smoothed), and the draw count
+        got = [t for t in (ask_first(i, 7000 + k, **pen) for k in range(draws)) if t is not None]
+        window = set(list(probes[i])[-PENALTY_WINDOW:])
+        return (sum(t in window for t in got) + 0.5) / (len(got) + 1), len(got)
     for j, s in enumerate(PROBE_SETTINGS):
         label = label_of(s)
-        pick = next((i for i, t in enumerate(tables) if t[0] and t[j + 1]
-                     and total_variation(t[0], t[j + 1]) >= 2 * tv_bound(t[j + 1], draws)), None)
+        pick = None
+        for i, t in enumerate(tables):
+            if not (t[0] and t[j + 1]) or not 0.1 <= mass(t[0], i) <= 0.9 or not 0.01 <= mass(t[j + 1], i) <= 0.99:
+                continue
+            m0, m1 = mass(t[0], i), mass(t[j + 1], i)
+            if logit(m0) - logit(m1) >= 2 * (3 * math.hypot(se(m0, draws), se(m1, draws)) + PROBE_MARGIN):
+                pick, ref = i, logit(m0) - logit(m1)
+                break
         if pick is None:
-            checks.append((f"penalty first-token probe at {label}: no probe prompt moves llama.cpp's distribution by 2x the sampling "
-                           f"bound (cannot tell a working penalty from none)", False))
+            checks.append((f"penalty first-token probe at {label}: no probe prompt where llama.cpp's shift clears twice the bar "
+                           f"(cannot tell a working penalty from none)", False))
             continue
-        plain, ref = tables[pick][0], tables[pick][j + 1]
-        if pick not in unpen:   # Loom unpenalized on the same probe: the shift's starting point (and a check of its own)
+        if pick not in unpen:
             unpen[pick] = draw(pick)
-            l0, n0 = unpen[pick]
-            if n0:
-                tv0, b0 = total_variation(l0, plain), tv_bound(plain, n0)
-                checks.append((f"penalty first-token probe unpenalized: total variation {tv0:.3f} (bound {b0:.3f}; probe {pick})", tv0 <= b0))
-        l0 = unpen[pick][0]
-        loom, n = draw(pick, **s)
-        if not n:
+        (l0, n0), (l1, n1) = unpen[pick], draw(pick, **s)
+        if not (n0 and n1):
             print(f"SKIP penalty first-token probe at {label}: no draw produced a text token")
             continue
-        tv, bound = total_variation(loom, ref), tv_bound(ref, n)
-        top = sorted(set(plain) | set(ref) | set(loom), key=lambda t: -max(plain.get(t, 0), ref.get(t, 0), loom.get(t, 0)))[:5]
-        checks.append((f"penalty first-token probe at {label}: total variation {tv:.3f} (bound {bound:.3f}; probe {pick}, llama.cpp "
-                       f"penalized vs unpenalized {total_variation(plain, ref):.3f}; " + ", ".join(
-                           f"{P.tok.id_to_token(t)!r} llama {plain.get(t, 0):.2f} -> {ref.get(t, 0):.2f}, loom {l0.get(t, 0):.2f} -> "
-                           f"{loom.get(t, 0):.2f}" for t in top) + ")", tv <= bound))
+        shift, bar = logit(l0) - logit(l1), 3 * math.hypot(se(l0, n0), se(l1, n1)) + PROBE_MARGIN
+        checks.append((f"penalty first-token probe at {label}: shift {shift:.2f} vs llama.cpp {ref:.2f} nats (bar {bar:.2f}; the "
+                       f"window tokens' probability: Loom {l0:.2f} -> {l1:.2f} in {n0} + {n1} draws, llama.cpp "
+                       f"{mass(tables[pick][0], pick):.2f} -> {mass(tables[pick][j + 1], pick):.2f}; probe {pick})", abs(shift - ref) <= bar))
     return checks
 
 
