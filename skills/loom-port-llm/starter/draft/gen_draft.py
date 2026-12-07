@@ -471,6 +471,42 @@ kernel.def export("g_spec_{name}_w{W}") @g_spec_{name}_w{W}(%tokens: index) {{
     return "".join(out)
 
 
+def propose_penalize():
+    """Choice draft.propose.penalize (PROPOSE_PENALIZE=1): proposals take the request's presence / frequency / repeat penalties
+    (gen_llm.propose_penalize_kernel); g_mtp_prepare keeps the span's penalty bit and copies its penalty record."""
+    return os.environ.get("PROPOSE_PENALIZE", "0") == "1"
+
+
+def _prep_flags():
+    """Draft record flags: selected (1); with PROPOSE_PENALIZE also the span's penalty bit (32), its 16-byte penalty record copied to
+    16 + drafts * 40 + 16 k (after the draft plan's 36-byte records and its 4-byte table; gen_llm.propose_penalize_kernel reads it)."""
+    if not propose_penalize():
+        return "      view.store %c1_i32, %out[%kb, 6] : i32, view<[%drafts]x9xi32>\n"
+    return """      %pp_c32 = scalar.constant 32 : i32
+      %pp_bit = scalar.andi %flags, %pp_c32 : i32
+      %pp_flags = scalar.ori %pp_bit, %c1_i32 : i32
+      view.store %pp_flags, %out[%kb, 6] : i32, view<[%drafts]x9xi32>
+      %pp_c16 = index.constant 16 : offset
+      %pp_c40 = index.constant 40 : offset
+      %pp_src_plans = index.scale %count, %pp_c40 : index, offset -> offset
+      %pp_src_base = index.add %pp_c16, %pp_src_plans : offset
+      %pp_src_rec = index.scale %sb, %pp_c16 : index, offset -> offset
+      %pp_src_at = index.add %pp_src_base, %pp_src_rec : offset
+      %pp_dst_plans = index.scale %drafts, %pp_c40 : index, offset -> offset
+      %pp_dst_base = index.add %pp_c16, %pp_dst_plans : offset
+      %pp_dst_rec = index.scale %kb, %pp_c16 : index, offset -> offset
+      %pp_dst_at = index.add %pp_dst_base, %pp_dst_rec : offset
+      %pp_src = buffer.view %metadata[%pp_src_at] : buffer -> view<4xi32>
+      %pp_dst = buffer.view %draft[%pp_dst_at] : buffer -> view<4xi32>
+      %pp_c4 = index.constant 4 : index
+      scf.for %pw = [%c0 to %pp_c4 step %c1] {
+        %pwb = index.assume %pw [range(%pw, 0, 3)] : index
+        %pv = view.load %pp_src[%pwb] : view<4xi32> -> i32
+        view.store %pv, %pp_dst[%pwb] : i32, view<4xi32>
+      }
+"""
+
+
 def mtp_kernels(g):
     H, HG = g["H"], g["HG"]
     return f"""
@@ -674,8 +710,7 @@ kernel.def export("g_mtp_prepare") @g_mtp_prepare() {{
       view.store %c1_i32, %out[%kb, 0] : i32, view<[%drafts]x9xi32>
       view.store %c0_i32, %out[%kb, 2] : i32, view<[%drafts]x9xi32>
       view.store %k32, %out[%kb, 4] : i32, view<[%drafts]x9xi32>
-      view.store %c1_i32, %out[%kb, 6] : i32, view<[%drafts]x9xi32>
-      %cursor32 = view.load %records[%sb, 4] : view<[%spans]x9xi32> -> i32
+{_prep_flags()}      %cursor32 = view.load %records[%sb, 4] : view<[%spans]x9xi32> -> i32
       %cursor_b = scalar.assume %cursor32 [range(%cursor32, 0, 8191)] : i32
       %cursor = index.cast %cursor_b : i32 to index
 {_ids("%ids_flat", "%cursor", True, "%anchor")}
@@ -1250,13 +1285,13 @@ command.def public @llm_mtp_warm() launch(%w_embed: buffer, %weights: buffer, %t
     propose = (f"""
 // MTP proposals: draft_depth autoregressive rounds of the NextN block for the PROPOSE spans; each round's
 // greedy token goes straight into the verifier's input slot and feeds the next round.
-command.def public @llm_mtp_propose() launch(%w_embed: buffer, {head_root}%weights: buffer{phead_root}, %epoch: buffer, %target_tokens: buffer, %origins: buffer, %arena: buffer, %carry: buffer) {{
+command.def public @llm_mtp_propose() launch(%w_embed: buffer, {head_root}%weights: buffer{phead_root}, %epoch: buffer, %target_tokens: buffer, %origins: buffer, %arena: buffer, %carry: buffer{', %target_origins: buffer, %target_state: buffer' if propose_penalize() else ''}) {{
 {Pp}  %owners = index.constant 1 : index
   %epoch_spans = config.get @llm.epoch_spans : index
   %epoch_tokens = config.get @llm.epoch_tokens : index
   %width = config.get @llm.width : index
   %depth = index.sub %width, %c1 : index
-  %meta_bytes = index.constant {16 + 40 * 8192} : offset
+  %meta_bytes = index.constant {16 + (56 if propose_penalize() else 40) * 8192} : offset
   %metadata = buffer.alloca<global> align(256) %meta_bytes : buffer
   %c4_o = index.constant 4 : offset
   %word_size = index.scale %t, %c4_o : index, offset -> offset

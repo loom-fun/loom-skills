@@ -11,7 +11,8 @@ usage:
   spec_check.py record URL MODEL OUT [--lean]
                                          -> completions of the fixed request set (greedy + seeded sampling) as JSON lines;
                                             --lean (gates.sh LEVEL=dev): 5 requests (6 with images) of at most 128 tokens (greedy, seeded,
-                                            tool call, thinking, one image when the package takes images)
+                                            tool call, thinking, one image when the package takes images);
+                                            SPEC_PENALTIES=1 adds 12 penalized requests (penalized_set)
   spec_check.py compare TARGET.jsonl DRAFT.jsonl [--metrics URL | --metrics-file FILE] [--pkg PKG --llama URL]
                                          -> exit 1 unless every completion is identical or (with --llama) every
                                             greedy divergence is a near-tie; prints acceptance if --metrics
@@ -91,9 +92,23 @@ def lean_set(model, images=False):
     return [dict(b, max_tokens=min(b["max_tokens"], 128)) for b in pick]
 
 
+def penalized_set(model):
+    """SPEC_PENALTIES=1: seeded and greedy requests with presence / frequency / repeat penalties and min_p, the paths a drafter that
+    applies the request's penalties to its proposals (choice draft.propose.penalize) changes; off by default (older packages
+    reject the fields)."""
+    if os.environ.get("SPEC_PENALTIES") != "1":
+        return []
+    sets = ({"temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5},
+            {"temperature": 0, "presence_penalty": 1.5},
+            {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "repeat_penalty": 1.1, "frequency_penalty": 0.5, "min_p": 0.05})
+    return [{"model": model, "messages": [{"role": "user", "content": p}], "max_tokens": 160,
+             "chat_template_kwargs": {"enable_thinking": False}, **s, **({"seed": 2000 + 7 * i + j} if s["temperature"] else {})}
+            for i, p in enumerate(PROMPTS[:4]) for j, s in enumerate(sets)]
+
+
 def record(url, model, path, lean=False):
     with open(path, "w") as f:
-        for i, body in enumerate((lean_set if lean else requests_set)(model, has_images(url))):
+        for i, body in enumerate((lean_set if lean else requests_set)(model, has_images(url)) + penalized_set(model)):
             r = post(url, body)
             c = r["choices"][0]
             m = c["message"]

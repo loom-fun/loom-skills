@@ -65,6 +65,12 @@ def _sub(text, old, new, count=1):
     return text.replace(old, new, count)
 
 
+def propose_penalize():
+    """Choice draft.propose.penalize (gen_draft.propose_penalize): the MTP propose stage also takes the target's %origins and
+    %state, where g_head_penalize_p reads each row's penalty ring."""
+    return os.environ.get("PROPOSE_PENALIZE", "0") == "1"
+
+
 # ---------------------------------------------------------------------------------------------------
 def root_sources(cfg, draft):
     """Parameter-root sources of the (propose, warm) stages: "model" (the target checkpoint) or "draft" (a
@@ -802,7 +808,7 @@ func.def public @epoch(%control_state: buffer, %shape: i32, %proposes: i32, %ver
     %last = scalar.subi %levels, %c1 : i32
     %chosen = scalar.minui %level, %last : i32
 {red_pick}    %pstage = scalar.addi %{propose_base}, %chosen : i32
-{"    %proposal = func.call @execute_4(%pstage, %metadata, %tokens, %draft_origins, %draft_cache) : (i32, hal.buffer, hal.buffer, hal.buffer, hal.buffer) -> (i64)" if dflash else ("    %proposal = func.call @execute_5(%pstage, %metadata, %tokens, %origins, %state, %carry) : (i32, hal.buffer, hal.buffer, hal.buffer, hal.buffer, hal.buffer) -> (i64)" if draft["kind"] == "assist" else "    %proposal = func.call @execute_5(%pstage, %metadata, %tokens, %draft_origins, %draft_cache, %carry) : (i32, hal.buffer, hal.buffer, hal.buffer, hal.buffer, hal.buffer) -> (i64)")}
+{"    %proposal = func.call @execute_4(%pstage, %metadata, %tokens, %draft_origins, %draft_cache) : (i32, hal.buffer, hal.buffer, hal.buffer, hal.buffer) -> (i64)" if dflash else ("    %proposal = func.call @execute_5(%pstage, %metadata, %tokens, %origins, %state, %carry) : (i32, hal.buffer, hal.buffer, hal.buffer, hal.buffer, hal.buffer) -> (i64)" if draft["kind"] == "assist" else "    %proposal = func.call @execute_7(%pstage, %metadata, %tokens, %draft_origins, %draft_cache, %carry, %origins, %state) : (i32, hal.buffer, hal.buffer, hal.buffer, hal.buffer, hal.buffer, hal.buffer, hal.buffer) -> (i64)" if propose_penalize() else "    %proposal = func.call @execute_5(%pstage, %metadata, %tokens, %draft_origins, %draft_cache, %carry) : (i32, hal.buffer, hal.buffer, hal.buffer, hal.buffer, hal.buffer) -> (i64)")}
   }}
   %target = scf.if %verify -> (i64) {{
     %vstage_table = view.load %verify_view[%{eff}] : view<128xi32> -> i32

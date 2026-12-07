@@ -585,6 +585,8 @@ json.dump(m, open(sys.argv[1], "w"), indent=1)
 names = list(m["presets"]); keep = names[0] + sys.argv[9] if sys.argv[8] and names[0] + sys.argv[9] in names else names[0]
 m["presets"] = {keep: m["presets"][keep]}; ex = m["presets"][keep]["execution"]
 m["model"]["id"] = sys.argv[3]; ex["context_capacity"] = 16384
+if not sys.argv[8] and len(m["presets"]) > 1:   # Strix serves the first preset (pkg_preset); ab serves model ids with no --preset, so a multi-preset copy fails to register
+    first = next(iter(m["presets"])); m["presets"] = {first: m["presets"][first]}
 if "pool_capacity" in ex:   # a v0.1 card; a v0.2 card has none (the server derives the pool from --memory_bytes)
     ex["pool_capacity"] = 32768
 json.dump(m, open(sys.argv[1].replace("model.json", "model_ab.json"), "w"), indent=1)
