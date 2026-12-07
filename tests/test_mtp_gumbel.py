@@ -8,7 +8,10 @@ import sys
 import unittest
 from unittest.mock import patch
 
-import numpy as np
+try:
+    import numpy as np
+except ModuleNotFoundError:   # Windows CI has no numpy: the module skips itself
+    raise unittest.SkipTest("numpy")
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(ROOT, "skills", "loom-port-llm", "starter"))
