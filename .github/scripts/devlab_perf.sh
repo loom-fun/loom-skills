@@ -128,15 +128,18 @@
 #                               the device's token), gufo's host-sampled logprobs vs llama.cpp (same GGUF, undrafted), greedy text unchanged by
 #                               the capability; logits_V.json (gate `logits`, make_info.py gates). N prompts (default 6). Without a bundle
 #                               the step is "not supported" (never replaced by another path).
-#          klref:SHARD|all      the KL accuracy gate's reference (loom-kb topic benchmark): llama.cpp's CPU backend on the card's GGUF dequantized
-#                               to f32 (kl/kl_job.sh ref), data/kl/shardN.txt at KL_CTX (2048) -> out/ref_shardN.npz; env KL_REF_GPU=1: llama.cpp ROCm
-#                               instead (a stand-in, e.g. KL_CTX=8192 on every shard, "all", where the CPU cannot run the long-context kernels)
-#          kl:V[:decode|prefill[:S]]  V's next-token distributions at the reference's positions (kl_dump through the Gufo bundle), scored:
-#                               mean / p99 KL, top-1, PPL; the reference is KL_REF_DIR, else this job's klref output, else .github/devlab/kl/<card repo name>
-#          klllama[:LABEL]      llama.cpp ROCm (the card's build) scored the same way; env KL_LLAMA_ARGS: its other legitimate numerics
-#          klverdict:V          the KL gate: V (a built variant) vs the job's card on the committed f32 reference and its reference.json
-#                               (tolerances, baseline); needs kl:card:decode, kl:card:prefill, kl:V:decode, kl:V:prefill first; exports
-#                               KL_VERDICT, so a later gates step runs the `kl` gate and may record covered divergences as KL-INFO
+#          klref:SHARD|all|short  the KL accuracy gate's reference (loom-kb topic benchmark): llama.cpp's CPU backend on the card's GGUF dequantized
+#                               to f32 (kl/kl_job.sh ref), data/kl/shardN.txt at KL_CTX (2048) -> out/ref_shardN.npz; short: the short-prompt set
+#                               (data/kl/short_prompts.json under the card's chat template, llama-server on the CPU) -> out/short/; env KL_REF_GPU=1:
+#                               llama.cpp ROCm instead (a stand-in, e.g. KL_CTX=8192 on every shard, "all", where the CPU cannot run the long-context kernels)
+#          kl:V[:decode|prefill[:S]|short]  V's next-token distributions at the reference's positions (kl_dump through the Gufo bundle), scored:
+#                               mean / p99 KL, top-1, PPL; the reference is KL_REF_DIR, else this job's klref output, else .github/devlab/kl/<card repo
+#                               name> (short: its short/); a build whose scores are committed there (scores/, by pkg_hash) is not scored again
+#          klllama[:LABEL[:short]]  llama.cpp ROCm (the card's build) scored the same way; env KL_LLAMA_ARGS: its other legitimate numerics
+#          klverdict:V[:B]      the KL gate: V vs B (default the job's card; in an A/B the live card) on the committed f32 reference and its
+#                               reference.json (tolerances, llama.cpp's worst setting, baseline); needs kl:X:decode, kl:X:prefill and, with a
+#                               short set, kl:X:short for X = V and B first; exports KL_VERDICT, so a later gates step runs the `kl` gate and may
+#                               record covered divergences as KL-INFO
 #          gufo:V               Gufo conformance on V's package served with --loom-logits=on (validation/devlab/run_conformance.sh: conformance.py
 #                               --logits + gufo's logits_check.py); conformance_V.json (gate `gufo`), the raw files in out/gufo_V/
 #          vllmdet:V            (safetensors card, or env REFERENCE_CHECKPOINT=ORG/REPO on a GGUF card) vLLM's run-to-run determinism: the dev golden set recorded twice
@@ -1469,36 +1472,45 @@ PY
       echo "references: $nref0 cached before gates, $(( nref1 - nref0 )) recorded in this job, vLLM loaded: $vl" | tee "$out/gates_$p1/reference_cache.txt"
       res[$s]=$(grep -h "^GATES" "$out/gates_$p1.out" | tail -1 | cut -c1-300); [ -n "${res[$s]}" ] || res[$s]="rc=$rc"
       [ -f "$out/gates_$p1/reference_cache.txt" ] && res[$s]="${res[$s]} [$(cat "$out/gates_$p1/reference_cache.txt")]";;
-    klref)   # klref:SHARD  the KL gate's f32 reference of corpus shard SHARD (CPU only: kl/kl_job.sh ref; out/ref_shardN.npz)
+    klref)   # klref:SHARD|short  the KL gate's f32 reference of corpus shard SHARD or of the short-prompt set (CPU only: kl/kl_job.sh)
       free_gpu
       LLAMACPP_DIR=${LLAMACPP_DIR:-$("$B/fetch_llamacpp.sh" "$WORK/llamacpp" "$tag" | tail -1)}; export LLAMACPP_DIR
-      step "klref shard $p1"
-      GGUF=$gguf KL_WORK=$D/kl "$B/kl/kl_job.sh" ref "$p1" "$out" > "$out/klref_$p1.out" 2>&1; rc=$?
+      step "klref $p1"
+      if [ "$p1" = short ]; then
+        GGUF=$gguf KL_WORK=$D/kl KL_KIT_PY=$T "$B/kl/kl_job.sh" short-ref "$D/card/pkg" "$out" > "$out/klref_$p1.out" 2>&1; rc=$?
+      else
+        GGUF=$gguf KL_WORK=$D/kl "$B/kl/kl_job.sh" ref "$p1" "$out" > "$out/klref_$p1.out" 2>&1; rc=$?
+      fi
       tail -8 "$out/klref_$p1.out"
       res[$s]=$(grep -h "^KLREF\|^FAIL" "$out/klref_$p1.out" | tail -1); [ -n "${res[$s]}" ] || res[$s]="ERROR rc=$rc";;
-    kl|klllama)   # kl:V[:decode|prefill[:STRIDE]]  V's distributions vs the f32 reference, via the Gufo bundle; klllama[:LABEL]: llama.cpp (the card's build, GPU; KL_LLAMA_ARGS)
-      # the reference: KL_REF_DIR, else shards this job made (klref steps), else the committed ones (.github/devlab/kl)
+    kl|klllama)   # kl:V[:decode|prefill[:STRIDE]|short]  V's distributions vs the f32 reference, via the Gufo bundle; klllama[:LABEL[:short]]: llama.cpp (the card's build, GPU; KL_LLAMA_ARGS)
+      # the reference: KL_REF_DIR, else shards this job made (klref steps), else the committed ones (.github/devlab/kl); short: its short/
       krd=${KL_REF_DIR:-}; [ -n "$krd" ] || { ls "$out"/ref_shard*.npz >/dev/null 2>&1 && krd=$out || krd=$here/.github/devlab/kl/$(basename "${repo_ref%@*}"); }
+      short=; [ "$p2" = short ] && short=1
+      if [ -n "$short" ]; then [ -s "$out/short/ref_shard0.npz" ] && krd=$out/short || krd=${KL_REF_DIR:-$here/.github/devlab/kl/$(basename "${repo_ref%@*}")}/short; fi
       free_gpu
       if [ "$kind" = klllama ]; then
         LLAMACPP_DIR=${LLAMACPP_DIR:-$("$B/fetch_llamacpp.sh" "$WORK/llamacpp" "$tag" | tail -1)}; export LLAMACPP_DIR
-        step "kl llama.cpp ${p1:-llama} ${KL_LLAMA_ARGS:-}"; kf=$out/kl_${p1:-llama}.out
-        GGUF=$gguf KL_REF_DIR=$krd KL_WORK=$D/kl "$B/kl/kl_job.sh" llama "$out" "${p1:-llama}" > "$kf" 2>&1; rc=$?
+        step "kl llama.cpp ${p1:-llama}${short:+ short} ${KL_LLAMA_ARGS:-}"; kf=$out/kl_${p1:-llama}${short:+_short}.out
+        GGUF=$gguf KL_REF_DIR=$krd KL_WORK=$D/kl "$B/kl/kl_job.sh" ${short:+short-}llama "$out" "${p1:-llama}" > "$kf" 2>&1; rc=$?
       else
         gufo_bundle || { res[$s]="not supported (no gufo bundle)"; echo "RESULT $job $s: ${res[$s]}"; continue; }
         km=${p2:-decode}; ks=${p3:-1}; [ "$km" = prefill ] && [ -z "$p3" ] && ks=32
-        step "kl $p1 $km stride $ks"; kf=$out/kl_${p1}_$km$ks.out
-        KL_REF_DIR=$krd KL_WORK=$D/kl "$B/kl/kl_job.sh" loom "$D/$p1/pkg" "$(pkg_preset "$D/$p1/pkg/model.json")" "$km" "$ks" "${p1}_$km$ks" "$out" > "$kf" 2>&1; rc=$?
+        lab=${p1}_$km$ks; [ -n "$short" ] && { km=prefill; ks=1; lab=${p1}_short1; }
+        step "kl $p1 ${short:+short }$km stride $ks"; kf=$out/kl_$lab.out
+        KL_REF_DIR=$krd KL_WORK=$D/kl "$B/kl/kl_job.sh" loom "$D/$p1/pkg" "$(pkg_preset "$D/$p1/pkg/model.json")" "$km" "$ks" "$lab" "$out" > "$kf" 2>&1; rc=$?
       fi
       tail -4 "$kf"
       res[$s]=$(grep -h "^KL \|FAIL" "$kf" | tail -1 | cut -c1-400); [ -n "${res[$s]}" ] || res[$s]="ERROR rc=$rc";;
-    klverdict)   # klverdict:V  the KL gate on V vs the job's card: needs kl:card:decode, kl:card:prefill, kl:V:decode, kl:V:prefill earlier in
-      # the job, all on the committed reference (.github/devlab/kl/<card repo name>, with its reference.json); exports KL_VERDICT for later steps
-      vf=$out/klverdict_$p1.json; krd=$here/.github/devlab/kl/$(basename "${repo_ref%@*}")
-      if [ "$p1" = card ] || [ -n "$(qv "$p1" "print(v.get('card') or '')")" ]; then res[$s]="ERROR: klverdict judges a built variant against the job's card, not a card"; echo "RESULT $job $s: ${res[$s]}"; continue; fi
-      step "kl verdict $p1 vs the card"
-      KL_REF_DIR=$krd KL_WORK=$D/kl "$B/kl/kl_job.sh" verdict "$out/kl_${p1}_decode1.npz" "$out/kl_card_decode1.npz" "$out/kl_${p1}_prefill32.npz" \
-        "$out/kl_card_prefill32.npz" "$D/$p1/pkg" "${repo_ref}" "$vf" > "$out/klverdict_$p1.out" 2>&1; rc=$?
+    klverdict)   # klverdict:V[:B]  the KL gate on V vs B (default: the job's card): needs kl:X:decode, kl:X:prefill (and kl:X:short when the
+      # reference has a short set) for X = V and B earlier in the job, all on the committed reference (.github/devlab/kl/<card repo name>,
+      # with its reference.json); exports KL_VERDICT for later steps
+      kb=${p2:-card}; vf=$out/klverdict_$p1.json; krd=$here/.github/devlab/kl/$(basename "${repo_ref%@*}")
+      if [ "$p1" = "$kb" ]; then res[$s]="ERROR: klverdict judges a build against another one (V = B)"; echo "RESULT $job $s: ${res[$s]}"; continue; fi
+      ks_v=-; ks_b=-; [ -f "$krd/short/SHA256SUMS" ] && { ks_v=$out/kl_${p1}_short1.npz; ks_b=$out/kl_${kb}_short1.npz; }
+      step "kl verdict $p1 vs $kb"
+      KL_REF_DIR=$krd KL_WORK=$D/kl "$B/kl/kl_job.sh" verdict "$out/kl_${p1}_decode1.npz" "$out/kl_${kb}_decode1.npz" "$out/kl_${p1}_prefill32.npz" \
+        "$out/kl_${kb}_prefill32.npz" "$ks_v" "$ks_b" "$D/$p1/pkg" "${repo_ref}" "$vf" > "$out/klverdict_$p1.out" 2>&1; rc=$?
       cat "$out/klverdict_$p1.out"
       [ -s "$vf" ] && export KL_VERDICT=$vf
       res[$s]=$(grep -h "^KLGATE\|FAIL" "$out/klverdict_$p1.out" | tail -1 | cut -c1-400); [ -n "${res[$s]}" ] || res[$s]="ERROR rc=$rc";;
