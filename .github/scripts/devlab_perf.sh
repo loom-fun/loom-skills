@@ -114,6 +114,8 @@
 #                    at the end power_steps.py writes out/power_steps.json (per step and per engine: median W and GHz of the busy samples).
 #   MIN_MEMAVAIL_GB=N  refuse to start any server while MemAvailable is below N GB (a 27B server next to a leftover one OOMs a 128 GB machine).
 #          fullctx:V[:TOKENS]   ctx_admit.py --complete: a request of ~the served context (or TOKENS) is prefilled to the end and answered (fullctx_V*.txt)
+#          fullctxf:V[:TOKENS]  the same with every feature the card advertises (ctx_admit.py --features: thinking, a tool definition, the image
+#                               and its question after the text; then the image question alone): fullctxf_V*.txt / fullctxf_V.json
 #          coldcapacity:V      opt-in experiment: cold sampled memory, exact full-context completion and structured overflow rejection
 #          longout:V[:N]        V served alone: one greedy request with max_tokens N (default: the served preset's max_tokens, at most 8192) is accepted and stops only
 #                               at the cap (r9700_func.py --max-tokens; longout_V.json): the check of a changed max_tokens setting
@@ -585,6 +587,13 @@ json.dump(m, open(sys.argv[1], "w"), indent=1)
 names = list(m["presets"]); keep = names[0] + sys.argv[9] if sys.argv[8] and names[0] + sys.argv[9] in names else names[0]
 m["presets"] = {keep: m["presets"][keep]}; ex = m["presets"][keep]["execution"]
 m["model"]["id"] = sys.argv[3]; ex["context_capacity"] = 16384
+if len(m["presets"]) > 1:   # ab serves model ids with no --preset, so a multi-preset copy fails to register: keep the one this runner serves (pkg_preset)
+    first = next(iter(m["presets"])); dev = first + sys.argv[9]
+    keep = dev if sys.argv[8] and dev in m["presets"] else first
+    m["presets"] = {keep: m["presets"][keep]}
+    kx = m["presets"][keep]["execution"]; kx["context_capacity"] = 16384
+    if "pool_capacity" in kx:
+        kx["pool_capacity"] = 32768
 if "pool_capacity" in ex:   # a v0.1 card; a v0.2 card has none (the server derives the pool from --memory_bytes)
     ex["pool_capacity"] = 32768
 json.dump(m, open(sys.argv[1].replace("model.json", "model_ab.json"), "w"), indent=1)
@@ -975,7 +984,7 @@ while [ "$qi" -lt "${#queue[@]}" ]; do
       "$B/llamacpp_server.sh" --stop "$LLAMA_PORT" >/dev/null 2>&1
       ms=(); ids=(); for v in $variants; do ms+=("$D/$v/pkg/model_ab.json"); ids+=("$cardid-$v"); done
       nv=${#ms[@]}; abmem=$(( 11000000000 * nv + 4000000000 )); [ -n "$RDEV" ] && [ "$abmem" -gt "$mem" ] && abmem=$mem
-      [ -z "$RDEV" ] && [ "$mem" -gt "$abmem" ] && abmem=$mem   # a large model's packages: the job's budget for both (as the image step)
+      [ "$mem" -gt "$abmem" ] && abmem=$mem   # a large model's packages: the job's budget (on a device runner, mem is already within its pool; 15 GB starved one 21 GB package, whose server died at its first request)
       "$B/wait_vram.sh" "ab serve" 1024 180 "$out/vram_log.txt"
       step "ab: one loom-serve with $nv packages ($abmem bytes)"
       "$SV/serve.sh" abserve "$PORT" amdgpu "$abmem" "${ms[@]}" | tail -2
@@ -987,7 +996,7 @@ while [ "$qi" -lt "${#queue[@]}" ]; do
       "$B/llamacpp_server.sh" --stop "$LLAMA_PORT" >/dev/null 2>&1
       ms=(); ids=(); for v in $variants; do ms+=("$D/$v/pkg/model_ab.json"); ids+=("$cardid-$v"); done
       nv=${#ms[@]}; abmem=$(( 11000000000 * nv + 4000000000 )); [ -n "$RDEV" ] && [ "$abmem" -gt "$mem" ] && abmem=$mem
-      [ -z "$RDEV" ] && [ "$mem" -gt "$abmem" ] && abmem=$mem   # a large model's packages: the job's budget for both
+      [ "$mem" -gt "$abmem" ] && abmem=$mem   # a large model's packages: the job's budget for both
       step "image TTFT: one loom-serve with $nv packages ($abmem bytes)"
       "$SV/serve.sh" abserve "$PORT" amdgpu "$abmem" "${ms[@]}" | tail -2
       "$T" "$B/image_ttft.py" "$url" "$(IFS=,; echo "${ids[*]}")" --rounds "${p1:-5}" --json "$out/image_ttft.json" 2>&1 | tee "$out/image_ttft.log" | grep -v "^round"
@@ -1355,6 +1364,11 @@ PY
       step "full-context request $p1 ${p2:-}"
       (cd "$out" && "$T" "$B/ctx_admit.py" "$D/$p1/pkg" "$url" ${p2:+--tokens "$p2"} --complete 2>&1 | tee "fullctx_${p1}${p2:+_$p2}.txt" | tail -3)
       res[$s]=$(tail -1 "$out/fullctx_${p1}${p2:+_$p2}.txt" | cut -c1-200);;
+    fullctxf)   # fullctxf:V[:TOKENS]: fullctx with every advertised feature (ctx_admit.py --complete --features: thinking, a tool, the image)
+      serve_alone "$p1" || { res[$s]=ERROR; continue; }
+      step "full-context request with every feature $p1 ${p2:-}"
+      (cd "$out" && "$T" "$B/ctx_admit.py" "$D/$p1/pkg" "$url" ${p2:+--tokens "$p2"} --complete 3600 --features --out "fullctxf_${p1}.json" 2>&1 | tee "fullctxf_${p1}${p2:+_$p2}.txt" | tail -3)
+      res[$s]=$(tail -1 "$out/fullctxf_${p1}${p2:+_$p2}.txt" | cut -c1-200);;
     coldcapacity)   # explicitly selected experimental step; all ordinary serve/gate/perf paths are unchanged
       capdir="$out/coldcapacity_$p1"
       if COLD_CAPACITY_DIR="$capdir" serve_alone "$p1"; then

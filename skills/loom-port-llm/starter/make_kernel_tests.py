@@ -2150,6 +2150,12 @@ if cfg.get("recurrent_layers") and _chunk:
         # each span (fresh 130, continuing 5, continuing 64, continuing 1, fresh 97, continuing 63) must be run by exactly one of them
         _chunk_case("gdn_chunk_mixed", "gm", [(130, 0, False), (5, 10, True), (64, 10, True), (1, 7, True), (97, 0, False), (63, 3, True)],
                     ["g_gdn_recurrence", _ck], seed=51)
+    from gen_gdn import chunk11_ws as _cws11
+    if _c11 == "group" and _cws11(gdn_geometry(cfg)) and not (_fz or _gt):
+        # hybrid.gdn.chunk11_ws: the software pipeline over many steps (a 1000-token span: 63 chunks, both buffer sets, an 8-row tail), a continuing
+        # span with a 1-row tail and a fresh one; the negative control expects the stored state unchanged and must FAIL
+        _chunk_case("gdn_chunk_ws_long", "gw", [(1000, 0, False), (65, 200, True), (97, 0, False)], [_ck], seed=53)
+        cases.append(cases[-1].replace("@gdn_chunk_ws_long {", "@gdn_chunk_ws_long_negcontrol {", 1).replace('path("gw_expect.npy")', 'path("gw_arena.npy")'))
 # 4c'. hybrid.gdn.chunk11_fuse: the whole GDN chain of a serving-shaped epoch as the program runs it (g_gdn_conv and g_gdn_qk_norm for the spans
 # under 64, g_gdn_recurrence, g_gdn_chunk with its own conv + norms on the raw projection, the history commit, g_gdn_norm_gate) against float64:
 # spans fresh 130, continuing 5, continuing 64, continuing 1, fresh 97, continuing 63 (continuing spans start from a stored state AND conv history).
@@ -3316,6 +3322,124 @@ if _RSK and not SAME:
     for _nm, _want in (("propose_rescore", "prs_tok"), ("propose_rescore_negcontrol", "prs_bad")):
         cases.append(f"check.case public @{_nm} {{\n{_body}  %want = check.file.read.npy path(\"{_want}.npy\") : tensor<{_S2}xi32>\n"
                      f"  check.expect.equal actual(%got) expected(%want) : tensor<{_S2}xi32>\n  check.return\n}}\n")
+# 3a-pp. draft.propose.penalize (gen_llm.propose_penalize_kernel): g_head_penalize_p changes the proposal partials of draft rows
+# carrying flags bit 32 in place: a partial whose token (row -> token as g_head_select_p maps it) is in the 64-position window
+# of the next position gets llama.cpp's repeat / frequency / presence. Window: positions before the anchor from the row's ring,
+# the anchor and the chain's earlier drafts from the verifier's input slots. Drafts: 0 penalized at round 0 (ring-only window
+# plus the anchor), 1 unpenalized (untouched), 2 penalized at round 2 (two earlier drafts count), 3 dead (count 3: untouched).
+# Negative control (_negcontrol): the partials unchanged must FAIL.
+_PPK = _re_rs.search(r'export\("g_head_penalize_p"\).*?%c_n = index\.constant (\d+) : index', _pkg_llm_text() or "", _re_rs.S) if _PH else None
+if _PPK:
+    _N = int(_PPK.group(1))
+    _r = np.random.default_rng(1798)
+    _D = 4
+    _RO = ring_off()
+    _V = cfg["vocab"]
+    _tok_of = lambda row: row + shift if row >= split_rows else row
+    _rows = _r.integers(0, rows_p, (_D, _N)).astype(np.int32)
+    _vals = (np.round(_r.standard_normal((_D, _N)) * 4) / 2).astype(np.float32)
+    _pt = np.stack([_vals.view(np.int32), _rows], -1)            # [D, N, 2] (value bits, row)
+    _toks = np.vectorize(_tok_of)(_rows)
+    # draft rows: (row, position, round, cursor, flags, penalties)
+    _dr = [(0, 150, 0, 3, 33, (1.5, 0.25, 2.0)), (1, 90, 0, 7, 1, (1.5, 0.0, 1.0)), (2, 41, 2, 10, 33, (0.75, 0.5, 0.5)),
+           (3, 70, 0, 0, 33, (1.5, 0.0, 1.0))]
+    _hist = {0: _r.choice(_toks[0][:40], 150), 2: _r.choice(_toks[2][:40], 39), 1: _r.choice(_toks[1][:40], 90)}   # positions 0 .. anchor-1
+    _ids = np.zeros(16, np.int32)
+    _ids[3] = _toks[0][5]                                          # draft 0's anchor (position 150)
+    _ids[7] = _toks[1][6]
+    _ids[10:13] = [_toks[2][7], _toks[2][8], _toks[2][7]]          # draft 2: anchor (39) and two earlier drafts (40, 41)
+    _hm = np.zeros(4 + 9 * _D + _D + 4 * _D, np.int32); _hm[0] = 3
+    _pen = _hm[4 + 10 * _D:].view(np.float32)
+    _orig = np.zeros((_D, 5), np.int64)
+    _arena = np.zeros((_RO + _D * 512) // 4 + 1, np.int32)
+    _slots = np.zeros(_D, np.int32)
+    _want = _pt.copy()
+    for k, (row, pos, rnd, cur, fl, pen) in enumerate(_dr):
+        b = 4 + 9 * k
+        _hm[b:b + 9] = [1, pos, 0, row, k, 0, fl, 0, 0]
+        _pen[4 * k:4 * k + 3] = pen
+        _slots[k] = cur
+        _orig[row, 0] = _orig[row, 1] = 512 * row
+        h = _hist.get(row, np.zeros(0, np.int32))
+        ring = _arena[(512 * row + _RO) // 4:(512 * row + _RO) // 4 + 128]
+        for x, t in enumerate(h):
+            ring[x % 128] = t
+        a = pos - rnd
+        seq = np.concatenate([h[:a], _ids[cur:cur + rnd + 1]])     # positions 0 .. pos
+        if k < 3 and fl & 32:
+            win = seq[max(0, pos + 1 - 64):pos + 1]
+            for c in range(_N):
+                n = int((win == _toks[k, c]).sum())
+                if n:
+                    y = np.float32(_vals[k, c])
+                    y = np.float32(y * np.float32(pen[2])) if y <= 0 else np.float32(y / np.float32(pen[2]))
+                    y = np.float32(y - np.float32(np.float32(n) * np.float32(pen[1]) + np.float32(pen[0])))
+                    _want[k, c, 0] = np.float32(y).view(np.int32)
+    assert (_want != _pt).any(axis=(1, 2)).tolist()[:3] == [True, False, True], "penalized drafts must change"
+    for n_, a_ in (("ppn_meta", _hm), ("ppn_epoch", np.zeros(4, np.int32)), ("ppn_ids", _ids), ("ppn_slots", _slots),
+                   ("ppn_orig", _orig.reshape(-1)), ("ppn_arena", _arena), ("ppn_part", _pt.reshape(-1)),
+                   ("ppn_want", _want.reshape(-1)), ("ppn_bad", _pt.reshape(-1))):
+        save(n_, a_)
+    _body = f"""  %spans = check.literal value({_D}) : index
+  %round0 = check.literal value(0) : index
+  %round2 = check.literal value(2) : index
+  %nt = check.literal value({_ids.size}) : index
+  %meta = check.file.read.npy path("ppn_meta.npy") : tensor<{_hm.size}xi32>
+  %ep = check.file.read.npy path("ppn_epoch.npy") : tensor<4xi32>
+  %ids = check.file.read.npy path("ppn_ids.npy") : tensor<{_ids.size}xi32>
+  %sl = check.file.read.npy path("ppn_slots.npy") : tensor<{_D}xi32>
+  %or = check.file.read.npy path("ppn_orig.npy") : tensor<{_orig.size}xi64>
+  %ar = check.file.read.npy path("ppn_arena.npy") : tensor<{_arena.size}xi32>
+  %p = check.file.read.npy path("ppn_part.npy") : tensor<{_pt.size}xi32>
+"""
+    # rounds differ per draft row: one launch per round value, each changing only the rows whose position - round is their anchor;
+    # here rows 0 and 1 run at round 0 and row 2 at round 2 (two launches over copies, merged by row).
+    _launch = lambda rnd, buf: (f"  kernel.launch @g_head_penalize_p[%spans](%spans, {rnd}, %nt, %meta, %ep, %ids, %sl, %or, %ar, {buf}) : "
+                                f"[index](index, index, index, tensor<{_hm.size}xi32>, tensor<4xi32>, tensor<{_ids.size}xi32>, tensor<{_D}xi32>, "
+                                f"tensor<{_orig.size}xi64>, tensor<{_arena.size}xi32>, tensor<{_pt.size}xi32>)\n")
+    save("ppn_m0", np.where(np.arange(_hm.size) == 4 + 9 * 2 + 6, 0, _hm).astype(np.int32))     # round-0 launch: row 2 unselected
+    _hm2 = _hm.copy(); _hm2[4 + 6] = 0; _hm2[4 + 9 + 6] = 0; save("ppn_m2", _hm2)               # round-2 launch: rows 0, 1 unselected
+    _body = _body.replace('%meta = check.file.read.npy path("ppn_meta.npy")', '%m0 = check.file.read.npy path("ppn_m0.npy")') \
+        + f'  %m2 = check.file.read.npy path("ppn_m2.npy") : tensor<{_hm.size}xi32>\n'
+    _body = _body.replace(f'%m0 = check.file.read.npy path("ppn_m0.npy") : tensor<{_hm.size}xi32>',
+                          f'%m0 = check.file.read.npy path("ppn_m0.npy") : tensor<{_hm.size}xi32>')
+    _body += (_launch("%round0", "%p").replace("%meta", "%m0") + _launch("%round2", "%p").replace("%meta", "%m2"))
+    for _nm, _w in (("propose_penalize", "ppn_want"), ("propose_penalize_negcontrol", "ppn_bad")):
+        cases.append(f"check.case public @{_nm} {{\n{_body}  %want = check.file.read.npy path(\"{_w}.npy\") : tensor<{_pt.size}xi32>\n"
+                     f"  check.expect.equal actual(%p) expected(%want) : tensor<{_pt.size}xi32>\n  check.return\n}}\n")
+    # _bind: the buffers the propose stage really hands g_head_penalize_p. Its origins / arena arguments are program roots; the
+    # epoch's execute call binds the stage's runtime roots in order, so each argument maps to an epoch buffer. The ring is in the
+    # target's recurrent slots: origins must be the epoch's %origins and the arena its %state. The drafter's %draft_origins /
+    # %draft_cache (the first wiring) read an unrelated offset of the drafter cache: garbage on Strix, a GPU fault on the R9700.
+    def _pp_binding():
+        import glob
+        llm = _pkg_llm_text() or ""
+        d = os.path.dirname(os.path.abspath(sys.argv[1]))
+        ctl = [f for g in ("pkg/program/control.loom", "*/pkg/program/control.loom") for b in (d, os.path.dirname(d))
+               for f in glob.glob(os.path.join(b, g))]
+        if not ctl:
+            return None
+        with open(ctl[0], encoding="utf-8") as f:
+            control = f.read()
+        roots = _re_rs.search(r"command\.def public @llm_mtp_propose\(\) launch\(([^)]*)\)", llm)
+        call = _re_rs.search(r"%proposal = func\.call @execute_\d+\(%pstage, ([^)]*)\)", control)
+        pen = _re_rs.search(r"kernel\.launch @g_head_penalize_p\[[^]]*\]\(([^)]*)\)", llm)
+        if not (roots and call and pen):
+            return None
+        names = [r.split(":")[0].strip() for r in roots.group(1).split(",")]
+        bufs = [b.strip() for b in call.group(1).split(",")]
+        runtime = dict(zip(names[len(names) - len(bufs):], bufs))
+        args = [a.strip() for a in pen.group(1).split(",")]
+        return runtime.get(args[7]), runtime.get(args[8])
+    _bnd = _pp_binding()
+    if _bnd is not None:
+        _ok = _bnd == ("%origins", "%state")
+        print(f"3a-pp binding: g_head_penalize_p origins/arena <- {_bnd} ({'target' if _ok else 'NOT the target state'})")
+        save("ppn_bind", np.array([1 if _ok else 0], np.int32)); save("ppn_bind_want", np.array([1], np.int32))
+        cases.append('check.case public @propose_penalize_target_state {\n'
+                     '  %b = check.file.read.npy path("ppn_bind.npy") : tensor<1xi32>\n'
+                     '  %w = check.file.read.npy path("ppn_bind_want.npy") : tensor<1xi32>\n'
+                     '  check.expect.equal actual(%b) expected(%w) : tensor<1xi32>\n  check.return\n}\n')
 # 3a-p. Heads read as several load-time prepared tensors (gen_llm HEAD_PIECES: decode.head.verify, draft.propose.head_pieces): each piece
 # is prepared from its own source rows of the BF16 head (g_prep_bf16r_<fmt> at the piece's offsets, the ranges its policy entry stages) and
 # its _pc<LC> kernels write the whole head's chunks: logits and partials bit-identical to the whole copy's kernel (1 and 4 spans).
