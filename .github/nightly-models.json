@@ -694,7 +694,7 @@
      "label": "Gufo",
      "speculative": "off",
      "differs": [
-      "undrafted: Gufo 0.40.0 cannot load this GGUF's BF16 MTP block (blk.40); Gufo main #1679 adds UD-Q8_K_XL, so a later release may draft it",
+      "undrafted: not supported: Gufo 0.40.0 cannot load this GGUF's BF16 MTP block (blk.40)",
       "engine: gufo release container 0.40.0, image sha256 5879bce8; 4 streams with --sessions 4"
      ]
     }
