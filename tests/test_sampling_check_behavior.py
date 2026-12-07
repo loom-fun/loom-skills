@@ -10,7 +10,10 @@ import unittest
 import zlib
 from pathlib import Path
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:   # not on the Windows CI image
+    raise unittest.SkipTest("needs numpy")
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/loom-benchmark/scripts"))
 try:
