@@ -29,6 +29,7 @@ FF = max(FFL)
 FF_UNIFORM = len(set(FFL)) == 1
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "draft"))
 import gen_draft  # noqa: E402  speculative decoding (LLM_DRAFT, set by build.py): verify + drafter programs
+import gen_hc_mvb  # noqa: E402  choice decode.hc.bf16_mv: the HC mixers' BF16 decode matvecs
 import gen_mtp_couple  # noqa: E402  choice draft.mtp.couple (MTP_COUPLE / MTP_COUPLE_MODE): coupled sampled proposals; gumbel mode patches g_head_select
 MTP_LAYER = None
 from gen_gdn import single_form  # noqa: E402
@@ -6124,6 +6125,18 @@ def linear(fmt, x, s, w, wsize, y, k, n, kval, mode="store", gemm_only=False, wi
         gemm = f"kernel.launch @g_gemm_{fmt}_{mode}[%t, {n}]({args}) : [index, index]({types})"
     if gemm_only:
         return gemm
+    if HC_BF16_MV and fmt == "bf16" and mode == "store" and isinstance(w, str) and re.fullmatch(r"%hc\w*_(down|up)", w):
+        # choice decode.hc.bf16_mv: the hyper-connection mixers' BF16 decode matvecs (gen_hc_mvb.py)
+        USED_MVB.update({(kval, 1), (kval, 4)})
+        return f"""scf.if %gemm {{
+      {gemm}
+    }} else {{
+      scf.if %single {{
+        kernel.launch @{gen_hc_mvb.name(kval, 1)}[{n}, %t]{mv_args}
+      }} else {{
+        kernel.launch @{gen_hc_mvb.name(kval, 4)}[{n}, %t]{mv_args}
+      }}
+    }}"""
     return f"""scf.if %gemm {{
       {gemm}
     }} else {{
@@ -6722,6 +6735,8 @@ def head_iq_body(TG, fmt, R, waves, rb, perm=False):
     return "\n".join(t)
 
 
+USED_MVB = set()     # (K, TG) of the hyper-connection mixers' BF16 decode matvecs (decode.hc.bf16_mv, gen_hc_mvb.py)
+HC_BF16_MV = os.environ.get("HC_BF16_MV", "0").strip().lower() not in ("", "0", "false", "no", "off")
 USED_MV = set()      # (fmt, K, swiglu, TG) default-row (R=16) decode matrix-vector kernels the model launches
 USED_MV_R = set()    # (fmt, K, swiglu, R, TG) adaptive-row variants
 NVAL = {"%nQH": QH, "%nQKV": (QH + 2 * KVH) * D, "%nH": H, "%nFF": FF, **({} if FF_UNIFORM else {f"%nFF{w}": w for w in set(FFL)}), "%nKV": KVH * D, "%nQ": QH * D, "%nQ2": 2 * QH * D, "%nFS": FS}
@@ -8535,6 +8550,8 @@ if __name__ == "__main__":
             parts.append(mv(fmt, K, TG=TG, swiglu=sw))
     for fmt, K, sw, R, TG in sorted(USED_MV_R):
         parts.append(mv(fmt, K, R=R, TG=TG, swiglu=sw, suffix=f"_r{R}"))
+    for K, TG in sorted(USED_MVB):
+        parts.append(gen_hc_mvb.kernel(K, TG))
     parts += [NORMS, ROW_SCALE, qk_rope(), attention().replace("%not_uniform = scalar.xori %uniform, %true : i1", "%not_uniform = scalar.ori %uniform, %true : i1") if NO_FLASH else attention(),
               head(), head_mv(1, head_fmt), head_mv(4, head_fmt)] + ([head_topk()] if topk_parallel() else []) + [penalty_kernels()]
     if FUSED_Q:

@@ -20,6 +20,7 @@ import numpy as np
 
 import gen_hc
 import gen_hc_gemm
+import gen_hc_mvb
 import hc_llm
 
 
@@ -704,4 +705,46 @@ def src_cases(cfg, cases, out, lib=None):
              f"  kernel.launch @g_prep_bf16c_bf16[%b](%b, %o, %y, %s) : [index](index, i64, {_ty((b * 64,), 'i8')}, {_ty((src.size,), 'i8')})",
              f"  check.expect.approximate actual(%y) expected(%e) atol(0) rtol(0) nan(different) : {_ty((b * 64,), 'i8')}, {_ty((b * 64,), 'i8')}"]
         cases.append("check.case public @hc_src_prep {\n" + "\n".join(L) + "\n  check.return\n}\n")
+    return cases
+
+
+def mvb_cases(cfg, cases, out, lib=None):
+    """choice decode.hc.bf16_mv: every g_mvb_bf16_k<K>[_t4] the package exports (gen_hc_mvb.py) on random BF16 rows at the
+    mixer's shape (K = 256: 8192 rows, else 256 rows) against a float64 matvec of the same BF16 values, at 1 token (the
+    1-token kernel), 3, 4 and 6 tokens (the 4-token kernel: a partial group, a full one, two groups); outputs start at a fill
+    every row must overwrite. hc_mvb_<K>_negcontrol: the 4-token kernel fed the rows in reverse order must fail."""
+    if not lib:
+        return cases
+    for K in sorted({int(k) for k in re.findall(r'export\("g_mvb_bf16_k(\d+)(?:_t4)?"\)', lib)}):
+        n = 8192 if K <= 256 else 256
+        rng = np.random.default_rng(K + 11)
+        w = (0.05 * rng.standard_normal((n, K))).astype(np.float32)
+        wb = _bf16(w)
+        wf = (wb.view(np.uint16).astype(np.uint32) << 16).view(np.float32).reshape(n, K).astype(np.float64)
+        np.save(os.path.join(out, f"hcmvb{K}_w.npy"), wb)
+        np.save(os.path.join(out, f"hcmvb{K}_wneg.npy"), _bf16(w[::-1].copy()))
+        tw = _ty((wb.size,), "i8")
+        for t in (1, 3, 4, 6):
+            k = gen_hc_mvb.name(K, 1 if t == 1 else 4)
+            if f'export("{k}")' not in lib:
+                continue
+            x = rng.standard_normal((t, K)).astype(np.float32)
+            np.save(os.path.join(out, f"hcmvb{K}_x{t}.npy"), x)
+            np.save(os.path.join(out, f"hcmvb{K}_e{t}.npy"), (x.astype(np.float64) @ wf.T).astype(np.float32))
+            ty, tx = _ty((t, n), "f32"), _ty((t, K), "f32")
+            for neg in ((False, True) if t == 4 else (False,)):
+                cname = f"hc_mvb_{K}_t{t}" + ("_negcontrol" if neg else "")
+                cases.append(f"""check.case public @{cname} {{
+  %t = check.literal value({t}) : index
+  %n = check.literal value({n}) : index
+  %acc = check.literal value(0) : i32
+  %x = check.file.read.npy path("hcmvb{K}_x{t}.npy") : {tx}
+  %w = check.file.read.npy path("hcmvb{K}_w{'neg' if neg else ''}.npy") : {tw}
+  %e = check.file.read.npy path("hcmvb{K}_e{t}.npy") : {ty}
+  %y = check.generate.fill value(7.0) : {ty}
+  kernel.launch @{k}[%n, %t](%n, %t, %acc, %x, %w, %y) : [index, index](index, index, i32, {tx}, {tw}, {ty})
+  check.expect.approximate actual(%y) expected(%e) atol(1.0e-4) rtol(1.0e-4) nan(different) : {ty}, {ty}
+  check.return
+}}
+""")
     return cases

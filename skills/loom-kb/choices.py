@@ -1260,6 +1260,11 @@ CHOICE("decode.hc.fused", "int", 0, "HC_DECODE_FUSED", kernels=["g_hc_fd*", "g_h
            "barrier's arrive and wait; needs rank 256. 4 = gen_hc_epi.py: three launches, bit-identical to the chain (the pre "
            "kernel, the down matvec + g_hc_act_q8 and the up matvec + g_hc_mix_q8 as last-arriver epilogues per 32 columns; no "
            "co-residency needed).")
+CHOICE("decode.hc.bf16_mv", "bool", False, "HC_BF16_MV", kernels=["g_mvb_bf16_*"], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="hc-bf16-mv",
+       doc="Hyper-connection models with BF16 mixer matrices (hc.weights src of a BF16 checkpoint): the mixers' decode matvecs "
+           "as gen_hc_mvb.py's kernels (a 32-lane wave per K = 256 row, a 1024-lane workgroup per K = 8192 row, 16-byte chunks) "
+           "instead of the generic BF16 matvec. Kernel bench (Strix Halo, 4 tokens, weights from DRAM): up 31.8 -> 22.8 us, "
+           "down 29.7 -> 22.1 us. Results match the generic kernel to rounding (another summation order), not bitwise.")
 CHOICE("prefill.hc.fused_gemm", "bool", True, "HC_FUSED_GEMM", kernels=["g_hcks_*", "g_hcmx_*"], rows=ROWS_PREFILL, from_pr="qwen4-35b-support",
        doc="Hyper-connection models with HC = 4 and whole tiles (any hc.weights format): the mixer's down projection and the stream "
            "mixing run as fused m256 GEMMs (gen_hc_gemm.py) instead of the generic GEMM chain.")
