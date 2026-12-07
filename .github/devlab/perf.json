@@ -1,13 +1,14 @@
 {
- "_comment": "UD-Q8: f32-activation HC mixers (HC_DEC_F32 + the five-launch chain): KL of the mixer weight format (q4_0 sensitivity), with f32 expert activations too, and decode speed vs the card",
- "card": "loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom@3eb8479006d73064fc588fe17e702dab8ee476b4",
+ "_comment": "Hyper-connection mixer accuracy: f32 activations into the decode mixer matvecs (HC_DEC_F32) and hc.weights src (each mixer matrix in its GGUF format: BF16 or Q8_0, no re-rounding), alone and together, on the five-launch decode chain. UD-Q8: decode/prefill KL vs the f32 reference (shards 0, 1) and speed. Q4_K_M: the probe prompts' first-token rows (scored offline against the probe f32 reference) and speed.",
  "kit": null,
  "llamacpp": "b1397",
- "memory_bytes": 110000000000,
+ "card": "loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom@3eb8479006d73064fc588fe17e702dab8ee476b4",
  "jobs": [
   {
-   "name": "q8hc2-kl0",
+   "name": "hcsrc-q8kl0",
    "runner": "strix",
+   "card": "loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom@3eb8479006d73064fc588fe17e702dab8ee476b4",
+   "memory_bytes": 110000000000,
    "bundle": {
     "run": "46554793632"
    },
@@ -27,11 +28,10 @@
      ]
     },
     {
-     "name": "hcf32q4",
+     "name": "src",
      "build": {
       "HC_DECODE_FUSED": "0",
-      "HC_DEC_F32": "1",
-      "HC_WEIGHTS": "q4_0"
+      "HC_WEIGHTS": "src"
      },
      "build_args": [
       "--slug",
@@ -39,11 +39,11 @@
      ]
     },
     {
-     "name": "hcf32moe",
+     "name": "srcf32",
      "build": {
       "HC_DECODE_FUSED": "0",
-      "HC_DEC_F32": "1",
-      "MOE_Q8": "0"
+      "HC_WEIGHTS": "src",
+      "HC_DEC_F32": "1"
      },
      "build_args": [
       "--slug",
@@ -53,14 +53,22 @@
    ],
    "steps": [
     "klref:0",
+    "kl:card:decode",
     "kl:hcf32:decode",
-    "kl:hcf32q4:decode",
-    "kl:hcf32moe:decode"
+    "kl:src:decode",
+    "kl:srcf32:decode",
+    "kl:card:prefill",
+    "kl:srcf32:prefill"
    ]
   },
   {
-   "name": "q8hc2-perf",
+   "name": "hcsrc-q8kl1",
    "runner": "strix",
+   "card": "loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom@3eb8479006d73064fc588fe17e702dab8ee476b4",
+   "memory_bytes": 110000000000,
+   "bundle": {
+    "run": "46554793632"
+   },
    "variants": [
     {
      "name": "card"
@@ -75,23 +83,151 @@
       "--slug",
       "Qwen4-35B-A3B-UD-Q8_K_XL-loom"
      ]
+    },
+    {
+     "name": "src",
+     "build": {
+      "HC_DECODE_FUSED": "0",
+      "HC_WEIGHTS": "src"
+     },
+     "build_args": [
+      "--slug",
+      "Qwen4-35B-A3B-UD-Q8_K_XL-loom"
+     ]
+    },
+    {
+     "name": "srcf32",
+     "build": {
+      "HC_DECODE_FUSED": "0",
+      "HC_WEIGHTS": "src",
+      "HC_DEC_F32": "1"
+     },
+     "build_args": [
+      "--slug",
+      "Qwen4-35B-A3B-UD-Q8_K_XL-loom"
+     ]
+    }
+   ],
+   "steps": [
+    "klref:1",
+    "kl:card:decode",
+    "kl:hcf32:decode",
+    "kl:src:decode",
+    "kl:srcf32:decode",
+    "kl:card:prefill",
+    "kl:srcf32:prefill"
+   ]
+  },
+  {
+   "name": "hcsrc-q8perf",
+   "runner": "strix",
+   "card": "loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom@3eb8479006d73064fc588fe17e702dab8ee476b4",
+   "memory_bytes": 110000000000,
+   "variants": [
+    {
+     "name": "card"
+    },
+    {
+     "name": "hcf32",
+     "build": {
+      "HC_DECODE_FUSED": "0",
+      "HC_DEC_F32": "1"
+     },
+     "build_args": [
+      "--slug",
+      "Qwen4-35B-A3B-UD-Q8_K_XL-loom"
+     ]
+    },
+    {
+     "name": "srcf32",
+     "build": {
+      "HC_DECODE_FUSED": "0",
+      "HC_WEIGHTS": "src",
+      "HC_DEC_F32": "1"
+     },
+     "build_args": [
+      "--slug",
+      "Qwen4-35B-A3B-UD-Q8_K_XL-loom"
+     ]
     }
    ],
    "steps": [
     "perf:card:1",
     "perf:hcf32:1",
+    "perf:srcf32:1",
     "perf:card:1",
     "perf:hcf32:1",
-    "perf:card:1",
-    "perf:hcf32:1",
+    "perf:srcf32:1",
     "perf:card:1:long",
     "perf:hcf32:1:long",
-    "perf:card:1:long",
-    "perf:hcf32:1:long",
+    "perf:srcf32:1:long",
     "c4:card",
     "c4:hcf32",
-    "c4:card",
-    "c4:hcf32"
+    "c4:srcf32"
+   ]
+  },
+  {
+   "name": "hcsrc-q4probe",
+   "runner": "strix",
+   "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@ea7cc2233254d4ac4f5293c3a3bea6399f8ca5d6",
+   "memory_bytes": 72000000000,
+   "bundle": {
+    "run": "46554793632"
+   },
+   "variants": [
+    {
+     "name": "base",
+     "build": {
+      "PROPOSE_RESCORE": "0",
+      "PROPOSE_HEAD_ROWS": "0",
+      "PROPOSE_HEAD": "off"
+     }
+    },
+    {
+     "name": "hcf32",
+     "build": {
+      "HC_DECODE_FUSED": "0",
+      "HC_DEC_F32": "1",
+      "PROPOSE_RESCORE": "0",
+      "PROPOSE_HEAD_ROWS": "0",
+      "PROPOSE_HEAD": "off"
+     }
+    },
+    {
+     "name": "src",
+     "build": {
+      "HC_DECODE_FUSED": "0",
+      "HC_WEIGHTS": "src",
+      "PROPOSE_RESCORE": "0",
+      "PROPOSE_HEAD_ROWS": "0",
+      "PROPOSE_HEAD": "off"
+     }
+    },
+    {
+     "name": "srcf32",
+     "build": {
+      "HC_DECODE_FUSED": "0",
+      "HC_WEIGHTS": "src",
+      "HC_DEC_F32": "1",
+      "PROPOSE_RESCORE": "0",
+      "PROPOSE_HEAD_ROWS": "0",
+      "PROPOSE_HEAD": "off"
+     }
+    }
+   ],
+   "steps": [
+    "probegap:base:200",
+    "probegap:hcf32:200",
+    "probegap:src:200",
+    "probegap:srcf32:200",
+    "perf:base:1",
+    "perf:hcf32:1",
+    "perf:src:1",
+    "perf:srcf32:1",
+    "perf:base:1",
+    "perf:hcf32:1",
+    "perf:src:1",
+    "perf:srcf32:1"
    ]
   }
  ]
