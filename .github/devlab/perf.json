@@ -1,48 +1,70 @@
 {
- "_comment": "Q4_K_M decode at 32k: split the #2230 slowdown vs the published card into the mixer-format cost (src vs the q8_0 fallback on the same build, which equals main) and drift between the card and main (q8 vs card). Speed ABBA short and long, plus per-kernel device-time profiles at short and 32k context.",
+ "_comment": "Kernel tests on the R9700 after the test fixes: #2230 (base = HC_BF16_MV=0) and #2240 (new), Q4_K_M.",
  "kit": null,
  "llamacpp": "b1397",
  "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@188cdd6ee83641cf248080c2b1416e972eba8a24",
  "jobs": [
   {
-   "name": "hc32k-q4km",
-   "runner": "strix",
+   "name": "kt-q4km-r9700",
+   "runner": "r9700",
    "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@188cdd6ee83641cf248080c2b1416e972eba8a24",
-   "memory_bytes": 72000000000,
-   "bundle": {
-    "run": "46554793632"
-   },
+   "require_preset_r9700": true,
+   "kit": null,
+   "llamacpp": "b1397",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 262144,
    "variants": [
     {
-     "name": "card"
-    },
-    {
-     "name": "q8",
+     "name": "base",
      "build": {
-      "HC_WEIGHTS": "q8_0"
+      "LOOM_MEMORY_CAP_GIB": "74",
+      "HC_BF16_MV": "0"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80"
+     ],
+     "memory_bytes": 33800000000,
+     "serve_args": [
+      "--pool_backing=elastic",
+      "--state_slab_bytes=8mib",
+      "--weight_slab_bytes=64mib"
+     ],
+     "config": {
+      "arch": "qwen4exp"
      }
     },
     {
-     "name": "src",
-     "build": {}
+     "name": "new",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80"
+     ],
+     "memory_bytes": 33800000000,
+     "serve_args": [
+      "--pool_backing=elastic",
+      "--state_slab_bytes=8mib",
+      "--weight_slab_bytes=64mib"
+     ],
+     "config": {
+      "arch": "qwen4exp"
+     }
     }
    ],
    "steps": [
-    "perf:card:1",
-    "perf:q8:1",
-    "perf:src:1",
-    "perf:src:1",
-    "perf:q8:1",
-    "perf:card:1",
-    "perf:card:1:long",
-    "perf:q8:1:long",
-    "perf:src:1:long",
-    "perf:src:1:long",
-    "perf:q8:1:long",
-    "perf:card:1:long",
-    "profile:card:dec,dec32k",
-    "profile:q8:dec,dec32k",
-    "profile:src:dec,dec32k"
+    "ktest:base",
+    "ktest:new"
    ]
   }
  ]
