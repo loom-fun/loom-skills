@@ -585,8 +585,13 @@ json.dump(m, open(sys.argv[1], "w"), indent=1)
 names = list(m["presets"]); keep = names[0] + sys.argv[9] if sys.argv[8] and names[0] + sys.argv[9] in names else names[0]
 m["presets"] = {keep: m["presets"][keep]}; ex = m["presets"][keep]["execution"]
 m["model"]["id"] = sys.argv[3]; ex["context_capacity"] = 16384
-if not sys.argv[8] and len(m["presets"]) > 1:   # Strix serves the first preset (pkg_preset); ab serves model ids with no --preset, so a multi-preset copy fails to register
-    first = next(iter(m["presets"])); m["presets"] = {first: m["presets"][first]}
+if len(m["presets"]) > 1:   # ab serves model ids with no --preset, so a multi-preset copy fails to register: keep the one this runner serves (pkg_preset)
+    first = next(iter(m["presets"])); dev = first + sys.argv[9]
+    keep = dev if sys.argv[8] and dev in m["presets"] else first
+    m["presets"] = {keep: m["presets"][keep]}
+    kx = m["presets"][keep]["execution"]; kx["context_capacity"] = 16384
+    if "pool_capacity" in kx:
+        kx["pool_capacity"] = 32768
 if "pool_capacity" in ex:   # a v0.1 card; a v0.2 card has none (the server derives the pool from --memory_bytes)
     ex["pool_capacity"] = 32768
 json.dump(m, open(sys.argv[1].replace("model.json", "model_ab.json"), "w"), indent=1)
@@ -977,7 +982,7 @@ while [ "$qi" -lt "${#queue[@]}" ]; do
       "$B/llamacpp_server.sh" --stop "$LLAMA_PORT" >/dev/null 2>&1
       ms=(); ids=(); for v in $variants; do ms+=("$D/$v/pkg/model_ab.json"); ids+=("$cardid-$v"); done
       nv=${#ms[@]}; abmem=$(( 11000000000 * nv + 4000000000 )); [ -n "$RDEV" ] && [ "$abmem" -gt "$mem" ] && abmem=$mem
-      [ -z "$RDEV" ] && [ "$mem" -gt "$abmem" ] && abmem=$mem   # a large model's packages: the job's budget for both (as the image step)
+      [ "$mem" -gt "$abmem" ] && abmem=$mem   # a large model's packages: the job's budget (on a device runner, mem is already within its pool; 15 GB starved one 21 GB package, whose server died at its first request)
       "$B/wait_vram.sh" "ab serve" 1024 180 "$out/vram_log.txt"
       step "ab: one loom-serve with $nv packages ($abmem bytes)"
       "$SV/serve.sh" abserve "$PORT" amdgpu "$abmem" "${ms[@]}" | tail -2
@@ -989,7 +994,7 @@ while [ "$qi" -lt "${#queue[@]}" ]; do
       "$B/llamacpp_server.sh" --stop "$LLAMA_PORT" >/dev/null 2>&1
       ms=(); ids=(); for v in $variants; do ms+=("$D/$v/pkg/model_ab.json"); ids+=("$cardid-$v"); done
       nv=${#ms[@]}; abmem=$(( 11000000000 * nv + 4000000000 )); [ -n "$RDEV" ] && [ "$abmem" -gt "$mem" ] && abmem=$mem
-      [ -z "$RDEV" ] && [ "$mem" -gt "$abmem" ] && abmem=$mem   # a large model's packages: the job's budget for both
+      [ "$mem" -gt "$abmem" ] && abmem=$mem   # a large model's packages: the job's budget for both
       step "image TTFT: one loom-serve with $nv packages ($abmem bytes)"
       "$SV/serve.sh" abserve "$PORT" amdgpu "$abmem" "${ms[@]}" | tail -2
       "$T" "$B/image_ttft.py" "$url" "$(IFS=,; echo "${ids[*]}")" --rounds "${p1:-5}" --json "$out/image_ttft.json" 2>&1 | tee "$out/image_ttft.log" | grep -v "^round"
