@@ -1,11 +1,11 @@
 {
- "_comment": "hc.weights src as the default (PR hc-weights-src): the generated package of the two cards whose programs change (Q4_K_M, UD-Q8) against the published card: kernel tests, func, full gates, the logits gate, and decode / long / 4-stream speed ABBA.",
+ "_comment": "Kernel tests after the test fixes: hc.weights src (#2230, base = HC_BF16_MV=0) and decode.hc.bf16_mv (#2240, new), Q4_K_M and UD-Q8 on Strix Halo.",
  "kit": null,
  "llamacpp": "b1397",
  "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@188cdd6ee83641cf248080c2b1416e972eba8a24",
  "jobs": [
   {
-   "name": "hcsrc-gates-q4km",
+   "name": "kt-q4km",
    "runner": "strix",
    "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@188cdd6ee83641cf248080c2b1416e972eba8a24",
    "memory_bytes": 72000000000,
@@ -14,7 +14,10 @@
    },
    "variants": [
     {
-     "name": "card"
+     "name": "base",
+     "build": {
+      "HC_BF16_MV": "0"
+     }
     },
     {
      "name": "new",
@@ -22,26 +25,12 @@
     }
    ],
    "steps": [
-    "ktest:new",
-    "func:new",
-    "gates:new:full",
-    "logits:new",
-    "perf:card:1",
-    "perf:new:1",
-    "perf:new:1",
-    "perf:card:1",
-    "perf:card:1:long",
-    "perf:new:1:long",
-    "perf:new:1:long",
-    "perf:card:1:long",
-    "c4:card",
-    "c4:new",
-    "c4:new",
-    "c4:card"
+    "ktest:base",
+    "ktest:new"
    ]
   },
   {
-   "name": "hcsrc-gates-udq8",
+   "name": "kt-udq8",
    "runner": "strix",
    "card": "loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom@3eb8479006d73064fc588fe17e702dab8ee476b4",
    "memory_bytes": 110000000000,
@@ -50,7 +39,14 @@
    },
    "variants": [
     {
-     "name": "card"
+     "name": "base",
+     "build": {
+      "HC_BF16_MV": "0"
+     },
+     "build_args": [
+      "--slug",
+      "Qwen4-35B-A3B-UD-Q8_K_XL-loom"
+     ]
     },
     {
      "name": "new",
@@ -62,22 +58,8 @@
     }
    ],
    "steps": [
-    "ktest:new",
-    "func:new",
-    "gates:new:full",
-    "logits:new",
-    "perf:card:1",
-    "perf:new:1",
-    "perf:new:1",
-    "perf:card:1",
-    "perf:card:1:long",
-    "perf:new:1:long",
-    "perf:new:1:long",
-    "perf:card:1:long",
-    "c4:card",
-    "c4:new",
-    "c4:new",
-    "c4:card"
+    "ktest:base",
+    "ktest:new"
    ]
   }
  ]
