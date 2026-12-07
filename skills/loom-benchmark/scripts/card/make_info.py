@@ -144,7 +144,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 from card_lib import (DEFAULT_GPU, DRAFTED_ROWS, EVIDENCE_ID, GREEDY_OF, SAMPLED, SAMPLED_KEYS, quant_of, GPUS, gpu_spec, METRIC_KEYS, PERF_SOURCE_KINDS, perf_source_ok,  # noqa: E402
                       HF, RETIRED_GATES, ROOFLINE_METRIC, SCHEMA_ID, build_tag, card_metrics, derived_tags, dumps, gate_applies, gpu_from_device,
                       gpu_view, load_info, load_json, load_package, metric_applies, native_context, over_context, package_facts,
-                      programs_sha256, require_valid, gpu_preset, gpu_preset_name, with_fit_preset, served_context, fit_served_context, upstream_facts, with_gate_features, write_json,
+                      programs_sha256, require_valid, gpu_preset, gpu_preset_name, with_fit_preset, served_context, fit_served_context, upstream_facts, with_gate_features, sampling_gate_failures, write_json,
                       SERVE_HEADROOM, registry, fit_rows, non_targets, load_device_results, validate_device_results, with_device_preset, DEVICE_RESULTS_ID, card_serve_args, quick_start, serves,
                       historical_xsj_gate, xsj_enabled, xsj_evidence_errors, xsj_measurement_errors, xsj_vulkan_comparison_errors,
                       CAVEAT_MAX, DEVICE_RESULTS_DIR, text_errors)
@@ -754,7 +754,9 @@ def cmd_build(a):
                 any_gates.setdefault(n, row)
     if "sampling" in card_features and "sampling" not in any_gates:
         feats["sampling"] = card_features["sampling"]
-    card["features"] = {**with_gate_features(feats, facts["kind"], any_gates), **{k: v for k, v in card_features.items() if k != "sampling"}}
+    fails = sampling_gate_failures({g: {n: r for n, r in (gate_out.get(g) or {}).items() if not historical_xsj_gate(g, r, measured_programs)}
+                                    for g in GPUS})
+    card["features"] = {**with_gate_features(feats, facts["kind"], any_gates, fails), **{k: v for k, v in card_features.items() if k != "sampling"}}
     devices = {}
     for gpu in gpus:
         st = G.get(gpu) or {"meta": {}, "sessions": [], "baselines": {}, "gates": {}, "baseline": None, "roofline": None, "data": False}
@@ -1396,6 +1398,21 @@ def power_block(path, mode):
 ACCEPT = re.compile(r"acceptance (\d+(?:\.\d+)?)% of (\d+) proposals")
 
 
+def log_fail_reason(log, limit=60):
+    """The first FAIL line of a gate's log (gates.sh writes it beside gates.json) as a card caveat (at most LIMIT characters):
+    the check's name (the text before its first " == ", " at ", ", " or " (") and its measured gap when the line states one
+    ("penalized greedy, gap 0.39 nats"). None when the log is absent or has no FAIL line."""
+    if not os.path.exists(log):
+        return None
+    line = next((l[4:].strip() for l in open(log, encoding="utf-8", errors="replace") if l.startswith("FAIL")), None)
+    if not line:
+        return None
+    head = re.split(r" == | at |, | \(|: ", line, maxsplit=1)[0].strip()
+    gap = re.search(r"\bgap (-?[0-9.]+ ?[a-z%]*)", line)
+    out = f"{head}, gap {gap.group(1).strip()}" if gap else head
+    return out if len(out) <= limit else out[:limit].rsplit(" ", 1)[0]
+
+
 def gates_from_file(path, time, level):
     text = open(path, encoding="utf-8").read()
     src_gates = []
@@ -1404,7 +1421,10 @@ def gates_from_file(path, time, level):
         time = time or g.get("ts")
         level = level or g.get("level")
         for n, x in g.get("gates", {}).items():
-            src_gates.append((n, "pass" if x.get("pass") else "fail", x.get("detail")))   # logits_V.json / conformance_V.json carry a detail
+            detail = x.get("detail")   # logits_V.json / conformance_V.json carry a detail
+            if not x.get("pass") and not detail and x.get("log"):
+                detail = log_fail_reason(os.path.join(os.path.dirname(path), x["log"]))
+            src_gates.append((n, "pass" if x.get("pass") else "fail", detail))
         return src_gates, time, level
     m = re.search(r"^GATES (PASS|FAIL) level=(\w+) \d+s (\{.*\})\s*$", text, re.M)
     if m:

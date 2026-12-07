@@ -592,13 +592,6 @@ json.dump(m, open(sys.argv[1], "w"), indent=1)
 names = list(m["presets"]); keep = names[0] + sys.argv[9] if sys.argv[8] and names[0] + sys.argv[9] in names else names[0]
 m["presets"] = {keep: m["presets"][keep]}; ex = m["presets"][keep]["execution"]
 m["model"]["id"] = sys.argv[3]; ex["context_capacity"] = 16384
-if len(m["presets"]) > 1:   # ab serves model ids with no --preset, so a multi-preset copy fails to register: keep the one this runner serves (pkg_preset)
-    first = next(iter(m["presets"])); dev = first + sys.argv[9]
-    keep = dev if sys.argv[8] and dev in m["presets"] else first
-    m["presets"] = {keep: m["presets"][keep]}
-    kx = m["presets"][keep]["execution"]; kx["context_capacity"] = 16384
-    if "pool_capacity" in kx:
-        kx["pool_capacity"] = 32768
 if "pool_capacity" in ex:   # a v0.1 card; a v0.2 card has none (the server derives the pool from --memory_bytes)
     ex["pool_capacity"] = 32768
 json.dump(m, open(sys.argv[1].replace("model.json", "model_ab.json"), "w"), indent=1)
