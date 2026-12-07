@@ -56,7 +56,7 @@ class TemplateCheck(unittest.TestCase):
                         self.assertEqual(self.B.template_compare(T, chat, msgs, self.cp.TOOLS, thinking)[0], True)
 
     def test_a_kit_that_renders_differently_fails(self):
-        """Compact nested arguments (the kit before #2229) and Qwen4's thinking-off line without "off." both fail."""
+        """A kit printing nested arguments compact, or Qwen4's thinking-off line without "off.", fails."""
         chat, T = self.pkgs["Qwen-Qwen4-35B-A3B-loom"]
         old = {k: v for k, v in chat.items() if k != "reasoning_off_text"}
         self.assertIs(self.B.template_compare(T, old, LOOP, self.cp.TOOLS, False)[0], False)
@@ -81,6 +81,12 @@ class TemplateCheck(unittest.TestCase):
                 self.B.template_compare(T, chat, LOOP, self.cp.TOOLS, None)
         finally:
             self.cp.simulate = real
+
+    def test_package_template_is_none_without_gguf(self):
+        P = self.B.Package.__new__(self.B.Package)
+        P.cfg, P.chat = {"gguf": "/nonexistent.gguf", "eos_id": 0}, {}
+        self.assertIsNone(P.template())
+        self.assertEqual(P.template_check(LOOP)[0], None)
 
     def test_date_line_only_for_a_kit_that_declares_it(self):
         chat, T = self.pkgs["Qwen-Qwen4-35B-A3B-loom"]

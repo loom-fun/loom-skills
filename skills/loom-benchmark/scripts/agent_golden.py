@@ -3,9 +3,9 @@
 For every assistant turn of a deterministic tool-using conversation it checks
   1. rendering: Loom's /v1/chat/completions/input_tokens == the kit's rendering (chat_probe.simulate, the model of
      control.loom), tokenized with HF, and that rendering == the GGUF's own Jinja template on the same conversation
-     (Package.template_check: inspect_gguf verified simulate on its probe conversations only, and llama.cpp, fed the kit's
-     ids, cannot see a kit that renders differently from the template). (usage.prompt_tokens of a turn that reuses retained history is one
-     lower: the previous turn's EOS is already in the row);
+     (Package.template_check: inspect_gguf verified simulate on its probe conversations only, and llama.cpp, fed the
+     kit's ids, cannot see a kit that renders differently from the template). (usage.prompt_tokens of a turn that reuses
+     retained history is one lower: the previous turn's EOS is already in the row);
   2. reuse: prompt_tokens_details.cached_tokens (the previous turn's history is retained);
   3. golden: Loom's greedy output vs llama.cpp's on the *same prompt ids* (log-prob gap at
      the first divergence; a near-tie by the compare rule, bench_common.near_tie), when --llama is given;
