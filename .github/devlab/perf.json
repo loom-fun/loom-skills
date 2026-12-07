@@ -1,62 +1,111 @@
 {
- "_comment": "Qwen4-35B-A3B on the R9700 at 262144 context, follow-up of run 47463598210 (func, ktest, vtest, ABBA perf vs the live set, long rows, 4 streams and full gates of the generated package; programs b04f2881): kernel tests with the windowed-histogram and tie cases of the split selection (programs unchanged), a full-context completion at the R9700 preset's context (the first run's fullctx took the default preset's), and full gates of the live hand-made R9700 set (live, 0d30b911) for the agent gates' attribution. Strix Halo is carried over (its program set does not change).",
+ "_comment": "Diagnostic (not for merge): dev gates (agent loop + scripted history with the GGUF-template check, vision) on packages rebuilt with PR 2229's tool-call history fix and the gate template check: qwen_xml, qwen_xml with call_scalars_python, glm, hermes, Flash-Next, gpt-oss.",
  "memory_bytes": 72000000000,
- "llama_spec": "matched",
- "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
+ "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@fd7021a688f2d268a9afcc1e87fb7a3d7d4e7521",
  "kit": null,
  "llamacpp": "b1397",
- "llamacpp_vulkan": "b12973",
  "jobs": [
   {
-   "name": "qwen4-35b-a3b-r9700-256k-ktest",
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
-   "require_preset_r9700": true,
+   "name": "th-q4km",
+   "runner": "strix",
+   "card": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom@fd7021a688f2d268a9afcc1e87fb7a3d7d4e7521",
    "kit": null,
    "llamacpp": "b1397",
-   "llamacpp_vulkan": "b12973",
-   "memory_bytes_r9700": 34000000000,
-   "served_context": 262144,
+   "memory_bytes": 72000000000,
    "variants": [
     {
-     "name": "gen",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74"
-     },
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80"
-     ],
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ]
-    },
-    {
-     "name": "live",
-     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@0d30b911492509dbda5bb6534ab5c82f6a3e7096",
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ]
+     "name": "fixed",
+     "build": {}
     }
    ],
    "steps": [
-    "ktest:gen",
-    "fullctx:gen:262056",
-    "gates:live:full"
+    "gates:fixed:dev"
+   ]
+  },
+  {
+   "name": "th-q35",
+   "runner": "strix",
+   "card": "loom-fun-staging/unsloth-Qwen3.5-2B-loom@fea023079264b8dca72b74d91c65cdc9aac4c903",
+   "kit": null,
+   "llamacpp": "b1397",
+   "memory_bytes": 40000000000,
+   "variants": [
+    {
+     "name": "fixed",
+     "build": {}
+    }
    ],
-   "runner": "r9700"
+   "steps": [
+    "gates:fixed:dev"
+   ]
+  },
+  {
+   "name": "th-flint",
+   "runner": "strix",
+   "card": "loom-fun-staging/ggml-org-Flint-loom@0a831f1265695c387dcc33b200adec9fc521a440",
+   "kit": "flint",
+   "llamacpp": "b1397",
+   "memory_bytes": 72000000000,
+   "variants": [
+    {
+     "name": "fixed",
+     "build": {}
+    }
+   ],
+   "steps": [
+    "gates:fixed:dev"
+   ]
+  },
+  {
+   "name": "th-q3-8b",
+   "runner": "strix",
+   "card": "loom-fun-staging/unsloth-Qwen3-8B-loom@6318d783577386bb9ebc8bbb5bad7b1d04ad11d9",
+   "kit": null,
+   "llamacpp": "b1397",
+   "memory_bytes": 40000000000,
+   "variants": [
+    {
+     "name": "fixed",
+     "build": {}
+    }
+   ],
+   "steps": [
+    "gates:fixed:dev"
+   ]
+  },
+  {
+   "name": "th-flashnext",
+   "runner": "strix",
+   "card": "loom-fun-staging/unsloth-Qwen3.8-Flash-Next-loom@0ecd0cf1ec7c048d9dbd1d2e70b760e0528fd663",
+   "kit": null,
+   "llamacpp": "b1397",
+   "memory_bytes": 110000000000,
+   "variants": [
+    {
+     "name": "fixed",
+     "build": {}
+    }
+   ],
+   "steps": [
+    "gates:fixed:dev"
+   ]
+  },
+  {
+   "name": "th-gptoss",
+   "runner": "strix",
+   "card": "loom-fun-staging/unsloth-gpt-oss-20b-loom@0510de3ecaeea5ffe4f0948f3b23eeb269ed37ce",
+   "kit": "gpt-oss",
+   "llamacpp": "b1397",
+   "memory_bytes": 50000000000,
+   "variants": [
+    {
+     "name": "fixed",
+     "build": {}
+    }
+   ],
+   "steps": [
+    "gates:fixed:dev"
+   ]
   }
  ]
 }
