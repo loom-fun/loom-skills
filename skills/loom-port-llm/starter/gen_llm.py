@@ -5781,6 +5781,15 @@ kernel.def export("g_head_select") @g_head_select(%spans: index) {{
 """
 
 
+_head_select = head
+
+
+def head():
+    """g_head_select, with the sampled draw replaced by the Gumbel race under
+    draft.mtp.couple_mode gumbel (gen_mtp_couple.target_patch; unchanged otherwise)."""
+    return gen_mtp_couple.target_patch(_head_select())
+
+
 def base_vocab():
     """The tokenizer's base vocabulary size: the first id of the trailing run of added (special) tokens, read from
     LLM_TOKENIZER's added_tokens (fleet stubs carry the same list). None without a tokenizer or added tokens."""
@@ -8513,7 +8522,7 @@ if __name__ == "__main__":
     for fmt, K, sw, R, TG in sorted(USED_MV_R):
         parts.append(mv(fmt, K, R=R, TG=TG, swiglu=sw, suffix=f"_r{R}"))
     parts += [NORMS, ROW_SCALE, qk_rope(), attention().replace("%not_uniform = scalar.xori %uniform, %true : i1", "%not_uniform = scalar.ori %uniform, %true : i1") if NO_FLASH else attention(),
-              gen_mtp_couple.target_patch(head()), head_mv(1, head_fmt), head_mv(4, head_fmt)] + ([head_topk()] if topk_parallel() else []) + [penalty_kernels()]
+              head(), head_mv(1, head_fmt), head_mv(4, head_fmt)] + ([head_topk()] if topk_parallel() else []) + [penalty_kernels()]
     if FUSED_Q:
         parts.append(split_qgate(QH, D))
     if SWA_ROPE:
