@@ -17,9 +17,11 @@ the K ids so the bucket's share is visible.
   kl_ref.py cand-loom REF.npz IN.bin DUMP.bin OUT.npz        kl_dump's output -> candidate npz
   kl_ref.py cand-llama REF.npz BASE.bin OUT.npz              another llama-perplexity base file (same tokens) -> candidate npz
   kl_ref.py score REF.npz CAND.npz [--base CAND0.npz] [--json OUT.json] [--label L]
-  kl_ref.py calibrate REF_DIR --llama L.npz ... --llama-settings "A;B;..." --card-decode D.npz --card-prefill P.npz ...
-                                                             REF_DIR/reference.json: the card's tolerances and baseline
-  kl_ref.py verdict REF_DIR CAND_DECODE CARD_DECODE CAND_PREFILL CARD_PREFILL --pkg PKG --gguf-sha H --card-label L --out V.json
+  kl_ref.py calibrate REF_DIR --llama L.npz ... [--llama-short S.npz ...] --llama-settings "A;B;..." --card-decode D.npz
+                    --card-prefill P.npz [--card-short S.npz] ...   REF_DIR/reference.json: per path tolerances, llama.cpp's worst
+                                                             setting, the baseline; the waiver's gap cap
+  kl_ref.py verdict REF_DIR CAND_DECODE BASE_DECODE CAND_PREFILL BASE_PREFILL [--cand-short S --card-short S] --pkg PKG
+                    --gguf-sha H --card-label L --out V.json
                                                              the gate: PASS / FAIL (exit 0 / 1)
 """
 import argparse
@@ -273,7 +275,13 @@ def score(a):
 
 # ---------------------------------------------------------------- the gate
 
-GATED = {"decode": ("kl_mean", "kl_p99", "kl_p999"), "prefill": ("kl_mean", "kl_p99")}   # prefill has ~30x fewer positions
+# The gated paths and metrics. decode: every scored position of the long reference (1,025-2,047 tokens of context), teacher-forced
+# one token at a time; prefill: every PREFILL_STRIDE-th of them, each a fresh prefill; short: the short-prompt set (short/: 64 chat
+# prompts of ~32-1,024 tokens, the first answer position and the next 3), each a fresh prefill. p99.9 only where there are
+# thousands of positions.
+GATED = {"decode": ("kl_mean", "kl_p99", "kl_p999"), "prefill": ("kl_mean", "kl_p99"), "short": ("kl_mean", "kl_p99")}
+STRIDE = {"decode": 1, "prefill": PREFILL_STRIDE, "short": 1}
+GAP_QUANTILE = 0.999   # the waiver's cap: the gap llama.cpp's own settings reach against f32 once in 1,000 positions
 
 
 def metrics(kl):
@@ -300,6 +308,16 @@ def load_ref_dir(d):
     return r
 
 
+def path_refs(ref_dir):
+    """{path: reference} of a card's KL directory: decode and prefill on its shards, short on short/ when present."""
+    r = load_ref_dir(ref_dir)
+    out = {"decode": r, "prefill": r}
+    sd = os.path.join(ref_dir, "short")
+    if os.path.exists(os.path.join(sd, "SHA256SUMS")):
+        out["short"] = load_ref_dir(sd)
+    return out
+
+
 def check_candidate(r, c, stride, what):
     """Problems that make a candidate unusable: scored against another reference, not every position, not normalized."""
     p = []
@@ -323,86 +341,133 @@ def aligned_kl(r, c, b):
     return kc, kb[np.array([bk[(int(x), int(y))] for x, y in zip(c["chunk"], c["pos"])])]
 
 
+def subset(r, c, stride):
+    """The candidate restricted to the reference's positions at STRIDE (a full llama.cpp candidate scored on the prefill sample)."""
+    sel = select(r, stride)
+    want = set(zip(r["chunk"][sel].tolist(), r["pos"][sel].tolist()))
+    m = np.array([(int(x), int(y)) in want for x, y in zip(c["chunk"], c["pos"])])
+    return {k: (v[m] if getattr(v, "ndim", 0) >= 1 and len(v) == len(m) else v) for k, v in c.items()}
+
+
+def flip_gaps(r, c):
+    """Per position: how much less likely, under the reference, the candidate's top token is than the reference's (0 where they
+    agree; an id outside the reference's top K counts as its K-th log-prob, a lower bound)."""
+    key = {(int(ch), int(p)): i for i, (ch, p) in enumerate(zip(r["chunk"], r["pos"]))}
+    idx = np.array([key[(int(ch), int(p))] for ch, p in zip(c["chunk"], c["pos"])])
+    lp, ids = r["lp"][idx].astype(np.float64), r["ids"][idx]
+    hit = ids == c["argmax"][:, None]
+    pick = np.where(hit.any(1), lp[np.arange(len(idx)), hit.argmax(1)], lp.min(1))
+    return lp.max(1) - pick
+
+
 def calibrate(a):
-    """reference.json for a committed reference: tolerance = llama.cpp's spread (max - min of each metric over its legitimate
-    numerics), baseline = the card's own scores at calibration (the drift anchor)."""
-    r = load_ref_dir(a.ref_dir) if os.path.exists(os.path.join(a.ref_dir, "SHA256SUMS")) else None
-    if r is None:
-        raise SystemExit("calibrate: REF_DIR needs SHA256SUMS")
-    p = np.exp(r["lp"].astype(np.float64)).sum(1)
+    """reference.json for a card's KL directory, per path (decode, prefill, short): llama.cpp's scores in each legitimate setting
+    on that path's own positions; the tolerance = their spread (max - min); llama.cpp's worst value of each metric (the anchor:
+    no build may be less accurate than llama.cpp by more than the tolerance); the card's scores at calibration (the baseline).
+    Plus the waiver's cap: the largest gap llama.cpp reaches against f32 at GAP_QUANTILE of the decode positions, worst setting."""
+    refs = path_refs(a.ref_dir)
     settings = a.llama_settings.split(";")
     if len(settings) != len(a.llama):
         raise SystemExit("calibrate: one --llama-settings entry (';'-separated) per --llama file")
-    per = {}
-    for name, f in zip(settings, a.llama):
-        c = dict(np.load(f))
-        bad = check_candidate(r, c, 1, name)
-        if bad:
-            raise SystemExit("calibrate: " + "; ".join(bad))
-        per[name] = metrics(per_position(r, c)[0])
-    tol = {m: max(v[m] for v in per.values()) - min(v[m] for v in per.values()) for m in GATED["decode"]}
-    base = {}
-    for path, f, stride in (("decode", a.card_decode, 1), ("prefill", a.card_prefill, PREFILL_STRIDE)):
-        c = dict(np.load(f))
+    if ("short" in refs) != bool(a.llama_short):
+        raise SystemExit("calibrate: --llama-short (one file per setting) goes with a short/ reference, and only then")
+    if a.llama_short and len(a.llama_short) != len(settings):
+        raise SystemExit("calibrate: one --llama-short file per --llama-settings entry")
+    cards = {"decode": a.card_decode, "prefill": a.card_prefill, "short": a.card_short}
+    paths, gapq = {}, {}
+    for path in [p for p in GATED if p in refs]:
+        r, stride = refs[path], STRIDE[path]
+        per = {}
+        for name, f in zip(settings, a.llama_short if path == "short" else a.llama):
+            c = dict(np.load(f))
+            if path == "prefill":
+                c = subset(r, c, stride)
+            bad = check_candidate(r, c, stride, f"llama.cpp {name} ({path})")
+            if bad:
+                raise SystemExit("calibrate: " + "; ".join(bad))
+            per[name] = metrics(per_position(r, c)[0])
+            if path == "decode":
+                gapq[name] = float(np.quantile(flip_gaps(r, c), GAP_QUANTILE))
+        if not cards[path]:
+            raise SystemExit(f"calibrate: --card-{path} is required")
+        c = dict(np.load(cards[path]))
         bad = check_candidate(r, c, stride, f"card {path}")
         if bad:
             raise SystemExit("calibrate: " + "; ".join(bad))
-        base[path] = metrics(per_position(r, c)[0])
+        ms = GATED[path] + ("kl_max",)
+        paths[path] = {"stride": stride, "positions": int(len(select(r, stride))), "ref_id": ref_id(r),
+                       "tolerance": {m: max(v[m] for v in per.values()) - min(v[m] for v in per.values()) for m in GATED[path]},
+                       "llama_worst": {m: max(v[m] for v in per.values()) for m in ms},
+                       "llama": per, "baseline": metrics(per_position(r, c)[0])}
+    r = refs["decode"]
     meta = {"kind": "f32-cpu", "ctx": int(r["n_ctx"]), "first": int(r["first"]), "positions": int(len(r["pos"])),
-            "k": int(r["ids"].shape[1]), "ref_id": ref_id(r), "max_ref_mass": float(p.max()),
-            "gguf": a.gguf, "gguf_sha256": a.gguf_sha, "gguf_source": a.gguf_source, "llamacpp": a.llamacpp,
-            "prefill_stride": PREFILL_STRIDE, "tolerance": tol, "tolerance_from": per,
-            "baseline": {"label": a.card_label, **base}}
+            "k": int(r["ids"].shape[1]), "ref_id": ref_id(r), "max_ref_mass": float(np.exp(r["lp"].astype(np.float64)).sum(1).max()),
+            "gguf": a.gguf, "gguf_sha256": a.gguf_sha, "gguf_source": a.gguf_source, "llamacpp": a.llamacpp, "device": a.device,
+            "llama_settings": settings, "baseline_label": a.card_label, "paths": paths,
+            "waive_gap_max": max(gapq.values()), "waive_gap_from": gapq, "waive_gap_quantile": GAP_QUANTILE}
     json.dump(meta, open(os.path.join(a.ref_dir, "reference.json"), "w"), indent=1)
-    print("calibrate: tolerance " + ", ".join(f"{k} {v:.4g}" for k, v in tol.items()))
+    for path, x in paths.items():
+        print(f"calibrate {path}: " + ", ".join(f"{m} tolerance {x['tolerance'][m]:.4g} llama.cpp worst {x['llama_worst'][m]:.4g} "
+                                               f"card {x['baseline'][m]:.4g}" for m in GATED[path]))
+    print(f"calibrate: waiver cap {meta['waive_gap_max']:.3f} nats (llama.cpp's gap against f32 at p{100 * GAP_QUANTILE:g})")
 
 
 def verdict(a):
-    """The gate (loom-kb topic benchmark, "KL accuracy gate"). PASS when, on the decode path (every scored position) and on the
-    prefill path (every PREFILL_STRIDE-th), each gated metric of the candidate is no more than the reference's tolerance
-    above (1) the current card's, paired on the same positions, and (2) the baseline recorded with the reference (so
-    small moves cannot add up over promotions). Anything that makes the comparison unsound is a FAIL."""
+    """The gate (loom-kb topic benchmark, "KL accuracy gate"). PASS when, on every path the reference has (decode, prefill and the
+    short-prompt set), each gated metric of the candidate is no more than the path's tolerance above (1) the base build's (the live
+    card, paired on the same positions), (2) the baseline recorded at calibration (so small moves cannot add up over promotions)
+    and (3) llama.cpp's worst setting (Loom is never allowed to be less accurate than llama.cpp). Anything that makes the
+    comparison unsound is a FAIL."""
     from pkg_identity import pkg_hash   # the build identity gates.sh uses
-    v = {"verdict": "FAIL", "reasons": [], "pkg_hash": pkg_hash(a.pkg), "card": a.card_label, "ref_dir": a.ref_dir}
+    v = {"verdict": "FAIL", "reasons": [], "over": [], "pkg_hash": pkg_hash(a.pkg), "card": a.card_label, "ref_dir": a.ref_dir}
     try:
-        r = load_ref_dir(a.ref_dir)
+        refs = path_refs(a.ref_dir)
         meta = json.load(open(os.path.join(a.ref_dir, "reference.json")))
     except (OSError, ValueError) as e:
         v["reasons"].append(f"no calibrated f32 reference: {e}")
-        meta, r = None, None
+        meta, refs = None, None
     if meta is not None:
-        v.update(ref_kind=meta.get("kind"), ctx=meta["ctx"], first=meta["first"], tolerance=meta.get("tolerance"),
-                 baseline=meta.get("baseline"))
-        if meta.get("kind") != "f32-cpu" or not meta.get("tolerance") or not meta.get("baseline"):
-            v["reasons"].append("reference.json lacks kind f32-cpu, a tolerance or a baseline")
-        if meta.get("ref_id") != ref_id(r):
-            v["reasons"].append("reference.json was calibrated on other shards")
+        v.update(ref_kind=meta.get("kind"), ctx=meta["ctx"], first=meta["first"], waive_gap_max=meta.get("waive_gap_max"))
+        paths = meta.get("paths") or {}
+        if meta.get("kind") != "f32-cpu" or set(paths) != set(refs) or meta.get("waive_gap_max") is None:
+            v["reasons"].append("reference.json is not calibrated for every path of the reference (kind f32-cpu, tolerances, waiver cap)")
+        for path, r in refs.items():
+            if paths.get(path, {}).get("ref_id") != ref_id(r):
+                v["reasons"].append(f"reference.json was calibrated on other {path} positions")
+            if np.exp(r["lp"].astype(np.float64)).sum(1).max() > 1 + 1e-3:
+                v["reasons"].append(f"{path} reference distributions sum above 1")
         if a.gguf_sha != meta.get("gguf_sha256"):
             v["reasons"].append(f"the package's GGUF sha256 {a.gguf_sha[:12]} is not the reference's {str(meta.get('gguf_sha256'))[:12]}")
-        if np.exp(r["lp"].astype(np.float64)).sum(1).max() > 1 + 1e-3:
-            v["reasons"].append("reference distributions sum above 1")
+    files = {"decode": (a.cand_decode, a.card_decode), "prefill": (a.cand_prefill, a.card_prefill), "short": (a.cand_short, a.card_short)}
     if not v["reasons"]:
-        tol = meta["tolerance"]
-        for path, cf, bf, stride in (("decode", a.cand_decode, a.card_decode, 1), ("prefill", a.cand_prefill, a.card_prefill, meta["prefill_stride"])):
+        v["positions"] = {}
+        for path, r in refs.items():
+            cf, bf = files[path]
+            if not cf or not bf or cf == "-" or bf == "-":
+                v["reasons"].append(f"{path}: no candidate or base scores")
+                continue
+            P, stride = meta["paths"][path], STRIDE[path]
             c, b = dict(np.load(cf)), dict(np.load(bf))
-            bad = check_candidate(r, c, stride, f"candidate {path}") + check_candidate(r, b, stride, f"card {path}")
+            bad = check_candidate(r, c, stride, f"candidate {path}") + check_candidate(r, b, stride, f"base {path}")
             if bad:
                 v["reasons"] += bad
                 continue
             kc, kb = aligned_kl(r, c, b)
             mc, mb = metrics(kc), metrics(kb)
-            v[path] = {"candidate": mc, "card": mb}
+            v[path] = {"candidate": mc, "base": mb, "llama_worst": P["llama_worst"], "tolerance": P["tolerance"]}
+            v["positions"][path] = mc["positions"]
             for m in GATED[path]:
-                t = tol[m]
-                if mc[m] - mb[m] > t:
-                    v["reasons"].append(f"{path} {m} {mc[m]:.4g} is {mc[m] - mb[m]:+.3g} over the card's (tolerance {t:.3g})")
-                anchor = meta["baseline"][path][m]
-                if mc[m] - anchor > t:
-                    v["reasons"].append(f"{path} {m} {mc[m]:.4g} is {mc[m] - anchor:+.3g} over the baseline's (tolerance {t:.3g})")
+                t = P["tolerance"][m]
+                for key, what, ref_v in (("base", "the base build's", mb[m]), ("baseline", "the baseline's", P["baseline"][m]),
+                                         ("llama_worst", "llama.cpp's worst setting's", P["llama_worst"][m])):
+                    if mc[m] - ref_v > t:
+                        v["over"].append({"path": path, "metric": m, "value": mc[m], "anchor": key, "anchor_value": ref_v, "tolerance": t})
+                        v["reasons"].append(f"{path} {m} {mc[m]:.4g} is {mc[m] - ref_v:+.3g} over {what} {ref_v:.4g} (tolerance {t:.3g})")
         v["verdict"] = "FAIL" if v["reasons"] else "PASS"
     json.dump(v, open(a.out, "w"), indent=1)
     d = v.get("decode", {})
-    print(f"KLGATE {v['verdict']}" + (f" decode mean {d['candidate']['kl_mean']:.5f} (card {d['card']['kl_mean']:.5f})" if d else "")
+    print(f"KLGATE {v['verdict']}" + (f" decode mean {d['candidate']['kl_mean']:.5f} (base {d['base']['kl_mean']:.5f}, "
+                                      f"llama.cpp worst {d['llama_worst']['kl_mean']:.5f})" if d else "")
           + ("; " + "; ".join(v["reasons"]) if v["reasons"] else ""))
     return 0 if v["verdict"] == "PASS" else 1
 
@@ -419,11 +484,14 @@ def main(argv=None):
     p = sp.add_parser("score"); p.add_argument("ref"); p.add_argument("cand"); p.add_argument("--base"); p.add_argument("--json")
     p.add_argument("--label"); p.add_argument("--base-label")
     p = sp.add_parser("calibrate"); p.add_argument("ref_dir"); p.add_argument("--llama", nargs="+", required=True)
+    p.add_argument("--llama-short", nargs="+"); p.add_argument("--card-short")
     p.add_argument("--llama-settings", required=True); p.add_argument("--card-decode", required=True); p.add_argument("--card-prefill", required=True)
     p.add_argument("--card-label", required=True); p.add_argument("--gguf", required=True); p.add_argument("--gguf-sha", required=True)
     p.add_argument("--gguf-source", required=True); p.add_argument("--llamacpp", required=True)
+    p.add_argument("--device", required=True, help="the GPU llama.cpp's settings were measured on (card_lib.GPUS key, e.g. strix-halo)")
     p = sp.add_parser("verdict"); p.add_argument("ref_dir"); p.add_argument("cand_decode"); p.add_argument("card_decode")
-    p.add_argument("cand_prefill"); p.add_argument("card_prefill"); p.add_argument("--pkg", required=True)
+    p.add_argument("cand_prefill"); p.add_argument("card_prefill"); p.add_argument("--cand-short"); p.add_argument("--card-short")
+    p.add_argument("--pkg", required=True)
     p.add_argument("--gguf-sha", required=True); p.add_argument("--card-label", required=True); p.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     if a.cmd == "verdict":

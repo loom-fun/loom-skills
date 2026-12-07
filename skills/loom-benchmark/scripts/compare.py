@@ -18,11 +18,12 @@ demand); one it passes only there has "alt_decided" in compare.json and counts i
 """
 import argparse
 import json
+import os
 import time
 
 import requests
 
-from bench_common import ALT_SALT_TEXT, Package, cached, greedy_body, exact_gaps, gap_noise, kl_waiver, llama_greedy, llama_views, near_tie
+from bench_common import ALT_SALT_TEXT, Package, cached, greedy_body, exact_gaps, gap_noise, kl_info_record, kl_waiver, llama_greedy, llama_views, near_tie
 
 ap = argparse.ArgumentParser()
 ap.add_argument("package")
@@ -160,7 +161,7 @@ for g in json.load(open(a.golden)):
     bad = not near
     kl_info = None
     if bad and isinstance(gap, float):   # a real divergence (not an error, not unpublished output): the KL gate may decide it
-        waived, why = kl_waiver(a.package, len(ids_p) + n)
+        waived, why = kl_waiver(a.package, len(ids_p) + n, gap)
         if waived:
             bad, kl_info = False, why
     rows.append({"kl_info": kl_info, "prompt": g["prompt"][:80], "prompt_tokens": g.get("prompt_tokens"), "golden_tokens": len(gold), "matched": n,
@@ -175,6 +176,8 @@ summary = {"prompts": len(rows), "full_match": sum(r["full_match"] for r in rows
            "kl_info": sum(bool(r.get("kl_info")) for r in rows)}
 summary["verdict"] = "PASS" if summary["bad"] == 0 else "FAIL"
 print(json.dumps(summary))
+if os.environ.get("KL_VERDICT"):
+    kl_info_record("compare", summary["kl_info"], summary["prompts"])
 from campaign import log_gate, run_audit
 log_gate("compare", summary["verdict"], golden=a.golden, **{k: summary[k] for k in ("prompts", "full_match", "max_gap", "bad", "alt_stored", "alt_decided", "kl_info")})
 run_audit()
