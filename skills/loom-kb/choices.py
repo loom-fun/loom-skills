@@ -1168,7 +1168,7 @@ CHOICE("draft.mtp.couple", "str", None, "MTP_COUPLE", kernels=["g_mtp_sample_p",
 CHOICE("draft.mtp.conf_last", "str", None, "MTP_CONF_LAST", kernels=["g_mtp_advance_c"], rows=ROWS_DECODE + ROWS_STREAMS,
        from_pr="qwen4-ud-mv",
        doc="With draft.mtp.conf_stop: the final round's draft is dropped when the drafter's probability of it is below this "
-           "value (None: off): its span's verified length stops before it (Gufo #1695, 0.3). Output is unchanged; the dropped "
+           "value (None: off): its span's verified length stops before it (Gufo's drop of a lone low-confidence draft, 0.3). Output is unchanged; the dropped "
            "slot is a padding row.")
 CHOICE("draft.mtp.conf_cum", "bool", False, "MTP_CONF_CUM", kernels=["g_mtp_advance_c"], rows=ROWS_DECODE + ROWS_STREAMS,
        from_pr="qwen4-strix-ngram",
