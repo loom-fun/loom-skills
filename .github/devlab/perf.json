@@ -1,6 +1,6 @@
 {
  "_comment": "UD-Q8 logits gate positions: Loom 1-row decode and prefill (kl_dump) scored against the committed f32 reference and llama.cpp results of run 47749639792",
- "card": "loom-fun/Qwen4-35B-A3B-UD-Q8_K_XL-loom@8f6bdf8f2ab83db42a479ca3a97a55819e42d351",
+ "card": "loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom@3eb8479006d73064fc588fe17e702dab8ee476b4",
  "kit": null,
  "llamacpp": "b1397",
  "jobs": [
