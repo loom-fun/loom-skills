@@ -1,11 +1,11 @@
 {
- "_comment": "UD-Q6 tool-call failure, round 5: round 4's env overrides were overridden by the scope's resolved exports (every variant built the same programs); here each choice is switched in the package config (cfg choices, the highest level): ws128 formats off (with xpad 0), xpad 0, fallback_live on, Q4_K_M's decode dedup; the 181-token prompt greedy (pads 0..2) and 20 seeded sampled requests.",
+ "_comment": "UD-Q6: does the published card fail the greedy functional tool request at other prompt lengths (181..300 tokens; its prompt lacks the off line)? The published card at its own capacity and at 128, the restaged card at 128, llama.cpp.",
  "llama_spec": "matched",
  "kit": null,
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "q6-base",
+   "name": "pub-a",
    "runner": "strix",
    "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q6_K_XL-loom@bce7cf0138eb7e7dda110cdee9a0e9625b5753fa",
    "memory_bytes": 76000000000,
@@ -13,18 +13,16 @@
    "llamacpp": "b1397",
    "variants": [
     {
-     "name": "base",
-     "build": {},
-     "ref": "eca0fba4d27e3fca1b21a3ee71394174c3cfc29b"
+     "name": "fun",
+     "card": "loom-fun/Qwen4-35B-A3B-UD-Q6_K_XL-loom"
     }
    ],
    "steps": [
-    "toolsweep:base:3",
-    "toolrate:base:20:t1_p0.95_k20"
+    "toolsweep:fun:120"
    ]
   },
   {
-   "name": "q6-ws0",
+   "name": "pub-b",
    "runner": "strix",
    "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q6_K_XL-loom@bce7cf0138eb7e7dda110cdee9a0e9625b5753fa",
    "memory_bytes": 76000000000,
@@ -32,24 +30,23 @@
    "llamacpp": "b1397",
    "variants": [
     {
-     "name": "ws0",
-     "build": {},
-     "ref": "eca0fba4d27e3fca1b21a3ee71394174c3cfc29b",
-     "config": {
-      "choices": {
-       "moe.prefill.ws128.formats": false,
-       "prefill.gemm.xpad": 0
-      }
+     "name": "fun",
+     "card": "loom-fun/Qwen4-35B-A3B-UD-Q6_K_XL-loom"
+    },
+    {
+     "name": "funpf",
+     "card": "loom-fun/Qwen4-35B-A3B-UD-Q6_K_XL-loom",
+     "execution": {
+      "prefill_capacity": 128
      }
     }
    ],
    "steps": [
-    "toolsweep:ws0:3",
-    "toolrate:ws0:20:t1_p0.95_k20"
+    "toolsweep:funpf:120"
    ]
   },
   {
-   "name": "q6-fbl",
+   "name": "stg-pf128",
    "runner": "strix",
    "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q6_K_XL-loom@bce7cf0138eb7e7dda110cdee9a0e9625b5753fa",
    "memory_bytes": 76000000000,
@@ -57,23 +54,18 @@
    "llamacpp": "b1397",
    "variants": [
     {
-     "name": "fbl",
-     "build": {},
-     "ref": "eca0fba4d27e3fca1b21a3ee71394174c3cfc29b",
-     "config": {
-      "choices": {
-       "prefill.attn.fallback_live": true
-      }
+     "name": "pf128",
+     "execution": {
+      "prefill_capacity": 128
      }
     }
    ],
    "steps": [
-    "toolsweep:fbl:3",
-    "toolrate:fbl:20:t1_p0.95_k20"
+    "toolsweep:pf128:120"
    ]
   },
   {
-   "name": "q6-dd0",
+   "name": "llama",
    "runner": "strix",
    "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q6_K_XL-loom@bce7cf0138eb7e7dda110cdee9a0e9625b5753fa",
    "memory_bytes": 76000000000,
@@ -81,43 +73,11 @@
    "llamacpp": "b1397",
    "variants": [
     {
-     "name": "dd0",
-     "build": {},
-     "ref": "eca0fba4d27e3fca1b21a3ee71394174c3cfc29b",
-     "config": {
-      "choices": {
-       "moe.decode.dedup": "gu:q4_k,dn:q6_k,dn:q4_k"
-      }
-     }
+     "name": "staging"
     }
    ],
    "steps": [
-    "toolsweep:dd0:3",
-    "toolrate:dd0:20:t1_p0.95_k20"
-   ]
-  },
-  {
-   "name": "q6-xp0",
-   "runner": "strix",
-   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q6_K_XL-loom@bce7cf0138eb7e7dda110cdee9a0e9625b5753fa",
-   "memory_bytes": 76000000000,
-   "kit": null,
-   "llamacpp": "b1397",
-   "variants": [
-    {
-     "name": "xp0",
-     "build": {},
-     "ref": "eca0fba4d27e3fca1b21a3ee71394174c3cfc29b",
-     "config": {
-      "choices": {
-       "prefill.gemm.xpad": 0
-      }
-     }
-    }
-   ],
-   "steps": [
-    "toolsweep:xp0:3",
-    "toolrate:xp0:20:t1_p0.95_k20"
+    "toolsweep:llama:120"
    ]
   }
  ]
