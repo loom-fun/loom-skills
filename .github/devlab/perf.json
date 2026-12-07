@@ -1,5 +1,5 @@
 {
- "_comment": "KL gate review fixes, calibration 4 (phase 1): short-prompt f32 reference; the HC mixer fix (#2230) and the Q8_0-mixer mutant",
+ "_comment": "KL gate review fixes, calibration 4 (phase 1): short-prompt f32 reference; the HC mixer fix (#2230) and the Q8_0-mixer mutant (short reference re-run: prompts trimmed to fit 1,100 tokens)",
  "memory_bytes": 83000000000,
  "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@188cdd6ee83641cf248080c2b1416e972eba8a24",
  "kit": null,
@@ -15,44 +15,6 @@
    ],
    "steps": [
     "klref:short"
-   ]
-  },
-  {
-   "name": "kl-fix",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "fix",
-     "ref": "da8c5b739dfb34d15ce00a2f47d24785bc09ab53",
-     "build": {}
-    }
-   ],
-   "bundle": {
-    "run": "46554793632"
-   },
-   "steps": [
-    "kl:fix:decode",
-    "kl:fix:prefill"
-   ]
-  },
-  {
-   "name": "kl-mut",
-   "runner": "strix",
-   "variants": [
-    {
-     "name": "mut",
-     "ref": "da8c5b739dfb34d15ce00a2f47d24785bc09ab53",
-     "build": {
-      "HC_WEIGHTS": "q8_0"
-     }
-    }
-   ],
-   "bundle": {
-    "run": "46554793632"
-   },
-   "steps": [
-    "kl:mut:decode",
-    "kl:mut:prefill"
    ]
   }
  ]
