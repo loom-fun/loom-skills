@@ -96,6 +96,7 @@ class HC:
         assert self.dfused in (0, 1, 2, 3, 4), f"HC_DECODE_FUSED={self.dfused}: 0, 1, 2, 3 or 4"
         if self.dfused and not (gen_hc_exact.geo_ok(self.geo) if self.dfused in (2, 4) else gen_hc_fused.geo_ok(self.geo)):
             self.dfused = 0
+        self.mvb_src = None   # gen_llm sets it with decode.hc.bf16_mv: K -> the 4-token BF16 mixer matvec text (gen_hc_mvb): fused BF16 mixers
         self.mv_src = None   # gen_llm sets it (K, R) -> its 4-token int8 Q8_0 matvec text: gen_hc_exact inlines the down matvec
 
     _SRC_NAME = ((re.compile(r"^(blk\.\d+\.hc_(?:attn|ffn))_down\.weight$"), r"\1_down_inject.weight"),
@@ -223,7 +224,10 @@ class HC:
             dmode, self._dfr_next = "dfr", None
         elif tag.startswith("hca"):
             self._dfr_next = None
-        fd = bool(self.dfused) and not f32 and not head and kind in ("pp", "post") and fdn == fup == self.fmt
+        # the fused decode mixer: every decode.hc.fused form for an all-Q8_0 mixer; form 4 also for BF16 up matrices (Q8_0 or
+        # BF16 down) over the BF16 mixer matvecs (decode.hc.bf16_mv)
+        fd = bool(self.dfused) and not f32 and not head and kind in ("pp", "post") and (
+            fdn == fup == self.fmt or (self.dfused == 4 and self.mvb_src is not None and gen_hc_epi.dna_name(fdn, fup) is not None))
 
         def pp(var, d=None):   # var: "h16_live", "h16_live_kt", "q8"; d: prefill.hc.defer_res form ("nox" / "dfr")
             q8 = var == "q8"
@@ -259,7 +263,7 @@ class HC:
 
         if fd:   # the fused decode mixer for packets of at most 4 tokens; the five-launch text below stays the else branch
             T.append("  scf.if %hfd_on {\n" + (f"    {pp('q8')}\n" if self.dfused == 4 else "")
-                     + self._dfused_launch(tag, kind, a, b, wb, vn, vi) + "  } else {\n")
+                     + self._dfused_launch(tag, kind, a, b, wb, vn, vi, fdn, fup, wbu) + "  } else {\n")
             mark = len(T)
         xr = self.rebuild and not f32 and kind != "ni"
         if xr:   # prefill.hc.rebuild: [combine] + 1/rms + inject partials only (no normalized row)
@@ -325,16 +329,20 @@ class HC:
                      "  } else {\n  }\n")
         return "".join(T)
 
-    def _dfused_launch(self, tag, kind, a, b, wb, vn, vi):
+    def _dfused_launch(self, tag, kind, a, b, wb, vn, vi, fdn="q8_0", fup="q8_0", wbu=None):
         post = kind == "post"
         pa, pt = (["%ym" if self.defer and tag.startswith("hca") else "%y", a], ["buffer", "buffer"]) if post else ([], [])
         wv = f"view<{wb}xi8>"
         sfx = "post" if post else "pp"
         if self.dfused == 4:   # bit-identical to the five launches: the chain's pre kernel (emitted by mixer), then two
-            return (f"    kernel.launch @g_hc_dna_q8[%nRD, %t](%nRD, %t, %zero_i32, %hn16q, %{tag}_down, %hdr, %hd16q, %hfd_sync) : "
+            # (BF16 matrices: the down reads the f32 hn and / or the up the f32 hd, as the chain's BF16 matvecs do)
+            wvu = f"view<{wbu if wbu is not None else wb}xi8>"
+            xd = "%hn" if fdn == "bf16" else "%hn16q"
+            hd = "%hd" if fup == "bf16" else "%hd16q"
+            return (f"    kernel.launch @{gen_hc_epi.dna_name(fdn, fup)}[%nRD, %t](%nRD, %t, %zero_i32, {xd}, %{tag}_down, %hdr, {hd}, %hfd_sync) : "
                     f"[index, index](index, index, i32, buffer, {wv}, buffer, buffer, buffer)\n"
-                    f"    kernel.launch @g_hc_upm_q8[%nW, %t](%nW, %t, %zero_i32, %hd16q, %{tag}_up, %hm, %hn, %h, %h16q, %hfd_sync) : "
-                    f"[index, index](index, index, i32, buffer, {wv}, buffer, buffer, buffer, buffer, buffer)\n")
+                    f"    kernel.launch @{gen_hc_epi.upm_name(fup)}[%nW, %t](%nW, %t, %zero_i32, {hd}, %{tag}_up, %hm, %hn, %h, %h16q, %hfd_sync) : "
+                    f"[index, index](index, index, i32, buffer, {wvu}, buffer, buffer, buffer, buffer, buffer)\n")
         if self.dfused == 2:   # bit-identical to the five launches: same scratch outputs (hn, its int8 rows, hdr) except hd / hm
             args = pa + ["%x16", f"%{tag}_norm", f"%{tag}_inj", "%hn", "%hn16q", b, f"%{tag}_down", "%hdr", f"%{tag}_up", "%h", "%h16q", "%hfd_sync"]
             tys = pt + ["buffer", vn, vi, "buffer", "buffer", "buffer", wv, "buffer", wv, "buffer", "buffer", "buffer"]
@@ -432,7 +440,7 @@ class HC:
         makes the _lv copies), the fused GEMMs with their gfx12 twins when RDNA4 twins are on."""
         used = set(re.findall(r"@(g_hc_\w+|g_split_qkv_gate|g_mtp_hc_\w+|g_spec_rmsnorm_w)\[", text))
         out = [gen_hc_exact.emit(n, self.geo, self.mv_src) if n.startswith("g_hc_fx_") else
-               gen_hc_epi.emit(n, self.geo, self.mv_src) if n.startswith(("g_hc_dna", "g_hc_upm")) else
+               gen_hc_epi.emit(n, self.geo, self.mv_src, self.mvb_src) if n.startswith(("g_hc_dna", "g_hc_upm")) else
                gen_hc_fused.emit(n, self.geo) if n.startswith("g_hc_fd") else gen_hc.emit(n, self.geo) for n in sorted(used)]
         for n in sorted(set(re.findall(r"@(g_hc(?:ks|mx)_\w+)\[", text))):
             k = gen_hc_gemm.emit(n, self.ggeo)
