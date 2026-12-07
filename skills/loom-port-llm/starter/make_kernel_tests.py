@@ -5706,7 +5706,9 @@ if cfg.get("hc") and _HCFD in (1, 3):
 # class this kernel must not have: a reordered sum) and must FAIL the same bitwise check.
 # decode.hc.fused = 4 (gen_hc_epi.py): the same cases with the pre kernel + g_hc_dna_q8 + g_hc_upm_q8 as the new side (also the int8
 # act rows and hm bitwise); hcfx_negrev_negcontrol launches g_hc_dna_q8_negrev (each lane reads its neighbour's columns).
-if cfg.get("hc") and _HCFD in (2, 4):
+# hc.weights src: a package whose trunk mixers are not all Q8_0 (BF16 checkpoint) launches no Q8_0 fused mixer: hc_ktest.epi_bf16_cases
+_HCFD_Q8 = re.search(r'export\("g_hc_(?:dna_q8|fx_q8_\w+)"\)', _pkg_llm_text() or "") is not None
+if cfg.get("hc") and _HCFD in (2, 4) and _HCFD_Q8:
     import gen_hc as _ghc, gen_hc_exact as _ghx, gen_hc_epi as _ghe, hc_llm as _hcl
     _hcx = _hcl.HC(cfg)
     if _ghx.geo_ok(_hcx.geo):
@@ -6239,6 +6241,8 @@ if cfg.get("hc") and not KS:   # choice prefill.hc.rebuild: the %huge HC mixer c
     cases = hc_ktest.dfr_cases(cfg, cases, out, _pkg_llm_text())   # choice prefill.hc.defer_res
     cases = hc_ktest.dskt_cases(cfg, cases, out, _pkg_llm_text())   # choice prefill.hc.dead_tile
     cases = hc_ktest.src_cases(cfg, cases, out, _pkg_llm_text())   # choice hc.weights src (BF16 mixer matrices)
+    cases = hc_ktest.mvb_cases(cfg, cases, out, _pkg_llm_text())   # choice decode.hc.bf16_mv (gen_hc_mvb.py)
+    cases = hc_ktest.epi_bf16_cases(cfg, cases, out, _pkg_llm_text())   # decode.hc.fused 4 over BF16 mixers (gen_hc_epi.py)
 if not KS and "// gen_xpad " in (_pkg_llm_text() or ""):   # choice prefill.gemm.xpad: the padded-row copies (gen_xpad.py)
     import xpad_ktest  # noqa: E402
     cases = xpad_ktest.kernel_cases(cases, out, _pkg_llm_text())
