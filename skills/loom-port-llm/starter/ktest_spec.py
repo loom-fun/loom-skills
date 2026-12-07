@@ -190,21 +190,30 @@ def spec_accept_case(save, rng, mrope, mixed, proposal_counts):
     return c.text()
 
 
-def mtp_prepare_case(save, rng, mrope, mixed):
+def mtp_prepare_case(save, rng, mrope, mixed, pen=False):
+    """pen (choice draft.propose.penalize): spans 0 and 4 carry the penalty bit (32); their draft rows keep it (flags 33) and get
+    the span's 16-byte penalty record at 16 + 40 D + 16 k of the draft packet (the source's at 16 + 40 count + 16 s)."""
     S, T, D, eos = 6, 30, 4, 5
     flags = np.array([2, 0, 2 | 1, 2, 2, 2], np.int32)   # five proposing spans for four drafts: the last is dropped
+    if pen:
+        flags[0] |= 32; flags[4] |= 32
     meta, rec, ids, tab = _packet(rng, S, T, eos, mixed, mrope, flags=flags, lengths=np.array([3, 2, 4, 1, 5, 2]))
+    src_pen = rng.standard_normal((S, 4)).astype(np.float32)
+    if pen:   # the source packet's penalty records follow its plan and table (a table-less packet pads it)
+        meta = np.concatenate([meta] + ([] if mrope else [np.zeros(S, np.int32)]) + [src_pen.view(np.int32).reshape(-1)])
     stride = 8 if mixed else 1
-    draft = np.full(4 + 9 * D + (D if mrope else 0), SENT, np.int32)
+    draft = np.full(4 + 9 * D + (D if mrope or pen else 0) + (4 * D if pen else 0), SENT, np.int32)
     dr = draft[4:4 + 9 * D].reshape(D, 9)
     dids = np.full(D, SENT, np.int32); slots = np.full(D, SENT, np.int32)
     k = 0
     for s in range(S):
         if flags[s] & 2 and k < D:
-            dr[k] = rec[s]; dr[k, 0] = 1; dr[k, 2] = 0; dr[k, 4] = k; dr[k, 6] = 1
+            dr[k] = rec[s]; dr[k, 0] = 1; dr[k, 2] = 0; dr[k, 4] = k; dr[k, 6] = 1 | (flags[s] & 32 if pen else 0)
             dids[k] = ids[rec[s, 4] * stride]; slots[k] = rec[s, 4]
             if mrope:
                 draft[4 + 9 * D + k] = tab[s]
+            if pen:
+                draft[4 + 10 * D + 4 * k:4 + 10 * D + 4 * k + 4] = src_pen[s].view(np.int32)
             k += 1
     draft[:4] = (k, eos, 0, 0)
     c = _Case(f"mtp_prepare{'_mrope' if mrope else ''}{'_mixed' if mixed else ''}", save)
@@ -329,7 +338,8 @@ def cases(lib, save, rng, ks="", proposal_counts=False):
         out += [spec_accept_case(save, rng, mrope, mixed, proposal_counts) for mixed in (False, True)]
     if has("g_mtp_prepare"):
         mrope = "%m_tv" in _def(lib, "g_mtp_prepare")
-        out += [mtp_prepare_case(save, rng, mrope, False), mtp_prepare_case(save, rng, mrope, True)]
+        pen = "%pp_flags" in _def(lib, "g_mtp_prepare")   # draft.propose.penalize
+        out += [mtp_prepare_case(save, rng, mrope, False, pen), mtp_prepare_case(save, rng, mrope, True, pen)]
     if _width(lib, "g_mtp_gather"):
         out.append(mtp_gather_case(save, rng, _width(lib, "g_mtp_gather")))
     if has("g_mtp_advance"):

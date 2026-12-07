@@ -1,24 +1,37 @@
 {
- "_comment": "Qwen4-35B-A3B on the R9700 at 262144 context, follow-up of run 47463598210 (func, ktest, vtest, ABBA perf vs the live set, long rows, 4 streams and full gates of the generated package; programs b04f2881): kernel tests with the windowed-histogram and tie cases of the split selection (programs unchanged), a full-context completion at the R9700 preset's context (the first run's fullctx took the default preset's), and full gates of the live hand-made R9700 set (live, 0d30b911) for the agent gates' attribution. Strix Halo is carried over (its program set does not change).",
- "memory_bytes": 72000000000,
- "llama_spec": "matched",
- "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
+ "_comment": "s17 final: s16 (live card 188cdd6e, programs c3f4090e) vs s17 (built here), Loom ABBA x3 on every row, greedy and sampled (t1_p0.95_k20) in their own jobs; gates, kernel tests, func, longout and the full-context request with every feature; llama.cpp from the baseline cache (measured once on a miss). R9700 jobs (rerun with the per-device draft-depth check).",
+ "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@188cdd6ee83641cf248080c2b1416e972eba8a24",
+ "memory_bytes": 83000000000,
  "kit": null,
  "llamacpp": "b1397",
- "llamacpp_vulkan": "b12973",
+ "llama_spec": "matched",
  "jobs": [
   {
-   "name": "qwen4-35b-a3b-r9700-256k-ktest",
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
-   "require_preset_r9700": true,
+   "name": "s17f-r9700-greedy",
+   "runner": "r9700",
+   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@188cdd6ee83641cf248080c2b1416e972eba8a24",
+   "memory_bytes": 83000000000,
    "kit": null,
    "llamacpp": "b1397",
-   "llamacpp_vulkan": "b12973",
-   "memory_bytes_r9700": 34000000000,
+   "llama_kv_rocm": 40960,
+   "repeat_rows": 3,
+   "require_preset_r9700": true,
+   "memory_bytes_r9700": 33800000000,
    "served_context": 262144,
+   "llamacpp_vulkan": "b12211",
    "variants": [
     {
-     "name": "gen",
+     "name": "s16",
+     "memory_bytes": 33800000000,
+     "serve_args": [
+      "--pool_backing=elastic",
+      "--state_slab_bytes=8mib",
+      "--weight_slab_bytes=64mib"
+     ],
+     "require_preset_r9700": true
+    },
+    {
+     "name": "s17",
      "build": {
       "LOOM_MEMORY_CAP_GIB": "74"
      },
@@ -31,18 +44,11 @@
       "--pool",
       "1114112",
       "--memory-gib",
-      "80"
+      "80",
+      "--draft-depth",
+      "2"
      ],
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ]
-    },
-    {
-     "name": "live",
-     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@0d30b911492509dbda5bb6534ab5c82f6a3e7096",
+     "ref": "ed09d8c166983bf8bf622a7eff406d292722f80f",
      "memory_bytes": 33800000000,
      "serve_args": [
       "--pool_backing=elastic",
@@ -52,11 +58,181 @@
     }
    ],
    "steps": [
-    "ktest:gen",
-    "fullctx:gen:262056",
-    "gates:live:full"
+    "perf:s16:1",
+    "perf:s17:1",
+    "perf:s17:1",
+    "perf:s16:1",
+    "perf:s16:1",
+    "perf:s17:1",
+    "perf:s16:1:long",
+    "perf:s17:1:long",
+    "perf:s17:1:long",
+    "perf:s16:1:long",
+    "perf:s16:1:long",
+    "perf:s17:1:long",
+    "c4:s16",
+    "c4:s17",
+    "c4:s17",
+    "c4:s16",
+    "c4:s16",
+    "c4:s17",
+    "textmatch:s16",
+    "textmatch:s17",
+    "llama@rocm.np1:1",
+    "llama@rocm.np1:1:long",
+    "llamac4@rocm.nodraft",
+    "llamac4@rocm",
+    "llama@vulkan.np1:1",
+    "llama@vulkan.np1:1:long",
+    "llamac4@vulkan.perslot.nodraft",
+    "llamac4@vulkan"
+   ]
+  },
+  {
+   "name": "s17f-r9700-sampled",
+   "runner": "r9700",
+   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@188cdd6ee83641cf248080c2b1416e972eba8a24",
+   "memory_bytes": 83000000000,
+   "kit": null,
+   "llamacpp": "b1397",
+   "llama_kv_rocm": 40960,
+   "repeat_rows": 3,
+   "require_preset_r9700": true,
+   "memory_bytes_r9700": 33800000000,
+   "served_context": 262144,
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "s16",
+     "memory_bytes": 33800000000,
+     "serve_args": [
+      "--pool_backing=elastic",
+      "--state_slab_bytes=8mib",
+      "--weight_slab_bytes=64mib"
+     ],
+     "require_preset_r9700": true
+    },
+    {
+     "name": "s17",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80",
+      "--draft-depth",
+      "2"
+     ],
+     "ref": "ed09d8c166983bf8bf622a7eff406d292722f80f",
+     "memory_bytes": 33800000000,
+     "serve_args": [
+      "--pool_backing=elastic",
+      "--state_slab_bytes=8mib",
+      "--weight_slab_bytes=64mib"
+     ]
+    }
    ],
-   "runner": "r9700"
+   "sampling": "t1_p0.95_k20",
+   "steps": [
+    "perf+s:s16:1",
+    "perf+s:s17:1",
+    "perf+s:s17:1",
+    "perf+s:s16:1",
+    "perf+s:s16:1",
+    "perf+s:s17:1",
+    "perf+s:s16:1:long",
+    "perf+s:s17:1:long",
+    "perf+s:s17:1:long",
+    "perf+s:s16:1:long",
+    "perf+s:s16:1:long",
+    "perf+s:s17:1:long",
+    "c4+s:s16",
+    "c4+s:s17",
+    "c4+s:s17",
+    "c4+s:s16",
+    "c4+s:s16",
+    "c4+s:s17",
+    "llama@rocm.np1+s:1",
+    "llama@rocm.np1+s:1:long",
+    "llamac4@rocm.nodraft+s",
+    "llamac4@rocm+s",
+    "llama@vulkan.np1+s:1",
+    "llama@vulkan.np1+s:1:long",
+    "llamac4@vulkan.perslot.nodraft+s",
+    "llamac4@vulkan+s"
+   ]
+  },
+  {
+   "name": "s17f-r9700-gates",
+   "runner": "r9700",
+   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@188cdd6ee83641cf248080c2b1416e972eba8a24",
+   "memory_bytes": 83000000000,
+   "kit": null,
+   "llamacpp": "b1397",
+   "llama_kv_rocm": 40960,
+   "repeat_rows": 3,
+   "require_preset_r9700": true,
+   "memory_bytes_r9700": 33800000000,
+   "served_context": 262144,
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "s16",
+     "memory_bytes": 33800000000,
+     "serve_args": [
+      "--pool_backing=elastic",
+      "--state_slab_bytes=8mib",
+      "--weight_slab_bytes=64mib"
+     ],
+     "require_preset_r9700": true
+    },
+    {
+     "name": "s17",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80",
+      "--draft-depth",
+      "2"
+     ],
+     "ref": "ed09d8c166983bf8bf622a7eff406d292722f80f",
+     "memory_bytes": 33800000000,
+     "serve_args": [
+      "--pool_backing=elastic",
+      "--state_slab_bytes=8mib",
+      "--weight_slab_bytes=64mib"
+     ]
+    }
+   ],
+   "base_if_fail": {
+    "gates:s16:full": "gates:s17:full"
+   },
+   "steps": [
+    "func:s17",
+    "ktest:s17",
+    "gates:s17:full",
+    "gates:s16:full",
+    "coldrepeat:s17",
+    "profile:s17",
+    "longout:s17",
+    "fullctxf:s17"
+   ]
   }
  ]
 }
