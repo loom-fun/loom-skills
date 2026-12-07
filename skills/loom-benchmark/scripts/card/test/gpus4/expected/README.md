@@ -203,6 +203,7 @@ The AMD Radeon gfx1201 16 GB class (RX 9070 XT, RX 9070) shares this section: it
 | `kernel_tests` | Unit tests of the generated kernels against reference implementations | — not yet re-measured | ❌ no evidence | ❌ no evidence |
 | `golden` | llama.cpp reference recorded on the same GGUF: greedy tokens and top-5 log-probs, short prompts and 1k-32k documents | — not yet re-measured | ✅ pass ¹ | ✅ pass ² |
 | `compare` | Greedy output vs the llama.cpp reference, token by token; every divergence is a near-tie | — not yet re-measured | ✅ pass ¹ | ✅ pass ² |
+| `kl` | How close Loom's next-word probabilities are to the model's exact math (an f32 run of the same GGUF), on thousands of next-word predictions in 1-2k-token documents and in short chat prompts: no further from it than llama.cpp, allowing llama.cpp's own variation across its settings. When it passes, a reply word where Loom picks a different word than llama.cpp, 1-2k tokens in and in a close call no wider than llama.cpp's own, is a note, not a failure (never in a tool call) | — not yet re-measured | ❌ no evidence | ❌ no evidence |
 | `vision` | Image input vs llama.cpp with the same projector: identical prompt tokens, replies equal up to near-ties | — not yet re-measured | — not applicable | — not applicable |
 | `consistency` | Concurrent requests give the same output as the same requests run alone | — not yet re-measured | ✅ pass ¹ | ✅ pass ² |
 | `spec` | Speculative decoding on gives exactly the output of speculative decoding off | — not yet re-measured | — not applicable | — not applicable |

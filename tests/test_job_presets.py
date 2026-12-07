@@ -42,6 +42,16 @@ class Presets(unittest.TestCase):
         self.assertNotIn("profile:card", job_presets.apply("final", self.FULL, "card", "dev", "strix"))
         self.assertNotIn("profile:staging", job_presets.apply("iterate", self.FULL, "staging", "dev", "r9700"))
 
+    def test_kl_runs_whenever_the_gates_do(self):
+        kl = {"base": "fun", "short": True}
+        want = ["func:staging", "ktest:staging", "kl:fun:decode", "kl:fun:prefill", "kl:fun:short", "kl:staging:decode",
+                "kl:staging:prefill", "kl:staging:short", "klverdict:staging:fun", "gates:staging:dev"]
+        self.assertEqual(job_presets.apply("final", self.FULL, "staging", "dev", kl=kl), want)
+        full = job_presets.apply("full", self.FULL, "staging", kl=kl)
+        self.assertEqual(job_presets.apply("fill", full, "staging", "dev", kl=kl)[:len(want)], want)   # never twice
+        self.assertFalse(any(x.startswith("kl") for x in job_presets.apply("iterate", self.FULL, "staging", kl=kl)))
+        self.assertEqual(job_presets.apply("final", self.FULL, "staging", "dev", kl=None), ["func:staging", "ktest:staging", "gates:staging:dev"])
+
     def test_unknown_preset(self):
         with self.assertRaises(ValueError):
             job_presets.apply("fast", [], "x")

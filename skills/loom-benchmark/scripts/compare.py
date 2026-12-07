@@ -18,11 +18,12 @@ demand); one it passes only there has "alt_decided" in compare.json and counts i
 """
 import argparse
 import json
+import os
 import time
 
 import requests
 
-from bench_common import ALT_SALT_TEXT, Package, cached, greedy_body, exact_gaps, gap_noise, llama_greedy, llama_views, near_tie
+from bench_common import ALT_SALT_TEXT, Package, cached, greedy_body, exact_gaps, gap_noise, kl_info_record, kl_waiver, llama_greedy, llama_views, near_tie
 
 ap = argparse.ArgumentParser()
 ap.add_argument("package")
@@ -158,17 +159,25 @@ for g in json.load(open(a.golden)):
         n, gap, near = len(got), "unpublished", False   # reached it (a divergence inside the reply decides by itself)
     full = n >= min(len(gold), len(got)) and (extended and len(got) >= len(gold) or abs(len(got) - len(gold)) <= 1)
     bad = not near
-    rows.append({"prompt": g["prompt"][:80], "prompt_tokens": g.get("prompt_tokens"), "golden_tokens": len(gold), "matched": n,
+    kl_info = None
+    if bad and isinstance(gap, float):   # a real divergence (not an error, not unpublished output): the KL gate may decide it
+        waived, why = kl_waiver(a.package, len(ids_p) + n, gap)
+        if waived:
+            bad, kl_info = False, why
+    rows.append({"kl_info": kl_info, "prompt": g["prompt"][:80], "prompt_tokens": g.get("prompt_tokens"), "golden_tokens": len(gold), "matched": n,
                  "full_match": full, "divergence_gap": gap, "noise": noise, "bad": bad, "alt_stored": alt_stored, "alt_decided": alt_decided, "seconds": round(time.perf_counter() - t0, 2), "loom_text": text[:160]})
-    print(f"{g.get('prompt_tokens', 0):6d} {n:3d}/{len(gold):3d} gap={gap if not isinstance(gap, float) else round(gap, 3)} {'BAD ' if bad else ''}{'ALT-DECIDED ' if alt_decided else ''}{g['prompt'][:50]!r}", flush=True)
+    print(f"{g.get('prompt_tokens', 0):6d} {n:3d}/{len(gold):3d} gap={gap if not isinstance(gap, float) else round(gap, 3)} {'BAD ' if bad else ''}{'KL-INFO ' if kl_info else ''}{'ALT-DECIDED ' if alt_decided else ''}{g['prompt'][:50]!r}", flush=True)
 json.dump(rows, open(a.out, "w"), indent=1)
 gaps = [r["divergence_gap"] for r in rows if isinstance(r["divergence_gap"], float)]
 summary = {"prompts": len(rows), "full_match": sum(r["full_match"] for r in rows),
            "median_matched": sorted(r["matched"] for r in rows)[len(rows) // 2],
            "max_gap": round(max(gaps), 3) if gaps else 0.0, "bad": sum(r["bad"] for r in rows),
-           "alt_stored": sum(bool(r.get("alt_stored")) for r in rows), "alt_decided": sum(bool(r.get("alt_decided")) for r in rows)}
+           "alt_stored": sum(bool(r.get("alt_stored")) for r in rows), "alt_decided": sum(bool(r.get("alt_decided")) for r in rows),
+           "kl_info": sum(bool(r.get("kl_info")) for r in rows)}
 summary["verdict"] = "PASS" if summary["bad"] == 0 else "FAIL"
 print(json.dumps(summary))
+if os.environ.get("KL_VERDICT"):
+    kl_info_record("compare", summary["kl_info"], summary["prompts"])
 from campaign import log_gate, run_audit
-log_gate("compare", summary["verdict"], golden=a.golden, **{k: summary[k] for k in ("prompts", "full_match", "max_gap", "bad", "alt_stored", "alt_decided")})
+log_gate("compare", summary["verdict"], golden=a.golden, **{k: summary[k] for k in ("prompts", "full_match", "max_gap", "bad", "alt_stored", "alt_decided", "kl_info")})
 run_audit()
