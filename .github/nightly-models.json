@@ -648,7 +648,7 @@
   {
    "repo": "loom-fun/Qwen4-35B-A3B-UD-Q6_K_XL-loom",
    "slug": "qwen4-35b-a3b-ud-q6-k-xl",
-   "memory_bytes": 100000000000,
+   "memory_bytes": 76000000000,
    "kit": null,
    "llamacpp": "b1397",
    "features": [
@@ -660,7 +660,7 @@
   {
    "repo": "loom-fun/Qwen4-35B-A3B-UD-Q8_K_XL-loom",
    "slug": "qwen4-35b-a3b-ud-q8-k-xl",
-   "memory_bytes": 110000000000,
+   "memory_bytes": 86000000000,
    "kit": null,
    "llamacpp": "b1397",
    "features": [

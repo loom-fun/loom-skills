@@ -88,6 +88,159 @@
     }
    }
   },
+  "Qwen4-35B-A3B-UD-Q4_K_XL-loom": {
+   "staging": {
+    "repo": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom",
+    "revision": "20e938f9cae3641aa441c706594421d0c97ba931"
+   },
+   "model_id": "unsloth/Qwen4-35B-A3B-UD-Q4_K_XL",
+   "kit": null,
+   "arch": "qwen4exp",
+   "build": {
+    "preset": "chat",
+    "context": 1048576,
+    "prefill": 4096,
+    "rows": 4,
+    "max_tokens": 65536,
+    "draft_depth": 2
+   },
+   "files": {
+    "mtp-Qwen4-35B-A3B-Q8_0.gguf": {
+     "origin": "checkpoint",
+     "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+     "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+     "path": "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf",
+     "size": 2006805984,
+     "dump": "Qwen4-35B-A3B-UD-Q4_K_XL-loom/gguf/mtp-Qwen4-35B-A3B-Q8_0.gguf.json.gz"
+    },
+    "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf": {
+     "origin": "checkpoint",
+     "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+     "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+     "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+     "size": 24719106144,
+     "dump": "Qwen4-35B-A3B-UD-Q4_K_XL-loom/gguf/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf.json.gz"
+    },
+    "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf": {
+     "origin": "checkpoint",
+     "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+     "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+     "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+     "size": 11520258240,
+     "dump": "Qwen4-35B-A3B-UD-Q4_K_XL-loom/gguf/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf.json.gz"
+    },
+    "mmproj-BF16.gguf": {
+     "origin": "checkpoint",
+     "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+     "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+     "path": "mmproj-BF16.gguf",
+     "size": 902822144,
+     "dump": "Qwen4-35B-A3B-UD-Q4_K_XL-loom/gguf/mmproj-BF16.gguf.json.gz"
+    }
+   }
+  },
+  "Qwen4-35B-A3B-UD-Q6_K_XL-loom": {
+   "staging": {
+    "repo": "loom-fun-staging/Qwen4-35B-A3B-UD-Q6_K_XL-loom",
+    "revision": "024faddaa9ad6a10cbeefcb4b7c839219aec5a48"
+   },
+   "model_id": "unsloth/Qwen4-35B-A3B-UD-Q6_K_XL",
+   "kit": null,
+   "arch": "qwen4exp",
+   "build": {
+    "preset": "chat",
+    "context": 262144,
+    "prefill": 4096,
+    "rows": 4,
+    "max_tokens": 65536,
+    "draft_depth": 2
+   },
+   "files": {
+    "mtp-Qwen4-35B-A3B-Q8_0.gguf": {
+     "origin": "checkpoint",
+     "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+     "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+     "path": "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf",
+     "size": 2006805984,
+     "dump": "Qwen4-35B-A3B-UD-Q6_K_XL-loom/gguf/mtp-Qwen4-35B-A3B-Q8_0.gguf.json.gz"
+    },
+    "Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf": {
+     "origin": "checkpoint",
+     "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+     "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+     "path": "UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf",
+     "size": 30450999392,
+     "dump": "Qwen4-35B-A3B-UD-Q6_K_XL-loom/gguf/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf.json.gz"
+    },
+    "Qwen4-35B-A3B-UD-Q6_K_XL-00002-of-00002.gguf": {
+     "origin": "checkpoint",
+     "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+     "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+     "path": "UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00002-of-00002.gguf",
+     "size": 21760487616,
+     "dump": "Qwen4-35B-A3B-UD-Q6_K_XL-loom/gguf/Qwen4-35B-A3B-UD-Q6_K_XL-00002-of-00002.gguf.json.gz"
+    },
+    "mmproj-BF16.gguf": {
+     "origin": "checkpoint",
+     "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+     "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+     "path": "mmproj-BF16.gguf",
+     "size": 902822144,
+     "dump": "Qwen4-35B-A3B-UD-Q6_K_XL-loom/gguf/mmproj-BF16.gguf.json.gz"
+    }
+   }
+  },
+  "Qwen4-35B-A3B-UD-Q8_K_XL-loom": {
+   "staging": {
+    "repo": "loom-fun-staging/Qwen4-35B-A3B-UD-Q8_K_XL-loom",
+    "revision": "2057836025b1662712638c3513987351e83827b2"
+   },
+   "model_id": "unsloth/Qwen4-35B-A3B-UD-Q8_K_XL",
+   "kit": null,
+   "arch": "qwen4exp",
+   "build": {
+    "preset": "chat",
+    "context": 262144,
+    "prefill": 4096,
+    "rows": 4,
+    "max_tokens": 65536,
+    "draft_depth": 2
+   },
+   "files": {
+    "mtp-Qwen4-35B-A3B-Q8_0.gguf": {
+     "origin": "checkpoint",
+     "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+     "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+     "path": "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf",
+     "size": 2006805984,
+     "dump": "Qwen4-35B-A3B-UD-Q8_K_XL-loom/gguf/mtp-Qwen4-35B-A3B-Q8_0.gguf.json.gz"
+    },
+    "Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf": {
+     "origin": "checkpoint",
+     "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+     "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+     "path": "UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf",
+     "size": 40530169952,
+     "dump": "Qwen4-35B-A3B-UD-Q8_K_XL-loom/gguf/Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf.json.gz"
+    },
+    "Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf": {
+     "origin": "checkpoint",
+     "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+     "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+     "path": "UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf",
+     "size": 21760487616,
+     "dump": "Qwen4-35B-A3B-UD-Q8_K_XL-loom/gguf/Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf.json.gz"
+    },
+    "mmproj-BF16.gguf": {
+     "origin": "checkpoint",
+     "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+     "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+     "path": "mmproj-BF16.gguf",
+     "size": 902822144,
+     "dump": "Qwen4-35B-A3B-UD-Q8_K_XL-loom/gguf/mmproj-BF16.gguf.json.gz"
+    }
+   }
+  },
   "XHToken-Spark-X2.5-4B-loom": {
    "staging": {
     "repo": "loom-fun-staging/XHToken-Spark-X2.5-4B-loom",
