@@ -871,7 +871,8 @@ def perf_rows(path, kind=None, label=None):
     return rows
 
 
-DECODE = (("decode_tps", "decode"), ("decode_tps_code", "decode_code"), ("decode_tps_2k", "decode_2k"), ("decode_tps_32k", "decode_32k"))
+DECODE = (("decode_tps", "decode"), ("decode_tps_code", "decode_code"), ("decode_tps_math", "decode_math"),
+          ("decode_tps_tool", "decode_tool"), ("decode_tps_2k", "decode_2k"), ("decode_tps_32k", "decode_32k"))
 
 
 def metric_samples(rows):

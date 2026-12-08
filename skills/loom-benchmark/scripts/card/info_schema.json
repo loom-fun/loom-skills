@@ -257,7 +257,7 @@
       "samples": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 2}, "description": "metric -> samples per session, for the rows measured several times within a session (perf.py --repeat-rows); the other rows have one"}
      }
     },
-    "sampling": {"type": "string", "pattern": "^[a-z]+-?[0-9.]+(_[a-z]+-?[0-9.]+)*$", "description": "the sampling setting of the session's sampled rows (decode_sampled, decode_code_sampled, decode_2k_sampled, decode_32k_sampled, streams4_sampled; methodology rule 19), sampling_setting.py's NAME (t1_p0.95_k20), the same on every engine of the session. Absent: no sampled rows"},
+    "sampling": {"type": "string", "pattern": "^[a-z]+-?[0-9.]+(_[a-z]+-?[0-9.]+)*$", "description": "the sampling setting of the session's sampled rows (decode_sampled, decode_code_sampled, decode_math_sampled, decode_tool_sampled, decode_2k_sampled, decode_32k_sampled, streams4_sampled; methodology rule 19), sampling_setting.py's NAME (t1_p0.95_k20), the same on every engine of the session. Absent: no sampled rows"},
     "aggregate": {"const": "median", "description": "how the session's values were made: the MEDIAN over serve sessions (rounds) of each session's median sample (methodology rule 5). Absent: the session was measured as the mean of runs.decode_prefill rounds (4 streams: median of runs.streams4); never relabelled"},
     "commands": {"type": "array", "items": {"type": "string"}, "description": "The measuring commands, for REPORT.md"},
     "programs_sha256": {"type": ["string", "null"], "description": "card_lib.programs_sha256 of the package measured"},

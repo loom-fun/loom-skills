@@ -19,7 +19,8 @@ sys.path.insert(0, SCRIPTS)
 sys.path.insert(0, os.path.join(SCRIPTS, "card"))
 import make_info  # noqa: E402
 import prompt_set  # noqa: E402
-from prompt_set import CODE_PROMPT_SET, DECODE_2K, DECODE_CODE, PERF_2K_PROMPTS, PERF_CODE_PROMPTS, PERF_PROMPT_SET  # noqa: E402
+from prompt_set import (CODE_PROMPT_SET, DECODE_2K, DECODE_CODE, DECODE_MATH, DECODE_TOOL, MATH_PROMPT_SET,  # noqa: E402
+                        PERF_2K_PROMPTS, PERF_CODE_PROMPTS, PERF_MATH_PROMPTS, PERF_PROMPT_SET, PERF_TOOL_PROMPTS, TOOL_PROMPT_SET)
 
 FIXTURE = os.path.join(SCRIPTS, "card", "test", "r9700_preset", "expected", "info.json")
 DATA = os.path.join(ROOT, "skills", "loom-benchmark", "data")
@@ -35,6 +36,8 @@ def real_doc(n):
 # new set name: change a text, an instruction, a document or the order and this fails until PERF_PROMPT_SET is bumped (and the entry added)
 PINNED = {"p4": "91b3a9a144b31f1c25c7f45a032cf828d8e99050242e5cb7f5a3239023060503"}
 PINNED_CODE = {"c4": "084f469e931438559f48d578ae2bcaa75da8c331f5621be51810ed38b436f842"}
+PINNED_MATH = {"m4": "6068d185fa3f31396630c5f6690f938dfabbdcfcb370f4c0d7fa1fb1b81c24ef"}
+PINNED_TOOL = {"t4": "2d14b6a2727bdc5b8442f87db9ddc5d16347d516b3713d50217cc5e6a8235018"}
 
 
 def rendered_hash(nonce):
@@ -44,6 +47,14 @@ def rendered_hash(nonce):
 
 def rendered_code_hash(nonce):
     return hashlib.sha256("\x00".join(prompt_set.decode_code_prompts(nonce)).encode()).hexdigest()
+
+
+def rendered_math_hash(nonce):
+    return hashlib.sha256("\x00".join(prompt_set.decode_math_prompts(nonce)).encode()).hexdigest()
+
+
+def rendered_tool_hash(nonce):
+    return hashlib.sha256("\x00".join(prompt_set.decode_tool_prompts(nonce)).encode()).hexdigest()
 
 
 class PromptTextPin(unittest.TestCase):
@@ -59,6 +70,19 @@ class PromptTextPin(unittest.TestCase):
         self.assertGreaterEqual(len(DECODE_CODE), PERF_CODE_PROMPTS)
         self.assertEqual(len(set(DECODE_CODE)), len(DECODE_CODE))
 
+    def test_the_math_and_tool_prompts_are_pinned_and_distinct(self):
+        self.assertIn(MATH_PROMPT_SET, PINNED_MATH, "a new math prompt set needs its PINNED_MATH entry")
+        self.assertEqual(rendered_math_hash(f"seed {PERF_PROMPT_SET}"), PINNED_MATH[MATH_PROMPT_SET],
+                         "the math decode texts changed: bump prompt_set.MATH_PROMPT_SET and pin the new hash")
+        self.assertGreaterEqual(len(DECODE_MATH), PERF_MATH_PROMPTS)
+        self.assertEqual(len(set(DECODE_MATH)), len(DECODE_MATH))
+        self.assertIn(TOOL_PROMPT_SET, PINNED_TOOL, "a new tool prompt set needs its PINNED_TOOL entry")
+        self.assertEqual(rendered_tool_hash(f"seed {PERF_PROMPT_SET}"), PINNED_TOOL[TOOL_PROMPT_SET],
+                         "the tool decode texts changed: bump prompt_set.TOOL_PROMPT_SET and pin the new hash")
+        self.assertGreaterEqual(len(DECODE_TOOL), PERF_TOOL_PROMPTS)
+        self.assertEqual(len({p for p, _ in DECODE_TOOL}), len(DECODE_TOOL))
+        self.assertEqual(len({t[0]["function"]["name"] for _, t in DECODE_TOOL}), len(DECODE_TOOL))
+
     def test_the_2k_prompts_are_different_documents_and_instructions(self):
         import bench_common
         texts = [prompt_set.decode_2k_text(i, bench_common.doc) for i in range(len(DECODE_2K))]
@@ -72,7 +96,7 @@ class PromptTextPin(unittest.TestCase):
 
 class PerfPrompts(unittest.TestCase):
     def run_perf(self, *extra, quiet=True, cache_n=0, cached=3):
-        prompts, self.texts = [], []
+        prompts, self.texts, self.extras = [], [], []
         bench = types.ModuleType("bench_common")
         bench.doc = real_doc
         bench.long_prompt = lambda metric, nonce: f"[{nonce}] long"
@@ -83,7 +107,10 @@ class PerfPrompts(unittest.TestCase):
         def stream(url, model, messages, max_tokens, extra):
             prompts.append(messages[0]["content"].split("]")[0] + "]")
             self.texts.append(messages[0]["content"])
-            return {"status": 200, "prompt_tokens": 40, "cached_tokens": cached, "ttft": 1, "decode_tps": 50 + len(prompts), "tokens": max_tokens}
+            self.extras.append(extra)
+            return {"status": 200, "prompt_tokens": 40, "cached_tokens": cached, "ttft": 1, "total": 3.0,
+                    "finish": "tool_calls" if (extra or {}).get("tools") else "stop",
+                    "decode_tps": 50 + len(prompts), "tokens": max_tokens}
         bench.stream = stream
         requests = types.ModuleType("requests")   # llama.cpp: its server-side timings
 
@@ -160,28 +187,42 @@ class PerfPrompts(unittest.TestCase):
         self.assertIn("llama.cpp served 30 of 40 prompt tokens from its cache", buf.getvalue())
         with contextlib.redirect_stdout(buf):
             self.run_perf("--kind", "llama", quiet=False, cache_n=10)
-        self.assertEqual(buf.getvalue().count("from its cache"), 2 * (PERF_2K_PROMPTS + PERF_CODE_PROMPTS + 1))   # any cached token warns (cache_prompt is false)
+        self.assertEqual(buf.getvalue().count("from its cache"),
+                         2 * (PERF_2K_PROMPTS + PERF_CODE_PROMPTS + PERF_MATH_PROMPTS + PERF_TOOL_PROMPTS + 1))
 
-    def test_code_prompts_greedy_sampled_and_modes(self):
+    def test_code_math_tool_prompts_greedy_sampled_and_modes(self):
         _, g_row = self.run_perf()
         self.assertEqual(len(g_row["samples"]["decode_code"]), PERF_CODE_PROMPTS)
-        self.assertIn("decode_code", g_row["mean"])
-        self.assertIn("decode_code", g_row["se"])
+        self.assertEqual(len(g_row["samples"]["decode_math"]), PERF_MATH_PROMPTS)
+        self.assertEqual(len(g_row["samples"]["decode_tool"]), PERF_TOOL_PROMPTS)
         self.assertEqual([t for t in self.texts if "code-" in t], prompt_set.decode_code_prompts(f"seed {PERF_PROMPT_SET}"))
+        self.assertEqual([t for t in self.texts if "math-" in t], prompt_set.decode_math_prompts(f"seed {PERF_PROMPT_SET}"))
+        tool_extras = [e for e in self.extras if (e or {}).get("tools")]
+        self.assertEqual(len(tool_extras), PERF_TOOL_PROMPTS)
         _, s_row = self.run_perf("--sampling", "t1_p0.95_k20")
         self.assertEqual(s_row["sampling"], "t1_p0.95_k20")
         self.assertEqual(len(s_row["samples"]["decode_code"]), PERF_CODE_PROMPTS)
+        self.assertEqual(len(s_row["samples"]["decode_math"]), PERF_MATH_PROMPTS)
+        self.assertEqual(len(s_row["samples"]["decode_tool"]), PERF_TOOL_PROMPTS)
         self.assertNotIn("prefill", s_row)
         _, d_row = self.run_perf("--decode-only")
         self.assertNotIn("prefill", d_row)
-        self.assertIsNotNone(d_row["decode_tps"])
-        self.assertIsNotNone(d_row["decode_tps_code"])
-        self.assertIsNotNone(d_row["decode_tps_2k"])
+        for k in ("decode_tps", "decode_tps_code", "decode_tps_math", "decode_tps_tool", "decode_tps_2k"):
+            self.assertIsNotNone(d_row[k], k)
         _, c_row = self.run_perf("--code-only")
+        self.assertEqual(set(c_row["samples"]), {"decode_code"})
         self.assertNotIn("decode_tps", c_row)
-        self.assertNotIn("decode_tps_2k", c_row)
-        self.assertNotIn("prefill", c_row)
-        self.assertEqual(len(c_row["samples"]["decode_code"]), PERF_CODE_PROMPTS)
+        _, m_row = self.run_perf("--math-only")
+        self.assertEqual(set(m_row["samples"]), {"decode_math"})
+        self.assertNotIn("decode_tps_code", m_row)
+        _, t_row = self.run_perf("--tool-only")
+        self.assertEqual(set(t_row["samples"]), {"decode_tool"})
+        self.assertNotIn("decode_tps_math", t_row)
+        _, st_row = self.run_perf("--structured-only")
+        self.assertEqual(set(st_row["samples"]), {"decode_code", "decode_math", "decode_tool"})
+        self.assertNotIn("decode_tps", st_row)
+        self.assertNotIn("decode_tps_2k", st_row)
+        self.assertNotIn("prefill", st_row)
 
     def test_distinct_2k_prompts_and_the_slow_count(self):
         self.run_perf()

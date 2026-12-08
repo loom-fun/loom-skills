@@ -41,7 +41,8 @@ ABOVE = "‡"   # a Loom value above its modeled ceiling
 STALE = "†"   # a Loom value measured on programs other than this repository's (card_lib.stale_metrics)
 LEMONADE_GPUS = ("strix-halo", "radeon-r9700", "gfx1201-16gb")   # the targets Lemonade's loom recipe maps a detected GPU to
 LEMONADE_INSTALL_URL = "https://lemonade-server.ai/docs/guide/install/"
-SHORT = {"decode": "decode", "decode_code": "code decode", "decode_2k": "decode at 2k", "decode_32k": "decode at 32k", "streams4": "4 streams"}
+SHORT = {"decode": "decode", "decode_code": "code decode", "decode_math": "math decode", "decode_tool": "tool-call decode",
+         "decode_2k": "decode at 2k", "decode_32k": "decode at 32k", "streams4": "4 streams"}
 SHORT.update({SAMPLED[k]: f"{v}, sampled" for k, v in list(SHORT.items())})
 SAMPLED_LABEL = "recommended sampling"   # the label suffix of a sampled row (methodology rule 19); its greedy twin then reads "greedy"
 
