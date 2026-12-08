@@ -19,7 +19,7 @@ sys.path.insert(0, SCRIPTS)
 sys.path.insert(0, os.path.join(SCRIPTS, "card"))
 import make_info  # noqa: E402
 import prompt_set  # noqa: E402
-from prompt_set import DECODE_2K, PERF_2K_PROMPTS, PERF_PROMPT_SET  # noqa: E402
+from prompt_set import CODE_PROMPT_SET, DECODE_2K, DECODE_CODE, PERF_2K_PROMPTS, PERF_CODE_PROMPTS, PERF_PROMPT_SET  # noqa: E402
 
 FIXTURE = os.path.join(SCRIPTS, "card", "test", "r9700_preset", "expected", "info.json")
 DATA = os.path.join(ROOT, "skills", "loom-benchmark", "data")
@@ -34,6 +34,7 @@ def real_doc(n):
 # PERF_PROMPT_SET -> sha256 of every decode text the set renders (prompt_set.decode_prompts under the set's nonce). A new entry goes with a
 # new set name: change a text, an instruction, a document or the order and this fails until PERF_PROMPT_SET is bumped (and the entry added)
 PINNED = {"p4": "91b3a9a144b31f1c25c7f45a032cf828d8e99050242e5cb7f5a3239023060503"}
+PINNED_CODE = {"c4": "084f469e931438559f48d578ae2bcaa75da8c331f5621be51810ed38b436f842"}
 
 
 def rendered_hash(nonce):
@@ -41,11 +42,22 @@ def rendered_hash(nonce):
     return hashlib.sha256("\x00".join(prompt_set.decode_prompts(nonce, bench_common.doc, bench_common.long_prompt)).encode()).hexdigest()
 
 
+def rendered_code_hash(nonce):
+    return hashlib.sha256("\x00".join(prompt_set.decode_code_prompts(nonce)).encode()).hexdigest()
+
+
 class PromptTextPin(unittest.TestCase):
     def test_the_set_name_pins_its_texts(self):
         self.assertIn(PERF_PROMPT_SET, PINNED, "a new prompt set needs its PINNED entry")
         self.assertEqual(rendered_hash(f"seed {PERF_PROMPT_SET}"), PINNED[PERF_PROMPT_SET],
                          "the decode texts changed: bump prompt_set.PERF_PROMPT_SET and pin the new hash")
+
+    def test_the_code_prompts_are_pinned_and_distinct(self):
+        self.assertIn(CODE_PROMPT_SET, PINNED_CODE, "a new code prompt set needs its PINNED_CODE entry")
+        self.assertEqual(rendered_code_hash(f"seed {PERF_PROMPT_SET}"), PINNED_CODE[CODE_PROMPT_SET],
+                         "the code decode texts changed: bump prompt_set.CODE_PROMPT_SET and pin the new hash")
+        self.assertGreaterEqual(len(DECODE_CODE), PERF_CODE_PROMPTS)
+        self.assertEqual(len(set(DECODE_CODE)), len(DECODE_CODE))
 
     def test_the_2k_prompts_are_different_documents_and_instructions(self):
         import bench_common
@@ -148,7 +160,28 @@ class PerfPrompts(unittest.TestCase):
         self.assertIn("llama.cpp served 30 of 40 prompt tokens from its cache", buf.getvalue())
         with contextlib.redirect_stdout(buf):
             self.run_perf("--kind", "llama", quiet=False, cache_n=10)
-        self.assertEqual(buf.getvalue().count("from its cache"), 2 * (PERF_2K_PROMPTS + 1))   # any cached token warns (cache_prompt is false)
+        self.assertEqual(buf.getvalue().count("from its cache"), 2 * (PERF_2K_PROMPTS + PERF_CODE_PROMPTS + 1))   # any cached token warns (cache_prompt is false)
+
+    def test_code_prompts_greedy_sampled_and_modes(self):
+        _, g_row = self.run_perf()
+        self.assertEqual(len(g_row["samples"]["decode_code"]), PERF_CODE_PROMPTS)
+        self.assertIn("decode_code", g_row["mean"])
+        self.assertIn("decode_code", g_row["se"])
+        self.assertEqual([t for t in self.texts if "code-" in t], prompt_set.decode_code_prompts(f"seed {PERF_PROMPT_SET}"))
+        _, s_row = self.run_perf("--sampling", "t1_p0.95_k20")
+        self.assertEqual(s_row["sampling"], "t1_p0.95_k20")
+        self.assertEqual(len(s_row["samples"]["decode_code"]), PERF_CODE_PROMPTS)
+        self.assertNotIn("prefill", s_row)
+        _, d_row = self.run_perf("--decode-only")
+        self.assertNotIn("prefill", d_row)
+        self.assertIsNotNone(d_row["decode_tps"])
+        self.assertIsNotNone(d_row["decode_tps_code"])
+        self.assertIsNotNone(d_row["decode_tps_2k"])
+        _, c_row = self.run_perf("--code-only")
+        self.assertNotIn("decode_tps", c_row)
+        self.assertNotIn("decode_tps_2k", c_row)
+        self.assertNotIn("prefill", c_row)
+        self.assertEqual(len(c_row["samples"]["decode_code"]), PERF_CODE_PROMPTS)
 
     def test_distinct_2k_prompts_and_the_slow_count(self):
         self.run_perf()

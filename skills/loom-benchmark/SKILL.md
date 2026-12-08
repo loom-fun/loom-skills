@@ -270,6 +270,7 @@ $T "$S/c4_steady.py" http://127.0.0.1:8160 4 --model <id>;  $T "$S/c4_steady.py"
 | Metric | Definition |
 |---|---|
 | decode_tps | 300-token essay from a short prompt. Client-side: (tokens−1)/(total−TTFT). |
+| decode_tps_code | 300-token code generation on the fixed 4-prompt code set (`prompt_set.DECODE_CODE`, thinking off; median across prompts). |
 | prefill[] | 1k and 2k-token documents with max_tokens=4. prompt_tokens / TTFT, the median of 5 runs (`--repeats`); single runs varied 1.5–2.9k tok/s on one build. |
 | decode_tps_2k / _32k | Decode with that much context in the KV cache. |
 | prefill_long[] | 8k / 16k / 32k documents. |

@@ -141,7 +141,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(HERE))
-from card_lib import (DEFAULT_GPU, DRAFTED_ROWS, EVIDENCE_ID, GREEDY_OF, SAMPLED, SAMPLED_KEYS, quant_of, GPUS, gpu_spec, METRIC_KEYS, PERF_SOURCE_KINDS, perf_source_ok,  # noqa: E402
+from card_lib import (DEFAULT_GPU, DRAFTED_ROWS, EVIDENCE_ID, GREEDY_OF, OPTIONAL_METRICS, SAMPLED, SAMPLED_KEYS, quant_of, GPUS, gpu_spec, METRIC_KEYS, PERF_SOURCE_KINDS, perf_source_ok,  # noqa: E402
                       HF, RETIRED_GATES, ROOFLINE_METRIC, SCHEMA_ID, build_tag, card_metrics, derived_tags, dumps, gate_applies, gpu_from_device,
                       gpu_view, load_info, load_json, load_package, metric_applies, native_context, over_context, package_facts,
                       programs_sha256, require_valid, gpu_preset, gpu_preset_name, with_fit_preset, served_context, fit_served_context, upstream_facts, with_gate_features, sampling_gate_failures, write_json,
@@ -871,7 +871,7 @@ def perf_rows(path, kind=None, label=None):
     return rows
 
 
-DECODE = (("decode_tps", "decode"), ("decode_tps_2k", "decode_2k"), ("decode_tps_32k", "decode_32k"))
+DECODE = (("decode_tps", "decode"), ("decode_tps_code", "decode_code"), ("decode_tps_2k", "decode_2k"), ("decode_tps_32k", "decode_32k"))
 
 
 def metric_samples(rows):
@@ -1787,7 +1787,7 @@ def streams4_depth(cfg, spec, pkg=None, gpu=None):
     return int(occ) if occ else depth
 
 
-def roofline_block(facts, m, acceptance, R, bw, flops, tool, checkpoint, row_acceptance=None, skip=(), compute=None, c4_depth=None, sampled=()):
+def roofline_block(facts, m, acceptance, R, bw, flops, tool, checkpoint, row_acceptance=None, skip=(), compute=None, c4_depth=None, sampled=(), measured=()):
     """info.json "roofline" from roofline.py's model shape m (R: the roofline module). A drafted row's ceiling counts
     row_acceptance[metric] (measured in the row's own session) when given, else `acceptance` (the spec gate's).
     c4_depth: the drafts per stream at 4 streams (streams4_depth; default the preset's depth). SAMPLED: the sampled rows the card
@@ -1797,6 +1797,8 @@ def roofline_block(facts, m, acceptance, R, bw, flops, tool, checkpoint, row_acc
     tpp = round(1 + acceptance * spec[1], 3) if spec and acceptance is not None else None
     metrics = {}
     for key, rk in [*ROOFLINE_METRIC.items(), *((SAMPLED[g], ROOFLINE_METRIC[g]) for g in SAMPLED if SAMPLED[g] in sampled)]:
+        if key in OPTIONAL_METRICS and key not in measured and SAMPLED.get(key) not in sampled:
+            continue
         if not metric_applies(key, facts["kind"], facts["features"]):
             continue
         if GREEDY_OF.get(key, key) in skip:   # a document longer than the model's native context was never measured: no ceiling to show
@@ -1925,9 +1927,11 @@ def cmd_roofline(a):
         shape = R.model_shape(gguf, cfg)
     shape = screened_head(shape, cfg)
     facts = dict(facts, spec=gpu_spec(facts, gpu))   # the depth GPU's own preset drafts at
+    all_measured = card_metrics({"performance": {"sessions": all_sessions}})
     block = roofline_block(facts, shape, acc, R, a.bw, a.flops, tool, facts["checkpoint"]["file"] if st else os.path.basename(gguf), row_acc, skip, comp,
                            streams4_depth(cfg, facts["spec"], a.package, gpu),
-                           sampled=[k for k in SAMPLED_KEYS if k in card_metrics({"performance": {"sessions": all_sessions}})])
+                           sampled=[k for k in SAMPLED_KEYS if k in all_measured],
+                           measured=set(all_measured))
     write_json(a.o, {"evidence": EVIDENCE_ID, "gpu": gpu, "roofline": block})
     print(f"wrote {a.o}: " + ", ".join(f"{k} {r['ceiling']}" for k, r in block["metrics"].items())
           + "".join(f"; {k} acceptance {r['acceptance']} ({r['acceptance_from']})" for k, r in block["metrics"].items()

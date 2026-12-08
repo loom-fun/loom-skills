@@ -81,7 +81,8 @@ import requests
 
 from bench_common import acceptance_between, doc, long_prompt, perf_metrics, server_draft_counters, stream, thinking_extra
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # prompt_set.py beside this script, also when run by path (runpy)
-from prompt_set import DECODE_2K, ESSAY, PERF_2K_PROMPTS, PERF_PROMPT_SET, decode_2k_prompt, count_2k, decode_32k_prompt, row_label  # noqa: E402
+from prompt_set import (DECODE_2K, DECODE_CODE, ESSAY, PERF_2K_PROMPTS, PERF_CODE_PROMPTS, PERF_PROMPT_SET,  # noqa: E402
+                        decode_2k_prompt, decode_code_prompt, count_2k, decode_32k_prompt, row_label)
 
 
 def decode_context_sizes(value):
@@ -117,6 +118,9 @@ ap.add_argument("--thinking", default="off", choices=["off", "on", "template"],
                 help="chat_template_kwargs.enable_thinking sent to BOTH engines (template: send nothing)")
 ap.add_argument("--prompts-2k", type=int, default=PERF_2K_PROMPTS, help="decode_2k prompts per run (default: prompt_set.PERF_2K_PROMPTS; "
                 "a slow model's job: fewer, methodology rule 5)")
+ap.add_argument("--prompts-code", type=int, default=PERF_CODE_PROMPTS, help="decode_code prompts per run (default: prompt_set.PERF_CODE_PROMPTS; 0 disables)")
+ap.add_argument("--decode-only", action="store_true", help="skip prefill rows (measure decode rows only, greedy or --sampling)")
+ap.add_argument("--code-only", action="store_true", help="measure decode_tps_code only (skip short essay, prefill, and 2k decode)")
 ap.add_argument("--seed", default=None, help="the decode prompts' nonce (default: prompt_set.PERF_PROMPT_SET; clock: a fresh "
                 "clock nonce for every prompt); prefill prompts always carry a fresh clock nonce")
 ap.add_argument("--decode-32k-tokens", type=int, default=128, help="tokens generated after the 32k document (default 128)")
@@ -124,6 +128,12 @@ ap.add_argument("--sampling", default=None, help="decode under this sampling set
 a = ap.parse_args()
 if a.prompts_2k < 1:
     ap.error("--prompts-2k must be at least 1")
+if a.prompts_code < 0:
+    ap.error("--prompts-code must be non-negative")
+if a.code_only and a.prompts_code < 1:
+    ap.error("--code-only requires --prompts-code >= 1")
+if a.code_only and (a.long or a.decode_ctx):
+    ap.error("--code-only cannot be combined with --long or --decode-ctx")
 if a.sampling and not a.no_campaign:
     ap.error("--sampling measures card rows (decode_sampled ...), not campaign targets: add --no-campaign")
 SAMP = {}
@@ -271,7 +281,7 @@ if a.decode_ctx:
         print(k, out[k], flush=True)
 elif a.long:
     out["prefill_long"], out["nonce"], out["prefill_nonce"] = [], nonce, pnonce
-    for n in () if a.sampling else (8000, 16000, 32000):   # a sampled row: decode only (prefill does not sample)
+    for n in () if (a.sampling or a.decode_only) else (8000, 16000, 32000):   # a sampled/decode-only row: decode only (prefill does not sample)
         k = f"prefill_{n}"
         tag = lambda i: pnonce if i == 0 else f"{pnonce}.{i}"
         reps = a.repeat_rows if n == 8000 else 1
@@ -291,11 +301,23 @@ elif a.long:
                                          lambda c: decode("decode_tps_32k", c, a.decode_32k_tokens))
     if out["decode_tps_32k"] is not None:
         out["decode_tps_32k"] = round(out["decode_tps_32k"], 2)
+elif a.code_only:
+    out["decode_tps_code"] = repeats("decode_tps_code", "decode_code",
+                                     lambda i: decode_code_prompt(i % len(DECODE_CODE), nonce if i < len(DECODE_CODE) else f"{nonce}.{i // len(DECODE_CODE)}"),
+                                     lambda c: decode("decode_tps_code", c, 300), a.prompts_code)
+    if out["decode_tps_code"] is not None:
+        out["decode_tps_code"] = round(out["decode_tps_code"], 2)
 else:
     out["decode_tps"] = decode("decode_tps", ESSAY, 300)
-    if not a.sampling:
+    if a.prompts_code > 0:
+        out["decode_tps_code"] = repeats("decode_tps_code", "decode_code",
+                                         lambda i: decode_code_prompt(i % len(DECODE_CODE), nonce if i < len(DECODE_CODE) else f"{nonce}.{i // len(DECODE_CODE)}"),
+                                         lambda c: decode("decode_tps_code", c, 300), a.prompts_code)
+        if out["decode_tps_code"] is not None:
+            out["decode_tps_code"] = round(out["decode_tps_code"], 2)
+    if not (a.sampling or a.decode_only):
         out["prefill"] = []
-    for n in () if a.sampling else (1000, 2000):  # short prefills are noisy (scheduling, clocks): median of a.repeats fresh-nonce runs
+    for n in () if (a.sampling or a.decode_only) else (1000, 2000):  # short prefills are noisy (scheduling, clocks): median of a.repeats fresh-nonce runs
         # n and a random number in the tag: doc(1000) is a byte prefix of doc(2000), so no two prompts share a cacheable prefix
         samples = [run(f"[{pnonce} {n} {i} {random.random()}] Summarize this documentation in one sentence.\n\n" + doc(n), 4) for i in range(a.repeats)]
         pps = sorted(x[1] for x in samples)

@@ -34,6 +34,7 @@ SCHEMA_PATH = os.path.join(HERE, "info_schema.json")
 # (key, label): the performance table's rows. spec_acceptance is a fraction (0-1), the others tokens per second.
 METRICS = [
     ("decode", "decode tok/s, short prompt"),
+    ("decode_code", "decode tok/s, code prompt"),
     ("decode_2k", "decode tok/s, 2k context"),
     ("decode_32k", "decode tok/s, 32k context"),
     ("prefill_1k", "prefill tok/s, 1k document"),
@@ -45,11 +46,14 @@ METRICS = [
     ("spec_acceptance", "speculative decoding, drafted tokens accepted"),
 ]
 METRIC_KEYS = [k for k, _ in METRICS]
+# Metrics shown on a card only when measured (cards without them keep their existing table shape without blank rows).
+OPTIONAL_METRICS = frozenset({"decode_code"})
 # Sampled rows (methodology rule 19): the decode rows and the 4-stream row measured again under the model's recommended sampling
 # (perf.py / c4_steady.py --sampling, fixed seeds), the same sessions rule as the greedy row. A card shows each one, when measured,
 # above its greedy row (what a user gets by default). Not part of METRICS: a card without them renders as before, and the
 # fleet's greedy-row checks (methodology.json rows, org_status) are unchanged.
-SAMPLED = {"decode": "decode_sampled", "decode_2k": "decode_2k_sampled", "decode_32k": "decode_32k_sampled", "streams4": "streams4_sampled"}
+SAMPLED = {"decode": "decode_sampled", "decode_code": "decode_code_sampled",
+           "decode_2k": "decode_2k_sampled", "decode_32k": "decode_32k_sampled", "streams4": "streams4_sampled"}
 GREEDY_OF = {v: k for k, v in SAMPLED.items()}
 SAMPLED_KEYS = list(SAMPLED.values())
 # Sampling rule (methodology.md rule 5): every card value is the MEDIAN over sessions of each session's median sample. A fast model
@@ -125,12 +129,12 @@ def published_decode(slug, org="loom-fun", gpu="strix-halo"):
 
 
 # card metric -> loom-roofline/roofline.py metric (the hardware ceiling). spec_acceptance has none.
-ROOFLINE_METRIC = {"decode": "decode_tps", "decode_2k": "decode_tps_2k", "decode_32k": "decode_tps_32k",
+ROOFLINE_METRIC = {"decode": "decode_tps", "decode_code": "decode_tps", "decode_2k": "decode_tps_2k", "decode_32k": "decode_tps_32k",
                    "prefill_1k": "prefill_1000", "prefill_2k": "prefill_2000", "prefill_8k": "prefill_8000",
                    "prefill_16k": "prefill_16000", "prefill_32k": "prefill_32000", "streams4": "c4_steady"}
 # decode context (tokens of KV read per decoded token) and streams of the drafted rows: speculative decoding commits
 # several tokens per verify pass, so their ceiling is the pass rate x the expected tokens per pass
-DRAFTED_ROWS = {"decode": (0, 1), "decode_2k": (2000, 1), "decode_32k": (32000, 1), "streams4": (600, 4)}
+DRAFTED_ROWS = {"decode": (0, 1), "decode_code": (0, 1), "decode_2k": (2000, 1), "decode_32k": (32000, 1), "streams4": (600, 4)}
 DRAFTED_ROWS.update({SAMPLED[k]: v for k, v in list(DRAFTED_ROWS.items())})   # a sampled row drafts as its greedy row (its own acceptance)
 # Performance guardrails (loom-fleet org_status.py). Far from roofline (calibrated in loom-fleet reference/populate-org.md, "Far from
 # roofline: how the threshold was set"): Loom below FAR_FRACTION x the efficiency tuned Loom ports have demonstrated

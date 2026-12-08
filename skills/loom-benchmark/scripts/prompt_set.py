@@ -10,10 +10,23 @@ an instruction, a document or the order, and the test fails until the name is bu
 """
 PERF_PROMPT_SET = "p4"
 PERF_2K_PROMPTS = 4   # decode_2k prompts per run (DECODE_2K's first N; their median is the row); a slow model's job runs fewer (rule 5)
+CODE_PROMPT_SET = "c4"
+PERF_CODE_PROMPTS = 4   # decode_code prompts per run (DECODE_CODE's first N; their median is the row)
 # card metrics whose text depends on the set (the short decode prompt has no nonce: the same text in every set)
-PROMPT_METRICS = ("decode_2k", "decode_32k", "decode_2k_sampled", "decode_32k_sampled")
+PROMPT_METRICS = ("decode_code", "decode_2k", "decode_32k", "decode_code_sampled", "decode_2k_sampled", "decode_32k_sampled")
 
 ESSAY = "Write a detailed 300-word essay about the history of the printing press."   # decode_tps: the short prompt
+# decode_code's prompts: distinct real code-generation tasks across languages/domains (thinking off, 300-token target)
+DECODE_CODE = (
+    "Implement a thread-safe LRU cache with TTL expiration in Python without external dependencies, "
+    "supporting get, put, delete, cleanup of expired entries, and hit/miss statistics. Include edge-case unit tests.",
+    "Write a self-contained Rust module implementing a lock-free ring buffer (SPSC queue) with explicit memory ordering, "
+    "blocking and non-blocking push/pop, capacity rounding to a power of two, and unit tests covering wrap-around.",
+    "Implement a complete recursive-descent JSON parser and pretty-printer in C++17 (no third-party libraries) supporting "
+    "objects, arrays, escaped Unicode strings, numbers, booleans, null, and line/column error reporting.",
+    "Write a TypeScript async task scheduler with bounded concurrency, priority queues, per-task timeouts, exponential-backoff "
+    "retries, and cooperative cancellation via AbortSignal, plus usage examples.",
+)
 # decode_2k's prompts: different documents (~2k tokens each: doc(2000), then a top-level section of doc(32000) cut at its last paragraph
 # break within doc(2000)'s length) under different long-output instructions, so the row's prompts are not draws of one text
 DECODE_2K = (("Write a long, detailed essay discussing this documentation.", None),
@@ -38,6 +51,16 @@ def decode_2k_text(i, doc):
 def decode_2k_prompt(i, nonce, doc):
     """The full decode_2k prompt i under NONCE ("seed p4", or another for a retry)."""
     return f"[{nonce} ctx2k-{i}] {DECODE_2K[i][0]}\n\n" + decode_2k_text(i, doc)
+
+
+def decode_code_prompt(i, nonce):
+    """The full decode_code prompt i under NONCE ('seed p4', or another for a retry)."""
+    return f"[{nonce} code-{i}] {DECODE_CODE[i]}"
+
+
+def decode_code_prompts(nonce):
+    """Every code-generation decode prompt under NONCE, in order (pinned by tests/test_prompt_set.py)."""
+    return [decode_code_prompt(i, nonce) for i in range(len(DECODE_CODE))]
 
 
 def decode_32k_prompt(i, nonce, long_prompt):
