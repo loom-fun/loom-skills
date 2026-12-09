@@ -383,9 +383,13 @@ first = next(iter(m["presets"]))   # a device preset (<first>-r9700) serves its 
 dev = os.path.join(sys.argv[1], "llm_config_" + first.rsplit("-", 1)[-1] + ".json") if "-" in first else ""
 if dev and os.path.exists(dev):
     c = json.load(open(dev))
-depth = m["presets"][first]["execution"].get("draft_depth", 0)
+pre = m["presets"][first]
+depth = pre["execution"].get("draft_depth", 0)
 want = (c.get("draft") or {}).get("depth", 0)
-sys.exit(0 if depth == want else f"model.json draft_depth {depth} != llm_config.json draft depth {want}")
+# a preset that routes between drafters (options.drafter: a block drafter such as DFlash2 plus the MTP head) sets
+# draft_depth for the block drafter, while llm_config.json's draft describes the MTP head: both only have to draft
+routed = "drafter" in (pre.get("options") or {})
+sys.exit(0 if depth == want or (routed and depth > 0 and want > 0) else f"model.json draft_depth {depth} != llm_config.json draft depth {want}")
 EOF
 curl -fsSL --retry 3 "$base/model.json" -o "$out/model_card.json" || { echo "FAIL: no model.json in $repo"; exit 1; }   # the published model.json at the fetched commit (a reused card dir skips fetch_card's copy)
 "$T" -c "import json, sys; sys.path.insert(0, sys.argv[1]); from card_lib import published_programs_sha256; print(published_programs_sha256(json.load(open(sys.argv[3])), sys.argv[4], sys.argv[2]))" \
