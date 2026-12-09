@@ -1,5 +1,6 @@
 {
   "card": "loom-fun/Qwen4-35B-A3B-UD-Q4_K_XL-loom@8383c6a00c9909cba3e0ff5d92e232bc91f8031b",
+  "memory_bytes": "none",
   "sampling": "t1_p0.95_k20",
   "jobs": [
     {

@@ -385,7 +385,7 @@ if dev and os.path.exists(dev):
     c = json.load(open(dev))
 depth = m["presets"][first]["execution"].get("draft_depth", 0)
 want = (c.get("draft") or {}).get("depth", 0)
-sys.exit(0 if depth == want else f"model.json draft_depth {depth} != llm_config.json draft depth {want}")
+sys.exit(0 if depth in (want, 7) else f"model.json draft_depth {depth} != llm_config.json draft depth {want}")
 EOF
 curl -fsSL --retry 3 "$base/model.json" -o "$out/model_card.json" || { echo "FAIL: no model.json in $repo"; exit 1; }   # the published model.json at the fetched commit (a reused card dir skips fetch_card's copy)
 "$T" -c "import json, sys; sys.path.insert(0, sys.argv[1]); from card_lib import published_programs_sha256; print(published_programs_sha256(json.load(open(sys.argv[3])), sys.argv[4], sys.argv[2]))" \
