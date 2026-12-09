@@ -1,0 +1,364 @@
+// Copyright 2026 AMD ROCm™ Software
+// SPDX-License-Identifier: MIT
+
+// Counterfactual 2-arm HedgeSpec hybrid drafter router for Qwen4 (dflash_enabled == 2):
+//   1. Context threshold (`drafter_long_context`, default 8192):
+//      kv_pos >= drafter_long_context -> MTP (proposal_m1 + verify_le4 + warm_le4).
+//   2. Counterfactual 2-arm discounted HedgeSpec hedging (when drafter == "auto" and
+//      kv_pos < drafter_long_context; replaces permanent 1-way 8-pass probation):
+//      - Both drafters are already warm on every accepted epoch (@flash_next_hybrid_warm),
+//        so switching arms has 0-token warm-up penalty and 0-ULP lossless invariance.
+//      - Maintains bounded signed fixed-point log-odds W in [-600, +600] (scale x100)
+//        of DFlash2 (arm=1) vs MTP (arm=0), updated deterministically from verified
+//        (verifs, outputs) only (zero wall-clock, zero GPU buffer layout changes):
+//          W <- sdiv(W * 88, 100) + delta
+//        * On DFlash2 (arm=1): delta = clamp(outputs*100 - verifs*245, -300, +350).
+//          Fast initial prose exit at dwell in [4..6] & W <= -160 (halving probation
+//          cost on short prose); steady demotion at dwell >= 8 & W <= -180 (fixes
+//          lucky-start prose permanently locked on DFlash2). On demote: arm=0, W=-60.
+//        * On MTP (arm=0): counterfactual DFlash2 advantage delta =
+//          clamp(outputs*100 - verifs*215, -250, +300) (empirical gfx1151 separation:
+//          prose mtp_tpp <= 1.95 vs code/math/tool mtp_tpp >= 2.41). Upgrades back to
+//          DFlash2 at dwell >= 6 & W >= +120 (fixes prose-intro / T=1 code permanently
+//          trapped on MTP and handles mixed prose<->code turns). On upgrade: arm=1, W=+100.
+//   3. User knobs (per-preset & per-request via policy.flags word 3):
+//      bits 2..3  : drafter (0=auto, 1=mtp, 2=dflash2, 3=off)
+//      bit  4     : has_drafter_long_context
+//      bits 8..31 : drafter_long_context (0..16,777,215)
+//
+// Credits:
+//   - HedgeSpec (counterfactual full-information online hedging for speculative decoding):
+//     H. Liu, J. Huang, Z. Jia, Y. Park, Y.-X. Wang, arXiv:2510.20064v2 (ICLR 2026, CC BY 4.0).
+//   - Long-run rate / cost crossover methodology: mminggmmingg, gufo-org/gufo#1660 (MIT).
+//
+// Layout inside control_state in the final 288 bytes of provider
+// (provider_bytes = 456, 8-byte aligned; zero GPU buffer layout changes):
+//   [+0  .. +31 ]  router_hdr (8 x i32):
+//     [0] router_enabled   (0=disabled, 1=active in hybrid mode, 2=force 1-span MTP)
+//     [1] active_route     (0=MTP, 1=DFlash2)
+//     [2] active_width     (narrowed target verification width = w+1, 0=default/DFlash2)
+//     [3] default_long_ctx (default auto crossover token count, 8192)
+//     [4] active_arm_row   (row_m [0..15]=auto DFlash2, row_m+16 [16..31]=auto MTP, -1=none)
+//     [5..7] reserved
+//   [+32 .. +287]  hedge table (16 rows x 4 x i32 = 256 bytes):
+//     [r, 0] hedge_w   (signed fixed-point log-odds x100, clamped [-600, +600])
+//     [r, 1] arm       (0=MTP, 1=DFlash2; starts at 1)
+//     [r, 2] dwell     (passes elapsed since turn start or last switch)
+//     [r, 3] last_pos  (last published next source_position, -1=fresh)
+
+config.decl @flash_next.dflash_enabled : %value: index where [range(%value, 0, 2)]
+config.decl @flash_next.hybrid_cost_router : %value: index where [range(%value, 0, 2)]
+config.decl @flash_next.drafter_long_context : %value: index where [range(%value, 0, 16777215)]
+
+func.decl pure @qwen38.speculation_origin(%state: buffer) -> (offset)
+
+func.def public pure @qwen38_hybrid_router_origin(%state: buffer) -> (offset) {
+  %spec = func.call pure @qwen38.speculation_origin(%state) : (buffer) -> (offset)
+  %size = index.constant 288 : offset
+  %origin = index.sub %spec, %size : offset
+  func.return %origin : offset
+}
+
+func.def @hedge_row_reset(%rows: view<16x4xi32>, %r: index, %pos: i32) {
+  %c0 = scalar.constant 0 : i32
+  %c1 = scalar.constant 1 : i32
+  view.store %c0, %rows[%r, 0] : i32, view<16x4xi32>
+  view.store %c1, %rows[%r, 1] : i32, view<16x4xi32>
+  view.store %c0, %rows[%r, 2] : i32, view<16x4xi32>
+  view.store %pos, %rows[%r, 3] : i32, view<16x4xi32>
+  func.return
+}
+
+func.def public @qwen38_hybrid_cost_init(%state: buffer) {
+  %origin = func.call pure @qwen38_hybrid_router_origin(%state) : (buffer) -> (offset)
+  %hdr = buffer.view %state[%origin] : buffer -> view<8xi32>
+  %dfl_cfg = config.get @flash_next.dflash_enabled : index
+  %rt_cfg = config.get @flash_next.hybrid_cost_router : index
+  %dlc_cfg = config.get @flash_next.drafter_long_context : index
+  %c2_idx = index.constant 2 : index
+  %is_hyb = index.cmp eq, %dfl_cfg, %c2_idx : index
+  %rt_i32 = index.cast %rt_cfg : index to i32
+  %dlc_i32 = index.cast %dlc_cfg : index to i32
+  %c0 = scalar.constant 0 : i32
+  %c1 = scalar.constant 1 : i32
+  %neg1 = scalar.constant -1 : i32
+  %en = scf.select %is_hyb, %rt_i32, %c0 : i32
+  view.store %en, %hdr[0] : i32, view<8xi32>
+  view.store %c1, %hdr[1] : i32, view<8xi32>
+  view.store %c0, %hdr[2] : i32, view<8xi32>
+  view.store %dlc_i32, %hdr[3] : i32, view<8xi32>
+  view.store %neg1, %hdr[4] : i32, view<8xi32>
+  view.store %c0, %hdr[5] : i32, view<8xi32>
+  view.store %c0, %hdr[6] : i32, view<8xi32>
+  view.store %c0, %hdr[7] : i32, view<8xi32>
+
+  %row_delta = index.constant 32 : offset
+  %rows_off = index.add %origin, %row_delta : offset
+  %rows = buffer.view %state[%rows_off] : buffer -> view<16x4xi32>
+  %i0 = index.constant 0 : index %i1 = index.constant 1 : index %i16 = index.constant 16 : index
+  scf.for %r = [%i0 to %i16 step %i1] {
+    func.call @hedge_row_reset(%rows, %r, %neg1) : (view<16x4xi32>, index, i32)
+  }
+  func.return
+}
+
+// Read active route decision (for prepare.loom @flash_next_phase_stages):
+// returns (use_dflash: i1, active_width: i32).
+func.def public @qwen38_hybrid_route_state(%state: buffer, %one_span: i1) -> (i1, i32) {
+  %origin = func.call pure @qwen38_hybrid_router_origin(%state) : (buffer) -> (offset)
+  %hdr = buffer.view %state[%origin] : buffer -> view<8xi32>
+  %en_w = view.load %hdr[0] : view<8xi32> -> i32
+  %c0 = scalar.constant 0 : i32
+  %en = scalar.cmpi ne, %en_w, %c0 : i32
+  %active = scalar.andi %en, %one_span : i1
+  %use_dfl, %aw = scf.if %active -> (i1, i32) {
+    %rt_w = view.load %hdr[1] : view<8xi32> -> i32
+    %aw_w = view.load %hdr[2] : view<8xi32> -> i32
+    %is_dfl = scalar.cmpi ne, %rt_w, %c0 : i32
+    scf.yield %is_dfl, %aw_w : i1, i32
+  } else {
+    scf.yield %one_span, %c0 : i1, i32
+  }
+  func.return %use_dfl, %aw : i1, i32
+}
+
+// Load resident row's policy word 3 (flags) from control_state[40 + row*24 + 12].
+func.def public @qwen38_row_policy_flags(%state: buffer, %row_word: i32) -> (i32) {
+  %hdr_bytes = index.constant 40 : offset
+  %stride = index.constant 24 : offset
+  %spec = func.call pure @qwen38.speculation_origin(%state) : (buffer) -> (offset)
+  %max_off = index.sub %spec, %stride : offset
+  %row_b = scalar.assume %row_word [range(%row_word, 0, 2147483647)] : i32
+  %row_idx = index.cast %row_b : i32 to index
+  %rel = index.scale %row_idx, %stride : index, offset -> offset
+  %raw_off = index.add %hdr_bytes, %rel : offset
+  %in_rng = index.cmp ule, %raw_off, %max_off : offset
+  %flags = scf.if %in_rng -> (i32) {
+    %safe_off = index.assume %raw_off [le(%raw_off, %max_off)] : offset
+    %pol = buffer.view %state[%safe_off] : buffer -> view<6xi32>
+    %f = view.load %pol[3] : view<6xi32> -> i32
+    scf.yield %f : i32
+  } else {
+    %c0 = scalar.constant 0 : i32
+    scf.yield %c0 : i32
+  }
+  func.return %flags : i32
+}
+
+// Per-epoch deterministic route selector (called right after speculation_choose in encode.loom).
+func.def public @qwen38.hybrid_route_choose(%state: buffer, %plan: buffer, %first_count: i32, %next_count: i32, %media_count: i32, %in_tw: i32, %in_nw: i32) -> (i32, i32) {
+  %origin = func.call pure @qwen38_hybrid_router_origin(%state) : (buffer) -> (offset)
+  %hdr = buffer.view %state[%origin] : buffer -> view<8xi32>
+  %c0 = scalar.constant 0 : i32 %c1 = scalar.constant 1 : i32 %c2 = scalar.constant 2 : i32
+  %c3 = scalar.constant 3 : i32 %c4 = scalar.constant 4 : i32 %c8 = scalar.constant 8 : i32
+  %c16 = scalar.constant 16 : i32
+  %neg1 = scalar.constant -1 : i32
+  %en_w = view.load %hdr[0] : view<8xi32> -> i32
+  %en = scalar.cmpi ne, %en_w, %c0 : i32
+  %is_one = scalar.cmpi eq, %first_count, %c1 : i32
+  %is_text = scalar.cmpi eq, %media_count, %c0 : i32
+  %elig0 = scalar.andi %en, %is_one : i1
+  %elig = scalar.andi %elig0, %is_text : i1
+
+  %out_tw, %out_nw = scf.if %elig -> (i32, i32) {
+    %plan_orig = index.constant 0 : offset
+    %reqs = buffer.view %plan[%plan_orig] : buffer -> view<1x9xi32>
+    %reserved = view.load %reqs[0, 0] : view<1x9xi32> -> i32
+    %kv_pos = view.load %reqs[0, 1] : view<1x9xi32> -> i32
+    %src_pos = view.load %reqs[0, 2] : view<1x9xi32> -> i32
+    %row_w = view.load %reqs[0, 3] : view<1x9xi32> -> i32
+    %inp_cnt = view.load %reqs[0, 5] : view<1x9xi32> -> i32
+    %flags_req = view.load %reqs[0, 6] : view<1x9xi32> -> i32
+    %credit = view.load %reqs[0, 7] : view<1x9xi32> -> i32
+    %prop_bit = scalar.andi %flags_req, %c2 : i32
+    %is_prop = scalar.cmpi ne, %prop_bit, %c0 : i32
+    %is_anchor = scalar.cmpi ule, %inp_cnt, %c1 : i32
+    %has_cred = scalar.cmpi ugt, %credit, %c1 : i32
+    %has_res = scalar.cmpi ugt, %reserved, %c1 : i32
+    %do0 = scalar.andi %is_prop, %is_anchor : i1
+    %do1 = scalar.andi %do0, %has_cred : i1
+    %do_route = scalar.andi %do1, %has_res : i1
+
+    %rt_tw, %rt_nw = scf.if %do_route -> (i32, i32) {
+      %row_delta = index.constant 32 : offset
+      %rows_off = index.add %origin, %row_delta : offset
+      %rows = buffer.view %state[%rows_off] : buffer -> view<16x4xi32>
+      %mask15 = scalar.constant 15 : i32
+      %row_m = scalar.andi %row_w, %mask15 : i32
+      %r_val = index.cast %row_m : i32 to index
+      %r = index.assume %r_val [range(%r_val, 0, 15)] : index
+      %last_pos = view.load %rows[%r, 3] : view<16x4xi32> -> i32
+      %pos_mis = scalar.cmpi ne, %last_pos, %src_pos : i32
+      scf.if %pos_mis {
+        func.call @hedge_row_reset(%rows, %r, %src_pos) : (view<16x4xi32>, index, i32)
+      }
+      %arm_w = view.load %rows[%r, 1] : view<16x4xi32> -> i32
+      %hedge_mtp = scalar.cmpi eq, %arm_w, %c0 : i32
+
+      %pflags = func.call @qwen38_row_policy_flags(%state, %row_w) : (buffer, i32) -> (i32)
+      %dmode_s = scalar.shrui %pflags, %c2 : i32
+      %dmode = scalar.andi %dmode_s, %c3 : i32
+      %has_dlc_b = scalar.andi %pflags, %c16 : i32
+      %has_dlc = scalar.cmpi ne, %has_dlc_b, %c0 : i32
+      %dlc_exp = scalar.shrui %pflags, %c8 : i32
+      %dlc_def = view.load %hdr[3] : view<8xi32> -> i32
+      %dlc = scf.select %has_dlc, %dlc_exp, %dlc_def : i32
+
+      %is_auto = scalar.cmpi eq, %dmode, %c0 : i32
+      %is_mtp_req = scalar.cmpi eq, %dmode, %c1 : i32
+      %is_off = scalar.cmpi eq, %dmode, %c3 : i32
+      %force_mtp_cfg = scalar.cmpi eq, %en_w, %c2 : i32
+      %long_ctx = scalar.cmpi uge, %kv_pos, %dlc : i32
+      %auto_trigger = scalar.ori %long_ctx, %hedge_mtp : i1
+      %auto_mtp = scalar.andi %is_auto, %auto_trigger : i1
+      %want_mtp0 = scalar.ori %is_mtp_req, %auto_mtp : i1
+      %want_mtp1 = scalar.ori %want_mtp0, %force_mtp_cfg : i1
+      %want_mtp = scalar.ori %want_mtp1, %is_off : i1
+
+      %mtp_cap0 = scalar.minui %reserved, %credit : i32
+      %mtp_cap = scalar.minui %mtp_cap0, %c4 : i32
+      %mtp_tw = scf.select %is_off, %c1, %mtp_cap : i32
+
+      // Record active_arm_row ONLY for auto-hedged solo decode below drafter_long_context:
+      //   row_m      (0..15)  -> auto DFlash2 (arm 1)
+      //   row_m + 16 (16..31) -> auto MTP     (arm 0)
+      //   -1                  -> forced knob or long_ctx (do not update Hedge state)
+      %not_long = scalar.cmpi ult, %kv_pos, %dlc : i32
+      %not_force = scalar.cmpi ne, %en_w, %c2 : i32
+      %tr0 = scalar.andi %is_auto, %not_long : i1
+      %track_hedge = scalar.andi %tr0, %not_force : i1
+      %row_mtp_tag = scalar.addi %row_m, %c16 : i32
+      %arm_tag = scf.select %want_mtp, %row_mtp_tag, %row_m : i32
+      %act_row = scf.select %track_hedge, %arm_tag, %neg1 : i32
+
+      %chosen_rt = scf.select %want_mtp, %c0, %c1 : i32
+      %chosen_aw = scf.select %want_mtp, %mtp_tw, %c0 : i32
+      %ret_tw = scf.select %want_mtp, %mtp_tw, %in_tw : i32
+      %ret_nw = scf.select %want_mtp, %mtp_tw, %in_nw : i32
+      view.store %chosen_rt, %hdr[1] : i32, view<8xi32>
+      view.store %chosen_aw, %hdr[2] : i32, view<8xi32>
+      view.store %act_row, %hdr[4] : i32, view<8xi32>
+      scf.yield %ret_tw, %ret_nw : i32, i32
+    } else {
+      view.store %c1, %hdr[1] : i32, view<8xi32>
+      view.store %c0, %hdr[2] : i32, view<8xi32>
+      view.store %neg1, %hdr[4] : i32, view<8xi32>
+      scf.yield %in_tw, %in_nw : i32, i32
+    }
+    scf.yield %rt_tw, %rt_nw : i32, i32
+  } else {
+    view.store %c1, %hdr[1] : i32, view<8xi32>
+    view.store %c0, %hdr[2] : i32, view<8xi32>
+    view.store %neg1, %hdr[4] : i32, view<8xi32>
+    scf.yield %in_tw, %in_nw : i32, i32
+  }
+  func.return %out_tw, %out_nw : i32, i32
+}
+
+// Deterministic counterfactual 2-arm HedgeSpec update (called from publish.cxx on CPU).
+// Signed fixed-point log-odds W in [-600, +600] (x100), decay 0.88 per epoch:
+//   Arm 1 (DFlash2): delta = clamp(outputs*100 - verifs*245, -300, +350)
+//     -> demote to MTP if (dwell in [4..6] && W <= -160) || (dwell >= 8 && W <= -180)
+//   Arm 0 (MTP):     delta = clamp(outputs*100 - verifs*215, -250, +300)
+//     -> upgrade to DFlash2 if (dwell >= 6 && W >= +120)
+func.def public @qwen38_hybrid_probation_feedback(%state: buffer, %row_raw: i32, %next_src_pos: i32, %known: i32, %verifs: i32, %outputs: i32) {
+  %origin = func.call pure @qwen38_hybrid_router_origin(%state) : (buffer) -> (offset)
+  %hdr = buffer.view %state[%origin] : buffer -> view<8xi32>
+  %c0 = scalar.constant 0 : i32 %c1 = scalar.constant 1 : i32 %c16 = scalar.constant 16 : i32
+  %en_w = view.load %hdr[0] : view<8xi32> -> i32
+  %en = scalar.cmpi ne, %en_w, %c0 : i32
+  scf.if %en {
+    %row_delta = index.constant 32 : offset
+    %rows_off = index.add %origin, %row_delta : offset
+    %rows = buffer.view %state[%rows_off] : buffer -> view<16x4xi32>
+    %mask15 = scalar.constant 15 : i32
+    %row_m = scalar.andi %row_raw, %mask15 : i32
+    %r_val = index.cast %row_m : i32 to index
+    %r = index.assume %r_val [range(%r_val, 0, 15)] : index
+
+    %is_prefill = scalar.cmpi sgt, %known, %c0 : i32
+    scf.if %is_prefill {
+      func.call @hedge_row_reset(%rows, %r, %next_src_pos) : (view<16x4xi32>, index, i32)
+    } else {
+      %has_ver = scalar.cmpi sgt, %verifs, %c0 : i32
+      scf.if %has_ver {
+        %act = view.load %hdr[4] : view<8xi32> -> i32
+        %row_mtp_tag = scalar.addi %row_m, %c16 : i32
+        %ran_dfl = scalar.cmpi eq, %act, %row_m : i32
+        %ran_mtp = scalar.cmpi eq, %act, %row_mtp_tag : i32
+        %do_upd = scalar.ori %ran_dfl, %ran_mtp : i1
+        scf.if %do_upd {
+          %w0 = view.load %rows[%r, 0] : view<16x4xi32> -> i32
+          %dw0 = view.load %rows[%r, 2] : view<16x4xi32> -> i32
+          %c88 = scalar.constant 88 : i32
+          %c100 = scalar.constant 100 : i32
+          %w_mul = scalar.muli %w0, %c88 : i32
+          %w_dec = scalar.divsi %w_mul, %c100 : i32
+          %dw1 = scalar.addi %dw0, %verifs : i32
+
+          %out100 = scalar.muli %outputs, %c100 : i32
+          %c_neg600 = scalar.constant -600 : i32
+          %c_pos600 = scalar.constant 600 : i32
+
+          scf.if %ran_dfl {
+            %c245 = scalar.constant 245 : i32
+            %c_n300 = scalar.constant -300 : i32
+            %c_p350 = scalar.constant 350 : i32
+            %base = scalar.muli %verifs, %c245 : i32
+            %d_raw = scalar.subi %out100, %base : i32
+            %d_lo = scalar.maxsi %d_raw, %c_n300 : i32
+            %delta = scalar.minsi %d_lo, %c_p350 : i32
+            %w_sum = scalar.addi %w_dec, %delta : i32
+            %w_lo = scalar.maxsi %w_sum, %c_neg600 : i32
+            %w1 = scalar.minsi %w_lo, %c_pos600 : i32
+
+            %c4 = scalar.constant 4 : i32 %c6 = scalar.constant 6 : i32 %c8_d = scalar.constant 8 : i32
+            %c_n60 = scalar.constant -60 : i32 %c_n160 = scalar.constant -160 : i32 %c_n180 = scalar.constant -180 : i32
+            %ge4 = scalar.cmpi sge, %dw1, %c4 : i32
+            %le6 = scalar.cmpi sle, %dw1, %c6 : i32
+            %w_fast = scalar.cmpi sle, %w1, %c_n160 : i32
+            %f0 = scalar.andi %ge4, %le6 : i1
+            %fast_exit = scalar.andi %f0, %w_fast : i1
+            %ge8_d = scalar.cmpi sge, %dw1, %c8_d : i32
+            %w_std = scalar.cmpi sle, %w1, %c_n180 : i32
+            %std_exit = scalar.andi %ge8_d, %w_std : i1
+            %demote = scalar.ori %fast_exit, %std_exit : i1
+
+            %new_w = scf.select %demote, %c_n60, %w1 : i32
+            %new_arm = scf.select %demote, %c0, %c1 : i32
+            %new_dw = scf.select %demote, %c0, %dw1 : i32
+            view.store %new_w, %rows[%r, 0] : i32, view<16x4xi32>
+            view.store %new_arm, %rows[%r, 1] : i32, view<16x4xi32>
+            view.store %new_dw, %rows[%r, 2] : i32, view<16x4xi32>
+          } else {
+            %c215 = scalar.constant 215 : i32
+            %c_n250 = scalar.constant -250 : i32
+            %c_p300 = scalar.constant 300 : i32
+            %base = scalar.muli %verifs, %c215 : i32
+            %d_raw = scalar.subi %out100, %base : i32
+            %d_lo = scalar.maxsi %d_raw, %c_n250 : i32
+            %delta = scalar.minsi %d_lo, %c_p300 : i32
+            %w_sum = scalar.addi %w_dec, %delta : i32
+            %w_lo = scalar.maxsi %w_sum, %c_neg600 : i32
+            %w1 = scalar.minsi %w_lo, %c_pos600 : i32
+
+            %c6_m = scalar.constant 6 : i32
+            %c_p100 = scalar.constant 100 : i32 %c_p120 = scalar.constant 120 : i32
+            %ge6_m = scalar.cmpi sge, %dw1, %c6_m : i32
+            %w_up = scalar.cmpi sge, %w1, %c_p120 : i32
+            %upgrade = scalar.andi %ge6_m, %w_up : i1
+
+            %new_w = scf.select %upgrade, %c_p100, %w1 : i32
+            %new_arm = scf.select %upgrade, %c1, %c0 : i32
+            %new_dw = scf.select %upgrade, %c0, %dw1 : i32
+            view.store %new_w, %rows[%r, 0] : i32, view<16x4xi32>
+            view.store %new_arm, %rows[%r, 1] : i32, view<16x4xi32>
+            view.store %new_dw, %rows[%r, 2] : i32, view<16x4xi32>
+          }
+        }
+        view.store %next_src_pos, %rows[%r, 3] : i32, view<16x4xi32>
+      }
+    }
+  }
+  func.return
+}

@@ -553,6 +553,8 @@ EOF
       "$T" "$here/skills/loom-migrate/scripts/sdk030_proposal_counts.py" "$pkg" || { echo "FAIL: SDK 0.3.0 program migration of $v"; exit 1; }
     fi
   fi
+  ov=$(qv "$v" "print(v.get('overlay') or '')")
+  if [ -n "$ov" ]; then cp -rf "$here/$ov"/. "$pkg/" || exit 1; echo "overlay $v: $ov"; fi
   # "program_fixes": true (a card variant): the kit's fixes of published programs it cannot regenerate (starter/vt_pages.py)
   if [ "$(qv "$v" "print(bool(v.get('program_fixes')) and 'build' not in v)")" = True ]; then
     for f in "$pkg"/program/llm.loom "$pkg"/program/*/llm.loom; do
@@ -987,7 +989,7 @@ while [ "$qi" -lt "${#queue[@]}" ]; do
   SA=(); SD=; SN=   # a "+s" step: the same step under the sampling setting (SA: the scripts' flag), its rows under out/sampled/ (SD)
   if [[ $kind == *+s* ]]; then
     kind=${kind/+s/}
-    case ${kind%%@*} in perf|c4|llama|llamac4|vllm|vllmc4|gufoperf|gufoc4|gufoc4d) ;;
+    case ${kind%%@*} in perf|c4|struct|llama|llamac4|vllm|vllmc4|gufoperf|gufoc4|gufoc4d) ;;
       *) echo "$s: +s (sampled rows) is a modifier of perf, c4, llama, llamac4, vllm, vllmc4, gufoperf, gufoc4 and gufoc4d"; res[$s]=ERROR; continue;; esac
     SN=$(samp_name)
     [ -n "$SN" ] || { echo "$s: no sampling setting (the card's options.sampling, or job \"sampling\")"; res[$s]=ERROR; continue; }
@@ -1102,6 +1104,12 @@ import json; r=json.loads(open('$out/${capture_kind}_${p1}_$sc.req.json').read()
       kill $lp1 $lp2 $lp3 2>/dev/null
       cp "$LOOM_SERVE_STATE/perf-$p1.log" "$out/servelog_$p1.log" 2>/dev/null   # heartbeat telemetry (--heartbeat_ms=N in serve_args)
       res[$s]="$(wc -l < "$out/probe_$p1.jsonl") requests";;
+    struct)
+      serve_alone "$p1" || { res[$s]=ERROR; continue; }
+      step "struct $p1${SN:+ (sampling $SN)}"
+      sf=${SD}struct_$p1.jsonl
+      (cd "$out" && "$T" "$here/.github/devlab/qwen4_specdec_ab/struct_bench.py" "$url" "$cardid" "$p1" ${SN:+--sampling "$SN"} --log "$sf") || { res[$s]=ERROR; continue; }
+      res[$s]=$(tail -1 "$out/$sf");;
     c4)
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "c4 $p1${SN:+ (sampling $SN)}"
