@@ -393,6 +393,13 @@
     "prefill.hc.dead_tile": true
    },
    "evidence": "Lane pfhc (qwen4-strix-pfhc), local Strix Halo 123 W, on top of prefill.hc.mix_tail + mix_tile128; bit-exact (kernel tests hc_dskt_512/4096, hc_klz128_256/512/4096 at atol 0; negcontrols hc_dskt_512_negcontrol and hc_klz128_256_negcontrol fail). Programs differ only in %huge prefill launches (78 post dsk -> dskt, 160 mix kl -> klz); decode and verify programs identical. HAL pf2k busy 338.5/341.6 -> 332.7/330.6 us/token, HC bucket 71.1 -> 64.1. Two sessions per build, perf.sh seed 7: pf1k 2717 -> 2736 (+0.7 %), pf2k 3020 -> 3074 (+1.8 %, separated), pf8k 3203 -> 3220 (+0.5 %), pf16k 3003 -> 3041 (+1.3 %, separated), pf32k 2861 -> 2888 (+0.9 %, separated); decode -0.9 %, decode_2k -0.8 %, decode_32k tie, c4 -0.6 % (identical decode programs: noise). R9700 not measured."
+  },
+  {
+   "when": {},
+   "set": {
+    "draft.gate.max_sessions": 32
+   },
+   "evidence": "Q4_K_M card (Qwen-Qwen4-35B-A3B-loom), local Strix Halo, hrx-loom 0.3.0, the card's chat preset: with more than 32 live sequences the drafted epochs corrupt output (64 identical-length chat prompts, greedy: 33 of 64 diverge from the same prompt alone at tokens 2-37, the token outside llama.cpp b1397's top 10; 33 concurrent: 9 of 33). draft_depth 0 at 64: only near-ties. With max_sessions 32 + pending_requests 64: consistency.py PASS at 4/32/64 (remaining differences near-ties, llama.cpp gap <= 1), all 64 of a 64-request burst complete (the loom-serve default queue of 32 refused 25-32 with HTTP 503); 400-token burst e2e aggregate 420.7 tok/s at 32, 421.7 at 64 (llama.cpp ROCm b1397 -np 32/64: 225.1 / 319.5); decode 96.3 -> 94.8, c4 200.1 -> 202.9 (one session each, noise). UD quants share the programs' drafting control; measured there before promotion (PR body)."
   }
  ]
 }

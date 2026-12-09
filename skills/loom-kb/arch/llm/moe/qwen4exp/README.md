@@ -73,6 +73,9 @@ pp1k 2112 -> 2479, pp2k 2294 -> 2700, pp8k 2494 -> 2940, pp32k 2172 -> 2665, MTP
   (`decode.gdn.ab_concurrent`). QSA decode: live-count score grid (`qsa.decode.chunk_listed`; the 1M grid launched 16k empty
   workgroups per layer), 8x unrolled index GEMV, gfx11 split selection, 64-wide indexer projections. Decode at 32k +12 %.
 - 4 streams: drafting stays on at reduced depth (`draft.gate.occ_depth` 1); fuller 8/16-token verify grids (`decode.mv.many_wg` 256).
+- More than 32 streams: drafted epochs with more live spans than the occupancy gate's 32 slots take the ungated full-depth shape and corrupt
+  output (Q4_K_M, Strix Halo; undrafted at 64 streams is correct). The preset caps live sequences at 32 and queues 64 more
+  (`draft.gate.max_sessions` 32), so 32 and 64 concurrent requests are correct and run at the 32-stream rate. Open: the full-depth >32-span path.
 - Q8_0 MTP sidecar with native Q6_K proposal rows on Strix Halo (`mtp.gguf_device` keeps the Q4_K_M head on the R9700, where
   the Q8_0 head was not A/B'd).
 Round 3 open: dense prefill GEMMs at 65-70 % of the WMMA rate; the fused decode HC mixer, packed tile attention and alpha/beta WMMA

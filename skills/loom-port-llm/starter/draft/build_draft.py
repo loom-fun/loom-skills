@@ -853,6 +853,12 @@ def card_execution(execution, draft):
     """model.json execution settings for the selected drafter (continuation stays at one epoch)."""
     execution = dict(execution)
     execution["draft_depth"] = int(draft.get("depth", 3))
+    # SPEC_MAX_SESSIONS (choice draft.gate.max_sessions): at most N live sequences, 2N more held in loom-serve's queue
+    cap = int(os.environ.get("SPEC_MAX_SESSIONS", "0") or 0)
+    if cap > 0:
+        assert cap <= GATE_SLOTS, f"SPEC_MAX_SESSIONS {cap} > the occupancy gate's {GATE_SLOTS} slots"
+        execution["max_sessions"] = cap
+        execution["pending_requests"] = 2 * cap
     return execution
 
 
