@@ -24,7 +24,7 @@ import shlex
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from card_lib import (DEFAULT_GPU, gpu_spec, bench_setup, power_limit_text, FEATURES, GATE_NAMES, GATES, GPUS, HF, LOOM_URL, METHOD, METRIC_KEYS, METRICS, SCHEMA_ID, SKILLS_URL,  # noqa: E402
+from card_lib import (DEFAULT_GPU, gpu_spec, bench_setup, power_limit_text, FEATURES, GATE_NAMES, GATES, GPUS, HF, LOOM_URL, METHOD, METRIC_KEYS, METRICS, OPTIONAL_METRICS, SCHEMA_ID, SKILLS_URL,  # noqa: E402
                       TIMED, PRELOAD_FLAG, preload_mode, card_gpus, card_metrics, derived_tags, beyond_context, gate_applies, generator_commit, gpu_context, gpu_memory, recorded_quick_start, serves,
                       gpu_view, has_results, has_runner, load_info, load_json, load_package, metric_applies, native_context, over_context,
                       package_facts, programs_sha256, require_valid, stale_metrics, with_gate_features, sampling_gate_failures, historical_xsj_gate, xsj_enabled,
@@ -41,7 +41,8 @@ ABOVE = "‡"   # a Loom value above its modeled ceiling
 STALE = "†"   # a Loom value measured on programs other than this repository's (card_lib.stale_metrics)
 LEMONADE_GPUS = ("strix-halo", "radeon-r9700", "gfx1201-16gb")   # the targets Lemonade's loom recipe maps a detected GPU to
 LEMONADE_INSTALL_URL = "https://lemonade-server.ai/docs/guide/install/"
-SHORT = {"decode": "decode", "decode_2k": "decode at 2k", "decode_32k": "decode at 32k", "streams4": "4 streams"}
+SHORT = {"decode": "decode", "decode_code": "code decode", "decode_math": "math decode", "decode_tool": "tool-call decode",
+         "decode_2k": "decode at 2k", "decode_32k": "decode at 32k", "streams4": "4 streams"}
 SHORT.update({SAMPLED[k]: f"{v}, sampled" for k, v in list(SHORT.items())})
 SAMPLED_LABEL = "recommended sampling"   # the label suffix of a sampled row (methodology rule 19); its greedy twin then reads "greedy"
 
@@ -818,6 +819,8 @@ def perf_section(L, info, facts, feats, d, g, here, ctx):
     table = []   # (key, label): a measured sampled row above its greedy twin, the twin then labelled greedy (methodology rule 19)
     for key, label in METRICS:
         sk = SAMPLED.get(key)
+        if key in OPTIONAL_METRICS and key not in rows and sk not in rows:
+            continue
         if sk in rows:
             table += [(sk, f"{label}, {SAMPLED_LABEL}"), (key, f"{label}, greedy")]
         else:

@@ -81,7 +81,9 @@ import requests
 
 from bench_common import acceptance_between, doc, long_prompt, perf_metrics, server_draft_counters, stream, thinking_extra
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # prompt_set.py beside this script, also when run by path (runpy)
-from prompt_set import DECODE_2K, ESSAY, PERF_2K_PROMPTS, PERF_PROMPT_SET, decode_2k_prompt, count_2k, decode_32k_prompt, row_label  # noqa: E402
+from prompt_set import (DECODE_2K, DECODE_CODE, DECODE_MATH, DECODE_TOOL, ESSAY, PERF_2K_PROMPTS, PERF_CODE_PROMPTS,  # noqa: E402
+                        PERF_MATH_PROMPTS, PERF_TOOL_PROMPTS, PERF_PROMPT_SET, decode_2k_prompt, decode_code_prompt,
+                        decode_math_prompt, decode_tool_prompt, count_2k, decode_32k_prompt, row_label)
 
 
 def decode_context_sizes(value):
@@ -117,6 +119,14 @@ ap.add_argument("--thinking", default="off", choices=["off", "on", "template"],
                 help="chat_template_kwargs.enable_thinking sent to BOTH engines (template: send nothing)")
 ap.add_argument("--prompts-2k", type=int, default=PERF_2K_PROMPTS, help="decode_2k prompts per run (default: prompt_set.PERF_2K_PROMPTS; "
                 "a slow model's job: fewer, methodology rule 5)")
+ap.add_argument("--prompts-code", type=int, default=PERF_CODE_PROMPTS, help="decode_code prompts per run (default: prompt_set.PERF_CODE_PROMPTS; 0 disables)")
+ap.add_argument("--prompts-math", type=int, default=PERF_MATH_PROMPTS, help="decode_math prompts per run (default: prompt_set.PERF_MATH_PROMPTS; 0 disables)")
+ap.add_argument("--prompts-tool", type=int, default=PERF_TOOL_PROMPTS, help="decode_tool prompts per run (default: prompt_set.PERF_TOOL_PROMPTS; 0 disables)")
+ap.add_argument("--decode-only", action="store_true", help="skip prefill rows (measure decode rows only, greedy or --sampling)")
+ap.add_argument("--code-only", action="store_true", help="measure decode_tps_code only (skip short essay, prefill, and other decode rows)")
+ap.add_argument("--math-only", action="store_true", help="measure decode_tps_math only (skip short essay, prefill, and other decode rows)")
+ap.add_argument("--tool-only", action="store_true", help="measure decode_tps_tool only (skip short essay, prefill, and other decode rows)")
+ap.add_argument("--structured-only", action="store_true", help="measure decode_tps_code, decode_tps_math, and decode_tps_tool only (no essay, prefill, or 2k)")
 ap.add_argument("--seed", default=None, help="the decode prompts' nonce (default: prompt_set.PERF_PROMPT_SET; clock: a fresh "
                 "clock nonce for every prompt); prefill prompts always carry a fresh clock nonce")
 ap.add_argument("--decode-32k-tokens", type=int, default=128, help="tokens generated after the 32k document (default 128)")
@@ -124,6 +134,19 @@ ap.add_argument("--sampling", default=None, help="decode under this sampling set
 a = ap.parse_args()
 if a.prompts_2k < 1:
     ap.error("--prompts-2k must be at least 1")
+if a.prompts_code < 0 or a.prompts_math < 0 or a.prompts_tool < 0:
+    ap.error("--prompts-code, --prompts-math and --prompts-tool must be non-negative")
+ONLY_FLAGS = [a.code_only, a.math_only, a.tool_only, a.structured_only]
+if sum(bool(x) for x in ONLY_FLAGS) > 1:
+    ap.error("choose at most one of --code-only, --math-only, --tool-only, --structured-only")
+if a.code_only and a.prompts_code < 1:
+    ap.error("--code-only requires --prompts-code >= 1")
+if a.math_only and a.prompts_math < 1:
+    ap.error("--math-only requires --prompts-math >= 1")
+if a.tool_only and a.prompts_tool < 1:
+    ap.error("--tool-only requires --prompts-tool >= 1")
+if any(ONLY_FLAGS) and (a.long or a.decode_ctx):
+    ap.error("--code-only/--math-only/--tool-only/--structured-only cannot be combined with --long or --decode-ctx")
 if a.sampling and not a.no_campaign:
     ap.error("--sampling measures card rows (decode_sampled ...), not campaign targets: add --no-campaign")
 SAMP = {}
@@ -149,14 +172,15 @@ class OverContext(Exception):
 LAST_CACHED = [None]   # the last request's reused prompt tokens: usage.prompt_tokens_details.cached_tokens, llama.cpp timings.cache_n (None: not reported)
 
 
-def run(content, max_tokens):
+def run(content, max_tokens, tools=None):
     """-> (prompt_tokens, prefill_tps, decode_tps, completion_tokens); raises OverContext on HTTP 400"""
     msgs = [{"role": "user", "content": content}]
+    extra = {**TH, "tools": tools} if tools else TH
     if a.kind in CLIENT_TIMED:
-        s = stream(U, M, msgs, max_tokens, extra=TH)
+        s = stream(U, M, msgs, max_tokens, extra=extra)
         status, error = s["status"], s.get("error")
     else:
-        r = requests.post(U + "/v1/chat/completions", headers=H, json={"messages": msgs, "max_tokens": max_tokens, "temperature": 0, "cache_prompt": False, **TH})
+        r = requests.post(U + "/v1/chat/completions", headers=H, json={"messages": msgs, "max_tokens": max_tokens, "temperature": 0, "cache_prompt": False, **extra})
         status, error = r.status_code, r.text[:300]
     if status == 400:
         raise OverContext(error)
@@ -164,7 +188,12 @@ def run(content, max_tokens):
         raise RuntimeError(f"HTTP {status}: {error}")
     if a.kind in CLIENT_TIMED:
         LAST_CACHED[0] = s.get("cached_tokens")
-        return s["prompt_tokens"], s["prompt_tokens"] / s["ttft"], s["decode_tps"], s["tokens"]
+        dtps = s["decode_tps"]
+        # Pure tool-only completions have no leading text TTFT: fall back conservatively to tokens / total wall time (never an inflated rate).
+        if tools and dtps is None and s.get("finish") == "tool_calls" and s["tokens"] > 1 and (s.get("total") or 0) > 0:
+            dtps = s["tokens"] / s["total"]
+        pf_tps = s["prompt_tokens"] / s["ttft"] if s.get("ttft") else None
+        return s["prompt_tokens"], pf_tps, dtps, s["tokens"]
     d = r.json()
     t = d["timings"]
     LAST_CACHED[0] = t.get("cache_n")   # llama.cpp: the prompt tokens its cache served
@@ -183,14 +212,14 @@ out["prompt_set"] = "clock" if CLOCK else row_label(a.seed or PERF_PROMPT_SET, a
 out["warmup_decode_tps"] = round(run(f"[warm-up {nonce}] " + ESSAY, 300)[2], 2)
 
 
-def decode(key, content, max_tokens):
+def decode(key, content, max_tokens, tools=None):
     """A timed decode request -> its decode tok/s, or None when it generated fewer than max_tokens // 2 tokens twice
     (the second time with another nonce); out["completion_tokens"][key]: the tokens of each attempt;
     out["acceptance"][key]: the drafted-token acceptance of the request that counted (Loom)."""
     for attempt in range(2):
         prompt = content if attempt == 0 else f"[retry {time.time() if CLOCK else nonce}] " + content
         before = server_draft_counters(U) if a.kind == "loom" else {}
-        prompt_tokens, _, dtps, n = run(prompt, max_tokens)
+        prompt_tokens, _, dtps, n = run(prompt, max_tokens, tools=tools)
         cached = LAST_CACHED[0]
         if cached is not None:
             out.setdefault("cached_tokens", {}).setdefault(key, []).append(cached)
@@ -271,7 +300,7 @@ if a.decode_ctx:
         print(k, out[k], flush=True)
 elif a.long:
     out["prefill_long"], out["nonce"], out["prefill_nonce"] = [], nonce, pnonce
-    for n in () if a.sampling else (8000, 16000, 32000):   # a sampled row: decode only (prefill does not sample)
+    for n in () if (a.sampling or a.decode_only) else (8000, 16000, 32000):   # a sampled/decode-only row: decode only (prefill does not sample)
         k = f"prefill_{n}"
         tag = lambda i: pnonce if i == 0 else f"{pnonce}.{i}"
         reps = a.repeat_rows if n == 8000 else 1
@@ -291,11 +320,48 @@ elif a.long:
                                          lambda c: decode("decode_tps_32k", c, a.decode_32k_tokens))
     if out["decode_tps_32k"] is not None:
         out["decode_tps_32k"] = round(out["decode_tps_32k"], 2)
+elif any(ONLY_FLAGS):
+    if (a.code_only or a.structured_only) and a.prompts_code > 0:
+        out["decode_tps_code"] = repeats("decode_tps_code", "decode_code",
+                                         lambda i: decode_code_prompt(i % len(DECODE_CODE), nonce if i < len(DECODE_CODE) else f"{nonce}.{i // len(DECODE_CODE)}"),
+                                         lambda c: decode("decode_tps_code", c, 300), a.prompts_code)
+        if out["decode_tps_code"] is not None:
+            out["decode_tps_code"] = round(out["decode_tps_code"], 2)
+    if (a.math_only or a.structured_only) and a.prompts_math > 0:
+        out["decode_tps_math"] = repeats("decode_tps_math", "decode_math",
+                                         lambda i: decode_math_prompt(i % len(DECODE_MATH), nonce if i < len(DECODE_MATH) else f"{nonce}.{i // len(DECODE_MATH)}"),
+                                         lambda c: decode("decode_tps_math", c, 300), a.prompts_math)
+        if out["decode_tps_math"] is not None:
+            out["decode_tps_math"] = round(out["decode_tps_math"], 2)
+    if (a.tool_only or a.structured_only) and a.prompts_tool > 0:
+        out["decode_tps_tool"] = repeats("decode_tps_tool", "decode_tool",
+                                         lambda i: decode_tool_prompt(i % len(DECODE_TOOL), nonce if i < len(DECODE_TOOL) else f"{nonce}.{i // len(DECODE_TOOL)}"),
+                                         lambda ct: decode("decode_tps_tool", ct[0], 300, tools=ct[1]), a.prompts_tool)
+        if out["decode_tps_tool"] is not None:
+            out["decode_tps_tool"] = round(out["decode_tps_tool"], 2)
 else:
     out["decode_tps"] = decode("decode_tps", ESSAY, 300)
-    if not a.sampling:
+    if a.prompts_code > 0:
+        out["decode_tps_code"] = repeats("decode_tps_code", "decode_code",
+                                         lambda i: decode_code_prompt(i % len(DECODE_CODE), nonce if i < len(DECODE_CODE) else f"{nonce}.{i // len(DECODE_CODE)}"),
+                                         lambda c: decode("decode_tps_code", c, 300), a.prompts_code)
+        if out["decode_tps_code"] is not None:
+            out["decode_tps_code"] = round(out["decode_tps_code"], 2)
+    if a.prompts_math > 0:
+        out["decode_tps_math"] = repeats("decode_tps_math", "decode_math",
+                                         lambda i: decode_math_prompt(i % len(DECODE_MATH), nonce if i < len(DECODE_MATH) else f"{nonce}.{i // len(DECODE_MATH)}"),
+                                         lambda c: decode("decode_tps_math", c, 300), a.prompts_math)
+        if out["decode_tps_math"] is not None:
+            out["decode_tps_math"] = round(out["decode_tps_math"], 2)
+    if a.prompts_tool > 0:
+        out["decode_tps_tool"] = repeats("decode_tps_tool", "decode_tool",
+                                         lambda i: decode_tool_prompt(i % len(DECODE_TOOL), nonce if i < len(DECODE_TOOL) else f"{nonce}.{i // len(DECODE_TOOL)}"),
+                                         lambda ct: decode("decode_tps_tool", ct[0], 300, tools=ct[1]), a.prompts_tool)
+        if out["decode_tps_tool"] is not None:
+            out["decode_tps_tool"] = round(out["decode_tps_tool"], 2)
+    if not (a.sampling or a.decode_only):
         out["prefill"] = []
-    for n in () if a.sampling else (1000, 2000):  # short prefills are noisy (scheduling, clocks): median of a.repeats fresh-nonce runs
+    for n in () if (a.sampling or a.decode_only) else (1000, 2000):  # short prefills are noisy (scheduling, clocks): median of a.repeats fresh-nonce runs
         # n and a random number in the tag: doc(1000) is a byte prefix of doc(2000), so no two prompts share a cacheable prefix
         samples = [run(f"[{pnonce} {n} {i} {random.random()}] Summarize this documentation in one sentence.\n\n" + doc(n), 4) for i in range(a.repeats)]
         pps = sorted(x[1] for x in samples)

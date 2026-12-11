@@ -1042,6 +1042,55 @@ py "$C/make_info.py" gates "$F/evidence/gates.json" "${SRC[@]}" --source-kind de
   && ! py "$C/make_info.py" gates "$F/evidence/gates.json" "${SRC[@]}" --note "compare" -o "$tmp/gnote_bad.json" 2>/dev/null \
   && echo "OK   gate note: shown once in the gate's result cell with its link, kept by --from-info; bad notes refused" \
   || { echo "FAIL gate note: not shown, not kept or a bad note accepted"; bad=1; }
+# decode_code / decode_math / decode_tool + sampled twins: ingested by make_info.py perf, validated, given margins, rendered above greedy twins
+rm -rf "$tmp/coderow"; cp -r "$F/pkg" "$tmp/coderow"
+py - "$tmp/coderow" <<'PYEOF'
+import json, os, sys
+d = sys.argv[1]
+g_loom = [
+    {"label": "c", "kind": "loom", "prompt_set": "p4", "decode_tps": 90.0, "decode_tps_code": 105.0, "decode_tps_math": 140.0, "decode_tps_tool": 160.0, "decode_tps_2k": 85.0,
+     "acceptance": {"decode_tps": 0.60, "decode_tps_code": 0.72, "decode_tps_math": 0.80, "decode_tps_tool": 0.85, "decode_tps_2k": 0.58},
+     "prefill": [{"prompt_tokens": 1100, "prefill_tps": 3000.0}, {"prompt_tokens": 2200, "prefill_tps": 3500.0}]},
+    {"session_end": "c"},
+]
+s_loom = [
+    {"label": "cs", "kind": "loom", "prompt_set": "p4", "sampling": "t1_p0.95_k20", "decode_tps": 80.0, "decode_tps_code": 95.0, "decode_tps_math": 120.0, "decode_tps_tool": 150.0, "decode_tps_2k": 75.0,
+     "acceptance": {"decode_tps": 0.48, "decode_tps_code": 0.62, "decode_tps_math": 0.70, "decode_tps_tool": 0.78, "decode_tps_2k": 0.45}},
+    {"session_end": "c"},
+]
+g_llama = [
+    {"label": "l", "kind": "llama", "prompt_set": "p4", "decode_tps": 50.0, "decode_tps_code": 60.0, "decode_tps_math": 70.0, "decode_tps_tool": 80.0, "decode_tps_2k": 48.0,
+     "prefill": [{"prompt_tokens": 1100, "prefill_tps": 1000.0}, {"prompt_tokens": 2200, "prefill_tps": 1100.0}]},
+    {"session_end": "l"},
+]
+s_llama = [
+    {"label": "ls", "kind": "llama", "prompt_set": "p4", "sampling": "t1_p0.95_k20", "decode_tps": 45.0, "decode_tps_code": 55.0, "decode_tps_math": 60.0, "decode_tps_tool": 75.0, "decode_tps_2k": 42.0},
+    {"session_end": "l"},
+]
+for name, rows in [("gl.jsonl", g_loom), ("sl.jsonl", s_loom), ("gb.jsonl", g_llama), ("sb.jsonl", s_llama)]:
+    open(os.path.join(d, name), "w").write("\n".join(json.dumps(r) for r in rows) + "\n")
+PYEOF
+py "$C/make_info.py" perf --loom-jsonl "$tmp/coderow/gl.jsonl" --loom-jsonl-sampled "$tmp/coderow/sl.jsonl" \
+  --llama-jsonl "$tmp/coderow/gb.jsonl" --llama-jsonl-sampled "$tmp/coderow/sb.jsonl" \
+  --package "$F/pkg" --source-kind devlab --run 4001 --device "$F/evidence/device.json" --hrx-loom "$F/evidence/hrx_loom.json" \
+  --baseline-version b1397 --date 2026-12-08 -o "$tmp/coderow/perf.json" 2>/dev/null \
+  && py "$C/make_info.py" build "$tmp/coderow" --repo loom-fun/ggml-org-Flint-loom --generator-commit $GEN --memory-bytes 67000000000 \
+       --output flint --evidence "$tmp/coderow/perf.json" "$tmp/gates.json" "$F/evidence/roofline.json" -o "$tmp/coderow/info.json" 2>/dev/null \
+  && py "$C/render_card.py" "$tmp/coderow" >/dev/null 2>&1 \
+  && py -c "import sys; sys.path.insert(0, sys.argv[1]); import card_lib as c
+info = c.load_json(sys.argv[2] + '/info.json')
+assert c.validate(info) == [], c.validate(info)
+rd = open(sys.argv[2] + '/README.md').read()
+for label, s_val, s_m, g_val, g_m in [
+    ('code prompt', '95.0', '+73 %', '105.0', '+75 %'),
+    ('math prompt', '120.0', '+100 %', '140.0', '+100 %'),
+    ('tool-call prompt', '150.0', '+100 %', '160.0', '+100 %'),
+]:
+    assert f'| decode tok/s, {label}, recommended sampling | {s_val} | {s_m} |' in rd, (label, rd)
+    assert f'| decode tok/s, {label}, greedy | {g_val} | {g_m} |' in rd, (label, rd)
+    assert rd.index(f'{label}, recommended sampling') < rd.index(f'{label}, greedy')" "$C" "$tmp/coderow" \
+  && echo "OK   structured rows: decode_code, decode_math, decode_tool + sampled twins validate and render with margins" \
+  || { echo "FAIL structured rows: validation, margin or rendering mismatch"; bad=1; }
 # loom-dev's summarize_info.py (the website's reader, vendored in contract/ with its source commit) reads the golden cards
 py "$here/contract/run_contract.py" >"$tmp/contract.log" 2>&1 \
   && echo "OK   contract: loom-dev summarize_info.py reads the golden loom-card/2 and loom-card/3 cards ($(grep -c '^OK' "$tmp/contract.log") checks)" \
