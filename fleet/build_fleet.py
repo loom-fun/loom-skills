@@ -26,6 +26,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import gguf_stub  # noqa: E402
+import policy_names  # noqa: E402
 import preflight  # noqa: E402
 
 MEMORY_GIB = "4096"   # never the build machine's RAM: with context and pool given, the budget only has to not clamp them
@@ -247,8 +248,16 @@ def main():
             shutil.rmtree(tmp, ignore_errors=True)
         shutil.rmtree(os.path.join(out, "_work"), ignore_errors=True) if not a.keep_work else None
     wall = time.time() - t0
+    # a program naming a policy file outside its set's data fails to load that component (policy_names.py); reported, not a build failure
+    policies = {s: policy_names.unresolved(os.path.join(out, s)) for s in slugs
+                if s not in fails and s not in skipped and os.path.isfile(os.path.join(out, s, "model.json"))}
+    policies = {s: v for s, v in policies.items() if v}
+    for s, v in sorted(policies.items()):
+        for b in v:
+            print("POLICY", s, *b, flush=True)
     json.dump({"ref": ref, "rdna4": a.rdna4, "jobs": a.jobs, "wall_s": round(wall, 1), "cpu_s": round(sum(res.values()), 1),
-               "models": res, "failures": fails, "skipped": skipped}, open(os.path.join(out, "summary.json"), "w"), indent=1)
+               "models": res, "failures": fails, "skipped": skipped, "unresolved_policies": policies},
+              open(os.path.join(out, "summary.json"), "w"), indent=1)
     # a build that reported success must have left programs and a model.json (a failed one leaves only build.log)
     for s in slugs:
         if s not in fails and s not in skipped and not has_output(os.path.join(out, s)):
