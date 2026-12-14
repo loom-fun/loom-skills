@@ -1779,7 +1779,7 @@
     "context_capacity": 65536,
     "rows": 4
    },
-   "note": "hrx-loom 0.3.0 (fixes the 0.2.0 memlock failure: default file mode serves on the stock 8 MiB memlock), GTT raised to 24 GiB (amd-ttm --set 24). The Strix Halo package's programs with the four flash2_far prefill-attention kernels split from 768- to 512-lane workgroups (starter/ink_far_wg512.py): at 230-236 VGPRs a 768-lane workgroup needs 6 waves per SIMD and gfx1150's 1024-VGPR file admits 4. test_9070xt.py at --memory_bytes=25000000000: 70656 completes, 71680 and 73728 drop the connection, 81920+ refused (HTTP 503); 65536 with 4 rows confirmed on a fresh server (65408 tokens in 104 s). 23e9 refuses every request (insufficient completion capacity). The package's presets set cache_target_bytes 0: with the default 2 GiB automatic caches the parameters are evicted after long prefills at this budget (registration failed, HTTP 503 until restart). llama.cpp ROCm b1394 runs this model's flash attention on the CPU on gfx1150 (its log: missing support), hence its low prefill. Agent gates fail only the tool-JSON serialization check (the hand-written Inkling control program does not canonicalize tool definitions; the Strix Halo card's gates predate the check).",
+   "note": "hrx-loom 0.3.0 (fixes the 0.2.0 memlock failure: default file mode serves on the stock 8 MiB memlock), GTT raised to 24 GiB (amd-ttm --set 24). The Strix Halo package's programs with the four flash2_far prefill-attention kernels split from 768- to 512-lane workgroups (starter/ink_far_wg512.py): at 230-236 VGPRs a 768-lane workgroup needs 6 waves per SIMD and gfx1150's 1024-VGPR file admits 4. test_9070xt.py at --memory_bytes=25000000000: 70656 completes, 71680 and 73728 drop the connection, 81920+ refused (HTTP 503); 65536 with 4 rows confirmed on a fresh server (65408 tokens in 104 s). 23e9 refuses every request (insufficient completion capacity). The package's presets set cache_target_bytes 0: with the default 2 GiB automatic caches the parameters are evicted after long prefills at this budget (registration failed, HTTP 503 until restart). llama.cpp ROCm b1394 runs this model's flash attention on the CPU on gfx1150 (its log: missing support), hence its low prefill. control.loom also carries the starter's tool-JSON canonicalizer (starter/ink_tool_canon.py), which the agent gates' serialization check needs.",
    "evidence": [
     {
      "evidence": "loom-card-evidence/2",
@@ -1798,20 +1798,64 @@
         "decode": {
          "acceptance": 0.72,
          "baseline": 10.0,
+         "baseline_from": {
+          "date": "2026-12-14",
+          "source": {
+           "device": {
+            "cpu": "AMD Ryzen AI 9 HX 375 w/ Radeon 890M (HP OmniBook Ultra 14, 32 GB LPDDR5X-7500; local machine hp-omni-1, not a DevLab runner)",
+            "gpu": "AMD Radeon 890M Graphics (gfx1150)",
+            "os": "Ubuntu 26.04.1 LTS, Linux 7.0.0-48-generic"
+           },
+           "hrx_loom": {
+            "artifact_id": null,
+            "branch": "v0.3.0",
+            "hrx_loom": "0.3.0",
+            "hrx_system_sha": "e2c41a720363911c04606ce0f4417e2d55630352",
+            "source": "pypi",
+            "wheel_sha256": "6252bb0df262351175bdb2c4aaca22ffa63d80d791659aa4d2fa5c92a0af426f"
+           },
+           "kind": "machine",
+           "run": null,
+           "url": null
+          }
+         },
          "baseline_runs": [
           10.02,
           10.0,
           10.05
          ],
-         "loom": 27.3,
+         "loom": 27.2,
          "loom_runs": [
-          27.4,
-          27.24
+          27.29,
+          27.2,
+          27.25
          ]
         },
         "decode_2k": {
          "acceptance": 0.68,
          "baseline": 14.8,
+         "baseline_from": {
+          "date": "2026-12-14",
+          "prompt_set": "p4",
+          "source": {
+           "device": {
+            "cpu": "AMD Ryzen AI 9 HX 375 w/ Radeon 890M (HP OmniBook Ultra 14, 32 GB LPDDR5X-7500; local machine hp-omni-1, not a DevLab runner)",
+            "gpu": "AMD Radeon 890M Graphics (gfx1150)",
+            "os": "Ubuntu 26.04.1 LTS, Linux 7.0.0-48-generic"
+           },
+           "hrx_loom": {
+            "artifact_id": null,
+            "branch": "v0.3.0",
+            "hrx_loom": "0.3.0",
+            "hrx_system_sha": "e2c41a720363911c04606ce0f4417e2d55630352",
+            "source": "pypi",
+            "wheel_sha256": "6252bb0df262351175bdb2c4aaca22ffa63d80d791659aa4d2fa5c92a0af426f"
+           },
+           "kind": "machine",
+           "run": null,
+           "url": null
+          }
+         },
          "baseline_runs": [
           14.739999999999998,
           14.83,
@@ -1819,95 +1863,225 @@
          ],
          "loom": 22.7,
          "loom_runs": [
-          22.795,
-          22.66
+          22.84,
+          22.73,
+          22.64
          ]
         },
         "decode_32k": {
          "acceptance": 0.629,
          "baseline": 10.5,
+         "baseline_from": {
+          "date": "2026-12-14",
+          "prompt_set": "p4",
+          "source": {
+           "device": {
+            "cpu": "AMD Ryzen AI 9 HX 375 w/ Radeon 890M (HP OmniBook Ultra 14, 32 GB LPDDR5X-7500; local machine hp-omni-1, not a DevLab runner)",
+            "gpu": "AMD Radeon 890M Graphics (gfx1150)",
+            "os": "Ubuntu 26.04.1 LTS, Linux 7.0.0-48-generic"
+           },
+           "hrx_loom": {
+            "artifact_id": null,
+            "branch": "v0.3.0",
+            "hrx_loom": "0.3.0",
+            "hrx_system_sha": "e2c41a720363911c04606ce0f4417e2d55630352",
+            "source": "pypi",
+            "wheel_sha256": "6252bb0df262351175bdb2c4aaca22ffa63d80d791659aa4d2fa5c92a0af426f"
+           },
+           "kind": "machine",
+           "run": null,
+           "url": null
+          }
+         },
          "baseline_runs": [
           10.52,
           10.54,
           10.5
          ],
-         "loom": 19.7,
+         "loom": 19.8,
          "loom_runs": [
-          18.95,
-          19.69,
-          19.79
+          19.68,
+          19.83,
+          19.82
          ]
         },
         "prefill_16k": {
          "baseline": 159.7,
+         "baseline_from": {
+          "date": "2026-12-14",
+          "source": {
+           "device": {
+            "cpu": "AMD Ryzen AI 9 HX 375 w/ Radeon 890M (HP OmniBook Ultra 14, 32 GB LPDDR5X-7500; local machine hp-omni-1, not a DevLab runner)",
+            "gpu": "AMD Radeon 890M Graphics (gfx1150)",
+            "os": "Ubuntu 26.04.1 LTS, Linux 7.0.0-48-generic"
+           },
+           "hrx_loom": {
+            "artifact_id": null,
+            "branch": "v0.3.0",
+            "hrx_loom": "0.3.0",
+            "hrx_system_sha": "e2c41a720363911c04606ce0f4417e2d55630352",
+            "source": "pypi",
+            "wheel_sha256": "6252bb0df262351175bdb2c4aaca22ffa63d80d791659aa4d2fa5c92a0af426f"
+           },
+           "kind": "machine",
+           "run": null,
+           "url": null
+          }
+         },
          "baseline_runs": [
           159.9,
           159.7,
           159.7
          ],
-         "loom": 798.3,
+         "loom": 788.6,
          "loom_runs": [
-          830.3,
-          798.3,
-          789.3
+          803.6,
+          787.8,
+          788.6
          ]
         },
         "prefill_1k": {
          "baseline": 179.7,
+         "baseline_from": {
+          "date": "2026-12-14",
+          "source": {
+           "device": {
+            "cpu": "AMD Ryzen AI 9 HX 375 w/ Radeon 890M (HP OmniBook Ultra 14, 32 GB LPDDR5X-7500; local machine hp-omni-1, not a DevLab runner)",
+            "gpu": "AMD Radeon 890M Graphics (gfx1150)",
+            "os": "Ubuntu 26.04.1 LTS, Linux 7.0.0-48-generic"
+           },
+           "hrx_loom": {
+            "artifact_id": null,
+            "branch": "v0.3.0",
+            "hrx_loom": "0.3.0",
+            "hrx_system_sha": "e2c41a720363911c04606ce0f4417e2d55630352",
+            "source": "pypi",
+            "wheel_sha256": "6252bb0df262351175bdb2c4aaca22ffa63d80d791659aa4d2fa5c92a0af426f"
+           },
+           "kind": "machine",
+           "run": null,
+           "url": null
+          }
+         },
          "baseline_runs": [
           179.7,
           179.7,
           179.5
          ],
-         "loom": 768.0,
+         "loom": 807.1,
          "loom_runs": [
-          787.9,
-          748.2
+          800.6,
+          813.6,
+          807.1
          ]
         },
         "prefill_2k": {
          "baseline": 188.3,
+         "baseline_from": {
+          "date": "2026-12-14",
+          "source": {
+           "device": {
+            "cpu": "AMD Ryzen AI 9 HX 375 w/ Radeon 890M (HP OmniBook Ultra 14, 32 GB LPDDR5X-7500; local machine hp-omni-1, not a DevLab runner)",
+            "gpu": "AMD Radeon 890M Graphics (gfx1150)",
+            "os": "Ubuntu 26.04.1 LTS, Linux 7.0.0-48-generic"
+           },
+           "hrx_loom": {
+            "artifact_id": null,
+            "branch": "v0.3.0",
+            "hrx_loom": "0.3.0",
+            "hrx_system_sha": "e2c41a720363911c04606ce0f4417e2d55630352",
+            "source": "pypi",
+            "wheel_sha256": "6252bb0df262351175bdb2c4aaca22ffa63d80d791659aa4d2fa5c92a0af426f"
+           },
+           "kind": "machine",
+           "run": null,
+           "url": null
+          }
+         },
          "baseline_runs": [
           188.0,
           188.3,
           188.6
          ],
-         "loom": 786.8,
+         "loom": 813.6,
          "loom_runs": [
-          801.4,
-          772.2
+          814.5,
+          813.6,
+          803.3
          ]
         },
         "prefill_32k": {
          "baseline": 106.3,
+         "baseline_from": {
+          "date": "2026-12-14",
+          "source": {
+           "device": {
+            "cpu": "AMD Ryzen AI 9 HX 375 w/ Radeon 890M (HP OmniBook Ultra 14, 32 GB LPDDR5X-7500; local machine hp-omni-1, not a DevLab runner)",
+            "gpu": "AMD Radeon 890M Graphics (gfx1150)",
+            "os": "Ubuntu 26.04.1 LTS, Linux 7.0.0-48-generic"
+           },
+           "hrx_loom": {
+            "artifact_id": null,
+            "branch": "v0.3.0",
+            "hrx_loom": "0.3.0",
+            "hrx_system_sha": "e2c41a720363911c04606ce0f4417e2d55630352",
+            "source": "pypi",
+            "wheel_sha256": "6252bb0df262351175bdb2c4aaca22ffa63d80d791659aa4d2fa5c92a0af426f"
+           },
+           "kind": "machine",
+           "run": null,
+           "url": null
+          }
+         },
          "baseline_runs": [
           106.3,
           106.2,
           106.3
          ],
-         "loom": 713.2,
+         "loom": 705.5,
          "loom_runs": [
-          734.8,
-          713.2,
-          705.5
+          714.3,
+          705.5,
+          704.7
          ]
         },
         "prefill_8k": {
          "baseline": 183.9,
+         "baseline_from": {
+          "date": "2026-12-14",
+          "source": {
+           "device": {
+            "cpu": "AMD Ryzen AI 9 HX 375 w/ Radeon 890M (HP OmniBook Ultra 14, 32 GB LPDDR5X-7500; local machine hp-omni-1, not a DevLab runner)",
+            "gpu": "AMD Radeon 890M Graphics (gfx1150)",
+            "os": "Ubuntu 26.04.1 LTS, Linux 7.0.0-48-generic"
+           },
+           "hrx_loom": {
+            "artifact_id": null,
+            "branch": "v0.3.0",
+            "hrx_loom": "0.3.0",
+            "hrx_system_sha": "e2c41a720363911c04606ce0f4417e2d55630352",
+            "source": "pypi",
+            "wheel_sha256": "6252bb0df262351175bdb2c4aaca22ffa63d80d791659aa4d2fa5c92a0af426f"
+           },
+           "kind": "machine",
+           "run": null,
+           "url": null
+          }
+         },
          "baseline_runs": [
           183.9,
           183.9,
           183.8
          ],
-         "loom": 825.7,
+         "loom": 811.7,
          "loom_runs": [
-          852.2,
-          825.7,
-          808.5
+          829.3,
+          808.1,
+          811.7
          ]
         },
         "streams4": {
-         "acceptance": 0.592,
+         "acceptance": 0.576,
          "baseline": 22.7,
          "baseline_alternative": {
           "baseline": 19.7,
@@ -1919,22 +2093,43 @@
           "drafting": "drafted"
          },
          "baseline_drafting": "undrafted",
+         "baseline_from": {
+          "date": "2026-12-14",
+          "source": {
+           "device": {
+            "cpu": "AMD Ryzen AI 9 HX 375 w/ Radeon 890M (HP OmniBook Ultra 14, 32 GB LPDDR5X-7500; local machine hp-omni-1, not a DevLab runner)",
+            "gpu": "AMD Radeon 890M Graphics (gfx1150)",
+            "os": "Ubuntu 26.04.1 LTS, Linux 7.0.0-48-generic"
+           },
+           "hrx_loom": {
+            "artifact_id": null,
+            "branch": "v0.3.0",
+            "hrx_loom": "0.3.0",
+            "hrx_system_sha": "e2c41a720363911c04606ce0f4417e2d55630352",
+            "source": "pypi",
+            "wheel_sha256": "6252bb0df262351175bdb2c4aaca22ffa63d80d791659aa4d2fa5c92a0af426f"
+           },
+           "kind": "machine",
+           "run": null,
+           "url": null
+          }
+         },
          "baseline_runs": [
           22.7,
           22.8,
           22.7
          ],
-         "loom": 42.9,
+         "loom": 41.8,
          "loom_drafted": true,
          "loom_load": "preset",
          "loom_runs": [
-          42.9,
-          43.0,
-          42.2
+          43.2,
+          41.4,
+          41.8
          ]
         }
        },
-       "programs_sha256": "5183eaa95a951c05705babe23d288c0a1c389c28195ae05ff513bf925a4efa16",
+       "programs_sha256": "902f0c45a6fef7a12aeda207322dcbdd89ef619964a6b4fd3bf65cd21fa380d1",
        "prompt_set": "p4",
        "runs": {
         "decode_prefill": 3,
@@ -1971,7 +2166,7 @@
        "detail": null,
        "level": "dev",
        "name": "consistency",
-       "programs_sha256": "5183eaa95a951c05705babe23d288c0a1c389c28195ae05ff513bf925a4efa16",
+       "programs_sha256": "902f0c45a6fef7a12aeda207322dcbdd89ef619964a6b4fd3bf65cd21fa380d1",
        "source": {
         "device": {
          "cpu": "AMD Ryzen AI 9 HX 375 w/ Radeon 890M (HP OmniBook Ultra 14, 32 GB LPDDR5X-7500; local machine hp-omni-1, not a DevLab runner)",
@@ -1991,13 +2186,13 @@
         "url": null
        },
        "status": "pass",
-       "time": "2026-12-14T13:49:55"
+       "time": "2026-12-14T14:36:30"
       },
       {
        "detail": null,
        "level": "dev",
        "name": "spec",
-       "programs_sha256": "5183eaa95a951c05705babe23d288c0a1c389c28195ae05ff513bf925a4efa16",
+       "programs_sha256": "902f0c45a6fef7a12aeda207322dcbdd89ef619964a6b4fd3bf65cd21fa380d1",
        "source": {
         "device": {
          "cpu": "AMD Ryzen AI 9 HX 375 w/ Radeon 890M (HP OmniBook Ultra 14, 32 GB LPDDR5X-7500; local machine hp-omni-1, not a DevLab runner)",
@@ -2017,17 +2212,13 @@
         "url": null
        },
        "status": "pass",
-       "time": "2026-12-14T13:49:55"
+       "time": "2026-12-14T14:36:30"
       },
       {
-       "detail": "serialization check",
+       "detail": null,
        "level": "dev",
        "name": "agent",
-       "note": {
-        "text": "Fails only the tool-JSON serialization check: the hand-written Inkling control program does not canonicalize tool definitions (ASCII-escaped JSON tokenizes differently); calls, history reuse and golden (near-ties) pass.",
-        "url": null
-       },
-       "programs_sha256": "5183eaa95a951c05705babe23d288c0a1c389c28195ae05ff513bf925a4efa16",
+       "programs_sha256": "902f0c45a6fef7a12aeda207322dcbdd89ef619964a6b4fd3bf65cd21fa380d1",
        "source": {
         "device": {
          "cpu": "AMD Ryzen AI 9 HX 375 w/ Radeon 890M (HP OmniBook Ultra 14, 32 GB LPDDR5X-7500; local machine hp-omni-1, not a DevLab runner)",
@@ -2046,18 +2237,14 @@
         "run": null,
         "url": null
        },
-       "status": "fail",
-       "time": "2026-12-14T13:49:55"
+       "status": "pass",
+       "time": "2026-12-14T14:36:30"
       },
       {
-       "detail": "serialization check",
+       "detail": null,
        "level": "dev",
        "name": "agent_think_off",
-       "note": {
-        "text": "Fails only the tool-JSON serialization check: the hand-written Inkling control program does not canonicalize tool definitions (ASCII-escaped JSON tokenizes differently); calls, history reuse and golden (near-ties) pass.",
-        "url": null
-       },
-       "programs_sha256": "5183eaa95a951c05705babe23d288c0a1c389c28195ae05ff513bf925a4efa16",
+       "programs_sha256": "902f0c45a6fef7a12aeda207322dcbdd89ef619964a6b4fd3bf65cd21fa380d1",
        "source": {
         "device": {
          "cpu": "AMD Ryzen AI 9 HX 375 w/ Radeon 890M (HP OmniBook Ultra 14, 32 GB LPDDR5X-7500; local machine hp-omni-1, not a DevLab runner)",
@@ -2076,14 +2263,14 @@
         "run": null,
         "url": null
        },
-       "status": "fail",
-       "time": "2026-12-14T13:49:55"
+       "status": "pass",
+       "time": "2026-12-14T14:36:30"
       },
       {
        "detail": null,
        "level": "dev",
        "name": "golden",
-       "programs_sha256": "5183eaa95a951c05705babe23d288c0a1c389c28195ae05ff513bf925a4efa16",
+       "programs_sha256": "902f0c45a6fef7a12aeda207322dcbdd89ef619964a6b4fd3bf65cd21fa380d1",
        "source": {
         "device": {
          "cpu": "AMD Ryzen AI 9 HX 375 w/ Radeon 890M (HP OmniBook Ultra 14, 32 GB LPDDR5X-7500; local machine hp-omni-1, not a DevLab runner)",
@@ -2103,13 +2290,13 @@
         "url": null
        },
        "status": "pass",
-       "time": "2026-12-14T13:49:55"
+       "time": "2026-12-14T14:36:30"
       },
       {
        "detail": null,
        "level": "dev",
        "name": "compare",
-       "programs_sha256": "5183eaa95a951c05705babe23d288c0a1c389c28195ae05ff513bf925a4efa16",
+       "programs_sha256": "902f0c45a6fef7a12aeda207322dcbdd89ef619964a6b4fd3bf65cd21fa380d1",
        "source": {
         "device": {
          "cpu": "AMD Ryzen AI 9 HX 375 w/ Radeon 890M (HP OmniBook Ultra 14, 32 GB LPDDR5X-7500; local machine hp-omni-1, not a DevLab runner)",
@@ -2129,13 +2316,13 @@
         "url": null
        },
        "status": "pass",
-       "time": "2026-12-14T13:49:55"
+       "time": "2026-12-14T14:36:30"
       },
       {
        "detail": null,
        "level": "dev",
        "name": "vision",
-       "programs_sha256": "5183eaa95a951c05705babe23d288c0a1c389c28195ae05ff513bf925a4efa16",
+       "programs_sha256": "902f0c45a6fef7a12aeda207322dcbdd89ef619964a6b4fd3bf65cd21fa380d1",
        "source": {
         "device": {
          "cpu": "AMD Ryzen AI 9 HX 375 w/ Radeon 890M (HP OmniBook Ultra 14, 32 GB LPDDR5X-7500; local machine hp-omni-1, not a DevLab runner)",
@@ -2155,13 +2342,13 @@
         "url": null
        },
        "status": "pass",
-       "time": "2026-12-14T13:49:55"
+       "time": "2026-12-14T14:36:30"
       },
       {
        "detail": null,
        "level": "dev",
        "name": "sampling",
-       "programs_sha256": "5183eaa95a951c05705babe23d288c0a1c389c28195ae05ff513bf925a4efa16",
+       "programs_sha256": "902f0c45a6fef7a12aeda207322dcbdd89ef619964a6b4fd3bf65cd21fa380d1",
        "source": {
         "device": {
          "cpu": "AMD Ryzen AI 9 HX 375 w/ Radeon 890M (HP OmniBook Ultra 14, 32 GB LPDDR5X-7500; local machine hp-omni-1, not a DevLab runner)",
@@ -2181,7 +2368,7 @@
         "url": null
        },
        "status": "pass",
-       "time": "2026-12-14T13:49:55"
+       "time": "2026-12-14T14:36:30"
       }
      ],
      "gpu": "gfx1150",
@@ -2191,10 +2378,10 @@
        "date": "2026-12-14",
        "metrics": {
         "spec_acceptance": {
-         "loom": 0.79
+         "loom": 0.78
         }
        },
-       "programs_sha256": "5183eaa95a951c05705babe23d288c0a1c389c28195ae05ff513bf925a4efa16",
+       "programs_sha256": "902f0c45a6fef7a12aeda207322dcbdd89ef619964a6b4fd3bf65cd21fa380d1",
        "runs": {
         "decode_prefill": null,
         "streams4": null
@@ -2282,19 +2469,19 @@
         "efficiency": 0.33
        },
        "streams4": {
-        "acceptance": 0.592,
+        "acceptance": 0.576,
         "acceptance_from": "session",
         "basis": "shared-experts",
-        "ceiling": 821.1,
+        "ceiling": 803.2,
         "efficiency": 0.44,
         "single_pass": 159.6,
-        "tokens_per_pass": 5.144
+        "tokens_per_pass": 5.032
        }
       },
       "tool": {
        "script": "skills/loom-roofline/roofline.py",
        "sha256": "9f138c50a5e56064bcc8f0b170a5f5e191df31f570fbbfcb2b9e1314e19d7fb3",
-       "skills_commit": "732d4d8a6296a06521cc417545cf3935e5659ebc"
+       "skills_commit": "9f41aa6657ad8e884ac7b54dd67d2b9f3b2ebb93"
       }
      }
     }

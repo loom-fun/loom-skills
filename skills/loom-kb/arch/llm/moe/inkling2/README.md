@@ -25,6 +25,12 @@ Facets: looped, moe, sliding-window; drafted (DSpark) and vision (`inkling2v` pr
   ones need the 1536-VGPR file, device node `rdna3/gfx1150`), preset `chat-gfx1150`: 65,536 context, prefill 2048, 4 rows, depth 7, served
   elastic `--memory_bytes=25000000000 --state_slab_bytes=8mib --weight_slab_bytes=64mib` in a 24 GiB GTT, `cache_target_bytes` 0 (why: `rdna3/gfx1150`). Largest context at that budget:
   70,656 completes, 71,680 drops the connection (data: `fleet/devices/gfx1150.json`).
+- **Tool JSON under any client serialization** (agent gate `serialization_ok`): the inkling2 chat code copies JSON strings raw
+  (`@ink_quote_raw`, `@json_range`), so `\uXXXX`-escaped tool definitions and `ensure_ascii` call arguments render different tokens
+  from UTF-8 ones. `starter/ink_tool_canon.py` adds the starter's canonicalizer (`@tool_canonical`: every string decoded and printed as
+  `json.dumps(ensure_ascii=False)`) to the tool block and `@ink_args_sorted`; spaced, compact and ASCII-escaped requests then match
+  `renderers/inkling2` token for token (scripted non-ASCII history: 363 tokens each). Applied on the gfx1150 card; the Strix Halo card's
+  `control.loom` does not have it.
 
 ## Graph (verified against llama.cpp's trace)
 
