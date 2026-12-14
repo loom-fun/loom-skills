@@ -1,0 +1,22 @@
+{
+  "schema": "loom-kb/format/1",
+  "format": "q2_k",
+  "ggml_type": "Q2_K",
+  "block_size": 256,
+  "bytes_per_block": 84,
+  "bits_per_weight": 2.625,
+  "low_bit": true,
+  "int8_path": false,
+  "moe": false,
+  "dequant_helper": "quant_values.loom (appended when used)",
+  "ktest": {
+    "matvec_int8": false,
+    "gemm_default": false,
+    "gemm_all": true
+  },
+  "devices_verified": {
+    "rdna3": false,
+    "rdna4": false
+  },
+  "evidence": "not yet verified on a device: the helper follows ggml dequantize_row_q2_K; set after a package build + golden gate on the measured scope"
+}
