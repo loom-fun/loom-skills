@@ -1,38 +1,77 @@
 {
- "_comment": "Qwen4-35B-A3B on the R9700 at 262144 context, follow-up of run 47463598210 (func, ktest, vtest, ABBA perf vs the live set, long rows, 4 streams and full gates of the generated package; programs b04f2881): kernel tests with the windowed-histogram and tie cases of the split selection (programs unchanged), a full-context completion at the R9700 preset's context (the first run's fullctx took the default preset's), and full gates of the live hand-made R9700 set (live, 0d30b911) for the agent gates' attribution. Strix Halo is carried over (its program set does not change).",
- "memory_bytes": 72000000000,
+ "_comment": "UD quants of Qwen4-35B-A3B (lane udport): one job per quant and GPU on the staged packages: func, kernel tests, full gates, perf short/long x3, 4 streams (card + nodraft), llama.cpp ROCm on the same GGUF (matched MTP drafting); Gufo on the same UD quant (Strix UD-Q4, UD-Q6); full-context completion on the R9700 preset.",
+ "memory_bytes": 84000000000,
  "llama_spec": "matched",
- "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
+ "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@205ee102b2a10417961fd0493a898f93454ad214",
  "kit": null,
  "llamacpp": "b1397",
- "llamacpp_vulkan": "b12973",
  "jobs": [
   {
-   "name": "qwen4-35b-a3b-r9700-256k-ktest",
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
-   "require_preset_r9700": true,
+   "name": "ud-q4xl-strix",
+   "runner": "strix",
+   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@205ee102b2a10417961fd0493a898f93454ad214",
+   "memory_bytes": 84000000000,
    "kit": null,
    "llamacpp": "b1397",
-   "llamacpp_vulkan": "b12973",
-   "memory_bytes_r9700": 34000000000,
-   "served_context": 262144,
+   "gufo": {
+    "image": "ghcr.io/gufo-org/toolboxes/gufo-runtime@sha256:5879bce86eafb25d8fcd2e60098461487b44084f5d31fd932ebf772038e7afec",
+    "model": "unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+    "draft": "unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+    "speculative": "mtp",
+    "projector": "unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/mmproj-BF16.gguf",
+    "context": 65536
+   },
    "variants": [
     {
-     "name": "gen",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74"
-     },
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80"
-     ],
+     "name": "card"
+    },
+    {
+     "name": "nodraft",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "func:card",
+    "ktest:card",
+    "gates:card:full",
+    "perf:card:1",
+    "gufoperf:1",
+    "perf:card:1",
+    "gufoperf:1",
+    "perf:card:1",
+    "gufoperf:1",
+    "perf:card:1:long",
+    "gufoperf:1:long",
+    "perf:card:1:long",
+    "gufoperf:1:long",
+    "perf:card:1:long",
+    "gufoperf:1:long",
+    "c4:card",
+    "c4:nodraft",
+    "gufoc4",
+    "gufoc4d",
+    "llama@rocm.np1:3",
+    "llama@rocm.np1:3:long",
+    "llamac4@rocm.nodraft",
+    "llamac4@rocm"
+   ]
+  },
+  {
+   "name": "ud-q4xl-r9700",
+   "runner": "r9700",
+   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q4_K_XL-loom@205ee102b2a10417961fd0493a898f93454ad214",
+   "llama_kv_rocm": 40960,
+   "repeat_rows": 3,
+   "require_preset_r9700": true,
+   "memory_bytes_r9700": 33800000000,
+   "served_context": 131072,
+   "kit": null,
+   "llamacpp": "b1397",
+   "variants": [
+    {
+     "name": "card",
      "memory_bytes": 33800000000,
      "serve_args": [
       "--pool_backing=elastic",
@@ -41,8 +80,10 @@
      ]
     },
     {
-     "name": "live",
-     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@0d30b911492509dbda5bb6534ab5c82f6a3e7096",
+     "name": "nodraft",
+     "execution": {
+      "draft_depth": 0
+     },
      "memory_bytes": 33800000000,
      "serve_args": [
       "--pool_backing=elastic",
@@ -52,11 +93,75 @@
     }
    ],
    "steps": [
-    "ktest:gen",
-    "fullctx:gen:262056",
-    "gates:live:full"
+    "func:card",
+    "ktest:card",
+    "gates:card:full",
+    "perf:card:1",
+    "perf:card:1",
+    "perf:card:1",
+    "perf:card:1:long",
+    "perf:card:1:long",
+    "perf:card:1:long",
+    "c4:card",
+    "c4:nodraft",
+    "llama@rocm.np1:3",
+    "llama@rocm.np1:3:long",
+    "llamac4@rocm.nodraft",
+    "llamac4@rocm",
+    "fullctx:card"
+   ]
+  },
+  {
+   "name": "ud-q6xl-strix",
+   "runner": "strix",
+   "card": "loom-fun-staging/Qwen4-35B-A3B-UD-Q6_K_XL-loom@dec0f78c393a41ca07f0e9a36df0d264afbb0770",
+   "memory_bytes": 100000000000,
+   "kit": null,
+   "llamacpp": "b1397",
+   "variants": [
+    {
+     "name": "card"
+    },
+    {
+     "name": "nodraft",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
    ],
-   "runner": "r9700"
+   "steps": [
+    "func:card",
+    "ktest:card",
+    "gates:card:full",
+    "perf:card:1",
+    "gufoperf:1",
+    "perf:card:1",
+    "gufoperf:1",
+    "perf:card:1",
+    "gufoperf:1",
+    "perf:card:1:long",
+    "gufoperf:1:long",
+    "perf:card:1:long",
+    "gufoperf:1:long",
+    "perf:card:1:long",
+    "gufoperf:1:long",
+    "c4:card",
+    "c4:nodraft",
+    "gufoc4",
+    "gufoc4d",
+    "llama@rocm.np1:3",
+    "llama@rocm.np1:3:long",
+    "llamac4@rocm.nodraft",
+    "llamac4@rocm"
+   ],
+   "gufo": {
+    "image": "ghcr.io/gufo-org/toolboxes/gufo-runtime@sha256:5879bce86eafb25d8fcd2e60098461487b44084f5d31fd932ebf772038e7afec",
+    "model": "unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf",
+    "draft": "unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf",
+    "speculative": "mtp",
+    "projector": "unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c/mmproj-BF16.gguf",
+    "context": 65536
+   }
   }
  ]
 }
