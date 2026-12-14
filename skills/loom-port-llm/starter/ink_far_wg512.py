@@ -8,7 +8,7 @@ Each 768-lane workgroup ran 24 waves = 8 consecutive 16-token tiles (sub) x 3 qu
 LDS. The rewrite launches two 512-lane workgroups per anchor (grid z 8 -> 16, half = z div 8): half 0 computes tiles 0..4 (waves 0..14;
 wave 15 only loads), half 1 tiles 5..7 (waves 0..8; the rest only load). Waves 0..15 are all loaders, so the K/V loader is unchanged;
 every output store stays guarded by the wave's %mine. Cost: each anchor's K/V far blocks are staged into LDS twice.
-Measured on gfx1150 (hrx-loom 0.3.0): compiles at 4 waves per SIMD (far_lo 100 B of spill storage); greedy output and 65k-token prompts
+Measured on gfx1150 (SDK 0.3.0): compiles at 4 waves per SIMD (far_lo 100 B of spill storage); greedy output and 65k-token prompts
 in loom-kb device/rdna3/gfx1150. On gfx1151 keep the published 768-lane kernels (not measured there).
 usage: ink_far_wg512.py IN.loom OUT.loom   (the package's program/llm.loom)
 """

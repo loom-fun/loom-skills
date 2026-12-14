@@ -26,7 +26,7 @@ refuses the whole package at registration (`AMDGPU/052 ... requires at least 6 r
 loom-serve keeps running with an empty `/v1/models`: read `/v1/status` (`registration: failed`, the diagnostics). Find every offender
 offline with `loom-compile llm.loom --target=amdgpu:gfx1150 --root=<export> --output=/dev/null` per kernel export; compile the same
 roots for gfx1151 as the control (single-root compiles also fail on config-dependent ranges, `SUBRANGE`/`TARGET` errors, on both).
-Measured (Inkling-2-Mini Strix Halo programs, hrx-loom 0.3.0): exactly the four `g_ink_attention_flash2_far*` prefill kernels (768 lanes,
+Measured (Inkling-2-Mini Strix Halo programs, SDK 0.3.0): exactly the four `g_ink_attention_flash2_far*` prefill kernels (768 lanes,
 230-236 VGPRs); 512-lane workgroups (16 waves, 4 per SIMD) register: `loom-port-llm/starter/ink_far_wg512.py`, arch `inkling2`.
 
 ## Raising the GTT
@@ -47,7 +47,7 @@ every request until restarted. The preset's `cache_target_bytes: 0` fixes it: re
 
 ## Parameter mode by SDK on a stock host (model-independent, no root)
 
-- **hrx-loom >= 0.3.0:** the default `--parameter_mode=file` serves with the Ubuntu default `RLIMIT_MEMLOCK` (8 MiB) and io_uring
+- **SDK 0.3.0 and later:** the default `--parameter_mode=file` serves with the Ubuntu default `RLIMIT_MEMLOCK` (8 MiB) and io_uring
   enabled. Measured: Inkling-2-Mini (17.6 GB) registered and answered, no `RESOURCE_EXHAUSTED` in the log. Preload is no option for
   such a package here: its host copy (the weights again in RSS) and the GTT come out of the same RAM (2 x 18.7 GB > 30 GiB).
 - **hrx-loom 0.2.0:** serve with `--parameter_mode=preload`. Without it the model registers (`ready`), the first request returns an empty
