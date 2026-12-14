@@ -94,6 +94,8 @@ loom-serve --model=Qwen3-0.6B/model.json '--device=amdgpu://?completion_spin_ns=
 
 On this GPU, `--memory_bytes=17000000000` bounds the memory pool: this package serves up to 16,384 tokens per request (its native context is 40,960).
 
+This GPU's memory is system RAM through the GTT, which Linux sets to half of RAM by default. `--memory_bytes=17000000000` needs a GTT of at least 16 GiB (a 32 GB machine): `sudo amd-ttm --set 16` (Ubuntu package `amd-debug-tools`), then reboot; `cat /sys/class/drm/card*/device/mem_info_gtt_total` shows the size.
+
 </details>
 
 ## Send a request

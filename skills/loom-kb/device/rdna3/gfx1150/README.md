@@ -14,8 +14,7 @@ RDNA 3.5 APU, 16 CUs, shared LPDDR5X (120 GB/s peak). Family `rdna3` (gfx11-gene
 - 1024 VGPRs per SIMD: a 768-lane workgroup above 168 VGPRs does not register
 - Raising the GTT
 - Elastic serving near the GTT: no automatic caches (`cache_target_bytes` 0)
-- hrx-loom 0.3.0 serves on a stock host in the default parameter mode
-- Stock Ubuntu host: `--parameter_mode=preload` (hrx-loom 0.2.0)
+- Parameter mode by SDK on a stock host (model-independent, no root)
 - Serving settings (hrx-loom 0.2.0)
 - Measured: Qwen3.5-4B; Qwen3.5-2B and Qwen3.5-9B
 
@@ -46,36 +45,16 @@ every request until restarted. The preset's `cache_target_bytes: 0` fixes it: re
 (decode at 32k 19.7 tok/s twice; `elastic_state_committed_bytes` ~4.6 GB). A package served only here carries it in its default preset
 (fleet/devices entries' `execution` has no such key).
 
-## hrx-loom 0.3.0 serves on a stock host in the default parameter mode
+## Parameter mode by SDK on a stock host (model-independent, no root)
 
-The 0.2.0 failure below is fixed in 0.3.0: Inkling-2-Mini (17.6 GB) registered and answered in the default `--parameter_mode=file`
-with `RLIMIT_MEMLOCK` 8 MiB and io_uring enabled (no seccomp prefix, no preload; no `RESOURCE_EXHAUSTED` in the log). Preload is no
-option for such a package here: its host copy (the weights again in RSS) and the GTT come out of the same RAM (2 x 18.7 GB > 30 GiB).
-
-## Stock Ubuntu host: `--parameter_mode=preload` (model-independent, no root)
-
-Serve with `--parameter_mode=preload` on a host whose `ulimit -l` is the Ubuntu default (8 MiB). Without it, hrx-loom 0.2.0 registers
-(`ready`), the first request returns an empty reply, the log shows
-`driver_failure: status=RESOURCE_EXHAUSTED(8) ... io_uring/proactor_registration.c:358: RESOURCE_EXHAUSTED; buffer pin preparation failed (12)`
-and the model stays `failed` (code 8) until restart. Measured with preload (Qwen3.5-4B, same machine): decode, prefill and 4 streams within
-+-2 % of the default mode, decode @2k within the acceptance spread; cost: the parameter files are read into host memory (+3.4 GiB RSS).
-`--parameter_mode=direct` fails like the default.
-
-### Root cause (hrx-system v0.2.0)
-
-- `--parameter_mode=file` (default) and `direct` read parameter files through file staging buffers of a hard-coded 16 MiB per pool
-  (`hal/driver/amd/gpu/device.c`); the staging memory is registered with io_uring whenever the proactor reports
-  `CONCURRENT_BUFFER_REGISTRATION` (Linux 7.0 has it), the io_uring pin has no ENOMEM fallback, and allocation fails on any error
-  (`fabric/memory.c`, `io_uring/proactor_registration.c`). No flag or environment variable changes the staging size or masks the capability;
-  `preload` gives host-memory file handles that never reach file staging.
-- **Who it hits:** any AMD GPU served by the `amdgpu` driver on Linux (Strix Halo, R9700, RX 9070 XT, gfx1150: `device.c` is not
-  device-specific), in the default parameter mode, on a kernel with io_uring buffer clone, with `RLIMIT_MEMLOCK` below the staging pin.
-  Hosts with a raised memlock limit (DevLab runners may have one) or an older kernel do not see it. Windows (IOCP) is not affected.
-- **Minimal SDK fix:** treat `RESOURCE_EXHAUSTED` from `prepare_buffer` for file staging as "no registration" and keep the allocation
-  (`file_staging_attach_view` already skips a missing `block->preparation`), with the WARNING the `register_slab` path prints.
-- Other user-level fixes, each verified: `ulimit -l unlimited` (root: `* - memlock unlimited` in `/etc/security/limits.d/`), or start
-  loom-serve under `systemd-run --user --pty --same-dir -p SystemCallFilter=~io_uring_setup -p SystemCallErrorNumber=ENOSYS` (no root: IREE
-  falls back to its POSIX proactor).
+- **hrx-loom >= 0.3.0:** the default `--parameter_mode=file` serves with the Ubuntu default `RLIMIT_MEMLOCK` (8 MiB) and io_uring
+  enabled. Measured: Inkling-2-Mini (17.6 GB) registered and answered, no `RESOURCE_EXHAUSTED` in the log. Preload is no option for
+  such a package here: its host copy (the weights again in RSS) and the GTT come out of the same RAM (2 x 18.7 GB > 30 GiB).
+- **hrx-loom 0.2.0:** serve with `--parameter_mode=preload`. Without it the model registers (`ready`), the first request returns an empty
+  reply, the log shows `driver_failure: status=RESOURCE_EXHAUSTED(8) ... buffer pin preparation failed (12)` and the model stays
+  `failed` (code 8) until restart; `direct` fails the same way. Cost of preload (Qwen3.5-4B, same machine): decode, prefill and
+  4 streams within +-2 % of the default mode, +3.4 GiB RSS. Other verified fixes: `ulimit -l unlimited`, or loom-serve under
+  `systemd-run --user --pty --same-dir -p SystemCallFilter=~io_uring_setup -p SystemCallErrorNumber=ENOSYS`.
 
 **Memory budget = GTT, not 60 % of RAM.** GTT defaults to half of RAM (15.08 GiB on 32 GB). A budget above it (the Strix Halo quick start's
 28e9) registers and then fails every allocation; `--pool_backing=fixed` fails at registration for a 262k-context preset. Serve elastic with

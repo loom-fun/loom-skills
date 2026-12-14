@@ -1003,6 +1003,16 @@ open(p, 'w').write('FAIL {\"task\": \"What is 2+2?\", \"template_ok\": null, \"r
 r = m.log_fail_reason(p)
 assert r == 'serialization check', r" "$C" "$tmp" \
   && echo "OK   failure reason: an agent turn record names its failed checks" || { echo "FAIL failure reason: agent turn record"; bad=1; }
+# a solo card whose only GPU serves less than the default preset's context shows that GPU's number in the features row; the GTT line
+# (Quick start: raise the GTT) is gfx1150-only (gpus4 golden carries it), never on a Strix Halo card
+mkdir -p "$tmp/solo"; cp -r "$F/pkg/." "$tmp/solo/"
+py -c "import json, sys; i = json.load(open(sys.argv[1])); i['devices']['strix-halo']['served_context'] = 32768; i['card']['features']['context']['value']['native'] = 262144; json.dump(i, open(sys.argv[2] + '/info.json', 'w'), indent=1)" \
+  "$F/expected/info.json" "$tmp/solo" \
+  && py "$C/render_card.py" "$tmp/solo" >/dev/null 2>&1 \
+  && grep -q "| 32,768 tokens per request (limited by the .*'s memory; the default preset admits " "$tmp/solo/README.md" \
+  && ! grep -q "amd-ttm" "$tmp/solo/README.md" && grep -q "amd-ttm --set" "$here/gpus4/expected/README.md" \
+  && echo "OK   solo context row: the only GPU's served context, not the default's; GTT line on gfx1150 only" \
+  || { echo "FAIL solo context row or GTT line"; bad=1; }
 # card text: free text is one short factual caveat; rendered cards (README.md, REPORT.md) carry no narrative (first person,
 # history, what was tried, ideas, run/PR chatter, local paths) outside code spans and links
 py -c "import sys, re, glob; sys.path.insert(0, sys.argv[1]); import card_lib as c

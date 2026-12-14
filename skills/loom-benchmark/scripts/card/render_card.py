@@ -31,11 +31,13 @@ from card_lib import (DEFAULT_GPU, gpu_spec, bench_setup, power_limit_text, FEAT
                       GREEDY_OF, SAMPLED, SAMPLED_KEYS, like_for_like, row_prompt_sets)
 from sampling_setting import sampling_name, sampling_text  # noqa: E402
 
-# The largest --memory_bytes a shared-memory APU serves without raising its GTT: the default GTT is half of RAM (15.08 GiB on a 32 GB
-# laptop) and loom-kb device/rdna3/gfx1150 serves 14e9 there. A larger budget needs a raised GTT, which the Quick start says (gtt_line).
-GTT_DEFAULT_BUDGET = 14_000_000_000
 from matched_spec import TIE_BAND, classification  # noqa: E402
 from sdk_pin import sdk_at_least  # noqa: E402
+
+# The largest --memory_bytes a shared-memory APU serves without raising its GTT, per GPU whose measured host class is known: the default
+# GTT is half of RAM (15.08 GiB on the 32 GB gfx1150 laptop, loom-kb device/rdna3/gfx1150, which serves 14e9 there). A larger budget needs
+# a raised GTT, which the Quick start says (gtt_line). Other APUs (Strix Halo: 64-128 GB hosts) are not listed: no line.
+GTT_DEFAULT_BUDGET = {"gfx1150": 14_000_000_000}
 
 YES, NO, NA, MISSING = "✅", "❌", "—", "—"
 FIT = "doesn't fit"   # a row or gate that needs more context than the GPU's memory serves: accepted, not a failure
@@ -1131,7 +1133,7 @@ def render(d):
 
     def gtt_line(g):   # a shared-memory APU (no fixed memory in the registry) whose budget exceeds the GTT a 32 GB host has by default (half of RAM)
         mem = next((a for a in recorded_quick_start(info, facts, g)["args"] if a.startswith("--memory_bytes=")), None)
-        if GPUS[g].get("memory") or not mem or int(float(mem.split("=", 1)[1])) <= GTT_DEFAULT_BUDGET:
+        if GPUS[g].get("memory") or g not in GTT_DEFAULT_BUDGET or not mem or int(float(mem.split("=", 1)[1])) <= GTT_DEFAULT_BUDGET[g]:
             return None
         gib = math.ceil(int(float(mem.split("=", 1)[1])) / 2**30)
         return (f"This GPU's memory is system RAM through the GTT, which Linux sets to half of RAM by default. `{mem}` needs a GTT of at least "
