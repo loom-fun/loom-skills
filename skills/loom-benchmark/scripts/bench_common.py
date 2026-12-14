@@ -230,7 +230,10 @@ class Package:
     def template_check(self, messages, tools=None, enable_thinking=None):
         """(ok, detail): render_messages (what control.loom renders, and what the gates tokenize as the reference) vs the
         GGUF's own chat template on this conversation (template_compare). ok None: nothing to compare with (no template)
-        or the template refuses the request."""
+        or the template refuses the request, or the kit cannot compare (a renderer without chat_probe.compare / Template:
+        renderers/inkling2)."""
+        if not (hasattr(chat_probe, "compare") and hasattr(chat_probe, "Template")):
+            return None, "the kit's chat_probe has no compare()"
         T = self.template()
         if T is None:
             return None, "no GGUF chat template to compare with"

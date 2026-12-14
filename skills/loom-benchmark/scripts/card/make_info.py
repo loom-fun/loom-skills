@@ -1483,6 +1483,15 @@ def log_fail_reason(log, limit=60):
     line = next((l[4:].strip() for l in open(log, encoding="utf-8", errors="replace") if l.startswith("FAIL")), None)
     if not line:
         return None
+    if line.startswith("{"):   # a JSON record (agent_golden.py's turn): the checks it failed, by their "<check>_ok" fields
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            rec = None
+        if isinstance(rec, dict):
+            failed = [k[:-3] for k, v in rec.items() if k.endswith("_ok") and v is False]
+            out = (f"{', '.join(failed)} check" + ("s" if len(failed) > 1 else "")) if failed else "a turn failed"
+            return out if len(out) <= limit else out[:limit].rsplit(" ", 1)[0]
     head = re.split(r" == | at |, | \(|: ", line, maxsplit=1)[0].strip()
     gap = re.search(r"\bgap (-?[0-9.]+ ?[a-z%]*)", line)
     cut = re.search(r"\bcut (-?\d+ vs \S+) range (-?\d+\.\.-?\d+)", line)
