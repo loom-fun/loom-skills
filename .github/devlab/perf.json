@@ -1,62 +1,80 @@
 {
- "_comment": "Qwen4-35B-A3B on the R9700 at 262144 context, follow-up of run 47463598210 (func, ktest, vtest, ABBA perf vs the live set, long rows, 4 streams and full gates of the generated package; programs b04f2881): kernel tests with the windowed-histogram and tie cases of the split selection (programs unchanged), a full-context completion at the R9700 preset's context (the first run's fullctx took the default preset's), and full gates of the live hand-made R9700 set (live, 0d30b911) for the agent gates' attribution. Strix Halo is carried over (its program set does not change).",
- "memory_bytes": 72000000000,
+ "_comment": "prep.quant.first_max fleet default, A/B follow-up 2: Muse-Glimmer on both GPUs, base be91b29c kernel tests and gates dev paired with the head's gates dev in one job (the head failed agent on both GPUs and its kernel-test generation errored).",
+ "runner": "strix",
+ "memory_bytes": 69000000000,
  "llama_spec": "matched",
- "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
+ "card": "loom-fun-staging/ggml-org-Flint-loom",
  "kit": null,
- "llamacpp": "b1397",
- "llamacpp_vulkan": "b12973",
+ "llamacpp": "b1374",
  "jobs": [
   {
-   "name": "qwen4-35b-a3b-r9700-256k-ktest",
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
-   "require_preset_r9700": true,
-   "kit": null,
-   "llamacpp": "b1397",
-   "llamacpp_vulkan": "b12973",
-   "memory_bytes_r9700": 34000000000,
-   "served_context": 262144,
+   "name": "sgb-ggml-org-muse-glimmer-30b-loom",
+   "runner": "strix",
+   "card": "loom-fun/ggml-org-Muse-Glimmer-30B-loom",
+   "memory_bytes": 44000000000,
+   "kit": "glimmer",
+   "llamacpp": "b1374",
+   "llamacpp_vulkan": "b12211",
    "variants": [
     {
-     "name": "gen",
-     "build": {
-      "LOOM_MEMORY_CAP_GIB": "74"
-     },
-     "config": {
-      "arch": "qwen4exp"
-     },
-     "build_args": [
-      "--context",
-      "1048576",
-      "--pool",
-      "1114112",
-      "--memory-gib",
-      "80"
-     ],
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ]
+     "name": "fun",
+     "build": {},
+     "ref": "be91b29c42dad96f13736e15c83529c5327ace8d"
     },
     {
-     "name": "live",
-     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@0d30b911492509dbda5bb6534ab5c82f6a3e7096",
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
-     ]
+     "name": "staging",
+     "build": {},
+     "ref": "00229b58"
     }
    ],
    "steps": [
-    "ktest:gen",
-    "fullctx:gen:262056",
-    "gates:live:full"
+    "ktest:fun",
+    "gates:fun:dev",
+    "gates:staging:dev"
    ],
-   "runner": "r9700"
+   "llama_spec": "matched"
+  },
+  {
+   "llama_kv_rocm": 45056,
+   "name": "rgb-ggml-org-muse-glimmer-30b-loom",
+   "runner": "r9700",
+   "card": "loom-fun/ggml-org-Muse-Glimmer-30B-loom",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 32768,
+   "kit": "glimmer",
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
+   "variants": [
+    {
+     "name": "fun",
+     "build": {},
+     "ref": "be91b29c42dad96f13736e15c83529c5327ace8d",
+     "context": 32768,
+     "cap_pool": 55296,
+     "execution": {
+      "context_capacity": 32768,
+      "cache_target_bytes": 536870912
+     }
+    },
+    {
+     "name": "staging",
+     "build": {},
+     "ref": "00229b58",
+     "context": 32768,
+     "cap_pool": 55296,
+     "execution": {
+      "context_capacity": 32768,
+      "cache_target_bytes": 536870912
+     }
+    }
+   ],
+   "steps": [
+    "ktest:fun",
+    "gates:fun:dev",
+    "gates:staging:dev"
+   ],
+   "memory_bytes": 34000000000,
+   "llama_spec": "matched"
   }
  ]
 }
