@@ -1050,6 +1050,68 @@ def _live_own():
   %mcount = scf.select %own_l, %mcount_o, %c0 : index"""
 
 
+def dd_scan(MM, live):
+    """The dedup scan of expert_mv_dd (choice moe.decode.dedup): one lane per token (DEDUP_T tokens) finds the token's slot holding
+    expert %eid (or -1); the tokens before %my_tok that hold it give %before (the rank of this assignment), the compacted slots
+    from %my_tok on go to the LDS list %lv (wave 0), %own / %mcount: whether this workgroup owns that chunk of the list and how
+    many it holds, then a workgroup barrier. Needs %lane, %ntok, %my_tok, %cKU, %ids_view, %eid, %tokens, %c0, %c1, %cMM, %wave0,
+    %c0_i32, %cm1_i32, %c1_i32, %cMM_i32 (and with live %info_view, %my_live). Returns the lines."""
+    S = []
+    carry_b, carry_c = "%c0_i32", "%c0_i32"
+    for ps in range(DEDUP_T // 32):
+        S.append(f"""  %pt{ps}_c = index.constant {32 * ps} : index
+  %pt{ps} = index.add %lane, %pt{ps}_c : index
+  %pin{ps}{"_r" if live else ""} = index.cmp ult, %pt{ps}, %ntok : index
+{_live_tok(ps) if live else ""}  %pslot{ps} = scf.if %pin{ps} -> (i32) {{
+    %ptb{ps} = index.assume %pt{ps} [range(%pt{ps}, 0, {32 * ps + 31})] : index
+    %pbase{ps} = index.mul %ptb{ps}, %cKU : index
+    %pf{ps} = scf.for %s = [%c0 to %cKU step %c1](%fs = %cm1_i32 : i32) -> (i32) unroll {{
+      %slv = index.add %pbase{ps}, %s : index
+      %slb = index.assume %slv [lt(%slv, %tokens)] : index
+      %ew = view.load %ids_view[%slb] : view<[%tokens]xi32> -> i32
+      %eq = scalar.cmpi eq, %ew, %eid : i32
+      %sl32 = index.cast %slb : index to i32
+      %fn = scf.select %eq, %sl32, %fs : i32
+      scf.yield %fn : i32
+    }}
+    scf.yield %pf{ps} : i32
+  }} else {{
+    scf.yield %cm1_i32 : i32
+  }}
+  %phas{ps} = scalar.cmpi sge, %pslot{ps}, %c0_i32 : i32
+  %plt{ps} = index.cmp ult, %pt{ps}, %my_tok : index
+  %pge{ps} = index.cmp uge, %pt{ps}, %my_tok : index
+  %pbf{ps} = scalar.andi %phas{ps}, %plt{ps} : i1
+  %pgf{ps} = scalar.andi %phas{ps}, %pge{ps} : i1
+  %pbi{ps} = scf.select %pbf{ps}, %c1_i32, %c0_i32 : i32
+  %pgi{ps} = scf.select %pgf{ps}, %c1_i32, %c0_i32 : i32
+  %pbs{ps} = kernel.subgroup.reduce<addi> %pbi{ps} : i32
+  %pgs{ps} = kernel.subgroup.reduce<addi> %pgi{ps} : i32
+  %prk0{ps} = kernel.subgroup.scan<addi> %pgi{ps} {{mode = exclusive, direction = forward}} : i32
+  %prk{ps} = scalar.addi %prk0{ps}, {carry_c} : i32
+  %proom{ps} = scalar.cmpi slt, %prk{ps}, %cMM_i32 : i32
+  %pput0{ps} = scalar.andi %pgf{ps}, %proom{ps} : i1
+  %pput{ps} = scalar.andi %pput0{ps}, %wave0 : i1
+  scf.if %pput{ps} {{
+    %prki{ps} = index.cast %prk{ps} : i32 to index
+    %prkb{ps} = index.assume %prki{ps} [range(%prki{ps}, 0, {MM - 1})] : index
+    view.store %pslot{ps}, %lv[%prkb{ps}] : i32, view<{MM}xi32>
+  }}
+  %bcar{ps} = scalar.addi {carry_b}, %pbs{ps} : i32
+  %ccar{ps} = scalar.addi {carry_c}, %pgs{ps} : i32""")
+        carry_b, carry_c = f"%bcar{ps}", f"%ccar{ps}"
+    S.append(f"""  %before_i = index.cast {carry_b} : i32 to index
+  %before = index.assume %before_i [range(%before_i, 0, 65535)] : index
+  %brem = index.rem %before, %cMM : index
+  %own = index.cmp eq, %brem, %c0 : index
+  %cnt_i = index.cast {carry_c} : i32 to index
+  %cntb = index.assume %cnt_i [range(%cnt_i, 0, 65535)] : index
+  %mcount_o = index.min %cntb, %cMM : index
+{_live_own() if live else "  %mcount = scf.select %own, %mcount_o, %c0 : index"}
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)""")
+    return S
+
+
 def expert_mv_dd(fmt, K, N, E, KU, R, mode, fused=False, iq=None, live=False):
     """expert_mv's int8 kernel with expert dedup (choice moe.decode.dedup, see dedup()), under expert_mv's name.
     Workgroup (a, row group): rank = the assignments before a with a's expert; it owns ranks [rank, rank + M) when rank % M == 0
@@ -1133,58 +1195,7 @@ kernel.def export("{name}") @{name}(%n: index, %tokens: index) {{
     # one lane per token (DEDUP_T tokens: the < 64-token decode launches): the token's slot holding expert e (or -1), the
     # tokens before a's that hold it (a's rank) and the compacted list of those from a's token on
     i_scan = len(L)
-    carry_b, carry_c = "%c0_i32", "%c0_i32"
-    for ps in range(DEDUP_T // 32):
-        L.append(f"""  %pt{ps}_c = index.constant {32 * ps} : index
-  %pt{ps} = index.add %lane, %pt{ps}_c : index
-  %pin{ps}{"_r" if live else ""} = index.cmp ult, %pt{ps}, %ntok : index
-{_live_tok(ps) if live else ""}  %pslot{ps} = scf.if %pin{ps} -> (i32) {{
-    %ptb{ps} = index.assume %pt{ps} [range(%pt{ps}, 0, {32 * ps + 31})] : index
-    %pbase{ps} = index.mul %ptb{ps}, %cKU : index
-    %pf{ps} = scf.for %s = [%c0 to %cKU step %c1](%fs = %cm1_i32 : i32) -> (i32) unroll {{
-      %slv = index.add %pbase{ps}, %s : index
-      %slb = index.assume %slv [lt(%slv, %tokens)] : index
-      %ew = view.load %ids_view[%slb] : view<[%tokens]xi32> -> i32
-      %eq = scalar.cmpi eq, %ew, %eid : i32
-      %sl32 = index.cast %slb : index to i32
-      %fn = scf.select %eq, %sl32, %fs : i32
-      scf.yield %fn : i32
-    }}
-    scf.yield %pf{ps} : i32
-  }} else {{
-    scf.yield %cm1_i32 : i32
-  }}
-  %phas{ps} = scalar.cmpi sge, %pslot{ps}, %c0_i32 : i32
-  %plt{ps} = index.cmp ult, %pt{ps}, %my_tok : index
-  %pge{ps} = index.cmp uge, %pt{ps}, %my_tok : index
-  %pbf{ps} = scalar.andi %phas{ps}, %plt{ps} : i1
-  %pgf{ps} = scalar.andi %phas{ps}, %pge{ps} : i1
-  %pbi{ps} = scf.select %pbf{ps}, %c1_i32, %c0_i32 : i32
-  %pgi{ps} = scf.select %pgf{ps}, %c1_i32, %c0_i32 : i32
-  %pbs{ps} = kernel.subgroup.reduce<addi> %pbi{ps} : i32
-  %pgs{ps} = kernel.subgroup.reduce<addi> %pgi{ps} : i32
-  %prk0{ps} = kernel.subgroup.scan<addi> %pgi{ps} {{mode = exclusive, direction = forward}} : i32
-  %prk{ps} = scalar.addi %prk0{ps}, {carry_c} : i32
-  %proom{ps} = scalar.cmpi slt, %prk{ps}, %cMM_i32 : i32
-  %pput0{ps} = scalar.andi %pgf{ps}, %proom{ps} : i1
-  %pput{ps} = scalar.andi %pput0{ps}, %wave0 : i1
-  scf.if %pput{ps} {{
-    %prki{ps} = index.cast %prk{ps} : i32 to index
-    %prkb{ps} = index.assume %prki{ps} [range(%prki{ps}, 0, {MM - 1})] : index
-    view.store %pslot{ps}, %lv[%prkb{ps}] : i32, view<{MM}xi32>
-  }}
-  %bcar{ps} = scalar.addi {carry_b}, %pbs{ps} : i32
-  %ccar{ps} = scalar.addi {carry_c}, %pgs{ps} : i32""")
-        carry_b, carry_c = f"%bcar{ps}", f"%ccar{ps}"
-    L.append(f"""  %before_i = index.cast {carry_b} : i32 to index
-  %before = index.assume %before_i [range(%before_i, 0, 65535)] : index
-  %brem = index.rem %before, %cMM : index
-  %own = index.cmp eq, %brem, %c0 : index
-  %cnt_i = index.cast {carry_c} : i32 to index
-  %cntb = index.assume %cnt_i [range(%cnt_i, 0, 65535)] : index
-  %mcount_o = index.min %cntb, %cMM : index
-{_live_own() if live else "  %mcount = scf.select %own, %mcount_o, %c0 : index"}
-  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)""")
+    L += dd_scan(MM, live)
     i_setup = len(L)
     if mode == "gu":
         L.append("  %xrows = index.div %tokens, %cKU : index")
