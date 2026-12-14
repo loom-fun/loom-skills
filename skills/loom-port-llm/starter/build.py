@@ -206,6 +206,9 @@ if DRAFT and DRAFT["kind"] in ("dflash", "assist"):
     weights_bytes += os.path.getsize(DRAFT["gguf"])
 if os.path.isfile((cfg.get("vision") or {}).get("mmproj") or ""):   # the image component's projector, while it encodes
     weights_bytes += os.path.getsize(cfg["vision"]["mmproj"])
+if (cfg.get("ple_ngram") or {}).get("stream") and GGUF_PARTS:   # a streamed n-gram table is read per epoch, never resident
+    import gguf as _gguf  # noqa: E402
+    weights_bytes -= sum(int(_t.n_bytes) for _p in GGUF_PARTS for _t in _gguf.GGUFReader(_p).tensors if _t.name == cfg["ple_ngram"]["table"])
 # Hybrid models keep one recurrent slot (all gated delta-net layer states) per resident row, x2 for forks.
 sys.path.insert(0, HERE)
 from gen_gdn import gdn_geometry  # noqa: E402

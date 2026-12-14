@@ -2486,6 +2486,24 @@
      }
     }
    ]
+  },
+  "Qwen4-35B-A3B-Loom-gfx1150": {
+   "fits": true,
+   "date": "2026-12-14",
+   "max_context": 32768,
+   "native_context": 1048576,
+   "serve_args": [
+    "--memory_bytes=28500000000",
+    "--pool_backing=elastic",
+    "--state_slab_bytes=8mib",
+    "--weight_slab_bytes=64mib"
+   ],
+   "execution": {
+    "prefill_capacity": 512,
+    "context_capacity": 32768,
+    "rows": 4
+   },
+   "note": "GTT raised to 27 GiB (amd-ttm --set 27); the n-gram embedding table (26.8 GiB) is streamed from the checkpoint, text only. At --memory_bytes=28500000000: a 32027-token prompt completes (peak GTT 25.8 GiB); 24 GiB GTT: 8k prompts fail (driver RESOURCE_EXHAUSTED)."
   }
  }
 }
