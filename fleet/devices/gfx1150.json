@@ -1763,6 +1763,23 @@
      }
     }
    ]
+  },
+  "Inkling-2-Mini-Loom-gfx1150": {
+   "fits": true,
+   "date": "2026-12-14",
+   "max_context": 65536,
+   "native_context": 262144,
+   "serve_args": [
+    "--memory_bytes=25000000000",
+    "--state_slab_bytes=8mib",
+    "--weight_slab_bytes=64mib"
+   ],
+   "execution": {
+    "prefill_capacity": 2048,
+    "context_capacity": 65536,
+    "rows": 4
+   },
+   "note": "hrx-loom 0.3.0 (fixes the 0.2.0 memlock failure: default file mode serves on the stock 8 MiB memlock), GTT raised to 24 GiB (amd-ttm --set 24). The Strix Halo package's programs with the four flash2_far prefill-attention kernels split from 768- to 512-lane workgroups (starter/ink_far_wg512.py): at 230-236 VGPRs a 768-lane workgroup needs 6 waves per SIMD and gfx1150's 1024-VGPR file admits 4. test_9070xt.py at --memory_bytes=25000000000: 70656 completes, 71680 and 73728 drop the connection, 81920+ refused (HTTP 503); 65536 with 4 rows confirmed on a fresh server (65408 tokens in 104 s). 23e9 refuses every request (insufficient completion capacity)."
   }
  }
 }

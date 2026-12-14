@@ -20,6 +20,13 @@ Facets: looped, moe, sliding-window; drafted (DSpark) and vision (`inkling2v` pr
   match native chat and pass compare and agent; Q8 passes all five full gates, Q4 four plus the corrected sampling check.
   Q4 native-context cancellation exceeds 60 s: promotion hold.
 
+- **Radeon 890M (gfx1150)**, staging card `loom-fun-staging/Inkling-2-Mini-Loom-gfx1150` (SDK 0.3.0): the Strix Halo package's programs
+  with the four `g_ink_attention_flash2_far*` prefill kernels rewritten to 512-lane workgroups (`starter/ink_far_wg512.py`; the 768-lane
+  ones need the 1536-VGPR file, device node `rdna3/gfx1150`), preset `chat-gfx1150`: 65,536 context, prefill 2048, 4 rows, depth 7, served
+  elastic `--memory_bytes=25000000000 --state_slab_bytes=8mib --weight_slab_bytes=64mib` in a 24 GiB GTT, no automatic caches (`cache_target_bytes` 0; else the parameters are evicted after long prefills,
+  `rdna3/gfx1150`). Largest context at that budget:
+  70,656 completes, 71,680 drops the connection (data: `fleet/devices/gfx1150.json`).
+
 ## Graph (verified against llama.cpp's trace)
 
 - 24 physical blocks run as **48 logical layers**: `blk.0..5` prelude, `blk.6..17` looped 3 times, `blk.18..23` epilogue.

@@ -9,6 +9,49 @@ RDNA 3.5 APU, 16 CUs, shared LPDDR5X (120 GB/s peak). Family `rdna3` (gfx11-gene
 - `kb.py route --device gfx1150` (aliases `strix-point`, `890m`). Measured on one laptop (Ryzen AI 9 HX 375,
   32 GB LPDDR5X-7500, Ubuntu, Linux 7.0); the published programs compile and run unchanged (no new kernels).
 
+## Contents
+
+- 1024 VGPRs per SIMD: a 768-lane workgroup above 168 VGPRs does not register
+- Raising the GTT
+- Elastic serving near the GTT: no automatic caches (`cache_target_bytes` 0)
+- hrx-loom 0.3.0 serves on a stock host in the default parameter mode
+- Stock Ubuntu host: `--parameter_mode=preload` (hrx-loom 0.2.0)
+- Serving settings (hrx-loom 0.2.0)
+- Measured: Qwen3.5-4B; Qwen3.5-2B and Qwen3.5-9B
+
+## 1024 VGPRs per SIMD: a 768-lane workgroup above 168 VGPRs does not register
+
+gfx1150 has the 1024-VGPR register file (LLVM: no `Feature1536VGPRs`); gfx1151 has 1536. A fixed workgroup of W wave32 waves needs
+W/4 resident waves per SIMD on one WGP, so 768 lanes (24 waves, 6 per SIMD) fit only at <= 168 VGPRs here (<= 256 on gfx1151). hrx-loom
+refuses the whole package at registration (`AMDGPU/052 ... requires at least 6 resident waves per SIMD, but final resources admit 4`), and
+loom-serve keeps running with an empty `/v1/models`: read `/v1/status` (`registration: failed`, the diagnostics). Find every offender
+offline with `loom-compile llm.loom --target=amdgpu:gfx1150 --root=<export> --output=/dev/null` per kernel export; compile the same
+roots for gfx1151 as the control (single-root compiles also fail on config-dependent ranges, `SUBRANGE`/`TARGET` errors, on both).
+Measured (Inkling-2-Mini Strix Halo programs, hrx-loom 0.3.0): exactly the four `g_ink_attention_flash2_far*` prefill kernels (768 lanes,
+230-236 VGPRs); 512-lane workgroups (16 waves, 4 per SIMD) register: `loom-port-llm/starter/ink_far_wg512.py`, arch `inkling2`.
+
+## Raising the GTT
+
+A budget above the default GTT (half of RAM) needs a larger GTT: `sudo amd-ttm --set <GiB>` (Ubuntu `amd-debug-tools`; writes
+`ttm pages_limit` to `/etc/modprobe.d/ttm.conf`), then reboot; `--clear` restores the default. Measured on the 32 GB laptop: 24 GiB
+(`mem_info_gtt_total` 25769803776) leaves ~5 GB MemAvailable with a 25e9 server loaded; the desktop stays usable. The card's Quick
+start says so for a gfx1150 budget above 14e9 (`render_card.py` `gtt_line`).
+
+## Elastic serving near the GTT: no automatic caches (`cache_target_bytes` 0)
+
+With the default automatic prefix/session caches (2 GiB target), a budget close to the GTT loses the model after long prompts:
+Inkling-2-Mini at `--memory_bytes=25000000000` (24 GiB GTT) answered three ~32k-token prefills, then went to `registration: failed`
+(`/v1/status` code 8, "model residency is waiting for capacity": parameters evicted under elastic pressure) and returned HTTP 503 to
+every request until restarted. The preset's `cache_target_bytes: 0` fixes it: repeated 32k prefills on one server keep it `ready`
+(decode at 32k 19.7 tok/s twice; `elastic_state_committed_bytes` ~4.6 GB). A package served only here carries it in its default preset
+(fleet/devices entries' `execution` has no such key).
+
+## hrx-loom 0.3.0 serves on a stock host in the default parameter mode
+
+The 0.2.0 failure below is fixed in 0.3.0: Inkling-2-Mini (17.6 GB) registered and answered in the default `--parameter_mode=file`
+with `RLIMIT_MEMLOCK` 8 MiB and io_uring enabled (no seccomp prefix, no preload; no `RESOURCE_EXHAUSTED` in the log). Preload is no
+option for such a package here: its host copy (the weights again in RSS) and the GTT come out of the same RAM (2 x 18.7 GB > 30 GiB).
+
 ## Stock Ubuntu host: `--parameter_mode=preload` (model-independent, no root)
 
 Serve with `--parameter_mode=preload` on a host whose `ulimit -l` is the Ubuntu default (8 MiB). Without it, hrx-loom 0.2.0 registers
