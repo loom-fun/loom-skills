@@ -341,6 +341,17 @@ def repeat_reference(a, P, rids, ask_loom, plain_repeat):
               f"({gap:.2f} nats)")
         checks = []
     else:
+        try:   # DEBUG (exp branch only): the divergence in detail
+            print("DEBUG prompt ids", list(rids))
+            print("DEBUG ref gen ids", list(rgen))
+            print("DEBUG loom text", repr(repeat))
+            print("DEBUG loom token at", at, loom_token_at(P, repeat, rgen, at))
+            for k in range(max(0, at - 2), min(len(rcp), at + 2)):
+                print("DEBUG ref top", k, rgen[k] if k < len(rgen) else None, [(t["id"], round(t["logprob"], 3)) for t in rcp[k]["top_logprobs"][:8]])
+            for v2 in (1.0, 1.1, 1.3):
+                print("DEBUG loom at", v2, repr(ask_loom(v2)[:200]))
+        except Exception as e:
+            print("DEBUG failed", e)
         checks = [(f"repeat_penalty {value} greedy == reference ({at} of {len(rgen)} tokens"
                    + (f", gap {gap:.2f} nats" if gap is not None else "") + f"): loom {repeat[:80]!r}", at == len(rgen))]
     return checks + [(f"repeat_penalty {value} changes a repetitive greedy completion (as the reference's does)", repeat != plain_repeat)]
@@ -405,6 +416,8 @@ def main():
 
     fails = 0
     default_t = default_temperature(a.pkg)
+    print("DEBUG default_temperature", default_t, "PRESET", __import__("os").environ.get("PRESET"))
+    print("DEBUG default requests", [ask(seed=s0) for s0 in (11, 12, 13)], "greedy", ask(temperature=0))
     if default_t:
         # The package samples a request without sampling fields (the model's recommended defaults, e.g. temperature 1.0,
         # top_p 0.95, top_k 20 on the SDK 0.3.0 Qwen3.5-35B-A3B card): greedy is an explicit temperature 0.

@@ -150,6 +150,21 @@ tools=$("$T" -c "import json, sys; sys.path.insert(0, '$S/card'); import card_li
 [ -n "$tools" ] || echo "== agent: skipped, tool calling unsupported by the chat template (not applicable)"
 t_start=$(date +%s)
 LL=(); [ -n "$L" ] && LL=(--llama "$L")
+# DEBUG (exp branch only): the repeat_penalty request on a fresh server, before any other request reuses a row
+"$T" - "$url" "$model" <<'PYEOF' 2>&1 | tee gates_penprobe.log
+import json, sys, requests
+url, model = sys.argv[1], sys.argv[2]
+msgs = [{"role": "user", "content": "Write the word apple twenty times, separated by spaces, and nothing else."}]
+def ask(**kw):
+    r = requests.post(url + "/v1/chat/completions", timeout=600, json={"model": model, "messages": msgs, "max_tokens": 27, "temperature": 0,
+                      "chat_template_kwargs": {"enable_thinking": False}, **kw}).json()
+    m = r["choices"][0]["message"] if "choices" in r else r
+    return repr(((m.get("reasoning_content") or "") + (m.get("content") or ""))[-90:]) if "choices" in r else repr(r)
+for tag, kw in [("fresh rp1.5", dict(repeat_penalty=1.5)), ("again rp1.5", dict(repeat_penalty=1.5)), ("rp1.0", dict(repeat_penalty=1.0)),
+                ("after rp1.0: rp1.5", dict(repeat_penalty=1.5)), ("rp1.3", dict(repeat_penalty=1.3)), ("rp2.0", dict(repeat_penalty=2.0)),
+                ("presence 1.5", dict(presence_penalty=1.5)), ("rp1.5 seed 3", dict(repeat_penalty=1.5, seed=3))]:
+    print("PENPROBE", tag, ask(**kw), flush=True)
+PYEOF
 # Tool calling + history reuse (every level but fast): reasoning on, and off when the template toggles it (the card
 # lists agent_think_off for such packages, card_lib.gate_applies). Nothing without tool calling (not applicable).
 agent_gates() {
