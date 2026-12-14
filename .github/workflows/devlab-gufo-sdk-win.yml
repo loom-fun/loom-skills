@@ -1,0 +1,145 @@
+name: devlab-gufo-sdk-win
+# Windows Gufo Loom SDK bump check (.github/scripts/devlab_gufo_sdk_win.py, experiment .github/devlab/gufo-sdk-win.json): the
+# production loom-fun LLMs on DevLab Windows Strix Halo, served by two Gufo Windows bundles taken from Gufo's own CI
+# (`windows-gufo` artifacts), base and candidate. Runs on a pull request labeled `devlab-gufo-sdk-win` (every push re-runs it).
+on:
+  pull_request:
+    types: [labeled, synchronize]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: devlab-gufo-sdk-win-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (contains(github.event.pull_request.labels.*.name, 'devlab-gufo-sdk-win') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'devlab-gufo-sdk-win'))
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+      labels: ${{ steps.m.outputs.labels }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - id: m
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          e = json.load(open(".github/devlab/gufo-sdk-win.json"))
+          print("matrix=" + json.dumps({"shard": list(range(e["shards"]))}))
+          print("labels=" + json.dumps(e["labels"]))
+          PY
+      # Gufo's bundles, re-uploaded as this run's artifacts so the Windows jobs need no cross-repository token.
+      - name: fetch the Gufo bundles
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FALLBACK_TOKEN: ${{ secrets.LOOM_DEV_ACTIONS_TOKEN }}
+        run: |
+          set -euo pipefail
+          for v in base cand; do
+            read -r repo run name < <(python3 -c "import json; b=json.load(open('.github/devlab/gufo-sdk-win.json'))['bundles']['$v']; print(b['repo'], b['run'], b['artifact'])")
+            mkdir -p "bundles/$v"
+            gh run download "$run" -R "$repo" -n "$name" -D "bundles/$v" \
+              || GH_TOKEN=$FALLBACK_TOKEN gh run download "$run" -R "$repo" -n "$name" -D "bundles/$v"
+            ls -la "bundles/$v"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gufo-win-bundles
+          path: bundles
+          retention-days: 3
+          compression-level: 0
+
+  run:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    name: windows ${{ matrix.shard }}
+    runs-on: ${{ fromJSON(needs.plan.outputs.labels) }}
+    timeout-minutes: 720
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      HF_HUB_DOWNLOAD_TIMEOUT: "120"
+      HF_HUB_ETAG_TIMEOUT: "60"
+      PYTHONUTF8: "1"
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          sparse-checkout: |
+            .github
+            skills/loom-benchmark/data
+      - name: Gufo validation tools (bench.py, conformance.py)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $spec = (Get-Content .github/devlab/gufo-sdk-win.json -Raw | ConvertFrom-Json).tools
+          $repo, $rev = $spec -split '@'
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\tools" | Out-Null
+          foreach ($f in 'bench.py', 'conformance.py') {
+            Invoke-WebRequest -UseBasicParsing "https://raw.githubusercontent.com/$repo/$rev/src/models/loom/tools/validation/$f" -OutFile "$env:RUNNER_TEMP\tools\$f"
+          }
+      - uses: actions/download-artifact@v4
+        with:
+          name: gufo-win-bundles
+          path: ${{ runner.temp }}/bundles
+      - name: unpack the bundles
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = "$env:RUNNER_TEMP\gufo-sdk"
+          Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          "WORK=$work" >> $env:GITHUB_ENV
+          foreach ($v in 'base', 'cand') {
+            $zip = Get-ChildItem "$env:RUNNER_TEMP\bundles\$v" -File | Select-Object -First 1
+            New-Item -ItemType Directory -Force -Path "$work\gufo-$v" | Out-Null
+            if ($zip.Extension -eq '.zip') { tar -xf $zip.FullName -C "$work\gufo-$v" } else { Copy-Item -Recurse "$env:RUNNER_TEMP\bundles\$v\*" "$work\gufo-$v" }
+            if (-not (Test-Path "$work\gufo-$v\gufo.exe")) { Get-ChildItem -Recurse "$work\gufo-$v" | Select-Object -First 20; throw "no gufo.exe in the $v bundle" }
+            & "$work\gufo-$v\gufo.exe" --version
+          }
+          Remove-Item -Recurse -Force "$env:RUNNER_TEMP\bundles"
+      - name: models
+        run: |
+          $script = (Get-Content .github/devlab/gufo-sdk-win.json -Raw | ConvertFrom-Json).script
+          if (-not $script) { $script = 'devlab_gufo_sdk_win.py' }
+          python ".github/scripts/$script" .github/devlab/gufo-sdk-win.json ${{ matrix.shard }} $env:WORK "$env:RUNNER_TEMP\tools" skills/loom-benchmark/data/doc_2000.txt
+          if ($LASTEXITCODE -ne 0) { throw "harness exited $LASTEXITCODE" }
+      - name: summary
+        if: always()
+        run: Get-Content "$env:WORK\out\summary.md" -ErrorAction SilentlyContinue | Add-Content $env:GITHUB_STEP_SUMMARY
+      - name: upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gufo-sdk-win-${{ matrix.shard }}
+          path: ${{ env.WORK }}/out
+          retention-days: 14
+      - name: clean up
+        if: always()
+        run: |
+          Get-Process gufo -ErrorAction SilentlyContinue | Stop-Process -Force
+          Remove-Item -Recurse -Force "$env:WORK", "$env:RUNNER_TEMP\tools" -ErrorAction SilentlyContinue
+
+  summary:
+    needs: run
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: gufo-sdk-win-*
+          path: results
+      - run: python3 .github/scripts/gufo_sdk_summary.py results/*/results.jsonl >> "$GITHUB_STEP_SUMMARY" || true
