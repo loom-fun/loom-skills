@@ -1227,6 +1227,12 @@ def render(d):
                 mem = GPUS[g]["memory"]
                 return f"{GPUS[g]['short']}: {count(sc)} tokens per request (limited by its {mem + ' of ' if mem else ''}memory)"
             detail = "<br>".join(ctx_line(g) for g in served)
+        elif key == "context" and solo and f["status"] == "yes" and len(served) == 1 \
+                and (info["devices"][served[0]].get("served_context") or 1 << 62) < f["value"]["tokens"]:
+            # the card's only GPU serves less than the package's default preset: its number, not the default's
+            g = served[0]
+            detail = (f"{count(info['devices'][g]['served_context'])} tokens per request (limited by the {GPUS[g]['name']}'s memory; "
+                      f"the default preset admits {count(f['value']['tokens'])})")
         L.append(f"| {label} | {st} | {detail} |")
     L.append("")
 
