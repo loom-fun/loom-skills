@@ -127,8 +127,8 @@ One worker per model runs `loom-port-llm` then `loom-optimize`, starting from th
   queue file (`<repo>:<memory_bytes>` per line, a done file for results), one model loaded at a time; every other
   worker, and every kernel test, A/B and gate, runs on DevLab; a kernel question is answered by a kernel-test job, not a full-model job. CPU phases (inspection, program generation, tokenizer
   probes, card rendering) are free to run anywhere. The owner takes the lock (`flock -o /tmp/loom-gpu.lock CMD`; `-o`
-  so a server CMD that stays running doesn't hold it), runs long jobs in a memory-capped scope
-  (`systemd-run --user --scope -p MemoryMax=...`), and checks free memory and `pgrep -a 'loom-serve|llama-server'`
+  so a server CMD that stays running doesn't hold it), runs every job in its own memory-capped scope
+  (`loom-kb` `method/decisions.md` section 7), and checks free memory and `pgrep -a 'loom-serve|llama-server'`
   before starting a server, stopping only its own. Follow the user's GPU instruction for the session (some forbid the
   local GPU; then use `.github/workflows/devlab-port.yml`).
 - **Gates in the loop: the correctness set only.** Kernel tests, golden compare vs llama.cpp (divergences are
