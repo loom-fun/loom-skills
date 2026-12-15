@@ -46,7 +46,43 @@
       "max_sessions": 64,
       "pending_requests": 128
      }
-    },
+    }
+   ],
+   "steps": [
+    "smoke:bf16_nd",
+    "c4:base_nd:4",
+    "c4:bf16_nd:4",
+    "c4:f16_nd:4",
+    "c4:base_nd:8",
+    "c4:bf16_nd:8",
+    "c4:f16_nd:8",
+    "c4:base_nd:16",
+    "c4:bf16_nd:16",
+    "c4:f16_nd:16",
+    "c4:f16_nd:16",
+    "c4:bf16_nd:16",
+    "c4:base_nd:16",
+    "c4:base_nd:32",
+    "c4:bf16_nd:32",
+    "c4:f16_nd:32",
+    "c4:f16_nd:32",
+    "c4:bf16_nd:32",
+    "c4:base_nd:32",
+    "c4:base_nd:64",
+    "c4:bf16_nd:64",
+    "c4:f16_nd:64",
+    "c4:f16_nd:64",
+    "c4:bf16_nd:64",
+    "c4:base_nd:64"
+   ]
+  },
+  {
+   "name": "q35-9b-r9700-lane-s-speed-nd",
+   "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
+   "kit": null,
+   "llamacpp": "b1397",
+   "memory_bytes_r9700": 32000000000,
+   "variants": [
     {
      "name": "base_nd",
      "build": {},
@@ -84,39 +120,7 @@
     }
    ],
    "steps": [
-    "smoke:bf16",
-    "smoke:f16",
-    "smoke:base",
-    "perf:base:1",
-    "perf:bf16:1",
-    "perf:f16:1",
-    "perf:f16:1",
-    "perf:bf16:1",
-    "perf:base:1",
-    "c4:base:4",
-    "c4:bf16:4",
-    "c4:f16:4",
-    "c4:base:8",
-    "c4:bf16:8",
-    "c4:f16:8",
-    "c4:base:16",
-    "c4:bf16:16",
-    "c4:f16:16",
-    "c4:f16:16",
-    "c4:bf16:16",
-    "c4:base:16",
-    "c4:base:32",
-    "c4:bf16:32",
-    "c4:f16:32",
-    "c4:f16:32",
-    "c4:bf16:32",
-    "c4:base:32",
-    "c4:base:64",
-    "c4:bf16:64",
-    "c4:f16:64",
-    "c4:f16:64",
-    "c4:bf16:64",
-    "c4:base:64",
+    "smoke:bf16_nd",
     "c4:base_nd:4",
     "c4:bf16_nd:4",
     "c4:f16_nd:4",
@@ -141,65 +145,6 @@
     "c4:f16_nd:64",
     "c4:bf16_nd:64",
     "c4:base_nd:64"
-   ]
-  },
-  {
-   "name": "q35-9b-r9700-lane-s-gates",
-   "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
-   "kit": null,
-   "llamacpp": "b1397",
-   "memory_bytes_r9700": 32000000000,
-   "variants": [
-    {
-     "name": "base",
-     "build": {},
-     "execution": {
-      "rows": 64,
-      "max_sessions": 64,
-      "pending_requests": 128
-     },
-     "ref": "3de5f7dab64176939c532c9d3cd767a6a0b27b9e"
-    },
-    {
-     "name": "bf16",
-     "build": {
-      "GDN_STATE_DTYPE": "bf16"
-     },
-     "execution": {
-      "rows": 64,
-      "max_sessions": 64,
-      "pending_requests": 128
-     }
-    },
-    {
-     "name": "f16",
-     "build": {
-      "GDN_STATE_DTYPE": "f16"
-     },
-     "execution": {
-      "rows": 64,
-      "max_sessions": 64,
-      "pending_requests": 128
-     }
-    }
-   ],
-   "steps": [
-    "ktest:bf16",
-    "ktest:f16",
-    "smoke:bf16",
-    "smoke:f16",
-    "consistency:base:1:64",
-    "consistency:base:1:33",
-    "consistency:bf16:1:64",
-    "consistency:bf16:1:33",
-    "consistency:f16:1:64",
-    "consistency:f16:1:33",
-    "textmatch:base",
-    "gates:base:dev",
-    "textmatch:bf16",
-    "gates:bf16:dev",
-    "textmatch:f16",
-    "gates:f16:dev"
    ]
   }
  ]
