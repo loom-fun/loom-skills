@@ -1,5 +1,5 @@
 {
- "_comment": "Lane H (q35-9b r9700 concurrency): the output head of 17-256 span epochs on the f16 WMMA GEMM (HEAD_GEMM_FROM, gen_head_gemm.py) and Q6K_SWAR, against the base sha 3de5f7d (b, bnd) in ONE job; every variant rows/max_sessions 64, pending 128; drafted (card depth 3) and draft_depth 0 (nd).",
+ "_comment": "Lane H final: dev gates once on the winner (Q6K_SWAR=1 + HEAD_GEMM_FROM=17, drafted card depth), rows/max_sessions 64, pending 128.",
  "runner": "r9700",
  "memory_bytes": 34000000000,
  "llama_spec": "matched",
@@ -8,97 +8,12 @@
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "q35-9b-r9700-laneH-head",
+   "name": "q35-9b-r9700-laneH-final",
    "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
    "kit": null,
    "llamacpp": "b1397",
    "memory_bytes_r9700": 32000000000,
    "variants": [
-    {
-     "name": "b",
-     "build": {
-      "HEAD_GEMM_FROM": "0"
-     },
-     "execution": {
-      "rows": 64,
-      "max_sessions": 64,
-      "pending_requests": 128
-     },
-     "ref": "3de5f7dab64176939c532c9d3cd767a6a0b27b9e"
-    },
-    {
-     "name": "bnd",
-     "build": {
-      "HEAD_GEMM_FROM": "0"
-     },
-     "execution": {
-      "rows": 64,
-      "max_sessions": 64,
-      "pending_requests": 128,
-      "draft_depth": 0
-     },
-     "ref": "3de5f7dab64176939c532c9d3cd767a6a0b27b9e"
-    },
-    {
-     "name": "hg",
-     "build": {
-      "HEAD_GEMM_FROM": "17"
-     },
-     "execution": {
-      "rows": 64,
-      "max_sessions": 64,
-      "pending_requests": 128
-     }
-    },
-    {
-     "name": "hgnd",
-     "build": {
-      "HEAD_GEMM_FROM": "17"
-     },
-     "execution": {
-      "rows": 64,
-      "max_sessions": 64,
-      "pending_requests": 128,
-      "draft_depth": 0
-     }
-    },
-    {
-     "name": "swnd",
-     "build": {
-      "Q6K_SWAR": "1"
-     },
-     "execution": {
-      "rows": 64,
-      "max_sessions": 64,
-      "pending_requests": 128,
-      "draft_depth": 0
-     }
-    },
-    {
-     "name": "swhgnd",
-     "build": {
-      "Q6K_SWAR": "1",
-      "HEAD_GEMM_FROM": "17"
-     },
-     "execution": {
-      "rows": 64,
-      "max_sessions": 64,
-      "pending_requests": 128,
-      "draft_depth": 0
-     }
-    },
-    {
-     "name": "hg9nd",
-     "build": {
-      "HEAD_GEMM_FROM": "9"
-     },
-     "execution": {
-      "rows": 64,
-      "max_sessions": 64,
-      "pending_requests": 128,
-      "draft_depth": 0
-     }
-    },
     {
      "name": "swhg",
      "build": {
@@ -113,87 +28,11 @@
     }
    ],
    "steps": [
-    "ktest:hgnd",
-    "smoke:b",
-    "smoke:bnd",
-    "smoke:hg",
-    "smoke:hgnd",
-    "smoke:swnd",
-    "smoke:swhgnd",
-    "smoke:hg9nd",
-    "smoke:swhg",
-    "perf:b:1",
-    "perf:hg:1",
-    "perf:hg:1",
-    "perf:b:1",
-    "perf:bnd:1",
-    "perf:hgnd:1",
-    "perf:swhgnd:1",
-    "c4:bnd:64",
-    "c4:hgnd:64",
-    "c4:swnd:64",
-    "c4:swhgnd:64",
-    "c4:hg9nd:64",
-    "c4:hgnd:64",
-    "c4:bnd:64",
-    "c4:b:64",
-    "c4:hg:64",
-    "c4:swhg:64",
-    "c4:hg:64",
-    "c4:b:64",
-    "c4:bnd:32",
-    "c4:hgnd:32",
-    "c4:swnd:32",
-    "c4:swhgnd:32",
-    "c4:hg9nd:32",
-    "c4:hgnd:32",
-    "c4:bnd:32",
-    "c4:b:32",
-    "c4:hg:32",
-    "c4:swhg:32",
-    "c4:hg:32",
-    "c4:b:32",
-    "c4:bnd:16",
-    "c4:hgnd:16",
-    "c4:swnd:16",
-    "c4:swhgnd:16",
-    "c4:hg9nd:16",
-    "c4:hgnd:16",
-    "c4:bnd:16",
-    "c4:b:16",
-    "c4:hg:16",
-    "c4:swhg:16",
-    "c4:hg:16",
-    "c4:b:16",
-    "c4:bnd:8",
-    "c4:hgnd:8",
-    "c4:swnd:8",
-    "c4:swhgnd:8",
-    "c4:hg9nd:8",
-    "c4:hgnd:8",
-    "c4:bnd:8",
-    "c4:b:8",
-    "c4:hg:8",
-    "c4:swhg:8",
-    "c4:hg:8",
-    "c4:b:8",
-    "c4:bnd:4",
-    "c4:hgnd:4",
-    "c4:swnd:4",
-    "c4:swhgnd:4",
-    "c4:hg9nd:4",
-    "c4:hgnd:4",
-    "c4:bnd:4",
-    "c4:b:4",
-    "c4:hg:4",
-    "c4:swhg:4",
-    "c4:hg:4",
-    "c4:b:4",
-    "consistency:hgnd:1:64",
-    "consistency:hg:1:64",
-    "consistency:hg:1:33",
-    "profile:hgnd:c64,c16",
-    "profile:hg:c64"
+    "func:swhg",
+    "ktest:swhg",
+    "gates:swhg:dev",
+    "consistency:swhg:1:64",
+    "profile:swhg:c64"
    ]
   }
  ]
