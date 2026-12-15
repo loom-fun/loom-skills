@@ -491,6 +491,33 @@ CHOICE("prefill.gemm.n_fastest", "bool", True, "GEMM_N_FASTEST", derive=_n_faste
 CHOICE("prefill.gemm.skip_padding", "bool", True, "GEMM_SKIP_PADDING",
        doc="A row tile whose rows all have scale 0 (padding rows) is skipped (gen_llm launches the GEMMs with it on).",
        generator_defaults=("1", "0"), **_PG)
+CHOICE("decode.gemm.s64_pf", "bool", False, "GEMM_S64_PF", kernels=["g_gemm_q4_k_*", "g_gemm_q5_k_*", "g_gemm_q6_k_*"],
+       rows=ROWS_DECODE + ROWS_STREAMS + ["prefill_1k", "prefill_2k"], from_pr="q35-9b-r9700-lane-g",
+       doc="The 64-row k-quant GEMM (the kernel a 17-63-token verify or concurrent-decode epoch runs, and prefill tails below 128 rows) "
+           "carries the next K step's global loads (activation row, weight header and payload) through the barriers: the memory system "
+           "stays busy during the MMAs. Same arithmetic (bit-identical).")
+CHOICE("decode.gemm.s64_tn", "int", 64, "GEMM_S64_TN", kernels=["g_gemm_q4_k_*", "g_gemm_q5_k_*", "g_gemm_q6_k_*"],
+       rows=ROWS_DECODE + ROWS_STREAMS + ["prefill_1k", "prefill_2k"], from_pr="q35-9b-r9700-lane-g",
+       doc="The 64-row k-quant GEMM with a 32-column output tile on 128 threads (twice the workgroups: weight streaming at small row "
+           "counts). 64: the 64-column tile on 256 threads.")
+CHOICE("decode.gemm.dw", "bool", False, "GEMM_DW", kernels=["g_gemm_q4_k_*", "g_gemm_q5_k_*", "g_gemm_q6_k_*"], devices=["rdna4"],
+       rows=ROWS_DECODE + ROWS_STREAMS + ["prefill_1k", "prefill_2k"], from_pr="q35-9b-r9700-lane-g",
+       doc="gfx12 twin of the 64-row k-quant GEMM rebuilt as a direct-weight kernel (gen_gemm_dw.py): a wave owns all 64 rows, dequantizes "
+           "its weights straight into WMMA fragments (no weight staging in LDS, no barrier in the K loop), K split across the workgroup's "
+           "waves and summed through LDS. Same launch signature; f32 sums reorder K inside a fragment. It is a separate kernel "
+           "g_gemm_<fmt>_<mode>_dws that the verify and catch-up programs launch for epochs of fewer than 33 tokens; the 64-row kernel "
+           "stays for 33 and more (dw loses there on the narrow-N shapes).")
+CHOICE("decode.gemm.dw_nw", "int", 2, "GEMM_DW_NW", kernels=["g_gemm_q4_k_*", "g_gemm_q5_k_*", "g_gemm_q6_k_*"], devices=["rdna4"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="q35-9b-r9700-lane-g", doc="decode.gemm.dw: waves of a workgroup along N (2 or 4).")
+CHOICE("decode.gemm.dw_ks", "int", 2, "GEMM_DW_KS", kernels=["g_gemm_q4_k_*", "g_gemm_q5_k_*", "g_gemm_q6_k_*"], devices=["rdna4"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="q35-9b-r9700-lane-g", doc="decode.gemm.dw: waves of a workgroup splitting K (1, 2 or 4; K a multiple of 256 x this).")
+CHOICE("decode.gemm.dw_mts", "str", "1,2,4", "GEMM_DW_MTS", kernels=["g_gemm_q4_k_*", "g_gemm_q5_k_*", "g_gemm_q6_k_*"], devices=["rdna4"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="q35-9b-r9700-lane-g",
+       doc="decode.gemm.dw: the 16-row tile counts the kernel is specialized for; a workgroup runs the smallest body covering its last live row "
+           "(scale 0 rows are dead). \"4\" = one body for all 64 rows.")
+CHOICE("decode.gemm.dw_modes", "str", "store,swiglu", "GEMM_DW_MODES", kernels=["g_gemm_q4_k_*", "g_gemm_q5_k_*", "g_gemm_q6_k_*"], devices=["rdna4"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="q35-9b-r9700-lane-g",
+       doc="decode.gemm.dw: the GEMM modes rebuilt as direct-weight kernels; \"store\" leaves the swiglu pair on the 64-row kernel (dw is slower there).")
 CHOICE("prefill.gemm.f16o_swiglu", "bool", False, "GEMM_F16O", kernels=["g_gemm_*swiglu*_rdna4"], rows=ROWS_PREFILL,
        devices=["rdna4"], derive=_f16o, enc=("swiglu", "0"), from_pr="#656", dynamic=False,
        doc="gfx12 f16-output swiglu group with its row scale (the R9700 prefill stack of #656). Opt-in per model: llm_config "

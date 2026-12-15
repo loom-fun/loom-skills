@@ -546,6 +546,47 @@ def dequant16(fmt, w, view_name, out):
       %{out} = vector.fmaf %{out}_codes, %{out}_scales, %{out}_minima : vector<16xf16>'''
 
 
+import re
+
+
+def s64_tn():
+    """GEMM_S64_TN=32 (choice prefill.gemm.s64_tn): the 64-row kernel with a 32-column output tile and 128 threads (twice the workgroups)."""
+    return int(os.environ.get("GEMM_S64_TN", "64") or 64)
+
+
+def s64_pf():
+    return os.environ.get("GEMM_S64_PF", "0").strip().lower() not in ("", "0", "false", "no", "off")
+
+
+def _pf_split(text, out):
+    """Split a dequant16 snippet at its global loads for software prefetch (GEMM_S64_PF). Returns (slice, cur, loads):
+    slice = the lines the loads depend on (address math + the loads), cur = the snippet without the loads (they come in
+    as loop-carried values of the same names), loads = [(name, type)]. Lines are single-def SSA; no regions."""
+    lines = [l for l in text.split("\n") if l.strip() and not l.strip().startswith("//")]
+    defs = {}
+    for i, l in enumerate(lines):
+        lhs = l.split(" = ", 1)[0]
+        for n in re.findall(r"%\w+", lhs):
+            defs[n] = i
+    loads = []
+    for i, l in enumerate(lines):
+        m = re.match(r"\s*(%\w+) = (?:vector|view)\.load .* -> ([\w<>]+)\s*$", l)
+        if m:
+            loads.append((i, m.group(1), m.group(2)))
+    assert loads, "no loads in dequant snippet"
+    need, stack = set(), [i for i, _, _ in loads]
+    while stack:
+        i = stack.pop()
+        if i in need:
+            continue
+        need.add(i)
+        for n in re.findall(r"%\w+", lines[i].split(" = ", 1)[1]):
+            if n in defs and defs[n] not in need:
+                stack.append(defs[n])
+    li = {i for i, _, _ in loads}
+    return ([lines[i] for i in sorted(need)], [l for i, l in enumerate(lines) if i not in li], [(n, t) for _, n, t in loads])
+
+
 def gemm(fmt, mode, fmt2=None):
     """fmt2 (swiglu only): the up weight's format when it differs from the gate's (a Q4_K_M MoE quantizing expert
     gate and up differently, MiniCPM-V-4.7): its own block size, row stride and dequant. None: one format (unchanged)."""
@@ -643,18 +684,65 @@ def gemm(fmt, mode, fmt2=None):
   %x_scales = vector.splat %x_scale : vector<16xf32>''')
     acc_args = ", ".join(f"%{a}_acc = %init : vector<8xf32>" for a in accs)
     acc_types = ", ".join("vector<8xf32>" for _ in accs)
-    lines.append(f'''  {", ".join("%" + a + "_raw" for a in accs)} = scf.for %step = [%c0 to %k_steps step %c1]({acc_args}) -> ({acc_types}) {{
+    # GEMM_S64_PF (choice prefill.gemm.s64_pf): software-pipelined loads. The next k step's global loads (activation row, weight header
+    # and payload) are issued at the top of the iteration and carried through the barriers, so the memory system stays busy during
+    # the MMAs instead of only during the dequantization. Same arithmetic as the plain kernel (bit-identical).
+    pf = s64_pf() and fmt in ("q4_k", "q5_k", "q6_k") and fmt2 is None
+    tn32 = s64_tn() == 32 and fmt in ("q4_k", "q5_k", "q6_k") and fmt2 is None
+    if pf:
+        carried, pre, nxt, curt = [], [], [], []   # carried: (name in loop, type, init name, next-step name)
+        for i, w in enumerate(["w", "w2"][:len(stages)]):
+            sl_p, _, ld = _pf_split(dequant16(fmt, w, None, f"pp{i}"), f"pp{i}")
+            sl_n, _, _ = _pf_split(dequant16(fmt, w, None, f"pn{i}"), f"pn{i}")
+            _, cu, _ = _pf_split(dequant16(fmt, w, None, f"deq{i}"), f"deq{i}")
+            pre += [l.replace("%w_col", "%w_col_pre") for l in sl_p]
+            nxt += [l.replace("%w_col", "%w_col_n") for l in sl_n]
+            curt.append(cu)
+            for n, t in ld:
+                carried.append((n.replace(f"%pp{i}_", f"%deq{i}_"), t, n, n.replace(f"%pp{i}_", f"%pn{i}_")))
+        carried.append(("%x_half", "vector<16xf16>", "%x_pre", "%x_nxt"))
+        if tn32:   # first: the twin pass rejects two adjacent vector<16xf16> in a type list
+            carried.insert(0, ("%x_half2", "vector<16xf16>", "%x_pre2", "%x_nxt2"))
+        init = "\n".join(pre)
+        carry_args = ", ".join(f"{c} = {p} : {t}" for c, t, p, _ in carried)
+        carry_types = ", ".join(t for _, t, _, _ in carried)
+        yields = ", ".join(n for _, _, _, n in carried)
+        drops = ", ".join("%cdrop" + str(j) for j in range(len(carried)))
+        nxt_text = "\n".join(nxt)
+        lines.append(f'''  %w_col_pre = index.add %c0, %stage_col : index
+  %x_pre = vector.load %x_view[%bounded_x_row, %w_col_pre] : view<[%rows]x[%k]xf16> -> vector<16xf16>
+{"  %x_pre2 = vector.load %x_view[%bounded_x_row2, %w_col_pre] : view<[%rows]x[%k]xf16> -> vector<16xf16>" if tn32 else ""}
+{init}
+  %k_steps_last = index.sub %k_steps, %c1 : index
+  {", ".join("%" + a + "_raw" for a in accs)}, {drops} = scf.for %step = [%c0 to %k_steps step %c1]({acc_args}, {carry_args}) -> ({acc_types}, {carry_types}) {{
+    %k_origin = index.mul %step, %c64 : index
+    %step_p1 = index.add %step, %c1 : index
+    %step_n0 = index.min %step_p1, %k_steps_last : index
+    %step_n = index.assume %step_n0 [lt(%step_n0, %k_steps)] : index
+    %k_next = index.mul %step_n, %c64 : index
+    %w_col_n = index.add %k_next, %stage_col : index
+    %x_nxt = vector.load %x_view[%bounded_x_row, %w_col_n] : view<[%rows]x[%k]xf16> -> vector<16xf16>
+{"    %x_nxt2 = vector.load %x_view[%bounded_x_row2, %w_col_n] : view<[%rows]x[%k]xf16> -> vector<16xf16>" if tn32 else ""}
+{nxt_text}
+    vector.store %x_half, %x_stage_view[%stage_row, %stage_col] : vector<16xf16>, view<64x72xf16>
+{"    vector.store %x_half2, %x_stage_view[%stage_row_b, %stage_col] : vector<16xf16>, view<64x72xf16>" if tn32 else ""}
+    %w_col = index.add %k_origin, %stage_col : index''')
+        for i, st in enumerate(stages):
+            lines.append("\n".join(curt[i]))
+            lines.append(f"    vector.store %deq{i}, %{st}_view[%stage_row, %stage_col] : vector<16xf16>, view<64x72xf16>")
+    else:
+        lines.append(f'''  {", ".join("%" + a + "_raw" for a in accs)} = scf.for %step = [%c0 to %k_steps step %c1]({acc_args}) -> ({acc_types}) {{
     %k_origin = index.mul %step, %c64 : index
     %x_col = index.add %k_origin, %stage_col : index
     %x_half = vector.load %x_view[%bounded_x_row, %x_col] : view<[%rows]x[%k]xf16> -> vector<16xf16>
-    vector.store %x_half, %x_stage_view[%stage_row, %stage_col] : vector<16xf16>, view<64x72xf16>
+    vector.store %x_half, %x_stage_view[%stage_row, %stage_col] : vector<16xf16>, view<64x72xf16>{(chr(10) + "    %x_half2 = vector.load %x_view[%bounded_x_row2, %x_col] : view<[%rows]x[%k]xf16> -> vector<16xf16>" + chr(10) + "    vector.store %x_half2, %x_stage_view[%stage_row_b, %stage_col] : vector<16xf16>, view<64x72xf16>") if tn32 else ""}
     %w_col = index.add %k_origin, %stage_col : index''')
-    for i, (st, w) in enumerate(zip(stages, ["w", "w2"])):
-        if i and fmt2:   # the up weight in its own format: its block size and row origin
-            lines.append(dequant16(fmt2, w, None, f"deq{i}").replace("%w_row_origin", "%w2_row_origin").replace("%block_bytes", "%block_bytes2"))
-        else:
-            lines.append(dequant16(fmt, w, None, f"deq{i}"))
-        lines.append(f"    vector.store %deq{i}, %{st}_view[%stage_row, %stage_col] : vector<16xf16>, view<64x72xf16>")
+        for i, (st, w) in enumerate(zip(stages, ["w", "w2"])):
+            if i and fmt2:   # the up weight in its own format: its block size and row origin
+                lines.append(dequant16(fmt2, w, None, f"deq{i}").replace("%w_row_origin", "%w2_row_origin").replace("%block_bytes", "%block_bytes2"))
+            else:
+                lines.append(dequant16(fmt, w, None, f"deq{i}"))
+            lines.append(f"    vector.store %deq{i}, %{st}_view[%stage_row, %stage_col] : vector<16xf16>, view<64x72xf16>")
     lines.append("    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
     cur = {a: f"%{a}_acc" for a in accs}
     for kk in range(4):
@@ -670,7 +758,10 @@ def gemm(fmt, mode, fmt2=None):
     %n{pre}{r}_{kk} = vector.mma %lhs{kk}, %rhs{si}{r}{kk}, {cur[pre + str(r)]} : vector<16xf16>, vector<16xf16>, vector<8xf32>''')
                 cur[pre + str(r)] = f"%n{pre}{r}_{kk}"
     lines.append("    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
-    lines.append(f"    scf.yield {', '.join(cur[a] for a in accs)} : {acc_types}\n  }}")
+    if pf:
+        lines.append(f"    scf.yield {', '.join(cur[a] for a in accs)}, {yields} : {acc_types}, {carry_types}\n  }}")
+    else:
+        lines.append(f"    scf.yield {', '.join(cur[a] for a in accs)} : {acc_types}\n  }}")
     lines.append('''  %inv_bytes = index.constant 4096 : offset
   %inv_tile = buffer.alloca<workgroup> align(16) %inv_bytes : buffer
   %inv_view = buffer.view %inv_tile[%origin] : buffer -> view<64x16xf32>
@@ -714,7 +805,27 @@ def gemm(fmt, mode, fmt2=None):
   %blocks2 = index.div %k, %c{f2["block_values"]} : index
   %row_bytes2 = index.scale %blocks2, %block_bytes2 : index, offset -> offset""").replace("{MIXED_ORIGIN}", """
   %w2_row_origin = index.scale %bounded_w_out_row, %row_bytes2 : index, offset -> offset""")
-    return text.replace("{MIXED_ROW}", "").replace("{MIXED_ORIGIN}", "")
+    text = text.replace("{MIXED_ROW}", "").replace("{MIXED_ORIGIN}", "")
+    if tn32:
+        def sub(a, b, all_=False):
+            nonlocal text
+            assert a in text, a
+            text = text.replace(a, b) if all_ else text.replace(a, b, 1)
+        sub("  %out_tiles = index.div %n, %c64 : index\n  kernel.launch.config workgroups(%row_tiles, %out_tiles, %c1) workgroup_size(%c256, %c1, %c1)",
+            "  %c32h = index.constant 32 : index\n  %c128h = index.constant 128 : index\n  %out_tiles = index.div %n, %c32h : index\n"
+            "  kernel.launch.config workgroups(%row_tiles, %out_tiles, %c1) workgroup_size(%c128h, %c1, %c1)")
+        sub("  %out_tile_count = index.div %n, %c64 : index\n  %row_group_id", "  %out_tile_count = index.div %n, %c32 : index\n  %row_group_id")
+        sub("%workitem_id [range(%workitem_id, 0, 255)]", "%workitem_id [range(%workitem_id, 0, 127)]")
+        sub("%bounded_subgroup = index.assume %subgroup [range(%subgroup, 0, 7)]", "%bounded_subgroup = index.assume %subgroup [range(%subgroup, 0, 3)]")
+        sub("%wave_row_group = index.div %bounded_subgroup, %c2 : index", "%wave_row_group = index.add %bounded_subgroup, %c0 : index")
+        sub("%wave_out_group = index.rem %bounded_subgroup, %c2 : index", "%wave_out_group = index.add %c0, %c0 : index")
+        sub("%out_origin = index.mul %out_group, %c64 : index", "%out_origin = index.mul %out_group, %c32 : index")
+        sub("view<64x64xf32, %y_layout>", "view<64x32xf32, %y_layout>", True)
+        sub("  %x_row = index.add %row_origin, %stage_row : index\n  %bounded_x_row = index.assume %x_row [lt(%x_row, %rows)] : index\n",
+            "  %x_row = index.add %row_origin, %stage_row : index\n  %bounded_x_row = index.assume %x_row [lt(%x_row, %rows)] : index\n"
+            "  %stage_row_b = index.add %stage_row, %c32 : index\n  %x_row2 = index.add %x_row, %c32 : index\n"
+            "  %bounded_x_row2 = index.assume %x_row2 [lt(%x_row2, %rows)] : index\n")
+    return text
 
 
 def gemm_big(fmt, mode, tn=None, suffix=""):
@@ -2281,7 +2392,15 @@ if __name__ == "__main__":
         for mode in modes.split("+"):
             only256 = mode == "acc" and fmt in acc256 and fmt not in HELPER and on256
             if not only256:
-                out.append(_rdna4.with_twins(post(gemm(fmt, mode))))
+                import gen_gemm_dw as _dw   # GEMM_DW (choice decode.gemm.dw): the gfx12 twin of the 64-row k-quant kernel is the direct-weight kernel
+                if _dw.enabled() and _rdna4.enabled() and _dw.supported(fmt) and mode in _dw.modes() and fmt not in HELPER:
+                    # the 64-row kernel stays g_gemm_<fmt>_<mode>; the direct-weight pair is g_gemm_<fmt>_<mode>_dws, which the verify and
+                    # catch-up programs launch for epochs of at most 32 tokens (gen_gemm_dw.route): above that the 64-row kernel is faster
+                    base = post(gemm(fmt, mode))
+                    out.append(_rdna4.with_twins(base))
+                    out.append((base + "\n" + _dw.gemm_dw(fmt, mode) + "\n").replace(f"g_gemm_{fmt}_{mode}", f"g_gemm_{fmt}_{mode}_dws"))
+                else:
+                    out.append(_rdna4.with_twins(post(gemm(fmt, mode))))
             if fmt in HELPER:   # the 64-row tile kernel under the 128-row name (its dequant has no prefetchable load)
                 name = f"{PREFIX}_gemm_{fmt}_{mode}"
                 out.append(_rdna4.with_twins(post(gemm(fmt, mode)).replace(f'export("{name}") @{name}(', f'export("{name}_m128") @{name}_m128(')))

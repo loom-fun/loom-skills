@@ -1062,12 +1062,14 @@ def small_gemm(program, start=5):
     to 64 rows (one weight pass per step); GEMM rows are independent, so the padded rows are never read.
     Attention keeps its decode path (%gemm still switches it at 64). Scratch is sized for the padded count."""
     import re as _re
+    import gen_gemm_dw as _gdw   # GEMM_DW: epochs below 33 tokens launch the direct-weight GEMM (gen_gemm_dw.route, applied by gen_llm)
     t_def = "  %t = config.get @llm.tokens : index\n"
     assert t_def in program
     program = program.replace(t_def, t_def + f"  %c5_mm = index.constant {start} : index\n  %c63_tp = index.constant 63 : index\n"
                               "  %c64_tp = index.constant 64 : index\n  %tp_a = index.add %t, %c63_tp : index\n"
                               "  %tp_b = index.div %tp_a, %c64_tp : index\n  %tp = index.mul %tp_b, %c64_tp : index\n"
-                              "  %mm = index.cmp uge, %t, %c5_mm : index\n")
+                              "  %mm = index.cmp uge, %t, %c5_mm : index\n"
+                              + ("  %c33_dw = index.constant 33 : index\n  %dw_small = index.cmp ult, %t, %c33_dw : index\n" if _gdw.enabled() else ""))
     program = program.replace("index.scale %t, ", "index.scale %tp, ")
     program = _re.sub(r"scf\.if %gemm \{(\s*)kernel\.launch @g_row_scale_f16", r"scf.if %mm {\1kernel.launch @g_row_scale_f16", program)
     # decode-shaped MoE (gen_llm.moe_routed, int8 expert activations) runs below 64 tokens, but the row-scale site above makes
