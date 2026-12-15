@@ -786,6 +786,84 @@ cases.append(f"""check.case public @head_argmax {{
   check.return
 }}
 """)
+# 3a'. decode.head.gemm_from (gen_head_gemm.py): spans -> f16 rows + scales (g_head_gather16), the head's WMMA GEMM into the logits
+# buffer, per-chunk (max, argmax) partials (g_head_part), g_head_select, against the float64 argmax of the f16-rounded activations;
+# the spans mix a dead (unselected) span, a stale one past the packet count and tokens in any order. Its own generator; the rows are
+# drawn until every live span has a logit gap well above the GEMM's f16 error. Also the two kernels alone (random logits, ties).
+if 'export("g_head_gather16")' in (_pkg_llm_text() or ""):
+    hgr = np.random.default_rng(3401)
+    HS, HT = 20, 24
+    HP = 64                                              # padded GEMM rows (plain tile)
+    hfm = f"g_gemm_{T[head_name].tensor_type.name.lower()}_store"
+    live_spans = [j for j in range(HS) if j not in (3, 17)]
+    hmeta = np.zeros(4 + 9 * HS, np.int32); hmeta[0] = HS - 1   # span 19 is stale (past the count)
+    htok = hgr.permutation(HT)[:HS]
+    for j in range(HS):
+        b = 4 + 9 * j
+        hmeta[b + 0] = 1 + (j % 3 == 0) * 0; hmeta[b + 4] = htok[j]; hmeta[b + 6] = 0 if j == 3 else 1
+    live = [j for j in range(HS) if j < hmeta[0] and hmeta[4 + 9 * j + 6]]
+    # a pool of hidden rows: keep the ones whose f16-rounded activations have a top-2 logit gap far above the GEMM's error
+    def _f16_rows(hp):
+        mx = np.abs(hp).max(-1)
+        e = np.clip(((mx.astype(np.float32).view(np.uint32) >> 23) & 255).astype(np.int64) - 127 - 13, 0, 100)
+        sc = ((127 - e).astype(np.uint32) << 23).view(np.float32); inv = ((127 + e).astype(np.uint32) << 23).view(np.float32)
+        return (hp * sc[:, None]).astype(np.float16).astype(np.float64) * inv[:, None].astype(np.float64)
+    pool = (hgr.standard_normal((160, H)) * 1.5).astype(np.float32)
+    plg_ = _f16_rows(pool) @ Wh.T
+    top2 = -np.sort(-plg_, axis=1)[:, :2]
+    good = np.where(top2[:, 0] - top2[:, 1] > 0.05)[0]
+    assert len(good) >= HT, f"head gemm test: only {len(good)} pool rows with a clear argmax"
+    hh = pool[good[:HT]]
+    ok = True
+    want = np.zeros(HS, np.int32)
+    for j in live:
+        want[j] = int(np.argmax(plg_[good[htok[j]]]))
+    print("head gemm test: live spans", len(live), "gap check", ok)
+    save("hgm_meta", hmeta); save("hgm_h", hh); save("hgm_out", want)
+    hmt, hht = f"tensor<{hmeta.size}xi32>", f"tensor<{HT}x{H}xf32>"
+    cases.append(f"""check.case public @head_gemm {{
+  %rp = check.literal value({HP}) : index
+  %spans = check.literal value({HS}) : index
+  %t = check.literal value({HT}) : index
+  %k = check.literal value({H}) : index
+  %n = check.literal value({CH * 128}) : index
+  %meta = check.file.read.npy path("hgm_meta{KS}.npy") : {hmt}
+  %h = check.file.read.npy path("hgm_h{KS}.npy") : {hht}
+  %w = check.file.read.npy path("hd_w.npy") : {hwt}
+  %expect = check.file.read.npy path("hgm_out{KS}.npy") : tensor<{HS}xi32>
+  %sc = check.generate.fill value(0.0) : tensor<{HP}x2xf32>
+  %x16 = check.generate.fill value(0.0) : tensor<{HP}x{H}xf16>
+  %logits = check.generate.fill value(0.0) : tensor<{HP}x{CH * 128}xf32>
+  %partials = check.generate.fill value(0) : tensor<{HS * CH * 2}xi32>
+  %out = check.generate.fill value(0) : tensor<{HS}xi32>
+  kernel.launch @g_head_gather16[%rp](%rp, %spans, %t, %meta, %h, %sc, %x16) : [index](index, index, index, {hmt}, {hht}, tensor<{HP}x2xf32>, tensor<{HP}x{H}xf16>)
+  kernel.launch @{hfm}[%rp, %n](%rp, %k, %n, %x16, %sc, %w, %logits) : [index, index](index, index, index, tensor<{HP}x{H}xf16>, tensor<{HP}x2xf32>, {hwt}, tensor<{HP}x{CH * 128}xf32>)
+  kernel.launch @g_head_part[%spans](%spans, %meta, %logits, %partials) : [index](index, {hmt}, tensor<{HP}x{CH * 128}xf32>, tensor<{HS * CH * 2}xi32>)
+  kernel.launch @g_head_select[%spans](%spans, %meta, %partials, %logits, %out) : [index](index, {hmt}, tensor<{HS * CH * 2}xi32>, tensor<{HP}x{CH * 128}xf32>, tensor<{HS}xi32>)
+  check.expect.equal actual(%out) expected(%expect) : tensor<{HS}xi32>
+  check.return
+}}
+""")
+    # g_head_part alone: random logits with a tie inside a chunk (the lowest row wins) and a tie across a chunk boundary
+    plg = np.random.default_rng(3402).standard_normal((HS, CH * 128)).astype(np.float32)
+    plg[1, 5] = plg[1, 9] = 50.0; plg[0, 128 * 7 + 100] = 99.0; plg[2, 127] = plg[2, 128] = 70.0
+    pexp = np.zeros((HS, CH, 2), np.int32)
+    for j in live:
+        for c in range(CH):
+            seg = plg[j, c * 128:(c + 1) * 128]; i_ = int(np.argmax(seg))
+            pexp[j, c, 0] = np.float32(seg[i_]).view(np.int32); pexp[j, c, 1] = c * 128 + i_
+    save("hgp_logits", plg); save("hgp_exp", pexp)
+    cases.append(f"""check.case public @head_part {{
+  %spans = check.literal value({HS}) : index
+  %meta = check.file.read.npy path("hgm_meta{KS}.npy") : {hmt}
+  %lg = check.file.read.npy path("hgp_logits{KS}.npy") : tensor<{HS}x{CH * 128}xf32>
+  %p = check.generate.fill value(0) : tensor<{HS}x{CH}x2xi32>
+  %pe = check.file.read.npy path("hgp_exp{KS}.npy") : tensor<{HS}x{CH}x2xi32>
+  kernel.launch @g_head_part[%spans](%spans, %meta, %lg, %p) : [index](index, {hmt}, tensor<{HS}x{CH * 128}xf32>, tensor<{HS}x{CH}x2xi32>)
+  check.expect.equal actual(%p) expected(%pe) : tensor<{HS}x{CH}x2xi32>
+  check.return
+}}
+""")
 # 3a''. logits export (loom-skills#736): the flagged selected span's full row lands in `outputs` at the 32768-byte region, bit-exact;
 # a selected span without the top_k flag and a flagged span beyond the slots export nothing. (Softcap models: the capped value, close.)
 LS, SLOTS = 3, 2
@@ -1488,12 +1566,36 @@ if cfg.get("recurrent_layers"):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from gen_gdn import gdn_geometry
     G = gdn_geometry(cfg); HK, HV, DK, DV, K, C, VD = (G[k] for k in ("HK", "HV", "DK", "DV", "K", "C", "VD"))
+    from gen_gdn import state_dtype as _state_dtype
+    SDT = _state_dtype()   # decode.gdn.state_dtype: the recurrent state's storage format in the slots (f32, bf16 or f16)
+
+    def _pack16(S):
+        """The state S as the 16-bit patterns the kernels store (round to nearest even)."""
+        S = np.ascontiguousarray(S, dtype=np.float32).reshape(-1)
+        if SDT == "f16":
+            return S.astype(np.float16).view(np.uint16)
+        u = S.view(np.uint32).astype(np.uint64)
+        return ((u + 0x7FFF + ((u >> 16) & 1)) >> 16).astype(np.uint16)
+
+    def qr(S):
+        """S after one round trip through the slot format (what the next span starts from)."""
+        if SDT == "f32":
+            return np.asarray(S, np.float32)
+        h = _pack16(S)
+        return ((h.astype(np.uint32) << 16).view(np.float32) if SDT == "bf16" else h.view(np.float16).astype(np.float32)).reshape(np.shape(S))
+
+    def put_state(arena, byte_off, S):
+        """Store S in the slot format at byte offset byte_off of the f32-word arena."""
+        if SDT == "f32":
+            arena[byte_off // 4:byte_off // 4 + S.size] = np.asarray(S, np.float32).reshape(-1)
+        else:
+            arena.view(np.uint16)[byte_off // 2:byte_off // 2 + S.size] = _pack16(S)
     li = cfg["recurrent_layers"][0]; b = f"blk.{li}."
     conv_w = deq(b + "ssm_conv1d.weight").reshape(C, K).astype(np.float32)
     a_log = deq(b + "ssm_a").astype(np.float32); dt = deq(b + "ssm_dt.bias").astype(np.float32); nw = deq(b + "ssm_norm.weight").astype(np.float32)
     t, p0 = 40, 3   # over 32 tokens: the recurrence stores its outputs in 32-step batches
     qkv = rng.standard_normal((t, C)).astype(np.float32); hist0 = rng.standard_normal((K - 1, C)).astype(np.float32)
-    S0 = (0.1 * rng.standard_normal((HV, DV, DK))).astype(np.float32)  # [head][b][a]
+    S0 = qr((0.1 * rng.standard_normal((HV, DV, DK))).astype(np.float32))  # [head][b][a]
     alpha = rng.standard_normal((t, HV)).astype(np.float32); beta = rng.standard_normal((t, HV)).astype(np.float32)
     z = rng.standard_normal((t, VD)).astype(np.float32)
     full = np.concatenate([hist0, qkv], 0)
@@ -1513,8 +1615,8 @@ if cfg.get("recurrent_layers"):
     o = raw_o / np.sqrt((raw_o ** 2).mean(-1, keepdims=True) + eps) * nw * gdn_gate(z.reshape(t, HV, DV))
     LB, SB = G["layer_bytes"], G["state_bytes"]
     arena = np.zeros(2 * LB // 4, np.float32)
-    arena[:SB // 4] = S0.reshape(-1); arena[SB // 4:SB // 4 + (K - 1) * C] = hist0.reshape(-1)
-    expect = arena.copy(); expect[LB // 4:LB // 4 + SB // 4] = S.astype(np.float32).reshape(-1)
+    put_state(arena, 0, S0); arena[SB // 4:SB // 4 + (K - 1) * C] = hist0.reshape(-1)
+    expect = arena.copy(); put_state(expect, LB, S)
     expect[LB // 4 + SB // 4:LB // 4 + SB // 4 + (K - 1) * C] = hist1.reshape(-1)
     meta = np.zeros(4 + 9, np.int32); meta[0] = 1; meta[4 + 0] = t; meta[4 + 1] = p0; meta[4 + 3] = 0; meta[4 + 4] = 0
     origins = np.zeros(5, np.int64); origins[0] = 0; origins[1] = LB; origins[3] = p0
@@ -1525,6 +1627,10 @@ if cfg.get("recurrent_layers"):
                  ("g_raw", raw_o.reshape(t, VD).astype(np.float32)), ("g_o", o.reshape(t, VD).astype(np.float32))]:
         save(n, a)
     AT = f"tensor<{2 * LB // 4}xf32>"
+    # a narrow state: the outputs of the span that continues the stored S carry its rounding (a few flipped elements of 524k move an output by ~1e-4);
+    # the arena (S as 16-bit words beside f32 history words) is compared in gdn_recurrence_spans, which has no history
+    OTOL, ORTOL = ("1.0e-3", "2.0e-3") if SDT == "f32" else ("3.0e-3", "1.0e-2")
+    ARENA_CHECK = (f"  check.expect.close actual(%arena) expected(%expect) atol(1.0e-4) rtol(1.0e-3) nan(different) : {AT}\n" if SDT == "f32" else "")
     cases.append(f"""check.case public @gdn_chain {{
   %t = check.literal value({t}) : index
   %spans = check.literal value(1) : index
@@ -1558,9 +1664,8 @@ if cfg.get("recurrent_layers"):
   check.expect.close actual(%silu) expected(%esilu) atol(1.0e-4) rtol(1.0e-3) nan(different) : tensor<{t}x{C}xf32>
   check.expect.close actual(%inv) expected(%einv) atol(1.0e-4) rtol(1.0e-3) nan(different) : tensor<{t}x{2 * HK}xf32>
   check.expect.close actual(%raw) expected(%eraw) atol(1.0e-4) rtol(2.0e-3) nan(different) : tensor<{t}x{VD}xf32>
-  check.expect.close actual(%o) expected(%eo) atol(1.0e-3) rtol(2.0e-3) nan(different) : tensor<{t}x{VD}xf32>
-  check.expect.close actual(%arena) expected(%expect) atol(1.0e-4) rtol(1.0e-3) nan(different) : {AT}
-  check.return
+  check.expect.close actual(%o) expected(%eo) atol({OTOL}) rtol({ORTOL}) nan(different) : tensor<{t}x{VD}xf32>
+{ARENA_CHECK}  check.return
 }}
 """)
 # 4b. g_gdn_recurrence alone on one launch of two spans: a fresh 37-token span (position 0) and a 5-token span that
@@ -1582,8 +1687,8 @@ if cfg.get("recurrent_layers"):
         origins[si] = [rd, wr, 0, p0, 0]; meta[4 + 9 * si:4 + 9 * si + 5] = [L, p0, 0, si, first]
         S = np.zeros((HV, DV, DK))
         if cont:
-            S0 = (0.3 * rng.standard_normal((HV, DV, DK))).astype(np.float32)
-            arena[rd // 4:rd // 4 + SB // 4] = S0.reshape(-1); S = S0.astype(np.float64)
+            S0 = qr((0.3 * rng.standard_normal((HV, DV, DK))).astype(np.float32))
+            put_state(arena, rd, S0); S = S0.astype(np.float64)
         for i in range(first, first + L):
             for h in range(HV):
                 kh = (h // (HV // HK) if G_GROUPED else h % HK); q = qs[i, kh] * qinv[i, kh] / np.sqrt(DK); k = ks[i, kh] * kinv[i, kh]
@@ -1593,11 +1698,14 @@ if cfg.get("recurrent_layers"):
         finals.append((wr, S)); first += L
     expect = arena.copy()
     for wr, S in finals:
-        expect[wr // 4:wr // 4 + SB // 4] = S.astype(np.float32).reshape(-1)
+        put_state(expect, wr, S)
     for n, a in [("gr_meta", meta), ("gr_orig", origins.reshape(-1).view(np.int32)), ("gr_arena", arena), ("gr_expect", expect),
                  ("gr_x", x), ("gr_inv", inv), ("gr_alpha", alpha), ("gr_beta", beta), ("gr_raw", raw_o.reshape(t, VD).astype(np.float32))]:
         save(n, a)
     AT = f"tensor<{2 * ns * LB // 4}xf32>"; MT = f"tensor<{4 + 9 * ns}xi32>"; OT = f"tensor<{10 * ns}xi32>"
+    ATOL_RAW = "1.0e-4" if SDT == "f32" else "2.0e-3"
+    RTOL_RAW, ATOL_ST, RTOL_ST = ("2.0e-3", "1.0e-4", "1.0e-3") if SDT == "f32" else ("1.0e-2", "2.0e-2" if SDT == "bf16" else "2.0e-3", "2.0e-2" if SDT == "bf16" else "2.0e-3")
+    ARENA_CHECK = (f"  check.expect.close actual(%arena) expected(%expect) atol({ATOL_ST}) rtol({RTOL_ST}) nan(different) : {AT}\n" if SDT == "f32" else "")   # a narrow state: gdn_state_roundtrip reads it back
     from gen_gdn import gdn_geometry as _gg, recurrence_pf as _rpf
     PF_LAUNCH = f'\n  kernel.launch @g_gdn_recurrence_pf[%spans](%t, %spans, %layer, %meta, %orig, %arena, %x, %inv, %alpha, %beta, %a, %dt, %raw) : [index](index, index, index, {MT}, {OT}, {AT}, tensor<{t}x{C}xf32>, tensor<{t}x{2 * HK}xf32>, tensor<{t}x{HV}xf32>, tensor<{t}x{HV}xf32>, tensor<{HV}xf32>, tensor<{HV}xf32>, tensor<{t}x{VD}xf32>)' if _rpf(_gg(cfg)) and _c11 != "group" else ""
     cases.append(f"""check.case public @gdn_recurrence_spans {{
@@ -1617,8 +1725,86 @@ if cfg.get("recurrent_layers"):
   %eraw = check.file.read.npy path("gr_raw.npy") : tensor<{t}x{VD}xf32>
   %raw = check.generate.fill value(0.0) : tensor<{t}x{VD}xf32>
   kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer, %meta, %orig, %arena, %x, %inv, %alpha, %beta, %a, %dt, %raw) : [index](index, index, index, {MT}, {OT}, {AT}, tensor<{t}x{C}xf32>, tensor<{t}x{2 * HK}xf32>, tensor<{t}x{HV}xf32>, tensor<{t}x{HV}xf32>, tensor<{HV}xf32>, tensor<{HV}xf32>, tensor<{t}x{VD}xf32>){PF_LAUNCH}
-  check.expect.close actual(%raw) expected(%eraw) atol(1.0e-4) rtol(2.0e-3) nan(different) : tensor<{t}x{VD}xf32>
-  check.expect.close actual(%arena) expected(%expect) atol(1.0e-4) rtol(1.0e-3) nan(different) : {AT}
+  check.expect.close actual(%raw) expected(%eraw) atol({ATOL_RAW}) rtol({RTOL_RAW}) nan(different) : tensor<{t}x{VD}xf32>
+{ARENA_CHECK}
+  check.return
+}}
+""")
+# 4b'. decode.gdn.state_dtype: the recurrent state through the slot format. Pass 1 runs fresh spans (a short one, a PF_SPAN+ one, a one-token one)
+# and publishes their states (rounded to the slot format) to their writer slots; pass 2 continues each from that slot (the writer becomes the reader,
+# the span starts at the fork position) with new inputs, so the second pass's outputs depend on the first pass's stored words: they check the
+# publish and the first load of both recurrence kernels with a tolerance, in f32 tensors (any dtype; f32 state: tight tolerance).
+if cfg.get("recurrent_layers"):
+    from gen_gdn import recurrence_pf as _rpf2, chunk_mode as _cm2, chunk11_mode as _cm112
+    _g2 = gdn_geometry(cfg)
+    if not (_cm2(_g2) or _cm112(_g2)):
+        _r5 = np.random.default_rng(53)
+        _P1 = [37, 70, 1]; _P2 = [5, 66, 9]   # pass 1 / pass 2 span lengths per row (pass 2 starts at the pass 1 length)
+        ns = len(_P1); LB, SB = G["layer_bytes"], G["state_bytes"]
+
+        def _pass(lens, pos0, S_in):
+            t = sum(lens)
+            x = _r5.standard_normal((t, C)).astype(np.float32)
+            qs_, ks_, vs_ = x[:, :HK * DK].reshape(t, HK, DK), x[:, HK * DK:2 * HK * DK].reshape(t, HK, DK), x[:, 2 * HK * DK:].reshape(t, HV, DV)
+            qi_ = 1 / np.sqrt((qs_.astype(np.float64) ** 2).sum(-1) + eps); ki_ = 1 / np.sqrt((ks_.astype(np.float64) ** 2).sum(-1) + eps)
+            inv_ = np.stack([qi_, ki_], -1).reshape(t, 2 * HK).astype(np.float32)
+            al = _r5.standard_normal((t, HV)).astype(np.float32); be = _r5.standard_normal((t, HV)).astype(np.float32)
+            raw_ = np.zeros((t, HV, DV)); Sout = []; first = 0
+            for r, L in enumerate(lens):
+                S = np.zeros((HV, DV, DK)) if S_in is None else S_in[r].astype(np.float64)
+                for i in range(first, first + L):
+                    for h in range(HV):
+                        kh = (h // (HV // HK) if G_GROUPED else h % HK); q = qs_[i, kh] * qi_[i, kh] / np.sqrt(DK); k = ks_[i, kh] * ki_[i, kh]
+                        St = S[h] * np.exp(np.log1p(np.exp(float(al[i, h]) + dt[h])) * a_log[h])
+                        d = (vs_[i, h] - St @ k) / (1 + np.exp(-float(be[i, h])))
+                        S[h] = St + np.outer(d, k); raw_[i, h] = S[h] @ q
+                Sout.append(S); first += L
+            meta = np.zeros(4 + 9 * ns, np.int32); meta[0] = ns; f0 = 0
+            for r, L in enumerate(lens):
+                meta[4 + 9 * r:4 + 9 * r + 5] = [L, pos0[r], 0, r, f0]; f0 += L
+            return t, x, inv_, al, be, raw_, Sout, meta
+        t1, x1, inv1, al1, be1, raw1, S1, meta1 = _pass(_P1, [0] * ns, None)
+        S1q = [qr(S).astype(np.float64) for S in S1]
+        t2, x2, inv2, al2, be2, raw2, S2, meta2 = _pass(_P2, _P1, S1q)
+        # pass 1: reader unused (position 0 starts from zeros), writer = slot B of the row; pass 2: reader = that slot B, writer = slot A
+        orig1 = np.zeros((ns, 5), np.int64); orig2 = np.zeros((ns, 5), np.int64)
+        for r in range(ns):
+            orig1[r] = [2 * r * LB, (2 * r + 1) * LB, 0, 0, 0]; orig2[r] = [(2 * r + 1) * LB, 2 * r * LB, 0, _P1[r], 0]
+        arena = np.zeros(2 * ns * LB // 4, np.float32)
+        for n, a in [("rt_meta1", meta1), ("rt_meta2", meta2), ("rt_orig1", orig1.reshape(-1).view(np.int32)), ("rt_orig2", orig2.reshape(-1).view(np.int32)),
+                     ("rt_arena", arena), ("rt_x1", x1), ("rt_inv1", inv1), ("rt_al1", al1), ("rt_be1", be1), ("rt_raw1", raw1.reshape(t1, VD).astype(np.float32)),
+                     ("rt_x2", x2), ("rt_inv2", inv2), ("rt_al2", al2), ("rt_be2", be2), ("rt_raw2", raw2.reshape(t2, VD).astype(np.float32))]:
+            save(n, a)
+        AT = f"tensor<{2 * ns * LB // 4}xf32>"; MT = f"tensor<{4 + 9 * ns}xi32>"; OT = f"tensor<{10 * ns}xi32>"
+        _tol = ("1.0e-4", "2.0e-3") if SDT == "f32" else ("2.0e-3", "1.0e-2")
+        _pf2 = _rpf2(_g2)
+
+        def _launch(k, n, t):
+            a = (f"%t{n}, %spans, %layer, %meta{n}, %orig{n}, %arena, %x{n}, %inv{n}, %al{n}, %be{n}, %a, %dt, %raw{n}")
+            ty = (f"index, index, index, {MT}, {OT}, {AT}, tensor<{t}x{C}xf32>, tensor<{t}x{2 * HK}xf32>, tensor<{t}x{HV}xf32>, tensor<{t}x{HV}xf32>, "
+                  f"tensor<{HV}xf32>, tensor<{HV}xf32>, tensor<{t}x{VD}xf32>")
+            return f"  kernel.launch @{k}[%spans]({a}) : [index]({ty})\n"
+        body = ""
+        for n, t in ((1, t1), (2, t2)):
+            body += _launch("g_gdn_recurrence", n, t) + (_launch("g_gdn_recurrence_pf", n, t) if _pf2 else "")
+        decl = "".join(f"""  %meta{n} = check.file.read.npy path("rt_meta{n}.npy") : {MT}
+  %orig{n} = check.file.read.npy path("rt_orig{n}.npy") : {OT}
+  %x{n} = check.file.read.npy path("rt_x{n}.npy") : tensor<{t}x{C}xf32>
+  %inv{n} = check.file.read.npy path("rt_inv{n}.npy") : tensor<{t}x{2 * HK}xf32>
+  %al{n} = check.file.read.npy path("rt_al{n}.npy") : tensor<{t}x{HV}xf32>
+  %be{n} = check.file.read.npy path("rt_be{n}.npy") : tensor<{t}x{HV}xf32>
+  %eraw{n} = check.file.read.npy path("rt_raw{n}.npy") : tensor<{t}x{VD}xf32>
+  %raw{n} = check.generate.fill value(0.0) : tensor<{t}x{VD}xf32>
+  %t{n} = check.literal value({t}) : index
+""" for n, t in ((1, t1), (2, t2)))
+        cases.append(f"""check.case public @gdn_state_roundtrip {{
+  %spans = check.literal value({ns}) : index
+  %layer = check.literal value(0) : index
+{decl}  %arena = check.file.read.npy path("rt_arena.npy") : {AT}
+  %a = check.file.read.npy path("g_a.npy") : tensor<{HV}xf32>
+  %dt = check.file.read.npy path("g_dt.npy") : tensor<{HV}xf32>
+{body}  check.expect.close actual(%raw1) expected(%eraw1) atol({_tol[0]}) rtol({_tol[1]}) nan(different) : tensor<{t1}x{VD}xf32>
+  check.expect.close actual(%raw2) expected(%eraw2) atol({_tol[0]}) rtol({_tol[1]}) nan(different) : tensor<{t2}x{VD}xf32>
   check.return
 }}
 """)

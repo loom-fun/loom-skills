@@ -1,5 +1,5 @@
 {
- "_comment": "Qwen3.5-9B Q4_K_M on the R9700, 4-64 streams, round 2: run 49567851923 showed loom-serve growing past rows 4 by a second 11.3 GB block (RESOURCE_EXHAUSTED at 8+ drafted / 64 undrafted streams). Rows preallocated: r64 (rows/max_sessions 64, queue 128, drafted), r64nd (same, draft_depth 0), r32 (rows/max_sessions 32, queue 64: the qwen4exp cap); llama.cpp np16 retried; consistency at 33/64; profile at 64/16.",
+ "_comment": "Qwen3.5-9B Q4_K_M on the R9700, lane I round 3: base (3de5f7da) vs combinedH (a92a9631: lane D+S+H) vs combinedHG (+ lane G direct-weight small-M GEMM, GEMM_DW store + S64_PF), model node with --devices radeon-r9700, rows 64; three ABBA rounds at 32 streams (bimodal); consistency and dev gates on combinedHG.",
  "runner": "r9700",
  "memory_bytes": 34000000000,
  "llama_spec": "matched",
@@ -9,60 +9,97 @@
  "llamacpp_vulkan": "b12973",
  "jobs": [
   {
-   "name": "q35-9b-r9700-cN-rows",
+   "name": "q35-9b-r9700-combined-g",
    "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
    "kit": null,
    "llamacpp": "b1397",
    "memory_bytes_r9700": 32000000000,
    "variants": [
     {
-     "name": "r64",
+     "name": "base",
+     "build": {},
+     "execution": {
+      "rows": 64,
+      "max_sessions": 64,
+      "pending_requests": 128
+     },
+     "ref": "3de5f7dab64176939c532c9d3cd767a6a0b27b9e"
+    },
+    {
+     "name": "combinedH",
+     "build": {},
+     "build_args": [
+      "--devices",
+      "radeon-r9700"
+     ],
+     "execution": {
+      "rows": 64,
+      "max_sessions": 64,
+      "pending_requests": 128
+     },
+     "ref": "a92a9631c184109e9451547b42d1cf1a92ba0afe"
+    },
+    {
+     "name": "combinedHG",
+     "build": {},
+     "build_args": [
+      "--devices",
+      "radeon-r9700"
+     ],
      "execution": {
       "rows": 64,
       "max_sessions": 64,
       "pending_requests": 128
      }
-    },
-    {
-     "name": "r64nd",
-     "execution": {
-      "rows": 64,
-      "max_sessions": 64,
-      "pending_requests": 128,
-      "draft_depth": 0
-     }
-    },
-    {
-     "name": "r32",
-     "execution": {
-      "rows": 32,
-      "max_sessions": 32,
-      "pending_requests": 64
-     }
     }
    ],
    "steps": [
-    "smoke:r64",
-    "perf:r64:1",
-    "c4:r64:4",
-    "c4:r64:8",
-    "c4:r64:16",
-    "c4:r64:32",
-    "c4:r64:64",
-    "c4:r64nd:4",
-    "c4:r64nd:8",
-    "c4:r64nd:16",
-    "c4:r64nd:32",
-    "c4:r64nd:64",
-    "c4:r32:32",
-    "c4:r32:64",
-    "llamac4@rocm.np16",
-    "llamac4@rocm.np16.nodraft",
-    "consistency:r64:1:64",
-    "consistency:r64:1:33",
-    "consistency:r64nd:1:64",
-    "consistency:r32:1:64",
-    "profile:r64nd:c64,c16"
+    "smoke:combinedHG",
+    "perf:base:1",
+    "perf:combinedH:1",
+    "perf:combinedHG:1",
+    "perf:combinedHG:1",
+    "perf:combinedH:1",
+    "perf:base:1",
+    "c4:base:4",
+    "c4:combinedH:4",
+    "c4:combinedHG:4",
+    "c4:base:8",
+    "c4:combinedH:8",
+    "c4:combinedHG:8",
+    "c4:base:16",
+    "c4:combinedH:16",
+    "c4:combinedHG:16",
+    "c4:combinedHG:16",
+    "c4:combinedH:16",
+    "c4:base:16",
+    "c4:base:32",
+    "c4:combinedH:32",
+    "c4:combinedHG:32",
+    "c4:combinedHG:32",
+    "c4:combinedH:32",
+    "c4:base:32",
+    "c4:base:32",
+    "c4:combinedH:32",
+    "c4:combinedHG:32",
+    "c4:combinedHG:32",
+    "c4:combinedH:32",
+    "c4:base:32",
+    "c4:base:32",
+    "c4:combinedH:32",
+    "c4:combinedHG:32",
+    "c4:combinedHG:32",
+    "c4:combinedH:32",
+    "c4:base:32",
+    "c4:base:64",
+    "c4:combinedH:64",
+    "c4:combinedHG:64",
+    "c4:combinedHG:64",
+    "c4:combinedH:64",
+    "c4:base:64",
+    "consistency:combinedHG:1:33",
+    "consistency:combinedHG:1:64",
+    "gates:combinedHG:dev"
    ]
   }
  ]
