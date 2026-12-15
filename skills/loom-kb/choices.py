@@ -1152,8 +1152,21 @@ CHOICE("draft.gate.occ_depth", "int", 0, "SPEC_OCC_DEPTH", kernels=["g_dfl_prepa
            "length - 1 drafts of each block (draft/build_draft.py GATE2_TABLE, gen_dflash.py g_dfl_publish); MTP proposals run a second set of "
            "proposal stages with D rounds in such epochs (build_draft.py RED_PROPOSE_FIRST; before that fix the extra rounds overwrote the "
            "next span's slots and 4-stream output was garbage). 0: anchors only.")
+CHOICE("draft.gate.occ_min", "int", 0, "SPEC_GATE_OCC_MIN", kernels=[], rows=ROWS_STREAMS, from_pr="q35-9b-r9700-lane-d",
+       doc="The occupancy gate's threshold (draft/build_draft.py OCC_MIN): an epoch of all-speculative spans numbering at least N verifies "
+           "anchors only. Overrides the tuner's drafter.occ_min of llm_config.json (a tuner that measured ungated faster at 4 streams "
+           "writes 0 = gate off, which leaves 8+ streams verifying full-depth epochs); the tuner's own SPEC_OCC_MIN switch wins over it. "
+           "0: the llm_config value.")
+CHOICE("draft.gate.slots", "int", 32, "SPEC_GATE_SLOTS", kernels=[], rows=ROWS_STREAMS, generator_defaults=("32",), from_pr="q35-9b-r9700-lane-d",
+       doc="The occupancy gate's table size (draft/build_draft.py GATE_SLOTS): epochs of at most N - 1 live spans are gated (anchors only), "
+           "N or more take the ungated full-depth drafted shape. 65 gates up to 64 streams (the control-state tables and sampling records "
+           "move behind the wider tables, set_gates); 32: the old layout and limit.")
+CHOICE("draft.gate.warm_skip", "bool", False, "SPEC_GATE_WARM_SKIP", kernels=[], rows=ROWS_STREAMS, from_pr="q35-9b-r9700-lane-d",
+       doc="A gated (anchors-only) epoch runs no drafter catch-up stage: its streams run at the undrafted epoch's work. The drafter's context "
+           "of those tokens is not extended, so a stream that drafts again later (fewer than occ_min streams left) drafts from a stale "
+           "context (lower acceptance, output unchanged: every draft is verified). False: the catch-up runs every epoch.")
 CHOICE("draft.gate.max_sessions", "int", 0, "SPEC_MAX_SESSIONS", kernels=[], rows=ROWS_STREAMS, generator_defaults=("0",),
-       doc="The preset's max_sessions (at most N sequences decode at once; at most the occupancy gate's GATE_SLOTS, 32) and "
+       doc="The preset's max_sessions (at most N sequences decode at once; at most the occupancy gate's slots minus one, draft.gate.slots; 32 by default) and "
            "pending_requests 2N (loom-serve's queue; its own default is 32, and a burst past it is refused with HTTP 503). The gate tables "
            "(draft/build_draft.py GATE_TABLE, GATE2_TABLE) have GATE_SLOTS slots: an epoch with that many live spans or more takes the "
            "ungated full-depth drafted shape. Card settings only (build_draft.card_execution), no program change. 0: neither key is written.")
