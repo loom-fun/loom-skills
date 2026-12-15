@@ -24,6 +24,11 @@ def enabled():
     return os.environ.get("GEMM_DW", "0").strip().lower() not in ("", "0", "false", "no", "off")
 
 
+def modes():
+    """GEMM_DW_MODES: the modes that take the direct-weight kernel (default store,swiglu; swiglu loses to the 64-row kernel at every row count)."""
+    return tuple(os.environ.get("GEMM_DW_MODES", "store,swiglu").split(","))
+
+
 def shape():
     """(waves along N, waves along K) of a workgroup: GEMM_DW_NW / GEMM_DW_KS."""
     return int(os.environ.get("GEMM_DW_NW", "2")), int(os.environ.get("GEMM_DW_KS", "2"))

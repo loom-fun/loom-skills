@@ -1,69 +1,206 @@
 {
- "_comment": "Qwen3.5-9B Q4_K_M on the R9700, 4-64 streams, round 2: run 49567851923 showed loom-serve growing past rows 4 by a second 11.3 GB block (RESOURCE_EXHAUSTED at 8+ drafted / 64 undrafted streams). Rows preallocated: r64 (rows/max_sessions 64, queue 128, drafted), r64nd (same, draft_depth 0), r32 (rows/max_sessions 32, queue 64: the qwen4exp cap); llama.cpp np16 retried; consistency at 33/64; profile at 64/16.",
- "runner": "r9700",
- "memory_bytes": 34000000000,
- "llama_spec": "matched",
- "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
- "kit": null,
- "llamacpp": "b1397",
- "llamacpp_vulkan": "b12973",
- "jobs": [
-  {
-   "name": "q35-9b-r9700-cN-rows",
-   "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
-   "kit": null,
-   "llamacpp": "b1397",
-   "memory_bytes_r9700": 32000000000,
-   "variants": [
+  "_comment": "Qwen3.5-9B Q4_K_M on the R9700, 4-64 streams, round 2: run 49567851923 showed loom-serve growing past rows 4 by a second 11.3 GB block (RESOURCE_EXHAUSTED at 8+ drafted / 64 undrafted streams). Rows preallocated: r64 (rows/max_sessions 64, queue 128, drafted), r64nd (same, draft_depth 0), r32 (rows/max_sessions 32, queue 64: the qwen4exp cap); llama.cpp np16 retried; consistency at 33/64; profile at 64/16.",
+  "runner": "r9700",
+  "memory_bytes": 34000000000,
+  "llama_spec": "matched",
+  "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
+  "kit": null,
+  "llamacpp": "b1397",
+  "llamacpp_vulkan": "b12973",
+  "jobs": [
     {
-     "name": "r64",
-     "execution": {
-      "rows": 64,
-      "max_sessions": 64,
-      "pending_requests": 128
-     }
-    },
-    {
-     "name": "r64nd",
-     "execution": {
-      "rows": 64,
-      "max_sessions": 64,
-      "pending_requests": 128,
-      "draft_depth": 0
-     }
-    },
-    {
-     "name": "r32",
-     "execution": {
-      "rows": 32,
-      "max_sessions": 32,
-      "pending_requests": 64
-     }
+      "name": "q35-9b-r9700-lane-g",
+      "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
+      "kit": null,
+      "llamacpp": "b1397",
+      "memory_bytes_r9700": 32000000000,
+      "variants": [
+        {
+          "name": "base",
+          "build": {},
+          "execution": {
+            "rows": 64,
+            "max_sessions": 64,
+            "pending_requests": 128
+          },
+          "ref": "3de5f7dab64176939c532c9d3cd767a6a0b27b9e"
+        },
+        {
+          "name": "basend",
+          "build": {},
+          "execution": {
+            "rows": 64,
+            "max_sessions": 64,
+            "pending_requests": 128,
+            "draft_depth": 0
+          },
+          "ref": "3de5f7dab64176939c532c9d3cd767a6a0b27b9e"
+        },
+        {
+          "name": "pf",
+          "build": {
+            "GEMM_S64_PF": "1"
+          },
+          "execution": {
+            "rows": 64,
+            "max_sessions": 64,
+            "pending_requests": 128
+          }
+        },
+        {
+          "name": "pfnd",
+          "build": {
+            "GEMM_S64_PF": "1"
+          },
+          "execution": {
+            "rows": 64,
+            "max_sessions": 64,
+            "pending_requests": 128,
+            "draft_depth": 0
+          }
+        },
+        {
+          "name": "dwsp",
+          "build": {
+            "GEMM_DW": "1",
+            "GEMM_DW_MODES": "store",
+            "GEMM_S64_PF": "1"
+          },
+          "execution": {
+            "rows": 64,
+            "max_sessions": 64,
+            "pending_requests": 128
+          }
+        },
+        {
+          "name": "dwspnd",
+          "build": {
+            "GEMM_DW": "1",
+            "GEMM_DW_MODES": "store",
+            "GEMM_S64_PF": "1"
+          },
+          "execution": {
+            "rows": 64,
+            "max_sessions": 64,
+            "pending_requests": 128,
+            "draft_depth": 0
+          }
+        },
+        {
+          "name": "mm9",
+          "build": {
+            "SPEC_MM_FROM": "9"
+          },
+          "execution": {
+            "rows": 64,
+            "max_sessions": 64,
+            "pending_requests": 128
+          }
+        },
+        {
+          "name": "mm9nd",
+          "build": {
+            "SPEC_MM_FROM": "9"
+          },
+          "execution": {
+            "rows": 64,
+            "max_sessions": 64,
+            "pending_requests": 128,
+            "draft_depth": 0
+          }
+        },
+        {
+          "name": "dwspmm9",
+          "build": {
+            "GEMM_DW": "1",
+            "GEMM_DW_MODES": "store",
+            "GEMM_S64_PF": "1",
+            "SPEC_MM_FROM": "9"
+          },
+          "execution": {
+            "rows": 64,
+            "max_sessions": 64,
+            "pending_requests": 128
+          }
+        },
+        {
+          "name": "dwspmm9nd",
+          "build": {
+            "GEMM_DW": "1",
+            "GEMM_DW_MODES": "store",
+            "GEMM_S64_PF": "1",
+            "SPEC_MM_FROM": "9"
+          },
+          "execution": {
+            "rows": 64,
+            "max_sessions": 64,
+            "pending_requests": 128,
+            "draft_depth": 0
+          }
+        }
+      ],
+      "steps": [
+        "c4:base:4",
+        "c4:base:8",
+        "c4:base:16",
+        "c4:base:32",
+        "c4:base:64",
+        "perf:base:1",
+        "c4:basend:4",
+        "c4:basend:8",
+        "c4:basend:16",
+        "c4:basend:32",
+        "c4:basend:64",
+        "perf:basend:1",
+        "c4:pf:4",
+        "c4:pf:8",
+        "c4:pf:16",
+        "c4:pf:32",
+        "c4:pf:64",
+        "perf:pf:1",
+        "c4:pfnd:4",
+        "c4:pfnd:8",
+        "c4:pfnd:16",
+        "c4:pfnd:32",
+        "c4:pfnd:64",
+        "perf:pfnd:1",
+        "c4:dwsp:4",
+        "c4:dwsp:8",
+        "c4:dwsp:16",
+        "c4:dwsp:32",
+        "c4:dwsp:64",
+        "perf:dwsp:1",
+        "c4:dwspnd:4",
+        "c4:dwspnd:8",
+        "c4:dwspnd:16",
+        "c4:dwspnd:32",
+        "c4:dwspnd:64",
+        "perf:dwspnd:1",
+        "c4:mm9:4",
+        "c4:mm9:8",
+        "c4:mm9:16",
+        "c4:mm9:32",
+        "c4:mm9:64",
+        "perf:mm9:1",
+        "c4:mm9nd:4",
+        "c4:mm9nd:8",
+        "c4:mm9nd:16",
+        "c4:mm9nd:32",
+        "c4:mm9nd:64",
+        "perf:mm9nd:1",
+        "c4:dwspmm9:4",
+        "c4:dwspmm9:8",
+        "c4:dwspmm9:16",
+        "c4:dwspmm9:32",
+        "c4:dwspmm9:64",
+        "perf:dwspmm9:1",
+        "c4:dwspmm9nd:4",
+        "c4:dwspmm9nd:8",
+        "c4:dwspmm9nd:16",
+        "c4:dwspmm9nd:32",
+        "c4:dwspmm9nd:64",
+        "perf:dwspmm9nd:1"
+      ]
     }
-   ],
-   "steps": [
-    "smoke:r64",
-    "perf:r64:1",
-    "c4:r64:4",
-    "c4:r64:8",
-    "c4:r64:16",
-    "c4:r64:32",
-    "c4:r64:64",
-    "c4:r64nd:4",
-    "c4:r64nd:8",
-    "c4:r64nd:16",
-    "c4:r64nd:32",
-    "c4:r64nd:64",
-    "c4:r32:32",
-    "c4:r32:64",
-    "llamac4@rocm.np16",
-    "llamac4@rocm.np16.nodraft",
-    "consistency:r64:1:64",
-    "consistency:r64:1:33",
-    "consistency:r64nd:1:64",
-    "consistency:r32:1:64",
-    "profile:r64nd:c64,c16"
-   ]
-  }
- ]
+  ]
 }

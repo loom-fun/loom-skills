@@ -513,6 +513,9 @@ CHOICE("decode.gemm.dw_mts", "str", "1,2,4", "GEMM_DW_MTS", kernels=["g_gemm_q4_
        rows=ROWS_DECODE + ROWS_STREAMS, from_pr="q35-9b-r9700-lane-g",
        doc="decode.gemm.dw: the 16-row tile counts the kernel is specialized for; a workgroup runs the smallest body covering its last live row "
            "(scale 0 rows are dead). \"4\" = one body for all 64 rows.")
+CHOICE("decode.gemm.dw_modes", "str", "store,swiglu", "GEMM_DW_MODES", kernels=["g_gemm_q4_k_*", "g_gemm_q5_k_*", "g_gemm_q6_k_*"], devices=["rdna4"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="q35-9b-r9700-lane-g",
+       doc="decode.gemm.dw: the GEMM modes rebuilt as direct-weight kernels; \"store\" leaves the swiglu pair on the 64-row kernel (dw is slower there).")
 CHOICE("prefill.gemm.f16o_swiglu", "bool", False, "GEMM_F16O", kernels=["g_gemm_*swiglu*_rdna4"], rows=ROWS_PREFILL,
        devices=["rdna4"], derive=_f16o, enc=("swiglu", "0"), from_pr="#656", dynamic=False,
        doc="gfx12 f16-output swiglu group with its row scale (the R9700 prefill stack of #656). Opt-in per model: llm_config "
