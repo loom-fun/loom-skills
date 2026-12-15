@@ -52,8 +52,15 @@ GATE_WARM_SKIP = False
 RED_PROPOSE_FIRST = 1968
 
 
-def OCC_MIN_ENV():
-    return int(os.environ["SPEC_OCC_MIN"] or 0) if "SPEC_OCC_MIN" in os.environ else 2
+def OCC_MIN_ENV(default=2):
+    """The occupancy threshold the environment names: SPEC_OCC_MIN (the tuner's harness switch), else SPEC_GATE_OCC_MIN (choice
+    draft.gate.occ_min, a model node's setting), else `default`."""
+    for k in ("SPEC_OCC_MIN", "SPEC_GATE_OCC_MIN"):
+        if os.environ.get(k):
+            return int(os.environ[k])
+        if k in os.environ and k == "SPEC_OCC_MIN":
+            return 0
+    return default
 
 
 def set_gates(cfg):
@@ -72,7 +79,7 @@ def set_gates(cfg):
         SAMPLING = (RED_PROPOSE_FIRST + 4 + 63) // 64 * 64
     GATE_WARM_SKIP = os.environ.get("SPEC_GATE_WARM_SKIP", "0") == "1" and bool(OCC_MIN_ENV())
     d = cfg.get("drafter") or {}
-    OCC_MIN = int(os.environ["SPEC_OCC_MIN"] or 0) if "SPEC_OCC_MIN" in os.environ else int(d.get("occ_min", 2) or 0)
+    OCC_MIN = OCC_MIN_ENV(int(d.get("occ_min", 2) or 0))
     CTX_MAX = int(os.environ["SPEC_CTX_MAX"] or 0) if "SPEC_CTX_MAX" in os.environ else int(d.get("ctx_max", 0) or 0)
     WARM_CTX_SKIP = bool(CTX_MAX) and os.environ.get("DRAFT_WARM_CTX_SKIP", "0") == "1"
     OCC_DEPTH = int(os.environ.get("SPEC_OCC_DEPTH", "0") or 0) if OCC_MIN else 0

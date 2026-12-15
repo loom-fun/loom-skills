@@ -1,5 +1,5 @@
 {
- "_comment": "Lane D round 2 (reduced-depth gated epochs d1/d2 vs warm-skip g8sw vs undrafted b0; r4 = the published rows-4 preset): Qwen3.5-9B R9700 drafted preset (card occ_min 0 = gate off) at 4-64 streams, rows 64. base/b0 built from 3de5f7da; g8 = SPEC_OCC_MIN 8; g8s = + SPEC_GATE_SLOTS 65 (gate up to 64 spans); g8sw = + SPEC_GATE_WARM_SKIP (no drafter catch-up in gated epochs).",
+ "_comment": "Qwen3.5-9B Q4_K_M on the R9700, 4-64 streams, round 2: run 49567851923 showed loom-serve growing past rows 4 by a second 11.3 GB block (RESOURCE_EXHAUSTED at 8+ drafted / 64 undrafted streams). Rows preallocated: r64 (rows/max_sessions 64, queue 128, drafted), r64nd (same, draft_depth 0), r32 (rows/max_sessions 32, queue 64: the qwen4exp cap); llama.cpp np16 retried; consistency at 33/64; profile at 64/16.",
  "runner": "r9700",
  "memory_bytes": 34000000000,
  "llama_spec": "matched",
@@ -9,108 +9,60 @@
  "llamacpp_vulkan": "b12973",
  "jobs": [
   {
-   "name": "q35-9b-r9700-laned-r2",
+   "name": "q35-9b-r9700-cN-rows",
    "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
    "kit": null,
    "llamacpp": "b1397",
    "memory_bytes_r9700": 32000000000,
    "variants": [
     {
-     "name": "b0",
-     "build": {},
+     "name": "r64",
+     "execution": {
+      "rows": 64,
+      "max_sessions": 64,
+      "pending_requests": 128
+     }
+    },
+    {
+     "name": "r64nd",
      "execution": {
       "rows": 64,
       "max_sessions": 64,
       "pending_requests": 128,
       "draft_depth": 0
-     },
-     "ref": "3de5f7dab64176939c532c9d3cd767a6a0b27b9e"
-    },
-    {
-     "name": "g8sw",
-     "build": {
-      "SPEC_OCC_MIN": "8",
-      "SPEC_GATE_SLOTS": "65",
-      "SPEC_GATE_WARM_SKIP": "1"
-     },
-     "execution": {
-      "rows": 64,
-      "max_sessions": 64,
-      "pending_requests": 128
      }
     },
     {
-     "name": "d1",
-     "build": {
-      "SPEC_OCC_MIN": "8",
-      "SPEC_GATE_SLOTS": "65",
-      "SPEC_GATE_WARM_SKIP": "1",
-      "SPEC_OCC_DEPTH": "1"
-     },
+     "name": "r32",
      "execution": {
-      "rows": 64,
-      "max_sessions": 64,
-      "pending_requests": 128
+      "rows": 32,
+      "max_sessions": 32,
+      "pending_requests": 64
      }
-    },
-    {
-     "name": "d2",
-     "build": {
-      "SPEC_OCC_MIN": "8",
-      "SPEC_GATE_SLOTS": "65",
-      "SPEC_GATE_WARM_SKIP": "1",
-      "SPEC_OCC_DEPTH": "2"
-     },
-     "execution": {
-      "rows": 64,
-      "max_sessions": 64,
-      "pending_requests": 128
-     }
-    },
-    {
-     "name": "r4",
-     "build": {},
-     "ref": "3de5f7dab64176939c532c9d3cd767a6a0b27b9e",
-     "execution": {}
     }
    ],
    "steps": [
-    "smoke:d1",
-    "perf:g8sw:1",
-    "perf:d1:1",
-    "perf:r4:1",
-    "perf:g8sw:1",
-    "c4:b0:8",
-    "c4:g8sw:8",
-    "c4:d1:8",
-    "c4:d2:8",
-    "c4:b0:16",
-    "c4:g8sw:16",
-    "c4:d1:16",
-    "c4:d2:16",
-    "c4:b0:32",
-    "c4:g8sw:32",
-    "c4:d1:32",
-    "c4:d2:32",
-    "c4:b0:64",
-    "c4:g8sw:64",
-    "c4:d1:64",
-    "c4:d2:64",
-    "c4:d2:8",
-    "c4:d1:8",
-    "c4:g8sw:8",
-    "c4:b0:8",
-    "c4:d2:16",
-    "c4:d1:16",
-    "c4:g8sw:16",
-    "c4:b0:16",
-    "consistency:d1:1:64",
-    "consistency:d1:1:33",
-    "consistency:d2:1:33",
-    "profile:d1:c8,c16,c64",
-    "profile:g8sw:c8,c16",
-    "admit:g8sw",
-    "admit:r4"
+    "smoke:r64",
+    "perf:r64:1",
+    "c4:r64:4",
+    "c4:r64:8",
+    "c4:r64:16",
+    "c4:r64:32",
+    "c4:r64:64",
+    "c4:r64nd:4",
+    "c4:r64nd:8",
+    "c4:r64nd:16",
+    "c4:r64nd:32",
+    "c4:r64nd:64",
+    "c4:r32:32",
+    "c4:r32:64",
+    "llamac4@rocm.np16",
+    "llamac4@rocm.np16.nodraft",
+    "consistency:r64:1:64",
+    "consistency:r64:1:33",
+    "consistency:r64nd:1:64",
+    "consistency:r32:1:64",
+    "profile:r64nd:c64,c16"
    ]
   }
  ]
