@@ -389,6 +389,34 @@
         "--profile-final-batch=true"
       ],
       "repeats": 2
+    },
+    {
+      "suite": "gemm_smallm",
+      "runner": "r9700",
+      "dir": "gemm_smallm",
+      "gen": "gemm_smallm/gen_bench.py",
+      "gen_variants": [
+        "base",
+        "pf",
+        "t32",
+        "t32pf"
+      ],
+      "files": [
+        "bench.loom",
+        "bench_pf.loom",
+        "bench_t32.loom",
+        "bench_t32pf.loom"
+      ],
+      "tests": [
+        "test.loom"
+      ],
+      "config": [],
+      "args": [
+        "--measure=dispatch_complete",
+        "--batch-size=8",
+        "--profile-final-batch=true"
+      ],
+      "repeats": 3
     }
   ]
 }
