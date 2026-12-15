@@ -8,6 +8,9 @@ RDNA 3.5 APU, 16 CUs, shared LPDDR5X (120 GB/s peak). Family `rdna3` (gfx11-gene
 - Roofline: `roofline.py --device gfx1150`: 96 GB/s MEASURED (streaming copy, 80 % of the 120 GB/s LPDDR5X-7500 peak), 23.8 TFLOP/s spec.
 - `kb.py route --device gfx1150` (aliases `strix-point`, `890m`). Measured on one laptop (Ryzen AI 9 HX 375,
   32 GB LPDDR5X-7500, Ubuntu, Linux 7.0); the published programs compile and run unchanged (no new kernels).
+- gfx1103 (Radeon 780M, Phoenix, RDNA 3, 12 CUs, 1024 VGPRs) runs gfx1150's packages unchanged: same programs, command and preset
+  (Inkling-2-Mini measured on a Ryzen 9 7940HS, SDK 0.3.0; the only codegen difference is `s_cvt` vs `v_cvt`). One card covers both:
+  `loom-fun/Inkling-2-Mini-Loom-780M-890M`, `loom-fun/Qwen4-35B-A3B-Loom-780M-890M`. gfx1103 has no KB node or fleet/devices file.
 
 ## Contents
 
@@ -48,7 +51,11 @@ every request until restarted. The preset's `cache_target_bytes: 0` fixes it: re
 ## Parameter mode by SDK on a stock host (model-independent, no root)
 
 - **SDK 0.3.0 and later:** the default `--parameter_mode=file` serves with the Ubuntu default `RLIMIT_MEMLOCK` (8 MiB) and io_uring
-  enabled. Measured: Inkling-2-Mini (17.6 GB) registered and answered, no `RESOURCE_EXHAUSTED` in the log. Preload is no option for
+  enabled. Measured: Inkling-2-Mini (17.6 GB) registered and answered, no `RESOURCE_EXHAUSTED` in the log. But the 16 MiB staging
+  buffer's `IORING_REGISTER_BUFFERS` fails (ENOMEM) without a message and loom-serve runs it unpinned: on gfx1103 that resets the GPU
+  (`MES failed to respond to msg=REMOVE_QUEUE`) on prompts above ~1k tokens. Cards for these GPUs tell users to set an unlimited memlock limit
+  (`echo '* - memlock unlimited' | sudo tee /etc/security/limits.d/90-memlock.conf`, re-login; systemd units need
+  `LimitMEMLOCK=infinity`). Preload is no option for
   such a package here: its host copy (the weights again in RSS) and the GTT come out of the same RAM (2 x 18.7 GB > 30 GiB).
 - **hrx-loom 0.2.0:** serve with `--parameter_mode=preload`. Without it the model registers (`ready`), the first request returns an empty
   reply, the log shows `driver_failure: status=RESOURCE_EXHAUSTED(8) ... buffer pin preparation failed (12)` and the model stays
