@@ -6781,30 +6781,85 @@ MIXED_PAIRS = set()  # (gate fmt, up fmt) the mixed kernels are generated for
 USED_MVQ = set()     # (fmt, K, swiglu, R, TG) of the int8-activation matvecs (ACT_Q8); swiglu 2 = pair (PAIR_PROJ)
 
 
-def head_wiring(program):
+HEAD_GEMM_SITES = [0]   # head dispatches wired to the GEMM head (gen_head_gemm.py)
+
+
+def head_wiring(program, gemm_fmt=None):
     """ACT_Q8 with an integer-format head: every `%c = cmp eq spans, 1; scf.if %c { g_head_mv } else { g_head_mv_t4 }`
     dispatch quantizes its hidden rows once (g_quant_q8) and launches the int8 head for 1, 2-4, 5-8 or 9+ spans (one
     head pass per 16 spans: 4 drafting streams verify 16 rows and propose 12 at depth 3; every variant rounds each span
-    as the 1-span kernel does, so verify matches decode)."""
+    as the 1-span kernel does, so verify matches decode).
+    gemm_fmt (choice decode.head.gemm_from, gen_head_gemm.py): from HEAD_GEMM_FROM spans the dispatch takes the head's f16 WMMA GEMM
+    (gather + g_gemm_<fmt>_store + per-chunk partials) instead, one weight pass for up to 64 / 128 / 256+ spans."""
     import re as _re
     pat = _re.compile(r"(?P<i>[ ]*)(?P<c>%\w+) = index\.cmp eq, (?P<sp>%\w+), %c1 : index\n"
                       r"\s*scf\.if (?P=c) \{\n\s*kernel\.launch @g_head_mv\[(?P=sp)\]\((?P=sp), (?P<t>%\w+), (?P<m>%\w+), (?P<h>%\w+), (?P<r>[^)]*)\) : (?P<ty>[^\n]*)\n"
                       r"\s*\} else \{\n\s*kernel\.launch @g_head_mv_t4\[(?P=sp)\][^\n]*\n\s*\}")
+    import gen_head_gemm as _hg
+    tiles = 3 if GEMM_M256 and gemm_fmt not in GEMM_HELPER else 2
+    gsites = {}   # site number -> (head, partials, logits, weight bytes): the sites the GEMM head wires
+    if gemm_fmt and _hg.enabled() and V % 128 == 0:
+        edits = []
+        for k, m in enumerate(pat.finditer(program), 1):
+            ops = [a.strip() for a in m.group("r").split(",")]
+            wsz = _re.search(r"view<(\d+)xi8>", m.group("ty"))
+            if len(ops) != 3 or not wsz:
+                continue
+            head, partials, logits = ops
+            sp = m.group("sp")
+            pre = program[:m.start()]
+            a = list(_re.finditer(_re.escape(logits) + r" = buffer\.alloca<global> align\(256\) (%\w+) : buffer", pre))
+            if not a:
+                continue
+            sz = a[-1].group(1)
+            d = list(_re.finditer(r"(?m)^([ ]*)" + _re.escape(sz) + r" = index\.scale (%\w+), (%\w+) : index, offset -> offset$", pre[:a[-1].start()]))
+            if not d or d[-1].group(2) != sp:
+                continue
+            gsites[k] = (head, partials, logits, int(wsz.group(1)))
+            edits.append((d[-1].start(), d[-1].end(), d[-1].group(1), sz, d[-1].group(3), sp, k))
+        done = set()
+        for st, en, ind, sz, by, sp, k in sorted(edits, reverse=True):
+            if (st, en) in done:
+                continue
+            done.add((st, en))
+            program = (program[:st] + _hg.pad_ir(ind, f"hl{k}", sp, tiles) + f"{ind}{sz} = index.scale %hl{k}_rp, {by} : index, offset -> offset" + program[en:])
+        if gsites:
+            USED_GEMM.setdefault(gemm_fmt, set()).add("store")
+            HEAD_GEMM_SITES[0] += len(gsites)
     n = [0]
     def sub(m):
         n[0] += 1; k = n[0]; i = m.group("i"); sp, t, h = m.group("sp"), m.group("t"), m.group("h")
         def launch(name, ind):
             return f"{ind}kernel.launch @{name}[{sp}]({sp}, {t}, {m.group('m')}, %hq{k}, {m.group('r')}) : {m.group('ty')}"
-        return (f"{i}%hq{k}_b = index.constant {2 * H} : offset\n{i}%hq{k}_s = index.scale {t}, %hq{k}_b : index, offset -> offset\n"
-                f"{i}%hq{k} = buffer.alloca<global> align(256) %hq{k}_s : buffer\n{i}%hq{k}_w = index.constant {H} : index\n"
-                f"{i}kernel.launch @g_quant_q8[{t}, %hq{k}_w]({t}, %hq{k}_w, {h}, %hq{k}) : [index, index](index, index, buffer, buffer)\n"
-                f"{i}{m.group('c')} = index.cmp eq, {sp}, %c1 : index\n{i}%hq{k}_c4 = index.constant 4 : index\n"
-                f"{i}%hq{k}_le4 = index.cmp ule, {sp}, %hq{k}_c4 : index\n"
-                f"{i}scf.if {m.group('c')} {{\n{launch('g_head_mv_q8', i + '  ')}\n{i}}} else {{\n"
-                f"{i}  scf.if %hq{k}_le4 {{\n{launch('g_head_mv_t4_q8', i + '    ')}\n{i}  }} else {{\n"
-                f"{i}    %hq{k}_c8 = index.constant 8 : index\n{i}    %hq{k}_le8 = index.cmp ule, {sp}, %hq{k}_c8 : index\n"
-                f"{i}    scf.if %hq{k}_le8 {{\n{launch('g_head_mv_t8_q8', i + '      ')}\n{i}    }} else {{\n"
-                f"{launch('g_head_mv_t16_q8', i + '      ')}\n{i}    }}\n{i}  }}\n{i}}}")
+        old = (f"{i}%hq{k}_b = index.constant {2 * H} : offset\n{i}%hq{k}_s = index.scale {t}, %hq{k}_b : index, offset -> offset\n"
+               f"{i}%hq{k} = buffer.alloca<global> align(256) %hq{k}_s : buffer\n{i}%hq{k}_w = index.constant {H} : index\n"
+               f"{i}kernel.launch @g_quant_q8[{t}, %hq{k}_w]({t}, %hq{k}_w, {h}, %hq{k}) : [index, index](index, index, buffer, buffer)\n"
+               f"{i}{m.group('c')} = index.cmp eq, {sp}, %c1 : index\n{i}%hq{k}_c4 = index.constant 4 : index\n"
+               f"{i}%hq{k}_le4 = index.cmp ule, {sp}, %hq{k}_c4 : index\n"
+               f"{i}scf.if {m.group('c')} {{\n{launch('g_head_mv_q8', i + '  ')}\n{i}}} else {{\n"
+               f"{i}  scf.if %hq{k}_le4 {{\n{launch('g_head_mv_t4_q8', i + '    ')}\n{i}  }} else {{\n"
+               f"{i}    %hq{k}_c8 = index.constant 8 : index\n{i}    %hq{k}_le8 = index.cmp ule, {sp}, %hq{k}_c8 : index\n"
+               f"{i}    scf.if %hq{k}_le8 {{\n{launch('g_head_mv_t8_q8', i + '      ')}\n{i}    }} else {{\n"
+               f"{launch('g_head_mv_t16_q8', i + '      ')}\n{i}    }}\n{i}  }}\n{i}}}")
+        if k not in gsites:
+            return old
+        head, partials, logits, ws = gsites[k]
+        p = f"hg{k}"
+        gl = lambda kern: (f"kernel.launch @g_gemm_{gemm_fmt}_store{kern}[%{p}_rp, %{p}_nc](%{p}_rp, %{p}_kc, %{p}_nc, %{p}_x16, %{p}_sc, {head}, {logits}) "
+                           f": [index, index](index, index, index, buffer, buffer, view<{ws}xi8>, buffer)")
+        big = (f"scf.if %{p}_le128 {{\n{i}    {gl('_m128')}\n{i}  }} else {{\n{i}    {gl('_m256' if tiles == 3 else '_m128')}\n{i}  }}")
+        g = (_hg.pad_ir(i, p, sp, tiles)
+             + f"{i}scf.if %{p}_use {{\n"
+             + f"{i}  %{p}_xb = index.constant {2 * H} : offset\n{i}  %{p}_xs = index.scale %{p}_rp, %{p}_xb : index, offset -> offset\n"
+             + f"{i}  %{p}_x16 = buffer.alloca<global> align(256) %{p}_xs : buffer\n"
+             + f"{i}  %{p}_sb = index.constant 8 : offset\n{i}  %{p}_ss = index.scale %{p}_rp, %{p}_sb : index, offset -> offset\n"
+             + f"{i}  %{p}_sc = buffer.alloca<global> align(256) %{p}_ss : buffer\n"
+             + f"{i}  kernel.launch @{_hg.GATHER}[%{p}_rp](%{p}_rp, {sp}, {t}, {m.group('m')}, {h}, %{p}_sc, %{p}_x16) : [index](index, index, index, buffer, buffer, buffer, buffer)\n"
+             + f"{i}  %{p}_kc = index.constant {H} : index\n{i}  %{p}_nc = index.constant {V} : index\n"
+             + f"{i}  scf.if %{p}_le64 {{\n{i}    {gl('')}\n{i}  }} else {{\n{i}  {big}\n{i}  }}\n"
+             + f"{i}  kernel.launch @{_hg.PART}[{sp}]({sp}, {m.group('m')}, {logits}, {partials}) : [index](index, buffer, buffer, buffer)\n"
+             + f"{i}}} else {{\n{old}\n{i}}}")
+        return g
     out = pat.sub(sub, program)
     assert "@g_head_mv[" not in out and "@g_head_mv_t4[" not in out, "ACT_Q8: a head dispatch was not rewritten (set ACT_Q8=0)"
     return out
@@ -8480,7 +8535,10 @@ if __name__ == "__main__":
                    quant_wiring_per_program(program) if os.environ.get("ACT_Q8_PER_PROGRAM", "0") == "1" else quant_wiring(program))
         if head_fmt in IQ_FMTS:
             COMMON += "".join(head_mv(tg, head_fmt, iq=True) for tg in (1, 4, 8, 16))
-            program = head_wiring(program)
+            program = head_wiring(program, gemm_fmt=head_fmt if head_fmt in ("q4_k", "q5_k", "q6_k", "q8_0") else None)   # choice decode.head.gemm_from
+            if HEAD_GEMM_SITES[0]:
+                import gen_head_gemm
+                COMMON += gen_head_gemm.kernels(H, V, CHUNKS)
         if spec_kernels and "phead" in gfacts and (head_fmt in IQ_FMTS or PH_ONLY):   # the proposals' head: the Q4_0 copy's variants
             _rows = PHEAD_ROWS[2] if PHEAD_ROWS else V   # a reduced draft vocabulary has fewer rows
             _V, _CH = V, CHUNKS
