@@ -279,6 +279,13 @@ CHOICE("decode.mv.head_chunk", "int", 16, "MV_CHUNK", kernels=["g_head_mv*"], ro
        doc="Chunks of the int8 head matvec (8 measured no faster).")
 CHOICE("decode.head.butterfly_perm", "bool", True, "HEAD_BFLY_PERM", kernels=["g_head_mv*"], rows=ROWS_DECODE + ROWS_STREAMS,
        doc="Butterfly permutation in the head matvec.")
+CHOICE("decode.head.gemm_from", "int", 0, "HEAD_GEMM_FROM", kernels=["g_head_gather16", "g_head_part", "g_gemm_*_store*"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="q35-9b-r9700-lane-h",
+       doc="Int8 head formats whose GEMM exists (Q4_K/Q5_K/Q6_K/Q8_0): from N spans (0 = off) the output head takes the f16 WMMA GEMM over the head "
+           "weight (g_head_gather16 f16 rows + row scales, g_gemm_<fmt>_store[_m128|_m256] writing the logits buffer, g_head_part per-chunk "
+           "(max, argmax) partials) instead of g_head_mv_t16_q8: one weight pass for up to 64 / 128 / 256+ spans where the int8 head re-streams "
+           "the weights per 16 spans (Qwen3.5-9B R9700: 8.2 ms for 64 spans, 4 passes). The logits differ from the int8 head's by the GEMM's f16 "
+           "arithmetic (verify epochs' trunk is the same GEMM).")
 CHOICE("decode.head.wave_rows", "int", 0, "HEAD_WAVE_ROWS", kernels=["g_head_mv*"], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="minicpmv47-opt",
        doc="f32-activation head with a one-wave row (hidden <= 1024): N waves per 128-row chunk, wave w the rows w, w + N, ... "
            "(gen_llm.head_wave_body; same row arithmetic, argmax ties to the lower row as before); 0: one wave loops over the chunk.")
