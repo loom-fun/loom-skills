@@ -37,29 +37,6 @@
           "ref": "3de5f7dab64176939c532c9d3cd767a6a0b27b9e"
         },
         {
-          "name": "pf",
-          "build": {
-            "GEMM_S64_PF": "1"
-          },
-          "execution": {
-            "rows": 64,
-            "max_sessions": 64,
-            "pending_requests": 128
-          }
-        },
-        {
-          "name": "pfnd",
-          "build": {
-            "GEMM_S64_PF": "1"
-          },
-          "execution": {
-            "rows": 64,
-            "max_sessions": 64,
-            "pending_requests": 128,
-            "draft_depth": 0
-          }
-        },
-        {
           "name": "dwr",
           "build": {
             "GEMM_DW": "1",
@@ -87,12 +64,12 @@
           }
         },
         {
-          "name": "dwk4",
+          "name": "dwr16",
           "build": {
             "GEMM_DW": "1",
-            "GEMM_DW_MODES": "store,swiglu",
-            "GEMM_DW_KS": "4",
-            "GEMM_S64_PF": "1"
+            "GEMM_DW_MODES": "store",
+            "GEMM_S64_PF": "1",
+            "SPEC_MM_FROM": "16"
           },
           "execution": {
             "rows": 64,
@@ -101,12 +78,41 @@
           }
         },
         {
-          "name": "dwk4nd",
+          "name": "dwr16nd",
           "build": {
             "GEMM_DW": "1",
-            "GEMM_DW_MODES": "store,swiglu",
-            "GEMM_DW_KS": "4",
-            "GEMM_S64_PF": "1"
+            "GEMM_DW_MODES": "store",
+            "GEMM_S64_PF": "1",
+            "SPEC_MM_FROM": "16"
+          },
+          "execution": {
+            "rows": 64,
+            "max_sessions": 64,
+            "pending_requests": 128,
+            "draft_depth": 0
+          }
+        },
+        {
+          "name": "dwr9",
+          "build": {
+            "GEMM_DW": "1",
+            "GEMM_DW_MODES": "store",
+            "GEMM_S64_PF": "1",
+            "SPEC_MM_FROM": "9"
+          },
+          "execution": {
+            "rows": 64,
+            "max_sessions": 64,
+            "pending_requests": 128
+          }
+        },
+        {
+          "name": "dwr9nd",
+          "build": {
+            "GEMM_DW": "1",
+            "GEMM_DW_MODES": "store",
+            "GEMM_S64_PF": "1",
+            "SPEC_MM_FROM": "9"
           },
           "execution": {
             "rows": 64,
@@ -129,18 +135,6 @@
         "c4:basend:32",
         "c4:basend:64",
         "perf:basend:1",
-        "c4:pf:4",
-        "c4:pf:8",
-        "c4:pf:16",
-        "c4:pf:32",
-        "c4:pf:64",
-        "perf:pf:1",
-        "c4:pfnd:4",
-        "c4:pfnd:8",
-        "c4:pfnd:16",
-        "c4:pfnd:32",
-        "c4:pfnd:64",
-        "perf:pfnd:1",
         "c4:dwr:4",
         "c4:dwr:8",
         "c4:dwr:16",
@@ -153,22 +147,33 @@
         "c4:dwrnd:32",
         "c4:dwrnd:64",
         "perf:dwrnd:1",
-        "c4:dwk4:4",
-        "c4:dwk4:8",
-        "c4:dwk4:16",
-        "c4:dwk4:32",
-        "c4:dwk4:64",
-        "perf:dwk4:1",
-        "c4:dwk4nd:4",
-        "c4:dwk4nd:8",
-        "c4:dwk4nd:16",
-        "c4:dwk4nd:32",
-        "c4:dwk4nd:64",
-        "perf:dwk4nd:1",
+        "c4:dwr16:4",
+        "c4:dwr16:8",
+        "c4:dwr16:16",
+        "c4:dwr16:32",
+        "c4:dwr16:64",
+        "perf:dwr16:1",
+        "c4:dwr16nd:4",
+        "c4:dwr16nd:8",
+        "c4:dwr16nd:16",
+        "c4:dwr16nd:32",
+        "c4:dwr16nd:64",
+        "perf:dwr16nd:1",
+        "c4:dwr9:4",
+        "c4:dwr9:8",
+        "c4:dwr9:16",
+        "c4:dwr9:32",
+        "c4:dwr9:64",
+        "perf:dwr9:1",
+        "c4:dwr9nd:4",
+        "c4:dwr9nd:8",
+        "c4:dwr9nd:16",
+        "c4:dwr9nd:32",
+        "c4:dwr9nd:64",
+        "perf:dwr9nd:1",
         "consistency:dwr:1:64",
-        "consistency:dwr:1:33",
-        "consistency:dwrnd:1:64",
-        "gates:dwr:dev"
+        "consistency:dwr16nd:1:64",
+        "gates:dwr16:dev"
       ]
     }
   ]
