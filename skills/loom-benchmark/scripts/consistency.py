@@ -24,7 +24,7 @@ ap.add_argument("--n", type=int, default=4)
 ap.add_argument("--pkg", default=None)
 ap.add_argument("--llama", default=None)
 a = ap.parse_args()
-body = doc(1000)
+body = doc(1000) if a.n <= 4 else doc(32000)   # more than 4 prompts: a document long enough that every one gets its own part (the 4-prompt gate is unchanged)
 prompts = [f"Question {i}: summarize part {i} of this text.\n\n" + body[i * 700:(i * 700) + 700 + 157 * i] for i in range(a.n)]
 
 
