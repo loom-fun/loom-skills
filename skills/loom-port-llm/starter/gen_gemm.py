@@ -735,8 +735,7 @@ def gemm(fmt, mode, fmt2=None):
     %k_origin = index.mul %step, %c64 : index
     %x_col = index.add %k_origin, %stage_col : index
     %x_half = vector.load %x_view[%bounded_x_row, %x_col] : view<[%rows]x[%k]xf16> -> vector<16xf16>
-    vector.store %x_half, %x_stage_view[%stage_row, %stage_col] : vector<16xf16>, view<64x72xf16>
-{"    %x_half2 = vector.load %x_view[%bounded_x_row2, %x_col] : view<[%rows]x[%k]xf16> -> vector<16xf16>" + chr(10) + "    vector.store %x_half2, %x_stage_view[%stage_row_b, %stage_col] : vector<16xf16>, view<64x72xf16>" if tn32 else ""}
+    vector.store %x_half, %x_stage_view[%stage_row, %stage_col] : vector<16xf16>, view<64x72xf16>{(chr(10) + "    %x_half2 = vector.load %x_view[%bounded_x_row2, %x_col] : view<[%rows]x[%k]xf16> -> vector<16xf16>" + chr(10) + "    vector.store %x_half2, %x_stage_view[%stage_row_b, %stage_col] : vector<16xf16>, view<64x72xf16>") if tn32 else ""}
     %w_col = index.add %k_origin, %stage_col : index''')
         for i, (st, w) in enumerate(zip(stages, ["w", "w2"])):
             if i and fmt2:   # the up weight in its own format: its block size and row origin

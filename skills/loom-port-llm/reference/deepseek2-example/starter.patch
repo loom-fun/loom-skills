@@ -240,9 +240,13 @@
    %bounded_w_out_row = index.assume %w_out_row [lt(%w_out_row, %n)] : index
    %w_row_origin = index.scale %bounded_w_out_row, %row_bytes : index, offset -> offset{MIXED_ORIGIN}
    %zero8 = vector.splatf 0.0 : vector<8xf32>
-@@ -738,12 +744,21 @@
-     vector.store %x_half, %x_stage_view[%stage_row, %stage_col] : vector<16xf16>, view<64x72xf16>
- {"    %x_half2 = vector.load %x_view[%bounded_x_row2, %x_col] : view<[%rows]x[%k]xf16> -> vector<16xf16>" + chr(10) + "    vector.store %x_half2, %x_stage_view[%stage_row_b, %stage_col] : vector<16xf16>, view<64x72xf16>" if tn32 else ""}
+@@ -735,14 +741,24 @@
+     %k_origin = index.mul %step, %c64 : index
+     %x_col = index.add %k_origin, %stage_col : index
+     %x_half = vector.load %x_view[%bounded_x_row, %x_col] : view<[%rows]x[%k]xf16> -> vector<16xf16>
+-    vector.store %x_half, %x_stage_view[%stage_row, %stage_col] : vector<16xf16>, view<64x72xf16>{(chr(10) + "    %x_half2 = vector.load %x_view[%bounded_x_row2, %x_col] : view<[%rows]x[%k]xf16> -> vector<16xf16>" + chr(10) + "    vector.store %x_half2, %x_stage_view[%stage_row_b, %stage_col] : vector<16xf16>, view<64x72xf16>") if tn32 else ""}
++    vector.store %x_half, %x_stage_view[%stage_row, %stage_col] : vector<16xf16>, view<64x72xf16>
++{"    %x_half2 = vector.load %x_view[%bounded_x_row2, %x_col] : view<[%rows]x[%k]xf16> -> vector<16xf16>" + chr(10) + "    vector.store %x_half2, %x_stage_view[%stage_row_b, %stage_col] : vector<16xf16>, view<64x72xf16>" if tn32 else ""}
      %w_col = index.add %k_origin, %stage_col : index''')
 -        for i, (st, w) in enumerate(zip(stages, ["w", "w2"])):
 +        for i, (st, w) in enumerate(zip(stages, ["w", "w2"]) if not g32t else []):
@@ -254,7 +258,7 @@
 +        if g32t:
 +            dq = "\n".join(l for l in _g32_iq4(fmt, "w_g32" if two_w else "w", "dg", "%k_origin").strip("\n").split("\n") if l.strip())
 +            st2 = lambda st: f"""      vector.store %dg_v0, %{st}_view[%g32_wrow, %g32_col0] : vector<16xf16>, view<64x72xf16>
-+          vector.store %dg_v1, %{st}_view[%g32_wrow, %g32_col1] : vector<16xf16>, view<64x72xf16>"""
++      vector.store %dg_v1, %{st}_view[%g32_wrow, %g32_col1] : vector<16xf16>, view<64x72xf16>"""
 +            if two_w:   # every thread dequantizes one group; the wave-uniform branch picks the stage
 +                lines.append(dq)
 +                lines.append(f"    scf.if %g32_up {{\n{st2('w2_stage')}\n    }} else {{\n{st2('w_stage')}\n    }}")
@@ -263,7 +267,7 @@
      lines.append("    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
      cur = {a: f"%{a}_acc" for a in accs}
      for kk in range(4):
-@@ -799,6 +814,21 @@
+@@ -798,6 +814,21 @@
    vector.fragment.store<result> %act1, %y_view[%bounded_wave_row, %wave_out1] shape [%c16, %c16] : vector<8xf32>, view<64x64xf32, %y_layout>''')
      lines.append("  kernel.return\n}\n")
      text = "\n".join(lines)
@@ -285,7 +289,7 @@
      if fmt2:
          f2 = FMT[fmt2]
          text = text.replace("{MIXED_ROW}", f"""
-@@ -1245,6 +1275,10 @@
+@@ -1244,6 +1275,10 @@
        %{o}_v1 = vector.fmaf %{o}_hi_f, %{o}_scales, %{o}_offsets : vector<16xf16>'''
  
  
@@ -296,6 +300,19 @@
  def _g32_iq4_on():
      return os.environ.get("GEMM_IQ4_G32", "0").strip().lower() not in ("", "0", "false", "no", "off")
  
+@@ -2394,11 +2429,7 @@
+             if not only256:
+                 import gen_gemm_dw as _dw   # GEMM_DW (choice decode.gemm.dw): the gfx12 twin of the 64-row k-quant kernel is the direct-weight kernel
+                 if _dw.enabled() and _rdna4.enabled() and _dw.supported(fmt) and mode in _dw.modes() and fmt not in HELPER:
+-                    # the 64-row kernel stays g_gemm_<fmt>_<mode>; the direct-weight pair is g_gemm_<fmt>_<mode>_dws, which the verify and
+-                    # catch-up programs launch for epochs of at most 32 tokens (gen_gemm_dw.route): above that the 64-row kernel is faster
+-                    base = post(gemm(fmt, mode))
+-                    out.append(_rdna4.with_twins(base))
+-                    out.append((base + "\n" + _dw.gemm_dw(fmt, mode) + "\n").replace(f"g_gemm_{fmt}_{mode}", f"g_gemm_{fmt}_{mode}_dws"))
++                    out.append(post(gemm(fmt, mode)) + "\n" + _dw.gemm_dw(fmt, mode) + "\n")
+                 else:
+                     out.append(_rdna4.with_twins(post(gemm(fmt, mode))))
+             if fmt in HELPER:   # the 64-row tile kernel under the 128-row name (its dequant has no prefetchable load)
 --- a/gen_llm.py
 +++ b/gen_llm.py
 @@ -83,12 +83,30 @@
@@ -1240,7 +1257,16 @@
            T.append("  " + lin(fmt_of(nm("attn_output")), "%o", "%s_o", f"%wo_{i}", sz("attn_output"), "%y", nq, "%nH", qd) + "\n")
            if OUT_BIAS:   # attention output projection bias (gpt-oss attn_output.bias)
              T.append(f'  %bo_{i} = command.parameter %weights, "{b}attn_output.bias" : view<{H}xf32>\n'
-@@ -8472,7 +9005,7 @@
+@@ -8427,8 +8960,6 @@
+         MTP_ONLY_Q8 = bool(MBLK_PREP or (PHEAD_ROWS and src_fmt(head_name) == "bf16")) and not TRUNK_Q8
+         mm_from = int(os.environ.get("SPEC_MM_FROM", "17" if USED_MVQ and not MTP_ONLY_Q8 else "5"))
+         program = "\n".join(spec) if os.environ.get("SPEC_EXACT") == "1" else gen_draft.small_gemm("\n".join(spec), mm_from)
+-        import gen_gemm_dw
+-        program = gen_gemm_dw.route(program)
+         # The drafter's catch-up (warm) program only feeds proposals, never the output, so it takes the GEMM from
+         # DRAFT_MM_FROM tokens (4 drafting streams commit ~10 tokens per step: DFlash's 33280-wide fc on the f32 4-token
+         # matvec re-read its weights per 4 tokens; Muse-Glimmer c4 epoch 161.5 -> 157.6 ms). Proposals keep the int8
+@@ -8474,7 +9005,7 @@
      if HCW:
          program = hc_llm.mm_cond(program)
      if USED_MVQ or USED_MOEQ or PH_ONLY:   # ACT_Q8: int8-activation matvecs, their weight-code helpers and g_quant_q8
@@ -1249,7 +1275,7 @@
              COMMON += IQ4_ICODES
          COMMON += ICODES + "".join(mv(fmt, K, R=R, TG=TG, swiglu=sw == 1, pair=sw == 2, suffix=f"_r{R}" if R != 16 else "", iq=True)
                                     for fmt, K, sw, R, TG in sorted(USED_MVQ))
-@@ -8554,8 +9087,21 @@
+@@ -8556,8 +9087,21 @@
              parts.append(mv(fmt, K, TG=TG, swiglu=sw))
      for fmt, K, sw, R, TG in sorted(USED_MV_R):
          parts.append(mv(fmt, K, R=R, TG=TG, swiglu=sw, suffix=f"_r{R}"))
@@ -1272,7 +1298,7 @@
      if FUSED_Q:
          parts.append(split_qgate(QH, D))
      if SWA_ROPE:
-@@ -8651,8 +9197,9 @@
+@@ -8653,8 +9197,9 @@
      parts.append(open(os.path.join(here, "tile_uniform.loom")).read())
      if not NO_FLASH:
          flash2 = os.path.join(out_dir, "flash2.loom")

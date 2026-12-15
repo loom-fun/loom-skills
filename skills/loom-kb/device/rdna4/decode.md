@@ -24,3 +24,12 @@ What bounds a drafted step on the R9700 and what was tried (`devlab-kbench` suit
   in the verify-step design measured here (MXFP4 27B, R9700), removing launches was not the decode lever; the GDN state traffic
   (capture/restore + replay ~2.2 ms) and the proposals (3.3 ms) were. A fusion that removes a DRAM round trip (the state, not the launch) is
   the kind that can still pay (`facet/hybrid-gdn/decode.md`, fold).
+- Small-M k-quant GEMM (Qwen3.5-9B Q4_K_M, R9700, verify and catch-up epochs of 17-64 tokens padded to 64 rows; kbench `gemm_smallm`): the 64-row
+  kernel stages dequantized weights through LDS and runs VALU dequantization and WMMA balanced at about 70 TFLOP/s, not DRAM-bound. The direct-weight
+  kernel (`decode.gemm.dw`: a wave dequantizes weights straight into WMMA fragments, K split across waves, a workgroup runs only the 16-row tiles up to
+  its last live row) cuts the store-mode GEMMs 28-48 % at 16 live rows and 15-39 % at 32 against the 64-row kernel, ties at 48-64 live rows on
+  12288x4096 and loses 12-30 % on 4096x8192 and the 4096x4096 shapes; swiglu (gate + up) loses 40-150 % at every row count. It is routed for epochs
+  below 33 tokens on the store modes only (`decode.gemm.dw_modes`). End to end (64 rows served, drafted depth 3 and undrafted): 32 undrafted streams
+  +11 % (1308 vs 1180 tok/s), every other row within noise. A GEMM from 9 or 16 tokens (`draft.verify.mm_from`), with or without dw, loses 22 % at
+  16 undrafted and 19 % at 4 drafted streams against the int8 t16 matvec. Software-pipelined loads (`decode.gemm.s64_pf`) are 1-3 % on
+  q4_k/q5_k and about 10 % on q6_k kernels in kbench and within noise end to end; a 32-column tile (`decode.gemm.s64_tn=32`) is 1-14 % slower.
