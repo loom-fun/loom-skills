@@ -518,7 +518,7 @@ CHOICE("decode.gemm.s64_rg", "bool", False, "GEMM_S64_RG", doc="A wave whose 16 
 _G3 = dict(_G2, from_pr="q35-9b-r9700-lane-g3")
 CHOICE("decode.gemm.s64_ur", "int", 1, "GEMM_S64_UR", doc="decode.gemm.s64_u >= 2 and K a multiple of 2 x 64 x s64_g x s64_u: the carried-load K loop runs two of "
        "its iterations per trip, the second reading the first's next loads directly, so the back edge copies no registers (56 of 302 VALU instructions per "
-       "iteration of the q4_k store kernel). 1: one iteration per trip. Same arithmetic (bit-identical).", **_G3)
+       "iteration of the q4_k store kernel). Slower than 1 at 16-32 live rows (kbench: q4_k store 4096x8192 +17 % at 32 rows), equal at 64. 1: one iteration per trip. Same arithmetic (bit-identical).", **_G3)
 CHOICE("decode.gemm.s64_hoist", "bool", False, "GEMM_S64_HO", doc="decode.gemm.s64_g 2 with s64_u 2 (one 256-value superblock per iteration): the superblock index is k/256 and "
        "the group, half, nibble shift and word of the thread's chunk come from its column alone, so they leave the K loop instead of being recomputed from k "
        "(the 144/210-byte block-address math). Same arithmetic (bit-identical).", **_G3)
