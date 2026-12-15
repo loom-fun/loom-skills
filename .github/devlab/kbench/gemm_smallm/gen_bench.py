@@ -20,7 +20,8 @@ VARIANTS = {   # name -> gen_gemm.py environment (the old kernel is "base": no e
     "t32": {"GEMM_S64_TN": "32"},
     "t32pf": {"GEMM_S64_TN": "32", "GEMM_S64_PF": "1"},
     # direct-weight kernel (gen_gemm_dw.py): waves along N x waves along K
-    "dw22": {"GEMM_DW": "1", "GEMM_DW_NW": "2", "GEMM_DW_KS": "2"},
+    "dw22": {"GEMM_DW": "1", "GEMM_DW_NW": "2", "GEMM_DW_KS": "2"},   # MT dispatch 1,2,4 by the live rows
+    "dw22m4": {"GEMM_DW": "1", "GEMM_DW_NW": "2", "GEMM_DW_KS": "2", "GEMM_DW_MTS": "4"},
     "dw21": {"GEMM_DW": "1", "GEMM_DW_NW": "2", "GEMM_DW_KS": "1"},
     "dw24": {"GEMM_DW": "1", "GEMM_DW_NW": "2", "GEMM_DW_KS": "4"},
     "dw41": {"GEMM_DW": "1", "GEMM_DW_NW": "4", "GEMM_DW_KS": "1"},
@@ -83,10 +84,17 @@ def kern(variant, fmt, mode, new):
     return ablate(text, VARIANTS[variant]["abl"]) if "abl" in VARIANTS[variant] else text
 
 
-def bench(variant):
+LIVE = [16, 32, 48]   # live rows (scale0 != 0) of extra benches: the c16/c32/c48 verify steps padded to 64 rows
+LIVE_SHAPES = [("q4_k", "swiglu", 4096, 12288), ("q4_k", "store", 12288, 4096), ("q4_k", "store", 4096, 8192), ("q6_k", "store", 12288, 4096)]
+
+
+def bench(variant, outdir):
     out = []
-    for fmt, mode, K, N in SHAPES:
-        kn = f"k_{fmt}_{mode}_{K}x{N}_{ROWS}"
+    cases = [(f, m, K, N, ROWS) for f, m, K, N in SHAPES] + [(f, m, K, N, L) for L in LIVE for f, m, K, N in LIVE_SHAPES]
+    for fmt, mode, K, N, live in cases:
+        kn = f"k_{fmt}_{mode}_{K}x{N}_{live}"
+        sc = np.zeros((ROWS, 2), np.float32); sc[:live, :] = 1.0
+        save(outdir, f"s_live{live}", sc)
         R = reps(fmt, mode, K, N)
         nw = 2 if mode == "swiglu" else 1
         wb = N * K // 256 * BYTES[fmt]
@@ -107,7 +115,7 @@ def bench(variant):
   %k = check.literal value({K}) : index
   %n = check.literal value({N}) : index
   %x = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<{ROWS}x{K}xf16>
-  %s = check.generate.fill value(1.0) : tensor<{ROWS}x2xf32>
+  %s = check.file.read.npy path("s_live{live}.npy") : tensor<{ROWS}x2xf32>
 {decl}  %y = check.generate.fill value(0.0) : tensor<{ROWS}x{N}xf32>
 {launches}  check.return
 }}
@@ -160,23 +168,27 @@ def make_weights(rng, fmt, N, K):
 
 
 TESTS = [("q4_k", "store", 4096, 256), ("q4_k", "swiglu", 4096, 128), ("q4_k", "store", 12288, 128), ("q5_k", "store", 4096, 128),
-         ("q5_k", "store", 12288, 128), ("q6_k", "store", 4096, 128), ("q6_k", "store", 12288, 128)]
+         ("q5_k", "store", 12288, 128), ("q6_k", "store", 4096, 128), ("q6_k", "store", 12288, 128),
+         ("q4_k", "store", 4096, 128, 20), ("q4_k", "swiglu", 4096, 128, 40), ("q6_k", "store", 4096, 128, 9), ("q4_k", "store", 4096, 128, 48)]   # last: live rows
 
 
 def tests(outdir, variants):
     rng = np.random.default_rng(11)
     out, kdone = [], set()
-    for fmt, mode, K, N in TESTS:
+    for fmt, mode, K, N, *lv in TESTS:
+        live = lv[0] if lv else ROWS
         nw = 2 if mode == "swiglu" else 1
         Ws, raws = [], []
         for _ in range(nw):
             raw, W = make_weights(rng, fmt, N, K)
             raws.append(raw.reshape(-1).view(np.int8)); Ws.append(W)
         x = rng.standard_normal((ROWS, K)).astype(np.float16)
+        x[live:] = 0   # dead rows (scale 0): a skipped tile leaves y at 0, a computed one gives 0 too
         g = x.astype(np.float64) @ Ws[0].T
         y = g / (1 + np.exp(np.clip(-g, -80, 80))) * (x.astype(np.float64) @ Ws[1].T) if mode == "swiglu" else g
-        tag = f"{fmt}_{mode}_{K}x{N}"
-        save(outdir, f"t_{tag}_x", x); save(outdir, f"t_{tag}_y", y.astype(np.float32)); save(outdir, f"t_{tag}_s", np.ones((ROWS, 2), np.float32))
+        tag = f"{fmt}_{mode}_{K}x{N}" + (f"_L{live}" if live < ROWS else "")
+        sc = np.zeros((ROWS, 2), np.float32); sc[:live] = 1.0
+        save(outdir, f"t_{tag}_x", x); save(outdir, f"t_{tag}_y", y.astype(np.float32)); save(outdir, f"t_{tag}_s", sc)
         decl, args, tys = "", [], []
         for i, r in enumerate(raws):
             save(outdir, f"t_{tag}_w{i}", r)
@@ -216,7 +228,7 @@ if __name__ == "__main__" and len(sys.argv) > 2:
     for v in vs:
         if v not in VARIANTS:
             raise SystemExit("unknown variant " + v)
-        open(os.path.join(d, "bench%s.loom" % ("" if v == "base" else "_" + v)), "w").write(HEAD + HELPERS + "\n".join(bench(v)))
+        open(os.path.join(d, "bench%s.loom" % ("" if v == "base" else "_" + v)), "w").write(HEAD + HELPERS + "\n".join(bench(v, d)))
     text = HEAD + HELPERS + "\n".join(tests(d, [v for v in vs if "abl" not in VARIANTS[v]]))   # ablations are timing only
     # hrx-loom 0.1.0+: float comparison is check.expect.approximate with the actual and expected types
     text = re.sub(r"check\.expect\.close (actual\(.*\)) : (.*)$", r"check.expect.approximate \1 : \2, \2", text, flags=re.M)
