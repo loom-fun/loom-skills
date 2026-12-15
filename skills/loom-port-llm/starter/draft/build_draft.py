@@ -40,10 +40,20 @@ WARM_CTX_SKIP = False
 # only the first length - 1 into the verifier's slots (g_dfl_publish). The context gate still wins (anchors only past ctx_max).
 GATE2_TABLE = 1840
 OCC_DEPTH = 0
+# Wider gate tables (SPEC_GATE_SLOTS=N, choice draft.gate.slots; default 32): the gate tables hold one slot per live span count 0..N-1, so
+# an epoch of N or more spans is never gated. N = 65 gates up to 64 streams; the tables then need more control-state bytes, so GATE2_TABLE,
+# RED_PROPOSE_FIRST and SAMPLING move behind them (set_gates). 32 keeps the old layout byte for byte.
+# Skip the drafter catch-up in gated epochs (SPEC_GATE_WARM_SKIP=1, choice draft.gate.warm_skip): the gated epoch runs no warm stage;
+# the drafter's context of the anchors it verifies is not extended (acceptance of those streams drops if they draft again).
+GATE_WARM_SKIP = False
 # MTP proposals of a reduced epoch run OCC_DEPTH rounds, not draft_depth: a second set of proposal stages (one per cohort level,
 # stage tags 32 + level) carries llm.width = OCC_DEPTH + 1; its first stage id sits at RED_PROPOSE_FIRST and the epoch picks it
 # when the gate reduced the epoch. The rounds it drops wrote only slots past the reduced span length (never verified): same output.
 RED_PROPOSE_FIRST = 1968
+
+
+def OCC_MIN_ENV():
+    return int(os.environ["SPEC_OCC_MIN"] or 0) if "SPEC_OCC_MIN" in os.environ else 2
 
 
 def set_gates(cfg):
@@ -51,7 +61,16 @@ def set_gates(cfg):
     written by tune.py) and defaults to occupancy 2 / no context limit. 0 turns a gate off. Occupancy: epochs with >= occ_min
     streams verify anchors only. Context: an epoch with any span at causal position >= ctx_max does too (long-context
     verification costs depth + 1 attention passes per span, which low acceptance does not repay)."""
-    global OCC_MIN, CTX_MAX, WARM_CTX_SKIP, OCC_DEPTH
+    global OCC_MIN, CTX_MAX, WARM_CTX_SKIP, OCC_DEPTH, GATE_SLOTS, GATE2_TABLE, RED_PROPOSE_FIRST, SAMPLING, GATE_WARM_SKIP
+    GATE_SLOTS = int(os.environ.get("SPEC_GATE_SLOTS", "32") or 32)
+    assert 32 <= GATE_SLOTS <= 128, f"SPEC_GATE_SLOTS={GATE_SLOTS}: 32..128"
+    if GATE_SLOTS == 32:
+        GATE2_TABLE, RED_PROPOSE_FIRST, SAMPLING = 1840, 1968, 2048
+    else:
+        GATE2_TABLE = GATE_TABLE + 4 * GATE_SLOTS + 12
+        RED_PROPOSE_FIRST = GATE2_TABLE + 4 * GATE_SLOTS
+        SAMPLING = (RED_PROPOSE_FIRST + 4 + 63) // 64 * 64
+    GATE_WARM_SKIP = os.environ.get("SPEC_GATE_WARM_SKIP", "0") == "1" and bool(OCC_MIN_ENV())
     d = cfg.get("drafter") or {}
     OCC_MIN = int(os.environ["SPEC_OCC_MIN"] or 0) if "SPEC_OCC_MIN" in os.environ else int(d.get("occ_min", 2) or 0)
     CTX_MAX = int(os.environ["SPEC_CTX_MAX"] or 0) if "SPEC_CTX_MAX" in os.environ else int(d.get("ctx_max", 0) or 0)
@@ -554,12 +573,15 @@ def patch_control(text, cfg, draft):
   %propose_on = scalar.andi %propose, %drafts_on : i1
 """ if OCC_DEPTH else """  %propose_on = scalar.andi %propose, %ungated : i1
 """)
+        if GATE_WARM_SKIP:   # a gated epoch runs no drafter catch-up
+            gate_epoch += "  %warm_ug = scalar.andi %drafting, %ungated : i1\n"
+            warm_flag = "warm_ug"
         if WARM_CTX_SKIP:
             gate_epoch += f"""  %skip_at = index.constant {WARM_SKIP} : offset
   %skip_view = buffer.view %control_state[%skip_at] : buffer -> view<1xi32>
   %skip_word = view.load %skip_view[0] : view<1xi32> -> i32
   %warm_needed = scalar.cmpi eq, %skip_word, %c0 : i32
-  %warm_on = scalar.andi %drafting, %warm_needed : i1
+  %warm_on = scalar.andi %{warm_flag}, %warm_needed : i1
 """
             warm_flag = "warm_on"
     dflash = draft["kind"] in ("dflash", "ngram")   # stage signatures: no MTP carry
@@ -856,7 +878,7 @@ def card_execution(execution, draft):
     # SPEC_MAX_SESSIONS (choice draft.gate.max_sessions): at most N live sequences, 2N more held in loom-serve's queue
     cap = int(os.environ.get("SPEC_MAX_SESSIONS", "0") or 0)
     if cap > 0:
-        assert cap <= GATE_SLOTS, f"SPEC_MAX_SESSIONS {cap} > the occupancy gate's {GATE_SLOTS} slots"
+        assert cap <= max(GATE_SLOTS - 1, 32), f"SPEC_MAX_SESSIONS {cap} > the occupancy gate's {GATE_SLOTS} slots (SPEC_GATE_SLOTS)"
         execution["max_sessions"] = cap
         execution["pending_requests"] = 2 * cap
     return execution
