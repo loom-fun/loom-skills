@@ -574,7 +574,11 @@ def patch_control(text, cfg, draft):
 """ if OCC_DEPTH else """  %propose_on = scalar.andi %propose, %ungated : i1
 """)
         if GATE_WARM_SKIP:   # a gated epoch runs no drafter catch-up
-            gate_epoch += "  %warm_ug = scalar.andi %drafting, %ungated : i1\n"
+            if OCC_DEPTH:   # a reduced epoch proposes and verifies drafts: its catch-up stays; only anchor-only epochs skip it
+                gate_epoch += ("  %anchor_i = scalar.extui %anchor_epoch : i1 to i32\n  %not_anchor = scalar.cmpi eq, %anchor_i, %c0 : i32\n"
+                               "  %warm_ug = scalar.andi %drafting, %not_anchor : i1\n")
+            else:
+                gate_epoch += "  %warm_ug = scalar.andi %drafting, %ungated : i1\n"
             warm_flag = "warm_ug"
         if WARM_CTX_SKIP:
             gate_epoch += f"""  %skip_at = index.constant {WARM_SKIP} : offset
