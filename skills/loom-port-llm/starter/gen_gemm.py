@@ -2393,7 +2393,11 @@ if __name__ == "__main__":
         for mode in modes.split("+"):
             only256 = mode == "acc" and fmt in acc256 and fmt not in HELPER and on256
             if not only256:
-                out.append(_rdna4.with_twins(post(gemm(fmt, mode))))
+                import gen_gemm_dw as _dw   # GEMM_DW (choice decode.gemm.dw): the gfx12 twin of the 64-row k-quant kernel is the direct-weight kernel
+                if _dw.enabled() and _rdna4.enabled() and _dw.supported(fmt) and fmt not in HELPER:
+                    out.append(post(gemm(fmt, mode)) + "\n" + _dw.gemm_dw(fmt, mode) + "\n")
+                else:
+                    out.append(_rdna4.with_twins(post(gemm(fmt, mode))))
             if fmt in HELPER:   # the 64-row tile kernel under the 128-row name (its dequant has no prefetchable load)
                 name = f"{PREFIX}_gemm_{fmt}_{mode}"
                 out.append(_rdna4.with_twins(post(gemm(fmt, mode)).replace(f'export("{name}") @{name}(', f'export("{name}_m128") @{name}_m128(')))

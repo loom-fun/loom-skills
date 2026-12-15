@@ -19,7 +19,27 @@ VARIANTS = {   # name -> gen_gemm.py environment (the old kernel is "base": no e
     "pf": {"GEMM_S64_PF": "1"},
     "t32": {"GEMM_S64_TN": "32"},
     "t32pf": {"GEMM_S64_TN": "32", "GEMM_S64_PF": "1"},
+    # direct-weight kernel (gen_gemm_dw.py): waves along N x waves along K
+    "dw22": {"GEMM_DW": "1", "GEMM_DW_NW": "2", "GEMM_DW_KS": "2"},
+    "dw21": {"GEMM_DW": "1", "GEMM_DW_NW": "2", "GEMM_DW_KS": "1"},
+    "dw24": {"GEMM_DW": "1", "GEMM_DW_NW": "2", "GEMM_DW_KS": "4"},
+    "dw41": {"GEMM_DW": "1", "GEMM_DW_NW": "4", "GEMM_DW_KS": "1"},
+    "dw42": {"GEMM_DW": "1", "GEMM_DW_NW": "4", "GEMM_DW_KS": "2"},
+    # ablations of the pf kernel (timing only, wrong results): what the time is made of
+    "pf_nomma": {"GEMM_S64_PF": "1", "abl": "nomma"},
+    "pf_nobar": {"GEMM_S64_PF": "1", "abl": "nobar"},
+    "pf_noxld": {"GEMM_S64_PF": "1", "abl": "noxld"},
 }
+
+
+def ablate(text, abl):
+    if abl == "nomma":
+        return re.sub(r"^(\s*)(%\w+) = vector\.mma (%\w+), (%\w+), (%\w+) : vector<8xf16>, vector<8xf16>, vector<8xf32>$", r"\1\2 = vector.addf \5, \5 : vector<8xf32>", text, flags=re.M)
+    if abl == "nobar":
+        return re.sub(r"^\s*kernel\.barrier<workgroup>[^\n]*\n", "", text, flags=re.M)
+    if abl == "noxld":   # the next step's activation load is the carried value again
+        return re.sub(r"^(\s*)%x_nxt = vector\.load [^\n]*$", r"\1%x_nxt = vector.bitcast %x_half : vector<16xf16> to vector<16xf16>", text, flags=re.M)
+    raise SystemExit("ablation " + abl)
 BYTES = {"q4_k": 144, "q5_k": 176, "q6_k": 210}
 # (fmt, mode, K, N): Qwen3.5-9B Q4_K_M trunk projections (hidden 4096, ffn 12288, GDN qkv 8192, attention/o 4096)
 SHAPES = [("q4_k", "swiglu", 4096, 12288), ("q4_k", "store", 12288, 4096), ("q4_k", "store", 4096, 8192), ("q4_k", "store", 4096, 4096),
@@ -46,7 +66,8 @@ _cache = {}
 def gen(variant, fmt, mode):
     key = (variant, fmt, mode)
     if key not in _cache:
-        env = dict(os.environ, GEMM_FORMATS=f"{fmt}:{mode}", GEMM_SKIP_PADDING="1", GEMM_N_FASTEST="1", LOOM_RDNA4="1", **VARIANTS[variant])
+        env = dict(os.environ, GEMM_FORMATS=f"{fmt}:{mode}", GEMM_SKIP_PADDING="1", GEMM_N_FASTEST="1", LOOM_RDNA4="1",
+                   **{k: v for k, v in VARIANTS[variant].items() if k != "abl"})
         _cache[key] = subprocess.run([sys.executable, os.path.join(ROOT, "skills", "loom-port-llm", "starter", "gen_gemm.py")], env=env,
                                      check=True, capture_output=True, text=True).stdout
     return _cache[key]
@@ -58,7 +79,8 @@ def rename(text, old, new):
 
 def kern(variant, fmt, mode, new):
     old = f"g_gemm_{fmt}_{mode}_rdna4"
-    return rename(kernel_text(gen(variant, fmt, mode), old), old, new)
+    text = rename(kernel_text(gen(variant, fmt, mode), old), old, new)
+    return ablate(text, VARIANTS[variant]["abl"]) if "abl" in VARIANTS[variant] else text
 
 
 def bench(variant):
@@ -195,7 +217,7 @@ if __name__ == "__main__" and len(sys.argv) > 2:
         if v not in VARIANTS:
             raise SystemExit("unknown variant " + v)
         open(os.path.join(d, "bench%s.loom" % ("" if v == "base" else "_" + v)), "w").write(HEAD + HELPERS + "\n".join(bench(v)))
-    text = HEAD + HELPERS + "\n".join(tests(d, vs))
+    text = HEAD + HELPERS + "\n".join(tests(d, [v for v in vs if "abl" not in VARIANTS[v]]))   # ablations are timing only
     # hrx-loom 0.1.0+: float comparison is check.expect.approximate with the actual and expected types
     text = re.sub(r"check\.expect\.close (actual\(.*\)) : (.*)$", r"check.expect.approximate \1 : \2, \2", text, flags=re.M)
     open(os.path.join(d, "test.loom"), "w").write(text)
