@@ -504,7 +504,9 @@ CHOICE("decode.gemm.dw", "bool", False, "GEMM_DW", kernels=["g_gemm_q4_k_*", "g_
        rows=ROWS_DECODE + ROWS_STREAMS + ["prefill_1k", "prefill_2k"], from_pr="q35-9b-r9700-lane-g",
        doc="gfx12 twin of the 64-row k-quant GEMM rebuilt as a direct-weight kernel (gen_gemm_dw.py): a wave owns all 64 rows, dequantizes "
            "its weights straight into WMMA fragments (no weight staging in LDS, no barrier in the K loop), K split across the workgroup's "
-           "waves and summed through LDS. Same launch signature; f32 sums reorder K inside a fragment.")
+           "waves and summed through LDS. Same launch signature; f32 sums reorder K inside a fragment. It is a separate kernel "
+           "g_gemm_<fmt>_<mode>_dws that the verify and catch-up programs launch for epochs of fewer than 33 tokens; the 64-row kernel "
+           "stays for 33 and more (dw loses there on the narrow-N shapes).")
 CHOICE("decode.gemm.dw_nw", "int", 2, "GEMM_DW_NW", kernels=["g_gemm_q4_k_*", "g_gemm_q5_k_*", "g_gemm_q6_k_*"], devices=["rdna4"],
        rows=ROWS_DECODE + ROWS_STREAMS, from_pr="q35-9b-r9700-lane-g", doc="decode.gemm.dw: waves of a workgroup along N (2 or 4).")
 CHOICE("decode.gemm.dw_ks", "int", 2, "GEMM_DW_KS", kernels=["g_gemm_q4_k_*", "g_gemm_q5_k_*", "g_gemm_q6_k_*"], devices=["rdna4"],

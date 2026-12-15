@@ -60,7 +60,7 @@
           }
         },
         {
-          "name": "dwsp",
+          "name": "dwr",
           "build": {
             "GEMM_DW": "1",
             "GEMM_DW_MODES": "store",
@@ -73,7 +73,7 @@
           }
         },
         {
-          "name": "dwspnd",
+          "name": "dwrnd",
           "build": {
             "GEMM_DW": "1",
             "GEMM_DW_MODES": "store",
@@ -87,9 +87,12 @@
           }
         },
         {
-          "name": "mm9",
+          "name": "dwk4",
           "build": {
-            "SPEC_MM_FROM": "9"
+            "GEMM_DW": "1",
+            "GEMM_DW_MODES": "store,swiglu",
+            "GEMM_DW_KS": "4",
+            "GEMM_S64_PF": "1"
           },
           "execution": {
             "rows": 64,
@@ -98,38 +101,12 @@
           }
         },
         {
-          "name": "mm9nd",
-          "build": {
-            "SPEC_MM_FROM": "9"
-          },
-          "execution": {
-            "rows": 64,
-            "max_sessions": 64,
-            "pending_requests": 128,
-            "draft_depth": 0
-          }
-        },
-        {
-          "name": "dwspmm9",
+          "name": "dwk4nd",
           "build": {
             "GEMM_DW": "1",
-            "GEMM_DW_MODES": "store",
-            "GEMM_S64_PF": "1",
-            "SPEC_MM_FROM": "9"
-          },
-          "execution": {
-            "rows": 64,
-            "max_sessions": 64,
-            "pending_requests": 128
-          }
-        },
-        {
-          "name": "dwspmm9nd",
-          "build": {
-            "GEMM_DW": "1",
-            "GEMM_DW_MODES": "store",
-            "GEMM_S64_PF": "1",
-            "SPEC_MM_FROM": "9"
+            "GEMM_DW_MODES": "store,swiglu",
+            "GEMM_DW_KS": "4",
+            "GEMM_S64_PF": "1"
           },
           "execution": {
             "rows": 64,
@@ -164,42 +141,34 @@
         "c4:pfnd:32",
         "c4:pfnd:64",
         "perf:pfnd:1",
-        "c4:dwsp:4",
-        "c4:dwsp:8",
-        "c4:dwsp:16",
-        "c4:dwsp:32",
-        "c4:dwsp:64",
-        "perf:dwsp:1",
-        "c4:dwspnd:4",
-        "c4:dwspnd:8",
-        "c4:dwspnd:16",
-        "c4:dwspnd:32",
-        "c4:dwspnd:64",
-        "perf:dwspnd:1",
-        "c4:mm9:4",
-        "c4:mm9:8",
-        "c4:mm9:16",
-        "c4:mm9:32",
-        "c4:mm9:64",
-        "perf:mm9:1",
-        "c4:mm9nd:4",
-        "c4:mm9nd:8",
-        "c4:mm9nd:16",
-        "c4:mm9nd:32",
-        "c4:mm9nd:64",
-        "perf:mm9nd:1",
-        "c4:dwspmm9:4",
-        "c4:dwspmm9:8",
-        "c4:dwspmm9:16",
-        "c4:dwspmm9:32",
-        "c4:dwspmm9:64",
-        "perf:dwspmm9:1",
-        "c4:dwspmm9nd:4",
-        "c4:dwspmm9nd:8",
-        "c4:dwspmm9nd:16",
-        "c4:dwspmm9nd:32",
-        "c4:dwspmm9nd:64",
-        "perf:dwspmm9nd:1"
+        "c4:dwr:4",
+        "c4:dwr:8",
+        "c4:dwr:16",
+        "c4:dwr:32",
+        "c4:dwr:64",
+        "perf:dwr:1",
+        "c4:dwrnd:4",
+        "c4:dwrnd:8",
+        "c4:dwrnd:16",
+        "c4:dwrnd:32",
+        "c4:dwrnd:64",
+        "perf:dwrnd:1",
+        "c4:dwk4:4",
+        "c4:dwk4:8",
+        "c4:dwk4:16",
+        "c4:dwk4:32",
+        "c4:dwk4:64",
+        "perf:dwk4:1",
+        "c4:dwk4nd:4",
+        "c4:dwk4nd:8",
+        "c4:dwk4nd:16",
+        "c4:dwk4nd:32",
+        "c4:dwk4nd:64",
+        "perf:dwk4nd:1",
+        "consistency:dwr:1:64",
+        "consistency:dwr:1:33",
+        "consistency:dwrnd:1:64",
+        "gates:dwr:dev"
       ]
     }
   ]

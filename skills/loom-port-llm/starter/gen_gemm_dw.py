@@ -29,6 +29,20 @@ def modes():
     return tuple(os.environ.get("GEMM_DW_MODES", "store,swiglu").split(","))
 
 
+def route(program):
+    """Verify / catch-up programs (gen_draft.small_gemm defined %dw_small = fewer than 33 tokens): the 64-row k-quant GEMM launches of
+    the modes in modes() take the direct-weight kernel g_gemm_<fmt>_<mode>_dws for such epochs, the 64-row kernel otherwise."""
+    import re
+    if not enabled() or "%dw_small = index.cmp" not in program:
+        return program
+    pat = re.compile(r"^( *)kernel\.launch @(g_gemm_(q4_k|q5_k|q6_k)_(%s))(\[%%tp, .*)$" % "|".join(modes()), re.M)
+    def sub(m):
+        i = m.group(1)
+        return (f"{i}scf.if %dw_small {{\n{i}  kernel.launch @{m.group(2)}_dws{m.group(5)}\n{i}}} else {{\n"
+                f"{i}  kernel.launch @{m.group(2)}{m.group(5)}\n{i}}}")
+    return pat.sub(sub, program)
+
+
 def shape():
     """(waves along N, waves along K) of a workgroup: GEMM_DW_NW / GEMM_DW_KS."""
     return int(os.environ.get("GEMM_DW_NW", "2")), int(os.environ.get("GEMM_DW_KS", "2"))

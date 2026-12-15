@@ -2395,7 +2395,11 @@ if __name__ == "__main__":
             if not only256:
                 import gen_gemm_dw as _dw   # GEMM_DW (choice decode.gemm.dw): the gfx12 twin of the 64-row k-quant kernel is the direct-weight kernel
                 if _dw.enabled() and _rdna4.enabled() and _dw.supported(fmt) and mode in _dw.modes() and fmt not in HELPER:
-                    out.append(post(gemm(fmt, mode)) + "\n" + _dw.gemm_dw(fmt, mode) + "\n")
+                    # the 64-row kernel stays g_gemm_<fmt>_<mode>; the direct-weight pair is g_gemm_<fmt>_<mode>_dws, which the verify and
+                    # catch-up programs launch for epochs of at most 32 tokens (gen_gemm_dw.route): above that the 64-row kernel is faster
+                    base = post(gemm(fmt, mode))
+                    out.append(_rdna4.with_twins(base))
+                    out.append((base + "\n" + _dw.gemm_dw(fmt, mode) + "\n").replace(f"g_gemm_{fmt}_{mode}", f"g_gemm_{fmt}_{mode}_dws"))
                 else:
                     out.append(_rdna4.with_twins(post(gemm(fmt, mode))))
             if fmt in HELPER:   # the 64-row tile kernel under the 128-row name (its dequant has no prefetchable load)
