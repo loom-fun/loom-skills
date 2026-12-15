@@ -2886,6 +2886,24 @@
      }
     }
    ]
+  },
+  "Qwen4-35B-A3B-UD-IQ4_XS-Loom-780M-890M": {
+   "fits": true,
+   "date": "2026-12-15",
+   "max_context": 32768,
+   "native_context": 1048576,
+   "serve_args": [
+    "--memory_bytes=25000000000",
+    "--pool_backing=elastic",
+    "--state_slab_bytes=8mib",
+    "--weight_slab_bytes=64mib"
+   ],
+   "execution": {
+    "prefill_capacity": 512,
+    "context_capacity": 32768,
+    "rows": 4
+   },
+   "note": "unsloth UD-IQ4_XS (IQ4_XS gate/up experts, Q4_K down, Q6_K hyper-connection up mixers re-encoded to Q8_0 at load) with the Q4_K MTP sidecar; generic gfx11 programs, the 11.5 GB IQ4_NL n-gram table streamed from the checkpoint, text only. At --memory_bytes=25000000000 a 31027-token prompt completes (peak GTT 24.85 GB). llama.cpp ROCm b1397 keeps the whole 32.0 GB GGUF resident and does not fit. Gate references: llama.cpp b1397 on Strix Halo (same GGUF and build)."
   }
  }
 }

@@ -21,7 +21,7 @@ one: one lane per 32-value block, llama.cpp's quantize_row_q8_0 / quantize_row_q
 SRC = {"bf16": 64, "f16": 64, "q8_0": 34, "q8_0c": 34, "bf16c": 64, "bf16e": 2, "f16e": 2, "f32e": 4}   # bytes per 32 values of a source the converter reads (bf16e, f16e, f32e: per element; q8_0c: Q8_0 blocks copied as they are)
 DST = {"q8_0": 34, "q4_0": 18, "q5_0": 22, "q6_k": 210, "f32_copy": 4, "f32_add1": 4, "f32_negexp": 4,   # ... of a prepared format (f32_*: per element)
        "f32_32": 128, "bf16_copy": 2, "bf16": 64}   # f32_32: a 32-value block as F32 (bf16r rows -> f32); bf16_copy: per element (f32e -> bf16)
-SRC_SUPER = {"q6_k": 210, "bf16r": 512, "f16r": 512, "q8_0r": 272}   # bytes per 256 values of a source with a row subset (see subset_entry); bf16r / f16r / q8_0r: a BF16 / F16 / Q8_0 head (32-value units)
+SRC_SUPER = {"q6_k": 210, "q5_k": 176, "q4_k": 144, "bf16r": 512, "f16r": 512, "q8_0r": 272}   # bytes per 256 values of a source with a row subset (see subset_entry); bf16r / f16r / q8_0r: a BF16 / F16 / Q8_0 head (32-value units)
 
 # Elementwise bf16 -> f32 conversions of a safetensors checkpoint's small tensors (one lane per element; safetensors.py's name map
 # says which tensor takes which op): copy (conv1d, dt_bias, the gated norm), add1 (the zero-centred RMSNorm weights: w + 1 is
@@ -330,11 +330,12 @@ def _element_f32e(dst):
 
 
 def _kernel_super(src, dst):
-    """g_prep_<src>_<dst> for a superblock source (Q6_K) with a row subset: output unit g reads source unit g below
-    llm.prep_split, g + llm.prep_skip from there on. dst Q4_0: a unit is a 32-value block (g_q6_k_values, the trunk's
-    dequantizer in llm.loom, then quantize_row_q4_0); dst == src: a 256-value superblock, copied byte for byte."""
+    """g_prep_<src>_<dst> for a superblock source (Q4_K / Q5_K / Q6_K) with a row subset: output unit g reads source unit g below
+    llm.prep_split, g + llm.prep_skip from there on. dst Q4_0 / Q8_0 / F32: a unit is a 32-value block (g_<src>_values, the
+    trunk's dequantizer in llm.loom, then the dst encoder); dst == src (Q6_K only): a 256-value superblock, copied byte for byte."""
     n = f"{src}_{dst}"
     same = dst == src
+    assert not same or src == "q6_k", f"{src}: a same-format superblock copy is Q6_K only"
     unit = "256-value superblock" if same else "32-value block"
     if same:
         body = """    %src_view = buffer.view %input[%origin] : buffer -> view<210xi8>
@@ -351,7 +352,7 @@ def _kernel_super(src, dst):
         locate = """    %sb = %sg
 """
     else:
-        body = f"""    %v = func.call @g_q6_k_values(%input, %origin, %grp) : (buffer, offset, index) -> (vector<32xf32>)
+        body = f"""    %v = func.call @g_{src}_values(%input, %origin, %grp) : (buffer, offset, index) -> (vector<32xf32>)
 {_encode(dst)}"""
     sbuf = "%sg" if same else "%sb"
     locate = ("" if same else "    %sb = index.div %sg, %c8 : index\n    %grp = index.rem %sg, %c8 : index\n")
@@ -376,7 +377,7 @@ kernel.def export("g_prep_{n}") @g_prep_{n}(%blocks: index) {{
   %c1 = index.constant 1 : index
   %c8 = index.constant 8 : index
   %c64 = index.constant 64 : index
-  %sb_bytes = index.constant 210 : offset
+  %sb_bytes = index.constant {SRC_SUPER[src]} : offset
   %wg = kernel.workgroup.id<x> : index
   %lane = kernel.workitem.id<x> : index
   %base = index.mul %wg, %c64 : index
@@ -508,6 +509,12 @@ def _rows_entry_src(sfmt, dst, key, row0, rows, width):
     """_rows_entry for a source tensor of format sfmt: BF16 (bf16r), or Q8_0 (an MTP sidecar that stores the mixers as Q8_0): its
     rows are staged from byte row0 * width / 32 * 34; to a q8_0 copy they are copied byte for byte (q8_0c), to F32 dequantized,
     to q4_0 (hc.weights q4_0) dequantized and requantized (quantize_row_q4_0 of the Q8_0 values)."""
+    if sfmt in ("q4_k", "q5_k", "q6_k"):   # K-quant rows (unsloth UD mixers, Q4_K MTP sidecar): decoded and re-encoded (src: as Q8_0)
+        assert width % 256 == 0, f"{key}: {sfmt} row width {width} is not a multiple of 256"
+        dst = "q8_0" if dst == "src" else dst
+        assert dst in ("q8_0", "q4_0", "f32_32"), f"{key}: {sfmt} rows -> {dst}"
+        n, sb = rows * width, SRC_SUPER[sfmt]
+        return (sfmt, dst, n // 32, (n // 256 * sb, n // 32, 0, 0, 0, row0 * width // 256 * sb, key))
     if dst == "src":   # hc.weights src: the rows keep their format, copied byte for byte (BF16 or Q8_0)
         assert sfmt in ("bf16", "q8_0") and width % 32 == 0, f"{key}: {sfmt} rows (bf16 or q8_0)"
         n = rows * width
