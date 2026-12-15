@@ -515,6 +515,13 @@ CHOICE("decode.gemm.s64_db", "bool", False, "GEMM_S64_DB", doc="decode.gemm.s64_
        "buffer while step s+1 is dequantized into the other, one barrier per step. Same arithmetic.", **_G2)
 CHOICE("decode.gemm.s64_rg", "bool", False, "GEMM_S64_RG", doc="A wave whose 16 activation rows all have scale 0 (dead rows of a padded epoch) skips its "
        "MMAs (it still stages and dequantizes for the others). Live rows: same arithmetic.", **_G2)
+_G3 = dict(_G2, from_pr="q35-9b-r9700-lane-g3")
+CHOICE("decode.gemm.s64_ur", "int", 1, "GEMM_S64_UR", doc="decode.gemm.s64_u >= 2 and K a multiple of 2 x 64 x s64_g x s64_u: the carried-load K loop runs two of "
+       "its iterations per trip, the second reading the first's next loads directly, so the back edge copies no registers (56 of 302 VALU instructions per "
+       "iteration of the q4_k store kernel). 1: one iteration per trip. Same arithmetic (bit-identical).", **_G3)
+CHOICE("decode.gemm.s64_hoist", "bool", False, "GEMM_S64_HO", doc="decode.gemm.s64_g 2 with s64_u 2 (one 256-value superblock per iteration): the superblock index is k/256 and "
+       "the group, half, nibble shift and word of the thread's chunk come from its column alone, so they leave the K loop instead of being recomputed from k "
+       "(the 144/210-byte block-address math). Same arithmetic (bit-identical).", **_G3)
 CHOICE("prefill.gemm.f16o_swiglu", "bool", False, "GEMM_F16O", kernels=["g_gemm_*swiglu*_rdna4"], rows=ROWS_PREFILL,
        devices=["rdna4"], derive=_f16o, enc=("swiglu", "0"), from_pr="#656", dynamic=False,
        doc="gfx12 f16-output swiglu group with its row scale (the R9700 prefill stack of #656). Opt-in per model: llm_config "
