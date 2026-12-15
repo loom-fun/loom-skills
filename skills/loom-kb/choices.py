@@ -279,6 +279,13 @@ CHOICE("decode.mv.head_chunk", "int", 16, "MV_CHUNK", kernels=["g_head_mv*"], ro
        doc="Chunks of the int8 head matvec (8 measured no faster).")
 CHOICE("decode.head.butterfly_perm", "bool", True, "HEAD_BFLY_PERM", kernels=["g_head_mv*"], rows=ROWS_DECODE + ROWS_STREAMS,
        doc="Butterfly permutation in the head matvec.")
+CHOICE("decode.head.gemm_from", "int", 0, "HEAD_GEMM_FROM", kernels=["g_head_gather16", "g_head_part", "g_gemm_*_store*"],
+       rows=ROWS_DECODE + ROWS_STREAMS, from_pr="q35-9b-r9700-lane-h",
+       doc="Int8 head formats whose GEMM exists (Q4_K/Q5_K/Q6_K/Q8_0): from N spans (0 = off) the output head takes the f16 WMMA GEMM over the head "
+           "weight (g_head_gather16 f16 rows + row scales, g_gemm_<fmt>_store[_m128|_m256] writing the logits buffer, g_head_part per-chunk "
+           "(max, argmax) partials) instead of g_head_mv_t16_q8: one weight pass for up to 64 / 128 / 256+ spans where the int8 head re-streams "
+           "the weights per 16 spans (Qwen3.5-9B R9700: 8.2 ms for 64 spans, 4 passes). The logits differ from the int8 head's by the GEMM's f16 "
+           "arithmetic (verify epochs' trunk is the same GEMM).")
 CHOICE("decode.head.wave_rows", "int", 0, "HEAD_WAVE_ROWS", kernels=["g_head_mv*"], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="minicpmv47-opt",
        doc="f32-activation head with a one-wave row (hidden <= 1024): N waves per 128-row chunk, wave w the rows w, w + N, ... "
            "(gen_llm.head_wave_body; same row arithmetic, argmax ties to the lower row as before); 0: one wave loops over the chunk.")
@@ -302,6 +309,12 @@ CHOICE("decode.gdn.fuse", "str", "0", "GDN_DEC_FUSE", kernels=["g_gdn_conv", "g_
            "the short-span recurrence (g_gdn_qk_norm_s gone), 'commit' writes a one-token span's conv history inside the conv "
            "(g_gdn_conv_commit skips it), '1' both (gen_gdn.dec_fuse; same arithmetic). MiniCPM-V 4.7 1B: 36 launches / token "
            "fewer, about -0.035 ms/token, decode tie (run 47297231466).")
+CHOICE("decode.gdn.state_dtype", "str", "f32", "GDN_STATE_DTYPE", kernels=["g_gdn_recurrence*", "program"],
+       rows=ROWS_DECODE + ROWS_STREAMS + ROWS_PREFILL, from_pr="q35-9b-r9700-lane-s",
+       doc="Storage format of the gated delta-net recurrent state S in the slots: 'f32' (default), 'bf16' or 'f16'. The recurrence keeps S in f32 "
+           "registers and rounds it (nearest even) at each span's publish, so every decode step reads and writes half the state bytes and a slot "
+           "(and its prefix-cache snapshot) is half the size. NUMERICS-MOVING: gate it (consistency, KL) before its speed counts. Only the "
+           "row-split recurrence supports it (gen_gdn.state_dtype); the chunked / fused prefill, fold and 32-lane forms refuse it at build.")
 CHOICE("decode.mv.wg1", "int", 4096, "MV_WG1", kit_legacy={"deepseek2": 256}, doc="Workgroup target of 1-token matvecs.", **_MV)
 CHOICE("decode.mv.wg4", "int", 128, "MV_WG4", doc="Workgroup target of 4-token matvecs. Setting it makes 1- and 4-token rounding "
        "differ (consistency.py fails): record it in the report.", **_MV)
@@ -491,6 +504,17 @@ CHOICE("prefill.gemm.n_fastest", "bool", True, "GEMM_N_FASTEST", derive=_n_faste
 CHOICE("prefill.gemm.skip_padding", "bool", True, "GEMM_SKIP_PADDING",
        doc="A row tile whose rows all have scale 0 (padding rows) is skipped (gen_llm launches the GEMMs with it on).",
        generator_defaults=("1", "0"), **_PG)
+_G2 = dict(kernels=["g_gemm_q4_k_*_rdna4", "g_gemm_q5_k_*_rdna4", "g_gemm_q6_k_*_rdna4"], devices=["rdna4"],
+           rows=ROWS_DECODE + ROWS_STREAMS + ["prefill_1k", "prefill_2k"], from_pr="q35-9b-r9700-lane-g2")
+CHOICE("decode.gemm.s64_g", "int", 1, "GEMM_S64_G", doc="The 64-row k-quant GEMM (17-64 live tokens of a verify or concurrent-decode epoch, prefill "
+       "tails below 128 rows) stages 64 x this many K values per barrier pair, each thread dequantizing 16 x this many values (2: one quantization group "
+       "of 32 per thread: one superblock-header load and one 6-bit scale/min decode per 32 values on q4_k/q5_k). Same arithmetic (bit-identical).", **_G2)
+CHOICE("decode.gemm.s64_u", "int", 1, "GEMM_S64_U", doc="The 64-row k-quant GEMM's K loop runs this many staging steps per iteration and carries the next "
+       "iteration's global loads (activation row, weight header and payload) in registers through them (1: loads issued inside the step). Same arithmetic.", **_G2)
+CHOICE("decode.gemm.s64_db", "bool", False, "GEMM_S64_DB", doc="decode.gemm.s64_u >= 2 with double-buffered LDS staging: step s runs its MMAs on one "
+       "buffer while step s+1 is dequantized into the other, one barrier per step. Same arithmetic.", **_G2)
+CHOICE("decode.gemm.s64_rg", "bool", False, "GEMM_S64_RG", doc="A wave whose 16 activation rows all have scale 0 (dead rows of a padded epoch) skips its "
+       "MMAs (it still stages and dequantizes for the others). Live rows: same arithmetic.", **_G2)
 CHOICE("prefill.gemm.f16o_swiglu", "bool", False, "GEMM_F16O", kernels=["g_gemm_*swiglu*_rdna4"], rows=ROWS_PREFILL,
        devices=["rdna4"], derive=_f16o, enc=("swiglu", "0"), from_pr="#656", dynamic=False,
        doc="gfx12 f16-output swiglu group with its row scale (the R9700 prefill stack of #656). Opt-in per model: llm_config "
@@ -1152,8 +1176,21 @@ CHOICE("draft.gate.occ_depth", "int", 0, "SPEC_OCC_DEPTH", kernels=["g_dfl_prepa
            "length - 1 drafts of each block (draft/build_draft.py GATE2_TABLE, gen_dflash.py g_dfl_publish); MTP proposals run a second set of "
            "proposal stages with D rounds in such epochs (build_draft.py RED_PROPOSE_FIRST; before that fix the extra rounds overwrote the "
            "next span's slots and 4-stream output was garbage). 0: anchors only.")
+CHOICE("draft.gate.occ_min", "int", 0, "SPEC_GATE_OCC_MIN", kernels=[], rows=ROWS_STREAMS, from_pr="q35-9b-r9700-lane-d",
+       doc="The occupancy gate's threshold (draft/build_draft.py OCC_MIN): an epoch of all-speculative spans numbering at least N verifies "
+           "anchors only. Overrides the tuner's drafter.occ_min of llm_config.json (a tuner that measured ungated faster at 4 streams "
+           "writes 0 = gate off, which leaves 8+ streams verifying full-depth epochs); the tuner's own SPEC_OCC_MIN switch wins over it. "
+           "0: the llm_config value.")
+CHOICE("draft.gate.slots", "int", 32, "SPEC_GATE_SLOTS", kernels=[], rows=ROWS_STREAMS, generator_defaults=("32",), from_pr="q35-9b-r9700-lane-d",
+       doc="The occupancy gate's table size (draft/build_draft.py GATE_SLOTS): epochs of at most N - 1 live spans are gated (anchors only), "
+           "N or more take the ungated full-depth drafted shape. 65 gates up to 64 streams (the control-state tables and sampling records "
+           "move behind the wider tables, set_gates); 32: the old layout and limit.")
+CHOICE("draft.gate.warm_skip", "bool", False, "SPEC_GATE_WARM_SKIP", kernels=[], rows=ROWS_STREAMS, from_pr="q35-9b-r9700-lane-d",
+       doc="A gated (anchors-only) epoch runs no drafter catch-up stage: its streams run at the undrafted epoch's work. The drafter's context "
+           "of those tokens is not extended, so a stream that drafts again later (fewer than occ_min streams left) drafts from a stale "
+           "context (lower acceptance, output unchanged: every draft is verified). False: the catch-up runs every epoch.")
 CHOICE("draft.gate.max_sessions", "int", 0, "SPEC_MAX_SESSIONS", kernels=[], rows=ROWS_STREAMS, generator_defaults=("0",),
-       doc="The preset's max_sessions (at most N sequences decode at once; at most the occupancy gate's GATE_SLOTS, 32) and "
+       doc="The preset's max_sessions (at most N sequences decode at once; at most the occupancy gate's slots minus one, draft.gate.slots; 32 by default) and "
            "pending_requests 2N (loom-serve's queue; its own default is 32, and a burst past it is refused with HTTP 503). The gate tables "
            "(draft/build_draft.py GATE_TABLE, GATE2_TABLE) have GATE_SLOTS slots: an epoch with that many live spans or more takes the "
            "ungated full-depth drafted shape. Card settings only (build_draft.card_execution), no program change. 0: neither key is written.")

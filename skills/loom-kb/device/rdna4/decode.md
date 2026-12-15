@@ -24,3 +24,22 @@ What bounds a drafted step on the R9700 and what was tried (`devlab-kbench` suit
   in the verify-step design measured here (MXFP4 27B, R9700), removing launches was not the decode lever; the GDN state traffic
   (capture/restore + replay ~2.2 ms) and the proposals (3.3 ms) were. A fusion that removes a DRAM round trip (the state, not the launch) is
   the kind that can still pay (`facet/hybrid-gdn/decode.md`, fold).
+- Output head of 17-256 span epochs (Qwen3.5-9B Q4_K_M, lm_head Q6_K 248320x4096, R9700; `decode.head.gemm_from`): the int8
+  `g_head_mv_t16_q8` is issue-bound, not bandwidth-bound (3167 instructions, 206 VGPRs, ~700 VALU per row per 16 tokens, ~300 of it the Q6_K decode), so a
+  64-span epoch paid 4 weight passes (~8.2 ms). Running the existing f16 WMMA trunk GEMM (`g_gemm_q6_k_store*`) over a gathered f16 hidden block plus a
+  chunk argmax (`g_head_part`, feeds `g_head_select`) reads the head once; spans below the threshold keep int8. One job (rows 64,
+  tok/s base -> `HEAD_GEMM_FROM=17`): undrafted c64 1663 -> 1995, c32 1184 -> 1283, c16/c8/c4 unchanged (16 spans stay int8); drafted (depth 3, verify
+  spans to 256) c64 1018 -> 1576, c32 919 -> 1329, c16 783 -> 1029; 1-stream 147.4 -> 147.8 (undrafted 102.5 -> 102.4). The head is then 0.4 % of device busy time.
+  Lowering the threshold to 9 spans ties (c16 undrafted 935 vs 919, c8 flat). Tokens are not bit-equal to the int8 head (f16 activations); the 64-stream
+  consistency gate passes with the usual near-tie divergence. `Q6K_SWAR=1` (bit-exact) adds +5 % undrafted c16 / +7 % drafted c4 (970 vs 919, 431 vs 402).
+- 64-row k-quant WMMA GEMMs at 17-64 live tokens (`g_gemm_q4_k_swiglu_rdna4`, `g_gemm_q4_k/q5_k/q6_k_store_rdna4`; `decode.gemm.s64_g/u/db/rg`, generator `gemm_s64`;
+  Qwen3.5-9B Q4_K_M, R9700): ~15.9 ms per 64-token step against a ~7 ms weight floor. At 64 live rows the kernel is WMMA/issue bound (weight stream ~46 us +
+  non-overlapped MMA ~34 us of ~100 us for a 12288x4096 q4_k; WMMA and VALU on one SIMD add); at <=32 live rows it is near the dequant/weight floor. Levers
+  (kbench `gemm_smallm`, weights cycled beyond the MALL): one quantization group per thread (G=2) + two staging steps per iteration with carried loads (U=2)
+  -5..-15 % at 64 live rows; skipping the MMAs of a wave whose 16 rows are all dead (RG; padded epochs have scale-0 rows) -23..-40 % at <=32 live rows;
+  double-buffered LDS (DB) and load prefetch alone < 5 %. All bit-identical. End to end (one job, rows 64, drafted): c32 1422 -> 1503 (+5.7 %), c64
+  2376 -> 2413 (+1.6 %), other rows and prefill within noise: the kernel gain converts at about a quarter at c32.
+  Profile of the same build (run 49651871591, device busy c32 8928 -> 8478 ms, -5 %): avg us per dispatch base -> G2 at c32 swiglu 182.7 -> 175.8, q4_k store
+  64.5 -> 53.8, q6_k store 184.2 -> 164.9, q5_k store 56.4 -> 54.9; at c64 swiglu 186.7 -> 175.1, q4_k store 57.5 -> 52.8, q6_k 180.5 -> 182.5: the real epochs
+  mix live-row counts, so the swiglu (26 % of busy) gains only 4-6 %. `gemm_s64` sits beside `gemm`
+  because the vision encoder's `gemm_edge` patches `gemm`'s text.

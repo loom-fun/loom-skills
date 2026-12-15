@@ -55,6 +55,21 @@ def rec_qk(G=None):
     return on and (G is None or bool(_row_lanes(G["DK"], G["DV"])))
 
 
+def state_dtype():
+    """decode.gdn.state_dtype (GDN_STATE_DTYPE): the storage format of the recurrent state S in the slots, "f32" (default) | "bf16" | "f16".
+    Every kernel keeps S in f32 registers; the slot holds it rounded (round to nearest even) at each span's publish and the next span's
+    first load widens it, so a narrow state halves the state bytes every decode step reads and writes (and every slot's size). Only the
+    row-split recurrence (g_gdn_recurrence, g_gdn_recurrence_pf and their gfx12 twins, the conv_fuse / rec_qk variants) reads or writes the
+    narrow form: gdn_kernels refuses the chunked / fused prefill kernels, the fold / defer kernels and the 32-lane form with it."""
+    v = os.environ.get("GDN_STATE_DTYPE", "f32").strip().lower() or "f32"
+    assert v in ("f32", "bf16", "f16"), f"GDN_STATE_DTYPE: {v} (f32, bf16 or f16)"
+    return v
+
+
+def state_elem_bytes():
+    return 4 if state_dtype() == "f32" else 2
+
+
 def kh_line():
     """The value head's key head. GGUF files hold the value heads tiled (llama.cpp's converter reorders them so ggml_repeat
     broadcasts the key heads: value head h reads key head h % HK); an HF safetensors checkpoint keeps them grouped (value heads
@@ -72,7 +87,7 @@ def gdn_geometry(cfg):
         _V_GROUPED[1:] = [g["v_heads"] // g["k_heads"]]
     HK, HV, DK, DV, K = g["k_heads"], g["v_heads"], g["head_k"], g["head_v"], g["conv_kernel"]
     C = 2 * HK * DK + HV * DV
-    state_bytes = HV * DV * DK * 4
+    state_bytes = HV * DV * DK * state_elem_bytes()
     history_bytes = (K - 1) * C * 4
     layer_bytes = (state_bytes + history_bytes + 255) // 256 * 256
     NG = len(cfg["recurrent_layers"])
@@ -167,6 +182,9 @@ def gdn_kernels(cfg, eps):
     assert DK % 32 == 0 and DV % 32 == 0 and DV % 4 == 0 and HV % HK == 0
     # Speculative decoding: verification spans must not publish (draft/gen_draft.py replays them).
     spec = bool(os.environ.get("LLM_DRAFT")) and os.environ.get("LLM_DRAFT") != "null"
+    if state_dtype() != "f32":   # the narrow state is read and written by the row-split recurrence only (state_dtype)
+        assert _row_lanes(DK, DV) and not (chunk_mode(G) or chunk11_mode(G) or fused_mode(G) or fused11_mode(G) or fold_enabled(G) or _defer_env()), \
+            "GDN_STATE_DTYPE: needs the row-split recurrence without GDN_CHUNK / GDN_CHUNK11 / GDN_FUSED2 / GDN_FUSED11 / GDN_FOLD / GDN_FOLD_DEFER"
     a, b = SLOT.index("// Whether span `span` publishes"), SLOT.index("// Span `span` of the epoch")
     T = [SLOT if spec else SLOT[:a] + SLOT[b:]]
     guard_open = ("    %publish = func.call @g_gdn_publish(%metadata, %spans, %span) : (buffer, index, index) -> (i1)\n"
@@ -1886,7 +1904,13 @@ def _recurrence_rows(G, NG, LB, RL, CW, guard_open, guard_close, span_class=None
     sidx = nl.join(f"  %sc{j}c = index.constant {j} : index\n  %sc{j} = index.add %out_channel, %sc{j}c : index\n"
                    f"  %sb{j} = index.mul %sc{j}, %cdk : index\n  %si{j}_value = index.add %sb{j}, %row_off : index\n"
                    f"  %si{j} = index.assume %si{j}_value [range(%si{j}_value, 0, {NS - RPL})] : index" for j in J)
-    gl = nl.join(f"    %g{j} = vector.load %state_view[%si{j}] : view<{NS}xf32> -> {VR}" for j in J)
+    SD = state_dtype()
+    if SD == "f32":
+        gl = nl.join(f"    %g{j} = vector.load %state_view[%si{j}] : view<{NS}xf32> -> {VR}" for j in J)
+    else:   # a narrow state: loaded as {SD}, widened to the f32 registers
+        VN = f"vector<{RPL}x{SD}>"
+        gl = nl.join(f"    %g{j}_raw = vector.load %state_view[%si{j}] : view<{NS}x{SD}> -> {VN}\n"
+                     f"    %g{j} = vector.extf %g{j}_raw : {VN} to {VR}" for j in J)
     norms = norm_eps is not None   # GDN_DEC_FUSE qk: the q / k inverse norms from the conv output (g_gdn_qk_norm's arithmetic)
 
     def norm_lines(p, T, ind):
@@ -1911,7 +1935,11 @@ def _recurrence_rows(G, NG, LB, RL, CW, guard_open, guard_close, span_class=None
         nx = nl.join(norm_lines("nx_", "%nx_tabs", "    ")) + nl + nx
     iters = (", ".join(f"%s{j} = %init{j} : {VR}" for j in J) + ", " +
              ", ".join(f"%{n} = %pf_{n} : {t}" for n, t, _ in ld) + f", %ob = %zero4 : {VC}")
-    stores = nl.join(f"    vector.store %final{j}, %next_view[%si{j}] : {VR}, view<{NS}xf32>" for j in J)
+    if SD == "f32":
+        stores = nl.join(f"    vector.store %final{j}, %next_view[%si{j}] : {VR}, view<{NS}xf32>" for j in J)
+    else:   # rounded to nearest even on the publish; the registers stay f32 for the whole span
+        stores = nl.join(f"    %final{j}_n = vector.fptrunc %final{j} : {VR} to {VN}\n"
+                         f"    vector.store %final{j}_n, %next_view[%si{j}] : {VN}, view<{NS}x{SD}>" for j in J)
     shuf = nl.join(f"  %x{d} = scalar.constant {d} : i32" for d in xs)
     cls_flag, cls_text = "active", ""
     if span_class:   # a span runs in the kernel of its own length class: its numerics never depend on the epoch's other spans
@@ -1960,8 +1988,8 @@ kernel.def export("g_gdn_recurrence") @g_gdn_recurrence(%spans: index) {{
   %a_view = buffer.view %ssm_a[%zero] : buffer -> view<{HV}xf32>
   %bias_view = buffer.view %dt_bias[%zero] : buffer -> view<{HV}xf32>
   %out_view = buffer.view %out[%zero] : buffer -> view<[%tokens]x{VD}xf32>
-  %state_view = buffer.view %arena[%reader] : buffer -> view<{NS}xf32>
-  %next_view = buffer.view %arena[%writer] : buffer -> view<{NS}xf32>
+  %state_view = buffer.view %arena[%reader] : buffer -> view<{NS}x{SD}>
+  %next_view = buffer.view %arena[%writer] : buffer -> view<{NS}x{SD}>
   %cdk = index.constant {DK} : index
   %cdv = index.constant {DV} : index
   %chk = index.constant {HK} : index
