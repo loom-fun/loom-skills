@@ -302,6 +302,12 @@ CHOICE("decode.gdn.fuse", "str", "0", "GDN_DEC_FUSE", kernels=["g_gdn_conv", "g_
            "the short-span recurrence (g_gdn_qk_norm_s gone), 'commit' writes a one-token span's conv history inside the conv "
            "(g_gdn_conv_commit skips it), '1' both (gen_gdn.dec_fuse; same arithmetic). MiniCPM-V 4.7 1B: 36 launches / token "
            "fewer, about -0.035 ms/token, decode tie (run 47297231466).")
+CHOICE("decode.gdn.state_dtype", "str", "f32", "GDN_STATE_DTYPE", kernels=["g_gdn_recurrence*", "program"],
+       rows=ROWS_DECODE + ROWS_STREAMS + ROWS_PREFILL, from_pr="q35-9b-r9700-lane-s",
+       doc="Storage format of the gated delta-net recurrent state S in the slots: 'f32' (default), 'bf16' or 'f16'. The recurrence keeps S in f32 "
+           "registers and rounds it (nearest even) at each span's publish, so every decode step reads and writes half the state bytes and a slot "
+           "(and its prefix-cache snapshot) is half the size. NUMERICS-MOVING: gate it (consistency, KL) before its speed counts. Only the "
+           "row-split recurrence supports it (gen_gdn.state_dtype); the chunked / fused prefill, fold and 32-lane forms refuse it at build.")
 CHOICE("decode.mv.wg1", "int", 4096, "MV_WG1", kit_legacy={"deepseek2": 256}, doc="Workgroup target of 1-token matvecs.", **_MV)
 CHOICE("decode.mv.wg4", "int", 128, "MV_WG4", doc="Workgroup target of 4-token matvecs. Setting it makes 1- and 4-token rounding "
        "differ (consistency.py fails): record it in the report.", **_MV)
@@ -1152,8 +1158,21 @@ CHOICE("draft.gate.occ_depth", "int", 0, "SPEC_OCC_DEPTH", kernels=["g_dfl_prepa
            "length - 1 drafts of each block (draft/build_draft.py GATE2_TABLE, gen_dflash.py g_dfl_publish); MTP proposals run a second set of "
            "proposal stages with D rounds in such epochs (build_draft.py RED_PROPOSE_FIRST; before that fix the extra rounds overwrote the "
            "next span's slots and 4-stream output was garbage). 0: anchors only.")
+CHOICE("draft.gate.occ_min", "int", 0, "SPEC_GATE_OCC_MIN", kernels=[], rows=ROWS_STREAMS, from_pr="q35-9b-r9700-lane-d",
+       doc="The occupancy gate's threshold (draft/build_draft.py OCC_MIN): an epoch of all-speculative spans numbering at least N verifies "
+           "anchors only. Overrides the tuner's drafter.occ_min of llm_config.json (a tuner that measured ungated faster at 4 streams "
+           "writes 0 = gate off, which leaves 8+ streams verifying full-depth epochs); the tuner's own SPEC_OCC_MIN switch wins over it. "
+           "0: the llm_config value.")
+CHOICE("draft.gate.slots", "int", 32, "SPEC_GATE_SLOTS", kernels=[], rows=ROWS_STREAMS, generator_defaults=("32",), from_pr="q35-9b-r9700-lane-d",
+       doc="The occupancy gate's table size (draft/build_draft.py GATE_SLOTS): epochs of at most N - 1 live spans are gated (anchors only), "
+           "N or more take the ungated full-depth drafted shape. 65 gates up to 64 streams (the control-state tables and sampling records "
+           "move behind the wider tables, set_gates); 32: the old layout and limit.")
+CHOICE("draft.gate.warm_skip", "bool", False, "SPEC_GATE_WARM_SKIP", kernels=[], rows=ROWS_STREAMS, from_pr="q35-9b-r9700-lane-d",
+       doc="A gated (anchors-only) epoch runs no drafter catch-up stage: its streams run at the undrafted epoch's work. The drafter's context "
+           "of those tokens is not extended, so a stream that drafts again later (fewer than occ_min streams left) drafts from a stale "
+           "context (lower acceptance, output unchanged: every draft is verified). False: the catch-up runs every epoch.")
 CHOICE("draft.gate.max_sessions", "int", 0, "SPEC_MAX_SESSIONS", kernels=[], rows=ROWS_STREAMS, generator_defaults=("0",),
-       doc="The preset's max_sessions (at most N sequences decode at once; at most the occupancy gate's GATE_SLOTS, 32) and "
+       doc="The preset's max_sessions (at most N sequences decode at once; at most the occupancy gate's slots minus one, draft.gate.slots; 32 by default) and "
            "pending_requests 2N (loom-serve's queue; its own default is 32, and a burst past it is refused with HTTP 503). The gate tables "
            "(draft/build_draft.py GATE_TABLE, GATE2_TABLE) have GATE_SLOTS slots: an epoch with that many live spans or more takes the "
            "ungated full-depth drafted shape. Card settings only (build_draft.card_execution), no program change. 0: neither key is written.")
