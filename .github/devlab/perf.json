@@ -7,7 +7,7 @@
  "llamacpp": "b1397",
  "jobs": [
   {
-   "name": "q35-9b-r9700-lane-h-wmma",
+   "name": "q35-9b-r9700-lane-h-wmma2",
    "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
    "kit": null,
    "llamacpp": "b1397",
@@ -36,44 +36,66 @@
      }
     },
     {
-     "name": "dr",
-     "build": {},
-     "execution": {
-      "rows": 64,
-      "max_sessions": 64,
-      "pending_requests": 128
-     }
-    },
-    {
-     "name": "wdr",
+     "name": "w2",
      "build": {
-      "HEAD_WMMA": "1"
+      "HEAD_WMMA": "1",
+      "HEAD_WMMA_OPTS": "swar"
      },
      "execution": {
       "rows": 64,
       "max_sessions": 64,
-      "pending_requests": 128
+      "pending_requests": 128,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "w3",
+     "build": {
+      "HEAD_WMMA": "1",
+      "HEAD_WMMA_OPTS": "bcast"
+     },
+     "execution": {
+      "rows": 64,
+      "max_sessions": 64,
+      "pending_requests": 128,
+      "draft_depth": 0
+     }
+    },
+    {
+     "name": "w4",
+     "build": {
+      "HEAD_WMMA": "1",
+      "HEAD_WMMA_OPTS": "swar,bcast"
+     },
+     "execution": {
+      "rows": 64,
+      "max_sessions": 64,
+      "pending_requests": 128,
+      "draft_depth": 0
      }
     }
    ],
    "steps": [
-    "ktest:wnd",
-    "smoke:wnd",
-    "perf:nd:1",
-    "perf:wnd:1",
+    "ktest:w2",
+    "ktest:w3",
+    "ktest:w4",
     "c4:nd:64",
     "c4:wnd:64",
-    "c4:nd:32",
-    "c4:wnd:32",
-    "c4:nd:16",
-    "c4:wnd:16",
+    "c4:w2:64",
+    "c4:w3:64",
+    "c4:w4:64",
+    "c4:w4:64",
+    "c4:w3:64",
+    "c4:w2:64",
+    "c4:wnd:64",
+    "c4:nd:64",
     "profile:nd:c64",
     "profile:wnd:c64",
-    "consistency:wnd:1:64",
-    "c4:dr:64",
-    "c4:wdr:64",
-    "c4:dr:32",
-    "c4:wdr:32"
+    "profile:w2:c64",
+    "profile:w3:c64",
+    "profile:w4:c64",
+    "c4:nd:32",
+    "c4:w4:32"
    ]
   }
  ]
