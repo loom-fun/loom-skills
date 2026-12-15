@@ -880,6 +880,177 @@ def gemm(fmt, mode, fmt2=None):
     accs = ["g0", "g1", "u0", "u1"] if two_w else ["a0", "a1"]
     stages = ["w_stage", "w2_stage"] if two_w else ["w_stage"]
     k_min = 256 if 256 in (FMT[fmt]["block_values"], FMT[fmt2 or fmt]["block_values"]) else 64
+    lines = []
+    lines.append(f'''kernel.def export("{name}") @{name}(%rows: index, %n: index) {{
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  %c256 = index.constant 256 : index
+  %row_tiles = index.div %rows, %c64 : index
+  %out_tiles = index.div %n, %c64 : index
+  kernel.launch.config workgroups(%row_tiles, %out_tiles, %c1) workgroup_size(%c256, %c1, %c1) : index
+}} launch(%rows_arg: index, %k_arg: index, %n_arg: index, %x: buffer, %scales: buffer, {wargs}, %y: buffer) {{
+  %rows = index.assume %rows_arg [range(%rows_arg, 64, 8192), multiple_of(%rows_arg, 64)] : index
+  %k = index.assume %k_arg [range(%k_arg, {k_min}, 65536), multiple_of(%k_arg, {k_min})] : index
+  %n = index.assume %n_arg [range(%n_arg, 64, 262144), multiple_of(%n_arg, 64)] : index
+  %origin = index.constant 0 : offset
+  %two = index.constant 2 : offset
+  %sixteen = index.constant 16 : offset
+  %block_bytes = index.constant {f["block_bytes"]} : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %c8 = index.constant 8 : index
+  %c16 = index.constant 16 : index
+  %c32 = index.constant 32 : index
+  %c64 = index.constant 64 : index
+  %c256 = index.constant 256 : index
+  %nibble_mask = vector.splati 252645135 : vector<4xi32>
+  %stage_bytes = index.constant 9216 : offset
+  %row_tile_count = index.div %rows, %c64 : index
+  %out_tile_count = index.div %n, %c64 : index
+  %row_group_id = kernel.workgroup.id<x> : index
+  %out_group_id = kernel.workgroup.id<y> : index
+  %row_group = index.assume %row_group_id [lt(%row_group_id, %row_tile_count)] : index
+  %out_group = index.assume %out_group_id [lt(%out_group_id, %out_tile_count)] : index
+  %workitem_id = kernel.workitem.id<x> : index
+  %workitem = index.assume %workitem_id [range(%workitem_id, 0, 255)] : index
+  %subgroup = kernel.subgroup.id : index
+  %lane = kernel.subgroup.lane.id : index
+  %lane_row = index.rem %lane, %c16 : index
+  %bounded_subgroup = index.assume %subgroup [range(%subgroup, 0, 7)] : index
+  %wave_row_group = index.div %bounded_subgroup, %c2 : index
+  %wave_out_group = index.rem %bounded_subgroup, %c2 : index
+  %wave_row = index.mul %wave_row_group, %c16 : index
+  %wave_out = index.mul %wave_out_group, %c32 : index
+  %w_row0 = index.add %wave_out, %lane_row : index
+  %w_row1 = index.add %w_row0, %c16 : index
+  %row_origin = index.mul %row_group, %c64 : index
+  %out_origin = index.mul %out_group, %c64 : index
+  %result_row = index.add %row_origin, %wave_row : index
+  %result_col0 = index.add %out_origin, %wave_out : index
+  %result_col1 = index.add %result_col0, %c16 : index
+  %blocks = index.div %k, %c{f["block_values"]} : index
+  %row_bytes = index.scale %blocks, %block_bytes : index, offset -> offset{{MIXED_ROW}}
+  %x_view = buffer.view %x[%origin] : buffer -> view<[%rows]x[%k]xf16>
+  // 64x64 output tile with the full row stride n.
+  %y_layout = encoding.layout.strided [%n, %c1] : encoding<layout>
+  %tile_first = index.madd %row_origin, %n, %out_origin : index
+  %four = index.constant 4 : offset
+  %tile_offset = index.scale %tile_first, %four : index, offset -> offset
+  %y_view = buffer.view %y[%tile_offset] : buffer -> view<64x64xf32, %y_layout>
+  %bounded_wave_row = index.assume %wave_row [range(%wave_row, 0, 48)] : index
+  %bounded_wave_out = index.assume %wave_out [range(%wave_out, 0, 32)] : index
+  %wave_out1 = index.add %bounded_wave_out, %c16 : index
+  %x_stage = buffer.alloca<workgroup> align(16) %stage_bytes : buffer
+  %x_stage_view = buffer.view %x_stage[%origin] : buffer -> view<64x72xf16>''')
+    for st in stages:
+        lines.append(f'''  %{st} = buffer.alloca<workgroup> align(16) %stage_bytes : buffer
+  %{st}_view = buffer.view %{st}[%origin] : buffer -> view<64x72xf16>''')
+    lines.append('''  // Thread t stages 16 values: row t/4, columns (t%4)*16.
+  %stage_row = index.div %workitem, %c4 : index
+  %stage_quarter = index.rem %workitem, %c4 : index
+  %stage_col = index.mul %stage_quarter, %c16 : index
+  %x_row = index.add %row_origin, %stage_row : index
+  %bounded_x_row = index.assume %x_row [lt(%x_row, %rows)] : index
+  %w_out_row = index.add %out_origin, %stage_row : index
+  %bounded_w_out_row = index.assume %w_out_row [lt(%w_out_row, %n)] : index
+  %w_row_origin = index.scale %bounded_w_out_row, %row_bytes : index, offset -> offset{MIXED_ORIGIN}
+  %zero8 = vector.splatf 0.0 : vector<8xf32>
+  %init = vector.fragment<init> %zero8 shape [%c16, %c16] : vector<8xf32>
+  %k_steps = index.div %k, %c64 : index
+  %s_view = buffer.view %scales[%origin] : buffer -> view<[%rows]x2xf32>
+  %x_scale = view.load %s_view[%bounded_x_row, %c0] : view<[%rows]x2xf32> -> f32
+  %x_scales = vector.splat %x_scale : vector<16xf32>''')
+    acc_args = ", ".join(f"%{a}_acc = %init : vector<8xf32>" for a in accs)
+    acc_types = ", ".join("vector<8xf32>" for _ in accs)
+    lines.append(f'''  {", ".join("%" + a + "_raw" for a in accs)} = scf.for %step = [%c0 to %k_steps step %c1]({acc_args}) -> ({acc_types}) {{
+    %k_origin = index.mul %step, %c64 : index
+    %x_col = index.add %k_origin, %stage_col : index
+    %x_half = vector.load %x_view[%bounded_x_row, %x_col] : view<[%rows]x[%k]xf16> -> vector<16xf16>
+    vector.store %x_half, %x_stage_view[%stage_row, %stage_col] : vector<16xf16>, view<64x72xf16>
+    %w_col = index.add %k_origin, %stage_col : index''')
+    for i, (st, w) in enumerate(zip(stages, ["w", "w2"])):
+        if i and fmt2:   # the up weight in its own format: its block size and row origin
+            lines.append(dequant16(fmt2, w, None, f"deq{i}").replace("%w_row_origin", "%w2_row_origin").replace("%block_bytes", "%block_bytes2"))
+        else:
+            lines.append(dequant16(fmt, w, None, f"deq{i}"))
+        lines.append(f"    vector.store %deq{i}, %{st}_view[%stage_row, %stage_col] : vector<16xf16>, view<64x72xf16>")
+    lines.append("    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
+    cur = {a: f"%{a}_acc" for a in accs}
+    for kk in range(4):
+        col = kk * 16
+        lines.append(f'''    %fc{kk} = index.constant {col} : index
+    %lhs{kk} = vector.fragment.load<lhs> %x_stage_view[%wave_row, %fc{kk}] shape [%c16, %c16] : view<64x72xf16> -> vector<16xf16>''')
+        for si, st in enumerate(stages):
+            pre = "g" if (two_w and si == 0) else ("u" if two_w else "a")
+            for r in range(2):
+                wr = f"%w_row{r}"
+                lines.append(f'''    %rv{si}{r}{kk} = vector.load %{st}_view[{wr}, %fc{kk}] : view<64x72xf16> -> vector<16xf16>
+    %rhs{si}{r}{kk} = vector.fragment<rhs> %rv{si}{r}{kk} shape [%c16, %c16] : vector<16xf16>
+    %n{pre}{r}_{kk} = vector.mma %lhs{kk}, %rhs{si}{r}{kk}, {cur[pre + str(r)]} : vector<16xf16>, vector<16xf16>, vector<8xf32>''')
+                cur[pre + str(r)] = f"%n{pre}{r}_{kk}"
+    lines.append("    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
+    lines.append(f"    scf.yield {', '.join(cur[a] for a in accs)} : {acc_types}\n  }}")
+    lines.append('''  %inv_bytes = index.constant 4096 : offset
+  %inv_tile = buffer.alloca<workgroup> align(16) %inv_bytes : buffer
+  %inv_view = buffer.view %inv_tile[%origin] : buffer -> view<64x16xf32>
+  %writer = index.cmp ult, %workitem, %c64 : index
+  scf.if %writer {
+    %inv_row_value = index.add %row_origin, %workitem : index
+    %inv_row = index.assume %inv_row_value [lt(%inv_row_value, %rows)] : index
+    %inverse = view.load %s_view[%inv_row, %c1] : view<[%rows]x2xf32> -> f32
+    %inverse16 = vector.splat %inverse : vector<16xf32>
+    %bw = index.assume %workitem [range(%workitem, 0, 63)] : index
+    vector.store %inverse16, %inv_view[%bw, %c0] : vector<16xf32>, view<64x16xf32>
+  }
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %inv_frag = vector.fragment.load<result> %inv_view[%wave_row, %c0] shape [%c16, %c16] : view<64x16xf32> -> vector<8xf32>''')
+    raw = {a: a + "_raw" for a in accs}
+    for a in accs:
+        lines.append(f"  %{a} = vector.mulf %{a}_raw, %inv_frag : vector<8xf32>")
+    if mode == "store":
+        lines.append('''  vector.fragment.store<result> %a0, %y_view[%bounded_wave_row, %bounded_wave_out] shape [%c16, %c16] : vector<8xf32>, view<64x64xf32, %y_layout>
+  vector.fragment.store<result> %a1, %y_view[%bounded_wave_row, %wave_out1] shape [%c16, %c16] : vector<8xf32>, view<64x64xf32, %y_layout>''')
+    elif mode == "acc":
+        lines.append('''  %old0 = vector.fragment.load<result> %y_view[%bounded_wave_row, %bounded_wave_out] shape [%c16, %c16] : view<64x64xf32, %y_layout> -> vector<8xf32>
+  %old1 = vector.fragment.load<result> %y_view[%bounded_wave_row, %wave_out1] shape [%c16, %c16] : view<64x64xf32, %y_layout> -> vector<8xf32>
+  %sum0 = vector.addf %old0, %a0 : vector<8xf32>
+  %sum1 = vector.addf %old1, %a1 : vector<8xf32>
+  vector.fragment.store<result> %sum0, %y_view[%bounded_wave_row, %bounded_wave_out] shape [%c16, %c16] : vector<8xf32>, view<64x64xf32, %y_layout>
+  vector.fragment.store<result> %sum1, %y_view[%bounded_wave_row, %wave_out1] shape [%c16, %c16] : vector<8xf32>, view<64x64xf32, %y_layout>''')
+    else:
+        lines.append('''  %sg0 = vector.siluf<afn> %g0 : vector<8xf32>
+  %sg1 = vector.siluf<afn> %g1 : vector<8xf32>
+  %act0 = vector.mulf %sg0, %u0 : vector<8xf32>
+  %act1 = vector.mulf %sg1, %u1 : vector<8xf32>
+  vector.fragment.store<result> %act0, %y_view[%bounded_wave_row, %bounded_wave_out] shape [%c16, %c16] : vector<8xf32>, view<64x64xf32, %y_layout>
+  vector.fragment.store<result> %act1, %y_view[%bounded_wave_row, %wave_out1] shape [%c16, %c16] : vector<8xf32>, view<64x64xf32, %y_layout>''')
+    lines.append("  kernel.return\n}\n")
+    text = "\n".join(lines)
+    if fmt2:
+        f2 = FMT[fmt2]
+        text = text.replace("{MIXED_ROW}", f"""
+  %block_bytes2 = index.constant {f2["block_bytes"]} : offset
+  %blocks2 = index.div %k, %c{f2["block_values"]} : index
+  %row_bytes2 = index.scale %blocks2, %block_bytes2 : index, offset -> offset""").replace("{MIXED_ORIGIN}", """
+  %w2_row_origin = index.scale %bounded_w_out_row, %row_bytes2 : index, offset -> offset""")
+    return text.replace("{MIXED_ROW}", "").replace("{MIXED_ORIGIN}", "")
+
+
+def gemm_s64(fmt, mode, fmt2=None):
+    """fmt2 (swiglu only): the up weight's format when it differs from the gate's (a Q4_K_M MoE quantizing expert
+    gate and up differently, MiniCPM-V-4.7): its own block size, row stride and dequant. None: one format (unchanged)."""
+    f = FMT[fmt]
+    two_w = mode == "swiglu"
+    fmt2 = fmt2 if two_w and fmt2 not in (None, fmt) else None
+    name = f"{PREFIX}_gemm_{fmt}_{mode}" if fmt2 is None else f"{PREFIX}_gemm_{fmt}_{fmt2}_{mode}"
+    assert fmt2 is None or FMT[fmt2]["block_values"] in (32, 256), fmt2   # %c32 / %c256 below
+    wargs = "%w: buffer, %w2: buffer" if two_w else "%w: buffer" + (", %ws: buffer" if fmt == "mxfp4s" else "")
+    assert not (two_w and fmt == "mxfp4s"), "mxfp4s has no swiglu GEMM: gate and up are two projections and g_silu_mul"
+    accs = ["g0", "g1", "u0", "u1"] if two_w else ["a0", "a1"]
+    stages = ["w_stage", "w2_stage"] if two_w else ["w_stage"]
+    k_min = 256 if 256 in (FMT[fmt]["block_values"], FMT[fmt2 or fmt]["block_values"]) else 64
     G = s64_g() if (fmt in ("q4_k", "q5_k", "q6_k") and fmt2 is None) else 1
     KS = 64 * G
     DB = s64_db() and s64_u() > 1 and fmt in ("q4_k", "q5_k", "q6_k") and G in (1, 2) and not fmt2
@@ -1079,6 +1250,12 @@ def gemm(fmt, mode, fmt2=None):
   %row_bytes2 = index.scale %blocks2, %block_bytes2 : index, offset -> offset""").replace("{MIXED_ORIGIN}", """
   %w2_row_origin = index.scale %bounded_w_out_row, %row_bytes2 : index, offset -> offset""")
     return text.replace("{MIXED_ROW}", "").replace("{MIXED_ORIGIN}", "")
+
+
+def s64_opt(fmt, mode, fmt2=None):
+    """True when a GEMM_S64_* choice (G, U, DB, RG) changes the 64-row k-quant GEMM: gemm_s64 builds it, gemm (unchanged) otherwise."""
+    return (fmt in ("q4_k", "q5_k", "q6_k") and fmt2 is None
+            and (s64_g() > 1 or s64_u() > 1 or s64_db() or s64_rg()))
 
 
 def gemm_big(fmt, mode, tn=None, suffix=""):
@@ -2645,7 +2822,7 @@ if __name__ == "__main__":
         for mode in modes.split("+"):
             only256 = mode == "acc" and fmt in acc256 and fmt not in HELPER and on256
             if not only256:
-                out.append(_rdna4.with_twins(post(gemm(fmt, mode))))
+                out.append(_rdna4.with_twins(post((gemm_s64 if s64_opt(fmt, mode) else gemm)(fmt, mode))))
             if fmt in HELPER:   # the 64-row tile kernel under the 128-row name (its dequant has no prefetchable load)
                 name = f"{PREFIX}_gemm_{fmt}_{mode}"
                 out.append(_rdna4.with_twins(post(gemm(fmt, mode)).replace(f'export("{name}") @{name}(', f'export("{name}_m128") @{name}_m128(')))
