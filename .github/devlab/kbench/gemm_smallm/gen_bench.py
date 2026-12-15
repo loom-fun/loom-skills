@@ -17,6 +17,9 @@ HELPERS = open(os.path.join(HERE, "..", "gemm_r9700", "gemm_helpers.loom")).read
 VARIANTS = {   # name -> gen_gemm.py environment (the old kernel is "base": no environment)
     "base": {},
     "g2": {"GEMM_S64_G": "2"},
+    "nomma": {"abl": "nomma"},
+    "nobar": {"abl": "nobar"},
+    "nodq": {"abl": "nodq"},   # no weight loads or dequantization: the x staging, LDS, barriers and MMAs alone
     "pf": {"GEMM_S64_PF": "1"},
     "t32": {"GEMM_S64_TN": "32"},
     "t32pf": {"GEMM_S64_TN": "32", "GEMM_S64_PF": "1"},
@@ -41,6 +44,8 @@ def ablate(text, abl):
         return re.sub(r"^\s*kernel\.barrier<workgroup>[^\n]*\n", "", text, flags=re.M)
     if abl == "noxld":   # the next step's activation load is the carried value again
         return re.sub(r"^(\s*)%x_nxt = vector\.load [^\n]*$", r"\1%x_nxt = vector.bitcast %x_half : vector<16xf16> to vector<16xf16>", text, flags=re.M)
+    if abl == "nodq":
+        return re.sub(r"^(\s*)(%deq\d+(?:_\d+)?) = vector\.fmaf [^\n]*$", r"\1\2 = vector.splatf 1.0 : vector<16xf16>", text, flags=re.M)
     raise SystemExit("ablation " + abl)
 BYTES = {"q4_k": 144, "q5_k": 176, "q6_k": 210}
 # (fmt, mode, K, N): Qwen3.5-9B Q4_K_M trunk projections (hidden 4096, ffn 12288, GDN qkv 8192, attention/o 4096)

@@ -546,7 +546,7 @@ def dequant16(fmt, w, view_name, out):
       %{out} = vector.fmaf %{out}_codes, %{out}_scales, %{out}_minima : vector<16xf16>'''
 
 
-_GROUP_SHARED = ("super", "within", "group_value", "group", "block_add", "block_origin", "header_view", "header", "scale", "minimum",
+_GROUP_SHARED = ("super", "group_value", "group", "block_add", "block_origin", "header_view", "header", "scale", "minimum",
                  "page", "nibble", "word_page", "shift_bits", "shift_i32", "shift", "scale_h", "neg_min", "neg_min_h", "scales", "minima")
 
 

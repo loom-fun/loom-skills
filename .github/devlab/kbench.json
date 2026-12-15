@@ -8,11 +8,17 @@
       "gen": "gemm_smallm/gen_bench.py",
       "gen_variants": [
         "base",
-        "g2"
+        "g2",
+        "nomma",
+        "nobar",
+        "nodq"
       ],
       "files": [
         "bench.loom",
-        "bench_g2.loom"
+        "bench_g2.loom",
+        "bench_nomma.loom",
+        "bench_nobar.loom",
+        "bench_nodq.loom"
       ],
       "tests": [
         "test.loom"
