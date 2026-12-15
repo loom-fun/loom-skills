@@ -42,3 +42,4 @@ What bounds a drafted step on the R9700 and what was tried (`devlab-kbench` suit
   +11 % (1308 vs 1180 tok/s), every other row within noise. A GEMM from 9 or 16 tokens (`draft.verify.mm_from`), with or without dw, loses 22 % at
   16 undrafted and 19 % at 4 drafted streams against the int8 t16 matvec. Software-pipelined loads (`decode.gemm.s64_pf`) are 1-3 % on
   q4_k/q5_k and about 10 % on q6_k kernels in kbench and within noise end to end; a 32-column tile (`decode.gemm.s64_tn=32`) is 1-14 % slower.
+ In the combination with the head GEMM, bf16 GDN state and the occupancy gate (one job against the base, ABBA, three rounds at 32 streams, not bimodal there) `GEMM_DW=1 GEMM_DW_MODES=store GEMM_S64_PF=1` lost: 1 stream 160.7 -> 151.7, 4 streams 446 -> 431, 8: 667 -> 671, 16: 1046 -> 1046, 32: 1435 -> 1413 (18 runs each, 1408-1415 against 1433-1440), 64: 2402 -> 2441; consistency 33/64 and dev gates PASS. Opt-in only; the model node does not set it.
