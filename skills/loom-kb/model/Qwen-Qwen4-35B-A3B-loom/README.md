@@ -35,6 +35,6 @@ unavailable" with either head and in the published package too (SDK string: "ima
 gfx1150 (Radeon 890M, 32 GB laptop; the separate card `Qwen4-35B-A3B-Loom-gfx1150`): the R9700 set stops at TARGET/052 there (an
 RDNA4-only QSA kernel), so build a gfx11 set with `build.py --devices gfx1150`, context 32768, prefill 512, 4 rows, MTP depth 3, text
 only, the table streamed (`ple_ngram.stream`; build.py leaves a streamed table out of the resident weights when it sizes the context).
-Memory fit, serve flags and rows: `device/rdna3/gfx1150`. Open: the consistency gate fails there and on Strix
+Memory fit, serve flags and rows (also unsloth's UD-IQ4_XS at 25 GB): `device/rdna3/gfx1150`. Open: the consistency gate fails there and on Strix
 Halo with these programs: after a concurrent batch finishes, a later solo request on two of the four prompts picks a different
 near-tied word than on a fresh server (not drafting, the row cache, QSA sparse, the row slot, pool size or backing).

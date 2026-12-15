@@ -10,7 +10,8 @@ RDNA 3.5 APU, 16 CUs, shared LPDDR5X (120 GB/s peak). Family `rdna3` (gfx11-gene
   32 GB LPDDR5X-7500, Ubuntu, Linux 7.0); the published programs compile and run unchanged (no new kernels).
 - gfx1103 (Radeon 780M, Phoenix, RDNA 3, 12 CUs, 1024 VGPRs) runs gfx1150's packages unchanged: same programs, command and preset
   (Inkling-2-Mini measured on a Ryzen 9 7940HS, SDK 0.3.0; the only codegen difference is `s_cvt` vs `v_cvt`). One card covers both:
-  `loom-fun/Inkling-2-Mini-Loom-780M-890M`, `loom-fun/Qwen4-35B-A3B-Loom-780M-890M`. gfx1103 has no KB node or fleet/devices file.
+  `loom-fun/Inkling-2-Mini-Loom-780M-890M`, `loom-fun/Qwen4-35B-A3B-Loom-780M-890M`,
+  `loom-fun/Qwen4-35B-A3B-UD-IQ4_XS-Loom-780M-890M`. gfx1103 has no KB node or fleet/devices file.
 
 ## Contents
 
@@ -116,5 +117,14 @@ Provenance and raw values: `fleet/devices/gfx1150.json`. Achieved / roofline cei
 decode 28.0, decode @2k 26.4, prefill 655 / 715 / 709 / 660 (1k / 2k / 8k / 16k), 4 streams 56.6 tok/s; context 32768. The 26.8 GiB
 n-gram table is streamed from the checkpoint; llama.cpp ROCm b1397 keeps the 33.5 GiB GGUF resident and does not fit in 27 GiB.
 With the default ~15 GiB GTT the model does not load, and at 24 GiB 8k prompts fail. Raw values: `fleet/devices/gfx1150.json`.
+
+## Measured: Qwen4-35B-A3B (unsloth UD-IQ4_XS, SDK 0.3.0, elastic `--memory_bytes=25000000000`; 3 sessions per row)
+
+decode 33.7, decode @2k 40.1, prefill 631 / 704 / 673 / 632 (1k / 2k / 8k / 16k), 4 streams 66.1 tok/s; context 32768; drafter
+unsloth's Q4_K `mtp-*.gguf` sidecar. A 31,027-token prompt peaks at 23.1 GiB GTT, so a 24 GiB GTT (`amd-ttm --set 24`) suffices.
+Experts are IQ4_XS gate/up + Q4_K down; the hyper-connection up mixers are Q6_K and are decoded to Q8_0 at load (`hc.weights`).
+llama.cpp does not fit (29.8 GiB GGUF resident), so the gate references were recorded on Strix Halo with the same GGUF; the
+reference cache keys on GGUF content, so the 890M gates hit it. compare: 13 of 14 prompts; the haiku prompt diverges at a
+gap-3.4 position (BF16 mixers give the same word, so not mixer rounding). Raw values: `fleet/devices/gfx1150.json`.
 
 Data: `device.json`; decode levers measured here: `decode.md`.

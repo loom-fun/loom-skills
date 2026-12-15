@@ -1,50 +1,62 @@
 {
- "card": "loom-fun-staging/Qwen4-35B-A3B-UD-IQ4_XS-Loom-780M-890M@b9a685e454b986513154cf29c0d6032203905f14",
- "memory_bytes": 25000000000,
+ "_comment": "Qwen4-35B-A3B on the R9700 at 262144 context, follow-up of run 47463598210 (func, ktest, vtest, ABBA perf vs the live set, long rows, 4 streams and full gates of the generated package; programs b04f2881): kernel tests with the windowed-histogram and tie cases of the split selection (programs unchanged), a full-context completion at the R9700 preset's context (the first run's fullctx took the default preset's), and full gates of the live hand-made R9700 set (live, 0d30b911) for the agent gates' attribution. Strix Halo is carried over (its program set does not change).",
+ "memory_bytes": 72000000000,
+ "llama_spec": "matched",
+ "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
  "kit": null,
  "llamacpp": "b1397",
- "llama_spec": "--spec-type draft-mtp --spec-draft-model {hf:unsloth/Qwen4-35B-A3B-GGUF@3260a77d6f04ad2a5b227b1915b6a1d148140fad/MTP/mtp-Qwen4-35B-A3B-Q4_K.gguf#7f8c0bb48b83d2cb25bc97d1106c6d751a8be588ef8dd4a109b18b15e86e33aa} --spec-draft-n-max 3 -ot per_layer_token_embd.weight=CPU",
+ "llamacpp_vulkan": "b12973",
  "jobs": [
   {
-   "name": "qwen4-iq4xs-refs-strix",
+   "name": "qwen4-35b-a3b-r9700-256k-ktest",
+   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
+   "require_preset_r9700": true,
+   "kit": null,
+   "llamacpp": "b1397",
+   "llamacpp_vulkan": "b12973",
+   "memory_bytes_r9700": 34000000000,
+   "served_context": 262144,
    "variants": [
     {
-     "name": "card",
-     "elastic": true,
+     "name": "gen",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "74"
+     },
+     "config": {
+      "arch": "qwen4exp"
+     },
+     "build_args": [
+      "--context",
+      "1048576",
+      "--pool",
+      "1114112",
+      "--memory-gib",
+      "80"
+     ],
+     "memory_bytes": 33800000000,
      "serve_args": [
+      "--pool_backing=elastic",
       "--state_slab_bytes=8mib",
       "--weight_slab_bytes=64mib"
-     ],
-     "execution": {
-      "context_capacity": 32768,
-      "prefill_capacity": 512,
-      "rows": 4,
-      "max_tokens": 32768,
-      "cache_target_bytes": 0
-     }
+     ]
     },
     {
-     "name": "nodraft",
-     "elastic": true,
+     "name": "live",
+     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@0d30b911492509dbda5bb6534ab5c82f6a3e7096",
+     "memory_bytes": 33800000000,
      "serve_args": [
+      "--pool_backing=elastic",
       "--state_slab_bytes=8mib",
       "--weight_slab_bytes=64mib"
-     ],
-     "execution": {
-      "context_capacity": 32768,
-      "prefill_capacity": 512,
-      "rows": 4,
-      "max_tokens": 32768,
-      "cache_target_bytes": 0,
-      "draft_depth": 0
-     }
+     ]
     }
    ],
    "steps": [
-    "gates:card:dev"
+    "ktest:gen",
+    "fullctx:gen:262056",
+    "gates:live:full"
    ],
-   "llama_kv_rocm": 32768
+   "runner": "r9700"
   }
- ],
- "_comment": "Qwen4-35B-A3B UD-IQ4_XS for the Radeon 780M / 890M, staging package b9a685e4 (generic gfx11 programs, streamed n-gram table, 32k context, 25 GB budget): the dev gates on a Strix Halo with the same programs and serving settings, so llama.cpp b1397 records the references; the gfx1150 gates then run from that cache on the local machine (llama.cpp does not fit there)."
+ ]
 }

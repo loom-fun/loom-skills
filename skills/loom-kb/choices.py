@@ -1248,7 +1248,9 @@ CHOICE("memory.ple_stream", "bool", False, "PLE_STREAM", kernels=["g_ple_prep", 
 CHOICE("hc.weights", "str", "src", "HC_WEIGHTS", kits=None, kernels=["g_mv_*", "g_gemm_*", "g_hcks_*", "g_hcmx_*", "g_prep_*"], rows=ROWS_ALL, from_pr="qwen4-35b-support",
        doc="Hyper-connection models (cfg hc, qwen4exp): the format of the prepared mixer matrices (blk.L.hc_*_down / up, the output "
            "and NextN head mixers), copied at load from the GGUF (draft/prep_weights.hc_prep_entries). src (default): each matrix "
-           "keeps its GGUF format (BF16 stays BF16, Q8_0 is copied byte for byte): the checkpoint's values, no re-rounding. "
+           "keeps its GGUF format (BF16 stays BF16, Q8_0 is copied byte for byte): the checkpoint's values, no re-rounding; a Q4_K / "
+           "Q5_K / Q6_K matrix (unsloth UD-IQ4_XS's up mixers, the Q4_K MTP sidecar) has no mixer kernels and is decoded and re-encoded "
+           "to Q8_0 at load. "
            "q8_0 / q4_0 are fallback values that re-quantize every matrix (q8_0's relative weight error ~0.007 of the BF16 values "
            "moved decode mean KL vs the f32 reference by +0.006 on a measured UD-Q8 card and caused a 10x first-token KL gap on its "
            "Q4_K_M sibling; q4_0, ~0.10, fails the full gates). decode.hc.fused runs only on mixers whose matrices are both Q8_0; "
