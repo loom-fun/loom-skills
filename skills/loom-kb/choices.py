@@ -284,6 +284,11 @@ CHOICE("decode.head.wave_rows", "int", 0, "HEAD_WAVE_ROWS", kernels=["g_head_mv*
            "(gen_llm.head_wave_body; same row arithmetic, argmax ties to the lower row as before); 0: one wave loops over the chunk.")
 CHOICE("decode.head.wave_rows_u", "int", 4, "HEAD_WAVE_U", kernels=["g_head_mv*"], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="minicpmv47-opt",
        doc="row loads each wave of decode.head.wave_rows keeps in flight.")
+CHOICE("decode.head.wmma", "bool", False, "HEAD_WMMA", kernels=["g_head_mv_wmma*"], rows=ROWS_DECODE + ROWS_STREAMS,
+       doc="Q6_K int8 head on gfx12: epochs of 17-64 spans (concurrent streams, drafted verification) run g_head_mv_wmma{32,64}_q8 "
+           "(int8 WMMA, the head decoded and streamed once per epoch, gen_head_wmma.py) instead of g_head_mv_t16_q8 once per 16 spans. "
+           "Same integer dots and per-group scaling; the groups sum in sequence (not the matvec's butterfly tree), so logits differ "
+           "from the matvec by float summation order. 1-16 spans keep the matvec.")
 CHOICE("decode.head.screen", "bool", False, "HEAD_SCREEN", kernels=["g_head_scr*", "g_head_thr", "g_head_ref", "g_prep_f16_q8_0"],
        rows=ROWS_DECODE + ROWS_STREAMS, from_pr="minicpmv47-r2-decode",
        doc="F16 GGUF head (hidden <= 1024): greedy spans take the argmax through a load-time Q8_0 copy of the head (an approximation "

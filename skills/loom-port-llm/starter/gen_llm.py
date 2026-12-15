@@ -6781,7 +6781,25 @@ MIXED_PAIRS = set()  # (gate fmt, up fmt) the mixed kernels are generated for
 USED_MVQ = set()     # (fmt, K, swiglu, R, TG) of the int8-activation matvecs (ACT_Q8); swiglu 2 = pair (PAIR_PROJ)
 
 
-def head_wiring(program):
+def wide_launch(sp, launch, i, k):
+    """The 9+-span branch of head_wiring: g_head_mv_t16_q8, or with decode.head.wmma (gen_head_wmma) the 17+ span epochs launch the
+    gfx12 int8 WMMA head of the smallest width that covers them as a dual-group (dual_target.py: gfx11 keeps the t16 launch)."""
+    import gen_head_wmma
+    base = launch('g_head_mv_t16_q8', i + '      ')
+    if not gen_head_wmma.ACTIVE:
+        return base
+    def grp(w, ind):
+        return f"{ind}// dual-group: rdna4 {launch(gen_head_wmma.name(w), '').strip()}\n{launch('g_head_mv_t16_q8', ind)}\n{ind}// dual-group: end"
+    ws = gen_head_wmma.widths()
+    out = grp(ws[-1], i + "      ")
+    for w in reversed(ws[:-1]):
+        out = (f"{i}      %hw{k}_{w}_c = index.constant {w} : index\n{i}      %hw{k}_{w}_le = index.cmp ule, {sp}, %hw{k}_{w}_c : index\n"
+               f"{i}      scf.if %hw{k}_{w}_le {{\n{grp(w, i + '        ')}\n{i}      }} else {{\n{out}\n{i}      }}")
+    c16 = f"{i}      %hw{k}_16_c = index.constant 16 : index\n{i}      %hw{k}_16_le = index.cmp ule, {sp}, %hw{k}_16_c : index\n"
+    return c16 + f"{i}      scf.if %hw{k}_16_le {{\n{base}\n{i}      }} else {{\n{out}\n{i}      }}"
+
+
+def head_wiring(program, wide=True):
     """ACT_Q8 with an integer-format head: every `%c = cmp eq spans, 1; scf.if %c { g_head_mv } else { g_head_mv_t4 }`
     dispatch quantizes its hidden rows once (g_quant_q8) and launches the int8 head for 1, 2-4, 5-8 or 9+ spans (one
     head pass per 16 spans: 4 drafting streams verify 16 rows and propose 12 at depth 3; every variant rounds each span
@@ -6804,7 +6822,7 @@ def head_wiring(program):
                 f"{i}  scf.if %hq{k}_le4 {{\n{launch('g_head_mv_t4_q8', i + '    ')}\n{i}  }} else {{\n"
                 f"{i}    %hq{k}_c8 = index.constant 8 : index\n{i}    %hq{k}_le8 = index.cmp ule, {sp}, %hq{k}_c8 : index\n"
                 f"{i}    scf.if %hq{k}_le8 {{\n{launch('g_head_mv_t8_q8', i + '      ')}\n{i}    }} else {{\n"
-                f"{launch('g_head_mv_t16_q8', i + '      ')}\n{i}    }}\n{i}  }}\n{i}}}")
+                f"{wide_launch(sp, launch, i, k) if wide else launch('g_head_mv_t16_q8', i + '      ')}\n{i}    }}\n{i}  }}\n{i}}}")
     out = pat.sub(sub, program)
     assert "@g_head_mv[" not in out and "@g_head_mv_t4[" not in out, "ACT_Q8: a head dispatch was not rewritten (set ACT_Q8=0)"
     return out
@@ -8480,6 +8498,10 @@ if __name__ == "__main__":
                    quant_wiring_per_program(program) if os.environ.get("ACT_Q8_PER_PROGRAM", "0") == "1" else quant_wiring(program))
         if head_fmt in IQ_FMTS:
             COMMON += "".join(head_mv(tg, head_fmt, iq=True) for tg in (1, 4, 8, 16))
+            import gen_head_wmma   # choice decode.head.wmma (HEAD_WMMA): the int8 WMMA head of 17-64 span epochs
+            gen_head_wmma.ACTIVE = gen_head_wmma.enabled() and head_fmt == "q6_k"
+            if gen_head_wmma.ACTIVE:
+                COMMON += "".join(gen_head_wmma.head_mv_wmma(w, V, H, head_fmt, row_bytes(head_fmt, H), FMT[head_fmt]) for w in gen_head_wmma.widths())
             program = head_wiring(program)
         if spec_kernels and "phead" in gfacts and (head_fmt in IQ_FMTS or PH_ONLY):   # the proposals' head: the Q4_0 copy's variants
             _rows = PHEAD_ROWS[2] if PHEAD_ROWS else V   # a reduced draft vocabulary has fewer rows
@@ -8495,7 +8517,7 @@ if __name__ == "__main__":
                 _rs_q6 = head_mv(1, fmt_of(head_name), iq=True, suffix="_pq6")   # the re-score reads the head in its own format (kernel name kept)
             V, CHUNKS = _V, _CH
             _pm = _re.search(r"command\.def public @llm_" + gen_draft.DRAFT["kind"] + r"_propose\(\).*?\n\}\n", program, _re.S)
-            _pt = head_wiring(_pm.group(0)) if PH_ONLY else _pm.group(0)
+            _pt = head_wiring(_pm.group(0), wide=False) if PH_ONLY else _pm.group(0)
             _pt = _re.sub(r"@(g_head_mv\w*_q8)\[", r"@\1" + _ps + "[", _pt)
             if PHEAD_ROWS and PHEAD_ROWS[2] < V:
                 _pt = _pt.replace("@g_head_select[", "@g_head_select_p[")
