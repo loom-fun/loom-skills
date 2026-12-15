@@ -786,6 +786,84 @@ cases.append(f"""check.case public @head_argmax {{
   check.return
 }}
 """)
+# 3a'. decode.head.gemm_from (gen_head_gemm.py): spans -> f16 rows + scales (g_head_gather16), the head's WMMA GEMM into the logits
+# buffer, per-chunk (max, argmax) partials (g_head_part), g_head_select, against the float64 argmax of the f16-rounded activations;
+# the spans mix a dead (unselected) span, a stale one past the packet count and tokens in any order. Its own generator; the rows are
+# drawn until every live span has a logit gap well above the GEMM's f16 error. Also the two kernels alone (random logits, ties).
+if 'export("g_head_gather16")' in (_pkg_llm_text() or ""):
+    hgr = np.random.default_rng(3401)
+    HS, HT = 20, 24
+    HP = 64                                              # padded GEMM rows (plain tile)
+    hfm = f"g_gemm_{T[head_name].tensor_type.name.lower()}_store"
+    live_spans = [j for j in range(HS) if j not in (3, 17)]
+    hmeta = np.zeros(4 + 9 * HS, np.int32); hmeta[0] = HS - 1   # span 19 is stale (past the count)
+    htok = hgr.permutation(HT)[:HS]
+    for j in range(HS):
+        b = 4 + 9 * j
+        hmeta[b + 0] = 1 + (j % 3 == 0) * 0; hmeta[b + 4] = htok[j]; hmeta[b + 6] = 0 if j == 3 else 1
+    live = [j for j in range(HS) if j < hmeta[0] and hmeta[4 + 9 * j + 6]]
+    # a pool of hidden rows: keep the ones whose f16-rounded activations have a top-2 logit gap far above the GEMM's error
+    def _f16_rows(hp):
+        mx = np.abs(hp).max(-1)
+        e = np.clip(((mx.astype(np.float32).view(np.uint32) >> 23) & 255).astype(np.int64) - 127 - 13, 0, 100)
+        sc = ((127 - e).astype(np.uint32) << 23).view(np.float32); inv = ((127 + e).astype(np.uint32) << 23).view(np.float32)
+        return (hp * sc[:, None]).astype(np.float16).astype(np.float64) * inv[:, None].astype(np.float64)
+    pool = (hgr.standard_normal((160, H)) * 1.5).astype(np.float32)
+    plg_ = _f16_rows(pool) @ Wh.T
+    top2 = -np.sort(-plg_, axis=1)[:, :2]
+    good = np.where(top2[:, 0] - top2[:, 1] > 0.05)[0]
+    assert len(good) >= HT, f"head gemm test: only {len(good)} pool rows with a clear argmax"
+    hh = pool[good[:HT]]
+    ok = True
+    want = np.zeros(HS, np.int32)
+    for j in live:
+        want[j] = int(np.argmax(plg_[good[htok[j]]]))
+    print("head gemm test: live spans", len(live), "gap check", ok)
+    save("hgm_meta", hmeta); save("hgm_h", hh); save("hgm_out", want)
+    hmt, hht = f"tensor<{hmeta.size}xi32>", f"tensor<{HT}x{H}xf32>"
+    cases.append(f"""check.case public @head_gemm {{
+  %rp = check.literal value({HP}) : index
+  %spans = check.literal value({HS}) : index
+  %t = check.literal value({HT}) : index
+  %k = check.literal value({H}) : index
+  %n = check.literal value({CH * 128}) : index
+  %meta = check.file.read.npy path("hgm_meta{KS}.npy") : {hmt}
+  %h = check.file.read.npy path("hgm_h{KS}.npy") : {hht}
+  %w = check.file.read.npy path("hd_w.npy") : {hwt}
+  %expect = check.file.read.npy path("hgm_out{KS}.npy") : tensor<{HS}xi32>
+  %sc = check.generate.fill value(0.0) : tensor<{HP}x2xf32>
+  %x16 = check.generate.fill value(0.0) : tensor<{HP}x{H}xf16>
+  %logits = check.generate.fill value(0.0) : tensor<{HP}x{CH * 128}xf32>
+  %partials = check.generate.fill value(0) : tensor<{HS * CH * 2}xi32>
+  %out = check.generate.fill value(0) : tensor<{HS}xi32>
+  kernel.launch @g_head_gather16[%rp](%rp, %spans, %t, %meta, %h, %sc, %x16) : [index](index, index, index, {hmt}, {hht}, tensor<{HP}x2xf32>, tensor<{HP}x{H}xf16>)
+  kernel.launch @{hfm}[%rp, %n](%rp, %k, %n, %x16, %sc, %w, %logits) : [index, index](index, index, index, tensor<{HP}x{H}xf16>, tensor<{HP}x2xf32>, {hwt}, tensor<{HP}x{CH * 128}xf32>)
+  kernel.launch @g_head_part[%spans](%spans, %meta, %logits, %partials) : [index](index, {hmt}, tensor<{HP}x{CH * 128}xf32>, tensor<{HS * CH * 2}xi32>)
+  kernel.launch @g_head_select[%spans](%spans, %meta, %partials, %logits, %out) : [index](index, {hmt}, tensor<{HS * CH * 2}xi32>, tensor<{HP}x{CH * 128}xf32>, tensor<{HS}xi32>)
+  check.expect.equal actual(%out) expected(%expect) : tensor<{HS}xi32>
+  check.return
+}}
+""")
+    # g_head_part alone: random logits with a tie inside a chunk (the lowest row wins) and a tie across a chunk boundary
+    plg = np.random.default_rng(3402).standard_normal((HS, CH * 128)).astype(np.float32)
+    plg[1, 5] = plg[1, 9] = 50.0; plg[0, 128 * 7 + 100] = 99.0; plg[2, 127] = plg[2, 128] = 70.0
+    pexp = np.zeros((HS, CH, 2), np.int32)
+    for j in live:
+        for c in range(CH):
+            seg = plg[j, c * 128:(c + 1) * 128]; i_ = int(np.argmax(seg))
+            pexp[j, c, 0] = np.float32(seg[i_]).view(np.int32); pexp[j, c, 1] = c * 128 + i_
+    save("hgp_logits", plg); save("hgp_exp", pexp)
+    cases.append(f"""check.case public @head_part {{
+  %spans = check.literal value({HS}) : index
+  %meta = check.file.read.npy path("hgm_meta{KS}.npy") : {hmt}
+  %lg = check.file.read.npy path("hgp_logits{KS}.npy") : tensor<{HS}x{CH * 128}xf32>
+  %p = check.generate.fill value(0) : tensor<{HS}x{CH}x2xi32>
+  %pe = check.file.read.npy path("hgp_exp{KS}.npy") : tensor<{HS}x{CH}x2xi32>
+  kernel.launch @g_head_part[%spans](%spans, %meta, %lg, %p) : [index](index, {hmt}, tensor<{HS}x{CH * 128}xf32>, tensor<{HS}x{CH}x2xi32>)
+  check.expect.equal actual(%p) expected(%pe) : tensor<{HS}x{CH}x2xi32>
+  check.return
+}}
+""")
 # 3a''. logits export (loom-skills#736): the flagged selected span's full row lands in `outputs` at the 32768-byte region, bit-exact;
 # a selected span without the top_k flag and a flagged span beyond the slots export nothing. (Softcap models: the capped value, close.)
 LS, SLOTS = 3, 2
