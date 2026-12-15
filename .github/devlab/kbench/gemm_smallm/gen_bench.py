@@ -17,6 +17,9 @@ HELPERS = open(os.path.join(HERE, "..", "gemm_r9700", "gemm_helpers.loom")).read
 VARIANTS = {   # name -> gen_gemm.py environment (the old kernel is "base": no environment)
     "base": {},
     "g2": {"GEMM_S64_G": "2"},
+    "u2": {"GEMM_S64_U": "2"},
+    "u4": {"GEMM_S64_U": "4"},
+    "g2u2": {"GEMM_S64_G": "2", "GEMM_S64_U": "2"},
     "nomma": {"abl": "nomma"},
     "nobar": {"abl": "nobar"},
     "nodq": {"abl": "nodq"},   # no weight loads or dequantization: the x staging, LDS, barriers and MMAs alone

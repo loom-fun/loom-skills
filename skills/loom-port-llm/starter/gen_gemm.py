@@ -565,6 +565,137 @@ def _share_group(text, out, first):
     return _re.sub(r"%" + out + r"_(" + "|".join(_GROUP_SHARED) + r")\b", "%" + first + r"_\1", text)
 
 
+def s64_u():
+    """GEMM_S64_U=N (choice decode.gemm.s64_u): the 64-row k-quant GEMM's K loop runs N staging steps per iteration and carries the NEXT
+    iteration's global loads (activation row, weight header and payload) in registers through them: the load latency of a step is
+    hidden behind N-1 steps of dequantization and MMAs instead of being waited on every step. 1: one step, loads issued in the step."""
+    return int(os.environ.get("GEMM_S64_U", "1") or 1)
+
+
+def _pf_split(text):
+    """Split a dequant16 snippet at its global loads. Returns (slice, rest, loads): slice = the lines the loads depend on (address math
+    and the loads), rest = the snippet without the loads (their values come in as loop-carried values of the same names),
+    loads = [(name, type)]. Lines are single-def SSA without regions."""
+    lines = [l for l in text.split("\n") if l.strip() and not l.strip().startswith("//")]
+    defs = {}
+    for i, l in enumerate(lines):
+        for n in _re.findall(r"%\w+", l.split(" = ", 1)[0]):
+            defs[n] = i
+    loads = []
+    for i, l in enumerate(lines):
+        m = _re.match(r"\s*(%\w+) = (?:vector|view)\.load .* -> ([\w<>]+)\s*$", l)
+        if m:
+            loads.append((i, m.group(1), m.group(2)))
+    assert loads, "no loads in dequant snippet"
+    need, stack = set(), [i for i, _, _ in loads]
+    while stack:
+        i = stack.pop()
+        if i in need:
+            continue
+        need.add(i)
+        for n in _re.findall(r"%\w+", lines[i].split(" = ", 1)[1]):
+            if n in defs and defs[n] not in need:
+                stack.append(defs[n])
+    li = {i for i, _, _ in loads}
+    return ([lines[i] for i in sorted(need)], [l for i, l in enumerate(lines) if i not in li], [(n, t) for _, n, t in loads])
+
+
+def _pf_loop(fmt, fmt2, G, U, stages, accs, two_w, acc_args, acc_types):
+    """The K loop of gemm() with U staging steps per iteration and the next iteration's loads carried (GEMM_S64_U >= 2)."""
+    KS = 64 * G
+    L = []
+    A = L.append
+    wnames = ["w", "w2"]
+    def chunk_text(flav, i, u, j):
+        """dequant16 of weight i, step u, chunk j for a flavour: c (current, loads carried in), i (initial loads), n (next loads)."""
+        pre = f"{flav}{i}u{u}_{j}"
+        w = wnames[i]
+        if i and fmt2:
+            dq = dequant16(fmt2, w, None, pre).replace("%w_row_origin", "%w2_row_origin").replace("%block_bytes", "%block_bytes2")
+        else:
+            dq = dequant16(fmt, w, None, pre)
+        dq = _re.sub(r"%w_col\b", f"%wc_{flav}{u}_{j}", dq)
+        if j and fmt in ("q4_k", "q5_k") and not (i and fmt2):
+            dq = _share_group(dq, pre, f"{flav}{i}u{u}_0")
+        return dq
+    # carried values: (cur name, type, init name, next name)
+    carried = []
+    init_lines, next_lines, cur_decode = [], [], {}
+    for i in range(len(stages)):
+        for u in range(U):
+            for j in range(G):
+                sl_i, _, ld = _pf_split(chunk_text("i", i, u, j))
+                sl_n, _, _ = _pf_split(chunk_text("n", i, u, j))
+                _, rest, _ = _pf_split(chunk_text("c", i, u, j))
+                init_lines += sl_i
+                next_lines += sl_n
+                cur_decode[(i, u, j)] = rest
+                for n, t in ld:
+                    carried.append(("%c" + n[2:], t, n, "%n" + n[2:]))
+    xs = [(f"%xc{u}_{j}", "vector<16xf16>", f"%xi{u}_{j}", f"%xn{u}_{j}") for u in range(U) for j in range(G)]
+    # the gfx12 twin pass rejects two adjacent vector<16xf16> in a type list: interleave the activation rows with the weight loads
+    merged = []
+    step = max(1, len(carried) // len(xs))
+    for k in range(len(xs)):
+        merged += carried[k * step:(k + 1) * step] + [xs[k]]
+    merged += carried[len(xs) * step:]
+    carried = merged
+    # constants and the initial loads (iteration 0)
+    for u in range(U):
+        for j in range(G):
+            off = KS * u + 16 * j
+            A(f"  %cst{u}_{j} = index.constant {off} : index")
+            if j and u == 0:
+                A(f"  %c_j{j} = index.constant {16 * j} : index")
+            A(f"  %wc_i{u}_{j} = index.add %stage_col, %cst{u}_{j} : index")
+            A(f"  %xi{u}_{j} = vector.load %x_view[%bounded_x_row, %wc_i{u}_{j}] : view<[%rows]x[%k]xf16> -> vector<16xf16>")
+    A("\n".join(init_lines))
+    A(f"  %c_it = index.constant {KS * U} : index")
+    A("  %n_it = index.div %k, %c_it : index")
+    A("  %n_last = index.sub %n_it, %c1 : index")
+    carry_args = ", ".join(f"{c} = {n} : {t}" for c, t, n, _ in carried)
+    carry_types = ", ".join(t for _, t, _, _ in carried)
+    drops = ", ".join(f"%cdrop{j}" for j in range(len(carried)))
+    A(f'  {", ".join("%" + a + "_raw" for a in accs)}, {drops} = scf.for %it = [%c0 to %n_it step %c1]({acc_args}, {carry_args}) -> ({acc_types}, {carry_types}) {{')
+    A("    %it_p1 = index.add %it, %c1 : index")
+    A("    %it_n0 = index.min %it_p1, %n_last : index")
+    A("    %it_n = index.assume %it_n0 [lt(%it_n0, %n_it)] : index")
+    A("    %k_cur = index.mul %it, %c_it : index")
+    A("    %k_nxt = index.mul %it_n, %c_it : index")
+    A("    %wb_c = index.add %k_cur, %stage_col : index")
+    A("    %wb_n = index.add %k_nxt, %stage_col : index")
+    for u in range(U):
+        for j in range(G):
+            A(f"    %wc_n{u}_{j} = index.add %wb_n, %cst{u}_{j} : index")
+            A(f"    %xn{u}_{j} = vector.load %x_view[%bounded_x_row, %wc_n{u}_{j}] : view<[%rows]x[%k]xf16> -> vector<16xf16>")
+            A(f"    %wc_c{u}_{j} = index.add %wb_c, %cst{u}_{j} : index")
+    A("\n".join(next_lines))
+    cur = {a: f"%{a}_acc" for a in accs}
+    for u in range(U):
+        for j in range(G):
+            A(f"    %sc{u}_{j} = index.add %stage_col, %c_j{j} : index" if j else f"    %sc{u}_0 = index.add %stage_col, %c0 : index")
+            A(f"    vector.store %xc{u}_{j}, %x_stage_view[%stage_row, %sc{u}_{j}] : vector<16xf16>, view<64x{KS + 8}xf16>")
+        for i, st in enumerate(stages):
+            for j in range(G):
+                A("\n".join(cur_decode[(i, u, j)]))
+                A(f"    vector.store %c{i}u{u}_{j}, %{st}_view[%stage_row, %sc{u}_{j}] : vector<16xf16>, view<64x{KS + 8}xf16>")
+        A("    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
+        for kk in range(4 * G):
+            A(f"""    %fc{u}_{kk} = index.constant {kk * 16} : index
+    %lhs{u}_{kk} = vector.fragment.load<lhs> %x_stage_view[%wave_row, %fc{u}_{kk}] shape [%c16, %c16] : view<64x{KS + 8}xf16> -> vector<16xf16>""")
+            for si, st in enumerate(stages):
+                pre = "g" if (two_w and si == 0) else ("u" if two_w else "a")
+                for r in range(2):
+                    A(f"""    %rv{u}_{si}{r}{kk} = vector.load %{st}_view[%w_row{r}, %fc{u}_{kk}] : view<64x{KS + 8}xf16> -> vector<16xf16>
+    %rhs{u}_{si}{r}{kk} = vector.fragment<rhs> %rv{u}_{si}{r}{kk} shape [%c16, %c16] : vector<16xf16>
+    %n{pre}{r}_{u}_{kk} = vector.mma %lhs{u}_{kk}, %rhs{u}_{si}{r}{kk}, {cur[pre + str(r)]} : vector<16xf16>, vector<16xf16>, vector<8xf32>""")
+                    cur[pre + str(r)] = f"%n{pre}{r}_{u}_{kk}"
+        A("    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
+    yields = ", ".join([cur[a] for a in accs] + [n for _, _, _, n in carried])
+    A(f"    scf.yield {yields} : {acc_types}, {carry_types}\n  }}")
+    return L
+
+
 def s64_g():
     """GEMM_S64_G=2 (choice decode.gemm.s64_g): the 64-row k-quant GEMM stages 128 K values per barrier pair, each thread dequantizing
     32 values (one quantization group: one header load and one scale/min decode for two 16-value fragments). 1: 64 K, 16 values."""
@@ -672,51 +803,55 @@ def gemm(fmt, mode, fmt2=None):
   %x_scales = vector.splat %x_scale : vector<16xf32>''')
     acc_args = ", ".join(f"%{a}_acc = %init : vector<8xf32>" for a in accs)
     acc_types = ", ".join("vector<8xf32>" for _ in accs)
-    lines.append(f'''  {", ".join("%" + a + "_raw" for a in accs)} = scf.for %step = [%c0 to %k_steps step %c1]({acc_args}) -> ({acc_types}) {{
-    %k_origin = index.mul %step, %c_ks : index
-    %x_col = index.add %k_origin, %stage_col : index
-    %w_col = index.add %k_origin, %stage_col : index''')
-    for j in range(G):
-        cj = f"%x_col{j}" if j else "%x_col"
-        if j:
-            lines.append(f"    %c_j{j} = index.constant {16 * j} : index\n    {cj} = index.add %x_col, %c_j{j} : index")
-        lines.append(f'''    %x_half{j} = vector.load %x_view[%bounded_x_row, {cj}] : view<[%rows]x[%k]xf16> -> vector<16xf16>''')
-    for j in range(G):
-        sc = f"%stage_col{j}" if j else "%stage_col"
-        if j:
-            lines.append(f"    {sc} = index.add %stage_col, %c_j{j} : index")
-        lines.append(f"    vector.store %x_half{j}, %x_stage_view[%stage_row, {sc}] : vector<16xf16>, view<64x{KS + 8}xf16>")
-    for i, (st, w) in enumerate(zip(stages, ["w", "w2"])):
+    U = s64_u() if (fmt in ("q4_k", "q5_k", "q6_k") and not (two_w and fmt2)) else 1
+    if U > 1:
+        lines.extend(_pf_loop(fmt, fmt2, G, U, stages, accs, two_w, acc_args, acc_types))
+    else:
+        lines.append(f'''  {", ".join("%" + a + "_raw" for a in accs)} = scf.for %step = [%c0 to %k_steps step %c1]({acc_args}) -> ({acc_types}) {{
+        %k_origin = index.mul %step, %c_ks : index
+        %x_col = index.add %k_origin, %stage_col : index
+        %w_col = index.add %k_origin, %stage_col : index''')
+        for j in range(G):
+            cj = f"%x_col{j}" if j else "%x_col"
+            if j:
+                lines.append(f"    %c_j{j} = index.constant {16 * j} : index\n    {cj} = index.add %x_col, %c_j{j} : index")
+            lines.append(f'''    %x_half{j} = vector.load %x_view[%bounded_x_row, {cj}] : view<[%rows]x[%k]xf16> -> vector<16xf16>''')
         for j in range(G):
             sc = f"%stage_col{j}" if j else "%stage_col"
-            if j and i == 0:
-                lines.append(f"    %w_col{j} = index.add %w_col, %c_j{j} : index")
-            if i and fmt2:   # the up weight in its own format: its block size and row origin
-                dq = dequant16(fmt2, w, None, f"deq{i}_{j}").replace("%w_row_origin", "%w2_row_origin").replace("%block_bytes", "%block_bytes2")
-            else:
-                dq = dequant16(fmt, w, None, f"deq{i}_{j}")
             if j:
-                dq = _re.sub(r"%w_col\b", f"%w_col{j}", dq)
-                if fmt in ("q4_k", "q5_k") and not (i and fmt2):
-                    dq = _share_group(dq, f"deq{i}_{j}", f"deq{i}_0")
-            lines.append(dq)
-            lines.append(f"    vector.store %deq{i}_{j}, %{st}_view[%stage_row, {sc}] : vector<16xf16>, view<64x{KS + 8}xf16>")
-    lines.append("    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
-    cur = {a: f"%{a}_acc" for a in accs}
-    for kk in range(4 * G):
-        col = kk * 16
-        lines.append(f'''    %fc{kk} = index.constant {col} : index
-    %lhs{kk} = vector.fragment.load<lhs> %x_stage_view[%wave_row, %fc{kk}] shape [%c16, %c16] : view<64x{KS + 8}xf16> -> vector<16xf16>''')
-        for si, st in enumerate(stages):
-            pre = "g" if (two_w and si == 0) else ("u" if two_w else "a")
-            for r in range(2):
-                wr = f"%w_row{r}"
-                lines.append(f'''    %rv{si}{r}{kk} = vector.load %{st}_view[{wr}, %fc{kk}] : view<64x{KS + 8}xf16> -> vector<16xf16>
-    %rhs{si}{r}{kk} = vector.fragment<rhs> %rv{si}{r}{kk} shape [%c16, %c16] : vector<16xf16>
-    %n{pre}{r}_{kk} = vector.mma %lhs{kk}, %rhs{si}{r}{kk}, {cur[pre + str(r)]} : vector<16xf16>, vector<16xf16>, vector<8xf32>''')
-                cur[pre + str(r)] = f"%n{pre}{r}_{kk}"
-    lines.append("    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
-    lines.append(f"    scf.yield {', '.join(cur[a] for a in accs)} : {acc_types}\n  }}")
+                lines.append(f"    {sc} = index.add %stage_col, %c_j{j} : index")
+            lines.append(f"    vector.store %x_half{j}, %x_stage_view[%stage_row, {sc}] : vector<16xf16>, view<64x{KS + 8}xf16>")
+        for i, (st, w) in enumerate(zip(stages, ["w", "w2"])):
+            for j in range(G):
+                sc = f"%stage_col{j}" if j else "%stage_col"
+                if j and i == 0:
+                    lines.append(f"    %w_col{j} = index.add %w_col, %c_j{j} : index")
+                if i and fmt2:   # the up weight in its own format: its block size and row origin
+                    dq = dequant16(fmt2, w, None, f"deq{i}_{j}").replace("%w_row_origin", "%w2_row_origin").replace("%block_bytes", "%block_bytes2")
+                else:
+                    dq = dequant16(fmt, w, None, f"deq{i}_{j}")
+                if j:
+                    dq = _re.sub(r"%w_col\b", f"%w_col{j}", dq)
+                    if fmt in ("q4_k", "q5_k") and not (i and fmt2):
+                        dq = _share_group(dq, f"deq{i}_{j}", f"deq{i}_0")
+                lines.append(dq)
+                lines.append(f"    vector.store %deq{i}_{j}, %{st}_view[%stage_row, {sc}] : vector<16xf16>, view<64x{KS + 8}xf16>")
+        lines.append("    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
+        cur = {a: f"%{a}_acc" for a in accs}
+        for kk in range(4 * G):
+            col = kk * 16
+            lines.append(f'''    %fc{kk} = index.constant {col} : index
+        %lhs{kk} = vector.fragment.load<lhs> %x_stage_view[%wave_row, %fc{kk}] shape [%c16, %c16] : view<64x{KS + 8}xf16> -> vector<16xf16>''')
+            for si, st in enumerate(stages):
+                pre = "g" if (two_w and si == 0) else ("u" if two_w else "a")
+                for r in range(2):
+                    wr = f"%w_row{r}"
+                    lines.append(f'''    %rv{si}{r}{kk} = vector.load %{st}_view[{wr}, %fc{kk}] : view<64x{KS + 8}xf16> -> vector<16xf16>
+        %rhs{si}{r}{kk} = vector.fragment<rhs> %rv{si}{r}{kk} shape [%c16, %c16] : vector<16xf16>
+        %n{pre}{r}_{kk} = vector.mma %lhs{kk}, %rhs{si}{r}{kk}, {cur[pre + str(r)]} : vector<16xf16>, vector<16xf16>, vector<8xf32>''')
+                    cur[pre + str(r)] = f"%n{pre}{r}_{kk}"
+        lines.append("    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
+        lines.append(f"    scf.yield {', '.join(cur[a] for a in accs)} : {acc_types}\n  }}")
     lines.append('''  %inv_bytes = index.constant 4096 : offset
   %inv_tile = buffer.alloca<workgroup> align(16) %inv_bytes : buffer
   %inv_view = buffer.view %inv_tile[%origin] : buffer -> view<64x16xf32>
