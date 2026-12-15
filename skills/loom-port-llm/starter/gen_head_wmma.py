@@ -200,112 +200,147 @@ kernel.def {"target(@rdna4) " if target else ""}export("{nm}") @{nm}(%spans: ind
   %fzero = vector.splatf 0.0 : vector<8xf32>
 """)
     accs = [f"%acc{t}" for t in range(NT)]
-    A("  " + ", ".join(f"{a}_o" for a in accs) + f" = scf.for %s = [%c0 to %nstages step %c1](" +
-      ", ".join(f"{a} = %fzero : vector<8xf32>" for a in accs) + ") -> (" + ", ".join("vector<8xf32>" for _ in accs) + ") {")
-    A(f"""    // ---- stage: weights (thread = row x half of the 4 groups) and activations (thread = token x group)
-    %blk = index.div %s, %c2 : index
-    %half = index.rem %s, %c2 : index
-    %blk_bytes = index.scale %blk, %block_bytes : index, offset -> offset
-    %w_o = index.add %w_ro, %blk_bytes : offset
-    %half4 = index.mul %half, %c4 : index
-    %gk_a = index.mul %s, %c4 : index
-    %gk = index.add %gk_a, %act_q : index
-    %xc, %xd = scf.if %act_use -> (vector<8xi32>, f32) {{
-      %tk = index.assume %act_tok [range(%act_tok, 0, 8191), lt(%act_tok, %tokens)] : index
-      %gb = index.assume %gk [lt(%gk, {HG})] : index
-      %cw = vector.load %xq_view[%tk, %gb, %c0] : view<[%tokens]x{HG}x8xi32> -> vector<8xi32>
-      %mt = vector.load %xm_view[%tk, %gb, %c0] : view<[%tokens]x{HG}x2xf32> -> vector<2xf32>
-      %m0 = vector.extract %mt[0] : vector<2xf32> -> f32
-      scf.yield %cw, %m0 : vector<8xi32>, f32
+    PF = "pf" in O and SWAR
+    CARRY = [("xc", "vector<8xi32>"), ("xd", "f32"), ("ql_w", "vector<8xi32>"), ("qh_w", "vector<8xi32>"), ("scb", "vector<8xi8>"), ("dd", "f32")]
+
+    def loads(S, X):
+        """Global loads of stage S (names suffixed X): the activation codes + scale of this thread's (token, group), and with swar the
+        superblock half's ql / qh words, the scale bytes and d of this thread's row."""
+        t = f"""    %blk{X} = index.div {S}, %c2 : index
+    %half{X} = index.rem {S}, %c2 : index
+    %blk_bytes{X} = index.scale %blk{X}, %block_bytes : index, offset -> offset
+    %w_o{X} = index.add %w_ro, %blk_bytes{X} : offset
+    %gk_a{X} = index.mul {S}, %c4 : index
+    %gk{X} = index.add %gk_a{X}, %act_q : index
+    %xc{X}, %xd{X} = scf.if %act_use -> (vector<8xi32>, f32) {{
+      %tk{X} = index.assume %act_tok [range(%act_tok, 0, 8191), lt(%act_tok, %tokens)] : index
+      %gb{X} = index.assume %gk{X} [lt(%gk{X}, {HG})] : index
+      %cw{X} = vector.load %xq_view[%tk{X}, %gb{X}, %c0] : view<[%tokens]x{HG}x8xi32> -> vector<8xi32>
+      %mt{X} = vector.load %xm_view[%tk{X}, %gb{X}, %c0] : view<[%tokens]x{HG}x2xf32> -> vector<2xf32>
+      %m0{X} = vector.extract %mt{X}[0] : vector<2xf32> -> f32
+      scf.yield %cw{X}, %m0{X} : vector<8xi32>, f32
     }} else {{
-      %zi8 = vector.splati 0 : vector<8xi32>
-      scf.yield %zi8, %zero_f : vector<8xi32>, f32
+      %zi8{X} = vector.splati 0 : vector<8xi32>
+      scf.yield %zi8{X}, %zero_f : vector<8xi32>, f32
     }}
-    scf.if %act_on {{
-      vector.store %xc, %x_sti[%act_tc, %act_q8] : vector<8xi32>, view<{tg}x{PXA // 4}xi32>
-      {"" if BCAST else "%dvec = vector.splat %xd : vector<16xf32>"}
+"""
+        if SWAR:
+            t += f"""    %ql_o_a{X} = index.mul %half{X}, %c64 : index
+    %ql_o_c{X} = index.add %ql_o_a{X}, %ql_o_b : index
+    %ql_o_i{X} = index.cast %ql_o_c{X} : index to offset
+    %ql_o{X} = index.add %w_o{X}, %ql_o_i{X} : offset
+    %ql_v{X} = buffer.view %w[%ql_o{X}] : buffer -> view<32xi8>
+    %ql{X} = vector.load %ql_v{X}[0] : view<32xi8> -> vector<32xi8>
+    %ql_w{X} = vector.bitcast %ql{X} : vector<32xi8> to vector<8xi32>
+    %qh_o_a{X} = index.mul %half{X}, %c32 : index
+    %qh_o_b{X} = index.add %qh_o_a{X}, %c128 : index
+    %qh_o_i{X} = index.cast %qh_o_b{X} : index to offset
+    %qh_o{X} = index.add %w_o{X}, %qh_o_i{X} : offset
+    %qh_v{X} = buffer.view %w[%qh_o{X}] : buffer -> view<32xi8>
+    %qh{X} = vector.load %qh_v{X}[0] : view<32xi8> -> vector<32xi8>
+    %qh_w{X} = vector.bitcast %qh{X} : vector<32xi8> to vector<8xi32>
+    %sc_o_a{X} = index.mul %half{X}, %c8 : index
+    %sc_o_d{X} = index.add %sc_o_a{X}, %sc_o_c : index
+    %sc_o_i{X} = index.cast %sc_o_d{X} : index to offset
+    %sc_o{X} = index.add %w_o{X}, %sc_o_i{X} : offset
+    %sc_v{X} = buffer.view %w[%sc_o{X}] : buffer -> view<8xi8>
+    %scb{X} = vector.load %sc_v{X}[0] : view<8xi8> -> vector<8xi8>
+    %dd_o{X} = index.add %w_o{X}, %dd_off : offset
+    %dd_v{X} = buffer.view %w[%dd_o{X}] : buffer -> view<1xf16>
+    %dd_h{X} = view.load %dd_v{X}[0] : view<1xf16> -> f16
+    %dd{X} = scalar.extf %dd_h{X} : f16 to f32
+"""
+        return t
+
+    def stage_store(X):
+        t = f"""    scf.if %act_on {{
+      vector.store %xc{X}, %x_sti[%act_tc, %act_q8] : vector<8xi32>, view<{tg}x{PXA // 4}xi32>
+      {"" if BCAST else f"%dvec = vector.splat %xd{X} : vector<16xf32>"}
       %da_row_a = index.mul %act_q, %tg : index
       %da_row = index.add %da_row_a, %act_tc : index
-      {f"view.store %xd, %da_view[%da_row, %c0] : f32, view<{4 * tg}x16xf32, %bc_layout>" if BCAST else f"vector.store %dvec, %da_view[%da_row, %c0] : vector<16xf32>, view<{4 * tg}x16xf32>"}
-    }}""")
-    if SWAR:
-        A("""    %c64 = index.constant 64 : index
-    %ql_o_a = index.mul %half, %c64 : index
-    %ql_o_b = index.mul %w_part, %c32 : index
-    %ql_o_c = index.add %ql_o_a, %ql_o_b : index
-    %ql_o_i = index.cast %ql_o_c : index to offset
-    %ql_o = index.add %w_o, %ql_o_i : offset
-    %ql_v = buffer.view %w[%ql_o] : buffer -> view<32xi8>
-    %ql = vector.load %ql_v[0] : view<32xi8> -> vector<32xi8>
-    %ql_w = vector.bitcast %ql : vector<32xi8> to vector<8xi32>
-    %qh_o_a = index.mul %half, %c32 : index
-    %qh_o_b = index.add %qh_o_a, %c128 : index
-    %qh_o_i = index.cast %qh_o_b : index to offset
-    %qh_o = index.add %w_o, %qh_o_i : offset
-    %qh_v = buffer.view %w[%qh_o] : buffer -> view<32xi8>
-    %qh = vector.load %qh_v[0] : view<32xi8> -> vector<32xi8>
-    %qh_w = vector.bitcast %qh : vector<32xi8> to vector<8xi32>
-    %sc_o_a = index.mul %half, %c8 : index
-    %sc_o_b = index.mul %w_part, %c2 : index
-    %sc_o_c = index.add %sc_o_a, %sc_o_b : index
-    %c192 = index.constant 192 : index
-    %sc_o_d = index.add %sc_o_c, %c192 : index
-    %sc_o_i = index.cast %sc_o_d : index to offset
-    %sc_o = index.add %w_o, %sc_o_i : offset
-    %sc_v = buffer.view %w[%sc_o] : buffer -> view<8xi8>
-    %scb = vector.load %sc_v[0] : view<8xi8> -> vector<8xi8>
-    %dd_i = index.constant 208 : offset
-    %dd_o = index.add %w_o, %dd_i : offset
-    %dd_v = buffer.view %w[%dd_o] : buffer -> view<1xf16>
-    %dd_h = view.load %dd_v[0] : view<1xf16> -> f16
-    %dd = scalar.extf %dd_h : f16 to f32
-    %nib_w = vector.splati 252645135 : vector<8xi32>
-    %two_w = vector.splati 50529027 : vector<8xi32>
-    %bit5_w = vector.splati 538976288 : vector<8xi32>
-    %one_w = vector.splati 1 : vector<8xi32>
-    %two_s = vector.splati 2 : vector<8xi32>
-    %four_w = vector.splati 4 : vector<8xi32>
-    %part2 = index.mul %w_part, %c2 : index
-    %part2_i = index.cast %part2 : index to i32
-    %sh_hi0 = vector.splat %part2_i : vector<8xi32>
-    %sh_hi1 = vector.addi %sh_hi0, %four_w : vector<8xi32>
-    %w_sti = buffer.view %lds[%zero] : buffer -> view<128x""" + str(PXW // 4) + """xi32>""")
-        for jj in range(2):
-            A(f"""    {"%ql_s1 = vector.shrui %ql_w, %four_w : vector<8xi32>" if jj else ""}
-    %low_w{jj} = vector.andi {"%ql_s1" if jj else "%ql_w"}, %nib_w : vector<8xi32>
-    %qh_s{jj} = vector.shrui %qh_w, %sh_hi{jj} : vector<8xi32>
-    %qh_b{jj} = vector.andi %qh_s{jj}, %two_w : vector<8xi32>
-    %hi_w{jj} = vector.shli %qh_b{jj}, %four_w : vector<8xi32>
-    %comb_w{jj} = vector.ori %low_w{jj}, %hi_w{jj} : vector<8xi32>
-    %flip_w{jj} = vector.xori %comb_w{jj}, %bit5_w : vector<8xi32>
-    %neg_w{jj} = vector.andi %flip_w{jj}, %bit5_w : vector<8xi32>
-    %neg1_w{jj} = vector.shli %neg_w{jj}, %one_w : vector<8xi32>
-    %neg2_w{jj} = vector.shli %neg_w{jj}, %two_s : vector<8xi32>
-    %neg12_w{jj} = vector.ori %neg1_w{jj}, %neg2_w{jj} : vector<8xi32>
-    %sgn_w{jj} = vector.ori %flip_w{jj}, %neg12_w{jj} : vector<8xi32>
-    %jx{jj} = index.add %w_part, {"%c0" if jj == 0 else "%c2"} : index
-    %wk{jj} = index.mul %jx{jj}, %c8 : index
-    vector.store %sgn_w{jj}, %w_sti[%w_rl, %wk{jj}] : vector<8xi32>, view<128x{PXW // 4}xi32>
-    %sa{jj} = vector.extract %scb[{2 * jj}] : vector<8xi8> -> i8
-    %sb{jj} = vector.extract %scb[{2 * jj + 1}] : vector<8xi8> -> i8
-    %saf{jj} = scalar.sitofp %sa{jj} : i8 to f32
-    %sbf{jj} = scalar.sitofp %sb{jj} : i8 to f32
-    %ws0_{jj} = scalar.mulf %saf{jj}, %dd : f32
-    %ws1_{jj} = scalar.mulf %sbf{jj}, %dd : f32
-    %wsv{jj} = vector.from_elements %ws0_{jj}, %ws1_{jj} : vector<2xf32>
-    %jxs{jj} = index.assume %jx{jj} [range(%jx{jj}, 0, 3)] : index
-    vector.store %wsv{jj}, %sc_view[%w_rl, %jxs{jj}, %c0] : vector<2xf32>, view<128x4x2xf32>""")
-    else:
-      for jj in range(2):
-        A(f"""    %jx{jj} = index.add %w_part, {"%c0" if jj == 0 else "%c2"} : index
+      {f"view.store %xd{X}, %da_view[%da_row, %c0] : f32, view<{4 * tg}x16xf32, %bc_layout>" if BCAST else f"vector.store %dvec, %da_view[%da_row, %c0] : vector<16xf32>, view<{4 * tg}x16xf32>"}
+    }}
+"""
+        if SWAR:
+            for jj in range(2):
+                t += f"""    {f"%ql_s1{X} = vector.shrui %ql_w{X}, %four_w : vector<8xi32>" if jj else ""}
+    %low_w{jj}{X} = vector.andi {f"%ql_s1{X}" if jj else f"%ql_w{X}"}, %nib_w : vector<8xi32>
+    %qh_s{jj}{X} = vector.shrui %qh_w{X}, %sh_hi{jj} : vector<8xi32>
+    %qh_b{jj}{X} = vector.andi %qh_s{jj}{X}, %two_w : vector<8xi32>
+    %hi_w{jj}{X} = vector.shli %qh_b{jj}{X}, %four_w : vector<8xi32>
+    %comb_w{jj}{X} = vector.ori %low_w{jj}{X}, %hi_w{jj}{X} : vector<8xi32>
+    %flip_w{jj}{X} = vector.xori %comb_w{jj}{X}, %bit5_w : vector<8xi32>
+    %neg_w{jj}{X} = vector.andi %flip_w{jj}{X}, %bit5_w : vector<8xi32>
+    %neg1_w{jj}{X} = vector.shli %neg_w{jj}{X}, %one_w : vector<8xi32>
+    %neg2_w{jj}{X} = vector.shli %neg_w{jj}{X}, %two_s : vector<8xi32>
+    %neg12_w{jj}{X} = vector.ori %neg1_w{jj}{X}, %neg2_w{jj}{X} : vector<8xi32>
+    %sgn_w{jj}{X} = vector.ori %flip_w{jj}{X}, %neg12_w{jj}{X} : vector<8xi32>
+    %jx{jj}{X} = index.add %w_part, {"%c0" if jj == 0 else "%c2"} : index
+    %wk{jj}{X} = index.mul %jx{jj}{X}, %c8 : index
+    vector.store %sgn_w{jj}{X}, %w_sti[%w_rl, %wk{jj}{X}] : vector<8xi32>, view<128x{PXW // 4}xi32>
+    %sa{jj}{X} = vector.extract %scb{X}[{2 * jj}] : vector<8xi8> -> i8
+    %sb{jj}{X} = vector.extract %scb{X}[{2 * jj + 1}] : vector<8xi8> -> i8
+    %saf{jj}{X} = scalar.sitofp %sa{jj}{X} : i8 to f32
+    %sbf{jj}{X} = scalar.sitofp %sb{jj}{X} : i8 to f32
+    %ws0_{jj}{X} = scalar.mulf %saf{jj}{X}, %dd{X} : f32
+    %ws1_{jj}{X} = scalar.mulf %sbf{jj}{X}, %dd{X} : f32
+    %wsv{jj}{X} = vector.from_elements %ws0_{jj}{X}, %ws1_{jj}{X} : vector<2xf32>
+    %jxs{jj}{X} = index.assume %jx{jj}{X} [range(%jx{jj}{X}, 0, 3)] : index
+    vector.store %wsv{jj}{X}, %sc_view[%w_rl, %jxs{jj}{X}, %c0] : vector<2xf32>, view<128x4x2xf32>
+"""
+        else:
+            for jj in range(2):
+                t += f"""    %jx{jj} = index.add %w_part, {"%c0" if jj == 0 else "%c2"} : index
     %wg{jj} = index.add %half4, %jx{jj} : index
     %wq{jj}, %ws0_{jj}, %ws1_{jj} = func.call @g_q6_k_icodes(%w, %w_o, %wg{jj}) : (buffer, offset, index) -> (vector<32xi8>, f32, f32)
     %wk{jj} = index.mul %jx{jj}, %c32 : index
     vector.store %wq{jj}, %w_st[%w_rl, %wk{jj}] : vector<32xi8>, view<128x{PXW}xi8>
     %wsv{jj} = vector.from_elements %ws0_{jj}, %ws1_{jj} : vector<2xf32>
     %jxs{jj} = index.assume %jx{jj} [range(%jx{jj}, 0, 3)] : index
-    vector.store %wsv{jj}, %sc_view[%w_rl, %jxs{jj}, %c0] : vector<2xf32>, view<128x4x2xf32>""")
+    vector.store %wsv{jj}, %sc_view[%w_rl, %jxs{jj}, %c0] : vector<2xf32>, view<128x4x2xf32>
+"""
+        return t
+
+    if SWAR:   # loop-invariant constants of the swar decode and its loads
+        A("""  %c64 = index.constant 64 : index
+  %c8x = index.constant 8 : index
+  %c192 = index.constant 192 : index
+  %dd_off = index.constant 208 : offset
+  %nib_w = vector.splati 252645135 : vector<8xi32>
+  %two_w = vector.splati 50529027 : vector<8xi32>
+  %bit5_w = vector.splati 538976288 : vector<8xi32>
+  %one_w = vector.splati 1 : vector<8xi32>
+  %two_s = vector.splati 2 : vector<8xi32>
+  %four_w = vector.splati 4 : vector<8xi32>
+  %part2 = index.mul %w_part, %c2 : index
+  %part2_i = index.cast %part2 : index to i32
+  %sh_hi0 = vector.splat %part2_i : vector<8xi32>
+  %sh_hi1 = vector.addi %sh_hi0, %four_w : vector<8xi32>
+  %w_sti = buffer.view %lds[%zero] : buffer -> view<128x""" + str(PXW // 4) + """xi32>
+  %ql_o_b = index.mul %w_part, %c32 : index
+  %sc_o_b = index.mul %w_part, %c2 : index
+  %sc_o_c = index.add %sc_o_b, %c192 : index
+""")
+    if PF:
+        A(f"  %last_stage = index.constant {NS - 1} : index")
+        A(loads("%c0", "_p"))
+        carried = [f"%{n}_i = %{n}_p : {ty}" for n, ty in CARRY]
+        A("  " + ", ".join(f"{a}_o" for a in accs) + ", " + ", ".join(f"%{n}_end" for n, _ in CARRY) + f" = scf.for %s = [%c0 to %nstages step %c1](" +
+          ", ".join(f"{a} = %fzero : vector<8xf32>" for a in accs) + ", " + ", ".join(carried) + ") -> (" +
+          ", ".join("vector<8xf32>" for _ in accs) + ", " + ", ".join(ty for _, ty in CARRY) + ") {")
+        A("    // ---- stage s: decode the loaded words, then load stage s + 1 while the WMMAs of stage s run")
+        A(stage_store("_i"))
+    else:
+        A("  " + ", ".join(f"{a}_o" for a in accs) + f" = scf.for %s = [%c0 to %nstages step %c1](" +
+          ", ".join(f"{a} = %fzero : vector<8xf32>" for a in accs) + ") -> (" + ", ".join("vector<8xf32>" for _ in accs) + ") {")
+        A("    // ---- stage: weights (thread = row x half of the 4 groups) and activations (thread = token x group)")
+        A(loads("%s", ""))
+        A(f"    %half4 = index.mul %half, %c4 : index")
+        A(stage_store(""))
     A("    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
+    if PF:
+        A("    %s_n = index.add %s, %c1 : index\n    %s_nc = index.min %s_n, %last_stage : index")
+        A(loads("%s_nc", "_n"))
     cur = {t: f"%acc{t}" for t in range(NT)}
     for jg in range(4):
         A(f"""    %kb{jg}_lo = index.constant {32 * jg} : index
@@ -332,7 +367,7 @@ kernel.def {"target(@rdna4) " if target else ""}export("{nm}") @{nm}(%spans: ind
     %ac{jg}_{t} = vector.fmaf %p1{jg}_{t}, %dv{jg}_{t}, {cur[t]} : vector<8xf32>""")
             cur[t] = f"%ac{jg}_{t}"
     A("    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
-    A("    scf.yield " + ", ".join(cur[t] for t in range(NT)) + " : " + ", ".join("vector<8xf32>" for _ in accs))
+    A("    scf.yield " + ", ".join(cur[t] for t in range(NT)) + (", " + ", ".join(f"%{n}_n" for n, _ in CARRY) if PF else "") + " : " + ", ".join("vector<8xf32>" for _ in accs) + (", " + ", ".join(ty for _, ty in CARRY) if PF else ""))
     A("  }")
     # epilogue
     for t in range(NT):
