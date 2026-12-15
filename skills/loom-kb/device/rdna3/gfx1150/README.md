@@ -104,7 +104,7 @@ Provenance and raw values: `fleet/devices/gfx1150.json`. Achieved / roofline cei
 
 9B spec acceptance 0.72; 2B has no drafter. 2B serves its native 262144 with the default preset; 9B gets `chat-gfx1150` (context 40960). Raw values and provenance: `fleet/devices/gfx1150.json`.
 
-## Measured: Qwen4-35B-A3B (Q4_K_M, hrx-loom 0.3.0, GTT 27 GiB, elastic `--memory_bytes=28500000000`; 3 sessions per row)
+## Measured: Qwen4-35B-A3B (Q4_K_M, SDK 0.3.0, GTT 27 GiB, elastic `--memory_bytes=28500000000`; 3 sessions per row)
 
 decode 28.0, decode @2k 26.4, prefill 655 / 715 / 709 / 660 (1k / 2k / 8k / 16k), 4 streams 56.6 tok/s; context 32768. The 26.8 GiB
 n-gram table is streamed from the checkpoint; llama.cpp ROCm b1397 keeps the 33.5 GiB GGUF resident and does not fit in 27 GiB.
