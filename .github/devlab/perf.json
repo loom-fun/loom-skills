@@ -1,5 +1,5 @@
 {
- "_comment": "Qwen3.5-9B Q4_K_M on the R9700, lane I round 2: base (3de5f7da) vs combined (lane D + S, 3668d30f) vs combinedH (+ lane H head GEMM and Q6K_SWAR), model node with --devices radeon-r9700, rows 64; consistency and dev gates on combinedH.",
+ "_comment": "Qwen3.5-9B Q4_K_M on the R9700, lane I round 3: base (3de5f7da) vs combinedH (a92a9631: lane D+S+H) vs combinedHG (+ lane G direct-weight small-M GEMM, GEMM_DW store + S64_PF), model node with --devices radeon-r9700, rows 64; three ABBA rounds at 32 streams (bimodal); consistency and dev gates on combinedHG.",
  "runner": "r9700",
  "memory_bytes": 34000000000,
  "llama_spec": "matched",
@@ -9,7 +9,7 @@
  "llamacpp_vulkan": "b12973",
  "jobs": [
   {
-   "name": "q35-9b-r9700-combined-h",
+   "name": "q35-9b-r9700-combined-g",
    "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
    "kit": null,
    "llamacpp": "b1397",
@@ -26,7 +26,7 @@
      "ref": "3de5f7dab64176939c532c9d3cd767a6a0b27b9e"
     },
     {
-     "name": "combined",
+     "name": "combinedH",
      "build": {},
      "build_args": [
       "--devices",
@@ -37,10 +37,10 @@
       "max_sessions": 64,
       "pending_requests": 128
      },
-     "ref": "3668d30f244fbcafc4493afd3c6673d786ac9644"
+     "ref": "a92a9631c184109e9451547b42d1cf1a92ba0afe"
     },
     {
-     "name": "combinedH",
+     "name": "combinedHG",
      "build": {},
      "build_args": [
       "--devices",
@@ -54,40 +54,52 @@
     }
    ],
    "steps": [
-    "smoke:combinedH",
+    "smoke:combinedHG",
     "perf:base:1",
-    "perf:combined:1",
     "perf:combinedH:1",
+    "perf:combinedHG:1",
+    "perf:combinedHG:1",
     "perf:combinedH:1",
-    "perf:combined:1",
     "perf:base:1",
     "c4:base:4",
-    "c4:combined:4",
     "c4:combinedH:4",
+    "c4:combinedHG:4",
     "c4:base:8",
-    "c4:combined:8",
     "c4:combinedH:8",
+    "c4:combinedHG:8",
     "c4:base:16",
-    "c4:combined:16",
     "c4:combinedH:16",
+    "c4:combinedHG:16",
+    "c4:combinedHG:16",
     "c4:combinedH:16",
-    "c4:combined:16",
     "c4:base:16",
     "c4:base:32",
-    "c4:combined:32",
     "c4:combinedH:32",
+    "c4:combinedHG:32",
+    "c4:combinedHG:32",
     "c4:combinedH:32",
-    "c4:combined:32",
+    "c4:base:32",
+    "c4:base:32",
+    "c4:combinedH:32",
+    "c4:combinedHG:32",
+    "c4:combinedHG:32",
+    "c4:combinedH:32",
+    "c4:base:32",
+    "c4:base:32",
+    "c4:combinedH:32",
+    "c4:combinedHG:32",
+    "c4:combinedHG:32",
+    "c4:combinedH:32",
     "c4:base:32",
     "c4:base:64",
-    "c4:combined:64",
     "c4:combinedH:64",
+    "c4:combinedHG:64",
+    "c4:combinedHG:64",
     "c4:combinedH:64",
-    "c4:combined:64",
     "c4:base:64",
-    "consistency:combinedH:1:33",
-    "consistency:combinedH:1:64",
-    "gates:combinedH:dev"
+    "consistency:combinedHG:1:33",
+    "consistency:combinedHG:1:64",
+    "gates:combinedHG:dev"
    ]
   }
  ]
