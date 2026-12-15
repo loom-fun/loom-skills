@@ -1,94 +1,38 @@
 {
- "_comment": "Qwen3.5-9B Q4_K_M on the R9700, lane I round 2: base (3de5f7da) vs combined (lane D + S, 3668d30f) vs combinedH (+ lane H head GEMM and Q6K_SWAR), model node with --devices radeon-r9700, rows 64; consistency and dev gates on combinedH.",
- "runner": "r9700",
- "memory_bytes": 34000000000,
- "llama_spec": "matched",
- "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
- "kit": null,
- "llamacpp": "b1397",
- "llamacpp_vulkan": "b12973",
- "jobs": [
-  {
-   "name": "q35-9b-r9700-combined-h",
-   "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
-   "kit": null,
-   "llamacpp": "b1397",
-   "memory_bytes_r9700": 32000000000,
-   "variants": [
+  "_comment": "Qwen3.5-9B Q4_K_M on the R9700, lane G2: profile of combined (a92a9631) at c64 and c32 before the k-quant GEMM work.",
+  "runner": "r9700",
+  "memory_bytes": 34000000000,
+  "llama_spec": "matched",
+  "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
+  "kit": null,
+  "llamacpp": "b1397",
+  "llamacpp_vulkan": "b12973",
+  "jobs": [
     {
-     "name": "base",
-     "build": {},
-     "execution": {
-      "rows": 64,
-      "max_sessions": 64,
-      "pending_requests": 128
-     },
-     "ref": "3de5f7dab64176939c532c9d3cd767a6a0b27b9e"
-    },
-    {
-     "name": "combined",
-     "build": {},
-     "build_args": [
-      "--devices",
-      "radeon-r9700"
-     ],
-     "execution": {
-      "rows": 64,
-      "max_sessions": 64,
-      "pending_requests": 128
-     },
-     "ref": "3668d30f244fbcafc4493afd3c6673d786ac9644"
-    },
-    {
-     "name": "combinedH",
-     "build": {},
-     "build_args": [
-      "--devices",
-      "radeon-r9700"
-     ],
-     "execution": {
-      "rows": 64,
-      "max_sessions": 64,
-      "pending_requests": 128
-     }
+      "name": "q35-9b-r9700-g2-profile",
+      "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
+      "kit": null,
+      "llamacpp": "b1397",
+      "memory_bytes_r9700": 32000000000,
+      "variants": [
+        {
+          "name": "comb",
+          "build": {},
+          "build_args": [
+            "--devices",
+            "radeon-r9700"
+          ],
+          "execution": {
+            "rows": 64,
+            "max_sessions": 64,
+            "pending_requests": 128
+          }
+        }
+      ],
+      "steps": [
+        "profile:comb:c64",
+        "profile:comb:c32"
+      ]
     }
-   ],
-   "steps": [
-    "smoke:combinedH",
-    "perf:base:1",
-    "perf:combined:1",
-    "perf:combinedH:1",
-    "perf:combinedH:1",
-    "perf:combined:1",
-    "perf:base:1",
-    "c4:base:4",
-    "c4:combined:4",
-    "c4:combinedH:4",
-    "c4:base:8",
-    "c4:combined:8",
-    "c4:combinedH:8",
-    "c4:base:16",
-    "c4:combined:16",
-    "c4:combinedH:16",
-    "c4:combinedH:16",
-    "c4:combined:16",
-    "c4:base:16",
-    "c4:base:32",
-    "c4:combined:32",
-    "c4:combinedH:32",
-    "c4:combinedH:32",
-    "c4:combined:32",
-    "c4:base:32",
-    "c4:base:64",
-    "c4:combined:64",
-    "c4:combinedH:64",
-    "c4:combinedH:64",
-    "c4:combined:64",
-    "c4:base:64",
-    "consistency:combinedH:1:33",
-    "consistency:combinedH:1:64",
-    "gates:combinedH:dev"
-   ]
-  }
- ]
+  ]
 }
