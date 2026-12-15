@@ -81,9 +81,12 @@ fi
 python3 - "$card" <<'EOF' || { echo "FAIL: the fetched card's model.json and llm_config.json disagree (a stale fetch?)"; exit 1; }
 import json, os, sys
 m = json.load(open(os.path.join(sys.argv[1], "model.json"))); c = json.load(open(os.path.join(sys.argv[1], "llm_config.json")))
-depth = next(iter(m["presets"].values()))["execution"].get("draft_depth", 0)
+pre = next(iter(m["presets"].values()))
+depth = pre["execution"].get("draft_depth", 0)
 want = (c.get("draft") or {}).get("depth", 0)
-sys.exit(0 if depth == want else f"model.json draft_depth {depth} != llm_config.json draft depth {want}")
+# a drafter-routing preset (options.drafter) sets draft_depth for its block drafter; llm_config.json's draft is the MTP head
+routed = "drafter" in (pre.get("options") or {})
+sys.exit(0 if depth == want or (routed and depth > 0 and want > 0) else f"model.json draft_depth {depth} != llm_config.json draft depth {want}")
 EOF
 
 # build.py's / make_kernel_tests.py's config: the card's llm_config.json with its GGUFs pointed at the fetched files, plus the tensor table
