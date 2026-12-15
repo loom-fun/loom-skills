@@ -1,5 +1,5 @@
 {
- "_comment": "Qwen3.5-9B Q4_K_M (loom-fun card) on the R9700, 4-64 concurrent streams: baseline before optimizing the N-stream rows. Loom card (drafted preset) and draft_depth 0 at 4/8/16/32/64 streams (c4_steady.py N), llama.cpp ROCm with N slots drafted (matched) and undrafted, batched-vs-alone consistency at 33 and 64 streams, HAL per-kernel profile at 64/16/4 streams.",
+ "_comment": "Qwen3.5-9B Q4_K_M on the R9700, 4-64 streams, round 2: run 49567851923 showed loom-serve growing past rows 4 by a second 11.3 GB block (RESOURCE_EXHAUSTED at 8+ drafted / 64 undrafted streams). Rows preallocated: r64 (rows/max_sessions 64, queue 128, drafted), r64nd (same, draft_depth 0), r32 (rows/max_sessions 32, queue 64: the qwen4exp cap); llama.cpp np16 retried; consistency at 33/64; profile at 64/16.",
  "runner": "r9700",
  "memory_bytes": 34000000000,
  "llama_spec": "matched",
@@ -9,48 +9,60 @@
  "llamacpp_vulkan": "b12973",
  "jobs": [
   {
-   "name": "q35-9b-r9700-cN-baseline",
+   "name": "q35-9b-r9700-cN-rows",
    "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
    "kit": null,
    "llamacpp": "b1397",
    "memory_bytes_r9700": 32000000000,
    "variants": [
     {
-     "name": "card"
+     "name": "r64",
+     "execution": {
+      "rows": 64,
+      "max_sessions": 64,
+      "pending_requests": 128
+     }
     },
     {
-     "name": "nodraft",
+     "name": "r64nd",
      "execution": {
+      "rows": 64,
+      "max_sessions": 64,
+      "pending_requests": 128,
       "draft_depth": 0
+     }
+    },
+    {
+     "name": "r32",
+     "execution": {
+      "rows": 32,
+      "max_sessions": 32,
+      "pending_requests": 64
      }
     }
    ],
    "steps": [
-    "smoke:card",
-    "perf:card:1",
-    "perf:card:1",
-    "perf:card:1",
-    "c4:card:4",
-    "c4:card:8",
-    "c4:card:16",
-    "c4:card:32",
-    "c4:card:64",
-    "c4:nodraft:8",
-    "c4:nodraft:16",
-    "c4:nodraft:32",
-    "c4:nodraft:64",
-    "llamac4@rocm.np8",
-    "llamac4@rocm.np8.nodraft",
+    "smoke:r64",
+    "perf:r64:1",
+    "c4:r64:4",
+    "c4:r64:8",
+    "c4:r64:16",
+    "c4:r64:32",
+    "c4:r64:64",
+    "c4:r64nd:4",
+    "c4:r64nd:8",
+    "c4:r64nd:16",
+    "c4:r64nd:32",
+    "c4:r64nd:64",
+    "c4:r32:32",
+    "c4:r32:64",
     "llamac4@rocm.np16",
     "llamac4@rocm.np16.nodraft",
-    "llamac4@rocm.np32",
-    "llamac4@rocm.np32.nodraft",
-    "llamac4@rocm.np64",
-    "llamac4@rocm.np64.nodraft",
-    "consistency:card:1:64",
-    "consistency:card:1:33",
-    "consistency:nodraft:1:64",
-    "profile:card:c64,c16,c4"
+    "consistency:r64:1:64",
+    "consistency:r64:1:33",
+    "consistency:r64nd:1:64",
+    "consistency:r32:1:64",
+    "profile:r64nd:c64,c16"
    ]
   }
  ]
