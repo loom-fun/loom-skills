@@ -8,17 +8,21 @@
       "gen": "gemm_smallm/gen_bench.py",
       "gen_variants": [
         "base",
-        "g2",
-        "u2",
-        "u4",
-        "g2u2"
+        "g2u2",
+        "rg",
+        "g2u2rg",
+        "db2",
+        "db4",
+        "db2rg"
       ],
       "files": [
         "bench.loom",
-        "bench_g2.loom",
-        "bench_u2.loom",
-        "bench_u4.loom",
-        "bench_g2u2.loom"
+        "bench_g2u2.loom",
+        "bench_rg.loom",
+        "bench_g2u2rg.loom",
+        "bench_db2.loom",
+        "bench_db4.loom",
+        "bench_db2rg.loom"
       ],
       "tests": [
         "test.loom"

@@ -565,6 +565,22 @@ def _share_group(text, out, first):
     return _re.sub(r"%" + out + r"_(" + "|".join(_GROUP_SHARED) + r")\b", "%" + first + r"_\1", text)
 
 
+def s64_rg():
+    """GEMM_S64_RG=1 (choice decode.gemm.s64_rg): a wave whose 16 activation rows all have scale 0 (dead rows of a padded verify or
+    concurrent-decode epoch) skips its MMAs; it still stages and dequantizes for the others."""
+    return os.environ.get("GEMM_S64_RG", "0").strip().lower() not in ("", "0", "false", "no", "off")
+
+
+def _live_wrap(mm, cur_in, cur_out, accs, tag, ind="    "):
+    """The MMA lines mm of one staging step under `scf.if %wave_live`: a dead wave yields its accumulators unchanged."""
+    tys = ", ".join("vector<8xf32>" for _ in accs)
+    names = [f"%lv{tag}_{a}" for a in accs]
+    body = "\n".join(("  " + l if l.strip() else l) for l in mm)
+    text = (f"{ind}{', '.join(names)} = scf.if %wave_live -> ({tys}) {{\n{body}\n{ind}  scf.yield {', '.join(cur_out[a] for a in accs)} : {tys}\n"
+            f"{ind}}} else {{\n{ind}  scf.yield {', '.join(cur_in[a] for a in accs)} : {tys}\n{ind}}}")
+    return text, {a: n for a, n in zip(accs, names)}
+
+
 def s64_u():
     """GEMM_S64_U=N (choice decode.gemm.s64_u): the 64-row k-quant GEMM's K loop runs N staging steps per iteration and carries the NEXT
     iteration's global loads (activation row, weight header and payload) in registers through them: the load latency of a step is
@@ -680,6 +696,9 @@ def _pf_loop(fmt, fmt2, G, U, stages, accs, two_w, acc_args, acc_types):
                 A("\n".join(cur_decode[(i, u, j)]))
                 A(f"    vector.store %c{i}u{u}_{j}, %{st}_view[%stage_row, %sc{u}_{j}] : vector<16xf16>, view<64x{KS + 8}xf16>")
         A("    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
+        cur_in = dict(cur)
+        mm = []
+        A = mm.append
         for kk in range(4 * G):
             A(f"""    %fc{u}_{kk} = index.constant {kk * 16} : index
     %lhs{u}_{kk} = vector.fragment.load<lhs> %x_stage_view[%wave_row, %fc{u}_{kk}] shape [%c16, %c16] : view<64x{KS + 8}xf16> -> vector<16xf16>""")
@@ -690,6 +709,152 @@ def _pf_loop(fmt, fmt2, G, U, stages, accs, two_w, acc_args, acc_types):
     %rhs{u}_{si}{r}{kk} = vector.fragment<rhs> %rv{u}_{si}{r}{kk} shape [%c16, %c16] : vector<16xf16>
     %n{pre}{r}_{u}_{kk} = vector.mma %lhs{u}_{kk}, %rhs{u}_{si}{r}{kk}, {cur[pre + str(r)]} : vector<16xf16>, vector<16xf16>, vector<8xf32>""")
                     cur[pre + str(r)] = f"%n{pre}{r}_{u}_{kk}"
+        A = L.append
+        if s64_rg():
+            txt, cur = _live_wrap(mm, cur_in, cur, accs, f"p{u}")
+            A(txt)
+        else:
+            L.extend(mm)
+        A("    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
+    yields = ", ".join([cur[a] for a in accs] + [n for _, _, _, n in carried])
+    A(f"    scf.yield {yields} : {acc_types}, {carry_types}\n  }}")
+    return L
+
+
+def s64_db():
+    """GEMM_S64_DB=1 (choice decode.gemm.s64_db; needs GEMM_S64_U even): double-buffered staging in the deep-prefetch K loop. Step s
+    runs its MMAs on one buffer while step s+1 is dequantized into the other, one barrier per step (the single-buffer loop has two)."""
+    return os.environ.get("GEMM_S64_DB", "0").strip().lower() not in ("", "0", "false", "no", "off")
+
+
+def _pf_loop_db(fmt, fmt2, G, U, stages, accs, two_w, acc_args, acc_types):
+    KS = 64 * G
+    R = 128
+    assert U % 2 == 0
+    L = []
+    A = L.append
+    wnames = ["w", "w2"]
+    def chunk_text(flav, i, u, j):
+        pre = f"{flav}{i}u{u}_{j}"
+        w = wnames[i]
+        if i and fmt2:
+            dq = dequant16(fmt2, w, None, pre).replace("%w_row_origin", "%w2_row_origin").replace("%block_bytes", "%block_bytes2")
+        else:
+            dq = dequant16(fmt, w, None, pre)
+        dq = _re.sub(r"%w_col\b", f"%wc_{flav}{u}_{j}", dq)
+        if j and fmt in ("q4_k", "q5_k") and not (i and fmt2):
+            dq = _share_group(dq, pre, f"{flav}{i}u{u}_0")
+        return dq
+    carried = []                        # (cur name, type, init name, next name): the loads of steps 1..U-1 of an iteration
+    init_slice, next_slice = [], []     # all steps' loads
+    dec = {}                            # (flav, i, u, j) -> decode lines (loads removed, slice lines removed where the slice is emitted)
+    for i in range(len(stages)):
+        for u in range(U):
+            for j in range(G):
+                sl_i, rest_i, ld = _pf_split(chunk_text("i", i, u, j))
+                sl_n, rest_n, _ = _pf_split(chunk_text("n", i, u, j))
+                _, rest_c, _ = _pf_split(chunk_text("c", i, u, j))
+                init_slice += sl_i
+                next_slice += sl_n
+                si, sn = set(sl_i), set(sl_n)
+                dec[("i", i, u, j)] = [l for l in rest_i if l not in si]
+                dec[("n", i, u, j)] = [l for l in rest_n if l not in sn]
+                dec[("c", i, u, j)] = rest_c
+                if u >= 1:
+                    for n, t in ld:
+                        carried.append(("%c" + n[2:], t, "%i" + n[2:], "%n" + n[2:]))
+    xs = [(f"%xc{u}_{j}", "vector<16xf16>", f"%xi{u}_{j}", f"%xn{u}_{j}") for u in range(1, U) for j in range(G)]
+    merged = []
+    step = max(1, len(carried) // len(xs))
+    for k in range(len(xs)):
+        merged += carried[k * step:(k + 1) * step] + [xs[k]]
+    merged += carried[len(xs) * step:]
+    carried = merged
+    # prologue: iteration 0 loads, step 0 into buffer 0
+    for u in range(U):
+        for j in range(G):
+            off = KS * u + 16 * j
+            A(f"  %cst{u}_{j} = index.constant {off} : index")
+            if j and u == 0:
+                A(f"  %c_j{j} = index.constant {16 * j} : index")
+            A(f"  %wc_i{u}_{j} = index.add %stage_col, %cst{u}_{j} : index")
+            A(f"  %xi{u}_{j} = vector.load %x_view[%bounded_x_row, %wc_i{u}_{j}] : view<[%rows]x[%k]xf16> -> vector<16xf16>")
+    A("\n".join(init_slice))
+    A("  %stage_row_b1 = index.add %stage_row, %c64 : index")
+    A("  %wave_row_b1 = index.add %wave_row, %c64 : index")
+    A("  %w_row0_b1 = index.add %w_row0, %c64 : index\n  %w_row1_b1 = index.add %w_row1, %c64 : index")
+    for j in range(G):
+        A(f"  %sc_{j} = index.add %stage_col, %c_j{j} : index" if j else "  %sc_0 = index.add %stage_col, %c0 : index")
+        A(f"  vector.store %xi0_{j}, %x_stage_view[%stage_row, %sc_{j}] : vector<16xf16>, view<{R}x{KS + 8}xf16>")
+    for i, st in enumerate(stages):
+        for j in range(G):
+            A("\n".join(dec[("i", i, 0, j)]))
+            A(f"  vector.store %i{i}u0_{j}, %{st}_view[%stage_row, %sc_{j}] : vector<16xf16>, view<{R}x{KS + 8}xf16>")
+    A("  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
+    A(f"  %c_it = index.constant {KS * U} : index")
+    A("  %n_it = index.div %k, %c_it : index")
+    A("  %n_last = index.sub %n_it, %c1 : index")
+    carry_args = ", ".join(f"{c} = {n} : {t}" for c, t, n, _ in carried)
+    carry_types = ", ".join(t for _, t, _, _ in carried)
+    drops = ", ".join(f"%cdrop{j}" for j in range(len(carried)))
+    A(f'  {", ".join("%" + a + "_raw" for a in accs)}, {drops} = scf.for %it = [%c0 to %n_it step %c1]({acc_args}, {carry_args}) -> ({acc_types}, {carry_types}) {{')
+    A("    %it_p1 = index.add %it, %c1 : index")
+    A("    %it_n0 = index.min %it_p1, %n_last : index")
+    A("    %it_n = index.assume %it_n0 [lt(%it_n0, %n_it)] : index")
+    A("    %k_cur = index.mul %it, %c_it : index")
+    A("    %k_nxt = index.mul %it_n, %c_it : index")
+    A("    %wb_c = index.add %k_cur, %stage_col : index")
+    A("    %wb_n = index.add %k_nxt, %stage_col : index")
+    for u in range(U):
+        for j in range(G):
+            A(f"    %wc_n{u}_{j} = index.add %wb_n, %cst{u}_{j} : index")
+            A(f"    %xn{u}_{j} = vector.load %x_view[%bounded_x_row, %wc_n{u}_{j}] : view<[%rows]x[%k]xf16> -> vector<16xf16>")
+            if u:
+                A(f"    %wc_c{u}_{j} = index.add %wb_c, %cst{u}_{j} : index")
+    A("\n".join(next_slice))
+    cur = {a: f"%{a}_acc" for a in accs}
+    for u in range(U):
+        b = u % 2
+        nb = 1 - b
+        srow = "%stage_row_b1" if nb else "%stage_row"
+        lrow = "%wave_row_b1" if b else "%wave_row"
+        # MMAs of step u on buffer b
+        cur_in = dict(cur)
+        mm = []
+        A = mm.append
+        for kk in range(4 * G):
+            A(f"""    %fc{u}_{kk} = index.constant {kk * 16} : index
+    %lhs{u}_{kk} = vector.fragment.load<lhs> %x_stage_view[{lrow}, %fc{u}_{kk}] shape [%c16, %c16] : view<{R}x{KS + 8}xf16> -> vector<16xf16>""")
+            for si, st in enumerate(stages):
+                pre = "g" if (two_w and si == 0) else ("u" if two_w else "a")
+                for r in range(2):
+                    wr = f"%w_row{r}_b1" if b else f"%w_row{r}"
+                    A(f"""    %rv{u}_{si}{r}{kk} = vector.load %{st}_view[{wr}, %fc{u}_{kk}] : view<{R}x{KS + 8}xf16> -> vector<16xf16>
+    %rhs{u}_{si}{r}{kk} = vector.fragment<rhs> %rv{u}_{si}{r}{kk} shape [%c16, %c16] : vector<16xf16>
+    %n{pre}{r}_{u}_{kk} = vector.mma %lhs{u}_{kk}, %rhs{u}_{si}{r}{kk}, {cur[pre + str(r)]} : vector<16xf16>, vector<16xf16>, vector<8xf32>""")
+                    cur[pre + str(r)] = f"%n{pre}{r}_{u}_{kk}"
+        A = L.append
+        if s64_rg():
+            txt, cur = _live_wrap(mm, cur_in, cur, accs, f"d{u}")
+            A(txt)
+        else:
+            L.extend(mm)
+        # dequantize the next step (this iteration's u+1, or the next iteration's step 0) into buffer nb
+        if u + 1 < U:
+            flav, un = "c", u + 1
+            xsrc = lambda j: f"%xc{un}_{j}"
+            lsrc = lambda i, j: f"%c{i}u{un}_{j}"
+        else:
+            flav, un = "n", 0
+            xsrc = lambda j: f"%xn0_{j}"
+            lsrc = lambda i, j: f"%n{i}u0_{j}"
+        for j in range(G):
+            A(f"    %scs{u}_{j} = index.add %stage_col, %c_j{j} : index" if j else f"    %scs{u}_0 = index.add %stage_col, %c0 : index")
+            A(f"    vector.store {xsrc(j)}, %x_stage_view[{srow}, %scs{u}_{j}] : vector<16xf16>, view<{R}x{KS + 8}xf16>")
+        for i, st in enumerate(stages):
+            for j in range(G):
+                A("\n".join(dec[(flav, i, un, j)]))
+                A(f"    vector.store {lsrc(i, j)}, %{st}_view[{srow}, %scs{u}_{j}] : vector<16xf16>, view<{R}x{KS + 8}xf16>")
         A("    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
     yields = ", ".join([cur[a] for a in accs] + [n for _, _, _, n in carried])
     A(f"    scf.yield {yields} : {acc_types}, {carry_types}\n  }}")
@@ -717,6 +882,8 @@ def gemm(fmt, mode, fmt2=None):
     k_min = 256 if 256 in (FMT[fmt]["block_values"], FMT[fmt2 or fmt]["block_values"]) else 64
     G = s64_g() if (fmt in ("q4_k", "q5_k", "q6_k") and fmt2 is None) else 1
     KS = 64 * G
+    DB = s64_db() and s64_u() > 1 and fmt in ("q4_k", "q5_k", "q6_k") and G in (1, 2) and not fmt2
+    DBL = 2 if DB else 1
     lines = []
     lines.append(f'''kernel.def export("{name}") @{name}(%rows: index, %n: index) {{
   %c1 = index.constant 1 : index
@@ -743,7 +910,7 @@ def gemm(fmt, mode, fmt2=None):
   %c64 = index.constant 64 : index
   %c256 = index.constant 256 : index
   %nibble_mask = vector.splati 252645135 : vector<4xi32>
-  %stage_bytes = index.constant {128 * (KS + 8)} : offset
+  %stage_bytes = index.constant {128 * (KS + 8) * DBL} : offset
   %row_tile_count = index.div %rows, %c64 : index
   %out_tile_count = index.div %n, %c64 : index
   %row_group_id = kernel.workgroup.id<x> : index
@@ -780,10 +947,10 @@ def gemm(fmt, mode, fmt2=None):
   %bounded_wave_out = index.assume %wave_out [range(%wave_out, 0, 32)] : index
   %wave_out1 = index.add %bounded_wave_out, %c16 : index
   %x_stage = buffer.alloca<workgroup> align(16) %stage_bytes : buffer
-  %x_stage_view = buffer.view %x_stage[%origin] : buffer -> view<64x{KS + 8}xf16>''')
+  %x_stage_view = buffer.view %x_stage[%origin] : buffer -> view<{64 * DBL}x{KS + 8}xf16>''')
     for st in stages:
         lines.append(f'''  %{st} = buffer.alloca<workgroup> align(16) %stage_bytes : buffer
-  %{st}_view = buffer.view %{st}[%origin] : buffer -> view<64x{KS + 8}xf16>''')
+  %{st}_view = buffer.view %{st}[%origin] : buffer -> view<{64 * DBL}x{KS + 8}xf16>''')
     lines.append(f'''  // Thread t stages {16 * G} values: row t/4, columns (t%4)*{16 * G}.
   %stage_row = index.div %workitem, %c4 : index
   %stage_quarter = index.rem %workitem, %c4 : index
@@ -801,11 +968,20 @@ def gemm(fmt, mode, fmt2=None):
   %s_view = buffer.view %scales[%origin] : buffer -> view<[%rows]x2xf32>
   %x_scale = view.load %s_view[%bounded_x_row, %c0] : view<[%rows]x2xf32> -> f32
   %x_scales = vector.splat %x_scale : vector<16xf32>''')
+    if s64_rg() and fmt in ("q4_k", "q5_k", "q6_k"):
+        lines.append("""  %rg_row0 = index.add %row_origin, %wave_row : index
+  %rg_row1 = index.add %rg_row0, %lane_row : index
+  %rg_row = index.assume %rg_row1 [lt(%rg_row1, %rows)] : index
+  %rg_scale = view.load %s_view[%rg_row, %c0] : view<[%rows]x2xf32> -> f32
+  %rg_abs = scalar.absf %rg_scale : f32
+  %rg_zero = scalar.constant 0.0 : f32
+  %rg_nz = scalar.cmpf one, %rg_abs, %rg_zero : f32
+  %wave_live = kernel.subgroup.vote.any %rg_nz : i1""")
     acc_args = ", ".join(f"%{a}_acc = %init : vector<8xf32>" for a in accs)
     acc_types = ", ".join("vector<8xf32>" for _ in accs)
     U = s64_u() if (fmt in ("q4_k", "q5_k", "q6_k") and not (two_w and fmt2)) else 1
     if U > 1:
-        lines.extend(_pf_loop(fmt, fmt2, G, U, stages, accs, two_w, acc_args, acc_types))
+        lines.extend((_pf_loop_db if DB else _pf_loop)(fmt, fmt2, G, U, stages, accs, two_w, acc_args, acc_types))
     else:
         lines.append(f'''  {", ".join("%" + a + "_raw" for a in accs)} = scf.for %step = [%c0 to %k_steps step %c1]({acc_args}) -> ({acc_types}) {{
         %k_origin = index.mul %step, %c_ks : index
@@ -838,18 +1014,25 @@ def gemm(fmt, mode, fmt2=None):
                 lines.append(f"    vector.store %deq{i}_{j}, %{st}_view[%stage_row, {sc}] : vector<16xf16>, view<64x{KS + 8}xf16>")
         lines.append("    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
         cur = {a: f"%{a}_acc" for a in accs}
+        cur_in = dict(cur)
+        mm = []
         for kk in range(4 * G):
             col = kk * 16
-            lines.append(f'''    %fc{kk} = index.constant {col} : index
+            mm.append(f'''    %fc{kk} = index.constant {col} : index
         %lhs{kk} = vector.fragment.load<lhs> %x_stage_view[%wave_row, %fc{kk}] shape [%c16, %c16] : view<64x{KS + 8}xf16> -> vector<16xf16>''')
             for si, st in enumerate(stages):
                 pre = "g" if (two_w and si == 0) else ("u" if two_w else "a")
                 for r in range(2):
                     wr = f"%w_row{r}"
-                    lines.append(f'''    %rv{si}{r}{kk} = vector.load %{st}_view[{wr}, %fc{kk}] : view<64x{KS + 8}xf16> -> vector<16xf16>
+                    mm.append(f'''    %rv{si}{r}{kk} = vector.load %{st}_view[{wr}, %fc{kk}] : view<64x{KS + 8}xf16> -> vector<16xf16>
         %rhs{si}{r}{kk} = vector.fragment<rhs> %rv{si}{r}{kk} shape [%c16, %c16] : vector<16xf16>
         %n{pre}{r}_{kk} = vector.mma %lhs{kk}, %rhs{si}{r}{kk}, {cur[pre + str(r)]} : vector<16xf16>, vector<16xf16>, vector<8xf32>''')
                     cur[pre + str(r)] = f"%n{pre}{r}_{kk}"
+        if s64_rg() and fmt in ("q4_k", "q5_k", "q6_k"):
+            txt, cur = _live_wrap(mm, cur_in, cur, accs, "p")
+            lines.append(txt)
+        else:
+            lines.extend(mm)
         lines.append("    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
         lines.append(f"    scf.yield {', '.join(cur[a] for a in accs)} : {acc_types}\n  }}")
     lines.append('''  %inv_bytes = index.constant 4096 : offset

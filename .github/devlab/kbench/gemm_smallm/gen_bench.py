@@ -20,6 +20,11 @@ VARIANTS = {   # name -> gen_gemm.py environment (the old kernel is "base": no e
     "u2": {"GEMM_S64_U": "2"},
     "u4": {"GEMM_S64_U": "4"},
     "g2u2": {"GEMM_S64_G": "2", "GEMM_S64_U": "2"},
+    "db2": {"GEMM_S64_U": "2", "GEMM_S64_DB": "1"},
+    "db4": {"GEMM_S64_U": "4", "GEMM_S64_DB": "1"},
+    "rg": {"GEMM_S64_RG": "1"},
+    "g2u2rg": {"GEMM_S64_G": "2", "GEMM_S64_U": "2", "GEMM_S64_RG": "1"},
+    "db2rg": {"GEMM_S64_U": "2", "GEMM_S64_DB": "1", "GEMM_S64_RG": "1"},
     "nomma": {"abl": "nomma"},
     "nobar": {"abl": "nobar"},
     "nodq": {"abl": "nodq"},   # no weight loads or dequantization: the x staging, LDS, barriers and MMAs alone
