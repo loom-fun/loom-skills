@@ -504,6 +504,17 @@ CHOICE("prefill.gemm.n_fastest", "bool", True, "GEMM_N_FASTEST", derive=_n_faste
 CHOICE("prefill.gemm.skip_padding", "bool", True, "GEMM_SKIP_PADDING",
        doc="A row tile whose rows all have scale 0 (padding rows) is skipped (gen_llm launches the GEMMs with it on).",
        generator_defaults=("1", "0"), **_PG)
+_G2 = dict(kernels=["g_gemm_q4_k_*_rdna4", "g_gemm_q5_k_*_rdna4", "g_gemm_q6_k_*_rdna4"], devices=["rdna4"],
+           rows=ROWS_DECODE + ROWS_STREAMS + ["prefill_1k", "prefill_2k"], from_pr="q35-9b-r9700-lane-g2")
+CHOICE("decode.gemm.s64_g", "int", 1, "GEMM_S64_G", doc="The 64-row k-quant GEMM (17-64 live tokens of a verify or concurrent-decode epoch, prefill "
+       "tails below 128 rows) stages 64 x this many K values per barrier pair, each thread dequantizing 16 x this many values (2: one quantization group "
+       "of 32 per thread: one superblock-header load and one 6-bit scale/min decode per 32 values on q4_k/q5_k). Same arithmetic (bit-identical).", **_G2)
+CHOICE("decode.gemm.s64_u", "int", 1, "GEMM_S64_U", doc="The 64-row k-quant GEMM's K loop runs this many staging steps per iteration and carries the next "
+       "iteration's global loads (activation row, weight header and payload) in registers through them (1: loads issued inside the step). Same arithmetic.", **_G2)
+CHOICE("decode.gemm.s64_db", "bool", False, "GEMM_S64_DB", doc="decode.gemm.s64_u >= 2 with double-buffered LDS staging: step s runs its MMAs on one "
+       "buffer while step s+1 is dequantized into the other, one barrier per step. Same arithmetic.", **_G2)
+CHOICE("decode.gemm.s64_rg", "bool", False, "GEMM_S64_RG", doc="A wave whose 16 activation rows all have scale 0 (dead rows of a padded epoch) skips its "
+       "MMAs (it still stages and dequantizes for the others). Live rows: same arithmetic.", **_G2)
 CHOICE("prefill.gemm.f16o_swiglu", "bool", False, "GEMM_F16O", kernels=["g_gemm_*swiglu*_rdna4"], rows=ROWS_PREFILL,
        devices=["rdna4"], derive=_f16o, enc=("swiglu", "0"), from_pr="#656", dynamic=False,
        doc="gfx12 f16-output swiglu group with its row scale (the R9700 prefill stack of #656). Opt-in per model: llm_config "
