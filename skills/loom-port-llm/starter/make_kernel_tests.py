@@ -822,6 +822,55 @@ cases.append(f"""check.case public @logits_export {{
   check.return
 }}
 """)
+for _wk in (32, 64):
+    if not (HEAD_Q8 and f'export("g_head_mv_wmma{_wk}_q8_rdna4")' in (_pkg_llm_text() or "")):
+        continue
+    # decode.head.wmma (gen_head_wmma.py): the int8 WMMA head over many spans against g_head_mv_t16_q8 (spans of 16 per group) over the
+    # same quantized activations and the same real head: the same spans' tokens (g_head_select) and logits to float summation order.
+    # Serving-shaped packets: spans out of token order, dead (unselected) packets between live ones, a partial last span group.
+    for _S, _dead in ((_wk, ()), (_wk - 5 if _wk == 64 else _wk - 3, (2, 9)), (_wk // 2 + 1, (0,))):
+        hm = np.zeros(4 + 9 * _S, np.int32); hm[0] = _S; hm[1] = cfg["eos_id"]
+        for j in range(_S):
+            b = 4 + 9 * j
+            hm[b + 0], hm[b + 1], hm[b + 3], hm[b + 4], hm[b + 6] = 1, 50 + j, j, (j * 7) % _S, 0 if j in _dead else 1
+        _tag = f"head_wmma{_wk}_s{_S}"
+        save(_tag + "_meta", hm)
+        save(_tag + "_h", np.random.default_rng(6400 + _S).standard_normal((_S, H)).astype(np.float32) * 3)
+        mt, ht2, pt, lt = f"tensor<{hm.size}xi32>", f"tensor<{_S}x{H}xf32>", f"tensor<{_S * CH * 2}xi32>", f"tensor<{_S * CH * 128}xf32>"
+        def _hrun(k, sfx):
+            return (f"  %p{sfx} = check.generate.fill value(0) : {pt}\n  %l{sfx} = check.generate.fill value(0.0) : {lt}\n"
+                    f"  %o{sfx} = check.generate.fill value(0) : tensor<{_S}xi32>\n"
+                    f"  kernel.launch @{k}[%spans](%spans, %t, %meta, %hq, %w, %p{sfx}, %l{sfx}) : [index](index, index, {mt}, tensor<{_S}x{2 * H}xi8>, {hwt}, {pt}, {lt})\n"
+                    + (f"  kernel.launch @g_head_topk[%spans](%spans, %meta, %l{sfx}, %p{sfx}) : [index](index, {mt}, {lt}, {pt})\n" if CH >= 64 else "")
+                    + f"  kernel.launch @g_head_select[%spans](%spans, %meta, %p{sfx}, %l{sfx}, %o{sfx}) : [index](index, {mt}, {pt}, {lt}, tensor<{_S}xi32>)\n")
+        cases.append(f"""check.case public @{_tag} {{
+  %spans = check.literal value({_S}) : index
+  %t = check.literal value({_S}) : index
+  %hk = check.literal value({H}) : index
+  %meta = check.file.read.npy path("{_tag}_meta.npy") : {mt}
+  %h = check.file.read.npy path("{_tag}_h.npy") : {ht2}
+  %w = check.file.read.npy path("hd_w.npy") : {hwt}
+  %hq = check.generate.fill value(0) : tensor<{_S}x{2 * H}xi8>
+  kernel.launch @g_quant_q8[%t, %hk](%t, %hk, %h, %hq) : [index, index](index, index, {ht2}, tensor<{_S}x{2 * H}xi8>)
+""" + _hrun("g_head_mv_t16_q8", "a") + _hrun(f"g_head_mv_wmma{_wk}_q8_rdna4", "b") + f"""  check.expect.equal actual(%ob) expected(%oa) : tensor<{_S}xi32>
+  check.expect.close actual(%lb) expected(%la) atol(1.0e-3) rtol(1.0e-4) nan(different) : {lt}
+  check.return
+}}
+""")
+        cases.append(f"""check.case public @{_tag}_negcontrol {{
+  %spans = check.literal value({_S}) : index
+  %t = check.literal value({_S}) : index
+  %hk = check.literal value({H}) : index
+  %meta = check.file.read.npy path("{_tag}_meta.npy") : {mt}
+  %h = check.file.read.npy path("{_tag}_h.npy") : {ht2}
+  %w = check.file.read.npy path("hd_w.npy") : {hwt}
+  %hq = check.generate.fill value(0) : tensor<{_S}x{2 * H}xi8>
+  kernel.launch @g_quant_q8[%t, %hk](%t, %hk, %h, %hq) : [index, index](index, index, {ht2}, tensor<{_S}x{2 * H}xi8>)
+""" + _hrun(f"g_head_mv_wmma{_wk}_q8_rdna4", "b") + f"""  %zl = check.generate.fill value(0.0) : {lt}
+  check.expect.close actual(%lb) expected(%zl) atol(0.0) rtol(0.0) nan(different) : {lt}
+  check.return
+}}
+""")
 if not (HEAD_Q8 or VHEAD) and 'export("g_head_mv_t4")' in (_pkg_llm_text() or ""):
     # g_head_mv_t4 (several spans, f32 activations: the 4-stream head) against g_head_mv over the same spans: the same row
     # arithmetic per token, so logits and (max, argmax) partials match exactly
