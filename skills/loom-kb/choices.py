@@ -302,6 +302,12 @@ CHOICE("decode.gdn.fuse", "str", "0", "GDN_DEC_FUSE", kernels=["g_gdn_conv", "g_
            "the short-span recurrence (g_gdn_qk_norm_s gone), 'commit' writes a one-token span's conv history inside the conv "
            "(g_gdn_conv_commit skips it), '1' both (gen_gdn.dec_fuse; same arithmetic). MiniCPM-V 4.7 1B: 36 launches / token "
            "fewer, about -0.035 ms/token, decode tie (run 47297231466).")
+CHOICE("decode.gdn.state_dtype", "str", "f32", "GDN_STATE_DTYPE", kernels=["g_gdn_recurrence*", "program"],
+       rows=ROWS_DECODE + ROWS_STREAMS + ROWS_PREFILL, from_pr="q35-9b-r9700-lane-s",
+       doc="Storage format of the gated delta-net recurrent state S in the slots: 'f32' (default), 'bf16' or 'f16'. The recurrence keeps S in f32 "
+           "registers and rounds it (nearest even) at each span's publish, so every decode step reads and writes half the state bytes and a slot "
+           "(and its prefix-cache snapshot) is half the size. NUMERICS-MOVING: gate it (consistency, KL) before its speed counts. Only the "
+           "row-split recurrence supports it (gen_gdn.state_dtype); the chunked / fused prefill, fold and 32-lane forms refuse it at build.")
 CHOICE("decode.mv.wg1", "int", 4096, "MV_WG1", kit_legacy={"deepseek2": 256}, doc="Workgroup target of 1-token matvecs.", **_MV)
 CHOICE("decode.mv.wg4", "int", 128, "MV_WG4", doc="Workgroup target of 4-token matvecs. Setting it makes 1- and 4-token rounding "
        "differ (consistency.py fails): record it in the report.", **_MV)
