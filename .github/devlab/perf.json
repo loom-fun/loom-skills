@@ -1,5 +1,5 @@
 {
-  "_comment": "Qwen3.5-9B Q4_K_M on the R9700, lane G2: base (combined+H a92a9631) vs the 64-row k-quant GEMM variants A (GEMM_S64_G=2 U=2 RG=1) and C (G=2 U=2, no dead-row skip); rows 64, --devices radeon-r9700; consistency and dev gates on A.",
+  "_comment": "Qwen3.5-9B Q4_K_M on the R9700, lane G3: base (G2 head ef4dc928: s64_g 2 / s64_u 2 / s64_rg by the model rule) vs V = base + GEMM_S64_HO=1 (hoisted superblock position in the 64-row k-quant GEMM); rows 64, --devices radeon-r9700; consistency 64 and dev gates on V.",
   "runner": "r9700",
   "memory_bytes": 34000000000,
   "llama_spec": "matched",
@@ -9,7 +9,7 @@
   "llamacpp_vulkan": "b12973",
   "jobs": [
     {
-      "name": "q35-9b-r9700-g2-e2e2",
+      "name": "q35-9b-r9700-g3-e2e",
       "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
       "kit": null,
       "llamacpp": "b1397",
@@ -27,30 +27,12 @@
             "max_sessions": 64,
             "pending_requests": 128
           },
-          "ref": "a92a9631c184109e9451547b42d1cf1a92ba0afe"
+          "ref": "ef4dc928265988726b61f4e022f8502fcdb419bd"
         },
         {
-          "name": "A",
+          "name": "V",
           "build": {
-            "GEMM_S64_G": "2",
-            "GEMM_S64_U": "2",
-            "GEMM_S64_RG": "1"
-          },
-          "build_args": [
-            "--devices",
-            "radeon-r9700"
-          ],
-          "execution": {
-            "rows": 64,
-            "max_sessions": 64,
-            "pending_requests": 128
-          }
-        },
-        {
-          "name": "C",
-          "build": {
-            "GEMM_S64_G": "2",
-            "GEMM_S64_U": "2"
+            "GEMM_S64_HO": "1"
           },
           "build_args": [
             "--devices",
@@ -64,46 +46,33 @@
         }
       ],
       "steps": [
-        "smoke:A",
+        "smoke:V",
         "perf:base:1",
-        "perf:A:1",
-        "perf:C:1",
-        "perf:C:1",
-        "perf:A:1",
+        "perf:V:1",
+        "perf:V:1",
         "perf:base:1",
-        "c4:base:4",
-        "c4:A:4",
-        "c4:C:4",
-        "c4:base:8",
-        "c4:A:8",
-        "c4:C:8",
         "c4:base:16",
-        "c4:A:16",
-        "c4:C:16",
-        "c4:C:16",
-        "c4:A:16",
+        "c4:V:16",
+        "c4:V:16",
         "c4:base:16",
-        "c4:base:24",
-        "c4:A:24",
-        "c4:C:24",
         "c4:base:32",
-        "c4:A:32",
-        "c4:C:32",
-        "c4:C:32",
-        "c4:A:32",
+        "c4:V:32",
+        "c4:V:32",
         "c4:base:32",
-        "c4:base:48",
-        "c4:A:48",
-        "c4:C:48",
+        "c4:V:32",
+        "c4:base:32",
+        "c4:base:32",
+        "c4:V:32",
         "c4:base:64",
-        "c4:A:64",
-        "c4:C:64",
-        "c4:C:64",
-        "c4:A:64",
+        "c4:V:64",
+        "c4:V:64",
         "c4:base:64",
-        "consistency:A:1:33",
-        "consistency:A:1:64",
-        "gates:A:dev"
+        "c4:V:64",
+        "c4:base:64",
+        "c4:base:64",
+        "c4:V:64",
+        "consistency:V:1:64",
+        "gates:V:dev"
       ]
     }
   ]

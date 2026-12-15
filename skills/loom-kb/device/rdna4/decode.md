@@ -39,7 +39,13 @@ What bounds a drafted step on the R9700 and what was tried (`devlab-kbench` suit
   -5..-15 % at 64 live rows; skipping the MMAs of a wave whose 16 rows are all dead (RG; padded epochs have scale-0 rows) -23..-40 % at <=32 live rows;
   double-buffered LDS (DB) and load prefetch alone < 5 %. All bit-identical. End to end (one job, rows 64, drafted): c32 1422 -> 1503 (+5.7 %), c64
   2376 -> 2413 (+1.6 %), other rows and prefill within noise: the kernel gain converts at about a quarter at c32.
-  Profile of the same build (run 49651871591, device busy c32 8928 -> 8478 ms, -5 %): avg us per dispatch base -> G2 at c32 swiglu 182.7 -> 175.8, q4_k store
+  Profile of the same build (device busy c32 8928 -> 8478 ms, -5 %): avg us per dispatch base -> G2 at c32 swiglu 182.7 -> 175.8, q4_k store
   64.5 -> 53.8, q6_k store 184.2 -> 164.9, q5_k store 56.4 -> 54.9; at c64 swiglu 186.7 -> 175.1, q4_k store 57.5 -> 52.8, q6_k 180.5 -> 182.5: the real epochs
   mix live-row counts, so the swiglu (26 % of busy) gains only 4-6 %. `gemm_s64` sits beside `gemm`
   because the vision encoder's `gemm_edge` patches `gemm`'s text.
+- Hoisting the superblock position out of the 64-row k-quant GEMM's K loop (`decode.gemm.s64_hoist`, needs s64_g 2 with s64_u 2: one 256-value superblock per iteration):
+  the compiler already turns the nibbles into f16 with one `v_perm_b32` (0x6400 magic) + `v_pk_add_f16` per two values and the scale/min into one `v_pk_fma_f16`
+  (about 2 VALU instructions per weight, nothing left for SWAR), but it recomputes `k % 256`, the group, half, nibble shift and word every iteration
+  from k. Taking them from the thread's column (loop invariant) cuts VALU per iteration 302 -> 258 (q4_k store), 472 -> 319 (q6_k store) and the kernel
+  2-14 % (q6_k most); bit-identical. End to end +1.8-1.9 % at c32/c64. A K loop of two iterations per trip (`decode.gemm.s64_ur`) removes the 56 register copies of
+  the carried loads (VALU 302 -> 256) but is slower at 16-32 live rows: not set.

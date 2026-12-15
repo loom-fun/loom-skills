@@ -588,6 +588,19 @@ def s64_u():
     return int(os.environ.get("GEMM_S64_U", "1") or 1)
 
 
+def s64_ho():
+    """GEMM_S64_HO=1 (choice decode.gemm.s64_hoist; needs GEMM_S64_G x GEMM_S64_U = 4, one 256-value superblock per iteration): the
+    superblock index is k/256 and the position inside it (group, half, nibble shift, word) comes from the thread's column alone, so the
+    compiler hoists them out of the K loop instead of redoing the division chain from k every iteration."""
+    return os.environ.get("GEMM_S64_HO", "0").strip().lower() not in ("", "0", "false", "no", "off")
+
+
+def s64_ur():
+    """GEMM_S64_UR=2 (choice decode.gemm.s64_ur; needs GEMM_S64_U >= 2 and K a multiple of 2 x 64 x G x U): the carried-load K loop runs
+    two of its iterations per trip, the second reading the first's next loads directly: the back edge copies no registers."""
+    return int(os.environ.get("GEMM_S64_UR", "1") or 1)
+
+
 def _pf_split(text):
     """Split a dequant16 snippet at its global loads. Returns (slice, rest, loads): slice = the lines the loads depend on (address math
     and the loads), rest = the snippet without the loads (their values come in as loop-carried values of the same names),
@@ -630,6 +643,10 @@ def _pf_loop(fmt, fmt2, G, U, stages, accs, two_w, acc_args, acc_types):
             dq = dequant16(fmt2, w, None, pre).replace("%w_row_origin", "%w2_row_origin").replace("%block_bytes", "%block_bytes2")
         else:
             dq = dequant16(fmt, w, None, pre)
+        if s64_ho() and KS * U == 256:   # the K step is one superblock: the superblock is k/256 and the position in it is loop invariant
+            kb = {"i": "%c0", "c": "%k_cur", "n": "%k_nxt"}[flav]
+            dq = dq.replace(f"%{pre}_super = index.div %w_col, %c256 : index", f"%{pre}_super = index.div {kb}, %c256 : index")
+            dq = dq.replace(f"%{pre}_within = index.rem %w_col, %c256 : index", f"%{pre}_within = index.add %stage_col, %cst{u}_{j} : index")
         dq = _re.sub(r"%w_col\b", f"%wc_{flav}{u}_{j}", dq)
         if j and fmt in ("q4_k", "q5_k") and not (i and fmt2):
             dq = _share_group(dq, pre, f"{flav}{i}u{u}_0")
@@ -672,7 +689,13 @@ def _pf_loop(fmt, fmt2, G, U, stages, accs, two_w, acc_args, acc_types):
     carry_args = ", ".join(f"{c} = {n} : {t}" for c, t, n, _ in carried)
     carry_types = ", ".join(t for _, t, _, _ in carried)
     drops = ", ".join(f"%cdrop{j}" for j in range(len(carried)))
-    A(f'  {", ".join("%" + a + "_raw" for a in accs)}, {drops} = scf.for %it = [%c0 to %n_it step %c1]({acc_args}, {carry_args}) -> ({acc_types}, {carry_types}) {{')
+    UR = s64_ur()
+    if UR > 1:
+        A("  %c_ur = index.constant 2 : index")
+        A("  %n_it2 = index.div %n_it, %c_ur : index")
+    loop_var, loop_n = ("%it2", "%n_it2") if UR > 1 else ("%it", "%n_it")
+    A(f'  {", ".join("%" + a + "_raw" for a in accs)}, {drops} = scf.for {loop_var} = [%c0 to {loop_n} step %c1]({acc_args}, {carry_args}) -> ({acc_types}, {carry_types}) {{')
+    body_start = len(L)
     A("    %it_p1 = index.add %it, %c1 : index")
     A("    %it_n0 = index.min %it_p1, %n_last : index")
     A("    %it_n = index.assume %it_n0 [lt(%it_n0, %n_it)] : index")
@@ -716,7 +739,28 @@ def _pf_loop(fmt, fmt2, G, U, stages, accs, two_w, acc_args, acc_types):
         else:
             L.extend(mm)
         A("    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
-    yields = ", ".join([cur[a] for a in accs] + [n for _, _, _, n in carried])
+    if UR > 1:   # two iterations per loop trip: the second consumes the first's next loads in place of the carried registers (no copies at the back edge)
+        body = "\n".join(L[body_start:])
+        defs = set()
+        for l in body.split("\n"):
+            m = _re.match(r"\s*((?:%\w+,\s*)*%\w+) = ", l)
+            if m:
+                defs.update(_re.findall(r"%\w+", m.group(1)))
+        ren = {n: n + "__u2" for n in defs}
+        for c, _, _, n in carried:
+            ren[c] = n
+        for a in accs:
+            ren[f"%{a}_acc"] = cur[a]
+        ren["%it_0"] = "%it_1"
+        copy0 = _re.sub(r"%it\b", "%it_0", body)
+        copy1 = _re.sub(r"%\w+", lambda m: ren.get(m.group(0), m.group(0)), copy0)
+        del L[body_start:]
+        A("    %it_0 = index.mul %it2, %c_ur : index\n    %it_1 = index.add %it_0, %c1 : index")
+        A(copy0)
+        A(copy1)
+        yields = ", ".join([cur[a] + "__u2" for a in accs] + [n + "__u2" for _, _, _, n in carried])
+    else:
+        yields = ", ".join([cur[a] for a in accs] + [n for _, _, _, n in carried])
     A(f"    scf.yield {yields} : {acc_types}, {carry_types}\n  }}")
     return L
 
@@ -1255,7 +1299,7 @@ def gemm_s64(fmt, mode, fmt2=None):
 def s64_opt(fmt, mode, fmt2=None):
     """True when a GEMM_S64_* choice (G, U, DB, RG) changes the 64-row k-quant GEMM: gemm_s64 builds it, gemm (unchanged) otherwise."""
     return (fmt in ("q4_k", "q5_k", "q6_k") and fmt2 is None
-            and (s64_g() > 1 or s64_u() > 1 or s64_db() or s64_rg()))
+            and (s64_g() > 1 or s64_u() > 1 or s64_db() or s64_rg() or s64_ur() > 1 or s64_ho()))
 
 
 def gemm_big(fmt, mode, tn=None, suffix=""):
