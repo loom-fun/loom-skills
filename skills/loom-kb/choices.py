@@ -279,6 +279,11 @@ CHOICE("decode.mv.head_chunk", "int", 16, "MV_CHUNK", kernels=["g_head_mv*"], ro
        doc="Chunks of the int8 head matvec (8 measured no faster).")
 CHOICE("decode.head.butterfly_perm", "bool", True, "HEAD_BFLY_PERM", kernels=["g_head_mv*"], rows=ROWS_DECODE + ROWS_STREAMS,
        doc="Butterfly permutation in the head matvec.")
+CHOICE("decode.head.gemm_from", "int", 0, "HEAD_GEMM_FROM", kernels=["g_head_gather16", "g_head_chunk", "g_gemm_*_store*"], rows=ROWS_STREAMS,
+       doc="An epoch with more than N selected spans takes the output head as one WMMA GEMM (gen_head_gemm.py: gather the spans' rows to the f16 "
+           "operand, the trunk's 64x64 GEMM into the logits, per-chunk partials) instead of a pass of the 16-span int8 matvec per 16 spans: the "
+           "Q6_K head is read once instead of ceil(spans / 16) times. 0: off. The activations are f16, not int8, so a near-tie can differ from "
+           "the matvec's (the trunk's GEMM / matvec switch at 17 tokens does the same). Needs a vocabulary a multiple of 128 up to 262144.")
 CHOICE("decode.head.wave_rows", "int", 0, "HEAD_WAVE_ROWS", kernels=["g_head_mv*"], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="minicpmv47-opt",
        doc="f32-activation head with a one-wave row (hidden <= 1024): N waves per 128-row chunk, wave w the rows w, w + N, ... "
            "(gen_llm.head_wave_body; same row arithmetic, argmax ties to the lower row as before); 0: one wave loops over the chunk.")
@@ -374,6 +379,14 @@ CHOICE("decode.mv.pair_proj", "str", "qg", "PAIR_PROJ", kernels=["g_mv*_pair"], 
 # Prefill: GEMMs, attention, row scales
 # ======================================================================================================================
 _PG = dict(kernels=["g_gemm_*"], rows=ROWS_PREFILL)
+CHOICE("prefill.gemm.pf64", "bool", False, "GEMM_PF", kernels=["g_gemm_*_store", "g_gemm_*_swiglu", "g_gemm_*_acc"], rows=ROWS_STREAMS,
+       doc="The 64-row GEMM (the kernel of 17..127-token epochs: speculative verification, concurrent decode) carries the next k step's weight and "
+           "activation loads in registers while it runs the current step's MMAs (gen_gemm.gemm, the scheme of the 128-row kernel). Same arithmetic "
+           "(outputs bit-identical).")
+CHOICE("prefill.gemm.m32", "bool", False, "GEMM_M32", kernels=["g_gemm_*_store_m32*", "g_gemm_*_swiglu_m32*"], rows=ROWS_STREAMS,
+       doc="A 32-row GEMM tile (_m32: 8 waves of 16 rows x 16 columns) for epochs of 17..32 tokens, which the 64-row tile pads to 64 rows and "
+           "spends half its WMMA work on (draft/gen_draft.small_gemm: such an epoch pads to 32 rows and launches the twin). Same arithmetic "
+           "(outputs bit-identical).")
 CHOICE("prefill.gemm.m256", "bool", True, "GEMM_M256", doc="256-row GEMM kernels (_m256) beside the 64/128-row ones.", **_PG)
 CHOICE("prefill.gemm.m128_min_rows", "int", 128, "GEMM_M128_MIN", from_pr="minicpmv47-r2-vision",
        doc="Fewest epoch rows that take the 128- / 256-row GEMM tiles (below: the 64-row kernel). A short epoch (an image prompt "
@@ -1157,6 +1170,24 @@ CHOICE("draft.gate.max_sessions", "int", 0, "SPEC_MAX_SESSIONS", kernels=[], row
            "pending_requests 2N (loom-serve's queue; its own default is 32, and a burst past it is refused with HTTP 503). The gate tables "
            "(draft/build_draft.py GATE_TABLE, GATE2_TABLE) have GATE_SLOTS slots: an epoch with that many live spans or more takes the "
            "ungated full-depth drafted shape. Card settings only (build_draft.card_execution), no program change. 0: neither key is written.")
+CHOICE("draft.gate.occ_min", "int", None, "SPEC_OCC_MIN", kernels=[], rows=ROWS_STREAMS, dynamic=True,
+       doc="The occupancy gate's threshold (draft/build_draft.py OCC_MIN): an epoch whose spans are all speculative and number at least "
+           "this verifies the anchors only (the plain decode shape). None: the package's llm_config drafter.occ_min (tune.py's choice, "
+           "default 2; 0 = gate off). A model whose drafter pays below N streams and loses above sets N.")
+CHOICE("draft.gate.warm_skip", "bool", False, "SPEC_WARM_OCC_SKIP", kernels=[], rows=ROWS_STREAMS, enc=("1", "0"),
+       doc="With the occupancy gate (and no context gate): an epoch the gate cut to its anchors runs no drafter catch-up (warm) stage "
+           "(draft/build_draft.py WARM_OCC_SKIP), so a gated epoch costs what an undrafted one does (Qwen3.5-9B, 64 streams: the warm "
+           "stage and the drafter's attention were 24 of 63 ms). The drafter's cache misses those positions: a stream that outlives the "
+           "burst drafts at a lower acceptance; verified output is unchanged. Control glue only (control.loom).")
+CHOICE("draft.gate.slots", "int", 32, "SPEC_GATE_SLOTS", kernels=[], rows=ROWS_STREAMS, generator_defaults=("32",),
+       doc="Slots of the occupancy gate's shape tables (build_draft.py GATE_SLOTS): 32 to 87 (the control-state bytes before the sampling "
+           "records). A table of N slots gates epochs of at most N - 1 spans; an epoch with more live spans takes the ungated full-depth "
+           "drafted shape. A preset that serves 64 live sequences needs 65 or more. More than 32 does not fit beside "
+           "draft.gate.occ_depth. Needs draft.gate.max_sessions < slots.")
+CHOICE("draft.gate.fill", "bool", False, "SPEC_GATE_FILL", kernels=[], rows=ROWS_STREAMS, enc=("1", "0"),
+       doc="The occupancy gate's table also maps the span counts between the previous power of two and T to the (T tokens, T spans) "
+           "shape (build_draft.py GATE_FILL), so 12 spans take the 16-wide plain decode shape; without it only the exact shape sizes "
+           "(8, 16, 32) are gated and 12, 24, 48 run the ungated drafted epoch (Qwen3.5-9B R9700: 828 vs 1348 tok/s at 48 streams).")
 CHOICE("draft.propose.head", "str", "q4_0", "PROPOSE_HEAD", doc="q4_0: the proposals' head pass reads a load-time Q4_0 copy of the "
        "target's head (off: the head itself; q6_k: with PROPOSE_HEAD_ROWS the subset's rows stay Q6_K).", **_SP)
 CHOICE("draft.mtp.conf_stop", "str", None, "MTP_CONF", kernels=["g_mtp_conf", "g_mtp_advance_c", "g_moe_route_dl", "g_moe_*_dl"],
@@ -1574,7 +1605,7 @@ NOT("kernel-test selection (which cases make_kernel_tests.py writes), not a mode
     "DEVICE_ARCH", "VISION_TEST_RDNA4", "VISION_TEST_EMIT")
 NOT("draft/tune.py harness or its recorded result (the tuned drafting config is llm_config drafter.*, the optimizer's choice)",
     "TUNE_BASELINE", "TUNE_CTX_MAX", "TUNE_KIND", "TUNE_LONG", "TUNE_NGRAM", "TUNE_PRIOR", "TUNE_REQUIRE_DRAFT", "TUNE_UNGATED",
-    "SPEC_OCC_MIN", "SPEC_CTX_MAX", "MEMORY_GIB")
+    "SPEC_CTX_MAX", "MEMORY_GIB")
 NOT("build input with a command-line twin: the drafting config of a package is llm_config drafter.* and the stamped draft block",
     "DRAFT", "DRAFTER", "DRAFT_DEPTH", "SPEC", "DRAFTER_REQUANT")
 NOT("machine memory facts used to size context and pool in model.json (build.py memory_cap), not a model choice",

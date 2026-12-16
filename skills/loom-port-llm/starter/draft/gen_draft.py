@@ -1056,18 +1056,24 @@ def _split_head(program):
     return program[:i + 1], program[i + 1:]
 
 
-def small_gemm(program, start=5):
+def small_gemm(program, start=5, m32=()):
     """Verification epochs carry width x spans tokens (e.g. 4 streams x 4 = 16). The 4-token matvec streams the
     weights once per 4 tokens, so their linears take the WMMA GEMM from 5 tokens on, over the token count padded
     to 64 rows (one weight pass per step); GEMM rows are independent, so the padded rows are never read.
-    Attention keeps its decode path (%gemm still switches it at 64). Scratch is sized for the padded count."""
+    Attention keeps its decode path (%gemm still switches it at 64). Scratch is sized for the padded count.
+    m32 (choice prefill.gemm.m32): the kernels (g_gemm_<fmt>_<mode>) that have a 32-row tile twin (_m32); an epoch of at most 32 tokens
+    pads to 32 rows and launches the twin, so 17..32 tokens spend half the WMMA work the 64-row tile pads to."""
     import re as _re
     t_def = "  %t = config.get @llm.tokens : index\n"
     assert t_def in program
+    tp_def = ("  %tp_b = index.div %tp_a, %c64_tp : index\n  %tp = index.mul %tp_b, %c64_tp : index\n" if not m32 else
+              "  %tp_b = index.div %tp_a, %c64_tp : index\n  %tp64 = index.mul %tp_b, %c64_tp : index\n"
+              "  %c31_t32 = index.constant 31 : index\n  %c32_t32 = index.constant 32 : index\n  %t32_a = index.add %t, %c31_t32 : index\n"
+              "  %t32_b = index.div %t32_a, %c32_t32 : index\n  %t32 = index.mul %t32_b, %c32_t32 : index\n"
+              "  %m32 = index.cmp ule, %t, %c32_t32 : index\n  %tp = scf.select %m32, %t32, %tp64 : index\n")
     program = program.replace(t_def, t_def + f"  %c5_mm = index.constant {start} : index\n  %c63_tp = index.constant 63 : index\n"
                               "  %c64_tp = index.constant 64 : index\n  %tp_a = index.add %t, %c63_tp : index\n"
-                              "  %tp_b = index.div %tp_a, %c64_tp : index\n  %tp = index.mul %tp_b, %c64_tp : index\n"
-                              "  %mm = index.cmp uge, %t, %c5_mm : index\n")
+                              + tp_def + "  %mm = index.cmp uge, %t, %c5_mm : index\n")
     program = program.replace("index.scale %t, ", "index.scale %tp, ")
     program = _re.sub(r"scf\.if %gemm \{(\s*)kernel\.launch @g_row_scale_f16", r"scf.if %mm {\1kernel.launch @g_row_scale_f16", program)
     # decode-shaped MoE (gen_llm.moe_routed, int8 expert activations) runs below 64 tokens, but the row-scale site above makes
@@ -1076,6 +1082,17 @@ def small_gemm(program, start=5):
                               "    scf.if %mm {\n      kernel.launch @g_quant_q8[%t, %nH](%t, %nH, %h, %h16q) : [index, index](index, index, buffer, buffer)\n    }\n")
     program = _re.sub(r"scf\.if %gemm \{(\s*)scf\.if %big \{", r"scf.if %mm {\1scf.if %big {", program)
     program = _re.sub(r"kernel\.launch @(g_gemm_\w+)\[%t, ([^\]]+)\]\(%t, ", r"kernel.launch @\1[%tp, \2](%tp, ", program)
+    if m32:
+        names = set(m32)
+        def twin(m):
+            if m.group("k") not in names:
+                return m.group(0)
+            i, k = m.group("i"), m.group("k")
+            call = lambda nm: f"kernel.launch @{nm}[%tp, {m.group('n')}](%tp, {m.group('rest')}) : {m.group('ty')}"
+            return f"{i}scf.if %m32 {{\n{i}  {call(k + '_m32')}\n{i}}} else {{\n{i}  {call(k)}\n{i}}}"
+        program, nw = _re.subn(r"(?m)^(?P<i> *)kernel\.launch @(?P<k>g_gemm_\w+?)\[%tp, (?P<n>[^\]]+)\]\(%tp, (?P<rest>.*)\) : (?P<ty>\[index, index\]\(.*\))$",
+                               twin, program)
+        assert nw, "GEMM_M32: no 64-row GEMM launch to give a 32-row twin"
     return program
 
 

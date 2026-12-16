@@ -154,6 +154,7 @@ else
   echo "SDK names no catalog revision (development build); library left at $(git -C library rev-parse --short HEAD)"
 fi
 # Tools venv for ports/benchmarks/UI (kept separate from the SDK venv).
+# tokenizers 1.0 dropped Tokenizer.encode / token_to_id / id_to_token, which the gates (bench_common.py) call: stay on 0.x
 [ -d .tools ] || $py -m venv .tools
-.tools/$bin/pip install -q gguf numpy tokenizers requests jinja2 fastapi uvicorn httpx pillow openai
+.tools/$bin/pip install -q gguf numpy "tokenizers<1" requests jinja2 fastapi uvicorn httpx pillow openai
 $venv/$bin/loom-serve --help >/dev/null && echo "OK: hrx-loom $($venv/$bin/python -c 'import importlib.metadata as m;print(m.version("hrx-loom"))') in $root/$venv/$bin; tools venv $root/.tools"

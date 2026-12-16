@@ -10,6 +10,7 @@ usage: profile_requests.py URL MODEL SCENARIO [--reps K] [--depth D] [--tokens N
                 one prefill; decode kernels are told apart by family)
   img     K one-image chat requests (the vision gate's 640x480 shapes image, a fresh pixel nonce each), max_tokens 2: the image
                 encoder and the image prefill
+  c4 / c8 / c16 / c32 / c64   N concurrent essay streams, N (default 400) tokens each
   img_chart / img_photo   the same with the vision gate's 800x500 chart / 1024x768 photo image (image_ttft.py's other cases)
 Prints one JSON line: scenario, requests (prompt/completion tokens, ttft, decode tok/s), draft counter deltas, and the model's
 completed_epochs delta (every epoch of the requests, prefill included; loom-optimize res_probe.py --judge divides busy ms by it)."""
@@ -24,7 +25,7 @@ from bench_common import doc, server_draft_counters, stream, thinking_extra
 ap = argparse.ArgumentParser()
 ap.add_argument("url")
 ap.add_argument("model")
-ap.add_argument("scenario", choices=["probe", "pf1k", "pf2k", "pf8k", "pf16k", "pf32k", "dec", "dec2k", "dec32k", "img", "img_chart", "img_photo", "c4"])
+ap.add_argument("scenario", choices=["probe", "pf1k", "pf2k", "pf8k", "pf16k", "pf32k", "dec", "dec2k", "dec32k", "img", "img_chart", "img_photo", "c4", "c8", "c16", "c32", "c64"])
 ap.add_argument("--reps", type=int, default=3)
 ap.add_argument("--tokens", type=int, default=int(os.environ.get("LOOM_PROFILE_TOKENS", "400")))
 ap.add_argument("--literal-decode", action="store_true", default=os.environ.get("LOOM_PROFILE_LITERAL_DECODE") == "1",
@@ -114,10 +115,11 @@ if a.scenario != "probe":
             reqs.append(go([{"type": "image_url", "image_url": {"url": durl}}, {"type": "text", "text": question}], 2))
     elif a.scenario in ("dec2k", "dec32k"):
         reqs.append(go(f"[{nonce}] Write a long, detailed essay discussing this documentation.\n\n" + doc(2000 if a.scenario == "dec2k" else 32000), a.tokens))
-    elif a.scenario == "c4":   # four concurrent decode streams (the c4 row's occupancy: a drafted package's occupancy-gated epochs)
+    elif a.scenario in ("c4", "c8", "c16", "c32", "c64"):   # N concurrent decode streams (the c4 row's occupancy: a drafted package's occupancy-gated epochs)
         from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(4) as ex:
-            reqs += list(ex.map(lambda i: go(f"[{nonce} {i}] {ESSAY}", a.tokens), range(4)))
+        nstreams = int(a.scenario[1:])
+        with ThreadPoolExecutor(nstreams) as ex:
+            reqs += list(ex.map(lambda i: go(f"[{nonce} {i}] {ESSAY}", a.tokens), range(nstreams)))
     else:
         content = ESSAY if a.literal_decode else f"[{nonce}] {ESSAY}"
         out["prompt_mode"] = "literal-perf" if a.literal_decode else "nonce"

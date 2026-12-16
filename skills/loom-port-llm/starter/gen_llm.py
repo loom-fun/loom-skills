@@ -30,6 +30,7 @@ FF_UNIFORM = len(set(FFL)) == 1
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "draft"))
 import gen_draft  # noqa: E402  speculative decoding (LLM_DRAFT, set by build.py): verify + drafter programs
 import gen_hc_mvb  # noqa: E402  choice decode.hc.bf16_mv: the HC mixers' BF16 decode matvecs
+import gen_head_gemm  # noqa: E402  choice decode.head.gemm_from (HEAD_GEMM_FROM): the head of a many-span epoch as one WMMA GEMM
 import gen_mtp_couple  # noqa: E402  choice draft.mtp.couple (MTP_COUPLE / MTP_COUPLE_MODE): coupled sampled proposals; gumbel mode patches g_head_select
 MTP_LAYER = None
 from gen_gdn import single_form  # noqa: E402
@@ -6781,8 +6782,9 @@ MIXED_PAIRS = set()  # (gate fmt, up fmt) the mixed kernels are generated for
 USED_MVQ = set()     # (fmt, K, swiglu, R, TG) of the int8-activation matvecs (ACT_Q8); swiglu 2 = pair (PAIR_PROJ)
 
 
-def head_wiring(program):
-    """ACT_Q8 with an integer-format head: every `%c = cmp eq spans, 1; scf.if %c { g_head_mv } else { g_head_mv_t4 }`
+def head_wiring(program, gemm_fmt=None):
+    """gemm_fmt (choice decode.head.gemm_from): the head's format when the epochs of more than HEAD_GEMM_FROM spans take the GEMM
+    head (gen_head_gemm.py) instead of the 16-span matvec. ACT_Q8 with an integer-format head: every `%c = cmp eq spans, 1; scf.if %c { g_head_mv } else { g_head_mv_t4 }`
     dispatch quantizes its hidden rows once (g_quant_q8) and launches the int8 head for 1, 2-4, 5-8 or 9+ spans (one
     head pass per 16 spans: 4 drafting streams verify 16 rows and propose 12 at depth 3; every variant rounds each span
     as the 1-span kernel does, so verify matches decode)."""
@@ -6804,9 +6806,48 @@ def head_wiring(program):
                 f"{i}  scf.if %hq{k}_le4 {{\n{launch('g_head_mv_t4_q8', i + '    ')}\n{i}  }} else {{\n"
                 f"{i}    %hq{k}_c8 = index.constant 8 : index\n{i}    %hq{k}_le8 = index.cmp ule, {sp}, %hq{k}_c8 : index\n"
                 f"{i}    scf.if %hq{k}_le8 {{\n{launch('g_head_mv_t8_q8', i + '      ')}\n{i}    }} else {{\n"
-                f"{launch('g_head_mv_t16_q8', i + '      ')}\n{i}    }}\n{i}  }}\n{i}}}")
+                f"{head_gemm_branch(k, i + '      ', m, launch) if gemm_fmt and sp in ('%spans', '%rows') else launch('g_head_mv_t16_q8', i + '      ')}"
+                f"\n{i}    }}\n{i}  }}\n{i}}}")
+    def head_gemm_branch(k, ind, m, launch):
+        """spans <= HEAD_GEMM_FROM: the 16-span matvec; above: g_head_gather16, the GEMM into the logits, g_head_chunk."""
+        sp, t, md = m.group("sp"), m.group("t"), m.group("m")
+        wbuf, parts, logits = [a.strip() for a in m.group("r").split(",")][:3]
+        wty = _re.search(r"view<\d+xi8>", m.group("ty")).group(0)
+        nv, hk = V, H
+        return (f"{ind}%hg{k}_from = index.constant {gen_head_gemm.from_spans()} : index\n"
+                f"{ind}%hg{k}_small = index.cmp ule, {sp}, %hg{k}_from : index\n"
+                f"{ind}scf.if %hg{k}_small {{\n{launch('g_head_mv_t16_q8', ind + '  ')}\n{ind}}} else {{\n"
+                f"{ind}  %hg{k}_n = index.constant {nv} : index\n{ind}  %hg{k}_k = index.constant {hk} : index\n"
+                f"{ind}  %hg{k}_c63 = index.constant 63 : index\n{ind}  %hg{k}_c64 = index.constant 64 : index\n"
+                f"{ind}  %hg{k}_a = index.add {sp}, %hg{k}_c63 : index\n{ind}  %hg{k}_b = index.div %hg{k}_a, %hg{k}_c64 : index\n"
+                f"{ind}  %hg{k}_rows = index.mul %hg{k}_b, %hg{k}_c64 : index\n"
+                f"{ind}  %hg{k}_xb = index.constant {2 * hk} : offset\n{ind}  %hg{k}_xs = index.scale %hg{k}_rows, %hg{k}_xb : index, offset -> offset\n"
+                f"{ind}  %hg{k}_sb = index.constant 8 : offset\n{ind}  %hg{k}_ss = index.scale %hg{k}_rows, %hg{k}_sb : index, offset -> offset\n"
+                f"{ind}  %hg{k}_x = buffer.alloca<global> align(256) %hg{k}_xs : buffer\n"
+                f"{ind}  %hg{k}_s = buffer.alloca<global> align(256) %hg{k}_ss : buffer\n"
+                f"{ind}  kernel.launch @g_head_gather16[%hg{k}_rows](%hg{k}_rows, {sp}, {t}, {md}, %h, %hg{k}_s, %hg{k}_x) : [index](index, index, index, buffer, buffer, buffer, buffer)\n"
+                f"{ind}  kernel.launch @g_gemm_{gemm_fmt}_store[%hg{k}_rows, %hg{k}_n](%hg{k}_rows, %hg{k}_k, %hg{k}_n, %hg{k}_x, %hg{k}_s, {wbuf}, {logits}) : [index, index](index, index, index, buffer, buffer, {wty}, buffer)\n"
+                f"{ind}  kernel.launch @g_head_chunk[{sp}]({sp}, {md}, {parts}, {logits}) : [index](index, buffer, buffer, buffer)\n"
+                f"{ind}}}")
     out = pat.sub(sub, program)
     assert "@g_head_mv[" not in out and "@g_head_mv_t4[" not in out, "ACT_Q8: a head dispatch was not rewritten (set ACT_Q8=0)"
+    return out
+
+
+def head_gemm_alloc(program):
+    """decode.head.gemm_from: the logits buffers hold the rows rounded up to 64 once the epoch has more spans than HEAD_GEMM_FROM
+    (the GEMM stores whole 64-row tiles)."""
+    pat = re.compile(r"(?m)^(?P<i> *)(?P<n>%v?logit_size) = index\.scale (?P<sp>%spans|%rows), %logit_bytes : index, offset -> offset$")
+    n = [0]
+    def sub(m):
+        n[0] += 1; k = n[0]; i, sp = m.group("i"), m.group("sp")
+        return (f"{i}%lg{k}_from = index.constant {gen_head_gemm.from_spans()} : index\n{i}%lg{k}_big = index.cmp ugt, {sp}, %lg{k}_from : index\n"
+                f"{i}%lg{k}_c63 = index.constant 63 : index\n{i}%lg{k}_c64 = index.constant 64 : index\n"
+                f"{i}%lg{k}_a = index.add {sp}, %lg{k}_c63 : index\n{i}%lg{k}_b = index.div %lg{k}_a, %lg{k}_c64 : index\n"
+                f"{i}%lg{k}_up = index.mul %lg{k}_b, %lg{k}_c64 : index\n{i}%lg{k}_rows = scf.select %lg{k}_big, %lg{k}_up, {sp} : index\n"
+                f"{i}{m.group('n')} = index.scale %lg{k}_rows, %logit_bytes : index, offset -> offset")
+    out = pat.sub(sub, program)
+    assert n[0] >= 2, f"HEAD_GEMM_FROM: {n[0]} logits allocations found"
     return out
 
 
@@ -8426,7 +8467,9 @@ if __name__ == "__main__":
         # ACT_Q8: the int8 matvec streams weights once per 16 tokens, so the GEMM takes over later (SPEC_MM_FROM).
         MTP_ONLY_Q8 = bool(MBLK_PREP or (PHEAD_ROWS and src_fmt(head_name) == "bf16")) and not TRUNK_Q8
         mm_from = int(os.environ.get("SPEC_MM_FROM", "17" if USED_MVQ and not MTP_ONLY_Q8 else "5"))
-        program = "\n".join(spec) if os.environ.get("SPEC_EXACT") == "1" else gen_draft.small_gemm("\n".join(spec), mm_from)
+        program = "\n".join(spec) if os.environ.get("SPEC_EXACT") == "1" else gen_draft.small_gemm("\n".join(spec), mm_from, m32=(sorted(f"g_gemm_{f}_{m}" for f, ms in USED_GEMM.items() for m in ms
+                                                           if ":" not in f and f not in GEMM_HELPER and m in ("store", "swiglu"))
+                                                    if os.environ.get("GEMM_M32", "0") not in ("", "0", "false", "no") else ()))
         # The drafter's catch-up (warm) program only feeds proposals, never the output, so it takes the GEMM from
         # DRAFT_MM_FROM tokens (4 drafting streams commit ~10 tokens per step: DFlash's 33280-wide fc on the f32 4-token
         # matvec re-read its weights per 4 tokens; Muse-Glimmer c4 epoch 161.5 -> 157.6 ms). Proposals keep the int8
@@ -8480,7 +8523,14 @@ if __name__ == "__main__":
                    quant_wiring_per_program(program) if os.environ.get("ACT_Q8_PER_PROGRAM", "0") == "1" else quant_wiring(program))
         if head_fmt in IQ_FMTS:
             COMMON += "".join(head_mv(tg, head_fmt, iq=True) for tg in (1, 4, 8, 16))
-            program = head_wiring(program)
+            _hg = gen_head_gemm.from_spans() > 0
+            if _hg:
+                assert gen_head_gemm.usable(V, H, head_fmt), f"HEAD_GEMM_FROM: a {head_fmt} head of {V} rows x {H} has no GEMM path"
+                USED_GEMM.setdefault(head_fmt, set()).add("store")
+                COMMON += gen_head_gemm.kernels(V, H)
+            program = head_wiring(program, head_fmt if _hg else None)
+            if _hg:
+                program = head_gemm_alloc(program)
         if spec_kernels and "phead" in gfacts and (head_fmt in IQ_FMTS or PH_ONLY):   # the proposals' head: the Q4_0 copy's variants
             _rows = PHEAD_ROWS[2] if PHEAD_ROWS else V   # a reduced draft vocabulary has fewer rows
             _V, _CH = V, CHUNKS

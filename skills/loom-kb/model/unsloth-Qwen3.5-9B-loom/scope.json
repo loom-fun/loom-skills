@@ -18,6 +18,30 @@
     "exec.context_cap": 40960
    },
    "evidence": "gfx1150 laptop (HX 375, 32 GB, GTT 15.08 GiB), hrx-loom 0.2.0, 2026-11-18: the native 262144 is refused at registration under --memory_bytes=14e9 (code 8, cannot address one model context); test_9070xt.py --memory-bytes 14000000000 --state-slab-bytes none (preload): 40960 registers, completes a 40832-token request on a fresh server and then answers correctly; 41984 completes but the next answer is garbled, 43008 and 45056 drop the connection (the qwen35 over-budget failure of device/rdna4/gfx1201-16gb/long-context.md). Measurements: fleet/devices/gfx1150.json"
+  },
+  {
+   "set": {
+    "draft.gate.occ_min": 5,
+    "draft.gate.slots": 72,
+    "draft.gate.fill": true,
+    "decode.head.gemm_from": 16,
+    "prefill.gemm.pf64": true,
+    "prefill.gemm.m32": true,
+    "draft.gate.warm_skip": true,
+    "draft.gate.max_sessions": 64
+   },
+   "evidence": "Radeon AI PRO R9700 (DevLab runner), hrx-loom 0.3.0, 2026-12-16, rows 64, c4_steady aggregate tokens/s, live card -> this build: c16 913 -> 913, c32 1186 -> 1500, c48 1348 -> 1683, c64 1662 -> 2048 (live card undrafted at rows 64) and c1..c8 unchanged (149, 255, 320, 410, 404, 476, 546, 606); the live card fails above 16 drafted streams (out of memory), so the gate (5+ spans verify anchors only) is what lets rows 64 serve. Head GEMM, 32-row and prefetch GEMMs: c24 738 -> 1233, c32 920 -> 1500 (rounds 3-9, same runner). Final build: ktest 110/110, quick gates PASS, 24-stream consistency PASS, c64 profile GEMM 51 percent, GDN recurrence 31 percent."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "exec.rows": 64
+   },
+   "evidence": "R9700 DevLab, 2026-12-16: the live preset (rows 4) serves 4 streams; rows 64 with the gate serves 64 streams at 2048 tok/s aggregate (c64) with the quick gates passing; the card memory_bytes 32e9 holds rows 64 at 262144 context."
   }
  ]
 }
