@@ -27,6 +27,7 @@ PROPOSE_FIRST, PROPOSE_LEVELS, DRAFT_KIND = 1664, 1668, 1672
 # the shape index + 1 at GATE_FLAG; GATE_TABLE[s] holds the index + 1 of the packing shape with s tokens in s spans.
 GATE_FLAG, GATE_TABLE, GATE_SLOTS = 1676, 1700, 32
 OCC_MIN, CTX_MAX = 2, 0
+WARM_OCC_SKIP = False
 # Warm skip past the context gate (DRAFT_WARM_CTX_SKIP=1, choice draft.warm.ctx_skip; needs a context gate): an epoch whose
 # spans ALL start at or past ctx_max runs no drafter catch-up stage. No span there drafts again (positions only grow and
 # drafting needs every span below ctx_max), and a proposal at p < ctx_max reads drafter K/V of positions < p only, so the
@@ -51,7 +52,7 @@ def set_gates(cfg):
     written by tune.py) and defaults to occupancy 2 / no context limit. 0 turns a gate off. Occupancy: epochs with >= occ_min
     streams verify anchors only. Context: an epoch with any span at causal position >= ctx_max does too (long-context
     verification costs depth + 1 attention passes per span, which low acceptance does not repay)."""
-    global OCC_MIN, CTX_MAX, WARM_CTX_SKIP, OCC_DEPTH, GATE_SLOTS
+    global OCC_MIN, CTX_MAX, WARM_CTX_SKIP, OCC_DEPTH, GATE_SLOTS, WARM_OCC_SKIP
     d = cfg.get("drafter") or {}
     # SPEC_GATE_SLOTS (choice draft.gate.slots): the gate tables' slot count, 32 (the control-state bytes up to GATE2_TABLE) or 64
     # (up to RED_PROPOSE_FIRST: the reduced-depth table, SPEC_OCC_DEPTH, does not fit beside it)
@@ -61,6 +62,10 @@ def set_gates(cfg):
     CTX_MAX = int(os.environ["SPEC_CTX_MAX"] or 0) if "SPEC_CTX_MAX" in os.environ else int(d.get("ctx_max", 0) or 0)
     WARM_CTX_SKIP = bool(CTX_MAX) and os.environ.get("DRAFT_WARM_CTX_SKIP", "0") == "1"
     OCC_DEPTH = int(os.environ.get("SPEC_OCC_DEPTH", "0") or 0) if OCC_MIN else 0
+    # SPEC_WARM_OCC_SKIP=1 (choice draft.gate.warm_skip): an epoch the occupancy gate cut to its anchors runs no drafter catch-up
+    # (warm) stage: the gated epoch costs what an undrafted one does. The drafter's cache then misses those positions: a stream
+    # that outlives the burst drafts with lower acceptance; the verified output is unchanged.
+    WARM_OCC_SKIP = bool(OCC_MIN) and not CTX_MAX and os.environ.get("SPEC_WARM_OCC_SKIP", "0") == "1"
     assert 0 <= OCC_DEPTH <= 6, f"SPEC_OCC_DEPTH={OCC_DEPTH}: 0..6"
     assert not (GATE_SLOTS > 32 and OCC_DEPTH), "SPEC_GATE_SLOTS=64 leaves no room for the reduced-depth table (SPEC_OCC_DEPTH)"
 
@@ -566,6 +571,9 @@ def patch_control(text, cfg, draft):
   %warm_needed = scalar.cmpi eq, %skip_word, %c0 : i32
   %warm_on = scalar.andi %drafting, %warm_needed : i1
 """
+            warm_flag = "warm_on"
+        elif WARM_OCC_SKIP:   # an occupancy-gated epoch runs no drafter catch-up (set_gates: needs OCC_MIN, no context gate)
+            gate_epoch += "  %warm_on = scalar.andi %drafting, %ungated : i1\n"
             warm_flag = "warm_on"
     dflash = draft["kind"] in ("dflash", "ngram")   # stage signatures: no MTP carry
     red_pick, propose_base = "", "propose_first"

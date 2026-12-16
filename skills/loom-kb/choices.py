@@ -1161,6 +1161,11 @@ CHOICE("draft.gate.occ_min", "int", None, "SPEC_OCC_MIN", kernels=[], rows=ROWS_
        doc="The occupancy gate's threshold (draft/build_draft.py OCC_MIN): an epoch whose spans are all speculative and number at least "
            "this verifies the anchors only (the plain decode shape). None: the package's llm_config drafter.occ_min (tune.py's choice, "
            "default 2; 0 = gate off). A model whose drafter pays below N streams and loses above sets N.")
+CHOICE("draft.gate.warm_skip", "bool", False, "SPEC_WARM_OCC_SKIP", kernels=[], rows=ROWS_STREAMS, enc=("1", "0"),
+       doc="With the occupancy gate (and no context gate): an epoch the gate cut to its anchors runs no drafter catch-up (warm) stage "
+           "(draft/build_draft.py WARM_OCC_SKIP), so a gated epoch costs what an undrafted one does (Qwen3.5-9B, 64 streams: the warm "
+           "stage and the drafter's attention were 24 of 63 ms). The drafter's cache misses those positions: a stream that outlives the "
+           "burst drafts at a lower acceptance; verified output is unchanged. Control glue only (control.loom).")
 CHOICE("draft.gate.slots", "int", 32, "SPEC_GATE_SLOTS", kernels=[], rows=ROWS_STREAMS, generator_defaults=("32",),
        doc="Slots of the occupancy gate's shape tables (build_draft.py GATE_SLOTS): 32, or 64 for a preset that serves up to 64 live "
            "sequences (an epoch with that many live spans or more takes the ungated full-depth drafted shape). 64 does not fit beside "
