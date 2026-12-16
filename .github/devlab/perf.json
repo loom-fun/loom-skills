@@ -1,69 +1,38 @@
 {
- "_comment": "Qwen3.5-9B Q4_K_M on the R9700, 4-64 streams, round 2: run 49567851923 showed loom-serve growing past rows 4 by a second 11.3 GB block (RESOURCE_EXHAUSTED at 8+ drafted / 64 undrafted streams). Rows preallocated: r64 (rows/max_sessions 64, queue 128, drafted), r64nd (same, draft_depth 0), r32 (rows/max_sessions 32, queue 64: the qwen4exp cap); llama.cpp np16 retried; consistency at 33/64; profile at 64/16.",
+ "_comment": "Qwen3.5-9B Q4_K_M personal card jeremyfowers/unsloth-Qwen3.5-9B-loom at 2b4c038a (programs sha256 a9abec08...): the card's full evidence set on the R9700 (chat-r9700 preset served, require_preset_r9700) plus 8-64 stream rows and consistency at 33/64 streams. Round 2: gates and consistency only, after pinning tokenizers<1 in the tools venv (tokenizers 1.0.0 dropped Tokenizer.encode and broke every gate in round 1).",
  "runner": "r9700",
  "memory_bytes": 34000000000,
  "llama_spec": "matched",
- "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
- "kit": null,
- "llamacpp": "b1397",
- "llamacpp_vulkan": "b12973",
  "jobs": [
   {
-   "name": "q35-9b-r9700-cN-rows",
-   "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
+   "name": "q35-9b-personal-card-gates",
+   "repeat_rows": 3,
+   "card": "jeremyfowers/unsloth-Qwen3.5-9B-loom@2b4c038a188af49812939b7e5a899dfe0845adf0",
    "kit": null,
-   "llamacpp": "b1397",
+   "llamacpp": "b1375",
+   "llamacpp_vulkan": "b12211",
    "memory_bytes_r9700": 32000000000,
    "variants": [
     {
-     "name": "r64",
-     "execution": {
-      "rows": 64,
-      "max_sessions": 64,
-      "pending_requests": 128
-     }
+     "name": "card"
     },
     {
-     "name": "r64nd",
+     "name": "nodraft",
      "execution": {
-      "rows": 64,
-      "max_sessions": 64,
-      "pending_requests": 128,
       "draft_depth": 0
-     }
-    },
-    {
-     "name": "r32",
-     "execution": {
-      "rows": 32,
-      "max_sessions": 32,
-      "pending_requests": 64
      }
     }
    ],
    "steps": [
-    "smoke:r64",
-    "perf:r64:1",
-    "c4:r64:4",
-    "c4:r64:8",
-    "c4:r64:16",
-    "c4:r64:32",
-    "c4:r64:64",
-    "c4:r64nd:4",
-    "c4:r64nd:8",
-    "c4:r64nd:16",
-    "c4:r64nd:32",
-    "c4:r64nd:64",
-    "c4:r32:32",
-    "c4:r32:64",
-    "llamac4@rocm.np16",
-    "llamac4@rocm.np16.nodraft",
-    "consistency:r64:1:64",
-    "consistency:r64:1:33",
-    "consistency:r64nd:1:64",
-    "consistency:r32:1:64",
-    "profile:r64nd:c64,c16"
-   ]
+    "gates:card:dev",
+    "consistency:card:1:33",
+    "consistency:card:1:64"
+   ],
+   "require_preset_r9700": true
   }
- ]
+ ],
+ "card": "jeremyfowers/unsloth-Qwen3.5-9B-loom@2b4c038a188af49812939b7e5a899dfe0845adf0",
+ "kit": null,
+ "llamacpp": "b1375",
+ "llamacpp_vulkan": "b12211"
 }
