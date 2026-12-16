@@ -1167,9 +1167,14 @@ CHOICE("draft.gate.warm_skip", "bool", False, "SPEC_WARM_OCC_SKIP", kernels=[], 
            "stage and the drafter's attention were 24 of 63 ms). The drafter's cache misses those positions: a stream that outlives the "
            "burst drafts at a lower acceptance; verified output is unchanged. Control glue only (control.loom).")
 CHOICE("draft.gate.slots", "int", 32, "SPEC_GATE_SLOTS", kernels=[], rows=ROWS_STREAMS, generator_defaults=("32",),
-       doc="Slots of the occupancy gate's shape tables (build_draft.py GATE_SLOTS): 32, or 64 for a preset that serves up to 64 live "
-           "sequences (an epoch with that many live spans or more takes the ungated full-depth drafted shape). 64 does not fit beside "
-           "draft.gate.occ_depth. Needs draft.gate.max_sessions <= slots.")
+       doc="Slots of the occupancy gate's shape tables (build_draft.py GATE_SLOTS): 32 to 87 (the control-state bytes before the sampling "
+           "records). A table of N slots gates epochs of at most N - 1 spans; an epoch with more live spans takes the ungated full-depth "
+           "drafted shape. A preset that serves 64 live sequences needs 65 or more. More than 32 does not fit beside "
+           "draft.gate.occ_depth. Needs draft.gate.max_sessions < slots.")
+CHOICE("draft.gate.fill", "bool", False, "SPEC_GATE_FILL", kernels=[], rows=ROWS_STREAMS, enc=("1", "0"),
+       doc="The occupancy gate's table also maps the span counts between the previous power of two and T to the (T tokens, T spans) "
+           "shape (build_draft.py GATE_FILL), so 12 spans take the 16-wide plain decode shape; without it only the exact shape sizes "
+           "(8, 16, 32) are gated and 12, 24, 48 run the ungated drafted epoch (Qwen3.5-9B R9700: 828 vs 1348 tok/s at 48 streams).")
 CHOICE("draft.propose.head", "str", "q4_0", "PROPOSE_HEAD", doc="q4_0: the proposals' head pass reads a load-time Q4_0 copy of the "
        "target's head (off: the head itself; q6_k: with PROPOSE_HEAD_ROWS the subset's rows stay Q6_K).", **_SP)
 CHOICE("draft.mtp.conf_stop", "str", None, "MTP_CONF", kernels=["g_mtp_conf", "g_mtp_advance_c", "g_moe_route_dl", "g_moe_*_dl"],

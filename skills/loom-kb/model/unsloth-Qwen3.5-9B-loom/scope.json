@@ -22,7 +22,8 @@
   {
    "set": {
     "draft.gate.occ_min": 8,
-    "draft.gate.slots": 64,
+    "draft.gate.slots": 72,
+    "draft.gate.fill": true,
     "draft.gate.warm_skip": true,
     "draft.gate.max_sessions": 64
    },

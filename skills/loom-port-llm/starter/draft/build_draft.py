@@ -28,6 +28,7 @@ PROPOSE_FIRST, PROPOSE_LEVELS, DRAFT_KIND = 1664, 1668, 1672
 GATE_FLAG, GATE_TABLE, GATE_SLOTS = 1676, 1700, 32
 OCC_MIN, CTX_MAX = 2, 0
 WARM_OCC_SKIP = False
+GATE_FILL = False
 # Warm skip past the context gate (DRAFT_WARM_CTX_SKIP=1, choice draft.warm.ctx_skip; needs a context gate): an epoch whose
 # spans ALL start at or past ctx_max runs no drafter catch-up stage. No span there drafts again (positions only grow and
 # drafting needs every span below ctx_max), and a proposal at p < ctx_max reads drafter K/V of positions < p only, so the
@@ -52,12 +53,15 @@ def set_gates(cfg):
     written by tune.py) and defaults to occupancy 2 / no context limit. 0 turns a gate off. Occupancy: epochs with >= occ_min
     streams verify anchors only. Context: an epoch with any span at causal position >= ctx_max does too (long-context
     verification costs depth + 1 attention passes per span, which low acceptance does not repay)."""
-    global OCC_MIN, CTX_MAX, WARM_CTX_SKIP, OCC_DEPTH, GATE_SLOTS, WARM_OCC_SKIP
+    global OCC_MIN, CTX_MAX, WARM_CTX_SKIP, OCC_DEPTH, GATE_SLOTS, WARM_OCC_SKIP, GATE_FILL
     d = cfg.get("drafter") or {}
-    # SPEC_GATE_SLOTS (choice draft.gate.slots): the gate tables' slot count, 32 (the control-state bytes up to GATE2_TABLE) or 64
-    # (up to RED_PROPOSE_FIRST: the reduced-depth table, SPEC_OCC_DEPTH, does not fit beside it)
+    # SPEC_GATE_SLOTS (choice draft.gate.slots): the gate tables' slot count: 32 (the control-state bytes up to GATE2_TABLE) or more
+    # (up to the sampling records at 2048: the reduced-depth table, SPEC_OCC_DEPTH, does not fit beside it); a table of N slots gates
+    # epochs of at most N - 1 spans. SPEC_GATE_FILL=1 (choice draft.gate.fill): the (T, T) packing shape's entry also covers the span
+    # counts between the previous power of two and T (24 spans take the (32, 32) shape), not only T itself.
     GATE_SLOTS = int(os.environ.get("SPEC_GATE_SLOTS", "32") or 32)
-    assert GATE_SLOTS in (32, 64), f"SPEC_GATE_SLOTS={GATE_SLOTS}: 32 or 64"
+    assert 32 <= GATE_SLOTS <= 87, f"SPEC_GATE_SLOTS={GATE_SLOTS}: 32..87 (GATE_TABLE + 4 slots must end by the sampling records)"
+    GATE_FILL = os.environ.get("SPEC_GATE_FILL", "0") == "1"
     OCC_MIN = int(os.environ["SPEC_OCC_MIN"] or 0) if "SPEC_OCC_MIN" in os.environ else int(d.get("occ_min", 2) or 0)
     CTX_MAX = int(os.environ["SPEC_CTX_MAX"] or 0) if "SPEC_CTX_MAX" in os.environ else int(d.get("ctx_max", 0) or 0)
     WARM_CTX_SKIP = bool(CTX_MAX) and os.environ.get("DRAFT_WARM_CTX_SKIP", "0") == "1"
@@ -67,7 +71,7 @@ def set_gates(cfg):
     # that outlives the burst drafts with lower acceptance; the verified output is unchanged.
     WARM_OCC_SKIP = bool(OCC_MIN) and not CTX_MAX and os.environ.get("SPEC_WARM_OCC_SKIP", "0") == "1"
     assert 0 <= OCC_DEPTH <= 6, f"SPEC_OCC_DEPTH={OCC_DEPTH}: 0..6"
-    assert not (GATE_SLOTS > 32 and OCC_DEPTH), "SPEC_GATE_SLOTS=64 leaves no room for the reduced-depth table (SPEC_OCC_DEPTH)"
+    assert not (GATE_SLOTS > 32 and OCC_DEPTH), "SPEC_GATE_SLOTS > 32 leaves no room for the reduced-depth table (SPEC_OCC_DEPTH)"
 
 
 def _sub(text, old, new, count=1):
@@ -124,6 +128,19 @@ def patch_prepare(text, draft, cfg):
     set_gates(cfg)
     gate_fill = ""
     if OCC_MIN or CTX_MAX:   # shape index + 1 of the (s tokens, s spans) packing, for the occupancy gate
+        gate_range = ""
+        if GATE_FILL:   # the span counts in (T / 2, T) take the same shape (a power-of-two shape list: runtime packing)
+            gate_range = f"""        %gfill_one = scalar.constant 1 : i64
+        %gfill_half = scalar.shrui %spans, %gfill_one : i64
+        %gfill_lo64 = scalar.addi %gfill_half, %gfill_one : i64
+        %gfill_lo = index.cast %gfill_lo64 : i64 to index
+        %gfill_step = index.constant 1 : index
+        %gfill_hi = index.add %gate_slot, %gfill_step : index
+        scf.for %gfs = [%gfill_lo to %gfill_hi step %gfill_step] {{
+          %gfs_b = index.assume %gfs [lt(%gfs, {GATE_SLOTS})] : index
+          view.store %gate_tag, %gate_view[%gfs_b] : i32, view<{GATE_SLOTS}xi32>
+        }}
+"""
         gate_fill = f"""      %same_shape = scalar.cmpi eq, %tokens, %spans : i64
       %gate_slots = scalar.constant {GATE_SLOTS} : i64
       %few_spans = scalar.cmpi ult, %spans, %gate_slots : i64
@@ -149,7 +166,7 @@ def patch_prepare(text, draft, cfg):
         %gv_high = scalar.shli %gvstage, %gate_shift : i32
         %gate_tag = scalar.ori %gate_idx1, %gv_high : i32
         view.store %gate_tag, %gate_view[%gate_slot] : i32, view<{GATE_SLOTS}xi32>
-      }}
+{gate_range}      }}
 """
         if OCC_DEPTH:
             gate_fill += f"""      %d2_mul = scalar.constant {OCC_DEPTH + 1} : i64
@@ -869,7 +886,7 @@ def card_execution(execution, draft):
     # SPEC_MAX_SESSIONS (choice draft.gate.max_sessions): at most N live sequences, 2N more held in loom-serve's queue
     cap = int(os.environ.get("SPEC_MAX_SESSIONS", "0") or 0)
     if cap > 0:
-        assert cap <= GATE_SLOTS, f"SPEC_MAX_SESSIONS {cap} > the occupancy gate's {GATE_SLOTS} slots"
+        assert cap < GATE_SLOTS, f"SPEC_MAX_SESSIONS {cap} is not below the occupancy gate's {GATE_SLOTS} slots"
         execution["max_sessions"] = cap
         execution["pending_requests"] = 2 * cap
     return execution

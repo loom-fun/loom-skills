@@ -1,11 +1,11 @@
 {
- "_comment": "Qwen3.5-9B R9700 concurrency round 4: the occupancy gate at 5/6/8 spans with the drafter catch-up skipped in gated epochs, vs the undrafted rows-64 preset.",
+ "_comment": "Qwen3.5-9B R9700 concurrency round 5: occupancy gate with a 72-slot table filled for every span count (draft.gate.fill), threshold 8 and 6, vs the undrafted rows-64 preset.",
  "runner": "r9700",
  "memory_bytes": 34000000000,
  "llama_spec": "matched",
  "jobs": [
   {
-   "name": "q9-r9700-conc-r4",
+   "name": "q9-r9700-conc-r5",
    "runner": "r9700",
    "memory_bytes_r9700": 32000000000,
    "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
@@ -25,7 +25,7 @@
      }
     },
     {
-     "name": "w8",
+     "name": "f8",
      "build": {},
      "cap_pool": 262144,
      "execution": {
@@ -35,21 +35,9 @@
      }
     },
     {
-     "name": "w6",
+     "name": "f6",
      "build": {
       "SPEC_OCC_MIN": "6"
-     },
-     "cap_pool": 262144,
-     "execution": {
-      "rows": 64,
-      "max_sessions": 64,
-      "pending_requests": 128
-     }
-    },
-    {
-     "name": "w5",
-     "build": {
-      "SPEC_OCC_MIN": "5"
      },
      "cap_pool": 262144,
      "execution": {
@@ -60,34 +48,33 @@
     }
    ],
    "steps": [
-    "c4:w8:1",
-    "c4:w8:2",
-    "c4:w8:4",
-    "c4:w8:6",
-    "c4:w8:8",
-    "c4:w8:12",
-    "c4:w8:16",
-    "c4:w8:24",
-    "c4:w8:32",
-    "c4:w8:48",
-    "c4:w8:64",
-    "c4:w6:4",
-    "c4:w6:5",
-    "c4:w6:6",
-    "c4:w6:7",
-    "c4:w6:8",
-    "c4:w5:4",
-    "c4:w5:5",
-    "c4:w5:6",
-    "c4:nd262:1",
-    "c4:nd262:2",
-    "c4:nd262:4",
-    "c4:nd262:6",
-    "c4:nd262:12",
-    "c4:nd262:24",
-    "c4:nd262:48",
-    "smoke:w8",
-    "profile:w8:c64"
+    "c4:f8:1",
+    "c4:f8:2",
+    "c4:f8:4",
+    "c4:f8:5",
+    "c4:f8:6",
+    "c4:f8:7",
+    "c4:f8:8",
+    "c4:f8:12",
+    "c4:f8:16",
+    "c4:f8:24",
+    "c4:f8:32",
+    "c4:f8:48",
+    "c4:f8:64",
+    "c4:f6:4",
+    "c4:f6:5",
+    "c4:f6:6",
+    "c4:f6:7",
+    "c4:f6:8",
+    "c4:f6:12",
+    "c4:f6:24",
+    "c4:f6:48",
+    "c4:f6:64",
+    "c4:nd262:5",
+    "c4:nd262:7",
+    "c4:nd262:8",
+    "smoke:f8",
+    "profile:f8:c64"
    ]
   }
  ],
