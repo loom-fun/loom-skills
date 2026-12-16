@@ -279,6 +279,11 @@ CHOICE("decode.mv.head_chunk", "int", 16, "MV_CHUNK", kernels=["g_head_mv*"], ro
        doc="Chunks of the int8 head matvec (8 measured no faster).")
 CHOICE("decode.head.butterfly_perm", "bool", True, "HEAD_BFLY_PERM", kernels=["g_head_mv*"], rows=ROWS_DECODE + ROWS_STREAMS,
        doc="Butterfly permutation in the head matvec.")
+CHOICE("decode.head.gemm_from", "int", 0, "HEAD_GEMM_FROM", kernels=["g_head_gather16", "g_head_chunk", "g_gemm_*_store*"], rows=ROWS_STREAMS,
+       doc="An epoch with more than N selected spans takes the output head as one WMMA GEMM (gen_head_gemm.py: gather the spans' rows to the f16 "
+           "operand, the trunk's 64x64 GEMM into the logits, per-chunk partials) instead of a pass of the 16-span int8 matvec per 16 spans: the "
+           "Q6_K head is read once instead of ceil(spans / 16) times. 0: off. The activations are f16, not int8, so a near-tie can differ from "
+           "the matvec's (the trunk's GEMM / matvec switch at 17 tokens does the same). Needs a vocabulary a multiple of 128 up to 262144.")
 CHOICE("decode.head.wave_rows", "int", 0, "HEAD_WAVE_ROWS", kernels=["g_head_mv*"], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="minicpmv47-opt",
        doc="f32-activation head with a one-wave row (hidden <= 1024): N waves per 128-row chunk, wave w the rows w, w + N, ... "
            "(gen_llm.head_wave_body; same row arithmetic, argmax ties to the lower row as before); 0: one wave loops over the chunk.")

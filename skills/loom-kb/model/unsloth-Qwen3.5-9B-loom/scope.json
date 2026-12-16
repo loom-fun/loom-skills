@@ -24,6 +24,7 @@
     "draft.gate.occ_min": 5,
     "draft.gate.slots": 72,
     "draft.gate.fill": true,
+    "decode.head.gemm_from": 16,
     "draft.gate.warm_skip": true,
     "draft.gate.max_sessions": 64
    },
