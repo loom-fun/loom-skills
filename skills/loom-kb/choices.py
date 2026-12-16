@@ -379,6 +379,14 @@ CHOICE("decode.mv.pair_proj", "str", "qg", "PAIR_PROJ", kernels=["g_mv*_pair"], 
 # Prefill: GEMMs, attention, row scales
 # ======================================================================================================================
 _PG = dict(kernels=["g_gemm_*"], rows=ROWS_PREFILL)
+CHOICE("prefill.gemm.pf64", "bool", False, "GEMM_PF", kernels=["g_gemm_*_store", "g_gemm_*_swiglu", "g_gemm_*_acc"], rows=ROWS_STREAMS,
+       doc="The 64-row GEMM (the kernel of 17..127-token epochs: speculative verification, concurrent decode) carries the next k step's weight and "
+           "activation loads in registers while it runs the current step's MMAs (gen_gemm.gemm, the scheme of the 128-row kernel). Same arithmetic "
+           "(outputs bit-identical).")
+CHOICE("prefill.gemm.m32", "bool", False, "GEMM_M32", kernels=["g_gemm_*_store_m32*", "g_gemm_*_swiglu_m32*"], rows=ROWS_STREAMS,
+       doc="A 32-row GEMM tile (_m32: 8 waves of 16 rows x 16 columns) for epochs of 17..32 tokens, which the 64-row tile pads to 64 rows and "
+           "spends half its WMMA work on (draft/gen_draft.small_gemm: such an epoch pads to 32 rows and launches the twin). Same arithmetic "
+           "(outputs bit-identical).")
 CHOICE("prefill.gemm.m256", "bool", True, "GEMM_M256", doc="256-row GEMM kernels (_m256) beside the 64/128-row ones.", **_PG)
 CHOICE("prefill.gemm.m128_min_rows", "int", 128, "GEMM_M128_MIN", from_pr="minicpmv47-r2-vision",
        doc="Fewest epoch rows that take the 128- / 256-row GEMM tiles (below: the 64-row kernel). A short epoch (an image prompt "

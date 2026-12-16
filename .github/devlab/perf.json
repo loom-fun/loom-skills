@@ -1,11 +1,11 @@
 {
- "_comment": "Qwen3.5-9B R9700 concurrency round 8: the 64-row GEMM with the next step's loads carried in registers (GEMM_PF) vs round 7's build.",
+ "_comment": "Qwen3.5-9B R9700 concurrency round 9: the 32-row GEMM tile for 17..32-token epochs (GEMM_M32) with and without the register-prefetch 64-row GEMM (GEMM_PF).",
  "runner": "r9700",
  "memory_bytes": 34000000000,
  "llama_spec": "matched",
  "jobs": [
   {
-   "name": "q9-r9700-conc-r8",
+   "name": "q9-r9700-conc-r9",
    "runner": "r9700",
    "memory_bytes_r9700": 32000000000,
    "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
@@ -13,16 +13,6 @@
    "llamacpp": "b1375",
    "llamacpp_vulkan": "b12211",
    "variants": [
-    {
-     "name": "h1",
-     "build": {},
-     "cap_pool": 262144,
-     "execution": {
-      "rows": 64,
-      "max_sessions": 64,
-      "pending_requests": 128
-     }
-    },
     {
      "name": "p1",
      "build": {
@@ -34,22 +24,48 @@
       "max_sessions": 64,
       "pending_requests": 128
      }
+    },
+    {
+     "name": "pm",
+     "build": {
+      "GEMM_PF": "1",
+      "GEMM_M32": "1"
+     },
+     "cap_pool": 262144,
+     "execution": {
+      "rows": 64,
+      "max_sessions": 64,
+      "pending_requests": 128
+     }
+    },
+    {
+     "name": "m1",
+     "build": {
+      "GEMM_M32": "1"
+     },
+     "cap_pool": 262144,
+     "execution": {
+      "rows": 64,
+      "max_sessions": 64,
+      "pending_requests": 128
+     }
     }
    ],
    "steps": [
-    "smoke:p1",
-    "c4:p1:4",
-    "c4:p1:17",
+    "smoke:pm",
+    "c4:pm:17",
+    "c4:pm:20",
+    "c4:pm:24",
+    "c4:pm:28",
+    "c4:pm:32",
+    "c4:pm:48",
+    "c4:pm:64",
+    "c4:m1:20",
+    "c4:m1:32",
     "c4:p1:20",
-    "c4:p1:24",
     "c4:p1:32",
-    "c4:p1:48",
-    "c4:p1:64",
-    "c4:h1:24",
-    "c4:h1:32",
-    "c4:h1:64",
-    "profile:p1:c32,c64",
-    "ktest:p1"
+    "profile:pm:c32",
+    "ktest:pm"
    ]
   }
  ],
