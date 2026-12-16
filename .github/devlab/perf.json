@@ -1,11 +1,11 @@
 {
- "_comment": "Qwen3.5-9B R9700 concurrency round 9: the 32-row GEMM tile for 17..32-token epochs (GEMM_M32) with and without the register-prefetch 64-row GEMM (GEMM_PF).",
+ "_comment": "Qwen3.5-9B R9700 concurrency round 10: the scope-driven build (gate 5, head GEMM, 32-row and prefetch GEMMs) full sweep, and draft depth 2 / 1 at 1-8 streams.",
  "runner": "r9700",
  "memory_bytes": 34000000000,
  "llama_spec": "matched",
  "jobs": [
   {
-   "name": "q9-r9700-conc-r9",
+   "name": "q9-r9700-conc-r10",
    "runner": "r9700",
    "memory_bytes_r9700": 32000000000,
    "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
@@ -14,10 +14,8 @@
    "llamacpp_vulkan": "b12211",
    "variants": [
     {
-     "name": "p1",
-     "build": {
-      "GEMM_PF": "1"
-     },
+     "name": "f1",
+     "build": {},
      "cap_pool": 262144,
      "execution": {
       "rows": 64,
@@ -26,46 +24,58 @@
      }
     },
     {
-     "name": "pm",
-     "build": {
-      "GEMM_PF": "1",
-      "GEMM_M32": "1"
-     },
+     "name": "d2",
+     "build": {},
      "cap_pool": 262144,
      "execution": {
       "rows": 64,
       "max_sessions": 64,
-      "pending_requests": 128
+      "pending_requests": 128,
+      "draft_depth": 2
      }
     },
     {
-     "name": "m1",
+     "name": "d1",
      "build": {
-      "GEMM_M32": "1"
+      "SPEC_OCC_MIN": "9"
      },
      "cap_pool": 262144,
      "execution": {
       "rows": 64,
       "max_sessions": 64,
-      "pending_requests": 128
+      "pending_requests": 128,
+      "draft_depth": 1
      }
     }
    ],
    "steps": [
-    "smoke:pm",
-    "c4:pm:17",
-    "c4:pm:20",
-    "c4:pm:24",
-    "c4:pm:28",
-    "c4:pm:32",
-    "c4:pm:48",
-    "c4:pm:64",
-    "c4:m1:20",
-    "c4:m1:32",
-    "c4:p1:20",
-    "c4:p1:32",
-    "profile:pm:c32",
-    "ktest:pm"
+    "smoke:f1",
+    "c4:f1:1",
+    "c4:f1:2",
+    "c4:f1:3",
+    "c4:f1:4",
+    "c4:f1:5",
+    "c4:f1:6",
+    "c4:f1:7",
+    "c4:f1:8",
+    "c4:f1:12",
+    "c4:f1:16",
+    "c4:f1:17",
+    "c4:f1:20",
+    "c4:f1:24",
+    "c4:f1:28",
+    "c4:f1:32",
+    "c4:f1:40",
+    "c4:f1:48",
+    "c4:f1:56",
+    "c4:f1:64",
+    "c4:d2:1",
+    "c4:d2:2",
+    "c4:d2:4",
+    "c4:d1:4",
+    "c4:d1:5",
+    "c4:d1:6",
+    "c4:d1:8"
    ]
   }
  ],
