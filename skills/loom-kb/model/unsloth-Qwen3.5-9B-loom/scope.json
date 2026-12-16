@@ -21,7 +21,7 @@
   },
   {
    "set": {
-    "draft.gate.occ_min": 8,
+    "draft.gate.occ_min": 5,
     "draft.gate.slots": 72,
     "draft.gate.fill": true,
     "draft.gate.warm_skip": true,
