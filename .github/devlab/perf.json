@@ -1,11 +1,11 @@
 {
- "_comment": "Qwen3.5-9B R9700 concurrency baseline: the live card at 4/16/32/64 streams: as shipped, capped at 32 live, undrafted at 64.",
+ "_comment": "Qwen3.5-9B R9700 concurrency round 2: memory fit (pool capacity, rows, drafted vs undrafted) and a profile of 16/32 undrafted streams.",
  "runner": "r9700",
  "memory_bytes": 34000000000,
  "llama_spec": "matched",
  "jobs": [
   {
-   "name": "q9-r9700-conc-base",
+   "name": "q9-r9700-conc-r2",
    "runner": "r9700",
    "memory_bytes_r9700": 32000000000,
    "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
@@ -14,45 +14,70 @@
    "llamacpp_vulkan": "b12211",
    "variants": [
     {
-     "name": "live",
+     "name": "nd131",
      "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
-     "cap_pool": 374784,
-     "execution": {}
-    },
-    {
-     "name": "live32",
-     "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
-     "cap_pool": 374784,
+     "cap_pool": 131072,
      "execution": {
-      "max_sessions": 32,
-      "pending_requests": 64
+      "draft_depth": 0,
+      "rows": 64,
+      "max_sessions": 64,
+      "pending_requests": 128
      }
     },
     {
-     "name": "live64nd",
+     "name": "nd196",
      "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
-     "cap_pool": 374784,
+     "cap_pool": 196608,
      "execution": {
       "draft_depth": 0,
+      "rows": 64,
       "max_sessions": 64,
       "pending_requests": 128
+     }
+    },
+    {
+     "name": "nd262",
+     "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
+     "cap_pool": 262144,
+     "execution": {
+      "draft_depth": 0,
+      "rows": 64,
+      "max_sessions": 64,
+      "pending_requests": 128
+     }
+    },
+    {
+     "name": "dr8_131",
+     "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
+     "cap_pool": 131072,
+     "execution": {
+      "rows": 8,
+      "max_sessions": 8,
+      "pending_requests": 16
+     }
+    },
+    {
+     "name": "dr16_131",
+     "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
+     "cap_pool": 131072,
+     "execution": {
+      "rows": 16,
+      "max_sessions": 16,
+      "pending_requests": 32
      }
     }
    ],
    "steps": [
-    "c4:live:4",
-    "c4:live32:4",
-    "c4:live64nd:4",
-    "c4:live:16",
-    "c4:live32:16",
-    "c4:live64nd:16",
-    "c4:live:32",
-    "c4:live32:32",
-    "c4:live64nd:32",
-    "c4:live:64",
-    "c4:live32:64",
-    "c4:live64nd:64",
-    "smoke:live32"
+    "c4:nd131:16",
+    "c4:nd131:32",
+    "c4:nd131:64",
+    "c4:nd196:64",
+    "c4:nd262:64",
+    "c4:dr8_131:8",
+    "c4:dr16_131:16",
+    "c4:dr16_131:8",
+    "profile:nd131:c16,c32",
+    "profile:dr8_131:c8"
    ]
   }
  ],
