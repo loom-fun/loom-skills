@@ -21,7 +21,7 @@ TILE = 64
 
 def from_spans():
     """The span count above which the head is a GEMM (0 = never)."""
-    return int(os.environ.get(ENV, "0") or 0)
+    return int(os.environ.get("HEAD_GEMM_FROM", "0") or 0)
 
 
 def usable(vocab, hidden, fmt):
