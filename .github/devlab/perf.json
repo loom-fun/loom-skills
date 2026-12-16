@@ -1,32 +1,18 @@
 {
- "_comment": "Qwen3.5-9B R9700 concurrency round 7: the head as one WMMA GEMM above 16 spans (decode.head.gemm_from) on top of the gated build, 24-stream consistency, full sweep and a c32/c64 profile.",
+ "_comment": "Qwen3.5-9B R9700 concurrency round 8: the 64-row GEMM with the next step's loads carried in registers (GEMM_PF) vs round 7's build.",
  "runner": "r9700",
  "memory_bytes": 34000000000,
  "llama_spec": "matched",
  "jobs": [
   {
-   "name": "q9-r9700-conc-r7",
+   "name": "q9-r9700-conc-r8",
    "runner": "r9700",
    "memory_bytes_r9700": 32000000000,
    "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
    "kit": null,
-   "env": {
-    "CONSISTENCY_N": "24"
-   },
    "llamacpp": "b1375",
    "llamacpp_vulkan": "b12211",
    "variants": [
-    {
-     "name": "nd262",
-     "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
-     "cap_pool": 262144,
-     "execution": {
-      "draft_depth": 0,
-      "rows": 64,
-      "max_sessions": 64,
-      "pending_requests": 128
-     }
-    },
     {
      "name": "h1",
      "build": {},
@@ -38,9 +24,9 @@
      }
     },
     {
-     "name": "h0",
+     "name": "p1",
      "build": {
-      "HEAD_GEMM_FROM": "0"
+      "GEMM_PF": "1"
      },
      "cap_pool": 262144,
      "execution": {
@@ -51,30 +37,19 @@
     }
    ],
    "steps": [
-    "smoke:h1",
-    "c4:h1:1",
-    "c4:h1:2",
-    "c4:h1:4",
-    "c4:h1:5",
-    "c4:h1:6",
-    "c4:h1:8",
-    "c4:h1:12",
-    "c4:h1:16",
-    "c4:h1:17",
-    "c4:h1:20",
+    "smoke:p1",
+    "c4:p1:4",
+    "c4:p1:17",
+    "c4:p1:20",
+    "c4:p1:24",
+    "c4:p1:32",
+    "c4:p1:48",
+    "c4:p1:64",
     "c4:h1:24",
     "c4:h1:32",
-    "c4:h1:40",
-    "c4:h1:48",
-    "c4:h1:56",
     "c4:h1:64",
-    "c4:h0:24",
-    "c4:h0:32",
-    "c4:h0:48",
-    "c4:h0:64",
-    "profile:h1:c32,c64",
-    "consistency:h1:2",
-    "gates:h1:quick"
+    "profile:p1:c32,c64",
+    "ktest:p1"
    ]
   }
  ],
