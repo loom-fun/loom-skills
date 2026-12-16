@@ -1157,6 +1157,14 @@ CHOICE("draft.gate.max_sessions", "int", 0, "SPEC_MAX_SESSIONS", kernels=[], row
            "pending_requests 2N (loom-serve's queue; its own default is 32, and a burst past it is refused with HTTP 503). The gate tables "
            "(draft/build_draft.py GATE_TABLE, GATE2_TABLE) have GATE_SLOTS slots: an epoch with that many live spans or more takes the "
            "ungated full-depth drafted shape. Card settings only (build_draft.card_execution), no program change. 0: neither key is written.")
+CHOICE("draft.gate.occ_min", "int", None, "SPEC_OCC_MIN", kernels=[], rows=ROWS_STREAMS, dynamic=True,
+       doc="The occupancy gate's threshold (draft/build_draft.py OCC_MIN): an epoch whose spans are all speculative and number at least "
+           "this verifies the anchors only (the plain decode shape). None: the package's llm_config drafter.occ_min (tune.py's choice, "
+           "default 2; 0 = gate off). A model whose drafter pays below N streams and loses above sets N.")
+CHOICE("draft.gate.slots", "int", 32, "SPEC_GATE_SLOTS", kernels=[], rows=ROWS_STREAMS, generator_defaults=("32",),
+       doc="Slots of the occupancy gate's shape tables (build_draft.py GATE_SLOTS): 32, or 64 for a preset that serves up to 64 live "
+           "sequences (an epoch with that many live spans or more takes the ungated full-depth drafted shape). 64 does not fit beside "
+           "draft.gate.occ_depth. Needs draft.gate.max_sessions <= slots.")
 CHOICE("draft.propose.head", "str", "q4_0", "PROPOSE_HEAD", doc="q4_0: the proposals' head pass reads a load-time Q4_0 copy of the "
        "target's head (off: the head itself; q6_k: with PROPOSE_HEAD_ROWS the subset's rows stay Q6_K).", **_SP)
 CHOICE("draft.mtp.conf_stop", "str", None, "MTP_CONF", kernels=["g_mtp_conf", "g_mtp_advance_c", "g_moe_route_dl", "g_moe_*_dl"],
@@ -1574,7 +1582,7 @@ NOT("kernel-test selection (which cases make_kernel_tests.py writes), not a mode
     "DEVICE_ARCH", "VISION_TEST_RDNA4", "VISION_TEST_EMIT")
 NOT("draft/tune.py harness or its recorded result (the tuned drafting config is llm_config drafter.*, the optimizer's choice)",
     "TUNE_BASELINE", "TUNE_CTX_MAX", "TUNE_KIND", "TUNE_LONG", "TUNE_NGRAM", "TUNE_PRIOR", "TUNE_REQUIRE_DRAFT", "TUNE_UNGATED",
-    "SPEC_OCC_MIN", "SPEC_CTX_MAX", "MEMORY_GIB")
+    "SPEC_CTX_MAX", "MEMORY_GIB")
 NOT("build input with a command-line twin: the drafting config of a package is llm_config drafter.* and the stamped draft block",
     "DRAFT", "DRAFTER", "DRAFT_DEPTH", "SPEC", "DRAFTER_REQUANT")
 NOT("machine memory facts used to size context and pool in model.json (build.py memory_cap), not a model choice",

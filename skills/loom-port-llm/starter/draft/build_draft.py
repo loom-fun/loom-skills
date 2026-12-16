@@ -51,13 +51,18 @@ def set_gates(cfg):
     written by tune.py) and defaults to occupancy 2 / no context limit. 0 turns a gate off. Occupancy: epochs with >= occ_min
     streams verify anchors only. Context: an epoch with any span at causal position >= ctx_max does too (long-context
     verification costs depth + 1 attention passes per span, which low acceptance does not repay)."""
-    global OCC_MIN, CTX_MAX, WARM_CTX_SKIP, OCC_DEPTH
+    global OCC_MIN, CTX_MAX, WARM_CTX_SKIP, OCC_DEPTH, GATE_SLOTS
     d = cfg.get("drafter") or {}
+    # SPEC_GATE_SLOTS (choice draft.gate.slots): the gate tables' slot count, 32 (the control-state bytes up to GATE2_TABLE) or 64
+    # (up to RED_PROPOSE_FIRST: the reduced-depth table, SPEC_OCC_DEPTH, does not fit beside it)
+    GATE_SLOTS = int(os.environ.get("SPEC_GATE_SLOTS", "32") or 32)
+    assert GATE_SLOTS in (32, 64), f"SPEC_GATE_SLOTS={GATE_SLOTS}: 32 or 64"
     OCC_MIN = int(os.environ["SPEC_OCC_MIN"] or 0) if "SPEC_OCC_MIN" in os.environ else int(d.get("occ_min", 2) or 0)
     CTX_MAX = int(os.environ["SPEC_CTX_MAX"] or 0) if "SPEC_CTX_MAX" in os.environ else int(d.get("ctx_max", 0) or 0)
     WARM_CTX_SKIP = bool(CTX_MAX) and os.environ.get("DRAFT_WARM_CTX_SKIP", "0") == "1"
     OCC_DEPTH = int(os.environ.get("SPEC_OCC_DEPTH", "0") or 0) if OCC_MIN else 0
     assert 0 <= OCC_DEPTH <= 6, f"SPEC_OCC_DEPTH={OCC_DEPTH}: 0..6"
+    assert not (GATE_SLOTS > 32 and OCC_DEPTH), "SPEC_GATE_SLOTS=64 leaves no room for the reduced-depth table (SPEC_OCC_DEPTH)"
 
 
 def _sub(text, old, new, count=1):

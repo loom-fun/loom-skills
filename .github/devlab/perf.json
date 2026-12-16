@@ -1,11 +1,11 @@
 {
- "_comment": "Qwen3.5-9B R9700 concurrency round 2: memory fit (pool capacity, rows, drafted vs undrafted) and a profile of 16/32 undrafted streams.",
+ "_comment": "Qwen3.5-9B R9700 concurrency round 3: occupancy gate at 8 spans with 64 gate slots, rows 64 (built from this branch) vs the live card and the undrafted rows-64 preset.",
  "runner": "r9700",
  "memory_bytes": 34000000000,
  "llama_spec": "matched",
  "jobs": [
   {
-   "name": "q9-r9700-conc-r2",
+   "name": "q9-r9700-conc-r3",
    "runner": "r9700",
    "memory_bytes_r9700": 32000000000,
    "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
@@ -14,26 +14,10 @@
    "llamacpp_vulkan": "b12211",
    "variants": [
     {
-     "name": "nd131",
+     "name": "live",
      "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
-     "cap_pool": 131072,
-     "execution": {
-      "draft_depth": 0,
-      "rows": 64,
-      "max_sessions": 64,
-      "pending_requests": 128
-     }
-    },
-    {
-     "name": "nd196",
-     "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
-     "cap_pool": 196608,
-     "execution": {
-      "draft_depth": 0,
-      "rows": 64,
-      "max_sessions": 64,
-      "pending_requests": 128
-     }
+     "cap_pool": 374784,
+     "execution": {}
     },
     {
      "name": "nd262",
@@ -47,37 +31,36 @@
      }
     },
     {
-     "name": "dr8_131",
-     "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
-     "cap_pool": 131072,
+     "name": "g8",
+     "build": {},
+     "cap_pool": 262144,
      "execution": {
-      "rows": 8,
-      "max_sessions": 8,
-      "pending_requests": 16
-     }
-    },
-    {
-     "name": "dr16_131",
-     "card": "loom-fun/unsloth-Qwen3.5-9B-loom",
-     "cap_pool": 131072,
-     "execution": {
-      "rows": 16,
-      "max_sessions": 16,
-      "pending_requests": 32
+      "rows": 64,
+      "max_sessions": 64,
+      "pending_requests": 128
      }
     }
    ],
    "steps": [
-    "c4:nd131:16",
-    "c4:nd131:32",
-    "c4:nd131:64",
-    "c4:nd196:64",
+    "c4:g8:1",
+    "c4:g8:2",
+    "c4:g8:4",
+    "c4:g8:6",
+    "c4:g8:8",
+    "c4:g8:12",
+    "c4:g8:16",
+    "c4:g8:24",
+    "c4:g8:32",
+    "c4:g8:48",
+    "c4:g8:64",
+    "c4:live:1",
+    "c4:live:4",
+    "c4:nd262:8",
+    "c4:nd262:16",
+    "c4:nd262:32",
     "c4:nd262:64",
-    "c4:dr8_131:8",
-    "c4:dr16_131:16",
-    "c4:dr16_131:8",
-    "profile:nd131:c16,c32",
-    "profile:dr8_131:c8"
+    "smoke:g8",
+    "profile:g8:c32,c64"
    ]
   }
  ],
