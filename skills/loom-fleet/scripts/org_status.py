@@ -55,7 +55,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "..", "loom-benchmark", "scripts", "card"))
-from card_lib import (GATE_NAMES, build_tag, LEGACY_SCHEMA_IDS, METRIC_KEYS, SCHEMA_ID, gate_applies, generator_commit,  # noqa: E402
+from card_lib import (GATE_NAMES, build_tag, LEGACY_SCHEMA_IDS, METRIC_KEYS, OPTIONAL_METRICS, SCHEMA_ID, gate_applies, generator_commit,  # noqa: E402
                       load_package, metric_applies, normalize, package_facts, perf_flags, programs_sha256, quant_of,
                       remeasure_reasons, single)
 
@@ -228,7 +228,7 @@ def assess(repo, d):
     for s in (info.get("performance") or {}).get("sessions", []):
         measured |= {k for k, m in s.get("metrics", {}).items() if (m or {}).get("loom") is not None}
     out["missing"] += [f"metric:{k}" for k in METRIC_KEYS
-                       if metric_applies(k, facts["kind"], facts["features"], info) and k not in measured]
+                       if k not in OPTIONAL_METRICS and metric_applies(k, facts["kind"], facts["features"], info) and k not in measured]
     if out["category"] == "A":
         if not info.get("roofline"):
             out["missing"].append("roofline")
