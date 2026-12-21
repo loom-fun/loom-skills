@@ -1,62 +1,83 @@
 {
- "_comment": "Qwen4-35B-A3B on the R9700 at 262144 context, follow-up of run 47463598210 (func, ktest, vtest, ABBA perf vs the live set, long rows, 4 streams and full gates of the generated package; programs b04f2881): kernel tests with the windowed-histogram and tie cases of the split selection (programs unchanged), a full-context completion at the R9700 preset's context (the first run's fullctx took the default preset's), and full gates of the live hand-made R9700 set (live, 0d30b911) for the agent gates' attribution. Strix Halo is carried over (its program set does not change).",
- "memory_bytes": 72000000000,
- "llama_spec": "matched",
- "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
- "kit": null,
- "llamacpp": "b1397",
- "llamacpp_vulkan": "b12973",
+ "_comment": "g15 prefill lane: q|gate|k|v as one m256 launch (prefill.gemm.catn 4) on top of F16O+G32, vs F16O+G32 and the card (perf only, 2 rounds of card/gf/gfc/gfc/gf/card).",
+ "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@63dcdf87492e4cff6682b37c10eeb7457df32780",
+ "kit": "glimmer",
+ "llamacpp": "b1414",
+ "memory_bytes": 65000000000,
+ "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
  "jobs": [
   {
-   "name": "qwen4-35b-a3b-r9700-256k-ktest",
-   "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@e34c293c342087b38a2d00282e0b578acd8e9413",
-   "require_preset_r9700": true,
-   "kit": null,
-   "llamacpp": "b1397",
-   "llamacpp_vulkan": "b12973",
-   "memory_bytes_r9700": 34000000000,
-   "served_context": 262144,
+   "name": "pf-catn",
    "variants": [
     {
-     "name": "gen",
+     "name": "card"
+    },
+    {
+     "name": "gf",
      "build": {
-      "LOOM_MEMORY_CAP_GIB": "74"
-     },
-     "config": {
-      "arch": "qwen4exp"
+      "GEMM_M256_F16O": "1",
+      "GEMM_M256_G32": "1"
      },
      "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
       "--context",
-      "1048576",
+      "524288",
       "--pool",
-      "1114112",
+      "589824",
       "--memory-gib",
-      "80"
-     ],
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
      ]
     },
     {
-     "name": "live",
-     "card": "loom-fun/Qwen-Qwen4-35B-A3B-loom@0d30b911492509dbda5bb6534ab5c82f6a3e7096",
-     "memory_bytes": 33800000000,
-     "serve_args": [
-      "--pool_backing=elastic",
-      "--state_slab_bytes=8mib",
-      "--weight_slab_bytes=64mib"
+     "name": "gfc",
+     "build": {
+      "GEMM_M256_F16O": "1",
+      "GEMM_M256_G32": "1",
+      "GEMM_CATN": "4"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
      ]
     }
    ],
    "steps": [
-    "ktest:gen",
-    "fullctx:gen:262056",
-    "gates:live:full"
-   ],
-   "runner": "r9700"
+    "ktest:gfc",
+    "smoke:gfc",
+    "ab:2",
+    "perf:card:1:long",
+    "perf:gf:1:long",
+    "perf:gfc:1:long",
+    "perf:gfc:1:long",
+    "perf:gf:1:long",
+    "perf:card:1:long",
+    "perf:card:1:long",
+    "perf:gf:1:long",
+    "perf:gfc:1:long",
+    "perf:gfc:1:long",
+    "perf:gf:1:long",
+    "perf:card:1:long",
+    "profile:gfc:pf2k,pf8k"
+   ]
   }
  ]
 }
