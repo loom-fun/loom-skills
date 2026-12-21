@@ -1,6 +1,6 @@
 {
- "_comment": "Muse-Glimmer-1.5-30B UD-Q4_K_XL + DFlash-2 (Q4_K_M) on the R9700, final round on the staged package (context 163840, draft depth 7; round 2, run 50852929601: fullctx 163633 tokens of 163840 completed; depth 7 vs 3: decode +10 %, decode_2k +47 %, decode_32k -3 %, 4 streams equal): func, full gates, full-context completion (plain and with features), kernel tests, card performance vs llama.cpp ROCm b1414 and Vulkan b12211.",
- "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@a424a92792770661c22348efdac5919166d79cdc",
+ "_comment": "Muse-Glimmer-1.5-30B UD-Q4_K_XL + DFlash-2 (Q4_K_M) on the R9700 (context 163840, draft depth 7), final round on the staged card: func, full gates (sampling probe SKIP for a structural first token), full-context completion, kernel tests, card performance vs llama.cpp ROCm b1414 and Vulkan b12211; decode at 2K context on prompts 1-2 (prompts 3-4 make the model copy the document; model/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom README).",
+ "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@1cac075dbdd8f99f9ea0c7a8d15a0753717c8e3b",
  "kit": "glimmer",
  "llamacpp": "b1414",
  "runner": "r9700",
@@ -68,7 +68,8 @@
     "llama@rocm.np1:3:long",
     "llamac4@rocm.nodraft",
     "llamac4@rocm"
-   ]
+   ],
+   "prompts_2k": 2
   },
   {
    "name": "g15r3-vulkan",
@@ -83,7 +84,8 @@
     "llama@vulkan.np1:2:long",
     "llamac4@vulkan.perslot.nodraft",
     "llamac4@vulkan"
-   ]
+   ],
+   "prompts_2k": 2
   }
  ]
 }
