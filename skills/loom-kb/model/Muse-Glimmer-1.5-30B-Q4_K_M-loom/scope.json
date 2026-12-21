@@ -1,0 +1,22 @@
+{
+ "scope": "model/Muse-Glimmer-1.5-30B-Q4_K_M-loom",
+ "match": {
+  "slug": [
+   "Muse-Glimmer-1.5-30B-Q4_K_M-loom"
+  ]
+ },
+ "owner": "kb",
+ "choices": [
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "context.kernel_max": 1048576
+   },
+   "evidence": "PENDING: Strix Halo serves the native context 1048576 (RoPE theta 500000 on the sliding layers only, no YaRN or frequency factors; global layers NoPE). Kernel tests above 262144, ctx_admit and a full-context completion to be recorded here."
+  }
+ ]
+}

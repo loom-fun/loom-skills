@@ -798,5 +798,19 @@
   "llama_spec": "--spec-type draft-mtp --spec-draft-model {drafter} -ngl 99",
   "llama_n_max": null,
   "nmax_src": "llama.cpp default"
+ },
+ "loom-fun/Muse-Glimmer-1.5-30B-Q4_K_M-loom": {
+  "card": "loom-fun/Muse-Glimmer-1.5-30B-Q4_K_M-loom",
+  "live_kind": "dflash",
+  "live_depth": 3,
+  "choice": "dflash",
+  "provenance": [
+   "https://huggingface.co/ggml-org/Muse-Glimmer-1.5-30B-GGUF"
+  ],
+  "evidence": "DFlash-2 drafter released by the model maker for this exact model (meta-models/Muse-Glimmer-1.5-30B card); GGUF = ggml-org's conversion in the checkpoint repo",
+  "drafter_file": "dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf",
+  "llama_n_max": 15,
+  "nmax_src": "meta-models/Muse-Glimmer-1.5-30B card: 16 tokens per speculative step (block 16)",
+  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99"
  }
 }
