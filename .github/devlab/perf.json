@@ -26,8 +26,7 @@
     }
    ],
    "steps": [
-    "admit:card",
-    "fullctx:card"
+    "fullctxf:card"
    ]
   },
   {
@@ -54,6 +53,17 @@
     "llamac4@rocm.nodraft"
    ],
    "prompts_2k": 2
+  },
+  {
+   "name": "g15-admit",
+   "variants": [
+    {
+     "name": "card"
+    }
+   ],
+   "steps": [
+    "admit:card"
+   ]
   }
  ]
 }
