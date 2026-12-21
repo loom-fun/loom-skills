@@ -291,6 +291,16 @@ class PenaltyBehavior(unittest.TestCase):
         self.assertEqual(len(c), 2)
         self.assertFalse(any(ok for _, ok in c))
 
+    def test_probe_structural_first_token_skips(self):
+        """A format whose first generated token is a channel header (no text token on any draw) SKIPs; a text-first
+        model on the same unusable reference still fails (test_probe_uninformative_fails)."""
+        old = sc.llama_completion
+        sc.llama_completion = lambda url, body, pkg=None, *a: {"completion_probabilities": [{"top_probs": [{"id": 1, "prob": 1.0}]}]}
+        try:
+            self.assertEqual(sc.penalty_probe(Args(), Pkg(), PROBES, lambda i, seed, **kw: None, 100), [])
+        finally:
+            sc.llama_completion = old
+
     def test_probe_pending_defers(self):
         old = sc.llama_completion
         sc.llama_completion = lambda url, body, pkg=None, *a: {"_pending": True}

@@ -283,7 +283,11 @@ def penalty_probe(a, P, probes, ask_first, draws):
     be within the bar of llama.cpp's: 3 standard errors of Loom's estimate plus PROBE_MARGIN. The unpenalized and
     penalized draws use the same seeds; the bar treats them as independent. They are typically positively correlated, so
     the bar overstates the noise of the difference: fewer false failures of a correct engine, a little less power. No
-    usable probe: a failure (the check cannot tell a working penalty from none)."""
+    usable probe: a failure (the check cannot tell a working penalty from none). A chat format whose first generated
+    token is always a structural channel header (Glimmer's " to", gpt-oss's "<|channel|>": thinking "always", no request
+    starts in the answer) has no first answer token to probe on either engine: the probe SKIPs (an empty list), as the
+    gate's unpenalized and penalized first-token distributions do, when no Loom draw of the first probe yields a text
+    token. The penalty repetition checks still cover presence and frequency there."""
     bodies = [[first_token_body(ids)] + [first_token_body(ids, **s) for s in PROBE_SETTINGS] for ids in probes]
     answers = [[llama_completion(a.llama, b, P) for b in row] for row in bodies]   # all requests before any answer is read
     if any(r.get("_pending") for row in answers for r in row):
@@ -297,6 +301,10 @@ def penalty_probe(a, P, probes, ask_first, draws):
         window = set(list(probes[i])[-PENALTY_WINDOW:])
         return sum(q for t, q in dist.items() if t in window)
 
+    if all(ask_first(0, 7000 + k) is None for k in range(5)):
+        print("SKIP penalty first-token probe: the first generated token is a structural channel header (not in the text; "
+              "no request starts in the answer)")
+        return []
     se = logit_se
     tables = [[probs(r) for r in row] for row in answers]
     checks, unpen = [], {}
