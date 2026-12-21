@@ -76,7 +76,9 @@ def go(content, n):
                on_token=arrivals.append if a.trace_gaps else None)
     if s["status"] != 200:
         raise SystemExit(f"HTTP {s['status']}: {s.get('error')}")
-    result = {"prompt_tokens": s["prompt_tokens"], "completion_tokens": s["tokens"], "ttft_s": round(s["ttft"], 4),
+    # A reply whose first tokens are structural (no text, e.g. a reasoning channel header) has no text ttft: the request's total stands in
+    result = {"prompt_tokens": s["prompt_tokens"], "completion_tokens": s["tokens"], "ttft_s": round(s["total"] if s["ttft"] is None else s["ttft"], 4),
+              **({"ttft_from_total": True} if s["ttft"] is None else {}),
             "decode_tps": s["decode_tps"] and round(s["decode_tps"], 2), "total_s": round(s["total"], 3)}
     if a.process_io:
         result["process_counter_delta"] = counter_delta(process_before, process_snapshot())
