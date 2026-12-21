@@ -28,6 +28,7 @@ from gen_gemm_rdna4 import f16o_swiglu as _f16o_on  # noqa: E402  formats with n
 ACT_Q8 = os.environ.get("ACT_Q8", "1") == "1"   # gen_llm.py's default: int8 activations for these formats
 from formats import ICODES as IQ_FMTS  # noqa: E402  (gen_llm.py takes int8 activations for these)
 import attn_rules  # noqa: E402
+from penalty_pick import clear_greedy  # noqa: E402
 
 
 def q8_ref(xs):
@@ -38,6 +39,13 @@ def q8_ref(xs):
     v = np.divide(g, d, out=np.zeros_like(g), where=d > 0)
     q = np.sign(v) * np.floor(np.abs(v) + 0.5)
     return (q * d.astype(np.float16).astype(np.float32)).reshape(xs.shape)
+
+
+def nd(t):   # a tensor's rank without trailing size-1 dims (ggml-org's Muse-Glimmer-1.5 GGUF records every tensor with 4)
+    s = [int(x) for x in t.shape]
+    while len(s) > 1 and s[-1] == 1:
+        s.pop()
+    return len(s)
 
 
 cfg = json.load(open(sys.argv[1])); out = sys.argv[2]; os.makedirs(out, exist_ok=True)
@@ -56,7 +64,7 @@ if (cfg.get("source") or {}).get("kind") == "safetensors":   # an HF checkpoint 
     def raw(name): return np.asarray(T[name].data).view(np.int8).reshape(-1)
     def deq(name):
         t = T[name]; v = t.values()
-        return v.reshape(int(t.shape[1]), int(t.shape[0])) if len(t.shape) == 2 else np.asarray(v, dtype=np.float32)
+        return v.reshape(int(t.shape[1]), int(t.shape[0])) if nd(t) == 2 else np.asarray(v, dtype=np.float32).reshape(-1)
 else:
     T = {t.name: t for p in split_parts(cfg["gguf"]) for t in GGUFReader(p).tensors}
     # An MTP sidecar (cfg mtp.gguf) holds the NextN block the program was generated for; a checkpoint that also embeds that
@@ -68,7 +76,7 @@ else:
         T.update({t.name: t for t in GGUFReader(_mg).tensors if t.name.startswith(_ml)})   # are not what the trunk's kernels read
     def raw(name): return np.asarray(T[name].data).view(np.int8).reshape(-1)
     def deq(name):
-        t = T[name]; return dequantize(np.asarray(t.data), t.tensor_type).reshape(int(t.shape[1]), int(t.shape[0])) if len(t.shape) == 2 else np.asarray(t.data, dtype=np.float32)
+        t = T[name]; return dequantize(np.asarray(t.data), t.tensor_type).reshape(int(t.shape[1]), int(t.shape[0])) if nd(t) == 2 else np.asarray(t.data, dtype=np.float32).reshape(-1)
 # The layers whose projections get matvec / GEMM cases: the trunk, then the MTP (NextN) block (cfg["mtp"]["layers"]), whose
 # matrices can have formats or shapes no trunk layer has (bartowski Qwen3.8-27B: a Q4_0 block on a Q6_K / Q8_0 trunk, and the
 # 2*hidden-wide eh_proj): its proposals launch those kernels on every drafted step.
@@ -1091,9 +1099,8 @@ if CH >= 64:
             row = penalize_ref(pn_lg[j], window, *pen[:3]) if active else pn_lg[j]
             if tt != 0.0:
                 break
-            o = np.lexsort((np.arange(pn_V), -np.asarray(row[:pn_V], np.float64)))
-            changed = set(window.tolist()) if active else set()
-            if row[o[0]] - row[o[1]] > 1e-3 or (int(o[0]) not in changed and int(o[1]) not in changed):
+            pick = clear_greedy(row[:pn_V], pn_lg[j], window, pen[1] if pen else 0.0, active)
+            if pick is not None:
                 break
         else:
             raise SystemExit("penalties case: no clear greedy pick")
@@ -1102,7 +1109,7 @@ if CH >= 64:
             tail[4 * j:4 * j + 4] = pen
         seed = 31 + j
         if tt == 0.0:
-            tok = int(o[0])
+            tok = pick
         else:
             while True:
                 tok, margin = sample_ref(np.asarray(row, np.float64), tt, tp, tk, seed, end, pen[3] if pen else 0.0)
@@ -2588,7 +2595,7 @@ def gemm_cases():
         pick = {}
         for name, t in T.items():
             fmt = t.tensor_type.name.lower()
-            if (fmt, False) in seen_g or fmt not in _GEMM_FMTS or not name.endswith(".weight") or len(t.shape) != 2:
+            if (fmt, False) in seen_g or fmt not in _GEMM_FMTS or not name.endswith(".weight") or nd(t) != 2:
                 continue
             k_, n_ = int(t.shape[0]), int(t.shape[1])
             if k_ % 256 == 0 and n_ % 64 == 0 and n_ >= 128 and (fmt not in pick or k_ * n_ < pick[fmt][1]):
@@ -4518,7 +4525,7 @@ if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1":
         tt = T[name]; return dequantize(np.asarray(tt.data), tt.tensor_type).reshape(E_, int(tt.shape[1]), int(tt.shape[0]))
     def f32w(name):   # f32 or bf16 tensor -> (f32 values, the raw array the kernel reads)
         tt = T[name]; bf = tt.tensor_type.name == "BF16"
-        if (not bf and name.endswith("ffn_gate_inp.weight") and len(tt.shape) == 2
+        if (not bf and name.endswith("ffn_gate_inp.weight") and nd(tt) == 2
                 and os.environ.get("MOE_ROUTE_BF16", "0").strip().lower() not in ("", "0", "false", "no", "off")):
             # choice moe.route.bf16_copy: the package reads the router's BF16 copy (prep f32e -> bf16_copy, round to nearest even)
             u = np.asarray(tt.data, np.float32).reshape(-1).view(np.uint32)
@@ -5880,7 +5887,7 @@ def mv_cover_case(kern, m, crng):
             cands += [(nm, None) for nm in TT if nm.endswith(".weight") and not nm.startswith("blk.")]
         for an, bn in cands:
             t_ = TT[an]
-            if t_.tensor_type.name.lower() != fmt or len(t_.shape) != 2 or int(t_.shape[0]) != K:
+            if t_.tensor_type.name.lower() != fmt or nd(t_) != 2 or int(t_.shape[0]) != K:
                 continue
             n = int(t_.shape[1])
             if n % R:   # the kernel assumes multiple_of(n, R): e.g. an untied F16 head of 248094 rows (MiniCPM-V 4.7) is g_head_mv's
@@ -5899,7 +5906,7 @@ def mv_cover_case(kern, m, crng):
             TT = src["T"]
             for nm in sorted(TT):
                 t_ = TT[nm]
-                if (t_.tensor_type.name.lower() in ("bf16", "f16", "f32") and len(t_.shape) == 2 and int(t_.shape[0]) == K
+                if (t_.tensor_type.name.lower() in ("bf16", "f16", "f32") and nd(t_) == 2 and int(t_.shape[0]) == K
                         and int(t_.shape[1]) % R == 0 and rule(int(t_.shape[1])) == R):
                     import hc_ktest  # noqa: E402
                     n_ = int(t_.shape[1])
@@ -5981,7 +5988,7 @@ if True:   # coverage: a case for every kernel the package launches
         _base, _ns = _cm.group(1), [int(v) for v in _cm.group(2).split("_")]
         _K, _tg = int(_m["K"]), (3 if _m["tg"] else 1)
         _src = cover_sources()[0][0]
-        _cands = sorted((int(t_.shape[1]), nm) for nm, t_ in _src["T"].items() if nm.endswith(".weight") and len(t_.shape) == 2
+        _cands = sorted((int(t_.shape[1]), nm) for nm, t_ in _src["T"].items() if nm.endswith(".weight") and nd(t_) == 2
                         and t_.tensor_type.name.lower() == _m["fmt"] and int(t_.shape[0]) == _K)
         _tag = f"cat_{_k}"
         _x = _catrng.standard_normal((_tg, _K)).astype(np.float32)
