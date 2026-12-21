@@ -57,7 +57,7 @@ def compare(pkg_ex, got_ex, ignore=()):
     return False, sorted(diff)
 
 
-def from_info(info, gpu, programs, need_sessions, drafts=True, gufo_drafts=True):
+def from_info(info, gpu, programs, need_sessions, drafts=True, gufo_drafts=True, slug=None):
     """{class: why} the card's evidence covers on GPU for PROGRAMS. DRAFTS: the package drafts (llm_config.json draft): its 4-stream
     row measures the shipped preset (methodology rule 4), so a stored row of the draft_depth 0 variant does not stand for it."""
     view = card_lib.gpu_view(info, gpu)
@@ -78,7 +78,7 @@ def from_info(info, gpu, programs, need_sessions, drafts=True, gufo_drafts=True)
     # is this view's decode row): a row of another label, an older set or another decode_2k count (the model crossed the slow threshold), is
     # re-measured, and the baselines pair with that label, so a fill converges
     dec = (shown.get("decode") or ({}, None))[0].get("loom")
-    want = row_label(prompts_2k=card_lib.prompts_2k(dec), repeat_rows=card_lib.sampling_plan(dec)[1])
+    want = row_label(prompts_2k=card_lib.prompts_2k(dec, slug=slug), repeat_rows=card_lib.sampling_plan(dec)[1])
     stale.update({k: f"prompt set {own}" for k, (own, _) in sets.items() if own != want})
     # the main baseline (llama.cpp ROCm or vLLM) stands only when every such row with a Loom value has a value of its own label (the current set,
     # the same decode_2k count: prompt_set.row_label): a value
@@ -245,7 +245,7 @@ def main(argv=None):
     gufo = job_presets.gufo_version(card, a.gpu)
     gufo_drafts = (job_presets.gufo_setup(card, a.gpu) or {}).get("speculative", "off") != "off"   # Gufo's 4 streams both ways (rule 4)
     if info:
-        have.update(from_info(info, a.gpu, programs, a.sessions, drafts, gufo_drafts))
+        have.update(from_info(info, a.gpu, programs, a.sessions, drafts, gufo_drafts, slug))
     for job in a.job:
         got, extra, n = from_job(job, a.gpu, programs, pkg_ex, pkg_sdk, a.sessions, drafts)
         for k, why in got.items():
