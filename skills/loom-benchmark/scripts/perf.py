@@ -178,7 +178,8 @@ CLOCK = a.seed == "clock"
 nonce = str(time.time()) if CLOCK else f"seed {a.seed or PERF_PROMPT_SET}"   # the decode prompts' nonce
 pnonce = str(time.time())   # the prefill prompts': always fresh (a fixed prefill text would be served from a prefix cache)
 N2K = count_2k(a.prompts_2k, a.repeat_rows)   # decode_2k prompts of this run
-out["prompt_set"] = "clock" if CLOCK else row_label(a.seed or PERF_PROMPT_SET, a.prompts_2k, a.repeat_rows)   # "p4", or "p4-2k2" (2 prompts)
+DECODE_PROMPT = os.environ.get("PERF_DECODE_PROMPT")   # an experiment's own short decode prompt: the run is labelled "custom", never a card row
+out["prompt_set"] = "custom" if DECODE_PROMPT else "clock" if CLOCK else row_label(a.seed or PERF_PROMPT_SET, a.prompts_2k, a.repeat_rows)   # "p4", or "p4-2k2" (2 prompts)
 # warm-up (untimed): the first timed request's own shape, another nonce (no prefix-cache hit on the timed prompt)
 out["warmup_decode_tps"] = round(run(f"[warm-up {nonce}] " + ESSAY, 300)[2], 2)
 
@@ -292,7 +293,7 @@ elif a.long:
     if out["decode_tps_32k"] is not None:
         out["decode_tps_32k"] = round(out["decode_tps_32k"], 2)
 else:
-    out["decode_tps"] = decode("decode_tps", ESSAY, 300)
+    out["decode_tps"] = decode("decode_tps", DECODE_PROMPT or ESSAY, 300)
     if not a.sampling:
         out["prefill"] = []
     for n in () if a.sampling else (1000, 2000):  # short prefills are noisy (scheduling, clocks): median of a.repeats fresh-nonce runs
