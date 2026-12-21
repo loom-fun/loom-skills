@@ -62,7 +62,8 @@ import sys  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from mv_rows import flash2_deep_from  # noqa: E402
 ROLE = os.environ.get("FLASH2_ROLE", "")
-PARTIAL = ROLE == "partial"
+DSPLIT = ROLE == "dsplit"   # long-context decode/verify partials over one split of the keys (attn_rules.DSPLIT)
+PARTIAL = ROLE in ("partial", "dsplit")   # dsplit is generated as a partial tile, then rewired (dsplit_rewire)
 DEEP = flash2_deep_from(_c) if T == "llm" and (ROLE or TS == 1) and not PARTIAL else 0
 W = G * TS                       # waves per workgroup
 LANES = 32 * W
@@ -606,6 +607,102 @@ for d in range(NF):
     A(f'''  %ou{d} = vector.mulf %o{d}, %inv_v : vector<8xf32>{gate_txt}
   vector.fragment.store<result> %of{d}, %out_view[{r}, %c0] shape [%c16, %c16] : vector<8xf32>, view<{D}x16xf32, %out_layout>''')
 A("  }\n" * (2 if TS > 1 else 1) + "  kernel.return\n}\n")
+def dsplit_rewire(text):
+    """The partial-tile kernel as {P}_attention_dsplit (attn_rules.DSPLIT): grid (token, KV head, split); a token that leads
+    its aligned 16-position block in the epoch (live, full layer, position >= DS_MIN, the token before it does not continue
+    its run inside the block) runs the block's columns over split z, keys [z C, min(z C + C, pos0 + 16)) with C =
+    attn_rules.ds_chunk(pos0); the store writes the split kernel's partials (unnormalized O, m, l) per live column, which
+    g_attention_combine folds. Same launch arguments as {P}_attention_split."""
+    import attn_rules as ar
+    a = text.index("  %c4 = index.constant 4 : index\n  %tiles_div")
+    b = text.index("} launch(", a)
+    text = text[:a] + f"  %c_splits = index.constant {ar.DS_SPLITS} : index\n  kernel.launch.config workgroups(%tokens, %ckv, %c_splits) workgroup_size(%clanes, %c1, %c1) : index\n" + text[b:]
+    old_sig = "%q: buffer, %gate: buffer, %info: buffer, %tiles: buffer, %origins: buffer, %arena: buffer, %out: buffer)"
+    assert old_sig in text
+    text = text.replace(old_sig, "%q: buffer, %info: buffer, %origins: buffer, %arena: buffer, %part_acc: buffer, %part_ml: buffer)", 1)
+    text = text.replace("[range(%tokens_arg, 16, 8192), multiple_of(%tokens_arg, 16)]", "[range(%tokens_arg, 1, 8192)]", 1)
+    a = text.index("  %tile_count = index.div %tokens, %c16 : index\n")
+    b = text.index("  scf.if %listed {\n", a)
+    text = text[:a] + f"""  %tok_id = kernel.workgroup.id<x> : index
+  %first_token = index.assume %tok_id [lt(%tok_id, %tokens)] : index
+  %kv_id = kernel.workgroup.id<y> : index
+  %kv = index.assume %kv_id [range(%kv_id, 0, {KVH - 1})] : index
+  %split_id = kernel.workgroup.id<z> : index
+  %split = index.assume %split_id [range(%split_id, 0, {ar.DS_SPLITS - 1})] : index
+  %info_view = buffer.view %info[%origin] : buffer -> view<[%tokens]x4xi32>
+  %row32 = view.load %info_view[%first_token, %c0] : view<[%tokens]x4xi32> -> i32
+  %posf_32 = view.load %info_view[%first_token, %c1] : view<[%tokens]x4xi32> -> i32
+  %livef_32 = view.load %info_view[%first_token, %c2] : view<[%tokens]x4xi32> -> i32
+  %c15_i32 = scalar.constant 15 : i32
+  %off32 = scalar.andi %posf_32, %c15_i32 : i32
+  %pos0_32 = scalar.subi %posf_32, %off32 : i32
+  %off = index.cast %off32 : i32 to index
+  // leader of its aligned block: live, full layer, position >= {ar.DS_MIN}, not continuing the token before it inside the block
+  %ld_live = scalar.cmpi ne, %livef_32, %c0_i32 : i32
+  %ld_full = scalar.cmpi eq, %sliding, %c0_i32 : i32
+  %ld_min = scalar.constant {ar.DS_MIN} : i32
+  %ld_far = scalar.cmpi sge, %posf_32, %ld_min : i32
+  %ld_has_prev = index.cmp ugt, %first_token, %c0 : index
+  %ld_prev_raw = index.sub %first_token, %c1 : index
+  %ld_prev_c = scf.select %ld_has_prev, %ld_prev_raw, %c0 : index
+  %ld_prev = index.assume %ld_prev_c [lt(%ld_prev_c, %tokens)] : index
+  %ld_prow = view.load %info_view[%ld_prev, %c0] : view<[%tokens]x4xi32> -> i32
+  %ld_ppos = view.load %info_view[%ld_prev, %c1] : view<[%tokens]x4xi32> -> i32
+  %ld_plive = view.load %info_view[%ld_prev, %c2] : view<[%tokens]x4xi32> -> i32
+  %ld_want = scalar.subi %posf_32, %c1_i32m : i32
+  %ld_same = scalar.cmpi eq, %ld_prow, %row32 : i32
+  %ld_at = scalar.cmpi eq, %ld_ppos, %ld_want : i32
+  %ld_pl = scalar.cmpi ne, %ld_plive, %c0_i32 : i32
+  %ld_inb = scalar.cmpi ne, %off32, %c0_i32 : i32
+  %ld_c1 = scalar.andi %ld_has_prev, %ld_same : i1
+  %ld_c2 = scalar.andi %ld_c1, %ld_at : i1
+  %ld_c3 = scalar.andi %ld_c2, %ld_pl : i1
+  %ld_cont = scalar.andi %ld_c3, %ld_inb : i1
+  %ld_true = scalar.constant true : i1
+  %ld_new = scalar.xori %ld_cont, %ld_true : i1
+  %ld_a = scalar.andi %ld_live, %ld_full : i1
+  %ld_b = scalar.andi %ld_a, %ld_far : i1
+  %ld_lead = scalar.andi %ld_b, %ld_new : i1
+{ar.ds_chunk("%pos0_32", "ds_")}
+  %ds_split32 = index.cast %split : index to i32
+  %ds_lo32 = scalar.muli %ds_split32, %ds_chunk : i32
+  %ds_act = scalar.cmpi sle, %ds_lo32, %pos0_32 : i32
+  %listed = scalar.andi %ld_lead, %ds_act : i1
+""" + text[b:]
+    old_keys = "  %key_low = scf.select %use_window, %window_start, %c0 : index\n  %key_span = index.sub %pos_last, %key_low : index\n"
+    assert old_keys in text
+    text = text.replace(old_keys, """  %ds_lo_b = scalar.assume %ds_lo32 [range(%ds_lo32, 0, 1048575)] : i32
+  %key_low = index.cast %ds_lo_b : i32 to index
+  %ds_chunk_less = scalar.subi %ds_chunk, %c1_i32m : i32
+  %ds_hi32 = scalar.addi %ds_lo32, %ds_chunk_less : i32
+  %ds_hi_b = scalar.assume %ds_hi32 [range(%ds_hi32, 0, 2147483646)] : i32
+  %ds_hi = index.cast %ds_hi_b : i32 to index
+  %pos_last_s = index.min %pos_last, %ds_hi : index
+  %key_span = index.sub %pos_last_s, %key_low : index
+""", 1)
+    i0 = text.index("  // O^T / l (lane-uniform), gate"); i1 = text.rindex("  }\n  kernel.return")
+    S = ar.DS_SPLITS
+    E = [f"""  // Partials of split z per live column: unnormalized O^T (dims 16 d + 2 i + lane / 16), m and l (lanes 0-15).
+  %pacc_view = buffer.view %part_acc[%origin] : buffer -> view<[%tokens]x{QH}x{S}x{D}xf32>
+  %pml_view = buffer.view %part_ml[%origin] : buffer -> view<[%tokens]x{QH}x{S}x2xf32>
+  scf.if %slot_ok {{"""]
+    for d in range(NF):
+        for i in range(8):
+            E.append(f"""    %ov{d}_{i} = vector.extract %o{d}[%d{i}i] : vector<8xf32> -> f32
+    %dc{d}_{i} = index.constant {d * 16 + 2 * i} : index
+    %dm{d}_{i} = index.add %lane_half, %dc{d}_{i} : index
+    %dn{d}_{i} = index.assume %dm{d}_{i} [range(%dm{d}_{i}, 0, {D - 1})] : index
+    view.store %ov{d}_{i}, %pacc_view[%q_token, %head, %split, %dn{d}_{i}] : f32, view<[%tokens]x{QH}x{S}x{D}xf32>""")
+    E.append(f"""    scf.if %lo_half {{
+      view.store %m_final, %pml_view[%q_token, %head, %split, 0] : f32, view<[%tokens]x{QH}x{S}x2xf32>
+      view.store %l_final, %pml_view[%q_token, %head, %split, 1] : f32, view<[%tokens]x{QH}x{S}x2xf32>
+    }}
+  }}
+""")
+    text = text[:i0] + "  %lo_half = index.cmp eq, %lane_half, %c0 : index\n" + "\n".join(E) + text[i1:]
+    return text
+
+
 QTOKEN = """%q_token_value = index.add %first_token, %lane_col : index
   %q_token = index.assume %q_token_value [lt(%q_token_value, %tokens)] : index"""
 # Partial tile: lane column c is the token ENTRY + c - OFF when that token continues the run (same row, position
@@ -656,7 +753,9 @@ for key, value in {"{KT_LESS}": KT - 1, "{KT}": KT, "{KBYTES}": KT * (D + 8) * 2
                    '{"%sinks" if CFG["sinks"] else "%gate"}': "%sinks" if CFG["sinks"] else "%gate"}.items():
     text = text.replace(key, str(value))
 assert "{" not in "".join(l for l in text.split("\n") if "{P}" in l or "{KVH" in l)
-if PARTIAL:
+if DSPLIT:
+    text = dsplit_rewire(text)
+elif PARTIAL:
     i0 = text.index("  // O^T / l (lane-uniform), gate"); i1 = text.rindex("  }\n  kernel.return")
     E = ["""  // Partial tile: O^T / l, gate, and a store per live column (a fragment store would write the dead columns' tokens).
   %one_f = scalar.constant 1.0 : f32
@@ -706,6 +805,8 @@ if os.environ.get("FLASH2_ENTRY", "bcast" if NF > 8 else "plain") == "bcast" and
 out_path = os.environ.get("FLASH2_OUT", os.path.join(os.path.dirname(os.path.abspath(__file__)), "flash2.loom"))
 if ROLE == "deep":
     text = text.replace(f'"{P}_attention_flash2") @{P}_attention_flash2(', f'"{P}_attention_flash2_deep") @{P}_attention_flash2_deep(', 1)
+elif DSPLIT:
+    text = text.replace(f'"{P}_attention_flash2") @{P}_attention_flash2(', f'"{P}_attention_dsplit") @{P}_attention_dsplit(', 1)
 elif PARTIAL:
     text = text.replace(f'"{P}_attention_flash2") @{P}_attention_flash2(', f'"{P}_attention_flash2_partial") @{P}_attention_flash2_partial(', 1)
 else:
@@ -714,6 +815,12 @@ else:
         {k: v for k, v in os.environ.items() if k != "FLASH2_NAME"}, FLASH2_TS="1", FLASH2_ROLE="partial", FLASH2_OUT=out_path + ".partial"))   # renamed below with the rest
     text += "\n" + open(out_path + ".partial").read()
     os.remove(out_path + ".partial")
+    import attn_rules
+    if attn_rules.DSPLIT and T == "llm" and not R4:   # long-context decode/verify partials (gen_llm.py launches them on full layers)
+        subprocess.run([sys.executable, os.path.abspath(__file__)], check=True, env=dict(
+            {k: v for k, v in os.environ.items() if k != "FLASH2_NAME"}, FLASH2_TS="1", FLASH2_ROLE="dsplit", FLASH2_OUT=out_path + ".dsplit"))
+        text += "\n" + open(out_path + ".dsplit").read()
+        os.remove(out_path + ".dsplit")
 if DEEP and not ROLE:   # the main kernel's run adds the deep pairs' kernel (PARTIAL implies DEEP == 0)
     import subprocess
     subprocess.run([sys.executable, os.path.abspath(__file__)], check=True, env=dict(
