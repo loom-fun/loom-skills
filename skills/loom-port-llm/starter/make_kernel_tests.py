@@ -1316,6 +1316,10 @@ if _kernel_context() > _KC0 and _cc and 2 * _kernel_context() * KVH * D < 2**31:
     _c = _c.replace(f"tensor<{10 + blocks}xi32>", f"tensor<{10 + _pb}xi32>").replace(f"tensor<{2 * ctx * KVH * D}xf16>", f"tensor<{2 * _P * KVH * D}xf16>")
     _c = _c.replace("check.expect.close actual(%o) expected(%eo) atol(3.0e-3) rtol(3.0e-3)", f"check.expect.close actual(%o) expected(%eo) atol({_tol:.3e}) rtol(3.0e-3)")
     assert all(s in _c for s in ("a_info_hp", "a_o_hp", "a_orig_hp", f"value({_P})", f"{2 * _P * KVH * D}xf16", f"{10 + _pb}xi32", f"atol({_tol:.3e})"))
+    if attn_rules.DSPLIT and cfg.get("draft") and D in (64, 128) and KVH <= 2 and os.environ.get("SEG_ATTN", "1") == "1" and _P - t >= attn_rules.DS_MIN:
+        # these positions take the MMA split path (gen_llm.py ds_attention): the split kernel skips them, so the case launches both
+        _ln = next(l for l in _c.split("\n") if l.startswith("  kernel.launch @g_attention_split["))
+        _c = _c.replace(_ln, _ln + "\n" + _ln.replace("@g_attention_split[", "@g_attention_dsplit[", 1), 1)
     cases.append(_c)
     print(f"attention_highpos: positions {_P - t}..{_P - 1}, {_pb} pages, |o| max {np.abs(_att).max():.3e}")
 # 3c. prefill attention on a span that CONTINUES stored KV: history positions [0, p0) are written
