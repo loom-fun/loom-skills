@@ -1691,6 +1691,49 @@ def cat2(text):
     return t.replace(" = buffer.view %w[", " = buffer.view %cat_w[")
 
 
+def catn(text, m):
+    """gen_llm GEMM_CATN (choice prefill.gemm.catn): the `<K>_cat<m>` kernel of a store m256 kernel (or its gfx12 twin): m projections of the
+    same activations in one launch (cat2 generalized). Arguments after %y: %w2, %y2, ..., %wm, %ym, then the cumulative widths %n1 .. %n(m-1)
+    (multiples of 128). Output tile column c reads and stores projection j where n(j-1) <= c < nj (n0 = 0, nm = %n), at column c - n(j-1)
+    with row stride nj - n(j-1). Same tile arithmetic."""
+    assert 2 <= m <= 8, m
+    old = _re.search(r'kernel\.def (?:target\(@\w+\) )?export\("(\w+)"\)', text).group(1)
+    new = old.replace("_store_m256", f"_store_m256_cat{m}")
+    assert new != old, old
+    t = text.replace(f'export("{old}") @{old}(', f'export("{new}") @{new}(', 1)
+    extra = "".join(f", %w{j}: buffer, %y{j}: buffer" for j in range(2, m + 1)) + "".join(f", %catn{j}_arg: index" for j in range(1, m))
+    body = ["  %cat_oo = index.mul %out_group, %tn : index\n"]
+    for j in range(1, m):
+        body.append(f"  %catn{j} = index.assume %catn{j}_arg [range(%catn{j}_arg, 128, 262144), multiple_of(%catn{j}_arg, 128)] : index\n")
+    # projection j's start / width / buffers, chosen by a chain of selects over the cumulative bounds
+    body.append("  %cat_s0 = index.sub %cat_oo, %cat_oo : index\n  %cat_e0 = index.add %catn1, %cat_s0 : index\n")
+    prev_s, prev_e, prev_w, prev_y = "%cat_s0", "%cat_e0", "%w", "%y"
+    for j in range(1, m):
+        nxt_e = f"%catn{j + 1}" if j + 1 < m else "%n"
+        body.append(f"  %cat_b{j} = index.cmp uge, %cat_oo, %catn{j} : index\n"
+                    f"  %cat_s{j} = scf.select %cat_b{j}, %catn{j}, {prev_s} : index\n"
+                    f"  %cat_e{j} = scf.select %cat_b{j}, {nxt_e}, {prev_e} : index\n"
+                    f"  %cat_w{j} = scf.select %cat_b{j}, %w{j + 1}, {prev_w} : buffer\n"
+                    f"  %cat_y{j} = scf.select %cat_b{j}, %y{j + 1}, {prev_y} : buffer\n")
+        prev_s, prev_e, prev_w, prev_y = f"%cat_s{j}", f"%cat_e{j}", f"%cat_w{j}", f"%cat_y{j}"
+    body.append(f"  %cat_o = index.sub %cat_oo, {prev_s} : index\n"
+                "  %out_origin = index.assume %cat_o [range(%cat_o, 0, 262016), multiple_of(%cat_o, 128)] : index\n"
+                f"  %cat_nv = index.sub {prev_e}, {prev_s} : index\n"
+                "  %cat_n = index.assume %cat_nv [range(%cat_nv, 128, 262144), multiple_of(%cat_nv, 128)] : index\n")
+    reps = [(", %w: buffer, %y: buffer) {", ", %w: buffer, %y: buffer" + extra + ") {"),
+            ("  %out_origin = index.mul %out_group, %tn : index\n", "".join(body)),
+            ("[lt(%w_out_row_value, %n)]", "[lt(%w_out_row_value, %cat_n)]"),
+            ("  %y_layout = encoding.layout.strided [%n, %c1] : encoding<layout>\n  %tile_first = index.madd %row_origin, %n, %out_origin : index\n",
+             "  %y_layout = encoding.layout.strided [%cat_n, %c1] : encoding<layout>\n  %tile_first = index.madd %row_origin, %cat_n, %out_origin : index\n")]
+    for a, b in reps:
+        assert t.count(a) == 1, (old, a[:60])
+        t = t.replace(a, b, 1)
+    assert t.count(" = buffer.view %y[") == 1, old
+    t = t.replace(" = buffer.view %y[", f" = buffer.view %cat_y{m - 1}[")
+    assert t.count(" = buffer.view %w[") >= 1, old
+    return t.replace(" = buffer.view %w[", f" = buffer.view %cat_w{m - 1}[")
+
+
 def _with_twin(gfx11, base):
     """gfx11 kernel text + the gfx12 twin (gen_gemm_rdna4) of base (the default kernel of the same name): every kernel a dual-target
     program launches needs its K_rdna4, or gfx12 runs the gfx11 WMMA fragment layout."""
