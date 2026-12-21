@@ -356,7 +356,7 @@
      i = tpl.rfind("add_generation_prompt")
 --- a/make_kernel_tests.py
 +++ b/make_kernel_tests.py
-@@ -235,10 +235,10 @@
+@@ -242,10 +242,10 @@
  # 2. matvec per (tensor) for t=1 and t=4 variants
  seen = set(); todo = []
  VD = cfg["gdn"]["inner"] if cfg.get("gdn") else 0
@@ -370,7 +370,7 @@
          name = f"blk.{li}.{nm_}.weight"
          if name not in T:
              continue
-@@ -558,7 +558,7 @@
+@@ -565,7 +565,7 @@
  """)
  # 3. qk norm + rope on q (live = 0: no KV store)
  t = 4; pos = np.array([0, 1, 7, 300])
@@ -379,7 +379,7 @@
  RD = cfg.get("rope_dims") or D
  qn = deq(f"blk.{A0}.attn_q_norm.weight") if cfg["qk_norm"] else np.ones(D, np.float32)
  kn = deq(f"blk.{A0}.attn_k_norm.weight") if cfg["qk_norm"] else np.ones(D, np.float32)
-@@ -4483,408 +4483,103 @@
+@@ -4515,408 +4515,103 @@
      cases += [invariance_case(s, st) for s in ((0, 1) if WIN else (0,)) for st in (5, 0, 'zero')]
      cases += [order_case(s) for s in ((0, 1) if WIN else (0,))]
  
@@ -445,7 +445,7 @@
          tt = T[name]; return dequantize(np.asarray(tt.data), tt.tensor_type).reshape(E_, int(tt.shape[1]), int(tt.shape[0]))
 -    def f32w(name):   # f32 or bf16 tensor -> (f32 values, the raw array the kernel reads)
 -        tt = T[name]; bf = tt.tensor_type.name == "BF16"
--        if (not bf and name.endswith("ffn_gate_inp.weight") and len(tt.shape) == 2
+-        if (not bf and name.endswith("ffn_gate_inp.weight") and nd(tt) == 2
 -                and os.environ.get("MOE_ROUTE_BF16", "0").strip().lower() not in ("", "0", "false", "no", "off")):
 -            # choice moe.route.bf16_copy: the package reads the router's BF16 copy (prep f32e -> bf16_copy, round to nearest even)
 -            u = np.asarray(tt.data, np.float32).reshape(-1).view(np.uint32)
