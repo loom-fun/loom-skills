@@ -1,0 +1,23 @@
+{
+ "scope": "model/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
+ "match": {
+  "slug": [
+   "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom"
+  ]
+ },
+ "owner": "kb",
+ "choices": [
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "exec.context_capacity": 131072,
+    "exec.cache_target_bytes": 536870912
+   },
+   "evidence": "PENDING: DevLab R9700 context sweep (114688/131072/147456/163840 with cache_target_bytes 512 MiB, and 131072 with the 2 GiB default): func, ctx_admit and a full-context completion at each; weights 17.57 GB (UD-Q4_K_XL + DFlash-2 Q4_K_M drafter) + 2.8 GB program scratch, 72 KiB of KV per position (52 layers + the drafter's 5)."
+  }
+ ]
+}

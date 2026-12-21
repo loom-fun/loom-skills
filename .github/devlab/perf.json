@@ -1,68 +1,120 @@
 {
- "_comment": "Muse-Glimmer-1.5-30B UD-Q4_K_XL (unsloth) + DFlash-2 (Q4_K_M) at draft depth 7, hrx-loom 0.3.0, Strix Halo: context 524288 in a 589824-position pool (65 GB). Full gates, 512K completion and card performance. prompts_2k 2 (both engines): decode-at-2K prompts 3-4 make Muse-Glimmer-1.5 copy the pasted document verbatim into its reasoning (owner 2026-12-21: drop those samples).",
- "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@f5491336e82b9aeaf9713e82d6cbab8490a1a8bf",
+ "_comment": "Muse-Glimmer-1.5-30B UD-Q4_K_XL + DFlash-2 (Q4_K_M) on the R9700 (hrx-loom 0.3.0), round 1: kernel tests, a context sweep (programs built for 163840; each job serves the preset at one context with fixed backing and runs func, ctx_admit and a full-context completion), cache_target_bytes 512 MiB vs the 2 GiB default at 131072, and full gates at 131072.",
+ "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@9af990be774297d0f9205500343aa15c2d7553d6",
  "kit": "glimmer",
  "llamacpp": "b1414",
- "memory_bytes": 65000000000,
+ "runner": "r9700",
+ "memory_bytes": 34000000000,
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
  "jobs": [
   {
-   "name": "g15-gates",
+   "name": "g15r-ktest",
    "variants": [
     {
      "name": "card"
     }
    ],
    "steps": [
-    "func:card",
-    "gates:card:full"
+    "ktest:card"
    ]
   },
   {
-   "name": "g15-fullctx",
+   "name": "g15r-fit112k",
    "variants": [
     {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "fullctxf:card"
-   ]
-  },
-  {
-   "name": "g15-perf",
-   "variants": [
-    {
-     "name": "card"
-    },
-    {
-     "name": "nodraft",
+     "name": "card",
      "execution": {
-      "draft_depth": 0
+      "context_capacity": 114688,
+      "cache_target_bytes": 536870912
      }
     }
    ],
    "steps": [
-    "perf:card:3",
-    "perf:card:3:long",
-    "llama:3",
-    "llama:3:long",
-    "c4:card",
-    "c4:nodraft",
-    "llamac4@rocm",
-    "llamac4@rocm.nodraft"
-   ],
-   "prompts_2k": 2
+    "func:card",
+    "admit:card",
+    "fullctx:card"
+   ]
   },
   {
-   "name": "g15-admit",
+   "name": "g15r-fit128k",
    "variants": [
     {
-     "name": "card"
+     "name": "card",
+     "execution": {
+      "context_capacity": 131072,
+      "cache_target_bytes": 536870912
+     }
     }
    ],
    "steps": [
-    "admit:card"
+    "func:card",
+    "admit:card",
+    "fullctx:card"
+   ]
+  },
+  {
+   "name": "g15r-fit144k",
+   "variants": [
+    {
+     "name": "card",
+     "execution": {
+      "context_capacity": 147456,
+      "cache_target_bytes": 536870912
+     }
+    }
+   ],
+   "steps": [
+    "func:card",
+    "admit:card",
+    "fullctx:card"
+   ]
+  },
+  {
+   "name": "g15r-fit160k",
+   "variants": [
+    {
+     "name": "card",
+     "execution": {
+      "context_capacity": 163840,
+      "cache_target_bytes": 536870912
+     }
+    }
+   ],
+   "steps": [
+    "func:card",
+    "admit:card",
+    "fullctx:card"
+   ]
+  },
+  {
+   "name": "g15r-fit128k-cache2g",
+   "variants": [
+    {
+     "name": "card",
+     "execution": {
+      "context_capacity": 131072
+     }
+    }
+   ],
+   "steps": [
+    "func:card",
+    "admit:card",
+    "fullctx:card"
+   ]
+  },
+  {
+   "name": "g15r-gates128k",
+   "variants": [
+    {
+     "name": "card",
+     "execution": {
+      "context_capacity": 131072,
+      "cache_target_bytes": 536870912
+     }
+    }
+   ],
+   "steps": [
+    "gates:card:full"
    ]
   }
  ]
