@@ -45,13 +45,16 @@ def iq_r(n, K, TG, sw=False):
         R = 16
     if sw == 2 and n:
         R = 16
-        while R > 4 and n // R < 32 and n % (R // 2) == 0:
+        # MV_Q8_PAIR_WG=N (choice decode.mv.q8_pair_wg, default 32): the row-group floor of the halving
+        while R > 4 and n // R < int(os.environ.get("MV_Q8_PAIR_WG", "32") or 32) and n % (R // 2) == 0:
             R //= 2
         return R
     waves = (K // 32 + 31) // 32
     lds = waves * 32 * TG * (2 if sw else 1) * 4   # the workgroup's F32 partials (waves x R x TG per weight)
-    if (TG >= 16 and n and n % 32 == 0 and (sw or K >= 8192) and K // 32 <= 1024 and lds <= 48 * 1024
-            and os.environ.get("MV_Q8_R32", "1") == "1"):
+    # MV_Q8_R32_TG=8 (choice decode.mv.q8_r32_tokens, default 16): the 32-row rule from that many tokens (8: the depth-7
+    # verify's gate/up and down projections; each workgroup reloads its tokens' K-long int8 activations once per R rows)
+    if (TG >= int(os.environ.get("MV_Q8_R32_TG", "16") or 16) and n and n % 32 == 0 and (sw or K >= 8192) and K // 32 <= 1024
+            and lds <= 48 * 1024 and os.environ.get("MV_Q8_R32", "1") == "1"):
         R = 32
     # MV_Q8_MANY_WG=N (choice decode.mv.many_wg, default 0 = off): an 8+-token int8 matvec halves R while it would launch
     # fewer than N workgroups, down to 4 rows at K >= 8192 (each workgroup reloads the tokens' K-long activations) and 1

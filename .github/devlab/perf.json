@@ -1,5 +1,5 @@
 {
- "_comment": "g15 decode lane round 1: verify matvec row grouping (MV_Q8_MANY_WG, PAIR_PROJ=1) and drafter warm on the int8 matvec (DRAFT_MM_FROM=9) vs the card and a rebuild control.",
+ "_comment": "g15 decode lane round 2: 32-row gate/up and down at the 8-token verify (MV_Q8_R32_TG=8), alone and with every small projection split finer (MANY_WG 1024, PAIR_PROJ=1, PAIR_WG 64).",
  "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@f5491336e82b9aeaf9713e82d6cbab8490a1a8bf",
  "kit": "glimmer",
  "llamacpp": "b1414",
@@ -7,35 +7,15 @@
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
  "jobs": [
   {
-   "name": "g15dec-r1a",
+   "name": "g15dec-r2a",
    "variants": [
     {
      "name": "card"
     },
     {
-     "name": "k7",
-     "build": {},
-     "build_args": [
-      "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
-      "--draft-depth",
-      "7",
-      "--context",
-      "524288",
-      "--pool",
-      "589824",
-      "--memory-gib",
-      "72",
-      "--devices",
-      "strix-halo",
-      "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
-     ]
-    },
-    {
-     "name": "mwg",
+     "name": "r32",
      "build": {
-      "MV_Q8_MANY_WG": "1024"
+      "MV_Q8_R32_TG": "8"
      },
      "build_args": [
       "--drafter",
@@ -55,10 +35,12 @@
      ]
     },
     {
-     "name": "mwgp",
+     "name": "r32m",
      "build": {
+      "MV_Q8_R32_TG": "8",
       "MV_Q8_MANY_WG": "1024",
-      "PAIR_PROJ": "1"
+      "PAIR_PROJ": "1",
+      "MV_Q8_PAIR_WG": "64"
      },
      "build_args": [
       "--drafter",
@@ -80,64 +62,7 @@
    ],
    "steps": [
     "ab:6",
-    "profile:mwgp:dec"
-   ]
-  },
-  {
-   "name": "g15dec-r1b",
-   "variants": [
-    {
-     "name": "card"
-    },
-    {
-     "name": "dmm9",
-     "build": {
-      "DRAFT_MM_FROM": "9"
-     },
-     "build_args": [
-      "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
-      "--draft-depth",
-      "7",
-      "--context",
-      "524288",
-      "--pool",
-      "589824",
-      "--memory-gib",
-      "72",
-      "--devices",
-      "strix-halo",
-      "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
-     ]
-    },
-    {
-     "name": "mwgd",
-     "build": {
-      "MV_Q8_MANY_WG": "1024",
-      "DRAFT_MM_FROM": "9"
-     },
-     "build_args": [
-      "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
-      "--draft-depth",
-      "7",
-      "--context",
-      "524288",
-      "--pool",
-      "589824",
-      "--memory-gib",
-      "72",
-      "--devices",
-      "strix-halo",
-      "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
-     ]
-    }
-   ],
-   "steps": [
-    "ab:6",
-    "profile:dmm9:dec"
+    "profile:r32m:dec"
    ]
   }
  ]
