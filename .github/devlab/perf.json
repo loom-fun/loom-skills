@@ -1,5 +1,5 @@
 {
- "_comment": "Muse-Glimmer-1.5-30B UD-Q4_K_XL (loom-fun, live): kernel tests. Gates and performance: run 50884871495.",
+ "_comment": "g15 prefill lane: q|gate|k|v as one m256 launch (prefill.gemm.catn 4) on top of F16O+G32, vs F16O+G32 and the card (perf only, 2 rounds of card/gf/gfc/gfc/gf/card).",
  "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@63dcdf87492e4cff6682b37c10eeb7457df32780",
  "kit": "glimmer",
  "llamacpp": "b1414",
@@ -7,14 +7,76 @@
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
  "jobs": [
   {
-   "name": "g15-ktest",
+   "name": "pf-catn",
    "variants": [
     {
      "name": "card"
+    },
+    {
+     "name": "gf",
+     "build": {
+      "GEMM_M256_F16O": "1",
+      "GEMM_M256_G32": "1"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
+    },
+    {
+     "name": "gfc",
+     "build": {
+      "GEMM_M256_F16O": "1",
+      "GEMM_M256_G32": "1",
+      "GEMM_CATN": "4"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
     }
    ],
    "steps": [
-    "ktest:card"
+    "ktest:gfc",
+    "smoke:gfc",
+    "ab:2",
+    "perf:card:1:long",
+    "perf:gf:1:long",
+    "perf:gfc:1:long",
+    "perf:gfc:1:long",
+    "perf:gf:1:long",
+    "perf:card:1:long",
+    "perf:card:1:long",
+    "perf:gf:1:long",
+    "perf:gfc:1:long",
+    "perf:gfc:1:long",
+    "perf:gf:1:long",
+    "perf:card:1:long",
+    "profile:gfc:pf2k,pf8k"
    ]
   }
  ]
