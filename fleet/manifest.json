@@ -36,6 +36,41 @@
     }
    }
   },
+  "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom": {
+   "staging": {
+    "repo": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom",
+    "revision": "c40a35b891def21527f6aa14ed7889ee2648b0c0"
+   },
+   "model_id": "meta-models/Muse-Glimmer-1.5-30B",
+   "kit": "glimmer",
+   "arch": "muse-glimmer",
+   "build": {
+    "preset": "chat",
+    "context": 524288,
+    "prefill": 1024,
+    "rows": 4,
+    "max_tokens": 4096,
+    "draft_depth": 7
+   },
+   "files": {
+    "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf": {
+     "origin": "checkpoint",
+     "repo": "unsloth/Muse-Glimmer-1.5-30B-GGUF",
+     "revision": "3fd47b689ebdc2e160b537717cae869a85e1811a",
+     "path": "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf",
+     "size": 15686273120,
+     "dump": "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom/gguf/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf.json.gz"
+    },
+    "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf": {
+     "origin": "checkpoint",
+     "repo": "unsloth/Muse-Glimmer-1.5-30B-GGUF",
+     "revision": "3fd47b689ebdc2e160b537717cae869a85e1811a",
+     "path": "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
+     "size": 1883987232,
+     "dump": "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom/gguf/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf.json.gz"
+    }
+   }
+  },
   "Qwen-Qwen4-35B-A3B-loom": {
    "staging": {
     "repo": "loom-fun-staging/Qwen-Qwen4-35B-A3B-loom",
