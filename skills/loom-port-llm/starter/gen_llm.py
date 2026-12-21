@@ -4758,6 +4758,57 @@ def seg_attention(text):
     return text + SEG_NEXT + SEG_LEAD.replace("{TS}", str(seg_tokens()))
 
 
+def ds_attention(text):
+    """attn_rules.DSPLIT: tokens at position >= DS_MIN on full-attention layers move from g_attention_split to
+    g_attention_dsplit (gen_flash2.py role dsplit, launched after the split kernel on every full layer with the same
+    arguments); g_attention_combine folds their ceil((position + 1) / C) partials (attn_rules.ds_chunk)."""
+    assert "g_attention_dsplit" in text, "ATTN_DSPLIT needs the flash prefill kernels (gen_flash2.py)"
+    a = text.index('kernel.def export("g_attention_split")')
+    old = "    scf.if %active_split {\n"
+    b = text.index(old, a)
+    text = text[:b] + f"""    %ds_min = index.constant {attn_rules.DS_MIN} : index
+    %ds_far = index.cmp uge, %position, %ds_min : index
+    %ds_full = scalar.cmpi eq, %sliding, %c0_i32 : i32
+    %ds_dom = scalar.andi %ds_far, %ds_full : i1
+    %ds_true = scalar.constant true : i1
+    %ds_not = scalar.xori %ds_dom, %ds_true : i1
+    %split_here = scalar.andi %active_split, %ds_not : i1
+    scf.if %split_here {{
+""" + text[b + len(old):]
+    a = text.index('kernel.def export("g_attention_combine")')
+    old = "    %s_eff = func.call @g_split_count(%visible) : (index) -> (index)\n"
+    b = text.index(old, a)
+    text = text[:b] + f"""    %sp_eff = func.call @g_split_count(%visible) : (index) -> (index)
+    %ds_min = index.constant {attn_rules.DS_MIN} : index
+    %ds_far = index.cmp uge, %position, %ds_min : index
+    %ds_full = scalar.cmpi eq, %sliding, %c0_i32 : i32
+    %ds_dom = scalar.andi %ds_far, %ds_full : i1
+    %c15_i32d = scalar.constant 15 : i32
+    %ds_off = scalar.andi %position32, %c15_i32d : i32
+    %ds_pos0 = scalar.subi %position32, %ds_off : i32
+{attn_rules.ds_chunk("%ds_pos0", "ds_")}
+    %ds_chunk_ix = index.cast %ds_chunk : i32 to index
+    %ds_chunk_less = index.sub %ds_chunk_ix, %c1 : index
+    %ds_cnt_pad = index.add %position, %ds_chunk_ix : index
+    %ds_cnt = index.div %ds_cnt_pad, %ds_chunk_ix : index
+    %ds_eff = scf.select %ds_dom, %ds_cnt, %sp_eff : index
+    %s_eff = index.assume %ds_eff [range(%ds_eff, 1, {attn_rules.DS_SPLITS})] : index
+""" + text[b + len(old):]
+    full = {i for i in range(L)} - set(CFG.get("sliding_layers", []))
+    n = 0
+
+    def add(m):   # groups: indent, launch arguments, layer
+        nonlocal n
+        if int(m.group(3)) not in full:
+            return m.group(0)
+        n += 1
+        return m.group(0) + "\n" + m.group(1) + "kernel.launch @g_attention_dsplit" + m.group(2)
+    text = re.sub(r"^( *)kernel\.launch @g_attention_split(\[%t\]\(%t, %layer_(\d+), .*)$", add, text, flags=re.M)
+    assert n, "no full-attention split launches"
+    print("attention dsplit launches:", n)
+    return text
+
+
 def attention():
     """Decode attention with up to 64 splits; the prefill fallback (listed,
     indexed by token over up to 1024 rows) keeps 16 splits."""
@@ -8814,7 +8865,9 @@ if __name__ == "__main__":
         from mv_rows import cat_fuse as _mv_cat
         text, _ncat = _mv_cat(text)
         print("mv_cat: launches merged:", _ncat)
-    if seg_tokens():
+    if seg_tokens() and attn_rules.DSPLIT:
+        text = ds_attention(text)
+    elif seg_tokens():
         text = seg_attention(text)
     SRC_PREP = {n: t for n, t in TENS.items() if t.get("prep") and f'"{n}"' in text}   # safetensors: the small tensors the programs read, converted at load (hf_names/*.json "prep")
     MB_USED = {n: e for n, e in MBLK_PREP.items() if f'"{n}"' in text}   # MTP_BLOCK_PREP: the NextN block's matrices the programs read
