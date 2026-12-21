@@ -1501,8 +1501,8 @@ if cfg.get("draft") and not cfg.get("attn_gate") and not cfg.get("attn_sinks"): 
 # rows on a full layer, g_attention_split + g_attention_dsplit + g_attention_combine (the order the program launches
 # them). Row 0's span crosses DS_MIN, row 1's span starts mid-block (two aligned blocks), row 2 is a single token, row 3
 # crosses the position where the split size doubles (DS_CMIN * 64). Every token vs numpy, the output gate applied.
-def ds_case(li):
-    G_ = QH // KVH; M = attn_rules.DS_MIN; C2 = attn_rules.DS_CMIN * attn_rules.DS_SPLITS
+def ds_case(li, sl=0):
+    G_ = QH // KVH; W_ = cfg.get("sliding_window") or 0; M = attn_rules.DS_MIN; C2 = attn_rules.DS_CMIN * attn_rules.DS_SPLITS
     n_sp = cfg["draft"]["depth"] + 1
     rows = [(0, M - 3, n_sp), (1, M + 37, n_sp), (2, M + 100, 1), (3, max(C2 - 4, M + 200), n_sp)]   # (row, first position, tokens)
     ctx = ((max(p + n for _, p, n in rows) + 15) // 16) * 16 + 32; blocks = ctx // 16; R = len(rows); pool = R * ctx
@@ -1525,7 +1525,8 @@ def ds_case(li):
     att = np.zeros((t, QH, D))
     for i, (r, p) in enumerate(toks):
         for hh in range(QH):
-            k_, v_ = kv[r, :p + 1, 0, hh // G_].astype(np.float64), kv[r, :p + 1, 1, hh // G_].astype(np.float64)
+            lo = max(0, p - W_ + 1) if sl else 0
+            k_, v_ = kv[r, lo:p + 1, 0, hh // G_].astype(np.float64), kv[r, lo:p + 1, 1, hh // G_].astype(np.float64)
             sc = k_ @ q[i, hh].astype(np.float64) / np.sqrt(D); pr = np.exp(sc - sc.max())
             att[i, hh] = pr @ v_ / pr.sum()
     att = att * gate_mul(g.astype(np.float64))
@@ -1539,7 +1540,7 @@ def ds_case(li):
     cases.append(f"""check.case public @{tag} {{
   %t = check.literal value({t}) : index
   %layer = check.literal value(0) : index
-  %sliding = check.literal value(0) : i32
+  %sliding = check.literal value({sl}) : i32
   %ctx = check.literal value({ctx}) : index
   %pool = check.literal value({pool}) : index
   %q = check.file.read.npy path("{tag}_q.npy") : {OT}
@@ -1558,8 +1559,58 @@ def ds_case(li):
   check.return
 }}
 """)
+# 3f. the same tokens give the same bits whatever the epoch groups them with (drafted == undrafted): a verification span
+# of depth + 1 tokens in one row (crossing an aligned 16-position block) against the same tokens each alone in its own
+# row (every row's page table points at the same KV pages). Outputs compared exactly.
+def ds_exact_case(li, sl=0):
+    G_ = QH // KVH; n_sp = cfg["draft"]["depth"] + 1; p0 = attn_rules.DS_MIN + 1000 + 16 - n_sp // 2
+    ctx = ((p0 + n_sp + 15) // 16) * 16 + 32; blocks = ctx // 16; R = n_sp + 1
+    kv = (rng.standard_normal((ctx, 2, KVH, D)) * 0.5).astype(np.float16)
+    q = rng.standard_normal((n_sp, QH, D)).astype(np.float32)
+    g = rng.standard_normal((n_sp, QH, D)).astype(np.float32)
+    info_a = np.array([[0, p0 + i, 1, 0] for i in range(n_sp)], np.int32)
+    info_b = np.array([[1 + i, p0 + i, 1, 0] for i in range(n_sp)], np.int32)
+    orig = np.zeros(10 * R + blocks, np.int32)
+    for r in range(R):
+        orig[r * 10 + 8] = 10 * R * 4
+    orig[10 * R:] = np.arange(blocks)
+    arena = np.zeros((2, ctx, KVH, D), np.float16); arena[0] = kv[:, 0]; arena[1] = kv[:, 1]
+    tag = f"ds_exact_{li}"
+    for nn, a in [("q", q.reshape(n_sp, -1)), ("g", g.reshape(n_sp, -1)), ("ia", info_a), ("ib", info_b), ("orig", orig), ("arena", kv_arena(arena))]:
+        save(f"{tag}_{nn}", a)
+    print(f"{tag}: {n_sp} tokens at {p0}.., one span vs one row each")
+    t, QD, S = n_sp, QH * D, 64
+    OT, IT, RT, AR = f"tensor<{t}x{QD}xf32>", f"tensor<{t}x4xi32>", f"tensor<{len(orig)}xi32>", f"tensor<{2 * ctx * KVH * D}xf16>"
+    PA, PM = f"tensor<{t * QH * S * D}xf32>", f"tensor<{t * QH * S * 2}xf32>"
+    run = lambda x: f"""  %pacc{x} = check.generate.fill value(0.0) : {PA}
+  %pml{x} = check.generate.fill value(0.0) : {PM}
+  %o{x} = check.generate.fill value(0.0) : {OT}
+  kernel.launch @g_attention_split[%t](%t, %layer, %sliding, %ctx, %pool, %q, %i{x}, %orig, %arena, %pacc{x}, %pml{x}) : [index](index, index, i32, index, index, {OT}, {IT}, {RT}, {AR}, {PA}, {PM})
+  kernel.launch @g_attention_dsplit[%t](%t, %layer, %sliding, %ctx, %pool, %q, %i{x}, %orig, %arena, %pacc{x}, %pml{x}) : [index](index, index, i32, index, index, {OT}, {IT}, {RT}, {AR}, {PA}, {PM})
+  kernel.launch @g_attention_combine[%t](%t, %sliding, %i{x}, %pacc{x}, %pml{x}, %g, %o{x}) : [index](index, i32, {IT}, {PA}, {PM}, {OT}, {OT})
+"""
+    cases.append(f"""check.case public @{tag} {{
+  %t = check.literal value({t}) : index
+  %layer = check.literal value(0) : index
+  %sliding = check.literal value({sl}) : i32
+  %ctx = check.literal value({ctx}) : index
+  %pool = check.literal value({ctx}) : index
+  %q = check.file.read.npy path("{tag}_q.npy") : {OT}
+  %g = check.file.read.npy path("{tag}_g.npy") : {OT}
+  %ia = check.file.read.npy path("{tag}_ia.npy") : {IT}
+  %ib = check.file.read.npy path("{tag}_ib.npy") : {IT}
+  %orig = check.file.read.npy path("{tag}_orig.npy") : {RT}
+  %arena = check.file.read.npy path("{tag}_arena.npy") : {AR}
+{run("a")}{run("b")}  check.expect.close actual(%ob) expected(%oa) atol(0.0) rtol(0.0) nan(different) : {OT}
+  check.return
+}}
+""")
 if attn_rules.DSPLIT and cfg.get("draft") and cfg.get("attn_gate") and D in (64, 128) and KVH <= 2:
     ds_case([i for i in range(cfg["layers"]) if i not in set(cfg.get("sliding_layers") or []) | set(cfg.get("recurrent_layers", []))][0])
+    ds_exact_case([i for i in range(cfg["layers"]) if i not in set(cfg.get("sliding_layers") or [])][0])
+    if attn_rules.DS_SWA and cfg.get("sliding_layers"):
+        ds_case(cfg["sliding_layers"][0], 1)
+        ds_exact_case(cfg["sliding_layers"][0], 1)
 # 4. gated delta-net chain on one 5-token span at position 3 that continues the reader slot
 if cfg.get("recurrent_layers"):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

@@ -76,7 +76,11 @@ DSPLIT = os.environ.get("ATTN_DSPLIT", "0") == "1"
 DS_MIN = int(os.environ.get("SEG_MIN", "8192"))   # the segment path's threshold: the same tokens move
 DS_CMIN = int(os.environ.get("ATTN_DSPLIT_CMIN", "256"))   # smallest split (keys); a power of two times 32
 DS_SPLITS = 64   # the decode partial buffers' split slots
-assert DS_CMIN % 32 == 0 and DS_MIN % 16 == 0
+# ATTN_DSPLIT_SWA=1: sliding-window layers too (the window's keys in absolute chunks of DS_SWA_C; a token's partials are
+# its window's chunks in order, the window's lower edge masked inside its first chunk)
+DS_SWA = DSPLIT and os.environ.get("ATTN_DSPLIT_SWA", "0") == "1"
+DS_SWA_C = int(os.environ.get("ATTN_DSPLIT_SWA_C", "256"))
+assert DS_CMIN % 32 == 0 and DS_SWA_C % 32 == 0 and DS_MIN % 16 == 0
 
 
 def ds_chunk(pos0, p):

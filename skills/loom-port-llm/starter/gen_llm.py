@@ -4769,7 +4769,9 @@ def ds_attention(text):
     text = text[:b] + f"""    %ds_min = index.constant {attn_rules.DS_MIN} : index
     %ds_far = index.cmp uge, %position, %ds_min : index
     %ds_full = scalar.cmpi eq, %sliding, %c0_i32 : i32
-    %ds_dom = scalar.andi %ds_far, %ds_full : i1
+    %ds_swa = scalar.constant {"true" if attn_rules.DS_SWA else "false"} : i1
+    %ds_kind = scalar.ori %ds_full, %ds_swa : i1
+    %ds_dom = scalar.andi %ds_far, %ds_kind : i1
     %ds_true = scalar.constant true : i1
     %ds_not = scalar.xori %ds_dom, %ds_true : i1
     %split_here = scalar.andi %active_split, %ds_not : i1
@@ -4782,19 +4784,28 @@ def ds_attention(text):
     %ds_min = index.constant {attn_rules.DS_MIN} : index
     %ds_far = index.cmp uge, %position, %ds_min : index
     %ds_full = scalar.cmpi eq, %sliding, %c0_i32 : i32
-    %ds_dom = scalar.andi %ds_far, %ds_full : i1
+    %ds_swa = scalar.constant {"true" if attn_rules.DS_SWA else "false"} : i1
+    %ds_kind = scalar.ori %ds_full, %ds_swa : i1
+    %ds_dom = scalar.andi %ds_far, %ds_kind : i1
     %c15_i32d = scalar.constant 15 : i32
     %ds_off = scalar.andi %position32, %c15_i32d : i32
     %ds_pos0 = scalar.subi %position32, %ds_off : i32
 {attn_rules.ds_chunk("%ds_pos0", "ds_")}
-    %ds_chunk_ix = index.cast %ds_chunk : i32 to index
-    %ds_chunk_less = index.sub %ds_chunk_ix, %c1 : index
+    %ds_chunk_b = scalar.assume %ds_chunk [range(%ds_chunk, 32, 1073741824)] : i32
+    %ds_chunk_ix = index.cast %ds_chunk_b : i32 to index
     %ds_cnt_pad = index.add %position, %ds_chunk_ix : index
-    %ds_cnt = index.div %ds_cnt_pad, %ds_chunk_ix : index
+    %ds_cnt_full = index.div %ds_cnt_pad, %ds_chunk_ix : index
+    // sliding layers: the chunks of {attn_rules.DS_SWA_C} keys from the window's first to the position's
+    %ds_swc = index.constant {attn_rules.DS_SWA_C} : index
+    %ds_last = index.div %position, %ds_swc : index
+    %ds_first = index.div %window_low, %ds_swc : index
+    %ds_span = index.sub %ds_last, %ds_first : index
+    %ds_cnt_swa = index.add %ds_span, %c1 : index
+    %ds_cnt = scf.select %ds_full, %ds_cnt_full, %ds_cnt_swa : index
     %ds_eff = scf.select %ds_dom, %ds_cnt, %sp_eff : index
     %s_eff = index.assume %ds_eff [range(%ds_eff, 1, {attn_rules.DS_SPLITS})] : index
 """ + text[b + len(old):]
-    full = {i for i in range(L)} - set(CFG.get("sliding_layers", []))
+    full = set(range(L)) if attn_rules.DS_SWA else set(range(L)) - set(CFG.get("sliding_layers", []))
     n = 0
 
     def add(m):   # groups: indent, launch arguments, layer
