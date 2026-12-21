@@ -640,6 +640,7 @@ def dsplit_rewire(text):
   // leader of its aligned block: live, full layer, position >= {ar.DS_MIN}, not continuing the token before it inside the block
   %ld_live = scalar.cmpi ne, %livef_32, %c0_i32 : i32
   %ld_full = scalar.cmpi eq, %sliding, %c0_i32 : i32
+  %ld_swa = scalar.constant {"true" if ar.DS_SWA else "false"} : i1
   %ld_min = scalar.constant {ar.DS_MIN} : i32
   %ld_far = scalar.cmpi sge, %posf_32, %ld_min : i32
   %ld_has_prev = index.cmp ugt, %first_token, %c0 : index
@@ -660,23 +661,35 @@ def dsplit_rewire(text):
   %ld_cont = scalar.andi %ld_c3, %ld_inb : i1
   %ld_true = scalar.constant true : i1
   %ld_new = scalar.xori %ld_cont, %ld_true : i1
-  %ld_a = scalar.andi %ld_live, %ld_full : i1
+  %ld_kind = scalar.ori %ld_full, %ld_swa : i1
+  %ld_a = scalar.andi %ld_live, %ld_kind : i1
   %ld_b = scalar.andi %ld_a, %ld_far : i1
   %ld_lead = scalar.andi %ld_b, %ld_new : i1
-{ar.ds_chunk("%pos0_32", "ds_")}
-  %ds_split32 = index.cast %split : index to i32
-  %ds_lo32 = scalar.muli %ds_split32, %ds_chunk : i32
-  %ds_act = scalar.cmpi sle, %ds_lo32, %pos0_32 : i32
+{ar.ds_chunk("%pos0_32", "dsf_")}
+  // split z = the window's first chunk + split id; a full layer's window starts at 0 and its chunk grows with the position
+  %ds_swa_c = scalar.constant {ar.DS_SWA_C} : i32
+  %ds_chunk = scf.select %ld_full, %dsf_chunk, %ds_swa_c : i32
+  %ds_c_raw = index.cast %ds_chunk : i32 to index
+  %ds_c_ix = index.assume %ds_c_raw [range(%ds_c_raw, 32, 1073741824)] : index
+  %ds_pos0_b = scalar.assume %pos0_32 [range(%pos0_32, 0, 1048575)] : i32
+  %ds_pos0 = index.cast %ds_pos0_b : i32 to index
+  %ds_wless = index.constant {CFG["window"] - 1} : index
+  %ds_wfar = index.cmp uge, %ds_pos0, %ds_wless : index
+  %ds_wcut = index.sub %ds_pos0, %ds_wless : index
+  %ds_wlo = scf.select %ds_wfar, %ds_wcut, %c0 : index
+  %ds_lo0s = scf.select %ld_full, %c0, %ds_wlo : index
+  %ds_lo0 = index.assume %ds_lo0s [range(%ds_lo0s, 0, 1048575)] : index
+  %ds_f0 = index.div %ds_lo0, %ds_c_ix : index
+  %ds_z = index.add %ds_f0, %split : index
+  %ds_lo_raw = index.mul %ds_z, %ds_c_ix : index
+  %ds_act = index.cmp ule, %ds_lo_raw, %ds_pos0 : index
   %listed = scalar.andi %ld_lead, %ds_act : i1
 """ + text[b:]
     old_keys = "  %key_low = scf.select %use_window, %window_start, %c0 : index\n  %key_span = index.sub %pos_last, %key_low : index\n"
     assert old_keys in text
-    text = text.replace(old_keys, """  %ds_lo_b = scalar.assume %ds_lo32 [range(%ds_lo32, 0, 1048575)] : i32
-  %key_low = index.cast %ds_lo_b : i32 to index
-  %ds_chunk_less = scalar.subi %ds_chunk, %c1_i32m : i32
-  %ds_hi32 = scalar.addi %ds_lo32, %ds_chunk_less : i32
-  %ds_hi_b = scalar.assume %ds_hi32 [range(%ds_hi32, 0, 2147483646)] : i32
-  %ds_hi = index.cast %ds_hi_b : i32 to index
+    text = text.replace(old_keys, """  %key_low = index.assume %ds_lo_raw [range(%ds_lo_raw, 0, 1048575)] : index
+  %ds_c_less = index.sub %ds_c_ix, %c1 : index
+  %ds_hi = index.add %key_low, %ds_c_less : index
   %pos_last_s = index.min %pos_last, %ds_hi : index
   %key_span = index.sub %pos_last_s, %key_low : index
 """, 1)
@@ -685,17 +698,33 @@ def dsplit_rewire(text):
     E = [f"""  // Partials of split z per live column: unnormalized O^T (dims 16 d + 2 i + lane / 16), m and l (lanes 0-15).
   %pacc_view = buffer.view %part_acc[%origin] : buffer -> view<[%tokens]x{QH}x{S}x{D}xf32>
   %pml_view = buffer.view %part_ml[%origin] : buffer -> view<[%tokens]x{QH}x{S}x2xf32>
-  scf.if %slot_ok {{"""]
+  // this column's slot: z minus the first chunk of its own window (sliding layers), within the split slots
+  %sl_qp = index.add %ds_pos0, %lane_col : index
+  %sl_far = index.cmp uge, %sl_qp, %ds_wless : index
+  %sl_cut = index.sub %sl_qp, %ds_wless : index
+  %sl_wlo = scf.select %sl_far, %sl_cut, %c0 : index
+  %sl_los = scf.select %ld_full, %c0, %sl_wlo : index
+  %sl_lo = index.assume %sl_los [range(%sl_los, 0, 1048590)] : index
+  %sl_f = index.div %sl_lo, %ds_c_ix : index
+  %sl_in = index.cmp uge, %ds_z, %sl_f : index
+  %sl_rel = index.sub %ds_z, %sl_f : index
+  %sl_cap = index.constant {S - 1} : index
+  %sl_fits = index.cmp ule, %sl_rel, %sl_cap : index
+  %sl_ok1 = scalar.andi %slot_ok, %sl_in : i1
+  %sl_store = scalar.andi %sl_ok1, %sl_fits : i1
+  %sl_relc = index.min %sl_rel, %sl_cap : index
+  %slot = index.assume %sl_relc [range(%sl_relc, 0, {S - 1})] : index
+  scf.if %sl_store {{"""]
     for d in range(NF):
         for i in range(8):
             E.append(f"""    %ov{d}_{i} = vector.extract %o{d}[%d{i}i] : vector<8xf32> -> f32
     %dc{d}_{i} = index.constant {d * 16 + 2 * i} : index
     %dm{d}_{i} = index.add %lane_half, %dc{d}_{i} : index
     %dn{d}_{i} = index.assume %dm{d}_{i} [range(%dm{d}_{i}, 0, {D - 1})] : index
-    view.store %ov{d}_{i}, %pacc_view[%q_token, %head, %split, %dn{d}_{i}] : f32, view<[%tokens]x{QH}x{S}x{D}xf32>""")
+    view.store %ov{d}_{i}, %pacc_view[%q_token, %head, %slot, %dn{d}_{i}] : f32, view<[%tokens]x{QH}x{S}x{D}xf32>""")
     E.append(f"""    scf.if %lo_half {{
-      view.store %m_final, %pml_view[%q_token, %head, %split, 0] : f32, view<[%tokens]x{QH}x{S}x2xf32>
-      view.store %l_final, %pml_view[%q_token, %head, %split, 1] : f32, view<[%tokens]x{QH}x{S}x2xf32>
+      view.store %m_final, %pml_view[%q_token, %head, %slot, 0] : f32, view<[%tokens]x{QH}x{S}x2xf32>
+      view.store %l_final, %pml_view[%q_token, %head, %slot, 1] : f32, view<[%tokens]x{QH}x{S}x2xf32>
     }}
   }}
 """)
