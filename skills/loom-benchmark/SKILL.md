@@ -232,7 +232,8 @@ $T "$S/sampling_check.py" $P http://127.0.0.1:8160 --llama http://127.0.0.1:8130
     2, 3, 5. Loom's cut must lie within llama.cpp's own range at 0.75-1.25x each setting's strength, plus one token. At
     least one presence / frequency setting must be informative (llama.cpp's weakest cut 2 tokens or more) and one
     discriminating (llama.cpp's cut at 2x strength outside the bar); otherwise the check fails. Loom's penalized greedy
-    text reproduces at each setting.
+    text reproduces at each setting. The completion is 48 tokens, 128 when the reply opens in a reasoning channel
+    (`penalty_tokens`: Muse-Glimmer 1.0 restates the prompt there first, and no setting is informative in 48).
   - **First-token probe.** Presence is a constant of at most 2 nats, which moves a repetitive completion only where its
     margin is under 2 nats, so presence 2 alone and frequency 2 alone are also checked on two-option prompts whose first
     option opens a line (in the penalty window, the same token id as the start of the reply). The statistic is the shift
@@ -241,8 +242,16 @@ $T "$S/sampling_check.py" $P http://127.0.0.1:8160 --llama http://127.0.0.1:8130
     covers). Loom's shift must be within 3 standard errors plus 0.25 nat of llama.cpp's, on the first probe where
     a dropped and a doubled penalty would each land beyond their bar plus 3 of their own standard errors (`probe_usable`:
     they pass in under 1 % of runs; none: a failure).
+  - **Reasoning-first formats.** A format whose every reply opens with a structural header before its reasoning text
+    (Muse-Glimmer's ` to=self<|message|>`: chat thinking "always", starts_in_reasoning, think_open = generation prompt + header)
+    has no text first token, so the three first-token checks (distribution, penalized distribution, probe) compare the
+    token after the header: llama.cpp gets prompt + header, Loom generates the header (`max_tokens` header + 1; its
+    reasoning's first token; a reply in another channel is no draw). The header is used only where llama.cpp confirms it on
+    that prompt (each token its top next token, the first at p >= 0.99, `reply_headers`). A Loom draw set with no text
+    token fails each check.
   - Ignored, doubled, sign-flipped or swapped penalties, a dropped presence or frequency term, and a history that leaks between
-    requests each fail (`tests/test_sampling_check_behavior.py`). 200 penalized first-token draws (presence 1.5, repeat
+    requests each fail, on a text-first format and on a reasoning-first one with a header, at 48 and at 128 tokens
+    (`tests/test_sampling_check_behavior.py`). 200 penalized first-token draws (presence 1.5, repeat
     1.3) match llama.cpp's post-sampling probabilities.
 - **ctx_admit.py** (the native-context admission check, not a gate): sends one streaming request whose prompt is about
   `context_capacity` tokens of real text (`max_tokens` 1; thinking off when the template allows) and watches
