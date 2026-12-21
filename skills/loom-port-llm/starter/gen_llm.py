@@ -8427,6 +8427,8 @@ if __name__ == "__main__":
         MTP_ONLY_Q8 = bool(MBLK_PREP or (PHEAD_ROWS and src_fmt(head_name) == "bf16")) and not TRUNK_Q8
         mm_from = int(os.environ.get("SPEC_MM_FROM", "17" if USED_MVQ and not MTP_ONLY_Q8 else "5"))
         program = "\n".join(spec) if os.environ.get("SPEC_EXACT") == "1" else gen_draft.small_gemm("\n".join(spec), mm_from)
+        import gen_gemm_dw
+        program = gen_gemm_dw.route(program)
         # The drafter's catch-up (warm) program only feeds proposals, never the output, so it takes the GEMM from
         # DRAFT_MM_FROM tokens (4 drafting streams commit ~10 tokens per step: DFlash's 33280-wide fc on the f32 4-token
         # matvec re-read its weights per 4 tokens; Muse-Glimmer c4 epoch 161.5 -> 157.6 ms). Proposals keep the int8

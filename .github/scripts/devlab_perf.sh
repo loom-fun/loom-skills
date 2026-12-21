@@ -87,13 +87,13 @@
 #          trace:V[:LIST]       same diagnostic requests as profile without HAL timestamps (default: dec); observer-effect control
 #          c4:V[:N]             c4_steady.py N (default 4) streams on V
 #          llama:N[:long|-][:M] llama.cpp (card build + llama_spec, n-max M) perf.py N times, llama_decode.py tokens/step
-#          llamac4[:M]          c4_steady.py on llama.cpp
+#          llamac4[:M]          c4_steady.py on llama.cpp (llamac4@rocm.npN: N slots, N streams)
 #          (llama[@vulkan|@rocm], llamac4[@vulkan|@rocm]: the same with the Vulkan build; files perf_llamacpp-vulkan_nN.jsonl. Modifiers
 #          after @backend pick the server configuration, e.g. llama@vulkan.np1:2 : .np1 one slot (Vulkan 36864 tokens, ROCm 65536;
 #          no 4-stream step), .perslot (Vulkan) 4 slots of 36864, .mmap adds -lm mmap (a memory-matched column, with make_info.py perf --baseline-label, for a model whose
 #          per-layer embedding table llama.cpp otherwise copies into RAM: make_info.py perf --backend rocm-mmap); files perf_llamacpp-vulkan.np1_nN.jsonl)
 #          textmatch:V          text_match.py: first 50 tokens of perf.py's prompts on V, then on llama.cpp
-#          consistency:V:N      consistency.py N times (NOT DETERMINISTIC / concurrent mismatch counts)
+#          consistency:V:N[:S]  consistency.py N times, S prompts concurrent (default 4) (NOT DETERMINISTIC / concurrent mismatch counts)
 #          determinism:V:C:R    determinism.py (issue #39's script, when present)
 #          coldrepeat:V[:N]     cold_repeat.py: N (default 4) fresh servers of V, each a cold ~16k-token greedy request and a warm one
 #                               (resumes a prefix checkpoint); every run's text must match per kind (coldrepeat_V.jsonl)
@@ -831,6 +831,7 @@ llama_up() {   # llama_up [N_MAX]: llama.cpp with the experiment's llama_spec (n
   step "llama.cpp $BK ${dir##*/}: $LLAMA_SPEC"
   local np=4 kv=(65536 unified)   # one KV pool shared by 4 slots (-kvu)
   [[ $MODS == *np1* ]] && { np=1; kv=(65536); }   # .np1: one slot, the single-stream rows (the same slot policy as Loom's)
+  [[ $MODS =~ \.np([0-9]+) ]] && [ "${BASH_REMATCH[1]}" -gt 1 ] && np=${BASH_REMATCH[1]}   # .npN (N > 1): N slots sharing the unified pool (llamacN@rocm.npN)
   [ "$BK" = rocm ] && [ -n "$lkv" ] && kv[0]=$lkv   # a model whose 65536-token KV pool does not fit beside its weights (32 GB R9700)
   if [ "$BK" = vulkan ]; then   # modifiers: .np1 (one slot of 36864 tokens), .perslot (4 slots of 36864); else vulkan_kv
     if [[ $MODS == *np1* ]]; then np=1; kv=(36864)
@@ -1206,7 +1207,8 @@ print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
       nm=$(echo "$LSPEC" | grep -oE "n-max [0-9]+" | grep -oE "[0-9]+"); nm=${nm:-0}   # 0: no drafting
       bc_snap "${SD}c4_llamacpp${bkt}_n$nm.txt"
       step "llama.cpp$bkt n-max $nm c4${SN:+ (sampling $SN)}"
-      (cd "$out" && "$T" "$B/c4_steady.py" "$lurl" 4 --thinking "$TH" "${SA[@]}" --runs 3 | grep --line-buffered '^{' | tee -a "${SD}c4_llamacpp${bkt}_n$nm.txt")   # one warm-up, 3 timed runs
+      lcn=4; [[ $MODS =~ \.np([0-9]+) ]] && [ "${BASH_REMATCH[1]}" -gt 1 ] && lcn=${BASH_REMATCH[1]}   # .npN: N streams on N slots
+      (cd "$out" && "$T" "$B/c4_steady.py" "$lurl" "$lcn" --thinking "$TH" "${SA[@]}" --runs 3 | grep --line-buffered '^{' | tee -a "${SD}c4_llamacpp${bkt}_n$nm.txt")   # one warm-up, 3 timed runs
       echo "{\"session_end\": \"llamacpp$bkt-n$nm\"}" >> "$out/${SD}c4_llamacpp${bkt}_n$nm.txt"
       bc_save "${SD}c4_llamacpp${bkt}_n$nm.txt" -- "llamacpp_args$bkt.txt" "llamacpp_release$bkt.sha256"
       res[$s]=$("$T" -c "import json,statistics as st; print('llamacpp$bkt n-max $nm c4 median', st.median(r['agg_tps'] for l in open('$out/${SD}c4_llamacpp${bkt}_n$nm.txt') if 'agg_tps' in (r := json.loads(l))))");;
@@ -1223,7 +1225,7 @@ print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
       ( unset LLAMA_SPEC; "$B/llamacpp_server.sh" "$gguf" "$LLAMA_PORT" 1 8192 | tail -1 )
       step "consistency $p1 x $p2"; nd=0; np=0; nc=0
       for i in $(seq 1 "$p2"); do
-        "$T" "$B/consistency.py" "$url" --model "$cardid" --pkg "$D/$p1/pkg" --llama "$lurl" > "$out/consistency_${p1}_$i.log" 2>&1
+        "$T" "$B/consistency.py" "$url" --model "$cardid" --pkg "$D/$p1/pkg" --llama "$lurl" --n "${p3:-4}" > "$out/consistency_${p1}_$i.log" 2>&1
         grep -q "NOT DETERMINISTIC" "$out/consistency_${p1}_$i.log" && nd=$((nd + 1))
         grep -q "^PASS$" "$out/consistency_${p1}_$i.log" && np=$((np + 1))
         grep -q "identical when concurrent: \[.*False" "$out/consistency_${p1}_$i.log" && nc=$((nc + 1))
