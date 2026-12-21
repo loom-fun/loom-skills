@@ -68,6 +68,53 @@ def twin(text):
                       f"  {V}_t = buffer.view {buf}[{off}] : buffer -> view<{C}x{R}xf16, {V}_tl>\n", 1)
     assert "%lane_row = " in t, old
     assert "vector<16xf16>, vector<16xf16>" not in t and "vector.fragment<rhs>" not in t, old
+    if a_direct_on() and "_m256" in new and "%x_stage_view = buffer.view %x_stage[%origin] : buffer -> view<256x72xf16>" in t:
+        t = a_direct(t)
+    return t
+
+
+def a_direct_on():
+    """GEMM_R4_AD (choice prefill.gemm.r4_a_direct): the gfx12 m256 twins read their activation fragments straight from global memory."""
+    return enabled() and os.environ.get("GEMM_R4_AD", "0").strip().lower() not in ("", "0", "false", "no", "off")
+
+
+def a_direct(t):
+    """An m256 twin (256-row tile, 8 waves of 64 x 64, 64-K steps staged in LDS) whose activation (lhs) fragments are loaded from
+    global memory straight into registers, as gen_mxfp4s' a_direct: the 36 KB activation stage, its per-step stores and the carried
+    next-step activation loads go away; the weight stage (18 KB) also holds the epilogue's 256 x 16 f32 row-inverse table (16 KB),
+    after the loop's last barrier. LDS 55 KB -> 18 KB per workgroup (2 -> more workgroups per WGP; the VGPRs bound it then).
+    Same MMAs in the same order: bit-identical results."""
+    def sub1(pat, rep, s, n=1, flags=re.M):
+        s2, k = re.subn(pat, rep, s, flags=flags)
+        assert k == n, (pat, k)
+        return s2
+    t = sub1(r"^  %x_bytes = index\.constant 36864 : offset\n  %x_stage = buffer\.alloca<workgroup> align\(16\) %x_bytes : buffer\n"
+             r"  %x_stage_view = buffer\.view %x_stage\[%origin\] : buffer -> view<256x72xf16>\n", "", t)
+    t = sub1(r"^\s*vector\.store %cr_x1?, %x_stage_view\[[^\n]*\n", "", t, n=2)
+    # the carried next-step activation loads: dropped from the loop (iter args, results, yield) and the step body
+    t = sub1(r", %cr_x = %x_rawp : vector<32xf16>, %cr_x1 = %x_rawp1 : vector<32xf16>\)", ")", t)
+    t = sub1(r"(= scf\.for %step[^\n]*), vector<32xf16>, vector<32xf16>\) \{", r"\1) {", t)
+    t = sub1(r"(%\w+), (%\w+)(, %o0r0c0, )", r"\3", t, n=0) if False else t
+    m = re.search(r"^(\s*)((?:%\w+, )*%\w+) = scf\.for %step", t, re.M)
+    res = m.group(2).split(", ")
+    t = t[:m.start(2)] + ", ".join(res[:-2]) + t[m.end(2):]
+    t = sub1(r"^\s*%x_rawp1? = vector\.load [^\n]*\n", "", t, n=2)
+    t = sub1(r"^\s*%x_more = index\.cmp ult, %x_next_step, %k_steps : index\n\s*%x_rawn, %x_rawn1 = scf\.if %x_more -> \(vector<32xf16>, vector<32xf16>\) \{\n"
+             r"(?:[^\n]*\n)*?\s*scf\.yield %cr_x, %cr_x1 : vector<32xf16>, vector<32xf16>\n\s*\}\n", "", t)
+    t = sub1(r"(scf\.yield [^\n]*), %x_rawn, %x_rawn1 : ([^\n]*), vector<32xf16>, vector<32xf16>$", r"\1 : \2", t)
+    # lhs fragments from the global activation view
+    rows = {}
+    def lhs(mm):
+        ind, v, r, k = mm.groups()
+        rows[r] = None
+        return (f"{ind}{v}_kg = index.add %k_origin, {k} : index\n"
+                f"{ind}{v} = vector.fragment.load<lhs> %x_view[{r}_xg, {v}_kg] shape [%c16, %c16] : view<[%rows]x[%k]xf16> -> vector<8xf16>")
+    t, n = re.subn(r"^(\s*)(%\w+) = vector\.fragment\.load<lhs> %x_stage_view\[(%\w+), (%\w+)\] shape \[%c16, %c16\] : view<256x72xf16> -> vector<8xf16>$", lhs, t, flags=re.M)
+    assert n >= 16 and "%x_stage_view" not in t, n
+    decl = "".join(f"  {r}_xv = index.add %row_origin, {r} : index\n  {r}_xg = index.assume {r}_xv [lt({r}_xv, %rows)] : index\n" for r in rows)
+    t = sub1(r"^(  %row_origin = index\.mul %row_group, %c256 : index\n)", lambda mm: mm.group(1) + decl, t)
+    t = sub1(r"%inv_view = buffer\.view %x_stage\[%origin\]", "%inv_view = buffer.view %w_stage[%origin]", t)
+    assert "%x_stage" not in t.replace("%x_stage_row", "").replace("%x_stage_col", ""), "x_stage left"
     return t
 
 

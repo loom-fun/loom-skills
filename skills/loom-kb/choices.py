@@ -515,6 +515,12 @@ CHOICE("prefill.gemm.f16o_swiglu", "bool", False, "GEMM_F16O", kernels=["g_gemm_
        doc="gfx12 f16-output swiglu group with its row scale (the R9700 prefill stack of #656). Opt-in per model: llm_config "
            "rdna4_f16_ffn is its default there. Also turns on prefill.attn.flash2_trim and prefill.attn.flash2_b2 (cfg-driven).",
        generator_defaults=("",))
+CHOICE("prefill.gemm.r4_a_direct", "bool", False, "GEMM_R4_AD", kernels=["g_gemm_*_m256*_rdna4"], rows=ROWS_PREFILL,
+       devices=["rdna4"], from_pr="g15-r9700prefill",
+       doc="gfx12 m256 GEMM twins load their activation (lhs) fragments straight from global memory (gen_gemm_rdna4.a_direct, as "
+           "gen_mxfp4s' a_direct): no 36 KB activation stage, its stores or the carried next-step loads; the epilogue's row-inverse "
+           "table moves into the weight stage. LDS 55 -> 18 KB per workgroup: q4_k store 2 -> 4 workgroups per WGP (VGPR-bound), "
+           "swiglu f16o 2 -> 3. Same MMAs in the same order.")
 CHOICE("decode.mxfp4s.act_q8", "bool", False, "MXFP4S_Q8", kernels=["g_mv_mxfp4s_*_q8*", "g_mxfp4s_icodes"], rows=ROWS_DECODE + ROWS_STREAMS, from_pr="mxfp4st-kern",
        doc="MXFP4 split-plane dense matvecs take int8 activations (ACT_Q8's dot4 path, as Q8_0 / the K-quants) instead of f32 conversions and fused multiply-adds: the 4-token verify "
            "matvec of a drafted decode is ALU-bound on the f32 path (the GGUF MXFP4 Qwen3.8-27B measured 47 tok/s drafted vs 74 with int8 activations). Opt-in per model.")
