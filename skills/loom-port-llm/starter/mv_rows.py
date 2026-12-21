@@ -75,7 +75,10 @@ def iq_r(n, K, TG, sw=False):
     if k512 and TG == 4 and K == 512 and n and n % k512 == 0 and sw != 2:
         R = k512
     many = int(os.environ.get("MV_Q8_MANY_WG", "0") or 0)
-    if many and TG >= 8 and n and sw != 2:
+    # MV_Q8_MANY_WG_KMAX=K (choice decode.mv.many_wg_kmax, default 0 = every K): only projections with K below it (Muse-Glimmer
+    # depth-7 verify: the 6656 x 4096 output projection gained at R4, the 19968-long down projection lost)
+    kmax = int(os.environ.get("MV_Q8_MANY_WG_KMAX", "0") or 0)
+    if many and TG >= 8 and n and sw != 2 and not (kmax and K >= kmax):
         floor = 4 if K >= 8192 else 1
         while R > floor and n // R < many and n % (R // 2) == 0:
             R //= 2

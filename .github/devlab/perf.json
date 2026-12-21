@@ -1,5 +1,5 @@
 {
- "_comment": "g15 decode lane round 3: the DFlash feature projection (33280 wide) on the int8 matvec in K-slices (MV_WIDE_Q8), with the drafter catch-up on the matvec up to 8 tokens (DRAFT_MM_FROM=9).",
+ "_comment": "g15 decode lane round 4: the 8-token verify's small projections on more workgroups (output projection R4, k+v paired at R4, q+gate pair R4 or R16), gate/up and down unchanged.",
  "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@f5491336e82b9aeaf9713e82d6cbab8490a1a8bf",
  "kit": "glimmer",
  "llamacpp": "b1414",
@@ -7,15 +7,18 @@
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
  "jobs": [
   {
-   "name": "g15dec-r3",
+   "name": "g15dec-r4",
    "variants": [
     {
      "name": "card"
     },
     {
-     "name": "wq",
+     "name": "sm1",
      "build": {
-      "MV_WIDE_Q8": "1"
+      "PAIR_PROJ": "1",
+      "MV_Q8_MANY_WG": "1024",
+      "MV_Q8_MANY_WG_KMAX": "8192",
+      "MV_Q8_PAIR_WG": "1024"
      },
      "build_args": [
       "--drafter",
@@ -35,10 +38,12 @@
      ]
     },
     {
-     "name": "wq9",
+     "name": "sm2",
      "build": {
-      "MV_WIDE_Q8": "1",
-      "DRAFT_MM_FROM": "9"
+      "PAIR_PROJ": "1",
+      "MV_Q8_MANY_WG": "1024",
+      "MV_Q8_MANY_WG_KMAX": "8192",
+      "MV_Q8_PAIR_WG": "256"
      },
      "build_args": [
       "--drafter",
@@ -59,12 +64,9 @@
     }
    ],
    "steps": [
-    "ab:6",
-    "c4:card",
-    "c4:wq",
-    "c4:wq9",
-    "c4:card",
-    "profile:wq9:dec,c4"
+    "ab:8",
+    "profile:sm1:dec",
+    "profile:card:dec"
    ]
   }
  ]
