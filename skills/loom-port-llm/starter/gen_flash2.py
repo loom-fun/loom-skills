@@ -977,7 +977,7 @@ else:
     text += "\n" + open(out_path + ".partial").read()
     os.remove(out_path + ".partial")
     import attn_rules
-    if attn_rules.DSPLIT and T == "llm" and not R4:   # long-context decode/verify partials (gen_llm.py launches them on full layers)
+    if attn_rules.DSPLIT and T == "llm":   # long-context decode/verify partials (gen_llm.py launches them on full layers; the R4 run makes its gfx12 twin)
         subprocess.run([sys.executable, os.path.abspath(__file__)], check=True, env=dict(
             {k: v for k, v in os.environ.items() if k != "FLASH2_NAME"}, FLASH2_TS="1", FLASH2_ROLE="dsplit", FLASH2_OUT=out_path + ".dsplit"))
         text += "\n" + open(out_path + ".dsplit").read()
