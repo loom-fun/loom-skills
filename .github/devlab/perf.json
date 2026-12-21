@@ -1,5 +1,5 @@
 {
- "_comment": "Muse-Glimmer-1.5-30B UD-Q4_K_XL (unsloth) + DFlash-2 (Q4_K_M) at draft depth 7, hrx-loom 0.3.0, Strix Halo: context 524288 in a 589824-position pool (65 GB). Full gates, 512K completion and card performance. prompts_2k 2 (both engines): decode-at-2K prompts 3-4 make Muse-Glimmer-1.5 copy the pasted document verbatim into its reasoning (owner 2026-12-21: drop those samples).",
+ "_comment": "g15 prefill lane round 1: HAL profile of the card (pf2k, pf8k); F16O+G32 m256 GEMMs; + noh norms and last-layer rows; prefill chunk 2048/4096 (with F16O+G32). Perf only (ABBA, 2 rounds).",
  "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@f5491336e82b9aeaf9713e82d6cbab8490a1a8bf",
  "kit": "glimmer",
  "llamacpp": "b1414",
@@ -7,62 +7,233 @@
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
  "jobs": [
   {
-   "name": "g15-gates",
+   "name": "pf-prof",
    "variants": [
     {
      "name": "card"
     }
    ],
    "steps": [
-    "func:card",
-    "gates:card:full"
+    "profile:card:pf2k,pf8k"
    ]
   },
   {
-   "name": "g15-fullctx",
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "fullctxf:card"
-   ]
-  },
-  {
-   "name": "g15-perf",
+   "name": "pf-gf",
    "variants": [
     {
      "name": "card"
     },
     {
-     "name": "nodraft",
-     "execution": {
-      "draft_depth": 0
-     }
+     "name": "gf",
+     "build": {
+      "GEMM_M256_F16O": "1",
+      "GEMM_M256_G32": "1"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
     }
    ],
    "steps": [
-    "perf:card:3",
-    "perf:card:3:long",
-    "llama:3",
-    "llama:3:long",
-    "c4:card",
-    "c4:nodraft",
-    "llamac4@rocm",
-    "llamac4@rocm.nodraft"
-   ],
-   "prompts_2k": 2
+    "ktest:gf",
+    "smoke:gf",
+    "ab:2",
+    "perf:card:1:long",
+    "perf:gf:1:long",
+    "perf:gf:1:long",
+    "perf:card:1:long",
+    "perf:card:1:long",
+    "perf:gf:1:long",
+    "perf:gf:1:long",
+    "perf:card:1:long",
+    "profile:gf:pf2k,pf8k"
+   ]
   },
   {
-   "name": "g15-admit",
+   "name": "pf-gfx",
    "variants": [
     {
      "name": "card"
+    },
+    {
+     "name": "gfx",
+     "build": {
+      "GEMM_M256_F16O": "1",
+      "GEMM_M256_G32": "1",
+      "POST_NORM_NOH_ALL": "1",
+      "LAST_OUT": "1"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
     }
    ],
    "steps": [
-    "admit:card"
+    "ktest:gfx",
+    "smoke:gfx",
+    "ab:2",
+    "perf:card:1:long",
+    "perf:gfx:1:long",
+    "perf:gfx:1:long",
+    "perf:card:1:long",
+    "perf:card:1:long",
+    "perf:gfx:1:long",
+    "perf:gfx:1:long",
+    "perf:card:1:long"
+   ]
+  },
+  {
+   "name": "pf-c2k",
+   "variants": [
+    {
+     "name": "gf",
+     "build": {
+      "GEMM_M256_F16O": "1",
+      "GEMM_M256_G32": "1"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "458752",
+      "--pool",
+      "524288",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
+    },
+    {
+     "name": "c2k",
+     "build": {
+      "GEMM_M256_F16O": "1",
+      "GEMM_M256_G32": "1"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "458752",
+      "--pool",
+      "524288",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom",
+      "--prefill",
+      "2048"
+     ]
+    }
+   ],
+   "steps": [
+    "smoke:c2k",
+    "perf:gf:1:long",
+    "perf:c2k:1:long",
+    "perf:c2k:1:long",
+    "perf:gf:1:long",
+    "perf:gf:1:long",
+    "perf:c2k:1:long",
+    "perf:c2k:1:long",
+    "perf:gf:1:long"
+   ]
+  },
+  {
+   "name": "pf-c4k",
+   "variants": [
+    {
+     "name": "gf",
+     "build": {
+      "GEMM_M256_F16O": "1",
+      "GEMM_M256_G32": "1"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "360448",
+      "--pool",
+      "393216",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
+    },
+    {
+     "name": "c4k",
+     "build": {
+      "GEMM_M256_F16O": "1",
+      "GEMM_M256_G32": "1"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "360448",
+      "--pool",
+      "393216",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom",
+      "--prefill",
+      "4096"
+     ]
+    }
+   ],
+   "steps": [
+    "smoke:c4k",
+    "perf:gf:1:long",
+    "perf:c4k:1:long",
+    "perf:c4k:1:long",
+    "perf:gf:1:long",
+    "perf:gf:1:long",
+    "perf:c4k:1:long",
+    "perf:c4k:1:long",
+    "perf:gf:1:long"
    ]
   }
  ]
