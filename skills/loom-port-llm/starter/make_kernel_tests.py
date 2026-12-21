@@ -2710,6 +2710,37 @@ if os.environ.get("GEMM_TESTS", "1") == "1":
   check.return
 }}
 """)
+            for _cm in range(3, 9):
+                _cnk = kern.replace("_store_m256", f"_store_m256_cat{_cm}")
+                _cw = (n_use // _cm) // 128 * 128
+                if not (not swiglu and fmt not in SPLIT and kern.endswith("_store_m256") and f'export("{_cnk}")' in (_pkg_llm_text() or "")
+                        and n_use % 128 == 0 and _cw >= 128):
+                    continue
+                # gen_llm GEMM_CATN: m projections in one launch: rows [b(j-1), bj) of W -> output j (stride bj - b(j-1)); unequal widths
+                # (the last takes the rest) so a wrong bound or stride shows
+                _wrn = Wr.reshape(n_use, -1)
+                _bs = [0] + [_cw * j for j in range(1, _cm)] + [n_use]
+                _decl, _args, _tys, _chk = [], [], [], []
+                for j in range(_cm):
+                    _lo, _hi = _bs[j], _bs[j + 1]
+                    save(f"{tag}_cn{_cm}w{j}", _wrn[_lo:_hi].reshape(-1)); save(f"{tag}_cn{_cm}y{j}", yv[:, _lo:_hi].astype(np.float32))
+                    _tj = ty(_wrn[_lo:_hi].reshape(-1))
+                    _decl.append(f'  %w{j} = check.file.read.npy path("{tag}_cn{_cm}w{j}.npy") : {_tj}\n'
+                                 f'  %e{j} = check.file.read.npy path("{tag}_cn{_cm}y{j}.npy") : tensor<{rows}x{_hi - _lo}xf32>\n'
+                                 f'  %y{j} = check.generate.fill value(7.0) : tensor<{rows}x{_hi - _lo}xf32>\n')
+                    _args.append(f"%w{j}, %y{j}"); _tys.append(f"{_tj}, tensor<{rows}x{_hi - _lo}xf32>")
+                    _chk.append(f"  check.expect.close actual(%y{j}) expected(%e{j}) atol({tol:.3e}) rtol(1.0e-2) nan(different) : tensor<{rows}x{_hi - _lo}xf32>\n")
+                _bd = "".join(f"  %b{j} = check.literal value({_bs[j]}) : index\n" for j in range(1, _cm))
+                cases.append(f"""check.case public @{tag}_cat{_cm} {{
+  %rows = check.literal value({rows}) : index
+  %k = check.literal value({K}) : index
+  %n = check.literal value({n_use}) : index
+{_bd}  %x = check.file.read.npy path("{tag}_x.npy") : tensor<{rows}x{K}xf16>
+  %s = check.file.read.npy path("{tag}_s.npy") : tensor<{rows}x2xf32>
+{"".join(_decl)}  kernel.launch @{_cnk}[%rows, %n](%rows, %k, %n, %x, %s, {", ".join(_args)}, {", ".join(f"%b{j}" for j in range(1, _cm))}) : [index, index](index, index, index, tensor<{rows}x{K}xf16>, tensor<{rows}x2xf32>, {", ".join(_tys)}, {", ".join(["index"] * (_cm - 1))})
+{"".join(_chk)}  check.return
+}}
+""")
             _f16o11 = swiglu and kern.endswith("_m256") and os.environ.get("GEMM_M256_F16O", "0").lower() not in ("", "0", "false", "no", "off")
             for _f16o_k in ([f"{kern}_f16o_rdna4"] if swiglu and _f16o_on(cfg) else []) + ([f"{kern}_f16o"] if _f16o11 else []):
                     # the gfx12 f16-output swiglu twin (f16o_fuse.py's group): f16 result, scales_out = (1, 1) per live row and (0, 0) per dead
