@@ -700,7 +700,7 @@ def dsplit_rewire(text):
 """, 1)
     i0 = text.index("  // O^T / l (lane-uniform), gate"); i1 = text.rindex("  }\n  kernel.return")
     S = ar.DS_SPLITS
-    E = [f"""  // Partials of split z per live column: unnormalized O^T (dims 16 d + 2 i + lane / 16), m and l (lanes 0-15).
+    E = [f"""  // Partials of split z per live column: unnormalized O^T (dims 16 d + 2 i + lane / 16; gfx12 twin: 16 d + i + 8 (lane / 16)), m and l (lanes 0-15).
   %pacc_view = buffer.view %part_acc[%origin] : buffer -> view<[%tokens]x{QH}x{S}x{D}xf32>
   %pml_view = buffer.view %part_ml[%origin] : buffer -> view<[%tokens]x{QH}x{S}x2xf32>
   // this column's slot: z minus the first chunk of its own window (sliding layers), within the split slots

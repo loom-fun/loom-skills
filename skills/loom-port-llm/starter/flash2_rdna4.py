@@ -48,6 +48,7 @@ def to_rdna4(text):
                      for ln in text.split("\n"))
     # partial tile epilogue: element i of this lane is row i + 8 * half
     sub(r"(%col_base = index\.add %\w+, )%lane_half : index", r"\1%lane_h8 : index")
+    sub(r"(%dm\d+_\d+ = index\.add )%lane_half(, %dc\d+_\d+ : index)", r"\1%lane_h8\2")   # gen_flash2.py dsplit's partial store
     text = re.sub(r"(%dc(\d+)_(\d+) = index\.constant )(\d+)( : index)",
                   lambda m: f"{m.group(1)}{int(m.group(2)) * 16 + int(m.group(3))}{m.group(5)}", text)
     assert n[r"^(  %lane_half = index\.div %lane, %c16 : index\n)"] == 1 and "%pi0_0" not in text and "interleave" not in text, n
