@@ -66,6 +66,11 @@ DSPLIT = ROLE == "dsplit"   # long-context decode/verify partials over one split
 PARTIAL = ROLE in ("partial", "dsplit")   # dsplit is generated as a partial tile, then rewired (dsplit_rewire)
 DEEP = flash2_deep_from(_c) if T == "llm" and (ROLE or TS == 1) and not PARTIAL else 0
 W = G * TS                       # waves per workgroup
+if DSPLIT:
+    import attn_rules as _ar0
+    if _ar0.DS_HPW:   # span mode: HPW query heads per wave, 16 / HPW tokens per column set, G / HPW waves
+        assert G % _ar0.DS_HPW == 0 and 16 % _ar0.DS_HPW == 0
+        W = G // _ar0.DS_HPW
 LANES = 32 * W
 # K/V staging tiles head_dim over 32*GP slots (GP: W rounded down to a power of two). With a power-of-two wave
 # count every lane stages one slot; otherwise (Qwen3.8: 6 heads per KV head, 12 waves) staging is sized for the
@@ -729,7 +734,131 @@ def dsplit_rewire(text):
   }}
 """)
     text = text[:i0] + "  %lo_half = index.cmp eq, %lane_half, %c0 : index\n" + "\n".join(E) + text[i1:]
+    if ar.DS_HPW:
+        text = dsplit_span(text, ar)
     return text
+
+
+def dsplit_span(text, ar):
+    """Span mode (ATTN_DSPLIT_HPW = HPW >= 1): a workgroup's columns are up to TW = 16 / HPW consecutive tokens of one run
+    (from its leader: the first token of a run, of an epoch-index group of TW, or at a position multiple of BRK, where the
+    full layers' split size may change) times HPW query heads of the KV head; G / HPW waves. Column c is token
+    leader + c % TW of head G kv + HPW wave + c / TW. A verification span then takes one workgroup (all its tokens
+    together) instead of one per aligned 16-position block it touches; a column's result depends on its own token only."""
+    import re as _re
+    HPW, TW = ar.DS_HPW, 16 // ar.DS_HPW
+    BRK = ar.DS_CMIN * ar.DS_SPLITS   # every full-layer split size change sits at a multiple of it
+
+    def sub(old, new, count=1):
+        nonlocal text
+        assert old in text, old
+        text = text.replace(old, new, count)
+    # leader: pos0 = its own position; the split size from its aligned 16-position block
+    sub("  %pos0_32 = scalar.subi %posf_32, %off32 : i32\n  %off = index.cast %off32 : i32 to index\n",
+        "  %pos16_32 = scalar.subi %posf_32, %off32 : i32\n  %pos0_32 = scalar.addi %posf_32, %c0_i32 : i32\n  %off = index.add %c0, %c0 : index\n")
+    sub("  %dsf_end = scalar.addi %pos0_32, %dsf_c16 : i32", "  %dsf_end = scalar.addi %pos16_32, %dsf_c16 : i32")
+    sub("  %ld_c3 = scalar.andi %ld_c2, %ld_pl : i1\n  %ld_cont = scalar.andi %ld_c3, %ld_inb : i1\n",
+        f"""  %ld_cont0 = scalar.andi %ld_c2, %ld_pl : i1
+  %ld_ctw = index.constant {TW} : index
+  %ld_tm = index.rem %first_token, %ld_ctw : index
+  %ld_tmid = index.cmp ne, %ld_tm, %c0 : index
+  %ld_brk = scalar.constant {BRK} : i32
+  %ld_pm = scalar.remui %posf_32, %ld_brk : i32
+  %ld_pmid = scalar.cmpi ne, %ld_pm, %c0_i32 : i32
+  %ld_mid = scalar.andi %ld_tmid, %ld_pmid : i1
+  %ld_pfar = scalar.cmpi sgt, %posf_32, %ld_min : i32
+  %ld_mid2 = scalar.andi %ld_mid, %ld_pfar : i1
+  %ld_cont = scalar.andi %ld_cont0, %ld_mid2 : i1
+""")
+    # the run from the leader: at most TW tokens, not past an epoch-index group of TW or a position multiple of BRK
+    sub("scf.for %k = [%c1 to %c16 step %c1](%alive = %hi_true : i1, %n = %c0_i32 : i32)",
+        f"scf.for %k = [%c1 to %hi_ctw step %c1](%alive = %hi_true : i1, %n = %c0_i32 : i32)")
+    sub("  %hi_block_end = scalar.addi %pos0_32, %hi_c16_i32 : i32\n",
+        f"  %hi_ctw = index.constant {TW} : index\n  %hi_brk = scalar.constant {BRK} : i32\n")
+    sub("    %m_in_block = scalar.cmpi slt, %m_want, %hi_block_end : i32\n",
+        """    %m_tm = index.rem %ahead, %hi_ctw : index
+    %m_tmid = index.cmp ne, %m_tm, %c0 : index
+    %m_pm = scalar.remui %m_want, %hi_brk : i32
+    %m_pmid = scalar.cmpi ne, %m_pm, %c0_i32 : i32
+    %m_in_block = scalar.andi %m_tmid, %m_pmid : i1
+""")
+    # keys up to the run's last position
+    sub("  %pos_last_s = index.min %pos_last, %ds_hi : index\n", "  %pos_last_s = index.min %pos_hi, %ds_hi : index\n")
+    # waves and the column -> (token, head) map
+    text = _re.sub(r"(%wave = index\.assume %wave_id \[range\(%wave_id, 0, )\d+(\)\])", rf"\g<1>{W - 1}\2", text, count=1)
+    sub("  %lane_col = index.rem %lane, %c16 : index\n",
+        f"""  %lane_col = index.rem %lane, %c16 : index
+  %c_tw = index.constant {TW} : index
+  %lane_tok = index.rem %lane_col, %c_tw : index
+  %lane_hd = index.div %lane_col, %c_tw : index
+""")
+    sub("  %head_value = index.madd %kv, %c16h, %wave : index\n",
+        f"""  %c_hpw = index.constant {HPW} : index
+  %head_w = index.madd %wave, %c_hpw, %lane_hd : index
+  %head_value = index.madd %kv, %c16h, %head_w : index
+""")
+    a = text.index("  %col_ge = index.cmp uge, %lane_col, %off : index")
+    b = text.index("  %slot_ok = scalar.andi %slot_c, %col_ge : i1\n")
+    text = text[:a] + text[a:b].replace("%lane_col", "%lane_tok") + text[b:]
+    sub("  %slot_ok = scalar.andi %slot_c, %col_ge : i1\n",
+        """  %slot_ok0 = scalar.andi %slot_c, %col_ge : i1
+  %slot_run = scalar.cmpi sle, %lane_tok32, %hi_cnt : i32
+  %slot_ok = scalar.andi %slot_ok0, %slot_run : i1
+""")
+    sub("  %query_pos = index.add %pos0, %lane_col : index", "  %query_pos = index.add %pos0, %lane_tok : index")
+    sub("  %sl_qp = index.add %ds_pos0, %lane_col : index", "  %sl_qp = index.add %ds_pos0, %lane_tok : index")
+    # masked path: column mc is token mc % TW
+    text, n = _re.subn(r"^(\s*)(%qc\w+) = scalar\.addi %pos0_i32, %mci(\w+) : i32$",
+                       lambda m: (f"{m.group(1)}%mtr{m.group(3)} = index.rem %mc_{m.group(3).split('_')[0]}_{m.group(3).split('_')[1]}, %c_tw : index\n"
+                                  f"{m.group(1)}%mtc{m.group(3)} = index.cast %mtr{m.group(3)} : index to i32\n"
+                                  f"{m.group(1)}{m.group(2)} = scalar.addi %pos0_i32, %mtc{m.group(3)} : i32"), text, flags=_re.M)
+    assert n, "masked path"
+    return text
+
+
+def dsplit_prefetch(text):
+    """ATTN_DSPLIT_PF (attn_rules.DS_PF): the next key tile's paged lookups and K/V loads issued behind this tile's first
+    barrier and carried into the next iteration (the 16 waves otherwise wait on two dependent global round trips per tile
+    together). Loads are unconditional at a clamped key (min(key, last live key)); a key past it, or past the split's
+    last tile, is zeros. Applied before the peel (flash2_peel carries the values)."""
+    import re as _re
+    lines = text.split("\n")
+    hi = next(i for i, ln in enumerate(lines) if _re.match(r"^ *%m_final, %l_final, .* = scf\.for %kt = \[%c0 to %key_tiles step %c1\]", ln))
+    head = lines[hi]
+    ind = head[:len(head) - len(head.lstrip())]
+    a = next(i for i in range(hi, len(lines)) if lines[i].strip().startswith("%key_pos0 = "))
+    b = next(i for i in range(a, len(lines)) if lines[i].strip().startswith("vector.store %kvals0,"))
+    load = lines[a:b]   # key_pos0, key_valid0, the scf.if with the loads
+    ib = next(i for i in range(b, len(lines)) if lines[i].strip().startswith("kernel.barrier"))
+    limit = _re.search(r"index\.cmp ule, %key_pos0, (%\w+)", load[1]).group(1)
+    then = load[3:next(j for j, ln in enumerate(load) if ln.strip().startswith("scf.yield"))]   # kp0 .. vh0
+
+    def emit(tag, first, has):
+        o = [f"{ind}%pk_st{tag} = index.add %st_key, %c0 : index",
+             f"{ind}%pk_pos{tag} = index.add {first}, %pk_st{tag} : index",
+             f"{ind}%pk_ok{tag}_0 = index.cmp ule, %pk_pos{tag}, {limit} : index",
+             f"{ind}%pk_cl{tag} = index.min %pk_pos{tag}, {limit} : index"]
+        ok = f"%pk_ok{tag}_0"
+        if has:
+            o.append(f"{ind}%pk_ok{tag} = scalar.andi %pk_ok{tag}_0, {has} : i1"); ok = f"%pk_ok{tag}"
+        o.append(f"{ind}%kp0{tag} = index.assume %pk_cl{tag} [range(%pk_cl{tag}, 0, 1048575)] : index")
+        for ln in then[1:]:
+            ln = _re.sub(r"%(kp0|k_offset0|v_offset0|k_cache0|v_cache0|kh0|vh0)\b", lambda m: "%" + m.group(1) + tag, ln)
+            o.append(ind + ln.strip())
+        o += [f"{ind}%pfk{tag} = scf.select {ok}, %kh0{tag}, %kz : vector<{DPT}xf16>",
+              f"{ind}%pfv{tag} = scf.select {ok}, %vh0{tag}, %kz : vector<{DPT}xf16>"]
+        return o
+    pro = emit("_p0", "%key_low", None)
+    m = _re.match(r"^( *%m_final, %l_final, )(.*?)( = scf\.for %kt = \[%c0 to %key_tiles step %c1\]\()(.*)(\) -> \()(.*)(\) \{)$", head)
+    vt = f"vector<{DPT}xf16>"
+    head = f"{m.group(1)}{m.group(2)}, %pfk_f, %pfv_f{m.group(3)}{m.group(4)}, %pfk = %pfk_p0 : {vt}, %pfv = %pfv_p0 : {vt}{m.group(5)}{m.group(6)}, {vt}, {vt}{m.group(7)}"
+    stores = [ln.replace("%kvals0", "%pfk").replace("%vvals0", "%pfv") for ln in lines[b:ib]]
+    nxt = [f"{ind}%pf_nt = index.add %kt, %c1 : index",
+           f"{ind}%pf_has = index.cmp ult, %pf_nt, %key_tiles : index",
+           f"{ind}%pf_first = index.madd %pf_nt, %ckt, %key_low : index"] + emit("_n", "%pf_first", "%pf_has")
+    yi = next(i for i in range(ib, len(lines)) if lines[i].lstrip().startswith("scf.yield %m_new, %l_new,"))
+    y = _re.sub(r"^(.*?) : (f32, f32, .*)$", lambda mm: f"{mm.group(1)}, %pfk_n, %pfv_n : {mm.group(2)}, {vt}, {vt}", lines[yi])
+    return "\n".join(lines[:hi] + pro + [head] + lines[hi + 1:a] + stores + [lines[ib]] + nxt + lines[ib + 1:yi] + [y] + lines[yi + 1:])
 
 
 QTOKEN = """%q_token_value = index.add %first_token, %lane_col : index
@@ -784,6 +913,9 @@ for key, value in {"{KT_LESS}": KT - 1, "{KT}": KT, "{KBYTES}": KT * (D + 8) * 2
 assert "{" not in "".join(l for l in text.split("\n") if "{P}" in l or "{KVH" in l)
 if DSPLIT:
     text = dsplit_rewire(text)
+    import attn_rules as _ar
+    if _ar.DS_PF:
+        text = dsplit_prefetch(text)
 elif PARTIAL:
     i0 = text.index("  // O^T / l (lane-uniform), gate"); i1 = text.rindex("  }\n  kernel.return")
     E = ["""  // Partial tile: O^T / l, gate, and a store per live column (a fragment store would write the dead columns' tokens).

@@ -79,6 +79,8 @@ DS_SPLITS = 64   # the decode partial buffers' split slots
 # ATTN_DSPLIT_SWA=1: sliding-window layers too (the window's keys in absolute chunks of DS_SWA_C; a token's partials are
 # its window's chunks in order, the window's lower edge masked inside its first chunk)
 DS_SWA = DSPLIT and os.environ.get("ATTN_DSPLIT_SWA", "0") == "1"
+DS_HPW = int(os.environ.get("ATTN_DSPLIT_HPW", "0"))   # span mode: query heads per wave (1 or 2; 0: aligned 16-position blocks)
+DS_PF = os.environ.get("ATTN_DSPLIT_PF", "0") == "1"   # next K/V tile in flight during this tile's math (gen_flash2.dsplit_prefetch)
 DS_SWA_C = int(os.environ.get("ATTN_DSPLIT_SWA_C", "256"))
 assert DS_CMIN % 32 == 0 and DS_SWA_C % 32 == 0 and DS_MIN % 16 == 0
 
