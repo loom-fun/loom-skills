@@ -1389,20 +1389,21 @@ PY
       ) > "$out/vllmdet_$p1.log" 2>&1; tail -1 "$out/vllmdet_$p1.log"
       cp "$D/$p1"/bench/det_*.json "$out/" 2>/dev/null; VLLM_STATE=$D/vllm-state "$B/vllm_server.sh" --stop "$LLAMA_PORT"
       res[$s]="$(grep -h DETERMINISM "$out/vllmdet_$p1.log" | tail -1) ($(( $(date +%s) - t1 )) s incl. install+load)";;
-    admit)   # admit:V[:TOKENS]: ctx_admit.py on V served as configured (its execution context/pool): is a request of TOKENS (default ~ the served context) admitted? (the card's served context on the device)
+    admit)   # (LOOM_KIT: the prompt is sized with the kit's chat_probe, as gates do; the starter's renders another chat format's overhead)
+             # admit:V[:TOKENS]: ctx_admit.py on V served as configured (its execution context/pool): is a request of TOKENS (default ~ the served context) admitted? (the card's served context on the device)
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "context admission $p1 ${p2:-}"
-      (cd "$out" && LOOM_PRESET=${SERVED_PRESET:-} "$T" "$B/ctx_admit.py" "$D/$p1/pkg" "$url" ${p2:+--tokens "$p2"} 2>&1 | tee "admit_${p1}${p2:+_$p2}.txt" | tail -3)
+      (cd "$out" && LOOM_KIT=${KIT[$p1]} LOOM_PRESET=${SERVED_PRESET:-} "$T" "$B/ctx_admit.py" "$D/$p1/pkg" "$url" ${p2:+--tokens "$p2"} 2>&1 | tee "admit_${p1}${p2:+_$p2}.txt" | tail -3)
       res[$s]=$(tail -1 "$out/admit_${p1}${p2:+_$p2}.txt" | cut -c1-200);;
     fullctx)   # fullctx:V[:TOKENS]: one request of ~the served context that must finish (ctx_admit.py --complete): the card's context is a measured one
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "full-context request $p1 ${p2:-}"
-      (cd "$out" && LOOM_PRESET=${SERVED_PRESET:-} "$T" "$B/ctx_admit.py" "$D/$p1/pkg" "$url" ${p2:+--tokens "$p2"} --complete 2>&1 | tee "fullctx_${p1}${p2:+_$p2}.txt" | tail -3)
+      (cd "$out" && LOOM_KIT=${KIT[$p1]} LOOM_PRESET=${SERVED_PRESET:-} "$T" "$B/ctx_admit.py" "$D/$p1/pkg" "$url" ${p2:+--tokens "$p2"} --complete 2>&1 | tee "fullctx_${p1}${p2:+_$p2}.txt" | tail -3)
       res[$s]=$(tail -1 "$out/fullctx_${p1}${p2:+_$p2}.txt" | cut -c1-200);;
     fullctxf)   # fullctxf:V[:TOKENS]: fullctx with every advertised feature (ctx_admit.py --complete --features: thinking, a tool, the image)
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "full-context request with every feature $p1 ${p2:-}"
-      (cd "$out" && LOOM_PRESET=${SERVED_PRESET:-} "$T" "$B/ctx_admit.py" "$D/$p1/pkg" "$url" ${p2:+--tokens "$p2"} --complete 3600 --features --out "fullctxf_${p1}.json" 2>&1 | tee "fullctxf_${p1}${p2:+_$p2}.txt" | tail -3)
+      (cd "$out" && LOOM_KIT=${KIT[$p1]} LOOM_PRESET=${SERVED_PRESET:-} "$T" "$B/ctx_admit.py" "$D/$p1/pkg" "$url" ${p2:+--tokens "$p2"} --complete 3600 --features --out "fullctxf_${p1}.json" 2>&1 | tee "fullctxf_${p1}${p2:+_$p2}.txt" | tail -3)
       res[$s]=$(tail -1 "$out/fullctxf_${p1}${p2:+_$p2}.txt" | cut -c1-200);;
     cancelreuse)   # cancelreuse:V[:TOKENS]: cancel_reuse.py: a conversation of ~TOKENS (default 31000) tokens cancelled, then a follow-up that reuses its prompt cache must be answered and the server stay healthy
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
