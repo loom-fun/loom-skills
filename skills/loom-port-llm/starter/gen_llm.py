@@ -4492,6 +4492,11 @@ kernel.def export("{P}_attention_combine") @{P}_attention_combine(%tokens: index
 # is capped so the workgroup tiles fit 64 KB. Measured losses outside that: 8 KV heads (Qwen3-4B DFlash, -17 %
 # locally), head_dim 256 with one KV head (Gemma-3-1B, 8k/16k -40 %). SEG_ATTN=0 keeps the split kernel everywhere.
 SEG_MIN = int(os.environ.get("SEG_MIN", "8192"))
+# SEG_SWA_IN=1 (choice decode.attn.seg_swa_in, default off): sliding-window layers take the span body too for tokens whose
+# segment lies inside the window (position + segment length <= window: every key from 0 is in the window, so the
+# sliding mask equals the full causal mask). With a low SEG_MIN this moves short-context verification spans of every
+# layer to the span body (keys read once per segment instead of once per token).
+SEG_SWA_IN = os.environ.get("SEG_SWA_IN", "0").strip().lower() not in ("", "0", "false", "no", "off") and WINDOW > 0
 # Longest segment (tokens of one run read together). At head_dim 128 a 4-token segment (depth 3 and up) ran 2.7x
 # slower at long context than a 3-token one (Qwen2.5-1.5B, 16k-token document: depth-3 build 45 tok/s drafted, 124 with
 # a depth-2 build; capping the 3-token build's segments at 3 gave 109), so draft/tune.py, which measures depth 3
@@ -4827,7 +4832,10 @@ def seg_attention(text):
     top = text.index("  scf.if %live {\n", a)
     text = text[:top] + "\n".join(wg) + "\n" + text[top:b] + f"""    %seg_min = index.constant {SEG_MIN} : index
     %seg_far = index.cmp uge, %position, %seg_min : index
-    %seg_full = scalar.cmpi eq, %sliding, %c0_i32 : i32
+    %seg_full""" + (f"""_layer = scalar.cmpi eq, %sliding, %c0_i32 : i32
+    %seg_win_lim = index.constant {WINDOW - seg_tokens()} : index
+    %seg_in_win = index.cmp ult, %position, %seg_win_lim : index
+    %seg_full = scalar.ori %seg_full_layer, %seg_in_win : i1""" if SEG_SWA_IN else " = scalar.cmpi eq, %sliding, %c0_i32 : i32") + f"""
     %seg_dom = scalar.andi %seg_far, %seg_full : i1
     %seg_true = scalar.constant true : i1
     %seg_not = scalar.xori %seg_dom, %seg_true : i1

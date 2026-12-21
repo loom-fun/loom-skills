@@ -1,5 +1,5 @@
 {
- "_comment": "g15 decode lane round 5: drafter catch-up fc on the int8 matvec (wq9) alone and with the verify's rows per workgroup from the local kernel bench (sm3: output R2, q+gate R8, k+v paired R4, gate/up R8).",
+ "_comment": "g15 decode lane round 6: short-context verify attention through the span body (SEG_MIN=0; SEG_SWA_IN=1 adds the sliding layers inside the window).",
  "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@f5491336e82b9aeaf9713e82d6cbab8490a1a8bf",
  "kit": "glimmer",
  "llamacpp": "b1414",
@@ -7,16 +7,15 @@
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
  "jobs": [
   {
-   "name": "g15dec-r5",
+   "name": "g15dec-r6",
    "variants": [
     {
      "name": "card"
     },
     {
-     "name": "wq9",
+     "name": "seg0",
      "build": {
-      "MV_WIDE_Q8": "1",
-      "DRAFT_MM_FROM": "9"
+      "SEG_MIN": "0"
      },
      "build_args": [
       "--drafter",
@@ -36,14 +35,10 @@
      ]
     },
     {
-     "name": "sm3wq9",
+     "name": "seg0w",
      "build": {
-      "PAIR_PROJ": "1",
-      "MV_Q8_MANY_WG": "2048",
-      "MV_Q8_MANY_WG_KMAX": "8192",
-      "MV_Q8_PAIR_WG": "512",
-      "MV_WIDE_Q8": "1",
-      "DRAFT_MM_FROM": "9"
+      "SEG_MIN": "0",
+      "SEG_SWA_IN": "1"
      },
      "build_args": [
       "--drafter",
@@ -64,12 +59,11 @@
     }
    ],
    "steps": [
-    "ab:8",
-    "c4:card",
-    "c4:sm3wq9",
-    "c4:wq9",
-    "c4:card",
-    "profile:sm3wq9:dec"
+    "ktest:seg0w",
+    "ab:6",
+    "profile:seg0w:dec",
+    "perf:card:1",
+    "perf:seg0w:1"
    ]
   }
  ]

@@ -320,6 +320,14 @@ CHOICE("decode.mv.wide_q8", "bool", False, "MV_WIDE_Q8", from_pr="g15-decode",
            "the drafter only (its catch-up), so it can move acceptance, never the output.", **_MV)
 CHOICE("decode.mv.many_wg_kmax", "int", 0, "MV_Q8_MANY_WG_KMAX", from_pr="g15-decode",
        doc="decode.mv.many_wg only for projections with K below this (0: every K). R is free for the int8 matvecs (same results).", **_MV)
+CHOICE("decode.mv.q8_prefetch", "str", "", "MV_Q8_PF", from_pr="g15-decode",
+       doc="Comma list of token counts whose int8 Q4_K matvecs load the next row's header and code page before decoding the current "
+           "row (same results). Muse-Glimmer 8-token gate/up, Strix Halo kernel bench: 693 -> 722 us (112 -> 147 VGPRs, 12 -> 9 waves "
+           "per SIMD): off.", **_MV)
+CHOICE("decode.attn.seg_swa_in", "bool", False, "SEG_SWA_IN", from_pr="g15-decode",
+       doc="Sliding-window layers take the verification span body (SEG) for tokens whose segment lies inside the window (the "
+           "sliding mask equals the full causal mask there); with a low SEG_MIN, short-context verification of every layer "
+           "reads each key once per segment instead of once per token.", **_MV)
 CHOICE("decode.mv.many_wg", "int", 0, "MV_Q8_MANY_WG", from_pr="qwen4-strix-c4draft",
        doc="Int8 8/16-token matvecs halve their rows per workgroup while the launch would have fewer than this many workgroups "
        "(not below 4 rows at K >= 8192; mv_rows.iq_r). Same results (a row's arithmetic does not depend on R). 0: off. "
