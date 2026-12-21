@@ -1497,6 +1497,69 @@ def seg_case(li):
 cfg.setdefault("draft", json.loads(os.environ.get("LLM_DRAFT") or "null"))
 if cfg.get("draft") and not cfg.get("attn_gate") and not cfg.get("attn_sinks"):   # combine's gate input: none here
     seg_case([i for i in range(cfg["layers"]) if i not in set(cfg.get("sliding_layers") or []) | set(cfg.get("recurrent_layers", []))][0])
+# 3e. long-context decode/verify through the MMA tile (attn_rules.DSPLIT, gen_flash2.py role dsplit): one epoch of four
+# rows on a full layer, g_attention_split + g_attention_dsplit + g_attention_combine (the order the program launches
+# them). Row 0's span crosses DS_MIN, row 1's span starts mid-block (two aligned blocks), row 2 is a single token, row 3
+# crosses the position where the split size doubles (DS_CMIN * 64). Every token vs numpy, the output gate applied.
+def ds_case(li):
+    G_ = QH // KVH; M = attn_rules.DS_MIN; C2 = attn_rules.DS_CMIN * attn_rules.DS_SPLITS
+    n_sp = cfg["draft"]["depth"] + 1
+    rows = [(0, M - 3, n_sp), (1, M + 37, n_sp), (2, M + 100, 1), (3, max(C2 - 4, M + 200), n_sp)]   # (row, first position, tokens)
+    ctx = ((max(p + n for _, p, n in rows) + 15) // 16) * 16 + 32; blocks = ctx // 16; R = len(rows); pool = R * ctx
+    info, toks = [], []
+    for r, p0, n in rows:
+        for i in range(n):
+            info.append([r, p0 + i, 1, 0]); toks.append((r, p0 + i))
+    info = np.array(info, np.int32); t = len(toks)
+    kv = (rng.standard_normal((R, ctx, 2, KVH, D)) * 0.5).astype(np.float16)
+    q = rng.standard_normal((t, QH, D)).astype(np.float32)
+    for i, (r, p) in enumerate(toks):   # a key leaking past a token's causal end dominates its output
+        q[i] += 3 * kv[r, p + 1, 0].astype(np.float32)[np.arange(QH) // G_]
+    g = rng.standard_normal((t, QH, D)).astype(np.float32)
+    orig = np.zeros(10 * R + R * blocks, np.int32)
+    arena = np.zeros((2, pool, KVH, D), np.float16)
+    for r in range(R):
+        orig[r * 10 + 8] = (10 * R + r * blocks) * 4
+        orig[10 * R + r * blocks:10 * R + (r + 1) * blocks] = np.arange(blocks) + r * blocks
+        arena[0, r * ctx:(r + 1) * ctx] = kv[r, :, 0]; arena[1, r * ctx:(r + 1) * ctx] = kv[r, :, 1]
+    att = np.zeros((t, QH, D))
+    for i, (r, p) in enumerate(toks):
+        for hh in range(QH):
+            k_, v_ = kv[r, :p + 1, 0, hh // G_].astype(np.float64), kv[r, :p + 1, 1, hh // G_].astype(np.float64)
+            sc = k_ @ q[i, hh].astype(np.float64) / np.sqrt(D); pr = np.exp(sc - sc.max())
+            att[i, hh] = pr @ v_ / pr.sum()
+    att = att * gate_mul(g.astype(np.float64))
+    tag = f"ds_batch_{li}"
+    for nn, a in [("q", q.reshape(t, -1)), ("g", g.reshape(t, -1)), ("info", info), ("orig", orig), ("arena", kv_arena(arena)), ("o", att.reshape(t, -1).astype(np.float32))]:
+        save(f"{tag}_{nn}", a)
+    print(f"{tag}: {t} tokens in {R} rows, positions {M - 3}..{rows[-1][1] + n_sp - 1}")
+    QD, S = QH * D, 64
+    OT, IT, RT, AR = f"tensor<{t}x{QD}xf32>", f"tensor<{t}x4xi32>", f"tensor<{len(orig)}xi32>", f"tensor<{2 * pool * KVH * D}xf16>"
+    PA, PM = f"tensor<{t * QH * S * D}xf32>", f"tensor<{t * QH * S * 2}xf32>"
+    cases.append(f"""check.case public @{tag} {{
+  %t = check.literal value({t}) : index
+  %layer = check.literal value(0) : index
+  %sliding = check.literal value(0) : i32
+  %ctx = check.literal value({ctx}) : index
+  %pool = check.literal value({pool}) : index
+  %q = check.file.read.npy path("{tag}_q.npy") : {OT}
+  %g = check.file.read.npy path("{tag}_g.npy") : {OT}
+  %info = check.file.read.npy path("{tag}_info.npy") : {IT}
+  %orig = check.file.read.npy path("{tag}_orig.npy") : {RT}
+  %arena = check.file.read.npy path("{tag}_arena.npy") : {AR}
+  %eo = check.file.read.npy path("{tag}_o.npy") : {OT}
+  %pacc = check.generate.fill value(0.0) : {PA}
+  %pml = check.generate.fill value(0.0) : {PM}
+  %o = check.generate.fill value(0.0) : {OT}
+  kernel.launch @g_attention_split[%t](%t, %layer, %sliding, %ctx, %pool, %q, %info, %orig, %arena, %pacc, %pml) : [index](index, index, i32, index, index, {OT}, {IT}, {RT}, {AR}, {PA}, {PM})
+  kernel.launch @g_attention_dsplit[%t](%t, %layer, %sliding, %ctx, %pool, %q, %info, %orig, %arena, %pacc, %pml) : [index](index, index, i32, index, index, {OT}, {IT}, {RT}, {AR}, {PA}, {PM})
+  kernel.launch @g_attention_combine[%t](%t, %sliding, %info, %pacc, %pml, %g, %o) : [index](index, i32, {IT}, {PA}, {PM}, {OT}, {OT})
+  check.expect.close actual(%o) expected(%eo) atol(3.0e-3) rtol(3.0e-3) nan(different) : {OT}
+  check.return
+}}
+""")
+if attn_rules.DSPLIT and cfg.get("draft") and cfg.get("attn_gate") and D in (64, 128) and KVH <= 2:
+    ds_case([i for i in range(cfg["layers"]) if i not in set(cfg.get("sliding_layers") or []) | set(cfg.get("recurrent_layers", []))][0])
 # 4. gated delta-net chain on one 5-token span at position 3 that continues the reader slot
 if cfg.get("recurrent_layers"):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
