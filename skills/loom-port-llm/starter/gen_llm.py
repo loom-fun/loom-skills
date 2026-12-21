@@ -2541,7 +2541,8 @@ def gemm_shape_prof(text):
 
 def _order_text(t, mode):
     """A 256-row GEMM kernel text with its workgroup order replaced: 'rf' = row tiles fastest (grid x = row tiles), 'sG' = groups of
-    G output tiles each walking every row tile (gen_gemm._swizzle_text), on either grid form (prefill.gemm.n_fastest on or off)."""
+    G output tiles each walking every row tile (gen_gemm._swizzle_text), 'rG' = groups of G row tiles each walking every output tile,
+    on either grid form (prefill.gemm.n_fastest on or off)."""
     from gen_gemm import _swizzle_text
     nf = "workgroups(%out_tiles, %row_tiles, %c1)" in t
     ids_nf = "  %row_group_id = kernel.workgroup.id<y> : index\n  %out_group_id = kernel.workgroup.id<x> : index"
@@ -2552,6 +2553,28 @@ def _order_text(t, mode):
         if nf:
             t = t.replace("workgroups(%out_tiles, %row_tiles, %c1)", "workgroups(%row_tiles, %out_tiles, %c1)").replace(ids_nf, ids_rf)
         return t
+    if mode[0] == "r":   # 'rG': groups of G row tiles, each walking every output tile with the row tile fastest (a chunk of G * 256 rows
+        g = int(mode[1:])   # keeps the in-flight working set of a G * 256-row chunk whatever the epoch's rows)
+        a = t.index(ids)
+        b = t.index("\n", t.index("  %out_group = index.assume ", a)) + 1
+        lin = "index.madd %wg_y, %out_tile_count, %wg_x" if nf else "index.madd %wg_y, %row_tile_count, %wg_x"
+        rg = f"""  %wg_x = kernel.workgroup.id<x> : index
+  %wg_y = kernel.workgroup.id<y> : index
+  %rgo_g = index.constant {g} : index
+  %rgo_lin = {lin} : index
+  %rgo_span = index.mul %rgo_g, %out_tile_count : index
+  %rgo_grp = index.div %rgo_lin, %rgo_span : index
+  %rgo_first = index.mul %rgo_grp, %rgo_g : index
+  %rgo_within = index.rem %rgo_lin, %rgo_span : index
+  %rgo_left = index.sub %row_tile_count, %rgo_first : index
+  %rgo_size_v = index.min %rgo_g, %rgo_left : index
+  %rgo_size = index.assume %rgo_size_v [range(%rgo_size_v, 1, {g})] : index
+  %rgo_rr = index.rem %rgo_within, %rgo_size : index
+  %row_group_id = index.add %rgo_first, %rgo_rr : index
+  %out_group_id = index.div %rgo_within, %rgo_size : index
+  %row_group = index.assume %row_group_id [range(%row_group_id, 0, 31), lt(%row_group_id, %row_tile_count)] : index
+  %out_group = index.assume %out_group_id [range(%out_group_id, 0, 4095), lt(%out_group_id, %out_tile_count)] : index"""
+        return t[:a] + rg + "\n" + t[b:]
     g = int(mode[1:])
     a = t.index(ids)
     b = t.index("\n", t.index("  %out_group = index.assume ", a)) + 1
@@ -2567,7 +2590,7 @@ def gemm_order(text, spec):
     want = {}
     for item in filter(None, (s.strip() for s in spec.split(","))):
         n, mode = item.split(":")
-        assert re.fullmatch(r"rf|s\d+", mode), item
+        assert re.fullmatch(r"rf|[sr]\d+", mode), item
         want[int(n)] = mode
     parts = re.split(r"(?m)^(?=kernel\.def |func\.def |template\.|command\.def )", text)
     defs = {}
