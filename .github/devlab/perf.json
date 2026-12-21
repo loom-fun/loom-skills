@@ -1,9 +1,9 @@
 {
- "_comment": "Muse-Glimmer-1.5-30B Q4_K_M (ggml-org) + DFlash-2 (Q8_0), first port on hrx-loom 0.3.0, Strix Halo: context 786432 in an 839680-position pool (the largest that fits beside the drafter's KV; owner decision 2026-12-21). Gates, full-context completion, drafter depth 3/5/7 and card performance on parallel runners.",
- "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-Q4_K_M-loom@81fb1d2b533f0498209752eb5fba28c19442c4e8",
+ "_comment": "Muse-Glimmer-1.5-30B UD-Q4_K_XL (unsloth) + DFlash-2 (Q4_K_M), hrx-loom 0.3.0, Strix Halo: context 851968 in a 903168-position pool (the largest that fits beside the drafter's KV at an 84 GiB budget; owner decisions 2026-12-21: max fit with drafter, UD-Q4_K_XL). Gates, full-context completion, drafter depth 3/5/7 and Q8_0 drafter, card performance on parallel runners.",
+ "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@4431c5efb375e4202b9ef55a495b657e7d32d9b9",
  "kit": "glimmer",
  "llamacpp": "b1414",
- "memory_bytes": 88000000000,
+ "memory_bytes": 89000000000,
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
  "jobs": [
   {
@@ -42,18 +42,20 @@
       "LOOM_MEMORY_CAP_GIB": "84"
      },
      "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
       "--draft-depth",
       "5",
       "--context",
-      "786432",
+      "851968",
       "--pool",
-      "839680",
+      "903168",
       "--memory-gib",
       "84",
       "--devices",
       "strix-halo",
       "--slug",
-      "Muse-Glimmer-1.5-30B-Q4_K_M-loom"
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
      ]
     },
     {
@@ -62,18 +64,42 @@
       "LOOM_MEMORY_CAP_GIB": "84"
      },
      "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
       "--draft-depth",
       "7",
       "--context",
-      "786432",
+      "851968",
       "--pool",
-      "839680",
+      "903168",
       "--memory-gib",
       "84",
       "--devices",
       "strix-halo",
       "--slug",
-      "Muse-Glimmer-1.5-30B-Q4_K_M-loom"
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
+    },
+    {
+     "name": "q8d3",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "84"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash/dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf}",
+      "--draft-depth",
+      "3",
+      "--context",
+      "851968",
+      "--pool",
+      "903168",
+      "--memory-gib",
+      "84",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
      ]
     },
     {
@@ -107,18 +133,20 @@
       "LOOM_MEMORY_CAP_GIB": "84"
      },
      "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
       "--draft-depth",
       "5",
       "--context",
-      "786432",
+      "851968",
       "--pool",
-      "839680",
+      "903168",
       "--memory-gib",
       "84",
       "--devices",
       "strix-halo",
       "--slug",
-      "Muse-Glimmer-1.5-30B-Q4_K_M-loom"
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
      ]
     },
     {
@@ -127,24 +155,49 @@
       "LOOM_MEMORY_CAP_GIB": "84"
      },
      "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
       "--draft-depth",
       "7",
       "--context",
-      "786432",
+      "851968",
       "--pool",
-      "839680",
+      "903168",
       "--memory-gib",
       "84",
       "--devices",
       "strix-halo",
       "--slug",
-      "Muse-Glimmer-1.5-30B-Q4_K_M-loom"
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
+    },
+    {
+     "name": "q8d3",
+     "build": {
+      "LOOM_MEMORY_CAP_GIB": "84"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash/dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf}",
+      "--draft-depth",
+      "3",
+      "--context",
+      "851968",
+      "--pool",
+      "903168",
+      "--memory-gib",
+      "84",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
      ]
     }
    ],
    "steps": [
     "gates:d5:quick",
-    "gates:d7:quick"
+    "gates:d7:quick",
+    "gates:q8d3:quick"
    ]
   }
  ]

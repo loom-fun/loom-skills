@@ -1,8 +1,8 @@
 {
- "scope": "model/Muse-Glimmer-1.5-30B-Q4_K_M-loom",
+ "scope": "model/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom",
  "match": {
   "slug": [
-   "Muse-Glimmer-1.5-30B-Q4_K_M-loom"
+   "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
   ]
  },
  "owner": "kb",
