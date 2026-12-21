@@ -1,5 +1,5 @@
 {
- "_comment": "g15 decode lane round 6: short-context verify attention through the span body (SEG_MIN=0; SEG_SWA_IN=1 adds the sliding layers inside the window).",
+ "_comment": "g15 decode lane round 7: DFlash proposals over a reduced draft vocabulary (PROPOSE_HEAD_ROWS 40960 / 65536 / 98304: a load-time Q4_0 copy of the head's first rows + added tokens) vs the full Q4_K head.",
  "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@f5491336e82b9aeaf9713e82d6cbab8490a1a8bf",
  "kit": "glimmer",
  "llamacpp": "b1414",
@@ -7,15 +7,15 @@
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
  "jobs": [
   {
-   "name": "g15dec-r6",
+   "name": "g15dec-r7",
    "variants": [
     {
      "name": "card"
     },
     {
-     "name": "seg0",
+     "name": "ph40",
      "build": {
-      "SEG_MIN": "0"
+      "PROPOSE_HEAD_ROWS": "40960"
      },
      "build_args": [
       "--drafter",
@@ -35,10 +35,31 @@
      ]
     },
     {
-     "name": "seg0w",
+     "name": "ph64",
      "build": {
-      "SEG_MIN": "0",
-      "SEG_SWA_IN": "1"
+      "PROPOSE_HEAD_ROWS": "65536"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
+    },
+    {
+     "name": "ph96",
+     "build": {
+      "PROPOSE_HEAD_ROWS": "98304"
      },
      "build_args": [
       "--drafter",
@@ -59,11 +80,8 @@
     }
    ],
    "steps": [
-    "ktest:seg0w",
-    "ab:6",
-    "profile:seg0w:dec",
-    "perf:card:1",
-    "perf:seg0w:1"
+    "ab:8",
+    "profile:ph64:dec"
    ]
   }
  ]
