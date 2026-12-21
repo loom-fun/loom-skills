@@ -1,5 +1,5 @@
 {
- "_comment": "g15 prefill lane: q|gate|k|v as one m256 launch (prefill.gemm.catn 4) on top of F16O+G32, vs F16O+G32 and the card (perf only, 2 rounds of card/gf/gfc/gfc/gf/card).",
+ "_comment": "g15 prefill lane round 3: chunk 2048 / 4096 with the m256 GEMMs in groups of 4 row tiles (prefill.gemm.m256_order rG) vs gfxc at 1024; profile of the 2048 form.",
  "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@63dcdf87492e4cff6682b37c10eeb7457df32780",
  "kit": "glimmer",
  "llamacpp": "b1414",
@@ -7,39 +7,15 @@
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
  "jobs": [
   {
-   "name": "pf-catn",
+   "name": "pf-r3a",
    "variants": [
     {
-     "name": "card"
-    },
-    {
-     "name": "gf",
-     "build": {
-      "GEMM_M256_F16O": "1",
-      "GEMM_M256_G32": "1"
-     },
-     "build_args": [
-      "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
-      "--draft-depth",
-      "7",
-      "--context",
-      "524288",
-      "--pool",
-      "589824",
-      "--memory-gib",
-      "72",
-      "--devices",
-      "strix-halo",
-      "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
-     ]
-    },
-    {
-     "name": "gfc",
+     "name": "gfxc",
      "build": {
       "GEMM_M256_F16O": "1",
       "GEMM_M256_G32": "1",
+      "POST_NORM_NOH_ALL": "1",
+      "LAST_OUT": "1",
       "GEMM_CATN": "4"
      },
      "build_args": [
@@ -58,25 +34,172 @@
       "--slug",
       "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
      ]
+    },
+    {
+     "name": "c2r4",
+     "build": {
+      "GEMM_M256_F16O": "1",
+      "GEMM_M256_G32": "1",
+      "POST_NORM_NOH_ALL": "1",
+      "LAST_OUT": "1",
+      "GEMM_CATN": "4",
+      "GEMM_M256_ORDER": "6656:r4,19968:r4,8704:r4"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "458752",
+      "--pool",
+      "524288",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom",
+      "--prefill",
+      "2048"
+     ]
     }
    ],
    "steps": [
-    "ktest:gfc",
-    "smoke:gfc",
+    "smoke:c2r4",
     "ab:2",
-    "perf:card:1:long",
-    "perf:gf:1:long",
-    "perf:gfc:1:long",
-    "perf:gfc:1:long",
-    "perf:gf:1:long",
-    "perf:card:1:long",
-    "perf:card:1:long",
-    "perf:gf:1:long",
-    "perf:gfc:1:long",
-    "perf:gfc:1:long",
-    "perf:gf:1:long",
-    "perf:card:1:long",
-    "profile:gfc:pf2k,pf8k"
+    "perf:gfxc:1",
+    "perf:gfxc:1:long",
+    "perf:c2r4:1",
+    "perf:c2r4:1:long",
+    "perf:c2r4:1",
+    "perf:c2r4:1:long",
+    "perf:gfxc:1",
+    "perf:gfxc:1:long",
+    "perf:gfxc:1",
+    "perf:gfxc:1:long",
+    "perf:c2r4:1",
+    "perf:c2r4:1:long",
+    "perf:c2r4:1",
+    "perf:c2r4:1:long",
+    "perf:gfxc:1",
+    "perf:gfxc:1:long"
+   ]
+  },
+  {
+   "name": "pf-r3b",
+   "variants": [
+    {
+     "name": "gfxc",
+     "build": {
+      "GEMM_M256_F16O": "1",
+      "GEMM_M256_G32": "1",
+      "POST_NORM_NOH_ALL": "1",
+      "LAST_OUT": "1",
+      "GEMM_CATN": "4"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
+    },
+    {
+     "name": "c4r4",
+     "build": {
+      "GEMM_M256_F16O": "1",
+      "GEMM_M256_G32": "1",
+      "POST_NORM_NOH_ALL": "1",
+      "LAST_OUT": "1",
+      "GEMM_CATN": "4",
+      "GEMM_M256_ORDER": "6656:r4,19968:r4,8704:r4"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "360448",
+      "--pool",
+      "393216",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom",
+      "--prefill",
+      "4096"
+     ]
+    }
+   ],
+   "steps": [
+    "smoke:c4r4",
+    "perf:gfxc:1",
+    "perf:gfxc:1:long",
+    "perf:c4r4:1",
+    "perf:c4r4:1:long",
+    "perf:c4r4:1",
+    "perf:c4r4:1:long",
+    "perf:gfxc:1",
+    "perf:gfxc:1:long",
+    "perf:gfxc:1",
+    "perf:gfxc:1:long",
+    "perf:c4r4:1",
+    "perf:c4r4:1:long",
+    "perf:c4r4:1",
+    "perf:c4r4:1:long",
+    "perf:gfxc:1",
+    "perf:gfxc:1:long"
+   ]
+  },
+  {
+   "name": "pf-r3prof",
+   "variants": [
+    {
+     "name": "c2r4",
+     "build": {
+      "GEMM_M256_F16O": "1",
+      "GEMM_M256_G32": "1",
+      "POST_NORM_NOH_ALL": "1",
+      "LAST_OUT": "1",
+      "GEMM_CATN": "4",
+      "GEMM_M256_ORDER": "6656:r4,19968:r4,8704:r4"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "458752",
+      "--pool",
+      "524288",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom",
+      "--prefill",
+      "2048"
+     ]
+    }
+   ],
+   "steps": [
+    "profile:c2r4:pf8k"
    ]
   }
  ]
