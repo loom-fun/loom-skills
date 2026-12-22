@@ -97,6 +97,15 @@ def _packet(rng, spans, tokens, eos, mixed, mrope, flags=None, lengths=None, cou
     return meta, rec, ids, tab
 
 
+def chain_words(rec, spans, T):
+    """g_tree_info's record of chain spans (draft/gen_tree.py): [parent, path word 1] per token of the speculative SPANS, sentinels elsewhere."""
+    out = np.full((T, 2), SENT, np.int32)
+    for s in spans:
+        for i in range(int(rec[s, 0])):
+            out[int(rec[s, 4]) + i] = (max(i - 1, 0), 1)
+    return out
+
+
 def token_info_case(save, rng):
     T, S = 13, 4
     meta, rec, _, _ = _packet(rng, S, T, 2, False, False, lengths=np.array([3, 1, 4, 2]), count=3)
@@ -114,7 +123,7 @@ def token_info_case(save, rng):
     return c.text()
 
 
-def spec_rows_case(save, rng):
+def spec_rows_case(save, rng, tree=False):
     S, R = 5, 9
     flags = np.array([1 | 4, 1, 0, 1 | 4, 1 | 4], np.int32)
     meta, rec, _, _ = _packet(rng, S, 40, 3, False, False, flags=flags, lengths=np.array([3, 2, 4, 4, 2]))
@@ -132,11 +141,13 @@ def spec_rows_case(save, rng):
     out[:4] = (min(rr, R), 3, 0, 0)
     c = _Case("spec_rows", save)
     args = [c.lit("s", S), c.lit("r", R), c.inp("meta", meta), c.out("rows", out)]
+    if tree:
+        args[2:] = [c.lit("t", 40), args[2], c.inp("tree", chain_words(rec, [s for s in range(S) if flags[s] & 4], 40)), args[3]]
     c.launch("g_spec_rows", [], args)
     return c.text()
 
 
-def spec_accept_case(save, rng, mrope, mixed, proposal_counts):
+def spec_accept_case(save, rng, mrope, mixed, proposal_counts, tree=False):
     S, T, eos = 6, 24, 9
     lengths = np.array([4, 2, 3, 4, 1, 3])
     flags = np.array([4 | (8 << 8), 1, 4 | (2 << 8), 4 | (8 << 8), 0, 1 | 4 | (8 << 8)], np.int32)
@@ -186,6 +197,8 @@ def spec_accept_case(save, rng, mrope, mixed, proposal_counts):
     c = _Case(f"spec_accept{'_mrope' if mrope else ''}{'_mixed' if mixed else ''}", save)
     args = [c.lit("s", S), c.lit("r", R), c.lit("t", T), c.inp("meta", meta), c.inp("ids", ids), c.inp("pred", pred),
             c.out("res", res), c.out("com", com), c.out("rep", rep)]
+    if tree:   # chains only: no path to move (ktest_tree.py has the trees)
+        args += [c.inp("tree", chain_words(rec, [s for s in range(S) if flags[s] & 4], T)), c.out("paths", np.zeros(S, np.int32))]
     c.launch("g_spec_accept", [], args)
     return c.text()
 
@@ -337,11 +350,11 @@ def cases(lib, save, rng, ks="", proposal_counts=False):
     if has("g_token_info"):
         out.append(token_info_case(save, rng))
     if has("g_spec_rows"):
-        out.append(spec_rows_case(save, rng))
+        out.append(spec_rows_case(save, rng, has("g_tree_info")))
     if has("g_spec_accept"):
         verifier = _def(lib, "g_spec_accept")
         mrope = "%m_tv" in verifier
-        out += [spec_accept_case(save, rng, mrope, mixed, proposal_counts) for mixed in (False, True)]
+        out += [spec_accept_case(save, rng, mrope, mixed, proposal_counts, has("g_tree_info")) for mixed in (False, True)]
     if has("g_mtp_prepare"):
         mrope = "%m_tv" in _def(lib, "g_mtp_prepare")
         pen = "%pp_flags" in _def(lib, "g_mtp_prepare")   # draft.propose.penalize

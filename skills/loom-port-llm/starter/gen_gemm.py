@@ -1734,6 +1734,67 @@ def catn(text, m):
     return t.replace(" = buffer.view %w[", f" = buffer.view %cat_w{m - 1}[")
 
 
+XT_VIEW = "view<[%xt_steps]x256x64xf16>"
+
+
+def _xt_rename(text):
+    old = _re.search(r'kernel\.def (?:target\(@\w+\) )?export\("(\w+)"\)', text).group(1)
+    return text.replace(f'export("{old}") @{old}(', f'export("{old}_xt") @{old}_xt(', 1)
+
+
+def _xt_sub(t, a, b):
+    assert t.count(a) == 1, (a[:90], t.count(a))
+    return t.replace(a, b)
+
+
+def xt_consumer(text):
+    """gen_llm GEMM_M256_XT (choice prefill.gemm.m256_xt): the `<K>_xt` kernel of a gfx11 m256 GEMM kernel K: its activations are in tile order,
+    [256-row tile][64-column step][256 rows][64 columns] f16, so a step of a workgroup reads one 32 KB run instead of 256 short runs a
+    row apart (at K = 19968: 256 pages of 40 KB rows)."""
+    t = _xt_rename(text)
+    t = _xt_sub(t, "  %x_view = buffer.view %x[%origin] : buffer -> view<[%rows]x[%k]xf16>\n", f"""  %xt_bytes = index.constant 512 : offset
+  %xt_elems = index.mul %row_group, %k : index
+  %xt_origin = index.scale %xt_elems, %xt_bytes : index, offset -> offset
+  %xt_steps = index.div %k, %c64 : index
+  %x_view = buffer.view %x[%xt_origin] : buffer -> {XT_VIEW}
+""")
+    for r in ("", "1"):
+        for col, step in (("%x_colp", "%c0"), ("%x_coln", "%xt_next")):
+            t = _xt_sub(t, f"%x_view[%x_row{r}, {col}] : view<[%rows]x[%k]xf16>", f"%x_view[{step}, %x_stage_row{r}, %x_stage_col] : {XT_VIEW}")
+    a = "      %x_ns = index.assume %x_next_step [lt(%x_next_step, %k_steps)] : index\n"
+    return _xt_sub(t, a, a + "      %xt_next = index.assume %x_ns [lt(%x_ns, %xt_steps)] : index\n")
+
+
+def xt_producer(text):
+    """The `<K>_xt` kernel of a gfx11 `swiglu_m256_f16o` kernel K: its 256 x 64 output tile is stored as one run, in the order xt_consumer reads."""
+    t = _xt_rename(text)
+    t = _xt_sub(t, "  %y_layout = encoding.layout.strided [%n, %c1] : encoding<layout>\n", "  %y_layout = encoding.layout.strided [%c64, %c1] : encoding<layout>\n")
+    return _xt_sub(t, "  %tile_first = index.madd %row_origin, %n, %out_origin : index\n",
+                   "  %xt_col = index.mul %out_origin, %c256 : index\n  %tile_first = index.madd %row_origin, %n, %xt_col : index\n")
+
+
+def xt_rows(text):
+    """The `<K>_xt` kernel of a per-row f16 producer K (gen_llm's g_post_add_norm_rs_live*_lv or g_row_scale_f16_live_lv): the row is stored in tile
+    order, 64 columns per 128 x 256 bytes."""
+    t = _xt_rename(text)
+    m = _re.search(r"^( *)vector\.store (%\w+), %(h16_view|h4_view)\[(%\w+), (%\w+), %c0\] : vector<(\d+)xf16>, view<\[%\w+\]x(\d+|\[%k4\])x\6xf16>\n", t, flags=_re.M)
+    assert m, "xt_rows: f16 row store expected"
+    ind, val, view, row, col, w, groups = m.groups()
+    w = int(w)
+    buf = _re.search(rf"%{view} = buffer\.view (%\w+)\[", t).group(1)
+    k = "%k" if groups.startswith("[") else "%xt_k"
+    out = [] if k == "%k" else [f"%xt_k = index.constant {int(groups) * w} : index"]
+    out += [f"%xt_c{n} = index.constant {n} : index" for n in sorted({256, 64, 64 // w, w})]
+    out += ["%xt_c512 = index.constant 512 : offset", f"%xt_tile = index.div {row}, %xt_c256 : index", f"%xt_rv = index.rem {row}, %xt_c256 : index",
+            "%xt_r = index.assume %xt_rv [range(%xt_rv, 0, 255)] : index", f"%xt_e = index.mul %xt_tile, {k} : index",
+            "%xt_o = index.scale %xt_e, %xt_c512 : index, offset -> offset", f"%xt_steps = index.div {k}, %xt_c64 : index",
+            f"%xt_sv = index.div {col}, %xt_c{64 // w} : index", "%xt_s = index.assume %xt_sv [lt(%xt_sv, %xt_steps)] : index",
+            f"%xt_gv = index.rem {col}, %xt_c{64 // w} : index", f"%xt_cv = index.mul %xt_gv, %xt_c{w} : index",
+            f"%xt_c = index.assume %xt_cv [range(%xt_cv, 0, {64 - w})] : index",
+            f"%xt_view = buffer.view {buf}[%xt_o] : buffer -> {XT_VIEW}", f"vector.store {val}, %xt_view[%xt_s, %xt_r, %xt_c] : vector<{w}xf16>, {XT_VIEW}"]
+    return t[:m.start()] + "".join(ind + x + "\n" for x in out) + t[m.end():]
+
+
 def _with_twin(gfx11, base):
     """gfx11 kernel text + the gfx12 twin (gen_gemm_rdna4) of base (the default kernel of the same name): every kernel a dual-target
     program launches needs its K_rdna4, or gfx12 runs the gfx11 WMMA fragment layout."""
