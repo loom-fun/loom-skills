@@ -1166,6 +1166,14 @@ CHOICE("draft.gate.occ_depth", "int", 0, "SPEC_OCC_DEPTH", kernels=["g_dfl_prepa
            "length - 1 drafts of each block (draft/build_draft.py GATE2_TABLE, gen_dflash.py g_dfl_publish); MTP proposals run a second set of "
            "proposal stages with D rounds in such epochs (build_draft.py RED_PROPOSE_FIRST; before that fix the extra rounds overwrote the "
            "next span's slots and 4-stream output was garbage). 0: anchors only.")
+CHOICE("draft.depth.adaptive_low", "int", 0, "SPEC_ADAPT_LOW", kernels=[], rows=ROWS_DECODE,
+       doc="Adaptive draft depth of a single DFlash stream (draft/build_draft.py ADAPT_STATE): L drafts (L + 1 a power of two, below the "
+           "package's draft_depth) until an epoch publishes draft.depth.adaptive_up tokens, then draft_depth drafts while epochs keep publishing "
+           "that many. Text the drafter predicts runs deep, other text keeps the shallow step's cost; the output does not depend on it. Control "
+           "glue only (prepare.loom, control.loom). 0: every epoch drafts draft_depth tokens.")
+CHOICE("draft.depth.adaptive_up", "int", None, "SPEC_ADAPT_UP", kernels=[], rows=ROWS_DECODE,
+       doc="With draft.depth.adaptive_low L: the published tokens of an epoch from which the next one drafts deep (default L + 1: every "
+           "shallow draft accepted).")
 CHOICE("draft.gate.max_sessions", "int", 0, "SPEC_MAX_SESSIONS", kernels=[], rows=ROWS_STREAMS, generator_defaults=("0",),
        doc="The preset's max_sessions (at most N sequences decode at once; at most the occupancy gate's GATE_SLOTS, 32) and "
            "pending_requests 2N (loom-serve's queue; its own default is 32, and a burst past it is refused with HTTP 503). The gate tables "

@@ -44,20 +44,33 @@ OCC_DEPTH = 0
 # stage tags 32 + level) carries llm.width = OCC_DEPTH + 1; its first stage id sits at RED_PROPOSE_FIRST and the epoch picks it
 # when the gate reduced the epoch. The rounds it drops wrote only slots past the reduced span length (never verified): same output.
 RED_PROPOSE_FIRST = 1968
+# Adaptive depth (SPEC_ADAPT_LOW=L, choice draft.depth.adaptive_low, default 0 = off; L + 1 a power of two, L < draft_depth): one
+# speculative stream drafts L tokens (its own proposal stage, llm.width = L + 1, and the (L + 1 tokens, 1 span) verify shape) until an
+# epoch publishes at least SPEC_ADAPT_UP tokens (default L + 1: every draft accepted), then draft_depth tokens while epochs keep
+# publishing that many. Only the number of drafts changes, so the output does not. ADAPT_STATE holds the shape index + 1, the stage id
+# and the epoch's flag, then one word per resident row (row mod 16): 1 = deep. An epoch with more spans follows the gates above.
+ADAPT_STATE, ADAPT_ROWS = 1972, 16
+ADAPT_LOW = ADAPT_UP = 0
 
 
-def set_gates(cfg):
+def set_gates(cfg, draft):
     """The two gates, each an env switch (SPEC_OCC_MIN, SPEC_CTX_MAX) that wins over cfg["drafter"] ("occ_min", "ctx_max",
     written by tune.py) and defaults to occupancy 2 / no context limit. 0 turns a gate off. Occupancy: epochs with >= occ_min
     streams verify anchors only. Context: an epoch with any span at causal position >= ctx_max does too (long-context
     verification costs depth + 1 attention passes per span, which low acceptance does not repay)."""
-    global OCC_MIN, CTX_MAX, WARM_CTX_SKIP, OCC_DEPTH
+    global OCC_MIN, CTX_MAX, WARM_CTX_SKIP, OCC_DEPTH, ADAPT_LOW, ADAPT_UP
     d = cfg.get("drafter") or {}
     OCC_MIN = int(os.environ["SPEC_OCC_MIN"] or 0) if "SPEC_OCC_MIN" in os.environ else int(d.get("occ_min", 2) or 0)
     CTX_MAX = int(os.environ["SPEC_CTX_MAX"] or 0) if "SPEC_CTX_MAX" in os.environ else int(d.get("ctx_max", 0) or 0)
     WARM_CTX_SKIP = bool(CTX_MAX) and os.environ.get("DRAFT_WARM_CTX_SKIP", "0") == "1"
     OCC_DEPTH = int(os.environ.get("SPEC_OCC_DEPTH", "0") or 0) if OCC_MIN else 0
     assert 0 <= OCC_DEPTH <= 6, f"SPEC_OCC_DEPTH={OCC_DEPTH}: 0..6"
+    ADAPT_LOW = int(os.environ.get("SPEC_ADAPT_LOW", "0") or 0)
+    ADAPT_UP = int(os.environ.get("SPEC_ADAPT_UP", "0") or 0) or ADAPT_LOW + 1
+    if ADAPT_LOW:
+        assert OCC_MIN or CTX_MAX, "SPEC_ADAPT_LOW needs the gates' epoch flag (SPEC_OCC_MIN > 0)"
+        assert draft["kind"] == "dflash" and ADAPT_LOW < draft["depth"] and ADAPT_LOW & (ADAPT_LOW + 1) == 0 and 1 < ADAPT_UP <= ADAPT_LOW + 1, \
+            f"SPEC_ADAPT_LOW={ADAPT_LOW}, SPEC_ADAPT_UP={ADAPT_UP}: a DFlash package, LOW in 1, 3, 7 below draft depth {draft['depth']}, UP in 2..LOW + 1"
 
 
 def max_width(draft):
@@ -116,7 +129,7 @@ def _bind(stage, sources, draft_policy=False, head_policy=True):
 
 
 def patch_prepare(text, draft, cfg):
-    set_gates(cfg)
+    set_gates(cfg, draft)
     MW = max_width(draft)
     gate_fill = ""
     if OCC_MIN or CTX_MAX:   # shape index + 1 of the (s tokens, s spans) packing, for the occupancy gate
@@ -160,6 +173,21 @@ def patch_prepare(text, draft, cfg):
         %d2_one = scalar.constant 1 : i32
         %d2_idx1 = scalar.addi %d2_i32, %d2_one : i32
         view.store %d2_idx1, %d2_view[%d2_slot] : i32, view<{GATE_SLOTS}xi32>
+      }}
+"""
+    if ADAPT_LOW:   # the one-span shape of the shallow depth
+        gate_fill += f"""      %ad_want = scalar.constant {ADAPT_LOW + 1} : i64
+      %ad_one = scalar.constant 1 : i64
+      %ad_t = scalar.cmpi eq, %tokens, %ad_want : i64
+      %ad_s = scalar.cmpi eq, %spans, %ad_one : i64
+      %ad_ok = scalar.andi %ad_t, %ad_s : i1
+      scf.if %ad_ok {{
+        %ad_at = index.constant {ADAPT_STATE} : offset
+        %ad_view = buffer.view %state[%ad_at] : buffer -> view<1xi32>
+        %ad_i32 = index.cast %i : index to i32
+        %ad_one32 = scalar.constant 1 : i32
+        %ad_idx1 = scalar.addi %ad_i32, %ad_one32 : i32
+        view.store %ad_idx1, %ad_view[0] : i32, view<1xi32>
       }}
 """
     kind = draft["kind"]
@@ -239,6 +267,21 @@ global.rodata.def @draft_scope = bytes("{hx("draft")}")
     %red_at = index.constant {RED_PROPOSE_FIRST} : offset
     %red_view = buffer.view %state[%red_at] : buffer -> view<1xi32>
     view.store %red_first, %red_view[0] : i32, view<1xi32>
+"""
+    if ADAPT_LOW:   # the shallow proposal stage (one block)
+        red_propose += f"""    %ad_width = scalar.constant {ADAPT_LOW + 1} : i64
+    %ad_tag = scalar.constant 64 : i64
+    %ad_stage = func.call @stage(%propose_root, %ad_tag) : (buffer, i64) -> (i32)
+    func.call @config_i64(%ad_stage, %context_key, %context) : (i32, buffer, i64)
+    func.call @config_i64(%ad_stage, %pool_key, %pool) : (i32, buffer, i64)
+    func.call @config_i64(%ad_stage, %tokens_key, %ad_width) : (i32, buffer, i64)
+    func.call @config_i64(%ad_stage, %spans_key, %c1_64) : (i32, buffer, i64)
+    func.call @config_i64(%ad_stage, %width_key, %ad_width) : (i32, buffer, i64)
+    func.call @config_i64(%ad_stage, %epoch_spans_key, %span_capacity) : (i32, buffer, i64)
+    func.call @config_i64(%ad_stage, %epoch_tokens_key, %maximum) : (i32, buffer, i64)
+{_bind("ad_stage", psrc, bool(draft.get("policy")), bool(draft.get("head_policy")))}    %ad_stage_at = index.constant {ADAPT_STATE + 4} : offset
+    %ad_stage_view = buffer.view %state[%ad_stage_at] : buffer -> view<1xi32>
+    view.store %ad_stage, %ad_stage_view[0] : i32, view<1xi32>
 """
     text = _sub(text, "  %smaller = scalar.cmpi ult, %maximum, %prefill : i64\n", f"""  // Verify and catch-up stages per shape, declared after every advance stage (the first shape_count
   // stages are the shared target stages), then proposal stages for cohorts of 1, 2, 4, ... spans.
@@ -417,7 +460,7 @@ def patch_storage(text, cfg, draft):
 
 # ---------------------------------------------------------------------------------------------------
 def patch_control(text, cfg, draft):
-    set_gates(cfg)
+    set_gates(cfg, draft)
     MW = max_width(draft)
     gate_pre = gate_epoch = ""
     warm_flag = "drafting"
@@ -456,13 +499,15 @@ def patch_control(text, cfg, draft):
   %d2_use = scalar.cmpi ne, %d2_val, %c0_i32 : i32
   %flag_out = scf.select %d2_use, %d2_val, %flag_sel : i32
   scf.yield %flag_out : i32"""
+        reduces = bool(OCC_DEPTH or ADAPT_LOW)
+        if reduces:
             red_flags = f"""  // the flag's stage field: non-zero = anchors only (the gated verify stage), zero = a reduced epoch
   %fv_stage = scalar.shrui %flag_value, %c8_i32 : i32
   %fv_has_stage = scalar.cmpi ne, %fv_stage, %c0_i32 : i32
   %anchors = scalar.andi %gate, %fv_has_stage : i1
   %fv_no_stage = scalar.cmpi eq, %fv_stage, %c0_i32 : i32
   %reduced = scalar.andi %gate, %fv_no_stage : i1
-  %red_width = scalar.constant {OCC_DEPTH + 1} : i32
+  %red_width = {f"scf.select %ad_on, %ad_width, %occ_width : i32" if ADAPT_LOW else f"scalar.constant {OCC_DEPTH + 1} : i32"}
   %false_gate = scalar.constant false : i1
 """
         gate_pre = f"""  // occupancy / context gate: all spans speculative and at least {OCC_MIN} of them -> verify the anchors only
@@ -501,6 +546,35 @@ def patch_control(text, cfg, draft):
   %flag_view = buffer.view %control_state[%flag_at] : buffer -> view<1xi32>
   view.store %flag_value, %flag_view[0] : i32, view<1xi32>
 """
+        if ADAPT_LOW:   # one speculative stream whose last epoch fell short of ADAPT_UP tokens: the shallow shape and proposal stage
+            gate_pre = gate_pre.replace("%flag_value = scf.if %try", "%flag_gate = scf.if %try").replace("  %gate = scalar.cmpi ne, %flag_value,", f"""  %ad_at = index.constant {ADAPT_STATE} : offset
+  %ad_view = buffer.view %control_state[%ad_at] : buffer -> view<{3 + ADAPT_ROWS}xi32>
+  %ad_shape = view.load %ad_view[0] : view<{3 + ADAPT_ROWS}xi32> -> i32
+  %ad_width = scalar.constant {ADAPT_LOW + 1} : i32
+  %occ_width = scalar.constant {OCC_DEPTH + 1} : i32
+  %ad_credit = view.load %requests[%c0, 7] : view<[%plan_extent]x9xi32> -> i32
+  %ad_row = view.load %requests[%c0, 3] : view<[%plan_extent]x9xi32> -> i32
+  %ad_mask = scalar.constant {ADAPT_ROWS - 1} : i32
+  %ad_slot0 = scalar.andi %ad_row, %ad_mask : i32
+  %ad_slot1 = scalar.assume %ad_slot0 [range(%ad_slot0, 0, {ADAPT_ROWS - 1})] : i32
+  %ad_slot2 = index.cast %ad_slot1 : i32 to index
+  %ad_three = index.constant 3 : index
+  %ad_slot3 = index.add %ad_slot2, %ad_three : index
+  %ad_slot = index.assume %ad_slot3 [range(%ad_slot3, 3, {2 + ADAPT_ROWS})] : index
+  %ad_deep = view.load %ad_view[%ad_slot] : view<{3 + ADAPT_ROWS}xi32> -> i32
+  %ad_shallow = scalar.cmpi eq, %ad_deep, %c0_i32 : i32
+  %ad_spec = scalar.cmpi ne, %ad_credit, %c0_i32 : i32
+  %ad_single = scalar.cmpi eq, %first_count, %c1_i32 : i32
+  %ad_free = scalar.cmpi eq, %flag_gate, %c0_i32 : i32
+  %ad_has = scalar.cmpi ne, %ad_shape, %c0_i32 : i32
+  %ad_a = scalar.andi %ad_shallow, %ad_spec : i1
+  %ad_b = scalar.andi %ad_single, %ad_free : i1
+  %ad_c = scalar.andi %ad_a, %ad_b : i1
+  %ad_on = scalar.andi %ad_c, %ad_has : i1
+  %ad_word = scalar.extui %ad_on : i1 to i32
+  view.store %ad_word, %ad_view[2] : i32, view<{3 + ADAPT_ROWS}xi32>
+  %flag_value = scf.select %ad_on, %ad_shape, %flag_gate : i32
+  %gate = scalar.cmpi ne, %flag_value,""", 1)
         if WARM_CTX_SKIP:   # every span starts at or past ctx_max: no drafter catch-up this epoch (WARM_SKIP above)
             gate_pre += f"""  %skip_ctx = scalar.constant {CTX_MAX} : i32
   %all_one = scalar.constant 1 : i32
@@ -521,7 +595,7 @@ def patch_control(text, cfg, draft):
               "    scf.if %gate {\n      view.store %length, %device[%s, 0] : i32, view<[%spans]x9xi32>\n    }\n")
         L2 = ("    %length32_host = view.load %requests[%sr, 0] : view<[%plan_extent]x9xi32> -> i32\n"
               "    %length32 = scf.select %gate, %c1_i32, %length32_host : i32\n")
-        if OCC_DEPTH:   # a reduced epoch: speculative spans verify min(length, D + 1) tokens; anchor-only epochs 1
+        if reduces:   # a reduced epoch: speculative spans verify min(length, D + 1) tokens; anchor-only epochs 1
             L1 = ("    %length_host = view.load %requests[%sr, 0] : view<[%plan_extent]x9xi32> -> i32\n"
                   "    %length_red = scalar.minui %length_host, %red_width : i32\n"
                   "    %length_g = scf.select %reduced, %length_red, %length_host : i32\n"
@@ -533,11 +607,11 @@ def patch_control(text, cfg, draft):
                   "    %length32 = scf.select %anchors, %c1_i32, %length32_g : i32\n")
         propose_flag, eff = "propose_on", "eff_index"
         vstage_pick = "scf.select %gated, %gated_stage, %vstage_table : i32"
-        if OCC_DEPTH:
+        if reduces:
             vstage_pick = "scf.select %anchor_epoch, %gated_stage, %vstage_table : i32"
         # an anchor-only span is an ordinary known span for the verifier (no speculative flag bit, no credit, no replay)
         mark_ir = "    %not_gate = scalar.cmpi eq, %flag_value, %c0_i32 : i32\n    %mark_spec = scalar.andi %speculative, %not_gate : i1\n"
-        if OCC_DEPTH:   # a reduced span stays speculative (verified, replayed); only anchor-only spans become known spans
+        if reduces:   # a reduced span stays speculative (verified, replayed); only anchor-only spans become known spans
             mark_ir = "    %mark_spec = scf.select %anchors, %false_gate, %speculative : i1\n"
         gate_epoch = f"""  %flag_at = index.constant {GATE_FLAG} : offset
   %flag_view = buffer.view %control_state[%flag_at] : buffer -> view<1xi32>
@@ -560,7 +634,7 @@ def patch_control(text, cfg, draft):
   %anchor_epoch = scalar.andi %gated, %stage_nz : i1
   %drafts_on = scalar.ori %ungated, %red_on : i1
   %propose_on = scalar.andi %propose, %drafts_on : i1
-""" if OCC_DEPTH else """  %propose_on = scalar.andi %propose, %ungated : i1
+""" if reduces else """  %propose_on = scalar.andi %propose, %ungated : i1
 """)
         if WARM_CTX_SKIP:
             gate_epoch += f"""  %skip_at = index.constant {WARM_SKIP} : offset
@@ -579,6 +653,28 @@ def patch_control(text, cfg, draft):
     %propose_base = scf.select %red_on, %red_first, %propose_first : i32
 """
         propose_base = "propose_base"
+    if ADAPT_LOW:
+        red_pick += f"""    %ad_at = index.constant {ADAPT_STATE} : offset
+    %ad_view = buffer.view %control_state[%ad_at] : buffer -> view<3xi32>
+    %ad_first = view.load %ad_view[1] : view<3xi32> -> i32
+    %ad_word = view.load %ad_view[2] : view<3xi32> -> i32
+    %ad_on = scalar.cmpi ne, %ad_word, %c0 : i32
+    %ad_base = scf.select %ad_on, %ad_first, %{propose_base} : i32
+"""
+        propose_base = "ad_base"
+    adapt_note = f"""      // adaptive depth: the row drafts deep while its epochs publish at least {ADAPT_UP} tokens
+      %ad_row = view.load %requests[%ir, 3] : view<[%plan_extent]x9xi32> -> i32
+      %ad_mask = scalar.constant {ADAPT_ROWS - 1} : i32
+      %ad_slot0 = scalar.andi %ad_row, %ad_mask : i32
+      %ad_slot1 = scalar.assume %ad_slot0 [range(%ad_slot0, 0, {ADAPT_ROWS - 1})] : i32
+      %ad_slot = index.cast %ad_slot1 : i32 to index
+      %ad_at = index.constant {ADAPT_STATE + 12} : offset
+      %ad_view = buffer.view %control_state[%ad_at] : buffer -> view<{ADAPT_ROWS}xi32>
+      %ad_up = scalar.constant {ADAPT_UP} : i32
+      %ad_full = scalar.cmpi uge, %outputs, %ad_up : i32
+      %ad_word = scalar.extui %ad_full : i1 to i32
+      view.store %ad_word, %ad_view[%ad_slot] : i32, view<{ADAPT_ROWS}xi32>
+""" if ADAPT_LOW else ""
     mrope = bool((cfg.get("vision") or {}).get("mrope"))
     source_step = 1 if mrope else 2   # text-only ports advance the opaque source position by 2 per input
     # sampling records move behind the larger control header
@@ -766,7 +862,7 @@ func.def public @publish_epoch(%control_state: buffer, %plan: buffer, %media_pla
       view.store %known, %published[%i, 1] : i32, view<[%length]x21xi32>
       view.store %outputs, %published[%i, 2] : i32, view<[%length]x21xi32>
       view.store %verification, %published[%i, 3] : i32, view<[%length]x21xi32>
-      scf.if %speculative {{
+{adapt_note}      scf.if %speculative {{
         %source = view.load %requests[%ir, 2] : view<[%plan_extent]x9xi32> -> i32
         %advance = scalar.muli %consumed, %step : i32
         %next_source = scalar.addi %source, %advance : i32
