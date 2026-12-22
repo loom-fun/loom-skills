@@ -245,6 +245,17 @@ def first_token_body(ids, **pen):
                 **pen)
 
 
+def next_token_probs(a, P, ids, **pen):
+    """The reference's top-20 next-token probabilities at temperature 1 after `ids` -> {id: p}; {} when it returned none, None
+    while its answer is pending. A vLLM reference answers greedy requests only: its unpenalized log-probabilities."""
+    vllm = reference_identity(P.cfg) is not None
+    r = llama_greedy(a.llama, list(ids), 1, P, n_probs=20, **pen)[0] if vllm else llama_completion(a.llama, first_token_body(ids, **pen), P)
+    if r.get("_pending"):
+        return None
+    cp = (r.get("completion_probabilities") or [{}])[0]
+    return {t["id"]: math.exp(t["logprob"]) for t in cp.get("top_logprobs") or []} if vllm else {t["id"]: t["prob"] for t in cp.get("top_probs") or []}
+
+
 HEADER_P = 0.99   # llama.cpp's probability of a declared header's first token for it to count as structural
 
 
@@ -272,19 +283,18 @@ def reply_headers(a, P, prompts):
     if not text:
         return [[] for _ in prompts]
     h = P.ids(text)
-    answers = [[llama_completion(a.llama, first_token_body(list(ids) + h[:k]), P) for k in range(len(h))] for ids in prompts]
-    if any(r.get("_pending") for row in answers for r in row):
+    answers = [[next_token_probs(a, P, list(ids) + h[:k]) for k in range(len(h))] for ids in prompts]
+    if any(r is None for row in answers for r in row):
         return None
     out = []
     for i, row in enumerate(answers):
         ok = bool(h)
         for k, r in enumerate(row):
-            cp = r.get("completion_probabilities") or []
-            top = max(cp[0]["top_probs"], key=lambda t: t["prob"]) if cp and cp[0].get("top_probs") else None
-            if top is None or top["id"] != h[k] or (k == 0 and top["prob"] < HEADER_P):
+            top = max(r, key=r.get) if r else None
+            if top != h[k] or (k == 0 and r[top] < HEADER_P):
                 ok = False
                 print(f"note: the declared reply header {text!r} is not llama.cpp's continuation of prompt {i} at its token {k} "
-                      f"(top {top}): its first generated token must be text")
+                      f"(top {top}, p {r.get(top, 0.0):.3f}): its first generated token must be text")
                 break
         out.append(h if ok else [])
     return out
@@ -293,16 +303,16 @@ def reply_headers(a, P, prompts):
 def header_leave(a, P, ids, header, **pen):
     """llama.cpp's probability that a reply to prompt `ids` leaves the header path (another channel) under penalties `pen`:
     1 - the product of each header token's probability after the prompt and the header so far (post-sampling, temperature
-    1). 0 without a header; None while llama.cpp's answer is pending."""
+    1). 0 without a header; None while llama.cpp's answer is pending; nan when it returned no probabilities for a step (every
+    comparison with it is false, so the check that uses it fails)."""
     if not header:
         return 0.0
-    answers = [llama_completion(a.llama, first_token_body(list(ids) + list(header[:k]), **pen), P) for k in range(len(header))]
-    if any(r.get("_pending") for r in answers):   # every step is asked before any answer is read (one deferred round)
+    answers = [next_token_probs(a, P, list(ids) + list(header[:k]), **pen) for k in range(len(header))]
+    if any(r is None for r in answers):   # every step is asked before any answer is read (one deferred round)
         return None
     q = 1.0
     for k, r in enumerate(answers):
-        cp = r.get("completion_probabilities") or []
-        q *= next((t["prob"] for t in (cp[0]["top_probs"] if cp else []) if t["id"] == header[k]), 0.0)
+        q *= r.get(header[k], 0.0) if r else math.nan
     return 1.0 - q
 
 
@@ -314,8 +324,8 @@ def first_token_check(name, first, draws, seed0, ref, q, **pen):
     -> token id or None (no text token: LEAVE); `ref`: llama.cpp's probabilities of the token (after the header, conditioned
     on it); `q`: llama.cpp's probability of leaving the header path (0 without one). The two distributions are compared
     whole, LEAVE included (total variation within `tv_bound`): a Loom with no text token, or one that leaves the header path
-    more or less often than llama.cpp, fails. No text token in the first five draws fails at once when llama.cpp leaves
-    under half the time."""
+    more or less often than llama.cpp, fails. No text token in any draw fails whatever `q` is (nothing was compared), and at
+    once after five draws when llama.cpp leaves under half the time."""
     got = collections.Counter()
     n = 0
     for k in range(draws):
@@ -324,6 +334,8 @@ def first_token_check(name, first, draws, seed0, ref, q, **pen):
         n += 1
         if n == 5 and got[LEAVE] == n and q < 0.5:
             return False, f"{name}: no text token in the first {n} Loom draws (llama.cpp leaves the header path at {q:.3f})"
+    if got[LEAVE] == n:
+        return False, f"{name}: no text token in any of {n} Loom draws (llama.cpp leaves the header path at {q:.3f})"
     want = {t: v * (1 - q) for t, v in ref.items()}
     want[LEAVE] = want.get(LEAVE, 0.0) + q
     tv = total_variation(want, {t: c / n for t, c in got.items()})
@@ -340,14 +352,11 @@ def leave_ok(k, n, q):
 
 
 def first_text_id(P, message, header):
-    """Loom's first generated text token in a chat reply of len(header) + 1 tokens -> id, or None. After a header, the
-    reasoning channel's first token: a reply that left for another channel (Muse-Glimmer's " to=user") is no draw, as
-    llama.cpp's distribution, given the header, is conditioned on that channel."""
-    text = message.get("reasoning_content") or ""
-    if not header:
-        text += message.get("content") or ""
-    ids = P.ids(text)
-    return ids[0] if ids else None
+    """Loom's first generated text token in a chat reply of len(header) + 1 tokens -> id, or None (LEAVE). After a header it is
+    the reasoning channel's only token. None: the reply left for another channel (Muse-Glimmer's " to=user"), or the reasoning
+    holds more than one token (Loom generated only part of the header, or none of it)."""
+    ids = P.ids((message.get("reasoning_content") or "") + ("" if header else message.get("content") or ""))
+    return ids[0] if ids and (not header or len(ids) == 1) else None
 
 
 def tv_bound(probs, n):

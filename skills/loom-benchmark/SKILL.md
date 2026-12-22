@@ -245,10 +245,11 @@ $T "$S/sampling_check.py" $P http://127.0.0.1:8160 --llama http://127.0.0.1:8130
   - **Reasoning-first formats.** A format whose every reply opens with a structural header before its reasoning text
     (Muse-Glimmer's ` to=self<|message|>`: chat thinking "always", starts_in_reasoning, think_open = generation prompt + header)
     has no text first token, so the three first-token checks (distribution, penalized distribution, probe) compare the
-    token after the header: llama.cpp gets prompt + header, Loom generates the header (`max_tokens` header + 1; its
-    reasoning's first token; a reply in another channel is no draw). The header is used only where llama.cpp confirms it on
-    that prompt (each token its top next token, the first at p >= 0.99, `reply_headers`). A Loom draw set with no text
-    token fails each check.
+    token after the header: llama.cpp gets prompt + header, Loom generates the header (`max_tokens` header + 1) and then its
+    reasoning's first token. A Loom reply in another channel, or with part of the header missing, is a draw with no text
+    token; the share of those must match llama.cpp's probability of leaving the header (`header_leave`). The header is used
+    only where the reference confirms it on that prompt (each token its top next token, the first at p >= 0.99,
+    `reply_headers`). No text token in any draw fails each check.
   - Ignored, doubled, sign-flipped or swapped penalties, a dropped presence or frequency term, and a history that leaks between
     requests each fail, on a text-first format and on a reasoning-first one with a header, at 48 and at 128 tokens
     (`tests/test_sampling_check_behavior.py`). 200 penalized first-token draws (presence 1.5, repeat

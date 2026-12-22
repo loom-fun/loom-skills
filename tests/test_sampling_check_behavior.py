@@ -94,6 +94,8 @@ class Args:
 
 MUTANTS = ("ignored", "doubled", "sign", "swapped", "nopres", "nofreq", "leak", "halfleave")
 # halfleave: penalties right, but half of the first-token draws give no text token (another channel after a header)
+HEADER_MUTANTS = {"noheader": 0, "partheader": 1, "halfheader": 0}   # header tokens generated before the reasoning text, on
+# every draw (halfheader: on half of them); the text is published as reasoning all the same
 # repeat_penalty alone wrong (presence and frequency right): ignored, twice the strength (1 + 2 (r - 1), the gate's own 2x),
 # squared, and inverted (divides a negative logit, multiplies a positive one)
 REPEAT_MUTANTS = ("rignored", "rdoubled", "rsquared", "rsign")
@@ -137,6 +139,8 @@ class Loom:
         rng = np.random.default_rng(seed)
         t = int(rng.choice(ids, p=[pr[t] for t in ids]))
         other = rng.random() < (0.5 if self.mutant == "halfleave" else 1 - 0.999 ** len(HEADER))
+        if self.mutant in HEADER_MUTANTS and (self.mutant != "halfheader" or rng.random() < 0.5):   # the budget left holds more text
+            return {"reasoning_content": f"w{t} " + "w50 " * (max_tokens - 1 - HEADER_MUTANTS[self.mutant]), "content": ""}
         return {"reasoning_content": "", "content": f"w{t} "} if other else {"reasoning_content": f"w{t} ", "content": ""}
 
 
@@ -416,8 +420,10 @@ class PenaltyBehavior(unittest.TestCase):
         finally:
             sc.llama_completion = old
 
-    def test_reply_in_another_channel_is_no_draw(self):
-        """After a header, only the reasoning channel's first token counts (llama.cpp's distribution is conditioned on it)."""
+    def test_first_text_id(self):
+        """After a header, only a single token in the reasoning channel is a draw: another channel, or reasoning that starts
+        before the header is complete, is none."""
+        self.assertIsNone(sc.first_text_id(SPkg(), {"reasoning_content": "w3 w4 ", "content": ""}, HEADER))
         self.assertEqual(sc.first_text_id(SPkg(), {"reasoning_content": "w3 ", "content": ""}, HEADER), 3)
         self.assertIsNone(sc.first_text_id(SPkg(), {"reasoning_content": "", "content": "w3 "}, HEADER))
         self.assertEqual(sc.first_text_id(Pkg(), {"reasoning_content": "", "content": "w3 "}, []), 3)
@@ -464,6 +470,18 @@ class FirstTokenDistribution(unittest.TestCase):
         self.assertTrue(self.check(Draws(self.REF, leave=0.3), 0.3))     # llama.cpp leaves as often
         self.assertFalse(self.check(Draws(self.REF, leave=0.5), 0.01))   # Loom takes another channel on half its draws
         self.assertFalse(self.check(Draws(self.REF, leave=0.0), 0.4))    # Loom never leaves where llama.cpp often does
+        for q in (0.9, 1.0):
+            self.assertFalse(self.check(Draws(self.REF, leave=1.0), q))  # no text token at all: nothing was compared
+        self.assertFalse(self.check(Draws(self.REF), float("nan")))      # llama.cpp gave no probabilities for a header step
+
+    def test_header_leave_without_probabilities(self):
+        old, sc.llama_completion = sc.llama_completion, lambda *a: {"error": "boom"}
+        try:
+            q = sc.header_leave(Args(), SPkg(), PROBES[0], HEADER)
+        finally:
+            sc.llama_completion = old
+        self.assertNotEqual(q, q)
+        self.assertFalse(sc.leave_ok(0, 1000, q))
 
     def test_leave_ok(self):
         self.assertTrue(sc.leave_ok(2, 1000, 0.002))
@@ -471,7 +489,7 @@ class FirstTokenDistribution(unittest.TestCase):
         self.assertFalse(sc.leave_ok(500, 1000, 0.002))
         self.assertFalse(sc.leave_ok(20, 1000, 0.0))
 
-    def gates(self, pkg, loom_first):
+    def gates(self, pkg, loom_first, completion=None):
         """`first_token_gates` (main's first-token path) on the toy: the distribution prompt is probe 1, the probes PROBES."""
         msgs = [{"role": "user", "content": "m"}]
         P = type("TP", (type(pkg),), {"render_messages": staticmethod(lambda m, tools, th: "w1 w42 w43" if m == msgs else
@@ -481,7 +499,7 @@ class FirstTokenDistribution(unittest.TestCase):
             pr = first_token_probs(list(ids), LLAMA, structural=isinstance(pkg, SPkg))
             return {"completion_probabilities": [{"top_logprobs": [{"id": t, "logprob": float(np.log(q))} for t, q in pr.items()]}]}, [], []
         old = sc.llama_greedy, sc.llama_completion
-        sc.llama_greedy, sc.llama_completion = greedy, lambda url, body, pkg=None, *a: fake_llama_probs(body, pkg)
+        sc.llama_greedy, sc.llama_completion = greedy, completion or (lambda url, body, pkg=None, *a: fake_llama_probs(body, pkg))
         try:
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 fails = sc.first_token_gates(type("A", (), {"llama": "x", "draws": 200})(), P, msgs, None, loom_first, True)
@@ -533,25 +551,45 @@ class FirstTokenDistribution(unittest.TestCase):
         self.assertEqual(rounds, 3, out.getvalue())   # two fill rounds, then the run that reads every answer from the cache
         self.assertEqual(fails, 0, out.getvalue())
 
+    def first(self, mutant, structural):
+        def f(messages, header, seed, presence_penalty=0.0, frequency_penalty=0.0, repeat_penalty=1.0):
+            i = 1 if messages[0]["content"] == "m" else sc.PROBE_PROMPTS.index(messages[0]["content"]) % 2
+            loom = Loom(mutant)
+            if structural:
+                self.assertEqual(header, HEADER)
+                return sc.first_text_id(SPkg(), loom.chat(i, seed, 1 + len(header), presence_penalty, frequency_penalty), header)
+            self.assertEqual(header, [])
+            return loom.ask_first(i, seed, presence_penalty, frequency_penalty)
+        return f
+
+    def test_header_not_generated_fails(self):
+        """A Loom that leaves out all or part of the header, or all of it on half its draws, and publishes its text as
+        reasoning fails every first-token check."""
+        for mutant in HEADER_MUTANTS:
+            with self.subTest(mutant=mutant):
+                fails, out = self.gates(SPkg(), self.first(mutant, True))
+                self.assertEqual(fails, 4, out)
+
+    def test_header_with_a_vllm_reference(self):
+        """vLLM answers greedy requests only: the header is confirmed from its greedy log-probabilities, a correct Loom passes
+        the unpenalized distribution (the penalized checks have no vLLM reference), one that skips the header fails."""
+        pkg = type("VPkg", (SPkg,), {"cfg": {"source": {"kind": "safetensors", "repo": "r", "revision": "v"}}})()
+        refuse = lambda *a: self.fail("a sampled request to the vLLM reference")
+        fails, out = self.gates(pkg, self.first(None, True), completion=refuse)
+        self.assertEqual(fails, 0, out)
+        self.assertIn("OK   first-token distribution", out)
+        fails, out = self.gates(pkg, self.first("noheader", True), completion=refuse)
+        self.assertEqual(fails, 1, out)
+
     def test_main_path(self):
         """Text-first and header packages: a correct Loom passes all three first-token checks, one that gives no text token
         (or takes another channel) on half its draws fails all three."""
-        def first(mutant, structural):
-            def f(messages, header, seed, presence_penalty=0.0, frequency_penalty=0.0, repeat_penalty=1.0):
-                i = 1 if messages[0]["content"] == "m" else sc.PROBE_PROMPTS.index(messages[0]["content"]) % 2
-                loom = Loom(mutant)
-                if structural:
-                    self.assertEqual(header, HEADER)
-                    return sc.first_text_id(SPkg(), loom.chat(i, seed, 1 + len(header), presence_penalty, frequency_penalty), header)
-                self.assertEqual(header, [])
-                return loom.ask_first(i, seed, presence_penalty, frequency_penalty)
-            return f
         for pkg in (Pkg(), SPkg()):
             structural = isinstance(pkg, SPkg)
             with self.subTest(structural=structural):
-                fails, out = self.gates(pkg, first(None, structural))
+                fails, out = self.gates(pkg, self.first(None, structural))
                 self.assertEqual(fails, 0, out)
-                fails, out = self.gates(pkg, first("halfleave", structural))
+                fails, out = self.gates(pkg, self.first("halfleave", structural))
                 self.assertEqual(fails, 4, out)   # the distribution, the penalized distribution, both probe settings
 
 
