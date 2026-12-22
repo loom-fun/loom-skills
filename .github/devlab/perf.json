@@ -1,13 +1,15 @@
 {
- "_comment": "g15 decode lane gates on the round 3/5 winner wq9 (MV_WIDE_Q8=1: the DFlash fc as two int8 K-slice matvecs; DRAFT_MM_FROM=9: the catch-up keeps the matvec up to 8 tokens).",
- "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@f5491336e82b9aeaf9713e82d6cbab8490a1a8bf",
+ "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@1968c8d0806f158fa05237ffe115ed21344b49e7",
  "kit": "glimmer",
  "llamacpp": "b1414",
- "memory_bytes": 65000000000,
+ "runner": "r9700",
+ "memory_bytes": 34000000000,
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
+ "_comment": "g15 decode lane on the R9700: wq9 (int8 drafter fc + catch-up on matvecs), sm1 (paired + many-workgroup small matvecs), both; perf rows interleaved, profiles, kernel tests.",
  "jobs": [
   {
-   "name": "g15dec-g1",
+   "name": "g15dec-r9a",
+   "prompts_2k": 2,
    "variants": [
     {
      "name": "card"
@@ -19,27 +21,178 @@
       "DRAFT_MM_FROM": "9"
      },
      "build_args": [
-      "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
       "--draft-depth",
       "7",
       "--context",
-      "524288",
+      "163840",
       "--pool",
-      "589824",
+      "163840",
       "--memory-gib",
-      "72",
+      "34",
       "--devices",
-      "strix-halo",
+      "radeon-r9700",
       "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
+     ]
+    },
+    {
+     "name": "sm1",
+     "build": {
+      "PAIR_PROJ": "1",
+      "MV_Q8_MANY_WG": "1024",
+      "MV_Q8_MANY_WG_KMAX": "8192",
+      "MV_Q8_PAIR_WG": "1024"
+     },
+     "build_args": [
+      "--draft-depth",
+      "7",
+      "--context",
+      "163840",
+      "--pool",
+      "163840",
+      "--memory-gib",
+      "34",
+      "--devices",
+      "radeon-r9700",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
+     ]
+    },
+    {
+     "name": "wq9sm1",
+     "build": {
+      "MV_WIDE_Q8": "1",
+      "DRAFT_MM_FROM": "9",
+      "PAIR_PROJ": "1",
+      "MV_Q8_MANY_WG": "1024",
+      "MV_Q8_MANY_WG_KMAX": "8192",
+      "MV_Q8_PAIR_WG": "1024"
+     },
+     "build_args": [
+      "--draft-depth",
+      "7",
+      "--context",
+      "163840",
+      "--pool",
+      "163840",
+      "--memory-gib",
+      "34",
+      "--devices",
+      "radeon-r9700",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
      ]
     }
    ],
    "steps": [
-    "ktest:wq9",
-    "textmatch:wq9",
-    "gates:wq9:full"
+    "perf:card:1",
+    "perf:wq9:1",
+    "perf:sm1:1",
+    "perf:wq9sm1:1",
+    "perf:wq9sm1:1",
+    "perf:sm1:1",
+    "perf:wq9:1",
+    "perf:card:1",
+    "perf:card:1",
+    "perf:wq9:1",
+    "perf:sm1:1",
+    "perf:wq9sm1:1"
+   ]
+  },
+  {
+   "name": "g15dec-r9b",
+   "variants": [
+    {
+     "name": "card"
+    },
+    {
+     "name": "wq9",
+     "build": {
+      "MV_WIDE_Q8": "1",
+      "DRAFT_MM_FROM": "9"
+     },
+     "build_args": [
+      "--draft-depth",
+      "7",
+      "--context",
+      "163840",
+      "--pool",
+      "163840",
+      "--memory-gib",
+      "34",
+      "--devices",
+      "radeon-r9700",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
+     ]
+    },
+    {
+     "name": "sm1",
+     "build": {
+      "PAIR_PROJ": "1",
+      "MV_Q8_MANY_WG": "1024",
+      "MV_Q8_MANY_WG_KMAX": "8192",
+      "MV_Q8_PAIR_WG": "1024"
+     },
+     "build_args": [
+      "--draft-depth",
+      "7",
+      "--context",
+      "163840",
+      "--pool",
+      "163840",
+      "--memory-gib",
+      "34",
+      "--devices",
+      "radeon-r9700",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
+     ]
+    },
+    {
+     "name": "wq9sm1",
+     "build": {
+      "MV_WIDE_Q8": "1",
+      "DRAFT_MM_FROM": "9",
+      "PAIR_PROJ": "1",
+      "MV_Q8_MANY_WG": "1024",
+      "MV_Q8_MANY_WG_KMAX": "8192",
+      "MV_Q8_PAIR_WG": "1024"
+     },
+     "build_args": [
+      "--draft-depth",
+      "7",
+      "--context",
+      "163840",
+      "--pool",
+      "163840",
+      "--memory-gib",
+      "34",
+      "--devices",
+      "radeon-r9700",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
+     ]
+    }
+   ],
+   "steps": [
+    "ktest:wq9sm1",
+    "profile:wq9:dec",
+    "profile:sm1:dec",
+    "profile:card:dec",
+    "ab:6"
    ]
   }
  ]
