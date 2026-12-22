@@ -1,0 +1,2097 @@
+{
+ "schema": "loom-device-results/1",
+ "device": "gfx1101",
+ "gpu": "AMD Radeon RX 7800 XT (Navi 32, gfx1101, 16 GB) in a CachyOS desktop: Intel Core i5-12500, 32 GB system RAM",
+ "preset": {
+  "always": true
+ },
+ "sdk": {
+  "hrx_loom": "0.3.0",
+  "note": "loom-serve 0.3.0 (commit e2c41a720363911c04606ce0f4417e2d55630352)"
+ },
+ "tool": "loads and chat through Lemonade Loom backend; skills/loom-benchmark/scripts/perf.py --kind loom --no-campaign --repeat-rows 3 (short and --long); context admission: deployment from the base preset at context_capacity = max_context with the entry's execution overrides completes one request of context_capacity - 130 tokens and then answers the sanity prompt correctly",
+ "serve": {
+  "device": "amdgpu://?completion_spin_ns=4294967295"
+ },
+ "provenance": {
+  "kind": "machine",
+  "run": null,
+  "url": null,
+  "device": {
+   "cpu": "Intel Core i5-12500 (CachyOS desktop, 32 GB RAM)",
+   "gpu": "AMD Radeon RX 7800 XT (gfx1101, 16 GB)",
+   "os": "CachyOS, Linux 7.4.0-rc7-1-cachyos-rc"
+  },
+  "hrx_loom": {
+   "hrx_loom": "0.3.0",
+   "source": "pypi",
+   "hrx_system_sha": "e2c41a720363911c04606ce0f4417e2d55630352"
+  }
+ },
+ "models": {
+  "ggml-org-gemma-3-1b-it-loom": {
+   "fits": true,
+   "date": "2026-12-22",
+   "max_context": 32768,
+   "native_context": 32768,
+   "note": "loads and answers through Lemonade; a 32634-token request at context_capacity 32768 completes and the sanity answer is Paris"
+  },
+  "unsloth-gemma-4-12B-it-loom": {
+   "fits": true,
+   "date": "2026-12-22",
+   "max_context": 12288,
+   "native_context": 160768,
+   "note": "chat-16gb serves 12288; perf.py short/long rows at 8k prefill and 2k decode; a 12156-token request at context_capacity 12288 completes and the sanity answer is Paris",
+   "evidence": [
+    {
+     "evidence": "loom-card-evidence/2",
+     "gpu": "gfx1101",
+     "performance": {
+      "session": {
+       "aggregate": "median",
+       "commands": [],
+       "date": "2026-12-21",
+       "metrics": {
+        "decode": {
+         "acceptance": 0.388,
+         "baseline": null,
+         "loom": 105.5,
+         "loom_runs": [
+          105.45
+         ]
+        },
+        "decode_2k": {
+         "acceptance": 0.379,
+         "baseline": null,
+         "loom": 87.2,
+         "loom_runs": [
+          87.185
+         ]
+        },
+        "prefill_1k": {
+         "baseline": null,
+         "loom": 1779.5,
+         "loom_runs": [
+          1779.5
+         ]
+        },
+        "prefill_2k": {
+         "baseline": null,
+         "loom": 1882.5,
+         "loom_runs": [
+          1882.5
+         ]
+        },
+        "prefill_8k": {
+         "baseline": null,
+         "loom": 1765.8,
+         "loom_runs": [
+          1765.8
+         ]
+        }
+       },
+       "over_context": {
+        "decode_32k": null,
+        "prefill_16k": null,
+        "prefill_32k": null
+       },
+       "programs_sha256": null,
+       "prompt_set": "p4",
+       "runs": {
+        "decode_prefill": 1,
+        "samples": {
+         "decode_2k": 4,
+         "prefill_8k": 3
+        },
+        "streams4": null
+       },
+       "source": {
+        "device": {
+         "cpu": "12th Gen Intel Core i5-12500",
+         "gpu": "AMD Radeon RX 7800 XT",
+         "os": "CachyOS Linux"
+        },
+        "hrx_loom": {
+         "fingerprint": "d9a1a47629d8c03a",
+         "hrx_loom": "0.3.0",
+         "verified": false
+        },
+        "kind": "machine",
+        "run": null,
+        "url": null
+       }
+      },
+      "baseline": {
+       "name": "llama.cpp",
+       "version": null,
+       "args": null,
+       "differs": [
+        "not measured on this machine: only the Loom perf.py short and long rows were captured (no llama.cpp baseline run)"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "unsloth-gemma-4-E4B-it-loom": {
+   "fits": true,
+   "date": "2026-12-22",
+   "max_context": 73728,
+   "native_context": 131072,
+   "note": "chat-16gb serves 73728; perf.py short/long rows include 32k context; a 73598-token request at context_capacity 73728 completes and the sanity answer is Paris",
+   "evidence": [
+    {
+     "evidence": "loom-card-evidence/2",
+     "gpu": "gfx1101",
+     "performance": {
+      "session": {
+       "aggregate": "median",
+       "commands": [],
+       "date": "2026-12-21",
+       "metrics": {
+        "decode": {
+         "acceptance": 0.295,
+         "baseline": null,
+         "loom": 167.4,
+         "loom_runs": [
+          167.39
+         ]
+        },
+        "decode_2k": {
+         "acceptance": 0.404,
+         "baseline": null,
+         "loom": 175.2,
+         "loom_runs": [
+          175.23000000000002
+         ]
+        },
+        "decode_32k": {
+         "acceptance": 0.314,
+         "baseline": null,
+         "loom": 113.1,
+         "loom_runs": [
+          113.11
+         ]
+        },
+        "prefill_16k": {
+         "baseline": null,
+         "loom": 4071.0,
+         "loom_runs": [
+          4071.0
+         ]
+        },
+        "prefill_1k": {
+         "baseline": null,
+         "loom": 4182.3,
+         "loom_runs": [
+          4182.3
+         ]
+        },
+        "prefill_2k": {
+         "baseline": null,
+         "loom": 4616.3,
+         "loom_runs": [
+          4616.3
+         ]
+        },
+        "prefill_32k": {
+         "baseline": null,
+         "loom": 3377.1,
+         "loom_runs": [
+          3377.1
+         ]
+        },
+        "prefill_8k": {
+         "baseline": null,
+         "loom": 4397.0,
+         "loom_runs": [
+          4397.0
+         ]
+        }
+       },
+       "programs_sha256": null,
+       "prompt_set": "p4",
+       "runs": {
+        "decode_prefill": 1,
+        "samples": {
+         "decode_2k": 4,
+         "decode_32k": 3,
+         "prefill_8k": 3
+        },
+        "streams4": null
+       },
+       "source": {
+        "device": {
+         "cpu": "12th Gen Intel Core i5-12500",
+         "gpu": "AMD Radeon RX 7800 XT",
+         "os": "CachyOS Linux"
+        },
+        "hrx_loom": {
+         "fingerprint": "d9a1a47629d8c03a",
+         "hrx_loom": "0.3.0",
+         "verified": false
+        },
+        "kind": "machine",
+        "run": null,
+        "url": null
+       }
+      },
+      "baseline": {
+       "name": "llama.cpp",
+       "version": null,
+       "args": null,
+       "differs": [
+        "not measured on this machine: only the Loom perf.py short and long rows were captured (no llama.cpp baseline run)"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "unsloth-gpt-oss-20b-loom": {
+   "fits": true,
+   "date": "2026-12-22",
+   "max_context": 38912,
+   "native_context": 131072,
+   "execution": {
+    "prefill_capacity": 1024
+   },
+   "note": "default prefill_capacity 4096 does not fit the 15e9 budget; chat-16gb with prefill 1024 serves 38912; perf.py short/long rows include 32k context; a 38776-token request at context_capacity 38912 completes and the sanity answer is Paris",
+   "evidence": [
+    {
+     "evidence": "loom-card-evidence/2",
+     "gpu": "gfx1101",
+     "performance": {
+      "session": {
+       "aggregate": "median",
+       "commands": [],
+       "date": "2026-12-21",
+       "metrics": {
+        "decode": {
+         "baseline": null,
+         "loom": 174.4,
+         "loom_runs": [
+          174.45
+         ]
+        },
+        "decode_2k": {
+         "baseline": null,
+         "loom": 158.7,
+         "loom_runs": [
+          158.725
+         ]
+        },
+        "decode_32k": {
+         "baseline": null,
+         "loom": 91.3,
+         "loom_runs": [
+          91.26
+         ]
+        },
+        "prefill_16k": {
+         "baseline": null,
+         "loom": 3447.0,
+         "loom_runs": [
+          3447.0
+         ]
+        },
+        "prefill_1k": {
+         "baseline": null,
+         "loom": 3406.6,
+         "loom_runs": [
+          3406.6
+         ]
+        },
+        "prefill_2k": {
+         "baseline": null,
+         "loom": 3663.1,
+         "loom_runs": [
+          3663.1
+         ]
+        },
+        "prefill_32k": {
+         "baseline": null,
+         "loom": 2943.8,
+         "loom_runs": [
+          2943.8
+         ]
+        },
+        "prefill_8k": {
+         "baseline": null,
+         "loom": 3750.0,
+         "loom_runs": [
+          3750.0
+         ]
+        }
+       },
+       "programs_sha256": null,
+       "prompt_set": "p4",
+       "runs": {
+        "decode_prefill": 1,
+        "samples": {
+         "decode_2k": 4,
+         "decode_32k": 3,
+         "prefill_8k": 3
+        },
+        "streams4": null
+       },
+       "source": {
+        "device": {
+         "cpu": "12th Gen Intel Core i5-12500",
+         "gpu": "AMD Radeon RX 7800 XT",
+         "os": "CachyOS Linux"
+        },
+        "hrx_loom": {
+         "fingerprint": "d9a1a47629d8c03a",
+         "hrx_loom": "0.3.0",
+         "verified": false
+        },
+        "kind": "machine",
+        "run": null,
+        "url": null
+       }
+      },
+      "baseline": {
+       "name": "llama.cpp",
+       "version": null,
+       "args": null,
+       "differs": [
+        "not measured on this machine: only the Loom perf.py short and long rows were captured (no llama.cpp baseline run)"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "unsloth-Qwen3-8B-loom": {
+   "fits": true,
+   "date": "2026-12-22",
+   "max_context": 36864,
+   "native_context": 40960,
+   "note": "full-context probe: 36730-token request at context_capacity 36864 completes (23.8 s) and the sanity answer is Paris"
+  },
+  "unsloth-Qwen3.5-4B-loom": {
+   "fits": true,
+   "date": "2026-12-22",
+   "max_context": 150528,
+   "native_context": 262144,
+   "note": "chat-16gb 151552 completes a 151415-token request but the next answer is garbled on this budget; 150528 completes (150392 tokens, 73.8 s) and answers Paris"
+  },
+  "unsloth-Qwen3.5-9B-loom": {
+   "fits": true,
+   "date": "2026-12-22",
+   "max_context": 86016,
+   "native_context": 262144,
+   "note": "chat-16gb 87040 completes an 86911-token request but the next answer is garbled on this budget; 86016 completes (85888 tokens, 42.5 s) and answers Paris"
+  },
+  "unsloth-Qwen3.5-0.8B-loom": {
+   "fits": true,
+   "date": "2026-12-22",
+   "max_context": 262144,
+   "native_context": 262144,
+   "note": "full-context probe: 262009-token request at context_capacity 262144 completes (70.7 s) and the sanity answer is Paris",
+   "evidence": [
+    {
+     "evidence": "loom-card-evidence/2",
+     "gpu": "gfx1101",
+     "performance": {
+      "session": {
+       "aggregate": "median",
+       "commands": [],
+       "date": "2026-12-22",
+       "metrics": {
+        "decode": {
+         "baseline": null,
+         "loom": 485.3,
+         "loom_runs": [
+          485.32
+         ]
+        },
+        "decode_2k": {
+         "baseline": null,
+         "loom": 449.0,
+         "loom_runs": [
+          448.95500000000004
+         ]
+        },
+        "decode_32k": {
+         "baseline": null,
+         "loom": 327.2,
+         "loom_runs": [
+          327.16
+         ]
+        },
+        "prefill_16k": {
+         "baseline": null,
+         "loom": 17490.5,
+         "loom_runs": [
+          17490.5
+         ]
+        },
+        "prefill_1k": {
+         "baseline": null,
+         "loom": 19409.0,
+         "loom_runs": [
+          19409.0
+         ]
+        },
+        "prefill_2k": {
+         "baseline": null,
+         "loom": 19997.4,
+         "loom_runs": [
+          19997.4
+         ]
+        },
+        "prefill_32k": {
+         "baseline": null,
+         "loom": 14126.5,
+         "loom_runs": [
+          14126.5
+         ]
+        },
+        "prefill_8k": {
+         "baseline": null,
+         "loom": 19933.0,
+         "loom_runs": [
+          19933.0
+         ]
+        }
+       },
+       "programs_sha256": null,
+       "prompt_set": "p4",
+       "runs": {
+        "decode_prefill": 1,
+        "samples": {
+         "decode_2k": 4,
+         "decode_32k": 3,
+         "prefill_8k": 3
+        },
+        "streams4": null
+       },
+       "source": {
+        "device": {
+         "cpu": "12th Gen Intel Core i5-12500",
+         "gpu": "AMD Radeon RX 7800 XT",
+         "os": "CachyOS Linux"
+        },
+        "hrx_loom": {
+         "fingerprint": "d9a1a47629d8c03a",
+         "hrx_loom": "0.3.0",
+         "verified": false
+        },
+        "kind": "machine",
+        "run": null,
+        "url": null
+       }
+      },
+      "baseline": {
+       "name": "llama.cpp",
+       "version": null,
+       "args": null,
+       "differs": [
+        "not measured on this machine: only the Loom perf.py short and long rows were captured (no llama.cpp baseline run)"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "unsloth-Qwen3.5-2B-loom": {
+   "fits": true,
+   "date": "2026-12-22",
+   "max_context": 262144,
+   "native_context": 262144,
+   "note": "full-context probe: 262009-token request at context_capacity 262144 completes (79.4 s) and the sanity answer is Paris",
+   "evidence": [
+    {
+     "evidence": "loom-card-evidence/2",
+     "gpu": "gfx1101",
+     "performance": {
+      "session": {
+       "aggregate": "median",
+       "commands": [],
+       "date": "2026-12-22",
+       "metrics": {
+        "decode": {
+         "baseline": null,
+         "loom": 288.1,
+         "loom_runs": [
+          288.07
+         ]
+        },
+        "decode_2k": {
+         "baseline": null,
+         "loom": 276.9,
+         "loom_runs": [
+          276.875
+         ]
+        },
+        "decode_32k": {
+         "baseline": null,
+         "loom": 222.8,
+         "loom_runs": [
+          222.78
+         ]
+        },
+        "prefill_16k": {
+         "baseline": null,
+         "loom": 10612.4,
+         "loom_runs": [
+          10612.4
+         ]
+        },
+        "prefill_1k": {
+         "baseline": null,
+         "loom": 11094.3,
+         "loom_runs": [
+          11094.3
+         ]
+        },
+        "prefill_2k": {
+         "baseline": null,
+         "loom": 11302.7,
+         "loom_runs": [
+          11302.7
+         ]
+        },
+        "prefill_32k": {
+         "baseline": null,
+         "loom": 9286.6,
+         "loom_runs": [
+          9286.6
+         ]
+        },
+        "prefill_8k": {
+         "baseline": null,
+         "loom": 11469.5,
+         "loom_runs": [
+          11469.5
+         ]
+        }
+       },
+       "programs_sha256": null,
+       "prompt_set": "p4",
+       "runs": {
+        "decode_prefill": 1,
+        "samples": {
+         "decode_2k": 4,
+         "decode_32k": 3,
+         "prefill_8k": 3
+        },
+        "streams4": null
+       },
+       "source": {
+        "device": {
+         "cpu": "12th Gen Intel Core i5-12500",
+         "gpu": "AMD Radeon RX 7800 XT",
+         "os": "CachyOS Linux"
+        },
+        "hrx_loom": {
+         "fingerprint": "d9a1a47629d8c03a",
+         "hrx_loom": "0.3.0",
+         "verified": false
+        },
+        "kind": "machine",
+        "run": null,
+        "url": null
+       }
+      },
+      "baseline": {
+       "name": "llama.cpp",
+       "version": null,
+       "args": null,
+       "differs": [
+        "not measured on this machine: only the Loom perf.py short and long rows were captured (no llama.cpp baseline run)"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "unsloth-Qwen3-0.6B-loom": {
+   "fits": true,
+   "date": "2026-12-22",
+   "max_context": 40960,
+   "native_context": 40960,
+   "execution": {
+    "prefill_capacity": 4096
+   },
+   "note": "full-context probe: 40830-token request at context_capacity 40960 completes (9.9 s) and the sanity answer is Paris",
+   "evidence": [
+    {
+     "evidence": "loom-card-evidence/2",
+     "gpu": "gfx1101",
+     "performance": {
+      "session": {
+       "aggregate": "median",
+       "commands": [],
+       "date": "2026-12-22",
+       "metrics": {
+        "decode": {
+         "baseline": null,
+         "loom": 536.2,
+         "loom_runs": [
+          536.22
+         ]
+        },
+        "decode_2k": {
+         "baseline": null,
+         "loom": 365.7,
+         "loom_runs": [
+          365.725
+         ]
+        },
+        "decode_32k": {
+         "baseline": null,
+         "loom": 112.8,
+         "loom_runs": [
+          112.82
+         ]
+        },
+        "prefill_16k": {
+         "baseline": null,
+         "loom": 10980.1,
+         "loom_runs": [
+          10980.1
+         ]
+        },
+        "prefill_1k": {
+         "baseline": null,
+         "loom": 23993.6,
+         "loom_runs": [
+          23993.6
+         ]
+        },
+        "prefill_2k": {
+         "baseline": null,
+         "loom": 25583.6,
+         "loom_runs": [
+          25583.6
+         ]
+        },
+        "prefill_32k": {
+         "baseline": null,
+         "loom": 5576.2,
+         "loom_runs": [
+          5576.2
+         ]
+        },
+        "prefill_8k": {
+         "baseline": null,
+         "loom": 17719.4,
+         "loom_runs": [
+          17719.4
+         ]
+        }
+       },
+       "programs_sha256": null,
+       "prompt_set": "p4",
+       "runs": {
+        "decode_prefill": 1,
+        "samples": {
+         "decode_2k": 4,
+         "decode_32k": 3,
+         "prefill_8k": 3
+        },
+        "streams4": null
+       },
+       "source": {
+        "device": {
+         "cpu": "12th Gen Intel Core i5-12500",
+         "gpu": "AMD Radeon RX 7800 XT",
+         "os": "CachyOS Linux"
+        },
+        "hrx_loom": {
+         "fingerprint": "d9a1a47629d8c03a",
+         "hrx_loom": "0.3.0",
+         "verified": false
+        },
+        "kind": "machine",
+        "run": null,
+        "url": null
+       }
+      },
+      "baseline": {
+       "name": "llama.cpp",
+       "version": null,
+       "args": null,
+       "differs": [
+        "not measured on this machine: only the Loom perf.py short and long rows were captured (no llama.cpp baseline run)"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "ggml-org-Qwen3-1.7B-loom": {
+   "fits": true,
+   "date": "2026-12-22",
+   "max_context": 40960,
+   "native_context": 40960,
+   "execution": {
+    "prefill_capacity": 4096
+   },
+   "note": "full-context probe: 40830-token request at context_capacity 40960 completes (11.4 s) and the sanity answer is Paris",
+   "evidence": [
+    {
+     "evidence": "loom-card-evidence/2",
+     "gpu": "gfx1101",
+     "performance": {
+      "session": {
+       "aggregate": "median",
+       "commands": [],
+       "date": "2026-12-22",
+       "metrics": {
+        "decode": {
+         "baseline": null,
+         "loom": 319.7,
+         "loom_runs": [
+          319.74
+         ]
+        },
+        "decode_2k": {
+         "baseline": null,
+         "loom": 255.1,
+         "loom_runs": [
+          255.115
+         ]
+        },
+        "decode_32k": {
+         "baseline": null,
+         "loom": 98.7,
+         "loom_runs": [
+          98.73
+         ]
+        },
+        "prefill_16k": {
+         "baseline": null,
+         "loom": 7714.9,
+         "loom_runs": [
+          7714.9
+         ]
+        },
+        "prefill_1k": {
+         "baseline": null,
+         "loom": 11866.7,
+         "loom_runs": [
+          11866.7
+         ]
+        },
+        "prefill_2k": {
+         "baseline": null,
+         "loom": 12516.4,
+         "loom_runs": [
+          12516.4
+         ]
+        },
+        "prefill_32k": {
+         "baseline": null,
+         "loom": 4593.6,
+         "loom_runs": [
+          4593.6
+         ]
+        },
+        "prefill_8k": {
+         "baseline": null,
+         "loom": 10326.5,
+         "loom_runs": [
+          10326.5
+         ]
+        }
+       },
+       "programs_sha256": null,
+       "prompt_set": "p4",
+       "runs": {
+        "decode_prefill": 1,
+        "samples": {
+         "decode_2k": 4,
+         "decode_32k": 3,
+         "prefill_8k": 3
+        },
+        "streams4": null
+       },
+       "source": {
+        "device": {
+         "cpu": "12th Gen Intel Core i5-12500",
+         "gpu": "AMD Radeon RX 7800 XT",
+         "os": "CachyOS Linux"
+        },
+        "hrx_loom": {
+         "fingerprint": "d9a1a47629d8c03a",
+         "hrx_loom": "0.3.0",
+         "verified": false
+        },
+        "kind": "machine",
+        "run": null,
+        "url": null
+       }
+      },
+      "baseline": {
+       "name": "llama.cpp",
+       "version": null,
+       "args": null,
+       "differs": [
+        "not measured on this machine: only the Loom perf.py short and long rows were captured (no llama.cpp baseline run)"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "bartowski-LFM3-1.7B-loom": {
+   "fits": true,
+   "date": "2026-12-22",
+   "max_context": 262144,
+   "native_context": 262144,
+   "execution": {
+    "prefill_capacity": 4096
+   },
+   "note": "full-context probe: 262010-token request at context_capacity 262144 completes (70.9 s) and the sanity answer is Paris",
+   "evidence": [
+    {
+     "evidence": "loom-card-evidence/2",
+     "gpu": "gfx1101",
+     "performance": {
+      "session": {
+       "aggregate": "median",
+       "commands": [],
+       "date": "2026-12-22",
+       "metrics": {
+        "decode": {
+         "baseline": null,
+         "loom": 340.1,
+         "loom_runs": [
+          340.07
+         ]
+        },
+        "decode_2k": {
+         "baseline": null,
+         "loom": 323.9,
+         "loom_runs": [
+          323.94000000000005
+         ]
+        },
+        "decode_32k": {
+         "baseline": null,
+         "loom": 242.0,
+         "loom_runs": [
+          242.0
+         ]
+        },
+        "prefill_16k": {
+         "baseline": null,
+         "loom": 12115.8,
+         "loom_runs": [
+          12115.8
+         ]
+        },
+        "prefill_1k": {
+         "baseline": null,
+         "loom": 12805.6,
+         "loom_runs": [
+          12805.6
+         ]
+        },
+        "prefill_2k": {
+         "baseline": null,
+         "loom": 13486.5,
+         "loom_runs": [
+          13486.5
+         ]
+        },
+        "prefill_32k": {
+         "baseline": null,
+         "loom": 10543.7,
+         "loom_runs": [
+          10543.7
+         ]
+        },
+        "prefill_8k": {
+         "baseline": null,
+         "loom": 13166.3,
+         "loom_runs": [
+          13166.3
+         ]
+        }
+       },
+       "programs_sha256": null,
+       "prompt_set": "p4",
+       "runs": {
+        "decode_prefill": 1,
+        "samples": {
+         "decode_2k": 4,
+         "decode_32k": 3,
+         "prefill_8k": 3
+        },
+        "streams4": null
+       },
+       "source": {
+        "device": {
+         "cpu": "12th Gen Intel Core i5-12500",
+         "gpu": "AMD Radeon RX 7800 XT",
+         "os": "CachyOS Linux"
+        },
+        "hrx_loom": {
+         "fingerprint": "d9a1a47629d8c03a",
+         "hrx_loom": "0.3.0",
+         "verified": false
+        },
+        "kind": "machine",
+        "run": null,
+        "url": null
+       }
+      },
+      "baseline": {
+       "name": "llama.cpp",
+       "version": null,
+       "args": null,
+       "differs": [
+        "not measured on this machine: only the Loom perf.py short and long rows were captured (no llama.cpp baseline run)"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "ggml-org-LFM3-Omni-2B-loom": {
+   "fits": true,
+   "date": "2026-12-22",
+   "max_context": 128000,
+   "native_context": 128000,
+   "execution": {
+    "prefill_capacity": 4096
+   },
+   "note": "full-context probe: 127871-token request at context_capacity 128000 completes (21.3 s) and the sanity answer is Paris",
+   "evidence": [
+    {
+     "evidence": "loom-card-evidence/2",
+     "gpu": "gfx1101",
+     "performance": {
+      "session": {
+       "aggregate": "median",
+       "commands": [],
+       "date": "2026-12-22",
+       "metrics": {
+        "decode": {
+         "baseline": null,
+         "loom": 336.4,
+         "loom_runs": [
+          336.42
+         ]
+        },
+        "decode_2k": {
+         "baseline": null,
+         "loom": 320.2,
+         "loom_runs": [
+          320.15999999999997
+         ]
+        },
+        "decode_32k": {
+         "baseline": null,
+         "loom": 238.7,
+         "loom_runs": [
+          238.69
+         ]
+        },
+        "prefill_16k": {
+         "baseline": null,
+         "loom": 12249.2,
+         "loom_runs": [
+          12249.2
+         ]
+        },
+        "prefill_1k": {
+         "baseline": null,
+         "loom": 12875.0,
+         "loom_runs": [
+          12875.0
+         ]
+        },
+        "prefill_2k": {
+         "baseline": null,
+         "loom": 13662.1,
+         "loom_runs": [
+          13662.1
+         ]
+        },
+        "prefill_32k": {
+         "baseline": null,
+         "loom": 10622.7,
+         "loom_runs": [
+          10622.7
+         ]
+        },
+        "prefill_8k": {
+         "baseline": null,
+         "loom": 13316.4,
+         "loom_runs": [
+          13316.4
+         ]
+        }
+       },
+       "programs_sha256": null,
+       "prompt_set": "p4",
+       "runs": {
+        "decode_prefill": 1,
+        "samples": {
+         "decode_2k": 4,
+         "decode_32k": 3,
+         "prefill_8k": 3
+        },
+        "streams4": null
+       },
+       "source": {
+        "device": {
+         "cpu": "12th Gen Intel Core i5-12500",
+         "gpu": "AMD Radeon RX 7800 XT",
+         "os": "CachyOS Linux"
+        },
+        "hrx_loom": {
+         "fingerprint": "d9a1a47629d8c03a",
+         "hrx_loom": "0.3.0",
+         "verified": false
+        },
+        "kind": "machine",
+        "run": null,
+        "url": null
+       }
+      },
+      "baseline": {
+       "name": "llama.cpp",
+       "version": null,
+       "args": null,
+       "differs": [
+        "not measured on this machine: only the Loom perf.py short and long rows were captured (no llama.cpp baseline run)"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "bartowski-Qwen2.5-0.5B-Instruct-loom": {
+   "fits": true,
+   "date": "2026-12-22",
+   "max_context": 32768,
+   "native_context": 32768,
+   "execution": {
+    "prefill_capacity": 4096
+   },
+   "note": "full-context probe: 32639-token request at context_capacity 32768 completes (2.3 s) and the sanity answer is Paris",
+   "evidence": [
+    {
+     "evidence": "loom-card-evidence/2",
+     "gpu": "gfx1101",
+     "performance": {
+      "session": {
+       "aggregate": "median",
+       "commands": [],
+       "date": "2026-12-22",
+       "metrics": {
+        "decode": {
+         "baseline": null,
+         "loom": 640.4,
+         "loom_runs": [
+          640.39
+         ]
+        },
+        "decode_2k": {
+         "baseline": null,
+         "loom": 500.8,
+         "loom_runs": [
+          500.80499999999995
+         ]
+        },
+        "decode_32k": {
+         "baseline": null,
+         "loom": 232.4,
+         "loom_runs": [
+          232.45
+         ]
+        },
+        "prefill_16k": {
+         "baseline": null,
+         "loom": 20259.5,
+         "loom_runs": [
+          20259.5
+         ]
+        },
+        "prefill_1k": {
+         "baseline": null,
+         "loom": 27918.2,
+         "loom_runs": [
+          27918.2
+         ]
+        },
+        "prefill_2k": {
+         "baseline": null,
+         "loom": 29739.8,
+         "loom_runs": [
+          29739.8
+         ]
+        },
+        "prefill_32k": {
+         "baseline": null,
+         "loom": 13983.9,
+         "loom_runs": [
+          13983.9
+         ]
+        },
+        "prefill_8k": {
+         "baseline": null,
+         "loom": 26140.0,
+         "loom_runs": [
+          26140.0
+         ]
+        }
+       },
+       "programs_sha256": null,
+       "prompt_set": "p4",
+       "runs": {
+        "decode_prefill": 1,
+        "samples": {
+         "decode_2k": 4,
+         "decode_32k": 3,
+         "prefill_8k": 3
+        },
+        "streams4": null
+       },
+       "source": {
+        "device": {
+         "cpu": "12th Gen Intel Core i5-12500",
+         "gpu": "AMD Radeon RX 7800 XT",
+         "os": "CachyOS Linux"
+        },
+        "hrx_loom": {
+         "fingerprint": "d9a1a47629d8c03a",
+         "hrx_loom": "0.3.0",
+         "verified": false
+        },
+        "kind": "machine",
+        "run": null,
+        "url": null
+       }
+      },
+      "baseline": {
+       "name": "llama.cpp",
+       "version": null,
+       "args": null,
+       "differs": [
+        "not measured on this machine: only the Loom perf.py short and long rows were captured (no llama.cpp baseline run)"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "bartowski-Qwen2.5-1.5B-Instruct-loom": {
+   "fits": true,
+   "date": "2026-12-22",
+   "max_context": 32768,
+   "native_context": 32768,
+   "execution": {
+    "prefill_capacity": 4096
+   },
+   "note": "full-context probe: 32639-token request at context_capacity 32768 completes (5.0 s) and the sanity answer is Paris",
+   "evidence": [
+    {
+     "evidence": "loom-card-evidence/2",
+     "gpu": "gfx1101",
+     "performance": {
+      "session": {
+       "aggregate": "median",
+       "commands": [],
+       "date": "2026-12-22",
+       "metrics": {
+        "decode": {
+         "baseline": null,
+         "loom": 322.4,
+         "loom_runs": [
+          322.43
+         ]
+        },
+        "decode_2k": {
+         "baseline": null,
+         "loom": 263.9,
+         "loom_runs": [
+          263.9
+         ]
+        },
+        "decode_32k": {
+         "baseline": null,
+         "loom": 121.3,
+         "loom_runs": [
+          121.27
+         ]
+        },
+        "prefill_16k": {
+         "baseline": null,
+         "loom": 9173.2,
+         "loom_runs": [
+          9173.2
+         ]
+        },
+        "prefill_1k": {
+         "baseline": null,
+         "loom": 13088.5,
+         "loom_runs": [
+          13088.5
+         ]
+        },
+        "prefill_2k": {
+         "baseline": null,
+         "loom": 13444.4,
+         "loom_runs": [
+          13444.4
+         ]
+        },
+        "prefill_32k": {
+         "baseline": null,
+         "loom": 6634.5,
+         "loom_runs": [
+          6634.5
+         ]
+        },
+        "prefill_8k": {
+         "baseline": null,
+         "loom": 11632.8,
+         "loom_runs": [
+          11632.8
+         ]
+        }
+       },
+       "programs_sha256": null,
+       "prompt_set": "p4",
+       "runs": {
+        "decode_prefill": 1,
+        "samples": {
+         "decode_2k": 4,
+         "decode_32k": 3,
+         "prefill_8k": 3
+        },
+        "streams4": null
+       },
+       "source": {
+        "device": {
+         "cpu": "12th Gen Intel Core i5-12500",
+         "gpu": "AMD Radeon RX 7800 XT",
+         "os": "CachyOS Linux"
+        },
+        "hrx_loom": {
+         "fingerprint": "d9a1a47629d8c03a",
+         "hrx_loom": "0.3.0",
+         "verified": false
+        },
+        "kind": "machine",
+        "run": null,
+        "url": null
+       }
+      },
+      "baseline": {
+       "name": "llama.cpp",
+       "version": null,
+       "args": null,
+       "differs": [
+        "not measured on this machine: only the Loom perf.py short and long rows were captured (no llama.cpp baseline run)"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "rippertnt-HyperCLOVAX-SEED-Text-Instruct-1.5B-loom": {
+   "fits": true,
+   "date": "2026-12-22",
+   "max_context": 112640,
+   "native_context": 131072,
+   "execution": {
+    "prefill_capacity": 4096
+   },
+   "note": "chat-16gb 131072 fails with RESOURCE_EXHAUSTED (retained state leaves insufficient completion capacity); 112640 completes (112508-token request, 99.9 s) and the sanity answer is Paris",
+   "evidence": [
+    {
+     "evidence": "loom-card-evidence/2",
+     "gpu": "gfx1101",
+     "performance": {
+      "session": {
+       "aggregate": "median",
+       "commands": [],
+       "date": "2026-12-22",
+       "metrics": {
+        "decode": {
+         "baseline": null,
+         "loom": 356.6,
+         "loom_runs": [
+          356.57
+         ]
+        },
+        "decode_2k": {
+         "baseline": null,
+         "loom": 288.5,
+         "loom_runs": [
+          288.47
+         ]
+        },
+        "decode_32k": {
+         "baseline": null,
+         "loom": 115.3,
+         "loom_runs": [
+          115.32
+         ]
+        },
+        "prefill_16k": {
+         "baseline": null,
+         "loom": 8566.1,
+         "loom_runs": [
+          8566.1
+         ]
+        },
+        "prefill_1k": {
+         "baseline": null,
+         "loom": 12026.9,
+         "loom_runs": [
+          12026.9
+         ]
+        },
+        "prefill_2k": {
+         "baseline": null,
+         "loom": 12931.2,
+         "loom_runs": [
+          12931.2
+         ]
+        },
+        "prefill_32k": {
+         "baseline": null,
+         "loom": 5347.6,
+         "loom_runs": [
+          5347.6
+         ]
+        },
+        "prefill_8k": {
+         "baseline": null,
+         "loom": 11502.4,
+         "loom_runs": [
+          11502.4
+         ]
+        }
+       },
+       "programs_sha256": null,
+       "prompt_set": "p4",
+       "runs": {
+        "decode_prefill": 1,
+        "samples": {
+         "decode_2k": 4,
+         "decode_32k": 2,
+         "prefill_8k": 3
+        },
+        "streams4": null
+       },
+       "source": {
+        "device": {
+         "cpu": "12th Gen Intel Core i5-12500",
+         "gpu": "AMD Radeon RX 7800 XT",
+         "os": "CachyOS Linux"
+        },
+        "hrx_loom": {
+         "fingerprint": "d9a1a47629d8c03a",
+         "hrx_loom": "0.3.0",
+         "verified": false
+        },
+        "kind": "machine",
+        "run": null,
+        "url": null
+       }
+      },
+      "baseline": {
+       "name": "llama.cpp",
+       "version": null,
+       "args": null,
+       "differs": [
+        "not measured on this machine: only the Loom perf.py short and long rows were captured (no llama.cpp baseline run)"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "unsloth-Llama-3.2-3B-Instruct-loom": {
+   "fits": true,
+   "date": "2026-12-22",
+   "max_context": 104448,
+   "native_context": 131072,
+   "note": "full-context probe: 104315-token request at context_capacity 104448 completes (80.1 s) and the sanity answer is Paris",
+   "evidence": [
+    {
+     "evidence": "loom-card-evidence/2",
+     "gpu": "gfx1101",
+     "performance": {
+      "session": {
+       "aggregate": "median",
+       "commands": [],
+       "date": "2026-12-22",
+       "metrics": {
+        "decode": {
+         "baseline": null,
+         "loom": 200.0,
+         "loom_runs": [
+          200.03
+         ]
+        },
+        "decode_2k": {
+         "baseline": null,
+         "loom": 168.5,
+         "loom_runs": [
+          168.46499999999997
+         ]
+        },
+        "decode_32k": {
+         "baseline": null,
+         "loom": 84.0,
+         "loom_runs": [
+          84.01
+         ]
+        },
+        "prefill_16k": {
+         "baseline": null,
+         "loom": 4329.0,
+         "loom_runs": [
+          4329.0
+         ]
+        },
+        "prefill_1k": {
+         "baseline": null,
+         "loom": 6167.9,
+         "loom_runs": [
+          6167.9
+         ]
+        },
+        "prefill_2k": {
+         "baseline": null,
+         "loom": 6441.8,
+         "loom_runs": [
+          6441.8
+         ]
+        },
+        "prefill_32k": {
+         "baseline": null,
+         "loom": 3076.3,
+         "loom_runs": [
+          3076.3
+         ]
+        },
+        "prefill_8k": {
+         "baseline": null,
+         "loom": 5481.8,
+         "loom_runs": [
+          5481.8
+         ]
+        }
+       },
+       "programs_sha256": null,
+       "prompt_set": "p4",
+       "runs": {
+        "decode_prefill": 1,
+        "samples": {
+         "decode_2k": 4,
+         "decode_32k": 3,
+         "prefill_8k": 3
+        },
+        "streams4": null
+       },
+       "source": {
+        "device": {
+         "cpu": "12th Gen Intel Core i5-12500",
+         "gpu": "AMD Radeon RX 7800 XT",
+         "os": "CachyOS Linux"
+        },
+        "hrx_loom": {
+         "fingerprint": "d9a1a47629d8c03a",
+         "hrx_loom": "0.3.0",
+         "verified": false
+        },
+        "kind": "machine",
+        "run": null,
+        "url": null
+       }
+      },
+      "baseline": {
+       "name": "llama.cpp",
+       "version": null,
+       "args": null,
+       "differs": [
+        "not measured on this machine: only the Loom perf.py short and long rows were captured (no llama.cpp baseline run)"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "unsloth-gemma-4-E2B-it-loom": {
+   "fits": true,
+   "date": "2026-12-22",
+   "max_context": 131072,
+   "native_context": 131072,
+   "execution": {
+    "prefill_capacity": 4096
+   },
+   "note": "full-context probe: 130941-token request at context_capacity 131072 completes (22.9 s) and the sanity answer is Paris",
+   "evidence": [
+    {
+     "evidence": "loom-card-evidence/2",
+     "gpu": "gfx1101",
+     "performance": {
+      "session": {
+       "aggregate": "median",
+       "commands": [],
+       "date": "2026-12-22",
+       "metrics": {
+        "decode": {
+         "acceptance": 0.37,
+         "baseline": null,
+         "loom": 322.8,
+         "loom_runs": [
+          322.79
+         ]
+        },
+        "decode_2k": {
+         "acceptance": 0.54,
+         "baseline": null,
+         "loom": 343.2,
+         "loom_runs": [
+          343.21000000000004
+         ]
+        },
+        "decode_32k": {
+         "acceptance": 0.442,
+         "baseline": null,
+         "loom": 256.8,
+         "loom_runs": [
+          256.82
+         ]
+        },
+        "prefill_16k": {
+         "baseline": null,
+         "loom": 20105.2,
+         "loom_runs": [
+          20105.2
+         ]
+        },
+        "prefill_1k": {
+         "baseline": null,
+         "loom": 23073.4,
+         "loom_runs": [
+          23073.4
+         ]
+        },
+        "prefill_2k": {
+         "baseline": null,
+         "loom": 26438.0,
+         "loom_runs": [
+          26438.0
+         ]
+        },
+        "prefill_32k": {
+         "baseline": null,
+         "loom": 14773.1,
+         "loom_runs": [
+          14773.1
+         ]
+        },
+        "prefill_8k": {
+         "baseline": null,
+         "loom": 23838.7,
+         "loom_runs": [
+          23838.7
+         ]
+        }
+       },
+       "programs_sha256": null,
+       "prompt_set": "p4",
+       "runs": {
+        "decode_prefill": 1,
+        "samples": {
+         "decode_2k": 4,
+         "decode_32k": 3,
+         "prefill_8k": 3
+        },
+        "streams4": null
+       },
+       "source": {
+        "device": {
+         "cpu": "12th Gen Intel Core i5-12500",
+         "gpu": "AMD Radeon RX 7800 XT",
+         "os": "CachyOS Linux"
+        },
+        "hrx_loom": {
+         "fingerprint": "d9a1a47629d8c03a",
+         "hrx_loom": "0.3.0",
+         "verified": false
+        },
+        "kind": "machine",
+        "run": null,
+        "url": null
+       }
+      },
+      "baseline": {
+       "name": "llama.cpp",
+       "version": null,
+       "args": null,
+       "differs": [
+        "not measured on this machine: only the Loom perf.py short and long rows were captured (no llama.cpp baseline run)"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "ggml-org-Qwen3-4B-loom": {
+   "fits": true,
+   "date": "2026-12-22",
+   "max_context": 40960,
+   "native_context": 40960,
+   "note": "full-context probe: 40830-token request at context_capacity 40960 completes (22.4 s) and the sanity answer is Paris",
+   "evidence": [
+    {
+     "evidence": "loom-card-evidence/2",
+     "gpu": "gfx1101",
+     "performance": {
+      "session": {
+       "aggregate": "median",
+       "commands": [],
+       "date": "2026-12-22",
+       "metrics": {
+        "decode": {
+         "acceptance": 0.31,
+         "baseline": null,
+         "loom": 186.4,
+         "loom_runs": [
+          186.36
+         ]
+        },
+        "decode_2k": {
+         "acceptance": 0.484,
+         "baseline": null,
+         "loom": 168.3,
+         "loom_runs": [
+          168.32999999999998
+         ]
+        },
+        "decode_32k": {
+         "baseline": null,
+         "loom": 60.8,
+         "loom_runs": [
+          60.82
+         ]
+        },
+        "prefill_16k": {
+         "baseline": null,
+         "loom": 3177.5,
+         "loom_runs": [
+          3177.5
+         ]
+        },
+        "prefill_1k": {
+         "baseline": null,
+         "loom": 4754.3,
+         "loom_runs": [
+          4754.3
+         ]
+        },
+        "prefill_2k": {
+         "baseline": null,
+         "loom": 4863.9,
+         "loom_runs": [
+          4863.9
+         ]
+        },
+        "prefill_32k": {
+         "baseline": null,
+         "loom": 2113.4,
+         "loom_runs": [
+          2113.4
+         ]
+        },
+        "prefill_8k": {
+         "baseline": null,
+         "loom": 4037.9,
+         "loom_runs": [
+          4037.9
+         ]
+        }
+       },
+       "programs_sha256": null,
+       "prompt_set": "p4",
+       "runs": {
+        "decode_prefill": 1,
+        "samples": {
+         "decode_2k": 4,
+         "decode_32k": 3,
+         "prefill_8k": 3
+        },
+        "streams4": null
+       },
+       "source": {
+        "device": {
+         "cpu": "12th Gen Intel Core i5-12500",
+         "gpu": "AMD Radeon RX 7800 XT",
+         "os": "CachyOS Linux"
+        },
+        "hrx_loom": {
+         "fingerprint": "d9a1a47629d8c03a",
+         "hrx_loom": "0.3.0",
+         "verified": false
+        },
+        "kind": "machine",
+        "run": null,
+        "url": null
+       }
+      },
+      "baseline": {
+       "name": "llama.cpp",
+       "version": null,
+       "args": null,
+       "differs": [
+        "not measured on this machine: only the Loom perf.py short and long rows were captured (no llama.cpp baseline run)"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "unsloth-Qwen3-4B-Instruct-2507-loom": {
+   "fits": true,
+   "date": "2026-12-22",
+   "max_context": 76800,
+   "native_context": 262144,
+   "note": "full-context probe: 76668-token request at context_capacity 76800 completes (68.0 s) and the sanity answer is Paris",
+   "evidence": [
+    {
+     "evidence": "loom-card-evidence/2",
+     "gpu": "gfx1101",
+     "performance": {
+      "session": {
+       "aggregate": "median",
+       "commands": [],
+       "date": "2026-12-22",
+       "metrics": {
+        "decode": {
+         "baseline": null,
+         "loom": 152.4,
+         "loom_runs": [
+          152.36
+         ]
+        },
+        "decode_2k": {
+         "baseline": null,
+         "loom": 127.1,
+         "loom_runs": [
+          127.12
+         ]
+        },
+        "decode_32k": {
+         "baseline": null,
+         "loom": 61.8,
+         "loom_runs": [
+          61.75
+         ]
+        },
+        "prefill_16k": {
+         "baseline": null,
+         "loom": 3210.8,
+         "loom_runs": [
+          3210.8
+         ]
+        },
+        "prefill_1k": {
+         "baseline": null,
+         "loom": 4925.5,
+         "loom_runs": [
+          4925.5
+         ]
+        },
+        "prefill_2k": {
+         "baseline": null,
+         "loom": 5039.1,
+         "loom_runs": [
+          5039.1
+         ]
+        },
+        "prefill_32k": {
+         "baseline": null,
+         "loom": 2138.4,
+         "loom_runs": [
+          2138.4
+         ]
+        },
+        "prefill_8k": {
+         "baseline": null,
+         "loom": 4099.7,
+         "loom_runs": [
+          4099.7
+         ]
+        }
+       },
+       "programs_sha256": null,
+       "prompt_set": "p4",
+       "runs": {
+        "decode_prefill": 1,
+        "samples": {
+         "decode_2k": 4,
+         "decode_32k": 3,
+         "prefill_8k": 3
+        },
+        "streams4": null
+       },
+       "source": {
+        "device": {
+         "cpu": "12th Gen Intel Core i5-12500",
+         "gpu": "AMD Radeon RX 7800 XT",
+         "os": "CachyOS Linux"
+        },
+        "hrx_loom": {
+         "fingerprint": "d9a1a47629d8c03a",
+         "hrx_loom": "0.3.0",
+         "verified": false
+        },
+        "kind": "machine",
+        "run": null,
+        "url": null
+       }
+      },
+      "baseline": {
+       "name": "llama.cpp",
+       "version": null,
+       "args": null,
+       "differs": [
+        "not measured on this machine: only the Loom perf.py short and long rows were captured (no llama.cpp baseline run)"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "bartowski-Spark-X2.6-4B-loom": {
+   "fits": true,
+   "date": "2026-12-22",
+   "max_context": 75776,
+   "native_context": 262144,
+   "note": "full-context probe: 75648-token request at context_capacity 75776 completes (27.2 s) and the sanity answer is Paris",
+   "evidence": [
+    {
+     "evidence": "loom-card-evidence/2",
+     "gpu": "gfx1101",
+     "performance": {
+      "session": {
+       "aggregate": "median",
+       "commands": [],
+       "date": "2026-12-22",
+       "metrics": {
+        "decode": {
+         "baseline": null,
+         "loom": 135.6,
+         "loom_runs": [
+          135.63
+         ]
+        },
+        "decode_2k": {
+         "baseline": null,
+         "loom": 127.5,
+         "loom_runs": [
+          127.515
+         ]
+        },
+        "decode_32k": {
+         "baseline": null,
+         "loom": 93.9,
+         "loom_runs": [
+          93.89
+         ]
+        },
+        "prefill_16k": {
+         "baseline": null,
+         "loom": 4419.9,
+         "loom_runs": [
+          4419.9
+         ]
+        },
+        "prefill_1k": {
+         "baseline": null,
+         "loom": 4926.2,
+         "loom_runs": [
+          4926.2
+         ]
+        },
+        "prefill_2k": {
+         "baseline": null,
+         "loom": 4827.6,
+         "loom_runs": [
+          4827.6
+         ]
+        },
+        "prefill_32k": {
+         "baseline": null,
+         "loom": 3754.7,
+         "loom_runs": [
+          3754.7
+         ]
+        },
+        "prefill_8k": {
+         "baseline": null,
+         "loom": 4859.6,
+         "loom_runs": [
+          4859.6
+         ]
+        }
+       },
+       "programs_sha256": null,
+       "prompt_set": "p4",
+       "runs": {
+        "decode_prefill": 1,
+        "samples": {
+         "decode_2k": 4,
+         "decode_32k": 3,
+         "prefill_8k": 3
+        },
+        "streams4": null
+       },
+       "source": {
+        "device": {
+         "cpu": "12th Gen Intel Core i5-12500",
+         "gpu": "AMD Radeon RX 7800 XT",
+         "os": "CachyOS Linux"
+        },
+        "hrx_loom": {
+         "fingerprint": "d9a1a47629d8c03a",
+         "hrx_loom": "0.3.0",
+         "verified": false
+        },
+        "kind": "machine",
+        "run": null,
+        "url": null
+       }
+      },
+      "baseline": {
+       "name": "llama.cpp",
+       "version": null,
+       "args": null,
+       "differs": [
+        "not measured on this machine: only the Loom perf.py short and long rows were captured (no llama.cpp baseline run)"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "XHToken-Spark-X2.5-4B-loom": {
+   "fits": true,
+   "date": "2026-12-22",
+   "max_context": 75776,
+   "native_context": 262144,
+   "note": "full-context probe: 75641-token request at context_capacity 75776 completes (27.3 s) and the sanity answer is Paris",
+   "evidence": [
+    {
+     "evidence": "loom-card-evidence/2",
+     "gpu": "gfx1101",
+     "performance": {
+      "session": {
+       "aggregate": "median",
+       "commands": [],
+       "date": "2026-12-22",
+       "metrics": {
+        "decode": {
+         "baseline": null,
+         "loom": 138.8,
+         "loom_runs": [
+          138.83
+         ]
+        },
+        "decode_2k": {
+         "baseline": null,
+         "loom": 130.2,
+         "loom_runs": [
+          130.245
+         ]
+        },
+        "decode_32k": {
+         "baseline": null,
+         "loom": 96.0,
+         "loom_runs": [
+          95.97
+         ]
+        },
+        "prefill_16k": {
+         "baseline": null,
+         "loom": 4433.3,
+         "loom_runs": [
+          4433.3
+         ]
+        },
+        "prefill_1k": {
+         "baseline": null,
+         "loom": 4894.5,
+         "loom_runs": [
+          4894.5
+         ]
+        },
+        "prefill_2k": {
+         "baseline": null,
+         "loom": 4846.9,
+         "loom_runs": [
+          4846.9
+         ]
+        },
+        "prefill_32k": {
+         "baseline": null,
+         "loom": 3758.9,
+         "loom_runs": [
+          3758.9
+         ]
+        },
+        "prefill_8k": {
+         "baseline": null,
+         "loom": 4845.7,
+         "loom_runs": [
+          4845.7
+         ]
+        }
+       },
+       "programs_sha256": null,
+       "prompt_set": "p4",
+       "runs": {
+        "decode_prefill": 1,
+        "samples": {
+         "decode_2k": 4,
+         "decode_32k": 3,
+         "prefill_8k": 3
+        },
+        "streams4": null
+       },
+       "source": {
+        "device": {
+         "cpu": "12th Gen Intel Core i5-12500",
+         "gpu": "AMD Radeon RX 7800 XT",
+         "os": "CachyOS Linux"
+        },
+        "hrx_loom": {
+         "fingerprint": "d9a1a47629d8c03a",
+         "hrx_loom": "0.3.0",
+         "verified": false
+        },
+        "kind": "machine",
+        "run": null,
+        "url": null
+       }
+      },
+      "baseline": {
+       "name": "llama.cpp",
+       "version": null,
+       "args": null,
+       "differs": [
+        "not measured on this machine: only the Loom perf.py short and long rows were captured (no llama.cpp baseline run)"
+       ]
+      }
+     }
+    }
+   ]
+  }
+ }
+}
