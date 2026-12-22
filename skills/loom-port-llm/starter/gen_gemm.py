@@ -1235,6 +1235,21 @@ def a32(text):
     return text
 
 
+def _k32(on, t):
+    """GEMM_M256_K32: thread t stages activation row t (32 values) and 16 values of weight row t / 2; the second row's loads and stores go"""
+    if not on:
+        return t
+    for a, b in (("  %x_stage_row = index.div %workitem, %c2 : index\n", "  %x_stage_row = index.div %workitem, %c1 : index\n"),
+                 ("  %x_stage_col = index.mul %x_half, %c32 : index\n", "  %x_stage_col = index.mul %x_half, %c0 : index\n"),
+                 ("  %stage_col = index.mul %stage_ks, %c32 : index\n", "  %stage_col = index.mul %stage_ks, %c16 : index\n"),
+                 (" -> (vector<32xf16>, vector<32xf16>) {", " -> (vector<32xf16>) {"), ("%x_rawn, %x_rawn1 = scf.if", "%x_rawn = scf.if"),
+                 ("scf.yield %xv, %xv1 : vector<32xf16>, vector<32xf16>", "scf.yield %xv : vector<32xf16>"),
+                 ("scf.yield %cr_x, %cr_x1 : vector<32xf16>, vector<32xf16>", "scf.yield %cr_x : vector<32xf16>")):
+        assert t.count(a) == 1, a
+        t = t.replace(a, b)
+    return "\n".join(l for l in t.split("\n") if not _re.match(r"\s*(%x_stage_row1|%x_row1_value|%x_row1|%stage_col1|%x_rawp1|%xv1) = |\s*vector\.store %cr_x1,", l))
+
+
 def gemm_big256(fmt, mode, fmt2=None, g32=None, bal=None, a32_=None):
     """256-row WMMA GEMM: 256 threads (8 waves in a 4 x 2 grid), each wave 64 rows x 64 columns (4 x 4
     16 x 16 accumulators). store/acc: 256 x 128 tiles, swiglu: 256 rows x 64 outputs of each of gate and up.
@@ -1255,6 +1270,10 @@ def gemm_big256(fmt, mode, fmt2=None, g32=None, bal=None, a32_=None):
     bal = bool(fmt2) and ((os.environ.get("GEMM_M256_MIXED_BAL", "0").strip().lower() not in ("", "0", "false", "no", "off")) if bal is None else bal)
     NT, TW = 256, 128
     TN = TW // 2 if two_w else TW
+    # GEMM_M256_K32 (choice prefill.gemm.m256_k32): 32-K steps, 40-value padded stage rows (31 KB of LDS instead of 55): three 8-wave
+    # workgroups per WGP instead of two, for two barriers per 32 instead of per 64 K. Every thread stages one activation row and half a weight group.
+    k32 = os.environ.get("GEMM_M256_K32", "0").strip().lower() not in ("", "0", "false", "no", "off") and fmt2 is None
+    KS, KP = (32, 40) if k32 else (64, 72)
     cfr = 2 if two_w else 4
     RF = 4                               # 16-row A fragments per wave
     wave_cols = 16 * cfr
@@ -1297,7 +1316,7 @@ def gemm_big256(fmt, mode, fmt2=None, g32=None, bal=None, a32_=None):
   %c128 = index.constant 128 : index
   %c256 = index.constant 256 : index
   %tn = index.constant {TN} : index
-  %c144_off = index.constant 144 : offset
+  %c144_off = index.constant {2 * KP} : offset
   %nibble_mask = vector.splati 252645135 : vector<4xi32>
   %row_tile_count = index.div %rows, %c256 : index
   %out_tile_count = index.div %n, %tn : index
@@ -1323,12 +1342,12 @@ def gemm_big256(fmt, mode, fmt2=None, g32=None, bal=None, a32_=None):
   %row_bytes = index.scale %blocks, %block_bytes : index, offset -> offset
   %x_view = buffer.view %x[%origin] : buffer -> view<[%rows]x[%k]xf16>
   %s_view = buffer.view %scales[%origin] : buffer -> view<[%rows]x2xf32>
-  %x_bytes = index.constant 36864 : offset
+  %x_bytes = index.constant {512 * KP} : offset
   %x_stage = buffer.alloca<workgroup> align(16) %x_bytes : buffer
-  %x_stage_view = buffer.view %x_stage[%origin] : buffer -> view<256x72xf16>
-  %w_bytes = index.constant {TW * 144} : offset
+  %x_stage_view = buffer.view %x_stage[%origin] : buffer -> view<256x{KP}xf16>
+  %w_bytes = index.constant {TW * 2 * KP} : offset
   %w_stage = buffer.alloca<workgroup> align(16) %w_bytes : buffer
-  %w_stage_view = buffer.view %w_stage[%origin] : buffer -> view<{TW}x72xf16>
+  %w_stage_view = buffer.view %w_stage[%origin] : buffer -> view<{TW}x{KP}xf16>
   %x_stage_row = index.div %workitem, %c2 : index
   %x_stage_row1 = index.add %x_stage_row, %c128 : index
   %x_half = index.rem %workitem, %c2 : index
@@ -1366,14 +1385,14 @@ def gemm_big256(fmt, mode, fmt2=None, g32=None, bal=None, a32_=None):
   %w2_row_origin = index.scale %w_out_row, %row_bytes2 : index, offset -> offset
   %zero8 = vector.splatf 0.0 : vector<8xf32>
   %init = vector.fragment<init> %zero8 shape [%c16, %c16] : vector<8xf32>
-  %k_steps = index.div %k, %c64 : index
+  %k_steps = index.div %k, %c{KS} : index
   %wb_row = index.add %wave_col, %lane_row : index
   %wb_off = index.scale %wb_row, %c144_off : index, offset -> offset
-  %w_wave_view = buffer.view %w_stage[%wb_off] : buffer -> view<{WVR}x72xf16>''')
+  %w_wave_view = buffer.view %w_stage[%wb_off] : buffer -> view<{WVR}x{KP}xf16>''')
     wsrc = "wsel" if two_w and not fmt2 else "w"
     def fmt_parts(fm, ws, pre, second):
         """(g32, parts) of one weight's dequant: parts = [(out, col, stage col, lines, addr, loads)]"""
-        g = ((os.environ.get("GEMM_M256_G32", "0").strip().lower() not in ("", "0", "false", "no", "off")) if g32 is None else g32) and fm in _g32_fmts()
+        g = not k32 and ((os.environ.get("GEMM_M256_G32", "0").strip().lower() not in ("", "0", "false", "no", "off")) if g32 is None else g32) and fm in _g32_fmts()
         fix = (lambda t: t.replace("%w_row_origin", "%w2_row_origin").replace("%block_bytes", "%block_bytes2")) if second else (lambda t: t)
         def fixp(out, col, sc, res):
             lines, addr, loads = res
@@ -1383,7 +1402,7 @@ def gemm_big256(fmt, mode, fmt2=None, g32=None, bal=None, a32_=None):
         if g:
             return g, [fixp(f"{pre}g", f"%{pre}colg", "%c0", _g32_dequant(fm, ws, f"{pre}g", f"%{pre}colg"))]
         return g, [fixp(f"{pre}{x}", f"%{pre}col{x}", sc, _split_dequant(fm, ws, f"{pre}{x}", f"%{pre}col{x}"))
-                   for x, sc in (("a", "%stage_col"), ("b", "%stage_col1"))]
+                   for x, sc in ((("a", "%stage_col"),) if k32 else (("a", "%stage_col"), ("b", "%stage_col1")))]
     g32, parts = fmt_parts(fmt, wsrc, "dq", False)
     groups = [(fmt, g32, parts)]
     if fmt2:
@@ -1417,7 +1436,7 @@ def gemm_big256(fmt, mode, fmt2=None, g32=None, bal=None, a32_=None):
             t.append(f"""    %x_more = index.cmp ult, %x_next_step, %k_steps : index
     %x_rawn, %x_rawn1 = scf.if %x_more -> (vector<32xf16>, vector<32xf16>) {{
       %x_ns = index.assume %x_next_step [lt(%x_next_step, %k_steps)] : index
-      %x_ko = index.mul %x_ns, %c64 : index
+      %x_ko = index.mul %x_ns, %c{KS} : index
       %x_coln = index.add %x_ko, %x_stage_col : index
       %xv = vector.load %x_view[%x_row, %x_coln] : view<[%rows]x[%k]xf16> -> vector<32xf16>
       %xv1 = vector.load %x_view[%x_row1, %x_coln] : view<[%rows]x[%k]xf16> -> vector<32xf16>
@@ -1432,7 +1451,8 @@ def gemm_big256(fmt, mode, fmt2=None, g32=None, bal=None, a32_=None):
             base = nm[1:]
             carried.append((f"%cr_{base}", f"%{base.replace(out + '_', out + 'p_', 1)}", f"%{base.replace(out + '_', out + 'n_', 1)}", ty))
     carried.append(("%cr_x", "%x_rawp", "%x_rawn", "vector<32xf16>"))
-    carried.append(("%cr_x1", "%x_rawp1", "%x_rawn1", "vector<32xf16>"))
+    if not k32:
+        carried.append(("%cr_x1", "%x_rawp1", "%x_rawn1", "vector<32xf16>"))
     accs = [f"{wi}r{r}c{c}" for wi in range(len(weights)) for r in range(RF) for c in range(cfr)]
     # GEMM_M256_EDQ (choice prefill.gemm.m256_edq): the next step's weights are dequantized right after this step's MMAs (before the
     # overwrite barrier) and carried as f16, so the window between the overwrite barrier and the publication barrier holds only
@@ -1474,9 +1494,9 @@ def gemm_big256(fmt, mode, fmt2=None, g32=None, bal=None, a32_=None):
     L.append("  " + ", ".join(f"%o{a}" for a in accs) + ", " + ", ".join(f"%unused_{i}" for i in range(len(carried))) + " = scf.for %step = [%c0 to %k_steps step %c1](" +
              ", ".join(f"%i{a} = %init : vector<8xf32>" for a in accs) + ", " + ", ".join(f"{c[0]} = {c[1]} : {c[3]}" for c in carried) + ") -> (" +
              ", ".join("vector<8xf32>" for _ in accs) + ", " + ", ".join(c[3] for c in carried) + ") {")
-    L.append("""    %k_origin = index.mul %step, %c64 : index
-    vector.store %cr_x, %x_stage_view[%x_stage_row, %x_stage_col] : vector<32xf16>, view<256x72xf16>
-    vector.store %cr_x1, %x_stage_view[%x_stage_row1, %x_stage_col] : vector<32xf16>, view<256x72xf16>""")
+    L.append(f"""    %k_origin = index.mul %step, %c{KS} : index
+    vector.store %cr_x, %x_stage_view[%x_stage_row, %x_stage_col] : vector<32xf16>, view<256x{KP}xf16>
+    vector.store %cr_x1, %x_stage_view[%x_stage_row1, %x_stage_col] : vector<32xf16>, view<256x{KP}xf16>""")
     def compute(gparts):
         t = []
         for out, col, sc, lines, addr, loads in gparts:
@@ -1497,17 +1517,17 @@ def gemm_big256(fmt, mode, fmt2=None, g32=None, bal=None, a32_=None):
         return [f"    {v}_h0 = vector.slice {v}[0] : vector<32xf16> -> vector<16xf16>",
                 f"    {v}_h1 = vector.slice {v}[16] : vector<32xf16> -> vector<16xf16>"], [f"{v}_h0", f"{v}_h1"]
     if edq:
-        L += [f"    vector.store %cr_dq{i}, %w_stage_view[{row}, {cc}] : vector<{wd}xf16>, view<{TW}x72xf16>" for i, (v, row, cc, wd) in enumerate(edq_st)]
+        L += [f"    vector.store %cr_dq{i}, %w_stage_view[{row}, {cc}] : vector<{wd}xf16>, view<{TW}x{KP}xf16>" for i, (v, row, cc, wd) in enumerate(edq_st)]
     elif bal:
         (fa, ga, pa), (fb, gb, pb) = groups
-        L += compute(pa) + [f"    vector.store %{pa[0][0]}, %w_stage_view[%stage_row, %stage_col] : vector<16xf16>, view<{TW}x72xf16>"]
-        L += compute(pb) + [f"    vector.store %{pb[0][0]}, %w_stage_view[%stage_row_up, %stage_col] : vector<16xf16>, view<{TW}x72xf16>"]
+        L += compute(pa) + [f"    vector.store %{pa[0][0]}, %w_stage_view[%stage_row, %stage_col] : vector<16xf16>, view<{TW}x{KP}xf16>"]
+        L += compute(pb) + [f"    vector.store %{pb[0][0]}, %w_stage_view[%stage_row_up, %stage_col] : vector<16xf16>, view<{TW}x{KP}xf16>"]
     elif fmt2:
         (fa, ga, pa), (fb, gb, pb) = groups
         sa, va = halves(fa, ga, pa)
         sb, vb = halves(fb, gb, pb)
-        st = lambda v: [f"    vector.store {v[0]}, %w_stage_view[%stage_row, %stage_col] : vector<16xf16>, view<{TW}x72xf16>",
-                        f"    vector.store {v[1]}, %w_stage_view[%stage_row, %stage_col1] : vector<16xf16>, view<{TW}x72xf16>"]
+        st = lambda v: [f"    vector.store {v[0]}, %w_stage_view[%stage_row, %stage_col] : vector<16xf16>, view<{TW}x{KP}xf16>",
+                        f"    vector.store {v[1]}, %w_stage_view[%stage_row, %stage_col1] : vector<16xf16>, view<{TW}x{KP}xf16>"]
         L.append("    scf.if %w_is_up {")
         L += compute(pb) + sb + st(vb)
         L.append("    } else {")
@@ -1519,22 +1539,22 @@ def gemm_big256(fmt, mode, fmt2=None, g32=None, bal=None, a32_=None):
         if g32:
             for v, wd, co in _g32_stores(fmt, out):
                 cc = "%stage_col" if co == 0 else "%stage_col1"
-                L.append(f"    vector.store {v}, %w_stage_view[%stage_row, {cc}] : vector<{wd}xf16>, view<{TW}x72xf16>")
+                L.append(f"    vector.store {v}, %w_stage_view[%stage_row, {cc}] : vector<{wd}xf16>, view<{TW}x{KP}xf16>")
         else:
-            L.append(f"    vector.store %{out}, %w_stage_view[%stage_row, {sc}] : vector<16xf16>, view<{TW}x72xf16>")
+            L.append(f"    vector.store %{out}, %w_stage_view[%stage_row, {sc}] : vector<16xf16>, view<{TW}x{KP}xf16>")
     L.append("    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
-    L.append("    %k_next_raw = index.add %k_origin, %c64 : index\n    %k_limit = index.sub %k, %c64 : index\n    %k_next = index.min %k_next_raw, %k_limit : index\n    %x_next_step = index.add %step, %c1 : index")
+    L.append(f"    %k_next_raw = index.add %k_origin, %c{KS} : index\n    %k_limit = index.sub %k, %c{KS} : index\n    %k_next = index.min %k_next_raw, %k_limit : index\n    %x_next_step = index.add %step, %c1 : index")
     L.append(addr_text("n", "%k_next"))
     cur = {a: f"%i{a}" for a in accs}
     rowv = ["%wave_row"] + [f"%wave_row{r}" for r in range(1, RF)]
-    for kk in range(4):
+    for kk in range(KS // 16):
         L.append(f"    %fk{kk} = index.constant {kk * 16} : index")
         for r in range(RF):
-            L.append(f"    %l{r}_{kk} = vector.fragment.load<lhs> %x_stage_view[{rowv[r]}, %fk{kk}] shape [%c16, %c16] : view<256x72xf16> -> vector<16xf16>")
+            L.append(f"    %l{r}_{kk} = vector.fragment.load<lhs> %x_stage_view[{rowv[r]}, %fk{kk}] shape [%c16, %c16] : view<256x{KP}xf16> -> vector<16xf16>")
         for wi in range(len(weights)):
             for c in range(cfr):
                 L.append(f'''    %wr{wi}{c}_{kk} = index.constant {wi * TN + c * 16} : index
-    %rv{wi}{c}_{kk} = vector.load %w_wave_view[%wr{wi}{c}_{kk}, %fk{kk}] : view<{WVR}x72xf16> -> vector<16xf16>
+    %rv{wi}{c}_{kk} = vector.load %w_wave_view[%wr{wi}{c}_{kk}, %fk{kk}] : view<{WVR}x{KP}xf16> -> vector<16xf16>
     %rf{wi}{c}_{kk} = vector.fragment<rhs> %rv{wi}{c}_{kk} shape [%c16, %c16] : vector<16xf16>''')
         for wi in range(len(weights)):
             for c in range(cfr):
@@ -1574,7 +1594,7 @@ def gemm_big256(fmt, mode, fmt2=None, g32=None, bal=None, a32_=None):
             for r, c in grp:
                 L.append(f"  vector.fragment.store<result> %v{r}{c}, %y_view[{rowv[r]}, %oc{r}{c}] shape [%c16, %c16] : vector<8xf32>, view<256x{TN}xf32, %y_layout>")
         L.append("  kernel.return\n}\n")
-        return a32("\n".join(L)) if (a32_on() if a32_ is None else a32_) else "\n".join(L)
+        return _k32(k32, a32("\n".join(L)) if (a32_on() if a32_ is None else a32_) else "\n".join(L))
     for r in range(RF):
         for c in range(cfr):
             row = rowv[r]
@@ -1592,7 +1612,7 @@ def gemm_big256(fmt, mode, fmt2=None, g32=None, bal=None, a32_=None):
                     L.append(f"  %v{r}{c} = vector.addf %v{r}{c}_s, %zero8 : vector<8xf32>")
             L.append(f"  vector.fragment.store<result> %v{r}{c}, %y_view[{row}, %oc{r}{c}] shape [%c16, %c16] : vector<8xf32>, view<256x{TN}xf32, %y_layout>")
     L.append("  kernel.return\n}\n")
-    return a32("\n".join(L)) if (a32_on() if a32_ is None else a32_) else "\n".join(L)
+    return _k32(k32, a32("\n".join(L)) if (a32_on() if a32_ is None else a32_) else "\n".join(L))
 
 
 def f16out_m256(text):

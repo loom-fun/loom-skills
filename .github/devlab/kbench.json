@@ -9,6 +9,7 @@
     "base@down:1024,down:1024:6400,down:1280,down:1280:6400,down:1536,down:2048,o:1024,o:1024:6400,sw:1024,sw:1536,sw:2048",
     "nobar@down:1024,down:1024:6400,o:1024:6400,sw:1024@ABL=nobar",
     "nobardq@down:1024,down:1024:6400,o:1024:6400,sw:1024@ABL=nobar,nodq",
+    "k32@down:1024,down:1024:6400,o:1024:6400,sw:1024,down:1536,sw:1536@GEMM_M256_K32=1",
     "r3@down:1536,sw:1536@ORDER=r3",
     "r4@down:2048,sw:2048@ORDER=r4",
     "r2@down:2048,sw:2048@ORDER=r2"
@@ -17,6 +18,7 @@
     "bench.loom",
     "bench_nobar.loom",
     "bench_nobardq.loom",
+    "bench_k32.loom",
     "bench_r3.loom",
     "bench_r4.loom",
     "bench_r2.loom"
