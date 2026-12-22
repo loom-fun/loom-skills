@@ -23,7 +23,7 @@ import gen_head_mid as HD
 V8 = "vector<8xf32>"
 
 
-def gemm_mid(mode, M, gfx, C=32, NW=1, KS=2, name=None, OCC=0, YS=None):
+def gemm_mid(mode, M, gfx, C=32, NW=1, KS=2, name=None, OCC=0, YS=None, PS=False, XA=1):
     sw = mode == "swiglu"
     twelve = gfx == "gfx12"
     W, V = (2, 8) if twelve else (4, 16)          # words / values of one fragment per lane
@@ -35,6 +35,10 @@ def gemm_mid(mode, M, gfx, C=32, NW=1, KS=2, name=None, OCC=0, YS=None):
     else:
         chunks = [(2 * p + u, 0, 4 * p + 2 * u + g, 0, 2 * p + g) for p in range(4) for u in range(2) for g in range(2)]
         woff, xoff = [16 + 16 * h for h in range(8)], [64 * p + 32 * g + 16 * u for p in range(4) for u in range(2) for g in range(2)]
+    if PS:   # the whole next superblock in flight: every lane loads its wave half's 16 bytes of each of the four pages
+        woff = [16 + 32 * p for p in range(4)]
+        if not twelve:
+            chunks = [(p, None, 4 * p + 2 * u + g, u, 2 * p + g) for p in range(4) for u in range(2) for g in range(2)]
     nw = 2 if sw else 1
     CF, MF = C // 16, M // 16                     # column fragments per weight, row fragments
     J = [(wi, c) for wi in range(nw) for c in range(CF)]
@@ -110,7 +114,10 @@ def gemm_mid(mode, M, gfx, C=32, NW=1, KS=2, name=None, OCC=0, YS=None):
   %ystr = {f'index.constant {YS}' if YS else 'index.add %n, %c0'} : index
   %x_view = buffer.view %x[%origin] : buffer -> view<[%rows]x[%k]xf16>
   %s_view = buffer.view %scales[%origin] : buffer -> view<[%rows]x2xf32>''')
-    if twelve:
+    if PS and not twelve:
+        A("  %half_off = index.scale %lane_half, %half_bytes : index, offset -> offset\n  %half_k = index.constant 0 : index\n"
+          "  %x16_i = scalar.constant 16 : i32\n  %x32_i = scalar.constant 32 : i32\n  %is_lo = index.cmp eq, %lane_half, %c0 : index")
+    elif twelve:
         A("  %half_off = index.scale %lane_half, %half_bytes : index, offset -> offset\n  %half_k = index.mul %lane_half, %c16 : index")
     else:
         A("  %half_off = index.constant 0 : offset\n  %half_k = index.constant 0 : index")
@@ -147,6 +154,11 @@ def gemm_mid(mode, M, gfx, C=32, NW=1, KS=2, name=None, OCC=0, YS=None):
 {ind}%{tag}_r{wi}{c}_v = buffer.view %{ws[wi]}[%{tag}_r{wi}{c}_o] : buffer -> view<{RW}xi32>
 {ind}%{tag}_r{wi}{c} = vector.load %{tag}_r{wi}{c}_v[0] : view<{RW}xi32> -> {rawt}''')
 
+    def load_sb(tag, sb, ind):   # PS: header and the four pages, in address order
+        load_hdr(tag, sb, ind)
+        for p in range(4):
+            load_page(f"{tag}_{p}", sb, p, ind)
+
     def load_x(tag, sb, j, ind):
         """activation load j of superblock sb: %{tag}_x<m>"""
         A(f'''{ind}%{tag}_k0 = index.mul {sb}, %c256 : index
@@ -156,16 +168,24 @@ def gemm_mid(mode, M, gfx, C=32, NW=1, KS=2, name=None, OCC=0, YS=None):
         for m in range(MF):
             A(f"{ind}%{tag}_x{m} = vector.load %x_view[%xr{m}, %{tag}_k] : view<[%rows]x[%k]xf16> -> {xt}")
 
-    names_page = [(f"r{wi}{c}", rawt) for wi, c in J] + [(f"x{m}", xt) for m in range(MF)]
-    names_hdr = [(f"h{wi}{c}", "vector<4xi32>") for wi, c in J]
+    nws, nxs = len(woff), len(xoff)
+    # carried: (name in the loop, type, prologue value, next iteration's value)
+    carry = [(f"%c_h{wi}{c}", "vector<4xi32>", f"%pre_h{wi}{c}", f"%nx_h{wi}{c}") for wi, c in J]
+    for p in range(4 if PS else 1):
+        q = f"_{p}" if PS else ""
+        carry += [(f"%c{q}_r{wi}{c}", rawt, f"%pre{q}_r{wi}{c}", f"%nx{q}_r{wi}{c}") for wi, c in J]
+    carry += [(f"%cx{i}_x{m}", xt, f"%prx{i}_x{m}", f"%nxx{i}_x{m}") for i in range(XA) for m in range(MF)]
     accs = [f"{wi}{c}_{m}" for wi, c in J for m in range(MF)]
-    load_hdr("pre", "%sb0", "  ")
-    load_page("pre", "%sb0", 0, "  ")
-    load_x("pre", "%sb0", 0, "  ")
-    carry = names_hdr + names_page
-    args = ", ".join([f"%a{a} = %init : {V8}" for a in accs] + [f"%c_{n} = %pre_{n} : {t}" for n, t in carry])
-    tys = ", ".join([V8] * len(accs) + [t for _, t in carry])
-    A(f'''  {", ".join([f"%f{a}" for a in accs] + [f"%drop_{n}" for n, _ in carry])} = scf.for %sb = [%sb0 to %sb1 step %c1]({args}) -> ({tys}) {{
+    if PS:
+        load_sb("pre", "%sb0", "  ")
+    else:
+        load_hdr("pre", "%sb0", "  ")
+        load_page("pre", "%sb0", 0, "  ")
+    for i in range(XA):
+        load_x(f"prx{i}", "%sb0", i, "  ")
+    args = ", ".join([f"%a{a} = %init : {V8}" for a in accs] + [f"{n} = {p} : {t}" for n, t, p, _ in carry])
+    tys = ", ".join([V8] * len(accs) + [t for _, t, _, _ in carry])
+    A(f'''  {", ".join([f"%f{a}" for a in accs] + [f"%drop_{n[1:]}" for n, _, _, _ in carry])} = scf.for %sb = [%sb0 to %sb1 step %c1]({args}) -> ({tys}) {{
     %sbn_a = index.add %sb, %c1 : index
     %sbn_b = index.min %sbn_a, %sb_last : index
     %sbn = index.assume %sbn_b [lt(%sbn_b, %blocks)] : index
@@ -205,9 +225,21 @@ def gemm_mid(mode, M, gfx, C=32, NW=1, KS=2, name=None, OCC=0, YS=None):
 {I}%d{t}_ms = vector.splat %d{t}_m : vector<8xf16>
 {I}%d{t}_S = vector.mulf %d{t}_sf, %d{t}_ds : vector<8xf16>
 {I}%d{t}_N = vector.mulf %d{t}_nf, %d{t}_ms : vector<8xf16>''')
-    nws, nxs = len(woff), len(xoff)
+    if PS:
+        load_sb("nx", "%sbn", I)
     lw = lx = -1
     for ci, (wst, wo, xst, xo, j) in enumerate(chunks):
+        if wst != lw and PS and not twelve:   # both wave halves need both halves of the page
+            for wi, c in J:
+                t = f"{wi}{c}"
+                for b in range(4):
+                    A(f"""{I}%e{wst}{t}_{b} = vector.extract %c_{wst}_r{t}[{b}] : {rawt} -> i32
+{I}%x{wst}{t}_{b}, %xu{wst}{t}_{b} = kernel.subgroup.shuffle<xor> %e{wst}{t}_{b}, %x16_i, %x32_i : i32, i32, i32""")
+                A(f"""{I}%o{wst}{t} = vector.from_elements {", ".join(f"%x{wst}{t}_{b}" for b in range(4))} : {rawt}
+{I}%u{wst}{t}_0 = scf.select %is_lo, %c_{wst}_r{t}, %o{wst}{t} : {rawt}
+{I}%u{wst}{t}_1 = scf.select %is_lo, %o{wst}{t}, %c_{wst}_r{t} : {rawt}""")
+        if PS:
+            lw = wst
         if wst != lw:   # a new code load is in use: issue the next one
             lw = wst
             last = wst == nws - 1
@@ -216,11 +248,11 @@ def gemm_mid(mode, M, gfx, C=32, NW=1, KS=2, name=None, OCC=0, YS=None):
                 load_hdr("nx", "%sbn", I)
         if xst != lx:
             lx = xst
-            last = xst == nxs - 1
-            load_x("nx" if last else f"g{xst + 1}", "%sbn" if last else "%sbc", (xst + 1) % nxs, I)
-        ct, xc = "c" if wst == 0 else f"p{wst}", "c" if xst == 0 else f"g{xst}"
+            nxt = xst + XA
+            load_x(f"nxx{nxt - nxs}" if nxt >= nxs else f"g{nxt}", "%sbn" if nxt >= nxs else "%sbc", nxt % nxs, I)
+        ct, xc = f"c_{wst}" if PS else "c" if wst == 0 else f"p{wst}", f"cx{xst}" if xst < XA else f"g{xst}"
         for m in range(MF):
-            A(f'''{I}%l{ci}_{m}_v = vector.slice %{xc}_x{m}[{xo}] : {xt} -> {fr}
+            A(f'''{I}%l{ci}_{m}_v = vector.slice %{xc}_x{m}[{xo if wo is not None else 0}] : {xt} -> {fr}
 {I}%l{ci}_{m} = vector.fragment<lhs> %l{ci}_{m}_v shape [%c16, %c16] : {fr}''')
         for wi, c in J:
             t, q = f"{wi}{c}", f"%q{ci}_{wi}{c}"
@@ -228,7 +260,7 @@ def gemm_mid(mode, M, gfx, C=32, NW=1, KS=2, name=None, OCC=0, YS=None):
 {I}{q}_ne = vector.extract %d{t}_N[{j}] : vector<8xf16> -> f16
 {I}{q}_sv = vector.splat {q}_se : {fr}
 {I}{q}_nv = vector.splat {q}_ne : {fr}
-{I}{q}_w = vector.slice %{ct}_r{t}[{wo}] : {rawt} -> vector<{W}xi32>''')
+{I}{q}_w = vector.slice {f"%{ct}_r{t}[{wo}]" if wo is not None else f"%u{wst}{t}_{xo}[0]"} : {rawt} -> vector<{W}xi32>''')
             src = f"{q}_w"
             if j % 2:
                 A(f"{I}{q}_h = vector.shrui {q}_w, %four_w : vector<{W}xi32>")
@@ -242,7 +274,7 @@ def gemm_mid(mode, M, gfx, C=32, NW=1, KS=2, name=None, OCC=0, YS=None):
                 a, nm = f"{t}_{m}", f"%m{ci}_{t}_{m}"
                 A(f"{I}{nm} = vector.mma %l{ci}_{m}, {q}_r, {cur[a]} : {fr}, {fr}, {V8}")
                 cur[a] = nm
-    A(f"{I}scf.yield " + ", ".join([cur[a] for a in accs] + [f"%nx_{n}" for n, _ in carry]) + f" : {tys}\n  }}")
+    A(f"{I}scf.yield " + ", ".join([cur[a] for a in accs] + [n for _, _, _, n in carry]) + f" : {tys}\n  }}")
 
     # ---- K-slice sum through LDS, row scale, output
     na = len(accs)
@@ -313,20 +345,21 @@ def enabled():
 
 
 def shape(mode, K, N, M, gfx):
-    """(C, NW, KS, OCC) of a launch, from kernel sweeps on cold weights (R9700, us per launch at 16 / 32 rows): gate + up 6656 x 19968 KS 4
-    OCC 2 / 3: 271 / 310 (uncapped 490 / 344; 8-row int8 matvec 250, one weight read 238); down 19968 x 6656 KS 6 / 8, OCC 2: 143 / 153
-    (read 120); output 4096 x 6656 KS 6 OCC 3: 38 / 42; q 6656 x 4096 KS 6 uncapped: 33 / 42."""
+    """gemm_mid() arguments of a launch, from kernel sweeps on cold weights (us per launch at 16 / 32 rows, R9700): gate + up 6656 x 19968
+    271 / 301 (uncapped 490 / 344; 8-row int8 matvec 250, one weight read 238); down 19968 x 6656 144 / 159 (read 120); output
+    4096 x 6656 38 / 43; q 6656 x 4096 33 / 43 (reads 24)."""
     small = M == 16
+    o = dict(C=32, NW=1, XA=2 if gfx == "gfx12" else 1)
     if mode == "swiglu" or N >= 16384:
-        r = (32, 1, 4, 2 if small else 3)
+        o.update(KS=4, OCC=2)
     elif K >= 16384:
-        r = (32, 1, 6 if small else 8, 2)
+        o.update(KS=6 if small else 8, OCC=2)
     else:
-        r = (32, 1, 6, 3 if N > 4096 else 0)
-    ks = r[2]
-    while ks > 1 and K // 256 < 2 * ks:
-        ks -= 2
-    return r[0], r[1], max(ks, 1), r[3]
+        o.update(KS=6, OCC=3 if N > 4096 or not small else 0)
+    while o["KS"] > 1 and K // 256 < 2 * o["KS"]:
+        o["KS"] -= 2
+    o["KS"] = max(o["KS"], 1)
+    return o
 
 
 from gen_gemm_rdna4 import enabled as _rdna4  # noqa: E402
@@ -353,9 +386,8 @@ def fuse(text, H=0, V=0):
             n += 1
             for M in (16, 32):
                 for gfx, tw in TARGETS:
-                    C, NW, KS, OCC = shape(mode, K, N, M, gfx)
                     nm = f"{G.PREFIX}_mid_q4_k_{mode}_m{M}_k{K}_n{N}"
-                    kernels[nm + tw] = (mode, M, gfx, C, NW, KS, OCC)
+                    kernels[nm + tw] = (mode, M, gfx, shape(mode, K, N, M, gfx))
             base = f"{G.PREFIX}_mid_q4_k_{mode}"
             tail = f"_k{K}_n{N}[%tp, {nv}](%tp, {kv}, {nv}, {rest}"
             i2, i4 = ind + "  ", ind + "    "
@@ -367,7 +399,7 @@ def fuse(text, H=0, V=0):
         if HD.enabled() and H and V % 32 == 0:   # choice decode.head.mid
             def head(M, rows, kc, nc, x16, sc, w, y, ws):
                 for gfx, tw in TARGETS:
-                    kernels[f"{G.PREFIX}_mid_q4_k_store_m{M}_k{H}_n{V}{tw}"] = ("store", M, gfx) + shape("store", H, V, M, gfx) + (-(-V // 128) * 128,)
+                    kernels[f"{G.PREFIX}_mid_q4_k_store_m{M}_k{H}_n{V}{tw}"] = ("store", M, gfx, dict(shape("store", H, V, M, gfx), YS=-(-V // 128) * 128))
                 return (f"kernel.launch @{G.PREFIX}_mid_q4_k_store_m{M}_k{H}_n{V}[{rows}, {nc}]({rows}, {kc}, {nc}, {x16}, {sc}, {w}, {y}) : "
                         f"[index, index](index, index, index, buffer, buffer, view<{ws}xi8>, buffer)")
             prog, h = HD.fuse(prog, H, V, head)
@@ -375,7 +407,7 @@ def fuse(text, H=0, V=0):
         parts[pi] = prog
     if not kernels:
         return text, 0
-    src = "\n".join(gemm_mid(v[0], v[1], v[2], v[3], v[4], v[5], name=k, OCC=v[6], YS=v[7] if len(v) > 7 else None) for k, v in kernels.items())
+    src = "\n".join(gemm_mid(v[0], v[1], v[2], name=k, **v[3]) for k, v in kernels.items())
     if heads:
         src += HD.gather(H) + HD.part(V, -(-V // 128))
     first = next(i for i, p in enumerate(parts) if p.startswith("command.def "))
@@ -383,9 +415,9 @@ def fuse(text, H=0, V=0):
     return "".join(parts), (n, heads)
 
 
-if __name__ == "__main__":   # gen_gemm_mid.py gfx11|gfx12 mode:M:C:NW:KS ... : kernels g_mid_<mode>_m<M>c<C>w<NW>k<KS> (benches)
+if __name__ == "__main__":   # gen_gemm_mid.py gfx11|gfx12 mode:M:C:NW:KS[:OCC[:PS[:XA]]] ... : kernels g_mid_<mode>_m<M>c<C>w<NW>k<KS> (benches)
     import sys
     for sp in sys.argv[2:]:
         mode, *v = sp.split(":")
-        M, C, NW, KS, OCC = map(int, v + ["0"] * (5 - len(v)))
-        print(gemm_mid(mode, M, sys.argv[1], C, NW, KS, name=f"g_mid_{mode}_m{M}c{C}w{NW}k{KS}o{OCC}", OCC=OCC))
+        M, C, NW, KS, OCC, PS, XA = map(int, v + ["0", "0", "1"][len(v) - 4:])
+        print(gemm_mid(mode, M, sys.argv[1], C, NW, KS, name=f"g_mid_{mode}_m{M}c{C}w{NW}k{KS}o{OCC}p{PS}x{XA}", OCC=OCC, PS=bool(PS), XA=XA))
