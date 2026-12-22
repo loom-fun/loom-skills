@@ -1549,7 +1549,7 @@ kernel.def export("g_dfl_chain") @g_dfl_chain(%blocks: index) {{
   %c1 = index.constant 1 : index
   %c128 = index.constant 128 : index
   kernel.launch.config workgroups(%blocks, %c1, %c1) workgroup_size(%c128, %c1, %c1) : index
-}} launch(%blocks_arg: index, %depth_arg: index, %tokens_arg: index, %block_tokens: index, %draft: buffer, %draft_ids: buffer, %ids: buffer, %scores: buffer, %hidden: buffer, %pred: buffer, %succ: buffer, %out: buffer, %dump: buffer) {{
+}} launch(%blocks_arg: index, %depth_arg: index, %tokens_arg: index, %block_tokens: index, %draft: buffer, %draft_ids: buffer, %ids: buffer, %scores: buffer, %hidden: buffer, %pred: buffer, %succ: buffer, %out: buffer) {{
   %blocks = index.assume %blocks_arg [range(%blocks_arg, 1, 1024)] : index
   %depth = index.assume %depth_arg [range(%depth_arg, 1, 7)] : index
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
@@ -1625,35 +1625,7 @@ kernel.def export("g_dfl_chain") @g_dfl_chain(%blocks: index) {{
       %best = kernel.workgroup.reduce<maxnumf> %score : f32
       %wins = scalar.cmpf oeq, %score, %best : f32
       %elig = scf.select %wins, %id, %big : i32
-      %chosen_a = kernel.workgroup.reduce<minsi> %elig : i32
-      %pr_neg = scalar.constant -3.0e38 : f32
-      %pr_isa = scalar.cmpi eq, %id, %chosen_a : i32
-      %score_b = scf.select %pr_isa, %pr_neg, %score : f32
-      %best_b = kernel.workgroup.reduce<maxnumf> %score_b : f32
-      %wins_b = scalar.cmpf oeq, %score_b, %best_b : f32
-      %elig_b = scf.select %wins_b, %id, %big : i32
-      %chosen_b = kernel.workgroup.reduce<minsi> %elig_b : i32
-      %pr_force = index.constant {int(os.environ.get("PROBE_FORCE", "99"))} : index
-      %pr_is = index.cmp eq, %j, %pr_force : index
-      %chosen = scf.select %pr_is, %chosen_b, %chosen_a : i32
-      %pr_first = index.cmp eq, %part, %c0 : index
-      scf.if %pr_first {{
-        %dv = buffer.view %dump[%zero] : buffer -> view<1024xi32>
-        %c32_p = index.constant 32 : index
-        %c512_p = index.constant 512 : index
-        %jb_p = index.assume %j [range(%j, 0, 6)] : index
-        %d0 = index.mul %jb_p, %c32_p : index
-        %d1 = index.add %d0, %c512_p : index
-        %c2_p = index.constant 2 : index
-        %d2 = index.mul %cb, %c2_p : index
-        %d3 = index.add %d1, %d2 : index
-        %d4 = index.add %d3, %c1i : index
-        %d3b = index.assume %d3 [range(%d3, 0, 1022)] : index
-        %d4b = index.assume %d4 [range(%d4, 0, 1023)] : index
-        %sbits = scalar.bitcast %score : f32 to i32
-        view.store %id, %dv[%d3b] : i32, view<1024xi32>
-        view.store %sbits, %dv[%d4b] : i32, view<1024xi32>
-      }}
+      %chosen = kernel.workgroup.reduce<minsi> %elig : i32
       %leader = index.cmp eq, %thread, %c0 : index
       scf.if %leader {{
         view.store %chosen, %ov[%rb] : i32, view<[%row_cap]xi32>
@@ -1908,7 +1880,7 @@ command.def public @llm_dflash_propose() launch(%w_embed: buffer, {head_root}%w_
   %w_pred = {_w("%w_draft", "selector_predecessor.weight", g)}
   %w_succ = {_w("%w_draft", "selector_successor.weight", g)}
   kernel.launch @g_dfl_topk[%row_cap](%row_cap, %rows_meta, %partials, %logits, %cand_ids, %cand_scores) : [index](index, buffer, buffer, buffer, buffer, buffer)
-{scaled("h", "%nH")}{L("selector_hidden.weight", "h", "%w_sel", "sh", "%nH", "%nSR", H)}  kernel.launch @g_dfl_chain[%spans](%spans, %depth, %t, %bsz, %metadata, %tokens, %cand_ids, %cand_scores, %sh, %w_pred, %w_succ, %proposals, %target_tokens) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, view<{dsize("selector_predecessor.weight")}xi8>, view<{dsize("selector_successor.weight")}xi8>, buffer, buffer)
+{scaled("h", "%nH")}{L("selector_hidden.weight", "h", "%w_sel", "sh", "%nH", "%nSR", H)}  kernel.launch @g_dfl_chain[%spans](%spans, %depth, %t, %bsz, %metadata, %tokens, %cand_ids, %cand_scores, %sh, %w_pred, %w_succ, %proposals) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, view<{dsize("selector_predecessor.weight")}xi8>, view<{dsize("selector_successor.weight")}xi8>, buffer)
 """)
     elif F.get("markov"):
         # DSpark: the Markov chain over the head's logits, one (g_dsp_markov, g_dsp_pick) pair per draft; the
