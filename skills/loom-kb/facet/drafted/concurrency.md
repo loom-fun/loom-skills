@@ -84,5 +84,5 @@
 - A 32-row tile that still stages its weights through LDS (8 waves of 16 x 16), same shapes, R9700: 355 and 237 us at 32 rows.
 - The epochs move from int8 to f16 activations: greedy text can take another near-tie than one-token decode does (consistency and spec gates pass).
 - With these kernels three drafts per span at 4 streams beat one draft and the full depth 7 on both GPUs: numbers in the two model nodes' scope.json.
-- 3 streams have no reduced packing shape and run the full depth (24 tokens): on the 64-row GEMM that was slower than one stream on Strix Halo (28 against
+- Without `draft.gate.occ_pad`, 3 streams have no reduced packing shape and run the full depth (24 tokens): on the 64-row GEMM that was slower than one stream on Strix Halo (28 against
   36 tok/s).

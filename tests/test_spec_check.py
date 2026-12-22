@@ -47,6 +47,12 @@ class Compare(unittest.TestCase):
         self.assertEqual(self.verdict([reply(f"a{BAD}b")], [reply(f"a{BAD}b")])[0], 1)               # in both, long: the same kernel bug
         self.assertEqual(self.verdict([reply(f"a{BAD}b", long=False)], [reply(f"a{BAD}b", long=False)])[0], 0)   # in both, short: the model's
 
+    def test_an_empty_reply_cut_at_its_limit_fails(self):
+        empty, cut = dict(reply("", finish="length"), n=400), dict(reply("text", finish="length"), n=400)
+        self.assertEqual(self.verdict([cut], [empty])[0], 1)
+        self.assertEqual(self.verdict([empty], [empty])[0], 1)                                                       # in both, long
+        self.assertEqual(self.verdict([dict(empty, long=False)], [dict(empty, long=False)])[0], 0)   # in both, short: the model's
+
     def test_only_the_last_character_of_a_cut_reply_may_be_half_a_character(self):
         for r, bad in ((reply(f"a{BAD}", finish="length"), False), (reply("", f"a{BAD}", finish="length"), False),
                        (reply("text", f"a{BAD}", finish="length"), True), (reply(f"a{BAD}"), True), (reply(f"{BAD}a", finish="length"), True)):

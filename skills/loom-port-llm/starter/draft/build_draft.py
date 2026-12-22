@@ -52,7 +52,8 @@ def red_kinds():
 # Adaptive depth (SPEC_ADAPT_LOW=L, choice draft.depth.adaptive_low, default 0 = off; L + 1 a power of two, L < draft_depth): one
 # speculative stream drafts L tokens (its own proposal stage, llm.width = L + 1, and the (L + 1 tokens, 1 span) verify shape) until
 # SPEC_ADAPT_RUN epochs in a row (default 2) publish at least SPEC_ADAPT_UP tokens each (default L + 1: every draft accepted), then
-# draft_depth tokens while epochs keep publishing that many. Only the number of drafts changes, so the output does not. ADAPT_STATE holds the shape index + 1, the stage id
+# draft_depth tokens while epochs keep publishing that many. Only the number of drafts changes; every committed token
+# is still the target's, but a deep epoch's 16 rows can take another kernel (GEMM_MID: f16 instead of int8) and so another near-tie. ADAPT_STATE holds the shape index + 1, the stage id
 # and the epoch's flag, then one word per resident row (row mod 8): its run of such epochs. An epoch of 2 to 4 speculative spans that the gates above
 # leave alone always drafts L (ADAPT_MULTI: the shapes of 2 and 4 blocks; 3 spans run in the latter): 3 x 16 rows of deep drafts halved the 3-stream speed.
 ADAPT_STATE, ADAPT_ROWS, ADAPT_MULTI = 1972, 8, 2016

@@ -1260,7 +1260,7 @@ kernel.def export("g_dsp_markov") @g_dsp_markov() {{
 }} launch(%blocks_arg: index, %depth_arg: index, %step_arg: index, %block_tokens_arg: index, %draft: buffer, %draft_ids: buffer, %logits: buffer, %w1: buffer, %w2: buffer{", %w2b: buffer" if BIAS else ""}, %proposals: buffer, %parts: buffer) {{
   %blocks = index.assume %blocks_arg [range(%blocks_arg, 1, 1024)] : index
   %depth = index.assume %depth_arg [range(%depth_arg, 1, {max_depth()})] : index
-  %step = index.assume %step_arg [range(%step_arg, 0, 6)] : index
+  %step = index.assume %step_arg [range(%step_arg, 0, {max_depth() - 1})] : index
   %block_tokens = index.assume %block_tokens_arg [range(%block_tokens_arg, 1, 16)] : index
   %chunk_id = kernel.workgroup.id<x> : index
   %chunk = index.assume %chunk_id [range(%chunk_id, 0, {CH - 1})] : index
@@ -1361,7 +1361,7 @@ kernel.def export("g_dsp_pick") @g_dsp_pick(%blocks: index) {{
 }} launch(%blocks_arg: index, %depth_arg: index, %step_arg: index, %draft: buffer, %parts: buffer, %proposals: buffer) {{
   %blocks = index.assume %blocks_arg [range(%blocks_arg, 1, 1024)] : index
   %depth = index.assume %depth_arg [range(%depth_arg, 1, {max_depth()})] : index
-  %step = index.assume %step_arg [range(%step_arg, 0, 6)] : index
+  %step = index.assume %step_arg [range(%step_arg, 0, {max_depth() - 1})] : index
   %block_id = kernel.workgroup.id<x> : index
   %block = index.assume %block_id [range(%block_id, 0, 2147483646), lt(%block_id, %blocks)] : index
   %lane_id = kernel.workitem.id<x> : index
@@ -1709,6 +1709,7 @@ def programs(g):
     MR = g["MROPE"]
     rpos = "%rinfo" if MR else "%info"
     SPLIT = split_enabled(F)
+    assert not small_split(F) or int(os.environ.get("SPEC_MM_FROM") or 17) <= 17, "DFL_SPLIT_WINDOW: matvec epochs (below SPEC_MM_FROM) hold partials for 16 tokens"
     split_bufs = (f"""{"  %dp_c16 = index.constant 16 : index" + chr(10) if small_split(F) else ""}  %dpacc_bytes = index.constant {F["heads"] * DFL_SPLITS * F["head_dim"] * 4} : offset
 {"  %dp_rows = index.min %t, %dp_c16 : index" + chr(10) if small_split(F) else ""}  %dpacc_size = index.scale {"%dp_rows" if small_split(F) else "%t"}, %dpacc_bytes : index, offset -> offset
   %dpacc = buffer.alloca<global> align(256) %dpacc_size : buffer
