@@ -166,6 +166,17 @@
     "draft.depth.adaptive_low": 7
    },
    "evidence": "Needs build --draft-depth 15. R9700, against the same code at depth 7. Decode only, one pass per build in one job (DevLab run 51001648966): 20 prompts tokens per step 3.383 -> 3.411, ms per step 36.79 -> 37.03, speed +0.2 % together; two documents the model copies 185.9 -> 267.3 and 185.8 -> 272.7 tok/s, a code edit 161.6 -> 210.8; decode at 32K context 117.0 = 117.0. 2 to 4 streams never draft deep and tie: medians of 18 interleaved samples per build 155.1 -> 154.6, 187.2 -> 189.0, 243.1 -> 244.1 (runs 51011655211, 51019256740). Both runs also have split-K attention from position 1024. In the first of them: long spec gate PASS, 12 long replies at 1, 2, 3 and 4 streams near-tie or identical to undrafted, a 158720-token request with every feature, consistency 3/3, kernel tests 428/428. Three or four full steps before the deep draft instead of two gained nothing more on the 20 prompts (run 50984719925)."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "decode.attn.exact_grid": true
+   },
+   "evidence": "R9700, one job, interleaved (DevLab run 51010305001, batch 4 before the registry fix d49e8483, split-K from 1024 and long trees in both builds): exact attention grids against the same build without them: decode 106.2 -> 112.3 tok/s, decode at 2K context 116.0 -> 116.8 (3 rounds each), 4 streams 243.6 -> 263.3 (2 serves each, noisy: 236-248 against 251-272), decode at 32K 117.3 -> 117.0 (one round). Same acceptance. Correctness: PENDING."
   }
  ]
 }

@@ -6681,6 +6681,8 @@ if True:   # coverage: a case for every kernel the package launches
   check.return
 }}
 """)
+    if "g_attention_split_n" in _lib:   # choice decode.attn.exact_grid
+        cases += ktest_variants.grid_cases(cases, _lib, lambda f: np.load(os.path.join(out, f)), save, KS, attn_rules, cfg.get("sliding_window") or 1 << 30)
     cases += ktest_variants.listed_cases(cases, _lib, pkg_launched() - cases_launched(), save, KS)
     cases += ktest_variants.clones(cases, _lib + _helpers, pkg_launched() - cases_launched(), save, KS, lambda f: np.load(os.path.join(out, f)))
     for _k in sorted(pkg_launched() - cases_launched()):
