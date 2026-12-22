@@ -8,17 +8,13 @@
    "gen_variants": [
     "base",
     "s",
-    "ms",
-    "mrs",
-    "mprs",
+    "bfprs",
     "base+nokv"
    ],
    "files": [
     "bench.loom",
     "bench_s.loom",
-    "bench_ms.loom",
-    "bench_mrs.loom",
-    "bench_mprs.loom",
+    "bench_bfprs.loom",
     "bench_base+nokv.loom"
    ],
    "tests": [

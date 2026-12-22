@@ -5,12 +5,17 @@ masks of all 32 keys and selects with them twice. Only the first key tile of a f
 window's low edge moves by 15 keys over the 16 queries), so the loop splits:
   head    that one key tile (zero or one iteration), the loop body unchanged;
   middle  the tiles after it: every key visible, no masks (`m`).
+`b` keeps one loop instead (chained loops cost the register allocator 20 to 40 VGPRs, past the 192 that two 16-wave workgroups per WGP allow): the
+window mask sits in a branch taken by that first tile only. A masked key's score is -3e38 and every query of the tile has visible keys, so
+its weight is exactly 0 without a second select.
 `p` adds a one-tile-ahead prefetch to the middle loop: the K/V values of tile t + 1 are loaded while tile t computes (unconditionally: the key
 position is clamped to the last visible key, so no branch result forces a wait), and the page entry of tile t + 2 with them, so the two
 dependent global loads of a tile no longer stall a workgroup between its barriers; the record's map pointer is read once.
 `r` computes the key positions of a block from the lane's parity bit and constants: the eight offsets were live across the whole kernel (8 VGPRs).
 `s` skews the V^T staging: each 16-row fragment of it starts 16 bytes further (vt_skew), so the 16 lanes that store one dim offset of 16
 eight-dim segments spread over 8 LDS banks instead of hitting one (16 -> 2 service rounds per store).
+`f` fences the scheduler every two K and V^T fragments (scf.schedule.fence, no instruction), which bounds the fragments it keeps in flight:
+`bfprs` needs 190 VGPRs at head_dim 128 (two 16-wave workgroups per WGP); without the fences 204 (one).
 Same arithmetic in the same order: bit-identical results.
 """
 import re
@@ -67,13 +72,21 @@ def _rename(body, suffix, keep):
 
 
 def hot(text, opts):
+    text = _hot(text, opts)
+    if "f" in opts:
+        text, n = re.subn(r"^( *)(%(?:kl\d+_[246]|vl[246]_\d+)(?:_pt)? = vector\.fragment\.load)", r"\1scf.schedule.fence\n\1\2", text, flags=re.M)
+        assert n
+    return text
+
+
+def _hot(text, opts):
     opts = set(opts)
-    assert opts <= {"m", "p", "r", "s"} and ("m" in opts or "p" not in opts), opts
+    assert opts <= {"b", "f", "m", "p", "r", "s"} and (opts & {"b", "m"} or "p" not in opts) and not opts >= {"b", "m"}, opts
     if "s" in opts:
         text = vt_skew(text)
     if "r" in opts:
         text = lean_positions(text)
-    if "m" not in opts:
+    if not opts & {"b", "m"}:
         return text
     lines = text.split("\n")
     hi = next(i for i, ln in enumerate(lines) if LOOP.match(ln))
@@ -93,12 +106,27 @@ def hot(text, opts):
     out = [f"{ind}%khead_w = scf.select %use_window, %c1, %c0 : index", f"{ind}%khead = index.min %khead_w, %kt_hot : index",
            f"{ind}{', '.join(hd)} = scf.for %kt_h = [%c0 to %khead step %c1](" + ", ".join(f"{n}_h = {v} : {t}" for n, v, t in zip(names, inits, tys)) +
            f") -> ({m.group('types')}) {{"] + hb + [hy, f"{ind}}}"]
+    first = "%khead"
+    if "b" in opts:
+        hd, first = inits, "%c0"
+        out = [f"{ind}%hot_edge_ok = scalar.andi %use_window, %true_const : i1"]
     # middle loop: every key visible
     b = "\n".join(body)
+    masks = {}
+    for kb in re.findall(r"^\s*%masked(\d+) = ", b, flags=re.M):
+        masks[kb] = [ln for ln in body if re.match(rf"\s*%(?:base{kb}_v|base{kb}_h2|kpos{kb}|inwin{kb}) = ", ln)]
     b = re.sub(r"^\s*%(?:causal|inwin|winok|valid|kpos|masked)\d+ = [^\n]*\n", "", b, flags=re.M)
     b = re.sub(r"^\s*%base\d+_(?:v|h2) = [^\n]*\n", "", b, flags=re.M)
     b = re.sub(r"^\s*%p\d+ = vector\.select [^\n]*\n", "", b, flags=re.M)
-    b = re.sub(r"%masked(\d+)\b", r"%sc\1", b)
+    b = re.sub(r"%masked(\d+)\b", r"%hm\1" if "b" in opts else r"%sc\1", b)
+    for kb, ls in masks.items() if "b" in opts else ():
+        a = re.search(rf"^\s*%sc{kb} = [^\n]*\n", b, flags=re.M)
+        base = re.search(rf"^\s*%base{kb} = [^\n]*\n", b, flags=re.M).group(0)
+        b = b.replace(base, "", 1).replace(a.group(0), a.group(0) + base + f"{ind}  %hm{kb} = scf.if %hot_edge -> (vector<8xf32>) {{\n" + "".join("  " + x + "\n" for x in ls) +
+                      f"{ind}    %hs{kb} = vector.select %inwin{kb}, %sc{kb}, %neg_v : vector<8xf32>\n{ind}    scf.yield %hs{kb} : vector<8xf32>\n"
+                      f"{ind}  }} else {{\n{ind}    scf.yield %sc{kb} : vector<8xf32>\n{ind}  }}\n", 1)
+    if "b" in opts:
+        b = f"{ind}  %hot_first = index.cmp eq, %kt, %c0 : index\n{ind}  %hot_edge = scalar.andi %hot_first, %hot_edge_ok : i1\n" + b
     b = re.sub(r"%p(\d+)\b", r"%pe\1", b)
     # `%need` blocks: the else branch, straight
     while True:
@@ -134,8 +162,8 @@ def hot(text, opts):
             t = re.sub(r"%(k_cache|v_cache|kh|vh)0", rf"%pf_\1{sfx}", t)
             return [f"%pf_ko{sfx} = func.call @{fn}_kv_page_offset({page}, {p}, %k_plane, %pool) : (i32, index, index, index) -> (offset)",
                     f"%pf_vo{sfx} = func.call @{fn}_kv_page_offset({page}, {p}, %v_plane, %pool) : (i32, index, index, index) -> (offset)"] + [x.strip() for x in t.strip("\n").split("\n")]
-        pre = [f"%pf_map = func.call @{fn}_kv_map(%origins, %row) : (buffer, index) -> (offset)"] + pos("a", "%khead") + kv("a", "%pf_ea", "%pf_pa") + \
-            ["%pf_kt1 = index.add %khead, %c1 : index"] + pos("b", "%pf_kt1")
+        pre = [f"%pf_map = func.call @{fn}_kv_map(%origins, %row) : (buffer, index) -> (offset)"] + pos("a", first) + kv("a", "%pf_ea", "%pf_pa") + \
+            [f"%pf_kt1 = index.add {first}, %c1 : index"] + pos("b", "%pf_kt1")
         margs = [("%cr_k", "%pf_kha", kvt), ("%cr_v", "%pf_vha", kvt), ("%cr_e", "%pf_eb", "i32")]
         nxt = ["%pf_ktn = index.add %kt, %c1 : index", "%pf_tn = index.madd %pf_ktn, %ckt, %key_low : index", "%pf_kn = index.add %pf_tn, %st_key : index",
                "%pf_cn = index.min %pf_kn, %pos_last : index", "%pf_pn = index.assume %pf_cn [range(%pf_cn, 0, 262143)] : index"] + kv("n", "%cr_e", "%pf_pn") + \
@@ -150,7 +178,7 @@ def hot(text, opts):
     out += [ind + x for x in pre]
     a2 = [f"{n} = {h} : {t}" for n, h, t in zip(names, hd, tys)] + [f"{n} = {v} : {t}" for n, v, t in margs]
     o2 = outs + [f"%pf_x{i}" for i in range(len(margs))]
-    out.append(f"{ind}{', '.join(o2)} = scf.for %kt = [%khead to %kt_hot step %c1]({', '.join(a2)}) -> ({', '.join([m.group('types')] + [t for _, _, t in margs])}) {{")
+    out.append(f"{ind}{', '.join(o2)} = scf.for %kt = [{first} to %kt_hot step %c1]({', '.join(a2)}) -> ({', '.join([m.group('types')] + [t for _, _, t in margs])}) {{")
     v, t = yld.split(" : ", 1)
     out += b.split("\n") + [", ".join([v] + [x for x, _ in extra_yield]) + " : " + ", ".join([t] + [y for _, y in extra_yield]), f"{ind}}}"]
     return "\n".join(lines[:hi] + out + lines[yi + 2:])
