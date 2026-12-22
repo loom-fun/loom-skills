@@ -141,7 +141,9 @@ often the selector's second to fourth candidate.
   code with many near-equal continuations, small on text the chain already predicts (2K documents, JSON).
 - Siblings share a position. Each node's K/V sits in the cache slot of its span index and it reads the keys of its own path only, in the order an
   undrafted token reads them, so greedy and seeded sampled output equal the chain build's. After acceptance the path moves to the slots a chain would have used.
-- Chains instead of trees: positions past `decode.attn.segment.min_ctx` (the span attention reads consecutive slots), epochs over 32 tokens,
+- Past `decode.attn.segment.min_ctx` trees need `draft.propose.tree.long` and the split-K attention on every layer. Its text is not exactly the
+  undrafted one: a tree's keys sit in other rows of the key tile, and the different rounding decides near-ties.
+- Chains instead of trees: positions past `decode.attn.segment.min_ctx` without that choice, spans crossing a key chunk's edge, epochs over 32 tokens,
   image input, penalties.
 - The selector's softmax needs no calibration: in a replay of recorded steps a table fitted to the same steps gained nothing over it.
 - Judge it over many prompts: one prompt's gain was twice the average.
@@ -153,10 +155,11 @@ often the selector's second to fourth candidate.
   outside these limits; MTP, assistant and n-gram drafters are generated for at most 7. The confirmation of a run's real depth is
   `draft_proposed_tokens` per epoch (`ab_decode.py` prints it).
 - **Cost.** The packing shapes are powers of two: 8 to 15 drafts all verify 16 rows. The proposal stage's scratch is one full-vocabulary
-  logits row per draft, so cohorts are capped at 32 spans past depth 7 (`draft.propose.max_spans`); uncapped, a 202K vocabulary at
+  logits row per draft, so cohorts are capped (`draft.propose.max_spans`, default 32); uncapped, a 202K vocabulary at
   depth 15 did not fit an R9700 beside a 163840-token context.
 - **Adaptive depth** (`draft.depth.adaptive_low` 7 with `--draft-depth 15`, one stream): 7 drafts per step, 15 after two fully accepted
-  steps in a row, for as long as steps stay fully accepted. Only the number of drafts changes.
+  steps in a row, for as long as steps stay fully accepted. Only the number of drafts changes. Two to four streams that no gate reduces draft 7:
+  15 drafts at 3 streams are 48 rows per step and nearly halved the throughput.
 - Muse-Glimmer-1.5-30B UD-Q4_K_XL, DFlash-2 (block 16), prompts as `perf.py`, int8 matvecs at every width:
 
 | | Step, 8 rows | Step, 16 rows | Essay tokens/step, depth 7 / 15 | Copied document, tok/s: 7 / 15 / adaptive |
