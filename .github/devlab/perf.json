@@ -1,5 +1,5 @@
 {
- "_comment": "g15 R9700 prefill: the banked set as a model-node rule (post_norm_noh_all, last_layer_rows, f16o_swiglu, catn 4), rebuilt from the branch with no switches: kernel tests, full gates, text over 8 rounds in one server with the live card, prefill ABBA; banknc = the same without catn (fallback).",
+ "_comment": "g15 R9700 prefill attention (flash2, head_dim 128, 16 query heads per KV head): two query tiles per workgroup (FLASH2_TS=2) and 64-key tiles (FLASH2_KT=64) vs the banked set.",
  "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@1968c8d0806f158fa05237ffe115ed21344b49e7",
  "kit": "glimmer",
  "llamacpp": "b1414",
@@ -9,11 +9,8 @@
  "prompts_2k": 2,
  "jobs": [
   {
-   "name": "r9b-gates",
+   "name": "r9t-attn",
    "variants": [
-    {
-     "name": "card"
-    },
     {
      "name": "bank",
      "build": {},
@@ -33,24 +30,33 @@
       "--drafter",
       "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
      ]
-    }
-   ],
-   "steps": [
-    "ktest:bank",
-    "func:bank",
-    "gates:bank:full"
-   ]
-  },
-  {
-   "name": "r9b-gates-nc",
-   "variants": [
-    {
-     "name": "card"
     },
     {
-     "name": "banknc",
+     "name": "ts2",
      "build": {
-      "GEMM_CATN": "0"
+      "FLASH2_TS": "2"
+     },
+     "build_args": [
+      "--draft-depth",
+      "7",
+      "--context",
+      "163840",
+      "--pool",
+      "163840",
+      "--memory-gib",
+      "34",
+      "--devices",
+      "radeon-r9700",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
+     ]
+    },
+    {
+     "name": "kt64",
+     "build": {
+      "FLASH2_KT": "64"
      },
      "build_args": [
       "--draft-depth",
@@ -71,57 +77,20 @@
     }
    ],
    "steps": [
-    "ktest:banknc",
-    "func:banknc",
-    "gates:banknc:full"
-   ]
-  },
-  {
-   "name": "r9b-ab",
-   "variants": [
-    {
-     "name": "card"
-    },
-    {
-     "name": "bank",
-     "build": {},
-     "build_args": [
-      "--draft-depth",
-      "7",
-      "--context",
-      "163840",
-      "--pool",
-      "163840",
-      "--memory-gib",
-      "34",
-      "--devices",
-      "radeon-r9700",
-      "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
-      "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
-     ]
-    }
-   ],
-   "steps": [
-    "ab:8",
-    "perf:card:1:long",
+    "smoke:ts2",
+    "smoke:kt64",
+    "perf:bank:1:long",
+    "perf:ts2:1:long",
+    "perf:kt64:1:long",
+    "perf:kt64:1:long",
+    "perf:ts2:1:long",
     "perf:bank:1:long",
     "perf:bank:1:long",
-    "perf:card:1:long",
-    "perf:card:1:long",
-    "perf:bank:1:long",
-    "perf:bank:1:long",
-    "perf:card:1:long",
-    "perf:card:1",
-    "perf:bank:1",
-    "perf:bank:1",
-    "perf:card:1",
-    "perf:card:1",
-    "perf:bank:1",
-    "perf:bank:1",
-    "perf:card:1",
-    "fullctxf:bank"
+    "perf:ts2:1:long",
+    "perf:kt64:1:long",
+    "profile:bank:pf8k,pf32k",
+    "profile:ts2:pf8k,pf32k",
+    "profile:kt64:pf8k,pf32k"
    ]
   }
  ]
