@@ -5,11 +5,11 @@
  "runner": "r9700",
  "memory_bytes": 34000000000,
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
- "_comment": "g15 step lane round 1: overlapped launches (k + v matvec beside q + gate; o weights read during attention)",
+ "_comment": "g15 step lane round 6: chunk sizes of the split-K attention from position 1024 / 0, exact grids, proposal screen",
  "jobs": [
   {
    "prompts_2k": 2,
-   "name": "g15st-r1r",
+   "name": "g15st-r6r",
    "variants": [
     {
      "name": "card"
@@ -35,9 +35,13 @@
      ]
     },
     {
-     "name": "kv",
+     "name": "c512",
      "build": {
-      "STEP_OVERLAP": "kv"
+      "SEG_MIN": "1024",
+      "DFL_SPLIT_WINDOW": "1",
+      "ATTN_EXACT_GRID": "1",
+      "ATTN_DSPLIT_CMIN": "512",
+      "ATTN_DSPLIT_SWA_C": "512"
      },
      "build_args": [
       "--draft-depth",
@@ -57,9 +61,93 @@
      ]
     },
     {
-     "name": "kvo",
+     "name": "c128",
      "build": {
-      "STEP_OVERLAP": "kv,o"
+      "SEG_MIN": "1024",
+      "DFL_SPLIT_WINDOW": "1",
+      "ATTN_EXACT_GRID": "1",
+      "ATTN_DSPLIT_CMIN": "128",
+      "ATTN_DSPLIT_SWA_C": "128"
+     },
+     "build_args": [
+      "--draft-depth",
+      "7",
+      "--context",
+      "163840",
+      "--pool",
+      "163840",
+      "--memory-gib",
+      "34",
+      "--devices",
+      "radeon-r9700",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
+     ]
+    },
+    {
+     "name": "c64",
+     "build": {
+      "SEG_MIN": "1024",
+      "DFL_SPLIT_WINDOW": "1",
+      "ATTN_EXACT_GRID": "1",
+      "ATTN_DSPLIT_CMIN": "64",
+      "ATTN_DSPLIT_SWA_C": "64"
+     },
+     "build_args": [
+      "--draft-depth",
+      "7",
+      "--context",
+      "163840",
+      "--pool",
+      "163840",
+      "--memory-gib",
+      "34",
+      "--devices",
+      "radeon-r9700",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
+     ]
+    },
+    {
+     "name": "z64",
+     "build": {
+      "SEG_MIN": "0",
+      "DFL_SPLIT_WINDOW": "1",
+      "ATTN_EXACT_GRID": "1",
+      "ATTN_DSPLIT_CMIN": "64",
+      "ATTN_DSPLIT_SWA_C": "64"
+     },
+     "build_args": [
+      "--draft-depth",
+      "7",
+      "--context",
+      "163840",
+      "--pool",
+      "163840",
+      "--memory-gib",
+      "34",
+      "--devices",
+      "radeon-r9700",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
+     ]
+    },
+    {
+     "name": "sc",
+     "build": {
+      "SEG_MIN": "1024",
+      "DFL_SPLIT_WINDOW": "1",
+      "ATTN_EXACT_GRID": "1",
+      "ATTN_DSPLIT_CMIN": "128",
+      "ATTN_DSPLIT_SWA_C": "128",
+      "PROPOSE_SCREEN": "screen/muse-glimmer-1.5-30b.gguf",
+      "STEP_OVERLAP": "kv"
      },
      "build_args": [
       "--draft-depth",
@@ -80,17 +168,21 @@
     }
    ],
    "steps": [
-    "timeline:kvo",
-    "timeline:kv",
+    "timeline:c64:dec2k",
+    "timeline:z64:dec,dec2k",
+    "timeline:c512:dec2k",
     "perf:base:1",
-    "perf:kv:1",
-    "perf:kvo:1",
-    "perf:kvo:1",
-    "perf:kv:1",
-    "perf:base:1",
-    "perf:base:1",
-    "perf:kv:1",
-    "perf:kvo:1"
+    "perf:c512:1",
+    "perf:c128:1",
+    "perf:c64:1",
+    "perf:z64:1",
+    "perf:sc:1",
+    "perf:sc:1",
+    "perf:z64:1",
+    "perf:c64:1",
+    "perf:c128:1",
+    "perf:c512:1",
+    "perf:base:1"
    ]
   },
   {
@@ -98,7 +190,7 @@
    "runner": "strix",
    "memory_bytes": 65000000000,
    "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@fecadaf84dc29a62a463deec21772c6461be8551",
-   "name": "g15st-r1s",
+   "name": "g15st-r6s",
    "variants": [
     {
      "name": "card"
@@ -124,9 +216,13 @@
      ]
     },
     {
-     "name": "kv",
+     "name": "c512",
      "build": {
-      "STEP_OVERLAP": "kv"
+      "SEG_MIN": "1024",
+      "DFL_SPLIT_WINDOW": "1",
+      "ATTN_EXACT_GRID": "1",
+      "ATTN_DSPLIT_CMIN": "512",
+      "ATTN_DSPLIT_SWA_C": "512"
      },
      "build_args": [
       "--drafter",
@@ -146,9 +242,93 @@
      ]
     },
     {
-     "name": "kvo",
+     "name": "c128",
      "build": {
-      "STEP_OVERLAP": "kv,o"
+      "SEG_MIN": "1024",
+      "DFL_SPLIT_WINDOW": "1",
+      "ATTN_EXACT_GRID": "1",
+      "ATTN_DSPLIT_CMIN": "128",
+      "ATTN_DSPLIT_SWA_C": "128"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
+    },
+    {
+     "name": "c64",
+     "build": {
+      "SEG_MIN": "1024",
+      "DFL_SPLIT_WINDOW": "1",
+      "ATTN_EXACT_GRID": "1",
+      "ATTN_DSPLIT_CMIN": "64",
+      "ATTN_DSPLIT_SWA_C": "64"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
+    },
+    {
+     "name": "z64",
+     "build": {
+      "SEG_MIN": "0",
+      "DFL_SPLIT_WINDOW": "1",
+      "ATTN_EXACT_GRID": "1",
+      "ATTN_DSPLIT_CMIN": "64",
+      "ATTN_DSPLIT_SWA_C": "64"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
+    },
+    {
+     "name": "sc",
+     "build": {
+      "SEG_MIN": "1024",
+      "DFL_SPLIT_WINDOW": "1",
+      "ATTN_EXACT_GRID": "1",
+      "ATTN_DSPLIT_CMIN": "128",
+      "ATTN_DSPLIT_SWA_C": "128",
+      "PROPOSE_SCREEN": "screen/muse-glimmer-1.5-30b.gguf",
+      "STEP_OVERLAP": "kv"
      },
      "build_args": [
       "--drafter",
@@ -169,17 +349,21 @@
     }
    ],
    "steps": [
-    "timeline:kvo",
-    "timeline:kv",
+    "timeline:c64:dec2k",
+    "timeline:z64:dec,dec2k",
+    "timeline:c512:dec2k",
     "perf:base:1",
-    "perf:kv:1",
-    "perf:kvo:1",
-    "perf:kvo:1",
-    "perf:kv:1",
-    "perf:base:1",
-    "perf:base:1",
-    "perf:kv:1",
-    "perf:kvo:1"
+    "perf:c512:1",
+    "perf:c128:1",
+    "perf:c64:1",
+    "perf:z64:1",
+    "perf:sc:1",
+    "perf:sc:1",
+    "perf:z64:1",
+    "perf:c64:1",
+    "perf:c128:1",
+    "perf:c512:1",
+    "perf:base:1"
    ]
   }
  ]
