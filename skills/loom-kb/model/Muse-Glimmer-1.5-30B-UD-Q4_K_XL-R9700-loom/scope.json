@@ -96,6 +96,17 @@
     "prefill.attn.flash2_g16": "hot,lazy,pp,pk,st16"
    },
    "evidence": "DevLab R9700, against a build with every other rule of this node, one job, four sessions each (run 50968509264): prefill 1k/2k/8k/16k/32k 1773/1855/1922/1904/1808 -> 1783/1873/1961/1960/1889 tok/s (+0.6/+1.0/+2.0/+2.9/+4.5 %), decode at 32K 101.5 -> 102.3, 4 streams tie. A decode step takes the same 34.6 ms; the short decode row reads 90.8 -> 96.7 only because its greedy text changes (3.15 -> 3.36 tokens per step). The 64-key tile regroups the sums, so greedy texts can differ from the 32-key tile's. Same run: kernel tests 91/91, goldens, compare and consistency at 1K-32K PASS, a 158,720-token request with its features completes. Staging 32 keys per wave (st32) ties st16; 32-key tiles are 1 % slower (run 50953634377)."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "prefill.gemm.r4_n": true
+   },
+   "evidence": "DevLab R9700, against a build with every other rule of this node, one job, four interleaved sessions each (run 50978889586): prefill 1k/2k/8k/16k/32k 1788/1874/1952/1952/1881 -> 1829/1920/2001/2001/1926 tok/s (+2.2..+2.5 %), decode 111.2 -> 111.4, decode at 2K and 32K context tie. Bit-exact with the replaced kernels (kbench suite gemm_r9n, 0 tolerance), same greedy text, kernel tests 116/116. GEMM device time -2.4 % at 8k; in kbench -5..-9 % (19968x6656) and -5 % (6656x19968)."
   }
  ]
 }
