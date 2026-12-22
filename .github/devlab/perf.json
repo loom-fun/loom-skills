@@ -1,5 +1,5 @@
 {
- "_comment": "Muse-Glimmer-1.5 release 4 for R9700, staged: joins, ends, cancels and bursts; four 30K+ prompts at once; copied text whose draft depth switches as others join; drafted against undrafted, both judged.",
+ "_comment": "Penalized greedy replies of the staged release 4 and release 3 R9700 packages: repeats, drafted against undrafted, scored with llama.cpp applying the same penalties.",
  "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@25d627edbcee3c3255f638320a1f6b1a124836e1",
  "kit": "glimmer",
  "llamacpp": "b1414",
@@ -7,48 +7,9 @@
  "runner": "r9700",
  "jobs": [
   {
-   "name": "r4-streams",
+   "name": "pen-r4",
    "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@25d627edbcee3c3255f638320a1f6b1a124836e1",
    "kit": "glimmer",
-   "env": {
-    "ADV_JUDGE": "joinlong|cancel"
-   },
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "adv:card:joinlong,cancel",
-    "adv:card:killD,crowd,killmix",
-    "advjudge:card"
-   ]
-  },
-  {
-   "name": "r4-deep",
-   "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@25d627edbcee3c3255f638320a1f6b1a124836e1",
-   "kit": "glimmer",
-   "env": {
-    "ADV_JUDGE": "fourlong|deep"
-   },
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "adv:card:deepswitch,fourlong",
-    "adv:card:copy",
-    "advjudge:card"
-   ]
-  },
-  {
-   "name": "r4-undrafted",
-   "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@25d627edbcee3c3255f638320a1f6b1a124836e1",
-   "kit": "glimmer",
-   "env": {
-    "ADV_JUDGE": "mixed|replay"
-   },
    "variants": [
     {
      "name": "card"
@@ -61,10 +22,30 @@
     }
    ],
    "steps": [
-    "adv:card:mixed,replay",
-    "adv:nodraft:mixed",
-    "advjudge:card:nodraft",
-    "advjudge:nodraft"
+    "adv:card:penrep,pentopics,replay",
+    "adv:nodraft:penrep,pentopics",
+    "penjudge:card:nodraft"
+   ]
+  },
+  {
+   "name": "pen-r3",
+   "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@1a0b524d783e47bdd71b1284c7a2dceb45f19cfb",
+   "kit": "glimmer",
+   "variants": [
+    {
+     "name": "card"
+    },
+    {
+     "name": "nodraft",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "adv:card:penrep,pentopics",
+    "adv:nodraft:penrep,pentopics",
+    "penjudge:card:nodraft"
    ]
   }
  ]

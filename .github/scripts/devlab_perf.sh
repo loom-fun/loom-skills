@@ -1241,6 +1241,13 @@ print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
       [ -n "${p2:-}" ] && LOOM_KIT=$(probe_kit "$p1") "$T" "$B/adv.py" compare "$D/$p1/pkg" "$out/adv_$p1.jsonl" "$out/adv_$p2.jsonl" --llama "$lurl" 2>&1 | tee "$out/advcmp_$p1.log"
       LOOM_KIT=$(probe_kit "$p1") "$T" "$B/adv.py" judge "$D/$p1/pkg" "$lurl" "$out/adv_$p1.jsonl" 2>&1 | tee "$out/advjudge_$p1.log"
       res[$s]="$(tail -1 "$out/advjudge_$p1.log" | cut -c1-300)";;
+    penjudge)   # penjudge:V:W: penalized greedy replies of V and W with llama.cpp applying the same penalties
+      for f in "$LOOM_SERVE_STATE"/*.pid; do [ -f "$f" ] && "$SV/stop.sh" "$(basename "$f" .pid)" >/dev/null 2>&1; done
+      "$B/wait_vram.sh" "adv judge" 1024 180 "$out/vram_log.txt"
+      LLAMACPP_DIR=${LLAMACPP_DIR:-$("$B/fetch_llamacpp.sh" "$WORK/llamacpp" "$tag" | tail -1)}; export LLAMACPP_DIR
+      curl -sf "$lurl/health" >/dev/null 2>&1 || ( unset LLAMA_SPEC; LLAMACPP_EXTRA_ARGS=--swa-full "$B/llamacpp_server.sh" "$gguf" "$LLAMA_PORT" 4 "${ADV_KV:-150000}" unified | tail -3 )
+      LOOM_KIT=$(probe_kit "$p1") "$T" "$B/adv.py" pen "$D/$p1/pkg" "$lurl" "$out/adv_$p1.jsonl" "$out/adv_$p2.jsonl" 2>&1 | tee "$out/penjudge_$p1.log"
+      res[$s]="$(grep PENALL "$out/penjudge_$p1.log" | tr "\n" " " | cut -c1-400)";;
     consistency)
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       # as gates.sh runs it: --pkg and a llama.cpp reference (no drafting) to judge any divergence as a near-tie

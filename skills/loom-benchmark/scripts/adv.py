@@ -7,6 +7,7 @@
 """
 import concurrent.futures as cf
 import json
+import math
 import os
 import random
 import re
@@ -324,6 +325,27 @@ class Run:
                 u = r.get("usage") or {}
                 print(f"COPY {n}: {'exact' if src.strip() in c else 'NOT EXACT'} ({r.get('finish')}), positions {u.get('prompt_tokens')} to {u.get('total_tokens')}, {joins} requests joined", flush=True)
 
+    PENS = {"p15f05": dict(presence_penalty=1.5, frequency_penalty=0.5), "p15f10": dict(presence_penalty=1.5, frequency_penalty=1.0),
+            "p20f20": dict(presence_penalty=2.0, frequency_penalty=2.0), "r11f05": dict(repeat_penalty=1.1, frequency_penalty=0.5)}
+
+    def penrep(self):
+        """The sampling gate's penalized repetitive request, alone, 10 times per setting, every other time after a reply that repeats itself (full
+        acceptance) or an essay: what the row did before must not change the text beyond rounding."""
+        ms = [{"role": "user", "content": "Write the word apple twenty times, separated by spaces, and nothing else."}]
+        for s, pen in self.PENS.items():
+            for k in range(10):
+                if k % 3 == 1:
+                    self.chat(f"between-{s}/{k}", [{"role": "user", "content": "Repeat the following text exactly:\n\n" + COPY["code"]}], 500)
+                elif k % 3 == 2:
+                    self.chat(f"between-{s}/{k}", self.essay(k), 60)
+                self.chat(f"penrep-{s}/{k}", ms, 128, **pen)
+
+    def pentopics(self):
+        """Penalized prose on twelve subjects, alone."""
+        for i, t in enumerate(("a CPU cache", "the printing press", "bread", "binary search trees", "the water cycle", "regular expressions", "vaccines", "chess", "TCP", "matrices", "photosynthesis", "SQL joins")):
+            s = ("r11f05", "p15f05", "p20f20")[i % 3]
+            self.chat(f"pentopic{i}-{s}", [{"role": "user", "content": f"Write three paragraphs on {t}."}], 220, **self.PENS[s])
+
     def replay(self):
         """Saved replies of an earlier run, to be judged again."""
         for x in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "adv_replay.jsonl")):
@@ -495,6 +517,73 @@ def compare(pkg, a_path, b_path, url):
         print("   OTHER " + m, flush=True)
 
 
+def pen_score(url, ids, req, slot=0):
+    """token id -> log-probability after llama.cpp applied the request's penalties (its own sampler, 64-token window, temperature 1)."""
+    b = {"prompt": ids, "n_predict": 1, "n_probs": 40, "post_sampling_probs": True, "temperature": 1.0, "samplers": ["penalties"], "repeat_last_n": 64, "cache_prompt": True, "seed": 1, "id_slot": slot,
+         "presence_penalty": req.get("presence_penalty", 0.0), "frequency_penalty": req.get("frequency_penalty", 0.0), "repeat_penalty": req.get("repeat_penalty", 1.0)}
+    j = requests.post(url + "/completion", json=b, timeout=3000).json()
+    return {x["id"]: math.log(x["prob"]) for x in j["completion_probabilities"][0].get("top_probs") or [] if x["prob"] > 0}
+
+
+def pen(pkg, url, a_path, b_path):
+    """Penalized greedy replies: the first divergence of each repeat (penrep) and of each drafted / undrafted pair, and every token, with llama.cpp's penalties applied."""
+    P = Package(pkg)
+    R = {}
+    for tag, path in (("drafted", a_path), ("undrafted", b_path)):
+        for r in map(json.loads, open(path)):
+            if "message" in r and not r["request"].get("temperature") and any("penalty" in q for q in r["request"]):
+                n = r["name"]
+                if n.startswith("r3u-"):   # release 3's saved undrafted replies
+                    R["undrafted", n.replace("r3u-", "r3-")] = r
+                else:
+                    R[tag, n] = r
+    d = P.tok.decode
+
+    def first(label, x, y):
+        pr, a = reply_ids(P, x)
+        _, b = reply_ids(P, y)
+        k = next((i for i, (u, v) in enumerate(zip(a, b)) if u != v), None)
+        if k is None:
+            return "same" if len(a) == len(b) else "length"
+        t = pen_score(url, pr + a[:k], x["request"]); u = pen_score(url, pr + a[:k], {})
+        f = lambda z, i: None if z.get(i) is None else round(z[i], 3)
+        best = max(t, key=t.get)
+        la, lb = t.get(a[k]), t.get(b[k])
+        gap = None if la is None or lb is None else round(abs(la - lb), 3)
+        worst = None if None in (la, lb) else round(t[best] - min(la, lb), 3)
+        print(f"PENDIV {label} token {k}: {d(a[k:k + 1])!r} vs {d(b[k:k + 1])!r}; PENALIZED {f(t, a[k])} vs {f(t, b[k])} gap {gap}, below llama.cpp's best {d([best])!r} by at most {worst}; unpenalized {f(u, a[k])} vs {f(u, b[k])}", flush=True)
+        return "differ"
+    for tag in ("drafted", "undrafted"):
+        for s in Run.PENS:
+            g = [R[tag, f"penrep-{s}/{k}"] for k in range(10) if (tag, f"penrep-{s}/{k}") in R]
+            if g:
+                print(f"PENREP {tag} {s}: {len(g)} runs, against run 0: {[first(f'{tag} penrep-{s}/{i + 1} vs 0', g[0], x) for i, x in enumerate(g[1:])]}, drafted depth history differs", flush=True)
+    for (tag, n), x in sorted(R.items()):
+        if tag == "drafted" and ("undrafted", n) in R and not (n.startswith("penrep") and not n.endswith("/0")):
+            print(f"PENPAIR {n}: {first('pair ' + n, x, R['undrafted', n])}", flush=True)
+    seen = {}
+    for tag in ("drafted", "undrafted"):
+        tot = other = 0; bad = []
+        for (t, n), x in sorted(R.items()):
+            if t != tag:
+                continue
+            pr, o = reply_ids(P, x)
+            key = (tuple(pr), tuple(o))
+            if key in seen:
+                continue
+            seen[key] = n
+            for i, w in enumerate(o):
+                p = pen_score(url, pr + o[:i], x["request"])
+                best = max(p, key=p.get); tot += 1
+                if best != w:
+                    other += 1; gap = p[best] - p.get(w, -99)
+                    if gap > 1.0:
+                        bad.append((n, i, d([w]), d([best]), round(gap, 2)))
+        for z in bad:
+            print("PENBAD", tag, *map(repr, z), flush=True)
+        print(f"PENALL {tag}: {tot} tokens scored with penalties, {other} not llama.cpp's first choice, {len(bad)} by more than 1.0", flush=True)
+
+
 if __name__ == "__main__":
     c, a = sys.argv[1], sys.argv[2:]
     if c == "record":
@@ -504,6 +593,8 @@ if __name__ == "__main__":
             getattr(run, s)()
             run.acc(s, b0)
             print(f"SCENARIO {s} done in {time.time() - t:.0f}s", flush=True)
+    elif c == "pen":
+        pen(*a[:4])
     elif c == "judge":
         judge(a[0], a[1], a[2], int(a[a.index("--par") + 1]) if "--par" in a else 4)
     else:
