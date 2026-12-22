@@ -379,7 +379,15 @@ def shape(mode, K, N, M, gfx, m=1):
     read twice): 768 / 979 (int8 678 at 8 rows, 931 at 16; the 64-row GEMM ~1850; read 642), down 429 / 611 (565, 1820; read 326),
     output 119 / 155, q 118 / 151."""
     small = M == 16
-    if gfx == "gfx12":
+    if gfx == "gfx12" and os.environ.get("GEMM_MID_OLD") == "1":   # DevLab A/B only
+        o = dict(C=32, NW=1)
+        if mode == "swiglu" or N >= 16384:
+            o.update(KS=4, OCC=2)
+        elif K >= 16384:
+            o.update(KS=6 if small else 8, OCC=2)
+        else:
+            o.update(KS=6, OCC=3 if N > 4096 or not small else 0)
+    elif gfx == "gfx12":
         o = dict(C=32, NW=1)
         if mode == "swiglu" and small:
             o.update(C=16, KS=4, OCC=3)
