@@ -1,5 +1,5 @@
 {
- "_comment": "g15 prefill lane: the kit's own build (scope rule, no env) vs the card: 4 streams, and the full-context request.",
+ "_comment": "g15 prefill lane: flash attention middle loop (FLASH2_MID) and three-per-WGP 32-K GEMMs (GEMM_M256_K32) vs the kit's own build (scope rule), chunk 1024.",
  "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@63dcdf87492e4cff6682b37c10eeb7457df32780",
  "kit": "glimmer",
  "llamacpp": "b1414",
@@ -7,14 +7,55 @@
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
  "jobs": [
   {
-   "name": "pf-rule4",
+   "name": "pf-a1",
    "variants": [
     {
-     "name": "card"
+     "name": "base",
+     "build": {},
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
     },
     {
-     "name": "rule",
-     "build": {},
+     "name": "mid",
+     "build": {
+      "FLASH2_MID": "bfprs"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
+    },
+    {
+     "name": "k32",
+     "build": {
+      "GEMM_M256_K32": "1"
+     },
      "build_args": [
       "--drafter",
       "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
@@ -34,24 +75,53 @@
     }
    ],
    "steps": [
-    "smoke:rule",
-    "c4:card",
-    "c4:rule",
-    "c4:rule",
-    "c4:card",
-    "c4:card",
-    "c4:rule",
-    "c4:rule",
-    "c4:card"
+    "smoke:mid",
+    "smoke:k32",
+    "ab:1",
+    "perf:base:1:long",
+    "perf:mid:1:long",
+    "perf:k32:1:long",
+    "perf:k32:1:long",
+    "perf:mid:1:long",
+    "perf:base:1:long",
+    "perf:base:1",
+    "perf:mid:1",
+    "perf:k32:1",
+    "perf:k32:1",
+    "perf:mid:1",
+    "perf:base:1"
    ],
    "prompts_2k": 2
   },
   {
-   "name": "pf-rulectx",
+   "name": "pf-a1kt",
    "variants": [
     {
-     "name": "rule",
+     "name": "base",
      "build": {},
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
+    },
+    {
+     "name": "mk",
+     "build": {
+      "FLASH2_MID": "bfprs",
+      "GEMM_M256_K32": "1"
+     },
      "build_args": [
       "--drafter",
       "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
@@ -71,7 +141,9 @@
     }
    ],
    "steps": [
-    "fullctxf:rule"
+    "ktest:mk",
+    "profile:base:pf8k,pf32k",
+    "profile:mk:pf8k,pf32k"
    ],
    "prompts_2k": 2
   }
