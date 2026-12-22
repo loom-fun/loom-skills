@@ -4,7 +4,7 @@ Replies go to OUT in spec_check.py's record format, the matching undrafted recor
 import json, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
 URL, OUT, ROUNDS, REF, REFOUT = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], sys.argv[5]
-from bench_common import doc
+from bench_common import doc  # noqa: E402
 from spec_check import invalid_text, post
 ref = [r for r in map(json.loads, open(REF)) if r["name"].endswith("32k")]
 model = json.load(__import__("urllib.request", fromlist=["x"]).urlopen(URL + "/v1/models"))["data"][0]["id"]
@@ -13,7 +13,7 @@ def third():
     i = 0
     while not stop.is_set():
         n = 1 + i * 7 % 24; i += 1
-        r = post(URL, {"model": model, "messages": [{"role": "user", "content": f"[{i}] Summarize this in one paragraph.\n\n" + doc(600)}], "max_tokens": n, "temperature": 0})
+        r = post(URL, {"model": model, "messages": [{"role": "user", "content": f"[{i}] Summarize this in one paragraph.\n\n" + doc(2000)[:2400]}], "max_tokens": n, "temperature": 0})
         short[0] += 1
         if r["usage"]["completion_tokens"] != n and r["choices"][0]["finish_reason"] == "length": bad.append(i)
 def one(x):
@@ -25,5 +25,6 @@ t = time.time(); T = threading.Thread(target=third); T.start()
 try:
     with ThreadPoolExecutor(2) as ex: R = list(ex.map(one, ref * ROUNDS))
 finally: stop.set(); T.join()
+assert short[0], "the short stream never ran"
 open(OUT, "w").write("".join(json.dumps(r) + "\n" for r in R)); open(REFOUT, "w").write("".join(json.dumps(r) + "\n" for r in ref * ROUNDS))
 print(f"{len(R)} long replies next to {short[0]} short ones ({len(bad)} with a wrong token count) in {time.time() - t:.0f} s")
