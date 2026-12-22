@@ -38,6 +38,23 @@ def twin(mode):
     return F.gen_kernels(f"q4_k:{mode}")[f"g_gemm_q4_k_{mode}_m256_rdna4"]
 
 
+def model_text(mode, v):
+    """the package's kernel (padding-tile skip; the swiglu with f16 output and scales): m0 the twin, m1 the new one; a trailing x swaps the grid order"""
+    import subprocess
+    env = dict(os.environ, GEMM_FORMATS=f"q4_k:{mode}", GEMM_SKIP_PADDING="1", GEMM_N_FASTEST="1", GEMM_F16O_ON="swiglu", GEMM_R4_N="1" if v[1] == "1" else "0")
+    txt = subprocess.run([sys.executable, os.path.join(ROOT, "skills", "loom-port-llm", "starter", "gen_gemm.py")], env=env, check=True, capture_output=True, text=True).stdout
+    t = F.kernel_text(txt, f"g_gemm_q4_k_{mode}_m256" + ("_f16o" if mode == "swiglu" else "") + "_rdna4")
+    if v.endswith("x"):
+        a, b = "workgroups(%out_tiles, %row_tiles,", "workgroups(%row_tiles, %out_tiles,"
+        a, b = (a, b) if a in t else (b, a)
+        assert a in t
+        t = t.replace(a, b)
+        x, y = "%row_group_id = kernel.workgroup.id<", "%out_group_id = kernel.workgroup.id<"
+        sw = lambda m: m.group(1) + ("y" if m.group(2) == "x" else "x") + ">"
+        t = re.sub("(" + re.escape(x) + ")([xy])>", sw, t); t = re.sub("(" + re.escape(y) + ")([xy])>", sw, t)
+    return t
+
+
 def ab(t, v):
     if v == "nodq":
         t = re.sub(r"vector\.store %dq(\d), ", r"vector.store %cd\1, ", t)
@@ -69,7 +86,9 @@ def bench(d, v):
             if not os.path.exists(p):
                 t = q4k(np.random.default_rng(K + i), 256, K).reshape(256, -1)
                 np.save(p, np.concatenate([np.roll(t, 144 * 7 * j, 1) for j in range(n // 256)]).reshape(-1))
-        out.append(rename(twin(mode) if v == "base" else ab(N.gemm(mode, **kw(v, mode)), v), kn))
+        md = re.fullmatch(r"m[01]x?", v) is not None
+        fo = md and mode == "swiglu"
+        out.append(rename(model_text(mode, v) if md else twin(mode) if v == "base" else ab(N.gemm(mode, **kw(v, mode)), v), kn))
         out.append(f"""check.case public @{kn}_case {{
   %seed = check.literal value(12345) : i64
   %rows = check.literal value({ROWS}) : index
@@ -78,7 +97,8 @@ def bench(d, v):
   %s = check.generate.fill value(1.0) : tensor<{ROWS}x2xf32>
 """ + "".join(f'  {w} = check.file.read.npy path("w_{K}x{n}_{i}.npy") : tensor<{wb}xi8>\n' for i, w in enumerate(ws)) +
                    f"  %x = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<{ROWS}x{K}xf16>\n  %y = check.generate.fill value(0.0) : tensor<{ROWS}x{n}xf32>\n" +
-                   launch(kn, K, n, ROWS, ws, "%y") + f"  check.return\n}}\ncheck.benchmark<@{kn}_case> @{kn}_bm\n")
+                   (launch(kn, K, n, ROWS, ws, "%y") if not fo else f"  %yh = check.generate.fill value(0.0) : tensor<{ROWS}x{n}xf16>\n  %so = check.generate.fill value(0.0) : tensor<{ROWS}x2xf32>\n" +
+                    launch(kn, K, n, ROWS, ws, "%yh, %so").replace(f"tensor<{ROWS}x{n}xf32>)", f"tensor<{ROWS}x{n}xf16>, tensor<{ROWS}x2xf32>)")) + f"  check.return\n}}\ncheck.benchmark<@{kn}_case> @{kn}_bm\n")
     return out
 
 

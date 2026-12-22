@@ -9,14 +9,18 @@
    "gen_variants": [
     "base",
     "n",
-    "xt",
-    "t512"
+    "m0",
+    "m1",
+    "m0x",
+    "m1x"
    ],
    "files": [
     "bench.loom",
     "bench_n.loom",
-    "bench_xt.loom",
-    "bench_t512.loom"
+    "bench_m0.loom",
+    "bench_m1.loom",
+    "bench_m0x.loom",
+    "bench_m1x.loom"
    ],
    "tests": [
     "test.loom"
