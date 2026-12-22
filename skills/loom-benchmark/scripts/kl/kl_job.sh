@@ -46,7 +46,7 @@ case $mode in
     if [ "${KL_REF_GPU:-0}" = 1 ]; then   # a stand-in reference for pipeline tests only: the GGUF as is, on the GPU
       "$LLAMACPP_DIR/llama-perplexity" -m "$GGUF" -f "$txt" -c "$CTX" -ngl 999 --kl-divergence-base "$W/base$shard.bin" > "$out/kl_ref_shard$shard.log" 2>&1 \
         || { tail -5 "$out/kl_ref_shard$shard.log"; echo "FAIL: llama-perplexity GPU"; exit 1; }
-      "$PY" "$here/kl_ref.py" pack "$W/base$shard.bin" "$out/ref_shard$shard.npz" --k "${KL_K:-128}" --kind llama-gpu 2>/dev/null || { echo "FAIL: pack"; exit 1; }
+      "$PY" "$here/kl_ref.py" pack "$W/base$shard.bin" "$out/ref_shard$shard.npz" --k "${KL_K:-128}" --kind llama-gpu --gguf "$GGUF" 2>/dev/null || { echo "FAIL: pack"; exit 1; }
       rm -f "$W/base$shard.bin"; echo "KLREF PASS shard $shard (llama.cpp GPU stand-in: scores only, never a verdict)"; exit 0
     fi
     f32gguf
@@ -60,7 +60,7 @@ case $mode in
       > "$out/kl_ref_shard$shard.log" 2>&1 || { tail -20 "$out/kl_ref_shard$shard.log"; echo "FAIL: llama-perplexity"; exit 1; }
     grep -E "seconds per pass|Final estimate|Maximum resident|Elapsed" "$out/kl_ref_shard$shard.log"
     echo "perplexity $(( $(date +%s) - t )) s"
-    "$PY" "$here/kl_ref.py" pack "$W/base$shard.bin" "$out/ref_shard$shard.npz" --k "${KL_K:-128}" --kind f32-cpu 2>/dev/null || { echo "FAIL: pack"; exit 1; }
+    "$PY" "$here/kl_ref.py" pack "$W/base$shard.bin" "$out/ref_shard$shard.npz" --k "${KL_K:-128}" --kind f32-cpu --gguf "$GGUF" 2>/dev/null || { echo "FAIL: pack"; exit 1; }
     sha256sum "$out/ref_shard$shard.npz" | tee "$out/ref_shard$shard.sha256"
     rm -f "$W/base$shard.bin"
     echo "KLREF PASS shard $shard";;
