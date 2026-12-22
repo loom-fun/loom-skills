@@ -60,6 +60,8 @@ def vec(t, v):   # a tensor that is not a matrix: as recorded, flattened only wh
 cfg = json.load(open(sys.argv[1])); out = sys.argv[2]; os.makedirs(out, exist_ok=True)
 from formats import local_config  # noqa: E402
 cfg = local_config(cfg, sys.argv[1])   # a package's llm_config.json names its files (parameter/<name>)
+# the drafting settings: the config's (a package's llm_config.json) or build.py's LLM_DRAFT (a pre-build cfg.json); before the first case that reads them
+cfg.setdefault("draft", json.loads(os.environ.get("LLM_DRAFT") or "null"))
 from qwen4exp import gen_qwen4exp  # noqa: E402
 if cfg.get("arch") == gen_qwen4exp.ARCH and not gen_qwen4exp.applies(cfg):   # the generic generator's keys, as build.py fills them
     gen_qwen4exp.generic(cfg)   # (gdn.output_gate "sigmoid", qkv_gate, hc, ...): the references follow the built kernels
@@ -1265,6 +1267,40 @@ if gate_kind == "fused_q" and (os.environ.get("ROPE_QG") == "1" or os.environ.ge
                     f": [index](index, index, i32, index, index, tensor<{t}x{2 * QD}xf32>, tensor<{t}x{QD}xf32>, tensor<{t}x{QD}xf32>, tensor<{t}x{KVH * D}xf32>,", 1)
     assert "@g_qk_rope_store_qg[" in _c and "@g_split_qgate" not in _c and f"tensor<{t}x{2 * QD}xf32>, tensor<{t}x{QD}xf32>, tensor<{t}x{QD}xf32>, tensor<{t}x{KVH * D}xf32>" in _c
     cases.append(_c)
+# 3b-tree. the chain on a drafted tree (choice draft.propose.tree): 12 plain positions, then an 8-token tree across a page boundary; siblings share a
+# position, sit in the slots of their span indices and read the keys of their own path only.
+if "@g_tree_info" in (_pkg_llm_text() or ""):
+    import ktest_tree  # noqa: E402
+    _P0 = 12; _tt = _P0 + 8
+    _info, _keys = ktest_tree.attention_tokens(_P0)
+    _trng = np.random.default_rng(21)
+    _tq, _tk, _tv = (_trng.standard_normal((_tt, n, D)).astype(np.float32) for n in (QH, KVH, KVH)); _tg = _trng.standard_normal((_tt, QH, D)).astype(np.float32)
+    _tgh = _trng.standard_normal((_tt, QH)).astype(np.float32)
+    if gate_kind == "per_head":
+        _tg = np.repeat(_tgh[:, :, None], D, 2)
+    _tqr = QS(cfg) * rope(norm(_tq + bq, qn) if cfg["qk_norm"] else _tq + bq, at=_info[:, 1])
+    _tkr = (rope(norm(_tk + bk, kn) if cfg["qk_norm"] else _tk + bk, at=_info[:, 1])).astype(np.float16).astype(np.float32)
+    _tvs = (_tv + bv).astype(np.float16).astype(np.float32)
+    _to = np.zeros((_tt, QH, D))
+    for hh in range(QH):
+        kv = hh // (QH // KVH)
+        for i in range(_tt):
+            sc = _tkr[_keys[i], kv] @ _tqr[i, hh] / np.sqrt(D)
+            mx = max(sc.max(), sinks[hh]) if cfg.get("attn_sinks") else sc.max()
+            pr = np.exp(sc - mx); pr = pr / (pr.sum() + (np.exp(sinks[hh] - mx) if cfg.get("attn_sinks") else 0.0))
+            _to[i, hh] = pr @ _tvs[_keys[i], kv]
+    if gate_kind:
+        _to = _to * gate_act(_tg)
+    for n, a in [("at_q", _tq.reshape(_tt, -1)), ("at_k", _tk.reshape(_tt, -1)), ("at_v", _tv.reshape(_tt, -1)), ("at_g", _tg.reshape(_tt, -1)),
+                 ("at_qg", np.stack([_tq, _tg], 2).reshape(_tt, -1)), ("at_gh", _tgh), ("at_qkv", np.concatenate([_tq, _tk, _tv], 1).reshape(_tt, -1)),
+                 ("at_info", _info), ("at_o", _to.reshape(_tt, -1).astype(np.float32))]:
+        save(n, a)
+    _c = next(c for c in cases if c.startswith("check.case public @attention_chain {")).replace("@attention_chain", "@attention_tree", 1)
+    _c = _c.replace(f"%t = check.literal value({t})", f"%t = check.literal value({_tt})").replace(f"tensor<{t}x", f"tensor<{_tt}x")
+    _c = _c.replace(f"tensor<{t * QH * S * D}xf32>", f"tensor<{_tt * QH * S * D}xf32>").replace(f"tensor<{t * QH * S * 2}xf32>", f"tensor<{_tt * QH * S * 2}xf32>")
+    for n in ("q", "k", "v", "g", "qg", "gh", "qkv", "info", "o"):
+        _c = _c.replace(f'path("a_{n}.npy")', f'path("at_{n}.npy")')
+    cases.append(_c)
 # 3b'. the same chain on a KV pool of more than 2^20 positions whose pages sit at the top of it (the SDK sizes the pool from --memory_bytes;
 # the kernels' `llm.pool` range is 16..2147483584): K and V written by g_qk_rope_store and read by g_attention_split at byte offsets past 2^31,
 # against the same numpy reference. A package whose KV per position is too large for a 2^31-element arena has no such case.
@@ -1318,6 +1354,10 @@ if _kernel_context() > _KC0 and _cc and 2 * _kernel_context() * KVH * D < 2**31:
     _c = _c.replace(f"tensor<{10 + blocks}xi32>", f"tensor<{10 + _pb}xi32>").replace(f"tensor<{2 * ctx * KVH * D}xf16>", f"tensor<{2 * _P * KVH * D}xf16>")
     _c = _c.replace("check.expect.close actual(%o) expected(%eo) atol(3.0e-3) rtol(3.0e-3)", f"check.expect.close actual(%o) expected(%eo) atol({_tol:.3e}) rtol(3.0e-3)")
     assert all(s in _c for s in ("a_info_hp", "a_o_hp", "a_orig_hp", f"value({_P})", f"{2 * _P * KVH * D}xf16", f"{10 + _pb}xi32", f"atol({_tol:.3e})"))
+    if attn_rules.DSPLIT and cfg.get("draft") and D in (64, 128) and KVH <= 2 and os.environ.get("SEG_ATTN", "1") == "1" and _P - t >= attn_rules.DS_MIN:
+        # these positions take the MMA split path (gen_llm.py ds_attention): the split kernel skips them, so the case launches both
+        _ln = next(l for l in _c.split("\n") if l.startswith("  kernel.launch @g_attention_split["))
+        _c = _c.replace(_ln, _ln + "\n" + _ln.replace("@g_attention_split[", "@g_attention_dsplit[", 1), 1)
     cases.append(_c)
     print(f"attention_highpos: positions {_P - t}..{_P - 1}, {_pb} pages, |o| max {np.abs(_att).max():.3e}")
 # 3c. prefill attention on a span that CONTINUES stored KV: history positions [0, p0) are written
@@ -1495,10 +1535,124 @@ def seg_case(li):
   check.return
 }}
 """)
-# the drafting settings: the config's (a package's llm_config.json) or build.py's LLM_DRAFT (a pre-build cfg.json)
-cfg.setdefault("draft", json.loads(os.environ.get("LLM_DRAFT") or "null"))
 if cfg.get("draft") and not cfg.get("attn_gate") and not cfg.get("attn_sinks"):   # combine's gate input: none here
     seg_case([i for i in range(cfg["layers"]) if i not in set(cfg.get("sliding_layers") or []) | set(cfg.get("recurrent_layers", []))][0])
+# 3e. long-context decode/verify through the MMA tile (attn_rules.DSPLIT, gen_flash2.py role dsplit): one epoch of four
+# rows on a full layer, g_attention_split + g_attention_dsplit + g_attention_combine (the order the program launches
+# them). Row 0's span crosses DS_MIN, row 1's span starts mid-block (two aligned blocks), row 2 is a single token, row 3
+# crosses the position where the split size doubles (DS_CMIN * 64), rows 4-6 cross a chunk edge inside the span. The partial
+# buffers start with garbage (m = l = 50), as in serving: a split no workgroup computed dominates the output. Every token vs numpy, the output gate applied.
+def ds_case(li, sl=0):
+    G_ = QH // KVH; W_ = cfg.get("sliding_window") or 0; M = attn_rules.DS_MIN; C2 = attn_rules.DS_CMIN * attn_rules.DS_SPLITS
+    n_sp = cfg["draft"]["depth"] + 1
+    rows = [(0, M - 3, n_sp), (1, M + 37, n_sp), (2, M + 100, 1), (3, max(C2 - 4, M + 200), n_sp),   # (row, first position, tokens)
+            (4, M + 1024 - 3, n_sp), (5, M + 1024 + 128 - 1, n_sp), (6, M + 2048 - n_sp + 1, n_sp)]   # a chunk edge (every chunk size to 1024) inside the span
+    ctx = ((max(p + n for _, p, n in rows) + 15) // 16) * 16 + 32; blocks = ctx // 16; R = len(rows); pool = R * ctx
+    info, toks = [], []
+    for r, p0, n in rows:
+        for i in range(n):
+            info.append([r, p0 + i, 1, 0]); toks.append((r, p0 + i))
+    info = np.array(info, np.int32); t = len(toks)
+    kv = (rng.standard_normal((R, ctx, 2, KVH, D)) * 0.5).astype(np.float16)
+    q = rng.standard_normal((t, QH, D)).astype(np.float32)
+    for i, (r, p) in enumerate(toks):   # a key leaking past a token's causal end dominates its output
+        q[i] += 3 * kv[r, p + 1, 0].astype(np.float32)[np.arange(QH) // G_]
+    g = rng.standard_normal((t, QH, D)).astype(np.float32)
+    orig = np.zeros(10 * R + R * blocks, np.int32)
+    arena = np.zeros((2, pool, KVH, D), np.float16)
+    for r in range(R):
+        orig[r * 10 + 8] = (10 * R + r * blocks) * 4
+        orig[10 * R + r * blocks:10 * R + (r + 1) * blocks] = np.arange(blocks) + r * blocks
+        arena[0, r * ctx:(r + 1) * ctx] = kv[r, :, 0]; arena[1, r * ctx:(r + 1) * ctx] = kv[r, :, 1]
+    att = np.zeros((t, QH, D))
+    for i, (r, p) in enumerate(toks):
+        for hh in range(QH):
+            lo = max(0, p - W_ + 1) if sl else 0
+            k_, v_ = kv[r, lo:p + 1, 0, hh // G_].astype(np.float64), kv[r, lo:p + 1, 1, hh // G_].astype(np.float64)
+            sc = k_ @ q[i, hh].astype(np.float64) / np.sqrt(D); pr = np.exp(sc - sc.max())
+            att[i, hh] = pr @ v_ / pr.sum()
+    att = att * gate_mul(g.astype(np.float64))
+    tag = f"ds_batch_{li}"
+    for nn, a in [("q", q.reshape(t, -1)), ("g", g.reshape(t, -1)), ("info", info), ("orig", orig), ("arena", kv_arena(arena)), ("o", att.reshape(t, -1).astype(np.float32))]:
+        save(f"{tag}_{nn}", a)
+    print(f"{tag}: {t} tokens in {R} rows, positions {M - 3}..{rows[-1][1] + n_sp - 1}")
+    QD, S = QH * D, 64
+    OT, IT, RT, AR = f"tensor<{t}x{QD}xf32>", f"tensor<{t}x4xi32>", f"tensor<{len(orig)}xi32>", f"tensor<{2 * pool * KVH * D}xf16>"
+    PA, PM = f"tensor<{t * QH * S * D}xf32>", f"tensor<{t * QH * S * 2}xf32>"
+    cases.append(f"""check.case public @{tag} {{
+  %t = check.literal value({t}) : index
+  %layer = check.literal value(0) : index
+  %sliding = check.literal value({sl}) : i32
+  %ctx = check.literal value({ctx}) : index
+  %pool = check.literal value({pool}) : index
+  %q = check.file.read.npy path("{tag}_q.npy") : {OT}
+  %g = check.file.read.npy path("{tag}_g.npy") : {OT}
+  %info = check.file.read.npy path("{tag}_info.npy") : {IT}
+  %orig = check.file.read.npy path("{tag}_orig.npy") : {RT}
+  %arena = check.file.read.npy path("{tag}_arena.npy") : {AR}
+  %eo = check.file.read.npy path("{tag}_o.npy") : {OT}
+  %pacc = check.generate.fill value(50.0) : {PA}
+  %pml = check.generate.fill value(50.0) : {PM}
+  %o = check.generate.fill value(0.0) : {OT}
+  kernel.launch @g_attention_split[%t](%t, %layer, %sliding, %ctx, %pool, %q, %info, %orig, %arena, %pacc, %pml) : [index](index, index, i32, index, index, {OT}, {IT}, {RT}, {AR}, {PA}, {PM})
+  kernel.launch @g_attention_dsplit[%t](%t, %layer, %sliding, %ctx, %pool, %q, %info, %orig, %arena, %pacc, %pml) : [index](index, index, i32, index, index, {OT}, {IT}, {RT}, {AR}, {PA}, {PM})
+  kernel.launch @g_attention_combine[%t](%t, %sliding, %info, %pacc, %pml, %g, %o) : [index](index, i32, {IT}, {PA}, {PM}, {OT}, {OT})
+  check.expect.close actual(%o) expected(%eo) atol(3.0e-3) rtol(3.0e-3) nan(different) : {OT}
+  check.return
+}}
+""")
+# 3f. the same tokens give the same bits whatever the epoch groups them with (drafted == undrafted): a verification span
+# of depth + 1 tokens in one row (crossing a chunk edge) against the same tokens each alone in its own
+# row (every row's page table points at the same KV pages). Outputs compared exactly.
+def ds_exact_case(li, sl=0):
+    G_ = QH // KVH; n_sp = cfg["draft"]["depth"] + 1; p0 = attn_rules.DS_MIN + 1024 - n_sp // 2
+    ctx = ((p0 + n_sp + 15) // 16) * 16 + 32; blocks = ctx // 16; R = n_sp + 1
+    kv = (rng.standard_normal((ctx, 2, KVH, D)) * 0.5).astype(np.float16)
+    q = rng.standard_normal((n_sp, QH, D)).astype(np.float32)
+    g = rng.standard_normal((n_sp, QH, D)).astype(np.float32)
+    info_a = np.array([[0, p0 + i, 1, 0] for i in range(n_sp)], np.int32)
+    info_b = np.array([[1 + i, p0 + i, 1, 0] for i in range(n_sp)], np.int32)
+    orig = np.zeros(10 * R + blocks, np.int32)
+    for r in range(R):
+        orig[r * 10 + 8] = 10 * R * 4
+    orig[10 * R:] = np.arange(blocks)
+    arena = np.zeros((2, ctx, KVH, D), np.float16); arena[0] = kv[:, 0]; arena[1] = kv[:, 1]
+    tag = f"ds_exact_{li}"
+    for nn, a in [("q", q.reshape(n_sp, -1)), ("g", g.reshape(n_sp, -1)), ("ia", info_a), ("ib", info_b), ("orig", orig), ("arena", kv_arena(arena))]:
+        save(f"{tag}_{nn}", a)
+    print(f"{tag}: {n_sp} tokens at {p0}.., one span vs one row each")
+    t, QD, S = n_sp, QH * D, 64
+    OT, IT, RT, AR = f"tensor<{t}x{QD}xf32>", f"tensor<{t}x4xi32>", f"tensor<{len(orig)}xi32>", f"tensor<{2 * ctx * KVH * D}xf16>"
+    PA, PM = f"tensor<{t * QH * S * D}xf32>", f"tensor<{t * QH * S * 2}xf32>"
+    run = lambda x: f"""  %pacc{x} = check.generate.fill value(50.0) : {PA}
+  %pml{x} = check.generate.fill value(50.0) : {PM}
+  %o{x} = check.generate.fill value(0.0) : {OT}
+  kernel.launch @g_attention_split[%t](%t, %layer, %sliding, %ctx, %pool, %q, %i{x}, %orig, %arena, %pacc{x}, %pml{x}) : [index](index, index, i32, index, index, {OT}, {IT}, {RT}, {AR}, {PA}, {PM})
+  kernel.launch @g_attention_dsplit[%t](%t, %layer, %sliding, %ctx, %pool, %q, %i{x}, %orig, %arena, %pacc{x}, %pml{x}) : [index](index, index, i32, index, index, {OT}, {IT}, {RT}, {AR}, {PA}, {PM})
+  kernel.launch @g_attention_combine[%t](%t, %sliding, %i{x}, %pacc{x}, %pml{x}, %g, %o{x}) : [index](index, i32, {IT}, {PA}, {PM}, {OT}, {OT})
+"""
+    cases.append(f"""check.case public @{tag} {{
+  %t = check.literal value({t}) : index
+  %layer = check.literal value(0) : index
+  %sliding = check.literal value({sl}) : i32
+  %ctx = check.literal value({ctx}) : index
+  %pool = check.literal value({ctx}) : index
+  %q = check.file.read.npy path("{tag}_q.npy") : {OT}
+  %g = check.file.read.npy path("{tag}_g.npy") : {OT}
+  %ia = check.file.read.npy path("{tag}_ia.npy") : {IT}
+  %ib = check.file.read.npy path("{tag}_ib.npy") : {IT}
+  %orig = check.file.read.npy path("{tag}_orig.npy") : {RT}
+  %arena = check.file.read.npy path("{tag}_arena.npy") : {AR}
+{run("a")}{run("b")}  check.expect.close actual(%ob) expected(%oa) atol(0.0) rtol(0.0) nan(different) : {OT}
+  check.return
+}}
+""")
+if attn_rules.DSPLIT and cfg.get("draft") and cfg.get("attn_gate") and D in (64, 128) and KVH <= 2:
+    ds_case([i for i in range(cfg["layers"]) if i not in set(cfg.get("sliding_layers") or []) | set(cfg.get("recurrent_layers", []))][0])
+    ds_exact_case([i for i in range(cfg["layers"]) if i not in set(cfg.get("sliding_layers") or [])][0])
+    if attn_rules.DS_SWA and cfg.get("sliding_layers"):
+        ds_case(cfg["sliding_layers"][0], 1)
+        ds_exact_case(cfg["sliding_layers"][0], 1)
 # 4. gated delta-net chain on one 5-token span at position 3 that continues the reader slot
 if cfg.get("recurrent_layers"):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -2712,6 +2866,64 @@ if os.environ.get("GEMM_TESTS", "1") == "1":
   check.return
 }}
 """)
+            for _cm in range(3, 9):
+                _cnk = kern.replace("_store_m256", f"_store_m256_cat{_cm}")
+                _cw = (n_use // _cm) // 128 * 128
+                if not (not swiglu and fmt not in SPLIT and kern.endswith("_store_m256") and f'export("{_cnk}")' in (_pkg_llm_text() or "")
+                        and n_use % 128 == 0 and _cw >= 128):
+                    continue
+                # gen_llm GEMM_CATN: m projections in one launch: rows [b(j-1), bj) of W -> output j (stride bj - b(j-1)); unequal widths
+                # (the last takes the rest) so a wrong bound or stride shows
+                _wrn = Wr.reshape(n_use, -1)
+                _bs = [0] + [_cw * j for j in range(1, _cm)] + [n_use]
+                _decl, _args, _tys, _chk = [], [], [], []
+                for j in range(_cm):
+                    _lo, _hi = _bs[j], _bs[j + 1]
+                    save(f"{tag}_cn{_cm}w{j}", _wrn[_lo:_hi].reshape(-1)); save(f"{tag}_cn{_cm}y{j}", yv[:, _lo:_hi].astype(np.float32))
+                    _tj = ty(_wrn[_lo:_hi].reshape(-1))
+                    _decl.append(f'  %w{j} = check.file.read.npy path("{tag}_cn{_cm}w{j}.npy") : {_tj}\n'
+                                 f'  %e{j} = check.file.read.npy path("{tag}_cn{_cm}y{j}.npy") : tensor<{rows}x{_hi - _lo}xf32>\n'
+                                 f'  %y{j} = check.generate.fill value(7.0) : tensor<{rows}x{_hi - _lo}xf32>\n')
+                    _args.append(f"%w{j}, %y{j}"); _tys.append(f"{_tj}, tensor<{rows}x{_hi - _lo}xf32>")
+                    _chk.append(f"  check.expect.close actual(%y{j}) expected(%e{j}) atol({tol:.3e}) rtol(1.0e-2) nan(different) : tensor<{rows}x{_hi - _lo}xf32>\n")
+                _bd = "".join(f"  %b{j} = check.literal value({_bs[j]}) : index\n" for j in range(1, _cm))
+                cases.append(f"""check.case public @{tag}_cat{_cm} {{
+  %rows = check.literal value({rows}) : index
+  %k = check.literal value({K}) : index
+  %n = check.literal value({n_use}) : index
+{_bd}  %x = check.file.read.npy path("{tag}_x.npy") : tensor<{rows}x{K}xf16>
+  %s = check.file.read.npy path("{tag}_s.npy") : tensor<{rows}x2xf32>
+{"".join(_decl)}  kernel.launch @{_cnk}[%rows, %n](%rows, %k, %n, %x, %s, {", ".join(_args)}, {", ".join(f"%b{j}" for j in range(1, _cm))}) : [index, index](index, index, index, tensor<{rows}x{K}xf16>, tensor<{rows}x2xf32>, {", ".join(_tys)}, {", ".join(["index"] * (_cm - 1))})
+{"".join(_chk)}  check.return
+}}
+""")
+                if f'export("{_cnk}_xh")' in (_pkg_llm_text() or ""):   # GEMM_M256_XT=2: the activations in tile order
+                    save(tag + "_xx", _xt(x16))
+                    cases.append(cases[-1].replace(f"@{tag}_cat{_cm} {{", f"@{tag}_cat{_cm}_xh {{", 1).replace(f'"{tag}_x.npy"', f'"{tag}_xx.npy"', 1).replace(f"@{_cnk}[", f"@{_cnk}_xh[", 1))
+            _xt = lambda a: np.ascontiguousarray(a.reshape(rows // 256, 256, a.shape[1] // 64, 64).transpose(0, 2, 1, 3)).reshape(a.shape)   # row order -> tile order (GEMM_M256_XT)
+            if not swiglu and kern.endswith("_store_m256") and f'export("{kern}_xt")' in (_pkg_llm_text() or ""):
+                # gen_llm GEMM_M256_XT: the same case with its activations in tile order [row tile][K / 64][256][64]
+                save(tag + "_xx", _xt(x16))
+                cases.append(_case.replace(f"@{tag} {{", f"@{tag}_xt {{", 1).replace(f'"{tag}_x.npy"', f'"{tag}_xx.npy"', 1).replace(f"@{kern}[", f"@{kern}_xt[", 1))
+            if not swiglu and kern.endswith("_store_m256") and rows == 512 and K == H and f'export("{kern}_xt")' in (_pkg_llm_text() or ""):
+                # GEMM_M256_XT=2: each per-row producer of the hidden state followed by the GEMM, row order against tile order: bit-identical
+                _inf = np.zeros((rows, 4), np.int32); _inf[:, 1] = np.arange(rows); _inf[:-7, 2] = 1
+                save(tag + "_xi", _inf); save(tag + "_xr", rng.standard_normal((rows, H)).astype(np.float32)); save(tag + "_xy", (3 * rng.standard_normal((rows, H))).astype(np.float32))
+                save(tag + "_xp", rng.uniform(0.5, 2.0, H).astype(np.float32))
+                _tf, _ts, _th, _to, _tw = f"tensor<{rows}x{H}xf32>", f"tensor<{rows}x2xf32>", f"tensor<{rows}x{H}xf16>", f"tensor<{rows}x{n_use}xf32>", f"tensor<{H}xf32>"
+                for _pk in ("g_post_add_norm_rs_live_noh_lv", "g_post_add_norm_rs_live_lv", "g_row_scale_f16_live_lv"):
+                    if f'export("{_pk}_xt")' not in (_pkg_llm_text() or ""):
+                        continue
+                    _b = [f'  %rows = check.literal value({rows}) : index\n  %k = check.literal value({K}) : index\n  %n = check.literal value({n_use}) : index\n',
+                          f'  %info = check.file.read.npy path("{tag}_xi.npy") : tensor<{rows}x4xi32>\n  %yy = check.file.read.npy path("{tag}_xy.npy") : {_tf}\n',
+                          f'  %p = check.file.read.npy path("{tag}_xp.npy") : {_tw}\n', wdecl]
+                    for _v, _sx in (("a", ""), ("b", "_xt")):
+                        _b.append(f'  %x{_v} = check.file.read.npy path("{tag}_xr.npy") : {_tf}\n  %h{_v} = check.generate.fill value(0.0) : {_tf}\n'
+                                  f'  %s{_v} = check.generate.fill value(7.0) : {_ts}\n  %f{_v} = check.generate.fill value(0.0) : {_th}\n  %o{_v} = check.generate.fill value(7.0) : {_to}\n')
+                        _b.append(f"  kernel.launch @{_pk}{_sx}[%rows](%rows, %info, %k, %x{_v}, %s{_v}, %f{_v}) : [index](index, tensor<{rows}x4xi32>, index, {_tf}, {_ts}, {_th})\n" if "row_scale" in _pk else
+                                  f"  kernel.launch @{_pk}{_sx}[%rows](%rows, %info, %yy, %p, %x{_v}, %p, %h{_v}, %s{_v}, %f{_v}) : [index](index, tensor<{rows}x4xi32>, {_tf}, {_tw}, {_tf}, {_tw}, {_tf}, {_ts}, {_th})\n")
+                        _b.append(f"  kernel.launch @{kern}{_sx}[%rows, %n](%rows, %k, %n, %f{_v}, %s{_v}, {wargs}, %o{_v}) : [index, index](index, index, index, {_th}, {_ts}, {wtys}, {_to})\n")
+                    cases.append(f"check.case public @{tag}_{_pk[2:]}_xt {{\n" + "".join(_b) + f"  check.expect.close actual(%ob) expected(%oa) atol(0.0) rtol(0.0) nan(different) : {_to}\n  check.return\n}}\n")
             _f16o11 = swiglu and kern.endswith("_m256") and os.environ.get("GEMM_M256_F16O", "0").lower() not in ("", "0", "false", "no", "off")
             for _f16o_k in ([f"{kern}_f16o_rdna4"] if swiglu and _f16o_on(cfg) else []) + ([f"{kern}_f16o"] if _f16o11 else []):
                     # the gfx12 f16-output swiglu twin (f16o_fuse.py's group): f16 result, scales_out = (1, 1) per live row and (0, 0) per dead
@@ -2739,10 +2951,109 @@ if os.environ.get("GEMM_TESTS", "1") == "1":
   check.return
 }}
 """)
+                    if _f16o_k.endswith("_f16o") and f'export("{_f16o_k}_xt")' in (_pkg_llm_text() or ""):   # GEMM_M256_XT: the result in tile order (padding tiles unchanged)
+                        save(tag + "_ydx", _xt(yd.astype(np.float16)))
+                        cases.append(cases[-1].replace("_f16o {", "_f16o_xt {", 1).replace(f'"{tag}_yd.npy"', f'"{tag}_ydx.npy"', 1).replace(f"@{_f16o_k}[", f"@{_f16o_k}_xt[", 1))
+                        if f'export("{_f16o_k}_xt_xh")' in (_pkg_llm_text() or ""):   # =2: its input in tile order too
+                            save(tag + "_xdx", _xt(x16d))
+                            cases.append(cases[-1].replace("_f16o_xt {", "_f16o_xt_xh {", 1).replace(f'"{tag}_xd.npy"', f'"{tag}_xdx.npy"', 1).replace(f"@{_f16o_k}_xt[", f"@{_f16o_k}_xt_xh[", 1))
             if os.environ.get("KTEST_GEMM_ERR", "0") not in ("", "0"):   # error probe: the case again at 0.3 / 0.1 / 0.03 / 0.01 of its tolerance; the tightest one that passes bounds the error
                 for f in (0.3, 0.1, 0.03, 0.01):
                     cases.append(_case.replace(f"@{tag} {{", f"@{tag}_x{round(f * 100)} {{", 1).replace(f"atol({tol:.3e}) rtol(1.0e-2)", f"atol({tol * f:.3e}) rtol({1.0e-2 * f:.3e})", 1))
                 cases.append(_case.replace(f"@{tag} {{", f"@{tag}_err {{", 1).replace(f"atol({tol:.3e}) rtol(1.0e-2)", "atol(0.0) rtol(0.0)", 1))
+# 3b-mid. choice decode.gemm.mid (gen_gemm_mid.py): the 16- and 32-row Q4_K GEMMs of 9-32 token epochs against the dequantized weights; 64 rows
+# are launched and the rows past M must stay untouched. choice decode.head.mid (gen_head_mid.py): the head's f16 gather and its partials.
+def mid_cases():
+    txt = _pkg_llm_text() or ""
+    names = sorted(set(_re.findall(r'export\("(g_mid_q4_k_(store|swiglu)_m(\d+)_k(\d+)_n(\d+))"\)', txt)))
+    V = cfg["vocab"]
+    q4 = [n for n, t in T.items() if t.tensor_type.name.lower() == "q4_k" and nd(t) == 2 and int(t.shape[1]) >= 512]
+    n_use, rows = 256, 64
+    def part(n, at):
+        r = np.asarray(T[n].data).reshape(int(T[n].shape[1]), -1)[at:at + n_use]
+        return r.view(np.int8), dequantize(np.ascontiguousarray(r), T[n].tensor_type).reshape(n_use, -1)
+    def rows_of(k, skip):   # n_use weight rows of k columns: (bytes, values); a k no tensor has joins the rows of two
+        one = [n for n in q4 if int(T[n].shape[0]) == k]
+        if one:
+            return part(one[min(skip, len(one) - 1)], skip)
+        n = max(q4, key=lambda n: int(T[n].shape[0]) if int(T[n].shape[0]) < k else 0)
+        got = [part(n, j * n_use) for j in range(-(-k // int(T[n].shape[0])))]
+        return np.concatenate([g[0] for g in got], 1)[:, :k // 256 * 144], np.concatenate([g[1] for g in got], 1)[:, :k]
+    for nm, mode, M, K, N in names:
+        M, K, N = int(M), int(K), int(N)
+        ys = -(-V // 128) * 128 if K == H and N == V else n_use   # the head's kernel writes the logits buffer's row stride
+        r = np.random.default_rng(K + N + M)
+        Wr, W = rows_of(K, 0); Wr = np.ascontiguousarray(Wr).reshape(-1)
+        x16 = r.standard_normal((rows, K)).astype(np.float16); inv = r.uniform(0.25, 2.0, rows).astype(np.float32)
+        yv = (x16.astype(np.float64) @ W.astype(np.float64).T) * inv[:, None]
+        tag = "mid_" + nm[len("g_mid_q4_k_"):]
+        save(tag + "_x", x16); save(tag + "_s", np.stack([np.ones(rows, np.float32), inv], 1)); save(tag + "_w", Wr)
+        wd, wa, wt = f'  %w = check.file.read.npy path("{tag}_w.npy") : {ty(Wr)}\n', "%w", ty(Wr)
+        if mode == "swiglu":
+            Ur, U = rows_of(K, 1); Ur = np.ascontiguousarray(Ur).reshape(-1); save(tag + "_u", Ur)
+            yv = ffn_act(yv) * ((x16.astype(np.float64) @ U.astype(np.float64).T) * inv[:, None])
+            wd += f'  %u = check.file.read.npy path("{tag}_u.npy") : {ty(Ur)}\n'; wa += ", %u"; wt += ", " + ty(Ur)
+        e = np.full((rows, ys), 7.0, np.float32); e[:M, :n_use] = yv[:M]; save(tag + "_y", e)
+        tol = 3.0e-2 * float(np.abs(yv).std() + 1e-6); YT = f"tensor<{rows}x{ys}xf32>"
+        yield f"""check.case public @{tag} {{
+  %rows = check.literal value({rows}) : index
+  %k = check.literal value({K}) : index
+  %n = check.literal value({n_use}) : index
+  %x = check.file.read.npy path("{tag}_x.npy") : tensor<{rows}x{K}xf16>
+  %s = check.file.read.npy path("{tag}_s.npy") : tensor<{rows}x2xf32>
+{wd}  %e = check.file.read.npy path("{tag}_y.npy") : {YT}
+  %y = check.generate.fill value(7.0) : {YT}
+  kernel.launch @{nm}[%rows, %n](%rows, %k, %n, %x, %s, {wa}, %y) : [index, index](index, index, index, tensor<{rows}x{K}xf16>, tensor<{rows}x2xf32>, {wt}, {YT})
+  check.expect.close actual(%y) expected(%e) atol({tol:.3e}) rtol(1.0e-2) nan(different) : {YT}
+  check.return
+}}
+"""
+    if 'export("g_head_gather16")' not in txt:
+        return
+    # 16 spans of 1-3 tokens packed in reverse packet order; span 3 is not selected, spans 14 and 15 are not in the packet (count 14)
+    r = np.random.default_rng(16); S, CH = 16, -(-V // 128)
+    ln = r.integers(1, 4, S); ln[S - 1] = 1; inp = np.zeros(S, int); at = 0
+    for j in range(S - 1, -1, -1):
+        inp[j] = at; at += ln[j]
+    tk = int(at); meta = np.zeros(4 + 9 * S, np.int32); meta[0] = 14
+    for j in range(S):
+        meta[4 + 9 * j:13 + 9 * j] = [ln[j], 0, 0, 0, inp[j], 0, int(j != 3), 0, 0]
+    x = (r.standard_normal((tk, H)) * 10.0 ** r.integers(-2, 6, (tk, 1))).astype(np.float32)
+    live = np.array([j < 14 and j != 3 for j in range(S)])
+    h, sc = np.zeros((S, H), np.float16), np.zeros((S, 2), np.float32)
+    for j in np.nonzero(live)[0]:
+        v = x[inp[j] + ln[j] - 1]; e2 = min(max(int(np.floor(np.log2(np.abs(v).max()))) - 13, 0), 100)
+        sc[j] = (2.0 ** -e2, 2.0 ** e2); h[j] = (v * np.float32(2.0 ** -e2)).astype(np.float16)
+    lg = r.standard_normal((S, CH * 128)).astype(np.float32)
+    lg[1, 5] = lg[1, 100] = 50.0; lg[2, V - 1] = 60.0   # a tie inside a chunk (the lowest row wins) and the last row of the vocabulary
+    el = lg.copy(); el[live, V:] = np.float32(-3.0e38)
+    pt = np.full((S, CH, 2), 9, np.int32); c = el.reshape(S, CH, 128)
+    pt[live, :, 0] = c.max(2)[live].view(np.int32); pt[live, :, 1] = (c.argmax(2) + np.arange(CH) * 128)[live]
+    for n_, a_ in (("meta", meta), ("x", x), ("h", h), ("sc", sc), ("lg", lg), ("el", el), ("pt", pt)):
+        save("hmid_" + n_, a_)
+    rd = lambda v, f, a_: f'  %{v} = check.file.read.npy path("hmid_{f}.npy") : {ty(a_)}\n'
+    yield f"""check.case public @head_gather16 {{
+  %rows = check.literal value({S}) : index
+  %t = check.literal value({tk}) : index
+{rd("m", "meta", meta)}{rd("x", "x", x)}{rd("eh", "h", h)}{rd("es", "sc", sc)}  %s = check.generate.fill value(7.0) : {ty(sc)}
+  %h = check.generate.fill value(7.0) : {ty(h)}
+  kernel.launch @g_head_gather16[%rows](%rows, %rows, %t, %m, %x, %s, %h) : [index](index, index, index, {ty(meta)}, {ty(x)}, {ty(sc)}, {ty(h)})
+  check.expect.close actual(%h) expected(%eh) atol(0.0) rtol(1.0e-3) nan(different) : {ty(h)}
+  check.expect.close actual(%s) expected(%es) atol(0.0) rtol(0.0) nan(different) : {ty(sc)}
+  check.return
+}}
+"""
+    yield f"""check.case public @head_part {{
+  %rows = check.literal value({S}) : index
+{rd("m", "meta", meta)}{rd("lg", "lg", lg)}{rd("el", "el", el)}{rd("ep", "pt", pt)}  %p = check.generate.fill value(9) : {ty(pt)}
+  kernel.launch @g_head_part[%rows](%rows, %m, %lg, %p) : [index](index, {ty(meta)}, {ty(lg)}, {ty(pt)})
+  check.expect.equal actual(%p) expected(%ep) : {ty(pt)}
+  check.expect.close actual(%lg) expected(%el) atol(0.0) rtol(0.0) nan(different) : {ty(lg)}
+  check.return
+}}
+"""
+if os.environ.get("GEMM_TESTS", "1") == "1":
+    cases += list(mid_cases())
 # 3b-mixed. choice prefill.gemm.m256_mixed (gfx11): the mixed-format f16-output swiglu m256 kernel of a layer whose ffn_gate and
 # ffn_up differ in format (gen_gemm.gemm_big256 fmt2 + f16out_m256): f16 result, scales_out (1, 1) per live row, (0, 0) per dead row
 if os.environ.get("GEMM_TESTS", "1") == "1" and os.environ.get("GEMM_M256_MIXED_F16O", "0").lower() not in ("", "0", "false", "no", "off"):
@@ -5975,6 +6286,46 @@ def mv_cover_case(kern, m, crng):
 """
 
 
+MVW_NAME = re.compile(r"^g_mv_(?P<fmt>[a-z0-9]+(?:_[a-z0-9]+)??)_k(?P<K>\d+)_w(?P<W>\d+)p(?P<p>\d+)_t(?P<tg>\d+)_q8(?:_r(?P<R>\d+))?$")
+_wgrp = {}
+for _k in sorted(pkg_launched() - cases_launched()):
+    _m = MVW_NAME.match(_k)
+    if _m:
+        _wgrp.setdefault((_m["fmt"], int(_m["K"]), int(_m["W"]), int(_m["tg"])), {})[int(_m["p"])] = _k
+_wrng = np.random.default_rng(29)
+for (_f, _K, _W, _tg), _parts in sorted(_wgrp.items()):
+    # choice decode.mv.wide_q8: g_quant_q8 of the whole row, then every K-slice kernel g_mv_<fmt>_k<K>_w<W>p<p>_t<tg>_q8[_r<R>]
+    # in launch order (the first stores, acc 0; the rest accumulate, acc 1) into one y = the int8 reference of the whole row
+    _pick = next(((s, nm) for s, _l in cover_sources() for nm, t_ in s["T"].items() if nm.endswith(".weight") and nd(t_) == 2
+                  and t_.tensor_type.name.lower() == _f and int(t_.shape[0]) == _W), None)
+    if _pick is None or sorted(_parts) != list(range(_W // _K)):
+        print(f"coverage: no {_f} tensor with K={_W} (or a missing slice) for {sorted(_parts.values())}")
+        continue
+    _s, _nm = _pick
+    _n = int(_s["T"][_nm].shape[1]); _tag = f"covw_{_f}_w{_W}_t{_tg}"
+    _x = _wrng.standard_normal((_tg, _W)).astype(np.float32)
+    _y = q8_ref(_x).astype(np.float64) @ _s["deq"](_nm).astype(np.float64).T
+    save(_tag + "_x", _x); save(_tag + "_w", _s["raw"](_nm)); save(_tag + "_e", _y.astype(np.float32))
+    _wt = ty(_s["raw"](_nm)); _xt = f"tensor<{_tg}x{2 * _W}xi8>"; _yt = f"tensor<{_tg}x{_n}xf32>"
+    _l = "".join(f"  kernel.launch @{_parts[p]}[%n, %t](%n, %t, %a{min(p, 1)}, %xq, %w, %y) : [index, index](index, index, i32, {_xt}, {_wt}, {_yt})\n"
+                 for p in sorted(_parts))
+    cases.append(f"""check.case public @{_tag} {{
+  %n = check.literal value({_n}) : index
+  %t = check.literal value({_tg}) : index
+  %k = check.literal value({_W}) : index
+  %a0 = check.literal value(0) : i32
+  %a1 = check.literal value(1) : i32
+  %x = check.file.read.npy path("{_tag}_x.npy") : tensor<{_tg}x{_W}xf32>
+  %w = check.file.read.npy path("{_tag}_w.npy") : {_wt}
+  %e = check.file.read.npy path("{_tag}_e.npy") : {_yt}
+  %xq = check.generate.fill value(0) : {_xt}
+  %y = check.generate.fill value(0.0) : {_yt}
+  kernel.launch @g_quant_q8[%t, %k](%t, %k, %x, %xq) : [index, index](index, index, tensor<{_tg}x{_W}xf32>, {_xt})
+{_l}  check.expect.close actual(%y) expected(%e) atol(2.0e-3) rtol(2.0e-3) nan(different) : {_yt}
+  check.return
+}}
+""")
+
 if True:   # coverage: a case for every kernel the package launches
     _crng = np.random.default_rng(11)
     for _k in sorted(pkg_launched() - cases_launched()):
@@ -6028,6 +6379,8 @@ if True:   # coverage: a case for every kernel the package launches
 """)
     import ktest_spec  # noqa: E402  speculative-decoding bookkeeping (token info, spec rows / acceptance, the MTP drafter's kernels)
     cases += ktest_spec.cases(_pkg_llm_text(), save, np.random.default_rng(13), KS, _PKG_PROPOSAL_COUNTS)
+    import ktest_tree  # noqa: E402  tree drafts (choice draft.propose.tree): the tree, its paths, the walk and the move of the accepted path
+    cases += ktest_tree.cases(_pkg_llm_text(), save, np.random.default_rng(14), KS, _PKG_PROPOSAL_COUNTS)
     _todo = pkg_launched() - cases_launched()
     _brng = np.random.default_rng(17)
     import ktest_more  # noqa: E402  norms, MoE router / combine / inputs, the Gemma 4 assistant's kernels, read off the package's kernels
