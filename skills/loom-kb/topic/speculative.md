@@ -4,9 +4,8 @@
 
 - Using it (port.sh / build.py)
 - Drafters
-- How a step runs (native contract: hrx-loom 0.1.0 text service, `draft_depth` 1-7)
-- Tree drafts (DFlash-2)
 - How a step runs (native contract: hrx-loom text service)
+- Tree drafts (DFlash-2)
 - Draft depth above 7, and adaptive depth (DFlash)
 - Recurrent layers other than gated delta-net (kits)
 - Target-specific details DFlash handles
