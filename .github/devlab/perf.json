@@ -1,6 +1,6 @@
 {
- "_comment": "g15 R9700: KL gate calibration, llama.cpp's five settings on the complete f32 reference (6 shards). KL tooling includes PR #2371 (not merged).",
- "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@3ab686ad6656da13b3b3381c6cd857902c46182d",
+ "_comment": "g15 R9700: KL scores of the staged batch 3 package and of the live card against the f32 reference (documents; the short set is not ready). KL tooling includes PR #2371 (not merged); the BOS was set in the shards by hand.",
+ "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@7f124a0f9e6d3ee4facb1d945b23efe1d7a8010b",
  "kit": "glimmer",
  "llamacpp": "b1414",
  "runner": "r9700",
@@ -8,78 +8,43 @@
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
  "jobs": [
   {
-   "name": "r9cal-llama",
-   "prompts_2k": 2,
-   "env": {
-    "KL_LLAMA_ARGS": ""
-   },
+   "name": "r9ver-live",
    "variants": [
     {
      "name": "card"
     }
    ],
+   "bundle": {
+    "run": "46554793632"
+   },
+   "env": {
+    "KL_MEMORY_BYTES": "34000000000"
+   },
    "steps": [
-    "klllama:llama"
+    "kl:card:prefill",
+    "kl:card:decode"
    ]
   },
   {
-   "name": "r9cal-llnofa",
-   "prompts_2k": 2,
-   "env": {
-    "KL_LLAMA_ARGS": "-fa off"
-   },
+   "name": "r9ver-b3",
    "variants": [
     {
      "name": "card"
-    }
-   ],
-   "steps": [
-    "klllama:llnofa"
-   ]
-  },
-  {
-   "name": "r9cal-llub128",
-   "prompts_2k": 2,
-   "env": {
-    "KL_LLAMA_ARGS": "-ub 128"
-   },
-   "variants": [
+    },
     {
-     "name": "card"
+     "name": "b3",
+     "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@1a0b524d783e47bdd71b1284c7a2dceb45f19cfb"
     }
    ],
-   "steps": [
-    "klllama:llub128"
-   ]
-  },
-  {
-   "name": "r9cal-llub2048",
-   "prompts_2k": 2,
-   "env": {
-    "KL_LLAMA_ARGS": "-ub 2048 -b 2048"
+   "bundle": {
+    "run": "46554793632"
    },
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "klllama:llub2048"
-   ]
-  },
-  {
-   "name": "r9cal-llub8",
-   "prompts_2k": 2,
    "env": {
-    "KL_LLAMA_ARGS": "-ub 8"
+    "KL_MEMORY_BYTES": "34000000000"
    },
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
    "steps": [
-    "klllama:llub8"
+    "kl:b3:prefill",
+    "kl:b3:decode"
    ]
   }
  ]
