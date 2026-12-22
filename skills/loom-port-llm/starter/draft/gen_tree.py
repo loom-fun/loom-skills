@@ -22,6 +22,7 @@ import re
 TREE_FLAG = 1 << 23
 WIDTH = 8           # span tokens (anchor + depth 7): a path is up to 7 nibbles
 TOP = int(os.environ.get("SPEC_TREE_TOP", "4"))   # candidates queued per expanded node
+assert 1 <= TOP <= 16, "SPEC_TREE_TOP: 1 to 16, the selector's candidates per position"
 LIMIT = 32          # most epoch tokens of a tree: the verifier's shape is then at most 32 (its attention becomes the flash tile at 64)
 
 
