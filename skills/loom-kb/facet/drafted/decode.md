@@ -33,3 +33,23 @@
   (sitofp, x scale, minimum x code sum, subtract, x activation scale) per token and weight. Every product mixes a
   per-row with a per-token factor, so nothing is shared across rows without reassociating (which changes rounding
   in every int8 kernel, the 1-token decode included).
+
+## A drafted step past 1K context: the attention grows, the weights do not (Muse-Glimmer 1.5, DFlash-2, 2 KV heads)
+
+- **Profile the drafted step at 2K, not only on a short prompt.** At 2.1K context the Strix Halo step was 105 ms against 87.5 at 0.3K: target
+  attention 218 us per layer (35 short), partial combine 23 us (5 short), drafter attention 906 us per layer (136 short).
+- **A sliding-window drafter's attention in splits** (`draft.dflash.split_window`): the per-token kernel reloads every key for each query head
+  and block token. One workgroup per (KV head, split) that scores 8 tokens against each key took 141 us instead of 871 at a full 2048-key
+  window. Allocate its partials for matvec epochs only: sized for a 512-span cohort they were 6 GB and the R9700 package did not load.
+
+## No gain in the 8-row drafted step (Muse-Glimmer 1.5 UD-Q4_K_XL, DFlash-2 at depth 7, hrx-loom 0.3.0)
+
+- **RMSNorm and activation quantization in one launch**: 11.0 us against 6.3 + 3.0 on Strix Halo; decode 37.9 -> 37.6 tok/s.
+- **Reading the next projection's weights into the last-level cache during the attention** (`command.concurrent`): the projection gained 9 us
+  (R9700) and 28 us (Strix Halo), the read cost 24 and 70: decode -1.2 and -1.1 %.
+- **Several key splits per attention workgroup**: a tie on both GPUs at ~400 keys (24 us per layer on the R9700, 44 on Strix Halo); the arithmetic
+  limits this attention there, not the number of workgroups.
+- **Proposal candidates from a low-rank copy of the output head** (basis from the target's hidden states, exact logits for the 512-1024 best rows).
+  The pass fell from 3.65 to 0.42 ms at rank 512, but tokens per step fell with it: over 23 prompts -0.5 % at rank 2048, -2.9 % at 1536,
+  -4.3 % at 1024. Rank 2048 netted about +2.3 % on Strix Halo and needs a 247 MB file. Offline recall on the target's states (100 % top-1 at
+  rank 512) did not predict it: measure on the drafter's states. A basis fitted to those was not tried.

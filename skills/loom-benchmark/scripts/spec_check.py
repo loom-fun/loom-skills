@@ -122,7 +122,10 @@ def long_set(model, context):
 
 
 def invalid_text(r):
-    """An invalid character in a record's text (docstring above): its position, or None."""
+    """An invalid character in a record's text (docstring above): its position, or None. A reply cut at its token limit without any text or
+    tool call is invalid at 0: its tokens went to a header or a call that the reply parser withholds."""
+    if r.get("finish") == "length" and (r.get("n") or 0) >= 16 and not (r.get("reasoning") or r.get("content") or r.get("calls")):
+        return 0
     reasoning, content = r.get("reasoning") or "", r.get("content") or ""
     text = reasoning + content
     k = text.find("\ufffd")
@@ -275,6 +278,9 @@ def near_tie_divergence(x, y, pkg, llama):
     if k >= min(len(t1), len(t2)):
         return False, f"one completion is a prefix of the other at token {k} (not a near-tie)"
     g = llama_greedy(llama, P.ids(prompt) + t1[:k], 1, P, n_probs=10)[0]
+    if not g.get("completion_probabilities"):   # no log-probs, no verdict: a failure, not a crash
+        return False, (f"llama.cpp gave no log-probs at token {k}: {P.tok.decode(t1[max(0, k - 8):k])!r} then {P.tok.decode(t1[k:k + 1])!r} vs "
+                       f"{P.tok.decode(t2[k:k + 1])!r}; its reply: {json.dumps({f: v for f, v in g.items() if f != 'generation_settings' and f != 'prompt'})[:600]}")
     top = {t["id"]: t["logprob"] for t in g["completion_probabilities"][0]["top_logprobs"]}
     ok = near_tie_at(llama, P.ids(prompt) + t1[:k], top, t1[k], t2[k], P)
     gap = abs(top[t1[k]] - top[t2[k]]) if t1[k] in top and t2[k] in top else None
@@ -294,7 +300,8 @@ def compare(a_path, b_path, metrics=None, pkg=None, llama=None):
         kx, ky = invalid_text(x), invalid_text(y)
         if ky is not None and (kx is None or x.get("long")):
             t = (y.get("reasoning") or "") + (y.get("content") or "")
-            print(f"INVALID request {y['i']}: the drafted reply has a token that is no text at char {ky}: {t[max(0, ky - 40):ky + 20]!r} (target: {'also' if kx is not None else 'clean'})")
+            what = f"has a token that is no text at char {ky}: {t[max(0, ky - 40):ky + 20]!r}" if t else f"is empty ({y['n']} tokens, no text, no tool call)"
+            print(f"INVALID request {y['i']}: the drafted reply {what} (target: {'also' if kx is not None else 'clean'})")
             bad += 1
             continue
         same = all(x[k] == y[k] for k in ("content", "reasoning", "calls", "n"))
