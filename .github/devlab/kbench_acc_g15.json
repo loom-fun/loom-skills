@@ -2,8 +2,40 @@
  "repeats": 1,
  "suites": [
   {
-   "suite": "acc7",
-   "runner": "strix",
+   "suite": "racc4",
+   "runner": "r9700",
+   "dir": "acc_g15",
+   "gen": "acc_g15/gen.py",
+   "files": [],
+   "config": [],
+   "args": [],
+   "repeats": 1,
+   "gen_variants": [
+    "gate:x+w256,up:x+w256",
+    "q:x+w256,g:x+w256",
+    "down:x+w256",
+    "o:x+w256"
+   ]
+  },
+  {
+   "suite": "racc6",
+   "runner": "r9700",
+   "dir": "acc_g15",
+   "gen": "acc_g15/gen.py",
+   "files": [],
+   "config": [],
+   "args": [],
+   "repeats": 1,
+   "gen_variants": [
+    "*:a256e16+x",
+    "*:a256d32+x",
+    "gate:a256e16+w256,up:a256e16+w256,q:a256e16+w256,g:a256e16+w256",
+    "*:a128d16+x"
+   ]
+  },
+  {
+   "suite": "racc7",
+   "runner": "r9700",
    "dir": "acc_g15",
    "gen": "acc_g15/gen.py",
    "files": [],
@@ -14,22 +46,6 @@
     "*:a256t8+x",
     "*:a256t16+x",
     "*:a256t8+w256"
-   ]
-  },
-  {
-   "suite": "acc8",
-   "runner": "strix",
-   "dir": "acc_g15",
-   "gen": "acc_g15/gen.py",
-   "files": [],
-   "config": [],
-   "args": [],
-   "repeats": 1,
-   "gen_variants": [
-    "gate:a256t8+w256,up:a256t8+w256",
-    "gate:a256t8+w256,up:a256t8+w256,q:a256t8+w256,g:a256t8+w256",
-    "gate:a256t8+w256,up:a256t8+w256,q:a256t8+w256,g:a256t8+w256,down:a256t8+w256",
-    "*:a128t8+x"
    ]
   }
  ]
