@@ -11,7 +11,7 @@ full log-softmax rows (uint16 in a 16-nat window under the max: ~2.4e-4 nat step
 which can only under-count the full KL (grouping never raises a divergence); `score` reports the reference's mass outside
 the K ids so the bucket's share is visible.
 
-  kl_ref.py pack BASE.bin OUT.npz [--k 128]                  llama-perplexity base file -> reference npz
+  kl_ref.py pack BASE.bin OUT.npz --kind K --gguf MODEL [--k 128]   llama-perplexity base file -> reference npz
   kl_ref.py merge OUT.npz SHARD.npz ...                      shards -> one reference / candidate (chunks renumbered in order)
   kl_ref.py loom-input REF.npz OUT.bin [--stride S]          kl_dump's input (S: every S-th scored position of each chunk)
   kl_ref.py cand-loom REF.npz IN.bin DUMP.bin OUT.npz        kl_dump's output -> candidate npz
@@ -65,15 +65,25 @@ def read_base(path):
 
 
 def gguf_bos(path):
-    """The BOS token id the model's tokenizer puts in front of a prompt (tokenizer.ggml.add_bos_token true), else None."""
+    """(tokenizer.ggml.bos_token_id, tokenizer.ggml.add_bos_token) of a GGUF, None for a missing key."""
     from gguf import GGUFReader
     f = GGUFReader(path).fields
-    add, bos = f.get("tokenizer.ggml.add_bos_token"), f.get("tokenizer.ggml.bos_token_id")
-    return int(bos.contents()) if add is not None and add.contents() and bos is not None else None
+    bos, add = f.get("tokenizer.ggml.bos_token_id"), f.get("tokenizer.ggml.add_bos_token")
+    return (int(bos.contents()) if bos is not None else None), (bool(add.contents()) if add is not None else None)
+
+
+def added_bos(tokens, gguf):
+    """The BOS llama-perplexity put in front of the text, or None: its file's first token is that BOS exactly when it added one (llama.cpp's
+    default for a GGUF without add_bos_token depends on the tokenizer, so the file decides; a GGUF that says otherwise stops the pack)."""
+    bos, add = gguf_bos(gguf)
+    has = bos is not None and int(tokens[0, 0]) == bos
+    if add is not None and add != has:
+        raise SystemExit(f"pack: {gguf} has add_bos_token {add}, but the text's first token is {int(tokens[0, 0])} (BOS id {bos})")
+    return bos if has else None
 
 
 def eval_tokens(tokens, bos):
-    """The tokens llama-perplexity evaluated: with a BOS (gguf_bos) it puts it at position 0 of every chunk, while its file keeps the text's own
+    """The tokens llama-perplexity evaluated: with a BOS (added_bos) it puts it at position 0 of every chunk, while its file keeps the text's own
     token there (only chunk 0 of a text starts with BOS). An engine fed the file's tokens would run the other chunks on another first token."""
     if bos is None:
         return tokens
@@ -96,7 +106,8 @@ def renorm(lp):
 
 def pack(a):
     n_ctx, n_vocab, n_chunk, tokens, rows = read_base(a.base)
-    tokens = eval_tokens(tokens, gguf_bos(a.gguf) if a.gguf else None)
+    bos = added_bos(tokens, a.gguf)
+    tokens = eval_tokens(tokens, bos)
     first = n_ctx // 2
     K = a.k
     ids, lps, chunk, pos, lpn = [], [], [], [], []
@@ -113,7 +124,7 @@ def pack(a):
         print(f"pack: chunk {c + 1}/{n_chunk}", file=sys.stderr, flush=True)
     np.savez_compressed(a.out, n_ctx=n_ctx, first=first, n_vocab=n_vocab, tokens=tokens, ids=np.concatenate(ids),
                         lp=np.concatenate(lps), chunk=np.concatenate(chunk), pos=np.concatenate(pos), lp_next=np.concatenate(lpn),
-                        kind=np.array(a.kind))
+                        kind=np.array(a.kind), **({} if bos is None else {"bos": np.int32(bos)}))
     r = np.load(a.out)
     rest = 1 - np.exp(r["lp"].astype(np.float64)).sum(1)
     print(f"pack: {len(r['pos'])} positions, K {K}; mass outside the top K: mean {rest.mean():.2e}, p99 {np.quantile(rest, .99):.2e}, max {rest.max():.2e}")
@@ -134,7 +145,7 @@ def merge(a):
     print(f"merge: {len(a.parts)} parts, {len(np.unique(out['chunk']))} chunks, {len(out['pos'])} positions")
 
 
-SCALARS = ("n_ctx", "first", "n_vocab", "kind", "ref_id")
+SCALARS = ("n_ctx", "first", "n_vocab", "kind", "bos", "ref_id")
 
 
 def merge_parts(paths, drop=()):
@@ -161,8 +172,11 @@ def merge_parts(paths, drop=()):
 
 def ref_id(r):
     """The identity of a reference's scored positions and token ids: a candidate carries it, so it is only ever scored
-    against the reference whose ids it was dumped at."""
+    against the reference whose ids it was dumped at. The BOS a reference puts at position 0 of its chunks counts too: scores made against
+    a reference without it ran on other tokens."""
     h = hashlib.sha256()
+    if "bos" in r:
+        h.update(b"bos" + np.int32(r["bos"]).tobytes())
     for k in ("chunk", "pos", "ids"):
         h.update(np.ascontiguousarray(r[k], dtype=np.int32).tobytes())
     return h.hexdigest()[:16]
@@ -496,7 +510,7 @@ def main(argv=None):
     sp = ap.add_subparsers(dest="cmd", required=True)
     p = sp.add_parser("pack"); p.add_argument("base"); p.add_argument("out"); p.add_argument("--k", type=int, default=128)
     p.add_argument("--kind", required=True, choices=("f32-cpu", "llama-gpu"))
-    p.add_argument("--gguf", help="the model: its BOS goes to position 0 of every chunk when its tokenizer adds one, as llama-perplexity evaluates it")
+    p.add_argument("--gguf", required=True, help="the model: its BOS goes to position 0 of every chunk when its tokenizer adds one, as llama-perplexity evaluates it")
     p = sp.add_parser("merge"); p.add_argument("out"); p.add_argument("parts", nargs="+"); p.add_argument("--refs", nargs="+")
     p = sp.add_parser("loom-input"); p.add_argument("ref"); p.add_argument("out"); p.add_argument("--stride", type=int, default=1)
     p = sp.add_parser("cand-loom"); p.add_argument("ref"); p.add_argument("inp"); p.add_argument("dump"); p.add_argument("out")

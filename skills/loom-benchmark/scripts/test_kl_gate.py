@@ -191,20 +191,35 @@ def base_file(path, tokens, n_vocab):
         f.write(b"_logits_" + np.array([n_ctx, n_vocab, n_chunk], np.int32).tobytes() + tokens.astype(np.int32).tobytes() + rows.tobytes())
 
 
-tok = rng.integers(1, 40, (3, 16)).astype(np.int32)
-tok[0, 0] = 7   # the text starts with BOS (id 7); chunks 1 and 2 start with a word
-tok[1:, 0] = 9
-base = os.path.join(d, "base.bin")
-base_file(base, tok, 40)
-gguf_bos, kl_ref.gguf_bos = kl_ref.gguf_bos, lambda path: 7 if path == "bos.gguf" else None
-packed = {}
-for g in ("bos.gguf", "nobos.gguf"):
-    packed[g] = os.path.join(d, g + ".npz")
-    kl_ref.main(["pack", base, packed[g], "--k", "8", "--kind", "f32-cpu", "--gguf", g])
-t = np.load(packed["bos.gguf"])["tokens"]
+def packed(name, tok, gguf_keys):
+    """the reference packed from a base file of tokens tok, for a GGUF with (bos id, add_bos_token) = gguf_keys; None when pack refuses"""
+    base, out = os.path.join(d, name + ".bin"), os.path.join(d, name + ".npz")
+    base_file(base, tok, 40)
+    kl_ref.gguf_bos = lambda path: gguf_keys
+    try:
+        kl_ref.main(["pack", base, out, "--k", "8", "--kind", "f32-cpu", "--gguf", name])
+    except SystemExit:
+        return None
+    return out
+
+
+gguf_bos = kl_ref.gguf_bos
+tok = rng.integers(10, 40, (3, 16)).astype(np.int32)
+state = rng.bit_generator.state
+plain = packed("plain", tok, (7, False))
+tok_bos = tok.copy()
+tok_bos[0, 0] = 7   # llama-perplexity's file for a model that adds BOS (id 7): only the text's first chunk shows it
+rng.bit_generator.state = state   # the same distributions
+withbos = packed("withbos", tok_bos, (7, True))
+t = np.load(withbos)["tokens"]
 check("reference of a BOS model: BOS at position 0 of every chunk, the text elsewhere", (t[:, 0].tolist(), np.array_equal(t[:, 1:], tok[:, 1:])), ([7, 7, 7], True))
-check("reference of a model without BOS: the file's tokens", np.array_equal(np.load(packed["nobos.gguf"])["tokens"], tok), True)
-kl_ref.main(["cand-llama", packed["bos.gguf"], base, os.path.join(d, "lc.npz")])
+check("reference of a model without BOS: the file's tokens", np.array_equal(np.load(plain)["tokens"], tok), True)
+check("a GGUF without add_bos_token: the file's first token decides", np.load(packed("nokey", tok_bos, (7, None)))["tokens"][:, 0].tolist(), [7, 7, 7])
+check("a GGUF that contradicts the file is refused", (packed("no1", tok, (7, True)), packed("no2", tok_bos, (7, False))), (None, None))
+ids = [kl_ref.ref_id(kl_ref.merge_parts([f])) for f in (plain, withbos)]
+check("scores of a reference without the BOS are not accepted against the one with it",
+      (np.array_equal(np.load(plain)["ids"], np.load(withbos)["ids"]), ids[0] != ids[1]), (True, True))
+kl_ref.main(["cand-llama", withbos, os.path.join(d, "withbos.bin"), os.path.join(d, "lc.npz")])
 check("another llama.cpp run of the same text scores against it", len(np.load(os.path.join(d, "lc.npz"))["pos"]), 3 * 7)
 kl_ref.gguf_bos = gguf_bos
 print("all ok" if not bad else f"{bad} failed")
