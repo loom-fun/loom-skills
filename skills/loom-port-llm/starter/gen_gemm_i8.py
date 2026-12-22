@@ -300,7 +300,7 @@ def gemm(mode, prefix="g", kb=256, rf=2, cf=None, pad=16, meta="@g_k_metadata", 
     NB = 256 // kb                        # flushes per K step
     assert slots in (0, 16) and (not slots or (kb == 256 and lv == 1))
     KX = 256 + slots                      # codes per superblock and row
-    PX = KX + pad
+    PX = 256 + pad if not slots else KX + pad - 16   # LDS pitch: 272 B with or without the extra columns (288 costs 20 %: bank conflicts of the fragment reads)
     name = f"{prefix}_gemm_q4_k_{mode}_m256_i8k{kb}{'s' if slots else ''}_rdna4"
     ws = ["w", "w2"][:NW]
     accs = [f"{wi}r{r}c{c}" for wi in range(NW) for r in range(RF) for c in range(CF)]

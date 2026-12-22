@@ -9,14 +9,16 @@
    "gen_variants": [
     "base",
     "p256",
-    "p128",
-    "s16"
+    "s16",
+    "s16p32",
+    "s16p80"
    ],
    "files": [
     "bench.loom",
     "bench_p256.loom",
-    "bench_p128.loom",
-    "bench_s16.loom"
+    "bench_s16.loom",
+    "bench_s16p32.loom",
+    "bench_s16p80.loom"
    ],
    "tests": [
     "test.loom"

@@ -13,7 +13,7 @@ import gen_gemm_i8 as I
 F.ROOT = ROOT
 SHAPES = [("swiglu", 6656, 19968), ("store", 19968, 6656), ("store", 6656, 4096)]
 ROWS = 1024
-VAR = {"p256": {}, "p128": dict(kb=128), "s16": dict(slots=16), "lv0": dict(lv=0), "nolate": dict(late=False), "lv2": dict(lv=2), "lv3": dict(lv=3), "nodec": dict(abl="nodec"), "nobar": dict(abl="nobar")}
+VAR = {"p256": {}, "p128": dict(kb=128), "s16": dict(slots=16), "s16p32": dict(slots=16, pad=32), "s16p80": dict(slots=16, pad=80), "lv0": dict(lv=0), "nolate": dict(late=False), "lv2": dict(lv=2), "lv3": dict(lv=3), "nodec": dict(abl="nodec"), "nobar": dict(abl="nobar")}
 TESTED = ["p256", "p128", "s16"]
 
 
