@@ -90,6 +90,17 @@
     "decode.mv.q8_pair_wg": 1024
    },
    "evidence": "Strix Halo, the small attention projections of the 8-token verify (k + v paired in one launch, 4 rows per workgroup for pairs and the output projection) on top of decode.mv.wide_q8, each variant served alone, interleaved x3: decode 36.53 -> 37.53 tok/s, decode at 2K context 36.15 -> 36.98 (DevLab run 50937575251); against the live card 35.85 -> 37.46 and 35.6 -> 36.98 (run 50944265312). 4 streams 56.15 vs 56.2, prefill unchanged, kernel tests 85/85, 7 of 7 greedy texts identical (same run). 2048 or 4096 workgroups: a tie or slower. An ab:N comparison (several models on one server) had shown a tie; the step itself is serial (HAL timeline, run 50939406481: 91.32 -> 89.48 ms)."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "draft.propose.tree": true
+   },
+   "evidence": "Strix Halo, the 8-token span as the most likely tree of the DFlash-2 selector's candidates against the best chain, same job, perf x3 interleaved: decode 38.06 -> 43.96 tok/s, decode at 2K context (prompts 1-2) 39.2 -> 40.1; ms per step unchanged; spec gate PASS (DevLab run 50955414804). The gain depends on the text: tokens per step over 7 prompts of 400 tokens +2 to +16 %, 3.45 -> 3.74 together (+8 %), all 7 texts identical to the chain build's (same run); little on text the chain already predicts."
   }
  ]
 }

@@ -9125,6 +9125,11 @@ if __name__ == "__main__":
         print("xpad launches:", _nxp, "kernels:", len(_kxp))
     if gen_draft.enabled() and gen_draft.DRAFT.get("kind") == "mtp" and gen_draft.MTP_CONF and os.environ.get("MTP_CONF_DEAD", "1") != "0":   # choice draft.mtp.conf_stop
         text = gen_draft.dead_route_skip(text)
+    import gen_tree   # choice draft.propose.tree (SPEC_TREE): DFlash2 drafts the most likely tree of candidates instead of one chain
+    if gen_tree.on():
+        assert gen_draft.enabled() and gen_draft.DRAFT.get("kind") == "dflash", "SPEC_TREE: DFlash2 drafts"
+        text = gen_tree.rewrite(text, V, SEG_MIN if SEG_MIN > 0 else 1 << 18)
+        print("tree drafts: top", gen_tree.TOP)
     from formats import lift_context_cap   # choice context.kernel_max: the position / context bounds above 262144 (default: unchanged)
     text = lift_context_cap(text)
     out =os.path.join(out_dir, "model.loom")
