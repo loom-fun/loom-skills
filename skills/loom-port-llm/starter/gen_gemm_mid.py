@@ -504,7 +504,7 @@ def shape(mode, K, N, M, gfx, m=1):
 
 def shape_q8(K, N, M, gfx):
     """gemm_mid() arguments of a Q8_0 launch."""
-    return dict(C=16, NW=1, KS=8 if K >= 1024 else 4, OCC=0)
+    return dict(C=16, NW=1, KS=4, OCC=0)
 
 
 from gen_gemm_rdna4 import enabled as _rdna4  # noqa: E402
