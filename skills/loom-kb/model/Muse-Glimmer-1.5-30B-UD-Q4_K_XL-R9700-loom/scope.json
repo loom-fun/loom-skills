@@ -106,7 +106,7 @@
    "set": {
     "prefill.gemm.r4_n": true
    },
-   "evidence": "DevLab R9700, against a build with every other rule of this node, one job, four interleaved sessions each (run 50978889586): prefill 1k/2k/8k/16k/32k 1788/1874/1952/1952/1881 -> 1829/1920/2001/2001/1926 tok/s (+2.2..+2.5 %), decode 111.2 -> 111.4, decode at 2K and 32K context tie. Bit-exact with the replaced kernels (kbench suite gemm_r9n, 0 tolerance), same greedy text, kernel tests 116/116. GEMM device time -2.4 % at 8k; in kbench -5..-9 % (19968x6656) and -5 % (6656x19968)."
+   "evidence": "DevLab R9700, against a build with every other rule of this node, one job, four interleaved sessions each (run 50978889586): prefill 1k/2k/8k/16k/32k 1788/1874/1952/1952/1881 -> 1829/1920/2001/2001/1926 tok/s (+2.2..+2.5 %), decode 111.2 -> 111.4, decode at 2K and 32K context tie. Bit-exact with the replaced kernels (kbench suite gemm_r9n, 0 tolerance), same greedy text, kernel tests 116/116. GEMM device time -2.4 % at 8k; in kbench against the package's own kernels -2.9 % (19968x6656) and -3.4 % (6656x19968)."
   },
   {
    "when": {
