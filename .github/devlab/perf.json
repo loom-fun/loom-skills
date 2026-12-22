@@ -1,6 +1,6 @@
 {
- "_comment": "Muse-Glimmer-1.5 batch 1, the combined build against the live cards on both GPUs: speed rows and kernel tests. The full gates follow on the build that will be published.",
- "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@4fb8547677b987ab43a8055fdb5466f178dbde4a",
+ "_comment": "g15 R9700: the restructured, bit-exact f16 Q4_K prefill GEMM (choice prefill.gemm.r4_n) against a build of batch 2.",
+ "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@3ab686ad6656da13b3b3381c6cd857902c46182d",
  "kit": "glimmer",
  "llamacpp": "b1414",
  "runner": "r9700",
@@ -8,15 +8,37 @@
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
  "jobs": [
   {
-   "name": "b1-r9700",
+   "name": "r9n-perf",
    "prompts_2k": 2,
    "variants": [
     {
      "name": "card"
     },
     {
-     "name": "new",
+     "name": "b2",
      "build": {},
+     "build_args": [
+      "--draft-depth",
+      "7",
+      "--context",
+      "163840",
+      "--pool",
+      "163840",
+      "--memory-gib",
+      "34",
+      "--devices",
+      "radeon-r9700",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
+     ]
+    },
+    {
+     "name": "n",
+     "build": {
+      "GEMM_R4_N": "1"
+     },
      "build_args": [
       "--draft-depth",
       "7",
@@ -36,66 +58,80 @@
     }
    ],
    "steps": [
-    "ktest:new",
-    "perf:card:1",
-    "perf:new:1",
-    "perf:new:1",
-    "perf:card:1",
-    "perf:card:1:long",
-    "perf:new:1:long",
-    "perf:new:1:long",
-    "perf:card:1:long",
-    "c4:card",
-    "c4:new",
-    "c4:new",
-    "c4:card"
+    "perf:b2:1",
+    "perf:n:1",
+    "perf:n:1",
+    "perf:b2:1",
+    "perf:b2:1",
+    "perf:n:1",
+    "perf:n:1",
+    "perf:b2:1",
+    "perf:b2:1:long",
+    "perf:n:1:long",
+    "perf:n:1:long",
+    "perf:b2:1:long",
+    "perf:b2:1:long",
+    "perf:n:1:long",
+    "perf:n:1:long",
+    "perf:b2:1:long"
    ]
   },
   {
-   "name": "b1-strix",
+   "name": "r9n-kt",
    "prompts_2k": 2,
-   "runner": "strix",
-   "memory_bytes": 65000000000,
-   "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@fecadaf84dc29a62a463deec21772c6461be8551",
    "variants": [
     {
      "name": "card"
     },
     {
-     "name": "new",
+     "name": "b2",
      "build": {},
      "build_args": [
-      "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
       "--draft-depth",
       "7",
       "--context",
-      "524288",
+      "163840",
       "--pool",
-      "589824",
+      "163840",
       "--memory-gib",
-      "72",
+      "34",
       "--devices",
-      "strix-halo",
+      "radeon-r9700",
       "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
+     ]
+    },
+    {
+     "name": "n",
+     "build": {
+      "GEMM_R4_N": "1"
+     },
+     "build_args": [
+      "--draft-depth",
+      "7",
+      "--context",
+      "163840",
+      "--pool",
+      "163840",
+      "--memory-gib",
+      "34",
+      "--devices",
+      "radeon-r9700",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
      ]
     }
    ],
    "steps": [
-    "ktest:new",
-    "perf:card:1",
-    "perf:new:1",
-    "perf:new:1",
-    "perf:card:1",
-    "perf:card:1:long",
-    "perf:new:1:long",
-    "perf:new:1:long",
-    "perf:card:1:long",
-    "c4:card",
-    "c4:new",
-    "c4:new",
-    "c4:card"
+    "ktest:n",
+    "profile:b2:pf8k",
+    "profile:n:pf8k",
+    "ab:3",
+    "textmatch:n"
    ]
   }
  ]
