@@ -1108,18 +1108,18 @@ import json; r=json.loads(open('$out/${capture_kind}_${p1}_$sc.req.json').read()
       step "spec ranks $p1"; mkdir -p "$out/ranks_$p1"
       ( cd "$B" && "$T" "$here/.github/scripts/spec_ranks.py" "$url" "$out/ranks_$p1" "${p2:-}" ) > "$out/ranks_$p1.log" 2>&1; tail -12 "$out/ranks_$p1.log"
       res[$s]="$(grep -c clean "$out/ranks_$p1.log") clean, $(grep -c 'BAD at' "$out/ranks_$p1.log") bad";;
-    longspec)   # longspec:V[:NODRAFT]: 12 long replies of V at 1, 2, 3 and 4 streams against NODRAFT's at 1 stream (long_spec.py, spec_check.py compare)
-      nd=${p2:-nodraft}; lres=""
+    longspec)   # longspec:V[:NODRAFT[:STREAMS]]: 12 long replies of V at 1, 2, 3 and 4 streams (or the listed ones, e.g. 1,4) against NODRAFT's at 1 stream (long_spec.py, spec_check.py compare)
+      nd=${p2:-nodraft}; ln=${p3:-1,2,3,4}; ln=${ln//,/ }; lres=""
       for pass in "$p1" "$nd"; do
         serve_alone "$pass" || { lres=ERROR; break; }
-        for n in $([ "$pass" = "$nd" ] && echo 1 || echo 1 2 3 4); do
+        for n in $([ "$pass" = "$nd" ] && echo 1 || echo $ln); do
           step "long replies $pass, $n streams"
           "$T" "$here/.github/scripts/long_spec.py" "$url" "$out/long_${pass}_$n.jsonl" "$n" > "$out/long_${pass}_$n.log" 2>&1 || lres="$lres record $pass $n FAILED;"
           tail -1 "$out/long_${pass}_$n.log"
         done
       done
       llama_up || lres="$lres no llama.cpp;"
-      for n in 1 2 3 4; do
+      for n in $ln; do
         LOOM_KIT=$(probe_kit "$p1") "$T" "$B/spec_check.py" compare "$out/long_${nd}_1.jsonl" "$out/long_${p1}_$n.jsonl" --pkg "$D/$p1/pkg" --llama "$lurl" > "$out/longcmp_${p1}_$n.log" 2>&1
         cat "$out/longcmp_${p1}_$n.log"; lres="$lres $n streams: $(grep SPEC_CHECK "$out/longcmp_${p1}_$n.log" | cut -c12-90);"
       done

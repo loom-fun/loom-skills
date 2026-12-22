@@ -5,10 +5,10 @@
  "runner": "r9700",
  "memory_bytes": 34000000000,
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
- "_comment": "g15 decode: adaptive depth on Strix Halo, batch 4: long spec gate and kernel tests; long replies at 1-4 streams, with trees past 8192 positions (node rule)",
+ "_comment": "g15 decode, Strix Halo on batch 4: trees past 8192 (sl) and adaptive depth on top (sa), separate builds",
  "jobs": [
   {
-   "name": "g15adst-g",
+   "name": "g15sl-s",
    "runner": "strix",
    "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@f5491336e82b9aeaf9713e82d6cbab8490a1a8bf",
    "memory_bytes": 65000000000,
@@ -18,15 +18,39 @@
      "name": "card"
     },
     {
-     "name": "ad",
+     "name": "b4",
      "build": {
-      "SPEC_ADAPT_LOW": "7"
+      "SPEC_ADAPT_LOW": "0",
+      "SPEC_TREE_LONG": "0"
      },
      "build_args": [
       "--drafter",
       "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
       "--draft-depth",
-      "15",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "573440",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
+    },
+    {
+     "name": "tl",
+     "build": {
+      "SPEC_ADAPT_LOW": "0",
+      "SPEC_TREE_LONG": "1"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
+      "--draft-depth",
+      "7",
       "--context",
       "524288",
       "--pool",
@@ -41,16 +65,20 @@
     }
    ],
    "steps": [
-    "gates:ad:quick",
-    "ktest:ad"
-   ],
-   "env": {
-    "SPEC_ONLY": "1",
-    "SPEC_LONG": "1"
-   }
+    "perf:b4:1:long",
+    "perf:tl:1:long",
+    "perf:tl:1:long",
+    "perf:b4:1:long",
+    "perf:b4:1",
+    "perf:tl:1",
+    "perf:tl:1",
+    "perf:b4:1",
+    "specranks:b4:long",
+    "specranks:tl:long"
+   ]
   },
   {
-   "name": "g15adst-l",
+   "name": "g15sl-c",
    "runner": "strix",
    "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@f5491336e82b9aeaf9713e82d6cbab8490a1a8bf",
    "memory_bytes": 65000000000,
@@ -60,15 +88,16 @@
      "name": "card"
     },
     {
-     "name": "ad",
+     "name": "tl",
      "build": {
-      "SPEC_ADAPT_LOW": "7"
+      "SPEC_ADAPT_LOW": "0",
+      "SPEC_TREE_LONG": "1"
      },
      "build_args": [
       "--drafter",
       "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
       "--draft-depth",
-      "15",
+      "7",
       "--context",
       "524288",
       "--pool",
@@ -83,7 +112,10 @@
     },
     {
      "name": "nodraft",
-     "build": {},
+     "build": {
+      "SPEC_ADAPT_LOW": "0",
+      "SPEC_TREE_LONG": "0"
+     },
      "build_args": [
       "--drafter",
       "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
@@ -106,7 +138,102 @@
     }
    ],
    "steps": [
-    "longspec:ad"
+    "ktest:tl",
+    "longspec:tl:nodraft:1,4"
+   ]
+  },
+  {
+   "name": "g15sa-c",
+   "runner": "strix",
+   "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@f5491336e82b9aeaf9713e82d6cbab8490a1a8bf",
+   "memory_bytes": 65000000000,
+   "prompts_2k": 2,
+   "variants": [
+    {
+     "name": "card"
+    },
+    {
+     "name": "tl",
+     "build": {
+      "SPEC_ADAPT_LOW": "0",
+      "SPEC_TREE_LONG": "1"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "573440",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
+    },
+    {
+     "name": "ad",
+     "build": {
+      "SPEC_ADAPT_LOW": "7",
+      "SPEC_TREE_LONG": "1"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
+      "--draft-depth",
+      "15",
+      "--context",
+      "524288",
+      "--pool",
+      "573440",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
+    },
+    {
+     "name": "nodraft",
+     "build": {
+      "SPEC_ADAPT_LOW": "0",
+      "SPEC_TREE_LONG": "0"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "573440",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ],
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "ktest:ad",
+    "specranks:tl",
+    "specranks:ad",
+    "longspec:ad:nodraft:1,4",
+    "c4:tl:2",
+    "c4:ad:2",
+    "c4:tl",
+    "c4:ad"
    ]
   }
  ]
