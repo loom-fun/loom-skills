@@ -1,5 +1,5 @@
 {
- "_comment": "dec32k lane, confirmation on the branch head: the model node's decode.attn.dsplit choices (span mode, sliding layers too) built from the branch kit with no env (node) vs the live card: kernel tests, ABBA perf short and long, 4 streams; a sliding chunk of 128 keys (nodec128); full gates on node.",
+ "_comment": "dec32k lane: which decode.attn.dsplit form, same runner: node (span mode + sliding layers, the node's choice), global layers only aligned (dsg) and span mode on global layers only (ds4g), vs the live card; ABBA long.",
  "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@63dcdf87492e4cff6682b37c10eeb7457df32780",
  "kit": "glimmer",
  "llamacpp": "b1414",
@@ -7,7 +7,7 @@
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
  "jobs": [
   {
-   "name": "node-ab",
+   "name": "form-ab",
    "variants": [
     {
      "name": "card"
@@ -33,9 +33,32 @@
      ]
     },
     {
-     "name": "nodec128",
+     "name": "dsg",
      "build": {
-      "ATTN_DSPLIT_SWA_C": "128"
+      "ATTN_DSPLIT_SWA": "0",
+      "ATTN_DSPLIT_HPW": "0"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
+    },
+    {
+     "name": "ds4g",
+     "build": {
+      "ATTN_DSPLIT_SWA": "0"
      },
      "build_args": [
       "--drafter",
@@ -56,48 +79,14 @@
     }
    ],
    "steps": [
-    "ktest:node",
-    "perf:card:1",
-    "perf:node:1",
-    "perf:node:1",
-    "perf:card:1",
     "perf:card:1:long",
     "perf:node:1:long",
-    "perf:nodec128:1:long",
-    "perf:nodec128:1:long",
+    "perf:dsg:1:long",
+    "perf:ds4g:1:long",
+    "perf:ds4g:1:long",
+    "perf:dsg:1:long",
     "perf:node:1:long",
-    "perf:card:1:long",
-    "c4:card",
-    "c4:node"
-   ]
-  },
-  {
-   "name": "node-gates",
-   "variants": [
-    {
-     "name": "node",
-     "build": {},
-     "build_args": [
-      "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
-      "--draft-depth",
-      "7",
-      "--context",
-      "524288",
-      "--pool",
-      "589824",
-      "--memory-gib",
-      "72",
-      "--devices",
-      "strix-halo",
-      "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
-     ]
-    }
-   ],
-   "steps": [
-    "func:node",
-    "gates:node:full"
+    "perf:card:1:long"
    ]
   }
  ]
