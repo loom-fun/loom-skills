@@ -176,7 +176,7 @@
    "set": {
     "decode.attn.exact_grid": true
    },
-   "evidence": "R9700, one job, interleaved (DevLab run 51010305001, batch 4 before the registry fix d49e8483, split-K from 1024 and long trees in both builds): exact attention grids against the same build without them: decode 106.2 -> 112.3 tok/s, decode at 2K context 116.0 -> 116.8 (3 rounds each), 4 streams 243.6 -> 263.3 (2 serves each, noisy: 236-248 against 251-272), decode at 32K 117.3 -> 117.0 (one round). Same acceptance. Correctness: PENDING."
+   "evidence": "R9700, one job, interleaved (DevLab run 51010305001, batch 4 before the registry fix d49e8483, split-K from 1024 and long trees in both builds): exact attention grids against the same build without them: decode 106.2 -> 112.3 tok/s, decode at 2K context 116.0 -> 116.8 (3 rounds each), 4 streams 243.6 -> 263.3 (2 serves each, noisy: 236-248 against 251-272), decode at 32K 117.3 -> 117.0 (one round). Same acceptance. The same program (draft depth 7; DevLab run 51018024368): kernel tests 414/414, consistency 2/2, dev gates PASS; 36 replies of 400 tokens after 1K-32K documents at each of 1, 2, 3 and 4 streams against the undrafted build: no invalid text, 17, 16, 15 and 16 of 36 identical, the rest near-ties; 143 of 144 texts equal to the build without grids (run 51010404916). Adaptive depth (15 drafts) is not in these builds."
   }
  ]
 }
