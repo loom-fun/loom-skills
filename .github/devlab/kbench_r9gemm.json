@@ -10,29 +10,13 @@
     "base",
     "p256",
     "p128",
-    "late",
-    "lv1",
-    "lv1l",
-    "lv2l",
-    "lv3l",
-    "nodec",
-    "nobar",
-    "lv1l_kb128",
-    "lv3l_kb128"
+    "s16"
    ],
    "files": [
     "bench.loom",
     "bench_p256.loom",
     "bench_p128.loom",
-    "bench_late.loom",
-    "bench_lv1.loom",
-    "bench_lv1l.loom",
-    "bench_lv2l.loom",
-    "bench_lv3l.loom",
-    "bench_nodec.loom",
-    "bench_nobar.loom",
-    "bench_lv1l_kb128.loom",
-    "bench_lv3l_kb128.loom"
+    "bench_s16.loom"
    ],
    "tests": [
     "test.loom"

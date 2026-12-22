@@ -99,7 +99,190 @@ def quant_kernel(prefix="g", kb=256):
 """
 
 
-def gemm(mode, prefix="g", kb=256, rf=2, cf=None, pad=16, meta="@g_k_metadata", lv=1, late=True, abl=""):
+def select_kernel(prefix="g"):
+    """The extra int8 columns of a 256-row tile and superblock: 16 slots given greedily to the columns whose largest |x| over every 8th row of the tile,
+    divided by the column's slots so far (1 + extra), is largest. list [rows / 256, k / 256, 16] u8: the slots' columns; mult [rows / 256, k / 256, 256] u8:
+    1 + extra slots of each column. A column the sampled rows miss only makes the scale of its row coarser."""
+    it = "".join(f"""  %q{i} = scalar.divf %c, %m{i} : f32
+  %k{i}a = scalar.bitcast %q{i} : f32 to i32
+  %k{i}b = scalar.andi %k{i}a, %hi : i32
+  %k{i} = scalar.ori %k{i}b, %tidi : i32
+  %w{i} = kernel.workgroup.reduce<maxui> %k{i} : i32
+  %e{i} = scalar.cmpi eq, %w{i}, %k{i} : i32
+  %n{i} = scalar.addf %m{i}, %one : f32
+  %m{i + 1} = scf.select %e{i}, %n{i}, %m{i} : f32
+  %l{i}a = scalar.andi %w{i}, %lo : i32
+  %l{i}s = scalar.constant {8 * (i % 4)} : i32
+  %l{i} = scalar.shli %l{i}a, %l{i}s : i32
+""" for i in range(16))
+    pk = "".join(f"  %p{j}a = scalar.ori %l{4 * j}, %l{4 * j + 1} : i32\n  %p{j}b = scalar.ori %l{4 * j + 2}, %l{4 * j + 3} : i32\n  %p{j} = scalar.ori %p{j}a, %p{j}b : i32\n" for j in range(4))
+    rows = "".join(f"""  %rc{i} = index.constant {8 * i} : index
+  %r{i}v = index.add %row0, %rc{i} : index
+  %r{i} = index.assume %r{i}v [lt(%r{i}v, %rows)] : index
+  %h{i} = view.load %xv[%r{i}, %col] : view<[%rows]x[%width]xf16> -> f16
+  %f{i} = scalar.extf %h{i} : f16 to f32
+  %a{i} = scalar.absf %f{i} : f32
+  %cm{i} = scalar.maxnumf {'%zf' if i == 0 else f'%cm{i - 1}'}, %a{i} : f32
+""" for i in range(32))
+    return f"""kernel.def target(@rdna4) export("{prefix}_i8_select") @{prefix}_i8_select(%rows: index, %width: index) {{
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  %sbs = index.div %width, %c256 : index
+  %tiles = index.div %rows, %c256 : index
+  kernel.launch.config workgroups(%sbs, %tiles, %c1) workgroup_size(%c256, %c1, %c1) : index
+}} launch(%rows_arg: index, %width_arg: index, %x: buffer, %xq: buffer) {{
+  %rows = index.assume %rows_arg [range(%rows_arg, 256, 8192), multiple_of(%rows_arg, 256)] : index
+  %width = index.assume %width_arg [range(%width_arg, 256, 65536), multiple_of(%width_arg, 256)] : index
+  %zero = index.constant 0 : offset
+  %b1 = index.constant 1 : offset
+  %c0 = index.constant 0 : index
+  %c256 = index.constant 256 : index
+  %cl = index.constant 16 : index
+  %cg = index.constant {256 + 16 + 4} : index
+  %zf = scalar.constant 0.0 : f32
+  %one = scalar.constant 1.0 : f32
+  %hi = scalar.constant -256 : i32
+  %lo = scalar.constant 255 : i32
+  %sbs = index.div %width, %c256 : index
+  %tiles = index.div %rows, %c256 : index
+  %sb0 = kernel.workgroup.id<x> : index
+  %sb = index.assume %sb0 [lt(%sb0, %sbs)] : index
+  %tile0 = kernel.workgroup.id<y> : index
+  %tile = index.assume %tile0 [lt(%tile0, %tiles)] : index
+  %t0 = kernel.workitem.id<x> : index
+  %tid = index.assume %t0 [range(%t0, 0, 255)] : index
+  %tidi = index.cast %tid : index to i32
+  %n = index.mul %tiles, %sbs : index
+  %g0 = index.madd %tile, %sbs, %sb : index
+  %g = index.assume %g0 [lt(%g0, %n)] : index
+  // after the codes [rows, sbs, 272] and the scales [rows, sbs] f32: list, mult
+  %rs = index.mul %rows, %sbs : index
+  %pre0 = index.mul %rs, %cg : index
+  %list_off = index.scale %pre0, %b1 : index, offset -> offset
+  %nl = index.mul %n, %cl : index
+  %nlo = index.scale %nl, %b1 : index, offset -> offset
+  %mult_off = index.add %list_off, %nlo : offset
+  %listv = buffer.view %xq[%list_off] : buffer -> view<[%n]x4xi32>
+  %multv = buffer.view %xq[%mult_off] : buffer -> view<[%n]x256xi8>
+  %xv = buffer.view %x[%zero] : buffer -> view<[%rows]x[%width]xf16>
+  %row0 = index.mul %tile, %c256 : index
+  %col1 = index.madd %sb, %c256, %tid : index
+  %col = index.assume %col1 [lt(%col1, %width)] : index
+{rows}  %c = scalar.addf %cm31, %zf : f32
+  %m0 = scalar.addf %one, %zf : f32
+{it}{pk}  %mi = scalar.fptosi %m16 : f32 to i8
+  view.store %mi, %multv[%g, %tid] : i8, view<[%n]x256xi8>
+  %first = index.cmp eq, %tid, %c0 : index
+  scf.if %first {{
+    %pv = vector.from_elements %p0, %p1, %p2, %p3 : vector<4xi32>
+    vector.store %pv, %listv[%g, %c0] : vector<4xi32>, view<[%n]x4xi32>
+  }}
+  kernel.return
+}}
+"""
+
+
+def quant_slots_kernel(prefix="g"):
+    """quant_kernel (kb 256) with the slots select_kernel chose: codes [rows, k / 256, 272] i8: the 256 columns clamped to +-127, then 16 slots with what the
+    clamp left of their column (a column's j-th slot holds the values from 127 j on); sx = max over the columns of |x| / slots / 127."""
+    t = quant_kernel(prefix, 256)
+    def rep(a, b):
+        nonlocal t
+        assert t.count(a) == 1, a
+        t = t.replace(a, b)
+    t = t.replace(f"{prefix}_quant_i8_256", f"{prefix}_quant_i8_256s")
+    rep("  %qv = buffer.view %xq[%zero] : buffer -> view<[%gt]x8xi32>\n", """  %cells272 = index.constant 272 : index
+  %c2 = index.constant 2 : index
+  %c64 = index.constant 64 : index
+  %c68 = index.constant 68 : index
+  %qv = buffer.view %xq[%zero] : buffer -> view<[%sbt]x68xi32>
+""")
+    rep("  %cells = index.mul %rows, %width : index\n", "  %cells = index.mul %sbt, %cells272 : index\n")
+    rep("  %h = vector.load %xv", """  %lane8a = index.rem %b, %c8 : index
+  %lane8 = index.assume %lane8a [range(%lane8a, 0, 7)] : index
+  %sbi0 = index.div %b, %c8 : index
+  %sbi = index.assume %sbi0 [lt(%sbi0, %sbt)] : index
+  %tiles1 = index.add %rows, %c256 : index
+  %tiles2 = index.div %tiles1, %c256 : index
+  %ntb = index.mul %tiles2, %sbs : index
+  %tl = index.div %row, %c256 : index
+  %sbc = index.rem %sbi, %sbs : index
+  %tb0 = index.madd %tl, %sbs, %sbc : index
+  %tb = index.assume %tb0 [lt(%tb0, %ntb)] : index
+  %sxb4 = index.constant 4 : offset
+  %sx_len = index.scale %sbt, %sxb4 : index, offset -> offset
+  %list_off = index.add %sx_off, %sx_len : offset
+  %rt = index.div %rows, %c256 : index
+  %nlt = index.mul %rt, %sbs : index
+  %sl16 = index.constant 16 : offset
+  %nlo = index.scale %nlt, %sl16 : index, offset -> offset
+  %mult_off = index.add %list_off, %nlo : offset
+  %listv = buffer.view %xq[%list_off] : buffer -> view<[%ntb]x16xi8>
+  %multv = buffer.view %xq[%mult_off] : buffer -> view<[%ntb]x8x32xi8>
+  %mb = vector.load %multv[%tb, %lane8, %c0] : view<[%ntb]x8x32xi8> -> vector<32xi8>
+  %mf = vector.uitofp %mb : vector<32xi8> to vector<32xf32>
+  %h = vector.load %xv""")
+    rep("  %am = vector.reduce<maxnumf> %a,", "  %one32 = vector.splatf 1.0 : vector<32xf32>\n  %mr = vector.divf<afn> %one32, %mf : vector<32xf32>\n  %am0 = vector.mulf %a, %mr : vector<32xf32>\n  %am = vector.reduce<maxnumf> %am0,")
+    rep("  %rd = vector.roundf %sc : vector<32xf32>\n", """  %rd0 = vector.roundf %sc : vector<32xf32>
+  %p127 = vector.splatf 127.0 : vector<32xf32>
+  %n127 = vector.splatf -127.0 : vector<32xf32>
+  %rd1 = vector.minnumf %rd0, %p127 : vector<32xf32>
+  %rd = vector.maxnumf %rd1, %n127 : vector<32xf32>
+""")
+    sl = ""
+    for j in range(2):   # lane l of the block's 8: slots 2 l, 2 l + 1; the slot's ordinal = earlier slots of the same column
+        sl += f"""  %sj{j}c = index.constant {j} : index
+  %sj{j}a = index.madd %lane8, %c2, %sj{j}c : index
+  %sj{j} = index.assume %sj{j}a [range(%sj{j}a, 0, 15)] : index
+  %sj{j}i = index.cast %sj{j} : index to i32
+  %sc{j}b = view.load %listv[%tb, %sj{j}] : view<[%ntb]x16xi8> -> i8
+  %sc{j}w = scalar.extui %sc{j}b : i8 to i32
+  %sk{j}a = index.cast %sc{j}w : i32 to index
+  %sk{j} = index.assume %sk{j}a [range(%sk{j}a, 0, 255)] : index
+  %sk{j}m = index.madd %sbi, %c256, %sk{j} : index
+  %sk{j}n = index.assume %sk{j}m [lt(%sk{j}m, %nx)] : index
+  %sx{j}h = view.load %xl[%sk{j}n] : view<[%nx]xf16> -> f16
+  %sx{j}f = scalar.extf %sx{j}h : f16 to f32
+  %sv{j}a = scalar.mulf %sx{j}f, %inv : f32
+  %sv{j}b = scalar.absf %sv{j}a : f32
+  %sv{j}r = scalar.roundf %sv{j}b : f32
+  %so{j} = scalar.sitofp %sord{j} : i32 to f32
+  %st{j} = scalar.mulf %so{j}, %c127 : f32
+  %sd{j} = scalar.subf %sv{j}r, %st{j} : f32
+  %se{j} = scalar.maxnumf %sd{j}, %zf : f32
+  %sg{j} = scalar.minnumf %se{j}, %c127 : f32
+  %sh{j} = scalar.copysignf %sg{j}, %sx{j}f : f32
+  %si{j} = scalar.fptosi %sh{j} : f32 to i8
+"""
+        o = f"""  %lw{j} = vector.splat %sc{j}b : vector<16xi8>
+  %leq{j} = vector.cmpi eq, %lall, %lw{j} : vector<16xi8> -> vector<16xi1>
+  %lix{j} = vector.splat %sj{j}i : vector<16xi32>
+  %lbe{j} = vector.cmpi ule, %lseq, %lix{j} : vector<16xi32> -> vector<16xi1>
+  %lz{j} = vector.splati 0 : vector<16xi32>
+  %lo{j} = vector.splati 1 : vector<16xi32>
+  %ls{j}a = vector.select %leq{j}, %lo{j}, %lz{j} : vector<16xi32>
+  %ls{j}b = vector.select %lbe{j}, %ls{j}a, %lz{j} : vector<16xi32>
+  %sord{j} = vector.reduce<addi> %ls{j}b, %izero : vector<16xi32>, i32
+"""
+        k = sl.index(f"  %sk{j}a = index.cast")
+        sl = sl[:k] + o + sl[k:]
+    rep("  %rs = view.load", """  %izero = scalar.constant 0 : i32
+  %nx = index.mul %rows, %width : index
+  %xl = buffer.view %x[%zero] : buffer -> view<[%nx]xf16>
+  %lall = vector.load %listv[%tb, %c0] : view<[%ntb]x16xi8> -> vector<16xi8>
+  %lseq = vector.constanti [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] : vector<16xi32>
+""" + sl + "  %rs = view.load")
+    rep("    vector.store %qw, %qv[%b, %c0] : vector<8xi32>, view<[%gt]x8xi32>\n", """    %qc = index.mul %lane8, %c8 : index
+    vector.store %qw, %qv[%sbi, %qc] : vector<8xi32>, view<[%sbt]x68xi32>
+    %q8 = buffer.view %xq[%zero] : buffer -> view<[%sbt]x272xi8>
+    %qsc0 = index.add %sj0, %c256 : index
+    %qsv = vector.from_elements %si0, %si1 : vector<2xi8>
+    vector.store %qsv, %q8[%sbi, %qsc0] : vector<2xi8>, view<[%sbt]x272xi8>
+""")
+    return t
+
+
+def gemm(mode, prefix="g", kb=256, rf=2, cf=None, pad=16, meta="@g_k_metadata", lv=1, late=True, slots=0, abl=""):
     """y[row, n] = sum_k x[row, k] w[n, k] of int8 codes. launch(rows, k, n, xq, scales, w[, w2], y) as the f16 twin; scales only for the padding-tile skip.
     lv: lane-vector operand loads (one 16-byte load per lane covers two K substeps; both operands take K in the same permuted order, exact in integers);
     2: the next pair's loads are issued before this pair's WMMAs; 3: only its activation loads.
@@ -115,8 +298,10 @@ def gemm(mode, prefix="g", kb=256, rf=2, cf=None, pad=16, meta="@g_k_metadata", 
     NT = WC * WR * 32
     assert NT == 512 and kb in (128, 256)
     NB = 256 // kb                        # flushes per K step
-    PX = 256 + pad
-    name = f"{prefix}_gemm_q4_k_{mode}_m256_i8k{kb}_rdna4"
+    assert slots in (0, 16) and (not slots or (kb == 256 and lv == 1))
+    KX = 256 + slots                      # codes per superblock and row
+    PX = KX + pad
+    name = f"{prefix}_gemm_q4_k_{mode}_m256_i8k{kb}{'s' if slots else ''}_rdna4"
     ws = ["w", "w2"][:NW]
     accs = [f"{wi}r{r}c{c}" for wi in range(NW) for r in range(RF) for c in range(CF)]
     L = []
@@ -180,7 +365,10 @@ def gemm(mode, prefix="g", kb=256, rf=2, cf=None, pad=16, meta="@g_k_metadata", 
   %row_bytes = index.scale %blocks, %sb_bytes : index, offset -> offset
   %s_view = buffer.view %scales[%origin] : buffer -> view<[%rows]x2xf32>
   %nsx = index.mul %blocks, %cnb : index
-  %cells = index.mul %rows, %k : index
+  %sb_f32 = index.scale %nsx, %four : index, offset -> offset
+  %ckx = index.constant {KX} : index
+  %kx = index.mul %blocks, %ckx : index
+  %cells = index.mul %rows, %kx : index
   %sx_off = index.scale %cells, %one_off : index, offset -> offset
   %sx_view = buffer.view %xq[%sx_off] : buffer -> view<[%rows]x[%nsx]xf32>
   %w_bytes = index.constant {TW * PX} : offset
@@ -197,10 +385,20 @@ def gemm(mode, prefix="g", kb=256, rf=2, cf=None, pad=16, meta="@g_k_metadata", 
   %b_layout = encoding.layout.strided [1, {PX}] : encoding<layout>
   %a_storage = encoding.define #encoding.storage {{layout = %a_layout : encoding<layout>, schema = %schema : encoding<schema>}} : encoding<storage>
   %b_storage = encoding.define #encoding.storage {{layout = %b_layout : encoding<layout>, schema = %schema : encoding<schema>}} : encoding<storage>
-  %x_g8 = buffer.view %xq[%origin] : buffer -> view<[%rows]x[%k]xi8, %a_storage>
+  %x_g8 = buffer.view %xq[%origin] : buffer -> view<[%rows]x[%kx]xi8, %a_storage>
   %w_f8 = buffer.view %w_stage[%origin] : buffer -> view<{PX}x{TW}xi8, %b_storage>
   %c15 = index.constant 15 : index
   %rows_m15 = index.sub %rows, %c15 : index''')
+    if slots:
+        A(f"""  %nsb = index.mul %row_tile_count, %blocks : index
+  %nlist = index.assume %nsb [range(%nsb, 1, 65536)] : index
+  %sx_bytes = index.scale %rows, %sb_f32 : index, offset -> offset
+  %list_off = index.add %sx_off, %sx_bytes : offset
+  %list_view = buffer.view %xq[%list_off] : buffer -> view<[%nlist]x4xi32>
+  %i255 = scalar.constant 255 : i32
+  %sl_c64 = index.constant 64 : index
+  %sl_h8 = index.mul %lane_half, %c8 : index
+  %sl_ak = index.add %sl_h8, %c256 : index""")
     for r in range(RF):
         A(f"""  %wrc{r} = index.constant {16 * r} : index
   %wave_row{r} = index.add %wave_row, %wrc{r} : index
@@ -219,7 +417,7 @@ def gemm(mode, prefix="g", kb=256, rf=2, cf=None, pad=16, meta="@g_k_metadata", 
         for r in range(RF):
             A(f"""  %lv_xr{r}_v = index.add %xrow{r}, %lane_col : index
   %lv_xr{r} = index.assume %lv_xr{r}_v [lt(%lv_xr{r}_v, %rows)] : index
-  %lv_xm{r} = index.mul %lv_xr{r}, %k : index
+  %lv_xm{r} = index.mul %lv_xr{r}, %kx : index
   %lv_xi{r} = index.add %lv_xm{r}, %lv_h16 : index
   %lv_xo{r} = index.scale %lv_xi{r}, %one_off : index, offset -> offset""")
         for p in range(8):
@@ -230,7 +428,8 @@ def gemm(mode, prefix="g", kb=256, rf=2, cf=None, pad=16, meta="@g_k_metadata", 
   %x_row = index.assume %x_row_value [lt(%x_row_value, %rows)] : index
   %stage_row = index.div %workitem, %c4 : index
   %page = index.rem %workitem, %c4 : index
-  %stage_col = index.mul %page, %c16 : index""")
+  %stage_col = index.mul %page, %c16 : index
+{"  %sl_col = index.add %page, %sl_c64 : index" if slots else ""}""")
     if two:
         A(f"""  %half_tw = index.constant {TN} : index
   %w_is_up = index.cmp uge, %stage_row, %half_tw : index
@@ -328,7 +527,7 @@ def gemm(mode, prefix="g", kb=256, rf=2, cf=None, pad=16, meta="@g_k_metadata", 
     %o1 = vector.andi %o1_s, %nib : vector<8xi32>""")
     for j in range(2):
         for p in "eo":
-            A(f"    %{p}h{j} = vector.bitcast %{p}{j} : vector<8xi32> to vector<16xi16>\n    %{p}m{j} = vector.muli %{p}h{j}, %M{j} : vector<16xi16>\n    %{p}s{j} = vector.addi %{p}m{j}, %B{j} : vector<16xi16>\n    %{p}r{j} = vector.bitcast %{p}s{j} : vector<16xi16> to vector<8xi32>")
+            A(f"    %{p}h{j} = vector.bitcast %{p}{j} : vector<8xi32> to vector<16xi16>\n    %{p}s{j} = vector.fmai %{p}h{j}, %M{j}, %B{j} : vector<16xi16>\n    %{p}r{j} = vector.bitcast %{p}s{j} : vector<16xi16> to vector<8xi32>")
         for i in range(8):
             A(f"""    %ew{j}{i} = vector.slice %er{j}[{i}] : vector<8xi32> -> vector<1xi32>
     %ow{j}{i} = vector.slice %or{j}[{i}] : vector<8xi32> -> vector<1xi32>
@@ -350,7 +549,7 @@ def gemm(mode, prefix="g", kb=256, rf=2, cf=None, pad=16, meta="@g_k_metadata", 
     A("    %k_next_raw = index.add %step, %c1 : index\n    %k_next = index.min %k_next_raw, %blocks_m1 : index")
     if not late:
         A(loads("n", "%k_next"))
-    A("    %kbase = index.mul %step, %c256 : index")
+    A("    %kbase = index.mul %step, %ckx : index")
     tot = {a: f"%i{a}" for a in accs}
     for b in range(NB):
         cur = {a: "%iinit" for a in accs}
@@ -366,8 +565,8 @@ def gemm(mode, prefix="g", kb=256, rf=2, cf=None, pad=16, meta="@g_k_metadata", 
                 if p == 0:
                     A("    %lv_kb = index.scale %kbase, %one_off : index, offset -> offset")
                     for r in range(RF):
-                        A(f"    %lv_xp{r} = index.add %lv_xo{r}, %lv_kb : offset\n    %lv_xv{r} = buffer.view %xq[%lv_xp{r}] : buffer -> view<256xi8>")
-                ops = [(f"%lv_a{r}_{p}", f"%lv_xv{r}[%fk{2 * p}] : view<256xi8>", "lhs", f"%l{r}_{{}}") for r in range(RF)]
+                        A(f"    %lv_xp{r} = index.add %lv_xo{r}, %lv_kb : offset\n    %lv_xv{r} = buffer.view %xq[%lv_xp{r}] : buffer -> view<{KX}xi8>")
+                ops = [(f"%lv_a{r}_{p}", f"%lv_xv{r}[%fk{2 * p}] : view<{KX}xi8>", "lhs", f"%l{r}_{{}}") for r in range(RF)]
                 ops += [(f"%lv_b{wi}{c}_{p}", f"%w_stage_b[%scc{wi}{c}, %lv_bk{p}] : view<{TW}x{PX}xi8>", "rhs", f"%rf{wi}{c}_{{}}") for wi in range(NW) for c in range(CF)]
                 for nm, src, side, dst in ops:
                     if side not in sides:
@@ -388,11 +587,34 @@ def gemm(mode, prefix="g", kb=256, rf=2, cf=None, pad=16, meta="@g_k_metadata", 
         for kk in range(16 // NB * b, 16 // NB * (b + 1)) if not lv else ():
             A(f"    %kg{kk} = index.add %kbase, %fk{kk} : index")
             for r in range(RF):
-                A(f"    %l{r}_{kk} = vector.fragment.load<lhs> %x_g8[%xrow{r}, %kg{kk}] shape [%c16, %c16] : view<[%rows]x[%k]xi8, %a_storage> -> vector<2xi32>")
+                A(f"    %l{r}_{kk} = vector.fragment.load<lhs> %x_g8[%xrow{r}, %kg{kk}] shape [%c16, %c16] : view<[%rows]x[%kx]xi8, %a_storage> -> vector<2xi32>")
             for wi in range(NW):
                 for c in range(CF):
                     A(f"    %rf{wi}{c}_{kk} = vector.fragment.load<rhs> %w_f8[%fk{kk}, %wcol{wi}{c}] shape [%c16, %c16] : view<{PX}x{TW}xi8, %b_storage> -> vector<2xi32>")
             mmas(kk)
+        if slots:   # the 16 extra columns: copies of the list's columns of the decoded codes, then one more K substep
+            A(f"""    %sl_i0 = index.mul %row_group, %blocks : index
+    %sl_i1 = index.add %sl_i0, %step : index
+    %sl_i = index.assume %sl_i1 [lt(%sl_i1, %nlist)] : index
+    %sl_w = view.load %list_view[%sl_i, %page] : view<[%nlist]x4xi32> -> i32
+""")
+            for q in range(4):
+                A(f"""    %sl_s{q}_c = scalar.constant {8 * q} : i32
+    %sl_s{q} = scalar.shrui %sl_w, %sl_s{q}_c : i32
+    %sl_m{q} = scalar.andi %sl_s{q}, %i255 : i32
+    %sl_k{q}_v = index.cast %sl_m{q} : i32 to index
+    %sl_k{q} = index.assume %sl_k{q}_v [range(%sl_k{q}_v, 0, 255)] : index
+    %sl_c{q} = view.load %w_stage_b[%stage_row, %sl_k{q}] : view<{TW}x{PX}xi8> -> i8""")
+            A(f"""    %sl_v = vector.from_elements %sl_c0, %sl_c1, %sl_c2, %sl_c3 : vector<4xi8>
+    %sl_vw = vector.bitcast %sl_v : vector<4xi8> to vector<1xi32>
+    vector.store %sl_vw, %w_stage_st[%stage_row, %sl_col] : vector<1xi32>, view<{TW}x{PX // 4}xi32>
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)""")
+            for r in range(RF):
+                A(f"    %sl_a{r}b = vector.load %lv_xv{r}[%sl_ak] : view<{KX}xi8> -> vector<8xi8>\n    %sl_a{r}w = vector.bitcast %sl_a{r}b : vector<8xi8> to vector<2xi32>\n    %l{r}_16 = vector.fragment<lhs> %sl_a{r}w shape [%c16, %c16] using {{schema = %schema : encoding<schema>}} : vector<2xi32>")
+            for wi in range(NW):
+                for c in range(CF):
+                    A(f"    %sl_b{wi}{c}b = vector.load %w_stage_b[%scc{wi}{c}, %sl_ak] : view<{TW}x{PX}xi8> -> vector<8xi8>\n    %sl_b{wi}{c}w = vector.bitcast %sl_b{wi}{c}b : vector<8xi8> to vector<2xi32>\n    %rf{wi}{c}_16 = vector.fragment<rhs> %sl_b{wi}{c}w shape [%c16, %c16] using {{schema = %schema : encoding<schema>}} : vector<2xi32>")
+            mmas(16)
         if late and b == NB - 1:
             A(loads("n", "%k_next"))
         for r in range(RF):
@@ -534,12 +756,28 @@ def ref_weights(raw, kb):
     return ((m[..., None] * q + o[..., None]) >> 8).reshape(n, -1), bd / 127
 
 
-def ref_gemm(x16, inv, raw, kb):
+def ref_slots(x16):
+    """select_kernel: 1 + extra slots of each column, [rows / 256, K]"""
+    import numpy as np
+    rows, K = x16.shape; T = rows // 256
+    c = np.abs(x16.astype(np.float32)).reshape(T, 256, K)[:, ::8].max(1).reshape(-1, 256); m = np.ones_like(c); r = np.arange(len(c)); t = np.arange(256, dtype=np.uint32)
+    for _ in range(16):
+        j = (((c / m).view(np.uint32) & np.uint32(0xFFFFFF00)) | t).argmax(1); m[r, j] += 1
+    return m.reshape(T, K)
+
+
+def xq_bytes(rows, K, kb, slots=0):
+    """size of the quantizer's output: codes, block scales, (slots) the list and the multiplicities"""
+    return rows * K // 256 * (256 + slots) + rows * K // kb * 4 + (rows // 256 * (K // 256) * 272 if slots else 0)
+
+
+def ref_gemm(x16, inv, raw, kb, slots=0):
     """y [rows, n] f64 of the quantizer + GEMM: x16 [rows, K] f16, inv [rows] (scales[:, 1]), raw Q4_K bytes [n, ...]"""
     import numpy as np
     rows, K = x16.shape
-    y = x16.astype(np.float32).reshape(rows, -1, kb); mx = np.abs(y).max(-1, keepdims=True).clip(1e-30)
-    t = y * (127 / mx); qx = (np.sign(t) * np.floor(np.abs(t) + 0.5)).reshape(rows, K); sx = mx[..., 0] / 127 * inv[:, None]
+    m = np.repeat(ref_slots(x16), 256, 0).reshape(rows, -1, kb) if slots else np.float32(1)
+    y = x16.astype(np.float32).reshape(rows, -1, kb); mx = np.abs(y / m).max(-1, keepdims=True).clip(1e-30)
+    t = y * (127 / mx); qx = (np.sign(t) * np.minimum(np.floor(np.abs(t) + 0.5), 127 * m)).reshape(rows, K); sx = mx[..., 0] / 127 * inv[:, None]
     qw, sw = ref_weights(raw, kb)
     out = np.zeros((rows, raw.shape[0]))
     for j in range(K // kb):
