@@ -1,91 +1,128 @@
 {
- "_comment": "Muse-Glimmer-1.5-30B UD-Q4_K_XL + DFlash-2 (Q4_K_M) on the R9700 (context 163840, draft depth 7), final round on the staged card: func, full gates (sampling probe SKIP for a structural first token), full-context completion, kernel tests, card performance vs llama.cpp ROCm b1414 and Vulkan b12211; decode at 2K context on prompts 1-2 (prompts 3-4 make the model copy the document; model/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom README).",
- "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@1cac075dbdd8f99f9ea0c7a8d15a0753717c8e3b",
+ "_comment": "g15 R9700 prefill: the banked set as a model-node rule (post_norm_noh_all, last_layer_rows, f16o_swiglu, catn 4), rebuilt from the branch with no switches: kernel tests, full gates, text over 8 rounds in one server with the live card, prefill ABBA; banknc = the same without catn (fallback).",
+ "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@1968c8d0806f158fa05237ffe115ed21344b49e7",
  "kit": "glimmer",
  "llamacpp": "b1414",
  "runner": "r9700",
  "memory_bytes": 34000000000,
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
+ "prompts_2k": 2,
  "jobs": [
   {
-   "name": "g15r3-gates",
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "func:card",
-    "gates:card:full"
-   ]
-  },
-  {
-   "name": "g15r3-fullctx",
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "fullctx:card",
-    "fullctxf:card"
-   ]
-  },
-  {
-   "name": "g15r3-ktest",
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "ktest:card"
-   ]
-  },
-  {
-   "name": "g15r3-perf",
+   "name": "r9b-gates",
    "variants": [
     {
      "name": "card"
     },
     {
-     "name": "nodraft",
-     "execution": {
-      "draft_depth": 0
-     }
+     "name": "bank",
+     "build": {},
+     "build_args": [
+      "--draft-depth",
+      "7",
+      "--context",
+      "163840",
+      "--pool",
+      "163840",
+      "--memory-gib",
+      "34",
+      "--devices",
+      "radeon-r9700",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
+     ]
     }
    ],
    "steps": [
-    "perf:card:1",
-    "perf:card:1",
-    "perf:card:1",
-    "perf:card:1:long",
-    "perf:card:1:long",
-    "perf:card:1:long",
-    "c4:card",
-    "c4:nodraft",
-    "llama@rocm.np1:3",
-    "llama@rocm.np1:3:long",
-    "llamac4@rocm.nodraft",
-    "llamac4@rocm"
-   ],
-   "prompts_2k": 2
+    "ktest:bank",
+    "func:bank",
+    "gates:bank:full"
+   ]
   },
   {
-   "name": "g15r3-vulkan",
-   "llamacpp_vulkan": "b12211",
+   "name": "r9b-gates-nc",
    "variants": [
     {
      "name": "card"
+    },
+    {
+     "name": "banknc",
+     "build": {
+      "GEMM_CATN": "0"
+     },
+     "build_args": [
+      "--draft-depth",
+      "7",
+      "--context",
+      "163840",
+      "--pool",
+      "163840",
+      "--memory-gib",
+      "34",
+      "--devices",
+      "radeon-r9700",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
+     ]
     }
    ],
    "steps": [
-    "llama@vulkan.np1:2",
-    "llama@vulkan.np1:2:long",
-    "llamac4@vulkan.perslot.nodraft",
-    "llamac4@vulkan"
+    "ktest:banknc",
+    "func:banknc",
+    "gates:banknc:full"
+   ]
+  },
+  {
+   "name": "r9b-ab",
+   "variants": [
+    {
+     "name": "card"
+    },
+    {
+     "name": "bank",
+     "build": {},
+     "build_args": [
+      "--draft-depth",
+      "7",
+      "--context",
+      "163840",
+      "--pool",
+      "163840",
+      "--memory-gib",
+      "34",
+      "--devices",
+      "radeon-r9700",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
+     ]
+    }
    ],
-   "prompts_2k": 2
+   "steps": [
+    "ab:8",
+    "perf:card:1:long",
+    "perf:bank:1:long",
+    "perf:bank:1:long",
+    "perf:card:1:long",
+    "perf:card:1:long",
+    "perf:bank:1:long",
+    "perf:bank:1:long",
+    "perf:card:1:long",
+    "perf:card:1",
+    "perf:bank:1",
+    "perf:bank:1",
+    "perf:card:1",
+    "perf:card:1",
+    "perf:bank:1",
+    "perf:bank:1",
+    "perf:card:1",
+    "fullctxf:bank"
+   ]
   }
  ]
 }
