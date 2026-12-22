@@ -78,6 +78,16 @@ def max_width(draft):
     return max(8, int(draft.get("depth", 3)) + 1)
 
 
+def propose_spans(draft):
+    """Largest proposal cohort (spans, a power of two). Its stage's scratch holds a full-vocabulary logits row per draft, so an uncapped
+    cohort (8192 tokens of blocks) of a 202K vocabulary reserves 512 x 15 rows, 6.2 GB, at depth 15 (2.9 GB at depth 7). An epoch
+    with more proposing spans drafts for the first ones; the others verify placeholders and commit one token (same output).
+    SPEC_PROPOSE_SPANS=N (choice draft.propose.max_spans); default: uncapped up to depth 7, else GATE_SLOTS."""
+    n = int(os.environ.get("SPEC_PROPOSE_SPANS", "0") or 0) or (GATE_SLOTS if max_width(draft) > 8 else 8192)
+    assert n & (n - 1) == 0, f"SPEC_PROPOSE_SPANS={n}: a power of two"
+    return n
+
+
 def _sub(text, old, new, count=1):
     assert text.count(old) >= 1, f"draft patch anchor not found: {old[:80]!r}"
     return text.replace(old, new, count)
@@ -296,7 +306,7 @@ global.rodata.def @draft_scope = bytes("{hx("draft")}")
     %leading = scalar.ctlzi %below : i32
     %last_level = scalar.subi %bits32, %leading : i32
     %levels_all = scalar.addi %last_level, %one32 : i32
-    %level_cap = scalar.constant {(8192 // block).bit_length()} : i32
+    %level_cap = scalar.constant {min((8192 // block).bit_length(), propose_spans(draft).bit_length())} : i32
     %levels32 = scalar.minui %levels_all, %level_cap : i32
     %levels_b = scalar.assume %levels32 [range(%levels32, 1, 14)] : i32
     %levels = index.cast %levels_b : i32 to index
