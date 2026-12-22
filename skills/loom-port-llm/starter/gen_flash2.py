@@ -714,7 +714,8 @@ def dsplit_rewire(text):
   %sl_lo = index.assume %sl_los [range(%sl_los, 0, 1048590)] : index
   %sl_f = index.div %sl_lo, %ds_c_ix : index
   %sl_in = index.cmp uge, %ds_z, %sl_f : index
-  %sl_rel = index.sub %ds_z, %sl_f : index
+  %sl_raw = index.sub %ds_z, %sl_f : index
+  %sl_rel = scf.select %sl_in, %sl_raw, %c0 : index   // before the column's first chunk (never stored): 0, so the range below holds
   %sl_cap = index.constant {S - 1} : index
   %sl_fits = index.cmp ule, %sl_rel, %sl_cap : index
   %sl_ok1 = scalar.andi %slot_ok, %sl_in : i1
@@ -759,7 +760,8 @@ def dsplit_span(text, ar):
         nonlocal text
         assert old in text, old
         text = text.replace(old, new, count)
-    # leader: pos0 = its own position; the split size from its aligned 16-position block
+    # leader: pos0 = its own position (up to the cap's last one, not only the last aligned block); the split size from its aligned 16-position block
+    sub("%pos0_bound = scalar.assume %pos0_32 [range(%pos0_32, 0, 262128)] : i32", "%pos0_bound = scalar.assume %pos0_32 [range(%pos0_32, 0, 262143)] : i32")
     sub("  %pos0_32 = scalar.subi %posf_32, %off32 : i32\n  %off = index.cast %off32 : i32 to index\n",
         "  %pos16_32 = scalar.subi %posf_32, %off32 : i32\n  %pos0_32 = scalar.addi %posf_32, %c0_i32 : i32\n  %off = index.add %c0, %c0 : index\n")
     sub("  %dsf_end = scalar.addi %pos0_32, %dsf_c16 : i32", "  %dsf_end = scalar.addi %pos16_32, %dsf_c16 : i32")
