@@ -1539,20 +1539,31 @@ if cfg.get("draft") and not cfg.get("attn_gate") and not cfg.get("attn_sinks"): 
 # rows on a full layer, g_attention_split + g_attention_dsplit + g_attention_combine (the order the program launches
 # them). Row 0's span crosses DS_MIN, row 1's span starts mid-block (two aligned blocks), row 2 is a single token, row 3
 # crosses the position where the split size doubles (DS_CMIN * 64). Every token vs numpy, the output gate applied.
-def ds_case(li, sl=0):
+# tree (choice draft.propose.tree): the 8-token spans are drafted trees inside one 128-key chunk (row 0 up to its last key, row 3 behind a single token, so
+# its workgroups start inside the tree); siblings share a position, sit in the cache slots of their span indices and read the span's keys of their own path only.
+def ds_case(li, sl=0, tree=False):
     G_ = QH // KVH; W_ = cfg.get("sliding_window") or 0; M = attn_rules.DS_MIN; C2 = attn_rules.DS_CMIN * attn_rules.DS_SPLITS
     n_sp = cfg["draft"]["depth"] + 1
     rows = [(0, M - 3, n_sp), (1, M + 37, n_sp), (2, M + 100, 1), (3, max(C2 - 4, M + 200), n_sp)]   # (row, first position, tokens)
+    if tree:
+        import ktest_tree
+        word, depth = ktest_tree.paths(ktest_tree.BENT)
+        n_sp = 8; rows = [(0, M + 120, 8), (1, M + 40, 8), (2, M + 100, 1), (3, C2 + 2, 8)]
     ctx = ((max(p + n for _, p, n in rows) + 15) // 16) * 16 + 32; blocks = ctx // 16; R = len(rows); pool = R * ctx
-    info, toks = [], []
+    info, toks, keys = [], [], []
     for r, p0, n in rows:
         for i in range(n):
-            info.append([r, p0 + i, 1, 0]); toks.append((r, p0 + i))
+            if tree and n == 8:
+                info.append([r, p0 + int(depth[i]), int(word[i]), 0]); toks.append((r, p0 + int(depth[i])))
+                keys.append([*range(p0 + 1), *(p0 + (int(word[i]) >> (4 * d + 1) & 15) for d in range(int(depth[i])))])
+            else:
+                info.append([r, p0 + i, 1, 0]); toks.append((r, p0 + i)); keys.append(list(range(p0 + i + 1)))
     info = np.array(info, np.int32); t = len(toks)
     kv = (rng.standard_normal((R, ctx, 2, KVH, D)) * 0.5).astype(np.float16)
     q = rng.standard_normal((t, QH, D)).astype(np.float32)
     for i, (r, p) in enumerate(toks):   # a key leaking past a token's causal end dominates its output
-        q[i] += 3 * kv[r, p + 1, 0].astype(np.float32)[np.arange(QH) // G_]
+        hidden = next(k for k in range(p - 4, ctx) if k not in keys[i][-24:])
+        q[i] += 3 * kv[r, hidden, 0].astype(np.float32)[np.arange(QH) // G_]
     g = rng.standard_normal((t, QH, D)).astype(np.float32)
     orig = np.zeros(10 * R + R * blocks, np.int32)
     arena = np.zeros((2, pool, KVH, D), np.float16)
@@ -1564,11 +1575,11 @@ def ds_case(li, sl=0):
     for i, (r, p) in enumerate(toks):
         for hh in range(QH):
             lo = max(0, p - W_ + 1) if sl else 0
-            k_, v_ = kv[r, lo:p + 1, 0, hh // G_].astype(np.float64), kv[r, lo:p + 1, 1, hh // G_].astype(np.float64)
+            k_, v_ = (kv[r, :, w, hh // G_][keys[i][lo:]].astype(np.float64) for w in (0, 1))
             sc = k_ @ q[i, hh].astype(np.float64) / np.sqrt(D); pr = np.exp(sc - sc.max())
             att[i, hh] = pr @ v_ / pr.sum()
     att = att * gate_mul(g.astype(np.float64))
-    tag = f"ds_batch_{li}"
+    tag = f"ds_{'tree' if tree else 'batch'}_{li}"
     for nn, a in [("q", q.reshape(t, -1)), ("g", g.reshape(t, -1)), ("info", info), ("orig", orig), ("arena", kv_arena(arena)), ("o", att.reshape(t, -1).astype(np.float32))]:
         save(f"{tag}_{nn}", a)
     print(f"{tag}: {t} tokens in {R} rows, positions {M - 3}..{rows[-1][1] + n_sp - 1}")
@@ -1649,6 +1660,9 @@ if attn_rules.DSPLIT and cfg.get("draft") and cfg.get("attn_gate") and D in (64,
     if attn_rules.DS_SWA and cfg.get("sliding_layers"):
         ds_case(cfg["sliding_layers"][0], 1)
         ds_exact_case(cfg["sliding_layers"][0], 1)
+        if "%tr_start_v" in (_pkg_llm_text() or ""):
+            ds_case([i for i in range(cfg["layers"]) if i not in set(cfg["sliding_layers"]) | set(cfg.get("recurrent_layers", []))][0], 0, True)
+            ds_case(cfg["sliding_layers"][0], 1, True)
 # 4. gated delta-net chain on one 5-token span at position 3 that continues the reader slot
 if cfg.get("recurrent_layers"):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
