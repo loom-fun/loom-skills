@@ -1349,86 +1349,6 @@ def bfly_store(vals, p, store, presorted=False):
     return "\n".join(t)
 
 
-# MV_Q8_PF=TG,TG.. (choice decode.mv.q8_prefetch, default off): the int8 Q4_K matvecs of those token counts load the next
-# row's block header and code page before decoding the current row (software pipelining of the row loop: the loads are in
-# flight during the current row's dot products). Same arithmetic, same results; the last row reloads itself (cache hit).
-MV_PF_TG = {int(t) for t in os.environ.get("MV_Q8_PF", "").replace(" ", "").split(",") if t}
-Q4K_RAW = r"""
-func.def inline @g_q4_k_raw(%w: buffer, %origin: offset, %group: index) -> (vector<4xi32>, vector<8xi32>) {
-  %c2 = index.constant 2 : index
-  %header_bytes = index.constant 16 : offset
-  %page_bytes = index.constant 32 : offset
-  %header_view = buffer.view %w[%origin] : buffer -> view<4xi32>
-  %header = vector.load %header_view[0] : view<4xi32> -> vector<4xi32>
-  %page = index.div %group, %c2 : index
-  %page_add = index.scale %page, %page_bytes : index, offset -> offset
-  %payload = index.add %origin, %header_bytes : offset
-  %codes_origin = index.add %payload, %page_add : offset
-  %code_view = buffer.view %w[%codes_origin] : buffer -> view<8xi32>
-  %packed = vector.load %code_view[0] : view<8xi32> -> vector<8xi32>
-  func.return %header, %packed : vector<4xi32>, vector<8xi32>
-}
-
-func.def inline @g_q4_k_from_raw(%header: vector<4xi32>, %packed: vector<8xi32>, %group: index) -> (vector<32xi8>, f32, f32) {
-  %c2 = index.constant 2 : index
-  %c4 = index.constant 4 : index
-  %nibble_mask = vector.splati 252645135 : vector<8xi32>
-  %scale, %minimum = func.call @g_k_metadata(%header, %group) : (vector<4xi32>, index) -> (f32, f32)
-  %nibble = index.rem %group, %c2 : index
-  %shift_bits = index.mul %nibble, %c4 : index
-  %shift_i32 = index.cast %shift_bits : index to i32
-  %shift = vector.splat %shift_i32 : vector<8xi32>
-  %shifted = vector.shrui %packed, %shift : vector<8xi32>
-  %masked = vector.andi %shifted, %nibble_mask : vector<8xi32>
-  %bytes = vector.bitcast %masked : vector<8xi32> to vector<32xi8>
-  func.return %bytes, %scale, %minimum : vector<32xi8>, f32, f32
-}
-"""
-
-
-def pf_load(wi, w, o, tag):
-    return f"""    %ph{wi}{tag}, %pp{wi}{tag} = scf.if %ok -> (vector<4xi32>, vector<8xi32>) {{
-      %hh, %pk = func.call @g_q4_k_raw(%{w}, {o}, %within) : (buffer, offset, index) -> (vector<4xi32>, vector<8xi32>)
-      scf.yield %hh, %pk : vector<4xi32>, vector<8xi32>
-    }} else {{
-      scf.yield %zero4i_pf, %zero8i : vector<4xi32>, vector<8xi32>
-    }}
-"""
-
-
-def pf_head(nw, R):
-    ws = ["w", "w2"][:nw]
-    t = ["  %zero4i_pf = vector.splati 0 : vector<4xi32>\n  %ro_first = index.scale %row_base, %row_bytes : index, offset -> offset\n"
-         "  %o_first = index.add %ro_first, %ba : offset\n"]
-    t += [pf_load(wi, w, "%o_first", "f").replace("    ", "  ", 1) for wi, w in enumerate(ws)]
-    carried = ", ".join(f"%hc{wi} = %ph{wi}f : vector<4xi32>, %pc{wi} = %pp{wi}f : vector<8xi32>" for wi in range(nw))
-    types = ", ".join("vector<4xi32>, vector<8xi32>" for _ in range(nw))
-    outs = ", ".join(f"%hx{wi}, %px{wi}" for wi in range(nw))
-    t.append(f"""  {outs} = scf.for %r = [%c0 to %rows_per step %c1]({carried}) -> ({types}) {{
-    %row_value = index.add %row_base, %r : index
-    %row = index.assume %row_value [lt(%row_value, %n)] : index
-    %rb = index.assume %r [range(%r, 0, {R - 1})] : index
-    %r_next_raw = index.add %r, %c1 : index
-    %r_last = index.constant {R - 1} : index
-    %r_next = index.min %r_next_raw, %r_last : index
-    %row_next_value = index.add %row_base, %r_next : index
-    %row_next = index.assume %row_next_value [lt(%row_next_value, %n)] : index
-    %ro_next = index.scale %row_next, %row_bytes : index, offset -> offset
-    %o_next = index.add %ro_next, %ba : offset
-""")
-    t += [pf_load(wi, w, "%o_next", "n") for wi, w in enumerate(ws)]
-    return "".join(t).rstrip("\n")
-
-
-def pf_decode(wi):
-    return f"""    %wq{wi}, %sc{wi}, %mn{wi} = func.call @g_q4_k_from_raw(%hc{wi}, %pc{wi}, %within) : (vector<4xi32>, vector<8xi32>, index) -> (vector<32xi8>, f32, f32)""" + \
-        "".join(f"\n    %wk{wi}_{k} = vector.slice %wq{wi}[{4 * k}] : vector<32xi8> -> vector<4xi8>" for k in range(8))
-
-
-def pf_yield(nw):
-    return "    scf.yield " + ", ".join(f"%ph{wi}n, %pp{wi}n" for wi in range(nw)) + " : " + ", ".join("vector<4xi32>, vector<8xi32>" for _ in range(nw)) + "\n"
-
-
 def _mv(fmt, K, R=16, TG=1, swiglu=False, suffix="", iq=False, pair=False, chunk=None, wide=None, part=0):
     """Decode matrix-vector: a workgroup covers one K row with one lane per
     32-value group (lanes = groups rounded up to a wave), R output rows and TG
@@ -1457,7 +1377,6 @@ def _mv(fmt, K, R=16, TG=1, swiglu=False, suffix="", iq=False, pair=False, chunk
     NCH = TG // CHK
     assert NCH * CHK == TG
     PERM = iq and nw == 2 and BFLY_PERM and CHK >= 8
-    PF = iq and fmt == "q4_k" and NCH == 1 and R > 1 and TG in MV_PF_TG
     wargs = "%w: buffer, %w2: buffer" if nw == 2 else "%w: buffer" + (", %ws: buffer" if fmt in SPLIT else "")
     assert not (fmt in SPLIT and nw == 2), f"{fmt}: split-plane weights have no swiglu matvec"
     yargs = "%y: buffer, %y2: buffer" if pair else "%y: buffer"
@@ -1561,12 +1480,12 @@ kernel.def export("{name}") @{name}(%n: index, %tokens: index) {{
   }}"""))
     L.append(("" if NCH > 1 else PV + "\n") + (f"""  %bt_sv = index.add %bt_idx, %chb : index
   %bt_store = index.assume %bt_sv [range(%bt_sv, 0, {TG - 1})] : index
-""" if iq else "") + (pf_head(nw, R) if PF else f"""  scf.for %r = [%c0 to %rows_per step %c1] {{
+""" if iq else "") + f"""  scf.for %r = [%c0 to %rows_per step %c1] {{
     %row_value = index.add %row_base, %r : index
     %row = index.assume %row_value [lt(%row_value, %n)] : index
     %ro = index.scale %row, %row_bytes : index, offset -> offset
     %rb = index.assume %r [range(%r, 0, {R - 1})] : index
-    %o = index.add %ro, %ba : offset"""))
+    %o = index.add %ro, %ba : offset""")
     for wi, w in enumerate(["w", "w2"] if nw == 2 else ["w"]):
         if iq:
             if fmt in SPLIT:   # the scale plane: one byte per 32 values, K // 32 bytes per row
@@ -1576,7 +1495,7 @@ kernel.def export("{name}") @{name}(%n: index, %tokens: index) {{
     %sga = index.scale %g, %one_byte : index, offset -> offset
     %so = index.add %sro, %sga : offset""")
             # integer codes once per row; per token one dot4 contraction against the int8 activations
-            L.append(pf_decode(wi) if PF else iq_decode(fmt, wi, w, "%ok", "%o", "%within"))
+            L.append(iq_decode(fmt, wi, w, "%ok", "%o", "%within"))
             for j in range(CHK):
                 L.append(iq_dot(fmt, wi, j, f"%pa{wi}_{j}"))
             L.append(bfly_store([f"%pa{wi}_{j}" for j in range(CHK)], f"b{wi}",
@@ -1619,7 +1538,7 @@ kernel.def export("{name}") @{name}(%n: index, %tokens: index) {{
     scf.if %first {{
       view.store %s{wi}_{j}, %pv[{wi}, %wave, %rb, {j}] : f32, view<{nw}x{waves}x{R}x{TG}xf32>
     }}""")
-    L.append((pf_yield(nw) if PF else "") + "  }" + ("\n  }" if NCH > 1 else ""))
+    L.append("  }" + ("\n  }" if NCH > 1 else ""))
     L.append(f"""  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
   %outputs = index.constant {R * TG} : index
   %lanes_step = index.constant {lanes} : index
@@ -2631,7 +2550,8 @@ def gemm_shape_prof(text):
 
 def _order_text(t, mode):
     """A 256-row GEMM kernel text with its workgroup order replaced: 'rf' = row tiles fastest (grid x = row tiles), 'sG' = groups of
-    G output tiles each walking every row tile (gen_gemm._swizzle_text), on either grid form (prefill.gemm.n_fastest on or off)."""
+    G output tiles each walking every row tile (gen_gemm._swizzle_text), 'rG' = groups of G row tiles each walking every output tile,
+    on either grid form (prefill.gemm.n_fastest on or off)."""
     from gen_gemm import _swizzle_text
     nf = "workgroups(%out_tiles, %row_tiles, %c1)" in t
     ids_nf = "  %row_group_id = kernel.workgroup.id<y> : index\n  %out_group_id = kernel.workgroup.id<x> : index"
@@ -2642,6 +2562,28 @@ def _order_text(t, mode):
         if nf:
             t = t.replace("workgroups(%out_tiles, %row_tiles, %c1)", "workgroups(%row_tiles, %out_tiles, %c1)").replace(ids_nf, ids_rf)
         return t
+    if mode[0] == "r":   # 'rG': groups of G row tiles, each walking every output tile with the row tile fastest (a chunk of G * 256 rows
+        g = int(mode[1:])   # keeps the in-flight working set of a G * 256-row chunk whatever the epoch's rows)
+        a = t.index(ids)
+        b = t.index("\n", t.index("  %out_group = index.assume ", a)) + 1
+        lin = "index.madd %wg_y, %out_tile_count, %wg_x" if nf else "index.madd %wg_y, %row_tile_count, %wg_x"
+        rg = f"""  %wg_x = kernel.workgroup.id<x> : index
+  %wg_y = kernel.workgroup.id<y> : index
+  %rgo_g = index.constant {g} : index
+  %rgo_lin = {lin} : index
+  %rgo_span = index.mul %rgo_g, %out_tile_count : index
+  %rgo_grp = index.div %rgo_lin, %rgo_span : index
+  %rgo_first = index.mul %rgo_grp, %rgo_g : index
+  %rgo_within = index.rem %rgo_lin, %rgo_span : index
+  %rgo_left = index.sub %row_tile_count, %rgo_first : index
+  %rgo_size_v = index.min %rgo_g, %rgo_left : index
+  %rgo_size = index.assume %rgo_size_v [range(%rgo_size_v, 1, {g})] : index
+  %rgo_rr = index.rem %rgo_within, %rgo_size : index
+  %row_group_id = index.add %rgo_first, %rgo_rr : index
+  %out_group_id = index.div %rgo_within, %rgo_size : index
+  %row_group = index.assume %row_group_id [range(%row_group_id, 0, 31), lt(%row_group_id, %row_tile_count)] : index
+  %out_group = index.assume %out_group_id [range(%out_group_id, 0, 4095), lt(%out_group_id, %out_tile_count)] : index"""
+        return t[:a] + rg + "\n" + t[b:]
     g = int(mode[1:])
     a = t.index(ids)
     b = t.index("\n", t.index("  %out_group = index.assume ", a)) + 1
@@ -2657,7 +2599,7 @@ def gemm_order(text, spec):
     want = {}
     for item in filter(None, (s.strip() for s in spec.split(","))):
         n, mode = item.split(":")
-        assert re.fullmatch(r"rf|s\d+", mode), item
+        assert re.fullmatch(r"rf|[sr]\d+", mode), item
         want[int(n)] = mode
     parts = re.split(r"(?m)^(?=kernel\.def |func\.def |template\.|command\.def )", text)
     defs = {}
@@ -2748,6 +2690,88 @@ def gemm_cat2(text):
             assert src or nm.endswith("_rdna4"), f"gemm_cat2: no {nm} kernel"
             if src:
                 kern.append(gen_gemm.cat2(src[0].rstrip("\n") + "\n") + "\n")
+    first = text.index("command.def ")
+    first = text.rfind("\n", 0, first) + 1
+    return text[:first] + "".join(kern) + text[first:], n
+
+
+def gemm_catn_max():
+    """GEMM_CATN (choice prefill.gemm.catn): the most projections one `<K>_cat<m>` launch takes (0: off). See gemm_catn."""
+    return int(os.environ.get("GEMM_CATN", "0") or 0)
+
+
+_CATN_BETWEEN = re.compile(r"^\s*(?:\}|\} else \{|scf\.if %\w+ \{|%\w+ = index\.constant \d+ : index|%\w+ = index\.cmp \w+, %t, %\w+ : index|"
+                           r"kernel\.launch @g_(?:gemm|mv)_\w+\[.*)$")
+
+
+def gemm_catn(text, mmax):
+    """GEMM_CATN program rewrite of @llm_advance (cat2 generalized to runs of up to MMAX): consecutive 256-row store GEMMs of the same
+    activations and K (Muse Glimmer's q, gate, k and v projections), each the `scf.if %huge` leaf of a `%big` block inside a `%mm`
+    block, with only GEMM / matvec leaves of the other epoch shapes and their shape tests between them, run as one `<K>_cat<m>` launch
+    (gen_gemm.catn) at the first leaf; the other leaves are left empty. Their output buffers are unchanged (the narrow K and V
+    projections no longer run as 8-workgroup grids). Returns (text, runs)."""
+    import gen_gemm
+    a = text.index("command.def public @llm_advance(")
+    b = text.find("\ncommand.def ", a + 10)
+    b = len(text) if b < 0 else b + 1
+    body = text[a:b]
+
+    def guarded(m):
+        before = [l.strip() for l in body[:m.start()].split("\n")[-4:-1]]
+        return before[1:] == ["scf.if %big {", "scf.if %huge {"] and before[0] in ("scf.if %mm {", "}")
+    ms = [m for m in _CAT2_LAUNCH.finditer(body) if guarded(m)]
+
+    def joinable(p, q):
+        mid = body[p.end():q.start()].split("\n")[:-1]
+        return (p.group("f") == q.group("f") and p.group("k") == q.group("k") and (p.group("x"), p.group("s")) == (q.group("x"), q.group("s"))
+                and "_m256" not in body[p.end():q.start()] and all(_CATN_BETWEEN.match(l) for l in mid))
+    out, pos, n, used, i = [], 0, 0, set(), 0
+    while i < len(ms):
+        run = [ms[i]]
+        while i + len(run) < len(ms) and len(run) < mmax and joinable(run[-1], ms[i + len(run)]):
+            run.append(ms[i + len(run)])
+        if len(run) < 2:
+            i += 1
+            continue
+        m = len(run)
+        ws = [NVAL[r.group("n")] for r in run]
+        assert all(w % 128 == 0 for w in ws), ws
+        p = run[0]
+        ind = p.group("ind")
+        sym = f"%ncatn_{n}"
+        NVAL[sym] = sum(ws)   # gemm_order sees the combined width
+        consts = f"{ind}{sym} = index.constant {sum(ws)} : index\n"
+        bounds = []
+        for j in range(1, m):
+            bsym = f"%ncatn_{n}_{j}"
+            consts += f"{ind}{bsym} = index.constant {sum(ws[:j])} : index\n"
+            bounds.append(bsym)
+        args = ", ".join(f"{r.group('w')}, {r.group('y')}" for r in run[1:])
+        tys = ", ".join(f"{r.group('wt')}, buffer" for r in run[1:])
+        launch = (f"{ind}kernel.launch @g_gemm_{p.group('f')}_store_m256_cat{m}[%tp, {sym}](%tp, {p.group('k')}, {sym}, {p.group('x')}, {p.group('s')}, "
+                  f"{p.group('w')}, {p.group('y')}, {args}, {', '.join(bounds)}) : [index, index](index, index, index, buffer, buffer, "
+                  f"{p.group('wt')}, buffer, {tys}, {', '.join(['index'] * (m - 1))})\n")
+        seg = consts + launch
+        for r, r2 in zip(run, run[1:]):
+            seg += body[r.end():r2.start()]
+        out.append(body[pos:p.start()] + seg)
+        pos = run[-1].end()
+        used.add((p.group("f"), m))
+        n += 1
+        i += m
+    if not n:
+        return text, 0
+    body = "".join(out) + body[pos:]
+    text = text[:a] + body + text[b:]
+    parts = re.split(r"(?m)^(?=kernel\.def |func\.def |template\.|command\.def )", text)
+    kern = []
+    for f, m in sorted(used):
+        for nm in (f"g_gemm_{f}_store_m256", f"g_gemm_{f}_store_m256_rdna4"):
+            src = [p for p in parts if re.match(r"kernel\.def (?:target\(@\w+\) )?export\(\"" + nm + r"\"\)", p)]
+            assert len(src) <= 1, nm
+            assert src or nm.endswith("_rdna4"), f"gemm_catn: no {nm} kernel"
+            if src:
+                kern.append(gen_gemm.catn(src[0].rstrip("\n") + "\n", m) + "\n")
     first = text.index("command.def ")
     first = text.rfind("\n", 0, first) + 1
     return text[:first] + "".join(kern) + text[first:], n
@@ -4492,11 +4516,6 @@ kernel.def export("{P}_attention_combine") @{P}_attention_combine(%tokens: index
 # is capped so the workgroup tiles fit 64 KB. Measured losses outside that: 8 KV heads (Qwen3-4B DFlash, -17 %
 # locally), head_dim 256 with one KV head (Gemma-3-1B, 8k/16k -40 %). SEG_ATTN=0 keeps the split kernel everywhere.
 SEG_MIN = int(os.environ.get("SEG_MIN", "8192"))
-# SEG_SWA_IN=1 (choice decode.attn.seg_swa_in, default off): sliding-window layers take the span body too for tokens whose
-# segment lies inside the window (position + segment length <= window: every key from 0 is in the window, so the
-# sliding mask equals the full causal mask). With a low SEG_MIN this moves short-context verification spans of every
-# layer to the span body (keys read once per segment instead of once per token).
-SEG_SWA_IN = os.environ.get("SEG_SWA_IN", "0").strip().lower() not in ("", "0", "false", "no", "off") and WINDOW > 0
 # Longest segment (tokens of one run read together). At head_dim 128 a 4-token segment (depth 3 and up) ran 2.7x
 # slower at long context than a 3-token one (Qwen2.5-1.5B, 16k-token document: depth-3 build 45 tok/s drafted, 124 with
 # a depth-2 build; capping the 3-token build's segments at 3 gave 109), so draft/tune.py, which measures depth 3
@@ -4832,10 +4851,7 @@ def seg_attention(text):
     top = text.index("  scf.if %live {\n", a)
     text = text[:top] + "\n".join(wg) + "\n" + text[top:b] + f"""    %seg_min = index.constant {SEG_MIN} : index
     %seg_far = index.cmp uge, %position, %seg_min : index
-    %seg_full""" + (f"""_layer = scalar.cmpi eq, %sliding, %c0_i32 : i32
-    %seg_win_lim = index.constant {WINDOW - seg_tokens()} : index
-    %seg_in_win = index.cmp ult, %position, %seg_win_lim : index
-    %seg_full = scalar.ori %seg_full_layer, %seg_in_win : i1""" if SEG_SWA_IN else " = scalar.cmpi eq, %sliding, %c0_i32 : i32") + f"""
+    %seg_full = scalar.cmpi eq, %sliding, %c0_i32 : i32
     %seg_dom = scalar.andi %seg_far, %seg_full : i1
     %seg_true = scalar.constant true : i1
     %seg_not = scalar.xori %seg_dom, %seg_true : i1
@@ -4854,6 +4870,68 @@ def seg_attention(text):
     scf.if %split_here {{
 """ + text[b + len(old):]
     return text + SEG_NEXT + SEG_LEAD.replace("{TS}", str(seg_tokens()))
+
+
+def ds_attention(text):
+    """attn_rules.DSPLIT: tokens at position >= DS_MIN on full-attention layers move from g_attention_split to
+    g_attention_dsplit (gen_flash2.py role dsplit, launched after the split kernel on every full layer with the same
+    arguments); g_attention_combine folds their ceil((position + 1) / C) partials (attn_rules.ds_chunk)."""
+    assert "g_attention_dsplit" in text, "ATTN_DSPLIT needs the flash prefill kernels (gen_flash2.py)"
+    a = text.index('kernel.def export("g_attention_split")')
+    old = "    scf.if %active_split {\n"
+    b = text.index(old, a)
+    text = text[:b] + f"""    %ds_min = index.constant {attn_rules.DS_MIN} : index
+    %ds_far = index.cmp uge, %position, %ds_min : index
+    %ds_full = scalar.cmpi eq, %sliding, %c0_i32 : i32
+    %ds_swa = scalar.constant {"true" if attn_rules.DS_SWA else "false"} : i1
+    %ds_kind = scalar.ori %ds_full, %ds_swa : i1
+    %ds_dom = scalar.andi %ds_far, %ds_kind : i1
+    %ds_true = scalar.constant true : i1
+    %ds_not = scalar.xori %ds_dom, %ds_true : i1
+    %split_here = scalar.andi %active_split, %ds_not : i1
+    scf.if %split_here {{
+""" + text[b + len(old):]
+    a = text.index('kernel.def export("g_attention_combine")')
+    old = "    %s_eff = func.call @g_split_count(%visible) : (index) -> (index)\n"
+    b = text.index(old, a)
+    text = text[:b] + f"""    %sp_eff = func.call @g_split_count(%visible) : (index) -> (index)
+    %ds_min = index.constant {attn_rules.DS_MIN} : index
+    %ds_far = index.cmp uge, %position, %ds_min : index
+    %ds_full = scalar.cmpi eq, %sliding, %c0_i32 : i32
+    %ds_swa = scalar.constant {"true" if attn_rules.DS_SWA else "false"} : i1
+    %ds_kind = scalar.ori %ds_full, %ds_swa : i1
+    %ds_dom = scalar.andi %ds_far, %ds_kind : i1
+    %c15_i32d = scalar.constant 15 : i32
+    %ds_off = scalar.andi %position32, %c15_i32d : i32
+    %ds_pos0 = scalar.subi %position32, %ds_off : i32
+{attn_rules.ds_chunk("%ds_pos0", "ds_")}
+    %ds_chunk_b = scalar.assume %ds_chunk [range(%ds_chunk, 32, 1073741824)] : i32
+    %ds_chunk_ix = index.cast %ds_chunk_b : i32 to index
+    %ds_cnt_pad = index.add %position, %ds_chunk_ix : index
+    %ds_cnt_full = index.div %ds_cnt_pad, %ds_chunk_ix : index
+    // sliding layers: the chunks of {attn_rules.DS_SWA_C} keys from the window's first to the position's
+    %ds_swc = index.constant {attn_rules.DS_SWA_C} : index
+    %ds_last = index.div %position, %ds_swc : index
+    %ds_first = index.div %window_low, %ds_swc : index
+    %ds_span = index.sub %ds_last, %ds_first : index
+    %ds_cnt_swa = index.add %ds_span, %c1 : index
+    %ds_cnt = scf.select %ds_full, %ds_cnt_full, %ds_cnt_swa : index
+    %ds_eff = scf.select %ds_dom, %ds_cnt, %sp_eff : index
+    %s_eff = index.assume %ds_eff [range(%ds_eff, 1, {attn_rules.DS_SPLITS})] : index
+""" + text[b + len(old):]
+    full = set(range(L)) if attn_rules.DS_SWA else set(range(L)) - set(CFG.get("sliding_layers", []))
+    n = 0
+
+    def add(m):   # groups: indent, launch arguments, layer
+        nonlocal n
+        if int(m.group(3)) not in full:
+            return m.group(0)
+        n += 1
+        return m.group(0) + "\n" + m.group(1) + "kernel.launch @g_attention_dsplit" + m.group(2)
+    text = re.sub(r"^( *)kernel\.launch @g_attention_split(\[%t\]\(%t, %layer_(\d+), .*)$", add, text, flags=re.M)
+    assert n, "no full-attention split launches"
+    print("attention dsplit launches:", n)
+    return text
 
 
 def attention():
@@ -8618,7 +8696,7 @@ if __name__ == "__main__":
     if USED_MVQ or USED_MOEQ or PH_ONLY:   # ACT_Q8: int8-activation matvecs, their weight-code helpers and g_quant_q8
         if ({f for f, *_ in USED_MVQ} | {head_fmt}) & {"iq4_xs", "iq4_nl"}:   # choice decode.iq4.act_q8 (trunk matvecs or an IQ4 head)
             COMMON += IQ4_ICODES
-        COMMON += ICODES + (Q4K_RAW if MV_PF_TG else "") + "".join(mv(fmt, K, R=R, TG=TG, swiglu=sw == 1, pair=sw == 2, suffix=f"_r{R}" if R != 16 else "", iq=True)
+        COMMON += ICODES + "".join(mv(fmt, K, R=R, TG=TG, swiglu=sw == 1, pair=sw == 2, suffix=f"_r{R}" if R != 16 else "", iq=True)
                                    for fmt, K, sw, R, TG in sorted(USED_MVQ))
         COMMON += "".join(mv(fmt, K, R=R, TG=TG, suffix=f"_r{R}" if R != 16 else "", iq=True, wide=W, part=p)
                           for fmt, K, W, p, R, TG in sorted(USED_MVQW))
@@ -8960,7 +9038,9 @@ if __name__ == "__main__":
         from mv_rows import cat_fuse as _mv_cat
         text, _ncat = _mv_cat(text)
         print("mv_cat: launches merged:", _ncat)
-    if seg_tokens():
+    if seg_tokens() and attn_rules.DSPLIT:
+        text = ds_attention(text)
+    elif seg_tokens():
         text = seg_attention(text)
     SRC_PREP = {n: t for n, t in TENS.items() if t.get("prep") and f'"{n}"' in text}   # safetensors: the small tensors the programs read, converted at load (hf_names/*.json "prep")
     MB_USED = {n: e for n, e in MBLK_PREP.items() if f'"{n}"' in text}   # MTP_BLOCK_PREP: the NextN block's matrices the programs read
@@ -9016,6 +9096,9 @@ if __name__ == "__main__":
     if gemm_cat2_on():   # choice prefill.gemm.cat2 (before m256_order: it orders the combined width)
         text, _ncat2 = gemm_cat2(text)
         print("cat2 GEMM pairs:", _ncat2)
+    if gemm_catn_max() >= 2:   # choice prefill.gemm.catn (after cat2, before m256_order)
+        text, _ncatn = gemm_catn(text, gemm_catn_max())
+        print("catN GEMM runs:", _ncatn)
     if os.environ.get("GEMM_M256_ORDER", "").strip():   # choice prefill.gemm.m256_order
         text, _ord = gemm_order(text, os.environ["GEMM_M256_ORDER"])
         print("per-width GEMM order copies:", _ord)
@@ -9042,6 +9125,11 @@ if __name__ == "__main__":
         print("xpad launches:", _nxp, "kernels:", len(_kxp))
     if gen_draft.enabled() and gen_draft.DRAFT.get("kind") == "mtp" and gen_draft.MTP_CONF and os.environ.get("MTP_CONF_DEAD", "1") != "0":   # choice draft.mtp.conf_stop
         text = gen_draft.dead_route_skip(text)
+    import gen_tree   # choice draft.propose.tree (SPEC_TREE): DFlash2 drafts the most likely tree of candidates instead of one chain
+    if gen_tree.on():
+        assert gen_draft.enabled() and gen_draft.DRAFT.get("kind") == "dflash", "SPEC_TREE: DFlash2 drafts"
+        text = gen_tree.rewrite(text, V, SEG_MIN if SEG_MIN > 0 else 1 << 18)
+        print("tree drafts: top", gen_tree.TOP)
     from formats import lift_context_cap   # choice context.kernel_max: the position / context bounds above 262144 (default: unchanged)
     text = lift_context_cap(text)
     out =os.path.join(out_dir, "model.loom")
