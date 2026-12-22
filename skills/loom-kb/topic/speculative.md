@@ -5,6 +5,7 @@
 - Using it (port.sh / build.py)
 - Drafters
 - How a step runs (native contract: hrx-loom 0.1.0 text service, `draft_depth` 1-7)
+- Tree drafts (DFlash-2)
 - Recurrent layers other than gated delta-net (kits)
 - Target-specific details DFlash handles
 - Gates
@@ -128,6 +129,24 @@ Files: `gen_draft.py` (verify, acceptance, GDN capture/replay, the generic repla
 preparation: Q8_0 drafter, Q4_0 proposal head), `build_draft.py` (prepare/storage/control patches; ports without
 a drafter are byte-identical to before), `find_drafter.py`, `tune.py`.
 
+## Tree drafts (DFlash-2)
+
+`draft.propose.tree` (`draft/gen_tree.py`): the 8-token span holds the most likely tree of the selector's 16 candidates per position, not the
+best chain. The last drafts of a chain are read only when every draft before them was right, while the right token at the first break is
+often the selector's second to fourth candidate.
+
+- Same verify cost as the chain (same rows), so the whole gain in tokens per step is a gain in speed. It depends on the text: large on prose and
+  code with many near-equal continuations, small on text the chain already predicts (2K documents, JSON).
+- Siblings share a position. Each node's K/V sits in the cache slot of its span index and it reads the keys of its own path only, in the order an
+  undrafted token reads them, so greedy and seeded sampled output equal the chain build's. After acceptance the path moves to the slots a chain would have used.
+- Past `decode.attn.segment.min_ctx` trees need `draft.propose.tree.long` and the split-K attention on every layer. Its text is not exactly the
+  undrafted one: a tree's keys sit in other rows of the key tile, and the different rounding decides near-ties.
+- Chains instead of trees: positions past `decode.attn.segment.min_ctx` without that choice, spans crossing a key chunk's edge, epochs over 32 tokens,
+  image input, penalties.
+- The selector's softmax needs no calibration: in a replay of recorded steps a table fitted to the same steps gained nothing over it.
+- Judge it over many prompts: one prompt's gain was twice the average.
+- Muse-Glimmer-1.5-30B: +9 % tokens per step on both GPUs (its model nodes).
+
 ## Recurrent layers other than gated delta-net (kits)
 
 A speculative span must not publish recurrent state for inputs that get rejected. Gated delta-net is built in. Any
@@ -157,6 +176,11 @@ credit in bits 8-15; plan word 4 holds the packed cursor (`encode_epoch`).
 - `spec` (gates.sh quick/full, and port.sh's smoke stage): the same package with `draft_depth 0`
   (`model_target.json`, same compiled program) is the reference; every completion (greedy, seeded sampling,
   tool calls, reasoning, a 1k-token prompt) must be identical. `spec_check.py compare` also prints acceptance.
+- `spec` at level full adds seven 400-token replies after 16K and 32K documents. Long-context attention cuts the keys into chunks; a chunk picked
+  by the span's first token is wrong for the tokens behind a chunk edge, and only replies that cross several edges show it.
+- A kernel that serves a whole span from its leader must take its work range from every token of the span: the first key from the lowest
+  window start, the last from the span's last live position. Its kernel test puts an edge inside the span and fills scratch with garbage,
+  because a zero-filled buffer hides a part that was never computed.
 - `agent` runs with drafting on: multi-turn tool loops with history reuse.
 
 ## Limits and next levers

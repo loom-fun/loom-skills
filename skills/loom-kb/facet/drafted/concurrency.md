@@ -62,3 +62,27 @@
   mask token, non-causal attention, top-16 selector walked greedily; always 3 drafts). Remaining differences are tie-breaking and precision.
   The 2.57 vs 2.64 tokens per step is run-to-run text variance: c4ep's tokens per event ranges 2.50-2.69 between rounds of the same Loom
   package, because 4-stream batching timing changes the text.
+
+## Q4_K epochs of 9-32 rows: one weight read (`decode.gemm.mid`, `decode.head.mid`; gen_gemm_mid.py, gen_head_mid.py)
+
+- **Off:** 16 rows run the int8 matvec (dot4-bound: 67 % of the R9700's bandwidth), 17-32 rows the 64-row GEMM (padded to 64 rows). **On:** the wave
+  is the tile: 16 or 32 rows x 16-32 columns, weights dequantized straight into the MMA fragments, K split over waves of a workgroup.
+- **The weights must be read once.** A wave takes 32 of a superblock's 144 bytes per page of every row it owns. With many resident waves the L2 evicts
+  half-used lines and the kernel reads them again: gate/up at 7 waves per SIMD took 458 us on the R9700 (8 MB L2) and 2-4 ms on Strix Halo (2 MB), against
+  238 and 642 us for the stream. Fixes: cap the resident workgroups through the LDS size (enough on the R9700), or keep the whole next superblock in
+  registers (needed on Strix Halo). Uncapped occupancy is slower, not faster.
+- Muse-Glimmer-1.5-30B, us per launch on cold weights (kbench; int8 8 rows / int8 16 rows / 64-row GEMM -> new 16 / 32 rows):
+
+  | Projection | R9700 | Strix Halo |
+  |---|---|---|
+  | gate + up 6656 x 19968 | 250 / 372 / 486 -> 271 / 301 | 678 / 931 / 1850 -> 768 / 979 |
+  | down 19968 x 6656 | 130 / 222 / 319 -> 144 / 159 | 362 / 565 / 1820 -> 429 / 611 |
+
+- **One launch per input** (`decode.gemm.mid_cat`): q, gate, k and v (32.6 MB) in one launch take 65 us at 16 rows against 82 as four on the R9700, 199
+  against 290 on Strix Halo (kbench): short launches pay their tail each time. On the R9700 a 16-column tile (more, shorter workgroups) also beats 32
+  columns at 16 rows: down 133 against 144 us, output 34 against 40; at Strix Halo's shapes it ties. R9700 at 4 streams: 241 -> 255 tok/s.
+- A 32-row tile that still stages its weights through LDS (8 waves of 16 x 16), same shapes, R9700: 355 and 237 us at 32 rows.
+- The epochs move from int8 to f16 activations: greedy text can take another near-tie than one-token decode does (consistency and spec gates pass).
+- With these kernels three drafts per span at 4 streams beat one draft and the full depth 7 on both GPUs: numbers in the two model nodes' scope.json.
+- 3 streams have no reduced packing shape and run the full depth (24 tokens): on the 64-row GEMM that was slower than one stream on Strix Halo (28 against
+  36 tok/s).

@@ -5,10 +5,10 @@
  "runner": "r9700",
  "memory_bytes": 34000000000,
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
- "_comment": "g15: split-K chunk fix: kernel tests with a negative control, 12 long prompts drafted and undrafted, llama.cpp",
+ "_comment": "g15: corrected range facts on batch 3 (R9700): kernel tests, the long spec gate, long replies, speed",
  "jobs": [
   {
-   "name": "g15fix-kr",
+   "name": "g15as-g",
    "runner": "r9700",
    "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@3ab686ad6656da13b3b3381c6cd857902c46182d",
    "memory_bytes": 34000000000,
@@ -36,9 +36,29 @@
       "--slug",
       "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom"
      ]
+    }
+   ],
+   "steps": [
+    "ktest:fix",
+    "gates:fix:quick"
+   ],
+   "env": {
+    "SPEC_ONLY": "1",
+    "SPEC_LONG": "1"
+   }
+  },
+  {
+   "name": "g15as-p",
+   "runner": "r9700",
+   "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@3ab686ad6656da13b3b3381c6cd857902c46182d",
+   "memory_bytes": 34000000000,
+   "prompts_2k": 2,
+   "variants": [
+    {
+     "name": "card"
     },
     {
-     "name": "oldk",
+     "name": "b3",
      "build": {},
      "build_args": [
       "--drafter",
@@ -56,27 +76,7 @@
       "--slug",
       "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom"
      ],
-     "ref": "7d9e090a245769a91126a46f2c115baaa445f578"
-    }
-   ],
-   "steps": [
-    "ktest:fix",
-    "ktest:oldk",
-    "gates:fix:quick"
-   ],
-   "env": {
-    "SPEC_ONLY": "1"
-   }
-  },
-  {
-   "name": "g15fix-tr",
-   "runner": "r9700",
-   "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@3ab686ad6656da13b3b3381c6cd857902c46182d",
-   "memory_bytes": 34000000000,
-   "prompts_2k": 2,
-   "variants": [
-    {
-     "name": "card"
+     "ref": "7b80961583c696e53cf4cc0a8b8b42305182fbb6"
     },
     {
      "name": "fix",
@@ -123,110 +123,16 @@
     }
    ],
    "steps": [
-    "specranks:fix:long",
-    "specranks:nodraft:long",
+    "perf:b3:1:long",
     "perf:fix:1:long",
-    "specllama:long"
+    "perf:fix:1:long",
+    "perf:b3:1:long",
+    "perf:b3:1",
+    "perf:fix:1",
+    "perf:fix:1",
+    "perf:b3:1",
+    "longspec:fix"
    ]
-  },
-  {
-   "name": "g15fix-ts",
-   "runner": "strix",
-   "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@f5491336e82b9aeaf9713e82d6cbab8490a1a8bf",
-   "memory_bytes": 65000000000,
-   "prompts_2k": 2,
-   "variants": [
-    {
-     "name": "card"
-    },
-    {
-     "name": "fix",
-     "build": {},
-     "build_args": [
-      "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
-      "--draft-depth",
-      "7",
-      "--context",
-      "524288",
-      "--pool",
-      "589824",
-      "--memory-gib",
-      "72",
-      "--devices",
-      "strix-halo",
-      "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
-     ]
-    },
-    {
-     "name": "nodraft",
-     "build": {},
-     "build_args": [
-      "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
-      "--draft-depth",
-      "7",
-      "--context",
-      "524288",
-      "--pool",
-      "589824",
-      "--memory-gib",
-      "72",
-      "--devices",
-      "strix-halo",
-      "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
-     ],
-     "execution": {
-      "draft_depth": 0
-     }
-    }
-   ],
-   "steps": [
-    "specranks:fix:long",
-    "specranks:nodraft:long",
-    "perf:fix:1:long"
-   ]
-  },
-  {
-   "name": "g15fix-ks",
-   "runner": "strix",
-   "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@f5491336e82b9aeaf9713e82d6cbab8490a1a8bf",
-   "memory_bytes": 65000000000,
-   "prompts_2k": 2,
-   "variants": [
-    {
-     "name": "card"
-    },
-    {
-     "name": "fix",
-     "build": {},
-     "build_args": [
-      "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
-      "--draft-depth",
-      "7",
-      "--context",
-      "524288",
-      "--pool",
-      "589824",
-      "--memory-gib",
-      "72",
-      "--devices",
-      "strix-halo",
-      "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
-     ]
-    }
-   ],
-   "steps": [
-    "ktest:fix",
-    "gates:fix:quick"
-   ],
-   "env": {
-    "SPEC_ONLY": "1"
-   }
   }
  ]
 }

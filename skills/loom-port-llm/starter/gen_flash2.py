@@ -85,6 +85,8 @@ assert D in (64, 128, 256) and DPT >= 1 and TPK * DPT == D, (
     f"flash2 needs head_dim 64/128/256 and a power-of-two query heads per KV head (got D={D}, G={G}): "
     "generalize the staging (32*G lanes tile head_dim) before porting this model")
 KT = int(os.environ.get("FLASH2_KT", "32"))   # keys per tile
+if DSPLIT:
+    KT = min(KT, 32)   # the decode split keeps its tile: FLASH2_KT = 64 is a prefill choice
 # The K staging loop runs KT // 32 passes of 32 keys: KT=16 generated a kernel that stores nothing
 # (empty output for prompts >= 64 tokens). To cut registers, split the output dims instead.
 assert KT % 32 == 0, f"FLASH2_KT={KT}: must be a multiple of 32"
@@ -712,7 +714,8 @@ def dsplit_rewire(text):
   %sl_lo = index.assume %sl_los [range(%sl_los, 0, 1048590)] : index
   %sl_f = index.div %sl_lo, %ds_c_ix : index
   %sl_in = index.cmp uge, %ds_z, %sl_f : index
-  %sl_rel = index.sub %ds_z, %sl_f : index
+  %sl_raw = index.sub %ds_z, %sl_f : index
+  %sl_rel = scf.select %sl_in, %sl_raw, %c0 : index   // before the column's first chunk (never stored): 0, so the range below holds
   %sl_cap = index.constant {S - 1} : index
   %sl_fits = index.cmp ule, %sl_rel, %sl_cap : index
   %sl_ok1 = scalar.andi %slot_ok, %sl_in : i1
@@ -753,7 +756,8 @@ def dsplit_span(text, ar):
         nonlocal text
         assert old in text, old
         text = text.replace(old, new, count)
-    # leader: pos0 = its own position; the split size from its aligned 16-position block
+    # leader: pos0 = its own position (up to the cap's last one, not only the last aligned block); the split size from its aligned 16-position block
+    sub("%pos0_bound = scalar.assume %pos0_32 [range(%pos0_32, 0, 262128)] : i32", "%pos0_bound = scalar.assume %pos0_32 [range(%pos0_32, 0, 262143)] : i32")
     sub("  %pos0_32 = scalar.subi %posf_32, %off32 : i32\n  %off = index.cast %off32 : i32 to index\n",
         "  %pos16_32 = scalar.subi %posf_32, %off32 : i32\n  %pos0_32 = scalar.addi %posf_32, %c0_i32 : i32\n  %off = index.add %c0, %c0 : index\n")
     sub("  %dsf_end = scalar.addi %pos0_32, %dsf_c16 : i32", "  %dsf_end = scalar.addi %pos16_32, %dsf_c16 : i32")
@@ -963,6 +967,13 @@ if R4:
 if os.environ.get("FLASH2_PEEL", "1") == "1" and not EDGE_ZERO and NF <= 8:   # the masked path only in the last key tile (flash2_peel.py)
     from flash2_peel import peel_last_tile
     text = peel_last_tile(text)
+    # FLASH2_MID (choice prefill.attn.flash2_mid): a string of flash2_mid.py's options for the gfx11 whole-tile kernel
+    if os.environ.get("FLASH2_MID", "") and not (R4 or ROLE) and TS == 1 and POW2 and KT == 32 and not CFG["kv_f32"]:
+        from flash2_mid import hot
+        text = hot(text, os.environ["FLASH2_MID"])
+if R4 and os.environ.get("FLASH2_G16", "") not in ("", "0") and NF <= 8 and not DSPLIT:   # gfx12 twin trims of the generic kernel (flash2_g16.py)
+    from flash2_g16 import trim as trim_g16
+    text = trim_g16(text, os.environ["FLASH2_G16"], D, KVH * D * 2)
 # The listed tile's first token is a loaded value, which the compiler takes as lane-dependent; broadcasting it from lane 0 keeps the
 # kernel as it was before the tile lists. Measured: head_dim 256 with 16 output fragments per wave (Bolt-E4B, unpeeled) +1-2 %;
 # the peeled kernels (head_dim 128, TS 1-2) +-0.5 %. FLASH2_ENTRY=bcast / plain forces either.
