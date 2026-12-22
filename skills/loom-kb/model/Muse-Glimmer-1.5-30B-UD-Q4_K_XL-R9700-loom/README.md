@@ -2,9 +2,11 @@
 
 The Radeon AI PRO R9700 card of Muse-Glimmer-1.5-30B UD-Q4_K_XL, the package recipe of
 `model/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom`: context 163840, the programs' cap (a full-context request completes at it in the 34 GB pool:
-scope.json), DFlash-2 drafter at depth 7.
+scope.json), DFlash-2 drafter built at `--draft-depth 15` with adaptive depth
+(`draft.depth.adaptive_low` 7: 7 drafts per step, 15 while the drafter predicts the text).
 
-Rules (scope.json): `exec.context_capacity` 163840 and `bench.prompts_2k` 2 on the R9700.
+Rules (scope.json): `exec.context_capacity` 163840 and `bench.prompts_2k` 2, and the kernel and drafting choices of the published package,
+each with its measurement.
 
 Benchmark: decode at 2K context runs prompts 1-2 on every engine; why: `model/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom` (Benchmark). The
 exception changes who leads the row here too. Radeon AI PRO R9700, hrx-loom 0.3.0, DFlash-2 at depth 7 (Loom) and n-max 15
