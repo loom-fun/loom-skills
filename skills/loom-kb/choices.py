@@ -33,7 +33,7 @@ CHOICE(key, type, legacy, env=..., kernels=[...], rows=[...], devices=None, per_
   execution   a serving setting of one (model, device) preset in model.json (exec.*): no environment variable, no generator, no
               program changes; resolve.device_execution() reads it per device, make_info.py build writes the device preset from it
   bench       a benchmark setting of one model (bench.*): how its card rows are measured; no environment variable, no program or preset
-              changes; set only in a model node, without "when"; resolve.bench_settings(slug) reads it (card_lib.prompts_2k)
+              changes; set only in a model node (a "when" names devices only); resolve.bench_settings(slug, device) reads it
 """
 import re
 
@@ -203,9 +203,8 @@ EXEC("exec.context_cap", "int", "A measured limit on the context the device serv
 # ======================================================================================================================
 # Benchmark settings of one model (bench.*): how its card rows are measured, never a program or a preset
 # ======================================================================================================================
-BENCH("bench.prompts_2k", "int", "decode_2k prompts per perf.py run, the first N of prompt_set.DECODE_2K, every engine of the job alike "
-      "(methodology rule 5: a model whose replies to the other prompts copy the pasted document measure copying, not decode); "
-      "card_lib.prompts_2k returns it before the slow-model rule.", rows=["decode_2k"])
+BENCH("bench.prompts_2k", "int", "decode_2k prompts per perf.py run (the first N of prompt_set.DECODE_2K): methodology rule 5; "
+      "card_lib.prompts_2k reads it.", rows=["decode_2k"])
 
 # ======================================================================================================================
 # Decode attention (attn_rules.py, gen_llm.py)
