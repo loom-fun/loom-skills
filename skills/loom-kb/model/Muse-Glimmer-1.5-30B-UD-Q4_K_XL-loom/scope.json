@@ -19,6 +19,11 @@
    "evidence": "Strix Halo serves past 262144 positions (RoPE theta 500000 on the sliding layers only, no YaRN or frequency factors; global layers NoPE): kernel tests to position 1048575 pass (qk_rope_highpos); the 512K card (context 524288, pool 589824, 65 GB) completes a ~519K-token request with its features (DevLab run 50903947449, fullctxf)."
   },
   {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
    "set": {
     "bench.prompts_2k": 2
    },
