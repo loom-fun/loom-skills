@@ -3,7 +3,8 @@
 
 usage: gen_glimmer.py ROOT RUNDIR SPEC...   SPEC: NAME@SHAPE:ROWS[:N],...[@ENV=VAL+ENV=VAL...] writes bench_NAME.loom (NAME base:
 bench.loom). Shapes: down (K 19968), o (K 4096), sw (gate | up, K 6656). Env: gen_gemm's switches, plus ORDER (gen_llm._order_text
-mode) and ABL (gen_q38.ablate). Kernel names are the same in every file (k_SHAPE_ROWS_N), so the summary compares the files. Weights:
+mode) and ABL (gen_q38.ablate),
+TILE (tiled: x, w, xw; timing only). Kernel names are the same in every file (k_SHAPE_ROWS_N), so the summary compares the files. Weights:
 synthetic Q4_K (random f16-valid scales, Gaussian codes) unless w/NAME.npy exists: random bytes hold NaN block scales."""
 import importlib.util
 import os
@@ -39,9 +40,42 @@ def weight(name, nbytes):
     np.save(p, b.reshape(-1).view(np.int8))
 
 
+def tiled(t, what):
+    """Timing only: the activations (x) and / or weights (w) read as if stored in the kernel's own tile order: x [row tile][64-K step][256 rows][64]
+    f16, w [output tile][superblock][tile rows] blocks, so a workgroup's step reads one contiguous run instead of one short run per row."""
+    def sub(a, b, n=1):
+        nonlocal t
+        assert t.count(a) == n, (a, t.count(a))
+        t = t.replace(a, b)
+    if "x" in what:
+        sub("  %x_view = buffer.view %x[%origin] : buffer -> view<[%rows]x[%k]xf16>\n", """  %xt_f = index.constant 512 : offset
+  %xt_e = index.mul %row_group, %k : index
+  %xt_o = index.scale %xt_e, %xt_f : index, offset -> offset
+  %xt_steps = index.div %k, %c64 : index
+  %x_view = buffer.view %x[%xt_o] : buffer -> view<[%xt_steps]x256x64xf16>
+""")
+        ty = "view<[%rows]x[%k]xf16>"
+        for r, r2 in (("%x_row", "%x_stage_row"), ("%x_row1", "%x_stage_row1")):
+            sub(f"%x_view[{r}, %x_colp] : {ty}", f"%x_view[%c0, {r2}, %x_stage_col] : view<[%xt_steps]x256x64xf16>")
+            sub(f"%x_view[{r}, %x_coln] : {ty}", f"%x_view[%x_nt, {r2}, %x_stage_col] : view<[%xt_steps]x256x64xf16>")
+        a = "      %x_ns = index.assume %x_next_step [lt(%x_next_step, %k_steps)] : index\n"
+        sub(a, a + "      %x_nt = index.assume %x_ns [lt(%x_ns, %xt_steps)] : index\n")
+    if "w" in what:
+        row = "%w_local" if "%w_local = " in t else "%stage_row"
+        sub("  %w_row_origin = index.scale %w_out_row, %row_bytes : index, offset -> offset\n", f"""  %wt_a = index.scale %out_origin, %row_bytes : index, offset -> offset
+  %wt_b = index.scale {row}, %block_bytes : index, offset -> offset
+  %w_row_origin = index.add %wt_a, %wt_b : offset
+  %wt_tn = index.constant {64 if 'swiglu' in t else 128} : index
+  %wt_sb = index.scale %wt_tn, %block_bytes : index, offset -> offset
+""")
+        t, n = re.subn(r"(%\w+_block_add = index\.scale %\w+_super, )%block_bytes ", r"\1%wt_sb ", t)
+        assert n
+    return t
+
+
 def bench(name, items, env):
     env = dict(env)
-    order = env.pop("ORDER", "")
+    order, tile = env.pop("ORDER", ""), env.pop("TILE", "")
     parts = [Q.helpers()]
     for it in items.split(","):
         sh, rows, *n = it.split(":")
@@ -50,6 +84,8 @@ def bench(name, items, env):
         t = Q.kernel("q4_k", mode, {**env, "Q38_NF": "0"})
         if order:
             t = _order_text(t, order)
+        if tile:
+            t = tiled(t, tile)
         old = re.search(r'export\("(\w+)"\)', t).group(1)
         kn = f"k_{sh}_{rows}_{N}"
         parts.append(t.replace(f'export("{old}") @{old}(', f'export("{kn}") @{kn}('))

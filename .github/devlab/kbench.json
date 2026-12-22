@@ -6,22 +6,20 @@
    "dir": "gemm_glimmer",
    "gen": "gemm_glimmer/gen_glimmer.py",
    "gen_variants": [
-    "base@down:1024,down:1024:6400,down:1280,down:1280:6400,down:1536,down:2048,o:1024,o:1024:6400,sw:1024,sw:1536,sw:2048",
-    "nobar@down:1024,down:1024:6400,o:1024:6400,sw:1024@ABL=nobar",
-    "nobardq@down:1024,down:1024:6400,o:1024:6400,sw:1024@ABL=nobar,nodq",
-    "k32@down:1024,down:1024:6400,o:1024:6400,sw:1024,down:1536,sw:1536@GEMM_M256_K32=1",
-    "r3@down:1536,sw:1536@ORDER=r3",
-    "r4@down:2048,sw:2048@ORDER=r4",
-    "r2@down:2048,sw:2048@ORDER=r2"
+    "base@down:1024,down:2048,o:1024,sw:1024,sw:2048",
+    "tx@down:1024,down:2048,o:1024,sw:1024,sw:2048@TILE=x",
+    "tw@down:1024,down:2048,o:1024,sw:1024,sw:2048@TILE=w",
+    "txw@down:1024,down:2048,o:1024,sw:1024,sw:2048@TILE=xw",
+    "r2@down:1024,down:2048,o:1024,sw:1024,sw:2048@ORDER=r2",
+    "r1@down:1024,down:2048,o:1024,sw:1024,sw:2048@ORDER=r1"
    ],
    "files": [
     "bench.loom",
-    "bench_nobar.loom",
-    "bench_nobardq.loom",
-    "bench_k32.loom",
-    "bench_r3.loom",
-    "bench_r4.loom",
-    "bench_r2.loom"
+    "bench_tx.loom",
+    "bench_tw.loom",
+    "bench_txw.loom",
+    "bench_r2.loom",
+    "bench_r1.loom"
    ],
    "config": [],
    "device": "amdgpu://?completion_spin_ns=4294967295",
