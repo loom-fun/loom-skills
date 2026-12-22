@@ -1343,6 +1343,22 @@ print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
       EXTRA_GUFO_ARGS="${gp:+--loom-preset $gp}" BUNDLE=$GUFO_BUNDLE "$GUFO_BUNDLE/validation/devlab/run_conformance.sh" "$D/$p1/pkg" "$out/gufo_$p1" 8181 > "$out/gufo_$p1.log" 2>&1; rc=$?
       tail -4 "$out/gufo_$p1.log" | cut -c1-300
       res[$s]=$("$T" "$here/.github/scripts/gufo_gate.py" "$out/gufo_$p1" "$out/conformance_$p1.json" "$rc" 2>&1 | tail -1 | cut -c1-300);;
+    ball)   # ball:V[:N]  (experiment branch only) the ball-drop prompt: N fresh servers (default 3), one greedy request each with the
+            # template's thinking, then one more with reasoning_effort low (bench_custom_prompt.py; rows in ball_V.jsonl, texts ball_text_*.txt)
+      bn=${p2:-3}; bpf="$here/.github/devlab/ball_drop.txt"; bfail=0
+      for i in $(seq 1 "$bn"); do
+        serve_alone "$p1" || { bfail=1; break; }
+        step "ball $p1 run $i"
+        (cd "$out" && PYTHONPATH="$B" "$T" "$here/.github/scripts/bench_custom_prompt.py" "$url" "canonical_s$i" --prompt-file "$bpf" --model "$cardid" \
+          --max-tokens 4096 --temperature 0 --thinking template --save-text "ball_text_s$i.txt" --log "ball_$p1.jsonl") || bfail=1
+      done
+      [ "$bfail" = 0 ] && (cd "$out" && PYTHONPATH="$B" "$T" "$here/.github/scripts/bench_custom_prompt.py" "$url" low --prompt-file "$bpf" --model "$cardid" \
+          --max-tokens 4096 --temperature 0 --thinking template --reasoning-effort low --save-text ball_text_low.txt --log "ball_$p1.jsonl") || bfail=1
+      [ "$bfail" = 0 ] || { res[$s]=ERROR; continue; }
+      res[$s]=$("$T" -c "
+import json,statistics as st; r=[json.loads(l) for l in open('$out/ball_$p1.jsonl')]
+c=[x['decode_tps'] for x in r if x['label'].startswith('canonical')]; lo=[x['decode_tps'] for x in r if x['label']=='low']
+print('$p1 ball canonical', c, 'median', st.median(c), 'low', lo)");;
     smoke)   # smoke:V  one served chat request (the iterate preset's whole functional check: build, serve, answer; func:V is the full list)
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "smoke $p1"
