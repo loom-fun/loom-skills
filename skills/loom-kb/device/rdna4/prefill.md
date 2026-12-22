@@ -50,12 +50,15 @@ The gfx12 twins' kbench findings (what bounds them, what was tried, why int8 WMM
 ### The restructured Q4_K twin (`prefill.gemm.r4_n`, kbench suite `gemm_r9n`)
 Bit-exact with the twin, 256-row epochs: K step 128 (a thread decodes a whole 32-value group: one header decode per 32 weights, not per 16), activation
 fragments straight from global memory, 16 waves of 32 rows x 64 columns with 8 accumulators each: 120 VGPR and 35 KB of LDS, so 48 waves fit a WGP
-where the twin fits 16. Glimmer shapes (1024 rows, realistic weights, four jobs): 19968x6656 store -5..-9 %, 6656x19968 swiglu -5 %, 6656x4096 store -1..-5 %.
+where the twin fits 16. Glimmer shapes (1024 rows, realistic weights), both kernels as the package builds them: 19968x6656 store -2.9 %, 6656x19968 swiglu -3.4 %, 6656x4096
+store -3.2 %; in the model -2.4 % of GEMM device time.
+- **Grid order in a baseline.** The kbench helper `gen_kernels` builds the twin with output tiles fastest (`GEMM_N_FASTEST`), this package with row tiles fastest, which is
+  1.6 % faster for the twin (and 2 % for the new kernel). Against the helper's twin the same change read -5 %: bench the package's own kernel text.
 - What bounds it now (ablations of the store, time saved): decode 6 %, activation loads 11 %, weight fragments from LDS 3 %, barriers 0; without the WMMAs 28 %
   of the time remains. The matrix instruction is the bound; registers-only it reaches 173 TFLOP/s with random operands (214 with a constant one).
 - Lost or tied: WMMA order inside a K substep (either operand held between consecutive WMMAs) +-1 %; 16 x 128 waves (half the activation loads, twice the weight
   fragments) 4 % slower than 32 x 64; 512 x 64 tiles with K step 256 (each decoded weight serves twice the rows) +18..+39 %; activations in the GEMM's tile order
-  (as `prefill.gemm.m256_xt` on gfx11) 0.5..3 % faster at kernel level: not wired. In the model the kernel's -5 % is -2.4 % of GEMM device time.
+  (as `prefill.gemm.m256_xt` on gfx11) 0.5..3 % faster at kernel level: not wired.
 - **int8 WMMA (lossy, not in the starter; branch opt/g15-r9gemm-b3).** The int8 instruction runs at twice the f16 rate on gfx12, and the reason above for not using it
   (a fixup per 32 values) goes away with one scale per 256 values on both operands: -36..-43 % GEMM time, prefill +20 % (FFN gate + up only) to +42 % (all GEMMs).
   It moves the prefill KL from the f32 reference from 0.00003 to 0.00040 (gate + up; llama.cpp ROCm on the same 384 positions: 0.00076), above what the KL
