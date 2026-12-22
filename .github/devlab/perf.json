@@ -1,5 +1,5 @@
 {
- "_comment": "g15 R9700 prefill attention (flash2, head_dim 128, 16 query heads per KV head): two query tiles per workgroup (FLASH2_TS=2) and 64-key tiles (FLASH2_KT=64) vs the banked set.",
+ "_comment": "g15 R9700 prefill attention round 2: 64-key tiles + the trims of flash2_g16.py (hot, lazy bit-exact; x2 moves the last bit) vs the banked set; kernel tests and long goldens of hlx.",
  "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@1968c8d0806f158fa05237ffe115ed21344b49e7",
  "kit": "glimmer",
  "llamacpp": "b1414",
@@ -9,33 +9,11 @@
  "prompts_2k": 2,
  "jobs": [
   {
-   "name": "r9t-attn",
+   "name": "r9t2-attn",
    "variants": [
     {
      "name": "bank",
      "build": {},
-     "build_args": [
-      "--draft-depth",
-      "7",
-      "--context",
-      "163840",
-      "--pool",
-      "163840",
-      "--memory-gib",
-      "34",
-      "--devices",
-      "radeon-r9700",
-      "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
-      "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
-     ]
-    },
-    {
-     "name": "ts2",
-     "build": {
-      "FLASH2_TS": "2"
-     },
      "build_args": [
       "--draft-depth",
       "7",
@@ -74,23 +52,84 @@
       "--drafter",
       "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
      ]
+    },
+    {
+     "name": "hl",
+     "build": {
+      "FLASH2_KT": "64",
+      "FLASH2_G16": "hot,lazy"
+     },
+     "build_args": [
+      "--draft-depth",
+      "7",
+      "--context",
+      "163840",
+      "--pool",
+      "163840",
+      "--memory-gib",
+      "34",
+      "--devices",
+      "radeon-r9700",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
+     ]
+    },
+    {
+     "name": "hlx",
+     "build": {
+      "FLASH2_KT": "64",
+      "FLASH2_G16": "hot,lazy,x2"
+     },
+     "build_args": [
+      "--draft-depth",
+      "7",
+      "--context",
+      "163840",
+      "--pool",
+      "163840",
+      "--memory-gib",
+      "34",
+      "--devices",
+      "radeon-r9700",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
+     ]
     }
    ],
    "steps": [
-    "smoke:ts2",
-    "smoke:kt64",
+    "ktest:hlx",
+    "ktest:hl",
+    "smoke:hlx",
     "perf:bank:1:long",
-    "perf:ts2:1:long",
     "perf:kt64:1:long",
+    "perf:hl:1:long",
+    "perf:hlx:1:long",
+    "perf:hlx:1:long",
+    "perf:hl:1:long",
     "perf:kt64:1:long",
-    "perf:ts2:1:long",
     "perf:bank:1:long",
     "perf:bank:1:long",
-    "perf:ts2:1:long",
     "perf:kt64:1:long",
-    "profile:bank:pf8k,pf32k",
-    "profile:ts2:pf8k,pf32k",
-    "profile:kt64:pf8k,pf32k"
+    "perf:hl:1:long",
+    "perf:hlx:1:long",
+    "perf:hlx:1:long",
+    "perf:hl:1:long",
+    "perf:kt64:1:long",
+    "perf:bank:1:long",
+    "perf:bank:1",
+    "perf:kt64:1",
+    "perf:hl:1",
+    "perf:hlx:1",
+    "perf:hlx:1",
+    "perf:hl:1",
+    "perf:kt64:1",
+    "perf:bank:1",
+    "profile:hl:pf8k,pf32k",
+    "profile:hlx:pf8k,pf32k"
    ]
   }
  ]
