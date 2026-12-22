@@ -129,17 +129,6 @@
     ]
    },
    "set": {
-    "draft.propose.tree.long": true
-   },
-   "evidence": "R9700, trees past 8192 positions against chains there, same job (DevLab run 50979367839): decode at 32K context 103.5 -> 112.9 tok/s (two rounds each, interleaved); 12 prompts on 16K and 32K documents, 400 tokens each: tokens per step 2.89 -> 3.20, ms per step 38.4 -> 38.7, speed +9.9 % together, +2 to +34 % per prompt. Kernel tests 118/118. The 12 replies at 1, 2, 3 and 4 streams against the undrafted ones: no invalid tokens, every difference a near-tie. The cost: at one stream 3 of 12 replies equal the undrafted text, with chains, on the staged batch 2 package, 12 of 12 (run 50978170523)."
-  },
-  {
-   "when": {
-    "devices": [
-     "radeon-r9700"
-    ]
-   },
-   "set": {
     "draft.dflash.split_window": true,
     "decode.overlap_kv": true
    },
