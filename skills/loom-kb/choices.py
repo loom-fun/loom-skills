@@ -252,6 +252,9 @@ CHOICE("decode.attn.segment.min_ctx", "int", 8192, "SEG_MIN", rows=["decode_32k"
        doc="Visible keys from which the segment path applies.")
 CHOICE("decode.attn.segment.max_tokens", "int", None, "SEG_TS_MAX", rows=["decode_32k"], kernels=["g_attention_split"], dynamic=True,
        doc="Longest segment (tokens read together); unset: 3 at head_dim 128, else 64.")
+CHOICE("decode.attn.exact_grid", "bool", False, "ATTN_EXACT_GRID", rows=ROWS_DECODE + ROWS_STREAMS, kernels=["g_attention_split", "g_attention_dsplit", "g_attention_grid"],
+       doc="Packages with decode.attn.dsplit: both decode attention kernels run on the grid the epoch needs, written once per epoch by "
+       "g_attention_grid (indirect launches), instead of tokens x KV heads x 64 workgroups that mostly leave at once. Same output.")
 CHOICE("decode.overlap_kv", "bool", False, "OVERLAP_KV", rows=ROWS_DECODE + ROWS_STREAMS, kernels=[],
        doc="A layer's k + v matvec runs beside its q + gate matvec (command.concurrent) instead of after it. Same output.")
 CHOICE("decode.attn.dsplit", "bool", False, "ATTN_DSPLIT", rows=["decode_32k"], kernels=["g_attention_split", "g_attention_combine", "g_attention_dsplit"],
