@@ -1,24 +1,86 @@
 {
- "_comment": "Muse-Glimmer-1.5 batch 1, R9700: the staged package's sampling gate, re-run after its llama.cpp requests were batched (the other gates: run 50943589088).",
- "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@f18d3fdae90ac896d2bbc5ee04d3a6e853b9c6f3",
+ "_comment": "Muse-Glimmer-1.5 batch 1, Strix Halo: the staged package's full gates, kernel tests, full-context request, logits, and its card performance beside llama.cpp ROCm.",
+ "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@ff120cec9abd1b72e621bcc85a8ceb11a0fa6fa9",
  "kit": "glimmer",
  "llamacpp": "b1414",
- "runner": "r9700",
- "memory_bytes": 34000000000,
+ "memory_bytes": 65000000000,
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
  "jobs": [
   {
-   "name": "b1r9-samp",
-   "env": {
-    "SAMPLING_ONLY": "1"
-   },
+   "name": "b1st-gates",
    "variants": [
     {
      "name": "card"
     }
    ],
    "steps": [
+    "func:card",
     "gates:card:full"
+   ]
+  },
+  {
+   "name": "b1st-ktest",
+   "variants": [
+    {
+     "name": "card"
+    }
+   ],
+   "steps": [
+    "ktest:card"
+   ]
+  },
+  {
+   "name": "b1st-fullctx",
+   "variants": [
+    {
+     "name": "card"
+    }
+   ],
+   "steps": [
+    "fullctxf:card"
+   ]
+  },
+  {
+   "name": "b1st-logits",
+   "variants": [
+    {
+     "name": "card"
+    }
+   ],
+   "bundle": {
+    "run": "46554793632"
+   },
+   "steps": [
+    "logits:card"
+   ]
+  },
+  {
+   "name": "b1st-perf",
+   "prompts_2k": 2,
+   "variants": [
+    {
+     "name": "card"
+    },
+    {
+     "name": "nodraft",
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "perf:card:1",
+    "perf:card:1",
+    "perf:card:1",
+    "perf:card:1:long",
+    "perf:card:1:long",
+    "perf:card:1:long",
+    "c4:card",
+    "c4:nodraft",
+    "llama@rocm.np1:3",
+    "llama@rocm.np1:3:long",
+    "llamac4@rocm.nodraft",
+    "llamac4@rocm"
    ]
   }
  ]

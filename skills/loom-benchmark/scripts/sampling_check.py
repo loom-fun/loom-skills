@@ -296,10 +296,10 @@ def header_leave(a, P, ids, header, **pen):
     1). 0 without a header; None while llama.cpp's answer is pending."""
     if not header:
         return 0.0
-    q = 1.0
     answers = [llama_completion(a.llama, first_token_body(list(ids) + list(header[:k]), **pen), P) for k in range(len(header))]
-    if any(r.get("_pending") for r in answers):   # every request goes out first: gates.sh fills deferred ones in a few rounds
+    if any(r.get("_pending") for r in answers):   # every step is asked before any answer is read (one deferred round)
         return None
+    q = 1.0
     for k, r in enumerate(answers):
         cp = r.get("completion_probabilities") or []
         q *= next((t["prob"] for t in (cp[0]["top_probs"] if cp else []) if t["id"] == header[k]), 0.0)
