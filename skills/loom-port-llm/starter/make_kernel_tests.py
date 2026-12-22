@@ -4284,9 +4284,10 @@ def dflash_attention_case():
     if not gen_dflash.split_enabled(F):
         return
     QH, KVH, D, S = F["heads"], F["kv_heads"], F["head_dim"], gen_dflash.DFL_SPLITS
-    spans = [(701, 11), (5, 16), (0, 4)]   # (context P, block length)
+    W = F["window"] or 0
+    spans = [(701, 11), (5, 16), (0, 4)] + ([(W + 552, 11)] if W else [])   # (context P, block length); a sliding window: also a context past it
     t = sum(n for _, n in spans) + 1
-    nb = 48; pool = 16 * nb * len(spans); layer = min(1, F["layers"] - 1)
+    nb = 48 if not W else (W + 1024) // 16; pool = 16 * nb * len(spans); layer = min(1, F["layers"] - 1)
     perm = rng.permutation(nb * len(spans)).astype(np.int32)
     cache = rng.standard_normal((2 * layer + 2, pool, KVH, D)).astype(np.float16)
     q = rng.standard_normal((t, QH, D)).astype(np.float32)
@@ -4306,7 +4307,8 @@ def dflash_attention_case():
         for j in range(cur, cur + n):
             for h in range(QH):
                 kv = h // (QH // KVH)
-                keys = np.concatenate([kc[:, kv], bk[cur:cur + n, kv]]); vals = np.concatenate([vc[:, kv], bv[cur:cur + n, kv]])
+                a = min(P, max(P + j - cur - W + 1, 0)) if W else 0   # the token's window start
+                keys = np.concatenate([kc[a:, kv], bk[cur:cur + n, kv]]); vals = np.concatenate([vc[a:, kv], bv[cur:cur + n, kv]])
                 sc = keys @ q[j, h] * D ** -0.5; pr = np.exp(sc - sc.max())
                 o[j, h] = pr @ vals / pr.sum()
         cur += n
@@ -4330,7 +4332,7 @@ def dflash_attention_case():
   %pml = check.generate.fill value(0.0) : {MT}
   %o = check.generate.fill value(0.0) : {T(QD)}
   kernel.launch @g_dfl_ctx_split[%t](%t, %spans, %layer, %ctx, %pool, %meta, %info, %q, %orig, %cache, %pacc, %pml) : [index](index, index, index, index, index, {tys["meta"]}, {tys["info"]}, {T(QD)}, {tys["orig"]}, {tys["cache"]}, {PT}, {MT})
-  kernel.launch @g_dfl_attention[%t](%t, %spans, %layer, %ctx, %pool, %meta, %info, %q, %bk, %bv, %orig, %cache, %o, %pacc, %pml) : [index](index, index, index, index, index, {tys["meta"]}, {tys["info"]}, {T(QD)}, {T(KD)}, {T(KD)}, {tys["orig"]}, {tys["cache"]}, {T(QD)}, {PT}, {MT})
+  kernel.launch @g_dfl_attention{"_sp" if gen_dflash.small_split(F) else ""}[%t](%t, %spans, %layer, %ctx, %pool, %meta, %info, %q, %bk, %bv, %orig, %cache, %o, %pacc, %pml) : [index](index, index, index, index, index, {tys["meta"]}, {tys["info"]}, {T(QD)}, {T(KD)}, {T(KD)}, {tys["orig"]}, {tys["cache"]}, {T(QD)}, {PT}, {MT})
   check.expect.close actual(%o) expected(%eo) atol(2.0e-3) rtol(3.0e-3) nan(different) : {T(QD)}
   check.return
 }}
@@ -6619,6 +6621,8 @@ if True:   # coverage: a case for every kernel the package launches
   check.return
 }}
 """)
+    if "g_attention_split_n" in _lib:   # choice decode.attn.exact_grid
+        cases += ktest_variants.grid_cases(cases, _lib, lambda f: np.load(os.path.join(out, f)), save, KS, attn_rules, cfg.get("sliding_window") or 1 << 30)
     cases += ktest_variants.listed_cases(cases, _lib, pkg_launched() - cases_launched(), save, KS)
     cases += ktest_variants.clones(cases, _lib + _helpers, pkg_launched() - cases_launched(), save, KS, lambda f: np.load(os.path.join(out, f)))
     for _k in sorted(pkg_launched() - cases_launched()):
