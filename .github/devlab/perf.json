@@ -1,5 +1,5 @@
 {
- "_comment": "Experiment (owner request): decode on one prompt, both live Muse-Glimmer-1.5 cards vs llama.cpp ROCm b1414 with the same drafter. Not card evidence.",
+ "_comment": "Experiment (owner request): decode on one prompt, both live Muse-Glimmer-1.5 cards. Not card evidence.",
  "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@441e79514560fe109b24db678c8c1ce46075d5e7",
  "kit": "glimmer",
  "llamacpp": "b1414",
@@ -17,8 +17,7 @@
     }
    ],
    "steps": [
-    "perf:card:5",
-    "llama@rocm.np1:5"
+    "perf:card:5"
    ]
   },
   {
@@ -32,8 +31,7 @@
     }
    ],
    "steps": [
-    "perf:card:5",
-    "llama@rocm.np1:5"
+    "perf:card:5"
    ],
    "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@1d1192c1857d7aa48e9384872ebab77eb9021ed3",
    "runner": "r9700",
