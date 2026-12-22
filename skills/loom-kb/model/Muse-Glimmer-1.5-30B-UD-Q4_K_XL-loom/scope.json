@@ -34,6 +34,17 @@
    "evidence": "Same-job ABBA against the card (DevLab Strix Halo 85 W, run 50919040344): prefill 1k/2k/8k/16k/32k 498.2/517.7/532.0/523.6/498.2 -> 534.6/556.5/570.0/561.2/531.5 tok/s (+7.3/+7.5/+7.2/+7.2/+6.7 %), of which catn 4 is ~2 %; decode, decode_2k and decode_32k tie; greedy text identical. Kernel tests 84/84 and the full gates pass (run 50926994747). Keyed on rdna3: the R9700 package builds rdna4 only and keeps its programs."
   },
   {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "prefill.gemm.m256_order": "6656:r2,19968:r2,8704:r2"
+   },
+   "evidence": "For the 1536-token prefill chunk (build.py --prefill 1536 --pool 573440). DevLab Strix Halo 85 W, same-job ABBA: chunk 2048 with groups of 2 row tiles vs groups of 4: prefill 1k/2k/8k/16k/32k +1.8/+2.9/+2.1/+2.1/+2.1 % (run 50932701497); in row order a 2048 chunk loses 12-14 % to 1024 (run 50911181337). With groups of 2, chunks 1536 and 2048 tie (545.5/564.2/578.7/570.7/542.5 vs 545.0/556.7/580.5/573.1/544.9 tok/s, run 50944373322)."
+  },
+  {
    "set": {
     "bench.prompts_2k": 2
    },
