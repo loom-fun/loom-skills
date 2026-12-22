@@ -50,11 +50,14 @@
    },
    "set": {
     "draft.gate.occ_depth": 3,
+    "draft.propose.max_spans": 4,
+    "draft.gate.max_sessions": 4,
     "draft.gate.occ_red_dflash": true,
     "decode.gemm.mid": true,
+    "decode.gemm.mid_cat": true,
     "decode.head.mid": true
    },
-   "evidence": "R9700 at 2-4 streams: epochs of 9-32 rows on the mid-size GEMM (one weight read per epoch), three drafts per span at 2 and 4 streams (3 streams have no reduced shape and draft 7). Against the card with one draft per span on the int8 matvecs, ABBA in one job: 2 streams 104.6 -> 141.5 tok/s, 3 streams 103.5 -> 171.1, 4 streams 193.4 -> 239.8; decode 91.3 -> 90.8 (the acceptance of its one prompt moves from 0.313 to 0.303), decode at 2K context 94.4 -> 95.6, decode at 32K context 101.4 -> 103.0, prefill 1K-32K within 0.5 %. Kernel tests 109/109, consistency 3/3 and the dev spec gate pass (DevLab run 50968017614). Measured before the split-K chunk-edge fix. Ungated depth 7 against three drafts on the same kernels, chain drafts, same job: 2 streams 132.1 vs 135.5, 3 streams a tie (159.7 vs 157.1), 4 streams 200.1 vs 218.7 (run 50941337597)."
+   "evidence": "R9700 at 2-4 streams: epochs of 9-32 rows on the mid-size GEMM (one weight read per epoch), three drafts per span at 2 and 4 streams (3 streams have no reduced shape and draft 7). Against the card with one draft per span on the int8 matvecs, ABBA in one job: 2 streams 104.6 -> 141.5 tok/s, 3 streams 103.5 -> 171.1, 4 streams 193.4 -> 239.8; decode 91.3 -> 90.8 (the acceptance of its one prompt moves from 0.313 to 0.303), decode at 2K context 94.4 -> 95.6, decode at 32K context 101.4 -> 103.0, prefill 1K-32K within 0.5 %. Kernel tests 109/109, consistency 3/3 and the dev spec gate pass (DevLab run 50968017614). Measured before the split-K chunk-edge fix. Ungated depth 7 against three drafts on the same kernels, chain drafts, same job: 2 streams 132.1 vs 135.5, 3 streams a tie (159.7 vs 157.1), 4 streams 200.1 vs 218.7 (run 50941337597). With q, gate, k and v in one launch and 16-column tiles at 16 rows, trees on, ABBA in one job: 2 streams 140.1 -> 145.4, 3 streams 187.0 -> 191.9 (one round), 4 streams 241.0 -> 255.1; one stream unchanged (34.1 ms per step both); kernel tests 116/116, consistency 3/3 and the dev spec gate pass (run 50976872693)."
   },
   {
    "when": {
@@ -106,6 +109,51 @@
     "prefill.attn.flash2_g16": "hot,lazy,pp,pk,st16"
    },
    "evidence": "DevLab R9700, against the batch 1 build (this node's rules without trees, one draft and no mid-size GEMM at 2-4 streams), one job, four sessions each (run 50968509264): prefill 1k/2k/8k/16k/32k 1773/1855/1922/1904/1808 -> 1783/1873/1961/1960/1889 tok/s (+0.6/+1.0/+2.0/+2.9/+4.5 %), decode at 32K 101.5 -> 102.3, 4 streams tie. A decode step takes the same 34.6 ms; the short decode row, chain drafts, reads 90.8 -> 96.7 only because its greedy text changes (3.15 -> 3.36 tokens per step). The 64-key tile regroups the sums, so greedy texts can differ from the 32-key tile's. Same run: kernel tests 91/91, goldens, compare and consistency at 1K-32K PASS, a 158,720-token request with its features completes. Staging 32 keys per wave (st32) ties st16. 32-key against 64-key tiles, both st32, the 64-key build without pk: prefill 8k-32k within 0.2 %, decode at 32K context 101.0 vs 102.1 (run 50953634377). Measured before the split-K chunk-edge fix."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "prefill.gemm.r4_n": true
+   },
+   "evidence": "DevLab R9700, against a build with every other rule of this node, one job, four interleaved sessions each (run 50978889586): prefill 1k/2k/8k/16k/32k 1788/1874/1952/1952/1881 -> 1829/1920/2001/2001/1926 tok/s (+2.2..+2.5 %), decode 111.2 -> 111.4, decode at 2K and 32K context tie. Bit-exact with the replaced kernels (kbench suite gemm_r9n, 0 tolerance), same greedy text, kernel tests 116/116. GEMM device time -2.4 % at 8k; in kbench against the package's own kernels -2.9 % (19968x6656) and -3.4 % (6656x19968)."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "draft.gate.occ_min": 4
+   },
+   "evidence": "R9700, full 7-draft trees at 2 and 3 streams, three drafts per span from 4 streams on, against three at every occupancy from 2 (same job, two rounds each, interleaved; DevLab run 50974052120): 2 streams 143.3 -> 154.4 tok/s, 3 streams 185.1 -> 190.1, 4 streams 243.6 -> 248.2 (the same programs run there: noise); consistency 3/3. An earlier job with the same comparison: 2 streams 146.8 -> 159.0, 3 streams 187.0 -> 194.0, and depth 7 at 4 streams loses, 243.9 -> 236.1 (run 50969786232). Not on Strix Halo: 2 streams 58.7 -> 55.2 there."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "draft.propose.tree.long": true
+   },
+   "evidence": "R9700, trees past 8192 positions against chains there, same job (DevLab run 50979367839): decode at 32K context 103.5 -> 112.9 tok/s (two rounds each, interleaved); 12 prompts on 16K and 32K documents, 400 tokens each: tokens per step 2.89 -> 3.20, ms per step 38.4 -> 38.7, speed +9.9 % together, +2 to +34 % per prompt. Kernel tests 118/118. The 12 replies at 1, 2, 3 and 4 streams against the undrafted ones: no invalid tokens, every difference a near-tie. The cost: at one stream 3 of 12 replies equal the undrafted text, with chains, on the staged batch 2 package, 12 of 12 (run 50978170523)."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "draft.dflash.split_window": true,
+    "decode.overlap_kv": true
+   },
+   "evidence": "R9700, one stream, 8-row draft trees. The DFlash-2 drafter's attention over its 2048-key window in splits, against the build without it in one job, perf x3 interleaved (DevLab run 50977134128, on batch 2): decode at 2K context 97.36 -> 100.48 tok/s with the same acceptance; decode 111.2 -> 110.2 (this essay's acceptance 0.406 -> 0.399, the step 34.54 -> 34.41 ms). The k + v matvec beside q + gate: 111.8 -> 112.6 and 101.7 -> 102.3 in the same job, on a build with one more change under both (91.1 -> 91.6 on batch 1, run 50967919615). Both plus that change over 23 prompts of 400 tokens (run 50984653139): tokens per step 3.666 -> 3.663, every text identical."
   }
  ]
 }
