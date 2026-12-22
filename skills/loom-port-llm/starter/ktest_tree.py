@@ -83,6 +83,7 @@ def accept_case(save, rng, W, proposal_counts):
     meta, rec, ids, _ = _packet(rng, S, T, eos, False, False, flags=flags, lengths=lengths)
     trees = {s: BENT for s in range(S) if s != 3}
     ids[:] = 100 + np.arange(T)
+    ids[7] = ids[5]             # span 0: the same token under two parents (5 under 3, 7 under 4): the walk takes the one under its own node
     pred = np.full(R, 77, np.int32)
     walk = {0: [3, 5], 1: [1, 2, 6], 2: [], 3: list(range(1, 8)), 4: [3], 5: [1, 4, 7]}
     for s, w in walk.items():
@@ -115,6 +116,50 @@ def accept_case(save, rng, W, proposal_counts):
     args = [c.lit("s", S), c.lit("r", R), c.lit("t", T), c.inp("meta", meta), c.inp("ids", ids), c.inp("pred", pred), c.out("res", res), c.out("com", com),
             c.out("rep", rep), c.inp("tree", tree_records(rec, range(S), T, trees)), c.out("paths", path)]
     c.launch("g_spec_accept", [], args)
+    return c.text()
+
+
+def prepare_case(save, rng, lib):
+    """g_dfl_prepare's flag bit 8, the only thing that keeps a tree out of the attention kernels that take chains alone: four epochs, one block per span.
+    A tree needs at most LIMIT live tokens in the epoch, a start below the span attention's positions (or, with trees there, inside one chunk of it), text
+    input and no penalty (record flag 32)."""
+    k = _def(lib, "g_dfl_prepare")
+    num = lambda n: (lambda m: int(m[1]) if m else None)(re.search(rf"%{n} = scalar\.constant (\d+) : i32", k))    # noqa: E731
+    limit, below, seg, room, mask = num("tr_limit"), num("tr_max"), num("tr_segc"), num("tr_croom"), num("mask")
+    bs = min(int(re.search(r"%bs_full = index\.constant (\d+) : index", k)[1]), 8)
+    near = lambda p: p < below or (seg is not None and p >= seg and (p - seg) % (room + 8) <= room)    # noqa: E731
+    D, eos = 7, 3
+    edge = [below - 1, below, below + 7, 40] if seg is None else [below - 1, below, seg + room, seg + room + 1]
+    full = [8] * (limit // 8)
+    epochs = [("ok", full, [2] * 4, edge, False), ("pen", full, [2, 2 | 32, 2, 2 | 32], [10, 20, 30 if seg is None else seg + 5, 40], False),
+              ("long", full + [1], [2] * 4 + [0], [10, 20, 30, 40, 50], False), ("img", full, [2] * 4, [10, 20, 30, 40], True)]
+    c = _Case("tree_prepare", save)
+    seen = set()
+    for name, lengths, flags, starts, mixed in epochs:
+        S, T = len(lengths), sum(lengths)
+        meta, rec, ids, _ = _packet(rng, S, T, eos, mixed, False, flags=np.array(flags, np.int32), lengths=np.array(lengths))
+        rec[:, 1] = starts; meta[4:4 + 9 * S] = rec.reshape(-1)
+        st = 8 if mixed else 1
+        B = sum(1 for f in flags if f & 2)
+        draft, rows = np.full(4 + 9 * B, SENT, np.int32), np.full(4 + 9 * B * D, SENT, np.int32)
+        dids, slots = np.full(B * bs, mask, np.int32), np.zeros(B, np.int32)
+        draft[:4], rows[:4] = (B, eos, 0, 0), (B * D, eos, 0, 0)
+        for b in range(B):                      # the proposing spans come first here
+            r = rec[b].copy()
+            tree = T <= limit and near(int(r[1])) and not mixed and not flags[b] & 32
+            seen.add((name, tree))
+            r[0], r[2], r[4], r[6] = bs, 0, b * bs, 257 if tree else 1
+            draft[4 + 9 * b:13 + 9 * b] = r
+            dids[b * bs] = ids[rec[b, 4] * st]
+            slots[b] = rec[b, 4] | (max(int(rec[b, 0]), 1) - 1) << 16
+            for j in range(D):
+                row = r.copy(); row[0] = j + 2
+                rows[4 + 9 * (b * D + j):13 + 9 * (b * D + j)] = row
+        v = lambda x: f"{x}_{name}"    # noqa: E731
+        args = [c.lit(v("s"), S), c.lit(v("b"), B), c.lit(v("t"), T), c.lit(v("d"), D), c.inp(v("meta"), meta), c.inp(v("ids"), ids), c.out(v("draft"), draft),
+                c.out(v("dids"), dids), c.out(v("slots"), slots), c.out(v("rows"), rows)]
+        c.launch("g_dfl_prepare", [], args)
+    assert seen == {("ok", True), ("ok", False), ("pen", True), ("pen", False), ("long", False), ("img", False)}, seen
     return c.text()
 
 
@@ -219,4 +264,4 @@ def cases(lib, save, rng, ks="", proposal_counts=False):
         return []
     ktest_spec.KS = ks
     return [info_case(save, rng, False), info_case(save, rng, True), rows_case(save, rng), accept_case(save, rng, _slots(lib), proposal_counts),
-            commit_case(save, rng, lib), tree_case(save, rng, lib)]
+            commit_case(save, rng, lib), tree_case(save, rng, lib), prepare_case(save, rng, lib)]
