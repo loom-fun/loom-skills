@@ -42,6 +42,45 @@
     "draft.gate.occ_red_dflash": true
    },
    "evidence": "R9700 4 streams: one draft per span with proposal blocks of occ_depth + 1 rows, 143.5 -> 187.1 tok/s vs the live card in one job; decode, decode_32k and prefill_8k-32k tie; full gates PASS and a 158.7K-token request completes at context 163840 (DevLab run 50933843855)."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "prefill.fuse.post_norm_noh_all": true,
+    "prefill.last_layer_rows": true,
+    "prefill.gemm.f16o_swiglu": true,
+    "prefill.gemm.catn": 4
+   },
+   "evidence": "DevLab R9700, this rule against the live card in one job (run 50936340022, ABBA, 4 sessions): prefill 1k/2k/8k/16k/32k 1678/1759/1824/1810/1726 -> 1761/1843/1915/1896/1800 tok/s (+5.0/+4.8/+5.0/+4.7/+4.3 %), decode 87.8 -> 88.0, decode_2k 89.6 -> 89.7, decode_32k 66.7 -> 66.7. Same run: kernel tests 84/84, gates full PASS (also without catn), a 158,720-token request with its features completes. The catn launch is bit-exact and runs only in 256-row epochs; the text flips seen in the single-server A/B (repeats of one short prompt) also happen to the live card."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "decode.mv.pair_proj": "1",
+    "decode.mv.many_wg": 1024,
+    "decode.mv.many_wg_kmax": 8192,
+    "decode.mv.q8_pair_wg": 1024
+   },
+   "evidence": "R9700, the small attention projections of the 8-token verify (k + v paired in one launch, 4 rows per workgroup for pairs and the output projection): decode 87.84 -> 90.92 tok/s, decode at 2K context (prompts 1-2) 88.83/90.20 -> 91.11/92.55, prefill and acceptance unchanged, same text (DevLab run 50935367722, perf x3 interleaved with the live card and ab x6); a row's arithmetic does not depend on the rows per workgroup or on pairing (kernel tests 83/83 in the same run, on a build with these choices plus decode.mv.wide_q8). On Strix Halo the same set is within noise (runs 50920607483, 50922905148). 4 streams not measured with it."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "draft.propose.tree": true
+   },
+   "evidence": "R9700, the 8-token span as the most likely tree of the DFlash-2 selector's candidates against the best chain, same job, perf x3 interleaved: decode 90.78 -> 106.14 tok/s, decode at 2K context (prompts 1-2) 93.9 -> 94.4; ms per step unchanged; spec gate PASS (DevLab run 50955414804). The gain depends on the text: tokens per step over 7 prompts of 400 tokens +1 to +16 %, 3.40 -> 3.70 together (+9 %), all 7 texts identical to the chain build's (same run)."
   }
  ]
 }
