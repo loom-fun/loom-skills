@@ -57,7 +57,15 @@ def dynq(x,a):
         m=mm.view(-1); s=((t/m).abs().reshape(t.shape[0],-1,b).amax(-1,keepdim=True)/127).clamp(min=1e-30)
         o.append((torch.round(t.reshape(t.shape[0],-1,b)/s)*s).view_as(t))
     return torch.cat(o).view_as(x)
+def topq(x,a):
+    """a<b>t<S>: per 256-row tile and b-block, the S columns with the largest |x| over every 8th row stay f16 (row-scaled), the rest are int8 per (row, b)"""
+    b,Sx=map(int,a[1:].split("t")); K=x.shape[-1]; o=[]
+    for t in x.reshape(-1,K).split(256):
+        c=t[::8].abs().amax(0).view(-1,b); mk=torch.zeros_like(c).scatter_(1,c.topk(Sx,-1).indices,1.).view(-1).bool()
+        z=t.clone(); z[:,mk]=0; q=ablk(z,b); q[:,mk]=af16(t)[:,mk]; o.append(q)
+    return torch.cat(o).view_as(x)
 def slotq(x,a,key):
+    if "t" in a[1:]: return topq(x,a)
     if re.fullmatch(r"a\d+[de]\d+",a): return dynq(x,a)
     b,Sx=map(int,a[1:].split("s")); inp={"g":"q","k":"q","v":"q","up":"gate"}.get(key[1],key[1])
     K=x.shape[-1]; k2=(key[0],inp,a)
@@ -82,7 +90,7 @@ def main():
             d=dict(p.split(":") for p in v.split(",")); a,w=(d.get(nm) or d.get("*") or "x+x").split("+")
         else: a,w=v.split("+") if "+" in v else (v,"x")
         if w not in cache: cache[w]=W[w](wd)
-        xa=slotq(x,a,(i_[0],nm)) if re.search('[sde]',a[1:]) else A[a](x)
+        xa=slotq(x,a,(i_[0],nm)) if re.search('[sdet]',a[1:]) else A[a](x)
         if v!="ref" and nm not in ("k","v","g","up"):
             k=(a,nm); er=(xa-x).pow(2).sum()/x.pow(2).sum(); snr.setdefault(k,[]).append(float(er))
         return xa@cache[w].T
