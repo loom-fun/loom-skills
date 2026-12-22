@@ -55,6 +55,11 @@
   - Ablations at 123 W (swiglu, clock sampled): base 15.1 TFLOP/s per GHz; no barriers 15.9; no barriers and no dequant 17.1; register-
     only WMMA reaches 18.4. No dequant alone is not faster (the dequant VALU also covers the activation loads).
 
+- **Three 256-row workgroups per WGP lose at Muse-Glimmer-1.5-30B's shapes (Q4_K, hidden 6656, FFN 19968; hrx-loom 0.3.0, Strix Halo 85 W).** 32-K steps in 31 KB
+  of LDS instead of 64-K steps in 55 KB, so a barrier pair per 32 K: kernels at 1536 rows +110 % (swiglu) and +137 % (down) time; served prefill -29..-32 % on every row at chunk 1024, same job as the two-workgroup form.
+- **Served GEMM rates of that model (pf8k profile, chunk 1536, padding rows not counted):** swiglu ~35 TFLOP/s, down ~33, q + gate + k + v ~31, against 43.8
+  for register-only WMMA on random data (`strix-halo/prefill.md`).
+
 ## WMMA runs on the VALU (why m256 helps)
 
 On RDNA3 WMMA runs on the SIMD's VALU, so the weight dequant serializes with it: the m128 GEMM spends ~190 VALU instructions per 32

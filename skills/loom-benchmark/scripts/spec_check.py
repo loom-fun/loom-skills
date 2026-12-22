@@ -8,10 +8,12 @@ model.json whose execution has draft_depth 0) on identical requests; a package w
 
 usage:
   spec_check.py card PKG                 -> writes PKG/model_target.json (draft_depth 0, one epoch per turn)
-  spec_check.py record URL MODEL OUT [--lean]
+  spec_check.py record URL MODEL OUT [--lean | --long]
                                          -> completions of the fixed request set (greedy + seeded sampling) as JSON lines;
                                             --lean (gates.sh LEVEL=dev): 5 requests (6 with images) of at most 128 tokens (greedy, seeded,
                                             tool call, thinking, one image when the package takes images);
+                                            --long (gates.sh LEVEL=full, or SPEC_LONG=1 at another level): + long_set, seven 400-token replies to 16K and
+                                            32K documents (a request past the served context is recorded as refused and counted in the verdict line);
                                             SPEC_PENALTIES=1 adds 12 penalized requests (penalized_set)
                                             SPEC_DIST=1 (draft.accept.standard): + dist_set, SPEC_DIST_N seeds per prompt (default 200)
   spec_check.py compare TARGET.jsonl DRAFT.jsonl [--metrics URL | --metrics-file FILE] [--pkg PKG --llama URL]
@@ -28,10 +30,13 @@ verification (more than 4 tokens per epoch) takes the f16 WMMA GEMM where 1-toke
 the same mixed-epoch effect consistency.py documents. With --pkg/--llama a greedy divergence passes when llama.cpp
 puts both tokens in its top-10 within the near-tie rule (bench_common.near_tie); a sampled divergence passes when
 the same prompt's greedy pair is identical or a near-tie. Everything must still be deterministic.
+A reply of the drafting server with an invalid character (U+FFFD, a token that is no text) that the target's reply does not have fails, near-tie or not;
+so does one in both replies of a long_set request. The last character of a reply cut at max_tokens may be half of a multi-token character.
 """
 import json
 import os
 import sys
+import urllib.error
 import urllib.request
 
 PROMPTS = [
@@ -98,6 +103,31 @@ def lean_set(model, images=False):
     return [dict(b, max_tokens=min(b["max_tokens"], 128)) for b in pick]
 
 
+LONG_ASKS = [(16000, "essay", "Write a long, detailed essay discussing this documentation."),
+             (16000, "code", "Read this documentation, then write a Python script that automates the most common task it describes, with comments."),
+             (16000, "faq", "Read this documentation, then write a FAQ of eight questions a new user would ask, with answers."),
+             (16000, "story", "Read this documentation, then write a short story in which its main character has to use this system for the first time."),
+             (32000, "essay", "Write a long, detailed essay discussing this documentation."),
+             (32000, "code", "Read this documentation, then write a Python script that automates the most common task it describes, with comments."),
+             (32000, "review", "Read this documentation, then list its ten weakest points and how you would rewrite each one.")]
+
+
+def long_set(model):
+    """LEVEL=full: long replies after 16K and 32K documents. The attention kernels of a long context split the keys into chunks, so a drafted span meets
+    their edges only every 128 to 512 positions: 400 tokens cross several, and the short requests above cross none past 8K."""
+    from bench_common import doc
+    return [{"model": model, "messages": [{"role": "user", "content": f"[{tag}] {ask}\n\n{doc(n)}"}], "max_tokens": 400, "temperature": 0} for n, tag, ask in LONG_ASKS]
+
+
+def invalid_text(r):
+    """An invalid character in a record's text (docstring above): its position, or None."""
+    for part in (r.get("reasoning") or "", r.get("content") or ""):
+        k = part.find("\ufffd")
+        if k >= 0 and not (r.get("finish") == "length" and k == len(part) - 1):
+            return k
+    return None
+
+
 def penalized_set(model):
     """SPEC_PENALTIES=1: seeded and greedy requests with presence / frequency / repeat penalties and min_p, the paths a drafter that
     applies the request's penalties to its proposals (choice draft.propose.penalize) changes; off by default (older packages
@@ -126,13 +156,20 @@ def dist_set(model):
              "seed": base + s, "chat_template_kwargs": {"enable_thinking": False}} for p in DIST_PROMPTS for s in range(n)]
 
 
-def record(url, model, path, lean=False):
+def record(url, model, path, lean=False, long=False):
     with open(path, "w") as f:
-        for i, body in enumerate((lean_set if lean else requests_set)(model, has_images(url)) + penalized_set(model)):
-            r = post(url, body)
+        reqs = [(b, False) for b in (lean_set if lean else requests_set)(model, has_images(url)) + penalized_set(model)]
+        for i, (body, is_long) in enumerate(reqs + [(b, True) for b in (long_set(model) if long else [])]):
+            try:
+                r = post(url, body)
+            except urllib.error.HTTPError as e:
+                if not is_long or e.code != 400:
+                    raise
+                f.write(json.dumps({"i": i, "long": True, "refused": e.read().decode(errors="replace")[:300]}) + "\n")   # past the served context
+                continue
             c = r["choices"][0]
             m = c["message"]
-            f.write(json.dumps({"i": i, "request": body, "message": m, "finish": c["finish_reason"], "n": r["usage"]["completion_tokens"],
+            f.write(json.dumps({"i": i, **({"long": True} if is_long else {}), "request": body, "message": m, "finish": c["finish_reason"], "n": r["usage"]["completion_tokens"],
                                 "content": m.get("content"), "reasoning": m.get("reasoning_content"),
                                 "calls": [(t["function"]["name"], t["function"]["arguments"]) for t in m.get("tool_calls") or []]}) + "\n")
             f.flush()
@@ -257,7 +294,21 @@ def compare(a_path, b_path, metrics=None, pkg=None, llama=None):
     bad = ties = 0
     dist_skipped = 0
     greedy_ok = {}
+    refused = 0
     for x, y in zip(a, b):
+        if "refused" in x or "refused" in y:
+            if "refused" in x and "refused" in y:
+                refused += 1
+            else:
+                bad += 1
+                print(f"DIFF request {x['i']}: refused by one server only: target {x.get('refused')!r} | draft {y.get('refused')!r}")
+            continue
+        kx, ky = invalid_text(x), invalid_text(y)
+        if ky is not None and (kx is None or x.get("long")):
+            t = (y.get("reasoning") or "") + (y.get("content") or "")
+            print(f"INVALID request {y['i']}: the drafted reply has a token that is no text at char {ky}: {t[max(0, ky - 40):ky + 20]!r} (target: {'also' if kx is not None else 'clean'})")
+            bad += 1
+            continue
         same = all(x[k] == y[k] for k in ("content", "reasoning", "calls", "n"))
         req = x.get("request") or {}
         key = json.dumps(req.get("messages"))
@@ -294,11 +345,16 @@ def compare(a_path, b_path, metrics=None, pkg=None, llama=None):
         if vals.get("draft_proposed_tokens"):
             acc = f", acceptance {vals['draft_accepted_inputs'] / vals['draft_proposed_tokens']:.0%} of {int(vals['draft_proposed_tokens'])} proposals"
     dmsg = ""
+    nlong = sum(1 for r in a if r.get("long"))
+    if nlong:
+        dmsg = f"; {nlong - refused} long-context replies" + (f", {refused} refused (past the served context)" if refused else "")
+        if refused == nlong:
+            print("long_set: every request is past the served context; nothing long was checked")
     if dist:
         dbad, dn = dist_compare(da, db)
         bad += dbad
-        dmsg = f"; distribution mode: {dist_skipped} sampled requests not compared token by token, {dn - dbad}/{dn} distribution tests pass ({len(da)} / {len(db)} samples)"
-    print(f"SPEC_CHECK {'PASS' if not bad else 'FAIL'}: {len(a) - bad - ties - dist_skipped}/{len(a)} completions identical, {ties} near-tie{acc}{dmsg}")
+        dmsg += f"; distribution mode: {dist_skipped} sampled requests not compared token by token, {dn - dbad}/{dn} distribution tests pass ({len(da)} / {len(db)} samples)"
+    print(f"SPEC_CHECK {'PASS' if not bad else 'FAIL'}: {len(a) - bad - ties - dist_skipped - refused}/{len(a) - refused} completions identical, {ties} near-tie{acc}{dmsg}")
     return 0 if not bad else 1
 
 
@@ -307,7 +363,7 @@ if __name__ == "__main__":
     if cmd == "card":
         card(sys.argv[2])
     elif cmd == "record":
-        record(sys.argv[2], sys.argv[3], sys.argv[4], "--lean" in sys.argv[5:])
+        record(sys.argv[2], sys.argv[3], sys.argv[4], "--lean" in sys.argv[5:], "--long" in sys.argv[5:])
     elif cmd == "compare":
         flag = "--metrics" if "--metrics" in sys.argv else ("--metrics-file" if "--metrics-file" in sys.argv else None)
         m = sys.argv[sys.argv.index(flag) + 1] if flag else None
