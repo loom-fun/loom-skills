@@ -815,16 +815,13 @@
  },
  "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom": {
   "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
-  "gpus": [
-   "radeon-r9700"
-  ],
   "live_kind": "dflash",
   "live_depth": 7,
   "choice": "dflash",
   "provenance": [
    "https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF"
   ],
-  "evidence": "DFlash-2 drafter released by the model maker for this exact model (meta-models/Muse-Glimmer-1.5-30B card); GGUF = unsloth's Q4_K_M conversion in the checkpoint repo (repo root)",
+  "evidence": "DFlash-2 drafter released by the model maker for this exact model (meta-models/Muse-Glimmer-1.5-30B card); GGUF = unsloth's Q4_K_M conversion in the checkpoint repo (repo root). Depth 7 on the R9700 (DevLab run 50852929601, ABBA, same programs): decode 87.8 vs 79.7 tok/s at depth 3, decode_32k 66.5 vs 68.3, 4 streams 143.0 vs 143.4",
   "drafter_file": "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
   "llama_n_max": 15,
   "nmax_src": "meta-models/Muse-Glimmer-1.5-30B card: 16 tokens per speculative step (block 16)",

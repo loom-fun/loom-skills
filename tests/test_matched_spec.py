@@ -13,8 +13,7 @@ CARDS = json.load(open(DATA))
 class ClassificationTests(unittest.TestCase):
     def test_all_cards_classified_and_no_ngram(self):
         nightly = json.load(open(ROOT / ".github/nightly-models.json"))["models"]
-        # one entry per nightly card (Strix Halo); a card of another GPU only ("gpus", without strix-halo) is outside the nightly
-        self.assertEqual({r for r, e in CARDS.items() if "strix-halo" in e.get("gpus", ["strix-halo"])}, {m["repo"] for m in nightly})
+        self.assertEqual(set(CARDS), {m["repo"] for m in nightly})   # one entry per nightly card
         for repo, e in CARDS.items():
             self.assertIn(e["choice"], ("mtp", "dflash", "assist", "none"), repo)
             self.assertNotIn("ngram", e["llama_spec"], repo)

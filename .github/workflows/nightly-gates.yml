@@ -60,7 +60,10 @@ jobs:
           unknown = [x for x in only if x not in [m["repo"] for m in ms]]
           if unknown:
               raise SystemExit(f"not in .github/nightly-models.json: {unknown}")
-          ms = [m for m in ms if not only or m["repo"] in only]
+          other = [m["repo"] for m in ms if m["repo"] in only and "strix-halo" not in m.get("gpus", ["strix-halo"])]
+          if other:
+              raise SystemExit(f"cards of other GPUs (nightly-models.json gpus), not served on Strix Halo: {other}")
+          ms = [m for m in ms if (not only or m["repo"] in only) and "strix-halo" in m.get("gpus", ["strix-halo"])]   # gpus: the card's own GPUs
           levels = os.environ["LEVELS"].split("+")
           print("matrix=" + json.dumps({"include": [{"repo": m["repo"], "slug": m["slug"], "llamacpp": m["llamacpp"], "level": lv}
                                                     for lv in levels for m in ms]}))

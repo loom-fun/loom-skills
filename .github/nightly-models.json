@@ -1,5 +1,5 @@
 {
- "_comment": "Published loom-fun cards the nightly gates run on (.github/workflows/nightly-gates.yml). memory_bytes is the card's own loom-serve --memory_bytes (nightly_gates.sh prefers the value in the card's README, so a republished card that changes it still serves); kit is the reference example whose chat_probe the gates need (LOOM_KIT), or null for the starter's; llamacpp is the lemonade-sdk/llamacpp-rocm release the card was measured against (b1355 letterboxes Gemma 4 images: gemma4 needs b1368 or newer). features is what the card's model.json and llm_config.json declare. bench (optional, per GPU): where the card's performance rows are measured, {\"where\": \"local\", \"machine\", \"power_mode\", \"notes\"}; a GPU it does not name is measured on DevLab at its default power (Strix Halo 85 W). make_info.py build stamps it into info.json, render_card.py states it above the table, and card_lib.validate refuses rows from another setup (methodology rule 18). gufo (optional, per GPU): the card shows a Gufo column on that GPU, measured with {\"image\": DOCKER_IMAGE@sha256, \"model\": \"OWNER/REPO@REV/FILE\", \"draft\", \"speculative\", \"projector\", \"context\"} (devlab_perf.sh job field \"gufo\") plus the column's make_info.py perf --baseline-version (\"version\": stored Gufo rows of another release are re-measured), --baseline-label (\"label\") and --differs lines (\"differs\"); ab_jobs.py --baselines and device_jobs.py add the job field and the gufoperf / gufoc4 steps to its full and fill jobs (job_presets.with_gufo).",
+ "_comment": "Published loom-fun cards the nightly gates run on (.github/workflows/nightly-gates.yml). memory_bytes is the card's own loom-serve --memory_bytes (nightly_gates.sh prefers the value in the card's README, so a republished card that changes it still serves); kit is the reference example whose chat_probe the gates need (LOOM_KIT), or null for the starter's; llamacpp is the lemonade-sdk/llamacpp-rocm release the card was measured against (b1355 letterboxes Gemma 4 images: gemma4 needs b1368 or newer). features is what the card's model.json and llm_config.json declare. gpus (optional): the only GPUs the card's programs serve (a card of one device, e.g. gfx12 programs only); the nightly gates (Strix Halo) skip a card whose gpus names no strix-halo. bench (optional, per GPU): where the card's performance rows are measured, {\"where\": \"local\", \"machine\", \"power_mode\", \"notes\"}; a GPU it does not name is measured on DevLab at its default power (Strix Halo 85 W). make_info.py build stamps it into info.json, render_card.py states it above the table, and card_lib.validate refuses rows from another setup (methodology rule 18). gufo (optional, per GPU): the card shows a Gufo column on that GPU, measured with {\"image\": DOCKER_IMAGE@sha256, \"model\": \"OWNER/REPO@REV/FILE\", \"draft\", \"speculative\", \"projector\", \"context\"} (devlab_perf.sh job field \"gufo\") plus the column's make_info.py perf --baseline-version (\"version\": stored Gufo rows of another release are re-measured), --baseline-label (\"label\") and --differs lines (\"differs\"); ab_jobs.py --baselines and device_jobs.py add the job field and the gufoperf / gufoc4 steps to its full and fill jobs (job_presets.with_gufo).",
  "models": [
   {
    "repo": "loom-fun/bartowski-Qwen3.8-27B-loom",
@@ -34,6 +34,20 @@
    "features": [
     "draft",
     "thinking-always"
+   ]
+  },
+  {
+   "repo": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
+   "slug": "muse-glimmer-1-5-30b-ud-q4-k-xl-r9700",
+   "memory_bytes": 34000000000,
+   "kit": "glimmer",
+   "llamacpp": "b1414",
+   "features": [
+    "draft",
+    "thinking-always"
+   ],
+   "gpus": [
+    "radeon-r9700"
    ]
   },
   {
