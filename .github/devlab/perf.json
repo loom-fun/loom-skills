@@ -1,5 +1,5 @@
 {
- "_comment": "g15 prefill lane: full gates + func + kernel tests of gfxc (F16O+G32 m256 GEMMs, noh norms, last-layer rows, q|gate|k|v one launch).",
+ "_comment": "g15 prefill lane: the kit's own build (scope rule, no env) vs the card: 4 streams, and the full-context request.",
  "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@63dcdf87492e4cff6682b37c10eeb7457df32780",
  "kit": "glimmer",
  "llamacpp": "b1414",
@@ -7,17 +7,14 @@
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
  "jobs": [
   {
-   "name": "pf-gates",
+   "name": "pf-rule4",
    "variants": [
     {
-     "name": "gfxc",
-     "build": {
-      "GEMM_M256_F16O": "1",
-      "GEMM_M256_G32": "1",
-      "POST_NORM_NOH_ALL": "1",
-      "LAST_OUT": "1",
-      "GEMM_CATN": "4"
-     },
+     "name": "card"
+    },
+    {
+     "name": "rule",
+     "build": {},
      "build_args": [
       "--drafter",
       "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
@@ -37,10 +34,46 @@
     }
    ],
    "steps": [
-    "func:gfxc",
-    "ktest:gfxc",
-    "gates:gfxc:full"
-   ]
+    "smoke:rule",
+    "c4:card",
+    "c4:rule",
+    "c4:rule",
+    "c4:card",
+    "c4:card",
+    "c4:rule",
+    "c4:rule",
+    "c4:card"
+   ],
+   "prompts_2k": 2
+  },
+  {
+   "name": "pf-rulectx",
+   "variants": [
+    {
+     "name": "rule",
+     "build": {},
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
+    }
+   ],
+   "steps": [
+    "fullctxf:rule"
+   ],
+   "prompts_2k": 2
   }
  ]
 }
