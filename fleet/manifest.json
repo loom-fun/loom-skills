@@ -39,7 +39,7 @@
   "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom": {
    "staging": {
     "repo": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
-    "revision": "1a0b524d783e47bdd71b1284c7a2dceb45f19cfb"
+    "revision": "25d627edbcee3c3255f638320a1f6b1a124836e1"
    },
    "model_id": "meta-models/Muse-Glimmer-1.5-30B",
    "kit": "glimmer",
@@ -51,7 +51,7 @@
     "prefill": 1024,
     "rows": 4,
     "max_tokens": 4096,
-    "draft_depth": 7,
+    "draft_depth": 15,
     "devices": "radeon-r9700"
    },
    "files": {
