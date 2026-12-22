@@ -1225,6 +1225,9 @@ print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
       llama_up || { res[$s]=ERROR; continue; }
       "$T" "$B/text_match.py" compare "$lurl" "$out/text_$p1.json" --tokenizer "$card/tokenizer.json" --thinking "$TH" | tee "$out/textmatch_$p1.log"
       res[$s]=$(grep TEXT_MATCH "$out/textmatch_$p1.log" | cut -c1-200);;
+    memsweep)   # memsweep:V: free VRAM of V, served as its card is, after every packing shape 4 rows can reach (.github/scripts/memsweep.py)
+      serve_alone "$p1" || { res[$s]=ERROR; continue; }
+      step "memsweep $p1"; "$T" .github/scripts/memsweep.py "$url" "$out/memsweep_$p1.json" sweep 2>&1 | tee "$out/memsweep_$p1.log" | cut -c1-260; res[$s]=$(tail -1 "$out/memsweep_$p1.log");;
     consistency)
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       # as gates.sh runs it: --pkg and a llama.cpp reference (no drafting) to judge any divergence as a near-tie
