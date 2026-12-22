@@ -116,6 +116,53 @@ def _command(body, kinds, count):
     return out
 
 
+def split_multi():
+    return int(os.environ.get("ATTN_SPLIT_MULTI", "0") or 0)
+
+
+def multi_kernel(k, M):
+    """g_attention_split with M splits per workgroup (choice decode.attn.split_multi): the grid has S / M workgroups per (token, KV head)
+    and each runs its splits w, w + S / M, ... one after the other, with one setup and one query load. Each split keeps its key range and its
+    partial result, so the output is the original's, bit for bit; the original starts S workgroups of 16 waves per (token, KV head) however
+    few splits the context fills, and the surplus ones only load the token record and leave."""
+    m = re.search(r"%split = index\.assume %split_id \[range\(%split_id, 0, (\d+)\)\] : index", k)
+    S = int(m.group(1)) + 1
+    assert S % M == 0
+    G = S // M
+    k = k.replace("g_attention_split", f"g_attention_split_m{M}")
+    k = re.sub(r"%cS = index\.constant \d+ : index", f"%cS = index.constant {G} : index", k, count=1)
+    k = k.replace(m.group(0), f"%split_w = index.assume %split_id [range(%split_id, 0, {G - 1})] : index")
+    assert k.count("%active_split = index.cmp ult, %split, %s_eff : index") == 1
+    k = k.replace("%active_split = index.cmp ult, %split, %s_eff : index", "%active_split = index.cmp ult, %split_w, %s_eff : index")
+    a = k.index("    %start_raw = index.mul %split, %per : index\n")
+    b = k.index("    %q_view = buffer.view %q[", a)
+    c = k.index("    %zero4 = vector.splat %zero_f : vector<4xf32>\n", b)
+    c = k.index("\n", c) + 1
+    end = k.index("    }\n  }\n  kernel.return\n}\n", c)   # closes scf.if %split_here / %active_split, then scf.if %live
+    return (k[:a] + k[b:c] + f"""    %cG = index.constant {G} : index
+    scf.for %si = [%split_w to %s_eff step %cG] {{
+    %split = index.assume %si [range(%si, 0, {S - 1})] : index
+""" + k[a:b] + k[c:end] + "    }\n" + k[end:])
+
+
+def split_multi_rewrite(text):
+    """Epochs of 5+ rows launch the g_attention_split_m<M> kernel. Returns (text, launches)."""
+    M = split_multi()
+    if M < 2:
+        return text, 0
+    m = re.search(r'(?ms)^kernel\.def export\("g_attention_split"\) @g_attention_split\(.*?^\}\n', text)
+    text = text[:m.end()] + "\n" + multi_kernel(m.group(0), M) + text[m.end():]
+    n = [0]
+
+    def sub(l):
+        n[0] += 1
+        i, args = l.group(1), l.group(2)
+        return (f"{i}%c5_am{n[0]} = index.constant 5 : index\n{i}%am{n[0]} = index.cmp uge, %t, %c5_am{n[0]} : index\n{i}scf.if %am{n[0]} {{\n"
+                f"{i}  kernel.launch @g_attention_split_m{M}[%t]{args}\n{i}}} else {{\n{i}  kernel.launch @g_attention_split[%t]{args}\n{i}}}")
+    text = re.sub(r"(?m)^( *)kernel\.launch @g_attention_split\[%t\](.*)$", sub, text)
+    return text, n[0]
+
+
 def rewrite(text):
     """Returns (text, {part: regions})."""
     kinds, count = parts(), {}

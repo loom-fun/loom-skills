@@ -9129,6 +9129,9 @@ if __name__ == "__main__":
     text, _nso = gen_overlap.rewrite(text)
     if _nso:
         print("overlapped launches:", _nso)
+    text, _nsm = gen_overlap.split_multi_rewrite(text)   # choice decode.attn.split_multi (ATTN_SPLIT_MULTI)
+    if _nsm:
+        print("multi-split attention launches:", _nsm)
     from formats import lift_context_cap   # choice context.kernel_max: the position / context bounds above 262144 (default: unchanged)
     text = lift_context_cap(text)
     out =os.path.join(out_dir, "model.loom")
