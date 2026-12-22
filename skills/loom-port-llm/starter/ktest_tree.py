@@ -195,7 +195,20 @@ def tree_case(save, rng, lib):
     args = [c.lit("b", B), c.lit("d", D), c.lit("t", B * BT), c.lit("bt", BT), c.inp("draft", draft), c.inp("dids", np.ones(B * BT, np.int32)), c.inp("ids", ids),
             c.inp("scores", un), c.inp("hidden", np.ones((B * BT, rg, 32), np.float32)), c.inp("pred", zero), c.inp("succ", zero), c.out("out", out)]
     c.launch("g_dfl_tree", ["%b"], args)
-    return c.text()
+    out_cases = [c.text()]
+    W = _slots(lib)
+    if W > 8:      # a span longer than 8 tokens (draft.depth.adaptive_low) is a chain, whatever its flag says
+        D = W - 1
+        ids = np.stack([rng.permutation(V)[:16] for _ in range(D)]).astype(np.int32)
+        un = np.stack([rng.permutation(16) for _ in range(D)]).astype(np.float32) * 0.45
+        draft = np.zeros(13, np.int32); draft[0] = 1; draft[10] = 257
+        c = _Case("tree_deep_chain", save)
+        args = [c.lit("b", 1), c.lit("d", D), c.lit("t", W), c.lit("bt", W), c.inp("draft", draft), c.inp("dids", np.ones(W, np.int32)), c.inp("ids", ids),
+                c.inp("scores", un), c.inp("hidden", np.ones((W, rg, 32), np.float32)), c.inp("pred", zero), c.inp("succ", zero),
+                c.out("out", ids[np.arange(D), un.argmax(1)])]
+        c.launch("g_dfl_tree", ["%b"], args)
+        out_cases.append(c.text())
+    return out_cases
 
 
 def attention_tokens(start):
@@ -219,4 +232,4 @@ def cases(lib, save, rng, ks="", proposal_counts=False):
         return []
     ktest_spec.KS = ks
     return [info_case(save, rng, False), info_case(save, rng, True), rows_case(save, rng), accept_case(save, rng, _slots(lib), proposal_counts),
-            commit_case(save, rng, lib), tree_case(save, rng, lib)]
+            commit_case(save, rng, lib), *tree_case(save, rng, lib)]
