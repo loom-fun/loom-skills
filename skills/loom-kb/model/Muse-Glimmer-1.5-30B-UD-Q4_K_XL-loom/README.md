@@ -4,7 +4,8 @@ Muse-Glimmer-1.5-30B UD-Q4_K_XL from unsloth/Muse-Glimmer-1.5-30B-GGUF, with the
 `dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf` of the same repo, built by the glimmer kit (call format `atem15`). Text only: the
 `muse-glimmer-1.5` projector type has no encoder plan.
 
-Rules (scope.json): `context.kernel_max` 1048576 on Strix Halo; `bench.prompts_2k` 2 on Strix Halo (methodology rule 5).
+Rules (scope.json): `context.kernel_max` 1048576 on Strix Halo; `bench.prompts_2k` 2 on Strix Halo (methodology rule 5); the
+kernel and drafting choices of the published package, each with its measurement.
 
 Prefill chunk on Strix Halo: 1536 tokens in a 573440-position pool, with the 256-row GEMMs in groups of 2 row tiles (`prefill.gemm.m256_order`).
 Chunk 1280 is not stable: one package's 8k prefill varied from 468 to 575 tok/s between server starts on two runners (1536 and 2048 stayed

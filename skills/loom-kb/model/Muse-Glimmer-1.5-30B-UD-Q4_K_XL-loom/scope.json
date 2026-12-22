@@ -42,7 +42,7 @@
     "prefill.fuse.post_norm_noh_all": true,
     "prefill.last_layer_rows": true
    },
-   "evidence": "Same-job ABBA against the card (DevLab Strix Halo 85 W, run 50919040344): prefill 1k/2k/8k/16k/32k 498.2/517.7/532.0/523.6/498.2 -> 534.6/556.5/570.0/561.2/531.5 tok/s (+7.3/+7.5/+7.2/+7.2/+6.7 %), of which catn 4 is ~2 %; decode, decode_2k and decode_32k tie; greedy text identical. Kernel tests 84/84 and the full gates pass (run 50926994747). Keyed on rdna3: the R9700 package builds rdna4 only and keeps its programs."
+   "evidence": "Same-job ABBA against the card (DevLab Strix Halo 85 W, run 50919040344): prefill 1k/2k/8k/16k/32k 498.2/517.7/532.0/523.6/498.2 -> 534.6/556.5/570.0/561.2/531.5 tok/s (+7.3/+7.5/+7.2/+7.2/+6.7 %), of which catn 4 is ~2 %; decode, decode_2k and decode_32k tie; greedy text identical. Kernel tests 84/84 and the full gates pass (run 50926994747)."
   },
   {
    "when": {
@@ -85,7 +85,7 @@
     "decode.gemm.mid": true,
     "decode.head.mid": true
    },
-   "evidence": "Strix Halo at 2-4 streams: epochs of 9-32 rows on the mid-size GEMM (one weight read per epoch), three drafts per span; 3 streams take the 4-span reduced shape with one span empty (draft.gate.occ_pad). Against one draft per span on the int8 matvecs, ABBA in one job: 2 streams 42.0 -> 54.8 tok/s, 3 streams 29.1 -> 54.5, 4 streams 78.5 -> 84.2; decode 37.9 -> 37.7, decode at 32K context 38.1 -> 38.1, prefill 1K-32K a tie; kernel tests 109/109, consistency 3/3 and the dev spec gate pass (DevLab run 50968017614). The padded shape, trees on, ABBA: 3 streams 59.8 -> 67.5, 2 and 4 streams unchanged; consistency with 3 and with 4 requests and the dev spec gate pass (run 50974961137). Measured but not set, because the published package is built without it: q, gate, k and v in one launch at 9-32 rows (decode.gemm.mid_cat), 4 streams 86.4 -> 88.0, ABBA; kernel tests 118/118, consistency 3/3 and the dev spec gate pass (run 50979757500). draft.gate.max_sessions 4: a 5th live request would allocate a second K/V arena (31 GB at this pool) on a fixed pool."
+   "evidence": "Strix Halo at 2-4 streams: epochs of 9-32 rows on the mid-size GEMM (one weight read per epoch), three drafts per span; 3 streams take the 4-span reduced shape with one span empty (draft.gate.occ_pad). Against one draft per span on the int8 matvecs, ABBA in one job: 2 streams 41.9 -> 54.7 tok/s, 3 streams 29.1 -> 54.6, 4 streams 78.4 -> 84.0; decode 37.9 -> 37.7, decode at 32K context 38.1 -> 38.1, prefill 1K-32K a tie; kernel tests 109/109, consistency 3/3 and the dev spec gate pass (DevLab run 50968017614). The padded shape, trees on, ABBA: 3 streams 59.8 -> 67.5, 2 and 4 streams unchanged; consistency with 3 and with 4 requests and the dev spec gate pass (run 50974961137). Measured but not set, because the published package is built without it: q, gate, k and v in one launch at 9-32 rows (decode.gemm.mid_cat), 4 streams 86.4 -> 88.0, ABBA; kernel tests 118/118, consistency 3/3 and the dev spec gate pass (run 50979757500). draft.gate.max_sessions 4: a 5th live request would allocate a second K/V arena (31 GB at this pool) on a fixed pool."
   },
   {
    "when": {
@@ -145,7 +145,7 @@
     "draft.dflash.split_window": true,
     "decode.overlap_kv": true
    },
-   "evidence": "Strix Halo, one stream, 8-row draft trees. The DFlash-2 drafter's attention over its 2048-key window in splits, against the build without it in one job, perf x3 interleaved (DevLab run 50977134128, on batch 2): decode 43.28 -> 43.53 tok/s, decode at 2K context 39.52 -> 41.00, acceptance the same on both rows. The k + v matvec beside q + gate: 44.14 -> 44.31 and 41.55 -> 41.71 in the same job, on a build with one more change under both (38.04 -> 38.13 on batch 1, run 50967919615)."
+   "evidence": "Strix Halo, one stream, 8-row draft trees. The DFlash-2 drafter's attention over its 2048-key window in splits, against the build without it in one job, perf x3 interleaved (DevLab run 50977134128, on batch 2): decode 43.28 -> 43.53 tok/s, decode at 2K context 39.52 -> 41.00, acceptance the same on both rows. The k + v matvec beside q + gate: 44.14 -> 44.31 and 41.55 -> 41.71 in the same job, on a build with one more change under both (38.04 -> 38.13 on batch 1, run 50967919615). Kernel tests of the first job: 118/122, on the build with that extra change; the published package with these choices passes 197/197 (run 51002744787)."
   }
  ]
 }
