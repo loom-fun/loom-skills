@@ -1,9 +1,10 @@
 """probe.py URL TAG: diagnostic prompts; /logz/stream per prompt (the per-step SPAN records) into TAG/<prompt>.logz"""
 import sys,json,subprocess,time,urllib.request as u
-sys.path.insert(0,'.')
+sys.path.insert(0,'.'); sys.path.insert(0,__import__('os').path.join(__import__('os').path.dirname(__import__('os').path.abspath(__file__)),'../../skills/loom-benchmark/scripts'))
 from prompt_set import ESSAY, decode_2k_prompt
 from bench_common import doc
 U,TAG=sys.argv[1:3]
+while not json.load(u.urlopen(U+"/v1/models"))["data"]: time.sleep(1)
 mid=json.load(u.urlopen(U+"/v1/models"))["data"][0]["id"]
 def req(p,n):
     b={"model":mid,"messages":[{"role":"user","content":p}],"max_tokens":n,"temperature":0}
