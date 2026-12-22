@@ -406,8 +406,13 @@ class PenaltyBehavior(unittest.TestCase):
             sc.llama_completion = unsure
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(sc.reply_headers(Args(), SPkg(), PROBES), [[], []])
-            sc.llama_completion = lambda url, body, pkg=None, *a: {"_pending": True}
+            asked = []
+            sc.llama_completion = lambda url, body, pkg=None, *a: asked.append(body) or {"_pending": True}
             self.assertIsNone(sc.reply_headers(Args(), SPkg(), PROBES))
+            self.assertEqual(len(asked), len(PROBES) * len(HEADER))   # every step asked in one deferred round
+            asked.clear()
+            self.assertIsNone(sc.header_leave(Args(), SPkg(), PROBES[0], HEADER, presence_penalty=2.0))
+            self.assertEqual(len(asked), len(HEADER))
         finally:
             sc.llama_completion = old
 
@@ -483,6 +488,50 @@ class FirstTokenDistribution(unittest.TestCase):
         finally:
             sc.llama_greedy, sc.llama_completion = old
         return fails, out.getvalue()
+
+    def test_deferred_references_fill_in_two_rounds(self):
+        """gates.sh's one-model-at-a-time mode: a missing reference is pending until the next fill round. A header format's
+        first-token checks need two rounds (the header steps, then everything after the header), within gates.sh's five."""
+        import json as _json
+        msgs = [{"role": "user", "content": "m"}]
+        P = type("TP", (SPkg,), {"render_messages": staticmethod(lambda m, tools, th: "w1 w42 w43" if m == msgs else
+                                                                   " ".join(f"w{t}" for t in PROBES[sc.PROBE_PROMPTS.index(m[0]["content"]) % 2]))})()
+        filled, pending = set(), set()
+
+        def deferred(answer):
+            def f(*args, **kw):
+                key = _json.dumps([list(map(str, args[1:3])), sorted(kw.items()) if kw else None], default=str)
+                if key in filled:
+                    return answer(*args, **kw)
+                pending.add(key)
+                return ({"_pending": True}, [], []) if answer is greedy else {"_pending": True}
+            return f
+
+        def greedy(url, ids, n, pkg, n_probs=5, **pen):
+            pr = first_token_probs(list(ids), LLAMA, structural=True)
+            return {"completion_probabilities": [{"top_logprobs": [{"id": t, "logprob": float(np.log(q))} for t, q in pr.items()]}]}, [], []
+        loom = Loom()
+        first = lambda messages, header, seed, presence_penalty=0.0, frequency_penalty=0.0, repeat_penalty=1.0: sc.first_text_id(
+            SPkg(), loom.chat(1 if messages[0]["content"] == "m" else sc.PROBE_PROMPTS.index(messages[0]["content"]) % 2, seed,
+                              1 + len(header), presence_penalty, frequency_penalty), header)
+        old = sc.llama_greedy, sc.llama_completion
+        sc.llama_greedy = deferred(greedy)
+        sc.llama_completion = deferred(lambda url, body, pkg=None, *a: fake_llama_probs(body, pkg))
+        try:
+            rounds = 0
+            while True:
+                rounds += 1
+                pending.clear()
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    fails = sc.first_token_gates(type("A", (), {"llama": "x", "draws": 200})(), P, msgs, None, first, True)
+                if not pending:
+                    break
+                filled.update(pending)
+                self.assertLess(rounds, 5)
+        finally:
+            sc.llama_greedy, sc.llama_completion = old
+        self.assertEqual(rounds, 3, out.getvalue())   # two fill rounds, then the run that reads every answer from the cache
+        self.assertEqual(fails, 0, out.getvalue())
 
     def test_main_path(self):
         """Text-first and header packages: a correct Loom passes all three first-token checks, one that gives no text token
