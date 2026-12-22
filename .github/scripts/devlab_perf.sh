@@ -1225,6 +1225,22 @@ print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
       llama_up || { res[$s]=ERROR; continue; }
       "$T" "$B/text_match.py" compare "$lurl" "$out/text_$p1.json" --tokenizer "$card/tokenizer.json" --thinking "$TH" | tee "$out/textmatch_$p1.log"
       res[$s]=$(grep TEXT_MATCH "$out/textmatch_$p1.log" | cut -c1-200);;
+    adv)   # adv:V:SCENARIOS[:seq]: adv.py record on V (diagnostic; adversarial requests, saved)
+      serve_alone "$p1" || { res[$s]=ERROR; continue; }
+      step "adv record $p1 $p2 ${p3:-}"
+      ( while :; do echo "$(date +%s.%N | cut -c1-14) $(cat /sys/class/drm/card*/device/mem_info_vram_used /sys/class/drm/card*/device/mem_info_gtt_used 2>/dev/null | tr '\n' ' ')"; sleep 0.1; done > "$out/advmem_${p1}_$qi.tsv" ) & advmem=$!
+      LOOM_KIT=$(probe_kit "$p1") "$T" "$B/adv.py" record "$D/$p1/pkg" "$url" "$out/adv_$p1.jsonl" "$p2" ${p3:+--seq} 2>&1 | tee -a "$out/adv_$p1.log"
+      kill $advmem 2>/dev/null; cp "$LOOM_SERVE_STATE/perf-$p1.log" "$out/adv_serve_${p1}_$qi.log" 2>/dev/null
+      echo "VRAM $p1 $p2: first $(head -1 "$out/advmem_${p1}_$qi.tsv") peak $(sort -k2 -n "$out/advmem_${p1}_$qi.tsv" | tail -1)"
+      res[$s]="$(grep -c '^REC' "$out/adv_$p1.log") replies, $(grep -c 'INVALID CHARACTER' "$out/adv_$p1.log") invalid, $(grep -c ' ERROR ' "$out/adv_$p1.log") errors";;
+    advjudge)   # advjudge:V[:W]: every greedy reply of V against llama.cpp token by token; with W, V against W first
+      for f in "$LOOM_SERVE_STATE"/*.pid; do [ -f "$f" ] && "$SV/stop.sh" "$(basename "$f" .pid)" >/dev/null 2>&1; done
+      "$B/wait_vram.sh" "adv judge" 1024 180 "$out/vram_log.txt"
+      LLAMACPP_DIR=${LLAMACPP_DIR:-$("$B/fetch_llamacpp.sh" "$WORK/llamacpp" "$tag" | tail -1)}; export LLAMACPP_DIR
+      curl -sf "$lurl/health" >/dev/null 2>&1 || ( unset LLAMA_SPEC; LLAMACPP_EXTRA_ARGS=--swa-full "$B/llamacpp_server.sh" "$gguf" "$LLAMA_PORT" 4 "${ADV_KV:-150000}" unified | tail -3 )
+      [ -n "${p2:-}" ] && LOOM_KIT=$(probe_kit "$p1") "$T" "$B/adv.py" compare "$D/$p1/pkg" "$out/adv_$p1.jsonl" "$out/adv_$p2.jsonl" --llama "$lurl" 2>&1 | tee "$out/advcmp_$p1.log"
+      LOOM_KIT=$(probe_kit "$p1") "$T" "$B/adv.py" judge "$D/$p1/pkg" "$lurl" "$out/adv_$p1.jsonl" 2>&1 | tee "$out/advjudge_$p1.log"
+      res[$s]="$(tail -1 "$out/advjudge_$p1.log" | cut -c1-300)";;
     consistency)
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       # as gates.sh runs it: --pkg and a llama.cpp reference (no drafting) to judge any divergence as a near-tie
