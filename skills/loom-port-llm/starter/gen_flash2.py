@@ -85,6 +85,8 @@ assert D in (64, 128, 256) and DPT >= 1 and TPK * DPT == D, (
     f"flash2 needs head_dim 64/128/256 and a power-of-two query heads per KV head (got D={D}, G={G}): "
     "generalize the staging (32*G lanes tile head_dim) before porting this model")
 KT = int(os.environ.get("FLASH2_KT", "32"))   # keys per tile
+if DSPLIT:
+    KT = min(KT, 32)   # the decode split keeps its tile: FLASH2_KT = 64 is a prefill choice
 # The K staging loop runs KT // 32 passes of 32 keys: KT=16 generated a kernel that stores nothing
 # (empty output for prompts >= 64 tokens). To cut registers, split the output dims instead.
 assert KT % 32 == 0, f"FLASH2_KT={KT}: must be a multiple of 32"
@@ -782,6 +784,13 @@ def dsplit_span(text, ar):
     %m_pmid = scalar.cmpi ne, %m_pm, %c0_i32 : i32
     %m_in_block = scalar.andi %m_tmid, %m_pmid : i1
 """)
+    # the splits a run needs reach its LAST live position: a run may cross a chunk edge after its first token, and its tokens past the edge
+    # read that chunk's partials (a chunk picked by the leader alone was never computed: they folded stale memory)
+    a = text.index("  // The last live position of the block:"); b = text.index("  %pos_hi = index.cast %pos_hi_i32 : i32 to index\n", a)
+    b = text.index("\n", b) + 1
+    run = text[a:b]
+    text = text[:a] + text[b:]
+    sub("  %ds_act = index.cmp ule, %ds_lo_raw, %ds_pos0 : index\n", run + "  %ds_act = index.cmp ule, %ds_lo_raw, %pos_hi : index\n")
     # keys up to the run's last position
     sub("  %pos_last_s = index.min %pos_last, %ds_hi : index\n", "  %pos_last_s = index.min %pos_hi, %ds_hi : index\n")
     # waves and the column -> (token, head) map
@@ -956,6 +965,13 @@ if R4:
 if os.environ.get("FLASH2_PEEL", "1") == "1" and not EDGE_ZERO and NF <= 8:   # the masked path only in the last key tile (flash2_peel.py)
     from flash2_peel import peel_last_tile
     text = peel_last_tile(text)
+    # FLASH2_MID (choice prefill.attn.flash2_mid): a string of flash2_mid.py's options for the gfx11 whole-tile kernel
+    if os.environ.get("FLASH2_MID", "") and not (R4 or ROLE) and TS == 1 and POW2 and KT == 32 and not CFG["kv_f32"]:
+        from flash2_mid import hot
+        text = hot(text, os.environ["FLASH2_MID"])
+if R4 and os.environ.get("FLASH2_G16", "") not in ("", "0") and NF <= 8 and not DSPLIT:   # gfx12 twin trims of the generic kernel (flash2_g16.py)
+    from flash2_g16 import trim as trim_g16
+    text = trim_g16(text, os.environ["FLASH2_G16"], D, KVH * D * 2)
 # The listed tile's first token is a loaded value, which the compiler takes as lane-dependent; broadcasting it from lane 0 keeps the
 # kernel as it was before the tile lists. Measured: head_dim 256 with 16 output fragments per wave (Bolt-E4B, unpeeled) +1-2 %;
 # the peeled kernels (head_dim 128, TS 1-2) +-0.5 %. FLASH2_ENTRY=bcast / plain forces either.

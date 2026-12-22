@@ -43,4 +43,4 @@ if sys.argv[3:4]==["long"]:   # past 8192 positions
 for n,p in P:
     f=open(f"{TAG}/{n}.logz","w"); c=subprocess.Popen(["curl","-sN","-H","X-Loom-Model: "+mid,U+"/logz/stream"],stdout=f); time.sleep(.5)
     t=time.time(); r=req(p,400,**KW.get(n,{})); dt=time.time()-t; time.sleep(1); c.kill()
-    json.dump(r,open(f"{TAG}/{n}.json","w")); print(n,r["usage"],round(dt,2),flush=True)
+    json.dump(r,open(f"{TAG}/{n}.json","w")); m=r["choices"][0]["message"]; x=(m.get("reasoning_content") or "")+"|||"+(m.get("content") or ""); print(n,r["usage"]["prompt_tokens"],r["usage"]["completion_tokens"],"BAD at %d"%x.index("\ufffd") if "\ufffd" in x else "clean",round(dt,2),flush=True)

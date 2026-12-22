@@ -1107,7 +1107,27 @@ import json; r=json.loads(open('$out/${capture_kind}_${p1}_$sc.req.json').read()
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "spec ranks $p1"; mkdir -p "$out/ranks_$p1"
       ( cd "$B" && "$T" "$here/.github/scripts/spec_ranks.py" "$url" "$out/ranks_$p1" "${p2:-}" ) > "$out/ranks_$p1.log" 2>&1; tail -12 "$out/ranks_$p1.log"
-      res[$s]="$(ls "$out/ranks_$p1"/*.logz 2>/dev/null | wc -l) prompts";;
+      res[$s]="$(grep -c clean "$out/ranks_$p1.log") clean, $(grep -c 'BAD at' "$out/ranks_$p1.log") bad";;
+    longspec)   # longspec:V[:NODRAFT]: 12 long replies of V at 1, 2, 3 and 4 streams against NODRAFT's at 1 stream (long_spec.py, spec_check.py compare)
+      nd=${p2:-nodraft}; lres=""
+      for pass in "$p1" "$nd"; do
+        serve_alone "$pass" || { lres=ERROR; break; }
+        for n in $([ "$pass" = "$nd" ] && echo 1 || echo 1 2 3 4); do
+          step "long replies $pass, $n streams"
+          "$T" "$here/.github/scripts/long_spec.py" "$url" "$out/long_${pass}_$n.jsonl" "$n" > "$out/long_${pass}_$n.log" 2>&1 || lres="$lres record $pass $n FAILED;"
+          tail -1 "$out/long_${pass}_$n.log"
+        done
+      done
+      llama_up || lres="$lres no llama.cpp;"
+      for n in 1 2 3 4; do
+        LOOM_KIT=$(probe_kit "$p1") "$T" "$B/spec_check.py" compare "$out/long_${nd}_1.jsonl" "$out/long_${p1}_$n.jsonl" --pkg "$D/$p1/pkg" --llama "$lurl" > "$out/longcmp_${p1}_$n.log" 2>&1
+        cat "$out/longcmp_${p1}_$n.log"; lres="$lres $n streams: $(grep SPEC_CHECK "$out/longcmp_${p1}_$n.log" | cut -c12-90);"
+      done
+      res[$s]="$lres";;
+    specllama)   # specllama:LIST: llama.cpp on spec_ranks.py's prompts (texts only)
+      llama_up || { res[$s]=ERROR; continue; }
+      mkdir -p "$out/ranks_llama"; ( cd "$B" && "$T" "$here/.github/scripts/spec_ranks.py" "$lurl" "$out/ranks_llama" "$p1" ) > "$out/ranks_llama.log" 2>&1; tail -13 "$out/ranks_llama.log"
+      res[$s]="$(grep -c clean "$out/ranks_llama.log") clean, $(grep -c 'BAD at' "$out/ranks_llama.log") bad";;
     probe)   # probe:V: stall_probe.py (when does a prefill stall? TTFT + GPU clocks per request)
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "stall probe $p1"

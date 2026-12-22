@@ -143,6 +143,7 @@ run() {  # run NAME CMD...: a gate whose llama.cpp references were all cached ge
 # drafting off (model_target.json, draft_depth 0) on Loom's port, record again, restore, compare (spec_check.py).
 spec_gate() {
   local lean=(); [ "$level" = dev ] && lean=(--lean)
+  { [ "$level" = full ] || [ "${SPEC_LONG:-0}" = 1 ]; } && lean+=(--long)   # 400-token replies at 16K and 32K, drafted against undrafted
   "$T" "$S/spec_check.py" record "$url" "$model" spec_draft.jsonl "${lean[@]}" || return 1
   "$T" "$S/spec_check.py" card "$pkg" >/dev/null || return 1
   curl -s "$url/metrics" > spec_metrics.txt
