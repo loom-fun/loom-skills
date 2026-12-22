@@ -23,6 +23,18 @@
     "bench.prompts_2k": 2
    },
    "evidence": "Prompts 3-4 of prompt_set.DECODE_2K make the model copy the pasted document into its reasoning, Loom and llama.cpp alike: measurements in this node's README.md (Benchmark)."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "decode.mv.wide_q8": true,
+    "draft.warm.mm_from": 9
+   },
+   "evidence": "Strix Halo, the DFlash-2 drafter's 33280-wide feature projection as two int8 K-slice matvecs and the catch-up on matvecs up to 8 tokens: decode 35.83 -> 36.86 tok/s, decode at 2K context (prompts 1-2) 35.74/35.71 -> 36.55/36.53, acceptance and prefill unchanged (DevLab run 50931157745, perf x3 interleaved with the live card); 4 streams 56.2 vs 54.9/55.1 (run 50922905148); kernel tests 82/82, same text, full gates PASS (run 50931160724). Only together: draft.warm.mm_from 9 alone is +0.9 % ms per verify step (the f32 mv_wide)."
   }
  ]
 }

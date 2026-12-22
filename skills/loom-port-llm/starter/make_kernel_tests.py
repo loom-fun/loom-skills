@@ -5973,6 +5973,46 @@ def mv_cover_case(kern, m, crng):
 """
 
 
+MVW_NAME = re.compile(r"^g_mv_(?P<fmt>[a-z0-9]+(?:_[a-z0-9]+)??)_k(?P<K>\d+)_w(?P<W>\d+)p(?P<p>\d+)_t(?P<tg>\d+)_q8(?:_r(?P<R>\d+))?$")
+_wgrp = {}
+for _k in sorted(pkg_launched() - cases_launched()):
+    _m = MVW_NAME.match(_k)
+    if _m:
+        _wgrp.setdefault((_m["fmt"], int(_m["K"]), int(_m["W"]), int(_m["tg"])), {})[int(_m["p"])] = _k
+_wrng = np.random.default_rng(29)
+for (_f, _K, _W, _tg), _parts in sorted(_wgrp.items()):
+    # choice decode.mv.wide_q8: g_quant_q8 of the whole row, then every K-slice kernel g_mv_<fmt>_k<K>_w<W>p<p>_t<tg>_q8[_r<R>]
+    # in launch order (the first stores, acc 0; the rest accumulate, acc 1) into one y = the int8 reference of the whole row
+    _pick = next(((s, nm) for s, _l in cover_sources() for nm, t_ in s["T"].items() if nm.endswith(".weight") and nd(t_) == 2
+                  and t_.tensor_type.name.lower() == _f and int(t_.shape[0]) == _W), None)
+    if _pick is None or sorted(_parts) != list(range(_W // _K)):
+        print(f"coverage: no {_f} tensor with K={_W} (or a missing slice) for {sorted(_parts.values())}")
+        continue
+    _s, _nm = _pick
+    _n = int(_s["T"][_nm].shape[1]); _tag = f"covw_{_f}_w{_W}_t{_tg}"
+    _x = _wrng.standard_normal((_tg, _W)).astype(np.float32)
+    _y = q8_ref(_x).astype(np.float64) @ _s["deq"](_nm).astype(np.float64).T
+    save(_tag + "_x", _x); save(_tag + "_w", _s["raw"](_nm)); save(_tag + "_e", _y.astype(np.float32))
+    _wt = ty(_s["raw"](_nm)); _xt = f"tensor<{_tg}x{2 * _W}xi8>"; _yt = f"tensor<{_tg}x{_n}xf32>"
+    _l = "".join(f"  kernel.launch @{_parts[p]}[%n, %t](%n, %t, %a{min(p, 1)}, %xq, %w, %y) : [index, index](index, index, i32, {_xt}, {_wt}, {_yt})\n"
+                 for p in sorted(_parts))
+    cases.append(f"""check.case public @{_tag} {{
+  %n = check.literal value({_n}) : index
+  %t = check.literal value({_tg}) : index
+  %k = check.literal value({_W}) : index
+  %a0 = check.literal value(0) : i32
+  %a1 = check.literal value(1) : i32
+  %x = check.file.read.npy path("{_tag}_x.npy") : tensor<{_tg}x{_W}xf32>
+  %w = check.file.read.npy path("{_tag}_w.npy") : {_wt}
+  %e = check.file.read.npy path("{_tag}_e.npy") : {_yt}
+  %xq = check.generate.fill value(0) : {_xt}
+  %y = check.generate.fill value(0.0) : {_yt}
+  kernel.launch @g_quant_q8[%t, %k](%t, %k, %x, %xq) : [index, index](index, index, tensor<{_tg}x{_W}xf32>, {_xt})
+{_l}  check.expect.close actual(%y) expected(%e) atol(2.0e-3) rtol(2.0e-3) nan(different) : {_yt}
+  check.return
+}}
+""")
+
 if True:   # coverage: a case for every kernel the package launches
     _crng = np.random.default_rng(11)
     for _k in sorted(pkg_launched() - cases_launched()):
