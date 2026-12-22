@@ -23,119 +23,8 @@ import gen_head_mid as HD
 V8 = "vector<8xf32>"
 
 
-def gemm_mid(mode, M, gfx, C=32, NW=1, KS=2, name=None, OCC=0, YS=None, PS=False, XA=1, F16O=False):
-    sw = mode == "swiglu"
-    twelve = gfx == "gfx12"
-    W, V = (2, 8) if twelve else (4, 16)          # words / values of one fragment per lane
-    RW, XV = 4, 16                                # words / activation values of one 16-byte / 32-byte lane load
-    # MMA order of a superblock: (code load, its first word, activation load, its first value, 32-value group), and where the loads start
-    if twelve:   # a load feeds two fragments of the lane's wave half
-        chunks = [(p, 2 * u, 2 * p + g, 8 * u, 2 * p + g) for p in range(4) for g in range(2) for u in range(2)]
-        woff, xoff = [16 + 32 * p for p in range(4)], [32 * j for j in range(8)]
-    else:
-        chunks = [(2 * p + u, 0, 4 * p + 2 * u + g, 0, 2 * p + g) for p in range(4) for u in range(2) for g in range(2)]
-        woff, xoff = [16 + 16 * h for h in range(8)], [64 * p + 32 * g + 16 * u for p in range(4) for u in range(2) for g in range(2)]
-    if PS:   # the whole next superblock in flight: every lane loads its wave half's 16 bytes of each of the four pages
-        woff = [16 + 32 * p for p in range(4)]
-        if not twelve:
-            chunks = [(p, None, 4 * p + 2 * u + g, u, 2 * p + g) for p in range(4) for u in range(2) for g in range(2)]
-    nw = 2 if sw else 1
-    CF, MF = C // 16, M // 16                     # column fragments per weight, row fragments
-    J = [(wi, c) for wi in range(nw) for c in range(CF)]
-    TW = C * NW
-    NT = 32 * NW * KS
-    name = name or f"{G.PREFIX}_mid_q4_k_{mode}_m{M}"
-    ws = ["w", "w2"][:nw]
-    fr = f"vector<{V}xf16>"
-    rawt, xt = f"vector<{RW}xi32>", f"vector<{XV}xf16>"
-    tgt = "target(@rdna4) " if twelve else ""
-    L = []
-    A = L.append
-    A(f'''kernel.def {tgt}export("{name}") @{name}(%rows: index, %n: index) {{
-  %c1 = index.constant 1 : index
-  %ctw = index.constant {TW} : index
-  %cnt = index.constant {NT} : index
-  %out_tiles = index.div %n, %ctw : index
-  kernel.launch.config workgroups(%out_tiles, %c1, %c1) workgroup_size(%cnt, %c1, %c1) : index
-}} launch(%rows_arg: index, %k_arg: index, %n_arg: index, %x: buffer, %scales: buffer, {", ".join(f"%{w}: buffer" for w in ws)}, %y: buffer{", %scales_out: buffer" if F16O else ""}) {{
-  %rows = index.assume %rows_arg [range(%rows_arg, {M}, 8192), multiple_of(%rows_arg, 16)] : index
-  %k = index.assume %k_arg [range(%k_arg, {256 * KS}, 65536), multiple_of(%k_arg, 256)] : index
-  %n = index.assume %n_arg [range(%n_arg, {TW}, 262144), multiple_of(%n_arg, {TW})] : index
-  %origin = index.constant 0 : offset
-  %sixteen = index.constant 16 : offset
-  %block_bytes = index.constant 144 : offset
-  %half_bytes = index.constant 16 : offset
-  %c0 = index.constant 0 : index
-  %c1 = index.constant 1 : index
-  %c2 = index.constant 2 : index
-  %c16 = index.constant 16 : index
-  %ctw = index.constant {TW} : index
-  %cnw = index.constant {NW} : index
-  %cks = index.constant {KS} : index
-  %cC = index.constant {C} : index
-  %c256 = index.constant 256 : index
-  %nibble_mask = vector.splati 252645135 : vector<{W}xi32>
-  %four_w = vector.splati 4 : vector<{W}xi32>
-  %m3f = scalar.constant 1061109567 : i32
-  %m0f = scalar.constant 252645135 : i32
-  %m30 = scalar.constant 808464432 : i32
-  %i2 = scalar.constant 2 : i32
-  %i4 = scalar.constant 4 : i32
-  %zero8 = vector.splatf 0.0 : {V8}
-  %init = vector.fragment<init> %zero8 shape [%c16, %c16] : {V8}
-  %out_tile_count = index.div %n, %ctw : index
-  %out_group_id = kernel.workgroup.id<x> : index
-  %out_group = index.assume %out_group_id [lt(%out_group_id, %out_tile_count)] : index
-  %sg_id = kernel.subgroup.id : index
-  %sg = index.assume %sg_id [range(%sg_id, 0, {NW * KS - 1})] : index
-  %lane_id = kernel.subgroup.lane.id : index
-  %lane = index.assume %lane_id [range(%lane_id, 0, 31)] : index
-  %lane_row = index.rem %lane, %c16 : index
-  %lane_half = index.div %lane, %c16 : index
-  %wn_v = index.rem %sg, %cnw : index
-  %wn = index.assume %wn_v [range(%wn_v, 0, {NW - 1})] : index
-  %ks_v = index.div %sg, %cnw : index
-  %ks = index.assume %ks_v [range(%ks_v, 0, {KS - 1})] : index
-  %ks_p1 = index.add %ks, %c1 : index
-  %blocks = index.div %k, %c256 : index
-  %row_bytes = index.scale %blocks, %block_bytes : index, offset -> offset
-  // superblocks [sb0, sb1) of this wave's K slice
-  %sb0_a = index.mul %ks, %blocks : index
-  %sb0_b = index.div %sb0_a, %cks : index
-  %sb0 = index.assume %sb0_b [lt(%sb0_b, %blocks)] : index
-  %sb1_a = index.mul %ks_p1, %blocks : index
-  %sb1 = index.div %sb1_a, %cks : index
-  %sb_last = index.sub %sb1, %c1 : index
-  %xv_less = index.constant {XV - 1} : index
-  %k_lim = index.sub %k, %xv_less : index
-  %out_origin = index.mul %out_group, %ctw : index
-  %wave_out = index.mul %wn, %cC : index
-  %col_base = index.add %out_origin, %wave_out : index
-  %ystr = {f'index.constant {YS}' if YS else 'index.add %n, %c0'} : index
-  %x_view = buffer.view %x[%origin] : buffer -> view<[%rows]x[%k]xf16>
-  %s_view = buffer.view %scales[%origin] : buffer -> view<[%rows]x2xf32>''')
-    if PS and not twelve:
-        A("  %half_off = index.scale %lane_half, %half_bytes : index, offset -> offset\n  %half_k = index.constant 0 : index\n"
-          "  %x16_i = scalar.constant 16 : i32\n  %x32_i = scalar.constant 32 : i32\n  %is_lo = index.cmp eq, %lane_half, %c0 : index")
-    elif twelve:
-        A("  %half_off = index.scale %lane_half, %half_bytes : index, offset -> offset\n  %half_k = index.mul %lane_half, %c16 : index")
-    else:
-        A("  %half_off = index.constant 0 : offset\n  %half_k = index.constant 0 : index")
-    for c in range(CF):
-        A(f'''  %cf{c} = index.constant {16 * c} : index
-  %wr{c}_a = index.add %col_base, %cf{c} : index
-  %wr{c}_b = index.add %wr{c}_a, %lane_row : index
-  %wr{c} = index.assume %wr{c}_b [lt(%wr{c}_b, %n)] : index
-  %wo{c} = index.scale %wr{c}, %row_bytes : index, offset -> offset''')
-    for m in range(MF):
-        A(f'''  %mf{m} = index.constant {16 * m} : index
-  %xr{m}_a = index.add %mf{m}, %lane_row : index
-  %xr{m} = index.assume %xr{m}_a [range(%xr{m}_a, 0, {M - 1}), lt(%xr{m}_a, %rows)] : index''')
-    for i, v in enumerate(woff):
-        A(f"  %pg{i} = index.constant {v} : offset")
-    for i, v in enumerate(xoff):
-        A(f"  %gk{i} = index.constant {v} : index")
-
+def _loop_q4k(A, J, MF, ws, twelve, PS, XA, chunks, woff, xoff, RW, XV, W, V, fr, rawt, xt):
+    """The K loop of a Q4_K kernel, one superblock per step. Returns the accumulator names (%f<name> after the loop)."""
     # ---- loads: tag names the values, sb the superblock index value
     def load_hdr(tag, sb, ind):
         A(f"{ind}%{tag}_off = index.scale {sb}, %block_bytes : index, offset -> offset")
@@ -275,6 +164,197 @@ def gemm_mid(mode, M, gfx, C=32, NW=1, KS=2, name=None, OCC=0, YS=None, PS=False
                 A(f"{I}{nm} = vector.mma %l{ci}_{m}, {q}_r, {cur[a]} : {fr}, {fr}, {V8}")
                 cur[a] = nm
     A(f"{I}scf.yield " + ", ".join([cur[a] for a in accs] + [n for _, _, _, n in carry]) + f" : {tys}\n  }}")
+    return accs
+
+
+def _loop_q8(A, J, MF, ws, twelve):
+    """The K loop of a Q8_0 kernel: two 34-byte blocks (64 values) per step, the next step's weights and activations in flight. gfx12: each wave
+    half holds 16 of a block's 32 values, two fragments of 8; gfx11: both halves hold all 32, two fragments of 16."""
+    accs = [f"{wi}{c}_{m}" for wi, c in J for m in range(MF)]
+    V, loads = (8, 1) if twelve else (16, 2)      # values per fragment; 16-value loads per block and lane
+    fr, I = f"vector<{V}xf16>", "    "
+
+    def load(tag, sb, ind):
+        A(f"{ind}%{tag}_o = index.scale {sb}, %block_bytes : index, offset -> offset\n{ind}%{tag}_k0 = index.mul {sb}, %c256 : index")
+        for b in range(2):
+            A(f"{ind}%{tag}_bc{b} = index.constant {34 * b} : offset")
+            for wi, c in J:
+                t = f"{tag}_{wi}{c}_{b}"
+                A(f"""{ind}%{t}_so0 = index.add %wo{c}, %{tag}_o : offset
+{ind}%{t}_so = index.add %{t}_so0, %{tag}_bc{b} : offset
+{ind}%{t}_sv = buffer.view %{ws[wi]}[%{t}_so] : buffer -> view<1xf16>
+{ind}%{t}_s = view.load %{t}_sv[0] : view<1xf16> -> f16""")
+                for u in range(loads):
+                    A(f"""{ind}%{t}_c{u}_k = index.constant {2 + 16 * u} : offset
+{ind}%{t}_c{u}_o0 = index.add %{t}_so, %{t}_c{u}_k : offset
+{ind}%{t}_c{u}_o = index.add %{t}_c{u}_o0, %q8_half : offset
+{ind}%{t}_c{u}_v = buffer.view %{ws[wi]}[%{t}_c{u}_o] : buffer -> view<16xi8>
+{ind}%{t}_c{u} = vector.load %{t}_c{u}_v[0] : view<16xi8> -> vector<16xi8>""")
+            for u in range(loads):
+                A(f"""{ind}%{tag}_{b}{u}_kc = index.constant {32 * b + 16 * u} : index
+{ind}%{tag}_{b}{u}_k1 = index.add %{tag}_k0, %{tag}_{b}{u}_kc : index
+{ind}%{tag}_{b}{u}_k2 = index.add %{tag}_{b}{u}_k1, %q8_half_k : index
+{ind}%{tag}_{b}{u}_k = index.assume %{tag}_{b}{u}_k2 [lt(%{tag}_{b}{u}_k2, %k_lim)] : index""")
+                for m in range(MF):
+                    A(f"{ind}%{tag}_{b}{u}_x{m} = vector.load %x_view[%xr{m}, %{tag}_{b}{u}_k] : view<[%rows]x[%k]xf16> -> vector<16xf16>")
+
+    names = [(f"{wi}{c}_{b}_s", "f16") for b in range(2) for wi, c in J] + \
+            [(f"{wi}{c}_{b}_c{u}", "vector<16xi8>") for b in range(2) for wi, c in J for u in range(loads)] + \
+            [(f"{b}{u}_x{m}", "vector<16xf16>") for b in range(2) for u in range(loads) for m in range(MF)]
+    A("  %q8_lane16 = index.constant 16 : offset")
+    A("  %q8_half = index.scale %lane_half, %q8_lane16 : index, offset -> offset\n  %q8_half_k = index.mul %lane_half, %c16 : index" if twelve else
+      "  %q8_half = index.constant 0 : offset\n  %q8_half_k = index.constant 0 : index")
+    load("pre", "%sb0", "  ")
+    args = ", ".join([f"%a{a} = %init : {V8}" for a in accs] + [f"%c_{n} = %pre_{n} : {t}" for n, t in names])
+    tys = ", ".join([V8] * len(accs) + [t for _, t in names])
+    A(f"""  {", ".join([f"%f{a}" for a in accs] + [f"%drop_{n}" for n, _ in names])} = scf.for %sb = [%sb0 to %sb1 step %c1]({args}) -> ({tys}) {{
+    %sbn_a = index.add %sb, %c1 : index
+    %sbn_b = index.min %sbn_a, %sb_last : index
+    %sbn = index.assume %sbn_b [lt(%sbn_b, %blocks)] : index""")
+    load("nx", "%sbn", I)
+    cur = {a: f"%a{a}" for a in accs}
+    for b in range(2):
+        for wi, c in J:
+            A(f"{I}%d{wi}{c}_{b} = vector.splat %c_{wi}{c}_{b}_s : vector<16xf16>")
+            for u in range(loads):
+                A(f"""{I}%g{wi}{c}_{b}{u} = vector.sitofp %c_{wi}{c}_{b}_c{u} : vector<16xi8> to vector<16xf16>
+{I}%h{wi}{c}_{b}{u} = vector.mulf %g{wi}{c}_{b}{u}, %d{wi}{c}_{b} : vector<16xf16>""")
+        for g in range(2):   # two fragments per block: halves of one load (gfx12), or one load each (gfx11)
+            u, at = (0, 8 * g) if twelve else (g, 0)
+            for m in range(MF):
+                A(f"""{I}%l{b}{g}_{m}_v = vector.slice %c_{b}{u}_x{m}[{at}] : vector<16xf16> -> {fr}
+{I}%l{b}{g}_{m} = vector.fragment<lhs> %l{b}{g}_{m}_v shape [%c16, %c16] : {fr}""")
+            for wi, c in J:
+                q = f"%r{b}{g}_{wi}{c}"
+                A(f"""{I}{q}_v = vector.slice %h{wi}{c}_{b}{u}[{at}] : vector<16xf16> -> {fr}
+{I}{q} = vector.fragment<rhs> {q}_v shape [%c16, %c16] : {fr}""")
+                for m in range(MF):
+                    a = f"{wi}{c}_{m}"
+                    A(f"{I}%m{b}{g}_{a} = vector.mma %l{b}{g}_{m}, {q}, {cur[a]} : {fr}, {fr}, {V8}")
+                    cur[a] = f"%m{b}{g}_{a}"
+    A(f"{I}scf.yield " + ", ".join([cur[a] for a in accs] + [f"%nx_{n}" for n, _ in names]) + f" : {tys}\n  }}")
+    return accs
+
+
+def gemm_mid(mode, M, gfx, C=32, NW=1, KS=2, name=None, OCC=0, YS=None, PS=False, XA=1, F16O=False, fmt="q4_k"):
+    sw = mode == "swiglu"
+    twelve = gfx == "gfx12"
+    W, V = (2, 8) if twelve else (4, 16)          # words / values of one fragment per lane
+    RW, XV = 4, 16                                # words / activation values of one 16-byte / 32-byte lane load
+    # MMA order of a superblock: (code load, its first word, activation load, its first value, 32-value group), and where the loads start
+    if twelve:   # a load feeds two fragments of the lane's wave half
+        chunks = [(p, 2 * u, 2 * p + g, 8 * u, 2 * p + g) for p in range(4) for g in range(2) for u in range(2)]
+        woff, xoff = [16 + 32 * p for p in range(4)], [32 * j for j in range(8)]
+    else:
+        chunks = [(2 * p + u, 0, 4 * p + 2 * u + g, 0, 2 * p + g) for p in range(4) for u in range(2) for g in range(2)]
+        woff, xoff = [16 + 16 * h for h in range(8)], [64 * p + 32 * g + 16 * u for p in range(4) for u in range(2) for g in range(2)]
+    if PS:   # the whole next superblock in flight: every lane loads its wave half's 16 bytes of each of the four pages
+        woff = [16 + 32 * p for p in range(4)]
+        if not twelve:
+            chunks = [(p, None, 4 * p + 2 * u + g, u, 2 * p + g) for p in range(4) for u in range(2) for g in range(2)]
+    q8 = fmt == "q8_0"                            # raw GGUF blocks: f16 scale + 32 codes; a loop step takes 64 values (two blocks)
+    BV, BB = (64, 68) if q8 else (256, 144)       # values and bytes per loop step
+    nw = 2 if sw else 1
+    CF, MF = C // 16, M // 16                     # column fragments per weight, row fragments
+    J = [(wi, c) for wi in range(nw) for c in range(CF)]
+    TW = C * NW
+    NT = 32 * NW * KS
+    name = name or f"{G.PREFIX}_mid_{fmt}_{mode}_m{M}"
+    ws = ["w", "w2"][:nw]
+    fr = f"vector<{V}xf16>"
+    rawt, xt = f"vector<{RW}xi32>", f"vector<{XV}xf16>"
+    tgt = "target(@rdna4) " if twelve else ""
+    L = []
+    A = L.append
+    A(f'''kernel.def {tgt}export("{name}") @{name}(%rows: index, %n: index) {{
+  %c1 = index.constant 1 : index
+  %ctw = index.constant {TW} : index
+  %cnt = index.constant {NT} : index
+  %out_tiles = index.div %n, %ctw : index
+  kernel.launch.config workgroups(%out_tiles, %c1, %c1) workgroup_size(%cnt, %c1, %c1) : index
+}} launch(%rows_arg: index, %k_arg: index, %n_arg: index, %x: buffer, %scales: buffer, {", ".join(f"%{w}: buffer" for w in ws)}, %y: buffer{", %scales_out: buffer" if F16O else ""}) {{
+  %rows = index.assume %rows_arg [range(%rows_arg, {M}, 8192), multiple_of(%rows_arg, 16)] : index
+  %k = index.assume %k_arg [range(%k_arg, {BV * KS}, 65536), multiple_of(%k_arg, {BV})] : index
+  %n = index.assume %n_arg [range(%n_arg, {TW}, 262144), multiple_of(%n_arg, {TW})] : index
+  %origin = index.constant 0 : offset
+  %sixteen = index.constant 16 : offset
+  %block_bytes = index.constant {BB} : offset
+  %half_bytes = index.constant 16 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c16 = index.constant 16 : index
+  %ctw = index.constant {TW} : index
+  %cnw = index.constant {NW} : index
+  %cks = index.constant {KS} : index
+  %cC = index.constant {C} : index
+  %c256 = index.constant {BV} : index
+  %nibble_mask = vector.splati 252645135 : vector<{W}xi32>
+  %four_w = vector.splati 4 : vector<{W}xi32>
+  %m3f = scalar.constant 1061109567 : i32
+  %m0f = scalar.constant 252645135 : i32
+  %m30 = scalar.constant 808464432 : i32
+  %i2 = scalar.constant 2 : i32
+  %i4 = scalar.constant 4 : i32
+  %zero8 = vector.splatf 0.0 : {V8}
+  %init = vector.fragment<init> %zero8 shape [%c16, %c16] : {V8}
+  %out_tile_count = index.div %n, %ctw : index
+  %out_group_id = kernel.workgroup.id<x> : index
+  %out_group = index.assume %out_group_id [lt(%out_group_id, %out_tile_count)] : index
+  %sg_id = kernel.subgroup.id : index
+  %sg = index.assume %sg_id [range(%sg_id, 0, {NW * KS - 1})] : index
+  %lane_id = kernel.subgroup.lane.id : index
+  %lane = index.assume %lane_id [range(%lane_id, 0, 31)] : index
+  %lane_row = index.rem %lane, %c16 : index
+  %lane_half = index.div %lane, %c16 : index
+  %wn_v = index.rem %sg, %cnw : index
+  %wn = index.assume %wn_v [range(%wn_v, 0, {NW - 1})] : index
+  %ks_v = index.div %sg, %cnw : index
+  %ks = index.assume %ks_v [range(%ks_v, 0, {KS - 1})] : index
+  %ks_p1 = index.add %ks, %c1 : index
+  %blocks = index.div %k, %c256 : index
+  %row_bytes = index.scale %blocks, %block_bytes : index, offset -> offset
+  // superblocks [sb0, sb1) of this wave's K slice
+  %sb0_a = index.mul %ks, %blocks : index
+  %sb0_b = index.div %sb0_a, %cks : index
+  %sb0 = index.assume %sb0_b [lt(%sb0_b, %blocks)] : index
+  %sb1_a = index.mul %ks_p1, %blocks : index
+  %sb1 = index.div %sb1_a, %cks : index
+  %sb_last = index.sub %sb1, %c1 : index
+  %xv_less = index.constant {XV - 1} : index
+  %k_lim = index.sub %k, %xv_less : index
+  %out_origin = index.mul %out_group, %ctw : index
+  %wave_out = index.mul %wn, %cC : index
+  %col_base = index.add %out_origin, %wave_out : index
+  %ystr = {f'index.constant {YS}' if YS else 'index.add %n, %c0'} : index
+  %x_view = buffer.view %x[%origin] : buffer -> view<[%rows]x[%k]xf16>
+  %s_view = buffer.view %scales[%origin] : buffer -> view<[%rows]x2xf32>''')
+    if PS and not twelve:
+        A("  %half_off = index.scale %lane_half, %half_bytes : index, offset -> offset\n  %half_k = index.constant 0 : index\n"
+          "  %x16_i = scalar.constant 16 : i32\n  %x32_i = scalar.constant 32 : i32\n  %is_lo = index.cmp eq, %lane_half, %c0 : index")
+    elif twelve:
+        A("  %half_off = index.scale %lane_half, %half_bytes : index, offset -> offset\n  %half_k = index.mul %lane_half, %c16 : index")
+    else:
+        A("  %half_off = index.constant 0 : offset\n  %half_k = index.constant 0 : index")
+    for c in range(CF):
+        A(f'''  %cf{c} = index.constant {16 * c} : index
+  %wr{c}_a = index.add %col_base, %cf{c} : index
+  %wr{c}_b = index.add %wr{c}_a, %lane_row : index
+  %wr{c} = index.assume %wr{c}_b [lt(%wr{c}_b, %n)] : index
+  %wo{c} = index.scale %wr{c}, %row_bytes : index, offset -> offset''')
+    for m in range(MF):
+        A(f'''  %mf{m} = index.constant {16 * m} : index
+  %xr{m}_a = index.add %mf{m}, %lane_row : index
+  %xr{m} = index.assume %xr{m}_a [range(%xr{m}_a, 0, {M - 1}), lt(%xr{m}_a, %rows)] : index''')
+    for i, v in enumerate(woff):
+        A(f"  %pg{i} = index.constant {v} : offset")
+    for i, v in enumerate(xoff):
+        A(f"  %gk{i} = index.constant {v} : index")
+
+    if q8:
+        accs = _loop_q8(A, J, MF, ws, twelve)
+    else:
+        accs = _loop_q4k(A, J, MF, ws, twelve, PS, XA, chunks, woff, xoff, RW, XV, W, V, fr, rawt, xt)
 
     yt = "f16" if F16O else "f32"
     # ---- K-slice sum through LDS, row scale, output
@@ -422,6 +502,11 @@ def shape(mode, K, N, M, gfx, m=1):
     return o
 
 
+def shape_q8(K, N, M, gfx):
+    """gemm_mid() arguments of a Q8_0 launch."""
+    return dict(C=16, NW=1, KS=8 if K >= 1024 else 4, OCC=0)
+
+
 from gen_gemm_rdna4 import enabled as _rdna4  # noqa: E402
 TARGETS = (("gfx11", ""),) + ((("gfx12", "_rdna4"),) if _rdna4() else ())
 # a launch of the 64-row kernel, alone or (choice prefill.gemm.f16o_swiglu, f16o_fuse.py) in a dual-group with the row scale of its result
@@ -431,6 +516,8 @@ _L = re.compile(r"^(?P<grp>( *)// dual-group: rdna4 [^\n]*\n)?(?P<ind> *)kernel\
 F16O = os.environ.get("GEMM_MID_F16O", "0").strip().lower() not in ("", "0", "false", "no", "off")   # choice decode.gemm.mid_f16o
 if F16O:   # the row scale of a swiglu result that follows its launch belongs to the match
     _L = re.compile(_L.pattern[:-1] + r"|(?P<rs2>\n(?P=ind)kernel\.launch @g_row_scale_f16\w*\[[^\n]*)?)", re.M)
+Q8 = os.environ.get("GEMM_MID_Q8", "0").strip().lower() not in ("", "0", "false", "no", "off")   # choice decode.gemm.mid_q8
+_L8 = re.compile(r"^( *)kernel\.launch @g_gemm_q8_0_store\[%tp, (%\w+)\]\(%tp, (%\w+), \2, (.*)$", re.M)
 _RS = re.compile(r"kernel\.launch @g_row_scale_f16\w*\[%t\]\(.*, (?P<nv>%\w+), (?P<y>%\w+), (?P<s>%\w+), (?P<y16>%\w+)\) : ")
 _ARGS = re.compile(r"(?P<x>%\w+), (?P<s>%\w+), (?P<w>%\w+), (?P<y>%\w+)\) : \[index, index\]\(index, index, index, buffer, buffer, (?P<wt>view<\d+xi8>), buffer\)$")
 _BETWEEN = re.compile(r"^\s*(?:\}|\} else \{|scf\.if %\w+ \{|%\w+ = index\.constant \d+ : index|%\w+ = index\.cmp \w+, %t, %\w+ : index|"
@@ -509,6 +596,25 @@ def fuse(text, H=0, V=0):
             return (f"{pre}{ind}scf.if %mid16_{n} {{\n{i2}kernel.launch @{base}_m16{tail}{rs}\n{ind}}} else {{\n"
                     f"{i2}scf.if %mid32_{n} {{\n{i4}kernel.launch @{base}_m32{tail}{rs}\n{i2}}} else {{\n{m.group(0)}\n{i2}}}\n{ind}}}")
         prog = _L.sub(sub, prog)
+
+        def sub_q8(m):   # choice decode.gemm.mid_q8: a Q8_0 store launch of the 64-row kernel
+            nonlocal n
+            ind, nv, kv, rest = m.groups()
+            K, N = con.get(kv), con.get(nv)
+            if not K or not N or K % 64 or N % 32 or K < 512:
+                return m.group(0)
+            n += 1
+            for M in (16, 32):
+                for gfx, tw in TARGETS:
+                    kernels[f"{G.PREFIX}_mid_q8_0_store_m{M}_k{K}_n{N}{tw}"] = ("store", M, gfx, dict(shape_q8(K, N, M, gfx), fmt="q8_0"), (N,))
+            i2, i4 = ind + "  ", ind + "    "
+            tail = f"_k{K}_n{N}[%tp, {nv}](%tp, {kv}, {nv}, {rest}"
+            return (f"{ind}%mid16_{n}_c = index.constant 16 : index\n{ind}%mid32_{n}_c = index.constant 32 : index\n"
+                    f"{ind}%mid16_{n} = index.cmp ule, %t, %mid16_{n}_c : index\n{ind}%mid32_{n} = index.cmp ule, %t, %mid32_{n}_c : index\n"
+                    f"{ind}scf.if %mid16_{n} {{\n{i2}kernel.launch @{G.PREFIX}_mid_q8_0_store_m16{tail}\n{ind}}} else {{\n"
+                    f"{i2}scf.if %mid32_{n} {{\n{i4}kernel.launch @{G.PREFIX}_mid_q8_0_store_m32{tail}\n{i2}}} else {{\n{m.group(0)}\n{i2}}}\n{ind}}}")
+        if Q8:
+            prog = _L8.sub(sub_q8, prog)
         assert prog.count("_store_cat") == 2 * len({r[0].start() for r in runs.values()}), "a run lost its launch"
         if HD.enabled() and H and V % 32 == 0:   # choice decode.head.mid
             def head(M, rows, kc, nc, x16, sc, w, y, ws):
@@ -534,6 +640,9 @@ if __name__ == "__main__":   # gen_gemm_mid.py gfx11|gfx12 mode:M:C:NW:KS[:OCC[:
     for sp in sys.argv[2:]:
         mode, *v = sp.split(":")
         M, C, NW, KS, OCC, PS, XA = map(int, v + ["0", "0", "1"][len(v) - 4:])
+        if mode == "q8":
+            print(gemm_mid("store", M, sys.argv[1], C, NW, KS, OCC=OCC, fmt="q8_0", name=f"g_mid_q8_m{M}c{C}w{NW}k{KS}o{OCC}p0x1"))
+            continue
         cw = {"cat": (4096, 4096, 256, 256), "catt": (128, 192, 32, 64)}.get(mode)   # the q, gate, k, v widths of the Muse-Glimmer shapes; test widths
         t = gemm_mid("store" if cw else mode, M, sys.argv[1], C, NW, KS, OCC=OCC, PS=bool(PS), XA=XA,
                      name=f"g_mid_{'store_' + mode if cw else mode}_m{M}c{C}w{NW}k{KS}o{OCC}p{PS}x{XA}")

@@ -3055,6 +3055,29 @@ def mid_cases():
 {chk}  check.return
 }}
 """
+    for nm, M, K, N in sorted(set(_re.findall(r'export\("(g_mid_q8_0_store_m(\d+)_k(\d+)_n(\d+))"\)', txt))):   # choice decode.gemm.mid_q8
+        M, K = int(M), int(K); tag = "mid_" + nm[len("g_mid_"):]; r = np.random.default_rng(K + int(N) + M)
+        q = r.integers(-127, 128, (n_use, K // 32, 32), dtype=np.int8); d = r.uniform(0.001, 0.02, (n_use, K // 32)).astype(np.float16)
+        w = np.concatenate([d.view(np.uint8).reshape(n_use, K // 32, 2), q.view(np.uint8)], 2).reshape(-1).view(np.int8)
+        W = (q.astype(np.float64) * d.astype(np.float64)[:, :, None]).reshape(n_use, K)
+        x16 = r.standard_normal((rows, K)).astype(np.float16); inv = r.uniform(0.25, 2.0, rows).astype(np.float32)
+        yv = (x16.astype(np.float64) @ W.T) * inv[:, None]; e = np.full((rows, n_use), 7.0, np.float32); e[:M] = yv[:M]
+        for n_, a_ in (("x", x16), ("s", np.stack([np.ones(rows, np.float32), inv], 1)), ("w", w), ("y", e)):
+            save(f"{tag}_{n_}", a_)
+        yield f"""check.case public @{tag} {{
+  %rows = check.literal value({rows}) : index
+  %k = check.literal value({K}) : index
+  %n = check.literal value({n_use}) : index
+  %x = check.file.read.npy path("{tag}_x.npy") : tensor<{rows}x{K}xf16>
+  %s = check.file.read.npy path("{tag}_s.npy") : tensor<{rows}x2xf32>
+  %w = check.file.read.npy path("{tag}_w.npy") : {ty(w)}
+  %e = check.file.read.npy path("{tag}_y.npy") : {ty(e)}
+  %y = check.generate.fill value(7.0) : {ty(e)}
+  kernel.launch @{nm}[%rows, %n](%rows, %k, %n, %x, %s, %w, %y) : [index, index](index, index, index, tensor<{rows}x{K}xf16>, tensor<{rows}x2xf32>, {ty(w)}, {ty(e)})
+  check.expect.close actual(%y) expected(%e) atol({5.0e-3 * float(np.abs(yv).std()):.3e}) rtol(5.0e-3) nan(different) : {ty(e)}
+  check.return
+}}
+"""
     for nm, mode, M, K, N in names:
         M, K, N = int(M), int(K), int(N)
         ys = -(-V // 128) * 128 if K == H and N == V else n_use   # the head's kernel writes the logits buffer's row stride
