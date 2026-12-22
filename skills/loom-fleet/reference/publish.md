@@ -110,7 +110,7 @@ For DevLab-backed devices, use the elastic pool to sweep cards' gates and perfor
    --hrx-loom JOB_HRX.json --baseline-version llamacpp-rocm/BUILD --baseline-args "$(cat llamacpp_args.txt)"
    --fetched-programs "$(cat programs_sha256.txt)"` (+ `--baseline-cache-hits baseline_cache_hits.json` whenever the job's artifact has that file: the
    baseline rows it restored from the cache cite their cached run and date, methodology rule 17; `fleet/regen.py` passes it) on the job's artifact (write JOB_DEVICE.json and JOB_HRX.json with
-   `card/pull_devlab.py --identity JOBDIR --device-out JOB_DEVICE.json --hrx-out JOB_HRX.json`: the runner and the SDK
+   `card/pull_devlab.py --identity JOBDIR [--gpu GPU, for a job whose artifact does not name its device] --device-out JOB_DEVICE.json --hrx-out JOB_HRX.json`: the runner and the SDK
    the job recorded; `none` if absent; `--source-kind devlab` is perf's default, `--source-kind local` is refused except for a power-mode card, below), and
    rebuild the card as above. Sampled rows (methodology rule 19): the same steps with `+s` (`perf+s:card:1`, `c4+s:card`, `llama@rocm.np1+s:3`,
    `llamac4@rocm.nodraft+s`, ...) write `sampled/` beside the greedy files under the same names; each is the `--*-sampled` twin of its greedy flag

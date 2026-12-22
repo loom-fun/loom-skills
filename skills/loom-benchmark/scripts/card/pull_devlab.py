@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """DevLab Dispatch nightly-gates results for one card -> a make_info.py evidence file.
 
-usage: pull_devlab.py --identity JOBDIR [--device-out F] [--hrx-out F]   (a devlab-perf job's device and SDK)
+usage: pull_devlab.py --identity JOBDIR [--gpu GPU] [--device-out F] [--hrx-out F]   (a devlab-perf job's device and SDK)
        pull_devlab.py loom-fun/CARD_REPO [--run ID] [--package DIR] [--download-dir DIR] [--hrx-loom FILE.json]
                       -o devlab.json
 
@@ -85,11 +85,25 @@ def evidence(found, rid, hrx_loom=None, gpu=None):
     return ev
 
 
+def job_gpu(d, gpu=None):
+    """The GPU slug of a devlab-perf job's runner: device.txt (the slug devlab_perf.sh recorded), else (an artifact without one)
+    radeon-r9700 when the runner's host name says so, else GPU, else the default. A GPU that contradicts the job's record is refused."""
+    def read(name):
+        try:
+            return open(os.path.join(d, name)).read().strip()
+        except OSError:
+            return ""
+    own = read("device.txt") or ("radeon-r9700" if re.search(r"-r9700s?-", read("runner.txt")) else "")
+    if own and gpu and own != gpu:
+        raise SystemExit(f"{d}: --gpu {gpu}, but the job ran on {own} (runner {read('runner.txt')})")
+    return own or gpu or DEFAULT_GPU
+
+
 def perf_identity(d, gpu=None):
     """(device, hrx_loom) of a devlab-perf job's artifact directory, from what it recorded: runner.txt (the runner's
     host name) and install.log (install_loom.sh's "hrx-loom VERSION from SOURCE, hrx-system SHA" line and the CI
-    artifact id). The runner is an AMD Strix Halo DevLab Dispatch machine (gpu radeon-r9700: an R9700S one, whose
-    GPU name is the preset's); no finer hardware description is recorded.
+    artifact id). The device is the description of the runner's GPU slug (`job_gpu`, device.json devlab_device_block); no finer
+    hardware description is recorded.
     Either is None when the files are missing. Pass them to make_info.py perf --device/--hrx-loom."""
     def read(name):
         try:
@@ -97,7 +111,7 @@ def perf_identity(d, gpu=None):
         except OSError:
             return ""
     runner = read("runner.txt").strip()
-    blk = registry.devices()[gpu if gpu in GPUS else DEFAULT_GPU]["devlab_device_block"]   # the runner's machine description, per GPU (device.json)
+    blk = registry.devices()[job_gpu(d, gpu)]["devlab_device_block"]   # the runner's machine description, per GPU (device.json)
     device = {k: (v.format(runner=runner) if v else v) for k, v in blk.items()} if runner else None
     if device:
         device = {k: v for k, v in device.items() if v}
@@ -115,7 +129,8 @@ def main(argv=None):
     ap.add_argument("repo", nargs="?")
     ap.add_argument("--identity", metavar="DIR", help="instead of gates: write the device and hrx-loom identity of the "
                     "devlab-perf job artifact DIR (runner.txt, install.log) to --device-out and --hrx-out")
-    ap.add_argument("--gpu", choices=sorted(GPUS), help="the GPU of the job's runner (default strix-halo); recorded in the evidence")
+    ap.add_argument("--gpu", choices=sorted(GPUS), help="the GPU of the job's runner (gates: recorded in the evidence; --identity: only for a job that does not "
+                    "say it itself, and refused when it contradicts the job)")
     ap.add_argument("--device-out")
     ap.add_argument("--hrx-out")
     ap.add_argument("--run", help="this nightly-gates run instead of the latest one with a finished job for the card")

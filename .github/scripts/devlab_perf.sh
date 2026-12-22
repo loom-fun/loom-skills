@@ -227,6 +227,7 @@ fi
 BK=rocm; bkt=-   # the llama.cpp backend of the step running (set by the "@vulkan" suffix) and its file-name infix
 echo "job $job: variants $variants; steps $steps; runner $RUNNER $(hostname); memory_bytes $mem"
 hostname > "$out/runner.txt"
+echo "${RDEV:-strix-halo}" > "$out/device.txt"   # the runner's device slug (pull_devlab.py --identity)
 # the host limits the default parameter mode's io_uring staging depends on (a stock 8 MiB RLIMIT_MEMLOCK fails its buffer pins: device READMEs)
 echo "memlock $(ulimit -l) KiB; io_uring_disabled $(cat /proc/sys/kernel/io_uring_disabled 2>/dev/null || echo n/a); kernel $(uname -r)" | tee "$out/host_io.txt"
 
