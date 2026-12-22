@@ -525,6 +525,9 @@ CHOICE("prefill.gemm.m256_order", "str", "", "GEMM_M256_ORDER", kernels=["g_gemm
            "4096 chunk: s3 on the widths >= 2048 only +2..+4.5 % at 8k-32k over m256_swz 3; at the 2048 chunk a 1k loss.")
 CHOICE("prefill.gemm.m256_order_fmts", "str", "", "GEMM_M256_ORDER_FMTS", kernels=["g_gemm_*_m256*"], rows=ROWS_PREFILL, from_pr="qwen4-strix-epi",
        doc="Comma list of weight formats whose 256-row GEMM launches prefill.gemm.m256_order reorders ('' = every format).")
+CHOICE("prefill.gemm.r4_n", "bool", False, "GEMM_R4_N", kernels=["g_gemm_q4_k_store_m256*", "g_gemm_q4_k_swiglu_m256*"], rows=ROWS_PREFILL, from_pr="g15-r9gemm", devices=["rdna4"],
+       doc="gfx12 Q4_K 256-row GEMMs in the structure of gen_gemm_f16n instead of the gfx11 kernel's twin: K step 128, activation fragments straight from "
+           "global memory (35 KB of LDS per workgroup instead of 55), 16 waves with 8 accumulators each. Bit-exact with the twin (kbench suite gemm_r9n).")
 CHOICE("prefill.gemm.prune", "bool", False, "GEMM_PRUNE", kernels=["g_gemm_*"], rows=ROWS_PREFILL, from_pr="q38xl-port",
        doc="Drop g_gemm_* kernel definitions nothing launches (and their gfx12 twins) from llm.loom: kernels a program rewrite "
            "replaced (plain swiglu m256 under f16o). Keeps a library with many formats under hrx-loom's 16-bit encoding value ids "
