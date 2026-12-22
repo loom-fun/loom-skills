@@ -53,8 +53,9 @@ def red_kinds():
 # speculative stream drafts L tokens (its own proposal stage, llm.width = L + 1, and the (L + 1 tokens, 1 span) verify shape) until
 # SPEC_ADAPT_RUN epochs in a row (default 2) publish at least SPEC_ADAPT_UP tokens each (default L + 1: every draft accepted), then
 # draft_depth tokens while epochs keep publishing that many. Only the number of drafts changes, so the output does not. ADAPT_STATE holds the shape index + 1, the stage id
-# and the epoch's flag, then one word per resident row (row mod 16): its run of such epochs. An epoch with more spans follows the gates above.
-ADAPT_STATE, ADAPT_ROWS = 1972, 16
+# and the epoch's flag, then one word per resident row (row mod 8): its run of such epochs. An epoch of 2 to 4 speculative spans that the gates above
+# leave alone always drafts L (ADAPT_MULTI: the shapes of 2 and 4 blocks; 3 spans run in the latter): 3 x 16 rows of deep drafts halved the 3-stream speed.
+ADAPT_STATE, ADAPT_ROWS, ADAPT_MULTI = 1972, 8, 2016
 ADAPT_LOW = ADAPT_UP = 0
 ADAPT_RUN = 2
 
@@ -192,7 +193,22 @@ def patch_prepare(text, draft, cfg):
         view.store %d2_idx1, %d2_view[%d2_slot] : i32, view<{GATE_SLOTS}xi32>
       }}
 """
-    if ADAPT_LOW:   # the one-span shape of the shallow depth
+    if ADAPT_LOW:   # the shallow depth's shapes of 2 and 4 spans, then of one
+        for k in (2, 4):
+            gate_fill += f"""      %am_want{k} = scalar.constant {k * (ADAPT_LOW + 1)} : i64
+      %am_n{k} = scalar.constant {k} : i64
+      %am_t{k} = scalar.cmpi eq, %tokens, %am_want{k} : i64
+      %am_s{k} = scalar.cmpi eq, %spans, %am_n{k} : i64
+      %am_ok{k} = scalar.andi %am_t{k}, %am_s{k} : i1
+      scf.if %am_ok{k} {{
+        %am_at = index.constant {ADAPT_MULTI + 2 * k - 4} : offset
+        %am_view = buffer.view %state[%am_at] : buffer -> view<1xi32>
+        %am_i32 = index.cast %i : index to i32
+        %am_one32 = scalar.constant 1 : i32
+        %am_idx1 = scalar.addi %am_i32, %am_one32 : i32
+        view.store %am_idx1, %am_view[0] : i32, view<1xi32>
+      }}
+"""
         gate_fill += f"""      %ad_want = scalar.constant {ADAPT_LOW + 1} : i64
       %ad_one = scalar.constant 1 : i64
       %ad_t = scalar.cmpi eq, %tokens, %ad_want : i64
@@ -287,20 +303,34 @@ global.rodata.def @draft_scope = bytes("{hx("draft")}")
     %red_view = buffer.view %state[%red_at] : buffer -> view<1xi32>
     view.store %red_first, %red_view[0] : i32, view<1xi32>
 """
-    if ADAPT_LOW:   # the shallow proposal stage (one block)
+    if ADAPT_LOW:   # the shallow proposal stages (1, 2 and 4 blocks: consecutive ids, as the deep ones)
         red_propose += f"""    %ad_width = scalar.constant {ADAPT_LOW + 1} : i64
-    %ad_tag = scalar.constant 64 : i64
-    %ad_stage = func.call @stage(%propose_root, %ad_tag) : (buffer, i64) -> (i32)
-    func.call @config_i64(%ad_stage, %context_key, %context) : (i32, buffer, i64)
-    func.call @config_i64(%ad_stage, %pool_key, %pool) : (i32, buffer, i64)
-    func.call @config_i64(%ad_stage, %tokens_key, %ad_width) : (i32, buffer, i64)
-    func.call @config_i64(%ad_stage, %spans_key, %c1_64) : (i32, buffer, i64)
-    func.call @config_i64(%ad_stage, %width_key, %ad_width) : (i32, buffer, i64)
-    func.call @config_i64(%ad_stage, %epoch_spans_key, %span_capacity) : (i32, buffer, i64)
-    func.call @config_i64(%ad_stage, %epoch_tokens_key, %maximum) : (i32, buffer, i64)
-{_bind("ad_stage", psrc, bool(draft.get("policy")), bool(draft.get("head_policy")))}    %ad_stage_at = index.constant {ADAPT_STATE + 4} : offset
+    %ad_tag0 = scalar.constant 64 : i64
+    %ad_three = scalar.constant 3 : i32
+    %ad_levels32 = scalar.minui %levels32, %ad_three : i32
+    %ad_levels_b = scalar.assume %ad_levels32 [range(%ad_levels32, 1, 3)] : i32
+    %ad_levels = index.cast %ad_levels_b : i32 to index
+    %ad_first = scf.for %level = [%c0 to %ad_levels step %c1](%first = %c0_i32 : i32) -> (i32) {{
+      %shift = index.cast %level : index to i64
+      %cap = scalar.shli %c1_64, %shift : i64
+      %atag = scalar.addi %shift, %ad_tag0 : i64
+      %ad_tokens = scalar.muli %cap, %ad_width : i64
+      %pstage = func.call @stage(%propose_root, %atag) : (buffer, i64) -> (i32)
+      func.call @config_i64(%pstage, %context_key, %context) : (i32, buffer, i64)
+      func.call @config_i64(%pstage, %pool_key, %pool) : (i32, buffer, i64)
+      func.call @config_i64(%pstage, %tokens_key, %ad_tokens) : (i32, buffer, i64)
+      func.call @config_i64(%pstage, %spans_key, %cap) : (i32, buffer, i64)
+      func.call @config_i64(%pstage, %width_key, %ad_width) : (i32, buffer, i64)
+      func.call @config_i64(%pstage, %epoch_spans_key, %span_capacity) : (i32, buffer, i64)
+      func.call @config_i64(%pstage, %epoch_tokens_key, %maximum) : (i32, buffer, i64)
+{_bind("pstage", psrc, bool(draft.get("policy")), bool(draft.get("head_policy")))}
+      %initial = index.cmp eq, %level, %c0 : index
+      %next_first = scf.select %initial, %pstage, %first : i32
+      scf.yield %next_first : i32
+    }}
+    %ad_stage_at = index.constant {ADAPT_STATE + 4} : offset
     %ad_stage_view = buffer.view %state[%ad_stage_at] : buffer -> view<1xi32>
-    view.store %ad_stage, %ad_stage_view[0] : i32, view<1xi32>
+    view.store %ad_first, %ad_stage_view[0] : i32, view<1xi32>
 """
     text = _sub(text, "  %smaller = scalar.cmpi ult, %maximum, %prefill : i64\n", f"""  // Verify and catch-up stages per shape, declared after every advance stage (the first shape_count
   // stages are the shared target stages), then proposal stages for cohorts of 1, 2, 4, ... spans.
@@ -590,10 +620,41 @@ def patch_control(text, cfg, draft):
   %ad_a = scalar.andi %ad_shallow, %ad_spec : i1
   %ad_b = scalar.andi %ad_single, %ad_free : i1
   %ad_c = scalar.andi %ad_a, %ad_b : i1
-  %ad_on = scalar.andi %ad_c, %ad_has : i1
+  %ad_one = scalar.andi %ad_c, %ad_has : i1
+  // 2 to 4 spans, all speculative, no gate: the shallow depth, whatever their runs
+  %am_two = scalar.constant 2 : i32
+  %am_four = scalar.constant 4 : i32
+  %am_ge = scalar.cmpi uge, %first_count, %am_two : i32
+  %am_le = scalar.cmpi ule, %first_count, %am_four : i32
+  %am_few = scalar.andi %am_ge, %am_le : i1
+  %am_try = scalar.andi %am_few, %ad_free : i1
+  %am_shape = scf.if %am_try -> (i32) {{
+    %am_spec = scf.for %g = [%c0 to %spans step %c1](%acc = %c0_i32 : i32) -> (i32) {{
+      %gr = index.assume %g [lt(%g, %plan_extent)] : index
+      %gcredit = view.load %requests[%gr, 7] : view<[%plan_extent]x9xi32> -> i32
+      %gspec = scalar.cmpi ne, %gcredit, %c0_i32 : i32
+      %gadd = scalar.extui %gspec : i1 to i32
+      %gnext = scalar.addi %acc, %gadd : i32
+      scf.yield %gnext : i32
+    }}
+    %am_all = scalar.cmpi eq, %am_spec, %first_count : i32
+    %am_at = index.constant {ADAPT_MULTI} : offset
+    %am_view = buffer.view %control_state[%am_at] : buffer -> view<2xi32>
+    %am_s2 = view.load %am_view[0] : view<2xi32> -> i32
+    %am_s4 = view.load %am_view[1] : view<2xi32> -> i32
+    %am_is2 = scalar.cmpi eq, %first_count, %am_two : i32
+    %am_pick = scf.select %am_is2, %am_s2, %am_s4 : i32
+    %am_out = scf.select %am_all, %am_pick, %c0_i32 : i32
+    scf.yield %am_out : i32
+  }} else {{
+    scf.yield %c0_i32 : i32
+  }}
+  %am_on = scalar.cmpi ne, %am_shape, %c0_i32 : i32
+  %ad_on = scalar.ori %ad_one, %am_on : i1
   %ad_word = scalar.extui %ad_on : i1 to i32
   view.store %ad_word, %ad_view[2] : i32, view<{3 + ADAPT_ROWS}xi32>
-  %flag_value = scf.select %ad_on, %ad_shape, %flag_gate : i32
+  %ad_pick = scf.select %am_on, %am_shape, %ad_shape : i32
+  %flag_value = scf.select %ad_on, %ad_pick, %flag_gate : i32
   %gate = scalar.cmpi ne, %flag_value,""", 1)
         if WARM_CTX_SKIP:   # every span starts at or past ctx_max: no drafter catch-up this epoch (WARM_SKIP above)
             gate_pre += f"""  %skip_ctx = scalar.constant {CTX_MAX} : i32

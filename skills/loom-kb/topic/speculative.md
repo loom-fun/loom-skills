@@ -156,7 +156,8 @@ often the selector's second to fourth candidate.
   logits row per draft, so cohorts are capped at 32 spans past depth 7 (`draft.propose.max_spans`); uncapped, a 202K vocabulary at
   depth 15 did not fit an R9700 beside a 163840-token context.
 - **Adaptive depth** (`draft.depth.adaptive_low` 7 with `--draft-depth 15`, one stream): 7 drafts per step, 15 after two fully accepted
-  steps in a row, for as long as steps stay fully accepted. Only the number of drafts changes.
+  steps in a row, for as long as steps stay fully accepted. Only the number of drafts changes. Two to four streams that no gate reduces draft 7:
+  15 drafts at 3 streams are 48 rows per step and nearly halved the throughput.
 - Muse-Glimmer-1.5-30B UD-Q4_K_XL, DFlash-2 (block 16), prompts as `perf.py`, int8 matvecs at every width:
 
 | | Step, 8 rows | Step, 16 rows | Essay tokens/step, depth 7 / 15 | Copied document, tok/s: 7 / 15 / adaptive |
