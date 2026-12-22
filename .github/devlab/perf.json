@@ -1,22 +1,66 @@
 {
- "_comment": "Muse-Glimmer-1.5 batch 1, the combined build against the live cards on both GPUs: speed rows and kernel tests. The full gates follow on the build that will be published.",
- "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@4fb8547677b987ab43a8055fdb5466f178dbde4a",
+ "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@3ab686ad6656da13b3b3381c6cd857902c46182d",
  "kit": "glimmer",
  "llamacpp": "b1414",
  "runner": "r9700",
  "memory_bytes": 34000000000,
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
+ "_comment": "g15 step lane round 1: overlapped launches (k + v matvec beside q + gate; o weights read during attention)",
  "jobs": [
   {
-   "name": "b1-r9700",
    "prompts_2k": 2,
+   "name": "g15st-r1r",
    "variants": [
     {
      "name": "card"
     },
     {
-     "name": "new",
+     "name": "base",
      "build": {},
+     "build_args": [
+      "--draft-depth",
+      "7",
+      "--context",
+      "163840",
+      "--pool",
+      "163840",
+      "--memory-gib",
+      "34",
+      "--devices",
+      "radeon-r9700",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
+     ]
+    },
+    {
+     "name": "kv",
+     "build": {
+      "STEP_OVERLAP": "kv"
+     },
+     "build_args": [
+      "--draft-depth",
+      "7",
+      "--context",
+      "163840",
+      "--pool",
+      "163840",
+      "--memory-gib",
+      "34",
+      "--devices",
+      "radeon-r9700",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
+     ]
+    },
+    {
+     "name": "kvo",
+     "build": {
+      "STEP_OVERLAP": "kv,o"
+     },
      "build_args": [
       "--draft-depth",
       "7",
@@ -36,34 +80,76 @@
     }
    ],
    "steps": [
-    "ktest:new",
-    "perf:card:1",
-    "perf:new:1",
-    "perf:new:1",
-    "perf:card:1",
-    "perf:card:1:long",
-    "perf:new:1:long",
-    "perf:new:1:long",
-    "perf:card:1:long",
-    "c4:card",
-    "c4:new",
-    "c4:new",
-    "c4:card"
+    "timeline:kvo",
+    "timeline:kv",
+    "perf:base:1",
+    "perf:kv:1",
+    "perf:kvo:1",
+    "perf:kvo:1",
+    "perf:kv:1",
+    "perf:base:1",
+    "perf:base:1",
+    "perf:kv:1",
+    "perf:kvo:1"
    ]
   },
   {
-   "name": "b1-strix",
    "prompts_2k": 2,
    "runner": "strix",
    "memory_bytes": 65000000000,
    "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@fecadaf84dc29a62a463deec21772c6461be8551",
+   "name": "g15st-r1s",
    "variants": [
     {
      "name": "card"
     },
     {
-     "name": "new",
+     "name": "base",
      "build": {},
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
+    },
+    {
+     "name": "kv",
+     "build": {
+      "STEP_OVERLAP": "kv"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
+    },
+    {
+     "name": "kvo",
+     "build": {
+      "STEP_OVERLAP": "kv,o"
+     },
      "build_args": [
       "--drafter",
       "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
@@ -83,19 +169,17 @@
     }
    ],
    "steps": [
-    "ktest:new",
-    "perf:card:1",
-    "perf:new:1",
-    "perf:new:1",
-    "perf:card:1",
-    "perf:card:1:long",
-    "perf:new:1:long",
-    "perf:new:1:long",
-    "perf:card:1:long",
-    "c4:card",
-    "c4:new",
-    "c4:new",
-    "c4:card"
+    "timeline:kvo",
+    "timeline:kv",
+    "perf:base:1",
+    "perf:kv:1",
+    "perf:kvo:1",
+    "perf:kvo:1",
+    "perf:kv:1",
+    "perf:base:1",
+    "perf:base:1",
+    "perf:kv:1",
+    "perf:kvo:1"
    ]
   }
  ]

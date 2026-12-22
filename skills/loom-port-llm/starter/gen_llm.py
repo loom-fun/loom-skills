@@ -9125,6 +9125,10 @@ if __name__ == "__main__":
         print("xpad launches:", _nxp, "kernels:", len(_kxp))
     if gen_draft.enabled() and gen_draft.DRAFT.get("kind") == "mtp" and gen_draft.MTP_CONF and os.environ.get("MTP_CONF_DEAD", "1") != "0":   # choice draft.mtp.conf_stop
         text = gen_draft.dead_route_skip(text)
+    import gen_overlap   # choice decode.overlap (STEP_OVERLAP)
+    text, _nso = gen_overlap.rewrite(text)
+    if _nso:
+        print("overlapped launches:", _nso)
     from formats import lift_context_cap   # choice context.kernel_max: the position / context bounds above 262144 (default: unchanged)
     text = lift_context_cap(text)
     out =os.path.join(out_dir, "model.loom")
