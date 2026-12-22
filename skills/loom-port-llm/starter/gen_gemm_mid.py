@@ -373,11 +373,11 @@ def enabled():
 
 
 def shape(mode, K, N, M, gfx, m=1):
-    """gemm_mid() arguments of a launch, from kernel sweeps on cold weights (us per launch at 16 / 32 rows, R9700): gate + up 6656 x 19968
-    271 / 301 (uncapped 490 / 344; 8-row int8 matvec 250, one weight read 238); down 19968 x 6656 144 / 159 (read 120); output
-    4096 x 6656 38 / 43; q 6656 x 4096 33 / 43 (reads 24). Strix Halo (2 MB L2: only the whole-superblock prefetch keeps lines from being
+    """gemm_mid() arguments of a launch of m projections, from kernel sweeps on cold weights (us per launch at 16 / 32 rows, R9700): gate + up
+    6656 x 19968 267 / 301 (uncapped 490 / 344; 8-row int8 matvec 250, one weight read 238); down 19968 x 6656 133 / 159 (read 120); output
+    4096 x 6656 34 / 43; q 6656 x 4096 33 / 43 (reads 24); q + gate + k + v in one launch 65 / 74 (82 as four, read 53). Strix Halo (2 MB L2: only the whole-superblock prefetch keeps lines from being
     read twice): 768 / 979 (int8 678 at 8 rows, 931 at 16; the 64-row GEMM ~1850; read 642), down 429 / 611 (565, 1820; read 326),
-    output 119 / 155, q 118 / 151."""
+    output 119 / 155, q 118 / 151, q + gate + k + v 199 / 261 (290 as four, read 143)."""
     small = M == 16
     if gfx == "gfx12":
         o = dict(C=32, NW=1)
@@ -397,7 +397,7 @@ def shape(mode, K, N, M, gfx, m=1):
         o = dict(C=16, NW=2, KS=2, OCC=3, PS=True)
     elif N >= 16384:
         o = dict(C=32, NW=1, KS=4, OCC=3, PS=True)
-    elif K >= 16384 or N > 4096:
+    elif (m == 1 or not small) and (K >= 16384 or N > 4096):
         o = dict(C=32, NW=1, KS=8 if K >= 16384 else 6, OCC=3, PS=True)
     else:
         o = dict(C=16, NW=2, KS=6, OCC=2, PS=True)
