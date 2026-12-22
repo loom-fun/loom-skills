@@ -5,6 +5,7 @@
 - Using it (port.sh / build.py)
 - Drafters
 - How a step runs (native contract: hrx-loom 0.1.0 text service, `draft_depth` 1-7)
+- Tree drafts (DFlash-2)
 - Recurrent layers other than gated delta-net (kits)
 - Target-specific details DFlash handles
 - Gates
@@ -127,6 +128,22 @@ Files: `gen_draft.py` (verify, acceptance, GDN capture/replay, the generic repla
 (DFlash/DFlash2), `gen_assist.py` (Gemma-4 assistant), `gen_ngram.py` (prompt lookup), `prep_weights.py` (load-time weight
 preparation: Q8_0 drafter, Q4_0 proposal head), `build_draft.py` (prepare/storage/control patches; ports without
 a drafter are byte-identical to before), `find_drafter.py`, `tune.py`.
+
+## Tree drafts (DFlash-2)
+
+`draft.propose.tree` (`draft/gen_tree.py`): the 8-token span holds the most likely tree of the selector's 16 candidates per position, not the
+best chain. The last drafts of a chain are read only when every draft before them was right, while the right token at the first break is
+often the selector's second to fourth candidate.
+
+- Same verify cost as the chain (same rows), so the whole gain in tokens per step is a gain in speed. It depends on the text: large on prose and
+  code with many near-equal continuations, small on text the chain already predicts (2K documents, JSON).
+- Siblings share a position. Each node's K/V sits in the cache slot of its span index and it reads the keys of its own path only, in the order an
+  undrafted token reads them, so greedy and seeded sampled output equal the chain build's. After acceptance the path moves to the slots a chain would have used.
+- Chains instead of trees: positions past `decode.attn.segment.min_ctx` (the span attention reads consecutive slots), epochs over 32 tokens,
+  image input, penalties.
+- The selector's softmax needs no calibration: in a replay of recorded steps a table fitted to the same steps gained nothing over it.
+- Judge it over many prompts: one prompt's gain was twice the average.
+- Muse-Glimmer-1.5-30B: +9 % tokens per step on both GPUs (its model nodes).
 
 ## Recurrent layers other than gated delta-net (kits)
 

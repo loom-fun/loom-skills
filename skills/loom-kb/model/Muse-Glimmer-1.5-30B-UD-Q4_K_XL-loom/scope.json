@@ -100,7 +100,7 @@
    "set": {
     "draft.propose.tree": true
    },
-   "evidence": "Strix Halo, the 8-token span as the most likely tree of the DFlash-2 selector's candidates against the best chain, same job, perf x3 interleaved: decode 38.06 -> 43.96 tok/s, decode at 2K context (prompts 1-2) 39.2 -> 40.1; ms per step unchanged; spec gate PASS (DevLab run 50955414804). The gain depends on the text: tokens per step over 7 prompts of 400 tokens +2 to +16 %, 3.45 -> 3.74 together (+8 %), all 7 texts identical to the chain build's (same run); little on text the chain already predicts."
+   "evidence": "Strix Halo, the 8-token span as the most likely tree of the DFlash-2 selector's candidates against the best chain, same job, perf x3 interleaved: decode 38.06 -> 43.96 tok/s, decode at 2K context (prompts 1-2) 39.2 -> 40.1; ms per step unchanged (DevLab run 50955414804). The gain depends on the text. Tokens per step over 20 prompts of 400 tokens (essay, code, math, chat, French, German, 2K documents, two sampled with a seed): 3.11 -> 3.38 together (+8.7 %), +2 to +16 % per prompt, 0 with a repeat penalty (such requests draft chains); every text identical to the chain build's, the sampled ones included (run 50966549146). Consistency 2/2 and the spec gate pass (run 50967382268)."
   }
  ]
 }
