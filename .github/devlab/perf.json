@@ -5,10 +5,10 @@
  "runner": "r9700",
  "memory_bytes": 34000000000,
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
- "_comment": "g15 decode: adaptive depth, 2 to 4 streams at the shallow depth, on batch 3",
+ "_comment": "g15 decode: adaptive depth hand-over on batch 4 (R9700): spec, long replies at 1-4 streams, full context, speed",
  "jobs": [
   {
-   "name": "g15am-r",
+   "name": "g15ad4-g",
    "runner": "r9700",
    "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@3ab686ad6656da13b3b3381c6cd857902c46182d",
    "memory_bytes": 34000000000,
@@ -18,33 +18,8 @@
      "name": "card"
     },
     {
-     "name": "b3",
-     "build": {
-      "SPEC_OCC_MIN": "4"
-     },
-     "build_args": [
-      "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
-      "--draft-depth",
-      "7",
-      "--context",
-      "163840",
-      "--pool",
-      "163840",
-      "--memory-gib",
-      "34",
-      "--devices",
-      "radeon-r9700",
-      "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom"
-     ]
-    },
-    {
-     "name": "am",
-     "build": {
-      "SPEC_ADAPT_LOW": "7",
-      "SPEC_OCC_MIN": "4"
-     },
+     "name": "ad",
+     "build": {},
      "build_args": [
       "--drafter",
       "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
@@ -64,82 +39,142 @@
     }
    ],
    "steps": [
-    "c4:b3:3",
-    "c4:am:3",
-    "c4:am:3",
-    "c4:b3:3",
-    "c4:b3:2",
-    "c4:am:2",
-    "c4:b3",
-    "c4:am",
-    "consistency:am:3",
-    "ktest:am"
-   ]
+    "gates:ad:quick",
+    "fullctxf:ad",
+    "ktest:ad",
+    "consistency:ad:3"
+   ],
+   "env": {
+    "SPEC_ONLY": "1",
+    "SPEC_LONG": "1"
+   }
   },
   {
-   "name": "g15am-s",
-   "runner": "strix",
-   "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@f5491336e82b9aeaf9713e82d6cbab8490a1a8bf",
-   "memory_bytes": 65000000000,
+   "name": "g15ad4-l",
+   "runner": "r9700",
+   "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@3ab686ad6656da13b3b3381c6cd857902c46182d",
+   "memory_bytes": 34000000000,
    "prompts_2k": 2,
    "variants": [
     {
      "name": "card"
     },
     {
-     "name": "b3",
+     "name": "ad",
      "build": {},
-     "build_args": [
-      "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
-      "--draft-depth",
-      "7",
-      "--context",
-      "524288",
-      "--pool",
-      "573440",
-      "--memory-gib",
-      "72",
-      "--devices",
-      "strix-halo",
-      "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
-     ]
-    },
-    {
-     "name": "am",
-     "build": {
-      "SPEC_ADAPT_LOW": "7"
-     },
      "build_args": [
       "--drafter",
       "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
       "--draft-depth",
       "15",
       "--context",
-      "524288",
+      "163840",
       "--pool",
-      "573440",
+      "163840",
       "--memory-gib",
-      "72",
+      "34",
       "--devices",
-      "strix-halo",
+      "radeon-r9700",
       "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom"
+     ]
+    },
+    {
+     "name": "nodraft",
+     "build": {
+      "SPEC_ADAPT_LOW": "0"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "163840",
+      "--pool",
+      "163840",
+      "--memory-gib",
+      "34",
+      "--devices",
+      "radeon-r9700",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom"
+     ],
+     "execution": {
+      "draft_depth": 0
+     }
+    }
+   ],
+   "steps": [
+    "longspec:ad"
+   ]
+  },
+  {
+   "name": "g15ad4-p",
+   "runner": "r9700",
+   "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@3ab686ad6656da13b3b3381c6cd857902c46182d",
+   "memory_bytes": 34000000000,
+   "prompts_2k": 2,
+   "variants": [
+    {
+     "name": "card"
+    },
+    {
+     "name": "b4",
+     "build": {
+      "SPEC_ADAPT_LOW": "0"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "163840",
+      "--pool",
+      "163840",
+      "--memory-gib",
+      "34",
+      "--devices",
+      "radeon-r9700",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom"
+     ]
+    },
+    {
+     "name": "ad",
+     "build": {},
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
+      "--draft-depth",
+      "15",
+      "--context",
+      "163840",
+      "--pool",
+      "163840",
+      "--memory-gib",
+      "34",
+      "--devices",
+      "radeon-r9700",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom"
      ]
     }
    ],
    "steps": [
-    "c4:b3:3",
-    "c4:am:3",
-    "c4:am:3",
-    "c4:b3:3",
-    "c4:b3:2",
-    "c4:am:2",
-    "c4:b3",
-    "c4:am",
-    "consistency:am:3",
-    "ktest:am"
+    "specranks:b4",
+    "specranks:ad",
+    "perf:b4:1:long",
+    "perf:ad:1:long",
+    "perf:ad:1:long",
+    "perf:b4:1:long",
+    "c4:b4:2",
+    "c4:ad:2",
+    "c4:b4:3",
+    "c4:ad:3",
+    "c4:b4",
+    "c4:ad"
    ]
   }
  ]

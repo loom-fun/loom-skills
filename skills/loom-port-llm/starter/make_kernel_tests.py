@@ -1540,21 +1540,33 @@ if cfg.get("draft") and not cfg.get("attn_gate") and not cfg.get("attn_sinks"): 
 # them). Row 0's span crosses DS_MIN, row 1's span starts mid-block (two aligned blocks), row 2 is a single token, row 3
 # crosses the position where the split size doubles (DS_CMIN * 64), rows 4-6 cross a chunk edge inside the span. The partial
 # buffers start with garbage (m = l = 50), as in serving: a split no workgroup computed dominates the output. Every token vs numpy, the output gate applied.
-def ds_case(li, sl=0):
+# tree (choice draft.propose.tree): the 8-token spans are drafted trees inside one 128-key chunk (row 0 up to its last key, row 3 behind a single token, so
+# its workgroups start inside the tree); siblings share a position, sit in the cache slots of their span indices and read the span's keys of their own path only.
+def ds_case(li, sl=0, tree=False):
     G_ = QH // KVH; W_ = cfg.get("sliding_window") or 0; M = attn_rules.DS_MIN; C2 = attn_rules.DS_CMIN * attn_rules.DS_SPLITS
     n_sp = cfg["draft"]["depth"] + 1
     rows = [(0, M - 3, n_sp), (1, M + 37, n_sp), (2, M + 100, 1), (3, max(C2 - 4, M + 200), n_sp),   # (row, first position, tokens)
             (4, M + 1024 - 3, n_sp), (5, M + 1024 + 128 - 1, n_sp), (6, M + 2048 - n_sp + 1, n_sp)]   # a chunk edge (every chunk size to 1024) inside the span
+    if tree:
+        import ktest_tree
+        word, depth = ktest_tree.paths(ktest_tree.BENT)
+        n_sp = 8; rows = [(0, M + 120, 8), (1, M + 40, 8), (2, M + 100, 1), (3, C2 + 2, 8),
+                         (4, M + 60, 8)]   # row 4: a 32-key tile edge inside the tree (its run ends there)
     ctx = ((max(p + n for _, p, n in rows) + 15) // 16) * 16 + 32; blocks = ctx // 16; R = len(rows); pool = R * ctx
-    info, toks = [], []
+    info, toks, keys = [], [], []
     for r, p0, n in rows:
         for i in range(n):
-            info.append([r, p0 + i, 1, 0]); toks.append((r, p0 + i))
+            if tree and n == 8:
+                info.append([r, p0 + int(depth[i]), int(word[i]), 0]); toks.append((r, p0 + int(depth[i])))
+                keys.append([*range(p0 + 1), *(p0 + (int(word[i]) >> (4 * d + 1) & 15) for d in range(int(depth[i])))])
+            else:
+                info.append([r, p0 + i, 1, 0]); toks.append((r, p0 + i)); keys.append(list(range(p0 + i + 1)))
     info = np.array(info, np.int32); t = len(toks)
     kv = (rng.standard_normal((R, ctx, 2, KVH, D)) * 0.5).astype(np.float16)
     q = rng.standard_normal((t, QH, D)).astype(np.float32)
     for i, (r, p) in enumerate(toks):   # a key leaking past a token's causal end dominates its output
-        q[i] += 3 * kv[r, p + 1, 0].astype(np.float32)[np.arange(QH) // G_]
+        hidden = next(k for k in range(p - 4, ctx) if k not in keys[i][-24:])
+        q[i] += 3 * kv[r, hidden, 0].astype(np.float32)[np.arange(QH) // G_]
     g = rng.standard_normal((t, QH, D)).astype(np.float32)
     orig = np.zeros(10 * R + R * blocks, np.int32)
     arena = np.zeros((2, pool, KVH, D), np.float16)
@@ -1566,11 +1578,11 @@ def ds_case(li, sl=0):
     for i, (r, p) in enumerate(toks):
         for hh in range(QH):
             lo = max(0, p - W_ + 1) if sl else 0
-            k_, v_ = kv[r, lo:p + 1, 0, hh // G_].astype(np.float64), kv[r, lo:p + 1, 1, hh // G_].astype(np.float64)
+            k_, v_ = (kv[r, :, w, hh // G_][keys[i][lo:]].astype(np.float64) for w in (0, 1))
             sc = k_ @ q[i, hh].astype(np.float64) / np.sqrt(D); pr = np.exp(sc - sc.max())
             att[i, hh] = pr @ v_ / pr.sum()
     att = att * gate_mul(g.astype(np.float64))
-    tag = f"ds_batch_{li}"
+    tag = f"ds_{'tree' if tree else 'batch'}_{li}"
     for nn, a in [("q", q.reshape(t, -1)), ("g", g.reshape(t, -1)), ("info", info), ("orig", orig), ("arena", kv_arena(arena)), ("o", att.reshape(t, -1).astype(np.float32))]:
         save(f"{tag}_{nn}", a)
     print(f"{tag}: {t} tokens in {R} rows, positions {M - 3}..{rows[-1][1] + n_sp - 1}")
@@ -1602,10 +1614,14 @@ def ds_case(li, sl=0):
 # 3f. the same tokens give the same bits whatever the epoch groups them with (drafted == undrafted): a verification span
 # of depth + 1 tokens in one row (crossing a chunk edge) against the same tokens each alone in its own
 # row (every row's page table points at the same KV pages). Outputs compared exactly.
-def ds_exact_case(li, sl=0):
-    G_ = QH // KVH; n_sp = cfg["draft"]["depth"] + 1; p0 = attn_rules.DS_MIN + 1024 - n_sp // 2
+def ds_exact_case(li, sl=0, at=None, inf_at=None):
+    """at: the span's first position; inf_at: V is infinite at this position: tokens before it must not see it (in both runs), so their rows
+    are finite and equal, and the rows from it on are infinite or NaN alike."""
+    G_ = QH // KVH; n_sp = cfg["draft"]["depth"] + 1; p0 = attn_rules.DS_MIN + 1024 - n_sp // 2 if at is None else at
     ctx = ((p0 + n_sp + 15) // 16) * 16 + 32; blocks = ctx // 16; R = n_sp + 1
     kv = (rng.standard_normal((ctx, 2, KVH, D)) * 0.5).astype(np.float16)
+    if inf_at is not None:
+        kv[inf_at, 1] = np.inf
     q = rng.standard_normal((n_sp, QH, D)).astype(np.float32)
     g = rng.standard_normal((n_sp, QH, D)).astype(np.float32)
     info_a = np.array([[0, p0 + i, 1, 0] for i in range(n_sp)], np.int32)
@@ -1615,7 +1631,21 @@ def ds_exact_case(li, sl=0):
         orig[r * 10 + 8] = 10 * R * 4
     orig[10 * R:] = np.arange(blocks)
     arena = np.zeros((2, ctx, KVH, D), np.float16); arena[0] = kv[:, 0]; arena[1] = kv[:, 1]
-    tag = f"ds_exact_{li}"
+    finite = ""
+    if inf_at is not None:   # nan(same) alone would accept NaN in both runs: the rows before inf_at against numpy, the others +inf (every weight of V is > 0)
+        eo = np.full((n_sp, QH, D), np.inf)
+        for i in range(n_sp):
+            p = p0 + i
+            if p >= inf_at:
+                break
+            lo = max(0, p - (cfg.get("sliding_window") or 0) + 1) if sl else 0
+            for hh in range(QH):
+                sc = kv[lo:p + 1, 0, hh // G_].astype(np.float64) @ q[i, hh].astype(np.float64) / np.sqrt(D); pr = np.exp(sc - sc.max())
+                eo[i, hh] = pr @ kv[lo:p + 1, 1, hh // G_].astype(np.float64) / pr.sum() * gate_mul(g[i, hh].astype(np.float64))
+        save(f"ds_exact_{li}_p{at}_inf{inf_at}_eo", eo.reshape(n_sp, -1).astype(np.float32))
+        finite = (f'  %eo = check.file.read.npy path("ds_exact_{li}_p{at}_inf{inf_at}_eo.npy") : tensor<{n_sp}x{QH * D}xf32>\n'
+                  f"  check.expect.close actual(%oa) expected(%eo) atol(3.0e-3) rtol(3.0e-3) nan(different) : tensor<{n_sp}x{QH * D}xf32>\n")
+    tag = f"ds_exact_{li}" + ("" if at is None else f"_p{at}") + ("" if inf_at is None else f"_inf{inf_at}")
     for nn, a in [("q", q.reshape(n_sp, -1)), ("g", g.reshape(n_sp, -1)), ("ia", info_a), ("ib", info_b), ("orig", orig), ("arena", kv_arena(arena))]:
         save(f"{tag}_{nn}", a)
     print(f"{tag}: {n_sp} tokens at {p0}.., one span vs one row each")
@@ -1641,7 +1671,7 @@ def ds_exact_case(li, sl=0):
   %ib = check.file.read.npy path("{tag}_ib.npy") : {IT}
   %orig = check.file.read.npy path("{tag}_orig.npy") : {RT}
   %arena = check.file.read.npy path("{tag}_arena.npy") : {AR}
-{run("a")}{run("b")}  check.expect.close actual(%ob) expected(%oa) atol(0.0) rtol(0.0) nan(different) : {OT}
+{run("a")}{run("b")}{finite}  check.expect.close actual(%ob) expected(%oa) atol(0.0) rtol(0.0) nan({"different" if inf_at is None else "same"}) : {OT}
   check.return
 }}
 """)
@@ -1651,6 +1681,23 @@ if attn_rules.DSPLIT and cfg.get("draft") and cfg.get("attn_gate") and D in (64,
     if attn_rules.DS_SWA and cfg.get("sliding_layers"):
         ds_case(cfg["sliding_layers"][0], 1)
         ds_exact_case(cfg["sliding_layers"][0], 1)
+        if "%tr_start_v" in (_pkg_llm_text() or ""):
+            ds_case([i for i in range(cfg["layers"]) if i not in set(cfg["sliding_layers"]) | set(cfg.get("recurrent_layers", []))][0], 0, True)
+            ds_case(cfg["sliding_layers"][0], 1, True)
+    # every start of a span that crosses the threshold, a 32-key tile edge inside a chunk, or a chunk edge; below 8192, where ordinary replies
+    # run, also the power-of-two positions and the one where the split size doubles
+    _M, _C = attn_rules.DS_MIN, min(attn_rules.DS_CMIN, attn_rules.DS_SWA_C)
+    _edges = {_M, _M + 32, _M + 64, _M + _C, _M + _C + 96}
+    if _M < 8192:
+        _edges |= {2048, 2048 + _C, 4096, 8192, attn_rules.DS_CMIN * attn_rules.DS_SPLITS}
+    _full = [i for i in range(cfg["layers"]) if i not in set(cfg.get("sliding_layers") or [])][0]
+    _kinds = [(_full, 0)] + ([(cfg["sliding_layers"][0], 1)] if attn_rules.DS_SWA and cfg.get("sliding_layers") else [])
+    for _li, _sl in _kinds:
+        for _e in sorted(_edges):
+            for _d in range(1, cfg["draft"]["depth"] + 1):
+                ds_exact_case(_li, _sl, _e - _d)
+        ds_exact_case(_li, _sl, _M + 1180, _M + 1182)   # a tile edge after the span's 4th token, V infinite at its 3rd
+        ds_exact_case(_li, _sl, _M + 1180, _M + 1186)   # V infinite past the edge
 # 4. gated delta-net chain on one 5-token span at position 3 that continues the reader slot
 if cfg.get("recurrent_layers"):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -4275,8 +4322,12 @@ def dflash_attention_case():
     three rows (context 701, 5 and 0 keys; 11, 16 and 4 block tokens, so 8-token chunks end mid-span) and a dead
     token, on permuted pages. Every block token attends its row's context [0, P) and the whole block. Context
     positions at or past P hold large values: a key read past the span's own context dominates the output."""
-    dg = (cfg.get("drafter") or {}).get("gguf")
-    if (cfg.get("drafter") or {}).get("kind") != "dflash" or not dg or not os.path.exists(dg):
+    dr = cfg.get("drafter") or cfg.get("draft") or {}   # a package config names its drafter under "draft": the file is in the package
+    dg = dr.get("gguf")
+    if dg and not os.path.exists(dg):
+        dg = os.path.join(os.path.dirname(os.path.abspath(sys.argv[1])), "pkg", "parameter", os.path.basename(dg))
+    if dr.get("kind") != "dflash" or not dg or not os.path.exists(dg):
+        print("dfl_attention: no case (no DFlash drafter file)")
         return
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "draft"))
     import gen_dflash
@@ -4284,9 +4335,10 @@ def dflash_attention_case():
     if not gen_dflash.split_enabled(F):
         return
     QH, KVH, D, S = F["heads"], F["kv_heads"], F["head_dim"], gen_dflash.DFL_SPLITS
-    spans = [(701, 11), (5, 16), (0, 4)]   # (context P, block length)
+    W = F["window"] or 0
+    spans = [(701, 11), (5, 16), (0, 4)] + ([(W + 552, 11)] if W else [])   # (context P, block length); a sliding window: also a context past it
     t = sum(n for _, n in spans) + 1
-    nb = 48; pool = 16 * nb * len(spans); layer = min(1, F["layers"] - 1)
+    nb = 48 if not W else (W + 1024) // 16; pool = 16 * nb * len(spans); layer = min(1, F["layers"] - 1)
     perm = rng.permutation(nb * len(spans)).astype(np.int32)
     cache = rng.standard_normal((2 * layer + 2, pool, KVH, D)).astype(np.float16)
     q = rng.standard_normal((t, QH, D)).astype(np.float32)
@@ -4306,7 +4358,8 @@ def dflash_attention_case():
         for j in range(cur, cur + n):
             for h in range(QH):
                 kv = h // (QH // KVH)
-                keys = np.concatenate([kc[:, kv], bk[cur:cur + n, kv]]); vals = np.concatenate([vc[:, kv], bv[cur:cur + n, kv]])
+                a = min(P, max(P + j - cur - W + 1, 0)) if W else 0   # the token's window start
+                keys = np.concatenate([kc[a:, kv], bk[cur:cur + n, kv]]); vals = np.concatenate([vc[a:, kv], bv[cur:cur + n, kv]])
                 sc = keys @ q[j, h] * D ** -0.5; pr = np.exp(sc - sc.max())
                 o[j, h] = pr @ vals / pr.sum()
         cur += n
@@ -4330,7 +4383,7 @@ def dflash_attention_case():
   %pml = check.generate.fill value(0.0) : {MT}
   %o = check.generate.fill value(0.0) : {T(QD)}
   kernel.launch @g_dfl_ctx_split[%t](%t, %spans, %layer, %ctx, %pool, %meta, %info, %q, %orig, %cache, %pacc, %pml) : [index](index, index, index, index, index, {tys["meta"]}, {tys["info"]}, {T(QD)}, {tys["orig"]}, {tys["cache"]}, {PT}, {MT})
-  kernel.launch @g_dfl_attention[%t](%t, %spans, %layer, %ctx, %pool, %meta, %info, %q, %bk, %bv, %orig, %cache, %o, %pacc, %pml) : [index](index, index, index, index, index, {tys["meta"]}, {tys["info"]}, {T(QD)}, {T(KD)}, {T(KD)}, {tys["orig"]}, {tys["cache"]}, {T(QD)}, {PT}, {MT})
+  kernel.launch @g_dfl_attention{"_sp" if gen_dflash.small_split(F) else ""}[%t](%t, %spans, %layer, %ctx, %pool, %meta, %info, %q, %bk, %bv, %orig, %cache, %o, %pacc, %pml) : [index](index, index, index, index, index, {tys["meta"]}, {tys["info"]}, {T(QD)}, {T(KD)}, {T(KD)}, {tys["orig"]}, {tys["cache"]}, {T(QD)}, {PT}, {MT})
   check.expect.close actual(%o) expected(%eo) atol(2.0e-3) rtol(3.0e-3) nan(different) : {T(QD)}
   check.return
 }}
