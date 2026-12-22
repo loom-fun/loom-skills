@@ -1174,6 +1174,12 @@ CHOICE("prefill.gdn.ab_q8", "bool", False, "GDN_AB_Q8", devices=["rdna4"], rows=
 _SP = dict(kernels=["g_spec_*", "g_dfl_*", "g_ng_*", "g_mtp_*"], rows=ROWS_DECODE + ROWS_STREAMS)
 CHOICE("draft.verify.mm_from", "int", None, "SPEC_MM_FROM", dynamic=True,
        doc="Tokens from which a verify epoch takes the f16 WMMA GEMM (default 17 with int8 matvecs, else 5).", **_SP)
+CHOICE("decode.gemm.mid", "bool", False, "GEMM_MID", enc=("1", "0"), kernels=["g_mid_q4_k_*"], rows=ROWS_DECODE + ROWS_STREAMS,
+       doc="Q4_K epochs of 9-32 tokens (several drafting streams, deep drafts, the drafter's catch-up) take a 16- or 32-row WMMA GEMM that reads the "
+           "weights once (gen_gemm_mid.py) instead of the 16-token int8 matvec / the 64-row GEMM; draft.verify.mm_from then defaults to 9.")
+CHOICE("decode.head.mid", "bool", False, "HEAD_MID", enc=("1", "0"), kernels=["g_head_gather16", "g_head_part", "g_mid_q4_k_store_*"],
+       rows=ROWS_DECODE + ROWS_STREAMS,
+       doc="With decode.gemm.mid: the Q4_K output head of 9-32 spans takes the same GEMM (gen_head_mid.py) instead of the int8 head.")
 CHOICE("draft.verify.exact", "bool", False, "SPEC_EXACT", enc=("1", "0"),
        doc="Verify with the 4-token matvec at every width (decode's rounding) instead of the GEMM from 5 tokens.", **_SP)
 CHOICE("draft.warm.mm_from", "int", 5, "DRAFT_MM_FROM", doc="The drafter's catch-up program takes the GEMM from this many tokens.", **_SP)

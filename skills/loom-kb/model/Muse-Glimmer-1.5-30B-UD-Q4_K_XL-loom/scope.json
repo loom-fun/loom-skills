@@ -72,10 +72,12 @@
     ]
    },
    "set": {
-    "draft.gate.occ_depth": 1,
-    "draft.gate.occ_red_dflash": true
+    "draft.gate.occ_depth": 3,
+    "draft.gate.occ_red_dflash": true,
+    "decode.gemm.mid": true,
+    "decode.head.mid": true
    },
-   "evidence": "Strix Halo 4 streams: one draft per span with proposal blocks of occ_depth + 1 rows, 55.7 -> 73.9 tok/s vs the live card in one job, ABBA; three drafts per span 71.1 (DevLab run 50933843855, job r9d5-strix)."
+   "evidence": "Strix Halo at 2-4 streams: epochs of 9-32 rows on the mid-size GEMM (one weight read per epoch), three drafts per span at 2 and 4 streams (3 streams have no reduced shape and draft 7). Live card / one draft per span / this rule: 4 streams 55.5 / 72.7 / 80.3 tok/s (ABBA in one job, DevLab run 50946463823; one draft on the same kernels 75.5, ungated depth 7 67.5); 2 streams 29.1 / 40.8 / 54.8 and 3 streams 27.9 / 27.5 / 52.4 (card and one draft from run 50944213475). 1-stream decode 35.8 -> 37.3 (the catch-up's projection). Kernel tests 100/100, consistency 3/3 and the spec gate pass (run 50946463823)."
   },
   {
    "when": {
@@ -100,7 +102,7 @@
    "set": {
     "draft.propose.tree": true
    },
-   "evidence": "Strix Halo, the 8-token span as the most likely tree of the DFlash-2 selector's candidates against the best chain, same job, perf x3 interleaved: decode 38.06 -> 43.96 tok/s, decode at 2K context (prompts 1-2) 39.2 -> 40.1; ms per step unchanged; spec gate PASS (DevLab run 50955414804). The gain depends on the text: tokens per step over 7 prompts of 400 tokens +2 to +16 %, 3.45 -> 3.74 together (+8 %), all 7 texts identical to the chain build's (same run); little on text the chain already predicts."
+   "evidence": "Strix Halo, the 8-token span as the most likely tree of the DFlash-2 selector's candidates against the best chain, same job, perf x3 interleaved: decode 38.06 -> 43.96 tok/s, decode at 2K context (prompts 1-2) 39.2 -> 40.1; ms per step unchanged (DevLab run 50955414804). The gain depends on the text. Tokens per step over 20 prompts of 400 tokens (essay, code, math, chat, French, German, 2K documents, two sampled with a seed): 3.11 -> 3.38 together (+8.7 %), +2 to +16 % per prompt, 0 with a repeat penalty (such requests draft chains); every text identical to the chain build's, the sampled ones included (run 50966549146). Consistency 2/2 and the spec gate pass (run 50967382268)."
   }
  ]
 }

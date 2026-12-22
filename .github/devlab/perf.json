@@ -5,45 +5,10 @@
  "runner": "r9700",
  "memory_bytes": 34000000000,
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
- "_comment": "g15 decode: kernel tests of the tree hand-over",
+ "_comment": "g15 decode: depth 7 at 2-3 streams (occupancy gate from 4) on batch 2",
  "jobs": [
   {
-   "name": "g15tree-ks",
-   "runner": "strix",
-   "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@f5491336e82b9aeaf9713e82d6cbab8490a1a8bf",
-   "memory_bytes": 65000000000,
-   "prompts_2k": 2,
-   "variants": [
-    {
-     "name": "card"
-    },
-    {
-     "name": "tree",
-     "build": {},
-     "build_args": [
-      "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
-      "--draft-depth",
-      "7",
-      "--context",
-      "524288",
-      "--pool",
-      "589824",
-      "--memory-gib",
-      "72",
-      "--devices",
-      "strix-halo",
-      "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
-     ]
-    }
-   ],
-   "steps": [
-    "ktest:tree"
-   ]
-  },
-  {
-   "name": "g15tree-kr",
+   "name": "g15oc-r",
    "runner": "r9700",
    "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@3ab686ad6656da13b3b3381c6cd857902c46182d",
    "memory_bytes": 34000000000,
@@ -53,8 +18,30 @@
      "name": "card"
     },
     {
-     "name": "tree",
+     "name": "b2",
      "build": {},
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "163840",
+      "--pool",
+      "163840",
+      "--memory-gib",
+      "34",
+      "--devices",
+      "radeon-r9700",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom"
+     ]
+    },
+    {
+     "name": "o4",
+     "build": {
+      "SPEC_OCC_MIN": "4"
+     },
      "build_args": [
       "--drafter",
       "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
@@ -74,7 +61,84 @@
     }
    ],
    "steps": [
-    "ktest:tree"
+    "c4:b2:2",
+    "c4:o4:2",
+    "c4:o4:2",
+    "c4:b2:2",
+    "c4:b2:3",
+    "c4:o4:3",
+    "c4:o4:3",
+    "c4:b2:3",
+    "c4:b2",
+    "c4:o4",
+    "consistency:o4:3"
+   ]
+  },
+  {
+   "name": "g15oc-s",
+   "runner": "strix",
+   "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@f5491336e82b9aeaf9713e82d6cbab8490a1a8bf",
+   "memory_bytes": 65000000000,
+   "prompts_2k": 2,
+   "variants": [
+    {
+     "name": "card"
+    },
+    {
+     "name": "b2",
+     "build": {},
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
+    },
+    {
+     "name": "o4",
+     "build": {
+      "SPEC_OCC_MIN": "4"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
+    }
+   ],
+   "steps": [
+    "c4:b2:2",
+    "c4:o4:2",
+    "c4:o4:2",
+    "c4:b2:2",
+    "c4:b2:3",
+    "c4:o4:3",
+    "c4:o4:3",
+    "c4:b2:3",
+    "c4:b2",
+    "c4:o4",
+    "consistency:o4:3"
    ]
   }
  ]
