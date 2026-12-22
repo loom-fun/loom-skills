@@ -1196,6 +1196,9 @@ CHOICE("decode.gemm.mid", "bool", False, "GEMM_MID", enc=("1", "0"), kernels=["g
            "weights once (gen_gemm_mid.py) instead of the 16-token int8 matvec / the 64-row GEMM; draft.verify.mm_from then defaults to 9.")
 CHOICE("decode.gemm.mid_cat", "bool", False, "GEMM_MID_CAT", enc=("1", "0"), kernels=["g_mid_q4_k_store_cat*"], rows=ROWS_DECODE + ROWS_STREAMS,
        doc="With decode.gemm.mid: consecutive Q4_K projections of the same activations (q, gate, k, v) run as one launch.")
+CHOICE("decode.gemm.mid_f16o", "bool", False, "GEMM_MID_F16O", enc=("1", "0"), kernels=["g_mid_q4_k_swiglu_f16o_*"], rows=ROWS_DECODE + ROWS_STREAMS,
+       doc="With decode.gemm.mid: the gate + up launch stores its result as f16 with unit row scales, without a row-scale launch after it (as "
+           "prefill.gemm.f16o_swiglu does for the prefill).")
 CHOICE("decode.head.mid", "bool", False, "HEAD_MID", enc=("1", "0"), kernels=["g_head_gather16", "g_head_part", "g_mid_q4_k_store_*"],
        rows=ROWS_DECODE + ROWS_STREAMS,
        doc="With decode.gemm.mid: the Q4_K output head of 9-32 spans takes the same GEMM (gen_head_mid.py) instead of the int8 head.")
@@ -1259,7 +1262,9 @@ CHOICE("draft.depth.adaptive_run", "int", None, "SPEC_ADAPT_RUN", kernels=[], ro
 CHOICE("draft.propose.max_spans", "int", 32, "SPEC_PROPOSE_SPANS", kernels=[], rows=ROWS_STREAMS, generator_defaults=("32",),
        doc="Largest proposal cohort in spans, a power of two (draft/build_draft.py propose_spans): a proposal stage's scratch holds one "
            "full-vocabulary logits row per draft. Drafting spans of one epoch never exceed the preset's rows; spans past the cap commit one "
-           "token without drafts (same output). Control glue only (prepare.loom).")
+           "token without drafts (same output). On a fixed pool loom-serve reserves the largest declared stage at load: Muse-Glimmer-1.5 on the "
+           "R9700, depth 7, 163840 context, 512 spans -> 4: workspace 3.89 -> 1.34 GB, GPU memory in use 33.99 -> 31.44 of 34.21 GB. "
+           "Control glue only (prepare.loom).")
 CHOICE("draft.gate.occ_pad", "bool", False, "SPEC_OCC_PAD", enc=("1", "0"), kernels=[], rows=ROWS_STREAMS,
        doc="With draft.gate.occ_depth D: a stream count that is no power of two (3, 5-7, ...) takes the reduced shape of the next power of two, "
            "with the extra spans empty, instead of the full draft depth (build_draft.py). Control glue only (control.loom).")
@@ -1267,7 +1272,9 @@ CHOICE("draft.gate.max_sessions", "int", 0, "SPEC_MAX_SESSIONS", kernels=[], row
        doc="The preset's max_sessions (at most N sequences decode at once; at most the occupancy gate's GATE_SLOTS, 32) and "
            "pending_requests max(32, 2N) (loom-serve's queue; a burst past it is refused with HTTP 503). The gate tables "
            "(draft/build_draft.py GATE_TABLE, GATE2_TABLE) have GATE_SLOTS slots: an epoch with that many live spans or more takes the "
-           "ungated full-depth drafted shape. Card settings only (build_draft.card_execution), no program change. 0: neither key is written.")
+           "ungated full-depth drafted shape. Unset, one more live request than rows makes loom-serve grow the rows (@resize_state), which on a "
+           "fixed pool allocates the whole K/V arena again beside the old one: set N = rows where a second arena does not fit. "
+           "Card settings only (build_draft.card_execution), no program change. 0: neither key is written.")
 CHOICE("draft.propose.head", "str", "q4_0", "PROPOSE_HEAD", doc="q4_0: the proposals' head pass reads a load-time Q4_0 copy of the "
        "target's head (off: the head itself; q6_k: with PROPOSE_HEAD_ROWS the subset's rows stay Q6_K).", **_SP)
 CHOICE("draft.mtp.conf_stop", "str", None, "MTP_CONF", kernels=["g_mtp_conf", "g_mtp_advance_c", "g_moe_route_dl", "g_moe_*_dl"],
