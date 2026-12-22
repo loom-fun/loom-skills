@@ -9,13 +9,9 @@ import re
 import gen_gdn_dq
 
 
-def _on(name):
-    return os.environ.get(name, "0").strip().lower() not in ("", "0", "false", "no", "off")
-
-
 def overlap_kv(text):
     """Returns (text, regions)."""
-    if not _on("OVERLAP_KV"):
+    if os.environ.get("OVERLAP_KV", "0").strip().lower() in ("", "0", "false", "no", "off"):
         return text, 0
     lines, n = text.split("\n"), 0
     for a, b in reversed(list(gen_gdn_dq._commands(lines))):

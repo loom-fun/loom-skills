@@ -75,7 +75,7 @@ gfx1201 `matrix_fp8_native_kind` / `matrix_bf8_native_kind` = `unscaled`, `matri
 
 Doubling or skipping a kernel answers "what does this kernel cost" only when the second launch behaves like the first. Measured traps (R9700):
 - **HAL dispatch timestamps hide overlap.** With `--device_profiling_mode=dispatch-events` the driver drains the queue between dispatches
-  (hrx-loom 0.3.0, PM4 queue), so launches in a `command.concurrent` region appear one after the other. Judge overlap by end-to-end rounds.
+  (its PM4 queue flushes compute around each timestamp), so launches in a `command.concurrent` region appear one after the other. Judge overlap by end-to-end rounds.
 - **Caches.** The second launch of a weight matvec reads its weights from the 64 MB MALL / L2 the first one filled: doubling under-states
   a bandwidth-bound kernel. Compare a doubling row with the HAL profile of the same build; they agreed within ~10 % on
   the prefill producers and disagreed on the matvecs.
