@@ -60,6 +60,11 @@ def set_gates(cfg):
     assert 0 <= OCC_DEPTH <= 6, f"SPEC_OCC_DEPTH={OCC_DEPTH}: 0..6"
 
 
+def max_width(draft):
+    """gen_draft.max_width for this drafter: the token slots of a verification result record."""
+    return max(8, int(draft.get("depth", 3)) + 1)
+
+
 def _sub(text, old, new, count=1):
     assert text.count(old) >= 1, f"draft patch anchor not found: {old[:80]!r}"
     return text.replace(old, new, count)
@@ -112,6 +117,7 @@ def _bind(stage, sources, draft_policy=False, head_policy=True):
 
 def patch_prepare(text, draft, cfg):
     set_gates(cfg)
+    MW = max_width(draft)
     gate_fill = ""
     if OCC_MIN or CTX_MAX:   # shape index + 1 of the (s tokens, s spans) packing, for the occupancy gate
         gate_fill = f"""      %same_shape = scalar.cmpi eq, %tokens, %spans : i64
@@ -181,9 +187,9 @@ global.rodata.def @epoch_tokens_key = bytes("{hx("llm.epoch_tokens")}")
 global.rodata.def @draft_scope = bytes("{hx("draft")}")
 {f'{chr(10)}// "{draft["policy"]}"{chr(10)}global.rodata.def @draft_policy_name = bytes("{hx(draft["policy"])}"){chr(10)}' if draft.get("policy") else ""}{f'{chr(10)}// "{draft["head_policy"]}"{chr(10)}global.rodata.def @head_policy_name = bytes("{hx(draft["head_policy"])}"){chr(10)}' if draft.get("head_policy") else ""}
 // "weights.loom"''')
-    # draft depth 1..7 is supported (0 = ordinary decoding)
+    # draft depths 1..max_width - 1 are supported (0 = ordinary decoding); past them the package refuses to load
     text = _sub(text, "  %mode_ok = scalar.andi %has_epochs, %no_draft : i1\n",
-                "  %c7_i32 = scalar.constant 7 : i32\n  %depth_ok = scalar.cmpi ule, %draft_depth, %c7_i32 : i32\n"
+                f"  %c7_i32 = scalar.constant {MW - 1} : i32\n  %depth_ok = scalar.cmpi ule, %draft_depth, %c7_i32 : i32\n"
                 "  %mode_ok = scalar.andi %has_epochs, %depth_ok : i1\n")
     text = _sub(text, "  %control_bytes = index.add %header_bytes, %stage_bytes : offset\n",
                 f"  %control_bytes = index.constant {SAMPLING} : offset\n")
@@ -313,6 +319,7 @@ global.rodata.def @draft_scope = bytes("{hx("draft")}")
 # ---------------------------------------------------------------------------------------------------
 def patch_storage(text, cfg, draft):
     """Draft allocations 6..10, the draft cache region and the draft page table."""
+    RB = 4 * (max_width(draft) + 2)   # bytes per verification result record
     H = cfg["hidden"]
     if draft["kind"] == "mtp":
         # hyper-connections (cfg["hc"]): the carried rows are the HC residual streams, HC * H per token
@@ -340,7 +347,7 @@ def patch_storage(text, cfg, draft):
     text = _sub(text, "  func.call @allocation(%allocations, %c5, %residual_bytes, %c0_i64) : (buffer, index, i64, i64)\n",
                 f"""  func.call @allocation(%allocations, %c5, %span_floor, %c0_i64) : (buffer, index, i64, i64)
   // Drafter: carry (one hidden row per resident row and checkpoint), committed packet, verification
-  // results (first bank 40 B/span, second bank 44 B/span), draft K/V ({planes} planes over the pool's
+  // results (first bank {RB} B/span, second bank {RB + 4} B/span), draft K/V ({planes} planes over the pool's
   // page ids), and the draft page table (same layout as the target table).
   %c6 = index.constant 6 : index
   %c7 = index.constant 7 : index
@@ -352,9 +359,9 @@ def patch_storage(text, cfg, draft):
   %committed_stride = scalar.constant 40 : i64
   %committed_records = scalar.muli %span_capacity, %committed_stride : i64
   %committed_bytes = scalar.addi %committed_records, %header_bytes : i64
-  %result_stride = scalar.constant 84 : i64
+  %result_stride = scalar.constant {2 * RB + 4} : i64
   %results_bytes = scalar.muli %span_capacity, %result_stride : i64
-  %first_bank_stride = scalar.constant 40 : i64
+  %first_bank_stride = scalar.constant {RB} : i64
   %feedback_split = scalar.muli %span_capacity, %first_bank_stride : i64
   %draft_planes = scalar.constant {planes} : i64
   %draft_pos_bytes = scalar.constant {pos_bytes} : i64
@@ -411,6 +418,7 @@ def patch_storage(text, cfg, draft):
 # ---------------------------------------------------------------------------------------------------
 def patch_control(text, cfg, draft):
     set_gates(cfg)
+    MW = max_width(draft)
     gate_pre = gate_epoch = ""
     warm_flag = "drafting"
     L1 = "    %length = view.load %requests[%sr, 0] : view<[%plan_extent]x9xi32> -> i32\n"
@@ -728,8 +736,8 @@ func.def public @encode_epoch(%control_state: buffer, %plan: buffer, %inputs: bu
   func.return %count, %state, %transfer_begin, %transfer_length : i32, buffer, i64, i64
 }}
 
-// Verified epochs: semantic progress comes from device acceptance (records of 10 i32:
-// {{consumed, output_count, token[8]}}); a speculative span's known count is zero.
+// Verified epochs: semantic progress comes from device acceptance (records of {MW + 2} i32:
+// {{consumed, output_count, token[{MW}]}}); a speculative span's known count is zero.
 func.def public @publish_epoch(%control_state: buffer, %plan: buffer, %media_plan: buffer, %count: i32, %first_media_count: i32, %next_media_count: i32, %verified: i32, %continues: i32, %next_speculative: buffer, %ordinary: buffer, %first_results: buffer, %next_results: buffer, %progress: buffer) {{
   func.call @plain_publish_epoch(%control_state, %plan, %media_plan, %count, %first_media_count, %next_media_count, %verified, %continues, %next_speculative, %ordinary, %first_results, %next_results, %progress) : (buffer, buffer, buffer, i32, i32, i32, i32, i32, buffer, buffer, buffer, buffer, buffer)
   %c0_i32 = scalar.constant 0 : i32
@@ -744,12 +752,12 @@ func.def public @publish_epoch(%control_state: buffer, %plan: buffer, %media_pla
     %length = index.cast %bounded_count : i32 to index
     %plan_extent = func.call @plan_capacity(%plan) : (buffer) -> (index)
     %requests = buffer.view %plan[%origin] : buffer -> view<[%plan_extent]x9xi32>
-    %records = buffer.view %first_results[%origin] : buffer -> view<[%length]x10xi32>
+    %records = buffer.view %first_results[%origin] : buffer -> view<[%length]x{MW + 2}xi32>
     %published = buffer.view %progress[%origin] : buffer -> view<[%length]x21xi32>
     scf.for %i = [%c0 to %length step %c1] {{
       %ir = index.assume %i [lt(%i, %plan_extent)] : index
-      %consumed = view.load %records[%i, 0] : view<[%length]x10xi32> -> i32
-      %outputs = view.load %records[%i, 1] : view<[%length]x10xi32> -> i32
+      %consumed = view.load %records[%i, 0] : view<[%length]x{MW + 2}xi32> -> i32
+      %outputs = view.load %records[%i, 1] : view<[%length]x{MW + 2}xi32> -> i32
       %credit = view.load %requests[%ir, 7] : view<[%plan_extent]x9xi32> -> i32
       %speculative = scalar.cmpi ne, %credit, %c0_i32 : i32
       %known = scf.select %speculative, %c0_i32, %consumed : i32
@@ -764,16 +772,16 @@ func.def public @publish_epoch(%control_state: buffer, %plan: buffer, %media_pla
         %next_source = scalar.addi %source, %advance : i32
         view.store %next_source, %published[%i, 4] : i32, view<[%length]x21xi32>
       }}
-      %bounded_outputs = scalar.assume %outputs [range(%outputs, 0, 8)] : i32
+      %bounded_outputs = scalar.assume %outputs [range(%outputs, 0, {MW})] : i32
       %output_extent = index.cast %bounded_outputs : i32 to index
       %c2 = index.constant 2 : index
       %c5 = index.constant 5 : index
       scf.for %j = [%c0 to %output_extent step %c1] {{
         %src = index.add %j, %c2 : index
         %dst = index.add %j, %c5 : index
-        %src_b = index.assume %src [range(%src, 2, 9)] : index
-        %dst_b = index.assume %dst [range(%dst, 5, 12)] : index
-        %token = view.load %records[%i, %src_b] : view<[%length]x10xi32> -> i32
+        %src_b = index.assume %src [range(%src, 2, {MW + 1})] : index
+        %dst_b = index.assume %dst [range(%dst, 5, {MW + 4})] : index
+        %token = view.load %records[%i, %src_b] : view<[%length]x{MW + 2}xi32> -> i32
         view.store %token, %published[%i, %dst_b] : i32, view<[%length]x21xi32>
       }}
     }}
@@ -818,7 +826,7 @@ func.def public @epoch(%control_state: buffer, %shape: i32, %proposes: i32, %ver
     %vstage = {vstage_pick}
     %completion = func.call @execute_7(%vstage, %residual, %metadata, %origins, %state, %tokens, %committed, %results) : (i32, hal.buffer, hal.buffer, hal.buffer, hal.buffer, hal.buffer, hal.buffer, hal.buffer) -> (i64)
     %count64 = scalar.extui %span_count : i32 to i64
-    %record = scalar.constant 40 : i64
+    %record = scalar.constant {4 * (MW + 2)} : i64
     %length = scalar.muli %count64, %record : i64
     %feedback = func.call @feedback(%c1, %results, %c0_i64, %length) : (i32, hal.buffer, i64, i64) -> (i64)
     scf.yield %completion : i64
