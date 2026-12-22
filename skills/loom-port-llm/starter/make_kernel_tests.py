@@ -1613,10 +1613,14 @@ def ds_case(li, sl=0, tree=False):
 # 3f. the same tokens give the same bits whatever the epoch groups them with (drafted == undrafted): a verification span
 # of depth + 1 tokens in one row (crossing a chunk edge) against the same tokens each alone in its own
 # row (every row's page table points at the same KV pages). Outputs compared exactly.
-def ds_exact_case(li, sl=0):
-    G_ = QH // KVH; n_sp = cfg["draft"]["depth"] + 1; p0 = attn_rules.DS_MIN + 1024 - n_sp // 2
+def ds_exact_case(li, sl=0, at=None, inf_at=None):
+    """at: the span's first position; inf_at: V is infinite at this position: tokens before it must not see it (in both runs), so their rows
+    are finite and equal, and the rows from it on are infinite or NaN alike."""
+    G_ = QH // KVH; n_sp = cfg["draft"]["depth"] + 1; p0 = attn_rules.DS_MIN + 1024 - n_sp // 2 if at is None else at
     ctx = ((p0 + n_sp + 15) // 16) * 16 + 32; blocks = ctx // 16; R = n_sp + 1
     kv = (rng.standard_normal((ctx, 2, KVH, D)) * 0.5).astype(np.float16)
+    if inf_at is not None:
+        kv[inf_at, 1] = np.inf
     q = rng.standard_normal((n_sp, QH, D)).astype(np.float32)
     g = rng.standard_normal((n_sp, QH, D)).astype(np.float32)
     info_a = np.array([[0, p0 + i, 1, 0] for i in range(n_sp)], np.int32)
@@ -1626,7 +1630,21 @@ def ds_exact_case(li, sl=0):
         orig[r * 10 + 8] = 10 * R * 4
     orig[10 * R:] = np.arange(blocks)
     arena = np.zeros((2, ctx, KVH, D), np.float16); arena[0] = kv[:, 0]; arena[1] = kv[:, 1]
-    tag = f"ds_exact_{li}"
+    finite = ""
+    if inf_at is not None:   # nan(same) alone would accept NaN in both runs: the rows before inf_at against numpy, the others +inf (every weight of V is > 0)
+        eo = np.full((n_sp, QH, D), np.inf)
+        for i in range(n_sp):
+            p = p0 + i
+            if p >= inf_at:
+                break
+            lo = max(0, p - (cfg.get("sliding_window") or 0) + 1) if sl else 0
+            for hh in range(QH):
+                sc = kv[lo:p + 1, 0, hh // G_].astype(np.float64) @ q[i, hh].astype(np.float64) / np.sqrt(D); pr = np.exp(sc - sc.max())
+                eo[i, hh] = pr @ kv[lo:p + 1, 1, hh // G_].astype(np.float64) / pr.sum() * gate_mul(g[i, hh].astype(np.float64))
+        save(f"ds_exact_{li}_p{at}_inf{inf_at}_eo", eo.reshape(n_sp, -1).astype(np.float32))
+        finite = (f'  %eo = check.file.read.npy path("ds_exact_{li}_p{at}_inf{inf_at}_eo.npy") : tensor<{n_sp}x{QH * D}xf32>\n'
+                  f"  check.expect.close actual(%oa) expected(%eo) atol(3.0e-3) rtol(3.0e-3) nan(different) : tensor<{n_sp}x{QH * D}xf32>\n")
+    tag = f"ds_exact_{li}" + ("" if at is None else f"_p{at}") + ("" if inf_at is None else f"_inf{inf_at}")
     for nn, a in [("q", q.reshape(n_sp, -1)), ("g", g.reshape(n_sp, -1)), ("ia", info_a), ("ib", info_b), ("orig", orig), ("arena", kv_arena(arena))]:
         save(f"{tag}_{nn}", a)
     print(f"{tag}: {n_sp} tokens at {p0}.., one span vs one row each")
@@ -1652,7 +1670,7 @@ def ds_exact_case(li, sl=0):
   %ib = check.file.read.npy path("{tag}_ib.npy") : {IT}
   %orig = check.file.read.npy path("{tag}_orig.npy") : {RT}
   %arena = check.file.read.npy path("{tag}_arena.npy") : {AR}
-{run("a")}{run("b")}  check.expect.close actual(%ob) expected(%oa) atol(0.0) rtol(0.0) nan(different) : {OT}
+{run("a")}{run("b")}{finite}  check.expect.close actual(%ob) expected(%oa) atol(0.0) rtol(0.0) nan({"different" if inf_at is None else "same"}) : {OT}
   check.return
 }}
 """)
@@ -1665,6 +1683,20 @@ if attn_rules.DSPLIT and cfg.get("draft") and cfg.get("attn_gate") and D in (64,
         if "%tr_start_v" in (_pkg_llm_text() or ""):
             ds_case([i for i in range(cfg["layers"]) if i not in set(cfg["sliding_layers"]) | set(cfg.get("recurrent_layers", []))][0], 0, True)
             ds_case(cfg["sliding_layers"][0], 1, True)
+    # every start of a span that crosses the threshold, a 32-key tile edge inside a chunk, or a chunk edge; below 8192, where ordinary replies
+    # run, also the power-of-two positions and the one where the split size doubles
+    _M, _C = attn_rules.DS_MIN, min(attn_rules.DS_CMIN, attn_rules.DS_SWA_C)
+    _edges = {_M, _M + 32, _M + 64, _M + _C, _M + _C + 96}
+    if _M < 8192:
+        _edges |= {2048, 2048 + _C, 4096, 8192, attn_rules.DS_CMIN * attn_rules.DS_SPLITS}
+    _full = [i for i in range(cfg["layers"]) if i not in set(cfg.get("sliding_layers") or [])][0]
+    _kinds = [(_full, 0)] + ([(cfg["sliding_layers"][0], 1)] if attn_rules.DS_SWA and cfg.get("sliding_layers") else [])
+    for _li, _sl in _kinds:
+        for _e in sorted(_edges):
+            for _d in range(1, cfg["draft"]["depth"] + 1):
+                ds_exact_case(_li, _sl, _e - _d)
+        ds_exact_case(_li, _sl, _M + 1180, _M + 1182)   # a tile edge after the span's 4th token, V infinite at its 3rd
+        ds_exact_case(_li, _sl, _M + 1180, _M + 1186)   # V infinite past the edge
 # 4. gated delta-net chain on one 5-token span at position 3 that continues the reader slot
 if cfg.get("recurrent_layers"):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
