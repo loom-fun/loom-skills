@@ -6,7 +6,8 @@ group instead of one per 16 values), activation fragments straight from global m
 The weights' f16 rounding and the order of K inside and between WMMAs are the twin's, so the results are bit-identical."""
 
 
-def gemm(mode, prefix="g", rf=2, cf=None, pad=16, late=True, order="rc", meta="@g_k_metadata"):
+def gemm(mode, prefix="g", rf=2, cf=None, pad=16, late=True, order="rc", xt=False, meta="@g_k_metadata"):
+    """xt: the activations are in tile order (gen_gemm.xt_consumer): [256-row tile][64-column step][256 rows][64 columns]."""
     two = mode == "swiglu"
     TN, NW, TW, KS = (64 if two else 128), (2 if two else 1), 128, 128
     RF = rf
@@ -82,6 +83,12 @@ def gemm(mode, prefix="g", rf=2, cf=None, pad=16, late=True, order="rc", meta="@
   %x_view = buffer.view %x[%origin] : buffer -> view<[%rows]x[%k]xf16>
   %c15 = index.constant 15 : index
   %rows_m15 = index.sub %rows, %c15 : index''')
+    if xt:
+        A("""  %xt_b512 = index.constant 512 : offset
+  %xt_elems = index.mul %row_group, %k : index
+  %xt_origin = index.scale %xt_elems, %xt_b512 : index, offset -> offset
+  %xt_half = index.constant 32768 : offset
+  %xt_step = index.constant 65536 : offset""")
     for r in range(RF):
         A(f"""  %wrc{r} = index.constant {16 * r} : index
   %wave_row{r} = index.add %wave_row, %wrc{r} : index
@@ -170,10 +177,17 @@ def gemm(mode, prefix="g", rf=2, cf=None, pad=16, late=True, order="rc", meta="@
         A(loads("n", "%k_next"))
     A("    %kbase = index.mul %step, %c128 : index")
     cur = {a: f"%i{a}" for a in accs}
+    if xt:
+        A("""    %xt_so = index.scale %step, %xt_step : index, offset -> offset
+    %xt_o0 = index.add %xt_origin, %xt_so : offset
+    %xt_o1 = index.add %xt_o0, %xt_half : offset
+    %xt_v0 = buffer.view %x[%xt_o0] : buffer -> view<256x64xf16>
+    %xt_v1 = buffer.view %x[%xt_o1] : buffer -> view<256x64xf16>""")
     for kk in range(8):
         A(f"    %kg{kk} = index.add %kbase, %fk{kk} : index")
         for r in range(RF):
-            A(f"    %l{r}_{kk} = vector.fragment.load<lhs> %x_view[%xrow{r}, %kg{kk}] shape [%c16, %c16] : view<[%rows]x[%k]xf16> -> vector<8xf16>")
+            A(f"    %l{r}_{kk} = vector.fragment.load<lhs> %xt_v{kk // 4}[%wave_row{r}, %fk{kk % 4}] shape [%c16, %c16] : view<256x64xf16> -> vector<8xf16>" if xt else
+              f"    %l{r}_{kk} = vector.fragment.load<lhs> %x_view[%xrow{r}, %kg{kk}] shape [%c16, %c16] : view<[%rows]x[%k]xf16> -> vector<8xf16>")
         for wi in range(NW):
             for c in range(CF):
                 A(f"    %rf{wi}{c}_{kk} = vector.fragment.load<rhs> %w_t[%fk{kk}, %wcol{wi}{c}] shape [%c16, %c16] : view<{PX}x{TW}xf16, %w_tl> -> vector<8xf16>")

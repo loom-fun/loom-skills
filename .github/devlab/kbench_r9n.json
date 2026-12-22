@@ -9,18 +9,12 @@
    "gen_variants": [
     "base",
     "n",
-    "snake",
-    "cr",
-    "r1",
-    "r1sn"
+    "xt"
    ],
    "files": [
     "bench.loom",
     "bench_n.loom",
-    "bench_snake.loom",
-    "bench_cr.loom",
-    "bench_r1.loom",
-    "bench_r1sn.loom"
+    "bench_xt.loom"
    ],
    "tests": [
     "test.loom"
