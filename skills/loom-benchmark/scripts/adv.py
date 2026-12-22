@@ -195,6 +195,68 @@ class Run:
                     print(f'SERVER DEAD after {tid}', requests.get(self.url + '/v1/status', timeout=20).text[:1500], flush=True)
                     return
 
+    # ---- cancels, each shape alone: rounds until the server dies
+    def rounds(self, what, one, n=10):
+        for k in range(n):
+            one(f"{what}{k}", k)
+            r = self.chat(f"{what}{k}/ok", [{"role": "user", "content": f"Name river number {k + 1}."}], 40)
+            if "error" in r:
+                print(f"KILL {what}: DEAD in round {k + 1} of {n}", flush=True)
+                return
+        print(f"KILL {what}: survived {n} rounds", flush=True)
+
+    def essay(self, k):
+        return [{"role": "user", "content": f"Write a long essay on the number {k + 3} in mathematics."}]
+
+    def page(self, k, n=700):
+        return [{"role": "user", "content": "Write a long, detailed discussion of this text.\n\n" + self.text(n + 13 * k, 997 * k)}]
+
+    def killA(self):
+        """The only stream, cancelled while it drafts."""
+        self.rounds("killA", lambda n, k: self.chat(n + "/A", self.essay(k), 900, cancel_after=3 + 7 * k))
+
+    def killB(self):
+        """One stream drafts to its end; a second one is cancelled after its first chunks; nothing else arrives."""
+        def one(n, k):
+            with cf.ThreadPoolExecutor(1) as ex:
+                a = ex.submit(self.chat, n + "/A", self.essay(k), 300)
+                self.chat(n + "/B", self.page(k), 2000, cancel_after=3 + 5 * k)
+                a.result()
+        self.rounds("killB", one)
+
+    def killC(self):
+        """The only drafting stream is cancelled while another prompt is being prefilled."""
+        def one(n, k):
+            with cf.ThreadPoolExecutor(1) as ex:
+                a = ex.submit(self.chat, n + "/A", self.essay(k), 900, cancel_after=20 + k)
+                time.sleep(0.25 + 0.04 * k)
+                self.chat(n + "/B", self.page(k, (700, 3000, 9000)[k % 3]), 60)
+                a.result()
+        self.rounds("killC", one, 15)
+
+    def killD(self):
+        """Two streams, one cancelled, three requests at that moment (the shape that failed)."""
+        def one(n, k):
+            with cf.ThreadPoolExecutor(4) as ex:
+                a = ex.submit(self.chat, n + "/A", self.essay(k), 300)
+                self.chat(n + "/B", self.page(k), 2000, cancel_after=3 + k % 4)
+                fs = [ex.submit(self.chat, f"{n}/{x}", m, 60) for x, m in (("C", self.page(k) + [{"role": "assistant", "content": "Noted."}, {"role": "user", "content": "Go on."}]),
+                                                                        ("D", self.essay(k + 50)), ("E", self.page(k)))]
+                [f.result() for f in (a, *fs)]
+        self.rounds("killD", one, 25)
+
+    def killmix(self):
+        """Four workers, 240 requests of mixed sizes, a third of them cancelled at a random chunk."""
+        R = random.Random(7)
+        J = [(i, R.choice((0, 0, 300, 900, 2500, 8000)), R.choice((30, 120, 400)), R.randrange(1, 150) if R.random() < 0.34 else None) for i in range(240)]
+
+        def one(j):
+            i, sz, m, cut = j
+            return self.chat(f"killmix{i}", self.page(i % 20, sz) if sz else self.essay(i), 1500 if cut else m, cancel_after=cut)
+        with cf.ThreadPoolExecutor(4) as ex:
+            bad = [r["name"] for r in ex.map(one, J) if "error" in r]
+        print(f"KILL killmix: {len(bad)} of {len(J)} requests failed, first {bad[:1]}", flush=True)
+
     def top(self):
         cap = json.load(open(self.P.path + "/model.json"))["presets"]
         ctx = next(iter(cap.values()))["execution"]["context_capacity"]
