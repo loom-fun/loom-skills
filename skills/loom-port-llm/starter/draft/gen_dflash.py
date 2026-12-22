@@ -231,13 +231,33 @@ DFL_TQ = 8      # block tokens per wave (a power of two; x DFL_KU keys = values 
 DFL_KU = 2      # context keys per iteration
 
 
+# draft.dflash.split_window: also for a sliding-window drafter (DFlash-2): the splits share the block's oldest window start and each token
+# skips the keys before its own, so every token attends exactly its window. At a full 2048-key window the per-token kernel took 875 us per
+# layer on Strix Halo (Muse-Glimmer-1.5, decode at 32K context), five times its cost over a short context.
+DFL_SPLIT_WINDOW = os.environ.get("DFL_SPLIT_WINDOW", "0").strip().lower() not in ("", "0", "false", "no", "off")
+
+
 def split_enabled(F):
-    return DFL_SPLITS > 0 and not (F["window"] or 0) and not F.get("conv")
+    return DFL_SPLITS > 0 and (DFL_SPLIT_WINDOW or not (F["window"] or 0) and not F.get("conv"))
 
 
 def ctx_split_kernel(F, QH, KVH, D, POSB, g):
     """g_dfl_ctx_split: the context part of the draft attention, split-K (see DFL_SPLITS)."""
     S, TQ, KU, GQ, DPL = DFL_SPLITS, DFL_TQ, DFL_KU, QH // KVH, D // 32
+    W = F["window"] or 0
+    lo, hi = ("%s_lo_w", "%s_hi_w") if W else ("%s_lo", "%s_hi")
+    # sliding window: context keys [start of the chunk's first token, P); token j's own start is %st{j}
+    win0 = f"""    %w_tail = index.constant {W - 1} : index
+    %w_abs = index.add %block_pos, %rel0 : index
+    %w_e = index.max %w_abs, %w_tail : index
+    %w_start = index.sub %w_e, %w_tail : index
+    %w_low = index.min %w_start, %block_pos : index
+    %w_count = index.sub %block_pos, %w_low : index
+    %ctx_count = index.assume %w_count [range(%w_count, 0, {W})] : index
+""" if W else ""
+    win1 = """    %s_lo = index.add %w_low, %s_lo_w : index
+    %s_hi = index.add %w_low, %s_hi_w : index
+""" if W else ""
     t = [f"""
 // Context part of the draft attention, split-K: workgroup (block token, KV head, split), wave = query head of the
 // KV head. The workgroup of a chunk's first token (block offset % {TQ} == 0) scores the chunk's tokens against each
@@ -295,7 +315,7 @@ kernel.def export("g_dfl_ctx_split") @g_dfl_ctx_split(%tokens: index) {{
     %pos_b = scalar.assume %pos32 [range(%pos32, 0, 262143)] : i32
     %cur_b = scalar.assume %cursor32 [range(%cursor32, 0, 8191)] : i32
     %block_len = index.cast %len_b : i32 to index
-    %ctx_count = index.cast %pos_b : i32 to index
+    {"%block_pos" if W else "%ctx_count"} = index.cast %pos_b : i32 to index
     %cursor = index.cast %cur_b : i32 to index
     %rel_raw = index.sub %token, %cursor : index
     %rel0 = index.assume %rel_raw [range(%rel_raw, 0, 8191)] : index
@@ -310,15 +330,15 @@ kernel.def export("g_dfl_ctx_split") @g_dfl_ctx_split(%tokens: index) {{
     %k_plane = index.mul %layer, %c2 : index
     %pos_bytes = index.constant {POSB} : offset
     %plane_stride = index.scale %pool, %pos_bytes : index, offset -> offset
-    %cSs = index.constant {S} : index
+{win0}    %cSs = index.constant {S} : index
     %cSl = index.constant {S - 1} : index
     %per_p = index.add %ctx_count, %cSl : index
     %per = index.div %per_p, %cSs : index
     %lo_r = index.mul %split, %per : index
-    %s_lo = index.min %lo_r, %ctx_count : index
+    {lo} = index.min %lo_r, %ctx_count : index
     %hi_r = index.add %lo_r, %per : index
-    %s_hi = index.min %hi_r, %ctx_count : index
-    %s_last = index.sub %s_hi, %c1i : index
+    {hi} = index.min %hi_r, %ctx_count : index
+{win1}    %s_last = index.sub %s_hi, %c1i : index
     %ckuw = index.constant {KU} : index
     %tok_last = index.sub %tokens, %c1i : index
     %q_view = buffer.view %q[%zero] : buffer -> view<[%tokens]x{QH}x{D}xf32>
@@ -332,7 +352,10 @@ kernel.def export("g_dfl_ctx_split") @g_dfl_ctx_split(%tokens: index) {{
     %tr{j} = index.add %token, %cj{j} : index
     %tc{j} = index.min %tr{j}, %tok_last : index
     %t{j} = index.assume %tc{j} [range(%tc{j}, 0, 8191), lt(%tc{j}, %tokens)] : index
-""" + "".join(f"    %qv{j}_{i} = view.load %q_view[%t{j}, %qh, %dd{i}] : view<[%tokens]x{QH}x{D}xf32> -> f32\n" for i in range(DPL)))
+""" + (f"""    %sa{j} = index.add %block_pos, %rj{j} : index
+    %se{j} = index.max %sa{j}, %w_tail : index
+    %st{j} = index.sub %se{j}, %w_tail : index
+""" if W else "") + "".join(f"    %qv{j}_{i} = view.load %q_view[%t{j}, %qh, %dd{i}] : view<[%tokens]x{QH}x{D}xf32> -> f32\n" for i in range(DPL)))
     st = ", ".join(f"%m{j} = %neg : f32, %l{j} = %zero_f : f32, " + ", ".join(f"%a{j}_{i} = %zero_f : f32" for i in range(DPL)) for j in range(TQ))
     ty = ", ".join(["f32"] * (TQ * (2 + DPL)))
     outs = ", ".join(f"%fm{j}, %fl{j}, " + ", ".join(f"%fa{j}_{i}" for i in range(DPL)) for j in range(TQ))
@@ -366,8 +389,10 @@ kernel.def export("g_dfl_ctx_split") @g_dfl_ctx_split(%tokens: index) {{
     for j in range(TQ):
         prev = f"%m{j}"
         for u in range(KU):
+            if W:
+                t.append(f"      %in{j}_{u} = index.cmp uge, %ky{u}, %st{j} : index\n      %kv{j}_{u} = scalar.andi %kv{u}, %in{j}_{u} : i1\n")
             t.append(f"""      %sc{j}_{u} = scalar.mulf %sm{j}_{u}, %scale : f32
-      %s{j}_{u} = scf.select %kv{u}, %sc{j}_{u}, %neg : f32
+      %s{j}_{u} = scf.select {f"%kv{j}_{u}" if W else f"%kv{u}"}, %sc{j}_{u}, %neg : f32
       %mx{j}_{u} = scalar.maxnumf {prev}, %s{j}_{u} : f32
 """)
             prev = f"%mx{j}_{u}"
@@ -383,7 +408,7 @@ kernel.def export("g_dfl_ctx_split") @g_dfl_ctx_split(%tokens: index) {{
         for u in range(KU):
             t.append(f"""      %ds{j}_{u} = scalar.subf %s{j}_{u}, {prev} : f32
       %pe{j}_{u} = scalar.expf<afn> %ds{j}_{u} : f32
-      %pw{j}_{u} = scf.select %kv{u}, %pe{j}_{u}, %zero_f : f32
+      %pw{j}_{u} = scf.select {f"%kv{j}_{u}" if W else f"%kv{u}"}, %pe{j}_{u}, %zero_f : f32
       %ln{j}_{u} = scalar.addf {pl}, %pw{j}_{u} : f32
 """)
             pl = f"%ln{j}_{u}"

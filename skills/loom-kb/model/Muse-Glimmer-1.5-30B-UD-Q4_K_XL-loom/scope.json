@@ -90,6 +90,18 @@
     "decode.mv.q8_pair_wg": 1024
    },
    "evidence": "Strix Halo, the small attention projections of the 8-token verify (k + v paired in one launch, 4 rows per workgroup for pairs and the output projection) on top of decode.mv.wide_q8, each variant served alone, interleaved x3: decode 36.53 -> 37.53 tok/s, decode at 2K context 36.15 -> 36.98 (DevLab run 50937575251); against the live card 35.85 -> 37.46 and 35.6 -> 36.98 (run 50944265312). 4 streams 56.15 vs 56.2, prefill unchanged, kernel tests 85/85, 7 of 7 greedy texts identical (same run). 2048 or 4096 workgroups: a tie or slower. An ab:N comparison (several models on one server) had shown a tie; the step itself is serial (HAL timeline, run 50939406481: 91.32 -> 89.48 ms)."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "draft.dflash.split_window": true,
+    "decode.attn.segment.min_ctx": 1024
+   },
+   "evidence": "Strix Halo, one request at a time, the drafter's attention over its 2048-key window in splits and the target's split-K attention from position 1024 on: EVIDENCE_s"
   }
  ]
 }
