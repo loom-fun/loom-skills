@@ -1209,6 +1209,9 @@ CHOICE("draft.gate.occ_red_dflash", "bool", False, "SPEC_OCC_RED_DFLASH", enc=("
        doc="With draft.gate.occ_depth D on a DFlash drafter: a reduced epoch runs the second set of proposal stages (build_draft.py "
            "RED_PROPOSE_FIRST) with llm.width D + 1, so each block is [anchor, <mask> x D] instead of draft_depth + 1 rows of which "
            "publication keeps D: fewer drafter and proposal-head rows per 4-stream epoch. Control glue only (prepare.loom, control.loom).")
+CHOICE("draft.gate.occ_pad", "bool", False, "SPEC_OCC_PAD", enc=("1", "0"), kernels=[], rows=ROWS_STREAMS,
+       doc="With draft.gate.occ_depth D: a stream count that is no power of two (3, 5-7, ...) takes the reduced shape of the next power of two, "
+           "with the extra spans empty, instead of the full draft depth (build_draft.py). Control glue only (control.loom).")
 CHOICE("draft.gate.max_sessions", "int", 0, "SPEC_MAX_SESSIONS", kernels=[], rows=ROWS_STREAMS, generator_defaults=("0",),
        doc="The preset's max_sessions (at most N sequences decode at once; at most the occupancy gate's GATE_SLOTS, 32) and "
            "pending_requests 2N (loom-serve's queue; its own default is 32, and a burst past it is refused with HTTP 503). The gate tables "
