@@ -4322,8 +4322,12 @@ def dflash_attention_case():
     three rows (context 701, 5 and 0 keys; 11, 16 and 4 block tokens, so 8-token chunks end mid-span) and a dead
     token, on permuted pages. Every block token attends its row's context [0, P) and the whole block. Context
     positions at or past P hold large values: a key read past the span's own context dominates the output."""
-    dg = (cfg.get("drafter") or {}).get("gguf")
-    if (cfg.get("drafter") or {}).get("kind") != "dflash" or not dg or not os.path.exists(dg):
+    dr = cfg.get("drafter") or cfg.get("draft") or {}   # a package config names its drafter under "draft": the file is in the package
+    dg = dr.get("gguf")
+    if dg and not os.path.exists(dg):
+        dg = os.path.join(os.path.dirname(os.path.abspath(sys.argv[1])), "pkg", "parameter", os.path.basename(dg))
+    if dr.get("kind") != "dflash" or not dg or not os.path.exists(dg):
+        print("dfl_attention: no case (no DFlash drafter file)")
         return
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "draft"))
     import gen_dflash
@@ -4331,9 +4335,10 @@ def dflash_attention_case():
     if not gen_dflash.split_enabled(F):
         return
     QH, KVH, D, S = F["heads"], F["kv_heads"], F["head_dim"], gen_dflash.DFL_SPLITS
-    spans = [(701, 11), (5, 16), (0, 4)]   # (context P, block length)
+    W = F["window"] or 0
+    spans = [(701, 11), (5, 16), (0, 4)] + ([(W + 552, 11)] if W else [])   # (context P, block length); a sliding window: also a context past it
     t = sum(n for _, n in spans) + 1
-    nb = 48; pool = 16 * nb * len(spans); layer = min(1, F["layers"] - 1)
+    nb = 48 if not W else (W + 1024) // 16; pool = 16 * nb * len(spans); layer = min(1, F["layers"] - 1)
     perm = rng.permutation(nb * len(spans)).astype(np.int32)
     cache = rng.standard_normal((2 * layer + 2, pool, KVH, D)).astype(np.float16)
     q = rng.standard_normal((t, QH, D)).astype(np.float32)
@@ -4353,7 +4358,8 @@ def dflash_attention_case():
         for j in range(cur, cur + n):
             for h in range(QH):
                 kv = h // (QH // KVH)
-                keys = np.concatenate([kc[:, kv], bk[cur:cur + n, kv]]); vals = np.concatenate([vc[:, kv], bv[cur:cur + n, kv]])
+                a = min(P, max(P + j - cur - W + 1, 0)) if W else 0   # the token's window start
+                keys = np.concatenate([kc[a:, kv], bk[cur:cur + n, kv]]); vals = np.concatenate([vc[a:, kv], bv[cur:cur + n, kv]])
                 sc = keys @ q[j, h] * D ** -0.5; pr = np.exp(sc - sc.max())
                 o[j, h] = pr @ vals / pr.sum()
         cur += n
@@ -4377,7 +4383,7 @@ def dflash_attention_case():
   %pml = check.generate.fill value(0.0) : {MT}
   %o = check.generate.fill value(0.0) : {T(QD)}
   kernel.launch @g_dfl_ctx_split[%t](%t, %spans, %layer, %ctx, %pool, %meta, %info, %q, %orig, %cache, %pacc, %pml) : [index](index, index, index, index, index, {tys["meta"]}, {tys["info"]}, {T(QD)}, {tys["orig"]}, {tys["cache"]}, {PT}, {MT})
-  kernel.launch @g_dfl_attention[%t](%t, %spans, %layer, %ctx, %pool, %meta, %info, %q, %bk, %bv, %orig, %cache, %o, %pacc, %pml) : [index](index, index, index, index, index, {tys["meta"]}, {tys["info"]}, {T(QD)}, {T(KD)}, {T(KD)}, {tys["orig"]}, {tys["cache"]}, {T(QD)}, {PT}, {MT})
+  kernel.launch @g_dfl_attention{"_sp" if gen_dflash.small_split(F) else ""}[%t](%t, %spans, %layer, %ctx, %pool, %meta, %info, %q, %bk, %bv, %orig, %cache, %o, %pacc, %pml) : [index](index, index, index, index, index, {tys["meta"]}, {tys["info"]}, {T(QD)}, {T(KD)}, {T(KD)}, {tys["orig"]}, {tys["cache"]}, {T(QD)}, {PT}, {MT})
   check.expect.close actual(%o) expected(%eo) atol(2.0e-3) rtol(3.0e-3) nan(different) : {T(QD)}
   check.return
 }}
