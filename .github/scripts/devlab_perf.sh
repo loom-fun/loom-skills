@@ -1225,6 +1225,11 @@ print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
       llama_up || { res[$s]=ERROR; continue; }
       "$T" "$B/text_match.py" compare "$lurl" "$out/text_$p1.json" --tokenizer "$card/tokenizer.json" --thinking "$TH" | tee "$out/textmatch_$p1.log"
       res[$s]=$(grep TEXT_MATCH "$out/textmatch_$p1.log" | cut -c1-200);;
+    memprobe)   # memprobe:V[:ROUNDS]: workspace and VRAM growth of V, served as its card is, under starts, cancels and 2-4 streams
+      serve_alone "$p1" || { res[$s]=ERROR; continue; }
+      step "memprobe $p1"; "$T" .github/scripts/cancelmix.py "$url" "${p2:-12}" 2>&1 | tee "$out/memprobe_$p1.log" | cut -c1-400
+      "$T" .github/scripts/memmix.py "$url" "$out/memmix_$p1" 2>&1 | cut -c1-200 | grep -E "peak|idle"
+      res[$s]="$(grep -cE 'HTTP|ERR' "$out/memprobe_$p1.log") failures; $(grep ' GPU ' "$out/memprobe_$p1.log" | tail -1)";;
     consistency)
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       # as gates.sh runs it: --pkg and a llama.cpp reference (no drafting) to judge any divergence as a near-tie
