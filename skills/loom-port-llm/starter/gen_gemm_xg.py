@@ -28,7 +28,10 @@ def xg_fmts():
     return tuple(os.environ.get("GEMM_M256_XG_FMTS", "q4_k,q6_k,q8_0,q5_k").split(","))
 
 
-def gemm_xg(fmt, mode, fmt2=None, M=None, db=None, g32=None):
+def gemm_xg(fmt, mode, fmt2=None, M=None, db=None, g32=None, r4=False):
+    """r4: the gfx12 kernel `<K>_rdna4` (target(@rdna4); choice prefill.gemm.r4_xg): A fragments by vector.fragment.load<lhs> from the
+    global activation view at the wave's 16-row base, B fragments by vector.fragment.load<rhs> from a transposed view of the weight
+    stage, vector<8xf16> operands (the gen_gemm_rdna4.twin forms)."""
     M = M or (512 if xg_mode() == 2 else 256)
     db = (os.environ.get("GEMM_M256_XG_DB", "0").strip().lower() not in ("", "0", "false", "no", "off")) if db is None else db
     f = G.FMT[fmt]
@@ -51,7 +54,9 @@ def gemm_xg(fmt, mode, fmt2=None, M=None, db=None, g32=None):
     tail = M > 256                     # rows is a multiple of 256 only
     L = []
     rt = "%row_tiles_v = index.add %rows, %c256 : index\n  %row_tiles = index.div %row_tiles_v, %cm : index" if tail else "%row_tiles = index.div %rows, %cm : index"
-    L.append(f'''kernel.def export("{name}") @{name}(%rows: index, %n: index) {{
+    if r4:
+        name += "_rdna4"
+    L.append(f'''kernel.def {"target(@rdna4) " if r4 else ""}export("{name}") @{name}(%rows: index, %n: index) {{
   %c1 = index.constant 1 : index
   %c256 = index.constant 256 : index
   %cm = index.constant {M} : index
@@ -122,7 +127,17 @@ def gemm_xg(fmt, mode, fmt2=None, M=None, db=None, g32=None):
   %w_stage = buffer.alloca<workgroup> align(16) %w_bytes : buffer
   %rows_last = index.sub %rows, %c1 : index''')
     # A-fragment rows of this lane (clamped into the epoch for a 512-row tile's upper half over 256 * odd rows)
-    for r in range(RF):
+    if r4:
+        L.append("  %c16r = index.constant 16 : index\n  %rows_m16 = index.sub %rows, %c16r : index\n  %c15r = index.constant 15 : index\n  %rows_m15 = index.sub %rows, %c15r : index\n"
+                 f"  %w_tl = encoding.layout.strided [1, 72] : encoding<layout>")
+    for r in range(RF if r4 else 0):
+        rr = "%wave_row" if r == 0 else f"%wave_row{r}"
+        L.append(f"  %xb{r}_a = index.add %row_origin, {rr} : index")
+        if tail:
+            L.append(f"  %xb{r}_c = index.min %xb{r}_a, %rows_m16 : index\n  %xb{r} = index.assume %xb{r}_c [lt(%xb{r}_c, %rows_m15), multiple_of(%xb{r}_c, 16)] : index")
+        else:
+            L.append(f"  %xb{r} = index.assume %xb{r}_a [lt(%xb{r}_a, %rows)] : index")
+    for r in range(0 if r4 else RF):
         rr = "%wave_row" if r == 0 else f"%wave_row{r}"
         L.append(f"  %xr{r}_a = index.add %row_origin, {rr} : index\n  %xr{r}_b = index.add %xr{r}_a, %lane_row : index")
         if tail:
@@ -276,15 +291,26 @@ def gemm_xg(fmt, mode, fmt2=None, M=None, db=None, g32=None):
         L.append("    %k_n_raw = index.add %k_origin, %c64 : index\n    %k_n = index.min %k_n_raw, %k_limit : index")
         L.append(addr_text("n", "%k_n"))
         L.append("    %wv_off = index.add %wb_off, %origin : offset")
-    L.append(f"    %w_wave_view = buffer.view %w_stage[%wv_off] : buffer -> view<{WVR}x72xf16>")
+    if r4:
+        L.append(f"    %w_stage_t = buffer.view %w_stage[{'%cur_off' if db else '%origin'}] : buffer -> view<72x{TW}xf16, %w_tl>")
+    else:
+        L.append(f"    %w_wave_view = buffer.view %w_stage[%wv_off] : buffer -> view<{WVR}x72xf16>")
     cur = {a: f"%i{a}" for a in accs}
     for kk in range(4):
         L.append(f"    %fk{kk} = index.constant {kk * 16} : index\n    %xk{kk} = index.add %k_origin, %fk{kk} : index")
         for r in range(RF):
+            if r4:
+                L.append(f"    %l{r}_{kk} = vector.fragment.load<lhs> %x_view[%xb{r}, %xk{kk}] shape [%c16, %c16] : view<[%rows]x[%k]xf16> -> vector<8xf16>")
+                continue
             L.append(f"""    %lv{r}_{kk} = vector.load %xv{r}[%xk{kk}] : view<[%k]xf16> -> vector<16xf16>
     %l{r}_{kk} = vector.fragment<lhs> %lv{r}_{kk} shape [%c16, %c16] : vector<16xf16>""")
         for wi in range(len(weights)):
             for c in range(cfr):
+                if r4:
+                    L.append(f'''    %wr{wi}{c}_{kk} = index.constant {wi * TN + c * 16} : index
+    %wb{wi}{c}_{kk} = index.add %wave_col, %wr{wi}{c}_{kk} : index
+    %rf{wi}{c}_{kk} = vector.fragment.load<rhs> %w_stage_t[%fk{kk}, %wb{wi}{c}_{kk}] shape [%c16, %c16] : view<72x{TW}xf16, %w_tl> -> vector<8xf16>''')
+                    continue
                 L.append(f'''    %wr{wi}{c}_{kk} = index.constant {wi * TN + c * 16} : index
     %rv{wi}{c}_{kk} = vector.load %w_wave_view[%wr{wi}{c}_{kk}, %fk{kk}] : view<{WVR}x72xf16> -> vector<16xf16>
     %rf{wi}{c}_{kk} = vector.fragment<rhs> %rv{wi}{c}_{kk} shape [%c16, %c16] : vector<16xf16>''')
@@ -292,7 +318,8 @@ def gemm_xg(fmt, mode, fmt2=None, M=None, db=None, g32=None):
             for c in range(cfr):
                 for r in range(RF):
                     a = f"{wi}r{r}c{c}"
-                    L.append(f"    %m{a}_{kk} = vector.mma %l{r}_{kk}, %rf{wi}{c}_{kk}, {cur[a]} : vector<16xf16>, vector<16xf16>, vector<8xf32>")
+                    ft = "vector<8xf16>" if r4 else "vector<16xf16>"
+                    L.append(f"    %m{a}_{kk} = vector.mma %l{r}_{kk}, %rf{wi}{c}_{kk}, {cur[a]} : {ft}, {ft}, vector<8xf32>")
                     cur[a] = f"%m{a}_{kk}"
     L.append("    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
     nsrc = loads_src("n")
