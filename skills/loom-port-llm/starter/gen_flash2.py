@@ -968,9 +968,11 @@ if os.environ.get("FLASH2_PEEL", "1") == "1" and not EDGE_ZERO and NF <= 8:   # 
     # FLASH2_MID (choice prefill.attn.flash2_mid): a string of flash2_mid.py's options for the gfx11 whole-tile kernel
     if os.environ.get("FLASH2_MID", "") and not (R4 or ROLE) and TS == 1 and POW2 and KT == 32 and not CFG["kv_f32"]:
         from flash2_mid import hot
+        assert CFG["window"] % 16 == 0 or not set(os.environ["FLASH2_MID"]) & {"b", "m"}, "FLASH2_MID b / m: the sliding window must be a multiple of 16 (the tile that starts below it is not masked)"
         text = hot(text, os.environ["FLASH2_MID"])
 if R4 and os.environ.get("FLASH2_G16", "") not in ("", "0") and NF <= 8 and not DSPLIT:   # gfx12 twin trims of the generic kernel (flash2_g16.py)
     from flash2_g16 import trim as trim_g16
+    assert not (CFG["sinks"] and "x2" in os.environ["FLASH2_G16"].split(",")), "FLASH2_G16 x2 leaves the scores unscaled: no attention sinks (their score is scaled)"
     text = trim_g16(text, os.environ["FLASH2_G16"], D, KVH * D * 2)
 # The listed tile's first token is a loaded value, which the compiler takes as lane-dependent; broadcasting it from lane 0 keeps the
 # kernel as it was before the tile lists. Measured: head_dim 256 with 16 output fragments per wave (Bolt-E4B, unpeeled) +1-2 %;
