@@ -32,7 +32,15 @@ COPY = {
 
 class Run:
     def __init__(self, pkg, url, out, seq):
-        self.P, self.url, self.f, self.seq, self.lock = Package(pkg), url, open(out, "a"), seq, threading.Lock()
+        try:
+            P = Package(pkg)
+        except Exception as e:  # noqa: BLE001   a card whose chat renderer this kit lacks: the cancel scenarios need only its tokenizer
+            print(f"no renderer ({str(e)[:80]}): tokenizer only", flush=True)
+            from types import SimpleNamespace
+            from tokenizers import Tokenizer
+            tk = Tokenizer.from_file(pkg + "/tokenizer.json")
+            P = SimpleNamespace(path=pkg, tok=tk, model_id=json.load(open(pkg + "/llm_config.json"))["model_id"], ids=lambda s: tk.encode(s, add_special_tokens=False).ids)
+        self.P, self.url, self.f, self.seq, self.lock = P, url, open(out, "a"), seq, threading.Lock()
         self.ids_all = self.P.ids(doc(32000))
 
     def text(self, n, at=0):

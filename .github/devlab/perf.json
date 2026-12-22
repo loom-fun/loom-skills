@@ -1,5 +1,5 @@
 {
- "_comment": "Muse-Glimmer-1.5 R9700: the server dies out of VRAM after a cancel. Which cancel, the live card, and the build with proposal stages for at most 4 spans (batch 3; uncap: the same build with 512).",
+ "_comment": "The R9700 server dies out of VRAM after a cancel (hrx-loom 0.3.0, --pool_backing=fixed): settings that avoid it, and other live R9700 cards.",
  "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@096b9ee7e7df54caa5f6ec4c144e20d96b3e821d",
  "kit": "glimmer",
  "llamacpp": "b1414",
@@ -7,120 +7,99 @@
  "runner": "r9700",
  "jobs": [
   {
-   "name": "oom-min-staged",
+   "name": "wk-elastic",
    "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@096b9ee7e7df54caa5f6ec4c144e20d96b3e821d",
+   "kit": "glimmer",
    "variants": [
     {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "adv:card:killA",
-    "adv:card:killB",
-    "adv:card:killC",
-    "adv:card:killD",
-    "adv:card:killmix"
-   ]
-  },
-  {
-   "name": "oom-min-live",
-   "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@7f124a0f9e6d3ee4facb1d945b23efe1d7a8010b",
-   "variants": [
-    {
-     "name": "card"
-    }
-   ],
-   "steps": [
-    "adv:card:killA",
-    "adv:card:killB",
-    "adv:card:killC",
-    "adv:card:killD",
-    "adv:card:killmix"
-   ]
-  },
-  {
-   "name": "oom-cap1",
-   "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@096b9ee7e7df54caa5f6ec4c144e20d96b3e821d",
-   "variants": [
-    {
-     "name": "cap",
-     "build": {},
-     "build_args": [
-      "--draft-depth",
-      "7",
-      "--context",
-      "163840",
-      "--pool",
-      "163840",
-      "--memory-gib",
-      "34",
-      "--devices",
-      "radeon-r9700",
-      "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
-      "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
-     ]
-    }
-   ],
-   "steps": [
-    "adv:cap:killA,killB,killC,killD,killmix",
-    "adv:cap:cancel,burst",
-    "adv:cap:mixed,cancel"
-   ]
-  },
-  {
-   "name": "oom-cap2",
-   "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@096b9ee7e7df54caa5f6ec4c144e20d96b3e821d",
-   "variants": [
-    {
-     "name": "cap",
-     "build": {},
-     "build_args": [
-      "--draft-depth",
-      "7",
-      "--context",
-      "163840",
-      "--pool",
-      "163840",
-      "--memory-gib",
-      "34",
-      "--devices",
-      "radeon-r9700",
-      "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
-      "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
+     "name": "el",
+     "elastic": true,
+     "memory_bytes": 34000000000,
+     "serve_args": [
+      "--pool_backing=elastic"
      ]
     },
     {
-     "name": "uncap",
-     "build": {
-      "SPEC_PROPOSE_SPANS": "512"
-     },
-     "build_args": [
-      "--draft-depth",
-      "7",
-      "--context",
-      "163840",
-      "--pool",
-      "163840",
-      "--memory-gib",
-      "34",
-      "--devices",
-      "radeon-r9700",
-      "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
-      "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
+     "name": "elsm",
+     "elastic": true,
+     "memory_bytes": 33800000000,
+     "serve_args": [
+      "--pool_backing=elastic",
+      "--state_slab_bytes=8mib",
+      "--weight_slab_bytes=64mib"
      ]
     }
    ],
    "steps": [
-    "adv:cap:killD,cancel,killmix,cancel",
-    "adv:uncap:killD",
-    "adv:uncap:killB",
-    "adv:cap:cancel,killD,killmix"
+    "adv:el:killD,cancel,killmix",
+    "adv:elsm:killD,cancel,killmix",
+    "adv:el:mixed,cancel"
+   ]
+  },
+  {
+   "name": "wk-ctx",
+   "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@096b9ee7e7df54caa5f6ec4c144e20d96b3e821d",
+   "kit": "glimmer",
+   "variants": [
+    {
+     "name": "c128",
+     "context": 131072
+    },
+    {
+     "name": "c88",
+     "context": 90112
+    }
+   ],
+   "steps": [
+    "adv:c128:killD",
+    "adv:c128:cancel",
+    "adv:c88:killD,cancel,killmix",
+    "adv:c88:killB"
+   ]
+  },
+  {
+   "name": "other-Muse-Glimmer-30B",
+   "card": "loom-fun/ggml-org-Muse-Glimmer-30B-loom@0b30e4cf1b6c5ccdfd63403e5afcc73c2e6b3fe2",
+   "kit": null,
+   "variants": [
+    {
+     "name": "card"
+    }
+   ],
+   "steps": [
+    "adv:card:killD",
+    "adv:card:cancel",
+    "adv:card:burst"
+   ]
+  },
+  {
+   "name": "other-gemma-4-31B-it",
+   "card": "loom-fun/unsloth-gemma-4-31B-it-loom@de3b2df0f9d5e3ff9fa6a457406b2380c5bff2d2",
+   "kit": null,
+   "variants": [
+    {
+     "name": "card"
+    }
+   ],
+   "steps": [
+    "adv:card:killD",
+    "adv:card:cancel",
+    "adv:card:burst"
+   ]
+  },
+  {
+   "name": "other-Qwen3.8-27B-UD-Q4_K_XL",
+   "card": "loom-fun/unsloth-Qwen3.8-27B-UD-Q4_K_XL@3939c15012552dab1dcff16b67dfa67be1b11328",
+   "kit": null,
+   "variants": [
+    {
+     "name": "card"
+    }
+   ],
+   "steps": [
+    "adv:card:killD",
+    "adv:card:cancel",
+    "adv:card:burst"
    ]
   }
  ]
