@@ -47,7 +47,9 @@
    },
    "set": {
     "decode.attn.dsplit": true,
-    "decode.attn.dsplit.heads_per_wave": 2
+    "decode.attn.dsplit.heads_per_wave": 2,
+    "decode.attn.dsplit.sliding": true,
+    "decode.attn.dsplit.sliding_chunk": 128
    },
    "evidence": "Strix Halo decode_32k through the MMA tile in span mode, global layers only, three forms ABBA against the live card in one job: card 25.9, this form 36.5, with the sliding layers too 35.6, without span mode 34.6 tok/s (DevLab run 50931962878). The form with sliding layers passed the full gates, 16K/32K goldens included (run 50919115596)."
   },
