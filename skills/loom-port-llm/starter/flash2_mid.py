@@ -1,4 +1,4 @@
-"""Maskless, prefetching middle loop for the gfx11 whole-tile flash2 kernel (FLASH2_HOT, applied by gen_flash2.py after flash2_peel.py).
+"""Maskless, prefetching middle loop for the gfx11 whole-tile flash2 kernel (FLASH2_MID, applied by gen_flash2.py after flash2_peel.py).
 
 flash2_peel.py runs every key tile but the last in one loop whose block never takes the masked path, but still builds the causal and window
 masks of all 32 keys and selects with them twice. Only the first key tile of a far sliding-window tile holds keys below the window (the
@@ -146,7 +146,7 @@ def _hot(text, opts):
     b = re.sub(r"^\s*%(?:nb_\w+|need\d+|win_lo15|pos15_i32|pos0_i32|lane_col32m|iota16|zero16h) = [^\n]*\n", "", b, flags=re.M)
     # staging: every key is written, no branch
     s = re.search(r"^ *%key_valid0 = [^\n]*\n *%kvals0, %vvals0 = scf\.if %key_valid0 -> [^\n]*\{\n(?P<ld>(?:[^\n]*\n)*?) *scf\.yield %kh0, %vh0 : [^\n]*\n *\} else \{\n[^\n]*\n *\}\n", b, flags=re.M)
-    assert s, "flash2_hot: power-of-two staging of 32-key tiles expected"
+    assert s, "flash2_mid: power-of-two staging of 32-key tiles expected"
     ld = s.group("ld")
     margs, mtypes, pre, extra_yield = [], [], [], []
     if "p" not in opts:
@@ -193,7 +193,7 @@ def page_functions(kv_offset):
     stride = re.search(r"%record_stride = index\.constant (\d+) : offset", kv_offset).group(1)
     pb = re.search(r"%position_bytes = index\.constant (\d+) : offset", kv_offset).group(1)
     view = re.search(r"%map64 = view\.load %records\[(\d+)\] : view<(\d+)xi64>", kv_offset)
-    return f"""// The three steps of @{P}_kv_offset (flash2_hot.py): the row's page map, a position's page entry, a position's byte offset in a plane.
+    return f"""// The three steps of @{P}_kv_offset (flash2_mid.py): the row's page map, a position's page entry, a position's byte offset in a plane.
 func.def inline @{P}_kv_map(%origins: buffer, %row: index) -> (offset) {{
   %record_stride = index.constant {stride} : offset
   %bounded_row = index.assume %row [range(%row, 0, 2147483646)] : index

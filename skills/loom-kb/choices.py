@@ -584,6 +584,10 @@ CHOICE("prefill.attn.flash2_edge_zero", "bool", False, "FLASH2_EDGE_ZERO", doc="
 CHOICE("prefill.attn.flash2_peel", "bool", True, "FLASH2_PEEL", per_target=True, from_pr="#771",
        doc="The masked path only in the last key tile (flash2_peel.py). Per target: the gfx11 kernel and its gfx12 twin may differ "
        "(FLASH2_PEEL, FLASH2_PEEL__RDNA4).", **_FL)
+CHOICE("prefill.attn.flash2_mid", "str", "", "FLASH2_MID", from_pr="g15-prefill", devices=["rdna3"],
+       doc="gfx11 whole-tile kernel of gen_flash2.py with a power-of-two head group: option letters of flash2_mid.py's middle loop (b: window mask in "
+       "a branch of the first tile, no masks elsewhere; p: next tile's K/V loaded one tile ahead; s: V^T stage spread over the LDS banks; r: key "
+       "positions from constants; f: scheduling fences). Bit-exact. bfprs at head_dim 128 keeps two 16-wave workgroups per WGP. Empty: off.", **_FL)
 CHOICE("prefill.attn.flash2_entry", "str", None, "FLASH2_ENTRY", dynamic=True, experiment=True,
        doc="plain | bcast: the listed entry broadcast from lane 0 (default bcast when NF > 8).", **_FL)
 CHOICE("prefill.attn.flash2_swa_twin", "str", None, "FLASH2_SWA_TWIN", dynamic=True,

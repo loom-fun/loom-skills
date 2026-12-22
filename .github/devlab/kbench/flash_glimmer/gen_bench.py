@@ -3,7 +3,7 @@
 2 KV heads, output gate; gen_flash2.py) at one prefill chunk: k_fa8k / k_fa32k (global layer at the end of an 8k / 32k context), k_sw8k
 (sliding layer, 2048 window).
 
-usage: gen_bench.py ROOT OUTDIR [VARIANT ...]   VARIANT: base (bench.loom) or a FLASH2_HOT option string, `+nokv` (timing-only: no global
+usage: gen_bench.py ROOT OUTDIR [VARIANT ...]   VARIANT: base (bench.loom) or a FLASH2_MID option string, `+nokv` (timing-only: no global
 K/V loads) appended for an ablation. test.loom: every non-ablation variant against a float64 numpy reference (sharp scores, permuted page
 map): 2048 keys global, 4096 keys sliding (the window's edge), a 64-token context, two rows."""
 import importlib.util
@@ -21,7 +21,7 @@ _s = importlib.util.spec_from_file_location("flash_strix", os.path.join(HERE, ".
 S = importlib.util.module_from_spec(_s)
 _s.loader.exec_module(S)
 sys.path.insert(0, S.STARTER)
-import flash2_hot  # noqa: E402
+import flash2_mid  # noqa: E402
 S.CONFIG = os.path.join(ROOT, "fleet", "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom", "llm_config.json")
 S.CFG = json.load(open(S.CONFIG))
 S.QH, S.KVH, S.D = S.CFG["heads"], S.CFG["kv_heads"], S.CFG["head_dim"]
@@ -33,7 +33,7 @@ CASES = [("fa8k", 8192, 0), ("fa32k", 32768, 0), ("sw8k", 8192, 1)]
 
 def kernel(variant, name):
     opts, _, abl = variant.partition("+")
-    env = dict(os.environ, LLM_CONFIG=S.CONFIG, LOOM_RDNA4="0", FLASH2_OUT=os.path.join(OUT, f".fl_{name}.loom"), FLASH2_HOT="" if opts == "base" else opts)
+    env = dict(os.environ, LLM_CONFIG=S.CONFIG, LOOM_RDNA4="0", FLASH2_OUT=os.path.join(OUT, f".fl_{name}.loom"), FLASH2_MID="" if opts == "base" else opts)
     subprocess.run([sys.executable, os.path.join(S.STARTER, "gen_flash2.py")], check=True, env=env)
     t = open(env["FLASH2_OUT"]).read()
     os.remove(env["FLASH2_OUT"])
@@ -44,7 +44,7 @@ def kernel(variant, name):
     t = t.replace('export("g_attention_flash2") @g_attention_flash2(', f'export("{name}") @{name}(')
     kvo = S.kvo(name)
     if "p" in opts:
-        kvo += re.sub(r"@g_kv_(map|page_offset|page)\(", rf"@{name}_kvo_\1(", flash2_hot.page_functions(kvo.replace(f"@{name}_kvo(", "@g_kv_offset(")))
+        kvo += re.sub(r"@g_kv_(map|page_offset|page)\(", rf"@{name}_kvo_\1(", flash2_mid.page_functions(kvo.replace(f"@{name}_kvo(", "@g_kv_offset(")))
         t = re.sub(r"@g_kv_(map|page_offset|page)\(", rf"@{name}_kvo_\1(", t)
     return kvo + t.replace("@g_kv_offset(", f"@{name}_kvo(")
 

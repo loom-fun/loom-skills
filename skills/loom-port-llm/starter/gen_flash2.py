@@ -696,10 +696,10 @@ if R4:
 if os.environ.get("FLASH2_PEEL", "1") == "1" and not EDGE_ZERO and NF <= 8:   # the masked path only in the last key tile (flash2_peel.py)
     from flash2_peel import peel_last_tile
     text = peel_last_tile(text)
-    # FLASH2_HOT (choice prefill.attn.flash2_hot): a string of flash2_hot.py's options for the gfx11 whole-tile kernel
-    if os.environ.get("FLASH2_HOT", "") and not (R4 or ROLE) and TS == 1 and POW2 and KT == 32 and not CFG["kv_f32"]:
-        from flash2_hot import hot
-        text = hot(text, os.environ["FLASH2_HOT"])
+    # FLASH2_MID (choice prefill.attn.flash2_mid): a string of flash2_mid.py's options for the gfx11 whole-tile kernel
+    if os.environ.get("FLASH2_MID", "") and not (R4 or ROLE) and TS == 1 and POW2 and KT == 32 and not CFG["kv_f32"]:
+        from flash2_mid import hot
+        text = hot(text, os.environ["FLASH2_MID"])
 # The listed tile's first token is a loaded value, which the compiler takes as lane-dependent; broadcasting it from lane 0 keeps the
 # kernel as it was before the tile lists. Measured: head_dim 256 with 16 output fragments per wave (Bolt-E4B, unpeeled) +1-2 %;
 # the peeled kernels (head_dim 128, TS 1-2) +-0.5 %. FLASH2_ENTRY=bcast / plain forces either.

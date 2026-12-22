@@ -8771,6 +8771,10 @@ if __name__ == "__main__":
     program = penalty_wiring(program)
     parts.append(program)
     text = "\n".join(parts)
+    if "func.call @g_kv_map(" in text:   # FLASH2_MID's prefetch: the steps of @g_kv_offset as functions
+        import flash2_mid
+        _i = text.index("func.def inline @g_kv_offset(")
+        text = text[:_i] + flash2_mid.page_functions(text[_i:text.index("\n}\n", _i) + 3]) + "\n" + text[_i:]
     if "_attention_flash2_partial\")" in text:   # the blocks a run covers in part: their kernel after each launch
         text = re.sub(r"^( *)kernel\.launch @(\w+)_attention_flash2(_h\d+)?\[(.*)$",
                       r"\g<0>\n\1kernel.launch @\2_attention_flash2_partial\3[\4",
