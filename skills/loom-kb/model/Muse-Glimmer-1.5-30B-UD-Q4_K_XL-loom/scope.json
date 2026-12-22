@@ -142,6 +142,17 @@
     "decode.overlap_kv": true
    },
    "evidence": "Strix Halo, one stream, 8-row draft trees. The DFlash-2 drafter's attention over its 2048-key window in splits, against the build without it in one job, perf x3 interleaved (DevLab run 50977134128, on batch 2): decode 43.28 -> 43.53 tok/s, decode at 2K context 39.52 -> 41.00, acceptance the same on both rows. The k + v matvec beside q + gate: 44.14 -> 44.31 and 41.55 -> 41.71 in the same job, on a build with one more change under both (38.04 -> 38.13 on batch 1, run 50967919615)."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "draft.propose.tree.long": true
+   },
+   "evidence": "Strix Halo, one stream, trees past 8192 positions against chains there, on batch 2 with the split-K chunk fix (DevLab run 50979367839, one job, two passes per build interleaved): decode at 32K context 38.2, 38.3 -> 46.1, 46.1 tok/s, acceptance 0.370 -> 0.462. That row is one prompt; 12 prompts of 400 tokens after 16K and 32K documents gained 9.9 % on the R9700 with the same code, and were not timed against chains on Strix. Same job: kernel tests 120/120; those 12 replies at 1, 2, 3 and 4 streams against the undrafted build: no invalid text, 4, 3, 3 and 3 identical, the rest near-ties. Decode and decode at 2K context were not timed in that job."
   }
  ]
 }
