@@ -253,6 +253,26 @@ class Run:
                 [f.result() for f in (a, *fs)]
         self.rounds("killD", one, 25)
 
+    def plain(self, n, k):
+        """n requests at once, none cancelled; True when all were answered."""
+        with cf.ThreadPoolExecutor(n) as ex:
+            fs = [ex.submit(self.chat, f"plain{n}.{k}/{i}", self.page(i, (0, 700, 2500)[i % 3] or 60) if i % 2 else self.essay(i + k), (60, 200, 350)[i % 3]) for i in range(n)]
+            bad = [r["error"][:120] for r in (f.result() for f in fs) if "error" in r]
+        print(f"KILL plain {n} at once, round {k + 1}: {n - len(bad)} answered, {len(bad)} failed {bad[:1]}", flush=True)
+        return not bad
+
+    def five(self):
+        self.plain(4, 0) and self.plain(5, 0)
+
+    def nine(self):
+        self.plain(4, 0) and self.plain(9, 0)
+
+    def crowd(self):
+        for k in range(5):
+            for n in (5, 6, 7, 8, 9, 10, 11, 12):
+                if not self.plain(n, k):
+                    return
+
     def killmix(self):
         """Four workers, 240 requests of mixed sizes, a third of them cancelled at a random chunk."""
         R = random.Random(7)
