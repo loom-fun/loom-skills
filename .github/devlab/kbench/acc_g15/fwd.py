@@ -1,6 +1,6 @@
 """Layer-streamed CPU forward of Muse-Glimmer-1.5 UD-Q4_K_XL (exact dequantized weights, f32) with fake-quantized prefill GEMM operands:
 the KL each candidate GEMM number format costs. usage: fwd.py OUT.json variant..."""
-import sys, os, json, time, numpy as np, torch, mmap
+import re, sys, os, json, time, numpy as np, torch, mmap
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from tensors import T   # name -> (offset, ne, type)
 torch.set_num_threads(int(os.environ.get("NT","16"))); torch.set_grad_enabled(False)
@@ -44,7 +44,21 @@ def rope(x,pos):  # x [B,H,S,D], norm pairs (2i,2i+1)
     D=x.shape[-1]; f=500000.0**(-torch.arange(0,D,2).float()/D); an=pos[:,None].float()*f; c,s=an.cos(),an.sin()
     a,b=x[...,0::2],x[...,1::2]; return torch.stack([a*c-b*s,a*s+b*c],-1).flatten(-2)
 i_=[0]; CAL={}
+def dynq(x,a):
+    """a<b>d<S>: per 256-row tile and b-block, S extra int8 slots given greedily to the columns of largest amplitude; a<b>e<S>: one extra slot each for the S largest"""
+    b,mode,Sx=re.fullmatch(r"a(\d+)([de])(\d+)",a).groups(); b=int(b); Sx=int(Sx); K=x.shape[-1]; o=[]
+    for t in x.reshape(-1,K).split(256):
+        c=t.abs().amax(0).view(-1,b); mm=torch.ones_like(c)
+        if mode=="e": mm.scatter_(1,c.topk(Sx,-1).indices,2.)
+        else:
+            ar=torch.arange(c.shape[0])
+            for _ in range(Sx):
+                j=(c/mm).argmax(-1); mm[ar,j]+=1
+        m=mm.view(-1); s=((t/m).abs().reshape(t.shape[0],-1,b).amax(-1,keepdim=True)/127).clamp(min=1e-30)
+        o.append((torch.round(t.reshape(t.shape[0],-1,b)/s)*s).view_as(t))
+    return torch.cat(o).view_as(x)
 def slotq(x,a,key):
+    if re.fullmatch(r"a\d+[de]\d+",a): return dynq(x,a)
     b,Sx=map(int,a[1:].split("s")); inp={"g":"q","k":"q","v":"q","up":"gate"}.get(key[1],key[1])
     K=x.shape[-1]; k2=(key[0],inp,a)
     if k2 not in CAL:   # static slot table from the calibration texts (the first CALN rows of the batch, not scored)
@@ -54,7 +68,7 @@ def slotq(x,a,key):
         CAL[k2]=mm.view(-1)
     m=CAL[k2]; y=(x/m).reshape(*x.shape[:-1],-1,b); s=(y.abs().amax(-1,keepdim=True)/127).clamp(min=1e-30)
     return (torch.round(x.reshape(*x.shape[:-1],-1,b)/s)*s).view_as(x)
-CALN=1
+CALN=0
 def main():
     out=sys.argv[1]; vs=sys.argv[2:]; tok=torch.from_numpy(np.load(os.path.join(os.path.dirname(os.path.abspath(__file__)),"tokens.npy"))); 
     if os.environ.get("CH"): tok=tok[:int(os.environ["CH"])]
@@ -68,7 +82,7 @@ def main():
             d=dict(p.split(":") for p in v.split(",")); a,w=(d.get(nm) or d.get("*") or "x+x").split("+")
         else: a,w=v.split("+") if "+" in v else (v,"x")
         if w not in cache: cache[w]=W[w](wd)
-        xa=slotq(x,a,(i_[0],nm)) if 's' in a[1:] else A[a](x)
+        xa=slotq(x,a,(i_[0],nm)) if re.search('[sde]',a[1:]) else A[a](x)
         if v!="ref" and nm not in ("k","v","g","up"):
             k=(a,nm); er=(xa-x).pow(2).sum()/x.pow(2).sum(); snr.setdefault(k,[]).append(float(er))
         return xa@cache[w].T
