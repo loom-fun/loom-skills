@@ -1225,6 +1225,9 @@ print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
       llama_up || { res[$s]=ERROR; continue; }
       "$T" "$B/text_match.py" compare "$lurl" "$out/text_$p1.json" --tokenizer "$card/tokenizer.json" --thinking "$TH" | tee "$out/textmatch_$p1.log"
       res[$s]=$(grep TEXT_MATCH "$out/textmatch_$p1.log" | cut -c1-200);;
+    conc)   # conc:V:K,K...: K plain requests at once, then cancels beside an essay (.github/scripts/conc.py), V served as its card is
+      serve_alone "$p1" || { res[$s]=ERROR; continue; }
+      step "conc $p1 $p2"; "$T" .github/scripts/conc.py "$url" ${p2//,/ } 2>&1 | tee "$out/conc_$p1.log" | cut -c1-300; res[$s]=$(tail -1 "$out/conc_$p1.log");;
     consistency)
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       # as gates.sh runs it: --pkg and a llama.cpp reference (no drafting) to judge any divergence as a near-tie
