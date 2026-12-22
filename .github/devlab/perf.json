@@ -1,35 +1,14 @@
 {
- "_comment": "Penalized greedy replies of the staged release 4 and release 3 R9700 packages: repeats, drafted against undrafted, scored with llama.cpp applying the same penalties.",
- "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@25d627edbcee3c3255f638320a1f6b1a124836e1",
+ "_comment": "The restaged release 4 R9700 package (draft depth counter cleared at every new request): the same penalized request ten times per setting after different replies, drafted and undrafted.",
+ "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@759bd36388cdcd8d419103c9f19fe34ffd72f45f",
  "kit": "glimmer",
  "llamacpp": "b1414",
  "memory_bytes": 34000000000,
  "runner": "r9700",
  "jobs": [
   {
-   "name": "pen-r4",
-   "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@25d627edbcee3c3255f638320a1f6b1a124836e1",
-   "kit": "glimmer",
-   "variants": [
-    {
-     "name": "card"
-    },
-    {
-     "name": "nodraft",
-     "execution": {
-      "draft_depth": 0
-     }
-    }
-   ],
-   "steps": [
-    "adv:card:penrep,pentopics,replay",
-    "adv:nodraft:penrep,pentopics",
-    "penjudge:card:nodraft"
-   ]
-  },
-  {
-   "name": "pen-r3",
-   "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@1a0b524d783e47bdd71b1284c7a2dceb45f19cfb",
+   "name": "pen-r4b",
+   "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@759bd36388cdcd8d419103c9f19fe34ffd72f45f",
    "kit": "glimmer",
    "variants": [
     {
