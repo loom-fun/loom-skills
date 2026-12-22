@@ -112,7 +112,7 @@ def gemm(mode, prefix="g", kb=256, rf=2, cf=None, pad=16, meta="@g_k_metadata"):
     assert NT == 512 and kb in (128, 256)
     NB = 256 // kb                        # flushes per K step
     PX = 256 + pad
-    name = f"{prefix}_gemm_q4_k_{mode}_i8_m256_rdna4"
+    name = f"{prefix}_gemm_q4_k_{mode}_m256_i8k{kb}_rdna4"
     ws = ["w", "w2"][:NW]
     accs = [f"{wi}r{r}c{c}" for wi in range(NW) for r in range(RF) for c in range(CF)]
     L = []
@@ -381,3 +381,85 @@ def gemm(mode, prefix="g", kb=256, rf=2, cf=None, pad=16, meta="@g_k_metadata"):
             A(f"  vector.fragment.store<result> %v{r}{c}, %y_view[%wave_row{r}, %wcol0{c}] shape [%c16, %c16] : vector<8xf32>, view<256x{TN}xf32, %y_layout>")
     A("  kernel.return\n}\n")
     return "\n".join(L).replace("  %four = index.constant 4 : offset\n", "  %four = index.constant 4 : offset\n  %one_off = index.constant 1 : offset\n", 1)
+
+
+# ======================================================================================================================
+# Program pass
+# ======================================================================================================================
+import os, re
+
+_PROV = re.compile(r"^template\.def<@(\w+)> target\(@rdna4\) @\w+\(([^\n]*)\) \{\n(  kernel\.launch @g_gemm_q4_k_(store|swiglu)_m256(_cat\d|_f16o)?_rdna4\[([^\]]*)\]\(([^)]*)\) : [^\n]*)\n  template\.return\n\}\n", re.M)
+
+
+def parse_spec(spec):
+    """'swiglu:128,store_m256:256' ... -> {form: kb}; forms: swiglu, down (store with K = the FFN width), wide (K = hidden: q, gate, k, v), o (any other K)"""
+    out = {}
+    for p in filter(None, (s.strip() for s in spec.split(","))):
+        f, _, kb = p.partition(":")
+        assert f in ("swiglu", "down", "wide", "o"), p
+        out[f] = int(kb or 256)
+    return out
+
+
+def apply(text, spec, skip):
+    """The program text after dual_target: the gfx12 providers of the whole-256-row-epoch Q4_K GEMMs named in spec launch the quantizer and the
+    int8 GEMM. The codes go to @llm_advance's f32 FFN buffer %f, which no gfx12 GEMM epoch reads or writes once the swiglu output is f16
+    (GEMM_F16O=swiglu is required). skip: gen_gemm's padding-tile wrapper (GEMM_SKIP_PADDING)."""
+    import gen_gemm as G
+    import gen_gemm_rdna4 as R
+    forms = parse_spec(spec)
+    kernels, n = {}, 0
+
+    def add(mode, kb, variant):
+        """the quantizer and the GEMM kernel of this form; returns their names"""
+        nm = f"g_gemm_q4_k_{mode}_m256" + (f"_i8k{kb}_f16o" if variant == "_f16o" else f"{variant}_i8k{kb}") + "_rdna4"
+        if nm not in kernels:
+            t = skip(gemm(mode, kb=kb))
+            if variant == "_f16o":
+                t = R.f16out(t)
+            elif variant:
+                t = G.catn(t, int(variant[4:]))
+            assert f'export("{nm}") @{nm}(' in t, nm
+            kernels[nm] = t
+            kernels.setdefault(f"g_quant_i8_{kb}", quant_kernel(kb=kb))
+        return nm, f"g_quant_i8_{kb}"
+    # the operand a store group is first applied to names its form; a group is eligible when every program that applies it has the f32 FFN buffer %f
+    form_of, no_f = {}, set()
+    for prog in re.split(r"(?m)^(?=command\.def |template\.def|func\.def )", text):
+        has_f = re.search(r"^\s*%f = buffer\.alloca<global>", prog, re.M) is not None
+        for m in re.finditer(r"template\.apply<@(\w+)>\((?:[^,()]*, ){5}(%\w+), ", prog):
+            form_of.setdefault(m.group(1), {"%f16": "down", "%h16": "wide", "%o16": "o"}.get(m.group(2)))
+            if not has_f:
+                no_f.add(m.group(1))
+    out, pos = [], 0
+    scratch = set()
+    for m in _PROV.finditer(text):
+        grp, sig, _, mode, var, grid, args = m.groups()
+        var = var or ""
+        a = [x.strip() for x in args.split(",")]
+        if mode == "swiglu":
+            if "swiglu" not in forms or var != "_f16o":
+                continue
+            kb, xq = forms["swiglu"], "%p7"      # the group's f32 output argument: unused by the f16-output launch
+        else:
+            form = form_of.get(grp)
+            if form not in forms or grp in no_f:
+                continue
+            kb, xq = forms[form], "%i8s"
+            scratch.add(grp)
+        k, q = add(mode, kb, var)
+        x, s = a[3], a[4]
+        body = (f"  kernel.launch @{q}[{a[0]}, {a[1]}]({a[0]}, {a[1]}, {x}, {s}, {xq}) : [index, index](index, index, buffer, buffer, buffer)\n" +
+                m.group(3).replace(f"@g_gemm_q4_k_{mode}_m256{var}_rdna4[", f"@{k}[", 1).replace(f"({args})", "(" + ", ".join(a[:3] + [xq] + a[4:]) + ")", 1) + "\n  template.return\n}\n")
+        out += [text[pos:m.start()], m.group(0)[:m.group(0).index(" {\n") + 3], body]
+        pos = m.end()
+        n += 1
+    text = "".join(out) + text[pos:]
+    for g in scratch:   # the store groups get the scratch buffer as a last argument
+        text = re.sub(rf"^(template\.decl @{g}\([^\n]*)\)$", r"\1, %i8s: buffer)", text, flags=re.M)
+        text = re.sub(rf"^(template\.def<@{g}> [^\n]*)\) \{{$", r"\1, %i8s: buffer) {", text, flags=re.M)
+        text = re.sub(rf"^(\s*template\.apply<@{g}>\([^()]*)\) : \(([^\n]*)\)$", r"\1, %f) : (\2, buffer)", text, flags=re.M)
+    if not n:
+        raise SystemExit(f"gen_gemm_i8: no group matched {spec}")
+    first = re.search(r"^template\.decl ", text, re.M).start()
+    return text[:first] + "".join(t.rstrip("\n") + "\n\n" for t in kernels.values()) + text[first:], n

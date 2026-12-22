@@ -71,7 +71,7 @@ def rename(t, old, new):
 
 
 def i8(mode, kn, **o):
-    return rename(I.gemm(mode, **o), f"g_gemm_q4_k_{mode}_i8_m256_rdna4", kn)
+    return rename(I.gemm(mode, **o), f"g_gemm_q4_k_{mode}_m256_i8k{o.get('kb', 256)}_rdna4", kn)
 
 
 def bench(d, v):
