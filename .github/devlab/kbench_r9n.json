@@ -1,0 +1,41 @@
+{
+ "repeats": 3,
+ "suites": [
+  {
+   "suite": "gemm_r9n",
+   "runner": "r9700",
+   "dir": "gemm_r9n",
+   "gen": "gemm_r9n/gen_bench.py",
+   "gen_variants": [
+    "base",
+    "n",
+    "nearly",
+    "nodq",
+    "noa",
+    "nob",
+    "nomma",
+    "nobar"
+   ],
+   "files": [
+    "bench.loom",
+    "bench_n.loom",
+    "bench_nearly.loom",
+    "bench_nodq.loom",
+    "bench_noa.loom",
+    "bench_nob.loom",
+    "bench_nomma.loom",
+    "bench_nobar.loom"
+   ],
+   "tests": [
+    "test.loom"
+   ],
+   "config": [],
+   "args": [
+    "--measure=dispatch_complete",
+    "--batch-size=8",
+    "--profile-final-batch=true"
+   ],
+   "repeats": 3
+  }
+ ]
+}
