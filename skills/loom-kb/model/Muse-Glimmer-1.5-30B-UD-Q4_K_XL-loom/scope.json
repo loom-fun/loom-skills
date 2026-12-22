@@ -50,6 +50,18 @@
     "decode.attn.dsplit.heads_per_wave": 2
    },
    "evidence": "Strix Halo decode_32k through the MMA tile in span mode, global layers only, three forms ABBA against the live card in one job: card 25.9, this form 36.5, with the sliding layers too 35.6, without span mode 34.6 tok/s (DevLab run 50931962878). The form with sliding layers passed the full gates, 16K/32K goldens included (run 50919115596)."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "decode.mv.wide_q8": true,
+    "draft.warm.mm_from": 9
+   },
+   "evidence": "Strix Halo, the DFlash-2 drafter's 33280-wide feature projection as two int8 K-slice matvecs and the catch-up on matvecs up to 8 tokens: decode 35.83 -> 36.86 tok/s, decode at 2K context (prompts 1-2) 35.74/35.71 -> 36.55/36.53, acceptance and prefill unchanged (DevLab run 50931157745, perf x3 interleaved with the live card); 4 streams 56.2 vs 54.9/55.1 (run 50922905148); kernel tests 82/82, same text, full gates PASS (run 50931160724). Only together: draft.warm.mm_from 9 alone is +0.9 % ms per verify step (the f32 mv_wide)."
   }
  ]
 }
