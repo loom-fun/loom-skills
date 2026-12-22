@@ -1,6 +1,6 @@
 --- a/chat_probe.py
 +++ b/chat_probe.py
-@@ -1156,5 +1156,207 @@
+@@ -1216,5 +1216,460 @@
          json.dump(chat, open(sys.argv[2], "w"), indent=1, ensure_ascii=False)
  
  
@@ -207,11 +207,264 @@
 +    return results
 +
 +
++# ---- Muse Glimmer 1.5 ATEM channel format (call_format "atem15") ---------------------------
++# Template: chat_template.jinja of meta-models/Muse-Glimmer-1.5-30B. Differences from "atem": a fixed preamble
++# that the first system/developer message is merged into, the request's reasoning_effort printed as a number
++# (chat.reasoning_instructions), a recipient list with "commentary", schemas with "additionalProperties": false,
++# content written before tool calls addressed to=commentary, and "<|" escaped in caller text.
++# Not modeled (the template supports them, OpenAI clients do not send them): namespace and deferred tools,
++# message "recipient"/"end_turn"/"timestamp" fields, response_format, image/video parts (text parts only, as "atem").
++# Same deliberate deviation as "atem": no "Current date" line.
++A15_PREAMBLE = "You are an open source large language model trained by Meta Superintelligence Labs\n\nKnowledge cutoff: 2026-02-28."
++A15_EFFORTS = {"low": 8, "medium": 32, "high": 256, "xhigh": 512}
++A15_TOOL_HEAD = ("In this environment you have access to a set of tools you can use to answer the user's question.\n\n"
++                 'You can invoke a function by writing a "<atem:function_calls>" block like the following:\n'
++                 '<atem:function_calls>\n<atem:invoke name="$FUNCTION_NAME">\n<atem:parameter name="$PARAMETER_NAME">$PARAMETER_VALUE</atem:parameter>\n...\n</atem:invoke>\n</atem:function_calls>\n\n'
++                 "String and scalar parameters should be specified as is, while lists and objects should use JSON format. Note that spaces for string values are not stripped. The output is not expected to be valid XML and is parsed with regular expressions.\n"
++                 "Here are the functions available in JSONSchema format:\n// Tool metadata\n" + '{"name": "", "description": ""}\n// Function schemas')
++A15_TOOL_TAIL = ("\n\nHere are examples of how to call functions in the tool set. To make parallel tool calls, emit each call as its own message (one tool call per message) in consecutive messages, as shown below:\n"
++                 "(If the tool namespace is not specified, invoke the function directly as `example_function_name_1` rather than `example_tool_name_1.example_function_name_1`)\n\n"
++                 "to=example_tool_name_1.example_function_name_1\n\n"
++                 '<atem:function_calls>\n<atem:invoke name="example_tool_name_1.example_function_name_1">\n'
++                 '<atem:parameter name="example_parameter_1">value_1</atem:parameter>\n'
++                 "</atem:invoke>\n</atem:function_calls>\n\n"
++                 "to=example_tool_name_2.example_function_name_2\n\n"
++                 '<atem:function_calls>\n<atem:invoke name="example_tool_name_2.example_function_name_2">\n'
++                 '<atem:parameter name="example_parameter_2">This is the value for the second parameter\nthat can span\n"multiple" lines\n</atem:parameter>\n'
++                 '<atem:parameter name="example_parameter_3">value_3</atem:parameter>\n'
++                 "</atem:invoke>\n</atem:function_calls>\n\n"
++                 "Tool Use Constraints:\n"
++                 "You can only invoke one tool call in a single message. To invoke multiple tools in parallel, emit them across separate messages in the same assistant turn, one per message.")
++A15_RECIPIENTS_HEAD = ('Use the appropriate recipient for each message:\n\n'
++                       '- "self": private reasoning and tool planning.\n'
++                       '- "commentary": user-visible intermediate updates while the assistant will continue working, including messages sent to the user before or between tool calls.\n')
++A15_RECIPIENTS_TOOL = '- "tool" or "[tool name]": the name of the tool to call.\n'
++A15_RECIPIENTS_USER = ("- \"user\": messages that end the assistant turn, such as a completed response or clarification question that waits for the user's reply; do not use for pre-tool updates or partial responses.\n"
++                       "\n# Valid recipients: ")
++
++
++def a15_esc(s):
++    return str(s).replace("<|", "< |").replace("<image>", "< image>").replace("<video>", "< video>")
++
++
++def a15_header(s):
++    return a15_esc(s).replace("\r", " ").replace("\n", " ")
++
++
++def a15_attr(s):
++    return a15_header(s).replace("&", "&amp;").replace('"', "&quot;").replace("'", "&#39;").replace("<", "&lt;").replace(">", "&gt;")
++
++
++def _a15_content(c):
++    return a15_esc(_atem_content(c))
++
++
++def _a15_fn_line(fn):
++    p = fn.get("parameters") or {}
++    if isinstance(p, dict) and not p:
++        p = '{"type": "object", "properties": {}, "additionalProperties": false}'
++    elif isinstance(p, dict) and "additionalProperties" not in p:
++        p = json.dumps(p, ensure_ascii=False)[:-1] + ', "additionalProperties": false}'
++    else:
++        p = json.dumps(p, ensure_ascii=False)
++    return ('\n{"name": ' + a15_esc(json.dumps(fn["name"], ensure_ascii=False)) + ', "description": '
++            + a15_esc(json.dumps(fn.get("description") or "", ensure_ascii=False)) + ', "parameters": ' + a15_esc(p) + "}")
++
++
++def a15_system(instructions, tools, effort):
++    parts = [A15_PREAMBLE]
++    if instructions:
++        parts.append(instructions)
++    if tools:
++        parts.append(A15_TOOL_HEAD + "".join(_a15_fn_line(t.get("function", t)) for t in tools) + A15_TOOL_TAIL)
++    if "reasoning strength:" not in instructions.lower():
++        parts.append(f"Reasoning strength: {A15_EFFORTS.get(effort, 512)}.")
++    rec = ['"self"', '"commentary"']
++    text = A15_RECIPIENTS_HEAD
++    if tools:
++        rec.append('"[func_name] (e.g., ' + a15_header(tools[0].get("function", tools[0])["name"]) + ')"')
++        text += A15_RECIPIENTS_TOOL
++    parts.append(text + A15_RECIPIENTS_USER + ", ".join(rec + ['"user"']) + ".")
++    return "<|start|>system<|message|>" + "\n\n".join(parts) + "<|eot|>"
++
++
++def _a15_value(v):
++    if isinstance(v, bool):
++        return "true" if v else "false"
++    if v is None:
++        return "null"
++    if isinstance(v, (dict, list)):
++        return a15_esc(json.dumps(v, ensure_ascii=False))
++    return a15_esc(v)
++
++
++def a15_call(name, args):
++    args = json.loads(args) if isinstance(args, str) else args
++    return ('<atem:function_calls>\n<atem:invoke name="' + a15_attr(name) + '">\n'
++            + "".join('<atem:parameter name="' + a15_attr(k) + '">' + _a15_value(v) + "</atem:parameter>\n" for k, v in args.items())
++            + "</atem:invoke>\n</atem:function_calls>")
++
++
++def a15_render_calls(tool_calls):
++    return "".join(("<|eom|>" if j else "") + "<|start|>assistant to=" + a15_header(c["function"]["name"]) + "<|message|>"
++                   + a15_call(c["function"]["name"], c["function"]["arguments"]) for j, c in enumerate(tool_calls))
++
++
++def a15_effort_name(s):
++    return s.replace("Reasoning effort", "Reasoning strength").replace("Reasoning Effort", "Reasoning Strength") \
++            .replace("reasoning effort", "reasoning strength").replace("REASONING EFFORT", "REASONING STRENGTH")
++
++
++def atem15_simulate(chat, messages, tools=None, gen=False, enable_thinking=None, reasoning_effort=None):
++    out = chat.get("bos", "")
++    instructions, rest = "", messages
++    if messages and messages[0]["role"] in ("system", "developer"):
++        instructions, rest = a15_effort_name(_a15_content(messages[0].get("content"))), messages[1:]
++    out += a15_system(instructions, tools, reasoning_effort or "xhigh")
++    for i, m in enumerate(rest):
++        role = m["role"]
++        nxt = rest[i + 1]["role"] if i + 1 < len(rest) else None
++        if role in ("system", "developer"):
++            out += "<|start|>" + role + "<|message|>" + _a15_content(m.get("content")) + "<|eot|>"
++        elif role == "user":
++            out += "<|start|>user<|message|>" + _a15_content(m.get("content")) + "<|eot|>"
++        elif role == "tool":
++            name = m.get("name")
++            if not name:
++                tcid = m.get("tool_call_id")
++                name = tcid or ""
++                for o in messages:
++                    for tc in o.get("tool_calls") or []:
++                        if tcid is not None and tc.get("id") == tcid:
++                            name = tc["function"]["name"]
++            out += ("<|start|>tool " + a15_header(name) + '<|message|><tool_output name="' + a15_attr(name) + '">\n'
++                    + _a15_content(m.get("content")) + "\n</tool_output><|eot|>")
++        elif role == "assistant":
++            reasoning = m.get("reasoning_content") or m.get("reasoning")
++            if reasoning:
++                out += "<|start|>assistant to=self<|message|>" + a15_esc(reasoning) + "<|eom|>"
++            body = _a15_content(m.get("content"))
++            calls = m.get("tool_calls") or []
++            if calls:
++                if body:
++                    out += "<|start|>assistant to=commentary<|message|>" + body + "<|eom|>"
++                out += a15_render_calls(calls) + ("<|eom|>" if nxt == "assistant" else "<|eot|>")
++            elif body or not reasoning:
++                out += "<|start|>assistant to=user<|message|>" + body + "<|eot|>"
++    if gen:
++        out += ATEM_GENERATION
++    return out
++
++
++def a15_raw_from_chat(chat, message, finished, thinking=None, prompt=None):
++    """As raw_from_chat for "atem"; content written before tool calls is the to=commentary message."""
++    reasoning = message.get("reasoning_content")
++    content = message.get("content") or ""
++    calls = a15_render_calls(message.get("tool_calls") or [])
++    if calls and content:
++        calls = "<|start|>assistant to=commentary<|message|>" + content + "<|eom|>" + calls
++    if reasoning is None:
++        return calls[len(ATEM_GENERATION):] if calls else " to=user<|message|>" + content
++    text = " to=self<|message|>" + reasoning
++    if calls:
++        return text + "<|eom|>" + calls
++    if content or finished:
++        text += "<|start|>assistant to=user<|message|>" + content
++    return text
++
++
++_atem_raw_from_chat, _atem_raw_alternatives = raw_from_chat, raw_alternatives
++_atem_simulate, _atem_render_calls, _atem_verify = simulate, render_calls, verify
++
++
++def raw_from_chat(chat, message, finished, thinking=None, prompt=None):  # noqa: F811
++    if chat.get("call_format") == "atem15":
++        return a15_raw_from_chat(chat, message, finished, thinking, prompt)
++    return _atem_raw_from_chat(chat, message, finished, thinking, prompt)
++
++
++def raw_alternatives(chat, message, finished, thinking=None, prompt=None):  # noqa: F811
++    if chat.get("call_format") != "atem15":
++        return _atem_raw_alternatives(chat, message, finished, thinking, prompt)
++    raw = a15_raw_from_chat(chat, message, finished, thinking, prompt)
++    alt = raw.replace("<|start|>assistant to=user<|message|>", "<|eom|><|start|>assistant to=user<|message|>", 1)
++    return [raw] + ([alt] if alt != raw else [])
++
++
++def simulate(chat, messages, tools=None, gen=False, enable_thinking=None, reasoning_effort=None):  # noqa: F811
++    if chat.get("call_format") == "atem15":
++        return atem15_simulate(chat, messages, tools, gen, enable_thinking, reasoning_effort)
++    return _atem_simulate(chat, messages, tools, gen, enable_thinking)
++
++
++def render_calls(chat, tool_calls):  # noqa: F811
++    if chat.get("call_format") == "atem15":
++        return a15_render_calls(tool_calls)
++    return _atem_render_calls(chat, tool_calls)
++
++
++ATEM15_CONVERSATIONS = [
++    ("developer message + escaping", [{"role": "developer", "content": "Mind <|eot|> and <image>."},
++                                      {"role": "user", "content": "a<|start|>b <video>"},
++                                      {"role": "assistant", "content": "x<|y", "reasoning_content": "r<|s"},
++                                      {"role": "system", "content": "Later system."}, {"role": "user", "content": "Again"}], None),
++    ("reasoning only turn", [{"role": "user", "content": "One"}, {"role": "assistant", "content": "", "reasoning_content": "Hm."},
++                             {"role": "user", "content": "Two"}], None),
++    ("system sets reasoning strength", [{"role": "system", "content": "Reasoning effort: 8."}, {"role": "user", "content": "Hi"}], TOOLS),
++    ("empty and open parameters", [{"role": "user", "content": "x"}], [
++        {"type": "function", "function": {"name": "now", "description": "Time."}},
++        {"type": "function", "function": {"name": "free", "parameters": {"type": "object", "properties": {}, "additionalProperties": True}}},
++        TOOLS[0]]),
++]
++
++
++def verify(template_text, chat, bos="", eos=""):  # noqa: F811
++    if chat.get("call_format") != "atem15":
++        return _atem_verify(template_text, chat, bos, eos)
++    T = Template(template_text, bos, eos)
++    T.t.environment.globals.pop("strftime_now", None)   # no "Current date" line (deliberate)
++    results = []
++    for name, msgs, tools in CONVERSATIONS + ATEM_CONVERSATIONS + ATEM15_CONVERSATIONS:
++        for effort in (None, "low", "medium", "high"):
++            label = name + (f" (reasoning_effort={effort})" if effort else "")
++            try:
++                tm = [dict(m, tool_calls=[dict(tc, function=dict(tc["function"], arguments=json.loads(tc["function"]["arguments"])
++                       if isinstance(tc["function"]["arguments"], str) else tc["function"]["arguments"])) for tc in m["tool_calls"]])
++                      if m.get("tool_calls") else m for m in msgs]
++                ref = T.render(tm, tools=tools, gen=True, **({"reasoning_effort": effort} if effort else {}))
++            except ProbeError as e:
++                results.append((label, None, f"template refuses: {e}"))
++                continue
++            got = simulate(chat, msgs, tools, gen=True, reasoning_effort=effort)
++            if got == ref:
++                results.append((label, True, "exact"))
++            else:
++                k = next((i for i, (a, b) in enumerate(zip(got, ref)) if a != b), min(len(got), len(ref)))
++                results.append((label, False, f"differs at byte {k}: loom {got[max(0, k - 40):k + 60]!r} vs template {ref[max(0, k - 40):k + 60]!r}"))
++    return results
++
++
++_atem_compare = compare
++
++
++def compare(T, chat, label, msgs, tools, kw):  # noqa: F811
++    """atem15: the gates' template check (bench_common.template_compare, TEMPLATE_DATELESS) drops "Current date: X.\n";
++    in the 1.5 layout the date is a "\n\n"-separated part, so one more newline of it is left to drop."""
++    if chat.get("call_format") != "atem15":
++        return _atem_compare(T, chat, label, msgs, tools, kw)
++    cutoff = A15_PREAMBLE.rsplit("\n\n", 1)[1]
++
++    class Dateless:
++        def render(self, *args, **kwargs):
++            return T.render(*args, **kwargs).replace(cutoff + "\n\n\n", cutoff + "\n\n", 1)
++    return _atem_compare(Dateless(), chat, label, msgs, tools, kw)
++
++
 +if __name__ == "__main__":  # last: main() must see the ATEM overrides above
      main()
 --- a/make_kernel_tests.py
 +++ b/make_kernel_tests.py
-@@ -248,6 +248,29 @@
+@@ -255,6 +255,29 @@
          kern = f"g_mv_{fmt}_k{K}" + ("_t4" if tg == 4 else "")
          _R = pick_r(n, K, tg)   # the variant the model launches (gen_llm uses the same rule)
          if _R != 16: kern += f"_r{_R}"

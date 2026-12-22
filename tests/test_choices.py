@@ -96,7 +96,7 @@ class Inventory(unittest.TestCase):
         """The registry's legacy value is what the generators do when the variable is unset."""
         bad = []
         for c in choices.CHOICES.values():
-            if c.execution:
+            if c.execution or c.bench:
                 continue   # no generator reads it
             lits = [d for (p, ln, kind, d) in self.scan[c.env] if kind in ("get", "set") and not p.endswith(".patch")]
             strs = {d for d in lits if isinstance(d, str) and d not in ("<expr>", "<helper>")}
