@@ -1,58 +1,14 @@
 {
- "_comment": "Muse-Glimmer-1.5 batch 1, the combined build against the live cards on both GPUs: speed rows and kernel tests. The full gates follow on the build that will be published.",
+ "_comment": "ktfix: the two Strix kernel-test failures of batch 1: kernel tests of the fixed build, repeats of them, decode at 32K context against the live card.",
  "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@4fb8547677b987ab43a8055fdb5466f178dbde4a",
  "kit": "glimmer",
  "llamacpp": "b1414",
- "runner": "r9700",
+ "runner": "strix",
  "memory_bytes": 34000000000,
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
  "jobs": [
   {
-   "name": "b1-r9700",
-   "prompts_2k": 2,
-   "variants": [
-    {
-     "name": "card"
-    },
-    {
-     "name": "new",
-     "build": {},
-     "build_args": [
-      "--draft-depth",
-      "7",
-      "--context",
-      "163840",
-      "--pool",
-      "163840",
-      "--memory-gib",
-      "34",
-      "--devices",
-      "radeon-r9700",
-      "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
-      "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
-     ]
-    }
-   ],
-   "steps": [
-    "ktest:new",
-    "perf:card:1",
-    "perf:new:1",
-    "perf:new:1",
-    "perf:card:1",
-    "perf:card:1:long",
-    "perf:new:1:long",
-    "perf:new:1:long",
-    "perf:card:1:long",
-    "c4:card",
-    "c4:new",
-    "c4:new",
-    "c4:card"
-   ]
-  },
-  {
-   "name": "b1-strix",
+   "name": "ktfix-ab",
    "prompts_2k": 2,
    "runner": "strix",
    "memory_bytes": 65000000000,
@@ -80,22 +36,155 @@
       "--slug",
       "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
      ]
+    },
+    {
+     "name": "glob",
+     "build": {
+      "ATTN_DSPLIT_SWA": "0"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
     }
    ],
    "steps": [
     "ktest:new",
-    "perf:card:1",
-    "perf:new:1",
-    "perf:new:1",
-    "perf:card:1",
     "perf:card:1:long",
     "perf:new:1:long",
+    "perf:glob:1:long",
+    "perf:glob:1:long",
     "perf:new:1:long",
-    "perf:card:1:long",
-    "c4:card",
-    "c4:new",
-    "c4:new",
-    "c4:card"
+    "perf:card:1:long"
+   ]
+  },
+  {
+   "name": "ktfix-gates",
+   "prompts_2k": 2,
+   "runner": "strix",
+   "memory_bytes": 65000000000,
+   "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@fecadaf84dc29a62a463deec21772c6461be8551",
+   "variants": [
+    {
+     "name": "new",
+     "build": {},
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
+    }
+   ],
+   "steps": [
+    "ktest:new",
+    "gates:new:fast"
+   ]
+  },
+  {
+   "name": "ktfix-stress1",
+   "prompts_2k": 2,
+   "runner": "strix",
+   "memory_bytes": 65000000000,
+   "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@fecadaf84dc29a62a463deec21772c6461be8551",
+   "variants": [
+    {
+     "name": "swa256",
+     "build": {
+      "ATTN_DSPLIT_SWA_C": "256"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
+    }
+   ],
+   "steps": [
+    "ktest:swa256",
+    "ktest:swa256",
+    "ktest:swa256",
+    "ktest:swa256",
+    "ktest:swa256",
+    "ktest:swa256",
+    "ktest:swa256",
+    "ktest:swa256",
+    "ktest:swa256",
+    "ktest:swa256"
+   ]
+  },
+  {
+   "name": "ktfix-stress2",
+   "prompts_2k": 2,
+   "runner": "strix",
+   "memory_bytes": 65000000000,
+   "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@fecadaf84dc29a62a463deec21772c6461be8551",
+   "variants": [
+    {
+     "name": "new",
+     "build": {},
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
+    }
+   ],
+   "steps": [
+    "ktest:new",
+    "ktest:new",
+    "ktest:new",
+    "ktest:new",
+    "ktest:new",
+    "ktest:new",
+    "ktest:new",
+    "ktest:new",
+    "ktest:new",
+    "ktest:new"
    ]
   }
  ]
