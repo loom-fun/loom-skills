@@ -1168,12 +1168,15 @@ CHOICE("draft.gate.occ_depth", "int", 0, "SPEC_OCC_DEPTH", kernels=["g_dfl_prepa
            "next span's slots and 4-stream output was garbage). 0: anchors only.")
 CHOICE("draft.depth.adaptive_low", "int", 0, "SPEC_ADAPT_LOW", kernels=[], rows=ROWS_DECODE,
        doc="Adaptive draft depth of a single DFlash stream (draft/build_draft.py ADAPT_STATE): L drafts (L + 1 a power of two, below the "
-           "package's draft_depth) until an epoch publishes draft.depth.adaptive_up tokens, then draft_depth drafts while epochs keep publishing "
-           "that many. Text the drafter predicts runs deep, other text keeps the shallow step's cost; the output does not depend on it. Control "
+           "package's draft_depth) until draft.depth.adaptive_run epochs in a row publish draft.depth.adaptive_up tokens, then draft_depth while they "
+           "keep doing so. Text the drafter predicts runs deep, other text keeps the shallow step's cost; the output does not depend on it. Control "
            "glue only (prepare.loom, control.loom). 0: every epoch drafts draft_depth tokens.")
 CHOICE("draft.depth.adaptive_up", "int", None, "SPEC_ADAPT_UP", kernels=[], rows=ROWS_DECODE,
        doc="With draft.depth.adaptive_low L: the published tokens of an epoch from which the next one drafts deep (default L + 1: every "
            "shallow draft accepted).")
+CHOICE("draft.depth.adaptive_run", "int", None, "SPEC_ADAPT_RUN", kernels=[], rows=ROWS_DECODE,
+       doc="With draft.depth.adaptive_low: how many such epochs in a row start the deep depth (default 2: one fully accepted step in prose "
+           "rarely starts predictable text).")
 CHOICE("draft.propose.max_spans", "int", None, "SPEC_PROPOSE_SPANS", kernels=[], rows=ROWS_STREAMS,
        doc="Largest proposal cohort in spans, a power of two (draft/build_draft.py propose_spans). A proposal stage's scratch holds one "
            "full-vocabulary logits row per draft, so uncapped cohorts reserve gigabytes of device memory with a large vocabulary; spans past "
