@@ -22,7 +22,7 @@ skipped when the prompt is near-deterministic for the model (it is for this one)
 
 Cost note: llama.cpp decodes this model at ~9 tok/s, so the gates are slow.
 
-**Muse-Glimmer-1.5** (`ggml-org/Muse-Glimmer-1.5-30B-GGUF`): same geometry; its template differs, so after
+**Muse-Glimmer-1.5** (`unsloth/Muse-Glimmer-1.5-30B-GGUF`, the card's GGUF): same geometry; its template differs, so after
 `apply_example.sh glimmer KIT CFG` (which merges 1.0's reviewed chat block) replace `cfg.json["chat"]` with the
 atem15 block: `call_format: "atem15"`, `reasoning_instructions` `{"low": "Reasoning strength: 8.", "medium": "... 32.",
 "high": "... 256.", "xhigh": "... 512."}`, `reasoning_effort_default: "xhigh"`, `reasoning_separator: ""`,
