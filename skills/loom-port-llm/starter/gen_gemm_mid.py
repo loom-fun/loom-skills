@@ -375,7 +375,9 @@ def shape(mode, K, N, M, gfx):
 
 from gen_gemm_rdna4 import enabled as _rdna4  # noqa: E402
 TARGETS = (("gfx11", ""),) + ((("gfx12", "_rdna4"),) if _rdna4() else ())
-_L = re.compile(r"^( *)kernel\.launch @g_gemm_q4_k_(store|swiglu)\[%tp, (%\w+)\]\(%tp, (%\w+), (%\w+), (.*)$", re.M)
+# a launch of the 64-row kernel, alone or (choice prefill.gemm.f16o_swiglu, f16o_fuse.py) in a dual-group with the row scale of its result
+_L = re.compile(r"^(?P<grp>( *)// dual-group: rdna4 [^\n]*\n)?(?P<ind> *)kernel\.launch @g_gemm_q4_k_(?P<mode>store|swiglu)\[%tp, (?P<nv>%\w+)\]"
+                r"\(%tp, (?P<kv>%\w+), (?P<nv2>%\w+), (?P<rest>.*)$(?(grp)\n(?P<rs>[^\n]*)\n *// dual-group: end$)", re.M)
 
 
 def fuse(text, H=0, V=0):
@@ -390,7 +392,8 @@ def fuse(text, H=0, V=0):
 
         def sub(m):
             nonlocal n
-            ind, mode, nv, kv, nv2, rest = m.groups()
+            ind, mode, nv, kv, nv2, rest, rs = (m.group(k) for k in ("ind", "mode", "nv", "kv", "nv2", "rest", "rs"))
+            rs = f"\n{rs}" if rs else ""
             K, N = con.get(kv), con.get(nv)
             if nv != nv2 or not K or not N or K % 256 or N % 32 or K < 512:
                 return m.group(0)
@@ -404,8 +407,8 @@ def fuse(text, H=0, V=0):
             i2, i4 = ind + "  ", ind + "    "
             return (f"{ind}%mid16_{n}_c = index.constant 16 : index\n{ind}%mid32_{n}_c = index.constant 32 : index\n"
                     f"{ind}%mid16_{n} = index.cmp ule, %t, %mid16_{n}_c : index\n{ind}%mid32_{n} = index.cmp ule, %t, %mid32_{n}_c : index\n"
-                    f"{ind}scf.if %mid16_{n} {{\n{i2}kernel.launch @{base}_m16{tail}\n{ind}}} else {{\n"
-                    f"{i2}scf.if %mid32_{n} {{\n{i4}kernel.launch @{base}_m32{tail}\n{i2}}} else {{\n{i4}{m.group(0).strip()}\n{i2}}}\n{ind}}}")
+                    f"{ind}scf.if %mid16_{n} {{\n{i2}kernel.launch @{base}_m16{tail}{rs}\n{ind}}} else {{\n"
+                    f"{i2}scf.if %mid32_{n} {{\n{i4}kernel.launch @{base}_m32{tail}{rs}\n{i2}}} else {{\n{m.group(0)}\n{i2}}}\n{ind}}}")
         prog = _L.sub(sub, prog)
         if HD.enabled() and H and V % 32 == 0:   # choice decode.head.mid
             def head(M, rows, kc, nc, x16, sc, w, y, ws):
