@@ -525,6 +525,10 @@ CHOICE("prefill.gemm.m256_order", "str", "", "GEMM_M256_ORDER", kernels=["g_gemm
            "4096 chunk: s3 on the widths >= 2048 only +2..+4.5 % at 8k-32k over m256_swz 3; at the 2048 chunk a 1k loss.")
 CHOICE("prefill.gemm.m256_order_fmts", "str", "", "GEMM_M256_ORDER_FMTS", kernels=["g_gemm_*_m256*"], rows=ROWS_PREFILL, from_pr="qwen4-strix-epi",
        doc="Comma list of weight formats whose 256-row GEMM launches prefill.gemm.m256_order reorders ('' = every format).")
+CHOICE("prefill.gemm.r4_i8", "str", "", "GEMM_R4_I8", kernels=["g_gemm_q4_k_*_i8k*", "g_quant_i8_*"], rows=ROWS_PREFILL, from_pr="g15-r9gemm", devices=["rdna4"],
+       doc="gfx12, whole 256-row epochs: Q4_K GEMMs on int8 WMMA (gen_gemm_i8), 'form:KB,...' with forms swiglu | down | qg | kv | o and "
+           "KB = 256 | 128 values per activation and weight scale. LOSSY: int8 activations (as llama.cpp's q8_1 prefill, which scales per 32) and "
+           "Q4_K weights requantized to int8 (error at most half a step of the block's largest weight / 127). Needs prefill.gemm.f16o_swiglu.")
 CHOICE("prefill.gemm.prune", "bool", False, "GEMM_PRUNE", kernels=["g_gemm_*"], rows=ROWS_PREFILL, from_pr="q38xl-port",
        doc="Drop g_gemm_* kernel definitions nothing launches (and their gfx12 twins) from llm.loom: kernels a program rewrite "
            "replaced (plain swiglu m256 under f16o). Keeps a library with many formats under hrx-loom's 16-bit encoding value ids "
