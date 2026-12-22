@@ -1213,7 +1213,7 @@ CHOICE("draft.propose.tree", "bool", False, "SPEC_TREE", enc=("1", "0"), rows=RO
        kernels=["g_dfl_tree", "g_tree_info", "g_tree_commit", "g_attention_split", "g_qk_rope_store", "g_spec_rows", "g_spec_accept", "g_dfl_prepare"],
        doc="DFlash2 drafts the most likely TREE of the selector's candidates instead of its best chain (draft/gen_tree.py): the same number of drafted "
            "tokens, spent on the second to fourth candidates where the chain is likely to break. Each node is verified at its own position against "
-           "its own path's keys, so the output is the undrafted one. Spans of 8 tokens at most; chains at positions past "
+           "its own path's keys, so the output is the undrafted one. Trees have 8-token spans (longer ones are chains); chains too at positions past "
            "decode.attn.segment.min_ctx, in epochs over 32 tokens, with image input and with penalties. Needs the DFlash2 selector and no "
            "recurrent layers.")
 CHOICE("draft.propose.tree.top", "int", 4, "SPEC_TREE_TOP", rows=ROWS_DECODE, kernels=["g_dfl_tree"],
