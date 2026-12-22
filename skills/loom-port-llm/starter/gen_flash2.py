@@ -743,13 +743,17 @@ def dsplit_rewire(text):
 
 def dsplit_span(text, ar):
     """Span mode (ATTN_DSPLIT_HPW = HPW >= 1): a workgroup's columns are up to TW = 16 / HPW consecutive tokens of one run
-    (from its leader: the first token of a run, of an epoch-index group of TW, or at a position multiple of BRK, where the
-    full layers' split size may change) times HPW query heads of the KV head; G / HPW waves. Column c is token
+    (from its leader: the first token of a run, of an epoch-index group of TW, or at a position multiple of BRK = one 32-key tile)
+    times HPW query heads of the KV head; G / HPW waves. Column c is token
     leader + c % TW of head G kv + HPW wave + c / TW. A verification span then takes one workgroup (all its tokens
     together) instead of one per aligned 16-position block it touches; a column's result depends on its own token only."""
     import re as _re
     HPW, TW = ar.DS_HPW, 16 // ar.DS_HPW
-    BRK = ar.DS_CMIN * ar.DS_SPLITS   # every full-layer split size change sits at a multiple of it
+    # A run stays inside one key tile (every split size change is a multiple of it too). The tile loop masks V only in the last tile
+    # (flash2_peel.py): with a tile edge inside the run, the tokens before the edge read that tile with V unmasked and zero weights, which
+    # moved their last bit against the same token decoded alone and turned an infinite V of a later key into NaN.
+    BRK = 32
+    assert KT == BRK and ar.DS_CMIN % BRK == 0, (KT, ar.DS_CMIN)
 
     def sub(old, new, count=1):
         nonlocal text
