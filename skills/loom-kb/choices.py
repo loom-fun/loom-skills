@@ -32,6 +32,8 @@ CHOICE(key, type, legacy, env=..., kernels=[...], rows=[...], devices=None, per_
   experiment  an A/B switch kept for experiments; a scope may set it but no model ships it by default
   execution   a serving setting of one (model, device) preset in model.json (exec.*): no environment variable, no generator, no
               program changes; resolve.device_execution() reads it per device, make_info.py build writes the device preset from it
+  bench       a benchmark setting of one model (bench.*): how its card rows are measured; no environment variable, no program or preset
+              changes; set only in a model node, without "when"; resolve.bench_settings(slug) reads it (card_lib.prompts_2k)
 """
 import re
 
@@ -50,16 +52,16 @@ FALSE_WORDS = ("", "0", "false", "no", "off", "none")
 class Choice:
     def __init__(self, key, type, legacy, env, kernels=(), rows=(), devices=None, per_target=False, from_pr=None, doc="",
                  enc=("1", "0"), derive=None, kits=None, kit_legacy=None, dynamic=False, experiment=False,
-                 generator_defaults=None, execution=False):
+                 generator_defaults=None, execution=False, bench=False):
         assert type in TYPES, (key, type)
         assert key not in CHOICES and (env is None or env not in BY_ENV), f"duplicate choice {key} / {env}"
-        assert (env is None) == bool(execution), f"{key}: an execution choice has no environment variable (and only those)"
+        assert (env is None) == bool(execution or bench), f"{key}: an execution or bench choice has no environment variable (and only those)"
         assert re.fullmatch(r"[a-z0-9_]+(\.[a-z0-9_]+)+", key), key
         self.key, self.type, self.legacy, self.env = key, type, legacy, env
         self.kernels, self.rows, self.devices = list(kernels), list(rows), list(devices) if devices else None
         self.per_target, self.from_pr, self.doc, self.enc = per_target, from_pr, doc, enc
         self.derive, self.kits, self.kit_legacy = derive, kits, dict(kit_legacy or {})
-        self.dynamic, self.experiment, self.execution = dynamic, experiment, execution
+        self.dynamic, self.experiment, self.execution, self.bench = dynamic, experiment, execution, bench
         # strings (None: no default) the generators pass as the default of this variable; tests compare legacy to them
         self.generator_defaults = generator_defaults
         self.check(legacy) if legacy is not None else None
@@ -103,7 +105,7 @@ class Choice:
     def as_dict(self):
         return {"key": self.key, "env": self.env, "type": self.type, "legacy": self.legacy, "kernels": self.kernels,
                 "rows": self.rows, "devices": self.devices, "per_target": self.per_target, "from_pr": self.from_pr,
-                "kits": self.kits, "dynamic": self.dynamic, "experiment": self.experiment, "execution": self.execution,
+                "kits": self.kits, "dynamic": self.dynamic, "experiment": self.experiment, "execution": self.execution, "bench": self.bench,
                 "doc": self.doc}
 
 
@@ -115,6 +117,11 @@ def EXEC(key, type, doc, rows=(), from_pr=None):
     """An execution choice (see the module docstring): a per-(model, device) serving setting; legacy None = the preset keeps what the
     package's default preset (or the device's fit) says."""
     return Choice(key, type, None, None, rows=rows, execution=True, from_pr=from_pr, doc=doc)
+
+
+def BENCH(key, type, doc, rows=(), from_pr=None):
+    """A benchmark setting of one model (see the module docstring): legacy None = the methodology's default for the row."""
+    return Choice(key, type, None, None, rows=rows, bench=True, from_pr=from_pr, doc=doc)
 
 
 def NOT(reason, *envs):
@@ -192,6 +199,13 @@ EXEC("exec.cache_target_bytes", "int", "Sizing target (bytes) of loom-serve's au
      "(R9700 Flint, Muse-Glimmer-30B: RESOURCE_EXHAUSTED at the first request, image/draft components unavailable) sets a smaller one.", rows=ROWS_ALL)
 EXEC("exec.context_cap", "int", "A measured limit on the context the device serves (the retained prefix state of the 8k/16k rows leaves "
      "no room for a longer request); lowers the fit's served context, which sets context_capacity and pool_capacity.", rows=ROWS_ALL)
+
+# ======================================================================================================================
+# Benchmark settings of one model (bench.*): how its card rows are measured, never a program or a preset
+# ======================================================================================================================
+BENCH("bench.prompts_2k", "int", "decode_2k prompts per perf.py run, the first N of prompt_set.DECODE_2K, every engine of the job alike "
+      "(methodology rule 5: a model whose replies to the other prompts copy the pasted document measure copying, not decode); "
+      "card_lib.prompts_2k returns it before the slow-model rule.", rows=["decode_2k"])
 
 # ======================================================================================================================
 # Decode attention (attn_rules.py, gen_llm.py)
