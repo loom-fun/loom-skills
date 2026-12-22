@@ -84,7 +84,7 @@
 #          profile:V[:LIST]     per-kernel device time of one prefill (pf2k, pf8k) and one drafted decode (dec): V served per scenario with --print_device_statistics
 #                               (the HAL's per-function dispatch statistics at shutdown), profile_requests.py + profile_stats.py: out/profile_V_<scenario>.{md,json,serve.log}
 #          observe:V[:LIST]     diagnostic trace plus bounded Linux CPU/thread/wait/IO snapshots (observer; never a primary perf input)
-#          timeline:V[:LIST]    the same requests with the raw HAL bundle: out/timeline_V_<scenario>.irpf (dispatch start/end ticks, queue events)
+#          timeline:V[:LIST]    the same requests with the raw HAL bundle: out/timeline_V_<scenario>.irpf (dispatch start/end ticks, host queue events)
 #          trace:V[:LIST]       same diagnostic requests as profile without HAL timestamps (default: dec); observer-effect control
 #          c4:V[:N]             c4_steady.py N (default 4) streams on V
 #          llama:N[:long|-][:M] llama.cpp (card build + llama_spec, n-max M) perf.py N times, llama_decode.py tokens/step
@@ -1059,7 +1059,7 @@ print('$p1', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v),
         profile_flags=""
         [ "$capture_kind" != profile ] || profile_flags="--device_profiling_mode=dispatch-events,executable-metadata --device_profiling_flush_interval_ms=5 --print_device_statistics"
         # timeline: the raw HAL bundle (every dispatch's start/end tick + queue events) for overlap and launch-gap analysis (loom-optimize timeline.py)
-        [ "$capture_kind" != timeline ] || profile_flags="--device_profiling_mode=dispatch-events,executable-metadata,queue-events,device-queue-events --device_profiling_flush_interval_ms=5 --device_profiling_output=$out/timeline_${p1}_$sc.irpf"
+        [ "$capture_kind" != timeline ] || profile_flags="--device_profiling_mode=dispatch-events,executable-metadata,queue-events --device_profiling_flush_interval_ms=5 --device_profiling_output=$out/timeline_${p1}_$sc.irpf"
         PROFILE_SA="$profile_flags" serve_alone "$p1" || { capture_failed=1; break; }
         step "$capture_kind $p1 $sc"
         capture_request_ok=1
@@ -1094,6 +1094,11 @@ import json; r=json.loads(open('$out/${capture_kind}_${p1}_$sc.req.json').read()
       else
         res[$s]="$(ls "$out"/${capture_kind}_${p1}_*.req.json 2>/dev/null | wc -l) $capture_kind captures"
       fi;;
+    specranks)   # specranks:V: per-step packed records of a rank-probe build (spec_ranks.py), a drafting diagnostic
+      serve_alone "$p1" || { res[$s]=ERROR; continue; }
+      step "spec ranks $p1"; mkdir -p "$out/ranks_$p1"
+      ( cd "$B" && "$T" "$here/.github/scripts/spec_ranks.py" "$url" "$out/ranks_$p1" ) > "$out/ranks_$p1.log" 2>&1; tail -12 "$out/ranks_$p1.log"
+      res[$s]="$(ls "$out/ranks_$p1"/*.logz 2>/dev/null | wc -l) prompts";;
     probe)   # probe:V: stall_probe.py (when does a prefill stall? TTFT + GPU clocks per request)
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "stall probe $p1"
