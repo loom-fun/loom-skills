@@ -1,0 +1,16 @@
+{
+  "repeats": 3,
+  "suites": [
+    {
+      "suite": "gemm_g15",
+      "runner": "r9700",
+      "dir": "gemm_g15",
+      "gen": "gemm_g15/gen_bench.py",
+      "gen_variants": ["base", "zero", "i8", "i8fl"],
+      "files": ["bench.loom", "bench_zero.loom", "bench_i8.loom", "bench_i8fl.loom"],
+      "config": [],
+      "args": ["--measure=dispatch_complete", "--batch-size=8", "--profile-final-batch=true"],
+      "repeats": 3
+    }
+  ]
+}
