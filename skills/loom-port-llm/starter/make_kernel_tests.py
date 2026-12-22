@@ -2890,6 +2890,99 @@ if os.environ.get("GEMM_TESTS", "1") == "1":
                 for f in (0.3, 0.1, 0.03, 0.01):
                     cases.append(_case.replace(f"@{tag} {{", f"@{tag}_x{round(f * 100)} {{", 1).replace(f"atol({tol:.3e}) rtol(1.0e-2)", f"atol({tol * f:.3e}) rtol({1.0e-2 * f:.3e})", 1))
                 cases.append(_case.replace(f"@{tag} {{", f"@{tag}_err {{", 1).replace(f"atol({tol:.3e}) rtol(1.0e-2)", "atol(0.0) rtol(0.0)", 1))
+# 3b-mid. choice decode.gemm.mid (gen_gemm_mid.py): the 16- and 32-row Q4_K GEMMs of 9-32 token epochs against the dequantized weights; 64 rows
+# are launched and the rows past M must stay untouched. choice decode.head.mid (gen_head_mid.py): the head's f16 gather and its partials.
+def mid_cases():
+    txt = _pkg_llm_text() or ""
+    names = sorted(set(_re.findall(r'export\("(g_mid_q4_k_(store|swiglu)_m(\d+)_k(\d+)_n(\d+))"\)', txt)))
+    V = cfg["vocab"]
+    q4 = [n for n, t in T.items() if t.tensor_type.name.lower() == "q4_k" and nd(t) == 2 and int(t.shape[1]) >= 512]
+    n_use, rows = 256, 64
+    def part(n, at):
+        r = np.asarray(T[n].data).reshape(int(T[n].shape[1]), -1)[at:at + n_use]
+        return r.view(np.int8), dequantize(np.ascontiguousarray(r), T[n].tensor_type).reshape(n_use, -1)
+    def rows_of(k, skip):   # n_use weight rows of k columns: (bytes, values); a k no tensor has joins the rows of two
+        one = [n for n in q4 if int(T[n].shape[0]) == k]
+        if one:
+            return part(one[min(skip, len(one) - 1)], skip)
+        n = max(q4, key=lambda n: int(T[n].shape[0]) if int(T[n].shape[0]) < k else 0)
+        got = [part(n, j * n_use) for j in range(-(-k // int(T[n].shape[0])))]
+        return np.concatenate([g[0] for g in got], 1)[:, :k // 256 * 144], np.concatenate([g[1] for g in got], 1)[:, :k]
+    for nm, mode, M, K, N in names:
+        M, K, N = int(M), int(K), int(N)
+        ys = -(-V // 128) * 128 if K == H and N == V else n_use   # the head's kernel writes the logits buffer's row stride
+        r = np.random.default_rng(K + N + M)
+        Wr, W = rows_of(K, 0); Wr = np.ascontiguousarray(Wr).reshape(-1)
+        x16 = r.standard_normal((rows, K)).astype(np.float16); inv = r.uniform(0.25, 2.0, rows).astype(np.float32)
+        yv = (x16.astype(np.float64) @ W.astype(np.float64).T) * inv[:, None]
+        tag = "mid_" + nm[len("g_mid_q4_k_"):]
+        save(tag + "_x", x16); save(tag + "_s", np.stack([np.ones(rows, np.float32), inv], 1)); save(tag + "_w", Wr)
+        wd, wa, wt = f'  %w = check.file.read.npy path("{tag}_w.npy") : {ty(Wr)}\n', "%w", ty(Wr)
+        if mode == "swiglu":
+            Ur, U = rows_of(K, 1); Ur = np.ascontiguousarray(Ur).reshape(-1); save(tag + "_u", Ur)
+            yv = ffn_act(yv) * ((x16.astype(np.float64) @ U.astype(np.float64).T) * inv[:, None])
+            wd += f'  %u = check.file.read.npy path("{tag}_u.npy") : {ty(Ur)}\n'; wa += ", %u"; wt += ", " + ty(Ur)
+        e = np.full((rows, ys), 7.0, np.float32); e[:M, :n_use] = yv[:M]; save(tag + "_y", e)
+        tol = 3.0e-2 * float(np.abs(yv).std() + 1e-6); YT = f"tensor<{rows}x{ys}xf32>"
+        yield f"""check.case public @{tag} {{
+  %rows = check.literal value({rows}) : index
+  %k = check.literal value({K}) : index
+  %n = check.literal value({n_use}) : index
+  %x = check.file.read.npy path("{tag}_x.npy") : tensor<{rows}x{K}xf16>
+  %s = check.file.read.npy path("{tag}_s.npy") : tensor<{rows}x2xf32>
+{wd}  %e = check.file.read.npy path("{tag}_y.npy") : {YT}
+  %y = check.generate.fill value(7.0) : {YT}
+  kernel.launch @{nm}[%rows, %n](%rows, %k, %n, %x, %s, {wa}, %y) : [index, index](index, index, index, tensor<{rows}x{K}xf16>, tensor<{rows}x2xf32>, {wt}, {YT})
+  check.expect.close actual(%y) expected(%e) atol({tol:.3e}) rtol(1.0e-2) nan(different) : {YT}
+  check.return
+}}
+"""
+    if 'export("g_head_gather16")' not in txt:
+        return
+    # 16 spans of 1-3 tokens packed in reverse packet order; span 3 is not selected, spans 14 and 15 are not in the packet (count 14)
+    r = np.random.default_rng(16); S, CH = 16, -(-V // 128)
+    ln = r.integers(1, 4, S); ln[S - 1] = 1; inp = np.zeros(S, int); at = 0
+    for j in range(S - 1, -1, -1):
+        inp[j] = at; at += ln[j]
+    tk = int(at); meta = np.zeros(4 + 9 * S, np.int32); meta[0] = 14
+    for j in range(S):
+        meta[4 + 9 * j:13 + 9 * j] = [ln[j], 0, 0, 0, inp[j], 0, int(j != 3), 0, 0]
+    x = (r.standard_normal((tk, H)) * 10.0 ** r.integers(-2, 6, (tk, 1))).astype(np.float32)
+    live = np.array([j < 14 and j != 3 for j in range(S)])
+    h, sc = np.zeros((S, H), np.float16), np.zeros((S, 2), np.float32)
+    for j in np.nonzero(live)[0]:
+        v = x[inp[j] + ln[j] - 1]; e2 = min(max(int(np.floor(np.log2(np.abs(v).max()))) - 13, 0), 100)
+        sc[j] = (2.0 ** -e2, 2.0 ** e2); h[j] = (v * np.float32(2.0 ** -e2)).astype(np.float16)
+    lg = r.standard_normal((S, CH * 128)).astype(np.float32)
+    lg[1, 5] = lg[1, 100] = 50.0; lg[2, V - 1] = 60.0   # a tie inside a chunk (the lowest row wins) and the last row of the vocabulary
+    el = lg.copy(); el[live, V:] = np.float32(-3.0e38)
+    pt = np.full((S, CH, 2), 9, np.int32); c = el.reshape(S, CH, 128)
+    pt[live, :, 0] = c.max(2)[live].view(np.int32); pt[live, :, 1] = (c.argmax(2) + np.arange(CH) * 128)[live]
+    for n_, a_ in (("meta", meta), ("x", x), ("h", h), ("sc", sc), ("lg", lg), ("el", el), ("pt", pt)):
+        save("hmid_" + n_, a_)
+    rd = lambda v, f, a_: f'  %{v} = check.file.read.npy path("hmid_{f}.npy") : {ty(a_)}\n'
+    yield f"""check.case public @head_gather16 {{
+  %rows = check.literal value({S}) : index
+  %t = check.literal value({tk}) : index
+{rd("m", "meta", meta)}{rd("x", "x", x)}{rd("eh", "h", h)}{rd("es", "sc", sc)}  %s = check.generate.fill value(7.0) : {ty(sc)}
+  %h = check.generate.fill value(7.0) : {ty(h)}
+  kernel.launch @g_head_gather16[%rows](%rows, %rows, %t, %m, %x, %s, %h) : [index](index, index, index, {ty(meta)}, {ty(x)}, {ty(sc)}, {ty(h)})
+  check.expect.close actual(%h) expected(%eh) atol(0.0) rtol(1.0e-3) nan(different) : {ty(h)}
+  check.expect.close actual(%s) expected(%es) atol(0.0) rtol(0.0) nan(different) : {ty(sc)}
+  check.return
+}}
+"""
+    yield f"""check.case public @head_part {{
+  %rows = check.literal value({S}) : index
+{rd("m", "meta", meta)}{rd("lg", "lg", lg)}{rd("el", "el", el)}{rd("ep", "pt", pt)}  %p = check.generate.fill value(9) : {ty(pt)}
+  kernel.launch @g_head_part[%rows](%rows, %m, %lg, %p) : [index](index, {ty(meta)}, {ty(lg)}, {ty(pt)})
+  check.expect.equal actual(%p) expected(%ep) : {ty(pt)}
+  check.expect.close actual(%lg) expected(%el) atol(0.0) rtol(0.0) nan(different) : {ty(lg)}
+  check.return
+}}
+"""
+if os.environ.get("GEMM_TESTS", "1") == "1":
+    cases += list(mid_cases())
 # 3b-mixed. choice prefill.gemm.m256_mixed (gfx11): the mixed-format f16-output swiglu m256 kernel of a layer whose ffn_gate and
 # ffn_up differ in format (gen_gemm.gemm_big256 fmt2 + f16out_m256): f16 result, scales_out (1, 1) per live row, (0, 0) per dead row
 if os.environ.get("GEMM_TESTS", "1") == "1" and os.environ.get("GEMM_M256_MIXED_F16O", "0").lower() not in ("", "0", "false", "no", "off"):
