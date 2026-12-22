@@ -4,7 +4,8 @@ Muse-Glimmer-1.5-30B UD-Q4_K_XL from unsloth/Muse-Glimmer-1.5-30B-GGUF, with the
 `dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf` of the same repo, built by the glimmer kit (call format `atem15`). Text only: the
 `muse-glimmer-1.5` projector type has no encoder plan.
 
-Rules (scope.json): `context.kernel_max` 1048576 on Strix Halo; `bench.prompts_2k` 2 on every device (methodology rule 5).
+Rules (scope.json): `context.kernel_max` 1048576 on Strix Halo; `bench.prompts_2k` 2 on every device (methodology rule 5); the
+prefill GEMM and fusion choices on rdna3 (+7 % prefill; the narrow k and v projections no longer run as 8-workgroup grids).
 
 Benchmark: decode at 2K context runs prompts 1-2 of `prompt_set.DECODE_2K` on every engine. Prompts 3-4 (critical review, study
 notes) make the model copy the whole prompt, document included, into its reasoning. Loom produces the same copying reply: its golden

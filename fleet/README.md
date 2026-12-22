@@ -5,7 +5,7 @@ published model, without a GPU and without any weights.
 
 | file | what |
 |---|---|
-| `manifest.json` | per model: staging repo@revision, model id, kit example, build args (context, pool, prefill, rows, max_tokens, draft_depth), every GGUF it reads (repo@revision, size, dump) |
+| `manifest.json` | per model: staging repo@revision, model id, kit example, build args (context, pool, prefill, rows, max_tokens, draft_depth; devices: the device slugs a package built for one device resolves its choices for, build.py `--devices`), every GGUF it reads (repo@revision, size, dump) |
 | `<slug>/llm_config.json` | the published config (minus `tensors`, `generator`, `draft`: outputs of a build) overlaid on `inspect_gguf.py` of the GGUF |
 | `<slug>/tokenizer_min.json` | the tokenizer's added tokens (content, id): all the programs read of the tokenizer (`gen_llm.py` stop-token restore) |
 | `<slug>/gguf/<file>.json.gz` + `blobs/` | GGUF header dumps (metadata, tensor infos, size, rope_freqs data); vocab arrays and chat templates in the shared content-addressed `blobs/` |

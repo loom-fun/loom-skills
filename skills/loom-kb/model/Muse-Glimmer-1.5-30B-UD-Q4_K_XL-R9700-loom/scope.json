@@ -1,0 +1,47 @@
+{
+ "scope": "model/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
+ "match": {
+  "slug": [
+   "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom"
+  ]
+ },
+ "owner": "kb",
+ "choices": [
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "exec.context_capacity": 163840
+   },
+   "evidence": "DevLab R9700 (hrx-loom 0.3.0, fixed pool backing, --memory_bytes 34000000000, programs built for 163840): a full-context completion passes at 131072, 147456 and 163840 with thinking and a tool definition (run 50848071829; 163840 with the default 2 GiB prefix cache too, so no cache_target_bytes override), and a plain 163633-token prompt completes in 131 s at 163840 (run 50852929601). 163840 is the package's program cap; sizing: weights 17.57 GB (UD-Q4_K_XL + DFlash-2 Q4_K_M) + 2.8 GB program scratch + 72 KiB KV per position (52 layers + the drafter's 5) = 32.4 GB of the 34.0 GB pool. Draft depth 7 (build --draft-depth 7): decode 87.8 vs 79.7 tok/s at depth 3, decode_2k 139.8 vs 94.8, decode_32k 66.5 vs 68.3, 4 streams 143.0 vs 143.4 (run 50852929601, ABBA)."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "decode.attn.dsplit": true,
+    "decode.attn.dsplit.sliding": true,
+    "decode.attn.dsplit.heads_per_wave": 2
+   },
+   "evidence": "R9700 decode_32k through the MMA tile in span mode, sliding layers too: 66.8 -> 98.3 tok/s ABBA vs the live card in one job (llama.cpp ROCm 71.0), 4 streams 142.9 -> 141.1, prefill_8k-32k unchanged, full gates PASS, kernel tests 84/84 (DevLab run 50929640740)."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "draft.gate.occ_depth": 1,
+    "draft.gate.occ_red_dflash": true
+   },
+   "evidence": "R9700 4 streams: one draft per span with proposal blocks of occ_depth + 1 rows, 143.5 -> 187.1 tok/s vs the live card in one job; decode, decode_32k and prefill_8k-32k tie; full gates PASS and a 158.7K-token request completes at context 163840 (DevLab run 50933843855)."
+  }
+ ]
+}
