@@ -9132,6 +9132,9 @@ if __name__ == "__main__":
     text, _nnq = gen_overlap.norm_quant_rewrite(text)   # choice decode.norm_quant (NORM_QUANT_FUSE)
     if _nnq:
         print("norm + quantize launches fused:", _nnq)
+    text, _ncp = gen_overlap.combine_pipeline(text)   # choice decode.attn.combine_pipeline (ATTN_COMBINE_PF)
+    if _ncp:
+        print("attention combine loops pipelined:", _ncp)
     text, _nsm = gen_overlap.split_multi_rewrite(text)   # choice decode.attn.split_multi (ATTN_SPLIT_MULTI)
     if _nsm:
         print("multi-split attention launches:", _nsm)

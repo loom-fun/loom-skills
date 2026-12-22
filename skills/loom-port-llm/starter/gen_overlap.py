@@ -5,6 +5,7 @@ nothing streams weights. LIST (comma separated) puts independent launches in one
 
 - kv   the k and v matvecs of a layer beside its q + gate matvec: they read the same quantized row and write disjoint buffers. The small
        launch goes first: a queue starts a launch's workgroups only after the previous launch's have all started.
+- ds   the split-K attention of far positions (g_attention_dsplit) beside g_attention_split: each token's partials come from one of them.
 - o    a read of the attention output projection's weights (g_weight_read) beside the attention: the projection that follows finds its
        weights in the last-level cache (32 MB on Strix Halo, 64 MB on the R9700). Only the matvec path (no prefill GEMMs).
 
@@ -166,7 +167,7 @@ def split_multi_rewrite(text):
 def rewrite(text):
     """Returns (text, {part: regions})."""
     kinds, count = parts(), {}
-    assert kinds <= {"kv", "o"}, f"STEP_OVERLAP: {kinds}"
+    assert kinds <= {"kv", "o", "ds"}, f"STEP_OVERLAP: {kinds}"
     if not kinds:
         return text, count
     lines = text.split("\n")
@@ -177,6 +178,9 @@ def rewrite(text):
         out += lines[at:a - 1] + _command(lines[a - 1:b], kinds, count)
         at = b
     text = "\n".join(out + lines[at:])
+    if "ds" in kinds:
+        text, count["ds"] = re.subn(r"(?m)^( *)(kernel\.launch @g_attention_split\[%t\].*)\n *((?:kernel\.launch|template\.\w+) @(?:sel\d+_)?g_attention_dsplit\w*[\[(<].*)$",
+                                    r"\1command.concurrent {\n\1  \2\n\1  \3\n\1}", text)
     if count.get("o"):
         first = text.index("command.def public ")
         text = text[:first] + read_kernel() + text[first:]
@@ -220,3 +224,15 @@ def norm_quant_rewrite(text):
         return f"{l.group(1)}kernel.launch @g_post_add_norm_q[%t]({l.group(2)}, {l.group(4)}) : {l.group(3)}, buffer)\n"
     text = re.sub(r"(?m)^( *)kernel\.launch @g_post_add_norm\[%t\]\((.*?, %h)\) : (.*)\)\n *kernel\.launch @g_quant_q8\[%t, %nH\]\(%t, %nH, %h, (%\w+)\) : .*\n", sub, text)
     return (text.replace(k, k + "\n" + f, 1) if n[0] else text), n[0]
+
+
+def combine_pipeline(text):
+    """choice decode.attn.combine_pipeline (ATTN_COMBINE_PF=N): the two loops of g_attention_combine over the splits' partials issue their
+    loads N iterations ahead (scf.for pipeline(N)): the same operations in the same order. Returns (text, loops)."""
+    N = int(os.environ.get("ATTN_COMBINE_PF", "0") or 0)
+    m = re.search(r'(?ms)^kernel\.def export\("g_attention_combine"\) @g_attention_combine\(.*?^\}\n', text)
+    if N < 1 or not m:
+        return text, 0
+    k, n = re.subn(r"(?m)^( *)(%\w+(?:, %\w+)* = scf\.for %s = \[%c0 to %s_eff step %c1\]\(.*\) -> \(.*\)) \{$", rf"\1\2 pipeline(%c_pf) {{", m.group(0))
+    k = k.replace("  %c0 = index.constant 0 : index\n", f"  %c0 = index.constant 0 : index\n  %c_pf = index.constant {N} : index\n", 1)
+    return text.replace(m.group(0), k, 1), n
