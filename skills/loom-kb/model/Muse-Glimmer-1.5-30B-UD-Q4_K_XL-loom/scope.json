@@ -103,6 +103,29 @@
     "draft.propose.tree": true
    },
    "evidence": "Strix Halo, the 8-token span as the most likely tree of the DFlash-2 selector's candidates against the best chain, same job, perf x3 interleaved: decode 38.06 -> 43.96 tok/s, decode at 2K context (prompts 1-2) 39.2 -> 40.1; ms per step unchanged (DevLab run 50955414804). The gain depends on the text. Tokens per step over 20 prompts of 400 tokens (essay, code, math, chat, French, German, 2K documents, two sampled with a seed): 3.11 -> 3.38 together (+8.7 %), +2 to +16 % per prompt, 0 with a repeat penalty (such requests draft chains); every text identical to the chain build's, the sampled ones included (run 50966549146). Consistency 2/2 and the spec gate pass (run 50967382268)."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "prefill.gemm.m256_order": "6656:r2,19968:r2,8704:r2"
+   },
+   "evidence": "For the 1536-token prefill chunk (build.py --prefill 1536 --pool 573440). DevLab Strix Halo 85 W, same-job ABBA: chunk 2048 with groups of 2 row tiles vs groups of 4: prefill 1k/2k/8k/16k/32k +1.8/+2.9/+2.1/+2.1/+2.1 % (run 50932701497); in row order a 2048 chunk loses 12-14 % to 1024 (run 50911181337). With groups of 2, chunks 1536 and 2048 tie (545.5/564.2/578.7/570.7/542.5 vs 545.0/556.7/580.5/573.1/544.9 tok/s, run 50944373322)."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "prefill.attn.flash2_mid": "bfhprsz",
+    "prefill.gemm.m256_xt": 2
+   },
+   "evidence": "DevLab Strix Halo 85 W, with the 1536-token chunk, against a build with every other rule of this node at chunk 1024, one job, ABBA (run 50968509264): prefill 1k/2k/8k/16k/32k 547.8/569.1/583.5/573.4/542.0 -> 574.7/595.5/616.5/614.0/591.7 tok/s (+4.9/+4.6/+5.7/+7.1/+9.2 %); decode, decode at 2K and 32K context and 4 streams tie. Without m256_xt in the same job 569.8/590.4/608.8/606.5/584.9 (its share: about +1 %). Same run: kernel tests 93/93, goldens, compare and consistency at 1K-32K PASS, a 519,168-token request with its features completes in the 573440-position pool at 65 GB."
   }
  ]
 }
