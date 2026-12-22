@@ -152,7 +152,7 @@
    "set": {
     "draft.propose.tree.long": true
    },
-   "evidence": "Strix Halo, one stream, trees past 8192 positions against chains there, on batch 2 with the split-K chunk fix (DevLab run 50979367839, one job, two passes per build interleaved): decode at 32K context 38.2, 38.3 -> 46.1, 46.1 tok/s, acceptance 0.370 -> 0.462. That row is one prompt; 12 prompts of 400 tokens after 16K and 32K documents gained 9.9 % on the R9700 with the same code, and were not timed against chains on Strix. Same job: kernel tests 120/120; those 12 replies at 1, 2, 3 and 4 streams against the undrafted build: no invalid text, 4, 3, 3 and 3 identical, the rest near-ties. Decode and decode at 2K context were not timed in that job."
+   "evidence": "DO NOT MERGE before an empty reply is explained: on batch 4 code, 4 streams, one of 12 long replies (32K document) returned 400 tokens without any text (local Strix GPU, server memory 27 GB); it did not recur in one repeat on a fresh server. Speed, same code and GPU, against the build without the rule: 12 prompts of 400 tokens after 16K and 32K documents, one pass, tokens per step 2.938 -> 3.192, ms per step 92.79 -> 92.97, speed +8.4 %; decode 44.31, 44.19 -> 43.81, 43.86 tok/s, decode at 2K context 42.39, 42.25 -> 41.96, 41.97. At one stream the 12 replies are near-tie or identical to undrafted. On batch 2 with the chunk fix (DevLab run 50979367839): kernel tests 120/120, long replies PASS at 1 to 4 streams."
   }
  ]
 }
