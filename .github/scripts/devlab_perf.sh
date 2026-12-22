@@ -1225,6 +1225,11 @@ print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
       llama_up || { res[$s]=ERROR; continue; }
       "$T" "$B/text_match.py" compare "$lurl" "$out/text_$p1.json" --tokenizer "$card/tokenizer.json" --thinking "$TH" | tee "$out/textmatch_$p1.log"
       res[$s]=$(grep TEXT_MATCH "$out/textmatch_$p1.log" | cut -c1-200);;
+    memsweep)   # memsweep:V[:zero|sweep|both]: .github/scripts/memsweep.py on V served as its card is
+      serve_alone "$p1" || { res[$s]=ERROR; continue; }
+      step "memsweep $p1 ${p2:-both}"; case ${p2:-both} in zero) w="zero:40";; sweep) w=sweep;; *) w="zero:16 sweep";; esac
+      "$T" .github/scripts/memsweep.py "$url" "$out/memsweep_$p1_${p2:-both}_$RANDOM.json" $w 2>&1 | tee "$out/memsweep_$p1.log" | cut -c1-260
+      res[$s]=$(tail -1 "$out/memsweep_$p1.log");;
     memprobe)   # memprobe:V[:ROUNDS]: workspace and VRAM growth of V, served as its card is, under starts, cancels and 2-4 streams
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "memprobe $p1"; "$T" .github/scripts/cancelmix.py "$url" "${p2:-12}" 2>&1 | tee "$out/memprobe_$p1.log" | cut -c1-400
