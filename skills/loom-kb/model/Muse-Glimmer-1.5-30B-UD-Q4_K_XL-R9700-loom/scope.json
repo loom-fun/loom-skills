@@ -42,6 +42,20 @@
     "draft.gate.occ_red_dflash": true
    },
    "evidence": "R9700 4 streams: one draft per span with proposal blocks of occ_depth + 1 rows, 143.5 -> 187.1 tok/s vs the live card in one job; decode, decode_32k and prefill_8k-32k tie; full gates PASS and a 158.7K-token request completes at context 163840 (DevLab run 50933843855)."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "prefill.fuse.post_norm_noh_all": true,
+    "prefill.last_layer_rows": true,
+    "prefill.gemm.f16o_swiglu": true,
+    "prefill.gemm.catn": 4
+   },
+   "evidence": "DevLab R9700, this rule against the live card in one job (run 50936340022, ABBA, 4 sessions): prefill 1k/2k/8k/16k/32k 1678/1759/1824/1810/1726 -> 1761/1843/1915/1896/1800 tok/s (+5.0/+4.8/+5.0/+4.7/+4.3 %), decode 87.8 -> 88.0, decode_2k 89.6 -> 89.7, decode_32k 66.7 -> 66.7. Same run: kernel tests 84/84, gates full PASS (also without catn), a 158,720-token request with its features completes. The catn launch is bit-exact and runs only in 256-row epochs; the text flips seen in the single-server A/B (repeats of one short prompt) also happen to the live card."
   }
  ]
 }
