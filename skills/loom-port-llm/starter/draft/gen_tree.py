@@ -14,18 +14,19 @@ second-best candidate in 36 % and the third or fourth in 24 % of the breaks. Wit
   position order: the same keys in the same order as an undrafted token reads, so the rounding is the same too.
 - g_spec_accept walks from the anchor to the child that equals the prediction, as deep as it goes. When that path left the chain, g_tree_commit moves the accepted path's K/V, drafter features, ids and history-ring entries to where a chain would have put them; everything after is unchanged.
 
-- Past SEG_MIN the split-K MMA tile (g_attention_dsplit, attn_rules.DSPLIT with the sliding layers) computes the span's tokens together, as columns of one
+- Past SEG_MIN (SPEC_TREE_LONG=1) the split-K MMA tile (g_attention_dsplit, attn_rules.DSPLIT with the sliding layers) computes the span's tokens together, as columns of one
   key tile: a tree span is grouped by its cache slots, which are consecutive like a chain's positions, and each column masks the span's keys that
   are not on its path. Its keys sit in other rows of the tile than an undrafted token's, so sums there may round differently.
 
 A span stays a chain when the epoch takes the flash (64+ token) attention, when it would cross SEG_MIN or an absolute chunk of the split-K attention (or
-anywhere past SEG_MIN on a package without that attention), with image input, and for penalized requests (their history ring is indexed by position)."""
+anywhere past SEG_MIN without SPEC_TREE_LONG or that attention), with image input, and for penalized requests (their history ring is indexed by position)."""
 import os
 import re
 
 TREE_FLAG = 1 << 23
 WIDTH = 8           # span tokens (anchor + depth 7): a path is up to 7 nibbles
 TOP = int(os.environ.get("SPEC_TREE_TOP", "4"))   # candidates queued per expanded node
+LONG = os.environ.get("SPEC_TREE_LONG", "0").strip().lower() not in ("", "0", "false", "no", "off")   # trees past seg_min (choice draft.propose.tree.long)
 LIMIT = 32          # most epoch tokens of a tree: the verifier's shape is then at most 32 (its attention becomes the flash tile at 64)
 
 
@@ -766,7 +767,7 @@ def rewrite(text, V, seg_min):
     assert "@g_gdn_" not in v and "g_spec_load" not in v, "SPEC_TREE: no recurrent layers"
     import attn_rules as ar   # past seg_min every layer's span attention must take tree spans: the split-K tile on full and sliding layers
     twins = re.findall(r'^kernel\.def (?:target\(@\w+\) )?export\("(g_attention_dsplit\w*)"\)', text, re.M)
-    chunk = min(ar.DS_CMIN, ar.DS_SWA_C) if twins and ar.DS_SWA and ar.DS_HPW and ar.DS_MIN == seg_min else 0
+    chunk = min(ar.DS_CMIN, ar.DS_SWA_C) if LONG and twins and ar.DS_SWA and ar.DS_HPW and ar.DS_MIN == seg_min else 0
     feat = re.search(r"launch\(%weights: buffer, (%\w+): buffer", v).group(1)
     v = one(v, "  kernel.launch @g_token_info[%t](%t, %spans, %metadata, %info) : [index](index, index, buffer, buffer)\n", """  %tree_entry = index.constant 8 : offset
   %tree_size = index.scale %t, %tree_entry : index, offset -> offset

@@ -118,6 +118,17 @@
     "draft.gate.occ_min": 4
    },
    "evidence": "R9700, full 7-draft trees at 2 and 3 streams, three drafts per span from 4 streams on, against three at every occupancy from 2 (same job, two rounds each, interleaved; DevLab run 50974052120): 2 streams 143.3 -> 154.4 tok/s, 3 streams 185.1 -> 190.1, 4 streams 243.6 -> 248.2 (the same programs run there: noise); consistency 3/3. An earlier job with the same comparison: 2 streams 146.8 -> 159.0, 3 streams 187.0 -> 194.0, and depth 7 at 4 streams loses, 243.9 -> 236.1 (run 50969786232). Not on Strix Halo: 2 streams 58.7 -> 55.2 there."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "draft.propose.tree.long": true
+   },
+   "evidence": "R9700, trees past 8192 positions against chains there, same job (DevLab run 50979367839): decode at 32K context 103.5 -> 112.9 tok/s (two rounds each, interleaved); 12 prompts on 16K and 32K documents, 400 tokens each: tokens per step 2.89 -> 3.20, ms per step 38.4 -> 38.7, speed +9.9 % together, +2 to +34 % per prompt. Kernel tests 118/118. The 12 replies at 1, 2, 3 and 4 streams against the undrafted ones: no invalid tokens, every difference a near-tie. The cost: at one stream 3 of 12 replies equal the undrafted text, with chains, on the staged batch 2 package, 12 of 12 (run 50978170523)."
   }
  ]
 }

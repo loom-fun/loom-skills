@@ -1235,8 +1235,12 @@ CHOICE("draft.propose.tree", "bool", False, "SPEC_TREE", enc=("1", "0"), rows=RO
        doc="DFlash2 drafts the most likely TREE of the selector's candidates instead of its best chain (draft/gen_tree.py): the same number of drafted "
            "tokens, spent on the second to fourth candidates where the chain is likely to break. Each node is verified at its own position against "
            "its own path's keys, so the output is the undrafted one. Spans of 8 tokens at most; chains at positions past "
-           "decode.attn.segment.min_ctx, in epochs over 32 tokens, with image input and with penalties. Needs the DFlash2 selector and no "
+           "decode.attn.segment.min_ctx (unless draft.propose.tree.long), in epochs over 32 tokens, with image input and with penalties. Needs the DFlash2 selector and no "
            "recurrent layers.")
+CHOICE("draft.propose.tree.long", "bool", False, "SPEC_TREE_LONG", enc=("1", "0"), rows=["decode_32k"], kernels=["g_attention_dsplit", "g_dfl_prepare"],
+       doc="With draft.propose.tree and decode.attn.dsplit on the sliding layers too: trees past decode.attn.segment.min_ctx, except spans that cross it or a key "
+           "chunk's edge. The split-K tile groups the span by cache slot and masks each column's keys by its path. A tree token's keys sit in other rows "
+           "of the tile than an undrafted token's, so its sums can round differently: greedy text leaves the undrafted one at near-ties.")
 CHOICE("draft.propose.tree.top", "int", 4, "SPEC_TREE_TOP", rows=ROWS_DECODE, kernels=["g_dfl_tree"],
        doc="With draft.propose.tree: the candidates queued per expanded node.")
 CHOICE("draft.gate.max_sessions", "int", 0, "SPEC_MAX_SESSIONS", kernels=[], rows=ROWS_STREAMS, generator_defaults=("0",),
