@@ -182,7 +182,7 @@ def grid_copy(lib, name):
     t = kernel_text(lib, name)
     if not t:
         return None
-    t2 = re.sub(r"\(%count_buffer: buffer\) \{\n  %origin_c = .*?\n  %count_z = index\.cast %bound_z : i32 to index\n", "(%count_x: index, %count_z: index) {\n",
+    t2 = re.sub(r"\(%count_buffer: buffer\) \{\n  %origin_c = .*?\n  %count_z = index\.cast %bound_z : i32 to index\n", "(%word_x: index, %word_z: index) {\n  %count_x = index.assume %word_x [range(%word_x, 0, 8192)] : index\n  %count_z = index.assume %word_z [range(%word_z, 0, 64)] : index\n",
                 t, count=1, flags=re.S)
     return _as_copy(t2, name) if t2 != t else None
 

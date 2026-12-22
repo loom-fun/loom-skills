@@ -4275,8 +4275,12 @@ def dflash_attention_case():
     three rows (context 701, 5 and 0 keys; 11, 16 and 4 block tokens, so 8-token chunks end mid-span) and a dead
     token, on permuted pages. Every block token attends its row's context [0, P) and the whole block. Context
     positions at or past P hold large values: a key read past the span's own context dominates the output."""
-    dg = (cfg.get("drafter") or {}).get("gguf")
-    if (cfg.get("drafter") or {}).get("kind") != "dflash" or not dg or not os.path.exists(dg):
+    dr = cfg.get("drafter") or cfg.get("draft") or {}   # a package config names its drafter under "draft": the file is in the package
+    dg = dr.get("gguf")
+    if dg and not os.path.exists(dg):
+        dg = os.path.join(os.path.dirname(os.path.abspath(sys.argv[1])), "pkg", "parameter", os.path.basename(dg))
+    if dr.get("kind") != "dflash" or not dg or not os.path.exists(dg):
+        print("dfl_attention: no case (no DFlash drafter file)")
         return
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "draft"))
     import gen_dflash
