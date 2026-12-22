@@ -123,6 +123,8 @@ def long_set(model, context):
 
 def invalid_text(r):
     """An invalid character in a record's text (docstring above): its position, or None."""
+    if r.get("finish") == "length" and (r.get("n") or 0) >= 16 and not (r.get("reasoning") or r.get("content") or r.get("calls")):
+        return 0   # cut at its limit with no text and no tool call: its tokens went to a header or a call the reply parser withholds
     reasoning, content = r.get("reasoning") or "", r.get("content") or ""
     text = reasoning + content
     k = text.find("\ufffd")
