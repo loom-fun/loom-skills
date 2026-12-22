@@ -74,11 +74,13 @@
    "set": {
     "draft.gate.occ_depth": 3,
     "draft.propose.max_spans": 4,
+    "draft.gate.max_sessions": 4,
     "draft.gate.occ_red_dflash": true,
+    "draft.gate.occ_pad": true,
     "decode.gemm.mid": true,
     "decode.head.mid": true
    },
-   "evidence": "Strix Halo at 2-4 streams: epochs of 9-32 rows on the mid-size GEMM (one weight read per epoch), three drafts per span at 2 and 4 streams (3 streams have no reduced shape and draft 7). Live card / one draft per span / this rule: 4 streams 55.5 / 72.7 / 80.3 tok/s (ABBA in one job, DevLab run 50946463823; one draft on the same kernels 75.2, ungated depth 7 68.1); 2 streams 29.1 / 40.8 / 54.8 and 3 streams 27.7 / 27.5 / 52.4 (card and one draft from run 50944213475), where ungated depth 7 reads 54.3 at 3 streams. 1-stream decode 35.8 -> 37.3 (the catch-up's projection). Kernel tests 100/100, consistency 3/3 and the dev spec gate pass (run 50946463823). Measured before the split-K chunk-edge fix."
+   "evidence": "Strix Halo at 2-4 streams: epochs of 9-32 rows on the mid-size GEMM (one weight read per epoch), three drafts per span; 3 streams take the 4-span reduced shape with one span empty (draft.gate.occ_pad). Against one draft per span on the int8 matvecs, ABBA in one job: 2 streams 42.0 -> 54.8 tok/s, 3 streams 29.1 -> 54.5, 4 streams 78.5 -> 84.2; decode 37.9 -> 37.7, decode at 32K context 38.1 -> 38.1, prefill 1K-32K a tie; kernel tests 109/109, consistency 3/3 and the dev spec gate pass (DevLab run 50968017614). The padded shape, trees on, ABBA: 3 streams 59.8 -> 67.5, 2 and 4 streams unchanged; consistency with 3 and with 4 requests and the dev spec gate pass (run 50974961137)."
   },
   {
    "when": {
@@ -127,6 +129,18 @@
     "prefill.gemm.m256_xt": 2
    },
    "evidence": "DevLab Strix Halo 85 W, together with the 1536-token chunk, its pool and prefill.gemm.m256_order, against the batch 1 build (chunk 1024, this node's rules without those three, trees and the mid-size GEMM), one job, ABBA (run 50968509264): prefill 1k/2k/8k/16k/32k 547.8/569.1/583.5/573.4/542.0 -> 574.7/595.5/616.5/614.0/591.7 tok/s (+4.9/+4.6/+5.7/+7.1/+9.2 %); decode, decode at 2K and 32K context and 4 streams tie. Without m256_xt in the same job 569.8/590.4/608.8/606.5/584.9 (its share: about +1 %). Same run: kernel tests 93/93, goldens, compare and consistency at 1K-32K PASS, a 519,168-token request with its features completes in the 573440-position pool at 65 GB. Measured before the split-K chunk-edge fix."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "draft.dflash.split_window": true,
+    "decode.overlap_kv": true
+   },
+   "evidence": "Strix Halo, one stream, 8-row draft trees. The DFlash-2 drafter's attention over its 2048-key window in splits, against the build without it in one job, perf x3 interleaved (DevLab run 50977134128, on batch 2): decode 43.28 -> 43.53 tok/s, decode at 2K context 39.52 -> 41.00, acceptance the same on both rows. The k + v matvec beside q + gate: 44.14 -> 44.31 and 41.55 -> 41.71 in the same job, on a build with one more change under both (38.04 -> 38.13 on batch 1, run 50967919615)."
   }
  ]
 }

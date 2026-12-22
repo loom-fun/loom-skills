@@ -40,6 +40,7 @@
    "set": {
     "draft.gate.occ_depth": 3,
     "draft.propose.max_spans": 4,
+    "draft.gate.max_sessions": 4,
     "draft.gate.occ_red_dflash": true,
     "decode.gemm.mid": true,
     "decode.gemm.mid_cat": true,
@@ -130,6 +131,18 @@
     "draft.propose.tree.long": true
    },
    "evidence": "R9700, trees past 8192 positions against chains there, same job (DevLab run 50979367839): decode at 32K context 103.5 -> 112.9 tok/s (two rounds each, interleaved); 12 prompts on 16K and 32K documents, 400 tokens each: tokens per step 2.89 -> 3.20, ms per step 38.4 -> 38.7, speed +9.9 % together, +2 to +34 % per prompt. Kernel tests 118/118. The 12 replies at 1, 2, 3 and 4 streams against the undrafted ones: no invalid tokens, every difference a near-tie. The cost: at one stream 3 of 12 replies equal the undrafted text, with chains, on the staged batch 2 package, 12 of 12 (run 50978170523)."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "draft.dflash.split_window": true,
+    "decode.overlap_kv": true
+   },
+   "evidence": "R9700, one stream, 8-row draft trees. The DFlash-2 drafter's attention over its 2048-key window in splits, against the build without it in one job, perf x3 interleaved (DevLab run 50977134128, on batch 2): decode at 2K context 97.36 -> 100.48 tok/s with the same acceptance; decode 111.2 -> 110.2 (this essay's acceptance 0.406 -> 0.399, the step 34.54 -> 34.41 ms). The k + v matvec beside q + gate: 111.8 -> 112.6 and 101.7 -> 102.3 in the same job, on a build with one more change under both (91.1 -> 91.6 on batch 1, run 50967919615). Both plus that change over 23 prompts of 400 tokens (run 50984653139): tokens per step 3.666 -> 3.663, every text identical."
   },
   {
    "when": {
