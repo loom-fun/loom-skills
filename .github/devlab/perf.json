@@ -1,6 +1,6 @@
 {
- "_comment": "g15 streams lane: batch 1 plus the mid-size GEMM and occ_depth 3, by the R9700 node's rules, against the live card and batch 1",
- "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@1968c8d0806f158fa05237ffe115ed21344b49e7",
+ "_comment": "g15 streams lane: where the combined build loses 3 % at 4 streams (split-K attention off / on the global layers only), R9700",
+ "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@3ab686ad6656da13b3b3381c6cd857902c46182d",
  "kit": "glimmer",
  "llamacpp": "b1414",
  "runner": "r9700",
@@ -8,15 +8,33 @@
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
  "jobs": [
   {
-   "name": "s6-comb",
-   "prompts_2k": 2,
+   "name": "s8-att",
    "variants": [
     {
-     "name": "card"
+     "name": "rebuild",
+     "build": {},
+     "build_args": [
+      "--draft-depth",
+      "7",
+      "--context",
+      "163840",
+      "--pool",
+      "163840",
+      "--memory-gib",
+      "34",
+      "--devices",
+      "radeon-r9700",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
+     ]
     },
     {
-     "name": "rebuild",
-     "build": {},
+     "name": "nods",
+     "build": {
+      "ATTN_DSPLIT": "0"
+     },
      "build_args": [
       "--draft-depth",
       "7",
@@ -33,32 +51,12 @@
       "--drafter",
       "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
      ]
-    }
-   ],
-   "steps": [
-    "perf:card:1",
-    "perf:rebuild:1",
-    "perf:rebuild:1",
-    "perf:card:1",
-    "perf:card:1:long",
-    "perf:rebuild:1:long",
-    "c4:card",
-    "c4:rebuild",
-    "c4:rebuild",
-    "c4:card",
-    "c4:rebuild:2",
-    "c4:rebuild:3"
-   ]
-  },
-  {
-   "name": "s6-gate",
-   "env": {
-    "SPEC_ONLY": "1"
-   },
-   "variants": [
+    },
     {
-     "name": "rebuild",
-     "build": {},
+     "name": "noswa",
+     "build": {
+      "ATTN_DSPLIT_SWA": "0"
+     },
      "build_args": [
       "--draft-depth",
       "7",
@@ -78,9 +76,14 @@
     }
    ],
    "steps": [
-    "ktest:rebuild",
-    "consistency:rebuild:3",
-    "gates:rebuild:dev"
+    "c4:rebuild",
+    "c4:nods",
+    "c4:noswa",
+    "c4:noswa",
+    "c4:nods",
+    "c4:rebuild",
+    "profile:rebuild:c4",
+    "profile:nods:c4"
    ]
   }
  ]
