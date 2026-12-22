@@ -74,7 +74,8 @@ def build_args(m, cfg_extra=(), slug=None):
     b = m["build"]
     args = (["--slug", slug] if slug else []) + ["--tokenizer", "tokenizer_min.json", "--model-id", m["model_id"], "--memory-gib", MEMORY_GIB]
     for flag, key in (("--context", "context"), ("--pool", "pool"), ("--prefill", "prefill"), ("--rows", "rows"),
-                      ("--max-tokens", "max_tokens"), ("--draft-depth", "draft_depth")):
+                      ("--max-tokens", "max_tokens"), ("--draft-depth", "draft_depth"),
+                      ("--devices", "devices")):   # devices: the device slugs the package's choices resolve for (a single-device rule)
         if b.get(key) is not None:
             args += [flag, str(b[key])]
     return args + list(cfg_extra)

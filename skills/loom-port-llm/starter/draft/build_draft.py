@@ -44,6 +44,11 @@ OCC_DEPTH = 0
 # stage tags 32 + level) carries llm.width = OCC_DEPTH + 1; its first stage id sits at RED_PROPOSE_FIRST and the epoch picks it
 # when the gate reduced the epoch. The rounds it drops wrote only slots past the reduced span length (never verified): same output.
 RED_PROPOSE_FIRST = 1968
+# DFlash proposals of a reduced epoch (SPEC_OCC_RED_DFLASH=1, choice draft.gate.occ_red_dflash): the same second set of proposal
+# stages with llm.width = OCC_DEPTH + 1, so each block is [anchor, <mask> x OCC_DEPTH] (gen_dflash reads the block length from
+# llm.width) instead of draft_depth + 1 rows of which publication keeps OCC_DEPTH: fewer drafter and proposal-head rows per epoch.
+def red_kinds():
+    return ("mtp", "dflash") if os.environ.get("SPEC_OCC_RED_DFLASH", "0") == "1" else ("mtp",)
 
 
 def set_gates(cfg):
@@ -210,17 +215,19 @@ global.rodata.def @draft_scope = bytes("{hx("draft")}")
                     + ("  %draft_policy = global.load @draft_policy_name : buffer\n" if draft.get("policy") else "")
                     + head_pol) if "draft" in psrc + wsrc else head_pol if "phead" in psrc else ""
     red_propose = ""
-    if OCC_DEPTH and kind == "mtp":   # reduced-epoch proposal stages: OCC_DEPTH rounds (RED_PROPOSE_FIRST)
+    if OCC_DEPTH and kind in red_kinds():   # reduced-epoch proposal stages: OCC_DEPTH rounds (RED_PROPOSE_FIRST)
         red_propose = f"""    %red_width = scalar.constant {OCC_DEPTH + 1} : i64
     %red_tag0 = scalar.constant 32 : i64
     %red_first = scf.for %level = [%c0 to %levels step %c1](%first = %c0_i32 : i32) -> (i32) {{
       %shift = index.cast %level : index to i64
       %cap = scalar.shli %c1_64, %shift : i64
       %rtag = scalar.addi %shift, %red_tag0 : i64
-      %pstage = func.call @stage(%propose_root, %rtag) : (buffer, i64) -> (i32)
+{f"""      %red_block = scalar.constant {min(block, OCC_DEPTH + 1)} : i64
+      %red_tokens = scalar.muli %cap, %red_block : i64
+""" if kind == "dflash" else ""}      %pstage = func.call @stage(%propose_root, %rtag) : (buffer, i64) -> (i32)
       func.call @config_i64(%pstage, %context_key, %context) : (i32, buffer, i64)
       func.call @config_i64(%pstage, %pool_key, %pool) : (i32, buffer, i64)
-      func.call @config_i64(%pstage, %tokens_key, %cap) : (i32, buffer, i64)
+      func.call @config_i64(%pstage, %tokens_key, {"%red_tokens" if kind == "dflash" else "%cap"}) : (i32, buffer, i64)
       func.call @config_i64(%pstage, %spans_key, %cap) : (i32, buffer, i64)
       func.call @config_i64(%pstage, %width_key, %red_width) : (i32, buffer, i64)
       func.call @config_i64(%pstage, %epoch_spans_key, %span_capacity) : (i32, buffer, i64)
@@ -564,7 +571,7 @@ def patch_control(text, cfg, draft):
             warm_flag = "warm_on"
     dflash = draft["kind"] in ("dflash", "ngram")   # stage signatures: no MTP carry
     red_pick, propose_base = "", "propose_first"
-    if OCC_DEPTH and draft["kind"] == "mtp":   # a reduced epoch runs the OCC_DEPTH-round proposal stages (patch_prepare)
+    if OCC_DEPTH and draft["kind"] in red_kinds():   # a reduced epoch runs the OCC_DEPTH-round proposal stages (patch_prepare)
         red_pick = f"""    %red_at = index.constant {RED_PROPOSE_FIRST} : offset
     %red_view = buffer.view %control_state[%red_at] : buffer -> view<1xi32>
     %red_first = view.load %red_view[0] : view<1xi32> -> i32

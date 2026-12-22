@@ -252,6 +252,25 @@ CHOICE("decode.attn.segment.min_ctx", "int", 8192, "SEG_MIN", rows=["decode_32k"
        doc="Visible keys from which the segment path applies.")
 CHOICE("decode.attn.segment.max_tokens", "int", None, "SEG_TS_MAX", rows=["decode_32k"], kernels=["g_attention_split"], dynamic=True,
        doc="Longest segment (tokens read together); unset: 3 at head_dim 128, else 64.")
+CHOICE("decode.attn.dsplit", "bool", False, "ATTN_DSPLIT", rows=["decode_32k"], kernels=["g_attention_split", "g_attention_combine", "g_attention_dsplit"],
+       from_pr="opt/g15-dec32k",
+       doc="Drafting builds of the segment path (head_dim 64/128, <= 2 KV heads, attention output gate): tokens at position >= "
+           "decode.attn.segment.min_ctx run their full layers' attention as split-K partials through the flash2 MMA tile "
+           "(g_attention_dsplit, absolute key chunks: a drafted token equals the undrafted one); the combine folds them. "
+           "Muse-Glimmer-1.5-30B on Strix Halo decode_32k 25.8 -> 34.5 tok/s, full gates PASS (run 50917291712).")
+CHOICE("decode.attn.dsplit.sliding", "bool", False, "ATTN_DSPLIT_SWA", rows=["decode_32k"], kernels=["g_attention_split", "g_attention_combine", "g_attention_dsplit"],
+       from_pr="opt/g15-dec32k", doc="decode.attn.dsplit takes the sliding-window layers too (the window's keys in absolute chunks of "
+                                     "decode.attn.dsplit.sliding_chunk).")
+CHOICE("decode.attn.dsplit.sliding_chunk", "int", 256, "ATTN_DSPLIT_SWA_C", rows=["decode_32k"], kernels=["g_attention_dsplit", "g_attention_combine"],
+       from_pr="opt/g15-dec32k", doc="Keys per split of a sliding layer's window under decode.attn.dsplit.sliding (a multiple of 32).")
+CHOICE("decode.attn.dsplit.min_chunk", "int", 256, "ATTN_DSPLIT_CMIN", rows=["decode_32k"], kernels=["g_attention_dsplit", "g_attention_combine"],
+       from_pr="opt/g15-dec32k", doc="Smallest full-layer split (keys) of decode.attn.dsplit; the split doubles until 64 cover the position.")
+CHOICE("decode.attn.dsplit.heads_per_wave", "int", 0, "ATTN_DSPLIT_HPW", rows=["decode_32k"], kernels=["g_attention_dsplit"],
+       from_pr="opt/g15-dec32k",
+       doc="Span mode of decode.attn.dsplit: a wave's 16 MMA columns are 16 / N consecutive tokens of a verification span times N "
+           "query heads (one workgroup per span); 0: aligned 16-position blocks, one column per token.")
+CHOICE("decode.attn.dsplit.prefetch", "bool", False, "ATTN_DSPLIT_PF", rows=["decode_32k"], kernels=["g_attention_dsplit"],
+       from_pr="opt/g15-dec32k", doc="The next K/V tile's loads in flight during this tile's math in g_attention_dsplit (measured a tie).")
 CHOICE("decode.attn.kv_once.d256_nodraft", "bool", False, "ATTN_GQA_D256_ND", rows=["decode_32k", "decode_2k"], kernels=["g_attention_split"],
        from_pr="minicpmv47-opt",
        doc="head_dim 256 carries the K/V-once body in non-drafting packages too (gen_llm.gqa_d256_nodraft; attn_rules.gqa gives it drafting packages only, "
@@ -425,6 +444,11 @@ CHOICE("prefill.gemm.cat2", "bool", False, "GEMM_CAT2", kernels=["g_gemm_*_store
        doc="Whole 256-row epochs: two consecutive 256-row store GEMMs of the same activations (GDN qkv | z, attention k | v) run as one "
        "launch of `<K>_cat2` (gen_llm.gemm_cat2, gen_gemm.cat2): output tiles below the first width read and store the first projection, "
        "the others the second. The 128/64-row leaves and the matvecs are unchanged; prefill.gemm.m256_order sees the combined width.")
+CHOICE("prefill.gemm.catn", "int", 0, "GEMM_CATN", kernels=["g_gemm_*_store_m256*"], rows=ROWS_PREFILL, from_pr="g15-prefill",
+       doc="Whole 256-row epochs: runs of up to N (2..8) consecutive 256-row store GEMMs of the same activations and K (Muse Glimmer's "
+       "q, gate, k, v) run as one launch of `<K>_cat<m>` (gen_llm.gemm_catn, gen_gemm.catn; the cumulative widths are launch arguments). "
+       "Each output tile computes exactly what the separate GEMM did (bit-exact); the narrow k and v projections stop running as "
+       "8-workgroup grids. 0 = off. Runs after prefill.gemm.cat2.")
 CHOICE("prefill.gemm.m256_g32", "bool", False, "GEMM_M256_G32", from_pr="q38pf-gemm", devices=["rdna3"],
        doc="gfx11 m256 GEMM (the gfx12 twin keeps the default dequant): each thread dequantizes its 32 weights of one K-quant group in one piece (q4_k; q6_k with GEMM_M256_G32_FMTS).", **_PG)
 CHOICE("prefill.gemm.m256_g32_fmts", "str", "q4_k", "GEMM_M256_G32_FMTS", from_pr="q38pf-gemm", devices=["rdna3"], doc="formats prefill.gemm.m256_g32 applies to.", **_PG)
@@ -1186,6 +1210,10 @@ CHOICE("draft.gate.occ_depth", "int", 0, "SPEC_OCC_DEPTH", kernels=["g_dfl_prepa
            "length - 1 drafts of each block (draft/build_draft.py GATE2_TABLE, gen_dflash.py g_dfl_publish); MTP proposals run a second set of "
            "proposal stages with D rounds in such epochs (build_draft.py RED_PROPOSE_FIRST; before that fix the extra rounds overwrote the "
            "next span's slots and 4-stream output was garbage). 0: anchors only.")
+CHOICE("draft.gate.occ_red_dflash", "bool", False, "SPEC_OCC_RED_DFLASH", enc=("1", "0"), kernels=[], rows=ROWS_STREAMS,
+       doc="With draft.gate.occ_depth D on a DFlash drafter: a reduced epoch runs the second set of proposal stages (build_draft.py "
+           "RED_PROPOSE_FIRST) with llm.width D + 1, so each block is [anchor, <mask> x D] instead of draft_depth + 1 rows of which "
+           "publication keeps D: fewer drafter and proposal-head rows per 4-stream epoch. Control glue only (prepare.loom, control.loom).")
 CHOICE("draft.gate.max_sessions", "int", 0, "SPEC_MAX_SESSIONS", kernels=[], rows=ROWS_STREAMS, generator_defaults=("0",),
        doc="The preset's max_sessions (at most N sequences decode at once; at most the occupancy gate's GATE_SLOTS, 32) and "
            "pending_requests 2N (loom-serve's queue; its own default is 32, and a burst past it is refused with HTTP 503). The gate tables "
