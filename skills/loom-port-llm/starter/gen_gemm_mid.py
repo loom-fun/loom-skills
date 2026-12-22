@@ -348,11 +348,11 @@ def shape(mode, K, N, M, gfx):
     """gemm_mid() arguments of a launch, from kernel sweeps on cold weights (us per launch at 16 / 32 rows, R9700): gate + up 6656 x 19968
     271 / 301 (uncapped 490 / 344; 8-row int8 matvec 250, one weight read 238); down 19968 x 6656 144 / 159 (read 120); output
     4096 x 6656 38 / 43; q 6656 x 4096 33 / 43 (reads 24). Strix Halo (2 MB L2: only the whole-superblock prefetch keeps lines from being
-    read twice): 795 / 1002 (int8 678 at 8 rows, 931 at 16; the 64-row GEMM ~1850; read 642), down 432 / 620 (565, 1820; read 326),
+    read twice): 768 / 979 (int8 678 at 8 rows, 931 at 16; the 64-row GEMM ~1850; read 642), down 429 / 611 (565, 1820; read 326),
     output 119 / 155, q 118 / 151."""
     small = M == 16
     if gfx == "gfx12":
-        o = dict(C=32, NW=1, XA=2)
+        o = dict(C=32, NW=1)
         if mode == "swiglu" or N >= 16384:
             o.update(KS=4, OCC=2)
         elif K >= 16384:
@@ -369,7 +369,7 @@ def shape(mode, K, N, M, gfx):
         o = dict(C=16, NW=2, KS=6, OCC=2, PS=True)
     while o["KS"] > 1 and K // 256 < 2 * o["KS"]:
         o["KS"] -= 2
-    o["KS"] = max(o["KS"], 1)
+    o.update(KS=max(o["KS"], 1), XA=2)
     return o
 
 
