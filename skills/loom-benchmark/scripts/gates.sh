@@ -18,7 +18,8 @@
 #               probe (below).
 #   NO_LLAMA=1  no llama.cpp runs this model: reference-free checks only (consistency, agent rendering/
 #               reuse/calls, sampling semantics); report correctness as unverified.
-#   LEVEL=full  (default; the final build, once): quick. QUICK=1 is an alias for LEVEL=quick.
+#   LEVEL=full  (default; the final build, once): quick, and the spec gate also compares up to seven 400-token replies to 16K and 32K documents
+#               (SPEC_LONG=1 adds them at another level). QUICK=1 is an alias for LEVEL=quick.
 #   SPEC_ONLY=1      just the speculative-decoding equivalence gate at LEVEL (a drafter/depth sweep); SAMPLING_ONLY=1: just the
 #                    sampling gate at LEVEL (a changed sampling gate re-checked on a package). One at a time; the context
 #                    admission check is skipped. A partial run always runs its gate (an earlier pass on the same build is never
@@ -101,21 +102,24 @@ else
   export LLAMA_STOP="'$S/llamacpp_server.sh' --stop $lport"   # llama_fill.py restarts it for a request that needs other arguments
   defer=1   # one model at a time: references missing from the cache are filled with Loom stopped
 fi
+spec_long=0; { [ "$level" = full ] || [ "${SPEC_LONG:-0}" = 1 ]; } && spec_long=1   # the spec gate's long replies (spec_check.py long_set)
 declare -A result secs done
 order=()
 # A gate that already PASSED on this exact build (same model.json + program/*.loom) is not re-run:
 # the inputs are identical (llama.cpp references are cached too). FORCE=1 re-runs everything.
 # A LEVEL=dev pass counts only for LEVEL=dev (its gates are lighter versions under the same names); a partial run never reuses or stands in for a pass (header).
+# The spec gate with its long replies accepts only a pass that had them (gates.json "long").
 pkg_hash=$(cat "$pkg/model.json" "$pkg"/program/*.loom 2>/dev/null | sha256sum | cut -c1-12)   # includes the vision programs
 passed_before() {  # passed_before NAME
   [ "${FORCE:-0}" = 1 ] && return 1
   [ -n "$only" ] && return 1   # a partial run (header)
   [ -f gates_runs.jsonl ] || return 1
-  "$T" - "$pkg_hash" "$1" "$level" <<'PY'
+  "$T" - "$pkg_hash" "$1" "$level" "$spec_long" <<'PY'
 import json, sys
-h, name, level = sys.argv[1], sys.argv[2], sys.argv[3]
+h, name, level, spec_long = sys.argv[1:5]
 lv = lambda r: r.get("level") or ""
 ok = any(r.get("pkg_hash") == h and r.get("gates", {}).get(name, {}).get("pass")
+         and (name != "spec" or spec_long == "0" or r["gates"]["spec"].get("long"))
          and (level == "dev" or not (lv(r).startswith("dev") or lv(r).endswith("-only")))
          for r in map(json.loads, open("gates_runs.jsonl")))
 sys.exit(0 if ok else 1)
@@ -143,7 +147,7 @@ run() {  # run NAME CMD...: a gate whose llama.cpp references were all cached ge
 # drafting off (model_target.json, draft_depth 0) on Loom's port, record again, restore, compare (spec_check.py).
 spec_gate() {
   local lean=(); [ "$level" = dev ] && lean=(--lean)
-  { [ "$level" = full ] || [ "${SPEC_LONG:-0}" = 1 ]; } && lean+=(--long)   # 400-token replies at 16K and 32K, drafted against undrafted
+  [ "$spec_long" = 1 ] && lean+=(--long "$ctx")   # 400-token replies at 16K and 32K, drafted against undrafted
   "$T" "$S/spec_check.py" record "$url" "$model" spec_draft.jsonl "${lean[@]}" || return 1
   "$T" "$S/spec_check.py" card "$pkg" >/dev/null || return 1
   curl -s "$url/metrics" > spec_metrics.txt
@@ -268,11 +272,13 @@ if { [ "$level" = quick ] || [ "$level" = full ]; } && [ -z "$only" ]; then
 fi
 args=()
 for n in "${order[@]}"; do args+=("$n" "${result[$n]}" "${secs[$n]}"); done
-GATES_S=$S "$T" - "$level$only" "$pkg_hash" $(( $(date +%s) - t_start )) "${args[@]}" <<'EOF'
+GATES_S=$S SPEC_LONG_RUN=$spec_long "$T" - "$level$only" "$pkg_hash" $(( $(date +%s) - t_start )) "${args[@]}" <<'EOF'
 import json, os, sys, time
 level, pkg_hash, total, rest = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4:]
 gates = {rest[i]: {"pass": rest[i + 1] == "0", "log": f"gates_{rest[i]}.log", "seconds": int(rest[i + 2])}
          for i in range(0, len(rest), 3)}
+if "spec" in gates and os.environ["SPEC_LONG_RUN"] == "1":
+    gates["spec"]["long"] = True
 if "kl" in gates and os.environ.get("KL_VERDICT"):   # the card's plain-language kl cell (bench_common.kl_card_detail)
     sys.path.insert(0, os.environ["GATES_S"])
     import bench_common
