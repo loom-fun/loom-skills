@@ -1225,6 +1225,9 @@ print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
       llama_up || { res[$s]=ERROR; continue; }
       "$T" "$B/text_match.py" compare "$lurl" "$out/text_$p1.json" --tokenizer "$card/tokenizer.json" --thinking "$TH" | tee "$out/textmatch_$p1.log"
       res[$s]=$(grep TEXT_MATCH "$out/textmatch_$p1.log" | cut -c1-200);;
+    accq)   # accq:V:N,N...: acceptance and tok/s over 24 prompts at N streams (.github/scripts/accq.py)
+      serve_alone "$p1" || { res[$s]=ERROR; continue; }
+      step "accq $p1 $p2"; "$T" .github/scripts/accq.py "$url" "$out/accq_${p1}_$RANDOM.json" ${p2//,/ } 2>&1 | tee "$out/accq_$p1.log" | cut -c1-300; res[$s]=$(tail -1 "$out/accq_$p1.log");;
     consistency)
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       # as gates.sh runs it: --pkg and a llama.cpp reference (no drafting) to judge any divergence as a near-tie
@@ -1232,7 +1235,7 @@ print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
       ( unset LLAMA_SPEC; "$B/llamacpp_server.sh" "$gguf" "$LLAMA_PORT" 1 8192 | tail -1 )
       step "consistency $p1 x $p2"; nd=0; np=0; nc=0
       for i in $(seq 1 "$p2"); do
-        LOOM_KIT=$(probe_kit "$p1") "$T" "$B/consistency.py" "$url" --model "$cardid" --pkg "$D/$p1/pkg" --llama "$lurl" > "$out/consistency_${p1}_$i.log" 2>&1
+        LOOM_KIT=$(probe_kit "$p1") "$T" "$B/consistency.py" "$url" --model "$cardid" --n "${p3:-4}" --pkg "$D/$p1/pkg" --llama "$lurl" > "$out/consistency_${p1}_$i.log" 2>&1
         grep -q "NOT DETERMINISTIC" "$out/consistency_${p1}_$i.log" && nd=$((nd + 1))
         grep -q "^PASS$" "$out/consistency_${p1}_$i.log" && np=$((np + 1))
         grep -q "identical when concurrent: \[.*False" "$out/consistency_${p1}_$i.log" && nc=$((nc + 1))
