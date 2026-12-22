@@ -410,6 +410,9 @@ CHOICE("prefill.gemm.catn", "int", 0, "GEMM_CATN", kernels=["g_gemm_*_store_m256
        "q, gate, k, v) run as one launch of `<K>_cat<m>` (gen_llm.gemm_catn, gen_gemm.catn; the cumulative widths are launch arguments). "
        "Each output tile computes exactly what the separate GEMM did (bit-exact); the narrow k and v projections stop running as "
        "8-workgroup grids. 0 = off. Runs after prefill.gemm.cat2.")
+CHOICE("prefill.gemm.m256_xt", "bool", False, "GEMM_M256_XT", kernels=["g_gemm_*_m256*_xt*"], rows=ROWS_PREFILL, from_pr="g15-prefill", devices=["rdna3"],
+       doc="Whole 256-row epochs of a gfx11 package (needs prefill.gemm.m256_f16o): the f16 FFN activation is stored and read in the GEMMs' own tile order "
+       "([row tile][64 columns][256 rows][64]), one 32 KB run per workgroup step instead of 256 row pieces (gen_llm.gemm_xt). Same arithmetic: bit-exact.")
 CHOICE("prefill.gemm.m256_g32", "bool", False, "GEMM_M256_G32", from_pr="q38pf-gemm", devices=["rdna3"],
        doc="gfx11 m256 GEMM (the gfx12 twin keeps the default dequant): each thread dequantizes its 32 weights of one K-quant group in one piece (q4_k; q6_k with GEMM_M256_G32_FMTS).", **_PG)
 CHOICE("prefill.gemm.m256_g32_fmts", "str", "q4_k", "GEMM_M256_G32_FMTS", from_pr="q38pf-gemm", devices=["rdna3"], doc="formats prefill.gemm.m256_g32 applies to.", **_PG)

@@ -1,5 +1,5 @@
 {
- "_comment": "g15 prefill lane: flash attention middle loop, two versions (FLASH2_MID), vs the kit's own build (scope rule), chunk 1024.",
+ "_comment": "g15 prefill lane: tile-ordered FFN activations (GEMM_M256_XT) on top of the flash middle loop, chunk 1024 A/B; profiles of row orders at chunk 2048.",
  "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@63dcdf87492e4cff6682b37c10eeb7457df32780",
  "kit": "glimmer",
  "llamacpp": "b1414",
@@ -7,50 +7,8 @@
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
  "jobs": [
   {
-   "name": "pf-a2",
+   "name": "pf-x1",
    "variants": [
-    {
-     "name": "base",
-     "build": {},
-     "build_args": [
-      "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
-      "--draft-depth",
-      "7",
-      "--context",
-      "524288",
-      "--pool",
-      "589824",
-      "--memory-gib",
-      "72",
-      "--devices",
-      "strix-halo",
-      "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
-     ]
-    },
-    {
-     "name": "mid",
-     "build": {
-      "FLASH2_MID": "bfprs"
-     },
-     "build_args": [
-      "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
-      "--draft-depth",
-      "7",
-      "--context",
-      "524288",
-      "--pool",
-      "589824",
-      "--memory-gib",
-      "72",
-      "--devices",
-      "strix-halo",
-      "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
-     ]
-    },
     {
      "name": "midz",
      "build": {
@@ -72,30 +30,54 @@
       "--slug",
       "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
      ]
+    },
+    {
+     "name": "xt",
+     "build": {
+      "FLASH2_MID": "bfhprsz",
+      "GEMM_M256_XT": "1"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
     }
    ],
    "steps": [
-    "smoke:midz",
-    "ab:1",
-    "perf:base:1:long",
+    "smoke:xt",
+    "ab:2",
     "perf:midz:1:long",
-    "perf:mid:1:long",
-    "perf:mid:1:long",
+    "perf:xt:1:long",
+    "perf:xt:1:long",
     "perf:midz:1:long",
-    "perf:base:1:long",
-    "perf:base:1",
     "perf:midz:1",
-    "perf:midz:1",
-    "perf:base:1"
+    "perf:xt:1",
+    "perf:xt:1",
+    "perf:midz:1"
    ],
    "prompts_2k": 2
   },
   {
-   "name": "pf-a2kt",
+   "name": "pf-x1prof",
    "variants": [
     {
-     "name": "base",
-     "build": {},
+     "name": "xt",
+     "build": {
+      "FLASH2_MID": "bfhprsz",
+      "GEMM_M256_XT": "1"
+     },
      "build_args": [
       "--drafter",
       "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
@@ -114,9 +96,10 @@
      ]
     },
     {
-     "name": "midz",
+     "name": "k2r2",
      "build": {
-      "FLASH2_MID": "bfhprsz"
+      "FLASH2_MID": "bfhprsz",
+      "GEMM_M256_ORDER": "6656:r2,19968:r2,8704:r2"
      },
      "build_args": [
       "--drafter",
@@ -126,19 +109,103 @@
       "--context",
       "524288",
       "--pool",
-      "589824",
+      "573440",
       "--memory-gib",
       "72",
       "--devices",
       "strix-halo",
       "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom",
+      "--prefill",
+      "2048"
+     ]
+    },
+    {
+     "name": "k2x",
+     "build": {
+      "FLASH2_MID": "bfhprsz",
+      "GEMM_M256_XT": "1"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "573440",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom",
+      "--prefill",
+      "2048"
+     ]
+    },
+    {
+     "name": "k2xr2",
+     "build": {
+      "FLASH2_MID": "bfhprsz",
+      "GEMM_M256_XT": "1",
+      "GEMM_M256_ORDER": "6656:r2,19968:r2,8704:r2"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "573440",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom",
+      "--prefill",
+      "2048"
+     ]
+    },
+    {
+     "name": "k2xr1",
+     "build": {
+      "FLASH2_MID": "bfhprsz",
+      "GEMM_M256_XT": "1",
+      "GEMM_M256_ORDER": "6656:r1,19968:r1,8704:r1"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "573440",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom",
+      "--prefill",
+      "2048"
      ]
     }
    ],
    "steps": [
-    "ktest:midz",
-    "profile:midz:pf8k,pf32k"
+    "ktest:xt",
+    "profile:xt:pf8k",
+    "profile:k2r2:pf8k",
+    "profile:k2x:pf8k",
+    "profile:k2xr2:pf8k",
+    "profile:k2xr1:pf8k",
+    "profile:k2r2:pf8k"
    ],
    "prompts_2k": 2
   }

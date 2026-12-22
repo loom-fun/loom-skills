@@ -2768,6 +2768,46 @@ def gemm_catn(text, mmax):
     return text[:first] + "".join(kern) + text[first:], n
 
 
+_XT_PAIR = re.compile(r"kernel\.launch @(?P<p>g_gemm_\w+_swiglu_m256_f16o)\[(?P<pa>[^\n]*, (?P<f>%\w+), (?P<s>%\w+)\) : )(?P<mid>[^\n]*\n(?:(?!_m256)[^\n]*\n)*? *)"
+                      r"kernel\.launch @(?P<c>g_gemm_\w+_store_m256)\[(?P<ca>[^\]]*\]\(%tp, %\w+, %\w+, (?P=f), (?P=s), )")
+
+
+def gemm_xt(text):
+    """GEMM_M256_XT (choice prefill.gemm.m256_xt) program rewrite of @llm_advance: the f16 FFN activation goes from the 256-row swiglu GEMM to
+    the 256-row down GEMM of the same `%huge` epoch in tile order (gen_gemm.xt_producer / xt_consumer). Both launches sit in `%huge`
+    leaves and nothing else reads the buffer in such an epoch; the other epoch shapes keep the row order. gfx11 packages only (no gfx12
+    twins). Returns (text, layers)."""
+    import gen_gemm
+    if "_m256_f16o_rdna4\")" in text or "_store_m256_rdna4\")" in text:
+        return text, 0
+    a = text.index("command.def public @llm_advance(")
+    b = text.find("\ncommand.def ", a + 10)
+    b = len(text) if b < 0 else b + 1
+    used = set()
+
+    def sub(m):
+        if re.search(re.escape(m.group("f")) + r"(?![A-Za-z0-9_])", "\n".join(l for l in m.group("mid").split("\n")[1:] if "_m128" not in l and "_row_scale_" not in l
+                     and "_gemm_" not in l and "_mv_" not in l and "g_quant_q8" not in l)):
+            return m.group(0)   # another reader between the two
+        used.update({(m.group("p"), "p"), (m.group("c"), "c")})
+        return f"kernel.launch @{m.group('p')}_xt[{m.group('pa')}{m.group('mid')}kernel.launch @{m.group('c')}_xt[{m.group('ca')}"
+    body, n = _XT_PAIR.subn(sub, text[a:b])
+    n = body.count("_swiglu_m256_f16o_xt[")
+    if not n:
+        return text, 0
+    assert n == body.count("_store_m256_xt["), n
+    text = text[:a] + body + text[b:]
+    parts = re.split(r"(?m)^(?=kernel\.def |func\.def |template\.|command\.def )", text)
+    kern = []
+    for nm, kind in sorted(used):
+        src = [p for p in parts if re.match(r"kernel\.def (?:target\(@\w+\) )?export\(\"" + nm + r"\"\)", p)]
+        assert len(src) == 1, nm
+        kern.append((gen_gemm.xt_producer if kind == "p" else gen_gemm.xt_consumer)(src[0].rstrip("\n") + "\n") + "\n")
+    first = text.index("command.def ")
+    first = text.rfind("\n", 0, first) + 1
+    return text[:first] + "".join(kern) + text[first:], n
+
+
 def qg_split_on():
     """QG_SPLIT (choice prefill.fuse.qg_split): fused query+gate projections (attn_gate fused_q) store q and gate straight from the 256-row GEMM's
     epilogue (gen_gemm.qg_split) in whole 256-row epochs; g_split_qgate runs only in the other GEMM epochs."""
@@ -8982,6 +9022,9 @@ if __name__ == "__main__":
     if gemm_catn_max() >= 2:   # choice prefill.gemm.catn (after cat2, before m256_order)
         text, _ncatn = gemm_catn(text, gemm_catn_max())
         print("catN GEMM runs:", _ncatn)
+    if os.environ.get("GEMM_M256_XT", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice prefill.gemm.m256_xt (before m256_order)
+        text, _nxt = gemm_xt(text)
+        print("tile-ordered FFN activations, layers:", _nxt)
     if os.environ.get("GEMM_M256_ORDER", "").strip():   # choice prefill.gemm.m256_order
         text, _ord = gemm_order(text, os.environ["GEMM_M256_ORDER"])
         print("per-width GEMM order copies:", _ord)

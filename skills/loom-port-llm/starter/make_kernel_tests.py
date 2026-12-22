@@ -2741,6 +2741,10 @@ if os.environ.get("GEMM_TESTS", "1") == "1":
 {"".join(_chk)}  check.return
 }}
 """)
+            if not swiglu and kern.endswith("_store_m256") and f'export("{kern}_xt")' in (_pkg_llm_text() or ""):
+                # gen_llm GEMM_M256_XT: the same case with its activations in tile order [row tile][K / 64][256][64]
+                save(tag + "_xx", np.ascontiguousarray(x16.reshape(rows // 256, 256, K // 64, 64).transpose(0, 2, 1, 3)).reshape(rows, K))
+                cases.append(_case.replace(f"@{tag} {{", f"@{tag}_xt {{", 1).replace(f'"{tag}_x.npy"', f'"{tag}_xx.npy"', 1).replace(f"@{kern}[", f"@{kern}_xt[", 1))
             _f16o11 = swiglu and kern.endswith("_m256") and os.environ.get("GEMM_M256_F16O", "0").lower() not in ("", "0", "false", "no", "off")
             for _f16o_k in ([f"{kern}_f16o_rdna4"] if swiglu and _f16o_on(cfg) else []) + ([f"{kern}_f16o"] if _f16o11 else []):
                     # the gfx12 f16-output swiglu twin (f16o_fuse.py's group): f16 result, scales_out = (1, 1) per live row and (0, 0) per dead
@@ -2768,6 +2772,9 @@ if os.environ.get("GEMM_TESTS", "1") == "1":
   check.return
 }}
 """)
+                    if _f16o_k.endswith("_f16o") and f'export("{_f16o_k}_xt")' in (_pkg_llm_text() or ""):   # GEMM_M256_XT: the result in tile order (padding tiles unchanged)
+                        save(tag + "_ydx", np.ascontiguousarray(yd.astype(np.float16).reshape(rows // 256, 256, n_use // 64, 64).transpose(0, 2, 1, 3)).reshape(rows, n_use))
+                        cases.append(cases[-1].replace("_f16o {", "_f16o_xt {", 1).replace(f'"{tag}_yd.npy"', f'"{tag}_ydx.npy"', 1).replace(f"@{_f16o_k}[", f"@{_f16o_k}_xt[", 1))
             if os.environ.get("KTEST_GEMM_ERR", "0") not in ("", "0"):   # error probe: the case again at 0.3 / 0.1 / 0.03 / 0.01 of its tolerance; the tightest one that passes bounds the error
                 for f in (0.3, 0.1, 0.03, 0.01):
                     cases.append(_case.replace(f"@{tag} {{", f"@{tag}_x{round(f * 100)} {{", 1).replace(f"atol({tol:.3e}) rtol(1.0e-2)", f"atol({tol * f:.3e}) rtol({1.0e-2 * f:.3e})", 1))
