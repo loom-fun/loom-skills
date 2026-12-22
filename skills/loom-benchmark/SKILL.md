@@ -118,7 +118,8 @@ LEVEL=quick WORK=~/loom-nightly LOOM_PORT=8160 LLAMA_PORT=8130 MATERIALIZE=share
   .github/scripts/nightly_gates.sh loom-fun/nvidia-NVIDIA-Nemotron-3.5-Bolt-E4B-4GB-loom   # -> WORK/<slug>/out/
 ```
 Adding a card: an entry in `nightly-models.json` (its `--memory_bytes`, the reference example its chat
-format needs or null, the llama.cpp release it was measured against).
+format needs or null, the llama.cpp release it was measured against; `gpus` when its programs serve only those GPUs: the
+nightly skips a card without `strix-halo` there).
 
 The native-context admission probe (`ctx_admit.py PKG URL [--tokens N]`, in `gates.sh` at `quick`/`full`, and the
 `admit[:N]` step of `devlab_experiment.sh`) catches a KV pool or memory budget below the context in seconds: it sends one

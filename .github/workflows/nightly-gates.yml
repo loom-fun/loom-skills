@@ -54,15 +54,22 @@ jobs:
           LEVELS: ${{ github.event_name == 'pull_request' && 'dev+full' || inputs.level || 'full' }}
         run: |
           python3 - <<'EOF' >> "$GITHUB_OUTPUT"
-          import json, os
+          import glob, json, os, sys
           ms = json.load(open(".github/nightly-models.json"))["models"]
           only = [x.strip() for x in os.environ.get("ONLY", "").split(",") if x.strip()]
           unknown = [x for x in only if x not in [m["repo"] for m in ms]]
           if unknown:
               raise SystemExit(f"not in .github/nightly-models.json: {unknown}")
+          known = {os.path.basename(os.path.dirname(p)) for p in glob.glob("skills/loom-kb/device/*/*/")}
+          bad = {m["repo"]: m["gpus"] for m in ms if "gpus" in m and (not m["gpus"] or not isinstance(m["gpus"], list) or set(m["gpus"]) - known)}
+          if bad:
+              raise SystemExit(f"nightly-models.json gpus must list device slugs of skills/loom-kb/device: {bad}")
           other = [m["repo"] for m in ms if m["repo"] in only and "strix-halo" not in m.get("gpus", ["strix-halo"])]
           if other:
               raise SystemExit(f"cards of other GPUs (nightly-models.json gpus), not served on Strix Halo: {other}")
+          for m in ms:
+              if not only and "strix-halo" not in m.get("gpus", ["strix-halo"]):
+                  print(f"skipped, not a Strix Halo card: {m['repo']} (gpus {m['gpus']})", file=sys.stderr)
           ms = [m for m in ms if (not only or m["repo"] in only) and "strix-halo" in m.get("gpus", ["strix-halo"])]   # gpus: the card's own GPUs
           levels = os.environ["LEVELS"].split("+")
           print("matrix=" + json.dumps({"include": [{"repo": m["repo"], "slug": m["slug"], "llamacpp": m["llamacpp"], "level": lv}
