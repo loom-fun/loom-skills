@@ -63,3 +63,41 @@ def gqa(draft_on, seg, d=128, twin=False):
 def multi_token(U, kv_heads):
     """Does the decode attention with U keys per block and `kv_heads` KV heads take the multi-token path?"""
     return 1 < ATTN_MT <= U and kv_heads >= ATTN_MT_MIN_KV and paged(U) and butterfly(U) and ilp(U) == 1
+
+
+# Long-context decode/verify attention on full-attention layers through the MMA tile (gen_flash2.py role dsplit,
+# {P}_attention_dsplit): a token at position >= DS_MIN on a full layer is computed by the workgroup of its aligned
+# 16-position block (the block's first token of its run in the epoch leads; columns = the block's positions, the
+# verification span's tokens together), one workgroup per (block, KV head, split); split z covers the absolute keys
+# [z C, z C + C) with C = ds_chunk(block position), so a token's partials depend on its own position only (drafted ==
+# undrafted). The split kernel skips those tokens and g_attention_combine folds ceil((position + 1) / C) partials.
+# ATTN_DSPLIT=1 turns it on (drafting packages with the segment path: head_dim 128, at most 2 KV heads).
+DSPLIT = os.environ.get("ATTN_DSPLIT", "0") == "1"
+DS_MIN = int(os.environ.get("SEG_MIN", "8192"))   # the segment path's threshold: the same tokens move
+DS_CMIN = int(os.environ.get("ATTN_DSPLIT_CMIN", "256"))   # smallest split (keys); a power of two times 32
+DS_SPLITS = 64   # the decode partial buffers' split slots
+# ATTN_DSPLIT_SWA=1: sliding-window layers too (the window's keys in absolute chunks of DS_SWA_C; a token's partials are
+# its window's chunks in order, the window's lower edge masked inside its first chunk)
+DS_SWA = DSPLIT and os.environ.get("ATTN_DSPLIT_SWA", "0") == "1"
+DS_HPW = int(os.environ.get("ATTN_DSPLIT_HPW", "0"))   # span mode: query heads per wave (1 or 2; 0: aligned 16-position blocks)
+DS_PF = os.environ.get("ATTN_DSPLIT_PF", "0") == "1"   # next K/V tile in flight during this tile's math (gen_flash2.dsplit_prefetch)
+DS_SWA_C = int(os.environ.get("ATTN_DSPLIT_SWA_C", "256"))
+assert DS_CMIN % 32 == 0 and DS_SWA_C % 32 == 0 and DS_MIN % 16 == 0
+
+
+def ds_chunk(pos0, p):
+    """IR lines: %{p}chunk (i32), the split size of a token whose aligned 16-position block starts at pos0 (i32 SSA name):
+    the smallest DS_CMIN * 2^k with ceil((pos0 + 16) / C) <= DS_SPLITS (positions up to 2^12 * DS_CMIN * 64)."""
+    o = [f"""  %{p}c16 = scalar.constant 16 : i32
+  %{p}cs = scalar.constant {DS_SPLITS} : i32
+  %{p}c1 = scalar.constant 1 : i32
+  %{p}c0 = scalar.constant 0 : i32
+  %{p}end = scalar.addi {pos0}, %{p}c16 : i32
+  %{p}chunk0 = scalar.constant {DS_CMIN} : i32"""]
+    for i in range(12):
+        o.append(f"""  %{p}span{i} = scalar.muli %{p}chunk{i}, %{p}cs : i32
+  %{p}small{i} = scalar.cmpi slt, %{p}span{i}, %{p}end : i32
+  %{p}twice{i} = scalar.shli %{p}chunk{i}, %{p}c1 : i32
+  %{p}chunk{i + 1} = scf.select %{p}small{i}, %{p}twice{i}, %{p}chunk{i} : i32""")
+    o.append(f"  %{p}chunk = scalar.addi %{p}chunk12, %{p}c0 : i32")
+    return "\n".join(o)

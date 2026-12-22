@@ -348,11 +348,11 @@ def shape(mode, K, N, M, gfx):
     """gemm_mid() arguments of a launch, from kernel sweeps on cold weights (us per launch at 16 / 32 rows, R9700): gate + up 6656 x 19968
     271 / 301 (uncapped 490 / 344; 8-row int8 matvec 250, one weight read 238); down 19968 x 6656 144 / 159 (read 120); output
     4096 x 6656 38 / 43; q 6656 x 4096 33 / 43 (reads 24). Strix Halo (2 MB L2: only the whole-superblock prefetch keeps lines from being
-    read twice): 795 / 1002 (int8 678 at 8 rows, 931 at 16; the 64-row GEMM ~1850; read 642), down 454 / 641 (565, 1820; read 326),
+    read twice): 768 / 979 (int8 678 at 8 rows, 931 at 16; the 64-row GEMM ~1850; read 642), down 429 / 611 (565, 1820; read 326),
     output 119 / 155, q 118 / 151."""
     small = M == 16
     if gfx == "gfx12":
-        o = dict(C=32, NW=1, XA=2)
+        o = dict(C=32, NW=1)
         if mode == "swiglu" or N >= 16384:
             o.update(KS=4, OCC=2)
         elif K >= 16384:
@@ -364,18 +364,20 @@ def shape(mode, K, N, M, gfx):
     elif N >= 16384:
         o = dict(C=32, NW=1, KS=4, OCC=3, PS=True)
     elif K >= 16384 or N > 4096:
-        o = dict(C=32, NW=1, KS=6, OCC=3, PS=True)
+        o = dict(C=32, NW=1, KS=8 if K >= 16384 else 6, OCC=3, PS=True)
     else:
         o = dict(C=16, NW=2, KS=6, OCC=2, PS=True)
     while o["KS"] > 1 and K // 256 < 2 * o["KS"]:
         o["KS"] -= 2
-    o["KS"] = max(o["KS"], 1)
+    o.update(KS=max(o["KS"], 1), XA=2)
     return o
 
 
 from gen_gemm_rdna4 import enabled as _rdna4  # noqa: E402
 TARGETS = (("gfx11", ""),) + ((("gfx12", "_rdna4"),) if _rdna4() else ())
-_L = re.compile(r"^( *)kernel\.launch @g_gemm_q4_k_(store|swiglu)\[%tp, (%\w+)\]\(%tp, (%\w+), (%\w+), (.*)$", re.M)
+# a launch of the 64-row kernel, alone or (choice prefill.gemm.f16o_swiglu, f16o_fuse.py) in a dual-group with the row scale of its result
+_L = re.compile(r"^(?P<grp>( *)// dual-group: rdna4 [^\n]*\n)?(?P<ind> *)kernel\.launch @g_gemm_q4_k_(?P<mode>store|swiglu)\[%tp, (?P<nv>%\w+)\]"
+                r"\(%tp, (?P<kv>%\w+), (?P<nv2>%\w+), (?P<rest>.*)$(?(grp)\n(?P<rs>[^\n]*)\n *// dual-group: end$)", re.M)
 
 
 def fuse(text, H=0, V=0):
@@ -390,7 +392,8 @@ def fuse(text, H=0, V=0):
 
         def sub(m):
             nonlocal n
-            ind, mode, nv, kv, nv2, rest = m.groups()
+            ind, mode, nv, kv, nv2, rest, rs = (m.group(k) for k in ("ind", "mode", "nv", "kv", "nv2", "rest", "rs"))
+            rs = f"\n{rs}" if rs else ""
             K, N = con.get(kv), con.get(nv)
             if nv != nv2 or not K or not N or K % 256 or N % 32 or K < 512:
                 return m.group(0)
@@ -404,8 +407,8 @@ def fuse(text, H=0, V=0):
             i2, i4 = ind + "  ", ind + "    "
             return (f"{ind}%mid16_{n}_c = index.constant 16 : index\n{ind}%mid32_{n}_c = index.constant 32 : index\n"
                     f"{ind}%mid16_{n} = index.cmp ule, %t, %mid16_{n}_c : index\n{ind}%mid32_{n} = index.cmp ule, %t, %mid32_{n}_c : index\n"
-                    f"{ind}scf.if %mid16_{n} {{\n{i2}kernel.launch @{base}_m16{tail}\n{ind}}} else {{\n"
-                    f"{i2}scf.if %mid32_{n} {{\n{i4}kernel.launch @{base}_m32{tail}\n{i2}}} else {{\n{i4}{m.group(0).strip()}\n{i2}}}\n{ind}}}")
+                    f"{ind}scf.if %mid16_{n} {{\n{i2}kernel.launch @{base}_m16{tail}{rs}\n{ind}}} else {{\n"
+                    f"{i2}scf.if %mid32_{n} {{\n{i4}kernel.launch @{base}_m32{tail}{rs}\n{i2}}} else {{\n{m.group(0)}\n{i2}}}\n{ind}}}")
         prog = _L.sub(sub, prog)
         if HD.enabled() and H and V % 32 == 0:   # choice decode.head.mid
             def head(M, rows, kc, nc, x16, sc, w, y, ws):
