@@ -165,7 +165,7 @@
    "set": {
     "draft.depth.adaptive_low": 7
    },
-   "evidence": "Needs build --draft-depth 15. R9700 on batch 3, one pass per build in one job (DevLab run 50984719925), decode only: 20 prompts tokens per step 3.386 -> 3.415, ms per step 35.84 -> 36.03, speed +0.3 % together; two documents the model copies 184.8 -> 268.8 and 184.6 -> 274.5 tok/s, a code edit 165.5 -> 213.6. Three or four full steps before the deep draft instead of two: +0.4 / +0.1 % on the 20 prompts, less on the first copied document (253.8, 256.2). 2 to 4 streams tie (189.2 vs 190.0 at 3; run 50985502701): they never draft deep."
+   "evidence": "Needs build --draft-depth 15. R9700, against the same code at depth 7. Decode only, one pass per build in one job (DevLab run 51001648966): 20 prompts tokens per step 3.383 -> 3.411, ms per step 36.79 -> 37.03, speed +0.2 % together; two documents the model copies 185.9 -> 267.3 and 185.8 -> 272.7 tok/s, a code edit 161.6 -> 210.8; decode at 32K context 117.0 = 117.0. 2 to 4 streams never draft deep and tie: medians of 18 interleaved samples per build 155.1 -> 154.6, 187.2 -> 189.0, 243.1 -> 244.1 (runs 51011655211, 51019256740). Those runs, the first with split-K attention from position 1024 too: long spec gate PASS, 12 long replies at 1, 2, 3 and 4 streams near-tie or identical to undrafted, a 158720-token request with every feature, consistency 3/3, kernel tests 428/428. Three or four full steps before the deep draft instead of two gained nothing more on the 20 prompts (run 50984719925)."
   }
  ]
 }
