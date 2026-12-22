@@ -6,7 +6,7 @@
    "runner": "strix",
    "dir": "mid_strix",
    "files": [
-    "bench_mid1.loom"
+    "bench_ps1.loom"
    ],
    "tests": [
     "test.loom"
