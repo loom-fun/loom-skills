@@ -8,6 +8,7 @@ int32 accumulation over KB values, then one f32 flush (convert, column scale, ro
 
 quant_kernel(): f16 row-scaled activations + scales -> codes and block scales. gemm(): the GEMM, 256 x 128 tiles (swiglu 256 x 64 of each weight),
 16 waves of 32 rows x 64 columns, K step 256, weights decoded once per tile into LDS, activation fragments straight from global memory."""
+import re
 
 
 def quant_kernel(prefix="g", kb=256):
@@ -98,8 +99,11 @@ def quant_kernel(prefix="g", kb=256):
 """
 
 
-def gemm(mode, prefix="g", kb=256, rf=2, cf=None, pad=16, meta="@g_k_metadata"):
-    """y[row, n] = sum_k x[row, k] w[n, k] of int8 codes. launch(rows, k, n, xq, scales, w[, w2], y) as the f16 twin; scales only for the padding-tile skip."""
+def gemm(mode, prefix="g", kb=256, rf=2, cf=None, pad=16, meta="@g_k_metadata", lv=0, late=False, abl=""):
+    """y[row, n] = sum_k x[row, k] w[n, k] of int8 codes. launch(rows, k, n, xq, scales, w[, w2], y) as the f16 twin; scales only for the padding-tile skip.
+    lv: lane-vector operand loads (one 16-byte load per lane covers two K substeps; both operands take K in the same permuted order, exact in integers);
+    2: the next pair's loads are issued before this pair's WMMAs; 3: only its activation loads.
+    late: the next step's weight loads are issued after this step's WMMAs (fewer live registers) instead of before them. abl: ablations (timing only): nodec (raw nibbles stored, no decode), nobar."""
     two = mode == "swiglu"
     TN = 64 if two else 128               # output columns per tile and weight
     NW = 2 if two else 1
@@ -210,6 +214,16 @@ def gemm(mode, prefix="g", kb=256, rf=2, cf=None, pad=16, meta="@g_k_metadata"):
   %scc{wi}{c} = index.add %wcol{wi}{c}, %lane_col : index""")
     for kk in range(16):
         A(f"  %fk{kk} = index.constant {16 * kk} : index")
+    if lv:
+        A(f"  %w_stage_b = buffer.view %w_stage[%origin] : buffer -> view<{TW}x{PX}xi8>\n  %lv_h16 = index.mul %lane_half, %c16 : index")
+        for r in range(RF):
+            A(f"""  %lv_xr{r}_v = index.add %xrow{r}, %lane_col : index
+  %lv_xr{r} = index.assume %lv_xr{r}_v [lt(%lv_xr{r}_v, %rows)] : index
+  %lv_xm{r} = index.mul %lv_xr{r}, %k : index
+  %lv_xi{r} = index.add %lv_xm{r}, %lv_h16 : index
+  %lv_xo{r} = index.scale %lv_xi{r}, %one_off : index, offset -> offset""")
+        for p in range(8):
+            A(f"  %lv_bk{p} = index.add %lv_h16, %fk{2 * p} : index")
     # staging: thread t decodes page t % 4 (64 weights) of weight row t / 4; thread t < 256 also stages the scale of activation row t
     A(f"""  %x_item = index.rem %workitem, %c256 : index
   %x_row_value = index.add %row_origin, %x_item : index
@@ -334,24 +348,53 @@ def gemm(mode, prefix="g", kb=256, rf=2, cf=None, pad=16, meta="@g_k_metadata"):
         A(f"    %sri{b}_c = index.constant {256 * b} : index\n    %sri{b} = index.add %x_item, %sri{b}_c : index\n    view.store %c_sx{b}, %sr[%sri{b}] : f32, view<{NB * 256}xf32>")
     A("    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
     A("    %k_next_raw = index.add %step, %c1 : index\n    %k_next = index.min %k_next_raw, %blocks_m1 : index")
-    A(loads("n", "%k_next"))
+    if not late:
+        A(loads("n", "%k_next"))
     A("    %kbase = index.mul %step, %c256 : index")
     tot = {a: f"%i{a}" for a in accs}
     for b in range(NB):
         cur = {a: "%iinit" for a in accs}
-        for kk in range(16 // NB * b, 16 // NB * (b + 1)):
-            A(f"    %kg{kk} = index.add %kbase, %fk{kk} : index")
-            for r in range(RF):
-                A(f"    %l{r}_{kk} = vector.fragment.load<lhs> %x_g8[%xrow{r}, %kg{kk}] shape [%c16, %c16] : view<[%rows]x[%k]xi8, %a_storage> -> vector<2xi32>")
-            for wi in range(NW):
-                for c in range(CF):
-                    A(f"    %rf{wi}{c}_{kk} = vector.fragment.load<rhs> %w_f8[%fk{kk}, %wcol{wi}{c}] shape [%c16, %c16] : view<{PX}x{TW}xi8, %b_storage> -> vector<2xi32>")
+        def mmas(kk):
             for wi in range(NW):
                 for c in range(CF):
                     for r in range(RF):
                         a = f"{wi}r{r}c{c}"
                         A(f"    %m{a}_{kk} = vector.mma %l{r}_{kk}, %rf{wi}{c}_{kk}, {cur[a]} : vector<2xi32>, vector<2xi32>, vector<8xi32>")
                         cur[a] = f"%m{a}_{kk}"
+        if lv:
+            def pair(p, sides="lhs rhs"):
+                if p == 0:
+                    A("    %lv_kb = index.scale %kbase, %one_off : index, offset -> offset")
+                    for r in range(RF):
+                        A(f"    %lv_xp{r} = index.add %lv_xo{r}, %lv_kb : offset\n    %lv_xv{r} = buffer.view %xq[%lv_xp{r}] : buffer -> view<256xi8>")
+                ops = [(f"%lv_a{r}_{p}", f"%lv_xv{r}[%fk{2 * p}] : view<256xi8>", "lhs", f"%l{r}_{{}}") for r in range(RF)]
+                ops += [(f"%lv_b{wi}{c}_{p}", f"%w_stage_b[%scc{wi}{c}, %lv_bk{p}] : view<{TW}x{PX}xi8>", "rhs", f"%rf{wi}{c}_{{}}") for wi in range(NW) for c in range(CF)]
+                for nm, src, side, dst in ops:
+                    if side not in sides:
+                        continue
+                    A(f"    {nm} = vector.load {src} -> vector<16xi8>\n    {nm}w = vector.bitcast {nm} : vector<16xi8> to vector<4xi32>")
+                    for q in range(2):
+                        A(f"    {nm}s{q} = vector.slice {nm}w[{2 * q}] : vector<4xi32> -> vector<2xi32>\n    {dst.format(2 * p + q)} = vector.fragment<{side}> {nm}s{q} shape [%c16, %c16] using {{schema = %schema : encoding<schema>}} : vector<2xi32>")
+            P = range(8 // NB * b, 8 // NB * (b + 1))
+            for p in P:
+                if lv == 1 or p == 0:
+                    pair(p)
+                if lv == 3 and p:
+                    pair(p, "rhs")
+                if lv in (2, 3) and p + 1 < 8:
+                    pair(p + 1, "lhs rhs" if lv == 2 else "lhs")
+                mmas(2 * p)
+                mmas(2 * p + 1)
+        for kk in range(16 // NB * b, 16 // NB * (b + 1)) if not lv else ():
+            A(f"    %kg{kk} = index.add %kbase, %fk{kk} : index")
+            for r in range(RF):
+                A(f"    %l{r}_{kk} = vector.fragment.load<lhs> %x_g8[%xrow{r}, %kg{kk}] shape [%c16, %c16] : view<[%rows]x[%k]xi8, %a_storage> -> vector<2xi32>")
+            for wi in range(NW):
+                for c in range(CF):
+                    A(f"    %rf{wi}{c}_{kk} = vector.fragment.load<rhs> %w_f8[%fk{kk}, %wcol{wi}{c}] shape [%c16, %c16] : view<{PX}x{TW}xi8, %b_storage> -> vector<2xi32>")
+            mmas(kk)
+        if late and b == NB - 1:
+            A(loads("n", "%k_next"))
         for r in range(RF):
             A(f"    %sao{b}{r}_c = index.constant {256 * b} : index\n    %sao{b}{r} = index.add %srr{r}, %sao{b}{r}_c : index\n    %sa{b}{r} = vector.load %sr[%sao{b}{r}] : view<{NB * 256}xf32> -> vector<8xf32>")
         for wi in range(NW):
@@ -380,14 +423,18 @@ def gemm(mode, prefix="g", kb=256, rf=2, cf=None, pad=16, meta="@g_k_metadata"):
                 A(f"  %v{r}{c} = vector.addf %o0r{r}c{c}, %zero8 : vector<8xf32>")
             A(f"  vector.fragment.store<result> %v{r}{c}, %y_view[%wave_row{r}, %wcol0{c}] shape [%c16, %c16] : vector<8xf32>, view<256x{TN}xf32, %y_layout>")
     A("  kernel.return\n}\n")
+    if "nobar" in abl:
+        L = [x.replace("    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)", "") for x in L]
+    if "nodec" in abl:
+        L = [re.sub(r"vector\.store %st(\d)(\d), ", r"vector.store %rawh\2, ", x) for x in L]
+        i = next(i for i, x in enumerate(L) if x.startswith("    %e0 = vector.andi"))
+        L[i] = "    %rawh0 = vector.slice %c_pk[0] : vector<8xi32> -> vector<4xi32>\n    %rawh1 = vector.slice %c_pk[4] : vector<8xi32> -> vector<4xi32>\n" + L[i]
     return "\n".join(L).replace("  %four = index.constant 4 : offset\n", "  %four = index.constant 4 : offset\n  %one_off = index.constant 1 : offset\n", 1)
 
 
 # ======================================================================================================================
 # Program pass
 # ======================================================================================================================
-import os, re
-
 _PROV = re.compile(r"^template\.def<@(\w+)> target\(@rdna4\) @\w+\(([^\n]*)\) \{\n(  kernel\.launch @g_gemm_q4_k_(store|swiglu)_m256(_cat\d|_f16o)?_rdna4\[([^\]]*)\]\(([^)]*)\) : [^\n]*)\n  template\.return\n\}\n", re.M)
 
 
