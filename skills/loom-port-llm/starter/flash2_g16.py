@@ -6,10 +6,15 @@ FLASH2_G16 is a comma list, applied after flash2_peel.py (which leaves a hot loo
         some of the 16 queries may not see are its first 15), every later tile holds only written, visible keys and drops the key
         validity test, the causal / window compares and both selects. Same results, bit for bit.
   lazy  the O^T rescale runs only when a query column's running max changed (flash2_trim.lazy; same results, bit for bit).
+  st32 / st16   which K/V values a staging lane carries: a wave takes 32 consecutive keys of one 8-dim segment (st32) or 16 keys of two segments (st16)
+        instead of two keys of all 16 segments, whose V^T stores (one row per dim, 8 rows apart, 144-byte rows) all land in one bank of the
+        workgroup memory (the same bytes in the same places).
   x2    the scores stay unscaled and one fused multiply-add per score feeds a base-2 exponential: exp2(s c - max c), c = log2(e) / sqrt(head_dim)
         (three instructions fewer per score; moves the last bit of the weights, so the partial kernel must take it too: it does).
   pp    (with hot) the hot loop carries the page numbers of its keys: the page-table loads of tile kt + 1 are in flight during tile kt, so a tile
         waits for one global round trip (its K/V) instead of two dependent ones (same results, bit for bit).
+  pk    (after pp) the hot loop also carries the K/V values of its keys, loaded during the previous tile, so a tile starts with the workgroup
+        memory stores (same results, bit for bit; 8 more vector registers per 32 keys).
 """
 import math
 import re
@@ -126,6 +131,58 @@ def pages(text):
     return "\n".join(lines[:hi] + [pre, head] + b.split("\n") + lines[end:])
 
 
+def values(text):
+    """pk: on the text pages() wrote. The page numbers then run one tile further ahead: the loop carries page(kt + 1) next to the values of kt."""
+    lines = text.split("\n")
+    hi = next(i for i, ln in enumerate(lines) if ln.lstrip().startswith("%m_hot, %l_hot, ") and "[%kt_edge to %kt_hot step" in ln)
+    ind = re.match(r" *", lines[hi]).group(0)
+    end = next(i for i in range(hi + 1, len(lines)) if lines[i] == ind + "}")
+    b = "\n".join(lines[hi + 1:end])
+    pre = "\n".join(lines[:hi])
+    ks = re.findall(r"%pp_ph(\d*)_n = view\.load", b)
+    V = "vector<8xf16>"
+    ldk = ""
+    for k in ks:
+        # the tile's own loads leave the body; their address text is reused for the next tile
+        m = re.search(rf"^ *%key_valid{k} = scalar\.constant true : i1\n *%kvals{k}, %vvals{k} = scf\.if [^\n]*\n(?P<l>[\s\S]*?)\n *scf\.yield %kh{k}, %vh{k} : [^\n]*\n *\}} else \{{\n[^\n]*\n *\}}\n", b, re.M)
+        assert m, k
+        b = b[:m.start()] + b[m.end():]
+        b = re.sub(rf"%([kv])vals{k}\b", lambda x, k=k: f"%pk_{x.group(1)}{k}", b)
+        l = m.group("l").replace(f"%key_pos{k}", f"%pk_pos{k}")
+        names = sorted(_defs(l.split("\n")), key=len, reverse=True)
+        def text_for(sfx, pos, page, ind, l=l, names=names, k=k):
+            t = l
+            for n in names:
+                t = re.sub(re.escape(n) + r"\b", n + sfx, t)
+            t = t.replace(f"%pk_pos{k}", pos).replace(f"%pp_cy{k}", page)
+            return re.sub(r"^ *", ind, t, flags=re.M)
+        # before the loop: values of tile kt_edge, page of kt_edge + 1
+        pre += "\n" + text_for("_q", f"%pp_ks{k}_p", f"%pp_ph{k}_p", ind)
+        ldk += text_for("_n", f"%pk_np{k}", f"%pp_cy{k}", ind + "  ") + "\n"
+    # pages one tile further: the initial value is page(kt_edge + 1), the loop loads page(kt + 2)
+    pblk = "\n".join(ln for ln in pre.split("\n") if re.match(r" *%pp_\w+_p = ", ln))
+    p2 = re.sub(r"(%pp_\w+)_p\b", r"\1_p2", pblk).replace("%kt_edge", "%pk_e1")
+    pre += f"\n{ind}%pk_e1 = index.add %kt_edge, %pp_c1 : index\n" + p2
+    bi = ind + "  "
+    nx = "%pp_next = index.add %kt, %pp_c1 : index\n"
+    assert nx in b
+    pos = ""
+    for k in ks:
+        off = re.search(rf"%pp_kq{k}_n = index\.add %st_key, (%\w+) : index", b).group(1)
+        pos += (f"{bi}%pk_ntf{k} = index.madd %pp_next, %ckt, %key_low : index\n{bi}%pk_nq{k} = index.add %st_key, {off} : index\n{bi}%pk_nr{k} = index.add %pk_ntf{k}, %pk_nq{k} : index\n"
+                f"{bi}%pk_ni{k} = index.cmp ule, %pk_nr{k}, %pos_last : index\n{bi}%pk_np{k} = scf.select %pk_ni{k}, %pk_nr{k}, %pos_last : index\n")
+    b = b.replace(nx, nx + pos + ldk + f"{bi}%pk_n2 = index.add %pp_next, %pp_c1 : index\n", 1)
+    b = re.sub(r"(%pp_tf\d*_n = index\.madd )%pp_next,", r"\1%pk_n2,", b)
+    y = re.search(r"^ *scf\.yield %m_new, %l_new,[^\n]*$", b, re.M).group(0)
+    v, t = y.split(" : ", 1)
+    b = b.replace(y, v + "".join(f", %kh{k}_n, %vh{k}_n" for k in ks) + " : " + t + f", {V}" * (2 * len(ks)), 1)
+    h = re.sub(r"(%pp_cy\d* = %pp_ph\d*)_p\b", r"\1_p2", lines[hi])
+    m = re.match(r"^(.*?) = scf\.for (.*)\) -> \((.*)\) \{$", h)
+    head = (m.group(1) + "".join(f", %pk_rk{k}, %pk_rv{k}" for k in ks) + " = scf.for " + m.group(2)
+            + "".join(f", %pk_k{k} = %kh{k}_q : {V}, %pk_v{k} = %vh{k}_q : {V}" for k in ks) + ") -> (" + m.group(3) + f", {V}" * (2 * len(ks)) + ") {")
+    return "\n".join([pre, head] + b.split("\n") + lines[end:])
+
+
 def exp2(text, dim):
     c = math.log2(math.e) / math.sqrt(dim)
     sc = re.findall(r"^ *(%sc\d+\w*) = vector\.mulf (%\w+), %scale_v : vector<8xf32>\n", text, re.M)
@@ -143,11 +200,25 @@ def exp2(text, dim):
                         "  %x2_cv = vector.splat %x2_c : vector<8xf32>\n") + text[at:]
 
 
+def staging(text, keys):
+    old_k = re.search(r"^  %st_key_value = index\.div %workitem, %ctpk : index$", text, re.M)
+    old_s = re.search(r"^  %st_seg = index\.rem %workitem, %ctpk : index$", text, re.M)
+    assert old_k and old_s and "%ctpk = index.constant 16 : index" in text, "flash2_g16: st needs head_dim 128 and 16 waves of 32 keys"
+    if keys == 32:
+        k = "  %st_c32 = index.constant 32 : index\n  %st_key_value = index.rem %workitem, %st_c32 : index"
+        g = "  %st_seg = index.div %workitem, %st_c32 : index"
+    else:
+        k = ("  %st_c32 = index.constant 32 : index\n  %st_c2 = index.constant 2 : index\n  %st_l = index.rem %workitem, %st_c32 : index\n  %st_w = index.div %workitem, %st_c32 : index\n"
+             "  %st_k0 = index.rem %st_l, %ctpk : index\n  %st_w0 = index.rem %st_w, %st_c2 : index\n  %st_key_value = index.madd %st_w0, %ctpk, %st_k0 : index")
+        g = ("  %st_l1 = index.div %st_l, %ctpk : index\n  %st_w1 = index.div %st_w, %st_c2 : index\n  %st_seg = index.madd %st_w1, %st_c2, %st_l1 : index")
+    return text.replace(old_k.group(0), k, 1).replace(old_s.group(0), g, 1)
+
+
 def trim(text, spec, dim, pos_bytes=None):
     global POS_BYTES
     POS_BYTES = pos_bytes
     opts = [o.strip() for o in spec.split(",") if o.strip()]
-    assert set(opts) <= {"hot", "lazy", "x2", "pp"}, spec
+    assert set(opts) <= {"hot", "lazy", "x2", "pp", "pk", "st32", "st16"}, spec
     if "hot" in opts:
         text = hot(text)
     if "lazy" in opts:
@@ -172,6 +243,11 @@ def trim(text, spec, dim, pos_bytes=None):
         assert n >= 1
     if "pp" in opts:
         text = pages(text)
+    if "pk" in opts:
+        text = values(text)
+    for o in ("st32", "st16"):
+        if o in opts and "%pp_c1" in text:   # the listed-tile kernel (the partial one has no hot loop)
+            text = staging(text, int(o[2:]))
     if "x2" in opts:
         text = exp2(text, dim)
     return text
