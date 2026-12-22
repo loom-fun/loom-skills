@@ -19,6 +19,21 @@
    "evidence": "Strix Halo serves past 262144 positions (RoPE theta 500000 on the sliding layers only, no YaRN or frequency factors; global layers NoPE): kernel tests to position 1048575 pass (qk_rope_highpos); the 512K card (context 524288, pool 589824, 65 GB) completes a ~519K-token request with its features (DevLab run 50903947449, fullctxf)."
   },
   {
+   "when": {
+    "devices": [
+     "rdna3"
+    ]
+   },
+   "set": {
+    "prefill.gemm.m256_f16o": true,
+    "prefill.gemm.m256_g32": true,
+    "prefill.gemm.catn": 4,
+    "prefill.fuse.post_norm_noh_all": true,
+    "prefill.last_layer_rows": true
+   },
+   "evidence": "Same-job ABBA against the card (DevLab Strix Halo 85 W, run 50919040344): prefill 1k/2k/8k/16k/32k 498.2/517.7/532.0/523.6/498.2 -> 534.6/556.5/570.0/561.2/531.5 tok/s (+7.3/+7.5/+7.2/+7.2/+6.7 %), of which catn 4 is ~2 %; decode, decode_2k and decode_32k tie; greedy text identical. Kernel tests 84/84 and the full gates pass (run 50926994747). Keyed on rdna3: the R9700 package builds rdna4 only and keeps its programs."
+  },
+  {
    "set": {
     "bench.prompts_2k": 2
    },
