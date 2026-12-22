@@ -620,6 +620,15 @@ EOF
     "$here/skills/loom-benchmark/scripts/card" "$pkg" > "$out/programs_sha256_$v.txt" 2>/dev/null   # the aggregate hash of THIS variant's programs (a built variant's: make_info.py --fetched-programs)
 done
 
+probe_kit() {   # probe_kit V -> the LOOM_KIT whose chat_probe renders V's package as its control program does (bench_common.Package refuses
+  # a kit-only call format without one): V's kit, or for a carried package (fleet/carried.json) its renderers/<call_format>
+  local k=${KIT[$1]:-} cf
+  if [ "$carried" = 1 ]; then
+    cf=$("$T" -c "import json,sys; print((json.load(open(sys.argv[1])).get('chat') or {}).get('call_format') or '-')" "$D/$1/pkg/llm_config.json")
+    [ -f "$B/renderers/$cf/chat_probe.py" ] && k=$B/renderers/$cf
+  fi
+  echo "$k"
+}
 pkg_preset() {   # pkg_preset MODEL_JSON -> the preset this runner serves ("" for a card with one preset): the R9700's <first><suffix> when it has one, else the first
   "$T" -c "import json,sys; p=list(json.load(open(sys.argv[1]))['presets']); r=p[0] + sys.argv[3]; print((r if sys.argv[2] and r in p else p[0]) if len(p) > 1 else '')" "$1" "$RDEV" "$RSUF"
 }
@@ -1223,7 +1232,7 @@ print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
       ( unset LLAMA_SPEC; "$B/llamacpp_server.sh" "$gguf" "$LLAMA_PORT" 1 8192 | tail -1 )
       step "consistency $p1 x $p2"; nd=0; np=0; nc=0
       for i in $(seq 1 "$p2"); do
-        "$T" "$B/consistency.py" "$url" --model "$cardid" --pkg "$D/$p1/pkg" --llama "$lurl" > "$out/consistency_${p1}_$i.log" 2>&1
+        LOOM_KIT=$(probe_kit "$p1") "$T" "$B/consistency.py" "$url" --model "$cardid" --pkg "$D/$p1/pkg" --llama "$lurl" > "$out/consistency_${p1}_$i.log" 2>&1
         grep -q "NOT DETERMINISTIC" "$out/consistency_${p1}_$i.log" && nd=$((nd + 1))
         grep -q "^PASS$" "$out/consistency_${p1}_$i.log" && np=$((np + 1))
         grep -q "identical when concurrent: \[.*False" "$out/consistency_${p1}_$i.log" && nc=$((nc + 1))
@@ -1320,7 +1329,7 @@ print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
         vmem=$(qv "$p1" "print(v.get('memory_bytes') or '$mem')")
         if [[ "$vmem" =~ ^[1-9][0-9]*$ ]]; then budget_args=(--memory-bytes "$vmem"); fi
       fi
-      "$T" "$here/.github/scripts/logits_check.py" "$D/$p1/pkg" "$out/logits_$p1.json" --bundle "$GUFO_BUNDLE" --llama "$lurl" --llama-stop "$B/llamacpp_server.sh --stop $LLAMA_PORT" --prompts "${p2:-6}" --preset "$(pkg_preset "$D/$p1/pkg/model.json")" \
+      LOOM_KIT=$(probe_kit "$p1") "$T" "$here/.github/scripts/logits_check.py" "$D/$p1/pkg" "$out/logits_$p1.json" --bundle "$GUFO_BUNDLE" --llama "$lurl" --llama-stop "$B/llamacpp_server.sh --stop $LLAMA_PORT" --prompts "${p2:-6}" --preset "$(pkg_preset "$D/$p1/pkg/model.json")" \
         "${budget_args[@]}" > "$out/logits_$p1.log" 2>&1; rc=$?
       tail -3 "$out/logits_$p1.log" | cut -c1-300
       "$B/llamacpp_server.sh" --stop "$LLAMA_PORT" >/dev/null 2>&1
@@ -1350,7 +1359,7 @@ PY
       res[$s]=$(tail -1 "$out/smoke_$p1.log" | cut -c1-200); [ -n "${res[$s]}" ] || res[$s]=ERROR;;
     overcapacity)
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
-      "$T" "$B/ctx_admit.py" "$D/$p1/pkg" "$url" --preset "$(pkg_preset "$D/$p1/pkg/model.json")" \
+      LOOM_KIT=$(probe_kit "$p1") "$T" "$B/ctx_admit.py" "$D/$p1/pkg" "$url" --preset "$(pkg_preset "$D/$p1/pkg/model.json")" \
         --over-capacity --out "$out/overcapacity_$p1.json" > "$out/overcapacity_$p1.log" 2>&1
       res[$s]=$([ $? = 0 ] && echo PASS || echo FAIL);;
     longout)   # longout:V[:N]: one request of N output tokens (default: the served preset's max_tokens, at most 8192) runs to the cap (r9700_func.py --max-tokens)
@@ -1379,7 +1388,7 @@ PY
       export VLLM_VENV=$WORK/vllm-venv-${VLLM_VERSION:-0.18.0} LLAMA_CACHE=$D/$p1/bench/det_cache LLAMA_CACHE_BUILD=vllm-${VLLM_VERSION:-0.18.0}
       step "vLLM determinism $p1"; t1=$(date +%s)
       "$B/vllm_server.sh" "$gguf" "$LLAMA_PORT" 4096 > "$out/vllm_start.log" 2>&1; tail -2 "$out/vllm_start.log"
-      ( cd "$D/$p1" && mkdir -p bench && cd bench && for salt in a b; do
+      ( export LOOM_KIT; LOOM_KIT=$(probe_kit "$p1"); cd "$D/$p1" && mkdir -p bench && cd bench && for salt in a b; do
           "$T" "$B/golden.py" "$D/$p1/pkg" "det_$salt.json" --llama "$lurl" --short 20 --long 1000,2000 --salt $salt || exit 1; done
         "$T" - <<'PY'
 import json
@@ -1392,22 +1401,22 @@ PY
     admit)   # admit:V[:TOKENS]: ctx_admit.py on V served as configured (its execution context/pool): is a request of TOKENS (default ~ the served context) admitted? (the card's served context on the device)
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "context admission $p1 ${p2:-}"
-      (cd "$out" && LOOM_PRESET=${SERVED_PRESET:-} "$T" "$B/ctx_admit.py" "$D/$p1/pkg" "$url" ${p2:+--tokens "$p2"} 2>&1 | tee "admit_${p1}${p2:+_$p2}.txt" | tail -3)
+      (cd "$out" && LOOM_KIT=$(probe_kit "$p1") LOOM_PRESET=${SERVED_PRESET:-} "$T" "$B/ctx_admit.py" "$D/$p1/pkg" "$url" ${p2:+--tokens "$p2"} 2>&1 | tee "admit_${p1}${p2:+_$p2}.txt" | tail -3)
       res[$s]=$(tail -1 "$out/admit_${p1}${p2:+_$p2}.txt" | cut -c1-200);;
     fullctx)   # fullctx:V[:TOKENS]: one request of ~the served context that must finish (ctx_admit.py --complete): the card's context is a measured one
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "full-context request $p1 ${p2:-}"
-      (cd "$out" && LOOM_PRESET=${SERVED_PRESET:-} "$T" "$B/ctx_admit.py" "$D/$p1/pkg" "$url" ${p2:+--tokens "$p2"} --complete 2>&1 | tee "fullctx_${p1}${p2:+_$p2}.txt" | tail -3)
+      (cd "$out" && LOOM_KIT=$(probe_kit "$p1") LOOM_PRESET=${SERVED_PRESET:-} "$T" "$B/ctx_admit.py" "$D/$p1/pkg" "$url" ${p2:+--tokens "$p2"} --complete 2>&1 | tee "fullctx_${p1}${p2:+_$p2}.txt" | tail -3)
       res[$s]=$(tail -1 "$out/fullctx_${p1}${p2:+_$p2}.txt" | cut -c1-200);;
     fullctxf)   # fullctxf:V[:TOKENS]: fullctx with every advertised feature (ctx_admit.py --complete --features: thinking, a tool, the image)
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "full-context request with every feature $p1 ${p2:-}"
-      (cd "$out" && LOOM_PRESET=${SERVED_PRESET:-} "$T" "$B/ctx_admit.py" "$D/$p1/pkg" "$url" ${p2:+--tokens "$p2"} --complete 3600 --features --out "fullctxf_${p1}.json" 2>&1 | tee "fullctxf_${p1}${p2:+_$p2}.txt" | tail -3)
+      (cd "$out" && LOOM_KIT=$(probe_kit "$p1") LOOM_PRESET=${SERVED_PRESET:-} "$T" "$B/ctx_admit.py" "$D/$p1/pkg" "$url" ${p2:+--tokens "$p2"} --complete 3600 --features --out "fullctxf_${p1}.json" 2>&1 | tee "fullctxf_${p1}${p2:+_$p2}.txt" | tail -3)
       res[$s]=$(tail -1 "$out/fullctxf_${p1}${p2:+_$p2}.txt" | cut -c1-200);;
     cancelreuse)   # cancelreuse:V[:TOKENS]: cancel_reuse.py: a conversation of ~TOKENS (default 31000) tokens cancelled, then a follow-up that reuses its prompt cache must be answered and the server stay healthy
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "cancel and reuse $p1 ${p2:-}"
-      (cd "$out" && "$T" "$B/cancel_reuse.py" "$D/$p1/pkg" "$url" ${p2:+--tokens "$p2"} --out "cancelreuse_${p1}.json" 2>&1 | tee "cancelreuse_${p1}.txt" | tail -3)
+      (cd "$out" && LOOM_KIT=$(probe_kit "$p1") "$T" "$B/cancel_reuse.py" "$D/$p1/pkg" "$url" ${p2:+--tokens "$p2"} --out "cancelreuse_${p1}.json" 2>&1 | tee "cancelreuse_${p1}.txt" | tail -3)
       res[$s]=$(tail -1 "$out/cancelreuse_${p1}.txt" | cut -c1-200);;
     coldcapacity)   # explicitly selected experimental step; all ordinary serve/gate/perf paths are unchanged
       capdir="$out/coldcapacity_$p1"
@@ -1485,7 +1494,7 @@ PY
       LLAMACPP_DIR=${LLAMACPP_DIR:-$("$B/fetch_llamacpp.sh" "$WORK/llamacpp" "$tag" | tail -1)}; export LLAMACPP_DIR
       step "klref $p1"
       if [ "$p1" = short ]; then
-        GGUF=$gguf KL_WORK=$D/kl KL_KIT_PY=$T "$B/kl/kl_job.sh" short-ref "$D/card/pkg" "$out" > "$out/klref_$p1.out" 2>&1; rc=$?
+        LOOM_KIT=$(probe_kit card) GGUF=$gguf KL_WORK=$D/kl KL_KIT_PY=$T "$B/kl/kl_job.sh" short-ref "$D/card/pkg" "$out" > "$out/klref_$p1.out" 2>&1; rc=$?
       else
         GGUF=$gguf KL_WORK=$D/kl "$B/kl/kl_job.sh" ref "$p1" "$out" > "$out/klref_$p1.out" 2>&1; rc=$?
       fi

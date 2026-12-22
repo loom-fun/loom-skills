@@ -1034,9 +1034,13 @@ def refused_tokens(rows, package, measured):
     tokenizer (null without --package, or for a row from before perf.py logged its nonce)."""
     if not any(r.get("over_context") for r in rows):
         return {}
-    from bench_common import Package, long_prompt   # needs requests: only when a document was refused
+    from bench_common import KitRequired, Package, long_prompt   # needs requests: only when a document was refused
     card_key = {v: k for k, v in ROOFLINE_METRIC.items()}
-    pkg = Package(package) if package and os.path.exists(os.path.join(package, "tokenizer.json")) else None
+    try:
+        pkg = Package(package) if package and os.path.exists(os.path.join(package, "tokenizer.json")) else None
+    except KitRequired as e:   # no renderer of the package's chat format here (LOOM_KIT unset): unknown counts, never a wrong one
+        print(f"refused_tokens: {e}", file=sys.stderr)
+        pkg = None
     out = {}
     for r in rows:
         for k in r.get("over_context", []):
