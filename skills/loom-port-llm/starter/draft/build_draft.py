@@ -65,6 +65,17 @@ def set_gates(cfg):
     assert 0 <= OCC_DEPTH <= 6, f"SPEC_OCC_DEPTH={OCC_DEPTH}: 0..6"
 
 
+def propose_spans():
+    """Largest proposal cohort (spans, a power of two; SPEC_PROPOSE_SPANS, choice draft.propose.max_spans), at every draft depth; default
+    GATE_SLOTS. A proposal stage's scratch holds one full-vocabulary logits row per draft: declared up to 512 spans at depth 7, a 202K
+    vocabulary needs 2.9 GB of logits and 1.7 GB of drafter activations for its largest stage, and @epoch picks that stage whenever the span
+    count it sees is out of range. An epoch with more proposing spans than the cap drafts for the first ones; the others verify placeholders
+    and commit one token (same output)."""
+    n = int(os.environ.get("SPEC_PROPOSE_SPANS", "0") or 0) or GATE_SLOTS
+    assert n > 0 and n & (n - 1) == 0, f"SPEC_PROPOSE_SPANS={n}: a power of two"
+    return n
+
+
 def _sub(text, old, new, count=1):
     assert text.count(old) >= 1, f"draft patch anchor not found: {old[:80]!r}"
     return text.replace(old, new, count)
@@ -254,7 +265,7 @@ global.rodata.def @draft_scope = bytes("{hx("draft")}")
     %leading = scalar.ctlzi %below : i32
     %last_level = scalar.subi %bits32, %leading : i32
     %levels_all = scalar.addi %last_level, %one32 : i32
-    %level_cap = scalar.constant {(8192 // block).bit_length()} : i32
+    %level_cap = scalar.constant {min((8192 // block).bit_length(), propose_spans().bit_length())} : i32
     %levels32 = scalar.minui %levels_all, %level_cap : i32
     %levels_b = scalar.assume %levels32 [range(%levels32, 1, 14)] : i32
     %levels = index.cast %levels_b : i32 to index
@@ -444,10 +455,23 @@ def patch_control(text, cfg, draft):
                   if OCC_MIN and not CTX_MAX else "  %try = scalar.cmpi eq, %c0_i32, %c0_i32 : i32\n")
         red_ir, red_flags = "  scf.yield %flag_sel : i32", ""
         if OCC_DEPTH:
+            slot, slot_ir = "gate_slot", ""
+            if os.environ.get("SPEC_OCC_PAD", "0") == "1":   # the packing shapes have power-of-two spans: 3 streams take the 4-span shape, one span empty
+                slot, slot_ir = "d2_slot", f"""  %d2_c1 = scalar.constant 1 : i32
+  %d2_c32 = scalar.constant 32 : i32
+  %d2_below = scalar.subi %first_count, %d2_c1 : i32
+  %d2_lead = scalar.ctlzi %d2_below : i32
+  %d2_bits = scalar.subi %d2_c32, %d2_lead : i32
+  %d2_bits_b = scalar.assume %d2_bits [range(%d2_bits, 0, 13)] : i32
+  %d2_pow = scalar.shli %d2_c1, %d2_bits_b : i32
+  %d2_pow_m = scalar.minui %d2_pow, %gate_max : i32
+  %d2_pow_b = scalar.assume %d2_pow_m [range(%d2_pow_m, 0, {GATE_SLOTS - 1})] : i32
+  %d2_slot = index.cast %d2_pow_b : i32 to index
+"""
             red_ir = f"""  // reduced depth: the (s x {OCC_DEPTH + 1} tokens, s spans) shape instead of the anchors, unless past ctx_max
   %d2_at = index.constant {GATE2_TABLE} : offset
   %d2_view = buffer.view %control_state[%d2_at] : buffer -> view<{GATE_SLOTS}xi32>
-  %d2_raw = view.load %d2_view[%gate_slot] : view<{GATE_SLOTS}xi32> -> i32
+{slot_ir}  %d2_raw = view.load %d2_view[%{slot}] : view<{GATE_SLOTS}xi32> -> i32
   %d2_shape = scf.select %few_spans, %d2_raw, %c0_i32 : i32
   %d2_nctx = scf.select %ctx_over, %c0_i32, %d2_shape : i32
   %d2_occ = scalar.andi %all_spec, %occupied : i1
@@ -865,7 +889,7 @@ def card_execution(execution, draft):
     if cap > 0:
         assert cap <= GATE_SLOTS, f"SPEC_MAX_SESSIONS {cap} > the occupancy gate's {GATE_SLOTS} slots"
         execution["max_sessions"] = cap
-        execution["pending_requests"] = 2 * cap
+        execution["pending_requests"] = max(32, 2 * cap)   # 32: loom-serve's own default
     return execution
 
 

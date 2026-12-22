@@ -9227,6 +9227,10 @@ if __name__ == "__main__":
     if gen_gemm_mid.enabled():
         text, _nmid = gen_gemm_mid.fuse(text, H, V)
         print("gemm_mid launches:", _nmid)
+    import gen_overlap   # choice decode.overlap_kv (OVERLAP_KV)
+    text, _nok = gen_overlap.overlap_kv(text)
+    if _nok:
+        print("overlapped k + v launches:", _nok)
     from formats import lift_context_cap   # choice context.kernel_max: the position / context bounds above 262144 (default: unchanged)
     text = lift_context_cap(text)
     out =os.path.join(out_dir, "model.loom")
