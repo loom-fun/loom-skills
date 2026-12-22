@@ -1542,7 +1542,9 @@ if cfg.get("draft") and not cfg.get("attn_gate") and not cfg.get("attn_sinks"): 
 # buffers start with garbage (m = l = 50), as in serving: a split no workgroup computed dominates the output. Every token vs numpy, the output gate applied.
 # tree (choice draft.propose.tree): the 8-token spans are drafted trees inside one 128-key chunk (row 0 up to its last key, row 3 behind a single token, so
 # its workgroups start inside the tree); siblings share a position, sit in the cache slots of their span indices and read the span's keys of their own path only.
-def ds_case(li, sl=0, tree=False):
+def ds_case(li, sl=0, tree=False, at=None):
+    """at: 16 pairs of a one-token span and an 8-token span, so the 8-token spans start at every epoch row modulo 16, at positions at..at + 15; every
+    pair has its own row over the same K/V (attention only reads them)."""
     G_ = QH // KVH; W_ = cfg.get("sliding_window") or 0; M = attn_rules.DS_MIN; C2 = attn_rules.DS_CMIN * attn_rules.DS_SPLITS
     n_sp = cfg["draft"]["depth"] + 1
     rows = [(0, M - 3, n_sp), (1, M + 37, n_sp), (2, M + 100, 1), (3, max(C2 - 4, M + 200), n_sp),   # (row, first position, tokens)
@@ -1552,7 +1554,10 @@ def ds_case(li, sl=0, tree=False):
         word, depth = ktest_tree.paths(ktest_tree.BENT)
         n_sp = 8; rows = [(0, M + 120, 8), (1, M + 40, 8), (2, M + 100, 1), (3, C2 + 2, 8),
                          (4, M + 60, 8)]   # row 4: a 32-key tile edge inside the tree (its run ends there)
-    ctx = ((max(p + n for _, p, n in rows) + 15) // 16) * 16 + 32; blocks = ctx // 16; R = len(rows); pool = R * ctx
+    if at is not None:
+        n_sp = 8; rows = [x for j in range(16) for x in ((j, at + 7 - j, 1), (j, at + j, 8))]
+    ctx = ((max(p + n for _, p, n in rows) + 15) // 16) * 16 + 32; blocks = ctx // 16; R = max(r for r, _, _ in rows) + 1
+    K_ = 1 if at is not None else R; pool = K_ * ctx
     info, toks, keys = [], [], []
     for r, p0, n in rows:
         for i in range(n):
@@ -1562,30 +1567,31 @@ def ds_case(li, sl=0, tree=False):
             else:
                 info.append([r, p0 + i, 1, 0]); toks.append((r, p0 + i)); keys.append(list(range(p0 + i + 1)))
     info = np.array(info, np.int32); t = len(toks)
-    kv = (rng.standard_normal((R, ctx, 2, KVH, D)) * 0.5).astype(np.float16)
+    kv = (rng.standard_normal((K_, ctx, 2, KVH, D)) * 0.5).astype(np.float16)
     q = rng.standard_normal((t, QH, D)).astype(np.float32)
     for i, (r, p) in enumerate(toks):   # a key leaking past a token's causal end dominates its output
         hidden = next(k for k in range(p - 4, ctx) if k not in keys[i][-24:])
-        q[i] += 3 * kv[r, hidden, 0].astype(np.float32)[np.arange(QH) // G_]
+        q[i] += 3 * kv[r % K_, hidden, 0].astype(np.float32)[np.arange(QH) // G_]
     g = rng.standard_normal((t, QH, D)).astype(np.float32)
     orig = np.zeros(10 * R + R * blocks, np.int32)
     arena = np.zeros((2, pool, KVH, D), np.float16)
     for r in range(R):
         orig[r * 10 + 8] = (10 * R + r * blocks) * 4
-        orig[10 * R + r * blocks:10 * R + (r + 1) * blocks] = np.arange(blocks) + r * blocks
+        orig[10 * R + r * blocks:10 * R + (r + 1) * blocks] = np.arange(blocks) + r % K_ * blocks
+    for r in range(K_):
         arena[0, r * ctx:(r + 1) * ctx] = kv[r, :, 0]; arena[1, r * ctx:(r + 1) * ctx] = kv[r, :, 1]
     att = np.zeros((t, QH, D))
     for i, (r, p) in enumerate(toks):
         for hh in range(QH):
             lo = max(0, p - W_ + 1) if sl else 0
-            k_, v_ = (kv[r, :, w, hh // G_][keys[i][lo:]].astype(np.float64) for w in (0, 1))
+            k_, v_ = (kv[r % K_, :, w, hh // G_][keys[i][lo:]].astype(np.float64) for w in (0, 1))
             sc = k_ @ q[i, hh].astype(np.float64) / np.sqrt(D); pr = np.exp(sc - sc.max())
             att[i, hh] = pr @ v_ / pr.sum()
     att = att * gate_mul(g.astype(np.float64))
-    tag = f"ds_{'tree' if tree else 'batch'}_{li}"
+    tag = f"ds_{'tree' if tree else 'batch'}_{li}" + ("" if at is None else f"_rows_p{at}")
     for nn, a in [("q", q.reshape(t, -1)), ("g", g.reshape(t, -1)), ("info", info), ("orig", orig), ("arena", kv_arena(arena)), ("o", att.reshape(t, -1).astype(np.float32))]:
         save(f"{tag}_{nn}", a)
-    print(f"{tag}: {t} tokens in {R} rows, positions {M - 3}..{rows[-1][1] + n_sp - 1}")
+    print(f"{tag}: {t} tokens in {R} rows, positions {min(p for _, p in toks)}..{max(p for _, p in toks)}")
     QD, S = QH * D, 64
     OT, IT, RT, AR = f"tensor<{t}x{QD}xf32>", f"tensor<{t}x4xi32>", f"tensor<{len(orig)}xi32>", f"tensor<{2 * pool * KVH * D}xf16>"
     PA, PM = f"tensor<{t * QH * S * D}xf32>", f"tensor<{t * QH * S * 2}xf32>"
@@ -1684,6 +1690,9 @@ if attn_rules.DSPLIT and cfg.get("draft") and cfg.get("attn_gate") and D in (64,
         if "%tr_start_v" in (_pkg_llm_text() or ""):
             ds_case([i for i in range(cfg["layers"]) if i not in set(cfg["sliding_layers"]) | set(cfg.get("recurrent_layers", []))][0], 0, True)
             ds_case(cfg["sliding_layers"][0], 1, True)
+        for _t in (False, True)[:2 if "%tr_start_v" in (_pkg_llm_text() or "") else 1]:    # spans at every epoch row modulo 16, each after a one-token span
+            ds_case([i for i in range(cfg["layers"]) if i not in set(cfg["sliding_layers"]) | set(cfg.get("recurrent_layers", []))][0], 0, _t, 32176)
+            ds_case(cfg["sliding_layers"][0], 1, _t, 32176)
     # every start of a span that crosses the threshold, a 32-key tile edge inside a chunk, or a chunk edge; below 8192, where ordinary replies
     # run, also the power-of-two positions and the one where the split size doubles
     _M, _C = attn_rules.DS_MIN, min(attn_rules.DS_CMIN, attn_rules.DS_SWA_C)

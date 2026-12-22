@@ -163,20 +163,21 @@ def prepare_case(save, rng, lib):
     return c.text()
 
 
-def commit_case(save, rng, lib):
-    """Two spans on two rows, the first with the bent path 3 -> 5 -> 7, the second a chain (path word 0), over a real page map; the span crosses a page."""
+def commit_case(save, rng, lib, first=0):
+    """Two spans on two rows, the first with the bent path 3 -> 5 -> 7, the second a chain (path word 0), over a real page map; the span crosses a page.
+    first: tokens of an undrafted span before them, on the second row's conversation: the tree starts at that epoch row."""
     k = _def(lib, "g_tree_commit")
     parts = int(re.search(r"%parts = index\.constant (\d+) : index", k)[1])
     kvp = int(re.search(r"%kv_parts = index\.constant (\d+) : index", k)[1])
     kw = int(re.search(r"%ckw = index\.constant (\d+) : index", k)[1])
     feat = int(re.search(r"%feat_words = index\.constant (\d+) : index", k)[1])
     ring = int(re.search(r"%ring_offset = index\.constant (\d+) : offset", k)[1])
-    S, T, ctx = 2, 16, 64
+    F = 1 if first else 0; S, T, ctx = 2 + F, 16 + first, 64
     pool, planes, words = 2 * ctx, kvp // kw, kw * 128           # words (i32) of one position in one plane
     assert parts == kvp + feat // 128
-    meta, rec, ids, _ = _packet(rng, S, T, 3, False, False, flags=np.array([5, 5], np.int32), lengths=np.array([8, 8]))
-    rec[:, 3] = (1, 0); rec[:, 1] = (12, 20); meta[4:4 + 9 * S] = rec.reshape(-1)
-    nib = [3, 5, 7]; path = np.array([sum(n << (4 * i) for i, n in enumerate(nib)), 0], np.int32)
+    meta, rec, ids, _ = _packet(rng, S, T, 3, False, False, flags=np.array([1] * F + [5, 5], np.int32), lengths=np.array([first] * F + [8, 8]))
+    rec[:, 3] = [0] * F + [1, 0]; rec[:, 1] = [3] * F + [12, 20]; meta[4:4 + 9 * S] = rec.reshape(-1)
+    nib = [3, 5, 7]; path = np.array([0] * F + [sum(n << (4 * i) for i, n in enumerate(nib)), 0], np.int32)
     kv = rng.integers(-2**31, 2**31 - 1, (planes, pool, words), dtype=np.int64).astype(np.int32)
     maps = rng.permutation(pool // 16).reshape(2, -1).astype(np.int32)
     wbase = kv.size * 4                                           # the rows' writer regions follow the K/V in the arena
@@ -190,10 +191,10 @@ def commit_case(save, rng, lib):
     slot = lambda p: maps[1, p // 16] * 16 + p % 16    # noqa: E731
     for i, n in enumerate(nib, 1):
         if n != i:
-            kv_e[:, slot(12 + i)] = kv[:, slot(12 + n)]; f_e[i] = f[n]; ids_e[i] = ids[n]
-        rings_e[1, ring // 4 + (12 + i) % 128] = ids[n]
+            kv_e[:, slot(12 + i)] = kv[:, slot(12 + n)]; f_e[first + i] = f[first + n]; ids_e[first + i] = ids[first + n]
+        rings_e[1, ring // 4 + (12 + i) % 128] = ids[first + n]
     cat = lambda a, b: np.concatenate([a.reshape(-1), b.reshape(-1)])    # noqa: E731
-    c = _Case("tree_commit", save)
+    c = _Case("tree_commit" + (f"_row{first}" if first else ""), save)
     args = [c.lit("s", S), c.lit("t", T), c.lit("ctx", ctx), c.lit("pool", pool), c.inp("meta", meta), c.inp("paths", path), c.out("ids", ids_e, init=ids),
             c.inp("orig", orig), c.out("arena", cat(kv_e, rings_e), init=cat(kv, rings)), c.out("feat", f_e, init=f)]
     c.launch("g_tree_commit", ["%s"], args)
@@ -277,4 +278,4 @@ def cases(lib, save, rng, ks="", proposal_counts=False):
         return []
     ktest_spec.KS = ks
     return [info_case(save, rng, False), info_case(save, rng, True), rows_case(save, rng), accept_case(save, rng, _slots(lib), proposal_counts),
-            commit_case(save, rng, lib), *tree_case(save, rng, lib), prepare_case(save, rng, lib)]
+            commit_case(save, rng, lib), *(commit_case(save, rng, lib, n) for n in (1, 9)), *tree_case(save, rng, lib), prepare_case(save, rng, lib)]
