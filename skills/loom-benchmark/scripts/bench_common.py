@@ -29,6 +29,16 @@ if os.environ.get("LOOM_KIT"):
     sys.path.insert(0, os.path.abspath(os.environ["LOOM_KIT"]))
 import chat_probe  # noqa: E402
 
+# The call formats the starter's chat_probe.simulate renders. A package of another format (a kit's: atem, atem15, gemma4, harmony)
+# rendered with the starter's would get a generic prompt, not control.loom's: Package refuses it unless LOOM_KIT names the kit.
+STARTER_CALL_FORMATS = ("hermes", "qwen_xml", "glm", "json", "pythonic", "none")
+STARTER_PROBE = os.path.dirname(os.path.abspath(chat_probe.__file__)) == \
+    os.path.abspath(os.path.join(os.path.dirname(os.path.dirname(HERE)), "loom-port-llm", "starter"))
+
+
+class KitRequired(RuntimeError):
+    """A package whose chat format only its kit's chat_probe renders, loaded without LOOM_KIT."""
+
 PROMPTS = [
     "What is the capital of France? Answer in one word.",
     "Write a Python function that returns the n-th Fibonacci number.",
@@ -182,7 +192,6 @@ def template_compare(T, chat, messages, tools=None, enable_thinking=None):
 
 class Package:
     def __init__(self, path):
-        from tokenizers import Tokenizer
         self.path = path
         self.cfg = json.load(open(os.path.join(path, "llm_config.json")))
         try:   # the starter's: llm_config.json names its files, the package holds them in parameter/ (a kit older than that: as written)
@@ -192,6 +201,12 @@ class Package:
             pass
         self.chat = self.cfg["chat"]
         self.model_id = self.cfg["model_id"]
+        fmt = self.chat.get("call_format")
+        if STARTER_PROBE and fmt is not None and fmt not in STARTER_CALL_FORMATS:
+            kit = ((self.cfg.get("generator") or {}).get("kit") or {}).get("example")
+            raise KitRequired(f"{path}: chat call_format {fmt!r} has no renderer in the starter's chat_probe; set LOOM_KIT to the "
+                              f"package's kit ({kit or 'the reference example that generated it'})")
+        from tokenizers import Tokenizer
         self.tok = no_dummy_prefix(Tokenizer.from_file(os.path.join(path, "tokenizer.json")))
 
     def default_request(self):
