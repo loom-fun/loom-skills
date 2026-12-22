@@ -6,10 +6,10 @@
    "runner": "strix",
    "dir": "mid_strix",
    "files": [
-    "bench_cat.loom"
+    "bench_q8.loom"
    ],
    "tests": [
-    "test.loom"
+    "testq8.loom"
    ],
    "config": [],
    "case_timing": true,
