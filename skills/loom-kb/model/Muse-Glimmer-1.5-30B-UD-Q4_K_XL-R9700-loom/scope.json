@@ -38,10 +38,12 @@
     ]
    },
    "set": {
-    "draft.gate.occ_depth": 1,
-    "draft.gate.occ_red_dflash": true
+    "draft.gate.occ_depth": 3,
+    "draft.gate.occ_red_dflash": true,
+    "decode.gemm.mid": true,
+    "decode.head.mid": true
    },
-   "evidence": "R9700 4 streams: one draft per span with proposal blocks of occ_depth + 1 rows, 143.5 -> 187.1 tok/s vs the live card in one job; decode, decode_32k and prefill_8k-32k tie; full gates PASS and a 158.7K-token request completes at context 163840 (DevLab run 50933843855)."
+   "evidence": "R9700 at 2-4 streams: epochs of 9-32 rows on the mid-size GEMM (one weight read per epoch), three drafts per span at 2 and 4 streams (3 streams have no reduced shape and draft 7). Live card / one draft per span / this rule, same job: 2 streams 74.9 / 103.3 / 135.0, 3 streams 101.4 / 104.9 / 158.4, 4 streams 142.4 / 185.0 / 217.9 tok/s (DevLab run 50941337597), 4 streams 237.4 with the retuned kernels (50945364053); ungated depth 7 on the same kernels 133.7 / 159.9 / 227.4. Kernel tests 98/98, consistency 3/3 and the spec gate pass (run 50948095467)."
   },
   {
    "when": {
