@@ -14,15 +14,20 @@ second-best candidate in 36 % and the third or fourth in 24 % of the breaks. Wit
   position order: the same keys in the same order as an undrafted token reads, so the rounding is the same too.
 - g_spec_accept walks from the anchor to the child that equals the prediction, as deep as it goes. When that path left the chain, g_tree_commit moves the accepted path's K/V, drafter features, ids and history-ring entries to where a chain would have put them; everything after is unchanged.
 
+- Past SEG_MIN (SPEC_TREE_LONG=1) the split-K MMA tile (g_attention_dsplit, attn_rules.DSPLIT with the sliding layers) computes the span's tokens together, as columns of one
+  key tile: a tree span is grouped by its cache slots, which are consecutive like a chain's positions, and each column masks the span's keys that
+  are not on its path. Its keys sit in other rows of the tile than an undrafted token's, so sums there may round differently.
+
 Trees have 8-token spans; a longer span (draft depth past 7, draft.depth.adaptive_low) is a chain and its path words stay empty.
-A span also stays a chain when the epoch takes the flash (64+ token) attention, near the span / split-K attention (positions >= SEG_MIN), with
-image input, and for penalized requests (their history ring is indexed by position)."""
+A span also stays a chain when the epoch takes the flash (64+ token) attention, when it would cross SEG_MIN or an absolute chunk of the split-K attention (or
+anywhere past SEG_MIN without SPEC_TREE_LONG or that attention), with image input, and for penalized requests (their history ring is indexed by position)."""
 import os
 import re
 
 TREE_FLAG = 1 << 23
 WIDTH = 8           # span tokens of a tree (anchor + depth 7): a path is up to 7 nibbles
 TOP = int(os.environ.get("SPEC_TREE_TOP", "4"))   # candidates queued per expanded node
+LONG = os.environ.get("SPEC_TREE_LONG", "0").strip().lower() not in ("", "0", "false", "no", "off")   # trees past seg_min (choice draft.propose.tree.long)
 LIMIT = 32          # most epoch tokens of a tree: the verifier's shape is then at most 32 (its attention becomes the flash tile at 64)
 
 
@@ -334,7 +339,7 @@ def one(text, old, new, what):
 
 
 def kernel_at(text, name):
-    a = text.index(f'kernel.def export("{name}")')
+    a = re.search(rf'^kernel\.def (?:target\(@\w+\) )?export\("{name}"\)', text, re.M).start()
     return a, text.index("\n}\n", text.index("} launch(", a) + 2) + 3
 
 
@@ -380,7 +385,10 @@ def patch_split(k):
     %tr_far = scf.select %tr_on, %tr_far0, %c0 : index
     %tr_end = index.add %tr_base, %tr_far : index
     %tr_pga = index.div %tr_base, %tr_c16 : index
-    %tr_pgb = index.div %tr_end, %tr_c16 : index
+    %tr_pge = index.div %tr_end, %tr_c16 : index
+    %tr_c1p = index.constant 1 : index
+    %tr_pgl = index.sub {args[3]}, %tr_c1p : index
+    %tr_pgb = index.min %tr_pge, %tr_pgl : index   // a short span at the context's end: the last page
     %tr_pa = index.mul %tr_pga, %tr_c16 : index
     %tr_pb = index.mul %tr_pgb, %tr_c16 : index
     %tr_oa = func.call @g_kv_offset({off("%tr_pa")}) : (buffer, index, index, index, index, index) -> (offset)
@@ -421,6 +429,76 @@ def patch_split(k):
         t.append(f"        %tkd{n} = index.constant {n * pb} : offset\n        %tno{n} = index.add %kb_off, %tkd{n} : offset\n")
     t.append(f"        scf.yield {', '.join(f'%tno{n}' for n in range(U))} : {types}\n      }}\n")
     return k[:m.start()] + pre + k[m.start():call.end()] + "".join(t) + k[call.end():]
+
+
+def patch_dsplit(k):
+    """g_attention_dsplit (and its gfx12 twin): run tokens by cache slot, mask by path, window and chunks by the token's own position."""
+    def sub(old, new):
+        nonlocal k
+        assert k.count(old) == 1, (old, k.count(old))
+        k = k.replace(old, new)
+
+    def slot_of(name, live):
+        m = re.search(rf"^( *)%{name} = (view\.load [^\n]*)\n", k, re.M)
+        lv = re.search(rf"^ *%{live} = view\.load [^\n]*\n", k, re.M)
+        assert m and lv and lv.start() > m.start(), name
+        body = k[m.start():lv.end()].replace(f"%{name} = ", f"%{name}_own = ", 1)
+        return k[:m.start()] + body + f"{m[1]}%{name} = func.call @g_tree_slot(%{name}_own, %{live}) : (i32, i32) -> (i32)\n" + k[lv.end():]
+    for name, live in (("posf_32", "livef_32"), ("ld_ppos", "ld_plive"), ("m_pos", re.search(r"%(m_\w*live\w*) = view\.load", k)[1]), ("slot_pos", "slot_live")):
+        k = slot_of(name, live)
+    # the workgroup's first chunk: a tree token's window starts up to 7 keys before its slot's
+    sub("  %ds_wfar = index.cmp uge, %ds_pos0, %ds_wless : index\n  %ds_wcut = index.sub %ds_pos0, %ds_wless : index\n",
+        f"""  %tr_lead = scalar.cmpi ugt, %livef_32, %c1_i32m : i32
+  %tr_more = index.add %ds_wless, %tr_c7x : index
+  %ds_wlesst = scf.select %tr_lead, %tr_more, %ds_wless : index
+  %ds_wfar = index.cmp uge, %ds_pos0, %ds_wlesst : index
+  %ds_wcut = index.sub %ds_pos0, %ds_wlesst : index
+""")
+    sub("  %ds_wless = index.constant ", f"  %tr_c7x = index.constant {WIDTH - 1} : index\n  %ds_wless = index.constant ")
+    # the column's own position, its span's start and the set of span keys it reads (bit r: key start + r)
+    nib = "".join(f"""  %tr_h{i} = scalar.constant {4 * i} : i32
+  %tr_w{i} = scalar.shrui %tr_path, %tr_h{i} : i32
+  %tr_n{i} = scalar.andi %tr_w{i}, %tr_c15 : i32
+  %tr_b{i} = scalar.shli %tr_c1, %tr_n{i} : i32
+  %tr_m{i + 1} = scalar.ori %tr_m{i}, %tr_b{i} : i32
+""" for i in range(WIDTH - 1))
+    sub("  %low32 = scalar.subi %qp32, %c2047_i32 : i32\n", f"""  %tr_c1 = scalar.constant 1 : i32
+  %tr_c15 = scalar.constant 15 : i32
+  %tr_path = scalar.shrui %slot_live, %tr_c1 : i32
+  %tr_col = scalar.cmpi ne, %tr_path, %c0_i32 : i32
+  %tr_down = scalar.subi %slot_pos_own, %qp32 : i32
+  %tr_own = scalar.addi %qp32, %tr_down : i32
+  %tr_dep = func.call @g_tree_depth(%slot_live) : (i32) -> (i32)
+  %tr_start = scalar.subi %slot_pos_own, %tr_dep : i32
+  // a path has at least one nibble; the unused ones set bit 0, the start itself
+  %tr_m0 = scalar.constant 1 : i32
+{nib}  %tr_set = vector.splat %tr_m{WIDTH - 1} : vector<8xi32>
+  %tr_start_v = vector.splat %tr_start : vector<8xi32>
+  %tr_zero_v = vector.splat %c0_i32 : vector<8xi32>
+  %tr_one_v = vector.splat %tr_c1 : vector<8xi32>
+  %tr_last = scalar.constant 31 : i32
+  %tr_last_v = vector.splat %tr_last : vector<8xi32>
+  %tr_chain = scalar.xori %tr_col, %true_const : i1
+  %tr_chain_v = vector.splat %tr_chain : vector<8xi1>
+  %qown32 = scf.select %tr_col, %tr_own, %qp32 : i32
+  %low32 = scalar.subi %qown32, %c2047_i32 : i32
+""")
+    # a key past the column's slot is never read; inside the tree's span only the keys of the path are
+    k, n = re.subn(r"^( *)%causal(\w+) = (vector\.cmpi sle, %kpos\2, %qp_v [^\n]*)\n", r"""\1%tr_ca\2 = \3
+\1%tr_rel\2 = vector.subi %kpos\2, %tr_start_v : vector<8xi32>
+\1%tr_rlo\2 = vector.maxsi %tr_rel\2, %tr_zero_v : vector<8xi32>
+\1%tr_rcl\2 = vector.minsi %tr_rlo\2, %tr_last_v : vector<8xi32>
+\1%tr_sh\2 = vector.shrui %tr_set, %tr_rcl\2 : vector<8xi32>
+\1%tr_bit\2 = vector.andi %tr_sh\2, %tr_one_v : vector<8xi32>
+\1%tr_in\2 = vector.cmpi eq, %tr_bit\2, %tr_one_v : vector<8xi32> -> vector<8xi1>
+\1%tr_ok\2 = vector.ori %tr_in\2, %tr_chain_v : vector<8xi1>
+\1%causal\2 = vector.andi %tr_ca\2, %tr_ok\2 : vector<8xi1>
+""", k, flags=re.M)
+    assert n in (2, 4), n
+    sub("  %sl_qp = index.add %ds_pos0, %lane_tok : index\n", """  %sl_own_b = scalar.assume %qown32 [range(%qown32, 0, 1048590)] : i32   // a dead column's position may lie past the cap
+  %sl_qp = index.cast %sl_own_b : i32 to index
+""")
+    return k
 
 
 def patch_rows(k):
@@ -521,7 +599,8 @@ def patch_accept(k):
     return k
 
 
-def patch_prepare(k, seg_min):
+def patch_prepare(k, seg_min, chunk):
+    """chunk: the keys per split of the split-K attention past seg_min (0: none, every span there is a chain)."""
     k = one(k, "      view.store %c1_i32, %out[%kb, 6] : i32, view<[%blocks]x9xi32>\n", f"""      // SPEC_TREE: flag bit 8: this span may draft a tree (short epoch, no image input, below the span attention's positions, no penalties)
       // (the propose program is compiled per span count, for any epoch length: the live tokens are the sum of the spans)
       %tr_total = scf.for %tr_s = [%c0 to %count step %c1i](%tr_n = %c0_i32 : i32) -> (i32) {{
@@ -537,15 +616,23 @@ def patch_prepare(k, seg_min):
       %tr_plain = scalar.cmpi eq, %tr_pen_bits, %c0_i32 : i32
       %tr_start = view.load %records[%sb, 1] : view<[%spans]x9xi32> -> i32
       %tr_max = scalar.constant {seg_min - WIDTH} : i32
-      %tr_near = scalar.cmpi slt, %tr_start, %tr_max : i32
-      %tr_text = scalar.cmpi eq, %mixed_word, %c0_i32 : i32
+{{NEAR}}      %tr_text = scalar.cmpi eq, %mixed_word, %c0_i32 : i32
       %tr_a = scalar.andi %tr_short, %tr_plain : i1
       %tr_b = scalar.andi %tr_a, %tr_near : i1
       %tr_c = scalar.andi %tr_b, %tr_text : i1
       %tr_word1 = scalar.constant 257 : i32
       %tr_flags = scf.select %tr_c, %tr_word1, %c1_i32 : i32
       view.store %tr_flags, %out[%kb, 6] : i32, view<[%blocks]x9xi32>
-""", "prepare flags")
+""".replace("{NEAR}", "      %tr_near = scalar.cmpi slt, %tr_start, %tr_max : i32\n" if not chunk else f"""      %tr_below = scalar.cmpi slt, %tr_start, %tr_max : i32
+      %tr_segc = scalar.constant {seg_min} : i32
+      %tr_past = scalar.cmpi sge, %tr_start, %tr_segc : i32
+      %tr_cmask = scalar.constant {chunk - 1} : i32
+      %tr_cat = scalar.andi %tr_start, %tr_cmask : i32
+      %tr_croom = scalar.constant {chunk - WIDTH} : i32
+      %tr_whole = scalar.cmpi sle, %tr_cat, %tr_croom : i32
+      %tr_deep = scalar.andi %tr_past, %tr_whole : i1
+      %tr_near = scalar.ori %tr_below, %tr_deep : i1
+"""), "prepare flags")
     return k
 
 
@@ -703,6 +790,9 @@ def rewrite(text, V, seg_min):
     va = text.index("command.def public @llm_verify()"); vb = text.index("\n}\n", va) + 3
     v = text[va:vb]
     assert "@g_gdn_" not in v and "g_spec_load" not in v, "SPEC_TREE: no recurrent layers"
+    import attn_rules as ar   # past seg_min every layer's span attention must take tree spans: the split-K tile on full and sliding layers
+    twins = re.findall(r'^kernel\.def (?:target\(@\w+\) )?export\("(g_attention_dsplit\w*)"\)', text, re.M)
+    chunk = min(ar.DS_CMIN, ar.DS_SWA_C) if LONG and twins and ar.DS_SWA and ar.DS_HPW and ar.DS_MIN == seg_min else 0
     feat = re.search(r"launch\(%weights: buffer, (%\w+): buffer", v).group(1)
     v = one(v, "  kernel.launch @g_token_info[%t](%t, %spans, %metadata, %info) : [index](index, index, buffer, buffer)\n", """  %tree_entry = index.constant 8 : offset
   %tree_size = index.scale %t, %tree_entry : index, offset -> offset
@@ -723,9 +813,11 @@ def rewrite(text, V, seg_min):
     text = one(text, "kernel.launch @g_dfl_chain[", "kernel.launch @g_dfl_tree[", "chain launch")
     a, b = kernel_at(text, "g_dfl_chain")
     text = text[:a] + tree_kernel(text[a:b]) + text[b:]
-    text = patch_kernel(text, "g_dfl_prepare", lambda k: patch_prepare(k, seg_min))
+    text = patch_kernel(text, "g_dfl_prepare", lambda k: patch_prepare(k, seg_min, chunk))
     text = patch_kernel(text, "g_qk_rope_store", patch_store)
     text = patch_kernel(text, "g_attention_split", patch_split)
+    for name in twins if chunk else ():
+        text = patch_kernel(text, name, patch_dsplit)
     text = patch_kernel(text, "g_spec_rows", patch_rows)
     text = patch_kernel(text, "g_spec_accept", patch_accept)
     a, b = kernel_at(text, "g_hist")

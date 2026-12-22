@@ -106,7 +106,40 @@
    "set": {
     "prefill.gemm.r4_n": true
    },
-   "evidence": "DevLab R9700, against a build with every other rule of this node, one job, four interleaved sessions each (run 50978889586): prefill 1k/2k/8k/16k/32k 1788/1874/1952/1952/1881 -> 1829/1920/2001/2001/1926 tok/s (+2.2..+2.5 %), decode 111.2 -> 111.4, decode at 2K and 32K context tie. Bit-exact with the replaced kernels (kbench suite gemm_r9n, 0 tolerance), same greedy text, kernel tests 116/116. GEMM device time -2.4 % at 8k; in kbench -5..-9 % (19968x6656) and -5 % (6656x19968)."
+   "evidence": "DevLab R9700, against a build with every other rule of this node, one job, four interleaved sessions each (run 50978889586): prefill 1k/2k/8k/16k/32k 1788/1874/1952/1952/1881 -> 1829/1920/2001/2001/1926 tok/s (+2.2..+2.5 %), decode 111.2 -> 111.4, decode at 2K and 32K context tie. Bit-exact with the replaced kernels (kbench suite gemm_r9n, 0 tolerance), same greedy text, kernel tests 116/116. GEMM device time -2.4 % at 8k; in kbench against the package's own kernels -2.9 % (19968x6656) and -3.4 % (6656x19968)."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "draft.gate.occ_min": 4
+   },
+   "evidence": "R9700, full 7-draft trees at 2 and 3 streams, three drafts per span from 4 streams on, against three at every occupancy from 2 (same job, two rounds each, interleaved; DevLab run 50974052120): 2 streams 143.3 -> 154.4 tok/s, 3 streams 185.1 -> 190.1, 4 streams 243.6 -> 248.2 (the same programs run there: noise); consistency 3/3. An earlier job with the same comparison: 2 streams 146.8 -> 159.0, 3 streams 187.0 -> 194.0, and depth 7 at 4 streams loses, 243.9 -> 236.1 (run 50969786232). Not on Strix Halo: 2 streams 58.7 -> 55.2 there."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "draft.propose.tree.long": true
+   },
+   "evidence": "R9700, trees past 8192 positions against chains there, same job (DevLab run 50979367839): decode at 32K context 103.5 -> 112.9 tok/s (two rounds each, interleaved); 12 prompts on 16K and 32K documents, 400 tokens each: tokens per step 2.89 -> 3.20, ms per step 38.4 -> 38.7, speed +9.9 % together, +2 to +34 % per prompt. Kernel tests 118/118. The 12 replies at 1, 2, 3 and 4 streams against the undrafted ones: no invalid tokens, every difference a near-tie. The cost: at one stream 3 of 12 replies equal the undrafted text, with chains, on the staged batch 2 package, 12 of 12 (run 50978170523)."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "draft.depth.adaptive_low": 7
+   },
+   "evidence": "Needs build --draft-depth 15. R9700 on batch 3, one pass per build in one job (DevLab run 50984719925), decode only: 20 prompts tokens per step 3.386 -> 3.415, ms per step 35.84 -> 36.03, speed +0.3 % together; two documents the model copies 184.8 -> 268.8 and 184.6 -> 274.5 tok/s, a code edit 165.5 -> 213.6. Three or four full steps before the deep draft instead of two: +0.4 / +0.1 % on the 20 prompts, less on the first copied document (253.8, 256.2). 2 to 4 streams tie (189.2 vs 190.0 at 3; run 50985502701): they never draft deep."
   }
  ]
 }
