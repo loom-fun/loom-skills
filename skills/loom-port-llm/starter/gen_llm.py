@@ -9034,10 +9034,6 @@ if __name__ == "__main__":
             os.environ.get("LOOM_RDNA4", "1").strip().lower() in ("0", "off", "no", "false"):   # choice decode.attn.rope_spread (gfx11 sets)
         text, _nrs = rope_spread(text, int(os.environ["ROPE_SPREAD"]))
         print("rope_spread kernels:", _nrs)
-    import gen_gemm_mid   # choice decode.gemm.mid (GEMM_MID): 16/32-row kernels for the 9-32 token epochs
-    if gen_gemm_mid.enabled():
-        text, _nmid = gen_gemm_mid.fuse(text, H, V)
-        print("gemm_mid launches:", _nmid)
     if os.environ.get("MV_CAT", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice decode.mv.cat (mv_rows.cat_fuse)
         from mv_rows import cat_fuse as _mv_cat
         text, _ncat = _mv_cat(text)
@@ -9129,6 +9125,11 @@ if __name__ == "__main__":
         print("xpad launches:", _nxp, "kernels:", len(_kxp))
     if gen_draft.enabled() and gen_draft.DRAFT.get("kind") == "mtp" and gen_draft.MTP_CONF and os.environ.get("MTP_CONF_DEAD", "1") != "0":   # choice draft.mtp.conf_stop
         text = gen_draft.dead_route_skip(text)
+    import gen_gemm_mid   # choice decode.gemm.mid (GEMM_MID): 16/32-row kernels for the 9-32 token epochs; after every pass that
+    # matches the prefill GEMM blocks (gemm_catn, gemm_order): it wraps their 64-row leaves
+    if gen_gemm_mid.enabled():
+        text, _nmid = gen_gemm_mid.fuse(text, H, V)
+        print("gemm_mid launches:", _nmid)
     from formats import lift_context_cap   # choice context.kernel_max: the position / context bounds above 262144 (default: unchanged)
     text = lift_context_cap(text)
     out =os.path.join(out_dir, "model.loom")
