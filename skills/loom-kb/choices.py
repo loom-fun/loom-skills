@@ -308,6 +308,11 @@ CHOICE("decode.mv.wg4", "int", 128, "MV_WG4", doc="Workgroup target of 4-token m
 CHOICE("decode.mv.wg_long", "int", 640, "MV_WG_LONG", doc="Workgroup target of 1-token matvecs with K >= 8192.", **_MV)
 CHOICE("decode.mv.q8_r16", "bool", True, "MV_Q8_R16", doc="Int8 multi-token matvecs with 16 rows when n % 16 == 0.", **_MV)
 CHOICE("decode.mv.q8_r32", "bool", True, "MV_Q8_R32", doc="Int8 16-token matvecs with 32 rows (pair kernels / K >= 8192).", **_MV)
+CHOICE("decode.mv.q8_pair_wg", "int", 32, "MV_Q8_PAIR_WG", from_pr="g15-decode",
+       doc="Pair matvecs (PAIR_PROJ: attention q + gate, k + v) halve their rows per workgroup (16 down to 4) while fewer than "
+           "this many row groups would remain. R is free for the int8 matvecs (same results).", **_MV)
+CHOICE("decode.mv.many_wg_kmax", "int", 0, "MV_Q8_MANY_WG_KMAX", from_pr="g15-decode",
+       doc="decode.mv.many_wg only for projections with K below this (0: every K). R is free for the int8 matvecs (same results).", **_MV)
 CHOICE("decode.mv.many_wg", "int", 0, "MV_Q8_MANY_WG", from_pr="qwen4-strix-c4draft",
        doc="Int8 8/16-token matvecs halve their rows per workgroup while the launch would have fewer than this many workgroups "
        "(not below 4 rows at K >= 8192; mv_rows.iq_r). Same results (a row's arithmetic does not depend on R). 0: off. "

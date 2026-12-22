@@ -17,6 +17,20 @@
     "exec.context_capacity": 163840
    },
    "evidence": "DevLab R9700 (hrx-loom 0.3.0, fixed pool backing, --memory_bytes 34000000000, programs built for 163840): a full-context completion passes at 131072, 147456 and 163840 with thinking and a tool definition (run 50848071829; 163840 with the default 2 GiB prefix cache too, so no cache_target_bytes override), and a plain 163633-token prompt completes in 131 s at 163840 (run 50852929601). 163840 is the package's program cap; sizing: weights 17.57 GB (UD-Q4_K_XL + DFlash-2 Q4_K_M) + 2.8 GB program scratch + 72 KiB KV per position (52 layers + the drafter's 5) = 32.4 GB of the 34.0 GB pool. Draft depth 7 (build --draft-depth 7): decode 87.8 vs 79.7 tok/s at depth 3, decode_2k 139.8 vs 94.8, decode_32k 66.5 vs 68.3, 4 streams 143.0 vs 143.4 (run 50852929601, ABBA)."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "decode.mv.pair_proj": "1",
+    "decode.mv.many_wg": 1024,
+    "decode.mv.many_wg_kmax": 8192,
+    "decode.mv.q8_pair_wg": 1024
+   },
+   "evidence": "R9700, the small attention projections of the 8-token verify (k + v paired in one launch, 4 rows per workgroup for pairs and the output projection): decode 87.84 -> 90.92 tok/s, decode at 2K context (prompts 1-2) 88.83/90.20 -> 91.11/92.55, prefill and acceptance unchanged, same text (DevLab run 50935367722, perf x3 interleaved with the live card and ab x6); a row's arithmetic does not depend on the rows per workgroup or on pairing (kernel tests 83/83 in the same run, on a build with these choices plus decode.mv.wide_q8). On Strix Halo the same set is within noise (runs 50920607483, 50922905148). 4 streams not measured with it."
   }
  ]
 }
