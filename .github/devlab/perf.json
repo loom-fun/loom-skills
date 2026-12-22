@@ -5,7 +5,7 @@
  "runner": "r9700",
  "memory_bytes": 34000000000,
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
- "_comment": "g15 decode: adaptive depth on Strix Halo, batch 4: long spec gate and kernel tests; long replies at 1-4 streams",
+ "_comment": "g15 decode: adaptive depth on Strix Halo, batch 4: long spec gate and kernel tests; long replies at 1-4 streams, with trees past 8192 positions (node rule)",
  "jobs": [
   {
    "name": "g15adst-g",
