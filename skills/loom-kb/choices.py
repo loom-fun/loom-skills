@@ -252,6 +252,8 @@ CHOICE("decode.attn.segment.min_ctx", "int", 8192, "SEG_MIN", rows=["decode_32k"
        doc="Visible keys from which the segment path applies.")
 CHOICE("decode.attn.segment.max_tokens", "int", None, "SEG_TS_MAX", rows=["decode_32k"], kernels=["g_attention_split"], dynamic=True,
        doc="Longest segment (tokens read together); unset: 3 at head_dim 128, else 64.")
+CHOICE("decode.overlap_kv", "bool", False, "OVERLAP_KV", rows=ROWS_DECODE + ROWS_STREAMS, kernels=[],
+       doc="A layer's k + v matvec runs beside its q + gate matvec (command.concurrent) instead of after it. Same output.")
 CHOICE("decode.attn.dsplit", "bool", False, "ATTN_DSPLIT", rows=["decode_32k"], kernels=["g_attention_split", "g_attention_combine", "g_attention_dsplit"],
        from_pr="opt/g15-dec32k",
        doc="Drafting builds of the segment path (head_dim 64/128, <= 2 KV heads, attention output gate): tokens at position >= "
@@ -525,6 +527,9 @@ CHOICE("prefill.gemm.m256_order", "str", "", "GEMM_M256_ORDER", kernels=["g_gemm
            "4096 chunk: s3 on the widths >= 2048 only +2..+4.5 % at 8k-32k over m256_swz 3; at the 2048 chunk a 1k loss.")
 CHOICE("prefill.gemm.m256_order_fmts", "str", "", "GEMM_M256_ORDER_FMTS", kernels=["g_gemm_*_m256*"], rows=ROWS_PREFILL, from_pr="qwen4-strix-epi",
        doc="Comma list of weight formats whose 256-row GEMM launches prefill.gemm.m256_order reorders ('' = every format).")
+CHOICE("prefill.gemm.r4_n", "bool", False, "GEMM_R4_N", kernels=["g_gemm_q4_k_store_m256*", "g_gemm_q4_k_swiglu_m256*"], rows=ROWS_PREFILL, from_pr="g15-r9gemm", devices=["rdna4"],
+       doc="gfx12 Q4_K 256-row GEMMs in the structure of gen_gemm_f16n instead of the gfx11 kernel's twin: K step 128, activation fragments straight from "
+           "global memory (35 KB of LDS per workgroup instead of 55), 16 waves with 8 accumulators each. Bit-exact with the twin (kbench suite gemm_r9n).")
 CHOICE("prefill.gemm.prune", "bool", False, "GEMM_PRUNE", kernels=["g_gemm_*"], rows=ROWS_PREFILL, from_pr="q38xl-port",
        doc="Drop g_gemm_* kernel definitions nothing launches (and their gfx12 twins) from llm.loom: kernels a program rewrite "
            "replaced (plain swiglu m256 under f16o). Keeps a library with many formats under hrx-loom's 16-bit encoding value ids "
@@ -764,7 +769,7 @@ CHOICE("prefill.fuse.silu_mul_rs", "bool", True, "SILU_MUL_RS", doc="g_silu_mul 
        "(GEMM-shape epochs; Qwen3.8-27B Strix: +0.4-0.6 % prefill).", **_PR)
 CHOICE("prefill.fuse.gdn_norm_rs", "bool", True, "GDN_NORM_RS", doc="g_gdn_norm_gate + the f16 row scale of the ssm_out GEMM operand in one kernel.", **_PR)
 CHOICE("prefill.fuse.post_norm_noh", "bool", True, "POST_NORM_NOH", doc="Post-attention norm without the f32 h store no GEMM-branch reader uses.", **_PR)
-CHOICE("prefill.fuse.post_norm_noh_all", "bool", False, "POST_NORM_NOH_ALL", from_pr="q38pf-fuse2", devices=["rdna3", "rdna4"], kernels=["g_post_add_norm*"], rows=ROWS_PREFILL,
+CHOICE("prefill.fuse.post_norm_noh_all", "bool", False, "POST_NORM_NOH_ALL", from_pr="q38pf-fuse2", devices=["rdna3"], kernels=["g_post_add_norm*"], rows=ROWS_PREFILL,
        doc="GEMM epochs: every g_post_add_norm_rs_live_lv whose f32 h no GEMM-epoch launch reads (attention-layer inputs; GDN-layer inputs with "
        "prefill.gdn.ab_wmma) runs as the _noh kernel (gen_llm.noh_dead_h).")
 CHOICE("prefill.fuse.resid_epi", "bool", False, "RESID_EPI", from_pr="q38pf-fuse2", devices=["rdna3"], kernels=["g_gemm_*_acc_m256", "g_add_norm_rs_live*", "g_post_add_norm*"],
@@ -1189,6 +1194,11 @@ CHOICE("draft.verify.mm_from", "int", None, "SPEC_MM_FROM", dynamic=True,
 CHOICE("decode.gemm.mid", "bool", False, "GEMM_MID", enc=("1", "0"), kernels=["g_mid_q4_k_*"], rows=ROWS_DECODE + ROWS_STREAMS,
        doc="Q4_K epochs of 9-32 tokens (several drafting streams, deep drafts, the drafter's catch-up) take a 16- or 32-row WMMA GEMM that reads the "
            "weights once (gen_gemm_mid.py) instead of the 16-token int8 matvec / the 64-row GEMM; draft.verify.mm_from then defaults to 9.")
+CHOICE("decode.gemm.mid_cat", "bool", False, "GEMM_MID_CAT", enc=("1", "0"), kernels=["g_mid_q4_k_store_cat*"], rows=ROWS_DECODE + ROWS_STREAMS,
+       doc="With decode.gemm.mid: consecutive Q4_K projections of the same activations (q, gate, k, v) run as one launch.")
+CHOICE("decode.gemm.mid_f16o", "bool", False, "GEMM_MID_F16O", enc=("1", "0"), kernels=["g_mid_q4_k_swiglu_f16o_*"], rows=ROWS_DECODE + ROWS_STREAMS,
+       doc="With decode.gemm.mid: the gate + up launch stores its result as f16 with unit row scales, without a row-scale launch after it (as "
+           "prefill.gemm.f16o_swiglu does for the prefill).")
 CHOICE("decode.head.mid", "bool", False, "HEAD_MID", enc=("1", "0"), kernels=["g_head_gather16", "g_head_part", "g_mid_q4_k_store_*"],
        rows=ROWS_DECODE + ROWS_STREAMS,
        doc="With decode.gemm.mid: the Q4_K output head of 9-32 spans takes the same GEMM (gen_head_mid.py) instead of the int8 head.")
@@ -1210,6 +1220,10 @@ CHOICE("draft.tune.pin", "str", None, "DRAFT_TUNE_PIN", kernels=[], rows=ROWS_DE
            "checks (exact, concurrency) only that candidate, built with that context gate, instead of ranking every method and depth on "
            "one sample per row. For a model whose candidates tie within the tuner's noise and whose config was settled by an ABBA A/B. "
            "None: the tuner chooses.")
+CHOICE("draft.gate.occ_min", "int", None, "SPEC_OCC_MIN", kernels=[], rows=ROWS_STREAMS, dynamic=True,
+       doc="The occupancy gate's threshold: an epoch of at least N speculative spans verifies reduced spans (draft.gate.occ_depth, else anchors only), "
+           "one with fewer spans the full draft depth; 0: never reduced. Default: the package's tuned drafter.occ_min (draft/tune.py), else 2. "
+           "Control glue only (prepare.loom, control.loom).")
 CHOICE("draft.gate.occ_depth", "int", 0, "SPEC_OCC_DEPTH", kernels=["g_dfl_prepare", "g_dfl_publish"], rows=ROWS_STREAMS,
        from_pr="minicpmv47-r2-decode",
        doc="With the occupancy gate: an epoch it would cut to the anchors verifies this many drafts per span instead (the packing shape "
@@ -1225,16 +1239,42 @@ CHOICE("draft.propose.tree", "bool", False, "SPEC_TREE", enc=("1", "0"), rows=RO
        kernels=["g_dfl_tree", "g_tree_info", "g_tree_commit", "g_attention_split", "g_qk_rope_store", "g_spec_rows", "g_spec_accept", "g_dfl_prepare"],
        doc="DFlash2 drafts the most likely TREE of the selector's candidates instead of its best chain (draft/gen_tree.py): the same number of drafted "
            "tokens, spent on the second to fourth candidates where the chain is likely to break. Each node is verified at its own position against "
-           "its own path's keys, so the output is the undrafted one. Spans of 8 tokens at most; chains at positions past "
-           "decode.attn.segment.min_ctx, in epochs over 32 tokens, with image input and with penalties. Needs the DFlash2 selector and no "
+           "its own path's keys, so the output is the undrafted one. Trees have 8-token spans (longer ones are chains); chains too at positions past "
+           "decode.attn.segment.min_ctx (unless draft.propose.tree.long), in epochs over 32 tokens, with image input and with penalties. Needs the DFlash2 selector and no "
            "recurrent layers.")
+CHOICE("draft.propose.tree.long", "bool", False, "SPEC_TREE_LONG", enc=("1", "0"), rows=["decode_32k"], kernels=["g_attention_dsplit", "g_dfl_prepare"],
+       doc="With draft.propose.tree and decode.attn.dsplit on the sliding layers too: trees past decode.attn.segment.min_ctx, except spans that cross it or a key "
+           "chunk's edge. The split-K tile groups the span by cache slot and masks each column's keys by its path. A tree token's keys sit in other rows "
+           "of the tile than an undrafted token's, so its sums can round differently: greedy text leaves the undrafted one at near-ties.")
 CHOICE("draft.propose.tree.top", "int", 4, "SPEC_TREE_TOP", rows=ROWS_DECODE, kernels=["g_dfl_tree"],
        doc="With draft.propose.tree: the candidates queued per expanded node.")
+CHOICE("draft.depth.adaptive_low", "int", 0, "SPEC_ADAPT_LOW", kernels=[], rows=ROWS_DECODE,
+       doc="Adaptive draft depth of a single DFlash stream (draft/build_draft.py ADAPT_STATE): L drafts (L + 1 a power of two, below the "
+           "package's draft_depth) until draft.depth.adaptive_run epochs in a row publish draft.depth.adaptive_up tokens, then draft_depth while they "
+           "keep doing so; epochs of 2 to 4 spans that no gate reduces always draft L. Text the drafter predicts runs deep, other text keeps the shallow step's cost; the output does not depend on it. Control "
+           "glue only (prepare.loom, control.loom). 0: every epoch drafts draft_depth tokens.")
+CHOICE("draft.depth.adaptive_up", "int", None, "SPEC_ADAPT_UP", kernels=[], rows=ROWS_DECODE,
+       doc="With draft.depth.adaptive_low L: the published tokens of an epoch from which the next one drafts deep (default L + 1: every "
+           "shallow draft accepted).")
+CHOICE("draft.depth.adaptive_run", "int", None, "SPEC_ADAPT_RUN", kernels=[], rows=ROWS_DECODE,
+       doc="With draft.depth.adaptive_low: how many such epochs in a row start the deep depth (default 2: one fully accepted step in prose "
+           "rarely starts predictable text).")
+CHOICE("draft.propose.max_spans", "int", 32, "SPEC_PROPOSE_SPANS", kernels=[], rows=ROWS_STREAMS, generator_defaults=("32",),
+       doc="Largest proposal cohort in spans, a power of two (draft/build_draft.py propose_spans): a proposal stage's scratch holds one "
+           "full-vocabulary logits row per draft. Drafting spans of one epoch never exceed the preset's rows; spans past the cap commit one "
+           "token without drafts (same output). On a fixed pool loom-serve reserves the largest declared stage at load: Muse-Glimmer-1.5 on the "
+           "R9700, depth 7, 163840 context, 512 spans -> 4: workspace 3.89 -> 1.34 GB, GPU memory in use 33.99 -> 31.44 of 34.21 GB. "
+           "Control glue only (prepare.loom).")
+CHOICE("draft.gate.occ_pad", "bool", False, "SPEC_OCC_PAD", enc=("1", "0"), kernels=[], rows=ROWS_STREAMS,
+       doc="With draft.gate.occ_depth D: a stream count that is no power of two (3, 5-7, ...) takes the reduced shape of the next power of two, "
+           "with the extra spans empty, instead of the full draft depth (build_draft.py). Control glue only (control.loom).")
 CHOICE("draft.gate.max_sessions", "int", 0, "SPEC_MAX_SESSIONS", kernels=[], rows=ROWS_STREAMS, generator_defaults=("0",),
        doc="The preset's max_sessions (at most N sequences decode at once; at most the occupancy gate's GATE_SLOTS, 32) and "
-           "pending_requests 2N (loom-serve's queue; its own default is 32, and a burst past it is refused with HTTP 503). The gate tables "
+           "pending_requests max(32, 2N) (loom-serve's queue; a burst past it is refused with HTTP 503). The gate tables "
            "(draft/build_draft.py GATE_TABLE, GATE2_TABLE) have GATE_SLOTS slots: an epoch with that many live spans or more takes the "
-           "ungated full-depth drafted shape. Card settings only (build_draft.card_execution), no program change. 0: neither key is written.")
+           "ungated full-depth drafted shape. Unset, one more live request than rows makes loom-serve grow the rows (@resize_state), which on a "
+           "fixed pool allocates the whole K/V arena again beside the old one: set N = rows where a second arena does not fit. "
+           "Card settings only (build_draft.card_execution), no program change. 0: neither key is written.")
 CHOICE("draft.propose.head", "str", "q4_0", "PROPOSE_HEAD", doc="q4_0: the proposals' head pass reads a load-time Q4_0 copy of the "
        "target's head (off: the head itself; q6_k: with PROPOSE_HEAD_ROWS the subset's rows stay Q6_K).", **_SP)
 CHOICE("draft.mtp.conf_stop", "str", None, "MTP_CONF", kernels=["g_mtp_conf", "g_mtp_advance_c", "g_moe_route_dl", "g_moe_*_dl"],
@@ -1310,6 +1350,10 @@ CHOICE("decode.head.piece_rows", "int", 16384, "HEAD_PIECE_ROWS", kernels=["g_he
        doc="Rows per prepared piece of a pieced head (draft.propose.head_pieces, decode.head.verify); a multiple of 128.", **{})
 CHOICE("draft.dflash.splits", "int", 32, "DFL_SPLITS", kernels=["g_dfl_attention", "g_dfl_ctx_split"], rows=ROWS_DECODE,
        doc="DFlash context-attention splits.")
+CHOICE("draft.dflash.split_window", "bool", False, "DFL_SPLIT_WINDOW", kernels=["g_dfl_attention", "g_dfl_ctx_split"], rows=ROWS_DECODE,
+       doc="A sliding-window DFlash drafter's context attention in splits too (draft.dflash.splits): one workgroup per (KV head, split) scores "
+       "the block's 8 tokens against each key it loads once, each token masked to its own window; the per-token kernel reloads every key per "
+       "query head and token. Proposals only: the verified output cannot change.")
 CHOICE("draft.dflash.prep_weights", "bool", True, "DRAFTER_PREP", kernels=["g_dfl_*"], rows=ROWS_DECODE + ROWS_STREAMS,
        doc="A BF16/F16 drafter is used as Q8_0 at load (draft_weights.loom); False: as is.")
 CHOICE("draft.ngram.max", "int", 4, "NGRAM_MAX", kernels=["g_ng_propose"], rows=ROWS_DECODE + ROWS_STREAMS,
@@ -1652,7 +1696,7 @@ NOT("kernel-test selection (which cases make_kernel_tests.py writes), not a mode
     "DEVICE_ARCH", "VISION_TEST_RDNA4", "VISION_TEST_EMIT")
 NOT("draft/tune.py harness or its recorded result (the tuned drafting config is llm_config drafter.*, the optimizer's choice)",
     "TUNE_BASELINE", "TUNE_CTX_MAX", "TUNE_KIND", "TUNE_LONG", "TUNE_NGRAM", "TUNE_PRIOR", "TUNE_REQUIRE_DRAFT", "TUNE_UNGATED",
-    "SPEC_OCC_MIN", "SPEC_CTX_MAX", "MEMORY_GIB")
+    "SPEC_CTX_MAX", "MEMORY_GIB")
 NOT("build input with a command-line twin: the drafting config of a package is llm_config drafter.* and the stamped draft block",
     "DRAFT", "DRAFTER", "DRAFT_DEPTH", "SPEC", "DRAFTER_REQUANT")
 NOT("machine memory facts used to size context and pool in model.json (build.py memory_cap), not a model choice",
