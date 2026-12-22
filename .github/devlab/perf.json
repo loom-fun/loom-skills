@@ -1,72 +1,20 @@
 {
- "_comment": "Muse-Glimmer-1.5 batch 1, the combined build against the live cards on both GPUs: speed rows and kernel tests. The full gates follow on the build that will be published.",
- "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@4fb8547677b987ab43a8055fdb5466f178dbde4a",
+ "_comment": "g15 batch 1 on Strix Halo: prefill chunk 1536 with row groups of 2 (pool 573440) vs batch 1 at chunk 1024; full-context request.",
+ "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@63dcdf87492e4cff6682b37c10eeb7457df32780",
  "kit": "glimmer",
  "llamacpp": "b1414",
- "runner": "r9700",
- "memory_bytes": 34000000000,
+ "memory_bytes": 65000000000,
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
  "jobs": [
   {
-   "name": "b1-r9700",
-   "prompts_2k": 2,
+   "name": "chunk-ab",
    "variants": [
     {
-     "name": "card"
-    },
-    {
-     "name": "new",
-     "build": {},
-     "build_args": [
-      "--draft-depth",
-      "7",
-      "--context",
-      "163840",
-      "--pool",
-      "163840",
-      "--memory-gib",
-      "34",
-      "--devices",
-      "radeon-r9700",
-      "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
-      "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
-     ]
-    }
-   ],
-   "steps": [
-    "ktest:new",
-    "perf:card:1",
-    "perf:new:1",
-    "perf:new:1",
-    "perf:card:1",
-    "perf:card:1:long",
-    "perf:new:1:long",
-    "perf:new:1:long",
-    "perf:card:1:long",
-    "c4:card",
-    "c4:new",
-    "c4:new",
-    "c4:card"
-   ]
-  },
-  {
-   "name": "b1-strix",
-   "prompts_2k": 2,
-   "runner": "strix",
-   "memory_bytes": 65000000000,
-   "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@fecadaf84dc29a62a463deec21772c6461be8551",
-   "variants": [
-    {
-     "name": "card"
-    },
-    {
-     "name": "new",
+     "name": "b1",
      "build": {},
      "build_args": [
       "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
       "--draft-depth",
       "7",
       "--context",
@@ -78,25 +26,83 @@
       "--devices",
       "strix-halo",
       "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom",
+      "--prefill",
+      "1024"
+     ],
+     "ref": "2b15ac928018052394e52df19288b0888b686366"
+    },
+    {
+     "name": "new",
+     "build": {},
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "573440",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom",
+      "--prefill",
+      "1536"
      ]
     }
    ],
    "steps": [
-    "ktest:new",
-    "perf:card:1",
-    "perf:new:1",
-    "perf:new:1",
-    "perf:card:1",
-    "perf:card:1:long",
+    "smoke:new",
+    "ab:2",
+    "perf:b1:1:long",
     "perf:new:1:long",
     "perf:new:1:long",
-    "perf:card:1:long",
-    "c4:card",
+    "perf:b1:1:long",
+    "perf:b1:1",
+    "perf:new:1",
+    "perf:new:1",
+    "perf:b1:1",
+    "c4:b1",
     "c4:new",
     "c4:new",
-    "c4:card"
-   ]
+    "c4:b1"
+   ],
+   "prompts_2k": 2
+  },
+  {
+   "name": "chunk-ctx",
+   "variants": [
+    {
+     "name": "new",
+     "build": {},
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "573440",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom",
+      "--prefill",
+      "1536"
+     ]
+    }
+   ],
+   "steps": [
+    "fullctxf:new"
+   ],
+   "prompts_2k": 2
   }
  ]
 }
