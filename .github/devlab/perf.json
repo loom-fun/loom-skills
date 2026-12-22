@@ -1,6 +1,6 @@
 {
- "_comment": "g15 streams lane: batch 1 plus the mid-size GEMM and occ_depth 3, by the R9700 node's rules, against the live card and batch 1",
- "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@1968c8d0806f158fa05237ffe115ed21344b49e7",
+ "_comment": "g15 streams lane: batch 1 + mid-size GEMM + occ_depth 3 on Strix Halo against the live card",
+ "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@3ab686ad6656da13b3b3381c6cd857902c46182d",
  "kit": "glimmer",
  "llamacpp": "b1414",
  "runner": "r9700",
@@ -8,7 +8,10 @@
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
  "jobs": [
   {
-   "name": "s6-comb",
+   "name": "s9-comb",
+   "runner": "strix",
+   "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@fecadaf84dc29a62a463deec21772c6461be8551",
+   "memory_bytes": 65000000000,
    "prompts_2k": 2,
    "variants": [
     {
@@ -18,40 +21,69 @@
      "name": "rebuild",
      "build": {},
      "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
       "--draft-depth",
       "7",
       "--context",
-      "163840",
+      "524288",
       "--pool",
-      "163840",
+      "589824",
       "--memory-gib",
-      "34",
+      "72",
       "--devices",
-      "radeon-r9700",
+      "strix-halo",
       "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
+    },
+    {
+     "name": "nomid",
+     "build": {
+      "GEMM_MID": "0",
+      "HEAD_MID": "0",
+      "SPEC_OCC_DEPTH": "1"
+     },
+     "build_args": [
       "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
      ]
     }
    ],
    "steps": [
+    "c4:card",
+    "c4:rebuild",
+    "c4:nomid",
+    "c4:nomid",
+    "c4:rebuild",
+    "c4:card",
+    "c4:rebuild:3",
+    "c4:rebuild:2",
     "perf:card:1",
     "perf:rebuild:1",
     "perf:rebuild:1",
     "perf:card:1",
     "perf:card:1:long",
-    "perf:rebuild:1:long",
-    "c4:card",
-    "c4:rebuild",
-    "c4:rebuild",
-    "c4:card",
-    "c4:rebuild:2",
-    "c4:rebuild:3"
+    "perf:rebuild:1:long"
    ]
   },
   {
-   "name": "s6-gate",
+   "name": "s9-gate",
+   "runner": "strix",
+   "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@fecadaf84dc29a62a463deec21772c6461be8551",
+   "memory_bytes": 65000000000,
    "env": {
     "SPEC_ONLY": "1"
    },
@@ -60,20 +92,20 @@
      "name": "rebuild",
      "build": {},
      "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
       "--draft-depth",
       "7",
       "--context",
-      "163840",
+      "524288",
       "--pool",
-      "163840",
+      "589824",
       "--memory-gib",
-      "34",
+      "72",
       "--devices",
-      "radeon-r9700",
+      "strix-halo",
       "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
-      "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
      ]
     }
    ],
