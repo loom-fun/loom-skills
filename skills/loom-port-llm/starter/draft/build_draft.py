@@ -876,7 +876,7 @@ def card_execution(execution, draft):
     if cap > 0:
         assert cap <= GATE_SLOTS, f"SPEC_MAX_SESSIONS {cap} > the occupancy gate's {GATE_SLOTS} slots"
         execution["max_sessions"] = cap
-        execution["pending_requests"] = 2 * cap
+        execution["pending_requests"] = max(32, 2 * cap)   # 32: loom-serve's own default
     return execution
 
 

@@ -74,6 +74,7 @@
    "set": {
     "draft.gate.occ_depth": 3,
     "draft.propose.max_spans": 4,
+    "draft.gate.max_sessions": 4,
     "draft.gate.occ_red_dflash": true,
     "decode.gemm.mid": true,
     "decode.head.mid": true
