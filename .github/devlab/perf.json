@@ -1,5 +1,5 @@
 {
- "_comment": "g15 prefill lane: flash attention middle loop (FLASH2_MID) and three-per-WGP 32-K GEMMs (GEMM_M256_K32) vs the kit's own build (scope rule), chunk 1024.",
+ "_comment": "g15 prefill lane: flash attention middle loop, two versions (FLASH2_MID), vs the kit's own build (scope rule), chunk 1024.",
  "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@63dcdf87492e4cff6682b37c10eeb7457df32780",
  "kit": "glimmer",
  "llamacpp": "b1414",
@@ -7,7 +7,7 @@
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
  "jobs": [
   {
-   "name": "pf-a1",
+   "name": "pf-a2",
    "variants": [
     {
      "name": "base",
@@ -52,9 +52,9 @@
      ]
     },
     {
-     "name": "k32",
+     "name": "midz",
      "build": {
-      "GEMM_M256_K32": "1"
+      "FLASH2_MID": "bfhprsz"
      },
      "build_args": [
       "--drafter",
@@ -75,26 +75,23 @@
     }
    ],
    "steps": [
-    "smoke:mid",
-    "smoke:k32",
+    "smoke:midz",
     "ab:1",
     "perf:base:1:long",
+    "perf:midz:1:long",
     "perf:mid:1:long",
-    "perf:k32:1:long",
-    "perf:k32:1:long",
     "perf:mid:1:long",
+    "perf:midz:1:long",
     "perf:base:1:long",
     "perf:base:1",
-    "perf:mid:1",
-    "perf:k32:1",
-    "perf:k32:1",
-    "perf:mid:1",
+    "perf:midz:1",
+    "perf:midz:1",
     "perf:base:1"
    ],
    "prompts_2k": 2
   },
   {
-   "name": "pf-a1kt",
+   "name": "pf-a2kt",
    "variants": [
     {
      "name": "base",
@@ -117,10 +114,9 @@
      ]
     },
     {
-     "name": "mk",
+     "name": "midz",
      "build": {
-      "FLASH2_MID": "bfprs",
-      "GEMM_M256_K32": "1"
+      "FLASH2_MID": "bfhprsz"
      },
      "build_args": [
       "--drafter",
@@ -141,9 +137,8 @@
     }
    ],
    "steps": [
-    "ktest:mk",
-    "profile:base:pf8k,pf32k",
-    "profile:mk:pf8k,pf32k"
+    "ktest:midz",
+    "profile:midz:pf8k,pf32k"
    ],
    "prompts_2k": 2
   }

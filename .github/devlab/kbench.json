@@ -7,15 +7,13 @@
    "gen": "flash_glimmer/gen_bench.py",
    "gen_variants": [
     "base",
-    "s",
     "bfprs",
-    "base+nokv"
+    "bfhprsz"
    ],
    "files": [
     "bench.loom",
-    "bench_s.loom",
     "bench_bfprs.loom",
-    "bench_base+nokv.loom"
+    "bench_bfhprsz.loom"
    ],
    "tests": [
     "test.loom"

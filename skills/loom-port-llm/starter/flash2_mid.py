@@ -14,8 +14,12 @@ dependent global loads of a tile no longer stall a workgroup between its barrier
 `r` computes the key positions of a block from the lane's parity bit and constants: the eight offsets were live across the whole kernel (8 VGPRs).
 `s` skews the V^T staging: each 16-row fragment of it starts 16 bytes further (vt_skew), so the 16 lanes that store one dim offset of 16
 eight-dim segments spread over 8 LDS banks instead of hitting one (16 -> 2 service rounds per store).
-`f` fences the scheduler every two K and V^T fragments (scf.schedule.fence, no instruction), which bounds the fragments it keeps in flight:
-`bfprs` needs 190 VGPRs at head_dim 128 (two 16-wave workgroups per WGP); without the fences 204 (one).
+`h` converts a lane's eight weights to f16 before the xor-16 exchange instead of the sixteen after it: half the exchange, conversions and
+selects.
+`z` skips the rescale of the accumulators when no query of the wave has a new maximum (flash2_trim.lazy: the factor is exactly 1).
+`f` fences the scheduler between fragments and softmax stages (scf.schedule.fence, no instruction), which bounds what it keeps in flight and
+the register copies that makes. The fence points were picked by compiling random subsets at head_dim 128 on SDK 0.3.0: `bfprs` 190 VGPRs, `bfhprsz`
+192 (two 16-wave workgroups per WGP need <= 192), without fences 199-204. Check the compile report again after a change to this kernel or the SDK.
 Same arithmetic in the same order: bit-identical results.
 """
 import re
@@ -58,6 +62,24 @@ def lean_positions(text):
     return text
 
 
+def half_exchange(b, i):
+    """P^T of a 16-key block from f16 halves: (own, partner) words exchanged and selected as i32, interleaved as f16"""
+    for kb in re.findall(r"^\s*%partner(\d+) = ", b, flags=re.M):
+        a = re.search(rf"^\s*%pi{kb}_0 = ", b, flags=re.M)
+        z = re.search(rf"^\s*%pt{kb}_h = [^\n]*\n", b, flags=re.M)
+        own = re.search(rf"%pi{kb}_0 = vector\.extract (%\w+)\[", b).group(1)
+        L = [f"%hx{kb} = vector.fptrunc {own} : vector<8xf32> to vector<8xf16>", f"%hw{kb} = vector.bitcast %hx{kb} : vector<8xf16> to vector<4xi32>"]
+        for j in range(4):
+            L += [f"%hi{kb}_{j} = vector.extract %hw{kb}[{j}] : vector<4xi32> -> i32",
+                  f"%ho{kb}_{j}, %hu{kb}_{j} = kernel.subgroup.shuffle<xor> %hi{kb}_{j}, %exchange, %width : i32, i32, i32"]
+        L += [f"%hp{kb} = vector.from_elements {', '.join(f'%ho{kb}_{j}' for j in range(4))} : vector<4xi32>",
+              f"%he{kb} = scf.select %hi_half, %hp{kb}, %hw{kb} : vector<4xi32>", f"%hd{kb} = scf.select %hi_half, %hw{kb}, %hp{kb} : vector<4xi32>",
+              f"%heh{kb} = vector.bitcast %he{kb} : vector<4xi32> to vector<8xf16>", f"%hdh{kb} = vector.bitcast %hd{kb} : vector<4xi32> to vector<8xf16>",
+              f"%pt{kb}_h = vector.interleave<0> %heh{kb}, %hdh{kb} : vector<8xf16>, vector<8xf16> -> vector<16xf16>"]
+        b = b[:a.start()] + "".join(i + x + "\n" for x in L) + b[z.end():]
+    return b
+
+
 def _rename(body, suffix, keep):
     """body with every name it defines suffixed; keep: name -> replacement for the loop-carried values"""
     defined = set()
@@ -76,14 +98,15 @@ def _rename(body, suffix, keep):
 def hot(text, opts):
     text = _hot(text, opts)
     if "f" in opts:
-        text, n = re.subn(r"^( *)(%(?:kl\d+_[246]|vl[246]_\d+)(?:_pt)? = vector\.fragment\.load)", r"\1scf.schedule.fence\n\1\2", text, flags=re.M)
+        pts = [r"kl\d+_[1-7]", r"vl[1-7]_\d+"] + ["lmax_c0", "hx0", "hx1", "lz_chg", "lsum_c0", r"pt\d+"] if {"h", "z"} <= set(opts) else [r"kl\d+_[135]", r"vl[1-7]_\d+"]
+        text, n = re.subn(r"^( *)(%(?:" + "|".join(pts) + r")(?:_pt)? = (?!vector\.mma))", r"\1scf.schedule.fence\n\1\2", text, flags=re.M)
         assert n
     return text
 
 
 def _hot(text, opts):
     opts = set(opts)
-    assert opts <= {"b", "f", "m", "p", "r", "s"} and (opts & {"b", "m"} or "p" not in opts) and not opts >= {"b", "m"}, opts
+    assert opts <= {"b", "f", "h", "m", "p", "r", "s", "z"} and (opts & {"b", "m"} or "p" not in opts) and not opts >= {"b", "m"}, opts
     if "s" in opts:
         text = vt_skew(text)
     if "r" in opts:
@@ -144,6 +167,11 @@ def _hot(text, opts):
         br = [re.sub(r"%\w+", lambda x: mp.get(x.group(0), x.group(0)), ln) for ln in br[:-1]]
         b = b[:a.start()] + "\n".join(br) + b[z + len(f"\n{i}}}"):]
     b = re.sub(r"^\s*%(?:nb_\w+|need\d+|win_lo15|pos15_i32|pos0_i32|lane_col32m|iota16|zero16h) = [^\n]*\n", "", b, flags=re.M)
+    if "z" in opts:
+        import flash2_trim
+        b = flash2_trim.lazy(b)
+    if "h" in opts:
+        b = half_exchange(b, ind + "  ")
     # staging: every key is written, no branch
     s = re.search(r"^ *%key_valid0 = [^\n]*\n *%kvals0, %vvals0 = scf\.if %key_valid0 -> [^\n]*\{\n(?P<ld>(?:[^\n]*\n)*?) *scf\.yield %kh0, %vh0 : [^\n]*\n *\} else \{\n[^\n]*\n *\}\n", b, flags=re.M)
     assert s, "flash2_mid: power-of-two staging of 32-key tiles expected"
