@@ -126,6 +126,17 @@
     "prefill.gemm.m256_xt": 2
    },
    "evidence": "DevLab Strix Halo 85 W, with the 1536-token chunk, against a build with every other rule of this node at chunk 1024, one job, ABBA (run 50968509264): prefill 1k/2k/8k/16k/32k 547.8/569.1/583.5/573.4/542.0 -> 574.7/595.5/616.5/614.0/591.7 tok/s (+4.9/+4.6/+5.7/+7.1/+9.2 %); decode, decode at 2K and 32K context and 4 streams tie. Without m256_xt in the same job 569.8/590.4/608.8/606.5/584.9 (its share: about +1 %). Same run: kernel tests 93/93, goldens, compare and consistency at 1K-32K PASS, a 519,168-token request with its features completes in the 573440-position pool at 65 GB."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "draft.dflash.split_window": true
+   },
+   "evidence": "EVIDENCE"
   }
  ]
 }

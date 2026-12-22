@@ -1613,8 +1613,8 @@ def ds_case(li, sl=0, tree=False):
 # 3f. the same tokens give the same bits whatever the epoch groups them with (drafted == undrafted): a verification span
 # of depth + 1 tokens in one row (crossing a chunk edge) against the same tokens each alone in its own
 # row (every row's page table points at the same KV pages). Outputs compared exactly.
-def ds_exact_case(li, sl=0):
-    G_ = QH // KVH; n_sp = cfg["draft"]["depth"] + 1; p0 = attn_rules.DS_MIN + 1024 - n_sp // 2
+def ds_exact_case(li, sl=0, at=None):
+    G_ = QH // KVH; n_sp = cfg["draft"]["depth"] + 1; p0 = attn_rules.DS_MIN + 1024 - n_sp // 2 if at is None else at
     ctx = ((p0 + n_sp + 15) // 16) * 16 + 32; blocks = ctx // 16; R = n_sp + 1
     kv = (rng.standard_normal((ctx, 2, KVH, D)) * 0.5).astype(np.float16)
     q = rng.standard_normal((n_sp, QH, D)).astype(np.float32)
@@ -1626,7 +1626,7 @@ def ds_exact_case(li, sl=0):
         orig[r * 10 + 8] = 10 * R * 4
     orig[10 * R:] = np.arange(blocks)
     arena = np.zeros((2, ctx, KVH, D), np.float16); arena[0] = kv[:, 0]; arena[1] = kv[:, 1]
-    tag = f"ds_exact_{li}"
+    tag = f"ds_exact_{li}" if at is None else f"ds_exact_{li}_p{at}"
     for nn, a in [("q", q.reshape(n_sp, -1)), ("g", g.reshape(n_sp, -1)), ("ia", info_a), ("ib", info_b), ("orig", orig), ("arena", kv_arena(arena))]:
         save(f"{tag}_{nn}", a)
     print(f"{tag}: {n_sp} tokens at {p0}.., one span vs one row each")
@@ -1665,6 +1665,32 @@ if attn_rules.DSPLIT and cfg.get("draft") and cfg.get("attn_gate") and D in (64,
         if "%tr_start_v" in (_pkg_llm_text() or ""):
             ds_case([i for i in range(cfg["layers"]) if i not in set(cfg["sliding_layers"]) | set(cfg.get("recurrent_layers", []))][0], 0, True)
             ds_case(cfg["sliding_layers"][0], 1, True)
+    if attn_rules.DS_MIN < 8192:   # ordinary replies run here: every start of a span that crosses the threshold, the first chunk edges and the size-doubling positions
+        _C = min(attn_rules.DS_CMIN, attn_rules.DS_SWA_C)
+        for _e in sorted({attn_rules.DS_MIN, attn_rules.DS_MIN + _C, 2048, 2048 + _C, 4096, 8192, attn_rules.DS_CMIN * attn_rules.DS_SPLITS}):
+            for _d in range(1, cfg["draft"]["depth"] + 1):
+                ds_exact_case([i for i in range(cfg["layers"]) if i not in set(cfg.get("sliding_layers") or [])][0], 0, _e - _d)
+                if attn_rules.DS_SWA and cfg.get("sliding_layers"):
+                    ds_exact_case(cfg["sliding_layers"][0], 1, _e - _d)
+# 3g. choice decode.attn.exact_grid (gen_overlap.exact_grid): the 3e cases on indirect grids (g_attention_grid), and in the 3f cases the second
+# run on indirect grids against the first on full ones, exactly.
+if os.environ.get("ATTN_EXACT_GRID", "0").strip().lower() not in ("", "0", "false", "no", "off"):
+    for _c in [c for c in cases if c.startswith(("check.case public @ds_batch_", "check.case public @ds_exact_"))]:
+        _x = "b" if "@ds_exact_" in _c else "nfo"   # the run's token info: %ib or %info
+        _sl = "w" if "%sliding = check.literal value(1)" in _c else "f"
+        _IT = _re.search(rf"%i{_x} = .* : (tensor<\S+>)", _c)[1]
+        _g = "".join(f"  %grid_{k} = check.generate.fill value(0) : tensor<2xi32>\n" for k in "sfw") + (
+            f"  kernel.launch @g_attention_grid[%t](%t, %i{_x}, %grid_s, %grid_f, %grid_w) : [index](index, {_IT}, tensor<2xi32>, tensor<2xi32>, tensor<2xi32>)\n")
+        _out, _done = [], False
+        for _l in _c.split("\n"):
+            _m = _re.match(r"  kernel\.launch @g_attention_(split|dsplit)\[%t\](.*) : \[index\](.*)$", _l)
+            if _m and f"%i{_x}, " in _l:
+                if not _done:
+                    _out.append(_g.rstrip("\n")); _done = True
+                _l = f"  kernel.launch @g_attention_{_m[1]}_n[%grid_{'s' if _m[1] == 'split' else _sl}]{_m[2]} : [tensor<2xi32>]{_m[3]}"
+            _out.append(_l)
+        assert _done
+        cases.append("\n".join(_out).replace("@ds_batch_", "@ds_grid_batch_", 1).replace("@ds_exact_", "@ds_grid_exact_", 1))
 # 4. gated delta-net chain on one 5-token span at position 3 that continues the reader slot
 if cfg.get("recurrent_layers"):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -4267,9 +4293,10 @@ def dflash_attention_case():
     if not gen_dflash.split_enabled(F):
         return
     QH, KVH, D, S = F["heads"], F["kv_heads"], F["head_dim"], gen_dflash.DFL_SPLITS
-    spans = [(701, 11), (5, 16), (0, 4)]   # (context P, block length)
+    W = F["window"] or 0
+    spans = [(701, 11), (5, 16), (0, 4)] + ([(W + 552, 11)] if W else [])   # (context P, block length); a sliding window: also a context past it
     t = sum(n for _, n in spans) + 1
-    nb = 48; pool = 16 * nb * len(spans); layer = min(1, F["layers"] - 1)
+    nb = 48 if not W else (W + 1024) // 16; pool = 16 * nb * len(spans); layer = min(1, F["layers"] - 1)
     perm = rng.permutation(nb * len(spans)).astype(np.int32)
     cache = rng.standard_normal((2 * layer + 2, pool, KVH, D)).astype(np.float16)
     q = rng.standard_normal((t, QH, D)).astype(np.float32)
@@ -4289,7 +4316,8 @@ def dflash_attention_case():
         for j in range(cur, cur + n):
             for h in range(QH):
                 kv = h // (QH // KVH)
-                keys = np.concatenate([kc[:, kv], bk[cur:cur + n, kv]]); vals = np.concatenate([vc[:, kv], bv[cur:cur + n, kv]])
+                a = min(P, max(P + j - cur - W + 1, 0)) if W else 0   # the token's window start
+                keys = np.concatenate([kc[a:, kv], bk[cur:cur + n, kv]]); vals = np.concatenate([vc[a:, kv], bv[cur:cur + n, kv]])
                 sc = keys @ q[j, h] * D ** -0.5; pr = np.exp(sc - sc.max())
                 o[j, h] = pr @ vals / pr.sum()
         cur += n
@@ -4313,7 +4341,7 @@ def dflash_attention_case():
   %pml = check.generate.fill value(0.0) : {MT}
   %o = check.generate.fill value(0.0) : {T(QD)}
   kernel.launch @g_dfl_ctx_split[%t](%t, %spans, %layer, %ctx, %pool, %meta, %info, %q, %orig, %cache, %pacc, %pml) : [index](index, index, index, index, index, {tys["meta"]}, {tys["info"]}, {T(QD)}, {tys["orig"]}, {tys["cache"]}, {PT}, {MT})
-  kernel.launch @g_dfl_attention[%t](%t, %spans, %layer, %ctx, %pool, %meta, %info, %q, %bk, %bv, %orig, %cache, %o, %pacc, %pml) : [index](index, index, index, index, index, {tys["meta"]}, {tys["info"]}, {T(QD)}, {T(KD)}, {T(KD)}, {tys["orig"]}, {tys["cache"]}, {T(QD)}, {PT}, {MT})
+  kernel.launch @g_dfl_attention{"_sp" if gen_dflash.small_split(F) else ""}[%t](%t, %spans, %layer, %ctx, %pool, %meta, %info, %q, %bk, %bv, %orig, %cache, %o, %pacc, %pml) : [index](index, index, index, index, index, {tys["meta"]}, {tys["info"]}, {T(QD)}, {T(KD)}, {T(KD)}, {tys["orig"]}, {tys["cache"]}, {T(QD)}, {PT}, {MT})
   check.expect.close actual(%o) expected(%eo) atol(2.0e-3) rtol(3.0e-3) nan(different) : {T(QD)}
   check.return
 }}
