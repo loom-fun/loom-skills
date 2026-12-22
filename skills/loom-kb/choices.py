@@ -1189,6 +1189,8 @@ CHOICE("draft.verify.mm_from", "int", None, "SPEC_MM_FROM", dynamic=True,
 CHOICE("decode.gemm.mid", "bool", False, "GEMM_MID", enc=("1", "0"), kernels=["g_mid_q4_k_*"], rows=ROWS_DECODE + ROWS_STREAMS,
        doc="Q4_K epochs of 9-32 tokens (several drafting streams, deep drafts, the drafter's catch-up) take a 16- or 32-row WMMA GEMM that reads the "
            "weights once (gen_gemm_mid.py) instead of the 16-token int8 matvec / the 64-row GEMM; draft.verify.mm_from then defaults to 9.")
+CHOICE("decode.gemm.mid_cat", "bool", False, "GEMM_MID_CAT", enc=("1", "0"), kernels=["g_mid_q4_k_store_cat*"], rows=ROWS_DECODE + ROWS_STREAMS,
+       doc="With decode.gemm.mid: consecutive Q4_K projections of the same activations (q, gate, k, v) run as one launch.")
 CHOICE("decode.head.mid", "bool", False, "HEAD_MID", enc=("1", "0"), kernels=["g_head_gather16", "g_head_part", "g_mid_q4_k_store_*"],
        rows=ROWS_DECODE + ROWS_STREAMS,
        doc="With decode.gemm.mid: the Q4_K output head of 9-32 spans takes the same GEMM (gen_head_mid.py) instead of the int8 head.")

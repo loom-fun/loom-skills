@@ -2977,6 +2977,37 @@ def mid_cases():
         n = max(q4, key=lambda n: int(T[n].shape[0]) if int(T[n].shape[0]) < k else 0)
         got = [part(n, j * n_use) for j in range(-(-k // int(T[n].shape[0])))]
         return np.concatenate([g[0] for g in got], 1)[:, :k // 256 * 144], np.concatenate([g[1] for g in got], 1)[:, :k]
+    # choice decode.gemm.mid_cat: a kernel over 2-4 projections at their full widths (baked into it), each with weight rows of its own; every output
+    # row is checked, so the workgroups at both sides of each projection boundary are
+    for nm, m_, M, K, N in sorted(set(_re.findall(r'export\("(g_mid_q4_k_store_cat(\d)_m(\d+)_k(\d+)_n(\d+))"\)', txt))):
+        m_, M, K, N = int(m_), int(M), int(K), int(N)
+        src = txt[txt.index(f'export("{nm}")'):]; src = src[:src.index("\n}\n")]
+        ws = [int(_re.search(r"%cat_l0 = index\.constant (\d+)", src).group(1))] + [int(v) for v in _re.findall(r"%cat_d\d = index\.constant (\d+)", src)]
+        assert len(ws) == m_ and sum(ws) == N, (nm, ws)
+        r = np.random.default_rng(N + M); tag = "mid_" + nm[len("g_mid_q4_k_"):]
+        x16 = r.standard_normal((rows, K)).astype(np.float16); inv = r.uniform(0.25, 2.0, rows).astype(np.float32)
+        save(tag + "_x", x16); save(tag + "_s", np.stack([np.ones(rows, np.float32), inv], 1))
+        rd, args, tys, chk = "", [], [], ""
+        for j, w in enumerate(ws):
+            Wr, W = rows_of(K, 1 + 3 * j); rep = -(-w // n_use)
+            Wj = np.ascontiguousarray(np.tile(np.ascontiguousarray(Wr).reshape(n_use, -1), (rep, 1))[:w]).reshape(-1)
+            yj = np.tile((x16.astype(np.float64) @ W.astype(np.float64).T) * inv[:, None], (1, rep))[:, :w]
+            e = np.full((rows, w), 7.0, np.float32); e[:M] = yj[:M]; YT = f"tensor<{rows}x{w}xf32>"
+            save(f"{tag}_w{j}", Wj); save(f"{tag}_y{j}", e)
+            rd += (f'  %w{j} = check.file.read.npy path("{tag}_w{j}.npy") : {ty(Wj)}\n  %e{j} = check.file.read.npy path("{tag}_y{j}.npy") : {YT}\n'
+                   f"  %y{j} = check.generate.fill value(7.0) : {YT}\n")
+            args.append(f"%w{j}, %y{j}"); tys.append(f"{ty(Wj)}, {YT}")
+            chk += f"  check.expect.close actual(%y{j}) expected(%e{j}) atol({3.0e-2 * float(np.abs(yj).std() + 1e-6):.3e}) rtol(1.0e-2) nan(different) : {YT}\n"
+        yield f"""check.case public @{tag} {{
+  %rows = check.literal value({rows}) : index
+  %k = check.literal value({K}) : index
+  %n = check.literal value({N}) : index
+  %x = check.file.read.npy path("{tag}_x.npy") : tensor<{rows}x{K}xf16>
+  %s = check.file.read.npy path("{tag}_s.npy") : tensor<{rows}x2xf32>
+{rd}  kernel.launch @{nm}[%rows, %n](%rows, %k, %n, %x, %s, {", ".join(args)}) : [index, index](index, index, index, tensor<{rows}x{K}xf16>, tensor<{rows}x2xf32>, {", ".join(tys)})
+{chk}  check.return
+}}
+"""
     for nm, mode, M, K, N in names:
         M, K, N = int(M), int(K), int(N)
         ys = -(-V // 128) * 128 if K == H and N == V else n_use   # the head's kernel writes the logits buffer's row stride
