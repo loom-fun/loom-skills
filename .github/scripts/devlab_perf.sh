@@ -1238,6 +1238,22 @@ print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
       "$T" "$B/determinism.py" "$url" --model "$cardid" --conc "$p2" --reps "$p3" --log "$out/determinism_${p1}_c$p2.jsonl" \
         > "$out/determinism_${p1}_c$p2.log" 2>&1
       tail -3 "$out/determinism_${p1}_c$p2.log"; res[$s]=$(tail -1 "$out/determinism_${p1}_c$p2.log" | cut -c1-120);;
+    rep)   # rep:V[:R[:PLANS]]  rep_probe.py on V served alone (its own serve arguments): the same greedy prompt repeated, per path
+      serve_alone "$p1" || { res[$s]=ERROR; continue; }
+      step "rep $p1"; "$T" "$here/.github/scripts/rep_probe.py" run "$url" --model "$cardid" --tag "$p1" --log "$out/rep.jsonl" --reps "${p2:-8}" --think "$TH" ${p3:+--plans "$p3"} 2>&1 | tee "$out/rep_$p1.log"
+      res[$s]=$(grep "^REP" "$out/rep_$p1.log" | grep -c " 1 distinct")/$(grep -c "^REP" "$out/rep_$p1.log")" paths with one text";;
+    repab)   # repab:R  rep_probe.py on the first two variants in one loom-serve (elastic, as the ab step), ab_decode.py's order
+      free_gpu; ms=(); ids=(); for v in $(echo $variants | cut -d' ' -f1-2); do ms+=("$D/$v/pkg/model_ab.json"); ids+=("$cardid-$v"); done
+      "$B/wait_vram.sh" "ab serve" 1024 180 "$out/vram_log.txt"
+      "$SV/serve.sh" abserve "$PORT" amdgpu "$mem" "${ms[@]}" | tail -2; step "repab"
+      "$T" "$here/.github/scripts/rep_probe.py" run "$url" --model "$(IFS=,; echo "${ids[*]}")" --tag ab --log "$out/rep.jsonl" --reps "${p1:-8}" --think "$TH" --plans abba 2>&1 | tee "$out/rep_ab.log"
+      res[$s]=$(grep "^REP" "$out/rep_ab.log" | grep -c " 1 distinct")/$(grep -c "^REP" "$out/rep_ab.log")" paths with one text"; free_gpu;;
+    repgap)   # repgap:V  llama.cpp's log-probs at every divergence rep / repab logged (V's package renders the prompt)
+      free_gpu; "$B/wait_vram.sh" "llama" 1024 180 "$out/vram_log.txt"
+      LLAMACPP_DIR=${LLAMACPP_DIR:-$("$B/fetch_llamacpp.sh" "$WORK/llamacpp" "$tag" | tail -1)}; export LLAMACPP_DIR
+      ( unset LLAMA_SPEC; "$B/llamacpp_server.sh" "$gguf" "$LLAMA_PORT" 1 8192 | tail -1 )
+      LOOM_KIT=${KIT[$p1]} "$T" "$here/.github/scripts/rep_probe.py" gap "$D/$p1/pkg" "$lurl" "$out/rep.jsonl" --think "$TH" 2>&1 | tee "$out/repgap.log"
+      "$B/llamacpp_server.sh" --stop "$LLAMA_PORT" >/dev/null 2>&1; res[$s]="$(grep -c "^GAP" "$out/repgap.log") divergences";;
     coldrepeat)   # coldrepeat:V[:N]: N fresh servers, cold + warm long greedy requests; all runs' texts identical per kind
       rm -f "$out/coldrepeat_$p1.jsonl"; crok=1; crn=${p2:-4}
       for i in $(seq 1 "$crn"); do
