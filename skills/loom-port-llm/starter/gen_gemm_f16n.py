@@ -6,7 +6,7 @@ group instead of one per 16 values), activation fragments straight from global m
 The weights' f16 rounding and the order of K inside and between WMMAs are the twin's, so the results are bit-identical."""
 
 
-def gemm(mode, prefix="g", rf=2, cf=None, pad=16, late=True, meta="@g_k_metadata"):
+def gemm(mode, prefix="g", rf=2, cf=None, pad=16, late=True, order="rc", meta="@g_k_metadata"):
     two = mode == "swiglu"
     TN, NW, TW, KS = (64 if two else 128), (2 if two else 1), 128, 128
     RF = rf
@@ -177,12 +177,17 @@ def gemm(mode, prefix="g", rf=2, cf=None, pad=16, late=True, meta="@g_k_metadata
         for wi in range(NW):
             for c in range(CF):
                 A(f"    %rf{wi}{c}_{kk} = vector.fragment.load<rhs> %w_t[%fk{kk}, %wcol{wi}{c}] shape [%c16, %c16] : view<{PX}x{TW}xf16, %w_tl> -> vector<8xf16>")
-        for wi in range(NW):
-            for c in range(CF):
-                for r in range(RF):
-                    a = f"{wi}r{r}c{c}"
-                    A(f"    %m{a}_{kk} = vector.mma %l{r}_{kk}, %rf{wi}{c}_{kk}, {cur[a]} : vector<8xf16>, vector<8xf16>, vector<8xf32>")
-                    cur[a] = f"%m{a}_{kk}"
+        cols = [(wi, c) for wi in range(NW) for c in range(CF)]
+        if order == "rc":        # one weight fragment against every row fragment, then the next
+            seq = [(wi, c, r) for wi, c in cols for r in range(RF)]
+        elif order == "snake":   # the same, the rows back and forth: consecutive WMMAs share an operand
+            seq = [(wi, c, r) for i, (wi, c) in enumerate(cols) for r in (range(RF) if i % 2 == 0 else reversed(range(RF)))]
+        else:                    # "cr": one row fragment against every weight fragment, back and forth
+            seq = [(wi, c, r) for r in range(RF) for wi, c in (cols if r % 2 == 0 else cols[::-1])]
+        for wi, c, r in seq:
+            a = f"{wi}r{r}c{c}"
+            A(f"    %m{a}_{kk} = vector.mma %l{r}_{kk}, %rf{wi}{c}_{kk}, {cur[a]} : vector<8xf16>, vector<8xf16>, vector<8xf32>")
+            cur[a] = f"%m{a}_{kk}"
     if late:
         A(loads("n", "%k_next"))
     A("    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")

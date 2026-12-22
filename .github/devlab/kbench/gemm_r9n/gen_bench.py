@@ -13,7 +13,7 @@ import gen_gemm_f16n as N
 F.ROOT = ROOT
 SHAPES = [("swiglu", 6656, 19968), ("store", 19968, 6656), ("store", 6656, 4096)]
 ROWS = 1024
-KW = {"n": {}, "nearly": dict(late=False)}
+KW = {"n": {}, "nearly": dict(late=False), "snake": dict(order="snake"), "cr": dict(order="cr"), "r1": dict(rf=1, order="cr"), "r1sn": dict(rf=1, order="snake")}
 
 
 def q4k(rng, n, K):
@@ -27,6 +27,11 @@ def q4k(rng, n, K):
 def rename(t, new):
     old = re.search(r'export\("(\w+)"\)', t).group(1)
     return t.replace(f'export("{old}") @{old}(', f'export("{new}") @{new}(')
+
+
+def kw(v, mode):
+    o = dict(KW.get(v, {}))
+    return {**o, "cf": (4 if mode == "swiglu" else 8)} if o.get("rf") == 1 else o
 
 
 def twin(mode):
@@ -64,7 +69,7 @@ def bench(d, v):
             if not os.path.exists(p):
                 t = q4k(np.random.default_rng(K + i), 256, K).reshape(256, -1)
                 np.save(p, np.concatenate([np.roll(t, 144 * 7 * j, 1) for j in range(n // 256)]).reshape(-1))
-        out.append(rename(twin(mode) if v == "base" else ab(N.gemm(mode, **KW.get(v, {})), v), kn))
+        out.append(rename(twin(mode) if v == "base" else ab(N.gemm(mode, **kw(v, mode)), v), kn))
         out.append(f"""check.case public @{kn}_case {{
   %seed = check.literal value(12345) : i64
   %rows = check.literal value({ROWS}) : index
@@ -81,7 +86,7 @@ def tests(d):
     out = []; rng = np.random.default_rng(3); rows = 512
     for mode, K, n in (("store", 6656, 256), ("swiglu", 6656, 128), ("store", 19968, 128)):
         t = f"t_{mode}_{K}"; ws = ["%w", "%u"][:2 if mode == "swiglu" else 1]
-        out += [rename(twin(mode), t + "_twin"), rename(N.gemm(mode), t + "_n")]
+        out += [rename(twin(mode), t + "_twin"), rename(N.gemm(mode, **kw("snake", mode)), t + "_n")]
         for i in range(len(ws)):
             np.save(os.path.join(d, f"{t}_{i}.npy"), q4k(rng, n, K))
         np.save(os.path.join(d, t + "_x.npy"), rng.standard_normal((rows, K)).astype(np.float16))

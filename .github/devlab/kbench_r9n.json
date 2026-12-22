@@ -9,22 +9,18 @@
    "gen_variants": [
     "base",
     "n",
-    "nearly",
-    "nodq",
-    "noa",
-    "nob",
-    "nomma",
-    "nobar"
+    "snake",
+    "cr",
+    "r1",
+    "r1sn"
    ],
    "files": [
     "bench.loom",
     "bench_n.loom",
-    "bench_nearly.loom",
-    "bench_nodq.loom",
-    "bench_noa.loom",
-    "bench_nob.loom",
-    "bench_nomma.loom",
-    "bench_nobar.loom"
+    "bench_snake.loom",
+    "bench_cr.loom",
+    "bench_r1.loom",
+    "bench_r1sn.loom"
    ],
    "tests": [
     "test.loom"
@@ -35,7 +31,7 @@
     "--batch-size=8",
     "--profile-final-batch=true"
    ],
-   "repeats": 3
+   "repeats": 4
   }
  ]
 }
