@@ -70,6 +70,18 @@
     "decode.mv.q8_pair_wg": 1024
    },
    "evidence": "R9700, the small attention projections of the 8-token verify (k + v paired in one launch, 4 rows per workgroup for pairs and the output projection): decode 87.84 -> 90.92 tok/s, decode at 2K context (prompts 1-2) 88.83/90.20 -> 91.11/92.55, prefill and acceptance unchanged, same text (DevLab run 50935367722, perf x3 interleaved with the live card and ab x6); a row's arithmetic does not depend on the rows per workgroup or on pairing (kernel tests 83/83 in the same run, on a build with these choices plus decode.mv.wide_q8). On Strix Halo the same set is within noise (runs 50920607483, 50922905148). 4 streams not measured with it."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "prefill.attn.flash2_kt": 64,
+    "prefill.attn.flash2_g16": "hot,lazy,pp,pk,st16"
+   },
+   "evidence": "EVID_R9"
   }
  ]
 }
