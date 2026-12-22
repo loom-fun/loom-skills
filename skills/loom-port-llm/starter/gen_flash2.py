@@ -782,6 +782,13 @@ def dsplit_span(text, ar):
     %m_pmid = scalar.cmpi ne, %m_pm, %c0_i32 : i32
     %m_in_block = scalar.andi %m_tmid, %m_pmid : i1
 """)
+    # the splits a run needs reach its LAST live position: a run may cross a chunk edge after its first token, and its tokens past the edge
+    # read that chunk's partials (a chunk picked by the leader alone was never computed: they folded stale memory)
+    a = text.index("  // The last live position of the block:"); b = text.index("  %pos_hi = index.cast %pos_hi_i32 : i32 to index\n", a)
+    b = text.index("\n", b) + 1
+    run = text[a:b]
+    text = text[:a] + text[b:]
+    sub("  %ds_act = index.cmp ule, %ds_lo_raw, %ds_pos0 : index\n", run + "  %ds_act = index.cmp ule, %ds_lo_raw, %pos_hi : index\n")
     # keys up to the run's last position
     sub("  %pos_last_s = index.min %pos_last, %ds_hi : index\n", "  %pos_last_s = index.min %pos_hi, %ds_hi : index\n")
     # waves and the column -> (token, head) map

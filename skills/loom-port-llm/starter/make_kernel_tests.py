@@ -1504,11 +1504,13 @@ if cfg.get("draft") and not cfg.get("attn_gate") and not cfg.get("attn_sinks"): 
 # 3e. long-context decode/verify through the MMA tile (attn_rules.DSPLIT, gen_flash2.py role dsplit): one epoch of four
 # rows on a full layer, g_attention_split + g_attention_dsplit + g_attention_combine (the order the program launches
 # them). Row 0's span crosses DS_MIN, row 1's span starts mid-block (two aligned blocks), row 2 is a single token, row 3
-# crosses the position where the split size doubles (DS_CMIN * 64). Every token vs numpy, the output gate applied.
+# crosses the position where the split size doubles (DS_CMIN * 64), rows 4-6 cross a chunk edge inside the span. The partial
+# buffers start with garbage (m = l = 50), as in serving: a split no workgroup computed dominates the output. Every token vs numpy, the output gate applied.
 def ds_case(li, sl=0):
     G_ = QH // KVH; W_ = cfg.get("sliding_window") or 0; M = attn_rules.DS_MIN; C2 = attn_rules.DS_CMIN * attn_rules.DS_SPLITS
     n_sp = cfg["draft"]["depth"] + 1
-    rows = [(0, M - 3, n_sp), (1, M + 37, n_sp), (2, M + 100, 1), (3, max(C2 - 4, M + 200), n_sp)]   # (row, first position, tokens)
+    rows = [(0, M - 3, n_sp), (1, M + 37, n_sp), (2, M + 100, 1), (3, max(C2 - 4, M + 200), n_sp),   # (row, first position, tokens)
+            (4, M + 1024 - 3, n_sp), (5, M + 1024 + 128 - 1, n_sp), (6, M + 2048 - n_sp + 1, n_sp)]   # a chunk edge (every chunk size to 1024) inside the span
     ctx = ((max(p + n for _, p, n in rows) + 15) // 16) * 16 + 32; blocks = ctx // 16; R = len(rows); pool = R * ctx
     info, toks = [], []
     for r, p0, n in rows:
@@ -1553,8 +1555,8 @@ def ds_case(li, sl=0):
   %orig = check.file.read.npy path("{tag}_orig.npy") : {RT}
   %arena = check.file.read.npy path("{tag}_arena.npy") : {AR}
   %eo = check.file.read.npy path("{tag}_o.npy") : {OT}
-  %pacc = check.generate.fill value(0.0) : {PA}
-  %pml = check.generate.fill value(0.0) : {PM}
+  %pacc = check.generate.fill value(50.0) : {PA}
+  %pml = check.generate.fill value(50.0) : {PM}
   %o = check.generate.fill value(0.0) : {OT}
   kernel.launch @g_attention_split[%t](%t, %layer, %sliding, %ctx, %pool, %q, %info, %orig, %arena, %pacc, %pml) : [index](index, index, i32, index, index, {OT}, {IT}, {RT}, {AR}, {PA}, {PM})
   kernel.launch @g_attention_dsplit[%t](%t, %layer, %sliding, %ctx, %pool, %q, %info, %orig, %arena, %pacc, %pml) : [index](index, index, i32, index, index, {OT}, {IT}, {RT}, {AR}, {PA}, {PM})
@@ -1564,10 +1566,10 @@ def ds_case(li, sl=0):
 }}
 """)
 # 3f. the same tokens give the same bits whatever the epoch groups them with (drafted == undrafted): a verification span
-# of depth + 1 tokens in one row (crossing an aligned 16-position block) against the same tokens each alone in its own
+# of depth + 1 tokens in one row (crossing a chunk edge) against the same tokens each alone in its own
 # row (every row's page table points at the same KV pages). Outputs compared exactly.
 def ds_exact_case(li, sl=0):
-    G_ = QH // KVH; n_sp = cfg["draft"]["depth"] + 1; p0 = attn_rules.DS_MIN + 1000 + 16 - n_sp // 2
+    G_ = QH // KVH; n_sp = cfg["draft"]["depth"] + 1; p0 = attn_rules.DS_MIN + 1024 - n_sp // 2
     ctx = ((p0 + n_sp + 15) // 16) * 16 + 32; blocks = ctx // 16; R = n_sp + 1
     kv = (rng.standard_normal((ctx, 2, KVH, D)) * 0.5).astype(np.float16)
     q = rng.standard_normal((n_sp, QH, D)).astype(np.float32)
@@ -1586,8 +1588,8 @@ def ds_exact_case(li, sl=0):
     t, QD, S = n_sp, QH * D, 64
     OT, IT, RT, AR = f"tensor<{t}x{QD}xf32>", f"tensor<{t}x4xi32>", f"tensor<{len(orig)}xi32>", f"tensor<{2 * ctx * KVH * D}xf16>"
     PA, PM = f"tensor<{t * QH * S * D}xf32>", f"tensor<{t * QH * S * 2}xf32>"
-    run = lambda x: f"""  %pacc{x} = check.generate.fill value(0.0) : {PA}
-  %pml{x} = check.generate.fill value(0.0) : {PM}
+    run = lambda x: f"""  %pacc{x} = check.generate.fill value(50.0) : {PA}
+  %pml{x} = check.generate.fill value(50.0) : {PM}
   %o{x} = check.generate.fill value(0.0) : {OT}
   kernel.launch @g_attention_split[%t](%t, %layer, %sliding, %ctx, %pool, %q, %i{x}, %orig, %arena, %pacc{x}, %pml{x}) : [index](index, index, i32, index, index, {OT}, {IT}, {RT}, {AR}, {PA}, {PM})
   kernel.launch @g_attention_dsplit[%t](%t, %layer, %sliding, %ctx, %pool, %q, %i{x}, %orig, %arena, %pacc{x}, %pml{x}) : [index](index, index, i32, index, index, {OT}, {IT}, {RT}, {AR}, {PA}, {PM})
