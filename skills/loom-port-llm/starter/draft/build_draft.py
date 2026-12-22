@@ -65,6 +65,17 @@ def set_gates(cfg):
     assert 0 <= OCC_DEPTH <= 6, f"SPEC_OCC_DEPTH={OCC_DEPTH}: 0..6"
 
 
+def propose_spans():
+    """Largest proposal cohort (spans, a power of two; SPEC_PROPOSE_SPANS, choice draft.propose.max_spans), at every draft depth; default
+    GATE_SLOTS. A proposal stage's scratch holds one full-vocabulary logits row per draft: declared up to 512 spans at depth 7, a 202K
+    vocabulary needs 2.9 GB of logits and 1.7 GB of drafter activations for its largest stage, and @epoch picks that stage whenever the span
+    count it sees is out of range. An epoch with more proposing spans than the cap drafts for the first ones; the others verify placeholders
+    and commit one token (same output)."""
+    n = int(os.environ.get("SPEC_PROPOSE_SPANS", "0") or 0) or GATE_SLOTS
+    assert n > 0 and n & (n - 1) == 0, f"SPEC_PROPOSE_SPANS={n}: a power of two"
+    return n
+
+
 def _sub(text, old, new, count=1):
     assert text.count(old) >= 1, f"draft patch anchor not found: {old[:80]!r}"
     return text.replace(old, new, count)
@@ -254,7 +265,7 @@ global.rodata.def @draft_scope = bytes("{hx("draft")}")
     %leading = scalar.ctlzi %below : i32
     %last_level = scalar.subi %bits32, %leading : i32
     %levels_all = scalar.addi %last_level, %one32 : i32
-    %level_cap = scalar.constant {(8192 // block).bit_length()} : i32
+    %level_cap = scalar.constant {min((8192 // block).bit_length(), propose_spans().bit_length())} : i32
     %levels32 = scalar.minui %levels_all, %level_cap : i32
     %levels_b = scalar.assume %levels32 [range(%levels32, 1, 14)] : i32
     %levels = index.cast %levels_b : i32 to index
