@@ -11,7 +11,9 @@ T9 = "Read this documentation, then "
 A = [("essay", "Write a long, detailed essay discussing this documentation."), ("story", "write a short story in which its main character has to use this system for the first time."),
      ("review", "list its ten weakest points and how you would rewrite each one."), ("code", "write a Python script that automates the most common task it describes, with comments."),
      ("faq", "write a FAQ of eight questions a new user would ask, with answers."), ("french", "resume the main ideas in French for a manager.")]
-P = [(f"{k}{z // 1000}k", f"[seed p4 {k}] " + (q if k == "essay" else T9 + q) + "\n\n" + doc(z)) for z in map(int, os.environ.get("LONG_SIZES", "16000,32000").split(",")) for k, q in A]
+def text(z):   # there is no 4K document: the first half of the 8K one
+    return doc(z) if z != 4000 else doc(8000)[:len(doc(8000)) // 2]
+P = [(f"{k}{z // 1000}k", f"[seed p4 {k}] " + (q if k == "essay" else T9 + q) + "\n\n" + text(z)) for z in map(int, os.environ.get("LONG_SIZES", "16000,32000").split(",")) for k, q in A]
 def one(x):
     i, (n, p) = x
     b = {"model": d[0]["id"], "messages": [{"role": "user", "content": p}], "max_tokens": 400, "temperature": 0}

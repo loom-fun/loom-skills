@@ -1672,25 +1672,6 @@ if attn_rules.DSPLIT and cfg.get("draft") and cfg.get("attn_gate") and D in (64,
                 ds_exact_case([i for i in range(cfg["layers"]) if i not in set(cfg.get("sliding_layers") or [])][0], 0, _e - _d)
                 if attn_rules.DS_SWA and cfg.get("sliding_layers"):
                     ds_exact_case(cfg["sliding_layers"][0], 1, _e - _d)
-# 3g. choice decode.attn.exact_grid (gen_overlap.exact_grid): the 3e cases on indirect grids (g_attention_grid), and in the 3f cases the second
-# run on indirect grids against the first on full ones, exactly.
-if os.environ.get("ATTN_EXACT_GRID", "0").strip().lower() not in ("", "0", "false", "no", "off"):
-    for _c in [c for c in cases if c.startswith(("check.case public @ds_batch_", "check.case public @ds_exact_"))]:
-        _x = "b" if "@ds_exact_" in _c else "nfo"   # the run's token info: %ib or %info
-        _sl = "w" if "%sliding = check.literal value(1)" in _c else "f"
-        _IT = _re.search(rf"%i{_x} = .* : (tensor<\S+>)", _c)[1]
-        _g = "".join(f"  %grid_{k} = check.generate.fill value(0) : tensor<2xi32>\n" for k in "sfw") + (
-            f"  kernel.launch @g_attention_grid[%t](%t, %i{_x}, %grid_s, %grid_f, %grid_w) : [index](index, {_IT}, tensor<2xi32>, tensor<2xi32>, tensor<2xi32>)\n")
-        _out, _done = [], False
-        for _l in _c.split("\n"):
-            _m = _re.match(r"  kernel\.launch @g_attention_(split|dsplit)\[%t\](.*) : \[index\](.*)$", _l)
-            if _m and f"%i{_x}, " in _l:
-                if not _done:
-                    _out.append(_g.rstrip("\n")); _done = True
-                _l = f"  kernel.launch @g_attention_{_m[1]}_n[%grid_{'s' if _m[1] == 'split' else _sl}]{_m[2]} : [tensor<2xi32>]{_m[3]}"
-            _out.append(_l)
-        assert _done
-        cases.append("\n".join(_out).replace("@ds_batch_", "@ds_grid_batch_", 1).replace("@ds_exact_", "@ds_grid_exact_", 1))
 # 4. gated delta-net chain on one 5-token span at position 3 that continues the reader slot
 if cfg.get("recurrent_layers"):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -6630,6 +6611,8 @@ if True:   # coverage: a case for every kernel the package launches
   check.return
 }}
 """)
+    if "g_attention_split_n" in _lib:   # choice decode.attn.exact_grid
+        cases += ktest_variants.grid_cases(cases, _lib, lambda f: np.load(os.path.join(out, f)), save, KS, attn_rules, cfg.get("sliding_window") or 1 << 30)
     cases += ktest_variants.listed_cases(cases, _lib, pkg_launched() - cases_launched(), save, KS)
     cases += ktest_variants.clones(cases, _lib + _helpers, pkg_launched() - cases_launched(), save, KS, lambda f: np.load(os.path.join(out, f)))
     for _k in sorted(pkg_launched() - cases_launched()):
