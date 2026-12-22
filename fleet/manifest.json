@@ -39,7 +39,7 @@
   "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom": {
    "staging": {
     "repo": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
-    "revision": "9f5c7a950c57a40908cc89438a5ac45e7444704f"
+    "revision": "096b9ee7e7df54caa5f6ec4c144e20d96b3e821d"
    },
    "model_id": "meta-models/Muse-Glimmer-1.5-30B",
    "kit": "glimmer",
@@ -47,6 +47,7 @@
    "build": {
     "preset": "chat",
     "context": 163840,
+    "pool": 163840,
     "prefill": 1024,
     "rows": 4,
     "max_tokens": 4096,
@@ -75,7 +76,7 @@
   "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom": {
    "staging": {
     "repo": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom",
-    "revision": "c40a35b891def21527f6aa14ed7889ee2648b0c0"
+    "revision": "541c69ad5343b33f6fd308810b5b33b0a00ae858"
    },
    "model_id": "meta-models/Muse-Glimmer-1.5-30B",
    "kit": "glimmer",
@@ -83,7 +84,8 @@
    "build": {
     "preset": "chat",
     "context": 524288,
-    "prefill": 1024,
+    "pool": 573440,
+    "prefill": 1536,
     "rows": 4,
     "max_tokens": 4096,
     "draft_depth": 7,

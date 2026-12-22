@@ -28,6 +28,84 @@
     "bench.prompts_2k": 2
    },
    "evidence": "On the R9700 too, prompts 3-4 of prompt_set.DECODE_2K draw the copying reply (Loom's draft acceptance there 0.996 and 1.0). On all four prompts Loom is 29 % slower than llama.cpp, on prompts 1-2 4.5 % faster: both engines per prompt, with runs and conditions, in this node's README.md (Benchmark)."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "decode.attn.dsplit": true,
+    "decode.attn.dsplit.sliding": true,
+    "decode.attn.dsplit.heads_per_wave": 2
+   },
+   "evidence": "R9700 decode_32k through the MMA tile in span mode, sliding layers too: 66.8 -> 98.3 tok/s ABBA vs the live card in one job (llama.cpp ROCm 71.0), 4 streams 142.9 -> 141.1, prefill_8k-32k unchanged, full gates PASS, kernel tests 84/84 (DevLab run 50929640740). These speeds and gates predate the fix that computes the key chunks up to the span's last token, not its first (without it drafted replies past 8192 positions could go wrong at a chunk edge, which those gates did not reach)."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "draft.gate.occ_depth": 3,
+    "draft.gate.occ_red_dflash": true,
+    "decode.gemm.mid": true,
+    "decode.head.mid": true
+   },
+   "evidence": "R9700 at 2-4 streams: epochs of 9-32 rows on the mid-size GEMM (one weight read per epoch), three drafts per span at 2 and 4 streams (3 streams have no reduced shape and draft 7). Against the card with one draft per span on the int8 matvecs, ABBA in one job: 2 streams 105.2 -> 141.4 tok/s, 3 streams 103.2 -> 170.7, 4 streams 193.9 -> 240.9; decode 91.3 -> 90.8 (the acceptance of its one prompt moves from 0.313 to 0.303), decode at 2K context 94.4 -> 95.6, decode at 32K context 101.4 -> 103.0, prefill 1K-32K within 0.5 %. Kernel tests 109/109, consistency 3/3 and the dev spec gate pass (DevLab run 50968017614). Ungated depth 7 on the same kernels is slower: 133.7 / 159.9 / 227.4 (run 50941337597)."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "prefill.fuse.post_norm_noh_all": true,
+    "prefill.last_layer_rows": true,
+    "prefill.gemm.f16o_swiglu": true,
+    "prefill.gemm.catn": 4
+   },
+   "evidence": "DevLab R9700, this rule against the live card in one job (run 50936340022, ABBA, 4 sessions): prefill 1k/2k/8k/16k/32k 1678/1759/1824/1810/1726 -> 1761/1843/1915/1896/1800 tok/s (+5.0/+4.8/+5.0/+4.7/+4.3 %), decode 87.8 -> 88.0, decode_2k 89.6 -> 89.7, decode_32k 66.7 -> 66.7. Same run: kernel tests 84/84, gates full PASS (also without catn), a 158,720-token request with its features completes. The catn launch is bit-exact and runs only in 256-row epochs; the text flips seen in the single-server A/B (repeats of one short prompt) also happen to the live card."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "decode.mv.pair_proj": "1",
+    "decode.mv.many_wg": 1024,
+    "decode.mv.many_wg_kmax": 8192,
+    "decode.mv.q8_pair_wg": 1024
+   },
+   "evidence": "R9700, the small attention projections of the 8-token verify (k + v paired in one launch, 4 rows per workgroup for pairs and the output projection): decode 87.84 -> 90.92 tok/s, decode at 2K context (prompts 1-2) 88.83/90.20 -> 91.11/92.55, prefill and acceptance unchanged, same text (DevLab run 50935367722, perf x3 interleaved with the live card and ab x6); a row's arithmetic does not depend on the rows per workgroup or on pairing (kernel tests 83/83 in the same run, on a build with these choices plus decode.mv.wide_q8). On Strix Halo the same set is within noise (runs 50920607483, 50922905148). 4 streams not measured with it."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "draft.propose.tree": true
+   },
+   "evidence": "R9700, the 8-token span as the most likely tree of the DFlash-2 selector's candidates against the best chain, same job, perf x3 interleaved: decode 90.78 -> 106.14 tok/s, decode at 2K context (prompts 1-2) 93.9 -> 94.4; ms per step unchanged (DevLab run 50955414804). The gain depends on the text. Tokens per step over 20 prompts of 400 tokens (essay, code, math, chat, French, German, 2K documents, two sampled with a seed): 3.15 -> 3.43 together (+8.8 %), +1 to +16 % per prompt, 0 with a repeat penalty (such requests draft chains); every text identical to the chain build's, the sampled ones included (run 50966549146). 4 streams 192.9 -> 193.8, decode at 32K context 101.7 both, prefill unchanged (run 50967377113); consistency 2/2 and the spec gate pass (run 50967382268)."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "prefill.attn.flash2_kt": 64,
+    "prefill.attn.flash2_g16": "hot,lazy,pp,pk,st16"
+   },
+   "evidence": "DevLab R9700, against a build with every other rule of this node, one job, four sessions each (run 50968509264): prefill 1k/2k/8k/16k/32k 1773/1855/1922/1904/1808 -> 1783/1873/1961/1960/1889 tok/s (+0.6/+1.0/+2.0/+2.9/+4.5 %), decode at 32K 101.5 -> 102.3, 4 streams tie. A decode step takes the same 34.6 ms; the short decode row reads 90.8 -> 96.7 only because its greedy text changes (3.15 -> 3.36 tokens per step). The 64-key tile regroups the sums, so greedy texts can differ from the 32-key tile's. Same run: kernel tests 91/91, goldens, compare and consistency at 1K-32K PASS, a 158,720-token request with its features completes. Staging 32 keys per wave (st32) ties st16; 32-key tiles are 1 % slower (run 50953634377)."
   }
  ]
 }
