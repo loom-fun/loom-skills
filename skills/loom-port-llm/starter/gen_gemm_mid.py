@@ -4,14 +4,14 @@ The 64-row kernel of gen_gemm.gemm() pads such an epoch to 64 rows and stages de
 (gen_llm.mv) runs one dot4 chain per token. Here the wave is the tile: M (16 | 32) rows x C columns of each weight (gate and up
 together for swiglu). Every lane dequantizes its own weight row straight into the rhs fragments, no LDS and no barrier in the loop.
 KS waves of a workgroup split K by superblocks and sum their tiles through LDS, so that short outputs (N = 6656) still fill the GPU.
-Loop = one 256-value superblock (four 32-byte pages, unrolled); the next page's codes and activations are always in flight (page 0
-and the headers of the next superblock are carried through the loop). The 8 scales and minima of a superblock decode at once (SWAR).
+Loop = one 256-value superblock (four 32-byte pages, unrolled); the 8 scales and minima of a superblock decode at once (SWAR).
 
-Fragments: gfx11 takes 16 K values per lane, both wave halves holding the same row (K step 16 per MMA); gfx12 takes 8 per lane, the
-upper wave half holding the next 16 K values of the row (every half reads 16 of a page's 32 bytes).
-Occupancy: a wave reads 32 of a superblock's 144 bytes per page of every weight row it owns, so (resident waves x rows x 1-2 lines)
-must fit the L2 or lines are evicted half used and read again (R9700, gate/up at 7 waves per SIMD: 458 us against 238 for the stream).
-OCC caps the workgroups per WGP through the LDS size.
+The weights have to be read ONCE: a wave consumes 32 of a superblock's 144 bytes per page of every row it owns, so with many resident
+waves the L2 evicts half-used lines and reads them again (gate/up at 7 waves per SIMD: R9700 458 us, Strix Halo 2-4 ms, against 238 and
+642 us for the stream). Two remedies: OCC caps the workgroups per WGP through the LDS size (enough with the R9700's 8 MB L2, with the next
+page's codes and the next XA activation loads in flight), and PS keeps the whole next superblock in registers (Strix Halo, 2 MB L2).
+gfx11 fragments need both wave halves to hold the same row: with PS each half loads its 16 bytes per page and swaps with the other.
+
 Same launch signature as gen_gemm.gemm() (rows >= M: the epoch's rows padded to 64; rows past M are neither read nor written).
 Same dequantized f16 weights and f32 accumulation as the 64-row kernel; only the order of the K sum differs."""
 import os
@@ -347,15 +347,26 @@ def enabled():
 def shape(mode, K, N, M, gfx):
     """gemm_mid() arguments of a launch, from kernel sweeps on cold weights (us per launch at 16 / 32 rows, R9700): gate + up 6656 x 19968
     271 / 301 (uncapped 490 / 344; 8-row int8 matvec 250, one weight read 238); down 19968 x 6656 144 / 159 (read 120); output
-    4096 x 6656 38 / 43; q 6656 x 4096 33 / 43 (reads 24)."""
+    4096 x 6656 38 / 43; q 6656 x 4096 33 / 43 (reads 24). Strix Halo (2 MB L2: only the whole-superblock prefetch keeps lines from being
+    read twice): 795 / 1002 (int8 678 at 8 rows, 931 at 16; the 64-row GEMM ~1850; read 642), down 454 / 641 (565, 1820; read 326),
+    output 119 / 155, q 118 / 151."""
     small = M == 16
-    o = dict(C=32, NW=1, XA=2 if gfx == "gfx12" else 1)
-    if mode == "swiglu" or N >= 16384:
-        o.update(KS=4, OCC=2)
-    elif K >= 16384:
-        o.update(KS=6 if small else 8, OCC=2)
+    if gfx == "gfx12":
+        o = dict(C=32, NW=1, XA=2)
+        if mode == "swiglu" or N >= 16384:
+            o.update(KS=4, OCC=2)
+        elif K >= 16384:
+            o.update(KS=6 if small else 8, OCC=2)
+        else:
+            o.update(KS=6, OCC=3 if N > 4096 or not small else 0)
+    elif mode == "swiglu":
+        o = dict(C=16, NW=2, KS=2, OCC=3, PS=True)
+    elif N >= 16384:
+        o = dict(C=32, NW=1, KS=4, OCC=3, PS=True)
+    elif K >= 16384 or N > 4096:
+        o = dict(C=32, NW=1, KS=6, OCC=3, PS=True)
     else:
-        o.update(KS=6, OCC=3 if N > 4096 or not small else 0)
+        o = dict(C=16, NW=2, KS=6, OCC=2, PS=True)
     while o["KS"] > 1 and K // 256 < 2 * o["KS"]:
         o["KS"] -= 2
     o["KS"] = max(o["KS"], 1)
