@@ -6,7 +6,7 @@
    "runner": "r9700",
    "dir": "mid_r9700",
    "files": [
-    "bench_mid2.loom"
+    "bench_x.loom"
    ],
    "tests": [],
    "config": [],
