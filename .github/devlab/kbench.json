@@ -6,9 +6,11 @@
    "runner": "r9700",
    "dir": "mid_r9700",
    "files": [
-    "bench_x.loom"
+    "bench_ps1.loom"
    ],
-   "tests": [],
+   "tests": [
+    "test.loom"
+   ],
    "config": [],
    "case_timing": true,
    "device": "amdgpu://?completion_spin_ns=4294967295",
