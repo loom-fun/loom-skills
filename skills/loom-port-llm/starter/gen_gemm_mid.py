@@ -338,32 +338,66 @@ def gemm_mid(mode, M, gfx, C=32, NW=1, KS=2, name=None, OCC=0, YS=None, PS=False
     return "\n".join(L)
 
 
+def cat(text, widths):
+    """A store kernel over several projections of the same activations in one launch (q, gate, k, v): the arguments after %y are %w2, %y2, ...;
+    output tile column c belongs to the projection whose cumulative width range holds it, chosen once per workgroup. Same tile arithmetic."""
+    assert len(widths) >= 2 and "_store_" in text
+    ends = [sum(widths[:j + 1]) for j in range(len(widths))]
+    extra = "".join(f", %w{j}: buffer, %y{j}: buffer" for j in range(2, len(widths) + 1))
+    body = ["  %cat_oo = index.mul %out_group, %ctw : index\n  %cat_s0 = index.constant 0 : index\n",
+            f"  %cat_l0 = index.constant {widths[0]} : index\n"]
+    s, l, w, y = "%cat_s0", "%cat_l0", "%w", "%y"
+    for j in range(1, len(widths)):
+        body.append(f"  %cat_c{j} = index.constant {ends[j - 1]} : index\n  %cat_d{j} = index.constant {widths[j]} : index\n"
+                    f"  %cat_b{j} = index.cmp uge, %cat_oo, %cat_c{j} : index\n"
+                    f"  %cat_s{j} = scf.select %cat_b{j}, %cat_c{j}, {s} : index\n  %cat_l{j} = scf.select %cat_b{j}, %cat_d{j}, {l} : index\n"
+                    f"  %cat_w{j} = scf.select %cat_b{j}, %w{j + 1}, {w} : buffer\n  %cat_y{j} = scf.select %cat_b{j}, %y{j + 1}, {y} : buffer\n")
+        s, l, w, y = (f"%cat_{v}{j}" for v in "slwy")
+    body.append(f"  %cat_o = index.sub %cat_oo, {s} : index\n"
+                f"  %out_origin = index.assume %cat_o [range(%cat_o, 0, {max(widths) - 1})] : index\n"
+                f"  %cat_n = index.assume {l} [range({l}, {min(widths)}, {max(widths)})] : index\n")
+    for a, b, one in ((", %w: buffer, %y: buffer) {", ", %w: buffer, %y: buffer" + extra + ") {", True),
+                      ("  %out_origin = index.mul %out_group, %ctw : index\n", "".join(body), True),
+                      ("_b, %n)] : index\n", "_b, %cat_n)] : index\n", False),
+                      ("  %ystr = index.add %n, %c0 : index\n", "  %ystr = index.add %cat_n, %c0 : index\n", True),
+                      (" = buffer.view %y[", f" = buffer.view {y}[", True), (" = buffer.view %w[", f" = buffer.view {w}[", False)):
+        assert text.count(a) == 1 or not one and a in text, a
+        text = text.replace(a, b)
+    return text
+
+
 def enabled():
     """GEMM_MID=1 (choice decode.gemm.mid): the padded 64-row Q4_K GEMM launches of the verify / proposal / catch-up programs take the
     16- or 32-row kernel when the epoch has at most that many tokens."""
     return os.environ.get("GEMM_MID", "0").strip().lower() not in ("", "0", "false", "no", "off")
 
 
-def shape(mode, K, N, M, gfx):
-    """gemm_mid() arguments of a launch, from kernel sweeps on cold weights (us per launch at 16 / 32 rows, R9700): gate + up 6656 x 19968
-    271 / 301 (uncapped 490 / 344; 8-row int8 matvec 250, one weight read 238); down 19968 x 6656 144 / 159 (read 120); output
-    4096 x 6656 38 / 43; q 6656 x 4096 33 / 43 (reads 24). Strix Halo (2 MB L2: only the whole-superblock prefetch keeps lines from being
+def shape(mode, K, N, M, gfx, m=1):
+    """gemm_mid() arguments of a launch of m projections, from kernel sweeps on cold weights (us per launch at 16 / 32 rows, R9700): gate + up
+    6656 x 19968 267 / 301 (uncapped 490 / 344; 8-row int8 matvec 250, one weight read 238); down 19968 x 6656 133 / 159 (read 120); output
+    4096 x 6656 34 / 43; q 6656 x 4096 33 / 43 (reads 24); q + gate + k + v in one launch 65 / 74 (82 as four, read 53). Strix Halo (2 MB L2: only the whole-superblock prefetch keeps lines from being
     read twice): 768 / 979 (int8 678 at 8 rows, 931 at 16; the 64-row GEMM ~1850; read 642), down 429 / 611 (565, 1820; read 326),
-    output 119 / 155, q 118 / 151."""
+    output 119 / 155, q 118 / 151, q + gate + k + v 199 / 261 (290 as four, read 143)."""
     small = M == 16
     if gfx == "gfx12":
         o = dict(C=32, NW=1)
-        if mode == "swiglu" or N >= 16384:
+        if mode == "swiglu" and small:
+            o.update(C=16, KS=4, OCC=3)
+        elif mode == "swiglu" or N >= 16384:
             o.update(KS=4, OCC=2)
         elif K >= 16384:
-            o.update(KS=6 if small else 8, OCC=2)
+            o.update(C=16 if small else 32, KS=8, OCC=2)
+        elif m > 1:   # several projections in one launch
+            o.update(KS=4, OCC=2)
+        elif N > 4096 and small:
+            o.update(C=16, KS=8, OCC=2)
         else:
             o.update(KS=6, OCC=3 if N > 4096 or not small else 0)
     elif mode == "swiglu":
         o = dict(C=16, NW=2, KS=2, OCC=3, PS=True)
     elif N >= 16384:
         o = dict(C=32, NW=1, KS=4, OCC=3, PS=True)
-    elif K >= 16384 or N > 4096:
+    elif (m == 1 or not small) and (K >= 16384 or N > 4096):
         o = dict(C=32, NW=1, KS=8 if K >= 16384 else 6, OCC=3, PS=True)
     else:
         o = dict(C=16, NW=2, KS=6, OCC=2, PS=True)
@@ -379,6 +413,18 @@ TARGETS = (("gfx11", ""),) + ((("gfx12", "_rdna4"),) if _rdna4() else ())
 _L = re.compile(r"^(?P<grp>( *)// dual-group: rdna4 [^\n]*\n)?(?P<ind> *)kernel\.launch @g_gemm_q4_k_(?P<mode>store|swiglu)\[%tp, (?P<nv>%\w+)\]"
                 r"\(%tp, (?P<kv>%\w+), (?P<nv2>%\w+), (?P<rest>.*)$(?(grp)\n(?P<rs>[^\n]*)\n *// dual-group: end$)", re.M)
 
+_ARGS = re.compile(r"(?P<x>%\w+), (?P<s>%\w+), (?P<w>%\w+), (?P<y>%\w+)\) : \[index, index\]\(index, index, index, buffer, buffer, (?P<wt>view<\d+xi8>), buffer\)$")
+_BETWEEN = re.compile(r"^\s*(?:\}|\} else \{|scf\.if %\w+ \{|%\w+ = index\.constant \d+ : index|%\w+ = index\.cmp \w+, %t, %\w+ : index|"
+                      r"kernel\.launch @g_(?:gemm|mv)_\w+\[.*)?$")
+CAT = os.environ.get("GEMM_MID_CAT", "0").strip().lower() not in ("", "0", "false", "no", "off")   # choice decode.gemm.mid_cat
+
+
+def joinable(prog, p, q):
+    """Launch q may run inside p's: same activations, scales and K, and only the leaves of other epoch shapes between them."""
+    a, b = _ARGS.match(p.group("rest")), _ARGS.match(q.group("rest"))
+    return bool(a and b and p.group("kv") == q.group("kv") and (a.group("x"), a.group("s")) == (b.group("x"), b.group("s"))
+                and all(_BETWEEN.match(l) for l in prog[p.end():q.start()].split("\n")))
+
 
 def fuse(text, H=0, V=0):
     """Route every such launch of every command program and append the kernels (gfx11 kernel + `_rdna4` twin; dual_target.py selects).
@@ -390,6 +436,17 @@ def fuse(text, H=0, V=0):
             continue
         con = {m.group(1): int(m.group(2)) for m in re.finditer(r"^ *(%\w+) = index\.constant (\d+) : index$", prog, re.M)}
 
+        ms, runs = list(_L.finditer(prog)), {}   # match start -> (leader, its run)
+        ok = [m for m in ms if m.group("mode") == "store" and con.get(m.group("nv"), 0) % 32 == 0 and con.get(m.group("nv")) and "\n" not in m.group(0)]
+        i = 0
+        while CAT and i < len(ok):
+            run = [ok[i]]
+            while i + len(run) < len(ok) and joinable(prog, run[-1], ok[i + len(run)]):
+                run.append(ok[i + len(run)])
+            if len(run) > 1:
+                runs.update({r.start(): (run[0], run) for r in run})
+            i += len(run)
+
         def sub(m):
             nonlocal n
             ind, mode, nv, kv, nv2, rest, rs = (m.group(k) for k in ("ind", "mode", "nv", "kv", "nv2", "rest", "rs"))
@@ -398,22 +455,36 @@ def fuse(text, H=0, V=0):
             if nv != nv2 or not K or not N or K % 256 or N % 32 or K < 512:
                 return m.group(0)
             n += 1
+            lead, run = runs.get(m.start(), (m, [m]))
+            i2, i4 = ind + "  ", ind + "    "
+            ws = tuple(con[r.group("nv")] for r in run)
+            N = sum(ws)
+            nm = f"{mode}_cat{len(ws)}" if len(ws) > 1 else mode
             for M in (16, 32):
                 for gfx, tw in TARGETS:
-                    nm = f"{G.PREFIX}_mid_q4_k_{mode}_m{M}_k{K}_n{N}"
-                    kernels[nm + tw] = (mode, M, gfx, shape(mode, K, N, M, gfx))
-            base = f"{G.PREFIX}_mid_q4_k_{mode}"
-            tail = f"_k{K}_n{N}[%tp, {nv}](%tp, {kv}, {nv}, {rest}"
-            i2, i4 = ind + "  ", ind + "    "
-            return (f"{ind}%mid16_{n}_c = index.constant 16 : index\n{ind}%mid32_{n}_c = index.constant 32 : index\n"
-                    f"{ind}%mid16_{n} = index.cmp ule, %t, %mid16_{n}_c : index\n{ind}%mid32_{n} = index.cmp ule, %t, %mid32_{n}_c : index\n"
-                    f"{ind}scf.if %mid16_{n} {{\n{i2}kernel.launch @{base}_m16{tail}{rs}\n{ind}}} else {{\n"
+                    kernels[f"{G.PREFIX}_mid_q4_k_{nm}_m{M}_k{K}_n{N}{tw}"] = (mode, M, gfx, shape(mode, K, N, M, gfx, len(ws)), ws)
+            pre = (f"{ind}%mid16_{n}_c = index.constant 16 : index\n{ind}%mid32_{n}_c = index.constant 32 : index\n"
+                   f"{ind}%mid16_{n} = index.cmp ule, %t, %mid16_{n}_c : index\n{ind}%mid32_{n} = index.cmp ule, %t, %mid32_{n}_c : index\n")
+            if lead.start() != m.start():   # its projection ran in the leader's launch
+                return f"{pre}{ind}scf.if %mid32_{n} {{\n{ind}}} else {{\n{m.group(0)}\n{ind}}}"
+            if len(ws) > 1:
+                pre += f"{ind}%midn_{n} = index.constant {N} : index\n"
+                nv, args, tys = f"%midn_{n}", "", ""
+                for r in run[1:]:
+                    a = _ARGS.match(r.group("rest"))
+                    args += f", {a.group('w')}, {a.group('y')}"
+                    tys += f", {a.group('wt')}, buffer"
+                a = _ARGS.match(rest)
+                rest = f"{a.group('x')}, {a.group('s')}, {a.group('w')}, {a.group('y')}{args}) : [index, index](index, index, index, buffer, buffer, {a.group('wt')}, buffer{tys})"
+            base, tail = f"{G.PREFIX}_mid_q4_k_{nm}", f"_k{K}_n{N}[%tp, {nv}](%tp, {kv}, {nv}, {rest}"
+            return (f"{pre}{ind}scf.if %mid16_{n} {{\n{i2}kernel.launch @{base}_m16{tail}{rs}\n{ind}}} else {{\n"
                     f"{i2}scf.if %mid32_{n} {{\n{i4}kernel.launch @{base}_m32{tail}{rs}\n{i2}}} else {{\n{m.group(0)}\n{i2}}}\n{ind}}}")
         prog = _L.sub(sub, prog)
+        assert prog.count("_store_cat") == 2 * len({r[0].start() for r in runs.values()}), "a run lost its launch"
         if HD.enabled() and H and V % 32 == 0:   # choice decode.head.mid
             def head(M, rows, kc, nc, x16, sc, w, y, ws):
                 for gfx, tw in TARGETS:
-                    kernels[f"{G.PREFIX}_mid_q4_k_store_m{M}_k{H}_n{V}{tw}"] = ("store", M, gfx, dict(shape("store", H, V, M, gfx), YS=-(-V // 128) * 128))
+                    kernels[f"{G.PREFIX}_mid_q4_k_store_m{M}_k{H}_n{V}{tw}"] = ("store", M, gfx, dict(shape("store", H, V, M, gfx), YS=-(-V // 128) * 128), (V,))
                 return (f"kernel.launch @{G.PREFIX}_mid_q4_k_store_m{M}_k{H}_n{V}[{rows}, {nc}]({rows}, {kc}, {nc}, {x16}, {sc}, {w}, {y}) : "
                         f"[index, index](index, index, index, buffer, buffer, view<{ws}xi8>, buffer)")
             prog, h = HD.fuse(prog, H, V, head)
@@ -421,7 +492,7 @@ def fuse(text, H=0, V=0):
         parts[pi] = prog
     if not kernels:
         return text, 0
-    src = "\n".join(gemm_mid(v[0], v[1], v[2], name=k, **v[3]) for k, v in kernels.items())
+    src = "\n".join((lambda t, ws: cat(t, ws) if len(ws) > 1 else t)(gemm_mid(v[0], v[1], v[2], name=k, **v[3]), v[4]) for k, v in kernels.items())
     if heads:
         src += HD.gather(H) + HD.part(V, -(-V // 128))
     first = next(i for i, p in enumerate(parts) if p.startswith("command.def "))
@@ -434,4 +505,7 @@ if __name__ == "__main__":   # gen_gemm_mid.py gfx11|gfx12 mode:M:C:NW:KS[:OCC[:
     for sp in sys.argv[2:]:
         mode, *v = sp.split(":")
         M, C, NW, KS, OCC, PS, XA = map(int, v + ["0", "0", "1"][len(v) - 4:])
-        print(gemm_mid(mode, M, sys.argv[1], C, NW, KS, name=f"g_mid_{mode}_m{M}c{C}w{NW}k{KS}o{OCC}p{PS}x{XA}", OCC=OCC, PS=bool(PS), XA=XA))
+        cw = {"cat": (4096, 4096, 256, 256), "catt": (128, 192, 32, 64)}.get(mode)   # the q, gate, k, v widths of the Muse-Glimmer shapes; test widths
+        t = gemm_mid("store" if cw else mode, M, sys.argv[1], C, NW, KS, OCC=OCC, PS=bool(PS), XA=XA,
+                     name=f"g_mid_{'store_' + mode if cw else mode}_m{M}c{C}w{NW}k{KS}o{OCC}p{PS}x{XA}")
+        print(cat(t, cw) if cw else t)
