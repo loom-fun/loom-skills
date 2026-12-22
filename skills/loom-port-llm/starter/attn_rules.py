@@ -82,7 +82,13 @@ DS_SWA = DSPLIT and os.environ.get("ATTN_DSPLIT_SWA", "0") == "1"
 DS_HPW = int(os.environ.get("ATTN_DSPLIT_HPW", "0"))   # span mode: query heads per wave (1 or 2; 0: aligned 16-position blocks)
 DS_PF = os.environ.get("ATTN_DSPLIT_PF", "0") == "1"   # next K/V tile in flight during this tile's math (gen_flash2.dsplit_prefetch)
 DS_SWA_C = int(os.environ.get("ATTN_DSPLIT_SWA_C", "256"))
-assert DS_CMIN % 32 == 0 and DS_SWA_C % 32 == 0 and DS_MIN % 16 == 0
+assert DS_MIN % 16 == 0
+assert not DSPLIT or all(c >= 32 and c & (c - 1) == 0 for c in (DS_CMIN, DS_SWA_C)), "ATTN_DSPLIT_CMIN, ATTN_DSPLIT_SWA_C: a power of two times 32"
+
+
+def ds_window_ok(window):
+    """Do a sliding window's keys always fit the split slots? (a window of W keys touches at most (W - 2) // C + 2 chunks of C)"""
+    return not DS_SWA or not window or (window - 2) // DS_SWA_C + 2 <= DS_SPLITS
 
 
 def ds_chunk(pos0, p):

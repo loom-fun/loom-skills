@@ -159,7 +159,8 @@ often the selector's second to fourth candidate.
   logits row per draft, so above depth 7 cohorts are capped at 32 spans unless `draft.propose.max_spans` sets another cap; uncapped, a 202K vocabulary at
   depth 15 did not fit an R9700 beside a 163840-token context.
 - **Adaptive depth** (`draft.depth.adaptive_low` 7 with `--draft-depth 15`, one stream): 7 drafts per step, 15 after two fully accepted
-  steps in a row, for as long as steps stay fully accepted. Only the number of drafts changes. Two to four streams that no gate reduces draft 7:
+  steps in a row, for as long as steps stay fully accepted. Every token is still the target's, but with `decode.gemm.mid` deep epochs verify on f16 and shallow ones on
+  int8 activations, so greedy text can take another near-tie. Two to four streams that no gate reduces draft 7:
   15 drafts at 3 streams are 48 rows per step and nearly halved the throughput.
 - Muse-Glimmer-1.5-30B UD-Q4_K_XL, DFlash-2 (block 16), prompts as `perf.py`, int8 matvecs at every width:
 

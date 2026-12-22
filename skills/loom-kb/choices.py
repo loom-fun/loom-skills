@@ -261,20 +261,20 @@ CHOICE("decode.attn.dsplit", "bool", False, "ATTN_DSPLIT", rows=["decode_32k"], 
        doc="Drafting builds of the segment path (head_dim 64/128, <= 2 KV heads, attention output gate): tokens at position >= "
            "decode.attn.segment.min_ctx run their full layers' attention as split-K partials through the flash2 MMA tile "
            "(g_attention_dsplit, absolute key chunks: a drafted token equals the undrafted one); the combine folds them. "
-           "Muse-Glimmer-1.5-30B on Strix Halo decode_32k 25.8 -> 34.5 tok/s, full gates PASS (run 50917291712).")
+           "Muse-Glimmer-1.5-30B on Strix Halo decode_32k 25.8 -> 34.5 tok/s.")
 CHOICE("decode.attn.dsplit.sliding", "bool", False, "ATTN_DSPLIT_SWA", rows=["decode_32k"], kernels=["g_attention_split", "g_attention_combine", "g_attention_dsplit"],
        from_pr="opt/g15-dec32k", doc="decode.attn.dsplit takes the sliding-window layers too (the window's keys in absolute chunks of "
                                      "decode.attn.dsplit.sliding_chunk).")
 CHOICE("decode.attn.dsplit.sliding_chunk", "int", 256, "ATTN_DSPLIT_SWA_C", rows=["decode_32k"], kernels=["g_attention_dsplit", "g_attention_combine"],
-       from_pr="opt/g15-dec32k", doc="Keys per split of a sliding layer's window under decode.attn.dsplit.sliding (a multiple of 32).")
+       from_pr="opt/g15-dec32k", doc="Keys per split of a sliding layer's window under decode.attn.dsplit.sliding: a power of two times 32, at most 64 splits per window.")
 CHOICE("decode.attn.dsplit.min_chunk", "int", 256, "ATTN_DSPLIT_CMIN", rows=["decode_32k"], kernels=["g_attention_dsplit", "g_attention_combine"],
-       from_pr="opt/g15-dec32k", doc="Smallest full-layer split (keys) of decode.attn.dsplit; the split doubles until 64 cover the position.")
+       from_pr="opt/g15-dec32k", doc="Smallest full-layer split (keys, a power of two times 32) of decode.attn.dsplit; the split doubles until 64 cover the position.")
 CHOICE("decode.attn.dsplit.heads_per_wave", "int", 0, "ATTN_DSPLIT_HPW", rows=["decode_32k"], kernels=["g_attention_dsplit"],
        from_pr="opt/g15-dec32k",
        doc="Span mode of decode.attn.dsplit: a wave's 16 MMA columns are 16 / N consecutive tokens of a verification span times N "
            "query heads (one workgroup per span); 0: aligned 16-position blocks, one column per token.")
 CHOICE("decode.attn.dsplit.prefetch", "bool", False, "ATTN_DSPLIT_PF", rows=["decode_32k"], kernels=["g_attention_dsplit"],
-       from_pr="opt/g15-dec32k", doc="The next K/V tile's loads in flight during this tile's math in g_attention_dsplit (measured a tie).")
+       from_pr="opt/g15-dec32k", doc="The next K/V tile's loads in flight during this tile's math in g_attention_dsplit.")
 CHOICE("decode.attn.kv_once.d256_nodraft", "bool", False, "ATTN_GQA_D256_ND", rows=["decode_32k", "decode_2k"], kernels=["g_attention_split"],
        from_pr="minicpmv47-opt",
        doc="head_dim 256 carries the K/V-once body in non-drafting packages too (gen_llm.gqa_d256_nodraft; attn_rules.gqa gives it drafting packages only, "
@@ -414,7 +414,8 @@ CHOICE("decode.spec.gdn_fold_unroll", "int", 1, "GDN_FOLD_U", kernels=["g_gdn_re
        doc="gfx11 program sets with decode.spec.gdn_fold_defer: the pending-fold loop of the recurrence takes N (2, 4, 8) steps per trip "
            "(every step's rows loaded first; a step's result kept only when it is pending). 8 measured slower than 2 (more registers). Same folds in the same order: bit-identical.")
 CHOICE("decode.mv.pair_proj", "str", "qg", "PAIR_PROJ", kernels=["g_mv*_pair"], rows=ROWS_DECODE + ROWS_STREAMS,
-       doc="Paired projections: qg (q + gate), kv (k + v), 1 (both), 0 (off). k + v measured no faster end to end.")
+       doc="Paired projections: qg (q + gate), kv (k + v), 1 (both), 0 (off). k + v alone measured no faster end to end; with decode.mv.many_wg and q8_pair_wg it is part of a "
+           "group that gains about 3 % on Muse-Glimmer-1.5 with 8-token drafts (its model nodes).")
 
 # ======================================================================================================================
 # Prefill: GEMMs, attention, row scales
@@ -524,7 +525,7 @@ CHOICE("prefill.gemm.shape_prof", "bool", False, "GEMM_SHAPE_PROF", kernels=["g_
            "(`<K>_s<n>_<k>`, gen_llm.gemm_shape_prof), so the HAL profile reports GEMM time per projection shape. Same code.")
 CHOICE("prefill.gemm.m256_order", "str", "", "GEMM_M256_ORDER", kernels=["g_gemm_*_m256*"], rows=ROWS_PREFILL, from_pr="minicpmv47-opt",
        doc="Per output width workgroup order of the 256-row GEMMs, 'N:mode,...' (gen_llm.gemm_order): rf = row tiles fastest "
-           "(the workgroups in flight share weight tiles), sG = groups of G output tiles each walking every row tile. The launches "
+           "(the workgroups in flight share weight tiles), sG = groups of G output tiles each walking every row tile, rG = groups of G row tiles each walking every output tile. The launches "
            "of width N take a renamed copy of the kernel; same arithmetic per tile. '' = the build-wide order. Strix Halo F16 at the "
            "4096 chunk: s3 on the widths >= 2048 only +2..+4.5 % at 8k-32k over m256_swz 3; at the 2048 chunk a 1k loss.")
 CHOICE("prefill.gemm.m256_order_fmts", "str", "", "GEMM_M256_ORDER_FMTS", kernels=["g_gemm_*_m256*"], rows=ROWS_PREFILL, from_pr="qwen4-strix-epi",
@@ -591,7 +592,7 @@ CHOICE("prefill.gemm.off", "bool", False, "NO_GEMM", kernels=["g_gemm_*"], rows=
        doc="Debug/A-B: prefill epochs never take the GEMM path (the variable's presence turns it off).")
 CHOICE("prefill.last_layer_rows", "bool", False, "LAST_OUT", rows=ROWS_PREFILL,
        doc="The last layer's post-attention work runs only on the rows the head reads (llama.cpp inp_out_ids). Opt-in: "
-           "Qwen3.8-27B +1 %, Glimmer-30B -3.5 %. Off for MTP / assistant drafters.")
+           "Qwen3.8-27B +1 %, Glimmer-30B -3.5 %; the Muse-Glimmer-1.5 nodes set it in a measured group, its own share unmeasured. Off for MTP / assistant drafters.")
 CHOICE("prefill.row_scale_live", "bool", True, "ROW_SCALE_LIVE", kernels=["g_row_scale_f16*"], rows=ROWS_PREFILL,
        doc="Live row scale (padding rows scale 0).")
 CHOICE("prefill.post_add_row_scale", "bool", True, "POST_ADD_ROW_SCALE", kernels=["g_post_add_norm*"], rows=ROWS_PREFILL,
@@ -1253,7 +1254,8 @@ CHOICE("draft.propose.tree.top", "int", 4, "SPEC_TREE_TOP", rows=ROWS_DECODE, ke
 CHOICE("draft.depth.adaptive_low", "int", 0, "SPEC_ADAPT_LOW", kernels=[], rows=ROWS_DECODE,
        doc="Adaptive draft depth of a single DFlash stream (draft/build_draft.py ADAPT_STATE): L drafts (L + 1 a power of two, below the "
            "package's draft_depth) until draft.depth.adaptive_run epochs in a row publish draft.depth.adaptive_up tokens, then draft_depth while they "
-           "keep doing so; epochs of 2 to 4 spans that no gate reduces always draft L. Text the drafter predicts runs deep, other text keeps the shallow step's cost; the output does not depend on it. Control "
+           "keep doing so; epochs of 2 to 4 spans that no gate reduces always draft L. Text the drafter predicts runs deep, other text keeps the shallow step's cost; every committed token is the target's own, but with decode.gemm.mid the deep "
+           "epochs verify on f16 activations and the shallow ones on int8, so greedy text can take another near-tie. Control "
            "glue only (prepare.loom, control.loom). 0: every epoch drafts draft_depth tokens.")
 CHOICE("draft.depth.adaptive_up", "int", None, "SPEC_ADAPT_UP", kernels=[], rows=ROWS_DECODE,
        doc="With draft.depth.adaptive_low L: the published tokens of an epoch from which the next one drafts deep (default L + 1: every "
@@ -1268,7 +1270,7 @@ CHOICE("draft.propose.max_spans", "int", 0, "SPEC_PROPOSE_SPANS", kernels=[], ro
            "R9700, depth 7, 163840 context, 512 spans -> 4: workspace 3.89 -> 1.34 GB, GPU memory in use 33.99 -> 31.44 of 34.21 GB. "
            "Control glue only (prepare.loom).")
 CHOICE("draft.gate.occ_pad", "bool", False, "SPEC_OCC_PAD", enc=("1", "0"), kernels=[], rows=ROWS_STREAMS,
-       doc="With draft.gate.occ_depth D: a stream count that is no power of two (3, 5-7, ...) takes the reduced shape of the next power of two, "
+       doc="With draft.gate.occ_depth D: a stream count that is no power of two (3, 5-7, 9-15) takes the reduced shape of the next power of two, "
            "with the extra spans empty, instead of the full draft depth (build_draft.py). Control glue only (control.loom).")
 CHOICE("draft.gate.max_sessions", "int", 0, "SPEC_MAX_SESSIONS", kernels=[], rows=ROWS_STREAMS, generator_defaults=("0",),
        doc="The preset's max_sessions (at most N sequences decode at once; at most the occupancy gate's GATE_SLOTS, 32) and "

@@ -93,6 +93,7 @@ import attn_rules  # noqa: E402  decode attention variants (ATTN_* env), shared 
 from attn_rules import UNROLL, ATTN_MT, ATTN_MT_FROM  # noqa: E402
 POS_BYTES = KVH * D * 2                   # F16 K (or V) bytes per position
 WINDOW = CFG.get("sliding_window") or 0   # keys kept by sliding layers (0: none)
+assert attn_rules.ds_window_ok(WINDOW), f"ATTN_DSPLIT_SWA_C={attn_rules.DS_SWA_C}: a {WINDOW}-key window needs more than {attn_rules.DS_SPLITS} splits"
 GATE = CFG.get("attn_gate", False)       # True: separate attn_gate tensor; "fused_q": attn_q packs [q | gate] per head
 FUSED_Q = GATE == "fused_q"
 # "per_head": attn_gate has one row per query head (spark2_5): sigmoid(x Wg^T)[head] scales that head's whole output.
@@ -9220,6 +9221,7 @@ if __name__ == "__main__":
     import gen_tree   # choice draft.propose.tree (SPEC_TREE): DFlash2 drafts the most likely tree of candidates instead of one chain
     if gen_tree.on():
         assert gen_draft.enabled() and gen_draft.DRAFT.get("kind") == "dflash", "SPEC_TREE: DFlash2 drafts"
+        assert SEG_MIN > 0 or not attn_rules.DSPLIT, "SPEC_TREE with ATTN_DSPLIT needs SEG_MIN > 0: a tree before it takes the split kernel, which reads chains"
         text = gen_tree.rewrite(text, V, SEG_MIN if SEG_MIN > 0 else 1 << 18)
         print("tree drafts: top", gen_tree.TOP)
     import gen_gemm_mid   # choice decode.gemm.mid (GEMM_MID): 16/32-row kernels for the 9-32 token epochs; after every pass that

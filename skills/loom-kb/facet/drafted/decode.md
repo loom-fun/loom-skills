@@ -42,7 +42,7 @@
   and block token. One workgroup per (KV head, split) that scores 8 tokens against each key took 141 us instead of 871 at a full 2048-key
   window. Allocate its partials for matvec epochs only: sized for a 512-span cohort they were 6 GB and the R9700 package did not load.
 
-## No gain in the 8-row drafted step (Muse-Glimmer 1.5 UD-Q4_K_XL, DFlash-2 at depth 7, hrx-loom 0.3.0)
+## No gain in the 8-row drafted step (Muse-Glimmer 1.5 UD-Q4_K_XL, DFlash-2 at depth 7)
 
 - **RMSNorm and activation quantization in one launch**: 11.0 us against 6.3 + 3.0 on Strix Halo; decode 37.9 -> 37.6 tok/s.
 - **Reading the next projection's weights into the last-level cache during the attention** (`command.concurrent`): the projection gained 9 us

@@ -31,7 +31,7 @@ the same mixed-epoch effect consistency.py documents. With --pkg/--llama a greed
 puts both tokens in its top-10 within the near-tie rule (bench_common.near_tie); a sampled divergence passes when
 the same prompt's greedy pair is identical or a near-tie. Everything must still be deterministic.
 A reply of the drafting server with an invalid character (U+FFFD, a token that is no text) that the target's reply does not have fails, near-tie or not;
-so does one in both replies of a long_set request. The last character of a reply (its content, or its reasoning when it has none) cut at max_tokens
+so does one in both replies of a long_set request. A reply cut at max_tokens (16 or more) with no text and no tool call counts as invalid text. The last character of a reply (its content, or its reasoning when it has none) cut at max_tokens
 may be half of a multi-token character.
 """
 import json
