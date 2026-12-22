@@ -2,102 +2,67 @@
  "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@f5491336e82b9aeaf9713e82d6cbab8490a1a8bf",
  "kit": "glimmer",
  "llamacpp": "b1414",
- "runner": "r9700",
- "memory_bytes": 34000000000,
+ "memory_bytes": 65000000000,
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
- "_comment": "g15 decode round 9: raw HAL timelines (overlap, launch gaps) of the drafted step; wq9 with the small-matvec set",
+ "_comment": "g15 decode: rank probe (DIAGNOSTIC kit, never ship): where the drafted chain breaks, the rank of the right token among the selector candidates; PROBE_FORCE=j drafts the second-best candidate at position j",
  "jobs": [
   {
-   "name": "g15dec-t9",
+   "name": "g15dec-rk",
    "prompts_2k": 2,
    "variants": [
     {
-     "name": "card"
-    },
-    {
-     "name": "wq9",
+     "name": "p0",
      "build": {
       "MV_WIDE_Q8": "1",
       "DRAFT_MM_FROM": "9"
      },
      "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
       "--draft-depth",
       "7",
       "--context",
-      "163840",
+      "524288",
       "--pool",
-      "163840",
+      "589824",
       "--memory-gib",
-      "34",
+      "72",
       "--devices",
-      "radeon-r9700",
+      "strix-halo",
       "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
-      "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
      ]
     },
     {
-     "name": "sm1",
-     "build": {
-      "PAIR_PROJ": "1",
-      "MV_Q8_MANY_WG": "1024",
-      "MV_Q8_MANY_WG_KMAX": "8192",
-      "MV_Q8_PAIR_WG": "1024"
-     },
-     "build_args": [
-      "--draft-depth",
-      "7",
-      "--context",
-      "163840",
-      "--pool",
-      "163840",
-      "--memory-gib",
-      "34",
-      "--devices",
-      "radeon-r9700",
-      "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
-      "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
-     ]
-    },
-    {
-     "name": "wq9sm1",
+     "name": "p1",
      "build": {
       "MV_WIDE_Q8": "1",
       "DRAFT_MM_FROM": "9",
-      "PAIR_PROJ": "1",
-      "MV_Q8_MANY_WG": "1024",
-      "MV_Q8_MANY_WG_KMAX": "8192",
-      "MV_Q8_PAIR_WG": "1024"
+      "PROBE_FORCE": "0"
      },
      "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
       "--draft-depth",
       "7",
       "--context",
-      "163840",
+      "524288",
       "--pool",
-      "163840",
+      "589824",
       "--memory-gib",
-      "34",
+      "72",
       "--devices",
-      "radeon-r9700",
+      "strix-halo",
       "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom",
-      "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}"
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
      ]
     },
     {
-     "name": "wq9sm1",
+     "name": "p2",
      "build": {
       "MV_WIDE_Q8": "1",
       "DRAFT_MM_FROM": "9",
-      "PAIR_PROJ": "1",
-      "MV_Q8_MANY_WG": "1024",
-      "MV_Q8_MANY_WG_KMAX": "8192",
-      "MV_Q8_PAIR_WG": "1024"
+      "PROBE_FORCE": "1"
      },
      "build_args": [
       "--drafter",
@@ -118,15 +83,9 @@
     }
    ],
    "steps": [
-    "timeline:wq9:dec",
-    "timeline:wq9sm1:dec",
-    "trace:wq9:dec",
-    "perf:wq9:1",
-    "perf:wq9sm1:1",
-    "perf:wq9sm1:1",
-    "perf:wq9:1",
-    "perf:wq9:1",
-    "perf:wq9sm1:1"
+    "specranks:p0",
+    "specranks:p1",
+    "specranks:p2"
    ]
   }
  ]
