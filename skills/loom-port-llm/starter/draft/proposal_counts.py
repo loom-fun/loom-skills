@@ -7,10 +7,29 @@ from pathlib import Path
 import re
 
 
-EMITTED = "    view.store %emitted, %out[%sb, 1] : i32, view<[%spans]x10xi32>"
-# The last token slot is free for fewer than eight outputs. Eight outputs require
-# all seven candidate positions, so the publisher can recover that count directly.
-COUNT = """
+# The result record is {consumed, output_count, token[W]}; W = 8, or draft depth + 1 past depth 7 (gen_draft.max_width).
+EMITTED_RE = re.compile(r"    view\.store %emitted, %out\[%sb, 1\] : i32, view<\[%spans\]x(\d+)xi32>")
+
+
+def emitted(words=10):
+    return f"    view.store %emitted, %out[%sb, 1] : i32, view<[%spans]x{words}xi32>"
+
+
+# The last token slot is free for fewer than W outputs. W outputs require
+# all W - 1 candidate positions, so the publisher can recover that count directly.
+def count_text(words=10):
+    return COUNT_8.replace("scalar.constant 8 : i32", f"scalar.constant {words - 2} : i32").replace(
+        "%out[%sb, 9]", f"%out[%sb, {words - 1}]").replace("x10xi32", f"x{words}xi32")
+
+
+def publisher_text(text, words=10):
+    """publish_epoch_pc.loom for a WORDS-word record."""
+    return text.replace("%c7_32 = scalar.constant 7 :", f"%c7_32 = scalar.constant {words - 3} :").replace(
+        "%c8_32 = scalar.constant 8 :", f"%c8_32 = scalar.constant {words - 2} :").replace(
+        "[%i_pc, 9]", f"[%i_pc, {words - 1}]").replace("x10xi32", f"x{words}xi32")
+
+
+COUNT_8 = """
     %c8_p9 = scalar.constant 8 : i32
     %lt8_p9 = scalar.cmpi ult, %emitted, %c8_p9 : i32
     scf.if %lt8_p9 {
@@ -25,6 +44,9 @@ COUNT = """
       }
       view.store %nc_p9, %out[%sb, 9] : i32, view<[%spans]x10xi32>
     }"""
+
+
+EMITTED, COUNT = emitted(), count_text()   # the 8-token record of every package up to draft depth 7
 
 
 DRAFT_KINDS = ("assist", "dflash", "mtp")
@@ -57,7 +79,11 @@ def apply(root):
         raise ValueError("expected generated text and sequence ABI 1 publishers")
     if all("%proposal_counts: buffer" in role for role in exports):
         return
-    if verifier.count(EMITTED) != 1 or "@g_spec_accept(" not in verifier or "@plain_publish_epoch(" not in controller:
+    records = EMITTED_RE.findall(verifier)
+    words = int(records[0]) if len(records) == 1 else 10
+    EMITTED, COUNT = emitted(words), count_text(words)
+    publisher = publisher_text(publisher, words)
+    if len(records) != 1 or "@g_spec_accept(" not in verifier or "@plain_publish_epoch(" not in controller:
         raise ValueError("unknown speculative result or publication layout")
     # A verifier may already write the count (a kit that took the verifier half of this change: Inkling-2-Mini t68);
     # then only the publisher is migrated.

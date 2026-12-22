@@ -1203,6 +1203,30 @@ CHOICE("draft.gate.occ_red_dflash", "bool", False, "SPEC_OCC_RED_DFLASH", enc=("
        doc="With draft.gate.occ_depth D on a DFlash drafter: a reduced epoch runs the second set of proposal stages (build_draft.py "
            "RED_PROPOSE_FIRST) with llm.width D + 1, so each block is [anchor, <mask> x D] instead of draft_depth + 1 rows of which "
            "publication keeps D: fewer drafter and proposal-head rows per 4-stream epoch. Control glue only (prepare.loom, control.loom).")
+CHOICE("draft.propose.tree", "bool", False, "SPEC_TREE", enc=("1", "0"), rows=ROWS_DECODE,
+       kernels=["g_dfl_tree", "g_tree_info", "g_tree_commit", "g_attention_split", "g_qk_rope_store", "g_spec_rows", "g_spec_accept", "g_dfl_prepare"],
+       doc="DFlash2 drafts the most likely TREE of the selector's candidates instead of its best chain (draft/gen_tree.py): the same number of drafted "
+           "tokens, spent on the second to fourth candidates where the chain is likely to break. Each node is verified at its own position against "
+           "its own path's keys, so the output is the undrafted one. Trees have 8-token spans (longer ones are chains); chains too at positions past "
+           "decode.attn.segment.min_ctx, in epochs over 32 tokens, with image input and with penalties. Needs the DFlash2 selector and no "
+           "recurrent layers.")
+CHOICE("draft.propose.tree.top", "int", 4, "SPEC_TREE_TOP", rows=ROWS_DECODE, kernels=["g_dfl_tree"],
+       doc="With draft.propose.tree: the candidates queued per expanded node.")
+CHOICE("draft.depth.adaptive_low", "int", 0, "SPEC_ADAPT_LOW", kernels=[], rows=ROWS_DECODE,
+       doc="Adaptive draft depth of a single DFlash stream (draft/build_draft.py ADAPT_STATE): L drafts (L + 1 a power of two, below the "
+           "package's draft_depth) until draft.depth.adaptive_run epochs in a row publish draft.depth.adaptive_up tokens, then draft_depth while they "
+           "keep doing so. Text the drafter predicts runs deep, other text keeps the shallow step's cost; the output does not depend on it. Control "
+           "glue only (prepare.loom, control.loom). 0: every epoch drafts draft_depth tokens.")
+CHOICE("draft.depth.adaptive_up", "int", None, "SPEC_ADAPT_UP", kernels=[], rows=ROWS_DECODE,
+       doc="With draft.depth.adaptive_low L: the published tokens of an epoch from which the next one drafts deep (default L + 1: every "
+           "shallow draft accepted).")
+CHOICE("draft.depth.adaptive_run", "int", None, "SPEC_ADAPT_RUN", kernels=[], rows=ROWS_DECODE,
+       doc="With draft.depth.adaptive_low: how many such epochs in a row start the deep depth (default 2: one fully accepted step in prose "
+           "rarely starts predictable text).")
+CHOICE("draft.propose.max_spans", "int", None, "SPEC_PROPOSE_SPANS", kernels=[], rows=ROWS_STREAMS,
+       doc="Largest proposal cohort in spans, a power of two (draft/build_draft.py propose_spans). A proposal stage's scratch holds one "
+           "full-vocabulary logits row per draft, so uncapped cohorts reserve gigabytes of device memory with a large vocabulary; spans past "
+           "the cap verify placeholders (same output). Default: uncapped up to draft depth 7, 32 past it. Control glue only (prepare.loom).")
 CHOICE("draft.gate.max_sessions", "int", 0, "SPEC_MAX_SESSIONS", kernels=[], rows=ROWS_STREAMS, generator_defaults=("0",),
        doc="The preset's max_sessions (at most N sequences decode at once; at most the occupancy gate's GATE_SLOTS, 32) and "
            "pending_requests 2N (loom-serve's queue; its own default is 32, and a burst past it is refused with HTTP 503). The gate tables "

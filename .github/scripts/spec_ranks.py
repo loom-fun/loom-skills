@@ -28,6 +28,8 @@ P=[("essay",ESSAY),("2k0",decode_2k_prompt(0,"seed p4",doc)),("2k1",decode_2k_pr
 ("advice","I have a job interview tomorrow and I am nervous. What should I do tonight?"),
 ("logic","Three boxes are labelled apples, oranges and mixed; every label is wrong. You may draw one fruit from one box. How do you find the right labels?"),
 ("poem","Write a sonnet about winter rain in a city."),
+("copy1",decode_2k_prompt(2,"seed p4",doc)),("copy2",decode_2k_prompt(3,"seed p4",doc)),
+("edit","Repeat this function with the variable n renamed to count, nothing else changed:\n\ndef primes(n):\n    sieve = [True] * (n + 1)\n    sieve[0:2] = [False, False]\n    for i in range(2, int(n ** 0.5) + 1):\n        if sieve[i]:\n            for j in range(i * i, n + 1, i):\n                sieve[j] = False\n    return [i for i, p in enumerate(sieve) if p]\n"),
 ("s1_story","Write a short story about a lighthouse keeper who finds a message in a bottle."),
 ("s2_code","Write a Python implementation of a red-black tree with insert, delete and search, with comments."),
 ("s3_pen","Give me 20 practical tips for reducing household energy use, one line each.")]

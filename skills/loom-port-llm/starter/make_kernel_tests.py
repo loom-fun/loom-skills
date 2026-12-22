@@ -50,6 +50,8 @@ def nd(t):   # a tensor's rank without trailing size-1 dims (ggml-org's Muse-Gli
 cfg = json.load(open(sys.argv[1])); out = sys.argv[2]; os.makedirs(out, exist_ok=True)
 from formats import local_config  # noqa: E402
 cfg = local_config(cfg, sys.argv[1])   # a package's llm_config.json names its files (parameter/<name>)
+# the drafting settings: the config's (a package's llm_config.json) or build.py's LLM_DRAFT (a pre-build cfg.json); before the first case that reads them
+cfg.setdefault("draft", json.loads(os.environ.get("LLM_DRAFT") or "null"))
 from qwen4exp import gen_qwen4exp  # noqa: E402
 if cfg.get("arch") == gen_qwen4exp.ARCH and not gen_qwen4exp.applies(cfg):   # the generic generator's keys, as build.py fills them
     gen_qwen4exp.generic(cfg)   # (gdn.output_gate "sigmoid", qkv_gate, hc, ...): the references follow the built kernels
@@ -1263,6 +1265,40 @@ if gate_kind == "fused_q" and (os.environ.get("ROPE_QG") == "1" or os.environ.ge
                     f": [index](index, index, i32, index, index, tensor<{t}x{2 * QD}xf32>, tensor<{t}x{QD}xf32>, tensor<{t}x{QD}xf32>, tensor<{t}x{KVH * D}xf32>,", 1)
     assert "@g_qk_rope_store_qg[" in _c and "@g_split_qgate" not in _c and f"tensor<{t}x{2 * QD}xf32>, tensor<{t}x{QD}xf32>, tensor<{t}x{QD}xf32>, tensor<{t}x{KVH * D}xf32>" in _c
     cases.append(_c)
+# 3b-tree. the chain on a drafted tree (choice draft.propose.tree): 12 plain positions, then an 8-token tree across a page boundary; siblings share a
+# position, sit in the slots of their span indices and read the keys of their own path only.
+if "@g_tree_info" in (_pkg_llm_text() or ""):
+    import ktest_tree  # noqa: E402
+    _P0 = 12; _tt = _P0 + 8
+    _info, _keys = ktest_tree.attention_tokens(_P0)
+    _trng = np.random.default_rng(21)
+    _tq, _tk, _tv = (_trng.standard_normal((_tt, n, D)).astype(np.float32) for n in (QH, KVH, KVH)); _tg = _trng.standard_normal((_tt, QH, D)).astype(np.float32)
+    _tgh = _trng.standard_normal((_tt, QH)).astype(np.float32)
+    if gate_kind == "per_head":
+        _tg = np.repeat(_tgh[:, :, None], D, 2)
+    _tqr = QS(cfg) * rope(norm(_tq + bq, qn) if cfg["qk_norm"] else _tq + bq, at=_info[:, 1])
+    _tkr = (rope(norm(_tk + bk, kn) if cfg["qk_norm"] else _tk + bk, at=_info[:, 1])).astype(np.float16).astype(np.float32)
+    _tvs = (_tv + bv).astype(np.float16).astype(np.float32)
+    _to = np.zeros((_tt, QH, D))
+    for hh in range(QH):
+        kv = hh // (QH // KVH)
+        for i in range(_tt):
+            sc = _tkr[_keys[i], kv] @ _tqr[i, hh] / np.sqrt(D)
+            mx = max(sc.max(), sinks[hh]) if cfg.get("attn_sinks") else sc.max()
+            pr = np.exp(sc - mx); pr = pr / (pr.sum() + (np.exp(sinks[hh] - mx) if cfg.get("attn_sinks") else 0.0))
+            _to[i, hh] = pr @ _tvs[_keys[i], kv]
+    if gate_kind:
+        _to = _to * gate_act(_tg)
+    for n, a in [("at_q", _tq.reshape(_tt, -1)), ("at_k", _tk.reshape(_tt, -1)), ("at_v", _tv.reshape(_tt, -1)), ("at_g", _tg.reshape(_tt, -1)),
+                 ("at_qg", np.stack([_tq, _tg], 2).reshape(_tt, -1)), ("at_gh", _tgh), ("at_qkv", np.concatenate([_tq, _tk, _tv], 1).reshape(_tt, -1)),
+                 ("at_info", _info), ("at_o", _to.reshape(_tt, -1).astype(np.float32))]:
+        save(n, a)
+    _c = next(c for c in cases if c.startswith("check.case public @attention_chain {")).replace("@attention_chain", "@attention_tree", 1)
+    _c = _c.replace(f"%t = check.literal value({t})", f"%t = check.literal value({_tt})").replace(f"tensor<{t}x", f"tensor<{_tt}x")
+    _c = _c.replace(f"tensor<{t * QH * S * D}xf32>", f"tensor<{_tt * QH * S * D}xf32>").replace(f"tensor<{t * QH * S * 2}xf32>", f"tensor<{_tt * QH * S * 2}xf32>")
+    for n in ("q", "k", "v", "g", "qg", "gh", "qkv", "info", "o"):
+        _c = _c.replace(f'path("a_{n}.npy")', f'path("at_{n}.npy")')
+    cases.append(_c)
 # 3b'. the same chain on a KV pool of more than 2^20 positions whose pages sit at the top of it (the SDK sizes the pool from --memory_bytes;
 # the kernels' `llm.pool` range is 16..2147483584): K and V written by g_qk_rope_store and read by g_attention_split at byte offsets past 2^31,
 # against the same numpy reference. A package whose KV per position is too large for a 2^31-element arena has no such case.
@@ -1497,8 +1533,6 @@ def seg_case(li):
   check.return
 }}
 """)
-# the drafting settings: the config's (a package's llm_config.json) or build.py's LLM_DRAFT (a pre-build cfg.json)
-cfg.setdefault("draft", json.loads(os.environ.get("LLM_DRAFT") or "null"))
 if cfg.get("draft") and not cfg.get("attn_gate") and not cfg.get("attn_sinks"):   # combine's gate input: none here
     seg_case([i for i in range(cfg["layers"]) if i not in set(cfg.get("sliding_layers") or []) | set(cfg.get("recurrent_layers", []))][0])
 # 3e. long-context decode/verify through the MMA tile (attn_rules.DSPLIT, gen_flash2.py role dsplit): one epoch of four
@@ -6215,6 +6249,8 @@ if True:   # coverage: a case for every kernel the package launches
 """)
     import ktest_spec  # noqa: E402  speculative-decoding bookkeeping (token info, spec rows / acceptance, the MTP drafter's kernels)
     cases += ktest_spec.cases(_pkg_llm_text(), save, np.random.default_rng(13), KS, _PKG_PROPOSAL_COUNTS)
+    import ktest_tree  # noqa: E402  tree drafts (choice draft.propose.tree): the tree, its paths, the walk and the move of the accepted path
+    cases += ktest_tree.cases(_pkg_llm_text(), save, np.random.default_rng(14), KS, _PKG_PROPOSAL_COUNTS)
     _todo = pkg_launched() - cases_launched()
     _brng = np.random.default_rng(17)
     import ktest_more  # noqa: E402  norms, MoE router / combine / inputs, the Gemma 4 assistant's kernels, read off the package's kernels

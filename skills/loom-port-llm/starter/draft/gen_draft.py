@@ -31,6 +31,13 @@ import re
 DRAFT = json.loads(os.environ.get("LLM_DRAFT") or "null")
 
 
+def max_width(depth=None):
+    """The widest speculative span the kernels are generated for (anchor + drafts): 8, or depth + 1 past depth 7 (hrx-loom 0.3's
+    text service plans up to 16 inputs and outputs per span). The verifier's result record is max_width + 2 words:
+    {consumed, output_count, token[max_width]}. Depth 1-7 packages keep the 8-token text."""
+    return max(8, int(depth if depth is not None else (DRAFT or {}).get("depth", 3)) + 1)
+
+
 def enabled():
     return bool(DRAFT) and DRAFT.get("kind") in ("mtp", "dflash", "ngram", "assist")
 
@@ -47,6 +54,7 @@ def kernels(g):
     H, HG, EPS, MROPE = g["H"], g["HG"], g["EPS"], g["MROPE"]
     T = []
     mrope_copy = ""
+    MW = max_width()
     # ---- verification rows: one synthetic head record per prediction
     T.append(r"""
 // Expands the epoch into head records: a selected known span predicts after its last input; a
@@ -156,7 +164,7 @@ kernel.def export("g_spec_rows") @g_spec_rows() {
   view.store %c0_i32, %out_header[3] : i32, view<4xi32>
   kernel.return
 }
-""")
+""".replace("[range(%length32, 0, 8)]", f"[range(%length32, 0, {MW})]").replace("[range(%n32, 0, 8)]", f"[range(%n32, 0, {MW})]"))
     # ---- acceptance
     if MROPE:
         mrope_copy = r"""
@@ -168,7 +176,7 @@ kernel.def export("g_spec_rows") @g_spec_rows() {
     view.store %delta, %c_tv[%sc] : i32, view<[%count]xi32>"""
     T.append(f"""
 // Greedy acceptance, the sole owner of speculative publication (one device thread). Result record per
-// span: {{consumed, output_count, token[8]}}. A speculative span emits predictions while each matches the
+// span: {{consumed, output_count, token[{MW}]}}. A speculative span emits predictions while each matches the
 // next proposal, stopping at EOS or its output credit; the last emitted token stays pending, so consumed
 // == output_count. Known spans consume their whole length and emit their selected prediction. Committed
 // (every span, length = consumed) feeds the drafter's catch-up; replay (speculative spans only) feeds the
@@ -188,7 +196,7 @@ kernel.def export("g_spec_accept") @g_spec_accept() {{
   %c2 = index.constant 2 : index
   %c8 = index.constant 8 : index
   %c9 = index.constant 9 : index
-  %c10 = index.constant 10 : index
+  %c10 = index.constant {MW + 2} : index
   %c0_i32 = scalar.constant 0 : i32
   %c1_i32 = scalar.constant 1 : i32
   %c4_i32 = scalar.constant 4 : i32
@@ -213,7 +221,7 @@ kernel.def export("g_spec_accept") @g_spec_accept() {{
   %crecords = buffer.view %committed[%c16] : buffer -> view<[%spans]x9xi32>
   %rrecords = buffer.view %replay[%c16] : buffer -> view<[%spans]x9xi32>
   %pred = buffer.view %predictions[%zero] : buffer -> view<[%rows]xi32>
-  %out = buffer.view %results[%zero] : buffer -> view<[%spans]x10xi32>
+  %out = buffer.view %results[%zero] : buffer -> view<[%spans]x{MW + 2}xi32>
   %row_end, %replays = scf.for %s = [%c0 to %count step %c1](%r = %c0 : index, %k = %c0 : index) -> (index, index) {{
     %sc = index.assume %s [range(%s, 0, 2147483646), lt(%s, %count)] : index
     %sb = index.assume %s [range(%s, 0, 2147483646), lt(%s, %spans)] : index
@@ -227,13 +235,13 @@ kernel.def export("g_spec_accept") @g_spec_accept() {{
     %credit_raw = scalar.shrui %flags, %c8_i32 : i32
     %credit32 = scalar.andi %credit_raw, %c255_i32 : i32
     scf.for %w = [%c2 to %c10 step %c1] {{
-      %wb = index.assume %w [range(%w, 2, 9)] : index
-      view.store %c0_i32, %out[%sb, %wb] : i32, view<[%spans]x10xi32>
+      %wb = index.assume %w [range(%w, 2, {MW + 1})] : index
+      view.store %c0_i32, %out[%sb, %wb] : i32, view<[%spans]x{MW + 2}xi32>
     }}
     %cursor_b = scalar.assume %cursor32 [range(%cursor32, 0, 8191)] : i32
     %cursor = index.cast %cursor_b : i32 to index
     %consumed, %emitted, %used = scf.if %spec -> (i32, i32, index) {{
-      %length_b = scalar.assume %length32 [range(%length32, 1, 8)] : i32
+      %length_b = scalar.assume %length32 [range(%length32, 1, {MW})] : i32
       %width = index.cast %length_b : i32 to index
       %credit_b = scalar.assume %credit32 [range(%credit32, 0, 255)] : i32
       %credit = index.cast %credit_b : i32 to index
@@ -248,8 +256,8 @@ kernel.def export("g_spec_accept") @g_spec_accept() {{
           %rb = index.assume %rj [range(%rj, 0, 2147483646), lt(%rj, %rows)] : index
           %p = view.load %pred[%rb] : view<[%rows]xi32> -> i32
           %slot = index.add %j, %c2 : index
-          %slot_b = index.assume %slot [range(%slot, 2, 9)] : index
-          view.store %p, %out[%sb, %slot_b] : i32, view<[%spans]x10xi32>
+          %slot_b = index.assume %slot [range(%slot, 2, {MW + 1})] : index
+          view.store %p, %out[%sb, %slot_b] : i32, view<[%spans]x{MW + 2}xi32>
           %cnt1 = index.add %cnt, %c1 : index
           %has_draft = index.cmp ult, %j, %last_draft : index
           %match = scf.if %has_draft -> (i1) {{
@@ -277,15 +285,15 @@ kernel.def export("g_spec_accept") @g_spec_accept() {{
       %e, %u = scf.if %take -> (i32, index) {{
         %rb = index.assume %r [range(%r, 0, 2147483646), lt(%r, %rows)] : index
         %p = view.load %pred[%rb] : view<[%rows]xi32> -> i32
-        view.store %p, %out[%sb, 2] : i32, view<[%spans]x10xi32>
+        view.store %p, %out[%sb, 2] : i32, view<[%spans]x{MW + 2}xi32>
         scf.yield %c1_i32, %c1 : i32, index
       }} else {{
         scf.yield %c0_i32, %c0 : i32, index
       }}
       scf.yield %length32, %e, %u : i32, i32, index
     }}
-    view.store %consumed, %out[%sb, 0] : i32, view<[%spans]x10xi32>
-    view.store %emitted, %out[%sb, 1] : i32, view<[%spans]x10xi32>
+    view.store %consumed, %out[%sb, 0] : i32, view<[%spans]x{MW + 2}xi32>
+    view.store %emitted, %out[%sb, 1] : i32, view<[%spans]x{MW + 2}xi32>
     scf.for %w = [%c0 to %c9 step %c1] {{
       %wb = index.assume %w [range(%w, 0, 8)] : index
       %v = view.load %records[%sb, %wb] : view<[%spans]x9xi32> -> i32
@@ -1345,7 +1353,7 @@ def verify_program(program, g):
     if len(tail) > replay_at:   # no replay at all in an anchor-only epoch
         tail = tail[:replay_at] + "  scf.if %not_gated {\n" + tail[replay_at:] + "  }\n"
     tail += "  command.return\n}\n"
-    return ("config.decl @llm.width : %value: index where [range(%value, 2, 8)]\n\n"
+    return (f"config.decl @llm.width : %value: index where [range(%value, 2, {max_width()})]\n\n"
             "config.decl @llm.gated : %value: index where [range(%value, 0, 1)]\n\n" + body + tail)
 
 
