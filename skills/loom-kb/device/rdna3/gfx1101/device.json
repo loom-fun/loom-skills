@@ -1,0 +1,56 @@
+{
+  "schema": "loom-kb/device/1",
+  "device": "gfx1101",
+  "order": 4,
+  "family": "rdna3",
+  "gfx": "gfx1101",
+  "aliases": [
+    "gfx1101",
+    "rx7800xt",
+    "7800xt"
+  ],
+  "name": "AMD Radeon RX 7800 XT",
+  "short": "Radeon RX 7800 XT",
+  "memory": "16 GB",
+  "memory_bytes": 15000000000,
+  "memory_note": "Navi 32 (gfx1101) 16 GB GDDR6: loom-serve gets 15e9 bytes (16 GB board minus desktop/driver headroom). Measured on a Radeon RX 7800 XT; per-model values live in fleet/devices/gfx1101.json",
+  "card": {
+    "runner": "RX 7800 XT",
+    "tag": "gfx1101",
+    "order": 12,
+    "detect": {
+      "pattern": "gfx1101|7800 ?xt",
+      "flags": "i"
+    },
+    "serve_args": [
+      "--memory_bytes=15000000000",
+      "--state_slab_bytes=4mib",
+      "--weight_slab_bytes=64mib"
+    ],
+    "serve_args_note": "elastic backing; 4 MiB state slabs and 64 MiB weight slabs keep the 15 GB budget from being stranded in 64 MiB / 1 GiB commits"
+  },
+  "roofline": {
+    "default": "gfx1101",
+    "presets": {
+      "gfx1101": {
+        "name": "AMD Radeon RX 7800 XT (gfx1101, 16 GB)",
+        "bw": 624000000000.0,
+        "flops": 74650000000000.0,
+        "note": "SPEC, not measured: GDDR6 19.5 Gbps, 256-bit = 624 GB/s peak; 60 CUs x 512 x 2.43 GHz = 74.6 TFLOP/s dense f16 WMMA (AMD's spec). A measured bandwidth would replace the peak"
+      }
+    }
+  },
+  "runner": {
+    "key": "gfx1101",
+    "labels": [],
+    "note": "no DevLab runner: results come from a named machine (fleet/devices/gfx1101.json, provenance per session)"
+  },
+  "preset_suffix": "-gfx1101",
+  "fit_table": null,
+  "prefill_flag": null,
+  "devlab_device_block": {
+    "cpu": "DevLab Dispatch runner {runner}",
+    "gpu": "AMD Radeon RX 7800 XT (gfx1101)",
+    "os": "Linux"
+  }
+}

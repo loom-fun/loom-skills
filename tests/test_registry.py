@@ -75,7 +75,7 @@ class DeviceRegistry(unittest.TestCase):
         self.assertEqual(list(g), list(registry.devices()))
         # the card shows its GPUs in this order (device.json card.order, else the registry's): Strix Halo, R9700, gfx1201 16 GB, gfx1150
         self.assertEqual([d for d in card_lib.GPU_ORDER if d != "radeon-rx7900xtx"],
-                         ["strix-halo", "radeon-r9700", "gfx1201-16gb", "gfx1150", "gfx1152"])
+                         ["strix-halo", "radeon-r9700", "gfx1201-16gb", "gfx1150", "gfx1152", "gfx1101"])
         self.assertEqual({k: v for k, v in g["strix-halo"].items() if k != "detect"},
                          {"name": 'AMD Ryzen AI Max+ 395 "Strix Halo"', "short": "Strix Halo", "arch": "gfx1151", "memory": None,
                           "roofline": "strix-halo", "memory_bytes": None, "runner": "Strix Halo", "tag": "strix-halo",
