@@ -33,7 +33,7 @@ The script:
   (Linux x86-64 glibc ≥ 2.39 and Windows 11 x86-64 wheels; no ROCm SDK needed);
 - clones `ROCm/hrx-loom-library` to `~/loom/library` and checks out the **catalog revision the
   SDK names** in `hrx_loom-*.dist-info/loom.json`, so catalog cards and SDK agree;
-- creates `~/loom/.tools`, a venv with gguf, numpy, tokenizers, requests, jinja2, fastapi,
+- creates `~/loom/.tools`, a venv with gguf, numpy, tokenizers<1, requests, jinja2, fastapi,
   uvicorn and httpx for the port, benchmark and UI scripts.
 
 Facts:
