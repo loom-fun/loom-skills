@@ -1,13 +1,14 @@
 {
- "_comment": "g15 decode lane gates on the round 3/5 winner wq9 (MV_WIDE_Q8=1: the DFlash fc as two int8 K-slice matvecs; DRAFT_MM_FROM=9: the catch-up keeps the matvec up to 8 tokens).",
  "card": "loom-fun-staging/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@f5491336e82b9aeaf9713e82d6cbab8490a1a8bf",
  "kit": "glimmer",
  "llamacpp": "b1414",
  "memory_bytes": 65000000000,
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
+ "_comment": "g15 decode round 9: raw HAL timelines (overlap, launch gaps) of the drafted step; wq9 with the small-matvec set",
  "jobs": [
   {
-   "name": "g15dec-g1",
+   "name": "g15dec-t9",
+   "prompts_2k": 2,
    "variants": [
     {
      "name": "card"
@@ -34,12 +35,45 @@
       "--slug",
       "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
      ]
+    },
+    {
+     "name": "wq9sm1",
+     "build": {
+      "MV_WIDE_Q8": "1",
+      "DRAFT_MM_FROM": "9",
+      "PAIR_PROJ": "1",
+      "MV_Q8_MANY_WG": "1024",
+      "MV_Q8_MANY_WG_KMAX": "8192",
+      "MV_Q8_PAIR_WG": "1024"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
     }
    ],
    "steps": [
-    "ktest:wq9",
-    "textmatch:wq9",
-    "gates:wq9:full"
+    "timeline:wq9:dec",
+    "timeline:wq9sm1:dec",
+    "trace:wq9:dec",
+    "perf:wq9:1",
+    "perf:wq9sm1:1",
+    "perf:wq9sm1:1",
+    "perf:wq9:1",
+    "perf:wq9:1",
+    "perf:wq9sm1:1"
    ]
   }
  ]
