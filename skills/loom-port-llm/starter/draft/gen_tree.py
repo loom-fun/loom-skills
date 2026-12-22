@@ -22,7 +22,7 @@ import re
 TREE_FLAG = 1 << 23
 WIDTH = 8           # span tokens (anchor + depth 7): a path is up to 7 nibbles
 TOP = int(os.environ.get("SPEC_TREE_TOP", "4"))   # candidates queued per expanded node
-LIMIT = 64          # epoch tokens from which the verifier's attention is the flash tile
+LIMIT = 32          # most epoch tokens of a tree: the verifier's shape is then at most 32 (its attention becomes the flash tile at 64)
 
 
 def on():
@@ -511,8 +511,15 @@ def patch_accept(k):
 
 def patch_prepare(k, seg_min):
     k = one(k, "      view.store %c1_i32, %out[%kb, 6] : i32, view<[%blocks]x9xi32>\n", f"""      // SPEC_TREE: flag bit 8: this span may draft a tree (short epoch, no image input, below the span attention's positions, no penalties)
-      %tr_limit = index.constant {LIMIT} : index
-      %tr_short = index.cmp ult, %tokens, %tr_limit : index
+      // (the propose program is compiled per span count, for any epoch length: the live tokens are the sum of the spans)
+      %tr_total = scf.for %tr_s = [%c0 to %count step %c1i](%tr_n = %c0_i32 : i32) -> (i32) {{
+        %tr_sb = index.assume %tr_s [range(%tr_s, 0, 8191), lt(%tr_s, %spans)] : index
+        %tr_len = view.load %records[%tr_sb, 0] : view<[%spans]x9xi32> -> i32
+        %tr_next = scalar.addi %tr_n, %tr_len : i32
+        scf.yield %tr_next : i32
+      }}
+      %tr_limit = scalar.constant {LIMIT} : i32
+      %tr_short = scalar.cmpi sle, %tr_total, %tr_limit : i32
       %tr_pen = scalar.constant 32 : i32
       %tr_pen_bits = scalar.andi %flags, %tr_pen : i32
       %tr_plain = scalar.cmpi eq, %tr_pen_bits, %c0_i32 : i32

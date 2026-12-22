@@ -70,6 +70,17 @@
     "decode.mv.q8_pair_wg": 1024
    },
    "evidence": "R9700, the small attention projections of the 8-token verify (k + v paired in one launch, 4 rows per workgroup for pairs and the output projection): decode 87.84 -> 90.92 tok/s, decode at 2K context (prompts 1-2) 88.83/90.20 -> 91.11/92.55, prefill and acceptance unchanged, same text (DevLab run 50935367722, perf x3 interleaved with the live card and ab x6); a row's arithmetic does not depend on the rows per workgroup or on pairing (kernel tests 83/83 in the same run, on a build with these choices plus decode.mv.wide_q8). On Strix Halo the same set is within noise (runs 50920607483, 50922905148). 4 streams not measured with it."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "draft.propose.tree": true
+   },
+   "evidence": "R9700, the 8-token span as the most likely tree of the DFlash-2 selector's candidates against the best chain, same job, perf x3 interleaved: decode 90.78 -> 106.14 tok/s, decode at 2K context (prompts 1-2) 93.9 -> 94.4; ms per step unchanged; spec gate PASS (DevLab run 50955414804). The gain depends on the text: tokens per step over 7 prompts of 400 tokens +1 to +16 %, 3.40 -> 3.70 together (+9 %), all 7 texts identical to the chain build's (same run)."
   }
  ]
 }
