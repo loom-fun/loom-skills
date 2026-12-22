@@ -5,6 +5,8 @@ The choice comes from skills/loom-benchmark/data/drafting_classification.json (w
 MTP head in the card's GGUF > DFlash/assistant drafter published for this exact model (maker or Z-Lab) > no drafting. Never n-gram,
 never a drafter trained for another model, never "whatever is faster". Loom keeps its tuned depth; llama.cpp uses the drafter's
 upstream-recommended n-max, else its own default. streams4: methodology rule 4 (skills/loom-kb/method/methodology.md).
+One entry per card of .github/nightly-models.json; an entry with "gpus" that names no strix-halo is a card of those GPUs only,
+outside the (Strix Halo) nightly.
 
   matched_spec.py LOOM-FUN/REPO       the llama.cpp server arguments ("{drafter}" = the card's drafter GGUF; empty: no drafting)
   matched_spec.py LOOM-FUN/REPO --choice    mtp | dflash | assist | none
