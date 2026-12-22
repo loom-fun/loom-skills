@@ -64,6 +64,20 @@ def read_base(path):
     return n_ctx, n_vocab, n_chunk, tokens, rows
 
 
+def eval_tokens(tokens, gguf):
+    """The tokens llama-perplexity evaluated: for a model whose tokenizer adds BOS it puts BOS at position 0 of every chunk, but its file keeps
+    the text's own token there (only chunk 0 starts with BOS). An engine fed the file's tokens would run chunks 1.. on another first token."""
+    if not gguf:
+        return tokens
+    from gguf import GGUFReader
+    f = GGUFReader(gguf).fields
+    add, bos = f.get("tokenizer.ggml.add_bos_token"), f.get("tokenizer.ggml.bos_token_id")
+    if add is not None and add.contents() and bos is not None:
+        tokens = tokens.copy()
+        tokens[:, 0] = int(bos.contents())
+    return tokens
+
+
 def next_lp(lp, idx):
     """log-prob of the next token, clamped 16 nats under the row's maximum (llama-perplexity's window; every engine alike):
     perplexities here are of that clamped distribution, comparable between engines, not llama-perplexity's own PPL."""
@@ -78,6 +92,7 @@ def renorm(lp):
 
 def pack(a):
     n_ctx, n_vocab, n_chunk, tokens, rows = read_base(a.base)
+    tokens = eval_tokens(tokens, a.gguf)
     first = n_ctx // 2
     K = a.k
     ids, lps, chunk, pos, lpn = [], [], [], [], []
@@ -189,7 +204,7 @@ def cand_loom(a):
 def cand_llama(a):
     r = np.load(a.ref)
     n_ctx, n_vocab, n_chunk, tokens, rows = read_base(a.base)
-    if not np.array_equal(tokens, r["tokens"]):
+    if not np.array_equal(tokens[:, 1:], r["tokens"][:, 1:]):   # position 0: the reference has the BOS llama-perplexity evaluates (eval_tokens)
         raise SystemExit("cand-llama: the candidate's tokens differ from the reference's (another tokenizer or text?)")
     lq, lr, am, ln, lm = [], [], [], [], []
     for c in range(n_chunk):
@@ -477,6 +492,7 @@ def main(argv=None):
     sp = ap.add_subparsers(dest="cmd", required=True)
     p = sp.add_parser("pack"); p.add_argument("base"); p.add_argument("out"); p.add_argument("--k", type=int, default=128)
     p.add_argument("--kind", required=True, choices=("f32-cpu", "llama-gpu"))
+    p.add_argument("--gguf", help="the model: its BOS goes to position 0 of every chunk when its tokenizer adds one, as llama-perplexity evaluates it")
     p = sp.add_parser("merge"); p.add_argument("out"); p.add_argument("parts", nargs="+"); p.add_argument("--refs", nargs="+")
     p = sp.add_parser("loom-input"); p.add_argument("ref"); p.add_argument("out"); p.add_argument("--stride", type=int, default=1)
     p = sp.add_parser("cand-loom"); p.add_argument("ref"); p.add_argument("inp"); p.add_argument("dump"); p.add_argument("out")
