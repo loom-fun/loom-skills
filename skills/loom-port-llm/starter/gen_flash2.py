@@ -85,6 +85,8 @@ assert D in (64, 128, 256) and DPT >= 1 and TPK * DPT == D, (
     f"flash2 needs head_dim 64/128/256 and a power-of-two query heads per KV head (got D={D}, G={G}): "
     "generalize the staging (32*G lanes tile head_dim) before porting this model")
 KT = int(os.environ.get("FLASH2_KT", "32"))   # keys per tile
+if DSPLIT:
+    KT = min(KT, 32)   # the decode split keeps its tile: FLASH2_KT = 64 is a prefill choice
 # The K staging loop runs KT // 32 passes of 32 keys: KT=16 generated a kernel that stores nothing
 # (empty output for prompts >= 64 tokens). To cut registers, split the output dims instead.
 assert KT % 32 == 0, f"FLASH2_KT={KT}: must be a multiple of 32"
@@ -956,7 +958,7 @@ if R4:
 if os.environ.get("FLASH2_PEEL", "1") == "1" and not EDGE_ZERO and NF <= 8:   # the masked path only in the last key tile (flash2_peel.py)
     from flash2_peel import peel_last_tile
     text = peel_last_tile(text)
-if R4 and os.environ.get("FLASH2_G16", "") not in ("", "0") and NF <= 8:   # gfx12 twin trims of the generic kernel (flash2_g16.py)
+if R4 and os.environ.get("FLASH2_G16", "") not in ("", "0") and NF <= 8 and not DSPLIT:   # gfx12 twin trims of the generic kernel (flash2_g16.py)
     from flash2_g16 import trim as trim_g16
     text = trim_g16(text, os.environ["FLASH2_G16"], D, KVH * D * 2)
 # The listed tile's first token is a loaded value, which the compiler takes as lane-dependent; broadcasting it from lane 0 keeps the
