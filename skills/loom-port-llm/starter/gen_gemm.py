@@ -1793,6 +1793,28 @@ def xt_producer(text):
                    "  %xt_col = index.mul %out_origin, %c256 : index\n  %tile_first = index.madd %row_origin, %n, %xt_col : index\n")
 
 
+def xt_rows(text):
+    """The `<K>_xt` kernel of a per-row f16 producer K (gen_llm's g_post_add_norm_rs_live*_lv or g_row_scale_f16_live_lv): the row is stored in tile
+    order, 64 columns per 128 x 256 bytes."""
+    t = _xt_rename(text)
+    m = _re.search(r"^( *)vector\.store (%\w+), %(h16_view|h4_view)\[(%\w+), (%\w+), %c0\] : vector<(\d+)xf16>, view<\[%\w+\]x(\d+|\[%k4\])x\6xf16>\n", t, flags=_re.M)
+    assert m, "xt_rows: f16 row store expected"
+    ind, val, view, row, col, w, groups = m.groups()
+    w = int(w)
+    buf = _re.search(rf"%{view} = buffer\.view (%\w+)\[", t).group(1)
+    k = "%k" if groups.startswith("[") else "%xt_k"
+    out = [] if k == "%k" else [f"%xt_k = index.constant {int(groups) * w} : index"]
+    out += [f"%xt_c{n} = index.constant {n} : index" for n in sorted({256, 64, 64 // w, w})]
+    out += ["%xt_c512 = index.constant 512 : offset", f"%xt_tile = index.div {row}, %xt_c256 : index", f"%xt_rv = index.rem {row}, %xt_c256 : index",
+            "%xt_r = index.assume %xt_rv [range(%xt_rv, 0, 255)] : index", f"%xt_e = index.mul %xt_tile, {k} : index",
+            "%xt_o = index.scale %xt_e, %xt_c512 : index, offset -> offset", f"%xt_steps = index.div {k}, %xt_c64 : index",
+            f"%xt_sv = index.div {col}, %xt_c{64 // w} : index", "%xt_s = index.assume %xt_sv [lt(%xt_sv, %xt_steps)] : index",
+            f"%xt_gv = index.rem {col}, %xt_c{64 // w} : index", f"%xt_cv = index.mul %xt_gv, %xt_c{w} : index",
+            f"%xt_c = index.assume %xt_cv [range(%xt_cv, 0, {64 - w})] : index",
+            f"%xt_view = buffer.view {buf}[%xt_o] : buffer -> {XT_VIEW}", f"vector.store {val}, %xt_view[%xt_s, %xt_r, %xt_c] : vector<{w}xf16>, {XT_VIEW}"]
+    return t[:m.start()] + "".join(ind + x + "\n" for x in out) + t[m.end():]
+
+
 def _with_twin(gfx11, base):
     """gfx11 kernel text + the gfx12 twin (gen_gemm_rdna4) of base (the default kernel of the same name): every kernel a dual-target
     program launches needs its K_rdna4, or gfx12 runs the gfx11 WMMA fragment layout."""

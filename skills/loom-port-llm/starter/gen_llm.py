@@ -2772,6 +2772,48 @@ _XT_PAIR = re.compile(r"kernel\.launch @(?P<p>g_gemm_\w+_swiglu_m256_f16o)\[(?P<
                       r"kernel\.launch @(?P<c>g_gemm_\w+_store_m256)\[(?P<ca>[^\]]*\]\(%tp, %\w+, %\w+, (?P=f), (?P=s), )")
 
 
+_XT_ROWS = re.compile(r"(?m)^( *)kernel\.launch @(g_post_add_norm_rs_live(?:_noh)?_lv|g_row_scale_f16_live_lv)(\[%t\]\([^\n]*, %h16\) : [^\n]*)$")
+_XT_READ = re.compile(r"kernel\.launch @(g_gemm_\w+_m256\w*)\[([^\]]*\]\(%tp, %\w+, %\w+, %h16, )")
+
+
+def gemm_xt_h16(text):
+    """GEMM_M256_XT=2: also the row-scaled f16 hidden state %h16 (the attention projections' and the swiglu GEMM's input): in a `%huge` epoch its
+    producers store tile order (gen_gemm.xt_rows) and its 256-row readers load it. Returns (text, producer launches, reader launches)."""
+    import gen_gemm
+    a = text.index("command.def public @llm_advance(")
+    b = text.find("\ncommand.def ", a + 10)
+    b = len(text) if b < 0 else b + 1
+    body = text[a:b]
+    rows, reads = set(), set()
+
+    def w(m):
+        rows.add(m.group(2))
+        i = m.group(1)
+        return f"{i}scf.if %huge {{\n{i}  kernel.launch @{m.group(2)}_xt{m.group(3)}\n{i}}} else {{\n{i}  kernel.launch @{m.group(2)}{m.group(3)}\n{i}}}"
+
+    def r(m):
+        reads.add(m.group(1))
+        return f"kernel.launch @{m.group(1)}_xh[{m.group(2)}"
+    assert body.index("%huge = ") < _XT_ROWS.search(body).start()
+    body, nw = _XT_ROWS.subn(w, body)
+    body, nr = _XT_READ.subn(r, body)
+    # every other mention of %h16 is a producer / reader of another epoch shape
+    for ln in body.split("\n"):
+        if re.search(r"%h16(?![A-Za-z0-9_])", ln) and not re.search(r"_xt\[|_xh\[|buffer\.alloca|_m128\[|_gemm_\w+_(?:store|swiglu)\[|_live(?:_noh)?_lv\[", ln):
+            raise AssertionError("gemm_xt_h16: unexpected use of %h16: " + ln.strip()[:120])
+    text = text[:a] + body + text[b:]
+    parts = re.split(r"(?m)^(?=kernel\.def |func\.def |template\.|command\.def )", text)
+    kern = []
+    for nm in sorted(rows) + sorted(reads):
+        src = [p for p in parts if re.match(r"kernel\.def (?:target\(@\w+\) )?export\(\"" + nm + r"\"\)", p)]
+        assert len(src) == 1, nm
+        k = (gen_gemm.xt_rows if nm in rows else gen_gemm.xt_consumer)(src[0].rstrip("\n") + "\n")
+        kern.append((k if nm in rows else k.replace(f"{nm}_xt", f"{nm}_xh")) + "\n")
+    first = text.index("command.def ")
+    first = text.rfind("\n", 0, first) + 1
+    return text[:first] + "".join(kern) + text[first:], nw, nr
+
+
 def gemm_xt(text):
     """GEMM_M256_XT (choice prefill.gemm.m256_xt) program rewrite of @llm_advance: the f16 FFN activation goes from the 256-row swiglu GEMM to
     the 256-row down GEMM of the same `%huge` epoch in tile order (gen_gemm.xt_producer / xt_consumer). Both launches sit in `%huge`
@@ -9025,6 +9067,9 @@ if __name__ == "__main__":
     if os.environ.get("GEMM_M256_XT", "0").strip().lower() not in ("", "0", "false", "no", "off"):   # choice prefill.gemm.m256_xt (before m256_order)
         text, _nxt = gemm_xt(text)
         print("tile-ordered FFN activations, layers:", _nxt)
+        if _nxt and os.environ["GEMM_M256_XT"].strip() == "2":
+            text, _nxw, _nxr = gemm_xt_h16(text)
+            print("tile-ordered hidden-state activations: producers", _nxw, "readers", _nxr)
     if os.environ.get("GEMM_M256_ORDER", "").strip():   # choice prefill.gemm.m256_order
         text, _ord = gemm_order(text, os.environ["GEMM_M256_ORDER"])
         print("per-width GEMM order copies:", _ord)
