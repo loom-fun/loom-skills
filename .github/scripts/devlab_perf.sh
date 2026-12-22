@@ -84,6 +84,7 @@
 #          profile:V[:LIST]     per-kernel device time of one prefill (pf2k, pf8k) and one drafted decode (dec): V served per scenario with --print_device_statistics
 #                               (the HAL's per-function dispatch statistics at shutdown), profile_requests.py + profile_stats.py: out/profile_V_<scenario>.{md,json,serve.log}
 #          observe:V[:LIST]     diagnostic trace plus bounded Linux CPU/thread/wait/IO snapshots (observer; never a primary perf input)
+#          timeline:V[:LIST]    the same requests with the raw HAL bundle: out/timeline_V_<scenario>.irpf (dispatch start/end ticks, host queue events)
 #          trace:V[:LIST]       same diagnostic requests as profile without HAL timestamps (default: dec); observer-effect control
 #          c4:V[:N]             c4_steady.py N (default 4) streams on V
 #          llama:N[:long|-][:M] llama.cpp (card build + llama_spec, n-max M) perf.py N times, llama_decode.py tokens/step
@@ -1057,7 +1058,7 @@ while [ "$qi" -lt "${#queue[@]}" ]; do
 import json,statistics as st; r=[json.loads(l) for l in open('$out/${SD}perf_$p1.jsonl')]
 k='decode_tps_124k' if '${p3:-}' == 'ctx' else 'decode_tps_32k' if '${p3:-}' else 'decode_tps'
 print('$p1', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v), 2) if (v := [x[k] for x in r if x.get(k)]) else 'n/a (no row served: beyond the served context)')");;
-    profile|trace|observe)   # profile:V[:SCENARIOS] (comma list of probe,pf1k,pf2k,pf8k,pf16k,pf32k,dec; default all but probe): V served alone per scenario with --print_device_statistics (the HAL's
+    profile|trace|observe|timeline)   # profile:V[:SCENARIOS] (comma list of probe,pf1k,pf2k,pf8k,pf16k,pf32k,dec; default all but probe): V served alone per scenario with --print_device_statistics (the HAL's
                # per-function dispatch statistics, printed at shutdown); one session per scenario, so each table holds only that scenario's requests
       capture_kind=$kind   # trace uses the same requests without device profiling (observer-effect control)
       capture_failed=0
@@ -1066,6 +1067,8 @@ print('$p1', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v),
       for sc in $(echo "$capture_scenarios" | tr ',' ' '); do
         profile_flags=""
         [ "$capture_kind" != profile ] || profile_flags="--device_profiling_mode=dispatch-events,executable-metadata --device_profiling_flush_interval_ms=5 --print_device_statistics"
+        # timeline: the raw HAL bundle (every dispatch's start/end tick + queue events) for overlap and launch-gap analysis (loom-optimize timeline.py)
+        [ "$capture_kind" != timeline ] || profile_flags="--device_profiling_mode=dispatch-events,executable-metadata,queue-events --device_profiling_flush_interval_ms=5 --device_profiling_output=$out/timeline_${p1}_$sc.irpf"
         PROFILE_SA="$profile_flags" serve_alone "$p1" || { capture_failed=1; break; }
         step "$capture_kind $p1 $sc"
         capture_request_ok=1
@@ -1100,6 +1103,45 @@ import json; r=json.loads(open('$out/${capture_kind}_${p1}_$sc.req.json').read()
       else
         res[$s]="$(ls "$out"/${capture_kind}_${p1}_*.req.json 2>/dev/null | wc -l) $capture_kind captures"
       fi;;
+    specranks)   # specranks:V: per-step packed records of a rank-probe build (spec_ranks.py), a drafting diagnostic
+      serve_alone "$p1" || { res[$s]=ERROR; continue; }
+      step "spec ranks $p1"; mkdir -p "$out/ranks_$p1"
+      ( cd "$B" && "$T" "$here/.github/scripts/spec_ranks.py" "$url" "$out/ranks_$p1" "${p2:-}" ) > "$out/ranks_$p1.log" 2>&1; tail -12 "$out/ranks_$p1.log"
+      res[$s]="$(grep -c clean "$out/ranks_$p1.log") clean, $(grep -c 'BAD at' "$out/ranks_$p1.log") bad";;
+    longspec)   # longspec:V[:NODRAFT]: 12 long replies of V at 1, 2, 3 and 4 streams against NODRAFT's at 1 stream (long_spec.py, spec_check.py compare)
+      nd=${p2:-nodraft}; lres=""
+      for pass in "$p1" "$nd"; do
+        serve_alone "$pass" || { lres=ERROR; break; }
+        for n in $([ "$pass" = "$nd" ] && echo 1 || echo 1 2 3 4); do
+          step "long replies $pass, $n streams"
+          "$T" "$here/.github/scripts/long_spec.py" "$url" "$out/long_${pass}_$n.jsonl" "$n" > "$out/long_${pass}_$n.log" 2>&1 || lres="$lres record $pass $n FAILED;"
+          tail -1 "$out/long_${pass}_$n.log"
+        done
+      done
+      llama_up || lres="$lres no llama.cpp;"
+      for n in 1 2 3 4; do
+        LOOM_KIT=$(probe_kit "$p1") "$T" "$B/spec_check.py" compare "$out/long_${nd}_1.jsonl" "$out/long_${p1}_$n.jsonl" --pkg "$D/$p1/pkg" --llama "$lurl" > "$out/longcmp_${p1}_$n.log" 2>&1
+        cat "$out/longcmp_${p1}_$n.log"; lres="$lres $n streams: $(grep SPEC_CHECK "$out/longcmp_${p1}_$n.log" | cut -c12-90);"
+      done
+      res[$s]="$lres";;
+    deepcopy)   # deepcopy:A:B: replies that draft deep (deep_copy.py) of builds A and B, speed in the order A B B A, and both texts against variant nodraft
+      lres=""; k=0
+      for pass in "$p1" "$p2" "$p2" "$p1" nodraft; do
+        k=$((k+1)); serve_alone "$pass" || { lres="$lres serve $pass ERROR;"; break; }
+        step "deep copies $pass, pass $k"
+        "$T" "$here/.github/scripts/deep_copy.py" "$url" "$out/deep_$pass" "$([ $pass = nodraft ] && echo target || echo $k)" > "$out/deep_${pass}_$k.log" 2>&1 || lres="$lres $pass pass $k FAILED;"
+        tail -20 "$out/deep_${pass}_$k.log"
+      done
+      llama_up || lres="$lres no llama.cpp;"
+      for v in "$p1" "$p2"; do
+        LOOM_KIT=$(probe_kit "$v") "$T" "$B/spec_check.py" compare "$out/deep_nodraft.jsonl" "$out/deep_$v.jsonl" --pkg "$D/$v/pkg" --llama "$lurl" > "$out/deepcmp_$v.log" 2>&1
+        cat "$out/deepcmp_$v.log"; lres="$lres $v: $(grep SPEC_CHECK "$out/deepcmp_$v.log" | cut -c12-120);"
+      done
+      res[$s]="$lres";;
+    specllama)   # specllama:LIST: llama.cpp on spec_ranks.py's prompts (texts only)
+      llama_up || { res[$s]=ERROR; continue; }
+      mkdir -p "$out/ranks_llama"; ( cd "$B" && "$T" "$here/.github/scripts/spec_ranks.py" "$lurl" "$out/ranks_llama" "$p1" ) > "$out/ranks_llama.log" 2>&1; tail -13 "$out/ranks_llama.log"
+      res[$s]="$(grep -c clean "$out/ranks_llama.log") clean, $(grep -c 'BAD at' "$out/ranks_llama.log") bad";;
     probe)   # probe:V: stall_probe.py (when does a prefill stall? TTFT + GPU clocks per request)
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "stall probe $p1"
