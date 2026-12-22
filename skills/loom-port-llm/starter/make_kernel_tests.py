@@ -2859,6 +2859,33 @@ if os.environ.get("GEMM_TESTS", "1") == "1":
 {"".join(_chk)}  check.return
 }}
 """)
+                if f'export("{_cnk}_xh")' in (_pkg_llm_text() or ""):   # GEMM_M256_XT=2: the activations in tile order
+                    save(tag + "_xx", _xt(x16))
+                    cases.append(cases[-1].replace(f"@{tag}_cat{_cm} {{", f"@{tag}_cat{_cm}_xh {{", 1).replace(f'"{tag}_x.npy"', f'"{tag}_xx.npy"', 1).replace(f"@{_cnk}[", f"@{_cnk}_xh[", 1))
+            _xt = lambda a: np.ascontiguousarray(a.reshape(rows // 256, 256, a.shape[1] // 64, 64).transpose(0, 2, 1, 3)).reshape(a.shape)   # row order -> tile order (GEMM_M256_XT)
+            if not swiglu and kern.endswith("_store_m256") and f'export("{kern}_xt")' in (_pkg_llm_text() or ""):
+                # gen_llm GEMM_M256_XT: the same case with its activations in tile order [row tile][K / 64][256][64]
+                save(tag + "_xx", _xt(x16))
+                cases.append(_case.replace(f"@{tag} {{", f"@{tag}_xt {{", 1).replace(f'"{tag}_x.npy"', f'"{tag}_xx.npy"', 1).replace(f"@{kern}[", f"@{kern}_xt[", 1))
+            if not swiglu and kern.endswith("_store_m256") and rows == 512 and K == H and f'export("{kern}_xt")' in (_pkg_llm_text() or ""):
+                # GEMM_M256_XT=2: each per-row producer of the hidden state followed by the GEMM, row order against tile order: bit-identical
+                _inf = np.zeros((rows, 4), np.int32); _inf[:, 1] = np.arange(rows); _inf[:-7, 2] = 1
+                save(tag + "_xi", _inf); save(tag + "_xr", rng.standard_normal((rows, H)).astype(np.float32)); save(tag + "_xy", (3 * rng.standard_normal((rows, H))).astype(np.float32))
+                save(tag + "_xp", rng.uniform(0.5, 2.0, H).astype(np.float32))
+                _tf, _ts, _th, _to, _tw = f"tensor<{rows}x{H}xf32>", f"tensor<{rows}x2xf32>", f"tensor<{rows}x{H}xf16>", f"tensor<{rows}x{n_use}xf32>", f"tensor<{H}xf32>"
+                for _pk in ("g_post_add_norm_rs_live_noh_lv", "g_post_add_norm_rs_live_lv", "g_row_scale_f16_live_lv"):
+                    if f'export("{_pk}_xt")' not in (_pkg_llm_text() or ""):
+                        continue
+                    _b = [f'  %rows = check.literal value({rows}) : index\n  %k = check.literal value({K}) : index\n  %n = check.literal value({n_use}) : index\n',
+                          f'  %info = check.file.read.npy path("{tag}_xi.npy") : tensor<{rows}x4xi32>\n  %yy = check.file.read.npy path("{tag}_xy.npy") : {_tf}\n',
+                          f'  %p = check.file.read.npy path("{tag}_xp.npy") : {_tw}\n', wdecl]
+                    for _v, _sx in (("a", ""), ("b", "_xt")):
+                        _b.append(f'  %x{_v} = check.file.read.npy path("{tag}_xr.npy") : {_tf}\n  %h{_v} = check.generate.fill value(0.0) : {_tf}\n'
+                                  f'  %s{_v} = check.generate.fill value(7.0) : {_ts}\n  %f{_v} = check.generate.fill value(0.0) : {_th}\n  %o{_v} = check.generate.fill value(7.0) : {_to}\n')
+                        _b.append(f"  kernel.launch @{_pk}{_sx}[%rows](%rows, %info, %k, %x{_v}, %s{_v}, %f{_v}) : [index](index, tensor<{rows}x4xi32>, index, {_tf}, {_ts}, {_th})\n" if "row_scale" in _pk else
+                                  f"  kernel.launch @{_pk}{_sx}[%rows](%rows, %info, %yy, %p, %x{_v}, %p, %h{_v}, %s{_v}, %f{_v}) : [index](index, tensor<{rows}x4xi32>, {_tf}, {_tw}, {_tf}, {_tw}, {_tf}, {_ts}, {_th})\n")
+                        _b.append(f"  kernel.launch @{kern}{_sx}[%rows, %n](%rows, %k, %n, %f{_v}, %s{_v}, {wargs}, %o{_v}) : [index, index](index, index, index, {_th}, {_ts}, {wtys}, {_to})\n")
+                    cases.append(f"check.case public @{tag}_{_pk[2:]}_xt {{\n" + "".join(_b) + f"  check.expect.close actual(%ob) expected(%oa) atol(0.0) rtol(0.0) nan(different) : {_to}\n  check.return\n}}\n")
             _f16o11 = swiglu and kern.endswith("_m256") and os.environ.get("GEMM_M256_F16O", "0").lower() not in ("", "0", "false", "no", "off")
             for _f16o_k in ([f"{kern}_f16o_rdna4"] if swiglu and _f16o_on(cfg) else []) + ([f"{kern}_f16o"] if _f16o11 else []):
                     # the gfx12 f16-output swiglu twin (f16o_fuse.py's group): f16 result, scales_out = (1, 1) per live row and (0, 0) per dead
@@ -2886,6 +2913,12 @@ if os.environ.get("GEMM_TESTS", "1") == "1":
   check.return
 }}
 """)
+                    if _f16o_k.endswith("_f16o") and f'export("{_f16o_k}_xt")' in (_pkg_llm_text() or ""):   # GEMM_M256_XT: the result in tile order (padding tiles unchanged)
+                        save(tag + "_ydx", _xt(yd.astype(np.float16)))
+                        cases.append(cases[-1].replace("_f16o {", "_f16o_xt {", 1).replace(f'"{tag}_yd.npy"', f'"{tag}_ydx.npy"', 1).replace(f"@{_f16o_k}[", f"@{_f16o_k}_xt[", 1))
+                        if f'export("{_f16o_k}_xt_xh")' in (_pkg_llm_text() or ""):   # =2: its input in tile order too
+                            save(tag + "_xdx", _xt(x16d))
+                            cases.append(cases[-1].replace("_f16o_xt {", "_f16o_xt_xh {", 1).replace(f'"{tag}_xd.npy"', f'"{tag}_xdx.npy"', 1).replace(f"@{_f16o_k}_xt[", f"@{_f16o_k}_xt_xh[", 1))
             if os.environ.get("KTEST_GEMM_ERR", "0") not in ("", "0"):   # error probe: the case again at 0.3 / 0.1 / 0.03 / 0.01 of its tolerance; the tightest one that passes bounds the error
                 for f in (0.3, 0.1, 0.03, 0.01):
                     cases.append(_case.replace(f"@{tag} {{", f"@{tag}_x{round(f * 100)} {{", 1).replace(f"atol({tol:.3e}) rtol(1.0e-2)", f"atol({tol * f:.3e}) rtol({1.0e-2 * f:.3e})", 1))

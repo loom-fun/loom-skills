@@ -438,6 +438,9 @@ CHOICE("prefill.gemm.catn", "int", 0, "GEMM_CATN", kernels=["g_gemm_*_store_m256
        "q, gate, k, v) run as one launch of `<K>_cat<m>` (gen_llm.gemm_catn, gen_gemm.catn; the cumulative widths are launch arguments). "
        "Each output tile computes exactly what the separate GEMM did (bit-exact); the narrow k and v projections stop running as "
        "8-workgroup grids. 0 = off. Runs after prefill.gemm.cat2.")
+CHOICE("prefill.gemm.m256_xt", "int", 0, "GEMM_M256_XT", kernels=["g_gemm_*_m256*_x[th]*", "g_post_add_norm_rs_live*_lv_xt", "g_row_scale_f16_live_lv_xt"], rows=ROWS_PREFILL, from_pr="g15-prefill", devices=["rdna3"],
+       doc="Whole 256-row epochs of a gfx11 package (needs prefill.gemm.m256_f16o): the f16 FFN activation is stored and read in the GEMMs' own tile order "
+       "([row tile][64 columns][256 rows][64]), one 32 KB run per workgroup step instead of 256 row pieces (gen_llm.gemm_xt). 2: also the row-scaled hidden state (gemm_xt_h16). 0: off. Same arithmetic: bit-exact.")
 CHOICE("prefill.gemm.m256_g32", "bool", False, "GEMM_M256_G32", from_pr="q38pf-gemm", devices=["rdna3"],
        doc="gfx11 m256 GEMM (the gfx12 twin keeps the default dequant): each thread dequantizes its 32 weights of one K-quant group in one piece (q4_k; q6_k with GEMM_M256_G32_FMTS).", **_PG)
 CHOICE("prefill.gemm.m256_g32_fmts", "str", "q4_k", "GEMM_M256_G32_FMTS", from_pr="q38pf-gemm", devices=["rdna3"], doc="formats prefill.gemm.m256_g32 applies to.", **_PG)
@@ -612,6 +615,10 @@ CHOICE("prefill.attn.flash2_edge_zero", "bool", False, "FLASH2_EDGE_ZERO", doc="
 CHOICE("prefill.attn.flash2_peel", "bool", True, "FLASH2_PEEL", per_target=True, from_pr="#771",
        doc="The masked path only in the last key tile (flash2_peel.py). Per target: the gfx11 kernel and its gfx12 twin may differ "
        "(FLASH2_PEEL, FLASH2_PEEL__RDNA4).", **_FL)
+CHOICE("prefill.attn.flash2_mid", "str", "", "FLASH2_MID", from_pr="g15-prefill", devices=["rdna3"],
+       doc="gfx11 whole-tile kernel of gen_flash2.py with a power-of-two head group: option letters of flash2_mid.py's middle loop (b: window mask in "
+       "a branch of the first tile, no masks elsewhere; p: next tile's K/V loaded one tile ahead; s: V^T stage spread over the LDS banks; r: key "
+       "positions from constants; f: scheduling fences). Bit-exact. bfprs at head_dim 128 keeps two 16-wave workgroups per WGP. Empty: off.", **_FL)
 CHOICE("prefill.attn.flash2_entry", "str", None, "FLASH2_ENTRY", dynamic=True, experiment=True,
        doc="plain | bcast: the listed entry broadcast from lane 0 (default bcast when NF > 8).", **_FL)
 CHOICE("prefill.attn.flash2_swa_twin", "str", None, "FLASH2_SWA_TWIN", dynamic=True,
