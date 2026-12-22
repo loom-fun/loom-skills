@@ -1,5 +1,5 @@
 {
- "_comment": "g15 depth lane round 6: adaptive depth (run length 2) on the second version of the 16-row Q4_K GEMM (opt/g15-streams-code) vs the card, both GPUs",
+ "_comment": "g15 depth lane round 7: kernel tests and the spec gate of adaptive depth 7 <-> 15, on the 16-row GEMM (a2m) and on the int8 matvecs (a2), both GPUs; full-context request on the R9700",
  "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@63dcdf87492e4cff6682b37c10eeb7457df32780",
  "kit": "glimmer",
  "llamacpp": "b1414",
@@ -7,69 +7,7 @@
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
  "jobs": [
   {
-   "name": "dp6-r9-ab",
-   "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@1968c8d0806f158fa05237ffe115ed21344b49e7",
-   "memory_bytes": 34000000000,
-   "variants": [
-    {
-     "name": "card"
-    },
-    {
-     "name": "a2m",
-     "build": {
-      "SPEC_ADAPT_LOW": "7",
-      "GEMM_MID": "1",
-      "HEAD_MID": "1"
-     },
-     "build_args": [
-      "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
-      "--draft-depth",
-      "15",
-      "--context",
-      "163840",
-      "--pool",
-      "163840",
-      "--memory-gib",
-      "34",
-      "--devices",
-      "radeon-r9700",
-      "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom"
-     ]
-    },
-    {
-     "name": "d15m",
-     "build": {
-      "GEMM_MID": "1",
-      "HEAD_MID": "1"
-     },
-     "build_args": [
-      "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
-      "--draft-depth",
-      "15",
-      "--context",
-      "163840",
-      "--pool",
-      "163840",
-      "--memory-gib",
-      "34",
-      "--devices",
-      "radeon-r9700",
-      "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom"
-     ]
-    }
-   ],
-   "steps": [
-    "profile:d15m:dec",
-    "ab:3"
-   ],
-   "runner": "r9700"
-  },
-  {
-   "name": "dp6-r9-perf",
+   "name": "dp7-r9-spec",
    "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@1968c8d0806f158fa05237ffe115ed21344b49e7",
    "memory_bytes": 34000000000,
    "variants": [
@@ -102,32 +40,26 @@
     }
    ],
    "steps": [
-    "perf:card:1",
-    "perf:a2m:1",
-    "perf:a2m:1",
-    "perf:card:1",
-    "perf:card:1:long",
-    "perf:a2m:1:long",
-    "perf:a2m:1:long",
-    "perf:card:1:long"
+    "ktest:a2m",
+    "gates:a2m:full"
    ],
-   "prompts_2k": 4,
+   "env": {
+    "SPEC_ONLY": "1"
+   },
    "runner": "r9700"
   },
   {
-   "name": "dp6-strix-ab",
-   "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@63dcdf87492e4cff6682b37c10eeb7457df32780",
-   "memory_bytes": 65000000000,
+   "name": "dp7-r9-specq8",
+   "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@1968c8d0806f158fa05237ffe115ed21344b49e7",
+   "memory_bytes": 34000000000,
    "variants": [
     {
      "name": "card"
     },
     {
-     "name": "a2m",
+     "name": "a2",
      "build": {
-      "SPEC_ADAPT_LOW": "7",
-      "GEMM_MID": "1",
-      "HEAD_MID": "1"
+      "SPEC_ADAPT_LOW": "7"
      },
      "build_args": [
       "--drafter",
@@ -135,48 +67,29 @@
       "--draft-depth",
       "15",
       "--context",
-      "524288",
+      "163840",
       "--pool",
-      "589824",
+      "163840",
       "--memory-gib",
-      "72",
+      "34",
       "--devices",
-      "strix-halo",
+      "radeon-r9700",
       "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
-     ]
-    },
-    {
-     "name": "d15m",
-     "build": {
-      "GEMM_MID": "1",
-      "HEAD_MID": "1"
-     },
-     "build_args": [
-      "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
-      "--draft-depth",
-      "15",
-      "--context",
-      "524288",
-      "--pool",
-      "589824",
-      "--memory-gib",
-      "72",
-      "--devices",
-      "strix-halo",
-      "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom"
      ]
     }
    ],
    "steps": [
-    "profile:d15m:dec",
-    "ab:3"
-   ]
+    "ktest:a2",
+    "gates:a2:full"
+   ],
+   "env": {
+    "SPEC_ONLY": "1"
+   },
+   "runner": "r9700"
   },
   {
-   "name": "dp6-strix-perf",
+   "name": "dp7-strix-spec",
    "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@63dcdf87492e4cff6682b37c10eeb7457df32780",
    "memory_bytes": 65000000000,
    "variants": [
@@ -209,16 +122,89 @@
     }
    ],
    "steps": [
-    "perf:card:1",
-    "perf:a2m:1",
-    "perf:a2m:1",
-    "perf:card:1",
-    "perf:card:1:long",
-    "perf:a2m:1:long",
-    "perf:a2m:1:long",
-    "perf:card:1:long"
+    "ktest:a2m",
+    "gates:a2m:full"
    ],
-   "prompts_2k": 4
+   "env": {
+    "SPEC_ONLY": "1"
+   }
+  },
+  {
+   "name": "dp7-strix-specq8",
+   "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@63dcdf87492e4cff6682b37c10eeb7457df32780",
+   "memory_bytes": 65000000000,
+   "variants": [
+    {
+     "name": "card"
+    },
+    {
+     "name": "a2",
+     "build": {
+      "SPEC_ADAPT_LOW": "7"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
+      "--draft-depth",
+      "15",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
+    }
+   ],
+   "steps": [
+    "ktest:a2",
+    "gates:a2:full"
+   ],
+   "env": {
+    "SPEC_ONLY": "1"
+   }
+  },
+  {
+   "name": "dp7-r9-fullctx",
+   "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom@1968c8d0806f158fa05237ffe115ed21344b49e7",
+   "memory_bytes": 34000000000,
+   "variants": [
+    {
+     "name": "card"
+    },
+    {
+     "name": "a2m",
+     "build": {
+      "SPEC_ADAPT_LOW": "7",
+      "GEMM_MID": "1",
+      "HEAD_MID": "1"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF@3fd47b689ebdc2e160b537717cae869a85e1811a/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf#06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9}",
+      "--draft-depth",
+      "15",
+      "--context",
+      "163840",
+      "--pool",
+      "163840",
+      "--memory-gib",
+      "34",
+      "--devices",
+      "radeon-r9700",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-R9700-loom"
+     ]
+    }
+   ],
+   "steps": [
+    "fullctxf:a2m"
+   ],
+   "runner": "r9700"
   }
  ]
 }
