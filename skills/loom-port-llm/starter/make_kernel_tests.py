@@ -1538,11 +1538,13 @@ if cfg.get("draft") and not cfg.get("attn_gate") and not cfg.get("attn_sinks"): 
 # 3e. long-context decode/verify through the MMA tile (attn_rules.DSPLIT, gen_flash2.py role dsplit): one epoch of four
 # rows on a full layer, g_attention_split + g_attention_dsplit + g_attention_combine (the order the program launches
 # them). Row 0's span crosses DS_MIN, row 1's span starts mid-block (two aligned blocks), row 2 is a single token, row 3
-# crosses the position where the split size doubles (DS_CMIN * 64). Every token vs numpy, the output gate applied.
+# crosses the position where the split size doubles (DS_CMIN * 64), rows 4-6 cross a chunk edge inside the span. The partial
+# buffers start with garbage (m = l = 50), as in serving: a split no workgroup computed dominates the output. Every token vs numpy, the output gate applied.
 def ds_case(li, sl=0):
     G_ = QH // KVH; W_ = cfg.get("sliding_window") or 0; M = attn_rules.DS_MIN; C2 = attn_rules.DS_CMIN * attn_rules.DS_SPLITS
     n_sp = cfg["draft"]["depth"] + 1
-    rows = [(0, M - 3, n_sp), (1, M + 37, n_sp), (2, M + 100, 1), (3, max(C2 - 4, M + 200), n_sp)]   # (row, first position, tokens)
+    rows = [(0, M - 3, n_sp), (1, M + 37, n_sp), (2, M + 100, 1), (3, max(C2 - 4, M + 200), n_sp),   # (row, first position, tokens)
+            (4, M + 1024 - 3, n_sp), (5, M + 1024 + 128 - 1, n_sp), (6, M + 2048 - n_sp + 1, n_sp)]   # a chunk edge (every chunk size to 1024) inside the span
     ctx = ((max(p + n for _, p, n in rows) + 15) // 16) * 16 + 32; blocks = ctx // 16; R = len(rows); pool = R * ctx
     info, toks = [], []
     for r, p0, n in rows:
@@ -1587,8 +1589,8 @@ def ds_case(li, sl=0):
   %orig = check.file.read.npy path("{tag}_orig.npy") : {RT}
   %arena = check.file.read.npy path("{tag}_arena.npy") : {AR}
   %eo = check.file.read.npy path("{tag}_o.npy") : {OT}
-  %pacc = check.generate.fill value(0.0) : {PA}
-  %pml = check.generate.fill value(0.0) : {PM}
+  %pacc = check.generate.fill value(50.0) : {PA}
+  %pml = check.generate.fill value(50.0) : {PM}
   %o = check.generate.fill value(0.0) : {OT}
   kernel.launch @g_attention_split[%t](%t, %layer, %sliding, %ctx, %pool, %q, %info, %orig, %arena, %pacc, %pml) : [index](index, index, i32, index, index, {OT}, {IT}, {RT}, {AR}, {PA}, {PM})
   kernel.launch @g_attention_dsplit[%t](%t, %layer, %sliding, %ctx, %pool, %q, %info, %orig, %arena, %pacc, %pml) : [index](index, index, i32, index, index, {OT}, {IT}, {RT}, {AR}, {PA}, {PM})
@@ -1598,10 +1600,10 @@ def ds_case(li, sl=0):
 }}
 """)
 # 3f. the same tokens give the same bits whatever the epoch groups them with (drafted == undrafted): a verification span
-# of depth + 1 tokens in one row (crossing an aligned 16-position block) against the same tokens each alone in its own
+# of depth + 1 tokens in one row (crossing a chunk edge) against the same tokens each alone in its own
 # row (every row's page table points at the same KV pages). Outputs compared exactly.
 def ds_exact_case(li, sl=0):
-    G_ = QH // KVH; n_sp = cfg["draft"]["depth"] + 1; p0 = attn_rules.DS_MIN + 1000 + 16 - n_sp // 2
+    G_ = QH // KVH; n_sp = cfg["draft"]["depth"] + 1; p0 = attn_rules.DS_MIN + 1024 - n_sp // 2
     ctx = ((p0 + n_sp + 15) // 16) * 16 + 32; blocks = ctx // 16; R = n_sp + 1
     kv = (rng.standard_normal((ctx, 2, KVH, D)) * 0.5).astype(np.float16)
     q = rng.standard_normal((n_sp, QH, D)).astype(np.float32)
@@ -1620,8 +1622,8 @@ def ds_exact_case(li, sl=0):
     t, QD, S = n_sp, QH * D, 64
     OT, IT, RT, AR = f"tensor<{t}x{QD}xf32>", f"tensor<{t}x4xi32>", f"tensor<{len(orig)}xi32>", f"tensor<{2 * ctx * KVH * D}xf16>"
     PA, PM = f"tensor<{t * QH * S * D}xf32>", f"tensor<{t * QH * S * 2}xf32>"
-    run = lambda x: f"""  %pacc{x} = check.generate.fill value(0.0) : {PA}
-  %pml{x} = check.generate.fill value(0.0) : {PM}
+    run = lambda x: f"""  %pacc{x} = check.generate.fill value(50.0) : {PA}
+  %pml{x} = check.generate.fill value(50.0) : {PM}
   %o{x} = check.generate.fill value(0.0) : {OT}
   kernel.launch @g_attention_split[%t](%t, %layer, %sliding, %ctx, %pool, %q, %i{x}, %orig, %arena, %pacc{x}, %pml{x}) : [index](index, index, i32, index, index, {OT}, {IT}, {RT}, {AR}, {PA}, {PM})
   kernel.launch @g_attention_dsplit[%t](%t, %layer, %sliding, %ctx, %pool, %q, %i{x}, %orig, %arena, %pacc{x}, %pml{x}) : [index](index, index, i32, index, index, {OT}, {IT}, {RT}, {AR}, {PA}, {PM})
@@ -2893,6 +2895,33 @@ if os.environ.get("GEMM_TESTS", "1") == "1":
 {"".join(_chk)}  check.return
 }}
 """)
+                if f'export("{_cnk}_xh")' in (_pkg_llm_text() or ""):   # GEMM_M256_XT=2: the activations in tile order
+                    save(tag + "_xx", _xt(x16))
+                    cases.append(cases[-1].replace(f"@{tag}_cat{_cm} {{", f"@{tag}_cat{_cm}_xh {{", 1).replace(f'"{tag}_x.npy"', f'"{tag}_xx.npy"', 1).replace(f"@{_cnk}[", f"@{_cnk}_xh[", 1))
+            _xt = lambda a: np.ascontiguousarray(a.reshape(rows // 256, 256, a.shape[1] // 64, 64).transpose(0, 2, 1, 3)).reshape(a.shape)   # row order -> tile order (GEMM_M256_XT)
+            if not swiglu and kern.endswith("_store_m256") and f'export("{kern}_xt")' in (_pkg_llm_text() or ""):
+                # gen_llm GEMM_M256_XT: the same case with its activations in tile order [row tile][K / 64][256][64]
+                save(tag + "_xx", _xt(x16))
+                cases.append(_case.replace(f"@{tag} {{", f"@{tag}_xt {{", 1).replace(f'"{tag}_x.npy"', f'"{tag}_xx.npy"', 1).replace(f"@{kern}[", f"@{kern}_xt[", 1))
+            if not swiglu and kern.endswith("_store_m256") and rows == 512 and K == H and f'export("{kern}_xt")' in (_pkg_llm_text() or ""):
+                # GEMM_M256_XT=2: each per-row producer of the hidden state followed by the GEMM, row order against tile order: bit-identical
+                _inf = np.zeros((rows, 4), np.int32); _inf[:, 1] = np.arange(rows); _inf[:-7, 2] = 1
+                save(tag + "_xi", _inf); save(tag + "_xr", rng.standard_normal((rows, H)).astype(np.float32)); save(tag + "_xy", (3 * rng.standard_normal((rows, H))).astype(np.float32))
+                save(tag + "_xp", rng.uniform(0.5, 2.0, H).astype(np.float32))
+                _tf, _ts, _th, _to, _tw = f"tensor<{rows}x{H}xf32>", f"tensor<{rows}x2xf32>", f"tensor<{rows}x{H}xf16>", f"tensor<{rows}x{n_use}xf32>", f"tensor<{H}xf32>"
+                for _pk in ("g_post_add_norm_rs_live_noh_lv", "g_post_add_norm_rs_live_lv", "g_row_scale_f16_live_lv"):
+                    if f'export("{_pk}_xt")' not in (_pkg_llm_text() or ""):
+                        continue
+                    _b = [f'  %rows = check.literal value({rows}) : index\n  %k = check.literal value({K}) : index\n  %n = check.literal value({n_use}) : index\n',
+                          f'  %info = check.file.read.npy path("{tag}_xi.npy") : tensor<{rows}x4xi32>\n  %yy = check.file.read.npy path("{tag}_xy.npy") : {_tf}\n',
+                          f'  %p = check.file.read.npy path("{tag}_xp.npy") : {_tw}\n', wdecl]
+                    for _v, _sx in (("a", ""), ("b", "_xt")):
+                        _b.append(f'  %x{_v} = check.file.read.npy path("{tag}_xr.npy") : {_tf}\n  %h{_v} = check.generate.fill value(0.0) : {_tf}\n'
+                                  f'  %s{_v} = check.generate.fill value(7.0) : {_ts}\n  %f{_v} = check.generate.fill value(0.0) : {_th}\n  %o{_v} = check.generate.fill value(7.0) : {_to}\n')
+                        _b.append(f"  kernel.launch @{_pk}{_sx}[%rows](%rows, %info, %k, %x{_v}, %s{_v}, %f{_v}) : [index](index, tensor<{rows}x4xi32>, index, {_tf}, {_ts}, {_th})\n" if "row_scale" in _pk else
+                                  f"  kernel.launch @{_pk}{_sx}[%rows](%rows, %info, %yy, %p, %x{_v}, %p, %h{_v}, %s{_v}, %f{_v}) : [index](index, tensor<{rows}x4xi32>, {_tf}, {_tw}, {_tf}, {_tw}, {_tf}, {_ts}, {_th})\n")
+                        _b.append(f"  kernel.launch @{kern}{_sx}[%rows, %n](%rows, %k, %n, %f{_v}, %s{_v}, {wargs}, %o{_v}) : [index, index](index, index, index, {_th}, {_ts}, {wtys}, {_to})\n")
+                    cases.append(f"check.case public @{tag}_{_pk[2:]}_xt {{\n" + "".join(_b) + f"  check.expect.close actual(%ob) expected(%oa) atol(0.0) rtol(0.0) nan(different) : {_to}\n  check.return\n}}\n")
             _f16o11 = swiglu and kern.endswith("_m256") and os.environ.get("GEMM_M256_F16O", "0").lower() not in ("", "0", "false", "no", "off")
             for _f16o_k in ([f"{kern}_f16o_rdna4"] if swiglu and _f16o_on(cfg) else []) + ([f"{kern}_f16o"] if _f16o11 else []):
                     # the gfx12 f16-output swiglu twin (f16o_fuse.py's group): f16 result, scales_out = (1, 1) per live row and (0, 0) per dead
@@ -2920,6 +2949,12 @@ if os.environ.get("GEMM_TESTS", "1") == "1":
   check.return
 }}
 """)
+                    if _f16o_k.endswith("_f16o") and f'export("{_f16o_k}_xt")' in (_pkg_llm_text() or ""):   # GEMM_M256_XT: the result in tile order (padding tiles unchanged)
+                        save(tag + "_ydx", _xt(yd.astype(np.float16)))
+                        cases.append(cases[-1].replace("_f16o {", "_f16o_xt {", 1).replace(f'"{tag}_yd.npy"', f'"{tag}_ydx.npy"', 1).replace(f"@{_f16o_k}[", f"@{_f16o_k}_xt[", 1))
+                        if f'export("{_f16o_k}_xt_xh")' in (_pkg_llm_text() or ""):   # =2: its input in tile order too
+                            save(tag + "_xdx", _xt(x16d))
+                            cases.append(cases[-1].replace("_f16o_xt {", "_f16o_xt_xh {", 1).replace(f'"{tag}_xd.npy"', f'"{tag}_xdx.npy"', 1).replace(f"@{_f16o_k}_xt[", f"@{_f16o_k}_xt_xh[", 1))
             if os.environ.get("KTEST_GEMM_ERR", "0") not in ("", "0"):   # error probe: the case again at 0.3 / 0.1 / 0.03 / 0.01 of its tolerance; the tightest one that passes bounds the error
                 for f in (0.3, 0.1, 0.03, 0.01):
                     cases.append(_case.replace(f"@{tag} {{", f"@{tag}_x{round(f * 100)} {{", 1).replace(f"atol({tol:.3e}) rtol(1.0e-2)", f"atol({tol * f:.3e}) rtol({1.0e-2 * f:.3e})", 1))
