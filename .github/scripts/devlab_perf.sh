@@ -1228,8 +1228,10 @@ print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
     adv)   # adv:V:SCENARIOS[:seq]: adv.py record on V (diagnostic; adversarial requests, saved)
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "adv record $p1 $p2 ${p3:-}"
+      ( while :; do echo "$(date +%s.%N | cut -c1-14) $(cat /sys/class/drm/card*/device/mem_info_vram_used /sys/class/drm/card*/device/mem_info_gtt_used 2>/dev/null | tr '\n' ' ')"; sleep 0.1; done > "$out/advmem_${p1}_$qi.tsv" ) & advmem=$!
       LOOM_KIT=$(probe_kit "$p1") "$T" "$B/adv.py" record "$D/$p1/pkg" "$url" "$out/adv_$p1.jsonl" "$p2" ${p3:+--seq} 2>&1 | tee -a "$out/adv_$p1.log"
-      cp "$LOOM_SERVE_STATE/perf-$p1.log" "$out/adv_serve_$p1.log" 2>/dev/null
+      kill $advmem 2>/dev/null; cp "$LOOM_SERVE_STATE/perf-$p1.log" "$out/adv_serve_${p1}_$qi.log" 2>/dev/null
+      echo "VRAM $p1 $p2: first $(head -1 "$out/advmem_${p1}_$qi.tsv") peak $(sort -k2 -n "$out/advmem_${p1}_$qi.tsv" | tail -1)"
       res[$s]="$(grep -c '^REC' "$out/adv_$p1.log") replies, $(grep -c 'INVALID CHARACTER' "$out/adv_$p1.log") invalid, $(grep -c ' ERROR ' "$out/adv_$p1.log") errors";;
     advjudge)   # advjudge:V[:W]: every greedy reply of V against llama.cpp token by token; with W, V against W first
       for f in "$LOOM_SERVE_STATE"/*.pid; do [ -f "$f" ] && "$SV/stop.sh" "$(basename "$f" .pid)" >/dev/null 2>&1; done
