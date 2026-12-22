@@ -377,7 +377,10 @@ def patch_split(k):
     %tr_far = scf.select %tr_on, %tr_far0, %c0 : index
     %tr_end = index.add %tr_base, %tr_far : index
     %tr_pga = index.div %tr_base, %tr_c16 : index
-    %tr_pgb = index.div %tr_end, %tr_c16 : index
+    %tr_pge = index.div %tr_end, %tr_c16 : index
+    %tr_c1p = index.constant 1 : index
+    %tr_pgl = index.sub {args[3]}, %tr_c1p : index
+    %tr_pgb = index.min %tr_pge, %tr_pgl : index   // a short span at the context's end: the last page
     %tr_pa = index.mul %tr_pga, %tr_c16 : index
     %tr_pb = index.mul %tr_pgb, %tr_c16 : index
     %tr_oa = func.call @g_kv_offset({off("%tr_pa")}) : (buffer, index, index, index, index, index) -> (offset)
@@ -484,7 +487,7 @@ def patch_dsplit(k):
 \1%causal\2 = vector.andi %tr_ca\2, %tr_ok\2 : vector<8xi1>
 """, k, flags=re.M)
     assert n in (2, 4), n
-    sub("  %sl_qp = index.add %ds_pos0, %lane_tok : index\n", """  %sl_own_b = scalar.assume %qown32 [range(%qown32, 0, 1048575)] : i32
+    sub("  %sl_qp = index.add %ds_pos0, %lane_tok : index\n", """  %sl_own_b = scalar.assume %qown32 [range(%qown32, 0, 1048590)] : i32   // a dead column's position may lie past the cap
   %sl_qp = index.cast %sl_own_b : i32 to index
 """)
     return k
