@@ -38,10 +38,12 @@
     ]
    },
    "set": {
-    "draft.gate.occ_depth": 1,
-    "draft.gate.occ_red_dflash": true
+    "draft.gate.occ_depth": 3,
+    "draft.gate.occ_red_dflash": true,
+    "decode.gemm.mid": true,
+    "decode.head.mid": true
    },
-   "evidence": "R9700 4 streams: one draft per span with proposal blocks of occ_depth + 1 rows, 143.5 -> 187.1 tok/s vs the live card in one job; decode, decode_32k and prefill_8k-32k tie; full gates PASS and a 158.7K-token request completes at context 163840 (DevLab run 50933843855)."
+   "evidence": "R9700 at 2-4 streams: epochs of 9-32 rows on the mid-size GEMM (one weight read per epoch), three drafts per span at 2 and 4 streams (3 streams have no reduced shape and draft 7). Against the card with one draft per span on the int8 matvecs, ABBA in one job: 2 streams 105.2 -> 141.4 tok/s, 3 streams 103.2 -> 170.7, 4 streams 193.9 -> 240.9; decode 91.3 -> 90.8 (the acceptance of its one prompt moves from 0.313 to 0.303), decode at 2K context 94.4 -> 95.6, decode at 32K context 101.4 -> 103.0, prefill 1K-32K within 0.5 %. Kernel tests 109/109, consistency 3/3 and the dev spec gate pass (DevLab run 50968017614). Ungated depth 7 on the same kernels is slower: 133.7 / 159.9 / 227.4 (run 50941337597)."
   },
   {
    "when": {
