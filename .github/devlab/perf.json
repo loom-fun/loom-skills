@@ -4,12 +4,108 @@
  "llamacpp": "b1414",
  "memory_bytes": 65000000000,
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
- "_comment": "g15 decode: rank probe (DIAGNOSTIC kit, never ship): where the drafted chain breaks, the rank of the right token among the selector candidates; PROBE_FORCE=j drafts the second-best candidate at position j",
+ "_comment": "g15 decode: rank probe 2 (DIAGNOSTIC kit, never ship): per step and position, the softmax share of the k-th selector candidate",
  "jobs": [
   {
-   "name": "g15dec-rk",
+   "name": "g15dec-rk2",
    "prompts_2k": 2,
    "variants": [
+    {
+     "name": "k0",
+     "build": {
+      "MV_WIDE_Q8": "1",
+      "DRAFT_MM_FROM": "9",
+      "PROBE_K": "0"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
+    },
+    {
+     "name": "k1",
+     "build": {
+      "MV_WIDE_Q8": "1",
+      "DRAFT_MM_FROM": "9",
+      "PROBE_K": "1"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
+    },
+    {
+     "name": "k2",
+     "build": {
+      "MV_WIDE_Q8": "1",
+      "DRAFT_MM_FROM": "9",
+      "PROBE_K": "2"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
+    },
+    {
+     "name": "k3",
+     "build": {
+      "MV_WIDE_Q8": "1",
+      "DRAFT_MM_FROM": "9",
+      "PROBE_K": "3"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "589824",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+     ]
+    },
     {
      "name": "p0",
      "build": {
@@ -32,60 +128,14 @@
       "--slug",
       "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
      ]
-    },
-    {
-     "name": "p1",
-     "build": {
-      "MV_WIDE_Q8": "1",
-      "DRAFT_MM_FROM": "9",
-      "PROBE_FORCE": "0"
-     },
-     "build_args": [
-      "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
-      "--draft-depth",
-      "7",
-      "--context",
-      "524288",
-      "--pool",
-      "589824",
-      "--memory-gib",
-      "72",
-      "--devices",
-      "strix-halo",
-      "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
-     ]
-    },
-    {
-     "name": "p2",
-     "build": {
-      "MV_WIDE_Q8": "1",
-      "DRAFT_MM_FROM": "9",
-      "PROBE_FORCE": "1"
-     },
-     "build_args": [
-      "--drafter",
-      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
-      "--draft-depth",
-      "7",
-      "--context",
-      "524288",
-      "--pool",
-      "589824",
-      "--memory-gib",
-      "72",
-      "--devices",
-      "strix-halo",
-      "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
-     ]
     }
    ],
    "steps": [
-    "specranks:p0",
-    "specranks:p1",
-    "specranks:p2"
+    "specranks:k0",
+    "specranks:k1",
+    "specranks:k2",
+    "specranks:k3",
+    "specranks:p0"
    ]
   }
  ]

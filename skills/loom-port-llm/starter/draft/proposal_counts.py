@@ -2,6 +2,7 @@
 
 build.py applies it to every drafted package pinned to 0.3+; loom-migrate/scripts/sdk030_proposal_counts.py to older packages."""
 import argparse
+import os
 import json
 from pathlib import Path
 import re
@@ -57,7 +58,54 @@ COUNT = """
               %m2 = scf.select %gt, %m1, %m : i32
               scf.yield %m2 : i32
             }
-            %rc = scalar.minui %rank, %c15_p : i32
+            %want = scalar.constant PROBE_K : i32
+            %mx = scf.for %q = [%c0 to %c16_p step %c1](%m = %fneg_p : f32) -> (f32) {
+              %q2 = index.mul %q, %c2 : index
+              %e0 = index.add %d1, %q2 : index
+              %e1 = index.add %e0, %c1 : index
+              %e1b = index.assume %e1 [range(%e1, 0, 1023)] : index
+              %sb = view.load %dv_p[%e1b] : view<1024xi32> -> i32
+              %sf = scalar.bitcast %sb : i32 to f32
+              %m2 = scalar.maxnumf %m, %sf : f32
+              scf.yield %m2 : f32
+            }
+            %f0_p = scalar.constant 0.0 : f32
+            %f1_p = scalar.constant 1.0 : f32
+            %zsum, %zk = scf.for %q = [%c0 to %c16_p step %c1](%z = %f0_p : f32, %zz = %f0_p : f32) -> (f32, f32) {
+              %q2 = index.mul %q, %c2 : index
+              %e0 = index.add %d1, %q2 : index
+              %e1 = index.add %e0, %c1 : index
+              %e1b = index.assume %e1 [range(%e1, 0, 1023)] : index
+              %sb = view.load %dv_p[%e1b] : view<1024xi32> -> i32
+              %sf = scalar.bitcast %sb : i32 to f32
+              %rk = scf.for %u = [%c0 to %c16_p step %c1](%m = %c0_i32 : i32) -> (i32) {
+                %u2 = index.mul %u, %c2 : index
+                %g0 = index.add %d1, %u2 : index
+                %g1 = index.add %g0, %c1 : index
+                %g1b = index.assume %g1 [range(%g1, 0, 1023)] : index
+                %sbu = view.load %dv_p[%g1b] : view<1024xi32> -> i32
+                %sfu = scalar.bitcast %sbu : i32 to f32
+                %gt = scalar.cmpf ogt, %sfu, %sf : f32
+                %m1 = scalar.addi %m, %c1_i32 : i32
+                %m2 = scf.select %gt, %m1, %m : i32
+                scf.yield %m2 : i32
+              }
+              %df = scalar.subf %sf, %mx : f32
+              %ex = scalar.expf<afn> %df : f32
+              %z2 = scalar.addf %z, %ex : f32
+              %isk = scalar.cmpi eq, %rk, %want : i32
+              %zz2 = scf.select %isk, %ex, %zz : f32
+              scf.yield %z2, %zz2 : f32, f32
+            }
+            %pk_f = scalar.divf %zk, %zsum : f32
+            %c155 = scalar.constant 15.0 : f32
+            %half = scalar.constant 0.5 : f32
+            %pq0 = scalar.mulf %pk_f, %c155 : f32
+            %pq1 = scalar.addf %pq0, %half : f32
+            %pq = scalar.fptosi %pq1 : f32 to i32
+            %want_rank = scalar.constant PROBE_RANK : i1
+            %rv = scf.select %want_rank, %rank, %pq : i32
+            %rc = scalar.minui %rv, %c15_p : i32
             scf.yield %rc : i32
           } else {
             scf.yield %c15_p : i32
@@ -71,7 +119,7 @@ COUNT = """
         scf.yield %c0_i32 : i32
       }
       view.store %nc_p9, %out[%sb, 9] : i32, view<[%spans]x10xi32>
-    }"""
+    }""".replace("PROBE_K", os.environ.get("PROBE_K", "0")).replace("PROBE_RANK", "false" if "PROBE_K" in os.environ else "true")
 
 
 DRAFT_KINDS = ("assist", "dflash", "mtp")
