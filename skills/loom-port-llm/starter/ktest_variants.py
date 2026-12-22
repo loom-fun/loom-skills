@@ -10,6 +10,8 @@
   fallback attention against the decode attention chain); a kernel that proves a vector bound only for the program's constant
   width (SwiGLU g_silu_mul) gets that constant.
 
+- Exact grids (gen_overlap.exact_grid): g_attention_split_n / g_attention_dsplit_n read (tokens, splits) from a buffer: grid_cases.
+
 clones(cases, lib, untested, save, ks) -> [case text] (K_lv); listed_cases(...) -> [helper kernel and case texts]."""
 import re
 
@@ -173,3 +175,69 @@ def listed_cases(cases, lib, untested, save, ks=""):
             out.append(_rename_case(cl, "_listed").replace("{\n", "{\n" + decl[0], 1))
             covered |= {pairs[d] for d in used}
     return out if covered else []
+
+
+def grid_copy(lib, name):
+    """kt_NAME: an X_n kernel (gen_overlap.exact_grid) with its two counts as scalar grid arguments."""
+    t = kernel_text(lib, name)
+    if not t:
+        return None
+    t2 = re.sub(r"\(%count_buffer: buffer\) \{\n  %origin_c = .*?\n  %count_z = index\.cast %bound_z : i32 to index\n", "(%word_x: index, %word_z: index) {\n  %count_x = index.assume %word_x [range(%word_x, 0, 8192)] : index\n  %count_z = index.assume %word_z [range(%word_z, 0, 64)] : index\n",
+                t, count=1, flags=re.S)
+    return _as_copy(t2, name) if t2 != t else None
+
+
+def grid_counts(info, ds_min, cmin, swa_c, window, splits=64):
+    """The three (tokens or 0, splits) pairs g_attention_grid must write for the token info INFO: split kernel, split-K on full layers, on
+    sliding layers: every token's own split count, the largest over the live tokens of each kernel (sliding layers: and one more)."""
+    n = [0, 0, 0]
+    for _, p, live, *_r in info.tolist():
+        if not live:
+            continue
+        if p < ds_min:
+            n[0] = max(n[0], min(splits, -(-(p + 1) // 32)))
+            continue
+        c = cmin
+        while c * splits < p // 16 * 16 + 16:
+            c *= 2
+        n[1] = max(n[1], p // c + 1)
+        n[2] = max(n[2], p // swa_c - max(0, p - window + 1) // swa_c + 2)   # + 1: a run counts from its first token's window
+    return [(len(info) if k else 0, min(k, splits)) for k in n]
+
+
+def grid_cases(cases, lib, load, save, ks, rules, window):
+    """For each split-K attention case (ds_batch_*, ds_tree_*, ds_exact_*): the grids g_attention_grid writes against grid_counts, and the case's attention
+    kernels on exactly those grids (in a ds_exact case the second run, against the first on full grids, bit for bit)."""
+    names = ("g_attention_split_n", "g_attention_dsplit_n", "g_attention_dsplit_n_rdna4")
+    out = [h for h in (grid_copy(lib, k) for k in names) if h]
+    if not out:
+        return []
+    for c in [c for c in cases if re.match(r"\s*check\.case public @ds_(batch|tree|exact)_", c)]:
+        v = "%ib" if "@ds_exact_" in c.split("\n", 1)[0] else "%info"
+        m = re.search(re.escape(v) + r' = check\.file\.read\.npy path\("([^"]+)"\) : (tensor<\S+>)', c)
+        g = grid_counts(load(m[1]), rules.DS_MIN, rules.DS_CMIN, rules.DS_SWA_C, window)
+        dsg = g[2] if _sliding(c) else g[1]
+        for a, b in g:
+            save(f"gridc_{a}_{b}", np.array([a, b], np.int32))
+        head = "".join(f"  %grid{i} = check.generate.fill value(-1) : tensor<2xi32>\n  %want{i} = check.file.read.npy path(\"gridc_{a}_{b}{ks}.npy\") : tensor<2xi32>\n" for i, (a, b) in enumerate(g))
+        head += f"  kernel.launch @g_attention_grid[%t](%t, {v}, %grid0, %grid1, %grid2) : [index](index, {m[2]}, tensor<2xi32>, tensor<2xi32>, tensor<2xi32>)\n"
+        head += "".join(f"  check.expect.equal actual(%grid{i}) expected(%want{i}) : tensor<2xi32>\n" for i in range(3))
+        head += "".join(f"  %g{k}x = check.literal value({a}) : index\n  %g{k}z = check.literal value({b}) : index\n" for k, (a, b) in (("s", g[0]), ("d", dsg)))
+        lines, done = [], False
+        for ln in c.split("\n"):
+            q = re.match(r"  kernel\.launch @g_attention_(split|dsplit)\[%t\](.*) : \[index\](.*)$", ln)
+            if q and f"{v}, " in ln:
+                if not done:
+                    lines.append(head.rstrip("\n")); done = True
+                k, cnt = ("s", g[0]) if q[1] == "split" else ("d", dsg)
+                if not cnt[0]:
+                    continue   # an empty grid launches nothing
+                ln = f"  kernel.launch @kt_g_attention_{q[1]}_n[%g{k}x, %g{k}z]{q[2]} : [index, index]{q[3]}"
+            lines.append(ln)
+        assert done, c[:80]
+        out.append(re.sub(r"@ds_(batch|tree|exact)_", r"@ds_grid_\1_", "\n".join(lines), count=1))
+    return out
+
+
+def _sliding(case):
+    return _literal(case.replace(" : i32", " : index"), "%sliding") == 1

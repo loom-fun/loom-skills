@@ -60,6 +60,12 @@ def config(path):
     }
 
 
+def max_depth():
+    """The deepest draft the propose kernels are generated for (gen_draft.max_width - 1: 7, or the build's depth past it)."""
+    import gen_draft
+    return gen_draft.max_width() - 1
+
+
 def tap_layers(cfg):
     """Trunk layer index after which each feature is captured (HF hidden_states[t] = output of layer t - 1)."""
     return [t - 1 for t in cfg["dflash"]["target_layers"]]
@@ -231,13 +237,39 @@ DFL_TQ = 8      # block tokens per wave (a power of two; x DFL_KU keys = values 
 DFL_KU = 2      # context keys per iteration
 
 
+# draft.dflash.split_window: also for a sliding-window drafter (DFlash-2): the splits share the block's oldest window start and each token
+# skips the keys before its own, so every token attends exactly its window. At a full 2048-key window the per-token kernel took 875 us per
+# layer on Strix Halo (Muse-Glimmer-1.5, decode at 32K context), five times its cost over a short context.
+DFL_SPLIT_WINDOW = os.environ.get("DFL_SPLIT_WINDOW", "0").strip().lower() not in ("", "0", "false", "no", "off")
+
+
 def split_enabled(F):
-    return DFL_SPLITS > 0 and not (F["window"] or 0) and not F.get("conv")
+    return DFL_SPLITS > 0 and (DFL_SPLIT_WINDOW or not (F["window"] or 0) and not F.get("conv"))
+
+
+def small_split(F):
+    """Partials only in matvec epochs (up to 16 block tokens): a windowed drafter's prepared cohorts reach 512 spans, and a partial buffer
+    for all of them is 6 GB of program scratch (the R9700 card does not load)."""
+    return split_enabled(F) and bool(F["window"] or F.get("conv"))
 
 
 def ctx_split_kernel(F, QH, KVH, D, POSB, g):
     """g_dfl_ctx_split: the context part of the draft attention, split-K (see DFL_SPLITS)."""
     S, TQ, KU, GQ, DPL = DFL_SPLITS, DFL_TQ, DFL_KU, QH // KVH, D // 32
+    W = F["window"] or 0
+    lo, hi = ("%s_lo_w", "%s_hi_w") if W else ("%s_lo", "%s_hi")
+    # sliding window: context keys [start of the chunk's first token, P); token j's own start is %st{j}
+    win0 = f"""    %w_tail = index.constant {W - 1} : index
+    %w_abs = index.add %block_pos, %rel0 : index
+    %w_e = index.max %w_abs, %w_tail : index
+    %w_start = index.sub %w_e, %w_tail : index
+    %w_low = index.min %w_start, %block_pos : index
+    %w_count = index.sub %block_pos, %w_low : index
+    %ctx_count = index.assume %w_count [range(%w_count, 0, {W})] : index
+""" if W else ""
+    win1 = """    %s_lo = index.add %w_low, %s_lo_w : index
+    %s_hi = index.add %w_low, %s_hi_w : index
+""" if W else ""
     t = [f"""
 // Context part of the draft attention, split-K: workgroup (block token, KV head, split), wave = query head of the
 // KV head. The workgroup of a chunk's first token (block offset % {TQ} == 0) scores the chunk's tokens against each
@@ -295,7 +327,7 @@ kernel.def export("g_dfl_ctx_split") @g_dfl_ctx_split(%tokens: index) {{
     %pos_b = scalar.assume %pos32 [range(%pos32, 0, 262143)] : i32
     %cur_b = scalar.assume %cursor32 [range(%cursor32, 0, 8191)] : i32
     %block_len = index.cast %len_b : i32 to index
-    %ctx_count = index.cast %pos_b : i32 to index
+    {"%block_pos" if W else "%ctx_count"} = index.cast %pos_b : i32 to index
     %cursor = index.cast %cur_b : i32 to index
     %rel_raw = index.sub %token, %cursor : index
     %rel0 = index.assume %rel_raw [range(%rel_raw, 0, 8191)] : index
@@ -310,15 +342,15 @@ kernel.def export("g_dfl_ctx_split") @g_dfl_ctx_split(%tokens: index) {{
     %k_plane = index.mul %layer, %c2 : index
     %pos_bytes = index.constant {POSB} : offset
     %plane_stride = index.scale %pool, %pos_bytes : index, offset -> offset
-    %cSs = index.constant {S} : index
+{win0}    %cSs = index.constant {S} : index
     %cSl = index.constant {S - 1} : index
     %per_p = index.add %ctx_count, %cSl : index
     %per = index.div %per_p, %cSs : index
     %lo_r = index.mul %split, %per : index
-    %s_lo = index.min %lo_r, %ctx_count : index
+    {lo} = index.min %lo_r, %ctx_count : index
     %hi_r = index.add %lo_r, %per : index
-    %s_hi = index.min %hi_r, %ctx_count : index
-    %s_last = index.sub %s_hi, %c1i : index
+    {hi} = index.min %hi_r, %ctx_count : index
+{win1}    %s_last = index.sub %s_hi, %c1i : index
     %ckuw = index.constant {KU} : index
     %tok_last = index.sub %tokens, %c1i : index
     %q_view = buffer.view %q[%zero] : buffer -> view<[%tokens]x{QH}x{D}xf32>
@@ -332,7 +364,10 @@ kernel.def export("g_dfl_ctx_split") @g_dfl_ctx_split(%tokens: index) {{
     %tr{j} = index.add %token, %cj{j} : index
     %tc{j} = index.min %tr{j}, %tok_last : index
     %t{j} = index.assume %tc{j} [range(%tc{j}, 0, 8191), lt(%tc{j}, %tokens)] : index
-""" + "".join(f"    %qv{j}_{i} = view.load %q_view[%t{j}, %qh, %dd{i}] : view<[%tokens]x{QH}x{D}xf32> -> f32\n" for i in range(DPL)))
+""" + (f"""    %sa{j} = index.add %block_pos, %rj{j} : index
+    %se{j} = index.max %sa{j}, %w_tail : index
+    %st{j} = index.sub %se{j}, %w_tail : index
+""" if W else "") + "".join(f"    %qv{j}_{i} = view.load %q_view[%t{j}, %qh, %dd{i}] : view<[%tokens]x{QH}x{D}xf32> -> f32\n" for i in range(DPL)))
     st = ", ".join(f"%m{j} = %neg : f32, %l{j} = %zero_f : f32, " + ", ".join(f"%a{j}_{i} = %zero_f : f32" for i in range(DPL)) for j in range(TQ))
     ty = ", ".join(["f32"] * (TQ * (2 + DPL)))
     outs = ", ".join(f"%fm{j}, %fl{j}, " + ", ".join(f"%fa{j}_{i}" for i in range(DPL)) for j in range(TQ))
@@ -366,8 +401,10 @@ kernel.def export("g_dfl_ctx_split") @g_dfl_ctx_split(%tokens: index) {{
     for j in range(TQ):
         prev = f"%m{j}"
         for u in range(KU):
+            if W:
+                t.append(f"      %in{j}_{u} = index.cmp uge, %ky{u}, %st{j} : index\n      %kv{j}_{u} = scalar.andi %kv{u}, %in{j}_{u} : i1\n")
             t.append(f"""      %sc{j}_{u} = scalar.mulf %sm{j}_{u}, %scale : f32
-      %s{j}_{u} = scf.select %kv{u}, %sc{j}_{u}, %neg : f32
+      %s{j}_{u} = scf.select {f"%kv{j}_{u}" if W else f"%kv{u}"}, %sc{j}_{u}, %neg : f32
       %mx{j}_{u} = scalar.maxnumf {prev}, %s{j}_{u} : f32
 """)
             prev = f"%mx{j}_{u}"
@@ -383,7 +420,7 @@ kernel.def export("g_dfl_ctx_split") @g_dfl_ctx_split(%tokens: index) {{
         for u in range(KU):
             t.append(f"""      %ds{j}_{u} = scalar.subf %s{j}_{u}, {prev} : f32
       %pe{j}_{u} = scalar.expf<afn> %ds{j}_{u} : f32
-      %pw{j}_{u} = scf.select %kv{u}, %pe{j}_{u}, %zero_f : f32
+      %pw{j}_{u} = scf.select {f"%kv{j}_{u}" if W else f"%kv{u}"}, %pe{j}_{u}, %zero_f : f32
       %ln{j}_{u} = scalar.addf {pl}, %pw{j}_{u} : f32
 """)
             pl = f"%ln{j}_{u}"
@@ -815,7 +852,10 @@ kernel.def export("g_dfl_attention") @g_dfl_attention(%tokens: index) {{
 }
 """).replace("  %zero_f = scalar.constant 0.0 : f32\n  %neg", "  %zero_f = scalar.constant 0.0 : f32\n  %one_f = scalar.constant 1.0 : f32\n  %neg", 1))
     if split_enabled(F):
+        whole = T[-1]
         T[-1] = split_combine(T[-1], QH, KVH, D)
+        if small_split(F):   # large cohorts keep the per-token kernel: their partials would need 0.5 MB per block token
+            T[-1] = T[-1].replace('"g_dfl_attention"', '"g_dfl_attention_sp"').replace("@g_dfl_attention(", "@g_dfl_attention_sp(") + whole
         T.append(ctx_split_kernel(F, QH, KVH, D, POSB, g))
     # ---- residual add + rmsnorm (draft layers; no post norms)
     T.append(f"""
@@ -979,9 +1019,9 @@ kernel.def export("g_dfl_conv") @g_dfl_conv(%tokens: index) {{
     %slot32 = scalar.andi %slot_word, %slot_mask : i32
     %lim_shift = scalar.constant 16 : i32
     %lim32 = scalar.shrui %slot_word, %lim_shift : i32
-    %lim_b = scalar.assume %lim32 [range(%lim32, 0, 7)] : i32
+    %lim_b = scalar.assume %lim32 [range(%lim32, 0, @MAXD@)] : i32
     %lim = index.cast %lim_b : i32 to index
-    %pdepth = index.min %depth, %lim : index""" if OCCD else
+    %pdepth = index.min %depth, %lim : index""".replace("@MAXD@", str(max_depth())) if OCCD else
                  "    %slot32 = view.load %slot_v[%bb] : view<[%blocks]xi32> -> i32")
     pub_depth = "%pdepth" if OCCD else "%depth"
     T.append(f"""
@@ -995,7 +1035,7 @@ kernel.def export("g_dfl_prepare") @g_dfl_prepare() {{
   %spans = index.assume %spans_arg [range(%spans_arg, 1, 8192)] : index
   %blocks = index.assume %blocks_arg [range(%blocks_arg, 1, 1024)] : index
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
-  %depth = index.assume %depth_arg [range(%depth_arg, 1, 7)] : index
+  %depth = index.assume %depth_arg [range(%depth_arg, 1, {max_depth()})] : index
   %zero = index.constant 0 : offset
   %c16 = index.constant 16 : offset
   %c0 = index.constant 0 : index
@@ -1113,7 +1153,7 @@ kernel.def export("g_dfl_publish") @g_dfl_publish() {{
 }} launch(%blocks_arg: index, %tokens_arg: index, %depth_arg: index, %metadata: buffer, %draft: buffer, %slots: buffer, %proposals: buffer, %ids: buffer) {{
   %blocks = index.assume %blocks_arg [range(%blocks_arg, 1, 1024)] : index
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
-  %depth = index.assume %depth_arg [range(%depth_arg, 1, 7)] : index
+  %depth = index.assume %depth_arg [range(%depth_arg, 1, {max_depth()})] : index
   %zero = index.constant 0 : offset
   %c0 = index.constant 0 : index
   %c1i = index.constant 1 : index
@@ -1219,7 +1259,7 @@ kernel.def export("g_dsp_markov") @g_dsp_markov() {{
   kernel.launch.config workgroups(%chunks, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
 }} launch(%blocks_arg: index, %depth_arg: index, %step_arg: index, %block_tokens_arg: index, %draft: buffer, %draft_ids: buffer, %logits: buffer, %w1: buffer, %w2: buffer{", %w2b: buffer" if BIAS else ""}, %proposals: buffer, %parts: buffer) {{
   %blocks = index.assume %blocks_arg [range(%blocks_arg, 1, 1024)] : index
-  %depth = index.assume %depth_arg [range(%depth_arg, 1, 7)] : index
+  %depth = index.assume %depth_arg [range(%depth_arg, 1, {max_depth()})] : index
   %step = index.assume %step_arg [range(%step_arg, 0, 6)] : index
   %block_tokens = index.assume %block_tokens_arg [range(%block_tokens_arg, 1, 16)] : index
   %chunk_id = kernel.workgroup.id<x> : index
@@ -1320,7 +1360,7 @@ kernel.def export("g_dsp_pick") @g_dsp_pick(%blocks: index) {{
   kernel.launch.config workgroups(%blocks, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
 }} launch(%blocks_arg: index, %depth_arg: index, %step_arg: index, %draft: buffer, %parts: buffer, %proposals: buffer) {{
   %blocks = index.assume %blocks_arg [range(%blocks_arg, 1, 1024)] : index
-  %depth = index.assume %depth_arg [range(%depth_arg, 1, 7)] : index
+  %depth = index.assume %depth_arg [range(%depth_arg, 1, {max_depth()})] : index
   %step = index.assume %step_arg [range(%step_arg, 0, 6)] : index
   %block_id = kernel.workgroup.id<x> : index
   %block = index.assume %block_id [range(%block_id, 0, 2147483646), lt(%block_id, %blocks)] : index
@@ -1551,7 +1591,7 @@ kernel.def export("g_dfl_chain") @g_dfl_chain(%blocks: index) {{
   kernel.launch.config workgroups(%blocks, %c1, %c1) workgroup_size(%c128, %c1, %c1) : index
 }} launch(%blocks_arg: index, %depth_arg: index, %tokens_arg: index, %block_tokens: index, %draft: buffer, %draft_ids: buffer, %ids: buffer, %scores: buffer, %hidden: buffer, %pred: buffer, %succ: buffer, %out: buffer) {{
   %blocks = index.assume %blocks_arg [range(%blocks_arg, 1, 1024)] : index
-  %depth = index.assume %depth_arg [range(%depth_arg, 1, 7)] : index
+  %depth = index.assume %depth_arg [range(%depth_arg, 1, {max_depth()})] : index
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
   %block_id = kernel.workgroup.id<x> : index
   %block = index.assume %block_id [range(%block_id, 0, 2147483646), lt(%block_id, %blocks)] : index
@@ -1669,11 +1709,11 @@ def programs(g):
     MR = g["MROPE"]
     rpos = "%rinfo" if MR else "%info"
     SPLIT = split_enabled(F)
-    split_bufs = (f"""  %dpacc_bytes = index.constant {F["heads"] * DFL_SPLITS * F["head_dim"] * 4} : offset
-  %dpacc_size = index.scale %t, %dpacc_bytes : index, offset -> offset
+    split_bufs = (f"""{"  %dp_c16 = index.constant 16 : index" + chr(10) if small_split(F) else ""}  %dpacc_bytes = index.constant {F["heads"] * DFL_SPLITS * F["head_dim"] * 4} : offset
+{"  %dp_rows = index.min %t, %dp_c16 : index" + chr(10) if small_split(F) else ""}  %dpacc_size = index.scale {"%dp_rows" if small_split(F) else "%t"}, %dpacc_bytes : index, offset -> offset
   %dpacc = buffer.alloca<global> align(256) %dpacc_size : buffer
   %dpml_bytes = index.constant {F["heads"] * DFL_SPLITS * 8} : offset
-  %dpml_size = index.scale %t, %dpml_bytes : index, offset -> offset
+  %dpml_size = index.scale {"%dp_rows" if small_split(F) else "%t"}, %dpml_bytes : index, offset -> offset
   %dpml = buffer.alloca<global> align(256) %dpml_size : buffer
 """ if SPLIT else "")
 
@@ -1835,7 +1875,13 @@ command.def public @llm_dflash_propose() launch(%w_embed: buffer, {head_root}%w_
                  + f"""  %dl_{l} = index.constant {l} : index
   kernel.launch @g_dfl_q_prep[%t](%t, %q, %dqn_{l}, {rpos}) : [index](index, buffer, view<{F['head_dim']}xf32>, buffer)
   kernel.launch @g_dfl_block_kv[%t](%t, %k, %dkn_{l}, {rpos}) : [index](index, buffer, view<{F['head_dim']}xf32>, buffer)
-""" + (f"""  kernel.launch @g_dfl_ctx_split[%t](%t, %spans, %dl_{l}, %context, %pool, %metadata, %info, %q, %origins, %arena, %dpacc, %dpml) : [index](index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+""" + (f"""  scf.if %mm {{
+    kernel.launch @g_dfl_attention[%t](%t, %spans, %dl_{l}, %context, %pool, %metadata, %info, %q, %k, %v, %origins, %arena, %o) : [index](index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  }} else {{
+    kernel.launch @g_dfl_ctx_split[%t](%t, %spans, %dl_{l}, %context, %pool, %metadata, %info, %q, %origins, %arena, %dpacc, %dpml) : [index](index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    kernel.launch @g_dfl_attention_sp[%t](%t, %spans, %dl_{l}, %context, %pool, %metadata, %info, %q, %k, %v, %origins, %arena, %o, %dpacc, %dpml) : [index](index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  }}
+""" if small_split(F) else f"""  kernel.launch @g_dfl_ctx_split[%t](%t, %spans, %dl_{l}, %context, %pool, %metadata, %info, %q, %origins, %arena, %dpacc, %dpml) : [index](index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_dfl_attention[%t](%t, %spans, %dl_{l}, %context, %pool, %metadata, %info, %q, %k, %v, %origins, %arena, %o, %dpacc, %dpml) : [index](index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
 """ if SPLIT else f"""  kernel.launch @g_dfl_attention[%t](%t, %spans, %dl_{l}, %context, %pool, %metadata, %info, %q, %k, %v, %origins, %arena, %o) : [index](index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
 """) + scaled("o", "%nDQ") + L(b + "attn_output.weight", "o", f"%do_{l}", "y", "%nDQ", "%nH", QD))
@@ -1889,7 +1935,7 @@ command.def public @llm_dflash_propose() launch(%w_embed: buffer, {head_root}%w_
         P.append(f"  %w_m1 = {_w('%w_draft', 'markov_w1.weight', g)}\n  %w_m2 = {_w('%w_draft', 'markov_w2.weight', g)}\n"
                  + (f"  %w_m2b = {_w('%w_draft', 'markov_w2.bias', g)}\n" if bias else ""))
         V = g["V"]
-        for j in range(7):
+        for j in range(max_depth()):
             P.append(f"""  %dsp_s{j} = index.constant {j} : index
   %dsp_on{j} = index.cmp ult, %dsp_s{j}, %depth : index
   scf.if %dsp_on{j} {{
