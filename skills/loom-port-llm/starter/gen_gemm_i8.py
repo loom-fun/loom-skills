@@ -398,7 +398,8 @@ def gemm(mode, prefix="g", kb=256, rf=2, cf=None, pad=16, meta="@g_k_metadata", 
   %i255 = scalar.constant 255 : i32
   %sl_c64 = index.constant 64 : index
   %sl_h8 = index.mul %lane_half, %c8 : index
-  %sl_ak = index.add %sl_h8, %c256 : index""")
+  %sl_ak = index.add %sl_h8, %c256 : index
+  %sl_aa = index.sub %c256, %sl_h8 : index""")   # sl_aa: the row views already start at 16 * lane half
     for r in range(RF):
         A(f"""  %wrc{r} = index.constant {16 * r} : index
   %wave_row{r} = index.add %wave_row, %wrc{r} : index
@@ -553,6 +554,22 @@ def gemm(mode, prefix="g", kb=256, rf=2, cf=None, pad=16, meta="@g_k_metadata", 
     tot = {a: f"%i{a}" for a in accs}
     for b in range(NB):
         cur = {a: "%iinit" for a in accs}
+        if slots:   # the 16 extra columns: copies of the list's columns of the decoded codes (used after the 256 plain ones)
+            A(f"""    %sl_i0 = index.mul %row_group, %blocks : index
+    %sl_i1 = index.add %sl_i0, %step : index
+    %sl_i = index.assume %sl_i1 [lt(%sl_i1, %nlist)] : index
+    %sl_w = view.load %list_view[%sl_i, %page] : view<[%nlist]x4xi32> -> i32
+""")
+            for q in range(4):
+                A(f"""    %sl_s{q}_c = scalar.constant {8 * q} : i32
+    %sl_s{q} = scalar.shrui %sl_w, %sl_s{q}_c : i32
+    %sl_m{q} = scalar.andi %sl_s{q}, %i255 : i32
+    %sl_k{q}_v = index.cast %sl_m{q} : i32 to index
+    %sl_k{q} = index.assume %sl_k{q}_v [range(%sl_k{q}_v, 0, 255)] : index
+    %sl_c{q} = view.load %w_stage_b[%stage_row, %sl_k{q}] : view<{TW}x{PX}xi8> -> i8""")
+            A(f"""    %sl_v = vector.from_elements %sl_c0, %sl_c1, %sl_c2, %sl_c3 : vector<4xi8>
+    %sl_vw = vector.bitcast %sl_v : vector<4xi8> to vector<1xi32>
+    vector.store %sl_vw, %w_stage_st[%stage_row, %sl_col] : vector<1xi32>, view<{TW}x{PX // 4}xi32>""")
         def mmas(kk):
             for wi in range(NW):
                 for c in range(CF):
@@ -592,25 +609,10 @@ def gemm(mode, prefix="g", kb=256, rf=2, cf=None, pad=16, meta="@g_k_metadata", 
                 for c in range(CF):
                     A(f"    %rf{wi}{c}_{kk} = vector.fragment.load<rhs> %w_f8[%fk{kk}, %wcol{wi}{c}] shape [%c16, %c16] : view<{PX}x{TW}xi8, %b_storage> -> vector<2xi32>")
             mmas(kk)
-        if slots:   # the 16 extra columns: copies of the list's columns of the decoded codes, then one more K substep
-            A(f"""    %sl_i0 = index.mul %row_group, %blocks : index
-    %sl_i1 = index.add %sl_i0, %step : index
-    %sl_i = index.assume %sl_i1 [lt(%sl_i1, %nlist)] : index
-    %sl_w = view.load %list_view[%sl_i, %page] : view<[%nlist]x4xi32> -> i32
-""")
-            for q in range(4):
-                A(f"""    %sl_s{q}_c = scalar.constant {8 * q} : i32
-    %sl_s{q} = scalar.shrui %sl_w, %sl_s{q}_c : i32
-    %sl_m{q} = scalar.andi %sl_s{q}, %i255 : i32
-    %sl_k{q}_v = index.cast %sl_m{q} : i32 to index
-    %sl_k{q} = index.assume %sl_k{q}_v [range(%sl_k{q}_v, 0, 255)] : index
-    %sl_c{q} = view.load %w_stage_b[%stage_row, %sl_k{q}] : view<{TW}x{PX}xi8> -> i8""")
-            A(f"""    %sl_v = vector.from_elements %sl_c0, %sl_c1, %sl_c2, %sl_c3 : vector<4xi8>
-    %sl_vw = vector.bitcast %sl_v : vector<4xi8> to vector<1xi32>
-    vector.store %sl_vw, %w_stage_st[%stage_row, %sl_col] : vector<1xi32>, view<{TW}x{PX // 4}xi32>
-    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)""")
+        if slots:   # one more K substep: the extra columns
+            A("    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)")
             for r in range(RF):
-                A(f"    %sl_a{r}b = vector.load %lv_xv{r}[%sl_ak] : view<{KX}xi8> -> vector<8xi8>\n    %sl_a{r}w = vector.bitcast %sl_a{r}b : vector<8xi8> to vector<2xi32>\n    %l{r}_16 = vector.fragment<lhs> %sl_a{r}w shape [%c16, %c16] using {{schema = %schema : encoding<schema>}} : vector<2xi32>")
+                A(f"    %sl_a{r}b = vector.load %lv_xv{r}[%sl_aa] : view<{KX}xi8> -> vector<8xi8>\n    %sl_a{r}w = vector.bitcast %sl_a{r}b : vector<8xi8> to vector<2xi32>\n    %l{r}_16 = vector.fragment<lhs> %sl_a{r}w shape [%c16, %c16] using {{schema = %schema : encoding<schema>}} : vector<2xi32>")
             for wi in range(NW):
                 for c in range(CF):
                     A(f"    %sl_b{wi}{c}b = vector.load %w_stage_b[%scc{wi}{c}, %sl_ak] : view<{TW}x{PX}xi8> -> vector<8xi8>\n    %sl_b{wi}{c}w = vector.bitcast %sl_b{wi}{c}b : vector<8xi8> to vector<2xi32>\n    %rf{wi}{c}_16 = vector.fragment<rhs> %sl_b{wi}{c}w shape [%c16, %c16] using {{schema = %schema : encoding<schema>}} : vector<2xi32>")
