@@ -1,7 +1,7 @@
-"""Output head of 16- and 32-span epochs on the mid-size WMMA GEMM (choice decode.head.mid, env HEAD_MID=1; needs GEMM_MID).
+"""Output head of 9-32 span epochs on the mid-size WMMA GEMM (choice decode.head.mid, env HEAD_MID=1; needs GEMM_MID).
 
 The int8 head (g_head_mv_t16_q8) is issue-bound at 16 spans (Muse-Glimmer Q4_K head 202112 x 6656 on the R9700: 3.2-4.2 ms against 1.5 ms
-for 8 spans). Instead, for exactly 16 or 32 spans:
+for 8 spans). Instead, for 9-32 spans (padded to 16 or 32 rows):
 
   g_head_gather16   one workgroup per span row: the span's last token's hidden row (f32) -> f16 row + power-of-two row scale
                     (the trunk's g_row_scale_f16_live recipe), a dead / unselected span a zero row with scale 0
@@ -225,30 +225,43 @@ _HEAD = re.compile(r"^( *)kernel\.launch @g_head_mv_t16_q8\[(%\w+)\]\((%\w+), (%
 
 
 def fuse(prog, H, V, launch):
-    """Every g_head_mv_t16_q8 launch of one command program: `launch(M, rows, kc, nc, x16, scales, head, logits, bytes, indent)` gives the
-    GEMM launch. Returns (program, sites)."""
-    n = 0
-
-    def sub(m):
-        nonlocal n
+    """Every g_head_mv_t16_q8 launch of one command program takes the GEMM for 9-32 spans, padded to M = 16 or 32 rows (dead rows are zero);
+    its logits buffer is allocated for the padded rows. `launch(M, rows, kc, nc, x16, scales, head, logits, bytes)` gives the GEMM launch.
+    Returns (program, sites)."""
+    n, at = 0, 0
+    while True:
+        m = _HEAD.search(prog, at)
+        if not m:
+            return prog, n
+        at = m.end()
         i, sp, sp2, t, meta, hq, head, partials, logits, ws = m.groups()
-        q = re.findall(r"kernel\.launch @g_quant_q8\[[^\]]*\]\(%\w+, %\w+, (%\w+), " + re.escape(hq) + r"\) :", prog[:m.start()])
-        if sp != sp2 or not q or V * H // 256 * 144 != int(ws):
-            return m.group(0)
+        pre = prog[:m.start()]
+        q = re.findall(r"kernel\.launch @g_quant_q8\[[^\]]*\]\(%\w+, %\w+, (%\w+), " + re.escape(hq) + r"\) :", pre)
+        al = list(re.finditer(re.escape(logits) + r" = buffer\.alloca<global> align\(256\) (%\w+) : buffer", pre))
+        d = list(re.finditer(r"(?m)^( *)" + re.escape(al[-1].group(1)) + r" = index\.scale (%\w+), (%\w+) : index, offset -> offset$", pre[:al[-1].start()])) if al else []
+        if sp != sp2 or not q or not d or d[-1].group(2) != sp or V * H // 256 * 144 != int(ws):
+            continue
         n += 1
-        p, h, j = f"hm{n}", q[-1], i + "  "
-        return (f"{i}%{p}_16 = index.constant 16 : index\n{i}%{p}_32 = index.constant 32 : index\n"
-                f"{i}%{p}_e16 = index.cmp eq, {sp}, %{p}_16 : index\n{i}%{p}_e32 = index.cmp eq, {sp}, %{p}_32 : index\n"
-                f"{i}%{p}_use = scalar.ori %{p}_e16, %{p}_e32 : i1\n"
-                f"{i}scf.if %{p}_use {{\n"
-                f"{j}%{p}_xb = index.constant {2 * H} : offset\n{j}%{p}_xs = index.scale {sp}, %{p}_xb : index, offset -> offset\n"
-                f"{j}%{p}_x16 = buffer.alloca<global> align(256) %{p}_xs : buffer\n"
-                f"{j}%{p}_sb = index.constant 8 : offset\n{j}%{p}_ss = index.scale {sp}, %{p}_sb : index, offset -> offset\n"
-                f"{j}%{p}_sc = buffer.alloca<global> align(256) %{p}_ss : buffer\n"
-                f"{j}kernel.launch @{GATHER}[{sp}]({sp}, {sp}, {t}, {meta}, {h}, %{p}_sc, %{p}_x16) : [index](index, index, index, buffer, buffer, buffer, buffer)\n"
-                f"{j}%{p}_kc = index.constant {H} : index\n{j}%{p}_nc = index.constant {V} : index\n"
-                f"{j}scf.if %{p}_e16 {{\n{j}  {launch(16, sp, f'%{p}_kc', f'%{p}_nc', f'%{p}_x16', f'%{p}_sc', head, logits, ws)}\n"
-                f"{j}}} else {{\n{j}  {launch(32, sp, f'%{p}_kc', f'%{p}_nc', f'%{p}_x16', f'%{p}_sc', head, logits, ws)}\n{j}}}\n"
-                f"{j}kernel.launch @{PART}[{sp}]({sp}, {meta}, {logits}, {partials}) : [index](index, buffer, buffer, buffer)\n"
-                f"{i}}} else {{\n{m.group(0)}\n{i}}}")
-    return _HEAD.sub(sub, prog), n
+        p, h, j, k = f"hm{n}", q[-1], i + "  ", d[-1].group(1)
+        # rows of the logits buffer: spans up to 8 and past 32 as they are, 9-16 -> 16, 17-32 -> 32
+        pad = "".join(f"{k}{x}\n" for x in (
+            f"%{p}_8 = index.constant 8 : index", f"%{p}_16 = index.constant 16 : index", f"%{p}_32 = index.constant 32 : index",
+            f"%{p}_gt8 = index.cmp ugt, {sp}, %{p}_8 : index", f"%{p}_le16 = index.cmp ule, {sp}, %{p}_16 : index",
+            f"%{p}_le32 = index.cmp ule, {sp}, %{p}_32 : index", f"%{p}_use = scalar.andi %{p}_gt8, %{p}_le32 : i1",
+            f"%{p}_m = scf.select %{p}_le16, %{p}_16, %{p}_32 : index", f"%{p}_rows = scf.select %{p}_use, %{p}_m, {sp} : index"))
+        r = f"%{p}_rows"
+        run = lambda M: launch(M, r, f"%{p}_kc", f"%{p}_nc", f"%{p}_x16", f"%{p}_sc", head, logits, ws)
+        new = (f"{i}scf.if %{p}_use {{\n"
+               f"{j}%{p}_xb = index.constant {2 * H} : offset\n{j}%{p}_xs = index.scale {r}, %{p}_xb : index, offset -> offset\n"
+               f"{j}%{p}_x16 = buffer.alloca<global> align(256) %{p}_xs : buffer\n"
+               f"{j}%{p}_sb = index.constant 8 : offset\n{j}%{p}_ss = index.scale {r}, %{p}_sb : index, offset -> offset\n"
+               f"{j}%{p}_sc = buffer.alloca<global> align(256) %{p}_ss : buffer\n"
+               f"{j}kernel.launch @{GATHER}[{r}]({r}, {sp}, {t}, {meta}, {h}, %{p}_sc, %{p}_x16) : [index](index, index, index, buffer, buffer, buffer, buffer)\n"
+               f"{j}%{p}_kc = index.constant {H} : index\n{j}%{p}_nc = index.constant {V} : index\n"
+               f"{j}scf.if %{p}_le16 {{\n{j}  {run(16)}\n{j}}} else {{\n{j}  {run(32)}\n{j}}}\n"
+               f"{j}kernel.launch @{PART}[{sp}]({sp}, {meta}, {logits}, {partials}) : [index](index, buffer, buffer, buffer)\n"
+               f"{i}}} else {{\n{m.group(0)}\n{i}}}")
+        ds, de = d[-1].span()
+        alloc = f"{pad}{k}{al[-1].group(1)} = index.scale {r}, {d[-1].group(3)} : index, offset -> offset"
+        prog = prog[:ds] + alloc + prog[de:m.start()] + new + prog[m.end():]
+        at = m.end() + len(alloc) - (de - ds) + len(new) - (m.end() - m.start())
