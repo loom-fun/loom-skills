@@ -34,6 +34,17 @@
    "evidence": "Same-job ABBA against the card (DevLab Strix Halo 85 W, run 50919040344): prefill 1k/2k/8k/16k/32k 498.2/517.7/532.0/523.6/498.2 -> 534.6/556.5/570.0/561.2/531.5 tok/s (+7.3/+7.5/+7.2/+7.2/+6.7 %), of which catn 4 is ~2 %; decode, decode_2k and decode_32k tie; greedy text identical. Kernel tests 84/84 and the full gates pass (run 50926994747). Keyed on rdna3: the R9700 package builds rdna4 only and keeps its programs."
   },
   {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "prefill.gemm.m256_order": "6656:r2,19968:r2,8704:r2"
+   },
+   "evidence": "For the 1536-token prefill chunk (build.py --prefill 1536 --pool 573440). DevLab Strix Halo 85 W, same-job ABBA: chunk 2048 with groups of 2 row tiles vs groups of 4: prefill 1k/2k/8k/16k/32k +1.8/+2.9/+2.1/+2.1/+2.1 % (run 50932701497); in row order a 2048 chunk loses 12-14 % to 1024 (run 50911181337). With groups of 2, chunks 1536 and 2048 tie (545.5/564.2/578.7/570.7/542.5 vs 545.0/556.7/580.5/573.1/544.9 tok/s, run 50944373322)."
+  },
+  {
    "set": {
     "bench.prompts_2k": 2
    },
@@ -90,6 +101,18 @@
     "decode.mv.q8_pair_wg": 1024
    },
    "evidence": "Strix Halo, the small attention projections of the 8-token verify (k + v paired in one launch, 4 rows per workgroup for pairs and the output projection) on top of decode.mv.wide_q8, each variant served alone, interleaved x3: decode 36.53 -> 37.53 tok/s, decode at 2K context 36.15 -> 36.98 (DevLab run 50937575251); against the live card 35.85 -> 37.46 and 35.6 -> 36.98 (run 50944265312). 4 streams 56.15 vs 56.2, prefill unchanged, kernel tests 85/85, 7 of 7 greedy texts identical (same run). 2048 or 4096 workgroups: a tie or slower. An ab:N comparison (several models on one server) had shown a tie; the step itself is serial (HAL timeline, run 50939406481: 91.32 -> 89.48 ms)."
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "prefill.attn.flash2_mid": "bfhprsz",
+    "prefill.gemm.m256_xt": 2
+   },
+   "evidence": "DevLab Strix Halo 85 W, with the 1536-token chunk, against a build with every other rule of this node at chunk 1024, one job, ABBA (run 50968509264): prefill 1k/2k/8k/16k/32k 547.8/569.1/583.5/573.4/542.0 -> 574.7/595.5/616.5/614.0/591.7 tok/s (+4.9/+4.6/+5.7/+7.1/+9.2 %); decode, decode at 2K and 32K context and 4 streams tie. Without m256_xt in the same job 569.8/590.4/608.8/606.5/584.9 (its share: about +1 %). Same run: kernel tests 93/93, goldens, compare and consistency at 1K-32K PASS, a 519,168-token request with its features completes in the 573440-position pool at 65 GB."
   }
  ]
 }
