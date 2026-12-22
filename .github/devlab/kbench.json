@@ -6,7 +6,7 @@
    "runner": "strix",
    "dir": "mid_strix",
    "files": [
-    "bench_ps3.loom"
+    "bench_cat.loom"
    ],
    "tests": [
     "test.loom"
