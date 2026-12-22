@@ -1254,10 +1254,10 @@ CHOICE("draft.depth.adaptive_up", "int", None, "SPEC_ADAPT_UP", kernels=[], rows
 CHOICE("draft.depth.adaptive_run", "int", None, "SPEC_ADAPT_RUN", kernels=[], rows=ROWS_DECODE,
        doc="With draft.depth.adaptive_low: how many such epochs in a row start the deep depth (default 2: one fully accepted step in prose "
            "rarely starts predictable text).")
-CHOICE("draft.propose.max_spans", "int", None, "SPEC_PROPOSE_SPANS", kernels=[], rows=ROWS_STREAMS,
-       doc="Largest proposal cohort in spans, a power of two (draft/build_draft.py propose_spans). A proposal stage's scratch holds one "
-           "full-vocabulary logits row per draft, so uncapped cohorts reserve gigabytes of device memory with a large vocabulary; spans past "
-           "the cap verify placeholders (same output). Default: uncapped up to draft depth 7, 32 past it. Control glue only (prepare.loom).")
+CHOICE("draft.propose.max_spans", "int", 32, "SPEC_PROPOSE_SPANS", kernels=[], rows=ROWS_STREAMS, generator_defaults=("0",),
+       doc="Largest proposal cohort in spans, a power of two (draft/build_draft.py propose_spans): a proposal stage's scratch holds one "
+           "full-vocabulary logits row per draft. Drafting spans of one epoch never exceed the preset's rows; spans past the cap commit one "
+           "token without drafts (same output). Control glue only (prepare.loom).")
 CHOICE("draft.gate.max_sessions", "int", 0, "SPEC_MAX_SESSIONS", kernels=[], rows=ROWS_STREAMS, generator_defaults=("0",),
        doc="The preset's max_sessions (at most N sequences decode at once; at most the occupancy gate's GATE_SLOTS, 32) and "
            "pending_requests 2N (loom-serve's queue; its own default is 32, and a burst past it is refused with HTTP 503). The gate tables "

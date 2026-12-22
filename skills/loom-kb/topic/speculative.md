@@ -155,7 +155,7 @@ often the selector's second to fourth candidate.
   outside these limits; MTP, assistant and n-gram drafters are generated for at most 7. The confirmation of a run's real depth is
   `draft_proposed_tokens` per epoch (`ab_decode.py` prints it).
 - **Cost.** The packing shapes are powers of two: 8 to 15 drafts all verify 16 rows. The proposal stage's scratch is one full-vocabulary
-  logits row per draft, so cohorts are capped at 32 spans past depth 7 (`draft.propose.max_spans`); uncapped, a 202K vocabulary at
+  logits row per draft, so cohorts are capped (`draft.propose.max_spans`, default 32); uncapped, a 202K vocabulary at
   depth 15 did not fit an R9700 beside a 163840-token context.
 - **Adaptive depth** (`draft.depth.adaptive_low` 7 with `--draft-depth 15`, one stream): 7 drafts per step, 15 after two fully accepted
   steps in a row, for as long as steps stay fully accepted. Only the number of drafts changes. Two to four streams that no gate reduces draft 7:

@@ -39,6 +39,7 @@
    },
    "set": {
     "draft.gate.occ_depth": 3,
+    "draft.propose.max_spans": 4,
     "draft.gate.occ_red_dflash": true,
     "decode.gemm.mid": true,
     "decode.gemm.mid_cat": true,

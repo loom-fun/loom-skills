@@ -86,13 +86,14 @@ def max_width(draft):
     return max(8, int(draft.get("depth", 3)) + 1)
 
 
-def propose_spans(draft):
-    """Largest proposal cohort (spans, a power of two). Its stage's scratch holds a full-vocabulary logits row per draft, so an uncapped
-    cohort (8192 tokens of blocks) of a 202K vocabulary reserves 512 x 15 rows, 6.2 GB, at depth 15 (2.9 GB at depth 7). An epoch
-    with more proposing spans drafts for the first ones; the others verify placeholders and commit one token (same output).
-    SPEC_PROPOSE_SPANS=N (choice draft.propose.max_spans); default: uncapped up to depth 7, else GATE_SLOTS."""
-    n = int(os.environ.get("SPEC_PROPOSE_SPANS", "0") or 0) or (GATE_SLOTS if max_width(draft) > 8 else 8192)
-    assert n & (n - 1) == 0, f"SPEC_PROPOSE_SPANS={n}: a power of two"
+def propose_spans():
+    """Largest proposal cohort (spans, a power of two; SPEC_PROPOSE_SPANS, choice draft.propose.max_spans), at every draft depth; default
+    GATE_SLOTS. A proposal stage's scratch holds one full-vocabulary logits row per draft: declared up to 512 spans at depth 7, a 202K
+    vocabulary needs 2.9 GB of logits and 1.7 GB of drafter activations for its largest stage, and @epoch picks that stage whenever the span
+    count it sees is out of range. An epoch with more proposing spans than the cap drafts for the first ones; the others verify placeholders
+    and commit one token (same output)."""
+    n = int(os.environ.get("SPEC_PROPOSE_SPANS", "0") or 0) or GATE_SLOTS
+    assert n > 0 and n & (n - 1) == 0, f"SPEC_PROPOSE_SPANS={n}: a power of two"
     return n
 
 
@@ -345,7 +346,7 @@ global.rodata.def @draft_scope = bytes("{hx("draft")}")
     %leading = scalar.ctlzi %below : i32
     %last_level = scalar.subi %bits32, %leading : i32
     %levels_all = scalar.addi %last_level, %one32 : i32
-    %level_cap = scalar.constant {min((8192 // block).bit_length(), propose_spans(draft).bit_length())} : i32
+    %level_cap = scalar.constant {min((8192 // block).bit_length(), propose_spans().bit_length())} : i32
     %levels32 = scalar.minui %levels_all, %level_cap : i32
     %levels_b = scalar.assume %levels32 [range(%levels32, 1, 14)] : i32
     %levels = index.cast %levels_b : i32 to index
@@ -726,7 +727,7 @@ def patch_control(text, cfg, draft):
 """
             warm_flag = "warm_on"
     dflash = draft["kind"] in ("dflash", "ngram")   # stage signatures: no MTP carry
-    red_pick, propose_base = "", "propose_first"
+    red_pick, propose_base, propose_level = "", "propose_first", "chosen"
     if OCC_DEPTH and draft["kind"] in red_kinds():   # a reduced epoch runs the OCC_DEPTH-round proposal stages (patch_prepare)
         red_pick = f"""    %red_at = index.constant {RED_PROPOSE_FIRST} : offset
     %red_view = buffer.view %control_state[%red_at] : buffer -> view<1xi32>
@@ -742,7 +743,11 @@ def patch_control(text, cfg, draft):
     %ad_on = scalar.cmpi ne, %ad_word, %c0 : i32
     %ad_base = scf.select %ad_on, %ad_first, %{propose_base} : i32
 """
-        propose_base = "ad_base"
+        red_pick += """    %ad_top = scalar.constant 2 : i32
+    %ad_level = scalar.minui %chosen, %ad_top : i32   // three shallow stages: a span count out of range must not index past them
+    %pick_level = scf.select %ad_on, %ad_level, %chosen : i32
+"""
+        propose_base, propose_level = "ad_base", "pick_level"
     adapt_note = f"""      // adaptive depth: the row drafts deep after {ADAPT_RUN} epochs in a row that publish at least {ADAPT_UP} tokens
       %ad_row = view.load %requests[%ir, 3] : view<[%plan_extent]x9xi32> -> i32
       %ad_mask = scalar.constant {ADAPT_ROWS - 1} : i32
@@ -999,7 +1004,7 @@ func.def public @epoch(%control_state: buffer, %shape: i32, %proposes: i32, %ver
     %level = scalar.subi %bits, %leading : i32
     %last = scalar.subi %levels, %c1 : i32
     %chosen = scalar.minui %level, %last : i32
-{red_pick}    %pstage = scalar.addi %{propose_base}, %chosen : i32
+{red_pick}    %pstage = scalar.addi %{propose_base}, %{propose_level} : i32
 {"    %proposal = func.call @execute_4(%pstage, %metadata, %tokens, %draft_origins, %draft_cache) : (i32, hal.buffer, hal.buffer, hal.buffer, hal.buffer) -> (i64)" if dflash else ("    %proposal = func.call @execute_5(%pstage, %metadata, %tokens, %origins, %state, %carry) : (i32, hal.buffer, hal.buffer, hal.buffer, hal.buffer, hal.buffer) -> (i64)" if draft["kind"] == "assist" else "    %proposal = func.call @execute_7(%pstage, %metadata, %tokens, %draft_origins, %draft_cache, %carry, %origins, %state) : (i32, hal.buffer, hal.buffer, hal.buffer, hal.buffer, hal.buffer, hal.buffer, hal.buffer) -> (i64)" if propose_penalize() else "    %proposal = func.call @execute_5(%pstage, %metadata, %tokens, %draft_origins, %draft_cache, %carry) : (i32, hal.buffer, hal.buffer, hal.buffer, hal.buffer, hal.buffer) -> (i64)")}
   }}
   %target = scf.if %verify -> (i64) {{
