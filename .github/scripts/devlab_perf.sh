@@ -1232,7 +1232,7 @@ print('gufo', k, [x.get(k) for x in r if x.get(k)], 'median', round(st.median(v)
       ( unset LLAMA_SPEC; "$B/llamacpp_server.sh" "$gguf" "$LLAMA_PORT" 1 8192 | tail -1 )
       step "consistency $p1 x $p2"; nd=0; np=0; nc=0
       for i in $(seq 1 "$p2"); do
-        LOOM_KIT=$(probe_kit "$p1") "$T" "$B/consistency.py" "$url" --model "$cardid" --pkg "$D/$p1/pkg" --llama "$lurl" > "$out/consistency_${p1}_$i.log" 2>&1
+        LOOM_KIT=$(probe_kit "$p1") "$T" "$B/consistency.py" "$url" --model "$cardid" --n "${p3:-4}" --pkg "$D/$p1/pkg" --llama "$lurl" > "$out/consistency_${p1}_$i.log" 2>&1
         grep -q "NOT DETERMINISTIC" "$out/consistency_${p1}_$i.log" && nd=$((nd + 1))
         grep -q "^PASS$" "$out/consistency_${p1}_$i.log" && np=$((np + 1))
         grep -q "identical when concurrent: \[.*False" "$out/consistency_${p1}_$i.log" && nc=$((nc + 1))
