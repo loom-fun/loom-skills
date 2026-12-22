@@ -41,11 +41,20 @@ def q8_ref(xs):
     return (q * d.astype(np.float16).astype(np.float32)).reshape(xs.shape)
 
 
-def nd(t):   # a tensor's rank without trailing size-1 dims (ggml-org's Muse-Glimmer-1.5 GGUF records every tensor with 4)
+def nd(t):
+    """A tensor's rank. A GGUF that records every tensor with 4 dims (ggml-org's Muse-Glimmer-1.5) pads them with trailing
+    size-1 dims: those are dropped, down to rank 2 for a matrix of one column. A tensor recorded with 1 or 2 dims keeps them."""
     s = [int(x) for x in t.shape]
-    while len(s) > 1 and s[-1] == 1:
+    while len(s) > 2 and s[-1] == 1:
+        s.pop()
+    if len(s) == 2 and len(t.shape) > 2 and s[-1] == 1:
         s.pop()
     return len(s)
+
+
+def vec(t, v):   # a tensor that is not a matrix: as recorded, flattened only where nd() dropped padding dims
+    v = np.asarray(v, dtype=np.float32)
+    return v.reshape(-1) if nd(t) != len(t.shape) else v
 
 
 cfg = json.load(open(sys.argv[1])); out = sys.argv[2]; os.makedirs(out, exist_ok=True)
@@ -64,7 +73,7 @@ if (cfg.get("source") or {}).get("kind") == "safetensors":   # an HF checkpoint 
     def raw(name): return np.asarray(T[name].data).view(np.int8).reshape(-1)
     def deq(name):
         t = T[name]; v = t.values()
-        return v.reshape(int(t.shape[1]), int(t.shape[0])) if nd(t) == 2 else np.asarray(v, dtype=np.float32).reshape(-1)
+        return v.reshape(int(t.shape[1]), int(t.shape[0])) if nd(t) == 2 else vec(t, v)
 else:
     T = {t.name: t for p in split_parts(cfg["gguf"]) for t in GGUFReader(p).tensors}
     # An MTP sidecar (cfg mtp.gguf) holds the NextN block the program was generated for; a checkpoint that also embeds that
@@ -76,7 +85,7 @@ else:
         T.update({t.name: t for t in GGUFReader(_mg).tensors if t.name.startswith(_ml)})   # are not what the trunk's kernels read
     def raw(name): return np.asarray(T[name].data).view(np.int8).reshape(-1)
     def deq(name):
-        t = T[name]; return dequantize(np.asarray(t.data), t.tensor_type).reshape(int(t.shape[1]), int(t.shape[0])) if nd(t) == 2 else np.asarray(t.data, dtype=np.float32).reshape(-1)
+        t = T[name]; return dequantize(np.asarray(t.data), t.tensor_type).reshape(int(t.shape[1]), int(t.shape[0])) if nd(t) == 2 else vec(t, t.data)
 # The layers whose projections get matvec / GEMM cases: the trunk, then the MTP (NextN) block (cfg["mtp"]["layers"]), whose
 # matrices can have formats or shapes no trunk layer has (bartowski Qwen3.8-27B: a Q4_0 block on a Q6_K / Q8_0 trunk, and the
 # 2*hidden-wide eh_proj): its proposals launch those kernels on every drafted step.

@@ -92,7 +92,8 @@ class Args:
     llama = "http://reference"
 
 
-MUTANTS = ("ignored", "doubled", "sign", "swapped", "nopres", "nofreq", "leak")
+MUTANTS = ("ignored", "doubled", "sign", "swapped", "nopres", "nofreq", "leak", "halfleave")
+# halfleave: penalties right, but half of the first-token draws give no text token (another channel after a header)
 # repeat_penalty alone wrong (presence and frequency right): ignored, twice the strength (1 + 2 (r - 1), the gate's own 2x),
 # squared, and inverted (divides a negative logit, multiplies a positive one)
 REPEAT_MUTANTS = ("rignored", "rdoubled", "rsquared", "rsign")
@@ -120,11 +121,14 @@ class Loom:
         p, f, _ = mutate(self.mutant, presence_penalty, frequency_penalty, 1.0)
         pr = first_token_probs(PROBES[i], LOOM, p, f, self.last if self.mutant == "leak" else ())
         ids = sorted(pr)
-        return int(np.random.default_rng(seed).choice(ids, p=[pr[t] for t in ids]))
+        rng = np.random.default_rng(seed)
+        t = int(rng.choice(ids, p=[pr[t] for t in ids]))
+        return None if self.mutant == "halfleave" and rng.random() < 0.5 else t
 
     def chat(self, i, seed, max_tokens, presence_penalty=0.0, frequency_penalty=0.0):
-        """A structural-first-token Loom's chat reply on probe i (SPkg): it generates HEADER (stripped from the text; 1 % of
-        replies take another channel, whose text is the answer's content), then samples the probe's token."""
+        """A structural-first-token Loom's chat reply on probe i (SPkg): it generates HEADER (stripped from the text; as
+        llama.cpp, 1 - 0.999^2 of replies take another channel, whose text is the answer's content; halfleave: half), then
+        samples the probe's token."""
         if max_tokens <= len(HEADER):
             return {"reasoning_content": "", "content": ""}
         p, f, _ = mutate(self.mutant, presence_penalty, frequency_penalty, 1.0)
@@ -132,7 +136,8 @@ class Loom:
         ids = sorted(pr)
         rng = np.random.default_rng(seed)
         t = int(rng.choice(ids, p=[pr[t] for t in ids]))
-        return {"reasoning_content": "", "content": f"w{t} "} if rng.random() < 0.01 else {"reasoning_content": f"w{t} ", "content": ""}
+        other = rng.random() < (0.5 if self.mutant == "halfleave" else 1 - 0.999 ** len(HEADER))
+        return {"reasoning_content": "", "content": f"w{t} "} if other else {"reasoning_content": f"w{t} ", "content": ""}
 
 
 # The probe: token 1 leads (p ~0.7) and is in the prompt; the rest are not. Probe 0 does not react (its token is far ahead).
@@ -195,7 +200,8 @@ def checks_of(mutant, pkg=None, restate=False):
         else:
             ask_first = loom.ask_first
         with contextlib.redirect_stdout(io.StringIO()):
-            checks += sc.penalty_probe(Args(), pkg, [p + h for p, h in zip(PROBES, heads)], ask_first, sc.PROBE_DRAWS)
+            checks += sc.penalty_probe(Args(), pkg, [p + h for p, h in zip(PROBES, heads)], ask_first, sc.PROBE_DRAWS,
+                                       lambda i, **pen: sc.header_leave(Args(), pkg, PROBES[i], heads[i], **pen))
     finally:
         sc.llama_greedy, sc.llama_completion = old
         RESTATE[0] = False
@@ -368,12 +374,14 @@ class PenaltyBehavior(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 c = sc.penalty_probe(Args(), Pkg(), PROBES, lambda i, seed, **kw: None, sc.PROBE_DRAWS)
                 fails = sc.penalized_first_token(type("A", (), {"llama": "x", "draws": 50})(), Pkg(), lambda seed, **kw: None, PROBES[1])
+                fails += sc.penalized_first_token(type("A", (), {"llama": "x", "draws": 50})(), SPkg(), lambda seed, **kw: None,
+                                                  PROBES[1], HEADER)
         finally:
             sc.llama_completion = old
         self.assertEqual(len(c), 2)
         self.assertFalse(any(ok for _, ok in c), c)
-        self.assertIn("no Loom draw produced a text token", c[0][0])
-        self.assertEqual(fails, 1)
+        self.assertIn("Loom draws with no text token 1000 unpenalized, 1000 penalized", c[0][0])
+        self.assertEqual(fails, 2)
 
     def test_header_needs_declaration_and_llama_confirmation(self):
         glimmer = type("G", (), {"chat": {"thinking": "always", "starts_in_reasoning": True, "generation_prompt": "<|start|>assistant",
@@ -416,6 +424,86 @@ class PenaltyBehavior(unittest.TestCase):
             self.assertIsNone(sc.penalty_probe(Args(), Pkg(), PROBES, lambda *a, **k: self.fail("no Loom ask"), 100))
         finally:
             sc.llama_completion = old
+
+
+class Draws:
+    """A Loom's first-token draws for `first_token_check`: from `probs` (text-first) or, after a header, leaving the header
+    path at rate `leave` (None: no text token)."""
+    def __init__(self, probs, leave=0.0):
+        self.probs, self.leave = probs, leave
+
+    def __call__(self, seed, **pen):
+        rng = np.random.default_rng(seed)
+        ids = sorted(self.probs)
+        t = int(rng.choice(ids, p=[self.probs[i] for i in ids]))
+        return None if rng.random() < self.leave else t
+
+
+@unittest.skipIf(sc is None, "sampling_check needs requests")
+class FirstTokenDistribution(unittest.TestCase):
+    """`first_token_check` (the first-token and penalized first-token distributions): draws with no text token count against
+    Loom unless llama.cpp leaves the header path as often."""
+    REF = {1: 0.6, 2: 0.3, 3: 0.1}
+
+    def check(self, draws, q, n=200):
+        return sc.first_token_check("t", draws, n, 1000, self.REF, q)[0]
+
+    def test_text_first(self):
+        self.assertTrue(self.check(Draws(self.REF), 0.0))
+        self.assertFalse(self.check(Draws(self.REF, leave=0.5), 0.0))   # half the draws give no text token
+        self.assertFalse(self.check(Draws(self.REF, leave=1.0), 0.0))   # never a text token
+        self.assertFalse(self.check(Draws({1: 0.2, 2: 0.3, 3: 0.5}), 0.0))   # another distribution
+
+    def test_after_a_header(self):
+        self.assertTrue(self.check(Draws(self.REF, leave=0.01), 0.01))
+        self.assertTrue(self.check(Draws(self.REF, leave=0.3), 0.3))     # llama.cpp leaves as often
+        self.assertFalse(self.check(Draws(self.REF, leave=0.5), 0.01))   # Loom takes another channel on half its draws
+        self.assertFalse(self.check(Draws(self.REF, leave=0.0), 0.4))    # Loom never leaves where llama.cpp often does
+
+    def test_leave_ok(self):
+        self.assertTrue(sc.leave_ok(2, 1000, 0.002))
+        self.assertTrue(sc.leave_ok(3, 1000, 0.0))
+        self.assertFalse(sc.leave_ok(500, 1000, 0.002))
+        self.assertFalse(sc.leave_ok(20, 1000, 0.0))
+
+    def gates(self, pkg, loom_first):
+        """`first_token_gates` (main's first-token path) on the toy: the distribution prompt is probe 1, the probes PROBES."""
+        msgs = [{"role": "user", "content": "m"}]
+        P = type("TP", (type(pkg),), {"render_messages": staticmethod(lambda m, tools, th: "w1 w42 w43" if m == msgs else
+                                                                       " ".join(f"w{t}" for t in PROBES[sc.PROBE_PROMPTS.index(m[0]["content"]) % 2]))})()
+
+        def greedy(url, ids, n, pkg, n_probs=5, **pen):
+            pr = first_token_probs(list(ids), LLAMA, structural=isinstance(pkg, SPkg))
+            return {"completion_probabilities": [{"top_logprobs": [{"id": t, "logprob": float(np.log(q))} for t, q in pr.items()]}]}, [], []
+        old = sc.llama_greedy, sc.llama_completion
+        sc.llama_greedy, sc.llama_completion = greedy, lambda url, body, pkg=None, *a: fake_llama_probs(body, pkg)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                fails = sc.first_token_gates(type("A", (), {"llama": "x", "draws": 200})(), P, msgs, None, loom_first, True)
+        finally:
+            sc.llama_greedy, sc.llama_completion = old
+        return fails, out.getvalue()
+
+    def test_main_path(self):
+        """Text-first and header packages: a correct Loom passes all three first-token checks, one that gives no text token
+        (or takes another channel) on half its draws fails all three."""
+        def first(mutant, structural):
+            def f(messages, header, seed, presence_penalty=0.0, frequency_penalty=0.0, repeat_penalty=1.0):
+                i = 1 if messages[0]["content"] == "m" else sc.PROBE_PROMPTS.index(messages[0]["content"]) % 2
+                loom = Loom(mutant)
+                if structural:
+                    self.assertEqual(header, HEADER)
+                    return sc.first_text_id(SPkg(), loom.chat(i, seed, 1 + len(header), presence_penalty, frequency_penalty), header)
+                self.assertEqual(header, [])
+                return loom.ask_first(i, seed, presence_penalty, frequency_penalty)
+            return f
+        for pkg in (Pkg(), SPkg()):
+            structural = isinstance(pkg, SPkg)
+            with self.subTest(structural=structural):
+                fails, out = self.gates(pkg, first(None, structural))
+                self.assertEqual(fails, 0, out)
+                fails, out = self.gates(pkg, first("halfleave", structural))
+                self.assertEqual(fails, 4, out)   # the distribution, the penalized distribution, both probe settings
 
 
 @unittest.skipIf(sc is None, "sampling_check needs requests")
