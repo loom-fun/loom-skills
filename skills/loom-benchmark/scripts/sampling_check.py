@@ -40,6 +40,17 @@ PROMPT = "Pick a random fruit: apple, banana, cherry or grape. Answer with just 
 REPEAT_PROMPT = "Write the word apple twenty times, separated by spaces, and nothing else."
 PENALTY_WINDOW = 64   # llama.cpp's penalty_last_n default
 PENALTY_TOKENS = 48   # the presence / frequency comparison's completion length
+# ... when the reply opens in a reasoning channel (`penalty_tokens`): Muse-Glimmer 1.0 restates the prompt there first, so
+# llama.cpp's 48 tokens repeat "apple" 5 times and no setting is informative; at 128 every Glimmer 1.0 / 1.5 ladder setting
+# that matters is informative and discriminating (2 / 2 on 1.0, all three on 1.5), measured with llama.cpp b1414.
+PENALTY_TOKENS_REASONING = 128
+
+
+def penalty_tokens(P, thinking):
+    """The presence / frequency completion length: PENALTY_TOKENS, or PENALTY_TOKENS_REASONING when the reply starts in a
+    reasoning channel (chat starts_in_reasoning with thinking on: the request's selection, else the template default)."""
+    on = P.chat.get("thinking_default", True) if thinking is None else thinking
+    return PENALTY_TOKENS_REASONING if P.chat.get("starts_in_reasoning") and on else PENALTY_TOKENS
 
 
 def has_penalties(pkg, url, model_id):
@@ -94,10 +105,11 @@ def penalty_checks(a, P, ask, msgs, extra, thinking, greedy):
     checks.append((f"out-of-range penalties refused with HTTP 400 ({sum(refused)} of {len(refused)})", all(refused)))
     rmsgs = [{"role": "user", "content": REPEAT_PROMPT}]
     pen = dict(presence_penalty=1.5, frequency_penalty=0.5)
+    n = penalty_tokens(P, thinking)
 
     def ask_repeat(**kw):
         r = requests.post(a.url + "/v1/chat/completions", timeout=600,
-                          json={"model": P.model_id, "messages": rmsgs, "max_tokens": PENALTY_TOKENS, "temperature": 0, **extra, **kw}).json()
+                          json={"model": P.model_id, "messages": rmsgs, "max_tokens": n, "temperature": 0, **extra, **kw}).json()
         if "error" in r:
             raise SystemExit(f"Loom error: {r['error']}")
         ch = r["choices"][0]
@@ -120,7 +132,7 @@ def penalty_checks(a, P, ask, msgs, extra, thinking, greedy):
     if reference_identity(P.cfg) is not None:   # vLLM counts only generated tokens for presence / frequency: the shim refuses them
         print("SKIP penalties cut repetition as the reference's do: the vLLM reference has no llama.cpp presence / frequency penalties")
         return checks + fixed()
-    checks += penalty_reference(a, P, rids, ask_repeat, plain_repeat)
+    checks += penalty_reference(a, P, rids, ask_repeat, plain_repeat, n)
     return checks
 
 
@@ -180,13 +192,13 @@ def penalty_behavior(url, P, rids, ask_loom, plain_loom, settings, n, probs, ref
     return checks, informative, discriminating
 
 
-def penalty_reference(a, P, rids, ask_loom, plain_repeat):
+def penalty_reference(a, P, rids, ask_loom, plain_repeat, n=PENALTY_TOKENS):
     """presence / frequency against llama.cpp -> checks: `penalty_behavior` at each PENALTY_LADDER setting; at least one setting
     informative and one discriminating (otherwise the check cannot tell a working penalty from a dropped or a doubled one: a
     failure); Loom's penalized greedy text reproduces at each setting (a penalty history that leaks from one request into
     the next changes it)."""
     settings = [dict(presence_penalty=p, frequency_penalty=f) for p, f in PENALTY_LADDER]
-    out = penalty_behavior(a.llama, P, rids, ask_loom, plain_repeat, settings, PENALTY_TOKENS, 20)
+    out = penalty_behavior(a.llama, P, rids, ask_loom, plain_repeat, settings, n, 20)
     if out is None:   # deferred (LLAMA_DEFER): the re-run compares from the cache
         print("SKIP penalties cut repetition: llama.cpp's answer is pending")
         return []
@@ -233,6 +245,111 @@ def first_token_body(ids, **pen):
                 **pen)
 
 
+HEADER_P = 0.99   # llama.cpp's probability of a declared header's first token for it to count as structural
+
+
+def declared_header(P):
+    """The text a format that always reasons (chat thinking "always") generates before its reasoning's first text token,
+    which the reply's parse strips: its reasoning opener (chat think_open) less the part the generation prompt already
+    holds. Muse-Glimmer: " to=self<|message|>" (think_open = generation prompt + it); gpt-oss: "<|channel|>analysis<|message|>".
+    "" for every other format, and where the generation prompt already ends with the opener ("<think>")."""
+    c = P.chat
+    gp, opener = c.get("generation_prompt") or "", c.get("think_open") or ""
+    if c.get("thinking") != "always" or not opener or gp.endswith(opener):
+        return ""
+    return opener[len(gp):] if gp and opener.startswith(gp) else opener
+
+
+def reply_headers(a, P, prompts):
+    """The structural header after each rendered prompt -> [header ids] (one list per prompt), or None while llama.cpp's
+    answer is pending. A header is used only when the package declares it (`declared_header`) and llama.cpp confirms it
+    on that prompt: each header token is llama.cpp's top next token after the prompt and the header so far, the first at
+    p >= HEADER_P. Otherwise [] (the reply's first generated token must be a text token, or the first-token checks fail).
+    The first-token checks then compare the token after the header: llama.cpp is given prompt + header, Loom generates
+    the header itself (both engines' penalty windows hold the same tokens: llama.cpp feeds the prompt to its penalty
+    sampler)."""
+    text = declared_header(P)
+    if not text:
+        return [[] for _ in prompts]
+    h = P.ids(text)
+    answers = [[llama_completion(a.llama, first_token_body(list(ids) + h[:k]), P) for k in range(len(h))] for ids in prompts]
+    if any(r.get("_pending") for row in answers for r in row):
+        return None
+    out = []
+    for i, row in enumerate(answers):
+        ok = bool(h)
+        for k, r in enumerate(row):
+            cp = r.get("completion_probabilities") or []
+            top = max(cp[0]["top_probs"], key=lambda t: t["prob"]) if cp and cp[0].get("top_probs") else None
+            if top is None or top["id"] != h[k] or (k == 0 and top["prob"] < HEADER_P):
+                ok = False
+                print(f"note: the declared reply header {text!r} is not llama.cpp's continuation of prompt {i} at its token {k} "
+                      f"(top {top}): its first generated token must be text")
+                break
+        out.append(h if ok else [])
+    return out
+
+
+def header_leave(a, P, ids, header, **pen):
+    """llama.cpp's probability that a reply to prompt `ids` leaves the header path (another channel) under penalties `pen`:
+    1 - the product of each header token's probability after the prompt and the header so far (post-sampling, temperature
+    1). 0 without a header; None while llama.cpp's answer is pending."""
+    if not header:
+        return 0.0
+    q = 1.0
+    for k in range(len(header)):
+        r = llama_completion(a.llama, first_token_body(list(ids) + list(header[:k]), **pen), P)
+        if r.get("_pending"):
+            return None
+        cp = r.get("completion_probabilities") or []
+        q *= next((t["prob"] for t in (cp[0]["top_probs"] if cp else []) if t["id"] == header[k]), 0.0)
+    return 1.0 - q
+
+
+LEAVE = -1   # a Loom draw with no text token (after a header: a reply in another channel)
+
+
+def first_token_check(name, first, draws, seed0, ref, q, **pen):
+    """Loom's first generated text token at temperature 1 vs llama.cpp's probabilities -> (ok, report). `first(seed, **pen)`
+    -> token id or None (no text token: LEAVE); `ref`: llama.cpp's probabilities of the token (after the header, conditioned
+    on it); `q`: llama.cpp's probability of leaving the header path (0 without one). The two distributions are compared
+    whole, LEAVE included (total variation within `tv_bound`): a Loom with no text token, or one that leaves the header path
+    more or less often than llama.cpp, fails. No text token in the first five draws fails at once when llama.cpp leaves
+    under half the time."""
+    got = collections.Counter()
+    n = 0
+    for k in range(draws):
+        t = first(seed0 + k, **pen)
+        got[LEAVE if t is None else t] += 1
+        n += 1
+        if n == 5 and got[LEAVE] == n and q < 0.5:
+            return False, f"{name}: no text token in the first {n} Loom draws (llama.cpp leaves the header path at {q:.3f})"
+    want = {t: v * (1 - q) for t, v in ref.items()}
+    want[LEAVE] = want.get(LEAVE, 0.0) + q
+    tv = total_variation(want, {t: c / n for t, c in got.items()})
+    bound = tv_bound(want, n)
+    top = sorted(set(want) | set(got), key=lambda t: -want.get(t, 0))[:5]
+    return tv <= bound, (f"{name}: total variation {tv:.3f} (bound {bound:.3f}, {n} draws, {got[LEAVE]} with no text token vs "
+                         f"llama.cpp {q:.3f}); " + ", ".join(f"{t} llama {want.get(t, 0):.2f} loom {got[t] / n:.2f}" for t in top))
+
+
+def leave_ok(k, n, q):
+    """Loom's count k of draws with no text token (out of n) within 3 binomial standard errors of llama.cpp's rate q (at
+    least the error of one draw in n)."""
+    return abs(k / n - q) <= 3 * math.sqrt(max(q * (1 - q), 1 / n) / n)
+
+
+def first_text_id(P, message, header):
+    """Loom's first generated text token in a chat reply of len(header) + 1 tokens -> id, or None. After a header, the
+    reasoning channel's first token: a reply that left for another channel (Muse-Glimmer's " to=user") is no draw, as
+    llama.cpp's distribution, given the header, is conditioned on that channel."""
+    text = message.get("reasoning_content") or ""
+    if not header:
+        text += message.get("content") or ""
+    ids = P.ids(text)
+    return ids[0] if ids else None
+
+
 def tv_bound(probs, n):
     """Sampling noise alone gives a total variation of about sqrt(k / n) (k: tokens above 1 %); 1.5x that plus a margin."""
     return 3 * math.sqrt(max(2, len([q for q in probs.values() if q > 0.01])) / n) / 2 + 0.05
@@ -271,7 +388,7 @@ def probe_usable(m0, shift, draws, z=3.0):
     return shift > max(clear(m0), clear(m2))
 
 
-def penalty_probe(a, P, probes, ask_first, draws):
+def penalty_probe(a, P, probes, ask_first, draws, leave=None):
     """Presence and frequency each shift the first-token distribution as llama.cpp's do -> checks, or None while llama.cpp's
     answer is pending. Presence is a constant of at most 2 nats, which moves a repetitive completion only where its margin
     is under 2 nats, so this probe uses prompts whose likely first answer token is in the penalty window (`probes`:
@@ -283,14 +400,14 @@ def penalty_probe(a, P, probes, ask_first, draws):
     be within the bar of llama.cpp's: 3 standard errors of Loom's estimate plus PROBE_MARGIN. The unpenalized and
     penalized draws use the same seeds; the bar treats them as independent. They are typically positively correlated, so
     the bar overstates the noise of the difference: fewer false failures of a correct engine, a little less power. No
-    usable probe: a failure (the check cannot tell a working penalty from none). A chat format whose first generated
-    token is always a structural channel header (Glimmer's " to", gpt-oss's "<|channel|>": thinking "always", no request
-    starts in the answer) has no first answer token to probe on either engine: the probe SKIPs (an empty list), as the
-    gate's unpenalized and penalized first-token distributions do, when no Loom draw of the first probe yields a text
-    token. The penalty repetition checks still cover presence and frequency there."""
+    usable probe, or no Loom draw with a text token: a failure (the check cannot tell a working penalty from none). A
+    reasoning-first format's probes end in their structural header (`reply_headers`); `leave(i, **setting)`: llama.cpp's
+    probability of leaving it (`header_leave`), and Loom's draws with no text token must match it (`leave_ok`) in each
+    arm. Without `leave`, 0 (every draw must yield a text token, within one draw's error)."""
     bodies = [[first_token_body(ids)] + [first_token_body(ids, **s) for s in PROBE_SETTINGS] for ids in probes]
     answers = [[llama_completion(a.llama, b, P) for b in row] for row in bodies]   # all requests before any answer is read
-    if any(r.get("_pending") for row in answers for r in row):
+    qs = [[leave(i, **s) if leave else 0.0 for s in ({},) + PROBE_SETTINGS] for i in range(len(probes))]
+    if any(r.get("_pending") for row in answers for r in row) or any(q is None for row in qs for q in row):
         return None
 
     def probs(r):
@@ -301,15 +418,11 @@ def penalty_probe(a, P, probes, ask_first, draws):
         window = set(list(probes[i])[-PENALTY_WINDOW:])
         return sum(q for t, q in dist.items() if t in window)
 
-    if all(ask_first(0, 7000 + k) is None for k in range(5)):
-        print("SKIP penalty first-token probe: the first generated token is a structural channel header (not in the text; "
-              "no request starts in the answer)")
-        return []
     se = logit_se
     tables = [[probs(r) for r in row] for row in answers]
     checks, unpen = [], {}
 
-    def draw(i, **pen):   # Loom's share of window tokens among its first tokens on probe i (smoothed), and the draw count
+    def draw(i, **pen):   # Loom's share of window tokens among its text first tokens on probe i (smoothed), their count
         got = [t for t in (ask_first(i, 7000 + k, **pen) for k in range(draws)) if t is not None]
         window = set(list(probes[i])[-PENALTY_WINDOW:])
         return (sum(t in window for t in got) + 0.5) / (len(got) + 1), len(got)
@@ -330,8 +443,10 @@ def penalty_probe(a, P, probes, ask_first, draws):
         if pick not in unpen:
             unpen[pick] = draw(pick)
         (l0, n0), (l1, n1) = unpen[pick], draw(pick, **s)
-        if not (n0 and n1):
-            print(f"SKIP penalty first-token probe at {label}: no draw produced a text token")
+        q0, q1 = qs[pick][0], qs[pick][j + 1]
+        if not (n0 and n1) or not (leave_ok(draws - n0, draws, q0) and leave_ok(draws - n1, draws, q1)):
+            checks.append((f"penalty first-token probe at {label}: Loom draws with no text token {draws - n0} unpenalized, "
+                           f"{draws - n1} penalized of {draws} each (llama.cpp leaves the header path at {q0:.3f} / {q1:.3f})", False))
             continue
         shift, bar = logit(l0) - logit(l1), 3 * math.hypot(se(l0, n0), se(l1, n1)) + PROBE_MARGIN
         checks.append((f"penalty first-token probe at {label}: shift {shift:.2f} vs llama.cpp {ref:.2f} nats (bar {bar:.2f}; the "
@@ -340,41 +455,67 @@ def penalty_probe(a, P, probes, ask_first, draws):
     return checks
 
 
-def penalized_first_token(a, P, ask, msgs, thinking):
-    """The first-token distribution under presence + repeat penalties vs llama.cpp's post-sampling probabilities -> fails."""
+def penalized_first_token(a, P, first, ids0, header=()):
+    """The first-token distribution under presence + repeat penalties vs llama.cpp's post-sampling probabilities -> fails.
+    `first(seed, **penalties)` -> Loom's first generated text token or None; `ids0`: the prompt ids, `header`: the reply
+    header after them (`reply_headers`); compared by `first_token_check`."""
     # Penalized first-token distribution: the prompt is the window (llama.cpp feeds the prompt to its penalty sampler).
     pdraw = dict(presence_penalty=1.5, repeat_penalty=1.3)
-    pfirst = collections.Counter()
-    for s in range(a.draws):
-        t1 = P.ids(ask(max_tokens=1, temperature=1.0, top_p=1.0, top_k=0, seed=5000 + s, **pdraw))
-        if t1:
-            pfirst[t1[0]] += 1
-    if pfirst:
-        ids0 = P.ids(P.render_messages(msgs, None, thinking))
-        body = dict(prompt=ids0, n_predict=1, n_probs=20, temperature=1.0, top_k=0, top_p=1.0, min_p=0.0, frequency_penalty=0.0,
-                    post_sampling_probs=True, cache_prompt=False, return_tokens=True, **pdraw)
-        if reference_identity(P.cfg) is not None:
-            print("SKIP penalized first-token distribution: the vLLM reference is greedy only")
-            return 0
-        r = llama_completion(a.llama, body, P)
-        cp = r.get("completion_probabilities") or []
-        if r.get("_pending"):   # deferred (LLAMA_DEFER): the re-run reads it from the cache
-            print("SKIP penalized first-token distribution: llama.cpp's answer is pending")
-            return 0
-        if not cp:
-            print(f"FAIL penalized first-token distribution: llama.cpp returned no probabilities ({r.get('error', '')})")
-            return 1
-        pprobs = {t["id"]: t["prob"] for t in cp[0]["top_probs"]}
-        n = sum(pfirst.values())
-        support = set(pprobs) | set(pfirst)
-        tv = 0.5 * sum(abs(pprobs.get(t, 0.0) - pfirst[t] / n) for t in support)
-        bound = 3 * math.sqrt(max(2, len([q for q in pprobs.values() if q > 0.01])) / n) / 2 + 0.05
-        ok = tv <= bound
-        print(("OK  " if ok else "FAIL"), f"penalized first-token distribution (presence 1.5, repeat 1.3): total variation {tv:.3f} "
-              f"(bound {bound:.3f})")
-        return 0 if ok else 1
-    print("SKIP penalized first-token distribution: no draw produced a text token (a structural first token)")
-    return 0
+    if reference_identity(P.cfg) is not None:
+        print("SKIP penalized first-token distribution: the vLLM reference is greedy only")
+        return 0
+    body = dict(prompt=list(ids0) + list(header), n_predict=1, n_probs=20, temperature=1.0, top_k=0, top_p=1.0, min_p=0.0,
+                frequency_penalty=0.0, post_sampling_probs=True, cache_prompt=False, return_tokens=True, **pdraw)
+    r = llama_completion(a.llama, body, P)
+    q = header_leave(a, P, ids0, header, **pdraw)
+    if r.get("_pending") or q is None:   # deferred (LLAMA_DEFER): the re-run reads it from the cache
+        print("SKIP penalized first-token distribution: llama.cpp's answer is pending")
+        return 0
+    cp = r.get("completion_probabilities") or []
+    if not cp:
+        print(f"FAIL penalized first-token distribution: llama.cpp returned no probabilities ({r.get('error', '')})")
+        return 1
+    ok, report = first_token_check("penalized first-token distribution (presence 1.5, repeat 1.3)", first, a.draws, 5000,
+                                   {t["id"]: t["prob"] for t in cp[0]["top_probs"]}, q, **pdraw)
+    print(("OK  " if ok else "FAIL"), report)
+    return 0 if ok else 1
+
+
+def first_token_gates(a, P, msgs, thinking, first, penalties, g0=None):
+    """The first-token checks (distribution, penalized distribution, penalty probe) -> failures. `first(messages, header,
+    seed, **penalties)` -> Loom's first generated text token or None; g0: llama.cpp's cached greedy answer on `msgs`."""
+    fails = 0
+    probes = [[{"role": "user", "content": t}] for t in PROBE_PROMPTS]
+    ids0 = P.ids(P.render_messages(msgs, None, thinking))
+    pids = [P.ids(P.render_messages(m, None, thinking)) for m in probes]
+    heads = reply_headers(a, P, [ids0] + pids)   # a format that always reasons: the token after its structural header
+    if heads is None:
+        print("SKIP first-token checks: llama.cpp's answer is pending")
+        return fails
+    h0, heads = heads[0], heads[1:]
+    if h0:
+        print(f"note: the first-token checks compare the token after the reply header {P.tok.decode(h0)!r} (llama.cpp "
+              f"is given it in the prompt, Loom generates it)")
+    if penalties:
+        fails += penalized_first_token(a, P, lambda seed, **pen: first(msgs, h0, seed, **pen), ids0, h0)
+    if penalties and reference_identity(P.cfg) is None:
+        out = penalty_probe(a, P, [ids + h for ids, h in zip(pids, heads)],
+                            lambda i, seed, **pen: first(probes[i], heads[i], seed, **pen), PROBE_DRAWS,
+                            lambda i, **pen: header_leave(a, P, pids[i], heads[i], **pen))
+        if out is None:
+            print("SKIP penalty first-token probe: llama.cpp's answer is pending")
+        for name, ok in out or []:
+            fails += not ok
+            print(("OK  " if ok else "FAIL"), name)
+    g = g0 if g0 is not None and not h0 else llama_greedy(a.llama, ids0 + h0, 1, P, n_probs=20)[0]
+    q0 = header_leave(a, P, ids0, h0)
+    if g.get("_pending") or q0 is None:
+        print("SKIP first-token distribution: llama.cpp's answer is pending")
+        return fails
+    ok, report = first_token_check("first-token distribution", lambda seed: first(msgs, h0, seed), a.draws, 1000,
+                                   {t["id"]: math.exp(t["logprob"]) for t in g["completion_probabilities"][0]["top_logprobs"]}, q0)
+    print(("OK  " if ok else "FAIL"), report)
+    return fails + (not ok)
 
 
 def main():
@@ -389,13 +530,20 @@ def main():
     extra = {"chat_template_kwargs": {"enable_thinking": False}} if thinking is False else {}
     msgs = [{"role": "user", "content": PROMPT}]
 
-    def ask(max_tokens=16, **kw):
+    def reply(messages, **kw):
         r = requests.post(a.url + "/v1/chat/completions", timeout=600,
-                          json={"model": P.model_id, "messages": msgs, "max_tokens": max_tokens, **extra, **kw}).json()
+                          json={"model": P.model_id, "messages": messages, **extra, **kw}).json()
         if "error" in r:
             raise SystemExit(f"Loom error: {r['error']}")
-        m = r["choices"][0]["message"]
+        return r["choices"][0]["message"]
+
+    def ask(max_tokens=16, **kw):
+        m = reply(msgs, max_tokens=max_tokens, **kw)
         return (m.get("reasoning_content") or "") + (m.get("content") or "")
+
+    def first(messages, header, seed, **pen):   # Loom's first generated text token at temperature 1, truncation off
+        m = reply(messages, max_tokens=1 + len(header), temperature=1.0, top_p=1.0, top_k=0, seed=seed, **pen)
+        return first_text_id(P, m, header)
 
     fails = 0
     default_t = default_temperature(a.pkg)
@@ -433,48 +581,7 @@ def main():
         fails += not ok
         print(("OK  " if ok else "FAIL"), name)
     if a.llama and a.draws > 0:
-        if penalties:
-            fails += penalized_first_token(a, P, ask, msgs, thinking)
-        if penalties and reference_identity(P.cfg) is None:
-            probes = [[{"role": "user", "content": t}] for t in PROBE_PROMPTS]
-
-            def ask_first(i, seed, **pen):
-                r = requests.post(a.url + "/v1/chat/completions", timeout=600,
-                                  json={"model": P.model_id, "messages": probes[i], "max_tokens": 1, "temperature": 1.0,
-                                        "top_p": 1.0, "top_k": 0, "seed": seed, **extra, **pen}).json()
-                if "error" in r:
-                    raise SystemExit(f"Loom error: {r['error']}")
-                m = r["choices"][0]["message"]
-                ids = P.ids((m.get("reasoning_content") or "") + (m.get("content") or ""))
-                return ids[0] if ids else None
-            out = penalty_probe(a, P, [P.ids(P.render_messages(m, None, thinking)) for m in probes], ask_first, PROBE_DRAWS)
-            if out is None:
-                print("SKIP penalty first-token probe: llama.cpp's answer is pending")
-            for name, ok in out or []:
-                fails += not ok
-                print(("OK  " if ok else "FAIL"), name)
-        first = collections.Counter()
-        for s in range(a.draws):
-            t1 = P.ids(ask(max_tokens=1, temperature=1.0, top_p=1.0, top_k=0, seed=1000 + s))
-            if not t1:   # the first token is structural (a channel header stripped from the text)
-                if s >= 4:
-                    break
-                continue
-            first[t1[0]] += 1
-        if not first:
-            print("SKIP first-token distribution: the first generated token is a structural channel header (not in the text)")
-            sys.exit(1 if fails else 0)
-        g = g0 if top_p1 is not None else llama_greedy(a.llama, P.ids(P.render_messages(msgs, None, thinking)), 1, P, n_probs=20)[0]
-        probs = {t["id"]: math.exp(t["logprob"]) for t in g["completion_probabilities"][0]["top_logprobs"]}
-        support = set(probs) | set(first)
-        tv = 0.5 * sum(abs(probs.get(t, 0.0) - first[t] / a.draws) for t in support)
-        # Sampling noise alone gives TV ~ sqrt(k / N); allow 3x that plus a small numerical margin.
-        bound = 3 * math.sqrt(max(2, len([p for p in probs.values() if p > 0.01])) / a.draws) / 2 + 0.05
-        ok = tv <= bound
-        fails += not ok
-        top = sorted(support, key=lambda t: -probs.get(t, 0))[:5]
-        print(("OK  " if ok else "FAIL"), f"first-token distribution: total variation {tv:.3f} (bound {bound:.3f}); "
-              + ", ".join(f"{P.tok.id_to_token(t)!r} llama {probs.get(t, 0):.2f} loom {first[t] / a.draws:.2f}" for t in top))
+        fails += first_token_gates(a, P, msgs, thinking, first, penalties, g0 if top_p1 is not None else None)
     sys.exit(1 if fails else 0)
 
 
