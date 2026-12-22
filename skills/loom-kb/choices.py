@@ -1239,6 +1239,10 @@ CHOICE("draft.propose.tree", "bool", False, "SPEC_TREE", enc=("1", "0"), rows=RO
            "recurrent layers.")
 CHOICE("draft.propose.tree.top", "int", 4, "SPEC_TREE_TOP", rows=ROWS_DECODE, kernels=["g_dfl_tree"],
        doc="With draft.propose.tree: the candidates queued per expanded node.")
+CHOICE("draft.propose.max_spans", "int", 32, "SPEC_PROPOSE_SPANS", kernels=[], rows=ROWS_STREAMS, generator_defaults=("0",),
+       doc="Largest proposal cohort in spans, a power of two (draft/build_draft.py propose_spans): a proposal stage's scratch holds one "
+           "full-vocabulary logits row per draft. Drafting spans of one epoch never exceed the preset's rows; spans past the cap commit one "
+           "token without drafts (same output). Control glue only (prepare.loom).")
 CHOICE("draft.gate.max_sessions", "int", 0, "SPEC_MAX_SESSIONS", kernels=[], rows=ROWS_STREAMS, generator_defaults=("0",),
        doc="The preset's max_sessions (at most N sequences decode at once; at most the occupancy gate's GATE_SLOTS, 32) and "
            "pending_requests 2N (loom-serve's queue; its own default is 32, and a burst past it is refused with HTTP 503). The gate tables "
