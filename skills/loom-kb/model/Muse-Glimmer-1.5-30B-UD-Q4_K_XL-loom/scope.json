@@ -76,10 +76,11 @@
     "draft.propose.max_spans": 4,
     "draft.gate.max_sessions": 4,
     "draft.gate.occ_red_dflash": true,
+    "draft.gate.occ_pad": true,
     "decode.gemm.mid": true,
     "decode.head.mid": true
    },
-   "evidence": "Strix Halo at 2-4 streams: epochs of 9-32 rows on the mid-size GEMM (one weight read per epoch), three drafts per span at 2 and 4 streams (3 streams have no reduced shape and draft 7). Live card / one draft per span / this rule: 4 streams 55.5 / 72.7 / 80.3 tok/s (ABBA in one job, DevLab run 50946463823; one draft on the same kernels 75.2, ungated depth 7 68.1); 2 streams 29.1 / 40.8 / 54.8 and 3 streams 27.7 / 27.5 / 52.4 (card and one draft from run 50944213475), where ungated depth 7 reads 54.3 at 3 streams. 1-stream decode 35.8 -> 37.3 (the catch-up's projection). Kernel tests 100/100, consistency 3/3 and the dev spec gate pass (run 50946463823). Measured before the split-K chunk-edge fix."
+   "evidence": "Strix Halo at 2-4 streams: epochs of 9-32 rows on the mid-size GEMM (one weight read per epoch), three drafts per span; 3 streams take the 4-span reduced shape with one span empty (draft.gate.occ_pad). Against one draft per span on the int8 matvecs, ABBA in one job: 2 streams 42.0 -> 54.8 tok/s, 3 streams 29.1 -> 54.5, 4 streams 78.5 -> 84.2; decode 37.9 -> 37.7, decode at 32K context 38.1 -> 38.1, prefill 1K-32K a tie; kernel tests 109/109, consistency 3/3 and the dev spec gate pass (DevLab run 50968017614). The padded shape, trees on, ABBA: 3 streams 59.8 -> 67.5, 2 and 4 streams unchanged; consistency with 3 and with 4 requests and the dev spec gate pass (run 50974961137)."
   },
   {
    "when": {

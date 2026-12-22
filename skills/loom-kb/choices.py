@@ -1249,9 +1249,12 @@ CHOICE("draft.propose.max_spans", "int", 32, "SPEC_PROPOSE_SPANS", kernels=[], r
        doc="Largest proposal cohort in spans, a power of two (draft/build_draft.py propose_spans): a proposal stage's scratch holds one "
            "full-vocabulary logits row per draft. Drafting spans of one epoch never exceed the preset's rows; spans past the cap commit one "
            "token without drafts (same output). Control glue only (prepare.loom).")
+CHOICE("draft.gate.occ_pad", "bool", False, "SPEC_OCC_PAD", enc=("1", "0"), kernels=[], rows=ROWS_STREAMS,
+       doc="With draft.gate.occ_depth D: a stream count that is no power of two (3, 5-7, ...) takes the reduced shape of the next power of two, "
+           "with the extra spans empty, instead of the full draft depth (build_draft.py). Control glue only (control.loom).")
 CHOICE("draft.gate.max_sessions", "int", 0, "SPEC_MAX_SESSIONS", kernels=[], rows=ROWS_STREAMS, generator_defaults=("0",),
        doc="The preset's max_sessions (at most N sequences decode at once; at most the occupancy gate's GATE_SLOTS, 32) and "
-           "pending_requests 2N (loom-serve's queue; its own default is 32, and a burst past it is refused with HTTP 503). The gate tables "
+           "pending_requests max(32, 2N) (loom-serve's queue; a burst past it is refused with HTTP 503). The gate tables "
            "(draft/build_draft.py GATE_TABLE, GATE2_TABLE) have GATE_SLOTS slots: an epoch with that many live spans or more takes the "
            "ungated full-depth drafted shape. Card settings only (build_draft.card_execution), no program change. 0: neither key is written.")
 CHOICE("draft.propose.head", "str", "q4_0", "PROPOSE_HEAD", doc="q4_0: the proposals' head pass reads a load-time Q4_0 copy of the "
