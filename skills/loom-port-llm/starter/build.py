@@ -105,7 +105,12 @@ if a.draft == "dflash" and not a.drafter:
     sys.exit("--draft dflash needs the drafter GGUF (--drafter PATH or cfg.json drafter.gguf)")
 _tuned = cfg.get("drafter") or {}
 _depth = a.draft_depth or (_tuned.get("depth") if _tuned.get("kind") == a.draft else None) or 3   # draft/tune.py's choice
-DRAFT = {"kind": a.draft, "depth": max(1, min(7, _depth))} if a.draft != "none" else None
+# Never clamped: a depth the package cannot run fails the build. DFlash proposes up to its block (block_size - 1, checked below) and
+# hrx-loom 0.3 plans up to 15 drafts per span; the autoregressive and lookup drafters are generated for at most 7.
+_deepest = 15 if a.draft == "dflash" else 7
+if a.draft != "none" and not 1 <= _depth <= _deepest:
+    sys.exit(f"--draft-depth {_depth}: --draft {a.draft} supports 1 to {_deepest}")
+DRAFT = {"kind": a.draft, "depth": _depth} if a.draft != "none" else None
 # The model's generator choices (skills/loom-kb: registry defaults, scope.json rules, llm_config "choices"): resolved once, exported
 # as the environment gen_llm.py and its subprocesses read. A registered variable the caller set wins and marks the build dirty.
 import kb_choices  # noqa: E402
@@ -135,6 +140,12 @@ if DRAFT and DRAFT["kind"] == "dflash":
     # GEMM, whose rounding can flip near-ties (MoE routing amplifies them). draft/tune.py tries 3, 5 and 7.
     if not a.draft_depth and not (_tuned.get("kind") == "dflash" and _tuned.get("depth")):
         DRAFT["depth"] = min(3, _d["block_size"] - 1)
+    if DRAFT["depth"] > _d["block_size"] - 1:
+        sys.exit(f"--draft-depth {DRAFT['depth']}: this drafter's block holds {_d['block_size']} tokens, at most {_d['block_size'] - 1} drafts")
+if DRAFT and DRAFT["depth"] > 7:   # loom-serve 0.1 and 0.2 refuse draft_depth > 7
+    from kit_source import sdk_pin as _pin, sdk_tools as _tools  # noqa: E402
+    if not _tools().sdk_at_least(_pin(), (0, 3)):
+        sys.exit(f"--draft-depth {DRAFT['depth']}: hrx-loom {_pin()} serves at most 7 drafts (0.3 and later: 15)")
 # F16 K (or V) bytes per KV position: the widest layer kind (Gemma-4: kv_heads x head_dim_swa on sliding layers,
 # kv_heads_global x head_dim on global ones; gemma4-example gen_llm.py POS_BYTES)
 pos_bytes = 2 * max(cfg["kv_heads"] * (cfg.get("head_dim_swa") or cfg["head_dim"]),

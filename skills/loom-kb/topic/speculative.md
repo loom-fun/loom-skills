@@ -4,7 +4,9 @@
 
 - Using it (port.sh / build.py)
 - Drafters
-- How a step runs (native contract: hrx-loom 0.1.0 text service, `draft_depth` 1-7)
+- How a step runs (native contract: hrx-loom text service)
+- Tree drafts (DFlash-2)
+- Draft depth above 7, and adaptive depth (DFlash)
 - Recurrent layers other than gated delta-net (kits)
 - Target-specific details DFlash handles
 - Gates
@@ -32,7 +34,8 @@ Nothing to configure.
   builds trade that speed for decode's rounding); tune.py runs the equivalence check before it keeps a drafter and
   depth, so a depth that changes a request's output is never chosen.
 - Drafting works to the full context and with history reuse and checkpoints: the draft K/V shares the pool's pages.
-- Depth is a `model.json` setting (`execution.draft_depth`, 1-7); the method needs a rebuild.
+- Depth is a `model.json` setting (`execution.draft_depth`) up to the depth the package was built for (at least 7); the method, or a
+  deeper depth, needs a rebuild.
 - Small models (< ~2B) decoded faster without it where measured (per-layer fixed cost dominates the verify pass); `tune.py` measures and decides.
 
 ## Drafters
@@ -78,7 +81,7 @@ Two opt-in choices (set for the 1B F16 model by a facet/drafted rule; topic spec
 stage for an epoch whose spans all start past the context gate (never read again), and `decode.act_q8.per_program` wires
 int8 activations per command program, so an F16/BF16 trunk no longer quantizes activations only the drafter reads.
 
-## How a step runs (native contract: hrx-loom 0.1.0 text service, `draft_depth` 1-7)
+## How a step runs (native contract: hrx-loom text service)
 
 1. **propose** (`@llm_mtp_propose` / `@llm_dflash_propose` / `@llm_ngram_propose`): for every span loom-serve marks PROPOSE, the drafter
    writes `draft_depth` tokens into the verifier's input slots on device (no host round trip). One stage per
@@ -127,6 +130,42 @@ Files: `gen_draft.py` (verify, acceptance, GDN capture/replay, the generic repla
 (DFlash/DFlash2), `gen_assist.py` (Gemma-4 assistant), `gen_ngram.py` (prompt lookup), `prep_weights.py` (load-time weight
 preparation: Q8_0 drafter, Q4_0 proposal head), `build_draft.py` (prepare/storage/control patches; ports without
 a drafter are byte-identical to before), `find_drafter.py`, `tune.py`.
+
+## Tree drafts (DFlash-2)
+
+`draft.propose.tree` (`draft/gen_tree.py`): the 8-token span holds the most likely tree of the selector's 16 candidates per position, not the
+best chain. The last drafts of a chain are read only when every draft before them was right, while the right token at the first break is
+often the selector's second to fourth candidate.
+
+- Same verify cost as the chain (same rows), so the whole gain in tokens per step is a gain in speed. It depends on the text: large on prose and
+  code with many near-equal continuations, small on text the chain already predicts (2K documents, JSON).
+- Siblings share a position. Each node's K/V sits in the cache slot of its span index and it reads the keys of its own path only, in the order an
+  undrafted token reads them, so greedy and seeded sampled output equal the chain build's. After acceptance the path moves to the slots a chain would have used.
+- Chains instead of trees: positions past `decode.attn.segment.min_ctx` (the span attention reads consecutive slots), epochs over 32 tokens,
+  image input, penalties.
+- The selector's softmax needs no calibration: in a replay of recorded steps a table fitted to the same steps gained nothing over it.
+- Judge it over many prompts: one prompt's gain was twice the average.
+- Muse-Glimmer-1.5-30B: +9 % tokens per step on both GPUs (its model nodes).
+## Draft depth above 7, and adaptive depth (DFlash)
+
+- **Limits.** loom-serve plans at most 15 drafts per span on hrx-loom 0.3 (7 on 0.1 and 0.2) and a DFlash drafter proposes at most
+  `block_size - 1`. `build.py --draft-depth N` generates kernels and result records for N (`gen_draft.max_width`) and refuses a depth
+  outside these limits; MTP, assistant and n-gram drafters are generated for at most 7. The confirmation of a run's real depth is
+  `draft_proposed_tokens` per epoch (`ab_decode.py` prints it).
+- **Cost.** The packing shapes are powers of two: 8 to 15 drafts all verify 16 rows. The proposal stage's scratch is one full-vocabulary
+  logits row per draft, so cohorts are capped at 32 spans past depth 7 (`draft.propose.max_spans`); uncapped, a 202K vocabulary at
+  depth 15 did not fit an R9700 beside a 163840-token context.
+- **Adaptive depth** (`draft.depth.adaptive_low` 7 with `--draft-depth 15`, one stream): 7 drafts per step, 15 after two fully accepted
+  steps in a row, for as long as steps stay fully accepted. Only the number of drafts changes.
+- Muse-Glimmer-1.5-30B UD-Q4_K_XL, DFlash-2 (block 16), prompts as `perf.py`, int8 matvecs at every width:
+
+| | Step, 8 rows | Step, 16 rows | Essay tokens/step, depth 7 / 15 | Copied document, tok/s: 7 / 15 / adaptive |
+|---|---|---|---|---|
+| Strix Halo | 94 ms | 138 ms | 3.29 / 3.40 | 75.5 / 102.3 / 95.7 |
+| R9700 | 36.2 ms | 52.9 ms | 3.15 / 3.25 | 191 / - / 237 |
+
+  Fixed depth 15 loses 30 % on prose on both GPUs with these kernels. llama.cpp accepts as many drafts at n-max 15 as Loom at depth 15 on
+  the same text (Strix Halo: 210 of 1281 each).
 
 ## Recurrent layers other than gated delta-net (kits)
 

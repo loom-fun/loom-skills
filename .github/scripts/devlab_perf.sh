@@ -1106,7 +1106,7 @@ import json; r=json.loads(open('$out/${capture_kind}_${p1}_$sc.req.json').read()
     specranks)   # specranks:V: per-step packed records of a rank-probe build (spec_ranks.py), a drafting diagnostic
       serve_alone "$p1" || { res[$s]=ERROR; continue; }
       step "spec ranks $p1"; mkdir -p "$out/ranks_$p1"
-      ( cd "$B" && "$T" "$here/.github/scripts/spec_ranks.py" "$url" "$out/ranks_$p1" ) > "$out/ranks_$p1.log" 2>&1; tail -12 "$out/ranks_$p1.log"
+      ( cd "$B" && "$T" "$here/.github/scripts/spec_ranks.py" "$url" "$out/ranks_$p1" "${p2:-}" ) > "$out/ranks_$p1.log" 2>&1; tail -12 "$out/ranks_$p1.log"
       res[$s]="$(ls "$out/ranks_$p1"/*.logz 2>/dev/null | wc -l) prompts";;
     probe)   # probe:V: stall_probe.py (when does a prefill stall? TTFT + GPU clocks per request)
       serve_alone "$p1" || { res[$s]=ERROR; continue; }

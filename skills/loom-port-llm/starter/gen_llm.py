@@ -8647,7 +8647,7 @@ if __name__ == "__main__":
         # 1-token decode. SPEC_EXACT=1 keeps the 4-token matvec (decode's rounding) at every width instead.
         # ACT_Q8: the int8 matvec streams weights once per 16 tokens, so the GEMM takes over later (SPEC_MM_FROM).
         MTP_ONLY_Q8 = bool(MBLK_PREP or (PHEAD_ROWS and src_fmt(head_name) == "bf16")) and not TRUNK_Q8
-        mm_from = int(os.environ.get("SPEC_MM_FROM", "17" if USED_MVQ and not MTP_ONLY_Q8 else "5"))
+        mm_from = int(os.environ.get("SPEC_MM_FROM", ("9" if __import__("gen_gemm_mid").enabled() else "17") if USED_MVQ and not MTP_ONLY_Q8 else "5"))
         program = "\n".join(spec) if os.environ.get("SPEC_EXACT") == "1" else gen_draft.small_gemm("\n".join(spec), mm_from)
         # The drafter's catch-up (warm) program only feeds proposals, never the output, so it takes the GEMM from
         # DRAFT_MM_FROM tokens (4 drafting streams commit ~10 tokens per step: DFlash's 33280-wide fc on the f32 4-token
@@ -9130,6 +9130,11 @@ if __name__ == "__main__":
         assert gen_draft.enabled() and gen_draft.DRAFT.get("kind") == "dflash", "SPEC_TREE: DFlash2 drafts"
         text = gen_tree.rewrite(text, V, SEG_MIN if SEG_MIN > 0 else 1 << 18)
         print("tree drafts: top", gen_tree.TOP)
+    import gen_gemm_mid   # choice decode.gemm.mid (GEMM_MID): 16/32-row kernels for the 9-32 token epochs; after every pass that
+    # matches the prefill GEMM blocks (gemm_catn, gemm_order): it wraps their 64-row leaves
+    if gen_gemm_mid.enabled():
+        text, _nmid = gen_gemm_mid.fuse(text, H, V)
+        print("gemm_mid launches:", _nmid)
     from formats import lift_context_cap   # choice context.kernel_max: the position / context bounds above 262144 (default: unchanged)
     text = lift_context_cap(text)
     out =os.path.join(out_dir, "model.loom")
