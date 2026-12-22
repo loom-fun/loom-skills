@@ -178,5 +178,34 @@ os.remove(os.path.join(refd, "reference.json"))
 check("an uncalibrated reference (no reference.json) gives no verdict", verdict(card["d"], card["p"])[0]["verdict"], "FAIL")
 del os.environ["KL_VERDICT"]
 check("waiver: no verdict", kl_waiver(pkg, FIRST + 50, 0.0)[0], False)
+
+
+# BOS: llama-perplexity evaluates every chunk with the tokenizer's BOS at position 0, its file keeps the text's own token there
+def base_file(path, tokens, n_vocab):
+    n_chunk, n_ctx = tokens.shape
+    n_row, nv = n_ctx - 1 - n_ctx // 2, 2 * ((n_vocab + 1) // 2) + 4
+    rows = np.zeros((n_chunk * n_row, nv), np.uint16)
+    rows[:, :4] = np.array([16.0 / 65535, -16.0], np.float32).view(np.uint16)
+    rows[:, 4:4 + n_vocab] = rng.integers(1, 65536, (n_chunk * n_row, n_vocab))
+    with open(path, "wb") as f:
+        f.write(b"_logits_" + np.array([n_ctx, n_vocab, n_chunk], np.int32).tobytes() + tokens.astype(np.int32).tobytes() + rows.tobytes())
+
+
+tok = rng.integers(1, 40, (3, 16)).astype(np.int32)
+tok[0, 0] = 7   # the text starts with BOS (id 7); chunks 1 and 2 start with a word
+tok[1:, 0] = 9
+base = os.path.join(d, "base.bin")
+base_file(base, tok, 40)
+gguf_bos, kl_ref.gguf_bos = kl_ref.gguf_bos, lambda path: 7 if path == "bos.gguf" else None
+packed = {}
+for g in ("bos.gguf", "nobos.gguf"):
+    packed[g] = os.path.join(d, g + ".npz")
+    kl_ref.main(["pack", base, packed[g], "--k", "8", "--kind", "f32-cpu", "--gguf", g])
+t = np.load(packed["bos.gguf"])["tokens"]
+check("reference of a BOS model: BOS at position 0 of every chunk, the text elsewhere", (t[:, 0].tolist(), np.array_equal(t[:, 1:], tok[:, 1:])), ([7, 7, 7], True))
+check("reference of a model without BOS: the file's tokens", np.array_equal(np.load(packed["nobos.gguf"])["tokens"], tok), True)
+kl_ref.main(["cand-llama", packed["bos.gguf"], base, os.path.join(d, "lc.npz")])
+check("another llama.cpp run of the same text scores against it", len(np.load(os.path.join(d, "lc.npz"))["pos"]), 3 * 7)
+kl_ref.gguf_bos = gguf_bos
 print("all ok" if not bad else f"{bad} failed")
 sys.exit(1 if bad else 0)
