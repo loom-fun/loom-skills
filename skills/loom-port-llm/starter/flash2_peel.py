@@ -12,6 +12,38 @@ import re
 HEADER = re.compile(r"^(?P<ind> *)%m_final, %l_final, (?P<outs>[^=]*) = scf\.for %kt = \[%c0 to %key_tiles step %c1\]\((?P<args>.*)\) -> \((?P<types>.*)\) \{$")
 
 
+def peel_span_tiles(text):
+    """The peel for a kernel whose columns are the consecutive tokens of one span (role dsplit, span mode). Several tokens' last keys can lie
+    before the last tile, so the unmasked loop ends at the last tile whose keys the span's first token (%pos0) sees completely, and a second
+    loop runs the remaining one or two tiles with the masked path. A tile that a token sees in part must take the path it takes when the
+    token runs alone: with V unmasked and only its weights zero, the sum of the visible keys came out different in the last bit (Strix Halo:
+    6 of 7 span starts before every 32-key edge inside a chunk)."""
+    lines = text.split("\n")
+    hi = next(i for i, ln in enumerate(lines) if HEADER.match(ln))
+    m = HEADER.match(lines[hi])
+    ind = m.group("ind")
+    yi = next(i for i in range(hi + 1, len(lines)) if lines[i].lstrip().startswith("scf.yield %m_new, %l_new,"))
+    assert lines[yi + 1].strip() == "}", lines[yi + 1]
+    res = ["%m_final", "%l_final"] + [o.strip() for o in m.group("outs").split(",")]
+    args = m.group("args")
+    init = re.findall(r"(%\w+) = (%[\w.]+) : ", args)
+    assert len(init) == len(res), (init, res)
+    for (a, v), o in zip(init, res):   # the second loop continues from the first one's results
+        args = args.replace(f"{a} = {v} : ", f"{a} = {o}_hot : ", 1)
+    hot = [re.sub(r"^(\s*)(%need\d+) = .* : i1$", r"\1\2 = scalar.constant false : i1", ln) for ln in lines[hi + 1:yi]]
+    out = lines[:hi] + [f"""{ind}%kh_end = index.add %pos0, %c1 : index
+{ind}%kh_from = index.min %key_low, %kh_end : index
+{ind}%kh_diff = index.sub %kh_end, %kh_from : index
+{ind}%kh_seen = index.assume %kh_diff [range(%kh_diff, 0, 1048576)] : index
+{ind}%kh_full = index.div %kh_seen, %ckt : index
+{ind}%kh_last = index.sub %key_tiles, %c1 : index
+{ind}%kt_hot = index.min %kh_full, %kh_last : index""",
+                        ind + ", ".join(o + "_hot" for o in res) + f" = scf.for %kt = [%c0 to %kt_hot step %c1]({m.group('args')}) -> ({m.group('types')}) {{"]
+    out += hot + [lines[yi], lines[yi + 1]]
+    out += [ind + ", ".join(res) + f" = scf.for %kt = [%kt_hot to %key_tiles step %c1]({args}) -> ({m.group('types')}) {{"] + lines[hi + 1:]
+    return "\n".join(out)
+
+
 def peel_last_tile(text, hot_xform=None):
     lines = text.split("\n")
     hi = next((i for i, ln in enumerate(lines) if HEADER.match(ln)), None)

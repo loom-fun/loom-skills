@@ -1613,8 +1613,8 @@ def ds_case(li, sl=0, tree=False):
 # 3f. the same tokens give the same bits whatever the epoch groups them with (drafted == undrafted): a verification span
 # of depth + 1 tokens in one row (crossing a chunk edge) against the same tokens each alone in its own
 # row (every row's page table points at the same KV pages). Outputs compared exactly.
-def ds_exact_case(li, sl=0):
-    G_ = QH // KVH; n_sp = cfg["draft"]["depth"] + 1; p0 = attn_rules.DS_MIN + 1024 - n_sp // 2
+def ds_exact_case(li, sl=0, at=None):
+    G_ = QH // KVH; n_sp = cfg["draft"]["depth"] + 1; p0 = attn_rules.DS_MIN + 1024 - n_sp // 2 if at is None else at
     ctx = ((p0 + n_sp + 15) // 16) * 16 + 32; blocks = ctx // 16; R = n_sp + 1
     kv = (rng.standard_normal((ctx, 2, KVH, D)) * 0.5).astype(np.float16)
     q = rng.standard_normal((n_sp, QH, D)).astype(np.float32)
@@ -1626,7 +1626,7 @@ def ds_exact_case(li, sl=0):
         orig[r * 10 + 8] = 10 * R * 4
     orig[10 * R:] = np.arange(blocks)
     arena = np.zeros((2, ctx, KVH, D), np.float16); arena[0] = kv[:, 0]; arena[1] = kv[:, 1]
-    tag = f"ds_exact_{li}"
+    tag = f"ds_exact_{li}" if at is None else f"ds_exact_{li}_p{at}"
     for nn, a in [("q", q.reshape(n_sp, -1)), ("g", g.reshape(n_sp, -1)), ("ia", info_a), ("ib", info_b), ("orig", orig), ("arena", kv_arena(arena))]:
         save(f"{tag}_{nn}", a)
     print(f"{tag}: {n_sp} tokens at {p0}.., one span vs one row each")
@@ -1665,6 +1665,17 @@ if attn_rules.DSPLIT and cfg.get("draft") and cfg.get("attn_gate") and D in (64,
         if "%tr_start_v" in (_pkg_llm_text() or ""):
             ds_case([i for i in range(cfg["layers"]) if i not in set(cfg["sliding_layers"]) | set(cfg.get("recurrent_layers", []))][0], 0, True)
             ds_case(cfg["sliding_layers"][0], 1, True)
+    # every start of a span that crosses the threshold, a 32-key tile edge inside a chunk, or a chunk edge; below 8192, where ordinary replies
+    # run, also the power-of-two positions and the one where the split size doubles
+    _M, _C = attn_rules.DS_MIN, min(attn_rules.DS_CMIN, attn_rules.DS_SWA_C)
+    _edges = {_M, _M + 32, _M + 64, _M + _C, _M + _C + 96}
+    if _M < 8192:
+        _edges |= {2048, 2048 + _C, 4096, 8192, attn_rules.DS_CMIN * attn_rules.DS_SPLITS}
+    for _e in sorted(_edges):
+        for _d in range(1, cfg["draft"]["depth"] + 1):
+            ds_exact_case([i for i in range(cfg["layers"]) if i not in set(cfg.get("sliding_layers") or [])][0], 0, _e - _d)
+            if attn_rules.DS_SWA and cfg.get("sliding_layers"):
+                ds_exact_case(cfg["sliding_layers"][0], 1, _e - _d)
 # 4. gated delta-net chain on one 5-token span at position 3 that continues the reader slot
 if cfg.get("recurrent_layers"):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

@@ -963,8 +963,8 @@ if R4:
     from flash2_rdna4 import to_rdna4, twin_names
     text = to_rdna4(text)
 if os.environ.get("FLASH2_PEEL", "1") == "1" and not EDGE_ZERO and NF <= 8:   # the masked path only in the last key tile (flash2_peel.py)
-    from flash2_peel import peel_last_tile
-    text = peel_last_tile(text)
+    from flash2_peel import peel_last_tile, peel_span_tiles
+    text = peel_span_tiles(text) if DSPLIT and __import__("attn_rules").DS_HPW else peel_last_tile(text)
     # FLASH2_MID (choice prefill.attn.flash2_mid): a string of flash2_mid.py's options for the gfx11 whole-tile kernel
     if os.environ.get("FLASH2_MID", "") and not (R4 or ROLE) and TS == 1 and POW2 and KT == 32 and not CFG["kv_f32"]:
         from flash2_mid import hot
