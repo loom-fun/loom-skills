@@ -78,6 +78,9 @@
   | gate + up 6656 x 19968 | 250 / 372 / 486 -> 271 / 301 | 678 / 931 / 1850 -> 768 / 979 |
   | down 19968 x 6656 | 130 / 222 / 319 -> 144 / 159 | 362 / 565 / 1820 -> 429 / 611 |
 
+- **One launch per input** (`decode.gemm.mid_cat`): q, gate, k and v (32.6 MB) in one launch take 65 us at 16 rows against 82 as four on the R9700, 199
+  against 290 on Strix Halo (kbench): short launches pay their tail each time. On the R9700 a 16-column tile (more, shorter workgroups) also beats 32
+  columns at 16 rows: down 133 against 144 us, output 34 against 40; at Strix Halo's shapes it ties. R9700 at 4 streams: 241 -> 255 tok/s.
 - A 32-row tile that still stages its weights through LDS (8 waves of 16 x 16), same shapes, R9700: 355 and 237 us at 32 rows.
 - The epochs move from int8 to f16 activations: greedy text can take another near-tie than one-token decode does (consistency and spec gates pass).
 - With these kernels three drafts per span at 4 streams beat one draft and the full depth 7 on both GPUs: numbers in the two model nodes' scope.json.

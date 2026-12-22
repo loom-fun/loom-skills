@@ -139,7 +139,9 @@ often the selector's second to fourth candidate.
   code with many near-equal continuations, small on text the chain already predicts (2K documents, JSON).
 - Siblings share a position. Each node's K/V sits in the cache slot of its span index and it reads the keys of its own path only, in the order an
   undrafted token reads them, so greedy and seeded sampled output equal the chain build's. After acceptance the path moves to the slots a chain would have used.
-- Chains instead of trees: positions past `decode.attn.segment.min_ctx` (the span attention reads consecutive slots), epochs over 32 tokens,
+- Past `decode.attn.segment.min_ctx` trees need `draft.propose.tree.long` and the split-K attention on every layer. Its text is not exactly the
+  undrafted one: a tree's keys sit in other rows of the key tile, and the different rounding decides near-ties.
+- Chains instead of trees: positions past `decode.attn.segment.min_ctx` without that choice, spans crossing a key chunk's edge, epochs over 32 tokens,
   image input, penalties.
 - The selector's softmax needs no calibration: in a replay of recorded steps a table fitted to the same steps gained nothing over it.
 - Judge it over many prompts: one prompt's gain was twice the average.

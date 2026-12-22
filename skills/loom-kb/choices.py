@@ -525,6 +525,9 @@ CHOICE("prefill.gemm.m256_order", "str", "", "GEMM_M256_ORDER", kernels=["g_gemm
            "4096 chunk: s3 on the widths >= 2048 only +2..+4.5 % at 8k-32k over m256_swz 3; at the 2048 chunk a 1k loss.")
 CHOICE("prefill.gemm.m256_order_fmts", "str", "", "GEMM_M256_ORDER_FMTS", kernels=["g_gemm_*_m256*"], rows=ROWS_PREFILL, from_pr="qwen4-strix-epi",
        doc="Comma list of weight formats whose 256-row GEMM launches prefill.gemm.m256_order reorders ('' = every format).")
+CHOICE("prefill.gemm.r4_n", "bool", False, "GEMM_R4_N", kernels=["g_gemm_q4_k_store_m256*", "g_gemm_q4_k_swiglu_m256*"], rows=ROWS_PREFILL, from_pr="g15-r9gemm", devices=["rdna4"],
+       doc="gfx12 Q4_K 256-row GEMMs in the structure of gen_gemm_f16n instead of the gfx11 kernel's twin: K step 128, activation fragments straight from "
+           "global memory (35 KB of LDS per workgroup instead of 55), 16 waves with 8 accumulators each. Bit-exact with the twin (kbench suite gemm_r9n).")
 CHOICE("prefill.gemm.prune", "bool", False, "GEMM_PRUNE", kernels=["g_gemm_*"], rows=ROWS_PREFILL, from_pr="q38xl-port",
        doc="Drop g_gemm_* kernel definitions nothing launches (and their gfx12 twins) from llm.loom: kernels a program rewrite "
            "replaced (plain swiglu m256 under f16o). Keeps a library with many formats under hrx-loom's 16-bit encoding value ids "
@@ -1189,6 +1192,8 @@ CHOICE("draft.verify.mm_from", "int", None, "SPEC_MM_FROM", dynamic=True,
 CHOICE("decode.gemm.mid", "bool", False, "GEMM_MID", enc=("1", "0"), kernels=["g_mid_q4_k_*"], rows=ROWS_DECODE + ROWS_STREAMS,
        doc="Q4_K epochs of 9-32 tokens (several drafting streams, deep drafts, the drafter's catch-up) take a 16- or 32-row WMMA GEMM that reads the "
            "weights once (gen_gemm_mid.py) instead of the 16-token int8 matvec / the 64-row GEMM; draft.verify.mm_from then defaults to 9.")
+CHOICE("decode.gemm.mid_cat", "bool", False, "GEMM_MID_CAT", enc=("1", "0"), kernels=["g_mid_q4_k_store_cat*"], rows=ROWS_DECODE + ROWS_STREAMS,
+       doc="With decode.gemm.mid: consecutive Q4_K projections of the same activations (q, gate, k, v) run as one launch.")
 CHOICE("decode.head.mid", "bool", False, "HEAD_MID", enc=("1", "0"), kernels=["g_head_gather16", "g_head_part", "g_mid_q4_k_store_*"],
        rows=ROWS_DECODE + ROWS_STREAMS,
        doc="With decode.gemm.mid: the Q4_K output head of 9-32 spans takes the same GEMM (gen_head_mid.py) instead of the int8 head.")
@@ -1210,6 +1215,10 @@ CHOICE("draft.tune.pin", "str", None, "DRAFT_TUNE_PIN", kernels=[], rows=ROWS_DE
            "checks (exact, concurrency) only that candidate, built with that context gate, instead of ranking every method and depth on "
            "one sample per row. For a model whose candidates tie within the tuner's noise and whose config was settled by an ABBA A/B. "
            "None: the tuner chooses.")
+CHOICE("draft.gate.occ_min", "int", None, "SPEC_OCC_MIN", kernels=[], rows=ROWS_STREAMS, dynamic=True,
+       doc="The occupancy gate's threshold: an epoch of at least N speculative spans verifies reduced spans (draft.gate.occ_depth, else anchors only), "
+           "one with fewer spans the full draft depth; 0: never reduced. Default: the package's tuned drafter.occ_min (draft/tune.py), else 2. "
+           "Control glue only (prepare.loom, control.loom).")
 CHOICE("draft.gate.occ_depth", "int", 0, "SPEC_OCC_DEPTH", kernels=["g_dfl_prepare", "g_dfl_publish"], rows=ROWS_STREAMS,
        from_pr="minicpmv47-r2-decode",
        doc="With the occupancy gate: an epoch it would cut to the anchors verifies this many drafts per span instead (the packing shape "
@@ -1226,8 +1235,12 @@ CHOICE("draft.propose.tree", "bool", False, "SPEC_TREE", enc=("1", "0"), rows=RO
        doc="DFlash2 drafts the most likely TREE of the selector's candidates instead of its best chain (draft/gen_tree.py): the same number of drafted "
            "tokens, spent on the second to fourth candidates where the chain is likely to break. Each node is verified at its own position against "
            "its own path's keys, so the output is the undrafted one. Spans of 8 tokens at most; chains at positions past "
-           "decode.attn.segment.min_ctx, in epochs over 32 tokens, with image input and with penalties. Needs the DFlash2 selector and no "
+           "decode.attn.segment.min_ctx (unless draft.propose.tree.long), in epochs over 32 tokens, with image input and with penalties. Needs the DFlash2 selector and no "
            "recurrent layers.")
+CHOICE("draft.propose.tree.long", "bool", False, "SPEC_TREE_LONG", enc=("1", "0"), rows=["decode_32k"], kernels=["g_attention_dsplit", "g_dfl_prepare"],
+       doc="With draft.propose.tree and decode.attn.dsplit on the sliding layers too: trees past decode.attn.segment.min_ctx, except spans that cross it or a key "
+           "chunk's edge. The split-K tile groups the span by cache slot and masks each column's keys by its path. A tree token's keys sit in other rows "
+           "of the tile than an undrafted token's, so its sums can round differently: greedy text leaves the undrafted one at near-ties.")
 CHOICE("draft.propose.tree.top", "int", 4, "SPEC_TREE_TOP", rows=ROWS_DECODE, kernels=["g_dfl_tree"],
        doc="With draft.propose.tree: the candidates queued per expanded node.")
 CHOICE("draft.gate.max_sessions", "int", 0, "SPEC_MAX_SESSIONS", kernels=[], rows=ROWS_STREAMS, generator_defaults=("0",),
@@ -1652,7 +1665,7 @@ NOT("kernel-test selection (which cases make_kernel_tests.py writes), not a mode
     "DEVICE_ARCH", "VISION_TEST_RDNA4", "VISION_TEST_EMIT")
 NOT("draft/tune.py harness or its recorded result (the tuned drafting config is llm_config drafter.*, the optimizer's choice)",
     "TUNE_BASELINE", "TUNE_CTX_MAX", "TUNE_KIND", "TUNE_LONG", "TUNE_NGRAM", "TUNE_PRIOR", "TUNE_REQUIRE_DRAFT", "TUNE_UNGATED",
-    "SPEC_OCC_MIN", "SPEC_CTX_MAX", "MEMORY_GIB")
+    "SPEC_CTX_MAX", "MEMORY_GIB")
 NOT("build input with a command-line twin: the drafting config of a package is llm_config drafter.* and the stamped draft block",
     "DRAFT", "DRAFTER", "DRAFT_DEPTH", "SPEC", "DRAFTER_REQUANT")
 NOT("machine memory facts used to size context and pool in model.json (build.py memory_cap), not a model choice",
