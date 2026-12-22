@@ -132,7 +132,8 @@ closes the connection (no long prefill, no generation).
   limits: `kb.py route --topic benchmark`.
 - **Speculative-decoding gate `spec`** (packages that draft; `spec_check.py`): the package must produce exactly
   what the same package produces with `draft_depth 0` (`PKG/model_target.json`, same compiled program): greedy
-  and seeded-sampling chat, a 1k-token prompt, a tool call, a reasoning answer. Any difference fails (drafting
+  and seeded-sampling chat, a 1k-token prompt, a tool call, a reasoning answer; at level full also seven 400-token replies to 16K and 32K
+  documents (`SPEC_LONG=1` adds them at another level). An invalid character in a drafted reply fails outright. Any difference fails (drafting
   is lossless by construction: a difference is a verification, acceptance or state-replay bug). The log also
   prints the acceptance rate. The agent gate runs with drafting on, so it covers multi-turn reuse with speculation.
 - **Vision gate** (packages with image input, every level; `dev` sends 2 of them): `vision_golden.py` sends six built-in images
