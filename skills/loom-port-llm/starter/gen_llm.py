@@ -9227,7 +9227,10 @@ if __name__ == "__main__":
     if gen_gemm_mid.enabled():
         text, _nmid = gen_gemm_mid.fuse(text, H, V)
         print("gemm_mid launches:", _nmid)
-    import gen_overlap   # choice decode.overlap_kv (OVERLAP_KV)
+    import gen_overlap   # choices decode.attn.exact_grid (ATTN_EXACT_GRID), decode.overlap_kv (OVERLAP_KV)
+    text, _neg = gen_overlap.exact_grid(text)
+    if _neg:
+        print("attention launches on exact grids:", _neg)
     text, _nok = gen_overlap.overlap_kv(text)
     if _nok:
         print("overlapped k + v launches:", _nok)

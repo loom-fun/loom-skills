@@ -252,6 +252,9 @@ CHOICE("decode.attn.segment.min_ctx", "int", 8192, "SEG_MIN", rows=["decode_32k"
        doc="Visible keys from which the segment path applies.")
 CHOICE("decode.attn.segment.max_tokens", "int", None, "SEG_TS_MAX", rows=["decode_32k"], kernels=["g_attention_split"], dynamic=True,
        doc="Longest segment (tokens read together); unset: 3 at head_dim 128, else 64.")
+CHOICE("decode.attn.exact_grid", "bool", False, "ATTN_EXACT_GRID", rows=ROWS_DECODE + ROWS_STREAMS, kernels=["g_attention_split", "g_attention_dsplit", "g_attention_grid"],
+       doc="Packages with decode.attn.dsplit: both decode attention kernels run on the grid the epoch needs, written once per epoch by "
+       "g_attention_grid (indirect launches), instead of tokens x KV heads x 64 workgroups that mostly leave at once. Same output.")
 CHOICE("decode.overlap_kv", "bool", False, "OVERLAP_KV", rows=ROWS_DECODE + ROWS_STREAMS, kernels=[],
        doc="A layer's k + v matvec runs beside its q + gate matvec (command.concurrent) instead of after it. Same output.")
 CHOICE("decode.attn.dsplit", "bool", False, "ATTN_DSPLIT", rows=["decode_32k"], kernels=["g_attention_split", "g_attention_combine", "g_attention_dsplit"],
@@ -1239,7 +1242,7 @@ CHOICE("draft.propose.tree", "bool", False, "SPEC_TREE", enc=("1", "0"), rows=RO
        kernels=["g_dfl_tree", "g_tree_info", "g_tree_commit", "g_attention_split", "g_qk_rope_store", "g_spec_rows", "g_spec_accept", "g_dfl_prepare"],
        doc="DFlash2 drafts the most likely TREE of the selector's candidates instead of its best chain (draft/gen_tree.py): the same number of drafted "
            "tokens, spent on the second to fourth candidates where the chain is likely to break. Each node is verified at its own position against "
-           "its own path's keys, so the output is the undrafted one. Spans of 8 tokens at most; chains at positions past "
+           "its own path's keys, so the output is the undrafted one. Trees have 8-token spans (longer ones are chains); chains too at positions past "
            "decode.attn.segment.min_ctx (unless draft.propose.tree.long), in epochs over 32 tokens, with image input and with penalties. Needs the DFlash2 selector and no "
            "recurrent layers.")
 CHOICE("draft.propose.tree.long", "bool", False, "SPEC_TREE_LONG", enc=("1", "0"), rows=["decode_32k"], kernels=["g_attention_dsplit", "g_dfl_prepare"],
@@ -1248,6 +1251,17 @@ CHOICE("draft.propose.tree.long", "bool", False, "SPEC_TREE_LONG", enc=("1", "0"
            "of the tile than an undrafted token's, so its sums can round differently: greedy text leaves the undrafted one at near-ties.")
 CHOICE("draft.propose.tree.top", "int", 4, "SPEC_TREE_TOP", rows=ROWS_DECODE, kernels=["g_dfl_tree"],
        doc="With draft.propose.tree: the candidates queued per expanded node.")
+CHOICE("draft.depth.adaptive_low", "int", 0, "SPEC_ADAPT_LOW", kernels=[], rows=ROWS_DECODE,
+       doc="Adaptive draft depth of a single DFlash stream (draft/build_draft.py ADAPT_STATE): L drafts (L + 1 a power of two, below the "
+           "package's draft_depth) until draft.depth.adaptive_run epochs in a row publish draft.depth.adaptive_up tokens, then draft_depth while they "
+           "keep doing so; epochs of 2 to 4 spans that no gate reduces always draft L. Text the drafter predicts runs deep, other text keeps the shallow step's cost; the output does not depend on it. Control "
+           "glue only (prepare.loom, control.loom). 0: every epoch drafts draft_depth tokens.")
+CHOICE("draft.depth.adaptive_up", "int", None, "SPEC_ADAPT_UP", kernels=[], rows=ROWS_DECODE,
+       doc="With draft.depth.adaptive_low L: the published tokens of an epoch from which the next one drafts deep (default L + 1: every "
+           "shallow draft accepted).")
+CHOICE("draft.depth.adaptive_run", "int", None, "SPEC_ADAPT_RUN", kernels=[], rows=ROWS_DECODE,
+       doc="With draft.depth.adaptive_low: how many such epochs in a row start the deep depth (default 2: one fully accepted step in prose "
+           "rarely starts predictable text).")
 CHOICE("draft.propose.max_spans", "int", 32, "SPEC_PROPOSE_SPANS", kernels=[], rows=ROWS_STREAMS, generator_defaults=("32",),
        doc="Largest proposal cohort in spans, a power of two (draft/build_draft.py propose_spans): a proposal stage's scratch holds one "
            "full-vocabulary logits row per draft. Drafting spans of one epoch never exceed the preset's rows; spans past the cap commit one "

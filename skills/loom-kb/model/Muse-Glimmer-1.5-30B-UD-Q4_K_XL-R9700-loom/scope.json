@@ -155,6 +155,28 @@
     "decode.attn.segment.min_ctx": 1024
    },
    "evidence": "R9700, one stream, split-K verify attention from position 1024 instead of 8192, draft trees past it (draft.propose.tree.long), against the same build without the rule, one job (DevLab run 50992179976, on batch 3, perf x3 interleaved). BOTH builds of that job had exact attention grids on (decode.attn.exact_grid, which this node does not set; an early version that ran one chunk short on sliding layers), so its speed, text and gate results are not of this node's program; only the kernel tests also cover its full-grid kernels: decode at 2K context 102.2 -> 116.5 tok/s (acceptance 0.457/0.441 -> 0.448/0.441), decode 112.63 -> 112.58, decode at 32K 116.9 = 116.9 and 4 streams 266.4 -> 261.1 (one round each). 23 prompts of 400 tokens: every text identical, tokens per step 3.663 -> 3.662. Same run: kernel tests 412/412 (a span at every start across the threshold, 32-key and chunk edges), consistency 2/2, dev gates PASS. 36 replies of 400 tokens after 1K-32K documents at 1, 2, 3 and 4 streams against the undrafted build: no invalid text, spec check PASS at each; 17, 16, 15 and 16 of 36 identical, the rest near-ties (trees change the order of the sum past the threshold). Without exact grids, speed only, on earlier code (run 50980013877): decode at 2K context 97.1 -> 115.7 tok/s, decode 105.6 -> 105.2."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "draft.depth.adaptive_low": 7
+   },
+   "evidence": "Needs build --draft-depth 15. R9700, against the same code at depth 7. Decode only, one pass per build in one job (DevLab run 51001648966): 20 prompts tokens per step 3.383 -> 3.411, ms per step 36.79 -> 37.03, speed +0.2 % together; two documents the model copies 185.9 -> 267.3 and 185.8 -> 272.7 tok/s, a code edit 161.6 -> 210.8; decode at 32K context 117.0 = 117.0. 2 to 4 streams never draft deep and tie: medians of 18 interleaved samples per build 155.1 -> 154.6, 187.2 -> 189.0, 243.1 -> 244.1 (runs 51011655211, 51019256740). Both runs also have split-K attention from position 1024. In the first of them: long spec gate PASS, 12 long replies at 1, 2, 3 and 4 streams near-tie or identical to undrafted, a 158720-token request with every feature, consistency 3/3, kernel tests 428/428. Three or four full steps before the deep draft instead of two gained nothing more on the 20 prompts (run 50984719925)."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "decode.attn.exact_grid": true
+   },
+   "evidence": "R9700, one job, interleaved (DevLab run 51010305001, batch 4 before the registry fix d49e8483, split-K from 1024 and long trees in both builds): exact attention grids against the same build without them: decode 106.2 -> 112.3 tok/s, decode at 2K context 116.0 -> 116.8 (3 rounds each), 4 streams 243.6 -> 263.3 (2 serves each, noisy: 236-248 against 251-272), decode at 32K 117.3 -> 117.0 (one round). Same acceptance. Correctness: PENDING."
   }
  ]
 }

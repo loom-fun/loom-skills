@@ -60,6 +60,12 @@ def config(path):
     }
 
 
+def max_depth():
+    """The deepest draft the propose kernels are generated for (gen_draft.max_width - 1: 7, or the build's depth past it)."""
+    import gen_draft
+    return gen_draft.max_width() - 1
+
+
 def tap_layers(cfg):
     """Trunk layer index after which each feature is captured (HF hidden_states[t] = output of layer t - 1)."""
     return [t - 1 for t in cfg["dflash"]["target_layers"]]
@@ -1013,9 +1019,9 @@ kernel.def export("g_dfl_conv") @g_dfl_conv(%tokens: index) {{
     %slot32 = scalar.andi %slot_word, %slot_mask : i32
     %lim_shift = scalar.constant 16 : i32
     %lim32 = scalar.shrui %slot_word, %lim_shift : i32
-    %lim_b = scalar.assume %lim32 [range(%lim32, 0, 7)] : i32
+    %lim_b = scalar.assume %lim32 [range(%lim32, 0, @MAXD@)] : i32
     %lim = index.cast %lim_b : i32 to index
-    %pdepth = index.min %depth, %lim : index""" if OCCD else
+    %pdepth = index.min %depth, %lim : index""".replace("@MAXD@", str(max_depth())) if OCCD else
                  "    %slot32 = view.load %slot_v[%bb] : view<[%blocks]xi32> -> i32")
     pub_depth = "%pdepth" if OCCD else "%depth"
     T.append(f"""
@@ -1029,7 +1035,7 @@ kernel.def export("g_dfl_prepare") @g_dfl_prepare() {{
   %spans = index.assume %spans_arg [range(%spans_arg, 1, 8192)] : index
   %blocks = index.assume %blocks_arg [range(%blocks_arg, 1, 1024)] : index
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
-  %depth = index.assume %depth_arg [range(%depth_arg, 1, 7)] : index
+  %depth = index.assume %depth_arg [range(%depth_arg, 1, {max_depth()})] : index
   %zero = index.constant 0 : offset
   %c16 = index.constant 16 : offset
   %c0 = index.constant 0 : index
@@ -1147,7 +1153,7 @@ kernel.def export("g_dfl_publish") @g_dfl_publish() {{
 }} launch(%blocks_arg: index, %tokens_arg: index, %depth_arg: index, %metadata: buffer, %draft: buffer, %slots: buffer, %proposals: buffer, %ids: buffer) {{
   %blocks = index.assume %blocks_arg [range(%blocks_arg, 1, 1024)] : index
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
-  %depth = index.assume %depth_arg [range(%depth_arg, 1, 7)] : index
+  %depth = index.assume %depth_arg [range(%depth_arg, 1, {max_depth()})] : index
   %zero = index.constant 0 : offset
   %c0 = index.constant 0 : index
   %c1i = index.constant 1 : index
@@ -1253,7 +1259,7 @@ kernel.def export("g_dsp_markov") @g_dsp_markov() {{
   kernel.launch.config workgroups(%chunks, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
 }} launch(%blocks_arg: index, %depth_arg: index, %step_arg: index, %block_tokens_arg: index, %draft: buffer, %draft_ids: buffer, %logits: buffer, %w1: buffer, %w2: buffer{", %w2b: buffer" if BIAS else ""}, %proposals: buffer, %parts: buffer) {{
   %blocks = index.assume %blocks_arg [range(%blocks_arg, 1, 1024)] : index
-  %depth = index.assume %depth_arg [range(%depth_arg, 1, 7)] : index
+  %depth = index.assume %depth_arg [range(%depth_arg, 1, {max_depth()})] : index
   %step = index.assume %step_arg [range(%step_arg, 0, 6)] : index
   %block_tokens = index.assume %block_tokens_arg [range(%block_tokens_arg, 1, 16)] : index
   %chunk_id = kernel.workgroup.id<x> : index
@@ -1354,7 +1360,7 @@ kernel.def export("g_dsp_pick") @g_dsp_pick(%blocks: index) {{
   kernel.launch.config workgroups(%blocks, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
 }} launch(%blocks_arg: index, %depth_arg: index, %step_arg: index, %draft: buffer, %parts: buffer, %proposals: buffer) {{
   %blocks = index.assume %blocks_arg [range(%blocks_arg, 1, 1024)] : index
-  %depth = index.assume %depth_arg [range(%depth_arg, 1, 7)] : index
+  %depth = index.assume %depth_arg [range(%depth_arg, 1, {max_depth()})] : index
   %step = index.assume %step_arg [range(%step_arg, 0, 6)] : index
   %block_id = kernel.workgroup.id<x> : index
   %block = index.assume %block_id [range(%block_id, 0, 2147483646), lt(%block_id, %blocks)] : index
@@ -1585,7 +1591,7 @@ kernel.def export("g_dfl_chain") @g_dfl_chain(%blocks: index) {{
   kernel.launch.config workgroups(%blocks, %c1, %c1) workgroup_size(%c128, %c1, %c1) : index
 }} launch(%blocks_arg: index, %depth_arg: index, %tokens_arg: index, %block_tokens: index, %draft: buffer, %draft_ids: buffer, %ids: buffer, %scores: buffer, %hidden: buffer, %pred: buffer, %succ: buffer, %out: buffer) {{
   %blocks = index.assume %blocks_arg [range(%blocks_arg, 1, 1024)] : index
-  %depth = index.assume %depth_arg [range(%depth_arg, 1, 7)] : index
+  %depth = index.assume %depth_arg [range(%depth_arg, 1, {max_depth()})] : index
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
   %block_id = kernel.workgroup.id<x> : index
   %block = index.assume %block_id [range(%block_id, 0, 2147483646), lt(%block_id, %blocks)] : index
@@ -1929,7 +1935,7 @@ command.def public @llm_dflash_propose() launch(%w_embed: buffer, {head_root}%w_
         P.append(f"  %w_m1 = {_w('%w_draft', 'markov_w1.weight', g)}\n  %w_m2 = {_w('%w_draft', 'markov_w2.weight', g)}\n"
                  + (f"  %w_m2b = {_w('%w_draft', 'markov_w2.bias', g)}\n" if bias else ""))
         V = g["V"]
-        for j in range(7):
+        for j in range(max_depth()):
             P.append(f"""  %dsp_s{j} = index.constant {j} : index
   %dsp_on{j} = index.cmp ult, %dsp_s{j}, %depth : index
   scf.if %dsp_on{j} {{

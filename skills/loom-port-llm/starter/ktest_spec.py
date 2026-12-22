@@ -123,10 +123,21 @@ def token_info_case(save, rng):
     return c.text()
 
 
-def spec_rows_case(save, rng, tree=False):
+def _record_width(lib):
+    """Token slots of g_spec_accept's result record {consumed, outputs, token[W]}: 8, or draft depth + 1 past depth 7."""
+    m = re.search(r"view<\[%spans\]x(\d+)xi32>", (_def(lib, "g_spec_accept") or "").split("%out = buffer.view", 1)[-1])
+    return int(m.group(1)) - 2 if m else 8
+
+
+def spec_rows_case(save, rng, wide=0, tree=False):
+    """wide = W: spans of up to W speculative tokens (a build past draft depth 7)."""
     S, R = 5, 9
+    lengths = np.array([3, 2, 4, 4, 2])
+    if wide:
+        R, lengths = 2 * wide + 6, np.array([wide, 2, 4, wide - 3, wide])
     flags = np.array([1 | 4, 1, 0, 1 | 4, 1 | 4], np.int32)
-    meta, rec, _, _ = _packet(rng, S, 40, 3, False, False, flags=flags, lengths=np.array([3, 2, 4, 4, 2]))
+    T = max(40, int(lengths.sum()))
+    meta, rec, _, _ = _packet(rng, S, T, 3, False, False, flags=flags, lengths=lengths)
     out = np.full(4 + 9 * R, SENT, np.int32)
     o = out[4:].reshape(R, 9)
     rr = 0
@@ -139,34 +150,49 @@ def spec_rows_case(save, rng, tree=False):
                 o[rr, 6] = 1
             rr += 1
     out[:4] = (min(rr, R), 3, 0, 0)
-    c = _Case("spec_rows", save)
+    c = _Case("spec_rows_wide" if wide else "spec_rows", save)
     args = [c.lit("s", S), c.lit("r", R), c.inp("meta", meta), c.out("rows", out)]
     if tree:
-        args[2:] = [c.lit("t", 40), args[2], c.inp("tree", chain_words(rec, [s for s in range(S) if flags[s] & 4], 40)), args[3]]
+        args[2:] = [c.lit("t", T), args[2], c.inp("tree", chain_words(rec, [s for s in range(S) if flags[s] & 4], T)), args[3]]
     c.launch("g_spec_rows", [], args)
     return c.text()
 
 
-def spec_accept_case(save, rng, mrope, mixed, proposal_counts, tree=False):
+def spec_accept_case(save, rng, mrope, mixed, proposal_counts, W=8, wide=False, tree=False):
+    """W: the record's token slots. wide: six spans of up to W tokens: every draft accepted (W outputs), a miss at draft W - 1, a
+    credit of W - 2, EOS at output W - 1, a known span and a first-draft miss."""
     S, T, eos = 6, 24, 9
     lengths = np.array([4, 2, 3, 4, 1, 3])
     flags = np.array([4 | (8 << 8), 1, 4 | (2 << 8), 4 | (8 << 8), 0, 1 | 4 | (8 << 8)], np.int32)
+    if wide:
+        T, lengths = 6 * W, np.array([W, W, W, W, 2, W])
+        flags = np.array([1 | 4 | (W << 8), 1 | 4 | (W << 8), 1 | 4 | ((W - 2) << 8), 1 | 4 | (W << 8), 1, 1 | 4 | (W << 8)], np.int32)
     meta, rec, ids, tab = _packet(rng, S, T, eos, mixed, mrope, flags=flags, lengths=lengths)
     stride = 8 if mixed else 1
     R = 12
+    if wide:
+        R = 5 * W + 1
+        ids[ids == eos] = eos + 1
     pred = rng.integers(0, 50, R).astype(np.int32)
+    if wide:
+        for s, first in enumerate((0, W, 2 * W, 3 * W)):   # every prediction equals the next draft, then the per-span exceptions
+            pred[first:first + W - 1] = ids[(rec[s, 4] + 1 + np.arange(W - 1)) * stride]
+        pred[2 * W - 2] = ids[(rec[1, 4] + W - 1) * stride] + 1
+        pred[4 * W - 2] = eos
+        pred[4 * W + 1] = ids[(rec[5, 4] + 1) * stride] + 1
     # make the drafts of span 0 match for two tokens, span 3 hit EOS on its second prediction
-    pred[0] = ids[(rec[0, 4] + 1) * stride]; pred[1] = ids[(rec[0, 4] + 2) * stride]
-    r3 = 4 + 1 + 3   # rows used by spans 0 (4), 1 (1), 2 (3)
-    pred[r3] = ids[(rec[3, 4] + 1) * stride]; pred[r3 + 1] = eos
-    res = np.full((S, 10), SENT, np.int32)
+    if not wide:
+        pred[0] = ids[(rec[0, 4] + 1) * stride]; pred[1] = ids[(rec[0, 4] + 2) * stride]
+        r3 = 4 + 1 + 3   # rows used by spans 0 (4), 1 (1), 2 (3)
+        pred[r3] = ids[(rec[3, 4] + 1) * stride]; pred[r3 + 1] = eos
+    res = np.full((S, W + 2), SENT, np.int32)
     com = np.full(len(meta), SENT, np.int32)
     rep = np.full(len(meta), SENT, np.int32)
     cr, rp = com[4:4 + 9 * S].reshape(S, 9), rep[4:4 + 9 * S].reshape(S, 9)
     r = k = 0
     for s in range(S):
         f = int(flags[s]); length = int(rec[s, 0]); cursor = int(rec[s, 4])
-        res[s, 2:10] = 0
+        res[s, 2:W + 2] = 0
         if f & 4:
             width, credit, cnt, live = length, (f >> 8) & 255, 0, True
             for j in range(width):
@@ -184,8 +210,8 @@ def spec_accept_case(save, rng, mrope, mixed, proposal_counts, tree=False):
                 emitted, used = 0, 0
             consumed = length
         res[s, 0], res[s, 1] = consumed, emitted
-        if proposal_counts and emitted < 8 and f & 4:
-            res[s, 9] = max(0, min(length, credit) - 1)
+        if proposal_counts and emitted < W and f & 4:
+            res[s, W + 1] = max(0, min(length, credit) - 1)
         cr[s] = rec[s]; cr[s, 0] = consumed; cr[s, 6] = f & 1
         if f & 4:
             rp[k] = rec[s]; rp[k, 0] = consumed; rp[k, 6] = 0; k += 1
@@ -194,7 +220,9 @@ def spec_accept_case(save, rng, mrope, mixed, proposal_counts, tree=False):
         r += used
     com[:4] = (S, eos, int(mixed), 0)
     rep[:4] = (k, eos, int(mixed), 0)
-    c = _Case(f"spec_accept{'_mrope' if mrope else ''}{'_mixed' if mixed else ''}", save)
+    if wide:
+        assert res[[0, 1, 2, 3, 5], 1].tolist() == [W, W - 1, W - 2, W - 1, 1], res[:, 1]
+    c = _Case(f"spec_accept{'_wide' if wide else ''}{'_mrope' if mrope else ''}{'_mixed' if mixed else ''}", save)
     args = [c.lit("s", S), c.lit("r", R), c.lit("t", T), c.inp("meta", meta), c.inp("ids", ids), c.inp("pred", pred),
             c.out("res", res), c.out("com", com), c.out("rep", rep)]
     if tree:   # chains only: no path to move (ktest_tree.py has the trees)
@@ -350,11 +378,12 @@ def cases(lib, save, rng, ks="", proposal_counts=False):
     if has("g_token_info"):
         out.append(token_info_case(save, rng))
     if has("g_spec_rows"):
-        out.append(spec_rows_case(save, rng, has("g_tree_info")))
+        out.append(spec_rows_case(save, rng, tree=has("g_tree_info")))
     if has("g_spec_accept"):
         verifier = _def(lib, "g_spec_accept")
         mrope = "%m_tv" in verifier
-        out += [spec_accept_case(save, rng, mrope, mixed, proposal_counts, has("g_tree_info")) for mixed in (False, True)]
+        W = _record_width(lib)
+        out += [spec_accept_case(save, rng, mrope, mixed, proposal_counts, W, tree=has("g_tree_info")) for mixed in (False, True)]
     if has("g_mtp_prepare"):
         mrope = "%m_tv" in _def(lib, "g_mtp_prepare")
         pen = "%pp_flags" in _def(lib, "g_mtp_prepare")   # draft.propose.penalize
@@ -369,4 +398,7 @@ def cases(lib, save, rng, ks="", proposal_counts=False):
     if pw or sw:
         out += mtp_pair_save_cases(save, rng, pw or sw, bool(pw), bool(sw) and sw == (pw or sw))
     out += mtp_rows_cases(save, rng, lib)
+    if has("g_spec_accept"):   # the full span width (last: the shared rng's sequence of the cases above is unchanged)
+        out += [spec_accept_case(save, rng, "%m_tv" in _def(lib, "g_spec_accept"), mixed, proposal_counts, _record_width(lib), True, has("g_tree_info")) for mixed in (False, True)]
+        out += [spec_rows_case(save, rng, _record_width(lib), has("g_tree_info"))] if has("g_spec_rows") else []
     return out

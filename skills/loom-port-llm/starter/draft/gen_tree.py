@@ -18,13 +18,14 @@ second-best candidate in 36 % and the third or fourth in 24 % of the breaks. Wit
   key tile: a tree span is grouped by its cache slots, which are consecutive like a chain's positions, and each column masks the span's keys that
   are not on its path. Its keys sit in other rows of the tile than an undrafted token's, so sums there may round differently.
 
-A span stays a chain when the epoch takes the flash (64+ token) attention, when it would cross SEG_MIN or an absolute chunk of the split-K attention (or
+Trees have 8-token spans; a longer span (draft depth past 7, draft.depth.adaptive_low) is a chain and its path words stay empty.
+A span also stays a chain when the epoch takes the flash (64+ token) attention, when it would cross SEG_MIN or an absolute chunk of the split-K attention (or
 anywhere past SEG_MIN without SPEC_TREE_LONG or that attention), with image input, and for penalized requests (their history ring is indexed by position)."""
 import os
 import re
 
 TREE_FLAG = 1 << 23
-WIDTH = 8           # span tokens (anchor + depth 7): a path is up to 7 nibbles
+WIDTH = 8           # span tokens of a tree (anchor + depth 7): a path is up to 7 nibbles
 TOP = int(os.environ.get("SPEC_TREE_TOP", "4"))   # candidates queued per expanded node
 assert 1 <= TOP <= 16, "SPEC_TREE_TOP: 1 to 16, the selector's candidates per position"
 LONG = os.environ.get("SPEC_TREE_LONG", "0").strip().lower() not in ("", "0", "false", "no", "off")   # trees past seg_min (choice draft.propose.tree.long)
@@ -73,6 +74,7 @@ func.def inline @g_tree_slot(%position: i32, %live: i32) -> (i32) {{
 
 
 def info_kernel():
+    MW = span_width()
     return f"""
 // SPEC_TREE: per speculative span: strip the tree words off the drafted ids, record every token's parent and path (%tree: [token][parent, path word]),
 // and give the nodes of a real tree their position and path in the token info.
@@ -118,7 +120,7 @@ kernel.def export("g_tree_info") @g_tree_info(%spans: index) {{
     %length32 = view.load %records[%span, 0] : view<[%spans]x9xi32> -> i32
     %start32 = view.load %records[%span, 1] : view<[%spans]x9xi32> -> i32
     %cursor32 = view.load %records[%span, 4] : view<[%spans]x9xi32> -> i32
-    %length_b = scalar.assume %length32 [range(%length32, 1, {WIDTH})] : i32
+    %length_b = scalar.assume %length32 [range(%length32, 1, {MW})] : i32
     %length = index.cast %length_b : i32 to index
     %cursor_b = scalar.assume %cursor32 [range(%cursor32, 0, 8191)] : i32
     %cursor = index.cast %cursor_b : i32 to index
@@ -326,6 +328,12 @@ RING_STORE = """        %rp = scalar.addi %start32, %i32 : i32
 """
 
 
+def span_width():
+    """The widest span the package verifies (gen_draft.max_width): WIDTH, or up to 16 tokens, always chains."""
+    import gen_draft
+    return gen_draft.max_width()
+
+
 def one(text, old, new, what):
     assert text.count(old) == 1, f"SPEC_TREE: {what}: {text.count(old)} matches"
     return text.replace(old, new)
@@ -525,6 +533,7 @@ def patch_rows(k):
 
 
 def patch_accept(k):
+    MW = span_width()
     k = one(k, "%results: buffer, %committed: buffer, %replay: buffer) {", "%results: buffer, %committed: buffer, %replay: buffer, %tree: buffer, %paths: buffer) {", "accept args")
     k = one(k, "      %n, %live_end = scf.for %j = [%c0 to %width step %c1](%cnt = %c0 : index, %live = %true : i1) -> (index, i1) {\n",
             """      %tree_view = buffer.view %tree[%zero] : buffer -> view<[%tokens]x2xi32>
@@ -557,11 +566,10 @@ def patch_accept(k):
 """
     k = k[:a] + walk + k[b:]
     k = one(k, "          scf.yield %cnt1, %go : index, i1\n        } else {\n          scf.yield %cnt, %false : index, i1\n        }\n        scf.yield %nc, %nl : index, i1\n",
-            """          %child_b = scalar.assume %child [range(%child, 0, 7)] : i32
+            """          %child_b = scalar.assume %child [range(%child, 0, @LAST@)] : i32
           %child_ix = index.cast %child_b : i32 to index
           %j32t = index.cast %j : index to i32
-          %nibble = scalar.shli %j32t, %tr_two : i32
-          %step = scalar.shli %child, %nibble : i32
+@NIBBLE@          %step = scalar.shli %child, %nibble : i32
           %longer = scalar.ori %path, %step : i32
           %path_next = scf.select %go, %longer, %path : i32
           %tr_one = scalar.constant 1 : i32
@@ -574,7 +582,11 @@ def patch_accept(k):
           scf.yield %cnt, %false, %node, %path, %bent : index, i1, index, i32, i32
         }
         scf.yield %nc, %nl, %nn, %np, %nbent : index, i1, index, i32, i32
-""", "accept yield")
+""".replace("@LAST@", str(MW - 1)).replace("@NIBBLE@", """          %nibble = scalar.shli %j32t, %tr_two : i32
+""" if MW == WIDTH else """          %nibble_raw = scalar.shli %j32t, %tr_two : i32
+          %nibble_top = scalar.constant 28 : i32
+          %nibble = scalar.minsi %nibble_raw, %nibble_top : i32   // a span longer than 8 tokens is a chain: its path is not used
+"""), "accept yield")
     k = one(k, "      %n32 = index.cast %n : index to i32\n", """      %paths_view = buffer.view %paths[%zero] : buffer -> view<[%spans]xi32>
       %is_bent = scalar.cmpi ne, %bent_end, %tr_none : i32
       %path_out = scf.select %is_bent, %path_end, %tr_none : i32
@@ -632,20 +644,22 @@ def tree_kernel(chain):
     s = k.index("      %score = scalar.addf %unary, %transition : f32\n")
     mid = k[a.end():s]
     mid = one(mid, "      %tok0 = index.add %bsz, %j : index\n", "      %tok0 = index.add %bsz, %j : index\n", "tree hidden row")
-    N = WIDTH * TOP
+    MW = span_width()
+    N = MW * TOP
+    assert N <= 128, "SPEC_TREE: the queue is read by one work-item per entry"
     head = f"""    %drec_off = index.constant 16 : offset
     %drec = buffer.view %draft[%drec_off] : buffer -> view<[%blocks]x9xi32>
     %dflags = view.load %drec[%block, 6] : view<[%blocks]x9xi32> -> i32
     %c256_i32 = scalar.constant 256 : i32
     %tree_bits = scalar.andi %dflags, %c256_i32 : i32
-    %tree_ok = scalar.cmpi ne, %tree_bits, %c0_i32 : i32
-    %wg_bytes = index.constant {N * 16 + 128} : offset
+    %tree_ok = @TREE_OK@
+    %wg_bytes = index.constant {N * 16 + 8 * MW + 64} : offset
     %wg = buffer.alloca<workgroup> align(16) %wg_bytes : buffer
     %qp = buffer.view %wg[%zero] : buffer -> view<{N}xf32>
     %qw_off = index.constant {N * 4} : offset
     %qw = buffer.view %wg[%qw_off] : buffer -> view<{N}x3xi32>
     %nd_off = index.constant {N * 16} : offset
-    %nd = buffer.view %wg[%nd_off] : buffer -> view<{WIDTH}x2xi32>
+    %nd = buffer.view %wg[%nd_off] : buffer -> view<{MW}x2xi32>
     %leader = index.cmp eq, %thread, %c0 : index
     %c1_i32 = scalar.constant 1 : i32
     %gone = scalar.constant -1.0 : f32
@@ -655,14 +669,22 @@ def tree_kernel(chain):
     %first_part = index.cmp eq, %part, %c0 : index
     %ctop = index.constant {TOP} : index
     %last_tok, %last_dep, %last_prob = scf.for %it = [%c0 to %depth step %c1i](%prev = %anchor : i32, %dep32 = %c0_i32 : i32, %prob = %one_f : f32) -> (i32, i32, f32) {{
-      %itb = index.assume %it [range(%it, 0, {WIDTH - 2})] : index
+      %itb = index.assume %it [range(%it, 0, {MW - 2})] : index
       %it32 = index.cast %itb : index to i32
-      %dep_b = scalar.assume %dep32 [range(%dep32, 0, {WIDTH - 1})] : i32
+      %dep_b = scalar.assume %dep32 [range(%dep32, 0, {MW - 1})] : i32
       %dep = index.cast %dep_b : i32 to index
       %open = index.cmp ult, %dep, %depth : index
       %dlast = index.sub %depth, %c1i : index
       %j = index.min %dep, %dlast : index
 """
+    if MW == WIDTH:
+        head = head.replace("@TREE_OK@", "scalar.cmpi ne, %tree_bits, %c0_i32 : i32")
+    else:   # one program per span width: only the 8-token spans grow trees
+        head = head.replace("    %tree_ok = @TREE_OK@\n", f"""    %tree_flag = scalar.cmpi ne, %tree_bits, %c0_i32 : i32
+    %tree_width = index.constant {WIDTH} : index
+    %tree_fits = index.cmp ult, %depth, %tree_width : index
+    %tree_ok = scalar.andi %tree_flag, %tree_fits : i1
+""")
     body = """      %top_s = kernel.workgroup.reduce<maxnumf> %score : f32
       %rel_s = scalar.subf %score, %top_s : f32
       %ex = scalar.expf<afn> %rel_s : f32
@@ -724,8 +746,8 @@ def tree_kernel(chain):
       kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
       scf.if %leader {{
         view.store %gone, %qp[%qwin] : f32, view<{N}xf32>
-        view.store %nt, %nd[%itb, 0] : i32, view<{WIDTH}x2xi32>
-        view.store %np, %nd[%itb, 1] : i32, view<{WIDTH}x2xi32>
+        view.store %nt, %nd[%itb, 0] : i32, view<{MW}x2xi32>
+        view.store %np, %nd[%itb, 1] : i32, view<{MW}x2xi32>
       }}
       kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
       scf.yield %nt, %nd32, %qbest : i32, i32, f32
@@ -733,8 +755,8 @@ def tree_kernel(chain):
     scf.if %leader {{
       // a chain (every parent the token before) is published as plain ids
       %branches = scf.for %i = [%c0 to %depth step %c1i](%acc = %c0_i32 : i32) -> (i32) {{
-        %ib = index.assume %i [range(%i, 0, {WIDTH - 2})] : index
-        %par = view.load %nd[%ib, 1] : view<{WIDTH}x2xi32> -> i32
+        %ib = index.assume %i [range(%i, 0, {MW - 2})] : index
+        %par = view.load %nd[%ib, 1] : view<{MW}x2xi32> -> i32
         %i32 = index.cast %ib : index to i32
         %diff = scalar.xori %par, %i32 : i32
         %an = scalar.ori %acc, %diff : i32
@@ -744,9 +766,9 @@ def tree_kernel(chain):
       %flag = scalar.constant {TREE_FLAG} : i32
       %c20_i32 = scalar.constant 20 : i32
       scf.for %i = [%c0 to %depth step %c1i] {{
-        %ib = index.assume %i [range(%i, 0, {WIDTH - 2})] : index
-        %tokv = view.load %nd[%ib, 0] : view<{WIDTH}x2xi32> -> i32
-        %par = view.load %nd[%ib, 1] : view<{WIDTH}x2xi32> -> i32
+        %ib = index.assume %i [range(%i, 0, {MW - 2})] : index
+        %tokv = view.load %nd[%ib, 0] : view<{MW}x2xi32> -> i32
+        %par = view.load %nd[%ib, 1] : view<{MW}x2xi32> -> i32
         %pb = scalar.shli %par, %c20_i32 : i32
         %w0 = scalar.ori %tokv, %pb : i32
         %w1 = scalar.ori %w0, %flag : i32
