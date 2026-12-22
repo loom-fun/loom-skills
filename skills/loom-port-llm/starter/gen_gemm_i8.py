@@ -661,13 +661,14 @@ _PROV = re.compile(r"^template\.def<@(\w+)> target\(@rdna4\) @\w+\(([^\n]*)\) \{
 
 
 def parse_spec(spec):
-    """'swiglu:128,store_m256:256' ... -> {form: kb}; forms: swiglu, down (the FFN output), o (the attention output), qg / kv
+    """'swiglu:256s,down:128' ... -> {form: '256' | '128' | '256s' (256 with 16 extra columns)}; forms: swiglu, down (the FFN output), o (the attention output), qg / kv
     (the projections of the attention input: a launch with a weight of 2 MB or more / only smaller ones; prefill.gemm.catn 4 puts k and v into the qg launch, 2 keeps them apart)"""
     out = {}
     for p in filter(None, (s.strip() for s in spec.split(","))):
         f, _, kb = p.partition(":")
         assert f in ("swiglu", "down", "qg", "kv", "o"), p
-        out[f] = int(kb or 256)
+        assert kb in ("", "256", "128", "256s"), p
+        out[f] = kb or "256"
     return out
 
 
@@ -684,14 +685,14 @@ def apply(text, spec, skip):
         """the quantizer and the GEMM kernel of this form; returns their names"""
         nm = f"g_gemm_q4_k_{mode}_m256" + (f"_i8k{kb}_f16o" if variant == "_f16o" else f"{variant}_i8k{kb}") + "_rdna4"
         if nm not in kernels:
-            t = skip(gemm(mode, kb=kb))
+            t = skip(gemm(mode, kb=int(kb.rstrip("s")), slots=16 if kb.endswith("s") else 0))
             if variant == "_f16o":
                 t = R.f16out(t)
             elif variant:
                 t = G.catn(t, int(variant[4:]))
             assert f'export("{nm}") @{nm}(' in t, nm
             kernels[nm] = t
-            kernels.setdefault(f"g_quant_i8_{kb}", quant_kernel(kb=kb))
+            kernels.setdefault(f"g_quant_i8_{kb}", select_kernel() + "\n" + quant_slots_kernel() if kb.endswith("s") else quant_kernel(kb=int(kb)))
         return nm, f"g_quant_i8_{kb}"
     # the operand a store group is first applied to names its form; a group is eligible when every program that applies it has the f32 FFN buffer %f
     form_of, no_f = {}, set()
@@ -721,7 +722,8 @@ def apply(text, spec, skip):
             scratch.add(grp)
         k, q = add(mode, kb, var)
         x, s = a[3], a[4]
-        body = (f"  kernel.launch @{q}[{a[0]}, {a[1]}]({a[0]}, {a[1]}, {x}, {s}, {xq}) : [index, index](index, index, buffer, buffer, buffer)\n" +
+        sel = f"  kernel.launch @g_i8_select[{a[0]}, {a[1]}]({a[0]}, {a[1]}, {x}, {xq}) : [index, index](index, index, buffer, buffer)\n" if q.endswith("s") else ""
+        body = (sel + f"  kernel.launch @{q}[{a[0]}, {a[1]}]({a[0]}, {a[1]}, {x}, {s}, {xq}) : [index, index](index, index, buffer, buffer, buffer)\n" +
                 m.group(3).replace(f"@g_gemm_q4_k_{mode}_m256{var}_rdna4[", f"@{k}[", 1).replace(f"({args})", "(" + ", ".join(a[:3] + [xq] + a[4:]) + ")", 1) + "\n  template.return\n}\n")
         out += [text[pos:m.start()], m.group(0)[:m.group(0).index(" {\n") + 3], body]
         pos = m.end()
