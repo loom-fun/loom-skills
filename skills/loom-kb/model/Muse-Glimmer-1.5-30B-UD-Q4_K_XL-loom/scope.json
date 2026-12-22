@@ -78,9 +78,10 @@
     "draft.gate.occ_red_dflash": true,
     "draft.gate.occ_pad": true,
     "decode.gemm.mid": true,
+    "decode.gemm.mid_cat": true,
     "decode.head.mid": true
    },
-   "evidence": "Strix Halo at 2-4 streams: epochs of 9-32 rows on the mid-size GEMM (one weight read per epoch), three drafts per span; 3 streams take the 4-span reduced shape with one span empty (draft.gate.occ_pad). Against one draft per span on the int8 matvecs, ABBA in one job: 2 streams 42.0 -> 54.8 tok/s, 3 streams 29.1 -> 54.5, 4 streams 78.5 -> 84.2; decode 37.9 -> 37.7, decode at 32K context 38.1 -> 38.1, prefill 1K-32K a tie; kernel tests 109/109, consistency 3/3 and the dev spec gate pass (DevLab run 50968017614). The padded shape, trees on, ABBA: 3 streams 59.8 -> 67.5, 2 and 4 streams unchanged; consistency with 3 and with 4 requests and the dev spec gate pass (run 50974961137)."
+   "evidence": "Strix Halo at 2-4 streams: epochs of 9-32 rows on the mid-size GEMM (one weight read per epoch), three drafts per span; 3 streams take the 4-span reduced shape with one span empty (draft.gate.occ_pad). Against one draft per span on the int8 matvecs, ABBA in one job: 2 streams 42.0 -> 54.8 tok/s, 3 streams 29.1 -> 54.5, 4 streams 78.5 -> 84.2; decode 37.9 -> 37.7, decode at 32K context 38.1 -> 38.1, prefill 1K-32K a tie; kernel tests 109/109, consistency 3/3 and the dev spec gate pass (DevLab run 50968017614). The padded shape, trees on, ABBA: 3 streams 59.8 -> 67.5, 2 and 4 streams unchanged; consistency with 3 and with 4 requests and the dev spec gate pass (run 50974961137). q, gate, k and v in one launch at 9-32 rows (decode.gemm.mid_cat): 4 streams 86.4 -> 88.0, ABBA; kernel tests 118/118, consistency 3/3 and the dev spec gate pass (run 50979757500). draft.gate.max_sessions 4: a 5th live request would allocate a second K/V arena (31 GB at this pool) on a fixed pool."
   },
   {
    "when": {
