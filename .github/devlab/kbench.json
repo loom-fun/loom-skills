@@ -2,24 +2,27 @@
  "repeats": 3,
  "suites": [
   {
-   "suite": "gemm_glimmer",
-   "dir": "gemm_glimmer",
-   "gen": "gemm_glimmer/gen_glimmer.py",
+   "suite": "flash_glimmer",
+   "dir": "flash_glimmer",
+   "gen": "flash_glimmer/gen_bench.py",
    "gen_variants": [
-    "base@down:1024,down:1024:6400,down:1280,down:1280:6400,down:1536,down:2048,o:1024,o:1024:6400,sw:1024,sw:1536,sw:2048",
-    "nobar@down:1024,down:1024:6400,o:1024:6400,sw:1024@ABL=nobar",
-    "nobardq@down:1024,down:1024:6400,o:1024:6400,sw:1024@ABL=nobar,nodq",
-    "r3@down:1536,sw:1536@ORDER=r3",
-    "r4@down:2048,sw:2048@ORDER=r4",
-    "r2@down:2048,sw:2048@ORDER=r2"
+    "base",
+    "s",
+    "ms",
+    "mrs",
+    "mprs",
+    "base+nokv"
    ],
    "files": [
     "bench.loom",
-    "bench_nobar.loom",
-    "bench_nobardq.loom",
-    "bench_r3.loom",
-    "bench_r4.loom",
-    "bench_r2.loom"
+    "bench_s.loom",
+    "bench_ms.loom",
+    "bench_mrs.loom",
+    "bench_mprs.loom",
+    "bench_base+nokv.loom"
+   ],
+   "tests": [
+    "test.loom"
    ],
    "config": [],
    "device": "amdgpu://?completion_spin_ns=4294967295",
