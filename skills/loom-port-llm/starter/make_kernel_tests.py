@@ -1550,7 +1550,8 @@ def ds_case(li, sl=0, tree=False):
     if tree:
         import ktest_tree
         word, depth = ktest_tree.paths(ktest_tree.BENT)
-        n_sp = 8; rows = [(0, M + 120, 8), (1, M + 40, 8), (2, M + 100, 1), (3, C2 + 2, 8)]
+        n_sp = 8; rows = [(0, M + 120, 8), (1, M + 40, 8), (2, M + 100, 1), (3, C2 + 2, 8),
+                         (4, M + 60, 8)]   # row 4: a 32-key tile edge inside the tree (its run ends there)
     ctx = ((max(p + n for _, p, n in rows) + 15) // 16) * 16 + 32; blocks = ctx // 16; R = len(rows); pool = R * ctx
     info, toks, keys = [], [], []
     for r, p0, n in rows:
