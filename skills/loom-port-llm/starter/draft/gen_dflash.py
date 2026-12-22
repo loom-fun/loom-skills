@@ -1180,6 +1180,9 @@ kernel.def export("g_dfl_publish") @g_dfl_publish() {{
 """)
     if F["selector"]:
         T.append(selector_kernels(g))
+        import gen_screen   # choice draft.propose.screen (PROPOSE_SCREEN)
+        if gen_screen.path():
+            T.append(gen_screen.kernels(g, T[-1]))
     if F.get("markov"):
         T.append(markov_kernels(g))
     return "\n".join(T)
@@ -1885,6 +1888,10 @@ command.def public @llm_dflash_propose() launch(%w_embed: buffer, {head_root}%w_
             T.append(f"  kernel.launch @g_dfl_add_norm[%t](%t, %one_i32, %y, %x, {nxt}, %h) : [index](index, i32, buffer, buffer, view<{H}xf32>, buffer)\n")
         P.append("".join(T))
     # head over rows 1..depth of each block
+    import gen_screen   # choice draft.propose.screen (PROPOSE_SCREEN): matvec epochs screen the head instead
+    SCREEN = bool(F["selector"]) and bool(gen_screen.path())
+    if SCREEN:
+        assert not g.get("phead_rows") and "phead" not in g, "PROPOSE_SCREEN replaces the proposal-head copies (PROPOSE_HEAD_ROWS)"
     P.append(f"""  %one_row = index.cmp eq, %row_cap, %c1 : index
   scf.if %one_row {{
     kernel.launch @g_head_mv[%row_cap](%row_cap, %t, %rows_meta, %h, %head, %partials, %logits) : [index](index, index, buffer, buffer, view<{hsize}xi8>, buffer, buffer)
@@ -1896,6 +1903,10 @@ command.def public @llm_dflash_propose() launch(%w_embed: buffer, {head_root}%w_
     if sel:
         R = sel["rank"]
         WD["%nSR"] = R
+        TOPK = """  kernel.launch @g_dfl_topk[%row_cap](%row_cap, %rows_meta, %partials, %logits, %cand_ids, %cand_scores) : [index](index, buffer, buffer, buffer, buffer, buffer)
+"""
+        if SCREEN:
+            TOPK = gen_screen.program(g, P.pop() + TOPK)
         P.append(f"""  %cand_bytes = index.constant 64 : offset
   %cand_size = index.scale %row_cap, %cand_bytes : index, offset -> offset
   %cand_ids = buffer.alloca<global> align(256) %cand_size : buffer
@@ -1904,8 +1915,7 @@ command.def public @llm_dflash_propose() launch(%w_embed: buffer, {head_root}%w_
 {buf("sh", R)}  %w_sel = {_w("%w_draft", "selector_hidden.weight", g)}
   %w_pred = {_w("%w_draft", "selector_predecessor.weight", g)}
   %w_succ = {_w("%w_draft", "selector_successor.weight", g)}
-  kernel.launch @g_dfl_topk[%row_cap](%row_cap, %rows_meta, %partials, %logits, %cand_ids, %cand_scores) : [index](index, buffer, buffer, buffer, buffer, buffer)
-{scaled("h", "%nH")}{L("selector_hidden.weight", "h", "%w_sel", "sh", "%nH", "%nSR", H)}  kernel.launch @g_dfl_chain[%spans](%spans, %depth, %t, %bsz, %metadata, %tokens, %cand_ids, %cand_scores, %sh, %w_pred, %w_succ, %proposals) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, view<{dsize("selector_predecessor.weight")}xi8>, view<{dsize("selector_successor.weight")}xi8>, buffer)
+{TOPK}{scaled("h", "%nH")}{L("selector_hidden.weight", "h", "%w_sel", "sh", "%nH", "%nSR", H)}  kernel.launch @g_dfl_chain[%spans](%spans, %depth, %t, %bsz, %metadata, %tokens, %cand_ids, %cand_scores, %sh, %w_pred, %w_succ, %proposals) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, view<{dsize("selector_predecessor.weight")}xi8>, view<{dsize("selector_successor.weight")}xi8>, buffer)
 """)
     elif F.get("markov"):
         # DSpark: the Markov chain over the head's logits, one (g_dsp_markov, g_dsp_pick) pair per draft; the

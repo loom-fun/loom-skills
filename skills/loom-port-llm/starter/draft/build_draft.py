@@ -885,4 +885,10 @@ def card_drafter(card, pkg, draft):
         os.link(os.path.realpath(src), link)
     params = card["variants"]["gguf"]["services"]["chat"]["parameters"]
     params["draft"] = {"files": [{"path": f"parameter/{name}", "format": "gguf"}]}
+    import gen_screen   # choice draft.propose.screen: its two tensors join the drafter's scope
+    if draft["kind"] == "dflash" and gen_screen.path():
+        import make_screen
+        model = next(f["path"] for f in params["model"]["files"])
+        make_screen.head(os.path.join(pkg, model), gen_screen.path(), os.path.join(pkg, "parameter", "proposal-screen.gguf"))
+        params["draft"]["files"].append({"path": "parameter/proposal-screen.gguf", "format": "gguf"})
     return card

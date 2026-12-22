@@ -8601,6 +8601,7 @@ if __name__ == "__main__":
                 for d in t["shape"]:
                     n *= d
                 return n * 4 if t["type"] == "f32" else n // SB[t["type"]] * FMT[t["type"]]
+            gfacts.update(mv_name=mv_name, hsize=tensor_bytes(head_name), head_fmt=fmt_of(head_name))   # draft.propose.screen
             gfacts.update(dflash=dcfg, dflash_taps=[t - 1 for t in dcfg["target_layers"]], L=L, CHUNKS=CHUNKS, V=V,
                           allreduce=allreduce, ALLRED_SETUP=ALLRED_SETUP,
                           row_bytes=row_bytes, FMT=FMT, SB=SB, dfmt=lambda n: DT[n]["type"], dsize=dsize,
@@ -9126,6 +9127,9 @@ if __name__ == "__main__":
     if gen_draft.enabled() and gen_draft.DRAFT.get("kind") == "mtp" and gen_draft.MTP_CONF and os.environ.get("MTP_CONF_DEAD", "1") != "0":   # choice draft.mtp.conf_stop
         text = gen_draft.dead_route_skip(text)
     import gen_overlap   # choice decode.overlap (STEP_OVERLAP)
+    text, _neg = gen_overlap.exact_grid(text)   # choice decode.attn.exact_grid (ATTN_EXACT_GRID)
+    if _neg:
+        print("attention launches on exact grids:", _neg)
     text, _nso = gen_overlap.rewrite(text)
     if _nso:
         print("overlapped launches:", _nso)
