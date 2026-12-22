@@ -424,6 +424,7 @@ class PenaltyBehavior(unittest.TestCase):
         """After a header, only a single token in the reasoning channel is a draw: another channel, or reasoning that starts
         before the header is complete, is none."""
         self.assertIsNone(sc.first_text_id(SPkg(), {"reasoning_content": "w3 w4 ", "content": ""}, HEADER))
+        self.assertIsNone(sc.first_text_id(SPkg(), {"reasoning_content": "w3 ", "content": "w1 "}, HEADER))   # stray text first
         self.assertEqual(sc.first_text_id(SPkg(), {"reasoning_content": "w3 ", "content": ""}, HEADER), 3)
         self.assertIsNone(sc.first_text_id(SPkg(), {"reasoning_content": "", "content": "w3 "}, HEADER))
         self.assertEqual(sc.first_text_id(Pkg(), {"reasoning_content": "", "content": "w3 "}, []), 3)

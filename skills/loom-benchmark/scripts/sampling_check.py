@@ -354,9 +354,9 @@ def leave_ok(k, n, q):
 def first_text_id(P, message, header):
     """Loom's first generated text token in a chat reply of len(header) + 1 tokens -> id, or None (LEAVE). After a header it is
     the reasoning channel's only token. None: the reply left for another channel (Muse-Glimmer's " to=user"), or the reasoning
-    holds more than one token (Loom generated only part of the header, or none of it)."""
+    holds more than one token or answer text comes with it (Loom generated only part of the header, or none of it)."""
     ids = P.ids((message.get("reasoning_content") or "") + ("" if header else message.get("content") or ""))
-    return ids[0] if ids and (not header or len(ids) == 1) else None
+    return ids[0] if ids and (not header or (len(ids) == 1 and not message.get("content"))) else None
 
 
 def tv_bound(probs, n):
