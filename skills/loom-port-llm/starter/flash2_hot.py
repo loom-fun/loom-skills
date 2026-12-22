@@ -51,8 +51,10 @@ def lean_positions(text):
     a = "  %row_off = vector.iota %half32 step %two_i32 : vector<8xi32>\n"
     assert text.count(a) == 1
     text = text.replace(a, "  %row_off = vector.iota %c0_i32 step %two_i32 : vector<8xi32>\n")
-    text, n = re.subn(r"^( *)(%base\d+)(_v) = vector\.splat %base\d+ : vector<8xi32>\n", r"\1\2_h2 = scalar.addi \2, %half32 : i32\n\1\2\3 = vector.splat \2_h2 : vector<8xi32>\n", text, flags=re.M)
-    assert n
+    text, n = re.subn(r"^( *)%base(\d+)_v(_pt)? = vector\.splat (%base\d+(?:_pt)?) : vector<8xi32>\n",
+                      lambda m: f"{m[1]}%base{m[2]}_h2{m[3] or ''} = scalar.addi {m[4]}, %half32 : i32\n{m[1]}%base{m[2]}_v{m[3] or ''} = vector.splat %base{m[2]}_h2{m[3] or ''} : vector<8xi32>\n",
+                      text, flags=re.M)
+    assert n == len(re.findall(r"%kpos\d+(?:_pt)? = ", text)), n
     return text
 
 
