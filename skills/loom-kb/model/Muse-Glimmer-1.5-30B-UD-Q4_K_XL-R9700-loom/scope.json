@@ -95,6 +95,17 @@
     "prefill.attn.flash2_g16": "hot,lazy,pp,pk,st16"
    },
    "evidence": "DevLab R9700, against a build with every other rule of this node, one job, four sessions each (run 50968509264): prefill 1k/2k/8k/16k/32k 1773/1855/1922/1904/1808 -> 1783/1873/1961/1960/1889 tok/s (+0.6/+1.0/+2.0/+2.9/+4.5 %), decode at 32K 101.5 -> 102.3, 4 streams tie. A decode step takes the same 34.6 ms; the short decode row reads 90.8 -> 96.7 only because its greedy text changes (3.15 -> 3.36 tokens per step). The 64-key tile regroups the sums, so greedy texts can differ from the 32-key tile's. Same run: kernel tests 91/91, goldens, compare and consistency at 1K-32K PASS, a 158,720-token request with its features completes. Staging 32 keys per wave (st32) ties st16; 32-key tiles are 1 % slower (run 50953634377)."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "draft.gate.occ_min": 4
+   },
+   "evidence": "R9700, full 7-draft trees at 2 and 3 streams, three drafts per span from 4 streams on, against three at every occupancy from 2 (same job, two rounds each, interleaved; DevLab run 50974052120): 2 streams 143.3 -> 154.4 tok/s, 3 streams 185.1 -> 190.1, 4 streams 243.6 -> 248.2 (the same programs run there: noise); consistency 3/3. An earlier job with the same comparison: 2 streams 146.8 -> 159.0, 3 streams 187.0 -> 194.0, and depth 7 at 4 streams loses, 243.9 -> 236.1 (run 50969786232). Not on Strix Halo: 2 streams 58.7 -> 55.2 there."
   }
  ]
 }
