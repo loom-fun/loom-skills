@@ -1,5 +1,5 @@
 {
- "_comment": "g15 prefill lane: the kit's own build (scope rule, no env) vs the card: 4 streams, and the full-context request.",
+ "_comment": "g15 prefill lane round 5: row-group order r2 at chunk 1280, 1536 and 2048 (kit's rule build); full-context request of chunk 2048 (context 524288, pool 573440).",
  "card": "loom-fun/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom@63dcdf87492e4cff6682b37c10eeb7457df32780",
  "kit": "glimmer",
  "llamacpp": "b1414",
@@ -7,13 +7,10 @@
  "llama_spec": "--spec-type draft-dflash --spec-draft-model {drafter} --spec-draft-n-max 15 -ngld 99",
  "jobs": [
   {
-   "name": "pf-rule4",
+   "name": "pf-r5a",
    "variants": [
     {
-     "name": "card"
-    },
-    {
-     "name": "rule",
+     "name": "c1280",
      "build": {},
      "build_args": [
       "--drafter",
@@ -23,24 +20,21 @@
       "--context",
       "524288",
       "--pool",
-      "589824",
+      "573440",
       "--memory-gib",
       "72",
       "--devices",
       "strix-halo",
       "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom",
+      "--prefill",
+      "1280"
      ]
     },
     {
-     "name": "c2r4",
+     "name": "c1280r2",
      "build": {
-      "GEMM_M256_F16O": "1",
-      "GEMM_M256_G32": "1",
-      "POST_NORM_NOH_ALL": "1",
-      "LAST_OUT": "1",
-      "GEMM_CATN": "4",
-      "GEMM_M256_ORDER": "6656:r4,19968:r4,8704:r4"
+      "GEMM_M256_ORDER": "6656:r2,19968:r2,8704:r2"
      },
      "build_args": [
       "--drafter",
@@ -48,9 +42,57 @@
       "--draft-depth",
       "7",
       "--context",
-      "458752",
-      "--pool",
       "524288",
+      "--pool",
+      "573440",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom",
+      "--prefill",
+      "1280"
+     ]
+    },
+    {
+     "name": "c1536r2",
+     "build": {
+      "GEMM_M256_ORDER": "6656:r2,19968:r2,8704:r2"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "573440",
+      "--memory-gib",
+      "72",
+      "--devices",
+      "strix-halo",
+      "--slug",
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom",
+      "--prefill",
+      "1536"
+     ]
+    },
+    {
+     "name": "c2048r2",
+     "build": {
+      "GEMM_M256_ORDER": "6656:r2,19968:r2,8704:r2"
+     },
+     "build_args": [
+      "--drafter",
+      "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
+      "--draft-depth",
+      "7",
+      "--context",
+      "524288",
+      "--pool",
+      "573440",
       "--memory-gib",
       "72",
       "--devices",
@@ -63,24 +105,33 @@
     }
    ],
    "steps": [
-    "smoke:rule",
-    "c4:card",
-    "c4:rule",
-    "c4:rule",
-    "c4:card",
-    "c4:card",
-    "c4:rule",
-    "c4:rule",
-    "c4:card"
+    "perf:c1280:1:long",
+    "perf:c1280r2:1:long",
+    "perf:c1536r2:1:long",
+    "perf:c2048r2:1:long",
+    "perf:c2048r2:1:long",
+    "perf:c1536r2:1:long",
+    "perf:c1280r2:1:long",
+    "perf:c1280:1:long",
+    "perf:c1280:1",
+    "perf:c1280r2:1",
+    "perf:c1536r2:1",
+    "perf:c2048r2:1",
+    "perf:c2048r2:1",
+    "perf:c1536r2:1",
+    "perf:c1280r2:1",
+    "perf:c1280:1"
    ],
    "prompts_2k": 2
   },
   {
-   "name": "pf-rulectx",
+   "name": "pf-r5ctx",
    "variants": [
     {
-     "name": "rule",
-     "build": {},
+     "name": "c2048r2",
+     "build": {
+      "GEMM_M256_ORDER": "6656:r2,19968:r2,8704:r2"
+     },
      "build_args": [
       "--drafter",
       "{hf:unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf}",
@@ -89,18 +140,20 @@
       "--context",
       "524288",
       "--pool",
-      "589824",
+      "573440",
       "--memory-gib",
       "72",
       "--devices",
       "strix-halo",
       "--slug",
-      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom",
+      "--prefill",
+      "2048"
      ]
     }
    ],
    "steps": [
-    "fullctxf:rule"
+    "fullctxf:c2048r2"
    ],
    "prompts_2k": 2
   }
