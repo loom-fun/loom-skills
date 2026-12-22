@@ -2,7 +2,8 @@
 
 The Radeon AI PRO R9700 card of Muse-Glimmer-1.5-30B UD-Q4_K_XL, the package recipe of
 `model/Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom`: context 163840, the programs' cap (a full-context request completes at it in the 34 GB pool:
-scope.json), DFlash-2 drafter at depth 7.
+scope.json), DFlash-2 drafter built at `--draft-depth 15` with adaptive depth
+(`draft.depth.adaptive_low` 7: 7 drafts per step, 15 while the drafter predicts the text).
 
 Rules (scope.json): `exec.context_capacity` 163840 and `bench.prompts_2k` 2, and the kernel and drafting choices of the published package,
 each with its measurement.

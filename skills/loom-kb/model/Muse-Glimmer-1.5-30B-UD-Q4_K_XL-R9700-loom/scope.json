@@ -55,9 +55,10 @@
     "draft.gate.occ_red_dflash": true,
     "decode.gemm.mid": true,
     "decode.gemm.mid_cat": true,
+    "decode.gemm.mid_f16o": true,
     "decode.head.mid": true
    },
-   "evidence": "R9700 at 2-4 streams: epochs of 9-32 rows on the mid-size GEMM (one weight read per epoch), three drafts per span at 4 streams; draft.gate.occ_min 4 keeps 2 and 3 streams at 7 drafts. The figures here were measured with the gate from 2 streams, so three drafts at 2 and 4 streams and 7 at 3. Against the card with one draft per span on the int8 matvecs, ABBA in one job: 2 streams 104.6 -> 141.5 tok/s, 3 streams 103.5 -> 171.1, 4 streams 193.4 -> 239.8; decode 91.3 -> 90.8 (the acceptance of its one prompt moves from 0.313 to 0.303), decode at 2K context 94.4 -> 95.6, decode at 32K context 101.4 -> 103.0, prefill 1K-32K within 0.5 %. Kernel tests 109/109, consistency 3/3 and the dev spec gate pass (DevLab run 50968017614). Measured before the split-K chunk-edge fix. Ungated depth 7 against three drafts on the same kernels, chain drafts, same job: 2 streams 132.1 vs 135.5, 3 streams a tie (159.7 vs 157.1), 4 streams 200.1 vs 218.7 (run 50941337597). With q, gate, k and v in one launch and 16-column tiles at 16 rows, trees on, ABBA in one job: 2 streams 141.2 -> 145.5, 3 streams 187.0 -> 191.9 (one round), 4 streams 240.9 -> 255.3; one stream unchanged (34.1 ms per step both); kernel tests 116/116, consistency 3/3 and the dev spec gate pass (run 50976872693). Memory, fixed pool at context 163840, draft depth 7: draft.propose.max_spans 4 takes the workspace from 3.89 to 1.34 GB and GPU memory in use from 33.99 to 31.44 of 34.21 GB (run 50992539790); 2.95 GB of VRAM stay free over every shape tried with 1-4 prompts of up to about 4000 words and a full-context request completes (run 50999199038). Without draft.gate.max_sessions the server fails at 5 concurrent requests on one 8,962,631,680-byte allocation, the second K/V arena; with it 24 at once and 20 rounds of cancels pass (run 50995271412)."
+   "evidence": "R9700 at 2-4 streams: epochs of 9-32 rows on the mid-size GEMM (one weight read per epoch), three drafts per span at 4 streams; draft.gate.occ_min 4 keeps 2 and 3 streams at 7 drafts. The figures here were measured with the gate from 2 streams, so three drafts at 2 and 4 streams and 7 at 3. Against the card with one draft per span on the int8 matvecs, ABBA in one job: 2 streams 104.6 -> 141.5 tok/s, 3 streams 103.5 -> 171.1, 4 streams 193.4 -> 239.8; decode 91.3 -> 90.8 (the acceptance of its one prompt moves from 0.313 to 0.303), decode at 2K context 94.4 -> 95.6, decode at 32K context 101.4 -> 103.0, prefill 1K-32K within 0.5 %. Kernel tests 109/109, consistency 3/3 and the dev spec gate pass (DevLab run 50968017614). Measured before the split-K chunk-edge fix. Ungated depth 7 against three drafts on the same kernels, chain drafts, same job: 2 streams 132.1 vs 135.5, 3 streams a tie (159.7 vs 157.1), 4 streams 200.1 vs 218.7 (run 50941337597). With q, gate, k and v in one launch and 16-column tiles at 16 rows, trees on, ABBA in one job: 2 streams 141.2 -> 145.5, 3 streams 187.0 -> 191.9 (one round), 4 streams 240.9 -> 255.3; one stream unchanged (34.1 ms per step both); kernel tests 116/116, consistency 3/3 and the dev spec gate pass (run 50976872693). gate + up stored as f16 without a row-scale launch (decode.gemm.mid_f16o): 4 streams 244.6 -> 248.4, 4 serves each, interleaved; kernel tests 116/116, consistency 3/3 and the dev spec gate pass (run 50981517072). Memory, fixed pool at context 163840, draft depth 7: draft.propose.max_spans 4 takes the workspace from 3.89 to 1.34 GB and GPU memory in use from 33.99 to 31.44 of 34.21 GB (run 50992539790); 2.95 GB of VRAM stay free over every shape tried with 1-4 prompts of up to about 4000 words and a full-context request completes (run 50999199038). Without draft.gate.max_sessions the server fails at 5 concurrent requests on one 8,962,631,680-byte allocation, the second K/V arena; with it 24 at once and 20 rounds of cancels pass (run 50995271412)."
   },
   {
    "when": {
@@ -154,6 +155,39 @@
     "decode.overlap_kv": true
    },
    "evidence": "R9700, one stream, 8-row draft trees. The DFlash-2 drafter's attention over its 2048-key window in splits, against the build without it in one job, perf x3 interleaved (DevLab run 50977134128, on batch 2): decode at 2K context 97.36 -> 100.48 tok/s with the same acceptance; decode 111.2 -> 110.2 (this essay's acceptance 0.406 -> 0.399, the step 34.54 -> 34.41 ms). The k + v matvec beside q + gate: 111.8 -> 112.6 and 101.7 -> 102.3 in the same job, on a build with one more change under both (91.1 -> 91.6 on batch 1, run 50967919615). Both plus that change over 23 prompts of 400 tokens (run 50984653139): tokens per step 3.666 -> 3.663, every text identical. Kernel tests of the first job: 116/120, on the build with that extra change; the published package with these choices passes 196/196 (run 51002736382)."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "decode.attn.segment.min_ctx": 1024
+   },
+   "evidence": "R9700, one stream, split-K verify attention from position 1024 instead of 8192, draft trees past it (draft.propose.tree.long), against the same build without the rule, one job (DevLab run 50992179976, on batch 3, perf x3 interleaved). Both builds had an early form of exact attention grids (decode.attn.exact_grid) that ran one chunk short on sliding layers: decode at 2K context 102.2 -> 116.5 tok/s (acceptance 0.457/0.441 -> 0.448/0.441), decode 112.63 -> 112.58, decode at 32K 116.9 = 116.9 and 4 streams 266.4 -> 261.1 (one round each). 23 prompts of 400 tokens: every text identical, tokens per step 3.663 -> 3.662. Same run: kernel tests 412/412 (a span at every start across the threshold, 32-key and chunk edges), consistency 2/2, dev gates PASS. 36 replies of 400 tokens after 1K-32K documents at 1, 2, 3 and 4 streams against the undrafted build: no invalid text, spec check PASS at each; 17, 16, 15 and 16 of 36 identical, the rest near-ties (trees change the order of the sum past the threshold). Without exact grids, speed only, on earlier code (run 50980013877): decode at 2K context 97.1 -> 115.7 tok/s, decode 105.6 -> 105.2."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "draft.depth.adaptive_low": 7
+   },
+   "evidence": "Needs build --draft-depth 15. R9700, against the same code at depth 7. Decode only, one pass per build in one job (DevLab run 51001648966): 20 prompts tokens per step 3.383 -> 3.411, ms per step 36.79 -> 37.03, speed +0.2 % together; two documents the model copies 185.9 -> 267.3 and 185.8 -> 272.7 tok/s, a code edit 161.6 -> 210.8; decode at 32K context 117.0 = 117.0. 2 to 4 streams never draft deep and tie: medians of 18 interleaved samples per build 155.1 -> 154.6, 187.2 -> 189.0, 243.1 -> 244.1 (runs 51011655211, 51019256740; the first alone, 6 samples per build at 3 streams, 190.9 -> 186.9). Both runs also have split-K attention from position 1024. In the first of them: long spec gate PASS, 12 long replies at 1, 2, 3 and 4 streams near-tie or identical to undrafted, a 158720-token request with every feature, consistency 3/3, kernel tests 428/428. Three or four full steps before the deep draft instead of two gained nothing more on the 20 prompts (run 50984719925). Measured while a request could inherit the depth its row's last reply had reached; the package starts every request at 7 drafts."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "decode.attn.exact_grid": true
+   },
+   "evidence": "R9700, one job, interleaved (DevLab run 51010305001, batch 4 before the registry fix d49e8483, split-K from 1024 and long trees in both builds): exact attention grids against the same build without them: decode 106.2 -> 112.3 tok/s, decode at 2K context 116.0 -> 116.8 (3 rounds each), 4 streams 243.6 -> 263.3 (2 serves each, noisy: 236-248 against 251-272), decode at 32K 117.3 -> 117.0 (one round). Same acceptance. The same program (draft depth 7; DevLab run 51018024368): kernel tests 414/414, consistency 2/2, dev gates PASS; 36 replies of 400 tokens after 1K-32K documents at each of 1, 2, 3 and 4 streams against the undrafted build: no invalid text, 17, 16, 15 and 16 of 36 identical, the rest near-ties; 143 of 144 texts equal to the build without grids (run 51010404916). Adaptive depth (15 drafts) is not in these builds."
   }
  ]
 }
