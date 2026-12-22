@@ -1349,86 +1349,6 @@ def bfly_store(vals, p, store, presorted=False):
     return "\n".join(t)
 
 
-# MV_Q8_PF=TG,TG.. (choice decode.mv.q8_prefetch, default off): the int8 Q4_K matvecs of those token counts load the next
-# row's block header and code page before decoding the current row (software pipelining of the row loop: the loads are in
-# flight during the current row's dot products). Same arithmetic, same results; the last row reloads itself (cache hit).
-MV_PF_TG = {int(t) for t in os.environ.get("MV_Q8_PF", "").replace(" ", "").split(",") if t}
-Q4K_RAW = r"""
-func.def inline @g_q4_k_raw(%w: buffer, %origin: offset, %group: index) -> (vector<4xi32>, vector<8xi32>) {
-  %c2 = index.constant 2 : index
-  %header_bytes = index.constant 16 : offset
-  %page_bytes = index.constant 32 : offset
-  %header_view = buffer.view %w[%origin] : buffer -> view<4xi32>
-  %header = vector.load %header_view[0] : view<4xi32> -> vector<4xi32>
-  %page = index.div %group, %c2 : index
-  %page_add = index.scale %page, %page_bytes : index, offset -> offset
-  %payload = index.add %origin, %header_bytes : offset
-  %codes_origin = index.add %payload, %page_add : offset
-  %code_view = buffer.view %w[%codes_origin] : buffer -> view<8xi32>
-  %packed = vector.load %code_view[0] : view<8xi32> -> vector<8xi32>
-  func.return %header, %packed : vector<4xi32>, vector<8xi32>
-}
-
-func.def inline @g_q4_k_from_raw(%header: vector<4xi32>, %packed: vector<8xi32>, %group: index) -> (vector<32xi8>, f32, f32) {
-  %c2 = index.constant 2 : index
-  %c4 = index.constant 4 : index
-  %nibble_mask = vector.splati 252645135 : vector<8xi32>
-  %scale, %minimum = func.call @g_k_metadata(%header, %group) : (vector<4xi32>, index) -> (f32, f32)
-  %nibble = index.rem %group, %c2 : index
-  %shift_bits = index.mul %nibble, %c4 : index
-  %shift_i32 = index.cast %shift_bits : index to i32
-  %shift = vector.splat %shift_i32 : vector<8xi32>
-  %shifted = vector.shrui %packed, %shift : vector<8xi32>
-  %masked = vector.andi %shifted, %nibble_mask : vector<8xi32>
-  %bytes = vector.bitcast %masked : vector<8xi32> to vector<32xi8>
-  func.return %bytes, %scale, %minimum : vector<32xi8>, f32, f32
-}
-"""
-
-
-def pf_load(wi, w, o, tag):
-    return f"""    %ph{wi}{tag}, %pp{wi}{tag} = scf.if %ok -> (vector<4xi32>, vector<8xi32>) {{
-      %hh, %pk = func.call @g_q4_k_raw(%{w}, {o}, %within) : (buffer, offset, index) -> (vector<4xi32>, vector<8xi32>)
-      scf.yield %hh, %pk : vector<4xi32>, vector<8xi32>
-    }} else {{
-      scf.yield %zero4i_pf, %zero8i : vector<4xi32>, vector<8xi32>
-    }}
-"""
-
-
-def pf_head(nw, R):
-    ws = ["w", "w2"][:nw]
-    t = ["  %zero4i_pf = vector.splati 0 : vector<4xi32>\n  %ro_first = index.scale %row_base, %row_bytes : index, offset -> offset\n"
-         "  %o_first = index.add %ro_first, %ba : offset\n"]
-    t += [pf_load(wi, w, "%o_first", "f").replace("    ", "  ", 1) for wi, w in enumerate(ws)]
-    carried = ", ".join(f"%hc{wi} = %ph{wi}f : vector<4xi32>, %pc{wi} = %pp{wi}f : vector<8xi32>" for wi in range(nw))
-    types = ", ".join("vector<4xi32>, vector<8xi32>" for _ in range(nw))
-    outs = ", ".join(f"%hx{wi}, %px{wi}" for wi in range(nw))
-    t.append(f"""  {outs} = scf.for %r = [%c0 to %rows_per step %c1]({carried}) -> ({types}) {{
-    %row_value = index.add %row_base, %r : index
-    %row = index.assume %row_value [lt(%row_value, %n)] : index
-    %rb = index.assume %r [range(%r, 0, {R - 1})] : index
-    %r_next_raw = index.add %r, %c1 : index
-    %r_last = index.constant {R - 1} : index
-    %r_next = index.min %r_next_raw, %r_last : index
-    %row_next_value = index.add %row_base, %r_next : index
-    %row_next = index.assume %row_next_value [lt(%row_next_value, %n)] : index
-    %ro_next = index.scale %row_next, %row_bytes : index, offset -> offset
-    %o_next = index.add %ro_next, %ba : offset
-""")
-    t += [pf_load(wi, w, "%o_next", "n") for wi, w in enumerate(ws)]
-    return "".join(t).rstrip("\n")
-
-
-def pf_decode(wi):
-    return f"""    %wq{wi}, %sc{wi}, %mn{wi} = func.call @g_q4_k_from_raw(%hc{wi}, %pc{wi}, %within) : (vector<4xi32>, vector<8xi32>, index) -> (vector<32xi8>, f32, f32)""" + \
-        "".join(f"\n    %wk{wi}_{k} = vector.slice %wq{wi}[{4 * k}] : vector<32xi8> -> vector<4xi8>" for k in range(8))
-
-
-def pf_yield(nw):
-    return "    scf.yield " + ", ".join(f"%ph{wi}n, %pp{wi}n" for wi in range(nw)) + " : " + ", ".join("vector<4xi32>, vector<8xi32>" for _ in range(nw)) + "\n"
-
-
 def _mv(fmt, K, R=16, TG=1, swiglu=False, suffix="", iq=False, pair=False, chunk=None, wide=None, part=0):
     """Decode matrix-vector: a workgroup covers one K row with one lane per
     32-value group (lanes = groups rounded up to a wave), R output rows and TG
@@ -1457,7 +1377,6 @@ def _mv(fmt, K, R=16, TG=1, swiglu=False, suffix="", iq=False, pair=False, chunk
     NCH = TG // CHK
     assert NCH * CHK == TG
     PERM = iq and nw == 2 and BFLY_PERM and CHK >= 8
-    PF = iq and fmt == "q4_k" and NCH == 1 and R > 1 and TG in MV_PF_TG
     wargs = "%w: buffer, %w2: buffer" if nw == 2 else "%w: buffer" + (", %ws: buffer" if fmt in SPLIT else "")
     assert not (fmt in SPLIT and nw == 2), f"{fmt}: split-plane weights have no swiglu matvec"
     yargs = "%y: buffer, %y2: buffer" if pair else "%y: buffer"
@@ -1561,12 +1480,12 @@ kernel.def export("{name}") @{name}(%n: index, %tokens: index) {{
   }}"""))
     L.append(("" if NCH > 1 else PV + "\n") + (f"""  %bt_sv = index.add %bt_idx, %chb : index
   %bt_store = index.assume %bt_sv [range(%bt_sv, 0, {TG - 1})] : index
-""" if iq else "") + (pf_head(nw, R) if PF else f"""  scf.for %r = [%c0 to %rows_per step %c1] {{
+""" if iq else "") + f"""  scf.for %r = [%c0 to %rows_per step %c1] {{
     %row_value = index.add %row_base, %r : index
     %row = index.assume %row_value [lt(%row_value, %n)] : index
     %ro = index.scale %row, %row_bytes : index, offset -> offset
     %rb = index.assume %r [range(%r, 0, {R - 1})] : index
-    %o = index.add %ro, %ba : offset"""))
+    %o = index.add %ro, %ba : offset""")
     for wi, w in enumerate(["w", "w2"] if nw == 2 else ["w"]):
         if iq:
             if fmt in SPLIT:   # the scale plane: one byte per 32 values, K // 32 bytes per row
@@ -1576,7 +1495,7 @@ kernel.def export("{name}") @{name}(%n: index, %tokens: index) {{
     %sga = index.scale %g, %one_byte : index, offset -> offset
     %so = index.add %sro, %sga : offset""")
             # integer codes once per row; per token one dot4 contraction against the int8 activations
-            L.append(pf_decode(wi) if PF else iq_decode(fmt, wi, w, "%ok", "%o", "%within"))
+            L.append(iq_decode(fmt, wi, w, "%ok", "%o", "%within"))
             for j in range(CHK):
                 L.append(iq_dot(fmt, wi, j, f"%pa{wi}_{j}"))
             L.append(bfly_store([f"%pa{wi}_{j}" for j in range(CHK)], f"b{wi}",
@@ -1619,7 +1538,7 @@ kernel.def export("{name}") @{name}(%n: index, %tokens: index) {{
     scf.if %first {{
       view.store %s{wi}_{j}, %pv[{wi}, %wave, %rb, {j}] : f32, view<{nw}x{waves}x{R}x{TG}xf32>
     }}""")
-    L.append((pf_yield(nw) if PF else "") + "  }" + ("\n  }" if NCH > 1 else ""))
+    L.append("  }" + ("\n  }" if NCH > 1 else ""))
     L.append(f"""  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
   %outputs = index.constant {R * TG} : index
   %lanes_step = index.constant {lanes} : index
@@ -4597,11 +4516,6 @@ kernel.def export("{P}_attention_combine") @{P}_attention_combine(%tokens: index
 # is capped so the workgroup tiles fit 64 KB. Measured losses outside that: 8 KV heads (Qwen3-4B DFlash, -17 %
 # locally), head_dim 256 with one KV head (Gemma-3-1B, 8k/16k -40 %). SEG_ATTN=0 keeps the split kernel everywhere.
 SEG_MIN = int(os.environ.get("SEG_MIN", "8192"))
-# SEG_SWA_IN=1 (choice decode.attn.seg_swa_in, default off): sliding-window layers take the span body too for tokens whose
-# segment lies inside the window (position + segment length <= window: every key from 0 is in the window, so the
-# sliding mask equals the full causal mask). With a low SEG_MIN this moves short-context verification spans of every
-# layer to the span body (keys read once per segment instead of once per token).
-SEG_SWA_IN = os.environ.get("SEG_SWA_IN", "0").strip().lower() not in ("", "0", "false", "no", "off") and WINDOW > 0
 # Longest segment (tokens of one run read together). At head_dim 128 a 4-token segment (depth 3 and up) ran 2.7x
 # slower at long context than a 3-token one (Qwen2.5-1.5B, 16k-token document: depth-3 build 45 tok/s drafted, 124 with
 # a depth-2 build; capping the 3-token build's segments at 3 gave 109), so draft/tune.py, which measures depth 3
@@ -4937,10 +4851,7 @@ def seg_attention(text):
     top = text.index("  scf.if %live {\n", a)
     text = text[:top] + "\n".join(wg) + "\n" + text[top:b] + f"""    %seg_min = index.constant {SEG_MIN} : index
     %seg_far = index.cmp uge, %position, %seg_min : index
-    %seg_full""" + (f"""_layer = scalar.cmpi eq, %sliding, %c0_i32 : i32
-    %seg_win_lim = index.constant {WINDOW - seg_tokens()} : index
-    %seg_in_win = index.cmp ult, %position, %seg_win_lim : index
-    %seg_full = scalar.ori %seg_full_layer, %seg_in_win : i1""" if SEG_SWA_IN else " = scalar.cmpi eq, %sliding, %c0_i32 : i32") + f"""
+    %seg_full = scalar.cmpi eq, %sliding, %c0_i32 : i32
     %seg_dom = scalar.andi %seg_far, %seg_full : i1
     %seg_true = scalar.constant true : i1
     %seg_not = scalar.xori %seg_dom, %seg_true : i1
@@ -8785,7 +8696,7 @@ if __name__ == "__main__":
     if USED_MVQ or USED_MOEQ or PH_ONLY:   # ACT_Q8: int8-activation matvecs, their weight-code helpers and g_quant_q8
         if ({f for f, *_ in USED_MVQ} | {head_fmt}) & {"iq4_xs", "iq4_nl"}:   # choice decode.iq4.act_q8 (trunk matvecs or an IQ4 head)
             COMMON += IQ4_ICODES
-        COMMON += ICODES + (Q4K_RAW if MV_PF_TG else "") + "".join(mv(fmt, K, R=R, TG=TG, swiglu=sw == 1, pair=sw == 2, suffix=f"_r{R}" if R != 16 else "", iq=True)
+        COMMON += ICODES + "".join(mv(fmt, K, R=R, TG=TG, swiglu=sw == 1, pair=sw == 2, suffix=f"_r{R}" if R != 16 else "", iq=True)
                                    for fmt, K, sw, R, TG in sorted(USED_MVQ))
         COMMON += "".join(mv(fmt, K, R=R, TG=TG, suffix=f"_r{R}" if R != 16 else "", iq=True, wide=W, part=p)
                           for fmt, K, W, p, R, TG in sorted(USED_MVQW))

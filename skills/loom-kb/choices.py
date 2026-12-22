@@ -341,26 +341,15 @@ CHOICE("decode.mv.wg4", "int", 128, "MV_WG4", doc="Workgroup target of 4-token m
 CHOICE("decode.mv.wg_long", "int", 640, "MV_WG_LONG", doc="Workgroup target of 1-token matvecs with K >= 8192.", **_MV)
 CHOICE("decode.mv.q8_r16", "bool", True, "MV_Q8_R16", doc="Int8 multi-token matvecs with 16 rows when n % 16 == 0.", **_MV)
 CHOICE("decode.mv.q8_r32", "bool", True, "MV_Q8_R32", doc="Int8 16-token matvecs with 32 rows (pair kernels / K >= 8192).", **_MV)
-CHOICE("decode.mv.q8_r32_tokens", "int", 16, "MV_Q8_R32_TG", from_pr="g15-decode",
-       doc="Token count from which decode.mv.q8_r32's 32-row rule applies (8: also the 8-token verify of a depth-7 drafter). "
-           "R is free for the int8 matvecs (same results).", **_MV)
-CHOICE("decode.mv.q8_pair_wg", "int", 32, "MV_Q8_PAIR_WG", from_pr="g15-decode",
-       doc="Pair matvecs (PAIR_PROJ: attention q + gate, k + v) halve their rows per workgroup (16 down to 4) while fewer than "
-           "this many row groups would remain. R is free for the int8 matvecs (same results).", **_MV)
 CHOICE("decode.mv.wide_q8", "bool", False, "MV_WIDE_Q8", from_pr="g15-decode",
        doc="Projections wider than a 1024-lane workgroup (a DFlash drafter's 5-tap feature projection) take the int8 decode "
            "matvec over K-slices (gen_llm.wide_parts; the later slices accumulate) instead of the f32 mv_wide kernel. Feeds "
            "the drafter only (its catch-up), so it can move acceptance, never the output.", **_MV)
+CHOICE("decode.mv.q8_pair_wg", "int", 32, "MV_Q8_PAIR_WG", from_pr="g15-decode",
+       doc="Pair matvecs (PAIR_PROJ: attention q + gate, k + v) halve their rows per workgroup (16 down to 4) while fewer than "
+           "this many row groups would remain. R is free for the int8 matvecs (same results).", **_MV)
 CHOICE("decode.mv.many_wg_kmax", "int", 0, "MV_Q8_MANY_WG_KMAX", from_pr="g15-decode",
        doc="decode.mv.many_wg only for projections with K below this (0: every K). R is free for the int8 matvecs (same results).", **_MV)
-CHOICE("decode.mv.q8_prefetch", "str", "", "MV_Q8_PF", from_pr="g15-decode",
-       doc="Comma list of token counts whose int8 Q4_K matvecs load the next row's header and code page before decoding the current "
-           "row (same results). Muse-Glimmer 8-token gate/up, Strix Halo kernel bench: 693 -> 722 us (112 -> 147 VGPRs, 12 -> 9 waves "
-           "per SIMD): off.", **_MV)
-CHOICE("decode.attn.seg_swa_in", "bool", False, "SEG_SWA_IN", from_pr="g15-decode",
-       doc="Sliding-window layers take the verification span body (SEG) for tokens whose segment lies inside the window (the "
-           "sliding mask equals the full causal mask there); with a low SEG_MIN, short-context verification of every layer "
-           "reads each key once per segment instead of once per token.", **_MV)
 CHOICE("decode.mv.many_wg", "int", 0, "MV_Q8_MANY_WG", from_pr="qwen4-strix-c4draft",
        doc="Int8 8/16-token matvecs halve their rows per workgroup while the launch would have fewer than this many workgroups "
        "(not below 4 rows at K >= 8192; mv_rows.iq_r). Same results (a row's arithmetic does not depend on R). 0: off. "
@@ -763,7 +752,7 @@ CHOICE("prefill.fuse.silu_mul_rs", "bool", True, "SILU_MUL_RS", doc="g_silu_mul 
        "(GEMM-shape epochs; Qwen3.8-27B Strix: +0.4-0.6 % prefill).", **_PR)
 CHOICE("prefill.fuse.gdn_norm_rs", "bool", True, "GDN_NORM_RS", doc="g_gdn_norm_gate + the f16 row scale of the ssm_out GEMM operand in one kernel.", **_PR)
 CHOICE("prefill.fuse.post_norm_noh", "bool", True, "POST_NORM_NOH", doc="Post-attention norm without the f32 h store no GEMM-branch reader uses.", **_PR)
-CHOICE("prefill.fuse.post_norm_noh_all", "bool", False, "POST_NORM_NOH_ALL", from_pr="q38pf-fuse2", devices=["rdna3"], kernels=["g_post_add_norm*"], rows=ROWS_PREFILL,
+CHOICE("prefill.fuse.post_norm_noh_all", "bool", False, "POST_NORM_NOH_ALL", from_pr="q38pf-fuse2", devices=["rdna3", "rdna4"], kernels=["g_post_add_norm*"], rows=ROWS_PREFILL,
        doc="GEMM epochs: every g_post_add_norm_rs_live_lv whose f32 h no GEMM-epoch launch reads (attention-layer inputs; GDN-layer inputs with "
        "prefill.gdn.ab_wmma) runs as the _noh kernel (gen_llm.noh_dead_h).")
 CHOICE("prefill.fuse.resid_epi", "bool", False, "RESID_EPI", from_pr="q38pf-fuse2", devices=["rdna3"], kernels=["g_gemm_*_acc_m256", "g_add_norm_rs_live*", "g_post_add_norm*"],
