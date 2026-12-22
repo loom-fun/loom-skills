@@ -173,20 +173,27 @@ class Run:
                 list(ex.map(lambda j: j[1](f"mixed{seed}/{j[0]}"), self.jobs(seed)))
             self.acc(f"mixed{seed} ({w} streams)", before)
 
-    def cancel(self):
+    def burst(self):
+        """The cancel scenario's requests, none cancelled: B runs to its end instead."""
+        self.cancel(burst=True)
+
+    def cancel(self, burst=False):
         for k, cut in enumerate((3, 25, 80, 160, 333, 500)):
-            tid = f"cancel{k}"
+            tid = f"{'burst' if burst else 'cancel'}{k}"
             top = self.text((700, 1900, 7900, 8100, 12000, 16200)[k], 2500 * k)
             with cf.ThreadPoolExecutor(1 if self.seq else 4) as ex:
                 a = ex.submit(self.chat, tid + "/A", [{"role": "user", "content": f"Write a long essay on the number {k + 3} in mathematics."}], 900)
                 u = {"role": "user", "content": "Write a long, detailed discussion of this text.\n\n" + top}
-                b = self.chat(tid + "/B", [u], 2000, cancel_after=cut)
+                b = self.chat(tid + "/B", [u], cut if burst else 2000, cancel_after=None if burst else cut)
                 m = b.get("message") or {}
                 c = ex.submit(self.chat, tid + "/C", [u, {"role": "assistant", "content": m.get("content") or "", "reasoning_content": m.get("reasoning_content") or ""},
                                                       {"role": "user", "content": "Go on from there."}], 260)
                 d = ex.submit(self.chat, tid + "/D", [{"role": "user", "content": f"List {k + 5} facts about rivers, with numbers."}], 200)
                 e = ex.submit(self.chat, tid + "/E", [u], 200)   # the cancelled request again
-                [x.result() for x in (a, c, d, e)]
+                rs = [x.result() for x in (a, c, d, e)]
+                if any('error' in r for r in rs):
+                    print(f'SERVER DEAD after {tid}', requests.get(self.url + '/v1/status', timeout=20).text[:1500], flush=True)
+                    return
 
     def top(self):
         cap = json.load(open(self.P.path + "/model.json"))["presets"]
