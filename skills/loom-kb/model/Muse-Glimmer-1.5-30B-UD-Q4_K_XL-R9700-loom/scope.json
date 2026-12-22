@@ -143,6 +143,17 @@
     "decode.overlap_kv": true
    },
    "evidence": "R9700, one stream, 8-row draft trees. The DFlash-2 drafter's attention over its 2048-key window in splits, against the build without it in one job, perf x3 interleaved (DevLab run 50977134128, on batch 2): decode at 2K context 97.36 -> 100.48 tok/s with the same acceptance; decode 111.2 -> 110.2 (this essay's acceptance 0.406 -> 0.399, the step 34.54 -> 34.41 ms). The k + v matvec beside q + gate: 111.8 -> 112.6 and 101.7 -> 102.3 in the same job, on a build with one more change under both (91.1 -> 91.6 on batch 1, run 50967919615). Both plus that change over 23 prompts of 400 tokens (run 50984653139): tokens per step 3.666 -> 3.663, every text identical."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "decode.attn.segment.min_ctx": 1024
+   },
+   "evidence": "R9700, one stream, split-K verify attention from position 1024 instead of 8192, draft trees past it (draft.propose.tree.long), against the same build without the rule, one job (DevLab run 50992179976, on batch 3, perf x3 interleaved): decode at 2K context 102.2 -> 116.5 tok/s (acceptance 0.457/0.441 -> 0.448/0.441), decode 112.63 -> 112.58, decode at 32K 116.9 = 116.9 and 4 streams 266.4 -> 261.1 (one round each). 23 prompts of 400 tokens: every text identical, tokens per step 3.663 -> 3.662. Same run: kernel tests 412/412 (a span at every start across the threshold, 32-key and chunk edges), consistency 2/2, dev gates PASS. 36 replies of 400 tokens after 1K-32K documents at 1, 2, 3 and 4 streams against the undrafted build: no invalid text, spec check PASS at each; 17, 16, 15 and 16 of 36 identical, the rest near-ties (trees change the order of the sum past the threshold)."
   }
  ]
 }
