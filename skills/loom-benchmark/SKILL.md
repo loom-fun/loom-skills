@@ -89,7 +89,7 @@ and writes `BENCH_DIR/gates.json` (verdict, level, seconds per gate; logs in `ga
 | `dev` | **after each kept change** (loom-optimize, loom-fleet) | consistency; agent tool loop (thinking on, and off when the template toggles it); goldens (cached) + compare on 12 short prompts + 1k/2k documents; vision on 2 images (with a projector); `spec` on 5–6 short requests (drafting packages); sampling (temperature 0 = greedy, seed reproduces) | Qwen3.8-27B (drafting, vision): 3.3 min cached, 5.5 min with the first reference fill; Bolt-E4B: 1.1 / 2.2 min |
 | `fast` | (kept for scripts that call it) | goldens + compare (20 short prompts + 1k–32k documents), consistency, vision on all 6 images | 1–3 min |
 | `quick` | nightly CI; a new port's first qualification (`qualify.sh`) | fast + `spec` (full request set), agent tool loop (thinking on, and off when the template toggles it), 200-draw sampling, native-context admission probe (seconds) | median 11 min, up to 42 min (audit) |
-| `full` | nightly CI; once on a new port's final build before its first card (`finalize.sh`) | quick (the same gates; the admission probe is in both) | as quick |
+| `full` | nightly CI; once on a new port's final build before its first card (`finalize.sh`) | quick (the same gates; the admission probe is in both), and `spec` with up to seven 400-token replies to 16K and 32K documents, drafted and undrafted | quick, plus the long replies of a drafting package (its whole `spec` gate: 7 min for Muse-Glimmer-1.5 on the R9700) |
 
 **Which level when:**
 - Real Loom bugs caught per gate (audit of past gate runs): consistency 3 (an MoE router race, batch-variant matvec rows, a DFlash hang under
@@ -133,8 +133,8 @@ closes the connection (no long prefill, no generation).
   limits: `kb.py route --topic benchmark`.
 - **Speculative-decoding gate `spec`** (packages that draft; `spec_check.py`): the package must produce exactly
   what the same package produces with `draft_depth 0` (`PKG/model_target.json`, same compiled program): greedy
-  and seeded-sampling chat, a 1k-token prompt, a tool call, a reasoning answer; at level full also seven 400-token replies to 16K and 32K
-  documents (`SPEC_LONG=1` adds them at another level). An invalid character in a drafted reply fails outright. Any difference fails (drafting
+  and seeded-sampling chat, a 1k-token prompt, a tool call, a reasoning answer; at level full also up to seven 400-token replies to 16K and 32K
+  documents, those that fit the context (`SPEC_LONG=1` adds them at another level). An invalid character in a drafted reply fails outright. Any difference fails (drafting
   is lossless by construction: a difference is a verification, acceptance or state-replay bug). The log also
   prints the acceptance rate. The agent gate runs with drafting on, so it covers multi-turn reuse with speculation.
 - **Vision gate** (packages with image input, every level; `dev` sends 2 of them): `vision_golden.py` sends six built-in images
