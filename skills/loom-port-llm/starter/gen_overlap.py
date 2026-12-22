@@ -181,3 +181,42 @@ def rewrite(text):
         first = text.index("command.def public ")
         text = text[:first] + read_kernel() + text[first:]
     return text, count
+
+
+def norm_quant():
+    return os.environ.get("NORM_QUANT_FUSE", "0").strip().lower() not in ("", "0", "false", "no", "off")
+
+
+def norm_quant_rewrite(text):
+    """choice decode.norm_quant: g_post_add_norm followed by g_quant_q8 of its output becomes one launch, g_post_add_norm_q: a lane holds
+    exactly one 32-value activation group of the normalized row, so it also writes the group's int8 codes and metadata, with
+    g_quant_q8's arithmetic on the same values (bit for bit). Returns (text, launches fused)."""
+    if not norm_quant():
+        return text, 0
+    m = re.search(r'(?ms)^kernel\.def export\("g_post_add_norm"\) @g_post_add_norm\(.*?^\}\n', text)
+    q = re.search(r'(?ms)^kernel\.def export\("g_quant_q8"\) @g_quant_q8\(.*?^\}\n', text)
+    if not m or not q:
+        return text, 0
+    k, qt = m.group(0), q.group(0)
+    groups = int(re.search(r"%groups = index\.constant (\d+) : index", k).group(1))
+    body = qt[qt.index("    %a = vector.absf %v : "):qt.index("  }\n  kernel.return")]
+    consts = [re.search(rf"(?m)^  {c} = (?:scalar\.constant|vector\.splat[if]) .*$", qt).group(0) for c in ("%c127", "%zero_i", "%zero8i", "%ones8", "%zero_f", "%zero32")]
+    names = set(re.findall(r"%\w+", body)) | set(re.findall(r"%\w+", "\n".join(consts)))
+    ren = lambda t: re.sub(r"%(\w+)", lambda x: "%nq_" + x.group(1) if "%" + x.group(1) in names else x.group(0), t)
+    body = ren(body.replace("%v :", "%hv :").replace("%v,", "%hv,")).replace("%nq_hv", "%hv")
+    body = body.replace("%nq_row", "%token").replace("%nq_g,", "%bl,").replace("%nq_rows", "%tokens").replace("[%nq_groups]", str(groups)).replace("%nq_c0", "%c0")
+    pre = f"""    %nq_q_view = buffer.view %xq[%zero] : buffer -> view<[%tokens]x{groups}x8xi32>
+    %nq_wbytes = index.constant {groups * 32} : offset
+    %nq_m_off = index.scale %tokens, %nq_wbytes : index, offset -> offset
+    %nq_m_view = buffer.view %xq[%nq_m_off] : buffer -> view<[%tokens]x{groups}x2xf32>
+"""
+    st = re.search(r"(?m)^    vector\.store %hv, .*\n", k)
+    f = k[:st.end()] + "\n".join("  " + ren(c) for c in consts) + "\n" + pre + body + k[st.end():]
+    f = f.replace('"g_post_add_norm"', '"g_post_add_norm_q"').replace("@g_post_add_norm(", "@g_post_add_norm_q(").replace("%h: buffer) {", "%h: buffer, %xq: buffer) {", 1)
+    n = [0]
+
+    def sub(l):
+        n[0] += 1
+        return f"{l.group(1)}kernel.launch @g_post_add_norm_q[%t]({l.group(2)}, {l.group(4)}) : {l.group(3)}, buffer)\n"
+    text = re.sub(r"(?m)^( *)kernel\.launch @g_post_add_norm\[%t\]\((.*?, %h)\) : (.*)\)\n *kernel\.launch @g_quant_q8\[%t, %nH\]\(%t, %nH, %h, (%\w+)\) : .*\n", sub, text)
+    return (text.replace(k, k + "\n" + f, 1) if n[0] else text), n[0]

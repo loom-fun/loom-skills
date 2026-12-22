@@ -4091,9 +4091,10 @@ def dflash_attention_case():
     if not gen_dflash.split_enabled(F):
         return
     QH, KVH, D, S = F["heads"], F["kv_heads"], F["head_dim"], gen_dflash.DFL_SPLITS
-    spans = [(701, 11), (5, 16), (0, 4)]   # (context P, block length)
+    W = F["window"] or 0
+    spans = [(701, 11), (5, 16), (0, 4)] + ([(W + 552, 11)] if W else [])   # (context P, block length); a sliding window: also a context past it
     t = sum(n for _, n in spans) + 1
-    nb = 48; pool = 16 * nb * len(spans); layer = min(1, F["layers"] - 1)
+    nb = 48 if not W else (W + 1024) // 16; pool = 16 * nb * len(spans); layer = min(1, F["layers"] - 1)
     perm = rng.permutation(nb * len(spans)).astype(np.int32)
     cache = rng.standard_normal((2 * layer + 2, pool, KVH, D)).astype(np.float16)
     q = rng.standard_normal((t, QH, D)).astype(np.float32)
@@ -4113,7 +4114,8 @@ def dflash_attention_case():
         for j in range(cur, cur + n):
             for h in range(QH):
                 kv = h // (QH // KVH)
-                keys = np.concatenate([kc[:, kv], bk[cur:cur + n, kv]]); vals = np.concatenate([vc[:, kv], bv[cur:cur + n, kv]])
+                a = min(P, max(P + j - cur - W + 1, 0)) if W else 0   # the token's window start
+                keys = np.concatenate([kc[a:, kv], bk[cur:cur + n, kv]]); vals = np.concatenate([vc[a:, kv], bv[cur:cur + n, kv]])
                 sc = keys @ q[j, h] * D ** -0.5; pr = np.exp(sc - sc.max())
                 o[j, h] = pr @ vals / pr.sum()
         cur += n

@@ -9129,6 +9129,9 @@ if __name__ == "__main__":
     text, _nso = gen_overlap.rewrite(text)
     if _nso:
         print("overlapped launches:", _nso)
+    text, _nnq = gen_overlap.norm_quant_rewrite(text)   # choice decode.norm_quant (NORM_QUANT_FUSE)
+    if _nnq:
+        print("norm + quantize launches fused:", _nnq)
     text, _nsm = gen_overlap.split_multi_rewrite(text)   # choice decode.attn.split_multi (ATTN_SPLIT_MULTI)
     if _nsm:
         print("multi-split attention launches:", _nsm)
