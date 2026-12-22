@@ -3,6 +3,10 @@
 pkg=$(cd "$1" && pwd); dir=$2; venv=${VENV:-$HOME/loom/.venv}
 bin=$venv/bin; [ -d "$bin" ] || bin=$venv/Scripts   # Windows venvs use Scripts/
 cd "$dir" || exit 1
+if [ -n "${KT_STRESS:-}" ]; then
+  P=python3; python3 -c "import numpy" 2>/dev/null || for r in "${LOOM_ROOT:-$HOME/loom}" "$HOME/loom" "$venv/.."; do [ -x "$r/.tools/bin/python" ] && { P=$r/.tools/bin/python; break; }; done
+  VENV=$venv "$P" "$(dirname "$0")/kt_stress.py" "$pkg" "$PWD" "$KT_STRESS" 4; exit
+fi
 # The device's architecture (DEVICE_ARCH, else rocminfo / amd-smi): on gfx12 the cases launch the K_rdna4 twin of every
 # kernel that has one and skip cases of gfx11-only kernels. Keep only cases whose kernels the generator emitted (mixed
 # tensor formats or a changed generator can drop a variant a case launches: that was a SYMBOL error for the whole file).
