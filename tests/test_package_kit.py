@@ -1,5 +1,6 @@
-"""bench_common.Package refuses a package whose chat format only its kit renders when LOOM_KIT is unset (the starter's chat_probe
+"""bench_common.Package refuses to render a package whose chat format only its kit renders when LOOM_KIT is unset (the starter's chat_probe
 would render a generic prompt, not control.loom's), and devlab_perf.sh runs every Package-using step with the variant's kit."""
+import importlib.util
 import json
 import os
 import re
@@ -17,15 +18,18 @@ import json, sys
 sys.path.insert(0, sys.argv[1])
 import bench_common
 try:
-    bench_common.Package(sys.argv[2])
+    P = bench_common.Package(sys.argv[2])
+    print("LOADED", P.ids("a"))
+    P.render("a")
     print("OK")
 except bench_common.KitRequired as e:
     print("KITREQUIRED", e)
-except Exception as e:   # past the check (a stub package has no real tokenizer)
+except Exception as e:   # past the check (a stub package's chat block has only its call format)
     print("OK", type(e).__name__)
 """
 
 
+@unittest.skipUnless(importlib.util.find_spec("tokenizers"), "needs tokenizers")
 class PackageKit(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -36,12 +40,17 @@ class PackageKit(unittest.TestCase):
         os.makedirs(pkg, exist_ok=True)
         json.dump({"model_id": "m", "chat": {"call_format": call_format}, "generator": {"kit": {"example": "glimmer"}}},
                   open(os.path.join(pkg, "llm_config.json"), "w"))
+        json.dump({"version": "1.0", "truncation": None, "padding": None, "added_tokens": [], "normalizer": None, "pre_tokenizer": None,
+                   "post_processor": None, "decoder": None, "model": {"type": "WordLevel", "vocab": {"a": 0}, "unk_token": "a"}},
+                  open(os.path.join(pkg, "tokenizer.json"), "w"))
         env = {k: v for k, v in os.environ.items() if k != "LOOM_KIT"}
         if kit:
             env["LOOM_KIT"] = kit
         r = subprocess.run([sys.executable, "-c", PROBE, str(SCRIPTS), pkg], capture_output=True, text=True, env=env, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
-        return r.stdout.strip()
+        loaded, _, out = r.stdout.strip().partition("\n")
+        self.assertEqual(loaded, "LOADED [0]", r.stdout)   # the tokenizer alone needs no kit
+        return out
 
     def test_a_kit_format_without_its_kit_is_refused(self):
         out = self.run_probe("atem15")

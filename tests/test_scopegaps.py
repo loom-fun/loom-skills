@@ -295,6 +295,12 @@ class BenchChoices(unittest.TestCase):
         self.assertTrue(any("bench choice" in e for e in resolve.lint(kb)))
         _, kb = self.root({f"model/{SLUG}": {"match": {"slug": [SLUG]}, "choices": [{"set": {"bench.prompts_2k": "2"}, "evidence": "t"}]}})
         self.assertTrue(resolve.lint(kb))   # an int choice
+        _, kb = self.root({f"model/{SLUG}": {"match": {"slug": [SLUG]}, "choices": [
+            rule([STRIX], **{"bench.prompts_2k": 2}), rule([STRIX, R9], **{"bench.prompts_2k": 3})]}})
+        self.assertTrue(any("set twice" in e for e in resolve.lint(kb)))
+        _, kb = self.root({f"model/{SLUG}": {"match": {"slug": [SLUG]}, "choices": [
+            rule([STRIX], **{"bench.prompts_2k": 2}), rule([R9], **{"bench.prompts_2k": 3})]}})
+        self.assertEqual(resolve.lint(kb), [])
 
     def test_the_real_knowledge_base(self):
         slug = "Muse-Glimmer-1.5-30B-UD-Q4_K_XL-loom"

@@ -294,6 +294,7 @@ def validate_node(scope, node, ch):
         errs.append(str(e))
     if not isinstance(node.get("choices", []), list):
         return errs + [f"{scope}: choices must be a list"]
+    bench = {}   # bench key -> the device lists that set it (None: every device); two entries for one device: the last would win silently
     for i, ent in enumerate(node.get("choices", [])):
         w = f"{scope} choices[{i}]"
         if not isinstance(ent, dict) or not isinstance(ent.get("set"), dict) or not ent["set"]:
@@ -312,6 +313,11 @@ def validate_node(scope, node, ch):
                 continue
             if _is_bench(c) and (not scope.startswith("model/") or set(ent.get("when") or {}) - {"devices"}):
                 errs.append(f"{w}: {k} is a bench choice: only a model node sets it, with no \"when\" but \"devices\"")
+            elif _is_bench(c):
+                devs = _as_list((ent.get("when") or {}).get("devices")) or None
+                if any(d is None or devs is None or set(d) & set(devs) for d in bench.get(k, [])):
+                    errs.append(f"{w}: {k} is set twice for one device")
+                bench.setdefault(k, []).append(devs)
             try:
                 c.check(v)
             except ValueError as e:

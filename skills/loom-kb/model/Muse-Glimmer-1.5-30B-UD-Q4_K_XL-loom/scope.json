@@ -16,7 +16,7 @@
    "set": {
     "context.kernel_max": 1048576
    },
-   "evidence": "Strix Halo serves past 262144 positions (RoPE theta 500000 on the sliding layers only, no YaRN or frequency factors; global layers NoPE): kernel tests to position 1048575 pass (qk_rope_highpos); the 512K card (context 524288, pool 589824, 65 GB) completes a ~519K-token request with its features (DevLab run 50903947449, fullctxf)."
+   "evidence": "Strix Halo serves past 262144 positions (RoPE theta 500000 on the sliding layers only, no YaRN or frequency factors; global layers NoPE): kernel tests to position 1048575 pass (qk_rope_highpos); the 512K card (context 524288, built with --pool 589824, served at 65 GB) completes a ~519K-token request with its features in 2731 s (DevLab run 50903947449, fullctxf; 1801 s were not enough in run 50884871495)."
   },
   {
    "when": {
@@ -27,7 +27,7 @@
    "set": {
     "bench.prompts_2k": 2
    },
-   "evidence": "Prompts 3-4 of prompt_set.DECODE_2K make the model copy the pasted document into its reasoning, Loom and llama.cpp alike: measurements in this node's README.md (Benchmark)."
+   "evidence": "Prompts 3-4 of prompt_set.DECODE_2K make the model copy the pasted document into its reasoning, Loom and llama.cpp alike (Loom's draft acceptance there 0.996 and 1.0). On all four prompts Loom is 26 % slower than llama.cpp, on prompts 1-2 8 % faster: both engines per prompt, with runs and conditions, in this node's README.md (Benchmark)."
   }
  ]
 }

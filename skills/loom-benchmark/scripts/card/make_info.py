@@ -1038,6 +1038,8 @@ def refused_tokens(rows, package, measured):
     card_key = {v: k for k, v in ROOFLINE_METRIC.items()}
     try:
         pkg = Package(package) if package and os.path.exists(os.path.join(package, "tokenizer.json")) else None
+        if pkg:
+            pkg.need_renderer()
     except KitRequired as e:   # no renderer of the package's chat format here (LOOM_KIT unset): unknown counts, never a wrong one
         print(f"refused_tokens: {e}", file=sys.stderr)
         pkg = None
