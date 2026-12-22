@@ -738,7 +738,8 @@ def apply(text, spec, skip):
     if not n:
         raise SystemExit(f"gen_gemm_i8: no group matched {spec}")
     first = re.search(r"^template\.decl ", text, re.M).start()
-    return text[:first] + "".join(t.rstrip("\n") + "\n\n" for t in kernels.values()) + text[first:], n
+    from dual_target import encodings_first   # the new kernels use encodings: back under hrx-loom's 16-bit value ids and 4 MB
+    return encodings_first(text[:first] + "".join(t.rstrip("\n") + "\n\n" for t in kernels.values()) + text[first:]), n
 
 
 # ======================================================================================================================
